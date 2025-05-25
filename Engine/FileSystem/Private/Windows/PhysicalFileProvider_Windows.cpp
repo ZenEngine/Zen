@@ -1,0 +1,83 @@
+#include "ZnFileSystem/Windows/PhysicalFileProvider_Windows.h"
+#include "ZnFileSystem/FileHandle.h"
+#include <Windows.h>
+
+namespace zen
+{
+    class FileHandleWindows : public IFileHandle
+    {
+    public:
+        FileHandleWindows(HANDLE nativeFileHandle)
+        {
+            _fileHandle = nativeFileHandle;
+        }
+
+        ~FileHandleWindows()
+        {
+            ::CloseHandle(_fileHandle);
+        }
+
+        bool Seek(int64_t position) override
+        {
+            LARGE_INTEGER rawPosition{ .QuadPart = position };
+            _overlapped.Offset = rawPosition.LowPart;
+            _overlapped.OffsetHigh = rawPosition.HighPart;
+            return true;
+        }
+
+        bool Read(std::span<std::byte> dest) override
+        {
+            DWORD numBytesRead;
+
+            // 要求したバイト数をすべて読み込む保証はないので、ループさせる。
+            if (!::ReadFile(_fileHandle, dest.data(), dest.size(), &numBytesRead, &_overlapped))
+            {
+                const DWORD error{ ::GetLastError() };
+                if (error != ERROR_IO_PENDING)
+                {
+                    return false;
+                }
+
+                if (!::GetOverlappedResult(_fileHandle, &_overlapped, &numBytesRead, true))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        bool Write(std::span<const std::byte> buffer) override
+        {
+            //::WriteFile(_fileHandle, buffer.size(), );
+            return true;
+        }
+
+    private:
+        HANDLE _fileHandle{ INVALID_HANDLE_VALUE };
+        OVERLAPPED _overlapped{};
+    };
+
+    IFileHandle* PhysicalFileProvider_Windows::OpenRead(PathView path)
+    {
+        HANDLE nativeHandle{ ::CreateFileW(path.data(),
+            GENERIC_READ,
+            FILE_SHARE_READ,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            nullptr) };
+
+        if (nativeHandle != INVALID_HANDLE_VALUE)
+        {
+            return new FileHandleWindows(nativeHandle);
+        }
+        return nullptr;
+    }
+
+    IFileProvider& IFileProvider::GetPhysicalProvider()
+    {
+        static PhysicalFileProvider_Windows instance{};
+        return instance;
+    }
+}
