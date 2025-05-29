@@ -4,12 +4,6 @@
 
 namespace zen
 {
-    class IFileHandle
-    {
-    public:
-
-    };
-
     class OutputFileArchive : public Archive
     {
     public:

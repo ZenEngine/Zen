@@ -1,6 +1,11 @@
 #include "ZnFileSystem/Windows/PhysicalFileProvider_Windows.h"
 #include "ZnFileSystem/FileHandle.h"
-#include <Windows.h>
+#include "ZnMinimalCore/Windows/WindowsWrapper.h"
+#include <limits>
+#include <algorithm>
+
+#undef min
+#undef max
 
 namespace zen
 {
@@ -25,26 +30,46 @@ namespace zen
             return true;
         }
 
-        bool Read(std::span<std::byte> dest) override
+        bool ReadExactly(std::span<std::byte> dest) override
         {
+            DWORD totalRead{ 0 };
             DWORD numBytesRead;
-
-            // 要求したバイト数をすべて読み込む保証はないので、ループさせる。
-            if (!::ReadFile(_fileHandle, dest.data(), dest.size(), &numBytesRead, &_overlapped))
+            do
             {
-                const DWORD error{ ::GetLastError() };
-                if (error != ERROR_IO_PENDING)
+                const uint32_t bytesToRead{ static_cast<uint32_t>(std::min(static_cast<std::size_t>(std::numeric_limits<DWORD>::max()), dest.size() - totalRead)) };
+                // 要求したバイト数をすべて読み込む保証はないので、ループさせる。
+                if (!::ReadFile(_fileHandle, dest.data() + totalRead, bytesToRead, &numBytesRead, &_overlapped))
+                {
+                    const DWORD error{ ::GetLastError() };
+                    if (error != ERROR_IO_PENDING)
+                    {
+                        return false;
+                    }
+
+                    if (!::GetOverlappedResult(_fileHandle, &_overlapped, &numBytesRead, true))
+                    {
+                        return false;
+                    }
+                }
+
+                if (numBytesRead == 0)
                 {
                     return false;
                 }
 
-                if (!::GetOverlappedResult(_fileHandle, &_overlapped, &numBytesRead, true))
-                {
-                    return false;
-                }
-            }
+                totalRead += numBytesRead;
+                _filePos += numBytesRead;
+                UpdateOverlappedPos();
+
+            } while (totalRead < dest.size());
 
             return true;
+        }
+
+        void UpdateOverlappedPos()
+        {
+            _overlapped.Offset = static_cast<DWORD>(_filePos);
+            _overlapped.OffsetHigh = static_cast<DWORD>(_filePos >> 32);
         }
 
         bool Write(std::span<const std::byte> buffer) override
@@ -55,6 +80,7 @@ namespace zen
 
     private:
         HANDLE _fileHandle{ INVALID_HANDLE_VALUE };
+        uint64_t _filePos{};
         OVERLAPPED _overlapped{};
     };
 

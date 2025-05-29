@@ -1,1 +1,4 @@
+add_subdirectory(FileSystem)
+add_subdirectory(Logging)
 add_subdirectory(MinimalCore)
+add_subdirectory(Serialization)
