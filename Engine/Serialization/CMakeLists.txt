@@ -30,6 +30,12 @@ target_compile_features(Serialization PRIVATE cxx_std_20)
 
 target_include_directories(Serialization PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Public/")
 
+target_link_libraries(Serialization
+   PUBLIC
+       MinimalCore
+	   FileSystem
+)
+
 source_group(
     TREE "${CMAKE_CURRENT_SOURCE_DIR}"
     FILES ${PRIVATE_SOURCES} ${PUBLIC_HEADERS}
