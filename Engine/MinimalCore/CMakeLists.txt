@@ -32,6 +32,7 @@ target_sources(MinimalCore
 		${PUBLIC_HEADERS}
 	)
 
+target_include_directories(MinimalCore PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Public")
 target_compile_features(MinimalCore PRIVATE cxx_std_20)
 
 source_group(
@@ -39,4 +40,4 @@ source_group(
     FILES ${PRIVATE_SOURCES} ${PUBLIC_HEADERS}
 )
 
-#add_subdirectory(Tests)
+add_subdirectory(Tests)

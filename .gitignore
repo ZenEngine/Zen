@@ -33,4 +33,5 @@
 
 .xmake/
 build/
+_build/
 vsxmake2022/
