@@ -1,0 +1,49 @@
+name: Linux
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      # Matrix内で失敗したジョブがあっても実行させる。
+      fail-fast: false
+      matrix:
+        build_type: [Debug, Release]
+        compiler:
+          - { cc: gcc-11, cxx: g++-11 }
+          - { cc: clang-15, cxx: clang++-15 }
+    env:
+      CC: ${{ matrix.compiler.cc }}
+      CXX: ${{ matrix.compiler.cxx }} 
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Install GCC
+        if: startsWith(matrix.compiler.cc, 'gcc')
+        run: |
+          sudo apt update
+          sudo apt install -y ${{ matrix.compiler.cxx }}
+
+      - name: Install Clang
+        if: startsWith(matrix.compiler.cc, 'clang')
+        run: |
+          sudo apt update
+          sudo apt install -y ${{ matrix.compiler.cc }} 
+       
+      - name: Install Ninja
+        run: |
+          sudo apt install -y ninja-build
+
+      - uses: lukka/get-cmake@latest  
+      - name: Configure CMake
+        run: cmake -S . -B build/${{ matrix.build_type }} -G "Ninja Multi-Config"
+
+      - name: Build
+        run: cmake --build build/${{ matrix.build_type }} --config ${{ matrix.build_type }}
