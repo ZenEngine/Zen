@@ -1,9 +1,8 @@
 #pragma once
 #include "BuildConfig.h"
 
-#if ZEN_PLATFORM_WINDOWS
-	#include "Windows/WindowsPlatform.h"
-#endif
+#include "PreprocessorHelper.h"
+#include ZEN_MAKE_PLATFORM_HEADER_PATH(ZnMinimalCore, Platform.h);
 
 #ifndef ZEN_ASSUME
 	#if defined(__clang__)
