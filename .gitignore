@@ -31,6 +31,4 @@
 *.out
 *.app
 
-.xmake/
-build/
-vsxmake2022/
+_build/

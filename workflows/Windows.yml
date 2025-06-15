@@ -1,0 +1,31 @@
+# This is a basic workflow to help you get started with Actions
+
+name: Windows
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    strategy:
+      matrix:
+        build_type:
+          - Debug
+          - Release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: lukka/get-cmake@latest
+  
+      - name: Configure CMake
+        run: cmake -S . -B build/${{ matrix.build_type }} -G "Visual Studio 17 2022" -A x64
+
+      - name: Build
+        run: cmake --build build/${{ matrix.build_type }} --config ${{ matrix.build_type }}
