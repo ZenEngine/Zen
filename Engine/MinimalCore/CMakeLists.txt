@@ -1,4 +1,4 @@
-project(MinimalCore CXX)
+﻿project(MinimalCore CXX)
 
 add_library(MinimalCore STATIC)
 
@@ -70,4 +70,4 @@ source_group(
     FILES ${PRIVATE_SOURCES} ${PUBLIC_HEADERS}
 )
 
-#add_subdirectory(Tests)
+add_subdirectory(Tests)

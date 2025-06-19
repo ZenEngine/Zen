@@ -3,6 +3,7 @@
 #include <memory>
 #include <cstdint>
 #include <algorithm>
+#include <initializer_list>
 
 namespace zen
 {
@@ -29,11 +30,14 @@ namespace zen
 		struct Storage
 		{
 			using pointer = T*;
+			using const_pointer = const T*;
 			using reference = T&;
 			using size_type = typename std::allocator_traits<Allocator>::size_type;
 
 			pointer GetInplaceData() { return reinterpret_cast<pointer>(_data.inplaced.inlinedData); }
+			const_pointer GetInplaceData() const { return reinterpret_cast<const_pointer>(_data.inplaced.inlinedData); }
 			pointer GetAllocatedData() { return _data.allocated.allocatedData; }
+			const_pointer GetAllocatedData() const { return _data.allocated.allocatedData; }
 
 			size_type GetAllocatedCapacity() const { return _data.allocated.capacity; }
 			size_type GetInplaceCapacity() const { return OptimalInlinedSize; }
@@ -135,12 +139,32 @@ namespace zen
 		using const_reference = const T&;
 		using size_type = int32_t;
 		using pointer = typename Storage_t::pointer;
+		using const_pointer = typename Storage_t::const_pointer;
 		static_assert(Capacity > 0, "`zen::InplaceVector` requires an inplaced capacity.");
 
 		InplaceVector() = default;
 
 		explicit InplaceVector(const allocator_type&)
 		{
+
+		}
+
+		InplaceVector(std::initializer_list<T> ilist)
+		{
+			pointer constructData;
+			if (ilist.size() > _storage.GetInplaceCapacity())
+			{
+				const size_type newCapacity = Storage_t::ComputeNewCapacity(_storage.GetInplaceCapacity());
+				constructData = _storage._data.allocated.allocatedData = std::allocator_traits<Allocator>::allocate(_storage._allocator, newCapacity);
+				_storage._data.allocated.capacity = newCapacity;
+				_storage.SetIsAllocated();
+			}
+			else
+			{
+				constructData = _storage.GetInplaceData();
+			}
+			std::uninitialized_copy_n(ilist.begin(), ilist.size(), constructData);
+			_storage.AddSize(ilist.size());
 		}
 		
 		pointer Data()
@@ -148,9 +172,23 @@ namespace zen
 			return _storage.IsAllocated() ? _storage.GetAllocatedData() : _storage.GetInplaceData();
 		}
 
+		const_pointer Data() const
+		{
+			return _storage.IsAllocated() ? _storage.GetAllocatedData() : _storage.GetInplaceData();
+		}
+
+		reference operator[](size_type index) { ValidateRange(index);  return Data()[index]; }
+		const_reference operator[](size_type index) const { ValidateRange(index); return Data()[index]; }
+
+		/// 配列に要素が含まれていない場合、Trueを返します。
+		[[nodiscard]] bool IsEmpty() const noexcept { return Size() == 0; }
+
 		/// 配列の要素数を取得します。
-		[[nodiscard]] 
-		size_type Size() const noexcept { return _storage.GetSize(); }
+		[[nodiscard]] size_type Size() const noexcept { return _storage.GetSize(); }
+		[[nodiscard]] std::size_t SizeInBytes() const { return static_cast<std::size_t>(Size()) * sizeof(T); }
+		
+		/// 再割り当てをせずに配列が保持できる要素の合計を返します。
+		[[nodiscard]] size_type Capacity() const noexcept { return _storage.IsAllocated() ? _storage.GetAllocatedCapacity() : _storage.GetInplaceCapacity(); }
 
 		template <class... Args>
 		void EmplaceBack(Args&&... args)
@@ -159,6 +197,11 @@ namespace zen
 		}
 
 	private:
+		void ValidateRange(size_type index) const
+		{
+
+		}
+
 		Storage_t _storage;
 	};
 
