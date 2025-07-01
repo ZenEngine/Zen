@@ -1,0 +1,7 @@
+﻿add_subdirectory(NVRHI)
+set_target_properties(nvrhi PROPERTIES FOLDER "Thirdparty")
+set_target_properties(nvrhi_d3d11 PROPERTIES FOLDER "Thirdparty")
+set_target_properties(nvrhi_d3d12 PROPERTIES FOLDER "Thirdparty")
+set_target_properties(nvrhi_vk PROPERTIES FOLDER "Thirdparty")
+set_target_properties(DirectX-Guids PROPERTIES FOLDER "Thirdparty")
+set_target_properties(DirectX-Headers PROPERTIES FOLDER "Thirdparty")
