@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include <ZnMinimalCore/AssertionMacros.h>
 #include <memory_resource>
 #include <memory>
 #include <cstdint>
@@ -199,7 +200,6 @@ namespace zen
 	private:
 		void ValidateRange(size_type index) const
 		{
-
 		}
 
 		Storage_t _storage;
