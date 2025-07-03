@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <ZnMinimalCore/StringView.h>
 #include <vector>
 #include <cstdint>

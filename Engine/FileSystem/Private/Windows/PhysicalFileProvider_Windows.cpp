@@ -1,12 +1,9 @@
-#include "ZnFileSystem/Windows/PhysicalFileProvider_Windows.h"
+﻿#include "ZnFileSystem/Windows/PhysicalFileProvider_Windows.h"
 #include "ZnFileSystem/FileHandle.h"
 #include "ZnMinimalCore/Windows/WindowsWrapper.h"
 #include <limits>
 #include <algorithm>
 #include <filesystem>
-
-#undef min
-#undef max
 
 namespace zen
 {

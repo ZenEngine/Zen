@@ -1,4 +1,4 @@
-project(Core CXX)
+﻿project(Core CXX)
 
 add_library(Core STATIC)
 
@@ -36,7 +36,7 @@ source_group(
 
 target_link_libraries(Core
    PUBLIC
-       Serialization
+       FileSystem
 )
 
 #add_subdirectory(Tests)
