@@ -1,1 +1,3 @@
+﻿add_subdirectory(Core)
 add_subdirectory(MinimalCore)
+add_subdirectory(FileSystem)
