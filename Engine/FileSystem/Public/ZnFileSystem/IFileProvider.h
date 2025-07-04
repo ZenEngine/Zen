@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <ZnMinimalCore/StringView.h>
 
 namespace zen
@@ -8,7 +8,7 @@ namespace zen
     class IFileProvider
     {
     public:
-        virtual IFileHandle* OpenRead(StringView path) = 0;
+        virtual IFileHandle* OpenRead(const char8_t* path) = 0;
         virtual bool FileExists(StringView path) const = 0;
         virtual bool CreateDirectory(StringView path) = 0;
         virtual bool DirectoryExists(StringView path) const = 0;

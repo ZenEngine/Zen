@@ -102,7 +102,7 @@ namespace zen
         int64_t _fileSize{};
     };
 
-    IFileHandle* PhysicalFileProvider_Windows::OpenRead(StringView path)
+    IFileHandle* PhysicalFileProvider_Windows::OpenRead(const char8_t* path)
     {
         std::filesystem::path ospath(path);
         HANDLE nativeHandle{ ::CreateFileW(ospath.native().c_str(),
