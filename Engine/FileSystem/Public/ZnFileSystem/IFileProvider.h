@@ -9,9 +9,9 @@ namespace zen
     {
     public:
         virtual IFileHandle* OpenRead(const char8_t* path) = 0;
-        virtual bool FileExists(StringView path) const = 0;
-        virtual bool CreateDirectory(StringView path) = 0;
-        virtual bool DirectoryExists(StringView path) const = 0;
+        virtual bool FileExists(const char8_t* path) const = 0;
+        virtual bool CreateDirectory(const char8_t* path) = 0;
+        virtual bool DirectoryExists(const char8_t* path) const = 0;
 
         static IFileProvider& GetPhysicalProvider();
     };

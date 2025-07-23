@@ -7,8 +7,8 @@ namespace zen
     {
     public:
         IFileHandle* OpenRead(const char8_t* path) override;
-        bool FileExists(StringView path) const override;
-        bool CreateDirectory(StringView path) override;
-        bool DirectoryExists(StringView path) const override;
+        bool FileExists(const char8_t* path) const override;
+        bool CreateDirectory(const char8_t* path) override;
+        bool DirectoryExists(const char8_t* path) const override;
     };
 }

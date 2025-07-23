@@ -1,4 +1,10 @@
-﻿add_subdirectory(NVRHI)
+﻿add_subdirectory(googletest)
+add_subdirectory(NVRHI)
+
+set_target_properties(gmock PROPERTIES FOLDER "Thirdparty")
+set_target_properties(gmock_main PROPERTIES FOLDER "Thirdparty")
+set_target_properties(gtest PROPERTIES FOLDER "Thirdparty")
+set_target_properties(gtest_main PROPERTIES FOLDER "Thirdparty")
 
 if (TARGET nvrhi)
 	set_target_properties(nvrhi PROPERTIES FOLDER "Thirdparty")
@@ -22,4 +28,8 @@ endif()
 
 if (TARGET DirectX-Headers)
 	set_target_properties(DirectX-Headers PROPERTIES FOLDER "Thirdparty")
+endif()
+
+if (TARGET rtxmu)
+	set_target_properties(rtxmu PROPERTIES FOLDER "Thirdparty")
 endif()

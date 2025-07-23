@@ -39,4 +39,4 @@ target_link_libraries(Core
        FileSystem
 )
 
-#add_subdirectory(Tests)
+add_subdirectory(Tests)

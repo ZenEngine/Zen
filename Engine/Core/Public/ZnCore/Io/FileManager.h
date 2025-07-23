@@ -1,0 +1,19 @@
+﻿#pragma once
+#include "IFileManager.h"
+#include "FileProviderManager.h"
+
+namespace zen
+{
+	class IFileProvider;
+	class FileManager : public IFileManager
+	{
+	public:
+		std::unique_ptr<Archive> CreateFileReader(const char8_t* fileName) override;
+
+	private:
+		IFileProvider& GetLowLevel()
+		{
+			return FileProviderManager::GetInstance().GetFileProvider();
+		}
+	};
+}

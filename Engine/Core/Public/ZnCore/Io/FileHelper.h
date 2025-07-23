@@ -7,6 +7,6 @@ namespace zen
 {
     namespace FileHelper
     {
-        void ReadFileAsBytes(StringView filename, std::vector<std::byte>& outResult);
+        void ReadFileAsBytes(const char8_t* filename, std::vector<std::byte>& outResult);
     };
 }

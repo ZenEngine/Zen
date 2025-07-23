@@ -3,7 +3,7 @@
 
 namespace zen
 {
-    class PhysicalFileProvider_Windows final : public PhysicalFileProvider
+    class PhysicalFileProviderWindows final : public PhysicalFileProvider
     {
     public:
         IFileHandle* OpenRead(const char8_t* path);

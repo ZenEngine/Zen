@@ -1,4 +1,4 @@
-﻿#include "ZnFileSystem/Windows/PhysicalFileProvider_Windows.h"
+﻿#include "ZnFileSystem/Windows/PhysicalFileProviderWindows.h"
 #include "ZnFileSystem/FileHandle.h"
 #include "ZnMinimalCore/Windows/WindowsWrapper.h"
 #include <limits>
@@ -102,7 +102,7 @@ namespace zen
         int64_t _fileSize{};
     };
 
-    IFileHandle* PhysicalFileProvider_Windows::OpenRead(const char8_t* path)
+    IFileHandle* PhysicalFileProviderWindows::OpenRead(const char8_t* path)
     {
         std::filesystem::path ospath(path);
         HANDLE nativeHandle{ ::CreateFileW(ospath.native().c_str(),
@@ -117,12 +117,13 @@ namespace zen
         {
             return new FileHandleWindows(nativeHandle);
         }
+
         return nullptr;
     }
 
     IFileProvider& IFileProvider::GetPhysicalProvider()
     {
-        static PhysicalFileProvider_Windows instance{};
+        static PhysicalFileProviderWindows instance{};
         return instance;
     }
 }
