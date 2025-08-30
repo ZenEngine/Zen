@@ -1,23 +1,21 @@
 ﻿#pragma once
-#include "Archive.h"
+#include <span>
 #include <string.h>
 #include <vector>
 #include <cstddef>
 #include <memory>
 
-
-
 namespace zen
 {
 	class IFileHandle;
-	class BasicArchiveReader : public Archive
+	class InputFileStream
 	{
 	public:
-		BasicArchiveReader(std::unique_ptr<IFileHandle>&& fileHandle, int64_t sizeInBytes);
+		InputFileStream(std::unique_ptr<IFileHandle>&& fileHandle, int64_t sizeInBytes);
 
-		~BasicArchiveReader();
+		~InputFileStream();
 
-		void Serialize(std::span<std::byte> bytes) override;
+		void ReadSome(std::span<std::byte> bytes);
 
 		void Close();
 
@@ -32,5 +30,4 @@ namespace zen
 		/// キャッシュ
 		std::vector<std::byte> _buffer;
 	};
-
 }

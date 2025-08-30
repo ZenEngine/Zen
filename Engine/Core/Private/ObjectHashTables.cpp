@@ -1,4 +1,5 @@
-﻿
+﻿#include <mutex>
+
 namespace zen
 {
 	class ObjectHashTables final
@@ -9,5 +10,8 @@ namespace zen
 			static ObjectHashTables instance{};
 			return instance;
 		}
+
+	private:
+		std::mutex _mutex{};
 	};
 }

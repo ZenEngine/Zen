@@ -1,9 +1,11 @@
 ﻿#pragma once
+#include <cstdint>
+#include <span>
+#include <ios>
 
 namespace zen
 {
-	namespace Math
+	class Vector3f
 	{
-
-	}
+	};
 }

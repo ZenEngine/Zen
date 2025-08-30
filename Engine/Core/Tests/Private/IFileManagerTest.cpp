@@ -22,7 +22,7 @@ TEST(FileTest, IsEmptyInitially)
 
 	using namespace zen;
 	IFileManager& fileManager = IFileManager::GetInstance();
-	std::unique_ptr<Archive> archive = fileManager.CreateFileReader(u8"E:\\MyProject4\\Content\\StarterContent\\Textures\\T_Brick_Clay_Old_N.uasset");
+	std::unique_ptr<InputFileStream> archive = fileManager.CreateFileReader(u8"E:\\MyProject4\\Content\\StarterContent\\Textures\\T_Brick_Clay_Old_N.uasset");
 	uint32_t v{};
-	*archive << v;
+	//*archive << v;
 }

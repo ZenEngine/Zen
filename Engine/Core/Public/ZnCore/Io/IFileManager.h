@@ -1,5 +1,5 @@
 ﻿#pragma once
-#include <ZnFileSystem/Archive.h>
+#include "InputFileStream.h"
 #include <memory>
 
 namespace zen
@@ -9,6 +9,6 @@ namespace zen
     public:
         static IFileManager& GetInstance();
         virtual ~IFileManager() = default;
-        virtual std::unique_ptr<Archive> CreateFileReader(const char8_t* fileName) = 0;
+        virtual std::unique_ptr<InputFileStream> CreateFileReader(const char8_t* fileName) = 0;
     };
 }

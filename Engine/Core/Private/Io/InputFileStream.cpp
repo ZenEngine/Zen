@@ -1,22 +1,22 @@
-﻿#include <ZnFileSystem/BufferedArchiveReader.h>
+﻿#include <ZnCore/Io/InputFileStream.h>
 #include <ZnFileSystem/FileHandle.h>
 #include <utility>
 #include <algorithm>
 
 namespace zen
 {
-	BasicArchiveReader::BasicArchiveReader(std::unique_ptr<IFileHandle>&& fileHandle, int64_t sizeInBytes)
+	InputFileStream::InputFileStream(std::unique_ptr<IFileHandle>&& fileHandle, int64_t sizeInBytes)
 		: _fileHandle{ std::move(fileHandle) }
 		, _sizeInBytes{ sizeInBytes }
 	{
 	}
 
-	BasicArchiveReader::~BasicArchiveReader()
+	InputFileStream::~InputFileStream()
 	{
 		Close();
 	}
 
-	void BasicArchiveReader::Serialize(std::span<std::byte> bytes)
+	void InputFileStream::ReadSome(std::span<std::byte> bytes)
 	{
 		if (_position + bytes.size() > _sizeInBytes)
 		{
@@ -40,7 +40,7 @@ namespace zen
 		}		
 	}
 
-	void BasicArchiveReader::Close()
+	void InputFileStream::Close()
 	{
 		if (_fileHandle)
 		{

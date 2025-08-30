@@ -5,10 +5,11 @@
 namespace zen
 {
 	class IFileProvider;
+	class InputFileStream;
 	class FileManager : public IFileManager
 	{
 	public:
-		std::unique_ptr<Archive> CreateFileReader(const char8_t* fileName) override;
+		std::unique_ptr<InputFileStream> CreateFileReader(const char8_t* fileName) override;
 
 	private:
 		IFileProvider& GetLowLevel()

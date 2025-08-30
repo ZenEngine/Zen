@@ -1,17 +1,13 @@
 ﻿#pragma once
-#include <span>
 
 namespace zen
 {
 	class Archive;
 
+	inline constexpr uint32_t PackageFileTag{ 0x9E2A83C1 };
+
 	/**
+	* 
 	*/
-	class LinkerLoad
-	{
-	public:
 
-	private:
-
-	};
 }
