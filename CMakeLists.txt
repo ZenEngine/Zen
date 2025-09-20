@@ -4,6 +4,8 @@
 # バージョン情報
 cmake_minimum_required(VERSION 3.19)
 
+list(APPEND CMAKE_PREFIX_PATH "C:/Qt/6.9.2/msvc2022_64/lib/cmake")
+
 # プロジェクト名を設定
 project(Zen CXX)
 
@@ -20,3 +22,4 @@ set(ZEN_ROOT_PATH ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_subdirectory(Engine)
 add_subdirectory(Thirdparty)
+

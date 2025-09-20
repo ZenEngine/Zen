@@ -1,0 +1,3 @@
+﻿add_subdirectory(ContentsBrowser)
+add_subdirectory(MainFrame)
+add_subdirectory(ZenEd)
