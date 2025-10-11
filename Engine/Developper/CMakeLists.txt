@@ -1,0 +1,2 @@
+﻿add_subdirectory(TextureCompressorDxt)
+#add_subdirectory(TextureCompressorIntelIspc)

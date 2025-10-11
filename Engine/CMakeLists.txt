@@ -1,1 +1,3 @@
-add_subdirectory(MinimalCore)
+﻿add_subdirectory(MinimalCore)
+add_subdirectory(Image)
+add_subdirectory(Developper)

@@ -1,0 +1,32 @@
+﻿
+
+find_path(NVTT_INCLUDE_DIR
+    NAMES nvtt/nvtt.h 
+	HINTS ${NVTT_SEARCH_DIRS}
+	PATH_SUFFIXES include
+)
+
+find_library(NVTT_LIBRARY
+	NAMES nvtt30204.lib
+	HINTS ${NVTT_SEARCH_DIRS}
+	PATH_SUFFIXES
+		lib/x64-v142
+)
+
+mark_as_advanced(NVTT_INCLUDE_DIR NVTT_LIBRARY)
+
+include(FindPackageHandleStandardArgs)
+find_package_handle_standard_args(NVTT
+  REQUIRED_VARS
+    NVTT_INCLUDE_DIR
+    NVTT_LIBRARY
+  )
+
+if(NVTT_FOUND AND NOT TARGET NVTT::NVTT)
+  add_library(NVTT::NVTT STATIC IMPORTED)
+  set_target_properties(NVTT::NVTT PROPERTIES
+    IMPORTED_LINK_INTERFACE_LANGUAGES "CXX"
+    IMPORTED_LOCATION "${NVTT_LIBRARY}"
+    INTERFACE_INCLUDE_DIRECTORIES "${NVTT_INCLUDE_DIR}"
+    )
+endif()
