@@ -1,0 +1,114 @@
+﻿#pragma once
+#include "Vector4.h"
+#include "Quaternion.h"
+#include "Vector3.h"
+
+namespace zen
+{
+	/**
+	* 列優先メモリレイアウトで列優先表現の４行４列行列。
+	* 乗算順は数学と同じ順になります。
+	*/
+	struct alignas(ZEN_VECTOR_ALIGNMENT) Matrix44f final
+	{
+	public:
+
+		static Matrix44f FromRotationX(float angleRadians);
+		static Matrix44f FromRotationY(float angleRadians);
+		static Matrix44f FromRotationZ(float angleRadians);
+		static Matrix44f FromScaleRotationTranslation(const Vector3f& scale, const Quaternion& rotation, const Vector3f& translation);
+
+	private:
+		Matrix44f(Simd::Simd4f column0, Simd::Simd4f column1, Simd::Simd4f column2, Simd::Simd4f column3)
+		{
+			_columns[0] = column0;
+			_columns[1] = column1;
+			_columns[2] = column2;
+			_columns[3] = column3;
+		}
+
+		Simd::Simd4f _columns[4];
+	};
+
+	inline Matrix44f Matrix44f::FromRotationX(float angleRadians)
+	{
+		const auto [s, c] { Math::SinCos(angleRadians)};
+		return Matrix44f(
+			Simd::Set(1.0f, 0.0f, 0.0f, 0.0f),
+			Simd::Set(0.0f, c, s, 0.0f),
+			Simd::Set(0.0f, -s, c, 0.0f),
+			Simd::Set(0.0f, 0.0f, 0.0f, 1.0f));
+	}
+
+	inline Matrix44f Matrix44f::FromRotationY(float angleRadians)
+	{
+		const auto [s, c] { Math::SinCos(angleRadians)};
+		return Matrix44f(
+			Simd::Set(c, 0.0f, -s, 0.0f),
+			Simd::Set(0.0f, 1.0f, 0.0f, 0.0f),
+			Simd::Set(s, 0.0f, c, 0.0f),
+			Simd::Set(0.0f, 0.0f, 0.0f, 1.0f));
+	}
+
+	inline Matrix44f Matrix44f::FromRotationZ(float angleRadians)
+	{
+		const auto [s, c] { Math::SinCos(angleRadians)};
+		return Matrix44f(
+			Simd::Set(c, s, 0.0f, 0.0f),
+			Simd::Set(-s, c, 0.0f, 0.0f),
+			Simd::Set(0.0f, 0.0f, 1.0f, 0.0f),
+			Simd::Set(0.0f, 0.0f, 0.0f, 1.0f));
+	}
+
+	namespace details
+	{
+		struct MatrixColumns43f
+		{
+			Simd::Simd4f column0;
+			Simd::Simd4f column1;
+			Simd::Simd4f column2;
+		};
+
+		inline MatrixColumns43f QuaternionToVectors(const Quaternion& rotation)
+		{
+			// Based on JoltPhysics
+			// https://github.com/jrouwe/JoltPhysics
+			float x = rotation.GetX();
+			float y = rotation.GetY();
+			float z = rotation.GetZ();
+			float w = rotation.GetW();
+
+			float tx = x + x;
+			float ty = y + y;
+			float tz = z + z;
+
+			float xx = tx * x;
+			float yy = ty * y;
+			float zz = tz * z;
+			float xy = tx * y;
+			float xz = tx * z;
+			float xw = tx * w;
+			float yz = ty * z;
+			float yw = ty * w;
+			float zw = tz * w;
+
+			MatrixColumns43f result;
+
+			result.column0 = Simd::Set((1.0f - yy) - zz, xy + zw, xz - yw, 0.0f);
+			result.column1 = Simd::Set(xy - zw, (1.0f - zz) - xx, yz + xw, 0.0f);
+			result.column2 = Simd::Set(xz + yw, yz - xw, (1.0f - xx) - yy, 0.0f);
+
+			return result;
+		}
+	}
+
+	inline Matrix44f Matrix44f::FromScaleRotationTranslation(const Vector3f& scale, const Quaternion& rotation, const Vector3f& translation)
+	{
+		const auto [column0, column1, column2] { details::QuaternionToVectors(rotation)};
+		return Matrix44f(
+			Simd::Mul(column0, scale.GetX()),
+			Simd::Mul(column1, scale.GetY()),
+			Simd::Mul(column2, scale.GetZ()),
+			Simd::Set(translation.GetX(), translation.GetY(), translation.GetZ(), 1.0f));
+	}
+}

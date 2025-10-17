@@ -1,8 +1,8 @@
-#pragma once
+﻿#pragma once
 #include "BuildConfig.h"
 
 #include "PreprocessorHelper.h"
-#include ZEN_MAKE_PLATFORM_HEADER_PATH(ZnMinimalCore, Platform.h);
+#include ZEN_MAKE_PLATFORM_HEADER_PATH(ZnMinimalCore, Platform.h)
 
 #ifndef ZEN_ASSUME
 	#if defined(__clang__)
@@ -12,4 +12,10 @@
 	#else
 		#define ZEN_ASSUME(x)
 	#endif
+#endif
+
+
+#ifndef ZEN_DLLEXPORT
+	#define ZEN_DLLEXPORT
+	#define ZEN_DLLIMPORT
 #endif
