@@ -14,18 +14,21 @@ elseif(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
 		PUBLIC
 			ZEN_PLATFORM_MAC=1
 			PLATFORM_HEADER_NAME=Mac
+			ZEN_SIMD_NEON=1
 	)
 elseif(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
 	target_compile_definitions(MinimalCore
 		PUBLIC
 			ZEN_PLATFORM_LINUX=1
 			PLATFORM_HEADER_NAME=Linux
+			ZEN_SIMD_SSE=1
 	)
 elseif(${CMAKE_SYSTEM_NAME} MATCHES "Android")
 	target_compile_definitions(MinimalCore
 		PUBLIC
 			ZEN_PLATFORM_ANDROID=1
 			PLATFORM_HEADER_NAME=Android
+			ZEN_SIMD_NEON=1
 	)
 endif()
 
