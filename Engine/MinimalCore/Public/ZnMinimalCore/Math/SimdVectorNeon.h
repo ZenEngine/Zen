@@ -76,7 +76,7 @@ namespace zen::Simd
 	ZEN_FORCEINLINE uint32_t Bitmask(Simd4f v)
 	{
 		static const uint32_t mask_array[4] = { 1, 2, 4, 8 };
-		uint32x4_t mma = vandq_u32(v, vld1q_u32(mask_array));
+		uint32x4_t mma = vandq_u32(vreinterpretq_u32_f32(v), vld1q_u32(mask_array));
 		uint32x4_t mmb = vextq_u32(mma, mma, 2);
 		uint32x4_t mmc = vorrq_u32(mma, mmb);
 		uint32x4_t mmd = vextq_u32(mmc, mmc, 3);

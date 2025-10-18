@@ -50,7 +50,7 @@ namespace zen
 
 	ZEN_FORCEINLINE bool Transform::operator!=(const Transform& other) const noexcept
 	{
-		return (_rotation != other._rotation || _location != other._location || _scale == other._scale);
+		return (_rotation != other._rotation || _location != other._location || _scale != other._scale);
 	}
 
 

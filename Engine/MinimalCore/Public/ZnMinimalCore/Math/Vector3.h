@@ -352,7 +352,7 @@ namespace zen
 
     ZEN_FORCEINLINE bool Vector3f::IsNearlyZero(const float absoluteTolerance) const noexcept
     {
-        return Math::IsNearlyZero(_x) && Math::IsNearlyZero(_y) && Math::IsNearlyZero(_z);
+        return Math::IsNearlyZero(_x, absoluteTolerance) && Math::IsNearlyZero(_y, absoluteTolerance) && Math::IsNearlyZero(_z, absoluteTolerance);
     }
 
     ZEN_FORCEINLINE float Vector3f::Distance(const Vector3f& v1, const Vector3f& v2) noexcept
