@@ -346,7 +346,7 @@ namespace zen
     ZEN_FORCEINLINE Vector3f Vector3f::NormalizedUnsafe() const noexcept
     {
         const float invLength{ 1.0f / Length() };
-        ZEN_ASSERT(Math::IsNearlyZero(invLength));
+        ZEN_ASSERT(!Math::IsNearlyZero(invLength));
         return *this * invLength;
     }
 
