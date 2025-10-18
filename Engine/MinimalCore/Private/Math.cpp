@@ -2,6 +2,7 @@
 #include <ZnMinimalCore/Math/Vector4.h>
 #include <ZnMinimalCore/Math/Quaternion.h>
 #include <ZnMinimalCore/Math/Matrix44.h>
+#include <ZnMinimalCore/Math/Transform.h>
 
 namespace zen
 {
@@ -27,4 +28,11 @@ namespace zen
 			Simd::Set(0.0f, 0.0f, 0.0f, 0.0f),
 			Simd::Set(0.0f, 0.0f, 0.0f, 0.0f),
 			Simd::Set(0.0f, 0.0f, 0.0f, 0.0f) };
+
+	const Transform Transform::Identity
+	{
+		Vector3f::Zero,
+		Quaternion::Identity,
+		Vector3f::One
+	};
 }

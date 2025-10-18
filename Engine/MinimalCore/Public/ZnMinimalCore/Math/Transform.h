@@ -35,7 +35,7 @@ namespace zen
 		void SetScale(const Vector3f& scale) noexcept;
 		[[nodiscard]] Matrix44f ToMatrixWithScale() const;
 
-		//static const Transform Identity;
+		/*ZCORE_API*/ static const Transform Identity;
 
 	private:
 		Quaternion _rotation;

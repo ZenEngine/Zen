@@ -20,6 +20,7 @@ namespace zen
 		*/
 		Quaternion(float x, float y, float z, float w) noexcept;
 		Quaternion(const Quaternion& other) noexcept = default;
+		Quaternion& operator=(const Quaternion& other) noexcept = default;
 		Quaternion(Quaternion&& other) noexcept = default;
 		Quaternion& operator=(Quaternion&& other) noexcept = default;
 		~Quaternion() = default;
