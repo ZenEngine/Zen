@@ -73,10 +73,15 @@ namespace zen::Simd
 		return static_cast<Simd4f>(vmvnq_u32(vceqq_f32(v1, v2)));
 	}
 
-	ZEN_FORCEINLINE int Bitmask(Simd4f v)
+	ZEN_FORCEINLINE uint32_t Bitmask(Simd4f v)
 	{
-		// @TODO
-		return 0;
+		static const uint32_t mask_array[4] = { 1, 2, 4, 8 };
+		uint32x4_t mma = vandq_u32(v, vld1q_u32(mask_array));
+		uint32x4_t mmb = vextq_u32(mma, mma, 2);
+		uint32x4_t mmc = vorrq_u32(mma, mmb);
+		uint32x4_t mmd = vextq_u32(mmc, mmc, 3);
+		uint32x4_t mme = vorrq_u32(mmc, mmd);
+		return vgetq_lane_u32(mme, 0);
 	}
 
 	ZEN_FORCEINLINE float GetX(Simd4f v)

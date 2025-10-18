@@ -10,6 +10,14 @@ namespace zen
 	{
 	public:
 		Quaternion() noexcept = default;
+		/**
+		* @brief 各要素を初期化するコンストラクタ
+		*
+		* @param[in] x X成分
+		* @param[in] y Y成分
+		* @param[in] z Z成分
+		* @param[in] w W成分
+		*/
 		Quaternion(float x, float y, float z, float w) noexcept;
 		Quaternion(const Quaternion& other) noexcept = default;
 		Quaternion(Quaternion&& other) noexcept = default;
@@ -20,15 +28,6 @@ namespace zen
 		[[nodiscard]] bool operator==(const Quaternion& q) const noexcept;
 		[[nodiscard]] bool operator!=(const Quaternion& q) const noexcept;
 
-		/**
-		* @brief 各要素を初期化するコンストラクタ
-		*
-		* @param[in] x X成分
-		* @param[in] y Y成分
-		* @param[in] z Z成分
-		* @param[in] w W成分
-		*/
-		Quaternion(float x, float y, float z, float w) noexcept;
 
 		explicit Quaternion(Forceinit_t) noexcept;
 
@@ -56,6 +55,8 @@ namespace zen
 
 		/** 外部回転でZ軸、X軸、Y軸の順で回転を行います。 */
 		[[nodiscard]] static Quaternion FromEulerZXYEx(float xAngleRadian, float yAngleRadian, float zAngleRadian);
+
+		/*ZCORE_API*/ static const Quaternion Identity;
 
 	private:
 

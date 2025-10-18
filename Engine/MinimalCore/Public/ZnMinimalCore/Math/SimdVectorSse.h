@@ -61,9 +61,9 @@ namespace zen::Simd
 		return _mm_cmpneq_ps(v1, v2);
 	}
 
-	ZEN_FORCEINLINE int Bitmask(Simd4f v)
+	ZEN_FORCEINLINE uint32_t Bitmask(Simd4f v)
 	{
-		return _mm_movemask_ps(v);
+		return static_cast<uint32_t>(_mm_movemask_ps(v));
 	}
 
 	ZEN_FORCEINLINE float GetX(Simd4f v)

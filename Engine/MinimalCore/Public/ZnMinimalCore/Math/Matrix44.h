@@ -12,11 +12,18 @@ namespace zen
 	struct alignas(ZEN_VECTOR_ALIGNMENT) Matrix44f final
 	{
 	public:
+		Matrix44f() = default;
+
+		[[nodiscard]] bool operator==(const Matrix44f& m) const noexcept;
+		[[nodiscard]] bool operator!=(const Matrix44f& m) const noexcept;
 
 		static Matrix44f FromRotationX(float angleRadians);
 		static Matrix44f FromRotationY(float angleRadians);
 		static Matrix44f FromRotationZ(float angleRadians);
 		static Matrix44f FromScaleRotationTranslation(const Vector3f& scale, const Quaternion& rotation, const Vector3f& translation);
+
+		/*ZCORE_API*/ static const Matrix44f Identity;
+		/*ZCORE_API*/ static const Matrix44f Zero;
 
 	private:
 		Matrix44f(Simd::Simd4f column0, Simd::Simd4f column1, Simd::Simd4f column2, Simd::Simd4f column3)
@@ -29,6 +36,19 @@ namespace zen
 
 		Simd::Simd4f _columns[4];
 	};
+
+	inline bool Matrix44f::operator==(const Matrix44f& m) const noexcept
+	{
+		return (Simd::Bitmask(Simd::CompareEq(_columns[0], m._columns[0])) == 0x0f) &&
+			(Simd::Bitmask(Simd::CompareEq(_columns[1], m._columns[1])) == 0x0f)&&
+			(Simd::Bitmask(Simd::CompareEq(_columns[2], m._columns[2])) == 0x0f)&&
+			(Simd::Bitmask(Simd::CompareEq(_columns[3], m._columns[3])) == 0x0f);
+	}
+
+	inline bool Matrix44f::operator!=(const Matrix44f& m) const noexcept
+	{
+		return !(*this == m);
+	}
 
 	inline Matrix44f Matrix44f::FromRotationX(float angleRadians)
 	{
