@@ -16,7 +16,7 @@ jobs:
       matrix:
         build_type: [Debug, Release]
         compiler:
-          - { cc: gcc-15, cxx: g++-15 }
+          - { cc: gcc-13, cxx: g++-13 }
           - { cc: clang-15, cxx: clang++-15 }
     env:
       CC: ${{ matrix.compiler.cc }}
