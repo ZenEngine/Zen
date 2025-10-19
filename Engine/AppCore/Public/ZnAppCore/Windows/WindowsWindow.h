@@ -17,7 +17,7 @@ namespace zen
     private:
         LRESULT WindowProcedure(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
 
-        static bool RegisterWindowClass(const HINSTANCE hInstance);
+        static bool RegisterWindowClass(const HINSTANCE hInstance, HICON icon);
         static LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
 
         HWND _windowHandle{};      ///< ウィンドウハンドル

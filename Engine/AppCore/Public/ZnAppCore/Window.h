@@ -13,6 +13,7 @@ namespace zen
         int32_t height{ 720 };
         bool resizable{ true };
         bool maximized{ false };
+        const char8_t* title{ };
     };
 
     class Window

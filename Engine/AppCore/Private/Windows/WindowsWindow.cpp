@@ -1,5 +1,6 @@
 ﻿#include <ZnAppCore/Windows/WindowsWindow.h>
 //#include <ZenCore/Misc/CoreDelegates.hpp>
+#include <string>
 
 namespace zen
 {
@@ -7,9 +8,9 @@ namespace zen
 
     bool WindowsWindow::InitializeWindow(const WindowCreateInfo& createInfo)
     {
-        const HMODULE hInstance{ GetModuleHandle(nullptr) };
+        const HMODULE hInstance{ GetModuleHandleW(nullptr) };
 
-        if (!RegisterWindowClass(hInstance))
+        if (!RegisterWindowClass(hInstance,::LoadIconW(hInstance, IDI_APPLICATION)))
         {
             return false;
         }
@@ -40,10 +41,15 @@ namespace zen
         windowWidth = windowRect.right - windowRect.left;
         windowHeight = windowRect.bottom - windowRect.top;
 
+        const char* title = reinterpret_cast<const char*>(createInfo.title);
+        int titleLength {::MultiByteToWideChar(CP_UTF8, 0, title, -1, nullptr, 0) };
+        std::wstring titleStr(titleLength, L'\0');
+        ::MultiByteToWideChar(CP_UTF8, 0, title, -1, &titleStr[0], titleLength);
+
         const HWND windowHandle{ CreateWindowExW(
             exStyle,
             windowClassName,
-            L"Window",
+            titleStr.c_str(),
             style,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -62,7 +68,7 @@ namespace zen
         }
         _windowHandle = windowHandle;
 
-        ::SetWindowLongPtr(_windowHandle, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+        ::SetWindowLongPtrW(_windowHandle, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
 
         return true;
     }
@@ -117,10 +123,10 @@ namespace zen
         default:
             break;
         }
-        return DefWindowProc(hWnd, message, wParam, lParam);
+        return DefWindowProcW(hWnd, message, wParam, lParam);
     }
 
-    bool WindowsWindow::RegisterWindowClass(const HINSTANCE hInstance)
+    bool WindowsWindow::RegisterWindowClass(const HINSTANCE hInstance, HICON icon)
     {
         if (!hInstance)
         {
@@ -135,7 +141,7 @@ namespace zen
             .cbClsExtra = 0,
             .cbWndExtra = 0,
             .hInstance = hInstance,
-            .hIcon = LoadIconW(hInstance, L"IDI_ICON"),
+            .hIcon = icon,
             .hCursor = nullptr,
             .hbrBackground = nullptr,
             .lpszMenuName = nullptr,
@@ -143,7 +149,7 @@ namespace zen
             .hIconSm = nullptr
         };
 
-        if (!RegisterClassExW(&windowClass))
+        if (!::RegisterClassExW(&windowClass))
         {
             return false;
         }
@@ -156,9 +162,9 @@ namespace zen
         WindowsWindow* const window{
             message == WM_NCCREATE
             ? static_cast<WindowsWindow*>(reinterpret_cast<LPCREATESTRUCT>(lParam)->lpCreateParams)
-            : reinterpret_cast<WindowsWindow*>(GetWindowLongPtr(hWnd, GWLP_USERDATA))
+            : reinterpret_cast<WindowsWindow*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA))
         };
 
-        return DefWindowProc(hWnd, message, wParam, lParam);
+        return DefWindowProcW(hWnd, message, wParam, lParam);
     }
 }
