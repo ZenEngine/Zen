@@ -17,10 +17,10 @@ namespace zen
 		[[nodiscard]] bool operator==(const Matrix44f& m) const noexcept;
 		[[nodiscard]] bool operator!=(const Matrix44f& m) const noexcept;
 
-		static Matrix44f FromRotationX(float angleRadians);
-		static Matrix44f FromRotationY(float angleRadians);
-		static Matrix44f FromRotationZ(float angleRadians);
-		static Matrix44f FromScaleRotationTranslation(const Vector3f& scale, const Quaternion& rotation, const Vector3f& translation);
+		[[nodiscard]] static Matrix44f FromRotationX(float angleRadians);
+		[[nodiscard]] static Matrix44f FromRotationY(float angleRadians);
+		[[nodiscard]] static Matrix44f FromRotationZ(float angleRadians);
+		[[nodiscard]] static Matrix44f FromScaleRotationTranslation(const Vector3f& scale, const Quaternion& rotation, const Vector3f& translation);
 
 		/*ZCORE_API*/ static const Matrix44f Identity;
 		/*ZCORE_API*/ static const Matrix44f Zero;

@@ -6,7 +6,7 @@
 
 namespace zen
 {
-	struct [[nodiscard]] alignas(ZEN_VECTOR_ALIGNMENT) Quaternion final
+	struct alignas(ZEN_VECTOR_ALIGNMENT) Quaternion final
 	{
 	public:
 		Quaternion() noexcept = default;
