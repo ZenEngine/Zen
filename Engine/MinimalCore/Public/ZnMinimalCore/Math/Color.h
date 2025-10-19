@@ -73,8 +73,8 @@ namespace zen
 		[[nodiscard]] uint8_t GetB() const noexcept { return _b; }
 		[[nodiscard]] uint8_t GetA() const noexcept { return _a; }
 
-		[[nodiscard]] constexpr bool operator ==(Color c) noexcept;
-		[[nodiscard]] constexpr bool operator !=(Color c) noexcept;
+		[[nodiscard]] constexpr bool operator ==(const Color& c) const noexcept;
+		[[nodiscard]] constexpr bool operator !=(const Color& c) const noexcept;
 
 	private:
 		union
@@ -122,13 +122,13 @@ namespace zen
 	{
 	}
 
-	inline constexpr bool Color::operator==(Color rhs) noexcept
+	inline constexpr bool Color::operator==(const Color& c) const noexcept
 	{
-		return (std::bit_cast<uint32_t>(*this) == std::bit_cast<uint32_t>(rhs));
+		return (std::bit_cast<uint32_t>(*this) == std::bit_cast<uint32_t>(c));
 	}
 
-	inline constexpr bool Color::operator!=(Color rhs) noexcept
+	inline constexpr bool Color::operator!=(const Color& c) const noexcept
 	{
-		return (std::bit_cast<uint32_t>(*this) != std::bit_cast<uint32_t>(rhs));
+		return (std::bit_cast<uint32_t>(*this) != std::bit_cast<uint32_t>(c));
 	}
 }
