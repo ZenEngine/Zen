@@ -1,4 +1,4 @@
-project(MinimalCore CXX)
+﻿project(MinimalCore CXX)
 
 add_library(MinimalCore STATIC)
 
@@ -7,24 +7,30 @@ if(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
 		PUBLIC
 			ZEN_PLATFORM_WINDOWS=1
 			PLATFORM_HEADER_NAME=Windows
+			ZEN_SIMD_SSE=1
+			UNICODE
+			_UNICODE
 	)
 elseif(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
 	target_compile_definitions(MinimalCore
 		PUBLIC
 			ZEN_PLATFORM_MAC=1
 			PLATFORM_HEADER_NAME=Mac
+			ZEN_SIMD_NEON=1
 	)
 elseif(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
 	target_compile_definitions(MinimalCore
 		PUBLIC
 			ZEN_PLATFORM_LINUX=1
 			PLATFORM_HEADER_NAME=Linux
+			ZEN_SIMD_SSE=1
 	)
 elseif(${CMAKE_SYSTEM_NAME} MATCHES "Android")
 	target_compile_definitions(MinimalCore
 		PUBLIC
 			ZEN_PLATFORM_ANDROID=1
 			PLATFORM_HEADER_NAME=Android
+			ZEN_SIMD_NEON=1
 	)
 endif()
 

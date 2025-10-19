@@ -13,3 +13,9 @@
 		#define ZEN_ASSUME(x)
 	#endif
 #endif
+
+
+#ifndef ZEN_DLLEXPORT
+	#define ZEN_DLLEXPORT
+	#define ZEN_DLLIMPORT
+#endif
