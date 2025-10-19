@@ -7,8 +7,8 @@
 
 namespace zen
 {
-	const Vector2i Vector2i::Zero{ 0.0f, 0.0f };
-	const Vector2i Vector2i::One{ 1.0f, 1.0f };
+	const Vector2i Vector2i::Zero{ 0, 0 };
+	const Vector2i Vector2i::One{ 1, 1 };
 
 	const Vector3f Vector3f::Zero{ 0.0f, 0.0f, 0.0f };
 	const Vector3f Vector3f::One{ 1.0f, 1.0f, 1.0f };
