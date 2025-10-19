@@ -5,7 +5,7 @@
 
 namespace zen
 {
-	struct [[nodiscard]] alignas(ZEN_VECTOR_ALIGNMENT) Vector4f final
+	struct alignas(ZEN_VECTOR_ALIGNMENT) Vector4f final
 	{
 	public:
 		Vector4f() noexcept = default;
