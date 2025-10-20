@@ -2,6 +2,7 @@
 #include "TgaCommon.h"
 #include <ZnImage/Image.h>
 #include <string.h> // for memcpy
+#include <utility>
 
 namespace zen
 {
@@ -20,7 +21,7 @@ namespace zen
 			return static_cast<TgaImageOrigin>((descripter & 0x30) >> 4);
 		}
 
-		inline const std::byte* GetImageData(const TgaHeader* header, std::size_t bufferLength)
+		inline const uint32_t* GetImageData(const TgaHeader* header, std::size_t bufferLength)
 		{
 			if (!header)
 			{
@@ -32,22 +33,21 @@ namespace zen
 				return nullptr;
 			}
 
-			const int64_t colorMapEntryBytes = (header->colorMapSize + 7) / 8;
-			const int64_t colorMapBytes = colorMapEntryBytes * header->colorMapLength;
+			const uint8_t* const IdData = (uint8_t*)header + sizeof(TgaHeader);
+			const uint8_t* const ColorMap = IdData + header->idLength;
+			const uint32_t* const ImageData = (uint32_t*)(ColorMap + (header->colorMapIndex + 4) / 8 * header->colorMapLength);
 
-			const std::size_t offsetToImageData = sizeof(TgaHeader) + header->idLength + colorMapBytes;
+			//if (bufferLength < offsetToImageData)
+			//{
+			//	return nullptr;
+			//}
 
-			if (bufferLength < offsetToImageData)
-			{
-				return nullptr;
-			}
-
-			return reinterpret_cast<const std::byte*>(header) + offsetToImageData;
+			return ImageData;
 		}
 
 		bool TgaReadBgra32(const TgaHeader* header, std::size_t bufferLength, uint32_t* textureData)
 		{
-			const std::byte* const imageData{ GetImageData(header, bufferLength) };
+			const uint32_t* const imageData{ GetImageData(header, bufferLength) };
 			if (!imageData)
 			{
 				return false;
@@ -55,7 +55,7 @@ namespace zen
 
 			for (int32_t y{ 0 }; y < header->imageHeight; ++y)
 			{
-				::memcpy(textureData + header->imageWidth * y, imageData + (header->imageHeight - y - 1), header->imageWidth * 4);
+				::memcpy(textureData + y * header->imageWidth, imageData + (header->imageHeight - y - 1) * header->imageWidth, header->imageWidth * 4);
 			}
 			return true;
 		}
@@ -90,15 +90,15 @@ namespace zen
 		}
 		else if(header->imageType == TgaImageType::Rgb)
 		{
-			if (header->bitPerPixel == 32)
+			if (header->bitsPerPixel == 32)
 			{
 				success = TgaReadBgra32(header, compressedData.size(), reinterpret_cast<uint32_t*>(rawData.data()));
 			}
-			else if (header->bitPerPixel == 24)
+			else if (header->bitsPerPixel == 24)
 			{
 				// BGRからRGBA8に変換する。
 			}
-			else if (header->bitPerPixel == 16)
+			else if (header->bitsPerPixel == 16)
 			{
 				// A1R5G5B5からRGBA8に変換する。
 			}
@@ -112,6 +112,7 @@ namespace zen
 		const TgaImageOrigin origin{ ImageDescToImageOrigin(header->descripter) };
 
 		image = Image(header->imageWidth, header->imageHeight, RawImageFormat::Rgba8);
+		image.raw = std::move(rawData);
 		return true;
 	}
 }

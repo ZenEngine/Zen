@@ -64,7 +64,7 @@ namespace zen
 		uint16_t imageOriginY;			///< Y方向原点
 		uint16_t imageWidth;			///< 画像の幅
 		uint16_t imageHeight;			///< 画像の高さ
-		uint8_t bitPerPixel;			///< 画像の深度
+		uint8_t bitsPerPixel;			///< 画像の深度
 		uint8_t descripter;				///< ディスクリプタ
 	};
 	static_assert(sizeof(TgaHeader) == 18);

@@ -1,10 +1,11 @@
 ﻿#pragma once
 #include <ZnMinimalCore/Color.h>
 #include <ZnMinimalCore/Span.h>
+#include <ZnMinimalCore/AssertionMacros.h>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
-#include <cassert>
+
 
 namespace zen
 {
@@ -40,6 +41,10 @@ namespace zen
 		Image& operator=(const Image&) = default;
 
 		Image(int32_t width, int32_t height, int32_t numSlices, RawImageFormat format)
+			: _width{ width }
+			, _height{ height }
+			, _numSlices{ numSlices }
+			, _format{ format }
 		{
 		}
 
@@ -60,58 +65,59 @@ namespace zen
 
 		std::span<uint8_t> AsG8()
 		{
-			assert(_format == RawImageFormat::G8);
-			return { reinterpret_cast<uint8_t*>(_raw.data()), _raw.size() };
+			ZEN_EXPECTS(_format == RawImageFormat::G8);
+			return { reinterpret_cast<uint8_t*>(raw.data()), raw.size() };
 		}
 
 
 		std::span<const uint8_t> AsG8() const
 		{
-			assert(_format == RawImageFormat::G8);
-			return { reinterpret_cast<const uint8_t*>(_raw.data()), _raw.size() };
+			ZEN_EXPECTS(_format == RawImageFormat::G8);
+			return { reinterpret_cast<const uint8_t*>(raw.data()), raw.size() };
 		}
 
 		std::span<uint16_t> AsG16()
 		{
-			assert(_format == RawImageFormat::G16);
-			return { reinterpret_cast<uint16_t*>(_raw.data()), _raw.size() / sizeof(uint16_t) };
+			ZEN_EXPECTS(_format == RawImageFormat::G16);
+			return { reinterpret_cast<uint16_t*>(raw.data()), raw.size() / sizeof(uint16_t) };
 		}
 
 		std::span<const uint16_t> AsG16() const
 		{
-			assert(_format == RawImageFormat::G16);
-			return { reinterpret_cast<const uint16_t*>(_raw.data()), _raw.size() / sizeof(uint16_t) };
+			ZEN_EXPECTS(_format == RawImageFormat::G16);
+			return { reinterpret_cast<const uint16_t*>(raw.data()), raw.size() / sizeof(uint16_t) };
 		}
 
 		std::span<Color> AsRgba8()
 		{
-			assert(_format == RawImageFormat::Rgba8);
-			return { reinterpret_cast<Color*>(_raw.data()), _raw.size() / sizeof(Color) };
+			ZEN_EXPECTS(_format == RawImageFormat::Rgba8);
+			return { reinterpret_cast<Color*>(raw.data()), raw.size() / sizeof(Color) };
 		}
 
 		std::span<const Color> AsRgba8() const
 		{
-			assert(_format == RawImageFormat::Rgba8);
-			return { reinterpret_cast<const Color*>(_raw.data()), _raw.size() / sizeof(Color) };
+			ZEN_EXPECTS(_format == RawImageFormat::Rgba8);
+			return { reinterpret_cast<const Color*>(raw.data()), raw.size() / sizeof(Color) };
 		}
 
 		std::span<LinearColor> AsRgba32f()
 		{
-			assert(_format == RawImageFormat::Rgba32f);
-			return { reinterpret_cast<LinearColor*>(_raw.data()), _raw.size() / sizeof(LinearColor) };
+			ZEN_EXPECTS(_format == RawImageFormat::Rgba32f);
+			return { reinterpret_cast<LinearColor*>(raw.data()), raw.size() / sizeof(LinearColor) };
 		}
 
 		std::span<const LinearColor> AsRgba32f() const
 		{
-			assert(_format == RawImageFormat::Rgba32f);
-			return { reinterpret_cast<const LinearColor*>(_raw.data()), _raw.size() / sizeof(LinearColor) };
+			ZEN_EXPECTS(_format == RawImageFormat::Rgba32f);
+			return { reinterpret_cast<const LinearColor*>(raw.data()), raw.size() / sizeof(LinearColor) };
 		}
+
+		std::vector<std::byte> raw{};
 
 	private:
 		int32_t _width{};
 		int32_t _height{};
 		int32_t _numSlices{};
 		RawImageFormat  _format{ RawImageFormat::Rgba8 };
-		std::vector<std::byte> _raw{};
 	};
 }

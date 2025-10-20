@@ -1,7 +1,8 @@
 ﻿#include <ZnImage/ImageUtils.h>
 #include <ZnMinimalCore/Misc/FileHelper.h>
 #include <ZnImage/Image.h>
-
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
 int main()
 {
 	using namespace zen;
@@ -10,6 +11,8 @@ int main()
 	{
 		Image img{};
 		ImageUtils::DecompressImage(compressedData, ImageFormat::Tga, img);
+
+		stbi_write_png("utc32.png", img.GetWidth(), img.GetHeight(), 4, (void*)img.raw.data(), 0);
 	}
 
 	return 0;
