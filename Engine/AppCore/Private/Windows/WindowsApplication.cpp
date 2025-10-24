@@ -8,6 +8,11 @@ namespace zen
         return new WindowsApplication();
     }
 
+    void WindowsApplication::Exec()
+    {
+
+    }
+
     void WindowsApplication::PumpEvents()
     {
         MSG message{};

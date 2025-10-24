@@ -55,7 +55,7 @@ namespace zen
 		[[nodiscard]] ZEN_FORCEINLINE float Round(float x) { return std::round(x); }
 		[[nodiscard]] ZEN_FORCEINLINE float Floor(float x) noexcept { return std::floor(x); }
 
-		[[nodiscard]] ZEN_FORCEINLINE float Sign(float x) noexcept { return (x > 0.0f) - (x < 0.0f); }
+		[[nodiscard]] ZEN_FORCEINLINE bool Sign(float x) noexcept { return (x > 0.0f) - (x < 0.0f); }
 
 		[[nodiscard]] ZEN_FORCEINLINE constexpr float RadiansToDegrees(float radians) noexcept
 		{
