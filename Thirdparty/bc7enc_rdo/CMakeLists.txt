@@ -1,7 +1,6 @@
-﻿cmake_minimum_required(VERSION 3.14)
+﻿project(bc7enc)
 
-project(bc7enc)
-
+cmake_minimum_required(VERSION 2.8)
 option(BUILD_X64 "build 64-bit" TRUE)
 option(SUPPORT_BC7E "support BC7E (requires ispc)" FALSE)
 
@@ -76,7 +75,7 @@ set (BC7ENC_SRC_LIST ${COMMON_SRC_LIST}
 	bc7decomp.h
 	lodepng.cpp	
 	lodepng.h
-	test.cpp
+	#test.cpp
 	rgbcx.cpp
 	rgbcx.h
 	rgbcx_table4.h
@@ -93,17 +92,17 @@ set (BC7ENC_SRC_LIST ${COMMON_SRC_LIST}
 	)
 
 if (NOT SUPPORT_BC7E)
-		add_executable(bc7enc ${BC7ENC_SRC_LIST})
+		add_library(bc7enc ${BC7ENC_SRC_LIST})
 else()
 	if (NOT MSVC)
-		add_executable(bc7enc ${BC7ENC_SRC_LIST} ${CMAKE_SOURCE_DIR}/bc7e.o ${CMAKE_SOURCE_DIR}/bc7e_avx.o ${CMAKE_SOURCE_DIR}/bc7e_avx2.o ${CMAKE_SOURCE_DIR}/bc7e_sse2.o ${CMAKE_SOURCE_DIR}/bc7e_sse4.o)
+		add_library(bc7enc ${BC7ENC_SRC_LIST} ${CMAKE_SOURCE_DIR}/bc7e.o ${CMAKE_SOURCE_DIR}/bc7e_avx.o ${CMAKE_SOURCE_DIR}/bc7e_avx2.o ${CMAKE_SOURCE_DIR}/bc7e_sse2.o ${CMAKE_SOURCE_DIR}/bc7e_sse4.o)
 	else()
-		add_executable(bc7enc ${BC7ENC_SRC_LIST} ${CMAKE_SOURCE_DIR}/bc7e.obj ${CMAKE_SOURCE_DIR}/bc7e_avx.obj ${CMAKE_SOURCE_DIR}/bc7e_avx2.obj ${CMAKE_SOURCE_DIR}/bc7e_sse2.obj ${CMAKE_SOURCE_DIR}/bc7e_sse4.obj)
+		add_library(bc7enc ${BC7ENC_SRC_LIST} ${CMAKE_SOURCE_DIR}/bc7e.obj ${CMAKE_SOURCE_DIR}/bc7e_avx.obj ${CMAKE_SOURCE_DIR}/bc7e_avx2.obj ${CMAKE_SOURCE_DIR}/bc7e_sse2.obj ${CMAKE_SOURCE_DIR}/bc7e_sse4.obj)
 	endif()
 endif()
 
 if (NOT MSVC)
-	target_link_libraries(bc7enc m)
+	#target_link_libraries(bc7enc m)
 endif()
 
 
