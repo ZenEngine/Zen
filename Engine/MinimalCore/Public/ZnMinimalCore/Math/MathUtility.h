@@ -68,5 +68,12 @@ namespace zen
 		}
 
 		[[nodiscard]] ZEN_FORCEINLINE bool IsNearlyZero(float x, float absoluteTolerance = KindaSmallNumber) { return Math::Abs(x) <= absoluteTolerance; }
+
+		[[nodiscard]] ZEN_FORCEINLINE uint32_t FloorLog2(uint32_t x) 
+		{
+			// @TODO :最適化
+			// _BitScanReverse()で高速化できる。
+			return static_cast<uint32_t>(std::floor(std::log2(x)));
+		}
 	}
 }
