@@ -4,7 +4,7 @@ namespace zen
 {
 	enum class TgaImageType : uint8_t
 	{
-		NoData = 0x00,          ///< イメージなし
+		NoData = 0x00,          ///< 画像データが存在しない
 		IndexColor = 0x01,		///< インデックスカラー(8bit,非圧縮)
 		Rgb = 0x02,             ///< フルカラー(24bit,非圧縮)
 		Gray = 0x03,            ///< グレー(非圧縮)
@@ -55,16 +55,16 @@ namespace zen
 	struct TgaHeader final
 	{
 		uint8_t idLength;				///< イメージIDに含まれるバイト数。ゼロの場合はイメージを含まない。
-		uint8_t colorMapType;			///< カラーマップタイプ。0 or 1
-		TgaImageType imageType;			///< 画像タイプ
-		uint16_t colorMapIndex;			///< カラーマップ
-		uint16_t colorMapLength;		///< マップの長さ
-		uint8_t colorMapSize;			///< カラーマップの深度
+		uint8_t colorMapType;			///< カラーマップが含まれているかどうか。0 or 1
+		uint8_t imageType;			    ///< 画像タイプ
+		uint16_t colorMapIndex;			///< カラーマップエントリの最初のインデックス
+		uint16_t colorMapLength;		///< カラーマップのエントリの合計数
+		uint8_t colorMapEntrySize;		///< カラーマップのエントリ辺りのビット数
 		uint16_t imageOriginX;			///< X方向原点
 		uint16_t imageOriginY;			///< Y方向原点
 		uint16_t imageWidth;			///< 画像の幅
 		uint16_t imageHeight;			///< 画像の高さ
-		uint8_t bitsPerPixel;			///< 画像の深度
+		uint8_t bitsPerPixel;			///< ピクセル当たりのビット数
 		uint8_t descripter;				///< ディスクリプタ
 	};
 	static_assert(sizeof(TgaHeader) == 18);
