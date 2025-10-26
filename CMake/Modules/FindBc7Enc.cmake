@@ -1,0 +1,26 @@
+﻿find_path(BC7ENC_INCLUDE_DIR
+    NAMES bc7enc.h
+    HINTS ${BC7ENC_SEARCH_DIRS}
+    PATH_SUFFIXES Include
+)
+
+find_library(BC7ENC_LIBRARY
+    NAMES bc7enc.lib
+    HINTS ${BC7ENC_SEARCH_DIRS}
+    PATH_SUFFIXES Lib/Win
+)
+
+include(FindPackageHandleStandardArgs)
+find_package_handle_standard_args(BC7ENC
+    REQUIRED_VARS BC7ENC_LIBRARY BC7ENC_INCLUDE_DIR
+    FAIL_MESSAGE "Could not find Bc7Enc library"
+)
+
+if(BC7ENC_FOUND AND NOT TARGET BC7ENC::BC7ENC)
+    add_library(BC7ENC::BC7ENC STATIC IMPORTED)
+    set_target_properties(BC7ENC::BC7ENC PROPERTIES
+        IMPORTED_LINK_INTERFACE_LANGUAGES "CXX"
+        IMPORTED_LOCATION "${BC7ENC_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${BC7ENC_INCLUDE_DIR}"
+    )
+endif()

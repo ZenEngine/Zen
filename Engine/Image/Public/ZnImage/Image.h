@@ -9,7 +9,7 @@
 
 namespace zen
 {
-
+	class Image;
 	enum class RawImageFormat
 	{
 		G8,
@@ -19,18 +19,28 @@ namespace zen
 		Rgba32f,
 	};
 
-	enum class GammaSpace
+	enum class GammaSpace : uint8_t
 	{
 		Linear,
+		Pow22,
+		Srgb,
 	};
 
 	class ImageView
 	{
 	public:
 		ImageView() = default;
+		ImageView(const Image& image);
+
+		const std::byte* GetData() const { return _rawData; }
+		std::size_t GetSize() const { return _rawDataSize; }
 
 	private:
-
+		int32_t _width{};
+		int32_t _height{};
+		RawImageFormat  _format{ RawImageFormat::Rgba8 };
+		const std::byte* _rawData{};
+		std::size_t _rawDataSize{};
 	};
 
 	class Image
@@ -112,6 +122,9 @@ namespace zen
 			return { reinterpret_cast<const LinearColor*>(raw.data()), raw.size() / sizeof(LinearColor) };
 		}
 
+		RawImageFormat GetImageFormat() const { return _format; }
+		GammaSpace GetGammaSpace() const { return _gammaSpace; }
+
 		std::vector<std::byte> raw{};
 
 	private:
@@ -119,5 +132,15 @@ namespace zen
 		int32_t _height{};
 		int32_t _numSlices{};
 		RawImageFormat  _format{ RawImageFormat::Rgba8 };
+		GammaSpace _gammaSpace{};
 	};
+
+	inline ImageView::ImageView(const Image& image)
+	{
+		_width = image.GetWidth();
+		_height = image.GetHeight();
+		_format = image.GetImageFormat();
+		_rawData = image.raw.data();
+		_rawDataSize = image.raw.size();
+	}
 }

@@ -26,6 +26,7 @@ target_compile_features(ImageTest PRIVATE cxx_std_20)
 target_link_libraries(ImageTest
 	PUBLIC
 		Image
+		TextureCompressorDxt
 )
 
 source_group(

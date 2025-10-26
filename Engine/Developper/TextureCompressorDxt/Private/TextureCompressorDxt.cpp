@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <cstddef>
 
+
+
 namespace zen
 {
 	struct TextureCookSettings
@@ -59,7 +61,6 @@ namespace zen
 	public:
 		NvttSpanOutputHandler()
 		{
-
 		}
 
 		void beginImage([[maybe_unused]] int size, 
@@ -116,6 +117,8 @@ namespace zen
 			compressionOptions.setFormat(ToNvttFormat(format, isNormalMap));
 
 			nvtt::Surface image;
+
+
 			image.setImage(nvtt::InputFormat::InputFormat_BGRA_8UB, width, height, 1, sourceData);
 			image.setWrapMode(nvtt::WrapMode_Mirror);
 
@@ -140,6 +143,7 @@ namespace zen
 	}
 	void TextureCompressorNvtt::CompressImage(const Image& inImage)
 	{
+
 		Image image;
 		// CopyTO
 		CompressImageUsingNvtt

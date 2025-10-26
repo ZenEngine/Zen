@@ -32,11 +32,16 @@ target_compile_features(TextureCompressorDxt PRIVATE cxx_std_20)
 
 set(NVTT_SEARCH_DIRS "${ZEN_THIRDPARTY_PATH}/nvtt")
 find_package(NVTT REQUIRED)
+
+set(NVTT_SEARCH_DIRS "${ZEN_THIRDPARTY_PATH}/bc7enc_rdo")
+find_package(BC7ENC REQUIRED)
+
 target_link_libraries(TextureCompressorDxt 
 	PRIVATE 
 		NVTT::NVTT
 		MinimalCore
 		Image
+		BC7ENC::BC7ENC
 )
 
 target_include_directories(TextureCompressorDxt
