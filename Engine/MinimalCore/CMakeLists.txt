@@ -8,6 +8,8 @@ if(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
 			ZEN_PLATFORM_WINDOWS=1
 			PLATFORM_HEADER_NAME=Windows
 			ZEN_SIMD_SSE=1
+			UNICODE
+			_UNICODE
 	)
 elseif(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
 	target_compile_definitions(MinimalCore
