@@ -38,6 +38,7 @@ namespace zen
 		static LinearColor FromSrgb(const Color& srgbColor);
 
 	private:
+		static float SrgbToLinearTable[256];
 		union
 		{
 			struct

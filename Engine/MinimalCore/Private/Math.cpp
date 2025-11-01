@@ -42,7 +42,7 @@ namespace zen
 	};
 
 
-    static constexpr float sRGBToLinearTable[256] = {
+    float LinearColor::SrgbToLinearTable[256] = {
         0.0f, 0.000303526983549f, 0.000607053967098f, 0.000910580950647f, 0.001214107934195f, 0.001517634917744f, 0.001821161901293f, 0.002124688884842f,
         0.002428215868391f, 0.002731742851940f, 0.003035269835488f, 0.003346535763899f, 0.003676507324047f, 0.004024717018496f, 0.004391442037410f, 0.004776953480694f,
         0.005181516702338f, 0.005605391624203f, 0.006048833022857f, 0.006512090792594f, 0.006995410187265f, 0.007499032043226f, 0.008023192985385f, 0.008568125618069f,
@@ -80,6 +80,6 @@ namespace zen
     LinearColor LinearColor::FromSrgb(const Color& srgbColor)
     {
         constexpr float factor{ 1.0f / 255.0f };
-        return LinearColor{ sRGBToLinearTable[srgbColor.GetR()], sRGBToLinearTable[srgbColor.GetG()], sRGBToLinearTable[srgbColor.GetB()], srgbColor.GetA() * factor };
+        return LinearColor{ SrgbToLinearTable[srgbColor.GetR()], SrgbToLinearTable[srgbColor.GetG()], SrgbToLinearTable[srgbColor.GetB()], srgbColor.GetA() * factor };
     }
 }
