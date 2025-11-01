@@ -2,6 +2,11 @@
 #include <ZnMinimalCore/Platform.h>
 #include <cmath>
 #include <numbers>
+#include <bit>
+
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 
 namespace zen
 {
@@ -68,5 +73,17 @@ namespace zen
 		}
 
 		[[nodiscard]] ZEN_FORCEINLINE bool IsNearlyZero(float x, float absoluteTolerance = KindaSmallNumber) { return Math::Abs(x) <= absoluteTolerance; }
+
+		[[nodiscard]] ZEN_FORCEINLINE uint32_t FloorLog2(uint32_t x) 
+		{
+#if defined(ZEN_COMPILER_MSVC)
+			unsigned long index;
+			return ::_BitScanReverse(&index, x) ? index : 0;
+			
+#elif defined(ZEN_COMPILER_GCC) || defined(ZEN_COMPILER_CLANG)
+
+			return 31 - __builtin_clz(x | 1);
+#endif
+		}
 	}
 }

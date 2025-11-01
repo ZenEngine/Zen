@@ -6,6 +6,7 @@
 
 namespace zen
 {
+	struct Color;
 	struct alignas(ZEN_VECTOR_ALIGNMENT) LinearColor final
 	{
 	public:
@@ -34,7 +35,10 @@ namespace zen
 		[[nodiscard]] bool operator==(const LinearColor& c) const noexcept;
 		[[nodiscard]] bool operator!=(const LinearColor& c) const noexcept;
 
+		static LinearColor FromSrgb(const Color& srgbColor);
+
 	private:
+		static float SrgbToLinearTable[256];
 		union
 		{
 			struct
