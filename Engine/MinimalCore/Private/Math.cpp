@@ -77,6 +77,25 @@ namespace zen
         0.938685728457888f, 0.947306536733200f, 0.955973353249286f, 0.964686247894465f, 0.973445290398413f, 0.982250550333117f, 0.991102097113830f, 1.0f
     };
 
+    Color LinearColor::ToColorSrgb()
+    {
+        float tempR{ Math::Saturate(GetR()) };
+        float tempG{ Math::Saturate(GetG()) };
+        float tempB{ Math::Saturate(GetB()) };
+
+        tempR = tempR <= 0.0031308f ? tempR * 12.92f : 1.055f * Math::Pow(tempR, 1.0f / 2.4f) - 0.055f;
+        tempG = tempG <= 0.0031308f ? tempG * 12.92f : 1.055f * Math::Pow(tempG, 1.0f / 2.4f) - 0.055f;
+        tempB = tempB <= 0.0031308f ? tempB * 12.92f : 1.055f * Math::Pow(tempB, 1.0f / 2.4f) - 0.055f;
+
+        return Color
+        {
+            static_cast<uint8_t>(tempR * 255.0f + 0.5f),
+            static_cast<uint8_t>(tempG * 255.0f + 0.5f),
+            static_cast<uint8_t>(tempB * 255.0f + 0.5f),
+            static_cast<uint8_t>(Math::Saturate(GetA()) * 255.0f + 0.5f)
+        };
+    }
+
     LinearColor LinearColor::FromSrgb(const Color& srgbColor)
     {
         constexpr float factor{ 1.0f / 255.0f };
