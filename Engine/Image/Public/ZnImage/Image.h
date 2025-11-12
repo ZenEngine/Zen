@@ -1,5 +1,5 @@
 ﻿#pragma once
-#include <ZnMinimalCore/Color.h>
+#include <ZnMinimalCore/Math/Color.h>
 #include <ZnMinimalCore/Span.h>
 #include <ZnMinimalCore/AssertionMacros.h>
 #include <cstddef>
@@ -26,14 +26,48 @@ namespace zen
 		Srgb,
 	};
 
+	class ImageView2D
+	{
+	public:
+		[[nodiscard]] int32_t GetWidth() const { return _width; }
+		[[nodiscard]] int32_t GetHeight() const { return _height; }
+
+		std::span<const LinearColor> AsRgba32f() const
+		{
+			ZEN_EXPECTS(_format == RawImageFormat::Rgba32f);
+			return { reinterpret_cast<const LinearColor*>(_rawData), _rawDataSize / sizeof(LinearColor) };
+		}
+
+		LinearColor& GetPixels(int32_t x, int32_t y)
+		{
+			return *(reinterpret_cast<LinearColor*>(_rawData) + y * _width + x);
+		}
+
+		const LinearColor& GetPixels(int32_t x, int32_t y) const
+		{
+			return *(reinterpret_cast<const LinearColor*>(_rawData) + y * _width + x);
+		}
+
+	private:
+		int32_t _width{};
+		int32_t _height{};
+		RawImageFormat  _format{ RawImageFormat::Rgba8 };
+		std::byte* _rawData{};
+		std::size_t _rawDataSize{};
+	};
+
 	class ImageView
 	{
 	public:
 		ImageView() = default;
 		ImageView(const Image& image);
 
+		[[nodiscard]] int32_t GetWidth() const { return _width; }
+		[[nodiscard]] int32_t GetHeight() const { return _height; }
 		const std::byte* GetData() const { return _rawData; }
 		std::size_t GetSize() const { return _rawDataSize; }
+
+		ImageView2D GetSlice(int32_t sliceIndex) const;
 
 	private:
 		int32_t _width{};
@@ -42,6 +76,7 @@ namespace zen
 		const std::byte* _rawData{};
 		std::size_t _rawDataSize{};
 	};
+
 
 	class Image
 	{
