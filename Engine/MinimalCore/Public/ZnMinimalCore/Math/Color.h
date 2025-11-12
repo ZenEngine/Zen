@@ -32,10 +32,16 @@ namespace zen
 		[[nodiscard]] float GetB() const noexcept { return _b; }
 		[[nodiscard]] float GetA() const noexcept { return _a; }
 
+		const float& Component(int32_t index) const { return _rgba[index]; }
+		float& Component(int32_t index) { return _rgba[index]; }
+
 		[[nodiscard]] bool operator==(const LinearColor& c) const noexcept;
 		[[nodiscard]] bool operator!=(const LinearColor& c) const noexcept;
 
+		[[nodiscard]] Color ToColorSrgb();
 		static LinearColor FromSrgb(const Color& srgbColor);
+
+		static constexpr int32_t NumComponents{ 4 };
 
 	private:
 		static float SrgbToLinearTable[256];
@@ -67,18 +73,20 @@ namespace zen
 		[[nodiscard]]
 		constexpr Color(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) noexcept;
 
-		void SetR(uint8_t r) noexcept { _r = r; }
-		void SetG(uint8_t g) noexcept { _g = g; }
-		void SetB(uint8_t b) noexcept { _b = b; }
-		void SetA(uint8_t a) noexcept { _a = a; }
+		constexpr void SetR(uint8_t r) noexcept { _r = r; }
+		constexpr void SetG(uint8_t g) noexcept { _g = g; }
+		constexpr void SetB(uint8_t b) noexcept { _b = b; }
+		constexpr void SetA(uint8_t a) noexcept { _a = a; }
 
-		[[nodiscard]] uint8_t GetR() const noexcept { return _r; }
-		[[nodiscard]] uint8_t GetG() const noexcept { return _g; }
-		[[nodiscard]] uint8_t GetB() const noexcept { return _b; }
-		[[nodiscard]] uint8_t GetA() const noexcept { return _a; }
+		[[nodiscard]] constexpr uint8_t GetR() const noexcept { return _r; }
+		[[nodiscard]] constexpr uint8_t GetG() const noexcept { return _g; }
+		[[nodiscard]] constexpr uint8_t GetB() const noexcept { return _b; }
+		[[nodiscard]] constexpr uint8_t GetA() const noexcept { return _a; }
 
 		[[nodiscard]] constexpr bool operator ==(const Color& c) const noexcept;
 		[[nodiscard]] constexpr bool operator !=(const Color& c) const noexcept;
+
+		static constexpr int32_t NumComponents{ 4 };
 
 	private:
 		union
@@ -90,7 +98,7 @@ namespace zen
 				uint8_t _b;	///< 青成分
 				uint8_t _a;	///< 透明度
 			};
-			uint8_t _rgba[4];
+			uint8_t _elements[4];
 		};
 	};
 	static_assert(std::endian::native == std::endian::little, "Only little-endian supported");
