@@ -6,6 +6,16 @@ namespace zen::Simd
 {
 	using Simd4f = __m128;
 
+	ZEN_FORCEINLINE Simd4f Load(const float* ptr)
+	{
+		return _mm_loadu_ps(const_cast<float*>(ptr));
+	}
+
+	ZEN_FORCEINLINE void Store(float* ptr, Simd4f v)
+	{
+		_mm_storeu_ps(ptr, v);
+	}
+
 	ZEN_FORCEINLINE Simd4f SetZero()
 	{
 		return _mm_setzero_ps();

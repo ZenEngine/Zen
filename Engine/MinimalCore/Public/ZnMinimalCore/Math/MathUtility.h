@@ -3,6 +3,7 @@
 #include <cmath>
 #include <numbers>
 #include <bit>
+#include <algorithm>
 
 #if defined(_MSC_VER)
 #include <intrin.h>
@@ -70,6 +71,16 @@ namespace zen
 		[[nodiscard]] ZEN_FORCEINLINE constexpr float DegreesToRadians(float degrees) noexcept
 		{
 			return degrees * (Pi / 180.f);
+		}
+
+		[[nodiscard]] ZEN_FORCEINLINE constexpr float Saturate(const float v)
+		{
+			return std::clamp(v, 0.0f, 1.0f);
+		}
+
+		[[nodiscard]] ZEN_FORCEINLINE constexpr double Saturate(const double v)
+		{
+			return std::clamp(v, 0.0, 1.0);
 		}
 
 		[[nodiscard]] ZEN_FORCEINLINE bool IsNearlyZero(float x, float absoluteTolerance = KindaSmallNumber) { return Math::Abs(x) <= absoluteTolerance; }
