@@ -36,6 +36,7 @@ target_include_directories(Image
 target_link_libraries(Image
 	PUBLIC
 		MinimalCore
+		#OpenEXR::OpenEXR
 )
 
 source_group(

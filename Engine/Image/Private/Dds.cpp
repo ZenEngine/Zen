@@ -44,7 +44,8 @@ namespace zen
 		// ミップをコピー
 		for (const DdsMipmapView& mip : _mips)
 		{
-			output.append_range(std::span<std::byte>(mip.data, mip.dataSizeInBytes));
+			// @TODO
+			//output.append_range(std::span<std::byte>(mip.data, mip.dataSizeInBytes));
 		}
 	}
 

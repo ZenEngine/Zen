@@ -59,7 +59,9 @@ namespace zen
 	class NvttSpanOutputHandler : public nvtt::OutputHandler
 	{
 	public:
-		NvttSpanOutputHandler()
+		NvttSpanOutputHandler(std::span<std::byte> buffer)
+			: _buffer{ buffer }
+			, _currentPos{ 0 }
 		{
 		}
 
@@ -74,14 +76,22 @@ namespace zen
 
 		bool writeData(const void* data, int size) override
 		{
-			if (size < 0)
+			if (!data)
 			{
 				return false;
 			}
+
+			// @TODO Check range
+			::memcpy(_buffer.data() + _currentPos, data, size);
+			_currentPos += size;
 			return true;
 		}
 
 		void endImage() override {}
+
+	private:
+		std::span<std::byte> _buffer;
+		std::ptrdiff_t _currentPos;
 	};
 
 	class NvttErrorHandler : public nvtt::ErrorHandler
@@ -106,22 +116,25 @@ namespace zen
 			int32_t height,
 			bool sRGB,
 			bool isNormalMap,
-			bool preview = false)
+			bool preview,
+			std::vector<std::byte>& outCompressedData)
 		{
-			nvtt::Context context{};
+			constexpr bool enableCuda = false;
+			nvtt::Context context(enableCuda);
+
 			nvtt::CompressionOptions compressionOptions{};
 
 			nvtt::OutputOptions outputOptions{};
-
+			
 			compressionOptions.setQuality(preview ? nvtt::Quality_Fastest : nvtt::Quality_Production);
 			compressionOptions.setFormat(ToNvttFormat(format, isNormalMap));
 
 			nvtt::Surface image;
 
-
 			image.setImage(nvtt::InputFormat::InputFormat_BGRA_8UB, width, height, 1, sourceData);
 			image.setWrapMode(nvtt::WrapMode_Mirror);
 
+			
 			if (isNormalMap)
 			{
 				compressionOptions.setColorWeights(1.0f, 1.0f, 0.0f);
@@ -132,9 +145,11 @@ namespace zen
 			}
 
 			//nvtt::OutputOptions outputOptions{};
-			context.enableCudaAcceleration(true);
 
+			// DDSのHeaderは不要。
 			outputOptions.setOutputHeader(false);
+
+			// ファイルではなく、メモリに書き込んでもらう。
 			//outputOptions.setOutputHandler();
 			//outputOptions.setErrorHandler();
 
@@ -143,8 +158,8 @@ namespace zen
 	}
 	void TextureCompressorNvtt::CompressImage(const Image& inImage)
 	{
-
 		Image image;
+		std::vector<std::byte> raw{};
 		// CopyTO
 		CompressImageUsingNvtt
 		(
@@ -153,7 +168,9 @@ namespace zen
 			image.GetWidth(),
 			image.GetHeight(),
 			true,
-			false
+			false,
+			false,
+			raw
 		);
 	}
 }

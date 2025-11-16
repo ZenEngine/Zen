@@ -33,3 +33,10 @@ source_group(
     TREE "${CMAKE_CURRENT_SOURCE_DIR}"
     FILES ${PRIVATE_SOURCES}
 )
+
+add_custom_command(TARGET ImageTest POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<$<BOOL:$<TARGET_RUNTIME_DLLS:ImageTest>>:$<TARGET_RUNTIME_DLLS:ImageTest>>
+        $<TARGET_FILE_DIR:ImageTest>
+    COMMAND_EXPAND_LISTS
+)
