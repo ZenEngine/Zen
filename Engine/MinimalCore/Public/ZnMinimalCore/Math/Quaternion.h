@@ -160,9 +160,17 @@ namespace zen
 	{
 		const float sx = 2.0f * (_x * _w - _y * _z);
 		const float ww{ _w * _w };
-		const float clampedSx = (sx < -1.0f) ? -1.0f : ((sx > 1.0f) ? 1.0f : sx);
+		float clampedSx = sx;
+		if (clampedSx < -1.0f)
+		{
+			clampedSx = -1.0f;
+		}
+		else if (clampedSx > 1.0f)
+		{
+			clampedSx = 1.0f;
+		}
 
-		if (Math::Abs(sx) < 0.99999f)
+		if (Math::Abs(clampedSx) < 0.99999f)
 		{
 			return {
 				Math::Asin(clampedSx),
