@@ -1,2 +1,0 @@
-/usr/bin/ar qc ../../lib/libMinimalCore.a CMakeFiles/MinimalCore.dir/Private/Android/AndroidPlatformEnviroment.cpp.o CMakeFiles/MinimalCore.dir/Private/Debug.cpp.o CMakeFiles/MinimalCore.dir/Private/Linux/LinuxPlatformEnviroment.cpp.o CMakeFiles/MinimalCore.dir/Private/Mac/MacPlatformEnviroment.cpp.o CMakeFiles/MinimalCore.dir/Private/Windows/WindowsPlatformEnviroment.cpp.o
-/usr/bin/ranlib ../../lib/libMinimalCore.a

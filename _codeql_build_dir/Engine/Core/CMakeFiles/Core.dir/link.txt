@@ -1,2 +1,0 @@
-/usr/bin/ar qc ../../lib/libCore.a CMakeFiles/Core.dir/Private/FileManager.cpp.o CMakeFiles/Core.dir/Private/FileProviderManager.cpp.o CMakeFiles/Core.dir/Private/Io/FileHelper.cpp.o CMakeFiles/Core.dir/Private/Io/InputFileStream.cpp.o CMakeFiles/Core.dir/Private/Logging.cpp.o CMakeFiles/Core.dir/Private/Object/AssetBundleHeader.cpp.o CMakeFiles/Core.dir/Private/ObjectHashTables.cpp.o
-/usr/bin/ranlib ../../lib/libCore.a
