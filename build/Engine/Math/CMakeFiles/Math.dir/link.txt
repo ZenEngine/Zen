@@ -1,0 +1,2 @@
+/usr/bin/ar qc ../../lib/libMath.a CMakeFiles/Math.dir/Private/Math.cpp.o
+/usr/bin/ranlib ../../lib/libMath.a

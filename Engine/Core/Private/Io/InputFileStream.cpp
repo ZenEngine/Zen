@@ -18,25 +18,40 @@ namespace zen
 
 	void InputFileStream::ReadSome(std::span<std::byte> bytes)
 	{
-		if (_position + bytes.size() > _sizeInBytes)
+		// Validate input
+		if (bytes.empty())
 		{
-			//ZLOG();
+			return;
+		}
+
+		// Check for integer overflow in bounds check
+		if (_position > _sizeInBytes || 
+		    static_cast<size_t>(bytes.size()) > static_cast<size_t>(_sizeInBytes - _position))
+		{
+			// Out of bounds - this is an error condition
 			return;
 		}
 		
-		const bool isOutsideBufferWindow{ _position < _offset || _position >= _offset + _buffer.size() };
+		const bool isOutsideBufferWindow{ _position < _offset || _position >= _offset + static_cast<int64_t>(_buffer.size()) };
 		if (isOutsideBufferWindow)
 		{
 			_offset = _position;
 			_buffer.clear();
+			// Seek to the new position
+			if (!_fileHandle->Seek(_position))
+			{
+				return;
+			}
 		}
 
 		if (_fileHandle->ReadExactly(bytes))
 		{
-
+			// Update position after successful read
+			_position += static_cast<int64_t>(bytes.size());
 		}
 		else
 		{
+			// Read failed - position is unchanged
 		}		
 	}
 

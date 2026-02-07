@@ -26,16 +26,17 @@ namespace zen
             LARGE_INTEGER rawPosition{ .QuadPart = position };
             _overlapped.Offset = rawPosition.LowPart;
             _overlapped.OffsetHigh = rawPosition.HighPart;
+            _filePos = static_cast<uint64_t>(position);
             return true;
         }
 
         bool ReadExactly(std::span<std::byte> dest) override
         {
-            DWORD totalRead{ 0 };
+            size_t totalRead{ 0 };
             DWORD numBytesRead;
             do
             {
-                const uint32_t bytesToRead{ static_cast<uint32_t>(std::min(static_cast<std::size_t>(std::numeric_limits<DWORD>::max()), dest.size() - totalRead)) };
+                const uint32_t bytesToRead{ static_cast<uint32_t>(std::min(static_cast<size_t>(std::numeric_limits<DWORD>::max()), dest.size() - totalRead)) };
                 // 要求したバイト数をすべて読み込む保証はないので、ループさせる。
                 if (!::ReadFile(_fileHandle, dest.data() + totalRead, bytesToRead, &numBytesRead, &_overlapped))
                 {
@@ -73,8 +74,10 @@ namespace zen
 
         bool Write(std::span<const std::byte> buffer) override
         {
-            //::WriteFile(_fileHandle, buffer.size(), );
-            return true;
+            // TODO: Implement Write functionality
+            // Currently write operations are not supported
+            // Return false to indicate failure rather than silently discarding data
+            return false;
         }
 
         int64_t Size() const override
@@ -102,7 +105,7 @@ namespace zen
         int64_t _fileSize{};
     };
 
-    IFileHandle* PhysicalFileProviderWindows::OpenRead(const char8_t* path)
+    std::unique_ptr<IFileHandle> PhysicalFileProviderWindows::OpenRead(const char8_t* path)
     {
         std::filesystem::path ospath(path);
         HANDLE nativeHandle{ ::CreateFileW(ospath.native().c_str(),
@@ -110,12 +113,12 @@ namespace zen
             FILE_SHARE_READ,
             nullptr,
             OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL,
+            FILE_FLAG_OVERLAPPED | FILE_ATTRIBUTE_NORMAL,
             nullptr) };
 
         if (nativeHandle != INVALID_HANDLE_VALUE)
         {
-            return new FileHandleWindows(nativeHandle);
+            return std::make_unique<FileHandleWindows>(nativeHandle);
         }
 
         return nullptr;

@@ -3,23 +3,29 @@
 
 namespace zen
 {
-    IFileHandle* PhysicalFileProvider::OpenRead([[maybe_unused]] const char8_t* path)
+    std::unique_ptr<IFileHandle> PhysicalFileProvider::OpenRead([[maybe_unused]] const char8_t* path)
     {
         return nullptr;
     }
 
     bool PhysicalFileProvider::FileExists(const char8_t* path) const
     {
-        return std::filesystem::is_regular_file(path);
+        std::error_code ec;
+        bool result = std::filesystem::is_regular_file(path, ec);
+        return !ec && result;
     }
 
     bool PhysicalFileProvider::CreateDirectory(const char8_t* path)
     {
-        return std::filesystem::create_directory(path);
+        std::error_code ec;
+        bool result = std::filesystem::create_directory(path, ec);
+        return !ec && result;
     }
 
     bool PhysicalFileProvider::DirectoryExists(const char8_t* path) const
     {
-        return std::filesystem::is_directory(path);
+        std::error_code ec;
+        bool result = std::filesystem::is_directory(path, ec);
+        return !ec && result;
     }
 }
