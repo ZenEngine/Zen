@@ -1,0 +1,2 @@
+/usr/bin/ar qc ../../lib/libCore.a CMakeFiles/Core.dir/Private/Console/ConsoleVariable.cpp.o CMakeFiles/Core.dir/Private/Console/ConsoleVariableDemo.cpp.o CMakeFiles/Core.dir/Private/Console/ConsoleVariableManager.cpp.o CMakeFiles/Core.dir/Private/Logging.cpp.o
+/usr/bin/ranlib ../../lib/libCore.a

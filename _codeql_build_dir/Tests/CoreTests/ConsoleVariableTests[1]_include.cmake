@@ -1,0 +1,5 @@
+if(EXISTS "/home/runner/work/Zen/Zen/_codeql_build_dir/Tests/CoreTests/ConsoleVariableTests[1]_tests.cmake")
+  include("/home/runner/work/Zen/Zen/_codeql_build_dir/Tests/CoreTests/ConsoleVariableTests[1]_tests.cmake")
+else()
+  add_test(ConsoleVariableTests_NOT_BUILT ConsoleVariableTests_NOT_BUILT)
+endif()
