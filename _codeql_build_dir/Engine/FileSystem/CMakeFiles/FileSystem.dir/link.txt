@@ -1,0 +1,2 @@
+/usr/bin/ar qc ../../lib/libFileSystem.a CMakeFiles/FileSystem.dir/Private/PathHelper.cpp.o CMakeFiles/FileSystem.dir/Private/PhysicalFileProvider.cpp.o CMakeFiles/FileSystem.dir/Private/Windows/PhysicalFileProviderWindows.cpp.o
+/usr/bin/ranlib ../../lib/libFileSystem.a
