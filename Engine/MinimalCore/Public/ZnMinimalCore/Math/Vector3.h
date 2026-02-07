@@ -400,7 +400,15 @@ namespace zen
         }
 
         const float cosine{ Vector3f::Dot(v1, v2) / denominator };
-        const float clampedCosine{ cosine < -1.0f ? -1.0f : (cosine > 1.0f ? 1.0f : cosine) };
+        float clampedCosine{ cosine };
+        if (clampedCosine < -1.0f)
+        {
+            clampedCosine = -1.0f;
+        }
+        else if (clampedCosine > 1.0f)
+        {
+            clampedCosine = 1.0f;
+        }
         return Math::Acos(clampedCosine);
     }
 }
