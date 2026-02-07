@@ -2,6 +2,7 @@
 #include <ZnMinimalCore/CoreTypes.h>
 #include <ZnMinimalCore/Math/MathUtility.h>
 #include <ZnMinimalCore/AssertionMacros.h>
+#include <algorithm>
 
 namespace zen
 {
@@ -400,15 +401,7 @@ namespace zen
         }
 
         const float cosine{ Vector3f::Dot(v1, v2) / denominator };
-        float clampedCosine{ cosine };
-        if (clampedCosine < -1.0f)
-        {
-            clampedCosine = -1.0f;
-        }
-        else if (clampedCosine > 1.0f)
-        {
-            clampedCosine = 1.0f;
-        }
+        const float clampedCosine{ std::clamp(cosine, -1.0f, 1.0f) };
         return Math::Acos(clampedCosine);
     }
 }
