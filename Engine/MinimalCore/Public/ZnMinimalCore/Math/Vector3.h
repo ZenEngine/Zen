@@ -345,8 +345,9 @@ namespace zen
 
     ZEN_FORCEINLINE Vector3f Vector3f::NormalizedUnsafe() const noexcept
     {
-        const float invLength{ 1.0f / Length() };
-        ZEN_ASSERT(!Math::IsNearlyZero(invLength));
+        const float length{ Length() };
+        ZEN_ASSERT(!Math::IsNearlyZero(length));
+        const float invLength{ 1.0f / length };
         return *this * invLength;
     }
 
@@ -392,6 +393,14 @@ namespace zen
 
     ZEN_FORCEINLINE float Vector3f::AngleBetween(const Vector3f& v1, const Vector3f& v2) noexcept
     {
-        return Math::Acos(Vector3f::Dot(v1, v2) / Math::Sqrt(v1.LengthSquared() * v2.LengthSquared()));
+        const float denominator{ Math::Sqrt(v1.LengthSquared() * v2.LengthSquared()) };
+        if (Math::IsNearlyZero(denominator))
+        {
+            return 0.0f;
+        }
+
+        const float cosine{ Vector3f::Dot(v1, v2) / denominator };
+        const float clampedCosine{ cosine < -1.0f ? -1.0f : (cosine > 1.0f ? 1.0f : cosine) };
+        return Math::Acos(clampedCosine);
     }
 }
