@@ -32,3 +32,4 @@
 *.app
 
 _build/
+_codeql_build_dir/
