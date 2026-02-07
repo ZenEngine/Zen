@@ -103,7 +103,10 @@ namespace zen
 
 	// リンカー最適化を回避するための属性
 #if defined(ZEN_COMPILER_MSVC)
-	#define ZEN_CONSOLE_VARIABLE_USED __declspec(dllexport)
+	// MSVCでは#pragma section + __declspec(allocate)を使用して
+	// 特別なセクションに配置することでリンカー削除を防ぐ
+	#pragma section(".cvar$a", read)
+	#define ZEN_CONSOLE_VARIABLE_USED __declspec(allocate(".cvar$a"))
 #elif defined(ZEN_COMPILER_CLANG) || defined(ZEN_COMPILER_GCC)
 	#define ZEN_CONSOLE_VARIABLE_USED __attribute__((used))
 #else

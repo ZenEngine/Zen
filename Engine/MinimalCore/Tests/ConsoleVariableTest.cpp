@@ -72,7 +72,9 @@ TEST(ConsoleVariableTest, SetAndGetValue)
 TEST(ConsoleVariableTest, DirectAccess)
 {
 	// AutoConsoleVariable経由で直接アクセスできることを確認
-	EXPECT_EQ(GTestIntVariable.GetValue(), 100); // 前のテストで100に設定された
+	// テストの独立性を保つため、明示的な値から開始
+	GTestIntVariable.SetValue(100);
+	EXPECT_EQ(GTestIntVariable.GetValue(), 100);
 
 	GTestIntVariable.SetValue(200);
 	EXPECT_EQ(GTestIntVariable.GetValue(), 200);
