@@ -6,6 +6,7 @@
 namespace zen
 {
 	class RflClass;
+	class RflField;
 	class Object;
 
 	using SetterFuncPtr = void(*)(void* container, const void* value);
@@ -53,6 +54,11 @@ namespace zen
 
 	Object* AllocateObject(std::pmr::memory_resource& memoryResource, const RflClass* rflClass);
 	void ConstructObject(Object* obj, const RflClass* rflClass);
+
+	// Property access utilities
+	const RflField* FindProperty(const RflClass* rflClass, const char* propertyName);
+	void* GetPropertyValuePtr(void* object, const RflField* field);
+	const void* GetPropertyValuePtr(const void* object, const RflField* field);
 
 	template<typename T>
 	T* NewObject(std::pmr::memory_resource& memoryResource, const RflClass* rflClass = T::StaticClass())

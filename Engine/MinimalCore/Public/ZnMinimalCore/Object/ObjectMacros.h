@@ -16,7 +16,22 @@ namespace zen
 
 #define DETAIL_ZEN_DECLARE_CLASS() \
 public: \
-	inline static zen::RflClass* StaticClass() \
-    { \
-        return nullptr; \
-    }
+	inline static zen::RflClass* StaticClass(); \
+private:
+
+// Helper macro to define StaticClass implementation
+#define DETAIL_ZEN_IMPLEMENT_CLASS(ClassName, BaseClass) \
+zen::RflClass* ClassName::StaticClass() \
+{ \
+	static zen::RflClass classInfo; \
+	static bool initialized = false; \
+	if (!initialized) \
+	{ \
+		classInfo.propertiesSize = sizeof(ClassName); \
+		classInfo.minAlignment = alignof(ClassName); \
+		classInfo.classFlags = zen::ClassFlags::None; \
+		classInfo.classConstructor = [](const zen::ObjectInitializer& init) {}; \
+		initialized = true; \
+	} \
+	return &classInfo; \
+}
