@@ -1,0 +1,2 @@
+/usr/bin/ar qc ../../lib/libMinimalCore.a CMakeFiles/MinimalCore.dir/Private/ConsoleVariable.cpp.o CMakeFiles/MinimalCore.dir/Private/Debug.cpp.o CMakeFiles/MinimalCore.dir/Private/Math.cpp.o
+/usr/bin/ranlib ../../lib/libMinimalCore.a
