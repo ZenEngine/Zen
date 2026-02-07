@@ -39,7 +39,9 @@ namespace zen
 			zField.size = sizeof(Point::z);
 			zField.typeStruct = nullptr;
 
-			// Link fields together
+			// Link fields together using typeStruct as a linked list pointer
+			// Note: typeStruct serves dual purpose here - linking fields in a list
+			// and potentially holding type information for complex types
 			xField.typeStruct = reinterpret_cast<RflStruct*>(&yField);
 			yField.typeStruct = reinterpret_cast<RflStruct*>(&zField);
 

@@ -28,7 +28,11 @@ namespace zen
 		const char* name{};
 		uint32_t offset{};
 		uint32_t size{};
-		RflStruct* typeStruct{};  // Type information for complex types
+		// Note: typeStruct serves dual purpose:
+		// 1. For complex types, points to the RflStruct describing the type
+		// 2. For simple types in a linked list, points to the next RflField
+		// TODO: Consider separating these concerns with a union or dedicated 'next' field
+		RflStruct* typeStruct{};
 	};
 
 

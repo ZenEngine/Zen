@@ -20,6 +20,9 @@ public: \
 private:
 
 // Helper macro to define StaticClass implementation
+// Note: classConstructor is set to an empty lambda for now. It's reserved for future use
+// when we need custom construction logic for derived classes. Currently, ConstructObject()
+// uses direct placement new to construct Object instances.
 #define DETAIL_ZEN_IMPLEMENT_CLASS(ClassName, BaseClass) \
 zen::RflClass* ClassName::StaticClass() \
 { \

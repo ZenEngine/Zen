@@ -13,7 +13,12 @@ namespace zen
 	void ConstructObject(Object* obj, const RflClass* rflClass)
 	{
 		// The constructor should be called on the already allocated object
-		// using placement new with the ObjectInitializer
+		// using placement new with the ObjectInitializer.
+		// 
+		// Note: We currently construct Object directly using placement new.
+		// The classConstructor function pointer exists for future use when we need
+		// to support custom construction logic (e.g., initializing derived class members).
+		// For now, basic Object construction is sufficient.
 		new (obj) Object(const_cast<RflClass*>(rflClass));
 	}
 
