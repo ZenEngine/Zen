@@ -101,21 +101,14 @@ namespace zen
 		std::unordered_map<std::string, IConsoleVariable*> _variables;
 	};
 
-	// リンカー最適化を回避するための属性
-#if defined(ZEN_COMPILER_MSVC)
-	// MSVCでは#pragma section + __declspec(allocate)を使用して
-	// 特別なセクションに配置することでリンカー削除を防ぐ
-	#pragma section(".cvar$a", read)
-	#define ZEN_CONSOLE_VARIABLE_USED __declspec(allocate(".cvar$a"))
-#elif defined(ZEN_COMPILER_CLANG) || defined(ZEN_COMPILER_GCC)
-	#define ZEN_CONSOLE_VARIABLE_USED __attribute__((used))
-#else
-	#define ZEN_CONSOLE_VARIABLE_USED
-#endif
-
 	// 自動登録コンソール変数
 	// UEのFAutoConsoleVariableに似た機能
 	// 静的変数として宣言することで、プログラム起動時に自動的に登録される
+	// 
+	// リンカー最適化について:
+	// コンストラクタでレジストリに登録する副作用があるため、
+	// コンパイラ属性なしでもリンカーによって削除されません。
+	// これはUnreal Engineと同じアプローチです。
 	template<typename T>
 	class AutoConsoleVariable
 	{

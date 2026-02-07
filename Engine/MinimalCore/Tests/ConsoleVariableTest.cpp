@@ -4,10 +4,11 @@
 using namespace zen;
 
 // 静的変数として定義されたAutoConsoleVariable
-// これらは未参照でもリンカーの最適化で削除されない
-ZEN_CONSOLE_VARIABLE_USED static AutoConsoleVariable<int32_t> GTestIntVariable("test.int", 42, "Test integer variable");
-ZEN_CONSOLE_VARIABLE_USED static AutoConsoleVariable<float> GTestFloatVariable("test.float", 3.14f, "Test float variable");
-ZEN_CONSOLE_VARIABLE_USED static AutoConsoleVariable<bool> GTestBoolVariable("test.bool", true, "Test bool variable");
+// コンストラクタの副作用（レジストリへの登録）により、
+// コンパイラ属性なしでもリンカーの最適化で削除されない
+static AutoConsoleVariable<int32_t> GTestIntVariable("test.int", 42, "Test integer variable");
+static AutoConsoleVariable<float> GTestFloatVariable("test.float", 3.14f, "Test float variable");
+static AutoConsoleVariable<bool> GTestBoolVariable("test.bool", true, "Test bool variable");
 
 TEST(ConsoleVariableTest, AutoRegistration)
 {

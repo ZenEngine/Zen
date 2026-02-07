@@ -8,52 +8,53 @@
 // このファイルは、UEのFAutoConsoleVariableに似た機能の使用例を示します。
 // 
 // Q: なぜUEは未参照なstaticの変数なのにリンカーの最適化で消されないの？
-// A: 以下の理由により、静的変数が最適化されません：
+// A: 静的初期化時の副作用により、リンカーが削除できません：
 //
-// 1. コンパイラ属性の使用
-//    - MSVC: __declspec(dllexport) を使用
-//    - GCC/Clang: __attribute__((used)) を使用
-//    これらの属性により、変数が未使用でもシンボルが保持されます。
-//
-// 2. 静的初期化時の自動登録
+// 1. 静的初期化時の自動登録
 //    - AutoConsoleVariableのコンストラクタが実行される
-//    - プログラム起動時にグローバルレジストリに登録される
+//    - プログラム起動時（main関数の前）にグローバルレジストリに登録される
 //    - コンストラクタの副作用により、リンカーが削除できない
 //
-// 3. シングルトンレジストリとの関連
+// 2. シングルトンレジストリとの関連
 //    - ConsoleVariableRegistryはシングルトンパターンを使用
 //    - 変数はレジストリ経由でアクセス可能
 //    - レジストリへの参照により、間接的に使用されている状態
+//
+// 3. 観測可能な効果
+//    - プログラムの動作に影響を与える副作用がある
+//    - C++標準により、副作用のある初期化は保証される
+//
+// UnrealEngineも同じ原理を使用しており、コンパイラ属性は不要です。
 //
 // ============================================================
 
 namespace zen::examples
 {
 	// 例1: 整数型のコンソール変数
-	// 通常、未参照な静的変数はリンカーの最適化で削除されますが、
-	// ZEN_CONSOLE_VARIABLE_USED 属性により削除されません。
-	ZEN_CONSOLE_VARIABLE_USED static AutoConsoleVariable<int32_t> GMaxFPS(
+	// コンストラクタの副作用（レジストリへの登録）により、
+	// コンパイラ属性なしでもリンカーが削除しません。
+	static AutoConsoleVariable<int32_t> GMaxFPS(
 		"render.maxfps",
 		60,
 		"Maximum frames per second"
 	);
 
 	// 例2: 浮動小数点型のコンソール変数
-	ZEN_CONSOLE_VARIABLE_USED static AutoConsoleVariable<float> GGamma(
+	static AutoConsoleVariable<float> GGamma(
 		"render.gamma",
 		2.2f,
 		"Gamma correction value"
 	);
 
 	// 例3: ブール型のコンソール変数
-	ZEN_CONSOLE_VARIABLE_USED static AutoConsoleVariable<bool> GEnableVSync(
+	static AutoConsoleVariable<bool> GEnableVSync(
 		"render.vsync",
 		true,
 		"Enable vertical synchronization"
 	);
 
 	// 例4: デバッグ用のコンソール変数
-	ZEN_CONSOLE_VARIABLE_USED static AutoConsoleVariable<bool> GShowDebugInfo(
+	static AutoConsoleVariable<bool> GShowDebugInfo(
 		"debug.showinfo",
 		false,
 		"Show debug information overlay"
@@ -97,30 +98,32 @@ namespace zen::examples
 	// リンカー最適化の回避の仕組み
 	// ============================================================
 	//
-	// 通常、以下のような未参照の静的変数はリンカーによって削除されます：
+	// 通常、以下のような未参照の静的変数はリンカーによって削除される可能性があります：
 	//
-	// static int32_t GUnusedVariable = 42; // リンカーに削除される可能性がある
+	// static int32_t GUnusedVariable = 42; // 副作用なし → リンカーに削除される可能性
 	//
-	// しかし、AutoConsoleVariableは以下の理由で削除されません：
+	// しかし、AutoConsoleVariableは削除されません。その理由：
 	//
-	// 1. ZEN_CONSOLE_VARIABLE_USED マクロ
-	//    - コンパイラに「この変数を削除しないでください」と指示
-	//    - リンカーの最適化から保護
-	//
-	// 2. コンストラクタの実行
+	// 1. コンストラクタの副作用
 	//    - 変数の初期化時にコンストラクタが実行される
-	//    - コンストラクタ内でレジストリに登録
-	//    - 副作用があるため、リンカーが削除できない
+	//    - コンストラクタ内でレジストリに登録（グローバル状態の変更）
+	//    - 副作用があるため、C++標準によりリンカーが削除できない
 	//
-	// 3. グローバルレジストリへの参照
-	//    - ConsoleVariableRegistry::GetInstance() の呼び出し
-	//    - シングルトンパターンによるグローバル状態の変更
-	//    - 他のコードからレジストリ経由でアクセス可能
+	// 2. 静的初期化の保証
+	//    - C++標準では、副作用のある静的初期化は保証される
+	//    - プログラム起動時（main関数の前）に実行される
+	//    - コンストラクタがグローバルレジストリを変更する
+	//
+	// 3. 観測可能な効果
+	//    - レジストリ経由で他のコードからアクセス可能
+	//    - プログラムの動作に影響を与える
+	//    - したがって、最適化で削除できない
 	//
 	// この仕組みにより、明示的に変数を参照しなくても、
 	// プログラム起動時に自動的に登録され、実行時に名前でアクセス可能になります。
 	//
-	// これはUEのFAutoConsoleVariableと同じ原理です。
+	// UnrealEngineも同じ原理を使用しており、コンパイラ属性は不要です。
+	// 副作用のある静的初期化は、C++標準により保証されています。
 	//
 	// ============================================================
 }

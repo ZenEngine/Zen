@@ -9,26 +9,13 @@
 - **自動登録**: 静的変数として宣言するだけで自動的に登録
 - **型安全**: テンプレートによる型安全なアクセス
 - **実行時アクセス**: 変数名による動的な検索と変更
-- **リンカー最適化からの保護**: 未参照でも削除されない
+- **リンカー最適化からの保護**: コンパイラ属性なしでも削除されない
 
 ## なぜ未参照なstatic変数がリンカーで削除されないのか？
 
-### 1. コンパイラ属性による保護
+UnrealEngineと同様に、コンストラクタの副作用により自動的に保護されます。
 
-```cpp
-#if defined(ZEN_COMPILER_MSVC)
-	#define ZEN_CONSOLE_VARIABLE_USED __declspec(dllexport)
-#elif defined(ZEN_COMPILER_CLANG) || defined(ZEN_COMPILER_GCC)
-	#define ZEN_CONSOLE_VARIABLE_USED __attribute__((used))
-#endif
-```
-
-- **MSVC**: `__declspec(dllexport)` を使用してシンボルをエクスポート
-- **GCC/Clang**: `__attribute__((used))` を使用してシンボルを保持
-
-これらの属性により、リンカーが変数を「使用されている」とマークし、デッドコード削除の対象から外します。
-
-### 2. 静的初期化時の自動登録
+### 1. 静的初期化時の自動登録
 
 ```cpp
 template<typename T>
@@ -38,7 +25,7 @@ public:
 	AutoConsoleVariable(const char* name, T defaultValue, const char* help)
 		: _variable(name, defaultValue, help)
 	{
-		// コンストラクタでレジストリに登録
+		// コンストラクタでレジストリに登録（副作用）
 		ConsoleVariableRegistry::GetInstance().RegisterVariable(name, &_variable);
 	}
 	// ...
@@ -47,7 +34,15 @@ public:
 
 - プログラム起動時（main関数の前）に静的変数が初期化される
 - コンストラクタが実行され、グローバルレジストリに登録される
-- この「副作用」により、リンカーは変数を削除できない
+- この「副作用」により、C++標準でリンカーは変数を削除できない
+
+### 2. C++標準による保証
+
+C++標準では、副作用のある静的初期化は保証されます：
+
+1. **main関数の前に実行**: 静的変数のコンストラクタはmain関数より前に実行される
+2. **初期化順序**: 同一翻訳単位内では定義順に初期化
+3. **副作用の保証**: コンストラクタに観測可能な副作用があると、リンカーは削除できない
 
 ### 3. グローバルレジストリとの関連
 
@@ -72,8 +67,8 @@ public:
 ```cpp
 #include <ZnMinimalCore/ConsoleVariable.h>
 
-// 静的変数として宣言
-ZEN_CONSOLE_VARIABLE_USED static AutoConsoleVariable<int32_t> GMaxFPS(
+// 静的変数として宣言（コンパイラ属性は不要）
+static AutoConsoleVariable<int32_t> GMaxFPS(
 	"render.maxfps",    // 変数名
 	60,                 // デフォルト値
 	"Maximum FPS"       // 説明
