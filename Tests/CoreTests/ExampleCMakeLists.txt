@@ -1,0 +1,18 @@
+﻿project(ConsoleVariableExample CXX)
+
+add_executable(ConsoleVariableExample
+	main.cpp
+)
+
+target_compile_features(ConsoleVariableExample PRIVATE cxx_std_20)
+
+target_link_libraries(ConsoleVariableExample
+	PRIVATE
+		Core
+)
+
+set_target_properties(ConsoleVariableExample
+	PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+		FOLDER Examples
+)
