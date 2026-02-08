@@ -5,6 +5,17 @@
 namespace zen
 {
     inline constexpr wchar_t windowClassName[]{ L"ZenEngineWindow" };
+    inline constexpr UINT_PTR MODAL_LOOP_TIMER_ID{ 1 };  // タイマーID for modal loop handling
+    inline constexpr UINT MODAL_LOOP_TIMER_INTERVAL{ 16 };  // ~60 FPS (16ms)
+
+    WindowsWindow::~WindowsWindow()
+    {
+        if (_windowHandle)
+        {
+            ::DestroyWindow(_windowHandle);
+            _windowHandle = nullptr;
+        }
+    }
 
     bool WindowsWindow::InitializeWindow(const WindowCreateInfo& createInfo)
     {
@@ -58,7 +69,7 @@ namespace zen
             nullptr,
             nullptr,
             hInstance,
-            nullptr
+            this  // Pass this pointer to WM_NCCREATE handler
         ) };
 
         if (!windowHandle)
@@ -68,15 +79,76 @@ namespace zen
         }
         _windowHandle = windowHandle;
 
-        ::SetWindowLongPtrW(_windowHandle, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
-
         return true;
+    }
+
+    void WindowsWindow::Show()
+    {
+        if (_windowHandle)
+        {
+            ::ShowWindow(_windowHandle, SW_SHOW);
+            ::UpdateWindow(_windowHandle);
+        }
+    }
+
+    void WindowsWindow::Hide()
+    {
+        if (_windowHandle)
+        {
+            ::ShowWindow(_windowHandle, SW_HIDE);
+        }
+    }
+
+    void WindowsWindow::Close()
+    {
+        if (_windowHandle)
+        {
+            ::SendMessage(_windowHandle, WM_CLOSE, 0, 0);
+        }
     }
 
     LRESULT WindowsWindow::WindowProcedure(const HWND hWnd, const UINT message, const WPARAM wParam, const LPARAM lParam)
     {
         switch (message)
         {
+        case WM_CLOSE:
+        {
+            // Handle window close request
+            // TODO: Add onWindowClose delegate callback
+            ::DestroyWindow(hWnd);
+            return 0;
+        }
+        case WM_DESTROY:
+        {
+            // Window is being destroyed
+            _windowHandle = nullptr;
+            ::PostQuitMessage(0);
+            return 0;
+        }
+        case WM_ENTERSIZEMOVE:
+        {
+            // ウィンドウのドラッグやリサイズが開始された
+            // モーダルループに入るため、タイマーでメッセージを送り続ける
+            ::SetTimer(hWnd, MODAL_LOOP_TIMER_ID, MODAL_LOOP_TIMER_INTERVAL, nullptr);
+            return 0;
+        }
+        case WM_EXITSIZEMOVE:
+        {
+            // ウィンドウのドラッグやリサイズが終了した
+            ::KillTimer(hWnd, MODAL_LOOP_TIMER_ID);
+            return 0;
+        }
+        case WM_TIMER:
+        {
+            if (wParam == MODAL_LOOP_TIMER_ID)
+            {
+                // モーダルループ中でも定期的に呼ばれる
+                // ここでアプリケーションのロジック更新や描画を行う
+                // TODO: Add delegate callback for modal loop updates
+                return 0;
+            }
+            break;
+        }
         case WM_SIZE:
         {
             const uint16_t width{ LOWORD(lParam) };
@@ -159,12 +231,30 @@ namespace zen
 
     LRESULT WindowsWindow::WndProc(const HWND hWnd, const UINT message, const WPARAM wParam, const LPARAM lParam)
     {
-        WindowsWindow* const window{
-            message == WM_NCCREATE
-            ? static_cast<WindowsWindow*>(reinterpret_cast<LPCREATESTRUCT>(lParam)->lpCreateParams)
-            : reinterpret_cast<WindowsWindow*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA))
-        };
+        WindowsWindow* window{ nullptr };
 
-        return DefWindowProcW(hWnd, message, wParam, lParam);
+        if (message == WM_NCCREATE)
+        {
+            // Store the window instance pointer during window creation
+            const LPCREATESTRUCT createStruct{ reinterpret_cast<LPCREATESTRUCT>(lParam) };
+            window = static_cast<WindowsWindow*>(createStruct->lpCreateParams);
+            if (window)
+            {
+                ::SetWindowLongPtrW(hWnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(window));
+            }
+        }
+        else
+        {
+            // Retrieve the window instance pointer
+            window = reinterpret_cast<WindowsWindow*>(::GetWindowLongPtrW(hWnd, GWLP_USERDATA));
+        }
+
+        // Route message to the window instance if available
+        if (window)
+        {
+            return window->WindowProcedure(hWnd, message, wParam, lParam);
+        }
+
+        return ::DefWindowProcW(hWnd, message, wParam, lParam);
     }
 }
