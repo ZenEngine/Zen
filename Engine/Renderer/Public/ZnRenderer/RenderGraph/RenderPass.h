@@ -2,6 +2,7 @@
 
 #include "RenderGraphTypes.h"
 #include "RenderGraphResource.h"
+#include "RenderGraphQueue.h"
 #include <nvrhi/nvrhi.h>
 #include <string>
 #include <vector>
@@ -32,12 +33,16 @@ namespace Zen
     class RenderPass
     {
     public:
-        RenderPass(const std::string& name) : _name(name) {}
+        RenderPass(const std::string& name) : _name(name), _queueType(QueueType::Graphics) {}
         virtual ~RenderPass() = default;
 
         // Pass name for debugging
         const std::string& GetName() const { return _name; }
         PassHandle GetHandle() const { return _handle; }
+
+        // Queue type
+        QueueType GetQueueType() const { return _queueType; }
+        void SetQueueType(QueueType type) { _queueType = type; }
 
         // Resource access
         const std::vector<ResourceUsage>& GetResourceReads() const { return _resourceReads; }
@@ -57,6 +62,7 @@ namespace Zen
     private:
         std::string _name;
         PassHandle _handle;
+        QueueType _queueType;
         std::vector<ResourceUsage> _resourceReads;
         std::vector<ResourceUsage> _resourceWrites;
     };

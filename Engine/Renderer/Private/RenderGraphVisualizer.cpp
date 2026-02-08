@@ -26,7 +26,28 @@ namespace Zen
         for (uint32_t i = 0; i < graph->_passes.size(); ++i)
         {
             const RenderPass* pass = graph->_passes[i].get();
-            dot << "  pass" << i << " [label=\"" << pass->GetName() << "\", fillcolor=lightblue];\n";
+            
+            std::string color = "lightblue";
+            std::string queueLabel = "";
+            
+            switch (pass->GetQueueType())
+            {
+                case QueueType::Graphics:
+                    color = "lightblue";
+                    queueLabel = "Graphics";
+                    break;
+                case QueueType::Compute:
+                    color = "lightgreen";
+                    queueLabel = "Compute";
+                    break;
+                case QueueType::Copy:
+                    color = "lightyellow";
+                    queueLabel = "Copy";
+                    break;
+            }
+            
+            dot << "  pass" << i << " [label=\"" << pass->GetName() 
+                << "\\n[" << queueLabel << "]\", fillcolor=" << color << "];\n";
         }
         dot << "  \n";
         
@@ -91,7 +112,9 @@ namespace Zen
         dot << "  subgraph cluster_legend {\n";
         dot << "    label=\"Legend\";\n";
         dot << "    style=dashed;\n";
-        dot << "    legend_pass [label=\"Render Pass\", fillcolor=lightblue];\n";
+        dot << "    legend_graphics [label=\"Graphics Pass\", fillcolor=lightblue];\n";
+        dot << "    legend_compute [label=\"Compute Pass\", fillcolor=lightgreen];\n";
+        dot << "    legend_copy [label=\"Copy Pass\", fillcolor=lightyellow];\n";
         dot << "    legend_transient [label=\"Transient Resource\", fillcolor=lightgreen, shape=ellipse];\n";
         dot << "    legend_imported [label=\"Imported Resource\", fillcolor=lightyellow, shape=ellipse];\n";
         dot << "    legend_exported [label=\"Exported Resource\", fillcolor=lightcoral, shape=ellipse];\n";

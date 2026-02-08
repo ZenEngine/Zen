@@ -1,5 +1,6 @@
 ﻿#include "ZnRenderer/RenderGraph/RenderGraphBuilder.h"
 #include "ZnRenderer/RenderGraph/RenderGraph.h"
+#include "ZnRenderer/RenderGraph/RenderGraphQueue.h"
 
 namespace Zen
 {
@@ -86,6 +87,25 @@ namespace Zen
     PassHandle RenderGraphBuilder::AddPassInternal(std::unique_ptr<RenderPass> pass)
     {
         return _graph->RegisterPass(std::move(pass));
+    }
+
+    void RenderGraphBuilder::SetQueueType(QueueType type)
+    {
+        if (_currentPass)
+        {
+            _currentPass->SetQueueType(type);
+        }
+    }
+
+    void RenderGraphBuilder::SetAsyncCompute(AsyncComputeFlags flags)
+    {
+        if (_currentPass)
+        {
+            // For now, just set the queue type to Compute
+            // In a full implementation, we would track the flags and use them
+            // during graph compilation to decide queue assignment
+            _currentPass->SetQueueType(QueueType::Compute);
+        }
     }
 
     nvrhi::ResourceStates RenderGraphBuilder::DetermineResourceState(ResourceAccessFlags access, ResourceType type) const

@@ -3,6 +3,7 @@
 #include "RenderGraphTypes.h"
 #include "RenderGraphResource.h"
 #include "RenderPass.h"
+#include "RenderGraphQueue.h"
 #include <memory>
 #include <string>
 
@@ -64,6 +65,12 @@ namespace Zen
 
         // Get current pass being built
         RenderPass* GetCurrentPass() { return _currentPass; }
+        
+        // Set queue type for current pass
+        void SetQueueType(QueueType type);
+        
+        // Mark current pass as async compute
+        void SetAsyncCompute(AsyncComputeFlags flags = AsyncComputeFlags::PreferAsync);
 
     private:
         friend class RenderGraph;
