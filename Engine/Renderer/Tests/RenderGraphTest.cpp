@@ -1,0 +1,78 @@
+﻿#include <gtest/gtest.h>
+#include "ZnRenderer/RenderGraph/RenderGraph.h"
+#include "ZnRenderer/RenderGraph/RenderGraphBuilder.h"
+#include <nvrhi/nvrhi.h>
+
+// Mock device for testing (we'll use nullptr for now since we're testing the structure)
+class RenderGraphTest : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        // In a real test, we would create a real NVRHI device
+        // For now, we test the API structure without a real device
+    }
+
+    void TearDown() override
+    {
+    }
+};
+
+TEST_F(RenderGraphTest, BasicGraphConstruction)
+{
+    // This test verifies that the RenderGraph API compiles and links correctly
+    // Note: We cannot execute without a real device, but we can test the API structure
+    
+    // Verify that we can create types
+    Zen::ResourceHandle handle;
+    EXPECT_FALSE(handle.IsValid());
+    
+    handle.index = 0;
+    EXPECT_TRUE(handle.IsValid());
+    
+    Zen::PassHandle passHandle;
+    EXPECT_FALSE(passHandle.IsValid());
+    
+    passHandle.index = 1;
+    EXPECT_TRUE(passHandle.IsValid());
+}
+
+TEST_F(RenderGraphTest, TextureDescriptor)
+{
+    Zen::RenderGraphTextureDesc desc;
+    desc.width = 1920;
+    desc.height = 1080;
+    desc.format = nvrhi::Format::RGBA8_UNORM;
+    desc.isRenderTarget = true;
+    desc.debugName = "TestTexture";
+    
+    EXPECT_EQ(desc.width, 1920u);
+    EXPECT_EQ(desc.height, 1080u);
+    EXPECT_EQ(desc.format, nvrhi::Format::RGBA8_UNORM);
+    EXPECT_TRUE(desc.isRenderTarget);
+    EXPECT_EQ(desc.debugName, "TestTexture");
+}
+
+TEST_F(RenderGraphTest, BufferDescriptor)
+{
+    Zen::RenderGraphBufferDesc desc;
+    desc.byteSize = 1024;
+    desc.isConstantBuffer = true;
+    desc.debugName = "TestBuffer";
+    
+    EXPECT_EQ(desc.byteSize, 1024u);
+    EXPECT_TRUE(desc.isConstantBuffer);
+    EXPECT_EQ(desc.debugName, "TestBuffer");
+}
+
+TEST_F(RenderGraphTest, ResourceAccessFlags)
+{
+    using Zen::ResourceAccessFlags;
+    
+    auto flags = ResourceAccessFlags::Read | ResourceAccessFlags::Write;
+    EXPECT_EQ(flags, ResourceAccessFlags::ReadWrite);
+    
+    auto rtFlag = ResourceAccessFlags::RenderTarget;
+    EXPECT_EQ(static_cast<uint32_t>(rtFlag & ResourceAccessFlags::RenderTarget), 
+              static_cast<uint32_t>(ResourceAccessFlags::RenderTarget));
+}
