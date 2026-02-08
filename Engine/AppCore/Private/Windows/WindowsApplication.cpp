@@ -23,13 +23,21 @@ namespace zen
 
     void WindowsApplication::Exec()
     {
-        // Main application loop
+        // メインアプリケーションループ / Main application loop
         while (!_exitRequested && GetWindowCount() > 0)
         {
             PumpEvents();
             
+            // TODO: フレームタイミングとレンダリングコールバックをここに追加
             // TODO: Add frame timing and rendering callbacks here
-            // For now, just yield to prevent busy-waiting
+            // 
+            // 注意: Sleep(1)は一時的な実装です。
+            // 実際のアプリケーションでは、FrameLimiterやレンダリングシステムが
+            // 適切なフレームタイミングを制御する必要があります。
+            // 
+            // Note: Sleep(1) is a temporary implementation.
+            // In real applications, FrameLimiter or rendering system should
+            // control proper frame timing instead of this.
             ::Sleep(1);
         }
     }

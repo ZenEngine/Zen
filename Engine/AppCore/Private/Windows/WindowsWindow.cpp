@@ -5,8 +5,15 @@
 namespace zen
 {
     inline constexpr wchar_t windowClassName[]{ L"ZenEngineWindow" };
-    inline constexpr UINT_PTR MODAL_LOOP_TIMER_ID{ 1 };  // タイマーID for modal loop handling
-    inline constexpr UINT MODAL_LOOP_TIMER_INTERVAL{ 16 };  // ~60 FPS (16ms)
+    
+    // モーダルループ処理用のタイマーID / Timer ID for modal loop handling
+    inline constexpr UINT_PTR MODAL_LOOP_TIMER_ID{ 1 };
+    
+    // モーダルループ中の更新間隔: 16ms = 約60 FPS
+    // ウィンドウドラッグ中も滑らかな更新を維持するため、60 FPSを選択
+    // Timer interval during modal loop: 16ms = ~60 FPS
+    // 60 FPS chosen to maintain smooth updates during window drag operations
+    inline constexpr UINT MODAL_LOOP_TIMER_INTERVAL{ 16 };
 
     WindowsWindow::~WindowsWindow()
     {
