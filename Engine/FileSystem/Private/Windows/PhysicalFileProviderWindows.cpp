@@ -74,7 +74,7 @@ namespace zen
         bool Write(std::span<const std::byte> buffer) override
         {
             //::WriteFile(_fileHandle, buffer.size(), );
-            return true;
+            return false;
         }
 
         int64_t Size() const override

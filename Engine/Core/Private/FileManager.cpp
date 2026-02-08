@@ -8,8 +8,15 @@ namespace zen
 	std::unique_ptr<InputFileStream> FileManager::CreateFileReader(const char8_t* fileName)
 	{
 		std::unique_ptr<IFileHandle> fileHandle{ GetLowLevel().OpenRead(fileName) };
-		const int64_t fileSize{ fileHandle->Size() };
-		return std::make_unique<InputFileStream>(std::move(fileHandle), fileSize);
+		if (fileHandle)
+		{
+			const int64_t fileSize{ fileHandle->Size() };
+			return std::make_unique<InputFileStream>(std::move(fileHandle), fileSize);
+		}
+		else
+		{
+			return nullptr;
+		}
 	}
 
 	IFileManager& IFileManager::GetInstance()
