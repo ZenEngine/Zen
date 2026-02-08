@@ -189,10 +189,11 @@ Engine/MinimalCore/
 
 // 静的変数として宣言（ファイルスコープまたは無名名前空間）
 // コンパイラ属性は不要
+// 文字列はchar8_tを使用してUTF-8を明示
 static AutoConsoleVariable<int32_t> GMaxFPS(
-    "render.maxfps",    // 変数名
-    60,                 // デフォルト値
-    "Maximum FPS"       // 説明
+    u8"render.maxfps",    // 変数名（UTF-8）
+    60,                   // デフォルト値
+    u8"Maximum FPS"       // 説明（UTF-8）
 );
 
 // 使用
@@ -206,7 +207,7 @@ void Update()
     
     // 方法3: レジストリ経由（実行時に名前で検索）
     auto& registry = ConsoleVariableRegistry::GetInstance();
-    auto* var = registry.FindVariableTyped<int32_t>("render.maxfps");
+    auto* var = registry.FindVariableTyped<int32_t>(u8"render.maxfps");
     if (var != nullptr) {
         var->SetValue(144);
     }

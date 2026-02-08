@@ -68,10 +68,11 @@ public:
 #include <ZnMinimalCore/ConsoleVariable.h>
 
 // 静的変数として宣言（コンパイラ属性は不要）
+// 文字列はchar8_tを使用してUTF-8を明示的に指定
 static AutoConsoleVariable<int32_t> GMaxFPS(
-	"render.maxfps",    // 変数名
-	60,                 // デフォルト値
-	"Maximum FPS"       // 説明
+	u8"render.maxfps",    // 変数名（UTF-8）
+	60,                   // デフォルト値
+	u8"Maximum FPS"       // 説明（UTF-8）
 );
 
 // 使用例
@@ -91,7 +92,7 @@ void Render()
 ```cpp
 // レジストリ経由で変数を検索
 auto& registry = ConsoleVariableRegistry::GetInstance();
-auto* var = registry.FindVariableTyped<int32_t>("render.maxfps");
+auto* var = registry.FindVariableTyped<int32_t>(u8"render.maxfps");
 
 if (var != nullptr)
 {
@@ -102,7 +103,10 @@ if (var != nullptr)
 const auto& allVars = registry.GetAllVariables();
 for (const auto& [name, var] : allVars)
 {
-	std::cout << name << ": " << var->GetHelp() << std::endl;
+	// nameはstd::u8string型
+	// var->GetName()とvar->GetHelp()はconst char8_t*を返す
+	const char8_t* varName = var->GetName();
+	const char8_t* help = var->GetHelp();
 }
 ```
 
@@ -111,7 +115,14 @@ for (const auto& [name, var] : allVars)
 - `int32_t` - 整数
 - `float` - 浮動小数点数
 - `bool` - ブール値
-- `std::string` - 文字列（将来のサポート予定）
+- `std::u8string` - UTF-8文字列（将来のサポート予定）
+
+## 文字列エンコーディング
+
+- すべての文字列は`char8_t`型を使用
+- 文字列リテラルには`u8`プレフィックスを使用（例: `u8"text"`）
+- UTF-8エンコーディングが型レベルで保証される
+- 内部では`std::u8string`を使用して文字列を管理
 
 ## アーキテクチャ
 
