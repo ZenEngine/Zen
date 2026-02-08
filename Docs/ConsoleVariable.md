@@ -87,16 +87,24 @@ void Render()
 }
 ```
 
-### 実行時の動的アクセス
+### 実行時の動的アクセス（dynamic_cast不要）
 
 ```cpp
 // レジストリ経由で変数を検索
 auto& registry = ConsoleVariableRegistry::GetInstance();
-auto* var = registry.FindVariableTyped<int32_t>(u8"render.maxfps");
+auto* var = registry.FindVariable(u8"render.maxfps");
 
 if (var != nullptr)
 {
-	var->SetValue(144);
+	// 型安全なアクセス（std::optionalを返す）
+	auto intValue = var->GetInt();
+	if (intValue.has_value())
+	{
+		int32_t value = intValue.value();
+	}
+	
+	// 値の設定
+	var->SetInt(144);
 }
 
 // すべての変数を列挙
@@ -107,6 +115,42 @@ for (const auto& [name, var] : allVars)
 	// var->GetName()とvar->GetHelp()はconst char8_t*を返す
 	const char8_t* varName = var->GetName();
 	const char8_t* help = var->GetHelp();
+	ConsoleVariableType type = var->GetType();
+	
+	// 型に応じた処理
+	if (type == ConsoleVariableType::Int)
+	{
+		auto value = var->GetInt();
+		if (value.has_value())
+		{
+			// int値の処理
+		}
+	}
+}
+```
+
+### コンソールコマンド
+
+```cpp
+// コマンドの登録
+static AutoConsoleCommand GDumpStats(
+	u8"debug.dumpstats",
+	[]() {
+		// 統計情報をダンプ
+	},
+	u8"Dump performance statistics"
+);
+
+// 直接実行
+GDumpStats.Execute();
+
+// レジストリ経由で実行
+auto* cmd = registry.FindVariable(u8"debug.dumpstats");
+if (cmd != nullptr && cmd->GetType() == ConsoleVariableType::Command)
+{
+	// 型を確認してからキャスト（安全）
+	auto* cmdInterface = static_cast<IConsoleCommand*>(cmd);
+	cmdInterface->Execute();
 }
 ```
 
@@ -116,6 +160,17 @@ for (const auto& [name, var] : allVars)
 - `float` - 浮動小数点数
 - `bool` - ブール値
 - `std::u8string` - UTF-8文字列（将来のサポート予定）
+- `Command` - コンソールコマンド
+
+## 型安全なアクセス
+
+dynamic_castを使用せず、型安全にアクセスできます：
+
+- `GetInt()` / `SetInt()` - int32_t型の変数にアクセス
+- `GetFloat()` / `SetFloat()` - float型の変数にアクセス
+- `GetBool()` / `SetBool()` - bool型の変数にアクセス
+- Getメソッドは`std::optional`を返し、型が合わない場合は`std::nullopt`
+- Setメソッドは型が合わない場合は何もしない
 
 ## 文字列エンコーディング
 
@@ -131,8 +186,11 @@ for (const auto& [name, var] : allVars)
 ```
 IConsoleVariable (インターフェース)
     ↑
-    |
-ConsoleVariable<T> (具体的な変数)
+    ├── ConsoleVariable<T> (具体的な変数)
+    └── IConsoleCommand (コマンドインターフェース)
+            ↑
+            |
+        ConsoleCommand (具体的なコマンド)
     ↑
     |
 AutoConsoleVariable<T> (自動登録ラッパー)
