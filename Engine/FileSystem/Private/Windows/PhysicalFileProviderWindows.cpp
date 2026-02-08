@@ -102,7 +102,7 @@ namespace zen
         int64_t _fileSize{};
     };
 
-    IFileHandle* PhysicalFileProviderWindows::OpenRead(const char8_t* path)
+    std::unique_ptr<IFileHandle> PhysicalFileProviderWindows::OpenRead(const char8_t* path)
     {
         std::filesystem::path ospath(path);
         HANDLE nativeHandle{ ::CreateFileW(ospath.native().c_str(),
@@ -115,7 +115,7 @@ namespace zen
 
         if (nativeHandle != INVALID_HANDLE_VALUE)
         {
-            return new FileHandleWindows(nativeHandle);
+            return std::make_unique<FileHandleWindows>(nativeHandle);
         }
 
         return nullptr;

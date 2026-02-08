@@ -1,9 +1,10 @@
 ﻿#include "ZnFileSystem/PhysicalFileProvider.h"
+#include "ZnFileSystem/FileHandle.h"
 #include <filesystem>
 
 namespace zen
 {
-    IFileHandle* PhysicalFileProvider::OpenRead([[maybe_unused]] const char8_t* path)
+    std::unique_ptr<IFileHandle> PhysicalFileProvider::OpenRead([[maybe_unused]] const char8_t* path)
     {
         return nullptr;
     }

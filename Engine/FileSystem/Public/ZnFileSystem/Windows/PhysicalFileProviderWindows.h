@@ -6,6 +6,6 @@ namespace zen
     class PhysicalFileProviderWindows final : public PhysicalFileProvider
     {
     public:
-        IFileHandle* OpenRead(const char8_t* path);
+        std::unique_ptr<IFileHandle> OpenRead(const char8_t* path);
     };
 }
