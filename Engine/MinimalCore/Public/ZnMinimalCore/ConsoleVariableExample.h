@@ -33,31 +33,32 @@ namespace zen::examples
 	// 例1: 整数型のコンソール変数
 	// コンストラクタの副作用（レジストリへの登録）により、
 	// コンパイラ属性なしでもリンカーが削除しません。
+	// 文字列はchar8_tを使用してUTF-8エンコーディングを明示します。
 	static AutoConsoleVariable<int32_t> GMaxFPS(
-		"render.maxfps",
+		u8"render.maxfps",
 		60,
-		"Maximum frames per second"
+		u8"Maximum frames per second"
 	);
 
 	// 例2: 浮動小数点型のコンソール変数
 	static AutoConsoleVariable<float> GGamma(
-		"render.gamma",
+		u8"render.gamma",
 		2.2f,
-		"Gamma correction value"
+		u8"Gamma correction value"
 	);
 
 	// 例3: ブール型のコンソール変数
 	static AutoConsoleVariable<bool> GEnableVSync(
-		"render.vsync",
+		u8"render.vsync",
 		true,
-		"Enable vertical synchronization"
+		u8"Enable vertical synchronization"
 	);
 
 	// 例4: デバッグ用のコンソール変数
 	static AutoConsoleVariable<bool> GShowDebugInfo(
-		"debug.showinfo",
+		u8"debug.showinfo",
 		false,
-		"Show debug information overlay"
+		u8"Show debug information overlay"
 	);
 
 	// ============================================================
@@ -76,7 +77,7 @@ namespace zen::examples
 
 		// 方法3: レジストリ経由でアクセス（実行時に名前で検索）
 		auto& registry = ConsoleVariableRegistry::GetInstance();
-		auto* fpsVar = registry.FindVariableTyped<int32_t>("render.maxfps");
+		auto* fpsVar = registry.FindVariableTyped<int32_t>(u8"render.maxfps");
 		if (fpsVar != nullptr)
 		{
 			int32_t value = fpsVar->GetValue();
@@ -88,8 +89,8 @@ namespace zen::examples
 		for (const auto& [name, var] : allVars)
 		{
 			// 各変数の情報を取得
-			const char* varName = var->GetName();
-			const char* help = var->GetHelp();
+			const char8_t* varName = var->GetName();
+			const char8_t* help = var->GetHelp();
 			ConsoleVariableType type = var->GetType();
 		}
 	}

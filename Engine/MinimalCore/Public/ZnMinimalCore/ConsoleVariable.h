@@ -20,8 +20,8 @@ namespace zen
 	{
 	public:
 		virtual ~IConsoleVariable() = default;
-		virtual const char* GetName() const = 0;
-		virtual const char* GetHelp() const = 0;
+		virtual const char8_t* GetName() const = 0;
+		virtual const char8_t* GetHelp() const = 0;
 		virtual ConsoleVariableType GetType() const = 0;
 	};
 
@@ -29,15 +29,15 @@ namespace zen
 	class ConsoleVariable : public IConsoleVariable
 	{
 	public:
-		ConsoleVariable(const char* name, T defaultValue, const char* help)
+		ConsoleVariable(const char8_t* name, T defaultValue, const char8_t* help)
 			: _name(name)
 			, _value(defaultValue)
 			, _help(help)
 		{
 		}
 
-		const char* GetName() const override { return _name.c_str(); }
-		const char* GetHelp() const override { return _help.c_str(); }
+		const char8_t* GetName() const override { return _name.c_str(); }
+		const char8_t* GetHelp() const override { return _help.c_str(); }
 		
 		ConsoleVariableType GetType() const override
 		{
@@ -63,9 +63,9 @@ namespace zen
 		void SetValue(T value) { _value = value; }
 
 	private:
-		std::string _name;
+		std::u8string _name;
 		T _value;
-		std::string _help;
+		std::u8string _help;
 	};
 
 	class ConsoleVariableRegistry
@@ -73,11 +73,11 @@ namespace zen
 	public:
 		static ConsoleVariableRegistry& GetInstance();
 
-		void RegisterVariable(const char* name, IConsoleVariable* variable);
-		IConsoleVariable* FindVariable(const char* name);
+		void RegisterVariable(const char8_t* name, IConsoleVariable* variable);
+		IConsoleVariable* FindVariable(const char8_t* name);
 
 		template<typename T>
-		ConsoleVariable<T>* FindVariableTyped(const char* name)
+		ConsoleVariable<T>* FindVariableTyped(const char8_t* name)
 		{
 			auto* var = FindVariable(name);
 			if (var == nullptr)
@@ -87,7 +87,7 @@ namespace zen
 			return dynamic_cast<ConsoleVariable<T>*>(var);
 		}
 
-		const std::unordered_map<std::string, IConsoleVariable*>& GetAllVariables() const
+		const std::unordered_map<std::u8string, IConsoleVariable*>& GetAllVariables() const
 		{
 			return _variables;
 		}
@@ -98,7 +98,7 @@ namespace zen
 		ConsoleVariableRegistry(const ConsoleVariableRegistry&) = delete;
 		ConsoleVariableRegistry& operator=(const ConsoleVariableRegistry&) = delete;
 
-		std::unordered_map<std::string, IConsoleVariable*> _variables;
+		std::unordered_map<std::u8string, IConsoleVariable*> _variables;
 	};
 
 	// 自動登録コンソール変数
@@ -113,7 +113,7 @@ namespace zen
 	class AutoConsoleVariable
 	{
 	public:
-		AutoConsoleVariable(const char* name, T defaultValue, const char* help)
+		AutoConsoleVariable(const char8_t* name, T defaultValue, const char8_t* help)
 			: _variable(name, defaultValue, help)
 		{
 			// コンストラクタでレジストリに登録

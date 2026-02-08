@@ -8,7 +8,7 @@ namespace zen
 		return instance;
 	}
 
-	void ConsoleVariableRegistry::RegisterVariable(const char* name, IConsoleVariable* variable)
+	void ConsoleVariableRegistry::RegisterVariable(const char8_t* name, IConsoleVariable* variable)
 	{
 		auto it = _variables.find(name);
 		if (it != _variables.end())
@@ -19,7 +19,7 @@ namespace zen
 		_variables[name] = variable;
 	}
 
-	IConsoleVariable* ConsoleVariableRegistry::FindVariable(const char* name)
+	IConsoleVariable* ConsoleVariableRegistry::FindVariable(const char8_t* name)
 	{
 		auto it = _variables.find(name);
 		if (it != _variables.end())
