@@ -50,14 +50,47 @@ namespace Zen
         return static_cast<uint32_t>(a) == 0;
     }
 
-    // Resource handle - opaque ID to reference resources in the graph
+    // Forward declare resource descriptor types
+    struct RenderGraphTextureDesc;
+    struct RenderGraphBufferDesc;
+
+    // Typed resource handle - provides compile-time type safety
+    template<typename T>
+    struct TResourceHandle
+    {
+        uint32_t index = UINT32_MAX;
+        
+        TResourceHandle() = default;
+        explicit TResourceHandle(uint32_t idx) : index(idx) {}
+        
+        bool IsValid() const { return index != UINT32_MAX; }
+        bool operator==(const TResourceHandle& other) const { return index == other.index; }
+        bool operator!=(const TResourceHandle& other) const { return index != other.index; }
+        
+        // Convert to untyped handle for internal use
+        uint32_t GetIndex() const { return index; }
+    };
+
+    // Type aliases for specific resource types
+    using TextureHandle = TResourceHandle<RenderGraphTextureDesc>;
+    using BufferHandle = TResourceHandle<RenderGraphBufferDesc>;
+
+    // Legacy untyped handle for backward compatibility
     struct ResourceHandle
     {
         uint32_t index = UINT32_MAX;
         
+        // Default constructor
+        ResourceHandle() = default;
+        explicit ResourceHandle(uint32_t idx) : index(idx) {}
+        
         bool IsValid() const { return index != UINT32_MAX; }
         bool operator==(const ResourceHandle& other) const { return index == other.index; }
         bool operator!=(const ResourceHandle& other) const { return index != other.index; }
+        
+        // Conversion from typed handles
+        template<typename T>
+        ResourceHandle(const TResourceHandle<T>& typed) : index(typed.index) {}
     };
 
     // Pass handle - opaque ID to reference passes in the graph

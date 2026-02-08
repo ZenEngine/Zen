@@ -9,27 +9,27 @@ namespace Zen
     {
     }
 
-    ResourceHandle RenderGraphBuilder::CreateTexture(const std::string& name, const RenderGraphTextureDesc& desc)
+    TextureHandle RenderGraphBuilder::CreateTexture(const std::string& name, const RenderGraphTextureDesc& desc)
     {
         return _graph->CreateTransientTexture(name, desc);
     }
 
-    ResourceHandle RenderGraphBuilder::CreateBuffer(const std::string& name, const RenderGraphBufferDesc& desc)
+    BufferHandle RenderGraphBuilder::CreateBuffer(const std::string& name, const RenderGraphBufferDesc& desc)
     {
         return _graph->CreateTransientBuffer(name, desc);
     }
 
-    ResourceHandle RenderGraphBuilder::ImportTexture(const std::string& name, nvrhi::ITexture* texture)
+    TextureHandle RenderGraphBuilder::ImportTexture(const std::string& name, nvrhi::ITexture* texture)
     {
         return _graph->ImportTexture(name, texture);
     }
 
-    ResourceHandle RenderGraphBuilder::ImportBuffer(const std::string& name, nvrhi::IBuffer* buffer)
+    BufferHandle RenderGraphBuilder::ImportBuffer(const std::string& name, nvrhi::IBuffer* buffer)
     {
         return _graph->ImportBuffer(name, buffer);
     }
 
-    void RenderGraphBuilder::ReadTexture(ResourceHandle handle, ResourceAccessFlags access)
+    void RenderGraphBuilder::ReadTexture(TextureHandle handle, ResourceAccessFlags access)
     {
         if (!handle.IsValid() || !_currentPass)
             return;
@@ -38,7 +38,7 @@ namespace Zen
         _currentPass->AddResourceRead(handle, access, state);
     }
 
-    void RenderGraphBuilder::ReadBuffer(ResourceHandle handle, ResourceAccessFlags access)
+    void RenderGraphBuilder::ReadBuffer(BufferHandle handle, ResourceAccessFlags access)
     {
         if (!handle.IsValid() || !_currentPass)
             return;
@@ -47,7 +47,7 @@ namespace Zen
         _currentPass->AddResourceRead(handle, access, state);
     }
 
-    void RenderGraphBuilder::WriteTexture(ResourceHandle handle, ResourceAccessFlags access)
+    void RenderGraphBuilder::WriteTexture(TextureHandle handle, ResourceAccessFlags access)
     {
         if (!handle.IsValid() || !_currentPass)
             return;
@@ -56,7 +56,7 @@ namespace Zen
         _currentPass->AddResourceWrite(handle, access, state);
     }
 
-    void RenderGraphBuilder::WriteBuffer(ResourceHandle handle, ResourceAccessFlags access)
+    void RenderGraphBuilder::WriteBuffer(BufferHandle handle, ResourceAccessFlags access)
     {
         if (!handle.IsValid() || !_currentPass)
             return;
@@ -65,13 +65,13 @@ namespace Zen
         _currentPass->AddResourceWrite(handle, access, state);
     }
 
-    void RenderGraphBuilder::ReadWriteTexture(ResourceHandle handle)
+    void RenderGraphBuilder::ReadWriteTexture(TextureHandle handle)
     {
         ReadTexture(handle, ResourceAccessFlags::ShaderResource);
         WriteTexture(handle, ResourceAccessFlags::UnorderedAccess);
     }
 
-    void RenderGraphBuilder::ReadWriteBuffer(ResourceHandle handle)
+    void RenderGraphBuilder::ReadWriteBuffer(BufferHandle handle)
     {
         ReadBuffer(handle, ResourceAccessFlags::ShaderResource);
         WriteBuffer(handle, ResourceAccessFlags::UnorderedAccess);

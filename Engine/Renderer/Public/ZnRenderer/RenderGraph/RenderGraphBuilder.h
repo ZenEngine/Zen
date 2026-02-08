@@ -19,31 +19,35 @@ namespace Zen
 
         // ========== Resource Creation ==========
 
-        // Create a transient texture resource
-        ResourceHandle CreateTexture(const std::string& name, const RenderGraphTextureDesc& desc);
+        // Create a transient texture resource (typed)
+        TextureHandle CreateTexture(const std::string& name, const RenderGraphTextureDesc& desc);
         
-        // Create a transient buffer resource
-        ResourceHandle CreateBuffer(const std::string& name, const RenderGraphBufferDesc& desc);
+        // Create a transient buffer resource (typed)
+        BufferHandle CreateBuffer(const std::string& name, const RenderGraphBufferDesc& desc);
 
-        // Import an external texture
-        ResourceHandle ImportTexture(const std::string& name, nvrhi::ITexture* texture);
+        // Import an external texture (typed)
+        TextureHandle ImportTexture(const std::string& name, nvrhi::ITexture* texture);
         
-        // Import an external buffer
-        ResourceHandle ImportBuffer(const std::string& name, nvrhi::IBuffer* buffer);
+        // Import an external buffer (typed)
+        BufferHandle ImportBuffer(const std::string& name, nvrhi::IBuffer* buffer);
 
         // ========== Resource Access Declaration ==========
 
-        // Read from a resource
-        void ReadTexture(ResourceHandle handle, ResourceAccessFlags access = ResourceAccessFlags::ShaderResource);
-        void ReadBuffer(ResourceHandle handle, ResourceAccessFlags access = ResourceAccessFlags::ShaderResource);
+        // Read from a texture
+        void ReadTexture(TextureHandle handle, ResourceAccessFlags access = ResourceAccessFlags::ShaderResource);
         
-        // Write to a resource
-        void WriteTexture(ResourceHandle handle, ResourceAccessFlags access = ResourceAccessFlags::RenderTarget);
-        void WriteBuffer(ResourceHandle handle, ResourceAccessFlags access = ResourceAccessFlags::UnorderedAccess);
+        // Read from a buffer
+        void ReadBuffer(BufferHandle handle, ResourceAccessFlags access = ResourceAccessFlags::ShaderResource);
+        
+        // Write to a texture
+        void WriteTexture(TextureHandle handle, ResourceAccessFlags access = ResourceAccessFlags::RenderTarget);
+        
+        // Write to a buffer
+        void WriteBuffer(BufferHandle handle, ResourceAccessFlags access = ResourceAccessFlags::UnorderedAccess);
 
         // Read-write access
-        void ReadWriteTexture(ResourceHandle handle);
-        void ReadWriteBuffer(ResourceHandle handle);
+        void ReadWriteTexture(TextureHandle handle);
+        void ReadWriteBuffer(BufferHandle handle);
 
         // ========== Pass Management ==========
 

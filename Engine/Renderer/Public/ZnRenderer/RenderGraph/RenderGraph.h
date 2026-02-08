@@ -62,18 +62,24 @@ namespace Zen
         // ========== Resource Management ==========
 
         // Create a transient resource
-        ResourceHandle CreateTransientTexture(const std::string& name, const RenderGraphTextureDesc& desc);
-        ResourceHandle CreateTransientBuffer(const std::string& name, const RenderGraphBufferDesc& desc);
+        TextureHandle CreateTransientTexture(const std::string& name, const RenderGraphTextureDesc& desc);
+        BufferHandle CreateTransientBuffer(const std::string& name, const RenderGraphBufferDesc& desc);
 
         // Import external resources
-        ResourceHandle ImportTexture(const std::string& name, nvrhi::ITexture* texture);
-        ResourceHandle ImportBuffer(const std::string& name, nvrhi::IBuffer* buffer);
+        TextureHandle ImportTexture(const std::string& name, nvrhi::ITexture* texture);
+        BufferHandle ImportBuffer(const std::string& name, nvrhi::IBuffer* buffer);
 
         // Export a resource for use outside the graph
-        void ExportTexture(ResourceHandle handle, nvrhi::ITexture** outTexture);
-        void ExportBuffer(ResourceHandle handle, nvrhi::IBuffer** outBuffer);
+        void ExportTexture(TextureHandle handle, nvrhi::ITexture** outTexture);
+        void ExportBuffer(BufferHandle handle, nvrhi::IBuffer** outBuffer);
 
-        // ========== Query Methods ==========
+        // ========== Debug and Visualization ==========
+
+        // Export graph structure to GraphViz DOT format
+        std::string ExportToDot() const;
+        
+        // Save graph visualization to file
+        bool SaveVisualization(const std::string& filename) const;
 
         RenderGraphResource* GetResource(ResourceHandle handle);
         const RenderGraphResource* GetResource(ResourceHandle handle) const;
@@ -85,6 +91,7 @@ namespace Zen
 
     private:
         friend class RenderGraphBuilder;
+        friend class RenderGraphVisualizer;
 
         // Pass registration
         PassHandle RegisterPass(std::unique_ptr<RenderPass> pass);
