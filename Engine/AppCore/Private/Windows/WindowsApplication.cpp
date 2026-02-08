@@ -1,15 +1,39 @@
 ﻿#include <ZnAppCore/Windows/WindowsApplication.h>
 #include <ZnAppCore/Windows/WindowsWindow.h>
+#include <ZnAppCore/Windows/WindowThread.h>
 #include <ZnAppCore/Window.h>
 #include <Windows.h>
 #include <algorithm>
 
 namespace zen
 {
-    WindowsApplication::WindowsApplication() = default;
+    WindowsApplication::WindowsApplication()
+    {
+        // DTC モードを使用する場合、専用ウィンドウスレッドを初期化
+        // If using DTC mode, initialize dedicated window thread
+        if (_useDedicatedThread)
+        {
+            _windowThread = std::make_unique<WindowThread>();
+            if (!_windowThread->Initialize())
+            {
+                // 初期化失敗 - フォールバックして通常モードを使用
+                // Initialization failed - fallback to normal mode
+                _windowThread.reset();
+                _useDedicatedThread = false;
+            }
+        }
+    }
 
     WindowsApplication::~WindowsApplication()
     {
+        // 専用スレッドを先にシャットダウン
+        // Shutdown dedicated thread first
+        if (_windowThread)
+        {
+            _windowThread->Shutdown();
+            _windowThread.reset();
+        }
+
         // Clean up all windows
         std::lock_guard<std::mutex> lock(_windowMutex);
         _windows.clear();
@@ -24,6 +48,14 @@ namespace zen
     void WindowsApplication::Exec()
     {
         // メインアプリケーションループ / Main application loop
+        // 
+        // DTC モードでは、このループは完全に自由に実行されます。
+        // ウィンドウのドラッグ/リサイズは専用スレッドで処理されるため、
+        // このループはブロックされません。
+        // 
+        // In DTC mode, this loop runs completely freely.
+        // Window drag/resize is handled on dedicated thread,
+        // so this loop never blocks.
         while (!_exitRequested && GetWindowCount() > 0)
         {
             PumpEvents();
@@ -62,9 +94,25 @@ namespace zen
     {
         auto window = std::make_unique<WindowsWindow>();
         
-        if (!window->InitializeWindow(createInfo))
+        // DTC モードかどうかで処理を分岐
+        // Branch based on DTC mode
+        if (_useDedicatedThread && _windowThread)
         {
-            return nullptr;
+            // DTC モード: 専用スレッドでウィンドウを作成
+            // DTC mode: Create window on dedicated thread
+            if (!window->InitializeWindowOnThread(createInfo, _windowThread.get()))
+            {
+                return nullptr;
+            }
+        }
+        else
+        {
+            // 通常モード: このスレッドでウィンドウを作成
+            // Normal mode: Create window on this thread
+            if (!window->InitializeWindow(createInfo))
+            {
+                return nullptr;
+            }
         }
 
         WindowsWindow* windowPtr = window.get();

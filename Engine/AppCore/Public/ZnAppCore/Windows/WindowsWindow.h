@@ -4,6 +4,8 @@
 
 namespace zen
 {
+    class WindowThread;
+
     class WindowsWindow : public Window
     {
     public:
@@ -16,7 +18,16 @@ namespace zen
         WindowsWindow(WindowsWindow&&) = delete;
         WindowsWindow& operator=(WindowsWindow&&) = delete;
 
+        /// @brief ウィンドウを初期化（通常モード：このスレッドで作成）
+        /// @brief Initialize window (normal mode: create on this thread)
         bool InitializeWindow(const WindowCreateInfo& createInfo);
+        
+        /// @brief ウィンドウを初期化（DTCモード：専用スレッドで作成）
+        /// @brief Initialize window (DTC mode: create on dedicated thread)
+        /// @param createInfo ウィンドウ作成情報
+        /// @param windowThread 専用ウィンドウスレッド
+        /// @return 成功時 true、失敗時 false
+        bool InitializeWindowOnThread(const WindowCreateInfo& createInfo, WindowThread* windowThread);
         
         void Show();
         void Hide();
@@ -40,5 +51,6 @@ namespace zen
 
         HWND _windowHandle{};      ///< ウィンドウハンドル
         bool _inSuspend{ false };
+        WindowThread* _windowThread{ nullptr };  ///< 専用スレッド（DTCモード時のみ）
     };
 }

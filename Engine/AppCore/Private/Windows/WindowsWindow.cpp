@@ -1,4 +1,5 @@
 ﻿#include <ZnAppCore/Windows/WindowsWindow.h>
+#include <ZnAppCore/Windows/WindowThread.h>
 //#include <ZenCore/Misc/CoreDelegates.hpp>
 #include <string>
 
@@ -19,7 +20,16 @@ namespace zen
     {
         if (_windowHandle)
         {
-            ::DestroyWindow(_windowHandle);
+            // DTC モードの場合、専用スレッドでウィンドウを破棄
+            // In DTC mode, destroy window on dedicated thread
+            if (_windowThread)
+            {
+                _windowThread->DestroyWindowOnThread(_windowHandle);
+            }
+            else
+            {
+                ::DestroyWindow(_windowHandle);
+            }
             _windowHandle = nullptr;
         }
     }
@@ -85,6 +95,41 @@ namespace zen
             return false;
         }
         _windowHandle = windowHandle;
+
+        return true;
+    }
+
+    bool WindowsWindow::InitializeWindowOnThread(const WindowCreateInfo& createInfo, WindowThread* windowThread)
+    {
+        if (!windowThread || !windowThread->IsInitialized())
+        {
+            return false;
+        }
+
+        // ウィンドウクラスを登録（メインスレッドで）
+        // Register window class (on main thread)
+        const HMODULE hInstance{ GetModuleHandleW(nullptr) };
+        if (!RegisterWindowClass(hInstance, ::LoadIconW(hInstance, IDI_APPLICATION)))
+        {
+            return false;
+        }
+
+        // 専用スレッドでウィンドウを作成
+        // Create window on dedicated thread
+        _windowThread = windowThread;
+        _windowHandle = windowThread->CreateWindowOnThread(createInfo);
+
+        if (!_windowHandle)
+        {
+            _windowThread = nullptr;
+            return false;
+        }
+
+        // ウィンドウインスタンスポインタを設定
+        // Set window instance pointer
+        // NOTE: これはメインスレッドで実行されるが、ウィンドウハンドルは専用スレッドで作成されている
+        // NOTE: This runs on main thread, but window handle was created on dedicated thread
+        ::SetWindowLongPtrW(_windowHandle, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
 
         return true;
     }
