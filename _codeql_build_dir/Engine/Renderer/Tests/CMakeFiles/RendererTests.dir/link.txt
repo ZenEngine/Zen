@@ -1,1 +1,0 @@
-/home/runner/work/Zen/.codeql-scratch/dbs/cpp/working/autobuild/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/RendererTests.dir/link.d CMakeFiles/RendererTests.dir/RenderGraphTest.cpp.o -o ../../../bin/tests/RendererTests  ../../../lib/libRenderer.a ../../../lib/libgtest.a ../../../lib/libgtest_main.a ../../../Thirdparty/NVRHI/libnvrhi.a ../../../lib/libgtest.a

@@ -1,2 +1,0 @@
-/usr/bin/ar qc ../../lib/libRenderer.a CMakeFiles/Renderer.dir/Private/RenderGraph.cpp.o CMakeFiles/Renderer.dir/Private/RenderGraphBuilder.cpp.o CMakeFiles/Renderer.dir/Private/RenderGraphResource.cpp.o CMakeFiles/Renderer.dir/Private/RenderPass.cpp.o
-/usr/bin/ranlib ../../lib/libRenderer.a

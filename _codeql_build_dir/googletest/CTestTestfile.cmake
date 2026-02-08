@@ -1,7 +1,0 @@
-# CMake generated Testfile for 
-# Source directory: /home/runner/work/Zen/Zen/Thirdparty/googletest
-# Build directory: /home/runner/work/Zen/Zen/_codeql_build_dir/googletest
-# 
-# This file includes the relevant testing commands required for 
-# testing this directory and lists subdirectories to be tested as well.
-subdirs("googlemock")
