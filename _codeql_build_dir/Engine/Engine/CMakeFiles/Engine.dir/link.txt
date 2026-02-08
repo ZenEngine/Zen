@@ -1,2 +1,0 @@
-/usr/bin/ar qc ../../lib/libEngine.a CMakeFiles/Engine.dir/Private/Actor.cpp.o CMakeFiles/Engine.dir/Private/ActorComponent.cpp.o CMakeFiles/Engine.dir/Private/Level.cpp.o CMakeFiles/Engine.dir/Private/ObjectGlobals.cpp.o CMakeFiles/Engine.dir/Private/ObjectTable.cpp.o CMakeFiles/Engine.dir/Private/StaticMeshActor.cpp.o CMakeFiles/Engine.dir/Private/World.cpp.o
-/usr/bin/ranlib ../../lib/libEngine.a

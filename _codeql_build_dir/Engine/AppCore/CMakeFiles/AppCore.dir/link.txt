@@ -1,2 +1,0 @@
-/usr/bin/ar qc ../../lib/libAppCore.a CMakeFiles/AppCore.dir/Private/FrameLimiter.cpp.o CMakeFiles/AppCore.dir/Private/Windows/WindowsApplication.cpp.o CMakeFiles/AppCore.dir/Private/Windows/WindowsWindow.cpp.o
-/usr/bin/ranlib ../../lib/libAppCore.a
