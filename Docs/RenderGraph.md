@@ -14,10 +14,29 @@ RenderGraphは、レンダリングパスとリソースの依存関係を自動
 ### 主な機能
 
 1. **自動リソース管理**: トランジェントリソースのライフタイム管理
-2. **依存関係解析**: パス間の依存関係を自動解決
+2. **依存関係解析**: パス間の依存関係を自動解決とトポロジカルソート
 3. **リソーストランジション**: リソース状態の自動遷移
-4. **パスカリング**: 未使用のパスを自動削除
-5. **メモリ最適化**: リソースの再利用とエイリアシング（将来実装予定）
+4. **パスカリング**: 未使用のパスを自動削除（エクスポートリソースからの逆追跡）
+5. **メモリ最適化**: リソースエイリアシング候補の検出
+6. **型安全なAPI**: `TextureHandle`と`BufferHandle`による型付きハンドル
+7. **GraphViz可視化**: グラフ構造のビジュアライゼーション
+
+## 新機能: 型付きResourceHandle
+
+RenderGraphは型安全なリソースハンドルをサポートしています：
+
+```cpp
+// 型付きハンドル（推奨）
+Zen::TextureHandle colorRT = builder.CreateTexture("ColorRT", desc);
+Zen::BufferHandle vertexBuffer = builder.CreateBuffer("VertexBuffer", bufDesc);
+
+// 型安全: コンパイル時にエラー
+builder.WriteTexture(colorRT, ...);     // ✅ OK
+builder.WriteTexture(vertexBuffer, ...); // ❌ コンパイルエラー
+
+// 下位互換性のため、従来のResourceHandleも使用可能
+Zen::ResourceHandle legacy = colorRT;  // 自動変換
+```
 
 ## 基本的な使い方
 
@@ -249,6 +268,113 @@ RenderGraphは、リソースアクセスフラグに基づいて自動的にNVR
 - `ResourceAccessFlags::DepthStencil` → `ResourceStates::DepthWrite`
 - `ResourceAccessFlags::UnorderedAccess` → `ResourceStates::UnorderedAccess`
 - `ResourceAccessFlags::ShaderResource` → `ResourceStates::ShaderResource`
+
+## GraphVizによる可視化
+
+RenderGraphは、グラフ構造をGraphViz形式（DOT）でエクスポートできます：
+
+### DOTファイルの生成
+
+```cpp
+renderGraph.Compile();
+
+// DOTファイルとして保存
+renderGraph.SaveVisualization("rendergraph.dot");
+
+// または、DOT文字列を直接取得
+std::string dotContent = renderGraph.ExportToDot();
+```
+
+### PNG画像の生成
+
+GraphVizがインストールされている環境では、DOTファイルから画像を生成できます：
+
+```bash
+# コマンドラインから
+dot -Tpng rendergraph.dot -o rendergraph.png
+
+# またはプログラムから
+#include <ZnRenderer/RenderGraph/RenderGraphVisualizer.h>
+
+Zen::RenderGraphVisualizer::GeneratePNG("rendergraph.dot", "rendergraph.png");
+```
+
+### 可視化の色分け
+
+- **青色ノード**: レンダーパス
+- **緑色ノード**: トランジェントリソース（グラフ内で生成・破棄）
+- **黄色ノード**: インポートリソース（外部から提供）
+- **赤色ノード**: エクスポートリソース（外部で使用）
+- **赤色エッジ**: 書き込み依存（Pass → Resource）
+- **青色エッジ**: 読み取り依存（Resource → Pass）
+
+### 例
+
+```
++------------------+
+| GeometryPass     |  (青)
++------------------+
+         |
+         | Write (赤)
+         v
+  +--------------+
+  | GBuffer_Color|  (緑 - Transient)
+  +--------------+
+         |
+         | Read (青)
+         v
++------------------+
+| LightingPass     |  (青)
++------------------+
+         |
+         | Write (赤)
+         v
+  +--------------+
+  | FinalColor   |  (赤 - Exported)
+  +--------------+
+```
+
+## グラフコンパイルの詳細
+
+### 1. 依存関係解析
+
+各パスが読み書きするリソースを追跡し、完全な依存関係グラフを構築します。
+
+### 2. パスカリング
+
+エクスポートリソースから逆方向に追跡し、最終出力に寄与しないパスを削除：
+
+```cpp
+// デバッグビジュアライゼーションパスは、
+// そのリソースがエクスポートされない限り自動的にカリングされる
+renderGraph.AddPass("DebugVisualization", [&](auto& builder) {
+    auto debugTex = builder.CreateTexture("Debug", desc);
+    builder.WriteTexture(debugTex, ...);
+    // debugTexがエクスポートされていない場合、このパスは削除される
+});
+```
+
+### 3. トポロジカルソート
+
+依存関係に基づいて最適な実行順序を決定（Kahn's algorithm使用）：
+
+```cpp
+// パスは登録順ではなく、依存関係に基づいて並び替えられる
+renderGraph.AddPass("LightingPass", ...);    // 後に登録
+renderGraph.AddPass("GeometryPass", ...);    // 先に登録
+
+// 実行順序は自動的に: GeometryPass → LightingPass
+```
+
+### 4. リソースライフタイム分析
+
+各リソースの使用期間を計算し、メモリエイリアシング候補を検出：
+
+```cpp
+// ライフタイムが重ならないリソースは同じメモリを共有可能
+// Resource A: Pass 0-2
+// Resource B: Pass 5-7  → A と B はエイリアシング可能
+```
 
 ## 将来の拡張
 
