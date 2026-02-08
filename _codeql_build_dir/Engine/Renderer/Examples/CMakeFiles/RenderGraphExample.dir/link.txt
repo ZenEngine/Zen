@@ -1,0 +1,1 @@
+/home/runner/work/Zen/.codeql-scratch/dbs/cpp/working/autobuild/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/RenderGraphExample.dir/link.d CMakeFiles/RenderGraphExample.dir/RenderGraphExample.cpp.o -o ../../../bin/examples/RenderGraphExample  ../../../lib/libRenderer.a ../../../Thirdparty/NVRHI/libnvrhi.a

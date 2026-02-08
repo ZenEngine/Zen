@@ -103,20 +103,10 @@ namespace Zen
             return ResourceStates::UnorderedAccess;
         
         if (static_cast<uint32_t>(access & ResourceAccessFlags::Write))
-        {
-            if (type == ResourceType::Texture)
-                return ResourceStates::CopyDest;
-            else
-                return ResourceStates::CopyDest;
-        }
+            return ResourceStates::CopyDest;
         
         if (static_cast<uint32_t>(access & ResourceAccessFlags::ShaderResource))
-        {
-            if (type == ResourceType::Texture)
-                return ResourceStates::ShaderResource;
-            else
-                return ResourceStates::ShaderResource;
-        }
+            return ResourceStates::ShaderResource;
 
         return ResourceStates::Common;
     }

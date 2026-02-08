@@ -137,7 +137,7 @@ void ExampleRenderGraphFeatures()
     std::cout << std::endl;
 }
 
-int32_t main()
+int main()
 {
     std::cout << "========================================" << std::endl;
     std::cout << "Zen RenderGraph サンプル" << std::endl;
