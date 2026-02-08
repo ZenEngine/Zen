@@ -36,17 +36,23 @@ TEST(ConsoleVariableTest, DefaultValues)
 	// デフォルト値が正しく設定されていることを確認
 	auto& registry = ConsoleVariableRegistry::GetInstance();
 
-	auto* intVar = registry.FindVariableTyped<int32_t>(u8"test.int");
+	auto* intVar = registry.FindVariable(u8"test.int");
 	ASSERT_NE(intVar, nullptr);
-	EXPECT_EQ(intVar->GetValue(), 42);
+	auto intValue = intVar->GetInt();
+	ASSERT_TRUE(intValue.has_value());
+	EXPECT_EQ(intValue.value(), 42);
 
-	auto* floatVar = registry.FindVariableTyped<float>(u8"test.float");
+	auto* floatVar = registry.FindVariable(u8"test.float");
 	ASSERT_NE(floatVar, nullptr);
-	EXPECT_FLOAT_EQ(floatVar->GetValue(), 3.14f);
+	auto floatValue = floatVar->GetFloat();
+	ASSERT_TRUE(floatValue.has_value());
+	EXPECT_FLOAT_EQ(floatValue.value(), 3.14f);
 
-	auto* boolVar = registry.FindVariableTyped<bool>(u8"test.bool");
+	auto* boolVar = registry.FindVariable(u8"test.bool");
 	ASSERT_NE(boolVar, nullptr);
-	EXPECT_TRUE(boolVar->GetValue());
+	auto boolValue = boolVar->GetBool();
+	ASSERT_TRUE(boolValue.has_value());
+	EXPECT_TRUE(boolValue.value());
 }
 
 TEST(ConsoleVariableTest, SetAndGetValue)
@@ -54,20 +60,26 @@ TEST(ConsoleVariableTest, SetAndGetValue)
 	// 値の設定と取得が正しく動作することを確認
 	auto& registry = ConsoleVariableRegistry::GetInstance();
 
-	auto* intVar = registry.FindVariableTyped<int32_t>(u8"test.int");
+	auto* intVar = registry.FindVariable(u8"test.int");
 	ASSERT_NE(intVar, nullptr);
-	intVar->SetValue(100);
-	EXPECT_EQ(intVar->GetValue(), 100);
+	intVar->SetInt(100);
+	auto intValue = intVar->GetInt();
+	ASSERT_TRUE(intValue.has_value());
+	EXPECT_EQ(intValue.value(), 100);
 
-	auto* floatVar = registry.FindVariableTyped<float>(u8"test.float");
+	auto* floatVar = registry.FindVariable(u8"test.float");
 	ASSERT_NE(floatVar, nullptr);
-	floatVar->SetValue(2.718f);
-	EXPECT_FLOAT_EQ(floatVar->GetValue(), 2.718f);
+	floatVar->SetFloat(2.718f);
+	auto floatValue = floatVar->GetFloat();
+	ASSERT_TRUE(floatValue.has_value());
+	EXPECT_FLOAT_EQ(floatValue.value(), 2.718f);
 
-	auto* boolVar = registry.FindVariableTyped<bool>(u8"test.bool");
+	auto* boolVar = registry.FindVariable(u8"test.bool");
 	ASSERT_NE(boolVar, nullptr);
-	boolVar->SetValue(false);
-	EXPECT_FALSE(boolVar->GetValue());
+	boolVar->SetBool(false);
+	auto boolValue = boolVar->GetBool();
+	ASSERT_TRUE(boolValue.has_value());
+	EXPECT_FALSE(boolValue.value());
 }
 
 TEST(ConsoleVariableTest, DirectAccess)
@@ -111,4 +123,59 @@ TEST(ConsoleVariableTest, RegistryEnumeration)
 	EXPECT_NE(allVars.find(u8"test.int"), allVars.end());
 	EXPECT_NE(allVars.find(u8"test.float"), allVars.end());
 	EXPECT_NE(allVars.find(u8"test.bool"), allVars.end());
+}
+
+// コマンドテスト用のグローバル変数
+static int32_t GCommandExecuteCount = 0;
+
+static void TestCommandFunction()
+{
+	GCommandExecuteCount++;
+}
+
+// 静的に登録されたコンソールコマンド
+static AutoConsoleCommand GTestCommand(u8"test.command", TestCommandFunction, u8"Test console command");
+
+TEST(ConsoleVariableTest, CommandAutoRegistration)
+{
+	// 自動登録されたコマンドがレジストリに存在することを確認
+	auto& registry = ConsoleVariableRegistry::GetInstance();
+	
+	auto* cmd = registry.FindVariable(u8"test.command");
+	ASSERT_NE(cmd, nullptr);
+	EXPECT_STREQ(reinterpret_cast<const char*>(cmd->GetName()), "test.command");
+	EXPECT_EQ(cmd->GetType(), ConsoleVariableType::Command);
+}
+
+TEST(ConsoleVariableTest, CommandExecution)
+{
+	// コマンドの実行が正しく動作することを確認
+	auto& registry = ConsoleVariableRegistry::GetInstance();
+	
+	auto* cmd = registry.FindVariable(u8"test.command");
+	ASSERT_NE(cmd, nullptr);
+	
+	// コマンドがIConsoleCommandかチェック
+	if (cmd->GetType() == ConsoleVariableType::Command)
+	{
+		// 実行前のカウントを記録
+		int32_t countBefore = GCommandExecuteCount;
+		
+		// IConsoleCommandにキャスト（型が確認済みなので安全）
+		auto* cmdInterface = static_cast<IConsoleCommand*>(cmd);
+		cmdInterface->Execute();
+		
+		// 実行後にカウントが増えていることを確認
+		EXPECT_EQ(GCommandExecuteCount, countBefore + 1);
+	}
+}
+
+TEST(ConsoleVariableTest, DirectCommandAccess)
+{
+	// AutoConsoleCommand経由で直接実行できることを確認
+	int32_t countBefore = GCommandExecuteCount;
+	
+	GTestCommand.Execute();
+	
+	EXPECT_EQ(GCommandExecuteCount, countBefore + 1);
 }

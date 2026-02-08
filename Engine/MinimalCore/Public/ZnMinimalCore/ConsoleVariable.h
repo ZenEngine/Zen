@@ -5,6 +5,8 @@
 #include <unordered_map>
 #include <memory>
 #include <variant>
+#include <optional>
+#include <functional>
 
 namespace zen
 {
@@ -13,7 +15,8 @@ namespace zen
 		Int,
 		Float,
 		Bool,
-		String
+		String,
+		Command
 	};
 
 	class IConsoleVariable
@@ -23,6 +26,15 @@ namespace zen
 		virtual const char8_t* GetName() const = 0;
 		virtual const char8_t* GetHelp() const = 0;
 		virtual ConsoleVariableType GetType() const = 0;
+
+		// 型安全なアクセスメソッド（デフォルト実装はnulloptを返す）
+		virtual std::optional<int32_t> GetInt() const { return std::nullopt; }
+		virtual std::optional<float> GetFloat() const { return std::nullopt; }
+		virtual std::optional<bool> GetBool() const { return std::nullopt; }
+
+		virtual void SetInt(int32_t value) {}
+		virtual void SetFloat(float value) {}
+		virtual void SetBool(bool value) {}
 	};
 
 	template<typename T>
@@ -59,6 +71,58 @@ namespace zen
 			}
 		}
 
+		// 型に応じたGet/Setメソッドのオーバーライド
+		std::optional<int32_t> GetInt() const override
+		{
+			if constexpr (std::is_same_v<T, int32_t>)
+			{
+				return _value;
+			}
+			return std::nullopt;
+		}
+
+		std::optional<float> GetFloat() const override
+		{
+			if constexpr (std::is_same_v<T, float>)
+			{
+				return _value;
+			}
+			return std::nullopt;
+		}
+
+		std::optional<bool> GetBool() const override
+		{
+			if constexpr (std::is_same_v<T, bool>)
+			{
+				return _value;
+			}
+			return std::nullopt;
+		}
+
+		void SetInt(int32_t value) override
+		{
+			if constexpr (std::is_same_v<T, int32_t>)
+			{
+				_value = value;
+			}
+		}
+
+		void SetFloat(float value) override
+		{
+			if constexpr (std::is_same_v<T, float>)
+			{
+				_value = value;
+			}
+		}
+
+		void SetBool(bool value) override
+		{
+			if constexpr (std::is_same_v<T, bool>)
+			{
+				_value = value;
+			}
+		}
+
 		T GetValue() const { return _value; }
 		void SetValue(T value) { _value = value; }
 
@@ -76,17 +140,6 @@ namespace zen
 		void RegisterVariable(const char8_t* name, IConsoleVariable* variable);
 		IConsoleVariable* FindVariable(const char8_t* name);
 
-		template<typename T>
-		ConsoleVariable<T>* FindVariableTyped(const char8_t* name)
-		{
-			auto* var = FindVariable(name);
-			if (var == nullptr)
-			{
-				return nullptr;
-			}
-			return dynamic_cast<ConsoleVariable<T>*>(var);
-		}
-
 		const std::unordered_map<std::u8string, IConsoleVariable*>& GetAllVariables() const
 		{
 			return _variables;
@@ -99,6 +152,44 @@ namespace zen
 		ConsoleVariableRegistry& operator=(const ConsoleVariableRegistry&) = delete;
 
 		std::unordered_map<std::u8string, IConsoleVariable*> _variables;
+	};
+
+	// コンソールコマンドのインターフェース
+	class IConsoleCommand : public IConsoleVariable
+	{
+	public:
+		virtual void Execute() = 0;
+	};
+
+	// 関数を実行するコンソールコマンド
+	class ConsoleCommand : public IConsoleCommand
+	{
+	public:
+		using CommandFunction = std::function<void()>;
+
+		ConsoleCommand(const char8_t* name, CommandFunction func, const char8_t* help)
+			: _name(name)
+			, _function(std::move(func))
+			, _help(help)
+		{
+		}
+
+		const char8_t* GetName() const override { return _name.c_str(); }
+		const char8_t* GetHelp() const override { return _help.c_str(); }
+		ConsoleVariableType GetType() const override { return ConsoleVariableType::Command; }
+
+		void Execute() override
+		{
+			if (_function)
+			{
+				_function();
+			}
+		}
+
+	private:
+		std::u8string _name;
+		CommandFunction _function;
+		std::u8string _help;
 	};
 
 	// 自動登録コンソール変数
@@ -133,5 +224,25 @@ namespace zen
 
 	private:
 		ConsoleVariable<T> _variable;
+	};
+
+	// 自動登録コンソールコマンド
+	// AutoConsoleVariableと同様に、静的変数として宣言することで自動的に登録される
+	class AutoConsoleCommand
+	{
+	public:
+		using CommandFunction = std::function<void()>;
+
+		AutoConsoleCommand(const char8_t* name, CommandFunction func, const char8_t* help)
+			: _command(name, std::move(func), help)
+		{
+			// コンストラクタでレジストリに登録
+			ConsoleVariableRegistry::GetInstance().RegisterVariable(name, &_command);
+		}
+
+		void Execute() { _command.Execute(); }
+
+	private:
+		ConsoleCommand _command;
 	};
 }

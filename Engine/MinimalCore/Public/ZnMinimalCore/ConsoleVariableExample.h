@@ -61,6 +61,24 @@ namespace zen::examples
 		u8"Show debug information overlay"
 	);
 
+	// 例5: コンソールコマンド
+	static AutoConsoleCommand GDumpStats(
+		u8"debug.dumpstats",
+		[]() {
+			// 統計情報をダンプする処理
+			// この関数はコマンドが実行されたときに呼ばれる
+		},
+		u8"Dump performance statistics"
+	);
+
+	static AutoConsoleCommand GReloadConfig(
+		u8"config.reload",
+		[]() {
+			// 設定をリロードする処理
+		},
+		u8"Reload configuration files"
+	);
+
 	// ============================================================
 	// 使用例
 	// ============================================================
@@ -76,12 +94,33 @@ namespace zen::examples
 		GMaxFPS.SetValue(120);
 
 		// 方法3: レジストリ経由でアクセス（実行時に名前で検索）
+		// dynamic_castを使わない型安全なアクセス
 		auto& registry = ConsoleVariableRegistry::GetInstance();
-		auto* fpsVar = registry.FindVariableTyped<int32_t>(u8"render.maxfps");
+		auto* fpsVar = registry.FindVariable(u8"render.maxfps");
 		if (fpsVar != nullptr)
 		{
-			int32_t value = fpsVar->GetValue();
-			fpsVar->SetValue(144);
+			// GetInt/GetFloat/GetBoolメソッドを使用
+			auto intValue = fpsVar->GetInt();
+			if (intValue.has_value())
+			{
+				// 値が取得できた場合の処理
+				int32_t value = intValue.value();
+			}
+			
+			// 値の設定
+			fpsVar->SetInt(144);
+		}
+
+		// 方法4: コマンドの実行
+		GDumpStats.Execute(); // 直接実行
+
+		// レジストリ経由でコマンドを実行
+		auto* cmd = registry.FindVariable(u8"debug.dumpstats");
+		if (cmd != nullptr && cmd->GetType() == ConsoleVariableType::Command)
+		{
+			// 型を確認してからキャスト
+			auto* cmdInterface = static_cast<IConsoleCommand*>(cmd);
+			cmdInterface->Execute();
 		}
 
 		// すべての変数を列挙
@@ -92,6 +131,20 @@ namespace zen::examples
 			const char8_t* varName = var->GetName();
 			const char8_t* help = var->GetHelp();
 			ConsoleVariableType type = var->GetType();
+			
+			// 型に応じた処理
+			if (type == ConsoleVariableType::Int)
+			{
+				auto value = var->GetInt();
+				if (value.has_value())
+				{
+					// int値の処理
+				}
+			}
+			else if (type == ConsoleVariableType::Command)
+			{
+				// コマンドの処理
+			}
 		}
 	}
 
