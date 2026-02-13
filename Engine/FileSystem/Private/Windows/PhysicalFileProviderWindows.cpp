@@ -105,6 +105,7 @@ namespace zen
     std::unique_ptr<IFileHandle> PhysicalFileProviderWindows::OpenRead(const char8_t* path)
     {
         std::filesystem::path ospath(path);
+        // 現時点では、オーバーラップI/Oは使用しない。
         HANDLE nativeHandle{ ::CreateFileW(ospath.native().c_str(),
             GENERIC_READ,
             FILE_SHARE_READ,

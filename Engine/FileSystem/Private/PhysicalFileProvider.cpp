@@ -6,6 +6,7 @@ namespace zen
 {
     std::unique_ptr<IFileHandle> PhysicalFileProvider::OpenRead([[maybe_unused]] const char8_t* path)
     {
+		// PhysicalFileProvider[PlatformName]で実装が行われるため、ここではnullptrを返す。
         return nullptr;
     }
 
