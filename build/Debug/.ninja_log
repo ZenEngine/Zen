@@ -1,4 +1,0 @@
-# ninja log v7
-3	8	1771049024674586021	/home/runner/work/Zen/Zen/build/Debug/CMakeFiles/cmake.verify_globs	410c4a39546c7bca
-8	28	1771049024678593990	Engine/MinimalCore/CMakeFiles/MinimalCore.dir/Debug/Private/Android/AndroidPlatformEnviroment.cpp.o	e57949f711e6a736
-9	101	1771049024679768403	Engine/MinimalCore/CMakeFiles/MinimalCore.dir/Debug/Private/Debug.cpp.o	f899d9bd00906e7f
