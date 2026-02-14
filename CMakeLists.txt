@@ -18,5 +18,8 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 # プロジェクトのルートパスを設定
 set(ZEN_ROOT_PATH ${CMAKE_CURRENT_SOURCE_DIR})
 
+# Enable testing
+enable_testing()
+
 add_subdirectory(Engine)
 add_subdirectory(Thirdparty)

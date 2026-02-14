@@ -70,4 +70,4 @@ source_group(
     FILES ${PRIVATE_SOURCES} ${PUBLIC_HEADERS}
 )
 
-#add_subdirectory(Tests)
+add_subdirectory(Tests)

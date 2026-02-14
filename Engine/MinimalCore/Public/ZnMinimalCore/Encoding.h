@@ -70,12 +70,36 @@ namespace zen
 				}
 
 				// 2byte 110xxxxx 10xxxxxx
+				*outputIter++ = static_cast<char8_t>(0xC0 | (codepoint >> 6));
+				*outputIter++ = static_cast<char8_t>(0x80 | (codepoint & 0x3F));
 				remainingBuffer -= 2;
 			}
 			else if (codepoint < 0x10000)
 			{
-				// 3byte 1110xxxx 10xxxxxx
+				if (remainingBuffer < 3)
+				{
+					return;
+				}
+
+				// 3byte 1110xxxx 10xxxxxx 10xxxxxx
+				*outputIter++ = static_cast<char8_t>(0xE0 | (codepoint >> 12));
+				*outputIter++ = static_cast<char8_t>(0x80 | ((codepoint >> 6) & 0x3F));
+				*outputIter++ = static_cast<char8_t>(0x80 | (codepoint & 0x3F));
 				remainingBuffer -= 3;
+			}
+			else if (codepoint < 0x110000)
+			{
+				if (remainingBuffer < 4)
+				{
+					return;
+				}
+
+				// 4byte 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx
+				*outputIter++ = static_cast<char8_t>(0xF0 | (codepoint >> 18));
+				*outputIter++ = static_cast<char8_t>(0x80 | ((codepoint >> 12) & 0x3F));
+				*outputIter++ = static_cast<char8_t>(0x80 | ((codepoint >> 6) & 0x3F));
+				*outputIter++ = static_cast<char8_t>(0x80 | (codepoint & 0x3F));
+				remainingBuffer -= 4;
 			}
 		}
 
@@ -136,15 +160,31 @@ namespace zen
 					else
 					{
 						// 上位だけザロゲートペアというものは不正なデータ。
-						*dest++ = detail::UnicodeReplacementChar;
-						--destSize;
+						if (destSize < 3)
+						{
+							return -1;
+						}
+						// U+FFFD の UTF-8 エンコード: 0xEF 0xBF 0xBD
+						*dest++ = static_cast<char8_t>(0xEF);
+						*dest++ = static_cast<char8_t>(0xBF);
+						*dest++ = static_cast<char8_t>(0xBD);
+						destSize -= 3;
+						// 次の文字は処理されていないので、ポインタを戻す
+						--current;
 					}
 				}
 				else if (IsLowSurrogate(ch1)) // 不正なデータチェック。
 				{
 					// 下位だけサロゲートペアというものは不正なデータ。
-					*dest++ = detail::UnicodeReplacementChar;
-					--destSize;
+					if (destSize < 3)
+					{
+						return -1;
+					}
+					// U+FFFD の UTF-8 エンコード: 0xEF 0xBF 0xBD
+					*dest++ = static_cast<char8_t>(0xEF);
+					*dest++ = static_cast<char8_t>(0xBF);
+					*dest++ = static_cast<char8_t>(0xBD);
+					destSize -= 3;
 				}
 				else
 				{
