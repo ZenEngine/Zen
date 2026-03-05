@@ -106,14 +106,11 @@ namespace zen
             return false;
         }
 
-        // ウィンドウクラスを登録（メインスレッドで）
-        // Register window class (on main thread)
-        const HMODULE hInstance{ GetModuleHandleW(nullptr) };
-        if (!RegisterWindowClass(hInstance, ::LoadIconW(hInstance, IDI_APPLICATION)))
-        {
-            return false;
-        }
-
+        // CRITICAL FIX: Don't register window class on main thread
+        // In DTC mode, the window class should already be registered,
+        // or it will be registered when first window is created on window thread
+        // Registering on wrong thread causes issues
+        
         // 専用スレッドでウィンドウを作成
         // Create window on dedicated thread
         _windowThread = windowThread;

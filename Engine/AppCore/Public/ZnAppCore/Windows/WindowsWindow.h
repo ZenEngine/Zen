@@ -43,11 +43,16 @@ namespace zen
             return _windowHandle != nullptr;
         }
 
+        /// @brief ウィンドウクラスを登録（WindowThreadから使用可能）
+        /// @brief Register window class (can be used from WindowThread)
+        static bool RegisterWindowClass(const HINSTANCE hInstance, HICON icon);
+        
+        /// @brief ウィンドウプロシージャ（WindowThreadから使用可能）
+        /// @brief Window procedure (can be used from WindowThread)
+        static LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
+
     private:
         LRESULT WindowProcedure(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
-
-        static bool RegisterWindowClass(const HINSTANCE hInstance, HICON icon);
-        static LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
 
         HWND _windowHandle{};      ///< ウィンドウハンドル
         bool _inSuspend{ false };

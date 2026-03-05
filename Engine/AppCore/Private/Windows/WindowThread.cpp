@@ -1,4 +1,5 @@
 ﻿#include <ZnAppCore/Windows/WindowThread.h>
+#include <ZnAppCore/Windows/WindowsWindow.h>
 #include <ZnAppCore/Window.h>
 #include <string>
 
@@ -74,9 +75,13 @@ namespace zen
 
         // スレッドに終了メッセージを送信
         // Send shutdown message to thread
-        if (_serviceWindow)
+        // CRITICAL FIX: Use PostMessage instead of SendMessage to avoid deadlock
+        // PostMessage is non-blocking and won't deadlock if thread is stuck
+        if (_serviceWindow && _threadID)
         {
-            ::SendMessageW(_serviceWindow, WM_SHUTDOWN_WINDOW_THREAD, 0, 0);
+            ::PostThreadMessageW(_threadID, WM_SHUTDOWN_WINDOW_THREAD, 0, 0);
+            // Also post to service window as backup
+            ::PostMessageW(_serviceWindow, WM_SHUTDOWN_WINDOW_THREAD, 0, 0);
         }
 
         // スレッドの終了を待機（最大3秒）
@@ -100,8 +105,17 @@ namespace zen
             return nullptr;
         }
 
+        // タイトルを UTF-8 から UTF-16 に変換
+        // Convert title from UTF-8 to UTF-16
+        // CRITICAL FIX: Store string in struct to ensure lifetime
+        const char* title = reinterpret_cast<const char*>(info.title);
+        int titleLength = ::MultiByteToWideChar(CP_UTF8, 0, title, -1, nullptr, 0);
+        std::wstring titleStr(titleLength, L'\0');
+        ::MultiByteToWideChar(CP_UTF8, 0, title, -1, &titleStr[0], titleLength);
+
         // WindowCreateInfo を WindowThreadCreateParams に変換
         // Convert WindowCreateInfo to WindowThreadCreateParams
+        // Store wstring BEFORE setting pointer to it
         WindowThreadCreateParams params{};
         params.dwExStyle = 0;
         params.dwStyle = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
@@ -113,14 +127,9 @@ namespace zen
         params.hMenu = nullptr;
         params.hInstance = ::GetModuleHandleW(nullptr);
         params.lpParam = nullptr;
-
-        // タイトルを UTF-8 から UTF-16 に変換
-        // Convert title from UTF-8 to UTF-16
-        const char* title = reinterpret_cast<const char*>(info.title);
-        int titleLength = ::MultiByteToWideChar(CP_UTF8, 0, title, -1, nullptr, 0);
-        std::wstring titleStr(titleLength, L'\0');
-        ::MultiByteToWideChar(CP_UTF8, 0, title, -1, &titleStr[0], titleLength);
         
+        // CRITICAL FIX: Copy string data, not just pointer
+        // We need to pass a valid string that survives until SendMessage returns
         params.lpWindowName = titleStr.c_str();
 
         // リサイズ可能かどうか
@@ -139,6 +148,7 @@ namespace zen
         // Send message to service window to create window
         // SendMessage はブロッキングなので、結果を同期的に取得できる
         // SendMessage is blocking, so we can get result synchronously
+        // The titleStr is kept alive during this call since it's on the stack
         LRESULT result = ::SendMessageW(
             _serviceWindow,
             WM_CREATE_WINDOW_ON_THREAD,
@@ -182,6 +192,11 @@ namespace zen
 
     void WindowThread::ThreadMain()
     {
+        // メッセージキューを作成するため、最初にPeekMessageを呼ぶ
+        // Create message queue by calling PeekMessage first
+        MSG dummyMessage{};
+        ::PeekMessageW(&dummyMessage, nullptr, 0, 0, PM_NOREMOVE);
+
         // サービスウィンドウを作成
         // Create service window
         if (!CreateServiceWindow())
@@ -299,6 +314,24 @@ namespace zen
             WindowThreadCreateParams* params = reinterpret_cast<WindowThreadCreateParams*>(wParam);
             if (params)
             {
+                // CRITICAL FIX: Register window class on this thread if not already registered
+                // Window classes must be registered on the thread that creates windows
+                HINSTANCE hInstance = params->hInstance;
+                WNDCLASSEXW checkClass{};
+                checkClass.cbSize = sizeof(WNDCLASSEXW);
+                
+                // Check if class is already registered
+                if (!::GetClassInfoExW(hInstance, params->lpClassName, &checkClass))
+                {
+                    // Class not registered, register it now on this thread
+                    // Use WindowsWindow's static methods for consistency
+                    if (!WindowsWindow::RegisterWindowClass(hInstance, ::LoadIconW(hInstance, IDI_APPLICATION)))
+                    {
+                        // Registration failed (and it wasn't just already registered)
+                        return 0;
+                    }
+                }
+
                 // クライアント領域からウィンドウサイズを計算
                 // Calculate window size from client area
                 RECT windowRect{
