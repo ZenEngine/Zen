@@ -554,6 +554,7 @@ namespace Zen
         // Setup pass context
         _passContext.commandList = commandList;
         _passContext.device = _device;
+        _passContext.renderGraph = this;
 
         // Execute passes in order
         for (PassHandle passHandle : _executionOrder)

@@ -23,16 +23,36 @@ namespace Zen
 
     nvrhi::ITexture* RenderPassContext::GetTexture(ResourceHandle handle) const
     {
-        // This will be populated by RenderGraph during execution
-        // For now, return nullptr - implementation in RenderGraph.cpp
-        return nullptr;
+        if (!renderGraph || !handle.IsValid())
+            return nullptr;
+        
+        RenderGraphResource* resource = renderGraph->GetResource(handle);
+        if (!resource)
+            return nullptr;
+        
+        // Return imported texture if available
+        if (resource->importedTexture)
+            return resource->importedTexture;
+        
+        // Return allocated NVRHI texture
+        return resource->nvrhiTexture;
     }
 
     nvrhi::IBuffer* RenderPassContext::GetBuffer(ResourceHandle handle) const
     {
-        // This will be populated by RenderGraph during execution
-        // For now, return nullptr - implementation in RenderGraph.cpp
-        return nullptr;
+        if (!renderGraph || !handle.IsValid())
+            return nullptr;
+        
+        RenderGraphResource* resource = renderGraph->GetResource(handle);
+        if (!resource)
+            return nullptr;
+        
+        // Return imported buffer if available
+        if (resource->importedBuffer)
+            return resource->importedBuffer;
+        
+        // Return allocated NVRHI buffer
+        return resource->nvrhiBuffer;
     }
 
 } // namespace Zen

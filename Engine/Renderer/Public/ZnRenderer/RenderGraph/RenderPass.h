@@ -10,6 +10,9 @@
 
 namespace Zen
 {
+    // Forward declaration
+    class RenderGraph;
+
     // Resource usage information in a pass
     struct ResourceUsage
     {
@@ -23,6 +26,7 @@ namespace Zen
     {
         nvrhi::ICommandList* commandList = nullptr;
         nvrhi::IDevice* device = nullptr;
+        RenderGraph* renderGraph = nullptr;
         
         // Get physical NVRHI resource
         nvrhi::ITexture* GetTexture(ResourceHandle handle) const;

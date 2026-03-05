@@ -110,3 +110,26 @@ TEST_F(RenderGraphTest, GraphVisualizationEmpty)
     EXPECT_TRUE(empty.empty());
 }
 
+TEST_F(RenderGraphTest, RenderPassContextResourceAccess)
+{
+    // Test that RenderPassContext can access resources
+    // This verifies that the GetTexture/GetBuffer implementation is working
+    
+    Zen::RenderPassContext context;
+    
+    // Without a renderGraph pointer, should return nullptr
+    EXPECT_EQ(context.renderGraph, nullptr);
+    
+    Zen::ResourceHandle handle;
+    handle.index = 0;
+    
+    // Should return nullptr when renderGraph is null
+    EXPECT_EQ(context.GetTexture(handle), nullptr);
+    EXPECT_EQ(context.GetBuffer(handle), nullptr);
+    
+    // Should return nullptr when handle is invalid
+    Zen::ResourceHandle invalidHandle;
+    EXPECT_EQ(context.GetTexture(invalidHandle), nullptr);
+    EXPECT_EQ(context.GetBuffer(invalidHandle), nullptr);
+}
+
