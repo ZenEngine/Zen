@@ -1,4 +1,5 @@
-﻿add_subdirectory(NVRHI)
+﻿add_subdirectory(googletest)
+add_subdirectory(NVRHI)
 
 if (TARGET nvrhi)
 	set_target_properties(nvrhi PROPERTIES FOLDER "Thirdparty")

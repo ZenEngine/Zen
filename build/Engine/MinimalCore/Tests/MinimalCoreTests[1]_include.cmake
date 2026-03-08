@@ -1,0 +1,5 @@
+if(EXISTS "/home/runner/work/Zen/Zen/build/Engine/MinimalCore/Tests/MinimalCoreTests[1]_tests.cmake")
+  include("/home/runner/work/Zen/Zen/build/Engine/MinimalCore/Tests/MinimalCoreTests[1]_tests.cmake")
+else()
+  add_test(MinimalCoreTests_NOT_BUILT MinimalCoreTests_NOT_BUILT)
+endif()

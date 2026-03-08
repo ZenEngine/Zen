@@ -76,4 +76,6 @@ source_group(
     FILES ${PRIVATE_SOURCES} ${PUBLIC_HEADERS}
 )
 
-#add_subdirectory(Tests)
+if (TARGET GTest::gtest_main)
+	add_subdirectory(Tests)
+endif()
