@@ -33,6 +33,11 @@ target_include_directories(Rhi
 		${CMAKE_CURRENT_SOURCE_DIR}/Public
 	)
 
+target_link_libraries(Rhi
+	PUBLIC
+		MinimalCore
+	)
+
 source_group(
     TREE "${CMAKE_CURRENT_SOURCE_DIR}"
     FILES ${PRIVATE_SOURCES} ${PUBLIC_HEADERS}
