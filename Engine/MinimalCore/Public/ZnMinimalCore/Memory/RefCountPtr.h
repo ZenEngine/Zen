@@ -1,5 +1,4 @@
 ﻿#pragma once
-#include <ZnMinimalCore/AssertionMacros.h>
 
 namespace zen
 {
@@ -29,7 +28,7 @@ namespace zen
         }
 
         template<typename U>
-        TRefCountPtr(U* ptr, bool addRef = true) noexcept
+        TRefCountPtr(U* ptr, bool addRef = true)
             : _ptr{ ptr }
         {
             if (_ptr && addRef)
@@ -44,26 +43,23 @@ namespace zen
         }
 
 
-        TRefCountPtr(const TRefCountPtr& other) noexcept
+        TRefCountPtr(const TRefCountPtr& other)
             : _ptr{ other._ptr }
         {
             AddRef();
         }
 
         template<typename U>
-        TRefCountPtr(const TRefCountPtr<U>& other) noexcept
+        TRefCountPtr(const TRefCountPtr<U>& other)
             : _ptr{ other._ptr }
         {
             AddRef();
         }
 
         TRefCountPtr(TRefCountPtr&& other) noexcept
-            : _ptr{ nullptr }
+            : _ptr{ other._ptr }
         {
-            if (this != &other)
-            {
-                Swap(other);
-            }
+            other._ptr = nullptr;
         }
 
         template<typename U>
@@ -73,12 +69,12 @@ namespace zen
             other._ptr = nullptr;
         }
 
-        ~TRefCountPtr() noexcept
+        ~TRefCountPtr()
         {
             Release();
         }
 
-        TRefCountPtr& operator=(decltype(nullptr)) noexcept
+        TRefCountPtr& operator=(decltype(nullptr))
         {
             Release();
             return *this;
@@ -178,6 +174,13 @@ namespace zen
         }
 
         void Swap(TRefCountPtr& ptr) noexcept
+        {
+            T* temp{ _ptr };
+            _ptr = ptr._ptr;
+            ptr._ptr = temp;
+        }
+
+        void Swap(TRefCountPtr&& ptr) noexcept
         {
             T* temp{ _ptr };
             _ptr = ptr._ptr;
