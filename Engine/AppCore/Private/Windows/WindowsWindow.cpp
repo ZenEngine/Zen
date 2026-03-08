@@ -1,5 +1,4 @@
 ﻿#include <ZnAppCore/Windows/WindowsWindow.h>
-//#include <ZenCore/Misc/CoreDelegates.hpp>
 #include <string>
 
 namespace zen

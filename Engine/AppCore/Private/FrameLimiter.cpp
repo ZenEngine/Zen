@@ -2,6 +2,8 @@
 #include <ZnMinimalCore/AssertionMacros.h>
 #include <thread>
 
+#include <Windows.h>
+
 namespace zen
 {
     // Based on amethyst
@@ -34,6 +36,9 @@ namespace zen
 
     void FrameRateLimiter::Wait()
     {
+        // The perfect Sleep() function
+        // @see https://blog.bearcats.nl/perfect-sleep-function/
+
         switch (_strategy)
         {
         case FrameRateLimitStrategy::Yield:
@@ -48,12 +53,56 @@ namespace zen
 
     void FrameRateLimiter::DoYield()
     {
-        //ZEN_PROFILE_SCOPED_TAG();
         while (clock_type::now() - _lastCall < _frameDuration)
         {
             std::this_thread::yield();
         }
     }
+
+    class WaitableTimer final
+    {
+    public:
+		// Noncopyable
+        WaitableTimer(const WaitableTimer&) = delete;
+        WaitableTimer& operator=(const WaitableTimer&) = delete;
+
+        bool Init()
+        {
+            Deinit();
+
+            _timerHandle = ::CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+			return _timerHandle != nullptr;
+        }
+
+        void Deinit()
+        {
+            if (_timerHandle != nullptr)
+            {
+                ::CloseHandle(_timerHandle);
+                _timerHandle = nullptr;
+            }
+        }
+
+        void SetTimer(const std::chrono::nanoseconds& duration)
+        {
+            LARGE_INTEGER dueTime;
+            dueTime.QuadPart = -duration.count();
+            ::SetWaitableTimer(_timerHandle, &dueTime, 0, nullptr, nullptr, false);
+		}
+
+        void Wait()
+        {
+            ::WaitForSingleObject(_timerHandle, INFINITE);
+        }
+
+        ~WaitableTimer()
+        {
+            Deinit();
+        }
+
+    private:
+		HANDLE _timerHandle{ nullptr };
+    };
 
     // @third party code - End amethyst
 }
