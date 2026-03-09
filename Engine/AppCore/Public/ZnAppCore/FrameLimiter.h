@@ -26,8 +26,8 @@ namespace zen
 
     private:
         void DoYield();
-        std::chrono::steady_clock::duration _frameDuration{};
-        std::chrono::steady_clock::time_point _lastCall{};
+        clock_type::duration _frameDuration{};
+        clock_type::time_point _lastCall{};
         FrameRateLimitStrategy _strategy{};
     };
 

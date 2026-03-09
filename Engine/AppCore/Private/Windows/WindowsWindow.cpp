@@ -57,7 +57,7 @@ namespace zen
             nullptr,
             nullptr,
             hInstance,
-            nullptr
+            this
         ) };
 
         if (!windowHandle)
@@ -109,7 +109,7 @@ namespace zen
                 }
                 _inSuspend = true;
                 return TRUE;
-            case PBT_APMSUSPEND:
+            case PBT_APMRESUMESUSPEND:
                 if (_inSuspend)
                 {
                     //CoreDelegates::getResumingDelegate().broadcast();
@@ -150,7 +150,7 @@ namespace zen
 
         if (!::RegisterClassExW(&windowClass))
         {
-            return false;
+            return ::GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
         }
 
         return true;
@@ -164,6 +164,10 @@ namespace zen
             : reinterpret_cast<WindowsWindow*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA))
         };
 
+        if (window)
+        {
+            return window->WindowProcedure(hWnd, message, wParam, lParam);
+        }
         return DefWindowProcW(hWnd, message, wParam, lParam);
     }
 }

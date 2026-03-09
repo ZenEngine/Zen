@@ -23,7 +23,6 @@ namespace zen
         : _strategy{ strategy }
         , _frameDuration{ GetFrameDuration(fps) }
     {
-        const std::chrono::duration<float> frameDuration(1.0f / fps);
     }
     void FrameRateLimiter::SetRate(FrameRateLimitStrategy strategy, const uint32_t fps)
     {

@@ -10,7 +10,7 @@ namespace zen
 
         void Exec();
 
-        void PumpEvents();
+        bool PumpEvents();
     };
 
     using PlatformApplication = WindowsApplication;
