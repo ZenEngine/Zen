@@ -1,108 +1,48 @@
 ﻿#include <ZnAppCore/FrameLimiter.h>
+#include <ZnMinimalCore/PlatformProcess.h>
 #include <ZnMinimalCore/AssertionMacros.h>
-#include <thread>
-
-#include <Windows.h>
 
 namespace zen
 {
-    // Based on amethyst
-    // @third party code - BEGIN amethyst
-    // https://github.com/amethyst/amethyst
-
-    namespace
+    FrameRateLimiter::FrameRateLimiter(const uint32_t maxFps)
+        : _maxFps{ maxFps }
     {
-        inline std::chrono::nanoseconds GetFrameDuration(const uint32_t fps)
-        {
-            const std::chrono::duration<float> duration(1.0f / fps);
-            return std::chrono::duration_cast<FrameRateLimiter::clock_type::duration>(duration);
-        }
     }
 
-    FrameRateLimiter::FrameRateLimiter(const FrameRateLimitStrategy strategy, const uint32_t fps)
-        : _strategy{ strategy }
-        , _frameDuration{ GetFrameDuration(fps) }
+    void FrameRateLimiter::SetRate(const uint32_t maxFps)
     {
-        const std::chrono::duration<float> frameDuration(1.0f / fps);
-    }
-    void FrameRateLimiter::SetRate(FrameRateLimitStrategy strategy, const uint32_t fps)
-    {
-        if (fps > 0)
-        {
-            _strategy = strategy;
-            _frameDuration = GetFrameDuration(fps);
-        }
+        _maxFps = maxFps;
     }
 
     void FrameRateLimiter::Wait()
     {
-        // The perfect Sleep() function
-        // @see https://blog.bearcats.nl/perfect-sleep-function/
+        const double deltaRealTime{ _lastCall.ElapsedAsSeconds() };
+        const double waitTime{ 1.0f / _maxFps - deltaRealTime };
 
-        switch (_strategy)
+        PlatformInstant target{ _lastCall + Duration::FromNanoseconds(static_cast<uint64_t>(waitTime * 1'000'000'000)) };
+
+        for (;;)
         {
-        case FrameRateLimitStrategy::Yield:
-            DoYield();
-            break;
-        default:
-            break;
-        }
+            const double remainingSeconds{ target.ElapsedAsSeconds() };
 
-        _lastCall = clock_type::now();
-    }
+            constexpr double tolerance{ 0.00102 };
+            double ticks{ remainingSeconds - tolerance };
 
-    void FrameRateLimiter::DoYield()
-    {
-        while (clock_type::now() - _lastCall < _frameDuration)
-        {
-            std::this_thread::yield();
-        }
-    }
-
-    class WaitableTimer final
-    {
-    public:
-		// Noncopyable
-        WaitableTimer(const WaitableTimer&) = delete;
-        WaitableTimer& operator=(const WaitableTimer&) = delete;
-
-        bool Init()
-        {
-            Deinit();
-
-            _timerHandle = ::CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-			return _timerHandle != nullptr;
-        }
-
-        void Deinit()
-        {
-            if (_timerHandle != nullptr)
+            if (ticks <= 0.0)
             {
-                ::CloseHandle(_timerHandle);
-                _timerHandle = nullptr;
+                break;
             }
+
+            if (ticks > 0.00095)
+            {
+                ticks = 0.00095;
+            }
+            PlatformProcess::Sleep(ticks);
         }
 
-        void SetTimer(const std::chrono::nanoseconds& duration)
+        while (PlatformInstant::Now() < target)
         {
-            LARGE_INTEGER dueTime;
-            dueTime.QuadPart = -duration.count();
-            ::SetWaitableTimer(_timerHandle, &dueTime, 0, nullptr, nullptr, false);
-		}
-
-        void Wait()
-        {
-            ::WaitForSingleObject(_timerHandle, INFINITE);
+            ::YieldProcessor();
         }
-
-        ~WaitableTimer()
-        {
-            Deinit();
-        }
-
-    private:
-		HANDLE _timerHandle{ nullptr };
-    };
-
-    // @third party code - End amethyst
+    }
 }
