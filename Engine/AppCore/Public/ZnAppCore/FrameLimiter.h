@@ -17,6 +17,8 @@ namespace zen
 
     private:
         uint32_t _maxFps{};
+        /// 1フレームにかかる秒数。
+        Duration _frameSeconds{ 0, 0 };
         PlatformInstant _lastCall{};
     };
 

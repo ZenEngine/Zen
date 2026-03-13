@@ -2,47 +2,53 @@
 #include <ZnMinimalCore/PlatformProcess.h>
 #include <ZnMinimalCore/AssertionMacros.h>
 
+
 namespace zen
 {
     FrameRateLimiter::FrameRateLimiter(const uint32_t maxFps)
-        : _maxFps{ maxFps }
     {
+        SetRate(maxFps);
     }
 
     void FrameRateLimiter::SetRate(const uint32_t maxFps)
     {
         _maxFps = maxFps;
+        if (maxFps > 0)
+        {
+            _frameSeconds = Duration::FromSeconds(1.0 / maxFps);
+        }
     }
 
     void FrameRateLimiter::Wait()
     {
-        const double deltaRealTime{ _lastCall.ElapsedAsSeconds() };
-        const double waitTime{ 1.0f / _maxFps - deltaRealTime };
+        // https://blog.bearcats.nl/perfect-sleep-function/
+        const Duration deltaRealTime{ _lastCall.Elapsed() };
+        const Duration waitTime{ _frameSeconds.SaturatingSub(deltaRealTime) };
 
-        PlatformInstant target{ _lastCall + Duration::FromNanoseconds(static_cast<uint64_t>(waitTime * 1'000'000'000)) };
+        PlatformInstant target{ _lastCall + waitTime };
 
+        const Duration tolerance{ Duration::FromNanoSeconds(1'020'000) };
+        const Duration maxTicks{ Duration::FromNanoSeconds(9'500'000) };
         for (;;)
         {
-            const double remainingSeconds{ target.ElapsedAsSeconds() };
+            const Duration remaining{ target.Elapsed() };
+            std::optional<Duration> ticks{ remaining.CheckedSub(tolerance) };
 
-            constexpr double tolerance{ 0.00102 };
-            double ticks{ remainingSeconds - tolerance };
-
-            if (ticks <= 0.0)
+            if (!ticks.has_value())
             {
                 break;
             }
 
-            if (ticks > 0.00095)
+            if (ticks.value() > maxTicks)
             {
-                ticks = 0.00095;
+                ticks = maxTicks;
             }
-            PlatformProcess::Sleep(ticks);
+            PlatformProcess::Sleep(ticks.value());
         }
 
         while (PlatformInstant::Now() < target)
         {
-            ::YieldProcessor();
+            PlatformProcess::SpinLoop();
         }
     }
 }

@@ -1,5 +1,4 @@
 ﻿#include <ZnMinimalCore/Windows/WindowsProcess.h>
-#include <chrono>
 #include <Windows.h>
 
 namespace zen
@@ -30,10 +29,10 @@ namespace zen
             }
         }
 
-        void SetTimer(const std::chrono::nanoseconds& duration)
+        void SetTimer(Duration duration)
         {
             LARGE_INTEGER dueTime;
-            dueTime.QuadPart = -duration.count();
+            dueTime.QuadPart = -static_cast<int64_t>(duration.AsNanoSeconds() / 100);
             ::SetWaitableTimer(_timerHandle, &dueTime, 0, nullptr, nullptr, false);
         }
 
@@ -51,11 +50,11 @@ namespace zen
         HANDLE _timerHandle{ nullptr };
     };
 
-    void WindowsProcess::Sleep(float seconds)
+    void WindowsProcess::Sleep(Duration duration)
     {
         WaitableTimer waitableTimer{};
         waitableTimer.Init();
-        //waitableTimer.SetTimer();
+        waitableTimer.SetTimer(duration);
         waitableTimer.Wait();
     }
 }

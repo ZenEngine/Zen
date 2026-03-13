@@ -22,10 +22,17 @@ namespace zen
 		}
 
 		[[nodiscard]]
+		Duration Elapsed() const
+		{
+			const int64_t elapsedTicks{ ElapsedAsTicks() };
+			const int64_t remTicks{ elapsedTicks % Frequency() };
+			return Duration{ static_cast<uint64_t>(elapsedTicks * InvFrequency()), 0 };
+		}
+
+		[[nodiscard]]
 		double ElapsedAsSeconds() const
 		{
-			static const double invFreq = 1.0 / Frequency();
-			return static_cast<double>(ElapsedAsTicks()) * invFreq;
+			return static_cast<double>(ElapsedAsTicks()) * InvFrequency();
 		}
 
 		[[nodiscard]]
@@ -46,6 +53,12 @@ namespace zen
 		explicit WindowsInstant(int64_t ticks)
 			: _ticks{ ticks }
 		{
+		}
+
+		static double InvFrequency()
+		{
+			static const double invFreq = 1.0 / Frequency();
+			return invFreq;
 		}
 
 		static LONGLONG Frequency()

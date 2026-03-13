@@ -6,7 +6,7 @@ namespace zen
 	class WindowsProcess : public detail::PlatformBaseProcess
 	{
 	public:
-		static void Sleep(float seconds);
+		static void Sleep(Duration duration);
 	};
 
 	using PlatformProcess = WindowsProcess;
