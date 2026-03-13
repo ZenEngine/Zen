@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include <ZnMinimalCore/AssertionMacros.h>
 #include <cstdint>
 #include <optional>
 
@@ -16,7 +17,7 @@ namespace zen
 		{
 		}
 
-		uint64_t AsNanoSeconds()
+		uint64_t AsNanoSeconds() const
 		{
 			return static_cast<uint64_t>(_secs) * nanosPerSec + _nanos;
 		}
@@ -55,16 +56,22 @@ namespace zen
 		static Duration FromNanoSeconds(uint64_t nanos)
 		{
 			constexpr uint32_t NanosPerSec{ 1'000'000'000 };
-			const uint32_t subSecNanos{ nanos % NanosPerSec };
-			return Duration(nanos / NanosPerSec, subSecNanos);
+			const uint32_t subSecNanos{ static_cast<uint32_t>(nanos % NanosPerSec) };
+			return Duration(static_cast<uint32_t>(nanos / NanosPerSec), subSecNanos);
 		}
 
 		static Duration FromSeconds(double secs)
 		{
-			return Duration(0, 0);
+			ZEN_EXPECTS(secs >= 0.0);
+			const uint32_t secsPart{ static_cast<uint32_t>(secs) };
+			const uint32_t nanosPart{ static_cast<uint32_t>((secs - static_cast<double>(secsPart)) * nanosPerSec) };
+			return Duration(secsPart, nanosPart);
 		}
 
 		auto operator<=>(const Duration&) const = default;
+
+		[[nodiscard]] constexpr uint32_t GetSecs() const noexcept { return _secs; }
+		[[nodiscard]] constexpr uint32_t GetNanos() const noexcept { return _nanos; }
 
 	private:
 		inline static constexpr uint32_t nanosPerSec{ 1'000'000'000 };
