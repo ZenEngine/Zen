@@ -24,9 +24,17 @@ namespace zen
 		[[nodiscard]]
 		Duration Elapsed() const
 		{
-			const int64_t elapsedTicks{ ElapsedAsTicks() };
-			const int64_t remTicks{ elapsedTicks % Frequency() };
-			return Duration{ static_cast<uint64_t>(elapsedTicks * InvFrequency()), 0 };
+			return WindowsInstant::Now().DurationSince(*this);
+		}
+
+		[[nodiscard]]
+		Duration DurationSince(WindowsInstant earlier) const noexcept
+		{
+			const int64_t deltaTicks{ _ticks - earlier._ticks };
+			if (deltaTicks <= 0) { return Duration{ 0, 0 }; }
+			const uint32_t secs{ static_cast<uint32_t>(deltaTicks / Frequency()) };
+			const uint32_t nanos{ static_cast<uint32_t>((deltaTicks % Frequency()) * 1'000'000'000LL / Frequency()) };
+			return Duration{ secs, nanos };
 		}
 
 		[[nodiscard]]
@@ -44,7 +52,9 @@ namespace zen
 		[[nodiscard]] 
 		WindowsInstant operator+(Duration duration) const noexcept
 		{
-			return WindowsInstant{ 0 };
+			const int64_t secsTicks{ static_cast<int64_t>(duration.GetSecs()) * Frequency() };
+			const int64_t nanosTicks{ static_cast<int64_t>(duration.GetNanos()) * Frequency() / 1'000'000'000LL };
+			return WindowsInstant{ _ticks + secsTicks + nanosTicks };
 		}
 
 		auto operator<=>(const WindowsInstant&) const = default;

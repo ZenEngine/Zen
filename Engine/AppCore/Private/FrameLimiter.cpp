@@ -31,7 +31,7 @@ namespace zen
         const Duration maxTicks{ Duration::FromNanoSeconds(9'500'000) };
         for (;;)
         {
-            const Duration remaining{ target.Elapsed() };
+            const Duration remaining{ target.DurationSince(PlatformInstant::Now()) };
             std::optional<Duration> ticks{ remaining.CheckedSub(tolerance) };
 
             if (!ticks.has_value())
