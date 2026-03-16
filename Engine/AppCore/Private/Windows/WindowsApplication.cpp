@@ -3,9 +3,9 @@
 
 namespace zen
 {
-    WindowsApplication* WindowsApplication::CreateApplication()
+    std::unique_ptr<WindowsApplication> WindowsApplication::CreateApplication()
     {
-        return new WindowsApplication();
+        return std::make_unique<WindowsApplication>();
     }
 
     void WindowsApplication::Exec()

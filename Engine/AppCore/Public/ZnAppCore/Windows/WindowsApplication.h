@@ -1,11 +1,12 @@
 ﻿#pragma once
+#include <memory>
 
 namespace zen
 {
     class WindowsApplication
     {
     public:
-        static WindowsApplication* CreateApplication();
+        static std::unique_ptr<WindowsApplication> CreateApplication();
 
 
         void Exec();

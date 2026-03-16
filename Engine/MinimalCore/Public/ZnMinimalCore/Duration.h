@@ -70,8 +70,8 @@ namespace zen
 
 		auto operator<=>(const Duration&) const = default;
 
-		[[nodiscard]] constexpr uint32_t GetSecs() const noexcept { return _secs; }
-		[[nodiscard]] constexpr uint32_t GetNanos() const noexcept { return _nanos; }
+		[[nodiscard]] constexpr uint32_t AsSecs() const noexcept { return _secs; }
+		[[nodiscard]] constexpr uint32_t AsSubsecsNanos() const noexcept { return _nanos; }
 
 	private:
 		inline static constexpr uint32_t nanosPerSec{ 1'000'000'000 };

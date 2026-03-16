@@ -4,7 +4,7 @@
 
 namespace zen
 {
-    class WindowsWindow : public Window
+    class WindowsWindow final : public Window
     {
     public:
 

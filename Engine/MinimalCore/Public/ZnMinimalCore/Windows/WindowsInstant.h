@@ -52,8 +52,8 @@ namespace zen
 		[[nodiscard]] 
 		WindowsInstant operator+(Duration duration) const noexcept
 		{
-			const int64_t secsTicks{ static_cast<int64_t>(duration.GetSecs()) * Frequency() };
-			const int64_t nanosTicks{ static_cast<int64_t>(duration.GetNanos()) * Frequency() / 1'000'000'000LL };
+			const int64_t secsTicks{ static_cast<int64_t>(duration.AsSecs()) * Frequency() };
+			const int64_t nanosTicks{ static_cast<int64_t>(duration.AsSubsecsNanos()) * Frequency() / 1'000'000'000LL };
 			return WindowsInstant{ _ticks + secsTicks + nanosTicks };
 		}
 
