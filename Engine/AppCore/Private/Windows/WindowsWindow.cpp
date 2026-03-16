@@ -45,6 +45,8 @@ namespace zen
         std::wstring titleStr(titleLength, L'\0');
         ::MultiByteToWideChar(CP_UTF8, 0, title, -1, &titleStr[0], titleLength);
 
+        // WndProc の WM_NCCREATE ハンドラで GWLP_USERDATA に this を設定するために
+        // lpParam として this を渡す。
         const HWND windowHandle{ CreateWindowExW(
             exStyle,
             windowClassName,
@@ -57,7 +59,7 @@ namespace zen
             nullptr,
             nullptr,
             hInstance,
-            nullptr
+            this
         ) };
 
         if (!windowHandle)
@@ -67,8 +69,6 @@ namespace zen
         }
         _windowHandle = windowHandle;
 
-        ::SetWindowLongPtrW(_windowHandle, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
-
         return true;
     }
 
@@ -76,10 +76,19 @@ namespace zen
     {
         switch (message)
         {
+        case WM_CLOSE:
+            // ユーザーがウィンドウを閉じたときにウィンドウを破棄する。
+            // WM_DESTROY が続けて送られ、PostQuitMessage が呼ばれる。
+            ::DestroyWindow(hWnd);
+            return 0;
+        case WM_DESTROY:
+            // ウィンドウが破棄されたときにアプリケーション終了を要求する。
+            ::PostQuitMessage(0);
+            return 0;
         case WM_SIZE:
         {
-            const uint16_t width{ LOWORD(lParam) };
-            const uint16_t height{ HIWORD(lParam) };
+            [[maybe_unused]] const uint16_t width{ LOWORD(lParam) };
+            [[maybe_unused]] const uint16_t height{ HIWORD(lParam) };
 
             // 前の状態との差分チェックが必要かもしれない。
             //onWindowResized.broadcast(width, height);
@@ -156,13 +165,30 @@ namespace zen
         return true;
     }
 
+    void WindowsWindow::Show()
+    {
+        ::ShowWindow(_windowHandle, SW_SHOW);
+        ::UpdateWindow(_windowHandle);
+    }
+
     LRESULT WindowsWindow::WndProc(const HWND hWnd, const UINT message, const WPARAM wParam, const LPARAM lParam)
     {
-        WindowsWindow* const window{
-            message == WM_NCCREATE
-            ? static_cast<WindowsWindow*>(reinterpret_cast<LPCREATESTRUCT>(lParam)->lpCreateParams)
-            : reinterpret_cast<WindowsWindow*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA))
-        };
+        WindowsWindow* window{ nullptr };
+        if (message == WM_NCCREATE)
+        {
+            // CreateWindowExW に渡した this (lpParam) を GWLP_USERDATA に保存する。
+            window = static_cast<WindowsWindow*>(reinterpret_cast<LPCREATESTRUCT>(lParam)->lpCreateParams);
+            ::SetWindowLongPtrW(hWnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(window));
+        }
+        else
+        {
+            window = reinterpret_cast<WindowsWindow*>(::GetWindowLongPtrW(hWnd, GWLP_USERDATA));
+        }
+
+        if (window)
+        {
+            return window->WindowProcedure(hWnd, message, wParam, lParam);
+        }
 
         return DefWindowProcW(hWnd, message, wParam, lParam);
     }

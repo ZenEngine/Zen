@@ -9,6 +9,9 @@ namespace zen
     public:
 
         bool InitializeWindow(const WindowCreateInfo& createInfo);
+
+        void Show() override;
+
         [[nodiscard]] HWND GetHwnd() const noexcept
         {
             return _windowHandle;

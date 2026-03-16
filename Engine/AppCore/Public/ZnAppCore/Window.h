@@ -1,5 +1,4 @@
 ﻿#pragma once
-//#include <ZenCore/Delegate/Delegate.hpp>
 #include <cstdint>
 
 namespace zen
@@ -13,16 +12,21 @@ namespace zen
         int32_t height{ 720 };
         bool resizable{ true };
         bool maximized{ false };
-        const char8_t* title{ };
+        const char8_t* title{ u8"Zen" };
     };
 
+    /**
+     * @brief プラットフォームウィンドウの抽象基底クラス
+     *
+     * 各プラットフォームはこのクラスを継承して実装する。
+     */
     class Window
     {
     public:
         virtual ~Window() noexcept = default;
 
-        //TMulticastDelegate<uint32_t, uint32_t> onWindowResized{};
+        /** @brief ウィンドウを画面に表示する */
+        virtual void Show() = 0;
     };
-
 
 }
