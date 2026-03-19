@@ -22,6 +22,15 @@
 	#endif
 #endif
 
+#if defined(__clang__)
+	#define ZEN_COMPILER_CLANG
+#elif defined(__GNUC__)
+    #define ZEN_COMPILER_GCC
+#elif defined(_MSC_VER)
+    #define ZEN_COMPILER_MSVC
+#else
+    #error Unsupported compiler.
+#endif
 
 #ifndef ZEN_DLLEXPORT
 	#define ZEN_DLLEXPORT
