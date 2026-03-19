@@ -40,7 +40,7 @@ target_compile_options(AppCore
 
 target_include_directories(AppCore
 	PUBLIC
-		${CMAKE_CURRENT_SOURCE_DIR}/Public
+		"${CMAKE_CURRENT_SOURCE_DIR}/Public"
 	)
 
 target_link_libraries(AppCore

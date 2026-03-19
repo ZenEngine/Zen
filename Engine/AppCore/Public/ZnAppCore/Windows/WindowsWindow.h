@@ -1,26 +1,28 @@
 ﻿#pragma once
-#include <ZnAppCore/Window.h>
+#include <ZnAppCore/PlatformBase/PlatformBaseWindow.h>
 #include <Windows.h>
 
 namespace zen
 {
-    class WindowsWindow final : public Window
+    class WindowsWindow final : public PlatformBaseWindow
     {
     public:
+        static std::shared_ptr<WindowsWindow> Make();
 
-        bool InitializeWindow(const WindowCreateInfo& createInfo);
+        bool InitializeWindow(const WindowCreateInfo& createInfo, HMODULE hInstance);
         [[nodiscard]] HWND GetHwnd() const noexcept
         {
             return _windowHandle;
         }
 
-    private:
-        LRESULT WindowProcedure(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
+        void Show() override;
 
-        static bool RegisterWindowClass(const HINSTANCE hInstance, HICON icon);
-        static LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
+        inline static constexpr wchar_t windowClassName[]{ L"ZenEngineWindow" };
+    private:
+        WindowsWindow() = default;
 
         HWND _windowHandle{};      ///< ウィンドウハンドル
-        bool _inSuspend{ false };
     };
+
+	using PlatformWindow = WindowsWindow;
 }

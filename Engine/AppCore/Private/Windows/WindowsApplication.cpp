@@ -1,25 +1,79 @@
 ﻿#include <ZnAppCore/Windows/WindowsApplication.h>
-#include <Windows.h>
+#include <ZnAppCore/Windows/WindowsWindow.h>
 
 namespace zen
 {
-    std::unique_ptr<WindowsApplication> WindowsApplication::CreateApplication()
+    WindowsApplication* currentApplication = nullptr;
+
+    WindowsApplication::WindowsApplication(HINSTANCE hInstance, HICON icon)
+        : _instanceHandle{ hInstance }
     {
-        return std::make_unique<WindowsApplication>();
+        RegisterWindowClass(hInstance, icon);
     }
 
-    void WindowsApplication::Exec()
+    LRESULT WindowsApplication::ProcessMessage(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
     {
-
+        // 後でまとめて処理を行うため、キューイングする。
+        return ::DefWindowProcW(hWnd, message, wParam, lParam);
     }
 
-    void WindowsApplication::PumpEvents()
+    WindowsApplication* WindowsApplication::CreateApplication()
     {
-        MSG message{};
-        while (PeekMessage(&message, nullptr, 0, 0, PM_REMOVE))
+        const HINSTANCE hInstance{ ::GetModuleHandleW(nullptr) };
+        HICON iconHandle { reinterpret_cast<HICON>(::LoadImageW(nullptr, IDI_APPLICATION, IMAGE_ICON, 0, 0, LR_DEFAULTSIZE)) };
+		currentApplication = new WindowsApplication(hInstance, iconHandle);
+        return currentApplication;
+    }
+
+    std::shared_ptr<PlatformBaseWindow> WindowsApplication::MakeWindow(const WindowCreateInfo& createInfo)
+    {
+        std::shared_ptr<WindowsWindow> window{ WindowsWindow::Make() };
+		window->InitializeWindow(createInfo, _instanceHandle);
+		_windows.push_back(window);
+        return window;
+    }
+
+    void WindowsApplication::ProcessDeferredEvents()
+    {
+    }
+
+    void WindowsApplication::ProcessDeferredMessage()
+    {
+    }
+
+    LRESULT WindowsApplication::WndProc(const HWND hWnd, const UINT message, const WPARAM wParam, const LPARAM lParam)
+    {
+        return currentApplication->ProcessMessage(hWnd, message, wParam, lParam);
+    }
+
+    bool WindowsApplication::RegisterWindowClass(const HINSTANCE hInstance, HICON icon)
+    {
+        if (!hInstance)
         {
-            TranslateMessage(&message);
-            DispatchMessage(&message);
+            return false;
         }
+
+        const WNDCLASSEXW windowClass
+        {
+            .cbSize = sizeof(WNDCLASSEXW),
+            .style = CS_DBLCLKS,
+            .lpfnWndProc = WndProc,
+            .cbClsExtra = 0,
+            .cbWndExtra = 0,
+            .hInstance = hInstance,
+            .hIcon = icon,
+            .hCursor = nullptr,
+            .hbrBackground = nullptr,
+            .lpszMenuName = nullptr,
+            .lpszClassName = WindowsWindow::windowClassName,
+            .hIconSm = nullptr
+        };
+
+        if (!::RegisterClassExW(&windowClass))
+        {
+            return false;
+        }
+
+        return true;
     }
 }

@@ -3,17 +3,13 @@
 
 namespace zen
 {
-    inline constexpr wchar_t windowClassName[]{ L"ZenEngineWindow" };
-
-    bool WindowsWindow::InitializeWindow(const WindowCreateInfo& createInfo)
+    std::shared_ptr<WindowsWindow> WindowsWindow::Make()
     {
-        const HMODULE hInstance{ GetModuleHandleW(nullptr) };
+        return std::shared_ptr<WindowsWindow>(new WindowsWindow());
+    }
 
-        if (!RegisterWindowClass(hInstance,::LoadIconW(hInstance, IDI_APPLICATION)))
-        {
-            return false;
-        }
-
+    bool WindowsWindow::InitializeWindow(const WindowCreateInfo& createInfo, HMODULE hInstance)
+    {
         DWORD exStyle{};
         DWORD style{};
         int32_t windowWidth{ createInfo.width };
@@ -21,6 +17,7 @@ namespace zen
 
         if (createInfo.resizable)
         {
+            // WS_THICKFRAMEとWS_SIZEBOXは同義。
             style |= WS_SIZEBOX | WS_MAXIMIZEBOX;
         }
 
@@ -72,98 +69,8 @@ namespace zen
         return true;
     }
 
-    LRESULT WindowsWindow::WindowProcedure(const HWND hWnd, const UINT message, const WPARAM wParam, const LPARAM lParam)
+    void WindowsWindow::Show()
     {
-        switch (message)
-        {
-        case WM_SIZE:
-        {
-            const uint16_t width{ LOWORD(lParam) };
-            const uint16_t height{ HIWORD(lParam) };
-
-            // 前の状態との差分チェックが必要かもしれない。
-            //onWindowResized.broadcast(width, height);
-            break;
-        }
-        case WM_SYSKEYDOWN:
-        {
-            break;
-        }
-        case WM_CHAR:
-        {
-            //const unsigned short codeUtf16{ static_cast<unsigned short>(wParam) };
-            break;
-        }
-        case WM_ACTIVATE:
-        {
-            break;
-        }
-        case WM_POWERBROADCAST:
-        {
-            switch (wParam)
-            {
-            case PBT_APMQUERYSUSPEND:
-                if (!_inSuspend)
-                {
-                    //CoreDelegates::getSuspendingDelegate().broadcast();
-                }
-                _inSuspend = true;
-                return TRUE;
-            case PBT_APMSUSPEND:
-                if (_inSuspend)
-                {
-                    //CoreDelegates::getResumingDelegate().broadcast();
-                }
-                _inSuspend = false;
-                return TRUE;
-            }
-            break;
-        }
-        default:
-            break;
-        }
-        return DefWindowProcW(hWnd, message, wParam, lParam);
-    }
-
-    bool WindowsWindow::RegisterWindowClass(const HINSTANCE hInstance, HICON icon)
-    {
-        if (!hInstance)
-        {
-            return false;
-        }
-
-        const WNDCLASSEXW windowClass
-        {
-            .cbSize = sizeof(WNDCLASSEXW),
-            .style = CS_OWNDC | CS_DBLCLKS,
-            .lpfnWndProc = WndProc,
-            .cbClsExtra = 0,
-            .cbWndExtra = 0,
-            .hInstance = hInstance,
-            .hIcon = icon,
-            .hCursor = nullptr,
-            .hbrBackground = nullptr,
-            .lpszMenuName = nullptr,
-            .lpszClassName = windowClassName,
-            .hIconSm = nullptr
-        };
-
-        if (!::RegisterClassExW(&windowClass))
-        {
-            return false;
-        }
-
-        return true;
-    }
-
-    LRESULT WindowsWindow::WndProc(const HWND hWnd, const UINT message, const WPARAM wParam, const LPARAM lParam)
-    {
-        WindowsWindow* const window{
-            message == WM_NCCREATE
-            ? static_cast<WindowsWindow*>(reinterpret_cast<LPCREATESTRUCT>(lParam)->lpCreateParams)
-            : reinterpret_cast<WindowsWindow*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA))
-        };
-
-        return DefWindowProcW(hWnd, message, wParam, lParam);
+        ::ShowWindow(_windowHandle, SW_SHOW);
     }
 }

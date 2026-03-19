@@ -1,7 +1,4 @@
 ﻿#pragma once
 
-#if ZEN_PLATFORM_WINDOWS
-#include "Windows/WindowsApplication.h"
-#else
-#include "Null/NullApplication.h"
-#endif
+#include <ZnMinimalCore/PreprocessorHelper.h>
+#include ZEN_MAKE_PLATFORM_HEADER_PATH(ZnAppCore, Application.h)

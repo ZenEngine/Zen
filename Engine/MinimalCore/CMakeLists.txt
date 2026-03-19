@@ -68,7 +68,7 @@ target_compile_features(MinimalCore PRIVATE cxx_std_20)
 
 target_include_directories(MinimalCore
 	PUBLIC
-		${CMAKE_CURRENT_SOURCE_DIR}/Public
+		"${CMAKE_CURRENT_SOURCE_DIR}/Public"
 	)
 
 source_group(
