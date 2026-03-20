@@ -1,10 +1,11 @@
 #pragma once 
 #include <ZnMinimalCore/Memory/RefCountPtr.h>
 #include <dxgi1_4.h>
+#include <ZnRhi/Rhi.h>
 
 namespace zen
 {
-	class SwapChainD3D final
+	class SwapChainD3D final : ISwapChain
 	{
 	public:
 		SwapChainD3D(const SwapChainD3D&) = delete;

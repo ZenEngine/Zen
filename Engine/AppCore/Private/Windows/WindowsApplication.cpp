@@ -14,7 +14,22 @@ namespace zen
     LRESULT WindowsApplication::ProcessMessage(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
     {
         // 後でまとめて処理を行うため、キューイングする。
+        switch (message)
+        {
+        case WM_CLOSE:
+            EnqueueMessage(hWnd, message, wParam, lParam);
+			return 0;
+        case WM_DESTROY:
+            return 0;
+        default:
+            break;
+        }
         return ::DefWindowProcW(hWnd, message, wParam, lParam);
+    }
+
+    void WindowsApplication::EnqueueMessage(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
+    {
+		_deferredMessages.emplace_back(hWnd, message, wParam, lParam);
     }
 
     WindowsApplication* WindowsApplication::CreateApplication()
@@ -35,10 +50,17 @@ namespace zen
 
     void WindowsApplication::ProcessDeferredEvents()
     {
+		std::vector<DeferredMessage> messagesToProcess{ std::move(_deferredMessages) };
+		_deferredMessages.clear();
+        for (const DeferredMessage& message : messagesToProcess)
+        {
+            ProcessDeferredMessage(message);
+        }
     }
 
-    void WindowsApplication::ProcessDeferredMessage()
+    void WindowsApplication::ProcessDeferredMessage(const DeferredMessage& message)
     {
+
     }
 
     LRESULT WindowsApplication::WndProc(const HWND hWnd, const UINT message, const WPARAM wParam, const LPARAM lParam)

@@ -6,6 +6,23 @@
 namespace zen
 {
     class WindowsWindow;
+
+    /**
+	* ウィンドウズのメッセージを遅延処理するための構造体。
+    */
+    struct DeferredMessage final
+    {
+        DeferredMessage(HWND windowHandle, UINT message, WPARAM wParam, LPARAM lParam)
+            : hWnd(windowHandle), message(message), wParam(wParam), lParam(lParam)
+        {
+        }
+
+        HWND hWnd;
+        UINT message;
+        WPARAM wParam;
+        LPARAM lParam;
+	};
+
     class WindowsApplication final : public PlatformBaseApplication
     {
     public:
@@ -15,17 +32,18 @@ namespace zen
 
         /// キューイングされた遅延メッセージをすべて処理します。
         void ProcessDeferredEvents();
-        /// 遅延メッセージを一つ処理します。
-        void ProcessDeferredMessage();
     private:
         WindowsApplication(HINSTANCE hInstance, HICON icon);
 
         LRESULT ProcessMessage(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
+        void ProcessDeferredMessage(const DeferredMessage& message);
+		void EnqueueMessage(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
         static LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
         static bool RegisterWindowClass(const HINSTANCE hInstance, HICON icon);
 
-		std::vector<std::shared_ptr<WindowsWindow>> _windows;
-        HINSTANCE _instanceHandle;
+        std::vector<std::shared_ptr<WindowsWindow>> _windows{};
+        HINSTANCE _instanceHandle{ nullptr };
+        std::vector<DeferredMessage> _deferredMessages{};
     };
 
     using PlatformApplication = WindowsApplication;

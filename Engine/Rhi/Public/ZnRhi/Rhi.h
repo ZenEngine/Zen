@@ -15,4 +15,16 @@ namespace zen
 	struct BufferDesc final
 	{
 	};
+
+	class ISwapChain
+	{
+	public:
+
+	};
+
+	class IDevice
+	{
+	public:
+		virtual ~IDevice() = default;
+	};
 }
