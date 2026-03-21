@@ -1,0 +1,21 @@
+#pragma once
+#include <ZnRhi/Rhi.h>
+#include <ZnMinimalCore/Memory/RefCountPtr.h>
+
+struct ID3D12GraphicsCommandList;
+
+namespace zen
+{
+	class CommandListD3D12 final : public ICommandList
+	{
+	public:
+		CommandListD3D12(const CommandListD3D12&) = delete;
+		CommandListD3D12& operator=(const CommandListD3D12&) = delete;
+
+		void Close() override;
+		void ClearRenderTarget();
+
+	private:
+		TRefCountPtr<ID3D12GraphicsCommandList> _commandList{};
+	};
+}

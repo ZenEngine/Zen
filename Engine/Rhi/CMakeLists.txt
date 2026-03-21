@@ -1,4 +1,4 @@
-﻿project(Rhi CXX)
+project(Rhi CXX)
 
 add_library(Rhi STATIC)
 
@@ -31,7 +31,9 @@ target_compile_features(Rhi PRIVATE cxx_std_20)
 target_include_directories(Rhi
 	PUBLIC
 		${CMAKE_CURRENT_SOURCE_DIR}/Public
-	)
+	PRIVATE
+		${CMAKE_CURRENT_SOURCE_DIR}/Private
+)
 
 target_link_libraries(Rhi
 	PUBLIC
