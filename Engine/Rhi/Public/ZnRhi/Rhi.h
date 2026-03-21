@@ -17,8 +17,14 @@ namespace zen
 	{
 	};
 
+	struct TextureDesc final
+	{
+
+	};
+
 	struct SwapChainDesc final
 	{
+		void* windowHandle{ nullptr };
 		uint32_t numBackBuffers{ 3 };
 	};
 
@@ -32,6 +38,8 @@ namespace zen
 	{
 	public:
 		virtual ~ICommandList() = default;
+		virtual void BeginRenderPass() = 0;
+		virtual void EndRenderPass() = 0;
 		virtual void Close() = 0;
 	};
 

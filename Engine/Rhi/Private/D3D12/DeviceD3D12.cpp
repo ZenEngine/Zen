@@ -14,6 +14,15 @@ namespace zen
 
 	bool DeviceD3D12::CreateTextureForSwapChain(ID3D12Resource* swapChainResource)
 	{
+		const D3D12_RESOURCE_DESC resourceDesc{ swapChainResource->GetDesc() };
+		const TextureDesc textureDesc
+		{
+			// @TODO
+		};
+
+		// D3D12_RESOURCE_STATE_PRESENT
+		//swapChainResource->SetName(L"SwapChain BackBuffer 0");
+
 		return false;
 	}
 

@@ -32,6 +32,7 @@ namespace zen
 		bool CreateTextureForSwapChain(ID3D12Resource* swapChainResource);
 
 		bool Init();
+
 	private:
 		TRefCountPtr<ID3D12Device> _device{};
 

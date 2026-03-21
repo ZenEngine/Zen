@@ -12,8 +12,9 @@ namespace zen
 		CommandListD3D12(const CommandListD3D12&) = delete;
 		CommandListD3D12& operator=(const CommandListD3D12&) = delete;
 
+		void BeginRenderPass() override;
+		void EndRenderPass() override;
 		void Close() override;
-		void ClearRenderTarget();
 
 	private:
 		TRefCountPtr<ID3D12GraphicsCommandList> _commandList{};
