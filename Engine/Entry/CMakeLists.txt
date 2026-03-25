@@ -43,7 +43,7 @@ target_link_libraries(Entry
    PUBLIC
        MinimalCore
 	   AppCore
-	   #Rhi
+	   Rhi
 )
 
 target_include_directories(Entry

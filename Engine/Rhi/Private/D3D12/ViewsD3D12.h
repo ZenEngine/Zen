@@ -2,8 +2,9 @@
 
 namespace zen
 {
-	class DescriptorHandle
+	class RenderTargetViewD3D12 final
 	{
+	public:
 
 	};
 }

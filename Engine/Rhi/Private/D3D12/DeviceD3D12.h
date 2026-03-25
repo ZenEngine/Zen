@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRhi/Rhi.h>
+#include "DescriptorHeapD3D12.h"
 #include <ZnMinimalCore/Memory/RefCountPtr.h>
 #include <d3d12.h>
 
@@ -7,6 +8,10 @@ struct ID3D12Device;
 
 namespace zen
 {
+	class RenderTargetViewD3D12;
+	class TextureD3D12;
+	class AdapterD3D;
+
 	class CommandQueueD3D12 final : public ICommandQueue
 	{
 	public:
@@ -16,27 +21,42 @@ namespace zen
 		CommandQueueD3D12& operator=(const CommandQueueD3D12&) = delete;
 
 		void Execute();
+
+		ID3D12CommandQueue* GetNativeCommandQueue() const { return _commandQueue.Get(); }
+
 	private:
 		D3D12_COMMAND_LIST_TYPE _commandListType{};
 		TRefCountPtr<ID3D12CommandQueue> _commandQueue{};
 	};
 
+	class CommandQueueManagerD3D12 final
+	{
+
+	};
+
+
 	class DeviceD3D12 final : public IDevice
 	{
 	public:
+		DeviceD3D12(AdapterD3D& adapter);
 		DeviceD3D12(const DeviceD3D12&) = delete;
 		DeviceD3D12& operator=(const DeviceD3D12&) = delete;
 
 		ID3D12Device* GetDevice() const noexcept { return _device.Get(); }
 
-		bool CreateTextureForSwapChain(ID3D12Resource* swapChainResource);
+		TRefCountPtr<TextureD3D12> CreateTextureForSwapChain(ID3D12Resource* swapChainResource) const;
 
 		bool Init();
 
+		AdapterD3D& GetAdapter() { return _adapter; }
+		CommandQueueD3D12& GetGraphicsQueue() { return _graphicsQueue; }
+
 	private:
+		AdapterD3D& _adapter;
 		TRefCountPtr<ID3D12Device> _device{};
 
 		// QueueはDeviceが保持している実装が多い。ただO3DEでは、CommandQueueContextにまとめてある。
-		//CommandQueueD3D12 _commandQueue{};
+		CommandQueueD3D12 _graphicsQueue;
+		// CpuDescriptorHeapD3D12 _rtvDescriptorHeap{ *this, 100, D3D12_DESCRIPTOR_HEAP_TYPE_RTV };
 	};
 }

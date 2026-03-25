@@ -10,7 +10,10 @@ namespace zen
 		AdapterD3D(const AdapterD3D&) = delete;
 		AdapterD3D& operator=(const AdapterD3D&) = delete;
 
-		IDXGIAdapter3* GetAdapter() const { return _dxgiAdapter.Get(); }
+		IDXGIAdapter3* GetAdapter() const 
+		{
+			return _dxgiAdapter.Get(); 
+		}
 
 	private:
 		TRefCountPtr<IDXGIAdapter3> _dxgiAdapter{};

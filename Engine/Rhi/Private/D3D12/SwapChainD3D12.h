@@ -21,7 +21,7 @@ namespace zen
 		void Present(uint32_t syncInterval);
 		IDXGISwapChain3* GetSwapChain() const { return _swapChain.Get(); }
 
-		TextureD3D12* GetBackBuffer() const
+		TextureD3D12* GetCurrentBackBuffer() const
 		{
 			// @TODO: Impl
 			return nullptr;
@@ -30,7 +30,7 @@ namespace zen
 	private:
 		AdapterD3D12* _adapter{};
 		TRefCountPtr<IDXGISwapChain3> _swapChain{};
-		//std::vector<TRefCountPtr<TextureD3D12>> _backBuffers{};
+		std::vector<TRefCountPtr<TextureD3D12>> _backBuffers{};
 	};
 
 	inline void SwapChainD3D12::Present(uint32_t syncInterval)

@@ -38,6 +38,10 @@ target_include_directories(Rhi
 target_link_libraries(Rhi
 	PUBLIC
 		MinimalCore
+	PRIVATE
+		d3d12
+		dxgi
+		dxguid
 	)
 
 source_group(

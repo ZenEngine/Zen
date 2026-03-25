@@ -17,7 +17,6 @@ namespace zen
 		bool Init();
 
 	private:
-		static InstanceD3D* _instance;
 		TRefCountPtr<IDXGIFactory6> _dxgiFactory{};
 	};
 }

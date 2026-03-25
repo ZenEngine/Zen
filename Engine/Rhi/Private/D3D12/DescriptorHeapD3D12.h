@@ -1,15 +1,29 @@
 #pragma once
 #include <ZnMinimalCore/Memory/RefCountPtr.h>
+#include <d3d12.h>
+#include <mutex>
 
-struct ID3D12DescriptorHeap;
 namespace zen
 {
-	class DescriptorHeapD3D12
+	class DeviceD3D12;
+
+	/**
+	* Non-ShaderVisibleのDescriptorHeap
+	* Non-ShaderVisibleの場合、ディスクリプタは連続している必要がない。
+	* RTVやDSVのようなシンプルで寿命が長いもの用。
+	*/
+	class CpuDescriptorHeapD3D12 final
 	{
 	public:
-		DescriptorHeapD3D12();
+		CpuDescriptorHeapD3D12(DeviceD3D12& device, uint32_t numDescriptors, D3D12_DESCRIPTOR_HEAP_TYPE heapType);
+
+		CpuDescriptorHeapD3D12(const CpuDescriptorHeapD3D12&) = delete;
+		CpuDescriptorHeapD3D12& operator=(const CpuDescriptorHeapD3D12&) = delete;
 
 	private:
 		TRefCountPtr<ID3D12DescriptorHeap> _descriptorHeap{};
+		uint32_t _descriptorSizeInBytes{};
+		D3D12_CPU_DESCRIPTOR_HANDLE _cpuStart{};
+		std::mutex _mutex{};
 	};
 }

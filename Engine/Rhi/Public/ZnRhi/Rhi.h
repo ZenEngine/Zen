@@ -3,6 +3,13 @@
 
 namespace zen
 {
+	class IDevice;
+
+	enum class TextureFormat
+	{
+		R8Unorm,
+	};
+
 	enum class RhiValidationLevel
 	{ 
 		Full,
@@ -17,15 +24,80 @@ namespace zen
 	{
 	};
 
+
+	enum class TextureUsage : uint8_t
+	{
+		None = 0,
+		ShaderResource = 1 << 0,
+	};
+
+
+	enum class TextureDimension : uint8_t
+	{
+		Texture1D = 0,
+		Texture2D,
+		Texture3D
+	};
+
 	struct TextureDesc final
 	{
+		uint32_t width{};
+		uint32_t height{};
+		uint16_t depthOrArraySize{ 1 };
+		TextureFormat format{};
+		/// テクスチャのミップマップの総数。1の場合はミップマップなし。
+		uint8_t numMipLevels{ 1 };
+		/// テクスチャのサンプル数。1の場合はマルチサンプリングなし。
+		uint8_t numSamples{ 1 };
 
+		TextureDimension dimension{ TextureDimension::Texture2D };
+		TextureUsage usage{ TextureUsage::None };
+
+		static TextureDesc CreateTexture2D(uint32_t inWidth, uint32_t inHeight, TextureFormat inFormat, uint8_t inNumMipLevels)
+		{
+			// @TODO: FormatやSampleCountなども必要。
+			return TextureDesc
+			{ 
+				.width = inWidth, 
+				.height = inHeight,
+				.depthOrArraySize = 1,
+				.format = inFormat,
+				.numMipLevels = inNumMipLevels,
+				.numSamples = 1,
+				.dimension = TextureDimension::Texture2D,
+				.usage = TextureUsage::ShaderResource
+			};
+		}
 	};
 
 	struct SwapChainDesc final
 	{
-		void* windowHandle{ nullptr };
+		uint32_t width{};
+		uint32_t height{};
 		uint32_t numBackBuffers{ 3 };
+		TextureFormat format{};
+		void* windowHandle{ nullptr };
+	};
+
+	class IRefCounted
+	{
+	public:
+		virtual ~IRefCounted() = default;
+		virtual void AddRef() = 0;
+		virtual void Release() = 0;
+	};
+
+	class IDeviceChild : public IRefCounted
+	{
+	public:
+		virtual ~IDeviceChild() = default;
+		virtual IDevice* GetDevice() const = 0;
+	};
+
+	class ITexture : public IDeviceChild
+	{
+	public:
+		virtual ~ITexture() = default;
 	};
 
 	class ISwapChain
@@ -55,9 +127,15 @@ namespace zen
 		virtual ~IDevice() = default;
 	};
 
+	struct InstanceDesc final
+	{
+	};
+
 	class IInstance
 	{
 	public:
 		virtual ~IInstance() = default;
 	};
+
+	IInstance* CreateInstance(const InstanceDesc& desc);
 }
