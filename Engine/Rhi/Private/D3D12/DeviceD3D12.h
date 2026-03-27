@@ -10,7 +10,7 @@ namespace zen
 {
 	class RenderTargetViewD3D12;
 	class TextureD3D12;
-	class AdapterD3D;
+	class AdapterD3D12;
 
 	class CommandQueueD3D12 final : public ICommandQueue
 	{
@@ -38,7 +38,7 @@ namespace zen
 	class DeviceD3D12 final : public IDevice
 	{
 	public:
-		DeviceD3D12(AdapterD3D& adapter);
+		DeviceD3D12(AdapterD3D12& adapter);
 		DeviceD3D12(const DeviceD3D12&) = delete;
 		DeviceD3D12& operator=(const DeviceD3D12&) = delete;
 
@@ -48,15 +48,15 @@ namespace zen
 
 		bool Init();
 
-		AdapterD3D& GetAdapter() { return _adapter; }
+		AdapterD3D12& GetAdapter() { return _adapter; }
 		CommandQueueD3D12& GetGraphicsQueue() { return _graphicsQueue; }
 
 	private:
-		AdapterD3D& _adapter;
+		AdapterD3D12& _adapter;
 		TRefCountPtr<ID3D12Device> _device{};
 
 		// QueueはDeviceが保持している実装が多い。ただO3DEでは、CommandQueueContextにまとめてある。
 		CommandQueueD3D12 _graphicsQueue;
-		// CpuDescriptorHeapD3D12 _rtvDescriptorHeap{ *this, 100, D3D12_DESCRIPTOR_HEAP_TYPE_RTV };
+		CpuDescriptorHeapD3D12 _rtvDescriptorHeap{ *this, 100, D3D12_DESCRIPTOR_HEAP_TYPE_RTV };
 	};
 }

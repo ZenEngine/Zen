@@ -1,4 +1,4 @@
-﻿project(MinimalCore CXX)
+project(MinimalCore CXX)
 
 add_library(MinimalCore STATIC)
 
@@ -62,6 +62,16 @@ target_sources(MinimalCore
 		${PRIVATE_SOURCES}
 	PUBLIC
 		${PUBLIC_HEADERS}
+	)
+
+target_compile_options(MinimalCore
+	PUBLIC
+		$<$<CXX_COMPILER_ID:MSVC>:/wd4251 /utf-8>
+		$<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>:-msse4.1>
+	PRIVATE 
+		$<$<CXX_COMPILER_ID:MSVC>:/W4>
+		$<$<CXX_COMPILER_ID:Clang>:-Wall -pedantic -Werror -Wextra -Wno-unused-parameter -fsigned-char>
+		$<$<CXX_COMPILER_ID:GNU>:-Wall -pedantic -Wextra>
 	)
 
 target_compile_features(MinimalCore PRIVATE cxx_std_20)

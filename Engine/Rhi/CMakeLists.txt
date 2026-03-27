@@ -19,9 +19,15 @@ file(GLOB_RECURSE PUBLIC_HEADERS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/Public/*.h"
 )
 
+file(GLOB_RECURSE INTERNAL_HEADERS CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/Internal/*.h"
+)
+
 target_sources(Rhi
 	PRIVATE 
 		${PRIVATE_SOURCES}
+	INTERNAL
+	    ${INTERNAL_HEADERS}
 	PUBLIC
 		${PUBLIC_HEADERS}
 	)
@@ -31,6 +37,8 @@ target_compile_features(Rhi PRIVATE cxx_std_20)
 target_include_directories(Rhi
 	PUBLIC
 		${CMAKE_CURRENT_SOURCE_DIR}/Public
+	INTERNAL
+	    ${CMAKE_CURRENT_SOURCE_DIR}/Internal
 	PRIVATE
 		${CMAKE_CURRENT_SOURCE_DIR}/Private
 )
@@ -46,7 +54,7 @@ target_link_libraries(Rhi
 
 source_group(
     TREE "${CMAKE_CURRENT_SOURCE_DIR}"
-    FILES ${PRIVATE_SOURCES} ${PUBLIC_HEADERS}
+    FILES ${PRIVATE_SOURCES} ${PUBLIC_HEADERS} ${INTERNAL_HEADERS}
 )
 
 #add_subdirectory(Tests)

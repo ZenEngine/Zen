@@ -1,5 +1,6 @@
 #include "TextureD3D12.h"
 #include "DeviceD3D12.h"
+#include "ViewsD3D12.h"
 
 namespace zen
 {
@@ -8,7 +9,7 @@ namespace zen
 	{
 	}
 
-	bool TextureD3D12::CreateRenderTargetView()
+	bool TextureD3D12::CreateRenderTargetView(const TextureViewDesc& desc)
 	{
 		const D3D12_RENDER_TARGET_VIEW_DESC rtvDesc
 		{
@@ -17,6 +18,13 @@ namespace zen
 			.Texture2D = { .MipSlice = 0, .PlaneSlice = 0 } // @TODO
 		};
 
+		std::shared_ptr<RenderTargetViewD3D12> renderTargetView{ new RenderTargetViewD3D12(_device) };
+
+		if (renderTargetView->Init())
+		//{
+		//	return renderTargetView;
+
+		//}
 		_device.GetDevice()->CreateRenderTargetView(
 			_resource.Get(),
 			&rtvDesc,

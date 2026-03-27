@@ -28,7 +28,11 @@ namespace zen
 	enum class TextureUsage : uint8_t
 	{
 		None = 0,
-		ShaderResource = 1 << 0,
+		ShaderResource = 0x01,
+		RenderTarget = 0x02,
+		UnorderedAccess = 0x04,
+		CopySource = 0x08,
+		CopyDestination = 0x10,
 	};
 
 
@@ -68,6 +72,22 @@ namespace zen
 				.usage = TextureUsage::ShaderResource
 			};
 		}
+	};
+
+	enum class TextureViewDimension : uint8_t
+	{
+		Texture1D,
+		Texture2D,
+		Texture2DArray,
+		TextureCube,
+		TextureCubeArray,
+		Texture3D
+	};
+
+	struct TextureViewDesc final
+	{
+		TextureFormat format{};
+		TextureViewDimension dimension{};
 	};
 
 	struct SwapChainDesc final

@@ -1,4 +1,4 @@
-﻿project(AppCore CXX)
+project(AppCore CXX)
 
 add_library(AppCore STATIC)
 
@@ -26,16 +26,6 @@ target_sources(AppCore
 		${PRIVATE_SOURCES}
 	PUBLIC
 		${PUBLIC_HEADERS}
-	)
-
-target_compile_options(AppCore
-	PUBLIC
-		$<$<CXX_COMPILER_ID:MSVC>:/wd4251>
-		$<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>:-msse4.1>
-	PRIVATE 
-		$<$<CXX_COMPILER_ID:MSVC>:/W4 /utf-8>
-		$<$<CXX_COMPILER_ID:Clang>:-Wall -pedantic -Werror -Wextra -Wno-unused-parameter -fsigned-char>
-		$<$<CXX_COMPILER_ID:GNU>:-Wall -pedantic -Wextra>
 	)
 
 target_include_directories(AppCore

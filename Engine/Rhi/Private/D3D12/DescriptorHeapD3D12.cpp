@@ -23,5 +23,12 @@ namespace zen
 		_descriptorSizeInBytes = d3d12Device->GetDescriptorHandleIncrementSize(desc.Type);
 		_cpuStart = _descriptorHeap->GetCPUDescriptorHandleForHeapStart();
 	}
+
+	D3D12_CPU_DESCRIPTOR_HANDLE CpuDescriptorHeapD3D12::AllocateHeapSlot()
+	{
+		std::lock_guard lock{ _mutex };
+
+		return D3D12_CPU_DESCRIPTOR_HANDLE();
+	}
 }
 

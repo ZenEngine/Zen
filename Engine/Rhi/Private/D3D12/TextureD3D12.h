@@ -16,7 +16,12 @@ namespace zen
 		TextureD3D12(const TextureD3D12&) = delete;
 		TextureD3D12& operator=(const TextureD3D12&) = delete;
 
-		bool CreateRenderTargetView();
+		// ~IRefCounted
+		void AddRef() override {}
+		void Release() override {}
+		// ~IRefCounted
+
+		bool CreateRenderTargetView(const TextureViewDesc& desc);
 
 	private:
 		DeviceD3D12& _device;

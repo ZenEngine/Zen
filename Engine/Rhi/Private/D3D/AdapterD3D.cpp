@@ -1,1 +1,0 @@
-﻿#include "AdapterD3D.h"

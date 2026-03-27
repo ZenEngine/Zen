@@ -1,10 +1,31 @@
 #include "DeviceD3D12.h"
 #include "TextureD3D12.h"
-#include <D3D/AdapterD3D.h>
-#include <dxgi1_4.h>
+#include "AdapterD3D12.h"
+#include <dxgi1_6.h>
+#include <ZnMinimalCore/AssertionMacros.h>
 
 namespace zen
 {
+	namespace
+	{
+		inline TextureDimension ToTextureDimension(D3D12_RESOURCE_DIMENSION resourceDimension)
+		{
+			ZEN_EXPECTS(resourceDimension != D3D12_RESOURCE_DIMENSION_BUFFER);
+			ZEN_EXPECTS(resourceDimension != D3D12_RESOURCE_DIMENSION_UNKNOWN);
+			switch (resourceDimension)
+			{
+			case D3D12_RESOURCE_DIMENSION_TEXTURE1D:
+				return TextureDimension::Texture1D;
+			case D3D12_RESOURCE_DIMENSION_TEXTURE2D:
+				return TextureDimension::Texture2D;
+			case D3D12_RESOURCE_DIMENSION_TEXTURE3D:
+				return TextureDimension::Texture3D;
+			default:
+				return TextureDimension::Texture2D;
+			}
+		}
+	}
+
 	CommandQueueD3D12::CommandQueueD3D12(D3D12_COMMAND_LIST_TYPE commandListType)
 		: _commandListType{ commandListType }
 	{
@@ -15,7 +36,7 @@ namespace zen
 		//_commandQueue->ExecuteCommandLists();
 	}
 
-	DeviceD3D12::DeviceD3D12(AdapterD3D& adapter)
+	DeviceD3D12::DeviceD3D12(AdapterD3D12& adapter)
 		: _adapter{ adapter }
 		, _graphicsQueue{ D3D12_COMMAND_LIST_TYPE_DIRECT }
 	{
@@ -29,6 +50,10 @@ namespace zen
 			// @TODO: Formatの変換
 			.width = static_cast<uint32_t>(resourceDesc.Width),
 			.height = resourceDesc.Height,
+			.depthOrArraySize = resourceDesc.DepthOrArraySize,
+			.numMipLevels = static_cast<uint8_t>(resourceDesc.MipLevels),
+			.numSamples = static_cast<uint8_t>(resourceDesc.SampleDesc.Count),
+			.dimension = ToTextureDimension(resourceDesc.Dimension),
 		};
 
 		// D3D12_RESOURCE_STATE_PRESENT
@@ -39,14 +64,6 @@ namespace zen
 
 	bool DeviceD3D12::Init()
 	{
-#if ZEN_BUILD_DEBUG
-		TRefCountPtr<ID3D12Debug1> debugInterface{};
-		if (SUCCEEDED(::D3D12GetDebugInterface(IID_PPV_ARGS(debugInterface.GetInitAddress()))))
-		{
-			debugInterface->EnableDebugLayer();
-		}
-#endif
-
 		// @TODO: FeatureLevelは12_2を指定しているが、12_1や11_0などもサポートする必要がある。
 		D3D12CreateDevice(_adapter.GetAdapter(), D3D_FEATURE_LEVEL_12_2, IID_PPV_ARGS(_device.GetInitAddress()));
 

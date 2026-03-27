@@ -20,7 +20,13 @@ namespace zen
 		CpuDescriptorHeapD3D12(const CpuDescriptorHeapD3D12&) = delete;
 		CpuDescriptorHeapD3D12& operator=(const CpuDescriptorHeapD3D12&) = delete;
 
+		D3D12_CPU_DESCRIPTOR_HANDLE AllocateHeapSlot();
 	private:
+		struct HeapEntry
+		{
+
+		};
+
 		TRefCountPtr<ID3D12DescriptorHeap> _descriptorHeap{};
 		uint32_t _descriptorSizeInBytes{};
 		D3D12_CPU_DESCRIPTOR_HANDLE _cpuStart{};
