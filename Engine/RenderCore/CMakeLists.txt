@@ -1,4 +1,4 @@
-﻿project(RenderCore CXX)
+project(RenderCore CXX)
 
 add_library(RenderCore STATIC)
 
@@ -46,7 +46,8 @@ target_include_directories(RenderCore
 target_link_libraries(RenderCore
    PUBLIC
        MinimalCore
-	   nvrhi
+	   FrameGraph
+	   Rhi
 )
 
 source_group(

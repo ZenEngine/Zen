@@ -10,6 +10,9 @@ namespace zen
 	class DeviceD3D12;
 	class TextureD3D12;
 
+	/***
+	* 排他フルスクリーンはサポートせず、ボーダーレスフルスクリーンのみを使用します。
+	*/
 	class SwapChainD3D12 final : ISwapChain
 	{
 	public:
@@ -20,28 +23,28 @@ namespace zen
 
 		bool Init(DeviceD3D12& device, const SwapChainDesc& desc);
 
-		void Resize(uint32_t width, uint32_t height);
+		bool Resize(uint32_t width, uint32_t height);
 
 		void Present(uint32_t syncInterval);
 		IDXGISwapChain3* GetSwapChain() const { return _swapChain.Get(); }
 
 		TextureD3D12* GetCurrentBackBuffer() const
 		{
-			return _backBuffers[_swapChain->GetCurrentBackBufferIndex()].Get();
+			return _backBuffers[_currentBackBufferIndex].Get();
 		}
 
 	private:
 		AdapterD3D12& _adapter;
 		TRefCountPtr<IDXGISwapChain3> _swapChain{};
-		bool _isTearingSupported{ false };
-		bool _isFullScreen{ false };
 		SwapChainDesc _desc{};
+		uint32_t _currentBackBufferIndex{};
 		std::vector<TRefCountPtr<TextureD3D12>> _backBuffers{};
 	};
 
 	inline void SwapChainD3D12::Present(uint32_t syncInterval)
 	{
-		const UINT presentFlags{ !_isFullScreen && _isTearingSupported && syncInterval == 0 ? DXGI_PRESENT_ALLOW_TEARING : 0u};
+		const UINT presentFlags{ syncInterval == 0 ? DXGI_PRESENT_ALLOW_TEARING : 0u};
 		_swapChain->Present(syncInterval, presentFlags);
+		_currentBackBufferIndex = (_currentBackBufferIndex + 1) % _desc.numBackBuffers;
 	}
 }

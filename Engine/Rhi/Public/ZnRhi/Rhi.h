@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnMinimalCore/Misc/EnumBitFlags.h>
 #include <cstdint>
 
 namespace zen
@@ -34,6 +35,7 @@ namespace zen
 		CopySource = 0x08,
 		CopyDestination = 0x10,
 	};
+	ZEN_IMPLEMENT_FLAG_OPERATORS(TextureUsage)
 
 
 	enum class TextureDimension : uint8_t
@@ -59,7 +61,6 @@ namespace zen
 
 		static TextureDesc CreateTexture2D(uint32_t inWidth, uint32_t inHeight, TextureFormat inFormat, uint8_t inNumMipLevels)
 		{
-			// @TODO: FormatやSampleCountなども必要。
 			return TextureDesc
 			{ 
 				.width = inWidth, 

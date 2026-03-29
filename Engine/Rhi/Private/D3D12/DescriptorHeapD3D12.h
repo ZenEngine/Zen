@@ -2,6 +2,8 @@
 #include <ZnMinimalCore/Memory/RefCountPtr.h>
 #include <d3d12.h>
 #include <mutex>
+#include <list>
+#include <deque>
 
 namespace zen
 {
@@ -15,21 +17,39 @@ namespace zen
 	class CpuDescriptorHeapD3D12 final
 	{
 	public:
-		CpuDescriptorHeapD3D12(DeviceD3D12& device, uint32_t numDescriptors, D3D12_DESCRIPTOR_HEAP_TYPE heapType);
+		using HeapIndex = uint32_t;
+		using HeapOffsetRaw = decltype(D3D12_CPU_DESCRIPTOR_HANDLE::ptr);
+
+		CpuDescriptorHeapD3D12(ID3D12Device* device, D3D12_DESCRIPTOR_HEAP_TYPE heapType, uint32_t numDescriptors, uint32_t nodeMask);
 
 		CpuDescriptorHeapD3D12(const CpuDescriptorHeapD3D12&) = delete;
 		CpuDescriptorHeapD3D12& operator=(const CpuDescriptorHeapD3D12&) = delete;
 
 		D3D12_CPU_DESCRIPTOR_HANDLE AllocateHeapSlot();
-	private:
-		struct HeapEntry
-		{
 
+		void FreeHeapSlot(D3D12_CPU_DESCRIPTOR_HANDLE offset, HeapIndex heapIndex);
+
+	private:
+		struct FreeRange
+		{
+			HeapOffsetRaw start;
+			HeapOffsetRaw end;
 		};
 
-		TRefCountPtr<ID3D12DescriptorHeap> _descriptorHeap{};
+		struct HeapEntry
+		{
+			TRefCountPtr<ID3D12DescriptorHeap> descriptorHeap{};
+			std::list<FreeRange> freeList{};
+		};
+
+		void AllocateHeap();
+
+		ID3D12Device* _device;
+		D3D12_DESCRIPTOR_HEAP_DESC _desc;
 		uint32_t _descriptorSizeInBytes{};
-		D3D12_CPU_DESCRIPTOR_HANDLE _cpuStart{};
 		std::mutex _mutex{};
+
+		std::deque<HeapEntry> _heapEntries{};
+		std::list<HeapIndex> _freeHeapIndices{};
 	};
 }

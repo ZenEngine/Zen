@@ -21,7 +21,10 @@ namespace zen
 		// フルスクリーンボーダーレスウィンドウでティアリングがサポートされているかどうかを確認します。
 		BOOL isTearingSupported{ false };
 		HRESULT hr{ factory->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &isTearingSupported, sizeof(isTearingSupported)) };
-		_isTearingSupported = SUCCEEDED(hr) && isTearingSupported;
+		if (FAILED(hr) || !isTearingSupported)
+		{
+			return false;
+		}
 
 		// https://developer.nvidia.com/blog/advanced-api-performance-swap-chains/
 		const DXGI_SWAP_CHAIN_DESC1 swapChainDesc1
@@ -36,7 +39,7 @@ namespace zen
 			.Scaling = DXGI_SCALING_NONE,
 			.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
 			.AlphaMode = DXGI_ALPHA_MODE_IGNORE,
-			.Flags = _isTearingSupported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u
+			.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
 		};
 
 
@@ -55,13 +58,10 @@ namespace zen
 			return false;
 		}
 
-		if (_isTearingSupported)
-		{
-			// https://github.com/microsoft/DirectX-Graphics-Samples/blob/v10.0.19041.0/Samples/Desktop/D3D12Fullscreen/src/D3D12Fullscreen.cpp#L141-L142
-			// ティアリングサポートが有効になっている場合、ALT + Enter キーの押下は、
-			// SetFullscreenState を呼び出して DXGI に処理させるのではなく、ウィンドウメッセージループで処理します。
-			factory->MakeWindowAssociation(static_cast<HWND>(desc.windowHandle), DXGI_MWA_NO_ALT_ENTER);
-		}
+		// https://github.com/microsoft/DirectX-Graphics-Samples/blob/v10.0.19041.0/Samples/Desktop/D3D12Fullscreen/src/D3D12Fullscreen.cpp#L141-L142
+		// ティアリングサポートが有効になっている場合、ALT + Enter キーの押下は、
+		// SetFullscreenState を呼び出して DXGI に処理させるのではなく、ウィンドウメッセージループで処理します。
+		factory->MakeWindowAssociation(static_cast<HWND>(desc.windowHandle), DXGI_MWA_NO_ALT_ENTER);
 
 		// Resize内で参照するため、ここで複製する。
 		_desc = desc;
@@ -70,34 +70,34 @@ namespace zen
 		return true;
 	}
 
-	void SwapChainD3D12::Resize(uint32_t width, uint32_t height)
+	bool SwapChainD3D12::Resize(uint32_t width, uint32_t height)
 	{
-		// @TODO
-		// WaitForGpu()を呼び出して、GPUが現在のフレームの処理を完了するのを待ちます。
-		// これにより、リソースが使用中でないことが保証され、リサイズ操作中の競合状態を防止します。
-		// ただし、WaitForGpu()の実装はまだないため、ここではコメントアウトしておきます。
+		// バックバッファがGPUで使用中の場合、ResizeBuffersは失敗するため、GPUがアイドル状態になるまで待機します。
+		_adapter.GetDevice()->WaitIdle();
 
-		for (uint32_t i{ 0 }; i < _desc.numBackBuffers; ++i)
+		for (size_t i{ 0 }; i < _backBuffers.size(); ++i)
 		{
 			_backBuffers[i].Reset();
 		}
-		//	TRefCountPtr<ID3D12Resource> backBufferResource{};
+		_backBuffers.resize(_desc.numBackBuffers);
 
 		DXGI_SWAP_CHAIN_DESC desc{};
 		_swapChain->GetDesc(&desc);
-		//_swapChain->ResizeBuffers(_desc.numBackBuffers, width, height, desc.);
+		HRESULT hr{ _swapChain->ResizeBuffers(_desc.numBackBuffers, width, height, desc.BufferDesc.Format, desc.Flags) };
+		if (FAILED(hr))
+		{
+			return false;
+		}
 
-		BOOL fullscreenState;
-		_swapChain->GetFullscreenState(&fullscreenState, nullptr);
-		_isFullScreen = fullscreenState;
+		for (uint32_t i{ 0 }; i < _desc.numBackBuffers; ++i)
+		{
+			TRefCountPtr<ID3D12Resource> backBufferResource{};
+			_swapChain->GetBuffer(i, IID_PPV_ARGS(backBufferResource.GetInitAddress()));
+			_backBuffers[i] = _adapter.GetDevice()->CreateTextureForSwapChain(backBufferResource.Get());
+		}
 
-		//	hr = _swapChain->GetBuffer(i, IID_PPV_ARGS(backBufferResource.GetInitAddress()));
-		//	if (FAILED(hr))
-		//	{
-		//		// @TODO: hr check
-		//		return false;
-		//	}
-		//	_backBuffers[i] = device.CreateTextureForSwapChain(backBufferResource.Get());
-		//}
+		_currentBackBufferIndex = _swapChain->GetCurrentBackBufferIndex();
+
+		return true;
 	}
 }

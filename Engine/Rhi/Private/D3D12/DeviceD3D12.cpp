@@ -39,6 +39,7 @@ namespace zen
 	DeviceD3D12::DeviceD3D12(AdapterD3D12& adapter)
 		: _adapter{ adapter }
 		, _graphicsQueue{ D3D12_COMMAND_LIST_TYPE_DIRECT }
+		, _rtvDescriptorHeap{ _device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 100, 0 }
 	{
 	}
 
@@ -68,6 +69,11 @@ namespace zen
 		D3D12CreateDevice(_adapter.GetAdapter(), D3D_FEATURE_LEVEL_12_2, IID_PPV_ARGS(_device.GetInitAddress()));
 
 		return false;
+	}
+
+	void DeviceD3D12::WaitIdle()
+	{
+		// @TODO:
 	}
 }
 

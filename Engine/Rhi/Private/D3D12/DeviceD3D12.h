@@ -11,6 +11,13 @@ namespace zen
 	class RenderTargetViewD3D12;
 	class TextureD3D12;
 	class AdapterD3D12;
+	class CommandListD3D12;
+
+	class CommandAllocatorPool
+	{
+	public:
+		CommandAllocatorPool() = default;
+	};
 
 	class CommandQueueD3D12 final : public ICommandQueue
 	{
@@ -27,6 +34,8 @@ namespace zen
 	private:
 		D3D12_COMMAND_LIST_TYPE _commandListType{};
 		TRefCountPtr<ID3D12CommandQueue> _commandQueue{};
+
+		CommandAllocatorPool _allocatorPool;
 	};
 
 	class CommandQueueManagerD3D12 final
@@ -44,6 +53,9 @@ namespace zen
 
 		ID3D12Device* GetDevice() const noexcept { return _device.Get(); }
 
+		CommandListD3D12* ObtainCommandList() { return nullptr; }
+		void ReleaseCommandList(CommandListD3D12*) {}
+
 		TRefCountPtr<TextureD3D12> CreateTextureForSwapChain(ID3D12Resource* swapChainResource) const;
 
 		bool Init();
@@ -51,12 +63,14 @@ namespace zen
 		AdapterD3D12& GetAdapter() { return _adapter; }
 		CommandQueueD3D12& GetGraphicsQueue() { return _graphicsQueue; }
 
+		void WaitIdle();
+
 	private:
 		AdapterD3D12& _adapter;
 		TRefCountPtr<ID3D12Device> _device{};
 
 		// QueueはDeviceが保持している実装が多い。ただO3DEでは、CommandQueueContextにまとめてある。
 		CommandQueueD3D12 _graphicsQueue;
-		CpuDescriptorHeapD3D12 _rtvDescriptorHeap{ *this, 100, D3D12_DESCRIPTOR_HEAP_TYPE_RTV };
+		CpuDescriptorHeapD3D12 _rtvDescriptorHeap;
 	};
 }
