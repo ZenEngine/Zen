@@ -119,7 +119,13 @@ TRefCountPtr<ID3D12Resource> backBufferResource{};
 HRESULT hr = _swapChain->GetBuffer(i, IID_PPV_ARGS(backBufferResource.GetInitAddress()));
 if (FAILED(hr))
 {
-continue;
+// バックバッファの取得に失敗した場合は既存のバッファをクリーンアップして終了する。
+for (TextureD3D12* backBuffer : _backBuffers)
+{
+delete backBuffer;
+}
+_backBuffers.clear();
+return;
 }
 
 const D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = rtvHeap.AllocateHeapSlot();

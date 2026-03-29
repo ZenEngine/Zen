@@ -32,10 +32,13 @@ _graphicsQueue = _device->GetGraphicsQueue();
 // スワップチェーンを作成する。
 if (window != nullptr)
 {
+_viewportWidth = static_cast<uint32_t>(window->GetWidth());
+_viewportHeight = static_cast<uint32_t>(window->GetHeight());
+
 const SwapChainDesc swapChainDesc
 {
-.width = static_cast<uint32_t>(window->GetWidth()),
-.height = static_cast<uint32_t>(window->GetHeight()),
+.width = _viewportWidth,
+.height = _viewportHeight,
 .numBackBuffers = 3,
 .format = TextureFormat::BGRA8Unorm,
 .windowHandle = window->GetNativeWindowHandle(),
@@ -67,6 +70,8 @@ RenderGraph renderGraph;
 // バックバッファを FrameGraph に登録する。
 const FrameGraphTexture2D::Desc backBufferDesc
 {
+.width = _viewportWidth,
+.height = _viewportHeight,
 .format = TextureFormat::BGRA8Unorm,
 .usage = TextureUsage::RenderTarget,
 };

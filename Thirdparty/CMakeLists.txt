@@ -3,7 +3,7 @@
 FetchContent_Declare(
     FrameGraph
     GIT_REPOSITORY https://github.com/skaarj1989/FrameGraph.git
-    GIT_TAG        main
+    GIT_TAG        f84d671
 )
 set(FG_BUILD_TEST OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(FrameGraph)

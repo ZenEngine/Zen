@@ -67,6 +67,9 @@ namespace zen
 		};
 
 		_commandList->ResourceBarrier(1, &barrier);
+		// CPU 側のステートをコマンド記録時点で更新する。
+		// GPU がバリアを実行するのはコマンドリスト実行後だが、
+		// CPU 側のステートはコマンドリストの記録順序に基づいて管理するため、ここで更新する。
 		texD3D12->SetCurrentState(DxgiUtils::ToD3D12ResourceState(after));
 	}
 

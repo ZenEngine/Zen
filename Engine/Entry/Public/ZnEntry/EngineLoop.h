@@ -25,5 +25,7 @@ namespace zen
 		std::unique_ptr<ISwapChain> _swapChain;
 		std::unique_ptr<ICommandList> _commandList;
 		ICommandQueue* _graphicsQueue{ nullptr };
+		uint32_t _viewportWidth{ 0 };
+		uint32_t _viewportHeight{ 0 };
 	};
 }

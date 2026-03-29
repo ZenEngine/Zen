@@ -18,6 +18,8 @@ namespace zen
 		};
 
 		FrameGraphTexture2D() = default;
+		FrameGraphTexture2D(const FrameGraphTexture2D&) = delete;
+		FrameGraphTexture2D& operator=(const FrameGraphTexture2D&) = delete;
 		FrameGraphTexture2D(FrameGraphTexture2D&&) noexcept = default;
 		FrameGraphTexture2D& operator=(FrameGraphTexture2D&&) noexcept = default;
 
