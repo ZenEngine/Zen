@@ -1,4 +1,4 @@
-#pragma once 
+#pragma once
 #include <ZnRhi/Rhi.h>
 #include <ZnMinimalCore/Memory/RefCountPtr.h>
 #include <dxgi1_6.h>
@@ -6,42 +6,37 @@
 
 namespace zen
 {
-	class AdapterD3D12;
-	class DeviceD3D12;
-	class TextureD3D12;
+class AdapterD3D12;
+class DeviceD3D12;
+class TextureD3D12;
 
-	class SwapChainD3D12 final : ISwapChain
-	{
-	public:
-		SwapChainD3D12(AdapterD3D12& adapter);
+class SwapChainD3D12 final : public ISwapChain
+{
+public:
+explicit SwapChainD3D12(AdapterD3D12& adapter);
 
-		SwapChainD3D12(const SwapChainD3D12&) = delete;
-		SwapChainD3D12& operator=(const SwapChainD3D12&) = delete;
+SwapChainD3D12(const SwapChainD3D12&) = delete;
+SwapChainD3D12& operator=(const SwapChainD3D12&) = delete;
 
-		bool Init(DeviceD3D12& device, const SwapChainDesc& desc);
+~SwapChainD3D12();
 
-		void Resize(uint32_t width, uint32_t height);
+bool Init(DeviceD3D12& device, const SwapChainDesc& desc);
+void Resize(uint32_t width, uint32_t height);
 
-		void Present(uint32_t syncInterval);
-		IDXGISwapChain3* GetSwapChain() const { return _swapChain.Get(); }
+// ~ISwapChain
+void Present(uint32_t syncInterval) override;
+ITexture* GetCurrentBackBuffer() const override;
+// ~ISwapChain
 
-		TextureD3D12* GetCurrentBackBuffer() const
-		{
-			return _backBuffers[_swapChain->GetCurrentBackBufferIndex()].Get();
-		}
+[[nodiscard]] IDXGISwapChain3* GetSwapChain() const { return _swapChain.Get(); }
 
-	private:
-		AdapterD3D12& _adapter;
-		TRefCountPtr<IDXGISwapChain3> _swapChain{};
-		bool _isTearingSupported{ false };
-		bool _isFullScreen{ false };
-		SwapChainDesc _desc{};
-		std::vector<TRefCountPtr<TextureD3D12>> _backBuffers{};
-	};
-
-	inline void SwapChainD3D12::Present(uint32_t syncInterval)
-	{
-		const UINT presentFlags{ !_isFullScreen && _isTearingSupported && syncInterval == 0 ? DXGI_PRESENT_ALLOW_TEARING : 0u};
-		_swapChain->Present(syncInterval, presentFlags);
-	}
+private:
+AdapterD3D12& _adapter;
+DeviceD3D12* _device{ nullptr };
+TRefCountPtr<IDXGISwapChain3> _swapChain{};
+bool _isTearingSupported{ false };
+bool _isFullScreen{ false };
+SwapChainDesc _desc{};
+std::vector<TextureD3D12*> _backBuffers{};
+};
 }

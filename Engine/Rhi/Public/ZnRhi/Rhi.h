@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <cstdint>
 
 namespace zen
@@ -8,6 +8,19 @@ namespace zen
 	enum class TextureFormat
 	{
 		R8Unorm,
+		RGBA8Unorm,
+		BGRA8Unorm,
+	};
+
+	enum class ResourceState : uint8_t
+	{
+		Present,
+		RenderTarget,
+		DepthWrite,
+		ShaderResource,
+		UnorderedAccess,
+		CopySource,
+		CopyDestination,
 	};
 
 	enum class RhiValidationLevel
@@ -123,15 +136,24 @@ namespace zen
 	class ISwapChain
 	{
 	public:
-
+		virtual ~ISwapChain() = default;
+		virtual void Present(uint32_t syncInterval) = 0;
+		virtual ITexture* GetCurrentBackBuffer() const = 0;
 	};
 	
 	class ICommandList
 	{
 	public:
 		virtual ~ICommandList() = default;
+		/// コマンドの記録を開始します。
+		virtual void Open() = 0;
 		virtual void BeginRenderPass() = 0;
 		virtual void EndRenderPass() = 0;
+		/// リソースの状態を遷移させます。
+		virtual void TransitionBarrier(ITexture* texture, ResourceState before, ResourceState after) = 0;
+		/// レンダーターゲットをクリアします。
+		virtual void ClearRenderTarget(ITexture* texture, float r, float g, float b, float a) = 0;
+		/// コマンドの記録を終了します。
 		virtual void Close() = 0;
 	};
 
@@ -139,12 +161,19 @@ namespace zen
 	{
 	public:
 		virtual ~ICommandQueue() = default;
+		/// コマンドリストを実行します。
+		virtual void Execute(ICommandList* commandList) = 0;
+		/// GPU の処理が完了するまで待ちます。
+		virtual void WaitForIdle() = 0;
 	};
 
 	class IDevice
 	{
 	public:
 		virtual ~IDevice() = default;
+		virtual ICommandList* CreateCommandList() = 0;
+		virtual ISwapChain* CreateSwapChain(const SwapChainDesc& desc) = 0;
+		virtual ICommandQueue* GetGraphicsQueue() = 0;
 	};
 
 	struct InstanceDesc final
@@ -155,6 +184,7 @@ namespace zen
 	{
 	public:
 		virtual ~IInstance() = default;
+		virtual IDevice* CreateDevice() = 0;
 	};
 
 	IInstance* CreateInstance(const InstanceDesc& desc);
