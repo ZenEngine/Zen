@@ -16,7 +16,7 @@ namespace zen
 		WindowCreateInfo windowCreateInfo{};
 		std::shared_ptr<PlatformBaseWindow> window = app->MakeWindow(windowCreateInfo);
 		window->Show();
-		engineLoop.PreInit();
+		engineLoop.PreInit(window.get());
 
 		while (!exitRequested)
 		{

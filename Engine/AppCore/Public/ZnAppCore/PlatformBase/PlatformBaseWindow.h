@@ -1,4 +1,4 @@
-﻿#pragma once
+﻿﻿#pragma once
 #include <memory>
 #include <cstdint>
 
@@ -22,6 +22,12 @@ namespace zen
         virtual ~PlatformBaseWindow() noexcept = default;
 
         virtual void Show() = 0;
+
+        /// OS ネイティブのウィンドウハンドルを返します（Windows: HWND, macOS: NSWindow* など）。
+        [[nodiscard]] virtual void* GetNativeWindowHandle() const = 0;
+        [[nodiscard]] virtual int32_t GetWidth() const = 0;
+        [[nodiscard]] virtual int32_t GetHeight() const = 0;
+
         //TMulticastDelegate<uint32_t, uint32_t> onWindowResized{};
     };
 }

@@ -44,6 +44,7 @@ target_link_libraries(Entry
        MinimalCore
 	   AppCore
 	   Rhi
+	   Renderer
 )
 
 target_include_directories(Entry

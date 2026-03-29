@@ -63,6 +63,8 @@ namespace zen
             return false;
         }
         _windowHandle = windowHandle;
+        _width = createInfo.width;
+        _height = createInfo.height;
 
         ::SetWindowLongPtrW(_windowHandle, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
 

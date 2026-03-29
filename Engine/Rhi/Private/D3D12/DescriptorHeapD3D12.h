@@ -1,7 +1,8 @@
-#pragma once
+﻿#pragma once
 #include <ZnMinimalCore/Memory/RefCountPtr.h>
 #include <d3d12.h>
 #include <mutex>
+#include <cstdint>
 
 namespace zen
 {
@@ -21,15 +22,12 @@ namespace zen
 		CpuDescriptorHeapD3D12& operator=(const CpuDescriptorHeapD3D12&) = delete;
 
 		D3D12_CPU_DESCRIPTOR_HANDLE AllocateHeapSlot();
+
 	private:
-		struct HeapEntry
-		{
-
-		};
-
 		TRefCountPtr<ID3D12DescriptorHeap> _descriptorHeap{};
 		uint32_t _descriptorSizeInBytes{};
 		D3D12_CPU_DESCRIPTOR_HANDLE _cpuStart{};
+		uint32_t _allocatedCount{ 0 };
 		std::mutex _mutex{};
 	};
 }
