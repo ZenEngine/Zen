@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <ZnAppCore/PlatformBase/PlatformBaseApplication.h>
 #include <Windows.h>
 #include <vector>

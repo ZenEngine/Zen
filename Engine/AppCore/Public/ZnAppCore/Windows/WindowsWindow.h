@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <ZnAppCore/PlatformBase/PlatformBaseWindow.h>
 #include <Windows.h>
 

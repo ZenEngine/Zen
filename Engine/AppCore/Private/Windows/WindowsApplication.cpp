@@ -1,4 +1,4 @@
-﻿#include <ZnAppCore/Windows/WindowsApplication.h>
+#include <ZnAppCore/Windows/WindowsApplication.h>
 #include <ZnAppCore/Windows/WindowsWindow.h>
 
 namespace zen

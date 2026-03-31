@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <ZnMinimalCore/AssertionMacros.h>
 #include <cstdint>
 #include <optional>

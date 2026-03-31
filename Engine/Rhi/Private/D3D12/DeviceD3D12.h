@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <ZnRhi/Rhi.h>
 #include "DescriptorHeapD3D12.h"
 #include <ZnMinimalCore/Memory/RefCountPtr.h>

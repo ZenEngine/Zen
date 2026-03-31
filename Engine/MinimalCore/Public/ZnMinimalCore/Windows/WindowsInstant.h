@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <ZnMinimalCore/Duration.h>
 #include <Windows.h>
 #include <cstdint>

@@ -1,4 +1,4 @@
-﻿#include <ZnAppCore/FrameLimiter.h>
+#include <ZnAppCore/FrameLimiter.h>
 #include <ZnMinimalCore/PlatformProcess.h>
 #include <ZnMinimalCore/AssertionMacros.h>
 

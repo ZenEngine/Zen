@@ -1,4 +1,4 @@
-﻿#include "FenceD3D12.h"
+#include "FenceD3D12.h"
 #include "DeviceD3D12.h"
 #include <d3d12.h>
 

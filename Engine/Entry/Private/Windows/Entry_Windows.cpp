@@ -1,4 +1,4 @@
-﻿#if ZEN_PLATFORM_WINDOWS
+#if ZEN_PLATFORM_WINDOWS
 #include "Launcher.h"
 #include <Windows.h>
 

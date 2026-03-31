@@ -1,4 +1,4 @@
-﻿#include "Launcher.h"
+#include "Launcher.h"
 #include <ZnAppCore/Window.h>
 #include <ZnAppCore/Application.h>
 #include <ZnEntry/EngineLoop.h>

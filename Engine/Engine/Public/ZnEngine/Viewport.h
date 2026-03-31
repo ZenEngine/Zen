@@ -6,7 +6,7 @@ namespace zen
 	class ISwapChain;
 
 	/**
-	* OS‚ÌƒEƒBƒ“ƒhƒE‚ÆRHI‚ÌƒXƒƒbƒvƒ`ƒF[ƒ“‚ðŠÇ—‚·‚éƒNƒ‰ƒXB
+	* OSã®ã‚¦ã‚£ãƒ³ãƒ‰ã‚¦ã¨RHIã®ã‚¹ãƒ¯ãƒƒãƒ—ãƒã‚§ãƒ¼ãƒ³ã‚’ç®¡ç†ã™ã‚‹ã‚¯ãƒ©ã‚¹ã€‚
 	*/
 	class Viewport
 	{

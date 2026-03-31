@@ -1,4 +1,4 @@
-﻿#include <ZnMinimalCore/Windows/WindowsProcess.h>
+#include <ZnMinimalCore/Windows/WindowsProcess.h>
 #include <Windows.h>
 
 namespace zen

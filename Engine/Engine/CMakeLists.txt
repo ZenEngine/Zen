@@ -1,4 +1,4 @@
-﻿project(Engine CXX)
+project(Engine CXX)
 
 add_library(Engine STATIC)
 

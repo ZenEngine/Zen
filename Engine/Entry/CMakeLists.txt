@@ -1,4 +1,4 @@
-﻿project(Entry CXX)
+project(Entry CXX)
 
 
 if(${CMAKE_SYSTEM_NAME} MATCHES "Windows")

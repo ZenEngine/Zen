@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <cstdint> // @TODO CoreTypes
 
 namespace zen

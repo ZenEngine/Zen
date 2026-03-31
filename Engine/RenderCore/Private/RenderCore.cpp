@@ -1,4 +1,4 @@
-﻿#include <ZnRenderCore/RenderResource.h>
+#include <ZnRenderCore/RenderResource.h>
 
 namespace zen
 {

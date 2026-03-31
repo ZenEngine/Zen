@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <ZnMinimalCore/Memory/RefCountPtr.h>
 #include <cstdint>
 #include <Windows.h> // @TODO: 削除。handleを前方宣言に変更する

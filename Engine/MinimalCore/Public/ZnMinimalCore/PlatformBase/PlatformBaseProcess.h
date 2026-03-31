@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <ZnMinimalCore/PlatformProcess.h>
 #include <ZnMinimalCore/Platform.h>
 #include <ZnMinimalCore/Duration.h>

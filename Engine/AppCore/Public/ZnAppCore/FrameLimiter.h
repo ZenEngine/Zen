@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <ZnMinimalCore/PlatformInstant.h>
 #include <chrono>
 #include <cstdint>
