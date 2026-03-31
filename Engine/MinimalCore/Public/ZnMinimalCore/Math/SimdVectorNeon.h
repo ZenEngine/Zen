@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <ZnMinimalCore/CoreTypes.h>
 #include <arm_neon.h>
 #include <bit>

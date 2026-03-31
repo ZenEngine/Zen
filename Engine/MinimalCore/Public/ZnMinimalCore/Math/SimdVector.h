@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #if defined(ZEN_SIMD_SSE)
 #include "SimdVectorSse.h"
