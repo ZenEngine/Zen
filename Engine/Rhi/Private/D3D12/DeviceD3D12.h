@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <ZnRhi/Rhi.h>
 #include "DescriptorHeapD3D12.h"
 #include <ZnMinimalCore/Memory/RefCountPtr.h>
@@ -53,7 +53,9 @@ namespace zen
 
 		ID3D12Device* GetDevice() const noexcept { return _device.Get(); }
 
+		/** コマンドリストをプールから取得します。 */
 		CommandListD3D12* ObtainCommandList() { return nullptr; }
+		/** プールから取得したコマンドリストを返却します。 */
 		void ReleaseCommandList(CommandListD3D12*) {}
 
 		TRefCountPtr<TextureD3D12> CreateTextureForSwapChain(ID3D12Resource* swapChainResource) const;

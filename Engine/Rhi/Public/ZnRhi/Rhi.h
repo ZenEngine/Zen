@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <ZnMinimalCore/Misc/EnumBitFlags.h>
 #include <cstdint>
 
@@ -6,12 +6,14 @@ namespace zen
 {
 	class IDevice;
 
-	enum class TextureFormat
+	enum class TextureFormat : uint8_t
 	{
+		Undefined = 0,
 		R8Unorm,
+		Rgba8,
 	};
 
-	enum class RhiValidationLevel
+	enum class RhiValidationLevel : uint8_t
 	{ 
 		Full,
 		Disabled 
