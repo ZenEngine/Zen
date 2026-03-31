@@ -1,0 +1,13 @@
+*.h linguist-language=cpp
+*.inl linguist-language=cpp
+Engine/Thirdparty/* linguist-vendored
+
+*.cmake     eol=lf
+*.h         eol=lf
+*.hxx       eol=lf
+*.inl       eol=lf
+*.cpp       eol=lf
+*.cc        eol=lf
+*.cs        eol=lf
+*.txt       eol=lf
+*.bat       eol=crlf
