@@ -1,4 +1,4 @@
-﻿project(MinimalCore CXX)
+project(MinimalCore CXX)
 
 add_library(MinimalCore STATIC)
 

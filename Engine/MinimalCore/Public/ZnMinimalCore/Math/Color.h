@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <ZnMinimalCore/CoreTypes.h>
 #include <ZnMinimalCore/AssertionMacros.h>
 #include "SimdVector.h"

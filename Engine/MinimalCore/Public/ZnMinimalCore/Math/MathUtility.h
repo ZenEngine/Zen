@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <ZnMinimalCore/Platform.h>
 #include <cmath>
 #include <numbers>

@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "BuildConfig.h"
 #include "Platform.h"
 

@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "Vector4.h"
 #include "Quaternion.h"
 #include "Vector3.h"
