@@ -8,5 +8,6 @@ Engine/Thirdparty/* linguist-vendored
 *.inl       eol=lf
 *.cpp       eol=lf
 *.cc        eol=lf
+*.cs        eol=lf
 *.txt       eol=lf
 *.bat       eol=crlf

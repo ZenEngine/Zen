@@ -1,0 +1,6 @@
+root = true
+
+[*.{cpp,hpp,cc,h,inl}]
+charset = utf-8
+end_of_line = lf
+
