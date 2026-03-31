@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "Vector3.h"
 #include <ZnMinimalCore/CoreTypes.h>
 #include <ZnMinimalCore/Math/MathUtility.h>

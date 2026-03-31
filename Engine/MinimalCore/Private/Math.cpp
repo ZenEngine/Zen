@@ -1,4 +1,4 @@
-﻿#include <ZnMinimalCore/Math/Vector2i.h>
+#include <ZnMinimalCore/Math/Vector2i.h>
 #include <ZnMinimalCore/Math/Vector3.h>
 #include <ZnMinimalCore/Math/Vector4.h>
 #include <ZnMinimalCore/Math/Quaternion.h>

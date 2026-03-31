@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #define ZEN_FORCEINLINE inline __attribute__ ((always_inline))
 

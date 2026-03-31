@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #define ZEN_IMPLEMENT_FLAG_OPERATORS(T)                                                                                   \
 inline constexpr T operator^(T a, T b)                                                                                    \
