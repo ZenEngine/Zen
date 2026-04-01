@@ -7,6 +7,7 @@ struct ID3D12Fence;
 namespace zen
 {
 	class DeviceD3D12;
+	class CommandQueueD3D12;
 	class FenceD3D12 final
 	{
 	public:
@@ -17,9 +18,7 @@ namespace zen
 
 		~FenceD3D12();
 
-		uint64_t GetCompletedValue() const { return 0; }
-
-		void Signal(uint64_t fenceValue);
+		void Signal(CommandQueueD3D12& commandQueue, uint64_t fenceValue);
 
 		void CpuWait(uint64_t fenceValue);
 

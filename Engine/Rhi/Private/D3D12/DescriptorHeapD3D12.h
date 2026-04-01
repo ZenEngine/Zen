@@ -25,7 +25,7 @@ namespace zen
 		CpuDescriptorHeapD3D12(const CpuDescriptorHeapD3D12&) = delete;
 		CpuDescriptorHeapD3D12& operator=(const CpuDescriptorHeapD3D12&) = delete;
 
-		D3D12_CPU_DESCRIPTOR_HANDLE AllocateHeapSlot();
+		D3D12_CPU_DESCRIPTOR_HANDLE AllocateHeapSlot(HeapIndex* outIndex = nullptr);
 
 		void FreeHeapSlot(D3D12_CPU_DESCRIPTOR_HANDLE offset, HeapIndex heapIndex);
 

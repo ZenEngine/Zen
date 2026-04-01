@@ -6,12 +6,13 @@ namespace zen
 {
     FenceD3D12::FenceD3D12(DeviceD3D12& device)
     {
+		_fenceCompleteEvent = ::CreateEventExW(nullptr, false, false, EVENT_ALL_ACCESS);
+
 		HRESULT hr{ device.GetDevice()->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(_fence.GetInitAddress())) };
 		if (FAILED(hr))
 		{
 
 		}
-		//::CreateEventW(nullptr, );
     }
 
 	FenceD3D12::~FenceD3D12()
@@ -23,14 +24,17 @@ namespace zen
 		}
 	}
 
-	void FenceD3D12::Signal(uint64_t fenceValue)
+	void FenceD3D12::Signal(CommandQueueD3D12& commandQueue, uint64_t fenceValue)
 	{
-		//_fence->Signal(fenceValue);
+		commandQueue.GetNativeCommandQueue()->Signal(_fence.Get(), fenceValue);
 	}
 
 	void FenceD3D12::CpuWait(uint64_t fenceValue)
 	{
-		_fence->SetEventOnCompletion(fenceValue, _fenceCompleteEvent);
-		[[maybe_unused]] const DWORD result { ::WaitForSingleObject(_fenceCompleteEvent, INFINITE) };
+		if (_fence->GetCompletedValue() < fenceValue)
+		{
+			_fence->SetEventOnCompletion(fenceValue, _fenceCompleteEvent);
+			[[maybe_unused]] const DWORD result{ ::WaitForSingleObject(_fenceCompleteEvent, INFINITE) };
+		}
 	}
 }

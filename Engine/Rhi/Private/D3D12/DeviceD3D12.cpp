@@ -36,6 +36,11 @@ namespace zen
 		//_commandQueue->ExecuteCommandLists();
 	}
 
+	ID3D12CommandAllocator* CommandQueueD3D12::ObtainAllocator()
+	{
+		return nullptr;
+	}
+
 	DeviceD3D12::DeviceD3D12(AdapterD3D12& adapter)
 		: _adapter{ adapter }
 		, _graphicsQueue{ D3D12_COMMAND_LIST_TYPE_DIRECT }
