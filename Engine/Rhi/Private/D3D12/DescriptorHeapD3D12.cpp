@@ -16,7 +16,7 @@ namespace zen
 	{
 	}
 
-	D3D12_CPU_DESCRIPTOR_HANDLE CpuDescriptorHeapD3D12::AllocateHeapSlot(HeapIndex* outIndex = nullptr)
+	D3D12_CPU_DESCRIPTOR_HANDLE CpuDescriptorHeapD3D12::AllocateHeapSlot(HeapIndex* outIndex)
 	{
 		std::lock_guard lock{ _mutex };
 

@@ -80,5 +80,13 @@ namespace zen
 	{
 		// @TODO:
 	}
+
+	CommandAllocatorD3D12::CommandAllocatorD3D12(DeviceD3D12& device, D3D12_COMMAND_LIST_TYPE commandListType)
+		: _device{ device }
+		, _commandAllocator{ nullptr }
+		, _commandListType{ commandListType }
+	{
+		device.GetDevice()->CreateCommandAllocator(commandListType, IID_PPV_ARGS(_commandAllocator.GetInitAddress()));
+	}
 }
 

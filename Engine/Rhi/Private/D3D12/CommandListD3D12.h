@@ -6,9 +6,11 @@ struct ID3D12GraphicsCommandList;
 
 namespace zen
 {
+	class CommandAllocatorD3D12;
 	class CommandListD3D12 final : public ICommandList
 	{
 	public:
+		CommandListD3D12(CommandAllocatorD3D12& commandAllocator);
 		CommandListD3D12(const CommandListD3D12&) = delete;
 		CommandListD3D12& operator=(const CommandListD3D12&) = delete;
 

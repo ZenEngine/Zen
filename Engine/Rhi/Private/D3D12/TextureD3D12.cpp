@@ -28,7 +28,7 @@ namespace zen
 		_device.GetDevice()->CreateRenderTargetView(
 			_resource.Get(),
 			&rtvDesc,
-			{}); // @TODO: D3D12_CPU_DESCRIPTOR_HANDLEを指定する必要がある。DescriptorHeapD3D12から取得する必要がある。
+			_device.GetRtvDescriptorHeap().AllocateHeapSlot()); // @TODO: D3D12_CPU_DESCRIPTOR_HANDLEを指定する必要がある。DescriptorHeapD3D12から取得する必要がある。
 
 		return false;
 	}

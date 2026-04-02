@@ -1,8 +1,20 @@
 #include "CommandListD3D12.h"
+#include "DeviceD3D12.h"
 #include <d3d12.h>
 
 namespace zen
 {
+	CommandListD3D12::CommandListD3D12(CommandAllocatorD3D12& commandAllocator)
+	{
+		DeviceD3D12& device{ commandAllocator.GetDevice() };
+		device.GetDevice()->CreateCommandList(
+			0, 
+			commandAllocator.GetCommandListType(),
+			commandAllocator.GetCommandAllocator(),
+			nullptr, 
+			IID_PPV_ARGS(_commandList.GetInitAddress()));
+	}
+
 	void CommandListD3D12::BeginRenderPass()
 	{
 		//_commandList->OMSetRenderTargets(); @TODO: ??

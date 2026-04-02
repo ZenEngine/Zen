@@ -13,6 +13,23 @@ namespace zen
 	class AdapterD3D12;
 	class CommandListD3D12;
 
+
+	class CommandAllocatorD3D12 final
+	{
+	public:
+		CommandAllocatorD3D12(DeviceD3D12& device, D3D12_COMMAND_LIST_TYPE commandListType);
+
+		DeviceD3D12& GetDevice() { return _device; }
+		D3D12_COMMAND_LIST_TYPE GetCommandListType() const { return _commandListType; }
+
+
+		ID3D12CommandAllocator* GetCommandAllocator() const { return _commandAllocator.Get(); }
+	private:
+		DeviceD3D12& _device;
+		TRefCountPtr<ID3D12CommandAllocator> _commandAllocator;
+		D3D12_COMMAND_LIST_TYPE _commandListType;
+	};
+
 	class CommandAllocatorPool final
 	{
 	public:
@@ -67,6 +84,11 @@ namespace zen
 
 		AdapterD3D12& GetAdapter() { return _adapter; }
 		CommandQueueD3D12& GetGraphicsQueue() { return _graphicsQueue; }
+
+		CpuDescriptorHeapD3D12& GetRtvDescriptorHeap()
+		{ 
+			return _rtvDescriptorHeap;
+		}
 
 		void WaitIdle();
 

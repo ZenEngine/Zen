@@ -2,7 +2,7 @@
 
 namespace zen
 {
-	ViewD3D12::ViewD3D12(DeviceD3D12& device)
+	ViewBaseD3D12::ViewBaseD3D12(DeviceD3D12& device)
 	{
 	}
 }

@@ -6,7 +6,7 @@ namespace zen
 {
     FenceD3D12::FenceD3D12(DeviceD3D12& device)
     {
-		_fenceCompleteEvent = ::CreateEventExW(nullptr, false, false, EVENT_ALL_ACCESS);
+		_fenceCompleteEvent = ::CreateEventExW(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
 
 		HRESULT hr{ device.GetDevice()->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(_fence.GetInitAddress())) };
 		if (FAILED(hr))
