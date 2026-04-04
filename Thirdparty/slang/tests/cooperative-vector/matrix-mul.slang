@@ -1,0 +1,41 @@
+//TEST(compute):COMPARE_COMPUTE(filecheck-buffer=CHECK):-vk -render-feature cooperative-vector -output-using-type
+//TEST(compute):COMPARE_COMPUTE(filecheck-buffer=CHECK):-cpu -output-using-type
+//TEST(compute):COMPARE_COMPUTE(filecheck-buffer=CHECK):-dx12 -render-feature cooperative-vector -dx12-experimental -output-using-type -profile cs_6_9 -Xslang... -Xdxc -Vd -X.
+
+//DISABLE_TEST(compute):SIMPLE(filecheck=DXIL):-target dxil -profile cs_6_9 -entry computeMain
+//DXIL: result code = 0
+
+// CHECK: type: half
+// CHECK-NEXT: 30.000000
+// CHECK-NEXT: 70.000000
+// CHECK-NEXT: 110.000000
+// CHECK-NEXT: 150.000000
+
+//TEST_INPUT:ubuffer(data=[0 0 0 0], stride=2):out,name=outputBuffer
+RWStructuredBuffer<half> outputBuffer;
+
+//TEST_INPUT:ubuffer(data=[1.0h 2.0h 3.0h 4.0h], stride=2),name=input
+ByteAddressBuffer input;
+
+// float16_t 4x4 row-major matrix [1..16]
+//TEST_INPUT:ubuffer(data=[1.0h 2.0h 3.0h 4.0h 5.0h 6.0h 7.0h 8.0h 9.0h 10.0h 11.0h 12.0h 13.0h 14.0h 15.0h 16.0h], stride=2),name=matrix
+ByteAddressBuffer matrix;
+
+[numthreads(1, 1, 1)]
+void computeMain()
+{
+    let vec = coopVecLoad<4, float16_t>(input);
+    let result = coopVecMatMul<float16_t, 4, 4>(
+        vec,
+        CoopVecComponentType::Float16,
+        matrix,
+        0,
+        CoopVecComponentType::Float16,
+        CoopVecMatrixLayout::RowMajor,
+        false,
+        8
+    );
+
+    for(int i = 0; i < result.getCount(); ++i)
+        outputBuffer[i] = result[i];
+}
