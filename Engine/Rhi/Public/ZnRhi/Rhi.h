@@ -6,17 +6,55 @@ namespace zen
 {
 	class IDevice;
 
+	// sRGBなどをTextureFormatに追加するかどうかは、サンプラーの方でsRGB対応のものを用意するなどして、サンプル側で対応することもできると思います。
 	enum class TextureFormat : uint8_t
 	{
 		Undefined = 0,
 		R8Unorm,
-		Rgba8,
+		R8Uint,
+		R8Sint,
+		R16Uint,
+		R16Sint,
+		R16Float,
+		Rg8Unorm,
+		Rg8Uint,
+		R32Uint,
+		R32Sint,
+		R32Float,
+		Rg16Uint,
+		Rg16Sint,
+		Rgba8Unorm,
+		Rgba8Uint,
+		Rgba8Snorm,
+		Bgra8Unorm,
+		Rgb9E5Ufloat,
+		// @TODO: A2R10G10B10系がWebGpuでないのを調査。
+		Rg32Uint,
+
+		// @TODO: WebGpuでRgb32系がないのを調査。
+		// @TODO: ShadowDepth etc...
+		Bc1RgbaUnorm, // DXT1
+		Bc2RgbaUnorm, // DXT3
+		Bc3RgbaUnorm, // DXT5
+		Bc4RUnorm,
+		Bc5RgUnorm, // Bc5のSnorm版はバリエーションを減らすために現状はサポートしていない。
+		Bc6hRgbFloat,
+		Bc7RgbaUnorm,
+
+		Count
 	};
 
 	enum class RhiValidationLevel : uint8_t
 	{ 
 		Full,
 		Disabled 
+	};
+
+	enum class AccessType : uint32_t
+	{
+		Undefined = 0,
+		RenderTarget,
+		Present, 
 	};
 
 	struct DeviceDesc final

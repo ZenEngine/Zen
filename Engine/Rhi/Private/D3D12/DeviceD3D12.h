@@ -13,7 +13,6 @@ namespace zen
 	class AdapterD3D12;
 	class CommandListD3D12;
 
-
 	class CommandAllocatorD3D12 final
 	{
 	public:
@@ -46,7 +45,7 @@ namespace zen
 		CommandQueueD3D12(const CommandQueueD3D12&) = delete;
 		CommandQueueD3D12& operator=(const CommandQueueD3D12&) = delete;
 
-		void Execute();
+		void ExecuteCommandLists(uint32_t numCommandLists, ID3D12CommandList* const* ppCommandLists);
 		ID3D12CommandAllocator* ObtainAllocator();
 
 		ID3D12CommandQueue* GetNativeCommandQueue() const { return _commandQueue.Get(); }

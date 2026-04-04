@@ -31,9 +31,9 @@ namespace zen
 	{
 	}
 
-	void CommandQueueD3D12::Execute()
+	void CommandQueueD3D12::ExecuteCommandLists(uint32_t numCommandLists, ID3D12CommandList* const* ppCommandLists)
 	{
-		//_commandQueue->ExecuteCommandLists();
+		_commandQueue->ExecuteCommandLists(numCommandLists, ppCommandLists);
 	}
 
 	ID3D12CommandAllocator* CommandQueueD3D12::ObtainAllocator()

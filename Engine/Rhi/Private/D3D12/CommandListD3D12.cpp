@@ -4,6 +4,15 @@
 
 namespace zen
 {
+	namespace
+	{
+		// @TODO
+		inline constexpr D3D12_BARRIER_LAYOUT ToNative(AccessType accessType)
+		{
+			return D3D12_BARRIER_LAYOUT_PRESENT;
+		}
+	}
+
 	CommandListD3D12::CommandListD3D12(CommandAllocatorD3D12& commandAllocator)
 	{
 		DeviceD3D12& device{ commandAllocator.GetDevice() };
@@ -29,6 +38,14 @@ namespace zen
 	void CommandListD3D12::Close()
 	{
 		_commandList->Close();
+	}
+
+	void CommandListD3D12::Transition()
+	{
+		D3D12_TEXTURE_BARRIER barrier
+		{
+
+		};
 	}
 }
 

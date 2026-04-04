@@ -17,6 +17,7 @@ namespace zen
 		void BeginRenderPass() override;
 		void EndRenderPass() override;
 		void Close() override;
+		void Transition();
 
 	private:
 		TRefCountPtr<ID3D12GraphicsCommandList> _commandList{};
