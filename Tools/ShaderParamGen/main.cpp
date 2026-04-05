@@ -32,19 +32,19 @@ static const char* ToCppScalarType(slang::TypeReflection::ScalarType scalarType)
 {
     switch (scalarType)
     {
-    case slang::TypeReflection::ScalarType::Float32: return "float";
-    case slang::TypeReflection::ScalarType::Float64: return "double";
-    case slang::TypeReflection::ScalarType::Float16: return "uint16_t"; // half は uint16_t で表現
-    case slang::TypeReflection::ScalarType::Int32:   return "int32_t";
-    case slang::TypeReflection::ScalarType::UInt32:  return "uint32_t";
-    case slang::TypeReflection::ScalarType::Int64:   return "int64_t";
-    case slang::TypeReflection::ScalarType::UInt64:  return "uint64_t";
-    case slang::TypeReflection::ScalarType::Int16:   return "int16_t";
-    case slang::TypeReflection::ScalarType::UInt16:  return "uint16_t";
-    case slang::TypeReflection::ScalarType::Int8:    return "int8_t";
-    case slang::TypeReflection::ScalarType::UInt8:   return "uint8_t";
-    case slang::TypeReflection::ScalarType::Bool:    return "uint32_t"; // HLSL の bool は 4 バイト
-    default:                                          return "float";
+    case slang::TypeReflection::ScalarType::Float32: { return "float"; }
+    case slang::TypeReflection::ScalarType::Float64: { return "double"; }
+    case slang::TypeReflection::ScalarType::Float16: { return "uint16_t"; } // half は uint16_t で表現
+    case slang::TypeReflection::ScalarType::Int32:   { return "int32_t"; }
+    case slang::TypeReflection::ScalarType::UInt32:  { return "uint32_t"; }
+    case slang::TypeReflection::ScalarType::Int64:   { return "int64_t"; }
+    case slang::TypeReflection::ScalarType::UInt64:  { return "uint64_t"; }
+    case slang::TypeReflection::ScalarType::Int16:   { return "int16_t"; }
+    case slang::TypeReflection::ScalarType::UInt16:  { return "uint16_t"; }
+    case slang::TypeReflection::ScalarType::Int8:    { return "int8_t"; }
+    case slang::TypeReflection::ScalarType::UInt8:   { return "uint8_t"; }
+    case slang::TypeReflection::ScalarType::Bool:    { return "uint32_t"; } // HLSL の bool は 4 バイト
+    default:                                         { return "float"; }
     }
 }
 
@@ -144,11 +144,11 @@ static char ToCategoryPrefix(slang::ParameterCategory category)
 {
     switch (category)
     {
-    case slang::ParameterCategory::ConstantBuffer: return 'b';
-    case slang::ParameterCategory::ShaderResource: return 't';
-    case slang::ParameterCategory::UnorderedAccess: return 'u';
-    case slang::ParameterCategory::SamplerState:   return 's';
-    default:                                        return '?';
+    case slang::ParameterCategory::ConstantBuffer:  { return 'b'; }
+    case slang::ParameterCategory::ShaderResource:  { return 't'; }
+    case slang::ParameterCategory::UnorderedAccess: { return 'u'; }
+    case slang::ParameterCategory::SamplerState:    { return 's'; }
+    default:                                         { return '?'; }
     }
 }
 
@@ -157,11 +157,11 @@ static const char* ToCategoryComment(slang::ParameterCategory category)
 {
     switch (category)
     {
-    case slang::ParameterCategory::ConstantBuffer: return "定数バッファ (CBV)";
-    case slang::ParameterCategory::ShaderResource: return "シェーダーリソース (SRV)";
-    case slang::ParameterCategory::UnorderedAccess: return "アンオーダードアクセス (UAV)";
-    case slang::ParameterCategory::SamplerState:   return "サンプラー";
-    default:                                        return "不明";
+    case slang::ParameterCategory::ConstantBuffer:  { return "定数バッファ (CBV)"; }
+    case slang::ParameterCategory::ShaderResource:  { return "シェーダーリソース (SRV)"; }
+    case slang::ParameterCategory::UnorderedAccess: { return "アンオーダードアクセス (UAV)"; }
+    case slang::ParameterCategory::SamplerState:    { return "サンプラー"; }
+    default:                                         { return "不明"; }
     }
 }
 
