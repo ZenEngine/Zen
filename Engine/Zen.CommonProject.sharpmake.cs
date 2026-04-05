@@ -1,0 +1,52 @@
+﻿using System.IO;
+using System.Linq;
+using Sharpmake;
+
+namespace Zen
+{
+    public static class ConfigurePriorities
+    {
+        public const int All = -75;
+        public const int Platform = -50;
+        public const int Optimization = -25;
+        /*     SHARPMAKE DEFAULT IS 0     */
+        public const int Blobbing = 25;
+        public const int BuildSystem = 50;
+        public const int Compiler = 75;
+    }
+
+    public abstract class CommonProject : Sharpmake.Project
+    {
+        protected CommonProject()
+            : base(typeof(CommonTarget))
+        {
+            IsFileNameToLower = false;
+            IsTargetFileNameToLower = false;
+        }
+
+        [ConfigurePriority(ConfigurePriorities.All)]
+        [Configure]
+        public virtual void ConfigureAll(Configuration conf, CommonTarget target)
+        {
+            conf.ProjectFileName = "[project.Name]_[target.Platform]";
+
+            conf.Output = Configuration.OutputType.Lib;
+        }
+
+        #region Optimizations
+        [ConfigurePriority(ConfigurePriorities.Optimization)]
+        [Configure(Optimization.Debug)]
+        public virtual void ConfigureDebug(Configuration conf, CommonTarget target)
+        {
+            conf.DefaultOption = Options.DefaultTarget.Debug;
+        }
+
+        [ConfigurePriority(ConfigurePriorities.Optimization)]
+        [Configure(Optimization.Release)]
+        public virtual void ConfigureRelease(Configuration conf, CommonTarget target)
+        {
+            conf.DefaultOption = Options.DefaultTarget.Release;
+        }
+        #endregion
+    }
+}
