@@ -1,6 +1,4 @@
-﻿using System.IO;
-using System.Linq;
-using Sharpmake;
+﻿using Sharpmake;
 
 namespace Zen
 {
@@ -31,6 +29,12 @@ namespace Zen
             conf.ProjectFileName = "[project.Name]_[target.Platform]";
 
             conf.Output = Configuration.OutputType.Lib;
+
+            conf.Options.Add(Options.Vc.Compiler.CppLanguageStandard.CPP20);
+            if (DevEnv.VisualStudio.HasFlag(target.DevEnv))
+            {
+                conf.AdditionalCompilerOptions.Add("/utf-8");
+            }
         }
 
         #region Optimizations
