@@ -1,4 +1,5 @@
 ﻿using Sharpmake;
+using System.IO;
 
 namespace Zen
 {
@@ -27,6 +28,10 @@ namespace Zen
         public virtual void ConfigureAll(Configuration conf, CommonTarget target)
         {
             conf.ProjectFileName = "[project.Name]_[target.Platform]";
+
+            conf.ProjectPath = Path.Combine(Globals.IntermediateDirectory, @"ProjectFiles\[project.Name]");
+            conf.IntermediatePath = Path.Combine(Globals.IntermediateDirectory, @"Obj\[target.DirectoryName]\[project.Name]");
+            conf.TargetPath = Path.Combine(Globals.OutputDirectory, "[target.Platform]");
 
             conf.Output = Configuration.OutputType.Lib;
 

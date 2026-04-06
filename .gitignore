@@ -8,3 +8,6 @@ Engine/Thirdparty/Slang/lib
 Engine/Thirdparty/Slang/share
 Engine/Thirdparty/Slang/LICENSE
 Engine/Thirdparty/Slang/README.md
+.vs
+Engine/Binaries
+*.sln

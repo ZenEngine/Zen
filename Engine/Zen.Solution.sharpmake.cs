@@ -21,7 +21,7 @@ namespace Zen
         public virtual void ConfigureAll(Configuration conf, CommonTarget target)
         {
             conf.SolutionFileName = "[solution.Name]_[target.Platform]";
-            conf.SolutionPath = @"[solution.SharpmakeCsPath]\projects";
+            conf.SolutionPath = @"[solution.SharpmakeCsPath]";
 
             conf.AddProject<ShaderToolProject>(target);
         }
