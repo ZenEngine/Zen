@@ -50,6 +50,19 @@ namespace Zen
                 conf.AdditionalCompilerOptions.Add("/utf-8");
             }
 
+            if (target.Platform != Platform.win64)
+            {
+                conf.SourceFilesBuildExcludeRegex.Add(@"\\Windows\\");
+            }
+            else if (target.Platform != Platform.mac)
+            {
+                conf.SourceFilesBuildExcludeRegex.Add(@"\\Mac\\");
+            }
+            else if (target.Platform != Platform.linux)
+            {
+                conf.SourceFilesBuildExcludeRegex.Add(@"\\Linux\\");
+            }
+
             conf.IncludePrivatePaths.Add("Public");
         }
 
