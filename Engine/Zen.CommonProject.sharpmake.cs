@@ -39,9 +39,12 @@ namespace Zen
             conf.Options.Add(Options.Vc.General.CharacterSet.Unicode);
             conf.Options.Add(Options.Vc.General.WarningLevel.Level4);
             conf.Options.Add(Options.Vc.Compiler.ConformanceMode.Enable);
-   
+
             conf.Options.Add(Options.Vc.Compiler.CppLanguageStandard.CPP20);
+            conf.Options.Add(Options.Clang.Compiler.CppLanguageStandard.Cpp2a);
             conf.Options.Add(Options.XCode.Compiler.CppLanguageStandard.CPP20);
+            conf.Options.Add(Options.Android.Compiler.CppLanguageStandard.Cpp2a);
+            conf.Options.Add(Options.Makefile.Compiler.CppLanguageStandard.Cpp2a);
 
             conf.Options.Add(Main.Arguments.DisableUnity ? Options.Vc.Compiler.JumboBuild.Disable : Options.Vc.Compiler.JumboBuild.Enable);
 
@@ -74,6 +77,32 @@ namespace Zen
             conf.Defines.Add("_HAS_EXCEPTIONS=0");
             conf.Defines.Add("ZEN_PLATFORM_WINDOWS=1");
             conf.Defines.Add("PLATFORM_HEADER_NAME=Windows");
+            conf.Defines.Add("ZEN_SIMD_SSE=1");
+        }
+
+        [ConfigurePriority(ConfigurePriorities.Platform)]
+        [Configure(Platform.mac)]
+        public virtual void ConfigureMac(Configuration conf, CommonTarget target)
+        {
+            conf.Defines.Add("ZEN_PLATFORM_MAC=1");
+            conf.Defines.Add("PLATFORM_HEADER_NAME=Mac");
+            conf.Defines.Add("ZEN_SIMD_SSE=1");
+        }
+
+        [ConfigurePriority(ConfigurePriorities.Platform)]
+        [Configure(Platform.linux)]
+        public virtual void ConfigureLinux(Configuration conf, CommonTarget target)
+        {
+            conf.Defines.Add("ZEN_PLATFORM_LIXUX=1");
+            conf.Defines.Add("PLATFORM_HEADER_NAME=Linux");
+            conf.Defines.Add("ZEN_SIMD_NEON=1");
+        }
+
+        [ConfigurePriority(ConfigurePriorities.Platform)]
+        [Configure(Platform.android)]
+        public virtual void ConfigureAndroid(Configuration conf, CommonTarget target)
+        {
+            conf.Defines.Add("PLATFORM_HEADER_NAME=Android");
             conf.Defines.Add("ZEN_SIMD_SSE=1");
         }
         #endregion
