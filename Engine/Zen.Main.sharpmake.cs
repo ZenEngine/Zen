@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 
 [module: Sharpmake.Include("Zen.*.sharpmake.cs")]
+[module: Sharpmake.Include("Sources/*/*.sharpmake.cs")]
 [module: Sharpmake.Include("Tools/*/*.sharpmake.cs")]
 [module: Sharpmake.Include("Thirdparty/*/*.sharpmake.cs")]
 
@@ -13,6 +14,17 @@ namespace Zen
         public static string RootDirectory;
         public static string IntermediateDirectory { get { return Path.Combine(RootDirectory, "Intermediate"); } }
         public static string OutputDirectory { get { return Path.Combine(RootDirectory, "Binaries"); } }
+    }
+
+    public class Arguments
+    {
+        public bool DisableUnity = false;
+
+        [CommandLine.Option("disableunity", @"/disableunity")]
+        public void DisableUnityBuild()
+        {
+            DisableUnity = true;
+        }
     }
 
     public static class Main
@@ -32,9 +44,13 @@ namespace Zen
                 Directory.CreateDirectory(Util.FilesAutoCleanupDBPath);
         }
 
+        public static readonly Arguments Arguments = new ();
+
         [Sharpmake.Main]
         public static void SharpmakeMain(Sharpmake.Arguments arguments)
         {
+            CommandLine.ExecuteOnObject(Arguments);
+
             ConfigureRootDirectory();
             ConfigureAutoCleanup();
 

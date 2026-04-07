@@ -10,7 +10,16 @@ namespace Zen
     public enum Optimization
     {
         Debug = 1 << 0,
-        Release = 1 << 1
+        Profile = 1 << 2,
+        Retail = 1 << 3
+    }
+
+    [Fragment, Flags]
+    public enum GraphicAPI
+    {
+        DirectX12 = 0x01,
+        Vulkan    = 0x02,
+        Metal     = 0x04
     }
 
     [DebuggerDisplay("\"{Platform}_{DevEnv}\" {Name}")]
@@ -21,6 +30,7 @@ namespace Zen
         public Optimization Optimization;
         public Blob Blob;
         public BuildSystem BuildSystem;
+        public GraphicAPI GraphicAPI;
 
         public CommonTarget() { }
 
@@ -29,7 +39,8 @@ namespace Zen
             DevEnv devEnv,
             Optimization optimization,
             Blob blob,
-            BuildSystem buildSystem
+            BuildSystem buildSystem,
+            GraphicAPI graphicAPI
         )
         {
             Platform = platform;
@@ -37,6 +48,7 @@ namespace Zen
             Optimization = optimization;
             Blob = blob;
             BuildSystem = buildSystem;
+            GraphicAPI = graphicAPI;
         }
 
         public override string Name
@@ -86,7 +98,7 @@ namespace Zen
             {
                 case Optimization.Debug:
                     return Sharpmake.Optimization.Debug;
-                case Optimization.Release:
+                case Optimization.Retail:
                     return Sharpmake.Optimization.Release;
                 default:
                     throw new NotSupportedException("Optimization value " + Optimization.ToString());
@@ -110,9 +122,10 @@ namespace Zen
             var defaultTarget = new CommonTarget(
                 Platform.win64,
                 DevEnv.vs2026,
-                Optimization.Debug | Optimization.Release,
+                Optimization.Debug | Optimization.Profile | Optimization.Retail,
                 Blob.NoBlob,
-                BuildSystem.MSBuild
+                BuildSystem.MSBuild,
+                GraphicAPI.DirectX12
             );
 
             // make a fastbuild version of the target

@@ -446,7 +446,7 @@ static void PrintUsage(const char* programName)
         << "--entry VSMain --namespace Zen\n";
 }
 
-int main(int32_t argc, char** argv)
+int main(int argc, char** argv)
 {
     if (argc < 3)
     {

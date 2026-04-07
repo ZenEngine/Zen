@@ -31,15 +31,44 @@ namespace Zen
 
             conf.ProjectPath = Path.Combine(Globals.IntermediateDirectory, @"ProjectFiles\[project.Name]");
             conf.IntermediatePath = Path.Combine(Globals.IntermediateDirectory, @"Obj\[target.DirectoryName]\[project.Name]");
+            conf.TargetFileName = "Zen-[project.Name]";
             conf.TargetPath = Path.Combine(Globals.OutputDirectory, "[target.Platform]");
-
             conf.Output = Configuration.OutputType.Lib;
 
+            conf.Options.Add(Options.Vc.General.TreatWarningsAsErrors.Enable);
+            conf.Options.Add(Options.Vc.General.CharacterSet.Unicode);
+            conf.Options.Add(Options.Vc.General.WarningLevel.Level4);
+            conf.Options.Add(Options.Vc.Compiler.ConformanceMode.Enable);
+   
             conf.Options.Add(Options.Vc.Compiler.CppLanguageStandard.CPP20);
+            conf.Options.Add(Options.XCode.Compiler.CppLanguageStandard.CPP20);
+
+            conf.Options.Add(Main.Arguments.DisableUnity ? Options.Vc.Compiler.JumboBuild.Disable : Options.Vc.Compiler.JumboBuild.Enable);
+
             if (DevEnv.VisualStudio.HasFlag(target.DevEnv))
             {
                 conf.AdditionalCompilerOptions.Add("/utf-8");
             }
+
+            conf.IncludePrivatePaths.Add("Public");
+        }
+
+        #region Platfoms
+        [ConfigurePriority(ConfigurePriorities.Platform)]
+        [Configure(Platform.win64)]
+        public virtual void ConfigureWin64(Configuration conf, CommonTarget target)
+        {
+            conf.Defines.Add("_HAS_EXCEPTIONS=0");
+            conf.Defines.Add("ZEN_PLATFORM_WINDOWS=1");
+            conf.Defines.Add("PLATFORM_HEADER_NAME=Windows");
+            conf.Defines.Add("ZEN_SIMD_SSE=1");
+        }
+        #endregion
+
+        [Configure(GraphicAPI.DirectX12)]
+        public virtual void ConfigureDirectX12(Configuration conf, CommonTarget target)
+        {
+            conf.Defines.Add("RHI_BACKEND_NAME=D3D12");
         }
 
         #region Optimizations
@@ -48,13 +77,24 @@ namespace Zen
         public virtual void ConfigureDebug(Configuration conf, CommonTarget target)
         {
             conf.DefaultOption = Options.DefaultTarget.Debug;
+            conf.Defines.Add("ZEN_BUILD_DEBUG=1");
+        }
+
+
+        [ConfigurePriority(ConfigurePriorities.Optimization)]
+        [Configure(Optimization.Profile)]
+        public virtual void ConfigureProfile(Configuration conf, CommonTarget target)
+        {
+            conf.DefaultOption = Options.DefaultTarget.Release;
+            conf.Defines.Add("ZEN_BUILD_PROFILE=1");
         }
 
         [ConfigurePriority(ConfigurePriorities.Optimization)]
-        [Configure(Optimization.Release)]
+        [Configure(Optimization.Retail)]
         public virtual void ConfigureRelease(Configuration conf, CommonTarget target)
         {
             conf.DefaultOption = Options.DefaultTarget.Release;
+            conf.Defines.Add("ZEN_BUILD_RETAIL=1");
         }
         #endregion
     }

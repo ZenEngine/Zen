@@ -14,6 +14,7 @@ namespace Zen
         {
             base.ConfigureAll(conf, target);
 
+            conf.SolutionFolder = "Tools";
             conf.Output = Configuration.OutputType.Exe;
 
             conf.AddPrivateDependency<SlangProject>(target);
