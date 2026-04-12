@@ -1,4 +1,5 @@
 ﻿using Sharpmake;
+using System.Collections.Generic;
 using System.IO;
 
 namespace Zen
@@ -52,20 +53,7 @@ namespace Zen
             {
                 conf.AdditionalCompilerOptions.Add("/utf-8");
             }
-
-            if (target.Platform != Platform.win64)
-            {
-                conf.SourceFilesBuildExcludeRegex.Add(@"\\Windows\\");
-            }
-            else if (target.Platform != Platform.mac)
-            {
-                conf.SourceFilesBuildExcludeRegex.Add(@"\\Mac\\");
-            }
-            else if (target.Platform != Platform.linux)
-            {
-                conf.SourceFilesBuildExcludeRegex.Add(@"\\Linux\\");
-            }
-
+            
             conf.IncludePrivatePaths.Add("Public");
         }
 
@@ -137,6 +125,11 @@ namespace Zen
         {
             conf.DefaultOption = Options.DefaultTarget.Release;
             conf.Defines.Add("ZEN_BUILD_RETAIL=1");
+            conf.Options.Add(Options.Vc.Compiler.Optimization.MaximizeSpeed);
+            conf.Options.Add(Options.Vc.General.WholeProgramOptimization.LinkTime);
+            conf.Options.Add(Options.Vc.Linker.LinkTimeCodeGeneration.UseLinkTimeCodeGeneration);
+            conf.Options.Add(Options.Vc.Linker.EnableCOMDATFolding.RemoveRedundantCOMDATs);
+            conf.Options.Add(Options.Vc.Linker.Reference.EliminateUnreferencedData);
         }
         #endregion
     }
