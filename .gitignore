@@ -1,13 +1,10 @@
 _build/
 Intermediate/
 
-Engine/Thirdparty/Slang/bin
-Engine/Thirdparty/Slang/cmake
-Engine/Thirdparty/Slang/include
-Engine/Thirdparty/Slang/lib
-Engine/Thirdparty/Slang/share
-Engine/Thirdparty/Slang/LICENSE
-Engine/Thirdparty/Slang/README.md
 .vs
-Engine/Binaries
 *.sln
+
+Engine/Thirdparty/Slang
+Engine/Thirdparty/AgilitySDK
+Engine/Thirdparty/Pix
+Engine/binaries/win64
