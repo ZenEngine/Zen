@@ -1,5 +1,5 @@
 @echo off
 set local
 
-call Binaries\Sharpmake\Windows\Sharpmake.Application.exe /sources('Engine/Zen.Main.sharpmake.cs') /generateDebugSolution
+call %~dp0Enginr\Binaries\dotnet\Sharpmake.Application.exe /sources('Engine/Zen.Main.sharpmake.cs')
 pause
