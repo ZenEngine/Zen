@@ -4,11 +4,16 @@ Intermediate/
 .vs
 *.sln
 
-Engine/Thirdparty/Slang
-Engine/Thirdparty/AgilitySDK
-Engine/Thirdparty/Pix
-
 Engine/binaries/tools/*
 !Engine/binaries/tools/ZenDependencies.exe
 
 Engine/binaries/win64/
+
+Engine/Thirdparty/Slang/*
+!Engine/Thirdparty/Slang/Slang.sharpmake.cs
+
+Engine/Thirdparty/Windows/AgilitySDK/*
+!Engine/Thirdparty/Windows/AgilitySDK/AgilitySDK.sharpmake.cs
+
+Engine/Thirdparty/Windows/Pix/*
+!Engine/Thirdparty/Windows/Pix/Pix.sharpmake.cs

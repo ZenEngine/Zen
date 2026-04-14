@@ -17,7 +17,7 @@
                 "Windows" : {
                     "Url": "https://www.nuget.org/api/v2/package/WinPixEventRuntime/1.0.240308001",
                     "SHA512": "1ae497fe84760d42176ba0f0c6e6e975f7c1ba3be1799fb1416810ea37244f5506098f7454a9831855ae76a2becff48aed9c3dca8934048124c88bd86eeb149f",
-                    "ExtractTo": "Engine/Thirdparty/Pix"
+                    "ExtractTo": "Engine/Thirdparty/Windows/Pix"
                 }
             }
         },        
@@ -27,7 +27,7 @@
                 "Windows" : {
                     "Url": "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.D3D12/1.619.1",
                     "SHA512": "fd6ed5a200c1589d91c85b35bb0018117695ac2c3858e8dd4fb3247e4cba94bc3c09325ccbf246aac9a37754f0bf9fb69f94199dc9a2ad42d534ad6e2d367770",
-                    "ExtractTo": "Engine/Thirdparty/AgilitySDK"
+                    "ExtractTo": "Engine/Thirdparty/Windows/AgilitySDK"
                 }
             }
         }
