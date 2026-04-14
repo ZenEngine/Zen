@@ -7,4 +7,8 @@ Intermediate/
 Engine/Thirdparty/Slang
 Engine/Thirdparty/AgilitySDK
 Engine/Thirdparty/Pix
-Engine/binaries/win64
+
+Engine/binaries/tools/*
+!Engine/binaries/tools/ZenDependencies.exe
+
+Engine/binaries/win64/
