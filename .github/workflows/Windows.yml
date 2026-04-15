@@ -15,10 +15,9 @@ jobs:
 
     strategy:
       matrix:
-        build_type:
-          - Debug
-          - Profile
-          - Retail
+        configuration: [Debug, Release, Profile]
+      fail-fast: false
+
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,8 +30,9 @@ jobs:
 
       - name: Run Setup
         run: ./Setup.bat
-        shell: cmd
 
       - name: Generate Project Files
         run: ./GenerateProjectFiles.bat
-        shell: cmd
+
+      - name : Build
+        run: msbuild ./Engine/Zen_Win64_DirectX12.sln /p:Configuration=${{ matrix.configuration }} /p:Platform=x64 /m
