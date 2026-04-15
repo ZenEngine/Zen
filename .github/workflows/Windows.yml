@@ -23,6 +23,9 @@ jobs:
         with:
           submodules: true
 
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v1.0.2          
+
       - name: Setup DotNet
         uses: actions/setup-dotnet@v5
         with:
