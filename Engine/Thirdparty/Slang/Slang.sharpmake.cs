@@ -16,7 +16,10 @@ namespace Zen
 
         public override void ConfigureAll(Configuration conf, CommonTarget target)
         {
+            base.ConfigureAll(conf, target);
+
             conf.Output = Configuration.OutputType.None;
+            conf.SolutionFolder = "Thirdparty";
 
             conf.IncludePaths.Add(Path.Combine(SlangRootPath, "include"));
 
