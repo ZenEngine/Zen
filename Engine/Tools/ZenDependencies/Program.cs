@@ -7,13 +7,15 @@ using System.Text.Json;
 
 namespace ZenDependencies
 {
+    public readonly record struct DownloadProgress(int totalEntryCount, int completedEntryCount, long totalByteCount, long completedByteCount);
+
     internal class Program
     {
         private static readonly HttpClient httpClient = new HttpClient();
 
-        private async Task<string> DownloadFileAsync(string uri, string outputPath, string sha512, CancellationToken cancellationToken) => await DownloadFileAsync(uri, outputPath, 81920, sha512, cancellationToken);
+        private async Task<string> DownloadFileAsync(string uri, string outputPath, string sha512, IProgress<DownloadProgress>? progress, CancellationToken cancellationToken) => await DownloadFileAsync(uri, outputPath, 81920, sha512, progress, cancellationToken);
 
-        private async static Task<string> DownloadFileAsync(string uri, string outputPath, int bufferSize, string sha512, CancellationToken cancellationToken)
+        private async static Task<string> DownloadFileAsync(string uri, string outputPath, int bufferSize, string sha512, IProgress<DownloadProgress>? progress, CancellationToken cancellationToken)
         {
             using (var request = new HttpRequestMessage(HttpMethod.Get, uri))
             using (var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken))
@@ -37,6 +39,11 @@ namespace ZenDependencies
 
                     fileName ??= "download";
                     string filePath = Path.Combine(outputPath, fileName);
+
+                    // Content-Length が取得できれば totalBytes に格納（不明な場合は null）
+                    long? contentSize = response.Content.Headers.ContentLength;
+                    bool hasContentSize = contentSize.HasValue && contentSize.Value > 0;
+
                     using (var fileStream = new FileStream(filePath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize, useAsync: true))
                     {
                         using var actualSHA512 = SHA512.Create();
@@ -44,11 +51,15 @@ namespace ZenDependencies
                         var memory = buffer.AsMemory();
                         try
                         {
+                            long downloadedBytes = 0;
                             int bytesRead;
                             while ((bytesRead = await responseStream.ReadAsync(memory, cancellationToken).ConfigureAwait(false)) != 0)
                             {
                                 await fileStream.WriteAsync(memory.Slice(0, bytesRead), cancellationToken).ConfigureAwait(false);
                                 actualSHA512.TransformBlock(buffer, 0, bytesRead, null, 0);
+
+                                downloadedBytes += bytesRead;
+                                progress?.Report(new DownloadProgress(0, 0, hasContentSize ? contentSize!.Value : 0, downloadedBytes));
                             }
 
                             actualSHA512.TransformFinalBlock([], 0, 0);
@@ -96,15 +107,29 @@ namespace ZenDependencies
                 throw new InvalidOperationException();
             }
 
+            var progress = new Progress<DownloadProgress>(p =>
+            {
+                // UIスレッド（またはキャプチャされたコンテキスト）で実行される
+                Console.Write($"\r({p.completedByteCount / 1024 / 1024:F1} / {p.totalByteCount / 1024 / 1024:F1} MB)");
+            });
+
             foreach (var package in manifest.Packages)
             {
                 if (package.Entries.TryGetValue(platform, out var packageEntry))
                 {
                     var extractPath = Path.Combine(manifestFileDir, packageEntry.ExtractTo);
+
+                    Console.WriteLine($"Downloading: {packageEntry.Url}");
                     Directory.CreateDirectory(extractPath);
-                    string filePath = await DownloadFileAsync(packageEntry.Url, extractPath, 81920, packageEntry.SHA512, token);
+                    string filePath = await DownloadFileAsync(packageEntry.Url, extractPath, 81920, packageEntry.SHA512, progress, token);
+
+                    Console.WriteLine();
+                    Console.WriteLine($"  Extracting... {extractPath}");
+
                     ZipFile.ExtractToDirectory(filePath, extractPath, overwriteFiles: true);
                     File.Delete(filePath);
+
+                    Console.WriteLine($"  Done.\n");
                 }
             }
         }
