@@ -32,7 +32,7 @@ namespace Zen
 
             conf.TargetCopyFiles.Add(Path.Combine(binDir, "D3D12Core.dll"));
             
-            if (target.Optimization != Optimization.Retail || target.Optimization != Optimization.Profile)
+            if (target.Optimization != Optimization.Retail && target.Optimization != Optimization.Profile)
             {
                 conf.TargetCopyFiles.Add(Path.Combine(binDir, "d3d12SDKLayers.dll"));
                 conf.TargetCopyFiles.Add(Path.Combine(binDir, "D3D12Core.pdb"));
