@@ -131,6 +131,7 @@ namespace Zen
             conf.Options.Add(Options.Vc.Linker.EnableCOMDATFolding.RemoveRedundantCOMDATs);
             conf.Options.Add(Options.Vc.Linker.Reference.EliminateUnreferencedData);
         }
+
         #endregion
     }
 }

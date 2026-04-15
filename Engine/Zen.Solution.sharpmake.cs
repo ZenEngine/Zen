@@ -25,6 +25,10 @@ namespace Zen
 
             conf.AddProject<CoreProject>(target);
             conf.AddProject<ShaderToolProject>(target);
+
+
+            // Thirdparty
+            conf.AddProject<SlangProject>(target);
         }
     }
 }

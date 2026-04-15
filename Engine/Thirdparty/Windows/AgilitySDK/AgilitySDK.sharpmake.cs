@@ -4,33 +4,36 @@ using System.IO;
 namespace Zen
 {
     [Sharpmake.Export]
-    public class SlangProject : CommonProject
+    public class AgilitySDKProject : CommonProject
     {
-        public static readonly string SlangRootPath = @"[project.SharpmakeCsPath]";
+        public static readonly string AgilitySDKRootPath = @"[project.SharpmakeCsPath]/build/native";
 
-        public SlangProject()
+        public AgilitySDKProject()
         {
             AddTargets(CommonTarget.GetDefaultTargets());
-            Name = "Slang";
+            Name = "AgilitySDK";
         }
 
         public override void ConfigureAll(Configuration conf, CommonTarget target)
         {
             conf.Output = Configuration.OutputType.None;
+        }
 
-            conf.IncludePaths.Add(Path.Combine(SlangRootPath, "include"));
 
-            if (target.Platform == Platform.win64)
+        public override void ConfigureWin64(Configuration conf, CommonTarget target)
+        {
+            base.ConfigureWin64(conf, target);
+
+            conf.IncludePaths.Add(Path.Combine(AgilitySDKRootPath, "include"));
+            string binDir = Path.Combine(AgilitySDKRootPath, "bin", "x64");
+
+            conf.TargetCopyFiles.Add(Path.Combine(binDir, "D3D12Core.dll"));
+            
+            if (target.Optimization != Optimization.Retail || target.Optimization != Optimization.Profile)
             {
-                string libDir = Path.Combine(SlangRootPath, "lib");
-
-                conf.LibraryPaths.Add(libDir);
-                conf.LibraryFiles.Add("slang.lib");
-                conf.LibraryFiles.Add("slang-compiler.lib");
-
-                string binDir = Path.Combine(SlangRootPath, "bin");
-                conf.TargetCopyFiles.Add(Path.Combine(binDir, "slang.dll"));
-                conf.TargetCopyFiles.Add(Path.Combine(binDir, "slang-compiler.dll"));
+                conf.TargetCopyFiles.Add(Path.Combine(binDir, "d3d12SDKLayers.dll"));
+                conf.TargetCopyFiles.Add(Path.Combine(binDir, "D3D12Core.pdb"));
+                conf.TargetCopyFiles.Add(Path.Combine(binDir, "d3d12SDKLayers.pdb"));
             }
         }
     }

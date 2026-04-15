@@ -6,6 +6,7 @@ using System.IO;
 [module: Sharpmake.Include("Sources/*/*.sharpmake.cs")]
 [module: Sharpmake.Include("Tools/*/*.sharpmake.cs")]
 [module: Sharpmake.Include("Thirdparty/*/*.sharpmake.cs")]
+[module: Sharpmake.Include("Thirdparty/*/*/*.sharpmake.cs")]
 
 namespace Zen
 {
