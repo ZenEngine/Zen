@@ -1,34 +1,19 @@
-# Prerequisites
-*.d
-
-# Compiled Object files
-*.slo
-*.lo
-*.o
-*.obj
-
-# Precompiled Headers
-*.gch
-*.pch
-
-# Compiled Dynamic libraries
-*.so
-*.dylib
-*.dll
-
-# Fortran module files
-*.mod
-*.smod
-
-# Compiled Static libraries
-*.lai
-*.la
-*.a
-*.lib
-
-# Executables
-*.exe
-*.out
-*.app
-
 _build/
+Intermediate/
+
+.vs
+*.sln
+
+Engine/binaries/tools/*
+!Engine/binaries/tools/ZenDependencies.exe
+
+Engine/binaries/win64/
+
+Engine/Thirdparty/Slang/*
+!Engine/Thirdparty/Slang/Slang.sharpmake.cs
+
+Engine/Thirdparty/Windows/AgilitySDK/*
+!Engine/Thirdparty/Windows/AgilitySDK/AgilitySDK.sharpmake.cs
+
+Engine/Thirdparty/Windows/Pix/*
+!Engine/Thirdparty/Windows/Pix/Pix.sharpmake.cs
