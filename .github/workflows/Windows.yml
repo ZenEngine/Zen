@@ -33,4 +33,4 @@ jobs:
         run: ./GenerateProjectFiles.bat
 
       - name : Build
-        run: msbuild  /m /p:Configuration=${{ matrix.configuration }} /p:Platform=x64
+        run: msbuild  /m /p:Configuration=${{ matrix.configuration }} /p:Platform=x64 ./Engine/Zen_Win64_DirectX12.sln
