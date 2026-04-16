@@ -15,7 +15,7 @@ jobs:
 
     strategy:
       matrix:
-        configuration: [Debug, Release, Profile]
+        configuration: [Debug, Profile, Retail]
       fail-fast: false
 
     steps:
@@ -26,11 +26,6 @@ jobs:
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v1.0.2          
 
-      - name: Setup DotNet
-        uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: '8.0.x'
-
       - name: Run Setup
         run: ./Setup.bat
 
@@ -38,4 +33,4 @@ jobs:
         run: ./GenerateProjectFiles.bat
 
       - name : Build
-        run: msbuild ./Engine/Zen_Win64_DirectX12.sln /p:Configuration=${{ matrix.configuration }} /p:Platform=x64 /m
+        run: msbuild  /m /p:Configuration=${{ matrix.configuration }} /p:Platform=x64
