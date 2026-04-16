@@ -23,8 +23,8 @@ jobs:
         with:
           submodules: true
 
-      - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@v1.0.2          
+      - name: Add msbuild to PATH
+        uses: microsoft/setup-msbuild@v3          
 
       - name: Run Setup
         run: ./Setup.bat
@@ -33,4 +33,4 @@ jobs:
         run: ./GenerateProjectFiles.bat
 
       - name : Build
-        run: msbuild  /m /p:Configuration=${{ matrix.configuration }} /p:Platform=x64 ./Engine/Zen_Win64_DirectX12.sln
+        run: msbuild  -t:Rebuild /m /p:Configuration=${{ matrix.configuration }} /p:Platform=x64 ./Engine/Zen_Win64_DirectX12.sln
