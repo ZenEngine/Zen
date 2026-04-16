@@ -55,7 +55,7 @@ namespace Zen
             ConfigureRootDirectory();
             ConfigureAutoCleanup();
 
-            KitsRootPaths.SetUseKitsRootForDevEnv(DevEnv.vs2026, KitsRootEnum.KitsRoot10, Options.Vc.General.WindowsTargetPlatformVersion.Latest);
+            KitsRootPaths.SetUseKitsRootForDevEnv(DevEnv.vs2026, KitsRootEnum.KitsRoot10, Options.Vc.General.WindowsTargetPlatformVersion.v10_0_26100_0);
             arguments.Generate<ZenSolution>();
         }
     }
