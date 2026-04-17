@@ -1,5 +1,5 @@
 #pragma once
-#include <ZnMinimalCore/Duration.h>
+#include <ZnCore/Duration.h>
 #include <Windows.h>
 #include <cstdint>
 

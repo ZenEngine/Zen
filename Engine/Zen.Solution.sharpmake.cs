@@ -24,6 +24,7 @@ namespace Zen
             conf.SolutionPath = @"[solution.SharpmakeCsPath]";
 
             conf.AddProject<CoreProject>(target);
+            conf.AddProject<EngineProject>(target);
             conf.AddProject<ShaderToolProject>(target);
         }
     }

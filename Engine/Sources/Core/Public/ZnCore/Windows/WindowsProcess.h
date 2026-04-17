@@ -1,5 +1,5 @@
 #pragma once
-#include <ZnMinimalCore/PlatformBase/PlatformBaseProcess.h>
+#include <ZnCore/PlatformBase/PlatformBaseProcess.h>
 
 namespace zen
 {

@@ -1,7 +1,7 @@
-#pragma once
-#include <ZnMinimalCore/PlatformProcess.h>
-#include <ZnMinimalCore/Platform.h>
-#include <ZnMinimalCore/Duration.h>
+﻿#pragma once
+#include <ZnCore/PlatformProcess.h>
+#include <ZnCore/Platform.h>
+#include <ZnCore/Duration.h>
 
 #if ZEN_CPU_ARCH_X64
 	#include <xmmintrin.h>

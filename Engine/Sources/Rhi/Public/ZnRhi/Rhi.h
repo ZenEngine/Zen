@@ -1,0 +1,202 @@
+﻿#pragma once
+#include <ZnCore/Misc/EnumBitFlags.h>
+#include <cstdint>
+
+namespace zen
+{
+	class IDevice;
+
+	// sRGBなどをTextureFormatに追加するかどうかは、サンプラーの方でsRGB対応のものを用意するなどして、サンプル側で対応することもできると思います。
+	enum class TextureFormat : uint8_t
+	{
+		Undefined = 0,
+		R8Unorm,
+		R8Uint,
+		R8Sint,
+		R16Uint,
+		R16Sint,
+		R16Float,
+		Rg8Unorm,
+		Rg8Uint,
+		R32Uint,
+		R32Sint,
+		R32Float,
+		Rg16Uint,
+		Rg16Sint,
+		Rgba8Unorm,
+		Rgba8Uint,
+		Rgba8Snorm,
+		Bgra8Unorm,
+		Rgb9E5Ufloat,
+		// @TODO: A2R10G10B10系がWebGpuでないのを調査。
+		Rg32Uint,
+
+		// @TODO: WebGpuでRgb32系がないのを調査。
+		// @TODO: ShadowDepth etc...
+		Bc1RgbaUnorm, // DXT1
+		Bc2RgbaUnorm, // DXT3
+		Bc3RgbaUnorm, // DXT5
+		Bc4RUnorm,
+		Bc5RgUnorm, // Bc5のSnorm版はバリエーションを減らすために現状はサポートしていない。
+		Bc6hRgbFloat,
+		Bc7RgbaUnorm,
+
+		Count
+	};
+
+	enum class RhiValidationLevel : uint8_t
+	{ 
+		Full,
+		Disabled 
+	};
+
+	enum class AccessType : uint32_t
+	{
+		Undefined = 0,
+		RenderTarget,
+		Present, 
+	};
+
+	struct DeviceDesc final
+	{
+	};
+
+	struct BufferDesc final
+	{
+	};
+
+
+	enum class TextureUsage : uint8_t
+	{
+		None = 0,
+		ShaderResource = 0x01,
+		RenderTarget = 0x02,
+		UnorderedAccess = 0x04,
+		CopySource = 0x08,
+		CopyDestination = 0x10,
+	};
+	ZEN_IMPLEMENT_FLAG_OPERATORS(TextureUsage)
+
+
+	enum class TextureDimension : uint8_t
+	{
+		Texture1D = 0,
+		Texture2D,
+		Texture3D
+	};
+
+	struct TextureDesc final
+	{
+		uint32_t width{};
+		uint32_t height{};
+		uint16_t depthOrArraySize{ 1 };
+		TextureFormat format{};
+		/// テクスチャのミップマップの総数。1の場合はミップマップなし。
+		uint8_t numMipLevels{ 1 };
+		/// テクスチャのサンプル数。1の場合はマルチサンプリングなし。
+		uint8_t numSamples{ 1 };
+
+		TextureDimension dimension{ TextureDimension::Texture2D };
+		TextureUsage usage{ TextureUsage::None };
+
+		static TextureDesc CreateTexture2D(uint32_t inWidth, uint32_t inHeight, TextureFormat inFormat, uint8_t inNumMipLevels)
+		{
+			return TextureDesc
+			{ 
+				.width = inWidth, 
+				.height = inHeight,
+				.depthOrArraySize = 1,
+				.format = inFormat,
+				.numMipLevels = inNumMipLevels,
+				.numSamples = 1,
+				.dimension = TextureDimension::Texture2D,
+				.usage = TextureUsage::ShaderResource
+			};
+		}
+	};
+
+	enum class TextureViewDimension : uint8_t
+	{
+		Texture1D,
+		Texture2D,
+		Texture2DArray,
+		TextureCube,
+		TextureCubeArray,
+		Texture3D
+	};
+
+	struct TextureViewDesc final
+	{
+		TextureFormat format{};
+		TextureViewDimension dimension{};
+	};
+
+	struct SwapChainDesc final
+	{
+		uint32_t width{};
+		uint32_t height{};
+		uint32_t numBackBuffers{ 3 };
+		TextureFormat format{};
+		void* windowHandle{ nullptr };
+	};
+
+	class IRefCounted
+	{
+	public:
+		virtual ~IRefCounted() = default;
+		virtual void AddRef() = 0;
+		virtual void Release() = 0;
+	};
+
+	class IDeviceChild : public IRefCounted
+	{
+	public:
+		virtual ~IDeviceChild() = default;
+		virtual IDevice* GetDevice() const = 0;
+	};
+
+	class ITexture : public IDeviceChild
+	{
+	public:
+		virtual ~ITexture() = default;
+	};
+
+	class ISwapChain
+	{
+	public:
+
+	};
+	
+	class ICommandList
+	{
+	public:
+		virtual ~ICommandList() = default;
+		virtual void BeginRenderPass() = 0;
+		virtual void EndRenderPass() = 0;
+		virtual void Close() = 0;
+	};
+
+	class ICommandQueue
+	{
+	public:
+		virtual ~ICommandQueue() = default;
+	};
+
+	class IDevice
+	{
+	public:
+		virtual ~IDevice() = default;
+	};
+
+	struct InstanceDesc final
+	{
+	};
+
+	class IInstance
+	{
+	public:
+		virtual ~IInstance() = default;
+	};
+
+	IInstance* CreateInstance(const InstanceDesc& desc);
+}
