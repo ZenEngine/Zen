@@ -1,4 +1,4 @@
-# This is a basic workflow to help you get started with Actions
+﻿# This is a basic workflow to help you get started with Actions
 
 name: Windows
 on:
@@ -11,21 +11,26 @@ on:
 
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: windows-2025-vs2026
 
     strategy:
       matrix:
-        build_type:
-          - Debug
-          - Release
+        configuration: [Debug, Profile, Retail]
+      fail-fast: false
+
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: true
-      - uses: lukka/get-cmake@latest
-  
-      - name: Configure CMake
-        run: cmake -S . -B build/${{ matrix.build_type }} -G "Visual Studio 17 2022" -A x64
 
-      - name: Build
-        run: cmake --build build/${{ matrix.build_type }} --config ${{ matrix.build_type }}
+      - name: Add msbuild to PATH
+        uses: microsoft/setup-msbuild@v3          
+
+      - name: Run Setup
+        run: ./Setup.bat
+
+      - name: Generate Project Files
+        run: ./GenerateProjectFiles.bat
+
+      - name : Build
+        run: msbuild  -t:Rebuild /m /p:Configuration=${{ matrix.configuration }} /p:Platform=x64 ./Engine/Zen_Win64_DirectX12.sln

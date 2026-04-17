@@ -1,0 +1,44 @@
+﻿using Sharpmake;
+using System.IO;
+
+namespace Zen
+{
+    [Sharpmake.Export]
+    public class PixProject : CommonProject
+    {
+        public static readonly string PixRootPath = @"[project.SharpmakeCsPath]";
+
+        public PixProject()
+        {
+            AddTargets(CommonTarget.GetDefaultTargets());
+            Name = "Pix";
+        }
+
+        public override void ConfigureAll(Configuration conf, CommonTarget target)
+        {
+            base.ConfigureAll(conf, target);
+
+            conf.Output = Configuration.OutputType.None;
+            conf.SolutionFolder = "Thirdparty";
+        }
+
+        public override void ConfigureWin64(Configuration conf, CommonTarget target)
+        {
+            base.ConfigureWin64(conf, target);
+
+            if (target.Optimization != Optimization.Retail && target.Optimization != Optimization.Profile)
+            {
+                conf.IncludePaths.Add(Path.Combine(PixRootPath, "Include"));
+                string binDir = Path.Combine(PixRootPath, "bin", "x64");
+
+                conf.LibraryPaths.Add(binDir);
+                conf.LibraryFiles.Add("WinPixEventRuntime.lib");
+                conf.LibraryFiles.Add("WinPixEventRuntime_UAP.lib");
+
+
+                conf.TargetCopyFiles.Add(Path.Combine(binDir, "WinPixEventRuntime.dll"));
+                conf.TargetCopyFiles.Add(Path.Combine(binDir, "WinPixEventRuntime_UAP.dll"));
+            }
+        }
+    }
+}
