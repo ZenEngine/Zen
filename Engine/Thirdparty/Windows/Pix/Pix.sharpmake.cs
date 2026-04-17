@@ -28,7 +28,7 @@ namespace Zen
 
             if (target.Optimization != Optimization.Retail && target.Optimization != Optimization.Profile)
             {
-                conf.IncludePaths.Add(Path.Combine(PixRootPath, "Include"));
+                conf.IncludeSystemPaths.Add(Path.Combine(PixRootPath, "Include"));
                 string binDir = Path.Combine(PixRootPath, "bin", "x64");
 
                 conf.LibraryPaths.Add(binDir);
