@@ -3,7 +3,6 @@
 #include "DeviceD3D12.h"
 #include "TextureD3D12.h"
 #include "InstanceD3D12.h"
-#include "DxgiUtils.h"
 #include <d3d12.h>
 #include <dxgi1_6.h>
 

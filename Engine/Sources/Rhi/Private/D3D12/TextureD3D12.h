@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <ZnRhi/Rhi.h>
 
@@ -17,7 +17,10 @@ namespace zen
 		TextureD3D12& operator=(const TextureD3D12&) = delete;
 
 		// ~IRefCounted
-		void AddRef() override {}
+		void AddRef() override 
+		{
+
+		}
 		void Release() override {}
 		// ~IRefCounted
 

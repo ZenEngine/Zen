@@ -1,4 +1,4 @@
-﻿#include "DeviceD3D12.h"
+#include "DeviceD3D12.h"
 #include "TextureD3D12.h"
 #include "AdapterD3D12.h"
 #include <dxgi1_6.h>
@@ -53,10 +53,10 @@ namespace zen
 		const D3D12_RESOURCE_DESC resourceDesc{ swapChainResource->GetDesc() };
 		const TextureDesc textureDesc
 		{
-			// @TODO: Formatの変換
 			.width = static_cast<uint32_t>(resourceDesc.Width),
 			.height = resourceDesc.Height,
 			.depthOrArraySize = resourceDesc.DepthOrArraySize,
+			// @TODO: Formatの変換
 			.numMipLevels = static_cast<uint8_t>(resourceDesc.MipLevels),
 			.numSamples = static_cast<uint8_t>(resourceDesc.SampleDesc.Count),
 			.dimension = ToTextureDimension(resourceDesc.Dimension),

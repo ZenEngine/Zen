@@ -38,7 +38,7 @@ namespace Zen
 
             conf.TargetCopyFilesToSubDirectory.Add(new KeyValuePair<string, string>(Path.Combine(binDir, "D3D12Core.dll"), D3D12SDKPath));
             
-            if (target.Optimization != Optimization.Retail && target.Optimization != Optimization.Profile)
+            if (target.Optimization != Optimization.Retail)
             {
                 conf.TargetCopyFilesToSubDirectory.Add(new KeyValuePair<string, string>(Path.Combine(binDir, "d3d12SDKLayers.dll"), D3D12SDKPath));
                 conf.TargetCopyFilesToSubDirectory.Add(new KeyValuePair<string, string>(Path.Combine(binDir, "D3D12Core.pdb"), D3D12SDKPath));

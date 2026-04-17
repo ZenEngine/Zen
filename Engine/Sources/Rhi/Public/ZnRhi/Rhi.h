@@ -10,36 +10,36 @@ namespace zen
 	enum class TextureFormat : uint8_t
 	{
 		Undefined = 0,
-		R8Unorm,
-		R8Uint,
-		R8Sint,
-		R16Uint,
-		R16Sint,
-		R16Float,
-		Rg8Unorm,
-		Rg8Uint,
-		R32Uint,
-		R32Sint,
-		R32Float,
-		Rg16Uint,
-		Rg16Sint,
-		Rgba8Unorm,
-		Rgba8Uint,
-		Rgba8Snorm,
-		Bgra8Unorm,
-		Rgb9E5Ufloat,
+		R8_Unorm,
+		R8_Uint,
+		R8_Sint,
+		R16_Uint,
+		R16_Sint,
+		R16_Float,
+		R8G8_Unorm,
+		R8G8_Uint,
+		R32_Uint,
+		R32_Sint,
+		R32_Float,
+		R16G16_Uint,
+		R16G16_Sint,
+		R8G8B8A8_Unorm,
+		R8G8B8A8_Uint,
+		R8G8B8A8_Snorm,
+		B8G8R8A8_Unorm,
+		R9G9B9E5_Ufloat,
 		// @TODO: A2R10G10B10系がWebGpuでないのを調査。
-		Rg32Uint,
+		R32G32_Uint,
 
 		// @TODO: WebGpuでRgb32系がないのを調査。
 		// @TODO: ShadowDepth etc...
-		Bc1RgbaUnorm, // DXT1
-		Bc2RgbaUnorm, // DXT3
-		Bc3RgbaUnorm, // DXT5
-		Bc4RUnorm,
-		Bc5RgUnorm, // Bc5のSnorm版はバリエーションを減らすために現状はサポートしていない。
-		Bc6hRgbFloat,
-		Bc7RgbaUnorm,
+		Bc1Rgba_Unorm, // DXT1
+		Bc2Rgba_Unorm, // DXT3
+		Bc3Rgba_Unorm, // DXT5
+		Bc4R_Unorm,
+		Bc5Rg_Unorm, // Bc5のSnorm版はバリエーションを減らすために現状はサポートしていない。
+		Bc6hRgb_Float,
+		Bc7Rgba_Unorm,
 
 		Count
 	};
@@ -99,7 +99,7 @@ namespace zen
 		TextureDimension dimension{ TextureDimension::Texture2D };
 		TextureUsage usage{ TextureUsage::None };
 
-		static TextureDesc CreateTexture2D(uint32_t inWidth, uint32_t inHeight, TextureFormat inFormat, uint8_t inNumMipLevels)
+		static TextureDesc CreateTexture2D(uint32_t inWidth, uint32_t inHeight, TextureFormat inFormat, uint8_t inNumMipLevels = 1)
 		{
 			return TextureDesc
 			{ 
@@ -129,6 +129,8 @@ namespace zen
 	{
 		TextureFormat format{};
 		TextureViewDimension dimension{};
+		/** テクスチャビューからアクセスできる最初の（最も詳細な）ミップマップレベル。*/
+		uint8_t mostDetailedMip{ 0 };
 	};
 
 	struct SwapChainDesc final

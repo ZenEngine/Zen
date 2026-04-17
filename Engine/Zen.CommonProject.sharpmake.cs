@@ -44,17 +44,19 @@ namespace Zen
 
 
             conf.Options.Add(Options.Vc.Compiler.CppLanguageStandard.CPP20);
+            conf.Options.Add(Options.Vc.Compiler.RTTI.Disable);
+
             conf.Options.Add(Options.Clang.Compiler.CppLanguageStandard.Cpp2a);
+            conf.Options.Add(Options.Clang.Compiler.Rtti.Disable);
+
             conf.Options.Add(Options.XCode.Compiler.CppLanguageStandard.CPP20);
-            conf.Options.Add(Options.Android.Compiler.CppLanguageStandard.Cpp2a);
-            conf.Options.Add(Options.Makefile.Compiler.CppLanguageStandard.Cpp2a);
-            
+            conf.Options.Add(Options.XCode.Compiler.RTTI.Disable);
+
             conf.Options.Add(Main.Arguments.DisableUnity ? Options.Vc.Compiler.JumboBuild.Disable : Options.Vc.Compiler.JumboBuild.Enable);
 
             if (DevEnv.VisualStudio.HasFlag(target.DevEnv))
             {
                 conf.AdditionalCompilerOptions.Add("/utf-8");
-                conf.AdditionalCompilerOptions.Add("/external:I \"ThirdParty/\"");
             }
         }
 
@@ -108,6 +110,7 @@ namespace Zen
         public virtual void ConfigureDebug(Configuration conf, CommonTarget target)
         {
             conf.DefaultOption = Options.DefaultTarget.Debug;
+            //conf.Options.Add(Options.Vc.General.DebugInformation.ProgramDatabase);
             conf.Defines.Add("ZEN_BUILD_DEBUG=1");
         }
 

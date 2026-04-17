@@ -26,18 +26,20 @@ namespace Zen
         {
             base.ConfigureWin64(conf, target);
 
-            if (target.Optimization != Optimization.Retail && target.Optimization != Optimization.Profile)
+            if (target.Optimization != Optimization.Retail)
             {
                 conf.IncludeSystemPaths.Add(Path.Combine(PixRootPath, "Include"));
                 string binDir = Path.Combine(PixRootPath, "bin", "x64");
 
                 conf.LibraryPaths.Add(binDir);
                 conf.LibraryFiles.Add("WinPixEventRuntime.lib");
-                conf.LibraryFiles.Add("WinPixEventRuntime_UAP.lib");
+                // UWPは対応していない。
+                //conf.LibraryFiles.Add("WinPixEventRuntime_UAP.lib");
 
 
                 conf.TargetCopyFiles.Add(Path.Combine(binDir, "WinPixEventRuntime.dll"));
-                conf.TargetCopyFiles.Add(Path.Combine(binDir, "WinPixEventRuntime_UAP.dll"));
+                // UWPは対応していない。
+                //conf.TargetCopyFiles.Add(Path.Combine(binDir, "WinPixEventRuntime_UAP.dll"));
             }
         }
     }
