@@ -36,25 +36,26 @@ namespace Zen
             conf.TargetPath = Path.Combine(Globals.OutputDirectory, "[target.Platform]");
             conf.Output = Configuration.OutputType.Lib;
 
-            conf.Options.Add(Options.Vc.General.TreatWarningsAsErrors.Enable);
+            //conf.Options.Add(Options.Vc.General.TreatWarningsAsErrors.Enable);
             conf.Options.Add(Options.Vc.General.CharacterSet.Unicode);
             conf.Options.Add(Options.Vc.General.WarningLevel.Level4);
+            conf.Options.Add(Options.Vc.General.ExternalWarningLevel.Level0);
             conf.Options.Add(Options.Vc.Compiler.ConformanceMode.Enable);
+
 
             conf.Options.Add(Options.Vc.Compiler.CppLanguageStandard.CPP20);
             conf.Options.Add(Options.Clang.Compiler.CppLanguageStandard.Cpp2a);
             conf.Options.Add(Options.XCode.Compiler.CppLanguageStandard.CPP20);
             conf.Options.Add(Options.Android.Compiler.CppLanguageStandard.Cpp2a);
             conf.Options.Add(Options.Makefile.Compiler.CppLanguageStandard.Cpp2a);
-
+            
             conf.Options.Add(Main.Arguments.DisableUnity ? Options.Vc.Compiler.JumboBuild.Disable : Options.Vc.Compiler.JumboBuild.Enable);
 
             if (DevEnv.VisualStudio.HasFlag(target.DevEnv))
             {
                 conf.AdditionalCompilerOptions.Add("/utf-8");
+                conf.AdditionalCompilerOptions.Add("/external:I \"ThirdParty/\"");
             }
-            
-            conf.IncludePrivatePaths.Add("Public");
         }
 
         #region Platfoms

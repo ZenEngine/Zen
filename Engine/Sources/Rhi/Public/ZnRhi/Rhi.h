@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <ZnCore/Misc/EnumBitFlags.h>
 #include <cstdint>
 
