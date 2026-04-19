@@ -5,7 +5,7 @@
 
 namespace zen
 {
-	class IDevice;
+	class Device;
 
 	// sRGBなどをTextureFormatに追加するかどうかは、サンプラーの方でsRGB対応のものを用意するなどして、サンプル側で対応することもできると思います。
 	enum class TextureFormat : uint8_t
@@ -71,15 +71,16 @@ namespace zen
 	enum class TextureUsage : uint8_t
 	{
 		None = 0,
-		ShaderResource = 0x01,
-		RenderTarget = 0x02,
-		UnorderedAccess = 0x04,
+		ShaderResource = 0x01, /// 読み取りテクスチャとして使用されることを示すフラグ。
+		RenderTarget = 0x02, /// レンダーターゲットとして使用されることを示すフラグ。
+		UnorderedAccess = 0x04, /// 読み書きテクスチャとして使用されることを示すフラグ。
 		CopySource = 0x08,
 		CopyDestination = 0x10,
 	};
 	ZEN_IMPLEMENT_FLAG_OPERATORS(TextureUsage)
 
-
+	// https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_resource_dimension
+	// https://docs.vulkan.org/refpages/latest/refpages/source/VkImageType.html
 	enum class TextureDimension : uint8_t
 	{
 		Texture1D = 0,
@@ -89,10 +90,10 @@ namespace zen
 
 	struct TextureDesc final
 	{
-		uint32_t width{};
-		uint32_t height{};
+		uint32_t width{ 1 };
+		uint32_t height{ 1 };
 		uint16_t depthOrArraySize{ 1 };
-		TextureFormat format{};
+		TextureFormat format{ TextureFormat::Undefined };
 		/// テクスチャのミップマップの総数。1の場合はミップマップなし。
 		uint8_t numMipLevels{ 1 };
 		/// テクスチャのサンプル数。1の場合はマルチサンプリングなし。
@@ -136,6 +137,8 @@ namespace zen
 		TextureViewDimension dimension{};
 		/** テクスチャビューからアクセスできる最初の（最も詳細な）ミップマップレベル。*/
 		uint8_t mostDetailedMip{ 0 };
+		/// テクスチャのミップマップの総数。1の場合はミップマップなし。
+		uint8_t numMipLevels{ 1 };
 	};
 
 	struct SwapChainDesc final
@@ -159,7 +162,7 @@ namespace zen
 	{
 	public:
 		virtual ~IDeviceChild() = default;
-		virtual IDevice* GetDevice() const = 0;
+		virtual Device* GetDevice() const = 0;
 	};
 
 	class DeviceResource
@@ -175,20 +178,21 @@ namespace zen
 			_refCount.fetch_add(1, std::memory_order::relaxed);
 		}
 
-		void Release() const
+		void Release()
 		{
 			if (_refCount.fetch_sub(1, std::memory_order::release) == 1)
 			{
 				std::atomic_thread_fence(std::memory_order::acquire);
-				delete this;
+				Destroy();
 			}
 		}
 
 	protected:
 		DeviceResource() = default;
+		virtual void Destroy() { delete this; }
 
 	private:
-		mutable std::atomic<int32_t> _refCount{ 1 };
+		mutable std::atomic<uint32_t> _refCount{ 0 };
 	};
 
 	class Texture : public DeviceResource, public IDeviceChild
@@ -196,6 +200,8 @@ namespace zen
 	public:
 		virtual ~Texture() = default;
 		
+		const TextureDesc& GetDesc() const;
+
 	protected:
 		Texture() = default;
 	};
@@ -206,13 +212,13 @@ namespace zen
 
 	};
 	
-	class ICommandList
+	class CommandList
 	{
 	public:
-		virtual ~ICommandList() = default;
-		virtual void BeginRenderPass() = 0;
-		virtual void EndRenderPass() = 0;
-		virtual void Close() = 0;
+		virtual ~CommandList() = default;
+		void BeginRenderPass();
+		void EndRenderPass();
+		void Close();
 	};
 
 	class ICommandQueue
@@ -221,10 +227,10 @@ namespace zen
 		virtual ~ICommandQueue() = default;
 	};
 
-	class IDevice
+	class Device
 	{
 	public:
-		virtual ~IDevice() = default;
+		virtual ~Device() = default;
 	};
 
 	struct InstanceDesc final
@@ -238,4 +244,16 @@ namespace zen
 	};
 
 	IInstance* CreateInstance(const InstanceDesc& desc);
+
+	template<typename T>
+	struct ResourceTraits 
+	{
+		static_assert(sizeof(T) == 0, "ResourceTraits must be specialized");
+	};
+
+	template<typename RHIType, typename TReturnType = typename ResourceTraits<RHIType>::ConcreteType>
+	static inline TReturnType* ResourceCast(RHIType* resource)
+	{
+		return static_cast<TReturnType*>(resource);
+	}
 }

@@ -1,4 +1,4 @@
-﻿#pragma once 
+#pragma once 
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <dxgi1_6.h>

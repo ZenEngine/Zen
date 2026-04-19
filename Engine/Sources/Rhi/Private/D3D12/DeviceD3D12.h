@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <ZnRhi/Rhi.h>
 #include "DescriptorHeapD3D12.h"
 #include <ZnCore/Memory/RefCountPtr.h>
@@ -63,7 +63,7 @@ namespace zen
 	};
 
 
-	class DeviceD3D12 final : public IDevice
+	class DeviceD3D12 final : public Device
 	{
 	public:
 		DeviceD3D12(AdapterD3D12& adapter);

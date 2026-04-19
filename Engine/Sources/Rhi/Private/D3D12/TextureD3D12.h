@@ -27,10 +27,19 @@ namespace zen
 		}
 		// ~IRefCounted
 
+		const TextureDesc& GetDesc() const { return _desc; }
+
 		bool CreateRenderTargetView(const TextureViewDesc& desc);
 
 	private:
 		DeviceD3D12& _device;
 		TRefCountPtr<ID3D12Resource> _resource{};
+		TextureDesc _desc{};
+	};
+
+	template<>
+	struct ResourceTraits<Texture>
+	{
+		using ConcreteType = TextureD3D12;
 	};
 }
