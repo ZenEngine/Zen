@@ -8,7 +8,7 @@ namespace zen
 {
 	class DeviceD3D12;
 
-	class TextureD3D12 final : public ITexture
+	class TextureD3D12 final : public Texture
 	{
 	public:
 		TextureD3D12(DeviceD3D12& device);
@@ -19,9 +19,12 @@ namespace zen
 		// ~IRefCounted
 		void AddRef() override 
 		{
-
+			DeviceResource::AddRef();
 		}
-		void Release() override {}
+		void Release() override 
+		{
+			DeviceResource::Release();
+		}
 		// ~IRefCounted
 
 		bool CreateRenderTargetView(const TextureViewDesc& desc);

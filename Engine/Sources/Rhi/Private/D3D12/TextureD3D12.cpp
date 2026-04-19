@@ -4,6 +4,7 @@
 
 namespace zen
 {
+
 	TextureD3D12::TextureD3D12(DeviceD3D12& device)
 		: _device{ device }
 	{

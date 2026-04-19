@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnCore/Misc/EnumBitFlags.h>
 #include <cstdint>
+#include <atomic>
 
 namespace zen
 {
@@ -22,7 +23,8 @@ namespace zen
 		R32_Sint,
 		R32_Float,
 		R16G16_Uint,
-		R16G16_Sint,
+		R16G16_Sint, // UEはG16R16
+		R16G16_Float,
 		R8G8B8A8_Unorm,
 		R8G8B8A8_Uint,
 		R8G8B8A8_Snorm,
@@ -38,7 +40,7 @@ namespace zen
 		Bc3Rgba_Unorm, // DXT5
 		Bc4R_Unorm,
 		Bc5Rg_Unorm, // Bc5のSnorm版はバリエーションを減らすために現状はサポートしていない。
-		Bc6hRgb_Float,
+		Bc6HRgb_Float,
 		Bc7Rgba_Unorm,
 
 		Count
@@ -98,8 +100,9 @@ namespace zen
 
 		TextureDimension dimension{ TextureDimension::Texture2D };
 		TextureUsage usage{ TextureUsage::None };
+		bool srgb{ false };
 
-		static TextureDesc CreateTexture2D(uint32_t inWidth, uint32_t inHeight, TextureFormat inFormat, uint8_t inNumMipLevels = 1)
+		static TextureDesc Create2D(uint32_t inWidth, uint32_t inHeight, TextureFormat inFormat, uint8_t inNumMipLevels = 1, bool srgb = false)
 		{
 			return TextureDesc
 			{ 
@@ -110,9 +113,11 @@ namespace zen
 				.numMipLevels = inNumMipLevels,
 				.numSamples = 1,
 				.dimension = TextureDimension::Texture2D,
-				.usage = TextureUsage::ShaderResource
+				.usage = TextureUsage::ShaderResource,
+				.srgb = srgb
 			};
 		}
+
 	};
 
 	enum class TextureViewDimension : uint8_t
@@ -157,10 +162,42 @@ namespace zen
 		virtual IDevice* GetDevice() const = 0;
 	};
 
-	class ITexture : public IDeviceChild
+	class DeviceResource
 	{
 	public:
-		virtual ~ITexture() = default;
+		virtual ~DeviceResource() = default;
+
+		DeviceResource(const DeviceResource&) = delete;
+		DeviceResource& operator=(const DeviceResource&) = delete;
+
+		void AddRef() const noexcept
+		{
+			_refCount.fetch_add(1, std::memory_order::relaxed);
+		}
+
+		void Release() const
+		{
+			if (_refCount.fetch_sub(1, std::memory_order::release) == 1)
+			{
+				std::atomic_thread_fence(std::memory_order::acquire);
+				delete this;
+			}
+		}
+
+	protected:
+		DeviceResource() = default;
+
+	private:
+		mutable std::atomic<int32_t> _refCount{ 1 };
+	};
+
+	class Texture : public DeviceResource, public IDeviceChild
+	{
+	public:
+		virtual ~Texture() = default;
+		
+	protected:
+		Texture() = default;
 	};
 
 	class ISwapChain

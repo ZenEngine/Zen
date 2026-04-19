@@ -1,75 +1,44 @@
 #pragma once
+#include <ZnRhi/Rhi.h>
 #include <dxgi.h>
 namespace zen
 {
 	namespace DxgiUtils
 	{
+		static DXGI_FORMAT s_FormatTable[static_cast<int32_t>(TextureFormat::Count)]
+		{
+			DXGI_FORMAT_UNKNOWN,               // Undefined
+			DXGI_FORMAT_R8_UNORM,              // R8_Unorm
+			DXGI_FORMAT_R8_UINT,               // R8_Uint
+			DXGI_FORMAT_R8_SINT,               // R8_Sint
+			DXGI_FORMAT_R16_UINT,              // R16_Uint
+			DXGI_FORMAT_R16_SINT,              // R16_Sint
+			DXGI_FORMAT_R16_FLOAT,             // R16_Float
+			DXGI_FORMAT_R8G8_UNORM,            // R8G8_Unorm
+			DXGI_FORMAT_R8G8_UINT,             // R8G8_Uint
+			DXGI_FORMAT_R32_UINT,              // R32_Uint
+			DXGI_FORMAT_R32_SINT,              // R32_Sint
+			DXGI_FORMAT_R32_FLOAT,             // R32_Float
+			DXGI_FORMAT_R16G16_UINT,           // R16G16_Uint
+			DXGI_FORMAT_R16G16_SINT,           // R16G16_Sint
+			DXGI_FORMAT_R8G8B8A8_UNORM,        // R8G8B8A8_Unorm
+			DXGI_FORMAT_R8G8B8A8_UINT,         // R8G8B8A8_Uint
+			DXGI_FORMAT_R8G8B8A8_SNORM,        // R8G8B8A8_Snorm
+			DXGI_FORMAT_B8G8R8A8_UNORM,        // B8G8R8A8_Unorm
+			DXGI_FORMAT_R9G9B9E5_SHAREDEXP,    // R9G9B9E5_Ufloat
+			DXGI_FORMAT_R32G32_UINT,           // R32G32_Uint
+			DXGI_FORMAT_BC1_UNORM,             // Bc1Rgba_Unorm
+			DXGI_FORMAT_BC2_UNORM,             // Bc2Rgba_Unorm
+			DXGI_FORMAT_BC3_UNORM,             // Bc3Rgba_Unorm
+			DXGI_FORMAT_BC4_UNORM,             // Bc4R_Unorm
+			DXGI_FORMAT_BC5_UNORM,             // Bc5Rg_Unorm
+			DXGI_FORMAT_BC6H_SF16,             // Bc6hRgb_Float
+			DXGI_FORMAT_BC7_UNORM,             // Bc7Rgba_Unorm
+		};
 
 		inline constexpr DXGI_FORMAT ToSwapChainDxgiFormat(TextureFormat format)
 		{
-			// @TODO:
-			switch (format)
-			{
-			case zen::TextureFormat::Undefined:
-				return DXGI_FORMAT_UNKNOWN;
-			case zen::TextureFormat::R8_Unorm:
-				return DXGI_FORMAT_R8_UNORM;
-			case zen::TextureFormat::R8_Uint:
-				return DXGI_FORMAT_R8_UINT;
-			case zen::TextureFormat::R8_Sint:
-				break;
-			case zen::TextureFormat::R16_Uint:
-				break;
-			case zen::TextureFormat::R16_Sint:
-				break;
-			case zen::TextureFormat::R16_Float:
-				break;
-			case zen::TextureFormat::R8G8_Unorm:
-				return DXGI_FORMAT_R8G8_UNORM;
-			case zen::TextureFormat::R8G8_Uint:
-				break;
-			case zen::TextureFormat::R32_Uint:
-				break;
-			case zen::TextureFormat::R32_Sint:
-				break;
-			case zen::TextureFormat::R32_Float:
-				break;
-			case zen::TextureFormat::R16G16_Uint:
-				break;
-			case zen::TextureFormat::R16G16_Sint:
-				break;
-			case zen::TextureFormat::R8G8B8A8_Unorm:
-				break;
-			case zen::TextureFormat::R8G8B8A8_Uint:
-				break;
-			case zen::TextureFormat::R8G8B8A8_Snorm:
-				break;
-			case zen::TextureFormat::B8G8R8A8_Unorm:
-				break;
-			case zen::TextureFormat::R9G9B9E5_Ufloat:
-				break;
-			case zen::TextureFormat::R32G32_Uint:
-				break;
-			case zen::TextureFormat::Bc1Rgba_Unorm:
-				break;
-			case zen::TextureFormat::Bc2Rgba_Unorm:
-				break;
-			case zen::TextureFormat::Bc3Rgba_Unorm:
-				break;
-			case zen::TextureFormat::Bc4R_Unorm:
-				return DXGI_FORMAT_BC4_UNORM;
-			case zen::TextureFormat::Bc5Rg_Unorm:
-				break;
-			case zen::TextureFormat::Bc6hRgb_Float:
-				return DXGI_FORMAT_BC6H_UF16;
-			case zen::TextureFormat::Bc7Rgba_Unorm:
-				return DXGI_FORMAT_BC7_UNORM;
-			case zen::TextureFormat::Count:
-				break;
-			default:
-				break;
-			}
-			return DXGI_FORMAT_B8G8R8A8_TYPELESS;
+			return s_FormatTable[static_cast<int32_t>(format)];
 		}
 	}
 }
