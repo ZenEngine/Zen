@@ -1,11 +1,15 @@
 #pragma once
 #include <ZnCore/Misc/EnumBitFlags.h>
+#include <span>
 #include <cstdint>
 #include <atomic>
+#include <type_traits>
 
 namespace zen
 {
 	class Device;
+	class RenderTargetView;
+	class DepthStencilView;
 
 	// sRGBなどをTextureFormatに追加するかどうかは、サンプラーの方でsRGB対応のものを用意するなどして、サンプル側で対応することもできると思います。
 	enum class TextureFormat : uint8_t
@@ -47,16 +51,29 @@ namespace zen
 	};
 
 	enum class RhiValidationLevel : uint8_t
-	{ 
+	{
 		Full,
-		Disabled 
+		Disabled
 	};
 
 	enum class AccessType : uint32_t
 	{
 		Undefined = 0,
 		RenderTarget,
-		Present, 
+		Present,
+	};
+
+	/** 
+	* LoadOpとStoreOpをまとめたもの。 
+	*/
+	enum class RenderTargetAction : uint8_t
+	{
+		DontLoad_DontStore = 0, // 読み込みも書き込みも行わない。GPUが最適化できるようにするためのオプション。
+	};
+
+	enum class DepthStencilTargetAction : uint8_t
+	{
+		DontLoad_DontStore = 0,
 	};
 
 	struct DeviceDesc final
@@ -103,7 +120,7 @@ namespace zen
 		TextureUsage usage{ TextureUsage::None };
 		bool srgb{ false };
 
-		static TextureDesc Create2D(uint32_t inWidth, uint32_t inHeight, TextureFormat inFormat, uint8_t inNumMipLevels = 1, bool srgb = false)
+		static TextureDesc Create2DDesc(uint32_t inWidth, uint32_t inHeight, TextureFormat inFormat, uint8_t inNumMipLevels = 1, bool srgb = false)
 		{
 			return TextureDesc
 			{ 
@@ -131,15 +148,13 @@ namespace zen
 		Texture3D
 	};
 
-	struct TextureViewDesc final
-	{
-		TextureFormat format{};
-		TextureViewDimension dimension{};
-		/** テクスチャビューからアクセスできる最初の（最も詳細な）ミップマップレベル。*/
-		uint8_t mostDetailedMip{ 0 };
-		/// テクスチャのミップマップの総数。1の場合はミップマップなし。
-		uint8_t numMipLevels{ 1 };
-	};
+	//struct ViewDesc final
+	//{
+	//	uint8_t baseMip{ 0 };
+	//	uint8_t numMipLevels{ 0 };
+	//	uint16_t baseLayer{ 0 };
+	//	uint16_t numLayers{ 0 };
+	//};
 
 	struct SwapChainDesc final
 	{
@@ -206,17 +221,60 @@ namespace zen
 		Texture() = default;
 	};
 
+	class RenderTargetView final
+	{
+	public:
+		RenderTargetView() = default;
+
+		explicit RenderTargetView(Texture* texture) 
+			: _texture{ texture }
+		{
+		}
+
+		Texture* GetTexture() const { return _texture; }
+
+	private:
+		Texture* _texture{ nullptr };
+	};
+
+	class DepthStencilView
+	{
+	public:
+
+	};
+
 	class ISwapChain
 	{
 	public:
 
 	};
-	
+
+
+	inline constexpr uint32_t MaxSimultaneousRenderTargets = 8;
+	struct RenderPassInfo final
+	{
+		struct ColorEntry final
+		{
+			Texture* texture{ nullptr };
+			RenderTargetAction action{ RenderTargetAction::DontLoad_DontStore };
+		};
+
+		struct DepthStencilEntry final
+		{
+			Texture* texture{ nullptr };
+			DepthStencilTargetAction action{ DepthStencilTargetAction::DontLoad_DontStore };
+		};
+
+		std::span<ColorEntry> colorRenderTargets{};
+		DepthStencilEntry depthStencilTarget{};
+		// ClearValueは現状もたない。Textureの方で必要に応じて用意する？
+	};
+
 	class CommandList
 	{
 	public:
 		virtual ~CommandList() = default;
-		void BeginRenderPass();
+		void BeginRenderPass(const RenderPassInfo& renderPassInfo);
 		void EndRenderPass();
 		void Close();
 	};
@@ -251,9 +309,15 @@ namespace zen
 		static_assert(sizeof(T) == 0, "ResourceTraits must be specialized");
 	};
 
-	template<typename RHIType, typename TReturnType = typename ResourceTraits<RHIType>::ConcreteType>
+	template<typename RHIType, typename TReturnType = typename ResourceTraits<std::remove_const_t<RHIType>>::ConcreteType>
 	static inline TReturnType* ResourceCast(RHIType* resource)
 	{
 		return static_cast<TReturnType*>(resource);
+	}
+
+	template<typename RHIType, typename TReturnType = typename ResourceTraits<RHIType>::ConcreteType>
+	static inline const TReturnType* ResourceCast(const RHIType* resource)
+	{
+		return static_cast<const TReturnType*>(resource);
 	}
 }

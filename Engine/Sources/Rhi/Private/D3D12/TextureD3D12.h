@@ -1,12 +1,16 @@
 #pragma once
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <ZnRhi/Rhi.h>
+#include <vector>
+#include <memory>
 
 struct ID3D12Resource;
+struct D3D12_RENDER_TARGET_VIEW_DESC;
 
 namespace zen
 {
 	class DeviceD3D12;
+	class RenderTargetViewD3D12;
 
 	class TextureD3D12 final : public Texture
 	{
@@ -29,12 +33,16 @@ namespace zen
 
 		const TextureDesc& GetDesc() const { return _desc; }
 
-		bool CreateRenderTargetView(const TextureViewDesc& desc);
+		void EmplaceRtv(const D3D12_RENDER_TARGET_VIEW_DESC& rtvDesc, int32_t index);
+
+		RenderTargetViewD3D12* GetRenderTargetView(int32_t arraySliceIndex) const;
+		std::shared_ptr<RenderTargetViewD3D12> CreateRenderTargetView();
 
 	private:
 		DeviceD3D12& _device;
 		TRefCountPtr<ID3D12Resource> _resource{};
 		TextureDesc _desc{};
+		std::vector<std::shared_ptr<RenderTargetViewD3D12>> _renderTargetViews{};
 	};
 
 	template<>

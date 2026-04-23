@@ -14,7 +14,7 @@ namespace zen
 		CommandListD3D12(const CommandListD3D12&) = delete;
 		CommandListD3D12& operator=(const CommandListD3D12&) = delete;
 
-		void BeginRenderPass();
+		void BeginRenderPass(const RenderPassInfo& renderPassInfo);
 		void EndRenderPass();
 		void Close();
 		void Transition();

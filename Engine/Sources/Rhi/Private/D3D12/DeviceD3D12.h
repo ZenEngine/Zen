@@ -3,6 +3,8 @@
 #include "DescriptorHeapD3D12.h"
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <d3d12.h>
+#include <vector>
+#include <mutex>
 
 struct ID3D12Device;
 
@@ -34,7 +36,15 @@ namespace zen
 	public:
 		CommandAllocatorPool() = default;
 
-		ID3D12CommandAllocator* ObtainAllocator(uint64_t completedFenceValue) { return nullptr; }
+		ID3D12CommandAllocator* ObtainAllocator(uint64_t completedFenceValue);
+
+	private:
+		/**
+		* Nvidiaの推奨では、N*T個保持することを推奨されています。 
+		* Nはバッファリングされたフレーム数、Tはスレッド数。
+		*/
+		std::vector<ID3D12CommandAllocator*> _allocators;
+		std::mutex _allocatorMutex;
 	};
 
 	class CommandQueueD3D12 final : public ICommandQueue
@@ -73,9 +83,9 @@ namespace zen
 		ID3D12Device* GetDevice() const noexcept { return _device.Get(); }
 
 		/** コマンドリストをプールから取得します。 */
-		CommandListD3D12* ObtainCommandList() { return nullptr; }
+		CommandListD3D12* RentCommandList();
 		/** プールから取得したコマンドリストを返却します。 */
-		void ReleaseCommandList(CommandListD3D12*) {}
+		void ReturnCommandList(CommandListD3D12*) {}
 
 		TRefCountPtr<TextureD3D12> CreateTextureForSwapChain(ID3D12Resource* swapChainResource) const;
 

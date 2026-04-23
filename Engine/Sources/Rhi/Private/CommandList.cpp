@@ -9,9 +9,9 @@ namespace zen
 		return ResourceCast(this)->GetDesc();
 	}
 
-	void CommandList::BeginRenderPass()
+	void CommandList::BeginRenderPass(const RenderPassInfo& renderPassInfo)
 	{
-		ResourceCast(this)->BeginRenderPass();
+		ResourceCast(this)->BeginRenderPass(renderPassInfo);
 	}
 
 	void CommandList::EndRenderPass()

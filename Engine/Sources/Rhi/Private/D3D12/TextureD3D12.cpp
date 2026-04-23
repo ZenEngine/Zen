@@ -4,13 +4,27 @@
 
 namespace zen
 {
-
 	TextureD3D12::TextureD3D12(DeviceD3D12& device)
 		: _device{ device }
 	{
 	}
 
-	bool TextureD3D12::CreateRenderTargetView(const TextureViewDesc& desc)
+	void TextureD3D12::EmplaceRtv(const D3D12_RENDER_TARGET_VIEW_DESC& rtvDesc, int32_t index)
+	{
+		_renderTargetViews[index] = std::make_shared<RenderTargetViewD3D12>(_device);
+		_renderTargetViews[index]->Init();
+	}
+
+	RenderTargetViewD3D12* TextureD3D12::GetRenderTargetView(int32_t arraySliceIndex) const
+	{
+		if (arraySliceIndex < _renderTargetViews.size())
+		{
+			return _renderTargetViews[arraySliceIndex].get();
+		}
+		return nullptr;
+	}
+
+	std::shared_ptr<RenderTargetViewD3D12> TextureD3D12::CreateRenderTargetView()
 	{
 		const D3D12_RENDER_TARGET_VIEW_DESC rtvDesc
 		{
@@ -19,19 +33,14 @@ namespace zen
 			.Texture2D = { .MipSlice = 0, .PlaneSlice = 0 } // @TODO
 		};
 
-		std::shared_ptr<RenderTargetViewD3D12> renderTargetView{ new RenderTargetViewD3D12(_device) };
+		std::shared_ptr<RenderTargetViewD3D12> renderTargetView{ std::make_shared<RenderTargetViewD3D12>(_device) };
 
 		if (renderTargetView->Init())
-		//{
-		//	return renderTargetView;
+		{
+			return renderTargetView;
+		}
 
-		//}
-		_device.GetDevice()->CreateRenderTargetView(
-			_resource.Get(),
-			&rtvDesc,
-			_device.GetRtvDescriptorHeap().AllocateHeapSlot()); // @TODO: D3D12_CPU_DESCRIPTOR_HANDLEを指定する必要がある。DescriptorHeapD3D12から取得する必要がある。
-
-		return false;
+		return nullptr;
 	}
 }
 

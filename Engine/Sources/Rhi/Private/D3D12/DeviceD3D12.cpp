@@ -48,6 +48,11 @@ namespace zen
 	{
 	}
 
+	CommandListD3D12* DeviceD3D12::RentCommandList()
+	{
+		return nullptr;
+	}
+
 	TRefCountPtr<TextureD3D12> DeviceD3D12::CreateTextureForSwapChain(ID3D12Resource* swapChainResource) const
 	{
 		const D3D12_RESOURCE_DESC resourceDesc{ swapChainResource->GetDesc() };
@@ -61,6 +66,17 @@ namespace zen
 			.numSamples = static_cast<uint8_t>(resourceDesc.SampleDesc.Count),
 			.dimension = ToTextureDimension(resourceDesc.Dimension),
 		};
+
+		TextureD3D12* texture{};
+
+		const D3D12_RENDER_TARGET_VIEW_DESC rtvDesc
+		{
+			.Format = resourceDesc.Format,
+			.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D,
+			.Texture2D{.MipSlice = 0 }
+		};
+
+		texture->EmplaceRtv(rtvDesc, 0);
 
 		// D3D12_RESOURCE_STATE_PRESENT
 		//swapChainResource->SetName(L"SwapChain BackBuffer 0");
@@ -87,6 +103,14 @@ namespace zen
 		, _commandListType{ commandListType }
 	{
 		device.GetDevice()->CreateCommandAllocator(commandListType, IID_PPV_ARGS(_commandAllocator.GetInitAddress()));
+	}
+
+	ID3D12CommandAllocator* CommandAllocatorPool::ObtainAllocator(uint64_t completedFenceValue)
+	{
+		std::lock_guard<std::mutex> lock{ _allocatorMutex };
+
+		ID3D12CommandAllocator* allocator{ nullptr };
+		return allocator;
 	}
 }
 
