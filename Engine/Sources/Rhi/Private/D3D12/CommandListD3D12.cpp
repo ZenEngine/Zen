@@ -3,6 +3,7 @@
 #include "TextureD3D12.h"
 #include "ViewsD3D12.h"
 #include <d3d12.h>
+#include <dxgi1_4.h>
 #include <algorithm>
 
 namespace zen
@@ -15,7 +16,7 @@ namespace zen
 			D3D12_RENDER_PASS_ENDING_ACCESS_TYPE    end;
 		};
 
-		inline constexpr RenderPassAccessTypePairD3D12 ToNative(RenderTargetAction action)
+		inline constexpr RenderPassAccessTypePairD3D12 ToD3D12RenderPassAccessType(RenderTargetAction action)
 		{
 			switch (action)
 			{
@@ -23,15 +24,67 @@ namespace zen
 				return RenderPassAccessTypePairD3D12{ .begin = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_DISCARD, .end = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_DISCARD };
 			case RenderTargetAction::Clear_Store:
 				return RenderPassAccessTypePairD3D12{ .begin = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR, .end = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE };
-			default:
-				return RenderPassAccessTypePairD3D12{ .begin = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_DISCARD, .end = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_DISCARD };
+			case RenderTargetAction::Load_Store:
+				return RenderPassAccessTypePairD3D12{ .begin = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE, .end = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE };
+			case RenderTargetAction::Clear_DontStore:
+				return RenderPassAccessTypePairD3D12{ .begin = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR,.end = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_DISCARD };
+			case RenderTargetAction::Load_DontStore:
+				return RenderPassAccessTypePairD3D12{ .begin = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE, .end = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_DISCARD };
+			case RenderTargetAction::Clear_Resolve:
+				return RenderPassAccessTypePairD3D12{ .begin = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR, .end = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_RESOLVE };
+			case RenderTargetAction::Load_Resolve:
+				return RenderPassAccessTypePairD3D12{ .begin = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE, .end = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_RESOLVE };
 			}
+			return RenderPassAccessTypePairD3D12{ .begin = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_DISCARD, .end = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_DISCARD };
 		}
 
 		// @TODO
 		inline constexpr D3D12_BARRIER_LAYOUT ToNative(AccessType accessType)
 		{
 			return D3D12_BARRIER_LAYOUT_PRESENT;
+		}
+		
+		inline D3D12_CLEAR_VALUE ToD3D12ClearValue(DXGI_FORMAT dxgiFormat, const LinearColor& color)
+		{
+			return D3D12_CLEAR_VALUE
+			{
+				.Format = dxgiFormat,
+				.Color = { color.GetR(), color.GetG(), color.GetB(), color.GetA() }
+			};
+		}
+
+		inline constexpr D3D12_RENDER_PASS_RENDER_TARGET_DESC ToD3D12RenderPassRenderTargetDesc(const RenderPassInfo::ColorAttachment& colorAttachment)
+		{
+			const RenderPassAccessTypePairD3D12 accessTypes{ ToD3D12RenderPassAccessType(colorAttachment.action) };
+			if (colorAttachment.texture)
+			{
+				RenderTargetViewD3D12* rtv = ResourceCast(colorAttachment.texture)->GetRenderTargetView(colorAttachment.mipLevel, colorAttachment.arraySliceIndex);
+				if (rtv)
+				{
+					return D3D12_RENDER_PASS_RENDER_TARGET_DESC
+					{
+						.cpuDescriptor = rtv->GetOfflineCpuHandle(),
+						.BeginningAccess =
+						{
+							.Type = accessTypes.begin,
+							.Clear =
+							{
+								.ClearValue = ToD3D12ClearValue(rtv->GetD3D12Desc().Format, colorAttachment.clearColor),
+							}
+						},
+						.EndingAccess =
+						{
+							.Type = accessTypes.end,
+						}
+					};
+				}
+			}
+			return {};
+		}
+
+		inline constexpr D3D12_RENDER_PASS_DEPTH_STENCIL_DESC ToD3D12RenderPassDepthStencikDesc()
+		{
+			return D3D12_RENDER_PASS_DEPTH_STENCIL_DESC{};
 		}
 	}
 
@@ -48,14 +101,13 @@ namespace zen
 
 	void CommandListD3D12::BeginRenderPass(const RenderPassInfo& renderPassInfo)
 	{
-		D3D12_RENDER_PASS_RENDER_TARGET_DESC renderTargets[MaxSimultaneousRenderTargets]{};
-		const uint32_t numRenderTargets{ (std::min)(static_cast<uint32_t>(renderPassInfo.colorRenderTargets.size()), MaxSimultaneousRenderTargets) };
+		D3D12_RENDER_PASS_RENDER_TARGET_DESC renderTargets[MaxSimultaneousRenderTargets];
+		const uint32_t numRenderTargets{ (std::min)(renderPassInfo.numColorRenderTargets, MaxSimultaneousRenderTargets)};
 		for (uint32_t i = 0; i < numRenderTargets; ++i)
 		{
-			//renderTargets[i].cpuDescriptor = ResourceCast(renderPassInfo.colorRenderTargets[i].texture)->GetRenderTargetView(0);
+			renderTargets[i] = ToD3D12RenderPassRenderTargetDesc(renderPassInfo.colorRenderTargets[i]);
 		}
-		D3D12_RENDER_PASS_DEPTH_STENCIL_DESC depthStencil{};
-		_commandList->BeginRenderPass(numRenderTargets, renderTargets, &depthStencil, D3D12_RENDER_PASS_FLAGS::D3D12_RENDER_PASS_FLAG_NONE);
+		_commandList->BeginRenderPass(numRenderTargets, renderTargets, nullptr, D3D12_RENDER_PASS_FLAGS::D3D12_RENDER_PASS_FLAG_NONE);
 	}
 
 	void CommandListD3D12::EndRenderPass()

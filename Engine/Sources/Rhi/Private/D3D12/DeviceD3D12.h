@@ -87,7 +87,8 @@ namespace zen
 
 		ID3D12Device* GetDevice() const noexcept { return _device.Get(); }
 
-		bool CreateCommandList();
+		bool CreateCommandList(CommandList** commandList);
+		bool CreateTimelineSemaphore(TimelineSemaphore** semaphore);
 
 		/** コマンドリストをプールから取得します。 */
 		CommandListD3D12* RentCommandList();

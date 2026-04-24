@@ -29,7 +29,7 @@ namespace zen
 		commandQueue.GetNativeCommandQueue()->Signal(_fence.Get(), fenceValue);
 	}
 
-	void FenceD3D12::CpuWait(uint64_t fenceValue)
+	void FenceD3D12::WaitOnCpu(uint64_t fenceValue)
 	{
 		if (_fence->GetCompletedValue() < fenceValue)
 		{

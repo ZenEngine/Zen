@@ -15,11 +15,11 @@ namespace zen
 		_renderTargetViews[index]->Init();
 	}
 
-	RenderTargetViewD3D12* TextureD3D12::GetRenderTargetView(int32_t arraySliceIndex) const
+	RenderTargetViewD3D12* TextureD3D12::GetRenderTargetView(uint8_t mipLevel, int32_t /*arraySliceIndex*/) const
 	{
-		if (arraySliceIndex < _renderTargetViews.size())
+		if (mipLevel < _renderTargetViews.size())
 		{
-			return _renderTargetViews[arraySliceIndex].get();
+			return _renderTargetViews[mipLevel].get();
 		}
 		return nullptr;
 	}

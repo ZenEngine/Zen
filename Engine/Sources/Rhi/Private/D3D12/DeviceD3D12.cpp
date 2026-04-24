@@ -2,6 +2,7 @@
 #include "TextureD3D12.h"
 #include "AdapterD3D12.h"
 #include "CommandListD3D12.h"
+#include "FenceD3D12.h"
 #include <dxgi1_6.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Containers/InplaceVector.h>
@@ -64,8 +65,19 @@ namespace zen
 	{
 	}
 
-	bool DeviceD3D12::CreateCommandList()
+	bool DeviceD3D12::CreateCommandList(CommandList** commandList)
 	{
+		return false;
+	}
+
+	bool DeviceD3D12::CreateTimelineSemaphore(TimelineSemaphore** semaphore)
+	{
+		FenceD3D12* instance{ new FenceD3D12(*this) };
+		if (semaphore)
+		{
+			*semaphore = instance;
+			return true;
+		}
 		return false;
 	}
 

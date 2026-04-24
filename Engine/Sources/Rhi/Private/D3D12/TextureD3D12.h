@@ -35,7 +35,7 @@ namespace zen
 
 		void EmplaceRtv(const D3D12_RENDER_TARGET_VIEW_DESC& rtvDesc, int32_t index);
 
-		RenderTargetViewD3D12* GetRenderTargetView(int32_t arraySliceIndex) const;
+		RenderTargetViewD3D12* GetRenderTargetView(uint8_t mipLevel, int32_t arraySliceIndex) const;
 		std::shared_ptr<RenderTargetViewD3D12> CreateRenderTargetView();
 
 	private:

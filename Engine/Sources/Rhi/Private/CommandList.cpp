@@ -2,6 +2,7 @@
 #include "D3D12/CommandListD3D12.h"
 #include "D3D12/TextureD3D12.h"
 #include "D3D12/DeviceD3D12.h"
+#include "D3D12/FenceD3D12.h"
 
 namespace zen
 {
@@ -10,9 +11,24 @@ namespace zen
 		ResourceCast(this)->ExecuteCommandLists(commandLists);
 	}
 
-	bool Device::CreateCommandList()
+	void CommandQueue::Signal(TimelineSemaphore* semaphore, uint64_t fenceValue)
 	{
-		return ResourceCast(this)->CreateCommandList();
+		ResourceCast(semaphore)->Signal(*ResourceCast(this), fenceValue);
+	}
+
+	bool Device::CreateCommandList(CommandList** commandList)
+	{
+		return ResourceCast(this)->CreateCommandList(commandList);
+	}
+
+	bool Device::CreateTimelineSemaphore(TimelineSemaphore** semaphore)
+	{
+		return ResourceCast(this)->CreateTimelineSemaphore(semaphore);
+	}
+
+	CommandQueue& Device::GetQueue()
+	{
+		return ResourceCast(this)->GetGraphicsQueue();
 	}
 
 	const TextureDesc& Texture::GetDesc() const
@@ -33,5 +49,10 @@ namespace zen
 	void CommandList::Close()
 	{
 		ResourceCast(this)->Close();
+	}
+
+	void TimelineSemaphore::WaitOnCpu(uint64_t fenceValue)
+	{
+		ResourceCast(this)->WaitOnCpu(fenceValue);
 	}
 }

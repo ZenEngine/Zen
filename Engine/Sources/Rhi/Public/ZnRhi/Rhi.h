@@ -1,9 +1,11 @@
 #pragma once
 #include <ZnCore/Misc/EnumBitFlags.h>
+#include <ZnCore/Math/Color.h>
 #include <span>
 #include <cstdint>
 #include <atomic>
 #include <type_traits>
+#include <optional>
 
 namespace zen
 {
@@ -187,6 +189,13 @@ namespace zen
 		virtual Device* GetDevice() const = 0;
 	};
 
+	class TimelineSemaphore
+	{
+	public:
+		virtual ~TimelineSemaphore() = default;
+		void WaitOnCpu(uint64_t fenceValue);
+	};
+
 	class DeviceResource
 	{
 	public:
@@ -228,53 +237,44 @@ namespace zen
 		Texture() = default;
 	};
 
-	class RenderTargetView final
+	class SwapChain
 	{
 	public:
-		RenderTargetView() = default;
-
-		explicit RenderTargetView(Texture* texture) 
-			: _texture{ texture }
-		{
-		}
-
-		Texture* GetTexture() const { return _texture; }
-
-	private:
-		Texture* _texture{ nullptr };
-	};
-
-	class DepthStencilView
-	{
-	public:
-
-	};
-
-	class ISwapChain
-	{
-	public:
-
+		virtual ~SwapChain() = default;
 	};
 
 
 	inline constexpr uint32_t MaxSimultaneousRenderTargets = 8;
 	struct RenderPassInfo final
 	{
-		struct ColorEntry final
+		struct ColorAttachment final
 		{
 			Texture* texture{ nullptr };
+			int32_t arraySliceIndex{ -1 };
+			uint8_t mipLevel{ 0 };
 			RenderTargetAction action{ RenderTargetAction::DontLoad_DontStore };
+			LinearColor clearColor{};
 		};
 
-		struct DepthStencilEntry final
+		struct DepthAttachment final
 		{
 			Texture* texture{ nullptr };
 			DepthStencilTargetAction action{ DepthStencilTargetAction::DontLoad_DontStore };
+			float clearDepth{ 1.0f };
 		};
 
-		std::span<const ColorEntry> colorRenderTargets{};
-		DepthStencilEntry depthStencilTarget{};
-		// ClearValueは現状もたない。Textureの方で必要に応じて用意する？
+		struct StencilAttachment final
+		{
+			Texture* texture{ nullptr };
+			DepthStencilTargetAction action{ DepthStencilTargetAction::DontLoad_DontStore };
+			uint8_t clearStencil{ 0 };
+		};
+
+		ColorAttachment colorRenderTargets[MaxSimultaneousRenderTargets];
+		uint32_t numColorRenderTargets{ 0 };
+
+		std::optional<DepthAttachment> depthTarget{};
+		std::optional<StencilAttachment> stencilTarget{};
 	};
 
 	class CommandList
@@ -291,13 +291,17 @@ namespace zen
 	public:
 		virtual ~CommandQueue() = default;
 		void ExecuteCommandLists(std::span<const CommandList*> commandLists);
+		void Signal(TimelineSemaphore* semaphore, uint64_t fenceValue);
 	};
 
 	class Device
 	{
 	public:
 		virtual ~Device() = default;
-		bool CreateCommandList();
+		bool CreateCommandList(CommandList** commandList);
+		bool CreateTimelineSemaphore(TimelineSemaphore** semaphore);
+
+		CommandQueue& GetQueue();
 	};
 
 	struct InstanceDesc final

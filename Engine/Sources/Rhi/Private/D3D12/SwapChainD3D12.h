@@ -13,7 +13,7 @@ namespace zen
 	/***
 	* 排他フルスクリーンはサポートせず、ボーダーレスフルスクリーンのみを使用します。
 	*/
-	class SwapChainD3D12 final : ISwapChain
+	class SwapChainD3D12 final : SwapChain
 	{
 	public:
 		SwapChainD3D12(AdapterD3D12& adapter);
@@ -26,7 +26,7 @@ namespace zen
 		bool Resize(uint32_t width, uint32_t height);
 
 		void Present(uint32_t syncInterval);
-		IDXGISwapChain3* GetSwapChain() const { return _swapChain.Get(); }
+		IDXGISwapChain3* GetDxgiSwapChain() const { return _swapChain.Get(); }
 
 		TextureD3D12* GetCurrentBackBuffer() const
 		{
