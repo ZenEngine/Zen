@@ -47,7 +47,7 @@ namespace zen
 		std::mutex _allocatorMutex;
 	};
 
-	class CommandQueueD3D12 final : public ICommandQueue
+	class CommandQueueD3D12 final : public CommandQueue
 	{
 	public:
 		explicit CommandQueueD3D12(D3D12_COMMAND_LIST_TYPE commandListType);
@@ -55,7 +55,7 @@ namespace zen
 		CommandQueueD3D12(const CommandQueueD3D12&) = delete;
 		CommandQueueD3D12& operator=(const CommandQueueD3D12&) = delete;
 
-		void ExecuteCommandLists(uint32_t numCommandLists, ID3D12CommandList* const* ppCommandLists);
+		void ExecuteCommandLists(std::span<const CommandList*> commandLists);
 		ID3D12CommandAllocator* ObtainAllocator();
 
 		ID3D12CommandQueue* GetNativeCommandQueue() const { return _commandQueue.Get(); }
@@ -65,6 +65,11 @@ namespace zen
 		TRefCountPtr<ID3D12CommandQueue> _commandQueue{};
 
 		CommandAllocatorPool _allocatorPool;
+	};
+	template<>
+	struct ResourceTraits<CommandQueue>
+	{
+		using ConcreteType = CommandQueueD3D12;
 	};
 
 	class CommandQueueManagerD3D12 final
@@ -81,6 +86,8 @@ namespace zen
 		DeviceD3D12& operator=(const DeviceD3D12&) = delete;
 
 		ID3D12Device* GetDevice() const noexcept { return _device.Get(); }
+
+		bool CreateCommandList();
 
 		/** コマンドリストをプールから取得します。 */
 		CommandListD3D12* RentCommandList();
@@ -108,5 +115,11 @@ namespace zen
 		// QueueはDeviceが保持している実装が多い。ただO3DEでは、CommandQueueContextにまとめてある。
 		CommandQueueD3D12 _graphicsQueue;
 		CpuDescriptorHeapD3D12 _rtvDescriptorHeap;
+	};
+
+	template<>
+	struct ResourceTraits<Device>
+	{
+		using ConcreteType = DeviceD3D12;
 	};
 }

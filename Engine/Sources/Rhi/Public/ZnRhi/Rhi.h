@@ -69,6 +69,13 @@ namespace zen
 	enum class RenderTargetAction : uint8_t
 	{
 		DontLoad_DontStore = 0, // 読み込みも書き込みも行わない。GPUが最適化できるようにするためのオプション。
+		Clear_Store,
+		Load_Store,
+
+		Clear_DontStore,
+		Load_DontStore,
+		Clear_Resolve,
+		Load_Resolve,
 	};
 
 	enum class DepthStencilTargetAction : uint8_t
@@ -265,7 +272,7 @@ namespace zen
 			DepthStencilTargetAction action{ DepthStencilTargetAction::DontLoad_DontStore };
 		};
 
-		std::span<ColorEntry> colorRenderTargets{};
+		std::span<const ColorEntry> colorRenderTargets{};
 		DepthStencilEntry depthStencilTarget{};
 		// ClearValueは現状もたない。Textureの方で必要に応じて用意する？
 	};
@@ -279,16 +286,18 @@ namespace zen
 		void Close();
 	};
 
-	class ICommandQueue
+	class CommandQueue
 	{
 	public:
-		virtual ~ICommandQueue() = default;
+		virtual ~CommandQueue() = default;
+		void ExecuteCommandLists(std::span<const CommandList*> commandLists);
 	};
 
 	class Device
 	{
 	public:
 		virtual ~Device() = default;
+		bool CreateCommandList();
 	};
 
 	struct InstanceDesc final
@@ -310,6 +319,7 @@ namespace zen
 	};
 
 	template<typename RHIType, typename TReturnType = typename ResourceTraits<std::remove_const_t<RHIType>>::ConcreteType>
+		requires (!std::is_const_v<RHIType>)
 	static inline TReturnType* ResourceCast(RHIType* resource)
 	{
 		return static_cast<TReturnType*>(resource);

@@ -1,8 +1,11 @@
 #include "DeviceD3D12.h"
 #include "TextureD3D12.h"
 #include "AdapterD3D12.h"
+#include "CommandListD3D12.h"
 #include <dxgi1_6.h>
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Containers/InplaceVector.h>
+#include <ZnCore/NarrowCast.h>
 
 namespace zen
 {
@@ -31,9 +34,22 @@ namespace zen
 	{
 	}
 
-	void CommandQueueD3D12::ExecuteCommandLists(uint32_t numCommandLists, ID3D12CommandList* const* ppCommandLists)
+	void CommandQueueD3D12::ExecuteCommandLists(std::span<const CommandList*> commandLists)
 	{
-		_commandQueue->ExecuteCommandLists(numCommandLists, ppCommandLists);
+		InplaceVector<ID3D12CommandList*, 128> d3d12CommandLists;
+		for (const CommandList* const cmdList : commandLists)
+		{
+			const CommandListD3D12* const cmdListD3D12 = ResourceCast(cmdList);
+			if (cmdListD3D12)
+			{
+				d3d12CommandLists.push_back(cmdListD3D12->GetD3D12CommandList());
+			}
+			else
+			{
+				ZEN_ASSERT_NOENTRY();
+			}
+		}
+		_commandQueue->ExecuteCommandLists(NarrowCast<uint32_t>(d3d12CommandLists.size()), d3d12CommandLists.data());
 	}
 
 	ID3D12CommandAllocator* CommandQueueD3D12::ObtainAllocator()
@@ -46,6 +62,11 @@ namespace zen
 		, _graphicsQueue{ D3D12_COMMAND_LIST_TYPE_DIRECT }
 		, _rtvDescriptorHeap{ _device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 100, 0 }
 	{
+	}
+
+	bool DeviceD3D12::CreateCommandList()
+	{
+		return false;
 	}
 
 	CommandListD3D12* DeviceD3D12::RentCommandList()
