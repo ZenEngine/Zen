@@ -135,7 +135,7 @@ namespace zen
 		, _commandAllocator{ nullptr }
 		, _commandListType{ commandListType }
 	{
-		device.GetDevice()->CreateCommandAllocator(commandListType, IID_PPV_ARGS(_commandAllocator.GetInitAddress()));
+		device.GetD3D12Device()->CreateCommandAllocator(commandListType, IID_PPV_ARGS(_commandAllocator.GetInitAddress()));
 	}
 
 	ID3D12CommandAllocator* CommandAllocatorPool::ObtainAllocator(uint64_t completedFenceValue)

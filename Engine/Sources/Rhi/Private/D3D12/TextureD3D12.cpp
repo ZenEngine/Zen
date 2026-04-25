@@ -12,7 +12,7 @@ namespace zen
 	void TextureD3D12::EmplaceRtv(const D3D12_RENDER_TARGET_VIEW_DESC& rtvDesc, int32_t index)
 	{
 		_renderTargetViews[index] = std::make_shared<RenderTargetViewD3D12>(_device);
-		_renderTargetViews[index]->Init();
+		_renderTargetViews[index]->Init(_resource.Get());
 	}
 
 	RenderTargetViewD3D12* TextureD3D12::GetRenderTargetView(uint8_t mipLevel, int32_t /*arraySliceIndex*/) const

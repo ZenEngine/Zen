@@ -301,7 +301,7 @@ namespace zen
 		bool CreateCommandList(CommandList** commandList);
 		bool CreateTimelineSemaphore(TimelineSemaphore** semaphore);
 
-		CommandQueue& GetQueue();
+		CommandQueue& GetCommandQueue();
 	};
 
 	struct InstanceDesc final

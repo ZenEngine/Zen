@@ -11,9 +11,13 @@ namespace zen
 		D3D12_CPU_DESCRIPTOR_HANDLE GetOfflineCpuHandle() const { return _offlineCpuHandle; }
 
 	protected:
-		//ViewBaseD3D12(DeviceD3D12& device);
+		ViewBaseD3D12(DeviceD3D12& device)
+			: _device{ device }
+		{
+		}
 		virtual ~ViewBaseD3D12() = default;
 
+		DeviceD3D12& _device;
 		D3D12_CPU_DESCRIPTOR_HANDLE _offlineCpuHandle{};
 	};
 
@@ -24,6 +28,11 @@ namespace zen
 		const TDesc& GetD3D12Desc() const { return _d3d12Desc; }
 
 	protected:
+		TViewD3D12(DeviceD3D12& device)
+			: ViewBaseD3D12{ device }
+		{
+		}
+
 		TDesc _d3d12Desc{};
 	};
 
@@ -33,13 +42,11 @@ namespace zen
 	public:
 		RenderTargetViewD3D12(DeviceD3D12& device);
 
-		bool Init()
-		{
-			return false;
-		}
+		bool Init(ID3D12Resource* resource);
 	};
 
 	inline RenderTargetViewD3D12::RenderTargetViewD3D12(DeviceD3D12& device)
+		: TViewD3D12{ device }
 	{
 	}
 }

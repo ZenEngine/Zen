@@ -46,7 +46,7 @@ namespace zen
 		TRefCountPtr<IDXGISwapChain1> swapChain1{};
 
 		hr = factory->CreateSwapChainForHwnd(
-			device.GetGraphicsQueue().GetNativeCommandQueue(),
+			device.GetGraphicsQueue().GetD3D12CommandQueue(),
 			static_cast<HWND>(desc.windowHandle),
 			&swapChainDesc1,
 			nullptr,

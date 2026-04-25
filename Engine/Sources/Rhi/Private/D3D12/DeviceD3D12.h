@@ -58,7 +58,7 @@ namespace zen
 		void ExecuteCommandLists(std::span<const CommandList*> commandLists);
 		ID3D12CommandAllocator* ObtainAllocator();
 
-		ID3D12CommandQueue* GetNativeCommandQueue() const { return _commandQueue.Get(); }
+		ID3D12CommandQueue* GetD3D12CommandQueue() const { return _commandQueue.Get(); }
 
 	private:
 		D3D12_COMMAND_LIST_TYPE _commandListType{};
@@ -85,7 +85,7 @@ namespace zen
 		DeviceD3D12(const DeviceD3D12&) = delete;
 		DeviceD3D12& operator=(const DeviceD3D12&) = delete;
 
-		ID3D12Device* GetDevice() const noexcept { return _device.Get(); }
+		ID3D12Device* GetD3D12Device() const noexcept { return _device.Get(); }
 
 		bool CreateCommandList(CommandList** commandList);
 		bool CreateTimelineSemaphore(TimelineSemaphore** semaphore);

@@ -91,7 +91,7 @@ namespace zen
 	CommandListD3D12::CommandListD3D12(CommandAllocatorD3D12& commandAllocator)
 	{
 		DeviceD3D12& device{ commandAllocator.GetDevice() };
-		device.GetDevice()->CreateCommandList(
+		device.GetD3D12Device()->CreateCommandList(
 			0, 
 			commandAllocator.GetCommandListType(),
 			commandAllocator.GetCommandAllocator(),

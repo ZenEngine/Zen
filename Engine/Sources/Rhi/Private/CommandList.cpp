@@ -26,7 +26,7 @@ namespace zen
 		return ResourceCast(this)->CreateTimelineSemaphore(semaphore);
 	}
 
-	CommandQueue& Device::GetQueue()
+	CommandQueue& Device::GetCommandQueue()
 	{
 		return ResourceCast(this)->GetGraphicsQueue();
 	}
