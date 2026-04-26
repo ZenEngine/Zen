@@ -23,8 +23,7 @@ namespace Zen
             conf.SolutionFileName = $"[solution.Name]_[target.Platform]_{target.GraphicAPI}";
             conf.SolutionPath = @"[solution.SharpmakeCsPath]";
 
-            conf.AddProject<CoreProject>(target);
-            conf.AddProject<EngineProject>(target);
+            conf.AddProject<EntryProject>(target);
             conf.AddProject<ShaderToolProject>(target);
         }
     }

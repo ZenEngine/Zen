@@ -38,11 +38,17 @@ namespace zen
 			return RenderPassAccessTypePairD3D12{ .begin = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_DISCARD, .end = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_DISCARD };
 		}
 
-		// @TODO
-		inline constexpr D3D12_BARRIER_LAYOUT ToNative(AccessType accessType)
+		struct BarrierSyncAccessPairD3D12
 		{
-			return D3D12_BARRIER_LAYOUT_PRESENT;
+			D3D12_BARRIER_SYNC   sync;
+			D3D12_BARRIER_ACCESS access;
+		};
+
+		inline constexpr BarrierSyncAccessPairD3D12 ToD3D12BarrierAccess(MemoryAccess memoryAccess)
+		{
+			return {};
 		}
+
 		
 		inline D3D12_CLEAR_VALUE ToD3D12ClearValue(DXGI_FORMAT dxgiFormat, const LinearColor& color)
 		{
@@ -120,12 +126,17 @@ namespace zen
 		_commandList->Close();
 	}
 
-	void CommandListD3D12::Transition()
+	void CommandListD3D12::PipelineBarrier(MemoryAccess before, MemoryAccess after)
 	{
-		D3D12_TEXTURE_BARRIER barrier
-		{
+		const BarrierSyncAccessPairD3D12 beforeSyncAccessPair{ ToD3D12BarrierAccess(before) };
+		const BarrierSyncAccessPairD3D12 afterSyncAccessPair{ ToD3D12BarrierAccess(after) };
 
+		const D3D12_TEXTURE_BARRIER d3d12Barrier
+		{
 		};
+
+		// D3D12_BARRIER_GROUP
+		//_commandList->Barrier(0, &barrier);
 	}
 }
 

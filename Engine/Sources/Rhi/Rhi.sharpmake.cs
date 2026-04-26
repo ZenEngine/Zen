@@ -32,6 +32,9 @@ namespace Zen
 
             conf.AddPublicDependency<AgilitySDKProject>(target);
             conf.AddPublicDependency<PixProject>(target);
+            conf.LibraryFiles.Add("d3d12.lib");
+            conf.LibraryFiles.Add("dxgi.lib");
+            conf.LibraryFiles.Add("dxguid.lib");
         }
     }
 }

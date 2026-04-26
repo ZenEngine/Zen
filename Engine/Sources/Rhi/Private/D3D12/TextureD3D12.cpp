@@ -35,7 +35,7 @@ namespace zen
 
 		std::shared_ptr<RenderTargetViewD3D12> renderTargetView{ std::make_shared<RenderTargetViewD3D12>(_device) };
 
-		if (renderTargetView->Init())
+		if (renderTargetView->Init(_resource.Get()))
 		{
 			return renderTargetView;
 		}

@@ -10,8 +10,6 @@
 namespace zen
 {
 	class Device;
-	class RenderTargetView;
-	class DepthStencilView;
 
 	// sRGBなどをTextureFormatに追加するかどうかは、サンプラーの方でsRGB対応のものを用意するなどして、サンプル側で対応することもできると思います。
 	enum class TextureFormat : uint8_t
@@ -52,17 +50,23 @@ namespace zen
 		Count
 	};
 
+	/**
+	* AccessとStageを統合したEnum
+	*/
+	enum class MemoryAccess : uint32_t
+	{
+		Undefined = 0,
+		VertexShading = 0x04,
+		PixelShading = 0x08,
+		RenderTarget = 0x010,
+		ComputeShading = 0x20,
+		Copy = 0x40,
+	};
+
 	enum class RhiValidationLevel : uint8_t
 	{
 		Full,
 		Disabled
-	};
-
-	enum class AccessType : uint32_t
-	{
-		Undefined = 0,
-		RenderTarget,
-		Present,
 	};
 
 	/** 
@@ -283,6 +287,7 @@ namespace zen
 		virtual ~CommandList() = default;
 		void BeginRenderPass(const RenderPassInfo& renderPassInfo);
 		void EndRenderPass();
+		void PipelineBarrier(MemoryAccess before, MemoryAccess after);
 		void Close();
 	};
 

@@ -3,7 +3,7 @@
 
 namespace zen
 {
-	class ISwapChain;
+	class SwapChain;
 
 	/**
 	* OSのウィンドウとRHIのスワップチェーンを管理するクラス。
@@ -13,6 +13,6 @@ namespace zen
 	public:
 
 	private:
-		//TRefCountPtr<ISwapChain> _swapChain{};
+		TRefCountPtr<SwapChain> _swapChain{};
 	};
 }

@@ -1,5 +1,5 @@
 #pragma once
-#include <ZnMinimalCore/PlatformInstant.h>
+#include <ZnCore/Hal/PlatformInstant.h>
 #include <chrono>
 #include <cstdint>
 

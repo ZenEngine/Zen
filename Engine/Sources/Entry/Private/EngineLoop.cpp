@@ -13,5 +13,7 @@ namespace zen
 	void EngineLoop::Tick()
 	{
 		// OSのPumpMessageを実行。
+
+		// 描画処理を実行。
 	}
 }

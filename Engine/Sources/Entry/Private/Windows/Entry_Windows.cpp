@@ -1,5 +1,4 @@
-#if ZEN_PLATFORM_WINDOWS
-#include "Launcher.h"
+#include "../Launcher.h"
 #include <Windows.h>
 
 int WINAPI wWinMain(
@@ -10,4 +9,3 @@ int WINAPI wWinMain(
 {
 	return zen::MainRun();
 }
-#endif

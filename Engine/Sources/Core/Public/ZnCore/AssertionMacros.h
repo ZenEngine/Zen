@@ -1,6 +1,6 @@
 #pragma once
 #include "BuildConfig.h"
-#include "Platform.h"
+#include <ZnCore/Hal/Platform.h>
 
 #if ZEN_ENABLE_ASSERT
 #include <cassert>

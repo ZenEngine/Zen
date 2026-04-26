@@ -1,6 +1,6 @@
-﻿#pragma once
-#include <ZnCore/PlatformProcess.h>
-#include <ZnCore/Platform.h>
+#pragma once
+#include <ZnCore/Hal/PlatformProcess.h>
+#include <ZnCore/Hal/Platform.h>
 #include <ZnCore/Duration.h>
 
 #if ZEN_CPU_ARCH_X64

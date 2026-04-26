@@ -46,6 +46,11 @@ namespace zen
 		ResourceCast(this)->EndRenderPass();
 	}
 
+	void CommandList::PipelineBarrier(MemoryAccess before, MemoryAccess after)
+	{
+		ResourceCast(this)->PipelineBarrier(before, after);
+	}
+
 	void CommandList::Close()
 	{
 		ResourceCast(this)->Close();

@@ -7,7 +7,7 @@ namespace Zen
         public AppCoreProject()
         {
             AddTargets(CommonTarget.GetDefaultTargets());
-            Name = "Core";
+            Name = "AppCore";
         }
 
         public override void ConfigureAll(Configuration conf, CommonTarget target)
@@ -17,6 +17,7 @@ namespace Zen
             conf.SolutionFolder = "Engine";
             conf.Output = Configuration.OutputType.Lib;
 
+            conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
 
             conf.AddPublicDependency<CoreProject>(target);
         }

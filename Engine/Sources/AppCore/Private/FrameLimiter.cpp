@@ -1,6 +1,6 @@
 #include <ZnAppCore/FrameLimiter.h>
-#include <ZnMinimalCore/PlatformProcess.h>
-#include <ZnMinimalCore/AssertionMacros.h>
+#include <ZnCore/Hal/PlatformProcess.h>
+#include <ZnCore/AssertionMacros.h>
 
 
 namespace zen

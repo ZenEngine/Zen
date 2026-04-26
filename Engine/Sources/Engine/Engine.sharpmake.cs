@@ -19,7 +19,7 @@ namespace Zen
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
 
-            conf.AddPublicDependency<RhiProject>(target);
+            conf.AddPublicDependency<RendererProject>(target);
         }
     }
 }

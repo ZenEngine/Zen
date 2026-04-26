@@ -2,8 +2,8 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Memory/RefCountPtr.h>
 
-struct ID3D12GraphicsCommandList4;
-using ID3D12GraphicsCommandListX = ID3D12GraphicsCommandList4;
+struct ID3D12GraphicsCommandList7;
+using ID3D12GraphicsCommandListX = ID3D12GraphicsCommandList7;
 
 namespace zen
 {
@@ -18,7 +18,7 @@ namespace zen
 		void BeginRenderPass(const RenderPassInfo& renderPassInfo);
 		void EndRenderPass();
 		void Close();
-		void Transition();
+		void PipelineBarrier(MemoryAccess before, MemoryAccess after);
 
 		ID3D12GraphicsCommandListX* GetD3D12CommandList() const { return _commandList.Get(); }
 	private:

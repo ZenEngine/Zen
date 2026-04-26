@@ -1,5 +1,5 @@
 #pragma once
-#include <ZnMinimalCore/CoreTypes.h>
+#include <ZnCore/CoreTypes.h>
 
 namespace zen
 {
