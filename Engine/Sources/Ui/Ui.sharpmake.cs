@@ -18,6 +18,11 @@ namespace Zen
             conf.Output = Configuration.OutputType.Lib;
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
+
+            conf.AddPrivateDependency<RhiProject>(target);
+
+            // これおかしいかも？
+            conf.AddPrivateDependency<AppCoreProject>(target);
         }
     }
 }

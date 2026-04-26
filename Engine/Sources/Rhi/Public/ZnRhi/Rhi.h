@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <ZnCore/Misc/EnumBitFlags.h>
 #include <ZnCore/Math/Color.h>
 #include <span>
@@ -317,6 +317,7 @@ namespace zen::rhi
 	{
 	public:
 		virtual ~Instance() = default;
+		bool CreateDevice(Device** device);
 	};
 
 	Instance* CreateInstance(const InstanceDesc& desc);

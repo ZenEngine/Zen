@@ -32,12 +32,13 @@ namespace zen
 		_deferredMessages.emplace_back(hWnd, message, wParam, lParam);
     }
 
-    WindowsApplication* WindowsApplication::CreateApplication()
+    std::unique_ptr<WindowsApplication> WindowsApplication::CreateApplication()
     {
         const HINSTANCE hInstance{ ::GetModuleHandleW(nullptr) };
         HICON iconHandle { reinterpret_cast<HICON>(::LoadImageW(nullptr, IDI_APPLICATION, IMAGE_ICON, 0, 0, LR_DEFAULTSIZE)) };
-		currentApplication = new WindowsApplication(hInstance, iconHandle);
-        return currentApplication;
+        WindowsApplication* app = new WindowsApplication(hInstance, iconHandle);
+		currentApplication = app;
+        return std::unique_ptr<WindowsApplication>(app);
     }
 
     std::shared_ptr<PlatformBaseWindow> WindowsApplication::MakeWindow(const WindowCreateInfo& createInfo)

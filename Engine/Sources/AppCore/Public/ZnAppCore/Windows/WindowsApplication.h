@@ -3,6 +3,7 @@
 #include <Windows.h>
 #include <vector>
 
+
 namespace zen
 {
     class WindowsWindow;
@@ -26,7 +27,7 @@ namespace zen
     class WindowsApplication final : public PlatformBaseApplication
     {
     public:
-        static WindowsApplication* CreateApplication();
+        static std::unique_ptr<WindowsApplication> CreateApplication();
 
         std::shared_ptr<PlatformBaseWindow> MakeWindow(const WindowCreateInfo& createInfo) override;
 

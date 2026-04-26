@@ -7,6 +7,7 @@ namespace zen
 {
 	void EngineLoop::PreInit()
 	{
+		UiApplication::Create();
 		// Rhiの初期化を行う。
 		std::unique_ptr<rhi::Instance> instance{ rhi::CreateInstance({}) };
 	}
@@ -16,7 +17,7 @@ namespace zen
 		// OSのPumpMessageを実行。
 
 		// 描画処理を実行。
-		UiApplication::GetInstance().Tick();
+		UiApplication::GetInstance()->Tick();
 
 		++_frameCount;
 

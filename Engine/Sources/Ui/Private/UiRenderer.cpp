@@ -1,10 +1,19 @@
 #include "UiRenderer.h"
+#include <ZnUi/UiWindow.h>
+#include <ZnRhi/Rhi.h>
 
 namespace zen
 {
 	void UiRenderer::CreateViewport(UiWindow& window)
 	{
 		// UiWindowからSwapChainを作成する。
+		//rhi::SwapChainDesc swapChainDesc
+		//{
+		//	.width = window.GetWidth(),
+		//	.height = window.GetHeight(),
+		//	.format = rhi::TextureFormat::B8G8R8A8,
+		//	.windowHandle = window.Get
+		//};
 	}
 
 	void UiRenderer::DrawWindows()

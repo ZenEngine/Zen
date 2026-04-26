@@ -21,7 +21,6 @@ namespace Zen
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
 
-            conf.AddPrivateDependency<RhiProject>(target);
             conf.AddPrivateDependency<AppCoreProject>(target);
             conf.AddPrivateDependency<EngineProject>(target);
             conf.AddPrivateDependency<UiProject>(target);
