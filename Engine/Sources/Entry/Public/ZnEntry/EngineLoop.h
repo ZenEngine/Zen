@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 
 namespace zen
 {
@@ -7,5 +8,8 @@ namespace zen
 	public:
 		void PreInit();
 		void Tick();
+
+	private:
+		uint64_t _frameCount{ 0 };
 	};
 }

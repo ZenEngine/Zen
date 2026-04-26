@@ -1,5 +1,6 @@
 #include <ZnEntry/EngineLoop.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnUi/UiApplication.h>
 #include <memory>
 
 namespace zen
@@ -15,5 +16,8 @@ namespace zen
 		// OSのPumpMessageを実行。
 
 		// 描画処理を実行。
+		UiApplication::GetInstance().Tick();
+
+		++_frameCount;
 	}
 }

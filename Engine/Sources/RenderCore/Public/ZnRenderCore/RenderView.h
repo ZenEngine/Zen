@@ -2,7 +2,7 @@
 
 namespace zen
 {
-	class RenderView final
+	class FrameScheduler final
 	{
 	public:
 		

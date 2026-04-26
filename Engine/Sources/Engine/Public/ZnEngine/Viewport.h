@@ -7,6 +7,7 @@ namespace zen
 
 	/**
 	* OSのウィンドウとRHIのスワップチェーンを管理するクラス。
+	* O3DEのViewportContextに相当する。
 	*/
 	class Viewport
 	{
