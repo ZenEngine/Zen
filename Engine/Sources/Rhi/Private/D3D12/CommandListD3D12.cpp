@@ -1,4 +1,4 @@
-#include "CommandListD3D12.h"
+﻿#include "CommandListD3D12.h"
 #include "DeviceD3D12.h"
 #include "TextureD3D12.h"
 #include "ViewsD3D12.h"
@@ -6,7 +6,7 @@
 #include <dxgi1_4.h>
 #include <algorithm>
 
-namespace zen
+namespace zen::rhi
 {
 	namespace
 	{

@@ -2,7 +2,7 @@
 #include "DeviceD3D12.h"
 #include <ZnCore/AssertionMacros.h>
 
-namespace zen
+namespace zen::rhi
 {
 	CpuDescriptorHeapD3D12::CpuDescriptorHeapD3D12(ID3D12Device* device, D3D12_DESCRIPTOR_HEAP_TYPE heapType, uint32_t numDescriptors, uint32_t nodeMask)
 		: _device{ device }

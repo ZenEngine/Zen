@@ -1,10 +1,10 @@
-#include <ZnRhi/Rhi.h>
+﻿#include <ZnRhi/Rhi.h>
 #include "D3D12/CommandListD3D12.h"
 #include "D3D12/TextureD3D12.h"
 #include "D3D12/DeviceD3D12.h"
 #include "D3D12/FenceD3D12.h"
 
-namespace zen
+namespace zen::rhi
 {
 	void CommandQueue::ExecuteCommandLists(std::span<const CommandList*> commandLists)
 	{

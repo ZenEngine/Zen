@@ -1,4 +1,4 @@
-#include "SwapChainD3D12.h"
+﻿#include "SwapChainD3D12.h"
 #include "AdapterD3D12.h"
 #include "DeviceD3D12.h"
 #include "TextureD3D12.h"
@@ -7,7 +7,7 @@
 #include <d3d12.h>
 #include <dxgi1_6.h>
 
-namespace zen
+namespace zen::rhi
 {
 	SwapChainD3D12::SwapChainD3D12(AdapterD3D12& adapter)
 		: _adapter{ adapter }

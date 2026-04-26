@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <ZnRhi/Rhi.h>
 #include "DescriptorHeapD3D12.h"
 #include <ZnCore/Memory/RefCountPtr.h>
@@ -8,7 +8,7 @@
 
 struct ID3D12Device;
 
-namespace zen
+namespace zen::rhi
 {
 	class RenderTargetViewD3D12;
 	class TextureD3D12;

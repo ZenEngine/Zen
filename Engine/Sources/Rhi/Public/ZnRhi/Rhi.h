@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <ZnCore/Misc/EnumBitFlags.h>
 #include <ZnCore/Math/Color.h>
 #include <span>
@@ -7,7 +7,7 @@
 #include <type_traits>
 #include <optional>
 
-namespace zen
+namespace zen::rhi
 {
 	class Device;
 
@@ -313,13 +313,13 @@ namespace zen
 	{
 	};
 
-	class IInstance
+	class Instance
 	{
 	public:
-		virtual ~IInstance() = default;
+		virtual ~Instance() = default;
 	};
 
-	IInstance* CreateInstance(const InstanceDesc& desc);
+	Instance* CreateInstance(const InstanceDesc& desc);
 
 	template<typename T>
 	struct ResourceTraits 

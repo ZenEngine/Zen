@@ -1,7 +1,8 @@
-#pragma once
+﻿#pragma once
 #include <ZnRhi/Rhi.h>
 #include <dxgi.h>
-namespace zen
+
+namespace zen::rhi
 {
 	namespace DxgiUtils
 	{

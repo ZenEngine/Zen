@@ -1,11 +1,11 @@
-#pragma once
+﻿#pragma once
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Memory/RefCountPtr.h>
 
 struct ID3D12GraphicsCommandList7;
 using ID3D12GraphicsCommandListX = ID3D12GraphicsCommandList7;
 
-namespace zen
+namespace zen::rhi
 {
 	class CommandAllocatorD3D12;
 	class CommandListD3D12 final : public CommandList

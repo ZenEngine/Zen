@@ -1,7 +1,7 @@
-#include "ViewsD3D12.h"
+﻿#include "ViewsD3D12.h"
 #include "DeviceD3D12.h"
 
-namespace zen
+namespace zen::rhi
 {
 	bool RenderTargetViewD3D12::Init(ID3D12Resource* resource)
 	{

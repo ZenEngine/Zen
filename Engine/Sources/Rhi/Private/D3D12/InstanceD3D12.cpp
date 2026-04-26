@@ -1,4 +1,4 @@
-#include "InstanceD3D12.h"
+﻿#include "InstanceD3D12.h"
 #include <ZnCore/AssertionMacros.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -7,7 +7,7 @@ extern "C" { __declspec(dllexport) extern const UINT D3D12SDKVersion = 619; }
 // AgilitySDK.sharpmake.csのAgilitySDKProject.D3D12SDKPathと一致させること。
 extern "C" { __declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\"; }
 
-namespace zen
+namespace zen::rhi
 {
 	namespace 
 	{
@@ -92,7 +92,7 @@ namespace zen
 		return true;
 	}
 
-	IInstance* CreateInstance(const InstanceDesc& desc)
+	Instance* CreateInstance(const InstanceDesc& desc)
 	{
 		InstanceD3D12* instance{ new InstanceD3D12() };
 		instance->Init();

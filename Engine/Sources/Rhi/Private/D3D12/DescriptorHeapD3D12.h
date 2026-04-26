@@ -5,7 +5,7 @@
 #include <list>
 #include <deque>
 
-namespace zen
+namespace zen::rhi
 {
 	class DeviceD3D12;
 

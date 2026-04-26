@@ -1,8 +1,8 @@
-#include "TextureD3D12.h"
+﻿#include "TextureD3D12.h"
 #include "DeviceD3D12.h"
 #include "ViewsD3D12.h"
 
-namespace zen
+namespace zen::rhi
 {
 	TextureD3D12::TextureD3D12(DeviceD3D12& device)
 		: _device{ device }

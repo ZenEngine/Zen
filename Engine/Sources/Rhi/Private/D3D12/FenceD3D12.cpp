@@ -1,8 +1,8 @@
-#include "FenceD3D12.h"
+﻿#include "FenceD3D12.h"
 #include "DeviceD3D12.h"
 #include <d3d12.h>
 
-namespace zen 
+namespace zen::rhi
 {
     FenceD3D12::FenceD3D12(DeviceD3D12& device)
     {

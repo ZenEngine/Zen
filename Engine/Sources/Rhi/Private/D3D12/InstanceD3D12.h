@@ -3,9 +3,9 @@
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <dxgi1_6.h>
 
-namespace zen
+namespace zen::rhi
 {
-	class InstanceD3D12 final : public IInstance
+	class InstanceD3D12 final : public Instance
 	{
 	public:
 		InstanceD3D12();

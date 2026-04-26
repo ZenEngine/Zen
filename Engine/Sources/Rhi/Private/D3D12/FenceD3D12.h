@@ -1,11 +1,11 @@
-#pragma once
+﻿#pragma once
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <ZnRhi/Rhi.h>
 #include <cstdint>
 #include <Windows.h> // @TODO: 削除。handleを前方宣言に変更する
 
 struct ID3D12Fence;
-namespace zen
+namespace zen::rhi
 {
 	class DeviceD3D12;
 	class CommandQueueD3D12;

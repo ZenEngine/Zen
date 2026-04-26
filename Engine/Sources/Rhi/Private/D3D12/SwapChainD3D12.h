@@ -1,10 +1,10 @@
-#pragma once 
+﻿#pragma once 
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <dxgi1_6.h>
 #include <vector>
 
-namespace zen
+namespace zen::rhi
 {
 	class AdapterD3D12;
 	class DeviceD3D12;
@@ -13,7 +13,7 @@ namespace zen
 	/***
 	* 排他フルスクリーンはサポートせず、ボーダーレスフルスクリーンのみを使用します。
 	*/
-	class SwapChainD3D12 final : SwapChain
+	class SwapChainD3D12 final : public SwapChain
 	{
 	public:
 		SwapChainD3D12(AdapterD3D12& adapter);

@@ -8,7 +8,7 @@ namespace zen
 	void EngineLoop::PreInit()
 	{
 		// Rhiの初期化を行う。
-		std::unique_ptr<IInstance> instance{ CreateInstance({}) };
+		std::unique_ptr<rhi::Instance> instance{ rhi::CreateInstance({}) };
 	}
 
 	void EngineLoop::Tick()
@@ -19,5 +19,9 @@ namespace zen
 		UiApplication::GetInstance().Tick();
 
 		++_frameCount;
+
+
+		// EndFrameRenderThread
+		// ここで同期しているっぽい？
 	}
 }

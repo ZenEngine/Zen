@@ -1,4 +1,4 @@
-#include "DeviceD3D12.h"
+﻿#include "DeviceD3D12.h"
 #include "TextureD3D12.h"
 #include "AdapterD3D12.h"
 #include "CommandListD3D12.h"
@@ -8,7 +8,7 @@
 #include <ZnCore/Containers/InplaceVector.h>
 #include <ZnCore/NarrowCast.h>
 
-namespace zen
+namespace zen::rhi
 {
 	namespace
 	{

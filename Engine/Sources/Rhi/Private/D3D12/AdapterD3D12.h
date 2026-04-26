@@ -1,8 +1,8 @@
-#pragma once
+﻿#pragma once
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <dxgi1_6.h>
 
-namespace zen
+namespace zen::rhi
 {
 	class InstanceD3D12;
 	class DeviceD3D12;
