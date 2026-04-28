@@ -1,5 +1,5 @@
 #include <ZnUi/UiApplication.h>
-#include <ZnUi/UiWindow.h>
+#include <ZnUi/Widgets/UiWindow.h>
 #include <ZnAppCore/Window.h>
 #include <ZnAppCore/Application.h>
 #include "UiRenderer.h"

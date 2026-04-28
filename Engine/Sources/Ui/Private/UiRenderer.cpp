@@ -1,5 +1,5 @@
 #include "UiRenderer.h"
-#include <ZnUi/UiWindow.h>
+#include <ZnUi/Widgets/UiWindow.h>
 #include <ZnRhi/Rhi.h>
 
 namespace zen

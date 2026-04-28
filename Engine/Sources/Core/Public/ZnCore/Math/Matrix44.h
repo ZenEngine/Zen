@@ -57,10 +57,10 @@ namespace zen
 
 	inline Matrix44f Matrix44f::PerspectiveInfiniteReverseRh(float fovyRadians, float aspectRatio, float nearPlane)
 	{
-		const float f = Math::Tan(0.5f * fovyRadians);
+		const float f = 1.0f / Math::Tan(0.5f * fovyRadians);
 		return Matrix44f
 		{
-			Simd::Set(f / (aspectRatio), 0.0f, 0.0f, 0.0f),
+			Simd::Set(f / aspectRatio, 0.0f, 0.0f, 0.0f),
 			Simd::Set(0.0f, f, 0.0f, 0.0f),
 			Simd::Set(0.0f, 0.0f, 0.0f, -1.0f),
 			Simd::Set(0.0f, 0.0f, nearPlane, 0.0f)

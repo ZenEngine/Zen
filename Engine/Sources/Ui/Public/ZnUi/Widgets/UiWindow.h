@@ -1,13 +1,19 @@
 #pragma once
+#include "UiSingleChildWidget.h"
 #include <memory>
 
 namespace zen
 {
 	class Window;
 	class PlatformBaseWindow;
-	class UiWindow
+
+	class UiWindow : public UiSingleChildWidget
 	{
 	public:
+		struct Arguments
+		{
+		};
+
 		void Show();
 
 		PlatformBaseWindow* GetPlatformWindow() const { return _platformWindow.get(); }
