@@ -413,6 +413,10 @@ namespace Sharpmake.Generators.VisualStudio
                     @"    <Reference Include=""[include]"" />
 ";
 
+                public static string ProjectFilesShaderFile =
+                @"      <ShaderModel Condition=""'$(Configuration)|$(Platform)'=='[conf.Name]|[platformName]'"">-6_3</ShaderModel>
+";
+
                 public static string ReferenceByName =
 @"    <Reference Include=""[include]"">
       <Private>[private]</Private>
