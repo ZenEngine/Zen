@@ -1,4 +1,4 @@
-// Copyright (c) Ubisoft. All Rights Reserved.
+﻿// Copyright (c) Ubisoft. All Rights Reserved.
 // Licensed under the Apache 2.0 License. See LICENSE.md in the project root for license information.
 
 using System;
@@ -173,6 +173,9 @@ namespace Sharpmake
 
         public Strings NoneFilesCopyIfNewer = new Strings();
         public Strings NoneExtensionsCopyIfNewer = new Strings();
+
+        public Strings ShaderFiles = new Strings();
+        public Strings ShaderFilesExtensions = new Strings(".hlsl");
 
         // .Net builds support protofiles, https://docs.microsoft.com/en-us/aspnet/core/grpc/dotnet-grpc?view=aspnetcore-5.0
         public Strings ProtoFiles = new Strings();
@@ -908,7 +911,8 @@ namespace Sharpmake
                 NatvisFilesExtensions,
                 NoneExtensions,
                 NoneExtensionsCopyIfNewer,
-                ProtoExtensions
+                ProtoExtensions,
+                ShaderFiles
             };
 
             // The code below does an expensive glob to get source files, which when generating the
@@ -959,6 +963,7 @@ namespace Sharpmake
                     AddMatchExtensionFiles(additionalFiles, NoneFiles, NoneExtensions);
                     AddMatchExtensionFiles(additionalFiles, NoneFilesCopyIfNewer, NoneExtensionsCopyIfNewer);
                     AddMatchExtensionFiles(additionalFiles, ProtoFiles, ProtoExtensions);
+                    AddMatchExtensionFiles(additionalFiles, ShaderFiles, ShaderFilesExtensions);
                 }
 
                 // Apply Filters 

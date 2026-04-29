@@ -276,6 +276,9 @@ namespace Sharpmake.Generators.VisualStudio
                 @"    <None Include=""[file.FilePath]"" />
 ";
 
+                public static string ProjectFilesShaderBegin =
+                @"    <DXCTask Include=""[file.FilePath]""";
+
                 public static string ProjectFilesCustomSourceBegin =
                 @"    <[type] Include=""[file.FilePath]""";
 
@@ -318,6 +321,10 @@ namespace Sharpmake.Generators.VisualStudio
 ";
                 public static string ProjectFilesSourceEnd =
                 @" />
+";
+
+                public static string ProjectFilesShaderEnd =
+                @"    </DXCTask>
 ";
 
                 public static string ProjectFilesCustomSourceEnd =
