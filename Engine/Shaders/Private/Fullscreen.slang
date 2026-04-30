@@ -10,7 +10,8 @@ struct VSOutput
     float2 uv : TEXCOORD0;
 };
 
-VSOutput main(VSInput input)
+[shader("vertex")]
+VSOutput vertexMain(VSInput input)
 {
     VSOutput output;
     output.position = float4(input.pos, 0.0, 1.0);

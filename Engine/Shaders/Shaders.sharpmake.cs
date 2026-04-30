@@ -11,7 +11,7 @@ namespace Zen
             AddTargets(CommonTarget.GetDefaultTargets());
             Name = "Shaders";
 
-            ExtensionBuildTools[ShaderFileExtension] = "DXCTask";
+            ExtensionBuildTools[ShaderFileExtension] = "ZSCTask";
             SourceFilesExtensions.Add(ShaderFileExtension);
             SourceFilesExtensions.Add(".slangh");
 
