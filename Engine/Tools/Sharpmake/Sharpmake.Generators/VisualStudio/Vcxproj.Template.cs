@@ -414,7 +414,7 @@ namespace Sharpmake.Generators.VisualStudio
 ";
 
                 public static string ProjectFilesShaderFile =
-                @"      <ShaderModel Condition=""'$(Configuration)|$(Platform)'=='[conf.Name]|[platformName]'"">-6_3</ShaderModel>
+                @"      <ShaderType Condition=""'$(Configuration)|$(Platform)'=='[conf.Name]|[platformName]'"">[shadertype]</ShaderType>
 ";
 
                 public static string ReferenceByName =

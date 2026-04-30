@@ -1911,14 +1911,33 @@ namespace Sharpmake.Generators.VisualStudio
                                         fileGenerator.Write(Template.Project.ProjectFilesSourceExcludeFromBuild);
                                     }
                                     // ここに追加してシェーダーをカスタムソースビルドにした方がよさそう。
-                                    if (string.Compare(file.FileExtension, ".hlsl", StringComparison.OrdinalIgnoreCase) == 0)
+                                    if (string.Compare(file.FileExtension, ".slang", StringComparison.OrdinalIgnoreCase) == 0)
                                     {
                                         if (!haveFileOptions)
                                         {
+
                                             fileGenerator.Write(Template.Project.ProjectFilesCustomSourceBeginOptions);
                                             haveFileOptions = true;
                                         }
-                                        fileGenerator.Write(Template.Project.ProjectFilesShaderFile);
+
+                                        string shaderType = null;
+                                        if (file.FileName.EndsWith(".vs.slang"))
+                                        {
+                                            shaderType = "Vertex";
+                                        }
+                                        else if (file.FileName.EndsWith(".ps.slang"))
+                                        {
+                                            shaderType = "Pixel";
+                                        }
+                                        else if (file.FileName.EndsWith(".cs.slang"))
+                                        {
+                                            shaderType = "Compute";
+                                        }
+
+                                        using (fileGenerator.Declare("shadertype", shaderType))
+                                        {
+                                            fileGenerator.Write(Template.Project.ProjectFilesShaderFile);
+                                        }
                                     }
                                 }
                             }
