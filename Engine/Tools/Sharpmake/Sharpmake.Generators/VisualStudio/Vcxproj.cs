@@ -612,6 +612,10 @@ namespace Sharpmake.Generators.VisualStudio
                             {
                                 platformVcxproj.GenerateProjectNasmVcxproj(context, fileGenerator);
                             }
+                            if (conf.Project.ContainsShader)
+                            {
+                                platformVcxproj.GenerateProjectShaderCompilerVcxproj(context, fileGenerator);
+                            }
 
                             if (conf.EventPreBuild.Count != 0)
                                 fileGenerator.Write(Template.Project.ProjectConfigurationsPreBuildEvent);

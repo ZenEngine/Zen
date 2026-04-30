@@ -245,6 +245,8 @@ namespace Sharpmake
         public string NasmExePath = "";
         public Strings NasmPreIncludedFiles = new Strings();
 
+        public string ShaderCompilerExePath = "";
+
         public Strings LibraryPathsExcludeFromWarningRegex = new Strings();                 // Library paths where we want to ignore the path doesn't exist warning
         public Strings IncludePathsExcludeFromWarningRegex = new Strings();                 // Include paths where we want to ignore the path doesn't exist warning
 
@@ -257,6 +259,7 @@ namespace Sharpmake
 
         public bool ContainsASM = false;
         public bool ContainsNASM = false;
+        public bool ContainsShader = false;
 
         // Some projects don't support changelist filter. and will generate build errors when trying to compile the resulting projects.
         public bool SkipProjectWhenFiltersActive = false;
@@ -1276,6 +1279,10 @@ namespace Sharpmake
                 if (sourceFile.EndsWith(".nasm", StringComparison.OrdinalIgnoreCase))
                 {
                     ContainsNASM = true;
+                }
+                if (sourceFile.EndsWith(".slang", StringComparison.OrdinalIgnoreCase))
+                {
+                    ContainsShader = true;
                 }
             }
 

@@ -15,6 +15,8 @@ namespace Zen
             SourceFilesExtensions.Add(ShaderFileExtension);
             SourceFilesExtensions.Add(".slangh");
 
+            ShaderCompilerExePath = Globals.ShaderCompilerInstallPath;
+
             CustomTargetsFiles.Add("[project.SharpmakeCsPath]/VisualStudio/ZenShaderCompiler.targets");
             CustomPropsFiles.Add("[project.SharpmakeCsPath]/VisualStudio/ZenShaderCompiler.props");
         }

@@ -65,6 +65,7 @@
         Inputs                       = "%(ZSCTask.Identity)"
 		StandardErrorImportance      = "High"
         StandardOutputImportance     = "High"
+		Path                         = "%(ZSCTask.Path)"
     />
   </Target>
 

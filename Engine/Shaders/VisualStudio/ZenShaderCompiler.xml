@@ -56,6 +56,7 @@
     <StringProperty Name="CommandLineTemplate" DisplayName="コマンドライン" Visible="False" IncludeInCommandLine="False" />
     <StringProperty Subtype="AdditionalOptions" Name="AdditionalOptions" Category="Command Line" DisplayName="追加のオプション" Description="追加のオプション" />
 
+    <StringProperty Name="Path" Category="Advanced" IncludeInCommandLine="False" DisplayName="ShaderCompiler Executable path" Description="Path of the slangc.exe executable." />
   </Rule>
 
   <ItemType Name="ZSCTask" DisplayName="ZenShader コンパイラ" />

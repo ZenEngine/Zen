@@ -1,4 +1,4 @@
-// Copyright (c) Ubisoft. All Rights Reserved.
+﻿// Copyright (c) Ubisoft. All Rights Reserved.
 // Licensed under the Apache 2.0 License. See LICENSE.md in the project root for license information.
 
 using System;
@@ -1567,6 +1567,11 @@ namespace Sharpmake
             throw new NotImplementedException(SimplePlatformString + " should not be called by a Vcxproj generator");
         }
 
+        public void GenerateProjectShaderCompilerVcxproj(IVcxprojGenerationContext context, IFileGenerator generator)
+        {
+            throw new NotImplementedException(SimplePlatformString + " should not be called by a Vcxproj generator");
+        }
+
         // type -> files
         public IEnumerable<Tuple<string, List<Vcxproj.ProjectFile>>> GetPlatformFileLists(IVcxprojGenerationContext context)
         {
@@ -1625,6 +1630,8 @@ namespace Sharpmake
         {
             yield break;
         }
+
+
         #endregion // IPlatformVcxproj implementation
 
     }

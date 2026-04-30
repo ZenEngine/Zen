@@ -13,7 +13,7 @@
       <EnableDebuggingInformation Condition="!('$(Configuration)' == 'Debug')">False</EnableDebuggingInformation>
       <DisableOptimizations Condition="'$(Configuration)' == 'Debug'">True</DisableOptimizations>
       <DisableOptimizations Condition="!('$(Configuration)' == 'Debug')">False</DisableOptimizations>
-      <CommandLineTemplate>slangc.exe [AllOptions] [Inputs]</CommandLineTemplate>
+      <CommandLineTemplate>[Path] [AllOptions] [Inputs]</CommandLineTemplate>
     </ZSCTask>
   </ItemDefinitionGroup>
  
