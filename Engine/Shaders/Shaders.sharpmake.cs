@@ -5,7 +5,7 @@ namespace Zen
     [Sharpmake.Generate]
     public class ShadersProject : CommonProject
     {
-        private const string ShaderFileExtension = ".hlsl";
+        private const string ShaderFileExtension = ".slang";
         public ShadersProject()
         {
             AddTargets(CommonTarget.GetDefaultTargets());
@@ -13,9 +13,10 @@ namespace Zen
 
             ExtensionBuildTools[ShaderFileExtension] = "DXCTask";
             SourceFilesExtensions.Add(ShaderFileExtension);
+            SourceFilesExtensions.Add(".slangh");
 
-            CustomTargetsFiles.Add("[project.SharpmakeCsPath]/VisualStudio/dxc.targets");
-            CustomPropsFiles.Add("[project.SharpmakeCsPath]/VisualStudio/dxc.props");
+            CustomTargetsFiles.Add("[project.SharpmakeCsPath]/VisualStudio/ZenShaderCompiler.targets");
+            CustomPropsFiles.Add("[project.SharpmakeCsPath]/VisualStudio/ZenShaderCompiler.props");
         }
 
         public override void ConfigureAll(Configuration conf, CommonTarget target)
