@@ -1,4 +1,5 @@
 ﻿using Sharpmake;
+using System.IO;
 
 namespace Zen
 {
@@ -27,6 +28,8 @@ namespace Zen
 
             conf.SolutionFolder = "Shaders";
             conf.Output = Configuration.OutputType.Utility;
+
+            conf.TargetPath = Path.Combine(Globals.OutputDirectory, "[target.Platform]", "Shaders");
         }
     }
 }
