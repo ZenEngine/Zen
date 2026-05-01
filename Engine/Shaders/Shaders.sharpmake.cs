@@ -14,7 +14,6 @@ namespace Zen
 
             ExtensionBuildTools[ShaderFileExtension] = "ZSCTask";
             SourceFilesExtensions.Add(ShaderFileExtension);
-            SourceFilesExtensions.Add(".slangh");
 
             ShaderCompilerExePath = Globals.ShaderCompilerInstallPath;
 
@@ -30,6 +29,8 @@ namespace Zen
             conf.Output = Configuration.OutputType.Utility;
 
             conf.TargetPath = Path.Combine(Globals.OutputDirectory, "[target.Platform]", "Shaders");
+
+            conf.SourceFilesBuildExcludeRegex.Add(@".*\.h\.slang$");
         }
     }
 }

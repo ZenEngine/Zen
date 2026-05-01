@@ -43,7 +43,7 @@
     </ItemGroup>
   </Target>
 
-  <Target Name="ZSC" Condition="'@(ZSCTask)' != ''" BeforeTargets="ClCompile" DependsOnTargets="_WriteZSCTaskTlogs;_SelectedFiles" >
+  <Target Name="ZSC" Condition="'@(ZSCTask)' != ''" BeforeTargets="Build" DependsOnTargets="_WriteZSCTaskTlogs;_SelectedFiles" >
     <ItemGroup Condition="'@(SelectedFiles)' != ''">
       <ZSCTask Remove="@(ZSCTask)" Condition="'%(Identity)' != '@(SelectedFiles)'" />
     </ItemGroup>
