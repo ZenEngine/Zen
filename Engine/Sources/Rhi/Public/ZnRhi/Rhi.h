@@ -97,6 +97,18 @@ namespace zen::rhi
 	{
 	};
 
+	enum class CullMode : uint8_t
+	{
+		None = 0,
+		Front,
+		Back
+	};
+
+	struct RasterDesc
+	{
+		CullMode cullMode{ CullMode::None };
+	};
+
 
 	enum class TextureUsage : uint8_t
 	{
@@ -281,6 +293,12 @@ namespace zen::rhi
 		std::optional<StencilAttachment> stencilTarget{};
 	};
 
+	class Pipeline
+	{
+	public:
+		virtual ~Pipeline() = default;
+	};
+
 	class CommandList
 	{
 	public:
@@ -305,6 +323,7 @@ namespace zen::rhi
 		virtual ~Device() = default;
 		bool CreateCommandList(CommandList** commandList);
 		bool CreateTimelineSemaphore(TimelineSemaphore** semaphore);
+		bool CreateGraphicsPipeline(std::span<std::byte> vertexShaderBinary, std::span<std::byte> pixelShaderBinary, const RasterDesc& desc, Pipeline** pipeline);
 
 		CommandQueue& GetCommandQueue();
 	};

@@ -1,4 +1,4 @@
-﻿#include <ZnRhi/Rhi.h>
+#include <ZnRhi/Rhi.h>
 #include "D3D12/CommandListD3D12.h"
 #include "D3D12/TextureD3D12.h"
 #include "D3D12/DeviceD3D12.h"
@@ -24,6 +24,11 @@ namespace zen::rhi
 	bool Device::CreateTimelineSemaphore(TimelineSemaphore** semaphore)
 	{
 		return ResourceCast(this)->CreateTimelineSemaphore(semaphore);
+	}
+
+	bool Device::CreateGraphicsPipeline(std::span<std::byte> vertexShaderBinary, std::span<std::byte> pixelShaderBinary, const RasterDesc& desc, Pipeline** pipeline)
+	{
+		return ResourceCast(this)->CreateGraphicsPipeline(vertexShaderBinary, pixelShaderBinary, desc, pipeline);
 	}
 
 	CommandQueue& Device::GetCommandQueue()

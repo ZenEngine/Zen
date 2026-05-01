@@ -1,4 +1,4 @@
-﻿#include "DeviceD3D12.h"
+#include "DeviceD3D12.h"
 #include "TextureD3D12.h"
 #include "AdapterD3D12.h"
 #include "CommandListD3D12.h"
@@ -78,6 +78,21 @@ namespace zen::rhi
 			*semaphore = instance;
 			return true;
 		}
+		return false;
+	}
+
+	bool DeviceD3D12::CreateGraphicsPipeline(std::span<std::byte> vertexShaderIR, std::span<std::byte> pixelShaderIR, const RasterDesc& desc, Pipeline** pipeline)
+	{
+		D3D12_ROOT_SIGNATURE_DESC rootDesc
+		{
+		};
+		// D3D12SerializeRootSignature
+		//_device->CreateRootSignature();
+		//D3D12_GRAPHICS_PIPELINE_STATE_DESC desc
+		//{
+
+		//};
+		//_device->CreateGraphicsPipelineState();
 		return false;
 	}
 

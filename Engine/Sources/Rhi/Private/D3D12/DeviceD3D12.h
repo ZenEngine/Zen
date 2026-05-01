@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <ZnRhi/Rhi.h>
 #include "DescriptorHeapD3D12.h"
 #include <ZnCore/Memory/RefCountPtr.h>
@@ -89,6 +89,7 @@ namespace zen::rhi
 
 		bool CreateCommandList(CommandList** commandList);
 		bool CreateTimelineSemaphore(TimelineSemaphore** semaphore);
+		bool CreateGraphicsPipeline(std::span<std::byte> vertexShaderBinary, std::span<std::byte> pixelShaderBinary, const RasterDesc& desc, Pipeline** pipeline);
 
 		/** コマンドリストをプールから取得します。 */
 		CommandListD3D12* RentCommandList();
