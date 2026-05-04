@@ -1,4 +1,4 @@
-﻿#include "CommandListD3D12.h"
+#include "CommandListD3D12.h"
 #include "DeviceD3D12.h"
 #include "TextureD3D12.h"
 #include "ViewsD3D12.h"
@@ -94,31 +94,18 @@ namespace zen::rhi
 		}
 	}
 
-	CommandListD3D12::CommandListD3D12(CommandAllocatorD3D12& commandAllocator)
+	CommandListD3D12::CommandListD3D12(DeviceD3D12& device, D3D12_COMMAND_LIST_TYPE commandListType)
 	{
-		DeviceD3D12& device{ commandAllocator.GetDevice() };
-		device.GetD3D12Device()->CreateCommandList(
+		device.GetD3D12Device()->CreateCommandList1(
 			0, 
-			commandAllocator.GetCommandListType(),
-			commandAllocator.GetCommandAllocator(),
-			nullptr, 
+			commandListType,
+			D3D12_COMMAND_LIST_FLAG_NONE,
 			IID_PPV_ARGS(_commandList.GetInitAddress()));
 	}
 
-	void CommandListD3D12::BeginRenderPass(const RenderPassInfo& renderPassInfo)
+	void CommandListD3D12::Reset(CommandAllocatorD3D12* allocator)
 	{
-		D3D12_RENDER_PASS_RENDER_TARGET_DESC renderTargets[MaxSimultaneousRenderTargets];
-		const uint32_t numRenderTargets{ (std::min)(renderPassInfo.numColorRenderTargets, MaxSimultaneousRenderTargets)};
-		for (uint32_t i = 0; i < numRenderTargets; ++i)
-		{
-			renderTargets[i] = ToD3D12RenderPassRenderTargetDesc(renderPassInfo.colorRenderTargets[i]);
-		}
-		_commandList->BeginRenderPass(numRenderTargets, renderTargets, nullptr, D3D12_RENDER_PASS_FLAGS::D3D12_RENDER_PASS_FLAG_NONE);
-	}
-
-	void CommandListD3D12::EndRenderPass()
-	{
-		_commandList->EndRenderPass();
+		_commandList->Reset(allocator->GetD3D12CommandAllocator(), nullptr);
 	}
 
 	void CommandListD3D12::Close()
@@ -126,17 +113,39 @@ namespace zen::rhi
 		_commandList->Close();
 	}
 
-	void CommandListD3D12::PipelineBarrier(MemoryAccess before, MemoryAccess after)
+	CommandContextD3D12::~CommandContextD3D12()
 	{
-		const BarrierSyncAccessPairD3D12 beforeSyncAccessPair{ ToD3D12BarrierAccess(before) };
-		const BarrierSyncAccessPairD3D12 afterSyncAccessPair{ ToD3D12BarrierAccess(after) };
-
-		const D3D12_TEXTURE_BARRIER d3d12Barrier
-		{
-		};
-
-		// D3D12_BARRIER_GROUP
-		//_commandList->Barrier(0, &barrier);
+		//_commandList->GetDevice().ReturnCommandList(_commandList);
 	}
+
+	void CommandContextD3D12::BeginRenderPass(const RenderPassInfo& renderPassInfo)
+	{
+		D3D12_RENDER_PASS_RENDER_TARGET_DESC renderTargets[MaxSimultaneousRenderTargets];
+		const uint32_t numRenderTargets{ (std::min)(renderPassInfo.numColorRenderTargets, MaxSimultaneousRenderTargets) };
+		for (uint32_t i = 0; i < numRenderTargets; ++i)
+		{
+			renderTargets[i] = ToD3D12RenderPassRenderTargetDesc(renderPassInfo.colorRenderTargets[i]);
+		}
+
+		GetGraphicsCommandList()->BeginRenderPass(numRenderTargets, renderTargets, nullptr, D3D12_RENDER_PASS_FLAGS::D3D12_RENDER_PASS_FLAG_NONE);
+	}
+
+	void CommandContextD3D12::EndRenderPass()
+	{
+		GetGraphicsCommandList()->EndRenderPass();
+	}
+
+	//void CommandContextD3D12::PipelineBarrier(MemoryAccess before, MemoryAccess after)
+	//{
+	//	const BarrierSyncAccessPairD3D12 beforeSyncAccessPair{ ToD3D12BarrierAccess(before) };
+	//	const BarrierSyncAccessPairD3D12 afterSyncAccessPair{ ToD3D12BarrierAccess(after) };
+
+	//	const D3D12_TEXTURE_BARRIER d3d12Barrier
+	//	{
+	//	};
+
+	//	// D3D12_BARRIER_GROUP
+	//	//_commandList->Barrier(0, &barrier);
+	//}
 }
 

@@ -1,33 +1,49 @@
-﻿#pragma once
+#pragma once
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Memory/RefCountPtr.h>
+#include <d3d12.h>
 
-struct ID3D12GraphicsCommandList7;
 using ID3D12GraphicsCommandListX = ID3D12GraphicsCommandList7;
 
 namespace zen::rhi
 {
 	class CommandAllocatorD3D12;
-	class CommandListD3D12 final : public CommandList
+	class DeviceD3D12;
+
+	class CommandListD3D12 final
 	{
 	public:
-		CommandListD3D12(CommandAllocatorD3D12& commandAllocator);
+		CommandListD3D12(DeviceD3D12& device, D3D12_COMMAND_LIST_TYPE commandListType);
 		CommandListD3D12(const CommandListD3D12&) = delete;
 		CommandListD3D12& operator=(const CommandListD3D12&) = delete;
 
-		void BeginRenderPass(const RenderPassInfo& renderPassInfo);
-		void EndRenderPass();
+		void Reset(CommandAllocatorD3D12* allocator);
 		void Close();
-		void PipelineBarrier(MemoryAccess before, MemoryAccess after);
 
 		ID3D12GraphicsCommandListX* GetD3D12CommandList() const { return _commandList.Get(); }
 	private:
 		TRefCountPtr<ID3D12GraphicsCommandListX> _commandList{};
 	};
 
-	template<>
-	struct ResourceTraits<CommandList>
+	class CommandContextD3D12 final : public CommandContext
 	{
-		using ConcreteType = CommandListD3D12;
+	public:
+		~CommandContextD3D12();
+
+		void BeginRenderPass(const RenderPassInfo& renderPassInfo);
+		void EndRenderPass();
+
+		CommandListD3D12* GetCommandList() const { return _commandList; }
+		ID3D12GraphicsCommandListX* GetGraphicsCommandList() const { return GetCommandList()->GetD3D12CommandList(); }
+	private:
+		CommandListD3D12* _commandList{ nullptr };
+		CommandAllocatorD3D12* _commandAllocator{ nullptr };
+	};
+
+
+	template<>
+	struct ResourceTraits<CommandContext>
+	{
+		using ConcreteType = CommandContextD3D12;
 	};
 }

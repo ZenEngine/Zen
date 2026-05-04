@@ -1,9 +1,9 @@
-﻿#include "SwapChainD3D12.h"
+#include "SwapChainD3D12.h"
 #include "AdapterD3D12.h"
 #include "DeviceD3D12.h"
 #include "TextureD3D12.h"
 #include "InstanceD3D12.h"
-#include <DxgiUtils.h>
+#include <ZnRhi/DxgiUtils.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
 
@@ -46,7 +46,7 @@ namespace zen::rhi
 		TRefCountPtr<IDXGISwapChain1> swapChain1{};
 
 		hr = factory->CreateSwapChainForHwnd(
-			device.GetGraphicsQueue().GetD3D12CommandQueue(),
+			device.GetCommandQueue(CommandQueueType::Graphics).GetD3D12CommandQueue(),
 			static_cast<HWND>(desc.windowHandle),
 			&swapChainDesc1,
 			nullptr,

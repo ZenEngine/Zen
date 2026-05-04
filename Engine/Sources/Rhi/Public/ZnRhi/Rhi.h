@@ -11,6 +11,17 @@ namespace zen::rhi
 {
 	class Device;
 
+	inline constexpr uint32_t beginningOfGPUTime{ 0 };
+
+	enum class CommandQueueType : uint8_t
+	{
+		Graphics = 0,
+		Compute,
+		Copy,
+
+		Count
+	};
+
 	// sRGBなどをTextureFormatに追加するかどうかは、サンプラーの方でsRGB対応のものを用意するなどして、サンプル側で対応することもできると思います。
 	enum class TextureFormat : uint8_t
 	{
@@ -205,13 +216,6 @@ namespace zen::rhi
 		virtual Device* GetDevice() const = 0;
 	};
 
-	class TimelineSemaphore
-	{
-	public:
-		virtual ~TimelineSemaphore() = default;
-		void WaitOnCpu(uint64_t fenceValue);
-	};
-
 	class DeviceResource
 	{
 	public:
@@ -227,9 +231,8 @@ namespace zen::rhi
 
 		void Release()
 		{
-			if (_refCount.fetch_sub(1, std::memory_order::release) == 1)
+			if (_refCount.fetch_sub(1, std::memory_order::acq_rel) == 1)
 			{
-				std::atomic_thread_fence(std::memory_order::acquire);
 				Destroy();
 			}
 		}
@@ -293,39 +296,47 @@ namespace zen::rhi
 		std::optional<StencilAttachment> stencilTarget{};
 	};
 
+	struct UnorderedAccessView
+	{
+		uint64_t data[4];
+	};
+
 	class Pipeline
 	{
 	public:
 		virtual ~Pipeline() = default;
 	};
 
-	class CommandList
+	class CommandContext
 	{
 	public:
-		virtual ~CommandList() = default;
+		virtual ~CommandContext() = default;
+
 		void BeginRenderPass(const RenderPassInfo& renderPassInfo);
 		void EndRenderPass();
 		void PipelineBarrier(MemoryAccess before, MemoryAccess after);
-		void Close();
+	};
+
+	struct SyncPoint final
+	{
+		uint64_t fenceValue{ 0 };
 	};
 
 	class CommandQueue
 	{
 	public:
 		virtual ~CommandQueue() = default;
-		void ExecuteCommandLists(std::span<const CommandList*> commandLists);
-		void Signal(TimelineSemaphore* semaphore, uint64_t fenceValue);
+		SyncPoint SubmitBatch(std::span<const CommandContext*> commandContexts);
 	};
 
 	class Device
 	{
 	public:
 		virtual ~Device() = default;
-		bool CreateCommandList(CommandList** commandList);
-		bool CreateTimelineSemaphore(TimelineSemaphore** semaphore);
+		CommandContext RentCommandContext(CommandQueueType queueType);
 		bool CreateGraphicsPipeline(std::span<std::byte> vertexShaderBinary, std::span<std::byte> pixelShaderBinary, const RasterDesc& desc, Pipeline** pipeline);
 
-		CommandQueue& GetCommandQueue();
+		CommandQueue& GetCommandQueue(CommandQueueType queueType);
 	};
 
 	struct InstanceDesc final

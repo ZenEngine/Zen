@@ -6,24 +6,14 @@
 
 namespace zen::rhi
 {
-	void CommandQueue::ExecuteCommandLists(std::span<const CommandList*> commandLists)
+	SyncPoint CommandQueue::SubmitBatch(std::span<const CommandContext*> commandContexts)
 	{
-		ResourceCast(this)->ExecuteCommandLists(commandLists);
+		return ResourceCast(this)->SubmitBatch(commandContexts);
 	}
 
-	void CommandQueue::Signal(TimelineSemaphore* semaphore, uint64_t fenceValue)
+	CommandContext Device::RentCommandContext(CommandQueueType queueType)
 	{
-		ResourceCast(semaphore)->Signal(*ResourceCast(this), fenceValue);
-	}
-
-	bool Device::CreateCommandList(CommandList** commandList)
-	{
-		return ResourceCast(this)->CreateCommandList(commandList);
-	}
-
-	bool Device::CreateTimelineSemaphore(TimelineSemaphore** semaphore)
-	{
-		return ResourceCast(this)->CreateTimelineSemaphore(semaphore);
+		return CommandContext();
 	}
 
 	bool Device::CreateGraphicsPipeline(std::span<std::byte> vertexShaderBinary, std::span<std::byte> pixelShaderBinary, const RasterDesc& desc, Pipeline** pipeline)
@@ -31,9 +21,9 @@ namespace zen::rhi
 		return ResourceCast(this)->CreateGraphicsPipeline(vertexShaderBinary, pixelShaderBinary, desc, pipeline);
 	}
 
-	CommandQueue& Device::GetCommandQueue()
+	CommandQueue& Device::GetCommandQueue(CommandQueueType queueType)
 	{
-		return ResourceCast(this)->GetGraphicsQueue();
+		return ResourceCast(this)->GetCommandQueue(queueType);
 	}
 
 	const TextureDesc& Texture::GetDesc() const
@@ -41,28 +31,18 @@ namespace zen::rhi
 		return ResourceCast(this)->GetDesc();
 	}
 
-	void CommandList::BeginRenderPass(const RenderPassInfo& renderPassInfo)
+	void CommandContext::BeginRenderPass(const RenderPassInfo& renderPassInfo)
 	{
 		ResourceCast(this)->BeginRenderPass(renderPassInfo);
 	}
 
-	void CommandList::EndRenderPass()
+	void CommandContext::EndRenderPass()
 	{
 		ResourceCast(this)->EndRenderPass();
 	}
 
-	void CommandList::PipelineBarrier(MemoryAccess before, MemoryAccess after)
+	void CommandContext::PipelineBarrier(MemoryAccess before, MemoryAccess after)
 	{
 		ResourceCast(this)->PipelineBarrier(before, after);
-	}
-
-	void CommandList::Close()
-	{
-		ResourceCast(this)->Close();
-	}
-
-	void TimelineSemaphore::WaitOnCpu(uint64_t fenceValue)
-	{
-		ResourceCast(this)->WaitOnCpu(fenceValue);
 	}
 }

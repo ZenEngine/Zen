@@ -1,4 +1,4 @@
-﻿#include "FenceD3D12.h"
+#include "FenceD3D12.h"
 #include "DeviceD3D12.h"
 #include <d3d12.h>
 
@@ -22,11 +22,6 @@ namespace zen::rhi
 			::CloseHandle(_fenceCompleteEvent);
 			_fenceCompleteEvent = nullptr;
 		}
-	}
-
-	void FenceD3D12::Signal(CommandQueueD3D12& commandQueue, uint64_t fenceValue)
-	{
-		commandQueue.GetD3D12CommandQueue()->Signal(_fence.Get(), fenceValue);
 	}
 
 	void FenceD3D12::WaitOnCpu(uint64_t fenceValue)

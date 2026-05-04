@@ -1,4 +1,4 @@
-﻿#include "TextureD3D12.h"
+#include "TextureD3D12.h"
 #include "DeviceD3D12.h"
 #include "ViewsD3D12.h"
 
@@ -7,6 +7,11 @@ namespace zen::rhi
 	TextureD3D12::TextureD3D12(DeviceD3D12& device)
 		: _device{ device }
 	{
+	}
+
+	void TextureD3D12::Destroy()
+	{
+		_device.EnqueDeferRelease(this);
 	}
 
 	void TextureD3D12::EmplaceRtv(const D3D12_RENDER_TARGET_VIEW_DESC& rtvDesc, int32_t index)

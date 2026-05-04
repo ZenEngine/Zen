@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <ZnRhi/Rhi.h>
 #include <vector>
@@ -30,6 +30,7 @@ namespace zen::rhi
 			DeviceResource::Release();
 		}
 		// ~IRefCounted
+		void Destroy() override;
 
 		const TextureDesc& GetDesc() const { return _desc; }
 

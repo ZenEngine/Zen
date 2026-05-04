@@ -30,20 +30,22 @@ namespace zen::rhi
 		}
 	}
 
-	CommandQueueD3D12::CommandQueueD3D12(D3D12_COMMAND_LIST_TYPE commandListType)
-		: _commandListType{ commandListType }
+	CommandQueueD3D12::CommandQueueD3D12(DeviceD3D12& device, D3D12_COMMAND_LIST_TYPE commandListType)
+		: _device{ device }
+		, _commandListType{ commandListType }
+		, _fence{ device }
 	{
 	}
 
-	void CommandQueueD3D12::ExecuteCommandLists(std::span<const CommandList*> commandLists)
+	SyncPoint CommandQueueD3D12::SubmitBatch(std::span<const CommandContext*> commandContexts)
 	{
 		InplaceVector<ID3D12CommandList*, 128> d3d12CommandLists;
-		for (const CommandList* const cmdList : commandLists)
+		for (const CommandContext* const cmdContext : commandContexts)
 		{
-			const CommandListD3D12* const cmdListD3D12 = ResourceCast(cmdList);
-			if (cmdListD3D12)
+			const CommandContextD3D12* const cmdContextD3D12 = ResourceCast(cmdContext);
+			if (cmdContextD3D12)
 			{
-				d3d12CommandLists.push_back(cmdListD3D12->GetD3D12CommandList());
+				d3d12CommandLists.push_back(cmdContextD3D12->GetGraphicsCommandList());
 			}
 			else
 			{
@@ -51,34 +53,78 @@ namespace zen::rhi
 			}
 		}
 		_commandQueue->ExecuteCommandLists(NarrowCast<uint32_t>(d3d12CommandLists.size()), d3d12CommandLists.data());
+		
+		for (const CommandContext* const cmdContext : commandContexts)
+		{
+			 const CommandContextD3D12* const cmdContextD3D12 = ResourceCast(cmdContext);
+			 if (cmdContextD3D12)
+			 {
+				 _device.ReturnCommandList(cmdContextD3D12->GetCommandList());
+			 }
+		}
+
+		const uint64_t fenceValue{ _nextFenceValue++ };
+		_commandQueue->Signal(_fence.GetD3D12Fence(), fenceValue);
+		_lastSubmittedFenceValue = fenceValue;
+
+		return SyncPoint{ .fenceValue = fenceValue };
 	}
 
-	ID3D12CommandAllocator* CommandQueueD3D12::ObtainAllocator()
+	CommandAllocatorD3D12* CommandQueueD3D12::RentAllocator()
 	{
-		return nullptr;
+		return _allocatorPool.Rent();
+	}
+
+	void CommandQueueD3D12::ReturnAllocator(CommandAllocatorD3D12* allocator)
+	{
+		_allocatorPool.Return(allocator);
+	}
+
+	CommandListD3D12* CommandQueueD3D12::RentCommandList()
+	{
+		return _commandListPool.Rent();
+	}
+
+	void CommandQueueD3D12::ReturnCommandList(CommandListD3D12* commandList)
+	{
+		_commandListPool.Return(commandList);
+	}
+
+	void CommandQueueD3D12::WaitForFenceValueOnCpu(uint64_t fenceValue)
+	{
+		// @TODO:
+		//if (_fence->GetCompletedValue() >= fenceValue)
+		//{
+		//	return;
+		//}
+	}
+
+	bool CommandQueueD3D12::Initialize(DeviceD3D12& device)
+	{
+		ID3D12Device* d3d12Device{ device.GetD3D12Device() };
+
+		const D3D12_COMMAND_QUEUE_DESC d3d12QueueDesc
+		{
+			.Type = _commandListType,
+			.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL,
+			.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE,
+			.NodeMask = 0
+		};
+
+		// @TODO : HRESULT
+		d3d12Device->CreateCommandQueue(&d3d12QueueDesc, IID_PPV_ARGS(_commandQueue.GetInitAddress()));
+
+		// D3d12SharingContract
+		//d3d12Device->CreateFence(beginningOfGPUTime, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(_fence.GetInitAddress()));
+
+		return false;
 	}
 
 	DeviceD3D12::DeviceD3D12(AdapterD3D12& adapter)
 		: _adapter{ adapter }
-		, _graphicsQueue{ D3D12_COMMAND_LIST_TYPE_DIRECT }
+		, _queues{ { *this, D3D12_COMMAND_LIST_TYPE_DIRECT }, { *this, D3D12_COMMAND_LIST_TYPE_COMPUTE }, { *this, D3D12_COMMAND_LIST_TYPE_COPY } }
 		, _rtvDescriptorHeap{ _device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 100, 0 }
 	{
-	}
-
-	bool DeviceD3D12::CreateCommandList(CommandList** commandList)
-	{
-		return false;
-	}
-
-	bool DeviceD3D12::CreateTimelineSemaphore(TimelineSemaphore** semaphore)
-	{
-		FenceD3D12* instance{ new FenceD3D12(*this) };
-		if (semaphore)
-		{
-			*semaphore = instance;
-			return true;
-		}
-		return false;
 	}
 
 	bool DeviceD3D12::CreateGraphicsPipeline(std::span<std::byte> vertexShaderIR, std::span<std::byte> pixelShaderIR, const RasterDesc& desc, Pipeline** pipeline)
@@ -96,7 +142,17 @@ namespace zen::rhi
 		return false;
 	}
 
-	CommandListD3D12* DeviceD3D12::RentCommandList()
+	CommandAllocatorD3D12* DeviceD3D12::RentCommandAllocator(CommandQueueType queueType)
+	{
+		return GetCommandQueue(queueType).RentAllocator();
+	}
+
+	void DeviceD3D12::ReturnCommandAllocator(CommandAllocatorD3D12* allocator)
+	{
+		GetCommandQueue(allocator->GetCommandQueueType()).ReturnAllocator(allocator);
+	}
+
+	CommandListD3D12* DeviceD3D12::RentCommandList(CommandAllocatorD3D12* allocator)
 	{
 		return nullptr;
 	}
@@ -145,20 +201,20 @@ namespace zen::rhi
 		// @TODO:
 	}
 
-	CommandAllocatorD3D12::CommandAllocatorD3D12(DeviceD3D12& device, D3D12_COMMAND_LIST_TYPE commandListType)
+	CommandAllocatorD3D12::CommandAllocatorD3D12(DeviceD3D12& device, CommandQueueType commandQueueType)
 		: _device{ device }
 		, _commandAllocator{ nullptr }
-		, _commandListType{ commandListType }
+		, _commandQueueType{ commandQueueType }
 	{
-		device.GetD3D12Device()->CreateCommandAllocator(commandListType, IID_PPV_ARGS(_commandAllocator.GetInitAddress()));
+		device.GetD3D12Device()->CreateCommandAllocator(ToD3D12CommandListType(commandQueueType), IID_PPV_ARGS(_commandAllocator.GetInitAddress()));
 	}
 
-	ID3D12CommandAllocator* CommandAllocatorPool::ObtainAllocator(uint64_t completedFenceValue)
+	SubmissionPayloadD3D12::~SubmissionPayloadD3D12()
 	{
-		std::lock_guard<std::mutex> lock{ _allocatorMutex };
-
-		ID3D12CommandAllocator* allocator{ nullptr };
-		return allocator;
+		for (CommandAllocatorD3D12* allocator : _allocatorsToRelease)
+		{
+			_commandQueue.GetDevice().ReturnCommandAllocator(allocator);
+		}
 	}
 }
 
