@@ -4,14 +4,25 @@
 
 namespace zen::rhi
 {
-	TextureD3D12::TextureD3D12(DeviceD3D12& device)
+	TextureD3D12::TextureD3D12(DeviceD3D12& device, const TextureDesc& desc)
 		: _device{ device }
+		, _desc{ desc }
 	{
 	}
 
 	void TextureD3D12::Destroy()
 	{
 		_device.EnqueDeferRelease(this);
+	}
+
+	Device& TextureD3D12::GetDevice() const
+	{
+		return _device;
+	}
+
+	void TextureD3D12::ResizeRtv(std::size_t size)
+	{
+		_renderTargetViews.resize(size);
 	}
 
 	void TextureD3D12::EmplaceRtv(const D3D12_RENDER_TARGET_VIEW_DESC& rtvDesc, int32_t index)
@@ -29,23 +40,31 @@ namespace zen::rhi
 		return nullptr;
 	}
 
-	std::shared_ptr<RenderTargetViewD3D12> TextureD3D12::CreateRenderTargetView()
+	bool TextureD3D12::InitAsSwapChainTexture(ID3D12Resource* swapChainTexture)
 	{
-		const D3D12_RENDER_TARGET_VIEW_DESC rtvDesc
+		if (swapChainTexture)
 		{
-			.Format = DXGI_FORMAT_R8G8B8A8_UNORM, // @TODO
-			.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D, // @TODO
-			.Texture2D = { .MipSlice = 0, .PlaneSlice = 0 } // @TODO
-		};
-
-		std::shared_ptr<RenderTargetViewD3D12> renderTargetView{ std::make_shared<RenderTargetViewD3D12>(_device) };
-
-		if (renderTargetView->Init(_resource.Get()))
-		{
-			return renderTargetView;
+			return false;
 		}
 
-		return nullptr;
+		if (_resource)
+		{
+			return false;
+		}
+		_resource = swapChainTexture;
+
+		const D3D12_RESOURCE_DESC resourceDesc{ _resource->GetDesc() };
+	
+		ResizeRtv(1);
+		EmplaceRtv(D3D12_RENDER_TARGET_VIEW_DESC
+			{
+				.Format = resourceDesc.Format,
+				.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D,
+				.Texture2D{.MipSlice = 0 }
+			},
+			0);
+
+		return true;
 	}
 }
 

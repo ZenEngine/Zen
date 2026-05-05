@@ -9,12 +9,13 @@
 
 namespace zen::rhi
 {
-	SwapChainD3D12::SwapChainD3D12(AdapterD3D12& adapter)
+	SwapChainD3D12::SwapChainD3D12(AdapterD3D12& adapter, const SwapChainDesc& desc)
 		: _adapter{ adapter }
+		, _desc{ desc }
 	{
 	}
 
-	bool SwapChainD3D12::Init(DeviceD3D12& device, const SwapChainDesc& desc)
+	bool SwapChainD3D12::Init(DeviceD3D12& device)
 	{
 		IDXGIFactory5* factory{ _adapter.GetInstance().GetFactory()};
 
@@ -29,13 +30,13 @@ namespace zen::rhi
 		// https://developer.nvidia.com/blog/advanced-api-performance-swap-chains/
 		const DXGI_SWAP_CHAIN_DESC1 swapChainDesc1
 		{
-			.Width = desc.width,
-			.Height = desc.height,
-			.Format = DxgiUtils::ToSwapChainDxgiFormat(desc.format),
+			.Width = _desc.width,
+			.Height = _desc.height,
+			.Format = DxgiUtils::ToSwapChainDxgiFormat(_desc.format),
 			.Stereo = false,
 			.SampleDesc = {.Count = 1, .Quality = 0},
 			.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
-			.BufferCount = desc.numBackBuffers,
+			.BufferCount = _desc.numBackBuffers,
 			.Scaling = DXGI_SCALING_NONE,
 			.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
 			.AlphaMode = DXGI_ALPHA_MODE_IGNORE,
@@ -47,7 +48,7 @@ namespace zen::rhi
 
 		hr = factory->CreateSwapChainForHwnd(
 			device.GetCommandQueue(CommandQueueType::Graphics).GetD3D12CommandQueue(),
-			static_cast<HWND>(desc.windowHandle),
+			static_cast<HWND>(_desc.windowHandle),
 			&swapChainDesc1,
 			nullptr,
 			nullptr,
@@ -61,11 +62,9 @@ namespace zen::rhi
 		// https://github.com/microsoft/DirectX-Graphics-Samples/blob/v10.0.19041.0/Samples/Desktop/D3D12Fullscreen/src/D3D12Fullscreen.cpp#L141-L142
 		// ティアリングサポートが有効になっている場合、ALT + Enter キーの押下は、
 		// SetFullscreenState を呼び出して DXGI に処理させるのではなく、ウィンドウメッセージループで処理します。
-		factory->MakeWindowAssociation(static_cast<HWND>(desc.windowHandle), DXGI_MWA_NO_ALT_ENTER);
+		factory->MakeWindowAssociation(static_cast<HWND>(_desc.windowHandle), DXGI_MWA_NO_ALT_ENTER);
 
-		// Resize内で参照するため、ここで複製する。
-		_desc = desc;
-		Resize(desc.width, desc.height);
+		Resize(_desc.width, _desc.height);
 
 		return true;
 	}

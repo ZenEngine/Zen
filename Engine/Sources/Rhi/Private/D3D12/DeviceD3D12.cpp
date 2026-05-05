@@ -174,7 +174,7 @@ namespace zen::rhi
 		return nullptr;
 	}
 
-	TRefCountPtr<TextureD3D12> DeviceD3D12::CreateTextureForSwapChain(ID3D12Resource* swapChainResource) const
+	TRefCountPtr<TextureD3D12> DeviceD3D12::CreateTextureForSwapChain(ID3D12Resource* swapChainResource)
 	{
 		const D3D12_RESOURCE_DESC resourceDesc{ swapChainResource->GetDesc() };
 		const TextureDesc textureDesc
@@ -183,26 +183,24 @@ namespace zen::rhi
 			.height = resourceDesc.Height,
 			.depthOrArraySize = resourceDesc.DepthOrArraySize,
 			// @TODO: Formatの変換
+			.format = TextureFormat::B8G8R8A8_Unorm,
 			.numMipLevels = static_cast<uint8_t>(resourceDesc.MipLevels),
 			.numSamples = static_cast<uint8_t>(resourceDesc.SampleDesc.Count),
 			.dimension = ToTextureDimension(resourceDesc.Dimension),
 		};
 
-		TextureD3D12* texture{};
-
-		const D3D12_RENDER_TARGET_VIEW_DESC rtvDesc
+		TRefCountPtr<TextureD3D12> newTexture{ CreateTextureD3D12(textureDesc) };
+		if (!newTexture->InitAsSwapChainTexture(swapChainResource))
 		{
-			.Format = resourceDesc.Format,
-			.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D,
-			.Texture2D{.MipSlice = 0 }
-		};
+			return nullptr;
+		}
 
-		texture->EmplaceRtv(rtvDesc, 0);
+		return newTexture;
+	}
 
-		// D3D12_RESOURCE_STATE_PRESENT
-		//swapChainResource->SetName(L"SwapChain BackBuffer 0");
-
-		return nullptr;
+	TRefCountPtr<TextureD3D12> DeviceD3D12::CreateTextureD3D12(const TextureDesc& desc)
+	{
+		return new TextureD3D12(*this, desc);
 	}
 
 	bool DeviceD3D12::Init()

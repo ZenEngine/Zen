@@ -4,8 +4,8 @@
 #include <vector>
 #include <memory>
 
-struct ID3D12Resource;
 struct D3D12_RENDER_TARGET_VIEW_DESC;
+struct ID3D12Resource;
 
 namespace zen::rhi
 {
@@ -15,7 +15,7 @@ namespace zen::rhi
 	class TextureD3D12 final : public Texture
 	{
 	public:
-		TextureD3D12(DeviceD3D12& device);
+		TextureD3D12(DeviceD3D12& device, const TextureDesc& desc);
 
 		TextureD3D12(const TextureD3D12&) = delete;
 		TextureD3D12& operator=(const TextureD3D12&) = delete;
@@ -31,13 +31,16 @@ namespace zen::rhi
 		}
 		// ~IRefCounted
 		void Destroy() override;
+		Device& GetDevice() const override;
 
 		const TextureDesc& GetDesc() const { return _desc; }
 
+		void ResizeRtv(std::size_t size);
 		void EmplaceRtv(const D3D12_RENDER_TARGET_VIEW_DESC& rtvDesc, int32_t index);
 
 		RenderTargetViewD3D12* GetRenderTargetView(uint8_t mipLevel, int32_t arraySliceIndex) const;
-		std::shared_ptr<RenderTargetViewD3D12> CreateRenderTargetView();
+
+		bool InitAsSwapChainTexture(ID3D12Resource* swapChainTexture);
 
 	private:
 		DeviceD3D12& _device;

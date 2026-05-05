@@ -48,6 +48,6 @@ namespace zen::rhi
 
 	void CommandContext::PipelineBarrier(MemoryAccess before, MemoryAccess after)
 	{
-		ResourceCast(this)->PipelineBarrier(before, after);
+		//ResourceCast(this)->PipelineBarrier(before, after);
 	}
 }

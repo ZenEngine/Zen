@@ -171,7 +171,6 @@ namespace zen::rhi
 				.srgb = srgb
 			};
 		}
-
 	};
 
 	enum class TextureViewDimension : uint8_t
@@ -213,10 +212,10 @@ namespace zen::rhi
 	{
 	public:
 		virtual ~IDeviceChild() = default;
-		virtual Device* GetDevice() const = 0;
+		virtual Device& GetDevice() const = 0;
 	};
 
-	class DeviceResource
+	class DeviceResource : public IDeviceChild
 	{
 	public:
 		virtual ~DeviceResource() = default;
@@ -245,7 +244,7 @@ namespace zen::rhi
 		mutable std::atomic<uint32_t> _refCount{ 0 };
 	};
 
-	class Texture : public DeviceResource, public IDeviceChild
+	class Texture : public DeviceResource
 	{
 	public:
 		virtual ~Texture() = default;
@@ -334,6 +333,7 @@ namespace zen::rhi
 	{
 	public:
 		virtual ~Device() = default;
+
 		CommandContext RentCommandContext(CommandQueueType queueType);
 		bool CreateGraphicsPipeline(std::span<std::byte> vertexShaderBinary, std::span<std::byte> pixelShaderBinary, const RasterDesc& desc, Pipeline** pipeline);
 

@@ -165,7 +165,8 @@ namespace zen::rhi
 		/** プールから取得したコマンドリストを返却します。 */
 		void ReturnCommandList(CommandListD3D12*) {}
 
-		TRefCountPtr<TextureD3D12> CreateTextureForSwapChain(ID3D12Resource* swapChainResource) const;
+		TRefCountPtr<TextureD3D12> CreateTextureForSwapChain(ID3D12Resource* swapChainResource);
+		TRefCountPtr<TextureD3D12> CreateTextureD3D12(const TextureDesc& desc);
 
 		bool Init();
 

@@ -1,4 +1,4 @@
-﻿#pragma once 
+#pragma once 
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <dxgi1_6.h>
@@ -16,12 +16,12 @@ namespace zen::rhi
 	class SwapChainD3D12 final : public SwapChain
 	{
 	public:
-		SwapChainD3D12(AdapterD3D12& adapter);
+		SwapChainD3D12(AdapterD3D12& adapter, const SwapChainDesc& desc);
 
 		SwapChainD3D12(const SwapChainD3D12&) = delete;
 		SwapChainD3D12& operator=(const SwapChainD3D12&) = delete;
 
-		bool Init(DeviceD3D12& device, const SwapChainDesc& desc);
+		bool Init(DeviceD3D12& device);
 
 		bool Resize(uint32_t width, uint32_t height);
 
