@@ -212,7 +212,7 @@ namespace zen::rhi
 	{
 	public:
 		virtual ~IDeviceChild() = default;
-		virtual Device& GetDevice() const = 0;
+		virtual Device& GetDevice() = 0;
 	};
 
 	class DeviceResource : public IDeviceChild
@@ -293,11 +293,6 @@ namespace zen::rhi
 
 		std::optional<DepthAttachment> depthTarget{};
 		std::optional<StencilAttachment> stencilTarget{};
-	};
-
-	struct UnorderedAccessView
-	{
-		uint64_t data[4];
 	};
 
 	class Pipeline

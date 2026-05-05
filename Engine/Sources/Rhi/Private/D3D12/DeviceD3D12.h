@@ -94,8 +94,12 @@ namespace zen::rhi
 
 		void WaitOnCpu(SyncPoint syncPoint);
 
+		uint64_t Signal();
+
 	private:
 		bool Initialize(DeviceD3D12& device);
+
+		/** GPUが特定のFenceValueになるまでCPUをブロックして待機します。 */
 		void WaitForFenceValueOnCpu(uint64_t fenceValue);
 
 		DeviceD3D12& _device;
@@ -163,7 +167,7 @@ namespace zen::rhi
 		/** コマンドリストをプールから取得します。 */
 		CommandListD3D12* RentCommandList(CommandAllocatorD3D12* allocator);
 		/** プールから取得したコマンドリストを返却します。 */
-		void ReturnCommandList(CommandListD3D12*) {}
+		void ReturnCommandList(CommandListD3D12* commandList);
 
 		TRefCountPtr<TextureD3D12> CreateTextureForSwapChain(ID3D12Resource* swapChainResource);
 		TRefCountPtr<TextureD3D12> CreateTextureD3D12(const TextureDesc& desc);
@@ -182,8 +186,11 @@ namespace zen::rhi
 
 		void EnqueDeferRelease(DeviceResource* resource)
 		{
-			//_deferredDeletionQueue.Enqueue(resource);
+			_deferredDeletionQueue.Enqueue(resource);
 		}
+
+		/** 定期的にSubmissionQueueを処理し、GPUが完了したSubmissionのPayloadをリサイクルします。 */
+		void ProcessSubmissionQueue();
 
 	private:
 		AdapterD3D12& _adapter;
@@ -193,32 +200,24 @@ namespace zen::rhi
 		CommandQueueD3D12 _queues[static_cast<uint8_t>(CommandQueueType::Count)];
 		CpuDescriptorHeapD3D12 _rtvDescriptorHeap;
 
-		struct DeferredDeletionEntry final
-		{
-			// いつ削除するかのFenceValue。GPUがこの値を超えたら削除していい。
-			uint64_t fenceValue;
-			// 削除するリソース。ID3D12Resourceなど、GPUに関連するリソースを想定。
-			DeviceResource* resourcesToDelete;
-		};
-
 		// 遅延削除するためのキュー。
 		class DeferredDeletionQueue final
 		{
 		public:
-			void Enqueue(CommandQueueType queueType, uint64_t fenceValue, DeviceResource* resourcesToDelete)
+			void Enqueue(DeviceResource* resourcesToDelete)
 			{
 				std::lock_guard<std::mutex> lock{ _mutex };
-				//_queue.push({ fenceValue, std::move(resourcesToDelete) });
+				_resourcesToDelete.push_back(resourcesToDelete);
 			};
 
-			void Purge(uint64_t completedFenceValues[static_cast<uint8_t>(CommandQueueType::Count)])
+			void Purge()
 			{
 				std::lock_guard<std::mutex> lock{ _mutex };
 			}
 
 		private:
 			std::mutex _mutex;
-			std::vector<DeferredDeletionEntry> _queue;
+			std::vector<DeviceResource*> _resourcesToDelete;
 		};
 
 		DeferredDeletionQueue _deferredDeletionQueue;

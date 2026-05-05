@@ -71,8 +71,9 @@ namespace zen::rhi
 
 	bool SwapChainD3D12::Resize(uint32_t width, uint32_t height)
 	{
+		// @TODO Must
 		// バックバッファがGPUで使用中の場合、ResizeBuffersは失敗するため、GPUがアイドル状態になるまで待機します。
-		_adapter.GetDevice()->WaitIdle();
+		//_adapter.GetDevice()->WaitIdle();
 
 		for (size_t i{ 0 }; i < _backBuffers.size(); ++i)
 		{

@@ -3,6 +3,7 @@
 #include <ZnRhi/Rhi.h>
 #include <cstdint>
 #include <Windows.h> // @TODO: 削除。handleを前方宣言に変更する
+#include <d3d12.h>
 
 struct ID3D12Fence;
 struct ID3D12CommandQueue;

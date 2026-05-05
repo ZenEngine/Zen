@@ -28,8 +28,9 @@ namespace zen::rhi
 		const TDesc& GetD3D12Desc() const { return _d3d12Desc; }
 
 	protected:
-		TViewD3D12(DeviceD3D12& device)
+		TViewD3D12(DeviceD3D12& device, const TDesc& desc)
 			: ViewBaseD3D12{ device }
+			, _d3d12Desc{ desc }
 		{
 		}
 
@@ -40,13 +41,13 @@ namespace zen::rhi
 	class RenderTargetViewD3D12 final : public TViewD3D12<RenderTargetViewD3D12, D3D12_RENDER_TARGET_VIEW_DESC>
 	{
 	public:
-		RenderTargetViewD3D12(DeviceD3D12& device);
+		RenderTargetViewD3D12(DeviceD3D12& device, const D3D12_RENDER_TARGET_VIEW_DESC& desc);
 
 		bool Init(ID3D12Resource* resource);
 	};
 
-	inline RenderTargetViewD3D12::RenderTargetViewD3D12(DeviceD3D12& device)
-		: TViewD3D12{ device }
+	inline RenderTargetViewD3D12::RenderTargetViewD3D12(DeviceD3D12& device, const D3D12_RENDER_TARGET_VIEW_DESC& desc)
+		: TViewD3D12{ device, desc }
 	{
 	}
 }

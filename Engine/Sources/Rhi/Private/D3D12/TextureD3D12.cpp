@@ -15,7 +15,7 @@ namespace zen::rhi
 		_device.EnqueDeferRelease(this);
 	}
 
-	Device& TextureD3D12::GetDevice() const
+	Device& TextureD3D12::GetDevice()
 	{
 		return _device;
 	}
@@ -27,7 +27,7 @@ namespace zen::rhi
 
 	void TextureD3D12::EmplaceRtv(const D3D12_RENDER_TARGET_VIEW_DESC& rtvDesc, int32_t index)
 	{
-		_renderTargetViews[index] = std::make_shared<RenderTargetViewD3D12>(_device);
+		_renderTargetViews[index] = std::make_shared<RenderTargetViewD3D12>(_device, rtvDesc);
 		_renderTargetViews[index]->Init(_resource.Get());
 	}
 

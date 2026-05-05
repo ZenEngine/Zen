@@ -92,13 +92,16 @@ namespace zen::rhi
 		{
 			return D3D12_RENDER_PASS_DEPTH_STENCIL_DESC{};
 		}
+
+
 	}
 
-	CommandListD3D12::CommandListD3D12(DeviceD3D12& device, D3D12_COMMAND_LIST_TYPE commandListType)
+	CommandListD3D12::CommandListD3D12(DeviceD3D12& device, CommandQueueType commandQueueType)
+		: _commandQueueType{ commandQueueType }
 	{
 		device.GetD3D12Device()->CreateCommandList1(
 			0, 
-			commandListType,
+			ToD3D12CommandListType(commandQueueType),
 			D3D12_COMMAND_LIST_FLAG_NONE,
 			IID_PPV_ARGS(_commandList.GetInitAddress()));
 	}

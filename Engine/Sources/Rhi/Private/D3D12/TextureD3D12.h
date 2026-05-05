@@ -31,7 +31,7 @@ namespace zen::rhi
 		}
 		// ~IRefCounted
 		void Destroy() override;
-		Device& GetDevice() const override;
+		Device& GetDevice() override;
 
 		const TextureDesc& GetDesc() const { return _desc; }
 

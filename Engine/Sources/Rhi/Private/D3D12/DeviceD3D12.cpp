@@ -48,6 +48,8 @@ namespace zen::rhi
 			CommandContextD3D12* const cmdContextD3D12{ ResourceCast(cmdContext) };
 			RecordedContextD3D12 recordedContextD3D12{ cmdContextD3D12->FinalizeForSubmit() };
 
+			// CommandAllocatorは、サブミットしてからGPUが完了するまで返却できないため、
+			// CommandAllocatorをSubmissionPayloadD3D12に登録して、CommandQueueD3D12::ProcessSubmissionQueueで返却します。
 			d3d12CommandLists.push_back(recordedContextD3D12.d3d12CommandList);
 			payload.AddCommandAllocator(recordedContextD3D12.commandAllocator);
 		}
@@ -59,14 +61,15 @@ namespace zen::rhi
 			 const CommandContextD3D12* const cmdContextD3D12 = ResourceCast(cmdContext);
 			 if (cmdContextD3D12)
 			 {
+				 // CommandListはすぐにリセットして再利用できるため、CommandAllocatorと異なり、CommandListはサブミット後すぐに返却します。
+				 // 
+				 // ID3D12CommandAllocator::Reset とは異なり、コマンド リストの実行中にID3D12GraphicsCommandList::Reset を呼び出すことができます。
+				 // https://learn.microsoft.com/ja-jp/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-reset
 				 _device.ReturnCommandList(cmdContextD3D12->GetCommandList());
 			 }
 		}
 
-		const uint64_t fenceValue{ _nextFenceValue++ };
-		_commandQueue->Signal(_fence.GetD3D12Fence(), fenceValue);
-		_lastSubmittedFenceValue = fenceValue;
-
+		const uint64_t fenceValue{ Signal() };
 		_inFlightSubmissions.emplace_back(InFlightSubmission
 			{
 				.fenceValue = fenceValue,
@@ -98,6 +101,7 @@ namespace zen::rhi
 
 	void CommandQueueD3D12::WaitForFenceValueOnCpu(uint64_t fenceValue)
 	{
+
 	}
 
 	void CommandQueueD3D12::ProcessSubmissionQueue()
@@ -114,6 +118,14 @@ namespace zen::rhi
 	void CommandQueueD3D12::WaitOnCpu(SyncPoint syncPoint)
 	{
 		
+	}
+
+	uint64_t CommandQueueD3D12::Signal()
+	{
+		const uint64_t fenceValue{ _nextFenceValue++ };
+		_commandQueue->Signal(_fence.GetD3D12Fence(), fenceValue);
+		_lastSubmittedFenceValue = fenceValue;
+		return fenceValue;
 	}
 
 	bool CommandQueueD3D12::Initialize(DeviceD3D12& device)
@@ -171,7 +183,12 @@ namespace zen::rhi
 
 	CommandListD3D12* DeviceD3D12::RentCommandList(CommandAllocatorD3D12* allocator)
 	{
-		return nullptr;
+		return GetCommandQueue(allocator->GetCommandQueueType()).RentCommandList();
+	}
+
+	void DeviceD3D12::ReturnCommandList(CommandListD3D12* commandList)
+	{
+		GetCommandQueue(commandList->GetCommandQueueType()).RentCommandList();
 	}
 
 	TRefCountPtr<TextureD3D12> DeviceD3D12::CreateTextureForSwapChain(ID3D12Resource* swapChainResource)
@@ -214,6 +231,14 @@ namespace zen::rhi
 	void DeviceD3D12::WaitIdle()
 	{
 		// @TODO:
+	}
+
+	void DeviceD3D12::ProcessSubmissionQueue()
+	{
+		for (CommandQueueD3D12& queue : _queues)
+		{
+			queue.ProcessSubmissionQueue();
+		}
 	}
 
 	CommandAllocatorD3D12::CommandAllocatorD3D12(DeviceD3D12& device, CommandQueueType commandQueueType)

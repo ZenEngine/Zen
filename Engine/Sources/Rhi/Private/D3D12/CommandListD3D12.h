@@ -14,7 +14,7 @@ namespace zen::rhi
 	class CommandListD3D12 final
 	{
 	public:
-		CommandListD3D12(DeviceD3D12& device, D3D12_COMMAND_LIST_TYPE commandListType);
+		CommandListD3D12(DeviceD3D12& device, CommandQueueType commandQueueType);
 		CommandListD3D12(const CommandListD3D12&) = delete;
 		CommandListD3D12& operator=(const CommandListD3D12&) = delete;
 
@@ -22,8 +22,11 @@ namespace zen::rhi
 		void Close();
 
 		ID3D12GraphicsCommandListX* GetD3D12CommandList() const { return _commandList.Get(); }
+		CommandQueueType GetCommandQueueType() const { return _commandQueueType; }
+
 	private:
 		TRefCountPtr<ID3D12GraphicsCommandListX> _commandList{};
+		CommandQueueType _commandQueueType;
 	};
 
 	/**
