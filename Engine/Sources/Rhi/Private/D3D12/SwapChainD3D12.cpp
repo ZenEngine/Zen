@@ -73,7 +73,7 @@ namespace zen::rhi
 	{
 		// @TODO Must
 		// バックバッファがGPUで使用中の場合、ResizeBuffersは失敗するため、GPUがアイドル状態になるまで待機します。
-		//_adapter.GetDevice()->WaitIdle();
+		_adapter.GetDevice()->WaitIdle();
 
 		for (size_t i{ 0 }; i < _backBuffers.size(); ++i)
 		{

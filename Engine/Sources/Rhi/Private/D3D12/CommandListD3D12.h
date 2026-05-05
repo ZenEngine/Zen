@@ -53,6 +53,8 @@ namespace zen::rhi
 		/** Submitを行うために必要な情報をまとめ、commandAllocatorを利用不可能にします。 */
 		RecordedContextD3D12 FinalizeForSubmit()
 		{
+			_commandList->Close();
+
 			RecordedContextD3D12 result
 			{
 				.commandAllocator = _commandAllocator,

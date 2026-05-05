@@ -79,6 +79,8 @@ namespace zen::rhi
 		CommandQueueD3D12(const CommandQueueD3D12&) = delete;
 		CommandQueueD3D12& operator=(const CommandQueueD3D12&) = delete;
 
+		bool Initialize();
+
 		SyncPoint SubmitBatch(std::span<CommandContext*> commandContexts);
 
 		CommandAllocatorD3D12* RentAllocator();
@@ -92,15 +94,14 @@ namespace zen::rhi
 
 		void ProcessSubmissionQueue();
 
-		void WaitOnCpu(SyncPoint syncPoint);
-
 		uint64_t Signal();
+		void WaitIdle();
 
 	private:
-		bool Initialize(DeviceD3D12& device);
-
 		/** GPUが特定のFenceValueになるまでCPUをブロックして待機します。 */
 		void WaitForFenceValueOnCpu(uint64_t fenceValue);
+		/** 指定されたfenceValueが完了しているかどうかを確認します。 このとき、キャッシュも行います。*/
+		bool IsFenceComplete(uint64_t fenceValue);
 
 		DeviceD3D12& _device;
 		D3D12_COMMAND_LIST_TYPE _commandListType{};

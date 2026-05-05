@@ -1,6 +1,5 @@
 #include "FenceD3D12.h"
 #include "DeviceD3D12.h"
-#include <d3d12.h>
 
 namespace zen::rhi
 {
@@ -24,13 +23,9 @@ namespace zen::rhi
 		}
 	}
 
-	// Queue側にした方がいい。lastCompletedFenceValueがQueueにあるので。
-	//void FenceD3D12::WaitOnCpu(uint64_t fenceValue)
-	//{
-	//	if (_fence->GetCompletedValue() < fenceValue)
-	//	{
-	//		_fence->SetEventOnCompletion(fenceValue, _fenceCompleteEvent);
-	//		[[maybe_unused]] const DWORD result{ ::WaitForSingleObject(_fenceCompleteEvent, INFINITE) };
-	//	}
-	//}
+	void FenceD3D12::Wait(uint64_t fenceValue) const
+	{
+		_fence->SetEventOnCompletion(fenceValue, _fenceCompleteEvent);
+		[[maybe_unused]] const DWORD result{ ::WaitForSingleObject(_fenceCompleteEvent, INFINITE) };
+	}
 }

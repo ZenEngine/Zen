@@ -101,7 +101,20 @@ namespace zen::rhi
 
 	void CommandQueueD3D12::WaitForFenceValueOnCpu(uint64_t fenceValue)
 	{
+		if (IsFenceComplete(fenceValue))
+		{
+			return;
+		}
+		_fence.Wait(fenceValue);
+	}
 
+	bool CommandQueueD3D12::IsFenceComplete(uint64_t fenceValue)
+	{
+		if (fenceValue > _lastCompletedFenceValue)
+		{
+			_lastCompletedFenceValue = (std::max)( _lastCompletedFenceValue,_fence.GetCompletedValue());
+		}
+		return fenceValue <= _lastCompletedFenceValue;
 	}
 
 	void CommandQueueD3D12::ProcessSubmissionQueue()
@@ -115,11 +128,6 @@ namespace zen::rhi
 		}
 	}
 
-	void CommandQueueD3D12::WaitOnCpu(SyncPoint syncPoint)
-	{
-		
-	}
-
 	uint64_t CommandQueueD3D12::Signal()
 	{
 		const uint64_t fenceValue{ _nextFenceValue++ };
@@ -128,9 +136,15 @@ namespace zen::rhi
 		return fenceValue;
 	}
 
-	bool CommandQueueD3D12::Initialize(DeviceD3D12& device)
+	void CommandQueueD3D12::WaitIdle()
 	{
-		ID3D12Device* d3d12Device{ device.GetD3D12Device() };
+		const uint64_t fenceValue{ Signal() };
+		WaitForFenceValueOnCpu(fenceValue);
+	}
+
+	bool CommandQueueD3D12::Initialize()
+	{
+		ID3D12Device* d3d12Device{ _device.GetD3D12Device() };
 
 		const D3D12_COMMAND_QUEUE_DESC d3d12QueueDesc
 		{
@@ -146,7 +160,7 @@ namespace zen::rhi
 		// D3d12SharingContract
 		//d3d12Device->CreateFence(beginningOfGPUTime, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(_fence.GetInitAddress()));
 
-		return false;
+		return true;
 	}
 
 	DeviceD3D12::DeviceD3D12(AdapterD3D12& adapter)
@@ -225,12 +239,20 @@ namespace zen::rhi
 		// @TODO: FeatureLevelは12_2を指定しているが、12_1や11_0などもサポートする必要がある。
 		D3D12CreateDevice(_adapter.GetAdapter(), D3D_FEATURE_LEVEL_12_2, IID_PPV_ARGS(_device.GetInitAddress()));
 
-		return false;
+		for (CommandQueueD3D12& queue : _queues)
+		{
+			queue.Initialize();
+		}
+
+		return true;
 	}
 
 	void DeviceD3D12::WaitIdle()
 	{
-		// @TODO:
+		for (CommandQueueD3D12& queue : _queues)
+		{
+			queue.WaitIdle();
+		}
 	}
 
 	void DeviceD3D12::ProcessSubmissionQueue()
