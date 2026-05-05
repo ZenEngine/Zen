@@ -37,21 +37,21 @@ namespace zen::rhi
 	{
 	}
 
-	SyncPoint CommandQueueD3D12::SubmitBatch(std::span<const CommandContext*> commandContexts)
+	SyncPoint CommandQueueD3D12::SubmitBatch(std::span<CommandContext*> commandContexts)
 	{
+		SubmissionPayloadD3D12 payload{};
+
 		InplaceVector<ID3D12CommandList*, 128> d3d12CommandLists;
-		for (const CommandContext* const cmdContext : commandContexts)
+
+		for (CommandContext* const cmdContext : commandContexts)
 		{
-			const CommandContextD3D12* const cmdContextD3D12 = ResourceCast(cmdContext);
-			if (cmdContextD3D12)
-			{
-				d3d12CommandLists.push_back(cmdContextD3D12->GetGraphicsCommandList());
-			}
-			else
-			{
-				ZEN_ASSERT_NOENTRY();
-			}
+			CommandContextD3D12* const cmdContextD3D12{ ResourceCast(cmdContext) };
+			RecordedContextD3D12 recordedContextD3D12{ cmdContextD3D12->FinalizeForSubmit() };
+
+			d3d12CommandLists.push_back(recordedContextD3D12.d3d12CommandList);
+			payload.AddCommandAllocator(recordedContextD3D12.commandAllocator);
 		}
+
 		_commandQueue->ExecuteCommandLists(NarrowCast<uint32_t>(d3d12CommandLists.size()), d3d12CommandLists.data());
 		
 		for (const CommandContext* const cmdContext : commandContexts)
@@ -66,6 +66,12 @@ namespace zen::rhi
 		const uint64_t fenceValue{ _nextFenceValue++ };
 		_commandQueue->Signal(_fence.GetD3D12Fence(), fenceValue);
 		_lastSubmittedFenceValue = fenceValue;
+
+		_inFlightSubmissions.emplace_back(InFlightSubmission
+			{
+				.fenceValue = fenceValue,
+				.payload = std::move(payload)
+			});
 
 		return SyncPoint{ .fenceValue = fenceValue };
 	}
@@ -92,11 +98,22 @@ namespace zen::rhi
 
 	void CommandQueueD3D12::WaitForFenceValueOnCpu(uint64_t fenceValue)
 	{
-		// @TODO:
-		//if (_fence->GetCompletedValue() >= fenceValue)
-		//{
-		//	return;
-		//}
+	}
+
+	void CommandQueueD3D12::ProcessSubmissionQueue()
+	{
+		const uint64_t completedFenceValue{ _fence.GetCompletedValue() };
+
+		while (!_inFlightSubmissions.empty() && _inFlightSubmissions.front().fenceValue <= completedFenceValue)
+		{
+			_inFlightSubmissions.front().payload.Recycle(*this);
+			_inFlightSubmissions.pop_front();
+		}
+	}
+
+	void CommandQueueD3D12::WaitOnCpu(SyncPoint syncPoint)
+	{
+		
 	}
 
 	bool CommandQueueD3D12::Initialize(DeviceD3D12& device)
@@ -209,11 +226,11 @@ namespace zen::rhi
 		device.GetD3D12Device()->CreateCommandAllocator(ToD3D12CommandListType(commandQueueType), IID_PPV_ARGS(_commandAllocator.GetInitAddress()));
 	}
 
-	SubmissionPayloadD3D12::~SubmissionPayloadD3D12()
+	void SubmissionPayloadD3D12::Recycle(CommandQueueD3D12& commandQueue)
 	{
-		for (CommandAllocatorD3D12* allocator : _allocatorsToRelease)
+		for (CommandAllocatorD3D12* allocator : _allocatorsToReturn)
 		{
-			_commandQueue.GetDevice().ReturnCommandAllocator(allocator);
+			commandQueue.ReturnAllocator(allocator);
 		}
 	}
 }

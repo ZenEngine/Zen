@@ -6,9 +6,14 @@
 
 namespace zen::rhi
 {
-	SyncPoint CommandQueue::SubmitBatch(std::span<const CommandContext*> commandContexts)
+	SyncPoint CommandQueue::SubmitBatch(std::span<CommandContext*> commandContexts)
 	{
 		return ResourceCast(this)->SubmitBatch(commandContexts);
+	}
+
+	void CommandQueue::WaitOnCpu(SyncPoint syncPoint)
+	{
+		ResourceCast(this)->WaitOnCpu(syncPoint);
 	}
 
 	CommandContext Device::RentCommandContext(CommandQueueType queueType)

@@ -24,12 +24,13 @@ namespace zen::rhi
 		}
 	}
 
-	void FenceD3D12::WaitOnCpu(uint64_t fenceValue)
-	{
-		if (_fence->GetCompletedValue() < fenceValue)
-		{
-			_fence->SetEventOnCompletion(fenceValue, _fenceCompleteEvent);
-			[[maybe_unused]] const DWORD result{ ::WaitForSingleObject(_fenceCompleteEvent, INFINITE) };
-		}
-	}
+	// Queue側にした方がいい。lastCompletedFenceValueがQueueにあるので。
+	//void FenceD3D12::WaitOnCpu(uint64_t fenceValue)
+	//{
+	//	if (_fence->GetCompletedValue() < fenceValue)
+	//	{
+	//		_fence->SetEventOnCompletion(fenceValue, _fenceCompleteEvent);
+	//		[[maybe_unused]] const DWORD result{ ::WaitForSingleObject(_fenceCompleteEvent, INFINITE) };
+	//	}
+	//}
 }

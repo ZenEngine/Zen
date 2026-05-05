@@ -22,8 +22,7 @@ namespace zen::rhi
 
 		~FenceD3D12();
 
-		void WaitOnCpu(uint64_t fenceValue);
-
+		uint64_t GetCompletedValue() const { return _fence->GetCompletedValue(); }
 		ID3D12Fence* GetD3D12Fence() const { return _fence.Get(); }
 
 	private:

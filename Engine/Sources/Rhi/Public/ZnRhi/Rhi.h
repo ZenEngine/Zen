@@ -326,7 +326,8 @@ namespace zen::rhi
 	{
 	public:
 		virtual ~CommandQueue() = default;
-		SyncPoint SubmitBatch(std::span<const CommandContext*> commandContexts);
+		SyncPoint SubmitBatch(std::span<CommandContext*> commandContexts);
+		void WaitOnCpu(SyncPoint syncPoint);
 	};
 
 	class Device

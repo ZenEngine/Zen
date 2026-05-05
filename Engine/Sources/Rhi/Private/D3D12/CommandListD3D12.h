@@ -9,6 +9,7 @@ namespace zen::rhi
 {
 	class CommandAllocatorD3D12;
 	class DeviceD3D12;
+	class SubmissionPayloadD3D12;
 
 	class CommandListD3D12 final
 	{
@@ -25,6 +26,16 @@ namespace zen::rhi
 		TRefCountPtr<ID3D12GraphicsCommandListX> _commandList{};
 	};
 
+	/**
+	* CommandContextからCommandQueueにSubmitする際に必要な情報をまとめた構造体。
+	*/
+	struct RecordedContextD3D12
+	{
+		CommandAllocatorD3D12* commandAllocator{ nullptr };
+		ID3D12CommandList* d3d12CommandList{ nullptr };
+		CommandListD3D12* commandList{ nullptr };
+	};
+
 	class CommandContextD3D12 final : public CommandContext
 	{
 	public:
@@ -35,9 +46,27 @@ namespace zen::rhi
 
 		CommandListD3D12* GetCommandList() const { return _commandList; }
 		ID3D12GraphicsCommandListX* GetGraphicsCommandList() const { return GetCommandList()->GetD3D12CommandList(); }
+
+		/** Submitを行うために必要な情報をまとめ、commandAllocatorを利用不可能にします。 */
+		RecordedContextD3D12 FinalizeForSubmit()
+		{
+			RecordedContextD3D12 result
+			{
+				.commandAllocator = _commandAllocator,
+				.d3d12CommandList = _commandList->GetD3D12CommandList(),
+				.commandList = _commandList
+			};
+			_commandList = nullptr;
+			_commandAllocator = nullptr;
+
+			return result;
+		}
+
 	private:
 		CommandListD3D12* _commandList{ nullptr };
 		CommandAllocatorD3D12* _commandAllocator{ nullptr };
+
+		//SubmissionPayloadD3D12 _submissionPayload;
 	};
 
 
