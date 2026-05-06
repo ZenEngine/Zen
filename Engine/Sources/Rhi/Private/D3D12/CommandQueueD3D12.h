@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "CommandListPoolD3D12.h"
 
 namespace zen::rhi
@@ -63,6 +63,15 @@ namespace zen::rhi
 
 		uint64_t Signal();
 		void WaitIdle();
+		uint64_t GetLastSubmittedFenceValue() const
+		{
+			return _lastSubmittedFenceValue.load(std::memory_order::relaxed);
+		}
+
+		bool IsFenceCompleteValue(uint64_t fenceValue)
+		{
+			return IsFenceComplete(fenceValue);
+		}
 
 	private:
 		/** GPUが特定のFenceValueになるまでCPUをブロックして待機します。 */
