@@ -7,6 +7,7 @@
 #include <memory>
 #include <type_traits>
 #include <optional>
+#include <vector>
 
 namespace zen::rhi
 {
@@ -79,6 +80,47 @@ namespace zen::rhi
 	{
 		Full,
 		Disabled
+	};
+
+	/**
+	* アダプタ選択の優先度。
+	* Dawn (WebGPU) の powerPreference 設計を参考にしています。
+	* アプリレイヤーで用途に応じたGPUを選択できます。
+	*/
+	enum class AdapterPreference : uint8_t
+	{
+		/// ハイパフォーマンスGPU（専用GPU）を優先します。ゲームや3D描画に最適です。
+		HighPerformance,
+		/// 省電力GPU（内蔵GPU）を優先します。バッテリー駆動のノートPCに最適です。
+		MinimumPower,
+		/// DXGIのデフォルト順序でアダプタを列挙します。
+		Unspecified,
+	};
+
+	/**
+	* GPUアダプタの情報。
+	*/
+	struct AdapterInfo final
+	{
+		/// アダプタの名前（例: "NVIDIA GeForce RTX 4090"）。
+		char name[256]{};
+		/// 専用ビデオメモリのサイズ（バイト単位）。内蔵GPUの場合は0になる場合があります。
+		uint64_t dedicatedVideoMemory{ 0 };
+		/// ソフトウェアアダプタ（WARPなど）の場合はtrue。
+		bool isSoftware{ false };
+	};
+
+	/**
+	* GPUアダプタを表す抽象クラス。
+	* アプリレイヤーでGPUの情報を取得し、使用するGPUを選択するために使用します。
+	*/
+	class Adapter
+	{
+	public:
+		virtual ~Adapter() = default;
+
+		/// アダプタの情報を返します。
+		virtual const AdapterInfo& GetInfo() const = 0;
 	};
 
 	/** 
@@ -342,7 +384,23 @@ namespace zen::rhi
 	{
 	public:
 		virtual ~Instance() = default;
-		bool CreateDevice(Device** device);
+
+		/**
+		* 利用可能なGPUアダプタを列挙します。
+		* Dawn の RequestAdapter と同様に、preference に応じてソートされたアダプタのリストを返します。
+		* @param preference アダプタ選択の優先度。
+		* @param outAdapters 列挙されたアダプタのリスト。
+		* @return 1つ以上のアダプタが見つかった場合はtrue。
+		*/
+		virtual bool EnumerateAdapters(AdapterPreference preference, std::vector<std::unique_ptr<Adapter>>& outAdapters) = 0;
+
+		/**
+		* 選択されたアダプタからデバイスを作成します。
+		* @param adapter EnumerateAdapters で取得したアダプタ。
+		* @param outDevice 作成されたデバイスへのポインタ。アダプタが破棄されるまで有効です。
+		* @return 成功した場合はtrue。
+		*/
+		virtual bool CreateDevice(Adapter* adapter, Device** outDevice) = 0;
 	};
 
 	Instance* CreateInstance(ValidationLevel validationLevel);

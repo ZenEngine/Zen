@@ -34,7 +34,6 @@ namespace zen::rhi
 	CommandQueueD3D12::CommandQueueD3D12(DeviceD3D12& device, CommandQueueType commandQueueType)
 		: _device{ device }
 		, _commandQueueType{ commandQueueType }
-		, _fence{ device }
 	{
 	}
 
@@ -106,14 +105,14 @@ namespace zen::rhi
 		{
 			return;
 		}
-		_fence.SetEventOnCompletionAndWait(fenceValue);
+		_fence->SetEventOnCompletionAndWait(fenceValue);
 	}
 
 	bool CommandQueueD3D12::IsFenceComplete(uint64_t fenceValue)
 	{
 		if (fenceValue > _lastCompletedFenceValue)
 		{
-			_lastCompletedFenceValue = (std::max)( _lastCompletedFenceValue,_fence.GetCompletedValue());
+			_lastCompletedFenceValue = (std::max)( _lastCompletedFenceValue,_fence->GetCompletedValue());
 		}
 		return fenceValue <= _lastCompletedFenceValue;
 	}
@@ -132,7 +131,7 @@ namespace zen::rhi
 	uint64_t CommandQueueD3D12::Signal()
 	{
 		const uint64_t fenceValue{ _nextFenceValue++ };
-		_commandQueue->Signal(_fence.GetD3D12Fence(), fenceValue);
+		_commandQueue->Signal(_fence->GetD3D12Fence(), fenceValue);
 		_lastSubmittedFenceValue = fenceValue;
 		return fenceValue;
 	}
@@ -155,26 +154,31 @@ namespace zen::rhi
 			.NodeMask = 0
 		};
 
-		// @TODO : HRESULT
-		d3d12Device->CreateCommandQueue(&d3d12QueueDesc, IID_PPV_ARGS(_commandQueue.GetInitAddress()));
+		if (FAILED(d3d12Device->CreateCommandQueue(&d3d12QueueDesc, IID_PPV_ARGS(_commandQueue.GetInitAddress()))))
+		{
+			return false;
+		}
 
-		// D3d12SharingContract
-		//d3d12Device->CreateFence(beginningOfGPUTime, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(_fence.GetInitAddress()));
+		// D3D12デバイスが確定してからFenceを作成します。
+		_fence.emplace(_device);
 
 		return true;
 	}
 
 	DeviceD3D12::DeviceD3D12(AdapterD3D12& adapter)
 		: _adapter{ adapter }
-		, _queues{ { *this, CommandQueueType::Graphics }, { *this, CommandQueueType::Compute }, { *this, CommandQueueType::Compute } }
-		, _rtvDescriptorHeap{ _device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 100, 0 }
+		, _queues{ { *this, CommandQueueType::Graphics }, { *this, CommandQueueType::Compute }, { *this, CommandQueueType::Copy } }
 	{
 	}
 
 	std::unique_ptr<SwapChain> DeviceD3D12::CreateSwapChainImpl(const SwapChainDesc& desc)
 	{
-		// @TODO Must
-		return nullptr;
+		auto swapChain{ std::make_unique<SwapChainD3D12>(_adapter, desc) };
+		if (!swapChain->Init(*this))
+		{
+			return nullptr;
+		}
+		return swapChain;
 	}
 
 	bool DeviceD3D12::CreateGraphicsPipeline(std::span<std::byte> vertexShaderIR, std::span<std::byte> pixelShaderIR, const RasterDesc& desc, Pipeline** pipeline)
@@ -251,11 +255,21 @@ namespace zen::rhi
 	bool DeviceD3D12::Init()
 	{
 		// @TODO: FeatureLevelは12_2を指定しているが、12_1や11_0などもサポートする必要がある。
-		D3D12CreateDevice(_adapter.GetAdapter(), D3D_FEATURE_LEVEL_12_2, IID_PPV_ARGS(_device.GetInitAddress()));
+		const HRESULT hr{ D3D12CreateDevice(_adapter.GetDxgiAdapter(), D3D_FEATURE_LEVEL_12_2, IID_PPV_ARGS(_device.GetInitAddress())) };
+		if (FAILED(hr))
+		{
+			return false;
+		}
+
+		// _device の初期化後に DescriptorHeap を作成します。
+		_rtvDescriptorHeap.emplace(_device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 100, 0);
 
 		for (CommandQueueD3D12& queue : _queues)
 		{
-			queue.Initialize();
+			if (!queue.Initialize())
+			{
+				return false;
+			}
 		}
 
 		return true;

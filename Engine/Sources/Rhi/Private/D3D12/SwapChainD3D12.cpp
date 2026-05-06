@@ -59,6 +59,12 @@ namespace zen::rhi
 			return false;
 		}
 
+		// IDXGISwapChain1 から IDXGISwapChain3 にアップキャストします。
+		if (FAILED(swapChain1->QueryInterface(IID_PPV_ARGS(_swapChain.GetInitAddress()))))
+		{
+			return false;
+		}
+
 		// https://github.com/microsoft/DirectX-Graphics-Samples/blob/v10.0.19041.0/Samples/Desktop/D3D12Fullscreen/src/D3D12Fullscreen.cpp#L141-L142
 		// ティアリングサポートが有効になっている場合、ALT + Enter キーの押下は、
 		// SetFullscreenState を呼び出して DXGI に処理させるのではなく、ウィンドウメッセージループで処理します。

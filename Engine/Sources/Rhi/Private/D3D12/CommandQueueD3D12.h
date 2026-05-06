@@ -1,5 +1,7 @@
 #pragma once
 #include "CommandListPoolD3D12.h"
+#include "FenceD3D12.h"
+#include <optional>
 
 namespace zen::rhi
 {
@@ -73,7 +75,8 @@ namespace zen::rhi
 		DeviceD3D12& _device;
 		CommandQueueType _commandQueueType{};
 		TRefCountPtr<ID3D12CommandQueue> _commandQueue{};
-		FenceD3D12 _fence;
+		// FenceD3D12 は DeviceD3D12 が初期化されてから Initialize() で生成します。
+		std::optional<FenceD3D12> _fence;
 
 		uint64_t _nextFenceValue{ beginningOfGPUTime };
 

@@ -10,6 +10,7 @@
 #include <mutex>
 #include <queue>
 #include <deque>
+#include <optional>
 
 struct ID3D12Device4;
 
@@ -73,7 +74,7 @@ namespace zen::rhi
 
 		CpuDescriptorHeapD3D12& GetRtvDescriptorHeap()
 		{ 
-			return _rtvDescriptorHeap;
+			return _rtvDescriptorHeap.value();
 		}
 
 		void WaitIdle();
@@ -92,7 +93,9 @@ namespace zen::rhi
 
 		// QueueはDeviceが保持している実装が多い。ただO3DEでは、CommandQueueContextにまとめてある。
 		CommandQueueD3D12 _queues[static_cast<uint8_t>(CommandQueueType::Count)];
-		CpuDescriptorHeapD3D12 _rtvDescriptorHeap;
+
+		// _device が Init() で初期化されるため、std::optional で遅延初期化します。
+		std::optional<CpuDescriptorHeapD3D12> _rtvDescriptorHeap;
 
 		// 遅延削除するためのキュー。
 		class DeferredDeletionQueue final

@@ -2,6 +2,7 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <dxgi1_6.h>
+#include <vector>
 
 namespace zen::rhi
 {
@@ -15,6 +16,11 @@ namespace zen::rhi
 		IDXGIFactory6* GetFactory() const { return _dxgiFactory.Get(); }
 
 		bool Init(ValidationLevel validationLevel);
+
+		// ~Instance
+		bool EnumerateAdapters(AdapterPreference preference, std::vector<std::unique_ptr<Adapter>>& outAdapters) override;
+		bool CreateDevice(Adapter* adapter, Device** outDevice) override;
+		// ~Instance
 
 	private:
 		TRefCountPtr<IDXGIFactory6> _dxgiFactory{};
