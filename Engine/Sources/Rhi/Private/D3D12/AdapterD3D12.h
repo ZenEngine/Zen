@@ -28,4 +28,10 @@ namespace zen::rhi
 		InstanceD3D12& _instance;
 		TRefCountPtr<IDXGIAdapter3> _dxgiAdapter{};
 	};
+
+	template<>
+	struct ResourceTraits<Adapter>
+	{
+		using ConcreteType = AdapterD3D12;
+	};
 }

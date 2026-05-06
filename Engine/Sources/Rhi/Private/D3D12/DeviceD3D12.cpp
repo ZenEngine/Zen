@@ -34,7 +34,7 @@ namespace zen::rhi
 	CommandQueueD3D12::CommandQueueD3D12(DeviceD3D12& device, CommandQueueType commandQueueType)
 		: _device{ device }
 		, _commandQueueType{ commandQueueType }
-		, _fence{ device }
+		, _fence{}
 	{
 	}
 

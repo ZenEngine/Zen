@@ -16,6 +16,10 @@ namespace zen::rhi
 
 		bool Init(ValidationLevel validationLevel);
 
+
+		std::vector<TRefCountPtr<Adapter>> EnumerateAdaptersImpl();
+		TRefCountPtr<Device> CreateDeviceImpl(Adapter* adapter);
+
 	private:
 		TRefCountPtr<IDXGIFactory6> _dxgiFactory{};
 	};

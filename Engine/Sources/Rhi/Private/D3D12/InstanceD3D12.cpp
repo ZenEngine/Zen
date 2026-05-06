@@ -1,4 +1,6 @@
 #include "InstanceD3D12.h"
+#include "DeviceD3D12.h"
+#include "AdapterD3D12.h"
 #include <ZnCore/AssertionMacros.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -9,40 +11,6 @@ extern "C" { __declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\
 
 namespace zen::rhi
 {
-	namespace 
-	{
-		TRefCountPtr<IDXGIAdapter1> FindHardwareAdapter(IDXGIFactory6& dxgiFactory, D3D_FEATURE_LEVEL minimumFeatureLevel)
-		{
-			constexpr DXGI_GPU_PREFERENCE gpuPreference{ DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE };
-
-			// MSのサンプルが、DXGI_ERROR_NOT_FOUNDではなく、S_OKを見ている実装なのでそちらに合わせておく。
-			TRefCountPtr<IDXGIAdapter1> dxgiAdapter{};
-			for (UINT adapterIndex{ 0 }; SUCCEEDED(dxgiFactory.EnumAdapterByGpuPreference(
-				adapterIndex,
-				gpuPreference,
-				IID_PPV_ARGS(dxgiAdapter.GetInitAddress())));
-				++adapterIndex)
-			{
-				DXGI_ADAPTER_DESC1 desc;
-				dxgiAdapter->GetDesc1(&desc);
-
-				if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
-				{
-					continue;
-				}
-
-
-				// https://www.zotac.com/jp/product/graphics_card/zotac-gaming-geforce-gtx-1650-gddr6?utm_source=chatgpt.com#spec
-				if (SUCCEEDED(D3D12CreateDevice(dxgiAdapter.Get(), minimumFeatureLevel, __uuidof(ID3D12Device), nullptr)))
-				{
-					return dxgiAdapter;
-				}
-			}
-
-			return nullptr;
-		}
-	}
-
 	InstanceD3D12::InstanceD3D12()
 	{
 	}
@@ -83,11 +51,47 @@ namespace zen::rhi
 			return false;
 		}
 
-		// ここでは実際にデバイスを作成するのではなく、D3D_FEATURE_LEVELをサポートするかどうかを確認するために、ppDeviceにnullptrを指定しています。
-		// GTX1650合わせでD3D_FEATURE_LEVEL_12_1
-		TRefCountPtr<IDXGIAdapter1> dxgiAdapter{ FindHardwareAdapter(*_dxgiFactory.Get(), D3D_FEATURE_LEVEL_12_1)};
-
 		return true;
+	}
+
+	std::vector<TRefCountPtr<Adapter>> InstanceD3D12::EnumerateAdaptersImpl()
+	{
+		std::vector<TRefCountPtr<Adapter>> result{};
+		DXGI_GPU_PREFERENCE dxgiGpuPreference{ DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE };
+
+		// MSのサンプルが、DXGI_ERROR_NOT_FOUNDではなく、S_OKを見ている実装なのでそちらに合わせておく。
+		TRefCountPtr<IDXGIAdapter1> dxgiAdapter{};
+		for (UINT adapterIndex{ 0 }; SUCCEEDED(_dxgiFactory->EnumAdapterByGpuPreference(
+			adapterIndex,
+			dxgiGpuPreference,
+			IID_PPV_ARGS(dxgiAdapter.GetInitAddress())));
+			++adapterIndex)
+		{
+			DXGI_ADAPTER_DESC1 desc;
+			dxgiAdapter->GetDesc1(&desc);
+
+			if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
+			{
+				continue;
+			}
+
+			// https://www.zotac.com/jp/product/graphics_card/zotac-gaming-geforce-gtx-1650-gddr6?utm_source=chatgpt.com#spec
+			if (FAILED(D3D12CreateDevice(dxgiAdapter.Get(), D3D_FEATURE_LEVEL_12_1, __uuidof(ID3D12Device), nullptr)))
+			{
+				continue;
+			}
+
+			TRefCountPtr<AdapterD3D12> adapter{ new AdapterD3D12(*this) };
+			result.emplace_back(adapter);	
+		}
+
+		return result;
+	}
+
+	TRefCountPtr<Device> InstanceD3D12::CreateDeviceImpl(Adapter* adapter)
+	{
+		//new DeviceD3D12(ResourceCast(adapter));
+		return TRefCountPtr<Device>();
 	}
 
 	Instance* CreateInstance(ValidationLevel validationLevel)

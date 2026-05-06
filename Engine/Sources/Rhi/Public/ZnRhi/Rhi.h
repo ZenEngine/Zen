@@ -7,6 +7,7 @@
 #include <atomic>
 #include <memory>
 #include <type_traits>
+#include <vector>
 #include <optional>
 
 namespace zen::rhi
@@ -339,12 +340,19 @@ namespace zen::rhi
 		CommandQueue& GetCommandQueue(CommandQueueType queueType);
 	};
 
+	class Adapter
+	{
+	public:
+		virtual ~Adapter() = default;
+	};
+
 
 	class Instance
 	{
 	public:
 		virtual ~Instance() = default;
-		TRefCountPtr<Device> CreateDevice();
+		std::vector<TRefCountPtr<Adapter>> EnumerateAdapters();
+		TRefCountPtr<Device> CreateDevice(Adapter* adapter);
 	};
 
 	Instance* CreateInstance(ValidationLevel validationLevel);

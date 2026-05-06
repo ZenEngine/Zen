@@ -14,7 +14,12 @@ namespace zen
 	{
 		// Rhiの初期化を行う。
 		std::unique_ptr<rhi::Instance> instance{ rhi::CreateInstance(rhi::ValidationLevel::Full) };
-		_device = instance->CreateDevice();
+		std::vector<TRefCountPtr<rhi::Adapter>> adapters{ instance->EnumerateAdapters() };
+		if (!adapters.empty())
+		{
+			_device = instance->CreateDevice(adapters[0].Get());
+		}
+
 		UiApplication::Initialize(std::make_shared<UiRenderer>(_device.Get()));
 
 		// @TODO Remove

@@ -3,8 +3,13 @@
 
 namespace zen::rhi
 {
-    TRefCountPtr<Device> Instance::CreateDevice()
+    std::vector<TRefCountPtr<Adapter>> Instance::EnumerateAdapters()
     {
-        return nullptr;
+        return ResourceCast(this)->EnumerateAdaptersImpl();
+    }
+
+    TRefCountPtr<Device> Instance::CreateDevice(Adapter* adapter)
+    {
+        return ResourceCast(this)->CreateDeviceImpl(adapter);
     }
 }
