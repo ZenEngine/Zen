@@ -280,6 +280,11 @@ namespace zen::rhi
 			}
 		}
 
+		if (_rtvDescriptorHeap.Init(device.Get()))
+		{
+			return false;
+		}
+
 		return true;
 	}
 

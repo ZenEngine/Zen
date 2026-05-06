@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <d3d12.h>
 #include <mutex>
@@ -20,10 +20,12 @@ namespace zen::rhi
 		using HeapIndex = uint32_t;
 		using HeapOffsetRaw = decltype(D3D12_CPU_DESCRIPTOR_HANDLE::ptr);
 
-		CpuDescriptorHeapD3D12(ID3D12Device* device, D3D12_DESCRIPTOR_HEAP_TYPE heapType, uint32_t numDescriptors, uint32_t nodeMask);
+		CpuDescriptorHeapD3D12(D3D12_DESCRIPTOR_HEAP_TYPE heapType, uint32_t numDescriptors, uint32_t nodeMask);
 
 		CpuDescriptorHeapD3D12(const CpuDescriptorHeapD3D12&) = delete;
 		CpuDescriptorHeapD3D12& operator=(const CpuDescriptorHeapD3D12&) = delete;
+
+		bool Init(ID3D12Device* device);
 
 		D3D12_CPU_DESCRIPTOR_HANDLE AllocateHeapSlot(HeapIndex* outIndex = nullptr);
 

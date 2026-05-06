@@ -90,14 +90,13 @@ namespace zen::rhi
 
 	TRefCountPtr<Device> InstanceD3D12::CreateDeviceImpl(Adapter* adapter)
 	{
-		//new DeviceD3D12(ResourceCast(adapter));
-		return TRefCountPtr<Device>();
+		DeviceD3D12* instance{ new DeviceD3D12(*ResourceCast(adapter)) };
+		return instance->Init() ? instance : nullptr;
 	}
 
 	Instance* CreateInstance(ValidationLevel validationLevel)
 	{
 		InstanceD3D12* instance{ new InstanceD3D12() };
-		instance->Init(validationLevel);
-		return instance;
+		return 	instance->Init(validationLevel) ? instance : nullptr;
 	}
 }

@@ -1,19 +1,25 @@
-﻿#include "DescriptorHeapD3D12.h"
+#include "DescriptorHeapD3D12.h"
 #include "DeviceD3D12.h"
 #include <ZnCore/AssertionMacros.h>
 
 namespace zen::rhi
 {
-	CpuDescriptorHeapD3D12::CpuDescriptorHeapD3D12(ID3D12Device* device, D3D12_DESCRIPTOR_HEAP_TYPE heapType, uint32_t numDescriptors, uint32_t nodeMask)
-		: _device{ device }
+	CpuDescriptorHeapD3D12::CpuDescriptorHeapD3D12(D3D12_DESCRIPTOR_HEAP_TYPE heapType, uint32_t numDescriptors, uint32_t nodeMask)
+		: _device{ nullptr }
 		, _desc {
 			.Type = heapType,
 			.NumDescriptors = numDescriptors,
 			.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
 			.NodeMask = nodeMask
 		}
-		, _descriptorSizeInBytes{ device->GetDescriptorHandleIncrementSize(heapType) }
 	{
+	}
+
+	bool CpuDescriptorHeapD3D12::Init(ID3D12Device* device)
+	{
+		_device = device;
+		_descriptorSizeInBytes = device->GetDescriptorHandleIncrementSize(_desc.Type);
+		return true;
 	}
 
 	D3D12_CPU_DESCRIPTOR_HANDLE CpuDescriptorHeapD3D12::AllocateHeapSlot(HeapIndex* outIndex)
