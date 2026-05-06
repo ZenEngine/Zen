@@ -22,6 +22,7 @@ namespace zen
         virtual ~PlatformBaseWindow() noexcept = default;
 
         virtual void Show() = 0;
+		virtual void* GetWindowHandle() const noexcept = 0;
         //TMulticastDelegate<uint32_t, uint32_t> onWindowResized{};
     };
 }

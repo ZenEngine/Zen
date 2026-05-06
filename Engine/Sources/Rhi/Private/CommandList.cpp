@@ -16,9 +16,14 @@ namespace zen::rhi
 		ResourceCast(this)->WaitOnCpu(syncPoint);
 	}
 
+	std::unique_ptr<SwapChain> Device::CreateSwapChain(const SwapChainDesc& desc)
+	{
+		return ResourceCast(this)->CreateSwapChainImpl(desc);
+	}
+
 	CommandContext Device::RentCommandContext(CommandQueueType queueType)
 	{
-		return CommandContext();
+		return ResourceCast(this)->RentCommandContext(queueType);
 	}
 
 	bool Device::CreateGraphicsPipeline(std::span<std::byte> vertexShaderBinary, std::span<std::byte> pixelShaderBinary, const RasterDesc& desc, Pipeline** pipeline)

@@ -12,7 +12,7 @@ namespace zen
 	class UiApplication final
 	{
 	public:
-		static void Create();
+		static void Initialize(const std::shared_ptr<UiRenderer>& renderer);
 
 		static UiApplication* GetInstance()
 		{

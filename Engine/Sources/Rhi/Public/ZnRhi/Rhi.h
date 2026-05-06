@@ -4,6 +4,7 @@
 #include <span>
 #include <cstdint>
 #include <atomic>
+#include <memory>
 #include <type_traits>
 #include <optional>
 
@@ -74,7 +75,7 @@ namespace zen::rhi
 		Copy = 0x40,
 	};
 
-	enum class RhiValidationLevel : uint8_t
+	enum class ValidationLevel : uint8_t
 	{
 		Full,
 		Disabled
@@ -329,15 +330,13 @@ namespace zen::rhi
 	public:
 		virtual ~Device() = default;
 
+		std::unique_ptr<SwapChain> CreateSwapChain(const SwapChainDesc& desc);
 		CommandContext RentCommandContext(CommandQueueType queueType);
 		bool CreateGraphicsPipeline(std::span<std::byte> vertexShaderBinary, std::span<std::byte> pixelShaderBinary, const RasterDesc& desc, Pipeline** pipeline);
 
 		CommandQueue& GetCommandQueue(CommandQueueType queueType);
 	};
 
-	struct InstanceDesc final
-	{
-	};
 
 	class Instance
 	{
@@ -346,7 +345,7 @@ namespace zen::rhi
 		bool CreateDevice(Device** device);
 	};
 
-	Instance* CreateInstance(const InstanceDesc& desc);
+	Instance* CreateInstance(ValidationLevel validationLevel);
 
 	template<typename T>
 	struct ResourceTraits 

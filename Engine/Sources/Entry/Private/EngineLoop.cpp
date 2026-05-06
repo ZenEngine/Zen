@@ -1,15 +1,25 @@
 #include <ZnEntry/EngineLoop.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnUi/UiApplication.h>
+#include <ZnUi/UiRenderer.h>
 #include <memory>
+
+
+// @TODO Remove
+#include <ZnUi/Widgets/UiWindow.h>
 
 namespace zen
 {
 	void EngineLoop::PreInit()
 	{
-		UiApplication::Create();
 		// Rhiの初期化を行う。
-		std::unique_ptr<rhi::Instance> instance{ rhi::CreateInstance({}) };
+		std::unique_ptr<rhi::Instance> instance{ rhi::CreateInstance(rhi::ValidationLevel::Full) };
+		rhi::Device* device{ nullptr };
+		UiApplication::Initialize(std::make_shared<UiRenderer>(device));
+
+		// @TODO Remove
+		std::shared_ptr<UiWindow> uiWindow{ std::make_shared<UiWindow>() };
+		UiApplication::GetInstance()->AddWindow(uiWindow);
 	}
 
 	void EngineLoop::Tick()

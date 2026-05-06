@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <dxgi1_6.h>
@@ -14,7 +14,7 @@ namespace zen::rhi
 
 		IDXGIFactory6* GetFactory() const { return _dxgiFactory.Get(); }
 
-		bool Init();
+		bool Init(ValidationLevel validationLevel);
 
 	private:
 		TRefCountPtr<IDXGIFactory6> _dxgiFactory{};

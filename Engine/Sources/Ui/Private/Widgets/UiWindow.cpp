@@ -1,6 +1,6 @@
 #include <ZnUi/Widgets/UiWindow.h>
 #include <ZnUi/UiApplication.h>
-#include "./../UiRenderer.h"
+#include <ZnUi/UiRenderer.h>
 
 namespace zen
 {

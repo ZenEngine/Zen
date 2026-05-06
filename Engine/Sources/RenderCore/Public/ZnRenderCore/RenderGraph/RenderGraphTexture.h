@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRhi/Rhi.h>
+#include <ZnCore/Memory/RefCountPtr.h>
 
 namespace zen
 {
@@ -13,14 +14,15 @@ namespace zen
 			uint16_t depthOrArraySize{ 1 };
 			uint8_t numMipLevels{ 1 };
 			uint8_t numSamples{ 1 };
-			TextureFormat format{};
+			rhi::TextureFormat format{};
 		};
 
 		void create(const RenderGraphTexture::Desc& desc, void*)
 		{
 
 		}
+
 	private:
-		// TRefCountPtr<ITexture> _texture;
+		TRefCountPtr<rhi::Texture> _texture;
 	};
 }

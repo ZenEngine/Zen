@@ -23,9 +23,10 @@ namespace zen::rhi
 		}
 	}
 
-	void FenceD3D12::Wait(uint64_t fenceValue) const
+	void FenceD3D12::SetEventOnCompletionAndWait(uint64_t fenceValue) const
 	{
-		_fence->SetEventOnCompletion(fenceValue, _fenceCompleteEvent);
+		HRESULT hr{ _fence->SetEventOnCompletion(fenceValue, _fenceCompleteEvent) };
+
 		[[maybe_unused]] const DWORD result{ ::WaitForSingleObject(_fenceCompleteEvent, INFINITE) };
 	}
 }

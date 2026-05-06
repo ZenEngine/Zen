@@ -3,6 +3,7 @@
 #include "AdapterD3D12.h"
 #include "CommandListD3D12.h"
 #include "FenceD3D12.h"
+#include "SwapChainD3D12.h"
 #include <dxgi1_6.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Containers/InplaceVector.h>
@@ -30,9 +31,9 @@ namespace zen::rhi
 		}
 	}
 
-	CommandQueueD3D12::CommandQueueD3D12(DeviceD3D12& device, D3D12_COMMAND_LIST_TYPE commandListType)
+	CommandQueueD3D12::CommandQueueD3D12(DeviceD3D12& device, CommandQueueType commandQueueType)
 		: _device{ device }
-		, _commandListType{ commandListType }
+		, _commandQueueType{ commandQueueType }
 		, _fence{ device }
 	{
 	}
@@ -81,7 +82,7 @@ namespace zen::rhi
 
 	CommandAllocatorD3D12* CommandQueueD3D12::RentAllocator()
 	{
-		return _allocatorPool.Rent();
+		return _allocatorPool.Rent(_device, _commandQueueType);
 	}
 
 	void CommandQueueD3D12::ReturnAllocator(CommandAllocatorD3D12* allocator)
@@ -91,7 +92,7 @@ namespace zen::rhi
 
 	CommandListD3D12* CommandQueueD3D12::RentCommandList()
 	{
-		return _commandListPool.Rent();
+		return _commandListPool.Rent(_device, _commandQueueType);
 	}
 
 	void CommandQueueD3D12::ReturnCommandList(CommandListD3D12* commandList)
@@ -105,7 +106,7 @@ namespace zen::rhi
 		{
 			return;
 		}
-		_fence.Wait(fenceValue);
+		_fence.SetEventOnCompletionAndWait(fenceValue);
 	}
 
 	bool CommandQueueD3D12::IsFenceComplete(uint64_t fenceValue)
@@ -148,7 +149,7 @@ namespace zen::rhi
 
 		const D3D12_COMMAND_QUEUE_DESC d3d12QueueDesc
 		{
-			.Type = _commandListType,
+			.Type = ToD3D12CommandListType(_commandQueueType),
 			.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL,
 			.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE,
 			.NodeMask = 0
@@ -165,9 +166,15 @@ namespace zen::rhi
 
 	DeviceD3D12::DeviceD3D12(AdapterD3D12& adapter)
 		: _adapter{ adapter }
-		, _queues{ { *this, D3D12_COMMAND_LIST_TYPE_DIRECT }, { *this, D3D12_COMMAND_LIST_TYPE_COMPUTE }, { *this, D3D12_COMMAND_LIST_TYPE_COPY } }
+		, _queues{ { *this, CommandQueueType::Graphics }, { *this, CommandQueueType::Compute }, { *this, CommandQueueType::Compute } }
 		, _rtvDescriptorHeap{ _device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 100, 0 }
 	{
+	}
+
+	std::unique_ptr<SwapChain> DeviceD3D12::CreateSwapChainImpl(const SwapChainDesc& desc)
+	{
+		// @TODO Must
+		return nullptr;
 	}
 
 	bool DeviceD3D12::CreateGraphicsPipeline(std::span<std::byte> vertexShaderIR, std::span<std::byte> pixelShaderIR, const RasterDesc& desc, Pipeline** pipeline)
@@ -185,6 +192,11 @@ namespace zen::rhi
 		return false;
 	}
 
+	CommandContext DeviceD3D12::RentCommandContext(CommandQueueType queueType)
+	{
+		return{};
+	}
+
 	CommandAllocatorD3D12* DeviceD3D12::RentCommandAllocator(CommandQueueType queueType)
 	{
 		return GetCommandQueue(queueType).RentAllocator();
@@ -197,7 +209,9 @@ namespace zen::rhi
 
 	CommandListD3D12* DeviceD3D12::RentCommandList(CommandAllocatorD3D12* allocator)
 	{
-		return GetCommandQueue(allocator->GetCommandQueueType()).RentCommandList();
+		CommandListD3D12* commandList{ GetCommandQueue(allocator->GetCommandQueueType()).RentCommandList() };
+		commandList->Reset(allocator);
+		return commandList;
 	}
 
 	void DeviceD3D12::ReturnCommandList(CommandListD3D12* commandList)

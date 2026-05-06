@@ -1,4 +1,4 @@
-﻿#include "InstanceD3D12.h"
+#include "InstanceD3D12.h"
 #include <ZnCore/AssertionMacros.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -47,18 +47,16 @@ namespace zen::rhi
 	{
 	}
 
-	bool InstanceD3D12::Init()
+	bool InstanceD3D12::Init(ValidationLevel validationLevel)
 	{
 #if ZEN_BUILD_DEBUG
-		RhiValidationLevel validationLevel{ RhiValidationLevel::Full };
-
-		if (validationLevel != RhiValidationLevel::Disabled)
+		if (validationLevel != ValidationLevel::Disabled)
 		{
 			TRefCountPtr<ID3D12Debug> debugController{};
 			if (SUCCEEDED(::D3D12GetDebugInterface(IID_PPV_ARGS(debugController.GetInitAddress()))))
 			{
 				debugController->EnableDebugLayer();
-				if (validationLevel == RhiValidationLevel::Full)
+				if (validationLevel == ValidationLevel::Full)
 				{
 					TRefCountPtr<ID3D12Debug1> debugController1{};
 					if (SUCCEEDED(debugController->QueryInterface(IID_PPV_ARGS(debugController1.GetInitAddress()))))
@@ -73,7 +71,7 @@ namespace zen::rhi
 		UINT dxgiFactoryFlags{ 0u };
 
 #if ZEN_BUILD_DEBUG
-		if (validationLevel != RhiValidationLevel::Disabled)
+		if (validationLevel != ValidationLevel::Disabled)
 		{
 			dxgiFactoryFlags |= DXGI_CREATE_FACTORY_DEBUG;
 		}
@@ -92,10 +90,10 @@ namespace zen::rhi
 		return true;
 	}
 
-	Instance* CreateInstance(const InstanceDesc& desc)
+	Instance* CreateInstance(ValidationLevel validationLevel)
 	{
 		InstanceD3D12* instance{ new InstanceD3D12() };
-		instance->Init();
+		instance->Init(validationLevel);
 		return instance;
 	}
 }

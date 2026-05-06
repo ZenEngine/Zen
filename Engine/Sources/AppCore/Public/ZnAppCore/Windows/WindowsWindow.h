@@ -10,18 +10,26 @@ namespace zen
         static std::shared_ptr<WindowsWindow> Make();
 
         bool InitializeWindow(const WindowCreateInfo& createInfo, HMODULE hInstance);
+
         [[nodiscard]] HWND GetHwnd() const noexcept
         {
             return _windowHandle;
         }
 
         void Show() override;
+        void* GetWindowHandle() const noexcept override
+        {
+            return _windowHandle;
+		}
+
 
         inline static constexpr wchar_t windowClassName[]{ L"ZenEngineWindow" };
+
     private:
         WindowsWindow() = default;
 
         HWND _windowHandle{};      ///< ウィンドウハンドル
+		double _scaleFactor{ 1.0 };    ///< DPIスケーリングファクター
     };
 
 	using PlatformWindow = WindowsWindow;

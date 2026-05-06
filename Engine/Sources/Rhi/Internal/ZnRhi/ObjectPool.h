@@ -7,7 +7,13 @@
 
 namespace zen::rhi
 {
-	template<typename T>
+	template<typename T, class... Args>
+	concept PoolFactoryConcepts = requires(T* element, Args&&... args)
+	{
+		{ T::CreateObject(std::forward<decltype(args)>(args)...) } -> std::same_as<T*>;
+	};
+
+	template<PoolFactoryConcepts T>
 	class TObjectPool final
 	{
 	public:

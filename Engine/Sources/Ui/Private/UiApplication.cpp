@@ -2,16 +2,18 @@
 #include <ZnUi/Widgets/UiWindow.h>
 #include <ZnAppCore/Window.h>
 #include <ZnAppCore/Application.h>
-#include "UiRenderer.h"
+#include <ZnUi/UiRenderer.h>
 #include <utility>
 
 namespace zen
 {
 	std::shared_ptr<UiApplication> UiApplication::_instance = nullptr;
 
-	void UiApplication::Create()
+
+	void UiApplication::Initialize(const std::shared_ptr<UiRenderer>& renderer)
 	{
 		UiApplication::Create(std::move(PlatformApplication::CreateApplication()));
+		_instance->_renderer = renderer;
 	}
 
 	void UiApplication::Tick()
@@ -41,8 +43,13 @@ namespace zen
 
 	std::shared_ptr<PlatformBaseWindow> UiApplication::MakeWindow(std::shared_ptr<UiWindow> uiWindow)
 	{
+		// @TODO Must: DPIスケーリングを考慮する。
+		// PlatformWindow側は物理スケール。UiWindowは論理スケール。DPIスケーリングを考慮して、UiWindowのサイズを物理スケールに変換する。
 		// PlatoformのWindowを作成し、UiWindowと紐づける。
-		WindowCreateInfo windowCreateInfo{};
+		const WindowCreateInfo windowCreateInfo
+		{
+		};
+
 		std::shared_ptr<PlatformBaseWindow> platformWindow = _platformApp->MakeWindow(windowCreateInfo);
 		uiWindow->SetPlatformWindow(platformWindow);
 
