@@ -166,15 +166,16 @@ namespace zen::rhi
 
 	DeviceD3D12::DeviceD3D12(AdapterD3D12& adapter)
 		: _adapter{ adapter }
-		, _queues{ { *this, CommandQueueType::Graphics }, { *this, CommandQueueType::Compute }, { *this, CommandQueueType::Compute } }
+		, _queues{ { *this, CommandQueueType::Graphics }, { *this, CommandQueueType::Compute }, { *this, CommandQueueType::Copy } }
 		, _rtvDescriptorHeap{ _device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 100, 0 }
 	{
 	}
 
 	std::unique_ptr<SwapChain> DeviceD3D12::CreateSwapChainImpl(const SwapChainDesc& desc)
 	{
-		// @TODO Must
-		return nullptr;
+		std::unique_ptr<SwapChainD3D12> swapChain{ std::make_unique<SwapChainD3D12>(*this, desc) };
+		_adapter.GetInstance();
+		return swapChain->Init() ? std::move(swapChain) : nullptr;
 	}
 
 	bool DeviceD3D12::CreateGraphicsPipeline(std::span<std::byte> vertexShaderIR, std::span<std::byte> pixelShaderIR, const RasterDesc& desc, Pipeline** pipeline)
@@ -216,7 +217,7 @@ namespace zen::rhi
 
 	void DeviceD3D12::ReturnCommandList(CommandListD3D12* commandList)
 	{
-		GetCommandQueue(commandList->GetCommandQueueType()).RentCommandList();
+		GetCommandQueue(commandList->GetCommandQueueType()).ReturnCommandList(commandList);
 	}
 
 	TRefCountPtr<TextureD3D12> DeviceD3D12::CreateTextureForSwapChain(ID3D12Resource* swapChainResource)

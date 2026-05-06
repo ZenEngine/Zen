@@ -14,8 +14,8 @@ namespace zen
 	{
 		// Rhiの初期化を行う。
 		std::unique_ptr<rhi::Instance> instance{ rhi::CreateInstance(rhi::ValidationLevel::Full) };
-		rhi::Device* device{ nullptr };
-		UiApplication::Initialize(std::make_shared<UiRenderer>(device));
+		_device = instance->CreateDevice();
+		UiApplication::Initialize(std::make_shared<UiRenderer>(_device.Get()));
 
 		// @TODO Remove
 		std::shared_ptr<UiWindow> uiWindow{ std::make_shared<UiWindow>() };

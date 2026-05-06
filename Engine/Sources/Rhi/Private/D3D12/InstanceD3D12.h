@@ -19,4 +19,10 @@ namespace zen::rhi
 	private:
 		TRefCountPtr<IDXGIFactory6> _dxgiFactory{};
 	};
+
+	template<>
+	struct ResourceTraits<Instance>
+	{
+		using ConcreteType = InstanceD3D12;
+	};
 }

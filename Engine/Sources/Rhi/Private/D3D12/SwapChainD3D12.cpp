@@ -9,13 +9,13 @@
 
 namespace zen::rhi
 {
-	SwapChainD3D12::SwapChainD3D12(AdapterD3D12& adapter, const SwapChainDesc& desc)
-		: _adapter{ adapter }
+	SwapChainD3D12::SwapChainD3D12(DeviceD3D12& device, const SwapChainDesc& desc)
+		: _device{ device }
 		, _desc{ desc }
 	{
 	}
 
-	bool SwapChainD3D12::Init(DeviceD3D12& device)
+	bool SwapChainD3D12::Init()
 	{
 		IDXGIFactory5* factory{ _adapter.GetInstance().GetFactory()};
 
@@ -47,7 +47,7 @@ namespace zen::rhi
 		TRefCountPtr<IDXGISwapChain1> swapChain1{};
 
 		hr = factory->CreateSwapChainForHwnd(
-			device.GetCommandQueue(CommandQueueType::Graphics).GetD3D12CommandQueue(),
+			_device.GetCommandQueue(CommandQueueType::Graphics).GetD3D12CommandQueue(),
 			static_cast<HWND>(_desc.windowHandle),
 			&swapChainDesc1,
 			nullptr,
@@ -58,6 +58,8 @@ namespace zen::rhi
 		{
 			return false;
 		}
+
+		swapChain1->QueryInterface(_swapChain.GetInitAddress())
 
 		// https://github.com/microsoft/DirectX-Graphics-Samples/blob/v10.0.19041.0/Samples/Desktop/D3D12Fullscreen/src/D3D12Fullscreen.cpp#L141-L142
 		// ティアリングサポートが有効になっている場合、ALT + Enter キーの押下は、
@@ -73,7 +75,7 @@ namespace zen::rhi
 	{
 		// @TODO Must
 		// バックバッファがGPUで使用中の場合、ResizeBuffersは失敗するため、GPUがアイドル状態になるまで待機します。
-		_adapter.GetDevice()->WaitIdle();
+		_device.WaitIdle();
 
 		for (size_t i{ 0 }; i < _backBuffers.size(); ++i)
 		{
@@ -93,7 +95,7 @@ namespace zen::rhi
 		{
 			TRefCountPtr<ID3D12Resource> backBufferResource{};
 			_swapChain->GetBuffer(i, IID_PPV_ARGS(backBufferResource.GetInitAddress()));
-			_backBuffers[i] = _adapter.GetDevice()->CreateTextureForSwapChain(backBufferResource.Get());
+			_backBuffers[i] = _device.CreateTextureForSwapChain(backBufferResource.Get());
 		}
 
 		_currentBackBufferIndex = _swapChain->GetCurrentBackBufferIndex();

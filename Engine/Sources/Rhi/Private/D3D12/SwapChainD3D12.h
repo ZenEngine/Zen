@@ -16,25 +16,25 @@ namespace zen::rhi
 	class SwapChainD3D12 final : public SwapChain
 	{
 	public:
-		SwapChainD3D12(AdapterD3D12& adapter, const SwapChainDesc& desc);
+		SwapChainD3D12(DeviceD3D12& device, const SwapChainDesc& desc);
 
 		SwapChainD3D12(const SwapChainD3D12&) = delete;
 		SwapChainD3D12& operator=(const SwapChainD3D12&) = delete;
 
-		bool Init(DeviceD3D12& device);
+		bool Init();
 
 		bool Resize(uint32_t width, uint32_t height);
 
 		void Present(uint32_t syncInterval);
 		IDXGISwapChain3* GetDxgiSwapChain() const { return _swapChain.Get(); }
 
-		TextureD3D12* GetCurrentBackBuffer() const
+		Texture* GetCurrentBackBuffer() const override
 		{
 			return _backBuffers[_currentBackBufferIndex].Get();
 		}
 
 	private:
-		AdapterD3D12& _adapter;
+		DeviceD3D12& _device;
 		TRefCountPtr<IDXGISwapChain3> _swapChain{};
 		SwapChainDesc _desc{};
 		uint32_t _currentBackBufferIndex{};

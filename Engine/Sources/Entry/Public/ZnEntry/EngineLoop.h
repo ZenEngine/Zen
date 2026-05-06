@@ -1,8 +1,14 @@
 #pragma once
+#include <ZnCore/Memory/RefCountPtr.h>
 #include <cstdint>
 
 namespace zen
 {
+	namespace rhi
+	{
+		class Device;
+	}
+
 	class EngineLoop final
 	{
 	public:
@@ -11,5 +17,6 @@ namespace zen
 
 	private:
 		uint64_t _frameCount{ 0 };
+		TRefCountPtr<rhi::Device> _device{};
 	};
 }

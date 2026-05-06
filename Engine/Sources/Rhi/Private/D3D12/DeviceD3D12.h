@@ -1,6 +1,5 @@
 #pragma once
 #include <ZnRhi/Rhi.h>
-#include <ZnRhi/ObjectPool.h>
 #include "FenceD3D12.h"
 #include "CommandQueueD3D12.h"
 #include "DescriptorHeapD3D12.h"

@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnCore/Misc/EnumBitFlags.h>
 #include <ZnCore/Math/Color.h>
+#include <ZnCore/Memory/RefCountPtr.h>
 #include <span>
 #include <cstdint>
 #include <atomic>
@@ -12,7 +13,7 @@ namespace zen::rhi
 {
 	class Device;
 
-	inline constexpr uint32_t beginningOfGPUTime{ 0 };
+	inline constexpr uint32_t beginningOfGPUTime{ 1 };
 
 	enum class CommandQueueType : uint8_t
 	{
@@ -70,7 +71,7 @@ namespace zen::rhi
 		Undefined = 0,
 		VertexShading = 0x04,
 		PixelShading = 0x08,
-		RenderTarget = 0x010,
+		RenderTarget = 0x10,
 		ComputeShading = 0x20,
 		Copy = 0x40,
 	};
@@ -157,7 +158,7 @@ namespace zen::rhi
 		TextureUsage usage{ TextureUsage::None };
 		bool srgb{ false };
 
-		static TextureDesc Create2DDesc(uint32_t inWidth, uint32_t inHeight, TextureFormat inFormat, uint8_t inNumMipLevels = 1, bool srgb = false)
+		static TextureDesc Create2DDesc(uint32_t inWidth, uint32_t inHeight, TextureFormat inFormat, uint8_t inNumMipLevels = 1, bool inSrgb = false)
 		{
 			return TextureDesc
 			{ 
@@ -169,7 +170,7 @@ namespace zen::rhi
 				.numSamples = 1,
 				.dimension = TextureDimension::Texture2D,
 				.usage = TextureUsage::ShaderResource,
-				.srgb = srgb
+				.srgb = inSrgb
 			};
 		}
 	};
@@ -260,6 +261,7 @@ namespace zen::rhi
 	{
 	public:
 		virtual ~SwapChain() = default;
+		virtual Texture* GetCurrentBackBuffer() const = 0;
 	};
 
 
@@ -342,7 +344,7 @@ namespace zen::rhi
 	{
 	public:
 		virtual ~Instance() = default;
-		bool CreateDevice(Device** device);
+		TRefCountPtr<Device> CreateDevice();
 	};
 
 	Instance* CreateInstance(ValidationLevel validationLevel);

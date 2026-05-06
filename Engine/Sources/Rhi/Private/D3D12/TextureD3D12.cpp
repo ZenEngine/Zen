@@ -42,7 +42,7 @@ namespace zen::rhi
 
 	bool TextureD3D12::InitAsSwapChainTexture(ID3D12Resource* swapChainTexture)
 	{
-		if (swapChainTexture)
+		if (!swapChainTexture)
 		{
 			return false;
 		}

@@ -10,6 +10,9 @@ namespace zen::rhi
 	public:
 		D3D12_CPU_DESCRIPTOR_HANDLE GetOfflineCpuHandle() const { return _offlineCpuHandle; }
 
+		ViewBaseD3D12(const ViewBaseD3D12&) = delete;
+		ViewBaseD3D12& operator=(const ViewBaseD3D12&) = delete;
+
 	protected:
 		ViewBaseD3D12(DeviceD3D12& device)
 			: _device{ device }
@@ -19,6 +22,7 @@ namespace zen::rhi
 
 		DeviceD3D12& _device;
 		D3D12_CPU_DESCRIPTOR_HANDLE _offlineCpuHandle{};
+		UINT _descriptorHeapIndex{};
 	};
 
 	template<typename T, typename TDesc>
@@ -42,6 +46,7 @@ namespace zen::rhi
 	{
 	public:
 		RenderTargetViewD3D12(DeviceD3D12& device, const D3D12_RENDER_TARGET_VIEW_DESC& desc);
+		~RenderTargetViewD3D12();
 
 		bool Init(ID3D12Resource* resource);
 	};

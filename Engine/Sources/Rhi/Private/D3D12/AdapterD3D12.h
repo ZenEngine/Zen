@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <dxgi1_6.h>
 
@@ -24,16 +24,8 @@ namespace zen::rhi
 			return _instance;
 		}
 
-		DeviceD3D12* GetDevice() const
-		{
-			return _device;
-		}
-
 	private:
 		InstanceD3D12& _instance;
 		TRefCountPtr<IDXGIAdapter3> _dxgiAdapter{};
-
-		// @TODO: UniquePtrにするかUniqueResourceにするか。
-		DeviceD3D12* _device;
 	};
 }
