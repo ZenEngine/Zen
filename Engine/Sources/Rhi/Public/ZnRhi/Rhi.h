@@ -397,7 +397,7 @@ namespace zen::rhi
 		/**
 		* 選択されたアダプタからデバイスを作成します。
 		* @param adapter EnumerateAdapters で取得したアダプタ。
-		* @param outDevice 作成されたデバイスへのポインタ。アダプタが破棄されるまで有効です。
+		* @param outDevice 作成されたデバイスへのポインタ。アダプタが破棄されると同時にデバイスも破棄されます。
 		* @return 成功した場合はtrue。
 		*/
 		virtual bool CreateDevice(Adapter* adapter, Device** outDevice) = 0;

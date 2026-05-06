@@ -33,11 +33,16 @@ namespace zen::rhi
 		const int32_t convertedLen{ ::WideCharToMultiByte(
 			CP_UTF8, 0,
 			desc.Description, -1,
-			_info.name, static_cast<int32_t>(sizeof(_info.name)),
+			_info.name, static_cast<int32_t>(sizeof(_info.name)) - 1,
 			nullptr, nullptr) };
 		if (convertedLen == 0)
 		{
 			_info.name[0] = '\0';
+		}
+		else
+		{
+			// 末尾のnull終端を保証します。
+			_info.name[sizeof(_info.name) - 1] = '\0';
 		}
 
 		_info.dedicatedVideoMemory = static_cast<uint64_t>(desc.DedicatedVideoMemory);
