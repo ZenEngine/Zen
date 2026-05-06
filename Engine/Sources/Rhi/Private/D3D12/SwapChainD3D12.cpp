@@ -17,7 +17,7 @@ namespace zen::rhi
 
 	bool SwapChainD3D12::Init()
 	{
-		IDXGIFactory5* factory{ _adapter.GetInstance().GetFactory()};
+		IDXGIFactory6* factory{ _device.GetAdapter().GetInstance().GetDxgiFactory() };
 
 		// フルスクリーンボーダーレスウィンドウでティアリングがサポートされているかどうかを確認します。
 		BOOL isTearingSupported{ false };
@@ -59,7 +59,12 @@ namespace zen::rhi
 			return false;
 		}
 
-		swapChain1->QueryInterface(_swapChain.GetInitAddress())
+		hr = swapChain1->QueryInterface(_swapChain.GetInitAddress());
+
+		if (FAILED(hr))
+		{
+			return false;
+		}
 
 		// https://github.com/microsoft/DirectX-Graphics-Samples/blob/v10.0.19041.0/Samples/Desktop/D3D12Fullscreen/src/D3D12Fullscreen.cpp#L141-L142
 		// ティアリングサポートが有効になっている場合、ALT + Enter キーの押下は、

@@ -173,7 +173,7 @@ namespace zen::rhi
 	DeviceD3D12::DeviceD3D12(AdapterD3D12& adapter)
 		: _adapter{ adapter }
 		, _queues{ { *this, CommandQueueType::Graphics }, { *this, CommandQueueType::Compute }, { *this, CommandQueueType::Copy } }
-		, _rtvDescriptorHeap{ _device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 100, 0 }
+		, _rtvDescriptorHeap{ D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 100, 0 }
 	{
 	}
 

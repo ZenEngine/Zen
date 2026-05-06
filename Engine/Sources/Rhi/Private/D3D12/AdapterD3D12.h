@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRhi/Rhi.h>
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <dxgi1_6.h>
 
@@ -6,7 +7,7 @@ namespace zen::rhi
 {
 	class InstanceD3D12;
 	class DeviceD3D12;
-	class AdapterD3D12 final
+	class AdapterD3D12 final : public Adapter
 	{
 	public:
 		AdapterD3D12(InstanceD3D12& instance);

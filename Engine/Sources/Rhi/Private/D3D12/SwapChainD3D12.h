@@ -1,4 +1,5 @@
 #pragma once 
+#include "TextureD3D12.h"
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <dxgi1_6.h>

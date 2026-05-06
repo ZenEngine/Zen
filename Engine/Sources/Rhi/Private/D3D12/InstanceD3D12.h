@@ -12,7 +12,7 @@ namespace zen::rhi
 		InstanceD3D12(const InstanceD3D12&) = delete;
 		InstanceD3D12& operator=(const InstanceD3D12&) = delete;
 
-		IDXGIFactory6* GetFactory() const { return _dxgiFactory.Get(); }
+		IDXGIFactory6* GetDxgiFactory() const { return _dxgiFactory.Get(); }
 
 		bool Init(ValidationLevel validationLevel);
 
