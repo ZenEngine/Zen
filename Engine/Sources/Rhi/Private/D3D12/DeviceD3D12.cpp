@@ -258,11 +258,26 @@ namespace zen::rhi
 	bool DeviceD3D12::Init()
 	{
 		// @TODO: FeatureLevelは12_2を指定しているが、12_1や11_0などもサポートする必要がある。
-		D3D12CreateDevice(_adapter.GetAdapter(), D3D_FEATURE_LEVEL_12_2, IID_PPV_ARGS(_device.GetInitAddress()));
+		TRefCountPtr<ID3D12Device> device;
+		HRESULT hr{ D3D12CreateDevice(_adapter.GetAdapter(), D3D_FEATURE_LEVEL_12_2, IID_PPV_ARGS(device.GetInitAddress())) };
+		if (FAILED(hr))
+		{
+			return false;
+		}
+
+		hr = device->QueryInterface(IID_PPV_ARGS(_device.GetInitAddress()));
+		
+		if (FAILED(hr))
+		{
+			return false;
+		}
 
 		for (CommandQueueD3D12& queue : _queues)
 		{
-			queue.Initialize();
+			if (!queue.Initialize())
+			{
+				return false;
+			}
 		}
 
 		return true;
