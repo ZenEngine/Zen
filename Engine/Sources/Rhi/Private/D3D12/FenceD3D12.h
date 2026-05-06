@@ -16,12 +16,14 @@ namespace zen::rhi
 	class FenceD3D12 final
 	{
 	public:
-		FenceD3D12(DeviceD3D12& device);
+		FenceD3D12();
 
 		FenceD3D12(const FenceD3D12&) = delete;
 		FenceD3D12& operator=(const FenceD3D12&) = delete;
 
 		~FenceD3D12();
+
+		bool Init(ID3D12Device* device);
 
 		void SetEventOnCompletionAndWait(uint64_t fenceValue) const;
 		uint64_t GetCompletedValue() const { return _fence->GetCompletedValue(); }

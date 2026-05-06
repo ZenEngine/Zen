@@ -156,10 +156,16 @@ namespace zen::rhi
 		};
 
 		// @TODO : HRESULT
-		d3d12Device->CreateCommandQueue(&d3d12QueueDesc, IID_PPV_ARGS(_commandQueue.GetInitAddress()));
+		HRESULT hr{ d3d12Device->CreateCommandQueue(&d3d12QueueDesc, IID_PPV_ARGS(_commandQueue.GetInitAddress())) };
+		if (FAILED(hr))
+		{
+			return false;
+		}
 
-		// D3d12SharingContract
-		//d3d12Device->CreateFence(beginningOfGPUTime, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(_fence.GetInitAddress()));
+		if (!_fence.Init(d3d12Device))
+		{
+			return false;
+		}
 
 		return true;
 	}

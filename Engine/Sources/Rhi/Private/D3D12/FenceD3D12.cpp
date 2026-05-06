@@ -3,15 +3,9 @@
 
 namespace zen::rhi
 {
-    FenceD3D12::FenceD3D12(DeviceD3D12& device)
+    FenceD3D12::FenceD3D12()
     {
 		_fenceCompleteEvent = ::CreateEventExW(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
-
-		HRESULT hr{ device.GetD3D12Device()->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(_fence.GetInitAddress())) };
-		if (FAILED(hr))
-		{
-
-		}
     }
 
 	FenceD3D12::~FenceD3D12()
@@ -21,6 +15,16 @@ namespace zen::rhi
 			::CloseHandle(_fenceCompleteEvent);
 			_fenceCompleteEvent = nullptr;
 		}
+	}
+
+	bool FenceD3D12::Init(ID3D12Device* device)
+	{
+		HRESULT hr{ device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(_fence.GetInitAddress())) };
+		if (FAILED(hr))
+		{
+			return false;
+		}
+		return true;
 	}
 
 	void FenceD3D12::SetEventOnCompletionAndWait(uint64_t fenceValue) const
