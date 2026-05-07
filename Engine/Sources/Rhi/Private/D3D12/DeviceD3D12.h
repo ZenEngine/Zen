@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <ZnRhi/Rhi.h>
 #include "FenceD3D12.h"
 #include "CommandQueueD3D12.h"
@@ -9,6 +9,7 @@
 #include <mutex>
 #include <queue>
 #include <deque>
+#include <array>
 
 struct ID3D12Device4;
 
@@ -77,9 +78,9 @@ namespace zen::rhi
 
 		void WaitIdle();
 
-		void EnqueDeferRelease(DeviceResource* resource)
+		void EnqueueDeferredRelease(DeviceResource* resource)
 		{
-			_deferredDeletionQueue.Enqueue(resource);
+			_deferredDeletionQueue.Enqueue(*this, resource);
 		}
 
 		/** 定期的にSubmissionQueueを処理し、GPUが完了したSubmissionのPayloadをリサイクルします。 */
@@ -97,20 +98,18 @@ namespace zen::rhi
 		class DeferredDeletionQueue final
 		{
 		public:
-			void Enqueue(DeviceResource* resourcesToDelete)
+			struct PendingResource final
 			{
-				std::lock_guard<std::mutex> lock{ _mutex };
-				_resourcesToDelete.push_back(resourcesToDelete);
+				DeviceResource* resource{ nullptr };
+				std::array<uint64_t, static_cast<uint8_t>(CommandQueueType::Count)> fenceValues{};
 			};
 
-			void Purge()
-			{
-				std::lock_guard<std::mutex> lock{ _mutex };
-			}
+			void Enqueue(DeviceD3D12& device, DeviceResource* resource);
+			void Purge(DeviceD3D12& device);
 
 		private:
 			std::mutex _mutex;
-			std::vector<DeviceResource*> _resourcesToDelete;
+			std::vector<PendingResource> _resourcesToDelete;
 		};
 
 		DeferredDeletionQueue _deferredDeletionQueue;

@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <ZnCore/Misc/EnumBitFlags.h>
 #include <ZnCore/Math/Color.h>
 #include <ZnCore/Memory/RefCountPtr.h>
@@ -211,14 +211,43 @@ namespace zen::rhi
 		virtual void Release() = 0;
 	};
 
-	class IDeviceChild : public IRefCounted
+	class RefCountObject : public virtual IRefCounted
+	{
+	public:
+		void AddRef() override final
+		{
+			_refCount.fetch_add(1, std::memory_order::relaxed);
+		}
+
+		void Release() override final
+		{
+			if (_refCount.fetch_sub(1, std::memory_order::acq_rel) == 1)
+			{
+				OnFinalRelease();
+			}
+		}
+
+	protected:
+		RefCountObject() = default;
+		virtual ~RefCountObject() = default;
+
+		virtual void OnFinalRelease()
+		{
+			delete this;
+		}
+
+	private:
+		std::atomic<uint32_t> _refCount{ 0 };
+	};
+
+	class IDeviceChild : public virtual IRefCounted
 	{
 	public:
 		virtual ~IDeviceChild() = default;
 		virtual Device& GetDevice() = 0;
 	};
 
-	class DeviceResource : public IDeviceChild
+	class DeviceResource : public IDeviceChild, public RefCountObject
 	{
 	public:
 		virtual ~DeviceResource() = default;
@@ -226,25 +255,13 @@ namespace zen::rhi
 		DeviceResource(const DeviceResource&) = delete;
 		DeviceResource& operator=(const DeviceResource&) = delete;
 
-		void AddRef() const noexcept
-		{
-			_refCount.fetch_add(1, std::memory_order::relaxed);
-		}
-
-		void Release()
-		{
-			if (_refCount.fetch_sub(1, std::memory_order::acq_rel) == 1)
-			{
-				Destroy();
-			}
-		}
-
 	protected:
 		DeviceResource() = default;
 		virtual void Destroy() { delete this; }
-
-	private:
-		mutable std::atomic<uint32_t> _refCount{ 0 };
+		void OnFinalRelease() override
+		{
+			Destroy();
+		}
 	};
 
 	class Texture : public DeviceResource
@@ -328,7 +345,7 @@ namespace zen::rhi
 		void WaitOnCpu(SyncPoint syncPoint);
 	};
 
-	class Device
+	class Device : public RefCountObject
 	{
 	public:
 		virtual ~Device() = default;
@@ -340,7 +357,7 @@ namespace zen::rhi
 		CommandQueue& GetCommandQueue(CommandQueueType queueType);
 	};
 
-	class Adapter
+	class Adapter : public RefCountObject
 	{
 	public:
 		virtual ~Adapter() = default;

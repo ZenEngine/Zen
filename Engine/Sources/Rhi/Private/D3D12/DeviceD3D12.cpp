@@ -1,4 +1,4 @@
-#include "DeviceD3D12.h"
+﻿#include "DeviceD3D12.h"
 #include "TextureD3D12.h"
 #include "AdapterD3D12.h"
 #include "CommandListD3D12.h"
@@ -177,6 +177,60 @@ namespace zen::rhi
 	{
 	}
 
+	void DeviceD3D12::DeferredDeletionQueue::Enqueue(DeviceD3D12& device, DeviceResource* resource)
+	{
+		if (resource == nullptr)
+		{
+			return;
+		}
+
+		PendingResource pendingResource{ .resource = resource };
+		for (uint8_t queueIndex{ 0 }; queueIndex < static_cast<uint8_t>(CommandQueueType::Count); ++queueIndex)
+		{
+			CommandQueueD3D12& queue{ device.GetCommandQueue(static_cast<CommandQueueType>(queueIndex)) };
+			pendingResource.fenceValues[queueIndex] = queue.GetLastSubmittedFenceValue();
+		}
+
+		std::lock_guard<std::mutex> lock{ _mutex };
+		_resourcesToDelete.push_back(pendingResource);
+	}
+
+	void DeviceD3D12::DeferredDeletionQueue::Purge(DeviceD3D12& device)
+	{
+		std::vector<PendingResource> resourcesToDeleteNow{};
+		{
+			std::lock_guard<std::mutex> lock{ _mutex };
+			for (auto it = _resourcesToDelete.begin(); it != _resourcesToDelete.end();)
+			{
+				bool canDelete{ true };
+				for (uint8_t queueIndex{ 0 }; queueIndex < static_cast<uint8_t>(CommandQueueType::Count); ++queueIndex)
+				{
+					CommandQueueD3D12& queue{ device.GetCommandQueue(static_cast<CommandQueueType>(queueIndex)) };
+					if (!queue.IsFenceCompleteValue(it->fenceValues[queueIndex]))
+					{
+						canDelete = false;
+						break;
+					}
+				}
+
+				if (canDelete)
+				{
+					resourcesToDeleteNow.push_back(*it);
+					it = _resourcesToDelete.erase(it);
+				}
+				else
+				{
+					++it;
+				}
+			}
+		}
+
+		for (const PendingResource& pendingResource : resourcesToDeleteNow)
+		{
+			delete pendingResource.resource;
+		}
+	}
+
 	std::unique_ptr<SwapChain> DeviceD3D12::CreateSwapChainImpl(const SwapChainDesc& desc)
 	{
 		std::unique_ptr<SwapChainD3D12> swapChain{ std::make_unique<SwapChainD3D12>(*this, desc) };
@@ -280,7 +334,7 @@ namespace zen::rhi
 			}
 		}
 
-		if (_rtvDescriptorHeap.Init(device.Get()))
+		if (!_rtvDescriptorHeap.Init(device.Get()))
 		{
 			return false;
 		}
@@ -294,6 +348,7 @@ namespace zen::rhi
 		{
 			queue.WaitIdle();
 		}
+		_deferredDeletionQueue.Purge(*this);
 	}
 
 	void DeviceD3D12::ProcessSubmissionQueue()
@@ -302,6 +357,7 @@ namespace zen::rhi
 		{
 			queue.ProcessSubmissionQueue();
 		}
+		_deferredDeletionQueue.Purge(*this);
 	}
 
 	CommandAllocatorD3D12::CommandAllocatorD3D12(DeviceD3D12& device, CommandQueueType commandQueueType)
@@ -320,4 +376,3 @@ namespace zen::rhi
 		}
 	}
 }
-

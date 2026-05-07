@@ -1,4 +1,4 @@
-#include "TextureD3D12.h"
+﻿#include "TextureD3D12.h"
 #include "DeviceD3D12.h"
 #include "ViewsD3D12.h"
 
@@ -12,7 +12,7 @@ namespace zen::rhi
 
 	void TextureD3D12::Destroy()
 	{
-		_device.EnqueDeferRelease(this);
+		_device.EnqueueDeferredRelease(this);
 	}
 
 	Device& TextureD3D12::GetDevice()
@@ -67,4 +67,3 @@ namespace zen::rhi
 		return true;
 	}
 }
-
