@@ -186,7 +186,7 @@ namespace zen::rhi
 	{
 		TRefCountPtr<SwapChainD3D12> swapChain{ new SwapChainD3D12(*this, desc) };
 		_adapter.GetInstance();
-		return swapChain->Init() ? TRefCountPtr<SwapChain>{ swapChain.Get() } : nullptr;
+		return swapChain->Init() ? TRefCountPtr<SwapChain>{ std::move(swapChain) } : nullptr;
 	}
 
 	bool DeviceD3D12::CreateGraphicsPipeline(std::span<std::byte> vertexShaderIR, std::span<std::byte> pixelShaderIR, const RasterDesc& desc, Pipeline** pipeline)

@@ -108,6 +108,9 @@ namespace zen::rhi
 				std::lock_guard<std::mutex> lock{ _mutex };
 				for (RHIResource* resource : _resourcesToDelete)
 				{
+					// Enqueue 時点で参照カウントは既に 0 であり、Destroy() の代わりに
+					// 遅延削除を行うために直接 delete する。Release() を呼ぶと
+					// カウントのアンダーフローが発生するため使用しない。
 					delete resource;
 				}
 				_resourcesToDelete.clear();
