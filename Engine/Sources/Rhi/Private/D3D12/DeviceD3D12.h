@@ -45,11 +45,11 @@ namespace zen::rhi
 
 		ID3D12Device4* GetD3D12Device() const noexcept { return _device.Get(); }
 
-		std::unique_ptr<SwapChain> CreateSwapChainImpl(const SwapChainDesc& desc);
+		TRefCountPtr<SwapChain> CreateSwapChainImpl(const SwapChainDesc& desc);
 
 		bool CreateGraphicsPipeline(std::span<std::byte> vertexShaderBinary, std::span<std::byte> pixelShaderBinary, const RasterDesc& desc, Pipeline** pipeline);
 
-		CommandContext RentCommandContext(CommandQueueType queueType);
+		TRefCountPtr<CommandContext> RentCommandContext(CommandQueueType queueType);
 
 		CommandAllocatorD3D12* RentCommandAllocator(CommandQueueType queueType);
 		void ReturnCommandAllocator(CommandAllocatorD3D12* allocator);
@@ -77,7 +77,7 @@ namespace zen::rhi
 
 		void WaitIdle();
 
-		void EnqueDeferRelease(DeviceResource* resource)
+		void EnqueDeferRelease(RHIResource* resource)
 		{
 			_deferredDeletionQueue.Enqueue(resource);
 		}
@@ -97,7 +97,7 @@ namespace zen::rhi
 		class DeferredDeletionQueue final
 		{
 		public:
-			void Enqueue(DeviceResource* resourcesToDelete)
+			void Enqueue(RHIResource* resourcesToDelete)
 			{
 				std::lock_guard<std::mutex> lock{ _mutex };
 				_resourcesToDelete.push_back(resourcesToDelete);
@@ -106,11 +106,16 @@ namespace zen::rhi
 			void Purge()
 			{
 				std::lock_guard<std::mutex> lock{ _mutex };
+				for (RHIResource* resource : _resourcesToDelete)
+				{
+					delete resource;
+				}
+				_resourcesToDelete.clear();
 			}
 
 		private:
 			std::mutex _mutex;
-			std::vector<DeviceResource*> _resourcesToDelete;
+			std::vector<RHIResource*> _resourcesToDelete;
 		};
 
 		DeferredDeletionQueue _deferredDeletionQueue;

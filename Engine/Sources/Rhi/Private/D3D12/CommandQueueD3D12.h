@@ -62,6 +62,7 @@ namespace zen::rhi
 		void ProcessSubmissionQueue();
 
 		uint64_t Signal();
+		void WaitOnCpu(SyncPoint syncPoint);
 		void WaitIdle();
 
 	private:

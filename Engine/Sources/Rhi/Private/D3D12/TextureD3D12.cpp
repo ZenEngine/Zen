@@ -15,9 +15,9 @@ namespace zen::rhi
 		_device.EnqueDeferRelease(this);
 	}
 
-	Device& TextureD3D12::GetDevice()
+	Device* TextureD3D12::GetDevice() const
 	{
-		return _device;
+		return &_device;
 	}
 
 	void TextureD3D12::ResizeRtv(std::size_t size)

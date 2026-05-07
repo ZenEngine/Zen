@@ -137,6 +137,11 @@ namespace zen::rhi
 		return fenceValue;
 	}
 
+	void CommandQueueD3D12::WaitOnCpu(SyncPoint syncPoint)
+	{
+		WaitForFenceValueOnCpu(syncPoint.fenceValue);
+	}
+
 	void CommandQueueD3D12::WaitIdle()
 	{
 		const uint64_t fenceValue{ Signal() };
@@ -177,11 +182,11 @@ namespace zen::rhi
 	{
 	}
 
-	std::unique_ptr<SwapChain> DeviceD3D12::CreateSwapChainImpl(const SwapChainDesc& desc)
+	TRefCountPtr<SwapChain> DeviceD3D12::CreateSwapChainImpl(const SwapChainDesc& desc)
 	{
-		std::unique_ptr<SwapChainD3D12> swapChain{ std::make_unique<SwapChainD3D12>(*this, desc) };
+		TRefCountPtr<SwapChainD3D12> swapChain{ new SwapChainD3D12(*this, desc) };
 		_adapter.GetInstance();
-		return swapChain->Init() ? std::move(swapChain) : nullptr;
+		return swapChain->Init() ? TRefCountPtr<SwapChain>{ swapChain.Get() } : nullptr;
 	}
 
 	bool DeviceD3D12::CreateGraphicsPipeline(std::span<std::byte> vertexShaderIR, std::span<std::byte> pixelShaderIR, const RasterDesc& desc, Pipeline** pipeline)
@@ -199,9 +204,9 @@ namespace zen::rhi
 		return false;
 	}
 
-	CommandContext DeviceD3D12::RentCommandContext(CommandQueueType queueType)
+	TRefCountPtr<CommandContext> DeviceD3D12::RentCommandContext(CommandQueueType queueType)
 	{
-		return{};
+		return nullptr;
 	}
 
 	CommandAllocatorD3D12* DeviceD3D12::RentCommandAllocator(CommandQueueType queueType)

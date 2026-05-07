@@ -20,20 +20,13 @@ namespace zen::rhi
 		TextureD3D12(const TextureD3D12&) = delete;
 		TextureD3D12& operator=(const TextureD3D12&) = delete;
 
-		// ~IRefCounted
-		void AddRef() override 
-		{
-			DeviceResource::AddRef();
-		}
-		void Release() override 
-		{
-			DeviceResource::Release();
-		}
-		// ~IRefCounted
-		void Destroy() override;
-		Device& GetDevice() override;
+		// ~RHIDeviceChild
+		Device* GetDevice() const override;
+		// ~RHIDeviceChild
 
-		const TextureDesc& GetDesc() const { return _desc; }
+		// ~Texture
+		const TextureDesc& GetDesc() const override { return _desc; }
+		// ~Texture
 
 		void ResizeRtv(std::size_t size);
 		void EmplaceRtv(const D3D12_RENDER_TARGET_VIEW_DESC& rtvDesc, int32_t index);
@@ -41,6 +34,9 @@ namespace zen::rhi
 		RenderTargetViewD3D12* GetRenderTargetView(uint8_t mipLevel, int32_t arraySliceIndex) const;
 
 		bool InitAsSwapChainTexture(ID3D12Resource* swapChainTexture);
+
+	protected:
+		void Destroy() override;
 
 	private:
 		DeviceD3D12& _device;

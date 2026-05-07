@@ -16,12 +16,12 @@ namespace zen::rhi
 		ResourceCast(this)->WaitOnCpu(syncPoint);
 	}
 
-	std::unique_ptr<SwapChain> Device::CreateSwapChain(const SwapChainDesc& desc)
+	TRefCountPtr<SwapChain> Device::CreateSwapChain(const SwapChainDesc& desc)
 	{
 		return ResourceCast(this)->CreateSwapChainImpl(desc);
 	}
 
-	CommandContext Device::RentCommandContext(CommandQueueType queueType)
+	TRefCountPtr<CommandContext> Device::RentCommandContext(CommandQueueType queueType)
 	{
 		return ResourceCast(this)->RentCommandContext(queueType);
 	}
@@ -34,11 +34,6 @@ namespace zen::rhi
 	CommandQueue& Device::GetCommandQueue(CommandQueueType queueType)
 	{
 		return ResourceCast(this)->GetCommandQueue(queueType);
-	}
-
-	const TextureDesc& Texture::GetDesc() const
-	{
-		return ResourceCast(this)->GetDesc();
 	}
 
 	void CommandContext::BeginRenderPass(const RenderPassInfo& renderPassInfo)

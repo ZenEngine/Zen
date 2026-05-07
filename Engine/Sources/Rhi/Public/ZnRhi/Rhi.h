@@ -2,10 +2,9 @@
 #include <ZnCore/Misc/EnumBitFlags.h>
 #include <ZnCore/Math/Color.h>
 #include <ZnCore/Memory/RefCountPtr.h>
+#include <ZnCore/Memory/RefCountObject.h>
 #include <span>
 #include <cstdint>
-#include <atomic>
-#include <memory>
 #include <type_traits>
 #include <vector>
 #include <optional>
@@ -203,62 +202,57 @@ namespace zen::rhi
 		void* windowHandle{ nullptr };
 	};
 
-	class IRefCounted
+	/**
+	 * すべての RHI オブジェクトの基底クラス。
+	 * zen::RefCountObject を通じてスレッドセーフな参照カウントを提供します。
+	 * Device, Adapter, Instance, SwapChain, Pipeline, CommandQueue, CommandContext など
+	 * すべての RHI オブジェクトはこのクラスから派生します。
+	 */
+	class RHIObject : public zen::RefCountObject
 	{
 	public:
-		virtual ~IRefCounted() = default;
-		virtual void AddRef() = 0;
-		virtual void Release() = 0;
+		virtual ~RHIObject() = default;
 	};
 
-	class IDeviceChild : public IRefCounted
+	/**
+	 * Device に属する RHI オブジェクトの基底クラス。
+	 * GetDevice() を通じて親 Device へのポインタを取得できます。
+	 */
+	class RHIDeviceChild : public RHIObject
 	{
 	public:
-		virtual ~IDeviceChild() = default;
-		virtual Device& GetDevice() = 0;
+		virtual ~RHIDeviceChild() = default;
+		virtual Device* GetDevice() const = 0;
 	};
 
-	class DeviceResource : public IDeviceChild
+	/**
+	 * GPU リソース（テクスチャ・バッファなど）の基底クラス。
+	 * RHIDeviceChild を継承し、デバイスに紐づいた GPU リソースを表します。
+	 */
+	class RHIResource : public RHIDeviceChild
 	{
 	public:
-		virtual ~DeviceResource() = default;
+		virtual ~RHIResource() = default;
 
-		DeviceResource(const DeviceResource&) = delete;
-		DeviceResource& operator=(const DeviceResource&) = delete;
-
-		void AddRef() const noexcept
-		{
-			_refCount.fetch_add(1, std::memory_order::relaxed);
-		}
-
-		void Release()
-		{
-			if (_refCount.fetch_sub(1, std::memory_order::acq_rel) == 1)
-			{
-				Destroy();
-			}
-		}
+		RHIResource(const RHIResource&) = delete;
+		RHIResource& operator=(const RHIResource&) = delete;
 
 	protected:
-		DeviceResource() = default;
-		virtual void Destroy() { delete this; }
-
-	private:
-		mutable std::atomic<uint32_t> _refCount{ 0 };
+		RHIResource() = default;
 	};
 
-	class Texture : public DeviceResource
+	class Texture : public RHIResource
 	{
 	public:
 		virtual ~Texture() = default;
-		
-		const TextureDesc& GetDesc() const;
+
+		virtual const TextureDesc& GetDesc() const = 0;
 
 	protected:
 		Texture() = default;
 	};
 
-	class SwapChain
+	class SwapChain : public RHIObject
 	{
 	public:
 		virtual ~SwapChain() = default;
@@ -299,13 +293,13 @@ namespace zen::rhi
 		std::optional<StencilAttachment> stencilTarget{};
 	};
 
-	class Pipeline
+	class Pipeline : public RHIObject
 	{
 	public:
 		virtual ~Pipeline() = default;
 	};
 
-	class CommandContext
+	class CommandContext : public RHIObject
 	{
 	public:
 		virtual ~CommandContext() = default;
@@ -320,7 +314,7 @@ namespace zen::rhi
 		uint64_t fenceValue{ 0 };
 	};
 
-	class CommandQueue
+	class CommandQueue : public RHIObject
 	{
 	public:
 		virtual ~CommandQueue() = default;
@@ -328,26 +322,26 @@ namespace zen::rhi
 		void WaitOnCpu(SyncPoint syncPoint);
 	};
 
-	class Device
+	class Device : public RHIObject
 	{
 	public:
 		virtual ~Device() = default;
 
-		std::unique_ptr<SwapChain> CreateSwapChain(const SwapChainDesc& desc);
-		CommandContext RentCommandContext(CommandQueueType queueType);
+		TRefCountPtr<SwapChain> CreateSwapChain(const SwapChainDesc& desc);
+		TRefCountPtr<CommandContext> RentCommandContext(CommandQueueType queueType);
 		bool CreateGraphicsPipeline(std::span<std::byte> vertexShaderBinary, std::span<std::byte> pixelShaderBinary, const RasterDesc& desc, Pipeline** pipeline);
 
 		CommandQueue& GetCommandQueue(CommandQueueType queueType);
 	};
 
-	class Adapter
+	class Adapter : public RHIObject
 	{
 	public:
 		virtual ~Adapter() = default;
 	};
 
 
-	class Instance
+	class Instance : public RHIObject
 	{
 	public:
 		virtual ~Instance() = default;
@@ -355,7 +349,7 @@ namespace zen::rhi
 		TRefCountPtr<Device> CreateDevice(Adapter* adapter);
 	};
 
-	Instance* CreateInstance(ValidationLevel validationLevel);
+	TRefCountPtr<Instance> CreateInstance(ValidationLevel validationLevel);
 
 	template<typename T>
 	struct ResourceTraits 
