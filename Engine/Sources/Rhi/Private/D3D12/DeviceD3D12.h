@@ -77,7 +77,7 @@ namespace zen::rhi
 
 		void WaitIdle();
 
-		void EnqueDeferRelease(DeviceResource* resource)
+		void EnqueDeferRelease(RhiResource* resource)
 		{
 			_deferredDeletionQueue.Enqueue(resource);
 		}
@@ -97,7 +97,7 @@ namespace zen::rhi
 		class DeferredDeletionQueue final
 		{
 		public:
-			void Enqueue(DeviceResource* resourcesToDelete)
+			void Enqueue(RhiResource* resourcesToDelete)
 			{
 				std::lock_guard<std::mutex> lock{ _mutex };
 				_resourcesToDelete.push_back(resourcesToDelete);
@@ -110,7 +110,7 @@ namespace zen::rhi
 
 		private:
 			std::mutex _mutex;
-			std::vector<DeviceResource*> _resourcesToDelete;
+			std::vector<RhiResource*> _resourcesToDelete;
 		};
 
 		DeferredDeletionQueue _deferredDeletionQueue;

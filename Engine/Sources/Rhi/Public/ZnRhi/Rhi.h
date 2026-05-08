@@ -83,6 +83,16 @@ namespace zen::rhi
 		Disabled
 	};
 
+	enum class ResultCode : uint32_t
+	{
+		Success = 0,
+		Failure,
+		InvalidArgument,
+		OutOfMemory,
+		NotImplemented,
+		InvalidOperation
+	};
+
 	/** 
 	* LoadOpとStoreOpをまとめたもの。 
 	*/
@@ -203,35 +213,22 @@ namespace zen::rhi
 		void* windowHandle{ nullptr };
 	};
 
-	class IRefCounted
+
+	class RhiResource
 	{
 	public:
-		virtual ~IRefCounted() = default;
-		virtual void AddRef() = 0;
-		virtual void Release() = 0;
-	};
+		RhiResource() = default;
+		virtual ~RhiResource() = default;
 
-	class IDeviceChild : public IRefCounted
-	{
-	public:
-		virtual ~IDeviceChild() = default;
-		virtual Device& GetDevice() = 0;
-	};
-
-	class DeviceResource : public IDeviceChild
-	{
-	public:
-		virtual ~DeviceResource() = default;
-
-		DeviceResource(const DeviceResource&) = delete;
-		DeviceResource& operator=(const DeviceResource&) = delete;
+		RhiResource(const RhiResource&) = delete;
+		RhiResource& operator=(const RhiResource&) = delete;
 
 		void AddRef() const noexcept
 		{
 			_refCount.fetch_add(1, std::memory_order::relaxed);
 		}
 
-		void Release()
+		void Release() const noexcept
 		{
 			if (_refCount.fetch_sub(1, std::memory_order::acq_rel) == 1)
 			{
@@ -240,25 +237,20 @@ namespace zen::rhi
 		}
 
 	protected:
-		DeviceResource() = default;
-		virtual void Destroy() { delete this; }
+		virtual void Destroy() const { delete this; }
 
 	private:
-		mutable std::atomic<uint32_t> _refCount{ 0 };
+		mutable std::atomic<uint32_t> _refCount{ 1 };
 	};
 
-	class Texture : public DeviceResource
+	class Texture : public RhiResource
 	{
 	public:
-		virtual ~Texture() = default;
-		
+		virtual ~Texture() = default;		
 		const TextureDesc& GetDesc() const;
-
-	protected:
-		Texture() = default;
 	};
 
-	class SwapChain
+	class SwapChain : public RhiResource
 	{
 	public:
 		virtual ~SwapChain() = default;
@@ -299,7 +291,7 @@ namespace zen::rhi
 		std::optional<StencilAttachment> stencilTarget{};
 	};
 
-	class Pipeline
+	class Pipeline : public RhiResource
 	{
 	public:
 		virtual ~Pipeline() = default;
@@ -325,10 +317,9 @@ namespace zen::rhi
 	public:
 		virtual ~CommandQueue() = default;
 		SyncPoint SubmitBatch(std::span<CommandContext*> commandContexts);
-		void WaitOnCpu(SyncPoint syncPoint);
 	};
 
-	class Device
+	class Device : public RhiResource
 	{
 	public:
 		virtual ~Device() = default;
@@ -340,7 +331,7 @@ namespace zen::rhi
 		CommandQueue& GetCommandQueue(CommandQueueType queueType);
 	};
 
-	class Adapter
+	class Adapter : public RhiResource
 	{
 	public:
 		virtual ~Adapter() = default;

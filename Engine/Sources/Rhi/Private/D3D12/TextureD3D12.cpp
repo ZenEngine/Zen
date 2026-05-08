@@ -10,16 +10,6 @@ namespace zen::rhi
 	{
 	}
 
-	void TextureD3D12::Destroy()
-	{
-		_device.EnqueDeferRelease(this);
-	}
-
-	Device& TextureD3D12::GetDevice()
-	{
-		return _device;
-	}
-
 	void TextureD3D12::ResizeRtv(std::size_t size)
 	{
 		_renderTargetViews.resize(size);
@@ -40,16 +30,22 @@ namespace zen::rhi
 		return nullptr;
 	}
 
-	bool TextureD3D12::InitAsSwapChainTexture(ID3D12Resource* swapChainTexture)
+	void TextureD3D12::SetDebugName(const char* name)
+	{
+		// @TODO Must
+		///_resource->SetName();
+	}
+
+	ResultCode TextureD3D12::InitAsSwapChainTexture(ID3D12Resource* swapChainTexture)
 	{
 		if (!swapChainTexture)
 		{
-			return false;
+			return ResultCode::InvalidArgument;
 		}
 
 		if (_resource)
 		{
-			return false;
+			return ResultCode::InvalidOperation;
 		}
 		_resource = swapChainTexture;
 
@@ -64,7 +60,7 @@ namespace zen::rhi
 			},
 			0);
 
-		return true;
+		return ResultCode::Success;
 	}
 }
 

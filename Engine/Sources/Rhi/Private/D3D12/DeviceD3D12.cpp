@@ -242,7 +242,7 @@ namespace zen::rhi
 		};
 
 		TRefCountPtr<TextureD3D12> newTexture{ CreateTextureD3D12(textureDesc) };
-		if (!newTexture->InitAsSwapChainTexture(swapChainResource))
+		if (newTexture->InitAsSwapChainTexture(swapChainResource) != ResultCode::Success)
 		{
 			return nullptr;
 		}
