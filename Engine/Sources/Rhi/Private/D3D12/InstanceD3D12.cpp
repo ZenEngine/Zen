@@ -17,7 +17,7 @@ namespace zen::rhi
 
 	InstanceD3D12::~InstanceD3D12() = default;
 
-	bool InstanceD3D12::Init(ValidationLevel validationLevel)
+	ResultCode InstanceD3D12::Init(ValidationLevel validationLevel)
 	{
 #if ZEN_BUILD_DEBUG
 		if (validationLevel != ValidationLevel::Disabled)
@@ -50,10 +50,10 @@ namespace zen::rhi
 		HRESULT hr{ ::CreateDXGIFactory2(dxgiFactoryFlags, IID_PPV_ARGS(_dxgiFactory.GetInitAddress())) };
 		if (FAILED(hr))
 		{
-			return false;
+			return ResultCode::Failure;
 		}
 
-		return true;
+		return ResultCode::Success;
 	}
 
 	std::vector<TRefCountPtr<Adapter>> InstanceD3D12::EnumerateAdaptersImpl()
@@ -83,7 +83,7 @@ namespace zen::rhi
 				continue;
 			}
 
-			TRefCountPtr<AdapterD3D12> adapter{ new AdapterD3D12(*this) };
+			TRefCountPtr<AdapterD3D12> adapter{ new AdapterD3D12(*this), false };
 			result.emplace_back(adapter);	
 		}
 
@@ -93,7 +93,7 @@ namespace zen::rhi
 	TRefCountPtr<Device> InstanceD3D12::CreateDeviceImpl(Adapter* adapter)
 	{
 		DeviceD3D12* instance{ new DeviceD3D12(*ResourceCast(adapter)) };
-		if (instance->Init())
+		if (instance->Init() == ResultCode::Success)
 		{
 			return TRefCountPtr<Device>(instance, false);
 		}
@@ -104,7 +104,7 @@ namespace zen::rhi
 	std::unique_ptr<Instance> CreateInstance(ValidationLevel validationLevel)
 	{
 		std::unique_ptr<InstanceD3D12> instance{ std::make_unique<InstanceD3D12>() };
-		if (instance->Init(validationLevel))
+		if (instance->Init(validationLevel) == ResultCode::Success)
 		{
 			return std::move(instance);
 		}

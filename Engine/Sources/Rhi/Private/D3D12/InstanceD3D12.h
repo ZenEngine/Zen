@@ -15,7 +15,7 @@ namespace zen::rhi
 
 		IDXGIFactory6* GetDxgiFactory() const { return _dxgiFactory.Get(); }
 
-		bool Init(ValidationLevel validationLevel);
+		ResultCode Init(ValidationLevel validationLevel);
 
 
 		std::vector<TRefCountPtr<Adapter>> EnumerateAdaptersImpl();

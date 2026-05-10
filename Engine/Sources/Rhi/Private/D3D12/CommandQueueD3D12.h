@@ -46,7 +46,7 @@ namespace zen::rhi
 		CommandQueueD3D12(const CommandQueueD3D12&) = delete;
 		CommandQueueD3D12& operator=(const CommandQueueD3D12&) = delete;
 
-		bool Initialize();
+		ResultCode Init();
 
 		SyncPoint SubmitBatch(std::span<CommandContext*> commandContexts);
 

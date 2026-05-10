@@ -15,7 +15,7 @@ namespace zen::rhi
 	{
 	}
 
-	bool SwapChainD3D12::Init()
+	ResultCode SwapChainD3D12::Init()
 	{
 		IDXGIFactory6* factory{ _device.GetAdapter().GetInstance().GetDxgiFactory() };
 
@@ -24,7 +24,7 @@ namespace zen::rhi
 		HRESULT hr{ factory->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &isTearingSupported, sizeof(isTearingSupported)) };
 		if (FAILED(hr) || !isTearingSupported)
 		{
-			return false;
+			return ResultCode::Failure;
 		}
 
 		// https://developer.nvidia.com/blog/advanced-api-performance-swap-chains/
@@ -56,14 +56,14 @@ namespace zen::rhi
 
 		if (FAILED(hr))
 		{
-			return false;
+			return ResultCode::Failure;
 		}
 
 		hr = swapChain1->QueryInterface(_swapChain.GetInitAddress());
 
 		if (FAILED(hr))
 		{
-			return false;
+			return ResultCode::Failure;
 		}
 
 		// https://github.com/microsoft/DirectX-Graphics-Samples/blob/v10.0.19041.0/Samples/Desktop/D3D12Fullscreen/src/D3D12Fullscreen.cpp#L141-L142
@@ -71,9 +71,12 @@ namespace zen::rhi
 		// SetFullscreenState を呼び出して DXGI に処理させるのではなく、ウィンドウメッセージループで処理します。
 		factory->MakeWindowAssociation(static_cast<HWND>(_desc.windowHandle), DXGI_MWA_NO_ALT_ENTER);
 
-		Resize(_desc.width, _desc.height);
+		if (!Resize(_desc.width, _desc.height))
+		{
+			return ResultCode::Failure;
+		}
 
-		return true;
+		return ResultCode::Success;
 	}
 
 	bool SwapChainD3D12::Resize(uint32_t width, uint32_t height)

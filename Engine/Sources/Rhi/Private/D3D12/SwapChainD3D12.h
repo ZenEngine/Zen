@@ -22,7 +22,7 @@ namespace zen::rhi
 		SwapChainD3D12(const SwapChainD3D12&) = delete;
 		SwapChainD3D12& operator=(const SwapChainD3D12&) = delete;
 
-		bool Init();
+		ResultCode Init();
 
 		bool Resize(uint32_t width, uint32_t height);
 

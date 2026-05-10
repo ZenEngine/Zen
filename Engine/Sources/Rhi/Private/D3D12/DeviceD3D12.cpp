@@ -143,7 +143,7 @@ namespace zen::rhi
 		WaitForFenceValueOnCpu(fenceValue);
 	}
 
-	bool CommandQueueD3D12::Initialize()
+	ResultCode CommandQueueD3D12::Init()
 	{
 		ID3D12Device* d3d12Device{ _device.GetD3D12Device() };
 
@@ -159,15 +159,15 @@ namespace zen::rhi
 		HRESULT hr{ d3d12Device->CreateCommandQueue(&d3d12QueueDesc, IID_PPV_ARGS(_commandQueue.GetInitAddress())) };
 		if (FAILED(hr))
 		{
-			return false;
+			return ResultCode::Failure;
 		}
 
 		if (!_fence.Init(d3d12Device))
 		{
-			return false;
+			return ResultCode::Failure;
 		}
 
-		return true;
+		return ResultCode::Success;
 	}
 
 	DeviceD3D12::DeviceD3D12(AdapterD3D12& adapter)
@@ -180,7 +180,7 @@ namespace zen::rhi
 	TRefCountPtr<SwapChain> DeviceD3D12::CreateSwapChainImpl(const SwapChainDesc& desc)
 	{
 		SwapChainD3D12* swapChain{ new SwapChainD3D12(*this, desc)};
-		if (swapChain->Init())
+		if (swapChain->Init() == ResultCode::Success)
 		{
 			return TRefCountPtr<SwapChain>(swapChain, false);
 		}
@@ -256,40 +256,40 @@ namespace zen::rhi
 
 	TRefCountPtr<TextureD3D12> DeviceD3D12::CreateTextureD3D12(const TextureDesc& desc)
 	{
-		return new TextureD3D12(*this, desc);
+		return TRefCountPtr<TextureD3D12>{ new TextureD3D12(*this, desc), false };
 	}
 
-	bool DeviceD3D12::Init()
+	ResultCode DeviceD3D12::Init()
 	{
 		// @TODO: FeatureLevelは12_2を指定しているが、12_1や11_0などもサポートする必要がある。
 		TRefCountPtr<ID3D12Device> device;
 		HRESULT hr{ D3D12CreateDevice(_adapter.GetAdapter(), D3D_FEATURE_LEVEL_12_2, IID_PPV_ARGS(device.GetInitAddress())) };
 		if (FAILED(hr))
 		{
-			return false;
+			return ResultCode::Failure;
 		}
 
 		hr = device->QueryInterface(IID_PPV_ARGS(_device.GetInitAddress()));
 		
 		if (FAILED(hr))
 		{
-			return false;
+			return ResultCode::Failure;
 		}
 
 		for (CommandQueueD3D12& queue : _queues)
 		{
-			if (!queue.Initialize())
+			if (ResultCode resultCode{ queue.Init() }; resultCode != ResultCode::Success)
 			{
-				return false;
+				return resultCode;
 			}
 		}
 
 		if (_rtvDescriptorHeap.Init(device.Get()))
 		{
-			return false;
+			return ResultCode::Failure;
 		}
 
-		return true;
+		return ResultCode::Success;
 	}
 
 	void DeviceD3D12::WaitIdle()

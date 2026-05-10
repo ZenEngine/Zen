@@ -65,7 +65,7 @@ namespace zen::rhi
 		TRefCountPtr<TextureD3D12> CreateTextureForSwapChain(ID3D12Resource* swapChainResource);
 		TRefCountPtr<TextureD3D12> CreateTextureD3D12(const TextureDesc& desc);
 
-		bool Init();
+		ResultCode Init();
 
 		AdapterD3D12& GetAdapter() { return _adapter; }
 		CommandQueueD3D12& GetCommandQueue(CommandQueueType queueType) { return _queues[static_cast<uint8_t>(queueType)]; }
