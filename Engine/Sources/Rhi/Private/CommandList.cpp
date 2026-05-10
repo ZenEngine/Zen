@@ -11,12 +11,7 @@ namespace zen::rhi
 		return ResourceCast(this)->SubmitBatch(commandContexts);
 	}
 
-	void CommandQueue::WaitOnCpu(SyncPoint syncPoint)
-	{
-		ResourceCast(this)->WaitOnCpu(syncPoint);
-	}
-
-	std::unique_ptr<SwapChain> Device::CreateSwapChain(const SwapChainDesc& desc)
+	TRefCountPtr<SwapChain> Device::CreateSwapChain(const SwapChainDesc& desc)
 	{
 		return ResourceCast(this)->CreateSwapChainImpl(desc);
 	}

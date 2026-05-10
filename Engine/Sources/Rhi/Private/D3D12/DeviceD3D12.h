@@ -45,7 +45,7 @@ namespace zen::rhi
 
 		ID3D12Device4* GetD3D12Device() const noexcept { return _device.Get(); }
 
-		std::unique_ptr<SwapChain> CreateSwapChainImpl(const SwapChainDesc& desc);
+		TRefCountPtr<SwapChain> CreateSwapChainImpl(const SwapChainDesc& desc);
 
 		bool CreateGraphicsPipeline(std::span<std::byte> vertexShaderBinary, std::span<std::byte> pixelShaderBinary, const RasterDesc& desc, Pipeline** pipeline);
 

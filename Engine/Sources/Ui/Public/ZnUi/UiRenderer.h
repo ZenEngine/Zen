@@ -1,5 +1,6 @@
 #pragma once
 #include <unordered_map>
+#include <ZnCore/Memory/RefCountPtr.h>
 
 namespace zen
 {
@@ -27,7 +28,7 @@ namespace zen
 
 	private:
 		void PresentWindow(rhi::CommandContext& commandContext);
-		std::unordered_map<UiWindow*, std::unique_ptr<rhi::SwapChain>> _windowToViewport;
+		std::unordered_map<UiWindow*, TRefCountPtr<rhi::SwapChain>> _windowToViewport;
 		rhi::Device* _device{ nullptr };
 	};
 }

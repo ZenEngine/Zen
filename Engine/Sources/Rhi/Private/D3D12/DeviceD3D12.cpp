@@ -177,11 +177,15 @@ namespace zen::rhi
 	{
 	}
 
-	std::unique_ptr<SwapChain> DeviceD3D12::CreateSwapChainImpl(const SwapChainDesc& desc)
+	TRefCountPtr<SwapChain> DeviceD3D12::CreateSwapChainImpl(const SwapChainDesc& desc)
 	{
-		std::unique_ptr<SwapChainD3D12> swapChain{ std::make_unique<SwapChainD3D12>(*this, desc) };
-		_adapter.GetInstance();
-		return swapChain->Init() ? std::move(swapChain) : nullptr;
+		SwapChainD3D12* swapChain{ new SwapChainD3D12(*this, desc)};
+		if (swapChain->Init())
+		{
+			return TRefCountPtr<SwapChain>(swapChain, false);
+		}
+		swapChain->Release();
+		return nullptr;
 	}
 
 	bool DeviceD3D12::CreateGraphicsPipeline(std::span<std::byte> vertexShaderIR, std::span<std::byte> pixelShaderIR, const RasterDesc& desc, Pipeline** pipeline)

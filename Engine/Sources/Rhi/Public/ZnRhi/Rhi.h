@@ -324,7 +324,7 @@ namespace zen::rhi
 	public:
 		virtual ~Device() = default;
 
-		std::unique_ptr<SwapChain> CreateSwapChain(const SwapChainDesc& desc);
+		TRefCountPtr<SwapChain> CreateSwapChain(const SwapChainDesc& desc);
 		CommandContext RentCommandContext(CommandQueueType queueType);
 		bool CreateGraphicsPipeline(std::span<std::byte> vertexShaderBinary, std::span<std::byte> pixelShaderBinary, const RasterDesc& desc, Pipeline** pipeline);
 
