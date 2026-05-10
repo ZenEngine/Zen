@@ -9,6 +9,7 @@ namespace zen::rhi
 	{
 	public:
 		InstanceD3D12();
+		~InstanceD3D12();
 		InstanceD3D12(const InstanceD3D12&) = delete;
 		InstanceD3D12& operator=(const InstanceD3D12&) = delete;
 

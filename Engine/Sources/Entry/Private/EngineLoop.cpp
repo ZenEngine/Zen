@@ -15,7 +15,7 @@ namespace zen
 	void EngineLoop::PreInit()
 	{
 		// Rhiの初期化を行う。
-		_instance.reset(rhi::CreateInstance(rhi::ValidationLevel::Full));
+		_instance = rhi::CreateInstance(rhi::ValidationLevel::Full);
 		std::vector<TRefCountPtr<rhi::Adapter>> adapters{ _instance->EnumerateAdapters() };
 		if (!adapters.empty())
 		{

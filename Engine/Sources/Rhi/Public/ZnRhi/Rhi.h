@@ -346,7 +346,7 @@ namespace zen::rhi
 		TRefCountPtr<Device> CreateDevice(Adapter* adapter);
 	};
 
-	Instance* CreateInstance(ValidationLevel validationLevel);
+	std::unique_ptr<Instance> CreateInstance(ValidationLevel validationLevel);
 
 	template<typename T>
 	struct ResourceTraits 

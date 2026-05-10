@@ -15,6 +15,8 @@ namespace zen::rhi
 	{
 	}
 
+	InstanceD3D12::~InstanceD3D12() = default;
+
 	bool InstanceD3D12::Init(ValidationLevel validationLevel)
 	{
 #if ZEN_BUILD_DEBUG
@@ -99,9 +101,13 @@ namespace zen::rhi
 		return nullptr;
 	}
 
-	Instance* CreateInstance(ValidationLevel validationLevel)
+	std::unique_ptr<Instance> CreateInstance(ValidationLevel validationLevel)
 	{
-		InstanceD3D12* instance{ new InstanceD3D12() };
-		return 	instance->Init(validationLevel) ? instance : nullptr;
+		std::unique_ptr<InstanceD3D12> instance{ std::make_unique<InstanceD3D12>() };
+		if (instance->Init(validationLevel))
+		{
+			return std::move(instance);
+		}
+		return nullptr;
 	}
 }
