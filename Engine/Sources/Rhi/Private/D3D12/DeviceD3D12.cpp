@@ -4,6 +4,7 @@
 #include "CommandListD3D12.h"
 #include "FenceD3D12.h"
 #include "SwapChainD3D12.h"
+#include "InstanceD3D12.h"
 #include <dxgi1_6.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Containers/InplaceVector.h>
@@ -27,6 +28,21 @@ namespace zen::rhi
 				return TextureDimension::Texture3D;
 			default:
 				return TextureDimension::Texture2D;
+			}
+		}
+
+		namespace
+		{
+			void EnableBreakOnD3D12Error(ID3D12Device* d3d12Device)
+			{
+#if ZEN_BUILD_DEBUG
+				TRefCountPtr<ID3D12InfoQueue> infoQueue{};
+				if (SUCCEEDED(d3d12Device->QueryInterface(infoQueue.GetInitAddress())))
+				{
+					infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, true);
+					infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, true);
+				}
+#endif
 			}
 		}
 	}
@@ -179,7 +195,7 @@ namespace zen::rhi
 
 	TRefCountPtr<SwapChain> DeviceD3D12::CreateSwapChainImpl(const SwapChainDesc& desc)
 	{
-		SwapChainD3D12* swapChain{ new SwapChainD3D12(*this, desc)};
+		SwapChainD3D12* swapChain{ new SwapChainD3D12(*this, desc) };
 		if (swapChain->Init() == ResultCode::Success)
 		{
 			return TRefCountPtr<SwapChain>(swapChain, false);
@@ -276,6 +292,11 @@ namespace zen::rhi
 			return ResultCode::Failure;
 		}
 
+		if (_adapter.GetInstance().GetValidationLevel() != ValidationLevel::Disabled)
+		{
+			EnableBreakOnD3D12Error(_device.Get());
+		}
+
 		for (CommandQueueD3D12& queue : _queues)
 		{
 			if (ResultCode resultCode{ queue.Init() }; resultCode != ResultCode::Success)
@@ -284,7 +305,7 @@ namespace zen::rhi
 			}
 		}
 
-		if (_rtvDescriptorHeap.Init(device.Get()))
+		if (!_rtvDescriptorHeap.Init(device.Get()))
 		{
 			return ResultCode::Failure;
 		}

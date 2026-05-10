@@ -16,13 +16,14 @@ namespace zen::rhi
 		IDXGIFactory6* GetDxgiFactory() const { return _dxgiFactory.Get(); }
 
 		ResultCode Init(ValidationLevel validationLevel);
-
+		ValidationLevel GetValidationLevel() const { return _validationLevel; }
 
 		std::vector<TRefCountPtr<Adapter>> EnumerateAdaptersImpl();
 		TRefCountPtr<Device> CreateDeviceImpl(Adapter* adapter);
 
 	private:
 		TRefCountPtr<IDXGIFactory6> _dxgiFactory{};
+		ValidationLevel _validationLevel{ ValidationLevel::Disabled };
 	};
 
 	template<>

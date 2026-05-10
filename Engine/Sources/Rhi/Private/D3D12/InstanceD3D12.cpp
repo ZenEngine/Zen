@@ -4,6 +4,7 @@
 #include <ZnCore/AssertionMacros.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
+#include <dxgidebug.h>
 
 extern "C" { __declspec(dllexport) extern const UINT D3D12SDKVersion = 619; }
 // AgilitySDK.sharpmake.csのAgilitySDKProject.D3D12SDKPathと一致させること。
@@ -19,6 +20,8 @@ namespace zen::rhi
 
 	ResultCode InstanceD3D12::Init(ValidationLevel validationLevel)
 	{
+		_validationLevel = validationLevel;
+
 #if ZEN_BUILD_DEBUG
 		if (validationLevel != ValidationLevel::Disabled)
 		{

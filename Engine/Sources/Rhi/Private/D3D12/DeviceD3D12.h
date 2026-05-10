@@ -8,7 +8,6 @@
 #include <vector>
 #include <mutex>
 #include <queue>
-#include <deque>
 
 struct ID3D12Device4;
 
@@ -19,6 +18,7 @@ namespace zen::rhi
 	class AdapterD3D12;
 	class CommandListD3D12;
 	class DeviceD3D12;
+
 
 	inline D3D12_COMMAND_LIST_TYPE ToD3D12CommandListType(CommandQueueType commandQueueType)
 	{
