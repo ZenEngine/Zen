@@ -12,4 +12,8 @@ namespace zen::rhi
     {
         return ResourceCast(this)->CreateDeviceImpl(adapter);
     }
+
+    void RhiResource::DeferDestroy()
+    {
+    }
 }

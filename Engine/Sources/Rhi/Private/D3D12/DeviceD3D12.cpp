@@ -193,6 +193,11 @@ namespace zen::rhi
 	{
 	}
 
+	DeviceD3D12::~DeviceD3D12()
+	{
+		WaitIdle();
+	}
+
 	TRefCountPtr<SwapChain> DeviceD3D12::CreateSwapChainImpl(const SwapChainDesc& desc)
 	{
 		SwapChainD3D12* swapChain{ new SwapChainD3D12(*this, desc) };

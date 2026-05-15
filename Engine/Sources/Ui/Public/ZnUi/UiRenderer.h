@@ -24,10 +24,11 @@ namespace zen
 		~UiRenderer();
 
 		void CreateViewport(UiWindow& window);
-		void DrawWindows();
+		void DrawWindows(UiWindow* window);
 
 	private:
-		void PresentWindow(rhi::CommandContext& commandContext);
+		void PresentWindow(rhi::CommandContext& commandContext, rhi::SwapChain* swapChain);
+		void DrawWindow_RenderThread(rhi::SwapChain* swapChain);
 		std::unordered_map<UiWindow*, TRefCountPtr<rhi::SwapChain>> _windowToViewport;
 		rhi::Device* _device{ nullptr };
 	};

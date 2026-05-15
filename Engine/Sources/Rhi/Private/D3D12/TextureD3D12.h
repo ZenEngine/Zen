@@ -28,6 +28,7 @@ namespace zen::rhi
 
 		void SetDebugName(const char* name);
 		ResultCode InitAsSwapChainTexture(ID3D12Resource* swapChainTexture);
+		void DeferDestroy() override;
 
 	private:
 		DeviceD3D12& _device;

@@ -62,5 +62,10 @@ namespace zen::rhi
 
 		return ResultCode::Success;
 	}
+
+	void TextureD3D12::DeferDestroy()
+	{
+		_device.EnqueDeferRelease(this);
+	}
 }
 

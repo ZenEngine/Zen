@@ -2,6 +2,7 @@
 #include "DeviceD3D12.h"
 #include "TextureD3D12.h"
 #include "ViewsD3D12.h"
+#include <ZnCore/AssertionMacros.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <algorithm>
@@ -38,15 +39,83 @@ namespace zen::rhi
 			return RenderPassAccessTypePairD3D12{ .begin = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_DISCARD, .end = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_DISCARD };
 		}
 
-		struct BarrierSyncAccessPairD3D12
+		struct TextureBarrierSyncAccessLayoutD3D12
 		{
 			D3D12_BARRIER_SYNC   sync;
 			D3D12_BARRIER_ACCESS access;
+			D3D12_BARRIER_LAYOUT layout;
 		};
 
-		inline constexpr BarrierSyncAccessPairD3D12 ToD3D12BarrierAccess(MemoryAccess memoryAccess)
+		inline constexpr TextureBarrierSyncAccessLayoutD3D12 ToD3D12BarrierAccessForTexture(PipelineAccess access)
 		{
-			return {};
+			switch (access)
+			{
+			case PipelineAccess::Present:
+				return { D3D12_BARRIER_SYNC_NONE,
+						 D3D12_BARRIER_ACCESS_NO_ACCESS,
+						 D3D12_BARRIER_LAYOUT_PRESENT };
+
+			case PipelineAccess::SrvCompute:
+				return { D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+						 D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
+						 D3D12_BARRIER_LAYOUT_COMMON };
+
+			case PipelineAccess::SrvPixel:
+				return { D3D12_BARRIER_SYNC_PIXEL_SHADING,
+						 D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
+						 D3D12_BARRIER_LAYOUT_COMMON };
+
+			case PipelineAccess::SrvNonPixel:
+				return { D3D12_BARRIER_SYNC_NON_PIXEL_SHADING,
+						 D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
+						 D3D12_BARRIER_LAYOUT_COMMON };
+
+			case PipelineAccess::CopySrc:
+				return { D3D12_BARRIER_SYNC_COPY,
+						 D3D12_BARRIER_ACCESS_COPY_SOURCE,
+						 D3D12_BARRIER_LAYOUT_COMMON };
+
+			case PipelineAccess::DsvRead:
+				return { D3D12_BARRIER_SYNC_DEPTH_STENCIL,
+						 D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ,
+						 D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ };
+
+			case PipelineAccess::Rtv:
+				return { D3D12_BARRIER_SYNC_RENDER_TARGET,
+						 D3D12_BARRIER_ACCESS_RENDER_TARGET,
+						 D3D12_BARRIER_LAYOUT_RENDER_TARGET };
+
+			case PipelineAccess::CopyDst:
+				return { D3D12_BARRIER_SYNC_COPY,
+						 D3D12_BARRIER_ACCESS_COPY_DEST,
+						 D3D12_BARRIER_LAYOUT_COMMON };
+
+			case PipelineAccess::DsvWrite:
+				return { D3D12_BARRIER_SYNC_DEPTH_STENCIL,
+						 D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE,
+						 D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE };
+
+			case PipelineAccess::UavCompute:
+				return { D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+						 D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+						 D3D12_BARRIER_LAYOUT_COMMON };
+
+			case PipelineAccess::UavGraphics:
+				return { D3D12_BARRIER_SYNC_ALL_SHADING,
+						 D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+						 D3D12_BARRIER_LAYOUT_COMMON };
+
+			case PipelineAccess::Undefined:
+				return { D3D12_BARRIER_SYNC_ALL,
+						 D3D12_BARRIER_ACCESS_COMMON,
+						 D3D12_BARRIER_LAYOUT_UNDEFINED };
+
+			default:
+				ZEN_ASSERT_NOENTRY();
+				return { D3D12_BARRIER_SYNC_ALL,
+						 D3D12_BARRIER_ACCESS_COMMON,
+						 D3D12_BARRIER_LAYOUT_UNDEFINED };
+			}
 		}
 
 		

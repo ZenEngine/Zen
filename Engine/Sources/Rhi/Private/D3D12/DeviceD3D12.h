@@ -40,6 +40,8 @@ namespace zen::rhi
 	{
 	public:
 		DeviceD3D12(AdapterD3D12& adapter);
+		~DeviceD3D12();
+
 		DeviceD3D12(const DeviceD3D12&) = delete;
 		DeviceD3D12& operator=(const DeviceD3D12&) = delete;
 
@@ -96,6 +98,7 @@ namespace zen::rhi
 		// 遅延削除するためのキュー。
 		class DeferredDeletionQueue final
 		{
+			friend class DeviceD3D12;
 		public:
 			void Enqueue(RhiResource* resourcesToDelete)
 			{
@@ -106,6 +109,8 @@ namespace zen::rhi
 			void Purge()
 			{
 				std::lock_guard<std::mutex> lock{ _mutex };
+				// @TODO Must: GPUがリソースを使用していないことを確認する必要がある。
+				// 全QueueでSignalをして、EndFrameかBeginFrameで実際に開放する。
 			}
 
 		private:

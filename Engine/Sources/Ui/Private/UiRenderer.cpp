@@ -1,7 +1,9 @@
 #include <ZnUi/UiRenderer.h>
-#include <ZnAppCore/Window.h>
 #include <ZnUi/Widgets/UiWindow.h>
+#include <ZnAppCore/Window.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphTexture.h>
 
 namespace zen
 {
@@ -27,16 +29,29 @@ namespace zen
 		_windowToViewport.emplace(&window, _device->CreateSwapChain(swapChainDesc));
 	}
 
-	void UiRenderer::DrawWindows()
+	void UiRenderer::DrawWindows(UiWindow* window)
 	{
-		// PresentWindow();
+		if (auto iter = _windowToViewport.find(window); iter != _windowToViewport.end())
+		{
+			DrawWindow_RenderThread(iter->second.Get());
+		}
 	}
 
-	void UiRenderer::PresentWindow(rhi::CommandContext& commandContext)
+	void UiRenderer::PresentWindow(rhi::CommandContext& commandContext, rhi::SwapChain* swapChain)
 	{
 		// ResourceBarrierを発行して、バックバッファを描画可能な状態にする。
-		// commandList.PipelineBarrier(MemoryAccess::Undefined, MemoryAccess::Present);
 		// Presentする。
+		swapChain->Present(1);
+	}
+
+	void UiRenderer::DrawWindow_RenderThread(rhi::SwapChain* swapChain)
+	{
+		TRefCountPtr<rhi::Texture> backBuffer{ swapChain->GetCurrentBackBuffer() };
+		RenderGraph renderGraph{};
+		renderGraph.Import("OutputTexture", backBuffer);
+		renderGraph.Compile();
+		//renderGraph.Execute();
+		//PresentWindow();
 	}
 }
 

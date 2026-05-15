@@ -1,5 +1,5 @@
 #pragma once
-
+#include <vector>
 #include <memory>
 
 namespace zen
@@ -40,7 +40,7 @@ namespace zen
 		static std::shared_ptr<UiApplication> _instance;
 
 		std::unique_ptr<PlatformBaseApplication> _platformApp;
-		std::shared_ptr<UiWindow> _window;
+		std::vector<std::shared_ptr<UiWindow>> _windows;
 		std::shared_ptr<UiRenderer> _renderer;
 	};
 }

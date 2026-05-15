@@ -20,7 +20,7 @@ namespace Zen
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
 
             conf.AddPrivateDependency<RhiProject>(target);
-
+            conf.AddPrivateDependency<RenderCoreProject>(target);
             // これおかしいかも？
             conf.AddPrivateDependency<AppCoreProject>(target);
         }

@@ -67,14 +67,26 @@ namespace zen::rhi
 	/**
 	* AccessとStageを統合したEnum
 	*/
-	enum class MemoryAccess : uint32_t
+	enum class PipelineAccess : uint32_t
 	{
 		Undefined = 0,
-		VertexShading = 0x04,
-		PixelShading = 0x08,
-		RenderTarget = 0x10,
-		ComputeShading = 0x20,
-		Copy = 0x40,
+
+		// Read系
+		Present = 1 << 0,
+		SrvCompute = 1 << 1,
+		SrvPixel = 1 << 2,
+		SrvNonPixel = 1 << 3,
+		CopySrc = 1 << 4,
+		DsvRead = 1 << 5,
+
+		// Write系
+		Rtv = 1 << 6,
+		CopyDst = 1 << 7,
+		DsvWrite = 1 << 8,
+
+		// ReadWrite系
+		UavCompute = 1 << 9,
+		UavGraphics = 1 << 10,
 	};
 
 	enum class ValidationLevel : uint8_t
@@ -228,18 +240,17 @@ namespace zen::rhi
 			_refCount.fetch_add(1, std::memory_order::relaxed);
 		}
 
-		void Release() const noexcept
+		void Release() noexcept
 		{
 			if (_refCount.fetch_sub(1, std::memory_order::acq_rel) == 1)
 			{
-				Destroy();
+				DeferDestroy();
 			}
 		}
 
-	protected:
-		virtual void Destroy() const { delete this; }
-
 	private:
+		virtual void DeferDestroy();
+
 		mutable std::atomic<uint32_t> _refCount{ 1 };
 	};
 
@@ -255,6 +266,7 @@ namespace zen::rhi
 	public:
 		virtual ~SwapChain() = default;
 		virtual Texture* GetCurrentBackBuffer() const = 0;
+		virtual void Present(uint32_t syncInterval) = 0;
 	};
 
 
@@ -304,7 +316,7 @@ namespace zen::rhi
 
 		void BeginRenderPass(const RenderPassInfo& renderPassInfo);
 		void EndRenderPass();
-		void PipelineBarrier(MemoryAccess before, MemoryAccess after);
+		void PipelineBarrier(PipelineAccess before, PipelineAccess after);
 	};
 
 	struct SyncPoint final

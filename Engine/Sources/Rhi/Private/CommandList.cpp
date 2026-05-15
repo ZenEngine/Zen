@@ -46,7 +46,7 @@ namespace zen::rhi
 		ResourceCast(this)->EndRenderPass();
 	}
 
-	void CommandContext::PipelineBarrier(MemoryAccess before, MemoryAccess after)
+	void CommandContext::PipelineBarrier(PipelineAccess before, PipelineAccess after)
 	{
 		//ResourceCast(this)->PipelineBarrier(before, after);
 	}

@@ -23,6 +23,7 @@ namespace zen
 
 	void UiApplication::AddWindow(std::shared_ptr<UiWindow> window)
 	{
+		_windows.emplace_back(window);
 		std::shared_ptr<PlatformBaseWindow> newWindow{ MakeWindow(window) };
 		window->Show();
 	}
@@ -58,6 +59,7 @@ namespace zen
 
 	void UiApplication::DrawWindows()
 	{
-		_renderer->DrawWindows();
+		// @TODO: 複数ウィンドウに対応する。
+		_renderer->DrawWindows(_windows[0].get());
 	}
 }

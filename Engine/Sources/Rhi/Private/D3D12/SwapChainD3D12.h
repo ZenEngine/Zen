@@ -26,7 +26,7 @@ namespace zen::rhi
 
 		bool Resize(uint32_t width, uint32_t height);
 
-		void Present(uint32_t syncInterval);
+		void Present(uint32_t syncInterval) override;
 		IDXGISwapChain3* GetDxgiSwapChain() const { return _swapChain.Get(); }
 
 		Texture* GetCurrentBackBuffer() const override
