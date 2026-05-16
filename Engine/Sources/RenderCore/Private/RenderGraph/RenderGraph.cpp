@@ -1,6 +1,8 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRenderCore/RenderGraph/Details/PassNode.h>
 #include <ZnRenderCore/RenderGraph/Details/Resource.h>
 #include <ZnRenderCore/RenderGraph/Details/ResourceNode.h>
+#include <algorithm>
 
 namespace zen
 {
@@ -19,26 +21,85 @@ namespace zen
 	void RenderGraph::Compile()
 	{
 		// 不要なパスをカリングする。
+		DependencyGraph& dependencyGraph{ _graph };
+		dependencyGraph.Cull();
+
 		// 有効なパスだけを並べる。
+		_activePassNodesEnd = std::stable_partition(
+			_passNodes.begin(), _passNodes.end(), [](auto const& pPassNode) {
+				return !pPassNode->IsCulled();
+			});
+
+		auto first = _passNodes.begin();
+		const auto activePassNodesEnd = _activePassNodesEnd;
+		while (first != activePassNodesEnd) 
+		{
+			PassNode* const passNode = *first;
+			first++;
+			ZEN_ASSERT(!passNode->IsCulled());
+
+			const DependencyGraph::EdgeContainer& reads{ dependencyGraph.GetIncomingEdges(passNode) };
+			for (DependencyGraph::Edge* const edge : reads) {
+				// all incoming edges should be valid by construction
+				ZEN_ASSERT(dependencyGraph.IsEdgeValid(edge));
+				ResourceNode* pNode = static_cast<ResourceNode*>(dependencyGraph.GetNode(edge->fromNodeId));
+				// @TODO Must
+				//passNode->RegisterResource(pNode->resourceHandle);
+			}
+
+			passNode->Resolve();
+		}
 		// 各リソースのFirstUse/LastUseを計算する。
 		// FirstPassにDevirtualize, LastPassにDestroyを入れる。
 		for (VirtualResource* resource : _resources)
 		{
-			PassNode* firstUse{ resource->firstUse };
-			PassNode* lastUse{ resource->lastUse };
-			if (firstUse && lastUse)
+			//if (resource->refCount)
+			//{
+			//	PassNode* firstUse{ resource->firstUse };
+			//	PassNode* lastUse{ resource->lastUse };
+			//	if (firstUse && lastUse)
+			//	{
+			//		//firstUse->devirtualizeResources.push_back(resource);
+			//		//lastUse->destroyResources.push_back(resource);
+			//	}
+			//}
+		}
+
+		// Split Barrierの計算。
+		for (VirtualResource* resource : _resources)
+		{
+			// カリングされたリソースはスキップ
+			if (!resource->firstUse || !resource->lastUse)
 			{
-				//firstUse->devirtualizeResources.push_back(resource);
-				//lastUse->destroyResources.push_back(resource);
+				continue;
 			}
+			PassNode* producer{ nullptr };
+			PassNode* consumer{ nullptr };
 		}
 	}
 
 	void RenderGraph::Execute(rhi::CommandContext& commandContext)
 	{
-		// パス開始時に必要なリソースをDevirtualizeする。
-		// パス実行前にバリアを入れる。
-		// パス本体を実行する。
+		auto first = _passNodes.begin();
+		const auto activePassNodesEnd = _activePassNodesEnd;
+		while (first != activePassNodesEnd) 
+		{
+			PassNode* const node = *first;
+			first++;
+			ZEN_ASSERT(!node->IsCulled());
+
+			// パス開始時に必要なリソースをDevirtualizeする。
+			for (VirtualResource* resource : node->devirtualize) 
+			{
+				ZEN_ASSERT(resource->firstUse == node);
+				//resource->Devirtualize(context);
+			}
+
+			// パス実行前にバリアを入れる。
+
+			// パス本体を実行する。
+			//
+		}
 	}
 
 	RenderGraphHandleBase RenderGraph::AddResource(VirtualResource* resource)

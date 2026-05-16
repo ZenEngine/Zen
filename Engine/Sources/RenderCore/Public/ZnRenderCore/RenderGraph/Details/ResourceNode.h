@@ -1,3 +1,4 @@
+#include "DependencyGraph.h"
 
 // Based on filament
 // https://github.com/google/filament/tree/main
@@ -12,7 +13,7 @@ namespace zen
 	* RenderGraph内のリソースノード。
 	* ライフタイムなどの情報はVirtualResourceに持たせ、ResourceNodeはグラフ構造を管理する。
 	*/
-	class ResourceNode
+	class ResourceNode : public DependencyGraph::Node
 	{
 	public:
 		ResourceNode(RenderGraph& renderGraph);
