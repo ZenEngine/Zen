@@ -1,81 +1,66 @@
-using ImageTest.WebApp.Data;
 using ImageTest.WebApp.Hubs;
-using ImageTest.WebApp.Models;
 using ImageTest.WebApp.Services.Vcs.Abstractions;
 using ImageTest.WebApp.Services.Vcs.Resolver;
+using ImageTest.WebApp.Storage;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
-using Microsoft.EntityFrameworkCore;
 
 namespace ImageTest.WebApp.Controllers;
 
 [ApiController]
 [Route("api/results")]
 public sealed class ResultsController(
-    AppDbContext db,
+    IRunStore runStore,
     IVcsProviderResolver vcsProviderResolver,
     IHubContext<TestRunHub> hubContext,
-    IWebHostEnvironment env,
     ILogger<ResultsController> logger) : ControllerBase
 {
     [HttpPost("upload")]
-    public async Task<IActionResult> UploadResults([FromBody] UploadResultsRequest request)
+    public async Task<IActionResult> UploadResults([FromBody] UploadResultsRequest request, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(request.RunId))
         {
             return BadRequest(new { error = "run_id が必要です。" });
         }
 
-        var run = await db.TestRuns.FindAsync(request.RunId);
-        if (run is null)
+        var run = new StoredRun
         {
-            run = new TestRun { RunId = request.RunId };
-            db.TestRuns.Add(run);
-        }
-
-        run.PrNumber = request.PrNumber ?? string.Empty;
-        run.CommitSha = request.CommitSha ?? string.Empty;
-        run.Branch = request.Branch ?? string.Empty;
-        run.Repo = request.Repo ?? string.Empty;
-        run.VcsProvider = string.IsNullOrWhiteSpace(request.VcsProvider) ? VcsProviderType.GitHub : request.VcsProvider.ToLowerInvariant();
-        run.Total = request.Total;
-        run.Passed = request.Passed;
-        run.Failed = request.Failed;
-        run.AllPassed = request.AllPassed;
-        run.Status = RunStatus.Pending;
-
-        foreach (var result in request.Results)
-        {
-            var existing = await db.TestResults
-                .FirstOrDefaultAsync(t => t.RunId == request.RunId && t.TestName == result.TestName);
-
-            if (existing is null)
+            RunId = request.RunId,
+            PrNumber = request.PrNumber ?? string.Empty,
+            CommitSha = request.CommitSha ?? string.Empty,
+            Branch = request.Branch ?? string.Empty,
+            Repo = request.Repo ?? string.Empty,
+            VcsProvider = string.IsNullOrWhiteSpace(request.VcsProvider) ? VcsProviderType.GitHub : request.VcsProvider,
+            Total = request.Total,
+            Passed = request.Passed,
+            Failed = request.Failed,
+            AllPassed = request.AllPassed,
+            Status = "pending",
+            Results = request.Results.Select(result => new StoredTestResult
             {
-                existing = new TestResult { RunId = request.RunId, TestName = result.TestName };
-                db.TestResults.Add(existing);
-            }
+                TestName = result.TestName,
+                MeanError = result.MeanError,
+                MaxError = result.MaxError,
+                PercentileP95 = result.PercentileP95,
+                Threshold = result.Threshold,
+                Passed = result.Passed,
+                Width = result.Width,
+                Height = result.Height,
+            }).ToList(),
+        };
 
-            existing.MeanError = result.MeanError;
-            existing.MaxError = result.MaxError;
-            existing.PercentileP95 = result.PercentileP95;
-            existing.Threshold = result.Threshold;
-            existing.Passed = result.Passed;
-            existing.Width = result.Width;
-            existing.Height = result.Height;
-        }
-
-        await db.SaveChangesAsync();
+        var savedRun = await runStore.UpsertRunAsync(run, cancellationToken);
 
         await hubContext.Clients
             .Group(TestRunHub.RunGroupName(request.RunId))
-            .SendAsync("RunUpdated", request.RunId);
+            .SendAsync("RunUpdated", request.RunId, cancellationToken);
 
-        logger.LogInformation("結果をアップロードしました: RunId={RunId}, Provider={Provider}", request.RunId, run.VcsProvider);
+        logger.LogInformation("結果をアップロードしました: RunId={RunId}, Provider={Provider}", request.RunId, savedRun.VcsProvider);
         return Ok(new { status = "ok", run_id = request.RunId });
     }
 
     [HttpPost("{runId}/image")]
-    public async Task<IActionResult> UploadImage(string runId, [FromQuery] string testName, [FromQuery] string kind)
+    public async Task<IActionResult> UploadImage(string runId, [FromQuery] string testName, [FromQuery] string kind, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(testName) || string.IsNullOrWhiteSpace(kind))
         {
@@ -95,47 +80,35 @@ public sealed class ResultsController(
             return BadRequest(new { error = "kind は diff / reference / test のいずれかである必要があります。" });
         }
 
-        var dir = GetImageDir(runId, testName);
-        Directory.CreateDirectory(dir);
-        var filePath = Path.Combine(dir, fileName);
-        await using var fs = System.IO.File.Create(filePath);
-        await Request.Body.CopyToAsync(fs);
+        await runStore.SaveImageAsync(runId, testName, fileName, Request.Body, cancellationToken);
         return Ok(new { status = "ok" });
     }
 
     [HttpGet]
-    public async Task<IActionResult> ListRuns()
+    public async Task<IActionResult> ListRuns(CancellationToken cancellationToken)
     {
-        var runs = await db.TestRuns
-            .OrderByDescending(r => r.CreatedAt)
-            .Take(100)
-            .Select(r => new
-            {
-                run_id = r.RunId,
-                pr_number = r.PrNumber,
-                commit_sha = r.CommitSha,
-                branch = r.Branch,
-                repo = r.Repo,
-                vcs_provider = r.VcsProvider,
-                total = r.Total,
-                passed = r.Passed,
-                failed = r.Failed,
-                all_passed = r.AllPassed,
-                status = r.Status.ToString().ToLowerInvariant(),
-                created_at = r.CreatedAt,
-            })
-            .ToListAsync();
-
-        return Ok(runs);
+        var runs = await runStore.ListRunsAsync(100, cancellationToken);
+        return Ok(runs.Select(run => new
+        {
+            run_id = run.RunId,
+            pr_number = run.PrNumber,
+            commit_sha = run.CommitSha,
+            branch = run.Branch,
+            repo = run.Repo,
+            vcs_provider = run.VcsProvider,
+            total = run.Total,
+            passed = run.Passed,
+            failed = run.Failed,
+            all_passed = run.AllPassed,
+            status = run.Status,
+            created_at = run.CreatedAt,
+        }));
     }
 
     [HttpGet("{runId}")]
-    public async Task<IActionResult> GetRun(string runId)
+    public async Task<IActionResult> GetRun(string runId, CancellationToken cancellationToken)
     {
-        var run = await db.TestRuns
-            .Include(r => r.Results)
-            .FirstOrDefaultAsync(r => r.RunId == runId);
-
+        var run = await runStore.GetRunAsync(runId, cancellationToken);
         if (run is null)
         {
             return NotFound(new { error = "run が見つかりません。" });
@@ -153,18 +126,18 @@ public sealed class ResultsController(
             passed = run.Passed,
             failed = run.Failed,
             all_passed = run.AllPassed,
-            status = run.Status.ToString().ToLowerInvariant(),
+            status = run.Status,
             created_at = run.CreatedAt,
-            results = run.Results.OrderBy(r => r.TestName).Select(r => new
+            results = run.Results.OrderBy(result => result.TestName).Select(result => new
             {
-                test_name = r.TestName,
-                mean_error = r.MeanError,
-                max_error = r.MaxError,
-                percentile_p95 = r.PercentileP95,
-                threshold = r.Threshold,
-                passed = r.Passed,
-                width = r.Width,
-                height = r.Height,
+                test_name = result.TestName,
+                mean_error = result.MeanError,
+                max_error = result.MaxError,
+                percentile_p95 = result.PercentileP95,
+                threshold = result.Threshold,
+                passed = result.Passed,
+                width = result.Width,
+                height = result.Height,
             }),
         });
     }
@@ -172,15 +145,14 @@ public sealed class ResultsController(
     [HttpGet("{runId}/images")]
     public IActionResult GetImageUrls(string runId, [FromQuery] string testName)
     {
-        var dir = GetImageDir(runId, testName);
         var encoded = Uri.EscapeDataString(testName);
         return Ok(new
         {
-            reference = System.IO.File.Exists(Path.Combine(dir, "reference.png"))
+            reference = System.IO.File.Exists(runStore.GetImagePath(runId, testName, "reference.png"))
                 ? $"/api/results/{Uri.EscapeDataString(runId)}/image/reference?testName={encoded}" : null,
-            test = System.IO.File.Exists(Path.Combine(dir, "test.png"))
+            test = System.IO.File.Exists(runStore.GetImagePath(runId, testName, "test.png"))
                 ? $"/api/results/{Uri.EscapeDataString(runId)}/image/test?testName={encoded}" : null,
-            diff = System.IO.File.Exists(Path.Combine(dir, "diff.png"))
+            diff = System.IO.File.Exists(runStore.GetImagePath(runId, testName, "diff.png"))
                 ? $"/api/results/{Uri.EscapeDataString(runId)}/image/diff?testName={encoded}" : null,
         });
     }
@@ -195,26 +167,23 @@ public sealed class ResultsController(
     public IActionResult GetDiffImage(string runId, [FromQuery] string testName) => ServeImage(runId, testName, "diff.png");
 
     [HttpPost("{runId}/approve")]
-    public async Task<IActionResult> Approve(string runId)
+    public async Task<IActionResult> Approve(string runId, CancellationToken cancellationToken)
     {
-        var run = await db.TestRuns.FindAsync(runId);
+        var run = await runStore.UpdateStatusAsync(runId, "approved", cancellationToken);
         if (run is null)
         {
             return NotFound(new { error = "run が見つかりません。" });
         }
 
-        run.Status = RunStatus.Approved;
-        await db.SaveChangesAsync();
-
         await hubContext.Clients
             .Group(TestRunHub.RunGroupName(runId))
-            .SendAsync("RunStatusChanged", runId, "approved");
+            .SendAsync("RunStatusChanged", runId, "approved", cancellationToken);
 
         var context = BuildVcsContext(run);
         var provider = vcsProviderResolver.Resolve(run.VcsProvider);
 
         var serverUrl = Environment.GetEnvironmentVariable("FLIP_SERVER_URL") ?? string.Empty;
-        var environmentUrl = string.IsNullOrEmpty(serverUrl) ? null : $"{serverUrl}/results/{runId}";
+        var environmentUrl = string.IsNullOrEmpty(serverUrl) ? null : $"{serverUrl.TrimEnd('/')}/results/{runId}";
 
         if (!string.IsNullOrEmpty(run.Repo))
         {
@@ -235,20 +204,17 @@ public sealed class ResultsController(
     }
 
     [HttpPost("{runId}/reject")]
-    public async Task<IActionResult> Reject(string runId, [FromBody] RejectRequest? request)
+    public async Task<IActionResult> Reject(string runId, [FromBody] RejectRequest? request, CancellationToken cancellationToken)
     {
-        var run = await db.TestRuns.FindAsync(runId);
+        var run = await runStore.UpdateStatusAsync(runId, "rejected", cancellationToken);
         if (run is null)
         {
             return NotFound(new { error = "run が見つかりません。" });
         }
 
-        run.Status = RunStatus.Rejected;
-        await db.SaveChangesAsync();
-
         await hubContext.Clients
             .Group(TestRunHub.RunGroupName(runId))
-            .SendAsync("RunStatusChanged", runId, "rejected");
+            .SendAsync("RunStatusChanged", runId, "rejected", cancellationToken);
 
         var reason = request?.Reason ?? "画像テストがRejectされました。";
 
@@ -256,7 +222,7 @@ public sealed class ResultsController(
         var provider = vcsProviderResolver.Resolve(run.VcsProvider);
 
         var serverUrl = Environment.GetEnvironmentVariable("FLIP_SERVER_URL") ?? string.Empty;
-        var environmentUrl = string.IsNullOrEmpty(serverUrl) ? null : $"{serverUrl}/results/{runId}";
+        var environmentUrl = string.IsNullOrEmpty(serverUrl) ? null : $"{serverUrl.TrimEnd('/')}/results/{runId}";
 
         if (!string.IsNullOrEmpty(run.Repo))
         {
@@ -276,7 +242,7 @@ public sealed class ResultsController(
         return Ok(new { status = "rejected", run_id = runId, reason });
     }
 
-    private VcsContext BuildVcsContext(TestRun run)
+    private VcsContext BuildVcsContext(StoredRun run)
     {
         return new VcsContext(
             run.VcsProvider,
@@ -286,20 +252,15 @@ public sealed class ResultsController(
             "image-review");
     }
 
-    private string GetImageDir(string runId, string testName)
-    {
-        var safeName = testName.Replace('/', Path.DirectorySeparatorChar).Replace("..", string.Empty);
-        return Path.Combine(env.ContentRootPath, "results", runId, safeName);
-    }
-
     private IActionResult ServeImage(string runId, string testName, string fileName)
     {
-        var path = Path.Combine(GetImageDir(runId, testName), fileName);
-        if (!System.IO.File.Exists(path))
+        var imagePath = runStore.GetImagePath(runId, testName, fileName);
+        if (!System.IO.File.Exists(imagePath))
         {
             return NotFound(new { error = "画像が見つかりません。" });
         }
-        return PhysicalFile(path, "image/png");
+
+        return PhysicalFile(imagePath, "image/png");
     }
 }
 

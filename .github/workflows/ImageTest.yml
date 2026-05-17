@@ -11,9 +11,6 @@ on:
         default: ""
 
 jobs:
-  # ============================================================
-  # ジョブ1: ビルド・レンダリング・FLIP比較・結果アップロード
-  # ============================================================
   build-and-compare:
     name: Build, Render & FLIP Compare
     runs-on: windows-2025-vs2026
@@ -39,6 +36,11 @@ jobs:
       - name: Add msbuild to PATH
         uses: microsoft/setup-msbuild@v3
 
+      - name: .NET SDK をセットアップ
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
       - name: Setup
         run: ./Setup.bat
 
@@ -49,9 +51,11 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release
           cmake --build /tmp/flip_compare_build --config Release
 
-      # 注意: 以下のステップはエンジンのレンダラーが実装された後に
-      # 実際のテスト画像生成コマンドに置き換えてください。
-      # 現時点では参照画像をそのままテスト画像としてコピーするプレースホルダーです。
+      - name: ImageTest.Cli をビルド
+        shell: bash
+        run: |
+          dotnet build Engine/Tools/ImageTest/ImageTest.Cli/ImageTest.Cli.csproj -c Release
+
       - name: テスト画像を生成（プレースホルダー）
         shell: bash
         run: |
@@ -66,7 +70,9 @@ jobs:
         id: run-tests
         shell: bash
         run: |
-          python Engine/Tools/ImageTest/scripts/run_image_tests.py \
+          set +e
+          dotnet run --project Engine/Tools/ImageTest/ImageTest.Cli/ImageTest.Cli.csproj -c Release -- \
+            run \
             --reference-dir Engine/Tests/ImageTest/Reference \
             --test-dir /tmp/test_images \
             --output-dir /tmp/flip_results \
@@ -77,13 +83,19 @@ jobs:
             --commit-sha "${{ github.sha }}" \
             --branch "${{ github.head_ref }}" \
             --repo "${{ github.repository }}"
-          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          EXIT_CODE=$?
+          set -e
+
+          echo "exit_code=${EXIT_CODE}" >> "$GITHUB_OUTPUT"
+
           if [ -f /tmp/flip_results/summary.json ]; then
-            ALL_PASSED=$(python -c "import json; d=json.load(open('/tmp/flip_results/summary.json')); print(str(d.get('all_passed', False)).lower())")
+            ALL_PASSED=$(grep -Eo '"all_passed"[[:space:]]*:[[:space:]]*(true|false)' /tmp/flip_results/summary.json | head -1 | grep -Eo 'true|false' || echo "false")
             echo "all_passed=${ALL_PASSED}" >> "$GITHUB_OUTPUT"
           else
             echo "all_passed=false" >> "$GITHUB_OUTPUT"
           fi
+
+          exit ${EXIT_CODE}
         continue-on-error: true
 
       - name: テスト結果をアーティファクトとして保存
@@ -111,20 +123,19 @@ jobs:
             exit 0
           fi
 
+          if [ ! -f /tmp/flip_results/summary.json ]; then
+            echo "summary.json が見つからないため、アップロードをスキップします。"
+            echo "review_url=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           REVIEW_URL="${SERVER_URL}/results/${RUN_ID}"
           echo "review_url=${REVIEW_URL}" >> "$GITHUB_OUTPUT"
 
-          python Engine/Tools/ImageTest/scripts/run_image_tests.py \
-            --reference-dir Engine/Tests/ImageTest/Reference \
-            --test-dir /tmp/test_images \
+          dotnet run --project Engine/Tools/ImageTest/ImageTest.Cli/ImageTest.Cli.csproj -c Release -- \
+            upload \
+            --summary-file /tmp/flip_results/summary.json \
             --output-dir /tmp/flip_results \
-            --flip-compare-build /tmp/flip_compare_build \
-            --threshold 0.05 \
-            --run-id "${RUN_ID}" \
-            --pr-number "${{ github.event.pull_request.number }}" \
-            --commit-sha "${{ github.sha }}" \
-            --branch "${{ github.head_ref }}" \
-            --repo "${{ github.repository }}" \
             --server-url "${SERVER_URL}" \
             2>&1 || true
 
@@ -143,7 +154,7 @@ jobs:
 
             let body = `## 🖼 FLIP 画像テスト結果\n\n`;
             body += `**Run ID:** \`${runId}\`\n`;
-            body += `**コミット:** \`${{ github.sha }}\`.slice(0, 7)\`\n\n`;
+            body += `**コミット:** \`${{ github.sha }}\`\n\n`;
             body += allPassed
               ? `✅ すべての画像テストが合格しました。\n`
               : `⚠️ 一部の画像テストが不合格です。レビューが必要です。\n`;
@@ -161,30 +172,3 @@ jobs:
               issue_number: context.issue.number,
               body: body,
             });
-
-  # ============================================================
-  # ジョブ2: レビュー待ち (image-review 環境 による手動Approve)
-  # ============================================================
-  await-image-review:
-    name: 画像レビュー待ち
-    needs: build-and-compare
-    runs-on: ubuntu-latest
-    environment: image-review
-    # テストが全部合格の場合もレビューは必要。
-    # ただし FLIP_SERVER_URL が設定されていない場合はスキップ。
-    if: |
-      always() &&
-      needs.build-and-compare.result == 'success'
-
-    steps:
-      - name: レビュー待ち
-        run: |
-          echo "画像テストのレビューを待っています。"
-          echo "Run ID: ${{ needs.build-and-compare.outputs.run_id }}"
-          echo "レビューURL: ${{ needs.build-and-compare.outputs.review_url }}"
-          echo ""
-          echo "レビュアーは以下のURLで差分を確認し、Approve/Reject してください:"
-          echo "${{ needs.build-and-compare.outputs.review_url }}"
-          echo ""
-          echo "このジョブは GitHub Environments の Required Reviewers 設定により"
-          echo "Approve されるまでブロックされます。"
