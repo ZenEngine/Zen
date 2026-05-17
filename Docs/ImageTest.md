@@ -9,7 +9,7 @@ PR 作成
  ↓
 GitHub Actions (CI) → flip_compare で画像比較 → 結果を Web サーバーにアップロード
                                                     ↓
-                                              Web アプリ (差分表示)
+                                     ASP.NET Core + React Web アプリ (差分表示)
                                                     ↓
                                         レビュアーが Approve / Reject
                                                     ↓
@@ -22,38 +22,65 @@ GitHub Actions (CI) → flip_compare で画像比較 → 結果を Web サーバ
 Engine/
 ├── Tests/
 │   └── ImageTest/
-│       └── Reference/          ← 参照画像（ゴールデン）
+│       └── Reference/              ← 参照画像（ゴールデン）
 └── Tools/
     └── ImageTest/
         ├── CMakeLists.txt
-        ├── flip_compare/       ← C++ コマンドラインツール
+        ├── flip_compare/           ← C++ コマンドラインツール
         │   ├── CMakeLists.txt
         │   ├── FlipCompare.h
         │   ├── FlipCompare.cpp
         │   └── main.cpp
-        ├── web_server/         ← Python Web サーバー
-        │   ├── server.py
-        │   ├── requirements.txt
-        │   └── static/
-        │       ├── index.html
-        │       ├── app.js
-        │       └── style.css
+        ├── web_app/                ← ASP.NET Core 8 + React (TypeScript) Web アプリ
+        │   ├── ImageTest.WebApp.csproj
+        │   ├── Program.cs
+        │   ├── Controllers/
+        │   │   └── ResultsController.cs
+        │   ├── Data/
+        │   │   └── AppDbContext.cs
+        │   ├── Hubs/
+        │   │   └── TestRunHub.cs   ← SignalR リアルタイム通知
+        │   ├── Models/
+        │   │   ├── TestRun.cs
+        │   │   └── TestResult.cs
+        │   ├── Services/
+        │   │   └── GitHubService.cs
+        │   └── ClientApp/          ← React + TypeScript + Vite
+        │       ├── src/
+        │       │   ├── App.tsx
+        │       │   ├── api/client.ts
+        │       │   ├── hooks/useTestRunHub.ts
+        │       │   └── components/
+        │       │       ├── RunList.tsx
+        │       │       ├── RunReview.tsx
+        │       │       ├── TestCard.tsx
+        │       │       └── ImageSlider.tsx
+        │       └── package.json
         └── scripts/
             ├── run_image_tests.py    ← CI 実行スクリプト
             └── update_reference.py  ← 参照画像更新スクリプト
 
 Engine/Thirdparty/
-└── flip/                       ← NVlabs/flip サブモジュール
+└── flip/                           ← NVlabs/flip サブモジュール
 
 .github/workflows/
-└── ImageTest.yml               ← CI ワークフロー
+└── ImageTest.yml                   ← CI ワークフロー
 ```
+
+## 技術スタック
+
+| レイヤー | 技術 | 理由 |
+|----------|------|------|
+| バックエンド | **ASP.NET Core 8** | Horde と同スタック、高スケール性、EF Core で DB 切り替え容易 |
+| リアルタイム | **SignalR** | テスト進捗のプッシュ通知 (Horde と同様) |
+| データベース | **EF Core + SQLite** | 開発は SQLite、本番は PostgreSQL / SQL Server へ移行可能 |
+| フロントエンド | **React + TypeScript + Vite** | 型安全 SPA、Horde Dashboard と同様の構成 |
+| 画像比較 | **NVlabs/FLIP** | 人間の視覚特性を考慮した差分評価 |
+| C++ ツール | **flip_compare** | FLIP を呼び出すコマンドラインラッパー |
 
 ## コンポーネント詳細
 
 ### 1. flip_compare (C++ ツール)
-
-NVlabs/FLIP ライブラリを使って2枚の画像を比較するコマンドラインツールです。
 
 #### ビルド方法
 
@@ -73,84 +100,39 @@ flip_compare \
   --threshold 0.05
 ```
 
-**引数:**
+**終了コード:** `0`=合格 / `1`=不合格 / `2`=引数エラー / `3`=実行エラー
 
-| 引数 | 説明 |
-|------|------|
-| `--reference` | 参照画像パス (.png) |
-| `--test` | テスト画像パス (.png) |
-| `--output` | 出力ディレクトリ |
-| `--name` | テスト識別名 |
-| `--threshold` | 合否判定の閾値（デフォルト: 0.05） |
+### 2. ASP.NET Core Web アプリ
 
-**出力ファイル:**
-
-- `{name}_result.json` — テスト結果（誤差統計・合否）
-- `{name}_flip.png` — FLIP 差分画像（マグマカラーマップ）
-
-**終了コード:**
-
-| コード | 意味 |
-|--------|------|
-| `0` | テスト合格 |
-| `1` | テスト不合格（mean_error > threshold） |
-| `2` | 引数エラー |
-| `3` | 実行エラー |
-
-**result.json 出力例:**
-
-```json
-{
-  "test_name": "GBufferAlbedo",
-  "mean_error": 0.003,
-  "max_error": 0.12,
-  "percentile_p95": 0.08,
-  "threshold": 0.05,
-  "passed": true,
-  "width": 1920,
-  "height": 1080,
-  "reference_image": "reference/GBufferAlbedo.png",
-  "test_image": "test/GBufferAlbedo.png",
-  "diff_image": "diff/GBufferAlbedo_flip.png"
-}
-```
-
-### 2. run_image_tests.py (CI スクリプト)
-
-CI から呼び出す画像テスト実行スクリプトです。
+#### 開発環境での起動
 
 ```bash
-python Engine/Tools/ImageTest/scripts/run_image_tests.py \
-  --reference-dir Engine/Tests/ImageTest/Reference \
-  --test-dir /tmp/test_images \
-  --output-dir /tmp/flip_results \
-  --flip-compare-build ./build \
-  --threshold 0.05 \
-  --server-url https://your-server.example.com \
-  --run-id 12345 \
-  --pr-number 42 \
-  --commit-sha abc1234 \
-  --branch feature/my-feature \
-  --repo owner/repo
+# バックエンド
+cd Engine/Tools/ImageTest/web_app
+dotnet run
+
+# フロントエンド (別ターミナル)
+cd Engine/Tools/ImageTest/web_app/ClientApp
+npm install
+npm run dev
 ```
 
-### 3. Web サーバー (FastAPI)
-
-画像テスト結果を管理・表示する Web サーバーです。
-
-#### 起動方法
+#### 本番ビルド
 
 ```bash
-cd Engine/Tools/ImageTest/web_server
-pip install -r requirements.txt
-python server.py
+# React をビルド
+cd Engine/Tools/ImageTest/web_app/ClientApp
+npm run build
+
+# ASP.NET Core で配信
+cd ..
+dotnet publish -c Release
 ```
 
-環境変数:
+#### 環境変数
 
 | 変数名 | 説明 |
 |--------|------|
-| `PORT` | ポート番号（デフォルト: 8080） |
 | `GITHUB_TOKEN` | GitHub API トークン（Approve/Reject 時に使用） |
 | `FLIP_SERVER_URL` | このサーバー自身の外部 URL |
 
@@ -158,29 +140,37 @@ python server.py
 
 | メソッド | パス | 説明 |
 |--------|------|------|
-| `POST` | `/api/results/upload` | CI から結果をアップロード |
+| `POST` | `/api/results/upload` | CI から結果サマリーをアップロード |
+| `POST` | `/api/results/{runId}/image?testName=&kind=` | 画像アップロード (kind: diff/reference/test) |
 | `GET` | `/api/results` | 全ランの一覧 |
-| `GET` | `/api/results/{run_id}` | 特定ランの結果 |
-| `POST` | `/api/results/{run_id}/approve` | Approve |
-| `POST` | `/api/results/{run_id}/reject` | Reject |
+| `GET` | `/api/results/{runId}` | 特定ランの結果 |
+| `GET` | `/api/results/{runId}/images?testName=` | 画像 URL を返す |
+| `GET` | `/api/results/{runId}/image/{reference|test|diff}?testName=` | 画像ファイルを返す |
+| `POST` | `/api/results/{runId}/approve` | Approve |
+| `POST` | `/api/results/{runId}/reject` | Reject |
+| WS | `/hubs/testrun` | SignalR: リアルタイム更新 |
 
-### 4. Web クライアント
+#### SignalR イベント
 
-- ブラウザでテスト結果を表示・比較するシンプルな HTML/CSS/JS クライアント
-- 参照画像・テスト画像・FLIP 差分の3枚並列表示
-- スライダーによるオーバーレイ比較
-- Approve / Reject ボタン（GitHub API 経由で PR ステータスを更新）
+| イベント | 説明 |
+|----------|------|
+| `RunUpdated` | 結果がアップロードされた |
+| `RunStatusChanged` | Approve / Reject された |
+
+### 3. React フロントエンド
+
+- **RunList**: テストラン一覧ページ
+- **RunReview**: 特定ランのレビューページ（参照/テスト/FLIP差分の3枚並列 + スライダー比較）
+- **TestCard**: テストケースの折りたたみカード
+- **ImageSlider**: ドラッグで参照↔テスト画像をオーバーレイ比較
+
+SignalR で自動リアルタイム更新されるため、CI が結果をアップロードするとページが自動更新されます。
 
 ## CI セットアップ
 
 ### 1. GitHub Environments の設定
 
-GitHub リポジトリの **Settings → Environments** で `image-review` 環境を作成し、
-**Required reviewers** に画像テストのレビュアーを追加します。
-
-この設定により:
-- `await-image-review` ジョブが Approve されるまで停止
-- GitHub の PR マージボタンが `await-image-review` ジョブの完了を待つ
+**Settings → Environments** で `image-review` 環境を作成し、**Required reviewers** にレビュアーを追加します。
 
 ### 2. Secrets の設定
 
@@ -190,41 +180,41 @@ GitHub リポジトリの **Settings → Environments** で `image-review` 環�
 
 ### 3. Web サーバーのデプロイ
 
-画像テスト結果を表示する Web サーバーを常時起動してください。
-（クラウドサービス、VPS 等）
-
 ```bash
-# 例: systemd サービスとして起動
-cd Engine/Tools/ImageTest/web_server
-pip install -r requirements.txt
-GITHUB_TOKEN=<your_token> FLIP_SERVER_URL=https://your-server.example.com python server.py
+cd Engine/Tools/ImageTest/web_app/ClientApp && npm run build
+cd ..
+GITHUB_TOKEN=<your_token> FLIP_SERVER_URL=https://your-server.example.com dotnet run -c Release
 ```
 
 ## 参照画像の更新
-
-テスト結果を新しい参照画像（ゴールデン）として登録するには:
 
 ```bash
 python Engine/Tools/ImageTest/scripts/update_reference.py \
   --test-dir /tmp/test_images \
   --reference-dir Engine/Tests/ImageTest/Reference
 
-# プレビュー（実際にはコピーしない）
-python Engine/Tools/ImageTest/scripts/update_reference.py \
-  --test-dir /tmp/test_images \
-  --reference-dir Engine/Tests/ImageTest/Reference \
-  --dry-run
+# プレビュー
+python ... --dry-run
 ```
 
-更新後は Git にコミットしてください。
+## DB のスケールアウト (SQLite → PostgreSQL)
+
+`Program.cs` の以下を変更するだけで移行できます:
+
+```csharp
+// SQLite (現在)
+builder.Services.AddDbContext<AppDbContext>(opt =>
+    opt.UseSqlite($"Data Source={dbPath}"));
+
+// PostgreSQL へ変更
+builder.Services.AddDbContext<AppDbContext>(opt =>
+    opt.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
+```
 
 ## Git LFS の推奨
-
-参照画像のサイズが大きくなる場合は Git LFS の使用を推奨します:
 
 ```bash
 git lfs install
 git lfs track "Engine/Tests/ImageTest/Reference/**/*.png"
 git add .gitattributes
-git commit -m "chore: Git LFS で参照画像を管理"
 ```

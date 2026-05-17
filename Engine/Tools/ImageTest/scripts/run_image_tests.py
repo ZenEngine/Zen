@@ -11,6 +11,9 @@ import json
 import os
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 
@@ -62,7 +65,6 @@ def run_single_test(
         with open(json_path, encoding="utf-8") as f:
             return json.load(f)
     else:
-        # flip_compareが失敗した場合のフォールバック
         return {
             "test_name": test_name,
             "mean_error": 1.0,
@@ -80,7 +82,6 @@ def run_single_test(
 def collect_test_pairs(reference_dir: Path, test_dir: Path) -> list[tuple[str, Path, Path]]:
     """
     参照ディレクトリとテストディレクトリからテストペアを収集する。
-    参照ディレクトリの .png ファイルに対して、同名のテスト画像を探す。
     """
     pairs = []
     for ref_file in sorted(reference_dir.rglob("*.png")):
@@ -94,15 +95,52 @@ def collect_test_pairs(reference_dir: Path, test_dir: Path) -> list[tuple[str, P
     return pairs
 
 
+def _upload_image(server_url: str, run_id: str, test_name: str, kind: str, image_path: str) -> None:
+    """単一画像をASP.NET Core サーバーにアップロードする。"""
+    if not Path(image_path).exists():
+        return
+    with open(image_path, "rb") as f:
+        image_data = f.read()
+    params = urllib.parse.urlencode({"testName": test_name, "kind": kind})
+    encoded_run_id = urllib.parse.quote(run_id, safe="")
+    url = f"{server_url}/api/results/{encoded_run_id}/image?{params}"
+    req = urllib.request.Request(url, data=image_data, headers={"Content-Type": "image/png"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=30):
+            pass
+    except urllib.error.URLError as e:
+        print(f"  警告: 画像アップロードに失敗しました ({test_name}/{kind}): {e}", file=sys.stderr)
+
+
 def upload_results(server_url: str, summary: dict, output_dir: Path) -> None:
     """結果をWebサーバーにアップロードする。"""
     try:
-        import urllib.request
-        import urllib.error
+        # サマリー JSON のフィールド名を ASP.NET Core の DTO に合わせて変換 (camelCase)
+        def snake_to_pascal(d: dict) -> dict:
+            key_map = {
+                "run_id": "runId",
+                "pr_number": "prNumber",
+                "commit_sha": "commitSha",
+                "all_passed": "allPassed",
+                "test_name": "testName",
+                "mean_error": "meanError",
+                "max_error": "maxError",
+                "percentile_p95": "percentileP95",
+            }
+            out: dict = {}
+            for k, v in d.items():
+                new_key = key_map.get(k, k)
+                if isinstance(v, list):
+                    out[new_key] = [snake_to_pascal(i) if isinstance(i, dict) else i for i in v]
+                else:
+                    out[new_key] = v
+            return out
 
-        summary_json = json.dumps(summary).encode("utf-8")
+        payload = snake_to_pascal(summary)
+        summary_json = json.dumps(payload).encode("utf-8")
+        encoded_url = f"{server_url}/api/results/upload"
         req = urllib.request.Request(
-            f"{server_url}/api/results/upload",
+            encoded_url,
             data=summary_json,
             headers={"Content-Type": "application/json"},
             method="POST",
@@ -111,59 +149,13 @@ def upload_results(server_url: str, summary: dict, output_dir: Path) -> None:
             response_body = resp.read().decode("utf-8")
             print(f"  サーバーレスポンス: {response_body}")
 
-        # 差分画像をアップロード
+        # 画像をアップロード (ASP.NET Core: /api/results/{runId}/image?testName=...&kind=...)
         run_id = summary.get("run_id", "")
         for test_result in summary.get("results", []):
-            diff_image = test_result.get("diff_image", "")
-            if diff_image and Path(diff_image).exists():
-                with open(diff_image, "rb") as f:
-                    image_data = f.read()
-                test_name = test_result["test_name"]
-                img_req = urllib.request.Request(
-                    f"{server_url}/api/results/{run_id}/{test_name}/diff_image",
-                    data=image_data,
-                    headers={"Content-Type": "image/png"},
-                    method="POST",
-                )
-                try:
-                    with urllib.request.urlopen(img_req, timeout=30):
-                        pass
-                except urllib.error.URLError as e:
-                    print(f"  警告: 差分画像のアップロードに失敗しました ({test_name}): {e}", file=sys.stderr)
-
-            # 参照画像をアップロード
-            ref_image = test_result.get("reference_image", "")
-            if ref_image and Path(ref_image).exists():
-                with open(ref_image, "rb") as f:
-                    image_data = f.read()
-                img_req = urllib.request.Request(
-                    f"{server_url}/api/results/{run_id}/{test_name}/reference_image",
-                    data=image_data,
-                    headers={"Content-Type": "image/png"},
-                    method="POST",
-                )
-                try:
-                    with urllib.request.urlopen(img_req, timeout=30):
-                        pass
-                except urllib.error.URLError as e:
-                    print(f"  警告: 参照画像のアップロードに失敗しました ({test_name}): {e}", file=sys.stderr)
-
-            # テスト画像をアップロード
-            test_image = test_result.get("test_image", "")
-            if test_image and Path(test_image).exists():
-                with open(test_image, "rb") as f:
-                    image_data = f.read()
-                img_req = urllib.request.Request(
-                    f"{server_url}/api/results/{run_id}/{test_name}/test_image",
-                    data=image_data,
-                    headers={"Content-Type": "image/png"},
-                    method="POST",
-                )
-                try:
-                    with urllib.request.urlopen(img_req, timeout=30):
-                        pass
-                except urllib.error.URLError as e:
-                    print(f"  警告: テスト画像のアップロードに失敗しました ({test_name}): {e}", file=sys.stderr)
+            test_name = test_result["test_name"]
+            _upload_image(server_url, run_id, test_name, "diff", test_result.get("diff_image", ""))
+            _upload_image(server_url, run_id, test_name, "reference", test_result.get("reference_image", ""))
+            _upload_image(server_url, run_id, test_name, "test", test_result.get("test_image", ""))
 
     except Exception as e:
         print(f"  警告: サーバーへのアップロードに失敗しました: {e}", file=sys.stderr)
