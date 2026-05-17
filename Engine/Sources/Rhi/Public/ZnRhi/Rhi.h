@@ -2,6 +2,7 @@
 #include <ZnCore/Misc/EnumBitFlags.h>
 #include <ZnCore/Math/Color.h>
 #include <ZnCore/Memory/RefCountPtr.h>
+#include <rps/runtime/common/rps_runtime.h>
 #include <span>
 #include <cstdint>
 #include <atomic>
@@ -317,6 +318,8 @@ namespace zen::rhi
 		void BeginRenderPass(const RenderPassInfo& renderPassInfo);
 		void EndRenderPass();
 		void PipelineBarrier(PipelineAccess before, PipelineAccess after);
+		bool CreateRpsRuntimeDevice(RpsDevice* runtimeDevice) const;
+		RpsRuntimeCommandBuffer GetRpsRuntimeCommandBuffer() const;
 	};
 
 	struct SyncPoint final

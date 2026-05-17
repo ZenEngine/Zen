@@ -50,4 +50,14 @@ namespace zen::rhi
 	{
 		//ResourceCast(this)->PipelineBarrier(before, after);
 	}
+
+	bool CommandContext::CreateRpsRuntimeDevice(RpsDevice* runtimeDevice) const
+	{
+		return ResourceCast(this)->CreateRpsRuntimeDevice(runtimeDevice);
+	}
+
+	RpsRuntimeCommandBuffer CommandContext::GetRpsRuntimeCommandBuffer() const
+	{
+		return ResourceCast(this)->GetRpsRuntimeCommandBuffer();
+	}
 }

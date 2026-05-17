@@ -3,6 +3,7 @@
 #include "TextureD3D12.h"
 #include "ViewsD3D12.h"
 #include <ZnCore/AssertionMacros.h>
+#include <rps/runtime/d3d12/rps_d3d12_runtime.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <algorithm>
@@ -207,6 +208,47 @@ namespace zen::rhi
 		GetGraphicsCommandList()->EndRenderPass();
 	}
 
+	bool CommandContextD3D12::CreateRpsRuntimeDevice(RpsDevice* runtimeDevice) const
+	{
+		if (runtimeDevice == nullptr)
+		{
+			return false;
+		}
+
+		ID3D12GraphicsCommandListX* graphicsCommandList = GetGraphicsCommandList();
+		if (graphicsCommandList == nullptr)
+		{
+			return false;
+		}
+
+		TRefCountPtr<ID3D12Device> d3d12Device{};
+		if (FAILED(graphicsCommandList->GetDevice(IID_PPV_ARGS(d3d12Device.GetInitAddress()))))
+		{
+			return false;
+		}
+
+		const RpsD3D12RuntimeDeviceCreateInfo runtimeDeviceCreateInfo
+		{
+			.pDeviceCreateInfo = nullptr,
+			.pRuntimeCreateInfo = nullptr,
+			.pD3D12Device = d3d12Device.Get(),
+			.flags = RPS_D3D12_RUNTIME_FLAG_PREFER_RENDER_PASS | RPS_D3D12_RUNTIME_FLAG_PREFER_ENHANCED_BARRIERS
+		};
+
+		return rpsD3D12RuntimeDeviceCreate(&runtimeDeviceCreateInfo, runtimeDevice) == RPS_OK;
+	}
+
+	RpsRuntimeCommandBuffer CommandContextD3D12::GetRpsRuntimeCommandBuffer() const
+	{
+		ID3D12GraphicsCommandListX* graphicsCommandList = GetGraphicsCommandList();
+		if (graphicsCommandList == nullptr)
+		{
+			return RpsRuntimeCommandBuffer{ .ptr = nullptr };
+		}
+
+		return rpsD3D12CommandListToHandle(graphicsCommandList);
+	}
+
 	//void CommandContextD3D12::PipelineBarrier(MemoryAccess before, MemoryAccess after)
 	//{
 	//	const BarrierSyncAccessPairD3D12 beforeSyncAccessPair{ ToD3D12BarrierAccess(before) };
@@ -220,4 +262,3 @@ namespace zen::rhi
 	//	//_commandList->Barrier(0, &barrier);
 	//}
 }
-

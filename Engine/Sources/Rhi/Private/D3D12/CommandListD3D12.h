@@ -46,6 +46,8 @@ namespace zen::rhi
 
 		void BeginRenderPass(const RenderPassInfo& renderPassInfo);
 		void EndRenderPass();
+		bool CreateRpsRuntimeDevice(RpsDevice* runtimeDevice) const;
+		RpsRuntimeCommandBuffer GetRpsRuntimeCommandBuffer() const;
 
 		CommandListD3D12* GetCommandList() const { return _commandList; }
 		ID3D12GraphicsCommandListX* GetGraphicsCommandList() const { return GetCommandList()->GetD3D12CommandList(); }

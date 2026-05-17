@@ -1,8 +1,6 @@
-﻿#include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/Details/Resource.h>
 #include <rps/runtime/common/rps_runtime.h>
-#include <rps/runtime/d3d12/rps_d3d12_runtime.h>
-#include "../../../Rhi/Private/D3D12/CommandListD3D12.h"
 #include <new>
 
 namespace zen
@@ -20,38 +18,13 @@ namespace zen
 
 	RenderGraph::RpsRuntimeState* RenderGraph::CreateRpsRuntimeState(RenderGraph& renderGraph, rhi::CommandContext& commandContext)
 	{
-		rhi::CommandContextD3D12* commandContextD3D12 = rhi::ResourceCast(&commandContext);
-		if (commandContextD3D12 == nullptr)
-		{
-			return nullptr;
-		}
-
-		ID3D12GraphicsCommandListX* graphicsCommandList = commandContextD3D12->GetGraphicsCommandList();
-		if (graphicsCommandList == nullptr)
-		{
-			return nullptr;
-		}
-
-		TRefCountPtr<ID3D12Device> d3d12Device{};
-		if (FAILED(graphicsCommandList->GetDevice(IID_PPV_ARGS(d3d12Device.GetInitAddress()))))
-		{
-			return nullptr;
-		}
-
 		RpsRuntimeState* runtimeState = new (std::nothrow) RpsRuntimeState();
 		if (runtimeState == nullptr)
 		{
 			return nullptr;
 		}
 
-		const RpsD3D12RuntimeDeviceCreateInfo runtimeDeviceCreateInfo
-		{
-			.pDeviceCreateInfo = nullptr,
-			.pRuntimeCreateInfo = nullptr,
-			.pD3D12Device = d3d12Device.Get(),
-			.flags = RPS_D3D12_RUNTIME_FLAG_PREFER_RENDER_PASS | RPS_D3D12_RUNTIME_FLAG_PREFER_ENHANCED_BARRIERS
-		};
-		if (rpsD3D12RuntimeDeviceCreate(&runtimeDeviceCreateInfo, &runtimeState->device) != RPS_OK)
+		if (!commandContext.CreateRpsRuntimeDevice(&runtimeState->device))
 		{
 			delete runtimeState;
 			return nullptr;
@@ -234,19 +207,18 @@ namespace zen
 			return;
 		}
 
-		rhi::CommandContextD3D12* commandContextD3D12 = rhi::ResourceCast(&commandContext);
-		if (commandContextD3D12 == nullptr)
-		{
-			return;
-		}
-
 		RpsRenderGraphBatchLayout batchLayout{};
 		if (rpsRenderGraphGetBatchLayout(_rpsRuntimeState->renderGraph, &batchLayout) != RPS_OK)
 		{
 			return;
 		}
 
-		const RpsRuntimeCommandBuffer commandBufferHandle = rpsD3D12CommandListToHandle(commandContextD3D12->GetGraphicsCommandList());
+		const RpsRuntimeCommandBuffer commandBufferHandle = commandContext.GetRpsRuntimeCommandBuffer();
+		if (commandBufferHandle.ptr == nullptr)
+		{
+			return;
+		}
+
 		for (uint32_t batchIndex = 0; batchIndex < batchLayout.numCmdBatches; ++batchIndex)
 		{
 			const RpsCommandBatch& batch = batchLayout.pCmdBatches[batchIndex];
