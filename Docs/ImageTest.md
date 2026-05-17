@@ -33,7 +33,7 @@ Engine/
         │   └── main.cpp
         ├── web_app/                ← ASP.NET Core 8 + React (TypeScript) Web アプリ
         │   ├── ImageTest.WebApp.csproj
-        │   ├── Program.cs
+        │   ├── Program.cs                 ← `class Program` 従来方式エントリポイント
         │   ├── Controllers/
         │   │   └── ResultsController.cs
         │   ├── Data/
@@ -44,7 +44,11 @@ Engine/
         │   │   ├── TestRun.cs
         │   │   └── TestResult.cs
         │   ├── Services/
-        │   │   └── GitHubService.cs
+        │   │   └── Vcs/
+        │   │       ├── Abstractions/      ← IVcsProvider などの抽象化
+        │   │       ├── GitHub/
+        │   │       ├── GitLab/
+        │   │       └── Resolver/
         │   └── ClientApp/          ← React + TypeScript + Vite
         │       ├── src/
         │       │   ├── App.tsx
@@ -133,7 +137,8 @@ dotnet publish -c Release
 
 | 変数名 | 説明 |
 |--------|------|
-| `GITHUB_TOKEN` | GitHub API トークン（Approve/Reject 時に使用） |
+| `GITHUB_TOKEN` | GitHub 連携用トークン |
+| `GITLAB_TOKEN` | GitLab 連携用トークン |
 | `FLIP_SERVER_URL` | このサーバー自身の外部 URL |
 
 #### API エンドポイント
@@ -156,6 +161,16 @@ dotnet publish -c Release
 |----------|------|
 | `RunUpdated` | 結果がアップロードされた |
 | `RunStatusChanged` | Approve / Reject された |
+
+## VCS 連携の拡張設計
+
+VCS 連携は `IVcsProvider` で抽象化されており、現在は以下を実装しています。
+
+- `GitHubVcsProvider`: Deployment Status 更新 + PRコメント
+- `GitLabVcsProvider`: MRコメント（Deployment Status は拡張ポイント）
+
+`run_image_tests.py` は `vcs_provider` を送信し、サーバー側は `IVcsProviderResolver` でプロバイダを選択します。  
+これにより GitHub 固定実装ではなく、将来的な Bitbucket/Gitea 追加にも同じ設計で対応可能です。
 
 ### 3. React フロントエンド
 

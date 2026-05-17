@@ -1,7 +1,8 @@
 using ImageTest.WebApp.Data;
 using ImageTest.WebApp.Hubs;
 using ImageTest.WebApp.Models;
-using ImageTest.WebApp.Services;
+using ImageTest.WebApp.Services.Vcs.Abstractions;
+using ImageTest.WebApp.Services.Vcs.Resolver;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
@@ -12,16 +13,11 @@ namespace ImageTest.WebApp.Controllers;
 [Route("api/results")]
 public sealed class ResultsController(
     AppDbContext db,
-    GitHubService gitHub,
+    IVcsProviderResolver vcsProviderResolver,
     IHubContext<TestRunHub> hubContext,
     IWebHostEnvironment env,
     ILogger<ResultsController> logger) : ControllerBase
 {
-    // ----------------------------------------------------------------
-    // アップロード
-    // ----------------------------------------------------------------
-
-    /// <summary>CIから結果サマリーJSONをアップロードする。</summary>
     [HttpPost("upload")]
     public async Task<IActionResult> UploadResults([FromBody] UploadResultsRequest request)
     {
@@ -41,52 +37,45 @@ public sealed class ResultsController(
         run.CommitSha = request.CommitSha ?? string.Empty;
         run.Branch = request.Branch ?? string.Empty;
         run.Repo = request.Repo ?? string.Empty;
+        run.VcsProvider = string.IsNullOrWhiteSpace(request.VcsProvider) ? VcsProviderType.GitHub : request.VcsProvider.ToLowerInvariant();
         run.Total = request.Total;
         run.Passed = request.Passed;
         run.Failed = request.Failed;
         run.AllPassed = request.AllPassed;
         run.Status = RunStatus.Pending;
 
-        foreach (var r in request.Results)
+        foreach (var result in request.Results)
         {
             var existing = await db.TestResults
-                .FirstOrDefaultAsync(t => t.RunId == request.RunId && t.TestName == r.TestName);
+                .FirstOrDefaultAsync(t => t.RunId == request.RunId && t.TestName == result.TestName);
 
             if (existing is null)
             {
-                existing = new TestResult { RunId = request.RunId, TestName = r.TestName };
+                existing = new TestResult { RunId = request.RunId, TestName = result.TestName };
                 db.TestResults.Add(existing);
             }
 
-            existing.MeanError = r.MeanError;
-            existing.MaxError = r.MaxError;
-            existing.PercentileP95 = r.PercentileP95;
-            existing.Threshold = r.Threshold;
-            existing.Passed = r.Passed;
-            existing.Width = r.Width;
-            existing.Height = r.Height;
+            existing.MeanError = result.MeanError;
+            existing.MaxError = result.MaxError;
+            existing.PercentileP95 = result.PercentileP95;
+            existing.Threshold = result.Threshold;
+            existing.Passed = result.Passed;
+            existing.Width = result.Width;
+            existing.Height = result.Height;
         }
 
         await db.SaveChangesAsync();
 
-        // SignalR でリアルタイム通知
         await hubContext.Clients
             .Group(TestRunHub.RunGroupName(request.RunId))
             .SendAsync("RunUpdated", request.RunId);
 
-        logger.LogInformation("結果をアップロードしました: RunId={RunId}", request.RunId);
+        logger.LogInformation("結果をアップロードしました: RunId={RunId}, Provider={Provider}", request.RunId, run.VcsProvider);
         return Ok(new { status = "ok", run_id = request.RunId });
     }
 
-    /// <summary>画像をアップロードして保存する。</summary>
-    /// <param name="runId">CIランID</param>
-    /// <param name="testName">テスト名 (クエリパラメーター)</param>
-    /// <param name="kind">diff / reference / test のいずれか</param>
     [HttpPost("{runId}/image")]
-    public async Task<IActionResult> UploadImage(
-        string runId,
-        [FromQuery] string testName,
-        [FromQuery] string kind)
+    public async Task<IActionResult> UploadImage(string runId, [FromQuery] string testName, [FromQuery] string kind)
     {
         if (string.IsNullOrWhiteSpace(testName) || string.IsNullOrWhiteSpace(kind))
         {
@@ -114,11 +103,6 @@ public sealed class ResultsController(
         return Ok(new { status = "ok" });
     }
 
-    // ----------------------------------------------------------------
-    // 参照
-    // ----------------------------------------------------------------
-
-    /// <summary>全CIランの一覧を返す。</summary>
     [HttpGet]
     public async Task<IActionResult> ListRuns()
     {
@@ -132,6 +116,7 @@ public sealed class ResultsController(
                 commit_sha = r.CommitSha,
                 branch = r.Branch,
                 repo = r.Repo,
+                vcs_provider = r.VcsProvider,
                 total = r.Total,
                 passed = r.Passed,
                 failed = r.Failed,
@@ -144,7 +129,6 @@ public sealed class ResultsController(
         return Ok(runs);
     }
 
-    /// <summary>特定CIランの結果一覧を返す。</summary>
     [HttpGet("{runId}")]
     public async Task<IActionResult> GetRun(string runId)
     {
@@ -164,6 +148,7 @@ public sealed class ResultsController(
             commit_sha = run.CommitSha,
             branch = run.Branch,
             repo = run.Repo,
+            vcs_provider = run.VcsProvider,
             total = run.Total,
             passed = run.Passed,
             failed = run.Failed,
@@ -184,7 +169,6 @@ public sealed class ResultsController(
         });
     }
 
-    /// <summary>テストの画像 URL を返す。</summary>
     [HttpGet("{runId}/images")]
     public IActionResult GetImageUrls(string runId, [FromQuery] string testName)
     {
@@ -202,22 +186,14 @@ public sealed class ResultsController(
     }
 
     [HttpGet("{runId}/image/reference")]
-    public IActionResult GetReferenceImage(string runId, [FromQuery] string testName)
-        => ServeImage(runId, testName, "reference.png");
+    public IActionResult GetReferenceImage(string runId, [FromQuery] string testName) => ServeImage(runId, testName, "reference.png");
 
     [HttpGet("{runId}/image/test")]
-    public IActionResult GetTestImage(string runId, [FromQuery] string testName)
-        => ServeImage(runId, testName, "test.png");
+    public IActionResult GetTestImage(string runId, [FromQuery] string testName) => ServeImage(runId, testName, "test.png");
 
     [HttpGet("{runId}/image/diff")]
-    public IActionResult GetDiffImage(string runId, [FromQuery] string testName)
-        => ServeImage(runId, testName, "diff.png");
+    public IActionResult GetDiffImage(string runId, [FromQuery] string testName) => ServeImage(runId, testName, "diff.png");
 
-    // ----------------------------------------------------------------
-    // Approve / Reject
-    // ----------------------------------------------------------------
-
-    /// <summary>CIランをApproveする。</summary>
     [HttpPost("{runId}/approve")]
     public async Task<IActionResult> Approve(string runId)
     {
@@ -230,34 +206,34 @@ public sealed class ResultsController(
         run.Status = RunStatus.Approved;
         await db.SaveChangesAsync();
 
-        // SignalR 通知
         await hubContext.Clients
             .Group(TestRunHub.RunGroupName(runId))
             .SendAsync("RunStatusChanged", runId, "approved");
 
-        // GitHub Deployment ステータスを更新
+        var context = BuildVcsContext(run);
+        var provider = vcsProviderResolver.Resolve(run.VcsProvider);
+
+        var serverUrl = Environment.GetEnvironmentVariable("FLIP_SERVER_URL") ?? string.Empty;
+        var environmentUrl = string.IsNullOrEmpty(serverUrl) ? null : $"{serverUrl}/results/{runId}";
+
         if (!string.IsNullOrEmpty(run.Repo))
         {
-            var serverUrl = Environment.GetEnvironmentVariable("FLIP_SERVER_URL") ?? string.Empty;
-            var environmentUrl = string.IsNullOrEmpty(serverUrl) ? null : $"{serverUrl}/results/{runId}";
-            await gitHub.UpdateDeploymentStatusAsync(
-                run.Repo, runId, "success",
-                $"画像テストがApproveされました (run_id: {runId})", environmentUrl);
+            await provider.UpdateDeploymentStatusAsync(
+                context,
+                "success",
+                $"画像テストがApproveされました (run_id: {runId})",
+                environmentUrl);
 
-            if (!string.IsNullOrEmpty(run.PrNumber))
-            {
-                var reviewUrl = environmentUrl ?? string.Empty;
-                await gitHub.PostPrCommentAsync(
-                    run.Repo, run.PrNumber,
-                    $"✅ 画像テストがApproveされました。\n\nRun ID: `{runId}`\n[テスト結果を確認]({reviewUrl})");
-            }
+            var reviewUrl = environmentUrl ?? string.Empty;
+            await provider.PostPullRequestCommentAsync(
+                context,
+                $"✅ 画像テストがApproveされました。\n\nRun ID: `{runId}`\n[テスト結果を確認]({reviewUrl})");
         }
 
-        logger.LogInformation("Approve: RunId={RunId}", runId);
+        logger.LogInformation("Approve: RunId={RunId}, Provider={Provider}", runId, run.VcsProvider);
         return Ok(new { status = "approved", run_id = runId });
     }
 
-    /// <summary>CIランをRejectする。</summary>
     [HttpPost("{runId}/reject")]
     public async Task<IActionResult> Reject(string runId, [FromBody] RejectRequest? request)
     {
@@ -270,37 +246,45 @@ public sealed class ResultsController(
         run.Status = RunStatus.Rejected;
         await db.SaveChangesAsync();
 
-        // SignalR 通知
         await hubContext.Clients
             .Group(TestRunHub.RunGroupName(runId))
             .SendAsync("RunStatusChanged", runId, "rejected");
 
         var reason = request?.Reason ?? "画像テストがRejectされました。";
 
+        var context = BuildVcsContext(run);
+        var provider = vcsProviderResolver.Resolve(run.VcsProvider);
+
+        var serverUrl = Environment.GetEnvironmentVariable("FLIP_SERVER_URL") ?? string.Empty;
+        var environmentUrl = string.IsNullOrEmpty(serverUrl) ? null : $"{serverUrl}/results/{runId}";
+
         if (!string.IsNullOrEmpty(run.Repo))
         {
-            var serverUrl = Environment.GetEnvironmentVariable("FLIP_SERVER_URL") ?? string.Empty;
-            var environmentUrl = string.IsNullOrEmpty(serverUrl) ? null : $"{serverUrl}/results/{runId}";
-            await gitHub.UpdateDeploymentStatusAsync(
-                run.Repo, runId, "failure",
-                $"画像テストがRejectされました: {reason}", environmentUrl);
+            await provider.UpdateDeploymentStatusAsync(
+                context,
+                "failure",
+                $"画像テストがRejectされました: {reason}",
+                environmentUrl);
 
-            if (!string.IsNullOrEmpty(run.PrNumber))
-            {
-                var reviewUrl = environmentUrl ?? string.Empty;
-                await gitHub.PostPrCommentAsync(
-                    run.Repo, run.PrNumber,
-                    $"❌ 画像テストがRejectされました。\n\n**理由:** {reason}\n\nRun ID: `{runId}`\n[テスト結果を確認]({reviewUrl})");
-            }
+            var reviewUrl = environmentUrl ?? string.Empty;
+            await provider.PostPullRequestCommentAsync(
+                context,
+                $"❌ 画像テストがRejectされました。\n\n**理由:** {reason}\n\nRun ID: `{runId}`\n[テスト結果を確認]({reviewUrl})");
         }
 
-        logger.LogInformation("Reject: RunId={RunId}, Reason={Reason}", runId, reason);
+        logger.LogInformation("Reject: RunId={RunId}, Provider={Provider}, Reason={Reason}", runId, run.VcsProvider, reason);
         return Ok(new { status = "rejected", run_id = runId, reason });
     }
 
-    // ----------------------------------------------------------------
-    // プライベートヘルパー
-    // ----------------------------------------------------------------
+    private VcsContext BuildVcsContext(TestRun run)
+    {
+        return new VcsContext(
+            run.VcsProvider,
+            run.Repo,
+            run.RunId,
+            run.PrNumber,
+            "image-review");
+    }
 
     private string GetImageDir(string runId, string testName)
     {
@@ -319,16 +303,13 @@ public sealed class ResultsController(
     }
 }
 
-// ----------------------------------------------------------------
-// Request / Response DTO
-// ----------------------------------------------------------------
-
 public sealed record UploadResultsRequest(
     string RunId,
     string? PrNumber,
     string? CommitSha,
     string? Branch,
     string? Repo,
+    string? VcsProvider,
     int Total,
     int Passed,
     int Failed,

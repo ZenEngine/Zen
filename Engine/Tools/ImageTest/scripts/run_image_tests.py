@@ -121,6 +121,7 @@ def upload_results(server_url: str, summary: dict, output_dir: Path) -> None:
                 "run_id": "runId",
                 "pr_number": "prNumber",
                 "commit_sha": "commitSha",
+                "vcs_provider": "vcsProvider",
                 "all_passed": "allPassed",
                 "test_name": "testName",
                 "mean_error": "meanError",
@@ -174,6 +175,11 @@ def main() -> int:
     parser.add_argument("--commit-sha", default="", help="コミットSHA")
     parser.add_argument("--branch", default="", help="ブランチ名")
     parser.add_argument("--repo", default="", help="リポジトリ名 (owner/repo)")
+    parser.add_argument(
+        "--vcs-provider",
+        default="",
+        help="VCSプロバイダ名 (github / gitlab)。未指定時は環境変数から自動判定",
+    )
     args = parser.parse_args()
 
     reference_dir = Path(args.reference_dir)
@@ -225,13 +231,21 @@ def main() -> int:
     failed_count = len(results) - passed_count
     all_passed = failed_count == 0
 
-    run_id = args.run_id or os.environ.get("GITHUB_RUN_ID", "local")
+    def detect_vcs_provider() -> str:
+        if args.vcs_provider:
+            return args.vcs_provider.lower()
+        if os.environ.get("GITLAB_CI", "") == "true":
+            return "gitlab"
+        return "github"
+
+    run_id = args.run_id or os.environ.get("GITHUB_RUN_ID", os.environ.get("CI_PIPELINE_ID", "local"))
     summary = {
         "run_id": run_id,
         "pr_number": args.pr_number or os.environ.get("PR_NUMBER", ""),
         "commit_sha": args.commit_sha or os.environ.get("GITHUB_SHA", ""),
         "branch": args.branch or os.environ.get("GITHUB_HEAD_REF", ""),
         "repo": args.repo or os.environ.get("GITHUB_REPOSITORY", ""),
+        "vcs_provider": detect_vcs_provider(),
         "total": len(results),
         "passed": passed_count,
         "failed": failed_count,

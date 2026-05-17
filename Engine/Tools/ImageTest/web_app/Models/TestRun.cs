@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using ImageTest.WebApp.Services.Vcs.Abstractions;
 
 namespace ImageTest.WebApp.Models;
 
@@ -11,6 +12,7 @@ public sealed class TestRun
     public string CommitSha { get; set; } = string.Empty;
     public string Branch { get; set; } = string.Empty;
     public string Repo { get; set; } = string.Empty;
+    public string VcsProvider { get; set; } = VcsProviderType.GitHub;
     public int Total { get; set; }
     public int Passed { get; set; }
     public int Failed { get; set; }
