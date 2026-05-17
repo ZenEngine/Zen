@@ -1,6 +1,8 @@
 ﻿#include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/Details/Resource.h>
 #include <rps/runtime/common/rps_runtime.h>
+#include <rps/runtime/d3d12/rps_d3d12_runtime.h>
+#include "../../../Rhi/Private/D3D12/CommandListD3D12.h"
 #include <new>
 
 namespace zen
@@ -8,12 +10,6 @@ namespace zen
 	namespace
 	{
 		thread_local RenderGraph* gRpsBuildRenderGraph{ nullptr };
-
-		struct RpsPassCallbackContext final
-		{
-			RenderGraph* renderGraph{ nullptr };
-			uint32_t passIndex{ 0 };
-		};
 	}
 
 	struct RenderGraph::RpsRuntimeState final
@@ -22,15 +18,40 @@ namespace zen
 		RpsRenderGraph renderGraph{ RPS_NULL_HANDLE };
 	};
 
-	RenderGraph::RpsRuntimeState* RenderGraph::CreateRpsRuntimeState()
+	RenderGraph::RpsRuntimeState* RenderGraph::CreateRpsRuntimeState(RenderGraph& renderGraph, rhi::CommandContext& commandContext)
 	{
+		rhi::CommandContextD3D12* commandContextD3D12 = rhi::ResourceCast(&commandContext);
+		if (commandContextD3D12 == nullptr)
+		{
+			return nullptr;
+		}
+
+		ID3D12GraphicsCommandListX* graphicsCommandList = commandContextD3D12->GetGraphicsCommandList();
+		if (graphicsCommandList == nullptr)
+		{
+			return nullptr;
+		}
+
+		TRefCountPtr<ID3D12Device> d3d12Device{};
+		if (FAILED(graphicsCommandList->GetDevice(IID_PPV_ARGS(d3d12Device.GetInitAddress()))))
+		{
+			return nullptr;
+		}
+
 		RpsRuntimeState* runtimeState = new (std::nothrow) RpsRuntimeState();
 		if (runtimeState == nullptr)
 		{
 			return nullptr;
 		}
 
-		if (rpsNullRuntimeDeviceCreate(nullptr, &runtimeState->device) != RPS_OK)
+		const RpsD3D12RuntimeDeviceCreateInfo runtimeDeviceCreateInfo
+		{
+			.pDeviceCreateInfo = nullptr,
+			.pRuntimeCreateInfo = nullptr,
+			.pD3D12Device = d3d12Device.Get(),
+			.flags = RPS_D3D12_RUNTIME_FLAG_PREFER_RENDER_PASS | RPS_D3D12_RUNTIME_FLAG_PREFER_ENHANCED_BARRIERS
+		};
+		if (rpsD3D12RuntimeDeviceCreate(&runtimeDeviceCreateInfo, &runtimeState->device) != RPS_OK)
 		{
 			delete runtimeState;
 			return nullptr;
@@ -47,8 +68,8 @@ namespace zen
 		RpsProgramCreateInfo programCreateInfo{};
 		programCreateInfo.pSignatureDesc = &signatureDesc;
 		programCreateInfo.hRpslEntryPoint = RPS_NULL_HANDLE;
-		programCreateInfo.defaultNodeCallback.pfnCallback = nullptr;
-		programCreateInfo.defaultNodeCallback.pUserContext = nullptr;
+		programCreateInfo.defaultNodeCallback.pfnCallback = &RenderGraph::ExecuteRpsPass;
+		programCreateInfo.defaultNodeCallback.pUserContext = &renderGraph;
 		programCreateInfo.defaultNodeCallback.flags = RPS_CMD_CALLBACK_FLAG_NONE;
 
 		RpsRenderGraphCreateInfo renderGraphCreateInfo{};
@@ -108,24 +129,12 @@ namespace zen
 				return RPS_ERROR_OUT_OF_MEMORY;
 			}
 
-			auto* callbackContext = static_cast<RpsPassCallbackContext*>(rpsRenderGraphAllocateDataAligned(builder, sizeof(RpsPassCallbackContext), alignof(RpsPassCallbackContext)));
-			if (callbackContext == nullptr)
-			{
-				return RPS_ERROR_OUT_OF_MEMORY;
-			}
-
-			*callbackContext = RpsPassCallbackContext
-			{
-				.renderGraph = gRpsBuildRenderGraph,
-				.passIndex = passIndex
-			};
-
 			const RpsNodeId nodeId = rpsRenderGraphAddNode(
 				builder,
 				nodeDeclId,
 				passIndex,
-				&RenderGraph::ExecuteRpsPass,
-				callbackContext,
+				nullptr,
+				nullptr,
 				RPS_CMD_CALLBACK_FLAG_NONE,
 				nullptr,
 				0);
@@ -145,24 +154,20 @@ namespace zen
 			return;
 		}
 
-		auto* passContext = static_cast<RpsPassCallbackContext*>(context->pCmdCallbackContext);
 		auto* commandContext = static_cast<rhi::CommandContext*>(context->pUserRecordContext);
-		if ((passContext == nullptr) || (passContext->renderGraph == nullptr) || (commandContext == nullptr))
+		auto* renderGraph = static_cast<RenderGraph*>(context->pCmdCallbackContext);
+		if ((renderGraph == nullptr) || (commandContext == nullptr))
 		{
 			return;
 		}
 
-		RenderGraph& renderGraph = *passContext->renderGraph;
-		if (passContext->passIndex >= renderGraph._rpsPasses.size())
+		const uint32_t passIndex = context->userTag;
+		if (passIndex >= renderGraph->_rpsPasses.size())
 		{
 			return;
 		}
 
-		RpsPass& pass = renderGraph._rpsPasses[passContext->passIndex];
-		if (pass.execute)
-		{
-			pass.execute(*commandContext);
-		}
+		renderGraph->_rpsPasses[passIndex].execute(*commandContext);
 	}
 
 	RenderGraph::RenderGraph()
@@ -192,11 +197,7 @@ namespace zen
 
 		if (_rpsRuntimeState == nullptr)
 		{
-			_rpsRuntimeState = CreateRpsRuntimeState();
-			if (_rpsRuntimeState == nullptr)
-			{
-				return;
-			}
+			return;
 		}
 
 		RpsRenderGraphUpdateInfo updateInfo{};
@@ -218,20 +219,59 @@ namespace zen
 
 	void RenderGraph::Execute(rhi::CommandContext& commandContext)
 	{
+		if (_rpsRuntimeState == nullptr)
+		{
+			_rpsRuntimeState = CreateRpsRuntimeState(*this, commandContext);
+			if (_rpsRuntimeState == nullptr)
+			{
+				return;
+			}
+		}
+
 		Compile();
 		if ((_rpsRuntimeState == nullptr) || _isRpsGraphDirty)
 		{
 			return;
 		}
 
-		RpsRenderGraphExecuteInfo executeInfo{};
-		executeInfo.pUserContext = &commandContext;
-		executeInfo.pfnAcquireRuntimeCmdBufCb = nullptr;
-		executeInfo.pfnSubmitRuntimeCmdBufCb = nullptr;
-		if (rpsRenderGraphExecute(_rpsRuntimeState->renderGraph, &executeInfo) == RPS_OK)
+		rhi::CommandContextD3D12* commandContextD3D12 = rhi::ResourceCast(&commandContext);
+		if (commandContextD3D12 == nullptr)
 		{
-			++_rpsFrameIndex;
+			return;
 		}
+
+		RpsRenderGraphBatchLayout batchLayout{};
+		if (rpsRenderGraphGetBatchLayout(_rpsRuntimeState->renderGraph, &batchLayout) != RPS_OK)
+		{
+			return;
+		}
+
+		const RpsRuntimeCommandBuffer commandBufferHandle = rpsD3D12CommandListToHandle(commandContextD3D12->GetGraphicsCommandList());
+		for (uint32_t batchIndex = 0; batchIndex < batchLayout.numCmdBatches; ++batchIndex)
+		{
+			const RpsCommandBatch& batch = batchLayout.pCmdBatches[batchIndex];
+			if (batch.queueIndex != 0)
+			{
+				return;
+			}
+
+			const RpsRenderGraphRecordCommandInfo recordInfo
+			{
+				.hCmdBuffer = commandBufferHandle,
+				.pUserContext = &commandContext,
+				.frameIndex = _rpsFrameIndex,
+				.cmdBeginIndex = batch.cmdBegin,
+				.numCmds = batch.numCmds,
+				.flags = RPS_RECORD_COMMAND_FLAG_NONE
+			};
+
+			if (rpsRenderGraphRecordCommands(_rpsRuntimeState->renderGraph, &recordInfo) != RPS_OK)
+			{
+				return;
+			}
+		}
+
+		++_rpsFrameIndex;
 	}
 
 	RenderGraphHandleBase RenderGraph::AddResource(VirtualResource* resource)

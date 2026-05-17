@@ -6,10 +6,9 @@
 #include <ZnRhi/Rhi.h>
 #include <vector>
 #include <cstdint>
-#include <functional>
 #include <string>
-#include <memory>
 #include <memory_resource>
+#include <type_traits>
 #include <utility>
 
 struct RpsCmdCallbackContext;
@@ -39,18 +38,35 @@ namespace zen
 		template<typename TPassData, typename TSetup, typename TExecute>
 		void AddPass(const char* name, TSetup&& setup, TExecute&& execute)
 		{
-			std::shared_ptr<TPassData> passData = std::make_shared<TPassData>();
 			const uint32_t passIndex = static_cast<uint32_t>(_rpsPasses.size());
-			_rpsPasses.emplace_back();
-			RpsPass& pass = _rpsPasses.back();
+			RpsPass& pass = _rpsPasses.emplace_back(&_memoryResource);
 			pass.name = (name != nullptr) ? name : "UnnamedPass";
 
-			RenderGraphPassBuilder passBuilder{ *this, passIndex };
-			setup(passBuilder, *passData);
-
-			pass.execute = [passData, executeFunction = std::forward<TExecute>(execute)](rhi::CommandContext& commandContext)
+			struct PassExecutePayload final
 			{
-				executeFunction(commandContext, *passData);
+				TPassData passData{};
+				std::decay_t<TExecute> executeFunction;
+
+				explicit PassExecutePayload(TExecute&& inExecute)
+					: passData{}
+					, executeFunction(std::forward<TExecute>(inExecute))
+				{
+				}
+			};
+
+			auto* executePayload = _allocator.new_object<PassExecutePayload>(std::forward<TExecute>(execute));
+
+			RenderGraphPassBuilder passBuilder{ *this, passIndex };
+			setup(passBuilder, executePayload->passData);
+
+			pass.execute = PassExecuteCallback
+			{
+				.function = [](void* payload, rhi::CommandContext& commandContext)
+				{
+					auto* typedPayload = static_cast<PassExecutePayload*>(payload);
+					typedPayload->executeFunction(commandContext, typedPayload->passData);
+				},
+				.payload = executePayload
 			};
 			_isRpsGraphDirty = true;
 		}
@@ -61,12 +77,35 @@ namespace zen
 	private:
 		friend class RenderGraphPassBuilder;
 
+		struct PassExecuteCallback final
+		{
+			using Function = void (*)(void* payload, rhi::CommandContext& commandContext);
+
+			Function function{ nullptr };
+			void* payload{ nullptr };
+
+			void operator()(rhi::CommandContext& commandContext) const
+			{
+				if (function != nullptr)
+				{
+					function(payload, commandContext);
+				}
+			}
+		};
+
 		struct RpsPass final
 		{
-			std::string name;
-			std::function<void(rhi::CommandContext&)> execute;
-			std::vector<RenderGraphHandleBase> readResources;
-			std::vector<RenderGraphHandleBase> writeResources;
+			explicit RpsPass(std::pmr::memory_resource* memoryResource)
+				: name(memoryResource)
+				, readResources(memoryResource)
+				, writeResources(memoryResource)
+			{
+			}
+
+			std::pmr::string name;
+			PassExecuteCallback execute{};
+			std::pmr::vector<RenderGraphHandleBase> readResources;
+			std::pmr::vector<RenderGraphHandleBase> writeResources;
 		};
 
 		struct ResourceSlot
@@ -80,7 +119,7 @@ namespace zen
 		void RegisterWrite(uint32_t passIndex, RenderGraphHandleBase resourceHandle);
 
 		struct RpsRuntimeState;
-		static RpsRuntimeState* CreateRpsRuntimeState();
+		static RpsRuntimeState* CreateRpsRuntimeState(RenderGraph& renderGraph, rhi::CommandContext& commandContext);
 		static void DestroyRpsRuntimeState(RpsRuntimeState* runtimeState);
 		static RpsResult BuildRpsRenderGraph(RpsRenderGraphBuilder builder, const RpsConstant* args, uint32_t numArgs);
 		static void ExecuteRpsPass(const RpsCmdCallbackContext* context);
@@ -92,7 +131,7 @@ namespace zen
 		std::pmr::vector<VirtualResource*> _resources{ &_memoryResource };
 
 		RpsRuntimeState* _rpsRuntimeState{ nullptr };
-		std::vector<RpsPass> _rpsPasses{};
+		std::pmr::vector<RpsPass> _rpsPasses{ &_memoryResource };
 		uint64_t _rpsFrameIndex{ 0 };
 		bool _isRpsGraphDirty{ true };
 	};
