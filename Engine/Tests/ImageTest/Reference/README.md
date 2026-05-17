@@ -6,10 +6,11 @@
 
 ### 参照画像の追加
 
-テスト画像を参照画像として登録するには以下のスクリプトを使用します:
+テスト画像を参照画像として登録するには以下の C# CLI を使用します:
 
 ```bash
-python Engine/Tools/ImageTest/scripts/update_reference.py \
+dotnet run --project Engine/Tools/ImageTest/ImageTest.Cli/ImageTest.Cli.csproj -c Release -- \
+  promote-reference \
   --test-dir /tmp/test_images \
   --reference-dir Engine/Tests/ImageTest/Reference
 ```

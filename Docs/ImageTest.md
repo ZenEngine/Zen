@@ -37,9 +37,6 @@ Engine/
         │   │   ├── FileRunStore.cs
         │   │   └── StoredRun.cs
         │   └── ClientApp/
-        └── scripts/
-            └── update_reference.py
-
 .github/workflows/
 └── ImageTest.yml                   ← CI ワークフロー
 ```
@@ -146,7 +143,8 @@ dotnet run
 ## 参照画像の更新
 
 ```bash
-python Engine/Tools/ImageTest/scripts/update_reference.py \
+dotnet run --project Engine/Tools/ImageTest/ImageTest.Cli/ImageTest.Cli.csproj -c Release -- \
+  promote-reference \
   --test-dir /tmp/test_images \
   --reference-dir Engine/Tests/ImageTest/Reference
 ```

@@ -52,6 +52,16 @@ var uploadOutputDirOption = new Option<DirectoryInfo>("--output-dir")
     Description = "結果ディレクトリ",
     Required = true,
 };
+var filterOption = new Option<string>("--filter")
+{
+    Description = "更新するテスト名フィルター（空の場合は全件更新）",
+    DefaultValueFactory = _ => string.Empty,
+};
+var dryRunOption = new Option<bool>("--dry-run")
+{
+    Description = "実際にはコピーせず、対象ファイルのみ表示する",
+    DefaultValueFactory = _ => false,
+};
 
 var rootCommand = new RootCommand("ImageTest CLI");
 
@@ -196,8 +206,67 @@ uploadCommand.SetAction(async (parseResult, cancellationToken) =>
     return 0;
 });
 
+var promoteReferenceCommand = new Command("promote-reference", "テスト画像を参照画像（ゴールデン）として登録");
+promoteReferenceCommand.Add(testDirOption);
+promoteReferenceCommand.Add(referenceDirOption);
+promoteReferenceCommand.Add(filterOption);
+promoteReferenceCommand.Add(dryRunOption);
+promoteReferenceCommand.SetAction(async (parseResult, cancellationToken) =>
+{
+    var testDir = parseResult.GetRequiredValue(testDirOption);
+    var referenceDir = parseResult.GetRequiredValue(referenceDirOption);
+    var filter = parseResult.GetValue(filterOption) ?? string.Empty;
+    var dryRun = parseResult.GetValue(dryRunOption);
+
+    if (!testDir.Exists)
+    {
+        Console.Error.WriteLine($"エラー: テストディレクトリが存在しません: {testDir.FullName}");
+        return 1;
+    }
+
+    var updated = 0;
+    var skipped = 0;
+    foreach (var testFile in Directory.EnumerateFiles(testDir.FullName, "*.png", SearchOption.AllDirectories).OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var relative = Path.GetRelativePath(testDir.FullName, testFile);
+        var testName = Path.ChangeExtension(relative, null)?.Replace('\\', '/') ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(filter) && !testName.Contains(filter, StringComparison.Ordinal))
+        {
+            skipped += 1;
+            continue;
+        }
+
+        Console.WriteLine($"  {(dryRun ? "[DRY-RUN] " : string.Empty)}更新: {relative}");
+        if (!dryRun)
+        {
+            var destination = Path.Combine(referenceDir.FullName, relative);
+            var destinationDir = Path.GetDirectoryName(destination);
+            if (!string.IsNullOrWhiteSpace(destinationDir))
+            {
+                Directory.CreateDirectory(destinationDir);
+            }
+
+            File.Copy(testFile, destination, true);
+        }
+
+        updated += 1;
+    }
+
+    Console.WriteLine($"\n更新: {updated}件, スキップ: {skipped}件");
+    if (dryRun)
+    {
+        Console.WriteLine("（DRY-RUN モード: ファイルは変更されていません）");
+    }
+
+    await Task.CompletedTask;
+    return 0;
+});
+
 rootCommand.Add(runCommand);
 rootCommand.Add(uploadCommand);
+rootCommand.Add(promoteReferenceCommand);
 
 var parse = rootCommand.Parse(args);
 return await parse.InvokeAsync();
