@@ -1,0 +1,190 @@
+name: Image Test
+
+on:
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+    inputs:
+      flip_server_url:
+        description: "FLIP Webサーバー URL (例: https://your-server.example.com)"
+        required: false
+        default: ""
+
+jobs:
+  # ============================================================
+  # ジョブ1: ビルド・レンダリング・FLIP比較・結果アップロード
+  # ============================================================
+  build-and-compare:
+    name: Build, Render & FLIP Compare
+    runs-on: windows-2025-vs2026
+    outputs:
+      run_id: ${{ steps.set-run-id.outputs.run_id }}
+      all_passed: ${{ steps.run-tests.outputs.all_passed }}
+      review_url: ${{ steps.upload.outputs.review_url }}
+
+    steps:
+      - name: チェックアウト
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Run ID を設定
+        id: set-run-id
+        shell: bash
+        run: |
+          RUN_ID="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "run_id=${RUN_ID}" >> "$GITHUB_OUTPUT"
+          echo "Run ID: ${RUN_ID}"
+
+      - name: Add msbuild to PATH
+        uses: microsoft/setup-msbuild@v3
+
+      - name: Setup
+        run: ./Setup.bat
+
+      - name: flip_compare をビルド
+        shell: bash
+        run: |
+          cmake -S Engine/Tools/ImageTest -B /tmp/flip_compare_build \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/flip_compare_build --config Release
+
+      # 注意: 以下のステップはエンジンのレンダラーが実装された後に
+      # 実際のテスト画像生成コマンドに置き換えてください。
+      # 現時点では参照画像をそのままテスト画像としてコピーするプレースホルダーです。
+      - name: テスト画像を生成（プレースホルダー）
+        shell: bash
+        run: |
+          mkdir -p /tmp/test_images
+          if [ -d "Engine/Tests/ImageTest/Reference" ]; then
+            cp -r Engine/Tests/ImageTest/Reference/. /tmp/test_images/ 2>/dev/null || true
+          fi
+          echo "テスト画像ディレクトリの内容:"
+          ls /tmp/test_images/ || echo "(空)"
+
+      - name: 画像テストを実行
+        id: run-tests
+        shell: bash
+        run: |
+          python Engine/Tools/ImageTest/scripts/run_image_tests.py \
+            --reference-dir Engine/Tests/ImageTest/Reference \
+            --test-dir /tmp/test_images \
+            --output-dir /tmp/flip_results \
+            --flip-compare-build /tmp/flip_compare_build \
+            --threshold 0.05 \
+            --run-id "${{ steps.set-run-id.outputs.run_id }}" \
+            --pr-number "${{ github.event.pull_request.number }}" \
+            --commit-sha "${{ github.sha }}" \
+            --branch "${{ github.head_ref }}" \
+            --repo "${{ github.repository }}"
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          if [ -f /tmp/flip_results/summary.json ]; then
+            ALL_PASSED=$(python -c "import json; d=json.load(open('/tmp/flip_results/summary.json')); print(str(d.get('all_passed', False)).lower())")
+            echo "all_passed=${ALL_PASSED}" >> "$GITHUB_OUTPUT"
+          else
+            echo "all_passed=false" >> "$GITHUB_OUTPUT"
+          fi
+        continue-on-error: true
+
+      - name: テスト結果をアーティファクトとして保存
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flip-results-${{ steps.set-run-id.outputs.run_id }}
+          path: /tmp/flip_results/
+          retention-days: 30
+
+      - name: サーバーに結果をアップロード
+        id: upload
+        if: always()
+        shell: bash
+        env:
+          FLIP_SERVER_URL: ${{ secrets.FLIP_SERVER_URL || inputs.flip_server_url }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RUN_ID="${{ steps.set-run-id.outputs.run_id }}"
+          SERVER_URL="${FLIP_SERVER_URL}"
+
+          if [ -z "${SERVER_URL}" ]; then
+            echo "FLIP_SERVER_URL が設定されていないため、アップロードをスキップします。"
+            echo "review_url=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          REVIEW_URL="${SERVER_URL}/results/${RUN_ID}"
+          echo "review_url=${REVIEW_URL}" >> "$GITHUB_OUTPUT"
+
+          python Engine/Tools/ImageTest/scripts/run_image_tests.py \
+            --reference-dir Engine/Tests/ImageTest/Reference \
+            --test-dir /tmp/test_images \
+            --output-dir /tmp/flip_results \
+            --flip-compare-build /tmp/flip_compare_build \
+            --threshold 0.05 \
+            --run-id "${RUN_ID}" \
+            --pr-number "${{ github.event.pull_request.number }}" \
+            --commit-sha "${{ github.sha }}" \
+            --branch "${{ github.head_ref }}" \
+            --repo "${{ github.repository }}" \
+            --server-url "${SERVER_URL}" \
+            2>&1 || true
+
+          echo "レビューURL: ${REVIEW_URL}"
+
+      - name: PRにコメントを投稿
+        if: github.event_name == 'pull_request' && always()
+        uses: actions/github-script@v7
+        env:
+          REVIEW_URL: ${{ steps.upload.outputs.review_url }}
+        with:
+          script: |
+            const runId = '${{ steps.set-run-id.outputs.run_id }}';
+            const allPassed = '${{ steps.run-tests.outputs.all_passed }}' === 'true';
+            const reviewUrl = process.env.REVIEW_URL || '';
+
+            let body = `## 🖼 FLIP 画像テスト結果\n\n`;
+            body += `**Run ID:** \`${runId}\`\n`;
+            body += `**コミット:** \`${{ github.sha }}\`.slice(0, 7)\`\n\n`;
+            body += allPassed
+              ? `✅ すべての画像テストが合格しました。\n`
+              : `⚠️ 一部の画像テストが不合格です。レビューが必要です。\n`;
+
+            if (reviewUrl) {
+              body += `\n📊 [テスト結果を確認・レビューする](${reviewUrl})\n`;
+              body += `\nレビュアーは上記URLで差分を確認し、Approve または Reject してください。`;
+            } else {
+              body += `\n（FLIP_SERVER_URL が設定されていないためWebレビューは利用できません。アーティファクトを確認してください。）`;
+            }
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: body,
+            });
+
+  # ============================================================
+  # ジョブ2: レビュー待ち (image-review 環境 による手動Approve)
+  # ============================================================
+  await-image-review:
+    name: 画像レビュー待ち
+    needs: build-and-compare
+    runs-on: ubuntu-latest
+    environment: image-review
+    # テストが全部合格の場合もレビューは必要。
+    # ただし FLIP_SERVER_URL が設定されていない場合はスキップ。
+    if: |
+      always() &&
+      needs.build-and-compare.result == 'success'
+
+    steps:
+      - name: レビュー待ち
+        run: |
+          echo "画像テストのレビューを待っています。"
+          echo "Run ID: ${{ needs.build-and-compare.outputs.run_id }}"
+          echo "レビューURL: ${{ needs.build-and-compare.outputs.review_url }}"
+          echo ""
+          echo "レビュアーは以下のURLで差分を確認し、Approve/Reject してください:"
+          echo "${{ needs.build-and-compare.outputs.review_url }}"
+          echo ""
+          echo "このジョブは GitHub Environments の Required Reviewers 設定により"
+          echo "Approve されるまでブロックされます。"

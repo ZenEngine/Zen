@@ -1,0 +1,3 @@
+[submodule "Engine/Thirdparty/flip"]
+	path = Engine/Thirdparty/flip
+	url = https://github.com/NVlabs/flip.git

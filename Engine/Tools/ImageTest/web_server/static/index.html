@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FLIP 画像テスト レビュー</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- トップページ: ラン一覧 -->
+    <div id="page-list" class="page hidden">
+      <header class="site-header">
+        <h1>🖼 FLIP 画像テスト</h1>
+        <p class="subtitle">レンダリング画像の差分レビューシステム</p>
+      </header>
+      <main>
+        <div class="runs-header">
+          <h2>テストラン一覧</h2>
+          <button id="btn-refresh-list" class="btn btn-secondary">🔄 更新</button>
+        </div>
+        <div id="runs-container">
+          <p class="loading">読み込み中...</p>
+        </div>
+      </main>
+    </div>
+
+    <!-- レビューページ: 特定ランの結果 -->
+    <div id="page-review" class="page hidden">
+      <header class="site-header">
+        <div class="header-nav">
+          <a href="/" class="btn btn-link">← 一覧に戻る</a>
+        </div>
+        <h1>🖼 FLIP 画像テスト レビュー</h1>
+        <div id="run-meta" class="run-meta"></div>
+      </header>
+      <main>
+        <div class="review-toolbar">
+          <div class="summary-bar" id="summary-bar"></div>
+          <div class="action-buttons">
+            <button id="btn-approve" class="btn btn-approve" disabled>✅ すべてApprove</button>
+            <button id="btn-reject" class="btn btn-reject" disabled>❌ Reject</button>
+          </div>
+        </div>
+        <div id="results-container">
+          <p class="loading">読み込み中...</p>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <div id="modal-reject" class="modal hidden">
+    <div class="modal-overlay"></div>
+    <div class="modal-content">
+      <h3>Rejectの理由を入力してください</h3>
+      <textarea id="reject-reason" placeholder="Rejectの理由（PRにコメントとして投稿されます）" rows="4"></textarea>
+      <div class="modal-actions">
+        <button id="btn-reject-confirm" class="btn btn-reject">Rejectする</button>
+        <button id="btn-reject-cancel" class="btn btn-secondary">キャンセル</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal-image" class="modal hidden">
+    <div class="modal-overlay" id="modal-image-overlay"></div>
+    <div class="modal-image-content">
+      <button class="modal-close" id="btn-close-image">✕</button>
+      <img id="modal-image-src" src="" alt="拡大画像" />
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
