@@ -3,7 +3,6 @@
 #include <ZnAppCore/Window.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
-#include <ZnRenderCore/RenderGraph/RenderGraphTexture.h>
 
 namespace zen
 {
@@ -47,9 +46,9 @@ namespace zen
 	void UiRenderer::DrawWindow_RenderThread(rhi::SwapChain* swapChain)
 	{
 		TRefCountPtr<rhi::Texture> backBuffer{ swapChain->GetCurrentBackBuffer() };
-		RenderGraph renderGraph{};
-		renderGraph.Import("OutputTexture", backBuffer);
-		renderGraph.Compile();
+		//RenderGraph renderGraph{};
+		//renderGraph.Import("OutputTexture", backBuffer);
+		//renderGraph.Compile();
 		//renderGraph.Execute();
 		//PresentWindow();
 	}
