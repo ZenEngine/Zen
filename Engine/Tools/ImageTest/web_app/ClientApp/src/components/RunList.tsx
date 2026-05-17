@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, type TestRunSummary } from '../api/client';
-import { StatusBadge } from './StatusBadge';
 import styles from './RunList.module.css';
 
 /**
@@ -58,7 +57,6 @@ export function RunList() {
                   <th>コミット</th>
                   <th>ブランチ</th>
                   <th>結果</th>
-                  <th>ステータス</th>
                   <th>日時</th>
                 </tr>
               </thead>
@@ -82,7 +80,6 @@ export function RunList() {
                     <td><code>{run.commit_sha.slice(0, 7)}</code></td>
                     <td>{run.branch || '-'}</td>
                     <td>{run.passed}/{run.total}</td>
-                    <td><StatusBadge status={run.status} /></td>
                     <td>{new Date(run.created_at).toLocaleString('ja-JP')}</td>
                   </tr>
                 ))}

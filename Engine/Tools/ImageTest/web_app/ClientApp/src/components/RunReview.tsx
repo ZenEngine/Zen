@@ -184,7 +184,6 @@ function RunMeta({ run }: { run: TestRunDetail }) {
       />
       <MetaItem label="コミット" value={run.commit_sha.slice(0, 7)} mono />
       <MetaItem label="ブランチ" value={run.branch || '-'} />
-      <MetaItem label="ステータス" value={<StatusBadge status={run.status} />} />
     </div>
   );
 }
