@@ -1,4 +1,4 @@
-// Based on filament
+﻿// Based on filament
 // https://github.com/google/filament/tree/main
 
 #pragma once
