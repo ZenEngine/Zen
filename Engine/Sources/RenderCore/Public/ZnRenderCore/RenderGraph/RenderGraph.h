@@ -1,12 +1,7 @@
-﻿// Based on filament
-// https://github.com/google/filament/tree/main
-
-#pragma once
+﻿#pragma once
 #include "RenderGraphHandle.h"
 #include "RenderGraphTexture.h"
 #include "RenderGraphResourceConcepts.h"
-
-#include "Details/DependencyGraph.h"
 
 #include <ZnRhi/Rhi.h>
 #include <vector>
@@ -25,8 +20,6 @@ using RpsResult = int32_t;
 
 namespace zen
 {
-	class PassNode;
-	class ResourceNode;
 	class VirtualResource;
 	class RenderGraphPassBuilder;
 
@@ -66,10 +59,7 @@ namespace zen
 		void Execute(rhi::CommandContext& commandContext);
 
 	private:
-		friend class PassNode;
-		friend class ResourceNode;
 		friend class RenderGraphPassBuilder;
-		DependencyGraph& GetGraph() noexcept { return _graph; }
 
 		struct RpsPass final
 		{
@@ -83,7 +73,6 @@ namespace zen
 		{
 			using Index = int16_t;
 			Index resourceIndex; /// _resourcesのVirtualResource*のインデックス。 
-			Index nodeIndex; /// _resourceNodesのResourceNode*のインデックス。
 		};
 
 		RenderGraphHandleBase AddResource(VirtualResource* resource);
@@ -99,13 +88,8 @@ namespace zen
 		std::pmr::monotonic_buffer_resource _memoryResource{ 1024 * 1024 * 10 }; // 10MBのバッファを使用するモノトニックバッファリソース。
 		std::pmr::polymorphic_allocator<> _allocator{ &_memoryResource };
 
-		DependencyGraph _graph;
-
 		std::pmr::vector<ResourceSlot> _resourceSlots{ &_memoryResource };
 		std::pmr::vector<VirtualResource*> _resources{ &_memoryResource };
-		std::pmr::vector<ResourceNode*> _resourceNodes{ &_memoryResource };
-		std::pmr::vector<PassNode*> _passNodes{ &_memoryResource };
-		std::pmr::vector<PassNode*>::iterator _activePassNodesEnd;
 
 		RpsRuntimeState* _rpsRuntimeState{ nullptr };
 		std::vector<RpsPass> _rpsPasses{};

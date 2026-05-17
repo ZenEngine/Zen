@@ -1,9 +1,6 @@
 ﻿#include <ZnRenderCore/RenderGraph/RenderGraph.h>
-#include <ZnRenderCore/RenderGraph/Details/PassNode.h>
 #include <ZnRenderCore/RenderGraph/Details/Resource.h>
-#include <ZnRenderCore/RenderGraph/Details/ResourceNode.h>
 #include <rps/runtime/common/rps_runtime.h>
-#include <algorithm>
 #include <new>
 
 namespace zen
@@ -170,7 +167,6 @@ namespace zen
 
 	RenderGraph::RenderGraph()
 	{
-		_resourceNodes.reserve(256);
 	}
 
 	RenderGraph::~RenderGraph()
@@ -244,10 +240,7 @@ namespace zen
 		RenderGraphHandleBase handle{ static_cast<RenderGraphHandleBase::Index>(_resourceSlots.size()) };
 		ResourceSlot& slot{ _resourceSlots.emplace_back() };
 		slot.resourceIndex = static_cast<ResourceSlot::Index>(_resources.size());
-		slot.nodeIndex = static_cast<ResourceSlot::Index>(_resourceNodes.size());
 		_resources.push_back(resource);
-		ResourceNode* resourceNode{ _allocator.new_object<ResourceNode>(*this) };
-		_resourceNodes.push_back(resourceNode);
 		return handle;
 	}
 
