@@ -1,0 +1,7 @@
+# 結果ファイルはGitで管理しない
+*.db
+*.json
+*.png
+*/
+!.gitkeep
+!.gitignore

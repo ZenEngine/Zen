@@ -1,0 +1,92 @@
+.page {
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 24px 16px;
+}
+
+.header {
+  border-bottom: 1px solid var(--color-border);
+  padding-bottom: 16px;
+  margin-bottom: 24px;
+}
+
+.nav {
+  margin-bottom: 12px;
+}
+
+.btnLink {
+  color: var(--color-link);
+  text-decoration: none;
+  font-size: 14px;
+}
+
+.btnLink:hover {
+  text-decoration: underline;
+}
+
+.subtitle {
+  color: var(--color-text-muted);
+  font-size: 14px;
+}
+
+.tableWrapper {
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.table th,
+.table td {
+  padding: 10px 14px;
+  text-align: left;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.table th {
+  background: var(--color-surface);
+  font-weight: 600;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.table tr:last-child td {
+  border-bottom: none;
+}
+
+.table tr:hover td {
+  background: var(--color-surface-2);
+}
+
+.table code {
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 12px;
+}
+
+.loading {
+  color: var(--color-text-muted);
+  padding: 24px;
+  text-align: center;
+}
+
+.errorBox {
+  color: var(--color-fail);
+  padding: 12px;
+  border: 1px solid rgba(248, 81, 73, 0.3);
+  border-radius: var(--radius);
+  background: rgba(248, 81, 73, 0.1);
+  margin-bottom: 16px;
+}
+
+.emptyState {
+  text-align: center;
+  color: var(--color-text-muted);
+  padding: 48px 16px;
+}

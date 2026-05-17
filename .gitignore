@@ -1,5 +1,7 @@
 _build/
 Intermediate/
+**/obj/
+**/bin/
 
 .vs
 *.sln
