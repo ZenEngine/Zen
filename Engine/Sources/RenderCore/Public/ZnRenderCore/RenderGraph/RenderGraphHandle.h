@@ -9,12 +9,27 @@ namespace zen
 	{
 	public:
 		using Index = uint16_t;
+		
+		RenderGraphHandleBase() = default;
+
+		[[nodiscard]] bool IsValid() const noexcept
+		{
+			return _index != InvalidIndex;
+		}
+
+		bool operator==(const RenderGraphHandleBase& rhs) const noexcept
+		{
+			return (_index == rhs._index);
+		}
+
+		bool operator!=(const RenderGraphHandleBase& rhs) const noexcept
+		{
+			return !(*this == rhs);
+		}
 
 	private:
 		friend class RenderGraph;
 
-		// ユーザーが自分でRenderGraphHandleを作成できないように、コンストラクタはprivateにする。
-		RenderGraphHandleBase() = default;
 		explicit RenderGraphHandleBase(Index resourceSlotIndex)
 			: _index(resourceSlotIndex)
 		{
@@ -23,10 +38,13 @@ namespace zen
 		Index _index{ InvalidIndex };
 	};
 
-	template<RenderGraphResource T>
+	template<RenderGraphResourceConcept T>
 	class RenderGraphHandle : public RenderGraphHandleBase
 	{
 	public:
-
+		using RenderGraphHandleBase::RenderGraphHandleBase;
+		RenderGraphHandle() = default;
+		
+		explicit RenderGraphHandle(const RenderGraphHandleBase r) : RenderGraphHandleBase(r) {}
 	};
 }

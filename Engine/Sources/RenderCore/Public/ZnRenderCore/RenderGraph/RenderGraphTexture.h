@@ -15,10 +15,15 @@ namespace zen
 			uint8_t mipLevels{ 1 };
 			rhi::TextureFormat format{ rhi::TextureFormat::Undefined };
 		};
-
-		void Create(/*rhi::Device& device, const Desc& desc*/);
-
-	private:
-		TRefCountPtr<rhi::Texture> _texture;
 	};
+
+	inline constexpr RenderGraphTexture::Desc Translate(const rhi::TextureDesc& desc)
+	{
+		return RenderGraphTexture::Desc
+		{
+			.width = desc.width,
+			.height = desc.height
+		};
+	}
+
 }

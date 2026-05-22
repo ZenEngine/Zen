@@ -2,8 +2,5 @@
 
 namespace zen
 {
-	void RenderGraphTexture::Create(/*rhi::Device& device, const Desc& desc*/)
-	{
-		//device.CreateTexture();
-	}
+
 }

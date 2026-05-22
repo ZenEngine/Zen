@@ -3,7 +3,7 @@
 namespace zen
 {
 	template<typename ResourceType>
-	concept RenderGraphResource = requires
+	concept RenderGraphResourceConcept = requires
 	{
 		typename ResourceType::Desc;
 	};

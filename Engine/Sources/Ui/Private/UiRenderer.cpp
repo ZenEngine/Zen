@@ -46,8 +46,29 @@ namespace zen
 	void UiRenderer::DrawWindow_RenderThread(rhi::SwapChain* swapChain)
 	{
 		TRefCountPtr<rhi::Texture> backBuffer{ swapChain->GetCurrentBackBuffer() };
-		//RenderGraph renderGraph{};
-		//renderGraph.Import("OutputTexture", backBuffer);
+
+		RenderGraph renderGraph{};
+
+		struct ClearPassData
+		{
+			RenderGraphHandle<RenderGraphTexture> outputTexture;
+		};
+
+		RenderGraphHandle<RenderGraphTexture> outputTexture = renderGraph.ImportBackBuffer("OutputTexture", backBuffer);
+		renderGraph.AddRasterPass<ClearPassData>(
+			"DrawUI",
+			[&](RenderGraphBuilder& builder, ClearPassData& passData)
+			{
+				passData.outputTexture = builder.Write(outputTexture);
+				builder.AllowPassCulling(false);
+			},
+			[=](const RenderGraphRegistry& registry, const ClearPassData& passData, rhi::CommandContext& commandContext)
+			{
+				registry.GetTexture(passData.outputTexture);
+				//commandContext.BeginRenderPass();
+				//commandContext.EndRenderPass();
+			}
+		);
 		//renderGraph.Compile();
 		//renderGraph.Execute();
 		//PresentWindow();
