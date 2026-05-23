@@ -51,22 +51,22 @@ namespace zen
 
 		struct ClearPassData
 		{
-			RenderGraphHandle<RenderGraphTexture> outputTexture;
+			RenderGraphTextureHandle outputTexture;
 		};
 
-		RenderGraphHandle<RenderGraphTexture> outputTexture = renderGraph.ImportBackBuffer("OutputTexture", backBuffer);
+		RenderGraphTextureHandle outputTexture = renderGraph.ImportBackBuffer("OutputTexture", backBuffer);
+
 		renderGraph.AddRasterPass<ClearPassData>(
 			"DrawUI",
 			[&](RenderGraphBuilder& builder, ClearPassData& passData)
 			{
-				passData.outputTexture = builder.Write(outputTexture);
+				passData.outputTexture = outputTexture;
+				builder.UseRenderTarget(passData.outputTexture);
 				builder.AllowPassCulling(false);
 			},
 			[=](const RenderGraphRegistry& registry, const ClearPassData& passData, rhi::CommandContext& commandContext)
 			{
-				registry.GetTexture(passData.outputTexture);
-				//commandContext.BeginRenderPass();
-				//commandContext.EndRenderPass();
+				// Noop
 			}
 		);
 		//renderGraph.Compile();

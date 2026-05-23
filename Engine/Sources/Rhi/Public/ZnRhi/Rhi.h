@@ -166,7 +166,7 @@ namespace zen::rhi
 		Texture3D
 	};
 
-	struct TextureDesc final
+	struct TextureDesc
 	{
 		uint32_t width{ 1 };
 		uint32_t height{ 1 };
@@ -180,12 +180,17 @@ namespace zen::rhi
 		TextureDimension dimension{ TextureDimension::Texture2D };
 		TextureUsage usage{ TextureUsage::None };
 		bool srgb{ false };
+	};
+
+	struct TextureCreateDesc : public TextureDesc
+	{
+		const char* debugName;
 
 		static TextureDesc Create2DDesc(uint32_t inWidth, uint32_t inHeight, TextureFormat inFormat, uint8_t inNumMipLevels = 1, bool inSrgb = false)
 		{
 			return TextureDesc
-			{ 
-				.width = inWidth, 
+			{
+				.width = inWidth,
 				.height = inHeight,
 				.depthOrArraySize = 1,
 				.format = inFormat,

@@ -37,19 +37,6 @@ namespace zen
 		template<typename PassData, RGSetupFunc<PassData> Setup, typename ExecuteLambda>
 		void AddRasterPass(const char* passName, Setup setup, ExecuteLambda&& execute);
 
-		template<typename T>
-		[[nodiscard]] RenderGraphHandle<T> Write(RenderGraphHandle<T> handle)
-		{
-			// @TODO 今は同じhandleを返す（versioning後で追加）
-			return handle;
-		}
-
-		template<typename T>
-		[[nodiscard]] RenderGraphHandle<T> Read(RenderGraphHandle<T> handle)
-		{
-			return handle;
-		}
-
 		void Compile();
 		void Execute(rhi::CommandContext& commandContext);
 
@@ -57,6 +44,8 @@ namespace zen
 		friend class RenderGraphRegistry;
 
 		RenderGraphHandleBase AddResource(RenderGraphVirtualResource* resource);
+		RenderGraphBuilder AddRenderGraphPass(RenderGraphPass* passToAdd);
+
 		RenderGraphVirtualResource* GetResource(RenderGraphHandleBase handle)
 		{
 			return _resources[handle._index];
@@ -65,29 +54,24 @@ namespace zen
 		std::pmr::monotonic_buffer_resource _memoryResource{ 1024 * 1024 * 10 }; // 10MBのバッファを使用するモノトニックバッファリソース。
 		std::pmr::polymorphic_allocator<> _allocator{ &_memoryResource };
 		std::pmr::vector<RenderGraphVirtualResource*> _resources{ &_memoryResource };
-		std::pmr::vector<RenderGraphPass> _passes{ &_memoryResource };
+		std::pmr::vector<RenderGraphPass*> _passes{ &_memoryResource };
 	};
+
 
 	class RenderGraphBuilder final
 	{
 	public:
-		RenderGraphBuilder(RenderGraph& renderGraph)
+		RenderGraphBuilder(RenderGraph& renderGraph, RenderGraphPass& pass)
 			: _renderGraph{ renderGraph }
+			, _pass{ pass }
 		{}
 
 		RenderGraphBuilder(const RenderGraphBuilder&) = delete;
 		RenderGraphBuilder& operator=(const RenderGraphBuilder&) = delete;
 
-		template<typename T>
-		[[nodiscard]] RenderGraphHandle<T> Write(RenderGraphHandle<T> input)
+		void UseRenderTarget(RenderGraphTextureHandle handle, uint8_t mipIndex = 0)
 		{
-			return _renderGraph.Write<T>(input);
-		}
-
-		template<typename T>
-		[nodiscard] RenderGraphHandle<T> Read(RenderGraphHandle<T> input)
-		{
-			return _renderGraph.Read<T>(input);
+			
 		}
 
 		/** カリングされないようにする */
@@ -97,14 +81,16 @@ namespace zen
 		}
 	private:
 		RenderGraph& _renderGraph;
+		RenderGraphPass& _pass;
 	};
 
 	template<typename PassData, RGSetupFunc<PassData> Setup, typename ExecuteLambda>
 	inline void RenderGraph::AddRasterPass(const char* passName, Setup setup, ExecuteLambda&& execute)
 	{
+		static_assert(sizeof(ExecuteLambda) < 2048, "Execute() lambda is capturing too much data.");
 		LambdaRenderGraphPass<PassData, ExecuteLambda>* pass{ _allocator.new_object<LambdaRenderGraphPass<PassData, ExecuteLambda>>(std::forward<ExecuteLambda>(execute)) };
 
-		RenderGraphBuilder builder{ *this };
+		RenderGraphBuilder builder{ AddRenderGraphPass(pass) };
 		setup(builder, pass->GetPassData());
 	}
 }

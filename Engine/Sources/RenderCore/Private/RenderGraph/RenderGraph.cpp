@@ -52,15 +52,24 @@ namespace zen
 		// パス実行前にバリアを入れる。
 
 		// パス本体を実行する。
-		//
+		
+		// commandContext.BeginRenderPass();
 		// RenderGraphRegistry registry{ *this };
+		// ExecuteLambdaを実行
+		// commandContext.EndRenderPass();
 	}
 
-	RenderGraphHandleBase RenderGraph::AddResource(RenderGraphVirtualResource* resource)
+	RenderGraphHandleBase RenderGraph::AddResource(RenderGraphVirtualResource* resourceToAdd)
 	{
 		// 常に配列は増加なので、sizeがそのままインデックスになる。
 		RenderGraphHandleBase handle{ static_cast<RenderGraphHandleBase::Index>(_resources.size()) };
-		_resources.push_back(resource);
+		_resources.push_back(resourceToAdd);
 		return handle;
+	}
+
+	RenderGraphBuilder RenderGraph::AddRenderGraphPass(RenderGraphPass* passToAdd)
+	{
+		_passes.push_back(passToAdd);
+		return RenderGraphBuilder{ *this, *passToAdd };
 	}
 }
