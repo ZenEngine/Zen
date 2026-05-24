@@ -11,6 +11,10 @@ namespace zen
 		RenderGraphTextureHandle handle{};
 	};
 
+	struct RenderTargetBindingSlots
+	{
+	};
+
 	class RenderGraphPass
 	{
 		// texture accessをRenderGraphBuilderから追加するためだけのものなので、
@@ -25,9 +29,17 @@ namespace zen
 
 		virtual void Execute(const RenderGraphRegistry& /*registry*/, rhi::CommandContext& /*commandContext*/) {}
 
+		void SubmitBarriers(rhi::CommandContext& commandContext)
+		{
+			//commandContext.PipelineBarrier();
+		}
+
+		const RenderTargetBindingSlots& GetRenderTargetBindingSlots() const { return _renderTargetBindingSlots; }
+
 	protected:
 		std::vector<TextureAccess> _textureAccesses{};
 		//std::pmr::vector<BarrierInfo> _prologueBarriers;
+		RenderTargetBindingSlots _renderTargetBindingSlots{}; // RTV
 
 		/** カリングされた場合、Trueとなります。 */
 		bool _culled = false;

@@ -23,7 +23,10 @@ namespace zen
 
 
 		// 有効なパスだけを並べる。
+		for (RenderGraphPass* pass : _passes)
+		{
 
+		}
 
 		// 各リソースのFirstUse/LastUseを計算する。
 		// FirstPassにDevirtualize, LastPassにDestroyを入れる。
@@ -56,7 +59,8 @@ namespace zen
 			// パス開始時に必要なリソースをDevirtualizeする。
 
 			// パス実行前にバリアを入れる。
-
+			pass->SubmitBarriers(commandContext);
+			// pass->GetRenderTargetBindingSlots();これからRenderPassInfoを作成する。
 			commandContext.BeginRenderPass(rhi::RenderPassInfo{});
 			RenderGraphRegistry registry{ *this, *pass };
 			pass->Execute(registry, commandContext);

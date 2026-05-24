@@ -51,7 +51,7 @@ namespace zen
 
 		struct ClearPassData
 		{
-			RenderGraphTextureHandle outputTexture;
+
 		};
 
 		RenderGraphTextureHandle outputTexture = renderGraph.ImportBackBuffer("OutputTexture", backBuffer);
@@ -60,8 +60,7 @@ namespace zen
 			"DrawUI",
 			[&](RenderGraphBuilder& builder, ClearPassData& passData)
 			{
-				passData.outputTexture = outputTexture;
-				builder.UseRenderTarget(passData.outputTexture);
+				builder.UseRenderTarget(outputTexture);
 				builder.AllowPassCulling(false);
 			},
 			[=](const RenderGraphRegistry& registry, const ClearPassData& passData, rhi::CommandContext& commandContext)
