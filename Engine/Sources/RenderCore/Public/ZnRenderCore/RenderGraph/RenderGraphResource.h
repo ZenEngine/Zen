@@ -25,6 +25,10 @@ namespace zen
 
 	private:
 		const char* const _name;
+
+		/** 最初に使用するパスノード */
+		/** 最後に使用するパスノード */
+
 		rhi::PipelineAccess _currentAccess{ rhi::PipelineAccess::Undefined }; // パイプラインアクセスフラグ。リソースの使用方法に応じて更新される。
 		// RHIのリソースはこのクラス。
 	};

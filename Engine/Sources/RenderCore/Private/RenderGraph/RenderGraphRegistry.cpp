@@ -3,8 +3,9 @@
 
 namespace zen
 {
-	RenderGraphRegistry::RenderGraphRegistry(RenderGraph& renderGraph)
+	RenderGraphRegistry::RenderGraphRegistry(RenderGraph& renderGraph, RenderGraphPass& pass)
 		: _renderGraph{ renderGraph }
+		, _pass{ pass }
 	{}
 
 	TRefCountPtr<rhi::Texture> RenderGraphRegistry::GetTexture(RenderGraphTextureHandle handle) const

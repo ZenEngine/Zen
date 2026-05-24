@@ -6,10 +6,12 @@
 namespace zen
 {
 	class RenderGraph;
+	class RenderGraphPass;
+
 	class RenderGraphRegistry
 	{
 	public:
-		RenderGraphRegistry(RenderGraph& renderGraph);
+		RenderGraphRegistry(RenderGraph& renderGraph, RenderGraphPass& pass);
 
 		RenderGraphRegistry(const RenderGraphRegistry&) = delete;
 		RenderGraphRegistry& operator=(const RenderGraphRegistry&) = delete;
@@ -22,6 +24,7 @@ namespace zen
 	private:
 		RenderGraphResource& GetRenderGraphResource(RenderGraphHandleBase handle) const;
 		RenderGraph& _renderGraph;
+		RenderGraphPass& _pass;
 	};
 
 	template<typename T>

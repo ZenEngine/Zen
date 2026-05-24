@@ -1,6 +1,3 @@
-// Based on filament
-// https://github.com/google/filament/tree/main
-
 #pragma once
 #include "RenderGraphHandle.h"
 #include "RenderGraphPass.h"
@@ -39,8 +36,8 @@ namespace zen
 		void Execute(rhi::CommandContext& commandContext);
 
 	private:
-		friend class RenderGraphRegistry;
 
+		friend class RenderGraphRegistry;
 		RenderGraphHandleBase AddResource(RenderGraphResource* resource);
 		RenderGraphBuilder AddRenderGraphPass(RenderGraphPass* passToAdd);
 

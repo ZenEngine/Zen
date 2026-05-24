@@ -23,8 +23,11 @@ namespace zen
 		/** カリングされている場合、Trueを返します。 */
 		bool IsCulled() const { return _culled; }
 
+		virtual void Execute(const RenderGraphRegistry& /*registry*/, rhi::CommandContext& /*commandContext*/) {}
+
 	protected:
 		std::vector<TextureAccess> _textureAccesses{};
+		//std::pmr::vector<BarrierInfo> _prologueBarriers;
 
 		/** カリングされた場合、Trueとなります。 */
 		bool _culled = false;
@@ -44,12 +47,12 @@ namespace zen
 			return _passData;
 		}
 
-	private:
-		void Execute(const RenderGraphRegistry& registry, rhi::CommandContext& commandContext)
+		void Execute(const RenderGraphRegistry& registry, rhi::CommandContext& commandContext) override
 		{
 			_execute(registry, _passData, commandContext);
 		}
 
+	private:
 		PassData _passData;
 		ExecuteLambda _execute;
 	};

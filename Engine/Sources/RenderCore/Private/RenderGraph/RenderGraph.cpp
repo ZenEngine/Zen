@@ -46,16 +46,22 @@ namespace zen
 
 	void RenderGraph::Execute(rhi::CommandContext& commandContext)
 	{
-		// パス開始時に必要なリソースをDevirtualizeする。
-
-		// パス実行前にバリアを入れる。
-
 		// パス本体を実行する。
-		
-		commandContext.BeginRenderPass(rhi::RenderPassInfo{});
-		// RenderGraphRegistry registry{ *this };
-		// ExecuteLambdaを実行
-		commandContext.EndRenderPass();
+		for (RenderGraphPass* pass : _passes)
+		{
+			if (pass->IsCulled())
+			{
+				continue;
+			}
+			// パス開始時に必要なリソースをDevirtualizeする。
+
+			// パス実行前にバリアを入れる。
+
+			commandContext.BeginRenderPass(rhi::RenderPassInfo{});
+			RenderGraphRegistry registry{ *this, *pass };
+			pass->Execute(registry, commandContext);
+			commandContext.EndRenderPass();
+		}
 	}
 
 	RenderGraphHandleBase RenderGraph::AddResource(RenderGraphResource* resourceToAdd)
