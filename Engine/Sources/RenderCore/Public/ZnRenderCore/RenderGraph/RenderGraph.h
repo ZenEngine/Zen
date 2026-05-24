@@ -3,7 +3,6 @@
 
 #pragma once
 #include "RenderGraphHandle.h"
-#include "RenderGraphTexture.h"
 #include "RenderGraphPass.h"
 #include "RenderGraphResourceConcepts.h"
 
@@ -17,7 +16,7 @@ namespace zen
 {
 	class PassNode;
 	class ResourceNode;
-	class RenderGraphVirtualResource;
+	class RenderGraphResource;
 	class RenderGraphBuilder;
 
 	template<typename F, typename Data>
@@ -32,7 +31,7 @@ namespace zen
 		RenderGraph& operator=(const RenderGraph&) = delete;
 
 		/** RenderGraph管理外のオブジェクトをインポートします。 */
-		RenderGraphHandle<RenderGraphTexture> ImportBackBuffer(const char* name, TRefCountPtr<rhi::Texture>& texture);
+		RenderGraphTextureHandle ImportBackBuffer(const char* name, TRefCountPtr<rhi::Texture>& texture);
 
 		template<typename PassData, RGSetupFunc<PassData> Setup, typename ExecuteLambda>
 		void AddRasterPass(const char* passName, Setup setup, ExecuteLambda&& execute);
@@ -43,17 +42,17 @@ namespace zen
 	private:
 		friend class RenderGraphRegistry;
 
-		RenderGraphHandleBase AddResource(RenderGraphVirtualResource* resource);
+		RenderGraphHandleBase AddResource(RenderGraphResource* resource);
 		RenderGraphBuilder AddRenderGraphPass(RenderGraphPass* passToAdd);
 
-		RenderGraphVirtualResource* GetResource(RenderGraphHandleBase handle)
+		RenderGraphResource* GetResource(RenderGraphHandleBase handle)
 		{
 			return _resources[handle._index];
 		}
 
 		std::pmr::monotonic_buffer_resource _memoryResource{ 1024 * 1024 * 10 }; // 10MBのバッファを使用するモノトニックバッファリソース。
 		std::pmr::polymorphic_allocator<> _allocator{ &_memoryResource };
-		std::pmr::vector<RenderGraphVirtualResource*> _resources{ &_memoryResource };
+		std::pmr::vector<RenderGraphResource*> _resources{ &_memoryResource };
 		std::pmr::vector<RenderGraphPass*> _passes{ &_memoryResource };
 	};
 

@@ -20,8 +20,14 @@ namespace zen
 	public:
 		virtual ~RenderGraphPass() = default;
 
+		/** カリングされている場合、Trueを返します。 */
+		bool IsCulled() const { return _culled; }
+
 	protected:
 		std::vector<TextureAccess> _textureAccesses{};
+
+		/** カリングされた場合、Trueとなります。 */
+		bool _culled = false;
 	};
 
 	template<typename PassData, typename ExecuteLambda>

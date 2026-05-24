@@ -1,6 +1,5 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
-#include <ZnRenderCore/RenderGraph/Details/RenderGraphResource.h>
-#include <ZnRenderCore/RenderGraph/RenderGraphTexture.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphResource.h>
 #include <algorithm>
 
 namespace zen
@@ -10,12 +9,12 @@ namespace zen
 
 	}
 
-	RenderGraphHandle<RenderGraphTexture> RenderGraph::ImportBackBuffer(const char* name, TRefCountPtr<rhi::Texture>& texture)
+	RenderGraphTextureHandle RenderGraph::ImportBackBuffer(const char* name, TRefCountPtr<rhi::Texture>& texture)
 	{
 		// 仮想リソースを作成し、リソースノードに追加する。
 		// @TODO Must: Descを引数から取るようにする。
-		ImportedResource<RenderGraphTexture>* virtualResource{ _allocator.new_object<ImportedRenderTarget>(name, Translate(texture->GetDesc()), texture)};
-		return RenderGraphHandle<RenderGraphTexture>(AddResource(virtualResource));
+		ImportedRenderTarget* virtualResource{ _allocator.new_object<ImportedRenderTarget>(name, Translate(texture->GetDesc()), texture)};
+		return RenderGraphTextureHandle(AddResource(virtualResource));
 	}
 
 	void RenderGraph::Compile()
@@ -59,7 +58,7 @@ namespace zen
 		commandContext.EndRenderPass();
 	}
 
-	RenderGraphHandleBase RenderGraph::AddResource(RenderGraphVirtualResource* resourceToAdd)
+	RenderGraphHandleBase RenderGraph::AddResource(RenderGraphResource* resourceToAdd)
 	{
 		// 常に配列は増加なので、sizeがそのままインデックスになる。
 		RenderGraphHandleBase handle{ static_cast<RenderGraphHandleBase::Index>(_resources.size()) };
