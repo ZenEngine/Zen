@@ -17,7 +17,7 @@ namespace zen
 		template<RenderGraphResourceConcept T>
 		const T& GetRenderGraphResource(RenderGraphHandle<T> handle);
 
-		[[nodiscard]] TRefCountPtr<rhi::Texture> GetTexture(RenderGraphHandle<RenderGraphTexture> handle) const;
+		[[nodiscard]] TRefCountPtr<rhi::Texture> GetTexture(RenderGraphTextureHandle handle) const;
 
 	private:
 		RenderGraphVirtualResource& GetRenderGraphResource(RenderGraphHandleBase handle) const;

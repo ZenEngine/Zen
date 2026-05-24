@@ -1,4 +1,5 @@
 #pragma once
+#include "RenderGraphHandle.h"
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Memory/RefCountPtr.h>
 
@@ -26,4 +27,5 @@ namespace zen
 		};
 	}
 
+	using RenderGraphTextureHandle = RenderGraphHandle<RenderGraphTexture>;
 }

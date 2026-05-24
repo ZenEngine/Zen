@@ -2,13 +2,26 @@
 #include "RenderGraphRegistry.h"
 #include <ZnRhi/Rhi.h>
 #include <utility>
+#include <vector>
 
 namespace zen
 {
+	struct TextureAccess final
+	{
+		RenderGraphTextureHandle handle{};
+	};
+
 	class RenderGraphPass
 	{
+		// texture accessをRenderGraphBuilderから追加するためだけのものなので、
+		// RenderGraphBuilderにだけアクセスを許可する。これは削除して、公開メソッドを追加してもいいかもしれない。
+		friend class RenderGraphBuilder; 
+
 	public:
 		virtual ~RenderGraphPass() = default;
+
+	protected:
+		std::vector<TextureAccess> _textureAccesses{};
 	};
 
 	template<typename PassData, typename ExecuteLambda>

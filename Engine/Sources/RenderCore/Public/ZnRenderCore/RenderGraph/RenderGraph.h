@@ -57,7 +57,7 @@ namespace zen
 		std::pmr::vector<RenderGraphPass*> _passes{ &_memoryResource };
 	};
 
-
+	// @TODO: RasterとComputeでPassBuilderを分けるべき。
 	class RenderGraphBuilder final
 	{
 	public:
@@ -71,7 +71,7 @@ namespace zen
 
 		void UseRenderTarget(RenderGraphTextureHandle handle, uint8_t mipIndex = 0)
 		{
-			
+			_pass._textureAccesses.push_back({ handle });
 		}
 
 		/** カリングされないようにする */

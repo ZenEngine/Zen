@@ -53,10 +53,10 @@ namespace zen
 
 		// パス本体を実行する。
 		
-		// commandContext.BeginRenderPass();
+		commandContext.BeginRenderPass(rhi::RenderPassInfo{});
 		// RenderGraphRegistry registry{ *this };
 		// ExecuteLambdaを実行
-		// commandContext.EndRenderPass();
+		commandContext.EndRenderPass();
 	}
 
 	RenderGraphHandleBase RenderGraph::AddResource(RenderGraphVirtualResource* resourceToAdd)

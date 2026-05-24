@@ -7,7 +7,7 @@ namespace zen
 		: _renderGraph{ renderGraph }
 	{}
 
-	TRefCountPtr<rhi::Texture> RenderGraphRegistry::GetTexture(RenderGraphHandle<RenderGraphTexture> handle) const
+	TRefCountPtr<rhi::Texture> RenderGraphRegistry::GetTexture(RenderGraphTextureHandle handle) const
 	{
 		// RenderGraphVirtualResource& virtualResource{ GetRenderGraphResource(handle) };
 		// virtualResource.GetTexture(); みたいにして、VirtualResourceから実際のリソースを取得することができるようになるはず。
