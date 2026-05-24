@@ -4,7 +4,6 @@
 
 #pragma once
 #include "RenderGraphHandle.h"
-#include <ZnRenderCore/RenderGraph/RenderGraphResourceConcepts.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Memory/RefCountPtr.h>
 
@@ -42,19 +41,23 @@ namespace zen
 	class RenderGraphTexture : public RenderGraphResource
 	{
 	public:
+		RenderGraphTexture(const char* name, const RenderGraphTextureDesc& desc)
+			: RenderGraphResource(name)
+			, _desc{ desc }
+		{
+		}
 
+		const RenderGraphTextureDesc& GetDesc() const { return _desc; }
+	private:
+		RenderGraphTextureDesc _desc;
 	};
 
 	class ImportedRenderTarget : public RenderGraphTexture
 	{
 	public:
 		ImportedRenderTarget(const char* name, const RenderGraphTextureDesc& desc, TRefCountPtr<rhi::Texture>& texture)
-			: RenderGraphTexture(name)
-			, _desc(desc)
-			, _texture(texture)
+			: RenderGraphTexture(name, desc)
 		{}
-		const RenderGraphTextureDesc& GetDesc() const { return _desc; }
-		const TRefCountPtr<rhi::Texture>& GetTexture() const { return _texture; }
 	};
 	using RenderGraphTextureHandle = RenderGraphHandle<RenderGraphTexture>;
 

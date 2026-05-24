@@ -14,7 +14,7 @@ namespace zen
 		RenderGraphRegistry(const RenderGraphRegistry&) = delete;
 		RenderGraphRegistry& operator=(const RenderGraphRegistry&) = delete;
 
-		template<RenderGraphResourceConcept T>
+		template<typename T>
 		const T& GetRenderGraphResource(RenderGraphHandle<T> handle);
 
 		[[nodiscard]] TRefCountPtr<rhi::Texture> GetTexture(RenderGraphTextureHandle handle) const;
@@ -24,7 +24,7 @@ namespace zen
 		RenderGraph& _renderGraph;
 	};
 
-	template<RenderGraphResourceConcept T>
+	template<typename T>
 	inline const T& RenderGraphRegistry::GetRenderGraphResource(RenderGraphHandle<T> handle)
 	{
 		return static_cast<const T&>(GetRenderGraphResource(handle));

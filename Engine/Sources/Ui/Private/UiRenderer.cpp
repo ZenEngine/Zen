@@ -69,7 +69,7 @@ namespace zen
 				// Noop
 			}
 		);
-		//renderGraph.Compile();
+		renderGraph.Compile();
 		//renderGraph.Execute();
 		//PresentWindow();
 	}

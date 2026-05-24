@@ -1,5 +1,4 @@
 #pragma once
-#include "RenderGraphResourceConcepts.h"
 #include <limits>
 #include <cstdint>
 
@@ -38,7 +37,7 @@ namespace zen
 		Index _index{ InvalidIndex };
 	};
 
-	template<RenderGraphResourceConcept T>
+	template<typename T>
 	class RenderGraphHandle : public RenderGraphHandleBase
 	{
 	public:

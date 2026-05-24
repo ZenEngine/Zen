@@ -4,7 +4,6 @@
 #pragma once
 #include "RenderGraphHandle.h"
 #include "RenderGraphPass.h"
-#include "RenderGraphResourceConcepts.h"
 
 #include <ZnRhi/Rhi.h>
 #include <vector>
