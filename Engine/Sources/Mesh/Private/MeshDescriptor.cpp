@@ -2,7 +2,9 @@
 
 #include <ZnCore/AssertionMacros.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 
 namespace zen
 {
@@ -26,6 +28,160 @@ namespace zen
 
             return MeshTriangle{ faceVertex0, faceVertex2, faceVertex1 };
         }
+
+        struct Vec2f { float x{}; float y{}; };
+
+        // (b - a) × (p - a): 正なら p は a→b の左側 (CCW)
+        [[nodiscard]] float EdgeSide2D(Vec2f a, Vec2f b, Vec2f p) noexcept
+        {
+            return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+        }
+
+        // CCW三角形 (a,b,c) に p が含まれるか（境界上を含む）
+        [[nodiscard]] bool IsPointInTriangle2D(Vec2f p, Vec2f a, Vec2f b, Vec2f c) noexcept
+        {
+            return EdgeSide2D(a, b, p) >= 0.0f
+                && EdgeSide2D(b, c, p) >= 0.0f
+                && EdgeSide2D(c, a, p) >= 0.0f;
+        }
+
+        // ポリゴンの法線を Newell 法で計算 (正規化しない)
+        [[nodiscard]] Vector3f ComputePolygonNormal(std::span<const MeshPointId> faceVertexPoints, const std::vector<Vector3f>& positions) noexcept
+        {
+            float nx = 0.0f, ny = 0.0f, nz = 0.0f;
+            const size_t n = faceVertexPoints.size();
+            for (size_t i = 0; i < n; ++i)
+            {
+                const Vector3f& curr = positions[faceVertexPoints[i].GetValue()];
+                const Vector3f& next = positions[faceVertexPoints[(i + 1) % n].GetValue()];
+                nx += (curr.GetY() - next.GetY()) * (curr.GetZ() + next.GetZ());
+                ny += (curr.GetZ() - next.GetZ()) * (curr.GetX() + next.GetX());
+                nz += (curr.GetX() - next.GetX()) * (curr.GetY() + next.GetY());
+            }
+            return Vector3f{ nx, ny, nz };
+        }
+
+        // 3D位置をポリゴン法線の支配軸で 2D に投影。CCW になるよう軸を選ぶ
+        [[nodiscard]] Vec2f ProjectTo2D(const Vector3f& p, const Vector3f& normal) noexcept
+        {
+            const float ax = std::abs(normal.GetX());
+            const float ay = std::abs(normal.GetY());
+            const float az = std::abs(normal.GetZ());
+
+            if (ax >= ay && ax >= az)
+                return normal.GetX() > 0.0f ? Vec2f{ p.GetY(), p.GetZ() } : Vec2f{ p.GetZ(), p.GetY() };
+            if (ay >= ax && ay >= az)
+                return normal.GetY() > 0.0f ? Vec2f{ p.GetZ(), p.GetX() } : Vec2f{ p.GetX(), p.GetZ() };
+
+            return normal.GetZ() > 0.0f ? Vec2f{ p.GetX(), p.GetY() } : Vec2f{ p.GetY(), p.GetX() };
+        }
+
+        // Earcut 三角化: CCW ポリゴンを前提とし、vertex 1 を起点に処理することで
+        // 凸ポリゴンの出力が fan と同一になる
+        void EarcutPolygon(
+            std::span<const MeshPointId> faceVertexPoints,
+            const std::vector<Vector3f>& positions,
+            uint32_t firstFaceVertexIndex,
+            std::vector<MeshTriangle>& outTriangles,
+            MeshWindingOrder winding)
+        {
+            const size_t n = faceVertexPoints.size();
+            if (n < 3)
+                return;
+
+            // 投影に使う法線
+            const Vector3f normal = ComputePolygonNormal(faceVertexPoints, positions);
+
+            // 2D 座標と faceVertex ID の対応リストを構築
+            struct EarcutVertex { Vec2f pos{}; MeshFaceVertexId fvId{}; };
+            std::vector<EarcutVertex> verts(n);
+            for (size_t i = 0; i < n; ++i)
+            {
+                const Vector3f& p = positions[faceVertexPoints[i].GetValue()];
+                verts[i].pos = ProjectTo2D(p, normal);
+                verts[i].fvId = MeshFaceVertexId{ firstFaceVertexIndex + static_cast<uint32_t>(i) };
+            }
+
+            // 符号付き面積を確認。負なら頂点順を反転して CCW に統一する
+            float area = 0.0f;
+            for (size_t i = 0; i < n; ++i)
+            {
+                const Vec2f& a = verts[i].pos;
+                const Vec2f& b = verts[(i + 1) % n].pos;
+                area += a.x * b.y - b.x * a.y;
+            }
+            if (area < 0.0f)
+                std::reverse(verts.begin(), verts.end());
+
+            // 三角形はそのまま出力
+            if (n == 3)
+            {
+                outTriangles.push_back(MakeDescriptorTriangle(verts[0].fvId, verts[1].fvId, verts[2].fvId, winding));
+                return;
+            }
+
+            // Earcut: prev/next の双方向リスト
+            std::vector<size_t> prev(n), next(n);
+            for (size_t i = 0; i < n; ++i)
+            {
+                prev[i] = (i + n - 1) % n;
+                next[i] = (i + 1) % n;
+            }
+
+            size_t remaining = n;
+            size_t i = 1; // vertex 1 から始めることで凸ポリゴンの出力が fan と一致する
+            size_t failCount = 0;
+
+            while (remaining > 3 && failCount < remaining)
+            {
+                const Vec2f& pv = verts[prev[i]].pos;
+                const Vec2f& cv = verts[i].pos;
+                const Vec2f& nv = verts[next[i]].pos;
+
+                // 凸頂点かどうか (CCW: cross > 0)
+                const float cross = EdgeSide2D(pv, cv, nv);
+                bool isEar = (cross > 0.0f);
+
+                if (isEar)
+                {
+                    // prev と next 以外の頂点が三角形内にないか確認
+                    size_t j = next[next[i]];
+                    while (j != prev[i])
+                    {
+                        if (IsPointInTriangle2D(verts[j].pos, pv, cv, nv))
+                        {
+                            isEar = false;
+                            break;
+                        }
+                        j = next[j];
+                    }
+                }
+
+                if (isEar)
+                {
+                    outTriangles.push_back(MakeDescriptorTriangle(verts[prev[i]].fvId, verts[i].fvId, verts[next[i]].fvId, winding));
+                    next[prev[i]] = next[i];
+                    prev[next[i]] = prev[i];
+                    i = next[i];
+                    --remaining;
+                    failCount = 0;
+                }
+                else
+                {
+                    i = next[i];
+                    ++failCount;
+                }
+            }
+
+            // 残った三角形を出力
+            if (remaining == 3)
+            {
+                const size_t a = i;
+                const size_t b = next[a];
+                const size_t c = next[b];
+                outTriangles.push_back(MakeDescriptorTriangle(verts[a].fvId, verts[b].fvId, verts[c].fvId, winding));
+            }
+        }
     }
 
     void MeshDescriptor::Clear()
@@ -34,7 +190,9 @@ namespace zen
         _faceVertexPoints.clear();
         _polygons.clear();
         _edges.clear();
+        _edgeConnectivity.clear();
         _faceVertexRefsByEdge.clear();
+        _polygonRefsByEdge.clear();
         _polygonGroups.clear();
         _pointConnectivity.clear();
         _faceVertexRefsByPoint.clear();
@@ -145,14 +303,9 @@ namespace zen
             if (polygon.faceVertexCount < 3)
                 continue;
 
-            MeshFaceVertexId firstFaceVertex = polygon.firstFaceVertex;
-            for (uint32_t localFaceVertexIndex = 1; localFaceVertexIndex + 1 < polygon.faceVertexCount; ++localFaceVertexIndex)
-            {
-                MeshFaceVertexId faceVertex1{ firstFaceVertex.GetValue() + localFaceVertexIndex };
-                MeshFaceVertexId faceVertex2{ firstFaceVertex.GetValue() + localFaceVertexIndex + 1 };
-
-                outTriangles.push_back(MakeDescriptorTriangle(firstFaceVertex, faceVertex1, faceVertex2, winding));
-            }
+            const uint32_t firstFV = polygon.firstFaceVertex.GetValue();
+            const std::span<const MeshPointId> fvPoints{ _faceVertexPoints.data() + firstFV, polygon.faceVertexCount };
+            EarcutPolygon(fvPoints, _pointPositions, firstFV, outTriangles, winding);
         }
     }
 

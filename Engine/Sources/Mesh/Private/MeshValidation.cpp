@@ -101,11 +101,26 @@ namespace zen
                 AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidEdge, elementIndex, "Edge references an invalid point.");
             }
 
-            if (edge.firstConnectedFaceVertex + edge.connectedFaceVertexCount > _faceVertexRefsByEdge.size())
+            if (edgeIndex < _edgeConnectivity.size())
             {
-                isValid = false;
-                AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidEdge, elementIndex, "Edge connected-faceVertex range is outside the edge reference array.");
+                const MeshEdgeConnectivity& conn = _edgeConnectivity[edgeIndex];
+                if (conn.firstFaceVertex + conn.faceVertexCount > _faceVertexRefsByEdge.size())
+                {
+                    isValid = false;
+                    AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidEdge, elementIndex, "Edge connected-faceVertex range is outside the edge reference array.");
+                }
+                if (conn.firstPolygon + conn.polygonCount > _polygonRefsByEdge.size())
+                {
+                    isValid = false;
+                    AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidEdge, elementIndex, "Edge connected-polygon range is outside the polygon reference array.");
+                }
             }
+        }
+
+        if (_edges.size() != _edgeConnectivity.size())
+        {
+            isValid = false;
+            AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidConnectivity, kInvalidMeshElementIndex, "Edge connectivity count does not match edge count.");
         }
 
         if (_pointConnectivity.size() != _pointPositions.size())
