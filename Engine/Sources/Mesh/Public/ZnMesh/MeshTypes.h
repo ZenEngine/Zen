@@ -118,6 +118,18 @@ namespace zen
         Clockwise
     };
 
+    /**
+     * ジオメトリから faceVertex 法線を作るときの設定です。
+     *
+     * smoothingGroup が両方の polygon に設定されている場合は、そのビットが重なる edge だけを平滑化します。
+     * どちらか片方でも 0 の場合は、面法線同士の角度がしきい値以内なら平滑化します。
+     */
+    struct MeshNormalGenerationOptions final
+    {
+        float creaseAngleThresholdRadians{ 0.5235987756f };
+        bool useSmoothingGroups{ true };
+    };
+
     /** 検証結果の重要度です。 */
     enum class MeshValidationSeverity : uint8_t
     {

@@ -78,16 +78,16 @@ namespace zen
          */
         void RebuildConnectivity();
 
-        /** 各 polygon を fan 方式で三角形化し、outTriangles に追加します。 */
+        /** 各 polygon を earcut で三角形化し、outTriangles に追加します。縮退ポリゴンは fan にフォールバックします。 */
         void AppendTriangles(std::vector<MeshTriangle>& outTriangles, MeshWindingOrder winding = MeshWindingOrder::CounterClockwise) const;
 
-        /** faceVertex 空間の三角形リストを fan 方式で構築します。 */
+        /** faceVertex 空間の三角形リストを earcut で構築します。 */
         [[nodiscard]] std::vector<MeshTriangle> BuildTriangles(MeshWindingOrder winding = MeshWindingOrder::CounterClockwise) const;
 
-        /** fan 方式で三角形化した faceVertex ID を index buffer として追加します。 */
+        /** earcut で三角形化した faceVertex ID を index buffer として追加します。 */
         void AppendTriangleFaceVertexIndices(std::vector<MeshFaceVertexId>& outIndices, MeshWindingOrder winding = MeshWindingOrder::CounterClockwise) const;
 
-        /** fan 方式で三角形化した faceVertex index buffer を構築します。 */
+        /** earcut で三角形化した faceVertex index buffer を構築します。 */
         [[nodiscard]] std::vector<MeshFaceVertexId> BuildTriangleFaceVertexIndexBuffer(MeshWindingOrder winding = MeshWindingOrder::CounterClockwise) const;
 
         /** 要素範囲、派生接続情報、要求された属性の整合性を検証します。 */
@@ -112,6 +112,9 @@ namespace zen
         [[nodiscard]] std::span<const MeshEdge> GetEdges() const;
 
         [[nodiscard]] std::span<const MeshPolygonGroup> GetPolygonGroups() const noexcept { return std::span<const MeshPolygonGroup>{ _polygonGroups.data(), _polygonGroups.size() }; }
+
+        /** point ごとの派生接続情報を返します。必要なら再構築します。 */
+        [[nodiscard]] std::span<const MeshPointConnectivity> GetPointConnectivity() const;
 
         /** faceVertex が参照している point を返します。 */
         [[nodiscard]] MeshPointId GetFaceVertexPoint(MeshFaceVertexId faceVertex) const noexcept;
@@ -185,17 +188,20 @@ namespace zen
         [[nodiscard]] const MeshPointAttributes& PointAttributes() const noexcept { return _pointAttributes; }
 
         /**
+         * 各 polygon の面法線をジオメトリから計算して返します。
+         *
+         * 返される配列は polygon ID と同じ順番です。縮退 polygon には安定したフォールバック法線を返します。
+         */
+        [[nodiscard]] std::vector<Vector3f> ComputePolygonNormals() const;
+
+        /**
          * ジオメトリから faceVertex 法線を計算して設定します。
          *
-         * 各 faceVertex に、スムージンググループと角度閾値に基づいて隣接ポリゴン法線を
-         * 加重平均した法線を設定します。すでに設定済みの法線は上書きされます。
-         *
-         * スムージンググループが設定されている場合はビットマスクが優先され、
-         * 一方または両方が 0 の場合は creaseAngleThresholdRadians による角度判定にフォールバックします。
-         *
-         * @param creaseAngleThresholdRadians この角度以内の隣接ポリゴンを平滑化します (デフォルト: 約 30 度)。
+         * 各 faceVertex では、その point まわりで soft edge を通って到達できる polygon fan だけを平均します。
+         * そのため、同じ point を共有していても edge で接続していない別パーツの法線は混ざりません。
+         * すでに設定済みの法線は上書きされます。
          */
-        void ComputeFaceVertexNormals(float creaseAngleThresholdRadians = 0.5236f);
+        void ComputeFaceVertexNormals(const MeshNormalGenerationOptions& options = {});
 
     private:
         void InvalidateConnectivity();

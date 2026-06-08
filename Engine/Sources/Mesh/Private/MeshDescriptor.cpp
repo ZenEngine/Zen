@@ -29,6 +29,29 @@ namespace zen
             return MeshTriangle{ faceVertex0, faceVertex2, faceVertex1 };
         }
 
+        void PushDescriptorTriangle(std::vector<MeshTriangle>& outTriangles, MeshFaceVertexId faceVertex0, MeshFaceVertexId faceVertex1, MeshFaceVertexId faceVertex2, MeshWindingOrder winding)
+        {
+            MeshFaceVertexId vertices[3]{ faceVertex0, faceVertex1, faceVertex2 };
+            uint32_t first = 0;
+            if (vertices[1].GetValue() < vertices[first].GetValue())
+                first = 1;
+            if (vertices[2].GetValue() < vertices[first].GetValue())
+                first = 2;
+
+            outTriangles.push_back(MakeDescriptorTriangle(vertices[first], vertices[(first + 1) % 3], vertices[(first + 2) % 3], winding));
+        }
+
+        void AppendFanTriangles(uint32_t firstFaceVertexIndex, uint32_t faceVertexCount, std::vector<MeshTriangle>& outTriangles, MeshWindingOrder winding)
+        {
+            MeshFaceVertexId firstFaceVertex{ firstFaceVertexIndex };
+            for (uint32_t localFaceVertexIndex = 1; localFaceVertexIndex + 1 < faceVertexCount; ++localFaceVertexIndex)
+            {
+                MeshFaceVertexId faceVertex1{ firstFaceVertexIndex + localFaceVertexIndex };
+                MeshFaceVertexId faceVertex2{ firstFaceVertexIndex + localFaceVertexIndex + 1 };
+                outTriangles.push_back(MakeDescriptorTriangle(firstFaceVertex, faceVertex1, faceVertex2, winding));
+            }
+        }
+
         struct Vec2f { float x{}; float y{}; };
 
         // (b - a) × (p - a): 正なら p は a→b の左側 (CCW)
@@ -116,7 +139,7 @@ namespace zen
             // 三角形はそのまま出力
             if (n == 3)
             {
-                outTriangles.push_back(MakeDescriptorTriangle(verts[0].fvId, verts[1].fvId, verts[2].fvId, winding));
+                PushDescriptorTriangle(outTriangles, verts[0].fvId, verts[1].fvId, verts[2].fvId, winding);
                 return;
             }
 
@@ -159,7 +182,7 @@ namespace zen
 
                 if (isEar)
                 {
-                    outTriangles.push_back(MakeDescriptorTriangle(verts[prev[i]].fvId, verts[i].fvId, verts[next[i]].fvId, winding));
+                    PushDescriptorTriangle(outTriangles, verts[prev[i]].fvId, verts[i].fvId, verts[next[i]].fvId, winding);
                     next[prev[i]] = next[i];
                     prev[next[i]] = prev[i];
                     i = next[i];
@@ -179,7 +202,7 @@ namespace zen
                 const size_t a = i;
                 const size_t b = next[a];
                 const size_t c = next[b];
-                outTriangles.push_back(MakeDescriptorTriangle(verts[a].fvId, verts[b].fvId, verts[c].fvId, winding));
+                PushDescriptorTriangle(outTriangles, verts[a].fvId, verts[b].fvId, verts[c].fvId, winding);
             }
         }
     }
@@ -305,7 +328,13 @@ namespace zen
 
             const uint32_t firstFV = polygon.firstFaceVertex.GetValue();
             const std::span<const MeshPointId> fvPoints{ _faceVertexPoints.data() + firstFV, polygon.faceVertexCount };
+            const size_t triangleCountBefore = outTriangles.size();
             EarcutPolygon(fvPoints, _pointPositions, firstFV, outTriangles, winding);
+            if (outTriangles.size() != triangleCountBefore + polygon.faceVertexCount - 2)
+            {
+                outTriangles.resize(triangleCountBefore);
+                AppendFanTriangles(firstFV, polygon.faceVertexCount, outTriangles, winding);
+            }
         }
     }
 

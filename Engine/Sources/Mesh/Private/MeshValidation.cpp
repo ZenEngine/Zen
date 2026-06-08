@@ -29,6 +29,12 @@ namespace zen
             issue.message = message;
             issues->push_back(issue);
         }
+
+        template<typename T>
+        [[nodiscard]] bool IsCompleteFaceVertexChannel(const MeshAttributeChannel<T>& channel, size_t faceVertexCount) noexcept
+        {
+            return channel.Size() == faceVertexCount && channel.IsComplete();
+        }
     }
 
     bool MeshDescriptor::Validate(std::vector<MeshValidationIssue>* outIssues, const MeshValidationOptions& options) const
@@ -139,16 +145,16 @@ namespace zen
             }
         }
 
-        if (options.requireFaceVertexNormals && !_faceVertexAttributes.normals.IsComplete())
+        if (options.requireFaceVertexNormals && !IsCompleteFaceVertexChannel(_faceVertexAttributes.normals, _faceVertexPoints.size()))
         {
             isValid = false;
-            AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::MissingRequiredAttribute, kInvalidMeshElementIndex, "FaceVertex normal channel is incomplete.");
+            AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::MissingRequiredAttribute, kInvalidMeshElementIndex, "FaceVertex normal channel is incomplete or has mismatched size.");
         }
 
-        if (options.requireTexCoord0 && !_faceVertexAttributes.texCoords[0].IsComplete())
+        if (options.requireTexCoord0 && !IsCompleteFaceVertexChannel(_faceVertexAttributes.texCoords[0], _faceVertexPoints.size()))
         {
             isValid = false;
-            AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::MissingRequiredAttribute, kInvalidMeshElementIndex, "TexCoord0 channel is incomplete.");
+            AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::MissingRequiredAttribute, kInvalidMeshElementIndex, "TexCoord0 channel is incomplete or has mismatched size.");
         }
 
         return isValid;
