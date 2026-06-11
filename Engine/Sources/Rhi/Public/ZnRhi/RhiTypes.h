@@ -1,0 +1,546 @@
+#pragma once
+#include <ZnCore/Misc/EnumBitFlags.h>
+#include <ZnCore/Math/Color.h>
+#include <span>
+#include <cstdint>
+#include <cstddef>
+
+/**
+* RHIのバックエンド非依存な型定義。
+*
+* 設計方針:
+* - リソースは不透明ハンドル(index + generation)。参照カウントや仮想クラスは持たない。
+* - バインディングはbindless一本。SRV/UAVはグローバルディスクリプタヒープのインデックス、
+*   定数はルート定数(プッシュ定数)とGPU仮想アドレスで渡す。
+* - バリアはリソース非紐付けのグローバルバリア。レイアウト遷移が必要なテクスチャだけTextureBarrierを使う。
+* - RHIはリソースステートを追跡しない。before/afterは呼び出し側(RenderGraph)の責任。
+* - Device変更系API(Create/Destroy/Submit/フレーム制御)は単一スレッド前提。並列化するのはコマンド記録のみ。
+*/
+namespace zen::rhi
+{
+	//----------------------------------------------------------------------
+	// 定数
+	//----------------------------------------------------------------------
+
+	inline constexpr uint32_t MaxColorAttachments = 8;
+	/** ルート定数の最大サイズ(DWORD単位)。全PSOで共通の固定値。 */
+	inline constexpr uint32_t MaxPushConstantDwords = 32;
+	/** CPUが先行できる最大フレーム数。トランジェントアロケータのリング数。 */
+	inline constexpr uint32_t MaxFramesInFlight = 3;
+
+	inline constexpr uint32_t InvalidBindlessIndex = 0xFFFFFFFFu;
+	inline constexpr uint64_t BeginningOfGPUTime = 1;
+
+	/** GPU仮想アドレス。バッファはディスクリプタを介さずこれで参照する。 */
+	using GpuVA = uint64_t;
+
+	//----------------------------------------------------------------------
+	// ハンドル
+	//----------------------------------------------------------------------
+
+	/**
+	* リソースを指す不透明ハンドル。
+	* indexはDevice内部プールのスロット番号、generationはuse-after-free検出用。
+	*/
+	template<typename Tag>
+	struct THandle final
+	{
+		uint32_t index{ 0xFFFFFFFFu };
+		uint32_t generation{ 0 };
+
+		[[nodiscard]] constexpr bool IsValid() const noexcept { return index != 0xFFFFFFFFu; }
+		[[nodiscard]] constexpr bool operator==(const THandle&) const noexcept = default;
+	};
+
+	using TextureHandle = THandle<struct TextureHandleTag>;
+	using BufferHandle = THandle<struct BufferHandleTag>;
+	using PipelineHandle = THandle<struct PipelineHandleTag>;
+
+	//----------------------------------------------------------------------
+	// 基本enum
+	//----------------------------------------------------------------------
+
+	enum class CommandQueueType : uint8_t
+	{
+		Graphics = 0,
+		Compute,
+		Copy,
+
+		Count
+	};
+
+	enum class ValidationLevel : uint8_t
+	{
+		Full,
+		Disabled
+	};
+
+	enum class ResultCode : uint32_t
+	{
+		Success = 0,
+		Failure,
+		InvalidArgument,
+		OutOfMemory,
+		NotImplemented,
+		InvalidOperation,
+		/** 機能フロア(SM6.6 / ResourceBindingTier3 / EnhancedBarriers)を満たさないハードウェア。 */
+		UnsupportedHardware
+	};
+
+	enum class TextureFormat : uint8_t
+	{
+		Undefined = 0,
+		R8_Unorm,
+		R8_Uint,
+		R8_Sint,
+		R16_Uint,
+		R16_Sint,
+		R16_Float,
+		R8G8_Unorm,
+		R8G8_Uint,
+		R32_Uint,
+		R32_Sint,
+		R32_Float,
+		R16G16_Uint,
+		R16G16_Sint,
+		R16G16_Float,
+		R8G8B8A8_Unorm,
+		R8G8B8A8_Uint,
+		R8G8B8A8_Snorm,
+		B8G8R8A8_Unorm,
+		R9G9B9E5_Ufloat,
+		R10G10B10A2_Unorm,
+		R11G11B10_Float,
+		R16G16B16A16_Float,
+		R32G32_Uint,
+		R32G32_Float,
+		R32G32B32A32_Float,
+
+		// 深度フォーマット。リソースはTypelessで確保され、SRVは対応するカラーフォーマットで作られる。
+		D16_Unorm,
+		D32_Float,
+		D32_Float_S8_Uint,
+
+		Bc1Rgba_Unorm, // DXT1
+		Bc2Rgba_Unorm, // DXT3
+		Bc3Rgba_Unorm, // DXT5
+		Bc4R_Unorm,
+		Bc5Rg_Unorm,
+		Bc6HRgb_Float,
+		Bc7Rgba_Unorm,
+
+		Count
+	};
+
+	[[nodiscard]] constexpr bool IsDepthFormat(TextureFormat format) noexcept
+	{
+		return format == TextureFormat::D16_Unorm
+			|| format == TextureFormat::D32_Float
+			|| format == TextureFormat::D32_Float_S8_Uint;
+	}
+
+	enum class IndexFormat : uint8_t
+	{
+		Uint16 = 0,
+		Uint32
+	};
+
+	enum class PrimitiveTopology : uint8_t
+	{
+		TriangleList = 0,
+		TriangleStrip,
+		LineList,
+		PointList
+	};
+
+	//----------------------------------------------------------------------
+	// バリア
+	//----------------------------------------------------------------------
+
+	/**
+	* AccessとStageを統合したフラグ。
+	* D3D12 Enhanced BarriersのSYNC/ACCESS、Vulkan sync2のSTAGE/ACCESSにほぼ1:1で対応する。
+	*/
+	enum class PipelineAccess : uint32_t
+	{
+		Undefined = 0,
+
+		// Read系
+		Present = 1 << 0,
+		SrvCompute = 1 << 1,
+		SrvPixel = 1 << 2,
+		SrvNonPixel = 1 << 3,
+		CopySrc = 1 << 4,
+		DsvRead = 1 << 5,
+		IndexRead = 1 << 6,
+		IndirectArgs = 1 << 7,
+
+		// Write系
+		Rtv = 1 << 8,
+		CopyDst = 1 << 9,
+		DsvWrite = 1 << 10,
+
+		// ReadWrite系
+		UavCompute = 1 << 11,
+		UavGraphics = 1 << 12,
+	};
+	ZEN_IMPLEMENT_FLAG_OPERATORS(PipelineAccess)
+
+	/**
+	* リソース非紐付けのグローバルバリア。
+	* 「beforeのアクセスがすべて完了してからafterのアクセスを開始する」ことだけを表す。
+	*/
+	struct GlobalBarrier final
+	{
+		PipelineAccess before{ PipelineAccess::Undefined };
+		PipelineAccess after{ PipelineAccess::Undefined };
+	};
+
+	/**
+	* レイアウト遷移を伴うテクスチャ専用バリア。
+	* レイアウトを持つハードウェア(PC)のためのもので、グローバルバリアで表現できないケースにのみ使う。
+	* beforeがUndefinedの場合、内容は破棄される。
+	*/
+	struct TextureBarrier final
+	{
+		TextureHandle texture{};
+		PipelineAccess before{ PipelineAccess::Undefined };
+		PipelineAccess after{ PipelineAccess::Undefined };
+	};
+
+	//----------------------------------------------------------------------
+	// リソースDesc
+	//----------------------------------------------------------------------
+
+	/**
+	* メモリのアクセスクラス。
+	* UMA(コンソール)ではUploadがそのままGPUメモリになり、NUMA(PC)ではシステムメモリ上のアップロードヒープになる。
+	*/
+	enum class MemoryAccess : uint8_t
+	{
+		GpuOnly = 0,
+		Upload,
+		Readback
+	};
+
+	enum class BufferUsage : uint16_t
+	{
+		None = 0,
+		CopySrc = 0x01,
+		CopyDst = 0x02,
+		ShaderResource = 0x04,  /// bindlessのraw SRV(ByteAddressBuffer)を作成する。
+		UnorderedAccess = 0x08, /// bindlessのraw UAV(RWByteAddressBuffer)を作成する。
+		Index = 0x10,
+		Indirect = 0x20,
+		Constant = 0x40,
+	};
+	ZEN_IMPLEMENT_FLAG_OPERATORS(BufferUsage)
+
+	struct BufferDesc final
+	{
+		uint64_t sizeInBytes{ 0 };
+		BufferUsage usage{ BufferUsage::None };
+		MemoryAccess memory{ MemoryAccess::GpuOnly };
+		const char* debugName{ nullptr };
+	};
+
+	enum class TextureUsage : uint8_t
+	{
+		None = 0,
+		ShaderResource = 0x01,
+		RenderTarget = 0x02,
+		UnorderedAccess = 0x04,
+		CopySource = 0x08,
+		CopyDestination = 0x10,
+		DepthStencil = 0x20,
+	};
+	ZEN_IMPLEMENT_FLAG_OPERATORS(TextureUsage)
+
+	enum class TextureDimension : uint8_t
+	{
+		Texture1D = 0,
+		Texture2D,
+		Texture3D
+	};
+
+	struct TextureDesc
+	{
+		uint32_t width{ 1 };
+		uint32_t height{ 1 };
+		uint16_t depthOrArraySize{ 1 };
+		TextureFormat format{ TextureFormat::Undefined };
+		/// テクスチャのミップマップの総数。1の場合はミップマップなし。
+		uint8_t numMipLevels{ 1 };
+		/// テクスチャのサンプル数。1の場合はマルチサンプリングなし。
+		uint8_t numSamples{ 1 };
+
+		TextureDimension dimension{ TextureDimension::Texture2D };
+		TextureUsage usage{ TextureUsage::None };
+		bool srgb{ false };
+
+		// RenderTarget/DepthStencil使用時の最適化クリア値。
+		// このクリア値以外でクリアするとハードウェアによっては遅くなる。
+		float clearColor[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
+		float clearDepth{ 0.0f }; // Reverse-Z前提のデフォルト。
+		uint8_t clearStencil{ 0 };
+
+		static TextureDesc Create2D(uint32_t inWidth, uint32_t inHeight, TextureFormat inFormat, TextureUsage inUsage = TextureUsage::ShaderResource, uint8_t inNumMipLevels = 1, bool inSrgb = false)
+		{
+			TextureDesc desc{};
+			desc.width = inWidth;
+			desc.height = inHeight;
+			desc.format = inFormat;
+			desc.numMipLevels = inNumMipLevels;
+			desc.dimension = TextureDimension::Texture2D;
+			desc.usage = inUsage;
+			desc.srgb = inSrgb;
+			return desc;
+		}
+	};
+
+	struct TextureCreateDesc : public TextureDesc
+	{
+		const char* debugName{ nullptr };
+	};
+
+	/** テクスチャアップロード時にCPU側が用意すべきメモリレイアウト。 */
+	struct TextureUploadLayout final
+	{
+		uint64_t totalBytes{ 0 };
+		uint32_t rowPitchInBytes{ 0 }; /// 256バイトアライン済みの1行のサイズ。
+		uint32_t numRows{ 0 };
+		uint64_t rowSizeInBytes{ 0 };  /// 実データの1行のサイズ(<= rowPitchInBytes)。
+	};
+
+	//----------------------------------------------------------------------
+	// パイプライン
+	//----------------------------------------------------------------------
+
+	enum class CompareOp : uint8_t
+	{
+		Never = 0,
+		Less,
+		Equal,
+		LessEqual,
+		Greater,
+		NotEqual,
+		GreaterEqual,
+		Always
+	};
+
+	enum class CullMode : uint8_t
+	{
+		None = 0,
+		Front,
+		Back
+	};
+
+	enum class BlendFactor : uint8_t
+	{
+		Zero = 0,
+		One,
+		SrcColor,
+		InvSrcColor,
+		SrcAlpha,
+		InvSrcAlpha,
+		DstColor,
+		InvDstColor,
+		DstAlpha,
+		InvDstAlpha
+	};
+
+	enum class BlendOp : uint8_t
+	{
+		Add = 0,
+		Subtract,
+		ReverseSubtract,
+		Min,
+		Max
+	};
+
+	struct RasterDesc final
+	{
+		CullMode cullMode{ CullMode::Back };
+		bool frontCounterClockwise{ false };
+		bool wireframe{ false };
+		int32_t depthBias{ 0 };
+		float depthBiasClamp{ 0.0f };
+		float slopeScaledDepthBias{ 0.0f };
+	};
+
+	struct DepthStencilDesc final
+	{
+		bool depthTestEnable{ false };
+		bool depthWriteEnable{ false };
+		CompareOp depthCompareOp{ CompareOp::Always };
+		// @TODO: ステンシルが必要になったら追加する。
+	};
+
+	struct RenderTargetBlendDesc final
+	{
+		bool blendEnable{ false };
+		BlendFactor srcColor{ BlendFactor::One };
+		BlendFactor dstColor{ BlendFactor::Zero };
+		BlendOp colorOp{ BlendOp::Add };
+		BlendFactor srcAlpha{ BlendFactor::One };
+		BlendFactor dstAlpha{ BlendFactor::Zero };
+		BlendOp alphaOp{ BlendOp::Add };
+		uint8_t writeMask{ 0xF };
+	};
+
+	/**
+	* グラフィックスパイプラインの完全な記述。
+	* InputLayoutは存在しない(vertex pullingが標準)。ルートシグネチャはグローバルに1つだけ。
+	*/
+	struct GraphicsPipelineDesc final
+	{
+		std::span<const std::byte> vertexShader{};
+		std::span<const std::byte> pixelShader{};
+
+		PrimitiveTopology topology{ PrimitiveTopology::TriangleList };
+		RasterDesc raster{};
+		DepthStencilDesc depthStencil{};
+		RenderTargetBlendDesc blend[MaxColorAttachments]{};
+
+		uint32_t numColorTargets{ 0 };
+		TextureFormat colorFormats[MaxColorAttachments]{};
+		bool colorSrgb[MaxColorAttachments]{};
+		TextureFormat depthFormat{ TextureFormat::Undefined };
+		uint8_t numSamples{ 1 };
+
+		const char* debugName{ nullptr };
+	};
+
+	struct ComputePipelineDesc final
+	{
+		std::span<const std::byte> computeShader{};
+		const char* debugName{ nullptr };
+	};
+
+	//----------------------------------------------------------------------
+	// レンダリング(RenderPass/FrameBufferオブジェクトは存在しない)
+	//----------------------------------------------------------------------
+
+	/** LoadOpとStoreOpをまとめたもの。 */
+	enum class RenderTargetAction : uint8_t
+	{
+		DontLoad_DontStore = 0, // 読み込みも書き込みも行わない。GPUが最適化できるようにするためのオプション。
+		Clear_Store,
+		Load_Store,
+		Clear_DontStore,
+		Load_DontStore,
+		Clear_Resolve,
+		Load_Resolve,
+	};
+
+	enum class DepthStencilTargetAction : uint8_t
+	{
+		DontLoad_DontStore = 0,
+		Clear_Store,
+		Load_Store,
+		Clear_DontStore,
+		Load_DontStore,
+	};
+
+	/**
+	* dynamic rendering形式のアタッチメント記述。BeginRenderingに値渡しする。
+	* ビューポート/シザーはアタッチメント全域が自動設定される(必要なら上書きする)。
+	*/
+	struct RenderingInfo final
+	{
+		struct ColorAttachment final
+		{
+			TextureHandle texture{};
+			uint8_t mipLevel{ 0 };
+			RenderTargetAction action{ RenderTargetAction::DontLoad_DontStore };
+			LinearColor clearColor{};
+		};
+
+		struct DepthStencilAttachment final
+		{
+			TextureHandle texture{};
+			DepthStencilTargetAction depthAction{ DepthStencilTargetAction::DontLoad_DontStore };
+			float clearDepth{ 0.0f };
+			uint8_t clearStencil{ 0 };
+		};
+
+		ColorAttachment colorAttachments[MaxColorAttachments]{};
+		uint32_t numColorAttachments{ 0 };
+		DepthStencilAttachment depthStencil{};
+	};
+
+	struct Viewport final
+	{
+		float x{ 0.0f };
+		float y{ 0.0f };
+		float width{ 0.0f };
+		float height{ 0.0f };
+		float minDepth{ 0.0f };
+		float maxDepth{ 1.0f };
+	};
+
+	struct ScissorRect final
+	{
+		int32_t left{ 0 };
+		int32_t top{ 0 };
+		int32_t right{ 0 };
+		int32_t bottom{ 0 };
+	};
+
+	//----------------------------------------------------------------------
+	// 同期
+	//----------------------------------------------------------------------
+
+	/**
+	* Submitが返すGPUタイムラインの一点。
+	* CPU待機(Device::WaitCpu)、GPU間待機(CommandQueue::WaitGpu)の両方に使える。
+	*/
+	struct SyncPoint final
+	{
+		CommandQueueType queue{ CommandQueueType::Graphics };
+		uint64_t fenceValue{ 0 };
+
+		[[nodiscard]] constexpr bool IsValid() const noexcept { return fenceValue != 0; }
+	};
+
+	//----------------------------------------------------------------------
+	// その他
+	//----------------------------------------------------------------------
+
+	/** フレームリング式リニアアロケータからの割り当て。寿命は当該フレームのGPU完了まで。 */
+	struct TransientAllocation final
+	{
+		void* cpuAddress{ nullptr };
+		GpuVA gpuAddress{ 0 };
+	};
+
+	struct SwapChainDesc final
+	{
+		uint32_t width{};
+		uint32_t height{};
+		uint32_t numBackBuffers{ 3 };
+		TextureFormat format{ TextureFormat::B8G8R8A8_Unorm };
+		void* windowHandle{ nullptr };
+	};
+
+	struct DeviceDesc final
+	{
+		ValidationLevel validationLevel{ ValidationLevel::Disabled };
+	};
+
+	/**
+	* ルートシグネチャに焼き込まれている静的サンプラー。
+	* シェーダ側ではs0〜s5に対応する。
+	*/
+	enum class StaticSampler : uint8_t
+	{
+		PointClamp = 0,  // s0
+		PointWrap,       // s1
+		LinearClamp,     // s2
+		LinearWrap,      // s3
+		AnisoClamp,      // s4
+		AnisoWrap,       // s5
+
+		Count
+	};
+}

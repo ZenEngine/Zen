@@ -1,316 +1,352 @@
-#include "DeviceD3D12.h"
-#include "TextureD3D12.h"
-#include "AdapterD3D12.h"
-#include "CommandListD3D12.h"
-#include "FenceD3D12.h"
-#include "SwapChainD3D12.h"
-#include "InstanceD3D12.h"
-#include <dxgi1_6.h>
+#include <ZnRhi/D3D12/DeviceD3D12.h>
+#include <ZnRhi/D3D12/CommandContextD3D12.h>
+#include <ZnRhi/D3D12/SwapChainD3D12.h>
+#include <ZnRhi/Rhi.h>
+#include "ConvertersD3D12.h"
 #include <ZnCore/AssertionMacros.h>
-#include <ZnCore/Containers/InplaceVector.h>
 #include <ZnCore/NarrowCast.h>
+#include <dxgi1_6.h>
+#include <algorithm>
+
+extern "C" { __declspec(dllexport) extern const UINT D3D12SDKVersion = 619; }
+// AgilitySDK.sharpmake.csのAgilitySDKProject.D3D12SDKPathと一致させること。
+extern "C" { __declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\"; }
 
 namespace zen::rhi
 {
 	namespace
 	{
-		inline TextureDimension ToTextureDimension(D3D12_RESOURCE_DIMENSION resourceDimension)
+		constexpr uint8_t NumQueues{ static_cast<uint8_t>(CommandQueueType::Count) };
+		constexpr uint64_t TransientChunkSize{ 16 * 1024 * 1024 };
+
+		void SetDebugName(ID3D12Object* object, const char* name)
 		{
-			ZEN_EXPECTS(resourceDimension != D3D12_RESOURCE_DIMENSION_BUFFER);
-			ZEN_EXPECTS(resourceDimension != D3D12_RESOURCE_DIMENSION_UNKNOWN);
-			switch (resourceDimension)
+			if (!object || !name)
 			{
-			case D3D12_RESOURCE_DIMENSION_TEXTURE1D:
-				return TextureDimension::Texture1D;
-			case D3D12_RESOURCE_DIMENSION_TEXTURE2D:
-				return TextureDimension::Texture2D;
-			case D3D12_RESOURCE_DIMENSION_TEXTURE3D:
-				return TextureDimension::Texture3D;
-			default:
-				return TextureDimension::Texture2D;
+				return;
+			}
+			wchar_t wideName[128];
+			const int written{ ::MultiByteToWideChar(CP_UTF8, 0, name, -1, wideName, 127) };
+			if (written > 0)
+			{
+				wideName[written] = L'\0';
+				object->SetName(wideName);
 			}
 		}
 
-		namespace
+		void EnableBreakOnD3D12Error(ID3D12Device* d3d12Device)
 		{
-			void EnableBreakOnD3D12Error(ID3D12Device* d3d12Device)
-			{
 #if ZEN_BUILD_DEBUG
-				TRefCountPtr<ID3D12InfoQueue> infoQueue{};
-				if (SUCCEEDED(d3d12Device->QueryInterface(infoQueue.GetInitAddress())))
-				{
-					infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, true);
-					infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, true);
-				}
+			TRefCountPtr<ID3D12InfoQueue> infoQueue{};
+			if (SUCCEEDED(d3d12Device->QueryInterface(infoQueue.GetInitAddress())))
+			{
+				infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, true);
+				infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, true);
+			}
+#else
+			(void)d3d12Device;
 #endif
+		}
+
+		/** 機能フロア: SM6.6 / ResourceBindingTier3 / EnhancedBarriers。満たさないハードウェアはサポートしない。 */
+		[[nodiscard]] bool MeetsFeatureFloor(ID3D12Device* device)
+		{
+			D3D12_FEATURE_DATA_SHADER_MODEL shaderModel{ D3D_SHADER_MODEL_6_6 };
+			if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shaderModel, sizeof(shaderModel)))
+				|| shaderModel.HighestShaderModel < D3D_SHADER_MODEL_6_6)
+			{
+				return false;
+			}
+
+			D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
+			if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options)))
+				|| options.ResourceBindingTier < D3D12_RESOURCE_BINDING_TIER_3)
+			{
+				return false;
+			}
+
+			D3D12_FEATURE_DATA_D3D12_OPTIONS12 options12{};
+			if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, &options12, sizeof(options12)))
+				|| !options12.EnhancedBarriersSupported)
+			{
+				return false;
+			}
+
+			return true;
+		}
+
+		[[nodiscard]] constexpr D3D12_RESOURCE_DIMENSION ToD3D12Dimension(TextureDimension dimension)
+		{
+			switch (dimension)
+			{
+			case TextureDimension::Texture1D: return D3D12_RESOURCE_DIMENSION_TEXTURE1D;
+			case TextureDimension::Texture3D: return D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+			case TextureDimension::Texture2D:
+			default:                          return D3D12_RESOURCE_DIMENSION_TEXTURE2D;
 			}
 		}
-	}
 
-	CommandQueueD3D12::CommandQueueD3D12(DeviceD3D12& device, CommandQueueType commandQueueType)
-		: _device{ device }
-		, _commandQueueType{ commandQueueType }
-		, _fence{}
-	{
-	}
-
-	SyncPoint CommandQueueD3D12::SubmitBatch(std::span<CommandContext*> commandContexts)
-	{
-		SubmissionPayloadD3D12 payload{};
-
-		InplaceVector<ID3D12CommandList*, 128> d3d12CommandLists;
-
-		for (CommandContext* const cmdContext : commandContexts)
+		[[nodiscard]] D3D12_STATIC_SAMPLER_DESC MakeStaticSampler(uint32_t shaderRegister, D3D12_FILTER filter, D3D12_TEXTURE_ADDRESS_MODE addressMode)
 		{
-			CommandContextD3D12* const cmdContextD3D12{ ResourceCast(cmdContext) };
-			RecordedContextD3D12 recordedContextD3D12{ cmdContextD3D12->FinalizeForSubmit() };
-
-			// CommandAllocatorは、サブミットしてからGPUが完了するまで返却できないため、
-			// CommandAllocatorをSubmissionPayloadD3D12に登録して、CommandQueueD3D12::ProcessSubmissionQueueで返却します。
-			d3d12CommandLists.push_back(recordedContextD3D12.d3d12CommandList);
-			payload.AddCommandAllocator(recordedContextD3D12.commandAllocator);
-		}
-
-		_commandQueue->ExecuteCommandLists(NarrowCast<uint32_t>(d3d12CommandLists.size()), d3d12CommandLists.data());
-		
-		for (const CommandContext* const cmdContext : commandContexts)
-		{
-			 const CommandContextD3D12* const cmdContextD3D12 = ResourceCast(cmdContext);
-			 if (cmdContextD3D12)
-			 {
-				 // CommandListはすぐにリセットして再利用できるため、CommandAllocatorと異なり、CommandListはサブミット後すぐに返却します。
-				 // 
-				 // ID3D12CommandAllocator::Reset とは異なり、コマンド リストの実行中にID3D12GraphicsCommandList::Reset を呼び出すことができます。
-				 // https://learn.microsoft.com/ja-jp/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-reset
-				 _device.ReturnCommandList(cmdContextD3D12->GetCommandList());
-			 }
-		}
-
-		const uint64_t fenceValue{ Signal() };
-		_inFlightSubmissions.emplace_back(InFlightSubmission
+			return D3D12_STATIC_SAMPLER_DESC
 			{
-				.fenceValue = fenceValue,
-				.payload = std::move(payload)
-			});
-
-		return SyncPoint{ .fenceValue = fenceValue };
-	}
-
-	CommandAllocatorD3D12* CommandQueueD3D12::RentAllocator()
-	{
-		return _allocatorPool.Rent(_device, _commandQueueType);
-	}
-
-	void CommandQueueD3D12::ReturnAllocator(CommandAllocatorD3D12* allocator)
-	{
-		_allocatorPool.Return(allocator);
-	}
-
-	CommandListD3D12* CommandQueueD3D12::RentCommandList()
-	{
-		return _commandListPool.Rent(_device, _commandQueueType);
-	}
-
-	void CommandQueueD3D12::ReturnCommandList(CommandListD3D12* commandList)
-	{
-		_commandListPool.Return(commandList);
-	}
-
-	void CommandQueueD3D12::WaitForFenceValueOnCpu(uint64_t fenceValue)
-	{
-		if (IsFenceComplete(fenceValue))
-		{
-			return;
-		}
-		_fence.SetEventOnCompletionAndWait(fenceValue);
-	}
-
-	bool CommandQueueD3D12::IsFenceComplete(uint64_t fenceValue)
-	{
-		if (fenceValue > _lastCompletedFenceValue)
-		{
-			_lastCompletedFenceValue = (std::max)( _lastCompletedFenceValue,_fence.GetCompletedValue());
-		}
-		return fenceValue <= _lastCompletedFenceValue;
-	}
-
-	void CommandQueueD3D12::ProcessSubmissionQueue()
-	{
-		const uint64_t completedFenceValue{ _fence.GetCompletedValue() };
-
-		while (!_inFlightSubmissions.empty() && _inFlightSubmissions.front().fenceValue <= completedFenceValue)
-		{
-			_inFlightSubmissions.front().payload.Recycle(*this);
-			_inFlightSubmissions.pop_front();
+				.Filter = filter,
+				.AddressU = addressMode,
+				.AddressV = addressMode,
+				.AddressW = addressMode,
+				.MipLODBias = 0.0f,
+				.MaxAnisotropy = (filter == D3D12_FILTER_ANISOTROPIC) ? 16u : 1u,
+				.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
+				.BorderColor = D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK,
+				.MinLOD = 0.0f,
+				.MaxLOD = D3D12_FLOAT32_MAX,
+				.ShaderRegister = shaderRegister,
+				.RegisterSpace = 0,
+				.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL
+			};
 		}
 	}
 
-	uint64_t CommandQueueD3D12::Signal()
-	{
-		const uint64_t fenceValue{ _nextFenceValue++ };
-		_commandQueue->Signal(_fence.GetD3D12Fence(), fenceValue);
-		_lastSubmittedFenceValue = fenceValue;
-		return fenceValue;
-	}
+	//----------------------------------------------------------------------
+	// TransientAllocatorD3D12
+	//----------------------------------------------------------------------
 
-	void CommandQueueD3D12::WaitIdle()
+	TransientAllocation TransientAllocatorD3D12::Allocate(ID3D12Device* device, uint64_t sizeInBytes, uint64_t alignment)
 	{
-		const uint64_t fenceValue{ Signal() };
-		WaitForFenceValueOnCpu(fenceValue);
-	}
+		ZEN_EXPECTS(alignment > 0 && (alignment & (alignment - 1)) == 0);
 
-	ResultCode CommandQueueD3D12::Init()
-	{
-		ID3D12Device* d3d12Device{ _device.GetD3D12Device() };
-
-		const D3D12_COMMAND_QUEUE_DESC d3d12QueueDesc
+		for (; _currentChunk < _chunks.size(); ++_currentChunk)
 		{
-			.Type = ToD3D12CommandListType(_commandQueueType),
-			.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL,
-			.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE,
-			.NodeMask = 0
+			Chunk& chunk{ _chunks[_currentChunk] };
+			const uint64_t alignedOffset{ (chunk.offset + alignment - 1) & ~(alignment - 1) };
+			if (alignedOffset + sizeInBytes <= chunk.size)
+			{
+				chunk.offset = alignedOffset + sizeInBytes;
+				return TransientAllocation
+				{
+					.cpuAddress = chunk.cpuBase + alignedOffset,
+					.gpuAddress = chunk.gpuBase + alignedOffset
+				};
+			}
+		}
+
+		// 新しいチャンクを確保する。
+		const uint64_t chunkSize{ (std::max)(TransientChunkSize, sizeInBytes) };
+
+		const D3D12_HEAP_PROPERTIES heapProps{ .Type = D3D12_HEAP_TYPE_UPLOAD };
+		const D3D12_RESOURCE_DESC bufferDesc
+		{
+			.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
+			.Alignment = 0,
+			.Width = chunkSize,
+			.Height = 1,
+			.DepthOrArraySize = 1,
+			.MipLevels = 1,
+			.Format = DXGI_FORMAT_UNKNOWN,
+			.SampleDesc = {.Count = 1, .Quality = 0 },
+			.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+			.Flags = D3D12_RESOURCE_FLAG_NONE
 		};
 
-		// @TODO : HRESULT
-		HRESULT hr{ d3d12Device->CreateCommandQueue(&d3d12QueueDesc, IID_PPV_ARGS(_commandQueue.GetInitAddress())) };
-		if (FAILED(hr))
-		{
-			return ResultCode::Failure;
-		}
+		Chunk chunk{};
+		const HRESULT hr{ device->CreateCommittedResource(
+			&heapProps,
+			D3D12_HEAP_FLAG_NONE,
+			&bufferDesc,
+			D3D12_RESOURCE_STATE_GENERIC_READ,
+			nullptr,
+			IID_PPV_ARGS(chunk.resource.GetInitAddress())) };
+		ZEN_ASSERT(SUCCEEDED(hr));
 
-		if (!_fence.Init(d3d12Device))
-		{
-			return ResultCode::Failure;
-		}
+		void* mapped{ nullptr };
+		chunk.resource->Map(0, nullptr, &mapped);
+		chunk.cpuBase = static_cast<uint8_t*>(mapped);
+		chunk.gpuBase = chunk.resource->GetGPUVirtualAddress();
+		chunk.size = chunkSize;
+		chunk.offset = sizeInBytes;
+		SetDebugName(chunk.resource.Get(), "TransientAllocatorChunk");
 
-		return ResultCode::Success;
+		_chunks.emplace_back(std::move(chunk));
+		_currentChunk = static_cast<uint32_t>(_chunks.size() - 1);
+
+		Chunk& newChunk{ _chunks.back() };
+		return TransientAllocation
+		{
+			.cpuAddress = newChunk.cpuBase,
+			.gpuAddress = newChunk.gpuBase
+		};
 	}
 
-	DeviceD3D12::DeviceD3D12(AdapterD3D12& adapter)
-		: _adapter{ adapter }
-		, _queues{ { *this, CommandQueueType::Graphics }, { *this, CommandQueueType::Compute }, { *this, CommandQueueType::Copy } }
-		, _rtvDescriptorHeap{ D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 100, 0 }
+	void TransientAllocatorD3D12::Reset()
+	{
+		for (Chunk& chunk : _chunks)
+		{
+			chunk.offset = 0;
+		}
+		_currentChunk = 0;
+	}
+
+	void TransientAllocatorD3D12::ReleaseAll()
+	{
+		_chunks.clear();
+		_currentChunk = 0;
+	}
+
+	//----------------------------------------------------------------------
+	// DeviceD3D12: 生成・初期化
+	//----------------------------------------------------------------------
+
+	DeviceD3D12::DeviceD3D12(TRefCountPtr<IDXGIFactory6> factory, TRefCountPtr<IDXGIAdapter3> adapter)
+		: _factory{ std::move(factory) }
+		, _adapter{ std::move(adapter) }
 	{
 	}
 
 	DeviceD3D12::~DeviceD3D12()
 	{
+		if (!_device)
+		{
+			return;
+		}
 		WaitIdle();
-	}
-
-	TRefCountPtr<SwapChain> DeviceD3D12::CreateSwapChainImpl(const SwapChainDesc& desc)
-	{
-		SwapChainD3D12* swapChain{ new SwapChainD3D12(*this, desc) };
-		if (swapChain->Init() == ResultCode::Success)
+		ProcessDeferredReleases();
+		for (TransientAllocatorD3D12& allocator : _transientAllocators)
 		{
-			return TRefCountPtr<SwapChain>(swapChain, false);
+			allocator.ReleaseAll();
 		}
-		swapChain->Release();
-		return nullptr;
 	}
 
-	bool DeviceD3D12::CreateGraphicsPipeline(std::span<std::byte> vertexShaderIR, std::span<std::byte> pixelShaderIR, const RasterDesc& desc, Pipeline** pipeline)
+	ResultCode DeviceD3D12::Init(const DeviceDesc& desc)
 	{
-		D3D12_ROOT_SIGNATURE_DESC rootDesc
-		{
-		};
-		// D3D12SerializeRootSignature
-		//_device->CreateRootSignature();
-		//D3D12_GRAPHICS_PIPELINE_STATE_DESC desc
-		//{
-
-		//};
-		//_device->CreateGraphicsPipelineState();
-		return false;
-	}
-
-	CommandContext DeviceD3D12::RentCommandContext(CommandQueueType queueType)
-	{
-		return{};
-	}
-
-	CommandAllocatorD3D12* DeviceD3D12::RentCommandAllocator(CommandQueueType queueType)
-	{
-		return GetCommandQueue(queueType).RentAllocator();
-	}
-
-	void DeviceD3D12::ReturnCommandAllocator(CommandAllocatorD3D12* allocator)
-	{
-		GetCommandQueue(allocator->GetCommandQueueType()).ReturnAllocator(allocator);
-	}
-
-	CommandListD3D12* DeviceD3D12::RentCommandList(CommandAllocatorD3D12* allocator)
-	{
-		CommandListD3D12* commandList{ GetCommandQueue(allocator->GetCommandQueueType()).RentCommandList() };
-		commandList->Reset(allocator);
-		return commandList;
-	}
-
-	void DeviceD3D12::ReturnCommandList(CommandListD3D12* commandList)
-	{
-		GetCommandQueue(commandList->GetCommandQueueType()).ReturnCommandList(commandList);
-	}
-
-	TRefCountPtr<TextureD3D12> DeviceD3D12::CreateTextureForSwapChain(ID3D12Resource* swapChainResource)
-	{
-		const D3D12_RESOURCE_DESC resourceDesc{ swapChainResource->GetDesc() };
-		const TextureDesc textureDesc
-		{
-			.width = static_cast<uint32_t>(resourceDesc.Width),
-			.height = resourceDesc.Height,
-			.depthOrArraySize = resourceDesc.DepthOrArraySize,
-			// @TODO: Formatの変換
-			.format = TextureFormat::B8G8R8A8_Unorm,
-			.numMipLevels = static_cast<uint8_t>(resourceDesc.MipLevels),
-			.numSamples = static_cast<uint8_t>(resourceDesc.SampleDesc.Count),
-			.dimension = ToTextureDimension(resourceDesc.Dimension),
-		};
-
-		TRefCountPtr<TextureD3D12> newTexture{ CreateTextureD3D12(textureDesc) };
-		if (newTexture->InitAsSwapChainTexture(swapChainResource) != ResultCode::Success)
-		{
-			return nullptr;
-		}
-
-		return newTexture;
-	}
-
-	TRefCountPtr<TextureD3D12> DeviceD3D12::CreateTextureD3D12(const TextureDesc& desc)
-	{
-		return TRefCountPtr<TextureD3D12>{ new TextureD3D12(*this, desc), false };
-	}
-
-	ResultCode DeviceD3D12::Init()
-	{
-		// @TODO: FeatureLevelは12_2を指定しているが、12_1や11_0などもサポートする必要がある。
-		TRefCountPtr<ID3D12Device> device;
-		HRESULT hr{ D3D12CreateDevice(_adapter.GetAdapter(), D3D_FEATURE_LEVEL_12_2, IID_PPV_ARGS(device.GetInitAddress())) };
-		if (FAILED(hr))
+		TRefCountPtr<ID3D12Device> device{};
+		if (FAILED(D3D12CreateDevice(_adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(device.GetInitAddress()))))
 		{
 			return ResultCode::Failure;
 		}
 
-		hr = device->QueryInterface(IID_PPV_ARGS(_device.GetInitAddress()));
-		
-		if (FAILED(hr))
+		if (!MeetsFeatureFloor(device.Get()))
+		{
+			return ResultCode::UnsupportedHardware;
+		}
+
+		if (FAILED(device->QueryInterface(IID_PPV_ARGS(_device.GetInitAddress()))))
 		{
 			return ResultCode::Failure;
 		}
 
-		if (_adapter.GetInstance().GetValidationLevel() != ValidationLevel::Disabled)
+		if (desc.validationLevel != ValidationLevel::Disabled)
 		{
 			EnableBreakOnD3D12Error(_device.Get());
 		}
 
-		for (CommandQueueD3D12& queue : _queues)
+		for (uint8_t i{ 0 }; i < NumQueues; ++i)
 		{
-			if (ResultCode resultCode{ queue.Init() }; resultCode != ResultCode::Success)
+			_queues[i] = std::make_unique<CommandQueueD3D12>(*this, static_cast<CommandQueueType>(i));
+			if (const ResultCode result{ _queues[i]->Init() }; result != ResultCode::Success)
 			{
-				return resultCode;
+				return result;
 			}
 		}
 
-		if (!_rtvDescriptorHeap.Init(device.Get()))
+		if (!_bindlessResources.Init(_device.Get()) || !_bindlessSamplers.Init(_device.Get()))
+		{
+			return ResultCode::Failure;
+		}
+		_rtvAllocator.Init(_device.Get());
+		_dsvAllocator.Init(_device.Get());
+
+		if (const ResultCode result{ CreateGlobalRootSignature() }; result != ResultCode::Success)
+		{
+			return result;
+		}
+		if (const ResultCode result{ CreateIndirectSignatures() }; result != ResultCode::Success)
+		{
+			return result;
+		}
+
+		return ResultCode::Success;
+	}
+
+	ResultCode DeviceD3D12::CreateGlobalRootSignature()
+	{
+		// グローバルルートシグネチャ。全PSO共通でこれ1つしか存在しない。
+		// [0] ルート定数 32 DWORD (b0)
+		// [1] ルートCBV (b1) : フレーム/ビュー定数
+		// SRV/UAVはResourceDescriptorHeapで直接インデックスするため、ディスクリプタテーブルは存在しない。
+		D3D12_ROOT_PARAMETER1 rootParams[2]{};
+		rootParams[0] = D3D12_ROOT_PARAMETER1
+		{
+			.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+			.Constants = {.ShaderRegister = 0, .RegisterSpace = 0, .Num32BitValues = MaxPushConstantDwords },
+			.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL
+		};
+		rootParams[1] = D3D12_ROOT_PARAMETER1
+		{
+			.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV,
+			.Descriptor = {.ShaderRegister = 1, .RegisterSpace = 0, .Flags = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE },
+			.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL
+		};
+
+		const D3D12_STATIC_SAMPLER_DESC staticSamplers[]
+		{
+			MakeStaticSampler(0, D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_CLAMP),  // PointClamp
+			MakeStaticSampler(1, D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_WRAP),   // PointWrap
+			MakeStaticSampler(2, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_CLAMP), // LinearClamp
+			MakeStaticSampler(3, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_WRAP),  // LinearWrap
+			MakeStaticSampler(4, D3D12_FILTER_ANISOTROPIC, D3D12_TEXTURE_ADDRESS_MODE_CLAMP),        // AnisoClamp
+			MakeStaticSampler(5, D3D12_FILTER_ANISOTROPIC, D3D12_TEXTURE_ADDRESS_MODE_WRAP),         // AnisoWrap
+		};
+		static_assert(std::size(staticSamplers) == static_cast<size_t>(StaticSampler::Count));
+
+		const D3D12_VERSIONED_ROOT_SIGNATURE_DESC versionedDesc
+		{
+			.Version = D3D_ROOT_SIGNATURE_VERSION_1_1,
+			.Desc_1_1 =
+			{
+				.NumParameters = static_cast<UINT>(std::size(rootParams)),
+				.pParameters = rootParams,
+				.NumStaticSamplers = static_cast<UINT>(std::size(staticSamplers)),
+				.pStaticSamplers = staticSamplers,
+				.Flags = D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED
+					| D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED
+			}
+		};
+
+		TRefCountPtr<ID3DBlob> blob{};
+		TRefCountPtr<ID3DBlob> errorBlob{};
+		if (FAILED(D3D12SerializeVersionedRootSignature(&versionedDesc, blob.GetInitAddress(), errorBlob.GetInitAddress())))
+		{
+			return ResultCode::Failure;
+		}
+
+		if (FAILED(_device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(_globalRootSignature.GetInitAddress()))))
+		{
+			return ResultCode::Failure;
+		}
+		SetDebugName(_globalRootSignature.Get(), "GlobalRootSignature");
+
+		return ResultCode::Success;
+	}
+
+	ResultCode DeviceD3D12::CreateIndirectSignatures()
+	{
+		const auto createSignature = [this](D3D12_INDIRECT_ARGUMENT_TYPE argType, uint32_t stride, ID3D12CommandSignature** outSignature) -> bool
+		{
+			const D3D12_INDIRECT_ARGUMENT_DESC argDesc{ .Type = argType };
+			const D3D12_COMMAND_SIGNATURE_DESC desc
+			{
+				.ByteStride = stride,
+				.NumArgumentDescs = 1,
+				.pArgumentDescs = &argDesc,
+				.NodeMask = 0
+			};
+			// 引数がDraw/Dispatchのみのシグネチャはルートシグネチャ不要。
+			return SUCCEEDED(_device->CreateCommandSignature(&desc, nullptr, IID_PPV_ARGS(outSignature)));
+		};
+
+		if (!createSignature(D3D12_INDIRECT_ARGUMENT_TYPE_DRAW, sizeof(D3D12_DRAW_ARGUMENTS), _drawIndirectSignature.GetInitAddress())
+			|| !createSignature(D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, sizeof(D3D12_DRAW_INDEXED_ARGUMENTS), _drawIndexedIndirectSignature.GetInitAddress())
+			|| !createSignature(D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, sizeof(D3D12_DISPATCH_ARGUMENTS), _dispatchIndirectSignature.GetInitAddress()))
 		{
 			return ResultCode::Failure;
 		}
@@ -318,36 +354,762 @@ namespace zen::rhi
 		return ResultCode::Success;
 	}
 
+	//----------------------------------------------------------------------
+	// フレームライフサイクル
+	//----------------------------------------------------------------------
+
+	void DeviceD3D12::BeginFrame()
+	{
+		++_frameCount;
+		_frameRingIndex = static_cast<uint32_t>(_frameCount % MaxFramesInFlight);
+
+		// MaxFramesInFlightフレーム前のGPU完了を待つ(リングのリソースを再利用するため)。
+		for (uint8_t i{ 0 }; i < NumQueues; ++i)
+		{
+			const uint64_t fenceValue{ _frameEndFenceValues[_frameRingIndex][i] };
+			if (fenceValue != 0)
+			{
+				_queues[i]->WaitForFenceValueOnCpu(fenceValue);
+			}
+			_queues[i]->ProcessSubmissions();
+		}
+
+		_transientAllocators[_frameRingIndex].Reset();
+		ProcessDeferredReleases();
+	}
+
+	void DeviceD3D12::EndFrame()
+	{
+		for (uint8_t i{ 0 }; i < NumQueues; ++i)
+		{
+			_frameEndFenceValues[_frameRingIndex][i] = _queues[i]->Signal();
+		}
+	}
+
+	TransientAllocation DeviceD3D12::AllocateTransient(uint64_t sizeInBytes, uint64_t alignment)
+	{
+		return _transientAllocators[_frameRingIndex].Allocate(_device.Get(), sizeInBytes, alignment);
+	}
+
+	//----------------------------------------------------------------------
+	// テクスチャ
+	//----------------------------------------------------------------------
+
+	TextureHandle DeviceD3D12::CreateTexture(const TextureCreateDesc& desc)
+	{
+		const d3d12::FormatMapping& mapping{ d3d12::GetFormatMapping(desc.format) };
+		const bool isDepth{ IsDepthFormat(desc.format) };
+
+		D3D12_RESOURCE_FLAGS flags{ D3D12_RESOURCE_FLAG_NONE };
+		if (EnumContainsFlags(desc.usage, TextureUsage::RenderTarget))
+		{
+			flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+		}
+		if (EnumContainsFlags(desc.usage, TextureUsage::DepthStencil))
+		{
+			flags |= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+			if (!EnumContainsFlags(desc.usage, TextureUsage::ShaderResource))
+			{
+				flags |= D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
+			}
+		}
+		if (EnumContainsFlags(desc.usage, TextureUsage::UnorderedAccess))
+		{
+			flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+		}
+
+		const D3D12_RESOURCE_DESC1 resourceDesc
+		{
+			.Dimension = ToD3D12Dimension(desc.dimension),
+			.Alignment = 0,
+			.Width = desc.width,
+			.Height = desc.height,
+			.DepthOrArraySize = desc.depthOrArraySize,
+			.MipLevels = desc.numMipLevels,
+			.Format = mapping.resource,
+			.SampleDesc = {.Count = desc.numSamples, .Quality = 0 },
+			.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
+			.Flags = flags,
+			.SamplerFeedbackMipRegion = {}
+		};
+
+		D3D12_CLEAR_VALUE clearValue{};
+		const D3D12_CLEAR_VALUE* clearValuePtr{ nullptr };
+		if (isDepth && EnumContainsFlags(desc.usage, TextureUsage::DepthStencil))
+		{
+			clearValue.Format = mapping.rtvOrDsv;
+			clearValue.DepthStencil = { .Depth = desc.clearDepth, .Stencil = desc.clearStencil };
+			clearValuePtr = &clearValue;
+		}
+		else if (EnumContainsFlags(desc.usage, TextureUsage::RenderTarget))
+		{
+			clearValue.Format = d3d12::ToRtvFormat(desc.format, desc.srgb);
+			std::copy(std::begin(desc.clearColor), std::end(desc.clearColor), clearValue.Color);
+			clearValuePtr = &clearValue;
+		}
+
+		// @TODO: Placedリソース + サブアロケータ(TLSF)への移行。RenderGraphのエイリアシング対応と同時に行う。
+		const D3D12_HEAP_PROPERTIES heapProps{ .Type = D3D12_HEAP_TYPE_DEFAULT };
+
+		TRefCountPtr<ID3D12Resource> resource{};
+		const HRESULT hr{ _device->CreateCommittedResource3(
+			&heapProps,
+			D3D12_HEAP_FLAG_NONE,
+			&resourceDesc,
+			D3D12_BARRIER_LAYOUT_UNDEFINED,
+			clearValuePtr,
+			nullptr,
+			0,
+			nullptr,
+			IID_PPV_ARGS(resource.GetInitAddress())) };
+
+		if (FAILED(hr))
+		{
+			return TextureHandle{};
+		}
+		SetDebugName(resource.Get(), desc.debugName);
+
+		const TextureHandle handle{ _textures.Allocate() };
+		TextureSlotD3D12& slot{ _textures.Get(handle) };
+		slot.resource = std::move(resource);
+		slot.desc = desc;
+		CreateTextureViews(slot);
+
+		return handle;
+	}
+
+	void DeviceD3D12::CreateTextureViews(TextureSlotD3D12& slot)
+	{
+		const TextureDesc& desc{ slot.desc };
+		const d3d12::FormatMapping& mapping{ d3d12::GetFormatMapping(desc.format) };
+		const bool isArray{ desc.dimension == TextureDimension::Texture2D && desc.depthOrArraySize > 1 };
+
+		if (EnumContainsFlags(desc.usage, TextureUsage::ShaderResource))
+		{
+			D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc
+			{
+				.Format = d3d12::ToSrvFormat(desc.format, desc.srgb),
+				.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING
+			};
+
+			switch (desc.dimension)
+			{
+			case TextureDimension::Texture1D:
+				srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE1D;
+				srvDesc.Texture1D = { .MostDetailedMip = 0, .MipLevels = desc.numMipLevels, .ResourceMinLODClamp = 0.0f };
+				break;
+			case TextureDimension::Texture3D:
+				srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+				srvDesc.Texture3D = { .MostDetailedMip = 0, .MipLevels = desc.numMipLevels, .ResourceMinLODClamp = 0.0f };
+				break;
+			case TextureDimension::Texture2D:
+			default:
+				if (isArray)
+				{
+					// @TODO: キューブマップ対応(TextureViewDimensionをDescに追加する)。
+					srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+					srvDesc.Texture2DArray =
+					{
+						.MostDetailedMip = 0,
+						.MipLevels = desc.numMipLevels,
+						.FirstArraySlice = 0,
+						.ArraySize = desc.depthOrArraySize,
+						.PlaneSlice = 0,
+						.ResourceMinLODClamp = 0.0f
+					};
+				}
+				else
+				{
+					srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+					srvDesc.Texture2D = { .MostDetailedMip = 0, .MipLevels = desc.numMipLevels, .PlaneSlice = 0, .ResourceMinLODClamp = 0.0f };
+				}
+				break;
+			}
+
+			slot.srvIndex = _bindlessResources.AllocateIndex();
+			_device->CreateShaderResourceView(slot.resource.Get(), &srvDesc, _bindlessResources.GetCpuHandle(slot.srvIndex));
+		}
+
+		if (EnumContainsFlags(desc.usage, TextureUsage::UnorderedAccess))
+		{
+			slot.uavIndices.resize(desc.numMipLevels, InvalidBindlessIndex);
+			for (uint32_t mip{ 0 }; mip < desc.numMipLevels; ++mip)
+			{
+				D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc{ .Format = mapping.srv };
+				switch (desc.dimension)
+				{
+				case TextureDimension::Texture1D:
+					uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE1D;
+					uavDesc.Texture1D = { .MipSlice = mip };
+					break;
+				case TextureDimension::Texture3D:
+					uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
+					uavDesc.Texture3D = { .MipSlice = mip, .FirstWSlice = 0, .WSize = static_cast<UINT>(-1) };
+					break;
+				case TextureDimension::Texture2D:
+				default:
+					if (isArray)
+					{
+						uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+						uavDesc.Texture2DArray = { .MipSlice = mip, .FirstArraySlice = 0, .ArraySize = desc.depthOrArraySize, .PlaneSlice = 0 };
+					}
+					else
+					{
+						uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+						uavDesc.Texture2D = { .MipSlice = mip, .PlaneSlice = 0 };
+					}
+					break;
+				}
+
+				slot.uavIndices[mip] = _bindlessResources.AllocateIndex();
+				_device->CreateUnorderedAccessView(slot.resource.Get(), nullptr, &uavDesc, _bindlessResources.GetCpuHandle(slot.uavIndices[mip]));
+			}
+		}
+
+		if (EnumContainsFlags(desc.usage, TextureUsage::RenderTarget))
+		{
+			slot.rtvs.resize(desc.numMipLevels);
+			for (uint32_t mip{ 0 }; mip < desc.numMipLevels; ++mip)
+			{
+				D3D12_RENDER_TARGET_VIEW_DESC rtvDesc{ .Format = d3d12::ToRtvFormat(desc.format, desc.srgb) };
+				if (isArray)
+				{
+					rtvDesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
+					rtvDesc.Texture2DArray = { .MipSlice = mip, .FirstArraySlice = 0, .ArraySize = desc.depthOrArraySize, .PlaneSlice = 0 };
+				}
+				else
+				{
+					rtvDesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+					rtvDesc.Texture2D = { .MipSlice = mip, .PlaneSlice = 0 };
+				}
+
+				slot.rtvs[mip] = _rtvAllocator.Allocate();
+				_device->CreateRenderTargetView(slot.resource.Get(), &rtvDesc, slot.rtvs[mip].handle);
+			}
+		}
+
+		if (EnumContainsFlags(desc.usage, TextureUsage::DepthStencil))
+		{
+			slot.dsvs.resize(desc.numMipLevels);
+			for (uint32_t mip{ 0 }; mip < desc.numMipLevels; ++mip)
+			{
+				D3D12_DEPTH_STENCIL_VIEW_DESC dsvDesc
+				{
+					.Format = mapping.rtvOrDsv,
+					.ViewDimension = isArray ? D3D12_DSV_DIMENSION_TEXTURE2DARRAY : D3D12_DSV_DIMENSION_TEXTURE2D,
+					.Flags = D3D12_DSV_FLAG_NONE
+				};
+				if (isArray)
+				{
+					dsvDesc.Texture2DArray = { .MipSlice = mip, .FirstArraySlice = 0, .ArraySize = desc.depthOrArraySize };
+				}
+				else
+				{
+					dsvDesc.Texture2D = { .MipSlice = mip };
+				}
+
+				slot.dsvs[mip] = _dsvAllocator.Allocate();
+				_device->CreateDepthStencilView(slot.resource.Get(), &dsvDesc, slot.dsvs[mip].handle);
+			}
+		}
+	}
+
+	void DeviceD3D12::DestroyTexture(TextureHandle handle)
+	{
+		TextureSlotD3D12& slot{ _textures.Get(handle) };
+
+		DeferredRelease entry{};
+		entry.resource = std::move(slot.resource);
+		if (slot.srvIndex != InvalidBindlessIndex)
+		{
+			entry.bindlessIndices.push_back(slot.srvIndex);
+		}
+		for (const uint32_t uavIndex : slot.uavIndices)
+		{
+			entry.bindlessIndices.push_back(uavIndex);
+		}
+		entry.rtvs = std::move(slot.rtvs);
+		entry.dsvs = std::move(slot.dsvs);
+		EnqueueDeferredRelease(std::move(entry));
+
+		_textures.Free(handle);
+	}
+
+	TextureHandle DeviceD3D12::RegisterSwapChainTexture(ID3D12Resource* resource, TextureFormat format)
+	{
+		const D3D12_RESOURCE_DESC resourceDesc{ resource->GetDesc() };
+
+		const TextureHandle handle{ _textures.Allocate() };
+		TextureSlotD3D12& slot{ _textures.Get(handle) };
+		slot.resource = resource;
+		slot.desc.width = static_cast<uint32_t>(resourceDesc.Width);
+		slot.desc.height = resourceDesc.Height;
+		slot.desc.depthOrArraySize = resourceDesc.DepthOrArraySize;
+		slot.desc.format = format;
+		slot.desc.numMipLevels = static_cast<uint8_t>(resourceDesc.MipLevels);
+		slot.desc.numSamples = static_cast<uint8_t>(resourceDesc.SampleDesc.Count);
+		slot.desc.dimension = TextureDimension::Texture2D;
+		slot.desc.usage = TextureUsage::RenderTarget;
+
+		slot.rtvs.resize(1);
+		const D3D12_RENDER_TARGET_VIEW_DESC rtvDesc
+		{
+			.Format = resourceDesc.Format,
+			.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D,
+			.Texture2D = {.MipSlice = 0, .PlaneSlice = 0 }
+		};
+		slot.rtvs[0] = _rtvAllocator.Allocate();
+		_device->CreateRenderTargetView(resource, &rtvDesc, slot.rtvs[0].handle);
+
+		return handle;
+	}
+
+	TextureUploadLayout DeviceD3D12::GetTextureUploadLayout(TextureHandle handle, uint32_t mipLevel) const
+	{
+		const TextureSlotD3D12& slot{ _textures.Get(handle) };
+		const D3D12_RESOURCE_DESC resourceDesc{ slot.resource->GetDesc() };
+
+		D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+		UINT numRows{ 0 };
+		UINT64 rowSizeInBytes{ 0 };
+		UINT64 totalBytes{ 0 };
+		_device->GetCopyableFootprints(&resourceDesc, mipLevel, 1, 0, &footprint, &numRows, &rowSizeInBytes, &totalBytes);
+
+		return TextureUploadLayout
+		{
+			.totalBytes = totalBytes,
+			.rowPitchInBytes = footprint.Footprint.RowPitch,
+			.numRows = numRows,
+			.rowSizeInBytes = rowSizeInBytes
+		};
+	}
+
+	//----------------------------------------------------------------------
+	// バッファ
+	//----------------------------------------------------------------------
+
+	BufferHandle DeviceD3D12::CreateBuffer(const BufferDesc& desc)
+	{
+		D3D12_RESOURCE_FLAGS flags{ D3D12_RESOURCE_FLAG_NONE };
+		if (EnumContainsFlags(desc.usage, BufferUsage::UnorderedAccess))
+		{
+			flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+		}
+
+		// 定数バッファはサイズが256アライン必須。
+		const uint64_t sizeInBytes{ EnumContainsFlags(desc.usage, BufferUsage::Constant)
+			? (desc.sizeInBytes + 255) & ~255ull
+			: desc.sizeInBytes };
+
+		D3D12_HEAP_PROPERTIES heapProps{ .Type = D3D12_HEAP_TYPE_DEFAULT };
+		switch (desc.memory)
+		{
+		case MemoryAccess::Upload:   heapProps.Type = D3D12_HEAP_TYPE_UPLOAD; break;
+		case MemoryAccess::Readback: heapProps.Type = D3D12_HEAP_TYPE_READBACK; break;
+		case MemoryAccess::GpuOnly:
+		default: break;
+		}
+
+		const D3D12_RESOURCE_DESC1 resourceDesc
+		{
+			.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
+			.Alignment = 0,
+			.Width = sizeInBytes,
+			.Height = 1,
+			.DepthOrArraySize = 1,
+			.MipLevels = 1,
+			.Format = DXGI_FORMAT_UNKNOWN,
+			.SampleDesc = {.Count = 1, .Quality = 0 },
+			.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+			.Flags = flags,
+			.SamplerFeedbackMipRegion = {}
+		};
+
+		TRefCountPtr<ID3D12Resource> resource{};
+		const HRESULT hr{ _device->CreateCommittedResource3(
+			&heapProps,
+			D3D12_HEAP_FLAG_NONE,
+			&resourceDesc,
+			D3D12_BARRIER_LAYOUT_UNDEFINED, // バッファにレイアウトはない。
+			nullptr,
+			nullptr,
+			0,
+			nullptr,
+			IID_PPV_ARGS(resource.GetInitAddress())) };
+
+		if (FAILED(hr))
+		{
+			return BufferHandle{};
+		}
+		SetDebugName(resource.Get(), desc.debugName);
+
+		const BufferHandle handle{ _buffers.Allocate() };
+		BufferSlotD3D12& slot{ _buffers.Get(handle) };
+		slot.desc = desc;
+		slot.desc.sizeInBytes = sizeInBytes;
+		slot.gpuAddress = resource->GetGPUVirtualAddress();
+
+		// Upload/Readbackは永続マップする。
+		if (desc.memory != MemoryAccess::GpuOnly)
+		{
+			resource->Map(0, nullptr, &slot.mappedAddress);
+		}
+
+		// raw(ByteAddressBuffer)のbindlessビューを作る。
+		if (EnumContainsFlags(desc.usage, BufferUsage::ShaderResource))
+		{
+			const D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc
+			{
+				.Format = DXGI_FORMAT_R32_TYPELESS,
+				.ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
+				.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+				.Buffer =
+				{
+					.FirstElement = 0,
+					.NumElements = static_cast<UINT>(sizeInBytes / 4),
+					.StructureByteStride = 0,
+					.Flags = D3D12_BUFFER_SRV_FLAG_RAW
+				}
+			};
+			slot.srvIndex = _bindlessResources.AllocateIndex();
+			_device->CreateShaderResourceView(resource.Get(), &srvDesc, _bindlessResources.GetCpuHandle(slot.srvIndex));
+		}
+
+		if (EnumContainsFlags(desc.usage, BufferUsage::UnorderedAccess))
+		{
+			const D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc
+			{
+				.Format = DXGI_FORMAT_R32_TYPELESS,
+				.ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+				.Buffer =
+				{
+					.FirstElement = 0,
+					.NumElements = static_cast<UINT>(sizeInBytes / 4),
+					.StructureByteStride = 0,
+					.CounterOffsetInBytes = 0,
+					.Flags = D3D12_BUFFER_UAV_FLAG_RAW
+				}
+			};
+			slot.uavIndex = _bindlessResources.AllocateIndex();
+			_device->CreateUnorderedAccessView(resource.Get(), nullptr, &uavDesc, _bindlessResources.GetCpuHandle(slot.uavIndex));
+		}
+
+		slot.resource = std::move(resource);
+		return handle;
+	}
+
+	void DeviceD3D12::DestroyBuffer(BufferHandle handle)
+	{
+		BufferSlotD3D12& slot{ _buffers.Get(handle) };
+
+		DeferredRelease entry{};
+		entry.resource = std::move(slot.resource);
+		if (slot.srvIndex != InvalidBindlessIndex)
+		{
+			entry.bindlessIndices.push_back(slot.srvIndex);
+		}
+		if (slot.uavIndex != InvalidBindlessIndex)
+		{
+			entry.bindlessIndices.push_back(slot.uavIndex);
+		}
+		EnqueueDeferredRelease(std::move(entry));
+
+		_buffers.Free(handle);
+	}
+
+	//----------------------------------------------------------------------
+	// パイプライン
+	//----------------------------------------------------------------------
+
+	PipelineHandle DeviceD3D12::CreateGraphicsPipeline(const GraphicsPipelineDesc& desc)
+	{
+		D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDesc{};
+		psoDesc.pRootSignature = _globalRootSignature.Get();
+		psoDesc.VS = { desc.vertexShader.data(), desc.vertexShader.size() };
+		psoDesc.PS = { desc.pixelShader.data(), desc.pixelShader.size() };
+
+		psoDesc.BlendState.AlphaToCoverageEnable = FALSE;
+		psoDesc.BlendState.IndependentBlendEnable = TRUE;
+		for (uint32_t i{ 0 }; i < MaxColorAttachments; ++i)
+		{
+			const RenderTargetBlendDesc& blend{ desc.blend[i] };
+			psoDesc.BlendState.RenderTarget[i] = D3D12_RENDER_TARGET_BLEND_DESC
+			{
+				.BlendEnable = blend.blendEnable,
+				.LogicOpEnable = FALSE,
+				.SrcBlend = d3d12::ToBlend(blend.srcColor),
+				.DestBlend = d3d12::ToBlend(blend.dstColor),
+				.BlendOp = d3d12::ToBlendOp(blend.colorOp),
+				.SrcBlendAlpha = d3d12::ToBlend(blend.srcAlpha),
+				.DestBlendAlpha = d3d12::ToBlend(blend.dstAlpha),
+				.BlendOpAlpha = d3d12::ToBlendOp(blend.alphaOp),
+				.LogicOp = D3D12_LOGIC_OP_NOOP,
+				.RenderTargetWriteMask = blend.writeMask
+			};
+		}
+
+		psoDesc.SampleMask = UINT_MAX;
+
+		psoDesc.RasterizerState = D3D12_RASTERIZER_DESC
+		{
+			.FillMode = desc.raster.wireframe ? D3D12_FILL_MODE_WIREFRAME : D3D12_FILL_MODE_SOLID,
+			.CullMode = d3d12::ToCullMode(desc.raster.cullMode),
+			.FrontCounterClockwise = desc.raster.frontCounterClockwise,
+			.DepthBias = desc.raster.depthBias,
+			.DepthBiasClamp = desc.raster.depthBiasClamp,
+			.SlopeScaledDepthBias = desc.raster.slopeScaledDepthBias,
+			.DepthClipEnable = TRUE,
+			.MultisampleEnable = desc.numSamples > 1,
+			.AntialiasedLineEnable = FALSE,
+			.ForcedSampleCount = 0,
+			.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF
+		};
+
+		psoDesc.DepthStencilState = D3D12_DEPTH_STENCIL_DESC
+		{
+			.DepthEnable = desc.depthStencil.depthTestEnable,
+			.DepthWriteMask = desc.depthStencil.depthWriteEnable ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO,
+			.DepthFunc = d3d12::ToComparisonFunc(desc.depthStencil.depthCompareOp),
+			.StencilEnable = FALSE
+		};
+
+		// InputLayoutは存在しない(vertex pulling)。
+		psoDesc.InputLayout = { nullptr, 0 };
+		psoDesc.IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED;
+		psoDesc.PrimitiveTopologyType = d3d12::ToTopologyType(desc.topology);
+
+		psoDesc.NumRenderTargets = desc.numColorTargets;
+		for (uint32_t i{ 0 }; i < desc.numColorTargets; ++i)
+		{
+			psoDesc.RTVFormats[i] = d3d12::ToRtvFormat(desc.colorFormats[i], desc.colorSrgb[i]);
+		}
+		psoDesc.DSVFormat = (desc.depthFormat != TextureFormat::Undefined)
+			? d3d12::ToDsvFormat(desc.depthFormat)
+			: DXGI_FORMAT_UNKNOWN;
+		psoDesc.SampleDesc = { .Count = desc.numSamples, .Quality = 0 };
+
+		// @TODO: 非同期コンパイルとPipeline Libraryによるディスクキャッシュ。
+		TRefCountPtr<ID3D12PipelineState> pipelineState{};
+		if (FAILED(_device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(pipelineState.GetInitAddress()))))
+		{
+			return PipelineHandle{};
+		}
+		SetDebugName(pipelineState.Get(), desc.debugName);
+
+		const PipelineHandle handle{ _pipelines.Allocate() };
+		PipelineSlotD3D12& slot{ _pipelines.Get(handle) };
+		slot.pipelineState = std::move(pipelineState);
+		slot.topology = d3d12::ToTopology(desc.topology);
+		slot.isCompute = false;
+		return handle;
+	}
+
+	PipelineHandle DeviceD3D12::CreateComputePipeline(const ComputePipelineDesc& desc)
+	{
+		const D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc
+		{
+			.pRootSignature = _globalRootSignature.Get(),
+			.CS = { desc.computeShader.data(), desc.computeShader.size() },
+			.NodeMask = 0,
+			.CachedPSO = {},
+			.Flags = D3D12_PIPELINE_STATE_FLAG_NONE
+		};
+
+		TRefCountPtr<ID3D12PipelineState> pipelineState{};
+		if (FAILED(_device->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(pipelineState.GetInitAddress()))))
+		{
+			return PipelineHandle{};
+		}
+		SetDebugName(pipelineState.Get(), desc.debugName);
+
+		const PipelineHandle handle{ _pipelines.Allocate() };
+		PipelineSlotD3D12& slot{ _pipelines.Get(handle) };
+		slot.pipelineState = std::move(pipelineState);
+		slot.isCompute = true;
+		return handle;
+	}
+
+	void DeviceD3D12::DestroyPipeline(PipelineHandle handle)
+	{
+		PipelineSlotD3D12& slot{ _pipelines.Get(handle) };
+
+		DeferredRelease entry{};
+		entry.pipelineState = std::move(slot.pipelineState);
+		EnqueueDeferredRelease(std::move(entry));
+
+		_pipelines.Free(handle);
+	}
+
+	//----------------------------------------------------------------------
+	// 遅延破棄
+	//----------------------------------------------------------------------
+
+	void DeviceD3D12::EnqueueDeferredRelease(DeferredRelease&& entry)
+	{
+		// 「現時点までに投入されたGPU作業」がすべて完了したら解放できる。
+		for (uint8_t i{ 0 }; i < NumQueues; ++i)
+		{
+			entry.fenceValues[i] = _queues[i]->GetLastSubmittedFenceValue();
+		}
+		_deferredReleases.emplace_back(std::move(entry));
+	}
+
+	void DeviceD3D12::ProcessDeferredReleases()
+	{
+		while (!_deferredReleases.empty())
+		{
+			DeferredRelease& entry{ _deferredReleases.front() };
+
+			bool complete{ true };
+			for (uint8_t i{ 0 }; i < NumQueues && complete; ++i)
+			{
+				complete = _queues[i]->IsFenceComplete(entry.fenceValues[i]);
+			}
+			if (!complete)
+			{
+				break;
+			}
+
+			for (const uint32_t index : entry.bindlessIndices)
+			{
+				_bindlessResources.FreeIndex(index);
+			}
+			for (const CpuDescriptor& rtv : entry.rtvs)
+			{
+				_rtvAllocator.Free(rtv);
+			}
+			for (const CpuDescriptor& dsv : entry.dsvs)
+			{
+				_dsvAllocator.Free(dsv);
+			}
+			_deferredReleases.pop_front();
+		}
+	}
+
+	//----------------------------------------------------------------------
+	// コマンド・同期
+	//----------------------------------------------------------------------
+
+	CommandContextD3D12* DeviceD3D12::AcquireContext(CommandQueueType queueType)
+	{
+		std::vector<CommandContextD3D12*>& pool{ _availableContexts[static_cast<uint8_t>(queueType)] };
+
+		CommandContextD3D12* context{ nullptr };
+		if (!pool.empty())
+		{
+			context = pool.back();
+			pool.pop_back();
+		}
+		else
+		{
+			context = _allContexts.emplace_back(std::make_unique<CommandContextD3D12>(*this, queueType)).get();
+		}
+
+		context->Open(GetQueue(queueType).RentAllocator());
+		return context;
+	}
+
+	void DeviceD3D12::ReturnContext(CommandContextD3D12* context)
+	{
+		_availableContexts[static_cast<uint8_t>(context->GetQueueType())].push_back(context);
+	}
+
+	bool DeviceD3D12::IsComplete(SyncPoint syncPoint)
+	{
+		return GetQueue(syncPoint.queue).IsFenceComplete(syncPoint.fenceValue);
+	}
+
+	void DeviceD3D12::WaitCpu(SyncPoint syncPoint)
+	{
+		GetQueue(syncPoint.queue).WaitForFenceValueOnCpu(syncPoint.fenceValue);
+	}
+
 	void DeviceD3D12::WaitIdle()
 	{
-		for (CommandQueueD3D12& queue : _queues)
+		for (uint8_t i{ 0 }; i < NumQueues; ++i)
 		{
-			queue.WaitIdle();
+			_queues[i]->WaitIdle();
 		}
+		ProcessDeferredReleases();
 	}
 
-	void DeviceD3D12::ProcessSubmissionQueue()
+	std::unique_ptr<SwapChainD3D12> DeviceD3D12::CreateSwapChain(const SwapChainDesc& desc)
 	{
-		for (CommandQueueD3D12& queue : _queues)
+		std::unique_ptr<SwapChainD3D12> swapChain{ std::make_unique<SwapChainD3D12>(*this, desc) };
+		if (swapChain->Init() != ResultCode::Success)
 		{
-			queue.ProcessSubmissionQueue();
+			return nullptr;
 		}
+		return swapChain;
 	}
 
-	CommandAllocatorD3D12::CommandAllocatorD3D12(DeviceD3D12& device, CommandQueueType commandQueueType)
-		: _device{ device }
-		, _commandAllocator{ nullptr }
-		, _commandQueueType{ commandQueueType }
-	{
-		device.GetD3D12Device()->CreateCommandAllocator(ToD3D12CommandListType(commandQueueType), IID_PPV_ARGS(_commandAllocator.GetInitAddress()));
-	}
+	//----------------------------------------------------------------------
+	// デバイス生成
+	//----------------------------------------------------------------------
 
-	void SubmissionPayloadD3D12::Recycle(CommandQueueD3D12& commandQueue)
+	std::unique_ptr<Device> CreateDevice(const DeviceDesc& desc)
 	{
-		for (CommandAllocatorD3D12* allocator : _allocatorsToReturn)
+#if ZEN_BUILD_DEBUG
+		if (desc.validationLevel != ValidationLevel::Disabled)
 		{
-			commandQueue.ReturnAllocator(allocator);
+			TRefCountPtr<ID3D12Debug> debugController{};
+			if (SUCCEEDED(::D3D12GetDebugInterface(IID_PPV_ARGS(debugController.GetInitAddress()))))
+			{
+				debugController->EnableDebugLayer();
+				if (desc.validationLevel == ValidationLevel::Full)
+				{
+					TRefCountPtr<ID3D12Debug1> debugController1{};
+					if (SUCCEEDED(debugController->QueryInterface(IID_PPV_ARGS(debugController1.GetInitAddress()))))
+					{
+						debugController1->SetEnableGPUBasedValidation(true);
+					}
+				}
+			}
 		}
+#endif
+
+		UINT factoryFlags{ 0 };
+#if ZEN_BUILD_DEBUG
+		if (desc.validationLevel != ValidationLevel::Disabled)
+		{
+			factoryFlags |= DXGI_CREATE_FACTORY_DEBUG;
+		}
+#endif
+
+		TRefCountPtr<IDXGIFactory6> factory{};
+		if (FAILED(::CreateDXGIFactory2(factoryFlags, IID_PPV_ARGS(factory.GetInitAddress()))))
+		{
+			return nullptr;
+		}
+
+		// 高性能なものを優先してアダプタを列挙し、機能フロアを満たす最初のデバイスを採用する。
+		TRefCountPtr<IDXGIAdapter1> dxgiAdapter{};
+		for (UINT adapterIndex{ 0 }; SUCCEEDED(factory->EnumAdapterByGpuPreference(
+			adapterIndex,
+			DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+			IID_PPV_ARGS(dxgiAdapter.GetInitAddress())));
+			++adapterIndex)
+		{
+			DXGI_ADAPTER_DESC1 adapterDesc{};
+			dxgiAdapter->GetDesc1(&adapterDesc);
+			if (adapterDesc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
+			{
+				continue;
+			}
+
+			TRefCountPtr<IDXGIAdapter3> adapter3{};
+			if (FAILED(dxgiAdapter->QueryInterface(IID_PPV_ARGS(adapter3.GetInitAddress()))))
+			{
+				continue;
+			}
+
+			std::unique_ptr<DeviceD3D12> device{ std::make_unique<DeviceD3D12>(factory, std::move(adapter3)) };
+			if (device->Init(desc) == ResultCode::Success)
+			{
+				return device;
+			}
+		}
+
+		return nullptr;
 	}
 }
-

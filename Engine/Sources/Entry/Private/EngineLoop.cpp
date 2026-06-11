@@ -15,14 +15,9 @@ namespace zen
 	void EngineLoop::PreInit()
 	{
 		// Rhiの初期化を行う。
-		_instance = rhi::CreateInstance(rhi::ValidationLevel::Full);
-		std::vector<TRefCountPtr<rhi::Adapter>> adapters{ _instance->EnumerateAdapters() };
-		if (!adapters.empty())
-		{
-			_device = _instance->CreateDevice(adapters[0].Get());
-		}
+		_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full });
 
-		UiApplication::Initialize(std::make_shared<UiRenderer>(_device.Get()));
+		UiApplication::Initialize(std::make_shared<UiRenderer>(_device.get()));
 
 		// @TODO Remove
 		std::shared_ptr<UiWindow> uiWindow{ std::make_shared<UiWindow>() };
@@ -32,14 +27,18 @@ namespace zen
 	void EngineLoop::Tick()
 	{
 		// OSのPumpMessageを実行。
+		if (_device)
+		{
+			_device->BeginFrame();
+		}
 
 		// 描画処理を実行。
 		UiApplication::GetInstance()->Tick();
 
+		if (_device)
+		{
+			_device->EndFrame();
+		}
 		++_frameCount;
-
-
-		// EndFrameRenderThread
-		// ここで同期しているっぽい？
 	}
 }

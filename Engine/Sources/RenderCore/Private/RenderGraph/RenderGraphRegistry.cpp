@@ -8,11 +8,11 @@ namespace zen
 		, _pass{ pass }
 	{}
 
-	TRefCountPtr<rhi::Texture> RenderGraphRegistry::GetTexture(RenderGraphTextureHandle handle) const
+	rhi::TextureHandle RenderGraphRegistry::GetTexture(RenderGraphTextureHandle handle) const
 	{
 		// & virtualResource{ GetRenderGraphResource(handle) };
 		// virtualResource.GetTexture(); みたいにして、VirtualResourceから実際のリソースを取得することができるようになるはず。
-		return nullptr;
+		return {};
 	}
 
 	RenderGraphResource& RenderGraphRegistry::GetRenderGraphResource(RenderGraphHandleBase handle) const

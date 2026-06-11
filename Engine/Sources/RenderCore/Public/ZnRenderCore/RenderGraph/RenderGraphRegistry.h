@@ -1,7 +1,7 @@
 #pragma once
 #include "RenderGraphResource.h"
 #include "RenderGraphHandle.h"
-#include <ZnRhi/Rhi.h>
+#include <ZnRhi/RhiTypes.h>
 
 namespace zen
 {
@@ -19,7 +19,7 @@ namespace zen
 		template<typename T>
 		const T& GetRenderGraphResource(RenderGraphHandle<T> handle);
 
-		[[nodiscard]] TRefCountPtr<rhi::Texture> GetTexture(RenderGraphTextureHandle handle) const;
+		[[nodiscard]] rhi::TextureHandle GetTexture(RenderGraphTextureHandle handle) const;
 
 	private:
 		RenderGraphResource& GetRenderGraphResource(RenderGraphHandleBase handle) const;

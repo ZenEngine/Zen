@@ -21,7 +21,6 @@ namespace Zen
             conf.Output = Configuration.OutputType.Lib;
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
-            conf.IncludePrivatePaths.Add(@"[project.SharpmakeCsPath]/Internal");
             conf.AddPublicDependency<CoreProject>(target);
 
         }

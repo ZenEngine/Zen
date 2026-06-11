@@ -1,0 +1,244 @@
+#pragma once
+#include <ZnRhi/RhiTypes.h>
+#include <ZnRhi/HandlePool.h>
+#include <ZnRhi/D3D12/DescriptorAllocatorD3D12.h>
+#include <ZnRhi/D3D12/CommandQueueD3D12.h>
+#include <ZnCore/Memory/RefCountPtr.h>
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <deque>
+#include <memory>
+#include <vector>
+
+namespace zen::rhi
+{
+	class CommandContextD3D12;
+	class SwapChainD3D12;
+
+	/** bindlessヒープの容量。必要になったら引き上げる(上限はTier3の1M)。 */
+	inline constexpr uint32_t BindlessResourceCapacity = 64 * 1024;
+	inline constexpr uint32_t BindlessSamplerCapacity = 256;
+
+	struct TextureSlotD3D12 final
+	{
+		TRefCountPtr<ID3D12Resource> resource{};
+		TextureDesc desc{};
+		uint32_t srvIndex{ InvalidBindlessIndex };
+		std::vector<uint32_t> uavIndices{};   /// ミップごとのUAVインデックス。
+		std::vector<CpuDescriptor> rtvs{};    /// ミップごとのRTV。
+		std::vector<CpuDescriptor> dsvs{};    /// ミップごとのDSV。
+	};
+
+	struct BufferSlotD3D12 final
+	{
+		TRefCountPtr<ID3D12Resource> resource{};
+		BufferDesc desc{};
+		GpuVA gpuAddress{ 0 };
+		uint32_t srvIndex{ InvalidBindlessIndex };
+		uint32_t uavIndex{ InvalidBindlessIndex };
+		void* mappedAddress{ nullptr };
+	};
+
+	struct PipelineSlotD3D12 final
+	{
+		TRefCountPtr<ID3D12PipelineState> pipelineState{};
+		D3D_PRIMITIVE_TOPOLOGY topology{ D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST };
+		bool isCompute{ false };
+	};
+
+	/**
+	* フレームリング式のリニアアロケータ(UPLOADヒープ)。
+	* 毎ドローの定数など、当該フレームのGPU完了までしか生きないデータ用。
+	*/
+	class TransientAllocatorD3D12 final
+	{
+	public:
+		TransientAllocatorD3D12() = default;
+		TransientAllocatorD3D12(const TransientAllocatorD3D12&) = delete;
+		TransientAllocatorD3D12& operator=(const TransientAllocatorD3D12&) = delete;
+
+		TransientAllocation Allocate(ID3D12Device* device, uint64_t sizeInBytes, uint64_t alignment);
+		void Reset();
+		void ReleaseAll();
+
+	private:
+		struct Chunk final
+		{
+			TRefCountPtr<ID3D12Resource> resource{};
+			uint8_t* cpuBase{ nullptr };
+			GpuVA gpuBase{ 0 };
+			uint64_t size{ 0 };
+			uint64_t offset{ 0 };
+		};
+		std::vector<Chunk> _chunks{};
+		uint32_t _currentChunk{ 0 };
+	};
+
+	/**
+	* D3D12デバイス。リソースの生成/破棄、キュー、フレームライフサイクルを司る。
+	*
+	* スレッディングモデル:
+	* - Create/Destroy/AcquireContext/Submit/BeginFrame/EndFrameは単一スレッド(レンダースレッド)前提。
+	* - 並列化されるのはCommandContextへのコマンド記録のみ。
+	*
+	* 破棄は明示的(DestroyTexture等)。内部でGPUのフェンス完了まで遅延解放されるため、
+	* 「投入済みのフレームで使用中のリソース」をそのまま破棄してよい。
+	*/
+	class DeviceD3D12 final
+	{
+	public:
+		DeviceD3D12(TRefCountPtr<IDXGIFactory6> factory, TRefCountPtr<IDXGIAdapter3> adapter);
+		~DeviceD3D12();
+
+		DeviceD3D12(const DeviceD3D12&) = delete;
+		DeviceD3D12& operator=(const DeviceD3D12&) = delete;
+
+		ResultCode Init(const DeviceDesc& desc);
+
+		//------------------------------------------------------------------
+		// フレームライフサイクル
+		//------------------------------------------------------------------
+
+		/**
+		* フレーム開始。MaxFramesInFlightフレーム前のGPU完了を待機し、
+		* トランジェントアロケータのリセットと遅延破棄の処理を行う。
+		*/
+		void BeginFrame();
+
+		/** フレーム終了。全キューにSignalを発行し、このフレームのGPU作業を追跡可能にする。 */
+		void EndFrame();
+
+		//------------------------------------------------------------------
+		// リソース
+		//------------------------------------------------------------------
+
+		[[nodiscard]] TextureHandle CreateTexture(const TextureCreateDesc& desc);
+		void DestroyTexture(TextureHandle handle);
+
+		[[nodiscard]] BufferHandle CreateBuffer(const BufferDesc& desc);
+		void DestroyBuffer(BufferHandle handle);
+
+		[[nodiscard]] PipelineHandle CreateGraphicsPipeline(const GraphicsPipelineDesc& desc);
+		[[nodiscard]] PipelineHandle CreateComputePipeline(const ComputePipelineDesc& desc);
+		void DestroyPipeline(PipelineHandle handle);
+
+		[[nodiscard]] const TextureDesc& GetTextureDesc(TextureHandle handle) const { return _textures.Get(handle).desc; }
+		[[nodiscard]] const BufferDesc& GetBufferDesc(BufferHandle handle) const { return _buffers.Get(handle).desc; }
+
+		/** bindlessディスクリプタインデックス。シェーダにはルート定数で渡す。 */
+		[[nodiscard]] uint32_t GetSrvIndex(TextureHandle handle) const { return _textures.Get(handle).srvIndex; }
+		[[nodiscard]] uint32_t GetUavIndex(TextureHandle handle, uint32_t mipLevel = 0) const { return _textures.Get(handle).uavIndices[mipLevel]; }
+		[[nodiscard]] uint32_t GetSrvIndex(BufferHandle handle) const { return _buffers.Get(handle).srvIndex; }
+		[[nodiscard]] uint32_t GetUavIndex(BufferHandle handle) const { return _buffers.Get(handle).uavIndex; }
+
+		[[nodiscard]] GpuVA GetGpuAddress(BufferHandle handle) const { return _buffers.Get(handle).gpuAddress; }
+
+		/** Upload/ReadbackバッファのCPUアドレス。生成時に永続マップされている。 */
+		[[nodiscard]] void* GetMappedAddress(BufferHandle handle) const { return _buffers.Get(handle).mappedAddress; }
+
+		/** テクスチャアップロード時にCPU側が用意すべきメモリレイアウトを返す。 */
+		[[nodiscard]] TextureUploadLayout GetTextureUploadLayout(TextureHandle handle, uint32_t mipLevel) const;
+
+		/**
+		* 現在のフレームのリングからトランジェントメモリを割り当てる。
+		* 寿命はこのフレームのGPU完了まで。alignmentはCBVの要求に合わせてデフォルト256。
+		*/
+		[[nodiscard]] TransientAllocation AllocateTransient(uint64_t sizeInBytes, uint64_t alignment = 256);
+
+		//------------------------------------------------------------------
+		// コマンド
+		//------------------------------------------------------------------
+
+		/** 記録可能な状態のコンテキストをプールから取得する。CommandQueueD3D12::Submitで返却される。 */
+		[[nodiscard]] CommandContextD3D12* AcquireContext(CommandQueueType queueType);
+
+		[[nodiscard]] CommandQueueD3D12& GetQueue(CommandQueueType queueType) { return *_queues[static_cast<uint8_t>(queueType)]; }
+
+		//------------------------------------------------------------------
+		// 同期
+		//------------------------------------------------------------------
+
+		[[nodiscard]] bool IsComplete(SyncPoint syncPoint);
+		void WaitCpu(SyncPoint syncPoint);
+		void WaitIdle();
+
+		//------------------------------------------------------------------
+		// スワップチェーン
+		//------------------------------------------------------------------
+
+		[[nodiscard]] std::unique_ptr<SwapChainD3D12> CreateSwapChain(const SwapChainDesc& desc);
+
+		//------------------------------------------------------------------
+		// 内部用
+		//------------------------------------------------------------------
+
+		[[nodiscard]] ID3D12Device10* GetD3D12Device() const noexcept { return _device.Get(); }
+		[[nodiscard]] IDXGIFactory6* GetDxgiFactory() const noexcept { return _factory.Get(); }
+
+		[[nodiscard]] TextureSlotD3D12& GetTextureSlot(TextureHandle handle) { return _textures.Get(handle); }
+		[[nodiscard]] BufferSlotD3D12& GetBufferSlot(BufferHandle handle) { return _buffers.Get(handle); }
+		[[nodiscard]] PipelineSlotD3D12& GetPipelineSlot(PipelineHandle handle) { return _pipelines.Get(handle); }
+
+		[[nodiscard]] ID3D12RootSignature* GetGlobalRootSignature() const noexcept { return _globalRootSignature.Get(); }
+		[[nodiscard]] BindlessHeapD3D12& GetBindlessResourceHeap() noexcept { return _bindlessResources; }
+		[[nodiscard]] BindlessHeapD3D12& GetBindlessSamplerHeap() noexcept { return _bindlessSamplers; }
+		[[nodiscard]] ID3D12CommandSignature* GetDrawIndirectSignature() const noexcept { return _drawIndirectSignature.Get(); }
+		[[nodiscard]] ID3D12CommandSignature* GetDrawIndexedIndirectSignature() const noexcept { return _drawIndexedIndirectSignature.Get(); }
+		[[nodiscard]] ID3D12CommandSignature* GetDispatchIndirectSignature() const noexcept { return _dispatchIndirectSignature.Get(); }
+
+		/** スワップチェーンのバックバッファをテクスチャプールに登録する(SwapChainD3D12用)。 */
+		[[nodiscard]] TextureHandle RegisterSwapChainTexture(ID3D12Resource* resource, TextureFormat format);
+
+		void ReturnContext(CommandContextD3D12* context);
+
+	private:
+		ResultCode CreateGlobalRootSignature();
+		ResultCode CreateIndirectSignatures();
+		void CreateTextureViews(TextureSlotD3D12& slot);
+		void ProcessDeferredReleases();
+
+		TRefCountPtr<IDXGIFactory6> _factory{};
+		TRefCountPtr<IDXGIAdapter3> _adapter{};
+		TRefCountPtr<ID3D12Device10> _device{};
+
+		std::unique_ptr<CommandQueueD3D12> _queues[static_cast<uint8_t>(CommandQueueType::Count)];
+
+		THandlePool<TextureSlotD3D12, TextureHandle> _textures{};
+		THandlePool<BufferSlotD3D12, BufferHandle> _buffers{};
+		THandlePool<PipelineSlotD3D12, PipelineHandle> _pipelines{};
+
+		BindlessHeapD3D12 _bindlessResources{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, BindlessResourceCapacity };
+		BindlessHeapD3D12 _bindlessSamplers{ D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, BindlessSamplerCapacity };
+		CpuDescriptorAllocatorD3D12 _rtvAllocator{ D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 256 };
+		CpuDescriptorAllocatorD3D12 _dsvAllocator{ D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 64 };
+
+		TRefCountPtr<ID3D12RootSignature> _globalRootSignature{};
+		TRefCountPtr<ID3D12CommandSignature> _drawIndirectSignature{};
+		TRefCountPtr<ID3D12CommandSignature> _drawIndexedIndirectSignature{};
+		TRefCountPtr<ID3D12CommandSignature> _dispatchIndirectSignature{};
+
+		// コンテキストプール(キュータイプごと)。
+		std::vector<std::unique_ptr<CommandContextD3D12>> _allContexts{};
+		std::vector<CommandContextD3D12*> _availableContexts[static_cast<uint8_t>(CommandQueueType::Count)];
+
+		// フレームリング。
+		uint64_t _frameCount{ 0 };
+		uint32_t _frameRingIndex{ 0 };
+		TransientAllocatorD3D12 _transientAllocators[MaxFramesInFlight];
+		uint64_t _frameEndFenceValues[MaxFramesInFlight][static_cast<uint8_t>(CommandQueueType::Count)]{};
+
+		/** GPUのフェンス完了を待ってから解放する遅延破棄エントリ。 */
+		struct DeferredRelease final
+		{
+			uint64_t fenceValues[static_cast<uint8_t>(CommandQueueType::Count)]{};
+			TRefCountPtr<ID3D12Resource> resource{};
+			TRefCountPtr<ID3D12PipelineState> pipelineState{};
+			std::vector<uint32_t> bindlessIndices{};
+			std::vector<CpuDescriptor> rtvs{};
+			std::vector<CpuDescriptor> dsvs{};
+		};
+		std::deque<DeferredRelease> _deferredReleases{};
+
+		void EnqueueDeferredRelease(DeferredRelease&& entry);
+	};
+}

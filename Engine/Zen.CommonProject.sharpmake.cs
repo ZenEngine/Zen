@@ -102,6 +102,7 @@ namespace Zen
         public virtual void ConfigureDirectX12(Configuration conf, CommonTarget target)
         {
             conf.Defines.Add("RHI_BACKEND_NAME=D3D12");
+            conf.Defines.Add("ZEN_RHI_D3D12=1");
         }
 
         #region Optimizations

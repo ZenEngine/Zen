@@ -1,11 +1,7 @@
-#include "SwapChainD3D12.h"
-#include "AdapterD3D12.h"
-#include "DeviceD3D12.h"
-#include "TextureD3D12.h"
-#include "InstanceD3D12.h"
-#include <ZnRhi/DxgiUtils.h>
+#include <ZnRhi/D3D12/SwapChainD3D12.h>
+#include <ZnRhi/D3D12/DeviceD3D12.h>
+#include "ConvertersD3D12.h"
 #include <d3d12.h>
-#include <dxgi1_6.h>
 
 namespace zen::rhi
 {
@@ -15,9 +11,16 @@ namespace zen::rhi
 	{
 	}
 
+	SwapChainD3D12::~SwapChainD3D12()
+	{
+		// バックバッファがGPUで使用中の可能性があるため、アイドルを待ってから解放する。
+		_device.WaitIdle();
+		ReleaseBackBuffers();
+	}
+
 	ResultCode SwapChainD3D12::Init()
 	{
-		IDXGIFactory6* factory{ _device.GetAdapter().GetInstance().GetDxgiFactory() };
+		IDXGIFactory6* factory{ _device.GetDxgiFactory() };
 
 		// フルスクリーンボーダーレスウィンドウでティアリングがサポートされているかどうかを確認します。
 		BOOL isTearingSupported{ false };
@@ -32,9 +35,9 @@ namespace zen::rhi
 		{
 			.Width = _desc.width,
 			.Height = _desc.height,
-			.Format = DxgiUtils::ToSwapChainDxgiFormat(_desc.format),
+			.Format = d3d12::ToSwapChainFormat(_desc.format),
 			.Stereo = false,
-			.SampleDesc = {.Count = 1, .Quality = 0},
+			.SampleDesc = {.Count = 1, .Quality = 0 },
 			.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
 			.BufferCount = _desc.numBackBuffers,
 			.Scaling = DXGI_SCALING_NONE,
@@ -43,11 +46,9 @@ namespace zen::rhi
 			.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
 		};
 
-
 		TRefCountPtr<IDXGISwapChain1> swapChain1{};
-
 		hr = factory->CreateSwapChainForHwnd(
-			_device.GetCommandQueue(CommandQueueType::Graphics).GetD3D12CommandQueue(),
+			_device.GetQueue(CommandQueueType::Graphics).GetD3D12CommandQueue(),
 			static_cast<HWND>(_desc.windowHandle),
 			&swapChainDesc1,
 			nullptr,
@@ -59,9 +60,7 @@ namespace zen::rhi
 			return ResultCode::Failure;
 		}
 
-		hr = swapChain1->QueryInterface(_swapChain.GetInitAddress());
-
-		if (FAILED(hr))
+		if (FAILED(swapChain1->QueryInterface(_swapChain.GetInitAddress())))
 		{
 			return ResultCode::Failure;
 		}
@@ -81,33 +80,50 @@ namespace zen::rhi
 
 	bool SwapChainD3D12::Resize(uint32_t width, uint32_t height)
 	{
-		// @TODO Must
 		// バックバッファがGPUで使用中の場合、ResizeBuffersは失敗するため、GPUがアイドル状態になるまで待機します。
 		_device.WaitIdle();
+		ReleaseBackBuffers();
 
-		for (size_t i{ 0 }; i < _backBuffers.size(); ++i)
-		{
-			_backBuffers[i].Reset();
-		}
-		_backBuffers.resize(_desc.numBackBuffers);
-
-		DXGI_SWAP_CHAIN_DESC desc{};
-		_swapChain->GetDesc(&desc);
-		HRESULT hr{ _swapChain->ResizeBuffers(_desc.numBackBuffers, width, height, desc.BufferDesc.Format, desc.Flags) };
-		if (FAILED(hr))
+		DXGI_SWAP_CHAIN_DESC currentDesc{};
+		_swapChain->GetDesc(&currentDesc);
+		if (FAILED(_swapChain->ResizeBuffers(_desc.numBackBuffers, width, height, currentDesc.BufferDesc.Format, currentDesc.Flags)))
 		{
 			return false;
 		}
+		_desc.width = width;
+		_desc.height = height;
 
+		_backBuffers.resize(_desc.numBackBuffers);
 		for (uint32_t i{ 0 }; i < _desc.numBackBuffers; ++i)
 		{
 			TRefCountPtr<ID3D12Resource> backBufferResource{};
-			_swapChain->GetBuffer(i, IID_PPV_ARGS(backBufferResource.GetInitAddress()));
-			_backBuffers[i] = _device.CreateTextureForSwapChain(backBufferResource.Get());
+			if (FAILED(_swapChain->GetBuffer(i, IID_PPV_ARGS(backBufferResource.GetInitAddress()))))
+			{
+				return false;
+			}
+			_backBuffers[i] = _device.RegisterSwapChainTexture(backBufferResource.Get(), _desc.format);
 		}
 
 		_currentBackBufferIndex = _swapChain->GetCurrentBackBufferIndex();
-
 		return true;
+	}
+
+	void SwapChainD3D12::Present(uint32_t syncInterval)
+	{
+		const UINT presentFlags{ syncInterval == 0 ? DXGI_PRESENT_ALLOW_TEARING : 0u };
+		_swapChain->Present(syncInterval, presentFlags);
+		_currentBackBufferIndex = _swapChain->GetCurrentBackBufferIndex();
+	}
+
+	void SwapChainD3D12::ReleaseBackBuffers()
+	{
+		for (const TextureHandle backBuffer : _backBuffers)
+		{
+			if (backBuffer.IsValid())
+			{
+				_device.DestroyTexture(backBuffer);
+			}
+		}
+		_backBuffers.clear();
 	}
 }

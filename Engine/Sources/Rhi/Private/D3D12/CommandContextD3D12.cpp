@@ -1,0 +1,316 @@
+#include <ZnRhi/D3D12/CommandContextD3D12.h>
+#include <ZnRhi/D3D12/CommandQueueD3D12.h>
+#include <ZnRhi/D3D12/DeviceD3D12.h>
+#include "ConvertersD3D12.h"
+#include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Containers/InplaceVector.h>
+#include <ZnCore/NarrowCast.h>
+#include <cstring>
+
+namespace zen::rhi
+{
+	CommandContextD3D12::CommandContextD3D12(DeviceD3D12& device, CommandQueueType queueType)
+		: _device{ device }
+		, _queueType{ queueType }
+	{
+		device.GetD3D12Device()->CreateCommandList1(
+			0,
+			ToD3D12CommandListType(queueType),
+			D3D12_COMMAND_LIST_FLAG_NONE,
+			IID_PPV_ARGS(_commandList.GetInitAddress()));
+	}
+
+	void CommandContextD3D12::Open(CommandAllocatorD3D12* allocator)
+	{
+		ZEN_EXPECTS(!_isOpen);
+		_allocator = allocator;
+		_commandList->Reset(allocator->GetD3D12CommandAllocator(), nullptr);
+		_isOpen = true;
+		_currentPipelineIsCompute = false;
+
+		if (_queueType == CommandQueueType::Copy)
+		{
+			return;
+		}
+
+		// bindlessヒープとグローバルルートシグネチャはコンテキストの生存期間中ずっと固定。
+		ID3D12DescriptorHeap* heaps[]
+		{
+			_device.GetBindlessResourceHeap().GetHeap(),
+			_device.GetBindlessSamplerHeap().GetHeap()
+		};
+		_commandList->SetDescriptorHeaps(2, heaps);
+
+		_commandList->SetComputeRootSignature(_device.GetGlobalRootSignature());
+		if (_queueType == CommandQueueType::Graphics)
+		{
+			_commandList->SetGraphicsRootSignature(_device.GetGlobalRootSignature());
+		}
+	}
+
+	CommandAllocatorD3D12* CommandContextD3D12::CloseAndDetachAllocator()
+	{
+		ZEN_EXPECTS(_isOpen);
+		_commandList->Close();
+		_isOpen = false;
+
+		CommandAllocatorD3D12* allocator{ _allocator };
+		_allocator = nullptr;
+		return allocator;
+	}
+
+	void CommandContextD3D12::SetPipeline(PipelineHandle pipeline)
+	{
+		const PipelineSlotD3D12& slot{ _device.GetPipelineSlot(pipeline) };
+		_commandList->SetPipelineState(slot.pipelineState.Get());
+		_currentPipelineIsCompute = slot.isCompute;
+		if (!slot.isCompute)
+		{
+			_commandList->IASetPrimitiveTopology(slot.topology);
+		}
+	}
+
+	void CommandContextD3D12::SetFrameConstants(GpuVA va)
+	{
+		_commandList->SetComputeRootConstantBufferView(1, va);
+		if (_queueType == CommandQueueType::Graphics)
+		{
+			_commandList->SetGraphicsRootConstantBufferView(1, va);
+		}
+	}
+
+	void CommandContextD3D12::BeginRendering(const RenderingInfo& info)
+	{
+		ZEN_EXPECTS(_queueType == CommandQueueType::Graphics);
+
+		D3D12_CPU_DESCRIPTOR_HANDLE rtvHandles[MaxColorAttachments]{};
+		uint32_t width{ 0 };
+		uint32_t height{ 0 };
+
+		const uint32_t numColors{ (std::min)(info.numColorAttachments, MaxColorAttachments) };
+		for (uint32_t i{ 0 }; i < numColors; ++i)
+		{
+			const RenderingInfo::ColorAttachment& attachment{ info.colorAttachments[i] };
+			const TextureSlotD3D12& slot{ _device.GetTextureSlot(attachment.texture) };
+			ZEN_EXPECTS(attachment.mipLevel < slot.rtvs.size());
+
+			rtvHandles[i] = slot.rtvs[attachment.mipLevel].handle;
+			width = (std::max)(1u, slot.desc.width >> attachment.mipLevel);
+			height = (std::max)(1u, slot.desc.height >> attachment.mipLevel);
+
+			switch (attachment.action)
+			{
+			case RenderTargetAction::Clear_Store:
+			case RenderTargetAction::Clear_DontStore:
+			case RenderTargetAction::Clear_Resolve:
+			{
+				const float clearColor[4]
+				{
+					attachment.clearColor.GetR(),
+					attachment.clearColor.GetG(),
+					attachment.clearColor.GetB(),
+					attachment.clearColor.GetA()
+				};
+				_commandList->ClearRenderTargetView(rtvHandles[i], clearColor, 0, nullptr);
+				break;
+			}
+			default:
+				break;
+			}
+		}
+
+		const D3D12_CPU_DESCRIPTOR_HANDLE* dsvHandle{ nullptr };
+		D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
+		if (info.depthStencil.texture.IsValid())
+		{
+			const TextureSlotD3D12& slot{ _device.GetTextureSlot(info.depthStencil.texture) };
+			ZEN_EXPECTS(!slot.dsvs.empty());
+			dsv = slot.dsvs[0].handle;
+			dsvHandle = &dsv;
+			width = slot.desc.width;
+			height = slot.desc.height;
+
+			switch (info.depthStencil.depthAction)
+			{
+			case DepthStencilTargetAction::Clear_Store:
+			case DepthStencilTargetAction::Clear_DontStore:
+				_commandList->ClearDepthStencilView(
+					dsv,
+					D3D12_CLEAR_FLAG_DEPTH,
+					info.depthStencil.clearDepth,
+					info.depthStencil.clearStencil,
+					0, nullptr);
+				break;
+			default:
+				break;
+			}
+		}
+
+		_commandList->OMSetRenderTargets(numColors, rtvHandles, FALSE, dsvHandle);
+
+		// アタッチメント全域のビューポート/シザーをデフォルト設定する。
+		if (width > 0 && height > 0)
+		{
+			SetViewport(Viewport{ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height) });
+			SetScissorRect(ScissorRect{ 0, 0, static_cast<int32_t>(width), static_cast<int32_t>(height) });
+		}
+	}
+
+	void CommandContextD3D12::EndRendering()
+	{
+		// 現状やることはない。Resolve対応時にここで処理する。
+	}
+
+	void CommandContextD3D12::DrawIndirect(BufferHandle argsBuffer, uint64_t argsOffset, uint32_t maxCount, BufferHandle countBuffer, uint64_t countOffset)
+	{
+		_commandList->ExecuteIndirect(
+			_device.GetDrawIndirectSignature(),
+			maxCount,
+			_device.GetBufferSlot(argsBuffer).resource.Get(),
+			argsOffset,
+			countBuffer.IsValid() ? _device.GetBufferSlot(countBuffer).resource.Get() : nullptr,
+			countOffset);
+	}
+
+	void CommandContextD3D12::DrawIndexedIndirect(BufferHandle argsBuffer, uint64_t argsOffset, uint32_t maxCount, BufferHandle countBuffer, uint64_t countOffset)
+	{
+		_commandList->ExecuteIndirect(
+			_device.GetDrawIndexedIndirectSignature(),
+			maxCount,
+			_device.GetBufferSlot(argsBuffer).resource.Get(),
+			argsOffset,
+			countBuffer.IsValid() ? _device.GetBufferSlot(countBuffer).resource.Get() : nullptr,
+			countOffset);
+	}
+
+	void CommandContextD3D12::DispatchIndirect(BufferHandle argsBuffer, uint64_t argsOffset)
+	{
+		_commandList->ExecuteIndirect(
+			_device.GetDispatchIndirectSignature(),
+			1,
+			_device.GetBufferSlot(argsBuffer).resource.Get(),
+			argsOffset,
+			nullptr,
+			0);
+	}
+
+	void CommandContextD3D12::Barrier(std::span<const GlobalBarrier> barriers)
+	{
+		InplaceVector<D3D12_GLOBAL_BARRIER, 16> globalBarriers;
+		for (const GlobalBarrier& barrier : barriers)
+		{
+			const d3d12::SyncAccess before{ d3d12::ToSyncAccess(barrier.before) };
+			const d3d12::SyncAccess after{ d3d12::ToSyncAccess(barrier.after) };
+			globalBarriers.push_back(D3D12_GLOBAL_BARRIER
+				{
+					.SyncBefore = before.sync,
+					.SyncAfter = after.sync,
+					.AccessBefore = before.access,
+					.AccessAfter = after.access
+				});
+		}
+
+		const D3D12_BARRIER_GROUP group
+		{
+			.Type = D3D12_BARRIER_TYPE_GLOBAL,
+			.NumBarriers = NarrowCast<uint32_t>(globalBarriers.size()),
+			.pGlobalBarriers = globalBarriers.data()
+		};
+		_commandList->Barrier(1, &group);
+	}
+
+	void CommandContextD3D12::TextureLayoutBarrier(std::span<const TextureBarrier> barriers)
+	{
+		InplaceVector<D3D12_TEXTURE_BARRIER, 16> textureBarriers;
+		for (const TextureBarrier& barrier : barriers)
+		{
+			const d3d12::SyncAccess before{ d3d12::ToTextureSyncAccess(barrier.before) };
+			const d3d12::SyncAccess after{ d3d12::ToTextureSyncAccess(barrier.after) };
+
+			textureBarriers.push_back(D3D12_TEXTURE_BARRIER
+				{
+					.SyncBefore = before.sync,
+					.SyncAfter = after.sync,
+					.AccessBefore = before.access,
+					.AccessAfter = after.access,
+					.LayoutBefore = d3d12::ToTextureLayout(barrier.before),
+					.LayoutAfter = d3d12::ToTextureLayout(barrier.after),
+					.pResource = _device.GetTextureSlot(barrier.texture).resource.Get(),
+					.Subresources =
+					{
+						// 全サブリソースを対象にする。
+						.IndexOrFirstMipLevel = 0xFFFFFFFFu,
+						.NumMipLevels = 0,
+						.FirstArraySlice = 0,
+						.NumArraySlices = 0,
+						.FirstPlane = 0,
+						.NumPlanes = 0
+					},
+					.Flags = (barrier.before == PipelineAccess::Undefined)
+						? D3D12_TEXTURE_BARRIER_FLAG_DISCARD
+						: D3D12_TEXTURE_BARRIER_FLAG_NONE
+				});
+		}
+
+		const D3D12_BARRIER_GROUP group
+		{
+			.Type = D3D12_BARRIER_TYPE_TEXTURE,
+			.NumBarriers = NarrowCast<uint32_t>(textureBarriers.size()),
+			.pTextureBarriers = textureBarriers.data()
+		};
+		_commandList->Barrier(1, &group);
+	}
+
+	void CommandContextD3D12::CopyBuffer(BufferHandle dst, uint64_t dstOffset, BufferHandle src, uint64_t srcOffset, uint64_t sizeInBytes)
+	{
+		_commandList->CopyBufferRegion(
+			_device.GetBufferSlot(dst).resource.Get(), dstOffset,
+			_device.GetBufferSlot(src).resource.Get(), srcOffset,
+			sizeInBytes);
+	}
+
+	void CommandContextD3D12::CopyBufferToTexture(TextureHandle dst, uint32_t mipLevel, uint32_t arraySlice, BufferHandle src, uint64_t srcOffset)
+	{
+		const TextureSlotD3D12& dstSlot{ _device.GetTextureSlot(dst) };
+		ID3D12Resource* dstResource{ dstSlot.resource.Get() };
+
+		const uint32_t subresourceIndex{ mipLevel + arraySlice * dstSlot.desc.numMipLevels };
+
+		const D3D12_RESOURCE_DESC resourceDesc{ dstResource->GetDesc() };
+		D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+		_device.GetD3D12Device()->GetCopyableFootprints(&resourceDesc, subresourceIndex, 1, srcOffset, &footprint, nullptr, nullptr, nullptr);
+
+		const D3D12_TEXTURE_COPY_LOCATION dstLocation
+		{
+			.pResource = dstResource,
+			.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+			.SubresourceIndex = subresourceIndex
+		};
+		const D3D12_TEXTURE_COPY_LOCATION srcLocation
+		{
+			.pResource = _device.GetBufferSlot(src).resource.Get(),
+			.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+			.PlacedFootprint = footprint
+		};
+
+		_commandList->CopyTextureRegion(&dstLocation, 0, 0, 0, &srcLocation, nullptr);
+	}
+
+	void CommandContextD3D12::CopyTexture(TextureHandle dst, TextureHandle src)
+	{
+		_commandList->CopyResource(
+			_device.GetTextureSlot(dst).resource.Get(),
+			_device.GetTextureSlot(src).resource.Get());
+	}
+
+	void CommandContextD3D12::BeginEvent(const char* name)
+	{
+		// PIX_EVENT_ANSI_VERSION(1)のANSI文字列イベント。PIX/RenderDocで表示される。
+		_commandList->BeginEvent(1, name, static_cast<UINT>(std::strlen(name) + 1));
+	}
+
+	void CommandContextD3D12::EndEvent()
+	{
+		_commandList->EndEvent();
+	}
+}

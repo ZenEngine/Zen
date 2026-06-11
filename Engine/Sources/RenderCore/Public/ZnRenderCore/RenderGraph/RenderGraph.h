@@ -2,7 +2,8 @@
 #include "RenderGraphHandle.h"
 #include "RenderGraphPass.h"
 
-#include <ZnRhi/Rhi.h>
+#include <ZnRhi/RhiTypes.h>
+#include <ZnRhi/RhiFwd.h>
 #include <vector>
 #include <utility>
 #include <memory_resource>
@@ -27,7 +28,7 @@ namespace zen
 		RenderGraph& operator=(const RenderGraph&) = delete;
 
 		/** RenderGraph管理外のオブジェクトをインポートします。 */
-		RenderGraphTextureHandle ImportBackBuffer(const char* name, TRefCountPtr<rhi::Texture>& texture);
+		RenderGraphTextureHandle ImportBackBuffer(const char* name, rhi::TextureHandle texture, const rhi::TextureDesc& desc);
 
 		template<typename PassData, RGSetupFunc<PassData> Setup, typename ExecuteLambda>
 		void AddRasterPass(const char* passName, Setup setup, ExecuteLambda&& execute);

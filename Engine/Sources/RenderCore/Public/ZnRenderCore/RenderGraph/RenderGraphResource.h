@@ -4,8 +4,7 @@
 
 #pragma once
 #include "RenderGraphHandle.h"
-#include <ZnRhi/Rhi.h>
-#include <ZnCore/Memory/RefCountPtr.h>
+#include <ZnRhi/RhiTypes.h>
 
 namespace zen
 {
@@ -30,7 +29,6 @@ namespace zen
 		/** 最後に使用するパスノード */
 
 		rhi::PipelineAccess _currentAccess{ rhi::PipelineAccess::Undefined }; // パイプラインアクセスフラグ。リソースの使用方法に応じて更新される。
-		// RHIのリソースはこのクラス。
 	};
 
 	struct RenderGraphTextureDesc
@@ -59,9 +57,15 @@ namespace zen
 	class ImportedRenderTarget : public RenderGraphTexture
 	{
 	public:
-		ImportedRenderTarget(const char* name, const RenderGraphTextureDesc& desc, TRefCountPtr<rhi::Texture>& texture)
+		ImportedRenderTarget(const char* name, const RenderGraphTextureDesc& desc, rhi::TextureHandle texture)
 			: RenderGraphTexture(name, desc)
+			, _texture{ texture }
 		{}
+
+		rhi::TextureHandle GetTexture() const { return _texture; }
+
+	private:
+		rhi::TextureHandle _texture{};
 	};
 	using RenderGraphTextureHandle = RenderGraphHandle<RenderGraphTexture>;
 

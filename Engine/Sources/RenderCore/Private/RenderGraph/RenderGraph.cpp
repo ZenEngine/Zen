@@ -1,5 +1,6 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphResource.h>
+#include <ZnRhi/Rhi.h>
 #include <algorithm>
 
 namespace zen
@@ -9,11 +10,10 @@ namespace zen
 
 	}
 
-	RenderGraphTextureHandle RenderGraph::ImportBackBuffer(const char* name, TRefCountPtr<rhi::Texture>& texture)
+	RenderGraphTextureHandle RenderGraph::ImportBackBuffer(const char* name, rhi::TextureHandle texture, const rhi::TextureDesc& desc)
 	{
 		// 仮想リソースを作成し、リソースノードに追加する。
-		// @TODO Must: Descを引数から取るようにする。
-		ImportedRenderTarget* virtualResource{ _allocator.new_object<ImportedRenderTarget>(name, Translate(texture->GetDesc()), texture)};
+		ImportedRenderTarget* virtualResource{ _allocator.new_object<ImportedRenderTarget>(name, Translate(desc), texture) };
 		return RenderGraphTextureHandle(AddResource(virtualResource));
 	}
 
@@ -60,11 +60,11 @@ namespace zen
 
 			// パス実行前にバリアを入れる。
 			pass->SubmitBarriers(commandContext);
-			// pass->GetRenderTargetBindingSlots();これからRenderPassInfoを作成する。
-			commandContext.BeginRenderPass(rhi::RenderPassInfo{});
+			// pass->GetRenderTargetBindingSlots();これからRenderingInfoを作成する。
+			commandContext.BeginRendering(rhi::RenderingInfo{});
 			RenderGraphRegistry registry{ *this, *pass };
 			pass->Execute(registry, commandContext);
-			commandContext.EndRenderPass();
+			commandContext.EndRendering();
 		}
 	}
 

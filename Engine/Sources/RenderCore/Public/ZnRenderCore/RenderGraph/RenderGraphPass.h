@@ -1,6 +1,7 @@
 #pragma once
 #include "RenderGraphRegistry.h"
-#include <ZnRhi/Rhi.h>
+#include <ZnRhi/RhiTypes.h>
+#include <ZnRhi/RhiFwd.h>
 #include <utility>
 #include <vector>
 
