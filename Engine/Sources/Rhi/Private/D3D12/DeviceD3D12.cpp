@@ -149,7 +149,7 @@ namespace zen::rhi
 		};
 
 		Chunk chunk{};
-		const HRESULT hr{ device->CreateCommittedResource(
+		[[maybe_unused]] const HRESULT hr{ device->CreateCommittedResource(
 			&heapProps,
 			D3D12_HEAP_FLAG_NONE,
 			&bufferDesc,

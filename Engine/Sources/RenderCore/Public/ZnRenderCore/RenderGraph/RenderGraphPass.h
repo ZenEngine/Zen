@@ -1,72 +1,124 @@
 #pragma once
-#include "RenderGraphRegistry.h"
+#include "RenderGraphHandle.h"
 #include <ZnRhi/RhiTypes.h>
 #include <ZnRhi/RhiFwd.h>
+#include <memory_resource>
+#include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace zen
 {
-	struct TextureAccess final
+	class RenderGraphRegistry;
+
+	enum class RGPassType : uint8_t
 	{
-		RenderGraphTextureHandle handle{};
+		Raster = 0, /// Execute前後でBeginRendering/EndRenderingがグラフによって発行される。
+		Compute,
+		Copy
 	};
 
-	struct RenderTargetBindingSlots
+	/** パス実行体。ラムダ型を消去するための基底。 */
+	class RenderGraphPassExecutor
 	{
-	};
-
-	class RenderGraphPass
-	{
-		// texture accessをRenderGraphBuilderから追加するためだけのものなので、
-		// RenderGraphBuilderにだけアクセスを許可する。これは削除して、公開メソッドを追加してもいいかもしれない。
-		friend class RenderGraphBuilder; 
-
 	public:
-		virtual ~RenderGraphPass() = default;
-
-		/** カリングされている場合、Trueを返します。 */
-		bool IsCulled() const { return _culled; }
-
-		virtual void Execute(const RenderGraphRegistry& /*registry*/, rhi::CommandContext& /*commandContext*/) {}
-
-		void SubmitBarriers(rhi::CommandContext& commandContext)
-		{
-			//commandContext.PipelineBarrier();
-		}
-
-		const RenderTargetBindingSlots& GetRenderTargetBindingSlots() const { return _renderTargetBindingSlots; }
-
-	protected:
-		std::vector<TextureAccess> _textureAccesses{};
-		//std::pmr::vector<BarrierInfo> _prologueBarriers;
-		RenderTargetBindingSlots _renderTargetBindingSlots{}; // RTV
-
-		/** カリングされた場合、Trueとなります。 */
-		bool _culled = false;
+		virtual ~RenderGraphPassExecutor() = default;
+		virtual void Execute(const RenderGraphRegistry& registry, rhi::CommandContext& commandContext) = 0;
 	};
 
 	template<typename PassData, typename ExecuteLambda>
-	class LambdaRenderGraphPass : public RenderGraphPass
+	class TRenderGraphLambdaExecutor final : public RenderGraphPassExecutor
 	{
 	public:
-		LambdaRenderGraphPass(ExecuteLambda&& execute)
-			: _execute(std::move(execute))
+		explicit TRenderGraphLambdaExecutor(ExecuteLambda&& execute)
+			: _execute{ std::move(execute) }
 		{
 		}
 
-		PassData& GetPassData()
-		{
-			return _passData;
-		}
+		PassData& GetPassData() { return _passData; }
 
 		void Execute(const RenderGraphRegistry& registry, rhi::CommandContext& commandContext) override
 		{
-			_execute(registry, _passData, commandContext);
+			_execute(registry, std::as_const(_passData), commandContext);
 		}
 
 	private:
-		PassData _passData;
+		PassData _passData{};
 		ExecuteLambda _execute;
+	};
+
+	/**
+	* パスの記録。Setupで宣言されたアクセスと、Compileで導出されたバリアを保持する。
+	* インスタンスはRenderGraphのモノトニックアロケータ上に確保される(デストラクタは呼ばれない)。
+	*/
+	class RenderGraphPass final
+	{
+	public:
+		struct TextureAccess final
+		{
+			RGTextureHandle handle{};
+			rhi::PipelineAccess access{ rhi::PipelineAccess::Undefined };
+			bool write{ false };
+		};
+
+		struct BufferAccess final
+		{
+			RGBufferHandle handle{};
+			rhi::PipelineAccess access{ rhi::PipelineAccess::Undefined };
+			bool write{ false };
+		};
+
+		struct ColorAttachment final
+		{
+			RGTextureHandle texture{};
+			uint8_t mipLevel{ 0 };
+			rhi::RenderTargetAction action{ rhi::RenderTargetAction::DontLoad_DontStore };
+			LinearColor clearColor{};
+		};
+
+		struct DepthAttachment final
+		{
+			RGTextureHandle texture{};
+			rhi::DepthStencilTargetAction action{ rhi::DepthStencilTargetAction::DontLoad_DontStore };
+			float clearDepth{ 0.0f };
+			uint8_t clearStencil{ 0 };
+		};
+
+		RenderGraphPass(const char* name, RGPassType type, std::pmr::polymorphic_allocator<> allocator)
+			: _name{ name }
+			, _type{ type }
+			, _textureAccesses{ allocator }
+			, _bufferAccesses{ allocator }
+			, _compiledTextureBarriers{ allocator }
+		{
+		}
+
+		[[nodiscard]] const char* GetName() const { return _name; }
+		[[nodiscard]] RGPassType GetType() const { return _type; }
+		[[nodiscard]] bool IsCulled() const { return _culled; }
+
+	private:
+		friend class RenderGraph;
+		friend class RenderGraphBuilder;
+
+		const char* _name;
+		RGPassType _type;
+		bool _hasSideEffect{ false };
+		bool _culled{ false };
+
+		// Setupで宣言されたアクセス。
+		std::pmr::vector<TextureAccess> _textureAccesses;
+		std::pmr::vector<BufferAccess> _bufferAccesses;
+
+		// Rasterパスのアタッチメント。
+		ColorAttachment _colorAttachments[rhi::MaxColorAttachments]{};
+		uint32_t _numColorAttachments{ 0 };
+		DepthAttachment _depthAttachment{};
+
+		// Compileで導出されたバリア(物理ハンドル解決済み)。
+		std::pmr::vector<rhi::TextureBarrier> _compiledTextureBarriers;
+		rhi::GlobalBarrier _compiledGlobalBarrier{};
+		bool _hasGlobalBarrier{ false };
+
+		RenderGraphPassExecutor* _executor{ nullptr };
 	};
 }

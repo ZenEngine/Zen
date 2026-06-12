@@ -187,6 +187,71 @@ namespace zen::rhi
 	ZEN_IMPLEMENT_FLAG_OPERATORS(PipelineAccess)
 
 	/**
+	* テクスチャのレイアウトクラス。
+	* このクラスが変わる遷移はTextureBarrier(レイアウト遷移)が必要で、
+	* 変わらない遷移はグローバルバリアで表現できる。RenderGraphのバリア振り分けに使う。
+	*/
+	enum class TextureLayoutClass : uint8_t
+	{
+		Undefined = 0,
+		ShaderRead,
+		RenderTarget,
+		DepthStencilWrite,
+		DepthStencilRead,
+		UnorderedAccess,
+		CopySource,
+		CopyDest,
+		Present
+	};
+
+	[[nodiscard]] constexpr TextureLayoutClass GetTextureLayoutClass(PipelineAccess access) noexcept
+	{
+		const auto has = [access](PipelineAccess flag)
+		{
+			return (static_cast<uint32_t>(access) & static_cast<uint32_t>(flag)) != 0;
+		};
+
+		// D3D12バックエンドのToTextureLayoutと同じ優先順位であること。
+		if (access == PipelineAccess::Undefined)
+		{
+			return TextureLayoutClass::Undefined;
+		}
+		if (has(PipelineAccess::Rtv))
+		{
+			return TextureLayoutClass::RenderTarget;
+		}
+		if (has(PipelineAccess::DsvWrite))
+		{
+			return TextureLayoutClass::DepthStencilWrite;
+		}
+		if (has(PipelineAccess::DsvRead))
+		{
+			return TextureLayoutClass::DepthStencilRead;
+		}
+		if (has(PipelineAccess::UavCompute) || has(PipelineAccess::UavGraphics))
+		{
+			return TextureLayoutClass::UnorderedAccess;
+		}
+		if (has(PipelineAccess::CopyDst))
+		{
+			return TextureLayoutClass::CopyDest;
+		}
+		if (has(PipelineAccess::SrvCompute) || has(PipelineAccess::SrvPixel) || has(PipelineAccess::SrvNonPixel))
+		{
+			return TextureLayoutClass::ShaderRead;
+		}
+		if (has(PipelineAccess::CopySrc))
+		{
+			return TextureLayoutClass::CopySource;
+		}
+		if (has(PipelineAccess::Present))
+		{
+			return TextureLayoutClass::Present;
+		}
+		return TextureLayoutClass::Undefined;
+	}
+
+	/**
 	* リソース非紐付けのグローバルバリア。
 	* 「beforeのアクセスがすべて完了してからafterのアクセスを開始する」ことだけを表す。
 	*/

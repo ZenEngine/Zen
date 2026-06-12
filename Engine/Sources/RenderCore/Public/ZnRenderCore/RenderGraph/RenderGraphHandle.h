@@ -1,49 +1,25 @@
 #pragma once
-#include <limits>
 #include <cstdint>
 
 namespace zen
 {
-	class RenderGraphHandleBase
+	/**
+	* RenderGraph内の仮想リソースを指すハンドル。
+	* indexはグラフ内のリソーススロット、versionは書き込みごとに増えるSSA的な世代番号。
+	* 「どのパスの出力を読むか」をversionで区別することで、依存関係とカリングを正確に追跡する。
+	*/
+	template<typename Tag>
+	struct TRenderGraphHandle final
 	{
-	public:
-		using Index = uint16_t;
-		
-		RenderGraphHandleBase() = default;
+		static constexpr uint16_t InvalidIndex{ 0xFFFF };
 
-		[[nodiscard]] bool IsValid() const noexcept
-		{
-			return _index != InvalidIndex;
-		}
+		uint16_t index{ InvalidIndex };
+		uint16_t version{ 0 };
 
-		bool operator==(const RenderGraphHandleBase& rhs) const noexcept
-		{
-			return (_index == rhs._index);
-		}
-
-		bool operator!=(const RenderGraphHandleBase& rhs) const noexcept
-		{
-			return !(*this == rhs);
-		}
-
-	private:
-		friend class RenderGraph;
-
-		explicit RenderGraphHandleBase(Index resourceSlotIndex)
-			: _index(resourceSlotIndex)
-		{
-		}
-		static constexpr Index InvalidIndex{ (std::numeric_limits<Index>::max)()};
-		Index _index{ InvalidIndex };
+		[[nodiscard]] constexpr bool IsValid() const noexcept { return index != InvalidIndex; }
+		[[nodiscard]] constexpr bool operator==(const TRenderGraphHandle&) const noexcept = default;
 	};
 
-	template<typename T>
-	class RenderGraphHandle : public RenderGraphHandleBase
-	{
-	public:
-		using RenderGraphHandleBase::RenderGraphHandleBase;
-		RenderGraphHandle() = default;
-		
-		explicit RenderGraphHandle(const RenderGraphHandleBase r) : RenderGraphHandleBase(r) {}
-	};
+	using RGTextureHandle = TRenderGraphHandle<struct RGTextureTag>;
+	using RGBufferHandle = TRenderGraphHandle<struct RGBufferTag>;
 }

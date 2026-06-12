@@ -1,35 +1,31 @@
 #pragma once
-#include "RenderGraphResource.h"
 #include "RenderGraphHandle.h"
 #include <ZnRhi/RhiTypes.h>
 
 namespace zen
 {
 	class RenderGraph;
-	class RenderGraphPass;
 
-	class RenderGraphRegistry
+	/**
+	* パス実行時に仮想ハンドルを物理リソースへ解決するためのビュー。
+	* Execute中(Devirtualize後)にのみ有効。
+	*/
+	class RenderGraphRegistry final
 	{
 	public:
-		RenderGraphRegistry(RenderGraph& renderGraph, RenderGraphPass& pass);
+		explicit RenderGraphRegistry(const RenderGraph& renderGraph)
+			: _renderGraph{ renderGraph }
+		{
+		}
 
 		RenderGraphRegistry(const RenderGraphRegistry&) = delete;
 		RenderGraphRegistry& operator=(const RenderGraphRegistry&) = delete;
 
-		template<typename T>
-		const T& GetRenderGraphResource(RenderGraphHandle<T> handle);
-
-		[[nodiscard]] rhi::TextureHandle GetTexture(RenderGraphTextureHandle handle) const;
+		[[nodiscard]] rhi::TextureHandle GetTexture(RGTextureHandle handle) const;
+		[[nodiscard]] rhi::BufferHandle GetBuffer(RGBufferHandle handle) const;
+		[[nodiscard]] const rhi::TextureDesc& GetTextureDesc(RGTextureHandle handle) const;
 
 	private:
-		RenderGraphResource& GetRenderGraphResource(RenderGraphHandleBase handle) const;
-		RenderGraph& _renderGraph;
-		RenderGraphPass& _pass;
+		const RenderGraph& _renderGraph;
 	};
-
-	template<typename T>
-	inline const T& RenderGraphRegistry::GetRenderGraphResource(RenderGraphHandle<T> handle)
-	{
-		return static_cast<const T&>(GetRenderGraphResource(handle));
-	}
 }

@@ -6,15 +6,12 @@
 namespace zen
 {
 	class UiWindow;
+	class RenderGraphResourcePool;
 
 	class UiRenderer
 	{
 	public:
-		explicit UiRenderer(rhi::Device* device)
-			: _device{ device }
-		{
-		}
-
+		explicit UiRenderer(rhi::Device* device);
 		~UiRenderer();
 
 		void CreateViewport(UiWindow& window);
@@ -24,5 +21,6 @@ namespace zen
 		void DrawWindow_RenderThread(rhi::SwapChain* swapChain);
 		std::unordered_map<UiWindow*, std::unique_ptr<rhi::SwapChain>> _windowToViewport;
 		rhi::Device* _device{ nullptr };
+		std::unique_ptr<RenderGraphResourcePool> _resourcePool{};
 	};
 }

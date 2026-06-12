@@ -6,6 +6,12 @@
 
 namespace zen
 {
+	UiRenderer::UiRenderer(rhi::Device* device)
+		: _device{ device }
+		, _resourcePool{ std::make_unique<RenderGraphResourcePool>(*device) }
+	{
+	}
+
 	UiRenderer::~UiRenderer()
 	{
 	}
@@ -33,64 +39,44 @@ namespace zen
 		{
 			DrawWindow_RenderThread(iter->second.get());
 		}
+		_resourcePool->EndFrame();
 	}
 
 	void UiRenderer::DrawWindow_RenderThread(rhi::SwapChain* swapChain)
 	{
-		const rhi::TextureHandle backBuffer{ swapChain->GetCurrentBackBuffer() };
+		const rhi::TextureHandle backBufferTexture{ swapChain->GetCurrentBackBuffer() };
 
-		RenderGraph renderGraph{};
+		RenderGraph renderGraph{ *_device, *_resourcePool };
 
-		struct ClearPassData
+		// バックバッファをインポートする。前フレームの内容は不要なのでUndefined(破棄)、
+		// グラフ終了時にPresent可能な状態へ遷移させる。
+		const RGTextureHandle backBuffer{ renderGraph.ImportTexture(
+			"BackBuffer",
+			backBufferTexture,
+			_device->GetTextureDesc(backBufferTexture),
+			rhi::PipelineAccess::Undefined,
+			rhi::PipelineAccess::Present) };
+
+		struct DrawUiPassData
 		{
-
+			RGTextureHandle output{};
 		};
 
-		RenderGraphTextureHandle outputTexture = renderGraph.ImportBackBuffer("OutputTexture", backBuffer, _device->GetTextureDesc(backBuffer));
-
-		renderGraph.AddRasterPass<ClearPassData>(
+		renderGraph.AddRasterPass<DrawUiPassData>(
 			"DrawUI",
-			[&](RenderGraphBuilder& builder, ClearPassData& passData)
+			[&](RenderGraphBuilder& builder, DrawUiPassData& passData)
 			{
-				builder.UseRenderTarget(outputTexture);
-				builder.AllowPassCulling(false);
+				passData.output = builder.UseColorTarget(backBuffer, rhi::RenderTargetAction::Clear_Store, LinearColor{ 0.0f, 0.0f, 0.0f, 1.0f });
 			},
-			[=](const RenderGraphRegistry& registry, const ClearPassData& passData, rhi::CommandContext& commandContext)
+			[](const RenderGraphRegistry& /*registry*/, const DrawUiPassData& /*passData*/, rhi::CommandContext& /*commandContext*/)
 			{
-				// Noop
-			}
-		);
+				// @TODO: UIウィジェットの描画。
+			});
+
 		renderGraph.Compile();
 
-		// RenderGraphの実行とPresent。
-		// @TODO: RenderGraphの再実装後、バリア発行はRenderGraph側に移す。
 		rhi::CommandContext* commandContext{ _device->AcquireContext(rhi::CommandQueueType::Graphics) };
-
-		commandContext->TextureLayoutBarrier(rhi::TextureBarrier
-			{
-				.texture = backBuffer,
-				.before = rhi::PipelineAccess::Undefined,
-				.after = rhi::PipelineAccess::Rtv
-			});
-
-		rhi::RenderingInfo renderingInfo{};
-		renderingInfo.numColorAttachments = 1;
-		renderingInfo.colorAttachments[0] =
-		{
-			.texture = backBuffer,
-			.action = rhi::RenderTargetAction::Clear_Store,
-			.clearColor = LinearColor{ 0.0f, 0.0f, 0.0f, 1.0f }
-		};
-		commandContext->BeginRendering(renderingInfo);
 		renderGraph.Execute(*commandContext);
-		commandContext->EndRendering();
-
-		commandContext->TextureLayoutBarrier(rhi::TextureBarrier
-			{
-				.texture = backBuffer,
-				.before = rhi::PipelineAccess::Rtv,
-				.after = rhi::PipelineAccess::Present
-			});
 
 		rhi::CommandContext* contexts[]{ commandContext };
 		_device->GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts);

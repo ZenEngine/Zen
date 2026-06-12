@@ -61,7 +61,7 @@ namespace zen::rhi
 		};
 
 		TRefCountPtr<ID3D12DescriptorHeap> heap{};
-		const HRESULT hr{ _device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(heap.GetInitAddress())) };
+		[[maybe_unused]] const HRESULT hr{ _device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(heap.GetInitAddress())) };
 		ZEN_ASSERT(SUCCEEDED(hr));
 
 		const uint32_t firstId{ static_cast<uint32_t>(_heaps.size()) * _descriptorsPerHeap };
