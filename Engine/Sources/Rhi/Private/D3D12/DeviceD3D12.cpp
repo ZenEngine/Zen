@@ -60,7 +60,8 @@ namespace zen::rhi
 
 			D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
 			if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options)))
-				|| options.ResourceBindingTier < D3D12_RESOURCE_BINDING_TIER_3)
+				|| options.ResourceBindingTier < D3D12_RESOURCE_BINDING_TIER_3
+				|| options.ResourceHeapTier < D3D12_RESOURCE_HEAP_TIER_2) // 1つのヒープに全リソースタイプを配置するため。
 			{
 				return false;
 			}
@@ -395,60 +396,81 @@ namespace zen::rhi
 	// テクスチャ
 	//----------------------------------------------------------------------
 
+	namespace
+	{
+		[[nodiscard]] D3D12_RESOURCE_DESC1 ToD3D12TextureDesc(const TextureDesc& desc)
+		{
+			D3D12_RESOURCE_FLAGS flags{ D3D12_RESOURCE_FLAG_NONE };
+			if (EnumContainsFlags(desc.usage, TextureUsage::RenderTarget))
+			{
+				flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+			}
+			if (EnumContainsFlags(desc.usage, TextureUsage::DepthStencil))
+			{
+				flags |= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+				if (!EnumContainsFlags(desc.usage, TextureUsage::ShaderResource))
+				{
+					flags |= D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
+				}
+			}
+			if (EnumContainsFlags(desc.usage, TextureUsage::UnorderedAccess))
+			{
+				flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+			}
+
+			return D3D12_RESOURCE_DESC1
+			{
+				.Dimension = ToD3D12Dimension(desc.dimension),
+				.Alignment = 0,
+				.Width = desc.width,
+				.Height = desc.height,
+				.DepthOrArraySize = desc.depthOrArraySize,
+				.MipLevels = desc.numMipLevels,
+				.Format = d3d12::GetFormatMapping(desc.format).resource,
+				.SampleDesc = {.Count = desc.numSamples, .Quality = 0 },
+				.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
+				.Flags = flags,
+				.SamplerFeedbackMipRegion = {}
+			};
+		}
+
+		/** RT/DS使用時の最適化クリア値を構築する。返り値がfalseならクリア値なし。 */
+		[[nodiscard]] bool ToD3D12ClearValue(const TextureDesc& desc, D3D12_CLEAR_VALUE& outClearValue)
+		{
+			const d3d12::FormatMapping& mapping{ d3d12::GetFormatMapping(desc.format) };
+			if (IsDepthFormat(desc.format) && EnumContainsFlags(desc.usage, TextureUsage::DepthStencil))
+			{
+				outClearValue.Format = mapping.rtvOrDsv;
+				outClearValue.DepthStencil = { .Depth = desc.clearDepth, .Stencil = desc.clearStencil };
+				return true;
+			}
+			if (EnumContainsFlags(desc.usage, TextureUsage::RenderTarget))
+			{
+				outClearValue.Format = d3d12::ToRtvFormat(desc.format, desc.srgb);
+				std::copy(std::begin(desc.clearColor), std::end(desc.clearColor), outClearValue.Color);
+				return true;
+			}
+			return false;
+		}
+	}
+
+	TextureHandle DeviceD3D12::RegisterTexture(TRefCountPtr<ID3D12Resource>&& resource, const TextureDesc& desc)
+	{
+		const TextureHandle handle{ _textures.Allocate() };
+		TextureSlotD3D12& slot{ _textures.Get(handle) };
+		slot.resource = std::move(resource);
+		slot.desc = desc;
+		CreateTextureViews(slot);
+		return handle;
+	}
+
 	TextureHandle DeviceD3D12::CreateTexture(const TextureCreateDesc& desc)
 	{
-		const d3d12::FormatMapping& mapping{ d3d12::GetFormatMapping(desc.format) };
-		const bool isDepth{ IsDepthFormat(desc.format) };
-
-		D3D12_RESOURCE_FLAGS flags{ D3D12_RESOURCE_FLAG_NONE };
-		if (EnumContainsFlags(desc.usage, TextureUsage::RenderTarget))
-		{
-			flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-		}
-		if (EnumContainsFlags(desc.usage, TextureUsage::DepthStencil))
-		{
-			flags |= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-			if (!EnumContainsFlags(desc.usage, TextureUsage::ShaderResource))
-			{
-				flags |= D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
-			}
-		}
-		if (EnumContainsFlags(desc.usage, TextureUsage::UnorderedAccess))
-		{
-			flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-		}
-
-		const D3D12_RESOURCE_DESC1 resourceDesc
-		{
-			.Dimension = ToD3D12Dimension(desc.dimension),
-			.Alignment = 0,
-			.Width = desc.width,
-			.Height = desc.height,
-			.DepthOrArraySize = desc.depthOrArraySize,
-			.MipLevels = desc.numMipLevels,
-			.Format = mapping.resource,
-			.SampleDesc = {.Count = desc.numSamples, .Quality = 0 },
-			.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
-			.Flags = flags,
-			.SamplerFeedbackMipRegion = {}
-		};
+		const D3D12_RESOURCE_DESC1 resourceDesc{ ToD3D12TextureDesc(desc) };
 
 		D3D12_CLEAR_VALUE clearValue{};
-		const D3D12_CLEAR_VALUE* clearValuePtr{ nullptr };
-		if (isDepth && EnumContainsFlags(desc.usage, TextureUsage::DepthStencil))
-		{
-			clearValue.Format = mapping.rtvOrDsv;
-			clearValue.DepthStencil = { .Depth = desc.clearDepth, .Stencil = desc.clearStencil };
-			clearValuePtr = &clearValue;
-		}
-		else if (EnumContainsFlags(desc.usage, TextureUsage::RenderTarget))
-		{
-			clearValue.Format = d3d12::ToRtvFormat(desc.format, desc.srgb);
-			std::copy(std::begin(desc.clearColor), std::end(desc.clearColor), clearValue.Color);
-			clearValuePtr = &clearValue;
-		}
+		const D3D12_CLEAR_VALUE* clearValuePtr{ ToD3D12ClearValue(desc, clearValue) ? &clearValue : nullptr };
 
-		// @TODO: Placedリソース + サブアロケータ(TLSF)への移行。RenderGraphのエイリアシング対応と同時に行う。
 		const D3D12_HEAP_PROPERTIES heapProps{ .Type = D3D12_HEAP_TYPE_DEFAULT };
 
 		TRefCountPtr<ID3D12Resource> resource{};
@@ -469,13 +491,78 @@ namespace zen::rhi
 		}
 		SetDebugName(resource.Get(), desc.debugName);
 
-		const TextureHandle handle{ _textures.Allocate() };
-		TextureSlotD3D12& slot{ _textures.Get(handle) };
-		slot.resource = std::move(resource);
-		slot.desc = desc;
-		CreateTextureViews(slot);
+		return RegisterTexture(std::move(resource), desc);
+	}
 
+	TextureHandle DeviceD3D12::CreateTexture(const TextureCreateDesc& desc, HeapHandle heap, uint64_t offsetInBytes)
+	{
+		const D3D12_RESOURCE_DESC1 resourceDesc{ ToD3D12TextureDesc(desc) };
+
+		D3D12_CLEAR_VALUE clearValue{};
+		const D3D12_CLEAR_VALUE* clearValuePtr{ ToD3D12ClearValue(desc, clearValue) ? &clearValue : nullptr };
+
+		HeapSlotD3D12& heapSlot{ _heaps.Get(heap) };
+
+		TRefCountPtr<ID3D12Resource> resource{};
+		const HRESULT hr{ _device->CreatePlacedResource2(
+			heapSlot.heap.Get(),
+			offsetInBytes,
+			&resourceDesc,
+			D3D12_BARRIER_LAYOUT_UNDEFINED,
+			clearValuePtr,
+			0,
+			nullptr,
+			IID_PPV_ARGS(resource.GetInitAddress())) };
+
+		if (FAILED(hr))
+		{
+			return TextureHandle{};
+		}
+		SetDebugName(resource.Get(), desc.debugName);
+
+		return RegisterTexture(std::move(resource), desc);
+	}
+
+	HeapHandle DeviceD3D12::CreateHeap(uint64_t sizeInBytes, const char* debugName)
+	{
+		const D3D12_HEAP_DESC heapDesc
+		{
+			.SizeInBytes = sizeInBytes,
+			.Properties = {.Type = D3D12_HEAP_TYPE_DEFAULT },
+			.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT, // @TODO: MSAAリソースを配置する場合は4MB。
+			.Flags = D3D12_HEAP_FLAG_NONE // ResourceHeapTier2前提: 全リソースタイプを配置可能。
+		};
+
+		TRefCountPtr<ID3D12Heap> heap{};
+		if (FAILED(_device->CreateHeap(&heapDesc, IID_PPV_ARGS(heap.GetInitAddress()))))
+		{
+			return HeapHandle{};
+		}
+		SetDebugName(heap.Get(), debugName);
+
+		const HeapHandle handle{ _heaps.Allocate() };
+		HeapSlotD3D12& slot{ _heaps.Get(handle) };
+		slot.heap = std::move(heap);
+		slot.sizeInBytes = sizeInBytes;
 		return handle;
+	}
+
+	void DeviceD3D12::DestroyHeap(HeapHandle handle)
+	{
+		HeapSlotD3D12& slot{ _heaps.Get(handle) };
+
+		DeferredRelease entry{};
+		entry.heap = std::move(slot.heap);
+		EnqueueDeferredRelease(std::move(entry));
+
+		_heaps.Free(handle);
+	}
+
+	MemoryRequirements DeviceD3D12::GetTextureMemoryRequirements(const TextureDesc& desc) const
+	{
+		const D3D12_RESOURCE_DESC1 resourceDesc{ ToD3D12TextureDesc(desc) };
+		const D3D12_RESOURCE_ALLOCATION_INFO info{ _device->GetResourceAllocationInfo2(0, 1, &resourceDesc, nullptr) };
+		return MemoryRequirements{ .sizeInBytes = info.SizeInBytes, .alignment = info.Alignment };
 	}
 
 	void DeviceD3D12::CreateTextureViews(TextureSlotD3D12& slot)

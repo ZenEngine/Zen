@@ -55,6 +55,8 @@ namespace zen::rhi
 	using TextureHandle = THandle<struct TextureHandleTag>;
 	using BufferHandle = THandle<struct BufferHandleTag>;
 	using PipelineHandle = THandle<struct PipelineHandleTag>;
+	/** GPUヒープ。Placedリソースの配置先で、エイリアシング(同一メモリの時分割)が可能。 */
+	using HeapHandle = THandle<struct HeapHandleTag>;
 
 	//----------------------------------------------------------------------
 	// 基本enum
@@ -271,11 +273,43 @@ namespace zen::rhi
 		TextureHandle texture{};
 		PipelineAccess before{ PipelineAccess::Undefined };
 		PipelineAccess after{ PipelineAccess::Undefined };
+
+		/**
+		* 内容を破棄する(エイリアシングの有効化)。
+		* beforeのアクセスとは同期するが、レイアウト・内容は引き継がない。
+		* 同一メモリを共有していた別リソースの使用後に、このリソースを使い始めるときに指定する。
+		*/
+		bool discard{ false };
 	};
+
+	/**
+	* このアクセスがコンピュートキューで実行可能かどうか。
+	* 非同期コンピュートのパスはこれを満たすアクセスしか宣言できない
+	* (Rtv/Dsv/SrvPixel等への遷移はグラフィックスキュー側で行う必要がある)。
+	*/
+	[[nodiscard]] constexpr bool IsComputeQueueCompatible(PipelineAccess access) noexcept
+	{
+		constexpr uint32_t computeCompatibleMask
+		{
+			static_cast<uint32_t>(PipelineAccess::SrvCompute)
+			| static_cast<uint32_t>(PipelineAccess::UavCompute)
+			| static_cast<uint32_t>(PipelineAccess::CopySrc)
+			| static_cast<uint32_t>(PipelineAccess::CopyDst)
+			| static_cast<uint32_t>(PipelineAccess::IndirectArgs)
+		};
+		return (static_cast<uint32_t>(access) & ~computeCompatibleMask) == 0;
+	}
 
 	//----------------------------------------------------------------------
 	// リソースDesc
 	//----------------------------------------------------------------------
+
+	/** Placedリソースの配置に必要なメモリ要件。 */
+	struct MemoryRequirements final
+	{
+		uint64_t sizeInBytes{ 0 };
+		uint64_t alignment{ 0 };
+	};
 
 	/**
 	* メモリのアクセスクラス。

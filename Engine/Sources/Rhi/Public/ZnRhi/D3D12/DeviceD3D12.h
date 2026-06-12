@@ -46,6 +46,12 @@ namespace zen::rhi
 		bool isCompute{ false };
 	};
 
+	struct HeapSlotD3D12 final
+	{
+		TRefCountPtr<ID3D12Heap> heap{};
+		uint64_t sizeInBytes{ 0 };
+	};
+
 	/**
 	* フレームリング式のリニアアロケータ(UPLOADヒープ)。
 	* 毎ドローの定数など、当該フレームのGPU完了までしか生きないデータ用。
@@ -114,6 +120,23 @@ namespace zen::rhi
 
 		[[nodiscard]] TextureHandle CreateTexture(const TextureCreateDesc& desc);
 		void DestroyTexture(TextureHandle handle);
+
+		//------------------------------------------------------------------
+		// ヒープとPlacedリソース(メモリエイリアシング用)
+		//------------------------------------------------------------------
+
+		/** GPUオンリーのヒープを作成する。全リソースタイプを配置可能(ResourceHeapTier2前提)。 */
+		[[nodiscard]] HeapHandle CreateHeap(uint64_t sizeInBytes, const char* debugName = nullptr);
+		void DestroyHeap(HeapHandle handle);
+
+		[[nodiscard]] MemoryRequirements GetTextureMemoryRequirements(const TextureDesc& desc) const;
+
+		/**
+		* ヒープ内の指定オフセットにテクスチャを配置生成する。
+		* 同じ範囲に複数のリソースを時分割で配置できる(エイリアシング)。
+		* エイリアスしたリソースの最初の使用時は、TextureBarrierのdiscardで有効化すること。
+		*/
+		[[nodiscard]] TextureHandle CreateTexture(const TextureCreateDesc& desc, HeapHandle heap, uint64_t offsetInBytes);
 
 		[[nodiscard]] BufferHandle CreateBuffer(const BufferDesc& desc);
 		void DestroyBuffer(BufferHandle handle);
@@ -196,6 +219,7 @@ namespace zen::rhi
 		ResultCode CreateIndirectSignatures();
 		void CreateTextureViews(TextureSlotD3D12& slot);
 		void ProcessDeferredReleases();
+		TextureHandle RegisterTexture(TRefCountPtr<ID3D12Resource>&& resource, const TextureDesc& desc);
 
 		TRefCountPtr<IDXGIFactory6> _factory{};
 		TRefCountPtr<IDXGIAdapter3> _adapter{};
@@ -206,6 +230,7 @@ namespace zen::rhi
 		THandlePool<TextureSlotD3D12, TextureHandle> _textures{};
 		THandlePool<BufferSlotD3D12, BufferHandle> _buffers{};
 		THandlePool<PipelineSlotD3D12, PipelineHandle> _pipelines{};
+		THandlePool<HeapSlotD3D12, HeapHandle> _heaps{};
 
 		BindlessHeapD3D12 _bindlessResources{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, BindlessResourceCapacity };
 		BindlessHeapD3D12 _bindlessSamplers{ D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, BindlessSamplerCapacity };
@@ -233,6 +258,7 @@ namespace zen::rhi
 			uint64_t fenceValues[static_cast<uint8_t>(CommandQueueType::Count)]{};
 			TRefCountPtr<ID3D12Resource> resource{};
 			TRefCountPtr<ID3D12PipelineState> pipelineState{};
+			TRefCountPtr<ID3D12Heap> heap{};
 			std::vector<uint32_t> bindlessIndices{};
 			std::vector<CpuDescriptor> rtvs{};
 			std::vector<CpuDescriptor> dsvs{};

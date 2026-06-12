@@ -83,12 +83,15 @@ namespace zen
 			uint8_t clearStencil{ 0 };
 		};
 
-		RenderGraphPass(const char* name, RGPassType type, std::pmr::polymorphic_allocator<> allocator)
+		RenderGraphPass(const char* name, RGPassType type, bool asyncCompute, std::pmr::polymorphic_allocator<> allocator)
 			: _name{ name }
 			, _type{ type }
+			, _asyncCompute{ asyncCompute }
 			, _textureAccesses{ allocator }
 			, _bufferAccesses{ allocator }
 			, _compiledTextureBarriers{ allocator }
+			, _splitBeginTextureBarriers{ allocator }
+			, _splitEndTextureBarriers{ allocator }
 		{
 		}
 
@@ -102,8 +105,11 @@ namespace zen
 
 		const char* _name;
 		RGPassType _type;
+		/** trueなら専用のコンピュートキューで実行される(非同期コンピュート)。 */
+		bool _asyncCompute{ false };
 		bool _hasSideEffect{ false };
 		bool _culled{ false };
+		uint16_t _batchIndex{ 0xFFFF };
 
 		// Setupで宣言されたアクセス。
 		std::pmr::vector<TextureAccess> _textureAccesses;
@@ -118,6 +124,10 @@ namespace zen
 		std::pmr::vector<rhi::TextureBarrier> _compiledTextureBarriers;
 		rhi::GlobalBarrier _compiledGlobalBarrier{};
 		bool _hasGlobalBarrier{ false };
+
+		// Split Barrier。Beginはこのパスの実行後に、Endはこのパスのバリアの前に発行される。
+		std::pmr::vector<rhi::TextureBarrier> _splitBeginTextureBarriers;
+		std::pmr::vector<rhi::TextureBarrier> _splitEndTextureBarriers;
 
 		RenderGraphPassExecutor* _executor{ nullptr };
 	};

@@ -219,37 +219,54 @@ namespace zen::rhi
 		_commandList->Barrier(1, &group);
 	}
 
-	void CommandContextD3D12::TextureLayoutBarrier(std::span<const TextureBarrier> barriers)
+	namespace
+	{
+		enum class SplitBarrierPhase : uint8_t
+		{
+			None = 0,
+			Begin,
+			End
+		};
+	}
+
+	static D3D12_TEXTURE_BARRIER ToD3D12TextureBarrier(DeviceD3D12& device, const TextureBarrier& barrier, SplitBarrierPhase splitPhase)
+	{
+		const d3d12::SyncAccess before{ d3d12::ToTextureSyncAccess(barrier.before) };
+		const d3d12::SyncAccess after{ d3d12::ToTextureSyncAccess(barrier.after) };
+
+		// discard = エイリアシングの有効化。直前の使用者(beforeのsync)とは同期するが、
+		// レイアウトと内容は引き継がない(LayoutBefore=UNDEFINED + DISCARD)。
+		const bool discard{ barrier.discard || barrier.before == PipelineAccess::Undefined };
+
+		return D3D12_TEXTURE_BARRIER
+		{
+			.SyncBefore = (splitPhase == SplitBarrierPhase::End) ? D3D12_BARRIER_SYNC_SPLIT : before.sync,
+			.SyncAfter = (splitPhase == SplitBarrierPhase::Begin) ? D3D12_BARRIER_SYNC_SPLIT : after.sync,
+			.AccessBefore = discard ? D3D12_BARRIER_ACCESS_NO_ACCESS : before.access,
+			.AccessAfter = after.access,
+			.LayoutBefore = discard ? D3D12_BARRIER_LAYOUT_UNDEFINED : d3d12::ToTextureLayout(barrier.before),
+			.LayoutAfter = d3d12::ToTextureLayout(barrier.after),
+			.pResource = device.GetTextureSlot(barrier.texture).resource.Get(),
+			.Subresources =
+			{
+				// 全サブリソースを対象にする。
+				.IndexOrFirstMipLevel = 0xFFFFFFFFu,
+				.NumMipLevels = 0,
+				.FirstArraySlice = 0,
+				.NumArraySlices = 0,
+				.FirstPlane = 0,
+				.NumPlanes = 0
+			},
+			.Flags = discard ? D3D12_TEXTURE_BARRIER_FLAG_DISCARD : D3D12_TEXTURE_BARRIER_FLAG_NONE
+		};
+	}
+
+	static void SubmitTextureBarriers(DeviceD3D12& device, ID3D12GraphicsCommandListX* commandList, std::span<const TextureBarrier> barriers, SplitBarrierPhase splitPhase)
 	{
 		InplaceVector<D3D12_TEXTURE_BARRIER, 16> textureBarriers;
 		for (const TextureBarrier& barrier : barriers)
 		{
-			const d3d12::SyncAccess before{ d3d12::ToTextureSyncAccess(barrier.before) };
-			const d3d12::SyncAccess after{ d3d12::ToTextureSyncAccess(barrier.after) };
-
-			textureBarriers.push_back(D3D12_TEXTURE_BARRIER
-				{
-					.SyncBefore = before.sync,
-					.SyncAfter = after.sync,
-					.AccessBefore = before.access,
-					.AccessAfter = after.access,
-					.LayoutBefore = d3d12::ToTextureLayout(barrier.before),
-					.LayoutAfter = d3d12::ToTextureLayout(barrier.after),
-					.pResource = _device.GetTextureSlot(barrier.texture).resource.Get(),
-					.Subresources =
-					{
-						// 全サブリソースを対象にする。
-						.IndexOrFirstMipLevel = 0xFFFFFFFFu,
-						.NumMipLevels = 0,
-						.FirstArraySlice = 0,
-						.NumArraySlices = 0,
-						.FirstPlane = 0,
-						.NumPlanes = 0
-					},
-					.Flags = (barrier.before == PipelineAccess::Undefined)
-						? D3D12_TEXTURE_BARRIER_FLAG_DISCARD
-						: D3D12_TEXTURE_BARRIER_FLAG_NONE
-				});
+			textureBarriers.push_back(ToD3D12TextureBarrier(device, barrier, splitPhase));
 		}
 
 		const D3D12_BARRIER_GROUP group
@@ -258,7 +275,22 @@ namespace zen::rhi
 			.NumBarriers = NarrowCast<uint32_t>(textureBarriers.size()),
 			.pTextureBarriers = textureBarriers.data()
 		};
-		_commandList->Barrier(1, &group);
+		commandList->Barrier(1, &group);
+	}
+
+	void CommandContextD3D12::TextureLayoutBarrier(std::span<const TextureBarrier> barriers)
+	{
+		SubmitTextureBarriers(_device, _commandList.Get(), barriers, SplitBarrierPhase::None);
+	}
+
+	void CommandContextD3D12::TextureLayoutBarrierBegin(std::span<const TextureBarrier> barriers)
+	{
+		SubmitTextureBarriers(_device, _commandList.Get(), barriers, SplitBarrierPhase::Begin);
+	}
+
+	void CommandContextD3D12::TextureLayoutBarrierEnd(std::span<const TextureBarrier> barriers)
+	{
+		SubmitTextureBarriers(_device, _commandList.Get(), barriers, SplitBarrierPhase::End);
 	}
 
 	void CommandContextD3D12::CopyBuffer(BufferHandle dst, uint64_t dstOffset, BufferHandle src, uint64_t srcOffset, uint64_t sizeInBytes)

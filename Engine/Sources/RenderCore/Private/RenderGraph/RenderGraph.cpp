@@ -1,6 +1,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
+#include <algorithm>
 #include <span>
 
 namespace zen
@@ -37,6 +38,7 @@ namespace zen
 
 	RGTextureHandle RenderGraphBuilder::Read(RGTextureHandle handle, rhi::PipelineAccess access)
 	{
+		ValidateAccess(access);
 		auto& record{ _renderGraph._textures[handle.index] };
 		// 古いバージョンの読み取りは、その内容が既に上書きされているため不正。
 		ZEN_EXPECTS(handle.version == record.latestVersion);
@@ -51,6 +53,7 @@ namespace zen
 
 	RGBufferHandle RenderGraphBuilder::Read(RGBufferHandle handle, rhi::PipelineAccess access)
 	{
+		ValidateAccess(access);
 		auto& record{ _renderGraph._buffers[handle.index] };
 		ZEN_EXPECTS(handle.version == record.latestVersion);
 
@@ -64,6 +67,7 @@ namespace zen
 
 	RGTextureHandle RenderGraphBuilder::Write(RGTextureHandle handle, rhi::PipelineAccess access)
 	{
+		ValidateAccess(access);
 		auto& record{ _renderGraph._textures[handle.index] };
 		ZEN_EXPECTS(handle.version == record.latestVersion);
 
@@ -88,6 +92,7 @@ namespace zen
 
 	RGBufferHandle RenderGraphBuilder::Write(RGBufferHandle handle, rhi::PipelineAccess access)
 	{
+		ValidateAccess(access);
 		auto& record{ _renderGraph._buffers[handle.index] };
 		ZEN_EXPECTS(handle.version == record.latestVersion);
 
@@ -143,7 +148,7 @@ namespace zen
 	}
 
 	//----------------------------------------------------------------------
-	// RenderGraph
+	// RenderGraph: リソース宣言
 	//----------------------------------------------------------------------
 
 	RenderGraph::RenderGraph(rhi::Device& device, RenderGraphResourcePool& pool)
@@ -171,7 +176,7 @@ namespace zen
 		record.name = name;
 		record.desc = desc;
 		record.physical = texture;
-		record.currentAccess = currentAccess;
+		record.state.currentAccess = currentAccess;
 		record.importedFinalAccess = finalAccess;
 		record.imported = true;
 		record.versions.emplace_back();
@@ -197,18 +202,25 @@ namespace zen
 		record.name = name;
 		record.desc = desc;
 		record.physical = buffer;
-		record.currentAccess = currentAccess;
+		record.state.currentAccess = currentAccess;
 		record.importedFinalAccess = finalAccess;
 		record.imported = true;
 		record.versions.emplace_back();
 		return RGBufferHandle{ .index = index, .version = 0 };
 	}
 
+	//----------------------------------------------------------------------
+	// RenderGraph: コンパイル
+	//----------------------------------------------------------------------
+
 	void RenderGraph::Compile()
 	{
 		ZEN_EXPECTS(!_compiled);
 		CullPasses();
+		ComputeLastUses();
+		BuildBatches();
 		CompileBarriers();
+		CompileEpilogue();
 		_compiled = true;
 	}
 
@@ -264,6 +276,61 @@ namespace zen
 		}
 	}
 
+	void RenderGraph::ComputeLastUses()
+	{
+		for (uint16_t passIndex{ 0 }; passIndex < _passes.size(); ++passIndex)
+		{
+			const RenderGraphPass& pass{ *_passes[passIndex] };
+			if (pass._culled)
+			{
+				continue;
+			}
+			for (const RenderGraphPass::TextureAccess& access : pass._textureAccesses)
+			{
+				_textures[access.handle.index].state.lastUsePassIndex = passIndex;
+			}
+			for (const RenderGraphPass::BufferAccess& access : pass._bufferAccesses)
+			{
+				_buffers[access.handle.index].state.lastUsePassIndex = passIndex;
+			}
+		}
+	}
+
+	void RenderGraph::BuildBatches()
+	{
+		for (uint16_t passIndex{ 0 }; passIndex < _passes.size(); ++passIndex)
+		{
+			RenderGraphPass& pass{ *_passes[passIndex] };
+			if (pass._culled)
+			{
+				continue;
+			}
+
+			const rhi::CommandQueueType queue{ pass._asyncCompute ? rhi::CommandQueueType::Compute : rhi::CommandQueueType::Graphics };
+			if (_batches.empty() || _batches.back().queue != queue)
+			{
+				Batch& batch{ _batches.emplace_back(_allocator) };
+				batch.queue = queue;
+			}
+			_batches.back().passIndices.push_back(passIndex);
+			pass._batchIndex = static_cast<uint16_t>(_batches.size() - 1);
+		}
+	}
+
+	void RenderGraph::AddWaitEdge(uint16_t batchIndex, uint16_t waitOnBatchIndex)
+	{
+		if (batchIndex == waitOnBatchIndex)
+		{
+			return;
+		}
+		ZEN_ASSERT(waitOnBatchIndex < batchIndex);
+		std::pmr::vector<uint16_t>& waits{ _batches[batchIndex].waitBatches };
+		if (std::find(waits.begin(), waits.end(), waitOnBatchIndex) == waits.end())
+		{
+			waits.push_back(waitOnBatchIndex);
+		}
+	}
+
 	void RenderGraph::AddGlobalTransition(RenderGraphPass& pass, rhi::PipelineAccess before, rhi::PipelineAccess after)
 	{
 		if (before == rhi::PipelineAccess::Undefined)
@@ -276,56 +343,112 @@ namespace zen
 		pass._hasGlobalBarrier = true;
 	}
 
-	void RenderGraph::AddTransition(RenderGraphPass& pass, rhi::TextureHandle physical, rhi::PipelineAccess before, rhi::PipelineAccess after)
-	{
-		if (rhi::GetTextureLayoutClass(before) != rhi::GetTextureLayoutClass(after))
-		{
-			pass._compiledTextureBarriers.push_back(rhi::TextureBarrier
-				{
-					.texture = physical,
-					.before = before,
-					.after = after
-				});
-		}
-		else
-		{
-			AddGlobalTransition(pass, before, after);
-		}
-	}
-
 	void RenderGraph::CompileBarriers()
 	{
-		for (RenderGraphPass* passPtr : _passes)
+		// 非同期パスのハンドオフ先となる、直近のグラフィックスバッチ。
+		uint16_t lastGraphicsBatch{ InvalidIndex16 };
+
+		for (uint16_t passIndex{ 0 }; passIndex < _passes.size(); ++passIndex)
 		{
-			RenderGraphPass& pass{ *passPtr };
+			RenderGraphPass& pass{ *_passes[passIndex] };
 			if (pass._culled)
 			{
 				continue;
 			}
 
+			const uint16_t batchIndex{ pass._batchIndex };
+			const bool isComputeQueue{ _batches[batchIndex].queue == rhi::CommandQueueType::Compute };
+			if (!isComputeQueue)
+			{
+				lastGraphicsBatch = batchIndex;
+			}
+
+			//------------------------------------------------------------------
+			// テクスチャ
+			//------------------------------------------------------------------
+
+			const auto emitTextureTransition = [&](TextureRecord& record, rhi::PipelineAccess target, bool crossQueue, bool discard)
+			{
+				const rhi::PipelineAccess before{ record.state.currentAccess };
+				const bool layoutChanged{ discard || rhi::GetTextureLayoutClass(before) != rhi::GetTextureLayoutClass(target) };
+
+				if (!layoutChanged)
+				{
+					// クロスキューの依存はフェンスが同期と可視性を保証するため、バリアは不要。
+					if (!crossQueue)
+					{
+						AddGlobalTransition(pass, before, target);
+					}
+					return;
+				}
+
+				const rhi::TextureBarrier barrier{ .texture = record.physical, .before = before, .after = target, .discard = discard };
+
+				if (isComputeQueue && (!rhi::IsComputeQueueCompatible(before) || !rhi::IsComputeQueueCompatible(target)))
+				{
+					// コンピュートキューで扱えない遷移は、直前のグラフィックスバッチ末尾で行っておく。
+					// (エイリアスの遷移元が未追跡のケースを含むため、ハンドオフ先への待機も張る)
+					const uint16_t handoffBatch{ (record.state.lastBatchIndex != InvalidIndex16 && _batches[record.state.lastBatchIndex].queue == rhi::CommandQueueType::Graphics)
+						? record.state.lastBatchIndex
+						: lastGraphicsBatch };
+					ZEN_ASSERT(handoffBatch != InvalidIndex16);
+					_batches[handoffBatch].handoffTextureBarriers.push_back(barrier);
+					AddWaitEdge(batchIndex, handoffBatch);
+				}
+				else if (!crossQueue && !discard
+					&& record.state.lastTouchPassIndex != InvalidIndex16
+					&& record.state.lastBatchIndex == batchIndex
+					&& static_cast<uint16_t>(passIndex - record.state.lastTouchPassIndex) > 1)
+				{
+					// 同一バッチ内で1パス以上離れた遷移はSplit Barrierにして、間のパスとバリアを重ねる。
+					_passes[record.state.lastTouchPassIndex]->_splitBeginTextureBarriers.push_back(barrier);
+					pass._splitEndTextureBarriers.push_back(barrier);
+				}
+				else
+				{
+					pass._compiledTextureBarriers.push_back(barrier);
+				}
+			};
+
 			for (const RenderGraphPass::TextureAccess& access : pass._textureAccesses)
 			{
 				TextureRecord& record{ _textures[access.handle.index] };
 
-				// 最初の使用ならプールから物理リソースを取得する(Devirtualize)。
-				if (!record.physical.IsValid())
+				// 最初の使用ならヒープから物理リソースを取得する(Devirtualize)。
+				if (!record.physical.IsValid() && !record.imported)
 				{
-					const RenderGraphResourcePool::AcquiredTexture acquired{ _pool.AcquireTexture(record.desc, record.name) };
+					const RenderGraphResourcePool::TransientTexture acquired{ _pool.AcquireTexture(record.desc, record.name) };
 					record.physical = acquired.handle;
-					record.currentAccess = acquired.lastAccess;
 					record.acquiredFromPool = true;
+					record.poolAllocationId = acquired.allocationId;
+					// エイリアス元のアクセスを遷移元として、最初の使用時にdiscardで有効化する。
+					record.state.currentAccess = acquired.aliasingBefore;
+					record.state.pendingDiscard = true;
+				}
+				const bool discard{ record.state.pendingDiscard };
+
+				// クロスキュー依存ならGPU待機を挿入する。
+				bool crossQueue{ false };
+				if (record.state.lastBatchIndex != InvalidIndex16 && record.state.lastBatchIndex != batchIndex
+					&& _batches[record.state.lastBatchIndex].queue != _batches[batchIndex].queue)
+				{
+					AddWaitEdge(batchIndex, record.state.lastBatchIndex);
+					crossQueue = true;
 				}
 
 				if (access.write)
 				{
+					const rhi::PipelineAccess target{ access.access };
 					// ラスタ出力同士(RTV/DSV)はハードウェアが順序を保証するため、同一アクセスの連続書き込みにバリアは不要。
-					const bool orderedByRop{ record.currentAccess == access.access
-						&& (access.access == rhi::PipelineAccess::Rtv || access.access == rhi::PipelineAccess::DsvWrite) };
+					const bool orderedByRop{ !discard && !crossQueue && record.state.currentAccess == target
+						&& (target == rhi::PipelineAccess::Rtv || target == rhi::PipelineAccess::DsvWrite) };
 					if (!orderedByRop)
 					{
-						AddTransition(pass, record.physical, record.currentAccess, access.access);
+						emitTextureTransition(record, target, crossQueue, discard);
 					}
-					record.currentAccess = access.access;
+					record.state.currentAccess = target;
+					record.state.accessUnion |= target;
+					record.state.pendingDiscard = false;
 				}
 				else
 				{
@@ -333,119 +456,254 @@ namespace zen
 					VersionInfo& version{ record.versions[access.handle.version] };
 					if (!version.readTransitionDone)
 					{
-						if (record.currentAccess != version.readUnion)
+						if (discard || record.state.currentAccess != version.readUnion)
 						{
-							AddTransition(pass, record.physical, record.currentAccess, version.readUnion);
+							emitTextureTransition(record, version.readUnion, crossQueue, discard);
 						}
-						record.currentAccess = version.readUnion;
+						record.state.currentAccess = version.readUnion;
+						record.state.accessUnion |= version.readUnion;
+						record.state.pendingDiscard = false;
 						version.readTransitionDone = true;
 					}
 				}
+
+				record.state.lastTouchPassIndex = passIndex;
+				record.state.lastBatchIndex = batchIndex;
 			}
+
+			//------------------------------------------------------------------
+			// バッファ(レイアウトがないため、同一キュー内はグローバルバリアのみ)
+			//------------------------------------------------------------------
+
+			const auto emitBufferTransition = [&](rhi::PipelineAccess before, rhi::PipelineAccess after, bool crossQueue, uint16_t lastBatch)
+			{
+				if (crossQueue)
+				{
+					// フェンスが同期と可視性を保証する。
+					return;
+				}
+				if (isComputeQueue && before != rhi::PipelineAccess::Undefined && !rhi::IsComputeQueueCompatible(before))
+				{
+					// グラフィックス専用の遷移元 → 直前のグラフィックスバッチ末尾でグローバルバリア。
+					const uint16_t handoffBatch{ (lastBatch != InvalidIndex16 && _batches[lastBatch].queue == rhi::CommandQueueType::Graphics)
+						? lastBatch
+						: lastGraphicsBatch };
+					ZEN_ASSERT(handoffBatch != InvalidIndex16);
+					Batch& batch{ _batches[handoffBatch] };
+					batch.handoffGlobalBarrier.before |= before;
+					batch.handoffGlobalBarrier.after |= after;
+					batch.hasHandoffGlobalBarrier = true;
+					AddWaitEdge(batchIndex, handoffBatch);
+					return;
+				}
+				AddGlobalTransition(pass, before, after);
+			};
 
 			for (const RenderGraphPass::BufferAccess& access : pass._bufferAccesses)
 			{
 				BufferRecord& record{ _buffers[access.handle.index] };
 
-				if (!record.physical.IsValid())
+				if (!record.physical.IsValid() && !record.imported)
 				{
 					const RenderGraphResourcePool::AcquiredBuffer acquired{ _pool.AcquireBuffer(record.desc, record.name) };
 					record.physical = acquired.handle;
-					record.currentAccess = acquired.lastAccess;
 					record.acquiredFromPool = true;
+					record.state.currentAccess = acquired.lastAccess;
+				}
+
+				bool crossQueue{ false };
+				if (record.state.lastBatchIndex != InvalidIndex16 && record.state.lastBatchIndex != batchIndex
+					&& _batches[record.state.lastBatchIndex].queue != _batches[batchIndex].queue)
+				{
+					AddWaitEdge(batchIndex, record.state.lastBatchIndex);
+					crossQueue = true;
 				}
 
 				if (access.write)
 				{
-					AddGlobalTransition(pass, record.currentAccess, access.access);
-					record.currentAccess = access.access;
+					emitBufferTransition(record.state.currentAccess, access.access, crossQueue, record.state.lastBatchIndex);
+					record.state.currentAccess = access.access;
+					record.state.accessUnion |= access.access;
 				}
 				else
 				{
 					VersionInfo& version{ record.versions[access.handle.version] };
 					if (!version.readTransitionDone)
 					{
-						if (record.currentAccess != version.readUnion)
+						if (record.state.currentAccess != version.readUnion)
 						{
-							AddGlobalTransition(pass, record.currentAccess, version.readUnion);
+							emitBufferTransition(record.state.currentAccess, version.readUnion, crossQueue, record.state.lastBatchIndex);
 						}
-						record.currentAccess = version.readUnion;
+						record.state.currentAccess = version.readUnion;
+						record.state.accessUnion |= version.readUnion;
 						version.readTransitionDone = true;
 					}
 				}
+
+				record.state.lastTouchPassIndex = passIndex;
+				record.state.lastBatchIndex = batchIndex;
+			}
+
+			//------------------------------------------------------------------
+			// このパスが最後の使用となるトランジェントテクスチャのメモリを解放する。
+			// 以降のパスのトランジェントが同じメモリにエイリアスできる。
+			//------------------------------------------------------------------
+
+			for (const RenderGraphPass::TextureAccess& access : pass._textureAccesses)
+			{
+				TextureRecord& record{ _textures[access.handle.index] };
+				if (record.acquiredFromPool
+					&& record.poolAllocationId != 0xFFFFFFFFu
+					&& record.state.lastUsePassIndex == passIndex)
+				{
+					_pool.ReleaseTexture(record.poolAllocationId, record.state.accessUnion);
+					record.poolAllocationId = 0xFFFFFFFFu;
+				}
 			}
 		}
+	}
 
+	void RenderGraph::CompileEpilogue()
+	{
 		// インポートリソースを宣言されたfinalAccessへ遷移させる終端バリア。
 		for (TextureRecord& record : _textures)
 		{
 			if (!record.imported
 				|| record.importedFinalAccess == rhi::PipelineAccess::Undefined
-				|| record.currentAccess == record.importedFinalAccess)
+				|| record.state.currentAccess == record.importedFinalAccess)
 			{
 				continue;
 			}
 
-			if (rhi::GetTextureLayoutClass(record.currentAccess) != rhi::GetTextureLayoutClass(record.importedFinalAccess))
+			if (rhi::GetTextureLayoutClass(record.state.currentAccess) != rhi::GetTextureLayoutClass(record.importedFinalAccess))
 			{
 				_epilogueTextureBarriers.push_back(rhi::TextureBarrier
 					{
 						.texture = record.physical,
-						.before = record.currentAccess,
+						.before = record.state.currentAccess,
 						.after = record.importedFinalAccess
 					});
 			}
-			else if (record.currentAccess != rhi::PipelineAccess::Undefined)
+			else if (record.state.currentAccess != rhi::PipelineAccess::Undefined)
 			{
-				_epilogueGlobalBarrier.before |= record.currentAccess;
+				_epilogueGlobalBarrier.before |= record.state.currentAccess;
 				_epilogueGlobalBarrier.after |= record.importedFinalAccess;
 				_hasEpilogueGlobalBarrier = true;
 			}
-			record.currentAccess = record.importedFinalAccess;
+			record.state.currentAccess = record.importedFinalAccess;
 		}
 
 		for (BufferRecord& record : _buffers)
 		{
 			if (!record.imported
 				|| record.importedFinalAccess == rhi::PipelineAccess::Undefined
-				|| record.currentAccess == record.importedFinalAccess
-				|| record.currentAccess == rhi::PipelineAccess::Undefined)
+				|| record.state.currentAccess == record.importedFinalAccess
+				|| record.state.currentAccess == rhi::PipelineAccess::Undefined)
 			{
 				continue;
 			}
-			_epilogueGlobalBarrier.before |= record.currentAccess;
+			_epilogueGlobalBarrier.before |= record.state.currentAccess;
 			_epilogueGlobalBarrier.after |= record.importedFinalAccess;
 			_hasEpilogueGlobalBarrier = true;
-			record.currentAccess = record.importedFinalAccess;
+			record.state.currentAccess = record.importedFinalAccess;
 		}
 	}
 
-	void RenderGraph::Execute(rhi::CommandContext& commandContext)
+	//----------------------------------------------------------------------
+	// RenderGraph: 実行
+	//----------------------------------------------------------------------
+
+	rhi::SyncPoint RenderGraph::Execute()
 	{
 		ZEN_EXPECTS(_compiled);
 
-		for (RenderGraphPass* pass : _passes)
+		rhi::SyncPoint lastGraphicsSync{};
+		uint16_t lastComputeBatch{ InvalidIndex16 };
+
+		for (uint16_t batchIndex{ 0 }; batchIndex < _batches.size(); ++batchIndex)
 		{
-			if (!pass->_culled)
+			Batch& batch{ _batches[batchIndex] };
+			rhi::CommandQueue& queue{ _device.GetQueue(batch.queue) };
+
+			// 依存するバッチをGPU側で待機する(サブミットより先に積む)。
+			for (const uint16_t waitBatch : batch.waitBatches)
 			{
-				ExecutePass(*pass, commandContext);
+				ZEN_ASSERT(waitBatch < batchIndex);
+				queue.WaitGpu(_batches[waitBatch].syncPoint);
+			}
+
+			rhi::CommandContext* commandContext{ _device.AcquireContext(batch.queue) };
+
+			for (const uint16_t passIndex : batch.passIndices)
+			{
+				ExecutePass(*_passes[passIndex], *commandContext);
+			}
+
+			// 後続の非同期バッチへの引き渡し遷移(このバッチのSignal前に完了する)。
+			if (!batch.handoffTextureBarriers.empty())
+			{
+				commandContext->TextureLayoutBarrier(std::span{ batch.handoffTextureBarriers.data(), batch.handoffTextureBarriers.size() });
+			}
+			if (batch.hasHandoffGlobalBarrier)
+			{
+				commandContext->Barrier(batch.handoffGlobalBarrier);
+			}
+
+			rhi::CommandContext* contexts[]{ commandContext };
+			batch.syncPoint = queue.Submit(contexts);
+
+			if (batch.queue == rhi::CommandQueueType::Graphics)
+			{
+				lastGraphicsSync = batch.syncPoint;
+			}
+			else
+			{
+				lastComputeBatch = batchIndex;
 			}
 		}
 
-		if (!_epilogueTextureBarriers.empty())
+		rhi::CommandQueue& graphicsQueue{ _device.GetQueue(rhi::CommandQueueType::Graphics) };
+		const bool needsJoin{ lastComputeBatch != InvalidIndex16 };
+
+		if (!_epilogueTextureBarriers.empty() || _hasEpilogueGlobalBarrier)
 		{
-			commandContext.TextureLayoutBarrier(std::span{ _epilogueTextureBarriers.data(), _epilogueTextureBarriers.size() });
+			// エピローグはグラフィックスキューの最終サブミットとして発行する。
+			// コンピュートバッチがあればここでジョインする(エピローグ対象がコンピュートで使われた場合に必要)。
+			if (needsJoin)
+			{
+				graphicsQueue.WaitGpu(_batches[lastComputeBatch].syncPoint);
+			}
+
+			rhi::CommandContext* commandContext{ _device.AcquireContext(rhi::CommandQueueType::Graphics) };
+			if (!_epilogueTextureBarriers.empty())
+			{
+				commandContext->TextureLayoutBarrier(std::span{ _epilogueTextureBarriers.data(), _epilogueTextureBarriers.size() });
+			}
+			if (_hasEpilogueGlobalBarrier)
+			{
+				commandContext->Barrier(_epilogueGlobalBarrier);
+			}
+
+			rhi::CommandContext* contexts[]{ commandContext };
+			lastGraphicsSync = graphicsQueue.Submit(contexts);
 		}
-		if (_hasEpilogueGlobalBarrier)
+		else if (needsJoin)
 		{
-			commandContext.Barrier(_epilogueGlobalBarrier);
+			// フレームジョイン: 以降のグラフィックス投入(次フレームを含む)がコンピュート完了後になる。
+			// これによりフレームを跨ぐメモリエイリアスもグラフィックスタイムライン上で安全になる。
+			graphicsQueue.WaitGpu(_batches[lastComputeBatch].syncPoint);
 		}
 
 		ReleaseTransients();
+		return lastGraphicsSync;
 	}
 
 	void RenderGraph::ExecutePass(RenderGraphPass& pass, rhi::CommandContext& commandContext)
 	{
+		if (!pass._splitEndTextureBarriers.empty())
+		{
+			commandContext.TextureLayoutBarrierEnd(std::span{ pass._splitEndTextureBarriers.data(), pass._splitEndTextureBarriers.size() });
+		}
 		if (!pass._compiledTextureBarriers.empty())
 		{
 			commandContext.TextureLayoutBarrier(std::span{ pass._compiledTextureBarriers.data(), pass._compiledTextureBarriers.size() });
@@ -495,23 +753,22 @@ namespace zen
 		}
 
 		commandContext.EndEvent();
+
+		// 遷移先パスから遠い遷移は、ここでSplit Barrierを開始しておく。
+		if (!pass._splitBeginTextureBarriers.empty())
+		{
+			commandContext.TextureLayoutBarrierBegin(std::span{ pass._splitBeginTextureBarriers.data(), pass._splitBeginTextureBarriers.size() });
+		}
 	}
 
 	void RenderGraph::ReleaseTransients()
 	{
-		for (TextureRecord& record : _textures)
-		{
-			if (record.acquiredFromPool)
-			{
-				_pool.ReleaseTexture(record.physical, record.currentAccess);
-				record.acquiredFromPool = false;
-			}
-		}
+		// テクスチャのメモリはCompile中に(最後の使用パスの時点で)解放済み。ここではバッファのみ。
 		for (BufferRecord& record : _buffers)
 		{
 			if (record.acquiredFromPool)
 			{
-				_pool.ReleaseBuffer(record.physical, record.currentAccess);
+				_pool.ReleaseBuffer(record.physical, record.state.currentAccess);
 				record.acquiredFromPool = false;
 			}
 		}

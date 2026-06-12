@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "RenderGraphHandle.h"
 #include "RenderGraphPass.h"
 #include "RenderGraphRegistry.h"
@@ -18,21 +18,26 @@ namespace zen
 	*
 	* 使い方:
 	*   1. CreateTexture/ImportTextureで仮想リソースを宣言する。
-	*   2. AddRasterPass/AddComputePassでパスとそのアクセスを宣言する。
+	*   2. AddRasterPass/AddComputePass/AddAsyncComputePassでパスとそのアクセスを宣言する。
 	*   3. Compile()でカリング・物理リソース割り当て・バリア導出を行う。
-	*   4. Execute(ctx)でコマンドを記録する(Submitは呼び出し側の責任)。
+	*   4. Execute()でコマンドの記録とサブミットを行う(Presentとプールのエージングは呼び出し側)。
 	*
 	* 設計:
 	* - ハンドルはバージョン付き(書き込みごとに新バージョン)。依存関係はバージョン単位で追跡される。
-	* - 出力が消費されないパスは参照カウントでカリングされる(SideEffect宣言かインポートリソースへの
-	*   書き込みがあるパスは残る)。
+	* - 出力が消費されないパスは参照カウントでカリングされる。
 	* - バリアは宣言されたPipelineAccessから自動導出される。レイアウト遷移が必要なテクスチャだけ
 	*   TextureBarrierになり、それ以外はパス単位でマージされたグローバルバリア1つに畳まれる。
-	* - 同一バージョンへの複数の読み取りは全読み取りステージの和集合へ1回で遷移する。
-	* - トランジェントリソースはRenderGraphResourcePoolから取得され、Execute後に返却される。
+	* - 同一キュー上で1パス以上離れた遷移はSplit Barrier(Begin/End)に分割される。
+	* - トランジェントテクスチャはGPUヒープの時分割で配置され、寿命が重ならないリソース同士は
+	*   同じメモリにエイリアスされる(最初の使用時にdiscardバリアで有効化)。
 	*
-	* @TODO: 非同期コンピュート(キュー割り当てとSyncPoint挿入)、Split Barrier、
-	*        メモリエイリアシング(RHIのPlacedリソース対応後)。
+	* 非同期コンピュート:
+	* - AddAsyncComputePassのパスはコンピュートキューの「バッチ」(連続する非同期パス群)として
+	*   独立したサブミットになり、依存するバッチ間にのみGPU待機(SyncPoint)が挿入される。
+	* - 非同期パスが宣言できるアクセスはIsComputeQueueCompatibleを満たすものだけ。
+	*   グラフィックス専用ステート(Rtv等)からの遷移は、直前のグラフィックスバッチ末尾に自動で移される。
+	* - フレーム終端で、グラフィックスキューが最後のコンピュートバッチを待つ(ジョイン)。
+	*   これによりフレームを跨ぐメモリエイリアスも安全になる。
 	*/
 	class RenderGraph final
 	{
@@ -68,45 +73,74 @@ namespace zen
 		template<typename PassData, typename SetupFn, typename ExecuteFn>
 		const PassData& AddRasterPass(const char* name, SetupFn&& setup, ExecuteFn&& execute)
 		{
-			return AddPassInternal<PassData>(name, RGPassType::Raster, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
+			return AddPassInternal<PassData>(name, RGPassType::Raster, false, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
 		}
 
 		template<typename PassData, typename SetupFn, typename ExecuteFn>
 		const PassData& AddComputePass(const char* name, SetupFn&& setup, ExecuteFn&& execute)
 		{
-			return AddPassInternal<PassData>(name, RGPassType::Compute, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
+			return AddPassInternal<PassData>(name, RGPassType::Compute, false, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
+		}
+
+		/** コンピュートキューで非同期実行されるパス。アクセスはIsComputeQueueCompatibleを満たすこと。 */
+		template<typename PassData, typename SetupFn, typename ExecuteFn>
+		const PassData& AddAsyncComputePass(const char* name, SetupFn&& setup, ExecuteFn&& execute)
+		{
+			return AddPassInternal<PassData>(name, RGPassType::Compute, true, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
 		}
 
 		template<typename PassData, typename SetupFn, typename ExecuteFn>
 		const PassData& AddCopyPass(const char* name, SetupFn&& setup, ExecuteFn&& execute)
 		{
-			return AddPassInternal<PassData>(name, RGPassType::Copy, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
+			return AddPassInternal<PassData>(name, RGPassType::Copy, false, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
+		}
+
+		/** コンピュートキューで非同期実行されるコピーパス。 */
+		template<typename PassData, typename SetupFn, typename ExecuteFn>
+		const PassData& AddAsyncCopyPass(const char* name, SetupFn&& setup, ExecuteFn&& execute)
+		{
+			return AddPassInternal<PassData>(name, RGPassType::Copy, true, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
 		}
 
 		//------------------------------------------------------------------
 		// コンパイル・実行
 		//------------------------------------------------------------------
 
-		/** カリング、物理リソース割り当て、バリア導出を行う。 */
+		/** カリング、バッチ分割、物理リソース割り当て、バリア導出を行う。 */
 		void Compile();
 
-		/** コマンドを記録する。Submitとプールのエージング(EndFrame)は呼び出し側の責任。 */
-		void Execute(rhi::CommandContext& commandContext);
+		/**
+		* コマンドを記録し、バッチ単位でサブミットする。
+		* 返り値はグラフィックスキューの最後のSyncPoint(Present前の待機等に使える)。
+		*/
+		rhi::SyncPoint Execute();
 
 	private:
 		friend class RenderGraphBuilder;
 		friend class RenderGraphRegistry;
 
-		static constexpr uint16_t InvalidPassIndex{ 0xFFFF };
+		static constexpr uint16_t InvalidIndex16{ 0xFFFF };
 
 		/** リソースバージョン1つ分の依存情報。 */
 		struct VersionInfo final
 		{
-			uint16_t producerPassIndex{ InvalidPassIndex };
+			uint16_t producerPassIndex{ InvalidIndex16 };
 			uint16_t readerCount{ 0 };
 			/** このバージョンを読む全パスのアクセスの和集合。最初の読み取りで一括遷移する。 */
 			rhi::PipelineAccess readUnion{ rhi::PipelineAccess::Undefined };
 			bool readTransitionDone{ false };
+		};
+
+		struct ResourceTrackingState final
+		{
+			rhi::PipelineAccess currentAccess{ rhi::PipelineAccess::Undefined };
+			/** このリソースが受けた全アクセスの和集合(プール返却時のエイリアス同期用)。 */
+			rhi::PipelineAccess accessUnion{ rhi::PipelineAccess::Undefined };
+			uint16_t lastTouchPassIndex{ InvalidIndex16 };
+			uint16_t lastBatchIndex{ InvalidIndex16 };
+			uint16_t lastUsePassIndex{ InvalidIndex16 };
+			/** 最初の使用時にdiscardバリアが必要(トランジェントのエイリアス有効化)。 */
+			bool pendingDiscard{ false };
 		};
 
 		struct TextureRecord final
@@ -114,11 +148,12 @@ namespace zen
 			const char* name{ nullptr };
 			rhi::TextureDesc desc{};
 			rhi::TextureHandle physical{};
-			rhi::PipelineAccess currentAccess{ rhi::PipelineAccess::Undefined };
 			rhi::PipelineAccess importedFinalAccess{ rhi::PipelineAccess::Undefined };
 			bool imported{ false };
 			bool acquiredFromPool{ false };
+			uint32_t poolAllocationId{ 0xFFFFFFFFu };
 			uint16_t latestVersion{ 0 };
+			ResourceTrackingState state{};
 			std::pmr::vector<VersionInfo> versions;
 
 			explicit TextureRecord(std::pmr::polymorphic_allocator<> allocator) : versions{ allocator } {}
@@ -129,26 +164,49 @@ namespace zen
 			const char* name{ nullptr };
 			rhi::BufferDesc desc{};
 			rhi::BufferHandle physical{};
-			rhi::PipelineAccess currentAccess{ rhi::PipelineAccess::Undefined };
 			rhi::PipelineAccess importedFinalAccess{ rhi::PipelineAccess::Undefined };
 			bool imported{ false };
 			bool acquiredFromPool{ false };
 			uint16_t latestVersion{ 0 };
+			ResourceTrackingState state{};
 			std::pmr::vector<VersionInfo> versions;
 
 			explicit BufferRecord(std::pmr::polymorphic_allocator<> allocator) : versions{ allocator } {}
 		};
 
+		/** 同一キューで連続するパスのまとまり。1バッチ = 1コマンドコンテキスト = 1サブミット。 */
+		struct Batch final
+		{
+			rhi::CommandQueueType queue{ rhi::CommandQueueType::Graphics };
+			std::pmr::vector<uint16_t> passIndices;
+			/** このバッチのサブミット前にGPUで待機するバッチ。 */
+			std::pmr::vector<uint16_t> waitBatches;
+			/** バッチ末尾で発行する、後続の非同期パスへの引き渡し遷移。 */
+			std::pmr::vector<rhi::TextureBarrier> handoffTextureBarriers;
+			rhi::GlobalBarrier handoffGlobalBarrier{};
+			bool hasHandoffGlobalBarrier{ false };
+			rhi::SyncPoint syncPoint{};
+
+			explicit Batch(std::pmr::polymorphic_allocator<> allocator)
+				: passIndices{ allocator }
+				, waitBatches{ allocator }
+				, handoffTextureBarriers{ allocator }
+			{
+			}
+		};
+
 		template<typename PassData, typename SetupFn, typename ExecuteFn>
-		const PassData& AddPassInternal(const char* name, RGPassType type, SetupFn&& setup, ExecuteFn&& execute);
+		const PassData& AddPassInternal(const char* name, RGPassType type, bool asyncCompute, SetupFn&& setup, ExecuteFn&& execute);
 
 		void CullPasses();
+		void ComputeLastUses();
+		void BuildBatches();
 		void CompileBarriers();
+		void CompileEpilogue();
 		void ExecutePass(RenderGraphPass& pass, rhi::CommandContext& commandContext);
 		void ReleaseTransients();
 
-		/** 遷移をパスのバリアへ振り分ける。テクスチャでレイアウトが変わるならTextureBarrier、それ以外はグローバルへマージ。 */
-		void AddTransition(RenderGraphPass& pass, rhi::TextureHandle physical, rhi::PipelineAccess before, rhi::PipelineAccess after);
+		void AddWaitEdge(uint16_t batchIndex, uint16_t waitOnBatchIndex);
 		void AddGlobalTransition(RenderGraphPass& pass, rhi::PipelineAccess before, rhi::PipelineAccess after);
 
 		rhi::Device& _device;
@@ -160,6 +218,7 @@ namespace zen
 		std::pmr::vector<TextureRecord> _textures{ &_memoryResource };
 		std::pmr::vector<BufferRecord> _buffers{ &_memoryResource };
 		std::pmr::vector<RenderGraphPass*> _passes{ &_memoryResource };
+		std::pmr::vector<Batch> _batches{ &_memoryResource };
 
 		// インポートリソースをfinalAccessへ戻すための終端バリア。
 		std::pmr::vector<rhi::TextureBarrier> _epilogueTextureBarriers{ &_memoryResource };
@@ -206,13 +265,19 @@ namespace zen
 		void SideEffect() { _pass._hasSideEffect = true; }
 
 	private:
+		void ValidateAccess(rhi::PipelineAccess access) const
+		{
+			// 非同期コンピュートパスはコンピュートキュー互換のアクセスしか宣言できない。
+			ZEN_EXPECTS(!_pass._asyncCompute || rhi::IsComputeQueueCompatible(access));
+		}
+
 		RenderGraph& _renderGraph;
 		RenderGraphPass& _pass;
 		uint16_t _passIndex;
 	};
 
 	template<typename PassData, typename SetupFn, typename ExecuteFn>
-	inline const PassData& RenderGraph::AddPassInternal(const char* name, RGPassType type, SetupFn&& setup, ExecuteFn&& execute)
+	inline const PassData& RenderGraph::AddPassInternal(const char* name, RGPassType type, bool asyncCompute, SetupFn&& setup, ExecuteFn&& execute)
 	{
 		static_assert(std::is_invocable_v<SetupFn, RenderGraphBuilder&, PassData&>,
 			"Setup must be callable as setup(RenderGraphBuilder&, PassData&)");
@@ -222,9 +287,10 @@ namespace zen
 		static_assert(std::is_trivially_destructible_v<ExecuteFn>, "Execute lambda captures must be trivially destructible.");
 
 		ZEN_EXPECTS(!_compiled);
+		ZEN_EXPECTS(type != RGPassType::Raster || !asyncCompute); // Rasterは非同期にできない。
 
 		auto* executor{ _allocator.new_object<TRenderGraphLambdaExecutor<PassData, ExecuteFn>>(std::forward<ExecuteFn>(execute)) };
-		RenderGraphPass* pass{ _allocator.new_object<RenderGraphPass>(name, type, _allocator) };
+		RenderGraphPass* pass{ _allocator.new_object<RenderGraphPass>(name, type, asyncCompute, _allocator) };
 		pass->_executor = executor;
 
 		const uint16_t passIndex{ static_cast<uint16_t>(_passes.size()) };

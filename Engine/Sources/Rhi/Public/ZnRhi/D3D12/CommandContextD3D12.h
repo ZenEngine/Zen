@@ -128,6 +128,13 @@ namespace zen::rhi
 		void TextureLayoutBarrier(std::span<const TextureBarrier> barriers);
 		void TextureLayoutBarrier(const TextureBarrier& barrier) { TextureLayoutBarrier(std::span{ &barrier, 1 }); }
 
+		/**
+		* Split Barrier。Beginを遷移元の直後、Endを遷移先の直前に置くことで、
+		* 間のパスとバリアの完了を重ねられる。Begin/Endは同一キューで、同じ内容のバリアを渡すこと。
+		*/
+		void TextureLayoutBarrierBegin(std::span<const TextureBarrier> barriers);
+		void TextureLayoutBarrierEnd(std::span<const TextureBarrier> barriers);
+
 		//------------------------------------------------------------------
 		// コピー
 		//------------------------------------------------------------------

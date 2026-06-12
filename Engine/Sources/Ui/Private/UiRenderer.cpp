@@ -48,6 +48,7 @@ namespace zen
 	void UiRenderer::DrawWindow_RenderThread(rhi::SwapChain* swapChain)
 	{
 		const rhi::TextureHandle backBufferTexture{ swapChain->GetCurrentBackBuffer() };
+		const rhi::TextureDesc& backBufferDesc{ _device->GetTextureDesc(backBufferTexture) };
 
 		RenderGraph renderGraph{ *_device, *_resourcePool };
 
@@ -56,7 +57,7 @@ namespace zen
 		const RGTextureHandle backBuffer{ renderGraph.ImportTexture(
 			"BackBuffer",
 			backBufferTexture,
-			_device->GetTextureDesc(backBufferTexture),
+			backBufferDesc,
 			rhi::PipelineAccess::Undefined,
 			rhi::PipelineAccess::Present) };
 
@@ -65,7 +66,7 @@ namespace zen
 			RGTextureHandle output{};
 		};
 
-		renderGraph.AddRasterPass<DrawUiPassData>(
+		const DrawUiPassData& drawUi{ renderGraph.AddRasterPass<DrawUiPassData>(
 			"DrawUI",
 			[&](RenderGraphBuilder& builder, DrawUiPassData& passData)
 			{
@@ -74,15 +75,46 @@ namespace zen
 			[](const RenderGraphRegistry& /*registry*/, const DrawUiPassData& /*passData*/, rhi::CommandContext& /*commandContext*/)
 			{
 				// @TODO: UIウィジェットの描画。
-			});
+			}) };
+
+		// @TODO Remove: 非同期コンピュート + トランジェント(エイリアシング)の動作検証用の往復コピー。
+		// バックバッファ → トランジェント(コンピュートキュー) → バックバッファ(グラフィックスキュー)。
+		// 視覚的な結果は変わらない。
+		rhi::TextureDesc transientDesc{ backBufferDesc };
+		transientDesc.usage = rhi::TextureUsage::CopySource | rhi::TextureUsage::CopyDestination;
+		const RGTextureHandle transient{ renderGraph.CreateTexture("UiCopyRoundTrip", transientDesc) };
+
+		struct CopyPassData
+		{
+			RGTextureHandle src{};
+			RGTextureHandle dst{};
+		};
+
+		const auto copyExecute = [](const RenderGraphRegistry& registry, const CopyPassData& passData, rhi::CommandContext& commandContext)
+		{
+			commandContext.CopyTexture(registry.GetTexture(passData.dst), registry.GetTexture(passData.src));
+		};
+
+		const CopyPassData& copyOut{ renderGraph.AddAsyncCopyPass<CopyPassData>(
+			"CopyBackBufferToTransient",
+			[&](RenderGraphBuilder& builder, CopyPassData& passData)
+			{
+				passData.src = builder.Read(drawUi.output, rhi::PipelineAccess::CopySrc);
+				passData.dst = builder.Write(transient, rhi::PipelineAccess::CopyDst);
+			},
+			copyExecute) };
+
+		renderGraph.AddCopyPass<CopyPassData>(
+			"CopyTransientToBackBuffer",
+			[&](RenderGraphBuilder& builder, CopyPassData& passData)
+			{
+				passData.src = builder.Read(copyOut.dst, rhi::PipelineAccess::CopySrc);
+				passData.dst = builder.Write(copyOut.src, rhi::PipelineAccess::CopyDst);
+			},
+			copyExecute);
 
 		renderGraph.Compile();
-
-		rhi::CommandContext* commandContext{ _device->AcquireContext(rhi::CommandQueueType::Graphics) };
-		renderGraph.Execute(*commandContext);
-
-		rhi::CommandContext* contexts[]{ commandContext };
-		_device->GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts);
+		renderGraph.Execute();
 
 		swapChain->Present(1);
 	}
