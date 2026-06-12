@@ -13,9 +13,9 @@ namespace zen::rhi
 
 	SwapChainD3D12::~SwapChainD3D12()
 	{
-		// バックバッファがGPUで使用中の可能性があるため、アイドルを待ってから解放する。
-		_device.WaitIdle();
+		// Resizeと同じイディオム: 遅延破棄キューへ投入してからWaitIdleで解放を確定させる。
 		ReleaseBackBuffers();
+		_device.WaitIdle();
 	}
 
 	ResultCode SwapChainD3D12::Init()
@@ -80,14 +80,21 @@ namespace zen::rhi
 
 	bool SwapChainD3D12::Resize(uint32_t width, uint32_t height)
 	{
-		// バックバッファがGPUで使用中の場合、ResizeBuffersは失敗するため、GPUがアイドル状態になるまで待機します。
-		_device.WaitIdle();
+		// バックバッファの解放(遅延破棄キューへの投入)を先に行ってからWaitIdleを呼ぶ。
+		// WaitIdleの契約(戻った時点で遅延破棄キューが空)により、ResizeBuffersの時点で
+		// バックバッファへのアプリ側参照が確実に消えている。
 		ReleaseBackBuffers();
+		_device.WaitIdle();
 
 		DXGI_SWAP_CHAIN_DESC currentDesc{};
 		_swapChain->GetDesc(&currentDesc);
-		if (FAILED(_swapChain->ResizeBuffers(_desc.numBackBuffers, width, height, currentDesc.BufferDesc.Format, currentDesc.Flags)))
+		const HRESULT hr{ _swapChain->ResizeBuffers(_desc.numBackBuffers, width, height, currentDesc.BufferDesc.Format, currentDesc.Flags) };
+		if (FAILED(hr))
 		{
+			// デバイスロストならDREDレポートを書いて終了する(戻ってこない)。
+			// それ以外の失敗(参照リーク等)は契約違反なので即座に検出する。
+			_device.CheckDeviceRemoved();
+			ZEN_ASSERT_NOENTRY();
 			return false;
 		}
 		_desc.width = width;

@@ -15,6 +15,7 @@ namespace zen::rhi
 {
 	class CommandContextD3D12;
 	class SwapChainD3D12;
+	class DeviceD3D12;
 
 	/** bindlessヒープの容量。必要になったら引き上げる(上限はTier3の1M)。 */
 	inline constexpr uint32_t BindlessResourceCapacity = 64 * 1024;
@@ -67,7 +68,7 @@ namespace zen::rhi
 		TransientAllocatorD3D12(const TransientAllocatorD3D12&) = delete;
 		TransientAllocatorD3D12& operator=(const TransientAllocatorD3D12&) = delete;
 
-		TransientAllocation Allocate(ID3D12Device* device, uint64_t sizeInBytes, uint64_t alignment);
+		TransientAllocation Allocate(DeviceD3D12& device, uint64_t sizeInBytes, uint64_t alignment);
 		void Reset();
 		void ReleaseAll();
 
@@ -79,6 +80,8 @@ namespace zen::rhi
 			GpuVA gpuBase{ 0 };
 			uint64_t size{ 0 };
 			uint64_t offset{ 0 };
+			/** チャンク全体のraw SRV。デバイス生存中は解放しない。 */
+			uint32_t srvIndex{ InvalidBindlessIndex };
 		};
 		std::vector<Chunk> _chunks{};
 		uint32_t _currentChunk{ 0 };
@@ -187,6 +190,15 @@ namespace zen::rhi
 
 		[[nodiscard]] bool IsComplete(SyncPoint syncPoint);
 		void WaitCpu(SyncPoint syncPoint);
+
+		/**
+		* 全キューのGPU完了をCPUで待機する。
+		*
+		* 契約: 戻った時点で遅延破棄キューは空になっており、これまでにDestroy*された
+		* リソースは実際に解放されている(参照も手放している)。
+		* SwapChainD3D12::Resizeはこの契約に依存している(ResizeBuffersは
+		* バックバッファへのアプリ側参照が残っていると失敗するため)。
+		*/
 		void WaitIdle();
 
 		/**

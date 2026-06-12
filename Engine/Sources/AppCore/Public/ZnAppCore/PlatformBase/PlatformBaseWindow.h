@@ -1,6 +1,6 @@
 #pragma once
-#include <memory>
 #include <cstdint>
+#include <memory>
 
 namespace zen
 {
@@ -16,6 +16,8 @@ namespace zen
         const char8_t* title{ u8"Untitled" };
     };
 
+    class IWindowEventListener;
+
     class PlatformBaseWindow
     {
     public:
@@ -26,6 +28,12 @@ namespace zen
 
         /** クライアント領域のサイズ(物理ピクセル)を取得する。 */
         virtual void GetClientSize(uint32_t& outWidth, uint32_t& outHeight) const = 0;
-        //TMulticastDelegate<uint32_t, uint32_t> onWindowResized{};
+
+        /** イベントリスナーを登録する(所有しない)。解除はnullptrを渡す。 */
+        void SetEventListener(IWindowEventListener* listener) noexcept { _eventListener = listener; }
+        [[nodiscard]] IWindowEventListener* GetEventListener() const noexcept { return _eventListener; }
+
+    protected:
+        IWindowEventListener* _eventListener{ nullptr };
     };
 }

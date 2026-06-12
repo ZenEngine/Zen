@@ -7,6 +7,7 @@
 #include <ZnCore/NarrowCast.h>
 #include <dxgi1_6.h>
 #include <algorithm>
+#include <cstdio>
 
 #if defined(USE_PIX)
 #include <pix3.h>
@@ -24,6 +25,27 @@ namespace zen::rhi
 		constexpr uint64_t TransientChunkSize{ 16 * 1024 * 1024 };
 
 
+#if ZEN_BUILD_DEBUG
+		/** デバッグレイヤーのメッセージをstderrへ転送する(デバッガなしでも警告が見えるように)。 */
+		void __stdcall OnD3D12DebugMessage(
+			D3D12_MESSAGE_CATEGORY /*category*/,
+			D3D12_MESSAGE_SEVERITY severity,
+			D3D12_MESSAGE_ID /*id*/,
+			LPCSTR description,
+			void* /*context*/)
+		{
+			const char* severityName{ nullptr };
+			switch (severity)
+			{
+			case D3D12_MESSAGE_SEVERITY_CORRUPTION: severityName = "CORRUPTION"; break;
+			case D3D12_MESSAGE_SEVERITY_ERROR: severityName = "ERROR"; break;
+			case D3D12_MESSAGE_SEVERITY_WARNING: severityName = "WARNING"; break;
+			default: return; // INFO以下はノイズになるので出さない。
+			}
+			std::fprintf(stderr, "[D3D12 %s] %s\n", severityName, description ? description : "");
+		}
+#endif
+
 		void EnableBreakOnD3D12Error(ID3D12Device* d3d12Device)
 		{
 #if ZEN_BUILD_DEBUG
@@ -32,6 +54,15 @@ namespace zen::rhi
 			{
 				infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, true);
 				infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, true);
+			}
+
+			// 警告以上をstderrにも流す(OutputDebugStringはデバッグレイヤー自身が行う)。
+			TRefCountPtr<ID3D12InfoQueue1> infoQueue1{};
+			if (SUCCEEDED(d3d12Device->QueryInterface(infoQueue1.GetInitAddress())))
+			{
+				DWORD cookie{ 0 };
+				infoQueue1->RegisterMessageCallback(&OnD3D12DebugMessage, D3D12_MESSAGE_CALLBACK_FLAG_NONE, nullptr, &cookie);
+				infoQueue1->SetMuteDebugOutput(false);
 			}
 #else
 			(void)d3d12Device;
@@ -102,7 +133,7 @@ namespace zen::rhi
 	// TransientAllocatorD3D12
 	//----------------------------------------------------------------------
 
-	TransientAllocation TransientAllocatorD3D12::Allocate(ID3D12Device* device, uint64_t sizeInBytes, uint64_t alignment)
+	TransientAllocation TransientAllocatorD3D12::Allocate(DeviceD3D12& device, uint64_t sizeInBytes, uint64_t alignment)
 	{
 		ZEN_EXPECTS(alignment > 0 && (alignment & (alignment - 1)) == 0);
 
@@ -116,7 +147,9 @@ namespace zen::rhi
 				return TransientAllocation
 				{
 					.cpuAddress = chunk.cpuBase + alignedOffset,
-					.gpuAddress = chunk.gpuBase + alignedOffset
+					.gpuAddress = chunk.gpuBase + alignedOffset,
+					.srvIndex = chunk.srvIndex,
+					.offsetInBytes = static_cast<uint32_t>(alignedOffset)
 				};
 			}
 		}
@@ -125,7 +158,7 @@ namespace zen::rhi
 		const uint64_t chunkSize{ (std::max)(TransientChunkSize, sizeInBytes) };
 
 		const D3D12_HEAP_PROPERTIES heapProps{ .Type = D3D12_HEAP_TYPE_UPLOAD };
-		const D3D12_RESOURCE_DESC bufferDesc
+		const D3D12_RESOURCE_DESC1 bufferDesc
 		{
 			.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
 			.Alignment = 0,
@@ -136,15 +169,19 @@ namespace zen::rhi
 			.Format = DXGI_FORMAT_UNKNOWN,
 			.SampleDesc = {.Count = 1, .Quality = 0 },
 			.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-			.Flags = D3D12_RESOURCE_FLAG_NONE
+			.Flags = D3D12_RESOURCE_FLAG_NONE,
+			.SamplerFeedbackMipRegion = {}
 		};
 
 		Chunk chunk{};
-		[[maybe_unused]] const HRESULT hr{ device->CreateCommittedResource(
+		[[maybe_unused]] const HRESULT hr{ device.GetD3D12Device()->CreateCommittedResource3(
 			&heapProps,
 			D3D12_HEAP_FLAG_NONE,
 			&bufferDesc,
-			D3D12_RESOURCE_STATE_GENERIC_READ,
+			D3D12_BARRIER_LAYOUT_UNDEFINED, // バッファにレイアウトはない。
+			nullptr,
+			nullptr,
+			0,
 			nullptr,
 			IID_PPV_ARGS(chunk.resource.GetInitAddress())) };
 		ZEN_ASSERT(SUCCEEDED(hr));
@@ -157,6 +194,26 @@ namespace zen::rhi
 		chunk.offset = sizeInBytes;
 		d3d12::SetDebugObjectName(chunk.resource.Get(), "TransientAllocatorChunk");
 
+		// チャンク全体を見るraw SRV。シェーダがトランジェントメモリを
+		// ByteAddressBufferとして読めるようにする(頂点プリング等)。
+		{
+			const D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc
+			{
+				.Format = DXGI_FORMAT_R32_TYPELESS,
+				.ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
+				.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+				.Buffer =
+				{
+					.FirstElement = 0,
+					.NumElements = static_cast<UINT>(chunkSize / 4),
+					.StructureByteStride = 0,
+					.Flags = D3D12_BUFFER_SRV_FLAG_RAW
+				}
+			};
+			chunk.srvIndex = device.GetBindlessResourceHeap().AllocateIndex();
+			device.GetD3D12Device()->CreateShaderResourceView(chunk.resource.Get(), &srvDesc, device.GetBindlessResourceHeap().GetCpuHandle(chunk.srvIndex));
+		}
+
 		_chunks.emplace_back(std::move(chunk));
 		_currentChunk = static_cast<uint32_t>(_chunks.size() - 1);
 
@@ -164,7 +221,9 @@ namespace zen::rhi
 		return TransientAllocation
 		{
 			.cpuAddress = newChunk.cpuBase,
-			.gpuAddress = newChunk.gpuBase
+			.gpuAddress = newChunk.gpuBase,
+			.srvIndex = newChunk.srvIndex,
+			.offsetInBytes = 0
 		};
 	}
 
@@ -271,7 +330,7 @@ namespace zen::rhi
 			}
 
 			const D3D12_HEAP_PROPERTIES readbackHeapProps{ .Type = D3D12_HEAP_TYPE_READBACK };
-			const D3D12_RESOURCE_DESC readbackDesc
+			const D3D12_RESOURCE_DESC1 readbackDesc
 			{
 				.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
 				.Alignment = 0,
@@ -282,13 +341,19 @@ namespace zen::rhi
 				.Format = DXGI_FORMAT_UNKNOWN,
 				.SampleDesc = {.Count = 1, .Quality = 0 },
 				.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-				.Flags = D3D12_RESOURCE_FLAG_NONE
+				.Flags = D3D12_RESOURCE_FLAG_NONE,
+				.SamplerFeedbackMipRegion = {}
 			};
-			if (FAILED(_device->CreateCommittedResource(
+			// バッファにレイアウトはない。レガシーAPIにInitialStateを渡すと無視され警告が出るため、
+			// 他のバッファ生成と同じくEnhanced Barriers版で作る。
+			if (FAILED(_device->CreateCommittedResource3(
 				&readbackHeapProps,
 				D3D12_HEAP_FLAG_NONE,
 				&readbackDesc,
-				D3D12_RESOURCE_STATE_COPY_DEST,
+				D3D12_BARRIER_LAYOUT_UNDEFINED,
+				nullptr,
+				nullptr,
+				0,
 				nullptr,
 				IID_PPV_ARGS(_timestampReadback.GetInitAddress()))))
 			{
@@ -437,7 +502,7 @@ namespace zen::rhi
 
 	TransientAllocation DeviceD3D12::AllocateTransient(uint64_t sizeInBytes, uint64_t alignment)
 	{
-		return _transientAllocators[_frameRingIndex].Allocate(_device.Get(), sizeInBytes, alignment);
+		return _transientAllocators[_frameRingIndex].Allocate(*this, sizeInBytes, alignment);
 	}
 
 	uint32_t DeviceD3D12::AllocateTimestamp()
@@ -1214,10 +1279,13 @@ namespace zen::rhi
 	std::unique_ptr<Device> CreateDevice(const DeviceDesc& desc)
 	{
 #if defined(USE_PIX)
-		// インストール済みのPIXからGPUキャプチャDLLをロードしておく。
+		// 環境変数 ZEN_PIX_ATTACH=1 のとき、インストール済みのPIXからGPUキャプチャDLLをロードしておく。
 		// これによりPIXから起動しなくても、後からアタッチしてGPUキャプチャが取れる。
-		// PIXが未インストールならnullptrが返るだけで害はない。
-		if (::GetModuleHandleW(L"WinPixGpuCapturer.dll") == nullptr)
+		// 常時ロードにしないのは、キャプチャレイヤーが内部リソース起因のデバッグレイヤー警告や
+		// オーバーレイ表示を出すため(PIXから起動する場合はPIX側が注入するので不要)。
+		wchar_t pixAttachValue[8]{};
+		if (::GetEnvironmentVariableW(L"ZEN_PIX_ATTACH", pixAttachValue, 8) > 0 && pixAttachValue[0] == L'1'
+			&& ::GetModuleHandleW(L"WinPixGpuCapturer.dll") == nullptr)
 		{
 			PIXLoadLatestWinPixGpuCapturerLibrary();
 		}

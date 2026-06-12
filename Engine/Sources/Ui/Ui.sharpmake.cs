@@ -23,6 +23,7 @@ namespace Zen
             conf.AddPrivateDependency<RenderCoreProject>(target);
             // これおかしいかも？
             conf.AddPrivateDependency<AppCoreProject>(target);
+            conf.AddPublicDependency<ImGuiProject>(target);
         }
     }
 }

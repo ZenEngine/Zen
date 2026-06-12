@@ -20,6 +20,8 @@ namespace Zen
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
 
             conf.AddPublicDependency<CoreProject>(target);
+            // WndProcでImGuiの入力ハンドラ(imgui_impl_win32)を呼ぶため。
+            conf.AddPrivateDependency<ImGuiProject>(target);
         }
     }
 }

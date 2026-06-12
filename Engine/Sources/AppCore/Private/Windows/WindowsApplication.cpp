@@ -1,5 +1,12 @@
 #include <ZnAppCore/Windows/WindowsApplication.h>
 #include <ZnAppCore/Windows/WindowsWindow.h>
+#include <ZnAppCore/PlatformBase/WindowEventListener.h>
+
+#include <imgui.h>
+#include <backends/imgui_impl_win32.h>
+
+// imgui_impl_win32の入力ハンドラ(マウス・キーボード・IME等をImGuiに転送する)。
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 namespace zen
 {
@@ -13,12 +20,21 @@ namespace zen
 
     LRESULT WindowsApplication::ProcessMessage(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
     {
+        // ImGuiが入力を消費した場合はここで終わり。
+        if (ImGui::GetCurrentContext() != nullptr && ImGui_ImplWin32_WndProcHandler(hWnd, message, wParam, lParam))
+        {
+            return 1;
+        }
+
         // 後でまとめて処理を行うため、キューイングする。
         switch (message)
         {
         case WM_CLOSE:
             EnqueueMessage(hWnd, message, wParam, lParam);
 			return 0;
+        case WM_SIZE:
+            EnqueueMessage(hWnd, message, wParam, lParam);
+            return 0;
         case WM_DESTROY:
             return 0;
         default:
@@ -78,6 +94,28 @@ namespace zen
             // @TODO: 複数ウィンドウ対応(最後のウィンドウが閉じたら終了)。
             _exitRequested = true;
             break;
+        case WM_SIZE:
+        {
+            // 最小化(サイズ0)は通知しない。スワップチェーンは0サイズにできない。
+            if (message.wParam == SIZE_MINIMIZED)
+            {
+                break;
+            }
+            const uint32_t width{ LOWORD(message.lParam) };
+            const uint32_t height{ HIWORD(message.lParam) };
+            if (width == 0 || height == 0)
+            {
+                break;
+            }
+            for (const std::shared_ptr<WindowsWindow>& window : _windows)
+            {
+                if (window->GetHwnd() == message.hWnd && window->GetEventListener())
+                {
+                    window->GetEventListener()->OnWindowResized(*window, width, height);
+                }
+            }
+            break;
+        }
         default:
             break;
         }

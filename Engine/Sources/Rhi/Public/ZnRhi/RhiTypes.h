@@ -611,6 +611,11 @@ namespace zen::rhi
 	{
 		void* cpuAddress{ nullptr };
 		GpuVA gpuAddress{ 0 };
+
+		/** 割り当て元チャンク全体を見るraw SRV(ByteAddressBuffer)のbindlessインデックス。 */
+		uint32_t srvIndex{ InvalidBindlessIndex };
+		/** チャンク先頭からこの割り当てまでのオフセット。シェーダはsrvIndex+これで読む。 */
+		uint32_t offsetInBytes{ 0 };
 	};
 
 	struct SwapChainDesc final

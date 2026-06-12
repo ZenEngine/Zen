@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRhi/RhiFwd.h>
+#include <ZnAppCore/PlatformBase/WindowEventListener.h>
 #include <unordered_map>
 #include <memory>
 
@@ -8,15 +9,19 @@ namespace zen
 	class UiWindow;
 	class RenderGraphResourcePool;
 	class RenderGraphProfiler;
+	class ImGuiRenderer;
 
-	class UiRenderer
+	class UiRenderer final : public IWindowEventListener
 	{
 	public:
 		explicit UiRenderer(rhi::Device* device);
-		~UiRenderer();
+		~UiRenderer() override;
 
 		void CreateViewport(UiWindow& window);
 		void DrawWindows(UiWindow* window);
+
+		/** ウィンドウのリサイズにスワップチェーンを追従させる。 */
+		void OnWindowResized(PlatformBaseWindow& window, uint32_t newWidth, uint32_t newHeight) override;
 
 	private:
 		void DrawWindow_RenderThread(rhi::SwapChain* swapChain);
@@ -24,5 +29,6 @@ namespace zen
 		rhi::Device* _device{ nullptr };
 		std::unique_ptr<RenderGraphResourcePool> _resourcePool{};
 		std::unique_ptr<RenderGraphProfiler> _profiler{};
+		std::unique_ptr<ImGuiRenderer> _imgui{};
 	};
 }
