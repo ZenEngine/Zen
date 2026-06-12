@@ -13,6 +13,8 @@
 
 namespace zen
 {
+	class RenderGraphProfiler;
+
 	/**
 	* フレームごとに構築・破棄されるRenderGraph。
 	*
@@ -42,7 +44,8 @@ namespace zen
 	class RenderGraph final
 	{
 	public:
-		RenderGraph(rhi::Device& device, RenderGraphResourcePool& pool);
+		/** profilerを渡すと、パスごとのGPU時間が計測される(JSONダンプのgpuTimingsにも含まれる)。 */
+		RenderGraph(rhi::Device& device, RenderGraphResourcePool& pool, RenderGraphProfiler* profiler = nullptr);
 
 		RenderGraph(const RenderGraph&) = delete;
 		RenderGraph& operator=(const RenderGraph&) = delete;
@@ -228,6 +231,7 @@ namespace zen
 
 		rhi::Device& _device;
 		RenderGraphResourcePool& _pool;
+		RenderGraphProfiler* _profiler{ nullptr };
 
 		std::pmr::monotonic_buffer_resource _memoryResource{ 1024 * 1024 }; // 1MB。足りなければ内部で拡張される。
 		std::pmr::polymorphic_allocator<> _allocator{ &_memoryResource };

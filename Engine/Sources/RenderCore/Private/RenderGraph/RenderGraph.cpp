@@ -1,4 +1,5 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
 #include <algorithm>
@@ -151,9 +152,10 @@ namespace zen
 	// RenderGraph: リソース宣言
 	//----------------------------------------------------------------------
 
-	RenderGraph::RenderGraph(rhi::Device& device, RenderGraphResourcePool& pool)
+	RenderGraph::RenderGraph(rhi::Device& device, RenderGraphResourcePool& pool, RenderGraphProfiler* profiler)
 		: _device{ device }
 		, _pool{ pool }
+		, _profiler{ profiler }
 	{
 	}
 
@@ -682,7 +684,10 @@ namespace zen
 		rhi::CommandQueue& graphicsQueue{ _device.GetQueue(rhi::CommandQueueType::Graphics) };
 		const bool needsJoin{ lastComputeBatch != InvalidIndex16 };
 
-		if (!_epilogueTextureBarriers.empty() || _hasEpilogueGlobalBarrier)
+		// プロファイラ有効時はタイムスタンプの解決のために最終サブミットが常に必要。
+		const bool needsFinalSubmission{ !_epilogueTextureBarriers.empty() || _hasEpilogueGlobalBarrier || _profiler != nullptr };
+
+		if (needsFinalSubmission)
 		{
 			// エピローグはグラフィックスキューの最終サブミットとして発行する。
 			// コンピュートバッチがあればここでジョインする(エピローグ対象がコンピュートで使われた場合に必要)。
@@ -699,6 +704,12 @@ namespace zen
 			if (_hasEpilogueGlobalBarrier)
 			{
 				commandContext->Barrier(_epilogueGlobalBarrier);
+			}
+			if (_profiler)
+			{
+				// このフレームに書かれた全タイムスタンプをReadbackバッファへ解決する。
+				// (コンピュートキューのものもジョイン待ちにより読み取り可能)
+				_device.ResolveTimestamps(*commandContext);
 			}
 
 			rhi::CommandContext* contexts[]{ commandContext };
@@ -717,6 +728,14 @@ namespace zen
 
 	void RenderGraph::ExecutePass(RenderGraphPass& pass, rhi::CommandContext& commandContext)
 	{
+		// パス境界のGPUタイムスタンプ(バリアのコストもパスに含めて計測する)。
+		uint32_t beginTimestamp{ 0 };
+		if (_profiler)
+		{
+			beginTimestamp = _device.AllocateTimestamp();
+			commandContext.WriteTimestamp(beginTimestamp);
+		}
+
 		if (!pass._splitEndTextureBarriers.empty())
 		{
 			commandContext.TextureLayoutBarrierEnd(std::span{ pass._splitEndTextureBarriers.data(), pass._splitEndTextureBarriers.size() });
@@ -775,6 +794,15 @@ namespace zen
 		if (!pass._splitBeginTextureBarriers.empty())
 		{
 			commandContext.TextureLayoutBarrierBegin(std::span{ pass._splitBeginTextureBarriers.data(), pass._splitBeginTextureBarriers.size() });
+		}
+
+		if (_profiler)
+		{
+			const uint32_t endTimestamp{ _device.AllocateTimestamp() };
+			commandContext.WriteTimestamp(endTimestamp);
+			_profiler->RecordPassRange(pass._name,
+				pass._asyncCompute ? rhi::CommandQueueType::Compute : rhi::CommandQueueType::Graphics,
+				beginTimestamp, endTimestamp);
 		}
 	}
 

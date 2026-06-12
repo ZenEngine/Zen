@@ -3,6 +3,7 @@
 #include <ZnAppCore/Window.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
 #include <filesystem>
 
 namespace zen
@@ -10,6 +11,7 @@ namespace zen
 	UiRenderer::UiRenderer(rhi::Device* device)
 		: _device{ device }
 		, _resourcePool{ std::make_unique<RenderGraphResourcePool>(*device) }
+		, _profiler{ std::make_unique<RenderGraphProfiler>(*device) }
 	{
 	}
 
@@ -39,6 +41,9 @@ namespace zen
 
 	void UiRenderer::DrawWindows(UiWindow* window)
 	{
+		// MaxFramesInFlight前のフレームのGPU時間を回収する。
+		_profiler->BeginFrame();
+
 		if (auto iter = _windowToViewport.find(window); iter != _windowToViewport.end())
 		{
 			DrawWindow_RenderThread(iter->second.get());
@@ -51,7 +56,7 @@ namespace zen
 		const rhi::TextureHandle backBufferTexture{ swapChain->GetCurrentBackBuffer() };
 		const rhi::TextureDesc& backBufferDesc{ _device->GetTextureDesc(backBufferTexture) };
 
-		RenderGraph renderGraph{ *_device, *_resourcePool };
+		RenderGraph renderGraph{ *_device, *_resourcePool, _profiler.get() };
 
 		// バックバッファをインポートする。前フレームの内容は不要なのでUndefined(破棄)、
 		// グラフ終了時にPresent可能な状態へ遷移させる。
@@ -116,11 +121,11 @@ namespace zen
 
 		renderGraph.Compile();
 
-		// 初回フレームのグラフ構造をダンプする(Tools/RenderGraphViewerでHTML可視化できる)。
-		static bool s_renderGraphDumped{ false };
-		if (!s_renderGraphDumped)
+		// グラフ構造をダンプする(Tools/RenderGraphViewerでHTML可視化できる)。
+		// GPU時間(gpuTimings)が回収できるよう、数フレーム流してからダンプする。
+		static uint32_t s_frameIndex{ 0 };
+		if (++s_frameIndex == 10)
 		{
-			s_renderGraphDumped = true;
 			std::error_code errorCode{};
 			std::filesystem::create_directories("Saved", errorCode);
 			renderGraph.ExportJson("Saved/RenderGraphDump.json");

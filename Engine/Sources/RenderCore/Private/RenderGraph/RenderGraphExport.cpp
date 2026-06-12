@@ -1,5 +1,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
 #include <ZnRhi/RhiTypes.h>
+#include <cstdio>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -437,6 +439,29 @@ namespace zen
 			}
 		}
 		json += "],\n";
+
+		//------------------------------------------------------------------
+		// gpuTimings (MaxFramesInFlight前のフレームの計測値。パスとは表示名で対応付ける)
+		//------------------------------------------------------------------
+		if (_profiler)
+		{
+			json += "\"gpuTimings\": [\n";
+			const std::vector<RenderGraphProfiler::PassTiming>& timings{ _profiler->GetLatestTimings() };
+			for (size_t i{ 0 }; i < timings.size(); ++i)
+			{
+				char milliseconds[32];
+				std::snprintf(milliseconds, sizeof(milliseconds), "%.4f", timings[i].milliseconds);
+				json += "  {\"name\": \"";
+				AppendEscaped(json, timings[i].passName.c_str());
+				json += "\", \"queue\": \"";
+				json += QueueToString(timings[i].queue);
+				json += "\", \"milliseconds\": ";
+				json += milliseconds;
+				json += "}";
+				json += (i + 1 < timings.size()) ? ",\n" : "\n";
+			}
+			json += "],\n";
+		}
 
 		//------------------------------------------------------------------
 		// queueSyncs

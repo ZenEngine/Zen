@@ -32,6 +32,7 @@ internal static class HtmlTemplate
   .pass .title { fill:#fff; font-size:12px; font-weight:600; pointer-events:none; }
   .pass .badge { fill:#cfe3ff; font-size:9px; font-weight:700; letter-spacing:1px; pointer-events:none; }
   .pass .sub { fill:#9aa; font-size:9.5px; pointer-events:none; }
+  .pass .gpu { fill:#8fd48f; font-size:10px; font-weight:600; pointer-events:none; }
 
   /* リソースノード: 丸い形状で色系統も変える */
   .res .body { fill:#243524; stroke:#7cba7c; stroke-width:1.5; }
@@ -93,7 +94,7 @@ const GRAPH = __RENDER_GRAPH_JSON__;
 const SVGNS = 'http://www.w3.org/2000/svg';
 const svg = document.getElementById('svg');
 
-const PASS_W = 180, PASS_H = 58, RES_W = 190, RES_H = 50;
+const PASS_W = 180, PASS_H = 74, RES_W = 190, RES_H = 50;
 const COL_GAP = 60, LANE_G = 90, LANE_C = 230, RES_Y0 = 380, RES_ROW_H = 78;
 const colX = i => 60 + i * (PASS_W + COL_GAP);
 
@@ -101,6 +102,8 @@ const passIndex = {}; GRAPH.passes.forEach((p, i) => passIndex[p.id] = i);
 const resById = {}; GRAPH.resources.forEach(r => resById[r.id] = r);
 const lifetimeByRes = {}; (GRAPH.lifetimes || []).forEach(l => lifetimeByRes[l.resource] = l);
 const aliasByRes = {}; (GRAPH.aliases || []).forEach(a => aliasByRes[a.resource] = a);
+// GPU時間はパスの表示名で対応付ける(計測はMaxFramesInFlight前のフレームのもの)。
+const timingByName = {}; (GRAPH.gpuTimings || []).forEach(t => timingByName[t.name] = t);
 
 // エイリアスグループ(同一ヒープで範囲が重なるものを同じ色のチップにする)
 const aliasGroups = {};
@@ -184,6 +187,11 @@ GRAPH.passes.forEach((p, i) => {
   const sub = el('text', { class: 'sub', x: x + 8, y: y + 49 }, g);
   sub.textContent = p.id + ' / ' + p.type + ' / ' + (p.batch || '-');
   addPart(node, sub, 8, 49, true);
+
+  const timing = timingByName[p.name];
+  const gpuText = el('text', { class: 'gpu', x: x + 8, y: y + 65 }, g);
+  gpuText.textContent = timing ? `GPU: ${timing.milliseconds.toFixed(3)} ms` : 'GPU: ---';
+  addPart(node, gpuText, 8, 65, true);
 
   makeInteractive(g, node, () => select(p.id, passDetail(p)));
 });
@@ -371,6 +379,8 @@ function passDetail(p) {
   const myBarriers = (GRAPH.barriers || []).filter(b => b.pass === p.id);
   const edgeList = (GRAPH.edges || []).filter(e => e.from === p.id || e.to === p.id);
   let html = `<b>${p.name}</b> <small>(${p.id})</small><br>type: ${p.type} / queue: ${p.queue} / async: ${p.async} / culled: ${p.culled}<br>batch: ${p.batch || '-'}`;
+  const timing = timingByName[p.name];
+  if (timing) html += `<br>GPU時間: ${timing.milliseconds.toFixed(4)} ms (${timing.queue})`;
   html += '<h2>アクセス</h2><table><tr><th>resource</th><th>kind</th><th>ver</th><th>access</th></tr>';
   edgeList.forEach(e => {
     const rid = e.kind === 'write' ? e.to : e.from;

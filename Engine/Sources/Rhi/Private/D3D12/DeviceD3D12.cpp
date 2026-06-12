@@ -255,6 +255,56 @@ namespace zen::rhi
 			return result;
 		}
 
+		// GPUタイムスタンプ用のクエリヒープとReadbackバッファ(フレームリングで分割使用)。
+		{
+			constexpr uint32_t totalTimestamps{ MaxFramesInFlight * MaxTimestampsPerFrame };
+
+			const D3D12_QUERY_HEAP_DESC queryHeapDesc
+			{
+				.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+				.Count = totalTimestamps,
+				.NodeMask = 0
+			};
+			if (FAILED(_device->CreateQueryHeap(&queryHeapDesc, IID_PPV_ARGS(_timestampQueryHeap.GetInitAddress()))))
+			{
+				return ResultCode::Failure;
+			}
+
+			const D3D12_HEAP_PROPERTIES readbackHeapProps{ .Type = D3D12_HEAP_TYPE_READBACK };
+			const D3D12_RESOURCE_DESC readbackDesc
+			{
+				.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
+				.Alignment = 0,
+				.Width = totalTimestamps * sizeof(uint64_t),
+				.Height = 1,
+				.DepthOrArraySize = 1,
+				.MipLevels = 1,
+				.Format = DXGI_FORMAT_UNKNOWN,
+				.SampleDesc = {.Count = 1, .Quality = 0 },
+				.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+				.Flags = D3D12_RESOURCE_FLAG_NONE
+			};
+			if (FAILED(_device->CreateCommittedResource(
+				&readbackHeapProps,
+				D3D12_HEAP_FLAG_NONE,
+				&readbackDesc,
+				D3D12_RESOURCE_STATE_COPY_DEST,
+				nullptr,
+				IID_PPV_ARGS(_timestampReadback.GetInitAddress()))))
+			{
+				return ResultCode::Failure;
+			}
+			d3d12::SetDebugObjectName(_timestampReadback.Get(), "TimestampReadback");
+
+			void* mapped{ nullptr };
+			_timestampReadback->Map(0, nullptr, &mapped);
+			_timestampReadbackData = static_cast<const uint64_t*>(mapped);
+
+			// キューごとのタイムスタンプ周波数(Copyキューは計測対象外)。
+			_queues[static_cast<uint8_t>(CommandQueueType::Graphics)]->GetD3D12CommandQueue()->GetTimestampFrequency(&_timestampFrequencies[static_cast<uint8_t>(CommandQueueType::Graphics)]);
+			_queues[static_cast<uint8_t>(CommandQueueType::Compute)]->GetD3D12CommandQueue()->GetTimestampFrequency(&_timestampFrequencies[static_cast<uint8_t>(CommandQueueType::Compute)]);
+		}
+
 		return ResultCode::Success;
 	}
 
@@ -368,6 +418,12 @@ namespace zen::rhi
 		}
 
 		_transientAllocators[_frameRingIndex].Reset();
+
+		// このリングスロットに残っているタイムスタンプはMaxFramesInFlight前のフレームのもので、
+		// 上のフェンス待機により読み取り可能になっている。スロットを再利用する前に件数を退避する。
+		_completedTimestampCount = _timestampCounts[_frameRingIndex];
+		_timestampCounts[_frameRingIndex] = 0;
+
 		ProcessDeferredReleases();
 	}
 
@@ -382,6 +438,34 @@ namespace zen::rhi
 	TransientAllocation DeviceD3D12::AllocateTransient(uint64_t sizeInBytes, uint64_t alignment)
 	{
 		return _transientAllocators[_frameRingIndex].Allocate(_device.Get(), sizeInBytes, alignment);
+	}
+
+	uint32_t DeviceD3D12::AllocateTimestamp()
+	{
+		ZEN_EXPECTS(_timestampCounts[_frameRingIndex] < MaxTimestampsPerFrame);
+		return _timestampCounts[_frameRingIndex]++;
+	}
+
+	void DeviceD3D12::ResolveTimestamps(CommandContextD3D12& context)
+	{
+		const uint32_t count{ _timestampCounts[_frameRingIndex] };
+		if (count == 0)
+		{
+			return;
+		}
+		const uint32_t baseIndex{ _frameRingIndex * MaxTimestampsPerFrame };
+		context.GetD3D12CommandList()->ResolveQueryData(
+			_timestampQueryHeap.Get(),
+			D3D12_QUERY_TYPE_TIMESTAMP,
+			baseIndex,
+			count,
+			_timestampReadback.Get(),
+			static_cast<uint64_t>(baseIndex) * sizeof(uint64_t));
+	}
+
+	std::span<const uint64_t> DeviceD3D12::GetCompletedTimestamps() const
+	{
+		return std::span<const uint64_t>{ _timestampReadbackData + _frameRingIndex * MaxTimestampsPerFrame, _completedTimestampCount };
 	}
 
 	//----------------------------------------------------------------------

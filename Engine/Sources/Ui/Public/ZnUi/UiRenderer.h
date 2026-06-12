@@ -7,6 +7,7 @@ namespace zen
 {
 	class UiWindow;
 	class RenderGraphResourcePool;
+	class RenderGraphProfiler;
 
 	class UiRenderer
 	{
@@ -22,5 +23,6 @@ namespace zen
 		std::unordered_map<UiWindow*, std::unique_ptr<rhi::SwapChain>> _windowToViewport;
 		rhi::Device* _device{ nullptr };
 		std::unique_ptr<RenderGraphResourcePool> _resourcePool{};
+		std::unique_ptr<RenderGraphProfiler> _profiler{};
 	};
 }

@@ -366,4 +366,10 @@ namespace zen::rhi
 		_commandList->EndEvent();
 #endif
 	}
+
+	void CommandContextD3D12::WriteTimestamp(uint32_t timestampIndex)
+	{
+		ZEN_EXPECTS(_queueType != CommandQueueType::Copy);
+		_commandList->EndQuery(_device.GetTimestampQueryHeap(), D3D12_QUERY_TYPE_TIMESTAMP, _device.GetTimestampGlobalIndex(timestampIndex));
+	}
 }

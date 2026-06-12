@@ -156,6 +156,9 @@ namespace zen::rhi
 		void BeginEvent(const char* name);
 		void EndEvent();
 
+		/** GPUタイムスタンプを書く。indexはDevice::AllocateTimestampで確保したもの。Copyキューでは使えない。 */
+		void WriteTimestamp(uint32_t timestampIndex);
+
 		//------------------------------------------------------------------
 		// 内部用
 		//------------------------------------------------------------------

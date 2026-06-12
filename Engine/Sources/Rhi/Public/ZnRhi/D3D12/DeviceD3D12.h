@@ -8,6 +8,7 @@
 #include <dxgi1_6.h>
 #include <deque>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace zen::rhi
@@ -18,6 +19,9 @@ namespace zen::rhi
 	/** bindlessヒープの容量。必要になったら引き上げる(上限はTier3の1M)。 */
 	inline constexpr uint32_t BindlessResourceCapacity = 64 * 1024;
 	inline constexpr uint32_t BindlessSamplerCapacity = 256;
+
+	/** 1フレームに書けるGPUタイムスタンプの最大数。 */
+	inline constexpr uint32_t MaxTimestampsPerFrame = 512;
 
 	struct TextureSlotD3D12 final
 	{
@@ -193,6 +197,25 @@ namespace zen::rhi
 		void CheckDeviceRemoved();
 
 		//------------------------------------------------------------------
+		// GPUタイムスタンプ(フレームリングで遅延回収する)
+		//------------------------------------------------------------------
+
+		/** このフレーム用のタイムスタンプスロットを確保する(フレームローカルなインデックスを返す)。 */
+		[[nodiscard]] uint32_t AllocateTimestamp();
+
+		/** このフレームに書かれたタイムスタンプのReadbackバッファへの解決を記録する。Graphics/Computeのコンテキストで呼ぶこと。 */
+		void ResolveTimestamps(CommandContextD3D12& context);
+
+		/**
+		* MaxFramesInFlightフレーム前に書かれたタイムスタンプ(GPUティック)を返す。
+		* BeginFrameの後、このフレームの最初のAllocateTimestampより前に読むこと。
+		*/
+		[[nodiscard]] std::span<const uint64_t> GetCompletedTimestamps() const;
+
+		/** タイムスタンプのティック→秒変換用の周波数(Hz)。書き込んだキューのものを使うこと。 */
+		[[nodiscard]] uint64_t GetTimestampFrequency(CommandQueueType queue) const { return _timestampFrequencies[static_cast<uint8_t>(queue)]; }
+
+		//------------------------------------------------------------------
 		// スワップチェーン
 		//------------------------------------------------------------------
 
@@ -215,6 +238,9 @@ namespace zen::rhi
 		[[nodiscard]] ID3D12CommandSignature* GetDrawIndirectSignature() const noexcept { return _drawIndirectSignature.Get(); }
 		[[nodiscard]] ID3D12CommandSignature* GetDrawIndexedIndirectSignature() const noexcept { return _drawIndexedIndirectSignature.Get(); }
 		[[nodiscard]] ID3D12CommandSignature* GetDispatchIndirectSignature() const noexcept { return _dispatchIndirectSignature.Get(); }
+
+		[[nodiscard]] ID3D12QueryHeap* GetTimestampQueryHeap() const noexcept { return _timestampQueryHeap.Get(); }
+		[[nodiscard]] uint32_t GetTimestampGlobalIndex(uint32_t frameLocalIndex) const noexcept { return _frameRingIndex * MaxTimestampsPerFrame + frameLocalIndex; }
 
 		/** スワップチェーンのバックバッファをテクスチャプールに登録する(SwapChainD3D12用)。 */
 		[[nodiscard]] TextureHandle RegisterSwapChainTexture(ID3D12Resource* resource, TextureFormat format);
@@ -259,6 +285,15 @@ namespace zen::rhi
 		uint32_t _frameRingIndex{ 0 };
 		TransientAllocatorD3D12 _transientAllocators[MaxFramesInFlight];
 		uint64_t _frameEndFenceValues[MaxFramesInFlight][static_cast<uint8_t>(CommandQueueType::Count)]{};
+
+		// GPUタイムスタンプ。クエリヒープとReadbackバッファをフレームリングで分割して使う。
+		TRefCountPtr<ID3D12QueryHeap> _timestampQueryHeap{};
+		TRefCountPtr<ID3D12Resource> _timestampReadback{};
+		const uint64_t* _timestampReadbackData{ nullptr };
+		uint64_t _timestampFrequencies[static_cast<uint8_t>(CommandQueueType::Count)]{};
+		uint32_t _timestampCounts[MaxFramesInFlight]{};
+		/** 現在のリングスロットに残っていた、MaxFramesInFlight前のフレームのタイムスタンプ数。 */
+		uint32_t _completedTimestampCount{ 0 };
 
 		/** GPUのフェンス完了を待ってから解放する遅延破棄エントリ。 */
 		struct DeferredRelease final
