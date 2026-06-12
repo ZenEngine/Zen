@@ -1,10 +1,29 @@
 #include <ZnRhi/D3D12/CommandQueueD3D12.h>
 #include <ZnRhi/D3D12/CommandContextD3D12.h>
 #include <ZnRhi/D3D12/DeviceD3D12.h>
+#include "ConvertersD3D12.h"
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Containers/InplaceVector.h>
 #include <ZnCore/NarrowCast.h>
 #include <algorithm>
+#include <cstdio>
+
+namespace zen::rhi
+{
+	namespace
+	{
+		[[nodiscard]] const char* ToQueueName(CommandQueueType type)
+		{
+			switch (type)
+			{
+			case CommandQueueType::Compute: return "Compute";
+			case CommandQueueType::Copy: return "Copy";
+			case CommandQueueType::Graphics:
+			default: return "Graphics";
+			}
+		}
+	}
+}
 
 namespace zen::rhi
 {
@@ -79,6 +98,13 @@ namespace zen::rhi
 			return ResultCode::Failure;
 		}
 
+		// DRED/PIXのレポートで識別できるように名前を付けておく。
+		char name[64];
+		std::snprintf(name, sizeof(name), "CommandQueue.%s", ToQueueName(_commandQueueType));
+		d3d12::SetDebugObjectName(_commandQueue.Get(), name);
+		std::snprintf(name, sizeof(name), "Fence.%s", ToQueueName(_commandQueueType));
+		d3d12::SetDebugObjectName(_fence.GetD3D12Fence(), name);
+
 		return ResultCode::Success;
 	}
 
@@ -134,6 +160,12 @@ namespace zen::rhi
 			return;
 		}
 		_fence.SetEventOnCompletionAndWait(fenceValue);
+
+		// デバイスロスト時、フェンスはUINT64_MAXを返す。
+		if (_fence.GetCompletedValue() == UINT64_MAX)
+		{
+			_device.CheckDeviceRemoved();
+		}
 		_lastCompletedFenceValue = (std::max)(_lastCompletedFenceValue, fenceValue);
 	}
 
@@ -156,7 +188,11 @@ namespace zen::rhi
 	uint64_t CommandQueueD3D12::Signal()
 	{
 		const uint64_t fenceValue{ _nextFenceValue++ };
-		_commandQueue->Signal(_fence.GetD3D12Fence(), fenceValue);
+		if (FAILED(_commandQueue->Signal(_fence.GetD3D12Fence(), fenceValue)))
+		{
+			// SignalはExecuteCommandLists後に最初に失敗が表面化する場所。
+			_device.CheckDeviceRemoved();
+		}
 		_lastSubmittedFenceValue = fenceValue;
 		return fenceValue;
 	}

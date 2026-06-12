@@ -1,4 +1,4 @@
-#include <ZnRhi/D3D12/DeviceD3D12.h>
+﻿#include <ZnRhi/D3D12/DeviceD3D12.h>
 #include <ZnRhi/D3D12/CommandContextD3D12.h>
 #include <ZnRhi/D3D12/SwapChainD3D12.h>
 #include <ZnRhi/Rhi.h>
@@ -23,20 +23,6 @@ namespace zen::rhi
 		constexpr uint8_t NumQueues{ static_cast<uint8_t>(CommandQueueType::Count) };
 		constexpr uint64_t TransientChunkSize{ 16 * 1024 * 1024 };
 
-		void SetDebugName(ID3D12Object* object, const char* name)
-		{
-			if (!object || !name)
-			{
-				return;
-			}
-			wchar_t wideName[128];
-			const int written{ ::MultiByteToWideChar(CP_UTF8, 0, name, -1, wideName, 127) };
-			if (written > 0)
-			{
-				wideName[written] = L'\0';
-				object->SetName(wideName);
-			}
-		}
 
 		void EnableBreakOnD3D12Error(ID3D12Device* d3d12Device)
 		{
@@ -169,7 +155,7 @@ namespace zen::rhi
 		chunk.gpuBase = chunk.resource->GetGPUVirtualAddress();
 		chunk.size = chunkSize;
 		chunk.offset = sizeInBytes;
-		SetDebugName(chunk.resource.Get(), "TransientAllocatorChunk");
+		d3d12::SetDebugObjectName(chunk.resource.Get(), "TransientAllocatorChunk");
 
 		_chunks.emplace_back(std::move(chunk));
 		_currentChunk = static_cast<uint32_t>(_chunks.size() - 1);
@@ -328,7 +314,7 @@ namespace zen::rhi
 		{
 			return ResultCode::Failure;
 		}
-		SetDebugName(_globalRootSignature.Get(), "GlobalRootSignature");
+		d3d12::SetDebugObjectName(_globalRootSignature.Get(), "GlobalRootSignature");
 
 		return ResultCode::Success;
 	}
@@ -365,6 +351,8 @@ namespace zen::rhi
 
 	void DeviceD3D12::BeginFrame()
 	{
+		CheckDeviceRemoved();
+
 		++_frameCount;
 		_frameRingIndex = static_cast<uint32_t>(_frameCount % MaxFramesInFlight);
 
@@ -493,7 +481,7 @@ namespace zen::rhi
 		{
 			return TextureHandle{};
 		}
-		SetDebugName(resource.Get(), desc.debugName);
+		d3d12::SetDebugObjectName(resource.Get(), desc.debugName);
 
 		return RegisterTexture(std::move(resource), desc);
 	}
@@ -522,7 +510,7 @@ namespace zen::rhi
 		{
 			return TextureHandle{};
 		}
-		SetDebugName(resource.Get(), desc.debugName);
+		d3d12::SetDebugObjectName(resource.Get(), desc.debugName);
 
 		return RegisterTexture(std::move(resource), desc);
 	}
@@ -542,7 +530,7 @@ namespace zen::rhi
 		{
 			return HeapHandle{};
 		}
-		SetDebugName(heap.Get(), debugName);
+		d3d12::SetDebugObjectName(heap.Get(), debugName);
 
 		const HeapHandle handle{ _heaps.Allocate() };
 		HeapSlotD3D12& slot{ _heaps.Get(handle) };
@@ -728,6 +716,7 @@ namespace zen::rhi
 
 	TextureHandle DeviceD3D12::RegisterSwapChainTexture(ID3D12Resource* resource, TextureFormat format)
 	{
+		d3d12::SetDebugObjectName(resource, "SwapChainBackBuffer");
 		const D3D12_RESOURCE_DESC resourceDesc{ resource->GetDesc() };
 
 		const TextureHandle handle{ _textures.Allocate() };
@@ -832,7 +821,7 @@ namespace zen::rhi
 		{
 			return BufferHandle{};
 		}
-		SetDebugName(resource.Get(), desc.debugName);
+		d3d12::SetDebugObjectName(resource.Get(), desc.debugName);
 
 		const BufferHandle handle{ _buffers.Allocate() };
 		BufferSlotD3D12& slot{ _buffers.Get(handle) };
@@ -985,7 +974,7 @@ namespace zen::rhi
 		{
 			return PipelineHandle{};
 		}
-		SetDebugName(pipelineState.Get(), desc.debugName);
+		d3d12::SetDebugObjectName(pipelineState.Get(), desc.debugName);
 
 		const PipelineHandle handle{ _pipelines.Allocate() };
 		PipelineSlotD3D12& slot{ _pipelines.Get(handle) };
@@ -1011,7 +1000,7 @@ namespace zen::rhi
 		{
 			return PipelineHandle{};
 		}
-		SetDebugName(pipelineState.Get(), desc.debugName);
+		d3d12::SetDebugObjectName(pipelineState.Get(), desc.debugName);
 
 		const PipelineHandle handle{ _pipelines.Allocate() };
 		PipelineSlotD3D12& slot{ _pipelines.Get(handle) };
@@ -1147,6 +1136,22 @@ namespace zen::rhi
 		if (::GetModuleHandleW(L"WinPixGpuCapturer.dll") == nullptr)
 		{
 			PIXLoadLatestWinPixGpuCapturerLibrary();
+		}
+#endif
+
+#if ZEN_BUILD_DEBUG || ZEN_BUILD_PROFILE
+		// DRED(Device Removed Extended Data)を有効化する。デバイス生成より前に行う必要がある。
+		// デバイスロスト時に「どのコマンドリストがどこまで実行したか」「どのVAでフォルトしたか」を
+		// 取得できるようになる(CheckDeviceRemovedでレポートされる)。
+		{
+			TRefCountPtr<ID3D12DeviceRemovedExtendedDataSettings1> dredSettings{};
+			if (SUCCEEDED(::D3D12GetDebugInterface(IID_PPV_ARGS(dredSettings.GetInitAddress()))))
+			{
+				dredSettings->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+				dredSettings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+				// PIXイベント(=RenderGraphのパス名)をブレッドクラムの文脈として記録する。
+				dredSettings->SetBreadcrumbContextEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+			}
 		}
 #endif
 

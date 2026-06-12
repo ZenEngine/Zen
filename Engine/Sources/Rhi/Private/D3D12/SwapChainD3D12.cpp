@@ -111,7 +111,12 @@ namespace zen::rhi
 	void SwapChainD3D12::Present(uint32_t syncInterval)
 	{
 		const UINT presentFlags{ syncInterval == 0 ? DXGI_PRESENT_ALLOW_TEARING : 0u };
-		_swapChain->Present(syncInterval, presentFlags);
+		const HRESULT hr{ _swapChain->Present(syncInterval, presentFlags) };
+		if (FAILED(hr))
+		{
+			// デバイスロストならDREDレポートを書いて終了する(戻ってこない)。
+			_device.CheckDeviceRemoved();
+		}
 		_currentBackBufferIndex = _swapChain->GetCurrentBackBufferIndex();
 	}
 

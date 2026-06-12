@@ -9,6 +9,21 @@
 */
 namespace zen::rhi::d3d12
 {
+	/** デバッグ名を設定する。DRED/PIX/デバッグレイヤーのレポートに表示される。 */
+	inline void SetDebugObjectName(ID3D12Object* object, const char* name)
+	{
+		if (!object || !name)
+		{
+			return;
+		}
+		wchar_t wideName[128];
+		const int written{ ::MultiByteToWideChar(CP_UTF8, 0, name, -1, wideName, 127) };
+		if (written > 0)
+		{
+			wideName[written] = L'\0';
+			object->SetName(wideName);
+		}
+	}
 	//----------------------------------------------------------------------
 	// フォーマット
 	//----------------------------------------------------------------------

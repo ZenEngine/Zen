@@ -5,6 +5,8 @@
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Containers/InplaceVector.h>
 #include <ZnCore/NarrowCast.h>
+#include <atomic>
+#include <cstdio>
 #include <cstring>
 
 #if defined(USE_PIX)
@@ -22,6 +24,13 @@ namespace zen::rhi
 			ToD3D12CommandListType(queueType),
 			D3D12_COMMAND_LIST_FLAG_NONE,
 			IID_PPV_ARGS(_commandList.GetInitAddress()));
+
+		// DREDのブレッドクラムで識別できるように一意な名前を付けておく。
+		static std::atomic<uint32_t> s_contextCounter{ 0 };
+		const char* queueName{ queueType == CommandQueueType::Compute ? "Compute" : (queueType == CommandQueueType::Copy ? "Copy" : "Graphics") };
+		char name[64];
+		std::snprintf(name, sizeof(name), "CommandList.%s.%u", queueName, s_contextCounter.fetch_add(1, std::memory_order::relaxed));
+		d3d12::SetDebugObjectName(_commandList.Get(), name);
 	}
 
 	void CommandContextD3D12::Open(CommandAllocatorD3D12* allocator)

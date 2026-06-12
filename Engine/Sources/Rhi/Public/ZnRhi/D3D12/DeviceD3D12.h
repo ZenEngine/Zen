@@ -185,6 +185,13 @@ namespace zen::rhi
 		void WaitCpu(SyncPoint syncPoint);
 		void WaitIdle();
 
+		/**
+		* デバイスロスト(TDR等)を検出した場合、DREDのブレッドクラム・ページフォルト情報から
+		* クラッシュレポート(Saved/GpuCrashReport.txt)を書き出してプロセスを終了する。
+		* 回復は試みない。BeginFrame/Present/Signal失敗時に自動で呼ばれる。
+		*/
+		void CheckDeviceRemoved();
+
 		//------------------------------------------------------------------
 		// スワップチェーン
 		//------------------------------------------------------------------
@@ -220,6 +227,7 @@ namespace zen::rhi
 		void CreateTextureViews(TextureSlotD3D12& slot);
 		void ProcessDeferredReleases();
 		TextureHandle RegisterTexture(TRefCountPtr<ID3D12Resource>&& resource, const TextureDesc& desc);
+		[[noreturn]] void ReportDeviceRemovedAndAbort(HRESULT removedReason);
 
 		TRefCountPtr<IDXGIFactory6> _factory{};
 		TRefCountPtr<IDXGIAdapter3> _adapter{};
