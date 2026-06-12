@@ -1,0 +1,222 @@
+#include <ZnCore/Logging/Log.h>
+
+#include <algorithm>
+#include <condition_variable>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#if ZEN_PLATFORM_WINDOWS
+#include <Windows.h>
+#endif
+
+namespace zen
+{
+	namespace
+	{
+		[[nodiscard]] const char* ToString(LogVerbosity verbosity)
+		{
+			switch (verbosity)
+			{
+			case LogVerbosity::Fatal: return "Fatal";
+			case LogVerbosity::Error: return "Error";
+			case LogVerbosity::Warning: return "Warning";
+			case LogVerbosity::Display: return "Display";
+			case LogVerbosity::Log: return "Log";
+			case LogVerbosity::Verbose: return "Verbose";
+			case LogVerbosity::VeryVerbose: return "VeryVerbose";
+			default: return "Unknown";
+			}
+		}
+
+		/**
+		* ロガーの内部状態。関数ローカルstaticとして遅延構築され、プロセス終了時に
+		* ライタースレッドをジョインして残りを書き切る。
+		*/
+		class LoggerState final
+		{
+		public:
+			LoggerState()
+			{
+				std::error_code errorCode{};
+				std::filesystem::create_directories("Saved", errorCode);
+#if ZEN_PLATFORM_WINDOWS
+				::fopen_s(&_file, "Saved/Zen.log", "wb");
+#else
+				_file = std::fopen("Saved/Zen.log", "wb");
+#endif
+
+				_worker = std::thread([this] { WorkerMain(); });
+				s_alive.store(true, std::memory_order::release);
+			}
+
+			~LoggerState()
+			{
+				s_alive.store(false, std::memory_order::release);
+				{
+					std::lock_guard lock{ _mutex };
+					_shutdownRequested = true;
+				}
+				_condition.notify_one();
+				_worker.join();
+
+				if (_file)
+				{
+					std::fclose(_file);
+					_file = nullptr;
+				}
+			}
+
+			void Enqueue(const char* line, size_t length)
+			{
+				{
+					std::lock_guard lock{ _mutex };
+					_pending.insert(_pending.end(), line, line + length);
+					_enqueuedBytes += length;
+				}
+				_condition.notify_one();
+			}
+
+			void Flush()
+			{
+				std::unique_lock lock{ _mutex };
+				const uint64_t target{ _enqueuedBytes };
+				_condition.notify_one();
+				_flushedCondition.wait(lock, [this, target] { return _writtenBytes >= target; });
+			}
+
+			/** 静的破棄後にログが来た場合のフォールバック判定用。atomic<bool>は自明破棄なので破棄後も読める。 */
+			static std::atomic<bool> s_alive;
+
+		private:
+			void WorkerMain()
+			{
+				std::vector<char> local{};
+				std::unique_lock lock{ _mutex };
+				while (true)
+				{
+					_condition.wait(lock, [this] { return !_pending.empty() || _shutdownRequested; });
+					if (_pending.empty() && _shutdownRequested)
+					{
+						break;
+					}
+
+					local.swap(_pending);
+					const uint64_t bytes{ local.size() };
+					lock.unlock();
+
+					WriteToSinks(local);
+					local.clear();
+
+					lock.lock();
+					_writtenBytes += bytes;
+					_flushedCondition.notify_all();
+				}
+			}
+
+			void WriteToSinks(std::vector<char>& block)
+			{
+				std::fwrite(block.data(), 1, block.size(), stderr);
+				if (_file)
+				{
+					std::fwrite(block.data(), 1, block.size(), _file);
+					std::fflush(_file);
+				}
+#if ZEN_PLATFORM_WINDOWS
+				block.push_back('\0');
+				::OutputDebugStringA(block.data());
+				block.pop_back();
+#endif
+			}
+
+			std::mutex _mutex{};
+			std::condition_variable _condition{};
+			std::condition_variable _flushedCondition{};
+			std::vector<char> _pending{};
+			uint64_t _enqueuedBytes{ 0 };
+			uint64_t _writtenBytes{ 0 };
+			bool _shutdownRequested{ false };
+			std::FILE* _file{ nullptr };
+			std::thread _worker{};
+		};
+
+		std::atomic<bool> LoggerState::s_alive{ false };
+
+		LoggerState& GetLoggerState()
+		{
+			static LoggerState state{};
+			return state;
+		}
+	}
+
+	void Logger::LogMessage(const LogCategoryBase& category, LogVerbosity verbosity, const char* format, ...)
+	{
+		// 呼び出しスレッドで行を完成させる(可変長引数の寿命と順序保証のため)。
+		char message[2048];
+		{
+			va_list args;
+			va_start(args, format);
+			std::vsnprintf(message, sizeof(message), format, args);
+			va_end(args);
+		}
+
+		char line[2304];
+		int lineLength{ 0 };
+		{
+#if ZEN_PLATFORM_WINDOWS
+			SYSTEMTIME time{};
+			::GetLocalTime(&time);
+			const uint32_t threadId{ ::GetCurrentThreadId() };
+			lineLength = std::snprintf(line, sizeof(line), "[%04u.%02u.%02u-%02u:%02u:%02u.%03u][%5u][%s][%s] %s\n",
+				time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond, time.wMilliseconds,
+				threadId, category.GetName(), ToString(verbosity), message);
+#else
+			lineLength = std::snprintf(line, sizeof(line), "[%s][%s] %s\n", category.GetName(), ToString(verbosity), message);
+#endif
+		}
+		if (lineLength <= 0)
+		{
+			return;
+		}
+		const size_t length{ (std::min)(static_cast<size_t>(lineLength), sizeof(line) - 1) };
+
+		if (!LoggerState::s_alive.load(std::memory_order::acquire))
+		{
+			// 初回ならここで構築される(構築済みで破棄された後は何もしない)。
+			GetLoggerState();
+
+			// 静的破棄後(他のグローバルのデストラクタ等)のログは同期フォールバック。
+			if (!LoggerState::s_alive.load(std::memory_order::acquire))
+			{
+				std::fwrite(line, 1, length, stderr);
+				return;
+			}
+		}
+
+		GetLoggerState().Enqueue(line, length);
+
+		if (verbosity == LogVerbosity::Fatal)
+		{
+			GetLoggerState().Flush();
+#if ZEN_PLATFORM_WINDOWS
+			if (::IsDebuggerPresent())
+			{
+				__debugbreak();
+			}
+#endif
+			std::abort();
+		}
+	}
+
+	void Logger::Flush()
+	{
+		if (LoggerState::s_alive.load(std::memory_order::acquire))
+		{
+			GetLoggerState().Flush();
+		}
+	}
+}

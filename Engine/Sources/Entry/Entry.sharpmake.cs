@@ -24,6 +24,7 @@ namespace Zen
             conf.AddPrivateDependency<AppCoreProject>(target);
             conf.AddPrivateDependency<EngineProject>(target);
             conf.AddPrivateDependency<UiProject>(target);
+            conf.AddPrivateDependency<FileSystemProject>(target);
         }
 
         public override void ConfigureWin64(Configuration conf, CommonTarget target)
