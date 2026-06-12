@@ -1,0 +1,183 @@
+#pragma once
+#include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Memory/RefCountPtr.h>
+#include <ZnCore/AssertionMacros.h>
+#include <d3d12.h>
+#include <span>
+
+using ID3D12GraphicsCommandListX = ID3D12GraphicsCommandList7;
+
+namespace zen::rhi
+{
+	class DeviceD3D12;
+	class CommandAllocatorD3D12;
+
+	/**
+	* コマンド記録コンテキスト。Device::AcquireContextで取得し、CommandQueueD3D12::Submitで提出する。
+	*
+	* - ステートはほぼすべてPSOに焼かれている。Set系はパイプライン・ルート定数・IB・ビューポートのみ。
+	* - リソースバインドAPIは存在しない。SRV/UAVはbindlessインデックス、バッファはGPU VAをルート定数で渡す。
+	* - バリアのbefore/afterは呼び出し側の責任(RHIはステートを追跡しない)。
+	* - 複数コンテキストの並列記録は可能だが、1つのコンテキストは単一スレッドからのみ記録すること。
+	*/
+	class CommandContextD3D12 final
+	{
+	public:
+		CommandContextD3D12(DeviceD3D12& device, CommandQueueType queueType);
+
+		CommandContextD3D12(const CommandContextD3D12&) = delete;
+		CommandContextD3D12& operator=(const CommandContextD3D12&) = delete;
+
+		//------------------------------------------------------------------
+		// パイプライン・バインディング
+		//------------------------------------------------------------------
+
+		void SetPipeline(PipelineHandle pipeline);
+
+		/** ルート定数を設定する。SetPipelineの後に呼ぶこと(バインドポイントが決まるため)。 */
+		void SetPushConstants(const void* data, uint32_t sizeInDwords, uint32_t offsetInDwords = 0)
+		{
+			ZEN_EXPECTS(offsetInDwords + sizeInDwords <= MaxPushConstantDwords);
+			if (_currentPipelineIsCompute)
+			{
+				_commandList->SetComputeRoot32BitConstants(0, sizeInDwords, data, offsetInDwords);
+			}
+			else
+			{
+				_commandList->SetGraphicsRoot32BitConstants(0, sizeInDwords, data, offsetInDwords);
+			}
+		}
+
+		template<typename T>
+		void SetPushConstants(const T& data)
+		{
+			static_assert(sizeof(T) % 4 == 0, "Push constants must be 4-byte aligned.");
+			static_assert(sizeof(T) <= MaxPushConstantDwords * 4, "Push constants exceed MaxPushConstantDwords.");
+			SetPushConstants(&data, sizeof(T) / 4);
+		}
+
+		/** フレーム/ビュー単位の定数バッファをGPU VAで設定する(ルートCBV)。Open中は設定が維持される。 */
+		void SetFrameConstants(GpuVA va);
+
+		void SetIndexBuffer(GpuVA va, uint64_t sizeInBytes, IndexFormat format)
+		{
+			const D3D12_INDEX_BUFFER_VIEW view
+			{
+				.BufferLocation = va,
+				.SizeInBytes = static_cast<UINT>(sizeInBytes),
+				.Format = (format == IndexFormat::Uint16) ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT
+			};
+			_commandList->IASetIndexBuffer(&view);
+		}
+
+		void SetViewport(const Viewport& viewport)
+		{
+			const D3D12_VIEWPORT d3d12Viewport
+			{
+				viewport.x, viewport.y, viewport.width, viewport.height, viewport.minDepth, viewport.maxDepth
+			};
+			_commandList->RSSetViewports(1, &d3d12Viewport);
+		}
+
+		void SetScissorRect(const ScissorRect& rect)
+		{
+			const D3D12_RECT d3d12Rect{ rect.left, rect.top, rect.right, rect.bottom };
+			_commandList->RSSetScissorRects(1, &d3d12Rect);
+		}
+
+		//------------------------------------------------------------------
+		// レンダリング
+		//------------------------------------------------------------------
+
+		/** アタッチメント全域のビューポート/シザーも自動設定される。 */
+		void BeginRendering(const RenderingInfo& info);
+		void EndRendering();
+
+		void Draw(uint32_t vertexCount, uint32_t instanceCount = 1, uint32_t firstVertex = 0, uint32_t firstInstance = 0)
+		{
+			_commandList->DrawInstanced(vertexCount, instanceCount, firstVertex, firstInstance);
+		}
+
+		void DrawIndexed(uint32_t indexCount, uint32_t instanceCount = 1, uint32_t firstIndex = 0, int32_t vertexOffset = 0, uint32_t firstInstance = 0)
+		{
+			_commandList->DrawIndexedInstanced(indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
+		}
+
+		void Dispatch(uint32_t groupCountX, uint32_t groupCountY = 1, uint32_t groupCountZ = 1)
+		{
+			_commandList->Dispatch(groupCountX, groupCountY, groupCountZ);
+		}
+
+		//------------------------------------------------------------------
+		// GPU-driven(間接実行)。countBufferが無効ハンドルの場合はmaxCount回実行される。
+		//------------------------------------------------------------------
+
+		void DrawIndirect(BufferHandle argsBuffer, uint64_t argsOffset, uint32_t maxCount, BufferHandle countBuffer = {}, uint64_t countOffset = 0);
+		void DrawIndexedIndirect(BufferHandle argsBuffer, uint64_t argsOffset, uint32_t maxCount, BufferHandle countBuffer = {}, uint64_t countOffset = 0);
+		void DispatchIndirect(BufferHandle argsBuffer, uint64_t argsOffset);
+
+		//------------------------------------------------------------------
+		// バリア
+		//------------------------------------------------------------------
+
+		void Barrier(std::span<const GlobalBarrier> barriers);
+		void Barrier(const GlobalBarrier& barrier) { Barrier(std::span{ &barrier, 1 }); }
+		void Barrier(PipelineAccess before, PipelineAccess after) { Barrier(GlobalBarrier{ before, after }); }
+
+		/** レイアウト遷移を伴うテクスチャバリア。beforeがUndefinedなら内容は破棄される。 */
+		void TextureLayoutBarrier(std::span<const TextureBarrier> barriers);
+		void TextureLayoutBarrier(const TextureBarrier& barrier) { TextureLayoutBarrier(std::span{ &barrier, 1 }); }
+
+		/**
+		* Split Barrier。Beginを遷移元の直後、Endを遷移先の直前に置くことで、
+		* 間のパスとバリアの完了を重ねられる。Begin/Endは同一キューで、同じ内容のバリアを渡すこと。
+		*/
+		void TextureLayoutBarrierBegin(std::span<const TextureBarrier> barriers);
+		void TextureLayoutBarrierEnd(std::span<const TextureBarrier> barriers);
+
+		//------------------------------------------------------------------
+		// コピー
+		//------------------------------------------------------------------
+
+		void CopyBuffer(BufferHandle dst, uint64_t dstOffset, BufferHandle src, uint64_t srcOffset, uint64_t sizeInBytes);
+
+		/**
+		* バッファからテクスチャのサブリソースへコピーする。
+		* srcOffset以降のデータはDevice::GetTextureUploadLayoutが返すレイアウトに従っていること。
+		*/
+		void CopyBufferToTexture(TextureHandle dst, uint32_t mipLevel, uint32_t arraySlice, BufferHandle src, uint64_t srcOffset);
+
+		void CopyTexture(TextureHandle dst, TextureHandle src);
+
+		//------------------------------------------------------------------
+		// デバッグ・プロファイル(PIX等のツールに表示される)
+		//------------------------------------------------------------------
+
+		void BeginEvent(const char* name);
+		void EndEvent();
+
+		/** GPUタイムスタンプを書く。indexはDevice::AllocateTimestampで確保したもの。Copyキューでは使えない。 */
+		void WriteTimestamp(uint32_t timestampIndex);
+
+		//------------------------------------------------------------------
+		// 内部用
+		//------------------------------------------------------------------
+
+		/** プールから取得された際にDeviceから呼ばれます。 */
+		void Open(CommandAllocatorD3D12* allocator);
+
+		/** Submit時にQueueから呼ばれます。クローズしてアロケータの所有を手放します。 */
+		[[nodiscard]] CommandAllocatorD3D12* CloseAndDetachAllocator();
+
+		[[nodiscard]] ID3D12GraphicsCommandListX* GetD3D12CommandList() const { return _commandList.Get(); }
+		[[nodiscard]] CommandQueueType GetQueueType() const { return _queueType; }
+
+	private:
+		DeviceD3D12& _device;
+		TRefCountPtr<ID3D12GraphicsCommandListX> _commandList{};
+		CommandAllocatorD3D12* _allocator{ nullptr };
+		CommandQueueType _queueType;
+		bool _currentPipelineIsCompute{ false };
+		bool _isOpen{ false };
+	};
+}

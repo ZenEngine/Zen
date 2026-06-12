@@ -1,6 +1,6 @@
 *.h linguist-language=cpp
 *.inl linguist-language=cpp
-Engine/Thirdparty/* linguist-vendored
+Thirdparty/* linguist-vendored
 
 *.cmake     eol=lf
 *.h         eol=lf

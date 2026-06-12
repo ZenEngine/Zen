@@ -16,6 +16,8 @@ namespace Zen
 
             conf.SolutionFolder = "Engine";
             conf.Output = Configuration.OutputType.Lib;
+
+            conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
         }
     }
 }

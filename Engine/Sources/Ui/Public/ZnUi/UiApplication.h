@@ -1,0 +1,51 @@
+#pragma once
+#include <vector>
+#include <memory>
+
+namespace zen
+{
+	class UiWindow;
+	class UiRenderer;
+	class PlatformBaseApplication;
+	class PlatformBaseWindow;
+
+	class UiApplication final
+	{
+	public:
+		static void Initialize(const std::shared_ptr<UiRenderer>& renderer);
+
+		/** デバイス破棄前に呼ぶこと(レンダラ・スワップチェーンを解放する)。 */
+		static void Shutdown();
+
+		static UiApplication* GetInstance()
+		{
+			return _instance.get();
+		}
+
+		void Tick();
+
+		[[nodiscard]] bool IsExitRequested() const;
+
+		void AddWindow(std::shared_ptr<UiWindow> window);
+
+		UiRenderer* GetRenderer() const { return _renderer.get(); }
+		UiApplication(std::unique_ptr<PlatformBaseApplication> platformApp);
+		~UiApplication();
+
+	private:
+		static void Create(std::unique_ptr<PlatformBaseApplication> platformApp);
+
+		std::shared_ptr<PlatformBaseWindow> MakeWindow(std::shared_ptr<UiWindow> uiWindow);
+		void DrawWindows();
+
+
+		UiApplication(const UiApplication&) = delete;
+		UiApplication& operator=(const UiApplication&) = delete;
+
+		static std::shared_ptr<UiApplication> _instance;
+
+		std::unique_ptr<PlatformBaseApplication> _platformApp;
+		std::vector<std::shared_ptr<UiWindow>> _windows;
+		std::shared_ptr<UiRenderer> _renderer;
+	};
+}

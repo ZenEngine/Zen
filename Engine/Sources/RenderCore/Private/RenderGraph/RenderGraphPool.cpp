@@ -1,0 +1,250 @@
+#include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
+#include <ZnRhi/Rhi.h>
+#include <ZnCore/AssertionMacros.h>
+#include <ZnCore/NarrowCast.h>
+#include <algorithm>
+
+namespace zen
+{
+	namespace
+	{
+		[[nodiscard]] bool DescMatches(const rhi::TextureDesc& a, const rhi::TextureDesc& b)
+		{
+			return a.width == b.width
+				&& a.height == b.height
+				&& a.depthOrArraySize == b.depthOrArraySize
+				&& a.format == b.format
+				&& a.numMipLevels == b.numMipLevels
+				&& a.numSamples == b.numSamples
+				&& a.dimension == b.dimension
+				&& a.usage == b.usage
+				&& a.srgb == b.srgb;
+		}
+
+		[[nodiscard]] bool DescMatches(const rhi::BufferDesc& a, const rhi::BufferDesc& b)
+		{
+			return a.sizeInBytes == b.sizeInBytes
+				&& a.usage == b.usage
+				&& a.memory == b.memory;
+		}
+
+		[[nodiscard]] constexpr uint64_t AlignUp(uint64_t value, uint64_t alignment)
+		{
+			return (value + alignment - 1) & ~(alignment - 1);
+		}
+	}
+
+	RenderGraphResourcePool::RenderGraphResourcePool(rhi::Device& device)
+		: _device{ device }
+	{
+	}
+
+	RenderGraphResourcePool::~RenderGraphResourcePool()
+	{
+		for (const PlacedTextureEntry& entry : _placedTextures)
+		{
+			_device.DestroyTexture(entry.handle);
+		}
+		for (const TransientHeap& heap : _heaps)
+		{
+			_device.DestroyHeap(heap.heap);
+		}
+		for (const BufferEntry& entry : _buffers)
+		{
+			_device.DestroyBuffer(entry.handle);
+		}
+	}
+
+	RenderGraphResourcePool::TransientTexture RenderGraphResourcePool::AcquireTexture(const rhi::TextureDesc& desc, const char* name)
+	{
+		const rhi::MemoryRequirements requirements{ _device.GetTextureMemoryRequirements(desc) };
+
+		// ページ単位で割り当てる。64KB超のアライメント(MSAA等)は余分に確保してオフセットを揃える。
+		uint64_t numPages{ AlignUp(requirements.sizeInBytes, PageSizeInBytes) / PageSizeInBytes };
+		if (requirements.alignment > PageSizeInBytes)
+		{
+			numPages += requirements.alignment / PageSizeInBytes;
+		}
+
+		uint16_t heapIndex{ 0xFFFF };
+		OffsetAllocator::Allocation allocation{};
+		for (uint16_t i{ 0 }; i < _heaps.size(); ++i)
+		{
+			allocation = _heaps[i].allocator->allocate(NarrowCast<uint32_t>(numPages));
+			if (allocation.offset != OffsetAllocator::Allocation::NO_SPACE)
+			{
+				heapIndex = i;
+				break;
+			}
+		}
+
+		if (heapIndex == 0xFFFF)
+		{
+			// 既存ヒープに空きがないので新しいヒープを作る。
+			const uint32_t heapPages{ (std::max)(DefaultHeapPages, NarrowCast<uint32_t>(numPages)) };
+			const rhi::HeapHandle heap{ _device.CreateHeap(static_cast<uint64_t>(heapPages) * PageSizeInBytes, "RenderGraphTransientHeap") };
+			ZEN_ASSERT(heap.IsValid());
+
+			TransientHeap& newHeap{ _heaps.emplace_back() };
+			newHeap.heap = heap;
+			newHeap.allocator = std::make_unique<OffsetAllocator::Allocator>(heapPages);
+			newHeap.sizeInPages = heapPages;
+
+			heapIndex = NarrowCast<uint16_t>(_heaps.size() - 1);
+			allocation = newHeap.allocator->allocate(NarrowCast<uint32_t>(numPages));
+			ZEN_ASSERT(allocation.offset != OffsetAllocator::Allocation::NO_SPACE);
+		}
+
+		TransientHeap& heap{ _heaps[heapIndex] };
+		const uint64_t offsetInBytes{ AlignUp(static_cast<uint64_t>(allocation.offset) * PageSizeInBytes, requirements.alignment) };
+
+		// 割り当てIDを発行する。
+		uint32_t allocationId;
+		if (!_freeAllocationIds.empty())
+		{
+			allocationId = _freeAllocationIds.back();
+			_freeAllocationIds.pop_back();
+		}
+		else
+		{
+			allocationId = NarrowCast<uint32_t>(_allocations.size());
+			_allocations.emplace_back();
+		}
+		_allocations[allocationId] = TextureAllocation{ .heapIndex = heapIndex, .allocation = allocation, .active = true };
+
+		// このメモリの先行アクセス(今フレームの解放済みリソース + 前フレーム以前)。
+		// 範囲単位ではなくヒープ単位の和集合なので保守的だが、常に安全。
+		const rhi::PipelineAccess aliasingBefore{ heap.frameAccessUnion | heap.lastFrameAccessUnion };
+
+		return TransientTexture
+		{
+			.handle = GetOrCreatePlacedTexture(desc, name, heapIndex, offsetInBytes),
+			.aliasingBefore = aliasingBefore,
+			.allocationId = allocationId,
+			.heapIndex = heapIndex,
+			.offsetInBytes = offsetInBytes,
+			.sizeInBytes = requirements.sizeInBytes
+		};
+	}
+
+	rhi::TextureHandle RenderGraphResourcePool::GetOrCreatePlacedTexture(const rhi::TextureDesc& desc, const char* name, uint16_t heapIndex, uint64_t offsetInBytes)
+	{
+		for (PlacedTextureEntry& entry : _placedTextures)
+		{
+			if (entry.heapIndex == heapIndex && entry.offsetInBytes == offsetInBytes && DescMatches(entry.desc, desc))
+			{
+				entry.framesSinceUse = 0;
+				return entry.handle;
+			}
+		}
+
+		rhi::TextureCreateDesc createDesc{};
+		static_cast<rhi::TextureDesc&>(createDesc) = desc;
+		createDesc.debugName = name;
+
+		const rhi::TextureHandle handle{ _device.CreateTexture(createDesc, _heaps[heapIndex].heap, offsetInBytes) };
+		ZEN_ASSERT(handle.IsValid());
+
+		_placedTextures.push_back(PlacedTextureEntry
+			{
+				.desc = desc,
+				.heapIndex = heapIndex,
+				.offsetInBytes = offsetInBytes,
+				.handle = handle,
+				.framesSinceUse = 0
+			});
+		return handle;
+	}
+
+	void RenderGraphResourcePool::ReleaseTexture(uint32_t allocationId, rhi::PipelineAccess accessUnion)
+	{
+		ZEN_EXPECTS(allocationId < _allocations.size() && _allocations[allocationId].active);
+		TextureAllocation& textureAllocation{ _allocations[allocationId] };
+
+		TransientHeap& heap{ _heaps[textureAllocation.heapIndex] };
+		heap.allocator->free(textureAllocation.allocation);
+		heap.frameAccessUnion |= accessUnion;
+
+		textureAllocation.active = false;
+		_freeAllocationIds.push_back(allocationId);
+	}
+
+	RenderGraphResourcePool::AcquiredBuffer RenderGraphResourcePool::AcquireBuffer(const rhi::BufferDesc& desc, const char* name)
+	{
+		for (BufferEntry& entry : _buffers)
+		{
+			if (!entry.inUse && DescMatches(entry.desc, desc))
+			{
+				entry.inUse = true;
+				entry.framesSinceUse = 0;
+				return AcquiredBuffer{ .handle = entry.handle, .lastAccess = entry.lastAccess };
+			}
+		}
+
+		rhi::BufferDesc createDesc{ desc };
+		createDesc.debugName = name;
+
+		const rhi::BufferHandle handle{ _device.CreateBuffer(createDesc) };
+		ZEN_ASSERT(handle.IsValid());
+
+		_buffers.push_back(BufferEntry
+			{
+				.desc = desc,
+				.handle = handle,
+				.lastAccess = rhi::PipelineAccess::Undefined,
+				.framesSinceUse = 0,
+				.inUse = true
+			});
+		return AcquiredBuffer{ .handle = handle, .lastAccess = rhi::PipelineAccess::Undefined };
+	}
+
+	void RenderGraphResourcePool::ReleaseBuffer(rhi::BufferHandle handle, rhi::PipelineAccess lastAccess)
+	{
+		for (BufferEntry& entry : _buffers)
+		{
+			if (entry.handle == handle)
+			{
+				ZEN_ASSERT(entry.inUse);
+				entry.inUse = false;
+				entry.lastAccess = lastAccess;
+				return;
+			}
+		}
+		ZEN_ASSERT_NOENTRY(); // プール外のハンドルが返却された。
+	}
+
+	void RenderGraphResourcePool::EndFrame()
+	{
+		// アクセス履歴を繰り越す(累積。保守的だが安全で安定)。
+		for (TransientHeap& heap : _heaps)
+		{
+			heap.lastFrameAccessUnion |= heap.frameAccessUnion;
+			heap.frameAccessUnion = rhi::PipelineAccess::Undefined;
+		}
+
+		// 一定フレーム使われなかったPlacedテクスチャを破棄する(RHI側でGPU完了まで遅延解放される)。
+		std::erase_if(_placedTextures, [this](PlacedTextureEntry& entry)
+			{
+				if (++entry.framesSinceUse < FramesUntilEviction)
+				{
+					return false;
+				}
+				_device.DestroyTexture(entry.handle);
+				return true;
+			});
+
+		std::erase_if(_buffers, [this](BufferEntry& entry)
+			{
+				if (entry.inUse)
+				{
+					return false;
+				}
+				if (++entry.framesSinceUse < FramesUntilEviction)
+				{
+					return false;
+				}
+				_device.DestroyBuffer(entry.handle);
+				return true;
+			});
+	}
+}

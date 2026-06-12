@@ -1,0 +1,59 @@
+#pragma once
+#include <ZnRhi/RhiTypes.h>
+#include <ZnRhi/RhiFwd.h>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace zen
+{
+	/**
+	* RenderGraphのパスごとのGPU時間を計測するプロファイラ。
+	*
+	* フレームを跨いで生存する(RenderGraphResourcePoolと同様に永続)。
+	* RenderGraphがパス境界で書いたタイムスタンプを、MaxFramesInFlightフレーム遅れで回収し、
+	* パス名と対応付けた時間に変換する。結果はGetLatestTimings()とJSONダンプ(gpuTimings)で参照できる。
+	*/
+	class RenderGraphProfiler final
+	{
+	public:
+		explicit RenderGraphProfiler(rhi::Device& device);
+
+		RenderGraphProfiler(const RenderGraphProfiler&) = delete;
+		RenderGraphProfiler& operator=(const RenderGraphProfiler&) = delete;
+
+		struct PassTiming final
+		{
+			std::string passName{};
+			rhi::CommandQueueType queue{ rhi::CommandQueueType::Graphics };
+			double milliseconds{ 0.0 };
+		};
+
+		/**
+		* フレーム先頭(Device::BeginFrameの後、RenderGraph構築の前)に呼ぶこと。
+		* MaxFramesInFlight前のフレームの計測結果を回収する。
+		*/
+		void BeginFrame();
+
+		/** 直近に回収できたフレームのパス別GPU時間。 */
+		[[nodiscard]] const std::vector<PassTiming>& GetLatestTimings() const { return _latestTimings; }
+
+		/** RenderGraphが実行時に呼ぶ内部API。パスのタイムスタンプ範囲を記録する。 */
+		void RecordPassRange(const char* passName, rhi::CommandQueueType queue, uint32_t beginTimestamp, uint32_t endTimestamp);
+
+	private:
+		struct PassRange final
+		{
+			std::string passName{};
+			rhi::CommandQueueType queue{ rhi::CommandQueueType::Graphics };
+			uint32_t beginTimestamp{ 0 };
+			uint32_t endTimestamp{ 0 };
+		};
+
+		rhi::Device& _device;
+		std::vector<PassRange> _ringRanges[rhi::MaxFramesInFlight]{};
+		uint64_t _frameCount{ 0 };
+		uint32_t _ringIndex{ 0 };
+		std::vector<PassTiming> _latestTimings{};
+	};
+}

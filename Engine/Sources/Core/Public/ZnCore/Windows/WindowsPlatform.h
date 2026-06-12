@@ -6,4 +6,5 @@
 #define ZEN_DLLEXPORT __declspec(dllexport)
 #define ZEN_DLLIMPORT __declspec(dllimport)
 
+// 無名構造体
 #pragma warning(disable: 4201)

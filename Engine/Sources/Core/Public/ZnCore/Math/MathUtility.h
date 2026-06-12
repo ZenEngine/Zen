@@ -1,5 +1,5 @@
 #pragma once
-#include <ZnCore/Platform.h>
+#include <ZnCore/Hal/Platform.h>
 #include <cmath>
 #include <numbers>
 #include <bit>

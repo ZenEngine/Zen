@@ -17,6 +17,11 @@ namespace zen
 		[[nodiscard]] bool operator==(const Matrix44f& m) const noexcept;
 		[[nodiscard]] bool operator!=(const Matrix44f& m) const noexcept;
 
+		/** 
+		* 右手系で深度がFarが無限大でReverseDepthとなる透視投影行列を作成します。
+		* 深度の範囲は[0, 1]です。
+		*/
+		[[nodiscard]] static Matrix44f PerspectiveInfiniteReverseRh(float fovyRadians, float aspectRatio, float nearPlane);
 		[[nodiscard]] static Matrix44f FromRotationX(float angleRadians);
 		[[nodiscard]] static Matrix44f FromRotationY(float angleRadians);
 		[[nodiscard]] static Matrix44f FromRotationZ(float angleRadians);
@@ -48,6 +53,18 @@ namespace zen
 	inline bool Matrix44f::operator!=(const Matrix44f& m) const noexcept
 	{
 		return !(*this == m);
+	}
+
+	inline Matrix44f Matrix44f::PerspectiveInfiniteReverseRh(float fovyRadians, float aspectRatio, float nearPlane)
+	{
+		const float f = 1.0f / Math::Tan(0.5f * fovyRadians);
+		return Matrix44f
+		{
+			Simd::Set(f / aspectRatio, 0.0f, 0.0f, 0.0f),
+			Simd::Set(0.0f, f, 0.0f, 0.0f),
+			Simd::Set(0.0f, 0.0f, 0.0f, -1.0f),
+			Simd::Set(0.0f, 0.0f, nearPlane, 0.0f)
+		};
 	}
 
 	inline Matrix44f Matrix44f::FromRotationX(float angleRadians)

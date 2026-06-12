@@ -1,0 +1,141 @@
+#include <ZnRhi/D3D12/SwapChainD3D12.h>
+#include <ZnRhi/D3D12/DeviceD3D12.h>
+#include "ConvertersD3D12.h"
+#include <d3d12.h>
+
+namespace zen::rhi
+{
+	SwapChainD3D12::SwapChainD3D12(DeviceD3D12& device, const SwapChainDesc& desc)
+		: _device{ device }
+		, _desc{ desc }
+	{
+	}
+
+	SwapChainD3D12::~SwapChainD3D12()
+	{
+		// Resizeと同じイディオム: 遅延破棄キューへ投入してからWaitIdleで解放を確定させる。
+		ReleaseBackBuffers();
+		_device.WaitIdle();
+	}
+
+	ResultCode SwapChainD3D12::Init()
+	{
+		IDXGIFactory6* factory{ _device.GetDxgiFactory() };
+
+		// フルスクリーンボーダーレスウィンドウでティアリングがサポートされているかどうかを確認します。
+		BOOL isTearingSupported{ false };
+		HRESULT hr{ factory->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &isTearingSupported, sizeof(isTearingSupported)) };
+		if (FAILED(hr) || !isTearingSupported)
+		{
+			return ResultCode::Failure;
+		}
+
+		// https://developer.nvidia.com/blog/advanced-api-performance-swap-chains/
+		const DXGI_SWAP_CHAIN_DESC1 swapChainDesc1
+		{
+			.Width = _desc.width,
+			.Height = _desc.height,
+			.Format = d3d12::ToSwapChainFormat(_desc.format),
+			.Stereo = false,
+			.SampleDesc = {.Count = 1, .Quality = 0 },
+			.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
+			.BufferCount = _desc.numBackBuffers,
+			.Scaling = DXGI_SCALING_NONE,
+			.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
+			.AlphaMode = DXGI_ALPHA_MODE_IGNORE,
+			.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
+		};
+
+		TRefCountPtr<IDXGISwapChain1> swapChain1{};
+		hr = factory->CreateSwapChainForHwnd(
+			_device.GetQueue(CommandQueueType::Graphics).GetD3D12CommandQueue(),
+			static_cast<HWND>(_desc.windowHandle),
+			&swapChainDesc1,
+			nullptr,
+			nullptr,
+			swapChain1.GetInitAddress());
+
+		if (FAILED(hr))
+		{
+			return ResultCode::Failure;
+		}
+
+		if (FAILED(swapChain1->QueryInterface(_swapChain.GetInitAddress())))
+		{
+			return ResultCode::Failure;
+		}
+
+		// https://github.com/microsoft/DirectX-Graphics-Samples/blob/v10.0.19041.0/Samples/Desktop/D3D12Fullscreen/src/D3D12Fullscreen.cpp#L141-L142
+		// ティアリングサポートが有効になっている場合、ALT + Enter キーの押下は、
+		// SetFullscreenState を呼び出して DXGI に処理させるのではなく、ウィンドウメッセージループで処理します。
+		factory->MakeWindowAssociation(static_cast<HWND>(_desc.windowHandle), DXGI_MWA_NO_ALT_ENTER);
+
+		if (!Resize(_desc.width, _desc.height))
+		{
+			return ResultCode::Failure;
+		}
+
+		return ResultCode::Success;
+	}
+
+	bool SwapChainD3D12::Resize(uint32_t width, uint32_t height)
+	{
+		// バックバッファの解放(遅延破棄キューへの投入)を先に行ってからWaitIdleを呼ぶ。
+		// WaitIdleの契約(戻った時点で遅延破棄キューが空)により、ResizeBuffersの時点で
+		// バックバッファへのアプリ側参照が確実に消えている。
+		ReleaseBackBuffers();
+		_device.WaitIdle();
+
+		DXGI_SWAP_CHAIN_DESC currentDesc{};
+		_swapChain->GetDesc(&currentDesc);
+		const HRESULT hr{ _swapChain->ResizeBuffers(_desc.numBackBuffers, width, height, currentDesc.BufferDesc.Format, currentDesc.Flags) };
+		if (FAILED(hr))
+		{
+			// デバイスロストならDREDレポートを書いて終了する(戻ってこない)。
+			// それ以外の失敗(参照リーク等)は契約違反なので即座に検出する。
+			_device.CheckDeviceRemoved();
+			ZEN_ASSERT_NOENTRY();
+			return false;
+		}
+		_desc.width = width;
+		_desc.height = height;
+
+		_backBuffers.resize(_desc.numBackBuffers);
+		for (uint32_t i{ 0 }; i < _desc.numBackBuffers; ++i)
+		{
+			TRefCountPtr<ID3D12Resource> backBufferResource{};
+			if (FAILED(_swapChain->GetBuffer(i, IID_PPV_ARGS(backBufferResource.GetInitAddress()))))
+			{
+				return false;
+			}
+			_backBuffers[i] = _device.RegisterSwapChainTexture(backBufferResource.Get(), _desc.format);
+		}
+
+		_currentBackBufferIndex = _swapChain->GetCurrentBackBufferIndex();
+		return true;
+	}
+
+	void SwapChainD3D12::Present(uint32_t syncInterval)
+	{
+		const UINT presentFlags{ syncInterval == 0 ? DXGI_PRESENT_ALLOW_TEARING : 0u };
+		const HRESULT hr{ _swapChain->Present(syncInterval, presentFlags) };
+		if (FAILED(hr))
+		{
+			// デバイスロストならDREDレポートを書いて終了する(戻ってこない)。
+			_device.CheckDeviceRemoved();
+		}
+		_currentBackBufferIndex = _swapChain->GetCurrentBackBufferIndex();
+	}
+
+	void SwapChainD3D12::ReleaseBackBuffers()
+	{
+		for (const TextureHandle backBuffer : _backBuffers)
+		{
+			if (backBuffer.IsValid())
+			{
+				_device.DestroyTexture(backBuffer);
+			}
+		}
+		_backBuffers.clear();
+	}
+}

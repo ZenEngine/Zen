@@ -1,4 +1,5 @@
 ﻿using Sharpmake;
+using System.Collections.Generic;
 using System.IO;
 
 namespace Zen
@@ -7,6 +8,10 @@ namespace Zen
     public class AgilitySDKProject : CommonProject
     {
         public static readonly string AgilitySDKRootPath = @"[project.SharpmakeCsPath]/build/native";
+
+        // D3D12SDKPath はアプリケーションの実行ファイルと同じディレクトリであってはなりません
+        // @see https://devblogs.microsoft.com/directx/gettingstarted-dx12agility/#subdirissue
+        private const string D3D12SDKPath = "D3D12";
 
         public AgilitySDKProject()
         {
@@ -27,16 +32,17 @@ namespace Zen
         {
             base.ConfigureWin64(conf, target);
 
-            conf.IncludePaths.Add(Path.Combine(AgilitySDKRootPath, "include"));
+            conf.IncludeSystemPaths.Add(Path.Combine(AgilitySDKRootPath, "include"));
             string binDir = Path.Combine(AgilitySDKRootPath, "bin", "x64");
 
-            conf.TargetCopyFiles.Add(Path.Combine(binDir, "D3D12Core.dll"));
+
+            conf.TargetCopyFilesToSubDirectory.Add(new KeyValuePair<string, string>(Path.Combine(binDir, "D3D12Core.dll"), D3D12SDKPath));
             
-            if (target.Optimization != Optimization.Retail && target.Optimization != Optimization.Profile)
+            if (target.Optimization != Optimization.Retail)
             {
-                conf.TargetCopyFiles.Add(Path.Combine(binDir, "d3d12SDKLayers.dll"));
-                conf.TargetCopyFiles.Add(Path.Combine(binDir, "D3D12Core.pdb"));
-                conf.TargetCopyFiles.Add(Path.Combine(binDir, "d3d12SDKLayers.pdb"));
+                conf.TargetCopyFilesToSubDirectory.Add(new KeyValuePair<string, string>(Path.Combine(binDir, "d3d12SDKLayers.dll"), D3D12SDKPath));
+                conf.TargetCopyFilesToSubDirectory.Add(new KeyValuePair<string, string>(Path.Combine(binDir, "D3D12Core.pdb"), D3D12SDKPath));
+                conf.TargetCopyFilesToSubDirectory.Add(new KeyValuePair<string, string>(Path.Combine(binDir, "d3d12SDKLayers.pdb"), D3D12SDKPath));
             }
         }
     }

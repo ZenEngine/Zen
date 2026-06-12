@@ -1,0 +1,21 @@
+#pragma once
+#include "RhiTypes.h"
+#include "RhiFwd.h"
+
+#if defined(ZEN_RHI_D3D12)
+#include "D3D12/DeviceD3D12.h"
+#include "D3D12/CommandContextD3D12.h"
+#include "D3D12/SwapChainD3D12.h"
+#endif
+
+#include <memory>
+
+namespace zen::rhi
+{
+	/**
+	* デバイスを作成します。
+	* アダプタ列挙はバックエンド内部で行われ、最も高性能なものが選択されます。
+	* 機能フロア(D3D12: SM6.6 / ResourceBindingTier3 / EnhancedBarriers)を満たさない場合はnullptrを返します。
+	*/
+	[[nodiscard]] std::unique_ptr<Device> CreateDevice(const DeviceDesc& desc);
+}

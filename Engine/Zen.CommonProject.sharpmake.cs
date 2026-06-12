@@ -36,16 +36,21 @@ namespace Zen
             conf.TargetPath = Path.Combine(Globals.OutputDirectory, "[target.Platform]");
             conf.Output = Configuration.OutputType.Lib;
 
-            conf.Options.Add(Options.Vc.General.TreatWarningsAsErrors.Enable);
+            //conf.Options.Add(Options.Vc.General.TreatWarningsAsErrors.Enable);
             conf.Options.Add(Options.Vc.General.CharacterSet.Unicode);
             conf.Options.Add(Options.Vc.General.WarningLevel.Level4);
+            conf.Options.Add(Options.Vc.General.ExternalWarningLevel.Level0);
             conf.Options.Add(Options.Vc.Compiler.ConformanceMode.Enable);
 
+
             conf.Options.Add(Options.Vc.Compiler.CppLanguageStandard.CPP20);
+            conf.Options.Add(Options.Vc.Compiler.RTTI.Disable);
+
             conf.Options.Add(Options.Clang.Compiler.CppLanguageStandard.Cpp2a);
+            conf.Options.Add(Options.Clang.Compiler.Rtti.Disable);
+
             conf.Options.Add(Options.XCode.Compiler.CppLanguageStandard.CPP20);
-            conf.Options.Add(Options.Android.Compiler.CppLanguageStandard.Cpp2a);
-            conf.Options.Add(Options.Makefile.Compiler.CppLanguageStandard.Cpp2a);
+            conf.Options.Add(Options.XCode.Compiler.RTTI.Disable);
 
             conf.Options.Add(Main.Arguments.DisableUnity ? Options.Vc.Compiler.JumboBuild.Disable : Options.Vc.Compiler.JumboBuild.Enable);
 
@@ -53,8 +58,6 @@ namespace Zen
             {
                 conf.AdditionalCompilerOptions.Add("/utf-8");
             }
-            
-            conf.IncludePrivatePaths.Add("Public");
         }
 
         #region Platfoms
@@ -99,6 +102,7 @@ namespace Zen
         public virtual void ConfigureDirectX12(Configuration conf, CommonTarget target)
         {
             conf.Defines.Add("RHI_BACKEND_NAME=D3D12");
+            conf.Defines.Add("ZEN_RHI_D3D12=1");
         }
 
         #region Optimizations
@@ -107,6 +111,7 @@ namespace Zen
         public virtual void ConfigureDebug(Configuration conf, CommonTarget target)
         {
             conf.DefaultOption = Options.DefaultTarget.Debug;
+            //conf.Options.Add(Options.Vc.General.DebugInformation.ProgramDatabase);
             conf.Defines.Add("ZEN_BUILD_DEBUG=1");
         }
 
