@@ -1,129 +1,306 @@
 #pragma once
 #include <ZnCore/Strings/String.h>
 #include <cstdint>
-#include <memory>
+#include <cstring>
+#include <optional>
+#include <span>
 #include <type_traits>
 #include <vector>
 
+/**
+* バイナリシリアライザ。
+*
+* 設計方針(UEのFArchiveの反省を踏まえたもの):
+* - 方向(読み/書き)は実行時フラグではなく「型」(BinaryWriter / BinaryReader)。
+*   それでもユーザーが書くのは1つのテンプレート関数で、virtual呼び出しも実行時分岐もない。
+* - 非対称な処理が必要な箇所だけ if constexpr (Ar::IsLoading) でコンパイル時に分岐する。
+* - バージョンは後付けではなく標準装備。ファイルヘッダ(magic + version)を必ず持ち、
+*   読み込み側は ar.GetVersion() で互換処理を書く。
+* - 読み込みは全読みしたバッファに対する境界チェック付きアクセス。壊れたファイルで
+*   バッファ外を読むことはなく、エラーは粘着フラグで伝播する(最後に1回チェックすればよい)。
+*
+* 使い方:
+*   struct Item
+*   {
+*       uint32_t id;
+*       String name;
+*
+*       template<typename Ar>
+*       void Serialize(Ar& ar)
+*       {
+*           ar(id, name);
+*       }
+*   };
+*
+*   struct PlayerData
+*   {
+*       int32_t health{};
+*       float stamina{};
+*       std::vector<Item> items;
+*
+*       template<typename Ar>
+*       void Serialize(Ar& ar)
+*       {
+*           ar(health, items);
+*           if (ar.GetVersion() >= 2)
+*           {
+*               ar(stamina); // v2で追加されたフィールド。旧ファイルはデフォルト値のまま。
+*           }
+*           if constexpr (Ar::IsLoading)
+*           {
+*               // 読み込み後にだけ必要な処理(キャッシュ再構築など)。
+*           }
+*       }
+*   };
+*
+*   // 保存
+*   BinaryWriter writer{ 2 }; // 引数はバージョン
+*   writer(player);
+*   bool saved = SaveArchiveToFile(writer, u8"Saved/Player.bin");
+*
+*   // 読み込み
+*   std::optional<BinaryReader> reader = LoadArchiveFromFile(u8"Saved/Player.bin");
+*   if (reader)
+*   {
+*       (*reader)(player);
+*       bool ok = !reader->HasError();
+*   }
+*
+* 制約: テンプレートベースのため、コンパイル境界を越えて「任意のアーカイブ」を渡すことはできない
+* (UEがvirtualにしている理由がこれ)。バックエンドは現状2つだけなので問題にならない。
+* 必要になったら型消去アダプタを足せばよい。
+*/
 namespace zen
 {
-	/**
-	* 最小限のバイナリシリアライズ用アーカイブ。
-	*
-	* UEのFArchiveと同様、読み込みと書き込みを同じ operator<< で双方向に記述する:
-	*   ar << health;
-	*   ar << name;
-	*   ar << inventory;
-	* IsLoading()がtrueならファイル→変数、falseなら変数→ファイル。
-	*
-	* フォーマットは生のリトルエンディアンバイト列。
-	* @TODO: バージョニング、エンディアン変換、StructuredArchive(名前付きスロット)。
-	*/
-	class Archive
+	/** 共通部分(エラー・バージョン・可変長エントリポイント)。CRTPでvirtualを避ける。 */
+	template<typename TDerived>
+	class TBinaryArchive
 	{
 	public:
-		virtual ~Archive() = default;
-
-		Archive(const Archive&) = delete;
-		Archive& operator=(const Archive&) = delete;
-
-		[[nodiscard]] bool IsLoading() const noexcept { return _isLoading; }
-
-		/** 一度エラーになったら以降のSerializeはすべて無視される。読み込み後に必ず確認すること。 */
 		[[nodiscard]] bool HasError() const noexcept { return _hasError; }
+
+		/** 一度エラーになったら以降のシリアライズはすべて無視される。 */
 		void SetError() noexcept { _hasError = true; }
 
-		/** 生バイト列を読む/書く。エラー状態では何もしない。 */
-		virtual void Serialize(void* data, uint64_t sizeInBytes) = 0;
+		/** ファイルヘッダに記録される/されていたバージョン。読み込み互換処理に使う。 */
+		[[nodiscard]] uint32_t GetVersion() const noexcept { return _version; }
 
-	protected:
-		explicit Archive(bool isLoading)
-			: _isLoading{ isLoading }
+		/** ar(a, b, c, ...) で列挙した順にシリアライズする。 */
+		template<typename... Values>
+		TDerived& operator()(Values&... values)
 		{
+			TDerived& self{ static_cast<TDerived&>(*this) };
+			(SerializeValue(self, values), ...);
+			return self;
 		}
 
-	private:
-		bool _isLoading;
+	protected:
+		uint32_t _version{ 0 };
 		bool _hasError{ false };
 	};
 
 	//----------------------------------------------------------------------
-	// 基本型
+	// 書き込み
 	//----------------------------------------------------------------------
 
-	template<typename T>
-		requires (std::is_arithmetic_v<T> || std::is_enum_v<T>)
-	Archive& operator<<(Archive& archive, T& value)
+	class BinaryWriter final : public TBinaryArchive<BinaryWriter>
 	{
-		archive.Serialize(&value, sizeof(T));
-		return archive;
+	public:
+		static constexpr bool IsLoading{ false };
+
+		explicit BinaryWriter(uint32_t version = 0)
+		{
+			_version = version;
+			_buffer.reserve(4 * 1024);
+		}
+
+		void SerializeBytes(const void* data, size_t sizeInBytes)
+		{
+			if (HasError() || sizeInBytes == 0)
+			{
+				return;
+			}
+			const std::byte* bytes{ static_cast<const std::byte*>(data) };
+			_buffer.insert(_buffer.end(), bytes, bytes + sizeInBytes);
+		}
+
+		[[nodiscard]] std::span<const std::byte> GetData() const noexcept { return _buffer; }
+
+		/** 現在の書き込み位置(=これまでに書いたバイト数)。サイズの後書き(Patch)に使う。 */
+		[[nodiscard]] size_t Tell() const noexcept { return _buffer.size(); }
+
+		/** 書き込み済み領域を上書きする(タグ付きシリアライズのペイロードサイズ後書き用)。 */
+		void PatchBytes(size_t offset, const void* data, size_t sizeInBytes)
+		{
+			if (HasError())
+			{
+				return;
+			}
+			if (offset + sizeInBytes > _buffer.size())
+			{
+				SetError();
+				return;
+			}
+			std::memcpy(_buffer.data() + offset, data, sizeInBytes);
+		}
+
+	private:
+		std::vector<std::byte> _buffer{};
+	};
+
+	//----------------------------------------------------------------------
+	// 読み込み(全読みバッファ + 境界チェック)
+	//----------------------------------------------------------------------
+
+	class BinaryReader final : public TBinaryArchive<BinaryReader>
+	{
+	public:
+		static constexpr bool IsLoading{ true };
+
+		BinaryReader(std::vector<std::byte> data, size_t startOffset, uint32_t version)
+			: _buffer{ std::move(data) }
+			, _position{ startOffset }
+		{
+			_version = version;
+		}
+
+		void SerializeBytes(void* data, size_t sizeInBytes)
+		{
+			if (HasError() || sizeInBytes == 0)
+			{
+				return;
+			}
+			if (sizeInBytes > _buffer.size() - _position)
+			{
+				// データ不足(切り詰め・破損)。以降の値はゼロのまま返す。
+				SetError();
+				std::memset(data, 0, sizeInBytes);
+				return;
+			}
+			std::memcpy(data, _buffer.data() + _position, sizeInBytes);
+			_position += sizeInBytes;
+		}
+
+		[[nodiscard]] size_t GetRemainingBytes() const noexcept { return _buffer.size() - _position; }
+
+		/** 指定バイト数を読み飛ばす(未知フィールドのスキップ用)。 */
+		void Skip(size_t sizeInBytes)
+		{
+			if (HasError())
+			{
+				return;
+			}
+			if (sizeInBytes > GetRemainingBytes())
+			{
+				SetError();
+				return;
+			}
+			_position += sizeInBytes;
+		}
+
+	private:
+		std::vector<std::byte> _buffer{};
+		size_t _position{ 0 };
+	};
+
+	//----------------------------------------------------------------------
+	// 型ごとのシリアライズ(カスタマイズポイント)
+	//----------------------------------------------------------------------
+
+	template<typename TArchive, typename T>
+	concept HasMemberSerialize = requires(TArchive& archive, T& value)
+	{
+		value.Serialize(archive);
+	};
+
+	/** 基本ディスパッチ: メンバSerialize > 算術/enum。それ以外はコンパイルエラー。 */
+	template<typename TArchive, typename T>
+	void SerializeValue(TArchive& archive, T& value)
+	{
+		if constexpr (HasMemberSerialize<TArchive, T>)
+		{
+			value.Serialize(archive);
+		}
+		else if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T>)
+		{
+			archive.SerializeBytes(&value, sizeof(T));
+		}
+		else
+		{
+			static_assert(sizeof(T) == 0,
+				"この型のシリアライズ方法が定義されていません。template<typename Ar> void Serialize(Ar&) メンバ関数を実装してください。");
+		}
 	}
 
-	inline Archive& operator<<(Archive& archive, String& value)
+	template<typename TArchive>
+	void SerializeValue(TArchive& archive, String& value)
 	{
 		uint32_t length{ static_cast<uint32_t>(value.size()) };
-		archive << length;
+		SerializeValue(archive, length);
 
-		if (archive.IsLoading())
+		if constexpr (TArchive::IsLoading)
 		{
-			// 壊れたデータによる巨大確保を防ぐ。
-			constexpr uint32_t MaxLength{ 256 * 1024 * 1024 };
-			if (length > MaxLength)
+			// 破損データによる巨大確保を防ぐ。残量より長い文字列は物理的に存在しない。
+			if (length > archive.GetRemainingBytes())
 			{
 				archive.SetError();
-				return archive;
+				value.clear();
+				return;
 			}
 			value.resize(length);
 		}
 
 		if (length > 0)
 		{
-			archive.Serialize(value.data(), length);
+			archive.SerializeBytes(value.data(), length);
 		}
-		return archive;
 	}
 
-	template<typename T>
-	Archive& operator<<(Archive& archive, std::vector<T>& value)
+	template<typename TArchive, typename T>
+	void SerializeValue(TArchive& archive, std::vector<T>& value)
 	{
 		uint32_t count{ static_cast<uint32_t>(value.size()) };
-		archive << count;
+		SerializeValue(archive, count);
 
-		if (archive.IsLoading())
+		if constexpr (TArchive::IsLoading)
 		{
-			constexpr uint32_t MaxCount{ 64 * 1024 * 1024 };
-			if (count > MaxCount)
+			// 要素数 × 最低1バイトすら残っていないなら破損。
+			if (count > archive.GetRemainingBytes())
 			{
 				archive.SetError();
-				return archive;
+				value.clear();
+				return;
 			}
 			value.resize(count);
 		}
 
-		if constexpr (std::is_trivially_copyable_v<T>)
+		// 算術/enumは一括コピー。それ以外は要素ごと(パディングや非自明型を生で書かないため)。
+		if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T>)
 		{
 			if (count > 0)
 			{
-				archive.Serialize(value.data(), static_cast<uint64_t>(count) * sizeof(T));
+				archive.SerializeBytes(value.data(), static_cast<size_t>(count) * sizeof(T));
 			}
 		}
 		else
 		{
 			for (T& element : value)
 			{
-				archive << element;
+				SerializeValue(archive, element);
 			}
 		}
-		return archive;
 	}
 
 	//----------------------------------------------------------------------
-	// ファイルアーカイブの生成
+	// ファイル入出力(ヘッダ: magic + version)
 	//----------------------------------------------------------------------
 
-	/** 読み込み用アーカイブを開く。失敗時はnullptr。 */
-	[[nodiscard]] std::unique_ptr<Archive> CreateFileReader(const char8_t* path);
+	/** 書き込んだ内容をヘッダ付きでファイルへ保存する。 */
+	[[nodiscard]] bool SaveArchiveToFile(const BinaryWriter& writer, const char8_t* path);
 
-	/** 書き込み用アーカイブを開く(既存ファイルは上書き)。失敗時はnullptr。 */
-	[[nodiscard]] std::unique_ptr<Archive> CreateFileWriter(const char8_t* path);
+	/**
+	* ファイルを全読みしてリーダーを作る。
+	* ファイルが存在しない・ヘッダが不正な場合はnullopt。
+	*/
+	[[nodiscard]] std::optional<BinaryReader> LoadArchiveFromFile(const char8_t* path);
 }

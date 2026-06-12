@@ -1,0 +1,274 @@
+#include <ZnFileSystem/TaggedSerialization.h>
+
+/**
+* タグ付きフォーマット:
+*   StructBlock := fieldCount:u32, Field[fieldCount]
+*   Field       := fieldId:u32, kind:u8, (kind==Vectorのとき elementKind:u8), payloadSize:u32, payload
+*   payload:
+*     プリミティブ → 生バイト(サイズ = kindのサイズ)
+*     String       → バイト列(長さ = payloadSize)
+*     Struct       → StructBlock(再帰)
+*     Vector       → count:u32 + 要素列(プリミティブは一括 / Stringはu32長+バイト列 / StructはStructBlock)
+*/
+namespace zen
+{
+	namespace
+	{
+		//------------------------------------------------------------------
+		// 書き込み
+		//------------------------------------------------------------------
+
+		void WriteU32(BinaryWriter& writer, uint32_t value)
+		{
+			writer.SerializeBytes(&value, sizeof(value));
+		}
+
+		void WriteU8(BinaryWriter& writer, uint8_t value)
+		{
+			writer.SerializeBytes(&value, sizeof(value));
+		}
+
+		void WriteString(BinaryWriter& writer, const String& value)
+		{
+			writer.SerializeBytes(value.data(), value.size());
+		}
+
+		void WriteStructBlock(BinaryWriter& writer, const void* object, const TypeInfo& type);
+
+		void WriteFieldPayload(BinaryWriter& writer, const void* fieldAddress, const ReflectedField& field)
+		{
+			switch (field.kind)
+			{
+			case ReflectedKind::String:
+				WriteString(writer, *static_cast<const String*>(fieldAddress));
+				break;
+
+			case ReflectedKind::Struct:
+				WriteStructBlock(writer, fieldAddress, *field.structType);
+				break;
+
+			case ReflectedKind::Vector:
+			{
+				const uint32_t count{ static_cast<uint32_t>(field.vectorSizeFn(fieldAddress)) };
+				WriteU32(writer, count);
+
+				// vectorDataFnは非constだが、書き込み時は読み取りにしか使わない。
+				void* elements{ field.vectorDataFn(const_cast<void*>(fieldAddress)) };
+				if (field.elementKind == ReflectedKind::Struct)
+				{
+					for (uint32_t i{ 0 }; i < count; ++i)
+					{
+						WriteStructBlock(writer, static_cast<const std::byte*>(elements) + static_cast<size_t>(i) * field.elementSize, *field.elementStructType);
+					}
+				}
+				else if (field.elementKind == ReflectedKind::String)
+				{
+					const String* strings{ static_cast<const String*>(elements) };
+					for (uint32_t i{ 0 }; i < count; ++i)
+					{
+						WriteU32(writer, static_cast<uint32_t>(strings[i].size()));
+						WriteString(writer, strings[i]);
+					}
+				}
+				else
+				{
+					writer.SerializeBytes(elements, static_cast<size_t>(count) * field.elementSize);
+				}
+				break;
+			}
+
+			default:
+				// プリミティブ。
+				writer.SerializeBytes(fieldAddress, GetReflectedKindSize(field.kind));
+				break;
+			}
+		}
+
+		void WriteStructBlock(BinaryWriter& writer, const void* object, const TypeInfo& type)
+		{
+			const std::vector<ReflectedField>& fields{ type.GetFields() };
+			WriteU32(writer, static_cast<uint32_t>(fields.size()));
+
+			for (const ReflectedField& field : fields)
+			{
+				WriteU32(writer, field.fieldId);
+				WriteU8(writer, static_cast<uint8_t>(field.kind));
+				if (field.kind == ReflectedKind::Vector)
+				{
+					WriteU8(writer, static_cast<uint8_t>(field.elementKind));
+				}
+
+				// ペイロードサイズは書いた後に確定するので、後からPatchする。
+				const size_t sizePosition{ writer.Tell() };
+				WriteU32(writer, 0);
+				const size_t payloadStart{ writer.Tell() };
+
+				WriteFieldPayload(writer, static_cast<const std::byte*>(object) + field.offset, field);
+
+				const uint32_t payloadSize{ static_cast<uint32_t>(writer.Tell() - payloadStart) };
+				writer.PatchBytes(sizePosition, &payloadSize, sizeof(payloadSize));
+			}
+		}
+
+		//------------------------------------------------------------------
+		// 読み込み
+		//------------------------------------------------------------------
+
+		[[nodiscard]] uint32_t ReadU32(BinaryReader& reader)
+		{
+			uint32_t value{ 0 };
+			reader.SerializeBytes(&value, sizeof(value));
+			return value;
+		}
+
+		[[nodiscard]] uint8_t ReadU8(BinaryReader& reader)
+		{
+			uint8_t value{ 0 };
+			reader.SerializeBytes(&value, sizeof(value));
+			return value;
+		}
+
+		[[nodiscard]] bool ReadString(BinaryReader& reader, String& value, uint32_t length)
+		{
+			if (length > reader.GetRemainingBytes())
+			{
+				reader.SetError();
+				return false;
+			}
+			value.resize(length);
+			if (length > 0)
+			{
+				reader.SerializeBytes(value.data(), length);
+			}
+			return !reader.HasError();
+		}
+
+		[[nodiscard]] bool ReadStructBlock(BinaryReader& reader, void* object, const TypeInfo& type);
+
+		/** フィールドの中身を読む。型が照合済みであることが前提。 */
+		[[nodiscard]] bool ReadFieldPayload(BinaryReader& reader, void* fieldAddress, const ReflectedField& field, uint32_t payloadSize)
+		{
+			switch (field.kind)
+			{
+			case ReflectedKind::String:
+				return ReadString(reader, *static_cast<String*>(fieldAddress), payloadSize);
+
+			case ReflectedKind::Struct:
+				return ReadStructBlock(reader, fieldAddress, *field.structType);
+
+			case ReflectedKind::Vector:
+			{
+				const uint32_t count{ ReadU32(reader) };
+				// 破損データによる巨大確保を防ぐ(要素は最低1バイトはあるはず)。
+				if (count > reader.GetRemainingBytes())
+				{
+					reader.SetError();
+					return false;
+				}
+				field.vectorResizeFn(fieldAddress, count);
+				void* elements{ field.vectorDataFn(fieldAddress) };
+
+				if (field.elementKind == ReflectedKind::Struct)
+				{
+					for (uint32_t i{ 0 }; i < count; ++i)
+					{
+						if (!ReadStructBlock(reader, static_cast<std::byte*>(elements) + static_cast<size_t>(i) * field.elementSize, *field.elementStructType))
+						{
+							return false;
+						}
+					}
+				}
+				else if (field.elementKind == ReflectedKind::String)
+				{
+					String* strings{ static_cast<String*>(elements) };
+					for (uint32_t i{ 0 }; i < count; ++i)
+					{
+						const uint32_t length{ ReadU32(reader) };
+						if (!ReadString(reader, strings[i], length))
+						{
+							return false;
+						}
+					}
+				}
+				else
+				{
+					reader.SerializeBytes(elements, static_cast<size_t>(count) * field.elementSize);
+				}
+				return !reader.HasError();
+			}
+
+			default:
+				// プリミティブ。サイズが想定と違うなら型が変わっている = スキップ対象なのでここには来ない。
+				reader.SerializeBytes(fieldAddress, GetReflectedKindSize(field.kind));
+				return !reader.HasError();
+			}
+		}
+
+		bool ReadStructBlock(BinaryReader& reader, void* object, const TypeInfo& type)
+		{
+			const uint32_t fieldCount{ ReadU32(reader) };
+			if (reader.HasError())
+			{
+				return false;
+			}
+
+			for (uint32_t i{ 0 }; i < fieldCount; ++i)
+			{
+				const uint32_t fieldId{ ReadU32(reader) };
+				const ReflectedKind kind{ static_cast<ReflectedKind>(ReadU8(reader)) };
+				ReflectedKind elementKind{ ReflectedKind::None };
+				if (kind == ReflectedKind::Vector)
+				{
+					elementKind = static_cast<ReflectedKind>(ReadU8(reader));
+				}
+				const uint32_t payloadSize{ ReadU32(reader) };
+				if (reader.HasError())
+				{
+					return false;
+				}
+
+				const ReflectedField* field{ type.FindField(fieldId) };
+
+				// 未知のフィールド、または型が変わったフィールドはスキップ(スキーマ進化)。
+				const bool matches{ field != nullptr
+					&& field->kind == kind
+					&& (kind != ReflectedKind::Vector || field->elementKind == elementKind)
+					&& (GetReflectedKindSize(kind) == 0 || GetReflectedKindSize(kind) == payloadSize) };
+				if (!matches)
+				{
+					reader.Skip(payloadSize);
+					if (reader.HasError())
+					{
+						return false;
+					}
+					continue;
+				}
+
+				// サイズ不整合(破損)を検出するため、消費量を照合する。
+				const size_t before{ reader.GetRemainingBytes() };
+				if (!ReadFieldPayload(reader, static_cast<std::byte*>(object) + field->offset, *field, payloadSize))
+				{
+					return false;
+				}
+				const size_t consumed{ before - reader.GetRemainingBytes() };
+				if (consumed != payloadSize)
+				{
+					reader.SetError();
+					return false;
+				}
+			}
+
+			return true;
+		}
+	}
+
+	void SaveTagged(BinaryWriter& writer, const void* object, const TypeInfo& type)
+	{
+		WriteStructBlock(writer, object, type);
+	}
+
+	bool LoadTagged(BinaryReader& reader, void* object, const TypeInfo& type)
+	{
+		return ReadStructBlock(reader, object, type) && !reader.HasError();
+	}
+}

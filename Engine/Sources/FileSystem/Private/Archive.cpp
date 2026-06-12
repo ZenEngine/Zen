@@ -1,80 +1,76 @@
 #include <ZnFileSystem/Archive.h>
 #include <ZnFileSystem/FileHandle.h>
 #include <ZnFileSystem/IFileProvider.h>
-#include <span>
 
 namespace zen
 {
 	namespace
 	{
-		class FileReaderArchive final : public Archive
+		// "ZNBA" (Zen Binary Archive)
+		constexpr uint32_t ArchiveMagic{ 0x41424E5Au };
+
+		struct ArchiveFileHeader final
 		{
-		public:
-			explicit FileReaderArchive(std::unique_ptr<IFileHandle> file)
-				: Archive(/*isLoading=*/ true)
-				, _file{ std::move(file) }
-			{
-			}
-
-			void Serialize(void* data, uint64_t sizeInBytes) override
-			{
-				if (HasError() || sizeInBytes == 0)
-				{
-					return;
-				}
-				if (!_file->ReadExactly(std::span<std::byte>{ static_cast<std::byte*>(data), sizeInBytes }))
-				{
-					SetError();
-				}
-			}
-
-		private:
-			std::unique_ptr<IFileHandle> _file;
-		};
-
-		class FileWriterArchive final : public Archive
-		{
-		public:
-			explicit FileWriterArchive(std::unique_ptr<IFileHandle> file)
-				: Archive(/*isLoading=*/ false)
-				, _file{ std::move(file) }
-			{
-			}
-
-			void Serialize(void* data, uint64_t sizeInBytes) override
-			{
-				if (HasError() || sizeInBytes == 0)
-				{
-					return;
-				}
-				if (!_file->Write(std::span<const std::byte>{ static_cast<const std::byte*>(data), sizeInBytes }))
-				{
-					SetError();
-				}
-			}
-
-		private:
-			std::unique_ptr<IFileHandle> _file;
+			uint32_t magic{ ArchiveMagic };
+			uint32_t version{ 0 };
 		};
 	}
 
-	std::unique_ptr<Archive> CreateFileReader(const char8_t* path)
+	bool SaveArchiveToFile(const BinaryWriter& writer, const char8_t* path)
+	{
+		if (writer.HasError())
+		{
+			return false;
+		}
+
+		std::unique_ptr<IFileHandle> file{ IFileProvider::GetPhysicalProvider().OpenWrite(path) };
+		if (!file)
+		{
+			return false;
+		}
+
+		const ArchiveFileHeader header{ .magic = ArchiveMagic, .version = writer.GetVersion() };
+		if (!file->Write(std::span<const std::byte>{ reinterpret_cast<const std::byte*>(&header), sizeof(header) }))
+		{
+			return false;
+		}
+
+		const std::span<const std::byte> payload{ writer.GetData() };
+		if (!payload.empty() && !file->Write(payload))
+		{
+			return false;
+		}
+
+		return true;
+	}
+
+	std::optional<BinaryReader> LoadArchiveFromFile(const char8_t* path)
 	{
 		std::unique_ptr<IFileHandle> file{ IFileProvider::GetPhysicalProvider().OpenRead(path) };
 		if (!file)
 		{
-			return nullptr;
+			return std::nullopt;
 		}
-		return std::make_unique<FileReaderArchive>(std::move(file));
-	}
 
-	std::unique_ptr<Archive> CreateFileWriter(const char8_t* path)
-	{
-		std::unique_ptr<IFileHandle> file{ IFileProvider::GetPhysicalProvider().OpenWrite(path) };
-		if (!file)
+		const int64_t fileSize{ file->Size() };
+		if (fileSize < static_cast<int64_t>(sizeof(ArchiveFileHeader)))
 		{
-			return nullptr;
+			return std::nullopt;
 		}
-		return std::make_unique<FileWriterArchive>(std::move(file));
+
+		std::vector<std::byte> data(static_cast<size_t>(fileSize));
+		if (!file->ReadExactly(data))
+		{
+			return std::nullopt;
+		}
+
+		ArchiveFileHeader header{};
+		std::memcpy(&header, data.data(), sizeof(header));
+		if (header.magic != ArchiveMagic)
+		{
+			return std::nullopt;
+		}
+
+		return BinaryReader{ std::move(data), sizeof(ArchiveFileHeader), header.version };
 	}
 }
