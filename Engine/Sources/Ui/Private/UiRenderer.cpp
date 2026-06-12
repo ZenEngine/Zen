@@ -3,6 +3,7 @@
 #include <ZnAppCore/Window.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <filesystem>
 
 namespace zen
 {
@@ -114,6 +115,17 @@ namespace zen
 			copyExecute);
 
 		renderGraph.Compile();
+
+		// 初回フレームのグラフ構造をダンプする(Tools/RenderGraphViewerでHTML可視化できる)。
+		static bool s_renderGraphDumped{ false };
+		if (!s_renderGraphDumped)
+		{
+			s_renderGraphDumped = true;
+			std::error_code errorCode{};
+			std::filesystem::create_directories("Saved", errorCode);
+			renderGraph.ExportJson("Saved/RenderGraphDump.json");
+		}
+
 		renderGraph.Execute();
 
 		swapChain->Present(1);

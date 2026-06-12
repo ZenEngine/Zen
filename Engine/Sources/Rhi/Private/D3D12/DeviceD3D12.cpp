@@ -8,6 +8,10 @@
 #include <dxgi1_6.h>
 #include <algorithm>
 
+#if defined(USE_PIX)
+#include <pix3.h>
+#endif
+
 extern "C" { __declspec(dllexport) extern const UINT D3D12SDKVersion = 619; }
 // AgilitySDK.sharpmake.csのAgilitySDKProject.D3D12SDKPathと一致させること。
 extern "C" { __declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\"; }
@@ -1136,6 +1140,16 @@ namespace zen::rhi
 
 	std::unique_ptr<Device> CreateDevice(const DeviceDesc& desc)
 	{
+#if defined(USE_PIX)
+		// インストール済みのPIXからGPUキャプチャDLLをロードしておく。
+		// これによりPIXから起動しなくても、後からアタッチしてGPUキャプチャが取れる。
+		// PIXが未インストールならnullptrが返るだけで害はない。
+		if (::GetModuleHandleW(L"WinPixGpuCapturer.dll") == nullptr)
+		{
+			PIXLoadLatestWinPixGpuCapturerLibrary();
+		}
+#endif
+
 #if ZEN_BUILD_DEBUG
 		if (desc.validationLevel != ValidationLevel::Disabled)
 		{

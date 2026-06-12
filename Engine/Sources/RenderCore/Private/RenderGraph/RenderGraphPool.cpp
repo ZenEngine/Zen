@@ -120,7 +120,10 @@ namespace zen
 		{
 			.handle = GetOrCreatePlacedTexture(desc, name, heapIndex, offsetInBytes),
 			.aliasingBefore = aliasingBefore,
-			.allocationId = allocationId
+			.allocationId = allocationId,
+			.heapIndex = heapIndex,
+			.offsetInBytes = offsetInBytes,
+			.sizeInBytes = requirements.sizeInBytes
 		};
 	}
 

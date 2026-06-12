@@ -28,7 +28,12 @@ namespace Zen
 
             if (target.Optimization != Optimization.Retail)
             {
-                conf.IncludeSystemPaths.Add(Path.Combine(PixRootPath, "Include"));
+                conf.IncludeSystemPaths.Add(Path.Combine(PixRootPath, "Include", "WinPixEventRuntime"));
+
+                // 依存プロジェクト側でもPIXイベントを有効化する。
+                conf.Defines.Add("USE_PIX");
+                conf.ExportDefines.Add("USE_PIX");
+
                 string binDir = Path.Combine(PixRootPath, "bin", "x64");
 
                 conf.LibraryPaths.Add(binDir);

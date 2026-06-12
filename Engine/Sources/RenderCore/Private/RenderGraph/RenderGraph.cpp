@@ -287,11 +287,21 @@ namespace zen
 			}
 			for (const RenderGraphPass::TextureAccess& access : pass._textureAccesses)
 			{
-				_textures[access.handle.index].state.lastUsePassIndex = passIndex;
+				ResourceTrackingState& state{ _textures[access.handle.index].state };
+				if (state.firstUsePassIndex == InvalidIndex16)
+				{
+					state.firstUsePassIndex = passIndex;
+				}
+				state.lastUsePassIndex = passIndex;
 			}
 			for (const RenderGraphPass::BufferAccess& access : pass._bufferAccesses)
 			{
-				_buffers[access.handle.index].state.lastUsePassIndex = passIndex;
+				ResourceTrackingState& state{ _buffers[access.handle.index].state };
+				if (state.firstUsePassIndex == InvalidIndex16)
+				{
+					state.firstUsePassIndex = passIndex;
+				}
+				state.lastUsePassIndex = passIndex;
 			}
 		}
 	}
@@ -421,6 +431,13 @@ namespace zen
 					record.physical = acquired.handle;
 					record.acquiredFromPool = true;
 					record.poolAllocationId = acquired.allocationId;
+					record.placement = PlacementInfo
+					{
+						.heapIndex = acquired.heapIndex,
+						.offsetInBytes = acquired.offsetInBytes,
+						.sizeInBytes = acquired.sizeInBytes,
+						.valid = true
+					};
 					// エイリアス元のアクセスを遷移元として、最初の使用時にdiscardで有効化する。
 					record.state.currentAccess = acquired.aliasingBefore;
 					record.state.pendingDiscard = true;

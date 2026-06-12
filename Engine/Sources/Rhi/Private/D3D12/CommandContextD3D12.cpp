@@ -7,6 +7,10 @@
 #include <ZnCore/NarrowCast.h>
 #include <cstring>
 
+#if defined(USE_PIX)
+#include <pix3.h>
+#endif
+
 namespace zen::rhi
 {
 	CommandContextD3D12::CommandContextD3D12(DeviceD3D12& device, CommandQueueType queueType)
@@ -337,12 +341,20 @@ namespace zen::rhi
 
 	void CommandContextD3D12::BeginEvent(const char* name)
 	{
+#if defined(USE_PIX)
+		PIXBeginEvent(_commandList.Get(), PIX_COLOR_INDEX(0), "%s", name);
+#else
 		// PIX_EVENT_ANSI_VERSION(1)のANSI文字列イベント。PIX/RenderDocで表示される。
 		_commandList->BeginEvent(1, name, static_cast<UINT>(std::strlen(name) + 1));
+#endif
 	}
 
 	void CommandContextD3D12::EndEvent()
 	{
+#if defined(USE_PIX)
+		PIXEndEvent(_commandList.Get());
+#else
 		_commandList->EndEvent();
+#endif
 	}
 }

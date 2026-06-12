@@ -115,6 +115,12 @@ namespace zen
 		*/
 		rhi::SyncPoint Execute();
 
+		/**
+		* コンパイル結果(passes/resources/edges + barriers/lifetimes/aliases/queueSyncs)をJSONに書き出す。
+		* Compile()の後に呼ぶこと。RenderGraphViewerツールでHTML可視化できる。
+		*/
+		bool ExportJson(const char* filePath) const;
+
 	private:
 		friend class RenderGraphBuilder;
 		friend class RenderGraphRegistry;
@@ -138,9 +144,19 @@ namespace zen
 			rhi::PipelineAccess accessUnion{ rhi::PipelineAccess::Undefined };
 			uint16_t lastTouchPassIndex{ InvalidIndex16 };
 			uint16_t lastBatchIndex{ InvalidIndex16 };
+			uint16_t firstUsePassIndex{ InvalidIndex16 };
 			uint16_t lastUsePassIndex{ InvalidIndex16 };
 			/** 最初の使用時にdiscardバリアが必要(トランジェントのエイリアス有効化)。 */
 			bool pendingDiscard{ false };
+		};
+
+		/** トランジェントテクスチャのヒープ配置(デバッグ・可視化用)。 */
+		struct PlacementInfo final
+		{
+			uint16_t heapIndex{ 0 };
+			uint64_t offsetInBytes{ 0 };
+			uint64_t sizeInBytes{ 0 };
+			bool valid{ false };
 		};
 
 		struct TextureRecord final
@@ -154,6 +170,7 @@ namespace zen
 			uint32_t poolAllocationId{ 0xFFFFFFFFu };
 			uint16_t latestVersion{ 0 };
 			ResourceTrackingState state{};
+			PlacementInfo placement{};
 			std::pmr::vector<VersionInfo> versions;
 
 			explicit TextureRecord(std::pmr::polymorphic_allocator<> allocator) : versions{ allocator } {}
@@ -265,7 +282,7 @@ namespace zen
 		void SideEffect() { _pass._hasSideEffect = true; }
 
 	private:
-		void ValidateAccess(rhi::PipelineAccess access) const
+		void ValidateAccess([[maybe_unused]] rhi::PipelineAccess access) const
 		{
 			// 非同期コンピュートパスはコンピュートキュー互換のアクセスしか宣言できない。
 			ZEN_EXPECTS(!_pass._asyncCompute || rhi::IsComputeQueueCompatible(access));

@@ -35,6 +35,11 @@ namespace zen
 			*/
 			rhi::PipelineAccess aliasingBefore{ rhi::PipelineAccess::Undefined };
 			uint32_t allocationId{ 0xFFFFFFFFu };
+
+			// 配置情報(デバッグ・可視化用)。
+			uint16_t heapIndex{ 0 };
+			uint64_t offsetInBytes{ 0 };
+			uint64_t sizeInBytes{ 0 };
 		};
 
 		struct AcquiredBuffer final
