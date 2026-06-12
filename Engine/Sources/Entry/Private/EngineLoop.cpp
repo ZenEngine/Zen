@@ -26,13 +26,12 @@ namespace zen
 
 	void EngineLoop::Tick()
 	{
-		// OSのPumpMessageを実行。
 		if (_device)
 		{
 			_device->BeginFrame();
 		}
 
-		// 描画処理を実行。
+		// OSメッセージのポンプと描画処理を実行。
 		UiApplication::GetInstance()->Tick();
 
 		if (_device)
@@ -40,5 +39,17 @@ namespace zen
 			_device->EndFrame();
 		}
 		++_frameCount;
+	}
+
+	bool EngineLoop::IsExitRequested() const
+	{
+		return UiApplication::GetInstance() && UiApplication::GetInstance()->IsExitRequested();
+	}
+
+	void EngineLoop::Shutdown()
+	{
+		// デバイスより先にUI側(スワップチェーン・リソースプール)を破棄する。
+		UiApplication::Shutdown();
+		_device.reset();
 	}
 }

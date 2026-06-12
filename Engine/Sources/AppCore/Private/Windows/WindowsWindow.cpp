@@ -73,4 +73,12 @@ namespace zen
     {
         ::ShowWindow(_windowHandle, SW_SHOW);
     }
+
+    void WindowsWindow::GetClientSize(uint32_t& outWidth, uint32_t& outHeight) const
+    {
+        RECT clientRect{};
+        ::GetClientRect(_windowHandle, &clientRect);
+        outWidth = static_cast<uint32_t>(clientRect.right - clientRect.left);
+        outHeight = static_cast<uint32_t>(clientRect.bottom - clientRect.top);
+    }
 }

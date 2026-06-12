@@ -21,11 +21,14 @@ namespace zen
 		// UiWindowからSwapChainを作成する。
 		PlatformBaseWindow* platformWindow{ window.GetPlatformWindow() };
 
-		// @TODO Must: GetWidth/GetHeightを設定する。
+		uint32_t width{ 0 };
+		uint32_t height{ 0 };
+		platformWindow->GetClientSize(width, height);
+
 		const rhi::SwapChainDesc swapChainDesc
 		{
-			//.width = platformWindow->GetWidth(),
-			//.height = platformWindow->GetHeight(),
+			.width = width,
+			.height = height,
 			.format = rhi::TextureFormat::B8G8R8A8_Unorm,
 			.windowHandle = platformWindow->GetWindowHandle(),
 		};
@@ -66,7 +69,7 @@ namespace zen
 			"DrawUI",
 			[&](RenderGraphBuilder& builder, DrawUiPassData& passData)
 			{
-				passData.output = builder.UseColorTarget(backBuffer, rhi::RenderTargetAction::Clear_Store, LinearColor{ 0.0f, 0.0f, 0.0f, 1.0f });
+				passData.output = builder.UseColorTarget(backBuffer, rhi::RenderTargetAction::Clear_Store, LinearColor{ 0.39f, 0.58f, 0.93f, 1.0f });
 			},
 			[](const RenderGraphRegistry& /*registry*/, const DrawUiPassData& /*passData*/, rhi::CommandContext& /*commandContext*/)
 			{

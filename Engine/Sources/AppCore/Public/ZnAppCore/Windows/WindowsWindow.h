@@ -22,6 +22,8 @@ namespace zen
             return _windowHandle;
 		}
 
+        void GetClientSize(uint32_t& outWidth, uint32_t& outHeight) const override;
+
 
         inline static constexpr wchar_t windowClassName[]{ L"ZenEngineWindow" };
 

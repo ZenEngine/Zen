@@ -16,9 +16,24 @@ namespace zen
 		_instance->_renderer = renderer;
 	}
 
+	void UiApplication::Shutdown()
+	{
+		_instance.reset();
+	}
+
 	void UiApplication::Tick()
 	{
+		_platformApp->PumpMessages();
+		if (_platformApp->IsExitRequested())
+		{
+			return;
+		}
 		DrawWindows();
+	}
+
+	bool UiApplication::IsExitRequested() const
+	{
+		return _platformApp->IsExitRequested();
 	}
 
 	void UiApplication::AddWindow(std::shared_ptr<UiWindow> window)

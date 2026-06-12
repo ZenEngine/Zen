@@ -14,12 +14,17 @@ namespace zen
 	public:
 		static void Initialize(const std::shared_ptr<UiRenderer>& renderer);
 
+		/** デバイス破棄前に呼ぶこと(レンダラ・スワップチェーンを解放する)。 */
+		static void Shutdown();
+
 		static UiApplication* GetInstance()
 		{
 			return _instance.get();
 		}
 
 		void Tick();
+
+		[[nodiscard]] bool IsExitRequested() const;
 
 		void AddWindow(std::shared_ptr<UiWindow> window);
 

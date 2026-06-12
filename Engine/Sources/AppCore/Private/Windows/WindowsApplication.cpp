@@ -49,6 +49,17 @@ namespace zen
         return window;
     }
 
+    void WindowsApplication::PumpMessages()
+    {
+        MSG msg{};
+        while (::PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+        {
+            ::TranslateMessage(&msg);
+            ::DispatchMessageW(&msg);
+        }
+        ProcessDeferredEvents();
+    }
+
     void WindowsApplication::ProcessDeferredEvents()
     {
 		std::vector<DeferredMessage> messagesToProcess{ std::move(_deferredMessages) };
@@ -61,7 +72,15 @@ namespace zen
 
     void WindowsApplication::ProcessDeferredMessage(const DeferredMessage& message)
     {
-
+        switch (message.message)
+        {
+        case WM_CLOSE:
+            // @TODO: 複数ウィンドウ対応(最後のウィンドウが閉じたら終了)。
+            _exitRequested = true;
+            break;
+        default:
+            break;
+        }
     }
 
     LRESULT WindowsApplication::WndProc(const HWND hWnd, const UINT message, const WPARAM wParam, const LPARAM lParam)

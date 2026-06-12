@@ -31,6 +31,9 @@ namespace zen
 
         std::shared_ptr<PlatformBaseWindow> MakeWindow(const WindowCreateInfo& createInfo) override;
 
+        /// OSメッセージをポンプし、キューイングされた遅延メッセージを処理します。
+        void PumpMessages() override;
+
         /// キューイングされた遅延メッセージをすべて処理します。
         void ProcessDeferredEvents();
     private:

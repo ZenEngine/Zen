@@ -23,6 +23,9 @@ namespace zen
 
         virtual void Show() = 0;
 		virtual void* GetWindowHandle() const noexcept = 0;
+
+        /** クライアント領域のサイズ(物理ピクセル)を取得する。 */
+        virtual void GetClientSize(uint32_t& outWidth, uint32_t& outHeight) const = 0;
         //TMulticastDelegate<uint32_t, uint32_t> onWindowResized{};
     };
 }

@@ -8,16 +8,16 @@ namespace zen
 {
 	int32_t MainRun()
 	{
-		bool exitRequested = false;
-
 		EngineLoop engineLoop{};
 
 		engineLoop.PreInit();
 
-		while (!exitRequested)
+		while (!engineLoop.IsExitRequested())
 		{
 			engineLoop.Tick();
 		}
+
+		engineLoop.Shutdown();
 
 		return 0;
 	}
