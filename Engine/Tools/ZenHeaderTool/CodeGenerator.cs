@@ -1,0 +1,85 @@
+using System.Text;
+
+namespace Zen.Tools.ZenHeaderTool;
+
+internal static class CodeGenerator
+{
+    /** モジュール1つ分の <Module>.generated.cpp を生成する。 */
+    public static string Generate(string moduleDir, List<ReflectedType> types)
+    {
+        // 決定論的な出力(ヘッダパス→型出現順)。
+        var ordered = types
+            .OrderBy(t => t.HeaderPath, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var builder = new StringBuilder(16 * 1024);
+        builder.AppendLine("// このファイルはZenHeaderToolによって自動生成されています。手で編集しないでください。");
+        builder.AppendLine("// 再生成: ZenHeaderTool <SourcesRoot>");
+        builder.AppendLine("#include <ZnCore/Reflection/TypeInfo.h>");
+
+        foreach (string include in ordered.Select(t => MakeInclude(moduleDir, t.HeaderPath)).Distinct())
+        {
+            builder.AppendLine(include);
+        }
+
+        foreach (ReflectedType type in ordered)
+        {
+            builder.AppendLine();
+
+            foreach (string ns in type.NamespaceStack)
+            {
+                builder.AppendLine($"namespace {ns}");
+                builder.AppendLine("{");
+            }
+
+            builder.AppendLine($"ZEN_BEGIN_REFLECT({type.Name})");
+            if (type.BaseName.Length > 0)
+            {
+                // 基底がリフレクト済みでなければTrySetSuperが何もしないだけなので、常に出してよい。
+                builder.AppendLine($"\tZEN_REFLECT_SUPER({type.BaseName})");
+            }
+            foreach (ReflectedProperty property in type.Properties)
+            {
+                if (property.Attributes.Count == 0)
+                {
+                    builder.AppendLine($"\tZEN_REFLECT_FIELD({property.Name})");
+                }
+                else
+                {
+                    string flags = string.Join(" | ", property.Attributes.Select(a => $"::zen::ReflectedFieldFlags::{a}"));
+                    builder.AppendLine($"\tZEN_REFLECT_FIELD_FLAGS({property.Name}, {flags})");
+                }
+            }
+            foreach (string function in type.Functions)
+            {
+                builder.AppendLine($"\tZEN_REFLECT_FUNCTION({function})");
+            }
+            builder.AppendLine($"ZEN_END_REFLECT({type.Name})");
+
+            foreach (string _ in type.NamespaceStack)
+            {
+                builder.AppendLine("}");
+            }
+        }
+
+        return builder.ToString();
+    }
+
+    /** ヘッダのincludeパスを作る。Public配下は <...>(モジュール公開パス)、Private配下は生成先からの相対。 */
+    private static string MakeInclude(string moduleDir, string headerPath)
+    {
+        string publicDir = Path.Combine(moduleDir, "Public");
+        string privateDir = Path.Combine(moduleDir, "Private");
+
+        string fullHeader = Path.GetFullPath(headerPath);
+        if (fullHeader.StartsWith(Path.GetFullPath(publicDir), StringComparison.OrdinalIgnoreCase))
+        {
+            string relative = Path.GetRelativePath(publicDir, fullHeader).Replace('\\', '/');
+            return $"#include <{relative}>";
+        }
+
+        // Private配下: 生成ファイルはPrivate直下に置かれるので、そこからの相対include。
+        string relativeFromPrivate = Path.GetRelativePath(privateDir, fullHeader).Replace('\\', '/');
+        return $"#include \"{relativeFromPrivate}\"";
+    }
+}
