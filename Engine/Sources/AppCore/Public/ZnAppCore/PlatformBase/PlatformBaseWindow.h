@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <memory>
+#include <ZnAppCore/PlatformBase/InputTypes.h>
 
 namespace zen
 {
@@ -28,6 +29,12 @@ namespace zen
 
         /** クライアント領域のサイズ(物理ピクセル)を取得する。 */
         virtual void GetClientSize(uint32_t& outWidth, uint32_t& outHeight) const = 0;
+
+        /** このウィンドウが乗るモニタのDPIスケール(96dpi=1.0、150%=1.5)。 */
+        [[nodiscard]] virtual float GetDpiScale() const = 0;
+
+        /** クライアント領域のカーソル形状を設定する(WM_SETCURSOR等で再適用される)。 */
+        virtual void SetCursorShape(CursorShape shape) = 0;
 
         /** イベントリスナーを登録する(所有しない)。解除はnullptrを渡す。 */
         void SetEventListener(IWindowEventListener* listener) noexcept { _eventListener = listener; }

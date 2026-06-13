@@ -14,6 +14,10 @@
 
 #pragma once
 
+//---- [Zen] ImTextureIDにbindless SRVインデックスを格納する。インデックス0は正当なため、
+//     無効値の既定((ImTextureID)0)と衝突する。無効値を-1に変更して0を有効に扱う。
+#define ImTextureID_Invalid ((ImTextureID)-1)
+
 //---- Define assertion handler. Defaults to calling assert().
 // - If your macro uses multiple statements, make sure is enclosed in a 'do { .. } while (0)' block so it can be used as a single statement.
 // - Compiling with NDEBUG will usually strip out assert() to nothing, which is NOT recommended because we use asserts to notify of programmer mistakes.

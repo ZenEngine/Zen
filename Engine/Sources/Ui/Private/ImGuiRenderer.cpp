@@ -3,12 +3,15 @@
 #include <ZnCore/AssertionMacros.h>
 
 #include <imgui.h>
-#include <backends/imgui_impl_win32.h>
 
 #include "Shaders/ImGuiVS.h"
 #include "Shaders/ImGuiPS.h"
 
 #include <cstring>
+#include <filesystem>
+
+#define WIN32_LEAN_AND_MEAN
+#include <Windows.h>
 
 namespace zen
 {
@@ -25,10 +28,18 @@ namespace zen
 			uint32_t padding;
 		};
 		static_assert(sizeof(ImDrawVert) == 20, "シェーダの頂点ストライドと一致しない");
+
+		// 実行ファイルのあるディレクトリ(CWDに依存しないアセット解決のため)。
+		[[nodiscard]] std::filesystem::path GetExecutableDir()
+		{
+			wchar_t buffer[MAX_PATH]{};
+			const DWORD length{ ::GetModuleFileNameW(nullptr, buffer, MAX_PATH) };
+			return std::filesystem::path{ buffer, buffer + length }.parent_path();
+		}
 		static_assert(sizeof(ImDrawIdx) == 2, "IndexFormat::Uint16前提");
 	}
 
-	ImGuiRenderer::ImGuiRenderer(rhi::Device& device, void* windowHandle)
+	ImGuiRenderer::ImGuiRenderer(rhi::Device& device, float dpiScale)
 		: _device{ device }
 	{
 		IMGUI_CHECKVERSION();
@@ -36,49 +47,113 @@ namespace zen
 		ImGuiIO& io{ ImGui::GetIO() };
 		io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 		io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
+		io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 動的テクスチャ(1.92)に対応
+		io.BackendFlags |= ImGuiBackendFlags_HasMouseCursors;    // カーソル形状をHAL経由で変更する
 		io.BackendRendererName = "ZenRhi(bindless)";
+		io.BackendPlatformName = "ZenAppCore(HAL)";
 		ImGui::StyleColorsDark();
 
-		ImGui_ImplWin32_Init(windowHandle);
+		// モニタのDPIスケールに合わせてUI全体とフォントを拡大する(物理ピクセルで鮮明に描く)。
+		// プロセスはPer-Monitor-V2 DPI対応(Entry)なので、クライアント領域は物理ピクセル。
+		ImGuiStyle& style{ ImGui::GetStyle() };
+		style.ScaleAllSizes(dpiScale);   // 余白・角丸などのサイズ
+		style.FontScaleDpi = dpiScale;   // 動的フォントを拡大率に応じた解像度でラスタライズ(1.92)
 
-		CreateFontTexture();
+		SetupFonts();
 		CreatePipeline();
 	}
 
 	ImGuiRenderer::~ImGuiRenderer()
 	{
 		// GPUが使用中でもRHIの遅延破棄が寿命を保証する。
-		if (_fontTexture.IsValid())
+		for (const auto& [textureData, texture] : _textures)
 		{
-			_device.DestroyTexture(_fontTexture);
+			_device.DestroyTexture(texture);
 		}
+		_textures.clear();
 		if (_pipeline.IsValid())
 		{
 			_device.DestroyPipeline(_pipeline);
 		}
-		ImGui_ImplWin32_Shutdown();
 		ImGui::DestroyContext();
 	}
 
-	void ImGuiRenderer::CreateFontTexture()
+	void ImGuiRenderer::SetupFonts()
 	{
 		ImGuiIO& io{ ImGui::GetIO() };
-		unsigned char* pixels{ nullptr };
-		int width{ 0 };
-		int height{ 0 };
-		io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
 
-		rhi::TextureCreateDesc desc{};
-		desc.width = static_cast<uint32_t>(width);
-		desc.height = static_cast<uint32_t>(height);
-		desc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
-		desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination;
-		desc.debugName = "ImGuiFontAtlas";
-		_fontTexture = _device.CreateTexture(desc);
-		ZEN_ASSERT(_fontTexture.IsValid());
+		// 日本語対応フォント(Noto Sans CJK JP / OFL-1.1)。1.92の動的テクスチャにより
+		// グリフ範囲を事前指定せずとも、必要な文字が要求時に遅延ラスタライズされる。
+		const std::filesystem::path fontPath{
+			(GetExecutableDir() / L"../../Assets/Fonts/NotoSansCJKjp-Regular.otf").lexically_normal() };
+
+		if (std::filesystem::exists(fontPath))
+		{
+			const std::string fontPathUtf8{ fontPath.string() };
+			io.Fonts->AddFontFromFileTTF(fontPathUtf8.c_str(), 18.0f);
+		}
+		else
+		{
+			// 見つからなければ既定フォント(英数字のみ)にフォールバックする。
+			io.Fonts->AddFontDefault();
+		}
+	}
+
+	void ImGuiRenderer::UpdateTexture(ImTextureData* textureData)
+	{
+		switch (textureData->Status)
+		{
+		case ImTextureStatus_WantCreate:
+		{
+			ZEN_ASSERT(textureData->Format == ImTextureFormat_RGBA32);
+			rhi::TextureCreateDesc desc{};
+			desc.width = static_cast<uint32_t>(textureData->Width);
+			desc.height = static_cast<uint32_t>(textureData->Height);
+			desc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
+			desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination;
+			desc.debugName = "ImGuiFontAtlas";
+			const rhi::TextureHandle texture{ _device.CreateTexture(desc) };
+			ZEN_ASSERT(texture.IsValid());
+
+			UploadTexturePixels(texture, textureData, /*firstCreate*/ true);
+			_textures.emplace(textureData, texture);
+
+			// bindless SRVインデックスがそのままImTextureIDになる。
+			textureData->SetTexID(static_cast<ImTextureID>(_device.GetSrvIndex(texture)));
+			textureData->SetStatus(ImTextureStatus_OK);
+			break;
+		}
+		case ImTextureStatus_WantUpdates:
+		{
+			// 部分更新はテクスチャ全体を再アップロードして反映する(更新は稀)。
+			const rhi::TextureHandle texture{ _textures.at(textureData) };
+			UploadTexturePixels(texture, textureData, /*firstCreate*/ false);
+			textureData->SetStatus(ImTextureStatus_OK);
+			break;
+		}
+		case ImTextureStatus_WantDestroy:
+		{
+			// RHIの遅延破棄がGPU使用中でも寿命を保証するため、即時破棄してよい。
+			if (const auto it{ _textures.find(textureData) }; it != _textures.end())
+			{
+				_device.DestroyTexture(it->second);
+				_textures.erase(it);
+			}
+			textureData->SetTexID(ImTextureID_Invalid);
+			textureData->SetStatus(ImTextureStatus_Destroyed);
+			break;
+		}
+		default:
+			break;
+		}
+	}
+
+	void ImGuiRenderer::UploadTexturePixels(rhi::TextureHandle texture, ImTextureData* textureData, bool firstCreate)
+	{
+		const uint32_t width{ static_cast<uint32_t>(textureData->Width) };
 
 		// ステージングバッファへ行ピッチを合わせてコピーし、テクスチャへ転送する。
-		const rhi::TextureUploadLayout layout{ _device.GetTextureUploadLayout(_fontTexture, 0) };
+		const rhi::TextureUploadLayout layout{ _device.GetTextureUploadLayout(texture, 0) };
 		const rhi::BufferDesc stagingDesc
 		{
 			.sizeInBytes = layout.totalBytes,
@@ -89,7 +164,8 @@ namespace zen
 		const rhi::BufferHandle staging{ _device.CreateBuffer(stagingDesc) };
 
 		uint8_t* mapped{ static_cast<uint8_t*>(_device.GetMappedAddress(staging)) };
-		const uint32_t sourceRowBytes{ static_cast<uint32_t>(width) * 4 };
+		const uint8_t* pixels{ static_cast<const uint8_t*>(textureData->GetPixels()) };
+		const uint32_t sourceRowBytes{ width * static_cast<uint32_t>(textureData->BytesPerPixel) };
 		for (uint32_t row{ 0 }; row < layout.numRows; ++row)
 		{
 			std::memcpy(mapped + row * layout.rowPitchInBytes, pixels + row * sourceRowBytes, sourceRowBytes);
@@ -98,14 +174,14 @@ namespace zen
 		rhi::CommandContext* commandContext{ _device.AcquireContext(rhi::CommandQueueType::Graphics) };
 		commandContext->TextureLayoutBarrier(rhi::TextureBarrier
 			{
-				.texture = _fontTexture,
-				.before = rhi::PipelineAccess::Undefined,
+				.texture = texture,
+				.before = firstCreate ? rhi::PipelineAccess::Undefined : rhi::PipelineAccess::SrvPixel,
 				.after = rhi::PipelineAccess::CopyDst
 			});
-		commandContext->CopyBufferToTexture(_fontTexture, 0, 0, staging, 0);
+		commandContext->CopyBufferToTexture(texture, 0, 0, staging, 0);
 		commandContext->TextureLayoutBarrier(rhi::TextureBarrier
 			{
-				.texture = _fontTexture,
+				.texture = texture,
 				.before = rhi::PipelineAccess::CopyDst,
 				.after = rhi::PipelineAccess::SrvPixel
 			});
@@ -114,9 +190,6 @@ namespace zen
 		const rhi::SyncPoint syncPoint{ _device.GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts) };
 		_device.WaitCpu(syncPoint);
 		_device.DestroyBuffer(staging);
-
-		// bindless SRVインデックスがそのままImTextureIDになる。
-		io.Fonts->SetTexID(static_cast<ImTextureID>(_device.GetSrvIndex(_fontTexture)));
 	}
 
 	void ImGuiRenderer::CreatePipeline()
@@ -145,9 +218,20 @@ namespace zen
 		ZEN_ASSERT(_pipeline.IsValid());
 	}
 
-	void ImGuiRenderer::NewFrame()
+	void ImGuiRenderer::NewFrame(uint32_t framebufferWidth, uint32_t framebufferHeight)
 	{
-		ImGui_ImplWin32_NewFrame();
+		ImGuiIO& io{ ImGui::GetIO() };
+
+		// 表示サイズ(物理ピクセル)。マウス座標もクライアント物理ピクセルなので1:1。
+		io.DisplaySize = ImVec2{ static_cast<float>(framebufferWidth), static_cast<float>(framebufferHeight) };
+		io.DisplayFramebufferScale = ImVec2{ 1.0f, 1.0f };
+
+		// 経過時間。
+		const auto now{ std::chrono::steady_clock::now() };
+		const float delta{ std::chrono::duration<float>(now - _lastFrameTime).count() };
+		_lastFrameTime = now;
+		io.DeltaTime = delta > 0.0f ? delta : 1.0f / 60.0f;
+
 		ImGui::NewFrame();
 	}
 
@@ -155,7 +239,24 @@ namespace zen
 	{
 		ImGui::Render();
 		const ImDrawData* drawData{ ImGui::GetDrawData() };
-		if (!drawData || drawData->CmdListsCount == 0 || drawData->TotalVtxCount == 0
+		if (!drawData)
+		{
+			return;
+		}
+
+		// 動的テクスチャの生成/更新/破棄要求を描画前に処理する(DynamicFont)。
+		if (drawData->Textures != nullptr)
+		{
+			for (ImTextureData* textureData : *drawData->Textures)
+			{
+				if (textureData->Status != ImTextureStatus_OK)
+				{
+					UpdateTexture(textureData);
+				}
+			}
+		}
+
+		if (drawData->CmdListsCount == 0 || drawData->TotalVtxCount == 0
 			|| drawData->DisplaySize.x <= 0.0f || drawData->DisplaySize.y <= 0.0f)
 		{
 			return;

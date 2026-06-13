@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 #if defined(USE_PIX)
 #include <pix3.h>
@@ -209,7 +210,13 @@ namespace zen::rhi
 
 	void CommandContextD3D12::Barrier(std::span<const GlobalBarrier> barriers)
 	{
-		InplaceVector<D3D12_GLOBAL_BARRIER, 16> globalBarriers;
+		if (barriers.empty())
+		{
+			return;
+		}
+
+		std::vector<D3D12_GLOBAL_BARRIER> globalBarriers;
+		globalBarriers.reserve(barriers.size());
 		for (const GlobalBarrier& barrier : barriers)
 		{
 			const d3d12::SyncAccess before{ d3d12::ToSyncAccess(barrier.before) };
@@ -276,7 +283,13 @@ namespace zen::rhi
 
 	static void SubmitTextureBarriers(DeviceD3D12& device, ID3D12GraphicsCommandListX* commandList, std::span<const TextureBarrier> barriers, SplitBarrierPhase splitPhase)
 	{
-		InplaceVector<D3D12_TEXTURE_BARRIER, 16> textureBarriers;
+		if (barriers.empty())
+		{
+			return;
+		}
+
+		std::vector<D3D12_TEXTURE_BARRIER> textureBarriers;
+		textureBarriers.reserve(barriers.size());
 		for (const TextureBarrier& barrier : barriers)
 		{
 			textureBarriers.push_back(ToD3D12TextureBarrier(device, barrier, splitPhase));

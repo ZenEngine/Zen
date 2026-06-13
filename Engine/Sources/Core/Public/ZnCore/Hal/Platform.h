@@ -1,7 +1,9 @@
 #pragma once
-#include "BuildConfig.h"
+// パス修飾でinclude(相対"BuildConfig.h"はincludeチェーンがZnCoreルートを通らないと解決できず、
+// Unityビルドの構成次第で壊れるため)。
+#include <ZnCore/BuildConfig.h>
 
-#include "PreprocessorHelper.h"
+#include <ZnCore/Hal/PreprocessorHelper.h>
 #include ZEN_MAKE_PLATFORM_HEADER_PATH(ZnCore, Platform.h)
 
 #if (defined(_M_X64) || defined(__amd64__) || defined(__x86_64__))

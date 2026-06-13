@@ -81,4 +81,45 @@ namespace zen
         outWidth = static_cast<uint32_t>(clientRect.right - clientRect.left);
         outHeight = static_cast<uint32_t>(clientRect.bottom - clientRect.top);
     }
+
+    float WindowsWindow::GetDpiScale() const
+    {
+        // プロセスはPer-Monitor-V2 DPI対応(Entry)。ウィンドウのモニタDPIを返す。
+        return static_cast<float>(::GetDpiForWindow(_windowHandle)) / 96.0f;
+    }
+
+    void WindowsWindow::SetCursorShape(CursorShape shape)
+    {
+        // 形状が変わらないなら::SetCursorを呼ばない。毎フレーム無条件に呼ぶと、
+        // 非クライアント(ボーダー)のリサイズカーソルをDefWindowProcと取り合ってチラつく。
+        if (shape == _currentShape)
+        {
+            return;
+        }
+        _currentShape = shape;
+
+        // IDCカーソルはOS共有(破棄不要)。同じものは再ロードしても安価。
+        const wchar_t* idc{ IDC_ARROW };
+        switch (shape)
+        {
+        case CursorShape::Arrow:      idc = IDC_ARROW; break;
+        case CursorShape::TextInput:  idc = IDC_IBEAM; break;
+        case CursorShape::ResizeAll:  idc = IDC_SIZEALL; break;
+        case CursorShape::ResizeNS:   idc = IDC_SIZENS; break;
+        case CursorShape::ResizeEW:   idc = IDC_SIZEWE; break;
+        case CursorShape::ResizeNESW: idc = IDC_SIZENESW; break;
+        case CursorShape::ResizeNWSE: idc = IDC_SIZENWSE; break;
+        case CursorShape::Hand:       idc = IDC_HAND; break;
+        case CursorShape::NotAllowed: idc = IDC_NO; break;
+        case CursorShape::None:       idc = nullptr; break;
+        }
+
+        _currentCursor = idc ? ::LoadCursorW(nullptr, idc) : nullptr;
+        ::SetCursor(_currentCursor);
+    }
+
+    void WindowsWindow::ApplyCurrentCursor() const
+    {
+        ::SetCursor(_currentCursor);
+    }
 }

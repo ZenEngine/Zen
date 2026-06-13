@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnAppCore/PlatformBase/PlatformBaseApplication.h>
+#include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <Windows.h>
 #include <vector>
 
@@ -45,9 +46,17 @@ namespace zen
         static LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
         static bool RegisterWindowClass(const HINSTANCE hInstance, HICON icon);
 
+        /** hWndに対応するウィンドウを探す(見つからなければnullptr)。 */
+        [[nodiscard]] WindowsWindow* FindWindow(HWND hWnd) const;
+        /** マウスボタンのWM_*を入力イベントへ変換し、ウィンドウ外でも追えるようキャプチャを管理する。 */
+        void HandleMouseButton(WindowsWindow& window, MouseButton button, bool pressed);
+
         std::vector<std::shared_ptr<WindowsWindow>> _windows{};
         HINSTANCE _instanceHandle{ nullptr };
         std::vector<DeferredMessage> _deferredMessages{};
+
+        int32_t _mouseButtonsDown{ 0 };       ///< 押下中のマウスボタン数(SetCapture/ReleaseCapture用)
+        wchar_t _highSurrogate{ 0 };          ///< WM_CHARのサロゲートペア上位(UTF-16→UTF-32結合用)
     };
 
     using PlatformApplication = WindowsApplication;

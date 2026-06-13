@@ -1,0 +1,210 @@
+#pragma once
+#include <ZnCore/Strings/String.h>
+#include <ZnCore/Misc/EnumBitFlags.h>
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <span>
+#include <vector>
+
+/**
+* コンソール変数(CVar)とコンソールコマンド。
+*
+* 設計(UE+O3DEのハイブリッド):
+* - 変数モデルはUE流: 型付き値 + フラグ + SetBy優先順位(簡素版) + 変更コールバック。
+*   ただしUEのレンダースレッド値二重化・フルSetByチェーン・スケーラビリティ統合は持たない。
+* - コマンドは登録時にラムダを束ねる単純形(将来、関数リフレクションで型付き引数版を追加できる)。
+*
+* 宣言は静的オブジェクトの自己登録(ctorでConsoleRegistryへ登録):
+*   static zen::CVarFloat CVarShadowBias("r.shadowBias", 0.5f, "Shadow depth bias");
+*   ...
+*   const float bias = CVarShadowBias.Get();
+*
+* static変数がリンカに削除されないよう、Zen-*ライブラリはwhole-archiveでリンクすること
+* (sharpmakeで設定済み)。これはTypeRegistryの登録漏れ対策と同じ仕組み。
+*
+* スレッド: 数値CVarの読み取りはロックフリー(relaxed atomic)。設定・登録・コマンド実行は
+* ゲームスレッド前提([[rhi-threading-model]])。防御的mutexは置かない。
+*/
+namespace zen
+{
+	enum class CVarFlags : uint32_t
+	{
+		None = 0,
+		Cheat = 1 << 0,    /// チート扱い(出荷では無効化する想定)。
+		ReadOnly = 1 << 1, /// コンソールからの変更不可(起動時設定のみ)。
+		Hidden = 1 << 2,   /// コンソールUIの一覧に出さない。
+	};
+	ZEN_IMPLEMENT_FLAG_OPERATORS(CVarFlags)
+
+	/** 値を「誰が設定したか」。数値が大きいほど優先。低優先は高優先を上書きできない。 */
+	enum class CVarSetBy : uint8_t
+	{
+		Constructor = 0,
+		Config,
+		CommandLine,
+		Console,
+	};
+
+	enum class CVarType : uint8_t
+	{
+		Int,
+		Float,
+		Bool,
+		String,
+	};
+
+	/** CVarの型消去インターフェース(コンソールUI・名前経由set/get用)。 */
+	class ICVar
+	{
+	public:
+		virtual ~ICVar() = default;
+
+		[[nodiscard]] const char* GetName() const noexcept { return _name; }
+		[[nodiscard]] const char* GetHelp() const noexcept { return _help; }
+		[[nodiscard]] CVarFlags GetFlags() const noexcept { return _flags; }
+		[[nodiscard]] CVarType GetType() const noexcept { return _type; }
+		[[nodiscard]] CVarSetBy GetSetBy() const noexcept { return _setBy; }
+
+		[[nodiscard]] bool IsHidden() const noexcept { return EnumContainsFlags(_flags, CVarFlags::Hidden); }
+		[[nodiscard]] bool IsReadOnly() const noexcept { return EnumContainsFlags(_flags, CVarFlags::ReadOnly); }
+
+		/** 現在値を文字列で返す(UI表示用)。 */
+		[[nodiscard]] virtual String GetValueString() const = 0;
+
+		/** 文字列から設定する。優先度が現在のSetBy未満なら無視してfalse。ReadOnlyはConsole経由で拒否。 */
+		virtual bool SetFromString(StringView value, CVarSetBy setBy) = 0;
+
+	protected:
+		ICVar(const char* name, const char* help, CVarFlags flags, CVarType type);
+
+		const char* _name;
+		const char* _help;
+		CVarFlags _flags;
+		CVarType _type;
+		CVarSetBy _setBy{ CVarSetBy::Constructor };
+	};
+
+	/** 数値/真偽のCVar。読み取りはロックフリー。 */
+	template<typename T>
+	class TCVar final : public ICVar
+	{
+	public:
+		using ChangedCallback = std::function<void(const TCVar<T>&)>;
+
+		TCVar(const char* name, T defaultValue, const char* help, CVarFlags flags = CVarFlags::None)
+			: ICVar(name, help, flags, DeduceType())
+			, _value{ defaultValue }
+		{
+		}
+
+		[[nodiscard]] T Get() const noexcept { return _value.load(std::memory_order::relaxed); }
+
+		void Set(T value, CVarSetBy setBy = CVarSetBy::Console)
+		{
+			if (static_cast<uint8_t>(setBy) < static_cast<uint8_t>(_setBy))
+			{
+				return; // 低優先は上書きしない。
+			}
+			_setBy = setBy;
+			_value.store(value, std::memory_order::relaxed);
+			if (_onChanged)
+			{
+				_onChanged(*this);
+			}
+		}
+
+		void SetOnChanged(ChangedCallback callback) { _onChanged = std::move(callback); }
+
+		[[nodiscard]] String GetValueString() const override;
+		bool SetFromString(StringView value, CVarSetBy setBy) override;
+
+	private:
+		[[nodiscard]] static constexpr CVarType DeduceType()
+		{
+			if constexpr (std::is_same_v<T, bool>) { return CVarType::Bool; }
+			else if constexpr (std::is_same_v<T, float>) { return CVarType::Float; }
+			else { return CVarType::Int; }
+		}
+
+		std::atomic<T> _value;
+		ChangedCallback _onChanged{};
+	};
+
+	using CVarInt = TCVar<int32_t>;
+	using CVarFloat = TCVar<float>;
+	using CVarBool = TCVar<bool>;
+
+	/** 文字列CVar(ゲームスレッド前提、atomicにしない)。 */
+	class CVarString final : public ICVar
+	{
+	public:
+		CVarString(const char* name, StringView defaultValue, const char* help, CVarFlags flags = CVarFlags::None)
+			: ICVar(name, help, flags, CVarType::String)
+			, _value{ defaultValue }
+		{
+		}
+
+		[[nodiscard]] const String& Get() const noexcept { return _value; }
+
+		[[nodiscard]] String GetValueString() const override { return _value; }
+		bool SetFromString(StringView value, CVarSetBy setBy) override;
+
+	private:
+		String _value;
+	};
+
+	/** コンソールコマンド。引数は空白区切りの文字列スライス。 */
+	class ConsoleCommand final
+	{
+	public:
+		using Callback = std::function<void(std::span<const StringView> args)>;
+
+		ConsoleCommand(const char* name, const char* help, Callback callback);
+
+		[[nodiscard]] const char* GetName() const noexcept { return _name; }
+		[[nodiscard]] const char* GetHelp() const noexcept { return _help; }
+		void Execute(std::span<const StringView> args) const { _callback(args); }
+
+	private:
+		const char* _name;
+		const char* _help;
+		Callback _callback;
+	};
+
+	/** CVarとコマンドの中央レジストリ。ゲームスレッド前提。 */
+	class ConsoleRegistry final
+	{
+	public:
+		static ConsoleRegistry& Get();
+
+		void RegisterCVar(ICVar* cvar);
+		void RegisterCommand(ConsoleCommand* command);
+
+		[[nodiscard]] ICVar* FindCVar(StringView name) const;
+		[[nodiscard]] ConsoleCommand* FindCommand(StringView name) const;
+
+		/**
+		* コンソール入力1行を実行する。
+		* "name"        → CVarなら現在値を、コマンドなら引数なし実行。
+		* "name value"  → CVarに値を設定(setBy=Console)。
+		* "name a b ..."→ コマンドに引数を渡して実行。
+		* 結果(表示用メッセージ)を返す。
+		*/
+		String Execute(StringView commandLine, CVarSetBy setBy = CVarSetBy::Console);
+
+		void ForEachCVar(const std::function<void(ICVar&)>& fn) const;
+		void ForEachCommand(const std::function<void(ConsoleCommand&)>& fn) const;
+
+		/**
+		* 予測変換: prefixに前方一致するCVar/コマンド名を集めて返す(大文字小文字無視、Hidden除外)。
+		* maxResultsで打ち切る。名前はソート済み。
+		*/
+		[[nodiscard]] std::vector<String> GetCompletions(StringView prefix, size_t maxResults = 16) const;
+
+	private:
+		ConsoleRegistry() = default;
+		std::vector<ICVar*> _cvars{};
+		std::vector<ConsoleCommand*> _commands{};
+	};
+}

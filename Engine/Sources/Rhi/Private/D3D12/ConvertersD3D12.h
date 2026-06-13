@@ -3,6 +3,7 @@
 #include <ZnCore/AssertionMacros.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
+#include <iterator>
 
 /**
 * RHIの型からD3D12の型への変換ヘルパー。Rhiモジュール内部専用。
@@ -17,10 +18,10 @@ namespace zen::rhi::d3d12
 			return;
 		}
 		wchar_t wideName[128];
-		const int written{ ::MultiByteToWideChar(CP_UTF8, 0, name, -1, wideName, 127) };
+		const int written{ ::MultiByteToWideChar(CP_UTF8, 0, name, -1, wideName, static_cast<int>(std::size(wideName))) };
 		if (written > 0)
 		{
-			wideName[written] = L'\0';
+			wideName[std::size(wideName) - 1] = L'\0';
 			object->SetName(wideName);
 		}
 	}

@@ -31,6 +31,9 @@ namespace Zen
         {
             base.ConfigureWin64(conf, target);
             conf.Options.Add(Options.Vc.Linker.SubSystem.Windows);
+
+            // 静的自己登録(CVar/ConsoleCommand/TypeRegistry)を保持するためファーストパーティをwhole-archive。
+            AddFirstPartyWholeArchive(conf, "Core", "AppCore", "Engine", "Ui", "FileSystem", "Rhi", "RenderCore");
         }
     }
 }
