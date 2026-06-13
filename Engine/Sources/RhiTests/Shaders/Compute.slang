@@ -1,0 +1,60 @@
+// コンピュート系テストのシェーダ。
+
+cbuffer Push : register(b0)
+{
+	uint uavIndex;
+	uint srvIndex;
+	uint width;
+	uint height;
+	uint arrayLayer;
+	uint addValue;
+};
+
+// 2D UAVテクスチャへグラデーションを書く。
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void CsWrite2D(uint3 tid : SV_DispatchThreadID)
+{
+	if (tid.x >= width || tid.y >= height) return;
+	DescriptorHandle<RWTexture2D<float4>> handle = (DescriptorHandle<RWTexture2D<float4>>)uavIndex;
+	RWTexture2D<float4> output = handle;
+	output[tid.xy] = float4((float)tid.x / width, (float)tid.y / height, 0.0, 1.0);
+}
+
+// 2D配列テクスチャの指定レイヤーへ単色を書く(レイヤーごとに色を変える)。
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void CsWrite2DArray(uint3 tid : SV_DispatchThreadID)
+{
+	if (tid.x >= width || tid.y >= height) return;
+	DescriptorHandle<RWTexture2DArray<float4>> handle = (DescriptorHandle<RWTexture2DArray<float4>>)uavIndex;
+	RWTexture2DArray<float4> output = handle;
+	const float c = (arrayLayer == 0) ? 1.0 : 0.0;
+	output[uint3(tid.xy, arrayLayer)] = float4(c, 1.0 - c, 0.0, 1.0);
+}
+
+// SRVテクスチャを読み、色を反転してUAVへ書く(compute内のSRV load + UAV write)。
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void CsTextureLoad(uint3 tid : SV_DispatchThreadID)
+{
+	if (tid.x >= width || tid.y >= height) return;
+	DescriptorHandle<Texture2D<float4>> srvHandle = (DescriptorHandle<Texture2D<float4>>)srvIndex;
+	Texture2D<float4> input = srvHandle;
+	DescriptorHandle<RWTexture2D<float4>> uavHandle = (DescriptorHandle<RWTexture2D<float4>>)uavIndex;
+	RWTexture2D<float4> output = uavHandle;
+	const float4 c = input.Load(int3(tid.xy, 0));
+	output[tid.xy] = float4(1.0 - c.rgb, 1.0);
+}
+
+// RWByteAddressBufferの先頭4バイトへ全スレッドからInterlockedAdd(アトミック検証)。
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void CsAtomics(uint3 tid : SV_DispatchThreadID)
+{
+	if (tid.x >= width) return;
+	DescriptorHandle<RWByteAddressBuffer> handle = (DescriptorHandle<RWByteAddressBuffer>)uavIndex;
+	RWByteAddressBuffer buffer = handle;
+	uint original;
+	buffer.InterlockedAdd(0, addValue, original);
+}

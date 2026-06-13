@@ -26,6 +26,7 @@ namespace Zen
             conf.AddProject<EntryProject>(target);
             conf.AddProject<ShaderToolProject>(target);
             conf.AddProject<ShadersProject>(target);
+            conf.AddProject<RhiTestsProject>(target);
         }
     }
 }

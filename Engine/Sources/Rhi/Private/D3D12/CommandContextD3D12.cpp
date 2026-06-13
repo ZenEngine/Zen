@@ -341,6 +341,33 @@ namespace zen::rhi
 		_commandList->CopyTextureRegion(&dstLocation, 0, 0, 0, &srcLocation, nullptr);
 	}
 
+	void CommandContextD3D12::CopyTextureToBuffer(BufferHandle dst, uint64_t dstOffset, TextureHandle src, uint32_t mipLevel, uint32_t arraySlice)
+	{
+		const TextureSlotD3D12& srcSlot{ _device.GetTextureSlot(src) };
+		ID3D12Resource* srcResource{ srcSlot.resource.Get() };
+
+		const uint32_t subresourceIndex{ mipLevel + arraySlice * srcSlot.desc.numMipLevels };
+
+		const D3D12_RESOURCE_DESC resourceDesc{ srcResource->GetDesc() };
+		D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+		_device.GetD3D12Device()->GetCopyableFootprints(&resourceDesc, subresourceIndex, 1, dstOffset, &footprint, nullptr, nullptr, nullptr);
+
+		const D3D12_TEXTURE_COPY_LOCATION dstLocation
+		{
+			.pResource = _device.GetBufferSlot(dst).resource.Get(),
+			.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+			.PlacedFootprint = footprint
+		};
+		const D3D12_TEXTURE_COPY_LOCATION srcLocation
+		{
+			.pResource = srcResource,
+			.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+			.SubresourceIndex = subresourceIndex
+		};
+
+		_commandList->CopyTextureRegion(&dstLocation, 0, 0, 0, &srcLocation, nullptr);
+	}
+
 	void CommandContextD3D12::CopyTexture(TextureHandle dst, TextureHandle src)
 	{
 		_commandList->CopyResource(

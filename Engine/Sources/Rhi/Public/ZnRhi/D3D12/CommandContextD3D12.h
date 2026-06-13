@@ -147,6 +147,12 @@ namespace zen::rhi
 		*/
 		void CopyBufferToTexture(TextureHandle dst, uint32_t mipLevel, uint32_t arraySlice, BufferHandle src, uint64_t srcOffset);
 
+		/**
+		* テクスチャのサブリソースをバッファへコピーする(リードバック用)。
+		* dst内のレイアウトはDevice::GetTextureUploadLayout(src, mip)に従う(行ピッチは256アライン)。
+		*/
+		void CopyTextureToBuffer(BufferHandle dst, uint64_t dstOffset, TextureHandle src, uint32_t mipLevel, uint32_t arraySlice);
+
 		void CopyTexture(TextureHandle dst, TextureHandle src);
 
 		//------------------------------------------------------------------
