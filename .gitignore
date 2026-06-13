@@ -1,6 +1,8 @@
 _build/
 Intermediate/
 
+bin/
+obj/
 .vs
 Engine/*.sln
 
