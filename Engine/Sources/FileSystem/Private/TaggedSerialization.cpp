@@ -84,13 +84,32 @@ namespace zen
 			}
 		}
 
+		/** 基底→派生の順で、継承チェーン全体のシリアライズ対象フィールドを集める(単一継承前提)。 */
+		void CollectSerializedFields(const TypeInfo& type, std::vector<const ReflectedField*>& outFields)
+		{
+			if (const TypeInfo* super{ type.GetSuper() })
+			{
+				CollectSerializedFields(*super, outFields);
+			}
+			for (const ReflectedField& field : type.GetFields())
+			{
+				// Transientはシリアライズ対象外。
+				if (!field.IsTransient())
+				{
+					outFields.push_back(&field);
+				}
+			}
+		}
+
 		void WriteStructBlock(BinaryWriter& writer, const void* object, const TypeInfo& type)
 		{
-			const std::vector<ReflectedField>& fields{ type.GetFields() };
-			WriteU32(writer, static_cast<uint32_t>(fields.size()));
+			std::vector<const ReflectedField*> serializedFields{};
+			CollectSerializedFields(type, serializedFields);
+			WriteU32(writer, static_cast<uint32_t>(serializedFields.size()));
 
-			for (const ReflectedField& field : fields)
+			for (const ReflectedField* fieldPtr : serializedFields)
 			{
+				const ReflectedField& field{ *fieldPtr };
 				WriteU32(writer, field.fieldId);
 				WriteU8(writer, static_cast<uint8_t>(field.kind));
 				if (field.kind == ReflectedKind::Vector)
@@ -227,10 +246,11 @@ namespace zen
 					return false;
 				}
 
-				const ReflectedField* field{ type.FindField(fieldId) };
+				const ReflectedField* field{ type.FindFieldInHierarchy(fieldId) };
 
-				// 未知のフィールド、または型が変わったフィールドはスキップ(スキーマ進化)。
+				// 未知のフィールド、型が変わったフィールド、Transient化されたフィールドはスキップ(スキーマ進化)。
 				const bool matches{ field != nullptr
+					&& !field->IsTransient()
 					&& field->kind == kind
 					&& (kind != ReflectedKind::Vector || field->elementKind == elementKind)
 					&& (GetReflectedKindSize(kind) == 0 || GetReflectedKindSize(kind) == payloadSize) };

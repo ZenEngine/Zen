@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnCore/Strings/String.h>
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Misc/EnumBitFlags.h>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -24,12 +25,14 @@
 *       ZEN_REFLECT_BODY();
 *   };
 *
-*   // cpp
+*   // cpp(通常はZenHeaderToolが自動生成する)
 *   ZEN_BEGIN_REFLECT(PlayerData)
+*       ZEN_REFLECT_SUPER(GameObject)
 *       ZEN_REFLECT_FIELD(health)
 *       ZEN_REFLECT_FIELD(name)
 *       ZEN_REFLECT_FIELD(items)
-*   ZEN_END_REFLECT()
+*       ZEN_REFLECT_FUNCTION(TakeDamage)
+*   ZEN_END_REFLECT(PlayerData)
 *
 * 対応フィールド型: bool / 整数 / 浮動小数 / enum / String / リフレクト済みstruct /
 * それらのstd::vector(vectorの入れ子は未対応)。
@@ -88,12 +91,26 @@ namespace zen
 		return hash;
 	}
 
+	enum class ReflectedFieldFlags : uint32_t
+	{
+		None = 0,
+		/** シリアライズしない(キャッシュ・非所有ポインタ等。PostLoadで再構築する)。 */
+		Transient = 1 << 0,
+	};
+	ZEN_IMPLEMENT_FLAG_OPERATORS(ReflectedFieldFlags)
+
 	struct ReflectedField final
 	{
 		const char* name{ nullptr };
 		uint32_t fieldId{ 0 };
 		uint32_t offset{ 0 };
 		ReflectedKind kind{ ReflectedKind::None };
+		ReflectedFieldFlags flags{ ReflectedFieldFlags::None };
+
+		[[nodiscard]] bool IsTransient() const noexcept
+		{
+			return EnumContainsFlags(flags, ReflectedFieldFlags::Transient);
+		}
 
 		/** kind == Struct のときの型情報。 */
 		const TypeInfo* structType{ nullptr };
@@ -107,21 +124,65 @@ namespace zen
 		void (*vectorResizeFn)(void* vector, size_t newSize){ nullptr };
 	};
 
+	struct ReflectedParameter final
+	{
+		ReflectedKind kind{ ReflectedKind::None };
+		const TypeInfo* structType{ nullptr };
+	};
+
+	/**
+	* リフレクトされたメンバ関数。
+	* invokerは型消去された普遍サンクで、VM・RPC・エディタはこれ1つで関数を呼べる。
+	* args[i]は各引数(remove_cvref後の型)のインスタンスを指すこと。
+	*/
+	struct ReflectedFunction final
+	{
+		const char* name{ nullptr };
+		uint32_t functionId{ 0 };
+		ReflectedKind returnKind{ ReflectedKind::None }; // None = void
+		const TypeInfo* returnStructType{ nullptr };
+		std::vector<ReflectedParameter> parameters{};
+		void (*invoker)(void* object, void** args, void* returnValue){ nullptr };
+
+		void Invoke(void* object, void** args = nullptr, void* returnValue = nullptr) const
+		{
+			invoker(object, args, returnValue);
+		}
+	};
+
 	class TypeInfo final
 	{
 	public:
-		TypeInfo(const char* name, uint32_t size)
+		TypeInfo(const char* name, uint32_t size, uint32_t alignment)
 			: _name{ name }
 			, _typeId{ HashReflectedName(name) }
 			, _size{ size }
+			, _alignment{ alignment }
 		{
 		}
 
 		[[nodiscard]] const char* GetName() const noexcept { return _name; }
 		[[nodiscard]] uint32_t GetTypeId() const noexcept { return _typeId; }
 		[[nodiscard]] uint32_t GetSize() const noexcept { return _size; }
+		[[nodiscard]] uint32_t GetAlignment() const noexcept { return _alignment; }
+		[[nodiscard]] const TypeInfo* GetSuper() const noexcept { return _superType; }
 		[[nodiscard]] const std::vector<ReflectedField>& GetFields() const noexcept { return _fields; }
+		[[nodiscard]] const std::vector<ReflectedFunction>& GetFunctions() const noexcept { return _functions; }
 
+		/** thisがtypeそのもの、またはその派生型ならtrue。 */
+		[[nodiscard]] bool IsA(const TypeInfo& type) const noexcept
+		{
+			for (const TypeInfo* current{ this }; current; current = current->_superType)
+			{
+				if (current == &type)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		/** この型が直接宣言したフィールドから検索する(基底は見ない)。 */
 		[[nodiscard]] const ReflectedField* FindField(uint32_t fieldId) const noexcept
 		{
 			for (const ReflectedField& field : _fields)
@@ -134,13 +195,118 @@ namespace zen
 			return nullptr;
 		}
 
+		/** 基底を含めて検索する。単一継承前提なのでオフセットはそのまま使える。 */
+		[[nodiscard]] const ReflectedField* FindFieldInHierarchy(uint32_t fieldId) const noexcept
+		{
+			for (const TypeInfo* current{ this }; current; current = current->_superType)
+			{
+				if (const ReflectedField* field{ current->FindField(fieldId) })
+				{
+					return field;
+				}
+			}
+			return nullptr;
+		}
+
+		[[nodiscard]] const ReflectedFunction* FindFunction(uint32_t functionId) const noexcept
+		{
+			for (const TypeInfo* current{ this }; current; current = current->_superType)
+			{
+				for (const ReflectedFunction& function : current->_functions)
+				{
+					if (function.functionId == functionId)
+					{
+						return &function;
+					}
+				}
+			}
+			return nullptr;
+		}
+
+		/** デフォルト構築可能ならtrue(構築先はGetSize/GetAlignmentを満たすメモリであること)。 */
+		[[nodiscard]] bool CanConstruct() const noexcept { return _constructFn != nullptr; }
+		void ConstructAt(void* memory) const { _constructFn(memory); }
+		void DestructAt(void* memory) const { _destructFn(memory); }
+
 		void AddField(ReflectedField&& field) { _fields.push_back(std::move(field)); }
+		void AddFunction(ReflectedFunction&& function) { _functions.push_back(std::move(function)); }
+		void SetSuper(const TypeInfo* superType) noexcept { _superType = superType; }
+		void SetOps(void (*constructFn)(void*), void (*destructFn)(void*)) noexcept
+		{
+			_constructFn = constructFn;
+			_destructFn = destructFn;
+		}
 
 	private:
 		const char* _name;
 		uint32_t _typeId;
 		uint32_t _size;
+		uint32_t _alignment;
+		const TypeInfo* _superType{ nullptr };
+		void (*_constructFn)(void*){ nullptr };
+		void (*_destructFn)(void*){ nullptr };
 		std::vector<ReflectedField> _fields{};
+		std::vector<ReflectedFunction> _functions{};
+	};
+
+	/**
+	* 全リフレクト型のグローバルレジストリ。
+	* ZEN_END_REFLECTの登録子により静的初期化時に登録される(main前・単一スレッド前提)。
+	* 注意: 静的ライブラリ内の誰からも参照されない翻訳単位はリンカに落とされるため、
+	* その型は登録されない。型を使う側のモジュールから参照があれば問題ない。
+	*/
+	class TypeRegistry final
+	{
+	public:
+		static TypeRegistry& Get()
+		{
+			static TypeRegistry s_instance{};
+			return s_instance;
+		}
+
+		void Register(const TypeInfo& typeInfo)
+		{
+			_types.push_back(&typeInfo);
+		}
+
+		[[nodiscard]] const TypeInfo* FindByTypeId(uint32_t typeId) const noexcept
+		{
+			for (const TypeInfo* type : _types)
+			{
+				if (type->GetTypeId() == typeId)
+				{
+					return type;
+				}
+			}
+			return nullptr;
+		}
+
+		[[nodiscard]] const TypeInfo* FindByName(StringView name) const noexcept
+		{
+			for (const TypeInfo* type : _types)
+			{
+				if (name == type->GetName())
+				{
+					return type;
+				}
+			}
+			return nullptr;
+		}
+
+		[[nodiscard]] const std::vector<const TypeInfo*>& GetAllTypes() const noexcept { return _types; }
+
+	private:
+		TypeRegistry() = default;
+		std::vector<const TypeInfo*> _types{};
+	};
+
+	/** ZEN_END_REFLECTが置く静的登録子。StaticTypeInfo()の遅延構築を起動時に強制する。 */
+	struct TypeRegistrar final
+	{
+		explicit TypeRegistrar(const TypeInfo& (*getTypeInfo)())
+		{
+			TypeRegistry::Get().Register(getTypeInfo());
+		}
 	};
 
 	/** リフレクション登録済みの型。 */
@@ -178,23 +344,133 @@ namespace zen
 			else if constexpr (std::is_same_v<Decayed, double>) { return ReflectedKind::Double; }
 			else { return ReflectedKind::None; }
 		}
+
+		/** 関数の引数・戻り値の型(参照・cv除去後)をReflectedParameterへ変換する。 */
+		template<typename T>
+		[[nodiscard]] ReflectedParameter MakeReflectedParameter()
+		{
+			using Decayed = std::remove_cvref_t<T>;
+			if constexpr (ReflectedStruct<Decayed>)
+			{
+				return ReflectedParameter{ .kind = ReflectedKind::Struct, .structType = &Decayed::StaticTypeInfo() };
+			}
+			else if constexpr (std::is_same_v<Decayed, String>)
+			{
+				return ReflectedParameter{ .kind = ReflectedKind::String };
+			}
+			else
+			{
+				static_assert(GetPrimitiveKind<Decayed>() != ReflectedKind::None,
+					"この型は関数リフレクションの引数/戻り値として未対応です");
+				return ReflectedParameter{ .kind = GetPrimitiveKind<Decayed>() };
+			}
+		}
+
+		/** 型消去された普遍サンク。VM/RPC/エディタはこの1つのABIで任意の関数を呼べる。 */
+		template<auto Method, typename Owner, typename Ret, typename... Params>
+		struct TMethodInvoker
+		{
+			static void Invoke(void* object, void** args, void* returnValue)
+			{
+				(void)args;
+				(void)returnValue;
+				[&]<size_t... I>(std::index_sequence<I...>)
+				{
+					Owner* owner{ static_cast<Owner*>(object) };
+					if constexpr (std::is_void_v<Ret>)
+					{
+						(owner->*Method)(*static_cast<std::remove_cvref_t<Params>*>(args[I])...);
+					}
+					else
+					{
+						*static_cast<std::remove_cvref_t<Ret>*>(returnValue) = (owner->*Method)(*static_cast<std::remove_cvref_t<Params>*>(args[I])...);
+					}
+				}(std::index_sequence_for<Params...>{});
+			}
+		};
+
+		/** メンバ関数ポインタ型からシグネチャを展開してReflectedFunctionを構築する。 */
+		template<auto Method, typename Owner, typename Ret, typename... Params>
+		[[nodiscard]] ReflectedFunction MakeReflectedFunction(const char* name, Ret(Owner::*)(Params...))
+		{
+			ReflectedFunction function{};
+			function.name = name;
+			function.functionId = HashReflectedName(name);
+			if constexpr (!std::is_void_v<Ret>)
+			{
+				const ReflectedParameter returnParameter{ MakeReflectedParameter<Ret>() };
+				function.returnKind = returnParameter.kind;
+				function.returnStructType = returnParameter.structType;
+			}
+			(function.parameters.push_back(MakeReflectedParameter<Params>()), ...);
+			function.invoker = &TMethodInvoker<Method, Owner, Ret, Params...>::Invoke;
+			return function;
+		}
+
+		template<auto Method, typename Owner, typename Ret, typename... Params>
+		[[nodiscard]] ReflectedFunction MakeReflectedFunction(const char* name, Ret(Owner::*)(Params...) const)
+		{
+			ReflectedFunction function{};
+			function.name = name;
+			function.functionId = HashReflectedName(name);
+			if constexpr (!std::is_void_v<Ret>)
+			{
+				const ReflectedParameter returnParameter{ MakeReflectedParameter<Ret>() };
+				function.returnKind = returnParameter.kind;
+				function.returnStructType = returnParameter.structType;
+			}
+			(function.parameters.push_back(MakeReflectedParameter<Params>()), ...);
+			function.invoker = &TMethodInvoker<Method, const Owner, Ret, Params...>::Invoke;
+			return function;
+		}
 	}
 
 	class TypeInfoBuilder final
 	{
 	public:
-		TypeInfoBuilder(const char* name, uint32_t size)
-			: _info{ name, size }
+		TypeInfoBuilder(const char* name, uint32_t size, uint32_t alignment)
+			: _info{ name, size, alignment }
 		{
 		}
 
+		/** デフォルト構築/破棄(可能な場合のみ)を登録する。 */
 		template<typename T>
-		void AddField(const char* name, uint32_t offset, T* /*typeTag*/)
+		void SetOps()
 		{
+			if constexpr (std::is_default_constructible_v<T>)
+			{
+				_info.SetOps(
+					[](void* memory) { new (memory) T(); },
+					[](void* memory) { static_cast<T*>(memory)->~T(); });
+			}
+		}
+
+		/** 基底がリフレクト済みならsuperとして登録する(単一継承前提)。 */
+		template<typename TBase>
+		void TrySetSuper()
+		{
+			if constexpr (ReflectedStruct<TBase>)
+			{
+				_info.SetSuper(&TBase::StaticTypeInfo());
+			}
+		}
+
+		/** メンバ関数を登録する。シグネチャはコンパイラが推論し、型消去インボーカが生成される。 */
+		template<auto Method>
+		void AddFunction(const char* name)
+		{
+			_info.AddFunction(reflection_detail::MakeReflectedFunction<Method>(name, Method));
+		}
+
+		template<typename T>
+		void AddField(const char* name, uint32_t offset, T* typeTag, ReflectedFieldFlags flags = ReflectedFieldFlags::None)
+		{
+			(void)typeTag;
 			ReflectedField field{};
 			field.name = name;
 			field.fieldId = HashReflectedName(name);
 			field.offset = offset;
+			field.flags = flags;
 
 			using Decayed = std::remove_cv_t<T>;
 			if constexpr (ReflectedStruct<Decayed>)
@@ -253,6 +529,16 @@ namespace zen
 	};
 }
 
+/**
+* ZenHeaderTool用のマーカー(コンパイル上は何もしない)。
+* ZEN_CLASS()を付けた型はツールが走査し、ZEN_PROPERTY(...)の付いたフィールドと
+* ZEN_FUNCTION()の付いたメンバ関数の登録コード(<Module>.generated.cpp)を自動生成する。
+* 属性はツールが既知リストと照合する(タイポは生成時エラー)。現在の属性: Transient(フィールドのみ)
+*/
+#define ZEN_CLASS(...)
+#define ZEN_PROPERTY(...)
+#define ZEN_FUNCTION(...)
+
 /** クラス/構造体の中に書く。StaticTypeInfo()を宣言する。 */
 #define ZEN_REFLECT_BODY() static const ::zen::TypeInfo& StaticTypeInfo()
 
@@ -263,14 +549,28 @@ namespace zen
 		using ReflectedType = Type; \
 		static const ::zen::TypeInfo s_typeInfo{ []() \
 		{ \
-			::zen::TypeInfoBuilder builder{ #Type, sizeof(ReflectedType) };
+			::zen::TypeInfoBuilder builder{ #Type, sizeof(ReflectedType), alignof(ReflectedType) }; \
+			builder.SetOps<ReflectedType>();
+
+/** 基底型の登録(単一継承。基底がリフレクト済みの場合のみ有効になる)。 */
+#define ZEN_REFLECT_SUPER(BaseType) \
+			builder.TrySetSuper<BaseType>();
 
 #define ZEN_REFLECT_FIELD(FieldName) \
 			builder.AddField(#FieldName, static_cast<uint32_t>(offsetof(ReflectedType, FieldName)), \
 				static_cast<decltype(ReflectedType::FieldName)*>(nullptr));
 
-#define ZEN_END_REFLECT() \
+#define ZEN_REFLECT_FIELD_FLAGS(FieldName, Flags) \
+			builder.AddField(#FieldName, static_cast<uint32_t>(offsetof(ReflectedType, FieldName)), \
+				static_cast<decltype(ReflectedType::FieldName)*>(nullptr), (Flags));
+
+#define ZEN_REFLECT_FUNCTION(FunctionName) \
+			builder.AddFunction<&ReflectedType::FunctionName>(#FunctionName);
+
+/** 終了+TypeRegistryへの静的登録。Typeは単一識別子であること(名前空間は外側で開く)。 */
+#define ZEN_END_REFLECT(Type) \
 			return builder.Build(); \
 		}() }; \
 		return s_typeInfo; \
-	}
+	} \
+	static const ::zen::TypeRegistrar s_zenTypeRegistrar_##Type{ &Type::StaticTypeInfo };
