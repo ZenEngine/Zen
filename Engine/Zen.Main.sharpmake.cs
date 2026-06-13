@@ -7,6 +7,7 @@ using System.IO;
 [module: Sharpmake.Include("Tools/*/*.sharpmake.cs")]
 [module: Sharpmake.Include("Thirdparty/*/*.sharpmake.cs")]
 [module: Sharpmake.Include("Thirdparty/*/*/*.sharpmake.cs")]
+[module: Sharpmake.Include("Shaders/*.sharpmake.cs")]
 
 namespace Zen
 {
@@ -15,6 +16,9 @@ namespace Zen
         public static string RootDirectory;
         public static string IntermediateDirectory { get { return Path.Combine(RootDirectory, "Intermediate"); } }
         public static string OutputDirectory { get { return Path.Combine(RootDirectory, "Binaries"); } }
+
+        public static string ShaderCompilerInstallPath = "";
+
     }
 
     public class Arguments
@@ -54,6 +58,9 @@ namespace Zen
 
             ConfigureRootDirectory();
             ConfigureAutoCleanup();
+
+            string shaderCompilerExePath = Util.PathGetAbsolute(Globals.RootDirectory, @"binaries\tools");
+            Globals.ShaderCompilerInstallPath = Path.Combine(shaderCompilerExePath, "slangc.exe");
 
             KitsRootPaths.SetUseKitsRootForDevEnv(DevEnv.vs2026, KitsRootEnum.KitsRoot10, Options.Vc.General.WindowsTargetPlatformVersion.v10_0_26100_0);
             arguments.Generate<ZenSolution>();

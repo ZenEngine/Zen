@@ -2,7 +2,7 @@ _build/
 Intermediate/
 
 .vs
-*.sln
+Engine/*.sln
 
 Engine/binaries/tools/*
 !Engine/binaries/tools/ZenDependencies.exe

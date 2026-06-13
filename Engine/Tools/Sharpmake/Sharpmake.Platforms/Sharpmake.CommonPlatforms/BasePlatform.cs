@@ -354,6 +354,14 @@ namespace Sharpmake
             }
         }
 
+        public virtual void GenerateProjectShaderCompilerVcxproj(IVcxprojGenerationContext context, IFileGenerator generator)
+        {
+            using (generator.Declare("ExePath", context.Project.ShaderCompilerExePath))
+            {
+                generator.Write(_projectConfigurationsShaderCompilerTemplate);
+            }
+        }
+
         public virtual void GenerateUserConfigurationFile(Project.Configuration conf, IFileGenerator generator)
         {
             generator.Write(_userFileConfigurationGeneralTemplate);

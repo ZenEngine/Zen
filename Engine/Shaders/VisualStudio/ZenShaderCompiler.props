@@ -1,0 +1,21 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+ 
+  <ItemDefinitionGroup>
+    <ZSCTask>
+      <ObjectFileOutput>$(OutDir)%(Filename).dxil</ObjectFileOutput>
+      <AdditionalOptions></AdditionalOptions>
+      <EntryPointName>main</EntryPointName>
+      <CodeGenTarget>dxil</CodeGenTarget>
+      <ShaderModel>_6_5</ShaderModel>
+	  <ReflectionFileOutput>$(OutDir)%(Filename).reflection.json</ReflectionFileOutput>
+      <TreatWarningAsError>True</TreatWarningAsError>
+      <EnableDebuggingInformation Condition="'$(Configuration)' == 'Debug'">True</EnableDebuggingInformation>
+      <EnableDebuggingInformation Condition="!('$(Configuration)' == 'Debug')">False</EnableDebuggingInformation>
+      <DisableOptimizations Condition="'$(Configuration)' == 'Debug'">True</DisableOptimizations>
+      <DisableOptimizations Condition="!('$(Configuration)' == 'Debug')">False</DisableOptimizations>
+      <CommandLineTemplate>"[Path]" [AllOptions] [Inputs]</CommandLineTemplate>
+    </ZSCTask>
+  </ItemDefinitionGroup>
+ 
+</Project>
