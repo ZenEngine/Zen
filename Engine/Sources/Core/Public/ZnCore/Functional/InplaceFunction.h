@@ -1,4 +1,4 @@
-﻿/*
+/*
  * Boost Software License - Version 1.0 - August 17th, 2003
  *
  * Permission is hereby granted, free of charge, to any person or organization
@@ -24,359 +24,362 @@
  * DEALINGS IN THE SOFTWARE.
  */
 
+// 由来: SG14 inplace_function(Boost Software License 1.0)。
+// Zenの命名規則・名前空間に合わせて識別子を改名(ロジックは原典どおり)。
+
 #pragma once
 
 #include <type_traits>
 #include <utility>
 #include <functional>
 
-#ifndef SG14_INPLACE_FUNCTION_THROW
-#define SG14_INPLACE_FUNCTION_THROW(x) throw (x)
+#ifndef ZEN_INPLACE_FUNCTION_THROW
+#define ZEN_INPLACE_FUNCTION_THROW(x) throw (x)
 #endif
 
-namespace stdext {
+namespace zen
+{
+	namespace InplaceFunctionDetail
+	{
+		static constexpr size_t InplaceFunctionDefaultCapacity = 32;
 
-namespace inplace_function_detail {
+#ifndef ZEN_USE_STD_ALIGNED_STORAGE
+		// https://gcc.gnu.org/bugzilla/show_bug.cgi?id=61458
+		// MSVC 32-bit has the same bug.
+		// libc++ and MSVC 64-bit seem to work fine right now, but why run the risk?
+		template<size_t Cap>
+		union AlignedStorageHelper
+		{
+			struct Double1 { double a; };
+			struct Double4 { double a[4]; };
+			template<class T> using Maybe = std::conditional_t<(Cap >= sizeof(T)), T, char>;
+			char realData[Cap];
+			Maybe<int> a;
+			Maybe<long> b;
+			Maybe<long long> c;
+			Maybe<void*> d;
+			Maybe<void(*)()> e;
+			Maybe<Double1> f;
+			Maybe<Double4> g;
+			Maybe<long double> h;
+		};
 
-static constexpr size_t InplaceFunctionDefaultCapacity = 32;
+		template<size_t Cap, size_t Align = alignof(AlignedStorageHelper<Cap>)>
+		struct AlignedStorage
+		{
+			using Type = std::aligned_storage_t<Cap, Align>;
+		};
 
-#ifndef SG14_USE_STD_ALIGNED_STORAGE
-// https://gcc.gnu.org/bugzilla/show_bug.cgi?id=61458
-// MSVC 32-bit has the same bug.
-// libc++ and MSVC 64-bit seem to work fine right now, but why run the risk?
-template<size_t Cap>
-union aligned_storage_helper {
-    struct double1 { double a; };
-    struct double4 { double a[4]; };
-    template<class T> using maybe = std::conditional_t<(Cap >= sizeof(T)), T, char>;
-    char real_data[Cap];
-    maybe<int> a;
-    maybe<long> b;
-    maybe<long long> c;
-    maybe<void*> d;
-    maybe<void(*)()> e;
-    maybe<double1> f;
-    maybe<double4> g;
-    maybe<long double> h;
-};
-
-template<size_t Cap, size_t Align = alignof(aligned_storage_helper<Cap>)>
-struct aligned_storage {
-    using type = std::aligned_storage_t<Cap, Align>;
-};
-
-template<size_t Cap, size_t Align = alignof(aligned_storage_helper<Cap>)>
-using aligned_storage_t = typename aligned_storage<Cap, Align>::type;
-static_assert(sizeof(aligned_storage_t<sizeof(void*)>) == sizeof(void*), "A");
-static_assert(alignof(aligned_storage_t<sizeof(void*)>) == alignof(void*), "B");
+		template<size_t Cap, size_t Align = alignof(AlignedStorageHelper<Cap>)>
+		using AlignedStorageType = typename AlignedStorage<Cap, Align>::Type;
+		static_assert(sizeof(AlignedStorageType<sizeof(void*)>) == sizeof(void*), "A");
+		static_assert(alignof(AlignedStorageType<sizeof(void*)>) == alignof(void*), "B");
 #else
-using std::aligned_storage;
-using std::aligned_storage_t;
-static_assert(sizeof(std::aligned_storage_t<sizeof(void*)>) == sizeof(void*), "C");
-static_assert(alignof(std::aligned_storage_t<sizeof(void*)>) == alignof(void*), "D");
+		template<size_t Cap, size_t Align = alignof(std::max_align_t)>
+		using AlignedStorageType = std::aligned_storage_t<Cap, Align>;
+		static_assert(sizeof(AlignedStorageType<sizeof(void*)>) == sizeof(void*), "C");
+		static_assert(alignof(AlignedStorageType<sizeof(void*)>) == alignof(void*), "D");
 #endif
 
-template<class T> struct wrapper
-{
-    using type = T;
-};
+		template<class T> struct Wrapper
+		{
+			using Type = T;
+		};
 
-template<class R, class... Args> struct vtable
-{
-    using storage_ptr_t = void*;
+		template<class R, class... Args> struct VTable
+		{
+			using StoragePtr = void*;
 
-    using invoke_ptr_t = R(*)(storage_ptr_t, Args&&...);
-    using process_ptr_t = void(*)(storage_ptr_t, storage_ptr_t);
-    using destructor_ptr_t = void(*)(storage_ptr_t);
+			using InvokePtr = R(*)(StoragePtr, Args&&...);
+			using ProcessPtr = void(*)(StoragePtr, StoragePtr);
+			using DestructorPtr = void(*)(StoragePtr);
 
-    const invoke_ptr_t invoke_ptr;
-    const process_ptr_t copy_ptr;
-    const process_ptr_t relocate_ptr;
-    const destructor_ptr_t destructor_ptr;
+			const InvokePtr invokePtr;
+			const ProcessPtr copyPtr;
+			const ProcessPtr relocatePtr;
+			const DestructorPtr destructorPtr;
 
-    explicit constexpr vtable() noexcept :
-        invoke_ptr{ [](storage_ptr_t, Args&&...) -> R
-            { SG14_INPLACE_FUNCTION_THROW(std::bad_function_call()); }
-        },
-        copy_ptr{ [](storage_ptr_t, storage_ptr_t) -> void {} },
-        relocate_ptr{ [](storage_ptr_t, storage_ptr_t) -> void {} },
-        destructor_ptr{ [](storage_ptr_t) -> void {} }
-    {}
+			explicit constexpr VTable() noexcept :
+				invokePtr{ [](StoragePtr, Args&&...) -> R
+					{ ZEN_INPLACE_FUNCTION_THROW(std::bad_function_call()); }
+				},
+				copyPtr{ [](StoragePtr, StoragePtr) -> void {} },
+				relocatePtr{ [](StoragePtr, StoragePtr) -> void {} },
+				destructorPtr{ [](StoragePtr) -> void {} }
+			{}
 
-    template<class C> explicit constexpr vtable(wrapper<C>) noexcept :
-        invoke_ptr{ [](storage_ptr_t storage_ptr, Args&&... args) -> R
-            { return (*static_cast<C*>(storage_ptr))(
-                static_cast<Args&&>(args)...
-            ); }
-        },
-        copy_ptr{ [](storage_ptr_t dst_ptr, storage_ptr_t src_ptr) -> void
-            { ::new (dst_ptr) C{ (*static_cast<C*>(src_ptr)) }; }
-        },
-        relocate_ptr{ [](storage_ptr_t dst_ptr, storage_ptr_t src_ptr) -> void
-            {
-                ::new (dst_ptr) C{ std::move(*static_cast<C*>(src_ptr)) };
-                static_cast<C*>(src_ptr)->~C();
-            }
-        },
-        destructor_ptr{ [](storage_ptr_t src_ptr) -> void
-            { static_cast<C*>(src_ptr)->~C(); }
-        }
-    {}
+			template<class C> explicit constexpr VTable(Wrapper<C>) noexcept :
+				invokePtr{ [](StoragePtr storagePtr, Args&&... args) -> R
+					{ return (*static_cast<C*>(storagePtr))(
+						static_cast<Args&&>(args)...
+					); }
+				},
+				copyPtr{ [](StoragePtr dstPtr, StoragePtr srcPtr) -> void
+					{ ::new (dstPtr) C{ (*static_cast<C*>(srcPtr)) }; }
+				},
+				relocatePtr{ [](StoragePtr dstPtr, StoragePtr srcPtr) -> void
+					{
+						::new (dstPtr) C{ std::move(*static_cast<C*>(srcPtr)) };
+						static_cast<C*>(srcPtr)->~C();
+					}
+				},
+				destructorPtr{ [](StoragePtr srcPtr) -> void
+					{ static_cast<C*>(srcPtr)->~C(); }
+				}
+			{}
 
-    vtable(const vtable&) = delete;
-    vtable(vtable&&) = delete;
+			VTable(const VTable&) = delete;
+			VTable(VTable&&) = delete;
 
-    vtable& operator= (const vtable&) = delete;
-    vtable& operator= (vtable&&) = delete;
+			VTable& operator= (const VTable&) = delete;
+			VTable& operator= (VTable&&) = delete;
 
-    ~vtable() = default;
-};
+			~VTable() = default;
+		};
 
-template<class R, class... Args>
-#if __cplusplus >= 201703L
-inline constexpr
-#endif
-vtable<R, Args...> empty_vtable{};
+		template<class R, class... Args>
+		inline constexpr VTable<R, Args...> emptyVTable{};
 
-template<size_t DstCap, size_t DstAlign, size_t SrcCap, size_t SrcAlign>
-struct is_valid_inplace_dst : std::true_type
-{
-    static_assert(DstCap >= SrcCap,
-        "Can't squeeze larger inplace_function into a smaller one"
-    );
+		template<size_t DstCap, size_t DstAlign, size_t SrcCap, size_t SrcAlign>
+		struct IsValidInplaceDst : std::true_type
+		{
+			static_assert(DstCap >= SrcCap,
+				"Can't squeeze larger InplaceFunction into a smaller one"
+			);
 
-    static_assert(DstAlign % SrcAlign == 0,
-        "Incompatible inplace_function alignments"
-    );
-};
+			static_assert(DstAlign % SrcAlign == 0,
+				"Incompatible InplaceFunction alignments"
+			);
+		};
 
-// C++11 MSVC compatible implementation of std::is_invocable_r.
+		// C++11 MSVC compatible implementation of std::is_invocable_r.
 
-template<class R> void accept(R);
+		template<class R> void Accept(R);
 
-template<class, class R, class F, class... Args> struct is_invocable_r_impl : std::false_type {};
+		template<class, class R, class F, class... Args> struct IsInvocableRImpl : std::false_type {};
 
-template<class F, class... Args> struct is_invocable_r_impl<
-    decltype(std::declval<F>()(std::declval<Args>()...), void()),
-    void,
-    F,
-    Args...
-> : std::true_type {};
+		template<class F, class... Args> struct IsInvocableRImpl<
+			decltype(std::declval<F>()(std::declval<Args>()...), void()),
+			void,
+			F,
+			Args...
+		> : std::true_type {};
 
-template<class F, class... Args> struct is_invocable_r_impl<
-    decltype(std::declval<F>()(std::declval<Args>()...), void()),
-    const void,
-    F,
-    Args...
-> : std::true_type {};
+		template<class F, class... Args> struct IsInvocableRImpl<
+			decltype(std::declval<F>()(std::declval<Args>()...), void()),
+			const void,
+			F,
+			Args...
+		> : std::true_type {};
 
-template<class R, class F, class... Args> struct is_invocable_r_impl<
-    decltype(accept<R>(std::declval<F>()(std::declval<Args>()...))),
-    R,
-    F,
-    Args...
-> : std::true_type {};
+		template<class R, class F, class... Args> struct IsInvocableRImpl<
+			decltype(Accept<R>(std::declval<F>()(std::declval<Args>()...))),
+			R,
+			F,
+			Args...
+		> : std::true_type {};
 
-template<class R, class F, class... Args> using is_invocable_r = is_invocable_r_impl<
-    void,
-    R,
-    F,
-    Args...
->;
-} // namespace inplace_function_detail
+		template<class R, class F, class... Args> using IsInvocableR = IsInvocableRImpl<
+			void,
+			R,
+			F,
+			Args...
+		>;
+	} // namespace InplaceFunctionDetail
 
-template<
-    class Signature,
-    size_t Capacity = inplace_function_detail::InplaceFunctionDefaultCapacity,
-    size_t Alignment = alignof(inplace_function_detail::aligned_storage_t<Capacity>)
->
-class inplace_function; // unspecified
+	template<
+		class Signature,
+		size_t Capacity = InplaceFunctionDetail::InplaceFunctionDefaultCapacity,
+		size_t Alignment = alignof(InplaceFunctionDetail::AlignedStorageType<Capacity>)
+	>
+	class InplaceFunction; // unspecified
 
-namespace inplace_function_detail {
-    template<class> struct is_inplace_function : std::false_type {};
-    template<class Sig, size_t Cap, size_t Align>
-    struct is_inplace_function<inplace_function<Sig, Cap, Align>> : std::true_type {};
-} // namespace inplace_function_detail
+	namespace InplaceFunctionDetail
+	{
+		template<class> struct IsInplaceFunction : std::false_type {};
+		template<class Sig, size_t Cap, size_t Align>
+		struct IsInplaceFunction<InplaceFunction<Sig, Cap, Align>> : std::true_type {};
+	} // namespace InplaceFunctionDetail
 
-template<
-    class R,
-    class... Args,
-    size_t Capacity,
-    size_t Alignment
->
-class inplace_function<R(Args...), Capacity, Alignment>
-{
-    using storage_t = inplace_function_detail::aligned_storage_t<Capacity, Alignment>;
-    using vtable_t = inplace_function_detail::vtable<R, Args...>;
-    using vtable_ptr_t = const vtable_t*;
+	template<
+		class R,
+		class... Args,
+		size_t Capacity,
+		size_t Alignment
+	>
+	class InplaceFunction<R(Args...), Capacity, Alignment>
+	{
+		using StorageType = InplaceFunctionDetail::AlignedStorageType<Capacity, Alignment>;
+		using VTableType = InplaceFunctionDetail::VTable<R, Args...>;
+		using VTablePtrType = const VTableType*;
 
-    template <class, size_t, size_t> friend class inplace_function;
+		template <class, size_t, size_t> friend class InplaceFunction;
 
-public:
-    using capacity = std::integral_constant<size_t, Capacity>;
-    using alignment = std::integral_constant<size_t, Alignment>;
+	public:
+		using capacity = std::integral_constant<size_t, Capacity>;
+		using alignment = std::integral_constant<size_t, Alignment>;
 
-    inplace_function() noexcept :
-        vtable_ptr_{std::addressof(inplace_function_detail::empty_vtable<R, Args...>)}
-    {}
+		InplaceFunction() noexcept :
+			_vtablePtr{ std::addressof(InplaceFunctionDetail::emptyVTable<R, Args...>) }
+		{}
 
-    template<
-        class T,
-        class C = std::decay_t<T>,
-        class = std::enable_if_t<
-            !inplace_function_detail::is_inplace_function<C>::value
-            && inplace_function_detail::is_invocable_r<R, C&, Args...>::value
-        >
-    >
-    inplace_function(T&& closure)
-    {
-        static_assert(std::is_copy_constructible<C>::value,
-            "inplace_function cannot be constructed from non-copyable type"
-        );
+		template<
+			class T,
+			class C = std::decay_t<T>,
+			class = std::enable_if_t<
+				!InplaceFunctionDetail::IsInplaceFunction<C>::value
+				&& InplaceFunctionDetail::IsInvocableR<R, C&, Args...>::value
+			>
+		>
+		InplaceFunction(T&& closure)
+		{
+			static_assert(std::is_copy_constructible<C>::value,
+				"InplaceFunction cannot be constructed from non-copyable type"
+			);
 
-        static_assert(sizeof(C) <= Capacity,
-            "inplace_function cannot be constructed from object with this (large) size"
-        );
+			static_assert(sizeof(C) <= Capacity,
+				"InplaceFunction cannot be constructed from object with this (large) size"
+			);
 
-        static_assert(Alignment % alignof(C) == 0,
-            "inplace_function cannot be constructed from object with this (large) alignment"
-        );
+			static_assert(Alignment % alignof(C) == 0,
+				"InplaceFunction cannot be constructed from object with this (large) alignment"
+			);
 
-        static const vtable_t vt{inplace_function_detail::wrapper<C>{}};
-        vtable_ptr_ = std::addressof(vt);
+			static const VTableType vt{ InplaceFunctionDetail::Wrapper<C>{} };
+			_vtablePtr = std::addressof(vt);
 
-        ::new (std::addressof(storage_)) C{std::forward<T>(closure)};
-    }
+			::new (std::addressof(_storage)) C{ std::forward<T>(closure) };
+		}
 
-    template<size_t Cap, size_t Align>
-    inplace_function(const inplace_function<R(Args...), Cap, Align>& other)
-        : inplace_function(other.vtable_ptr_, other.vtable_ptr_->copy_ptr, std::addressof(other.storage_))
-    {
-        static_assert(inplace_function_detail::is_valid_inplace_dst<
-            Capacity, Alignment, Cap, Align
-        >::value, "conversion not allowed");
-    }
+		template<size_t Cap, size_t Align>
+		InplaceFunction(const InplaceFunction<R(Args...), Cap, Align>& other)
+			: InplaceFunction(other._vtablePtr, other._vtablePtr->copyPtr, std::addressof(other._storage))
+		{
+			static_assert(InplaceFunctionDetail::IsValidInplaceDst<
+				Capacity, Alignment, Cap, Align
+			>::value, "conversion not allowed");
+		}
 
-    template<size_t Cap, size_t Align>
-    inplace_function(inplace_function<R(Args...), Cap, Align>&& other) noexcept
-        : inplace_function(other.vtable_ptr_, other.vtable_ptr_->relocate_ptr, std::addressof(other.storage_))
-    {
-        static_assert(inplace_function_detail::is_valid_inplace_dst<
-            Capacity, Alignment, Cap, Align
-        >::value, "conversion not allowed");
+		template<size_t Cap, size_t Align>
+		InplaceFunction(InplaceFunction<R(Args...), Cap, Align>&& other) noexcept
+			: InplaceFunction(other._vtablePtr, other._vtablePtr->relocatePtr, std::addressof(other._storage))
+		{
+			static_assert(InplaceFunctionDetail::IsValidInplaceDst<
+				Capacity, Alignment, Cap, Align
+			>::value, "conversion not allowed");
 
-        other.vtable_ptr_ = std::addressof(inplace_function_detail::empty_vtable<R, Args...>);
-    }
+			other._vtablePtr = std::addressof(InplaceFunctionDetail::emptyVTable<R, Args...>);
+		}
 
-    inplace_function(std::nullptr_t) noexcept :
-        vtable_ptr_{std::addressof(inplace_function_detail::empty_vtable<R, Args...>)}
-    {}
+		InplaceFunction(std::nullptr_t) noexcept :
+			_vtablePtr{ std::addressof(InplaceFunctionDetail::emptyVTable<R, Args...>) }
+		{}
 
-    inplace_function(const inplace_function& other) :
-        vtable_ptr_{other.vtable_ptr_}
-    {
-        vtable_ptr_->copy_ptr(
-            std::addressof(storage_),
-            std::addressof(other.storage_)
-        );
-    }
+		InplaceFunction(const InplaceFunction& other) :
+			_vtablePtr{ other._vtablePtr }
+		{
+			_vtablePtr->copyPtr(
+				std::addressof(_storage),
+				std::addressof(other._storage)
+			);
+		}
 
-    inplace_function(inplace_function&& other) noexcept :
-        vtable_ptr_{std::exchange(other.vtable_ptr_, std::addressof(inplace_function_detail::empty_vtable<R, Args...>))}
-    {
-        vtable_ptr_->relocate_ptr(
-            std::addressof(storage_),
-            std::addressof(other.storage_)
-        );
-    }
+		InplaceFunction(InplaceFunction&& other) noexcept :
+			_vtablePtr{ std::exchange(other._vtablePtr, std::addressof(InplaceFunctionDetail::emptyVTable<R, Args...>)) }
+		{
+			_vtablePtr->relocatePtr(
+				std::addressof(_storage),
+				std::addressof(other._storage)
+			);
+		}
 
-    inplace_function& operator= (std::nullptr_t) noexcept
-    {
-        vtable_ptr_->destructor_ptr(std::addressof(storage_));
-        vtable_ptr_ = std::addressof(inplace_function_detail::empty_vtable<R, Args...>);
-        return *this;
-    }
+		InplaceFunction& operator= (std::nullptr_t) noexcept
+		{
+			_vtablePtr->destructorPtr(std::addressof(_storage));
+			_vtablePtr = std::addressof(InplaceFunctionDetail::emptyVTable<R, Args...>);
+			return *this;
+		}
 
-    inplace_function& operator= (inplace_function other) noexcept
-    {
-        vtable_ptr_->destructor_ptr(std::addressof(storage_));
+		InplaceFunction& operator= (InplaceFunction other) noexcept
+		{
+			_vtablePtr->destructorPtr(std::addressof(_storage));
 
-        vtable_ptr_ = std::exchange(other.vtable_ptr_, std::addressof(inplace_function_detail::empty_vtable<R, Args...>));
-        vtable_ptr_->relocate_ptr(
-            std::addressof(storage_),
-            std::addressof(other.storage_)
-        );
-        return *this;
-    }
+			_vtablePtr = std::exchange(other._vtablePtr, std::addressof(InplaceFunctionDetail::emptyVTable<R, Args...>));
+			_vtablePtr->relocatePtr(
+				std::addressof(_storage),
+				std::addressof(other._storage)
+			);
+			return *this;
+		}
 
-    ~inplace_function()
-    {
-        vtable_ptr_->destructor_ptr(std::addressof(storage_));
-    }
+		~InplaceFunction()
+		{
+			_vtablePtr->destructorPtr(std::addressof(_storage));
+		}
 
-    R operator() (Args... args) const
-    {
-        return vtable_ptr_->invoke_ptr(
-            std::addressof(storage_),
-            std::forward<Args>(args)...
-        );
-    }
+		R operator() (Args... args) const
+		{
+			return _vtablePtr->invokePtr(
+				std::addressof(_storage),
+				std::forward<Args>(args)...
+			);
+		}
 
-    constexpr bool operator== (std::nullptr_t) const noexcept
-    {
-        return !operator bool();
-    }
+		constexpr bool operator== (std::nullptr_t) const noexcept
+		{
+			return !operator bool();
+		}
 
-    constexpr bool operator!= (std::nullptr_t) const noexcept
-    {
-        return operator bool();
-    }
+		constexpr bool operator!= (std::nullptr_t) const noexcept
+		{
+			return operator bool();
+		}
 
-    explicit constexpr operator bool() const noexcept
-    {
-        return vtable_ptr_ != std::addressof(inplace_function_detail::empty_vtable<R, Args...>);
-    }
+		explicit constexpr operator bool() const noexcept
+		{
+			return _vtablePtr != std::addressof(InplaceFunctionDetail::emptyVTable<R, Args...>);
+		}
 
-    void swap(inplace_function& other) noexcept
-    {
-        if (this == std::addressof(other)) return;
+		void swap(InplaceFunction& other) noexcept
+		{
+			if (this == std::addressof(other)) return;
 
-        storage_t tmp;
-        vtable_ptr_->relocate_ptr(
-            std::addressof(tmp),
-            std::addressof(storage_)
-        );
+			StorageType tmp;
+			_vtablePtr->relocatePtr(
+				std::addressof(tmp),
+				std::addressof(_storage)
+			);
 
-        other.vtable_ptr_->relocate_ptr(
-            std::addressof(storage_),
-            std::addressof(other.storage_)
-        );
+			other._vtablePtr->relocatePtr(
+				std::addressof(_storage),
+				std::addressof(other._storage)
+			);
 
-        vtable_ptr_->relocate_ptr(
-            std::addressof(other.storage_),
-            std::addressof(tmp)
-        );
+			_vtablePtr->relocatePtr(
+				std::addressof(other._storage),
+				std::addressof(tmp)
+			);
 
-        std::swap(vtable_ptr_, other.vtable_ptr_);
-    }
+			std::swap(_vtablePtr, other._vtablePtr);
+		}
 
-    friend void swap(inplace_function& lhs, inplace_function& rhs) noexcept
-    {
-        lhs.swap(rhs);
-    }
+		friend void swap(InplaceFunction& lhs, InplaceFunction& rhs) noexcept
+		{
+			lhs.swap(rhs);
+		}
 
-private:
-    vtable_ptr_t vtable_ptr_;
-    mutable storage_t storage_;
+	private:
+		VTablePtrType _vtablePtr;
+		mutable StorageType _storage;
 
-    inplace_function(
-        vtable_ptr_t vtable_ptr,
-        typename vtable_t::process_ptr_t process_ptr,
-        typename vtable_t::storage_ptr_t storage_ptr
-    ) : vtable_ptr_{vtable_ptr}
-    {
-        process_ptr(std::addressof(storage_), storage_ptr);
-    }
-};
+		InplaceFunction(
+			VTablePtrType vtablePtr,
+			typename VTableType::ProcessPtr processPtr,
+			typename VTableType::StoragePtr storagePtr
+		) : _vtablePtr{ vtablePtr }
+		{
+			processPtr(std::addressof(_storage), storagePtr);
+		}
+	};
 
-} // namespace stdext
+} // namespace zen

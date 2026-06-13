@@ -1,10 +1,11 @@
 #pragma once
 #include <ZnCore/Strings/String.h>
 #include <ZnCore/Misc/EnumBitFlags.h>
+#include <ZnCore/Functional/InplaceFunction.h>
 #include <atomic>
 #include <cstdint>
-#include <functional>
 #include <span>
+#include <utility>
 #include <vector>
 
 /**
@@ -90,7 +91,8 @@ namespace zen
 	class TCVar final : public ICVar
 	{
 	public:
-		using ChangedCallback = std::function<void(const TCVar<T>&)>;
+		// 保持するコールバックはInplaceFunctionでインライン格納(ヒープ確保なし)。
+		using ChangedCallback = InplaceFunction<void(const TCVar<T>&)>;
 
 		TCVar(const char* name, T defaultValue, const char* help, CVarFlags flags = CVarFlags::None)
 			: ICVar(name, help, flags, DeduceType())
@@ -158,7 +160,8 @@ namespace zen
 	class ConsoleCommand final
 	{
 	public:
-		using Callback = std::function<void(std::span<const StringView> args)>;
+		// 保持するコールバックはInplaceFunctionでインライン格納(ヒープ確保なし)。
+		using Callback = InplaceFunction<void(std::span<const StringView> args)>;
 
 		ConsoleCommand(const char* name, const char* help, Callback callback);
 
@@ -193,8 +196,24 @@ namespace zen
 		*/
 		String Execute(StringView commandLine, CVarSetBy setBy = CVarSetBy::Console);
 
-		void ForEachCVar(const std::function<void(ICVar&)>& fn) const;
-		void ForEachCommand(const std::function<void(ConsoleCommand&)>& fn) const;
+		// その場で呼んで捨てる反復コールバックはテンプレートで受ける(所有もアロケーションもなし)。
+		template<class Fn>
+		void ForEachCVar(Fn&& fn) const
+		{
+			for (ICVar* cvar : _cvars)
+			{
+				fn(*cvar);
+			}
+		}
+
+		template<class Fn>
+		void ForEachCommand(Fn&& fn) const
+		{
+			for (ConsoleCommand* command : _commands)
+			{
+				fn(*command);
+			}
+		}
 
 		/**
 		* 予測変換: prefixに前方一致するCVar/コマンド名を集めて返す(大文字小文字無視、Hidden除外)。

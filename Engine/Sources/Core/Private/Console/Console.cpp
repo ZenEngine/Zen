@@ -232,21 +232,7 @@ namespace zen
 		return String{ "不明なコマンド/変数: " } + String{ name };
 	}
 
-	void ConsoleRegistry::ForEachCVar(const std::function<void(ICVar&)>& fn) const
-	{
-		for (ICVar* cvar : _cvars)
-		{
-			fn(*cvar);
-		}
-	}
-
-	void ConsoleRegistry::ForEachCommand(const std::function<void(ConsoleCommand&)>& fn) const
-	{
-		for (ConsoleCommand* command : _commands)
-		{
-			fn(*command);
-		}
-	}
+	// ForEachCVar/ForEachCommandはConsole.hでテンプレート定義(ゼロアロケーション)。
 
 	std::vector<String> ConsoleRegistry::GetCompletions(StringView prefix, size_t maxResults) const
 	{
