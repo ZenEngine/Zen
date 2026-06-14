@@ -1,5 +1,7 @@
 #pragma once
 
+#include <concepts>
+
 namespace zen
 {
     template<typename T>
@@ -28,6 +30,7 @@ namespace zen
         }
 
         template<typename U>
+            requires std::convertible_to<U*, T*>
         TRefCountPtr(U* ptr, bool addRef = true)
             : _ptr{ ptr }
         {
@@ -50,6 +53,7 @@ namespace zen
         }
 
         template<typename U>
+            requires std::convertible_to<U*, T*>
         TRefCountPtr(const TRefCountPtr<U>& other)
             : _ptr{ other._ptr }
         {
@@ -63,6 +67,7 @@ namespace zen
         }
 
         template<typename U>
+            requires std::convertible_to<U*, T*>
         TRefCountPtr(TRefCountPtr<U>&& other) noexcept
             : _ptr{ other._ptr }
         {
@@ -90,6 +95,7 @@ namespace zen
         }
 
         template<typename U>
+            requires std::convertible_to<U*, T*>
         TRefCountPtr& operator=(U* other) noexcept
         {
             TRefCountPtr(other).Swap(*this);
@@ -106,6 +112,7 @@ namespace zen
         }
 
         template<typename U>
+            requires std::convertible_to<U*, T*>
         TRefCountPtr& operator=(const TRefCountPtr<U>& other) noexcept
         {
             TRefCountPtr(other).Swap(*this);
@@ -119,6 +126,7 @@ namespace zen
         }
 
         template<typename U>
+            requires std::convertible_to<U*, T*>
         TRefCountPtr& operator=(TRefCountPtr<U>&& other) noexcept
         {
             TRefCountPtr(static_cast<TRefCountPtr<U>&&>(other)).Swap(*this);
