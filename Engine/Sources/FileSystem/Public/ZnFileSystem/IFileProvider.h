@@ -1,5 +1,5 @@
-﻿#pragma once
-#include <ZnCore/Strings/String.h>
+#pragma once
+#include <ZnCore/Misc/Path.h>
 #include <memory>
 
 namespace zen
@@ -18,6 +18,13 @@ namespace zen
         // 注意: "CreateDirectory"はWin32マクロと衝突するため、UEと同じMakeDirectoryにしている。
         virtual bool MakeDirectory(const char8_t* path) = 0;
         virtual bool DirectoryExists(const char8_t* path) const = 0;
+
+        std::unique_ptr<IFileHandle> OpenRead(PathView path);
+        std::unique_ptr<IFileHandle> OpenWrite(PathView path);
+        bool FileExists(PathView path) const;
+        bool MakeDirectory(PathView path);
+        bool MakeDirectoryTree(PathView path);
+        bool DirectoryExists(PathView path) const;
 
         static IFileProvider& GetPhysicalProvider();
     };

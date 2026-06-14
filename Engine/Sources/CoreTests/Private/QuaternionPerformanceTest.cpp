@@ -55,7 +55,7 @@ namespace
 		return inputs;
 	}
 
-	__declspec(noinline) float RunZenRotations(
+	ZEN_NOINLINE float RunZenRotations(
 		const std::vector<RotationInput>& inputs,
 		std::vector<zen::Vector3f>& outputs)
 	{
@@ -68,7 +68,7 @@ namespace
 		return checksum;
 	}
 
-	__declspec(noinline) float RunDirectXMathRotations(
+	ZEN_NOINLINE float RunDirectXMathRotations(
 		const std::vector<RotationInput>& inputs,
 		std::vector<DirectX::XMFLOAT3>& outputs)
 	{

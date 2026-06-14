@@ -1,6 +1,8 @@
 #include <ZnUi/ImGuiRenderer.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Misc/Paths.h>
+#include <ZnFileSystem/IFileProvider.h>
 
 #include <imgui.h>
 
@@ -8,10 +10,6 @@
 #include "Shaders/ImGuiPS.h"
 
 #include <cstring>
-#include <filesystem>
-
-#define WIN32_LEAN_AND_MEAN
-#include <Windows.h>
 
 namespace zen
 {
@@ -29,13 +27,6 @@ namespace zen
 		};
 		static_assert(sizeof(ImDrawVert) == 20, "シェーダの頂点ストライドと一致しない");
 
-		// 実行ファイルのあるディレクトリ(CWDに依存しないアセット解決のため)。
-		[[nodiscard]] std::filesystem::path GetExecutableDir()
-		{
-			wchar_t buffer[MAX_PATH]{};
-			const DWORD length{ ::GetModuleFileNameW(nullptr, buffer, MAX_PATH) };
-			return std::filesystem::path{ buffer, buffer + length }.parent_path();
-		}
 		static_assert(sizeof(ImDrawIdx) == 2, "IndexFormat::Uint16前提");
 	}
 
@@ -84,13 +75,16 @@ namespace zen
 
 		// 日本語対応フォント(Noto Sans CJK JP / OFL-1.1)。1.92の動的テクスチャにより
 		// グリフ範囲を事前指定せずとも、必要な文字が要求時に遅延ラスタライズされる。
-		const std::filesystem::path fontPath{
-			(GetExecutableDir() / L"../../Assets/Fonts/NotoSansCJKjp-Regular.otf").lexically_normal() };
-
-		if (std::filesystem::exists(fontPath))
+		IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
+		Path fontPath{ PathOps::Combine(Paths::AssetDirectory(), "Fonts/NotoSansCJKjp-Regular.otf") };
+		if (!files.FileExists(fontPath))
 		{
-			const std::string fontPathUtf8{ fontPath.string() };
-			io.Fonts->AddFontFromFileTTF(fontPathUtf8.c_str(), 18.0f);
+			fontPath = PathOps::Combine(Paths::ExecutableDirectory(), "../../Assets/Fonts/NotoSansCJKjp-Regular.otf");
+		}
+
+		if (files.FileExists(fontPath))
+		{
+			io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 18.0f);
 		}
 		else
 		{

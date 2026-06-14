@@ -192,7 +192,7 @@ namespace zen::rhi
 		chunk.gpuBase = chunk.resource->GetGPUVirtualAddress();
 		chunk.size = chunkSize;
 		chunk.offset = sizeInBytes;
-		d3d12::SetDebugObjectName(chunk.resource.Get(), "TransientAllocatorChunk");
+		d3d12::SetDebugObjectName(chunk.resource.Get(), u8"TransientAllocatorChunk");
 
 		// チャンク全体を見るraw SRV。シェーダがトランジェントメモリを
 		// ByteAddressBufferとして読めるようにする(頂点プリング等)。
@@ -359,7 +359,7 @@ namespace zen::rhi
 			{
 				return ResultCode::Failure;
 			}
-			d3d12::SetDebugObjectName(_timestampReadback.Get(), "TimestampReadback");
+			d3d12::SetDebugObjectName(_timestampReadback.Get(), u8"TimestampReadback");
 
 			void* mapped{ nullptr };
 			_timestampReadback->Map(0, nullptr, &mapped);
@@ -429,7 +429,7 @@ namespace zen::rhi
 		{
 			return ResultCode::Failure;
 		}
-		d3d12::SetDebugObjectName(_globalRootSignature.Get(), "GlobalRootSignature");
+		d3d12::SetDebugObjectName(_globalRootSignature.Get(), u8"GlobalRootSignature");
 
 		return ResultCode::Success;
 	}
@@ -630,7 +630,8 @@ namespace zen::rhi
 		{
 			return TextureHandle{};
 		}
-		d3d12::SetDebugObjectName(resource.Get(), desc.debugName);
+		const TStringCast<char8_t> utf8DebugName{ StrCast<char8_t>(desc.debugName) };
+		d3d12::SetDebugObjectName(resource.Get(), desc.debugName ? utf8DebugName.Get() : nullptr);
 
 		return RegisterTexture(std::move(resource), desc);
 	}
@@ -659,7 +660,8 @@ namespace zen::rhi
 		{
 			return TextureHandle{};
 		}
-		d3d12::SetDebugObjectName(resource.Get(), desc.debugName);
+		const TStringCast<char8_t> utf8DebugName{ StrCast<char8_t>(desc.debugName) };
+		d3d12::SetDebugObjectName(resource.Get(), desc.debugName ? utf8DebugName.Get() : nullptr);
 
 		return RegisterTexture(std::move(resource), desc);
 	}
@@ -679,7 +681,8 @@ namespace zen::rhi
 		{
 			return HeapHandle{};
 		}
-		d3d12::SetDebugObjectName(heap.Get(), debugName);
+		const TStringCast<char8_t> utf8DebugName{ StrCast<char8_t>(debugName) };
+		d3d12::SetDebugObjectName(heap.Get(), debugName ? utf8DebugName.Get() : nullptr);
 
 		const HeapHandle handle{ _heaps.Allocate() };
 		HeapSlotD3D12& slot{ _heaps.Get(handle) };
@@ -865,7 +868,7 @@ namespace zen::rhi
 
 	TextureHandle DeviceD3D12::RegisterSwapChainTexture(ID3D12Resource* resource, TextureFormat format)
 	{
-		d3d12::SetDebugObjectName(resource, "SwapChainBackBuffer");
+		d3d12::SetDebugObjectName(resource, u8"SwapChainBackBuffer");
 		const D3D12_RESOURCE_DESC resourceDesc{ resource->GetDesc() };
 
 		const TextureHandle handle{ _textures.Allocate() };
@@ -970,7 +973,8 @@ namespace zen::rhi
 		{
 			return BufferHandle{};
 		}
-		d3d12::SetDebugObjectName(resource.Get(), desc.debugName);
+		const TStringCast<char8_t> utf8DebugName{ StrCast<char8_t>(desc.debugName) };
+		d3d12::SetDebugObjectName(resource.Get(), desc.debugName ? utf8DebugName.Get() : nullptr);
 
 		const BufferHandle handle{ _buffers.Allocate() };
 		BufferSlotD3D12& slot{ _buffers.Get(handle) };
@@ -1123,7 +1127,8 @@ namespace zen::rhi
 		{
 			return PipelineHandle{};
 		}
-		d3d12::SetDebugObjectName(pipelineState.Get(), desc.debugName);
+		const TStringCast<char8_t> utf8DebugName{ StrCast<char8_t>(desc.debugName) };
+		d3d12::SetDebugObjectName(pipelineState.Get(), desc.debugName ? utf8DebugName.Get() : nullptr);
 
 		const PipelineHandle handle{ _pipelines.Allocate() };
 		PipelineSlotD3D12& slot{ _pipelines.Get(handle) };
@@ -1149,7 +1154,8 @@ namespace zen::rhi
 		{
 			return PipelineHandle{};
 		}
-		d3d12::SetDebugObjectName(pipelineState.Get(), desc.debugName);
+		const TStringCast<char8_t> utf8DebugName{ StrCast<char8_t>(desc.debugName) };
+		d3d12::SetDebugObjectName(pipelineState.Get(), desc.debugName ? utf8DebugName.Get() : nullptr);
 
 		const PipelineHandle handle{ _pipelines.Allocate() };
 		PipelineSlotD3D12& slot{ _pipelines.Get(handle) };

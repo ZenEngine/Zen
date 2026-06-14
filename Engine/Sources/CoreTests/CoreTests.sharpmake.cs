@@ -17,6 +17,7 @@ namespace Zen
             conf.Output = Configuration.OutputType.Exe;
 
             conf.AddPrivateDependency<CoreProject>(target);
+            conf.AddPrivateDependency<FileSystemProject>(target);
             conf.AddPrivateDependency<GoogleTestProject>(target);
             conf.Options.Add(Sharpmake.Options.Vc.Compiler.JumboBuild.Disable);
         }

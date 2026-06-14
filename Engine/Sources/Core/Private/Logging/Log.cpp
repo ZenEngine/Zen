@@ -1,18 +1,14 @@
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Hal/PlatformMisc.h>
 
 #include <algorithm>
 #include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
-#include <filesystem>
 #include <mutex>
 #include <thread>
 #include <vector>
-
-#if ZEN_PLATFORM_WINDOWS
-#include <Windows.h>
-#endif
 
 namespace zen
 {
@@ -42,14 +38,6 @@ namespace zen
 		public:
 			LoggerState()
 			{
-				std::error_code errorCode{};
-				std::filesystem::create_directories("Saved", errorCode);
-#if ZEN_PLATFORM_WINDOWS
-				::fopen_s(&_file, "Saved/Zen.log", "wb");
-#else
-				_file = std::fopen("Saved/Zen.log", "wb");
-#endif
-
 				_worker = std::thread([this] { WorkerMain(); });
 				s_alive.store(true, std::memory_order::release);
 			}
@@ -63,12 +51,6 @@ namespace zen
 				}
 				_condition.notify_one();
 				_worker.join();
-
-				if (_file)
-				{
-					std::fclose(_file);
-					_file = nullptr;
-				}
 			}
 
 			void Enqueue(const char* line, size_t length)
@@ -87,6 +69,14 @@ namespace zen
 				const uint64_t target{ _enqueuedBytes };
 				_condition.notify_one();
 				_flushedCondition.wait(lock, [this, target] { return _writtenBytes >= target; });
+			}
+
+			void SetExternalSink(Logger::ExternalSink sink, void* context)
+			{
+				Flush();
+				std::lock_guard lock{ _mutex };
+				_externalSink = sink;
+				_externalSinkContext = context;
 			}
 
 			/** 静的破棄後にログが来た場合のフォールバック判定用。atomic<bool>は自明破棄なので破棄後も読める。 */
@@ -121,10 +111,9 @@ namespace zen
 			void WriteToSinks(std::vector<char>& block)
 			{
 				std::fwrite(block.data(), 1, block.size(), stderr);
-				if (_file)
+				if (_externalSink)
 				{
-					std::fwrite(block.data(), 1, block.size(), _file);
-					std::fflush(_file);
+					_externalSink(block.data(), block.size(), _externalSinkContext);
 				}
 #if ZEN_PLATFORM_WINDOWS
 				block.push_back('\0');
@@ -140,7 +129,8 @@ namespace zen
 			uint64_t _enqueuedBytes{ 0 };
 			uint64_t _writtenBytes{ 0 };
 			bool _shutdownRequested{ false };
-			std::FILE* _file{ nullptr };
+			Logger::ExternalSink _externalSink{ nullptr };
+			void* _externalSinkContext{ nullptr };
 			std::thread _worker{};
 		};
 
@@ -202,12 +192,10 @@ namespace zen
 		if (verbosity == LogVerbosity::Fatal)
 		{
 			GetLoggerState().Flush();
-#if ZEN_PLATFORM_WINDOWS
-			if (::IsDebuggerPresent())
+			if (PlatformMisc::IsDebuggerPresent())
 			{
-				__debugbreak();
+				PlatformMisc::DebugBreak();
 			}
-#endif
 			std::abort();
 		}
 	}
@@ -218,5 +206,10 @@ namespace zen
 		{
 			GetLoggerState().Flush();
 		}
+	}
+
+	void Logger::SetExternalSink(const ExternalSink sink, void* context)
+	{
+		GetLoggerState().SetExternalSink(sink, context);
 	}
 }

@@ -1,9 +1,9 @@
 #pragma once
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Strings/StringCast.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
-#include <iterator>
 
 /**
 * RHIの型からD3D12の型への変換ヘルパー。Rhiモジュール内部専用。
@@ -11,18 +11,16 @@
 namespace zen::rhi::d3d12
 {
 	/** デバッグ名を設定する。DRED/PIX/デバッグレイヤーのレポートに表示される。 */
-	inline void SetDebugObjectName(ID3D12Object* object, const char* name)
+	inline void SetDebugObjectName(ID3D12Object* object, const char8_t* name)
 	{
 		if (!object || !name)
 		{
 			return;
 		}
-		wchar_t wideName[128];
-		const int written{ ::MultiByteToWideChar(CP_UTF8, 0, name, -1, wideName, static_cast<int>(std::size(wideName))) };
-		if (written > 0)
+		const TStringCast<wchar_t> wideName{ StrCast<wchar_t>(name) };
+		if (wideName.IsValid())
 		{
-			wideName[std::size(wideName) - 1] = L'\0';
-			object->SetName(wideName);
+			object->SetName(wideName.Get());
 		}
 	}
 	//----------------------------------------------------------------------

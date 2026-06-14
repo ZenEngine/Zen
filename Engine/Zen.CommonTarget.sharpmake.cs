@@ -98,6 +98,7 @@ namespace Zen
             {
                 case Optimization.Debug:
                     return Sharpmake.Optimization.Debug;
+                case Optimization.Profile:
                 case Optimization.Retail:
                     return Sharpmake.Optimization.Release;
                 default:

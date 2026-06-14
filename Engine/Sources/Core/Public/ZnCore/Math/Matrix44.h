@@ -16,6 +16,7 @@ namespace zen
 
 		[[nodiscard]] bool operator==(const Matrix44f& m) const noexcept;
 		[[nodiscard]] bool operator!=(const Matrix44f& m) const noexcept;
+		[[nodiscard]] Matrix44f InverseFast() const noexcept;
 
 		/** 
 		* 右手系で深度がFarが無限大でReverseDepthとなる透視投影行列を作成します。
@@ -53,6 +54,193 @@ namespace zen
 	inline bool Matrix44f::operator!=(const Matrix44f& m) const noexcept
 	{
 		return !(*this == m);
+	}
+
+	namespace details
+	{
+#if defined(ZEN_SIMD_SSE)
+		template<int X, int Y, int Z, int W>
+		ZEN_FORCEINLINE Simd::Simd4f Swizzle(Simd::Simd4f value) noexcept
+		{
+			return _mm_shuffle_ps(value, value, _MM_SHUFFLE(W, Z, Y, X));
+		}
+
+		template<int X, int Y, int Z, int W>
+		ZEN_FORCEINLINE Simd::Simd4f Shuffle(Simd::Simd4f first, Simd::Simd4f second) noexcept
+		{
+			return _mm_shuffle_ps(first, second, _MM_SHUFFLE(W, Z, Y, X));
+		}
+
+		ZEN_FORCEINLINE Simd::Simd4f Matrix2Multiply(
+			Simd::Simd4f first,
+			Simd::Simd4f second) noexcept
+		{
+			return _mm_add_ps(
+				_mm_mul_ps(first, Swizzle<0, 0, 3, 3>(second)),
+				_mm_mul_ps(Swizzle<2, 3, 0, 1>(first), Swizzle<1, 1, 2, 2>(second)));
+		}
+
+		ZEN_FORCEINLINE Simd::Simd4f Matrix2AdjugateMultiply(
+			Simd::Simd4f first,
+			Simd::Simd4f second) noexcept
+		{
+			return _mm_sub_ps(
+				_mm_mul_ps(Swizzle<3, 0, 3, 0>(first), second),
+				_mm_mul_ps(Swizzle<2, 1, 2, 1>(first), Swizzle<1, 0, 3, 2>(second)));
+		}
+
+		ZEN_FORCEINLINE Simd::Simd4f Matrix2MultiplyAdjugate(
+			Simd::Simd4f first,
+			Simd::Simd4f second) noexcept
+		{
+			return _mm_sub_ps(
+				_mm_mul_ps(first, Swizzle<3, 3, 0, 0>(second)),
+				_mm_mul_ps(Swizzle<2, 3, 0, 1>(first), Swizzle<1, 1, 2, 2>(second)));
+		}
+#endif
+	}
+
+	inline Matrix44f Matrix44f::InverseFast() const noexcept
+	{
+#if defined(ZEN_SIMD_SSE)
+		const Simd::Simd4f matrixA{ details::Shuffle<0, 1, 0, 1>(_columns[0], _columns[1]) };
+		const Simd::Simd4f matrixC{ details::Shuffle<2, 3, 2, 3>(_columns[0], _columns[1]) };
+		const Simd::Simd4f matrixB{ details::Shuffle<0, 1, 0, 1>(_columns[2], _columns[3]) };
+		const Simd::Simd4f matrixD{ details::Shuffle<2, 3, 2, 3>(_columns[2], _columns[3]) };
+
+		const Simd::Simd4f subDeterminants{
+			_mm_sub_ps(
+				_mm_mul_ps(
+					details::Shuffle<0, 2, 0, 2>(_columns[0], _columns[2]),
+					details::Shuffle<1, 3, 1, 3>(_columns[1], _columns[3])),
+				_mm_mul_ps(
+					details::Shuffle<1, 3, 1, 3>(_columns[0], _columns[2]),
+					details::Shuffle<0, 2, 0, 2>(_columns[1], _columns[3])))
+		};
+		const Simd::Simd4f determinantA{ details::Swizzle<0, 0, 0, 0>(subDeterminants) };
+		const Simd::Simd4f determinantC{ details::Swizzle<1, 1, 1, 1>(subDeterminants) };
+		const Simd::Simd4f determinantB{ details::Swizzle<2, 2, 2, 2>(subDeterminants) };
+		const Simd::Simd4f determinantD{ details::Swizzle<3, 3, 3, 3>(subDeterminants) };
+
+		const Simd::Simd4f adjugateDMultiplyC{
+			details::Matrix2AdjugateMultiply(matrixD, matrixC)
+		};
+		const Simd::Simd4f adjugateAMultiplyB{
+			details::Matrix2AdjugateMultiply(matrixA, matrixB)
+		};
+
+		Simd::Simd4f adjugateX{
+			_mm_sub_ps(
+				_mm_mul_ps(determinantD, matrixA),
+				details::Matrix2Multiply(matrixB, adjugateDMultiplyC))
+		};
+		Simd::Simd4f adjugateW{
+			_mm_sub_ps(
+				_mm_mul_ps(determinantA, matrixD),
+				details::Matrix2Multiply(matrixC, adjugateAMultiplyB))
+		};
+		Simd::Simd4f adjugateY{
+			_mm_sub_ps(
+				_mm_mul_ps(determinantB, matrixC),
+				details::Matrix2MultiplyAdjugate(matrixD, adjugateAMultiplyB))
+		};
+		Simd::Simd4f adjugateZ{
+			_mm_sub_ps(
+				_mm_mul_ps(determinantC, matrixB),
+				details::Matrix2MultiplyAdjugate(matrixA, adjugateDMultiplyC))
+		};
+
+		Simd::Simd4f determinant{
+			_mm_add_ps(
+				_mm_mul_ps(determinantA, determinantD),
+				_mm_mul_ps(determinantB, determinantC))
+		};
+		Simd::Simd4f trace{
+			_mm_mul_ps(adjugateAMultiplyB, details::Swizzle<0, 2, 1, 3>(adjugateDMultiplyC))
+		};
+		trace = _mm_hadd_ps(trace, trace);
+		trace = _mm_hadd_ps(trace, trace);
+		determinant = _mm_sub_ps(determinant, trace);
+
+		const Simd::Simd4f reciprocalDeterminant{
+			_mm_div_ps(_mm_setr_ps(1.0f, -1.0f, -1.0f, 1.0f), determinant)
+		};
+		adjugateX = _mm_mul_ps(adjugateX, reciprocalDeterminant);
+		adjugateY = _mm_mul_ps(adjugateY, reciprocalDeterminant);
+		adjugateZ = _mm_mul_ps(adjugateZ, reciprocalDeterminant);
+		adjugateW = _mm_mul_ps(adjugateW, reciprocalDeterminant);
+
+		return Matrix44f{
+			details::Shuffle<3, 1, 3, 1>(adjugateX, adjugateZ),
+			details::Shuffle<2, 0, 2, 0>(adjugateX, adjugateZ),
+			details::Shuffle<3, 1, 3, 1>(adjugateY, adjugateW),
+			details::Shuffle<2, 0, 2, 0>(adjugateY, adjugateW)
+		};
+#else
+		float augmented[4][8]{};
+		for (int row = 0; row < 4; ++row)
+		{
+			augmented[row][0] = row == 0 ? Simd::GetX(_columns[0])
+				: row == 1 ? Simd::GetY(_columns[0])
+				: row == 2 ? Simd::GetZ(_columns[0]) : Simd::GetW(_columns[0]);
+			augmented[row][1] = row == 0 ? Simd::GetX(_columns[1])
+				: row == 1 ? Simd::GetY(_columns[1])
+				: row == 2 ? Simd::GetZ(_columns[1]) : Simd::GetW(_columns[1]);
+			augmented[row][2] = row == 0 ? Simd::GetX(_columns[2])
+				: row == 1 ? Simd::GetY(_columns[2])
+				: row == 2 ? Simd::GetZ(_columns[2]) : Simd::GetW(_columns[2]);
+			augmented[row][3] = row == 0 ? Simd::GetX(_columns[3])
+				: row == 1 ? Simd::GetY(_columns[3])
+				: row == 2 ? Simd::GetZ(_columns[3]) : Simd::GetW(_columns[3]);
+			augmented[row][row + 4] = 1.0f;
+		}
+
+		for (int pivotColumn = 0; pivotColumn < 4; ++pivotColumn)
+		{
+			int pivotRow{ pivotColumn };
+			for (int row = pivotColumn + 1; row < 4; ++row)
+			{
+				if (Math::Abs(augmented[row][pivotColumn]) > Math::Abs(augmented[pivotRow][pivotColumn]))
+				{
+					pivotRow = row;
+				}
+			}
+			if (pivotRow != pivotColumn)
+			{
+				for (int column = 0; column < 8; ++column)
+				{
+					const float temporary{ augmented[pivotColumn][column] };
+					augmented[pivotColumn][column] = augmented[pivotRow][column];
+					augmented[pivotRow][column] = temporary;
+				}
+			}
+
+			const float reciprocalPivot{ 1.0f / augmented[pivotColumn][pivotColumn] };
+			for (int column = 0; column < 8; ++column)
+			{
+				augmented[pivotColumn][column] *= reciprocalPivot;
+			}
+			for (int row = 0; row < 4; ++row)
+			{
+				if (row == pivotColumn)
+				{
+					continue;
+				}
+				const float factor{ augmented[row][pivotColumn] };
+				for (int column = 0; column < 8; ++column)
+				{
+					augmented[row][column] -= factor * augmented[pivotColumn][column];
+				}
+			}
+		}
+
+		return Matrix44f{
+			Simd::Set(augmented[0][4], augmented[1][4], augmented[2][4], augmented[3][4]),
+			Simd::Set(augmented[0][5], augmented[1][5], augmented[2][5], augmented[3][5]),
+			Simd::Set(augmented[0][6], augmented[1][6], augmented[2][6], augmented[3][6]),
+			Simd::Set(augmented[0][7], augmented[1][7], augmented[2][7], augmented[3][7])
+		};
+#endif
 	}
 
 	inline Matrix44f Matrix44f::PerspectiveInfiniteReverseRh(float fovyRadians, float aspectRatio, float nearPlane)

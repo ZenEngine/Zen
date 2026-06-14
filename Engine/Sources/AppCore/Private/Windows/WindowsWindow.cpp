@@ -1,5 +1,5 @@
 #include <ZnAppCore/Windows/WindowsWindow.h>
-#include <string>
+#include <ZnCore/Strings/StringCast.h>
 
 namespace zen
 {
@@ -37,15 +37,12 @@ namespace zen
         windowWidth = windowRect.right - windowRect.left;
         windowHeight = windowRect.bottom - windowRect.top;
 
-        const char* title = reinterpret_cast<const char*>(createInfo.title);
-        int titleLength {::MultiByteToWideChar(CP_UTF8, 0, title, -1, nullptr, 0) };
-        std::wstring titleStr(titleLength, L'\0');
-        ::MultiByteToWideChar(CP_UTF8, 0, title, -1, &titleStr[0], titleLength);
+        const TStringCast<wchar_t> title{ StrCast<wchar_t>(createInfo.title) };
 
         const HWND windowHandle{ CreateWindowExW(
             exStyle,
             windowClassName,
-            titleStr.c_str(),
+            title.Get(),
             style,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

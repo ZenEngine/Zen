@@ -1,12 +1,16 @@
 #include <ZnRhi/D3D12/DeviceD3D12.h>
+#include <ZnCore/Hal/PlatformMisc.h>
+#include <ZnCore/Misc/Paths.h>
+#include <ZnCore/Strings/StringCast.h>
+#include <ZnFileSystem/FileHandle.h>
+#include <ZnFileSystem/IFileProvider.h>
 #include "ConvertersD3D12.h"
 
 #include <Windows.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
+#include <span>
 #include <string>
 
 /**
@@ -25,8 +29,6 @@ namespace zen::rhi
 {
 	namespace
 	{
-		constexpr const char* ReportFilePath{ "Saved/GpuCrashReport.txt" };
-
 		[[nodiscard]] const char* RemovedReasonToString(HRESULT reason)
 		{
 			switch (reason)
@@ -94,12 +96,10 @@ namespace zen::rhi
 			{
 				return;
 			}
-			char narrow[256];
-			const int written{ ::WideCharToMultiByte(CP_UTF8, 0, wide, -1, narrow, 255, nullptr, nullptr) };
-			if (written > 0)
+			const TStringCast<char> narrow{ StrCast<char>(wide) };
+			if (narrow.IsValid())
 			{
-				narrow[written] = '\0';
-				out += narrow;
+				out += narrow.View();
 			}
 		}
 
@@ -261,16 +261,18 @@ namespace zen::rhi
 		::OutputDebugStringA(report.c_str());
 		std::fputs(report.c_str(), stderr);
 
-		std::error_code errorCode{};
-		std::filesystem::create_directories("Saved", errorCode);
-		if (std::ofstream file{ ReportFilePath, std::ios::binary }; file)
+		IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
+		const Path savedDirectory{ Paths::SavedDirectory() };
+		files.MakeDirectoryTree(savedDirectory);
+		const Path reportFilePath{ PathOps::Combine(savedDirectory, "GpuCrashReport.txt") };
+		if (std::unique_ptr<IFileHandle> file{ files.OpenWrite(reportFilePath) })
 		{
-			file.write(report.data(), static_cast<std::streamsize>(report.size()));
+			file->Write(std::as_bytes(std::span{ report.data(), report.size() }));
 		}
 
-		if (::IsDebuggerPresent())
+		if (PlatformMisc::IsDebuggerPresent())
 		{
-			__debugbreak();
+			PlatformMisc::DebugBreak();
 		}
 		std::abort();
 	}

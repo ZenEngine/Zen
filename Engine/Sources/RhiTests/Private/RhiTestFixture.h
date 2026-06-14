@@ -2,9 +2,10 @@
 #include "TestImage.h"
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Math/Color.h>
+#include <ZnCore/Misc/Paths.h>
+#include <ZnFileSystem/IFileProvider.h>
 #include <gtest/gtest.h>
 #include <cstring>
-#include <filesystem>
 #include <memory>
 #include <string>
 
@@ -53,9 +54,9 @@ namespace zen::test
 
 		static void SaveArtifact(const TestImage& image, const char* fileName)
 		{
-			std::error_code errorCode{};
-			std::filesystem::create_directories("Saved/RhiTests", errorCode);
-			const std::string path{ std::string{ "Saved/RhiTests/" } + fileName };
+			const Path outputDirectory{ PathOps::Combine(Paths::SavedDirectory(), "RhiTests") };
+			IFileProvider::GetPhysicalProvider().MakeDirectoryTree(outputDirectory);
+			const Path path{ PathOps::Combine(outputDirectory, fileName) };
 			EXPECT_TRUE(SavePng(image, path.c_str())) << path;
 		}
 

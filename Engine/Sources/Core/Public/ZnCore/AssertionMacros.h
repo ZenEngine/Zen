@@ -26,7 +26,7 @@ namespace zen
 	{
 		AssertionKind kind;
 		const char* expression;
-		const char* message;
+		const char8_t* message;
 		std::source_location location;
 		unsigned long long threadId;
 	};
@@ -39,7 +39,7 @@ namespace zen
 		AssertionKind kind,
 		const char* expression,
 		std::source_location location,
-		const char* format = nullptr,
+		const char8_t* format = nullptr,
 		...) noexcept;
 }
 
@@ -88,5 +88,5 @@ namespace zen
 #define ZEN_CHECK(Expression) ZEN_PRIVATE_FATAL_ASSERT(Check, Expression, nullptr)
 #define ZEN_CHECK_MSG(Expression, Format, ...) \
 	ZEN_PRIVATE_FATAL_ASSERT(Check, Expression, Format, ##__VA_ARGS__)
-#define ZEN_ASSERT_NOENTRY() ZEN_ASSERT_MSG(false, "Unreachable code executed")
-#define ZEN_CHECK_NOENTRY() ZEN_CHECK_MSG(false, "Unreachable code executed")
+#define ZEN_ASSERT_NOENTRY() ZEN_ASSERT_MSG(false, u8"Unreachable code executed")
+#define ZEN_CHECK_NOENTRY() ZEN_CHECK_MSG(false, u8"Unreachable code executed")

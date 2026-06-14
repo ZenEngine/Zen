@@ -1,0 +1,116 @@
+#include <ZnRhi/GpuCapture.h>
+
+#include <ZnCore/Console/Console.h>
+#include <ZnCore/Logging/Log.h>
+#include <ZnCore/Misc/Paths.h>
+#include <ZnCore/Strings/StringCast.h>
+#include <ZnFileSystem/IFileProvider.h>
+
+#include <charconv>
+#include <chrono>
+#include <ctime>
+#include <span>
+#include <string>
+
+#if defined(USE_PIX)
+#define WIN32_LEAN_AND_MEAN
+#include <Windows.h>
+#include <pix3.h>
+#endif
+
+namespace zen
+{
+	ZEN_DECLARE_LOG_CATEGORY_EXTERN(LogGpuCapture, Log, All);
+	ZEN_DEFINE_LOG_CATEGORY(LogGpuCapture);
+}
+
+namespace zen::rhi
+{
+	bool IsGpuCaptureAvailable()
+	{
+#if defined(USE_PIX)
+		// PIXのGPUキャプチャDLLがロードされているときのみ取得できる
+		// (PIXから起動 or ZEN_PIX_ATTACH=1 で CreateDevice 時にロード済み)。
+		return ::GetModuleHandleW(L"WinPixGpuCapturer.dll") != nullptr;
+#else
+		return false;
+#endif
+	}
+
+	bool CaptureNextFrames([[maybe_unused]] StringView filePath, [[maybe_unused]] uint32_t numFrames)
+	{
+#if defined(USE_PIX)
+		if (!IsGpuCaptureAvailable())
+		{
+			ZEN_LOG(LogGpuCapture, Warning,
+				"GPUキャプチャ不可: WinPixGpuCapturer.dll が未ロード(ZEN_PIX_ATTACH=1 で起動するか、PIXから起動してください)");
+			return false;
+		}
+		if (numFrames == 0)
+		{
+			numFrames = 1;
+		}
+
+		const auto widePath{ zen::StrCast<wchar_t>(filePath) };
+		if (!widePath.IsValid())
+		{
+			ZEN_LOG(LogGpuCapture, Error, "PIXキャプチャパスがUTF-8として不正です");
+			return false;
+		}
+
+		const HRESULT hr{ PIXGpuCaptureNextFrames(widePath.Get(), numFrames) };
+		if (FAILED(hr))
+		{
+			ZEN_LOG(LogGpuCapture, Error, "PIXGpuCaptureNextFrames 失敗 (hr=0x%08X)", static_cast<unsigned>(hr));
+			return false;
+		}
+
+		ZEN_LOG(LogGpuCapture, Display, "GPUキャプチャ開始: %u フレーム -> %.*s",
+			numFrames, static_cast<int>(filePath.size()), filePath.data());
+		return true;
+#else
+		ZEN_LOG(LogGpuCapture, Warning, "GPUキャプチャ無効: USE_PIX 未定義のビルドです");
+		return false;
+#endif
+	}
+}
+
+namespace
+{
+	// 既定の保存先: Saved/Captures/Zen_YYYYMMDD_HHMMSS.wpix
+	[[nodiscard]] std::string MakeDefaultCapturePath()
+	{
+		const zen::Path captureDirectory{
+			zen::PathOps::Combine(zen::Paths::SavedDirectory(), "Captures") };
+		zen::IFileProvider::GetPhysicalProvider().MakeDirectoryTree(captureDirectory);
+
+		const std::time_t now{ std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()) };
+		std::tm localTime{};
+		::localtime_s(&localTime, &now);
+		char buffer[64]{};
+		std::strftime(buffer, sizeof(buffer), "Zen_%Y%m%d_%H%M%S.wpix", &localTime);
+		return zen::PathOps::Combine(captureDirectory, buffer);
+	}
+
+	// コンソールコマンド: gpu.capture [frames=1] [path]
+	// whole-archiveリンクにより、参照がなくても登録される([[console-system]])。
+	zen::ConsoleCommand g_cmdGpuCapture{
+		"gpu.capture",
+		"GPUキャプチャを取得(PIX)。 gpu.capture [frames=1] [path.wpix]",
+		[](std::span<const zen::StringView> args)
+		{
+			uint32_t frames{ 1 };
+			if (!args.empty())
+			{
+				uint32_t parsed{ 0 };
+				const auto result{ std::from_chars(args[0].data(), args[0].data() + args[0].size(), parsed) };
+				if (result.ec == std::errc{} && parsed > 0)
+				{
+					frames = parsed;
+				}
+			}
+			const std::string path{ args.size() >= 2 ? std::string{ args[1] } : MakeDefaultCapturePath() };
+			zen::rhi::CaptureNextFrames(path, frames);
+		}
+	};
+}

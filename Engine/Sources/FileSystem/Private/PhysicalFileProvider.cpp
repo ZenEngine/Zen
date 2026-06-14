@@ -1,39 +1,84 @@
-﻿#include "ZnFileSystem/PhysicalFileProvider.h"
-#include "ZnFileSystem/FileHandle.h"
-#include <filesystem>
+#include <ZnFileSystem/PhysicalFileProvider.h>
+#include <ZnFileSystem/FileHandle.h>
+#include <ZnCore/Strings/StringCast.h>
 
 namespace zen
 {
-    std::unique_ptr<IFileHandle> PhysicalFileProvider::OpenRead([[maybe_unused]] const char8_t* path)
-    {
-		// PhysicalFileProvider[PlatformName]で実装が行われるため、ここではnullptrを返す。
-        return nullptr;
-    }
+	std::unique_ptr<IFileHandle> IFileProvider::OpenRead(PathView path)
+	{
+		const TStringCast<char8_t> utf8{ StrCast<char8_t>(path) };
+		return OpenRead(utf8.Get());
+	}
 
-    std::unique_ptr<IFileHandle> PhysicalFileProvider::OpenWrite([[maybe_unused]] const char8_t* path)
-    {
-		// PhysicalFileProvider[PlatformName]で実装が行われるため、ここではnullptrを返す。
-        return nullptr;
-    }
+	std::unique_ptr<IFileHandle> IFileProvider::OpenWrite(PathView path)
+	{
+		const TStringCast<char8_t> utf8{ StrCast<char8_t>(path) };
+		return OpenWrite(utf8.Get());
+	}
 
-    bool PhysicalFileProvider::FileExists(const char8_t* path) const
-    {
-        std::error_code ec;
-        bool result{ std::filesystem::is_regular_file(path, ec) };
-        return !ec && result;
-    }
+	bool IFileProvider::FileExists(PathView path) const
+	{
+		const TStringCast<char8_t> utf8{ StrCast<char8_t>(path) };
+		return FileExists(utf8.Get());
+	}
 
-    bool PhysicalFileProvider::MakeDirectory(const char8_t* path)
-    {
-        std::error_code ec;
-        bool result{ std::filesystem::create_directory(path, ec) };
-        return !ec && result;
-    }
+	bool IFileProvider::MakeDirectory(PathView path)
+	{
+		const TStringCast<char8_t> utf8{ StrCast<char8_t>(path) };
+		return MakeDirectory(utf8.Get());
+	}
 
-    bool PhysicalFileProvider::DirectoryExists(const char8_t* path) const
-    {
-        std::error_code ec;
-        bool result{ std::filesystem::is_directory(path, ec) };
-        return !ec && result;
-    }
+	bool IFileProvider::MakeDirectoryTree(PathView path)
+	{
+		const Path normalized{ PathOps::Normalize(path) };
+		size_t cursor{ normalized.size() >= 3 && normalized[1] == ':' ? 3u : 1u };
+		for (;;)
+		{
+			const size_t separator{ normalized.find('/', cursor) };
+			const PathView current{
+				normalized.data(), separator == Path::npos ? normalized.size() : separator };
+			if (!DirectoryExists(current) && !MakeDirectory(current))
+			{
+				return false;
+			}
+			if (separator == Path::npos)
+			{
+				return true;
+			}
+			cursor = separator + 1;
+		}
+	}
+
+	bool IFileProvider::DirectoryExists(PathView path) const
+	{
+		const TStringCast<char8_t> utf8{ StrCast<char8_t>(path) };
+		return DirectoryExists(utf8.Get());
+	}
+
+	std::unique_ptr<IFileHandle> PhysicalFileProvider::OpenRead(
+		[[maybe_unused]] const char8_t* path)
+	{
+		return nullptr;
+	}
+
+	std::unique_ptr<IFileHandle> PhysicalFileProvider::OpenWrite(
+		[[maybe_unused]] const char8_t* path)
+	{
+		return nullptr;
+	}
+
+	bool PhysicalFileProvider::FileExists([[maybe_unused]] const char8_t* path) const
+	{
+		return false;
+	}
+
+	bool PhysicalFileProvider::MakeDirectory([[maybe_unused]] const char8_t* path)
+	{
+		return false;
+	}
+
+	bool PhysicalFileProvider::DirectoryExists([[maybe_unused]] const char8_t* path) const
+	{
+		return false;
+	}
 }

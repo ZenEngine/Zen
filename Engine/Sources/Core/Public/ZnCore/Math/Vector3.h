@@ -239,7 +239,7 @@ namespace zen
 
     ZEN_FORCEINLINE float& Vector3f::operator[](const int32_t index) noexcept
     {
-        ZEN_EXPECTS_MSG(0 <= index && index <= 2, u"IndexOutOfRange");
+        ZEN_EXPECTS_MSG(0 <= index && index <= 2, u8"IndexOutOfRange: index=%d", index);
         if (index == 0) {
             return _x;
         }
@@ -253,7 +253,7 @@ namespace zen
 
     ZEN_FORCEINLINE float Vector3f::operator[](const int32_t index) const noexcept
     {
-        ZEN_EXPECTS_MSG(0 <= index && index <= 2, u"IndexOutOfRange");
+        ZEN_EXPECTS_MSG(0 <= index && index <= 2, u8"IndexOutOfRange: index=%d", index);
         if (index == 0) {
             return _x;
         }

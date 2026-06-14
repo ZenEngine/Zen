@@ -101,9 +101,11 @@ namespace zen::rhi
 		// DRED/PIXのレポートで識別できるように名前を付けておく。
 		char name[64];
 		std::snprintf(name, sizeof(name), "CommandQueue.%s", ToQueueName(_commandQueueType));
-		d3d12::SetDebugObjectName(_commandQueue.Get(), name);
+		const TStringCast<char8_t> queueName{ StrCast<char8_t>(name) };
+		d3d12::SetDebugObjectName(_commandQueue.Get(), queueName.Get());
 		std::snprintf(name, sizeof(name), "Fence.%s", ToQueueName(_commandQueueType));
-		d3d12::SetDebugObjectName(_fence.GetD3D12Fence(), name);
+		const TStringCast<char8_t> fenceName{ StrCast<char8_t>(name) };
+		d3d12::SetDebugObjectName(_fence.GetD3D12Fence(), fenceName.Get());
 
 		return ResultCode::Success;
 	}

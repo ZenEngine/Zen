@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -85,6 +86,8 @@ namespace zen
 	class Logger final
 	{
 	public:
+		using ExternalSink = void(*)(const char* data, size_t length, void* context) noexcept;
+
 		/**
 		* フォーマットしてログキューへ投入する(printfスタイル)。通常はZEN_LOGマクロ経由で呼ぶ。
 		* 任意のスレッドから呼べる。verbosityがFatalの場合、フラッシュ後にプロセスを終了する(戻らない)。
@@ -93,6 +96,7 @@ namespace zen
 
 		/** キューに積まれたログがすべて出力されるまで待つ。 */
 		static void Flush();
+		static void SetExternalSink(ExternalSink sink, void* context = nullptr);
 	};
 }
 

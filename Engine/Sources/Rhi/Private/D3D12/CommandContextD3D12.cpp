@@ -31,7 +31,8 @@ namespace zen::rhi
 		const char* queueName{ queueType == CommandQueueType::Compute ? "Compute" : (queueType == CommandQueueType::Copy ? "Copy" : "Graphics") };
 		char name[64];
 		std::snprintf(name, sizeof(name), "CommandList.%s.%u", queueName, s_contextCounter.fetch_add(1, std::memory_order::relaxed));
-		d3d12::SetDebugObjectName(_commandList.Get(), name);
+		const TStringCast<char8_t> utf8Name{ StrCast<char8_t>(name) };
+		d3d12::SetDebugObjectName(_commandList.Get(), utf8Name.Get());
 	}
 
 	void CommandContextD3D12::Open(CommandAllocatorD3D12* allocator)

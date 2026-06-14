@@ -1,18 +1,19 @@
 ﻿#include "ZnFileSystem/Windows/PhysicalFileProviderWindows.h"
 #include "ZnFileSystem/FileHandle.h"
+#include <ZnCore/Strings/StringCast.h>
 #include <ZnCore/Windows/WindowsWrapper.h>
 #include <limits>
 #include <algorithm>
-#include <filesystem>
 
 namespace zen
 {
     class FileHandleWindows : public IFileHandle
     {
     public:
-        FileHandleWindows(HANDLE nativeFileHandle)
+        FileHandleWindows(HANDLE nativeFileHandle, const bool writable)
+            : _fileHandle{ nativeFileHandle }
+            , _writable{ writable }
         {
-            _fileHandle = nativeFileHandle;
             UpdateFileSize();
         }
 
@@ -116,6 +117,11 @@ namespace zen
             return true;
         }
 
+        bool Flush() override
+        {
+            return !_writable || ::FlushFileBuffers(_fileHandle) != FALSE;
+        }
+
         int64_t Size() const override
         {
             return _fileSize;
@@ -139,13 +145,14 @@ namespace zen
         uint64_t _filePos{};
         OVERLAPPED _overlapped{};
         int64_t _fileSize{};
+        bool _writable{};
     };
 
     std::unique_ptr<IFileHandle> PhysicalFileProviderWindows::OpenRead(const char8_t* path)
     {
-        std::filesystem::path ospath(path);
+        const TStringCast<wchar_t> osPath{ StrCast<wchar_t>(path) };
         // 現時点では、オーバーラップI/Oは使用しない。
-        HANDLE nativeHandle{ ::CreateFileW(ospath.native().c_str(),
+        HANDLE nativeHandle{ ::CreateFileW(osPath.Get(),
             GENERIC_READ,
             FILE_SHARE_READ,
             nullptr,
@@ -155,7 +162,7 @@ namespace zen
 
         if (nativeHandle != INVALID_HANDLE_VALUE)
         {
-            return std::make_unique<FileHandleWindows>(nativeHandle);
+            return std::make_unique<FileHandleWindows>(nativeHandle, false);
         }
 
         return nullptr;
@@ -163,8 +170,8 @@ namespace zen
 
     std::unique_ptr<IFileHandle> PhysicalFileProviderWindows::OpenWrite(const char8_t* path)
     {
-        std::filesystem::path ospath(path);
-        HANDLE nativeHandle{ ::CreateFileW(ospath.native().c_str(),
+        const TStringCast<wchar_t> osPath{ StrCast<wchar_t>(path) };
+        HANDLE nativeHandle{ ::CreateFileW(osPath.Get(),
             GENERIC_WRITE,
             0,
             nullptr,
@@ -174,10 +181,31 @@ namespace zen
 
         if (nativeHandle != INVALID_HANDLE_VALUE)
         {
-            return std::make_unique<FileHandleWindows>(nativeHandle);
+            return std::make_unique<FileHandleWindows>(nativeHandle, true);
         }
 
         return nullptr;
+    }
+
+    bool PhysicalFileProviderWindows::FileExists(const char8_t* path) const
+    {
+        const TStringCast<wchar_t> osPath{ StrCast<wchar_t>(path) };
+        const DWORD attributes{ ::GetFileAttributesW(osPath.Get()) };
+        return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    }
+
+    bool PhysicalFileProviderWindows::MakeDirectory(const char8_t* path)
+    {
+        const TStringCast<wchar_t> osPath{ StrCast<wchar_t>(path) };
+        return ::CreateDirectoryW(osPath.Get(), nullptr)
+            || (::GetLastError() == ERROR_ALREADY_EXISTS && DirectoryExists(path));
+    }
+
+    bool PhysicalFileProviderWindows::DirectoryExists(const char8_t* path) const
+    {
+        const TStringCast<wchar_t> osPath{ StrCast<wchar_t>(path) };
+        const DWORD attributes{ ::GetFileAttributesW(osPath.Get()) };
+        return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     }
 
     IFileProvider& IFileProvider::GetPhysicalProvider()

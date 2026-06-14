@@ -23,6 +23,7 @@ namespace Zen
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
             conf.AddPublicDependency<CoreProject>(target);
             conf.AddPublicDependency<OffsetAllocatorProject>(target);
+            conf.AddPrivateDependency<FileSystemProject>(target);
 
         }
 

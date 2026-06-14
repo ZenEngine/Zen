@@ -9,15 +9,15 @@ namespace
 	constexpr int ValidateAssertionsInConstantEvaluation(const int value)
 	{
 		ZEN_ASSERT(value > 0);
-		ZEN_ASSERT_MSG(value > 0, "value must be positive");
+		ZEN_ASSERT_MSG(value > 0, u8"value must be positive");
 		ZEN_EXPECTS(value > 0);
-		ZEN_EXPECTS_MSG(value > 0, "value must be positive");
+		ZEN_EXPECTS_MSG(value > 0, u8"value must be positive");
 		ZEN_CHECK(value > 0);
-		ZEN_CHECK_MSG(value > 0, "value must be positive");
+		ZEN_CHECK_MSG(value > 0, u8"value must be positive");
 		const bool verified = ZEN_VERIFY(value > 0);
-		const bool verifiedWithMessage = ZEN_VERIFY_MSG(value > 0, "value must be positive");
+		const bool verifiedWithMessage = ZEN_VERIFY_MSG(value > 0, u8"value must be positive");
 		const bool ensured = ZEN_ENSURE(value > 0);
-		const bool ensuredWithMessage = ZEN_ENSURE_MSG(value > 0, "value must be positive");
+		const bool ensuredWithMessage = ZEN_ENSURE_MSG(value > 0, u8"value must be positive");
 		return verified && verifiedWithMessage && ensured && ensuredWithMessage ? value : 0;
 	}
 
@@ -27,7 +27,7 @@ namespace
 	{
 		zen::AssertionKind kind{};
 		std::string expression{};
-		std::string message{};
+		std::u8string message{};
 		std::string file{};
 		std::string function{};
 		unsigned int line{};
@@ -73,11 +73,11 @@ TEST(AssertionTest, CapturesExpressionMessageAndSourceLocation)
 {
 	AssertionHandlerScope handlerScope;
 
-	ZEN_CHECK_MSG(2 + 2 == 5, "Expected %d but got %d", 5, 4);
+	ZEN_CHECK_MSG(2 + 2 == 5, u8"期待値は%d、実際の値は%d", 5, 4);
 
 	EXPECT_EQ(GCapturedAssertion.kind, zen::AssertionKind::Check);
 	EXPECT_EQ(GCapturedAssertion.expression, "2 + 2 == 5");
-	EXPECT_EQ(GCapturedAssertion.message, "Expected 5 but got 4");
+	EXPECT_TRUE(GCapturedAssertion.message == u8"期待値は5、実際の値は4");
 	EXPECT_NE(GCapturedAssertion.file.find("AssertionTest.cpp"), std::string::npos);
 	EXPECT_FALSE(GCapturedAssertion.function.empty());
 	EXPECT_GT(GCapturedAssertion.line, 0u);
@@ -111,11 +111,11 @@ TEST(AssertionTest, EnsureReportsOnlyOncePerCallSite)
 
 	for (int index = 0; index < 3; ++index)
 	{
-		EXPECT_FALSE(ZEN_ENSURE_MSG(false, "Repeated failure %d", index));
+		EXPECT_FALSE(ZEN_ENSURE_MSG(false, u8"Repeated failure %d", index));
 	}
 
 	EXPECT_EQ(GCapturedAssertion.kind, zen::AssertionKind::Ensure);
-	EXPECT_EQ(GCapturedAssertion.message, "Repeated failure 0");
+	EXPECT_TRUE(GCapturedAssertion.message == u8"Repeated failure 0");
 	EXPECT_EQ(GCapturedAssertion.count, 1);
 }
 
@@ -126,9 +126,9 @@ TEST(AssertionTest, AssertAndExpectsUseDistinctKinds)
 	ZEN_ASSERT(false);
 	EXPECT_EQ(GCapturedAssertion.kind, zen::AssertionKind::Assert);
 
-	ZEN_EXPECTS_MSG(false, "Contract failed");
+	ZEN_EXPECTS_MSG(false, u8"Contract failed");
 	EXPECT_EQ(GCapturedAssertion.kind, zen::AssertionKind::Expects);
-	EXPECT_EQ(GCapturedAssertion.message, "Contract failed");
+	EXPECT_TRUE(GCapturedAssertion.message == u8"Contract failed");
 	EXPECT_EQ(GCapturedAssertion.count, 2);
 }
 #endif

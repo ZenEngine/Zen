@@ -3,6 +3,8 @@
 #include <ZnCore/Math/MathUtility.h>
 #include <ZnCore/Math/Vector3.h>
 
+#include <DirectXMath.h>
+
 namespace
 {
 	using zen::tests::ExpectVector3Near;
@@ -99,5 +101,36 @@ namespace
 		EXPECT_NEAR(zen::Vector3f::AngleBetween(x, y), zen::Math::Pi * 0.5f, TightTolerance);
 		EXPECT_NEAR(zen::Vector3f::AngleBetween(x, x * 7.0f), 0.0f, TightTolerance);
 		EXPECT_NEAR(zen::Vector3f::AngleBetween(x, -x), zen::Math::Pi, TightTolerance);
+	}
+
+	TEST(Vector3fTest, OperationsMatchDirectXMath)
+	{
+		const zen::Vector3f first{ 2.3f, -4.1f, 0.7f };
+		const zen::Vector3f second{ -1.2f, 3.4f, 5.6f };
+		const DirectX::XMVECTOR directXFirst =
+			DirectX::XMVectorSet(first.GetX(), first.GetY(), first.GetZ(), 0.0f);
+		const DirectX::XMVECTOR directXSecond =
+			DirectX::XMVectorSet(second.GetX(), second.GetY(), second.GetZ(), 0.0f);
+
+		DirectX::XMFLOAT3 expectedCross;
+		DirectX::XMStoreFloat3(&expectedCross, DirectX::XMVector3Cross(directXFirst, directXSecond));
+		ExpectVector3Near(
+			zen::Vector3f::Cross(first, second),
+			zen::Vector3f(expectedCross.x, expectedCross.y, expectedCross.z));
+
+		EXPECT_NEAR(
+			zen::Vector3f::Dot(first, second),
+			DirectX::XMVectorGetX(DirectX::XMVector3Dot(directXFirst, directXSecond)),
+			TightTolerance);
+		EXPECT_NEAR(
+			first.Length(),
+			DirectX::XMVectorGetX(DirectX::XMVector3Length(directXFirst)),
+			TightTolerance);
+
+		DirectX::XMFLOAT3 expectedNormalized;
+		DirectX::XMStoreFloat3(&expectedNormalized, DirectX::XMVector3Normalize(directXFirst));
+		ExpectVector3Near(
+			first.NormalizedUnsafe(),
+			zen::Vector3f(expectedNormalized.x, expectedNormalized.y, expectedNormalized.z));
 	}
 }

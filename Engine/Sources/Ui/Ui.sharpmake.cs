@@ -21,6 +21,7 @@ namespace Zen
 
             conf.AddPrivateDependency<RhiProject>(target);
             conf.AddPrivateDependency<RenderCoreProject>(target);
+            conf.AddPrivateDependency<FileSystemProject>(target);
             // これおかしいかも？
             conf.AddPrivateDependency<AppCoreProject>(target);
             conf.AddPublicDependency<ImGuiProject>(target);

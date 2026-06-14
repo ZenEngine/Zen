@@ -33,7 +33,7 @@ namespace Zen
             conf.ProjectPath = Path.Combine(Globals.IntermediateDirectory, @"ProjectFiles\[project.Name]");
             conf.IntermediatePath = Path.Combine(Globals.IntermediateDirectory, @"Obj\[target.DirectoryName]\[project.Name]");
             conf.TargetFileName = "Zen-[project.Name]";
-            conf.TargetPath = Path.Combine(Globals.OutputDirectory, "[target.Platform]");
+            conf.TargetPath = Path.Combine(Globals.OutputDirectory, "[target.Platform]", "[target.Optimization]");
             conf.Output = Configuration.OutputType.Lib;
 
             //conf.Options.Add(Options.Vc.General.TreatWarningsAsErrors.Enable);
@@ -69,6 +69,7 @@ namespace Zen
             conf.Defines.Add("ZEN_PLATFORM_WINDOWS=1");
             conf.Defines.Add("PLATFORM_HEADER_NAME=Windows");
             conf.Defines.Add("ZEN_SIMD_SSE=1");
+            conf.Defines.Add("ZEN_SIMD_SSE42=1");
         }
 
         [ConfigurePriority(ConfigurePriorities.Platform)]
@@ -105,6 +106,16 @@ namespace Zen
             conf.Defines.Add("ZEN_RHI_D3D12=1");
         }
 
+        // UEの生成コードに相当する明示的なモジュール登録へ移行するまでは必要。
+        // 静的自己登録(CVar/ConsoleCommand/TypeRegistry)を含むファーストパーティlibだけに適用する。
+        protected static void AddFirstPartyWholeArchive(Configuration conf, params string[] projectNames)
+        {
+            foreach (string name in projectNames)
+            {
+                conf.AdditionalLinkerOptions.Add("/WHOLEARCHIVE:Zen-" + name);
+            }
+        }
+
         #region Optimizations
         [ConfigurePriority(ConfigurePriorities.Optimization)]
         [Configure(Optimization.Debug)]
@@ -126,7 +137,7 @@ namespace Zen
 
         [ConfigurePriority(ConfigurePriorities.Optimization)]
         [Configure(Optimization.Retail)]
-        public virtual void ConfigureRelease(Configuration conf, CommonTarget target)
+        public virtual void ConfigureRetail(Configuration conf, CommonTarget target)
         {
             conf.DefaultOption = Options.DefaultTarget.Release;
             conf.Defines.Add("ZEN_BUILD_RETAIL=1");

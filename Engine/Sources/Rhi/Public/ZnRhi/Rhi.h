@@ -1,6 +1,7 @@
 #pragma once
 #include "RhiTypes.h"
 #include "RhiFwd.h"
+#include "GpuCapture.h"
 
 #if defined(ZEN_RHI_D3D12)
 #include "D3D12/DeviceD3D12.h"

@@ -28,7 +28,12 @@ namespace Zen
             conf.SolutionFolder = "Shaders";
             conf.Output = Configuration.OutputType.Utility;
 
-            conf.TargetPath = Path.Combine(Globals.OutputDirectory, "[target.Platform]", "Shaders");
+            conf.TargetPath = Path.Combine(
+                Globals.OutputDirectory,
+                "[target.Platform]",
+                "[target.Optimization]",
+                "Shaders"
+            );
 
             conf.SourceFilesBuildExcludeRegex.Add(@".*\.h\.slang$");
         }

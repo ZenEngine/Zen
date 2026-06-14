@@ -20,6 +20,7 @@ namespace Zen
             conf.Output = Configuration.OutputType.Exe;
 
             conf.AddPrivateDependency<RhiProject>(target);
+            conf.AddPrivateDependency<FileSystemProject>(target);
             conf.AddPrivateDependency<GoogleTestProject>(target);
             conf.AddPrivateDependency<StbProject>(target);
 

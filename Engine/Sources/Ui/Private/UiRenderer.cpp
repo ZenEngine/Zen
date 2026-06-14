@@ -1,4 +1,6 @@
 #include <ZnUi/UiRenderer.h>
+#include <ZnCore/Misc/Paths.h>
+#include <ZnFileSystem/IFileProvider.h>
 #include <ZnUi/Widgets/UiWindow.h>
 #include <ZnAppCore/Window.h>
 #include <ZnUi/ImGuiRenderer.h>
@@ -9,7 +11,6 @@
 #include <ZnCore/Console/Console.h>
 #include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <imgui.h>
-#include <filesystem>
 
 namespace
 {
@@ -417,9 +418,11 @@ namespace zen
 		static uint32_t s_frameIndex{ 0 };
 		if (++s_frameIndex == 10)
 		{
-			std::error_code errorCode{};
-			std::filesystem::create_directories("Saved", errorCode);
-			renderGraph.ExportJson("Saved/RenderGraphDump.json");
+			IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
+			const Path savedDirectory{ Paths::SavedDirectory() };
+			files.MakeDirectoryTree(savedDirectory);
+			const Path dumpPath{ PathOps::Combine(savedDirectory, "RenderGraphDump.json") };
+			renderGraph.ExportJson(dumpPath.c_str());
 		}
 
 		renderGraph.Execute();
