@@ -8,6 +8,8 @@ namespace zen
 	class UiRenderer;
 	class PlatformBaseApplication;
 	class PlatformBaseWindow;
+	class InputRouter;
+	class ImGuiInputBackend;
 
 	class UiApplication final
 	{
@@ -47,5 +49,10 @@ namespace zen
 		std::unique_ptr<PlatformBaseApplication> _platformApp;
 		std::vector<std::shared_ptr<UiWindow>> _windows;
 		std::shared_ptr<UiRenderer> _renderer;
+
+		//--- 入力層: window の listener は InputRouter。未消費イベントを ImGui入力バックエンドと
+		//    レンダラ(リサイズ)へファンアウトする。ショートカット/IO供給はここに集約(レンダラは持たない)。
+		std::unique_ptr<ImGuiInputBackend> _imguiInput;
+		std::unique_ptr<InputRouter> _inputRouter;
 	};
 }

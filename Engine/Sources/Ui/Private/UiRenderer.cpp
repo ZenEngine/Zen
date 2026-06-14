@@ -14,107 +14,6 @@
 
 namespace
 {
-	// zen::Key → ImGuiKey の対応。
-	[[nodiscard]] ImGuiKey ToImGuiKey(zen::Key key)
-	{
-		using zen::Key;
-		// 連続するレンジは算術で対応付ける。
-		if (key >= Key::A && key <= Key::Z)
-		{
-			return static_cast<ImGuiKey>(ImGuiKey_A + (static_cast<int>(key) - static_cast<int>(Key::A)));
-		}
-		if (key >= Key::Num0 && key <= Key::Num9)
-		{
-			return static_cast<ImGuiKey>(ImGuiKey_0 + (static_cast<int>(key) - static_cast<int>(Key::Num0)));
-		}
-		if (key >= Key::F1 && key <= Key::F12)
-		{
-			return static_cast<ImGuiKey>(ImGuiKey_F1 + (static_cast<int>(key) - static_cast<int>(Key::F1)));
-		}
-		if (key >= Key::Keypad0 && key <= Key::Keypad9)
-		{
-			return static_cast<ImGuiKey>(ImGuiKey_Keypad0 + (static_cast<int>(key) - static_cast<int>(Key::Keypad0)));
-		}
-
-		switch (key)
-		{
-		case Key::Tab:           return ImGuiKey_Tab;
-		case Key::LeftArrow:     return ImGuiKey_LeftArrow;
-		case Key::RightArrow:    return ImGuiKey_RightArrow;
-		case Key::UpArrow:       return ImGuiKey_UpArrow;
-		case Key::DownArrow:     return ImGuiKey_DownArrow;
-		case Key::PageUp:        return ImGuiKey_PageUp;
-		case Key::PageDown:      return ImGuiKey_PageDown;
-		case Key::Home:          return ImGuiKey_Home;
-		case Key::End:           return ImGuiKey_End;
-		case Key::Insert:        return ImGuiKey_Insert;
-		case Key::Delete:        return ImGuiKey_Delete;
-		case Key::Backspace:     return ImGuiKey_Backspace;
-		case Key::Space:         return ImGuiKey_Space;
-		case Key::Enter:         return ImGuiKey_Enter;
-		case Key::Escape:        return ImGuiKey_Escape;
-		case Key::LeftCtrl:      return ImGuiKey_LeftCtrl;
-		case Key::LeftShift:     return ImGuiKey_LeftShift;
-		case Key::LeftAlt:       return ImGuiKey_LeftAlt;
-		case Key::LeftSuper:     return ImGuiKey_LeftSuper;
-		case Key::RightCtrl:     return ImGuiKey_RightCtrl;
-		case Key::RightShift:    return ImGuiKey_RightShift;
-		case Key::RightAlt:      return ImGuiKey_RightAlt;
-		case Key::RightSuper:    return ImGuiKey_RightSuper;
-		case Key::Menu:          return ImGuiKey_Menu;
-		case Key::Apostrophe:    return ImGuiKey_Apostrophe;
-		case Key::Comma:         return ImGuiKey_Comma;
-		case Key::Minus:         return ImGuiKey_Minus;
-		case Key::Period:        return ImGuiKey_Period;
-		case Key::Slash:         return ImGuiKey_Slash;
-		case Key::Semicolon:     return ImGuiKey_Semicolon;
-		case Key::Equal:         return ImGuiKey_Equal;
-		case Key::LeftBracket:   return ImGuiKey_LeftBracket;
-		case Key::Backslash:     return ImGuiKey_Backslash;
-		case Key::RightBracket:  return ImGuiKey_RightBracket;
-		case Key::GraveAccent:   return ImGuiKey_GraveAccent;
-		case Key::CapsLock:      return ImGuiKey_CapsLock;
-		case Key::ScrollLock:    return ImGuiKey_ScrollLock;
-		case Key::NumLock:       return ImGuiKey_NumLock;
-		case Key::PrintScreen:   return ImGuiKey_PrintScreen;
-		case Key::Pause:         return ImGuiKey_Pause;
-		case Key::KeypadDecimal: return ImGuiKey_KeypadDecimal;
-		case Key::KeypadDivide:  return ImGuiKey_KeypadDivide;
-		case Key::KeypadMultiply:return ImGuiKey_KeypadMultiply;
-		case Key::KeypadSubtract:return ImGuiKey_KeypadSubtract;
-		case Key::KeypadAdd:     return ImGuiKey_KeypadAdd;
-		case Key::KeypadEnter:   return ImGuiKey_KeypadEnter;
-		default:                 return ImGuiKey_None;
-		}
-	}
-
-	// 修飾キーなら対応するImGuiの集約Modを返す(なければImGuiMod_None)。
-	[[nodiscard]] ImGuiKey ToImGuiMod(zen::Key key)
-	{
-		using zen::Key;
-		switch (key)
-		{
-		case Key::LeftCtrl:  case Key::RightCtrl:  return ImGuiMod_Ctrl;
-		case Key::LeftShift: case Key::RightShift: return ImGuiMod_Shift;
-		case Key::LeftAlt:   case Key::RightAlt:   return ImGuiMod_Alt;
-		case Key::LeftSuper: case Key::RightSuper: return ImGuiMod_Super;
-		default:                                   return ImGuiMod_None;
-		}
-	}
-
-	[[nodiscard]] int ToImGuiMouseButton(zen::MouseButton button)
-	{
-		switch (button)
-		{
-		case zen::MouseButton::Left:   return 0;
-		case zen::MouseButton::Right:  return 1;
-		case zen::MouseButton::Middle: return 2;
-		case zen::MouseButton::Extra1: return 3;
-		case zen::MouseButton::Extra2: return 4;
-		default:                       return 0;
-		}
-	}
-
 	[[nodiscard]] zen::CursorShape ToCursorShape(ImGuiMouseCursor cursor)
 	{
 		switch (cursor)
@@ -132,14 +31,54 @@ namespace
 		}
 	}
 
+	// UEのstat unit相当: フレーム時間/FPS/GPUを画面隅にオーバーレイ表示する。
+	// 「下地」は不要 — 枠なし・背景薄め・入力無効のオーバーレイウィンドウで、バックバッファ上に直接描く。
+	// (さらに極小ならウィンドウすら使わず ImGui::GetForegroundDrawList()->AddText も可)。
+	void DrawStatUnitOverlay(const zen::RenderGraphProfiler& profiler)
+	{
+		const ImGuiIO& io{ ImGui::GetIO() };
+		const float frameMs{ io.DeltaTime * 1000.0f };
+		const float fps{ io.Framerate };
+
+		// GPU時間はパス計測の総和(近似。非同期コンピュートの重なりは考慮しない)。
+		double gpuMs{ 0.0 };
+		for (const zen::RenderGraphProfiler::PassTiming& timing : profiler.GetLatestTimings())
+		{
+			gpuMs += timing.milliseconds;
+		}
+
+		const ImGuiViewport* viewport{ ImGui::GetMainViewport() };
+		const ImVec2 corner{ viewport->WorkPos.x + viewport->WorkSize.x - 10.0f, viewport->WorkPos.y + 10.0f };
+		ImGui::SetNextWindowPos(corner, ImGuiCond_Always, ImVec2{ 1.0f, 0.0f }); // 右上に右寄せ配置
+		ImGui::SetNextWindowBgAlpha(0.35f);
+		constexpr ImGuiWindowFlags flags{
+			ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize
+			| ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing
+			| ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs };
+		if (ImGui::Begin("##StatUnit", nullptr, flags))
+		{
+			// しきい値で色分け(UE風): 60fps以上=緑, 30-60=黄, それ未満=赤。
+			const auto colorFor = [](float milliseconds) -> ImVec4
+			{
+				if (milliseconds < 16.7f) { return ImVec4{ 0.4f, 1.0f, 0.4f, 1.0f }; }
+				if (milliseconds < 33.4f) { return ImVec4{ 1.0f, 0.9f, 0.3f, 1.0f }; }
+				return ImVec4{ 1.0f, 0.4f, 0.4f, 1.0f };
+			};
+			ImGui::TextColored(colorFor(frameMs), "Frame: %6.2f ms  (%5.1f FPS)", frameMs, fps);
+			ImGui::TextColored(colorFor(static_cast<float>(gpuMs)), "GPU:   %6.2f ms  (sum of passes)", gpuMs);
+		}
+		ImGui::End();
+	}
+
 	// @TODO Remove: コンソール検証用のデモCVar/コマンド。
 	// Uiモジュールの.cppに静的定義 → whole-archiveにより登録が保持されるかの検証も兼ねる。
 	zen::CVarFloat g_cvarClearR{ u8"ui.clearColor.r", 0.39f, u8"背景クリア色 R", zen::CVarFlags::None };
 	zen::CVarFloat g_cvarClearG{ u8"ui.clearColor.g", 0.58f, u8"背景クリア色 G" };
 	zen::CVarFloat g_cvarClearB{ u8"ui.clearColor.b", 0.93f, u8"背景クリア色 B" };
 	zen::CVarBool g_cvarShowDemo{ u8"ui.showImGuiDemo", false, u8"ImGuiデモウィンドウを表示" };
+	zen::CVarBool g_cvarStatUnit{ u8"stat.unit", true, u8"フレーム時間/FPS/GPUのオーバーレイ表示(UEのstat unit相当)" };
 
-	bool g_consoleOpen{ true };
+	bool g_consoleOpen{ false };
 	zen::ConsoleCommand g_cmdToggleConsole{ u8"console.toggle", u8"コンソールの表示/非表示",
 		[](std::span<const zen::StringView>) { g_consoleOpen = !g_consoleOpen; } };
 }
@@ -154,17 +93,7 @@ namespace zen
 	{
 	}
 
-	UiRenderer::~UiRenderer()
-	{
-		// スワップチェーンより先にリスナーを外す(破棄後の通知防止)。
-		for (const auto& [window, swapChain] : _windowToViewport)
-		{
-			if (PlatformBaseWindow* platformWindow{ window->GetPlatformWindow() })
-			{
-				platformWindow->SetEventListener(nullptr);
-			}
-		}
-	}
+	UiRenderer::~UiRenderer() = default;
 
 	void UiRenderer::OnWindowResized(PlatformBaseWindow& window, uint32_t newWidth, uint32_t newHeight)
 	{
@@ -181,74 +110,6 @@ namespace zen
 				swapChain->Resize(newWidth, newHeight);
 			}
 			return;
-		}
-	}
-
-	void UiRenderer::OnMouseMove(PlatformBaseWindow& /*window*/, float x, float y)
-	{
-		if (ImGui::GetCurrentContext())
-		{
-			ImGui::GetIO().AddMousePosEvent(x, y);
-		}
-	}
-
-	void UiRenderer::OnMouseButton(PlatformBaseWindow& /*window*/, MouseButton button, bool pressed)
-	{
-		if (ImGui::GetCurrentContext())
-		{
-			ImGui::GetIO().AddMouseButtonEvent(ToImGuiMouseButton(button), pressed);
-		}
-	}
-
-	void UiRenderer::OnMouseWheel(PlatformBaseWindow& /*window*/, float deltaX, float deltaY)
-	{
-		if (ImGui::GetCurrentContext())
-		{
-			ImGui::GetIO().AddMouseWheelEvent(deltaX, deltaY);
-		}
-	}
-
-	void UiRenderer::OnKey(PlatformBaseWindow& /*window*/, Key key, bool pressed)
-	{
-		if (!ImGui::GetCurrentContext())
-		{
-			return;
-		}
-		ImGuiIO& io{ ImGui::GetIO() };
-		// 修飾キーは集約Modも更新する(ショートカット判定用)。
-		if (const ImGuiKey mod{ ToImGuiMod(key) }; mod != ImGuiMod_None)
-		{
-			io.AddKeyEvent(mod, pressed);
-		}
-		if (const ImGuiKey imguiKey{ ToImGuiKey(key) }; imguiKey != ImGuiKey_None)
-		{
-			io.AddKeyEvent(imguiKey, pressed);
-		}
-	}
-
-	void UiRenderer::OnChar(PlatformBaseWindow& /*window*/, uint32_t codepoint)
-	{
-		if (ImGui::GetCurrentContext())
-		{
-			ImGui::GetIO().AddInputCharacter(codepoint);
-		}
-	}
-
-	void UiRenderer::OnFocusChanged(PlatformBaseWindow& /*window*/, bool focused)
-	{
-		if (ImGui::GetCurrentContext())
-		{
-			ImGui::GetIO().AddFocusEvent(focused);
-		}
-	}
-
-	void UiRenderer::OnDpiChanged(PlatformBaseWindow& /*window*/, float dpiScale)
-	{
-		// 動的フォント(1.92)はFontScaleDpiの変更で再ラスタライズされるため、モニタ間移動でも
-		// 文字は鮮明なまま追従する。スタイルのサイズ系(余白等)のライブ再スケールは未対応。
-		if (ImGui::GetCurrentContext())
-		{
-			ImGui::GetStyle().FontScaleDpi = dpiScale;
 		}
 	}
 
@@ -270,9 +131,6 @@ namespace zen
 		};
 
 		_windowToViewport.emplace(&window, _device->CreateSwapChain(swapChainDesc));
-
-		// ウィンドウのリサイズにスワップチェーンを追従させる(OnWindowResized)。
-		platformWindow->SetEventListener(this);
 
 		// 最初のウィンドウでImGuiを初期化する。
 		// @TODO: 複数ウィンドウ対応(マルチビューポート)。
@@ -307,6 +165,10 @@ namespace zen
 
 		// ImGuiのUIを構築する(表示サイズはバックバッファ=物理ピクセル)。
 		_imgui->NewFrame(backBufferDesc.width, backBufferDesc.height);
+		if (g_cvarStatUnit.Get())
+		{
+			DrawStatUnitOverlay(*_profiler);
+		}
 		if (g_cvarShowDemo.Get())
 		{
 			ImGui::ShowDemoWindow();

@@ -1,4 +1,6 @@
 #pragma once
+#include <ZnCore/Misc/EnumBitFlags.h>
+#include <compare>
 #include <cstdint>
 
 namespace zen
@@ -73,4 +75,37 @@ namespace zen
 
 		Count
 	};
+
+	/** 修飾キーの集合(左右は区別しない。ショートカット判定用)。 */
+	enum class KeyModifier : uint8_t
+	{
+		None = 0,
+		Ctrl = 1 << 0,
+		Shift = 1 << 1,
+		Alt = 1 << 2,
+		Super = 1 << 3,
+	};
+	ZEN_IMPLEMENT_FLAG_OPERATORS(KeyModifier)
+
+	/** キー + 修飾の組。キーバインド(ショートカット)の左辺。 */
+	struct InputChord final
+	{
+		Key key{ Key::Unknown };
+		KeyModifier modifiers{ KeyModifier::None };
+
+		auto operator<=>(const InputChord&) const = default;
+	};
+
+	/** Keyが修飾キーなら対応するKeyModifierを返す(そうでなければNone)。 */
+	[[nodiscard]] constexpr KeyModifier ToKeyModifier(Key key) noexcept
+	{
+		switch (key)
+		{
+		case Key::LeftCtrl: case Key::RightCtrl: return KeyModifier::Ctrl;
+		case Key::LeftShift: case Key::RightShift: return KeyModifier::Shift;
+		case Key::LeftAlt: case Key::RightAlt: return KeyModifier::Alt;
+		case Key::LeftSuper: case Key::RightSuper: return KeyModifier::Super;
+		default: return KeyModifier::None;
+		}
+	}
 }

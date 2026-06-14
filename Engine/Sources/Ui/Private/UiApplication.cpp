@@ -1,8 +1,10 @@
 #include <ZnUi/UiApplication.h>
 #include <ZnUi/Widgets/UiWindow.h>
 #include <ZnUi/UiRenderer.h>
+#include <ZnUi/ImGuiInputBackend.h>
 #include <ZnAppCore/Window.h>
 #include <ZnAppCore/Application.h>
+#include <ZnAppCore/Input/InputRouter.h>
 #include <utility>
 
 namespace zen
@@ -14,6 +16,17 @@ namespace zen
 	{
 		UiApplication::Create(std::move(PlatformApplication::CreateApplication()));
 		_instance->_renderer = renderer;
+
+		// 入力層を構成する。window の listener は InputRouter にし、未消費イベントを
+		// ImGui入力バックエンド → レンダラ(リサイズ)の順でファンアウトする。
+		_instance->_imguiInput = std::make_unique<ImGuiInputBackend>();
+		_instance->_inputRouter = std::make_unique<InputRouter>();
+		_instance->_inputRouter->AddListener(_instance->_imguiInput.get());
+		_instance->_inputRouter->AddListener(renderer.get());
+
+		// 既定キーバインド: @(JIS)/`(US) = Esc下の物理キー(VK_OEM_3 → GraveAccent)でコンソール開閉。
+		_instance->_inputRouter->Shortcuts().Bind(
+			InputChord{ Key::GraveAccent, KeyModifier::None }, u8"console.toggle");
 	}
 
 	void UiApplication::Shutdown()
@@ -55,7 +68,16 @@ namespace zen
 	}
 
 	UiApplication::~UiApplication()
-	{}
+	{
+		// InputRouter破棄前に、各ウィンドウのリスナー参照を外す(破棄後の通知防止)。
+		for (const std::shared_ptr<UiWindow>& window : _windows)
+		{
+			if (PlatformBaseWindow* platformWindow{ window->GetPlatformWindow() })
+			{
+				platformWindow->SetEventListener(nullptr);
+			}
+		}
+	}
 
 	std::shared_ptr<PlatformBaseWindow> UiApplication::MakeWindow(std::shared_ptr<UiWindow> uiWindow)
 	{
@@ -68,6 +90,9 @@ namespace zen
 
 		std::shared_ptr<PlatformBaseWindow> platformWindow = _platformApp->MakeWindow(windowCreateInfo);
 		uiWindow->SetPlatformWindow(platformWindow);
+
+		// 入力イベントは InputRouter が受ける(ショートカット解決 → ファンアウト)。
+		platformWindow->SetEventListener(_inputRouter.get());
 
 		return platformWindow;
 	}
