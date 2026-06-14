@@ -1,6 +1,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
 #include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Strings/String.h>
 #include <cstdio>
 #include <fstream>
 #include <string>
@@ -19,62 +20,69 @@ namespace zen
 {
 	namespace
 	{
-		void AppendEscaped(std::string& out, const char* text)
+		// 整数→String(char8_t)。std::to_stringはchar列なのでビュー経由で橋渡しする。
+		template<typename T>
+		[[nodiscard]] String ToStr(T value)
+		{
+			return String{ AsUtf8(std::to_string(value).c_str()) };
+		}
+
+		void AppendEscaped(String& out, const char8_t* text)
 		{
 			if (!text)
 			{
 				return;
 			}
-			for (const char* p{ text }; *p; ++p)
+			for (const char8_t* p{ text }; *p; ++p)
 			{
 				switch (*p)
 				{
-				case '"': out += "\\\""; break;
-				case '\\': out += "\\\\"; break;
-				case '\n': out += "\\n"; break;
-				case '\t': out += "\\t"; break;
+				case u8'"': out += u8"\\\""; break;
+				case u8'\\': out += u8"\\\\"; break;
+				case u8'\n': out += u8"\\n"; break;
+				case u8'\t': out += u8"\\t"; break;
 				default: out += *p; break;
 				}
 			}
 		}
 
-		[[nodiscard]] std::string AccessToString(rhi::PipelineAccess access)
+		[[nodiscard]] String AccessToString(rhi::PipelineAccess access)
 		{
 			if (access == rhi::PipelineAccess::Undefined)
 			{
-				return "Undefined";
+				return String{ u8"Undefined" };
 			}
 
 			struct FlagName final
 			{
 				rhi::PipelineAccess flag;
-				const char* name;
+				const char8_t* name;
 			};
 			static constexpr FlagName flagNames[]
 			{
-				{ rhi::PipelineAccess::Present, "Present" },
-				{ rhi::PipelineAccess::SrvCompute, "SrvCompute" },
-				{ rhi::PipelineAccess::SrvPixel, "SrvPixel" },
-				{ rhi::PipelineAccess::SrvNonPixel, "SrvNonPixel" },
-				{ rhi::PipelineAccess::CopySrc, "CopySrc" },
-				{ rhi::PipelineAccess::DsvRead, "DsvRead" },
-				{ rhi::PipelineAccess::IndexRead, "IndexRead" },
-				{ rhi::PipelineAccess::IndirectArgs, "IndirectArgs" },
-				{ rhi::PipelineAccess::Rtv, "Rtv" },
-				{ rhi::PipelineAccess::CopyDst, "CopyDst" },
-				{ rhi::PipelineAccess::DsvWrite, "DsvWrite" },
-				{ rhi::PipelineAccess::UavCompute, "UavCompute" },
-				{ rhi::PipelineAccess::UavGraphics, "UavGraphics" },
+				{ rhi::PipelineAccess::Present, u8"Present" },
+				{ rhi::PipelineAccess::SrvCompute, u8"SrvCompute" },
+				{ rhi::PipelineAccess::SrvPixel, u8"SrvPixel" },
+				{ rhi::PipelineAccess::SrvNonPixel, u8"SrvNonPixel" },
+				{ rhi::PipelineAccess::CopySrc, u8"CopySrc" },
+				{ rhi::PipelineAccess::DsvRead, u8"DsvRead" },
+				{ rhi::PipelineAccess::IndexRead, u8"IndexRead" },
+				{ rhi::PipelineAccess::IndirectArgs, u8"IndirectArgs" },
+				{ rhi::PipelineAccess::Rtv, u8"Rtv" },
+				{ rhi::PipelineAccess::CopyDst, u8"CopyDst" },
+				{ rhi::PipelineAccess::DsvWrite, u8"DsvWrite" },
+				{ rhi::PipelineAccess::UavCompute, u8"UavCompute" },
+				{ rhi::PipelineAccess::UavGraphics, u8"UavGraphics" },
 			};
 
-			std::string result{};
+			String result{};
 			for (const FlagName& flagName : flagNames)
 			{
 				if (EnumContainsFlags(access, flagName.flag))
 				{
 					if (!result.empty())
 					{
-						result += '|';
+						result += u8'|';
 					}
 					result += flagName.name;
 				}
@@ -82,67 +90,67 @@ namespace zen
 			return result;
 		}
 
-		[[nodiscard]] const char* QueueToString(rhi::CommandQueueType queue)
+		[[nodiscard]] const char8_t* QueueToString(rhi::CommandQueueType queue)
 		{
 			switch (queue)
 			{
-			case rhi::CommandQueueType::Compute: return "Compute";
-			case rhi::CommandQueueType::Copy: return "Copy";
+			case rhi::CommandQueueType::Compute: return u8"Compute";
+			case rhi::CommandQueueType::Copy: return u8"Copy";
 			case rhi::CommandQueueType::Graphics:
-			default: return "Graphics";
+			default: return u8"Graphics";
 			}
 		}
 
-		[[nodiscard]] const char* PassTypeToString(RGPassType type)
+		[[nodiscard]] const char8_t* PassTypeToString(RGPassType type)
 		{
 			switch (type)
 			{
-			case RGPassType::Compute: return "Compute";
-			case RGPassType::Copy: return "Copy";
+			case RGPassType::Compute: return u8"Compute";
+			case RGPassType::Copy: return u8"Copy";
 			case RGPassType::Raster:
-			default: return "Raster";
+			default: return u8"Raster";
 			}
 		}
 
-		[[nodiscard]] const char* FormatToString(rhi::TextureFormat format)
+		[[nodiscard]] const char8_t* FormatToString(rhi::TextureFormat format)
 		{
-			static constexpr const char* names[]
+			static constexpr const char8_t* names[]
 			{
-				"Undefined",
-				"R8_Unorm", "R8_Uint", "R8_Sint",
-				"R16_Uint", "R16_Sint", "R16_Float",
-				"R8G8_Unorm", "R8G8_Uint",
-				"R32_Uint", "R32_Sint", "R32_Float",
-				"R16G16_Uint", "R16G16_Sint", "R16G16_Float",
-				"R8G8B8A8_Unorm", "R8G8B8A8_Uint", "R8G8B8A8_Snorm",
-				"B8G8R8A8_Unorm",
-				"R9G9B9E5_Ufloat",
-				"R10G10B10A2_Unorm", "R11G11B10_Float",
-				"R16G16B16A16_Float",
-				"R32G32_Uint", "R32G32_Float", "R32G32B32A32_Float",
-				"D16_Unorm", "D32_Float", "D32_Float_S8_Uint",
-				"Bc1Rgba_Unorm", "Bc2Rgba_Unorm", "Bc3Rgba_Unorm",
-				"Bc4R_Unorm", "Bc5Rg_Unorm", "Bc6HRgb_Float", "Bc7Rgba_Unorm",
+				u8"Undefined",
+				u8"R8_Unorm", u8"R8_Uint", u8"R8_Sint",
+				u8"R16_Uint", u8"R16_Sint", u8"R16_Float",
+				u8"R8G8_Unorm", u8"R8G8_Uint",
+				u8"R32_Uint", u8"R32_Sint", u8"R32_Float",
+				u8"R16G16_Uint", u8"R16G16_Sint", u8"R16G16_Float",
+				u8"R8G8B8A8_Unorm", u8"R8G8B8A8_Uint", u8"R8G8B8A8_Snorm",
+				u8"B8G8R8A8_Unorm",
+				u8"R9G9B9E5_Ufloat",
+				u8"R10G10B10A2_Unorm", u8"R11G11B10_Float",
+				u8"R16G16B16A16_Float",
+				u8"R32G32_Uint", u8"R32G32_Float", u8"R32G32B32A32_Float",
+				u8"D16_Unorm", u8"D32_Float", u8"D32_Float_S8_Uint",
+				u8"Bc1Rgba_Unorm", u8"Bc2Rgba_Unorm", u8"Bc3Rgba_Unorm",
+				u8"Bc4R_Unorm", u8"Bc5Rg_Unorm", u8"Bc6HRgb_Float", u8"Bc7Rgba_Unorm",
 			};
 			static_assert(std::size(names) == static_cast<size_t>(rhi::TextureFormat::Count), "TextureFormat name table mismatch");
 			return names[static_cast<size_t>(format)];
 		}
 	}
 
-	bool RenderGraph::ExportJson(const char* filePath) const
+	bool RenderGraph::ExportJson(const char8_t* filePath) const
 	{
 		ZEN_EXPECTS(_compiled);
 
-		std::string json{};
+		String json{};
 		json.reserve(64 * 1024);
 
-		const auto passId = [](size_t index) { return "P" + std::to_string(index); };
-		const auto textureId = [](size_t index) { return "T" + std::to_string(index); };
-		const auto bufferId = [](size_t index) { return "B" + std::to_string(index); };
-		const auto batchId = [](size_t index) { return "batch" + std::to_string(index); };
+		const auto passId = [](size_t index) { return String{ u8"P" } + ToStr(index); };
+		const auto textureId = [](size_t index) { return String{ u8"T" } + ToStr(index); };
+		const auto bufferId = [](size_t index) { return String{ u8"B" } + ToStr(index); };
+		const auto batchId = [](size_t index) { return String{ u8"batch" } + ToStr(index); };
 
 		// 物理テクスチャハンドル → リソースID(バリアの解決用)。
-		const auto findTextureIdByPhysical = [&](rhi::TextureHandle physical) -> std::string
+		const auto findTextureIdByPhysical = [&](rhi::TextureHandle physical) -> String
 		{
 			for (size_t i{ 0 }; i < _textures.size(); ++i)
 			{
@@ -151,165 +159,165 @@ namespace zen
 					return textureId(i);
 				}
 			}
-			return "unknown";
+			return String{ u8"unknown" };
 		};
 
-		json += "{\n\"version\": 1,\n";
+		json += u8"{\n\"version\": 1,\n";
 
 		//------------------------------------------------------------------
 		// passes
 		//------------------------------------------------------------------
-		json += "\"passes\": [\n";
+		json += u8"\"passes\": [\n";
 		for (size_t i{ 0 }; i < _passes.size(); ++i)
 		{
 			const RenderGraphPass& pass{ *_passes[i] };
-			json += "  {\"id\": \"" + passId(i) + "\", \"name\": \"";
+			json += String{ u8"  {\"id\": \"" } + passId(i) + u8"\", \"name\": \"";
 			AppendEscaped(json, pass._name);
-			json += "\", \"type\": \"";
+			json += u8"\", \"type\": \"";
 			json += PassTypeToString(pass._type);
-			json += "\", \"queue\": \"";
-			json += pass._asyncCompute ? "Compute" : "Graphics";
-			json += "\", \"async\": ";
-			json += pass._asyncCompute ? "true" : "false";
-			json += ", \"culled\": ";
-			json += pass._culled ? "true" : "false";
+			json += u8"\", \"queue\": \"";
+			json += pass._asyncCompute ? u8"Compute" : u8"Graphics";
+			json += u8"\", \"async\": ";
+			json += pass._asyncCompute ? u8"true" : u8"false";
+			json += u8", \"culled\": ";
+			json += pass._culled ? u8"true" : u8"false";
 			if (pass._batchIndex != InvalidIndex16)
 			{
-				json += ", \"batch\": \"" + batchId(pass._batchIndex) + "\"";
+				json += String{ u8", \"batch\": \"" } + batchId(pass._batchIndex) + u8"\"";
 			}
-			json += "}";
-			json += (i + 1 < _passes.size()) ? ",\n" : "\n";
+			json += u8"}";
+			json += (i + 1 < _passes.size()) ? u8",\n" : u8"\n";
 		}
-		json += "],\n";
+		json += u8"],\n";
 
 		//------------------------------------------------------------------
 		// resources
 		//------------------------------------------------------------------
-		json += "\"resources\": [\n";
+		json += u8"\"resources\": [\n";
 		{
 			const size_t total{ _textures.size() + _buffers.size() };
 			size_t written{ 0 };
 			for (size_t i{ 0 }; i < _textures.size(); ++i)
 			{
 				const TextureRecord& record{ _textures[i] };
-				json += "  {\"id\": \"" + textureId(i) + "\", \"name\": \"";
+				json += String{ u8"  {\"id\": \"" } + textureId(i) + u8"\", \"name\": \"";
 				AppendEscaped(json, record.name);
-				json += "\", \"kind\": \"texture\", \"imported\": ";
-				json += record.imported ? "true" : "false";
-				json += ", \"format\": \"";
+				json += u8"\", \"kind\": \"texture\", \"imported\": ";
+				json += record.imported ? u8"true" : u8"false";
+				json += u8", \"format\": \"";
 				json += FormatToString(record.desc.format);
-				json += "\", \"width\": " + std::to_string(record.desc.width);
-				json += ", \"height\": " + std::to_string(record.desc.height);
-				json += "}";
-				json += (++written < total) ? ",\n" : "\n";
+				json += String{ u8"\", \"width\": " } + ToStr(record.desc.width);
+				json += String{ u8", \"height\": " } + ToStr(record.desc.height);
+				json += u8"}";
+				json += (++written < total) ? u8",\n" : u8"\n";
 			}
 			for (size_t i{ 0 }; i < _buffers.size(); ++i)
 			{
 				const BufferRecord& record{ _buffers[i] };
-				json += "  {\"id\": \"" + bufferId(i) + "\", \"name\": \"";
+				json += String{ u8"  {\"id\": \"" } + bufferId(i) + u8"\", \"name\": \"";
 				AppendEscaped(json, record.name);
-				json += "\", \"kind\": \"buffer\", \"imported\": ";
-				json += record.imported ? "true" : "false";
-				json += ", \"sizeInBytes\": " + std::to_string(record.desc.sizeInBytes);
-				json += "}";
-				json += (++written < total) ? ",\n" : "\n";
+				json += u8"\", \"kind\": \"buffer\", \"imported\": ";
+				json += record.imported ? u8"true" : u8"false";
+				json += String{ u8", \"sizeInBytes\": " } + ToStr(record.desc.sizeInBytes);
+				json += u8"}";
+				json += (++written < total) ? u8",\n" : u8"\n";
 			}
 		}
-		json += "],\n";
+		json += u8"],\n";
 
 		//------------------------------------------------------------------
 		// edges (ResourceGraph: 書き込み = パス→リソース版、読み取り = リソース版→パス)
 		//------------------------------------------------------------------
-		json += "\"edges\": [\n";
+		json += u8"\"edges\": [\n";
 		{
-			std::vector<std::string> edges{};
+			std::vector<String> edges{};
 			for (size_t i{ 0 }; i < _passes.size(); ++i)
 			{
 				const RenderGraphPass& pass{ *_passes[i] };
 				for (const RenderGraphPass::TextureAccess& access : pass._textureAccesses)
 				{
-					std::string edge{ "  {" };
+					String edge{ u8"  {" };
 					if (access.write)
 					{
-						edge += "\"from\": \"" + passId(i) + "\", \"to\": \"" + textureId(access.handle.index) + "\", \"kind\": \"write\"";
+						edge += String{ u8"\"from\": \"" } + passId(i) + u8"\", \"to\": \"" + textureId(access.handle.index) + u8"\", \"kind\": \"write\"";
 					}
 					else
 					{
-						edge += "\"from\": \"" + textureId(access.handle.index) + "\", \"to\": \"" + passId(i) + "\", \"kind\": \"read\"";
+						edge += String{ u8"\"from\": \"" } + textureId(access.handle.index) + u8"\", \"to\": \"" + passId(i) + u8"\", \"kind\": \"read\"";
 					}
-					edge += ", \"version\": " + std::to_string(access.handle.version);
-					edge += ", \"access\": \"" + AccessToString(access.access) + "\"}";
+					edge += String{ u8", \"version\": " } + ToStr(access.handle.version);
+					edge += String{ u8", \"access\": \"" } + AccessToString(access.access) + u8"\"}";
 					edges.push_back(std::move(edge));
 				}
 				for (const RenderGraphPass::BufferAccess& access : pass._bufferAccesses)
 				{
-					std::string edge{ "  {" };
+					String edge{ u8"  {" };
 					if (access.write)
 					{
-						edge += "\"from\": \"" + passId(i) + "\", \"to\": \"" + bufferId(access.handle.index) + "\", \"kind\": \"write\"";
+						edge += String{ u8"\"from\": \"" } + passId(i) + u8"\", \"to\": \"" + bufferId(access.handle.index) + u8"\", \"kind\": \"write\"";
 					}
 					else
 					{
-						edge += "\"from\": \"" + bufferId(access.handle.index) + "\", \"to\": \"" + passId(i) + "\", \"kind\": \"read\"";
+						edge += String{ u8"\"from\": \"" } + bufferId(access.handle.index) + u8"\", \"to\": \"" + passId(i) + u8"\", \"kind\": \"read\"";
 					}
-					edge += ", \"version\": " + std::to_string(access.handle.version);
-					edge += ", \"access\": \"" + AccessToString(access.access) + "\"}";
+					edge += String{ u8", \"version\": " } + ToStr(access.handle.version);
+					edge += String{ u8", \"access\": \"" } + AccessToString(access.access) + u8"\"}";
 					edges.push_back(std::move(edge));
 				}
 			}
 			for (size_t i{ 0 }; i < edges.size(); ++i)
 			{
 				json += edges[i];
-				json += (i + 1 < edges.size()) ? ",\n" : "\n";
+				json += (i + 1 < edges.size()) ? u8",\n" : u8"\n";
 			}
 		}
-		json += "],\n";
+		json += u8"],\n";
 
 		//------------------------------------------------------------------
 		// barriers
 		//------------------------------------------------------------------
-		json += "\"barriers\": [\n";
+		json += u8"\"barriers\": [\n";
 		{
-			std::vector<std::string> entries{};
+			std::vector<String> entries{};
 
-			const auto textureBarrierJson = [&](const rhi::TextureBarrier& barrier, const char* split)
+			const auto textureBarrierJson = [&](const rhi::TextureBarrier& barrier, const char8_t* split)
 			{
-				std::string text{ "{\"resource\": \"" + findTextureIdByPhysical(barrier.texture) + "\"" };
-				text += ", \"before\": \"" + AccessToString(barrier.before) + "\"";
-				text += ", \"after\": \"" + AccessToString(barrier.after) + "\"";
-				text += ", \"discard\": ";
-				text += (barrier.discard || barrier.before == rhi::PipelineAccess::Undefined) ? "true" : "false";
-				text += ", \"split\": \"";
+				String text{ String{ u8"{\"resource\": \"" } + findTextureIdByPhysical(barrier.texture) + u8"\"" };
+				text += String{ u8", \"before\": \"" } + AccessToString(barrier.before) + u8"\"";
+				text += String{ u8", \"after\": \"" } + AccessToString(barrier.after) + u8"\"";
+				text += u8", \"discard\": ";
+				text += (barrier.discard || barrier.before == rhi::PipelineAccess::Undefined) ? u8"true" : u8"false";
+				text += u8", \"split\": \"";
 				text += split;
-				text += "\"}";
+				text += u8"\"}";
 				return text;
 			};
 
-			const auto buildBarrierEntry = [&](const std::string& scopeFields, const RenderGraphPass* pass,
+			const auto buildBarrierEntry = [&](const String& scopeFields, const RenderGraphPass* pass,
 				const std::pmr::vector<rhi::TextureBarrier>* handoffTextures,
 				const rhi::GlobalBarrier* handoffGlobal)
 			{
-				std::vector<std::string> textures{};
+				std::vector<String> textures{};
 				if (pass)
 				{
 					for (const rhi::TextureBarrier& barrier : pass->_splitEndTextureBarriers)
 					{
-						textures.push_back(textureBarrierJson(barrier, "end"));
+						textures.push_back(textureBarrierJson(barrier, u8"end"));
 					}
 					for (const rhi::TextureBarrier& barrier : pass->_compiledTextureBarriers)
 					{
-						textures.push_back(textureBarrierJson(barrier, "none"));
+						textures.push_back(textureBarrierJson(barrier, u8"none"));
 					}
 					for (const rhi::TextureBarrier& barrier : pass->_splitBeginTextureBarriers)
 					{
-						textures.push_back(textureBarrierJson(barrier, "begin"));
+						textures.push_back(textureBarrierJson(barrier, u8"begin"));
 					}
 				}
 				if (handoffTextures)
 				{
 					for (const rhi::TextureBarrier& barrier : *handoffTextures)
 					{
-						textures.push_back(textureBarrierJson(barrier, "none"));
+						textures.push_back(textureBarrierJson(barrier, u8"none"));
 					}
 				}
 
@@ -328,25 +336,25 @@ namespace zen
 					return;
 				}
 
-				std::string entry{ "  {" + scopeFields + ", \"textures\": [" };
+				String entry{ String{ u8"  {" } + scopeFields + u8", \"textures\": [" };
 				for (size_t i{ 0 }; i < textures.size(); ++i)
 				{
 					entry += textures[i];
 					if (i + 1 < textures.size())
 					{
-						entry += ", ";
+						entry += u8", ";
 					}
 				}
-				entry += "], \"global\": ";
+				entry += u8"], \"global\": ";
 				if (global)
 				{
-					entry += "{\"before\": \"" + AccessToString(global->before) + "\", \"after\": \"" + AccessToString(global->after) + "\"}";
+					entry += String{ u8"{\"before\": \"" } + AccessToString(global->before) + u8"\", \"after\": \"" + AccessToString(global->after) + u8"\"}";
 				}
 				else
 				{
-					entry += "null";
+					entry += u8"null";
 				}
-				entry += "}";
+				entry += u8"}";
 				entries.push_back(std::move(entry));
 			};
 
@@ -354,46 +362,46 @@ namespace zen
 			{
 				if (!_passes[i]->_culled)
 				{
-					buildBarrierEntry("\"scope\": \"pass\", \"pass\": \"" + passId(i) + "\"", _passes[i], nullptr, nullptr);
+					buildBarrierEntry(String{ u8"\"scope\": \"pass\", \"pass\": \"" } + passId(i) + u8"\"", _passes[i], nullptr, nullptr);
 				}
 			}
 			for (size_t i{ 0 }; i < _batches.size(); ++i)
 			{
 				const Batch& batch{ _batches[i] };
-				buildBarrierEntry("\"scope\": \"handoff\", \"batch\": \"" + batchId(i) + "\"", nullptr,
+				buildBarrierEntry(String{ u8"\"scope\": \"handoff\", \"batch\": \"" } + batchId(i) + u8"\"", nullptr,
 					&batch.handoffTextureBarriers,
 					batch.hasHandoffGlobalBarrier ? &batch.handoffGlobalBarrier : nullptr);
 			}
-			buildBarrierEntry("\"scope\": \"epilogue\"", nullptr,
+			buildBarrierEntry(String{ u8"\"scope\": \"epilogue\"" }, nullptr,
 				&_epilogueTextureBarriers,
 				_hasEpilogueGlobalBarrier ? &_epilogueGlobalBarrier : nullptr);
 
 			for (size_t i{ 0 }; i < entries.size(); ++i)
 			{
 				json += entries[i];
-				json += (i + 1 < entries.size()) ? ",\n" : "\n";
+				json += (i + 1 < entries.size()) ? u8",\n" : u8"\n";
 			}
 		}
-		json += "],\n";
+		json += u8"],\n";
 
 		//------------------------------------------------------------------
 		// lifetimes
 		//------------------------------------------------------------------
-		json += "\"lifetimes\": [\n";
+		json += u8"\"lifetimes\": [\n";
 		{
-			std::vector<std::string> entries{};
-			const auto addLifetime = [&](const std::string& resourceId, const ResourceTrackingState& state, bool transient)
+			std::vector<String> entries{};
+			const auto addLifetime = [&](const String& resourceId, const ResourceTrackingState& state, bool transient)
 			{
 				if (state.firstUsePassIndex == InvalidIndex16)
 				{
 					return;
 				}
-				std::string entry{ "  {\"resource\": \"" + resourceId + "\"" };
-				entry += ", \"firstUsePass\": \"" + passId(state.firstUsePassIndex) + "\"";
-				entry += ", \"lastUsePass\": \"" + passId(state.lastUsePassIndex) + "\"";
-				entry += ", \"transient\": ";
-				entry += transient ? "true" : "false";
-				entry += "}";
+				String entry{ String{ u8"  {\"resource\": \"" } + resourceId + u8"\"" };
+				entry += String{ u8", \"firstUsePass\": \"" } + passId(state.firstUsePassIndex) + u8"\"";
+				entry += String{ u8", \"lastUsePass\": \"" } + passId(state.lastUsePassIndex) + u8"\"";
+				entry += u8", \"transient\": ";
+				entry += transient ? u8"true" : u8"false";
+				entry += u8"}";
 				entries.push_back(std::move(entry));
 			};
 			for (size_t i{ 0 }; i < _textures.size(); ++i)
@@ -407,17 +415,17 @@ namespace zen
 			for (size_t i{ 0 }; i < entries.size(); ++i)
 			{
 				json += entries[i];
-				json += (i + 1 < entries.size()) ? ",\n" : "\n";
+				json += (i + 1 < entries.size()) ? u8",\n" : u8"\n";
 			}
 		}
-		json += "],\n";
+		json += u8"],\n";
 
 		//------------------------------------------------------------------
 		// aliases (同一ヒープ上の配置。範囲が重なるリソース同士はメモリをエイリアスしている)
 		//------------------------------------------------------------------
-		json += "\"aliases\": [\n";
+		json += u8"\"aliases\": [\n";
 		{
-			std::vector<std::string> entries{};
+			std::vector<String> entries{};
 			for (size_t i{ 0 }; i < _textures.size(); ++i)
 			{
 				const TextureRecord& record{ _textures[i] };
@@ -425,84 +433,84 @@ namespace zen
 				{
 					continue;
 				}
-				std::string entry{ "  {\"resource\": \"" + textureId(i) + "\"" };
-				entry += ", \"heap\": " + std::to_string(record.placement.heapIndex);
-				entry += ", \"offset\": " + std::to_string(record.placement.offsetInBytes);
-				entry += ", \"size\": " + std::to_string(record.placement.sizeInBytes);
-				entry += "}";
+				String entry{ String{ u8"  {\"resource\": \"" } + textureId(i) + u8"\"" };
+				entry += String{ u8", \"heap\": " } + ToStr(record.placement.heapIndex);
+				entry += String{ u8", \"offset\": " } + ToStr(record.placement.offsetInBytes);
+				entry += String{ u8", \"size\": " } + ToStr(record.placement.sizeInBytes);
+				entry += u8"}";
 				entries.push_back(std::move(entry));
 			}
 			for (size_t i{ 0 }; i < entries.size(); ++i)
 			{
 				json += entries[i];
-				json += (i + 1 < entries.size()) ? ",\n" : "\n";
+				json += (i + 1 < entries.size()) ? u8",\n" : u8"\n";
 			}
 		}
-		json += "],\n";
+		json += u8"],\n";
 
 		//------------------------------------------------------------------
 		// gpuTimings (MaxFramesInFlight前のフレームの計測値。パスとは表示名で対応付ける)
 		//------------------------------------------------------------------
 		if (_profiler)
 		{
-			json += "\"gpuTimings\": [\n";
+			json += u8"\"gpuTimings\": [\n";
 			const std::vector<RenderGraphProfiler::PassTiming>& timings{ _profiler->GetLatestTimings() };
 			for (size_t i{ 0 }; i < timings.size(); ++i)
 			{
 				char milliseconds[32];
 				std::snprintf(milliseconds, sizeof(milliseconds), "%.4f", timings[i].milliseconds);
-				json += "  {\"name\": \"";
+				json += u8"  {\"name\": \"";
 				AppendEscaped(json, timings[i].passName.c_str());
-				json += "\", \"queue\": \"";
+				json += u8"\", \"queue\": \"";
 				json += QueueToString(timings[i].queue);
-				json += "\", \"milliseconds\": ";
-				json += milliseconds;
-				json += "}";
-				json += (i + 1 < timings.size()) ? ",\n" : "\n";
+				json += u8"\", \"milliseconds\": ";
+				json += AsUtf8(milliseconds);
+				json += u8"}";
+				json += (i + 1 < timings.size()) ? u8",\n" : u8"\n";
 			}
-			json += "],\n";
+			json += u8"],\n";
 		}
 
 		//------------------------------------------------------------------
 		// queueSyncs
 		//------------------------------------------------------------------
-		json += "\"queueSyncs\": {\n  \"batches\": [\n";
+		json += u8"\"queueSyncs\": {\n  \"batches\": [\n";
 		for (size_t i{ 0 }; i < _batches.size(); ++i)
 		{
 			const Batch& batch{ _batches[i] };
-			json += "    {\"id\": \"" + batchId(i) + "\", \"queue\": \"";
+			json += String{ u8"    {\"id\": \"" } + batchId(i) + u8"\", \"queue\": \"";
 			json += QueueToString(batch.queue);
-			json += "\", \"passes\": [";
+			json += u8"\", \"passes\": [";
 			for (size_t p{ 0 }; p < batch.passIndices.size(); ++p)
 			{
-				json += "\"" + passId(batch.passIndices[p]) + "\"";
+				json += String{ u8"\"" } + passId(batch.passIndices[p]) + u8"\"";
 				if (p + 1 < batch.passIndices.size())
 				{
-					json += ", ";
+					json += u8", ";
 				}
 			}
-			json += "], \"waitsOn\": [";
+			json += u8"], \"waitsOn\": [";
 			for (size_t w{ 0 }; w < batch.waitBatches.size(); ++w)
 			{
-				json += "\"" + batchId(batch.waitBatches[w]) + "\"";
+				json += String{ u8"\"" } + batchId(batch.waitBatches[w]) + u8"\"";
 				if (w + 1 < batch.waitBatches.size())
 				{
-					json += ", ";
+					json += u8", ";
 				}
 			}
-			json += "]}";
-			json += (i + 1 < _batches.size()) ? ",\n" : "\n";
+			json += u8"]}";
+			json += (i + 1 < _batches.size()) ? u8",\n" : u8"\n";
 		}
-		json += "  ]\n}\n";
+		json += u8"  ]\n}\n";
 
-		json += "}\n";
+		json += u8"}\n";
 
-		std::ofstream file{ filePath, std::ios::binary };
+		std::ofstream file{ AsChar(filePath), std::ios::binary };
 		if (!file)
 		{
 			return false;
 		}
-		file.write(json.data(), static_cast<std::streamsize>(json.size()));
+		file.write(AsChar(json.data()), static_cast<std::streamsize>(json.size()));
 		return true;
 	}
 }

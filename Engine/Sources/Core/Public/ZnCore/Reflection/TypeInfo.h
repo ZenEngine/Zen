@@ -81,10 +81,10 @@ namespace zen
 	}
 
 	/** フィールド名/型名のハッシュ(FNV-1a)。シリアライズのタグにも使うため、リネームは別フィールド扱いになる。 */
-	[[nodiscard]] constexpr uint32_t HashReflectedName(const char* name) noexcept
+	[[nodiscard]] constexpr uint32_t HashReflectedName(const char8_t* name) noexcept
 	{
 		uint32_t hash{ 2166136261u };
-		for (const char* p{ name }; *p; ++p)
+		for (const char8_t* p{ name }; *p; ++p)
 		{
 			hash = (hash ^ static_cast<uint8_t>(*p)) * 16777619u;
 		}
@@ -101,7 +101,7 @@ namespace zen
 
 	struct ReflectedField final
 	{
-		const char* name{ nullptr };
+		const char8_t* name{ nullptr };
 		uint32_t fieldId{ 0 };
 		uint32_t offset{ 0 };
 		ReflectedKind kind{ ReflectedKind::None };
@@ -137,7 +137,7 @@ namespace zen
 	*/
 	struct ReflectedFunction final
 	{
-		const char* name{ nullptr };
+		const char8_t* name{ nullptr };
 		uint32_t functionId{ 0 };
 		ReflectedKind returnKind{ ReflectedKind::None }; // None = void
 		const TypeInfo* returnStructType{ nullptr };
@@ -153,7 +153,7 @@ namespace zen
 	class TypeInfo final
 	{
 	public:
-		TypeInfo(const char* name, uint32_t size, uint32_t alignment)
+		TypeInfo(const char8_t* name, uint32_t size, uint32_t alignment)
 			: _name{ name }
 			, _typeId{ HashReflectedName(name) }
 			, _size{ size }
@@ -161,7 +161,7 @@ namespace zen
 		{
 		}
 
-		[[nodiscard]] const char* GetName() const noexcept { return _name; }
+		[[nodiscard]] const char8_t* GetName() const noexcept { return _name; }
 		[[nodiscard]] uint32_t GetTypeId() const noexcept { return _typeId; }
 		[[nodiscard]] uint32_t GetSize() const noexcept { return _size; }
 		[[nodiscard]] uint32_t GetAlignment() const noexcept { return _alignment; }
@@ -238,7 +238,7 @@ namespace zen
 		}
 
 	private:
-		const char* _name;
+		const char8_t* _name;
 		uint32_t _typeId;
 		uint32_t _size;
 		uint32_t _alignment;
@@ -391,7 +391,7 @@ namespace zen
 
 		/** メンバ関数ポインタ型からシグネチャを展開してReflectedFunctionを構築する。 */
 		template<auto Method, typename Owner, typename Ret, typename... Params>
-		[[nodiscard]] ReflectedFunction MakeReflectedFunction(const char* name, Ret(Owner::*)(Params...))
+		[[nodiscard]] ReflectedFunction MakeReflectedFunction(const char8_t* name, Ret(Owner::*)(Params...))
 		{
 			ReflectedFunction function{};
 			function.name = name;
@@ -408,7 +408,7 @@ namespace zen
 		}
 
 		template<auto Method, typename Owner, typename Ret, typename... Params>
-		[[nodiscard]] ReflectedFunction MakeReflectedFunction(const char* name, Ret(Owner::*)(Params...) const)
+		[[nodiscard]] ReflectedFunction MakeReflectedFunction(const char8_t* name, Ret(Owner::*)(Params...) const)
 		{
 			ReflectedFunction function{};
 			function.name = name;
@@ -428,7 +428,7 @@ namespace zen
 	class TypeInfoBuilder final
 	{
 	public:
-		TypeInfoBuilder(const char* name, uint32_t size, uint32_t alignment)
+		TypeInfoBuilder(const char8_t* name, uint32_t size, uint32_t alignment)
 			: _info{ name, size, alignment }
 		{
 		}
@@ -457,13 +457,13 @@ namespace zen
 
 		/** メンバ関数を登録する。シグネチャはコンパイラが推論し、型消去インボーカが生成される。 */
 		template<auto Method>
-		void AddFunction(const char* name)
+		void AddFunction(const char8_t* name)
 		{
 			_info.AddFunction(reflection_detail::MakeReflectedFunction<Method>(name, Method));
 		}
 
 		template<typename T>
-		void AddField(const char* name, uint32_t offset, T* typeTag, ReflectedFieldFlags flags = ReflectedFieldFlags::None)
+		void AddField(const char8_t* name, uint32_t offset, T* typeTag, ReflectedFieldFlags flags = ReflectedFieldFlags::None)
 		{
 			(void)typeTag;
 			ReflectedField field{};
@@ -542,6 +542,9 @@ namespace zen
 /** クラス/構造体の中に書く。StaticTypeInfo()を宣言する。 */
 #define ZEN_REFLECT_BODY() static const ::zen::TypeInfo& StaticTypeInfo()
 
+/** 識別子を文字列化し、UTF-8(char8_t)として扱う。リフレクション名はASCII識別子なのでreinterpretで安全。 */
+#define ZEN_REFLECT_U8(x) reinterpret_cast<const char8_t*>(#x)
+
 /** cppに書く。フィールド登録の開始。 */
 #define ZEN_BEGIN_REFLECT(Type) \
 	const ::zen::TypeInfo& Type::StaticTypeInfo() \
@@ -549,7 +552,7 @@ namespace zen
 		using ReflectedType = Type; \
 		static const ::zen::TypeInfo s_typeInfo{ []() \
 		{ \
-			::zen::TypeInfoBuilder builder{ #Type, sizeof(ReflectedType), alignof(ReflectedType) }; \
+			::zen::TypeInfoBuilder builder{ ZEN_REFLECT_U8(Type), sizeof(ReflectedType), alignof(ReflectedType) }; \
 			builder.SetOps<ReflectedType>();
 
 /** 基底型の登録(単一継承。基底がリフレクト済みの場合のみ有効になる)。 */
@@ -557,15 +560,15 @@ namespace zen
 			builder.TrySetSuper<BaseType>();
 
 #define ZEN_REFLECT_FIELD(FieldName) \
-			builder.AddField(#FieldName, static_cast<uint32_t>(offsetof(ReflectedType, FieldName)), \
+			builder.AddField(ZEN_REFLECT_U8(FieldName), static_cast<uint32_t>(offsetof(ReflectedType, FieldName)), \
 				static_cast<decltype(ReflectedType::FieldName)*>(nullptr));
 
 #define ZEN_REFLECT_FIELD_FLAGS(FieldName, Flags) \
-			builder.AddField(#FieldName, static_cast<uint32_t>(offsetof(ReflectedType, FieldName)), \
+			builder.AddField(ZEN_REFLECT_U8(FieldName), static_cast<uint32_t>(offsetof(ReflectedType, FieldName)), \
 				static_cast<decltype(ReflectedType::FieldName)*>(nullptr), (Flags));
 
 #define ZEN_REFLECT_FUNCTION(FunctionName) \
-			builder.AddFunction<&ReflectedType::FunctionName>(#FunctionName);
+			builder.AddFunction<&ReflectedType::FunctionName>(ZEN_REFLECT_U8(FunctionName));
 
 /** 終了+TypeRegistryへの静的登録。Typeは単一識別子であること(名前空間は外側で開く)。 */
 #define ZEN_END_REFLECT(Type) \

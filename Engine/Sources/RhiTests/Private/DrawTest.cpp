@@ -60,7 +60,7 @@ namespace zen::test
 			{ { -0.6f, -0.6f }, { 1, 0, 0, 1 } },
 			{ {  0.6f, -0.6f }, { 1, 0, 0, 1 } } };
 		const rhi::BufferHandle vb{ Device().CreateBuffer({ .sizeInBytes = sizeof(verts),
-			.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Upload, .debugName = "VB" }) };
+			.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Upload, .debugName = u8"VB" }) };
 		std::memcpy(Device().GetMappedAddress(vb), verts, sizeof(verts));
 
 		const rhi::TextureHandle target{ CreateColorTarget(kSize, kBlack, "VertexPull") };
@@ -103,10 +103,10 @@ namespace zen::test
 		const uint16_t indices[6]{ 0, 1, 2, 2, 1, 3 };
 
 		const rhi::BufferHandle vb{ Device().CreateBuffer({ .sizeInBytes = sizeof(verts),
-			.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Upload, .debugName = "IdxVB" }) };
+			.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Upload, .debugName = u8"IdxVB" }) };
 		std::memcpy(Device().GetMappedAddress(vb), verts, sizeof(verts));
 		const rhi::BufferHandle ib{ Device().CreateBuffer({ .sizeInBytes = sizeof(indices),
-			.usage = rhi::BufferUsage::Index | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Upload, .debugName = "IB" }) };
+			.usage = rhi::BufferUsage::Index | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Upload, .debugName = u8"IB" }) };
 		std::memcpy(Device().GetMappedAddress(ib), indices, sizeof(indices));
 
 		const rhi::TextureHandle target{ CreateColorTarget(kSize, kBlack, "Indexed") };
@@ -219,7 +219,7 @@ namespace zen::test
 		desc.blend[0] = { .blendEnable = true,
 			.srcColor = rhi::BlendFactor::SrcAlpha, .dstColor = rhi::BlendFactor::InvSrcAlpha, .colorOp = rhi::BlendOp::Add,
 			.srcAlpha = rhi::BlendFactor::One, .dstAlpha = rhi::BlendFactor::InvSrcAlpha, .alphaOp = rhi::BlendOp::Add, .writeMask = 0xF };
-		desc.debugName = "AlphaBlendPSO";
+		desc.debugName = u8"AlphaBlendPSO";
 		const rhi::PipelineHandle pso{ Device().CreateGraphicsPipeline(desc) };
 
 		SubmitAndWait(rhi::CommandQueueType::Graphics, [&](rhi::CommandContext& ctx)

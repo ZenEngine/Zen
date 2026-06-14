@@ -23,9 +23,9 @@ namespace zen::test
 		[[nodiscard]] rhi::BufferHandle MakeGpuBuffer(RhiTest& test, rhi::Device& device, const T& data, rhi::BufferUsage usage, const char* name)
 		{
 			const rhi::BufferHandle gpu{ device.CreateBuffer({ .sizeInBytes = sizeof(T),
-				.usage = usage | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::GpuOnly, .debugName = name }) };
+				.usage = usage | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::GpuOnly, .debugName = reinterpret_cast<const char8_t*>(name) }) };
 			const rhi::BufferHandle staging{ device.CreateBuffer({ .sizeInBytes = sizeof(T),
-				.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = "IndirectStaging" }) };
+				.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = u8"IndirectStaging" }) };
 			std::memcpy(device.GetMappedAddress(staging), &data, sizeof(T));
 			test.SubmitAndWait(rhi::CommandQueueType::Graphics, [&](rhi::CommandContext& ctx)
 				{
@@ -77,10 +77,10 @@ namespace zen::test
 		const uint16_t indices[6]{ 0, 1, 2, 2, 1, 3 };
 
 		const rhi::BufferHandle vb{ Device().CreateBuffer({ .sizeInBytes = sizeof(verts),
-			.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Upload, .debugName = "IndVB" }) };
+			.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Upload, .debugName = u8"IndVB" }) };
 		std::memcpy(Device().GetMappedAddress(vb), verts, sizeof(verts));
 		const rhi::BufferHandle ib{ Device().CreateBuffer({ .sizeInBytes = sizeof(indices),
-			.usage = rhi::BufferUsage::Index | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Upload, .debugName = "IndIB" }) };
+			.usage = rhi::BufferUsage::Index | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Upload, .debugName = u8"IndIB" }) };
 		std::memcpy(Device().GetMappedAddress(ib), indices, sizeof(indices));
 
 		const DrawIndexedArgs args{ 6, 1, 0, 0, 0 };
@@ -123,16 +123,16 @@ namespace zen::test
 		const uint32_t groups{ (kCount + 63) / 64 };
 
 		const rhi::BufferHandle buffer{ Device().CreateBuffer({ .sizeInBytes = 16,
-			.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::CopySrc | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::GpuOnly, .debugName = "DispInd" }) };
+			.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::CopySrc | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::GpuOnly, .debugName = u8"DispInd" }) };
 		const rhi::BufferHandle readback{ Device().CreateBuffer({ .sizeInBytes = 16,
-			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = "DispIndRb" }) };
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"DispIndRb" }) };
 		const rhi::BufferHandle zero{ Device().CreateBuffer({ .sizeInBytes = 16,
-			.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = "DispIndZero" }) };
+			.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = u8"DispIndZero" }) };
 		std::memset(Device().GetMappedAddress(zero), 0, 16);
 
 		const DispatchArgs args{ groups, 1, 1 };
 		const rhi::BufferHandle argsBuffer{ MakeGpuBuffer(*this, Device(), args, rhi::BufferUsage::Indirect, "DispArgs") };
-		const rhi::PipelineHandle pso{ Device().CreateComputePipeline({ .computeShader = AsBytes(shaders::g_CsAtomics), .debugName = "DispIndPSO" }) };
+		const rhi::PipelineHandle pso{ Device().CreateComputePipeline({ .computeShader = AsBytes(shaders::g_CsAtomics), .debugName = u8"DispIndPSO" }) };
 		ComputePush push{}; push.uavIndex = Device().GetUavIndex(buffer); push.width = kCount; push.addValue = kAdd;
 
 		SubmitAndWait(rhi::CommandQueueType::Graphics, [&](rhi::CommandContext& ctx)

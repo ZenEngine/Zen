@@ -3,10 +3,10 @@
 #include <ZnCore/CoreTypes.h>
 #include <ZnCore/Math/Color.h>
 #include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Strings/String.h>
 
 #include <cstdint>
 #include <limits>
-#include <string>
 
 namespace zen
 {
@@ -157,7 +157,7 @@ namespace zen
         MeshValidationSeverity severity{ MeshValidationSeverity::Error };
         MeshValidationCode code{ MeshValidationCode::InvalidPolygon };
         uint32_t elementIndex{ kInvalidMeshElementIndex };
-        std::string message{};
+        String message{};
     };
 
     /** インポータやランタイムの要求に合わせて検証内容を切り替える設定です。 */

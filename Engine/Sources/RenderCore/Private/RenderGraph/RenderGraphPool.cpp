@@ -55,7 +55,7 @@ namespace zen
 		}
 	}
 
-	RenderGraphResourcePool::TransientTexture RenderGraphResourcePool::AcquireTexture(const rhi::TextureDesc& desc, const char* name)
+	RenderGraphResourcePool::TransientTexture RenderGraphResourcePool::AcquireTexture(const rhi::TextureDesc& desc, const char8_t* name)
 	{
 		const rhi::MemoryRequirements requirements{ _device.GetTextureMemoryRequirements(desc) };
 
@@ -82,7 +82,7 @@ namespace zen
 		{
 			// 既存ヒープに空きがないので新しいヒープを作る。
 			const uint32_t heapPages{ (std::max)(DefaultHeapPages, NarrowCast<uint32_t>(numPages)) };
-			const rhi::HeapHandle heap{ _device.CreateHeap(static_cast<uint64_t>(heapPages) * PageSizeInBytes, "RenderGraphTransientHeap") };
+			const rhi::HeapHandle heap{ _device.CreateHeap(static_cast<uint64_t>(heapPages) * PageSizeInBytes, u8"RenderGraphTransientHeap") };
 			ZEN_ASSERT(heap.IsValid());
 
 			TransientHeap& newHeap{ _heaps.emplace_back() };
@@ -127,7 +127,7 @@ namespace zen
 		};
 	}
 
-	rhi::TextureHandle RenderGraphResourcePool::GetOrCreatePlacedTexture(const rhi::TextureDesc& desc, const char* name, uint16_t heapIndex, uint64_t offsetInBytes)
+	rhi::TextureHandle RenderGraphResourcePool::GetOrCreatePlacedTexture(const rhi::TextureDesc& desc, const char8_t* name, uint16_t heapIndex, uint64_t offsetInBytes)
 	{
 		for (PlacedTextureEntry& entry : _placedTextures)
 		{
@@ -169,7 +169,7 @@ namespace zen
 		_freeAllocationIds.push_back(allocationId);
 	}
 
-	RenderGraphResourcePool::AcquiredBuffer RenderGraphResourcePool::AcquireBuffer(const rhi::BufferDesc& desc, const char* name)
+	RenderGraphResourcePool::AcquiredBuffer RenderGraphResourcePool::AcquireBuffer(const rhi::BufferDesc& desc, const char8_t* name)
 	{
 		for (BufferEntry& entry : _buffers)
 		{

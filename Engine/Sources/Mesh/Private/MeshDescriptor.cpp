@@ -256,7 +256,7 @@ namespace zen
         return _pointPositions[point.GetValue()];
     }
 
-    MeshPolygonGroupId MeshDescriptor::AddPolygonGroup(std::string_view name, uint32_t importedMaterialIndex)
+    MeshPolygonGroupId MeshDescriptor::AddPolygonGroup(StringView name, uint32_t importedMaterialIndex)
     {
         MeshPolygonGroupId polygonGroup{ DescriptorToElementIndex(_polygonGroups.size()) };
         MeshPolygonGroup& group = _polygonGroups.emplace_back();

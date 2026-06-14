@@ -21,12 +21,34 @@ namespace zen::Paths
 			return state;
 		}
 
+		// ディレクトリ名のASCIIケース無視比較。実行ファイルパスのケーシング(例: "Binaries" と
+		// "binaries")はOSやビルド出力で揺れるため、UE(FPaths::IsSamePath)同様に大小無視で照合する。
+		[[nodiscard]] bool EqualsIgnoreCaseAscii(PathView lhs, PathView rhs) noexcept
+		{
+			if (lhs.size() != rhs.size())
+			{
+				return false;
+			}
+			constexpr auto toLower = [](unsigned char c) noexcept -> unsigned char
+			{
+				return (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c - 'A' + 'a') : c;
+			};
+			for (size_t i = 0; i < lhs.size(); ++i)
+			{
+				if (toLower(static_cast<unsigned char>(lhs[i])) != toLower(static_cast<unsigned char>(rhs[i])))
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+
 		[[nodiscard]] Path DiscoverEngineDirectory()
 		{
 			const Path executableDirectory{ PlatformProcess::ExecutableDirectory() };
 			for (Path current = executableDirectory; !current.empty(); current = PathOps::Parent(current))
 			{
-				if (PathOps::Filename(current) == "Binaries")
+				if (EqualsIgnoreCaseAscii(PathOps::Filename(current), u8"Binaries"))
 				{
 					return ConvertToAbsolutePath(PathOps::Parent(current));
 				}
@@ -68,12 +90,12 @@ namespace zen::Paths
 
 	Path AssetDirectory()
 	{
-		return PathOps::Combine(EngineDirectory(), "Assets");
+		return PathOps::Combine(EngineDirectory(), u8"Assets");
 	}
 
 	Path SavedDirectory()
 	{
-		return PathOps::Combine(EngineDirectory(), "Saved");
+		return PathOps::Combine(EngineDirectory(), u8"Saved");
 	}
 
 	void SetEngineDirectory(PathView directory)

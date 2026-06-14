@@ -133,7 +133,7 @@ namespace zen::rhi
 		//------------------------------------------------------------------
 
 		/** GPUオンリーのヒープを作成する。全リソースタイプを配置可能(ResourceHeapTier2前提)。 */
-		[[nodiscard]] HeapHandle CreateHeap(uint64_t sizeInBytes, const char* debugName = nullptr);
+		[[nodiscard]] HeapHandle CreateHeap(uint64_t sizeInBytes, const char8_t* debugName = nullptr);
 		void DestroyHeap(HeapHandle handle);
 
 		[[nodiscard]] MemoryRequirements GetTextureMemoryRequirements(const TextureDesc& desc) const;

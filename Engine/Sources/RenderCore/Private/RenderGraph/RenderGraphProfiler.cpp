@@ -42,11 +42,11 @@ namespace zen
 		completedRanges.clear();
 	}
 
-	void RenderGraphProfiler::RecordPassRange(const char* passName, rhi::CommandQueueType queue, uint32_t beginTimestamp, uint32_t endTimestamp)
+	void RenderGraphProfiler::RecordPassRange(const char8_t* passName, rhi::CommandQueueType queue, uint32_t beginTimestamp, uint32_t endTimestamp)
 	{
 		_ringRanges[_ringIndex].push_back(PassRange
 			{
-				.passName = passName ? passName : "",
+				.passName = passName ? String{ passName } : String{},
 				.queue = queue,
 				.beginTimestamp = beginTimestamp,
 				.endTimestamp = endTimestamp

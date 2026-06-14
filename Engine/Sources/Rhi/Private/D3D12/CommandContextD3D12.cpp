@@ -5,6 +5,7 @@
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Containers/InplaceVector.h>
 #include <ZnCore/NarrowCast.h>
+#include <ZnCore/Strings/String.h>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -389,13 +390,15 @@ namespace zen::rhi
 			_device.GetTextureSlot(src).resource.Get());
 	}
 
-	void CommandContextD3D12::BeginEvent(const char* name)
+	void CommandContextD3D12::BeginEvent(const char8_t* name)
 	{
+		// UTF-8バイト列をそのまま const char* として渡す(PIX/D3DのANSIイベントはUTF-8で表示される)。
+		const char* nameChars{ AsChar(name) };
 #if defined(USE_PIX)
-		PIXBeginEvent(_commandList.Get(), PIX_COLOR_INDEX(0), "%s", name);
+		PIXBeginEvent(_commandList.Get(), PIX_COLOR_INDEX(0), "%s", nameChars);
 #else
 		// PIX_EVENT_ANSI_VERSION(1)のANSI文字列イベント。PIX/RenderDocで表示される。
-		_commandList->BeginEvent(1, name, static_cast<UINT>(std::strlen(name) + 1));
+		_commandList->BeginEvent(1, nameChars, static_cast<UINT>(std::strlen(nameChars) + 1));
 #endif
 	}
 

@@ -10,8 +10,8 @@ namespace zen
 		// 入力バッファの「名前トークン」部分(最初の空白まで)を返す。空白以降は引数なので補完対象外。
 		[[nodiscard]] StringView NameToken(const char* buffer)
 		{
-			const StringView all{ buffer };
-			const size_t space{ all.find(' ') };
+			const StringView all{ AsUtf8(buffer) };
+			const size_t space{ all.find(u8' ') };
 			return (space == StringView::npos) ? all : all.substr(0, space);
 		}
 
@@ -43,18 +43,18 @@ namespace zen
 
 	String ConsoleWindow::BuildCompletion(StringView current, const String& name) const
 	{
-		const size_t space{ current.find(' ') };
+		const size_t space{ current.find(u8' ') };
 		if (space != StringView::npos)
 		{
 			return name + String{ current.substr(space) }; // 既存の引数を保持
 		}
-		return name + " "; // 名前のみ → 引数を打てるよう末尾に空白
+		return name + u8" "; // 名前のみ → 引数を打てるよう末尾に空白
 	}
 
 	void ConsoleWindow::ApplyCompletion(const String& name)
 	{
-		const String result{ BuildCompletion(StringView{ _inputBuffer }, name) };
-		std::snprintf(_inputBuffer, sizeof(_inputBuffer), "%s", result.c_str());
+		const String result{ BuildCompletion(AsUtf8(_inputBuffer), name) };
+		std::snprintf(_inputBuffer, sizeof(_inputBuffer), "%s", AsChar(result.c_str()));
 		_selectedCompletion = -1;
 	}
 
@@ -103,7 +103,7 @@ namespace zen
 				{
 					const String text{ _historyPos >= 0 ? _history[_historyPos] : String{} };
 					data->DeleteChars(0, data->BufTextLen);
-					data->InsertChars(0, text.c_str());
+					data->InsertChars(0, AsChar(text.c_str()));
 				}
 			}
 			break;
@@ -113,16 +113,16 @@ namespace zen
 			// 選択中の候補があればそれを確定。
 			if (_selectedCompletion >= 0 && _selectedCompletion < static_cast<int>(_completions.size()))
 			{
-				const String completed{ BuildCompletion(StringView{ data->Buf }, _completions[_selectedCompletion]) };
+				const String completed{ BuildCompletion(AsUtf8(data->Buf), _completions[_selectedCompletion]) };
 				data->DeleteChars(0, data->BufTextLen);
-				data->InsertChars(0, completed.c_str());
+				data->InsertChars(0, AsChar(completed.c_str()));
 				_selectedCompletion = -1;
 				return 0;
 			}
 
 			// 未選択時: 引数編集中(空白あり)は補完しない。
-			const StringView all{ data->Buf };
-			if (all.find(' ') != StringView::npos)
+			const StringView all{ AsUtf8(data->Buf) };
+			if (all.find(u8' ') != StringView::npos)
 			{
 				return 0;
 			}
@@ -133,9 +133,9 @@ namespace zen
 			}
 
 			// 1件なら確定(末尾に空白)、複数なら最長共通前缀まで補完。
-			String completed{ matches.size() == 1 ? matches[0] + " " : LongestCommonPrefix(matches) };
+			String completed{ matches.size() == 1 ? matches[0] + u8" " : LongestCommonPrefix(matches) };
 			data->DeleteChars(0, data->BufTextLen);
-			data->InsertChars(0, completed.c_str());
+			data->InsertChars(0, AsChar(completed.c_str()));
 			break;
 		}
 		}
@@ -144,12 +144,12 @@ namespace zen
 
 	void ConsoleWindow::ExecuteInput()
 	{
-		const StringView input{ _inputBuffer };
+		const StringView input{ AsUtf8(_inputBuffer) };
 		if (input.empty())
 		{
 			return;
 		}
-		_log.push_back(String{ "> " } + String{ input });
+		_log.push_back(String{ u8"> " } + String{ input });
 		_log.push_back(ConsoleRegistry::Get().Execute(input, CVarSetBy::Console));
 		// 履歴に積む(直前と同じなら重複させない)。
 		if (_history.empty() || _history.back() != input)
@@ -174,7 +174,7 @@ namespace zen
 
 		// CVar一覧(フィルタ付き)。
 		ImGui::InputText("filter", _filterBuffer, sizeof(_filterBuffer));
-		const StringView filter{ _filterBuffer };
+		const StringView filter{ AsUtf8(_filterBuffer) };
 		if (ImGui::BeginChild("cvars", ImVec2{ 0, 120 }, ImGuiChildFlags_Borders))
 		{
 			ConsoleRegistry::Get().ForEachCVar([&](ICVar& cvar)
@@ -189,12 +189,13 @@ namespace zen
 						return;
 					}
 					const String value{ cvar.GetValueString() };
-					ImGui::TextUnformatted(name.data(), name.data() + name.size());
+					const char* nameChars{ AsChar(cvar.GetName()) };
+					ImGui::TextUnformatted(nameChars, nameChars + name.size());
 					ImGui::SameLine(220.0f);
-					ImGui::TextDisabled("= %s", value.c_str());
-					if (ImGui::IsItemHovered() && cvar.GetHelp()[0] != '\0')
+					ImGui::TextDisabled("= %s", AsChar(value.c_str()));
+					if (ImGui::IsItemHovered() && cvar.GetHelp()[0] != u8'\0')
 					{
-						ImGui::SetTooltip("%s", cvar.GetHelp());
+						ImGui::SetTooltip("%s", AsChar(cvar.GetHelp()));
 					}
 				});
 		}
@@ -203,7 +204,7 @@ namespace zen
 		// 予測変換の候補を先に計算する(レイアウトのため)。名前トークン編集中(空白なし)のみ。
 		const StringView nameToken{ NameToken(_inputBuffer) };
 		_completions.clear();
-		if (!nameToken.empty() && StringView{ _inputBuffer }.find(' ') == StringView::npos)
+		if (!nameToken.empty() && AsUtf8(_inputBuffer).find(u8' ') == StringView::npos)
 		{
 			_completions = ConsoleRegistry::Get().GetCompletions(nameToken);
 		}
@@ -225,7 +226,8 @@ namespace zen
 		{
 			for (const String& line : _log)
 			{
-				ImGui::TextUnformatted(line.data(), line.data() + line.size());
+				const char* text{ AsChar(line.data()) };
+				ImGui::TextUnformatted(text, text + line.size());
 			}
 			if (_scrollToBottom)
 			{
@@ -244,7 +246,7 @@ namespace zen
 				{
 					const String& candidate{ _completions[idx] };
 					const bool selected{ idx == _selectedCompletion };
-					if (ImGui::Selectable(candidate.c_str(), selected))
+					if (ImGui::Selectable(AsChar(candidate.c_str()), selected))
 					{
 						ApplyCompletion(candidate);
 						_refocusInput = true;
@@ -254,15 +256,15 @@ namespace zen
 					{
 						ImGui::SetScrollHereY();
 					}
-					if (ICVar* cvar{ ConsoleRegistry::Get().FindCVar(candidate) }; cvar && cvar->GetHelp()[0] != '\0')
+					if (ICVar* cvar{ ConsoleRegistry::Get().FindCVar(candidate) }; cvar && cvar->GetHelp()[0] != u8'\0')
 					{
 						ImGui::SameLine(220.0f);
-						ImGui::TextDisabled("%s", cvar->GetHelp());
+						ImGui::TextDisabled("%s", AsChar(cvar->GetHelp()));
 					}
-					else if (ConsoleCommand* command{ ConsoleRegistry::Get().FindCommand(candidate) }; command && command->GetHelp()[0] != '\0')
+					else if (ConsoleCommand* command{ ConsoleRegistry::Get().FindCommand(candidate) }; command && command->GetHelp()[0] != u8'\0')
 					{
 						ImGui::SameLine(220.0f);
-						ImGui::TextDisabled("%s", command->GetHelp());
+						ImGui::TextDisabled("%s", AsChar(command->GetHelp()));
 					}
 				}
 			}

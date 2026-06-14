@@ -296,6 +296,50 @@ namespace zen
 			return npos;
 		}
 
+		//--- STL互換の小文字エイリアス(std::basic_string_view からの移行を容易にする)
+
+		[[nodiscard]] constexpr bool empty() const noexcept { return IsEmpty(); }
+		[[nodiscard]] constexpr const CharType& front() const { return Front(); }
+		[[nodiscard]] constexpr const CharType& back() const { return Back(); }
+		[[nodiscard]] constexpr bool starts_with(TStringView prefix) const noexcept { return StartsWith(prefix); }
+		[[nodiscard]] constexpr bool starts_with(CharType ch) const noexcept { return StartsWith(ch); }
+		[[nodiscard]] constexpr bool ends_with(TStringView suffix) const noexcept { return EndsWith(suffix); }
+		[[nodiscard]] constexpr bool ends_with(CharType ch) const noexcept { return EndsWith(ch); }
+		[[nodiscard]] constexpr TStringView substr(size_type position, size_type count = npos) const { return SubStr(position, count); }
+		[[nodiscard]] constexpr size_type find(TStringView needle, size_type startPos = 0) const noexcept { return Find(needle, startPos); }
+		[[nodiscard]] constexpr size_type find(CharType ch, size_type startPos = 0) const noexcept { return Find(ch, startPos); }
+		[[nodiscard]] constexpr size_type rfind(TStringView needle) const noexcept { return RFind(needle); }
+		[[nodiscard]] constexpr int compare(TStringView other) const noexcept { return Compare(other); }
+
+		/** setに含まれるいずれかの文字が現れる最後の位置。std::basic_string_view::find_last_of相当。 */
+		[[nodiscard]] constexpr size_type FindLastOf(TStringView set, size_type startPos = npos) const noexcept
+		{
+			if (_size == 0 || set._size == 0)
+			{
+				return npos;
+			}
+			size_type i{ startPos < _size ? startPos + 1 : _size };
+			while (i-- > 0)
+			{
+				for (size_type j{ 0 }; j < set._size; ++j)
+				{
+					if (TraitsType::eq(_data[i], set._data[j]))
+					{
+						return i;
+					}
+				}
+			}
+			return npos;
+		}
+
+		[[nodiscard]] constexpr size_type FindLastOf(CharType ch, size_type startPos = npos) const noexcept
+		{
+			return FindLastOf(TStringView{ &ch, 1 }, startPos);
+		}
+
+		[[nodiscard]] constexpr size_type find_last_of(TStringView set, size_type startPos = npos) const noexcept { return FindLastOf(set, startPos); }
+		[[nodiscard]] constexpr size_type find_last_of(CharType ch, size_type startPos = npos) const noexcept { return FindLastOf(ch, startPos); }
+
 		//--- 比較演算子(hidden friend。const CharType*やリテラルとも暗黙変換で比較できる。
 		// フリーのテンプレート関数だとリテラル側がTStringViewに推論されないため friend にする)。
 

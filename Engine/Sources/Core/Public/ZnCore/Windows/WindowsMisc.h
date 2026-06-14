@@ -1,4 +1,6 @@
 #pragma once
+#include <cstdint>
+#include <string_view>
 
 namespace zen
 {
@@ -7,6 +9,12 @@ namespace zen
 	public:
 		[[nodiscard]] static bool IsDebuggerPresent() noexcept;
 		static void DebugBreak() noexcept;
+
+		/** 呼び出し元スレッドのOSスレッドID。ログ等の識別用。 */
+		[[nodiscard]] static uint64_t CurrentThreadId() noexcept;
+
+		/** UTF-8メッセージをデバッガ出力へ送る(OutputDebugStringW)。非Windowsでは何もしない。 */
+		static void LogToDebugger(std::u8string_view utf8Message) noexcept;
 	};
 
 	using PlatformMisc = WindowsMisc;

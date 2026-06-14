@@ -1,13 +1,15 @@
 #pragma once
 
-#include <ZnCore/Strings/String.h>
+#include <ZnCore/Containers/String.h>
+#include <ZnCore/Containers/StringView.h>
 
 namespace zen
 {
-	// Path is intentionally an engine alias while path ownership and encoding rules settle.
-	// Callers should use the helpers below instead of depending on std::filesystem::path.
-	using Path = String;
-	using PathView = StringView;
+	// パスはUTF-8(char8_t)の独自文字列型。エンコーディングを型で保証する。
+	// std::filesystem::pathには依存せず、下のPathOpsヘルパを使うこと。
+	// OS/CのファイルAPIへ渡す境界ではStrCastでwchar_t等へ明示変換する。
+	using Path = Utf8String;
+	using PathView = Utf8StringView;
 
 	namespace PathOps
 	{

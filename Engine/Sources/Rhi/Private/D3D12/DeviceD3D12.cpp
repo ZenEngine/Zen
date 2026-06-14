@@ -666,7 +666,7 @@ namespace zen::rhi
 		return RegisterTexture(std::move(resource), desc);
 	}
 
-	HeapHandle DeviceD3D12::CreateHeap(uint64_t sizeInBytes, const char* debugName)
+	HeapHandle DeviceD3D12::CreateHeap(uint64_t sizeInBytes, const char8_t* debugName)
 	{
 		const D3D12_HEAP_DESC heapDesc
 		{

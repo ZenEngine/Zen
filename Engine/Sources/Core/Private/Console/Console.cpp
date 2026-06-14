@@ -12,20 +12,20 @@ namespace zen
 		{
 			String result{ text };
 			std::transform(result.begin(), result.end(), result.begin(),
-				[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+				[](char8_t c) { return static_cast<char8_t>(std::tolower(static_cast<unsigned char>(c))); });
 			return result;
 		}
 
-		[[nodiscard]] bool EqualsIgnoreCase(StringView a, const char* b)
+		[[nodiscard]] bool EqualsIgnoreCase(StringView a, StringView b)
 		{
-			return ToLower(a) == ToLower(StringView{ b });
+			return ToLower(a) == ToLower(b);
 		}
 
 		[[nodiscard]] bool ParseBool(StringView text, bool& outValue)
 		{
 			const String lower{ ToLower(text) };
-			if (lower == "1" || lower == "true" || lower == "on") { outValue = true; return true; }
-			if (lower == "0" || lower == "false" || lower == "off") { outValue = false; return true; }
+			if (lower == u8"1" || lower == u8"true" || lower == u8"on") { outValue = true; return true; }
+			if (lower == u8"0" || lower == u8"false" || lower == u8"off") { outValue = false; return true; }
 			return false;
 		}
 	}
@@ -34,7 +34,7 @@ namespace zen
 	// ICVar
 	//----------------------------------------------------------------------
 
-	ICVar::ICVar(const char* name, const char* help, CVarFlags flags, CVarType type)
+	ICVar::ICVar(const char8_t* name, const char8_t* help, CVarFlags flags, CVarType type)
 		: _name{ name }
 		, _help{ help }
 		, _flags{ flags }
@@ -54,17 +54,17 @@ namespace zen
 		char buffer[32];
 		if constexpr (std::is_same_v<T, bool>)
 		{
-			return value ? String{ "true" } : String{ "false" };
+			return value ? String{ u8"true" } : String{ u8"false" };
 		}
 		else if constexpr (std::is_same_v<T, float>)
 		{
 			std::snprintf(buffer, sizeof(buffer), "%g", value);
-			return String{ buffer };
+			return String{ AsUtf8(buffer) };
 		}
 		else
 		{
 			std::snprintf(buffer, sizeof(buffer), "%d", value);
-			return String{ buffer };
+			return String{ AsUtf8(buffer) };
 		}
 	}
 
@@ -87,16 +87,18 @@ namespace zen
 		else if constexpr (std::is_same_v<T, float>)
 		{
 			const String temp{ value };
+			const char* cstr{ AsChar(temp.c_str()) };
 			char* end{ nullptr };
-			parsed = std::strtof(temp.c_str(), &end);
-			if (end == temp.c_str())
+			parsed = std::strtof(cstr, &end);
+			if (end == cstr)
 			{
 				return false;
 			}
 		}
 		else
 		{
-			const auto result{ std::from_chars(value.data(), value.data() + value.size(), parsed) };
+			const char* first{ AsChar(value.data()) };
+			const auto result{ std::from_chars(first, first + value.size(), parsed) };
 			if (result.ec != std::errc{})
 			{
 				return false;
@@ -135,7 +137,7 @@ namespace zen
 	// ConsoleCommand
 	//----------------------------------------------------------------------
 
-	ConsoleCommand::ConsoleCommand(const char* name, const char* help, Callback callback)
+	ConsoleCommand::ConsoleCommand(const char8_t* name, const char8_t* help, Callback callback)
 		: _name{ name }
 		, _help{ help }
 		, _callback{ std::move(callback) }
@@ -214,22 +216,22 @@ namespace zen
 		{
 			if (args.empty())
 			{
-				return String{ cvar->GetName() } + " = " + cvar->GetValueString();
+				return String{ cvar->GetName() } + u8" = " + cvar->GetValueString();
 			}
 			if (cvar->SetFromString(args[0], setBy))
 			{
-				return String{ cvar->GetName() } + " = " + cvar->GetValueString();
+				return String{ cvar->GetName() } + u8" = " + cvar->GetValueString();
 			}
-			return String{ "失敗: '" } + String{ cvar->GetName() } + "' に '" + String{ args[0] } + "' を設定できません(型不一致/ReadOnly/低優先)";
+			return String{ u8"失敗: '" } + String{ cvar->GetName() } + u8"' に '" + String{ args[0] } + u8"' を設定できません(型不一致/ReadOnly/低優先)";
 		}
 
 		if (ConsoleCommand* command{ FindCommand(name) })
 		{
 			command->Execute(args);
-			return String{ "実行: " } + command->GetName();
+			return String{ u8"実行: " } + command->GetName();
 		}
 
-		return String{ "不明なコマンド/変数: " } + String{ name };
+		return String{ u8"不明なコマンド/変数: " } + String{ name };
 	}
 
 	// ForEachCVar/ForEachCommandはConsole.hでテンプレート定義(ゼロアロケーション)。
@@ -238,10 +240,10 @@ namespace zen
 	{
 		const String lowerPrefix{ ToLower(prefix) };
 
-		const auto matches = [&lowerPrefix](const char* name)
+		const auto matches = [&lowerPrefix](StringView name)
 		{
-			const String lowerName{ ToLower(StringView{ name }) };
-			return lowerName.compare(0, lowerPrefix.size(), lowerPrefix) == 0;
+			const String lowerName{ ToLower(name) };
+			return lowerName.starts_with(lowerPrefix);
 		};
 
 		std::vector<String> results{};

@@ -1,6 +1,5 @@
 #pragma once
 #include <ZnCore/Hal/PlatformInstant.h>
-#include <chrono>
 #include <cstdint>
 
 namespace zen

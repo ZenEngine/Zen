@@ -1,8 +1,8 @@
 #pragma once
 #include <ZnRhi/RhiTypes.h>
 #include <ZnRhi/RhiFwd.h>
+#include <ZnCore/Hal/PlatformInstant.h>
 #include <unordered_map>
-#include <chrono>
 
 struct ImTextureData;
 
@@ -55,6 +55,6 @@ namespace zen
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
 		std::unordered_map<ImTextureData*, rhi::TextureHandle> _textures{};
-		std::chrono::steady_clock::time_point _lastFrameTime{ std::chrono::steady_clock::now() };
+		PlatformInstant _lastFrameTime{ PlatformInstant::Now() };
 	};
 }

@@ -159,7 +159,7 @@ namespace zen
 	{
 	}
 
-	RGTextureHandle RenderGraph::CreateTexture(const char* name, const rhi::TextureDesc& desc)
+	RGTextureHandle RenderGraph::CreateTexture(const char8_t* name, const rhi::TextureDesc& desc)
 	{
 		const uint16_t index{ static_cast<uint16_t>(_textures.size()) };
 		TextureRecord& record{ _textures.emplace_back(_allocator) };
@@ -169,7 +169,7 @@ namespace zen
 		return RGTextureHandle{ .index = index, .version = 0 };
 	}
 
-	RGTextureHandle RenderGraph::ImportTexture(const char* name, rhi::TextureHandle texture, const rhi::TextureDesc& desc,
+	RGTextureHandle RenderGraph::ImportTexture(const char8_t* name, rhi::TextureHandle texture, const rhi::TextureDesc& desc,
 		rhi::PipelineAccess currentAccess, rhi::PipelineAccess finalAccess)
 	{
 		ZEN_EXPECTS(texture.IsValid());
@@ -185,7 +185,7 @@ namespace zen
 		return RGTextureHandle{ .index = index, .version = 0 };
 	}
 
-	RGBufferHandle RenderGraph::CreateBuffer(const char* name, const rhi::BufferDesc& desc)
+	RGBufferHandle RenderGraph::CreateBuffer(const char8_t* name, const rhi::BufferDesc& desc)
 	{
 		const uint16_t index{ static_cast<uint16_t>(_buffers.size()) };
 		BufferRecord& record{ _buffers.emplace_back(_allocator) };
@@ -195,7 +195,7 @@ namespace zen
 		return RGBufferHandle{ .index = index, .version = 0 };
 	}
 
-	RGBufferHandle RenderGraph::ImportBuffer(const char* name, rhi::BufferHandle buffer, const rhi::BufferDesc& desc,
+	RGBufferHandle RenderGraph::ImportBuffer(const char8_t* name, rhi::BufferHandle buffer, const rhi::BufferDesc& desc,
 		rhi::PipelineAccess currentAccess, rhi::PipelineAccess finalAccess)
 	{
 		ZEN_EXPECTS(buffer.IsValid());

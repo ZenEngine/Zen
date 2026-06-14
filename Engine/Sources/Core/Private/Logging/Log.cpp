@@ -1,5 +1,6 @@
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Hal/PlatformMisc.h>
+#include <ZnCore/DateTime.h>
 
 #include <algorithm>
 #include <condition_variable>
@@ -7,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -115,11 +117,10 @@ namespace zen
 				{
 					_externalSink(block.data(), block.size(), _externalSinkContext);
 				}
-#if ZEN_PLATFORM_WINDOWS
-				block.push_back('\0');
-				::OutputDebugStringA(block.data());
-				block.pop_back();
-#endif
+				// デバッガ出力(Windowsでは内部でOutputDebugStringWへUTF-16変換して渡す)。
+				// ログ本文はUTF-8なのでchar8_tビューとして渡す。
+				PlatformMisc::LogToDebugger(
+					std::u8string_view{ reinterpret_cast<const char8_t*>(block.data()), block.size() });
 			}
 
 			std::mutex _mutex{};
@@ -157,16 +158,11 @@ namespace zen
 		char line[2304];
 		int lineLength{ 0 };
 		{
-#if ZEN_PLATFORM_WINDOWS
-			SYSTEMTIME time{};
-			::GetLocalTime(&time);
-			const uint32_t threadId{ ::GetCurrentThreadId() };
-			lineLength = std::snprintf(line, sizeof(line), "[%04u.%02u.%02u-%02u:%02u:%02u.%03u][%5u][%s][%s] %s\n",
-				time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond, time.wMilliseconds,
-				threadId, category.GetName(), ToString(verbosity), message);
-#else
-			lineLength = std::snprintf(line, sizeof(line), "[%s][%s] %s\n", category.GetName(), ToString(verbosity), message);
-#endif
+			const DateTime now{ DateTime::Now() };
+			const uint64_t threadId{ PlatformMisc::CurrentThreadId() };
+			lineLength = std::snprintf(line, sizeof(line), "[%04d.%02u.%02u-%02u:%02u:%02u.%03u][%5llu][%s][%s] %s\n",
+				now.year, now.month, now.day, now.hour, now.minute, now.second, now.millisecond,
+				static_cast<unsigned long long>(threadId), category.GetName(), ToString(verbosity), message);
 		}
 		if (lineLength <= 0)
 		{

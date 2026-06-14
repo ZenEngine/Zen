@@ -1,14 +1,14 @@
 #include <ZnRhi/GpuCapture.h>
 
 #include <ZnCore/Console/Console.h>
+#include <ZnCore/DateTime.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Misc/Paths.h>
 #include <ZnCore/Strings/StringCast.h>
 #include <ZnFileSystem/IFileProvider.h>
 
 #include <charconv>
-#include <chrono>
-#include <ctime>
+#include <cstdio>
 #include <span>
 #include <string>
 
@@ -78,38 +78,39 @@ namespace zen::rhi
 namespace
 {
 	// 既定の保存先: Saved/Captures/Zen_YYYYMMDD_HHMMSS.wpix
-	[[nodiscard]] std::string MakeDefaultCapturePath()
+	[[nodiscard]] zen::String MakeDefaultCapturePath()
 	{
 		const zen::Path captureDirectory{
-			zen::PathOps::Combine(zen::Paths::SavedDirectory(), "Captures") };
+			zen::PathOps::Combine(zen::Paths::SavedDirectory(), u8"Captures") };
 		zen::IFileProvider::GetPhysicalProvider().MakeDirectoryTree(captureDirectory);
 
-		const std::time_t now{ std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()) };
-		std::tm localTime{};
-		::localtime_s(&localTime, &now);
+		const zen::DateTime now{ zen::DateTime::Now() };
 		char buffer[64]{};
-		std::strftime(buffer, sizeof(buffer), "Zen_%Y%m%d_%H%M%S.wpix", &localTime);
-		return zen::PathOps::Combine(captureDirectory, buffer);
+		std::snprintf(buffer, sizeof(buffer), "Zen_%04d%02u%02u_%02u%02u%02u.wpix",
+			now.year, now.month, now.day, now.hour, now.minute, now.second);
+
+		return zen::PathOps::Combine(captureDirectory, zen::PathView{ reinterpret_cast<const char8_t*>(buffer) });
 	}
 
 	// コンソールコマンド: gpu.capture [frames=1] [path]
 	// whole-archiveリンクにより、参照がなくても登録される([[console-system]])。
 	zen::ConsoleCommand g_cmdGpuCapture{
-		"gpu.capture",
-		"GPUキャプチャを取得(PIX)。 gpu.capture [frames=1] [path.wpix]",
+		u8"gpu.capture",
+		u8"GPUキャプチャを取得(PIX)。 gpu.capture [frames=1] [path.wpix]",
 		[](std::span<const zen::StringView> args)
 		{
 			uint32_t frames{ 1 };
 			if (!args.empty())
 			{
 				uint32_t parsed{ 0 };
-				const auto result{ std::from_chars(args[0].data(), args[0].data() + args[0].size(), parsed) };
+				const char* first{ zen::AsChar(args[0].data()) };
+				const auto result{ std::from_chars(first, first + args[0].size(), parsed) };
 				if (result.ec == std::errc{} && parsed > 0)
 				{
 					frames = parsed;
 				}
 			}
-			const std::string path{ args.size() >= 2 ? std::string{ args[1] } : MakeDefaultCapturePath() };
+			const zen::String path{ args.size() >= 2 ? zen::String{ args[1] } : MakeDefaultCapturePath() };
 			zen::rhi::CaptureNextFrames(path, frames);
 		}
 	};

@@ -11,25 +11,25 @@
 
 #if ZEN_PLATFORM_WINDOWS
 #include <ZnCore/Windows/WindowsWrapper.h>
-#include <cstring>
+#include <cwchar>
 #endif
 
 namespace zen
 {
 	int32_t MainRun()
 	{
-		const Path logPath{ PathOps::Combine(Paths::SavedDirectory(), "Zen.log") };
+		const Path logPath{ PathOps::Combine(Paths::SavedDirectory(), u8"Zen.log") };
 		FileLogSink fileLogSink{ logPath };
 
 #if ZEN_PLATFORM_WINDOWS
 		// コマンドレット: リフレクションメタデータをエクスポートして終了する。
 		// C#エディタ・バインディング生成のパイプライン入口(ビルド→エクスポート→生成)。
-		if (std::strstr(::GetCommandLineA(), "-ExportReflection") != nullptr)
+		if (std::wcsstr(::GetCommandLineW(), L"-ExportReflection") != nullptr)
 		{
 			IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
 			const Path savedDirectory{ Paths::SavedDirectory() };
 			files.MakeDirectoryTree(savedDirectory);
-			const Path reflectionPath{ PathOps::Combine(savedDirectory, "Reflection.json") };
+			const Path reflectionPath{ PathOps::Combine(savedDirectory, u8"Reflection.json") };
 			const TStringCast<char8_t> reflectionPathUtf8{ StrCast<char8_t>(reflectionPath) };
 			return ExportReflectionToJson(reflectionPathUtf8.Get()) ? 0 : 1;
 		}

@@ -1,5 +1,8 @@
 #pragma once
 
+#include <ZnCore/Containers/String.h>
+#include <ZnCore/Containers/StringView.h>
+
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -75,5 +78,19 @@ namespace zen
 	{
 		return StrCast<ToChar>(
 			source ? std::basic_string_view<FromChar>{ source } : std::basic_string_view<FromChar>{});
+	}
+
+	//--- 独自の文字列型(TStringView / TString)からの変換。
+
+	template<typename ToChar, typename FromChar>
+	[[nodiscard]] TStringCast<ToChar> StrCast(TStringView<FromChar> source)
+	{
+		return StrCast<ToChar>(std::basic_string_view<FromChar>{ source.GetData(), source.Len() });
+	}
+
+	template<typename ToChar, typename FromChar>
+	[[nodiscard]] TStringCast<ToChar> StrCast(const TString<FromChar>& source)
+	{
+		return StrCast<ToChar>(std::basic_string_view<FromChar>{ source.GetData(), source.Len() });
 	}
 }

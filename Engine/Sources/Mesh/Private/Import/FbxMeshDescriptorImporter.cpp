@@ -189,7 +189,9 @@ namespace zen
             {
                 const FbxSurfaceMaterial* material = node->GetMaterial(materialIndex);
                 const char* materialName = material ? material->GetName() : nullptr;
-                polygonGroupMap.push_back(outMesh.AddPolygonGroup(materialName ? materialName : "", static_cast<uint32_t>(materialIndex)));
+                // FBX SDKはconst char*(UTF-8)を返す。char8_tビューへ橋渡しする。
+                polygonGroupMap.push_back(outMesh.AddPolygonGroup(
+                    materialName ? zen::AsUtf8(materialName) : zen::StringView{}, static_cast<uint32_t>(materialIndex)));
             }
         }
 

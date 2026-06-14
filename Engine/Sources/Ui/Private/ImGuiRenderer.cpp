@@ -76,15 +76,16 @@ namespace zen
 		// 日本語対応フォント(Noto Sans CJK JP / OFL-1.1)。1.92の動的テクスチャにより
 		// グリフ範囲を事前指定せずとも、必要な文字が要求時に遅延ラスタライズされる。
 		IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
-		Path fontPath{ PathOps::Combine(Paths::AssetDirectory(), "Fonts/NotoSansCJKjp-Regular.otf") };
+		Path fontPath{ PathOps::Combine(Paths::AssetDirectory(), u8"Fonts/NotoSansCJKjp-Regular.otf") };
 		if (!files.FileExists(fontPath))
 		{
-			fontPath = PathOps::Combine(Paths::ExecutableDirectory(), "../../Assets/Fonts/NotoSansCJKjp-Regular.otf");
+			fontPath = PathOps::Combine(Paths::ExecutableDirectory(), u8"../../Assets/Fonts/NotoSansCJKjp-Regular.otf");
 		}
 
 		if (files.FileExists(fontPath))
 		{
-			io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 18.0f);
+			// ImGuiはconst char*のUTF-8パスを受け取る(内部でwide変換する)。UTF-8バイトをそのまま渡す。
+			io.Fonts->AddFontFromFileTTF(reinterpret_cast<const char*>(fontPath.c_str()), 18.0f);
 		}
 		else
 		{
@@ -105,7 +106,7 @@ namespace zen
 			desc.height = static_cast<uint32_t>(textureData->Height);
 			desc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
 			desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination;
-			desc.debugName = "ImGuiFontAtlas";
+			desc.debugName = u8"ImGuiFontAtlas";
 			const rhi::TextureHandle texture{ _device.CreateTexture(desc) };
 			ZEN_ASSERT(texture.IsValid());
 
@@ -153,7 +154,7 @@ namespace zen
 			.sizeInBytes = layout.totalBytes,
 			.usage = rhi::BufferUsage::CopySrc,
 			.memory = rhi::MemoryAccess::Upload,
-			.debugName = "ImGuiFontUpload"
+			.debugName = u8"ImGuiFontUpload"
 		};
 		const rhi::BufferHandle staging{ _device.CreateBuffer(stagingDesc) };
 
@@ -206,7 +207,7 @@ namespace zen
 		};
 		desc.numColorTargets = 1;
 		desc.colorFormats[0] = rhi::TextureFormat::B8G8R8A8_Unorm;
-		desc.debugName = "ImGuiPipeline";
+		desc.debugName = u8"ImGuiPipeline";
 
 		_pipeline = _device.CreateGraphicsPipeline(desc);
 		ZEN_ASSERT(_pipeline.IsValid());
@@ -220,9 +221,9 @@ namespace zen
 		io.DisplaySize = ImVec2{ static_cast<float>(framebufferWidth), static_cast<float>(framebufferHeight) };
 		io.DisplayFramebufferScale = ImVec2{ 1.0f, 1.0f };
 
-		// 経過時間。
-		const auto now{ std::chrono::steady_clock::now() };
-		const float delta{ std::chrono::duration<float>(now - _lastFrameTime).count() };
+		// 経過時間(単調増加クロック)。
+		const PlatformInstant now{ PlatformInstant::Now() };
+		const float delta{ static_cast<float>(now.DurationSince(_lastFrameTime).AsNanoSeconds()) * 1e-9f };
 		_lastFrameTime = now;
 		io.DeltaTime = delta > 0.0f ? delta : 1.0f / 60.0f;
 

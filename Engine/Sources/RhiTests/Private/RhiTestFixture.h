@@ -48,16 +48,17 @@ namespace zen::test
 			desc.clearColor[1] = clearColor.GetG();
 			desc.clearColor[2] = clearColor.GetB();
 			desc.clearColor[3] = clearColor.GetA();
-			desc.debugName = name;
+			desc.debugName = reinterpret_cast<const char8_t*>(name);
 			return _device->CreateTexture(desc);
 		}
 
 		static void SaveArtifact(const TestImage& image, const char* fileName)
 		{
-			const Path outputDirectory{ PathOps::Combine(Paths::SavedDirectory(), "RhiTests") };
+			const Path outputDirectory{ PathOps::Combine(Paths::SavedDirectory(), u8"RhiTests") };
 			IFileProvider::GetPhysicalProvider().MakeDirectoryTree(outputDirectory);
-			const Path path{ PathOps::Combine(outputDirectory, fileName) };
-			EXPECT_TRUE(SavePng(image, path.c_str())) << path;
+			const Path path{ PathOps::Combine(outputDirectory, reinterpret_cast<const char8_t*>(fileName)) };
+			const char* pathChars{ reinterpret_cast<const char*>(path.c_str()) };
+			EXPECT_TRUE(SavePng(image, pathChars)) << pathChars;
 		}
 
 		/** 単一RGBA8カラーターゲット用の基本的なグラフィックスPSO。 */
@@ -73,7 +74,7 @@ namespace zen::test
 			desc.raster.cullMode = rhi::CullMode::None;
 			desc.numColorTargets = 1;
 			desc.colorFormats[0] = rhi::TextureFormat::R8G8B8A8_Unorm;
-			desc.debugName = name;
+			desc.debugName = reinterpret_cast<const char8_t*>(name);
 			return _device->CreateGraphicsPipeline(desc);
 		}
 
@@ -102,7 +103,7 @@ namespace zen::test
 				.sizeInBytes = layout.totalBytes,
 				.usage = rhi::BufferUsage::CopyDst,
 				.memory = rhi::MemoryAccess::Readback,
-				.debugName = "TestReadback"
+				.debugName = u8"TestReadback"
 			};
 			const rhi::BufferHandle readback{ _device->CreateBuffer(readbackDesc) };
 

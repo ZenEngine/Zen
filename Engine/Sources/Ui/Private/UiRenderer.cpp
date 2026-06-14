@@ -134,13 +134,13 @@ namespace
 
 	// @TODO Remove: コンソール検証用のデモCVar/コマンド。
 	// Uiモジュールの.cppに静的定義 → whole-archiveにより登録が保持されるかの検証も兼ねる。
-	zen::CVarFloat g_cvarClearR{ "ui.clearColor.r", 0.39f, "背景クリア色 R", zen::CVarFlags::None };
-	zen::CVarFloat g_cvarClearG{ "ui.clearColor.g", 0.58f, "背景クリア色 G" };
-	zen::CVarFloat g_cvarClearB{ "ui.clearColor.b", 0.93f, "背景クリア色 B" };
-	zen::CVarBool g_cvarShowDemo{ "ui.showImGuiDemo", false, "ImGuiデモウィンドウを表示" };
+	zen::CVarFloat g_cvarClearR{ u8"ui.clearColor.r", 0.39f, u8"背景クリア色 R", zen::CVarFlags::None };
+	zen::CVarFloat g_cvarClearG{ u8"ui.clearColor.g", 0.58f, u8"背景クリア色 G" };
+	zen::CVarFloat g_cvarClearB{ u8"ui.clearColor.b", 0.93f, u8"背景クリア色 B" };
+	zen::CVarBool g_cvarShowDemo{ u8"ui.showImGuiDemo", false, u8"ImGuiデモウィンドウを表示" };
 
 	bool g_consoleOpen{ true };
-	zen::ConsoleCommand g_cmdToggleConsole{ "console.toggle", "コンソールの表示/非表示",
+	zen::ConsoleCommand g_cmdToggleConsole{ u8"console.toggle", u8"コンソールの表示/非表示",
 		[](std::span<const zen::StringView>) { g_consoleOpen = !g_consoleOpen; } };
 }
 
@@ -335,7 +335,7 @@ namespace zen
 		// バックバッファをインポートする。前フレームの内容は不要なのでUndefined(破棄)、
 		// グラフ終了時にPresent可能な状態へ遷移させる。
 		const RGTextureHandle backBuffer{ renderGraph.ImportTexture(
-			"BackBuffer",
+			u8"BackBuffer",
 			backBufferTexture,
 			backBufferDesc,
 			rhi::PipelineAccess::Undefined,
@@ -347,7 +347,7 @@ namespace zen
 		};
 
 		const DrawUiPassData& drawUi{ renderGraph.AddRasterPass<DrawUiPassData>(
-			"DrawUI",
+			u8"DrawUI",
 			[&](RenderGraphBuilder& builder, DrawUiPassData& passData)
 			{
 				passData.output = builder.UseColorTarget(backBuffer, rhi::RenderTargetAction::Clear_Store,
@@ -363,7 +363,7 @@ namespace zen
 		// 視覚的な結果は変わらない。
 		rhi::TextureDesc transientDesc{ backBufferDesc };
 		transientDesc.usage = rhi::TextureUsage::CopySource | rhi::TextureUsage::CopyDestination;
-		const RGTextureHandle transient{ renderGraph.CreateTexture("UiCopyRoundTrip", transientDesc) };
+		const RGTextureHandle transient{ renderGraph.CreateTexture(u8"UiCopyRoundTrip", transientDesc) };
 
 		struct CopyPassData
 		{
@@ -377,7 +377,7 @@ namespace zen
 		};
 
 		const CopyPassData& copyOut{ renderGraph.AddAsyncCopyPass<CopyPassData>(
-			"CopyBackBufferToTransient",
+			u8"CopyBackBufferToTransient",
 			[&](RenderGraphBuilder& builder, CopyPassData& passData)
 			{
 				passData.src = builder.Read(drawUi.output, rhi::PipelineAccess::CopySrc);
@@ -386,7 +386,7 @@ namespace zen
 			copyExecute) };
 
 		const CopyPassData& copyBack{ renderGraph.AddCopyPass<CopyPassData>(
-			"CopyTransientToBackBuffer",
+			u8"CopyTransientToBackBuffer",
 			[&](RenderGraphBuilder& builder, CopyPassData& passData)
 			{
 				passData.src = builder.Read(copyOut.dst, rhi::PipelineAccess::CopySrc);
@@ -401,7 +401,7 @@ namespace zen
 		};
 		ImGuiRenderer* imguiRenderer{ _imgui.get() };
 		renderGraph.AddRasterPass<ImGuiPassData>(
-			"ImGui",
+			u8"ImGui",
 			[&](RenderGraphBuilder& builder, ImGuiPassData& passData)
 			{
 				passData.output = builder.UseColorTarget(copyBack.dst, rhi::RenderTargetAction::Load_Store);
@@ -421,7 +421,7 @@ namespace zen
 			IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
 			const Path savedDirectory{ Paths::SavedDirectory() };
 			files.MakeDirectoryTree(savedDirectory);
-			const Path dumpPath{ PathOps::Combine(savedDirectory, "RenderGraphDump.json") };
+			const Path dumpPath{ PathOps::Combine(savedDirectory, u8"RenderGraphDump.json") };
 			renderGraph.ExportJson(dumpPath.c_str());
 		}
 

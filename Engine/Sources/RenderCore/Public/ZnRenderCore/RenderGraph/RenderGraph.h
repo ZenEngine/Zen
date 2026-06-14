@@ -55,18 +55,18 @@ namespace zen
 		//------------------------------------------------------------------
 
 		/** グラフが寿命管理するトランジェントテクスチャを宣言する。 */
-		[[nodiscard]] RGTextureHandle CreateTexture(const char* name, const rhi::TextureDesc& desc);
+		[[nodiscard]] RGTextureHandle CreateTexture(const char8_t* name, const rhi::TextureDesc& desc);
 
 		/**
 		* グラフ管理外のテクスチャ(バックバッファ等)をインポートする。
 		* @param currentAccess 現在のアクセス状態。不明・内容破棄でよい場合はUndefined。
 		* @param finalAccess   グラフ終了時に遷移させる状態(例: Present)。Undefinedなら遷移しない。
 		*/
-		[[nodiscard]] RGTextureHandle ImportTexture(const char* name, rhi::TextureHandle texture, const rhi::TextureDesc& desc,
+		[[nodiscard]] RGTextureHandle ImportTexture(const char8_t* name, rhi::TextureHandle texture, const rhi::TextureDesc& desc,
 			rhi::PipelineAccess currentAccess, rhi::PipelineAccess finalAccess);
 
-		[[nodiscard]] RGBufferHandle CreateBuffer(const char* name, const rhi::BufferDesc& desc);
-		[[nodiscard]] RGBufferHandle ImportBuffer(const char* name, rhi::BufferHandle buffer, const rhi::BufferDesc& desc,
+		[[nodiscard]] RGBufferHandle CreateBuffer(const char8_t* name, const rhi::BufferDesc& desc);
+		[[nodiscard]] RGBufferHandle ImportBuffer(const char8_t* name, rhi::BufferHandle buffer, const rhi::BufferDesc& desc,
 			rhi::PipelineAccess currentAccess, rhi::PipelineAccess finalAccess);
 
 		//------------------------------------------------------------------
@@ -74,33 +74,33 @@ namespace zen
 		//------------------------------------------------------------------
 
 		template<typename PassData, typename SetupFn, typename ExecuteFn>
-		const PassData& AddRasterPass(const char* name, SetupFn&& setup, ExecuteFn&& execute)
+		const PassData& AddRasterPass(const char8_t* name, SetupFn&& setup, ExecuteFn&& execute)
 		{
 			return AddPassInternal<PassData>(name, RGPassType::Raster, false, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
 		}
 
 		template<typename PassData, typename SetupFn, typename ExecuteFn>
-		const PassData& AddComputePass(const char* name, SetupFn&& setup, ExecuteFn&& execute)
+		const PassData& AddComputePass(const char8_t* name, SetupFn&& setup, ExecuteFn&& execute)
 		{
 			return AddPassInternal<PassData>(name, RGPassType::Compute, false, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
 		}
 
 		/** コンピュートキューで非同期実行されるパス。アクセスはIsComputeQueueCompatibleを満たすこと。 */
 		template<typename PassData, typename SetupFn, typename ExecuteFn>
-		const PassData& AddAsyncComputePass(const char* name, SetupFn&& setup, ExecuteFn&& execute)
+		const PassData& AddAsyncComputePass(const char8_t* name, SetupFn&& setup, ExecuteFn&& execute)
 		{
 			return AddPassInternal<PassData>(name, RGPassType::Compute, true, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
 		}
 
 		template<typename PassData, typename SetupFn, typename ExecuteFn>
-		const PassData& AddCopyPass(const char* name, SetupFn&& setup, ExecuteFn&& execute)
+		const PassData& AddCopyPass(const char8_t* name, SetupFn&& setup, ExecuteFn&& execute)
 		{
 			return AddPassInternal<PassData>(name, RGPassType::Copy, false, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
 		}
 
 		/** コンピュートキューで非同期実行されるコピーパス。 */
 		template<typename PassData, typename SetupFn, typename ExecuteFn>
-		const PassData& AddAsyncCopyPass(const char* name, SetupFn&& setup, ExecuteFn&& execute)
+		const PassData& AddAsyncCopyPass(const char8_t* name, SetupFn&& setup, ExecuteFn&& execute)
 		{
 			return AddPassInternal<PassData>(name, RGPassType::Copy, true, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
 		}
@@ -122,7 +122,7 @@ namespace zen
 		* コンパイル結果(passes/resources/edges + barriers/lifetimes/aliases/queueSyncs)をJSONに書き出す。
 		* Compile()の後に呼ぶこと。RenderGraphViewerツールでHTML可視化できる。
 		*/
-		bool ExportJson(const char* filePath) const;
+		bool ExportJson(const char8_t* filePath) const;
 
 	private:
 		friend class RenderGraphBuilder;
@@ -164,7 +164,7 @@ namespace zen
 
 		struct TextureRecord final
 		{
-			const char* name{ nullptr };
+			const char8_t* name{ nullptr };
 			rhi::TextureDesc desc{};
 			rhi::TextureHandle physical{};
 			rhi::PipelineAccess importedFinalAccess{ rhi::PipelineAccess::Undefined };
@@ -181,7 +181,7 @@ namespace zen
 
 		struct BufferRecord final
 		{
-			const char* name{ nullptr };
+			const char8_t* name{ nullptr };
 			rhi::BufferDesc desc{};
 			rhi::BufferHandle physical{};
 			rhi::PipelineAccess importedFinalAccess{ rhi::PipelineAccess::Undefined };
@@ -216,7 +216,7 @@ namespace zen
 		};
 
 		template<typename PassData, typename SetupFn, typename ExecuteFn>
-		const PassData& AddPassInternal(const char* name, RGPassType type, bool asyncCompute, SetupFn&& setup, ExecuteFn&& execute);
+		const PassData& AddPassInternal(const char8_t* name, RGPassType type, bool asyncCompute, SetupFn&& setup, ExecuteFn&& execute);
 
 		void CullPasses();
 		void ComputeLastUses();
@@ -298,7 +298,7 @@ namespace zen
 	};
 
 	template<typename PassData, typename SetupFn, typename ExecuteFn>
-	inline const PassData& RenderGraph::AddPassInternal(const char* name, RGPassType type, bool asyncCompute, SetupFn&& setup, ExecuteFn&& execute)
+	inline const PassData& RenderGraph::AddPassInternal(const char8_t* name, RGPassType type, bool asyncCompute, SetupFn&& setup, ExecuteFn&& execute)
 	{
 		static_assert(std::is_invocable_v<SetupFn, RenderGraphBuilder&, PassData&>,
 			"Setup must be callable as setup(RenderGraphBuilder&, PassData&)");

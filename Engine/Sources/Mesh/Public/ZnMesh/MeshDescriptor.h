@@ -49,7 +49,7 @@ namespace zen
         [[nodiscard]] uint32_t GetPointSourceIndex(MeshPointId point) const noexcept;
 
         /** polygon group を追加します。通常はインポート元の material slot に対応します。 */
-        [[nodiscard]] MeshPolygonGroupId AddPolygonGroup(std::string_view name, uint32_t importedMaterialIndex = kInvalidMeshElementIndex);
+        [[nodiscard]] MeshPolygonGroupId AddPolygonGroup(StringView name, uint32_t importedMaterialIndex = kInvalidMeshElementIndex);
 
         /**
          * point ID の並びから polygon を追加します。

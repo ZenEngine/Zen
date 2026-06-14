@@ -22,12 +22,12 @@ namespace zen::test
 			desc.width = 2; desc.height = 2;
 			desc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
 			desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination;
-			desc.debugName = "Sample2x2";
+			desc.debugName = u8"Sample2x2";
 			const rhi::TextureHandle tex{ device.CreateTexture(desc) };
 
 			const rhi::TextureUploadLayout layout{ device.GetTextureUploadLayout(tex, 0) };
 			const rhi::BufferHandle staging{ device.CreateBuffer({ .sizeInBytes = layout.totalBytes,
-				.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = "Sample2x2Staging" }) };
+				.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = u8"Sample2x2Staging" }) };
 			uint8_t* mapped{ static_cast<uint8_t*>(device.GetMappedAddress(staging)) };
 			for (uint32_t row{ 0 }; row < 2; ++row)
 			{

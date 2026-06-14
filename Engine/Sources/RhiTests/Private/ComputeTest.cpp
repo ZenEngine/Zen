@@ -24,7 +24,7 @@ namespace zen::test
 			desc.height = size;
 			desc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
 			desc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::CopySource;
-			desc.debugName = name;
+			desc.debugName = reinterpret_cast<const char8_t*>(name);
 			return device.CreateTexture(desc);
 		}
 	}
@@ -34,7 +34,7 @@ namespace zen::test
 	{
 		constexpr uint32_t kSize{ 64 };
 		const rhi::TextureHandle target{ CreateUavTexture(Device(), kSize, "CsWrite") };
-		const rhi::PipelineHandle pso{ Device().CreateComputePipeline({ .computeShader = AsBytes(shaders::g_CsWrite2D), .debugName = "CsWrite2DPSO" }) };
+		const rhi::PipelineHandle pso{ Device().CreateComputePipeline({ .computeShader = AsBytes(shaders::g_CsWrite2D), .debugName = u8"CsWrite2DPSO" }) };
 		ComputePush push{}; push.uavIndex = Device().GetUavIndex(target); push.width = kSize; push.height = kSize;
 
 		SubmitAndWait(rhi::CommandQueueType::Graphics, [&](rhi::CommandContext& ctx)
@@ -66,12 +66,12 @@ namespace zen::test
 		srcDesc.width = kSize; srcDesc.height = kSize;
 		srcDesc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
 		srcDesc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination;
-		srcDesc.debugName = "CsLoadSrc";
+		srcDesc.debugName = u8"CsLoadSrc";
 		const rhi::TextureHandle src{ Device().CreateTexture(srcDesc) };
 
 		const rhi::TextureUploadLayout layout{ Device().GetTextureUploadLayout(src, 0) };
 		const rhi::BufferHandle staging{ Device().CreateBuffer({ .sizeInBytes = layout.totalBytes,
-			.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = "CsLoadStaging" }) };
+			.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = u8"CsLoadStaging" }) };
 		uint8_t* mapped{ static_cast<uint8_t*>(Device().GetMappedAddress(staging)) };
 		for (uint32_t y{ 0 }; y < kSize; ++y)
 			for (uint32_t x{ 0 }; x < kSize; ++x)
@@ -81,7 +81,7 @@ namespace zen::test
 			}
 
 		const rhi::TextureHandle dst{ CreateUavTexture(Device(), kSize, "CsLoadDst") };
-		const rhi::PipelineHandle pso{ Device().CreateComputePipeline({ .computeShader = AsBytes(shaders::g_CsTextureLoad), .debugName = "CsLoadPSO" }) };
+		const rhi::PipelineHandle pso{ Device().CreateComputePipeline({ .computeShader = AsBytes(shaders::g_CsTextureLoad), .debugName = u8"CsLoadPSO" }) };
 		ComputePush push{}; push.uavIndex = Device().GetUavIndex(dst); push.srvIndex = Device().GetSrvIndex(src); push.width = kSize; push.height = kSize;
 
 		SubmitAndWait(rhi::CommandQueueType::Graphics, [&](rhi::CommandContext& ctx)
@@ -117,14 +117,14 @@ namespace zen::test
 		constexpr uint32_t kAdd{ 3 };
 
 		const rhi::BufferHandle buffer{ Device().CreateBuffer({ .sizeInBytes = 16,
-			.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::CopySrc | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::GpuOnly, .debugName = "Atomics" }) };
+			.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::CopySrc | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::GpuOnly, .debugName = u8"Atomics" }) };
 		const rhi::BufferHandle readback{ Device().CreateBuffer({ .sizeInBytes = 16,
-			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = "AtomicsRb" }) };
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"AtomicsRb" }) };
 		const rhi::BufferHandle zero{ Device().CreateBuffer({ .sizeInBytes = 16,
-			.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = "AtomicsZero" }) };
+			.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = u8"AtomicsZero" }) };
 		std::memset(Device().GetMappedAddress(zero), 0, 16);
 
-		const rhi::PipelineHandle pso{ Device().CreateComputePipeline({ .computeShader = AsBytes(shaders::g_CsAtomics), .debugName = "CsAtomicsPSO" }) };
+		const rhi::PipelineHandle pso{ Device().CreateComputePipeline({ .computeShader = AsBytes(shaders::g_CsAtomics), .debugName = u8"CsAtomicsPSO" }) };
 		ComputePush push{}; push.uavIndex = Device().GetUavIndex(buffer); push.width = kCount; push.addValue = kAdd;
 
 		SubmitAndWait(rhi::CommandQueueType::Graphics, [&](rhi::CommandContext& ctx)
@@ -154,14 +154,14 @@ namespace zen::test
 		constexpr uint32_t kAdd{ 5 };
 
 		const rhi::BufferHandle buffer{ Device().CreateBuffer({ .sizeInBytes = 16,
-			.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::CopySrc | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::GpuOnly, .debugName = "Multi" }) };
+			.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::CopySrc | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::GpuOnly, .debugName = u8"Multi" }) };
 		const rhi::BufferHandle readback{ Device().CreateBuffer({ .sizeInBytes = 16,
-			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = "MultiRb" }) };
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"MultiRb" }) };
 		const rhi::BufferHandle zero{ Device().CreateBuffer({ .sizeInBytes = 16,
-			.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = "MultiZero" }) };
+			.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = u8"MultiZero" }) };
 		std::memset(Device().GetMappedAddress(zero), 0, 16);
 
-		const rhi::PipelineHandle pso{ Device().CreateComputePipeline({ .computeShader = AsBytes(shaders::g_CsAtomics), .debugName = "CsMultiPSO" }) };
+		const rhi::PipelineHandle pso{ Device().CreateComputePipeline({ .computeShader = AsBytes(shaders::g_CsAtomics), .debugName = u8"CsMultiPSO" }) };
 		ComputePush push{}; push.uavIndex = Device().GetUavIndex(buffer); push.width = kCount; push.addValue = kAdd;
 
 		SubmitAndWait(rhi::CommandQueueType::Graphics, [&](rhi::CommandContext& ctx)
@@ -195,9 +195,9 @@ namespace zen::test
 		desc.width = kSize; desc.height = kSize; desc.depthOrArraySize = 2;
 		desc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
 		desc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::CopySource;
-		desc.debugName = "CsArray";
+		desc.debugName = u8"CsArray";
 		const rhi::TextureHandle target{ Device().CreateTexture(desc) };
-		const rhi::PipelineHandle pso{ Device().CreateComputePipeline({ .computeShader = AsBytes(shaders::g_CsWrite2DArray), .debugName = "CsArrayPSO" }) };
+		const rhi::PipelineHandle pso{ Device().CreateComputePipeline({ .computeShader = AsBytes(shaders::g_CsWrite2DArray), .debugName = u8"CsArrayPSO" }) };
 
 		SubmitAndWait(rhi::CommandQueueType::Graphics, [&](rhi::CommandContext& ctx)
 			{

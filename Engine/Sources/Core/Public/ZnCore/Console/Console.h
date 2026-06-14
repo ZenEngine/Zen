@@ -61,8 +61,8 @@ namespace zen
 	public:
 		virtual ~ICVar() = default;
 
-		[[nodiscard]] const char* GetName() const noexcept { return _name; }
-		[[nodiscard]] const char* GetHelp() const noexcept { return _help; }
+		[[nodiscard]] const char8_t* GetName() const noexcept { return _name; }
+		[[nodiscard]] const char8_t* GetHelp() const noexcept { return _help; }
 		[[nodiscard]] CVarFlags GetFlags() const noexcept { return _flags; }
 		[[nodiscard]] CVarType GetType() const noexcept { return _type; }
 		[[nodiscard]] CVarSetBy GetSetBy() const noexcept { return _setBy; }
@@ -77,10 +77,10 @@ namespace zen
 		virtual bool SetFromString(StringView value, CVarSetBy setBy) = 0;
 
 	protected:
-		ICVar(const char* name, const char* help, CVarFlags flags, CVarType type);
+		ICVar(const char8_t* name, const char8_t* help, CVarFlags flags, CVarType type);
 
-		const char* _name;
-		const char* _help;
+		const char8_t* _name;
+		const char8_t* _help;
 		CVarFlags _flags;
 		CVarType _type;
 		CVarSetBy _setBy{ CVarSetBy::Constructor };
@@ -94,7 +94,7 @@ namespace zen
 		// 保持するコールバックはInplaceFunctionでインライン格納(ヒープ確保なし)。
 		using ChangedCallback = InplaceFunction<void(const TCVar<T>&)>;
 
-		TCVar(const char* name, T defaultValue, const char* help, CVarFlags flags = CVarFlags::None)
+		TCVar(const char8_t* name, T defaultValue, const char8_t* help, CVarFlags flags = CVarFlags::None)
 			: ICVar(name, help, flags, DeduceType())
 			, _value{ defaultValue }
 		{
@@ -141,7 +141,7 @@ namespace zen
 	class CVarString final : public ICVar
 	{
 	public:
-		CVarString(const char* name, StringView defaultValue, const char* help, CVarFlags flags = CVarFlags::None)
+		CVarString(const char8_t* name, StringView defaultValue, const char8_t* help, CVarFlags flags = CVarFlags::None)
 			: ICVar(name, help, flags, CVarType::String)
 			, _value{ defaultValue }
 		{
@@ -163,15 +163,15 @@ namespace zen
 		// 保持するコールバックはInplaceFunctionでインライン格納(ヒープ確保なし)。
 		using Callback = InplaceFunction<void(std::span<const StringView> args)>;
 
-		ConsoleCommand(const char* name, const char* help, Callback callback);
+		ConsoleCommand(const char8_t* name, const char8_t* help, Callback callback);
 
-		[[nodiscard]] const char* GetName() const noexcept { return _name; }
-		[[nodiscard]] const char* GetHelp() const noexcept { return _help; }
+		[[nodiscard]] const char8_t* GetName() const noexcept { return _name; }
+		[[nodiscard]] const char8_t* GetHelp() const noexcept { return _help; }
 		void Execute(std::span<const StringView> args) const { _callback(args); }
 
 	private:
-		const char* _name;
-		const char* _help;
+		const char8_t* _name;
+		const char8_t* _help;
 		Callback _callback;
 	};
 

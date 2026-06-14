@@ -72,7 +72,7 @@ namespace zen
 			}
 			if (length < buffer.size())
 			{
-				const TStringCast<char> utf8{ StrCast<char>(std::wstring_view{ buffer.data(), length }) };
+				const TStringCast<char8_t> utf8{ StrCast<char8_t>(std::wstring_view{ buffer.data(), length }) };
 				return utf8.IsValid() ? PathOps::Normalize(utf8.View()) : Path{};
 			}
 			buffer.resize(buffer.size() * 2);

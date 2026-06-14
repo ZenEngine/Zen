@@ -17,7 +17,7 @@ namespace zen
             return value < size;
         }
 
-        void AddIssue(std::vector<MeshValidationIssue>* issues, MeshValidationSeverity severity, MeshValidationCode code, uint32_t elementIndex, std::string_view message)
+        void AddIssue(std::vector<MeshValidationIssue>* issues, MeshValidationSeverity severity, MeshValidationCode code, uint32_t elementIndex, StringView message)
         {
             if (!issues)
                 return;
@@ -54,19 +54,19 @@ namespace zen
             if (polygon.faceVertexCount < 3)
             {
                 isValid = false;
-                AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::PolygonTooSmall, elementIndex, "Polygon has fewer than 3 faceVertices.");
+                AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::PolygonTooSmall, elementIndex, u8"Polygon has fewer than 3 faceVertices.");
             }
 
             if (!ValidationIsValidIndex(polygon.firstFaceVertex.GetValue(), _faceVertexPoints.size()) || polygon.firstFaceVertex.GetValue() + polygon.faceVertexCount > _faceVertexPoints.size())
             {
                 isValid = false;
-                AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidFaceVertex, elementIndex, "Polygon faceVertex range is outside the faceVertex array.");
+                AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidFaceVertex, elementIndex, u8"Polygon faceVertex range is outside the faceVertex array.");
             }
 
             if (polygon.polygonGroup.IsValid() && !ValidationIsValidIndex(polygon.polygonGroup.GetValue(), _polygonGroups.size()))
             {
                 isValid = false;
-                AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidPolygonGroup, elementIndex, "Polygon references an invalid polygon group.");
+                AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidPolygonGroup, elementIndex, u8"Polygon references an invalid polygon group.");
             }
 
             if (options.warnDegeneratePolygons && polygon.faceVertexCount >= 3 && ValidationIsValidIndex(polygon.firstFaceVertex.GetValue(), _faceVertexPoints.size()) && polygon.firstFaceVertex.GetValue() + polygon.faceVertexCount <= _faceVertexPoints.size())
@@ -77,7 +77,7 @@ namespace zen
                     {
                         if (_faceVertexPoints[polygon.firstFaceVertex.GetValue() + a] == _faceVertexPoints[polygon.firstFaceVertex.GetValue() + b])
                         {
-                            AddIssue(outIssues, MeshValidationSeverity::Warning, MeshValidationCode::DegeneratePolygon, elementIndex, "Polygon references the same point more than once.");
+                            AddIssue(outIssues, MeshValidationSeverity::Warning, MeshValidationCode::DegeneratePolygon, elementIndex, u8"Polygon references the same point more than once.");
                             a = polygon.faceVertexCount;
                             break;
                         }
@@ -92,7 +92,7 @@ namespace zen
             if (!ValidationIsValidIndex(point.GetValue(), _pointPositions.size()))
             {
                 isValid = false;
-                AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidPoint, ValidationToElementIndex(faceVertexIndex), "FaceVertex references an invalid point.");
+                AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidPoint, ValidationToElementIndex(faceVertexIndex), u8"FaceVertex references an invalid point.");
             }
         }
 
@@ -104,7 +104,7 @@ namespace zen
             if (!ValidationIsValidIndex(edge.point0.GetValue(), _pointPositions.size()) || !ValidationIsValidIndex(edge.point1.GetValue(), _pointPositions.size()))
             {
                 isValid = false;
-                AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidEdge, elementIndex, "Edge references an invalid point.");
+                AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidEdge, elementIndex, u8"Edge references an invalid point.");
             }
 
             if (edgeIndex < _edgeConnectivity.size())
@@ -113,12 +113,12 @@ namespace zen
                 if (conn.firstFaceVertex + conn.faceVertexCount > _faceVertexRefsByEdge.size())
                 {
                     isValid = false;
-                    AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidEdge, elementIndex, "Edge connected-faceVertex range is outside the edge reference array.");
+                    AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidEdge, elementIndex, u8"Edge connected-faceVertex range is outside the edge reference array.");
                 }
                 if (conn.firstPolygon + conn.polygonCount > _polygonRefsByEdge.size())
                 {
                     isValid = false;
-                    AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidEdge, elementIndex, "Edge connected-polygon range is outside the polygon reference array.");
+                    AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidEdge, elementIndex, u8"Edge connected-polygon range is outside the polygon reference array.");
                 }
             }
         }
@@ -126,13 +126,13 @@ namespace zen
         if (_edges.size() != _edgeConnectivity.size())
         {
             isValid = false;
-            AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidConnectivity, kInvalidMeshElementIndex, "Edge connectivity count does not match edge count.");
+            AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidConnectivity, kInvalidMeshElementIndex, u8"Edge connectivity count does not match edge count.");
         }
 
         if (_pointConnectivity.size() != _pointPositions.size())
         {
             isValid = false;
-            AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidConnectivity, kInvalidMeshElementIndex, "Point connectivity count does not match point count.");
+            AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidConnectivity, kInvalidMeshElementIndex, u8"Point connectivity count does not match point count.");
         }
 
         for (size_t pointIndex = 0; pointIndex < _pointConnectivity.size(); ++pointIndex)
@@ -141,20 +141,20 @@ namespace zen
             if (connectivity.firstConnectedFaceVertex + connectivity.connectedFaceVertexCount > _faceVertexRefsByPoint.size())
             {
                 isValid = false;
-                AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidConnectivity, ValidationToElementIndex(pointIndex), "Point connected-faceVertex range is outside the point reference array.");
+                AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::InvalidConnectivity, ValidationToElementIndex(pointIndex), u8"Point connected-faceVertex range is outside the point reference array.");
             }
         }
 
         if (options.requireFaceVertexNormals && !IsCompleteFaceVertexChannel(_faceVertexAttributes.normals, _faceVertexPoints.size()))
         {
             isValid = false;
-            AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::MissingRequiredAttribute, kInvalidMeshElementIndex, "FaceVertex normal channel is incomplete or has mismatched size.");
+            AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::MissingRequiredAttribute, kInvalidMeshElementIndex, u8"FaceVertex normal channel is incomplete or has mismatched size.");
         }
 
         if (options.requireTexCoord0 && !IsCompleteFaceVertexChannel(_faceVertexAttributes.texCoords[0], _faceVertexPoints.size()))
         {
             isValid = false;
-            AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::MissingRequiredAttribute, kInvalidMeshElementIndex, "TexCoord0 channel is incomplete or has mismatched size.");
+            AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::MissingRequiredAttribute, kInvalidMeshElementIndex, u8"TexCoord0 channel is incomplete or has mismatched size.");
         }
 
         return isValid;

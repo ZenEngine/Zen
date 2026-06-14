@@ -83,7 +83,7 @@ namespace zen
 			uint8_t clearStencil{ 0 };
 		};
 
-		RenderGraphPass(const char* name, RGPassType type, bool asyncCompute, std::pmr::polymorphic_allocator<> allocator)
+		RenderGraphPass(const char8_t* name, RGPassType type, bool asyncCompute, std::pmr::polymorphic_allocator<> allocator)
 			: _name{ name }
 			, _type{ type }
 			, _asyncCompute{ asyncCompute }
@@ -95,7 +95,7 @@ namespace zen
 		{
 		}
 
-		[[nodiscard]] const char* GetName() const { return _name; }
+		[[nodiscard]] const char8_t* GetName() const { return _name; }
 		[[nodiscard]] RGPassType GetType() const { return _type; }
 		[[nodiscard]] bool IsCulled() const { return _culled; }
 
@@ -103,7 +103,7 @@ namespace zen
 		friend class RenderGraph;
 		friend class RenderGraphBuilder;
 
-		const char* _name;
+		const char8_t* _name;
 		RGPassType _type;
 		/** trueなら専用のコンピュートキューで実行される(非同期コンピュート)。 */
 		bool _asyncCompute{ false };

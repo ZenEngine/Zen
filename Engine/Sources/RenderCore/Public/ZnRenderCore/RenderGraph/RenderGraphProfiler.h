@@ -1,8 +1,8 @@
 #pragma once
 #include <ZnRhi/RhiTypes.h>
 #include <ZnRhi/RhiFwd.h>
+#include <ZnCore/Strings/String.h>
 #include <span>
-#include <string>
 #include <vector>
 
 namespace zen
@@ -24,7 +24,7 @@ namespace zen
 
 		struct PassTiming final
 		{
-			std::string passName{};
+			String passName{};
 			rhi::CommandQueueType queue{ rhi::CommandQueueType::Graphics };
 			double milliseconds{ 0.0 };
 		};
@@ -39,12 +39,12 @@ namespace zen
 		[[nodiscard]] const std::vector<PassTiming>& GetLatestTimings() const { return _latestTimings; }
 
 		/** RenderGraphが実行時に呼ぶ内部API。パスのタイムスタンプ範囲を記録する。 */
-		void RecordPassRange(const char* passName, rhi::CommandQueueType queue, uint32_t beginTimestamp, uint32_t endTimestamp);
+		void RecordPassRange(const char8_t* passName, rhi::CommandQueueType queue, uint32_t beginTimestamp, uint32_t endTimestamp);
 
 	private:
 		struct PassRange final
 		{
-			std::string passName{};
+			String passName{};
 			rhi::CommandQueueType queue{ rhi::CommandQueueType::Graphics };
 			uint32_t beginTimestamp{ 0 };
 			uint32_t endTimestamp{ 0 };

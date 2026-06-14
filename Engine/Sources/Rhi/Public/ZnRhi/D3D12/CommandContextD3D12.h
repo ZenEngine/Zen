@@ -159,7 +159,7 @@ namespace zen::rhi
 		// デバッグ・プロファイル(PIX等のツールに表示される)
 		//------------------------------------------------------------------
 
-		void BeginEvent(const char* name);
+		void BeginEvent(const char8_t* name);
 		void EndEvent();
 
 		/** GPUタイムスタンプを書く。indexはDevice::AllocateTimestampで確保したもの。Copyキューでは使えない。 */

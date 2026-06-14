@@ -18,7 +18,7 @@ namespace zen::test
 			.sizeInBytes = kSize,
 			.usage = rhi::BufferUsage::CopySrc,
 			.memory = rhi::MemoryAccess::Upload,
-			.debugName = "BufferTest.Upload" }) };
+			.debugName = u8"BufferTest.Upload" }) };
 		std::memcpy(Device().GetMappedAddress(upload), source.data(), kSize);
 
 		// GPU専用バッファ。
@@ -26,14 +26,14 @@ namespace zen::test
 			.sizeInBytes = kSize,
 			.usage = rhi::BufferUsage::CopySrc | rhi::BufferUsage::CopyDst,
 			.memory = rhi::MemoryAccess::GpuOnly,
-			.debugName = "BufferTest.Gpu" }) };
+			.debugName = u8"BufferTest.Gpu" }) };
 
 		// リードバックバッファ。
 		const rhi::BufferHandle readback{ Device().CreateBuffer({
 			.sizeInBytes = kSize,
 			.usage = rhi::BufferUsage::CopyDst,
 			.memory = rhi::MemoryAccess::Readback,
-			.debugName = "BufferTest.Readback" }) };
+			.debugName = u8"BufferTest.Readback" }) };
 
 		// upload -> gpu -> readback。
 		SubmitAndWait(rhi::CommandQueueType::Graphics, [&](rhi::CommandContext& context)

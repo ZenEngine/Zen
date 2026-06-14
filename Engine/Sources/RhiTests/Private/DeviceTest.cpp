@@ -16,7 +16,7 @@ namespace zen::test
 		desc.height = 64;
 		desc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
 		desc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::CopySource;
-		desc.debugName = "DeviceTest.Texture";
+		desc.debugName = u8"DeviceTest.Texture";
 
 		const rhi::TextureHandle texture{ Device().CreateTexture(desc) };
 		ASSERT_TRUE(texture.IsValid());

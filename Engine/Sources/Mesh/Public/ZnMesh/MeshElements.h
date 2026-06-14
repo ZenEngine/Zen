@@ -1,11 +1,11 @@
 #pragma once
 
 #include <ZnMesh/MeshAttributeChannel.h>
+#include <ZnCore/Strings/String.h>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <string>
 
 namespace zen
 {
@@ -108,7 +108,7 @@ namespace zen
     /** 名前付きの polygon group です。通常はインポート元の material slot に対応します。 */
     struct MeshPolygonGroup final
     {
-        std::string name{};
+        String name{};
         uint32_t importedMaterialIndex{ kInvalidMeshElementIndex };
     };
 }

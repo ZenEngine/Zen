@@ -42,7 +42,7 @@ namespace zen::test
 	{
 		const float color[4]{ 0.25f, 0.5f, 0.75f, 1.0f };
 		const rhi::BufferHandle cbv{ Device().CreateBuffer({ .sizeInBytes = sizeof(color),
-			.usage = rhi::BufferUsage::Constant, .memory = rhi::MemoryAccess::Upload, .debugName = "ViewCBV" }) };
+			.usage = rhi::BufferUsage::Constant, .memory = rhi::MemoryAccess::Upload, .debugName = u8"ViewCBV" }) };
 		std::memcpy(Device().GetMappedAddress(cbv), color, sizeof(color));
 
 		const rhi::PipelineHandle pso{ CreateColorPipeline(AsBytes(shaders::g_VsFullscreen), AsBytes(shaders::g_PsConstantColor), "ConstantPSO") };
@@ -63,7 +63,7 @@ namespace zen::test
 	{
 		const float color[4]{ 1.0f, 0.5f, 0.0f, 1.0f };
 		const rhi::BufferHandle buffer{ Device().CreateBuffer({ .sizeInBytes = sizeof(color),
-			.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Upload, .debugName = "ViewBAB" }) };
+			.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Upload, .debugName = u8"ViewBAB" }) };
 		std::memcpy(Device().GetMappedAddress(buffer), color, sizeof(color));
 
 		const rhi::PipelineHandle pso{ CreateColorPipeline(AsBytes(shaders::g_VsFullscreen), AsBytes(shaders::g_PsByteAddress), "ByteAddressPSO") };

@@ -49,7 +49,7 @@ namespace zen
 		};
 
 		/** トランジェントテクスチャのメモリを割り当て、Placedテクスチャを返す。 */
-		[[nodiscard]] TransientTexture AcquireTexture(const rhi::TextureDesc& desc, const char* name);
+		[[nodiscard]] TransientTexture AcquireTexture(const rhi::TextureDesc& desc, const char8_t* name);
 
 		/**
 		* メモリ範囲を解放する(以降のAcquireがこの範囲にエイリアスできるようになる)。
@@ -57,7 +57,7 @@ namespace zen
 		*/
 		void ReleaseTexture(uint32_t allocationId, rhi::PipelineAccess accessUnion);
 
-		[[nodiscard]] AcquiredBuffer AcquireBuffer(const rhi::BufferDesc& desc, const char* name);
+		[[nodiscard]] AcquiredBuffer AcquireBuffer(const rhi::BufferDesc& desc, const char8_t* name);
 		void ReleaseBuffer(rhi::BufferHandle handle, rhi::PipelineAccess lastAccess);
 
 		/** フレーム終わりに呼ぶ。キャッシュのエージングとアクセス履歴の繰り越しを行う。 */
@@ -104,7 +104,7 @@ namespace zen
 			bool inUse{ false };
 		};
 
-		[[nodiscard]] rhi::TextureHandle GetOrCreatePlacedTexture(const rhi::TextureDesc& desc, const char* name, uint16_t heapIndex, uint64_t offsetInBytes);
+		[[nodiscard]] rhi::TextureHandle GetOrCreatePlacedTexture(const rhi::TextureDesc& desc, const char8_t* name, uint16_t heapIndex, uint64_t offsetInBytes);
 
 		rhi::Device& _device;
 		std::vector<TransientHeap> _heaps{};

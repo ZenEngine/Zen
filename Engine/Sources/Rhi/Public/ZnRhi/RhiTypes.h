@@ -340,7 +340,7 @@ namespace zen::rhi
 		uint64_t sizeInBytes{ 0 };
 		BufferUsage usage{ BufferUsage::None };
 		MemoryAccess memory{ MemoryAccess::GpuOnly };
-		const char* debugName{ nullptr };
+		const char8_t* debugName{ nullptr };
 	};
 
 	enum class TextureUsage : uint8_t
@@ -399,7 +399,7 @@ namespace zen::rhi
 
 	struct TextureCreateDesc : public TextureDesc
 	{
-		const char* debugName{ nullptr };
+		const char8_t* debugName{ nullptr };
 	};
 
 	/** テクスチャアップロード時にCPU側が用意すべきメモリレイアウト。 */
@@ -507,13 +507,13 @@ namespace zen::rhi
 		TextureFormat depthFormat{ TextureFormat::Undefined };
 		uint8_t numSamples{ 1 };
 
-		const char* debugName{ nullptr };
+		const char8_t* debugName{ nullptr };
 	};
 
 	struct ComputePipelineDesc final
 	{
 		std::span<const std::byte> computeShader{};
-		const char* debugName{ nullptr };
+		const char8_t* debugName{ nullptr };
 	};
 
 	//----------------------------------------------------------------------

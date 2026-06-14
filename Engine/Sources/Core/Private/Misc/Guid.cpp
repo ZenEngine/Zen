@@ -30,6 +30,6 @@ namespace zen
 			static_cast<uint32_t>(high & 0xFFFF),
 			static_cast<uint32_t>(low >> 48),
 			static_cast<unsigned long long>(low & 0x0000FFFFFFFFFFFFull));
-		return String{ buffer };
+		return String{ AsUtf8(buffer) };
 	}
 }
