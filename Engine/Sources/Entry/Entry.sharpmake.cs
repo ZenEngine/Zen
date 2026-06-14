@@ -25,6 +25,13 @@ namespace Zen
             conf.AddPrivateDependency<EngineProject>(target);
             conf.AddPrivateDependency<UiProject>(target);
             conf.AddPrivateDependency<FileSystemProject>(target);
+
+            // Debugのみ Tracyクライアント(.lib)をリンクする([[cpu-profiling]])。
+            // 計装側(Ui等)が参照する tracy::* シンボルは、ここでリンクされる TracyClient で解決される。
+            if (target.Optimization == Optimization.Debug)
+            {
+                conf.AddPrivateDependency<TracyProject>(target);
+            }
         }
 
         public override void ConfigureWin64(Configuration conf, CommonTarget target)

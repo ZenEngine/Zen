@@ -9,6 +9,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
 #include <ZnCore/Console/Console.h>
+#include <ZnCore/Profiling/Profiler.h>
 #include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <imgui.h>
 
@@ -158,13 +159,18 @@ namespace zen
 		_resourcePool->EndFrame();
 	}
 
-	void UiRenderer::DrawWindow_RenderThread(rhi::SwapChain* swapChain)
+	void UiRenderer::
+		DrawWindow_RenderThread(rhi::SwapChain* swapChain)
 	{
+		ZEN_PROFILE_ZONE_NAMED("UiRenderer::DrawWindow"); // CPUゾーン(プロファイル有効時のみ)
 		const rhi::TextureHandle backBufferTexture{ swapChain->GetCurrentBackBuffer() };
 		const rhi::TextureDesc& backBufferDesc{ _device->GetTextureDesc(backBufferTexture) };
 
 		// ImGuiのUIを構築する(表示サイズはバックバッファ=物理ピクセル)。
-		_imgui->NewFrame(backBufferDesc.width, backBufferDesc.height);
+		{
+			ZEN_PROFILE_ZONE_NAMED("ImGui::NewFrame");
+			_imgui->NewFrame(backBufferDesc.width, backBufferDesc.height);
+		}
 		if (g_cvarStatUnit.Get())
 		{
 			DrawStatUnitOverlay(*_profiler);
@@ -289,6 +295,9 @@ namespace zen
 
 		renderGraph.Execute();
 
-		swapChain->Present(1);
+		{
+			ZEN_PROFILE_ZONE_NAMED("Present");
+			swapChain->Present(1);
+		}
 	}
 }

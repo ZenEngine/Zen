@@ -1,0 +1,42 @@
+using Sharpmake;
+
+namespace Zen
+{
+    // Tracy プロファイラのクライアント。CPUプロファイリングのバックエンド([[Profiler.h]])。
+    //
+    // 既定ビルドには組み込まない(このプロジェクトはソリューションに追加せず、誰も依存しない)。
+    // プロファイルしたいときに:
+    //   1) Zen.Solution に AddProject<TracyProject> し、計測したいモジュールから
+    //      conf.AddPublicDependency<TracyProject>(target) する。
+    //   2) そのモジュールの Defines に ZEN_PROFILE_ENABLED=1 / ZEN_PROFILE_BACKEND_TRACY / TRACY_ENABLE を足す。
+    // クライアントの実体は public/TracyClient.cpp(アマルガメーション)1ファイルのみ。
+    [Sharpmake.Generate]
+    public class TracyProject : CommonProject
+    {
+        public TracyProject()
+        {
+            AddTargets(CommonTarget.GetDefaultTargets());
+            Name = "Tracy";
+            SourceRootPath = @"[project.SharpmakeCsPath]/public";
+        }
+
+        public override void ConfigureAll(Configuration conf, CommonTarget target)
+        {
+            base.ConfigureAll(conf, target);
+
+            conf.SolutionFolder = "Thirdparty";
+            conf.Output = Configuration.OutputType.Lib;
+
+            // 利用側はこの include パスから <tracy/Tracy.hpp> を引く。
+            conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/public");
+
+            // public/TracyClient.cpp だけをコンパイルする。
+            // client/ common/ libbacktrace/ 配下は TracyClient.cpp から #include されるため個別コンパイルしない
+            // (個別にコンパイルすると重複定義になる)。
+            conf.SourceFilesBuildExcludeRegex.Add(@"[/\\](client|common|libbacktrace)[/\\]");
+
+            // TRACY_ENABLE は Debug構成で全体に定義される(CommonProject.ConfigureDebug)。
+            // → Debugではクライアント実体が有効、Release/Retailでは空に潰れる。
+        }
+    }
+}

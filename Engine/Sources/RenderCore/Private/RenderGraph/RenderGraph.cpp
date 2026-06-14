@@ -2,7 +2,10 @@
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Profiling/Profiler.h>
+#include <ZnCore/Strings/String.h>
 #include <algorithm>
+#include <cstring>
 #include <span>
 
 namespace zen
@@ -217,6 +220,7 @@ namespace zen
 
 	void RenderGraph::Compile()
 	{
+		ZEN_PROFILE_ZONE_NAMED("RenderGraph::Compile");
 		ZEN_EXPECTS(!_compiled);
 		CullPasses();
 		ComputeLastUses();
@@ -634,6 +638,7 @@ namespace zen
 
 	rhi::SyncPoint RenderGraph::Execute()
 	{
+		ZEN_PROFILE_ZONE_NAMED("RenderGraph::Execute");
 		ZEN_EXPECTS(_compiled);
 
 		rhi::SyncPoint lastGraphicsSync{};
@@ -669,7 +674,10 @@ namespace zen
 			}
 
 			rhi::CommandContext* contexts[]{ commandContext };
-			batch.syncPoint = queue.Submit(contexts);
+			{
+				ZEN_PROFILE_ZONE_NAMED("Queue::Submit");
+				batch.syncPoint = queue.Submit(contexts);
+			}
 
 			if (batch.queue == rhi::CommandQueueType::Graphics)
 			{
@@ -713,7 +721,10 @@ namespace zen
 			}
 
 			rhi::CommandContext* contexts[]{ commandContext };
-			lastGraphicsSync = graphicsQueue.Submit(contexts);
+			{
+				ZEN_PROFILE_ZONE_NAMED("Queue::Submit(Graphics)");
+				lastGraphicsSync = graphicsQueue.Submit(contexts);
+			}
 		}
 		else if (needsJoin)
 		{
@@ -728,6 +739,11 @@ namespace zen
 
 	void RenderGraph::ExecutePass(RenderGraphPass& pass, rhi::CommandContext& commandContext)
 	{
+		// CPUゾーン(パス名で命名)。GPU側は BeginEvent/EndEvent(下)でPIX/Tracyに出る。
+		[[maybe_unused]] const char* zoneName{ pass._name ? AsChar(pass._name) : "<unnamed pass>" };
+		ZEN_PROFILE_ZONE();
+		ZEN_PROFILE_ZONE_NAME(zoneName, std::strlen(zoneName));
+
 		// パス境界のGPUタイムスタンプ(バリアのコストもパスに含めて計測する)。
 		uint32_t beginTimestamp{ 0 };
 		if (_profiler)

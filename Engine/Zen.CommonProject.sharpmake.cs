@@ -124,6 +124,16 @@ namespace Zen
             conf.DefaultOption = Options.DefaultTarget.Debug;
             //conf.Options.Add(Options.Vc.General.DebugInformation.ProgramDatabase);
             conf.Defines.Add("ZEN_BUILD_DEBUG=1");
+
+            // CPUプロファイリング(Tracy)をDebugで有効化する([[cpu-profiling]])。
+            // 計装マクロ ZEN_PROFILE_* / Tracyのゾーンマクロが有効になり、Tracyクライアント実体も
+            // この定義で有効化される(Tracyプロジェクトも CommonProject なのでこの定義を受ける)。
+            // include パスを全Debugプロジェクトへ通し、どのTUからでも <tracy/Tracy.hpp> を引けるようにする。
+            // クライアント.libのリンクは Entry(exe)が Debug限定で Tracy へ依存して行う。
+            conf.Defines.Add("ZEN_PROFILE_ENABLED=1");
+            conf.Defines.Add("ZEN_PROFILE_BACKEND_TRACY");
+            conf.Defines.Add("TRACY_ENABLE");
+            conf.IncludePaths.Add(Path.Combine(Globals.RootDirectory, @"Thirdparty\tracy\public"));
         }
 
 
