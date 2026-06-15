@@ -1,9 +1,10 @@
 #pragma once
+#include <ZnUi/UiApi.h>
 #include "UiWidget.h"
 
 namespace zen
 {
-	class UiSingleChildWidget : public UiWidget
+	class ZNUI_API UiSingleChildWidget : public UiWidget
 	{
 	public:
 		virtual ~UiSingleChildWidget() = default;

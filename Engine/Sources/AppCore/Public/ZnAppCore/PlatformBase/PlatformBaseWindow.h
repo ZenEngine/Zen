@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnAppCore/AppCoreApi.h>
 #include <cstdint>
 #include <memory>
 #include <ZnAppCore/PlatformBase/InputTypes.h>
@@ -19,7 +20,7 @@ namespace zen
 
     class IWindowEventListener;
 
-    class PlatformBaseWindow
+    class ZNAPPCORE_API PlatformBaseWindow
     {
     public:
         virtual ~PlatformBaseWindow() noexcept = default;

@@ -82,6 +82,13 @@ namespace
 	bool g_consoleOpen{ false };
 	zen::ConsoleCommand g_cmdToggleConsole{ u8"console.toggle", u8"コンソールの表示/非表示",
 		[](std::span<const zen::StringView>) { g_consoleOpen = !g_consoleOpen; } };
+
+	// RenderGraph構造のダンプは常時実行せず、コンソールコマンドで要求した次フレームに1回だけ行う
+	// (描画ループ内の同期ファイルI/Oによる起動直後ヒッチを避けるため)。
+	bool g_dumpRenderGraph{ false };
+	zen::ConsoleCommand g_cmdDumpRenderGraph{ u8"rendergraph.dump",
+		u8"次フレームのRenderGraph構造を Saved/RenderGraphDump.json へ出力(Tools/RenderGraphViewerで可視化)",
+		[](std::span<const zen::StringView>) { g_dumpRenderGraph = true; } };
 }
 
 namespace zen
@@ -163,6 +170,14 @@ namespace zen
 		DrawWindow_RenderThread(rhi::SwapChain* swapChain)
 	{
 		ZEN_PROFILE_ZONE_NAMED("UiRenderer::DrawWindow"); // CPUゾーン(プロファイル有効時のみ)
+
+		// フレーム生成の先頭で待機可能スワップチェーンのゲートを待つ。
+		// これによりCPUの待ちが「Present内の不定なタイミング」からここへ集約され、ペーシングが均される。
+		{
+			ZEN_PROFILE_ZONE_NAMED("WaitFrameLatency");
+			swapChain->WaitForFrameLatency();
+		}
+
 		const rhi::TextureHandle backBufferTexture{ swapChain->GetCurrentBackBuffer() };
 		const rhi::TextureDesc& backBufferDesc{ _device->GetTextureDesc(backBufferTexture) };
 
@@ -226,42 +241,6 @@ namespace zen
 				// @TODO: UIウィジェットの描画。
 			}) };
 
-		// @TODO Remove: 非同期コンピュート + トランジェント(エイリアシング)の動作検証用の往復コピー。
-		// バックバッファ → トランジェント(コンピュートキュー) → バックバッファ(グラフィックスキュー)。
-		// 視覚的な結果は変わらない。
-		rhi::TextureDesc transientDesc{ backBufferDesc };
-		transientDesc.usage = rhi::TextureUsage::CopySource | rhi::TextureUsage::CopyDestination;
-		const RGTextureHandle transient{ renderGraph.CreateTexture(u8"UiCopyRoundTrip", transientDesc) };
-
-		struct CopyPassData
-		{
-			RGTextureHandle src{};
-			RGTextureHandle dst{};
-		};
-
-		const auto copyExecute = [](const RenderGraphRegistry& registry, const CopyPassData& passData, rhi::CommandContext& commandContext)
-		{
-			commandContext.CopyTexture(registry.GetTexture(passData.dst), registry.GetTexture(passData.src));
-		};
-
-		const CopyPassData& copyOut{ renderGraph.AddAsyncCopyPass<CopyPassData>(
-			u8"CopyBackBufferToTransient",
-			[&](RenderGraphBuilder& builder, CopyPassData& passData)
-			{
-				passData.src = builder.Read(drawUi.output, rhi::PipelineAccess::CopySrc);
-				passData.dst = builder.Write(transient, rhi::PipelineAccess::CopyDst);
-			},
-			copyExecute) };
-
-		const CopyPassData& copyBack{ renderGraph.AddCopyPass<CopyPassData>(
-			u8"CopyTransientToBackBuffer",
-			[&](RenderGraphBuilder& builder, CopyPassData& passData)
-			{
-				passData.src = builder.Read(copyOut.dst, rhi::PipelineAccess::CopySrc);
-				passData.dst = builder.Write(copyOut.src, rhi::PipelineAccess::CopyDst);
-			},
-			copyExecute) };
-
 		// ImGuiを最後にバックバッファへ重ねる。
 		struct ImGuiPassData
 		{
@@ -272,7 +251,7 @@ namespace zen
 			u8"ImGui",
 			[&](RenderGraphBuilder& builder, ImGuiPassData& passData)
 			{
-				passData.output = builder.UseColorTarget(copyBack.dst, rhi::RenderTargetAction::Load_Store);
+				passData.output = builder.UseColorTarget(drawUi.output, rhi::RenderTargetAction::Load_Store);
 			},
 			[imguiRenderer](const RenderGraphRegistry& /*registry*/, const ImGuiPassData& /*passData*/, rhi::CommandContext& commandContext)
 			{
@@ -281,11 +260,10 @@ namespace zen
 
 		renderGraph.Compile();
 
-		// グラフ構造をダンプする(Tools/RenderGraphViewerでHTML可視化できる)。
-		// GPU時間(gpuTimings)が回収できるよう、数フレーム流してからダンプする。
-		static uint32_t s_frameIndex{ 0 };
-		if (++s_frameIndex == 10)
+		// グラフ構造のダンプ(コンソール `rendergraph.dump` 要求時のみ。Tools/RenderGraphViewerで可視化)。
+		if (g_dumpRenderGraph)
 		{
+			g_dumpRenderGraph = false;
 			IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
 			const Path savedDirectory{ Paths::SavedDirectory() };
 			files.MakeDirectoryTree(savedDirectory);

@@ -10,12 +10,14 @@ namespace Zen
             Name = "FileSystem";
         }
 
+        // Debug=DLL / 非Debug=モノリシックLib(出力種別は CommonProject が決める)。
+        protected override string ModuleApiName => "FILESYSTEM";
+
         public override void ConfigureAll(Configuration conf, CommonTarget target)
         {
             base.ConfigureAll(conf, target);
 
             conf.SolutionFolder = "Engine";
-            conf.Output = Configuration.OutputType.Lib;
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
 

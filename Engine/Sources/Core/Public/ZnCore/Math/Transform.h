@@ -1,4 +1,6 @@
 #pragma once
+
+#include <ZnCore/CoreApi.h>
 #include "Vector3.h"
 #include "Quaternion.h"
 #include "Matrix44.h"
@@ -35,7 +37,7 @@ namespace zen
 		void SetScale(const Vector3f& scale) noexcept;
 		[[nodiscard]] Matrix44f ToMatrixWithScale() const;
 
-		/*ZCORE_API*/ static const Transform Identity;
+		ZNCORE_API static const Transform Identity;
 
 	private:
 		Quaternion _rotation;

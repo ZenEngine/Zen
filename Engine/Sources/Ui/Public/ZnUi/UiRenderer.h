@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnUi/UiApi.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
 #include <unordered_map>
@@ -12,7 +13,7 @@ namespace zen
 	class ImGuiRenderer;
 	class ConsoleWindow;
 
-	class UiRenderer final : public IWindowEventListener
+	class ZNUI_API UiRenderer final : public IWindowEventListener
 	{
 	public:
 		explicit UiRenderer(rhi::Device* device);

@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnAppCore/AppCoreApi.h>
 #include <memory>
 
 namespace zen
@@ -6,7 +7,7 @@ namespace zen
 	class PlatformBaseWindow;
 	struct WindowCreateInfo;
 
-	class PlatformBaseApplication
+	class ZNAPPCORE_API PlatformBaseApplication
 	{
 	public:
 		virtual ~PlatformBaseApplication() = default;

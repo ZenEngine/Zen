@@ -11,6 +11,23 @@ namespace modtest
 		void StartupModule() override { ++s_startups; }
 		void ShutdownModule() override { ++s_shutdowns; }
 	};
+
+	struct FirstDuplicateModule final : zen::IModule {};
+	struct SecondDuplicateModule final : zen::IModule {};
+	inline int firstDuplicateFactoryCalls{ 0 };
+	inline int secondDuplicateFactoryCalls{ 0 };
+
+	zen::IModule* CreateFirstDuplicateModule()
+	{
+		++firstDuplicateFactoryCalls;
+		return new FirstDuplicateModule{};
+	}
+
+	zen::IModule* CreateSecondDuplicateModule()
+	{
+		++secondDuplicateFactoryCalls;
+		return new SecondDuplicateModule{};
+	}
 }
 
 // 静的モジュールとして登録(起動時にregistrarが ModuleManager へ名前→ファクトリを登録)。
@@ -53,5 +70,41 @@ namespace
 		EXPECT_FALSE(manager.IsModuleLoaded(u8"NoSuchModule"));
 		// 未登録 → (Windowsでは Zen-*.dll ロードを試み失敗) → nullptr。
 		EXPECT_EQ(manager.LoadModule(u8"DefinitelyMissingModule"), nullptr);
+	}
+
+	TEST(ModuleManagerTest, DuplicateRegistrationKeepsOriginalFactory)
+	{
+		zen::ModuleManager& manager{ zen::ModuleManager::Get() };
+		modtest::firstDuplicateFactoryCalls = 0;
+		modtest::secondDuplicateFactoryCalls = 0;
+		manager.RegisterStaticModule(u8"ZenDuplicateFactoryTest", &modtest::CreateFirstDuplicateModule);
+		manager.RegisterStaticModule(u8"ZenDuplicateFactoryTest", &modtest::CreateSecondDuplicateModule);
+
+		zen::IModule* const loaded{ manager.LoadModule(u8"ZenDuplicateFactoryTest") };
+		ASSERT_NE(loaded, nullptr);
+		EXPECT_EQ(modtest::firstDuplicateFactoryCalls, 1);
+		EXPECT_EQ(modtest::secondDuplicateFactoryCalls, 0);
+
+		manager.UnloadModule(u8"ZenDuplicateFactoryTest");
+		manager.UnloadModule(u8"ZenDuplicateFactoryTest");
+	}
+
+	TEST(ModuleManagerTest, DefaultModuleHooksAndUnloadAllAreSafe)
+	{
+		zen::IModule defaultModule{};
+		defaultModule.StartupModule();
+		defaultModule.ShutdownModule();
+
+		zen::ModuleManager& manager{ zen::ModuleManager::Get() };
+		manager.RegisterStaticModule(
+			u8"ZenDuplicateFactoryTest",
+			&modtest::CreateFirstDuplicateModule);
+		ASSERT_NE(manager.LoadModule(u8"ZenUnitTestModule"), nullptr);
+		ASSERT_NE(manager.LoadModule(u8"ZenDuplicateFactoryTest"), nullptr);
+		manager.UnloadAll();
+
+		EXPECT_FALSE(manager.IsModuleLoaded(u8"ZenUnitTestModule"));
+		EXPECT_FALSE(manager.IsModuleLoaded(u8"ZenDuplicateFactoryTest"));
+		manager.UnloadAll();
 	}
 }

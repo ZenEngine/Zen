@@ -1,5 +1,7 @@
 #pragma once
 
+#include <ZnCore/CoreApi.h>
+
 #include <ZnCore/Containers/String.h>
 #include <ZnCore/Containers/StringView.h>
 
@@ -11,10 +13,10 @@ namespace zen
 {
 	namespace detail
 	{
-		bool ConvertString(std::string_view source, std::wstring& result);
-		bool ConvertString(std::wstring_view source, std::string& result);
-		bool ConvertString(std::u8string_view source, std::wstring& result);
-		bool ConvertString(std::wstring_view source, std::u8string& result);
+		ZNCORE_API bool ConvertString(std::string_view source, std::wstring& result);
+		ZNCORE_API bool ConvertString(std::wstring_view source, std::string& result);
+		ZNCORE_API bool ConvertString(std::u8string_view source, std::wstring& result);
+		ZNCORE_API bool ConvertString(std::wstring_view source, std::u8string& result);
 
 		inline bool ConvertString(std::string_view source, std::u8string& result)
 		{

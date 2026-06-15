@@ -1,8 +1,11 @@
 #include <ZnCore/Logging/Log.h>
-#include <ZnCore/Hal/PlatformMisc.h>
+
 #include <ZnCore/DateTime.h>
+#include <ZnCore/Hal/PlatformMisc.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
@@ -16,7 +19,7 @@ namespace zen
 {
 	namespace
 	{
-		[[nodiscard]] const char* ToString(LogVerbosity verbosity)
+		[[nodiscard]] const char* ToString(const LogVerbosity verbosity) noexcept
 		{
 			switch (verbosity)
 			{
@@ -31,10 +34,6 @@ namespace zen
 			}
 		}
 
-		/**
-		* ロガーの内部状態。関数ローカルstaticとして遅延構築され、プロセス終了時に
-		* ライタースレッドをジョインして残りを書き切る。
-		*/
 		class LoggerState final
 		{
 		public:
@@ -55,7 +54,7 @@ namespace zen
 				_worker.join();
 			}
 
-			void Enqueue(const char* line, size_t length)
+			void Enqueue(const char* line, const size_t length)
 			{
 				{
 					std::lock_guard lock{ _mutex };
@@ -81,7 +80,44 @@ namespace zen
 				_externalSinkContext = context;
 			}
 
-			/** 静的破棄後にログが来た場合のフォールバック判定用。atomic<bool>は自明破棄なので破棄後も読める。 */
+			void SetStructuredSink(Logger::StructuredSink sink, void* context)
+			{
+				std::lock_guard lock{ _mutex };
+				_structuredSink = sink;
+				_structuredSinkContext = context;
+			}
+
+			void WriteStructured(
+				const LogCategoryBase& category,
+				const LogVerbosity verbosity,
+				const FormattedUtf8<>& message)
+			{
+				Logger::StructuredSink sink{ nullptr };
+				void* context{ nullptr };
+				{
+					std::lock_guard lock{ _mutex };
+					sink = _structuredSink;
+					context = _structuredSinkContext;
+				}
+				if (!sink)
+				{
+					return;
+				}
+
+				std::array<FormatFieldView, 16> fields{};
+				for (size_t index{ 0 }; index < message.FieldCount(); ++index)
+				{
+					fields[index] = message.GetField(index);
+				}
+				sink(
+					category,
+					verbosity,
+					message.ToView(),
+					fields.data(),
+					message.FieldCount(),
+					context);
+			}
+
 			static std::atomic<bool> s_alive;
 
 		private:
@@ -117,10 +153,10 @@ namespace zen
 				{
 					_externalSink(block.data(), block.size(), _externalSinkContext);
 				}
-				// デバッガ出力(Windowsでは内部でOutputDebugStringWへUTF-16変換して渡す)。
-				// ログ本文はUTF-8なのでchar8_tビューとして渡す。
 				PlatformMisc::LogToDebugger(
-					std::u8string_view{ reinterpret_cast<const char8_t*>(block.data()), block.size() });
+					std::u8string_view{
+						reinterpret_cast<const char8_t*>(block.data()),
+						block.size() });
 			}
 
 			std::mutex _mutex{};
@@ -132,6 +168,8 @@ namespace zen
 			bool _shutdownRequested{ false };
 			Logger::ExternalSink _externalSink{ nullptr };
 			void* _externalSinkContext{ nullptr };
+			Logger::StructuredSink _structuredSink{ nullptr };
+			void* _structuredSinkContext{ nullptr };
 			std::thread _worker{};
 		};
 
@@ -144,38 +182,41 @@ namespace zen
 		}
 	}
 
-	void Logger::LogMessage(const LogCategoryBase& category, LogVerbosity verbosity, const char* format, ...)
+	void Logger::LogFormatted(
+		const LogCategoryBase& category,
+		const LogVerbosity verbosity,
+		const FormattedUtf8<>& message)
 	{
-		// 呼び出しスレッドで行を完成させる(可変長引数の寿命と順序保証のため)。
-		char message[2048];
-		{
-			va_list args;
-			va_start(args, format);
-			std::vsnprintf(message, sizeof(message), format, args);
-			va_end(args);
-		}
+		LoggerState& state{ GetLoggerState() };
+		state.WriteStructured(category, verbosity, message);
 
-		char line[2304];
-		int lineLength{ 0 };
-		{
-			const DateTime now{ DateTime::Now() };
-			const uint64_t threadId{ PlatformMisc::CurrentThreadId() };
-			lineLength = std::snprintf(line, sizeof(line), "[%04d.%02u.%02u-%02u:%02u:%02u.%03u][%5llu][%s][%s] %s\n",
-				now.year, now.month, now.day, now.hour, now.minute, now.second, now.millisecond,
-				static_cast<unsigned long long>(threadId), category.GetName(), ToString(verbosity), message);
-		}
+		char line[2304]{};
+		const DateTime now{ DateTime::Now() };
+		const uint64_t threadId{ PlatformMisc::CurrentThreadId() };
+		const int lineLength{ std::snprintf(
+			line,
+			sizeof(line),
+			"[%04d.%02u.%02u-%02u:%02u:%02u.%03u][%5llu][%s][%s] %s\n",
+			now.year,
+			now.month,
+			now.day,
+			now.hour,
+			now.minute,
+			now.second,
+			now.millisecond,
+			static_cast<unsigned long long>(threadId),
+			reinterpret_cast<const char*>(category.GetName()),
+			ToString(verbosity),
+			reinterpret_cast<const char*>(message.ToView().GetData())) };
 		if (lineLength <= 0)
 		{
 			return;
 		}
-		const size_t length{ (std::min)(static_cast<size_t>(lineLength), sizeof(line) - 1) };
 
+		const size_t length{
+			(std::min)(static_cast<size_t>(lineLength), sizeof(line) - 1) };
 		if (!LoggerState::s_alive.load(std::memory_order::acquire))
 		{
-			// 初回ならここで構築される(構築済みで破棄された後は何もしない)。
-			GetLoggerState();
-
-			// 静的破棄後(他のグローバルのデストラクタ等)のログは同期フォールバック。
 			if (!LoggerState::s_alive.load(std::memory_order::acquire))
 			{
 				std::fwrite(line, 1, length, stderr);
@@ -183,17 +224,39 @@ namespace zen
 			}
 		}
 
-		GetLoggerState().Enqueue(line, length);
-
+		state.Enqueue(line, length);
 		if (verbosity == LogVerbosity::Fatal)
 		{
-			GetLoggerState().Flush();
+			state.Flush();
 			if (PlatformMisc::IsDebuggerPresent())
 			{
 				PlatformMisc::DebugBreak();
 			}
 			std::abort();
 		}
+	}
+
+	void Logger::LogMessage(
+		const LogCategoryBase& category,
+		const LogVerbosity verbosity,
+		const char* format,
+		...)
+	{
+		char buffer[2049]{};
+		va_list arguments;
+		va_start(arguments, format);
+		const int length{ std::vsnprintf(buffer, sizeof(buffer), format, arguments) };
+		va_end(arguments);
+		if (length <= 0)
+		{
+			return;
+		}
+
+		FormattedUtf8<> message{};
+		message.Append(
+			reinterpret_cast<const char8_t*>(buffer),
+			(std::min)(static_cast<size_t>(length), sizeof(buffer) - 1));
+		LogFormatted(category, verbosity, message);
 	}
 
 	void Logger::Flush()
@@ -207,5 +270,10 @@ namespace zen
 	void Logger::SetExternalSink(const ExternalSink sink, void* context)
 	{
 		GetLoggerState().SetExternalSink(sink, context);
+	}
+
+	void Logger::SetStructuredSink(const StructuredSink sink, void* context)
+	{
+		GetLoggerState().SetStructuredSink(sink, context);
 	}
 }

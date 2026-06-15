@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ZnCore/BuildConfig.h>
+#include <ZnCore/CoreApi.h>
 
 #include <source_location>
 
@@ -33,9 +34,9 @@ namespace zen
 
 	using AssertionHandler = AssertionAction(*)(const AssertionFailure&) noexcept;
 
-	[[nodiscard]] AssertionHandler SetAssertionHandler(AssertionHandler handler) noexcept;
+	[[nodiscard]] ZNCORE_API AssertionHandler SetAssertionHandler(AssertionHandler handler) noexcept;
 
-	void ReportAssertionFailure(
+	ZNCORE_API void ReportAssertionFailure(
 		AssertionKind kind,
 		const char* expression,
 		std::source_location location,

@@ -53,6 +53,20 @@ TEST(StringCastTest, ConvertsSupplementaryCodePoint)
 	EXPECT_EQ(roundTrip.View(), emoji);
 }
 
+TEST(StringCastTest, ConvertsTwoByteUtf8CodePoint)
+{
+	const std::string copyright{
+		static_cast<char>(0xC2),
+		static_cast<char>(0xA9)
+	};
+	const auto wide{ zen::StrCast<wchar_t>(std::string_view{ copyright }) };
+	ASSERT_TRUE(wide.IsValid());
+
+	const auto roundTrip{ zen::StrCast<char>(wide.View()) };
+	ASSERT_TRUE(roundTrip.IsValid());
+	EXPECT_EQ(roundTrip.View(), copyright);
+}
+
 TEST(StringCastTest, RejectsMalformedUtf8Sequences)
 {
 	const std::string overlong{ static_cast<char>(0xC0), static_cast<char>(0xAF) };
@@ -90,6 +104,22 @@ TEST(StringCastTest, RejectsMalformedWideSequences)
 	const auto utf8{ zen::StrCast<char>(std::wstring_view{ invalid }) };
 	EXPECT_FALSE(utf8.IsValid());
 	EXPECT_TRUE(utf8.View().empty());
+}
+
+TEST(StringCastTest, RejectsBrokenUtf16SurrogatePairs)
+{
+	if constexpr (sizeof(wchar_t) == 2)
+	{
+		const std::wstring highFollowedByText{
+			static_cast<wchar_t>(0xD800u),
+			L'A'
+		};
+		const std::wstring standaloneLow{
+			static_cast<wchar_t>(0xDC00u)
+		};
+		EXPECT_FALSE(zen::StrCast<char>(std::wstring_view{ highFollowedByText }).IsValid());
+		EXPECT_FALSE(zen::StrCast<char>(std::wstring_view{ standaloneLow }).IsValid());
+	}
 }
 
 TEST(StringCastTest, PreservesEmbeddedNull)

@@ -68,6 +68,10 @@ namespace
 		EXPECT_EQ(zen::PathOps::Parent(u8"C:/Zen/Engine/Saved"), u8"C:/Zen/Engine");
 		EXPECT_EQ(zen::PathOps::Filename(u8"C:/Zen/Engine/Saved"), u8"Saved");
 		EXPECT_EQ(zen::PathOps::Normalize(u8"//server/share/Engine/../Saved"), u8"//server/share/Saved");
+		EXPECT_EQ(zen::PathOps::Normalize(u8"/Engine/../Saved"), u8"/Saved");
+		EXPECT_EQ(zen::PathOps::Parent(u8"file.txt"), u8"");
+		EXPECT_EQ(zen::PathOps::Parent(u8"/Saved"), u8"/");
+		EXPECT_EQ(zen::PathOps::Parent(u8"C:/Saved"), u8"C:/");
 	}
 
 	TEST(PathsTest, CombiningAnAbsolutePathReplacesTheBase)

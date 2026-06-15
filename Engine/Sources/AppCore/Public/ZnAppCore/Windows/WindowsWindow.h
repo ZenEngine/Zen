@@ -1,10 +1,11 @@
 #pragma once
+#include <ZnAppCore/AppCoreApi.h>
 #include <ZnAppCore/PlatformBase/PlatformBaseWindow.h>
 #include <Windows.h>
 
 namespace zen
 {
-    class WindowsWindow final : public PlatformBaseWindow
+    class ZNAPPCORE_API WindowsWindow final : public PlatformBaseWindow
     {
     public:
         static std::shared_ptr<WindowsWindow> Make();

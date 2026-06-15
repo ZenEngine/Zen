@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnAppCore/AppCoreApi.h>
 #include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <ZnCore/Strings/String.h>
 
@@ -15,7 +16,7 @@ namespace zen
 	*   ConsoleRegistry::Execute(line) で実行する(本クラスは入力→idの解決のみ。実行や文脈判定は持たない)。
 	* - @TODO(Phase2/3): when文脈、CanExecute/チェック状態、ラベル付きコマンドメタデータ(メニュー/ツールバー)。
 	*/
-	class ShortcutMap final
+	class ZNAPPCORE_API ShortcutMap final
 	{
 	public:
 		void Bind(InputChord chord, StringView commandLine)

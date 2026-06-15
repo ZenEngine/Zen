@@ -10,19 +10,20 @@ namespace Zen
             Name = "Ui";
         }
 
+        // Debug=DLL / 非Debug=モノリシックLib。
+        protected override string ModuleApiName => "UI";
+
         public override void ConfigureAll(Configuration conf, CommonTarget target)
         {
             base.ConfigureAll(conf, target);
 
             conf.SolutionFolder = "Engine";
-            conf.Output = Configuration.OutputType.Lib;
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
 
             conf.AddPrivateDependency<RhiProject>(target);
             conf.AddPrivateDependency<RenderCoreProject>(target);
             conf.AddPrivateDependency<FileSystemProject>(target);
-            // これおかしいかも？
             conf.AddPrivateDependency<AppCoreProject>(target);
             conf.AddPublicDependency<ImGuiProject>(target);
         }

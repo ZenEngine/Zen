@@ -1,0 +1,29 @@
+using Sharpmake;
+
+namespace Zen
+{
+    [Sharpmake.Generate]
+    public class EngineTestsProject : CommonProject
+    {
+        public EngineTestsProject()
+        {
+            AddTargets(CommonTarget.GetDefaultTargets());
+            Name = "EngineTests";
+        }
+
+        public override void ConfigureAll(Configuration conf, CommonTarget target)
+        {
+            base.ConfigureAll(conf, target);
+
+            conf.SolutionFolder = "Tests";
+            conf.Output = Configuration.OutputType.Exe;
+
+            conf.AddPrivateDependency<EngineProject>(target);
+            conf.AddPrivateDependency<ProjectProject>(
+                target,
+                DependencySetting.OnlyBuildOrder);
+            conf.AddPrivateDependency<GoogleTestProject>(target);
+            conf.Options.Add(Sharpmake.Options.Vc.Compiler.JumboBuild.Disable);
+        }
+    }
+}

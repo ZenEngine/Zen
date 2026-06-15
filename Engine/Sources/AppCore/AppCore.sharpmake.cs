@@ -10,12 +10,14 @@ namespace Zen
             Name = "AppCore";
         }
 
+        // Debug=DLL / 非Debug=モノリシックLib。
+        protected override string ModuleApiName => "APPCORE";
+
         public override void ConfigureAll(Configuration conf, CommonTarget target)
         {
             base.ConfigureAll(conf, target);
 
             conf.SolutionFolder = "Engine";
-            conf.Output = Configuration.OutputType.Lib;
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
 

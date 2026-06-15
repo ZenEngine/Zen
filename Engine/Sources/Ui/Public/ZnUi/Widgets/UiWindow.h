@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnUi/UiApi.h>
 #include "UiSingleChildWidget.h"
 #include <ZnCore/Math/Vector3.h>
 #include <memory>
@@ -8,7 +9,7 @@ namespace zen
 	class Window;
 	class PlatformBaseWindow;
 
-	class UiWindow : public UiSingleChildWidget
+	class ZNUI_API UiWindow : public UiSingleChildWidget
 	{
 	public:
 		void Show();

@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRhi/RhiApi.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <Windows.h>
@@ -28,7 +29,7 @@ namespace zen::rhi
 		}
 	}
 
-	class FenceD3D12 final
+	class ZNRHI_API FenceD3D12 final
 	{
 	public:
 		FenceD3D12();
@@ -48,7 +49,7 @@ namespace zen::rhi
 		HANDLE _fenceCompleteEvent{ nullptr };
 	};
 
-	class CommandAllocatorD3D12 final
+	class ZNRHI_API CommandAllocatorD3D12 final
 	{
 	public:
 		CommandAllocatorD3D12(ID3D12Device* device, CommandQueueType commandQueueType);
@@ -68,7 +69,7 @@ namespace zen::rhi
 	* コマンドキュー。Submit/WaitはCPU側単一スレッド前提。
 	* フェンスはキューごとに1本のタイムラインで、SubmitごとにSignalして単調増加する。
 	*/
-	class CommandQueueD3D12 final
+	class ZNRHI_API CommandQueueD3D12 final
 	{
 	public:
 		CommandQueueD3D12(DeviceD3D12& device, CommandQueueType commandQueueType);

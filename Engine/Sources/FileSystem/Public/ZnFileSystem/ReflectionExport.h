@@ -1,5 +1,7 @@
 #pragma once
 
+#include <ZnFileSystem/FileSystemApi.h>
+
 /**
 * TypeRegistryの全リフレクション情報をJSONへ書き出す。
 *
@@ -8,9 +10,9 @@
 * オフセット/サイズはoffsetof由来なのでABI正確。デフォルト値は型をデフォルト構築した
 * インスタンス(CDO相当)から採取する。
 *
-* 実行: Zen-Entry.exe -ExportReflection (Saved/Reflection.json に出力して終了)
+* 実行: Zen-Entry.exe --export-reflection (Saved/Reflection.json に出力して終了)
 */
 namespace zen
 {
-	[[nodiscard]] bool ExportReflectionToJson(const char8_t* path);
+	[[nodiscard]] ZNFILESYSTEM_API bool ExportReflectionToJson(const char8_t* path);
 }

@@ -42,8 +42,10 @@ namespace zen::rhi
 #if defined(USE_PIX)
 		if (!IsGpuCaptureAvailable())
 		{
-			ZEN_LOG(LogGpuCapture, Warning,
-				"GPUキャプチャ不可: WinPixGpuCapturer.dll が未ロード(ZEN_PIX_ATTACH=1 で起動するか、PIXから起動してください)");
+			ZEN_LOG(
+				LogGpuCapture,
+				Warning,
+				u8"GPUキャプチャ不可: WinPixGpuCapturer.dll が未ロード(ZEN_PIX_ATTACH=1 で起動するか、PIXから起動してください)");
 			return false;
 		}
 		if (numFrames == 0)
@@ -54,22 +56,30 @@ namespace zen::rhi
 		const auto widePath{ zen::StrCast<wchar_t>(filePath) };
 		if (!widePath.IsValid())
 		{
-			ZEN_LOG(LogGpuCapture, Error, "PIXキャプチャパスがUTF-8として不正です");
+			ZEN_LOG(LogGpuCapture, Error, u8"PIXキャプチャパスがUTF-8として不正です");
 			return false;
 		}
 
 		const HRESULT hr{ PIXGpuCaptureNextFrames(widePath.Get(), numFrames) };
 		if (FAILED(hr))
 		{
-			ZEN_LOG(LogGpuCapture, Error, "PIXGpuCaptureNextFrames 失敗 (hr=0x%08X)", static_cast<unsigned>(hr));
+			ZEN_LOG(
+				LogGpuCapture,
+				Error,
+				u8"PIXGpuCaptureNextFrames 失敗 (hr=0x{Result:08X})",
+				static_cast<unsigned>(hr));
 			return false;
 		}
 
-		ZEN_LOG(LogGpuCapture, Display, "GPUキャプチャ開始: %u フレーム -> %.*s",
-			numFrames, static_cast<int>(filePath.size()), filePath.data());
+		ZEN_LOG(
+			LogGpuCapture,
+			Display,
+			u8"GPUキャプチャ開始: {FrameCount} フレーム -> {Path}",
+			numFrames,
+			filePath);
 		return true;
 #else
-		ZEN_LOG(LogGpuCapture, Warning, "GPUキャプチャ無効: USE_PIX 未定義のビルドです");
+		ZEN_LOG(LogGpuCapture, Warning, u8"GPUキャプチャ無効: USE_PIX 未定義のビルドです");
 		return false;
 #endif
 	}

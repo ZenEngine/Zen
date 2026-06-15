@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRhi/RhiApi.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <ZnCore/AssertionMacros.h>
@@ -20,7 +21,7 @@ namespace zen::rhi
 	* - バリアのbefore/afterは呼び出し側の責任(RHIはステートを追跡しない)。
 	* - 複数コンテキストの並列記録は可能だが、1つのコンテキストは単一スレッドからのみ記録すること。
 	*/
-	class CommandContextD3D12 final
+	class ZNRHI_API CommandContextD3D12 final
 	{
 	public:
 		CommandContextD3D12(DeviceD3D12& device, CommandQueueType queueType);

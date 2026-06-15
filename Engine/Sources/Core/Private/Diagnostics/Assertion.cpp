@@ -155,7 +155,7 @@ namespace zen
 			ZEN_LOG(
 				LogAssertion,
 				Error,
-				"[%s] %s | %s | %s(%u) in %s | thread=%llu",
+				u8"[{Kind}] {Expression} | {Message} | {File}({Line}) in {Function} | thread={ThreadId}",
 				ToString(kind),
 				failure.expression,
 				message[0] ? message : "<none>",

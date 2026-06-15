@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Containers/StringView.h>
+#include <ZnCore/Memory/Allocator.h>
 
 #include <compare>
 #include <cstddef>
@@ -28,7 +29,7 @@ namespace zen
 	*
 	* エンコーディングは型(char8_t等)と不変条件で表す。本クラスはバイト列を保持するだけで検証はしない。
 	*/
-	template<typename CharType>
+	template<typename CharType, typename Allocator = HeapAllocator>
 	class TString
 	{
 	public:
@@ -356,7 +357,7 @@ namespace zen
 
 		void Deallocate() noexcept
 		{
-			delete[] _data;
+			Allocator::Deallocate(_data, alignof(CharType));
 			_data = nullptr;
 			_size = 0;
 			_capacity = 0;
@@ -406,13 +407,17 @@ namespace zen
 		{
 			ZEN_ASSERT(newCapacity >= _size);
 			// 終端用に+1。
-			CharType* newData{ new CharType[newCapacity + 1] };
+			CharType* newData{
+				static_cast<CharType*>(
+					Allocator::Allocate(
+						(newCapacity + 1) * sizeof(CharType),
+						alignof(CharType))) };
 			if (_size > 0)
 			{
 				TraitsType::copy(newData, _data, _size);
 			}
 			newData[_size] = CharType{};
-			delete[] _data;
+			Allocator::Deallocate(_data, alignof(CharType));
 			_data = newData;
 			_capacity = newCapacity;
 		}
@@ -427,15 +432,19 @@ namespace zen
 	// rhsはtype_identityで非推論にする。これによりCharTypeはlhsからのみ推論され、
 	// rhsには TString / TStringView / const CharType*(リテラル)など ViewType へ変換可能な
 	// あらゆる型を1つのオーバーロードで受けられる(TString + TString も含む)。
-	template<typename CharType>
-	[[nodiscard]] TString<CharType> operator+(TString<CharType> lhs, std::type_identity_t<TStringView<CharType>> rhs)
+	template<typename CharType, typename Allocator>
+	[[nodiscard]] TString<CharType, Allocator> operator+(
+		TString<CharType, Allocator> lhs,
+		std::type_identity_t<TStringView<CharType>> rhs)
 	{
 		lhs.Append(rhs);
 		return lhs;
 	}
 
-	template<typename CharType>
-	[[nodiscard]] TString<CharType> operator+(TString<CharType> lhs, CharType rhs)
+	template<typename CharType, typename Allocator>
+	[[nodiscard]] TString<CharType, Allocator> operator+(
+		TString<CharType, Allocator> lhs,
+		CharType rhs)
 	{
 		lhs.PushBack(rhs);
 		return lhs;
@@ -449,10 +458,11 @@ namespace zen
 }
 
 //--- 連想コンテナのキー用ハッシュ(対応するビューのハッシュへ委譲)。
-template<typename CharType>
-struct std::hash<zen::TString<CharType>>
+template<typename CharType, typename Allocator>
+struct std::hash<zen::TString<CharType, Allocator>>
 {
-	[[nodiscard]] size_t operator()(const zen::TString<CharType>& str) const noexcept
+	[[nodiscard]] size_t operator()(
+		const zen::TString<CharType, Allocator>& str) const noexcept
 	{
 		return std::hash<zen::TStringView<CharType>>{}(str.ToView());
 	}

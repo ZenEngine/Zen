@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRenderCore/RenderCoreApi.h>
 #include "RenderGraphHandle.h"
 #include <ZnRhi/RhiTypes.h>
 
@@ -10,7 +11,7 @@ namespace zen
 	* パス実行時に仮想ハンドルを物理リソースへ解決するためのビュー。
 	* Execute中(Devirtualize後)にのみ有効。
 	*/
-	class RenderGraphRegistry final
+	class ZNRENDERCORE_API RenderGraphRegistry final
 	{
 	public:
 		explicit RenderGraphRegistry(const RenderGraph& renderGraph)

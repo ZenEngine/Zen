@@ -1,12 +1,14 @@
 #pragma once
 
+#include <ZnFileSystem/FileSystemApi.h>
+
 #include <ZnCore/Misc/Path.h>
 
 #include <memory>
 
 namespace zen
 {
-	class FileLogSink final
+	class ZNFILESYSTEM_API FileLogSink final
 	{
 	public:
 		explicit FileLogSink(PathView path);

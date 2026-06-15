@@ -1,4 +1,6 @@
 #pragma once
+
+#include <ZnCore/CoreApi.h>
 #include <ZnCore/Strings/String.h>
 #include <ZnCore/Misc/EnumBitFlags.h>
 #include <ZnCore/Functional/InplaceFunction.h>
@@ -56,7 +58,7 @@ namespace zen
 	};
 
 	/** CVarの型消去インターフェース(コンソールUI・名前経由set/get用)。 */
-	class ICVar
+	class ZNCORE_API ICVar
 	{
 	public:
 		virtual ~ICVar() = default;
@@ -136,9 +138,13 @@ namespace zen
 	using CVarInt = TCVar<int32_t>;
 	using CVarFloat = TCVar<float>;
 	using CVarBool = TCVar<bool>;
+	// DLL境界用: 明示的インスタンス化(実体は Console.cpp)を import 側へ知らせる。
+	extern template class ZNCORE_API TCVar<int32_t>;
+	extern template class ZNCORE_API TCVar<float>;
+	extern template class ZNCORE_API TCVar<bool>;
 
 	/** 文字列CVar(ゲームスレッド前提、atomicにしない)。 */
-	class CVarString final : public ICVar
+	class ZNCORE_API CVarString final : public ICVar
 	{
 	public:
 		CVarString(const char8_t* name, StringView defaultValue, const char8_t* help, CVarFlags flags = CVarFlags::None)
@@ -157,7 +163,7 @@ namespace zen
 	};
 
 	/** コンソールコマンド。引数は空白区切りの文字列スライス。 */
-	class ConsoleCommand final
+	class ZNCORE_API ConsoleCommand final
 	{
 	public:
 		// 保持するコールバックはInplaceFunctionでインライン格納(ヒープ確保なし)。
@@ -176,7 +182,7 @@ namespace zen
 	};
 
 	/** CVarとコマンドの中央レジストリ。ゲームスレッド前提。 */
-	class ConsoleRegistry final
+	class ZNCORE_API ConsoleRegistry final
 	{
 	public:
 		static ConsoleRegistry& Get();

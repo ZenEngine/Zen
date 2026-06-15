@@ -24,6 +24,11 @@ namespace Zen
             IsTargetFileNameToLower = false;
         }
 
+        // ファーストパーティのエンジンモジュールは自分のAPIプレフィックス(例 "CORE" → ZNCORE_API)を返す。
+        // 非nullなら: Debugでは DLL(モジュラー)、それ以外は Lib(モノリシック)。UEのmodular/monolithicと同じ。
+        // null(既定)= 非モジュール(Exe/テスト/Thirdparty)で、常に既定の出力のまま。
+        protected virtual string ModuleApiName => null;
+
         [ConfigurePriority(ConfigurePriorities.All)]
         [Configure]
         public virtual void ConfigureAll(Configuration conf, CommonTarget target)
@@ -42,6 +47,11 @@ namespace Zen
             conf.Options.Add(Options.Vc.General.ExternalWarningLevel.Level0);
             conf.Options.Add(Options.Vc.Compiler.ConformanceMode.Enable);
 
+            // DLLエクスポートしたクラスが std::vector / std::unique_ptr 等の非エクスポート型を private メンバに
+            // 持つと出る定番警告。privateで ABI に影響しないため抑制する(UEも同様に C4251 を無効化)。
+            // C4910: dllexport な明示的テンプレートインスタンス化(TCVar)に出る既知の無害警告。
+            conf.Options.Add(new Options.Vc.Compiler.DisableSpecificWarnings("4251", "4910"));
+
 
             conf.Options.Add(Options.Vc.Compiler.CppLanguageStandard.CPP20);
             conf.Options.Add(Options.Vc.Compiler.RTTI.Disable);
@@ -57,6 +67,19 @@ namespace Zen
             if (DevEnv.VisualStudio.HasFlag(target.DevEnv))
             {
                 conf.AdditionalCompilerOptions.Add("/utf-8");
+            }
+
+            // モジュラービルド: エンジンモジュールはDebugでDLL、それ以外はLib(モノリシック)。
+            // per-module方式(混在=段階的DLL化に対応):
+            //   ZEN_<NAME>_DLL    … そのモジュールがDLLのとき、自分+全依存側に伝播(ExportDefines)。
+            //   ZEN_<NAME>_EXPORTS … そのモジュール自身のコンパイルにだけ定義(=dllexport側)。
+            // <MODULE>_API ヘッダ: DLL定義あり&&EXPORTSあり→dllexport, DLLのみ→dllimport, 無し→空(モノリシック)。
+            if (ModuleApiName != null && target.Optimization == Optimization.Debug)
+            {
+                conf.Output = Configuration.OutputType.Dll;
+                conf.Defines.Add("ZEN_" + ModuleApiName + "_EXPORTS");
+                conf.Defines.Add("ZEN_" + ModuleApiName + "_DLL");
+                conf.ExportDefines.Add("ZEN_" + ModuleApiName + "_DLL");
             }
         }
 
@@ -104,6 +127,18 @@ namespace Zen
         {
             conf.Defines.Add("RHI_BACKEND_NAME=D3D12");
             conf.Defines.Add("ZEN_RHI_D3D12=1");
+        }
+
+        [Configure(MemoryAllocator.System)]
+        public virtual void ConfigureSystemAllocator(Configuration conf, CommonTarget target)
+        {
+            conf.Defines.Add("ZEN_MEMORY_BACKEND_SYSTEM=1");
+        }
+
+        [Configure(MemoryAllocator.Mimalloc)]
+        public virtual void ConfigureMimalloc(Configuration conf, CommonTarget target)
+        {
+            conf.Defines.Add("ZEN_MEMORY_BACKEND_MIMALLOC=1");
         }
 
         // UEの生成コードに相当する明示的なモジュール登録へ移行するまでは必要。

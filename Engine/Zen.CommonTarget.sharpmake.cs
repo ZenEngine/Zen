@@ -22,6 +22,13 @@ namespace Zen
         Metal     = 0x04
     }
 
+    [Fragment, Flags]
+    public enum MemoryAllocator
+    {
+        System = 1 << 0,
+        Mimalloc = 1 << 1
+    }
+
     [DebuggerDisplay("\"{Platform}_{DevEnv}\" {Name}")]
     public class CommonTarget : Sharpmake.ITarget
     {
@@ -31,6 +38,7 @@ namespace Zen
         public Blob Blob;
         public BuildSystem BuildSystem;
         public GraphicAPI GraphicAPI;
+        public MemoryAllocator MemoryAllocator;
 
         public CommonTarget() { }
 
@@ -40,7 +48,8 @@ namespace Zen
             Optimization optimization,
             Blob blob,
             BuildSystem buildSystem,
-            GraphicAPI graphicAPI
+            GraphicAPI graphicAPI,
+            MemoryAllocator memoryAllocator
         )
         {
             Platform = platform;
@@ -49,6 +58,7 @@ namespace Zen
             Blob = blob;
             BuildSystem = buildSystem;
             GraphicAPI = graphicAPI;
+            MemoryAllocator = memoryAllocator;
         }
 
         public override string Name
@@ -126,7 +136,8 @@ namespace Zen
                 Optimization.Debug | Optimization.Profile | Optimization.Retail,
                 Blob.NoBlob,
                 BuildSystem.MSBuild,
-                GraphicAPI.DirectX12
+                GraphicAPI.DirectX12,
+                MemoryAllocator.System
             );
 
             // make a fastbuild version of the target

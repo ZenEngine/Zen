@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnCore/CoreApi.h>
 #include <ZnCore/Strings/String.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Misc/EnumBitFlags.h>
@@ -258,11 +259,8 @@ namespace zen
 	class TypeRegistry final
 	{
 	public:
-		static TypeRegistry& Get()
-		{
-			static TypeRegistry s_instance{};
-			return s_instance;
-		}
+		// DLL境界で単一インスタンスにするため実体は .cpp(ヘッダinlineだとモジュールごとに別物になる)。
+		static ZNCORE_API TypeRegistry& Get();
 
 		void Register(const TypeInfo& typeInfo)
 		{

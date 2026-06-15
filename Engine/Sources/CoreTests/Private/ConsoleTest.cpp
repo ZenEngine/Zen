@@ -2,6 +2,7 @@
 
 #include <ZnCore/Console/Console.h>
 
+#include <algorithm>
 #include <vector>
 
 namespace
@@ -16,6 +17,28 @@ namespace
 	zen::CVarInt g_priority{ u8"zentest.priority", 0, u8"prio" };
 	zen::CVarInt g_compAlpha{ u8"zentest.complete.alpha", 0, u8"a" };
 	zen::CVarInt g_compBeta{ u8"zentest.complete.beta", 0, u8"b" };
+	zen::CVarInt g_compHidden{
+		u8"zentest.complete.hidden", 0, u8"hidden", zen::CVarFlags::Hidden };
+	zen::CVarInt g_callback{ u8"zentest.callback", 1, u8"callback help" };
+	zen::CVarString g_string{ u8"zentest.string", u8"initial", u8"string help" };
+	zen::CVarString g_readOnlyString{
+		u8"zentest.string.readonly", u8"fixed", u8"ro", zen::CVarFlags::ReadOnly };
+
+	int g_commandCallCount{ 0 };
+	std::vector<zen::String> g_commandArguments{};
+	zen::ConsoleCommand g_command{
+		u8"zentest.command",
+		u8"command help",
+		[](std::span<const zen::StringView> args)
+		{
+			++g_commandCallCount;
+			g_commandArguments.clear();
+			for (const zen::StringView argument : args)
+			{
+				g_commandArguments.emplace_back(argument);
+			}
+		}
+	};
 
 	using zen::ConsoleRegistry;
 	using zen::CVarSetBy;
@@ -101,5 +124,98 @@ namespace
 		const std::vector<zen::String> results{ ConsoleRegistry::Get().GetCompletions(u8"ZENTEST.COMPLETE.") };
 		EXPECT_TRUE(Contains(results, u8"zentest.complete.alpha"));
 		EXPECT_TRUE(Contains(results, u8"zentest.complete.beta"));
+	}
+
+	TEST(ConsoleTest, RejectsPartiallyParsedAndOutOfRangeNumbers)
+	{
+		g_int.Set(7, CVarSetBy::Console);
+		EXPECT_FALSE(g_int.SetFromString(u8"12garbage", CVarSetBy::Console));
+		EXPECT_FALSE(g_int.SetFromString(u8"", CVarSetBy::Console));
+		EXPECT_FALSE(g_int.SetFromString(u8"999999999999999999999", CVarSetBy::Console));
+		EXPECT_EQ(g_int.Get(), 7);
+
+		g_float.Set(1.25f, CVarSetBy::Console);
+		EXPECT_FALSE(g_float.SetFromString(u8"2.5garbage", CVarSetBy::Console));
+		EXPECT_FALSE(g_float.SetFromString(u8"1e9999", CVarSetBy::Console));
+		EXPECT_FLOAT_EQ(g_float.Get(), 1.25f);
+	}
+
+	TEST(ConsoleTest, StringVariablesHonorFlagsAndPriority)
+	{
+		EXPECT_TRUE(g_string.SetFromString(u8"config", CVarSetBy::Config));
+		EXPECT_EQ(g_string.Get(), u8"config");
+		EXPECT_FALSE(g_string.SetFromString(u8"constructor", CVarSetBy::Constructor));
+		EXPECT_EQ(g_string.Get(), u8"config");
+		EXPECT_TRUE(g_string.SetFromString(u8"console", CVarSetBy::Console));
+		EXPECT_EQ(g_string.GetValueString(), u8"console");
+		EXPECT_EQ(g_string.GetType(), zen::CVarType::String);
+		EXPECT_EQ(g_string.GetHelp(), zen::StringView{ u8"string help" });
+
+		EXPECT_FALSE(g_readOnlyString.SetFromString(u8"changed", CVarSetBy::Console));
+		EXPECT_EQ(g_readOnlyString.Get(), u8"fixed");
+	}
+
+	TEST(ConsoleTest, CallbackAndMetadataReflectSuccessfulChanges)
+	{
+		int callbackCount{ 0 };
+		g_callback.SetOnChanged(
+			[&callbackCount](const zen::CVarInt&) { ++callbackCount; });
+
+		g_callback.Set(2, CVarSetBy::Config);
+		EXPECT_EQ(callbackCount, 1);
+		g_callback.Set(3, CVarSetBy::Constructor);
+		EXPECT_EQ(callbackCount, 1);
+		EXPECT_EQ(g_callback.Get(), 2);
+		EXPECT_EQ(g_callback.GetSetBy(), CVarSetBy::Config);
+		EXPECT_EQ(g_callback.GetType(), zen::CVarType::Int);
+		EXPECT_EQ(g_callback.GetFlags(), zen::CVarFlags::None);
+		EXPECT_EQ(g_callback.GetValueString(), u8"2");
+		g_callback.SetOnChanged({});
+	}
+
+	TEST(ConsoleTest, CommandsExecuteAndRegistryEnumeratesEntries)
+	{
+		g_commandCallCount = 0;
+		g_commandArguments.clear();
+
+		EXPECT_NE(ConsoleRegistry::Get().FindCommand(u8"ZENTEST.COMMAND"), nullptr);
+		EXPECT_TRUE(ConsoleRegistry::Get().Execute(u8"zentest.command first second").Contains(u8"zentest.command"));
+		ASSERT_EQ(g_commandCallCount, 1);
+		ASSERT_EQ(g_commandArguments.size(), 2u);
+		EXPECT_EQ(g_commandArguments[0], u8"first");
+		EXPECT_EQ(g_commandArguments[1], u8"second");
+
+		bool foundCVar{ false };
+		bool foundCommand{ false };
+		ConsoleRegistry::Get().ForEachCVar([&foundCVar](const zen::ICVar& variable)
+		{
+			foundCVar |= &variable == &g_string;
+		});
+		ConsoleRegistry::Get().ForEachCommand([&foundCommand](const zen::ConsoleCommand& command)
+		{
+			foundCommand |= &command == &g_command;
+		});
+		EXPECT_TRUE(foundCVar);
+		EXPECT_TRUE(foundCommand);
+	}
+
+	TEST(ConsoleTest, ExecuteAndCompletionHandleBoundaryCases)
+	{
+		EXPECT_TRUE(ConsoleRegistry::Get().Execute(u8"").IsEmpty());
+		EXPECT_TRUE(ConsoleRegistry::Get().Execute(u8"   ").IsEmpty());
+
+		g_int.Set(41, CVarSetBy::Console);
+		EXPECT_TRUE(ConsoleRegistry::Get().Execute(u8"zentest.int").Contains(u8"41"));
+		EXPECT_FALSE(ConsoleRegistry::Get().Execute(u8"zentest.int invalid").IsEmpty());
+		EXPECT_EQ(g_int.Get(), 41);
+
+		const std::vector<zen::String> limited{
+			ConsoleRegistry::Get().GetCompletions(u8"zentest.complete.", 1) };
+		ASSERT_EQ(limited.size(), 1u);
+		EXPECT_EQ(limited[0], u8"zentest.complete.alpha");
+
+		const std::vector<zen::String> all{
+			ConsoleRegistry::Get().GetCompletions(u8"zentest.complete.", 10) };
+		EXPECT_FALSE(Contains(all, u8"zentest.complete.hidden"));
 	}
 }

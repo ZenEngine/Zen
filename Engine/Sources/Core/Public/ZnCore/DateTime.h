@@ -1,4 +1,6 @@
 #pragma once
+
+#include <ZnCore/CoreApi.h>
 #include <compare>
 #include <cstdint>
 
@@ -13,7 +15,7 @@ namespace zen
 	* - フィールドはカレンダー分解済み。std::chrono のような単位演算は意図的に持たない
 	*   (ログのタイムスタンプ・ファイル名生成という用途には過剰なため)。
 	*/
-	struct DateTime final
+	struct ZNCORE_API DateTime final
 	{
 		int32_t  year{};         // 西暦 (例: 2026)
 		uint8_t  month{};        // 1-12

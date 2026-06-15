@@ -1,0 +1,124 @@
+#pragma once
+
+#include <ZnCore/CoreApi.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <new>
+#include <source_location>
+
+namespace zen::Memory
+{
+	enum class AllocatorBackend : uint8_t
+	{
+		System,
+		Mimalloc,
+	};
+
+	enum class Tag : uint16_t
+	{
+		Unknown,
+		Core,
+		Containers,
+		Strings,
+		FileSystem,
+		Rhi,
+		RenderCore,
+		Renderer,
+		Ui,
+		Game,
+		Count,
+	};
+
+	struct Snapshot final
+	{
+		uint64_t allocationCount;
+		uint64_t allocatedBytes;
+		uint64_t nextAllocationId;
+	};
+
+	struct TraceHooks final
+	{
+		void (*onAllocate)(const void* pointer, size_t size, Tag tag) noexcept;
+		void (*onFree)(const void* pointer, Tag tag) noexcept;
+	};
+
+	[[nodiscard]] ZNCORE_API void* Allocate(
+		size_t size,
+		size_t alignment = alignof(std::max_align_t),
+		Tag tag = Tag::Unknown,
+		std::source_location location = std::source_location::current()) noexcept;
+
+	ZNCORE_API void Deallocate(void* pointer) noexcept;
+
+	[[nodiscard]] ZNCORE_API void* Reallocate(
+		void* pointer,
+		size_t newSize,
+		size_t alignment = alignof(std::max_align_t),
+		Tag tag = Tag::Unknown,
+		std::source_location location = std::source_location::current()) noexcept;
+
+	[[nodiscard]] ZNCORE_API size_t AllocationSize(const void* pointer) noexcept;
+	[[nodiscard]] ZNCORE_API AllocatorBackend GetAllocatorBackend() noexcept;
+	[[nodiscard]] ZNCORE_API Snapshot CaptureSnapshot() noexcept;
+	[[nodiscard]] ZNCORE_API uint64_t OutstandingAllocationsSince(const Snapshot& snapshot) noexcept;
+	ZNCORE_API void DumpLeaks() noexcept;
+	ZNCORE_API void SetTraceHooks(const TraceHooks* hooks) noexcept;
+}
+
+#define ZEN_ALLOC(Size, Alignment, MemoryTag) \
+	::zen::Memory::Allocate(Size, Alignment, MemoryTag, std::source_location::current())
+
+#define ZEN_FREE(Pointer) ::zen::Memory::Deallocate(Pointer)
+
+// Define once in every final EXE or DLL that owns global C++ allocation operators.
+#define ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES() \
+	void* operator new(std::size_t size) \
+	{ \
+		if (void* pointer = ::zen::Memory::Allocate(size)) return pointer; \
+		std::terminate(); \
+	} \
+	void* operator new[](std::size_t size) \
+	{ \
+		if (void* pointer = ::zen::Memory::Allocate(size)) return pointer; \
+		std::terminate(); \
+	} \
+	void* operator new(std::size_t size, const std::nothrow_t&) noexcept \
+	{ \
+		return ::zen::Memory::Allocate(size); \
+	} \
+	void* operator new[](std::size_t size, const std::nothrow_t&) noexcept \
+	{ \
+		return ::zen::Memory::Allocate(size); \
+	} \
+	void* operator new(std::size_t size, std::align_val_t alignment) \
+	{ \
+		if (void* pointer = ::zen::Memory::Allocate(size, static_cast<std::size_t>(alignment))) return pointer; \
+		std::terminate(); \
+	} \
+	void* operator new[](std::size_t size, std::align_val_t alignment) \
+	{ \
+		if (void* pointer = ::zen::Memory::Allocate(size, static_cast<std::size_t>(alignment))) return pointer; \
+		std::terminate(); \
+	} \
+	void* operator new(std::size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept \
+	{ \
+		return ::zen::Memory::Allocate(size, static_cast<std::size_t>(alignment)); \
+	} \
+	void* operator new[](std::size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept \
+	{ \
+		return ::zen::Memory::Allocate(size, static_cast<std::size_t>(alignment)); \
+	} \
+	void operator delete(void* pointer) noexcept { ::zen::Memory::Deallocate(pointer); } \
+	void operator delete[](void* pointer) noexcept { ::zen::Memory::Deallocate(pointer); } \
+	void operator delete(void* pointer, std::size_t) noexcept { ::zen::Memory::Deallocate(pointer); } \
+	void operator delete[](void* pointer, std::size_t) noexcept { ::zen::Memory::Deallocate(pointer); } \
+	void operator delete(void* pointer, const std::nothrow_t&) noexcept { ::zen::Memory::Deallocate(pointer); } \
+	void operator delete[](void* pointer, const std::nothrow_t&) noexcept { ::zen::Memory::Deallocate(pointer); } \
+	void operator delete(void* pointer, std::align_val_t) noexcept { ::zen::Memory::Deallocate(pointer); } \
+	void operator delete[](void* pointer, std::align_val_t) noexcept { ::zen::Memory::Deallocate(pointer); } \
+	void operator delete(void* pointer, std::size_t, std::align_val_t) noexcept { ::zen::Memory::Deallocate(pointer); } \
+	void operator delete[](void* pointer, std::size_t, std::align_val_t) noexcept { ::zen::Memory::Deallocate(pointer); } \
+	void operator delete(void* pointer, std::align_val_t, const std::nothrow_t&) noexcept { ::zen::Memory::Deallocate(pointer); } \
+	void operator delete[](void* pointer, std::align_val_t, const std::nothrow_t&) noexcept { ::zen::Memory::Deallocate(pointer); }

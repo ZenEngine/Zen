@@ -1,6 +1,10 @@
 #pragma once
+
+#include <ZnCore/CoreApi.h>
 #include <ZnCore/Modules/IModule.h>
+#include <ZnCore/Memory/Memory.h>
 #include <ZnCore/Misc/Api.h>
+#include <ZnCore/Misc/CommandLine.h>
 #include <ZnCore/Strings/String.h>
 
 #include <memory>
@@ -10,6 +14,7 @@ namespace zen
 {
 	/** 静的(モノリシック)モジュール用のインスタンス生成関数。 */
 	using ModuleFactory = IModule* (*)();
+	using ModuleDestroyer = void (*)(IModule*);
 
 	/**
 	* モジュールのロード/取得/アンロードを管理する(UEの FModuleManager 相当)。
@@ -21,7 +26,7 @@ namespace zen
 	*
 	* スレッド: ゲームスレッド前提([[rhi-threading-model]])。防御的ロックは置かない。
 	*/
-	class ModuleManager final
+	class ZNCORE_API ModuleManager final
 	{
 	public:
 		static ModuleManager& Get();
@@ -51,10 +56,12 @@ namespace zen
 		{
 			String name{};
 			ModuleFactory factory{ nullptr };       // 静的モジュールの生成関数(DLLならnullptr)
-			std::unique_ptr<IModule> instance{};    // ロード済みインスタンス(未ロードならnull)
+			ModuleDestroyer destroyer{ nullptr };   // DLL側でインスタンスを破棄する関数
+			IModule* instance{ nullptr };           // ロード済みインスタンス(未ロードならnull)
 			void* dllHandle{ nullptr };             // DLLハンドル(静的モジュールならnull)
 		};
 
+		static void DestroyModuleInstance(ModuleEntry& entry);
 		[[nodiscard]] ModuleEntry* Find(StringView name);
 		[[nodiscard]] const ModuleEntry* Find(StringView name) const;
 
@@ -69,7 +76,7 @@ namespace zen
 // 使い方(モジュールの.cppに1回):
 //   ZEN_IMPLEMENT_MODULE(zen::MyModule, MyModule)
 //----------------------------------------------------------------------
-#if ZEN_MONOLITHIC
+#if ZEN_MONOLITHIC && !defined(ZEN_DYNAMIC_MODULE)
 
 #define ZEN_IMPLEMENT_MODULE(ImplClass, ModuleName)                                                  \
 	namespace zen_modules                                                                            \
@@ -89,6 +96,12 @@ namespace zen
 #else // DLLモジュール
 
 #define ZEN_IMPLEMENT_MODULE(ImplClass, ModuleName)                                                  \
-	extern "C" __declspec(dllexport) ::zen::IModule* InitializeModule() { return new ImplClass(); }
+	ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()                                                          \
+	extern "C" __declspec(dllexport) ::zen::IModule* InitializeModule(::zen::CommandLine* commandLine) \
+	{                                                                                                \
+		::zen::CommandLine::SetSharedInstanceForDynamicModule(commandLine);                          \
+		return new ImplClass();                                                                      \
+	}                                                                                                \
+	extern "C" __declspec(dllexport) void DestroyModule(::zen::IModule* module) { delete module; }
 
 #endif

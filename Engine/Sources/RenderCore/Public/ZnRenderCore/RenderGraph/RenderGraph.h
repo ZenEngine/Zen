@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRenderCore/RenderCoreApi.h>
 #include "RenderGraphHandle.h"
 #include "RenderGraphPass.h"
 #include "RenderGraphRegistry.h"
@@ -41,7 +42,7 @@ namespace zen
 	* - フレーム終端で、グラフィックスキューが最後のコンピュートバッチを待つ(ジョイン)。
 	*   これによりフレームを跨ぐメモリエイリアスも安全になる。
 	*/
-	class RenderGraph final
+	class ZNRENDERCORE_API RenderGraph final
 	{
 	public:
 		/** profilerを渡すと、パスごとのGPU時間が計測される(JSONダンプのgpuTimingsにも含まれる)。 */
@@ -125,7 +126,7 @@ namespace zen
 		bool ExportJson(const char8_t* filePath) const;
 
 	private:
-		friend class RenderGraphBuilder;
+		friend class ZNRENDERCORE_API RenderGraphBuilder;
 		friend class RenderGraphRegistry;
 
 		static constexpr uint16_t InvalidIndex16{ 0xFFFF };

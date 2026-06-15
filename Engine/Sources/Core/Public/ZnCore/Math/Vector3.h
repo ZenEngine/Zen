@@ -1,4 +1,6 @@
 #pragma once
+
+#include <ZnCore/CoreApi.h>
 #include <ZnCore/CoreTypes.h>
 #include <ZnCore/Math/MathUtility.h>
 #include <ZnCore/AssertionMacros.h>
@@ -152,21 +154,21 @@ namespace zen
         [[nodiscard]] static float AngleBetween(const Vector3f& v1, const Vector3f& v2) noexcept;
 
         /** (0,0,0) */
-        /*ZCORE_API*/ static const Vector3f Zero;
+        ZNCORE_API static const Vector3f Zero;
         /** (1,1,1) */
-        /*ZCORE_API*/ static const Vector3f One;
+        ZNCORE_API static const Vector3f One;
         /** (0,0,-1) */
-        /*ZCORE_API*/ static const Vector3f Forward;
+        ZNCORE_API static const Vector3f Forward;
         /** (0,0,1) */
-        /*ZCORE_API*/ static const Vector3f Backward;
+        ZNCORE_API static const Vector3f Backward;
         /** (-1,0,0) */
-        /*ZCORE_API*/ static const Vector3f Left;
+        ZNCORE_API static const Vector3f Left;
         /** (1,0,0) */
-        /*ZCORE_API*/ static const Vector3f Right;
+        ZNCORE_API static const Vector3f Right;
         /** (0,1,0) */
-        /*ZCORE_API*/ static const Vector3f Up;
+        ZNCORE_API static const Vector3f Up;
         /** (0,-1,0) */
-        /*ZCORE_API*/ static const Vector3f Down;
+        ZNCORE_API static const Vector3f Down;
 
     private:
         float _x; ///< ベクトルのX成分

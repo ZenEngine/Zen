@@ -1,8 +1,9 @@
 #pragma once
+#include <ZnRenderCore/RenderCoreApi.h>
 
 namespace zen
 {
-	class FrameScheduler final
+	class ZNRENDERCORE_API FrameScheduler final
 	{
 	public:
 		

@@ -1,6 +1,9 @@
 #include <gtest/gtest.h>
 
-// RhiTestsのエントリポイント(gtest_main.ccは使わず自前で持つ)。
+#include <ZnCore/Memory/Memory.h>
+
+ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()
+
 int main(int argc, char** argv)
 {
 	::testing::InitGoogleTest(&argc, argv);

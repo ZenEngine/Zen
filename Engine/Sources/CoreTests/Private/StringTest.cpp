@@ -5,6 +5,7 @@
 #include <ZnCore/Containers/StringView.h>
 
 #include <unordered_map>
+#include <string_view>
 
 namespace
 {
@@ -138,6 +139,32 @@ namespace
 		EXPECT_EQ(collected, "abc");
 	}
 
+	TEST(StringTest, ResizeAndEmptyOperationsPreserveTermination)
+	{
+		AnsiString value{ "ab" };
+		value.resize(5, 'x');
+		EXPECT_EQ(value, "abxxx");
+		EXPECT_EQ(value.c_str()[5], '\0');
+
+		value.resize(1);
+		EXPECT_EQ(value, "a");
+		EXPECT_EQ(value.c_str()[1], '\0');
+
+		value.Append("", 0);
+		value.assign("", 0);
+		EXPECT_TRUE(value.IsEmpty());
+		EXPECT_EQ(value.c_str()[0], '\0');
+	}
+
+	TEST(StringTest, ConvertsToStandardStringViewWithoutCopy)
+	{
+		const AnsiString value{ "bridge" };
+		const std::string_view view{ value };
+
+		EXPECT_EQ(view, "bridge");
+		EXPECT_EQ(view.data(), value.data());
+	}
+
 	TEST(StringTest, Utf8HoldsMultibyteBytesVerbatim)
 	{
 		// "日本語" のUTF-8(9バイト)。
@@ -198,5 +225,13 @@ namespace
 		path += u8"Zen.log";
 		EXPECT_TRUE(path.IsAllocated());
 		EXPECT_TRUE(path == u8"Saved/Zen.log");
+	}
+
+	TEST(InlineStringTest, EmptyAppendIsANoOp)
+	{
+		zen::TInlineString<char, 8> value{ "data" };
+		value.Append("", 0);
+		EXPECT_EQ(value, "data");
+		EXPECT_FALSE(value.IsAllocated());
 	}
 }

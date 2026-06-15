@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRenderCore/RenderCoreApi.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnCore/Strings/String.h>
@@ -14,7 +15,7 @@ namespace zen
 	* RenderGraphがパス境界で書いたタイムスタンプを、MaxFramesInFlightフレーム遅れで回収し、
 	* パス名と対応付けた時間に変換する。結果はGetLatestTimings()とJSONダンプ(gpuTimings)で参照できる。
 	*/
-	class RenderGraphProfiler final
+	class ZNRENDERCORE_API RenderGraphProfiler final
 	{
 	public:
 		explicit RenderGraphProfiler(rhi::Device& device);

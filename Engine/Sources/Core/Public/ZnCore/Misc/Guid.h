@@ -1,4 +1,6 @@
 #pragma once
+
+#include <ZnCore/CoreApi.h>
 #include <ZnCore/Strings/String.h>
 #include <cstdint>
 #include <cstring>
@@ -12,7 +14,7 @@ namespace zen
 	* アセットファイルに埋め込まれるため、ファイルコピーでGuidが複製される。
 	* アセットレジストリ側で「同一Guidが複数パスに存在したら再発行」を必須ルールとすること。
 	*/
-	struct Guid final
+	struct ZNCORE_API Guid final
 	{
 		uint64_t low{ 0 };
 		uint64_t high{ 0 };

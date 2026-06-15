@@ -16,6 +16,12 @@ namespace zen::rhi
 		// Resizeと同じイディオム: 遅延破棄キューへ投入してからWaitIdleで解放を確定させる。
 		ReleaseBackBuffers();
 		_device.WaitIdle();
+
+		if (_frameLatencyWaitable)
+		{
+			::CloseHandle(_frameLatencyWaitable);
+			_frameLatencyWaitable = nullptr;
+		}
 	}
 
 	ResultCode SwapChainD3D12::Init()
@@ -43,7 +49,8 @@ namespace zen::rhi
 			.Scaling = DXGI_SCALING_NONE,
 			.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
 			.AlphaMode = DXGI_ALPHA_MODE_IGNORE,
-			.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
+			// FRAME_LATENCY_WAITABLE: CPUの待ちをフレーム先頭の一定ゲートに集約してペーシングを均す。
+			.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING | DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT
 		};
 
 		TRefCountPtr<IDXGISwapChain1> swapChain1{};
@@ -64,6 +71,10 @@ namespace zen::rhi
 		{
 			return ResultCode::Failure;
 		}
+
+		// 待機可能オブジェクトを取得し、許容フレーム遅延を設定する(低遅延・均等ペーシング)。
+		_swapChain->SetMaximumFrameLatency(_desc.numBackBuffers >= 3 ? 2u : 1u);
+		_frameLatencyWaitable = _swapChain->GetFrameLatencyWaitableObject();
 
 		// https://github.com/microsoft/DirectX-Graphics-Samples/blob/v10.0.19041.0/Samples/Desktop/D3D12Fullscreen/src/D3D12Fullscreen.cpp#L141-L142
 		// ティアリングサポートが有効になっている場合、ALT + Enter キーの押下は、
@@ -125,6 +136,15 @@ namespace zen::rhi
 			_device.CheckDeviceRemoved();
 		}
 		_currentBackBufferIndex = _swapChain->GetCurrentBackBufferIndex();
+	}
+
+	void SwapChainD3D12::WaitForFrameLatency()
+	{
+		if (_frameLatencyWaitable)
+		{
+			// 前フレームの提示余地が空くまで待つ(タイムアウトは保険。通常はvblank周期で返る)。
+			::WaitForSingleObjectEx(_frameLatencyWaitable, 1000, true);
+		}
 	}
 
 	void SwapChainD3D12::ReleaseBackBuffers()

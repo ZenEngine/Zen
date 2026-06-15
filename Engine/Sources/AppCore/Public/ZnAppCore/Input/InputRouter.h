@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnAppCore/AppCoreApi.h>
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
 #include <ZnAppCore/Input/ShortcutMap.h>
 
@@ -16,7 +17,7 @@ namespace zen
 	* - レンダラやImGuiバックエンドはこのRouterにAddListenerで登録されるだけで、入力ポリシーもShortcutMapも持たない。
 	* - @TODO(Phase3): when文脈(ImGuiのテキスト入力中はグローバルショートカットを抑止 等)。
 	*/
-	class InputRouter final : public IWindowEventListener
+	class ZNAPPCORE_API InputRouter final : public IWindowEventListener
 	{
 	public:
 		/** 下流リスナーを登録する(非所有。登録順に配信)。 */

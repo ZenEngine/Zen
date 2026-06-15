@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnAppCore/AppCoreApi.h>
 #include <cstdint>
 #include <ZnAppCore/PlatformBase/InputTypes.h>
 
@@ -14,7 +15,7 @@ namespace zen
 	* 入力イベントはプラットフォーム非依存の型(Key/MouseButton)で発行される。
 	* これによりImGui等の上位層はOS APIに直接依存せず、全プラットフォームで同じ経路を使える。
 	*/
-	class IWindowEventListener
+	class ZNAPPCORE_API IWindowEventListener
 	{
 	public:
 		virtual ~IWindowEventListener() = default;

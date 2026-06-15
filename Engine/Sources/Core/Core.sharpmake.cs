@@ -10,14 +10,31 @@ namespace Zen
             Name = "Core";
         }
 
+        // Debug=DLL(ZNCORE_API=export/import)、それ以外=Lib(モノリシック)。
+        protected override string ModuleApiName => "CORE";
+
         public override void ConfigureAll(Configuration conf, CommonTarget target)
         {
             base.ConfigureAll(conf, target);
 
             conf.SolutionFolder = "Engine";
-            conf.Output = Configuration.OutputType.Lib;
+            // 出力種別(Lib/Dll)は CommonProject が構成で決める(ここでは固定しない)。
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
+
+            // Tracy クライアント実体を Core.dll に同居させ、tracy シンボルを Core から export する(UE流: 状態は単一)。
+            // Core.dll が TracyProject.lib(TRACY_EXPORTS でコンパイル)をリンク → tracy API を Core.dll が export。
+            // ExportDefines(TRACY_IMPORTS) で全依存モジュールが Core.dll の tracy を dllimport する。
+            // → 計装する各モジュールは Core 依存だけで tracy が解決し、別途 Tracy 依存は不要。実体も1個に保たれる。
+            if (target.Optimization == Optimization.Debug)
+            {
+                conf.AddPrivateDependency<TracyProject>(target);
+                conf.ExportDefines.Add("TRACY_IMPORTS");
+                // 静的Lib のオブジェクトは参照されないとリンクされず dllexport も効かない。
+                // Core.dll が tracy の全シンボル(GetProfiler/rpmalloc 等の内部含む)を確実に取り込み export
+                // するため、Zen-Tracy.lib を whole-archive する。
+                conf.AdditionalLinkerOptions.Add("/WHOLEARCHIVE:Zen-Tracy");
+            }
         }
     }
 }

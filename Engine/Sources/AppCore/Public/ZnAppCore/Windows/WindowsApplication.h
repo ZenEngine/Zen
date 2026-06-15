@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnAppCore/AppCoreApi.h>
 #include <ZnAppCore/PlatformBase/PlatformBaseApplication.h>
 #include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <Windows.h>
@@ -25,7 +26,7 @@ namespace zen
         LPARAM lParam;
 	};
 
-    class WindowsApplication final : public PlatformBaseApplication
+    class ZNAPPCORE_API WindowsApplication final : public PlatformBaseApplication
     {
     public:
         static std::unique_ptr<WindowsApplication> CreateApplication();

@@ -1,4 +1,6 @@
 #pragma once
+
+#include <ZnCore/CoreApi.h>
 #include "Vector4.h"
 #include "Quaternion.h"
 #include "Vector3.h"
@@ -28,8 +30,8 @@ namespace zen
 		[[nodiscard]] static Matrix44f FromRotationZ(float angleRadians);
 		[[nodiscard]] static Matrix44f FromScaleRotationTranslation(const Vector3f& scale, const Quaternion& rotation, const Vector3f& translation);
 
-		/*ZCORE_API*/ static const Matrix44f Identity;
-		/*ZCORE_API*/ static const Matrix44f Zero;
+		ZNCORE_API static const Matrix44f Identity;
+		ZNCORE_API static const Matrix44f Zero;
 
 	private:
 		Matrix44f(Simd::Simd4f column0, Simd::Simd4f column1, Simd::Simd4f column2, Simd::Simd4f column3)

@@ -12,8 +12,13 @@
 * ビルド側: Coreを **DLLとしてコンパイルするとき**だけ `ZEN_CORE_EXPORTS` を Defines に足す(dllexport側)。
 * それ以外(他モジュールからの利用、モノリシック)では import か空。
 */
-#if defined(ZEN_CORE_EXPORTS)
-	#define ZNCORE_API ZEN_API_EXPORT
+#if defined(ZEN_CORE_DLL)
+	#if defined(ZEN_CORE_EXPORTS)
+		#define ZNCORE_API ZEN_API_EXPORT
+	#else
+		#define ZNCORE_API ZEN_API_IMPORT
+	#endif
 #else
-	#define ZNCORE_API ZEN_API_IMPORT
+	// モノリシック(Lib)ビルド、またはCoreがまだDLL化されていない: 空。
+	#define ZNCORE_API
 #endif

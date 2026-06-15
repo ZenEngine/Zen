@@ -5,6 +5,7 @@
 #include <optional>
 #include <span>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 /**
@@ -72,6 +73,21 @@
 */
 namespace zen
 {
+	template<typename T>
+	struct NameValuePair final
+	{
+		const char8_t* name;
+		T& value;
+	};
+
+	template<typename T>
+	[[nodiscard]] constexpr NameValuePair<T> MakeNameValuePair(
+		const char8_t* name,
+		T& value) noexcept
+	{
+		return NameValuePair<T>{ name, value };
+	}
+
 	/** 共通部分(エラー・バージョン・可変長エントリポイント)。CRTPでvirtualを避ける。 */
 	template<typename TDerived>
 	class TBinaryArchive
@@ -87,10 +103,10 @@ namespace zen
 
 		/** ar(a, b, c, ...) で列挙した順にシリアライズする。 */
 		template<typename... Values>
-		TDerived& operator()(Values&... values)
+		TDerived& operator()(Values&&... values)
 		{
 			TDerived& self{ static_cast<TDerived&>(*this) };
-			(SerializeValue(self, values), ...);
+			(SerializeValue(self, std::forward<Values>(values)), ...);
 			return self;
 		}
 
@@ -232,6 +248,12 @@ namespace zen
 		}
 	}
 
+	template<typename TArchive, typename T>
+	void SerializeValue(TArchive& archive, NameValuePair<T> field)
+	{
+		SerializeValue(archive, field.value);
+	}
+
 	template<typename TArchive>
 	void SerializeValue(TArchive& archive, String& value)
 	{
@@ -291,6 +313,31 @@ namespace zen
 		}
 	}
 
+	template<typename TArchive, typename T>
+	void SerializeValue(TArchive& archive, std::optional<T>& value)
+	{
+		bool hasValue{ value.has_value() };
+		SerializeValue(archive, hasValue);
+
+		if constexpr (TArchive::IsLoading)
+		{
+			if (!hasValue)
+			{
+				value.reset();
+				return;
+			}
+			if (!value)
+			{
+				value.emplace();
+			}
+		}
+
+		if (hasValue)
+		{
+			SerializeValue(archive, *value);
+		}
+	}
+
 	//----------------------------------------------------------------------
 	// ファイル入出力(ヘッダ: magic + version)
 	//----------------------------------------------------------------------
@@ -304,3 +351,7 @@ namespace zen
 	*/
 	[[nodiscard]] std::optional<BinaryReader> LoadArchiveFromFile(const char8_t* path);
 }
+
+#ifndef ZEN_NVP
+#define ZEN_NVP(Value) ::zen::MakeNameValuePair(u8"" #Value, Value)
+#endif

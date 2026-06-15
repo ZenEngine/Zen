@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnFileSystem/FileSystemApi.h>
 #include <ZnCore/Misc/Path.h>
 #include <memory>
 
@@ -6,7 +7,7 @@ namespace zen
 {
     class IFileHandle;
 
-    class IFileProvider
+    class ZNFILESYSTEM_API IFileProvider
     {
     public:
         virtual ~IFileProvider() = default;

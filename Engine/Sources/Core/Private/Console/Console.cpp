@@ -1,8 +1,10 @@
 #include <ZnCore/Console/Console.h>
 #include <algorithm>
+#include <cerrno>
 #include <cctype>
 #include <charconv>
 #include <cstdio>
+#include <cstdlib>
 
 namespace zen
 {
@@ -89,8 +91,9 @@ namespace zen
 			const String temp{ value };
 			const char* cstr{ AsChar(temp.c_str()) };
 			char* end{ nullptr };
+			errno = 0;
 			parsed = std::strtof(cstr, &end);
-			if (end == cstr)
+			if (end == cstr || *end != '\0' || errno == ERANGE)
 			{
 				return false;
 			}
@@ -99,7 +102,7 @@ namespace zen
 		{
 			const char* first{ AsChar(value.data()) };
 			const auto result{ std::from_chars(first, first + value.size(), parsed) };
-			if (result.ec != std::errc{})
+			if (result.ec != std::errc{} || result.ptr != first + value.size())
 			{
 				return false;
 			}
@@ -110,9 +113,9 @@ namespace zen
 	}
 
 	// 明示的インスタンス化(.cpp内に定義を閉じるため)。
-	template class TCVar<int32_t>;
-	template class TCVar<float>;
-	template class TCVar<bool>;
+	template class ZNCORE_API TCVar<int32_t>;
+	template class ZNCORE_API TCVar<float>;
+	template class ZNCORE_API TCVar<bool>;
 
 	//----------------------------------------------------------------------
 	// CVarString

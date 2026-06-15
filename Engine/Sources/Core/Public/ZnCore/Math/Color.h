@@ -1,4 +1,6 @@
 #pragma once
+
+#include <ZnCore/CoreApi.h>
 #include <ZnCore/CoreTypes.h>
 #include <ZnCore/AssertionMacros.h>
 #include "SimdVector.h"
@@ -35,7 +37,7 @@ namespace zen
 		[[nodiscard]] bool operator==(const LinearColor& c) const noexcept;
 		[[nodiscard]] bool operator!=(const LinearColor& c) const noexcept;
 
-		static LinearColor FromSrgb(const Color& srgbColor);
+		ZNCORE_API static LinearColor FromSrgb(const Color& srgbColor);
 
 	private:
 		static float SrgbToLinearTable[256];

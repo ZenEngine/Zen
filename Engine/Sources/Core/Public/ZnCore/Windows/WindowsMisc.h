@@ -1,10 +1,11 @@
 #pragma once
+#include <ZnCore/CoreApi.h>
 #include <cstdint>
 #include <string_view>
 
 namespace zen
 {
-	class WindowsMisc final
+	class ZNCORE_API WindowsMisc final
 	{
 	public:
 		[[nodiscard]] static bool IsDebuggerPresent() noexcept;

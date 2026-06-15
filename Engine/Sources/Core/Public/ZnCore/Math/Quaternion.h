@@ -1,4 +1,6 @@
 #pragma once
+
+#include <ZnCore/CoreApi.h>
 #include "Vector3.h"
 #include <ZnCore/CoreTypes.h>
 #include <ZnCore/Math/MathUtility.h>
@@ -57,7 +59,7 @@ namespace zen
 		/** 外部回転でZ軸、X軸、Y軸の順で回転を行います。 */
 		[[nodiscard]] static Quaternion FromEulerZXYEx(float xAngleRadian, float yAngleRadian, float zAngleRadian);
 
-		/*ZCORE_API*/ static const Quaternion Identity;
+		ZNCORE_API static const Quaternion Identity;
 
 	private:
 

@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRenderCore/RenderCoreApi.h>
 #include "RenderGraphHandle.h"
 #include <ZnRhi/RhiTypes.h>
 #include <ZnRhi/RhiFwd.h>
@@ -18,7 +19,7 @@ namespace zen
 	};
 
 	/** パス実行体。ラムダ型を消去するための基底。 */
-	class RenderGraphPassExecutor
+	class ZNRENDERCORE_API RenderGraphPassExecutor
 	{
 	public:
 		virtual ~RenderGraphPassExecutor() = default;
@@ -50,7 +51,7 @@ namespace zen
 	* パスの記録。Setupで宣言されたアクセスと、Compileで導出されたバリアを保持する。
 	* インスタンスはRenderGraphのモノトニックアロケータ上に確保される(デストラクタは呼ばれない)。
 	*/
-	class RenderGraphPass final
+	class ZNRENDERCORE_API RenderGraphPass final
 	{
 	public:
 		struct TextureAccess final

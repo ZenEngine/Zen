@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnUi/UiApi.h>
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
 
 namespace zen
@@ -10,7 +11,7 @@ namespace zen
 	* **ImGuiのグローバルIO(ImGui::GetIO())を入力目的で触るのはこのクラスだけ**。
 	* レンダラ(描画)やアプリ入力層(ショートカット)からは分離する。
 	*/
-	class ImGuiInputBackend final : public IWindowEventListener
+	class ZNUI_API ImGuiInputBackend final : public IWindowEventListener
 	{
 	public:
 		// リサイズはレンダラ(スワップチェーン)の関心。ImGuiの表示サイズはNewFrameで設定するため何もしない。

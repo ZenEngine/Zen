@@ -1,18 +1,13 @@
 #include "Launcher.h"
 
-#include <ZnUi/UiApplication.h>
+#include <ZnCore/Misc/CommandLine.h>
+#include <ZnCore/Misc/Paths.h>
+#include <ZnCore/Modules/ModuleManager.h>
+#include <ZnCore/Strings/StringCast.h>
 #include <ZnEntry/EngineLoop.h>
 #include <ZnFileSystem/FileLogSink.h>
 #include <ZnFileSystem/IFileProvider.h>
 #include <ZnFileSystem/ReflectionExport.h>
-#include <ZnCore/Misc/Paths.h>
-#include <ZnCore/Strings/StringCast.h>
-#include <memory>
-
-#if ZEN_PLATFORM_WINDOWS
-#include <ZnCore/Windows/WindowsWrapper.h>
-#include <cwchar>
-#endif
 
 namespace zen
 {
@@ -21,10 +16,7 @@ namespace zen
 		const Path logPath{ PathOps::Combine(Paths::SavedDirectory(), u8"Zen.log") };
 		FileLogSink fileLogSink{ logPath };
 
-#if ZEN_PLATFORM_WINDOWS
-		// コマンドレット: リフレクションメタデータをエクスポートして終了する。
-		// C#エディタ・バインディング生成のパイプライン入口(ビルド→エクスポート→生成)。
-		if (std::wcsstr(::GetCommandLineW(), L"-ExportReflection") != nullptr)
+		if (CommandLine::Get().HasOption(u8"export-reflection"))
 		{
 			IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
 			const Path savedDirectory{ Paths::SavedDirectory() };
@@ -33,10 +25,13 @@ namespace zen
 			const TStringCast<char8_t> reflectionPathUtf8{ StrCast<char8_t>(reflectionPath) };
 			return ExportReflectionToJson(reflectionPathUtf8.Get()) ? 0 : 1;
 		}
-#endif
 
 		EngineLoop engineLoop{};
-
+		ModuleManager& moduleManager{ ModuleManager::Get() };
+		if (!moduleManager.LoadModule(u8"Project"))
+		{
+			return 1;
+		}
 		engineLoop.PreInit();
 
 		while (!engineLoop.IsExitRequested())
@@ -45,7 +40,7 @@ namespace zen
 		}
 
 		engineLoop.Shutdown();
-
+		moduleManager.UnloadModule(u8"Project");
 		return 0;
 	}
 }

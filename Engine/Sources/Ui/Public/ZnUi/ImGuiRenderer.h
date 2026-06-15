@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnUi/UiApi.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnCore/Hal/PlatformInstant.h>
@@ -21,7 +22,7 @@ namespace zen
 	* - 入力・ウィンドウイベントはHAL(AppCoreのIWindowEventListener)経由で受け取り、UiRendererが
 	*   ImGui IOへ変換する(imgui_impl_win32は不使用。全プラットフォームで同一経路)。
 	*/
-	class ImGuiRenderer final
+	class ZNUI_API ImGuiRenderer final
 	{
 	public:
 		/** dpiScaleはウィンドウのモニタDPIスケール(HALのGetDpiScale由来)。 */

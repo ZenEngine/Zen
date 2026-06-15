@@ -1,5 +1,12 @@
 #include "../Launcher.h"
+#include <ZnCore/Containers/Array.h>
+#include <ZnCore/Memory/Memory.h>
+#include <ZnCore/Misc/CommandLine.h>
+#include <ZnCore/Strings/StringCast.h>
 #include <Windows.h>
+#include <shellapi.h>
+
+ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()
 
 int WINAPI wWinMain(
 	[[maybe_unused]] _In_ HINSTANCE hInstance,
@@ -7,6 +14,37 @@ int WINAPI wWinMain(
 	[[maybe_unused]] _In_ LPWSTR lpCmdLine,
 	[[maybe_unused]] _In_ int nCmdShow)
 {
+	int argumentCount{ 0 };
+	wchar_t** const wideArguments{ ::CommandLineToArgvW(::GetCommandLineW(), &argumentCount) };
+	if (!wideArguments)
+	{
+		return 1;
+	}
+
+	zen::TArray<zen::String> arguments{};
+	for (int index{ 1 }; index < argumentCount; ++index)
+	{
+		const zen::TStringCast<char8_t> argument{ zen::StrCast<char8_t>(wideArguments[index]) };
+		if (!argument.IsValid())
+		{
+			::LocalFree(wideArguments);
+			return 1;
+		}
+		arguments.Emplace(argument.View());
+	}
+	::LocalFree(wideArguments);
+
+	zen::TArray<zen::StringView> argumentViews{};
+	for (const zen::String& argument : arguments)
+	{
+		argumentViews.Emplace(argument);
+	}
+	if (!zen::CommandLine::Get().Parse(
+		std::span<const zen::StringView>{ argumentViews.GetData(), argumentViews.size() }))
+	{
+		return 1;
+	}
+
 	// 高DPIディスプレイでDWMによるビットマップ拡大(ぼやけ)を避けるため、
 	// 最初のウィンドウ生成より前にPer-Monitor-V2 DPI対応を宣言する。
 	::SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

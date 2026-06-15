@@ -1,4 +1,6 @@
 #pragma once
+
+#include <ZnCore/CoreApi.h>
 #include <ZnCore/CoreTypes.h>
 #include <ZnCore/Math/MathUtility.h>
 #include "SimdVector.h"

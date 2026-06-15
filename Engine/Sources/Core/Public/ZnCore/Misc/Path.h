@@ -1,5 +1,7 @@
 #pragma once
 
+#include <ZnCore/CoreApi.h>
+
 #include <ZnCore/Containers/String.h>
 #include <ZnCore/Containers/StringView.h>
 
@@ -13,8 +15,8 @@ namespace zen
 
 	namespace PathOps
 	{
-		[[nodiscard]] Path Normalize(PathView path);
-		[[nodiscard]] Path Combine(PathView left, PathView right);
+		[[nodiscard]] ZNCORE_API Path Normalize(PathView path);
+		[[nodiscard]] ZNCORE_API Path Combine(PathView left, PathView right);
 
 		template<typename... RemainingPaths>
 		[[nodiscard]] Path Combine(
@@ -29,8 +31,8 @@ namespace zen
 			return result;
 		}
 
-		[[nodiscard]] Path Parent(PathView path);
-		[[nodiscard]] Path Filename(PathView path);
-		[[nodiscard]] bool IsAbsolute(PathView path);
+		[[nodiscard]] ZNCORE_API Path Parent(PathView path);
+		[[nodiscard]] ZNCORE_API Path Filename(PathView path);
+		[[nodiscard]] ZNCORE_API bool IsAbsolute(PathView path);
 	}
 }

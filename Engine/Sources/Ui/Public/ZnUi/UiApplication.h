@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnUi/UiApi.h>
 #include <vector>
 #include <memory>
 
@@ -11,7 +12,7 @@ namespace zen
 	class InputRouter;
 	class ImGuiInputBackend;
 
-	class UiApplication final
+	class ZNUI_API UiApplication final
 	{
 	public:
 		static void Initialize(const std::shared_ptr<UiRenderer>& renderer);

@@ -1,4 +1,5 @@
 #pragma once
+#include "RhiApi.h"
 #include "RhiTypes.h"
 #include "RhiFwd.h"
 #include "GpuCapture.h"
@@ -18,5 +19,5 @@ namespace zen::rhi
 	* アダプタ列挙はバックエンド内部で行われ、最も高性能なものが選択されます。
 	* 機能フロア(D3D12: SM6.6 / ResourceBindingTier3 / EnhancedBarriers)を満たさない場合はnullptrを返します。
 	*/
-	[[nodiscard]] std::unique_ptr<Device> CreateDevice(const DeviceDesc& desc);
+	[[nodiscard]] ZNRHI_API std::unique_ptr<Device> CreateDevice(const DeviceDesc& desc);
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnEngine/EngineApi.h>
 #include <ZnCore/Memory/RefCountPtr.h>
 
 namespace zen
@@ -9,7 +10,7 @@ namespace zen
 	* OSのウィンドウとRHIのスワップチェーンを管理するクラス。
 	* O3DEのViewportContextに相当する。
 	*/
-	class Viewport
+	class ZNENGINE_API Viewport
 	{
 	public:
 

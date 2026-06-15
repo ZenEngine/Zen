@@ -1,8 +1,9 @@
 #pragma once
+#include <ZnUi/UiApi.h>
 
 namespace zen
 {
-	class UiWidget
+	class ZNUI_API UiWidget
 	{
 	public:
 		virtual ~UiWidget() = default;

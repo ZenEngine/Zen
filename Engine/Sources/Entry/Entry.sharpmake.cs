@@ -25,13 +25,13 @@ namespace Zen
             conf.AddPrivateDependency<EngineProject>(target);
             conf.AddPrivateDependency<UiProject>(target);
             conf.AddPrivateDependency<FileSystemProject>(target);
+            conf.AddPrivateDependency<ProjectProject>(
+                target,
+                DependencySetting.OnlyBuildOrder);
 
-            // Debugのみ Tracyクライアント(.lib)をリンクする([[cpu-profiling]])。
-            // 計装側(Ui等)が参照する tracy::* シンボルは、ここでリンクされる TracyClient で解決される。
-            if (target.Optimization == Optimization.Debug)
-            {
-                conf.AddPrivateDependency<TracyProject>(target);
-            }
+            // Tracy クライアント実体は Core.dll に同居・export 済み([[cpu-profiling]])。
+            // 計装側が参照する tracy::* は Core 経由(TRACY_IMPORTS + Core.dll)で解決されるため、
+            // Entry が個別に Tracy をリンクする必要はない。
         }
 
         public override void ConfigureWin64(Configuration conf, CommonTarget target)
@@ -40,7 +40,15 @@ namespace Zen
             conf.Options.Add(Options.Vc.Linker.SubSystem.Windows);
 
             // 静的自己登録(CVar/ConsoleCommand/TypeRegistry)を保持するためファーストパーティをwhole-archive。
-            AddFirstPartyWholeArchive(conf, "Core", "AppCore", "Engine", "Ui", "FileSystem", "Rhi", "RenderCore");
+            if (target.Optimization == Optimization.Debug)
+            {
+                // CoreはDebugでDLL化済み(残りはLib)。DLLはロード時に登録が走るためwhole-archive対象外。
+                // 全エンジンモジュールがDebugでDLL化済み → whole-archive 対象なし(各DLLがロード時に登録)。
+            }
+            else
+            {
+                AddFirstPartyWholeArchive(conf, "Core", "AppCore", "Engine", "Ui", "FileSystem", "Rhi", "RenderCore");
+            }
         }
     }
 }

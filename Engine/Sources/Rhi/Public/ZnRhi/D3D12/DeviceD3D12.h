@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRhi/RhiApi.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnRhi/HandlePool.h>
 #include <ZnRhi/D3D12/DescriptorAllocatorD3D12.h>
@@ -97,7 +98,7 @@ namespace zen::rhi
 	* 破棄は明示的(DestroyTexture等)。内部でGPUのフェンス完了まで遅延解放されるため、
 	* 「投入済みのフレームで使用中のリソース」をそのまま破棄してよい。
 	*/
-	class DeviceD3D12 final
+	class ZNRHI_API DeviceD3D12 final
 	{
 	public:
 		DeviceD3D12(TRefCountPtr<IDXGIFactory6> factory, TRefCountPtr<IDXGIAdapter3> adapter);

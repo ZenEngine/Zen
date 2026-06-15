@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Memory/Allocator.h>
 
 #include <cstddef>
 #include <cstring>
@@ -20,7 +21,7 @@ namespace zen
 	* - APIは TString 同様のハイブリッド(PascalCase主 + range-for/STL移行用の小文字)。
 	* - まだ std::vector の置き換えはしない(並立追加)。
 	*/
-	template<typename T>
+	template<typename T, typename Allocator = HeapAllocator>
 	class TArray final
 	{
 	public:
@@ -385,7 +386,7 @@ namespace zen
 	private:
 		void Allocate(SizeType capacity)
 		{
-			_data = static_cast<T*>(::operator new(capacity * sizeof(T), std::align_val_t{ alignof(T) }));
+			_data = static_cast<T*>(Allocator::Allocate(capacity * sizeof(T), alignof(T)));
 			_capacity = capacity;
 		}
 
@@ -393,7 +394,7 @@ namespace zen
 		{
 			if (_data)
 			{
-				::operator delete(_data, std::align_val_t{ alignof(T) });
+				Allocator::Deallocate(_data, alignof(T));
 				_data = nullptr;
 				_capacity = 0;
 			}
@@ -423,7 +424,8 @@ namespace zen
 		void Reallocate(SizeType newCapacity)
 		{
 			ZEN_ASSERT(newCapacity >= _size);
-			T* newData{ static_cast<T*>(::operator new(newCapacity * sizeof(T), std::align_val_t{ alignof(T) })) };
+			T* newData{
+				static_cast<T*>(Allocator::Allocate(newCapacity * sizeof(T), alignof(T))) };
 			if constexpr (std::is_trivially_copyable_v<T>)
 			{
 				if (_size > 0)

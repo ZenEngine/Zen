@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRenderCore/RenderCoreApi.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnRhi/RhiFwd.h>
 #include <offsetAllocator.hpp>
@@ -16,7 +17,7 @@ namespace zen
 	*
 	* バッファ: Descマッチの単純なプール(エイリアシング対象外)。
 	*/
-	class RenderGraphResourcePool final
+	class ZNRENDERCORE_API RenderGraphResourcePool final
 	{
 	public:
 		explicit RenderGraphResourcePool(rhi::Device& device);

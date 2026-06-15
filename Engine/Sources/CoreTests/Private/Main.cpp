@@ -1,4 +1,7 @@
 #include <gtest/gtest.h>
+#include <ZnCore/Memory/Memory.h>
+
+ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()
 
 int main(int argc, char** argv)
 {
