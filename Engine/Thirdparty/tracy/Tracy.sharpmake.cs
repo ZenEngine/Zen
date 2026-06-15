@@ -37,6 +37,16 @@ namespace Zen
 
             // TRACY_ENABLE は Debug構成で全体に定義される(CommonProject.ConfigureDebug)。
             // → Debugではクライアント実体が有効、Release/Retailでは空に潰れる。
+
+            // Debug(=モジュラーDLL)では Tracy クライアント実体を Core.dll に同居・export する(UE流: 状態は単一)。
+            // TRACY_EXPORTS でこの .lib のオブジェクトの tracy API に dllexport を付け、Core.dll がリンクすると
+            // Core.dll から tracy シンボルが export される。ExportSymbolThroughProject で「symbol は Core 経由」と宣言し、
+            // 消費側は Core.dll の import lib(+ Core が配る TRACY_IMPORTS)から取る。Tracy 実体は常に1個。
+            if (target.Optimization == Optimization.Debug)
+            {
+                conf.Defines.Add("TRACY_EXPORTS");
+                conf.ExportSymbolThroughProject = typeof(CoreProject);
+            }
         }
     }
 }
