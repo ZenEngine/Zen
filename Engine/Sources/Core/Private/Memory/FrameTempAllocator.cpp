@@ -1,6 +1,7 @@
 #include <ZnCore/Memory/FrameTempAllocator.h>
 
 #include <ZnCore/Memory/Memory.h>
+#include <ZnCore/Math/MathUtility.h>
 
 #include <algorithm>
 #include <atomic>
@@ -20,18 +21,13 @@ namespace zen
 			size_t offset;
 		};
 
-		[[nodiscard]] constexpr bool IsPowerOfTwo(const size_t value) noexcept
-		{
-			return value != 0 && (value & (value - 1)) == 0;
-		}
-
 		[[nodiscard]] size_t NormalizeAlignment(size_t alignment) noexcept
 		{
 			if (alignment == 0)
 			{
 				return 1;
 			}
-			if (IsPowerOfTwo(alignment))
+			if (Math::IsPowerOfTwo(alignment))
 			{
 				return alignment;
 			}

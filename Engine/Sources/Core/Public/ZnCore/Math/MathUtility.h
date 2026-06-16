@@ -74,7 +74,12 @@ namespace zen
 
 		[[nodiscard]] ZEN_FORCEINLINE bool IsNearlyZero(float x, float absoluteTolerance = KindaSmallNumber) { return Math::Abs(x) <= absoluteTolerance; }
 
-		[[nodiscard]] ZEN_FORCEINLINE uint32_t FloorLog2(uint32_t x) 
+		[[nodiscard]] ZEN_FORCEINLINE constexpr bool IsPowerOfTwo(size_t value) noexcept
+		{
+			return value != 0 && (value & (value - 1)) == 0;
+		}
+
+		[[nodiscard]] ZEN_FORCEINLINE uint32_t FloorLog2(uint32_t x)
 		{
 #if defined(ZEN_COMPILER_MSVC)
 			unsigned long index;
