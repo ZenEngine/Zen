@@ -1,5 +1,6 @@
 #pragma once
-#include "Archive.h"
+#include <ZnAsset/AssetApi.h>
+#include <ZnFileSystem/Archive.h>
 #include <ZnCore/Misc/Guid.h>
 #include <optional>
 #include <vector>
@@ -41,17 +42,17 @@ namespace zen
 	};
 
 	/** ヘッダ+payload(writerの内容)をアセットファイルとして保存する。 */
-	[[nodiscard]] bool SaveAssetFile(const char8_t* path, const AssetFileHeader& header, const BinaryWriter& payload);
+	[[nodiscard]] ZNASSET_API bool SaveAssetFile(const char8_t* path, const AssetFileHeader& header, const BinaryWriter& payload);
 
 	/**
 	* ヘッダだけを読む(payloadは読まない)。
 	* アセットレジストリのスキャン・依存グラフ構築用の高速パス。
 	*/
-	[[nodiscard]] std::optional<AssetFileHeader> ReadAssetFileHeader(const char8_t* path);
+	[[nodiscard]] ZNASSET_API std::optional<AssetFileHeader> ReadAssetFileHeader(const char8_t* path);
 
 	/**
 	* アセットファイル全体を読み、payload先頭に位置づけたリーダーを返す。
 	* リーダーのGetVersion()はpayloadVersionを返す。
 	*/
-	[[nodiscard]] std::optional<BinaryReader> LoadAssetFile(const char8_t* path, AssetFileHeader& outHeader);
+	[[nodiscard]] ZNASSET_API std::optional<BinaryReader> LoadAssetFile(const char8_t* path, AssetFileHeader& outHeader);
 }

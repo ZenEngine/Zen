@@ -13,6 +13,7 @@
 #include <ZnCore/Profiling/Profiler.h>
 #include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <imgui.h>
+#include <cstdio>
 
 namespace
 {
@@ -34,7 +35,7 @@ namespace
 	}
 
 	// UEのstat unit相当: フレーム時間/FPS/GPUを画面隅にオーバーレイ表示する。
-	// 「下地」は不要 — 枠なし・背景薄め・入力無効のオーバーレイウィンドウで、バックバッファ上に直接描く。
+	// 「下地」は不要 ― 枠なし・背景薄め・入力無効のオーバーレイウィンドウで、バックバッファ上に直接描く。
 	// (さらに極小ならウィンドウすら使わず ImGui::GetForegroundDrawList()->AddText も可)。
 	void DrawStatUnitOverlay(const zen::RenderGraphProfiler& profiler)
 	{
@@ -72,13 +73,50 @@ namespace
 		ImGui::End();
 	}
 
+	void DrawStatsOverlay(const zen::RenderGraphProfiler& profiler, uint32_t renderWidth, uint32_t renderHeight, bool showGpu)
+	{
+		const ImGuiIO& io{ ImGui::GetIO() };
+		const float frameMs{ io.DeltaTime * 1000.0f };
+		const float fps{ io.Framerate };
+
+		double gpuMs{ 0.0 };
+		for (const zen::RenderGraphProfiler::PassTiming& timing : profiler.GetLatestTimings())
+		{
+			gpuMs += timing.milliseconds;
+		}
+
+		const ImGuiViewport* viewport{ ImGui::GetMainViewport() };
+		ImDrawList* drawList{ ImGui::GetForegroundDrawList() };
+		const ImVec2 textPosition{ viewport->WorkPos.x + 12.0f, viewport->WorkPos.y + 10.0f };
+		const ImU32 shadowColor{ IM_COL32(0, 0, 0, 220) };
+		const ImU32 frameColor{ frameMs < 16.7f ? IM_COL32(120, 255, 120, 255)
+			: (frameMs < 33.4f ? IM_COL32(255, 230, 90, 255) : IM_COL32(255, 100, 100, 255)) };
+		const ImU32 gpuColor{ gpuMs < 16.7 ? IM_COL32(120, 255, 120, 255)
+			: (gpuMs < 33.4 ? IM_COL32(255, 230, 90, 255) : IM_COL32(255, 100, 100, 255)) };
+
+		char line[128]{};
+		std::snprintf(line, sizeof(line), "%.1f FPS  %.2f ms  %ux%u", fps, frameMs, renderWidth, renderHeight);
+		drawList->AddText(ImVec2{ textPosition.x + 1.0f, textPosition.y + 1.0f }, shadowColor, line);
+		drawList->AddText(textPosition, frameColor, line);
+
+		if (showGpu)
+		{
+			char gpuLine[96]{};
+			std::snprintf(gpuLine, sizeof(gpuLine), "GPU %.2f ms", gpuMs);
+			const ImVec2 gpuPosition{ textPosition.x, textPosition.y + ImGui::GetTextLineHeightWithSpacing() };
+			drawList->AddText(ImVec2{ gpuPosition.x + 1.0f, gpuPosition.y + 1.0f }, shadowColor, gpuLine);
+			drawList->AddText(gpuPosition, gpuColor, gpuLine);
+		}
+	}
+
 	// @TODO Remove: コンソール検証用のデモCVar/コマンド。
 	// Uiモジュールの.cppに静的定義 → whole-archiveにより登録が保持されるかの検証も兼ねる。
 	zen::CVarFloat g_cvarClearR{ u8"ui.clearColor.r", 0.39f, u8"背景クリア色 R", zen::CVarFlags::None };
 	zen::CVarFloat g_cvarClearG{ u8"ui.clearColor.g", 0.58f, u8"背景クリア色 G" };
 	zen::CVarFloat g_cvarClearB{ u8"ui.clearColor.b", 0.93f, u8"背景クリア色 B" };
 	zen::CVarBool g_cvarShowDemo{ u8"ui.showImGuiDemo", false, u8"ImGuiデモウィンドウを表示" };
-	zen::CVarBool g_cvarStatUnit{ u8"stat.unit", true, u8"フレーム時間/FPS/GPUのオーバーレイ表示(UEのstat unit相当)" };
+	zen::CVarBool g_cvarStatsFps{ u8"stats.FPS", true, u8"Show frame rate and render resolution" };
+	zen::CVarBool g_cvarStatsGpu{ u8"stats.GPU", false, u8"Show GPU frame cost" };
 	zen::CVarBool g_cvarVSync{ u8"r.vsync", true, u8"Present時にVSyncを待つ。falseならDXGI_PRESENT_ALLOW_TEARINGを許可" };
 
 	bool g_consoleOpen{ false };
@@ -190,28 +228,14 @@ namespace zen
 			ZEN_PROFILE_ZONE_NAMED("ImGui::NewFrame");
 			_imgui->NewFrame(backBufferDesc.width, backBufferDesc.height);
 		}
-		if (g_cvarStatUnit.Get())
+		if (g_cvarStatsFps.Get())
 		{
-			DrawStatUnitOverlay(*_profiler);
+			DrawStatsOverlay(*_profiler, backBufferDesc.width, backBufferDesc.height, g_cvarStatsGpu.Get());
 		}
 		if (g_cvarShowDemo.Get())
 		{
 			ImGui::ShowDemoWindow();
 		}
-		ImGui::SetNextWindowPos(ImVec2{ 16.0f, 16.0f }, ImGuiCond_FirstUseEver);
-		ImGui::SetNextWindowSize(ImVec2{ 380.0f, 140.0f }, ImGuiCond_FirstUseEver);
-		if (ImGui::Begin("GPU Timings"))
-		{
-			for (const RenderGraphProfiler::PassTiming& timing : _profiler->GetLatestTimings())
-			{
-				ImGui::Text("%-28s %8.3f ms (%s)",
-					timing.passName.c_str(),
-					timing.milliseconds,
-					timing.queue == rhi::CommandQueueType::Compute ? "Compute" : "Graphics");
-			}
-		}
-		ImGui::End();
-
 		if (g_consoleOpen)
 		{
 			_console->Draw(&g_consoleOpen);

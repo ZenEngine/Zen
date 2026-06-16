@@ -41,13 +41,6 @@ namespace zen
 			return normalized;
 		}
 
-		[[nodiscard]] uintptr_t AlignUp(
-			const uintptr_t value,
-			const size_t alignment) noexcept
-		{
-			return (value + alignment - 1) & ~(alignment - 1);
-		}
-
 		class FrameTempArena final
 		{
 		public:
@@ -157,7 +150,7 @@ namespace zen
 				const size_t alignment) noexcept
 			{
 				const uintptr_t begin{ reinterpret_cast<uintptr_t>(page.data) };
-				const uintptr_t aligned{ AlignUp(begin + page.offset, alignment) };
+				const uintptr_t aligned{ Math::AlignUp(begin + page.offset, alignment) };
 				const size_t alignedOffset{ static_cast<size_t>(aligned - begin) };
 				if (alignedOffset > page.capacity || size > page.capacity - alignedOffset)
 				{
@@ -193,7 +186,7 @@ namespace zen
 					::new (allocation) FrameTempPage{} };
 				const uintptr_t dataBegin{
 					reinterpret_cast<uintptr_t>(allocation) + sizeof(FrameTempPage) };
-				page->data = reinterpret_cast<std::byte*>(AlignUp(dataBegin, alignment));
+				page->data = reinterpret_cast<std::byte*>(Math::AlignUp(dataBegin, alignment));
 				page->capacity = capacity;
 				return page;
 			}

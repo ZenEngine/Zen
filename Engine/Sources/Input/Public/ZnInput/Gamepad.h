@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 
 namespace zen::input
 {
@@ -24,4 +25,6 @@ namespace zen::input
 		virtual ~IGamepadDevice() = default;
 		virtual bool Poll(uint8_t deviceIndex, GamepadState& outState) = 0;
 	};
+
+	[[nodiscard]] ZNINPUT_API std::unique_ptr<IGamepadDevice> CreateDefaultGamepadDevice();
 }

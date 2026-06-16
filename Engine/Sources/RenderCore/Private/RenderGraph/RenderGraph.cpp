@@ -1,6 +1,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnRhi/RhiGpuProfiling.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Profiling/Profiler.h>
 #include <ZnCore/Strings/String.h>
@@ -765,46 +766,48 @@ namespace zen
 			commandContext.Barrier(pass._compiledGlobalBarrier);
 		}
 
-		commandContext.BeginEvent(pass._name);
-
-		if (pass._type == RGPassType::Raster)
+		// PIXの区間名 兼 TracyのGPUゾーン(パス粒度)。実行時に選ばれたバックエンドへ落ちる(排他)。
+		// BeginRendering〜EndRenderingを内側に含めるため、TracyのResolveQueryDataはレンダーパス外で走る。
 		{
-			rhi::RenderingInfo renderingInfo{};
-			renderingInfo.numColorAttachments = pass._numColorAttachments;
-			for (uint32_t i{ 0 }; i < pass._numColorAttachments; ++i)
-			{
-				const RenderGraphPass::ColorAttachment& attachment{ pass._colorAttachments[i] };
-				renderingInfo.colorAttachments[i] = rhi::RenderingInfo::ColorAttachment
-				{
-					.texture = _textures[attachment.texture.index].physical,
-					.mipLevel = attachment.mipLevel,
-					.action = attachment.action,
-					.clearColor = attachment.clearColor
-				};
-			}
-			if (pass._depthAttachment.texture.IsValid())
-			{
-				renderingInfo.depthStencil = rhi::RenderingInfo::DepthStencilAttachment
-				{
-					.texture = _textures[pass._depthAttachment.texture.index].physical,
-					.depthAction = pass._depthAttachment.action,
-					.clearDepth = pass._depthAttachment.clearDepth,
-					.clearStencil = pass._depthAttachment.clearStencil
-				};
-			}
+			ZEN_GPU_EVENT(commandContext, pass._name);
 
-			commandContext.BeginRendering(renderingInfo);
-			RenderGraphRegistry registry{ *this };
-			pass._executor->Execute(registry, commandContext);
-			commandContext.EndRendering();
-		}
-		else
-		{
-			RenderGraphRegistry registry{ *this };
-			pass._executor->Execute(registry, commandContext);
-		}
+			if (pass._type == RGPassType::Raster)
+			{
+				rhi::RenderingInfo renderingInfo{};
+				renderingInfo.numColorAttachments = pass._numColorAttachments;
+				for (uint32_t i{ 0 }; i < pass._numColorAttachments; ++i)
+				{
+					const RenderGraphPass::ColorAttachment& attachment{ pass._colorAttachments[i] };
+					renderingInfo.colorAttachments[i] = rhi::RenderingInfo::ColorAttachment
+					{
+						.texture = _textures[attachment.texture.index].physical,
+						.mipLevel = attachment.mipLevel,
+						.action = attachment.action,
+						.clearColor = attachment.clearColor
+					};
+				}
+				if (pass._depthAttachment.texture.IsValid())
+				{
+					renderingInfo.depthStencil = rhi::RenderingInfo::DepthStencilAttachment
+					{
+						.texture = _textures[pass._depthAttachment.texture.index].physical,
+						.depthAction = pass._depthAttachment.action,
+						.clearDepth = pass._depthAttachment.clearDepth,
+						.clearStencil = pass._depthAttachment.clearStencil
+					};
+				}
 
-		commandContext.EndEvent();
+				commandContext.BeginRendering(renderingInfo);
+				RenderGraphRegistry registry{ *this };
+				pass._executor->Execute(registry, commandContext);
+				commandContext.EndRendering();
+			}
+			else
+			{
+				RenderGraphRegistry registry{ *this };
+				pass._executor->Execute(registry, commandContext);
+			}
+		}
 
 		// 遷移先パスから遠い遷移は、ここでSplit Barrierを開始しておく。
 		if (!pass._splitBeginTextureBarriers.empty())

@@ -77,6 +77,17 @@ namespace zen::rhi
 		Disabled
 	};
 
+	/**
+	* GPUプロファイラのバックエンド(PIXとTracyは排他)。起動時に決めてDeviceDescで渡す。
+	* 選択ロジックはコンポジションルート(EngineLoop)が持ち、RHIは結果だけ受け取る。
+	*/
+	enum class GpuProfilerBackend : uint8_t
+	{
+		None,
+		Pix,
+		Tracy
+	};
+
 	enum class ResultCode : uint32_t
 	{
 		Success = 0,
@@ -630,6 +641,9 @@ namespace zen::rhi
 	struct DeviceDesc final
 	{
 		ValidationLevel validationLevel{ ValidationLevel::Disabled };
+
+		/** GPUプロファイラのバックエンド。呼び出し側(EngineLoop)が起動引数から決めて渡す。 */
+		GpuProfilerBackend gpuProfilerBackend{ GpuProfilerBackend::None };
 	};
 
 	/**

@@ -2,6 +2,7 @@
 #include <ZnRhi/D3D12/CommandContextD3D12.h>
 #include <ZnRhi/D3D12/SwapChainD3D12.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnRhi/RhiGpuProfiling.h>
 #include "ConvertersD3D12.h"
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/NarrowCast.h>
@@ -12,6 +13,8 @@
 #if defined(USE_PIX)
 #include <pix3.h>
 #endif
+
+// tracy::CreateD3D12Context 等は RhiGpuProfiling.h が TracyD3D12.hpp を警告抑制付きで include 済み。
 
 extern "C" { __declspec(dllexport) extern const UINT D3D12SDKVersion = 619; }
 // AgilitySDK.sharpmake.csのAgilitySDKProject.D3D12SDKPathと一致させること。
@@ -259,6 +262,17 @@ namespace zen::rhi
 			return;
 		}
 		WaitIdle();
+
+#if ZEN_GPU_PROFILER_TRACY
+		// GPUアイドル後に破棄(コンテキストのdtorが残タイムスタンプの完了待ち+回収を行うため、
+		// device/queueが生存しているこの時点で行う)。
+		if (_gpuProfilingContext)
+		{
+			tracy::DestroyD3D12Context(_gpuProfilingContext);
+			_gpuProfilingContext = nullptr;
+		}
+#endif
+
 		ProcessDeferredReleases();
 		for (TransientAllocatorD3D12& allocator : _transientAllocators)
 		{
@@ -268,6 +282,8 @@ namespace zen::rhi
 
 	ResultCode DeviceD3D12::Init(const DeviceDesc& desc)
 	{
+		_gpuProfilerBackend = desc.gpuProfilerBackend;
+
 		TRefCountPtr<ID3D12Device> device{};
 		if (FAILED(D3D12CreateDevice(_adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(device.GetInitAddress()))))
 		{
@@ -369,6 +385,22 @@ namespace zen::rhi
 			_queues[static_cast<uint8_t>(CommandQueueType::Graphics)]->GetD3D12CommandQueue()->GetTimestampFrequency(&_timestampFrequencies[static_cast<uint8_t>(CommandQueueType::Graphics)]);
 			_queues[static_cast<uint8_t>(CommandQueueType::Compute)]->GetD3D12CommandQueue()->GetTimestampFrequency(&_timestampFrequencies[static_cast<uint8_t>(CommandQueueType::Compute)]);
 		}
+
+#if ZEN_GPU_PROFILER_TRACY
+		// Tracyバックエンド選択時のみ、GraphicsキューのGPUプロファイリングコンテキストを生成する。
+		// 自前のクエリヒープ/Readback/フェンスを持つため、既存のタイムスタンプ系とは独立。
+		if (_gpuProfilerBackend == GpuProfilerBackend::Tracy)
+		{
+			ID3D12CommandQueue* const graphicsQueue{
+				_queues[static_cast<uint8_t>(CommandQueueType::Graphics)]->GetD3D12CommandQueue() };
+			_gpuProfilingContext = tracy::CreateD3D12Context(_device.Get(), graphicsQueue);
+			if (_gpuProfilingContext)
+			{
+				static constexpr char kName[]{ "Graphics" };
+				_gpuProfilingContext->Name(kName, sizeof(kName) - 1);
+			}
+		}
+#endif
 
 		return ResultCode::Success;
 	}
@@ -498,6 +530,16 @@ namespace zen::rhi
 		{
 			_frameEndFenceValues[_frameRingIndex][i] = _queues[i]->Signal();
 		}
+
+#if ZEN_GPU_PROFILER_TRACY
+		// このフレームのGPU作業は全Submit済み。NewFrameでGraphicsキューにSignalを打ち(=ペイロード境界)、
+		// Collectで完了済みフレームのタイムスタンプを回収してTracyへ送る。
+		if (_gpuProfilingContext)
+		{
+			_gpuProfilingContext->NewFrame();
+			_gpuProfilingContext->Collect();
+		}
+#endif
 	}
 
 	TransientAllocation DeviceD3D12::AllocateTransient(uint64_t sizeInBytes, uint64_t alignment)
@@ -1268,6 +1310,79 @@ namespace zen::rhi
 		ProcessDeferredReleases();
 	}
 
+	void DeviceD3D12::ClearValidationMessages()
+	{
+#if ZEN_BUILD_DEBUG
+		TRefCountPtr<ID3D12InfoQueue> infoQueue{};
+		if (_device && SUCCEEDED(_device->QueryInterface(infoQueue.GetInitAddress())))
+		{
+			infoQueue->ClearStoredMessages();
+		}
+#endif
+	}
+
+	std::vector<String> DeviceD3D12::DrainValidationMessages()
+	{
+		std::vector<String> messages{};
+#if ZEN_BUILD_DEBUG
+		TRefCountPtr<ID3D12InfoQueue> infoQueue{};
+		if (!_device || FAILED(_device->QueryInterface(infoQueue.GetInitAddress())))
+		{
+			return messages;
+		}
+
+		const UINT64 messageCount{ infoQueue->GetNumStoredMessagesAllowedByRetrievalFilter() };
+		for (UINT64 i{ 0 }; i < messageCount; ++i)
+		{
+			SIZE_T messageSize{};
+			if (FAILED(infoQueue->GetMessage(i, nullptr, &messageSize)) || messageSize == 0)
+			{
+				continue;
+			}
+
+			std::vector<std::byte> storage(messageSize);
+			D3D12_MESSAGE* message{ reinterpret_cast<D3D12_MESSAGE*>(storage.data()) };
+			if (FAILED(infoQueue->GetMessage(i, message, &messageSize)))
+			{
+				continue;
+			}
+
+			const bool failSeverity{
+				message->Severity == D3D12_MESSAGE_SEVERITY_CORRUPTION
+				|| message->Severity == D3D12_MESSAGE_SEVERITY_ERROR
+				|| message->Severity == D3D12_MESSAGE_SEVERITY_WARNING };
+			if (!failSeverity)
+			{
+				continue;
+			}
+
+			const char8_t* severity{ u8"UNKNOWN" };
+			switch (message->Severity)
+			{
+			case D3D12_MESSAGE_SEVERITY_CORRUPTION: severity = u8"CORRUPTION"; break;
+			case D3D12_MESSAGE_SEVERITY_ERROR: severity = u8"ERROR"; break;
+			case D3D12_MESSAGE_SEVERITY_WARNING: severity = u8"WARNING"; break;
+			default: break;
+			}
+
+			String text{};
+			text += u8"[D3D12 ";
+			text += severity;
+			text += u8"] id=";
+
+			char idBuffer[32]{};
+			std::snprintf(idBuffer, sizeof(idBuffer), "%d", static_cast<int>(message->ID));
+			text += AsUtf8(idBuffer);
+			text += u8" ";
+			text += AsUtf8(message->pDescription ? message->pDescription : "");
+			messages.emplace_back(std::move(text));
+		}
+
+		infoQueue->ClearStoredMessages();
+#endif
+		return messages;
+	}
+
 	std::unique_ptr<SwapChainD3D12> DeviceD3D12::CreateSwapChain(const SwapChainDesc& desc)
 	{
 		std::unique_ptr<SwapChainD3D12> swapChain{ std::make_unique<SwapChainD3D12>(*this, desc) };
@@ -1284,16 +1399,26 @@ namespace zen::rhi
 
 	std::unique_ptr<Device> CreateDevice(const DeviceDesc& desc)
 	{
+		// GPUプロファイラのバックエンドは呼び出し側(EngineLoop)がコマンドラインから決めてdescで渡す。
+		// ここで行うのはPIX固有の起動時検出だけ: PIXから起動 / ZEN_PIX_ATTACH=1 はPIXとして扱い(PIX優先)、
+		// PIX選択時はGPUキャプチャDLLをデバイス生成より前にロードする。
+		DeviceDesc effectiveDesc{ desc };
 #if defined(USE_PIX)
-		// 環境変数 ZEN_PIX_ATTACH=1 のとき、インストール済みのPIXからGPUキャプチャDLLをロードしておく。
-		// これによりPIXから起動しなくても、後からアタッチしてGPUキャプチャが取れる。
-		// 常時ロードにしないのは、キャプチャレイヤーが内部リソース起因のデバッグレイヤー警告や
-		// オーバーレイ表示を出すため(PIXから起動する場合はPIX側が注入するので不要)。
-		wchar_t pixAttachValue[8]{};
-		if (::GetEnvironmentVariableW(L"ZEN_PIX_ATTACH", pixAttachValue, 8) > 0 && pixAttachValue[0] == L'1'
-			&& ::GetModuleHandleW(L"WinPixGpuCapturer.dll") == nullptr)
 		{
-			PIXLoadLatestWinPixGpuCapturerLibrary();
+			wchar_t pixAttachValue[8]{};
+			const bool pixEnv{ ::GetEnvironmentVariableW(L"ZEN_PIX_ATTACH", pixAttachValue, 8) > 0 && pixAttachValue[0] == L'1' };
+			const bool pixAlreadyLoaded{ ::GetModuleHandleW(L"WinPixGpuCapturer.dll") != nullptr };
+			if (pixEnv || pixAlreadyLoaded)
+			{
+				effectiveDesc.gpuProfilerBackend = GpuProfilerBackend::Pix; // PIXシグナルがあればPIX優先。
+			}
+
+			// 常時ロードにしないのは、キャプチャレイヤーが内部リソース起因のデバッグレイヤー警告や
+			// オーバーレイ表示を出すため(PIXから起動する場合はPIX側が注入するので不要)。
+			if (effectiveDesc.gpuProfilerBackend == GpuProfilerBackend::Pix && !pixAlreadyLoaded)
+			{
+				PIXLoadLatestWinPixGpuCapturerLibrary();
+			}
 		}
 #endif
 
@@ -1368,7 +1493,7 @@ namespace zen::rhi
 			}
 
 			std::unique_ptr<DeviceD3D12> device{ std::make_unique<DeviceD3D12>(factory, std::move(adapter3)) };
-			if (device->Init(desc) == ResultCode::Success)
+			if (device->Init(effectiveDesc) == ResultCode::Success)
 			{
 				return device;
 			}

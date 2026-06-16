@@ -178,6 +178,7 @@ namespace zen::rhi
 
 		[[nodiscard]] ID3D12GraphicsCommandListX* GetD3D12CommandList() const { return _commandList.Get(); }
 		[[nodiscard]] CommandQueueType GetQueueType() const { return _queueType; }
+		[[nodiscard]] DeviceD3D12& GetDevice() const noexcept { return _device; }
 
 	private:
 		DeviceD3D12& _device;

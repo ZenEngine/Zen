@@ -1,13 +1,13 @@
 #include "ConsoleWindow.h"
+
 #include <ZnCore/Console/Console.h>
 #include <imgui.h>
-#include <cstring>
+#include <cstdio>
 
 namespace zen
 {
 	namespace
 	{
-		// 入力バッファの「名前トークン」部分(最初の空白まで)を返す。空白以降は引数なので補完対象外。
 		[[nodiscard]] StringView NameToken(const char* buffer)
 		{
 			const StringView all{ AsUtf8(buffer) };
@@ -15,7 +15,6 @@ namespace zen
 			return (space == StringView::npos) ? all : all.substr(0, space);
 		}
 
-		// 候補群の最長共通前缀。
 		[[nodiscard]] String LongestCommonPrefix(const std::vector<String>& items)
 		{
 			if (items.empty())
@@ -46,9 +45,9 @@ namespace zen
 		const size_t space{ current.find(u8' ') };
 		if (space != StringView::npos)
 		{
-			return name + String{ current.substr(space) }; // 既存の引数を保持
+			return name + String{ current.substr(space) };
 		}
-		return name + u8" "; // 名前のみ → 引数を打てるよう末尾に空白
+		return name + u8" ";
 	}
 
 	void ConsoleWindow::ApplyCompletion(const String& name)
@@ -63,7 +62,6 @@ namespace zen
 		switch (data->EventFlag)
 		{
 		case ImGuiInputTextFlags_CallbackEdit:
-			// テキストが編集されたら候補選択・履歴たどりをリセット。
 			_selectedCompletion = -1;
 			_historyPos = -1;
 			break;
@@ -71,7 +69,6 @@ namespace zen
 		case ImGuiInputTextFlags_CallbackHistory:
 			if (!_completions.empty())
 			{
-				// 候補表示中: 上下矢印で候補を選択(ブラウザ/UEコンソール風)。
 				const int count{ static_cast<int>(_completions.size()) };
 				if (data->EventKey == ImGuiKey_UpArrow)
 				{
@@ -85,7 +82,6 @@ namespace zen
 			}
 			else if (!_history.empty())
 			{
-				// 候補なし: 上下矢印でコマンド履歴を復元(一般的なコンソール挙動)。
 				const int prev{ _historyPos };
 				if (data->EventKey == ImGuiKey_UpArrow)
 				{
@@ -96,7 +92,7 @@ namespace zen
 				{
 					if (_historyPos != -1 && ++_historyPos >= static_cast<int>(_history.size()))
 					{
-						_historyPos = -1; // 最新より先 → 空(現在の入力)に戻る
+						_historyPos = -1;
 					}
 				}
 				if (prev != _historyPos)
@@ -110,7 +106,6 @@ namespace zen
 
 		case ImGuiInputTextFlags_CallbackCompletion:
 		{
-			// 選択中の候補があればそれを確定。
 			if (_selectedCompletion >= 0 && _selectedCompletion < static_cast<int>(_completions.size()))
 			{
 				const String completed{ BuildCompletion(AsUtf8(data->Buf), _completions[_selectedCompletion]) };
@@ -120,7 +115,6 @@ namespace zen
 				return 0;
 			}
 
-			// 未選択時: 引数編集中(空白あり)は補完しない。
 			const StringView all{ AsUtf8(data->Buf) };
 			if (all.find(u8' ') != StringView::npos)
 			{
@@ -132,8 +126,7 @@ namespace zen
 				return 0;
 			}
 
-			// 1件なら確定(末尾に空白)、複数なら最長共通前缀まで補完。
-			String completed{ matches.size() == 1 ? matches[0] + u8" " : LongestCommonPrefix(matches) };
+			const String completed{ matches.size() == 1 ? matches[0] + u8" " : LongestCommonPrefix(matches) };
 			data->DeleteChars(0, data->BufTextLen);
 			data->InsertChars(0, AsChar(completed.c_str()));
 			break;
@@ -149,9 +142,9 @@ namespace zen
 		{
 			return;
 		}
+
 		_log.push_back(String{ u8"> " } + String{ input });
 		_log.push_back(ConsoleRegistry::Get().Execute(input, CVarSetBy::Console));
-		// 履歴に積む(直前と同じなら重複させない)。
 		if (_history.empty() || _history.back() != input)
 		{
 			_history.emplace_back(input);
@@ -165,54 +158,41 @@ namespace zen
 
 	void ConsoleWindow::Draw(bool* pOpen)
 	{
-		ImGui::SetNextWindowSize(ImVec2{ 520.0f, 440.0f }, ImGuiCond_FirstUseEver);
-		if (!ImGui::Begin("Console", pOpen))
+		const ImGuiViewport* viewport{ ImGui::GetMainViewport() };
+		const float drawerHeight{ viewport->WorkSize.y * 0.42f < 360.0f ? viewport->WorkSize.y * 0.42f : 360.0f };
+		ImGui::SetNextWindowPos(viewport->WorkPos, ImGuiCond_Always);
+		ImGui::SetNextWindowSize(ImVec2{ viewport->WorkSize.x, drawerHeight }, ImGuiCond_Always);
+		ImGui::SetNextWindowFocus();
+
+		constexpr ImGuiWindowFlags windowFlags{
+			ImGuiWindowFlags_NoDecoration
+			| ImGuiWindowFlags_NoMove
+			| ImGuiWindowFlags_NoResize
+			| ImGuiWindowFlags_NoSavedSettings
+			| ImGuiWindowFlags_NoCollapse };
+
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+		ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4{ 0.02f, 0.02f, 0.025f, 0.94f });
+		if (!ImGui::Begin("##ConsoleDrawer", pOpen, windowFlags))
 		{
 			ImGui::End();
+			ImGui::PopStyleColor();
+			ImGui::PopStyleVar(2);
 			return;
 		}
 
-		// CVar一覧(フィルタ付き)。
-		ImGui::InputText("filter", _filterBuffer, sizeof(_filterBuffer));
-		const StringView filter{ AsUtf8(_filterBuffer) };
-		if (ImGui::BeginChild("cvars", ImVec2{ 0, 120 }, ImGuiChildFlags_Borders))
-		{
-			ConsoleRegistry::Get().ForEachCVar([&](ICVar& cvar)
-				{
-					if (cvar.IsHidden())
-					{
-						return;
-					}
-					const StringView name{ cvar.GetName() };
-					if (!filter.empty() && name.find(filter) == StringView::npos)
-					{
-						return;
-					}
-					const String value{ cvar.GetValueString() };
-					const char* nameChars{ AsChar(cvar.GetName()) };
-					ImGui::TextUnformatted(nameChars, nameChars + name.size());
-					ImGui::SameLine(220.0f);
-					ImGui::TextDisabled("= %s", AsChar(value.c_str()));
-					if (ImGui::IsItemHovered() && cvar.GetHelp()[0] != u8'\0')
-					{
-						ImGui::SetTooltip("%s", AsChar(cvar.GetHelp()));
-					}
-				});
-		}
-		ImGui::EndChild();
-
-		// 予測変換の候補を先に計算する(レイアウトのため)。名前トークン編集中(空白なし)のみ。
 		const StringView nameToken{ NameToken(_inputBuffer) };
 		_completions.clear();
 		if (!nameToken.empty() && AsUtf8(_inputBuffer).find(u8' ') == StringView::npos)
 		{
 			_completions = ConsoleRegistry::Get().GetCompletions(nameToken);
 		}
-		// 候補が縮んだら選択をクランプ。
 		if (_selectedCompletion >= static_cast<int>(_completions.size()))
 		{
 			_selectedCompletion = static_cast<int>(_completions.size()) - 1;
 		}
+
 		const bool showSuggestions{ !_completions.empty()
 			&& !(_completions.size() == 1 && _completions[0] == nameToken) };
 		const int suggestionLines{ showSuggestions ? static_cast<int>(_completions.size() < 6 ? _completions.size() : 6) : 0 };
@@ -221,8 +201,7 @@ namespace zen
 			? suggestionLines * ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().FramePadding.y * 2.0f
 			: 0.0f };
 
-		// 出力ログ(残りを埋める)。
-		if (ImGui::BeginChild("log", ImVec2{ 0, -(inputHeight + suggestionHeight) }, ImGuiChildFlags_Borders))
+		if (ImGui::BeginChild("log", ImVec2{ 0, -(inputHeight + suggestionHeight) }, ImGuiChildFlags_None))
 		{
 			for (const String& line : _log)
 			{
@@ -237,10 +216,9 @@ namespace zen
 		}
 		ImGui::EndChild();
 
-		// 予測変換の候補(入力欄の真上に表示。クリックで補完)。
 		if (showSuggestions)
 		{
-			if (ImGui::BeginChild("suggestions", ImVec2{ 0, suggestionHeight }, ImGuiChildFlags_Borders))
+			if (ImGui::BeginChild("suggestions", ImVec2{ 0, suggestionHeight }, ImGuiChildFlags_None))
 			{
 				for (int idx{ 0 }; idx < static_cast<int>(_completions.size()); ++idx)
 				{
@@ -251,7 +229,6 @@ namespace zen
 						ApplyCompletion(candidate);
 						_refocusInput = true;
 					}
-					// 上下矢印で選んだ候補を可視範囲へ。
 					if (selected && _scrollSelectionIntoView)
 					{
 						ImGui::SetScrollHereY();
@@ -272,7 +249,6 @@ namespace zen
 			_scrollSelectionIntoView = false;
 		}
 
-		// 入力行(Tab補完を有効化)。
 		if (_refocusInput)
 		{
 			ImGui::SetKeyboardFocusHere();
@@ -281,12 +257,11 @@ namespace zen
 		ImGui::SetNextItemWidth(-1.0f);
 		const ImGuiInputTextFlags flags{
 			ImGuiInputTextFlags_EnterReturnsTrue
-			| ImGuiInputTextFlags_CallbackCompletion // Tab
-			| ImGuiInputTextFlags_CallbackHistory    // 上下矢印
-			| ImGuiInputTextFlags_CallbackEdit };    // 編集で選択リセット
+			| ImGuiInputTextFlags_CallbackCompletion
+			| ImGuiInputTextFlags_CallbackHistory
+			| ImGuiInputTextFlags_CallbackEdit };
 		if (ImGui::InputText("##input", _inputBuffer, sizeof(_inputBuffer), flags, &InputCallbackThunk, this))
 		{
-			// 候補を選択中ならEnterで確定、そうでなければ実行(ブラウザ検索風)。
 			if (_selectedCompletion >= 0 && _selectedCompletion < static_cast<int>(_completions.size()))
 			{
 				ApplyCompletion(_completions[_selectedCompletion]);
@@ -299,5 +274,7 @@ namespace zen
 		}
 
 		ImGui::End();
+		ImGui::PopStyleColor();
+		ImGui::PopStyleVar(2);
 	}
 }

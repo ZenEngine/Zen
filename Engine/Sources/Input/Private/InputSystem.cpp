@@ -109,6 +109,17 @@ namespace zen::input
 		}
 	}
 
+	void InputSystem::PollGamepadDevice(IGamepadDevice& device, const uint8_t maxDeviceCount)
+	{
+		for (uint8_t deviceIndex = 0; deviceIndex < maxDeviceCount; ++deviceIndex)
+		{
+			GamepadState state{};
+			const bool connected = device.Poll(deviceIndex, state);
+			state.connected = connected && state.connected;
+			SetGamepadState(deviceIndex, state);
+		}
+	}
+
 	void InputSystem::Tick([[maybe_unused]] const float deltaSeconds)
 	{
 		for (const RawInputEvent& event : _queuedEvents)

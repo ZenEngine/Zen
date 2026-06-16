@@ -7,6 +7,24 @@ namespace
 	using namespace zen;
 	using namespace zen::input;
 
+	class FakeGamepadDevice final : public IGamepadDevice
+	{
+	public:
+		bool Poll(const uint8_t deviceIndex, GamepadState& outState) override
+		{
+			if (deviceIndex != 0)
+			{
+				outState = {};
+				return false;
+			}
+
+			outState = state;
+			return state.connected;
+		}
+
+		GamepadState state{};
+	};
+
 	InputBindingDesc MakeBinding(const char8_t* actionName, const ControlId control)
 	{
 		InputBindingDesc binding{};
@@ -14,6 +32,25 @@ namespace
 		binding.control = control;
 		return binding;
 	}
+}
+
+TEST(InputSystemTest, PollGamepadDeviceAppliesPolledState)
+{
+	InputSystem input{};
+	input.RegisterAction(InputActionDesc{ .name = u8"Confirm", .valueType = InputActionValueType::Bool });
+
+	InputMappingContext gameplay{ u8"Gameplay" };
+	gameplay.AddBinding(MakeBinding(u8"Confirm", ControlId::FromGamepadButton(GamepadButton::FaceDown)));
+	input.AddMappingContext(gameplay, 0);
+
+	FakeGamepadDevice device{};
+	device.state.connected = true;
+	device.state.buttons[static_cast<size_t>(GamepadButton::FaceDown)] = true;
+
+	input.PollGamepadDevice(device, 2);
+	input.Tick(1.0f / 60.0f);
+
+	EXPECT_EQ(input.GetActionEvent(u8"Confirm"), InputTriggerEvent::Started);
 }
 
 TEST(InputSystemTest, DownTriggerReportsStartedOngoingAndCompleted)

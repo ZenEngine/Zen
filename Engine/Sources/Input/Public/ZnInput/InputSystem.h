@@ -87,6 +87,7 @@ namespace zen::input
 		void QueueRawInput(const RawInputEvent& event);
 		void SetControlValue(ControlId control, InputActionValue value);
 		void SetGamepadState(uint8_t deviceIndex, const GamepadState& state);
+		void PollGamepadDevice(IGamepadDevice& device, uint8_t maxDeviceCount = 4);
 
 		void Tick(float deltaSeconds);
 

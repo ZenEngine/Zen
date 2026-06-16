@@ -77,6 +77,22 @@ FullVsOut VsFullscreen(uint id : SV_VertexID)
 	return o;
 }
 
+[shader("vertex")]
+FullVsOut VsFullscreenNear(uint id : SV_VertexID)
+{
+	FullVsOut o = VsFullscreen(id);
+	o.pos.z = 0.75;
+	return o;
+}
+
+[shader("vertex")]
+FullVsOut VsFullscreenFar(uint id : SV_VertexID)
+{
+	FullVsOut o = VsFullscreen(id);
+	o.pos.z = 0.25;
+	return o;
+}
+
 [shader("pixel")]
 float4 PsPushColor(FullVsOut i) : SV_Target0
 {
@@ -99,4 +115,28 @@ float4 PsDiscard(FullVsOut i) : SV_Target0
 		discard;
 	}
 	return float4(1.0, 1.0, 1.0, 1.0);
+}
+
+struct MrtOut
+{
+	float4 target0 : SV_Target0;
+	float4 target1 : SV_Target1;
+};
+
+[shader("pixel")]
+MrtOut PsMrt(FullVsOut i)
+{
+	MrtOut o;
+	o.target0 = float4(1.0, 0.0, 0.0, 1.0);
+	o.target1 = float4(0.0, 0.0, 1.0, 1.0);
+	return o;
+}
+
+[shader("pixel")]
+MrtOut PsMrtAlpha(FullVsOut i)
+{
+	MrtOut o;
+	o.target0 = float4(1.0, 0.0, 0.0, 0.5);
+	o.target1 = float4(1.0, 0.0, 0.0, 0.5);
+	return o;
 }

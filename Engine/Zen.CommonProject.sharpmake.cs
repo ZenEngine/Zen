@@ -41,7 +41,7 @@ namespace Zen
             conf.TargetPath = Path.Combine(Globals.OutputDirectory, "[target.Platform]", "[target.Optimization]");
             conf.Output = Configuration.OutputType.Lib;
 
-            //conf.Options.Add(Options.Vc.General.TreatWarningsAsErrors.Enable);
+            conf.Options.Add(Options.Vc.General.TreatWarningsAsErrors.Enable);
             conf.Options.Add(Options.Vc.General.CharacterSet.Unicode);
             conf.Options.Add(Options.Vc.General.WarningLevel.Level4);
             conf.Options.Add(Options.Vc.General.ExternalWarningLevel.Level0);

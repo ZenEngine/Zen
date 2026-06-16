@@ -3,6 +3,7 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Math/Color.h>
 #include <ZnCore/Misc/Paths.h>
+#include <ZnCore/Strings/String.h>
 #include <ZnFileSystem/IFileProvider.h>
 #include <gtest/gtest.h>
 #include <cstring>
@@ -25,6 +26,22 @@ namespace zen::test
 			if (!_device)
 			{
 				GTEST_SKIP() << "RHIデバイスを生成できません(SM6.6/ResourceBindingTier3/EnhancedBarriers未対応)";
+			}
+			_device->ClearValidationMessages();
+		}
+
+		void TearDown() override
+		{
+			if (!_device)
+			{
+				return;
+			}
+
+			_device->WaitIdle();
+			const std::vector<String> validationMessages{ _device->DrainValidationMessages() };
+			for (const String& message : validationMessages)
+			{
+				ADD_FAILURE() << AsChar(message.c_str());
 			}
 		}
 
@@ -93,10 +110,14 @@ namespace zen::test
 		* CopySource可能なテクスチャをRGBA8(R8G8B8A8_Unorm想定)としてCPUへ読み戻す。
 		* 呼び出し前にテクスチャがCopySrcレイアウトへ遷移済みであること。
 		*/
-		[[nodiscard]] TestImage ReadbackRgba8(rhi::TextureHandle texture, uint32_t arraySlice = 0)
+		[[nodiscard]] TestImage ReadbackRgba8(rhi::TextureHandle texture, uint32_t arraySlice = 0, uint32_t mipLevel = 0)
 		{
 			const rhi::TextureDesc& desc{ _device->GetTextureDesc(texture) };
-			const rhi::TextureUploadLayout layout{ _device->GetTextureUploadLayout(texture, 0) };
+			const rhi::TextureUploadLayout layout{ _device->GetTextureUploadLayout(texture, mipLevel) };
+			const uint32_t width{ desc.width >> mipLevel };
+			const uint32_t height{ desc.height >> mipLevel };
+			const uint32_t mipWidth{ width == 0 ? 1u : width };
+			const uint32_t mipHeight{ height == 0 ? 1u : height };
 
 			const rhi::BufferDesc readbackDesc
 			{
@@ -109,22 +130,22 @@ namespace zen::test
 
 			SubmitAndWait(rhi::CommandQueueType::Graphics, [&](rhi::CommandContext& context)
 				{
-					context.CopyTextureToBuffer(readback, 0, texture, 0, arraySlice);
+					context.CopyTextureToBuffer(readback, 0, texture, mipLevel, arraySlice);
 				});
 
 			TestImage image{};
-			image.width = desc.width;
-			image.height = desc.height;
-			image.rgba.resize(static_cast<size_t>(desc.width) * desc.height * 4);
+			image.width = mipWidth;
+			image.height = mipHeight;
+			image.rgba.resize(static_cast<size_t>(mipWidth) * mipHeight * 4);
 
 			// 行ピッチ(256アライン)を畳んで詰める。
 			const uint8_t* mapped{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
-			for (uint32_t y{ 0 }; y < desc.height; ++y)
+			for (uint32_t y{ 0 }; y < mipHeight; ++y)
 			{
 				std::memcpy(
-					image.rgba.data() + static_cast<size_t>(y) * desc.width * 4,
+					image.rgba.data() + static_cast<size_t>(y) * mipWidth * 4,
 					mapped + static_cast<size_t>(y) * layout.rowPitchInBytes,
-					static_cast<size_t>(desc.width) * 4);
+					static_cast<size_t>(mipWidth) * 4);
 			}
 
 			_device->DestroyBuffer(readback);

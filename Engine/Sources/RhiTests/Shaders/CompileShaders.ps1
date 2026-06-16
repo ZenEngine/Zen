@@ -16,9 +16,13 @@ $entries = @(
     @{ File = 'Geometry.slang'; Entry = 'VsPull';       Stage = 'vertex';  Var = 'g_VsPull' },
     @{ File = 'Geometry.slang'; Entry = 'VsInstanced';  Stage = 'vertex';  Var = 'g_VsInstanced' },
     @{ File = 'Geometry.slang'; Entry = 'VsFullscreen'; Stage = 'vertex';  Var = 'g_VsFullscreenGeom' },
+    @{ File = 'Geometry.slang'; Entry = 'VsFullscreenNear'; Stage = 'vertex'; Var = 'g_VsFullscreenNear' },
+    @{ File = 'Geometry.slang'; Entry = 'VsFullscreenFar';  Stage = 'vertex'; Var = 'g_VsFullscreenFar' },
     @{ File = 'Geometry.slang'; Entry = 'PsPushColor';  Stage = 'pixel';   Var = 'g_PsPushColor' },
     @{ File = 'Geometry.slang'; Entry = 'PsAlpha';      Stage = 'pixel';   Var = 'g_PsAlpha' },
     @{ File = 'Geometry.slang'; Entry = 'PsDiscard';    Stage = 'pixel';   Var = 'g_PsDiscard' },
+    @{ File = 'Geometry.slang'; Entry = 'PsMrt';        Stage = 'pixel';   Var = 'g_PsMrt' },
+    @{ File = 'Geometry.slang'; Entry = 'PsMrtAlpha';   Stage = 'pixel';   Var = 'g_PsMrtAlpha' },
     # Compute
     @{ File = 'Compute.slang';  Entry = 'CsWrite2D';      Stage = 'compute'; Var = 'g_CsWrite2D' },
     @{ File = 'Compute.slang';  Entry = 'CsWrite2DArray'; Stage = 'compute'; Var = 'g_CsWrite2DArray' },

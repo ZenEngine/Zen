@@ -5,12 +5,19 @@
 #include <ZnRhi/D3D12/DescriptorAllocatorD3D12.h>
 #include <ZnRhi/D3D12/CommandQueueD3D12.h>
 #include <ZnCore/Memory/RefCountPtr.h>
+#include <ZnCore/Strings/String.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <deque>
 #include <memory>
 #include <span>
 #include <vector>
+
+// TracyのGPUプロファイリングコンテキスト。前方宣言のみ(TRACY_ENABLE時に実体が定義される)。
+namespace tracy
+{
+	class D3D12QueueCtx;
+}
 
 namespace zen::rhi
 {
@@ -241,6 +248,9 @@ namespace zen::rhi
 		[[nodiscard]] ID3D12Device10* GetD3D12Device() const noexcept { return _device.Get(); }
 		[[nodiscard]] IDXGIFactory6* GetDxgiFactory() const noexcept { return _factory.Get(); }
 
+		void ClearValidationMessages();
+		[[nodiscard]] std::vector<String> DrainValidationMessages();
+
 		[[nodiscard]] TextureSlotD3D12& GetTextureSlot(TextureHandle handle) { return _textures.Get(handle); }
 		[[nodiscard]] BufferSlotD3D12& GetBufferSlot(BufferHandle handle) { return _buffers.Get(handle); }
 		[[nodiscard]] PipelineSlotD3D12& GetPipelineSlot(PipelineHandle handle) { return _pipelines.Get(handle); }
@@ -251,6 +261,15 @@ namespace zen::rhi
 		[[nodiscard]] ID3D12CommandSignature* GetDrawIndirectSignature() const noexcept { return _drawIndirectSignature.Get(); }
 		[[nodiscard]] ID3D12CommandSignature* GetDrawIndexedIndirectSignature() const noexcept { return _drawIndexedIndirectSignature.Get(); }
 		[[nodiscard]] ID3D12CommandSignature* GetDispatchIndirectSignature() const noexcept { return _dispatchIndirectSignature.Get(); }
+
+		/** このデバイスに選択されたGPUプロファイラのバックエンド(DeviceDesc由来)。 */
+		[[nodiscard]] GpuProfilerBackend GetGpuProfilerBackend() const noexcept { return _gpuProfilerBackend; }
+
+		/**
+		* TracyのGPUプロファイリングコンテキスト。Tracyバックエンド選択時のみ非null。
+		* 前方宣言のみ参照するためヘッダ依存は増えない(生成/破棄/利用はTracyD3D12.hppを引く側で行う)。
+		*/
+		[[nodiscard]] tracy::D3D12QueueCtx* GetGpuProfilingContext() const noexcept { return _gpuProfilingContext; }
 
 		[[nodiscard]] ID3D12QueryHeap* GetTimestampQueryHeap() const noexcept { return _timestampQueryHeap.Get(); }
 		[[nodiscard]] uint32_t GetTimestampGlobalIndex(uint32_t frameLocalIndex) const noexcept { return _frameRingIndex * MaxTimestampsPerFrame + frameLocalIndex; }
@@ -298,6 +317,10 @@ namespace zen::rhi
 		uint32_t _frameRingIndex{ 0 };
 		TransientAllocatorD3D12 _transientAllocators[MaxFramesInFlight];
 		uint64_t _frameEndFenceValues[MaxFramesInFlight][static_cast<uint8_t>(CommandQueueType::Count)]{};
+
+		// GPUプロファイラ。バックエンドはDeviceDesc由来。Tracyコンテキストはそのバックエンド時のみ生成。
+		GpuProfilerBackend _gpuProfilerBackend{ GpuProfilerBackend::None };
+		tracy::D3D12QueueCtx* _gpuProfilingContext{ nullptr };
 
 		// GPUタイムスタンプ。クエリヒープとReadbackバッファをフレームリングで分割して使う。
 		TRefCountPtr<ID3D12QueryHeap> _timestampQueryHeap{};

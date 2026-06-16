@@ -34,3 +34,32 @@ jobs:
 
       - name : Build
         run: msbuild  -t:Rebuild /m /p:Configuration=${{ matrix.configuration }} /p:Platform=x64 ./Engine/Zen_Win64_DirectX12.sln
+
+      - name: Run Tests
+        shell: pwsh
+        run: |
+          # GoogleTest の実行ファイルを走らせて回帰ゲートにする(ビルドだけでなく実行まで)。
+          # RhiTests は D3D12 デバイス(GPU)が必要。GPU の無い CI ランナーでは除外する
+          # (ハードウェアアダプタが無いとデバイス生成に失敗し RhiTest フィクスチャは自己スキップするが、
+          #  確実性のためゲート対象から外す。GPU 付き self-hosted ランナー導入時に含める)。
+          $config = "${{ matrix.configuration }}".ToLower()
+          $testDir = Join-Path "Engine/binaries/win64" $config
+          $tests = Get-ChildItem -Path $testDir -Filter "Zen-*Tests.exe" |
+            Where-Object { $_.Name -ne "Zen-RhiTests.exe" }
+          if ($null -eq $tests -or $tests.Count -eq 0) {
+            Write-Error "テスト実行ファイルが見つかりません: $testDir"
+            exit 1
+          }
+          $failed = @()
+          foreach ($t in $tests) {
+            Write-Host "::group::$($t.Name)"
+            & $t.FullName
+            $code = $LASTEXITCODE
+            Write-Host "::endgroup::"
+            if ($code -ne 0) { $failed += "$($t.Name) (exit $code)" }
+          }
+          if ($failed.Count -gt 0) {
+            Write-Error ("失敗したテスト: " + ($failed -join ', '))
+            exit 1
+          }
+          Write-Host "全テスト実行ファイルが成功しました。"

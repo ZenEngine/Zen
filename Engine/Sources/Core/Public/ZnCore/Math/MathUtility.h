@@ -3,6 +3,7 @@
 #include <cmath>
 #include <numbers>
 #include <bit>
+#include <type_traits>
 
 #if defined(_MSC_VER)
 #include <intrin.h>
@@ -77,6 +78,13 @@ namespace zen
 		[[nodiscard]] ZEN_FORCEINLINE constexpr bool IsPowerOfTwo(size_t value) noexcept
 		{
 			return value != 0 && (value & (value - 1)) == 0;
+		}
+
+		/** valueをalignment(2の冪)の倍数へ切り上げる。alignmentは推論に絡めないのでuintptr_t×size_t等の混在呼び出しも通る。 */
+		template<typename T>
+		[[nodiscard]] ZEN_FORCEINLINE constexpr T AlignUp(T value, std::type_identity_t<T> alignment) noexcept
+		{
+			return (value + (alignment - 1)) & ~(alignment - 1);
 		}
 
 		[[nodiscard]] ZEN_FORCEINLINE uint32_t FloorLog2(uint32_t x)

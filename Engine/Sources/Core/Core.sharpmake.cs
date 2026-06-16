@@ -22,6 +22,9 @@ namespace Zen
             // 出力種別(Lib/Dll)は CommonProject が構成で決める(ここでは固定しない)。
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
+            // Add precompiled header ZenPCH to speed up builds that include heavy headers
+            conf.PrecompHeader = "ZenPCH.h";
+            conf.PrecompSource = "Private/ZenPCH.cpp";
 
             // Tracy クライアント実体を Core.dll に同居させ、tracy シンボルを Core から export する(UE流: 状態は単一)。
             // Core.dll が TracyProject.lib(TRACY_EXPORTS でコンパイル)をリンク → tracy API を Core.dll が export。
