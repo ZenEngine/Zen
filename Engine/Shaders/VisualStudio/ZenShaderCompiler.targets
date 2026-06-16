@@ -49,6 +49,12 @@
     </ItemGroup>
 
     <Message Importance="High" Text="ZSC : %(ZSCTask.Filename)%(ZSCTask.Extension)" />
+
+    <!-- 出力先 $(OutDir)(= binaries/<plat>/<opt>/Shaders)は Utility プロジェクトでは自動生成されない。
+         クリーンチェックアウト(CI)では存在せず、slangc が E52004 'unable to write file' で失敗する。
+         ローカルは過去ビルドで在るので通り、CIだけ落ちる。先に作って自己完結させる(MakeDirは冪等)。 -->
+    <MakeDir Condition="'@(ZSCTask)' != ''" Directories="$(OutDir)" />
+
     <ZSCTask
         Condition                    = "'@(ZSCTask)' != '' and '%(ZSCTask.ExcludedFromBuild)' != 'true'"
         AdditionalIncludeDirectories = "%(ZSCTask.AdditionalIncludeDirectories)"
