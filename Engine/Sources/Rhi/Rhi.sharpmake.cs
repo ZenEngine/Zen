@@ -1,4 +1,4 @@
-﻿
+
 using Sharpmake;
 using System.IO;
 

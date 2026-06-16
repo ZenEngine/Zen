@@ -1,4 +1,4 @@
-﻿#include <ZnRhi/D3D12/DeviceD3D12.h>
+#include <ZnRhi/D3D12/DeviceD3D12.h>
 #include <ZnRhi/D3D12/CommandContextD3D12.h>
 #include <ZnRhi/D3D12/SwapChainD3D12.h>
 #include <ZnRhi/Rhi.h>

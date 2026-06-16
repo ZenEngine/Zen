@@ -1,4 +1,4 @@
-﻿#include <ZnEntry/EngineLoop.h>
+#include <ZnEntry/EngineLoop.h>
 #include <ZnCore/Profiling/Profiler.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnUi/UiApplication.h>
