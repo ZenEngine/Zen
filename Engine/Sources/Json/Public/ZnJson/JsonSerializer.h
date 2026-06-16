@@ -3,6 +3,7 @@
 #include <ZnJson/JsonApi.h>
 
 #include <ZnFileSystem/Archive.h>
+#include <ZnFileSystem/StructuredArchive.h>
 #include <ZnCore/Containers/Array.h>
 #include <ZnCore/Strings/String.h>
 
@@ -420,6 +421,57 @@ namespace zen
 				.success = !reader.HasError(),
 			};
 		}
+
+		//------------------------------------------------------------------
+		// リフレクション駆動(手書き Serialize 不要)。
+		// ZEN_PROPERTY を付けた型は TypeInfo を真実として、これだけでJSON化できる。
+		// 型が実行時にしか分からないケース(アセットローダ等)向けに void*+TypeInfo 版も提供する。
+		//------------------------------------------------------------------
+
+		[[nodiscard]] static JsonResult SerializeReflected(
+			const void* object,
+			const TypeInfo& type,
+			JsonWriteOptions options = {})
+		{
+			JsonWriter writer{ options };
+			WriteReflected(writer, object, type);
+			return writer.Finish();
+		}
+
+		template<ReflectedStruct T>
+		[[nodiscard]] static JsonResult SerializeReflected(
+			const T& value,
+			JsonWriteOptions options = {})
+		{
+			return SerializeReflected(&value, T::StaticTypeInfo(), options);
+		}
+
+		[[nodiscard]] static JsonResult DeserializeReflected(
+			StringView json,
+			void* object,
+			const TypeInfo& type,
+			JsonReadOptions options = {})
+		{
+			JsonReader reader{ json, options };
+			if (!reader.HasError())
+			{
+				(void)ReadReflected(reader, object, type);
+			}
+			return JsonResult{
+				.error = String{ reader.GetError() },
+				.errorOffset = reader.GetErrorOffset(),
+				.success = !reader.HasError(),
+			};
+		}
+
+		template<ReflectedStruct T>
+		[[nodiscard]] static JsonResult DeserializeReflected(
+			StringView json,
+			T& value,
+			JsonReadOptions options = {})
+		{
+			return DeserializeReflected(json, &value, T::StaticTypeInfo(), options);
+		}
 	};
 
 	ZNJSON_API bool WriteJsonFile(StringView path, StringView json);
@@ -447,5 +499,31 @@ namespace zen
 			return file;
 		}
 		return JsonSerializer::Deserialize(file.text, value, options);
+	}
+
+	/** リフレクション駆動でファイルへ保存する(手書き Serialize 不要)。 */
+	template<ReflectedStruct T>
+	[[nodiscard]] bool SaveReflectedJsonToFile(
+		StringView path,
+		const T& value,
+		JsonWriteOptions options = {})
+	{
+		const JsonResult result{ JsonSerializer::SerializeReflected(value, options) };
+		return result && WriteJsonFile(path, result.text);
+	}
+
+	/** リフレクション駆動でファイルから読み込む。欠落キーは value の現在値が残る。 */
+	template<ReflectedStruct T>
+	[[nodiscard]] JsonResult LoadReflectedJsonFromFile(
+		StringView path,
+		T& value,
+		JsonReadOptions options = {})
+	{
+		JsonResult file{ ReadJsonFile(path) };
+		if (!file)
+		{
+			return file;
+		}
+		return JsonSerializer::DeserializeReflected(file.text, value, options);
 	}
 }

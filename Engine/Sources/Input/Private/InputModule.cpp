@@ -1,0 +1,10 @@
+#include <ZnCore/Modules/ModuleManager.h>
+
+namespace zen::input
+{
+	class InputModule final : public IModule
+	{
+	};
+}
+
+ZEN_IMPLEMENT_MODULE(zen::input::InputModule, Input)

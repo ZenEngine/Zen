@@ -25,10 +25,12 @@ namespace Zen
 
             conf.AddProject<EntryProject>(target);
             conf.AddProject<ProjectProject>(target);
+            conf.AddProject<InputProject>(target);
             conf.AddProject<ShaderToolProject>(target);
             conf.AddProject<ShadersProject>(target);
             conf.AddProject<CoreTestsProject>(target);
             conf.AddProject<EngineTestsProject>(target);
+            conf.AddProject<InputTestsProject>(target);
             conf.AddProject<JsonTestsProject>(target);
             conf.AddProject<RhiTestsProject>(target);
         }

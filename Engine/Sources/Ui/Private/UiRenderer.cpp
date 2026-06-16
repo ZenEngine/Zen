@@ -9,6 +9,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
 #include <ZnCore/Console/Console.h>
+#include <ZnCore/Hal/PlatformInstant.h>
 #include <ZnCore/Profiling/Profiler.h>
 #include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <imgui.h>
@@ -78,6 +79,7 @@ namespace
 	zen::CVarFloat g_cvarClearB{ u8"ui.clearColor.b", 0.93f, u8"背景クリア色 B" };
 	zen::CVarBool g_cvarShowDemo{ u8"ui.showImGuiDemo", false, u8"ImGuiデモウィンドウを表示" };
 	zen::CVarBool g_cvarStatUnit{ u8"stat.unit", true, u8"フレーム時間/FPS/GPUのオーバーレイ表示(UEのstat unit相当)" };
+	zen::CVarBool g_cvarVSync{ u8"r.vsync", true, u8"Present時にVSyncを待つ。falseならDXGI_PRESENT_ALLOW_TEARINGを許可" };
 
 	bool g_consoleOpen{ false };
 	zen::ConsoleCommand g_cmdToggleConsole{ u8"console.toggle", u8"コンソールの表示/非表示",
@@ -175,7 +177,9 @@ namespace zen
 		// これによりCPUの待ちが「Present内の不定なタイミング」からここへ集約され、ペーシングが均される。
 		{
 			ZEN_PROFILE_ZONE_NAMED("WaitFrameLatency");
+			const PlatformInstant waitStart{ PlatformInstant::Now() };
 			swapChain->WaitForFrameLatency();
+			ZEN_PROFILE_PLOT("FrameLatencyWaitMs", waitStart.ElapsedAsSeconds() * 1000.0);
 		}
 
 		const rhi::TextureHandle backBufferTexture{ swapChain->GetCurrentBackBuffer() };
@@ -275,7 +279,11 @@ namespace zen
 
 		{
 			ZEN_PROFILE_ZONE_NAMED("Present");
-			swapChain->Present(1);
+			const uint32_t syncInterval{ g_cvarVSync.Get() ? 1u : 0u };
+			ZEN_PROFILE_PLOT("PresentSyncInterval", static_cast<int64_t>(syncInterval));
+			const PlatformInstant presentStart{ PlatformInstant::Now() };
+			swapChain->Present(syncInterval);
+			ZEN_PROFILE_PLOT("PresentMs", presentStart.ElapsedAsSeconds() * 1000.0);
 		}
 	}
 }

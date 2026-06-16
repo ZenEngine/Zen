@@ -1,4 +1,5 @@
 ﻿#include <ZnEntry/EngineLoop.h>
+#include <ZnCore/Profiling/Profiler.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnUi/UiApplication.h>
 #include <ZnUi/UiRenderer.h>
@@ -38,6 +39,7 @@ namespace zen
 		{
 			_device->EndFrame();
 		}
+		ZEN_PROFILE_FRAME_MARK(); // Engine/RHIのフレーム境界をTracyへ通知する。
 		++_frameCount;
 	}
 

@@ -5,7 +5,6 @@
 #include <ZnAppCore/Window.h>
 #include <ZnAppCore/Application.h>
 #include <ZnAppCore/Input/InputRouter.h>
-#include <ZnCore/Profiling/Profiler.h>
 #include <utility>
 
 namespace zen
@@ -43,7 +42,6 @@ namespace zen
 			return;
 		}
 		DrawWindows();
-		ZEN_PROFILE_FRAME_MARK(); // フレーム境界(プロファイル有効時のみ)
 	}
 
 	bool UiApplication::IsExitRequested() const

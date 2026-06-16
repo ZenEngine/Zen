@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "ZnFileSystem/PhysicalFileProvider.h"
 
 namespace zen

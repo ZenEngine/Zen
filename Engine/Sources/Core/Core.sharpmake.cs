@@ -8,6 +8,7 @@ namespace Zen
         {
             AddTargets(CommonTarget.GetDefaultTargets());
             Name = "Core";
+            NatvisFiles.Add(@"[project.SharpmakeCsPath]\ZenCore.natvis");
         }
 
         // Debug=DLL(ZNCORE_API=export/import)、それ以外=Lib(モノリシック)。

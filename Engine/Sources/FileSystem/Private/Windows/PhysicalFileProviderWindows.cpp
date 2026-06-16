@@ -1,4 +1,4 @@
-﻿#include "ZnFileSystem/Windows/PhysicalFileProviderWindows.h"
+#include "ZnFileSystem/Windows/PhysicalFileProviderWindows.h"
 #include "ZnFileSystem/FileHandle.h"
 #include <ZnCore/Strings/StringCast.h>
 #include <ZnCore/Windows/WindowsWrapper.h>
