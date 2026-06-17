@@ -10,7 +10,8 @@ namespace Zen
 
         public SlangProject()
         {
-            AddTargets(CommonTarget.GetDefaultTargets());
+            // シェーダコンパイラ(Windows ツール)。NullRHI の Linux ビルドはシェーダを消費しないため含めない。
+            AddTargets(CommonTarget.GetWin64Targets());
             Name = "Slang";
         }
 

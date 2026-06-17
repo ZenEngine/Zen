@@ -10,7 +10,8 @@ namespace Zen
 
         public GameInputProject()
         {
-            AddTargets(CommonTarget.GetDefaultTargets());
+            // Windows 専用(GameInput)。Linux クロスには含めない。
+            AddTargets(CommonTarget.GetWin64Targets());
             Name = "GameInput";
         }
 

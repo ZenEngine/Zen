@@ -15,7 +15,8 @@ namespace Zen
 
         public AgilitySDKProject()
         {
-            AddTargets(CommonTarget.GetDefaultTargets());
+            // Windows 専用(D3D12 Agility SDK)。Linux クロスには含めない。
+            AddTargets(CommonTarget.GetWin64Targets());
             Name = "AgilitySDK";
         }
 

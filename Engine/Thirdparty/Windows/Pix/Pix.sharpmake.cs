@@ -10,7 +10,8 @@ namespace Zen
 
         public PixProject()
         {
-            AddTargets(CommonTarget.GetDefaultTargets());
+            // Windows 専用(D3D12/PIX)。Linux クロスには含めない。
+            AddTargets(CommonTarget.GetWin64Targets());
             Name = "Pix";
         }
 

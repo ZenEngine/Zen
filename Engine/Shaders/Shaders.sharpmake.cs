@@ -9,7 +9,8 @@ namespace Zen
         private const string ShaderFileExtension = ".slang";
         public ShadersProject()
         {
-            AddTargets(CommonTarget.GetDefaultTargets());
+            // シェーダ(HLSL/slang)ビルド。NullRHI の Linux ビルドはシェーダを消費しないため含めない。
+            AddTargets(CommonTarget.GetWin64Targets());
             Name = "Shaders";
 
             ExtensionBuildTools[ShaderFileExtension] = "ZSCTask";
