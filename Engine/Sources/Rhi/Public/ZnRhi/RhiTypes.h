@@ -1,7 +1,7 @@
 #pragma once
 #include <ZnCore/Misc/EnumBitFlags.h>
 #include <ZnCore/Math/Color.h>
-#include <span>
+#include <ZnCore/Containers/Span.h>
 #include <cstdint>
 #include <cstddef>
 
@@ -504,8 +504,8 @@ namespace zen::rhi
 	*/
 	struct GraphicsPipelineDesc final
 	{
-		std::span<const std::byte> vertexShader{};
-		std::span<const std::byte> pixelShader{};
+		zen::Span<const std::byte> vertexShader{};
+		zen::Span<const std::byte> pixelShader{};
 
 		PrimitiveTopology topology{ PrimitiveTopology::TriangleList };
 		RasterDesc raster{};
@@ -523,7 +523,7 @@ namespace zen::rhi
 
 	struct ComputePipelineDesc final
 	{
-		std::span<const std::byte> computeShader{};
+		zen::Span<const std::byte> computeShader{};
 		const char8_t* debugName{ nullptr };
 	};
 

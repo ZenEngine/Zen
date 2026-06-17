@@ -1,4 +1,5 @@
 #include <ZnRhi/D3D12/CommandQueueD3D12.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnRhi/D3D12/CommandContextD3D12.h>
 #include <ZnRhi/D3D12/DeviceD3D12.h>
 #include "ConvertersD3D12.h"
@@ -110,7 +111,7 @@ namespace zen::rhi
 		return ResultCode::Success;
 	}
 
-	SyncPoint CommandQueueD3D12::Submit(std::span<CommandContextD3D12* const> contexts)
+	SyncPoint CommandQueueD3D12::Submit(zen::Span<CommandContextD3D12* const> contexts)
 	{
 		InplaceVector<ID3D12CommandList*, 128> commandLists;
 		InFlightSubmission submission{};

@@ -56,6 +56,75 @@ namespace
 		EXPECT_EQ(a.Num(), 1u);
 	}
 
+	TEST(ArrayTest, AddUninitializedSingleReturnsIndexAndExpandsForAssignment)
+	{
+		TArray<int> a{ 10, 20 };
+		const TArray<int>::SizeType index{ a.AddUninitialized() };
+
+		EXPECT_EQ(index, 2u);
+		EXPECT_EQ(a.Num(), 3u);
+		EXPECT_GE(a.Capacity(), 3u);
+
+		a[index] = 30;
+		EXPECT_TRUE((a == TArray<int>{ 10, 20, 30 }));
+	}
+
+	TEST(ArrayTest, AddUninitializedCountReturnsFirstIndexAndHandlesZero)
+	{
+		TArray<int> a{ 7 };
+
+		EXPECT_EQ(a.AddUninitialized(0), 1u);
+		EXPECT_EQ(a.Num(), 1u);
+
+		const TArray<int>::SizeType firstIndex{ a.AddUninitialized(3) };
+		EXPECT_EQ(firstIndex, 1u);
+		EXPECT_EQ(a.Num(), 4u);
+		EXPECT_GE(a.Capacity(), 4u);
+
+		a[firstIndex] = 8;
+		a[firstIndex + 1] = 9;
+		a[firstIndex + 2] = 10;
+		EXPECT_TRUE((a == TArray<int>{ 7, 8, 9, 10 }));
+	}
+
+	TEST(ArrayTest, AddUninitializedAllowsNonTrivialWhenCallerConstructsSlots)
+	{
+		Tracked::s_liveCount = 0;
+		{
+			TArray<Tracked> a{};
+			a.Reserve(2);
+
+			const TArray<Tracked>::SizeType firstIndex{ a.AddUninitialized(2) };
+			EXPECT_EQ(firstIndex, 0u);
+			EXPECT_EQ(a.Num(), 2u);
+			EXPECT_EQ(Tracked::s_liveCount, 0);
+
+			::new (static_cast<void*>(a.GetData() + firstIndex)) Tracked{ 11 };
+			::new (static_cast<void*>(a.GetData() + firstIndex + 1)) Tracked{ 12 };
+
+			EXPECT_EQ(Tracked::s_liveCount, 2);
+			EXPECT_EQ(a[0].value, 11);
+			EXPECT_EQ(a[1].value, 12);
+
+			a.Reset();
+			EXPECT_EQ(Tracked::s_liveCount, 0);
+		}
+		EXPECT_EQ(Tracked::s_liveCount, 0);
+	}
+
+	TEST(ArrayTest, AddUniqueReturnsExistingIndexOrAppendsRvalue)
+	{
+		TArray<int> a{ 1, 2 };
+
+		int duplicate{ 2 };
+		EXPECT_EQ(a.AddUnique(std::move(duplicate)), 1u);
+		EXPECT_TRUE((a == TArray<int>{ 1, 2 }));
+
+		int newValue{ 3 };
+		EXPECT_EQ(a.AddUnique(std::move(newValue)), 2u);
+		EXPECT_TRUE((a == TArray<int>{ 1, 2, 3 }));
+	}
+
 	TEST(ArrayTest, SwapRemoveIsO1AndBreaksOrder)
 	{
 		TArray<int> a{ 0, 1, 2, 3, 4 };
@@ -184,5 +253,28 @@ namespace
 		EXPECT_GE(a.Capacity(), 128u);
 		EXPECT_EQ(a[0].value, 1);
 		EXPECT_EQ(a[1].value, 2);
+	}
+
+	TEST(ArrayTest, AddUniqueDoesNotMoveDuplicateAndMovesInsertedValue)
+	{
+		Tracked::s_liveCount = 0;
+		{
+			TArray<Tracked> a{};
+			a.Emplace(1);
+			a.Emplace(2);
+
+			Tracked duplicate{ 2 };
+			EXPECT_EQ(a.AddUnique(std::move(duplicate)), 1u);
+			EXPECT_EQ(a.Num(), 2u);
+			EXPECT_EQ(duplicate.value, 2);
+
+			Tracked newValue{ 3 };
+			EXPECT_EQ(a.AddUnique(std::move(newValue)), 2u);
+			EXPECT_EQ(a.Num(), 3u);
+			EXPECT_EQ(a[2].value, 3);
+			EXPECT_EQ(newValue.value, -1);
+			EXPECT_EQ(Tracked::s_liveCount, 5);
+		}
+		EXPECT_EQ(Tracked::s_liveCount, 0);
 	}
 }

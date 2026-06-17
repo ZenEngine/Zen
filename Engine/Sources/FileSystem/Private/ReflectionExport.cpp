@@ -5,7 +5,7 @@
 #include <ZnCore/Strings/String.h>
 #include <cstdio>
 #include <new>
-#include <span>
+#include <ZnCore/Containers/Span.h>
 #include <string>
 
 namespace zen
@@ -213,6 +213,6 @@ namespace zen
 		{
 			return false;
 		}
-		return file->Write(std::span<const std::byte>{ reinterpret_cast<const std::byte*>(json.data()), json.size() });
+		return file->Write(zen::Span<const std::byte>{ reinterpret_cast<const std::byte*>(json.data()), json.size() });
 	}
 }

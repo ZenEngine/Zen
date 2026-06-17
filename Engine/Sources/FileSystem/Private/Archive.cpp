@@ -1,4 +1,5 @@
 #include <ZnFileSystem/Archive.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnFileSystem/FileHandle.h>
 #include <ZnFileSystem/IFileProvider.h>
 
@@ -30,12 +31,12 @@ namespace zen
 		}
 
 		const ArchiveFileHeader header{ .magic = ArchiveMagic, .version = writer.GetVersion() };
-		if (!file->Write(std::span<const std::byte>{ reinterpret_cast<const std::byte*>(&header), sizeof(header) }))
+		if (!file->Write(zen::Span<const std::byte>{ reinterpret_cast<const std::byte*>(&header), sizeof(header) }))
 		{
 			return false;
 		}
 
-		const std::span<const std::byte> payload{ writer.GetData() };
+		const zen::Span<const std::byte> payload{ writer.GetData() };
 		if (!payload.empty() && !file->Write(payload))
 		{
 			return false;

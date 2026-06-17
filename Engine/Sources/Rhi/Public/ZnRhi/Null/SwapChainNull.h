@@ -1,0 +1,42 @@
+#pragma once
+#include <ZnRhi/RhiApi.h>
+#include <ZnRhi/RhiTypes.h>
+#include <cstdint>
+#include <vector>
+
+namespace zen::rhi
+{
+	class DeviceNull;
+
+	/**
+	* Null RHI のスワップチェーン。Present 等は no-op。
+	* バックバッファは Device のテクスチャプールにダミー登録され、有効な TextureHandle を返す。
+	*/
+	class ZNRHI_API SwapChainNull final
+	{
+	public:
+		SwapChainNull(DeviceNull& device, const SwapChainDesc& desc);
+		~SwapChainNull() = default;
+
+		SwapChainNull(const SwapChainNull&) = delete;
+		SwapChainNull& operator=(const SwapChainNull&) = delete;
+
+		ResultCode Init();
+
+		bool Resize(uint32_t width, uint32_t height);
+		void Present(uint32_t /*syncInterval*/) { Advance(); }
+		void WaitForFrameLatency() {}
+
+		[[nodiscard]] TextureHandle GetCurrentBackBuffer() const { return _backBuffers[_currentBackBufferIndex]; }
+		[[nodiscard]] const SwapChainDesc& GetDesc() const { return _desc; }
+
+	private:
+		void CreateBackBuffers();
+		void Advance() { _currentBackBufferIndex = (_currentBackBufferIndex + 1) % static_cast<uint32_t>(_backBuffers.size()); }
+
+		DeviceNull& _device;
+		SwapChainDesc _desc{};
+		uint32_t _currentBackBufferIndex{ 0 };
+		std::vector<TextureHandle> _backBuffers{};
+	};
+}

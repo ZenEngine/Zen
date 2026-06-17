@@ -7,7 +7,7 @@
 #include <ZnCore/Strings/String.h>
 #include <algorithm>
 #include <cstring>
-#include <span>
+#include <ZnCore/Containers/Span.h>
 
 namespace zen
 {
@@ -667,7 +667,7 @@ namespace zen
 			// 後続の非同期バッチへの引き渡し遷移(このバッチのSignal前に完了する)。
 			if (!batch.handoffTextureBarriers.empty())
 			{
-				commandContext->TextureLayoutBarrier(std::span{ batch.handoffTextureBarriers.data(), batch.handoffTextureBarriers.size() });
+				commandContext->TextureLayoutBarrier(Span{ batch.handoffTextureBarriers.data(), batch.handoffTextureBarriers.size() });
 			}
 			if (batch.hasHandoffGlobalBarrier)
 			{
@@ -708,7 +708,7 @@ namespace zen
 			rhi::CommandContext* commandContext{ _device.AcquireContext(rhi::CommandQueueType::Graphics) };
 			if (!_epilogueTextureBarriers.empty())
 			{
-				commandContext->TextureLayoutBarrier(std::span{ _epilogueTextureBarriers.data(), _epilogueTextureBarriers.size() });
+				commandContext->TextureLayoutBarrier(Span{ _epilogueTextureBarriers.data(), _epilogueTextureBarriers.size() });
 			}
 			if (_hasEpilogueGlobalBarrier)
 			{
@@ -755,11 +755,11 @@ namespace zen
 
 		if (!pass._splitEndTextureBarriers.empty())
 		{
-			commandContext.TextureLayoutBarrierEnd(std::span{ pass._splitEndTextureBarriers.data(), pass._splitEndTextureBarriers.size() });
+			commandContext.TextureLayoutBarrierEnd(Span{ pass._splitEndTextureBarriers.data(), pass._splitEndTextureBarriers.size() });
 		}
 		if (!pass._compiledTextureBarriers.empty())
 		{
-			commandContext.TextureLayoutBarrier(std::span{ pass._compiledTextureBarriers.data(), pass._compiledTextureBarriers.size() });
+			commandContext.TextureLayoutBarrier(Span{ pass._compiledTextureBarriers.data(), pass._compiledTextureBarriers.size() });
 		}
 		if (pass._hasGlobalBarrier)
 		{
@@ -812,7 +812,7 @@ namespace zen
 		// 遷移先パスから遠い遷移は、ここでSplit Barrierを開始しておく。
 		if (!pass._splitBeginTextureBarriers.empty())
 		{
-			commandContext.TextureLayoutBarrierBegin(std::span{ pass._splitBeginTextureBarriers.data(), pass._splitBeginTextureBarriers.size() });
+			commandContext.TextureLayoutBarrierBegin(Span{ pass._splitBeginTextureBarriers.data(), pass._splitBeginTextureBarriers.size() });
 		}
 
 		if (_profiler)

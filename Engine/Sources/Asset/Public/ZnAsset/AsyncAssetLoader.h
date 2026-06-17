@@ -15,7 +15,7 @@
 namespace zen
 {
 	class IFileProvider;
-	class TaskSystem;
+	class IoService;
 
 	enum class AsyncStorageBackendKind : uint8_t
 	{
@@ -78,6 +78,7 @@ namespace zen
 
 		std::shared_ptr<State> _state{};
 
+		friend class AsyncAssetLoader;
 		friend class SystemAsyncStorageBackend;
 	};
 
@@ -94,21 +95,21 @@ namespace zen
 	class ZNASSET_API SystemAsyncStorageBackend final : public IAsyncStorageBackend
 	{
 	public:
-		SystemAsyncStorageBackend(IFileProvider& files, TaskSystem& tasks) noexcept;
+		SystemAsyncStorageBackend(IoService& io, IFileProvider& files) noexcept;
 
 		[[nodiscard]] AsyncStorageBackendKind GetKind() const noexcept override;
 		[[nodiscard]] DirectStorageCapabilities GetDirectStorageCapabilities() const override;
 		[[nodiscard]] AsyncReadHandle Read(const AssetStreamChunkRequest& request) override;
 
 	private:
+		IoService* _io{};
 		IFileProvider* _files{};
-		TaskSystem* _tasks{};
 	};
 
 	struct AsyncAssetLoaderDesc final
 	{
+		IoService* io{};
 		IFileProvider* files{};
-		TaskSystem* tasks{};
 		std::unique_ptr<IAsyncStorageBackend> backend{};
 	};
 
@@ -131,5 +132,5 @@ namespace zen
 		std::unique_ptr<IAsyncStorageBackend> _backend{};
 	};
 
-	[[nodiscard]] ZNASSET_API std::unique_ptr<IAsyncStorageBackend> CreateDefaultAsyncStorageBackend(IFileProvider& files, TaskSystem& tasks);
+	[[nodiscard]] ZNASSET_API std::unique_ptr<IAsyncStorageBackend> CreateDefaultAsyncStorageBackend(IoService& io, IFileProvider& files);
 }

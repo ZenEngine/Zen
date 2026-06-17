@@ -25,13 +25,15 @@
 * ゾーンは BeginRendering〜EndRendering を内側に含む「パス粒度」で使うこと。
 */
 
-#if defined(USE_PIX)
+// GPU プロファイラの実装は現状 D3D12 バックエンドにしか無い(タイムスタンプ/PIX マーカーとも D3D12 依存)。
+// よって ZEN_RHI_D3D12 のときだけ有効化する。Null 等ほかのバックエンドでは ZEN_GPU_EVENT は丸ごと消える。
+#if defined(USE_PIX) && defined(ZEN_RHI_D3D12)
 #define ZEN_GPU_PROFILER_PIX 1
 #else
 #define ZEN_GPU_PROFILER_PIX 0
 #endif
 
-#if defined(TRACY_ENABLE)
+#if defined(TRACY_ENABLE) && defined(ZEN_RHI_D3D12)
 #define ZEN_GPU_PROFILER_TRACY 1
 #else
 #define ZEN_GPU_PROFILER_TRACY 0

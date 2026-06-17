@@ -1,0 +1,47 @@
+#include <ZnRhi/Null/SwapChainNull.h>
+
+#include <ZnRhi/Null/DeviceNull.h>
+
+namespace zen::rhi
+{
+	SwapChainNull::SwapChainNull(DeviceNull& device, const SwapChainDesc& desc)
+		: _device{ device }
+		, _desc{ desc }
+	{
+	}
+
+	ResultCode SwapChainNull::Init()
+	{
+		CreateBackBuffers();
+		return ResultCode::Success;
+	}
+
+	void SwapChainNull::CreateBackBuffers()
+	{
+		_backBuffers.clear();
+		const uint32_t count{ _desc.numBackBuffers > 0 ? _desc.numBackBuffers : 1 };
+		for (uint32_t i{ 0 }; i < count; ++i)
+		{
+			TextureDesc desc{};
+			desc.width = _desc.width > 0 ? _desc.width : 1;
+			desc.height = _desc.height > 0 ? _desc.height : 1;
+			desc.format = _desc.format;
+			desc.usage = TextureUsage::RenderTarget;
+			desc.dimension = TextureDimension::Texture2D;
+			_backBuffers.push_back(_device.RegisterBackBuffer(desc));
+		}
+		_currentBackBufferIndex = 0;
+	}
+
+	bool SwapChainNull::Resize(uint32_t width, uint32_t height)
+	{
+		for (const TextureHandle handle : _backBuffers)
+		{
+			_device.DestroyTexture(handle);
+		}
+		_desc.width = width;
+		_desc.height = height;
+		CreateBackBuffers();
+		return true;
+	}
+}

@@ -1,4 +1,5 @@
 #include <ZnMesh/MeshDescriptor.h>
+#include <ZnCore/Containers/Span.h>
 
 #include <ZnCore/AssertionMacros.h>
 
@@ -181,7 +182,7 @@ namespace zen
         }
     }
 
-    std::span<const MeshFaceVertexId> MeshDescriptor::GetEdgeFaceVertices(MeshEdgeId edgeId) const
+    zen::Span<const MeshFaceVertexId> MeshDescriptor::GetEdgeFaceVertices(MeshEdgeId edgeId) const
     {
         EnsureConnectivity();
         ZEN_EXPECTS(ConnectivityIsValidIndex(edgeId.GetValue(), _edgeConnectivity.size()));
@@ -189,10 +190,10 @@ namespace zen
         if (conn.faceVertexCount == 0)
             return {};
 
-        return std::span<const MeshFaceVertexId>{ _faceVertexRefsByEdge.data() + conn.firstFaceVertex, conn.faceVertexCount };
+        return zen::Span<const MeshFaceVertexId>{ _faceVertexRefsByEdge.data() + conn.firstFaceVertex, conn.faceVertexCount };
     }
 
-    std::span<const MeshPolygonId> MeshDescriptor::GetEdgePolygons(MeshEdgeId edgeId) const
+    zen::Span<const MeshPolygonId> MeshDescriptor::GetEdgePolygons(MeshEdgeId edgeId) const
     {
         EnsureConnectivity();
         ZEN_EXPECTS(ConnectivityIsValidIndex(edgeId.GetValue(), _edgeConnectivity.size()));
@@ -200,10 +201,10 @@ namespace zen
         if (conn.polygonCount == 0)
             return {};
 
-        return std::span<const MeshPolygonId>{ _polygonRefsByEdge.data() + conn.firstPolygon, conn.polygonCount };
+        return zen::Span<const MeshPolygonId>{ _polygonRefsByEdge.data() + conn.firstPolygon, conn.polygonCount };
     }
 
-    std::span<const MeshFaceVertexId> MeshDescriptor::GetPointFaceVertices(MeshPointId point) const
+    zen::Span<const MeshFaceVertexId> MeshDescriptor::GetPointFaceVertices(MeshPointId point) const
     {
         EnsureConnectivity();
         ZEN_EXPECTS(ConnectivityIsValidIndex(point.GetValue(), _pointConnectivity.size()));
@@ -211,6 +212,6 @@ namespace zen
         if (connectivity.connectedFaceVertexCount == 0)
             return {};
 
-        return std::span<const MeshFaceVertexId>{ _faceVertexRefsByPoint.data() + connectivity.firstConnectedFaceVertex, connectivity.connectedFaceVertexCount };
+        return zen::Span<const MeshFaceVertexId>{ _faceVertexRefsByPoint.data() + connectivity.firstConnectedFaceVertex, connectivity.connectedFaceVertexCount };
     }
 }

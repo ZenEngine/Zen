@@ -1,4 +1,5 @@
 #include <ZnRhi/D3D12/CommandContextD3D12.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnRhi/D3D12/CommandQueueD3D12.h>
 #include <ZnRhi/D3D12/DeviceD3D12.h>
 #include "ConvertersD3D12.h"
@@ -210,7 +211,7 @@ namespace zen::rhi
 			0);
 	}
 
-	void CommandContextD3D12::Barrier(std::span<const GlobalBarrier> barriers)
+	void CommandContextD3D12::Barrier(zen::Span<const GlobalBarrier> barriers)
 	{
 		if (barriers.empty())
 		{
@@ -283,7 +284,7 @@ namespace zen::rhi
 		};
 	}
 
-	static void SubmitTextureBarriers(DeviceD3D12& device, ID3D12GraphicsCommandListX* commandList, std::span<const TextureBarrier> barriers, SplitBarrierPhase splitPhase)
+	static void SubmitTextureBarriers(DeviceD3D12& device, ID3D12GraphicsCommandListX* commandList, zen::Span<const TextureBarrier> barriers, SplitBarrierPhase splitPhase)
 	{
 		if (barriers.empty())
 		{
@@ -306,17 +307,17 @@ namespace zen::rhi
 		commandList->Barrier(1, &group);
 	}
 
-	void CommandContextD3D12::TextureLayoutBarrier(std::span<const TextureBarrier> barriers)
+	void CommandContextD3D12::TextureLayoutBarrier(zen::Span<const TextureBarrier> barriers)
 	{
 		SubmitTextureBarriers(_device, _commandList.Get(), barriers, SplitBarrierPhase::None);
 	}
 
-	void CommandContextD3D12::TextureLayoutBarrierBegin(std::span<const TextureBarrier> barriers)
+	void CommandContextD3D12::TextureLayoutBarrierBegin(zen::Span<const TextureBarrier> barriers)
 	{
 		SubmitTextureBarriers(_device, _commandList.Get(), barriers, SplitBarrierPhase::Begin);
 	}
 
-	void CommandContextD3D12::TextureLayoutBarrierEnd(std::span<const TextureBarrier> barriers)
+	void CommandContextD3D12::TextureLayoutBarrierEnd(zen::Span<const TextureBarrier> barriers)
 	{
 		SubmitTextureBarriers(_device, _commandList.Get(), barriers, SplitBarrierPhase::End);
 	}

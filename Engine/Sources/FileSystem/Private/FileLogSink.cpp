@@ -5,7 +5,7 @@
 #include <ZnFileSystem/IFileProvider.h>
 
 #include <cstddef>
-#include <span>
+#include <ZnCore/Containers/Span.h>
 
 namespace zen
 {
@@ -45,7 +45,7 @@ namespace zen
 		static void Write(const char* data, const size_t length, void* context) noexcept
 		{
 			auto& self = *static_cast<Impl*>(context);
-			const auto bytes = std::span<const std::byte>{
+			const auto bytes = zen::Span<const std::byte>{
 				reinterpret_cast<const std::byte*>(data),
 				length
 			};

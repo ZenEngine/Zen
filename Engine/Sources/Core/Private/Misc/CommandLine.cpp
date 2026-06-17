@@ -1,4 +1,5 @@
 #include <ZnCore/Misc/CommandLine.h>
+#include <ZnCore/Containers/Span.h>
 
 namespace zen
 {
@@ -35,7 +36,7 @@ namespace zen
 		return normalized;
 	}
 
-	bool CommandLine::Parse(std::span<const StringView> arguments)
+	bool CommandLine::Parse(zen::Span<const StringView> arguments)
 	{
 		Reset();
 		bool parsePositionalsOnly{ false };
@@ -91,7 +92,7 @@ namespace zen
 		{
 			arguments.Emplace(AsUtf8(argv[index]));
 		}
-		return Parse(std::span<const StringView>{ arguments.GetData(), arguments.size() });
+		return Parse(zen::Span<const StringView>{ arguments.GetData(), arguments.size() });
 	}
 
 	void CommandLine::Reset()
@@ -173,8 +174,8 @@ namespace zen
 		return std::nullopt;
 	}
 
-	std::span<const CommandLineArgument> CommandLine::GetArguments() const noexcept
+	zen::Span<const CommandLineArgument> CommandLine::GetArguments() const noexcept
 	{
-		return std::span<const CommandLineArgument>{ _arguments.GetData(), _arguments.size() };
+		return zen::Span<const CommandLineArgument>{ _arguments.GetData(), _arguments.size() };
 	}
 }

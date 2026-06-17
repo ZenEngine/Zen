@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
-#include <span>
+#include <ZnCore/Containers/Span.h>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -140,7 +140,7 @@ namespace zen
 			_buffer.insert(_buffer.end(), bytes, bytes + sizeInBytes);
 		}
 
-		[[nodiscard]] std::span<const std::byte> GetData() const noexcept { return _buffer; }
+		[[nodiscard]] zen::Span<const std::byte> GetData() const noexcept { return _buffer; }
 
 		/** 現在の書き込み位置(=これまでに書いたバイト数)。サイズの後書き(Patch)に使う。 */
 		[[nodiscard]] size_t Tell() const noexcept { return _buffer.size(); }

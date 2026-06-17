@@ -22,6 +22,21 @@ namespace zen::rhi
 	using SwapChain = SwapChainD3D12;
 }
 
+#elif defined(ZEN_RHI_NULL)
+
+namespace zen::rhi
+{
+	class DeviceNull;
+	class CommandContextNull;
+	class CommandQueueNull;
+	class SwapChainNull;
+
+	using Device = DeviceNull;
+	using CommandContext = CommandContextNull;
+	using CommandQueue = CommandQueueNull;
+	using SwapChain = SwapChainNull;
+}
+
 #else
-#error "No RHI backend selected. Define ZEN_RHI_D3D12 (or another backend)."
+#error "No RHI backend selected. Define ZEN_RHI_D3D12 or ZEN_RHI_NULL."
 #endif

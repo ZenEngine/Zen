@@ -27,6 +27,16 @@ namespace Zen
             conf.AddPublicDependency<OffsetAllocatorProject>(target);
             conf.AddPrivateDependency<FileSystemProject>(target);
 
+            // バックエンド実装(Private/D3D12・Private/Null)は選択された1つだけをビルドする。
+            // D3D12 の .cpp は d3d12.h/dxgi を無条件 include するため、Null/Linux ビルドでは除外が必須。
+            if (target.GraphicAPI != GraphicAPI.DirectX12)
+            {
+                conf.SourceFilesBuildExcludeRegex.Add(@"[\\/]D3D12[\\/]");
+            }
+            if (target.GraphicAPI != GraphicAPI.Null)
+            {
+                conf.SourceFilesBuildExcludeRegex.Add(@"[\\/]Null[\\/]");
+            }
         }
 
         public override void ConfigureDirectX12(Configuration conf, CommonTarget target)

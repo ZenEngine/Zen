@@ -1,4 +1,5 @@
 #include <ZnRhi/D3D12/DeviceD3D12.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnRhi/D3D12/CommandContextD3D12.h>
 #include <ZnRhi/D3D12/SwapChainD3D12.h>
 #include <ZnRhi/Rhi.h>
@@ -570,9 +571,9 @@ namespace zen::rhi
 			static_cast<uint64_t>(baseIndex) * sizeof(uint64_t));
 	}
 
-	std::span<const uint64_t> DeviceD3D12::GetCompletedTimestamps() const
+	zen::Span<const uint64_t> DeviceD3D12::GetCompletedTimestamps() const
 	{
-		return std::span<const uint64_t>{ _timestampReadbackData + _frameRingIndex * MaxTimestampsPerFrame, _completedTimestampCount };
+		return zen::Span<const uint64_t>{ _timestampReadbackData + _frameRingIndex * MaxTimestampsPerFrame, _completedTimestampCount };
 	}
 
 	//----------------------------------------------------------------------

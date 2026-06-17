@@ -1,5 +1,6 @@
 #pragma once
 #include "TestImage.h"
+#include <ZnCore/Containers/Span.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Math/Color.h>
 #include <ZnCore/Misc/Paths.h>
@@ -48,9 +49,9 @@ namespace zen::test
 		[[nodiscard]] rhi::Device& Device() { return *_device; }
 
 		template<typename T>
-		[[nodiscard]] static std::span<const std::byte> AsBytes(const T& array)
+		[[nodiscard]] static zen::Span<const std::byte> AsBytes(const T& array)
 		{
-			return std::span<const std::byte>{ reinterpret_cast<const std::byte*>(array), sizeof(array) };
+			return zen::Span<const std::byte>{ reinterpret_cast<const std::byte*>(array), sizeof(array) };
 		}
 
 		/** RGBA8のカラーターゲットを作成する(最適化クリア値をclearColorに合わせる)。 */
@@ -80,8 +81,8 @@ namespace zen::test
 
 		/** 単一RGBA8カラーターゲット用の基本的なグラフィックスPSO。 */
 		[[nodiscard]] rhi::PipelineHandle CreateColorPipeline(
-			std::span<const std::byte> vertexShader,
-			std::span<const std::byte> pixelShader,
+			zen::Span<const std::byte> vertexShader,
+			zen::Span<const std::byte> pixelShader,
 			const char* name)
 		{
 			rhi::GraphicsPipelineDesc desc{};

@@ -3,6 +3,10 @@
 
 #include <Windows.h>
 
+#include <algorithm>
+#include <cstring>
+#include <limits>
+
 namespace zen
 {
 	bool WindowsMisc::IsDebuggerPresent() noexcept
@@ -26,5 +30,21 @@ namespace zen
 		// UTF-8を明示的にUTF-16へ変換し、OutputDebugStringWへ直接渡す。
 		const TStringCast<wchar_t> wide{ StrCast<wchar_t>(utf8Message) };
 		::OutputDebugStringW(wide.Get());
+	}
+
+	void WindowsMisc::LowLevelOutputDebugString(std::u8string_view message) noexcept
+	{
+		const char* const text{ reinterpret_cast<const char*>(message.data()) };
+		const DWORD length{
+			static_cast<DWORD>(
+				(std::min)(message.size(), static_cast<size_t>((std::numeric_limits<DWORD>::max)()))) };
+		DWORD written{ 0 };
+		::WriteFile(::GetStdHandle(STD_ERROR_HANDLE), text, length, &written, nullptr);
+
+		char debugText[2048]{};
+		const size_t debugLength{ (std::min)(message.size(), sizeof(debugText) - 1) };
+		std::memcpy(debugText, text, debugLength);
+		debugText[debugLength] = '\0';
+		::OutputDebugStringA(debugText);
 	}
 }

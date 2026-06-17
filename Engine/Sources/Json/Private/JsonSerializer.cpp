@@ -2,22 +2,18 @@
 
 #include <ZnFileSystem/FileHandle.h>
 #include <ZnFileSystem/IFileProvider.h>
+#include <ZnCore/Misc/ThirdPartyWarnings.h>
 
-#if defined(_MSC_VER)
-#pragma warning(push)
-#pragma warning(disable: 5054)
-#endif
+ZEN_THIRD_PARTY_INCLUDES_START
 #include <rapidjson/document.h>
 #include <rapidjson/error/en.h>
 #include <rapidjson/prettywriter.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
-#if defined(_MSC_VER)
-#pragma warning(pop)
-#endif
+ZEN_THIRD_PARTY_INCLUDES_END
 
 #include <cstring>
-#include <span>
+#include <ZnCore/Containers/Span.h>
 
 namespace zen
 {
@@ -428,7 +424,7 @@ namespace zen
 			return false;
 		}
 		const bool written{
-			file->Write(std::span<const std::byte>{
+			file->Write(zen::Span<const std::byte>{
 				reinterpret_cast<const std::byte*>(json.data()),
 				json.size() }) };
 		return written && file->Flush();
@@ -450,7 +446,7 @@ namespace zen
 		String text{};
 		text.resize(static_cast<size_t>(size));
 		if (size > 0
-			&& !file->ReadExactly(std::span<std::byte>{
+			&& !file->ReadExactly(zen::Span<std::byte>{
 				reinterpret_cast<std::byte*>(text.data()),
 				text.size() }))
 		{

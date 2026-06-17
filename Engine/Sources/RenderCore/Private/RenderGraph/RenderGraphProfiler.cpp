@@ -1,4 +1,5 @@
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnRhi/Rhi.h>
 
 namespace zen
@@ -16,7 +17,7 @@ namespace zen
 		// このリングスロットに残っている範囲情報はMaxFramesInFlight前のフレームのもの。
 		// Device側で対応するタイムスタンプが読み取り可能になっている。
 		std::vector<PassRange>& completedRanges{ _ringRanges[_ringIndex] };
-		const std::span<const uint64_t> timestamps{ _device.GetCompletedTimestamps() };
+		const zen::Span<const uint64_t> timestamps{ _device.GetCompletedTimestamps() };
 
 		_latestTimings.clear();
 		for (const PassRange& range : completedRanges)

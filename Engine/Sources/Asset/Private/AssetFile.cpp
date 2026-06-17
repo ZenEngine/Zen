@@ -1,4 +1,5 @@
 #include <ZnAsset/AssetFile.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnFileSystem/FileHandle.h>
 #include <ZnFileSystem/IFileProvider.h>
 #include <cstring>
@@ -72,17 +73,17 @@ namespace zen
 		};
 		GuidToParts(header.assetGuid, fixedHeader.assetGuid);
 
-		if (!file->Write(std::span<const std::byte>{ reinterpret_cast<const std::byte*>(&fixedHeader), sizeof(fixedHeader) }))
+		if (!file->Write(zen::Span<const std::byte>{ reinterpret_cast<const std::byte*>(&fixedHeader), sizeof(fixedHeader) }))
 		{
 			return false;
 		}
 		if (!header.dependencies.empty()
-			&& !file->Write(std::span<const std::byte>{ reinterpret_cast<const std::byte*>(header.dependencies.data()), header.dependencies.size() * sizeof(Guid) }))
+			&& !file->Write(zen::Span<const std::byte>{ reinterpret_cast<const std::byte*>(header.dependencies.data()), header.dependencies.size() * sizeof(Guid) }))
 		{
 			return false;
 		}
 
-		const std::span<const std::byte> payloadData{ payload.GetData() };
+		const zen::Span<const std::byte> payloadData{ payload.GetData() };
 		if (!payloadData.empty() && !file->Write(payloadData))
 		{
 			return false;
@@ -101,7 +102,7 @@ namespace zen
 
 		// ヘッダ部分だけを読む(payloadサイズに関わらず一定コスト)。
 		FixedHeader fixedHeader{};
-		if (!file->ReadExactly(std::span<std::byte>{ reinterpret_cast<std::byte*>(&fixedHeader), sizeof(fixedHeader) })
+		if (!file->ReadExactly(zen::Span<std::byte>{ reinterpret_cast<std::byte*>(&fixedHeader), sizeof(fixedHeader) })
 			|| !ValidateFixedHeader(fixedHeader)
 			|| file->Size() < static_cast<int64_t>(fixedHeader.headerSize))
 		{
@@ -116,7 +117,7 @@ namespace zen
 		if (fixedHeader.dependencyCount > 0)
 		{
 			header.dependencies.resize(fixedHeader.dependencyCount);
-			if (!file->ReadExactly(std::span<std::byte>{ reinterpret_cast<std::byte*>(header.dependencies.data()), header.dependencies.size() * sizeof(Guid) }))
+			if (!file->ReadExactly(zen::Span<std::byte>{ reinterpret_cast<std::byte*>(header.dependencies.data()), header.dependencies.size() * sizeof(Guid) }))
 			{
 				return std::nullopt;
 			}

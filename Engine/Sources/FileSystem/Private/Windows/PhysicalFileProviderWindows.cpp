@@ -1,4 +1,5 @@
 #include "ZnFileSystem/Windows/PhysicalFileProviderWindows.h"
+#include <ZnCore/Containers/Span.h>
 #include "ZnFileSystem/FileHandle.h"
 #include <ZnCore/Strings/StringCast.h>
 #include <ZnCore/Windows/WindowsWrapper.h>
@@ -39,7 +40,7 @@ namespace zen
             return true;
         }
 
-        bool ReadExactly(std::span<std::byte> dest) override
+        bool ReadExactly(zen::Span<std::byte> dest) override
         {
             std::size_t totalRead{ 0 };
             DWORD numBytesRead;
@@ -81,7 +82,7 @@ namespace zen
             _overlapped.OffsetHigh = static_cast<DWORD>(_filePos >> 32);
         }
 
-        bool Write(std::span<const std::byte> buffer) override
+        bool Write(zen::Span<const std::byte> buffer) override
         {
             std::size_t totalWritten{ 0 };
             DWORD numBytesWritten;

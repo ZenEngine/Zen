@@ -1,4 +1,5 @@
 #include <ZnUi/UiRenderer.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnCore/Misc/Paths.h>
 #include <ZnFileSystem/IFileProvider.h>
 #include <ZnUi/Widgets/UiWindow.h>
@@ -121,14 +122,14 @@ namespace
 
 	bool g_consoleOpen{ false };
 	zen::ConsoleCommand g_cmdToggleConsole{ u8"console.toggle", u8"コンソールの表示/非表示",
-		[](std::span<const zen::StringView>) { g_consoleOpen = !g_consoleOpen; } };
+		[](zen::Span<const zen::StringView>) { g_consoleOpen = !g_consoleOpen; } };
 
 	// RenderGraph構造のダンプは常時実行せず、コンソールコマンドで要求した次フレームに1回だけ行う
 	// (描画ループ内の同期ファイルI/Oによる起動直後ヒッチを避けるため)。
 	bool g_dumpRenderGraph{ false };
 	zen::ConsoleCommand g_cmdDumpRenderGraph{ u8"rendergraph.dump",
 		u8"次フレームのRenderGraph構造を Saved/RenderGraphDump.json へ出力(Tools/RenderGraphViewerで可視化)",
-		[](std::span<const zen::StringView>) { g_dumpRenderGraph = true; } };
+		[](zen::Span<const zen::StringView>) { g_dumpRenderGraph = true; } };
 }
 
 namespace zen

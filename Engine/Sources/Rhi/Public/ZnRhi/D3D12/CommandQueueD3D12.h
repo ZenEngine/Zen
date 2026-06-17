@@ -4,7 +4,7 @@
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <Windows.h>
 #include <d3d12.h>
-#include <span>
+#include <ZnCore/Containers/Span.h>
 #include <deque>
 #include <queue>
 #include <vector>
@@ -84,7 +84,7 @@ namespace zen::rhi
 		* コンテキストはこの呼び出しの後すぐにDeviceのプールへ戻り再利用可能になります。
 		* (CommandAllocatorのみGPU完了までペイロードとして保持されます)
 		*/
-		SyncPoint Submit(std::span<CommandContextD3D12* const> contexts);
+		SyncPoint Submit(zen::Span<CommandContextD3D12* const> contexts);
 
 		/** 別キューのSyncPointをGPU側で待機します(CPUはブロックしない)。 */
 		void WaitGpu(SyncPoint syncPoint);

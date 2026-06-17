@@ -22,6 +22,8 @@ namespace Zen
             conf.AddPrivateDependency<RhiProject>(target);
             conf.AddPrivateDependency<FileSystemProject>(target);
             conf.AddPrivateDependency<GoogleTestProject>(target);
+            // JSON出力の検証は ZnJson の JsonDocument(RapidJSONを隠蔽)経由で行う。
+            conf.AddPrivateDependency<JsonProject>(target);
 
             conf.Options.Add(Sharpmake.Options.Vc.Compiler.JumboBuild.Disable);
         }

@@ -1,4 +1,5 @@
 #include <ZnMesh/MeshDescriptor.h>
+#include <ZnCore/Containers/Span.h>
 
 #include <ZnCore/AssertionMacros.h>
 
@@ -69,7 +70,7 @@ namespace zen
         }
 
         // ポリゴンの法線を Newell 法で計算 (正規化しない)
-        [[nodiscard]] Vector3f ComputePolygonNormal(std::span<const MeshPointId> faceVertexPoints, const std::vector<Vector3f>& positions) noexcept
+        [[nodiscard]] Vector3f ComputePolygonNormal(zen::Span<const MeshPointId> faceVertexPoints, const std::vector<Vector3f>& positions) noexcept
         {
             float nx = 0.0f, ny = 0.0f, nz = 0.0f;
             const size_t n = faceVertexPoints.size();
@@ -102,7 +103,7 @@ namespace zen
         // Earcut 三角化: CCW ポリゴンを前提とし、vertex 1 を起点に処理することで
         // 凸ポリゴンの出力が fan と同一になる
         void EarcutPolygon(
-            std::span<const MeshPointId> faceVertexPoints,
+            zen::Span<const MeshPointId> faceVertexPoints,
             const std::vector<Vector3f>& positions,
             uint32_t firstFaceVertexIndex,
             std::vector<MeshTriangle>& outTriangles,
@@ -265,7 +266,7 @@ namespace zen
         return polygonGroup;
     }
 
-    MeshPolygonId MeshDescriptor::AddPolygon(std::span<const MeshPointId> points, MeshPolygonGroupId polygonGroup, uint32_t smoothingGroup)
+    MeshPolygonId MeshDescriptor::AddPolygon(zen::Span<const MeshPointId> points, MeshPolygonGroupId polygonGroup, uint32_t smoothingGroup)
     {
         if (points.size() < 3)
             return MeshPolygonId::Invalid();
@@ -302,7 +303,7 @@ namespace zen
 
     MeshPolygonId MeshDescriptor::AddPolygon(std::initializer_list<MeshPointId> points, MeshPolygonGroupId polygonGroup, uint32_t smoothingGroup)
     {
-        return AddPolygon(std::span<const MeshPointId>{ points.begin(), points.size() }, polygonGroup, smoothingGroup);
+        return AddPolygon(zen::Span<const MeshPointId>{ points.begin(), points.size() }, polygonGroup, smoothingGroup);
     }
 
     MeshPolygonId MeshDescriptor::AddTriangle(MeshPointId point0, MeshPointId point1, MeshPointId point2, MeshPolygonGroupId polygonGroup, uint32_t smoothingGroup)
@@ -327,7 +328,7 @@ namespace zen
                 continue;
 
             const uint32_t firstFV = polygon.firstFaceVertex.GetValue();
-            const std::span<const MeshPointId> fvPoints{ _faceVertexPoints.data() + firstFV, polygon.faceVertexCount };
+            const zen::Span<const MeshPointId> fvPoints{ _faceVertexPoints.data() + firstFV, polygon.faceVertexCount };
             const size_t triangleCountBefore = outTriangles.size();
             EarcutPolygon(fvPoints, _pointPositions, firstFV, outTriangles, winding);
             if (outTriangles.size() != triangleCountBefore + polygon.faceVertexCount - 2)
@@ -381,16 +382,16 @@ namespace zen
         return _edges.size();
     }
 
-    std::span<const MeshEdge> MeshDescriptor::GetEdges() const
+    zen::Span<const MeshEdge> MeshDescriptor::GetEdges() const
     {
         EnsureConnectivity();
-        return std::span<const MeshEdge>{ _edges.data(), _edges.size() };
+        return zen::Span<const MeshEdge>{ _edges.data(), _edges.size() };
     }
 
-    std::span<const MeshPointConnectivity> MeshDescriptor::GetPointConnectivity() const
+    zen::Span<const MeshPointConnectivity> MeshDescriptor::GetPointConnectivity() const
     {
         EnsureConnectivity();
-        return std::span<const MeshPointConnectivity>{ _pointConnectivity.data(), _pointConnectivity.size() };
+        return zen::Span<const MeshPointConnectivity>{ _pointConnectivity.data(), _pointConnectivity.size() };
     }
 
     MeshPointId MeshDescriptor::GetFaceVertexPoint(MeshFaceVertexId faceVertex) const noexcept
@@ -425,9 +426,9 @@ namespace zen
         return MeshFaceVertexId{ polygon.firstFaceVertex.GetValue() + localFaceVertexIndex };
     }
 
-    std::span<const MeshPointId> MeshDescriptor::GetPolygonFaceVertexPoints(MeshPolygonId polygonId) const noexcept
+    zen::Span<const MeshPointId> MeshDescriptor::GetPolygonFaceVertexPoints(MeshPolygonId polygonId) const noexcept
     {
         const MeshPolygon& polygon = GetPolygon(polygonId);
-        return std::span<const MeshPointId>{ _faceVertexPoints.data() + polygon.firstFaceVertex.GetValue(), polygon.faceVertexCount };
+        return zen::Span<const MeshPointId>{ _faceVertexPoints.data() + polygon.firstFaceVertex.GetValue(), polygon.faceVertexCount };
     }
 }

@@ -1,13 +1,16 @@
 #include <ZnCore/Memory/FrameTempAllocator.h>
 
+#include <ZnCore/Hal/PlatformMisc.h>
 #include <ZnCore/Memory/Memory.h>
 #include <ZnCore/Math/MathUtility.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstdint>
 #include <limits>
 #include <new>
+#include <string_view>
 
 namespace zen
 {
@@ -41,6 +44,41 @@ namespace zen
 			return normalized;
 		}
 
+		void ReportFrameTempAllocationFailure(
+			const char* reason,
+			const size_t size,
+			const size_t alignment,
+			const size_t reservedBytes,
+			const size_t usedBytes,
+			const size_t pageCount,
+			const std::source_location location = std::source_location::current()) noexcept
+		{
+			Memory::ReportOutOfMemory(
+				reason,
+				size,
+				alignment,
+				Memory::Tag::Containers,
+				location);
+			char line[512]{};
+			const int lineLength{ std::snprintf(
+				line,
+				sizeof(line),
+				"[Memory][FrameTempAllocator] reserved=%zu, used=%zu, pages=%zu while handling %s: size=%zu, alignment=%zu\n",
+				reservedBytes,
+				usedBytes,
+				pageCount,
+				reason,
+				size,
+				alignment) };
+			if (lineLength > 0)
+			{
+				const size_t length{
+					(std::min)(static_cast<size_t>(lineLength), sizeof(line) - 1) };
+				PlatformMisc::LowLevelOutputDebugString(
+					std::u8string_view{ reinterpret_cast<const char8_t*>(line), length });
+			}
+		}
+
 		class FrameTempArena final
 		{
 		public:
@@ -65,6 +103,13 @@ namespace zen
 				alignment = NormalizeAlignment(alignment);
 				if (size > (std::numeric_limits<size_t>::max)() - alignment)
 				{
+					ReportFrameTempAllocationFailure(
+						"allocation size overflow",
+						size,
+						alignment,
+						_reservedBytes,
+						_usedBytes,
+						_pageCount);
 					std::terminate();
 				}
 
@@ -100,6 +145,13 @@ namespace zen
 				void* const pointer{ TryAllocate(*newPage, size, alignment) };
 				if (!pointer)
 				{
+					ReportFrameTempAllocationFailure(
+						"failed to allocate from a newly-created page",
+						size,
+						alignment,
+						_reservedBytes,
+						_usedBytes,
+						_pageCount);
 					std::terminate();
 				}
 				_usedBytes += size;
@@ -167,6 +219,13 @@ namespace zen
 				if (capacity > (std::numeric_limits<size_t>::max)()
 					- sizeof(FrameTempPage) - alignment)
 				{
+					ReportFrameTempAllocationFailure(
+						"page allocation size overflow",
+						capacity,
+						alignment,
+						0,
+						0,
+						0);
 					std::terminate();
 				}
 
@@ -179,6 +238,13 @@ namespace zen
 						Memory::Tag::Containers) };
 				if (!allocation)
 				{
+					ReportFrameTempAllocationFailure(
+						"backing memory allocation failed",
+						capacity,
+						alignment,
+						0,
+						0,
+						0);
 					std::terminate();
 				}
 

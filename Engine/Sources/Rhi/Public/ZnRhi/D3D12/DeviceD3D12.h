@@ -10,7 +10,7 @@
 #include <dxgi1_6.h>
 #include <deque>
 #include <memory>
-#include <span>
+#include <ZnCore/Containers/Span.h>
 #include <vector>
 
 // TracyのGPUプロファイリングコンテキスト。前方宣言のみ(TRACY_ENABLE時に実体が定義される)。
@@ -230,7 +230,7 @@ namespace zen::rhi
 		* MaxFramesInFlightフレーム前に書かれたタイムスタンプ(GPUティック)を返す。
 		* BeginFrameの後、このフレームの最初のAllocateTimestampより前に読むこと。
 		*/
-		[[nodiscard]] std::span<const uint64_t> GetCompletedTimestamps() const;
+		[[nodiscard]] zen::Span<const uint64_t> GetCompletedTimestamps() const;
 
 		/** タイムスタンプのティック→秒変換用の周波数(Hz)。書き込んだキューのものを使うこと。 */
 		[[nodiscard]] uint64_t GetTimestampFrequency(CommandQueueType queue) const { return _timestampFrequencies[static_cast<uint8_t>(queue)]; }

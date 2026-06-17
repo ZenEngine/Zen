@@ -3,7 +3,7 @@
 #include <ZnMesh/MeshElements.h>
 
 #include <initializer_list>
-#include <span>
+#include <ZnCore/Containers/Span.h>
 #include <string_view>
 #include <vector>
 
@@ -58,7 +58,7 @@ namespace zen
          * 返される polygon は連続した faceVertex 範囲を持ち、その各要素は
          * GetPolygonFaceVertexId() で参照できます。
          */
-        [[nodiscard]] MeshPolygonId AddPolygon(std::span<const MeshPointId> points, MeshPolygonGroupId polygonGroup = MeshPolygonGroupId::Invalid(), uint32_t smoothingGroup = 0);
+        [[nodiscard]] MeshPolygonId AddPolygon(zen::Span<const MeshPointId> points, MeshPolygonGroupId polygonGroup = MeshPolygonGroupId::Invalid(), uint32_t smoothingGroup = 0);
 
         /** initializer-list で指定できる AddPolygon() のオーバーロードです。 */
         [[nodiscard]] MeshPolygonId AddPolygon(std::initializer_list<MeshPointId> points, MeshPolygonGroupId polygonGroup = MeshPolygonGroupId::Invalid(), uint32_t smoothingGroup = 0);
@@ -103,18 +103,18 @@ namespace zen
         [[nodiscard]] size_t GetPolygonGroupCount() const noexcept { return _polygonGroups.size(); }
         [[nodiscard]] size_t GetTriangleCount() const noexcept;
 
-        [[nodiscard]] std::span<const Vector3f> GetPointPositions() const noexcept { return std::span<const Vector3f>{ _pointPositions.data(), _pointPositions.size() }; }
-        [[nodiscard]] std::span<Vector3f> GetPointPositions() noexcept { return std::span<Vector3f>{ _pointPositions.data(), _pointPositions.size() }; }
-        [[nodiscard]] std::span<const MeshPointId> GetFaceVertexPoints() const noexcept { return std::span<const MeshPointId>{ _faceVertexPoints.data(), _faceVertexPoints.size() }; }
-        [[nodiscard]] std::span<const MeshPolygon> GetPolygons() const noexcept { return std::span<const MeshPolygon>{ _polygons.data(), _polygons.size() }; }
+        [[nodiscard]] zen::Span<const Vector3f> GetPointPositions() const noexcept { return zen::Span<const Vector3f>{ _pointPositions.data(), _pointPositions.size() }; }
+        [[nodiscard]] zen::Span<Vector3f> GetPointPositions() noexcept { return zen::Span<Vector3f>{ _pointPositions.data(), _pointPositions.size() }; }
+        [[nodiscard]] zen::Span<const MeshPointId> GetFaceVertexPoints() const noexcept { return zen::Span<const MeshPointId>{ _faceVertexPoints.data(), _faceVertexPoints.size() }; }
+        [[nodiscard]] zen::Span<const MeshPolygon> GetPolygons() const noexcept { return zen::Span<const MeshPolygon>{ _polygons.data(), _polygons.size() }; }
 
         /** 派生エッジの一覧を返します。必要なら接続情報を再構築します。 */
-        [[nodiscard]] std::span<const MeshEdge> GetEdges() const;
+        [[nodiscard]] zen::Span<const MeshEdge> GetEdges() const;
 
-        [[nodiscard]] std::span<const MeshPolygonGroup> GetPolygonGroups() const noexcept { return std::span<const MeshPolygonGroup>{ _polygonGroups.data(), _polygonGroups.size() }; }
+        [[nodiscard]] zen::Span<const MeshPolygonGroup> GetPolygonGroups() const noexcept { return zen::Span<const MeshPolygonGroup>{ _polygonGroups.data(), _polygonGroups.size() }; }
 
         /** point ごとの派生接続情報を返します。必要なら再構築します。 */
-        [[nodiscard]] std::span<const MeshPointConnectivity> GetPointConnectivity() const;
+        [[nodiscard]] zen::Span<const MeshPointConnectivity> GetPointConnectivity() const;
 
         /** faceVertex が参照している point を返します。 */
         [[nodiscard]] MeshPointId GetFaceVertexPoint(MeshFaceVertexId faceVertex) const noexcept;
@@ -132,16 +132,16 @@ namespace zen
         [[nodiscard]] MeshFaceVertexId GetPolygonFaceVertexId(MeshPolygonId polygon, uint32_t localFaceVertexIndex) const noexcept;
 
         /** polygon が持つ faceVertex 範囲に対応する point ID の並びを返します。 */
-        [[nodiscard]] std::span<const MeshPointId> GetPolygonFaceVertexPoints(MeshPolygonId polygon) const noexcept;
+        [[nodiscard]] zen::Span<const MeshPointId> GetPolygonFaceVertexPoints(MeshPolygonId polygon) const noexcept;
 
         /** edge に接続している faceVertex の一覧を返します。 */
-        [[nodiscard]] std::span<const MeshFaceVertexId> GetEdgeFaceVertices(MeshEdgeId edge) const;
+        [[nodiscard]] zen::Span<const MeshFaceVertexId> GetEdgeFaceVertices(MeshEdgeId edge) const;
 
         /** edge に接続している polygon の一覧を返します。 */
-        [[nodiscard]] std::span<const MeshPolygonId> GetEdgePolygons(MeshEdgeId edge) const;
+        [[nodiscard]] zen::Span<const MeshPolygonId> GetEdgePolygons(MeshEdgeId edge) const;
 
         /** point に接続している faceVertex の一覧を返します。 */
-        [[nodiscard]] std::span<const MeshFaceVertexId> GetPointFaceVertices(MeshPointId point) const;
+        [[nodiscard]] zen::Span<const MeshFaceVertexId> GetPointFaceVertices(MeshPointId point) const;
 
         /** faceVertex に法線を設定します。 */
         void SetFaceVertexNormal(MeshFaceVertexId faceVertex, const Vector3f& normal);

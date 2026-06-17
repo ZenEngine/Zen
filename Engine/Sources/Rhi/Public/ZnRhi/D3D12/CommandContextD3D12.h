@@ -4,7 +4,7 @@
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <ZnCore/AssertionMacros.h>
 #include <d3d12.h>
-#include <span>
+#include <ZnCore/Containers/Span.h>
 
 using ID3D12GraphicsCommandListX = ID3D12GraphicsCommandList7;
 
@@ -121,20 +121,20 @@ namespace zen::rhi
 		// バリア
 		//------------------------------------------------------------------
 
-		void Barrier(std::span<const GlobalBarrier> barriers);
-		void Barrier(const GlobalBarrier& barrier) { Barrier(std::span{ &barrier, 1 }); }
+		void Barrier(zen::Span<const GlobalBarrier> barriers);
+		void Barrier(const GlobalBarrier& barrier) { Barrier(Span{ &barrier, 1 }); }
 		void Barrier(PipelineAccess before, PipelineAccess after) { Barrier(GlobalBarrier{ before, after }); }
 
 		/** レイアウト遷移を伴うテクスチャバリア。beforeがUndefinedなら内容は破棄される。 */
-		void TextureLayoutBarrier(std::span<const TextureBarrier> barriers);
-		void TextureLayoutBarrier(const TextureBarrier& barrier) { TextureLayoutBarrier(std::span{ &barrier, 1 }); }
+		void TextureLayoutBarrier(zen::Span<const TextureBarrier> barriers);
+		void TextureLayoutBarrier(const TextureBarrier& barrier) { TextureLayoutBarrier(Span{ &barrier, 1 }); }
 
 		/**
 		* Split Barrier。Beginを遷移元の直後、Endを遷移先の直前に置くことで、
 		* 間のパスとバリアの完了を重ねられる。Begin/Endは同一キューで、同じ内容のバリアを渡すこと。
 		*/
-		void TextureLayoutBarrierBegin(std::span<const TextureBarrier> barriers);
-		void TextureLayoutBarrierEnd(std::span<const TextureBarrier> barriers);
+		void TextureLayoutBarrierBegin(zen::Span<const TextureBarrier> barriers);
+		void TextureLayoutBarrierEnd(zen::Span<const TextureBarrier> barriers);
 
 		//------------------------------------------------------------------
 		// コピー

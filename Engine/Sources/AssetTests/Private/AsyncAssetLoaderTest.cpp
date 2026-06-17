@@ -1,9 +1,11 @@
 #include <ZnCore/Misc/Path.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnCore/Misc/Paths.h>
-#include <ZnCore/Tasks/TaskSystem.h>
+#include <ZnCore/Tasks/ThreadPool.h>
 #include <ZnAsset/AsyncAssetLoader.h>
 #include <ZnFileSystem/FileHandle.h>
 #include <ZnFileSystem/IFileProvider.h>
+#include <ZnIo/IoService.h>
 
 #include <gtest/gtest.h>
 
@@ -39,7 +41,7 @@ namespace
 		std::unique_ptr<zen::IFileHandle> file{ zen::IFileProvider::GetPhysicalProvider().OpenWrite(path) };
 		ASSERT_TRUE(file);
 		const size_t byteCount{ std::strlen(bytes) };
-		ASSERT_TRUE(file->Write(std::span<const std::byte>{ reinterpret_cast<const std::byte*>(bytes), byteCount }));
+		ASSERT_TRUE(file->Write(zen::Span<const std::byte>{ reinterpret_cast<const std::byte*>(bytes), byteCount }));
 		ASSERT_TRUE(file->Flush());
 	}
 
@@ -58,8 +60,9 @@ namespace
 		const zen::Path path{ MakeTestPath(u8"whole.bin") };
 		WriteTestFile(path, "abcdefgh");
 
-		zen::TaskSystem tasks{ zen::TaskSystemDesc{ .workerCount = 1, .debugName = u8"AsyncAssetLoaderTest" } };
-		zen::AsyncAssetLoader loader{ zen::AsyncAssetLoaderDesc{ .tasks = &tasks } };
+		zen::ThreadPool workers{ zen::ThreadPoolDesc{ .workerCount = 1, .debugName = u8"AsyncAssetLoaderTest" } };
+		zen::IoService io{ zen::IoServiceDesc{ .ioWorkerPool = &workers } };
+		zen::AsyncAssetLoader loader{ zen::AsyncAssetLoaderDesc{ .io = &io } };
 
 		zen::AsyncReadHandle handle{ loader.LoadFileAsync(path, zen::AssetStreamPriority::Normal, u8"WholeFile") };
 		handle.Wait();
@@ -78,8 +81,9 @@ namespace
 		const zen::Path path{ MakeTestPath(u8"chunk.bin") };
 		WriteTestFile(path, "0123456789");
 
-		zen::TaskSystem tasks{ zen::TaskSystemDesc{ .workerCount = 1, .debugName = u8"AsyncAssetLoaderTest" } };
-		zen::AsyncAssetLoader loader{ zen::AsyncAssetLoaderDesc{ .tasks = &tasks } };
+		zen::ThreadPool workers{ zen::ThreadPoolDesc{ .workerCount = 1, .debugName = u8"AsyncAssetLoaderTest" } };
+		zen::IoService io{ zen::IoServiceDesc{ .ioWorkerPool = &workers } };
+		zen::AsyncAssetLoader loader{ zen::AsyncAssetLoaderDesc{ .io = &io } };
 
 		zen::AssetStreamChunkRequest request{};
 		request.path = path;
@@ -104,8 +108,9 @@ namespace
 		const zen::Path path{ MakeTestPath(u8"out_of_range.bin") };
 		WriteTestFile(path, "abc");
 
-		zen::TaskSystem tasks{ zen::TaskSystemDesc{ .workerCount = 1, .debugName = u8"AsyncAssetLoaderTest" } };
-		zen::AsyncAssetLoader loader{ zen::AsyncAssetLoaderDesc{ .tasks = &tasks } };
+		zen::ThreadPool workers{ zen::ThreadPoolDesc{ .workerCount = 1, .debugName = u8"AsyncAssetLoaderTest" } };
+		zen::IoService io{ zen::IoServiceDesc{ .ioWorkerPool = &workers } };
+		zen::AsyncAssetLoader loader{ zen::AsyncAssetLoaderDesc{ .io = &io } };
 
 		zen::AssetStreamChunkRequest request{};
 		request.path = path;
@@ -126,8 +131,9 @@ namespace
 		const zen::Path path{ MakeTestPath(u8"await.bin") };
 		WriteTestFile(path, "awaited");
 
-		zen::TaskSystem tasks{ zen::TaskSystemDesc{ .workerCount = 1, .debugName = u8"AsyncAssetLoaderTest" } };
-		zen::AsyncAssetLoader loader{ zen::AsyncAssetLoaderDesc{ .tasks = &tasks } };
+		zen::ThreadPool workers{ zen::ThreadPoolDesc{ .workerCount = 1, .debugName = u8"AsyncAssetLoaderTest" } };
+		zen::IoService io{ zen::IoServiceDesc{ .ioWorkerPool = &workers } };
+		zen::AsyncAssetLoader loader{ zen::AsyncAssetLoaderDesc{ .io = &io } };
 
 		std::atomic<bool> completed{ false };
 		std::vector<std::byte> data{};

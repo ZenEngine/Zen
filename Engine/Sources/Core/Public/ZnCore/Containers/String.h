@@ -244,6 +244,16 @@ namespace zen
 			return TString{ ToView().SubStr(position, count) };
 		}
 
+		[[nodiscard]] TString ToLower() const
+		{
+			TString result{ *this };
+			for (CharType& ch : result)
+			{
+				ch = ToLowerAscii(ch);
+			}
+			return result;
+		}
+
 		//--- 検索 / 比較(ビューへ委譲)
 
 		[[nodiscard]] ViewType ToView() const noexcept { return ViewType{ GetData(), _size }; }
@@ -251,7 +261,9 @@ namespace zen
 
 		[[nodiscard]] int Compare(ViewType other) const noexcept { return ToView().Compare(other); }
 		[[nodiscard]] bool Equals(ViewType other) const noexcept { return ToView().Equals(other); }
+		[[nodiscard]] bool EqualsIgnoreCase(ViewType other) const noexcept { return ToView().EqualsIgnoreCase(other); }
 		[[nodiscard]] bool StartsWith(ViewType prefix) const noexcept { return ToView().StartsWith(prefix); }
+		[[nodiscard]] bool StartsWithIgnoreCase(ViewType prefix) const noexcept { return ToView().StartsWithIgnoreCase(prefix); }
 		[[nodiscard]] bool EndsWith(ViewType suffix) const noexcept { return ToView().EndsWith(suffix); }
 		[[nodiscard]] bool Contains(ViewType substr) const noexcept { return ToView().Contains(substr); }
 		[[nodiscard]] size_type Find(ViewType needle, size_type startPos = 0) const noexcept
@@ -349,6 +361,13 @@ namespace zen
 		}
 
 	private:
+		[[nodiscard]] static constexpr CharType ToLowerAscii(CharType ch) noexcept
+		{
+			return (ch >= static_cast<CharType>('A') && ch <= static_cast<CharType>('Z'))
+				? static_cast<CharType>(ch + (static_cast<CharType>('a') - static_cast<CharType>('A')))
+				: ch;
+		}
+
 		[[nodiscard]] static const CharType* EmptyTerminator() noexcept
 		{
 			static const CharType terminator{};

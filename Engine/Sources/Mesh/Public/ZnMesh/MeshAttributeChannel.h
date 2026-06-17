@@ -5,7 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <span>
+#include <ZnCore/Containers/Span.h>
 #include <vector>
 
 namespace zen
@@ -131,15 +131,15 @@ namespace zen
         }
 
         /** dense な値ストレージを返します。未設定要素にはデフォルト値が入っています。 */
-        [[nodiscard]] std::span<const T> Values() const noexcept
+        [[nodiscard]] zen::Span<const T> Values() const noexcept
         {
-            return std::span<const T>{ _values.data(), _values.size() };
+            return zen::Span<const T>{ _values.data(), _values.size() };
         }
 
         /** 設定済みかどうかの mask を返します。0 以外なら値が設定済みです。 */
-        [[nodiscard]] std::span<const uint8_t> WrittenMask() const noexcept
+        [[nodiscard]] zen::Span<const uint8_t> WrittenMask() const noexcept
         {
-            return std::span<const uint8_t>{ _written.data(), _written.size() };
+            return zen::Span<const uint8_t>{ _written.data(), _written.size() };
         }
 
     private:

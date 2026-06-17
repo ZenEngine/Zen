@@ -50,4 +50,18 @@ namespace
 		EXPECT_EQ(value.FindLastOf('t'), 15u);
 		EXPECT_EQ(value.FindLastOf('z'), AnsiStringView::npos);
 	}
+
+	TEST(StringViewTest, IgnoreCaseHelpersUseAsciiFolding)
+	{
+		const AnsiStringView value{ "Stats.GPU" };
+
+		EXPECT_TRUE(value.EqualsIgnoreCase("stats.gpu"));
+		EXPECT_TRUE(value.StartsWithIgnoreCase("STATS"));
+		EXPECT_FALSE(value.EqualsIgnoreCase("stats.cpu"));
+		EXPECT_FALSE(value.StartsWithIgnoreCase("statx"));
+		EXPECT_FALSE(value.StartsWithIgnoreCase("stats.gpu.extra"));
+
+		const zen::Utf8StringView utf8{ u8"Åbc" };
+		EXPECT_FALSE(utf8.EqualsIgnoreCase(u8"åbc"));
+	}
 }

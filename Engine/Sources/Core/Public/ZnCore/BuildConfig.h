@@ -1,7 +1,8 @@
 #pragma once
 
 #ifndef ZEN_ENABLE_ASSERT
-	#if ZEN_BUILD_DEBUG || ZEN_BUILD_PROFILE
+	// Asan は最適化ありだが、メモリエラー検出が目的なので assert も有効にする(より多くの不正を捕捉)。
+	#if ZEN_BUILD_DEBUG || ZEN_BUILD_PROFILE || ZEN_BUILD_ASAN
 		#define ZEN_ENABLE_ASSERT 1
 	#else
 		#define ZEN_ENABLE_ASSERT 0

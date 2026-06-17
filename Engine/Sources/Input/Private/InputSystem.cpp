@@ -1,4 +1,5 @@
 #include <ZnInput/InputSystem.h>
+#include <ZnCore/Containers/Span.h>
 
 #include <algorithm>
 #include <cmath>
@@ -315,11 +316,11 @@ namespace zen::input
 	InputTriggerEvent InputSystem::EvaluateTrigger(
 		const RuntimeAction& action,
 		const InputActionValue value,
-		const std::span<const InputTriggerDesc> triggers) noexcept
+		const zen::Span<const InputTriggerDesc> triggers) noexcept
 	{
 		const InputTriggerDesc defaultTrigger{};
-		const std::span<const InputTriggerDesc> effectiveTriggers =
-			triggers.empty() ? std::span<const InputTriggerDesc>{ &defaultTrigger, 1 } : triggers;
+		const zen::Span<const InputTriggerDesc> effectiveTriggers =
+			triggers.empty() ? zen::Span<const InputTriggerDesc>{ &defaultTrigger, 1 } : triggers;
 
 		for (const InputTriggerDesc& trigger : effectiveTriggers)
 		{

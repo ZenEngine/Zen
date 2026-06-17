@@ -2,11 +2,15 @@
 
 #include "MemoryBackend.h"
 
+#include <ZnCore/Hal/PlatformMisc.h>
+
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <string_view>
 
 namespace zen::Memory
 {
@@ -72,6 +76,8 @@ namespace zen::Memory
 		std::atomic<uint64_t> GAllocatedBytes{ 0 };
 		std::atomic<uint64_t> GNextAllocationId{ 1 };
 		std::atomic<const TraceHooks*> GTraceHooks{ nullptr };
+		std::atomic<OutOfMemoryHandler> GOutOfMemoryHandler{ nullptr };
+		std::atomic<void*> GOutOfMemoryContext{ nullptr };
 
 		[[nodiscard]] size_t NormalizeAlignment(size_t alignment) noexcept
 		{
@@ -141,6 +147,7 @@ namespace zen::Memory
 		alignment = NormalizeAlignment(alignment);
 		if (size > (std::numeric_limits<size_t>::max)() - sizeof(AllocationHeader) - alignment)
 		{
+			ReportOutOfMemory("allocation size overflow", size, alignment, tag, location);
 			return nullptr;
 		}
 
@@ -148,6 +155,7 @@ namespace zen::Memory
 		void* const backendPointer{ Backend::Allocate(backendSize) };
 		if (!backendPointer)
 		{
+			ReportOutOfMemory("backend allocator returned null", size, alignment, tag, location);
 			return nullptr;
 		}
 
@@ -305,5 +313,55 @@ namespace zen::Memory
 	void SetTraceHooks(const TraceHooks* hooks) noexcept
 	{
 		GTraceHooks.store(hooks, std::memory_order_release);
+	}
+
+	void SetOutOfMemoryHandler(const OutOfMemoryHandler handler, void* context) noexcept
+	{
+		GOutOfMemoryContext.store(context, std::memory_order_release);
+		GOutOfMemoryHandler.store(handler, std::memory_order_release);
+	}
+
+	void ReportOutOfMemory(
+		const char* reason,
+		const size_t size,
+		const size_t alignment,
+		const Tag tag,
+		const std::source_location location) noexcept
+	{
+		const OutOfMemoryInfo info{
+			.reason = reason,
+			.size = size,
+			.alignment = alignment,
+			.tag = tag,
+			.file = location.file_name(),
+			.function = location.function_name(),
+			.line = location.line(),
+		};
+
+		if (const OutOfMemoryHandler handler{
+			GOutOfMemoryHandler.load(std::memory_order_acquire) })
+		{
+			handler(info, GOutOfMemoryContext.load(std::memory_order_acquire));
+		}
+
+		char line[1024]{};
+		const int lineLength{ std::snprintf(
+			line,
+			sizeof(line),
+			"[Memory][OutOfMemory] %s: size=%zu, alignment=%zu, tag=%u at %s(%u) in %s\n",
+			info.reason ? info.reason : "<unknown>",
+			info.size,
+			info.alignment,
+			static_cast<unsigned int>(info.tag),
+			info.file ? info.file : "<unknown>",
+			info.line,
+			info.function ? info.function : "<unknown>") };
+		if (lineLength > 0)
+		{
+			const size_t length{
+				(std::min)(static_cast<size_t>(lineLength), sizeof(line) - 1) };
+			PlatformMisc::LowLevelOutputDebugString(
+				std::u8string_view{ reinterpret_cast<const char8_t*>(line), length });
+		}
 	}
 }

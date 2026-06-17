@@ -19,6 +19,7 @@ namespace Zen
             conf.AddPrivateDependency<AssetProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);
             conf.AddPrivateDependency<FileSystemProject>(target);
+            conf.AddPrivateDependency<IoProject>(target);
             conf.AddPrivateDependency<GoogleTestProject>(target);
             conf.Options.Add(Sharpmake.Options.Vc.Compiler.JumboBuild.Disable);
         }

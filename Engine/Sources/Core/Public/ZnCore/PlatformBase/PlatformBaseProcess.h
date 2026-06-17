@@ -3,7 +3,7 @@
 #include <ZnCore/Hal/Platform.h>
 #include <ZnCore/Duration.h>
 
-#if ZEN_CPU_ARCH_X64
+#if ZEN_TARGET_CPU_ARCH_X64
 	#include <xmmintrin.h>
 #endif
 

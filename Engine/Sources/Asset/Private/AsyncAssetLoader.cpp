@@ -1,8 +1,9 @@
 #include <ZnAsset/AsyncAssetLoader.h>
+#include <ZnCore/Containers/Span.h>
 
-#include <ZnCore/Tasks/TaskSystem.h>
 #include <ZnFileSystem/FileHandle.h>
 #include <ZnFileSystem/IFileProvider.h>
+#include <ZnIo/IoService.h>
 
 #include <algorithm>
 #include <condition_variable>
@@ -40,15 +41,6 @@ namespace zen
 
 	namespace
 	{
-		[[nodiscard]] String MakeDefaultDebugName(const AssetStreamChunkRequest& request)
-		{
-			if (!request.debugName.IsEmpty())
-			{
-				return request.debugName;
-			}
-			return request.path;
-		}
-
 		[[nodiscard]] AsyncReadResult MakeFailure(AssetStreamChunkRequest request, StringView error)
 		{
 			AsyncReadResult result{};
@@ -58,58 +50,70 @@ namespace zen
 			return result;
 		}
 
-		[[nodiscard]] AsyncReadResult ReadChunk(IFileProvider& files, AssetStreamChunkRequest request)
+		[[nodiscard]] DirectStorageCapabilities ToDirectStorageCapabilities(const IoCapabilities& capabilities)
+		{
+			DirectStorageCapabilities result{};
+			result.backendCompiledIn = capabilities.supportsDirectStorage;
+			result.runtimeAvailable = capabilities.supportsDirectStorage;
+			result.factoryAvailable = capabilities.supportsDirectStorage;
+			result.gpuDecompressionAvailable = capabilities.supportsGpuDecompression;
+			result.status = capabilities.supportsDirectStorage
+				? DirectStorageSupportStatus::Available
+				: DirectStorageSupportStatus::Unavailable;
+			result.reason = capabilities.supportsDirectStorage
+				? String{ u8"DirectStorage backend is available through IoService." }
+				: String{ u8"IoService is using the worker-thread FileSystem backend." };
+			return result;
+		}
+
+		[[nodiscard]] bool ResolveReadSize(
+			IFileProvider& files,
+			const AssetStreamChunkRequest& request,
+			uint64_t& outBytesToRead,
+			String& outError)
 		{
 			if (request.path.IsEmpty())
 			{
-				return MakeFailure(std::move(request), u8"Async read path is empty.");
+				outError = u8"Async read path is empty.";
+				return false;
 			}
 
 			std::unique_ptr<IFileHandle> file{ files.OpenRead(request.path) };
 			if (!file)
 			{
-				return MakeFailure(std::move(request), u8"Failed to open file for async read.");
+				outError = u8"Failed to open file for async read.";
+				return false;
 			}
 
 			const int64_t signedFileSize{ file->Size() };
 			if (signedFileSize < 0)
 			{
-				return MakeFailure(std::move(request), u8"Failed to query file size for async read.");
+				outError = u8"Failed to query file size for async read.";
+				return false;
 			}
 
 			const uint64_t fileSize{ static_cast<uint64_t>(signedFileSize) };
 			if (request.offset > fileSize)
 			{
-				return MakeFailure(std::move(request), u8"Async read offset is past the end of the file.");
+				outError = u8"Async read offset is past the end of the file.";
+				return false;
 			}
 
 			const uint64_t availableSize{ fileSize - request.offset };
 			const uint64_t bytesToRead{ request.size == kReadToEnd ? availableSize : request.size };
 			if (bytesToRead > availableSize)
 			{
-				return MakeFailure(std::move(request), u8"Async read range is past the end of the file.");
+				outError = u8"Async read range is past the end of the file.";
+				return false;
 			}
 			if (bytesToRead > static_cast<uint64_t>((std::numeric_limits<size_t>::max)()))
 			{
-				return MakeFailure(std::move(request), u8"Async read range is too large for this platform.");
+				outError = u8"Async read range is too large for this platform.";
+				return false;
 			}
 
-			if (!file->Seek(static_cast<int64_t>(request.offset)))
-			{
-				return MakeFailure(std::move(request), u8"Failed to seek before async read.");
-			}
-
-			std::vector<std::byte> data(static_cast<size_t>(bytesToRead));
-			if (!data.empty() && !file->ReadExactly(std::span<std::byte>{ data.data(), data.size() }))
-			{
-				return MakeFailure(std::move(request), u8"Failed to read requested async range.");
-			}
-
-			AsyncReadResult result{};
-			result.success = true;
-			result.request = std::move(request);
-			result.data = std::move(data);
-			return result;
+			outBytesToRead = bytesToRead;
+			return true;
 		}
 	}
 
@@ -192,9 +196,9 @@ namespace zen
 		return Awaiter{ .handle = this };
 	}
 
-	SystemAsyncStorageBackend::SystemAsyncStorageBackend(IFileProvider& files, TaskSystem& tasks) noexcept
-		: _files{ &files }
-		, _tasks{ &tasks }
+	SystemAsyncStorageBackend::SystemAsyncStorageBackend(IoService& io, IFileProvider& files) noexcept
+		: _io{ &io }
+		, _files{ &files }
 	{
 	}
 
@@ -205,7 +209,7 @@ namespace zen
 
 	DirectStorageCapabilities SystemAsyncStorageBackend::GetDirectStorageCapabilities() const
 	{
-		return QueryDirectStorageCapabilities();
+		return ToDirectStorageCapabilities(_io->GetCapabilities());
 	}
 
 	AsyncReadHandle SystemAsyncStorageBackend::Read(const AssetStreamChunkRequest& request)
@@ -214,11 +218,48 @@ namespace zen
 		AsyncReadHandle handle{ state };
 
 		AssetStreamChunkRequest requestCopy{ request };
-		const String debugName{ MakeDefaultDebugName(requestCopy) };
-		[[maybe_unused]] TaskHandle taskHandle{ _tasks->Launch(debugName, [files = _files, request = std::move(requestCopy), state = std::move(state)]() mutable
+		uint64_t bytesToRead{};
+		String error{};
+		if (!ResolveReadSize(*_files, requestCopy, bytesToRead, error))
+		{
+			state->Complete(MakeFailure(std::move(requestCopy), error));
+			return handle;
+		}
+
+		std::shared_ptr<AsyncReadResult> pendingResult{ std::make_shared<AsyncReadResult>() };
+		pendingResult->request = requestCopy;
+		pendingResult->data.resize(static_cast<size_t>(bytesToRead));
+		if (bytesToRead == 0)
+		{
+			pendingResult->success = true;
+			state->Complete(std::move(*pendingResult));
+			return handle;
+		}
+
+		const IoRequestHandle ioHandle{ _io->Read(IoRequest{
+			.source = IoSource{
+				.path = requestCopy.path,
+				.offset = requestCopy.offset,
+				.sizeInBytes = bytesToRead },
+			.destination = IoDestination{
+				.cpuAddress = pendingResult->data.data(),
+				.sizeInBytes = pendingResult->data.size() } }) };
+		ioHandle.OnCompleted([state, pendingResult, bytesToRead](const IoResult& ioResult) mutable
 			{
-				state->Complete(ReadChunk(*files, std::move(request)));
-			}) };
+				if (!ioResult.Succeeded())
+				{
+					state->Complete(MakeFailure(std::move(pendingResult->request), u8"Failed to read requested async range through IoService."));
+					return;
+				}
+				if (ioResult.bytesRead != bytesToRead)
+				{
+					state->Complete(MakeFailure(std::move(pendingResult->request), u8"IoService completed with an unexpected byte count."));
+					return;
+				}
+
+				pendingResult->success = true;
+				state->Complete(std::move(*pendingResult));
+			});
 
 		return handle;
 	}
@@ -232,7 +273,10 @@ namespace zen
 		}
 
 		IFileProvider* files{ desc.files ? desc.files : &IFileProvider::GetPhysicalProvider() };
-		_backend = CreateDefaultAsyncStorageBackend(*files, *desc.tasks);
+		if (desc.io)
+		{
+			_backend = CreateDefaultAsyncStorageBackend(*desc.io, *files);
+		}
 	}
 
 	AsyncAssetLoader::~AsyncAssetLoader() = default;
@@ -259,11 +303,17 @@ namespace zen
 
 	AsyncReadHandle AsyncAssetLoader::LoadChunkAsync(const AssetStreamChunkRequest& request)
 	{
+		if (!_backend)
+		{
+			std::shared_ptr<AsyncReadHandle::State> state{ std::make_shared<AsyncReadHandle::State>() };
+			state->Complete(MakeFailure(request, u8"AsyncAssetLoader requires an IoService or custom backend."));
+			return AsyncReadHandle{ std::move(state) };
+		}
 		return _backend->Read(request);
 	}
 
-	std::unique_ptr<IAsyncStorageBackend> CreateDefaultAsyncStorageBackend(IFileProvider& files, TaskSystem& tasks)
+	std::unique_ptr<IAsyncStorageBackend> CreateDefaultAsyncStorageBackend(IoService& io, IFileProvider& files)
 	{
-		return std::make_unique<SystemAsyncStorageBackend>(files, tasks);
+		return std::make_unique<SystemAsyncStorageBackend>(io, files);
 	}
 }

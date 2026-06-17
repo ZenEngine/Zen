@@ -213,12 +213,33 @@ namespace zen
 				&& (_size == 0 || TraitsType::compare(_data, other._data, _size) == 0);
 		}
 
+		[[nodiscard]] constexpr bool EqualsIgnoreCase(TStringView other) const noexcept
+		{
+			if (_size != other._size)
+			{
+				return false;
+			}
+			for (size_type i{ 0 }; i < _size; ++i)
+			{
+				if (!TraitsType::eq(ToLowerAscii(_data[i]), ToLowerAscii(other._data[i])))
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+
 		//--- 検索
 
 		[[nodiscard]] constexpr bool StartsWith(TStringView prefix) const noexcept
 		{
 			return _size >= prefix._size
 				&& (prefix._size == 0 || TraitsType::compare(_data, prefix._data, prefix._size) == 0);
+		}
+
+		[[nodiscard]] constexpr bool StartsWithIgnoreCase(TStringView prefix) const noexcept
+		{
+			return _size >= prefix._size && Left(prefix._size).EqualsIgnoreCase(prefix);
 		}
 
 		[[nodiscard]] constexpr bool StartsWith(CharType ch) const noexcept
@@ -357,6 +378,13 @@ namespace zen
 		}
 
 	private:
+		[[nodiscard]] static constexpr CharType ToLowerAscii(CharType ch) noexcept
+		{
+			return (ch >= static_cast<CharType>('A') && ch <= static_cast<CharType>('Z'))
+				? static_cast<CharType>(ch + (static_cast<CharType>('a') - static_cast<CharType>('A')))
+				: ch;
+		}
+
 		const CharType* _data{ nullptr };
 		size_type _size{ 0 };
 	};

@@ -8,6 +8,10 @@
 #include "D3D12/DeviceD3D12.h"
 #include "D3D12/CommandContextD3D12.h"
 #include "D3D12/SwapChainD3D12.h"
+#elif defined(ZEN_RHI_NULL)
+#include "Null/DeviceNull.h"
+#include "Null/CommandContextNull.h"
+#include "Null/SwapChainNull.h"
 #endif
 
 #include <memory>

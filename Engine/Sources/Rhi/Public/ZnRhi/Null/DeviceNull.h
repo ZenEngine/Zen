@@ -1,0 +1,168 @@
+#pragma once
+#include <ZnRhi/RhiApi.h>
+#include <ZnRhi/RhiTypes.h>
+#include <ZnRhi/HandlePool.h>
+#include <ZnRhi/Null/CommandQueueNull.h>
+#include <cstdint>
+#include <memory>
+#include <ZnCore/Containers/Span.h>
+#include <vector>
+
+namespace zen::rhi
+{
+	class CommandContextNull;
+	class SwapChainNull;
+
+	/**
+	* Null RHI のデバイス。GPU を一切触らないダミー実装。
+	*
+	* D3D12 バックエンドと同じ公開サーフェスを no-op で再現し、ヘッドレス(GPU 無し)環境で
+	* エンジン全体の build/link/起動を成立させるためのもの(Linux クロスや CI 用)。
+	*
+	* 「クラッシュさせない」ための最小限の実体だけ持つ:
+	*  - リソースはハンドルプールにスロットだけ確保し、Desc を保持する(GetTextureDesc 等が有効値を返す)。
+	*  - Upload/Readback バッファと AllocateTransient は実 CPU メモリを返す(呼び出し側の memcpy が安全)。
+	* それ以外(コマンド記録・同期・タイムスタンプ)は値だけ返す no-op。
+	*/
+	class ZNRHI_API DeviceNull final
+	{
+	public:
+		DeviceNull();
+		~DeviceNull();
+
+		DeviceNull(const DeviceNull&) = delete;
+		DeviceNull& operator=(const DeviceNull&) = delete;
+
+		ResultCode Init(const DeviceDesc& desc);
+
+		//------------------------------------------------------------------
+		// フレームライフサイクル
+		//------------------------------------------------------------------
+
+		void BeginFrame();
+		void EndFrame() {}
+
+		//------------------------------------------------------------------
+		// リソース
+		//------------------------------------------------------------------
+
+		[[nodiscard]] TextureHandle CreateTexture(const TextureCreateDesc& desc);
+		[[nodiscard]] TextureHandle CreateTexture(const TextureCreateDesc& desc, HeapHandle heap, uint64_t offsetInBytes);
+		void DestroyTexture(TextureHandle handle);
+
+		[[nodiscard]] HeapHandle CreateHeap(uint64_t sizeInBytes, const char8_t* debugName = nullptr);
+		void DestroyHeap(HeapHandle handle);
+
+		[[nodiscard]] MemoryRequirements GetTextureMemoryRequirements(const TextureDesc& desc) const;
+
+		[[nodiscard]] BufferHandle CreateBuffer(const BufferDesc& desc);
+		void DestroyBuffer(BufferHandle handle);
+
+		[[nodiscard]] PipelineHandle CreateGraphicsPipeline(const GraphicsPipelineDesc& desc);
+		[[nodiscard]] PipelineHandle CreateComputePipeline(const ComputePipelineDesc& desc);
+		void DestroyPipeline(PipelineHandle handle);
+
+		[[nodiscard]] const TextureDesc& GetTextureDesc(TextureHandle handle) const { return _textures.Get(handle).desc; }
+		[[nodiscard]] const BufferDesc& GetBufferDesc(BufferHandle handle) const { return _buffers.Get(handle).desc; }
+
+		[[nodiscard]] uint32_t GetSrvIndex(TextureHandle handle) const { return _textures.Get(handle).srvIndex; }
+		[[nodiscard]] uint32_t GetUavIndex(TextureHandle handle, uint32_t /*mipLevel*/ = 0) const { return _textures.Get(handle).uavIndex; }
+		[[nodiscard]] uint32_t GetSrvIndex(BufferHandle handle) const { return _buffers.Get(handle).srvIndex; }
+		[[nodiscard]] uint32_t GetUavIndex(BufferHandle handle) const { return _buffers.Get(handle).uavIndex; }
+
+		[[nodiscard]] GpuVA GetGpuAddress(BufferHandle handle) const { return _buffers.Get(handle).gpuAddress; }
+		[[nodiscard]] void* GetMappedAddress(BufferHandle handle) const { return _buffers.Get(handle).mappedAddress; }
+
+		[[nodiscard]] TextureUploadLayout GetTextureUploadLayout(TextureHandle handle, uint32_t mipLevel) const;
+
+		[[nodiscard]] TransientAllocation AllocateTransient(uint64_t sizeInBytes, uint64_t alignment = 256);
+
+		//------------------------------------------------------------------
+		// コマンド
+		//------------------------------------------------------------------
+
+		[[nodiscard]] CommandContextNull* AcquireContext(CommandQueueType queueType);
+		void ReturnContext(CommandContextNull* context);
+
+		[[nodiscard]] CommandQueueNull& GetQueue(CommandQueueType queueType) { return *_queues[static_cast<uint8_t>(queueType)]; }
+
+		//------------------------------------------------------------------
+		// 同期(GPU が無いので常に完了済み扱い)
+		//------------------------------------------------------------------
+
+		[[nodiscard]] bool IsComplete(SyncPoint) { return true; }
+		void WaitCpu(SyncPoint) {}
+		void WaitIdle() {}
+		void CheckDeviceRemoved() {}
+
+		//------------------------------------------------------------------
+		// GPU タイムスタンプ(常に空)
+		//------------------------------------------------------------------
+
+		[[nodiscard]] uint32_t AllocateTimestamp() { return 0; }
+		void ResolveTimestamps(CommandContextNull&) {}
+		[[nodiscard]] zen::Span<const uint64_t> GetCompletedTimestamps() const { return {}; }
+		[[nodiscard]] uint64_t GetTimestampFrequency(CommandQueueType) const { return 1; }
+
+		//------------------------------------------------------------------
+		// スワップチェーン
+		//------------------------------------------------------------------
+
+		[[nodiscard]] std::unique_ptr<SwapChainNull> CreateSwapChain(const SwapChainDesc& desc);
+
+		//------------------------------------------------------------------
+		// 内部用
+		//------------------------------------------------------------------
+
+		[[nodiscard]] GpuProfilerBackend GetGpuProfilerBackend() const noexcept { return _gpuProfilerBackend; }
+
+		/** スワップチェーンのバックバッファをテクスチャプールに登録する(SwapChainNull 用)。 */
+		[[nodiscard]] TextureHandle RegisterBackBuffer(const TextureDesc& desc);
+
+	private:
+		struct TextureSlotNull final
+		{
+			TextureDesc desc{};
+			uint32_t srvIndex{ InvalidBindlessIndex };
+			uint32_t uavIndex{ InvalidBindlessIndex };
+		};
+
+		struct BufferSlotNull final
+		{
+			BufferDesc desc{};
+			GpuVA gpuAddress{ 0 };
+			uint32_t srvIndex{ InvalidBindlessIndex };
+			uint32_t uavIndex{ InvalidBindlessIndex };
+			void* mappedAddress{ nullptr }; // Upload/Readback のとき実 CPU メモリ(所有)。
+		};
+
+		struct PipelineSlotNull final
+		{
+			bool isCompute{ false };
+		};
+
+		struct HeapSlotNull final
+		{
+			uint64_t sizeInBytes{ 0 };
+		};
+
+		THandlePool<TextureSlotNull, TextureHandle> _textures{};
+		THandlePool<BufferSlotNull, BufferHandle> _buffers{};
+		THandlePool<PipelineSlotNull, PipelineHandle> _pipelines{};
+		THandlePool<HeapSlotNull, HeapHandle> _heaps{};
+
+		std::unique_ptr<CommandQueueNull> _queues[static_cast<uint8_t>(CommandQueueType::Count)];
+
+		std::vector<std::unique_ptr<CommandContextNull>> _allContexts{};
+		std::vector<CommandContextNull*> _availableContexts[static_cast<uint8_t>(CommandQueueType::Count)];
+
+		// AllocateTransient が返した実メモリ。フレームリングで遅延解放する(返したポインタは当該フレーム中有効)。
+		std::vector<void*> _transientAllocations[MaxFramesInFlight];
+		uint32_t _frameRingIndex{ 0 };
+		uint64_t _nextDummyGpuAddress{ 0x1'0000 };
+
+		GpuProfilerBackend _gpuProfilerBackend{ GpuProfilerBackend::None };
+
+		void FreeTransientRing(uint32_t ringIndex);
+	};
+}

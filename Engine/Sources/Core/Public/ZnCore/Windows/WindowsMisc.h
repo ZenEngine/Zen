@@ -16,6 +16,7 @@ namespace zen
 
 		/** UTF-8メッセージをデバッガ出力へ送る(OutputDebugStringW)。非Windowsでは何もしない。 */
 		static void LogToDebugger(std::u8string_view utf8Message) noexcept;
+		static void LowLevelOutputDebugString(std::u8string_view message) noexcept;
 	};
 
 	using PlatformMisc = WindowsMisc;

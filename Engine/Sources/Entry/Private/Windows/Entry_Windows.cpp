@@ -1,4 +1,5 @@
 #include "../Launcher.h"
+#include <ZnCore/Containers/Span.h>
 #include <ZnCore/Containers/Array.h>
 #include <ZnCore/Memory/Memory.h>
 #include <ZnCore/Misc/CommandLine.h>
@@ -40,7 +41,7 @@ int WINAPI wWinMain(
 		argumentViews.Emplace(argument);
 	}
 	if (!zen::CommandLine::Get().Parse(
-		std::span<const zen::StringView>{ argumentViews.GetData(), argumentViews.size() }))
+		zen::Span<const zen::StringView>{ argumentViews.GetData(), argumentViews.size() }))
 	{
 		return 1;
 	}

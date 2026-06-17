@@ -6,7 +6,7 @@
 #include <ZnCore/Strings/String.h>
 
 #include <optional>
-#include <span>
+#include <ZnCore/Containers/Span.h>
 
 namespace zen
 {
@@ -34,7 +34,7 @@ namespace zen
 		[[nodiscard]] static CommandLine& Get();
 		static void SetSharedInstanceForDynamicModule(CommandLine* instance) noexcept;
 
-		[[nodiscard]] bool Parse(std::span<const StringView> arguments);
+		[[nodiscard]] bool Parse(zen::Span<const StringView> arguments);
 		[[nodiscard]] bool Parse(int argc, const char* const* argv, bool skipExecutable = true);
 		void Reset();
 
@@ -46,7 +46,7 @@ namespace zen
 		[[nodiscard]] size_t GetNumPositionals() const;
 		[[nodiscard]] std::optional<StringView> GetPositional(size_t index) const;
 
-		[[nodiscard]] std::span<const CommandLineArgument> GetArguments() const noexcept;
+		[[nodiscard]] zen::Span<const CommandLineArgument> GetArguments() const noexcept;
 		[[nodiscard]] StringView GetError() const noexcept { return _error; }
 		[[nodiscard]] bool HasError() const noexcept { return !_error.IsEmpty(); }
 

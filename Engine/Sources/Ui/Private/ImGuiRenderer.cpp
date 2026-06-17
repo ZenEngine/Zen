@@ -1,4 +1,5 @@
 #include <ZnUi/ImGuiRenderer.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Misc/Paths.h>
@@ -190,8 +191,8 @@ namespace zen
 	void ImGuiRenderer::CreatePipeline()
 	{
 		rhi::GraphicsPipelineDesc desc{};
-		desc.vertexShader = std::span<const std::byte>{ reinterpret_cast<const std::byte*>(g_ImGuiVS), sizeof(g_ImGuiVS) };
-		desc.pixelShader = std::span<const std::byte>{ reinterpret_cast<const std::byte*>(g_ImGuiPS), sizeof(g_ImGuiPS) };
+		desc.vertexShader = zen::Span<const std::byte>{ reinterpret_cast<const std::byte*>(g_ImGuiVS), sizeof(g_ImGuiVS) };
+		desc.pixelShader = zen::Span<const std::byte>{ reinterpret_cast<const std::byte*>(g_ImGuiPS), sizeof(g_ImGuiPS) };
 		desc.topology = rhi::PrimitiveTopology::TriangleList;
 		desc.raster.cullMode = rhi::CullMode::None;
 		desc.blend[0] = rhi::RenderTargetBlendDesc

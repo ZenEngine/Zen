@@ -11,7 +11,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
-#include <span>
+#include <ZnCore/Containers/Span.h>
 #include <string>
 
 /**
@@ -276,7 +276,7 @@ namespace zen::rhi
 		const Path reportFilePath{ PathOps::Combine(savedDirectory, u8"GpuCrashReport.txt") };
 		if (std::unique_ptr<IFileHandle> file{ files.OpenWrite(reportFilePath) })
 		{
-			file->Write(std::as_bytes(std::span{ report.data(), report.size() }));
+			file->Write(std::as_bytes(Span{ report.data(), report.size() }));
 		}
 
 		if (PlatformMisc::IsDebuggerPresent())

@@ -1,33 +1,20 @@
 #include <ZnCore/Console/Console.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnCore/Strings/Format.h>
 #include <algorithm>
 #include <cerrno>
 #include <cctype>
 #include <charconv>
-#include <cstdio>
 #include <cstdlib>
 
 namespace zen
 {
 	namespace
 	{
-		[[nodiscard]] String ToLower(StringView text)
-		{
-			String result{ text };
-			std::transform(result.begin(), result.end(), result.begin(),
-				[](char8_t c) { return static_cast<char8_t>(std::tolower(static_cast<unsigned char>(c))); });
-			return result;
-		}
-
-		[[nodiscard]] bool EqualsIgnoreCase(StringView a, StringView b)
-		{
-			return ToLower(a) == ToLower(b);
-		}
-
 		[[nodiscard]] bool ParseBool(StringView text, bool& outValue)
 		{
-			const String lower{ ToLower(text) };
-			if (lower == u8"1" || lower == u8"true" || lower == u8"on") { outValue = true; return true; }
-			if (lower == u8"0" || lower == u8"false" || lower == u8"off") { outValue = false; return true; }
+			if (text == u8"1" || text.EqualsIgnoreCase(u8"true") || text.EqualsIgnoreCase(u8"on")) { outValue = true; return true; }
+			if (text == u8"0" || text.EqualsIgnoreCase(u8"false") || text.EqualsIgnoreCase(u8"off")) { outValue = false; return true; }
 			return false;
 		}
 	}
@@ -53,21 +40,7 @@ namespace zen
 	String TCVar<T>::GetValueString() const
 	{
 		const T value{ Get() };
-		char buffer[32];
-		if constexpr (std::is_same_v<T, bool>)
-		{
-			return value ? String{ u8"true" } : String{ u8"false" };
-		}
-		else if constexpr (std::is_same_v<T, float>)
-		{
-			std::snprintf(buffer, sizeof(buffer), "%g", value);
-			return String{ AsUtf8(buffer) };
-		}
-		else
-		{
-			std::snprintf(buffer, sizeof(buffer), "%d", value);
-			return String{ AsUtf8(buffer) };
-		}
+		return Format(u8"{}", value);
 	}
 
 	template<typename T>
@@ -172,7 +145,7 @@ namespace zen
 	{
 		for (ICVar* cvar : _cvars)
 		{
-			if (EqualsIgnoreCase(name, cvar->GetName()))
+			if (name.EqualsIgnoreCase(cvar->GetName()))
 			{
 				return cvar;
 			}
@@ -184,7 +157,7 @@ namespace zen
 	{
 		for (ConsoleCommand* command : _commands)
 		{
-			if (EqualsIgnoreCase(name, command->GetName()))
+			if (name.EqualsIgnoreCase(command->GetName()))
 			{
 				return command;
 			}
@@ -213,7 +186,7 @@ namespace zen
 		}
 
 		const StringView name{ tokens[0] };
-		const std::span<const StringView> args{ tokens.data() + 1, tokens.size() - 1 };
+		const zen::Span<const StringView> args{ tokens.data() + 1, tokens.size() - 1 };
 
 		if (ICVar* cvar{ FindCVar(name) })
 		{
@@ -241,12 +214,9 @@ namespace zen
 
 	std::vector<String> ConsoleRegistry::GetCompletions(StringView prefix, size_t maxResults) const
 	{
-		const String lowerPrefix{ ToLower(prefix) };
-
-		const auto matches = [&lowerPrefix](StringView name)
+		const auto matches = [prefix](StringView name)
 		{
-			const String lowerName{ ToLower(name) };
-			return lowerName.starts_with(lowerPrefix);
+			return name.StartsWithIgnoreCase(prefix);
 		};
 
 		std::vector<String> results{};

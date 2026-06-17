@@ -6,7 +6,7 @@
 #include <ZnCore/Strings/String.h>
 
 #include <cstdint>
-#include <span>
+#include <ZnCore/Containers/Span.h>
 #include <vector>
 
 namespace zen::input
@@ -48,7 +48,7 @@ namespace zen::input
 		void AddBinding(const InputBindingDesc& binding);
 
 		[[nodiscard]] StringView GetName() const noexcept { return _name; }
-		[[nodiscard]] std::span<const InputBindingDesc> GetBindings() const noexcept { return _bindings; }
+		[[nodiscard]] zen::Span<const InputBindingDesc> GetBindings() const noexcept { return _bindings; }
 
 	private:
 		String _name{};
@@ -122,7 +122,7 @@ namespace zen::input
 		[[nodiscard]] static InputTriggerEvent EvaluateTrigger(
 			const RuntimeAction& action,
 			InputActionValue value,
-			std::span<const InputTriggerDesc> triggers) noexcept;
+			zen::Span<const InputTriggerDesc> triggers) noexcept;
 
 		std::vector<RuntimeAction> _actions{};
 		std::vector<MappingContextEntry> _contexts{};

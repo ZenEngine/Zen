@@ -44,6 +44,19 @@ namespace zen::Memory
 		void (*onFree)(const void* pointer, Tag tag) noexcept;
 	};
 
+	struct OutOfMemoryInfo final
+	{
+		const char* reason;
+		size_t size;
+		size_t alignment;
+		Tag tag;
+		const char* file;
+		const char* function;
+		uint32_t line;
+	};
+
+	using OutOfMemoryHandler = void (*)(const OutOfMemoryInfo& info, void* context) noexcept;
+
 	[[nodiscard]] ZNCORE_API void* Allocate(
 		size_t size,
 		size_t alignment = alignof(std::max_align_t),
@@ -65,6 +78,13 @@ namespace zen::Memory
 	[[nodiscard]] ZNCORE_API uint64_t OutstandingAllocationsSince(const Snapshot& snapshot) noexcept;
 	ZNCORE_API void DumpLeaks() noexcept;
 	ZNCORE_API void SetTraceHooks(const TraceHooks* hooks) noexcept;
+	ZNCORE_API void SetOutOfMemoryHandler(OutOfMemoryHandler handler, void* context = nullptr) noexcept;
+	ZNCORE_API void ReportOutOfMemory(
+		const char* reason,
+		size_t size,
+		size_t alignment,
+		Tag tag,
+		std::source_location location = std::source_location::current()) noexcept;
 }
 
 #define ZEN_ALLOC(Size, Alignment, MemoryTag) \

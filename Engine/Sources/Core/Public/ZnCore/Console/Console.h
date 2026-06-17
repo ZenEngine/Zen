@@ -6,7 +6,7 @@
 #include <ZnCore/Functional/InplaceFunction.h>
 #include <atomic>
 #include <cstdint>
-#include <span>
+#include <ZnCore/Containers/Span.h>
 #include <utility>
 #include <vector>
 
@@ -167,13 +167,13 @@ namespace zen
 	{
 	public:
 		// 保持するコールバックはInplaceFunctionでインライン格納(ヒープ確保なし)。
-		using Callback = InplaceFunction<void(std::span<const StringView> args)>;
+		using Callback = InplaceFunction<void(zen::Span<const StringView> args)>;
 
 		ConsoleCommand(const char8_t* name, const char8_t* help, Callback callback);
 
 		[[nodiscard]] const char8_t* GetName() const noexcept { return _name; }
 		[[nodiscard]] const char8_t* GetHelp() const noexcept { return _help; }
-		void Execute(std::span<const StringView> args) const { _callback(args); }
+		void Execute(zen::Span<const StringView> args) const { _callback(args); }
 
 	private:
 		const char8_t* _name;

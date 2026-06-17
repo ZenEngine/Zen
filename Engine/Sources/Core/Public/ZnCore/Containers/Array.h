@@ -250,6 +250,40 @@ namespace zen
 			return _size++;
 		}
 
+		SizeType AddUninitialized()
+		{
+			return AddUninitialized(1);
+		}
+
+		/*
+		 * 高速化用の低レベルAPI。
+		 *
+		 * 生メモリを確保して Num() だけを増やし、要素のコンストラクタは呼ばない。
+		 * 非trivial型で使う場合は、返されたスロットを読む・破棄する・コピーする・
+		 * ムーブする・再確保する・Resetする前に、呼び出し側が必ず placement new などで
+		 * 全スロットを構築すること。
+		 *
+		 * Num() の範囲内に未構築の非trivial要素を残すと未定義動作になる。
+		 * 意図的に生スロットが必要な場合以外は Add/Emplace/Resize を使うこと。
+		 */
+		SizeType AddUninitialized(SizeType count)
+		{
+			const SizeType index{ _size };
+			EnsureCapacity(_size + count);
+			_size += count;
+			return index;
+		}
+
+		SizeType AddUnique(ElementType&& item)
+		{
+			const SizeType existingIndex{ IndexOf(item) };
+			if (existingIndex != npos)
+			{
+				return existingIndex;
+			}
+			return Add(std::move(item));
+		}
+
 		template<typename... Args>
 		T& Emplace(Args&&... args)
 		{

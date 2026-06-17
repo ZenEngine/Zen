@@ -9,7 +9,7 @@
 
 #include <charconv>
 #include <cstdio>
-#include <span>
+#include <ZnCore/Containers/Span.h>
 #include <string>
 
 #if defined(USE_PIX)
@@ -107,7 +107,7 @@ namespace
 	zen::ConsoleCommand g_cmdGpuCapture{
 		u8"gpu.capture",
 		u8"GPUキャプチャを取得(PIX)。 gpu.capture [frames=1] [path.wpix]",
-		[](std::span<const zen::StringView> args)
+		[](zen::Span<const zen::StringView> args)
 		{
 			uint32_t frames{ 1 };
 			if (!args.empty())

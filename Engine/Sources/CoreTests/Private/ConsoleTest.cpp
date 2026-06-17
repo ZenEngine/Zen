@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <ZnCore/Containers/Span.h>
 
 #include <ZnCore/Console/Console.h>
 
@@ -29,7 +30,7 @@ namespace
 	zen::ConsoleCommand g_command{
 		u8"zentest.command",
 		u8"command help",
-		[](std::span<const zen::StringView> args)
+		[](zen::Span<const zen::StringView> args)
 		{
 			++g_commandCallCount;
 			g_commandArguments.clear();

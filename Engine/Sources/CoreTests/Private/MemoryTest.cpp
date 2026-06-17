@@ -11,6 +11,8 @@ namespace
 	uint64_t GTraceAllocations{ 0 };
 	uint64_t GTraceFrees{ 0 };
 	size_t GTraceBytes{ 0 };
+	uint64_t GOutOfMemoryReports{ 0 };
+	zen::Memory::OutOfMemoryInfo GLastOutOfMemoryInfo{};
 
 	void OnTraceAllocate(const void*, const size_t size, zen::Memory::Tag) noexcept
 	{
@@ -21,6 +23,12 @@ namespace
 	void OnTraceFree(const void*, zen::Memory::Tag) noexcept
 	{
 		++GTraceFrees;
+	}
+
+	void OnOutOfMemory(const zen::Memory::OutOfMemoryInfo& info, void*) noexcept
+	{
+		++GOutOfMemoryReports;
+		GLastOutOfMemoryInfo = info;
 	}
 
 	TEST(MemoryTest, ReportsConfiguredAllocatorBackend)
@@ -120,5 +128,29 @@ namespace
 		EXPECT_EQ(zen::Memory::AllocationSize(pointer), 8u);
 		EXPECT_EQ(static_cast<uint8_t*>(pointer)[0], 0x5A);
 		zen::Memory::Deallocate(pointer);
+	}
+
+	TEST(MemoryTest, AllocationFailureReportsOutOfMemoryDiagnostics)
+	{
+		GOutOfMemoryReports = 0;
+		GLastOutOfMemoryInfo = {};
+		zen::Memory::SetOutOfMemoryHandler(&OnOutOfMemory);
+
+		void* const pointer{
+			zen::Memory::Allocate(
+				std::numeric_limits<size_t>::max(),
+				alignof(uint64_t),
+				zen::Memory::Tag::Core) };
+		zen::Memory::SetOutOfMemoryHandler(nullptr);
+
+		EXPECT_EQ(pointer, nullptr);
+		EXPECT_EQ(GOutOfMemoryReports, 1u);
+		ASSERT_NE(GLastOutOfMemoryInfo.reason, nullptr);
+		EXPECT_STREQ(GLastOutOfMemoryInfo.reason, "allocation size overflow");
+		EXPECT_EQ(GLastOutOfMemoryInfo.size, std::numeric_limits<size_t>::max());
+		EXPECT_EQ(GLastOutOfMemoryInfo.alignment, alignof(uint64_t));
+		EXPECT_EQ(GLastOutOfMemoryInfo.tag, zen::Memory::Tag::Core);
+		EXPECT_NE(GLastOutOfMemoryInfo.file, nullptr);
+		EXPECT_NE(GLastOutOfMemoryInfo.function, nullptr);
 	}
 }

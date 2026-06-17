@@ -96,6 +96,17 @@ namespace
 		EXPECT_EQ(s.RFind("abc"), 3u);
 	}
 
+	TEST(StringTest, ToLowerReturnsLowercaseCopy)
+	{
+		const AnsiString source{ "Stats.GPU_123" };
+		const AnsiString lower{ source.ToLower() };
+
+		EXPECT_EQ(lower, "stats.gpu_123");
+		EXPECT_EQ(source, "Stats.GPU_123");
+		EXPECT_TRUE(source.EqualsIgnoreCase("stats.gpu_123"));
+		EXPECT_TRUE(source.StartsWithIgnoreCase("stats"));
+	}
+
 	TEST(StringTest, OrderingAndViewComparison)
 	{
 		const AnsiString a{ "abc" };
