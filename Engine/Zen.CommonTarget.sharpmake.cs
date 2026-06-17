@@ -11,7 +11,10 @@ namespace Zen
     {
         Debug = 1 << 0,
         Profile = 1 << 2,
-        Retail = 1 << 3
+        Retail = 1 << 3,
+        // AddressSanitizer 専用構成。モノリシック(Lib)・最適化あり(Profile相当)+デバッグ情報+asserts+ASan。
+        // 普段使いではなく、テストをメモリエラー検出付きで回すための独立構成(Debug とは別物)。
+        Asan = 1 << 4
     }
 
     [Fragment, Flags]
@@ -19,7 +22,9 @@ namespace Zen
     {
         DirectX12 = 0x01,
         Vulkan    = 0x02,
-        Metal     = 0x04
+        Metal     = 0x04,
+        // GPU を持たないダミーRHI(NullRHI)。ヘッドレス(Linux クロス/CI)で build+link+起動を成立させる。
+        Null      = 0x08
     }
 
     [Fragment, Flags]
@@ -108,6 +113,8 @@ namespace Zen
             {
                 case Optimization.Debug:
                     return Sharpmake.Optimization.Debug;
+                // Asan は最適化あり(Profile/Retail と同じ Release 側)。モノリシック Lib 群に属する。
+                case Optimization.Asan:
                 case Optimization.Profile:
                 case Optimization.Retail:
                     return Sharpmake.Optimization.Release;
@@ -125,7 +132,29 @@ namespace Zen
         {
             var result = new List<CommonTarget>();
             result.AddRange(GetWin64Targets());
+            // Linux クロス(ヘッドレス/NullRHI)は `/linux` 指定時のみ追加する。
+            // 既定(未指定)では Windows 生成は一切変わらない。
+            if (Main.Arguments.EnableLinux)
+            {
+                result.AddRange(GetLinuxTargets());
+            }
             return result.ToArray();
+        }
+
+        // Windows→Linux クロスコンパイル用ターゲット(GPU は NullRHI)。VS同梱 clang + lld + sysroot で生成する。
+        public static CommonTarget[] GetLinuxTargets()
+        {
+            var defaultTarget = new CommonTarget(
+                Platform.linux,
+                DevEnv.make,
+                Optimization.Debug | Optimization.Profile | Optimization.Retail,
+                Blob.NoBlob,
+                BuildSystem.MSBuild,
+                GraphicAPI.Null,
+                MemoryAllocator.System
+            );
+
+            return new[] { defaultTarget };
         }
 
         public static CommonTarget[] GetWin64Targets()
@@ -133,7 +162,7 @@ namespace Zen
             var defaultTarget = new CommonTarget(
                 Platform.win64,
                 DevEnv.vs2026,
-                Optimization.Debug | Optimization.Profile | Optimization.Retail,
+                Optimization.Debug | Optimization.Profile | Optimization.Retail | Optimization.Asan,
                 Blob.NoBlob,
                 BuildSystem.MSBuild,
                 GraphicAPI.DirectX12,

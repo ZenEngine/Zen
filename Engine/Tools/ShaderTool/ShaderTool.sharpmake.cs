@@ -6,7 +6,8 @@ namespace Zen
     {
         public ShaderToolProject()
         {
-            AddTargets(CommonTarget.GetDefaultTargets());
+            // シェーダビルドツール(Windows)。NullRHI の Linux ビルドでは不要。
+            AddTargets(CommonTarget.GetWin64Targets());
             Name = "ShaderTool";
         }
 

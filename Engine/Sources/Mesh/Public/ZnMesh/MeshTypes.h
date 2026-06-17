@@ -74,14 +74,14 @@ namespace zen
     /**
      * 共有される位置要素です。
      *
-     * USD の points、FBX の control points、UE の Vertex に相当します。
+     * USD の points、FBX の control points に相当します。
      */
     using MeshPointId = MeshElementId<MeshPointTag>;
 
     /**
      * ポリゴンの角を表す要素です。
      *
-     * USD の faceVertex、UE の VertexInstance に相当します。同じ point を複数の
+     * USD の faceVertex に相当します。同じ point を複数の
      * polygon が共有していても、法線、タンジェント、UV、カラーは角ごとに異なるため、
      * それらの属性はここに持たせます。
      */

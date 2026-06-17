@@ -2,7 +2,7 @@
 #include <ZnCore/Misc/Api.h>
 
 /**
-* Coreモジュールの公開API注釈(UEの CORE_API 相当)。他モジュールはこれを真似て各自の <MODULE>_API を定義する。
+* Coreモジュールの公開API注釈。他モジュールはこれを真似て各自の <MODULE>_API を定義する。
 *
 * 使い方(DLLモジュール対応を有効化したとき):
 *     class ZNCORE_API SomeType { ... };

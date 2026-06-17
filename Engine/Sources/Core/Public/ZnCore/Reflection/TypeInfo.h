@@ -13,7 +13,7 @@
 *
 * 最初のユースケースはタグ付きシリアライズ(ZnFileSystem/TaggedSerialization.h)。
 * 将来のGC参照列挙・エディタプロパティ・Undoもこのメタデータの消費者として実装する
-* (UEのようにSerialize関数へ相乗りさせない)。
+* (Serialize関数へ相乗りさせない)。
 *
 * 使い方:
 *   // ヘッダ

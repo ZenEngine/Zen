@@ -25,13 +25,18 @@ namespace zen::detail
 #endif
 		}
 
-		/** 呼び出し元スレッドの識別子。OS の TID が取れない汎用版では std::thread::id をハッシュした安定値を返す。 */
+		// Stable diagnostic id for the calling thread. Generic platforms use a hashed std::thread::id.
 		[[nodiscard]] static uint64_t CurrentThreadId() noexcept
 		{
 			return static_cast<uint64_t>(std::hash<std::thread::id>{}(std::this_thread::get_id()));
 		}
 
-		/** UTF-8 メッセージをデバッガ出力へ。汎用版は標準エラーへ書く。 */
+		// Generic fallback does not pin threads. Platform implementations can opt in.
+		[[nodiscard]] static bool SetCurrentThreadAffinity([[maybe_unused]] uint32_t workerIndex, [[maybe_unused]] uint32_t workerCount) noexcept
+		{
+			return false;
+		}
+
 		static void LogToDebugger(std::u8string_view utf8Message) noexcept
 		{
 			std::fwrite(utf8Message.data(), 1, utf8Message.size(), stderr);

@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace ZenDependencies
 {
@@ -70,7 +71,9 @@ namespace ZenDependencies
                             {
                                 fileStream.Close();
                                 File.Delete(filePath);
-                                throw new InvalidDataException($"SHA512が一致しません: {filePath}");
+                                throw new InvalidDataException(
+                                    $"SHA512が一致しません: {uri}\n  期待: {sha512}\n  実際: {actualHashHex}\n" +
+                                    "  (ZenDeps.json の SHA512 をこの実際の値に更新してください)");
                             }
 
                             return filePath;
@@ -126,7 +129,7 @@ namespace ZenDependencies
                     Console.WriteLine();
                     Console.WriteLine($"  Extracting... {extractPath}");
 
-                    ZipFile.ExtractToDirectory(filePath, extractPath, overwriteFiles: true);
+                    ExtractArchive(filePath, extractPath, packageEntry.Filter, packageEntry.StripComponents);
                     File.Delete(filePath);
 
                     Console.WriteLine($"  Done.\n");
@@ -134,6 +137,75 @@ namespace ZenDependencies
             }
         }
 
+
+        // 書庫を展開する。zip / tar / tar.xz をフォーマット非依存で扱い、filters(glob)と stripComponents を適用する。
+        private static void ExtractArchive(string archivePath, string destDir, string[]? filters, int stripComponents)
+        {
+            using var fileStream = File.OpenRead(archivePath);
+
+            SharpCompress.Readers.IReader reader;
+            if (archivePath.EndsWith(".tar.xz", StringComparison.OrdinalIgnoreCase) || archivePath.EndsWith(".txz", StringComparison.OrdinalIgnoreCase))
+            {
+                // .tar.xz は ReaderFactory が自動判定しないため、xz 展開 → tar 読み出しを明示する。
+                var xzStream = new SharpCompress.Compressors.Xz.XZStream(fileStream);
+                reader = SharpCompress.Readers.Tar.TarReader.Open(xzStream);
+            }
+            else
+            {
+                reader = SharpCompress.Readers.ReaderFactory.Open(fileStream);
+            }
+
+            using (reader)
+            {
+                while (reader.MoveToNextEntry())
+                {
+                    var entry = reader.Entry;
+                    if (entry.IsDirectory)
+                    {
+                        continue;
+                    }
+
+                    string key = (entry.Key ?? string.Empty).Replace('\\', '/');
+                    if (filters is { Length: > 0 } && !filters.Any(pattern => GlobMatch(pattern, key)))
+                    {
+                        continue;
+                    }
+
+                    string relative = StripLeadingComponents(key, stripComponents);
+                    if (relative.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    string target = Path.GetFullPath(Path.Combine(destDir, relative.Replace('/', Path.DirectorySeparatorChar)));
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+
+                    using var entryStream = reader.OpenEntryStream();
+                    using var outStream = File.Create(target);
+                    entryStream.CopyTo(outStream);
+                }
+            }
+        }
+
+        private static string StripLeadingComponents(string path, int count)
+        {
+            if (count <= 0)
+            {
+                return path;
+            }
+            string[] parts = path.Split('/');
+            return count >= parts.Length ? string.Empty : string.Join('/', parts.Skip(count));
+        }
+
+        // glob: '**' は '/' を跨ぐ任意文字列、'*' は '/' を跨がない任意文字列、'?' は任意1文字。
+        private static bool GlobMatch(string pattern, string path)
+        {
+            string regex = "^" + Regex.Escape(pattern)
+                .Replace(@"\*\*", ".*")
+                .Replace(@"\*", "[^/]*")
+                .Replace(@"\?", ".") + "$";
+            return Regex.IsMatch(path, regex, RegexOptions.IgnoreCase);
+        }
 
         static async Task<int> Main(string[] args)
         {

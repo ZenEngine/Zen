@@ -17,7 +17,7 @@ namespace zen
 	using ModuleDestroyer = void (*)(IModule*);
 
 	/**
-	* モジュールのロード/取得/アンロードを管理する(UEの FModuleManager 相当)。
+	* モジュールのロード/取得/アンロードを管理する。
 	*
 	* 2系統のモジュールを同じAPIで扱う:
 	* - **静的(モノリシック)**: ZEN_IMPLEMENT_MODULE の静的registrarが RegisterStaticModule で

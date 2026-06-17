@@ -2,6 +2,7 @@
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Memory/Allocator.h>
 
+#include <concepts>
 #include <cstddef>
 #include <cstring>
 #include <initializer_list>
@@ -12,11 +13,11 @@
 namespace zen
 {
 	/**
-	* 動的配列(std::vector / UE TArray 相当)。エンジンの可変長コンテナの本命。
+	* 動的配列(std::vector 相当)。エンジンの可変長コンテナの本命。
 	*
 	* - 要素は連続配置。容量は必要に応じて1.5倍成長。非トリビアル型は配置newで構築し、
 	*   再確保時はムーブ構築する(トリビアルコピー可能型はmemcpyで高速化)。
-	* - **SwapRemove(=UE RemoveAtSwap)**: 末尾を穴へ移してpopするO(1)削除。順序は壊れる。
+	* - **SwapRemove**: 末尾を穴へ移してpopするO(1)削除。順序は壊れる。
 	*   順序維持の削除は RemoveAt(O(n)シフト)。
 	* - APIは TString 同様のハイブリッド(PascalCase主 + range-for/STL移行用の小文字)。
 	* - まだ std::vector の置き換えはしない(並立追加)。
@@ -217,8 +218,6 @@ namespace zen
 		[[nodiscard]] const T& Front() const { ZEN_ASSERT(!IsEmpty()); return _data[0]; }
 		[[nodiscard]] T& Back() { ZEN_ASSERT(!IsEmpty()); return _data[_size - 1]; }
 		[[nodiscard]] const T& Back() const { ZEN_ASSERT(!IsEmpty()); return _data[_size - 1]; }
-		[[nodiscard]] T& Last() { return Back(); }
-		[[nodiscard]] const T& Last() const { return Back(); }
 
 		[[nodiscard]] T* GetData() noexcept { return _data; }
 		[[nodiscard]] const T* GetData() const noexcept { return _data; }
@@ -234,7 +233,7 @@ namespace zen
 		[[nodiscard]] const_iterator cbegin() const noexcept { return _data; }
 		[[nodiscard]] const_iterator cend() const noexcept { return _data + _size; }
 
-		//--- 追加(Add/Emplaceは追加した要素のインデックスを返す。UE準拠)
+		//--- 追加(Add/Emplaceは追加した要素のインデックスを返す)
 
 		SizeType Add(const T& value)
 		{
@@ -349,8 +348,7 @@ namespace zen
 		}
 
 		/**
-		* 末尾要素を穴へ移して削除(O(1))。**順序は保たれない**。
-		* UEのRemoveAtSwap相当。ホットパスでの除去に使う。
+		* 末尾要素を穴へ移して削除(O(1))。**順序は保たれない**。ホットパスでの除去に使う。
 		*/
 		void SwapRemove(SizeType index)
 		{
@@ -362,9 +360,6 @@ namespace zen
 			_data[_size - 1].~T();
 			--_size;
 		}
-
-		/** UE名のエイリアス。 */
-		void RemoveAtSwap(SizeType index) { SwapRemove(index); }
 
 		/** 末尾を取り出して返す。 */
 		T Pop()
@@ -398,6 +393,54 @@ namespace zen
 		}
 
 		[[nodiscard]] bool Contains(const T& value) const { return IndexOf(value) != npos; }
+
+		// 述語は「const T& を受けて bool を返す呼び出し可能物」に限定する(std::predicate)。
+		// 未制約テンプレートより意図が明確で、誤用時のエラーも分かりやすくなる。
+
+		/** Pred を満たす要素だけを集めた新しい配列を返す。 */
+		template<typename Predicate>
+			requires std::predicate<Predicate, const T&>
+		[[nodiscard]] TArray FilterByPredicate(Predicate pred) const
+		{
+			TArray result{};
+			for (SizeType i{ 0 }; i < _size; ++i)
+			{
+				if (pred(_data[i]))
+				{
+					result.Add(_data[i]);
+				}
+			}
+			return result;
+		}
+
+		/** Pred を最初に満たす要素へのポインタを返す。無ければ nullptr。 */
+		template<typename Predicate>
+			requires std::predicate<Predicate, const T&>
+		[[nodiscard]] T* FindByPredicate(Predicate pred)
+		{
+			for (SizeType i{ 0 }; i < _size; ++i)
+			{
+				if (pred(_data[i]))
+				{
+					return &_data[i];
+				}
+			}
+			return nullptr;
+		}
+
+		template<typename Predicate>
+			requires std::predicate<Predicate, const T&>
+		[[nodiscard]] const T* FindByPredicate(Predicate pred) const
+		{
+			for (SizeType i{ 0 }; i < _size; ++i)
+			{
+				if (pred(_data[i]))
+				{
+					return &_data[i];
+				}
+			}
+			return nullptr;
+		}
 
 		//--- 比較
 

@@ -277,4 +277,37 @@ namespace
 		}
 		EXPECT_EQ(Tracked::s_liveCount, 0);
 	}
+
+	TEST(ArrayTest, FilterByPredicate)
+	{
+		TArray<int> a;
+		for (int i = 1; i <= 6; ++i) { a.Add(i); }
+
+		const TArray<int> evens = a.FilterByPredicate([](int v) { return v % 2 == 0; });
+		ASSERT_EQ(evens.Num(), 3u);
+		EXPECT_EQ(evens[0], 2);
+		EXPECT_EQ(evens[1], 4);
+		EXPECT_EQ(evens[2], 6);
+
+		const TArray<int> none = a.FilterByPredicate([](int v) { return v > 100; });
+		EXPECT_TRUE(none.IsEmpty());
+	}
+
+	TEST(ArrayTest, FindByPredicate)
+	{
+		TArray<int> a;
+		for (int i = 1; i <= 6; ++i) { a.Add(i); }
+
+		const int* found = a.FindByPredicate([](int v) { return v > 3; });
+		ASSERT_NE(found, nullptr);
+		EXPECT_EQ(*found, 4);
+
+		EXPECT_EQ(a.FindByPredicate([](int v) { return v > 100; }), nullptr);
+
+		// 非const オーバーロードは可変ポインタを返す。
+		int* mutableFound = a.FindByPredicate([](int v) { return v == 2; });
+		ASSERT_NE(mutableFound, nullptr);
+		*mutableFound = 20;
+		EXPECT_EQ(a[1], 20);
+	}
 }

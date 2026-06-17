@@ -4,7 +4,7 @@
 #include <cstdint>
 
 /**
-* GPUプロファイラの統一抽象(UE方式: コンパイル時フロア + 実行時の排他選択)。
+* GPUプロファイラの統一抽象(コンパイル時フロア + 実行時の排他選択)。
 *
 * バックエンドは「コンパイル時に利用可能なもの」が決まり、実行時に1つだけ選ばれる:
 *   - PIX  : USE_PIX(非Retail)で利用可能。区間マーカー(CommandContext::BeginEvent/EndEvent)。
@@ -76,7 +76,7 @@ namespace zen::rhi
 			[[maybe_unused]] const char8_t* const safeName{ name ? name : u8"<unnamed>" };
 
 			// PIXの区間マーカーは常時オン(USE_PIXビルド)。安価で、DREDのブレッドクラム文脈(パス名)と
-			// PIXキャプチャのラベルが利用する。バックエンド選択とは独立(UEのSCOPED_DRAW_EVENTと同じ)。
+			// PIXキャプチャのラベルが利用する。バックエンド選択とは独立。
 #if ZEN_GPU_PROFILER_PIX
 			_pixContext = &context;
 			context.BeginEvent(safeName);

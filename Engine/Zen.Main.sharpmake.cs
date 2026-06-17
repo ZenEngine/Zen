@@ -1,6 +1,7 @@
 ﻿using Sharpmake;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 
 [module: Sharpmake.Include("Zen.*.sharpmake.cs")]
 [module: Sharpmake.Include("Sources/*/*.sharpmake.cs")]
@@ -30,6 +31,16 @@ namespace Zen
         {
             DisableUnity = true;
         }
+
+        // Windows→Linux クロス(ヘッドレス/NullRHI)の生成を有効化する。未指定なら Windows のみ(従来どおり)。
+        public bool EnableLinux = false;
+
+        [CommandLine.Option("linux", @"/linux")]
+        public void EnableLinuxBuild()
+        {
+            EnableLinux = true;
+        }
+
     }
 
     public static class Main
@@ -51,6 +62,14 @@ namespace Zen
 
         public static readonly Arguments Arguments = new ();
 
+        // Sharpmake@0.20.0 の回帰回避: Linux で makefile 生成する際、リンカはコンパイラ経由で呼ぶべき。
+        // (HelloLinux サンプルと同じワークアラウンド)。
+        private static void OverrideLinuxPlatformDescriptor()
+        {
+            var platformDescriptor = (Linux.LinuxPlatform)PlatformRegistry.Get<IPlatformDescriptor>(Platform.linux);
+            platformDescriptor.IsLinkerInvokedViaCompiler = true;
+        }
+
         [Sharpmake.Main]
         public static void SharpmakeMain(Sharpmake.Arguments arguments)
         {
@@ -63,7 +82,77 @@ namespace Zen
             Globals.ShaderCompilerInstallPath = Path.Combine(shaderCompilerExePath, "slangc.exe");
 
             KitsRootPaths.SetUseKitsRootForDevEnv(DevEnv.vs2026, KitsRootEnum.KitsRoot10, Options.Vc.General.WindowsTargetPlatformVersion.v10_0_26100_0);
+
+            if (Arguments.EnableLinux)
+            {
+                OverrideLinuxPlatformDescriptor();
+            }
+
+            // clang-tidy 用に Debug 構成の compile_commands.json を生成する(コード品質ロードマップ④)。
+            // MSVCビルドはそのまま。clang-tidy はこのコンパイルDBを読んで静的解析する。
+            arguments.Builder.EventPostSolutionLink += GenerateCompileCommandsDatabase;
+
             arguments.Generate<ZenSolution>();
+        }
+
+        // Debug 構成の全プロジェクトのコンパイルコマンドを Engine/Intermediate/compile_commands.json へ出力する。
+        private static void GenerateCompileCommandsDatabase(Solution solution)
+        {
+            Builder builder = Builder.Instance;
+            if (builder == null)
+            {
+                return;
+            }
+
+            IEnumerable<Project.Configuration> configs = solution.Configurations
+                .Where(c => c.Target.GetFragment<Optimization>() == Optimization.Debug)
+                .SelectMany(c => c.IncludedProjectInfos.Select(pi => pi.Configuration));
+
+            new Sharpmake.Generators.JsonCompilationDatabase.JsonCompilationDatabase().Generate(
+                builder,
+                Globals.IntermediateDirectory,
+                configs,
+                Sharpmake.Generators.JsonCompilationDatabase.CompileCommandFormat.Arguments,
+                new List<string>(),
+                new List<string>());
+
+            StripPrecompiledHeaderArguments(Path.Combine(Globals.IntermediateDirectory, "compile_commands.json"));
+        }
+
+        // clang-tidy / clangd はMSVC形式のPCH(/Fp の参照先 .pch)を読めず失敗するため、compile_commands.json
+        // からPCH「使用」フラグ(/Yu /Yc /Fp)だけ除去する。/FI(強制include)は残し、PCHでforce-include
+        // されるヘッダに依存するTUもclang-tidyで解析できるようにする。実ビルド(MSVC)のPCHには影響しない。
+        private static void StripPrecompiledHeaderArguments(string databasePath)
+        {
+            if (!File.Exists(databasePath))
+            {
+                return;
+            }
+
+            System.Text.Json.Nodes.JsonNode root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(databasePath));
+            if (root is not System.Text.Json.Nodes.JsonArray entries)
+            {
+                return;
+            }
+
+            foreach (System.Text.Json.Nodes.JsonNode entry in entries)
+            {
+                if (entry?["arguments"] is not System.Text.Json.Nodes.JsonArray arguments)
+                {
+                    continue;
+                }
+
+                for (int i = arguments.Count - 1; i >= 0; --i)
+                {
+                    string argument = arguments[i]?.GetValue<string>() ?? string.Empty;
+                    if (argument.StartsWith("/Yu") || argument.StartsWith("/Yc") || argument.StartsWith("/Fp"))
+                    {
+                        arguments.RemoveAt(i);
+                    }
+                }
+            }
+
+            File.WriteAllText(databasePath, root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
         }
     }
 }

@@ -16,7 +16,7 @@ namespace zen
 	* 立ち位置(議論の結論):
 	* - 固定SBOの [[TString]] では出せない「**使用箇所ごとに容量Nを選べる**」性質を提供する。
 	*   例: パスは TInlineString<char8_t, 260>、短い識別子の組み立ては小さめN、のように上限知識を型に焼ける。
-	*   LLVMの SmallString<N> / UEの TStringBuilder<N> と同じ役割。
+	*   LLVMの SmallString<N> と同じ役割。
 	* - 主にローカルの組み立て・上限が分かるフィールドに使う。境界では ToString() / ToView() で受け渡す。
 	* - インライン時は_dataが自分自身を指す(自己参照)ため **トリビアル再配置ではない**。
 	*   再配置されるコンテナに大量格納する用途では TString を使うこと。

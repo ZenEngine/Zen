@@ -21,7 +21,7 @@ namespace zen
 	* - **SBO(Small Buffer Optimization)は持たない。** 常にヒープ(空のときは未確保)。
 	*   - moveは「ポインタを盗む」O(1)。SBOのようにインラインバッファをコピーしない。
 	*   - 状態は{ポインタ, サイズ, 容量}のみで自己参照を含まないため **トリビアル再配置可能**
-	*     (将来の独自Arrayがmemcpyで要素を再配置できる)。UEのFStringと同じ判断。
+	*     (将来の独自Arrayがmemcpyで要素を再配置できる)。
 	* - 小文字列のヒープ回避が要る局面は、容量を使用箇所で選べる [[TInlineString]](=SmallString)や
 	*   将来の識別子インターン型(Name)が担当する。Stringにそれらを背負わせない。
 	* - APIは [[TStringView]] と同じハイブリッド(PascalCase主 + range-for/ranges用の小文字begin/end等)。
@@ -231,7 +231,7 @@ namespace zen
 		TString& operator+=(const CharType* str) { Append(ViewType{ str }); return *this; }
 		TString& operator+=(CharType ch) { PushBack(ch); return *this; }
 
-		//--- 部分文字列(所有コピーを返す。UE: Left/Right/Mid、STL: substr)
+		//--- 部分文字列(所有コピーを返す。STL: substr)
 
 		[[nodiscard]] TString Left(size_type count) const { return TString{ ToView().Left(count) }; }
 		[[nodiscard]] TString Right(size_type count) const { return TString{ ToView().Right(count) }; }
@@ -469,7 +469,7 @@ namespace zen
 		return lhs;
 	}
 
-	//--- 文字型ごとの別名(UE: FAnsiString / FWideString / FUtf8String 相当)。
+	//--- 文字型ごとの別名。
 	// 既存の zen::String(=std::string, Strings/String.h)とは衝突させない。
 	using AnsiString = TString<char>;
 	using WideString = TString<wchar_t>;

@@ -26,7 +26,7 @@ namespace Zen
             conf.PrecompHeader = "ZenPCH.h";
             conf.PrecompSource = "Private/ZenPCH.cpp";
 
-            // Tracy クライアント実体を Core.dll に同居させ、tracy シンボルを Core から export する(UE流: 状態は単一)。
+            // Tracy クライアント実体を Core.dll に同居させ、tracy シンボルを Core から export する(状態は単一)。
             // Core.dll が TracyProject.lib(TRACY_EXPORTS でコンパイル)をリンク → tracy API を Core.dll が export。
             // ExportDefines(TRACY_IMPORTS) で全依存モジュールが Core.dll の tracy を dllimport する。
             // → 計装する各モジュールは Core 依存だけで tracy が解決し、別途 Tracy 依存は不要。実体も1個に保たれる。

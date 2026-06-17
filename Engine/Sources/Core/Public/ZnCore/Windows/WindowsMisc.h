@@ -1,5 +1,7 @@
 #pragma once
+
 #include <ZnCore/CoreApi.h>
+
 #include <cstdint>
 #include <string_view>
 
@@ -11,10 +13,12 @@ namespace zen
 		[[nodiscard]] static bool IsDebuggerPresent() noexcept;
 		static void DebugBreak() noexcept;
 
-		/** 呼び出し元スレッドのOSスレッドID。ログ等の識別用。 */
+		// OS thread id for diagnostics and logging.
 		[[nodiscard]] static uint64_t CurrentThreadId() noexcept;
 
-		/** UTF-8メッセージをデバッガ出力へ送る(OutputDebugStringW)。非Windowsでは何もしない。 */
+		// Pins the calling thread to a CPU selected from workerIndex. Returns false when the OS rejects the mask.
+		[[nodiscard]] static bool SetCurrentThreadAffinity(uint32_t workerIndex, uint32_t workerCount) noexcept;
+
 		static void LogToDebugger(std::u8string_view utf8Message) noexcept;
 		static void LowLevelOutputDebugString(std::u8string_view message) noexcept;
 	};

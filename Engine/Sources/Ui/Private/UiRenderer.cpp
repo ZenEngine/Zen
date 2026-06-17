@@ -35,7 +35,7 @@ namespace
 		}
 	}
 
-	// UEのstat unit相当: フレーム時間/FPS/GPUを画面隅にオーバーレイ表示する。
+	// フレーム時間/FPS/GPUを画面隅にオーバーレイ表示する。
 	// 「下地」は不要 ― 枠なし・背景薄め・入力無効のオーバーレイウィンドウで、バックバッファ上に直接描く。
 	// (さらに極小ならウィンドウすら使わず ImGui::GetForegroundDrawList()->AddText も可)。
 	void DrawStatUnitOverlay(const zen::RenderGraphProfiler& profiler)

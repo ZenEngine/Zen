@@ -7,7 +7,7 @@
 namespace zen
 {
 	/**
-	* 壁時計(カレンダー)時刻を表す値型。C#の System.DateTime / UnrealのFDateTime 相当の最小版。
+	* 壁時計(カレンダー)時刻を表す値型。C#の System.DateTime 相当の最小版。
 	*
 	* 設計メモ:
 	* - 経過時間の計測には使わない。単調増加クロックは [[PlatformInstant]] / [[Duration]] を使うこと

@@ -1,5 +1,5 @@
 // ZenHeaderTool
-// UnrealHeaderTool式の制限付きヘッダパーサ。
+// 制限付きヘッダパーサ。
 //
 // ZEN_CLASS() / ZEN_PROPERTY(...) マーカーの付いたヘッダを走査し、リフレクション登録コード
 // (<Module>/Private/<Module>.generated.cpp)を生成する。

@@ -3,7 +3,7 @@
 namespace zen
 {
 	/**
-	* モジュールの起動/終了フック(UEの IModuleInterface 相当)。
+	* モジュールの起動/終了フック。
 	*
 	* モジュールDLL対応の土台。各モジュールは IModule を実装したクラスを1つ持ち、
 	* ZEN_IMPLEMENT_MODULE で ModuleManager に紐づける。

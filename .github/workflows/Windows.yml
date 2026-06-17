@@ -15,7 +15,7 @@ jobs:
 
     strategy:
       matrix:
-        configuration: [Debug, Profile, Retail]
+        configuration: [Debug, Profile, Retail, Asan]
       fail-fast: false
 
     steps:
@@ -42,6 +42,9 @@ jobs:
           # RhiTests は D3D12 デバイス(GPU)が必要。GPU の無い CI ランナーでは除外する
           # (ハードウェアアダプタが無いとデバイス生成に失敗し RhiTest フィクスチャは自己スキップするが、
           #  確実性のためゲート対象から外す。GPU 付き self-hosted ランナー導入時に含める)。
+          # Asan 構成は ASan ランタイム DLL を要求する。見つかれば PATH に通す(他構成では無害)。
+          $asan = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\clang_rt.asan_dynamic-x86_64.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($asan) { $env:PATH = (Split-Path $asan.FullName) + ";" + $env:PATH }
           $config = "${{ matrix.configuration }}".ToLower()
           $testDir = Join-Path "Engine/binaries/win64" $config
           $tests = Get-ChildItem -Path $testDir -Filter "Zen-*Tests.exe" |
@@ -63,3 +66,45 @@ jobs:
             exit 1
           }
           Write-Host "全テスト実行ファイルが成功しました。"
+
+  # PR の「変更行だけ」に clang-tidy を掛けるゲート(既存の負債は無視し、新規/変更行のみ厳密に)。
+  # ビルド不要(compile_commands.json から各TUを自前でパースするため、Setup+Generateだけでよい)。
+  clang-tidy:
+    runs-on: windows-2025-vs2026
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 0
+
+      - name: Add msbuild to PATH
+        uses: microsoft/setup-msbuild@v3
+
+      - name: Run Setup
+        run: ./Setup.bat
+
+      - name: Generate Project Files
+        run: ./GenerateProjectFiles.bat
+
+      - name: clang-tidy (changed lines)
+        shell: pwsh
+        run: |
+          # clang-tidy は ZenDependencies(Setup)が ZenDeps.json に従い LLVM から配置する(バージョン固定)。
+          $clangTidy = "Engine/Thirdparty/Llvm/bin/clang-tidy.exe"
+          if (-not (Test-Path $clangTidy)) { Write-Error "clang-tidy が見つかりません: $clangTidy(Setup を確認)。"; exit 1 }
+          # PR の base からの差分(変更行)を取り、ランナーへ流す。findings があれば exit 1 でゲート。
+          git diff -U0 ${{ github.event.pull_request.base.sha }}...HEAD |
+            python Engine/Tools/ClangTidy/clang_tidy_diff.py --clang-tidy "$clangTidy" --build-path Engine/Intermediate --extra-arg=-Qunused-arguments
+          exit $LASTEXITCODE
+
+      - name: include-cleaner (report-only)
+        if: always()
+        shell: pwsh
+        run: |
+          # 変更ファイルの include 衛生(IWYU相当 = misc-include-cleaner)を report-only で報告する。
+          # ゲートはしない(--report-only)。慣れてきたらゲート化を検討。
+          $clangTidy = "Engine/Thirdparty/Llvm/bin/clang-tidy.exe"
+          if (-not (Test-Path $clangTidy)) { Write-Host "clang-tidy 未配置のためスキップ。"; exit 0 }
+          git diff -U0 ${{ github.event.pull_request.base.sha }}...HEAD |
+            python Engine/Tools/ClangTidy/clang_tidy_diff.py --clang-tidy "$clangTidy" --build-path Engine/Intermediate --extra-arg=-Qunused-arguments '--checks=-*,misc-include-cleaner' --whole-file --report-only

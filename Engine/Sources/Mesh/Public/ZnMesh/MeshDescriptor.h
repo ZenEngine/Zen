@@ -14,7 +14,7 @@ namespace zen
      *
      * MeshDescriptor は共有位置である `points` と、ポリゴンの各角である
      * `faceVertices` を分けて持ちます。これは USD の points/faceVertices や
-     * UE の Vertex/VertexInstance に近い考え方です。位置は MeshPointId で共有し、
+     * メッシュの頂点表現です。位置は MeshPointId で共有し、
      * 法線、タンジェント、UV、カラーは MeshFaceVertexId ごとに保持します。
      * これにより、同じ位置を共有したまま UV の切れ目やハードエッジを表現できます。
      *

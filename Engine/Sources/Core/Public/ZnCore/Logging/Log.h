@@ -123,7 +123,7 @@ namespace zen
 #define ZEN_DEFINE_LOG_CATEGORY(CategoryName) ZenLogCategory##CategoryName CategoryName{}
 
 // 1つの .cpp 内だけで使うローカルカテゴリ(宣言+定義を一括、TUローカルの static 実体)。
-// UE の DEFINE_LOG_CATEGORY_STATIC 相当。ヘッダには置かない(置くとTUごとに別実体になる)。
+// ログカテゴリの定義。ヘッダには置かない(置くとTUごとに別実体になる)。
 #define ZEN_DEFINE_LOG_CATEGORY_STATIC(CategoryName, DefaultVerbosity, CompileTimeVerbosity) \
 	static struct ZenLogCategory##CategoryName final \
 		: public ::zen::TLogCategory<::zen::LogVerbosity::DefaultVerbosity, ::zen::LogVerbosity::CompileTimeVerbosity> \

@@ -30,6 +30,29 @@
                     "ExtractTo": "Engine/Thirdparty/Windows/AgilitySDK"
                 }
             }
+        },
+        {
+            "Name": "Llvm",
+            "Entries" : {
+                "Windows" : {
+                    "Url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/clang+llvm-22.1.8-x86_64-pc-windows-msvc.tar.xz",
+                    "SHA512": "REPLACE_WITH_ACTUAL_SHA512_RUN_SETUP_ONCE_TO_OBTAIN",
+                    "ExtractTo": "Engine/Thirdparty/Llvm",
+                    "StripComponents": 1,
+                    "Filter": [ "*/bin/clang-tidy.exe", "*/lib/clang/**" ]
+                }
+            }
+        },
+        {
+            "Comment": "Windows→Linux クロスコンパイル用 sysroot(UE の LINUX_MULTIARCH_ROOT 相当)。Windows ホスト上で取得し、VS同梱 clang が --sysroot で参照する。x86_64-linux-gnu の glibc/libstdc++ のヘッダ+ライブラリ一式を含む配布物の URL/SHA512 を設定すること(例: Chromium debian sysroot, 自前ビルド, または WSL rootfs を tar 化したもの)。",
+            "Name": "LinuxSysroot",
+            "Entries" : {
+                "Windows" : {
+                    "Url": "REPLACE_WITH_LINUX_X86_64_SYSROOT_TARBALL_URL",
+                    "SHA512": "REPLACE_WITH_ACTUAL_SHA512_RUN_SETUP_ONCE_TO_OBTAIN",
+                    "ExtractTo": "Engine/Thirdparty/LinuxSysroot"
+                }
+            }
         }
     ]
 }

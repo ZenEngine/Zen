@@ -2,6 +2,7 @@
 #include <ZnCore/AssertionMacros.h>
 
 #include <cstddef>
+#include <memory>
 #include <new>
 #include <type_traits>
 #include <utility>
@@ -180,6 +181,38 @@ namespace zen
 			return CreateLambda([object, method](Args... args) -> R { return (object->*method)(std::forward<Args>(args)...); });
 		}
 
+		/**
+		* shared_ptr のオブジェクトへ weak バインドする。
+		* オブジェクトが破棄されると自動的に失効し、Execute は no-op(戻り値型があれば値初期化を返す)。
+		*/
+		template<typename T>
+		[[nodiscard]] static TDelegate CreateSp(const std::shared_ptr<T>& object, R (T::*method)(Args...))
+		{
+			std::weak_ptr<T> weak{ object };
+			return CreateLambda([weak = std::move(weak), method](Args... args) -> R
+			{
+				if (const std::shared_ptr<T> locked{ weak.lock() })
+				{
+					return (locked.get()->*method)(std::forward<Args>(args)...);
+				}
+				if constexpr (!std::is_void_v<R>) { return R{}; }
+			});
+		}
+
+		template<typename T>
+		[[nodiscard]] static TDelegate CreateSp(const std::shared_ptr<T>& object, R (T::*method)(Args...) const)
+		{
+			std::weak_ptr<T> weak{ object };
+			return CreateLambda([weak = std::move(weak), method](Args... args) -> R
+			{
+				if (const std::shared_ptr<T> locked{ weak.lock() })
+				{
+					return (locked.get()->*method)(std::forward<Args>(args)...);
+				}
+				if constexpr (!std::is_void_v<R>) { return R{}; }
+			});
+		}
+
 		//--- バインド(代入) ---
 
 		template<typename F>
@@ -192,5 +225,11 @@ namespace zen
 
 		template<typename T>
 		void BindRaw(const T* object, R (T::*method)(Args...) const) { *this = CreateRaw(object, method); }
+
+		template<typename T>
+		void BindSp(const std::shared_ptr<T>& object, R (T::*method)(Args...)) { *this = CreateSp(object, method); }
+
+		template<typename T>
+		void BindSp(const std::shared_ptr<T>& object, R (T::*method)(Args...) const) { *this = CreateSp(object, method); }
 	};
 }

@@ -1,9 +1,9 @@
 #pragma once
 
 /**
-* モジュール公開シンボルのエクスポート/インポート注釈の基盤(UEの `<MODULE>_API` 相当)。
+* モジュール公開シンボルのエクスポート/インポート注釈の基盤。
 *
-* 設計(UE方式):
+* 設計:
 * - 各モジュールは自分の API マクロ(例: ZNCORE_API)を持ち、公開する class/関数に付ける。
 * - そのモジュールを **DLLとしてビルドするTU**では dllexport、**他モジュールから使うTU**では dllimport、
 *   **モノリシック(静的)ビルド**では空、に解決される。
@@ -31,7 +31,7 @@
 	#define ZEN_API_IMPORT
 #endif
 
-// 各モジュールは自分のAPIヘッダで以下の形(per-module)を手書きする(UEの生成 Definitions.<Module>.h 相当)。
+// 各モジュールは自分のAPIヘッダで以下の形(per-module)を手書きする。
 //   #include <ZnCore/Misc/Api.h>
 //   #if defined(ZEN_CORE_DLL)            // そのモジュールがDLLのとき(自分+依存側に伝播)
 //   #  if defined(ZEN_CORE_EXPORTS)      // そのモジュール自身をコンパイル中(dllexport側)

@@ -13,10 +13,10 @@ namespace zen
 	* 非所有の文字列ビュー(連続したCharType列へのポインタ+長さ)。
 	*
 	* 文字型をテンプレートで受け取る(char / wchar_t / char8_t / char16_t / char32_t)。
-	* APIはUE(FStringView)とSTL(std::basic_string_view)を参考にしたハイブリッド:
-	* - 主要APIはZen/UE流のPascalCase(IsEmpty / Len / GetData / Left / Mid / StartsWith ...)。
+	* APIはSTL(std::basic_string_view)を参考にしたハイブリッド:
+	* - 主要APIはPascalCase(IsEmpty / Len / GetData / Left / Mid / StartsWith ...)。
 	* - range-based forとstd::ranges/汎用コードのために小文字のbegin()/end()/size()/data()も提供する
-	*   (UEもranged-for用にbegin/endだけ小文字で出している)。
+	*   (ranged-for用にbegin/endだけ小文字も用意)。
 	* - empty()は提供しない(IsEmpty()を使うこと)。
 	*
 	* ビューは対象の寿命を所有しない。ダングリングに注意(std::basic_string_viewと同じ契約)。
@@ -109,7 +109,7 @@ namespace zen
 
 		//--- 容量
 
-		/** 文字数(UE: Len)。 */
+		/** 文字数。 */
 		[[nodiscard]] constexpr size_type Len() const noexcept { return _size; }
 		/** 文字数(STL互換)。 */
 		[[nodiscard]] constexpr size_type size() const noexcept { return _size; }
@@ -137,12 +137,12 @@ namespace zen
 			return _data[_size - 1];
 		}
 
-		/** 先頭ポインタ(UE: GetData)。終端はnull終端とは限らない。 */
+		/** 先頭ポインタ。終端はnull終端とは限らない。 */
 		[[nodiscard]] constexpr const CharType* GetData() const noexcept { return _data; }
 		/** 先頭ポインタ(STL互換)。 */
 		[[nodiscard]] constexpr const CharType* data() const noexcept { return _data; }
 
-		//--- 先頭/末尾の削り取り(自身を変更する。std: remove_prefix/suffix、UE: RemovePrefix/Suffix)
+		//--- 先頭/末尾の削り取り(自身を変更する。std: remove_prefix/suffix)
 
 		constexpr void RemovePrefix(size_type count)
 		{
@@ -157,7 +157,7 @@ namespace zen
 			_size -= count;
 		}
 
-		//--- 部分ビュー(新しいビューを返す。UE: Left/Right/Mid、STL: substr)
+		//--- 部分ビュー(新しいビューを返す。STL: substr)
 
 		/** 先頭からcount文字。countが長さを超えたら全体。 */
 		[[nodiscard]] constexpr TStringView Left(size_type count) const noexcept
@@ -171,7 +171,7 @@ namespace zen
 			return count < _size ? TStringView{ _data + (_size - count), count } : *this;
 		}
 
-		/** position位置からcount文字。範囲外はクランプする(UE: Mid)。 */
+		/** position位置からcount文字。範囲外はクランプする。 */
 		[[nodiscard]] constexpr TStringView Mid(size_type position, size_type count = npos) const noexcept
 		{
 			if (position > _size)
@@ -389,7 +389,7 @@ namespace zen
 		size_type _size{ 0 };
 	};
 
-	//--- 文字型ごとの別名(UE: FAnsiStringView / FWideStringView / FUtf8StringView 相当)。
+	//--- 文字型ごとの別名。
 	// 既存の zen::StringView(=std::string_view, String.h)とは衝突させない。
 	using AnsiStringView = TStringView<char>;
 	using WideStringView = TStringView<wchar_t>;

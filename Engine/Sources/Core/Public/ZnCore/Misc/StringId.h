@@ -9,7 +9,7 @@
 
 namespace zen
 {
-	// FName相当の軽量な名前ID。
+	// 軽量な名前ID。
 	// 登録と比較はASCII範囲のcase-insensitiveで行い、表示用には最初に登録された表記を保持する。
 	class ZNCORE_API StringId final
 	{

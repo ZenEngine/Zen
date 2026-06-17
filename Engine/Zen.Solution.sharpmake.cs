@@ -26,12 +26,17 @@ namespace Zen
             conf.AddProject<EntryProject>(target);
             conf.AddProject<ProjectProject>(target);
             conf.AddProject<InputProject>(target);
-            conf.AddProject<ShaderToolProject>(target);
-            conf.AddProject<ShadersProject>(target);
+            // シェーダ系は Windows 専用(Linux/NullRHI では消費しない)。win64 構成のみ追加する。
+            if (target.Platform == Platform.win64)
+            {
+                conf.AddProject<ShaderToolProject>(target);
+                conf.AddProject<ShadersProject>(target);
+            }
             conf.AddProject<AssetTestsProject>(target);
             conf.AddProject<CoreTestsProject>(target);
             conf.AddProject<EngineTestsProject>(target);
             conf.AddProject<InputTestsProject>(target);
+            conf.AddProject<IoTestsProject>(target);
             conf.AddProject<JsonTestsProject>(target);
             conf.AddProject<RenderCoreTestsProject>(target);
             conf.AddProject<RhiTestsProject>(target);
