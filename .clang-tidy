@@ -1,0 +1,29 @@
+# clang-tidy 設定(コード品質ロードマップ④)。
+# MSVC + Sharpmake はそのまま。clang-tidy は Engine/Intermediate/compile_commands.json
+# (clang-cl 形式)を読んで静的解析する。
+#
+# 方針: まずは「バグ検出に高シグナルなチェック」に絞る(bugprone / performance / concurrency /
+# clang-analyzer / misc)。modernize・readability・cppcoreguidelines はノイズが多くスタイル寄りなので
+# 当面は入れない(必要になったら段階的に足す)。独自コンテナ・例外オフ・手動メモリ・RHIのポインタ算術と
+# 衝突する一部チェックは無効化する。
+Checks: >
+  -*,
+  bugprone-*,
+  performance-*,
+  concurrency-*,
+  clang-analyzer-*,
+  misc-*,
+  -bugprone-easily-swappable-parameters,
+  -misc-non-private-member-variables-in-classes,
+  -misc-no-recursion,
+  -misc-include-cleaner,
+  -performance-no-int-to-ptr
+
+# ヘッダの診断は自分のソースツリーだけに限定(サードパーティの警告は出さない)。
+HeaderFilterRegex: 'Engine[\\/]Sources[\\/].*'
+
+# 整形は別ツール(将来の clang-format)に任せる。
+FormatStyle: none
+
+# まずは警告どまり(CI ゲートでエラー化するかは導入後に判断)。
+WarningsAsErrors: ''

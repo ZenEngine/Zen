@@ -14,6 +14,12 @@ Engine/binaries/win64/
 Engine/Thirdparty/Slang/*
 !Engine/Thirdparty/Slang/Slang.sharpmake.cs
 
+# clang-tidy 本体(ZenDependencies が LLVM から取得。git管理外)
+Engine/Thirdparty/Llvm/
+
+# Linux クロスコンパイル用 sysroot(ZenDependencies が取得。git管理外)
+Engine/Thirdparty/LinuxSysroot/
+
 Engine/Thirdparty/Windows/AgilitySDK/*
 !Engine/Thirdparty/Windows/AgilitySDK/AgilitySDK.sharpmake.cs
 
