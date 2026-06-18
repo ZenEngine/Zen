@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/Plugins/">
+    <Project Path="Plugins/ZenEditor.SamplePlugin/ZenEditor.SamplePlugin.csproj" />
+  </Folder>
+  <Project Path="ZenEditor.App/ZenEditor.App.csproj" />
+  <Project Path="ZenEditor.ContentsBrowser/ZenEditor.ContentsBrowser.csproj" />
+  <Project Path="ZenEditor.Core/ZenEditor.Core.csproj" />
+  <Project Path="ZenEditor.Extensibility/ZenEditor.Extensibility.csproj" />
+  <Project Path="ZenEditor.Ipc/ZenEditor.Ipc.csproj" />
+  <Project Path="ZenEditor.Platform.Windows/ZenEditor.Platform.Windows.csproj" />
+  <Project Path="ZenEditor.SceneOutliner/ZenEditor.SceneOutliner.csproj" />
+  <Project Path="ZenEditor.Tests/ZenEditor.Tests.csproj" />
+  <Project Path="ZenEditor.UI/ZenEditor.UI.csproj" />
+</Solution>

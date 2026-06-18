@@ -1,0 +1,28 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:docking="clr-namespace:ZenEditor.App.Docking"
+             xmlns:cb="clr-namespace:ZenEditor.ContentsBrowser.Views;assembly=ZenEditor.ContentsBrowser"
+             xmlns:so="clr-namespace:ZenEditor.SceneOutliner.Views;assembly=ZenEditor.SceneOutliner"
+             xmlns:views="clr-namespace:ZenEditor.App.Views"
+             x:Class="ZenEditor.App.App"
+             RequestedThemeVariant="Dark">
+
+    <Application.DataTemplates>
+        <DataTemplate DataType="docking:OutlinerTool">
+            <so:SceneOutliner DataContext="{Binding ContentViewModel}" />
+        </DataTemplate>
+        <DataTemplate DataType="docking:ContentBrowserTool">
+            <cb:ContentBrowser DataContext="{Binding ContentViewModel}" />
+        </DataTemplate>
+        <DataTemplate DataType="docking:ViewportTool">
+            <views:ViewportView />
+        </DataTemplate>
+    </Application.DataTemplates>
+
+    <Application.Styles>
+        <FluentTheme />
+        <StyleInclude Source="avares://Dock.Avalonia/Themes/DockFluentTheme.axaml" />
+        <StyleInclude Source="avares://Avalonia.Controls.TreeDataGrid/Themes/Fluent.axaml" />
+        <StyleInclude Source="avares://ZenEditor.App/Themes/ZenDarkTheme.axaml" />
+    </Application.Styles>
+</Application>

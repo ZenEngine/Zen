@@ -1,0 +1,66 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:ZenEditor.ContentsBrowser.ViewModels"
+             xmlns:views="clr-namespace:ZenEditor.ContentsBrowser.Views"
+             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             x:Class="ZenEditor.ContentsBrowser.Views.AssetView">
+    <UserControl.Styles>
+        <!-- 名前編集中、使用不可文字・重複などで無効なときは枠を赤くする。
+             :is(TextBox) で派生の InlineEditTextBox にも適用する。 -->
+        <Style Selector=":is(TextBox).error /template/ Border#PART_BorderElement">
+            <Setter Property="BorderBrush" Value="#E5484D" />
+            <Setter Property="BorderThickness" Value="1.5" />
+        </Style>
+        <Style Selector=":is(TextBox).error:focus /template/ Border#PART_BorderElement">
+            <Setter Property="BorderBrush" Value="#E5484D" />
+            <Setter Property="BorderThickness" Value="1.5" />
+        </Style>
+        <Style Selector=":is(TextBox).error:pointerover /template/ Border#PART_BorderElement">
+            <Setter Property="BorderBrush" Value="#E5484D" />
+            <Setter Property="BorderThickness" Value="1.5" />
+        </Style>
+    </UserControl.Styles>
+    <Grid RowDefinitions="*,Auto">
+        <ListBox Grid.Row="0"
+                 ItemsSource="{Binding FilteredAssetItems}"
+                 SelectedItems="{Binding SelectedItems}"
+                 SelectionMode="Multiple"
+                 DoubleTapped="OnItemDoubleTapped"
+                 KeyDown="OnListKeyDown"
+                 ui:MenuExtensions.ContextMenuId="ContentBrowser.ContextMenu">
+            <ListBox.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <WrapPanel />
+                </ItemsPanelTemplate>
+            </ListBox.ItemsPanel>
+            <ListBox.ItemTemplate>
+                <DataTemplate DataType="vm:AssetViewItem">
+                    <StackPanel Width="84" Margin="6" HorizontalAlignment="Center">
+                        <TextBlock Text="{Binding Glyph}" FontSize="32" HorizontalAlignment="Center" />
+                        <Panel>
+                            <!-- 通常時は表示のみ。F2 でインライン編集に切り替わる。検索語に一致した文字をハイライトする。 -->
+                            <ui:HighlightTextBlock Text="{Binding DisplayName}"
+                                       SearchText="{Binding $parent[views:ContentBrowser].DataContext.SearchText}"
+                                       TextAlignment="Center"
+                                       TextWrapping="Wrap"
+                                       MaxLines="2"
+                                       TextTrimming="CharacterEllipsis"
+                                       IsVisible="{Binding !IsEditing}" />
+                            <ui:InlineEditTextBox Text="{Binding EditingName, Mode=TwoWay}"
+                                     IsVisible="{Binding IsEditing}"
+                                     Classes.error="{Binding HasError}"
+                                     TextAlignment="Center"
+                                     Padding="2,0"
+                                     MinHeight="0"
+                                     Committed="OnRenameCommitted"
+                                     Cancelled="OnRenameCancelled" />
+                        </Panel>
+                    </StackPanel>
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+        <Border Grid.Row="1" BorderThickness="0,1,0,0" BorderBrush="#33000000" Padding="6,2">
+            <TextBlock Text="{Binding StatusText}" />
+        </Border>
+    </Grid>
+</UserControl>

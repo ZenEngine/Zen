@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.0" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.0" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.0" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="11.3.0" />
+    <PackageReference Include="Avalonia.Diagnostics" Version="11.3.0" Condition="'$(Configuration)' == 'Debug'" />
+    <PackageReference Include="Avalonia.Controls.TreeDataGrid" Version="11.0.10" />
+    <PackageReference Include="Avalonia.Controls.ProportionalStackPanel" Version="11.2.0" />
+    <PackageReference Include="Dock.Avalonia" Version="11.3.0.17" />
+    <PackageReference Include="Dock.Model.Mvvm" Version="11.3.0.17" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="9.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <ProjectReference Include="..\ZenEditor.ContentsBrowser\ZenEditor.ContentsBrowser.csproj" />
+    <ProjectReference Include="..\ZenEditor.SceneOutliner\ZenEditor.SceneOutliner.csproj" />
+    <ProjectReference Include="..\ZenEditor.Extensibility\ZenEditor.Extensibility.csproj" />
+    <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
+    <ProjectReference Include="..\ZenEditor.Ipc\ZenEditor.Ipc.csproj" />
+  </ItemGroup>
+
+  <!-- サンプルプラグインをビルド順序に含める（成果物は参照しない） -->
+  <ItemGroup>
+    <ProjectReference Include="..\Plugins\ZenEditor.SamplePlugin\ZenEditor.SamplePlugin.csproj"
+                      Private="false" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <!-- ビルド後にサンプルプラグインの DLL を Plugins/ 出力へコピー -->
+  <Target Name="CopySamplePlugin" AfterTargets="Build">
+    <ItemGroup>
+      <_SamplePluginDll Include="..\Plugins\ZenEditor.SamplePlugin\bin\$(Configuration)\$(TargetFramework)\ZenEditor.SamplePlugin.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_SamplePluginDll)"
+          DestinationFolder="$(OutDir)Plugins"
+          SkipUnchangedFiles="true"
+          Condition="Exists('%(_SamplePluginDll.Identity)')" />
+  </Target>
+
+</Project>

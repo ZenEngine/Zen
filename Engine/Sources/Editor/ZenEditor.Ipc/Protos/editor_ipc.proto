@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+option csharp_namespace = "ZenEditor.Ipc.Protocol";
+
+package zen.editor.ipc;
+
+// =========================================================
+// Editor -> Runtime
+// エディタがランタイム(Zen-Entry.exe)へ命令する。
+// =========================================================
+service RuntimeControl {
+  rpc CreateGameObject (CreateGameObjectRequest) returns (CreateGameObjectResponse);
+}
+
+message CreateGameObjectRequest {
+  string name = 1;
+}
+
+message CreateGameObjectResponse {
+  uint64 id = 1;
+}
+
+// =========================================================
+// Runtime -> Editor
+// ランタイムがエディタへ通知する（選択変更など）。
+// =========================================================
+service EditorNotifications {
+  rpc SelectedItems (SelectedItemsRequest) returns (SelectedItemsResponse);
+}
+
+message SelectedItemsRequest {
+  repeated uint64 ids = 1;
+}
+
+message SelectedItemsResponse {
+}

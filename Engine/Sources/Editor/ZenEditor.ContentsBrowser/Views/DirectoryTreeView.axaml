@@ -1,0 +1,17 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:ZenEditor.ContentsBrowser.ViewModels"
+             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             x:Class="ZenEditor.ContentsBrowser.Views.DirectoryTreeView">
+    <TreeView ItemsSource="{Binding TreeRootItems}"
+              SelectionMode="Multiple"
+              SelectedItem="{Binding SelectedItem, Mode=TwoWay}"
+              SelectedItems="{Binding SelectedItems}"
+              ui:MenuExtensions.ContextMenuId="ContentBrowser.ContextMenu">
+        <TreeView.ItemTemplate>
+            <TreeDataTemplate DataType="vm:TreeItem" ItemsSource="{Binding Children}">
+                <TextBlock Text="{Binding NameText}" />
+            </TreeDataTemplate>
+        </TreeView.ItemTemplate>
+    </TreeView>
+</UserControl>

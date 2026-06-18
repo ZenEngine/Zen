@@ -1,0 +1,22 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             x:Class="ZenEditor.App.Views.ViewportView">
+    <Panel Background="#15181A">
+        <ui:NativeAppHost x:Name="Host" />
+        <StackPanel x:Name="Placeholder"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Spacing="6"
+                    IsHitTestVisible="False">
+            <TextBlock Text="VIEWPORT"
+                       FontSize="13"
+                       Opacity="0.5"
+                       HorizontalAlignment="Center" />
+            <TextBlock x:Name="PlaceholderText"
+                       Text="Launching runtime…"
+                       Opacity="0.4"
+                       HorizontalAlignment="Center" />
+        </StackPanel>
+    </Panel>
+</UserControl>

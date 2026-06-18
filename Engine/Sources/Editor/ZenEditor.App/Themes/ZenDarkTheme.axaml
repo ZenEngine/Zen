@@ -1,0 +1,399 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:idc="clr-namespace:Dock.Avalonia.Controls;assembly=Dock.Avalonia">
+
+    <!--
+        Zen Editor 商用級ダークテーマ。Cinema 4D 風のクールグレー(やや青み) + teal アクセント。
+        FluentTheme + DockFluentTheme の後に読み込み、配色とコントロール外観を上書きする。
+    -->
+
+    <Styles.Resources>
+        <ResourceDictionary>
+            <!-- ===== パレット (C4D クールグレー) ===== -->
+            <Color x:Key="ZenBgWindowColor">#1E2123</Color>
+            <Color x:Key="ZenBgPanelColor">#232629</Color>
+            <Color x:Key="ZenBgPanelAltColor">#2A2E31</Color>
+            <Color x:Key="ZenBgHeaderColor">#2C3033</Color>
+            <Color x:Key="ZenBgToolbarColor">#25282B</Color>
+            <Color x:Key="ZenBorderDarkColor">#16181A</Color>
+            <Color x:Key="ZenBorderLightColor">#3A4045</Color>
+            <Color x:Key="ZenTextColor">#D8DCE0</Color>
+            <Color x:Key="ZenTextDimColor">#8A9298</Color>
+            <Color x:Key="ZenAccentColor">#3E8E7E</Color>
+            <Color x:Key="ZenAccentHoverColor">#4CA391</Color>
+            <Color x:Key="ZenAccentPressedColor">#347567</Color>
+            <Color x:Key="ZenSelectionColor">#34534C</Color>
+            <Color x:Key="ZenHoverColor">#2C3033</Color>
+            <Color x:Key="ZenScrollThumbColor">#454B50</Color>
+
+            <SolidColorBrush x:Key="ZenBgWindowBrush" Color="{StaticResource ZenBgWindowColor}" />
+            <SolidColorBrush x:Key="ZenBgPanelBrush" Color="{StaticResource ZenBgPanelColor}" />
+            <SolidColorBrush x:Key="ZenBgPanelAltBrush" Color="{StaticResource ZenBgPanelAltColor}" />
+            <SolidColorBrush x:Key="ZenBgHeaderBrush" Color="{StaticResource ZenBgHeaderColor}" />
+            <SolidColorBrush x:Key="ZenBgToolbarBrush" Color="{StaticResource ZenBgToolbarColor}" />
+            <SolidColorBrush x:Key="ZenBorderDarkBrush" Color="{StaticResource ZenBorderDarkColor}" />
+            <SolidColorBrush x:Key="ZenBorderLightBrush" Color="{StaticResource ZenBorderLightColor}" />
+            <SolidColorBrush x:Key="ZenTextBrush" Color="{StaticResource ZenTextColor}" />
+            <SolidColorBrush x:Key="ZenTextDimBrush" Color="{StaticResource ZenTextDimColor}" />
+            <SolidColorBrush x:Key="ZenAccentBrush" Color="{StaticResource ZenAccentColor}" />
+            <SolidColorBrush x:Key="ZenAccentHoverBrush" Color="{StaticResource ZenAccentHoverColor}" />
+            <SolidColorBrush x:Key="ZenSelectionBrush" Color="{StaticResource ZenSelectionColor}" />
+            <SolidColorBrush x:Key="ZenHoverBrush" Color="{StaticResource ZenHoverColor}" />
+            <SolidColorBrush x:Key="ZenScrollThumbBrush" Color="{StaticResource ZenScrollThumbColor}" />
+
+            <!-- ===== コントロール寸法 (テーマ集約・個別指定しない) =====
+                 入力系コントロール(TextBox/NumericUpDown/ComboBox 等)の標準高さ。
+                 Fluent 既定の TextControlThemeMinHeight(32) も上書きして全体に波及させる。 -->
+            <x:Double x:Key="ZenControlHeight">22</x:Double>
+            <x:Double x:Key="ZenControlHeightSearch">26</x:Double>
+            <x:Double x:Key="TextControlThemeMinHeight">22</x:Double>
+
+            <!-- ===== Fluent アクセント上書き (選択・フォーカス等に波及) ===== -->
+            <Color x:Key="SystemAccentColor">#3E8E7E</Color>
+            <Color x:Key="SystemAccentColorDark1">#347567</Color>
+            <Color x:Key="SystemAccentColorDark2">#2A5D52</Color>
+            <Color x:Key="SystemAccentColorDark3">#21463D</Color>
+            <Color x:Key="SystemAccentColorLight1">#4CA391</Color>
+            <Color x:Key="SystemAccentColorLight2">#63B5A4</Color>
+            <Color x:Key="SystemAccentColorLight3">#84C7B9</Color>
+
+            <!-- ===== Dock 既定ブラシ上書き(パネル枠の明るいグレーを暗色へ) ===== -->
+            <SolidColorBrush x:Key="DockThemeBorderLowBrush" Color="{StaticResource ZenBorderDarkColor}" />
+            <SolidColorBrush x:Key="DockThemeBorderMidBrush" Color="{StaticResource ZenBorderDarkColor}" />
+            <SolidColorBrush x:Key="DockThemeBorderHighBrush" Color="{StaticResource ZenBorderDarkColor}" />
+            <SolidColorBrush x:Key="DockApplicationAccentBrushLow" Color="{StaticResource ZenBorderDarkColor}" />
+            <SolidColorBrush x:Key="DockApplicationAccentBrushMed" Color="{StaticResource ZenBorderDarkColor}" />
+            <SolidColorBrush x:Key="DockApplicationAccentBrushHigh" Color="{StaticResource ZenAccentColor}" />
+        </ResourceDictionary>
+    </Styles.Resources>
+
+    <!-- ===== Window ===== -->
+    <Style Selector="Window">
+        <Setter Property="Background" Value="{StaticResource ZenBgWindowBrush}" />
+        <Setter Property="Foreground" Value="{StaticResource ZenTextBrush}" />
+        <Setter Property="FontSize" Value="12" />
+    </Style>
+
+    <!-- ===== MenuBar ===== -->
+    <Style Selector="Menu">
+        <Setter Property="Background" Value="{StaticResource ZenBgToolbarBrush}" />
+        <Setter Property="Padding" Value="4,1" />
+    </Style>
+    <Style Selector="Menu > MenuItem">
+        <Setter Property="Foreground" Value="{StaticResource ZenTextBrush}" />
+        <Setter Property="Padding" Value="9,5" />
+        <Setter Property="CornerRadius" Value="3" />
+    </Style>
+    <!-- ContextMenu/サブメニューの項目高さを他コントロールに揃える。 -->
+    <Style Selector="MenuItem">
+        <Setter Property="MinHeight" Value="{StaticResource ZenControlHeight}" />
+    </Style>
+    <!-- ハイライトは選択色(teal)。ContextMenu/サブメニューの背景(#2C3033)と
+         同色だと見えないため、ZenHoverBrush ではなく ZenSelectionBrush を使う。 -->
+    <Style Selector="MenuItem:selected /template/ Border#PART_LayoutRoot">
+        <Setter Property="Background" Value="{StaticResource ZenSelectionBrush}" />
+    </Style>
+    <Style Selector="MenuItem:pointerover /template/ Border#PART_LayoutRoot">
+        <Setter Property="Background" Value="{StaticResource ZenSelectionBrush}" />
+    </Style>
+
+    <!-- ===== Flyout / ContextMenu ===== -->
+    <Style Selector="FlyoutPresenter, MenuFlyoutPresenter, ContextMenu">
+        <Setter Property="Background" Value="{StaticResource ZenBgHeaderBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource ZenBorderDarkBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="Padding" Value="3" />
+    </Style>
+
+    <!-- ===== Separator ===== -->
+    <Style Selector="Separator">
+        <Setter Property="Background" Value="{StaticResource ZenBorderLightBrush}" />
+        <Setter Property="Height" Value="1" />
+        <Setter Property="Margin" Value="6,4" />
+    </Style>
+
+    <!-- ===== TreeView ===== -->
+    <Style Selector="TreeView">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{StaticResource ZenTextBrush}" />
+        <Setter Property="Padding" Value="2" />
+    </Style>
+    <Style Selector="TreeViewItem">
+        <Setter Property="Foreground" Value="{StaticResource ZenTextBrush}" />
+        <Setter Property="MinHeight" Value="22" />
+    </Style>
+    <Style Selector="TreeViewItem:pointerover /template/ Border#PART_LayoutRoot">
+        <Setter Property="Background" Value="{StaticResource ZenHoverBrush}" />
+    </Style>
+    <Style Selector="TreeViewItem:selected /template/ Border#PART_LayoutRoot">
+        <Setter Property="Background" Value="{StaticResource ZenSelectionBrush}" />
+    </Style>
+
+    <!-- ===== TreeDataGrid (TreeListView) =====
+         行高は他コントロール(ZenControlHeight)に揃え、Cinema4D/Blender 風のゼブラを付ける。 -->
+    <Style Selector="TreeDataGridRow">
+        <Setter Property="MinHeight" Value="{StaticResource ZenControlHeight}" />
+    </Style>
+    <Style Selector="TreeDataGridRow:nth-child(2n)">
+        <Setter Property="Background" Value="#2C3135" />
+    </Style>
+    <Style Selector="TreeDataGridRow:nth-child(2n+1)">
+        <Setter Property="Background" Value="#202427" />
+    </Style>
+    <Style Selector="TreeDataGridRow:pointerover">
+        <Setter Property="Background" Value="{StaticResource ZenHoverBrush}" />
+    </Style>
+    <Style Selector="TreeDataGridRow:selected">
+        <Setter Property="Background" Value="{StaticResource ZenSelectionBrush}" />
+    </Style>
+
+    <!-- ===== ListBox ===== -->
+    <Style Selector="ListBox">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Padding" Value="2" />
+    </Style>
+    <Style Selector="ListBoxItem">
+        <Setter Property="Foreground" Value="{StaticResource ZenTextBrush}" />
+        <Setter Property="CornerRadius" Value="3" />
+        <Setter Property="Padding" Value="2" />
+    </Style>
+    <Style Selector="ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{StaticResource ZenHoverBrush}" />
+    </Style>
+    <Style Selector="ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{StaticResource ZenSelectionBrush}" />
+    </Style>
+
+    <!-- ===== Button ===== -->
+    <Style Selector="Button">
+        <Setter Property="Background" Value="{StaticResource ZenBgHeaderBrush}" />
+        <Setter Property="Foreground" Value="{StaticResource ZenTextBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource ZenBorderLightBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="3" />
+        <Setter Property="Padding" Value="10,2" />
+        <Setter Property="MinHeight" Value="{StaticResource ZenControlHeight}" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+
+    <!-- ===== CheckBox / RadioButton / ToggleButton =====
+         入力系コントロールと同じ高さ(ZenControlHeight)に揃える。 -->
+    <Style Selector="CheckBox, RadioButton">
+        <Setter Property="MinHeight" Value="{StaticResource ZenControlHeight}" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <!-- チェック/ラジオ/トグルスイッチを約80%に縮小する。
+         コントロール全体を 0.8 倍し、ラベル(PART_ContentPresenter)だけ 1.25 倍で
+         等倍に戻す = インジケータのみ縮小・文字サイズは維持。 -->
+    <Style Selector="CheckBox, RadioButton, ToggleSwitch">
+        <Setter Property="RenderTransformOrigin" Value="0%,50%" />
+        <Setter Property="RenderTransform" Value="scale(0.8)" />
+    </Style>
+    <Style Selector="CheckBox /template/ ContentPresenter#PART_ContentPresenter,
+                     RadioButton /template/ ContentPresenter#PART_ContentPresenter,
+                     ToggleSwitch /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="RenderTransformOrigin" Value="0%,50%" />
+        <Setter Property="RenderTransform" Value="scale(1.25)" />
+    </Style>
+    <!-- ToggleButton も Button と同じ見た目・高さに揃える(チェック時はアクセント)。 -->
+    <Style Selector="ToggleButton">
+        <Setter Property="Background" Value="{StaticResource ZenBgHeaderBrush}" />
+        <Setter Property="Foreground" Value="{StaticResource ZenTextBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource ZenBorderLightBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="3" />
+        <Setter Property="Padding" Value="10,2" />
+        <Setter Property="MinHeight" Value="{StaticResource ZenControlHeight}" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="ToggleButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{StaticResource ZenHoverBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource ZenAccentBrush}" />
+    </Style>
+    <Style Selector="ToggleButton:checked /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{StaticResource ZenAccentBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource ZenAccentBrush}" />
+    </Style>
+    <Style Selector="ToggleButton:checked:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{StaticResource ZenAccentHoverBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource ZenAccentHoverBrush}" />
+    </Style>
+
+    <!-- ===== RepeatButton (単体は Button と同じ見た目・高さ・中央寄せに) =====
+         ScrollBar / ButtonSpinner の内部 RepeatButton には後段スタイルで打ち消す。 -->
+    <Style Selector="RepeatButton">
+        <Setter Property="Background" Value="{StaticResource ZenBgHeaderBrush}" />
+        <Setter Property="Foreground" Value="{StaticResource ZenTextBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource ZenBorderLightBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="3" />
+        <Setter Property="Padding" Value="8,2" />
+        <Setter Property="MinHeight" Value="{StaticResource ZenControlHeight}" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="RepeatButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{StaticResource ZenHoverBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource ZenAccentBrush}" />
+    </Style>
+    <Style Selector="RepeatButton:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{StaticResource ZenAccentBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource ZenAccentBrush}" />
+    </Style>
+    <Style Selector="Button:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{StaticResource ZenHoverBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource ZenAccentBrush}" />
+    </Style>
+    <Style Selector="Button:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{StaticResource ZenAccentBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource ZenAccentBrush}" />
+    </Style>
+
+    <!-- ===== TextBox =====
+         既定の高さはテーマの ZenControlHeight に集約。
+         複数行(AcceptsReturn)は Height を強制しないので伸長できる。 -->
+    <Style Selector="TextBox">
+        <Setter Property="Background" Value="{StaticResource ZenBgWindowBrush}" />
+        <Setter Property="Foreground" Value="{StaticResource ZenTextBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource ZenBorderLightBrush}" />
+        <Setter Property="CornerRadius" Value="3" />
+        <Setter Property="MinHeight" Value="{StaticResource ZenControlHeight}" />
+        <Setter Property="Padding" Value="8,2" />
+        <!-- 単一行はテキスト/ウォーターマークを上下中央に。 -->
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <!-- 複数行(AcceptsReturn)は上揃えに戻す。 -->
+    <Style Selector="TextBox[AcceptsReturn=True]">
+        <Setter Property="VerticalContentAlignment" Value="Top" />
+    </Style>
+    <Style Selector="TextBox:focus /template/ Border#PART_BorderElement">
+        <Setter Property="BorderBrush" Value="{StaticResource ZenAccentBrush}" />
+    </Style>
+    <!-- 検索ボックスは既定より少し高め。 -->
+    <Style Selector="TextBox.search">
+        <Setter Property="MinHeight" Value="{StaticResource ZenControlHeightSearch}" />
+        <Setter Property="Height" Value="{StaticResource ZenControlHeightSearch}" />
+    </Style>
+
+    <!-- ===== NumericUpDown / ButtonSpinner ===== -->
+    <Style Selector="NumericUpDown">
+        <Setter Property="MinHeight" Value="{StaticResource ZenControlHeight}" />
+        <Setter Property="Padding" Value="8,2" />
+    </Style>
+    <Style Selector="ButtonSpinner">
+        <Setter Property="MinHeight" Value="{StaticResource ZenControlHeight}" />
+    </Style>
+    <!-- スピナーの上下ボタンは枠・背景を持たせず詰める(単体 RepeatButton スタイルを打ち消す)。 -->
+    <Style Selector="ButtonSpinner /template/ RepeatButton">
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="Padding" Value="5,0" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="CornerRadius" Value="0" />
+    </Style>
+
+    <!-- ===== ComboBox ===== -->
+    <Style Selector="ComboBox">
+        <Setter Property="Background" Value="{StaticResource ZenBgHeaderBrush}" />
+        <Setter Property="Foreground" Value="{StaticResource ZenTextBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource ZenBorderLightBrush}" />
+        <Setter Property="CornerRadius" Value="3" />
+        <Setter Property="MinHeight" Value="{StaticResource ZenControlHeight}" />
+        <Setter Property="Padding" Value="8,2" />
+    </Style>
+
+    <!-- ===== ScrollBar (細スリム・オーバーレイ) ===== -->
+    <Style Selector="ScrollBar">
+        <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="ScrollBar:vertical">
+        <Setter Property="Width" Value="10" />
+    </Style>
+    <Style Selector="ScrollBar:horizontal">
+        <Setter Property="Height" Value="10" />
+    </Style>
+    <Style Selector="ScrollBar /template/ Thumb">
+        <Setter Property="Background" Value="{StaticResource ZenScrollThumbBrush}" />
+        <Setter Property="CornerRadius" Value="5" />
+    </Style>
+    <Style Selector="ScrollBar /template/ Thumb:pointerover">
+        <Setter Property="Background" Value="{StaticResource ZenAccentBrush}" />
+    </Style>
+    <!-- スクロールバー内の RepeatButton(行送り/ページ送り)は装飾しない。 -->
+    <Style Selector="ScrollBar /template/ RepeatButton">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="CornerRadius" Value="0" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="MinWidth" Value="0" />
+        <Setter Property="Padding" Value="0" />
+    </Style>
+
+    <!-- ===== ToolTip ===== -->
+    <Style Selector="ToolTip">
+        <Setter Property="Background" Value="{StaticResource ZenBgHeaderBrush}" />
+        <Setter Property="Foreground" Value="{StaticResource ZenTextBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource ZenBorderDarkBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="4" />
+    </Style>
+
+    <!-- ===== Splitter ===== -->
+    <Style Selector="GridSplitter">
+        <Setter Property="Background" Value="{StaticResource ZenBorderDarkBrush}" />
+    </Style>
+    <!-- Dock のパネル間分割バー。既定は明るいグレーなので暗色(他の境界と同じ)に揃える。 -->
+    <Style Selector="ProportionalStackPanelSplitter">
+        <Setter Property="Background" Value="{StaticResource ZenBorderDarkBrush}" />
+    </Style>
+    <Style Selector="ProportionalStackPanelSplitter:pointerover">
+        <Setter Property="Background" Value="{StaticResource ZenAccentBrush}" />
+    </Style>
+
+    <!-- ===== Dock 部品 ===== -->
+    <Style Selector="idc|DockControl">
+        <Setter Property="Background" Value="{StaticResource ZenBgWindowBrush}" />
+    </Style>
+    <Style Selector="idc|ToolChromeControl">
+        <Setter Property="Background" Value="{StaticResource ZenBgPanelBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource ZenBorderDarkBrush}" />
+    </Style>
+    <Style Selector="idc|ToolControl">
+        <Setter Property="Background" Value="{StaticResource ZenBgPanelBrush}" />
+    </Style>
+    <Style Selector="idc|DocumentControl">
+        <Setter Property="Background" Value="{StaticResource ZenBgPanelBrush}" />
+    </Style>
+    <Style Selector="idc|DocumentTabStrip">
+        <Setter Property="Background" Value="{StaticResource ZenBgToolbarBrush}" />
+    </Style>
+    <Style Selector="idc|ToolPinnedControl">
+        <Setter Property="Background" Value="{StaticResource ZenBgToolbarBrush}" />
+    </Style>
+    <Style Selector="idc|HostWindow">
+        <Setter Property="Background" Value="{StaticResource ZenBgWindowBrush}" />
+    </Style>
+
+    <!--
+        Dock チローム内のボタン(ピン/閉じる等)はアイコンのみ表示する。
+        グローバルな Button スタイル(余白・枠・背景)を打ち消し、小さなアイコンが潰れないようにする。
+    -->
+    <Style Selector="idc|ToolChromeControl Button, idc|DocumentControl Button, idc|DocumentTabStrip Button, idc|HostWindow Button,
+                     idc|ToolChromeControl ToggleButton, idc|DocumentControl ToggleButton, idc|DocumentTabStrip ToggleButton, idc|HostWindow ToggleButton">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="Padding" Value="2" />
+        <Setter Property="MinWidth" Value="0" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="Foreground" Value="{StaticResource ZenTextBrush}" />
+    </Style>
+    <Style Selector="idc|ToolChromeControl Button:pointerover /template/ ContentPresenter#PART_ContentPresenter, idc|DocumentControl Button:pointerover /template/ ContentPresenter#PART_ContentPresenter, idc|DocumentTabStrip Button:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{StaticResource ZenHoverBrush}" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+    </Style>
+
+</Styles>

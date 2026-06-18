@@ -1,0 +1,313 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="ZenEditor.App.Views.ThemeGalleryWindow"
+        Title="Theme Gallery — Zen Editor"
+        Width="1040" Height="760"
+        MinWidth="640" MinHeight="480"
+        Background="{DynamicResource ZenBgWindowBrush}">
+
+    <Window.Styles>
+        <!-- カード（セクション枠） -->
+        <Style Selector="Border.card">
+            <Setter Property="Background" Value="{DynamicResource ZenBgPanelBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource ZenBorderDarkBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Padding" Value="14" />
+            <Setter Property="Margin" Value="8" />
+            <Setter Property="Width" Value="468" />
+        </Style>
+        <Style Selector="TextBlock.cardHeader">
+            <Setter Property="Foreground" Value="{DynamicResource ZenAccentBrush}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Margin" Value="0,0,0,10" />
+        </Style>
+        <Style Selector="TextBlock.h1">
+            <Setter Property="Foreground" Value="{DynamicResource ZenTextBrush}" />
+            <Setter Property="FontSize" Value="22" />
+            <Setter Property="FontWeight" Value="Bold" />
+        </Style>
+        <Style Selector="TextBlock.dim">
+            <Setter Property="Foreground" Value="{DynamicResource ZenTextDimBrush}" />
+        </Style>
+        <Style Selector="TextBlock.label">
+            <Setter Property="Foreground" Value="{DynamicResource ZenTextDimBrush}" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Margin" Value="0,8,0,3" />
+        </Style>
+
+        <!-- アクセント（プライマリ）ボタン -->
+        <Style Selector="Button.accent">
+            <Setter Property="Background" Value="{DynamicResource ZenAccentBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource ZenAccentBrush}" />
+            <Setter Property="Foreground" Value="#10211C" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="Button.accent:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource ZenAccentHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource ZenAccentHoverBrush}" />
+        </Style>
+    </Window.Styles>
+
+    <DockPanel>
+        <!-- ヘッダ -->
+        <Border DockPanel.Dock="Top" Background="{DynamicResource ZenBgToolbarBrush}"
+                BorderBrush="{DynamicResource ZenBorderDarkBrush}" BorderThickness="0,0,0,1"
+                Padding="18,12">
+            <StackPanel>
+                <TextBlock Classes="h1" Text="UI Theme Gallery" />
+                <TextBlock Classes="dim" Margin="0,2,0,0"
+                           Text="ゲームエンジンエディタで使うウィジェット一覧（テーマ確認用・データバインド無し）" />
+            </StackPanel>
+        </Border>
+
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+            <WrapPanel Margin="8">
+
+                <!-- Buttons -->
+                <Border Classes="card">
+                    <StackPanel>
+                        <TextBlock Classes="cardHeader" Text="Buttons" />
+                        <WrapPanel>
+                            <Button Content="Default" Margin="0,0,8,8" />
+                            <Button Content="Primary" Classes="accent" Margin="0,0,8,8" />
+                            <Button Content="Disabled" IsEnabled="False" Margin="0,0,8,8" />
+                            <ToggleButton Content="Toggle" Margin="0,0,8,8" />
+                            <ToggleButton Content="On" IsChecked="True" Margin="0,0,8,8" />
+                            <Button Content="⚙" Width="34" Padding="0" Margin="0,0,8,8"
+                                    ToolTip.Tip="Icon button" />
+                        </WrapPanel>
+                        <TextBlock Classes="label" Text="RepeatButton / Split-style" />
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <RepeatButton Content="−" Width="34" />
+                            <RepeatButton Content="+" Width="34" />
+                            <Button Content="Apply" />
+                            <Button Content="Cancel" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Selection controls -->
+                <Border Classes="card">
+                    <StackPanel>
+                        <TextBlock Classes="cardHeader" Text="Selection / Toggles" />
+                        <StackPanel Spacing="6">
+                            <CheckBox Content="Cast Shadows" IsChecked="True" />
+                            <CheckBox Content="Receive Decals" />
+                            <CheckBox Content="Mixed (tri-state)" IsThreeState="True" IsChecked="{x:Null}" />
+                            <CheckBox Content="Disabled" IsEnabled="False" />
+                        </StackPanel>
+                        <TextBlock Classes="label" Text="Radio (Shading Mode)" />
+                        <StackPanel Spacing="4">
+                            <RadioButton GroupName="shade" Content="Lit" IsChecked="True" />
+                            <RadioButton GroupName="shade" Content="Unlit" />
+                            <RadioButton GroupName="shade" Content="Wireframe" />
+                        </StackPanel>
+                        <TextBlock Classes="label" Text="ToggleSwitch" />
+                        <StackPanel Spacing="6">
+                            <ToggleSwitch OnContent="Gizmos On" OffContent="Gizmos Off" IsChecked="True" />
+                            <ToggleSwitch OnContent="Snapping" OffContent="Snapping" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Text inputs -->
+                <Border Classes="card">
+                    <StackPanel>
+                        <TextBlock Classes="cardHeader" Text="Text Inputs" />
+                        <TextBlock Classes="label" Text="Name" />
+                        <TextBox Text="PlayerCharacter_BP" />
+                        <TextBlock Classes="label" Text="Search (watermark)" />
+                        <TextBox Watermark="Search assets…" />
+                        <TextBlock Classes="label" Text="Numeric (Mass)" />
+                        <NumericUpDown Value="12.5" Increment="0.5" Minimum="0" Maximum="100"
+                                       FormatString="0.0" />
+                        <TextBlock Classes="label" Text="Description (multiline)" />
+                        <TextBox AcceptsReturn="True" TextWrapping="Wrap" Height="60"
+                                 Text="A reusable actor blueprint." />
+                        <TextBlock Classes="label" Text="Disabled" />
+                        <TextBox Text="Read only field" IsEnabled="False" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Dropdowns / Vector -->
+                <Border Classes="card">
+                    <StackPanel>
+                        <TextBlock Classes="cardHeader" Text="Dropdowns &amp; Transform" />
+                        <TextBlock Classes="label" Text="Render Mode" />
+                        <ComboBox SelectedIndex="0" HorizontalAlignment="Stretch">
+                            <ComboBoxItem Content="Deferred" />
+                            <ComboBoxItem Content="Forward" />
+                            <ComboBoxItem Content="Forward+" />
+                        </ComboBox>
+                        <TextBlock Classes="label" Text="Location (X / Y / Z)" />
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <NumericUpDown Value="0" Width="120" ShowButtonSpinner="False" />
+                            <NumericUpDown Value="128" Width="120" ShowButtonSpinner="False" />
+                            <NumericUpDown Value="0" Width="120" ShowButtonSpinner="False" />
+                        </StackPanel>
+                        <TextBlock Classes="label" Text="Rotation" />
+                        <ComboBox SelectedIndex="1" HorizontalAlignment="Stretch">
+                            <ComboBoxItem Content="Euler" />
+                            <ComboBoxItem Content="Quaternion" />
+                        </ComboBox>
+                    </StackPanel>
+                </Border>
+
+                <!-- Sliders & Progress -->
+                <Border Classes="card">
+                    <StackPanel>
+                        <TextBlock Classes="cardHeader" Text="Sliders &amp; Progress" />
+                        <TextBlock Classes="label" Text="Intensity" />
+                        <Slider Minimum="0" Maximum="100" Value="65" />
+                        <TextBlock Classes="label" Text="With ticks" />
+                        <Slider Minimum="0" Maximum="10" Value="4" TickFrequency="1"
+                                TickPlacement="BottomRight" IsSnapToTickEnabled="True" />
+                        <TextBlock Classes="label" Text="Bake progress" />
+                        <ProgressBar Minimum="0" Maximum="100" Value="42" />
+                        <TextBlock Classes="label" Text="Importing… (indeterminate)" />
+                        <ProgressBar IsIndeterminate="True" />
+                        <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,12,0,0">
+                            <Slider Orientation="Vertical" Height="90" Minimum="0" Maximum="100" Value="30" />
+                            <Slider Orientation="Vertical" Height="90" Minimum="0" Maximum="100" Value="70" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Tabs -->
+                <Border Classes="card">
+                    <StackPanel>
+                        <TextBlock Classes="cardHeader" Text="Tabs" />
+                        <TabControl>
+                            <TabItem Header="Details">
+                                <StackPanel Margin="0,8" Spacing="6">
+                                    <CheckBox Content="Visible" IsChecked="True" />
+                                    <Slider Minimum="0" Maximum="1" Value="0.8" />
+                                </StackPanel>
+                            </TabItem>
+                            <TabItem Header="Materials">
+                                <TextBlock Margin="0,10" Text="M_Default, M_Glass" />
+                            </TabItem>
+                            <TabItem Header="Physics">
+                                <TextBlock Margin="0,10" Classes="dim" Text="No collider" />
+                            </TabItem>
+                        </TabControl>
+                    </StackPanel>
+                </Border>
+
+                <!-- TreeView -->
+                <Border Classes="card">
+                    <StackPanel>
+                        <TextBlock Classes="cardHeader" Text="Tree (Outliner)" />
+                        <TreeView Height="200">
+                            <TreeViewItem Header="Level" IsExpanded="True">
+                                <TreeViewItem Header="Lighting" IsExpanded="True">
+                                    <TreeViewItem Header="Directional Light" />
+                                    <TreeViewItem Header="Sky Light" />
+                                </TreeViewItem>
+                                <TreeViewItem Header="Player Start" />
+                                <TreeViewItem Header="Floor (StaticMesh)" />
+                                <TreeViewItem Header="Characters" IsExpanded="True">
+                                    <TreeViewItem Header="Hero" />
+                                    <TreeViewItem Header="Enemy" />
+                                </TreeViewItem>
+                            </TreeViewItem>
+                        </TreeView>
+                    </StackPanel>
+                </Border>
+
+                <!-- List -->
+                <Border Classes="card">
+                    <StackPanel>
+                        <TextBlock Classes="cardHeader" Text="List (Assets)" />
+                        <ListBox Height="200" SelectedIndex="2">
+                            <ListBoxItem Content="📄 T_Concrete_D" />
+                            <ListBoxItem Content="📄 T_Concrete_N" />
+                            <ListBoxItem Content="📄 SM_Rock_01" />
+                            <ListBoxItem Content="📄 SM_Rock_02" />
+                            <ListBoxItem Content="📁 Materials" />
+                            <ListBoxItem Content="📁 Blueprints" />
+                            <ListBoxItem Content="📄 SK_Mannequin" />
+                        </ListBox>
+                    </StackPanel>
+                </Border>
+
+                <!-- Expander / Menu -->
+                <Border Classes="card">
+                    <StackPanel>
+                        <TextBlock Classes="cardHeader" Text="Expander &amp; Menu" />
+                        <Expander Header="Transform" IsExpanded="True">
+                            <StackPanel Margin="0,6" Spacing="6">
+                                <CheckBox Content="Mobility: Movable" IsChecked="True" />
+                                <Slider Minimum="0" Maximum="360" Value="45" />
+                            </StackPanel>
+                        </Expander>
+                        <Expander Header="Rendering" Margin="0,6,0,0">
+                            <TextBlock Margin="0,6" Classes="dim" Text="Collapsed by default" />
+                        </Expander>
+                        <TextBlock Classes="label" Text="Menu bar" />
+                        <Menu>
+                            <MenuItem Header="File">
+                                <MenuItem Header="New" />
+                                <MenuItem Header="Open" />
+                                <Separator />
+                                <MenuItem Header="Exit" />
+                            </MenuItem>
+                            <MenuItem Header="Edit">
+                                <MenuItem Header="Undo" />
+                                <MenuItem Header="Redo" />
+                            </MenuItem>
+                        </Menu>
+                        <TextBlock Classes="label" Text="Context menu (right-click)" />
+                        <Button Content="Right-click me">
+                            <Button.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="Cut" />
+                                    <MenuItem Header="Copy" />
+                                    <MenuItem Header="Paste" />
+                                    <Separator />
+                                    <MenuItem Header="Delete" />
+                                </ContextMenu>
+                            </Button.ContextMenu>
+                        </Button>
+                    </StackPanel>
+                </Border>
+
+                <!-- Palette -->
+                <Border Classes="card">
+                    <StackPanel>
+                        <TextBlock Classes="cardHeader" Text="Palette" />
+                        <WrapPanel>
+                            <StackPanel Width="96" Margin="0,0,8,8">
+                                <Border Height="40" CornerRadius="3" Background="#1E2123" />
+                                <TextBlock Classes="dim" FontSize="10" Text="Window #1E2123" />
+                            </StackPanel>
+                            <StackPanel Width="96" Margin="0,0,8,8">
+                                <Border Height="40" CornerRadius="3" Background="#232629" />
+                                <TextBlock Classes="dim" FontSize="10" Text="Panel #232629" />
+                            </StackPanel>
+                            <StackPanel Width="96" Margin="0,0,8,8">
+                                <Border Height="40" CornerRadius="3" Background="#2C3033" />
+                                <TextBlock Classes="dim" FontSize="10" Text="Header #2C3033" />
+                            </StackPanel>
+                            <StackPanel Width="96" Margin="0,0,8,8">
+                                <Border Height="40" CornerRadius="3" Background="#3E8E7E" />
+                                <TextBlock Classes="dim" FontSize="10" Text="Accent #3E8E7E" />
+                            </StackPanel>
+                            <StackPanel Width="96" Margin="0,0,8,8">
+                                <Border Height="40" CornerRadius="3" Background="#34534C" />
+                                <TextBlock Classes="dim" FontSize="10" Text="Select #34534C" />
+                            </StackPanel>
+                            <StackPanel Width="96" Margin="0,0,8,8">
+                                <Border Height="40" CornerRadius="3" Background="#D8DCE0" />
+                                <TextBlock Classes="dim" FontSize="10" Text="Text #D8DCE0" />
+                            </StackPanel>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+            </WrapPanel>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

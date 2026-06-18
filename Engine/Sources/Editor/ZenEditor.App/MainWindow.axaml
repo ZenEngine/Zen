@@ -1,0 +1,58 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:idc="clr-namespace:Dock.Avalonia.Controls;assembly=Dock.Avalonia"
+        xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
+        x:Class="ZenEditor.App.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Width="1280" Height="800"
+        Title="Zen Editor"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaChromeHints="NoChrome"
+        ExtendClientAreaTitleBarHeightHint="34">
+    <Window.Styles>
+        <!-- 自前キャプションボタン（最小化/最大化/閉じる） -->
+        <Style Selector="Button.caption">
+            <Setter Property="Width" Value="46" />
+            <Setter Property="Height" Value="34" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="FontFamily" Value="Segoe Fluent Icons,Segoe MDL2 Assets" />
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="Foreground" Value="#D8DCE0" />
+        </Style>
+        <!-- グローバル Button スタイルの余白/枠を打ち消し、グリフを完全に中央へ。 -->
+        <Style Selector="Button.caption /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.caption:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#2F353A" />
+        </Style>
+        <Style Selector="Button.caption.close:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#C42B1C" />
+        </Style>
+    </Window.Styles>
+
+    <DockPanel Margin="{Binding $parent[Window].OffScreenMargin}">
+        <!-- タイトルバーに統合したメニュー（VS2026/UE5風）+ 自前キャプションボタン -->
+        <Grid x:Name="TitleBar" DockPanel.Dock="Top" Height="34" Background="#1A1D1F"
+              ColumnDefinitions="*,Auto">
+            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Spacing="10" Margin="10,0">
+                <TextBlock Text="Zen Editor" FontSize="12" Opacity="0.75" VerticalAlignment="Center" />
+                <Menu x:Name="MainMenu" Background="Transparent" Padding="0" VerticalAlignment="Center" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                <Button x:Name="MinimizeButton" Classes="caption" Content="&#xE921;" ToolTip.Tip="Minimize" />
+                <Button x:Name="MaximizeButton" Classes="caption" Content="&#xE922;" ToolTip.Tip="Maximize" />
+                <Button x:Name="CloseButton" Classes="caption close" Content="&#xE8BB;" ToolTip.Tip="Close" />
+            </StackPanel>
+        </Grid>
+        <idc:DockControl Layout="{Binding Layout}" Factory="{Binding Factory}" />
+    </DockPanel>
+</Window>
