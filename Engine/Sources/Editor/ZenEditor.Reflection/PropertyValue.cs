@@ -6,7 +6,7 @@ namespace ZenEditor.Reflection
 {
     /// <summary>
     /// プロパティの値(variant)。エディタが権威として保持する「ドキュメント」側のデータ。
-    /// 形は対応する <see cref="TypeRef"/> に従う。複数選択で値が割れている場合は <see cref="IsMultiple"/>。
+    /// 形は対応する <see cref="ZnTypeRef"/> に従う。複数選択で値が割れている場合は <see cref="IsMultiple"/>。
     /// </summary>
     public abstract class PropertyValue
     {
