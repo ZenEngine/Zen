@@ -8,5 +8,6 @@ REM ここへコピーする。これが無いとクリーンなチェックア�
 xcopy /Y /E /I "%~dp0Engine\Thirdparty\Slang\bin" "%~dp0Engine\binaries\tools"
 
 dotnet publish "%~dp0Engine\Tools\Sharpmake\Sharpmake.Application\Sharpmake.Application.csproj" -c Release -r win-x64 -o "%~dp0Engine\binaries\tools"
+dotnet publish "%~dp0Engine\Tools\ZenDependencies\ZenDependencies.csproj" -c Release -r win-x64 --self-contained false /p:PublishSingleFile=true /p:UseAppHost=true -o "%~dp0Engine\binaries\tools"
 
 pause

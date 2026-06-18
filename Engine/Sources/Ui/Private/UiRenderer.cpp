@@ -35,45 +35,6 @@ namespace
 		}
 	}
 
-	// フレーム時間/FPS/GPUを画面隅にオーバーレイ表示する。
-	// 「下地」は不要 ― 枠なし・背景薄め・入力無効のオーバーレイウィンドウで、バックバッファ上に直接描く。
-	// (さらに極小ならウィンドウすら使わず ImGui::GetForegroundDrawList()->AddText も可)。
-	void DrawStatUnitOverlay(const zen::RenderGraphProfiler& profiler)
-	{
-		const ImGuiIO& io{ ImGui::GetIO() };
-		const float frameMs{ io.DeltaTime * 1000.0f };
-		const float fps{ io.Framerate };
-
-		// GPU時間はパス計測の総和(近似。非同期コンピュートの重なりは考慮しない)。
-		double gpuMs{ 0.0 };
-		for (const zen::RenderGraphProfiler::PassTiming& timing : profiler.GetLatestTimings())
-		{
-			gpuMs += timing.milliseconds;
-		}
-
-		const ImGuiViewport* viewport{ ImGui::GetMainViewport() };
-		const ImVec2 corner{ viewport->WorkPos.x + viewport->WorkSize.x - 10.0f, viewport->WorkPos.y + 10.0f };
-		ImGui::SetNextWindowPos(corner, ImGuiCond_Always, ImVec2{ 1.0f, 0.0f }); // 右上に右寄せ配置
-		ImGui::SetNextWindowBgAlpha(0.35f);
-		constexpr ImGuiWindowFlags flags{
-			ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize
-			| ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing
-			| ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs };
-		if (ImGui::Begin("##StatUnit", nullptr, flags))
-		{
-			// しきい値で色分け(UE風): 60fps以上=緑, 30-60=黄, それ未満=赤。
-			const auto colorFor = [](float milliseconds) -> ImVec4
-			{
-				if (milliseconds < 16.7f) { return ImVec4{ 0.4f, 1.0f, 0.4f, 1.0f }; }
-				if (milliseconds < 33.4f) { return ImVec4{ 1.0f, 0.9f, 0.3f, 1.0f }; }
-				return ImVec4{ 1.0f, 0.4f, 0.4f, 1.0f };
-			};
-			ImGui::TextColored(colorFor(frameMs), "Frame: %6.2f ms  (%5.1f FPS)", frameMs, fps);
-			ImGui::TextColored(colorFor(static_cast<float>(gpuMs)), "GPU:   %6.2f ms  (sum of passes)", gpuMs);
-		}
-		ImGui::End();
-	}
-
 	void DrawStatsOverlay(const zen::RenderGraphProfiler& profiler, uint32_t renderWidth, uint32_t renderHeight, bool showGpu)
 	{
 		const ImGuiIO& io{ ImGui::GetIO() };
@@ -88,28 +49,42 @@ namespace
 
 		const ImGuiViewport* viewport{ ImGui::GetMainViewport() };
 		ImDrawList* drawList{ ImGui::GetForegroundDrawList() };
-		const ImVec2 textPosition{ viewport->WorkPos.x + 12.0f, viewport->WorkPos.y + 10.0f };
 		const ImU32 shadowColor{ IM_COL32(0, 0, 0, 220) };
 		const ImU32 frameColor{ frameMs < 16.7f ? IM_COL32(120, 255, 120, 255)
 			: (frameMs < 33.4f ? IM_COL32(255, 230, 90, 255) : IM_COL32(255, 100, 100, 255)) };
 		const ImU32 gpuColor{ gpuMs < 16.7 ? IM_COL32(120, 255, 120, 255)
 			: (gpuMs < 33.4 ? IM_COL32(255, 230, 90, 255) : IM_COL32(255, 100, 100, 255)) };
 
-		char line[128]{};
-		std::snprintf(line, sizeof(line), "%.1f FPS  %.2f ms  %ux%u", fps, frameMs, renderWidth, renderHeight);
-		drawList->AddText(ImVec2{ textPosition.x + 1.0f, textPosition.y + 1.0f }, shadowColor, line);
-		drawList->AddText(textPosition, frameColor, line);
+		char fpsLine[128]{};
+		char resolutionLine[96]{};
+		char cpuLine[96]{};
+		char gpuLine[96]{};
+		std::snprintf(fpsLine, sizeof(fpsLine), "%.1f FPS", fps);
+		std::snprintf(resolutionLine, sizeof(resolutionLine), "%ux%u", renderWidth, renderHeight);
+		std::snprintf(cpuLine, sizeof(cpuLine), "CPU %.2f ms", frameMs);
+		std::snprintf(gpuLine, sizeof(gpuLine), "GPU %.2f ms", gpuMs);
 
+		const float blockWidth{ 180.0f };
+		const float rightMargin{ 24.0f };
+		const float top{ viewport->WorkPos.y + viewport->WorkSize.y * 0.25f };
+		const float left{ viewport->WorkPos.x + viewport->WorkSize.x - blockWidth - rightMargin };
+		const float lineHeight{ ImGui::GetTextLineHeightWithSpacing() };
+		const auto drawText =
+			[drawList, left, shadowColor](float y, const char* text, ImU32 color)
+			{
+				const ImVec2 position{ left, y };
+				drawList->AddText(ImVec2{ position.x + 1.0f, position.y + 1.0f }, shadowColor, text);
+				drawList->AddText(position, color, text);
+			};
+
+		drawText(top, fpsLine, frameColor);
+		drawText(top + lineHeight, resolutionLine, frameColor);
+		drawText(top + lineHeight * 2.0f, cpuLine, frameColor);
 		if (showGpu)
 		{
-			char gpuLine[96]{};
-			std::snprintf(gpuLine, sizeof(gpuLine), "GPU %.2f ms", gpuMs);
-			const ImVec2 gpuPosition{ textPosition.x, textPosition.y + ImGui::GetTextLineHeightWithSpacing() };
-			drawList->AddText(ImVec2{ gpuPosition.x + 1.0f, gpuPosition.y + 1.0f }, shadowColor, gpuLine);
-			drawList->AddText(gpuPosition, gpuColor, gpuLine);
+			drawText(top + lineHeight * 3.0f, gpuLine, gpuColor);
 		}
 	}
-
 	// @TODO Remove: コンソール検証用のデモCVar/コマンド。
 	// Uiモジュールの.cppに静的定義 → whole-archiveにより登録が保持されるかの検証も兼ねる。
 	zen::CVarFloat g_cvarClearR{ u8"ui.clearColor.r", 0.39f, u8"背景クリア色 R", zen::CVarFlags::None };
@@ -120,9 +95,30 @@ namespace
 	zen::CVarBool g_cvarStatsGpu{ u8"stats.GPU", false, u8"Show GPU frame cost" };
 	zen::CVarBool g_cvarVSync{ u8"r.vsync", true, u8"Present時にVSyncを待つ。falseならDXGI_PRESENT_ALLOW_TEARINGを許可" };
 
-	bool g_consoleOpen{ false };
+	enum class ConsoleDisplayMode
+	{
+		Closed,
+		CompactBottom,
+		DrawerTop,
+	};
+
+	ConsoleDisplayMode g_consoleMode{ ConsoleDisplayMode::Closed };
 	zen::ConsoleCommand g_cmdToggleConsole{ u8"console.toggle", u8"コンソールの表示/非表示",
-		[](zen::Span<const zen::StringView>) { g_consoleOpen = !g_consoleOpen; } };
+		[](zen::Span<const zen::StringView>)
+		{
+			switch (g_consoleMode)
+			{
+			case ConsoleDisplayMode::Closed:
+				g_consoleMode = ConsoleDisplayMode::CompactBottom;
+				break;
+			case ConsoleDisplayMode::CompactBottom:
+				g_consoleMode = ConsoleDisplayMode::DrawerTop;
+				break;
+			case ConsoleDisplayMode::DrawerTop:
+				g_consoleMode = ConsoleDisplayMode::Closed;
+				break;
+			}
+		} };
 
 	// RenderGraph構造のダンプは常時実行せず、コンソールコマンドで要求した次フレームに1回だけ行う
 	// (描画ループ内の同期ファイルI/Oによる起動直後ヒッチを避けるため)。
@@ -237,9 +233,14 @@ namespace zen
 		{
 			ImGui::ShowDemoWindow();
 		}
-		if (g_consoleOpen)
+		if (g_consoleMode != ConsoleDisplayMode::Closed)
 		{
-			_console->Draw(&g_consoleOpen);
+			bool consoleOpen{ true };
+			_console->Draw(&consoleOpen, g_consoleMode == ConsoleDisplayMode::DrawerTop);
+			if (!consoleOpen)
+			{
+				g_consoleMode = ConsoleDisplayMode::Closed;
+			}
 		}
 
 		RenderGraph renderGraph{ *_device, *_resourcePool, _profiler.get() };

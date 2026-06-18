@@ -61,6 +61,27 @@ namespace zen
 	{
 		switch (data->EventFlag)
 		{
+		case ImGuiInputTextFlags_CallbackCharFilter:
+			if (data->EventChar == u8' ')
+			{
+				if (_spaceCompletionActive)
+				{
+					return 1;
+				}
+				if (!_completions.empty())
+				{
+					const int completionIndex{
+						(_selectedCompletion >= 0 && _selectedCompletion < static_cast<int>(_completions.size()))
+							? _selectedCompletion
+							: 0
+					};
+					_pendingCompletionName = _completions[completionIndex];
+					_spaceCompletionActive = true;
+					return 1;
+				}
+			}
+			break;
+
 		case ImGuiInputTextFlags_CallbackEdit:
 			_selectedCompletion = -1;
 			_historyPos = -1;
@@ -156,35 +177,18 @@ namespace zen
 		_refocusInput = true;
 	}
 
-	void ConsoleWindow::Draw(bool* pOpen)
+	void ConsoleWindow::Draw(bool* pOpen, bool expanded)
 	{
 		const ImGuiViewport* viewport{ ImGui::GetMainViewport() };
-		const float drawerHeight{ viewport->WorkSize.y * 0.42f < 360.0f ? viewport->WorkSize.y * 0.42f : 360.0f };
-		ImGui::SetNextWindowPos(viewport->WorkPos, ImGuiCond_Always);
-		ImGui::SetNextWindowSize(ImVec2{ viewport->WorkSize.x, drawerHeight }, ImGuiCond_Always);
-		ImGui::SetNextWindowFocus();
+		constexpr float consoleFontScale{ 0.85f };
+		constexpr ImVec2 denseWindowPadding{ 6.0f, 4.0f };
+		constexpr ImVec2 denseFramePadding{ 5.0f, 1.0f };
+		constexpr ImVec2 denseItemSpacing{ 4.0f, 2.0f };
 
-		constexpr ImGuiWindowFlags windowFlags{
-			ImGuiWindowFlags_NoDecoration
-			| ImGuiWindowFlags_NoMove
-			| ImGuiWindowFlags_NoResize
-			| ImGuiWindowFlags_NoSavedSettings
-			| ImGuiWindowFlags_NoCollapse };
-
-		ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-		ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-		ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4{ 0.02f, 0.02f, 0.025f, 0.94f });
-		if (!ImGui::Begin("##ConsoleDrawer", pOpen, windowFlags))
-		{
-			ImGui::End();
-			ImGui::PopStyleColor();
-			ImGui::PopStyleVar(2);
-			return;
-		}
-
+		const StringView input{ AsUtf8(_inputBuffer) };
 		const StringView nameToken{ NameToken(_inputBuffer) };
 		_completions.clear();
-		if (!nameToken.empty() && AsUtf8(_inputBuffer).find(u8' ') == StringView::npos)
+		if (!nameToken.empty() && input.find(u8' ') == StringView::npos)
 		{
 			_completions = ConsoleRegistry::Get().GetCompletions(nameToken);
 		}
@@ -196,12 +200,55 @@ namespace zen
 		const bool showSuggestions{ !_completions.empty()
 			&& !(_completions.size() == 1 && _completions[0] == nameToken) };
 		const int suggestionLines{ showSuggestions ? static_cast<int>(_completions.size() < 6 ? _completions.size() : 6) : 0 };
-		const float inputHeight{ ImGui::GetFrameHeightWithSpacing() };
 		const float suggestionHeight{ showSuggestions
-			? suggestionLines * ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().FramePadding.y * 2.0f
+			? suggestionLines * (ImGui::GetTextLineHeightWithSpacing() * consoleFontScale) + denseFramePadding.y * 2.0f
 			: 0.0f };
+		const float inputHeight{ ImGui::GetTextLineHeight() * consoleFontScale + denseFramePadding.y * 2.0f + denseItemSpacing.y };
+		const float compactHeight{ inputHeight + denseWindowPadding.y * 2.0f };
+		const float drawerHeight{ viewport->WorkSize.y * 0.40f < 320.0f ? viewport->WorkSize.y * 0.40f : 320.0f };
+		if (expanded)
+		{
+			ImGui::SetNextWindowPos(viewport->WorkPos, ImGuiCond_Always);
+			ImGui::SetNextWindowSize(ImVec2{ viewport->WorkSize.x, drawerHeight }, ImGuiCond_Always);
+		}
+		else
+		{
+			const float y{ viewport->WorkPos.y + viewport->WorkSize.y - compactHeight - suggestionHeight };
+			ImGui::SetNextWindowPos(ImVec2{ viewport->WorkPos.x, y }, ImGuiCond_Always);
+			ImGui::SetNextWindowSize(ImVec2{ viewport->WorkSize.x, compactHeight + suggestionHeight }, ImGuiCond_Always);
+		}
 
-		if (ImGui::BeginChild("log", ImVec2{ 0, -(inputHeight + suggestionHeight) }, ImGuiChildFlags_None))
+		constexpr ImGuiWindowFlags windowFlags{
+			ImGuiWindowFlags_NoDecoration
+			| ImGuiWindowFlags_NoMove
+			| ImGuiWindowFlags_NoResize
+			| ImGuiWindowFlags_NoSavedSettings
+			| ImGuiWindowFlags_NoCollapse };
+
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, expanded ? 0.0f : 1.0f);
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, denseWindowPadding);
+		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, denseFramePadding);
+		ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, denseItemSpacing);
+		ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4{ 0.02f, 0.02f, 0.025f, expanded ? 0.94f : 0.88f });
+		ImGui::PushStyleColor(ImGuiCol_Border, expanded ? ImVec4{ 0.10f, 0.10f, 0.12f, 0.0f } : ImVec4{ 0.10f, 0.10f, 0.12f, 0.80f });
+		ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4{ 0.02f, 0.02f, 0.025f, 0.0f });
+		ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4{ 0.02f, 0.02f, 0.025f, 0.0f });
+		ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4{ 0.02f, 0.02f, 0.025f, 0.0f });
+		ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4{ 0.0f, 0.0f, 0.0f, 0.0f });
+		ImGui::PushStyleColor(ImGuiCol_Separator, ImVec4{ 0.20f, 0.20f, 0.22f, 0.85f });
+		if (!ImGui::Begin("##ConsoleDrawer", pOpen, windowFlags))
+		{
+			ImGui::End();
+			ImGui::PopStyleColor(7);
+			ImGui::PopStyleVar(6);
+			return;
+		}
+		const bool focusInput{ _refocusInput || ImGui::IsWindowAppearing() };
+		ImGui::SetWindowFontScale(consoleFontScale);
+
+		if (expanded && ImGui::BeginChild("log", ImVec2{ 0, -(inputHeight + suggestionHeight) }, ImGuiChildFlags_None))
 		{
 			for (const String& line : _log)
 			{
@@ -214,7 +261,10 @@ namespace zen
 				_scrollToBottom = false;
 			}
 		}
-		ImGui::EndChild();
+		if (expanded)
+		{
+			ImGui::EndChild();
+		}
 
 		if (showSuggestions)
 		{
@@ -228,6 +278,10 @@ namespace zen
 					{
 						ApplyCompletion(candidate);
 						_refocusInput = true;
+					}
+					if (ImGui::IsItemHovered())
+					{
+						_selectedCompletion = idx;
 					}
 					if (selected && _scrollSelectionIntoView)
 					{
@@ -249,32 +303,57 @@ namespace zen
 			_scrollSelectionIntoView = false;
 		}
 
-		if (_refocusInput)
+		if (expanded)
+		{
+			ImGui::Separator();
+		}
+		ImGui::TextUnformatted(">");
+		ImGui::SameLine();
+		if (focusInput)
 		{
 			ImGui::SetKeyboardFocusHere();
-			_refocusInput = false;
 		}
+		_refocusInput = false;
 		ImGui::SetNextItemWidth(-1.0f);
+		const int selectedBeforeInput{ _selectedCompletion };
 		const ImGuiInputTextFlags flags{
 			ImGuiInputTextFlags_EnterReturnsTrue
+			| ImGuiInputTextFlags_CallbackCharFilter
 			| ImGuiInputTextFlags_CallbackCompletion
 			| ImGuiInputTextFlags_CallbackHistory
 			| ImGuiInputTextFlags_CallbackEdit };
-		if (ImGui::InputText("##input", _inputBuffer, sizeof(_inputBuffer), flags, &InputCallbackThunk, this))
+		const bool executeRequested{ ImGui::InputText("##input", _inputBuffer, sizeof(_inputBuffer), flags, &InputCallbackThunk, this) };
+		if (!_pendingCompletionName.empty())
+		{
+			ApplyCompletion(_pendingCompletionName);
+			_refocusInput = true;
+			_pendingCompletionName.clear();
+		}
+		else if (showSuggestions
+			&& selectedBeforeInput >= 0
+			&& selectedBeforeInput < static_cast<int>(_completions.size())
+			&& ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)
+			&& ImGui::IsKeyPressed(ImGuiKey_Space, false))
+		{
+			ApplyCompletion(_completions[selectedBeforeInput]);
+			_refocusInput = true;
+			_spaceCompletionActive = true;
+		}
+		if (!ImGui::IsKeyDown(ImGuiKey_Space))
+		{
+			_spaceCompletionActive = false;
+		}
+		if (executeRequested)
 		{
 			if (_selectedCompletion >= 0 && _selectedCompletion < static_cast<int>(_completions.size()))
 			{
 				ApplyCompletion(_completions[_selectedCompletion]);
-				_refocusInput = true;
 			}
-			else
-			{
-				ExecuteInput();
-			}
+			ExecuteInput();
 		}
 
 		ImGui::End();
-		ImGui::PopStyleColor();
-		ImGui::PopStyleVar(2);
+		ImGui::PopStyleColor(7);
+		ImGui::PopStyleVar(6);
 	}
 }

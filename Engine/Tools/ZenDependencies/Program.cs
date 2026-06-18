@@ -18,6 +18,12 @@ namespace ZenDependencies
 
         private async static Task<string> DownloadFileAsync(string uri, string outputPath, int bufferSize, string sha512, IProgress<DownloadProgress>? progress, CancellationToken cancellationToken)
         {
+            if (!Uri.TryCreate(uri, UriKind.Absolute, out Uri? downloadUri) ||
+                downloadUri.Scheme != Uri.UriSchemeHttps)
+            {
+                throw new InvalidDataException($"Package URL must use https: {uri}");
+            }
+
             using (var request = new HttpRequestMessage(HttpMethod.Get, uri))
             using (var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken))
             {
@@ -141,6 +147,11 @@ namespace ZenDependencies
         // 書庫を展開する。zip / tar / tar.xz をフォーマット非依存で扱い、filters(glob)と stripComponents を適用する。
         private static void ExtractArchive(string archivePath, string destDir, string[]? filters, int stripComponents)
         {
+            string fullDestDir = Path.GetFullPath(destDir);
+            string fullDestDirWithSeparator = Path.EndsInDirectorySeparator(fullDestDir)
+                ? fullDestDir
+                : fullDestDir + Path.DirectorySeparatorChar;
+
             using var fileStream = File.OpenRead(archivePath);
 
             SharpCompress.Readers.IReader reader;
@@ -148,11 +159,11 @@ namespace ZenDependencies
             {
                 // .tar.xz は ReaderFactory が自動判定しないため、xz 展開 → tar 読み出しを明示する。
                 var xzStream = new SharpCompress.Compressors.Xz.XZStream(fileStream);
-                reader = SharpCompress.Readers.Tar.TarReader.Open(xzStream);
+                reader = SharpCompress.Readers.ReaderFactory.OpenReader(xzStream);
             }
             else
             {
-                reader = SharpCompress.Readers.ReaderFactory.Open(fileStream);
+                reader = SharpCompress.Readers.ReaderFactory.OpenReader(fileStream);
             }
 
             using (reader)
@@ -177,7 +188,15 @@ namespace ZenDependencies
                         continue;
                     }
 
-                    string target = Path.GetFullPath(Path.Combine(destDir, relative.Replace('/', Path.DirectorySeparatorChar)));
+                    string target = Path.GetFullPath(Path.Combine(fullDestDir, relative.Replace('/', Path.DirectorySeparatorChar)));
+                    StringComparison pathComparison = OperatingSystem.IsWindows()
+                        ? StringComparison.OrdinalIgnoreCase
+                        : StringComparison.Ordinal;
+                    if (!target.StartsWith(fullDestDirWithSeparator, pathComparison))
+                    {
+                        throw new InvalidDataException($"Archive entry escapes extract directory: {key}");
+                    }
+
                     Directory.CreateDirectory(Path.GetDirectoryName(target)!);
 
                     using var entryStream = reader.OpenEntryStream();
@@ -207,34 +226,62 @@ namespace ZenDependencies
             return Regex.IsMatch(path, regex, RegexOptions.IgnoreCase);
         }
 
+        private static void WriteError(string message)
+        {
+            Console.ForegroundColor = ConsoleColor.Red;
+            Console.Error.WriteLine(message);
+            Console.ResetColor();
+        }
+
         static async Task<int> Main(string[] args)
         {
-            var manifestArgument = new Argument<string>("manifest");
-            var platformOption = new Option<string>("--platform")
+            try
             {
-                Required = true
-            };
+                var manifestArgument = new Argument<string>("manifest");
+                var platformOption = new Option<string>("--platform")
+                {
+                    Required = true
+                };
 
-            var installCommand = new Command("install", "Install from manifest") 
+                var installCommand = new Command("install", "Install from manifest")
+                {
+                    Arguments = { manifestArgument },
+                    Options = { platformOption },
+                };
+
+                installCommand.SetAction(async parseResult =>
+                {
+                    try
+                    {
+                        string manifest = parseResult.GetRequiredValue(manifestArgument);
+                        string platform = parseResult.GetRequiredValue(platformOption);
+                        await InstallFilesFromManifest(manifest, platform, CancellationToken.None);
+                        return 0;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        Console.Error.WriteLine();
+                        WriteError("ZenDependencies failed.");
+                        WriteError(ex.Message);
+                        return 1;
+                    }
+                });
+
+                var rootCommand = new RootCommand("コマンド全体の説明")
+                {
+                    Subcommands = { installCommand, ThirdpartyCommands.Create() }
+                };
+
+                ParseResult parseResult = rootCommand.Parse(args);
+                return await parseResult.InvokeAsync();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                Arguments = { manifestArgument },
-                Options = { platformOption },
-            };
-
-            installCommand.SetAction(async parseResult => 
-            {
-                string manifest = parseResult.GetRequiredValue(manifestArgument);
-                string platform = parseResult.GetRequiredValue(platformOption);
-                await InstallFilesFromManifest(manifest, platform, CancellationToken.None);
-            });
-
-            var rootCommand = new RootCommand("コマンド全体の説明")
-            {
-                Subcommands = { installCommand }
-            };
-
-            ParseResult parseResult = rootCommand.Parse(args);
-            return await parseResult.InvokeAsync();
+                Console.Error.WriteLine();
+                WriteError("ZenDependencies failed.");
+                WriteError(ex.Message);
+                return 1;
+            }
         }
     }
 }

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    プロパティ系の基盤ライブラリ。エンジン(C++)reflection の C# ミラー(スキーマ)と、
+    編集対象の値(variant ドキュメント)を表す純 C# 型のみを持つ。
+    Avalonia/UI・IPC・ランタイムには依存しない(DetailPanel や IPC デコーダから共有して使う)。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+</Project>

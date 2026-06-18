@@ -6,6 +6,13 @@ using System.Diagnostics;
 
 namespace Zen
 {
+    public static class BuildFeatureFlags
+    {
+        // Linux クロスコンパイルは sysroot/依存ライブラリの固定方針が決まるまで無効。
+        // 有効化するときは ZenDeps.json に LinuxSysroot を復帰し、この値を true にする。
+        public static readonly bool EnableLinuxCrossCompile = false;
+    }
+
     [Fragment, Flags]
     public enum Optimization
     {
@@ -134,7 +141,7 @@ namespace Zen
             result.AddRange(GetWin64Targets());
             // Linux クロス(ヘッドレス/NullRHI)は `/linux` 指定時のみ追加する。
             // 既定(未指定)では Windows 生成は一切変わらない。
-            if (Main.Arguments.EnableLinux)
+            if (BuildFeatureFlags.EnableLinuxCrossCompile && Main.Arguments.EnableLinux)
             {
                 result.AddRange(GetLinuxTargets());
             }

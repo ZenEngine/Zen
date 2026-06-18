@@ -13,7 +13,7 @@ namespace zen
 	class ConsoleWindow final
 	{
 	public:
-		void Draw(bool* pOpen);
+		void Draw(bool* pOpen, bool expanded);
 
 		/** ImGuiのInputTextコールバック(Tab補完)。内部用。 */
 		int OnInputCallback(ImGuiInputTextCallbackData* data);
@@ -33,6 +33,8 @@ namespace zen
 		int _selectedCompletion{ -1 };        // 上下矢印で選択中の候補(-1=未選択)
 		bool _scrollToBottom{ false };
 		bool _refocusInput{ false };
+		String _pendingCompletionName{};
+		bool _spaceCompletionActive{ false };
 		bool _scrollSelectionIntoView{ false }; // 選択候補を可視範囲にスクロール
 	};
 }

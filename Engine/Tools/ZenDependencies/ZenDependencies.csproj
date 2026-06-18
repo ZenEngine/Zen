@@ -9,15 +9,13 @@
     <!-- 単一ファイルで委ねる(SharpCompress 等の依存DLLを内包)。Engine/binaries/tools には
          ZenDependencies.exe だけが git 管理されるため、別DLLを散らさない。フレームワーク依存
          (.NETランタイムは CI/dev の dotnet を使う)にして exe を小さく保つ。 -->
-    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <SelfContained>false</SelfContained>
-    <PublishSingleFile>true</PublishSingleFile>
+    <UseAppHost>false</UseAppHost>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="System.CommandLine" Version="2.0.5" />
     <!-- tar.xz(公式LLVM等)の展開に使う。zip/tar/xz をフォーマット非依存で扱える。 -->
-    <PackageReference Include="SharpCompress" Version="0.38.0" />
+    <PackageReference Include="SharpCompress" Version="0.49.1" />
   </ItemGroup>
 
 </Project>

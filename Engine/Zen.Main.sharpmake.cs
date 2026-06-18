@@ -38,7 +38,13 @@ namespace Zen
         [CommandLine.Option("linux", @"/linux")]
         public void EnableLinuxBuild()
         {
-            EnableLinux = true;
+            if (BuildFeatureFlags.EnableLinuxCrossCompile)
+            {
+                EnableLinux = true;
+                return;
+            }
+
+            System.Console.WriteLine("Linux cross compile is currently disabled. Skipping /linux target generation.");
         }
 
     }
@@ -83,7 +89,7 @@ namespace Zen
 
             KitsRootPaths.SetUseKitsRootForDevEnv(DevEnv.vs2026, KitsRootEnum.KitsRoot10, Options.Vc.General.WindowsTargetPlatformVersion.v10_0_26100_0);
 
-            if (Arguments.EnableLinux)
+            if (BuildFeatureFlags.EnableLinuxCrossCompile && Arguments.EnableLinux)
             {
                 OverrideLinuxPlatformDescriptor();
             }

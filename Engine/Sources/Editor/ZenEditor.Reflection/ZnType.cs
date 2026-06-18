@@ -1,0 +1,66 @@
+using System;
+using System.Collections.Generic;
+
+namespace ZenEditor.Reflection
+{
+    /// <summary>名前付き型定義の基底(ZnEnum/ZnStruct/ZnClass)。カタログに Id で登録される。
+    /// C++ エンジン側の反射型(ZnClass/ZnStruct/ZnEnum)と語彙を揃えた C# ミラー。</summary>
+    public abstract class ZnType
+    {
+        /// <summary>安定 Id(TypeRef から参照される)。</summary>
+        public required string Id { get; init; }
+
+        /// <summary>型名(表示・デバッグ用。例: "Vector3", "ComponentMobility")。</summary>
+        public required string Name { get; init; }
+    }
+
+    /// <summary>Enum の 1 項目。</summary>
+    public sealed class ZnEnumEntry
+    {
+        public required string Name { get; init; }
+        public long Value { get; init; }
+        public string? DisplayName { get; init; }
+        public string? Tooltip { get; init; }
+
+        public string EffectiveDisplayName => DisplayName ?? Name;
+    }
+
+    /// <summary>
+    /// 列挙型定義。C# 側に対応する enum が無くても、項目をデータとして持つのでコンボを描ける。
+    /// </summary>
+    public sealed class ZnEnum : ZnType
+    {
+        /// <summary>ビットフラグ enum か(true なら複数選択トグル)。</summary>
+        public bool IsFlags { get; init; }
+
+        public IReadOnlyList<ZnEnumEntry> Entries { get; init; } = Array.Empty<ZnEnumEntry>();
+
+        public ZnEnumEntry? FindByValue(long value)
+        {
+            foreach (ZnEnumEntry e in Entries)
+            {
+                if (e.Value == value)
+                {
+                    return e;
+                }
+            }
+            return null;
+        }
+    }
+
+    /// <summary>構造体(値型)定義。同一性を持たず、インラインで展開される(例: Vector3)。</summary>
+    public sealed class ZnStruct : ZnType
+    {
+        public IReadOnlyList<Property> Fields { get; init; } = Array.Empty<Property>();
+    }
+
+    /// <summary>クラス(オブジェクト的)定義。継承を持ち、同一性(参照)を持つ。</summary>
+    public sealed class ZnClass : ZnType
+    {
+        /// <summary>基底クラスの Id(継承チェーン。null=なし)。</summary>
+        public string? BaseId { get; init; }
+
+        /// <summary>このクラスで直接宣言されたフィールド(継承分は含まない)。</summary>
+        public IReadOnlyList<Property> Fields { get; init; } = Array.Empty<Property>();
+    }
+}
