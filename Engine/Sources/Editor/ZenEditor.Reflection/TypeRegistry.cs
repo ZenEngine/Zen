@@ -4,14 +4,14 @@ using System.Collections.Generic;
 namespace ZenEditor.Reflection
 {
     /// <summary>
-    /// 型定義(Enum/Struct/Class)の集合。エンジン reflection から取得して Id 引きでキャッシュする。
+    /// 型定義(ZnEnum/ZnStruct/ZnClass)の集合。エンジン reflection から取得して Id 引きでキャッシュする。
     /// <see cref="Version"/> が変わったら無効化して取り直す想定。
     /// </summary>
-    public sealed class SchemaCatalog
+    public sealed class TypeRegistry
     {
         private readonly Dictionary<string, ZnType> _types;
 
-        public SchemaCatalog(string version, IEnumerable<ZnType> types)
+        public TypeRegistry(string version, IEnumerable<ZnType> types)
         {
             Version = version;
             _types = new Dictionary<string, ZnType>(StringComparer.Ordinal);

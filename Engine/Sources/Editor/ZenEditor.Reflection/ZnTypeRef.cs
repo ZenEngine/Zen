@@ -22,7 +22,7 @@ namespace ZenEditor.Reflection
 
     /// <summary>
     /// プロパティの「型」を表す再帰記述子。コンテナ(Array/Set/Map)は要素型を入れ子で持つ。
-    /// Enum/Struct/Object は <see cref="SchemaCatalog"/> 内の型定義を Id で参照する。
+    /// Enum/Struct/Object は <see cref="TypeRegistry"/> 内の型定義を Id で参照する。
     /// </summary>
     public sealed class ZnTypeRef
     {
