@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.ContentsBrowser.Services;
 using ZenEditor.Core;
 using ZenEditor.Core.Modules;
+using ZenEditor.DetailPanel;
 using ZenEditor.SceneOutliner;
 
 namespace ZenEditor.App
@@ -18,6 +19,7 @@ namespace ZenEditor.App
             new CoreModule(),
             new ContentBrowserModule(),
             new SceneOutlinerModule(),
+            new DetailPanelModule(),
             new AppModule(),
         };
 

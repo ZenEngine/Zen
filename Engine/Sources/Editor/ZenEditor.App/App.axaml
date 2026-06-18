@@ -3,6 +3,7 @@
              xmlns:docking="clr-namespace:ZenEditor.App.Docking"
              xmlns:cb="clr-namespace:ZenEditor.ContentsBrowser.Views;assembly=ZenEditor.ContentsBrowser"
              xmlns:so="clr-namespace:ZenEditor.SceneOutliner.Views;assembly=ZenEditor.SceneOutliner"
+             xmlns:dp="clr-namespace:ZenEditor.DetailPanel.Views;assembly=ZenEditor.DetailPanel"
              xmlns:views="clr-namespace:ZenEditor.App.Views"
              x:Class="ZenEditor.App.App"
              RequestedThemeVariant="Dark">
@@ -13,6 +14,9 @@
         </DataTemplate>
         <DataTemplate DataType="docking:ContentBrowserTool">
             <cb:ContentBrowser DataContext="{Binding ContentViewModel}" />
+        </DataTemplate>
+        <DataTemplate DataType="docking:DetailPanelTool">
+            <dp:DetailPanel DataContext="{Binding ContentViewModel}" />
         </DataTemplate>
         <DataTemplate DataType="docking:ViewportTool">
             <views:ViewportView />

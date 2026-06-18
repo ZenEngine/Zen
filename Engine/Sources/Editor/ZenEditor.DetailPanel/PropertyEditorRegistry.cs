@@ -1,0 +1,295 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using ZenEditor.Reflection;
+using ZenEditor.UI;
+
+namespace ZenEditor.DetailPanel
+{
+    /// <summary>
+    /// 基本型エディタ(bool/int/float/string/enum)+ struct 専用エディタ(Vector3/Color)。
+    /// 複数選択で値が割れている場合はプレースホルダ(「複数の値」)や三状態で表す。
+    /// </summary>
+    public sealed class PropertyEditorRegistry : IPropertyEditorRegistry
+    {
+        // 行を詰めるためのコンパクトな編集子の高さ。
+        private const double EditorHeight = 22;
+        private const string MultiText = "複数の値";
+
+        private readonly Dictionary<TypeId, Func<PropertyHandle, Control>> _structEditors = new();
+
+        public PropertyEditorRegistry()
+        {
+            // UE の IPropertyTypeCustomization 相当: struct id ごとに専用エディタを登録。
+            RegisterStruct("Vector3", Vector3Editor);
+            RegisterStruct("Color", ColorEditor);
+        }
+
+        /// <summary>struct id に専用エディタを登録する(プラグインからも拡張可能)。</summary>
+        public void RegisterStruct(TypeId structId, Func<PropertyHandle, Control> factory) =>
+            _structEditors[structId] = factory;
+
+        public Control? Create(PropertyHandle handle)
+        {
+            ZnTypeRef t = handle.Desc.Type;
+
+            Control? editor;
+            if (t.Kind == TypeKind.Struct && t.StructId is { } sid &&
+                _structEditors.TryGetValue(sid, out Func<PropertyHandle, Control>? f))
+            {
+                editor = f(handle);
+            }
+            else
+            {
+                editor = t.Kind switch
+                {
+                    TypeKind.Bool => BoolEditor(handle),
+                    TypeKind.Int => NumberEditor(handle, isInt: true),
+                    TypeKind.Float or TypeKind.Double => NumberEditor(handle, isInt: false),
+                    TypeKind.String or TypeKind.Name => TextEditor(handle),
+                    TypeKind.Enum => EnumEditor(handle),
+                    _ => null,
+                };
+            }
+
+            if (editor != null && handle.ReadOnly)
+            {
+                editor.IsEnabled = false;
+            }
+            return editor;
+        }
+
+        // ===== スカラ/enum =====
+
+        private static Control BoolEditor(PropertyHandle h)
+        {
+            bool multi = h.HasMultipleValues();
+            var cb = new CheckBox
+            {
+                IsThreeState = multi,
+                IsChecked = multi ? (bool?)null : h.GetBool(), // 割れていれば「-」(indeterminate)
+                MinHeight = 0,
+                Padding = new Avalonia.Thickness(0),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            cb.IsCheckedChanged += (_, _) =>
+            {
+                if (cb.IsChecked is bool b)
+                {
+                    h.SetBool(b);
+                    cb.IsThreeState = false; // 一度確定したら通常トグルに戻す
+                }
+            };
+
+            // Fluent CheckBox はプロパティでは綺麗に縮まないので、レイアウトごと縮小して行高に収める。
+            return new LayoutTransformControl
+            {
+                Child = cb,
+                LayoutTransform = new ScaleTransform(0.72, 0.72),
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Left,
+            };
+        }
+
+        private static SpinBox MakeNumber(PropertyHandle h, bool isInt, double width, string multiPlaceholder)
+        {
+            bool multi = h.HasMultipleValues();
+            var sb = new SpinBox
+            {
+                MinWidth = width,
+                MinHeight = 0,
+                Height = EditorHeight,
+                Padding = new Avalonia.Thickness(4, 0),
+                FormatString = isInt ? "0" : "0.###",
+                Increment = isInt ? 0.25 : 0.05, // 1px あたりの変化量(スクラブ速度)
+                Value = h.GetDouble(),
+                Watermark = multi ? multiPlaceholder : null,
+                ValueUnset = multi,
+                VerticalAlignment = VerticalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center,
+            };
+            if (h.Desc.TryGetMetaFloat("ClampMin", out double cmin) ||
+                h.Desc.TryGetMetaFloat("UIMin", out cmin))
+            {
+                sb.Minimum = cmin;
+            }
+            if (h.Desc.TryGetMetaFloat("ClampMax", out double cmax) ||
+                h.Desc.TryGetMetaFloat("UIMax", out cmax))
+            {
+                sb.Maximum = cmax;
+            }
+            sb.ValueChanged += v =>
+            {
+                if (isInt)
+                {
+                    h.SetInt((long)Math.Round(v));
+                }
+                else
+                {
+                    h.SetDouble(v);
+                }
+            };
+            return sb;
+        }
+
+        private static Control NumberEditor(PropertyHandle h, bool isInt) =>
+            MakeNumber(h, isInt, width: 90, multiPlaceholder: MultiText);
+
+        private static Control TextEditor(PropertyHandle h)
+        {
+            bool multi = h.HasMultipleValues();
+            var tb = new TextBox
+            {
+                Text = multi ? string.Empty : h.GetString(),
+                Watermark = multi ? MultiText : null,
+                MinWidth = 120,
+                MinHeight = 0,
+                Height = EditorHeight,
+                Padding = new Avalonia.Thickness(4, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center,
+            };
+            // 未編集なら(複数選択時に)空文字で上書きしないよう、編集有無を見て確定する。
+            bool edited = false;
+            tb.TextChanged += (_, _) => edited = true;
+            tb.LostFocus += (_, _) =>
+            {
+                if (edited)
+                {
+                    h.SetString(tb.Text ?? string.Empty);
+                }
+            };
+            return tb;
+        }
+
+        private static Control EnumEditor(PropertyHandle h)
+        {
+            bool multi = h.HasMultipleValues();
+            var combo = new ComboBox
+            {
+                MinWidth = 120,
+                MinHeight = 0,
+                Height = EditorHeight,
+                Padding = new Avalonia.Thickness(6, 0),
+                PlaceholderText = multi ? MultiText : null,
+                VerticalAlignment = VerticalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center,
+            };
+            ZnEnum? def = h.Desc.Type.EnumId is { } id ? h.Registry.FindEnum(id) : null;
+            if (def != null)
+            {
+                var entries = def.Entries.ToList();
+                combo.ItemsSource = entries.Select(e => e.EffectiveDisplayName).ToList();
+                combo.SelectedIndex = multi ? -1 : entries.FindIndex(e => e.Value == h.GetEnum());
+                combo.SelectionChanged += (_, _) =>
+                {
+                    int i = combo.SelectedIndex;
+                    if (i >= 0 && i < entries.Count)
+                    {
+                        h.SetEnum(entries[i].Value);
+                    }
+                };
+            }
+            return combo;
+        }
+
+        // ===== struct 専用 =====
+
+        /// <summary>Vector3: X/Y/Z を横並びの数値フィールド(スピナー無し・UE 風の軸色ラベル)で。</summary>
+        private static Control Vector3Editor(PropertyHandle h)
+        {
+            var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            foreach (PropertyHandle child in h.Children())
+            {
+                var field = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+                field.Children.Add(new TextBlock
+                {
+                    Text = child.Desc.Name,
+                    Width = 12,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = AxisBrush(child.Desc.Name),
+                });
+                // 狭いので複数値は「—」表記。
+                field.Children.Add(MakeNumber(child, isInt: false, width: 56, multiPlaceholder: "—"));
+                panel.Children.Add(field);
+            }
+            return panel;
+        }
+
+        private static IBrush AxisBrush(string axis) => axis switch
+        {
+            "X" => new SolidColorBrush(Color.FromRgb(0xD8, 0x5A, 0x5A)),
+            "Y" => new SolidColorBrush(Color.FromRgb(0x7D, 0xBE, 0x5A)),
+            "Z" => new SolidColorBrush(Color.FromRgb(0x5A, 0x8C, 0xD8)),
+            _ => Brushes.Gray,
+        };
+
+        /// <summary>Color: スウォッチ。クリックで R/G/B/A スライダのフライアウトを開く。</summary>
+        private static Control ColorEditor(PropertyHandle h)
+        {
+            var swatch = new Border
+            {
+                Width = 44,
+                Height = 16,
+                CornerRadius = new Avalonia.CornerRadius(3),
+                BorderThickness = new Avalonia.Thickness(1),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0x55, 0x5B, 0x60)),
+                Background = new SolidColorBrush(ReadColor(h)),
+            };
+
+            void Refresh() => ((SolidColorBrush)swatch.Background!).Color = ReadColor(h);
+
+            var sliders = new StackPanel { Width = 180, Spacing = 4, Margin = new Avalonia.Thickness(8) };
+            foreach (PropertyHandle child in h.Children())
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                row.Children.Add(new TextBlock
+                {
+                    Text = child.Desc.Name,
+                    Width = 14,
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+                var slider = new Slider
+                {
+                    Minimum = 0,
+                    Maximum = 1,
+                    Value = child.GetDouble(),
+                    Width = 140,
+                };
+                slider.ValueChanged += (_, e) =>
+                {
+                    child.SetDouble(e.NewValue);
+                    Refresh();
+                };
+                row.Children.Add(slider);
+                sliders.Children.Add(row);
+            }
+
+            var button = new Button
+            {
+                Content = swatch,
+                Padding = new Avalonia.Thickness(2),
+                VerticalAlignment = VerticalAlignment.Center,
+                Flyout = new Flyout { Content = sliders },
+            };
+            return button;
+        }
+
+        private static Color ReadColor(PropertyHandle h)
+        {
+            if (h.Get() is StructValue sv)
+            {
+                byte ToByte(string name, double fallback)
+                {
+                    double v = (sv.Field(name) as ScalarValue)?.AsDouble() ?? fallback;
+                    return (byte)Math.Clamp(v * 255.0, 0, 255);
+                }
+                return Color.FromArgb(ToByte("A", 1.0), ToByte("R", 0), ToByte("G", 0), ToByte("B", 0));
+            }
+            return Colors.Black;
+        }
+    }
+}

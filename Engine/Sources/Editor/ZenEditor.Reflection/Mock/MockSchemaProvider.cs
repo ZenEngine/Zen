@@ -88,6 +88,11 @@ namespace ZenEditor.Reflection.Mock
                         },
                         new Property
                         {
+                            Name = "OverlayColor", DisplayName = "Overlay Color", Category = "Rendering",
+                            Type = ZnTypeRef.Struct("Color"),
+                        },
+                        new Property
+                        {
                             Name = "ComponentTags", DisplayName = "Tags", Category = "Tags",
                             Type = ZnTypeRef.Array(ZnTypeRef.Name),
                         },

@@ -1,0 +1,173 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:dp="clr-namespace:ZenEditor.DetailPanel"
+             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             x:Class="ZenEditor.DetailPanel.Views.DetailPanel">
+    <UserControl.Styles>
+        <!-- 展開シェブロン(カテゴリ/struct/array 共用)。 -->
+        <Style Selector="ToggleButton.chevron">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Width" Value="16" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="#C8CDD2" />
+            <Setter Property="Content" Value="&#x25B8;" />
+        </Style>
+        <Style Selector="ToggleButton.chevron:checked">
+            <Setter Property="Content" Value="&#x25BE;" />
+        </Style>
+        <Style Selector="ToggleButton.chevron /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <!-- 行末の小ボタン(Add/Remove/Reset)。 -->
+        <Style Selector="Button.rowbtn">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="3,0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Foreground" Value="#9AA1A7" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.rowbtn:pointerover">
+            <Setter Property="Foreground" Value="#E1E6EB" />
+        </Style>
+        <!-- 配列の Add/Clear。背景・枠付きでボタンと分かるように。 -->
+        <Style Selector="Button.arraybtn">
+            <Setter Property="Background" Value="#3A4046" />
+            <Setter Property="BorderBrush" Value="#4D555C" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="3" />
+            <Setter Property="Padding" Value="6,0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="18" />
+            <Setter Property="Foreground" Value="#D8DCE0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.arraybtn:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#474F57" />
+        </Style>
+        <!-- 配列要素のドラッグつまみ。 -->
+        <Style Selector="TextBlock.draghandle">
+            <Setter Property="Foreground" Value="#6A7177" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="0,0,4,0" />
+            <Setter Property="Cursor" Value="SizeAll" />
+        </Style>
+        <Style Selector="TextBlock.draghandle:pointerover">
+            <Setter Property="Foreground" Value="#C8CDD2" />
+        </Style>
+    </UserControl.Styles>
+
+    <DockPanel>
+        <TextBox DockPanel.Dock="Top" Classes="search" Margin="4,3" Watermark="Search"
+                 Text="{Binding SearchText}" />
+
+      <Grid>
+        <ListBox Name="RowList" ItemsSource="{Binding Rows}" Background="Transparent"
+                 DragDrop.AllowDrop="True"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <ListBox.Styles>
+                <Style Selector="ListBoxItem">
+                    <Setter Property="Padding" Value="0" />
+                    <Setter Property="MinHeight" Value="0" />
+                </Style>
+            </ListBox.Styles>
+            <ListBox.ItemTemplate>
+                <DataTemplate DataType="dp:DetailRow">
+                    <!-- Background を敷いて行全体を右クリック対象にする(空白部分も当たる)。 -->
+                    <Panel Background="Transparent">
+                        <Panel.ContextMenu>
+                            <ContextMenu>
+                                <!-- 開閉する行(カテゴリ/展開可能) -->
+                                <MenuItem Header="すべて展開" IsVisible="{Binding IsExpandable}"
+                                          Click="OnExpandAllClick" />
+                                <MenuItem Header="すべて折りたたむ" IsVisible="{Binding IsExpandable}"
+                                          Click="OnCollapseAllClick" />
+                                <!-- 値の行(非展開プロパティ) -->
+                                <MenuItem Header="コピー" IsVisible="{Binding ShowValueMenu}"
+                                          IsEnabled="{Binding CanCopy}" Click="OnCopyValueClick" />
+                                <MenuItem Header="ペースト" IsVisible="{Binding ShowValueMenu}"
+                                          Click="OnPasteValueClick" />
+                                <MenuItem Header="表示名のコピー" IsVisible="{Binding ShowValueMenu}"
+                                          Click="OnCopyNameClick" />
+                            </ContextMenu>
+                        </Panel.ContextMenu>
+                        <!-- カテゴリ見出し -->
+                        <Border IsVisible="{Binding IsCategory}" Background="#2B3036" Padding="2,3" Margin="0,1">
+                            <StackPanel Orientation="Horizontal">
+                                <ToggleButton Classes="chevron" IsChecked="{Binding IsExpanded, Mode=TwoWay}" />
+                                <TextBlock Text="{Binding Header}" FontWeight="SemiBold"
+                                           Foreground="#E1E6EB" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- プロパティ行: 1列目=名前 / 2列目=値(左揃え) / 3列目=Reset(固定)。
+                             名前/値の幅は VM 共有でスプリッタ連動。
+                             全行で行高を揃える(CheckBox 等の編集子で高さが変わらないように)。 -->
+                        <Grid IsVisible="{Binding IsProperty}" Margin="4,1" MinHeight="24">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="{Binding NameWidth}" />
+                                <ColumnDefinition Width="{Binding ValueWidth}" />
+                                <ColumnDefinition Width="22" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Orientation="Horizontal" Grid.Column="0"
+                                        Margin="{Binding IndentMargin}" VerticalAlignment="Center">
+                                <TextBlock Classes="draghandle" Text="&#x2630;"
+                                           IsVisible="{Binding IsArrayElement}"
+                                           PointerPressed="OnDragHandlePressed" />
+                                <ToggleButton Classes="chevron" IsVisible="{Binding IsExpandable}"
+                                              IsChecked="{Binding IsExpanded, Mode=TwoWay}" />
+                                <ui:HighlightTextBlock Text="{Binding Header}"
+                                       SearchText="{Binding $parent[ListBox].DataContext.SearchText}"
+                                       Foreground="#C8CDD2" VerticalAlignment="Center" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="1"
+                                        HorizontalAlignment="Left" Margin="6,0,0,0"
+                                        VerticalAlignment="Center">
+                                <ContentControl Content="{Binding Editor}" VerticalAlignment="Center" />
+                                <Button Classes="arraybtn" Content="+" IsVisible="{Binding CanAdd}"
+                                        Click="OnAddClick" ToolTip.Tip="Add element" Margin="0,0,2,0" />
+                                <Button Classes="arraybtn" Content="&#xE74D;"
+                                        FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets" FontSize="12"
+                                        IsVisible="{Binding CanClear}"
+                                        Click="OnClearClick" ToolTip.Tip="Clear all elements" />
+                                <ContentControl Content="{Binding RowMenu}" VerticalAlignment="Center" />
+                            </StackPanel>
+                            <!-- Reset は常にこの3列目(固定 22px)。表示/非表示でエディタ位置がずれない。 -->
+                            <Button Grid.Column="2" Classes="rowbtn" Content="&#x21BA;"
+                                    IsVisible="{Binding IsModified}" HorizontalAlignment="Center"
+                                    Click="OnResetClick" ToolTip.Tip="Reset to default" />
+                        </Grid>
+
+                        <!-- D&D 並べ替えの挿入ライン(行の上/下)。 -->
+                        <Border Height="2" VerticalAlignment="Top" Background="#4FA3FF"
+                                IsHitTestVisible="False" IsVisible="{Binding IsDropAbove}" />
+                        <Border Height="2" VerticalAlignment="Bottom" Background="#4FA3FF"
+                                IsHitTestVisible="False" IsVisible="{Binding IsDropBelow}" />
+                    </Panel>
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+
+        <!-- 名前/値の境界に重ねる1本のスプリッタ。背景なしで他のクリックは透過し、
+             つまみ帯だけがドラッグを拾って全行の列幅(VM 共有)を変える。 -->
+        <Grid Name="ColumnOverlay">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="{Binding NameWidth}" />
+                <ColumnDefinition Width="{Binding ValueWidth}" />
+                <ColumnDefinition Width="22" />
+            </Grid.ColumnDefinitions>
+            <Border Grid.Column="0" Width="7" HorizontalAlignment="Right" Background="Transparent"
+                    Cursor="SizeWestEast"
+                    PointerPressed="OnSplitterPressed" PointerMoved="OnSplitterMoved"
+                    PointerReleased="OnSplitterReleased">
+                <Border Width="1" Background="#3A4046" HorizontalAlignment="Center" />
+            </Border>
+        </Grid>
+      </Grid>
+    </DockPanel>
+</UserControl>

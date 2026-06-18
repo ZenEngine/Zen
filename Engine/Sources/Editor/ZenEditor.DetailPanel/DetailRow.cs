@@ -1,0 +1,112 @@
+using System;
+using System.Collections.Generic;
+using Avalonia;
+using Avalonia.Controls;
+using CommunityToolkit.Mvvm.ComponentModel;
+
+namespace ZenEditor.DetailPanel
+{
+    public enum DetailRowKind
+    {
+        CategoryHeader,
+        Property,
+    }
+
+    /// <summary>D&D 並べ替え時の挿入インジケータ位置。</summary>
+    public enum DropPos
+    {
+        None,
+        Above,
+        Below,
+    }
+
+    /// <summary>
+    /// Details パネルの 1 行。ツリーノード(<see cref="Children"/> + <see cref="IsExpanded"/>)と
+    /// 平坦化リストの要素を兼ねる。表示用エディタ Control は構築時にレジストリで生成済み。
+    /// </summary>
+    public partial class DetailRow : ObservableObject
+    {
+        public DetailRowKind Kind { get; init; }
+        public int Depth { get; init; }
+
+        /// <summary>カテゴリ見出し or プロパティ表示名。</summary>
+        public string Header { get; init; } = string.Empty;
+
+        public PropertyHandle? Handle { get; init; }
+
+        /// <summary>右側に出すエディタ(struct/array/カテゴリは null)。</summary>
+        public Control? Editor { get; init; }
+
+        public bool IsExpandable { get; init; }
+
+        /// <summary>展開状態の復元に使う安定キー(カテゴリ/フィールドのパス)。</summary>
+        public string Key { get; init; } = string.Empty;
+
+        public List<DetailRow> Children { get; } = new();
+
+        [ObservableProperty]
+        private bool _isExpanded;
+
+        /// <summary>値が既定と異なる(Reset を出すかの判定)。handle.Changed で更新される。</summary>
+        [ObservableProperty]
+        private bool _isModified;
+
+        // 行アクション(配列ヘッダ=Add/Clear / 配列要素=Remove / プロパティ=Reset)。
+        public Action? AddAction { get; set; }
+        public Action? ClearAction { get; set; }
+        public Action? RemoveAction { get; set; }
+        public Action? ResetAction { get; set; }
+
+        public bool CanAdd => AddAction != null;
+        public bool CanClear => ClearAction != null;
+        public bool CanRemove => RemoveAction != null;
+        public bool CanReset => ResetAction != null;
+
+        // 配列要素のメニュー操作(挿入/複製)。削除は RemoveAction を流用。
+        public Action? InsertAction { get; set; }
+        public Action? DuplicateAction { get; set; }
+
+        /// <summary>配列要素行の操作メニューボタン(ビルダが生成。挿入/複製/削除)。</summary>
+        public Control? RowMenu { get; set; }
+
+        // 配列要素の D&D 並べ替え用。
+        public bool IsArrayElement { get; set; }
+        public int ElementIndex { get; set; }
+        public string ArrayKey { get; set; } = string.Empty;
+
+        /// <summary>同じ配列内で要素を index from から「ギャップ to」へ移動する(全要素行で共有)。</summary>
+        public Action<int, int>? MoveElement { get; set; }
+
+        /// <summary>D&D 中の挿入ライン位置(この行の上 or 下)。</summary>
+        [ObservableProperty]
+        private DropPos _dropIndicator;
+
+        public bool IsDropAbove => DropIndicator == DropPos.Above;
+        public bool IsDropBelow => DropIndicator == DropPos.Below;
+
+        partial void OnDropIndicatorChanged(DropPos value)
+        {
+            OnPropertyChanged(nameof(IsDropAbove));
+            OnPropertyChanged(nameof(IsDropBelow));
+        }
+
+        public bool IsCategory => Kind == DetailRowKind.CategoryHeader;
+        public bool IsProperty => Kind == DetailRowKind.Property;
+
+        /// <summary>値の右クリックメニュー(コピー/ペースト/表示名)を出す行=非展開のプロパティ。</summary>
+        public bool ShowValueMenu => IsProperty && !IsExpandable;
+
+        /// <summary>コピー可能か(複数選択で値が割れているときはグレーアウト)。</summary>
+        public bool CanCopy => Handle != null && !Handle.HasMultipleValues();
+
+        /// <summary>ネストの深さに応じた左インデント。</summary>
+        public Thickness IndentMargin => new(Depth * 14, 0, 0, 0);
+
+        // 名前列 / 値列の幅(VM から全行へミラーされ、スプリッタで一括変更される)。
+        [ObservableProperty]
+        private GridLength _nameWidth = new(4, GridUnitType.Star);
+
+        [ObservableProperty]
+        private GridLength _valueWidth = new(6, GridUnitType.Star);
+    }
+}

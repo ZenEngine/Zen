@@ -22,7 +22,7 @@ namespace ZenEditor.Tests
                 new[]
                 {
                     "RelativeLocation", "Mobility", "bVisible",   // SceneComponent
-                    "bCastShadow", "BoundsScale", "OverriddenLightMapRes", "ComponentTags", // StaticMeshComponent
+                    "bCastShadow", "BoundsScale", "OverriddenLightMapRes", "OverlayColor", "ComponentTags", // StaticMeshComponent
                 },
                 names);
         }

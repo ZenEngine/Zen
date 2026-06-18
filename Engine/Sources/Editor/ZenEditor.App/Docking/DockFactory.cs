@@ -10,11 +10,13 @@ namespace ZenEditor.App.Docking
     {
         private readonly object _outlinerVm;
         private readonly object _contentBrowserVm;
+        private readonly object _detailVm;
 
-        public DockFactory(object outlinerVm, object contentBrowserVm)
+        public DockFactory(object outlinerVm, object contentBrowserVm, object detailVm)
         {
             _outlinerVm = outlinerVm;
             _contentBrowserVm = contentBrowserVm;
+            _detailVm = detailVm;
         }
 
         public override IRootDock CreateLayout()
@@ -43,6 +45,7 @@ namespace ZenEditor.App.Docking
             var leftDock = new ToolDock
             {
                 Id = "LeftDock",
+                Proportion = 0.2,
                 VisibleDockables = CreateList<IDockable>(outliner),
                 ActiveDockable = outliner,
             };
@@ -59,30 +62,50 @@ namespace ZenEditor.App.Docking
             var contentBrowserDock = new ToolDock
             {
                 Id = "ContentBrowserDock",
+                Proportion = 0.28,
                 VisibleDockables = CreateList<IDockable>(contentBrowser),
                 ActiveDockable = contentBrowser,
             };
 
-            // 中央列: 上=ビューポート / 下=コンテンツブラウザ
-            var centerColumn = new ProportionalDock
+            var detail = new DetailPanelTool(_detailVm)
             {
-                Id = "CenterColumn",
-                Orientation = Orientation.Vertical,
-                VisibleDockables = CreateList<IDockable>(
-                    viewportDock,
-                    new ProportionalDockSplitter(),
-                    contentBrowserDock),
+                Id = "DetailPanel",
+                Title = "Details",
+                CanClose = false,
             };
 
-            // 全体: 左=Outliner / 中央列（ユーザーは自由に再ドック可能）
-            var mainLayout = new ProportionalDock
+            var detailDock = new ToolDock
             {
-                Id = "MainLayout",
+                Id = "DetailDock",
+                Proportion = 0.25,
+                VisibleDockables = CreateList<IDockable>(detail),
+                ActiveDockable = detail,
+            };
+
+            // 上段: 左=Outliner / 中央=Viewport / 右=Details(横並び)。
+            var topRow = new ProportionalDock
+            {
+                Id = "TopRow",
                 Orientation = Orientation.Horizontal,
                 VisibleDockables = CreateList<IDockable>(
                     leftDock,
                     new ProportionalDockSplitter(),
-                    centerColumn),
+                    viewportDock,
+                    new ProportionalDockSplitter(),
+                    detailDock),
+            };
+
+            // 全体: 上段(横並び) / 下段=ContentBrowser を全幅で。
+            // ネイティブホストは topRow の中に閉じ、root の縦分割は Avalonia ドック同士なので
+            // ContentBrowser が左端まで全幅で確保される。
+            var mainLayout = new ProportionalDock
+            {
+                Id = "MainLayout",
+                Orientation = Orientation.Vertical,
+                VisibleDockables = CreateList<IDockable>(
+                    topRow,
+                    new ProportionalDockSplitter(),
+                    contentBrowserDock),
             };
 
             var root = CreateRootDock();

@@ -37,6 +37,21 @@
         <Style Selector="Button.caption.close:pointerover /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="#C42B1C" />
         </Style>
+        <!-- シェルフ(Play/Stop)ボタン -->
+        <Style Selector="Button.shelf">
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="Background" Value="#2A2F34" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.shelf:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#3A4046" />
+        </Style>
     </Window.Styles>
 
     <DockPanel Margin="{Binding $parent[Window].OffScreenMargin}">
@@ -53,6 +68,27 @@
                 <Button x:Name="CloseButton" Classes="caption close" Content="&#xE8BB;" ToolTip.Tip="Close" />
             </StackPanel>
         </Grid>
+        <!-- シェルフ: ゲームの Play / Stop。タイトルバー下に中央配置。 -->
+        <Border DockPanel.Dock="Top" Height="34" Background="#1E2225"
+                BorderBrush="#0F1113" BorderThickness="0,0,0,1">
+            <Grid>
+                <!-- 左: Save -->
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left"
+                            VerticalAlignment="Center" Margin="6,0">
+                    <Button Classes="shelf" Content="&#xE74E;"
+                            FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                            ToolTip.Tip="Save" Command="{Binding SaveCommand}" />
+                </StackPanel>
+                <!-- 中央: Play / Stop -->
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center"
+                            VerticalAlignment="Center" Spacing="4">
+                    <Button Classes="shelf" Content="&#x25B6;" Foreground="#6FCF7F"
+                            ToolTip.Tip="Play" Command="{Binding PlayCommand}" />
+                    <Button Classes="shelf" Content="&#x25A0;" Foreground="#E5705A"
+                            ToolTip.Tip="Stop" Command="{Binding StopCommand}" />
+                </StackPanel>
+            </Grid>
+        </Border>
         <idc:DockControl Layout="{Binding Layout}" Factory="{Binding Factory}" />
     </DockPanel>
 </Window>

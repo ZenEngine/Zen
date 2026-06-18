@@ -26,6 +26,11 @@ namespace ZenEditor.App.Docking
         public ContentBrowserTool(object contentViewModel) : base(contentViewModel) { }
     }
 
+    public sealed class DetailPanelTool : ToolViewModelBase
+    {
+        public DetailPanelTool(object contentViewModel) : base(contentViewModel) { }
+    }
+
     /// <summary>中央のビューポート（埋め込みランタイム）。</summary>
     public sealed class ViewportTool : Tool
     {
