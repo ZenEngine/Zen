@@ -7,8 +7,8 @@ namespace ZenEditor.Reflection
     /// C++ エンジン側の反射型(ZnClass/ZnStruct/ZnEnum)と語彙を揃えた C# ミラー。</summary>
     public abstract class ZnType
     {
-        /// <summary>安定 Id(TypeRef から参照される)。</summary>
-        public required string Id { get; init; }
+        /// <summary>安定 Id(ZnTypeRef から参照される)。</summary>
+        public required TypeId Id { get; init; }
 
         /// <summary>型名(表示・デバッグ用。例: "Vector3", "ComponentMobility")。</summary>
         public required string Name { get; init; }
@@ -58,7 +58,7 @@ namespace ZenEditor.Reflection
     public sealed class ZnClass : ZnType
     {
         /// <summary>基底クラスの Id(継承チェーン。null=なし)。</summary>
-        public string? BaseId { get; init; }
+        public TypeId? BaseId { get; init; }
 
         /// <summary>このクラスで直接宣言されたフィールド(継承分は含まない)。</summary>
         public IReadOnlyList<Property> Fields { get; init; } = Array.Empty<Property>();

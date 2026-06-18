@@ -9,12 +9,12 @@ namespace ZenEditor.Reflection
     /// </summary>
     public sealed class TypeRegistry
     {
-        private readonly Dictionary<string, ZnType> _types;
+        private readonly Dictionary<TypeId, ZnType> _types;
 
         public TypeRegistry(string version, IEnumerable<ZnType> types)
         {
             Version = version;
-            _types = new Dictionary<string, ZnType>(StringComparer.Ordinal);
+            _types = new Dictionary<TypeId, ZnType>();
             foreach (ZnType t in types)
             {
                 _types[t.Id] = t;
@@ -23,13 +23,13 @@ namespace ZenEditor.Reflection
 
         public string Version { get; }
 
-        public IReadOnlyDictionary<string, ZnType> Types => _types;
+        public IReadOnlyDictionary<TypeId, ZnType> Types => _types;
 
-        public ZnType? Find(string id) => _types.TryGetValue(id, out ZnType? t) ? t : null;
+        public ZnType? Find(TypeId id) => _types.TryGetValue(id, out ZnType? t) ? t : null;
 
-        public ZnEnum? FindEnum(string id) => Find(id) as ZnEnum;
-        public ZnStruct? FindStruct(string id) => Find(id) as ZnStruct;
-        public ZnClass? FindClass(string id) => Find(id) as ZnClass;
+        public ZnEnum? FindEnum(TypeId id) => Find(id) as ZnEnum;
+        public ZnStruct? FindStruct(TypeId id) => Find(id) as ZnStruct;
+        public ZnClass? FindClass(TypeId id) => Find(id) as ZnClass;
 
         /// <summary>ZnTypeRef を解決して対応する型定義を返す(Enum/Struct/Object のみ。プリミティブは null)。</summary>
         public ZnType? Resolve(ZnTypeRef type) => type.Kind switch
@@ -47,11 +47,11 @@ namespace ZenEditor.Reflection
         public IReadOnlyList<Property> GetAllFields(ZnClass cls)
         {
             var result = new List<Property>();
-            CollectFields(cls, result, new HashSet<string>(StringComparer.Ordinal));
+            CollectFields(cls, result, new HashSet<TypeId>());
             return result;
         }
 
-        private void CollectFields(ZnClass cls, List<Property> into, HashSet<string> visited)
+        private void CollectFields(ZnClass cls, List<Property> into, HashSet<TypeId> visited)
         {
             if (!visited.Add(cls.Id))
             {

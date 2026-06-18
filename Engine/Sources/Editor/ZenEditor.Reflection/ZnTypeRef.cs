@@ -29,13 +29,13 @@ namespace ZenEditor.Reflection
         public TypeKind Kind { get; init; }
 
         /// <summary><see cref="TypeKind.Enum"/> のとき、参照する <see cref="ZnEnum"/> の Id。</summary>
-        public string? EnumId { get; init; }
+        public TypeId? EnumId { get; init; }
 
         /// <summary><see cref="TypeKind.Struct"/> のとき、参照する <see cref="ZnStruct"/> の Id。</summary>
-        public string? StructId { get; init; }
+        public TypeId? StructId { get; init; }
 
         /// <summary><see cref="TypeKind.Object"/> のとき、参照先クラス <see cref="ZnClass"/> の Id。</summary>
-        public string? ClassId { get; init; }
+        public TypeId? ClassId { get; init; }
 
         /// <summary><see cref="TypeKind.Array"/> / <see cref="TypeKind.Set"/> の要素型。</summary>
         public ZnTypeRef? Element { get; init; }
