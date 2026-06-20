@@ -131,6 +131,61 @@ namespace ZenEditor.Core.Assets
             AssetAdded.Invoke(assetHandle);
         }
 
+        public bool TryAddExternalFile(string parentVirtualPath, string sourceRealPath, out string newVirtualPath)
+        {
+            newVirtualPath = string.Empty;
+
+            // 親が索引に在り、コンテンツルートに乗る実フォルダで、ソースが存在すること。
+            if (!_folders.TryGetValue(parentVirtualPath, out FolderNode? node))
+            {
+                return false;
+            }
+            if (!AssetPathHelper.TryGetAssetPathToFilePath(parentVirtualPath, out string parentReal) ||
+                string.IsNullOrEmpty(parentReal) || !File.Exists(sourceRealPath))
+            {
+                return false;
+            }
+
+            string destReal = UniqueDestination(parentReal, Path.GetFileName(sourceRealPath));
+            try
+            {
+                Directory.CreateDirectory(parentReal);
+                File.Copy(sourceRealPath, destReal);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+
+            newVirtualPath = CombineVirtual(parentVirtualPath, Path.GetFileName(destReal));
+            if (!node.Files.Contains(newVirtualPath))
+            {
+                node.Files.Add(newVirtualPath);
+            }
+            AddAsset(new AssetHandle(newVirtualPath));
+            return true;
+        }
+
+        // 既存と衝突しない採番名("tex.png" → "tex 2.png")の実パスを返す。
+        private static string UniqueDestination(string dir, string fileName)
+        {
+            string dest = Path.Combine(dir, fileName);
+            if (!File.Exists(dest))
+            {
+                return dest;
+            }
+            string stem = Path.GetFileNameWithoutExtension(fileName);
+            string ext = Path.GetExtension(fileName);
+            for (int i = 2; ; i++)
+            {
+                string candidate = Path.Combine(dir, $"{stem} {i}{ext}");
+                if (!File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+        }
+
         public IEnumerable<string> EnumerateSubPaths(string path, System.IO.SearchOption searchOption = SearchOption.TopDirectoryOnly)
         {
             if (!_folders.TryGetValue(path, out FolderNode? node))

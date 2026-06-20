@@ -11,6 +11,9 @@ namespace ZenEditor.Core.Services
         public string Name { get; set; } = string.Empty;
         public object? Payload { get; set; }
 
+        /// <summary>「Type」列に出す種別ラベル(例: クラス名 / "Folder")。空なら既定推定。</summary>
+        public string TypeLabel { get; set; } = string.Empty;
+
         /// <summary>子要素（フォルダ階層など）。</summary>
         public List<OutlinerItem> Children { get; } = new();
 

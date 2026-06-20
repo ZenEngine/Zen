@@ -13,6 +13,11 @@
       <Private>false</Private>
       <ExcludeAssets>runtime</ExcludeAssets>
     </ProjectReference>
+    <!-- アセット型/インポータを登録するため Core を参照(本体同梱のため runtime は出力しない)。 -->
+    <ProjectReference Include="..\..\ZenEditor.Core\ZenEditor.Core.csproj">
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </ProjectReference>
   </ItemGroup>
 
 </Project>

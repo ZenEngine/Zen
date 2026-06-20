@@ -1,13 +1,27 @@
-﻿
+using System.Collections.Generic;
+
 namespace ZenEditor.Core.Assets
 {
     /// <summary>
-    /// アセットの型に紐づく情報を保持するインターフェース。
+    /// アセット型・作成器・インポータの中央レジストリ。型メタは <see cref="AssetTypeDescriptor"/> に集約し、
+    /// インポータは拡張子横断なので別管理(1 ソースが複数型を生む/1 型が複数ソースから来るため)。
+    /// インポータ解決は曖昧さを残さず単一勝者(後勝ち)。
     /// </summary>
     public interface IAssetTypeRegistry
     {
-        void RegisterImporter(IAssetImporter importer);
+        // ---- 型メタ ----
+        void RegisterType(AssetTypeDescriptor descriptor);
+        bool TryGetType(AssetTypeId type, out AssetTypeDescriptor descriptor);
+        IReadOnlyCollection<AssetTypeDescriptor> Types { get; }
 
-        IEnumerable<IAssetImporter> FindImporter(string filePath);
+        /// <summary>新規作成可能な型("New" メニュー用)。</summary>
+        IEnumerable<IAssetCreator> Creators { get; }
+
+        // ---- インポータ ----
+        void RegisterImporter(IAssetImporter importer);
+        IReadOnlyList<IAssetImporter> Importers { get; }
+
+        /// <summary>ファイルを扱える単一勝者インポータを返す(後勝ち)。無ければ false。</summary>
+        bool TryResolveImporter(string filePath, out IAssetImporter importer);
     }
 }

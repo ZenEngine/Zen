@@ -9,7 +9,35 @@ namespace ZenEditor.App.Viewport
     /// </summary>
     public sealed class ViewportService
     {
-        public NativeAppHost? Host { get; set; }
+        private NativeAppHost? _host;
+
+        public NativeAppHost? Host
+        {
+            get => _host;
+            set
+            {
+                if (_host != null)
+                {
+                    _host.StateChanged -= RaiseStateChanged;
+                    _host.Exited -= RaiseStateChanged;
+                }
+                _host = value;
+                if (_host != null)
+                {
+                    _host.StateChanged += RaiseStateChanged;
+                    _host.Exited += RaiseStateChanged;
+                }
+                RaiseStateChanged();
+            }
+        }
+
+        /// <summary>ランタイム(埋め込みプロセス)が接続中か。</summary>
+        public bool IsRunning => _host?.IsEmbedded ?? false;
+
+        /// <summary>接続状態が変化したとき。</summary>
+        public event System.Action? StateChanged;
+
+        private void RaiseStateChanged() => StateChanged?.Invoke();
 
         public string ExePath { get; set; } = string.Empty;
 

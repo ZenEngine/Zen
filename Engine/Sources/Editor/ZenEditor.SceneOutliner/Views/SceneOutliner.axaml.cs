@@ -17,17 +17,8 @@ namespace ZenEditor.SceneOutliner.Views
             InitializeComponent();
         }
 
-        // F2 で選択中の単一アイテムをインライン リネーム開始する。
-        private void OnTreeKeyDown(object? sender, KeyEventArgs e)
-        {
-            if (e.Key == Key.F2 &&
-                DataContext is SceneOutlinerViewModel vm &&
-                vm.SelectedItems.Count == 1)
-            {
-                vm.SelectedItems[0].BeginRename();
-                e.Handled = true;
-            }
-        }
+        // リネーム(F2)は中央のコマンド/キーマップ(Outliner.Rename)へ統一。InputManager が
+        // フォーカススコープ(ui:InputScope.Name="Outliner")を見て発火するため、ここでは扱わない。
 
         // ドラッグ開始: 対象アイテムを覚えておく。
         private void OnRowDragStarted(object? sender, TreeDataGridRowDragStartedEventArgs e)

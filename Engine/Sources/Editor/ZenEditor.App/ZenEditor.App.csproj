@@ -21,17 +21,34 @@
     <PackageReference Include="Dock.Model.Mvvm" Version="11.3.0.17" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="9.0.0" />
+    <!-- セキュリティ: Avalonia.Desktop が推移的に引く Tmds.DBus.Protocol 0.21.2 は
+         GHSA-xrw6-gwf8-vvr9(High, D-Bus のなりすまし/FD枯渇/DoS)に該当。
+         同一マイナー線のパッチ修正版 0.21.3 へ固定(API 互換を維持)。 -->
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.21.3" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
     <ProjectReference Include="..\ZenEditor.ContentsBrowser\ZenEditor.ContentsBrowser.csproj" />
     <ProjectReference Include="..\ZenEditor.DetailPanel\ZenEditor.DetailPanel.csproj" />
     <ProjectReference Include="..\ZenEditor.SceneOutliner\ZenEditor.SceneOutliner.csproj" />
     <ProjectReference Include="..\ZenEditor.Extensibility\ZenEditor.Extensibility.csproj" />
     <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
     <ProjectReference Include="..\ZenEditor.Ipc\ZenEditor.Ipc.csproj" />
+    <ProjectReference Include="..\ZenEditor.Scripting\ZenEditor.Scripting.csproj" />
   </ItemGroup>
+
+  <!-- 同梱 CPython(setup-python.ps1 で配置)を実行ファイル隣へコピー -->
+  <ItemGroup>
+    <_PythonBundle Include="..\ZenEditor.Scripting\Python\**\*" />
+  </ItemGroup>
+  <Target Name="CopyPythonBundle" AfterTargets="Build"
+          Condition="Exists('..\ZenEditor.Scripting\Python')">
+    <Copy SourceFiles="@(_PythonBundle)"
+          DestinationFiles="@(_PythonBundle->'$(OutDir)Python\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+  </Target>
 
   <!-- サンプルプラグインをビルド順序に含める（成果物は参照しない） -->
   <ItemGroup>

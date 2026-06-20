@@ -1,3 +1,4 @@
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Dock.Model.Core;
@@ -5,6 +6,7 @@ using Dock.Model.Controls;
 using ZenEditor.App.Docking;
 using ZenEditor.App.Viewport;
 using ZenEditor.ContentsBrowser.ViewModels;
+using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.SceneOutliner.ViewModels;
 
@@ -15,21 +17,51 @@ namespace ZenEditor.App.ViewModels
         public IFactory Factory { get; }
 
         private readonly ViewportService _viewport;
+        private readonly IUndoService _undo;
 
         [ObservableProperty]
         private IDock? _layout;
+
+        /// <summary>ランタイム接続状態(シェルフ表示用)。</summary>
+        [ObservableProperty]
+        private bool _isRuntimeConnected;
+
+        public string RuntimeStatusText => IsRuntimeConnected ? "Runtime: Connected" : "Runtime: Stopped";
+
+        partial void OnIsRuntimeConnectedChanged(bool value) => OnPropertyChanged(nameof(RuntimeStatusText));
 
         public MainWindowViewModel(
             SceneOutlinerViewModel sceneOutlinerViewModel,
             ContentBrowserViewModel contentBrowserViewModel,
             DetailPanelViewModel detailPanelViewModel,
-            ViewportService viewportService)
+            LogPanelViewModel logPanelViewModel,
+            HistoryPanelViewModel historyPanelViewModel,
+            ViewportService viewportService,
+            IUndoService undoService)
         {
             _viewport = viewportService;
-            Factory = new DockFactory(sceneOutlinerViewModel, contentBrowserViewModel, detailPanelViewModel);
+            _undo = undoService;
+            _undo.Changed += () =>
+            {
+                UndoCommand.NotifyCanExecuteChanged();
+                RedoCommand.NotifyCanExecuteChanged();
+            };
+            _viewport.StateChanged += () =>
+                Dispatcher.UIThread.Post(() => IsRuntimeConnected = _viewport.IsRunning);
+            IsRuntimeConnected = _viewport.IsRunning;
+            Factory = new DockFactory(sceneOutlinerViewModel, contentBrowserViewModel, detailPanelViewModel, logPanelViewModel, historyPanelViewModel);
             Layout = Factory.CreateLayout();
             Factory.InitLayout(Layout);
         }
+
+        private bool CanUndo => _undo.CanUndo;
+        private bool CanRedo => _undo.CanRedo;
+
+        [RelayCommand(CanExecute = nameof(CanUndo))]
+        private void Undo() => _undo.Undo();
+
+        [RelayCommand(CanExecute = nameof(CanRedo))]
+        private void Redo() => _undo.Redo();
 
         /// <summary>シェルフの Play: 埋め込みランタイムを起動。</summary>
         [RelayCommand]

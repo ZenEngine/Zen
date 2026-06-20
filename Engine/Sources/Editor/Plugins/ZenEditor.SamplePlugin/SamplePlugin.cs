@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using ZenEditor.Core.Assets;
 using ZenEditor.Extensibility;
 
 namespace ZenEditor.SamplePlugin
@@ -19,34 +20,45 @@ namespace ZenEditor.SamplePlugin
 
         public void Initialize(IEditorHost host)
         {
+            ICommandRegistry commands = host.Commands;
+            IKeymap keymap = host.Keymap;
             IMenuService menus = host.Menus;
 
-            // MainMenu に「Tools」サブメニューを追加し、その中に項目を足す。
-            menus.RegisterMenu("MainMenu/Tools", "Tools");
-            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry
+            // プラグインがアセット型/インポータ/作成器を追加する。レジストリは可変シングルトンなので
+            // host.Services 経由で登録すればよい。インポータを足すと D&D も自動でその拡張子に効く。
+            var assets = host.Services.GetRequiredService<IAssetTypeRegistry>();
+            assets.RegisterType(new AssetTypeDescriptor
             {
-                Id = "Tools",
-                Label = "Tools",
-                Section = "Plugins",
-                Order = 500,
-                SubMenuId = "MainMenu/Tools",
+                Type = new AssetTypeId("SampleText"),
+                DisplayName = "Sample Text",
+                Creator = new SampleTextCreator(),
             });
-            menus.AddItem("MainMenu/Tools", new MenuItemEntry
+            assets.RegisterImporter(new SampleTextImporter());
+
+            // コマンドを登録（メニュー/ショートカット共通の実体）。
+            commands.Register(new CommandDescriptor
             {
-                Id = "Sample.Action",
-                Label = "Sample Action",
+                Id = "Sample.Action", Title = "Sample Action", Category = "Tools",
                 Execute = _ => Debug.WriteLine("[SamplePlugin] Sample Action invoked"),
             });
-
-            // アウトライナーの右クリックメニューを拡張。
-            menus.AddItem(MenuIds.OutlinerContextMenu, new MenuItemEntry
+            commands.Register(new CommandDescriptor
             {
-                Id = "Sample.LogSelection",
-                Label = "Sample: Log Selection",
-                Section = "Plugins",
-                Order = 100,
+                Id = "Sample.LogSelection", Title = "Sample: Log Selection", Category = "Tools",
                 Execute = ctx => Debug.WriteLine($"[SamplePlugin] Selection count = {ctx.Selection.Count}"),
             });
+
+            // プラグインが「推奨ショートカット」を申告（既定層。ユーザーが上書き可能）。
+            keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.Ctrl | ModKeys.Alt, "S"), CommandId = "Sample.Action" });
+
+            // MainMenu に「Tools」サブメニューを追加し、その中に項目を足す。
+            menus.Menu(MenuIds.MainMenu).Section("Plugins")
+                .AddSubMenu("Tools", "MainMenu/Tools", "Tools", order: 500);
+            menus.Menu("MainMenu/Tools").Label("Tools").Section()
+                .Add("Sample.Action");
+
+            // アウトライナーの右クリックメニューを拡張（本体の "Edit" とは別セクション）。
+            menus.Menu(MenuIds.OutlinerContextMenu).Section("Plugins")
+                .Add("Sample.LogSelection", order: 100);
         }
     }
 }

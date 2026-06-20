@@ -7,7 +7,8 @@ using Avalonia.LogicalTree;
 using Avalonia.Markup.Xaml;
 using Avalonia.VisualTree;
 using ZenEditor.DetailPanel.ViewModels;
-using ZenEditor.Reflection;
+using ZenEditor.Extensibility;
+using ZenEditor.UI;
 
 namespace ZenEditor.DetailPanel.Views
 {
@@ -80,6 +81,9 @@ namespace ZenEditor.DetailPanel.Views
 
         private IClipboard? Clipboard => TopLevel.GetTopLevel(this)?.Clipboard;
 
+        /// <summary>右クリック経路のクリップボード(コマンド本体は中立 IClipboardService を受け取る)。</summary>
+        private IClipboardService MakeClipboard() => new AvaloniaClipboard(() => Clipboard);
+
         // メニュー項目の DataContext(= 行)。継承されない場合は ContextMenu の対象から辿る。
         private static DetailRow? MenuRow(object? sender)
         {
@@ -115,34 +119,15 @@ namespace ZenEditor.DetailPanel.Views
             }
         }
 
-        private async void OnCopyValueClick(object? sender, RoutedEventArgs e)
-        {
-            if (MenuRow(sender)?.Handle is { } h && h.Get() is { } value && Clipboard is { } clip)
-            {
-                await clip.SetTextAsync(PropertyValueJson.Export(value));
-            }
-        }
+        // コピー/ペーストの実体は VM(Ctrl+C / Ctrl+V のコマンドと共通)。ここは対象行を渡すだけ。
+        private void OnCopyValueClick(object? sender, RoutedEventArgs e) =>
+            _ = Vm?.CopyValueAsync(MenuRow(sender), MakeClipboard());
 
-        private async void OnPasteValueClick(object? sender, RoutedEventArgs e)
-        {
-            if (MenuRow(sender)?.Handle is { } h && Clipboard is { } clip)
-            {
-                string? text = await clip.GetTextAsync();
-                if (text != null && PropertyValueJson.Import(text, h.Desc.Type, h.Registry) is { } value)
-                {
-                    h.Set(value);
-                    Vm?.Refresh();
-                }
-            }
-        }
+        private void OnPasteValueClick(object? sender, RoutedEventArgs e) =>
+            _ = Vm?.PasteValueAsync(MenuRow(sender), MakeClipboard());
 
-        private async void OnCopyNameClick(object? sender, RoutedEventArgs e)
-        {
-            if (MenuRow(sender) is { } r && Clipboard is { } clip)
-            {
-                await clip.SetTextAsync(r.Header);
-            }
-        }
+        private void OnCopyNameClick(object? sender, RoutedEventArgs e) =>
+            _ = Vm?.CopyNameAsync(MenuRow(sender), MakeClipboard());
 
         // ===== 配列要素のドラッグ&ドロップ並べ替え =====
 

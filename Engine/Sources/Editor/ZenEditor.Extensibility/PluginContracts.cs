@@ -21,6 +21,14 @@ namespace ZenEditor.Extensibility
     public interface IEditorHost
     {
         IServiceProvider Services { get; }
+
+        /// <summary>コマンド本体（id→handler）。メニュー/ショートカット/パレットの単一の真実。</summary>
+        ICommandRegistry Commands { get; }
+
+        /// <summary>キーバインド表（gesture→commandId）。既定バインドを宣言する。</summary>
+        IKeymap Keymap { get; }
+
+        /// <summary>メニュー配置（commandId を参照する）。</summary>
         IMenuService Menus { get; }
     }
 }

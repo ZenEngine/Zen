@@ -10,22 +10,27 @@ namespace ZenEditor.Extensibility
         public const string ContentBrowserContextMenu = "ContentBrowser.ContextMenu";
     }
 
-    /// <summary>メニュー項目が実行される際に渡される文脈情報。</summary>
-    public sealed class MenuContext
-    {
-        public object? Source { get; init; }
-        public IReadOnlyList<object> Selection { get; init; } = Array.Empty<object>();
-        public IServiceProvider Services { get; init; } = null!;
-    }
-
     /// <summary>
-    /// プラグイン/本体がメニューへ追加する 1 項目の宣言。
-    /// <see cref="SubMenuId"/> を指定するとサブメニューを開く項目になる。
+    /// メニューへ追加する 1 項目の宣言。項目はもう「何をするか」を持たず、
+    /// <see cref="CommandId"/> で <see cref="ICommandRegistry"/> のコマンドを参照する（配置の宣言に純化）。
+    /// <see cref="SubMenuId"/> 指定でサブメニューを開く項目になる。
     /// </summary>
     public sealed class MenuItemEntry
     {
+        /// <summary>メニュー内での配置の同一性（重複追加の上書き等に使う）。</summary>
         public required string Id { get; init; }
-        public required string Label { get; init; }
+
+        /// <summary>実行するコマンド。葉項目はこれを指す。サブメニュー項目では null。</summary>
+        public string? CommandId { get; init; }
+
+        /// <summary>サブメニューを開く場合の対象メニュー ID。</summary>
+        public string? SubMenuId { get; init; }
+
+        /// <summary>表示ラベル。null ならコマンドの Title を使う。</summary>
+        public string? Label { get; init; }
+
+        /// <summary>表示アイコン。null ならコマンドの Icon を使う。</summary>
+        public string? Icon { get; init; }
 
         /// <summary>同一メニュー内のグルーピング。セクション境界に区切り線が入る。</summary>
         public string Section { get; init; } = "Default";
@@ -33,15 +38,8 @@ namespace ZenEditor.Extensibility
         /// <summary>セクション内・セクション間の並び順（小さいほど先）。</summary>
         public int Order { get; init; }
 
-        /// <summary>任意のアイコン（グリフ文字 or パスデータ）。</summary>
-        public string? Icon { get; init; }
-
-        /// <summary>サブメニューを開く場合の対象メニュー ID。</summary>
-        public string? SubMenuId { get; init; }
-
-        public Action<MenuContext>? Execute { get; init; }
-        public Func<MenuContext, bool>? CanExecute { get; init; }
-        public Func<MenuContext, bool>? IsVisible { get; init; }
+        /// <summary>項目自体の表示可否（配置レベルの絞り込み。コマンドの CanExecute とは別）。</summary>
+        public System.Func<CommandContext, bool>? IsVisible { get; init; }
     }
 
     /// <summary>ビルド済みメニュー（UI が描画に使う中立表現）。</summary>
@@ -52,7 +50,11 @@ namespace ZenEditor.Extensibility
         public bool IsSeparator { get; init; }
         public bool IsEnabled { get; init; } = true;
         public ICommand? Command { get; init; }
-        public IReadOnlyList<MenuNode> Children { get; init; } = Array.Empty<MenuNode>();
+
+        /// <summary>ショートカット表示（中立 chord）。UI 層が KeyGesture へ変換して右寄せ表示する。</summary>
+        public KeyChord? InputGesture { get; init; }
+
+        public IReadOnlyList<MenuNode> Children { get; init; } = System.Array.Empty<MenuNode>();
 
         public static MenuNode Separator { get; } = new() { IsSeparator = true };
     }

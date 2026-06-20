@@ -47,6 +47,9 @@ namespace ZenEditor.App
             _services = serviceCollection.BuildServiceProvider();
             EditorUI.Services = _services;
             EditorUI.Menus = _services.GetRequiredService<IMenuService>();
+            EditorUI.Commands = _services.GetRequiredService<ICommandRegistry>();
+            EditorUI.Keymap = _services.GetRequiredService<IKeymap>();
+            EditorUI.ContextKeys = _services.GetRequiredService<IContextKeyService>();
 
             // 5. gRPC サーバ起動（runtime→editor 通知。ベストエフォート）
             _ipc = _services.GetRequiredService<RuntimeIpc>();

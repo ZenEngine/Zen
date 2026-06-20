@@ -25,6 +25,12 @@ namespace ZenEditor.UI
                     IsEnabled = node.IsEnabled,
                 };
 
+                // ショートカット表示（右寄せ）。発火はしない=表示専用。実発火は InputManager に集約。
+                if (node.InputGesture is { } chord)
+                {
+                    item.InputGesture = KeyChordInterop.ToGesture(chord);
+                }
+
                 if (!string.IsNullOrEmpty(node.Icon))
                 {
                     item.Icon = new TextBlock

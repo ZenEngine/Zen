@@ -132,6 +132,9 @@ namespace ZenEditor.DetailPanel
                     h.SetDouble(v);
                 }
             };
+            // 1ジェスチャ(スクラブ/編集)を1 Undo に束ねる。
+            sb.EditStarted += () => h.Undo?.BeginBatch("Edit " + h.Desc.EffectiveDisplayName);
+            sb.EditEnded += () => h.Undo?.EndBatch();
             return sb;
         }
 

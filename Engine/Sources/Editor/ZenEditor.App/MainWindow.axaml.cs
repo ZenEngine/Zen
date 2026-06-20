@@ -5,6 +5,9 @@ using Avalonia.Input;
 using Avalonia.Markup.Xaml;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using Microsoft.Extensions.DependencyInjection;
+using ZenEditor.App.Input;
+using ZenEditor.Core.Services;
 using ZenEditor.Extensibility;
 using ZenEditor.UI;
 
@@ -13,6 +16,7 @@ namespace ZenEditor.App
     public partial class MainWindow : Window
     {
         private Menu _mainMenu = null!;
+        private InputManager? _input;
 
         public MainWindow()
         {
@@ -33,6 +37,21 @@ namespace ZenEditor.App
             if (EditorUI.Menus != null)
             {
                 EditorUI.Menus.Changed += () => Dispatcher.UIThread.Post(BuildMenu);
+            }
+
+            // ショートカットの単一窓口。各コントロールへ KeyBinding を撒かず、ここで keymap を解決する。
+            if (EditorUI.Services is { } services)
+            {
+                _input = new InputManager(
+                    this,
+                    services.GetRequiredService<ICommandRegistry>(),
+                    services.GetRequiredService<IKeymap>(),
+                    services.GetRequiredService<IContextKeyService>(),
+                    services.GetRequiredService<ISelectionService>());
+
+                // Undo/Redo の可否が変わったらメニューの活性表示を更新する(Edit > Undo/Redo)。
+                services.GetRequiredService<IUndoService>().Changed +=
+                    () => Dispatcher.UIThread.Post(BuildMenu);
             }
 
             // ブラウザ/VS 風: フォーカス不可な背景(空白・ラベル等)をクリックしたら、
@@ -116,7 +135,11 @@ namespace ZenEditor.App
                 return;
             }
 
-            var ctx = new MenuContext { Services = EditorUI.Services! };
+            var ctx = new CommandContext
+            {
+                Services = EditorUI.Services!,
+                Keys = EditorUI.ContextKeys?.Snapshot() ?? ContextSnapshot.Empty,
+            };
             IReadOnlyList<MenuNode> nodes = menus.Build(MenuIds.MainMenu, ctx);
             // トップレベルのメニューバーでは区切り線は描画しない（横並びで不自然なため）。
             var topLevel = new List<MenuNode>();

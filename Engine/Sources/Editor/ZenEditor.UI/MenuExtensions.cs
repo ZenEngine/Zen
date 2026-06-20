@@ -48,11 +48,13 @@ namespace ZenEditor.UI
                 IReadOnlyList<object> selection = (control.DataContext as IMenuContextProvider)?.GetSelectedItems()
                     ?? Array.Empty<object>();
 
-                var ctx = new MenuContext
+                var ctx = new CommandContext
                 {
                     Source = control.DataContext,
                     Selection = selection,
                     Services = EditorUI.Services!,
+                    Keys = EditorUI.ContextKeys?.Snapshot() ?? ContextSnapshot.Empty,
+                    Clipboard = new AvaloniaClipboard(() => TopLevel.GetTopLevel(control)?.Clipboard),
                 };
 
                 IReadOnlyList<MenuNode> nodes = menus.Build(menuId!, ctx);

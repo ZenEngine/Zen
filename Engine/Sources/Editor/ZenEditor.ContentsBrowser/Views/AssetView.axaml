@@ -20,7 +20,7 @@
             <Setter Property="BorderThickness" Value="1.5" />
         </Style>
     </UserControl.Styles>
-    <Grid RowDefinitions="*,Auto">
+    <Grid RowDefinitions="*,Auto" DragDrop.AllowDrop="True">
         <ListBox Grid.Row="0"
                  ItemsSource="{Binding FilteredAssetItems}"
                  SelectedItems="{Binding SelectedItems}"
@@ -59,6 +59,15 @@
                 </DataTemplate>
             </ListBox.ItemTemplate>
         </ListBox>
+
+        <!-- D&D インポートのオーバーレイ。ドロップ可否を色と文言で明示する(可=緑/不可=赤)。
+             色・文言・表示は code-behind が DragOver で設定する。入力は透過させる。 -->
+        <Border Grid.Row="0" Name="DropOverlay" IsVisible="False" IsHitTestVisible="False"
+                BorderThickness="2" CornerRadius="3" Margin="2">
+            <TextBlock Name="DropHint" HorizontalAlignment="Center" VerticalAlignment="Center"
+                       FontSize="15" FontWeight="SemiBold" TextAlignment="Center" />
+        </Border>
+
         <Border Grid.Row="1" BorderThickness="0,1,0,0" BorderBrush="#33000000" Padding="6,2">
             <TextBlock Text="{Binding StatusText}" />
         </Border>

@@ -11,12 +11,16 @@ namespace ZenEditor.App.Docking
         private readonly object _outlinerVm;
         private readonly object _contentBrowserVm;
         private readonly object _detailVm;
+        private readonly object _logVm;
+        private readonly object _historyVm;
 
-        public DockFactory(object outlinerVm, object contentBrowserVm, object detailVm)
+        public DockFactory(object outlinerVm, object contentBrowserVm, object detailVm, object logVm, object historyVm)
         {
             _outlinerVm = outlinerVm;
             _contentBrowserVm = contentBrowserVm;
             _detailVm = detailVm;
+            _logVm = logVm;
+            _historyVm = historyVm;
         }
 
         public override IRootDock CreateLayout()
@@ -59,11 +63,26 @@ namespace ZenEditor.App.Docking
                 ActiveDockable = viewport,
             };
 
+            var logPanel = new LogPanelTool(_logVm)
+            {
+                Id = "OutputLog",
+                Title = "Output Log",
+                CanClose = false,
+            };
+
+            var historyPanel = new HistoryPanelTool(_historyVm)
+            {
+                Id = "History",
+                Title = "History",
+                CanClose = false,
+            };
+
+            // 下段は Content Browser / Output Log / History をタブで並べる(UE 風)。
             var contentBrowserDock = new ToolDock
             {
                 Id = "ContentBrowserDock",
                 Proportion = 0.28,
-                VisibleDockables = CreateList<IDockable>(contentBrowser),
+                VisibleDockables = CreateList<IDockable>(contentBrowser, logPanel, historyPanel),
                 ActiveDockable = contentBrowser,
             };
 

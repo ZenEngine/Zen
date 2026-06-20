@@ -28,16 +28,21 @@ namespace ZenEditor.SceneOutliner.ViewModels
         public HierarchicalTreeDataGridSource<AbstractSceneOutlinerTreeItem> Source { get; }
 
         private readonly IOutlinerDataSource _dataSource;
+        private readonly ISelectionService? _selection;
 
         /// <summary>検索フィルタ。一致するアイテムとその祖先のみ表示する。</summary>
         [ObservableProperty]
         private string _searchText = string.Empty;
 
-        public SceneOutlinerViewModel(IOutlinerDataSource dataSource)
+        public SceneOutlinerViewModel(IOutlinerDataSource dataSource, ISelectionService? selection = null)
         {
             _dataSource = dataSource;
-
-            SelectedItems.CollectionChanged += SelectedItems_CollectionChanged;
+            _selection = selection;
+            if (_selection != null)
+            {
+                // モデル層の選択を購読し、外部(ランタイムのピッキング等)からの変更を行へ反映する。
+                _selection.Changed += OnModelSelectionChanged;
+            }
 
             Populate();
 
@@ -192,6 +197,21 @@ namespace ZenEditor.SceneOutliner.ViewModels
         /// <summary>右クリックメニュー構築時に選択中アイテムを供給する。</summary>
         public IReadOnlyList<object> GetSelectedItems() => SelectedItems.Cast<object>().ToList();
 
+        /// <summary>単一選択時のみインラインリネームを開始できる。</summary>
+        public bool CanRenameSelected => SelectedItems.Count == 1;
+
+        /// <summary>
+        /// 選択中の単一アイテムのインラインリネームを開始する。
+        /// 右クリック「Rename」と F2 ショートカットの共通実体(どちらも Outliner.Rename コマンド経由)。
+        /// </summary>
+        public void BeginRenameSelected()
+        {
+            if (SelectedItems.Count == 1)
+            {
+                SelectedItems[0].BeginRename();
+            }
+        }
+
         // ===== ドラッグ&ドロップ（親子変更）。検証もコミットも Model 層経由。 =====
 
         /// <summary>dragged を target の位置(position)へ落としてよいか。UI 規則 + Model 検証。</summary>
@@ -293,6 +313,9 @@ namespace ZenEditor.SceneOutliner.ViewModels
         private void OnRowSelectionChanged(
             object? sender, TreeSelectionModelSelectionChangedEventArgs<AbstractSceneOutlinerTreeItem> e)
         {
+            // SelectedItems を Clear+Add で作り直すと各ミューテーションで CollectionChanged が
+            // 飛ぶため、ここでは publish せず、作り直し後に最終状態を 1 回だけ publish する
+            // (中間の空状態が選択 Undo に積まれるのを防ぐ)。
             SelectedItems.Clear();
             if (Source.RowSelection is { } rowSelection)
             {
@@ -304,11 +327,67 @@ namespace ZenEditor.SceneOutliner.ViewModels
                     }
                 }
             }
+            PublishSelection();
         }
 
-        private void SelectedItems_CollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+        private bool _applyingModelSelection;
+
+        /// <summary>現在の選択を Model 層(データ源 + 選択サービス)へ 1 回だけ反映する。</summary>
+        private void PublishSelection()
         {
-            _dataSource.SetSelectedItems(SelectedItems.OfType<ActorTreeItem>().Select(x => x.Item));
+            List<OutlinerItem> items = SelectedItems.OfType<ActorTreeItem>().Select(x => x.Item).ToList();
+            _dataSource.SetSelectedItems(items);
+            // モデル層へ選択を publish(source=this。自分が起こした変更は購読側で無視される)。
+            if (!_applyingModelSelection)
+            {
+                _selection?.SetSelection(items.Where(i => i.Payload != null).Select(i => i.Payload!), source: this);
+            }
+        }
+
+        /// <summary>モデル層の選択変更(外部要因)を TreeDataGrid の行選択へ反映する。</summary>
+        private void OnModelSelectionChanged(object? source)
+        {
+            if (ReferenceEquals(source, this) || _selection == null)
+            {
+                return; // 自分が起こした変更は無視(ループ防止)。
+            }
+            if (Source.RowSelection is not { } rowSelection)
+            {
+                return;
+            }
+
+            var payloads = new HashSet<object>(_selection.Selection);
+            _applyingModelSelection = true;
+            try
+            {
+                rowSelection.Clear();
+                foreach ((AbstractSceneOutlinerTreeItem node, IndexPath path) in EnumerateWithPath(_rootItems, default, true))
+                {
+                    if (node is ActorTreeItem a && a.Item.Payload != null && payloads.Contains(a.Item.Payload))
+                    {
+                        rowSelection.Select(path);
+                    }
+                }
+            }
+            finally
+            {
+                _applyingModelSelection = false;
+            }
+        }
+
+        /// <summary>各ノードとその TreeDataGrid 上の IndexPath を列挙する。</summary>
+        private static IEnumerable<(AbstractSceneOutlinerTreeItem node, IndexPath path)> EnumerateWithPath(
+            IReadOnlyList<AbstractSceneOutlinerTreeItem> nodes, IndexPath prefix, bool isRoot)
+        {
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                IndexPath path = isRoot ? new IndexPath(i) : prefix.Append(i);
+                yield return (nodes[i], path);
+                foreach (var c in EnumerateWithPath(nodes[i].Children, path, false))
+                {
+                    yield return c;
+                }
+            }
         }
     }
 }

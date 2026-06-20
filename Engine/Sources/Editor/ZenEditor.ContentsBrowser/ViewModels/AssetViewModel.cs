@@ -38,6 +38,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
 
         private readonly IAssetTypeRegistry _assetTypeRegistry;
         private readonly IAssetDatabase _assetDatabase;
+        private readonly IAssetImportService _importService;
         private readonly ContentBrowserDataService _contentBrowserDataService;
         private readonly IAssetEditorService _assetEditorService;
 
@@ -55,11 +56,13 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         public AssetViewModel(
             IAssetTypeRegistry assetTypeRegistry,
             IAssetDatabase assetDatabase,
+            IAssetImportService importService,
             ContentBrowserDataService contentBrowserDataService,
             IAssetEditorService assetEditorService)
         {
             _assetTypeRegistry = assetTypeRegistry;
             _assetDatabase = assetDatabase;
+            _importService = importService;
             _contentBrowserDataService = contentBrowserDataService;
             _assetEditorService = assetEditorService;
 
@@ -399,6 +402,63 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             {
                 Dispatcher.UIThread.Post(() => StatusText = GetAssetCountText());
             }
+        }
+
+        // ===== エクスプローラからのドラッグ&ドロップ インポート =====
+
+        /// <summary>
+        /// これらのファイルをこの場所へインポートできるか。
+        /// 現在フォルダが実フォルダに対応し、かつ 1 つ以上に対応インポータがあれば可。
+        /// プラグインが登録したインポータも同じレジストリ経由でここに効く。
+        /// </summary>
+        public bool CanImportFiles(IReadOnlyList<string> paths)
+        {
+            if (paths.Count == 0 ||
+                !AssetPathHelper.TryGetAssetPathToFilePath(_currentFolder, out string real) ||
+                string.IsNullOrEmpty(real))
+            {
+                return false;
+            }
+            foreach (string path in paths)
+            {
+                if (_assetTypeRegistry.TryResolveImporter(path, out _))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>対応インポータを持つファイルを現在フォルダへ取り込む。取り込んだ件数を返す。</summary>
+        public int ImportFiles(IReadOnlyList<string> paths)
+        {
+            int imported = 0;
+            int skipped = 0;
+            foreach (string path in paths)
+            {
+                if (!_assetTypeRegistry.TryResolveImporter(path, out _))
+                {
+                    skipped++;
+                    continue;
+                }
+                // 検証 + リインポート記録の生成(将来の永続化で使う)。可視成果はフォルダへの取り込み。
+                _importService.Import(path);
+                if (_assetDatabase.TryAddExternalFile(_currentFolder, path, out _))
+                {
+                    imported++;
+                }
+                else
+                {
+                    skipped++;
+                }
+            }
+
+            if (imported > 0)
+            {
+                RefreshSourceItems(_currentFolder);
+            }
+            StatusText = skipped > 0 ? $"Imported {imported}, skipped {skipped}" : $"Imported {imported}";
+            return imported;
         }
 
         /// <summary>右クリックメニュー構築時に選択中アイテムを供給する。</summary>

@@ -1,3 +1,4 @@
+using System;
 using System.Linq;
 using Xunit;
 using ZenEditor.Extensibility;
@@ -6,14 +7,33 @@ namespace ZenEditor.Tests
 {
     public class MenuServiceTests
     {
-        private static MenuContext Ctx(params object[] selection) =>
+        private static CommandContext Ctx(params object[] selection) =>
             new() { Selection = selection, Services = null! };
 
-        [Fact]
-        public void AddItem_Then_Build_ReturnsItem()
+        /// <summary>commandId 参照モデル用に、レジストリ + keymap を備えた MenuService を組む。</summary>
+        private static (MenuService Menus, CommandRegistry Commands, Keymap Keymap) NewMenus()
         {
-            var menus = new MenuService();
-            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "a", Label = "Alpha" });
+            var commands = new CommandRegistry();
+            var keymap = new Keymap();
+            return (new MenuService(commands, keymap), commands, keymap);
+        }
+
+        private static void Cmd(CommandRegistry commands, string id, string title,
+            Action<CommandContext>? execute = null, Func<CommandContext, bool>? canExecute = null) =>
+            commands.Register(new CommandDescriptor
+            {
+                Id = id,
+                Title = title,
+                Execute = execute ?? (_ => { }),
+                CanExecute = canExecute,
+            });
+
+        [Fact]
+        public void Build_UsesCommandTitle_AsLabel()
+        {
+            var (menus, commands, _) = NewMenus();
+            Cmd(commands, "a", "Alpha");
+            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "a", CommandId = "a" });
 
             var nodes = menus.Build(MenuIds.MainMenu, Ctx());
 
@@ -22,11 +42,25 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void Build_EntryLabel_OverridesCommandTitle()
+        {
+            var (menus, commands, _) = NewMenus();
+            Cmd(commands, "a", "Alpha");
+            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "a", CommandId = "a", Label = "Override" });
+
+            var nodes = menus.Build(MenuIds.MainMenu, Ctx());
+
+            Assert.Equal("Override", nodes[0].Label);
+        }
+
+        [Fact]
         public void Build_InsertsSeparator_BetweenSections()
         {
-            var menus = new MenuService();
-            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "a", Label = "A", Section = "S1", Order = 0 });
-            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "b", Label = "B", Section = "S2", Order = 10 });
+            var (menus, commands, _) = NewMenus();
+            Cmd(commands, "a", "A");
+            Cmd(commands, "b", "B");
+            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "a", CommandId = "a", Section = "S1", Order = 0 });
+            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "b", CommandId = "b", Section = "S2", Order = 10 });
 
             var nodes = menus.Build(MenuIds.MainMenu, Ctx());
 
@@ -39,9 +73,11 @@ namespace ZenEditor.Tests
         [Fact]
         public void Build_RespectsOrder_WithinSection()
         {
-            var menus = new MenuService();
-            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "b", Label = "B", Order = 10 });
-            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "a", Label = "A", Order = 0 });
+            var (menus, commands, _) = NewMenus();
+            Cmd(commands, "a", "A");
+            Cmd(commands, "b", "B");
+            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "b", CommandId = "b", Order = 10 });
+            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "a", CommandId = "a", Order = 0 });
 
             var nodes = menus.Build(MenuIds.MainMenu, Ctx());
 
@@ -51,9 +87,11 @@ namespace ZenEditor.Tests
         [Fact]
         public void Build_FiltersInvisibleItems()
         {
-            var menus = new MenuService();
-            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "a", Label = "Visible" });
-            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "b", Label = "Hidden", IsVisible = _ => false });
+            var (menus, commands, _) = NewMenus();
+            Cmd(commands, "a", "Visible");
+            Cmd(commands, "b", "Hidden");
+            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "a", CommandId = "a" });
+            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "b", CommandId = "b", IsVisible = _ => false });
 
             var nodes = menus.Build(MenuIds.MainMenu, Ctx());
 
@@ -62,16 +100,11 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void Build_CanExecute_ControlsIsEnabled()
+        public void Build_CommandCanExecute_ControlsIsEnabled()
         {
-            var menus = new MenuService();
-            menus.AddItem(MenuIds.OutlinerContextMenu, new MenuItemEntry
-            {
-                Id = "rename",
-                Label = "Rename",
-                CanExecute = c => c.Selection.Count == 1,
-                Execute = _ => { },
-            });
+            var (menus, commands, _) = NewMenus();
+            Cmd(commands, "rename", "Rename", canExecute: c => c.Selection.Count == 1);
+            menus.AddItem(MenuIds.OutlinerContextMenu, new MenuItemEntry { Id = "rename", CommandId = "rename" });
 
             var disabled = menus.Build(MenuIds.OutlinerContextMenu, Ctx());
             var enabled = menus.Build(MenuIds.OutlinerContextMenu, Ctx(new object()));
@@ -81,11 +114,25 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void Build_ShowsPrimaryChord_AsInputGesture()
+        {
+            var (menus, commands, keymap) = NewMenus();
+            Cmd(commands, "save", "Save");
+            keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.Ctrl, "S"), CommandId = "save" });
+            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "save", CommandId = "save" });
+
+            var nodes = menus.Build(MenuIds.MainMenu, Ctx());
+
+            Assert.Equal(new KeyChord(ModKeys.Ctrl, "S"), nodes[0].InputGesture);
+        }
+
+        [Fact]
         public void Build_ResolvesSubMenu_Recursively()
         {
-            var menus = new MenuService();
+            var (menus, commands, _) = NewMenus();
+            Cmd(commands, "exit", "Exit");
             menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "file", Label = "File", SubMenuId = "MainMenu/File" });
-            menus.AddItem("MainMenu/File", new MenuItemEntry { Id = "exit", Label = "Exit", Execute = _ => { } });
+            menus.AddItem("MainMenu/File", new MenuItemEntry { Id = "exit", CommandId = "exit" });
 
             var nodes = menus.Build(MenuIds.MainMenu, Ctx());
 
@@ -96,11 +143,12 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void Execute_InvokesActionWithContext()
+        public void MenuNodeCommand_InvokesRegistry_WithContext()
         {
-            var menus = new MenuService();
-            MenuContext? captured = null;
-            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "a", Label = "A", Execute = c => captured = c });
+            var (menus, commands, _) = NewMenus();
+            CommandContext? captured = null;
+            Cmd(commands, "a", "A", execute: c => captured = c);
+            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "a", CommandId = "a" });
 
             var ctx = Ctx(new object());
             var nodes = menus.Build(MenuIds.MainMenu, ctx);
@@ -110,13 +158,51 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void MenuBuilder_PlacesItems_InSectionAndDeclarationOrder()
+        {
+            var (menus, commands, _) = NewMenus();
+            Cmd(commands, "launch", "Launch");
+            Cmd(commands, "stop", "Stop");
+            Cmd(commands, "create", "Create");
+
+            menus.Menu(MenuIds.MainMenu)
+                .Section("Run")
+                    .Add("launch")
+                    .Add("stop")
+                .Section("Ipc")
+                    .Add("create");
+
+            var nodes = menus.Build(MenuIds.MainMenu, Ctx());
+
+            // Run(2 件) → 区切り → Ipc(1 件)。コマンド id が既定の entry id/Title になる。
+            Assert.Equal(new[] { "Launch", "Stop", null, "Create" },
+                nodes.Select(n => n.IsSeparator ? null : n.Label).ToArray());
+        }
+
+        [Fact]
+        public void MenuBuilder_SubMenu_SetsLabelAndChildren()
+        {
+            var (menus, commands, _) = NewMenus();
+            Cmd(commands, "exit", "Exit");
+
+            menus.Menu(MenuIds.MainMenu).Section("Core").AddSubMenu("file", "MainMenu/File", "File");
+            menus.Menu("MainMenu/File").Section("Exit").Add("exit");
+
+            var nodes = menus.Build(MenuIds.MainMenu, Ctx());
+
+            Assert.Single(nodes);
+            Assert.Equal("File", nodes[0].Label);
+            Assert.Equal("Exit", nodes[0].Children[0].Label);
+        }
+
+        [Fact]
         public void Changed_FiresOnAddItem()
         {
-            var menus = new MenuService();
+            var (menus, _, _) = NewMenus();
             int count = 0;
             menus.Changed += () => count++;
 
-            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "a", Label = "A" });
+            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "a", CommandId = "a" });
 
             Assert.Equal(1, count);
         }

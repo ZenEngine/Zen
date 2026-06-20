@@ -1,5 +1,6 @@
 using System.Linq;
 using Xunit;
+using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Mock;
@@ -189,6 +190,55 @@ namespace ZenEditor.Tests
             x.SetDouble(7.0);
             Assert.Equal(7.0, ((ScalarValue)((StructValue)a.Fields["RelativeLocation"]).Fields["X"]).AsDouble());
             Assert.Equal(7.0, ((ScalarValue)((StructValue)b.Fields["RelativeLocation"]).Fields["X"]).AsDouble());
+        }
+
+        [Fact]
+        public void Undo_RestoresEditedValue_AndRedoReapplies()
+        {
+            TypeRegistry reg = MockSchemaProvider.Build();
+            ZnClass cls = reg.FindClass("StaticMeshComponent")!;
+            StructValue doc = DefaultValues.ForClass(reg, cls);
+            doc.Fields["BoundsScale"] = new ScalarValue(1.0);
+
+            var undo = new UndoService();
+            var ctx = new DetailRowContext
+            {
+                Registry = reg,
+                Editors = new NullEditors(),
+                RequestRebuild = _ => { },
+                Undo = undo,
+            };
+            var rows = DetailRowBuilder.Build(ctx, reg.GetAllFields(cls), new[] { doc });
+            DetailRow bounds = rows.First(c => c.Header == "Rendering")
+                .Children.First(r => r.Header == "Bounds Scale");
+
+            bounds.Handle!.SetDouble(5.0);
+            Assert.Equal(5.0, ((ScalarValue)doc.Fields["BoundsScale"]).AsDouble());
+            Assert.True(undo.CanUndo);
+
+            undo.Undo();
+            Assert.Equal(1.0, ((ScalarValue)doc.Fields["BoundsScale"]).AsDouble());
+
+            undo.Redo();
+            Assert.Equal(5.0, ((ScalarValue)doc.Fields["BoundsScale"]).AsDouble());
+        }
+
+        [Fact]
+        public void UndoService_BatchCoalescesToSingleStep()
+        {
+            var u = new UndoService();
+            int x = 0;
+            u.BeginBatch("g");
+            x = 1; u.Push("", () => x = 0, () => x = 1);
+            x = 2; u.Push("", () => x = 1, () => x = 2);
+            u.EndBatch();
+
+            Assert.True(u.CanUndo);
+            u.Undo();              // 束ねた2手を逆順で戻す → 0
+            Assert.Equal(0, x);
+            Assert.False(u.CanUndo);
+            u.Redo();              // まとめて再適用 → 2
+            Assert.Equal(2, x);
         }
 
         private static DetailRowContext Ctx(TypeRegistry reg, System.Action<string?>? rebuild = null) => new()

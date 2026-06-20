@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Avalonia.Controls;
+using ZenEditor.Core.Services;
 using ZenEditor.Reflection;
 
 namespace ZenEditor.DetailPanel
@@ -13,6 +14,9 @@ namespace ZenEditor.DetailPanel
 
         /// <summary>ドキュメント変更後に全体を作り直す。引数のキーは強制展開したい行(配列追加時など)。</summary>
         public required Action<string?> RequestRebuild { get; init; }
+
+        /// <summary>Undo/Redo サービス(注入されていれば編集を記録)。</summary>
+        public IUndoService? Undo { get; init; }
     }
 
     /// <summary>
@@ -58,7 +62,8 @@ namespace ZenEditor.DetailPanel
                     gets[i] = () => d.Field(name);
                     sets[i] = v => d.Fields[name] = v;
                 }
-                var handle = new PropertyHandle(ctx.Registry, p, gets, sets);
+                var handle = new PropertyHandle(ctx.Registry, p, gets, sets,
+                    ctx.Undo, () => ctx.RequestRebuild(null));
                 catRow.Children.Add(BuildProperty(ctx, handle, depth: 1, parentKey: catRow.Key));
             }
 

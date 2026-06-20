@@ -9,6 +9,10 @@
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaChromeHints="NoChrome"
         ExtendClientAreaTitleBarHeightHint="34">
+    <Window.KeyBindings>
+        <KeyBinding Gesture="Ctrl+Z" Command="{Binding UndoCommand}" />
+        <KeyBinding Gesture="Ctrl+Y" Command="{Binding RedoCommand}" />
+    </Window.KeyBindings>
     <Window.Styles>
         <!-- 自前キャプションボタン（最小化/最大化/閉じる） -->
         <Style Selector="Button.caption">
@@ -52,6 +56,13 @@
         <Style Selector="Button.shelf:pointerover /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="#3A4046" />
         </Style>
+        <!-- ランタイム接続状態のドット -->
+        <Style Selector="Ellipse.statusDot">
+            <Setter Property="Fill" Value="#6A7177" />
+        </Style>
+        <Style Selector="Ellipse.statusDot.connected">
+            <Setter Property="Fill" Value="#6FCF7F" />
+        </Style>
     </Window.Styles>
 
     <DockPanel Margin="{Binding $parent[Window].OffScreenMargin}">
@@ -72,12 +83,18 @@
         <Border DockPanel.Dock="Top" Height="34" Background="#1E2225"
                 BorderBrush="#0F1113" BorderThickness="0,0,0,1">
             <Grid>
-                <!-- 左: Save -->
+                <!-- 左: Save / Undo / Redo -->
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Left"
-                            VerticalAlignment="Center" Margin="6,0">
+                            VerticalAlignment="Center" Margin="6,0" Spacing="2">
                     <Button Classes="shelf" Content="&#xE74E;"
                             FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
                             ToolTip.Tip="Save" Command="{Binding SaveCommand}" />
+                    <Button Classes="shelf" Content="&#xE7A7;"
+                            FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                            ToolTip.Tip="Undo (Ctrl+Z)" Command="{Binding UndoCommand}" />
+                    <Button Classes="shelf" Content="&#xE7A6;"
+                            FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                            ToolTip.Tip="Redo (Ctrl+Y)" Command="{Binding RedoCommand}" />
                 </StackPanel>
                 <!-- 中央: Play / Stop -->
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center"
@@ -86,6 +103,14 @@
                             ToolTip.Tip="Play" Command="{Binding PlayCommand}" />
                     <Button Classes="shelf" Content="&#x25A0;" Foreground="#E5705A"
                             ToolTip.Tip="Stop" Command="{Binding StopCommand}" />
+                </StackPanel>
+                <!-- 右: ランタイム接続状態 -->
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
+                            VerticalAlignment="Center" Margin="6,0" Spacing="6">
+                    <Ellipse Width="9" Height="9" Classes="statusDot"
+                             Classes.connected="{Binding IsRuntimeConnected}" />
+                    <TextBlock Text="{Binding RuntimeStatusText}" FontSize="11"
+                               Foreground="#9AA1A7" VerticalAlignment="Center" />
                 </StackPanel>
             </Grid>
         </Border>

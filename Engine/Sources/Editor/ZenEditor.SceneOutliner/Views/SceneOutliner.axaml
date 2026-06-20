@@ -65,10 +65,10 @@
             <TreeDataGrid Source="{Binding Source}"
                           ShowColumnHeaders="True"
                           AutoDragDropRows="True"
-                          KeyDown="OnTreeKeyDown"
                           RowDragStarted="OnRowDragStarted"
                           RowDragOver="OnRowDragOver"
                           RowDrop="OnRowDrop"
+                          ui:InputScope.Name="Outliner"
                           ui:MenuExtensions.ContextMenuId="Outliner.ContextMenu" />
             <TextBlock Text="(No scene loaded)"
                        Foreground="#80808080"

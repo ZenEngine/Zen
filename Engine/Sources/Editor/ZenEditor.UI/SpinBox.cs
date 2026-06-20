@@ -41,6 +41,12 @@ namespace ZenEditor.UI
         /// <summary>ユーザー操作で値が変わったとき。</summary>
         public event Action<double>? ValueChanged;
 
+        /// <summary>編集ジェスチャ開始(スクラブ開始/編集モード入り)。Undo の Batch 開始に使う。</summary>
+        public event Action? EditStarted;
+
+        /// <summary>編集ジェスチャ終了(スクラブ終了/確定)。Undo の Batch 終了に使う。</summary>
+        public event Action? EditEnded;
+
         /// <summary>複数選択で値が割れている等、値を表示しない(ウォーターマークのみ)状態。</summary>
         public bool ValueUnset
         {
@@ -132,6 +138,7 @@ namespace ZenEditor.UI
             {
                 _scrubbing = true;
                 Cursor = HiddenCursor; // ドラッグ中はカーソル非表示
+                EditStarted?.Invoke();
             }
             if (_scrubbing)
             {
@@ -159,6 +166,7 @@ namespace ZenEditor.UI
             {
                 _scrubbing = false;
                 Cursor = ScrubCursor;
+                EditEnded?.Invoke();
             }
             else
             {
@@ -173,6 +181,7 @@ namespace ZenEditor.UI
             IsReadOnly = false;
             Cursor = EditCursor;
             Text = _valueUnset ? string.Empty : Value.ToString(FormatString, CultureInfo.InvariantCulture);
+            EditStarted?.Invoke();
             Focus();
             SelectAll();
         }
@@ -194,6 +203,7 @@ namespace ZenEditor.UI
             {
                 UpdateText(); // 失効した入力は元に戻す
             }
+            EditEnded?.Invoke();
         }
 
         protected override void OnLostFocus(RoutedEventArgs e)

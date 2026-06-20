@@ -27,6 +27,12 @@ namespace ZenEditor.Core.Assets
         /// <summary>フォルダ名を変更する（実ファイルシステム＋索引の両方、子孫も再キー）。成功時 true。</summary>
         bool TryRenameFolder(string virtualPath, string newName, out string newVirtualPath);
 
+        /// <summary>
+        /// 外部ファイルを親フォルダ（仮想）配下へ取り込む（実コピー＋索引登録＋AssetAdded 発火）。
+        /// 名前衝突時は一意名に採番する。コンテンツルートに乗らない場所へは不可。成功時 true。
+        /// </summary>
+        bool TryAddExternalFile(string parentVirtualPath, string sourceRealPath, out string newVirtualPath);
+
         void AddAsset(AssetHandle assetHandle);
 
         /// <summary>アセットが登録された際のイベント。</summary>

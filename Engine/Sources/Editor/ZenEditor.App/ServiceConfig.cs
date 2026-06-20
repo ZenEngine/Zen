@@ -5,6 +5,7 @@ using ZenEditor.Core;
 using ZenEditor.Core.Modules;
 using ZenEditor.DetailPanel;
 using ZenEditor.SceneOutliner;
+using ZenEditor.Scripting;
 
 namespace ZenEditor.App
 {
@@ -20,6 +21,7 @@ namespace ZenEditor.App
             new ContentBrowserModule(),
             new SceneOutlinerModule(),
             new DetailPanelModule(),
+            new ScriptingModule(),
             new AppModule(),
         };
 

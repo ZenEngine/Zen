@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:dp="clr-namespace:ZenEditor.DetailPanel"
              xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             ui:InputScope.Name="Details"
              x:Class="ZenEditor.DetailPanel.Views.DetailPanel">
     <UserControl.Styles>
         <!-- 展開シェブロン(カテゴリ/struct/array 共用)。 -->
@@ -68,6 +69,7 @@
 
       <Grid>
         <ListBox Name="RowList" ItemsSource="{Binding Rows}" Background="Transparent"
+                 SelectedItem="{Binding SelectedRow, Mode=TwoWay}"
                  DragDrop.AllowDrop="True"
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListBox.Styles>

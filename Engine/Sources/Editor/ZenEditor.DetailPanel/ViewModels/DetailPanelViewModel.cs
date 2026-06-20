@@ -2,9 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using CommunityToolkit.Mvvm.ComponentModel;
+using ZenEditor.Core.Services;
+using ZenEditor.Extensibility;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Mock;
 
@@ -18,6 +21,7 @@ namespace ZenEditor.DetailPanel.ViewModels
     public partial class DetailPanelViewModel : ObservableObject
     {
         private readonly IPropertyEditorRegistry _editors = new PropertyEditorRegistry();
+        private readonly IUndoService? _undo;
         private TypeRegistry _registry;
         private List<DetailRow> _root = new();
 
@@ -60,17 +64,44 @@ namespace ZenEditor.DetailPanel.ViewModels
             }
         }
 
-        public DetailPanelViewModel()
+        private readonly ISelectionService? _selection;
+
+        public DetailPanelViewModel(IUndoService? undo = null, TypeRegistry? registry = null, ISelectionService? selection = null)
         {
-            _registry = MockSchemaProvider.Build();
-            ZnClass cls = _registry.FindClass("StaticMeshComponent")!;
-            // デモ: 2オブジェクトを複数選択した状態。共通の値はそのまま、割れている値は
-            // Numeric/Text は「複数の値」、CheckBox は「-」、Combo は空で表示される。
-            SetObjects(new[]
+            _undo = undo;
+            _registry = registry ?? MockSchemaProvider.Build();
+            _selection = selection;
+
+            if (_selection != null)
             {
-                (cls, BuildDemoDocumentA(_registry, cls)),
-                (cls, BuildDemoDocumentB(_registry, cls)),
-            });
+                // モデル層の選択を購読。Outliner / ランタイムのピッキングどちらが起点でもここで反応する。
+                _selection.Changed += _ => SyncFromSelection();
+                SyncFromSelection();
+            }
+            else
+            {
+                // 選択サービス未接続(テスト等)はデモ表示。
+                ZnClass cls = _registry.FindClass("StaticMeshComponent")!;
+                SetObjects(new[]
+                {
+                    (cls, BuildDemoDocumentA(_registry, cls)),
+                    (cls, BuildDemoDocumentB(_registry, cls)),
+                });
+            }
+        }
+
+        /// <summary>モデル層の選択(ペイロード)から表示対象を組み立てて反映する。</summary>
+        private void SyncFromSelection()
+        {
+            var targets = new List<(ZnClass, StructValue)>();
+            foreach (object payload in _selection!.Selection)
+            {
+                if (payload is PropertyDocument doc)
+                {
+                    targets.Add((doc.Class, doc.Value));
+                }
+            }
+            SetObjects(targets);
         }
 
         /// <summary>単一オブジェクトを表示する。</summary>
@@ -145,6 +176,7 @@ namespace ZenEditor.DetailPanel.ViewModels
             Registry = _registry,
             Editors = _editors,
             RequestRebuild = RebuildAll,
+            Undo = _undo,
         };
 
         /// <summary>
@@ -237,6 +269,49 @@ namespace ZenEditor.DetailPanel.ViewModels
 
         /// <summary>値を外部から書き換えた後(ペースト等)に表示を作り直す。</summary>
         public void Refresh() => RebuildAll();
+
+        // ===== コピー/ペースト(右クリックメニューと Ctrl+C / Ctrl+V の共通実体)=====
+
+        /// <summary>ListBox の選択行。Ctrl+C / Ctrl+V の対象(右クリックは対象行を直接渡す)。</summary>
+        [ObservableProperty]
+        private DetailRow? _selectedRow;
+
+        /// <summary>選択行の値をコピーできるか(ショートカットの活性判定)。</summary>
+        public bool CanCopySelected => SelectedRow?.CanCopy ?? false;
+
+        partial void OnSelectedRowChanged(DetailRow? value) => OnPropertyChanged(nameof(CanCopySelected));
+
+        /// <summary>行の値を JSON 化してクリップボードへ。</summary>
+        public async Task CopyValueAsync(DetailRow? row, IClipboardService? clipboard)
+        {
+            if (row?.Handle is { } h && h.Get() is { } value && clipboard != null)
+            {
+                await clipboard.SetTextAsync(PropertyValueJson.Export(value));
+            }
+        }
+
+        /// <summary>クリップボードの JSON を行の型へ読み込んで値を設定する。</summary>
+        public async Task PasteValueAsync(DetailRow? row, IClipboardService? clipboard)
+        {
+            if (row?.Handle is { } h && clipboard != null)
+            {
+                string? text = await clipboard.GetTextAsync();
+                if (text != null && PropertyValueJson.Import(text, h.Desc.Type, h.Registry) is { } value)
+                {
+                    h.Set(value);
+                    Refresh();
+                }
+            }
+        }
+
+        /// <summary>行の表示名をクリップボードへ。</summary>
+        public async Task CopyNameAsync(DetailRow? row, IClipboardService? clipboard)
+        {
+            if (row != null && clipboard != null)
+            {
+                await clipboard.SetTextAsync(row.Header);
+            }
+        }
 
         partial void OnSearchTextChanged(string value) => Rebuild();
 

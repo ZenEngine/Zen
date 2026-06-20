@@ -27,6 +27,27 @@ namespace ZenEditor.Reflection.Mock
                         new ZnEnumEntry { Name = "Movable", Value = 2 },
                     },
                 },
+                new ZnEnum
+                {
+                    Id = "LightUnits",
+                    Name = "LightUnits",
+                    Entries = new[]
+                    {
+                        new ZnEnumEntry { Name = "Unitless", Value = 0 },
+                        new ZnEnumEntry { Name = "Candelas", Value = 1 },
+                        new ZnEnumEntry { Name = "Lumens", Value = 2 },
+                    },
+                },
+                new ZnEnum
+                {
+                    Id = "CameraProjectionMode",
+                    Name = "CameraProjectionMode",
+                    Entries = new[]
+                    {
+                        new ZnEnumEntry { Name = "Perspective", Value = 0 },
+                        new ZnEnumEntry { Name = "Orthographic", Value = 1 },
+                    },
+                },
 
                 // Vector3 / Color は専用 TypeKind にせず struct で表す(エディタ側はレジストリで識別)。
                 new ZnStruct
@@ -96,6 +117,92 @@ namespace ZenEditor.Reflection.Mock
                             Name = "ComponentTags", DisplayName = "Tags", Category = "Tags",
                             Type = ZnTypeRef.Array(ZnTypeRef.Name),
                         },
+                    },
+                },
+
+                // ライト系(SceneComponent 継承)。
+                new ZnClass
+                {
+                    Id = "LightComponent",
+                    Name = "LightComponent",
+                    BaseId = "SceneComponent",
+                    Fields = new[]
+                    {
+                        new Property
+                        {
+                            Name = "Intensity", Category = "Light", Type = ZnTypeRef.Float,
+                            Meta = new Dictionary<string, string> { ["ClampMin"] = "0", ["UIMax"] = "20" },
+                        },
+                        new Property { Name = "LightColor", DisplayName = "Light Color", Category = "Light", Type = ZnTypeRef.Struct("Color") },
+                        new Property { Name = "bCastShadows", DisplayName = "Cast Shadows", Category = "Light", Type = ZnTypeRef.Bool },
+                        new Property
+                        {
+                            Name = "Temperature", Category = "Light", Type = ZnTypeRef.Float,
+                            Meta = new Dictionary<string, string> { ["ClampMin"] = "1700", ["ClampMax"] = "12000" },
+                        },
+                        new Property { Name = "bUseTemperature", DisplayName = "Use Temperature", Category = "Light", Type = ZnTypeRef.Bool },
+                    },
+                },
+                new ZnClass
+                {
+                    Id = "PointLightComponent",
+                    Name = "PointLightComponent",
+                    BaseId = "LightComponent",
+                    Fields = new[]
+                    {
+                        new Property
+                        {
+                            Name = "AttenuationRadius", DisplayName = "Attenuation Radius", Category = "Light",
+                            Type = ZnTypeRef.Float, Meta = new Dictionary<string, string> { ["ClampMin"] = "0" },
+                        },
+                        new Property
+                        {
+                            Name = "SourceRadius", DisplayName = "Source Radius", Category = "Light",
+                            Type = ZnTypeRef.Float, Meta = new Dictionary<string, string> { ["ClampMin"] = "0" },
+                        },
+                        new Property { Name = "IntensityUnits", DisplayName = "Intensity Units", Category = "Light", Type = ZnTypeRef.Enum("LightUnits") },
+                    },
+                },
+                new ZnClass
+                {
+                    Id = "DirectionalLightComponent",
+                    Name = "DirectionalLightComponent",
+                    BaseId = "LightComponent",
+                    Fields = new[]
+                    {
+                        new Property { Name = "bAtmosphereSunLight", DisplayName = "Atmosphere Sun Light", Category = "Light", Type = ZnTypeRef.Bool },
+                        new Property
+                        {
+                            Name = "DynamicShadowDistance", DisplayName = "Dynamic Shadow Distance", Category = "Cascaded Shadow Maps",
+                            Type = ZnTypeRef.Float, Meta = new Dictionary<string, string> { ["ClampMin"] = "0" },
+                        },
+                        new Property
+                        {
+                            Name = "DynamicShadowCascades", DisplayName = "Dynamic Shadow Cascades", Category = "Cascaded Shadow Maps",
+                            Type = ZnTypeRef.Int, Meta = new Dictionary<string, string> { ["ClampMin"] = "0", ["ClampMax"] = "4" },
+                        },
+                    },
+                },
+                // カメラ(SceneComponent 継承)。
+                new ZnClass
+                {
+                    Id = "CameraComponent",
+                    Name = "CameraComponent",
+                    BaseId = "SceneComponent",
+                    Fields = new[]
+                    {
+                        new Property
+                        {
+                            Name = "FieldOfView", DisplayName = "Field Of View", Category = "Camera",
+                            Type = ZnTypeRef.Float, Meta = new Dictionary<string, string> { ["ClampMin"] = "5", ["ClampMax"] = "170" },
+                        },
+                        new Property
+                        {
+                            Name = "AspectRatio", DisplayName = "Aspect Ratio", Category = "Camera",
+                            Type = ZnTypeRef.Float, Meta = new Dictionary<string, string> { ["ClampMin"] = "0.1" },
+                        },
+                        new Property { Name = "bConstrainAspectRatio", DisplayName = "Constrain Aspect Ratio", Category = "Camera", Type = ZnTypeRef.Bool },
+                        new Property { Name = "ProjectionMode", DisplayName = "Projection Mode", Category = "Camera", Type = ZnTypeRef.Enum("CameraProjectionMode") },
                     },
                 },
             };

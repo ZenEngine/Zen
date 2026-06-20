@@ -1,3 +1,6 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Windows.Input;
 
 namespace ZenEditor.Extensibility
@@ -7,22 +10,41 @@ namespace ZenEditor.Extensibility
         /// <summary>メニュー（または拡張ポイント）を宣言する。表示ラベルは任意。</summary>
         void RegisterMenu(string menuId, string? displayLabel = null);
 
-        /// <summary>指定メニューに項目を追加する。</summary>
+        /// <summary>指定メニューのハンドルを得る（fluent な項目追加用）。menuId は無ければ登録される。</summary>
+        IMenuGroup Menu(string menuId);
+
+        /// <summary>指定メニューに項目を追加する（ハンドル <see cref="Menu"/> の下位 API）。</summary>
         void AddItem(string menuId, MenuItemEntry entry);
 
         /// <summary>指定メニューを文脈付きで解決し、描画用ノード列を返す。</summary>
-        IReadOnlyList<MenuNode> Build(string menuId, MenuContext context);
+        IReadOnlyList<MenuNode> Build(string menuId, CommandContext context);
 
         /// <summary>項目が追加/変更されたときに発火（UI 再構築用）。</summary>
         event Action? Changed;
     }
 
+    /// <summary>
+    /// メニューの中立描画器。項目は <see cref="CommandId"/> 参照に純化され、
+    /// 実体（ラベル/アイコン/実行可否）は <see cref="ICommandRegistry"/>、
+    /// ショートカット表示は <see cref="IKeymap"/> から引き当てる。
+    /// </summary>
     public sealed class MenuService : IMenuService
     {
         private readonly Dictionary<string, List<MenuItemEntry>> _entries = new();
         private readonly Dictionary<string, string?> _labels = new();
+        private readonly ICommandRegistry _commands;
+        private readonly IKeymap _keymap;
 
         public event Action? Changed;
+
+        public MenuService(ICommandRegistry commands, IKeymap keymap)
+        {
+            _commands = commands;
+            _keymap = keymap;
+            // コマンド/バインドが変わればメニューの活性・ショートカット表示も変わる。
+            _commands.Changed += () => Changed?.Invoke();
+            _keymap.Changed += () => Changed?.Invoke();
+        }
 
         public void RegisterMenu(string menuId, string? displayLabel = null)
         {
@@ -36,6 +58,8 @@ namespace ZenEditor.Extensibility
             }
         }
 
+        public IMenuGroup Menu(string menuId) => new MenuGroup(this, menuId);
+
         public void AddItem(string menuId, MenuItemEntry entry)
         {
             if (!_entries.TryGetValue(menuId, out List<MenuItemEntry>? list))
@@ -47,15 +71,13 @@ namespace ZenEditor.Extensibility
             Changed?.Invoke();
         }
 
-        public IReadOnlyList<MenuNode> Build(string menuId, MenuContext context)
+        public IReadOnlyList<MenuNode> Build(string menuId, CommandContext context)
         {
             if (!_entries.TryGetValue(menuId, out List<MenuItemEntry>? list) || list.Count == 0)
             {
                 return Array.Empty<MenuNode>();
             }
 
-            // 可視項目のみ。セクションごとにまとめ、セクションは最小 Order 順、
-            // セクション内は Order 順で安定ソート。
             var visible = list
                 .Where(e => e.IsVisible?.Invoke(context) ?? true)
                 .ToList();
@@ -65,6 +87,7 @@ namespace ZenEditor.Extensibility
                 return Array.Empty<MenuNode>();
             }
 
+            // セクションごとにまとめ、セクションは最小 Order 順、セクション内は Order 順で安定ソート。
             var sections = visible
                 .GroupBy(e => e.Section)
                 .Select(g => new
@@ -92,42 +115,53 @@ namespace ZenEditor.Extensibility
             return nodes;
         }
 
-        private MenuNode BuildNode(MenuItemEntry entry, MenuContext context)
+        private MenuNode BuildNode(MenuItemEntry entry, CommandContext context)
         {
             if (entry.SubMenuId != null)
             {
                 return new MenuNode
                 {
-                    Label = entry.Label,
+                    Label = entry.Label ?? entry.Id,
                     Icon = entry.Icon,
-                    IsEnabled = entry.CanExecute?.Invoke(context) ?? true,
                     Children = Build(entry.SubMenuId, context),
                 };
             }
 
-            bool enabled = entry.CanExecute?.Invoke(context) ?? true;
-            ICommand? command = entry.Execute != null
-                ? new MenuCommand(entry.Execute, context, enabled)
+            // 葉項目はコマンドを参照する。コマンド未登録でもラベルは出す（無効表示）。
+            CommandDescriptor? cmd = null;
+            if (entry.CommandId != null)
+            {
+                _commands.TryGet(entry.CommandId, out cmd!);
+            }
+
+            bool enabled = cmd != null && (cmd.CanExecute?.Invoke(context) ?? true);
+
+            ICommand? command = entry.CommandId != null
+                ? new MenuCommand(_commands, entry.CommandId, context, enabled)
                 : null;
 
             return new MenuNode
             {
-                Label = entry.Label,
-                Icon = entry.Icon,
+                Label = entry.Label ?? cmd?.Title ?? entry.Id,
+                Icon = entry.Icon ?? cmd?.Icon,
                 IsEnabled = enabled,
                 Command = command,
+                InputGesture = entry.CommandId != null ? _keymap.PrimaryChord(entry.CommandId) : null,
             };
         }
 
+        /// <summary>クリック時に commandId をレジストリ経由で起動する薄いアダプタ。</summary>
         private sealed class MenuCommand : ICommand
         {
-            private readonly Action<MenuContext> _execute;
-            private readonly MenuContext _context;
+            private readonly ICommandRegistry _registry;
+            private readonly string _commandId;
+            private readonly CommandContext _context;
             private readonly bool _canExecute;
 
-            public MenuCommand(Action<MenuContext> execute, MenuContext context, bool canExecute)
+            public MenuCommand(ICommandRegistry registry, string commandId, CommandContext context, bool canExecute)
             {
-                _execute = execute;
+                _registry = registry;
+                _commandId = commandId;
                 _context = context;
                 _canExecute = canExecute;
             }
@@ -136,7 +170,7 @@ namespace ZenEditor.Extensibility
 
             public bool CanExecute(object? parameter) => _canExecute;
 
-            public void Execute(object? parameter) => _execute(_context);
+            public void Execute(object? parameter) => _registry.TryInvoke(_commandId, _context);
         }
     }
 }

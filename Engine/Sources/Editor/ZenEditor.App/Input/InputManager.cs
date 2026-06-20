@@ -1,0 +1,84 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.VisualTree;
+using ZenEditor.Core.Services;
+using ZenEditor.Extensibility;
+using ZenEditor.UI;
+
+namespace ZenEditor.App.Input
+{
+    /// <summary>
+    /// ショートカット解決の単一窓口。各コントロールに KeyBinding を撒かず、ここへ集約する。
+    /// フォーカス変化を文脈キー（<c>focusedPanel</c>）へ反映し、キー入力時に
+    /// <see cref="IKeymap"/> で勝者コマンドを解決して <see cref="ICommandRegistry"/> で起動する。
+    /// 「フォーカス＝ルーティング」ではなく「フォーカス→文脈キー（データ）→when 評価」という構図。
+    /// </summary>
+    public sealed class InputManager
+    {
+        private readonly ICommandRegistry _commands;
+        private readonly IKeymap _keymap;
+        private readonly IContextKeyService _contextKeys;
+        private readonly ISelectionService _selection;
+        private readonly IClipboardService _clipboard;
+
+        public InputManager(
+            Window window,
+            ICommandRegistry commands,
+            IKeymap keymap,
+            IContextKeyService contextKeys,
+            ISelectionService selection)
+        {
+            _commands = commands;
+            _keymap = keymap;
+            _contextKeys = contextKeys;
+            _selection = selection;
+            _clipboard = new AvaloniaClipboard(() => TopLevel.GetTopLevel(window)?.Clipboard);
+
+            // フォーカスが移るたびに focusedPanel を更新（バブルで拾う）。
+            window.AddHandler(InputElement.GotFocusEvent, OnGotFocus, RoutingStrategies.Bubble);
+
+            // 選択数も文脈キーにしておく（When から `selectionCount` を見られる）。
+            _selection.Changed += _ => _contextKeys.Set("selectionCount", _selection.Selection.Count);
+            _contextKeys.Set("selectionCount", _selection.Selection.Count);
+
+            // 子コントロール（TextBox 等）が処理しなかったキーだけを拾う＝テキスト入力を奪わない。
+            window.AddHandler(InputElement.KeyDownEvent, OnKeyDown, RoutingStrategies.Bubble, handledEventsToo: false);
+        }
+
+        private void OnGotFocus(object? sender, GotFocusEventArgs e)
+        {
+            string? scope = InputScope.ResolveFrom(e.Source as Visual);
+            _contextKeys.Set(InputScope.FocusedPanelKey, scope);
+        }
+
+        private void OnKeyDown(object? sender, KeyEventArgs e)
+        {
+            KeyChord chord = KeyChordInterop.FromKeyEvent(e.Key, e.KeyModifiers);
+            if (chord.IsEmpty)
+            {
+                return; // 修飾キー単独
+            }
+
+            // ビュー固有コマンド（Outliner.Rename 等）が対象ビューに届くよう、
+            // フォーカススコープの DataContext を Source に載せる（右クリック経路と対称）。
+            Control? scope = InputScope.ResolveControlFrom(e.Source as Visual);
+
+            var ctx = new CommandContext
+            {
+                Source = scope?.DataContext,
+                Selection = _selection.Selection,
+                Services = EditorUI.Services!,
+                Keys = _contextKeys.Snapshot(),
+                Clipboard = _clipboard,
+            };
+
+            string? commandId = _keymap.Resolve(chord, ctx);
+            if (commandId != null && _commands.TryInvoke(commandId, ctx))
+            {
+                e.Handled = true;
+            }
+        }
+    }
+}
