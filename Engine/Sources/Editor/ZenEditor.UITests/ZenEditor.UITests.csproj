@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <!--
+    Avalonia ヘッドレスUIテスト専用プロジェクト。
+    [AvaloniaFact] は Avalonia の Dispatcher.UIThread を専用スレッドへ束縛するため、
+    純ロジック/コントロール生成系の通常 [Fact](ZenEditor.Tests)と同居させると
+    「Call from invalid thread」で衝突する。アセンブリを分けてグローバル状態を隔離する。
+  -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <PackageReference Include="Avalonia.Headless.XUnit" Version="11.3.0" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.MaterialEditor\ZenEditor.MaterialEditor.csproj" />
+  </ItemGroup>
+
+</Project>

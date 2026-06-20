@@ -6,7 +6,7 @@ using ZenEditor.Reflection;
 namespace ZenEditor.DetailPanel
 {
     /// <summary>
-    /// 1プロパティの編集ハンドル(UE の IPropertyHandle 相当)。複数選択に対応し、N 個の対象
+    /// 1プロパティの編集ハンドル。複数選択に対応し、N 個の対象
     /// (ドキュメント)へのアクセサを束ねる。<see cref="Set"/> はスナップショット(Clone)で
     /// Undo を記録する(<see cref="IUndoService"/> 注入時)。純モデル(ZenEditor.Reflection)は
     /// この型に依存しない。

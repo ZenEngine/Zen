@@ -12,9 +12,6 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
     <PackageReference Include="xunit" Version="2.9.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
-    <!-- Friendly: 実行中のデスクトップアプリへアタッチして操作する UI テスト用 -->
-    <PackageReference Include="Codeer.Friendly" Version="2.7.0" />
-    <PackageReference Include="Codeer.Friendly.Windows" Version="2.18.0" />
   </ItemGroup>
 
   <ItemGroup>
@@ -23,6 +20,7 @@
     <ProjectReference Include="..\ZenEditor.App\ZenEditor.App.csproj" />
     <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
     <ProjectReference Include="..\ZenEditor.Mathematics\ZenEditor.Mathematics.csproj" />
+    <ProjectReference Include="..\ZenEditor.MaterialEditor\ZenEditor.MaterialEditor.csproj" />
   </ItemGroup>
 
 </Project>

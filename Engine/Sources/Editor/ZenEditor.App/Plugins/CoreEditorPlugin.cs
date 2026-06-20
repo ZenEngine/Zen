@@ -18,6 +18,7 @@ using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.Extensibility;
 using ZenEditor.Ipc;
+using ZenEditor.MaterialEditor.Integration;
 using ZenEditor.Reflection.Config;
 using ZenEditor.SceneOutliner.ViewModels;
 
@@ -43,6 +44,8 @@ namespace ZenEditor.App.Plugins
 
             // 既定のフォールバック・アセットエディタを登録（型別エディタは後勝ちで上書き可能）。
             host.Services.GetService<IAssetEditorService>()?.RegisterProvider(new PlaceholderAssetEditorProvider());
+            // ".material" はマテリアルエディタで開く(後勝ちでプレースホルダを上書き)。
+            host.Services.GetService<IAssetEditorService>()?.RegisterProvider(new MaterialAssetEditorProvider());
 
             var mainWindowViewModel = host.Services.GetService<MainWindowViewModel>();
             var viewport = host.Services.GetService<ViewportService>();
@@ -86,6 +89,12 @@ namespace ZenEditor.App.Plugins
                         SettingsWindow.Open(owner, config.Open<EditorGeneralConfig>(), ctx.Services.GetService<IUndoService>());
                     }
                 },
+            });
+            commands.Register(new CommandDescriptor
+            {
+                Id = "Window.MaterialEditor", Title = "Material Editor (sample)", Category = "Window",
+                Execute = _ => MaterialEditorLauncher.OpenNew(
+                    (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow),
             });
             commands.Register(new CommandDescriptor
             {
@@ -222,7 +231,8 @@ namespace ZenEditor.App.Plugins
                 .Section("Prefs")
                     .Add("Editor.Settings")
                 .Section("Dev")
-                    .Add("Window.ThemeGallery");
+                    .Add("Window.ThemeGallery")
+                    .Add("Window.MaterialEditor");
 
             menus.Menu("MainMenu/Help").Label("Help").Section()
                 .Add("Help.About");
@@ -236,6 +246,9 @@ namespace ZenEditor.App.Plugins
                     .Add("ContentBrowser.NewFolder")
                 .Section("Navigate")
                     .Add("ContentBrowser.ShowInExplorer");
+
+            // マテリアルエディタの MenuBar(File / Edit / Add)。各ウィンドウがこの menuId を描画する。
+            MaterialEditorMenu.Register(commands, menus);
         }
 
         /// <summary>選択アイテム（アセットタイル or フォルダツリー）から仮想パスを取り出す。</summary>

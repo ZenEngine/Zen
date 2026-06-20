@@ -1,0 +1,132 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:nodify="clr-namespace:Nodify.Avalonia;assembly=Nodify.Avalonia"
+             xmlns:nodes="clr-namespace:Nodify.Avalonia.Nodes;assembly=Nodify.Avalonia"
+             xmlns:conn="clr-namespace:Nodify.Avalonia.Connections;assembly=Nodify.Avalonia"
+             xmlns:vm="clr-namespace:ZenEditor.MaterialEditor.ViewModels"
+             xmlns:local="clr-namespace:ZenEditor.MaterialEditor.Views"
+             x:Class="ZenEditor.MaterialEditor.Views.MaterialEditorView"
+             x:DataType="vm:MaterialGraphViewModel">
+    <!-- Nodify のコントロールテーマ(ItemContainer/Node/Connection 等)を取り込む。
+         Nodify.xaml は ResourceDictionary なので Styles ではなく Resources の MergedDictionaries へ。
+         これで ItemContainer 等の「暗黙 ControlTheme(x:Type キー)」が View スコープに入り、
+         素の Window でホストしても自己完結する(App 側の取り込みに依存しない)。 -->
+    <UserControl.Styles>
+        <!-- Nodify のコントロールテンプレート実体は Controls.xaml(=Styles)。
+             Nodify.xaml(ResourceDictionary)は色だけなので、テンプレは必ずこちらを Styles に入れる。
+             これが無いと NodifyEditor 等にテンプレートが当たらず「何も描画されない」。 -->
+        <StyleInclude Source="avares://Nodify.Avalonia/Themes/Controls.xaml" />
+        <!-- ノード座標はコンテナの Location に双方向バインド。
+             暗黙スタイルに手を触れず Style セレクタで Location だけ上乗せする。 -->
+        <Style Selector="nodify|ItemContainer">
+            <Setter Property="Location" Value="{Binding Location, Mode=TwoWay}" />
+        </Style>
+    </UserControl.Styles>
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <!-- 色リソース(NodifyEditor.BackgroundColor 等)。Controls.xaml の DynamicResource が参照する。 -->
+                <ResourceInclude Source="avares://Nodify.Avalonia/Themes/Nodify.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            <DataTemplate x:Key="ConnectionTemplate" DataType="vm:ConnectionViewModel">
+                <!-- DisconnectCommand は ConnectionViewModel.Disconnect(DataContext)へ直結。
+                     editor の DataContext を継承しないため $parent 経由は解決できない。 -->
+                <conn:CircuitConnection Source="{Binding Output.Anchor}" Target="{Binding Input.Anchor}"
+                                        DisconnectCommand="{Binding Disconnect}" />
+            </DataTemplate>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <DockPanel>
+        <!-- 最上段: MenuBar(File / Edit / Add)。本体 IMenuService から構築する(コードビハインド)。 -->
+        <Menu Name="MaterialMenu" DockPanel.Dock="Top" Background="#1B1E20" />
+
+        <!-- 上: 追加パレット(常時表示)。右クリックメニューは Nodify のパン操作に食われがちなので、
+             ここから必ずノードを生成できるようにする(Unreal の Palette 相当)。 -->
+        <Border DockPanel.Dock="Top" Background="#23272A" Padding="6,4"
+                BorderBrush="#33000000" BorderThickness="0,0,0,1">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+                <TextBlock Text="Add:" VerticalAlignment="Center"
+                           Foreground="#A0A0A0" Margin="2,0,4,0" />
+                <ItemsControl ItemsSource="{Binding PaletteEntries}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal" Spacing="6" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="vm:NodeCatalogEntry">
+                            <Button Content="{Binding DisplayName}"
+                                    Command="{Binding $parent[ItemsControl].((vm:MaterialGraphViewModel)DataContext).SpawnNodeCommand}"
+                                    CommandParameter="{Binding}" />
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </Border>
+
+        <!-- 右: Details(選択ノード) + Compile + 生成 HLSL プレビュー -->
+        <Grid DockPanel.Dock="Right" Width="340" RowDefinitions="*,Auto,Auto,2*"
+              Background="#1E2123">
+            <ContentControl Grid.Row="0" Name="DetailHost" />
+            <Border Grid.Row="1" Height="1" Background="#33000000" />
+            <Button Grid.Row="2" Name="CompileButton" Content="Compile" Margin="6"
+                    HorizontalAlignment="Stretch" />
+            <TextBox Grid.Row="3" Text="{Binding CompiledSlang}" IsReadOnly="True"
+                     AcceptsReturn="True" TextWrapping="NoWrap" Margin="6,0,6,6"
+                     FontFamily="Cascadia Mono,Consolas,monospace" FontSize="12"
+                     VerticalContentAlignment="Top" />
+        </Grid>
+
+        <!-- 中央: グリッド背景 + ノードグラフ(Nodify)。エディタは透明背景にして下のグリッドを透かす。 -->
+        <Panel Background="#15171A">
+            <local:GridBackground CellSize="16" MajorEvery="4"
+                                  LineBrush="#1F2429" MajorLineBrush="#2A3138"
+                                  ViewportLocation="{Binding #Editor.ViewportLocation}"
+                                  ViewportZoom="{Binding #Editor.ViewportZoom}" />
+            <nodify:NodifyEditor x:Name="Editor"
+                                 ItemsSource="{Binding Nodes}"
+                                 Connections="{Binding Connections}"
+                                 SelectedItems="{Binding SelectedNodes}"
+                                 ConnectionTemplate="{StaticResource ConnectionTemplate}"
+                                 ConnectionCompletedCommand="{Binding CompleteConnectionCommand}"
+                                 Background="Transparent"
+                                 GridCellSize="16">
+
+            <nodify:NodifyEditor.ItemTemplate>
+                <DataTemplate DataType="vm:MaterialNodeViewModel">
+                    <nodes:Node Header="{Binding Title}"
+                                Input="{Binding Input}"
+                                Output="{Binding Output}"
+                                ToolTip.Tip="{Binding ErrorMessage}">
+                        <nodes:Node.InputConnectorTemplate>
+                            <DataTemplate DataType="vm:ConnectorViewModel">
+                                <nodes:NodeInput Header="{Binding Title}"
+                                                 IsConnected="{Binding IsConnected}"
+                                                 Anchor="{Binding Anchor, Mode=TwoWay}" />
+                            </DataTemplate>
+                        </nodes:Node.InputConnectorTemplate>
+                        <nodes:Node.OutputConnectorTemplate>
+                            <DataTemplate DataType="vm:ConnectorViewModel">
+                                <nodes:NodeOutput Header="{Binding Title}"
+                                                  IsConnected="{Binding IsConnected}"
+                                                  Anchor="{Binding Anchor, Mode=TwoWay}" />
+                            </DataTemplate>
+                        </nodes:Node.OutputConnectorTemplate>
+                    </nodes:Node>
+                </DataTemplate>
+            </nodify:NodifyEditor.ItemTemplate>
+
+            <nodify:NodifyEditor.PendingConnection>
+                <conn:PendingConnection StartedCommand="{Binding StartConnectionCommand}"
+                                        CompletedCommand="{Binding CreateConnectionCommand}"
+                                        AllowOnlyConnectors="True" />
+            </nodify:NodifyEditor.PendingConnection>
+
+            <nodify:NodifyEditor.KeyBindings>
+                <KeyBinding Gesture="Delete" Command="{Binding DeleteSelectionCommand}" />
+            </nodify:NodifyEditor.KeyBindings>
+            </nodify:NodifyEditor>
+        </Panel>
+    </DockPanel>
+</UserControl>
