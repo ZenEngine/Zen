@@ -19,7 +19,8 @@ namespace ZenEditor.Tests
         {
             _root = Path.Combine(Path.GetTempPath(), "ZenCS_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Path.Combine(_root, "Sub"));
-            File.WriteAllText(Path.Combine(_root, "a.txt"), "x");
+            File.WriteAllText(Path.Combine(_root, "a.txt"), "x");          // 非アセット(表示されない)
+            File.WriteAllText(Path.Combine(_root, "tex.znasset"), "z");    // 独自アセット(表示される)
             _roots = new List<PathPair> { new() { RootPath = "/TestRoot", ContentPath = _root } };
         }
 
@@ -40,7 +41,8 @@ namespace ZenEditor.Tests
 
             var items = src.GetItems("/TestRoot");
             Assert.Contains(items, i => i.Path == "/TestRoot/Sub" && i.Kind == ContentItemKind.Folder);
-            Assert.Contains(items, i => i.Path == "/TestRoot/a.txt" && i.Kind == ContentItemKind.Asset);
+            Assert.Contains(items, i => i.Path == "/TestRoot/tex.znasset" && i.Kind == ContentItemKind.Asset);
+            Assert.DoesNotContain(items, i => i.Path == "/TestRoot/a.txt"); // .znasset 以外は出さない
 
             var folders = src.GetFolders("/TestRoot");
             Assert.Contains(folders, i => i.Path == "/TestRoot/Sub");
@@ -107,7 +109,7 @@ namespace ZenEditor.Tests
             Assert.True(registry.IsVirtual(FavoritesContentSource.RootPath));
             Assert.False(registry.IsVirtual("/TestRoot"));
             Assert.Contains(registry.GetItems(FavoritesContentSource.RootPath), i => i.Path == "/TestRoot/Sub");
-            Assert.Contains(registry.GetItems("/TestRoot"), i => i.Path == "/TestRoot/a.txt");
+            Assert.Contains(registry.GetItems("/TestRoot"), i => i.Path == "/TestRoot/tex.znasset");
         }
 
         public void Dispose()

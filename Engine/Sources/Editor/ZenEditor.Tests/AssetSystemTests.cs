@@ -89,32 +89,43 @@ namespace ZenEditor.Tests
         public void Registry_ResolveImporter_IsLastWins()
         {
             var reg = new AssetTypeRegistry();
-            var first = new FakeImporter("First", ".png");
-            var second = new FakeImporter("Second", ".png");
+            var first = new FakeImporter(".png");
+            var second = new FakeImporter(".png");
             reg.RegisterImporter(first);
             reg.RegisterImporter(second);
 
-            Assert.True(reg.TryResolveImporter("foo.png", out IAssetImporter winner));
-            Assert.Same(second, winner); // 後勝ち
+            Assert.Same(second, reg.FindImporter("foo.png")); // 後勝ち
+        }
+
+        [Fact]
+        public void Registry_ResolveImporter_HigherPriorityWins()
+        {
+            var reg = new AssetTypeRegistry();
+            var low = new FakeImporter(".png", priority: 0);
+            var high = new FakeImporter(".png", priority: 10);
+            reg.RegisterImporter(high); // 先に登録した高優先が
+            reg.RegisterImporter(low);  // 後の低優先より勝つ(登録順より Priority)
+
+            Assert.Same(high, reg.FindImporter("a.png"));
         }
 
         [Fact]
         public void Registry_ResolveImporter_NoMatch_Fails()
         {
             var reg = new AssetTypeRegistry();
-            reg.RegisterImporter(new FakeImporter("Png", ".png"));
-            Assert.False(reg.TryResolveImporter("foo.fbx", out _));
+            reg.RegisterImporter(new FakeImporter(".png"));
+            Assert.Null(reg.FindImporter("foo.fbx"));
         }
 
         [Fact]
         public void Registry_Creators_ListsCreatableTypes()
         {
             var reg = new AssetTypeRegistry();
-            reg.RegisterType(new AssetTypeDescriptor { Type = new("World"), DisplayName = "World", Creator = new WorldCreator() });
-            reg.RegisterType(new AssetTypeDescriptor { Type = new("Texture2D"), DisplayName = "Texture" });
+            reg.RegisterType(new AssetTypeDescriptor { Type = typeof(WorldAsset), DisplayName = "World", Factory = new WorldFactory() });
+            reg.RegisterType(new AssetTypeDescriptor { Type = typeof(Texture2DAsset), DisplayName = "Texture" });
 
-            Assert.Single(reg.Creators);
-            Assert.Equal("World", reg.Creators.First().DisplayName);
+            Assert.Single(reg.CreatableTypes);
+            Assert.Equal("World", reg.CreatableTypes.First().DisplayName);
         }
 
         // ===== AssetImportService =====
@@ -140,7 +151,6 @@ namespace ZenEditor.Tests
             Assert.True(outcome.Success);
             Assert.Single(outcome.Result.Assets);
             AssetImportRecord rec = outcome.Record!;
-            Assert.Equal("Texture (PNG)", rec.ImporterName);
             Assert.Equal(SourceRootKind.NamedRoot, rec.Source.Kind);     // _tmp を Art ルートにマップ済み
             Assert.Equal("tex.png", rec.Source.FileName);
             Assert.False(string.IsNullOrEmpty(rec.SourceHash));
@@ -166,7 +176,6 @@ namespace ZenEditor.Tests
             var rec = new AssetImportRecord
             {
                 Source = SourceRef.Absolute("x"),
-                ImporterName = "i",
                 SourceSize = 10,
                 SourceModifiedUtc = DateTime.UtcNow,
             };
@@ -205,14 +214,16 @@ namespace ZenEditor.Tests
             var reg = new AssetTypeRegistry();
             reg.RegisterImporter(new TextureImporter());
             roots = new SourceRootRegistry();
-            return new AssetImportService(reg, roots);
+            // Import/Reimport(in-memory)テストでは DB を使わないので空のレジストリで十分。
+            var db = new AssetRegistry(new List<PathPair>(), new ManagedDirectoryEnumerator(), sync: null);
+            return new AssetImportService(reg, roots, db);
         }
 
         private sealed class FakeImporter : AbstractAssetImporter
         {
-            public override string Name { get; }
+            public override int Priority { get; }
             protected override IReadOnlyList<string> SupportedExtensions { get; }
-            public FakeImporter(string name, string ext) { Name = name; SupportedExtensions = [ext]; }
+            public FakeImporter(string ext, int priority = 0) { SupportedExtensions = [ext]; Priority = priority; }
             public override AssetImportResult Import(AssetImportContext context) =>
                 AssetImportResult.Ok(new WorldAsset());
         }

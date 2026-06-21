@@ -8,10 +8,13 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="9.0.0" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\ZenEditor.Platform.Windows\ZenEditor.Platform.Windows.csproj" />
+    <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
+    <ProjectReference Include="..\ZenEditor.Image\ZenEditor.Image.csproj" />
   </ItemGroup>
 
 </Project>

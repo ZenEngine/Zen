@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace ZenEditor.Core.Assets
 {
@@ -24,24 +25,35 @@ namespace ZenEditor.Core.Assets
     /// </summary>
     public interface IAssetImportService
     {
-        /// <summary>絶対パスのソースをインポートする。options 省略時はインポータ既定。</summary>
+        /// <summary>絶対パスのソースをインポートする(in-memory の IAsset を返す。ファイルは書かない)。</summary>
         AssetImportOutcome Import(string sourceAbsolutePath, object? options = null);
 
         /// <summary>記録から同条件で再インポートする(ソース再解決込み)。</summary>
         AssetImportOutcome Reimport(AssetImportRecord record);
+
+        /// <summary>
+        /// ソースをインポートし、生成アセットを .znasset として対象フォルダ(仮想)へ書き出して登録する。
+        /// 成功時は新アセットの仮想パス、失敗時 null。シリアライズ(ヘッダ組み立て)はここに集約。
+        /// </summary>
+        string? ImportInto(string targetFolderVirtual, string sourceAbsolutePath);
+
+        /// <summary>
+        /// 既存 .znasset(実パス)を、埋め込んだソースから再インポートして<b>同一 AssetId のまま</b>その場で焼き直す。
+        /// </summary>
+        bool ReimportInPlace(string assetRealPath);
     }
 
     public sealed class AssetImportService : IAssetImportService
     {
         private readonly IAssetTypeRegistry _types;
         private readonly ISourceRootRegistry _roots;
-        private readonly IServiceProvider? _services;
+        private readonly IAssetDatabase _db;
 
-        public AssetImportService(IAssetTypeRegistry types, ISourceRootRegistry roots, IServiceProvider? services = null)
+        public AssetImportService(IAssetTypeRegistry types, ISourceRootRegistry roots, IAssetDatabase db)
         {
             _types = types;
             _roots = roots;
-            _services = services;
+            _db = db;
         }
 
         public AssetImportOutcome Import(string sourceAbsolutePath, object? options = null)
@@ -50,7 +62,7 @@ namespace ZenEditor.Core.Assets
             {
                 return AssetImportOutcome.Fail($"Source not found: {sourceAbsolutePath}");
             }
-            if (!_types.TryResolveImporter(sourceAbsolutePath, out IAssetImporter importer))
+            if (_types.FindImporter(sourceAbsolutePath) is not { } importer)
             {
                 return AssetImportOutcome.Fail($"No importer for: {Path.GetExtension(sourceAbsolutePath)}");
             }
@@ -65,23 +77,97 @@ namespace ZenEditor.Core.Assets
                 return AssetImportOutcome.Fail(
                     $"Cannot resolve source '{record.Source.FileName}' (root '{record.Source.RootId}'). Relink required.");
             }
-            // 記録時のインポータを名前で同定(無ければ拡張子フォールバック)。
-            IAssetImporter? importer = FindImporterByName(record.ImporterName);
-            if (importer == null && !_types.TryResolveImporter(abs, out importer!))
+            // インポータは拡張子で再解決する(同一拡張子=同一インポータ前提)。
+            if (_types.FindImporter(abs) is not { } importer)
             {
-                return AssetImportOutcome.Fail($"Importer '{record.ImporterName}' not found.");
+                return AssetImportOutcome.Fail($"No importer for: {Path.GetExtension(abs)}");
             }
             return Run(importer, abs, record.Options);
+        }
+
+        public string? ImportInto(string targetFolderVirtual, string sourceAbsolutePath)
+        {
+            AssetImportOutcome outcome = Import(sourceAbsolutePath);
+            if (!outcome.Success || outcome.Result.Assets.Count == 0)
+            {
+                return null;
+            }
+
+            byte[] bytes = SerializeImported(outcome.Result.Assets[0], sourceAbsolutePath);
+            string fileName = Path.GetFileNameWithoutExtension(sourceAbsolutePath) + AssetFile.Extension;
+            return _db.TryWriteAsset(targetFolderVirtual, fileName, bytes, out string newVirtual) ? newVirtual : null;
+        }
+
+        public bool ReimportInPlace(string assetRealPath)
+        {
+            if (!AssetFile.TryReadHeader(assetRealPath, out AssetFileHeader header)
+                || string.IsNullOrEmpty(header.EditorMetadata))
+            {
+                return false;
+            }
+            if (DeserializeImportInfo(header.EditorMetadata) is not { } info
+                || string.IsNullOrEmpty(info.Source) || !File.Exists(info.Source))
+            {
+                return false; // ソース欠落(relink 要)
+            }
+
+            AssetImportOutcome outcome = Import(info.Source);
+            if (!outcome.Success || outcome.Result.Assets.Count == 0)
+            {
+                return false;
+            }
+
+            IAsset asset = outcome.Result.Assets[0];
+            // identity(AssetId)と import 情報を保ったまま、その場の .znasset を再生成。
+            var rewritten = new AssetFileHeader
+            {
+                AssetId = header.AssetId,
+                AssetTypeId = AssetTypeKey.Of(asset.GetType()),
+                SchemaVersion = (uint)asset.Version,
+                EditorMetadata = header.EditorMetadata,
+            };
+            try
+            {
+                AssetFile.Save(assetRealPath, rewritten, ReadOnlySpan<byte>.Empty);
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+            return true;
+        }
+
+        // 生成アセット → .znasset バイト列(ヘッダ組み立て:AssetId 採番 / 型 / 版 / 再インポート用ソース)。
+        private static byte[] SerializeImported(IAsset asset, string sourcePath)
+        {
+            var header = new AssetFileHeader
+            {
+                AssetId = AssetId.New(),
+                AssetTypeId = AssetTypeKey.Of(asset.GetType()),
+                SchemaVersion = (uint)asset.Version,
+                EditorMetadata = JsonSerializer.Serialize(new AssetImportInfo { Source = sourcePath }),
+            };
+            return AssetFile.ToBytes(header, ReadOnlySpan<byte>.Empty);
+        }
+
+        private static AssetImportInfo? DeserializeImportInfo(string json)
+        {
+            try
+            {
+                return JsonSerializer.Deserialize<AssetImportInfo>(json);
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
         }
 
         private AssetImportOutcome Run(IAssetImporter importer, string abs, object? options)
         {
             var ctx = new AssetImportContext
             {
-                SourcePath = abs,
-                OpenRead = () => new FileStream(abs, FileMode.Open, FileAccess.Read, FileShare.Read),
+                SourcePath = abs, // path-first。マネージドインポータは SourcePath を自分で開く。
                 Options = options,
-                Services = _services,
             };
 
             AssetImportResult result;
@@ -106,24 +192,10 @@ namespace ZenEditor.Core.Assets
                 SourceSize = info.Length,
                 SourceHash = HashFile(abs),
                 SourceModifiedUtc = info.LastWriteTimeUtc,
-                ImporterName = importer.Name,
-                ImporterVersion = importer.Version,
                 Options = options,
                 ImportedAtUtc = DateTime.UtcNow,
             };
             return new AssetImportOutcome { Result = result, Record = record };
-        }
-
-        private IAssetImporter? FindImporterByName(string name)
-        {
-            foreach (IAssetImporter imp in _types.Importers)
-            {
-                if (imp.Name == name)
-                {
-                    return imp;
-                }
-            }
-            return null;
         }
 
         private static string HashFile(string path)

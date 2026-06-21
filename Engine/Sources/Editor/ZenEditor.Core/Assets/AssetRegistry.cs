@@ -298,6 +298,52 @@ namespace ZenEditor.Core.Assets
             return true;
         }
 
+        public bool TryWriteAsset(string parentVirtualPath, string fileName, ReadOnlySpan<byte> bytes, out string newVirtualPath)
+        {
+            newVirtualPath = string.Empty;
+            if (!FolderExists(parentVirtualPath)
+                || !AssetPathHelper.TryGetAssetPathToFilePath(parentVirtualPath, out string parentReal)
+                || string.IsNullOrEmpty(parentReal))
+            {
+                return false;
+            }
+            string destReal = UniqueDestination(parentReal, fileName);
+            try
+            {
+                Directory.CreateDirectory(parentReal);
+                File.WriteAllBytes(destReal, bytes);
+            }
+            catch
+            {
+                return false;
+            }
+
+            newVirtualPath = Combine(parentVirtualPath, Path.GetFileName(destReal));
+            InsertNode(newVirtualPath, Path.GetFileName(destReal), isFolder: false);
+            AddAsset(new AssetHandle(newVirtualPath));
+            OnFileLoaded.Invoke();
+            return true;
+        }
+
+        public bool TryDeleteAsset(string virtualPath)
+        {
+            if (!AssetPathHelper.TryGetAssetPathToFilePath(virtualPath, out string real)
+                || string.IsNullOrEmpty(real) || !File.Exists(real))
+            {
+                return false;
+            }
+            try
+            {
+                File.Delete(real);
+            }
+            catch
+            {
+                return false;
+            }
+            ApplyRemoved(real); // 索引除去 + AssetRemoved + OnFileLoaded。Watcher の Deleted 再発火は冪等。
+            return true;
+        }
+
         // ===== FileSystemWatcher による増分更新 =====
 
         private void StartWatchers()

@@ -1,22 +1,53 @@
+using ZenEditor.Image;
+
 namespace ZenEditor.Core.Assets
 {
-    /// <summary>PNG をテクスチャアセットへインポートする。無状態・ヘッドレス。</summary>
+    /// <summary>画像ファイル(PNG/TGA)を <see cref="Texture2DAsset"/> へインポートする。無状態・ヘッドレス。</summary>
     public sealed class TextureImporter : AbstractAssetImporter
     {
-        public override string Name => "Texture (PNG)";
-        public override int Version => 1;
-        protected override IReadOnlyList<string> SupportedExtensions => [".png"];
+        protected override IReadOnlyList<string> SupportedExtensions => [".png", ".tga"];
 
         public override object? CreateDefaultOptions() => new TextureImportOptions();
 
         public override AssetImportResult Import(AssetImportContext context)
         {
-            // TODO: 実際の PNG デコード + ソース格納。いまは骨組み(継ぎ目: parse → build)。
-            using var stream = context.OpenRead();
+            // path-first: 重い decode/圧縮(フル decode・mip・BC7)は cook 側の native に寄せ、
+            // import は軽量メタ(妥当性 + 寸法)だけ読む。フル decode はしない。
+            string ext = Path.GetExtension(context.SourcePath).ToLowerInvariant();
 
-            var texture = new Texture2DAsset();
-            // build(中間 → アセット)はここに。options は context.Options を参照。
+            if (ext == ".tga" && !TryValidateTga(context.SourcePath, out string error))
+            {
+                return AssetImportResult.Fail(error);
+            }
+
+            var texture = new Texture2DAsset
+            {
+                Name = Path.GetFileNameWithoutExtension(context.SourcePath),
+            };
             return AssetImportResult.Ok(texture);
+        }
+
+        // ヘッダ(18B)だけ読んで TGA として妥当か確認する(フル decode は cook で native が行う)。
+        private static bool TryValidateTga(string path, out string error)
+        {
+            error = string.Empty;
+            try
+            {
+                using FileStream stream = File.OpenRead(path);
+                Span<byte> header = stackalloc byte[18];
+                if (stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false) < header.Length
+                    || !TgaDecoder.TryReadInfo(header, out _))
+                {
+                    error = $"Invalid TGA: {path}";
+                    return false;
+                }
+                return true;
+            }
+            catch (IOException ex)
+            {
+                error = $"Failed to read '{path}': {ex.Message}";
+                return false;
+            }
         }
     }
 

@@ -29,9 +29,9 @@ namespace ZenEditor.SamplePlugin
             var assets = host.Services.GetRequiredService<IAssetTypeRegistry>();
             assets.RegisterType(new AssetTypeDescriptor
             {
-                Type = new AssetTypeId("SampleText"),
+                Type = typeof(SampleTextAsset),
                 DisplayName = "Sample Text",
-                Creator = new SampleTextCreator(),
+                Factory = new SampleTextFactory(),
             });
             assets.RegisterImporter(new SampleTextImporter());
 

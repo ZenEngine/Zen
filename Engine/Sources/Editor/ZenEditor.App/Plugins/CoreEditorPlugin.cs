@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -43,10 +44,12 @@ namespace ZenEditor.App.Plugins
             IKeymap keymap = host.Keymap;
             IMenuService menus = host.Menus;
 
-            // 既定のフォールバック・アセットエディタを登録（型別エディタは後勝ちで上書き可能）。
-            host.Services.GetService<IAssetEditorService>()?.RegisterProvider(new PlaceholderAssetEditorProvider());
-            // ".material" はマテリアルエディタで開く(後勝ちでプレースホルダを上書き)。
+            // アセット型でエディタを振り分ける。型別エディタが無い型はフォールバック(仮窓)。
+            host.Services.GetService<IAssetEditorService>()?.RegisterFallback(new PlaceholderAssetEditorProvider());
+            // "Material" 型はマテリアルエディタで開く。
             host.Services.GetService<IAssetEditorService>()?.RegisterProvider(new MaterialAssetEditorProvider());
+            // "Texture2D" 型は Texture2DAsset の編集ウィンドウで開く。
+            host.Services.GetService<IAssetEditorService>()?.RegisterProvider(new TextureAssetEditorProvider(host.Services));
 
             var mainWindowViewModel = host.Services.GetService<MainWindowViewModel>();
             var viewport = host.Services.GetService<ViewportService>();
@@ -169,6 +172,24 @@ namespace ZenEditor.App.Plugins
             });
             commands.Register(new CommandDescriptor
             {
+                Id = "ContentBrowser.Reimport", Title = "Reimport", Category = "Content Browser",
+                CanExecute = ctx => ctx.Selection.Any(o => o is AssetViewItem { IsFolder: false }),
+                Execute = ctx => ctx.Services.GetService<AssetViewModel>()?.ReimportSelected(),
+            });
+            commands.Register(new CommandDescriptor
+            {
+                Id = "ContentBrowser.Delete", Title = "Delete", Category = "Content Browser",
+                CanExecute = ctx => ctx.Selection.Any(o => o is AssetViewItem { IsFolder: false }),
+                Execute = ctx => ctx.Services.GetService<AssetViewModel>()?.DeleteSelected(),
+            });
+            commands.Register(new CommandDescriptor
+            {
+                Id = "ContentBrowser.ShowHeaderJson", Title = "Show Header (JSON)", Category = "Content Browser",
+                CanExecute = ctx => ctx.Selection.Any(o => o is AssetViewItem { IsFolder: false } && GetVirtualPath(o) != null),
+                Execute = ShowHeaderJson,
+            });
+            commands.Register(new CommandDescriptor
+            {
                 Id = "ContentBrowser.ToggleFavorite", Title = "Toggle Favorite", Category = "Content Browser",
                 CanExecute = ctx => ctx.Selection.Any(o => GetVirtualPath(o) != null),
                 Execute = ctx =>
@@ -271,8 +292,13 @@ namespace ZenEditor.App.Plugins
                     .Add("ContentBrowser.NewFolder")
                 .Section("Favorite")
                     .Add("ContentBrowser.ToggleFavorite")
+                .Section("Asset")
+                    .Add("ContentBrowser.Reimport")
+                    .Add("ContentBrowser.Delete")
                 .Section("Navigate")
-                    .Add("ContentBrowser.ShowInExplorer");
+                    .Add("ContentBrowser.ShowInExplorer")
+                .Section("Debug")
+                    .Add("ContentBrowser.ShowHeaderJson");
 
             // マテリアルエディタの MenuBar(File / Edit / Add)。各ウィンドウがこの menuId を描画する。
             MaterialEditorMenu.Register(commands, menus);
@@ -302,6 +328,72 @@ namespace ZenEditor.App.Plugins
                 // Windows シェル API を直接呼ぶ。
                 WindowsExplorer.Reveal(real);
             }
+        }
+
+        // 選択アセットの実ファイルから ZNAS ヘッダを読み、JSON で表示するデバッグ機能。
+        private static void ShowHeaderJson(CommandContext ctx)
+        {
+            object? selected = ctx.Selection.FirstOrDefault(o => o is AssetViewItem { IsFolder: false } && GetVirtualPath(o) != null);
+            if (selected == null
+                || GetVirtualPath(selected) is not { } virtualPath
+                || !AssetPathHelper.TryGetAssetPathToFilePath(virtualPath, out string real)
+                || string.IsNullOrEmpty(real))
+            {
+                return;
+            }
+
+            Window? owner = (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
+            JsonViewerWindow.Show(owner, $"Asset Header — {Path.GetFileName(real)}", BuildHeaderJson(real));
+        }
+
+        private static string BuildHeaderJson(string path)
+        {
+            var options = new JsonSerializerOptions { WriteIndented = true };
+            if (!File.Exists(path))
+            {
+                return JsonSerializer.Serialize(new { error = "File not found", path }, options);
+            }
+
+            if (AssetFile.TryReadHeader(path, out AssetFileHeader header))
+            {
+                var dto = new
+                {
+                    path,
+                    id = header.AssetId.ToString(),
+                    typeId = header.AssetTypeId,
+                    schemaVersion = header.SchemaVersion,
+                    inputHash = HashHex(header.InputHash),
+                    payloadHash = HashHex(header.PayloadHash),
+                    imports = header.Imports.Select(g => g.ToString()).ToArray(),
+                    softReferences = header.SoftReferences.Select(g => g.ToString()).ToArray(),
+                    bulkChunks = header.BulkChunks.Select(c => new
+                    {
+                        kind = c.Kind.ToString(),
+                        codec = c.Codec.ToString(),
+                        rawSize = c.RawSize,
+                        offset = c.Offset,
+                        size = c.Size,
+                    }).ToArray(),
+                };
+                return JsonSerializer.Serialize(dto, options);
+            }
+
+            // ZNAS でない(生ソース等)。デバッグとして素のファイル情報を返す。
+            var info = new FileInfo(path);
+            return JsonSerializer.Serialize(new
+            {
+                path,
+                note = "Not a Zen asset file (ZNAS header not found). Raw source or unknown format.",
+                extension = Path.GetExtension(path),
+                sizeBytes = info.Length,
+            }, options);
+        }
+
+        private static string HashHex(ContentHash hash)
+        {
+            byte[] bytes = new byte[ContentHash.Size];
+            hash.WriteTo(bytes);
+            return Convert.ToHexString(bytes);
         }
     }
 }

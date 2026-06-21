@@ -7,13 +7,11 @@ using ZenEditor.Extensibility;
 namespace ZenEditor.MaterialEditor.Integration
 {
     /// <summary>
-    /// ".material" を開くと(コンテンツブラウザのダブルクリック → IAssetEditorService 経由で)
-    /// マテリアルエディタ ウィンドウを開く。後勝ち登録なので本体既定のプレースホルダを上書きする。
+    /// <see cref="MaterialAsset"/> 型を開くとマテリアルエディタ ウィンドウを開く。アセット型で振り分ける。
     /// </summary>
     public sealed class MaterialAssetEditorProvider : IAssetEditorProvider
     {
-        public bool CanHandle(AssetEditorRequest request) =>
-            string.Equals(request.Extension, ".material", StringComparison.OrdinalIgnoreCase);
+        public Type AssetType => typeof(MaterialAsset);
 
         public void Open(AssetEditorRequest request)
         {

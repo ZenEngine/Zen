@@ -1,6 +1,6 @@
 using System.Linq;
 using Xunit;
-using ZenEditor.App.Assets;
+using ZenEditor.Core.Assets;
 using ZenEditor.App.Config;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Config;

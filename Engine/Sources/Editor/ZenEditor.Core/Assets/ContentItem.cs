@@ -20,7 +20,7 @@ namespace ZenEditor.Core.Assets
     /// 仮想ノード(お気に入りルート等)でもよい。アセット参照は <see cref="AssetPath"/> に実アセットの仮想パスを持つ
     /// (お気に入りは参照なので、表示は別でも指す先は実アセット)。
     /// </summary>
-    public sealed record ContentItem(string DisplayName, string Path, ContentItemKind Kind, string? AssetPath = null)
+    public sealed record ContentItem(string DisplayName, string Path, ContentItemKind Kind, string? AssetPath = null, uint TypeId = 0)
     {
         public bool IsFolder => Kind is ContentItemKind.Folder or ContentItemKind.VirtualFolder;
         public bool IsVirtual => Kind == ContentItemKind.VirtualFolder;

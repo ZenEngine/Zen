@@ -18,12 +18,7 @@ namespace ZenEditor.Core.Assets
         public string SourceHash { get; init; } = string.Empty;
         public DateTime SourceModifiedUtc { get; init; }
 
-        // --- どう作ったか ---
-        public required string ImporterName { get; init; }
-
-        /// <summary>インポータのロジック版。上がったら焼き直し対象を特定できる。</summary>
-        public int ImporterVersion { get; init; }
-
+        // --- どう作ったか(インポータは拡張子で再解決するので識別子は持たない)---
         /// <summary>使用したインポート設定(reflected)。同条件で再生成するため保存。</summary>
         public object? Options { get; init; }
         public int OptionsVersion { get; init; }

@@ -26,6 +26,9 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         private readonly List<AssetViewItem> _sourceItems = new();
         public ObservableCollection<AssetViewItem> SelectedItems { get; } = new();
 
+        /// <summary>型フィルタ popup の選択肢(登録済みアセット型)。未選択=全表示。</summary>
+        public ObservableCollection<AssetTypeFilterOption> TypeFilters { get; } = new();
+
         private string _filterText = string.Empty;
         private string _currentFolder = "/";
         private CancellationTokenSource? _searchCts;
@@ -66,7 +69,50 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             // スキャン完了 / 監視増分・削除 / お気に入り変更で、現在フォルダの一覧を取り直す。
             _sources.Changed += OnSourcesChanged;
             StatusText = GetAssetCountText();
+
+            // 型フィルタの選択肢を登録済みアセット型から作る(チェック変更で UpdateView)。
+            foreach (AssetTypeDescriptor descriptor in _assetTypeRegistry.Types.OrderBy(d => d.DisplayName))
+            {
+                TypeFilters.Add(new AssetTypeFilterOption(descriptor.DisplayName, AssetTypeKey.Of(descriptor.Type), UpdateView));
+            }
         }
+
+        /// <summary>1つでも型が選択されているか(=フィルタ有効)。</summary>
+        public bool HasTypeFilter => TypeFilters.Any(f => f.IsSelected);
+
+        [RelayCommand]
+        private void ClearTypeFilter()
+        {
+            foreach (AssetTypeFilterOption f in TypeFilters)
+            {
+                f.IsSelected = false; // OnIsSelectedChanged → UpdateView
+            }
+        }
+
+        // 現在チェックされている型 ID 集合(UpdateView の先頭で更新)。
+        private readonly HashSet<uint> _activeTypeFilter = new();
+
+        private void RecomputeActiveTypeFilter()
+        {
+            _activeTypeFilter.Clear();
+            foreach (AssetTypeFilterOption f in TypeFilters)
+            {
+                if (f.IsSelected)
+                {
+                    _activeTypeFilter.Add(f.TypeId);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 型フィルタ通過判定(純関数)。<b>チェックした型だけを表示</b>する。
+        /// <paramref name="selectedTypeIds"/> が空(=何もチェック無し)のときは<b>すべて表示</b>。フォルダは常に表示。
+        /// </summary>
+        public static bool PassesTypeFilter(IReadOnlySet<uint> selectedTypeIds, bool isFolder, uint itemTypeId) =>
+            isFolder || selectedTypeIds.Count == 0 || selectedTypeIds.Contains(itemTypeId);
+
+        private bool PassesTypeFilter(AssetViewItem item) =>
+            PassesTypeFilter(_activeTypeFilter, item.IsFolder, item.TypeId);
 
         // 検索中・編集中でなければ現在地を取り直す(選択はパスで復元)。
         private void OnSourcesChanged()
@@ -91,11 +137,19 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                 return;
             }
             AssetPathHelper.TryGetAssetPathToFilePath(item.VirtualPath, out string realPath);
+            // .znasset ヘッダの型 ID でエディタを振り分ける(拡張子・後勝ちではない)。
+            // ヘッダの wire uint を CLR 型へ逆引きしてエディタを振り分ける(in-memory は Type で扱う)。
+            Type? assetType = null;
+            if (!string.IsNullOrEmpty(realPath) && AssetFile.TryReadHeader(realPath, out AssetFileHeader header))
+            {
+                _assetTypeRegistry.TryGetTypeByWireId(header.AssetTypeId, out assetType);
+            }
             _assetEditorService.OpenAsset(new AssetEditorRequest
             {
                 VirtualPath = item.VirtualPath,
                 RealPath = string.IsNullOrEmpty(realPath) ? null : realPath,
                 Extension = Path.GetExtension(item.VirtualPath).ToLowerInvariant(),
+                AssetType = assetType,
             });
         }
 
@@ -341,6 +395,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
 
         private void UpdateView()
         {
+            RecomputeActiveTypeFilter();
             _searchCts?.Cancel();
             _searchCts?.Dispose();
             _searchCts = null;
@@ -348,7 +403,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             if (string.IsNullOrWhiteSpace(_filterText))
             {
                 FilteredAssetItems.Clear();
-                foreach (AssetViewItem item in _sourceItems)
+                foreach (AssetViewItem item in _sourceItems.Where(PassesTypeFilter))
                 {
                     FilteredAssetItems.Add(item);
                 }
@@ -361,7 +416,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             {
                 FilteredAssetItems.Clear();
                 foreach (AssetViewItem item in _sourceItems.Where(
-                    i => i.DisplayName.Contains(_filterText, StringComparison.OrdinalIgnoreCase)))
+                    i => PassesTypeFilter(i) && i.DisplayName.Contains(_filterText, StringComparison.OrdinalIgnoreCase)))
                 {
                     FilteredAssetItems.Add(item);
                 }
@@ -415,11 +470,21 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                         return;
                     }
                     bool isFolder = _assetDatabase.FolderExists(path);
+                    if (!isFolder && !path.EndsWith(AssetFile.Extension, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue; // .znasset 以外のファイルは検索結果に出さない
+                    }
                     var ci = new ContentItem(
                         AssetPathHelper.GetShortName(path), path,
                         isFolder ? ContentItemKind.Folder : ContentItemKind.Asset,
-                        isFolder ? null : path);
-                    batch.Add(new AssetViewItem(ci));
+                        isFolder ? null : path,
+                        isFolder ? 0u : AssetTypeProbe.ReadTypeId(path));
+                    var item = new AssetViewItem(ci);
+                    if (!PassesTypeFilter(item))
+                    {
+                        continue; // 型フィルタ除外
+                    }
+                    batch.Add(item);
                     if (batch.Count >= SearchBatchSize)
                     {
                         Flush();
@@ -445,7 +510,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             {
                 return false;
             }
-            return paths.Any(p => _assetTypeRegistry.TryResolveImporter(p, out _));
+            return paths.Any(p => _assetTypeRegistry.FindImporter(p) is not null);
         }
 
         public int ImportFiles(IReadOnlyList<string> paths)
@@ -453,13 +518,8 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             int imported = 0, skipped = 0;
             foreach (string path in paths)
             {
-                if (!_assetTypeRegistry.TryResolveImporter(path, out _))
-                {
-                    skipped++;
-                    continue;
-                }
-                _importService.Import(path);
-                if (_assetDatabase.TryAddExternalFile(_currentFolder, path, out _))
+                // import → .znasset 生成 → 現在フォルダへ配置・登録はサービスの責務。
+                if (_importService.ImportInto(_currentFolder, path) is not null)
                 {
                     imported++;
                 }
@@ -475,6 +535,62 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             StatusText = skipped > 0 ? $"Imported {imported}, skipped {skipped}" : $"Imported {imported}";
             return imported;
         }
+
+        // ===== 削除 / 再インポート =====
+
+        public int DeleteSelected()
+        {
+            int deleted = 0;
+            foreach (AssetViewItem item in SelectedItems.ToList())
+            {
+                if (item.IsFolder || item.IsPendingCreate)
+                {
+                    continue; // 当面はアセットのみ対象
+                }
+                if (_assetDatabase.TryDeleteAsset(item.VirtualPath))
+                {
+                    deleted++;
+                }
+            }
+            if (deleted > 0)
+            {
+                RefreshSourceItems(_currentFolder);
+            }
+            StatusText = $"Deleted {deleted}";
+            return deleted;
+        }
+
+        public int ReimportSelected()
+        {
+            int reimported = 0, failed = 0;
+            foreach (AssetViewItem item in SelectedItems.ToList())
+            {
+                if (item.IsFolder || item.IsPendingCreate)
+                {
+                    continue;
+                }
+                if (TryReimport(item))
+                {
+                    reimported++;
+                }
+                else
+                {
+                    failed++;
+                }
+            }
+            if (reimported > 0)
+            {
+                RefreshSourceItems(_currentFolder);
+            }
+            StatusText = failed > 0 ? $"Reimported {reimported}, failed {failed}" : $"Reimported {reimported}";
+            return reimported;
+        }
+
+        // 実パスを解決して、再インポート(ソース再読込 + 同一 AssetId で焼き直し)はサービスに委譲。
+        private bool TryReimport(AssetViewItem item) =>
+            AssetPathHelper.TryGetAssetPathToFilePath(item.VirtualPath, out string assetReal)
+            && !string.IsNullOrEmpty(assetReal)
+            && _importService.ReimportInPlace(assetReal);
 
         public IReadOnlyList<object> GetSelectedItems() => SelectedItems.Cast<object>().ToList();
 

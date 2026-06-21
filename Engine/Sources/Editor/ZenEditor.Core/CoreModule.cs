@@ -19,13 +19,13 @@ namespace ZenEditor.Core
                 var registry = new AssetTypeRegistry();
                 registry.RegisterType(new AssetTypeDescriptor
                 {
-                    Type = new AssetTypeId("World"),
+                    Type = typeof(WorldAsset),
                     DisplayName = "World",
-                    Creator = new WorldCreator(),
+                    Factory = new WorldFactory(),
                 });
                 registry.RegisterType(new AssetTypeDescriptor
                 {
-                    Type = new AssetTypeId("Texture2D"),
+                    Type = typeof(Texture2DAsset),
                     DisplayName = "Texture",
                 });
                 registry.RegisterImporter(new TextureImporter());
@@ -35,7 +35,7 @@ namespace ZenEditor.Core
             services.AddSingleton<IAssetImportService>(sp => new AssetImportService(
                 sp.GetRequiredService<IAssetTypeRegistry>(),
                 sp.GetRequiredService<ISourceRootRegistry>(),
-                sp));
+                sp.GetRequiredService<IAssetDatabase>()));
             // ディレクトリ列挙: Windows は高速 Win32、その他は BCL。
             services.AddSingleton<IDirectoryEnumerator>(_ =>
                 OperatingSystem.IsWindows() ? new Win32DirectoryEnumerator() : new ManagedDirectoryEnumerator());

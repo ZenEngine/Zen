@@ -7,13 +7,13 @@ namespace ZenEditor.Core.Assets
     /// </summary>
     public interface IAssetImporter
     {
-        /// <summary>リインポート時に同定するための安定名("Texture(PNG)" 等)。</summary>
-        string Name { get; }
+        /// <summary>
+        /// 解決優先度。同じ拡張子を複数インポータが扱える時、<b>高いほど優先</b>(同値は後勝ち)。
+        /// 既定インポータを上書きしたいプラグインは大きい値を返す。
+        /// </summary>
+        int Priority { get; }
 
-        /// <summary>ロジック版。上げると既存アセットを「焼き直し対象」と判定できる。</summary>
-        int Version { get; }
-
-        /// <summary>小文字・ドット付き拡張子(".png")を扱えるか。</summary>
+        /// <summary>小文字・ドット付き拡張子(".png")を扱えるか。リインポートも拡張子で再解決する。</summary>
         bool CanImport(string fileExtension);
 
         /// <summary>このインポータの既定設定(reflected。Detail Panel で編集)。null は設定なし。</summary>

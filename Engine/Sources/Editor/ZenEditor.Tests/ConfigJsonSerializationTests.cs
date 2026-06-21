@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Xunit;
-using ZenEditor.App.Assets;
+using ZenEditor.Core.Assets;
 using ZenEditor.App.Config;
 
 namespace ZenEditor.Tests

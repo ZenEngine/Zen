@@ -20,9 +20,14 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         /// <summary>まだ OS フォルダを作っていない「新規作成中」の仮アイテム(確定で実作成・取消で破棄)。</summary>
         public bool IsPendingCreate { get; set; }
 
-        public string DisplayName => _displayNameOverride ?? Item.DisplayName;
+        // コンテンツブラウザでは拡張子(.znasset 等)を表示しない。フォルダ名はそのまま。
+        public string DisplayName => _displayNameOverride
+            ?? (IsFolder ? Item.DisplayName : System.IO.Path.GetFileNameWithoutExtension(Item.DisplayName));
 
         public bool IsFolder => Item.IsFolder;
+
+        /// <summary>アセット型 ID(.znasset ヘッダ由来)。型フィルタに使う。0=フォルダ/不明。</summary>
+        public uint TypeId => Item.TypeId;
 
         /// <summary>仮想パス(実フォルダ/アセット)または仮想ノードのキー。</summary>
         public string VirtualPath => Item.Path;

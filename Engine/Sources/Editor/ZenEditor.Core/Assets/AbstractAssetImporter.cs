@@ -11,8 +11,8 @@ namespace ZenEditor.Core.Assets
     {
         private HashSet<string>? _extensions;
 
-        public abstract string Name { get; }
-        public virtual int Version => 1;
+        /// <summary>解決優先度(既定 0)。大きいほど優先。プラグインで上書きする時に上げる。</summary>
+        public virtual int Priority => 0;
 
         /// <summary>対応拡張子。ドットは任意・大小無視("png" / ".PNG" どちらでも可)。例: <c>[".png", ".tga"]</c>。</summary>
         protected abstract IReadOnlyList<string> SupportedExtensions { get; }

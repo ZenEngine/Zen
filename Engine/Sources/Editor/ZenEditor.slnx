@@ -11,6 +11,7 @@
   <Project Path="ZenEditor.DetailPanel/ZenEditor.DetailPanel.csproj" />
   <Project Path="ZenEditor.Core/ZenEditor.Core.csproj" />
   <Project Path="ZenEditor.Extensibility/ZenEditor.Extensibility.csproj" />
+  <Project Path="ZenEditor.Image/ZenEditor.Image.csproj" />
   <Project Path="ZenEditor.Ipc/ZenEditor.Ipc.csproj" />
   <Project Path="ZenEditor.MaterialEditor/ZenEditor.MaterialEditor.csproj" />
   <Project Path="ZenEditor.Mathematics/ZenEditor.Mathematics.csproj" />

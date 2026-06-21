@@ -36,6 +36,15 @@ namespace ZenEditor.Core.Assets
         /// </summary>
         bool TryAddExternalFile(string parentVirtualPath, string sourceRealPath, out string newVirtualPath);
 
+        /// <summary>
+        /// バイト列を新規アセットとして親フォルダ配下へ書き出す(実書き込み＋索引登録＋AssetAdded 発火)。
+        /// 名前衝突時は一意名に採番する。成功時 true。
+        /// </summary>
+        bool TryWriteAsset(string parentVirtualPath, string fileName, System.ReadOnlySpan<byte> bytes, out string newVirtualPath);
+
+        /// <summary>アセット(実ファイル)を削除する(実削除＋索引除去＋AssetRemoved 発火)。成功時 true。</summary>
+        bool TryDeleteAsset(string virtualPath);
+
         void AddAsset(AssetHandle assetHandle);
 
         /// <summary>アセットが登録された際のイベント。</summary>

@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -7,13 +8,12 @@ using ZenEditor.Extensibility;
 namespace ZenEditor.App.AssetEditors
 {
     /// <summary>
-    /// 既定のフォールバック・アセットエディタ。型別の専用エディタが未登録のアセットに対し、
-    /// 仮のエディタウィンドウを開く。将来、型ごとの <see cref="IAssetEditorProvider"/> を
-    /// 後から登録すれば(後勝ちで)こちらを上書きできる。
+    /// 型別エディタが無い型のためのフォールバック(<see cref="IAssetEditorService.RegisterFallback"/> で登録)。
+    /// 仮のエディタウィンドウを開く。型キー(<see cref="AssetType"/>)は使われない。
     /// </summary>
     internal sealed class PlaceholderAssetEditorProvider : IAssetEditorProvider
     {
-        public bool CanHandle(AssetEditorRequest request) => true;
+        public Type AssetType => typeof(object); // フォールバック登録なので型キーは使われない
 
         public void Open(AssetEditorRequest request)
         {

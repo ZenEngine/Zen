@@ -47,7 +47,10 @@ namespace ZenEditor.Core.Assets
         public IReadOnlyList<ContentItem> GetItems(string path)
         {
             var list = _db.EnumerateSubPaths(path).Select(Folder).ToList();
-            list.AddRange(_db.EnumerateFiles(path).Select(Asset));
+            // コンテンツブラウザには独自アセット(.znasset)のみ出す。生ソース等は表示しない。
+            list.AddRange(_db.EnumerateFiles(path)
+                .Where(f => f.EndsWith(AssetFile.Extension, StringComparison.OrdinalIgnoreCase))
+                .Select(Asset));
             return list;
         }
 
@@ -55,7 +58,8 @@ namespace ZenEditor.Core.Assets
             new(AssetPathHelper.GetShortName(virtualPath), virtualPath, ContentItemKind.Folder);
 
         private static ContentItem Asset(string virtualPath) =>
-            new(AssetPathHelper.GetShortName(virtualPath), virtualPath, ContentItemKind.Asset, virtualPath);
+            new(AssetPathHelper.GetShortName(virtualPath), virtualPath, ContentItemKind.Asset, virtualPath,
+                AssetTypeProbe.ReadTypeId(virtualPath));
 
         public void Dispose() => _db.OnFileLoaded -= RaiseChanged;
     }
