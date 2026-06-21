@@ -6,7 +6,7 @@
     Avalonia/UI・IPC・ランタイムには依存しない(DetailPanel や IPC デコーダから共有して使う)。
   -->
   <PropertyGroup>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
   </PropertyGroup>
 

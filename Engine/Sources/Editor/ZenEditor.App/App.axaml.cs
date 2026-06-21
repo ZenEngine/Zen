@@ -73,7 +73,7 @@ namespace ZenEditor.App
 
             base.OnFrameworkInitializationCompleted();
         }
-
+        
         private async void OnExit(object? sender, ControlledApplicationLifetimeExitEventArgs e)
         {
             if (_ipc != null)

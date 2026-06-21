@@ -2,14 +2,13 @@ using System;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Markup.Xaml;
 using Avalonia.VisualTree;
 using Microsoft.Extensions.DependencyInjection;
-using Nodify.Avalonia;
-using Nodify.Avalonia.Connections;
-using Nodify.Avalonia.Events;
-using Nodify.Avalonia.Helpers.Gestures;
+using Nodify;
+using Nodify.Compatibility;
 using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.Extensibility;
@@ -19,14 +18,16 @@ using ZenEditor.MaterialEditor.ViewModels;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Config;
 using ZenEditor.UI;
+using ZenEditor.UI.Controls;
 
 namespace ZenEditor.MaterialEditor.Views
 {
     public partial class MaterialEditorView : UserControl
     {
         private MaterialGraphViewModel? _graph;
-        private MaterialNode? _selectedNode;
-        private StructValue? _selectedValues;
+        private DetailPanelViewModel? _detailVm;
+        private MaterialNode? _selectedNode;          // 詳細表示中のノード(INPC 購読解除用)
+        private int _detailWriteDepth;                // 詳細編集起点の書き込み中(外部変更→再表示と区別)
         private ContextMenu? _paletteMenu;
 
         // 右ドラッグでパンしたとみなす移動量(px)。これ未満の右クリックはコンテキストメニュー。
@@ -34,11 +35,14 @@ namespace ZenEditor.MaterialEditor.Views
 
         static MaterialEditorView()
         {
-            // 右ボタンドラッグ=パン(Unreal/Blueprint と同じ操作感)。中ボタンパンは廃止。
-            // 右クリック単発(ドラッグなし)はコンテキストメニュー(下の PointerReleased 判定で出す)。
-            EditorGestures.Pan = new PointerGesture(MouseAction.RightClick);
-            // 接続線は Alt+左クリックで切断(UE のリンク切断に近い操作)。
-            EditorGestures.Connection.Disconnect = new PointerGesture(MouseAction.LeftClick, KeyModifiers.Alt);
+            // NodifyAvalonia 6.x のジェスチャは EditorGestures.Mappings(静的シングルトン)経由。
+            // 右ボタンドラッグ=パン(Unreal/Blueprint 風)。右クリック単発はコンテキストメニュー(下で判定)。
+            EditorGestures.Mappings.Editor.Pan.Value = new MouseGesture(MouseAction.RightClick);
+            // 接続線は Alt+左クリックで切断 / ダブルクリックで Reroute 挿入(Split)。
+            EditorGestures.Mappings.Connection.Disconnect.Value =
+                new MouseGesture(MouseAction.LeftClick, KeyModifiers.Alt);
+            EditorGestures.Mappings.Connection.Split.Value =
+                new MouseGesture(MouseAction.LeftDoubleClick);
         }
 
         public MaterialEditorView()
@@ -50,6 +54,13 @@ namespace ZenEditor.MaterialEditor.Views
 
             // 右ドラッグのパン中はカーソルを「移動」アイコンにして分かりやすくする。
             WirePanCursor();
+
+            // C キーでコメント枠を追加(選択中ノードを内包)。グラフにフォーカスがある時のみ。
+            var editor = this.FindControl<NodifyEditor>("Editor")!;
+            editor.AddHandler(KeyDownEvent, OnEditorKeyDown, handledEventsToo: true);
+
+            // コメント枠リサイズ用グリップ(Tag=B/BR/BL)のドラッグを捌く。
+            editor.AddHandler(Thumb.DragDeltaEvent, OnGripDragDelta, handledEventsToo: true);
 
             // ウィンドウへ載った後にメニューを組む(Close 用にホスト Window が必要なため)。
             AttachedToVisualTree += (_, _) => BuildMenuBar();
@@ -63,12 +74,93 @@ namespace ZenEditor.MaterialEditor.Views
         private void OnMenusChanged() =>
             Avalonia.Threading.Dispatcher.UIThread.Post(BuildMenuBar);
 
+        // C キー: コメント枠を追加(マウス位置を追加先に、選択ノードを内包)。
+        // TextBox 等の文字入力中は無視する。
+        private void OnEditorKeyDown(object? sender, KeyEventArgs e)
+        {
+            if (_graph == null || e.Source is TextBox)
+            {
+                return; // 文字入力中は無視(コピペや C 入力を妨げない)。
+            }
+            var editor = this.FindControl<NodifyEditor>("Editor")!;
+
+            // Ctrl+V: 今見ている画面の中心へ貼り付ける(ViewportLocation + ViewportSize/2 = 表示中心)。
+            if (e.Key == Key.V && e.KeyModifiers == KeyModifiers.Control)
+            {
+                Point center = editor.ViewportLocation + new Vector(editor.ViewportSize.Width, editor.ViewportSize.Height) / 2;
+                _graph.PasteAt(center);
+                e.Handled = true;
+                return;
+            }
+
+            // 修飾キー無しの C: コメント枠を追加(Ctrl+C のコピーとは衝突させない)。
+            if (e.Key == Key.C && e.KeyModifiers == KeyModifiers.None)
+            {
+                _graph.OpenPaletteAt(editor.MouseLocation);
+                _graph.AddCommentCommand.Execute(null);
+                e.Handled = true;
+                return;
+            }
+
+            // F2: 選択中のコメント枠のヘッダをインライン編集する。
+            if (e.Key == Key.F2 && e.KeyModifiers == KeyModifiers.None
+                && _graph.SelectedNodes.Count == 1
+                && _graph.SelectedNodes[0] is CommentNodeViewModel comment)
+            {
+                EditableLabel? label = editor.GetVisualDescendants().OfType<EditableLabel>()
+                    .FirstOrDefault(l => ReferenceEquals(l.DataContext, comment));
+                label?.BeginEdit();
+                e.Handled = true;
+            }
+        }
+
+        // コメント枠の自前リサイズ。グリップの向き(Tag)に応じて幅/高さ/位置を更新する。
+        // ドラッグ量(e.Vector)はエディタのズーム解除後=グラフ単位なのでそのまま加算できる。
+        private void OnGripDragDelta(object? sender, VectorEventArgs e)
+        {
+            if (e.Source is not Thumb thumb || thumb.DataContext is not CommentNodeViewModel vm)
+            {
+                return;
+            }
+            // サイズ/色などのデータはモデル(observable)が単一の真実。位置(Location)はグラフ構造で VM 側。
+            Model.Nodes.CommentNode comment = vm.Comment;
+            const double minW = 80, minH = 50;
+            double dx = e.Vector.X, dy = e.Vector.Y;
+            switch (thumb.Tag as string)
+            {
+                case "T":
+                    double newH = Math.Max(minH, comment.Height - dy);
+                    double shiftY = comment.Height - newH; // 縮んだ分だけ上辺を移動
+                    comment.Height = newH;
+                    vm.Location = new Point(vm.Location.X, vm.Location.Y + shiftY);
+                    break;
+                case "B":
+                    comment.Height = Math.Max(minH, comment.Height + dy);
+                    break;
+                case "BR":
+                    comment.Width = Math.Max(minW, comment.Width + dx);
+                    comment.Height = Math.Max(minH, comment.Height + dy);
+                    break;
+                case "BL":
+                    double newW = Math.Max(minW, comment.Width - dx);
+                    double shift = comment.Width - newW; // 実際に縮んだ分だけ左辺を移動
+                    comment.Width = newW;
+                    vm.Location = new Point(vm.Location.X + shift, vm.Location.Y);
+                    comment.Height = Math.Max(minH, comment.Height + dy);
+                    break;
+                default:
+                    return;
+            }
+            e.Handled = true;
+        }
+
         private void OnDataContextChanged(object? sender, EventArgs e)
         {
             if (_graph != null)
             {
                 _graph.SelectedNodeChanged -= OnSelectedNodeChanged;
                 _graph.SelectedNodeChanged -= OnSelectionChangedRebuildMenu;
+                _graph.CommentCreated -= OnCommentCreated;
             }
             _graph = DataContext as MaterialGraphViewModel;
             if (_graph != null)
@@ -76,12 +168,26 @@ namespace ZenEditor.MaterialEditor.Views
                 _graph.SelectedNodeChanged += OnSelectedNodeChanged;
                 // 選択が変われば Edit > Delete の活性表示を更新する。
                 _graph.SelectedNodeChanged += OnSelectionChangedRebuildMenu;
+                _graph.CommentCreated += OnCommentCreated;
                 BuildPaletteMenu(_graph);
                 BuildMenuBar();
             }
         }
 
         private void OnSelectionChangedRebuildMenu(MaterialNode? _) => BuildMenuBar();
+
+        // コメント枠を作ったら、コンテナ生成後にヘッダの EditableLabel を編集状態にする。
+        private void OnCommentCreated(CommentNodeViewModel comment)
+        {
+            // レイアウト(コンテナ/テンプレート適用)完了後に探す必要があるため Post で遅延。
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                var editor = this.FindControl<NodifyEditor>("Editor");
+                EditableLabel? label = editor?.GetVisualDescendants().OfType<EditableLabel>()
+                    .FirstOrDefault(l => ReferenceEquals(l.DataContext, comment));
+                label?.BeginEdit();
+            }, Avalonia.Threading.DispatcherPriority.Loaded);
+        }
 
         // ===== MenuBar(本体 IMenuService から構築)=====
 
@@ -210,46 +316,55 @@ namespace ZenEditor.MaterialEditor.Views
             return true;
         }
 
-        // ===== 選択ノード → DetailPanel(ConfigReflector 経由) =====
+        // ===== 選択ノード → DetailPanel(native 直結 write-through) =====
+        //
+        // モデル(observable)が単一の真実。詳細パネルは NativeTarget 経由でモデルを直接編集(write-through)し、
+        // モデル側の外部変更(インライン編集/グリップ/Undo)は INPC を購読して詳細を再表示する。
+        // 詳細編集起点の INPC は _detailWriteDepth で抑止し、入力中の不要な再構築を防ぐ。
 
         private void OnSelectedNodeChanged(MaterialNode? node)
         {
-            ApplyDetailEdits(); // 切り替え前に直前ノードの編集を書き戻す
+            // 直前ノードの INPC 購読を解除。
+            if (_selectedNode != null)
+            {
+                _selectedNode.PropertyChanged -= OnSelectedModelChanged;
+            }
             _selectedNode = node;
+            _detailVm = null;
 
             var host = this.FindControl<ContentControl>("DetailHost")!;
             if (node == null)
             {
                 host.Content = null;
-                _selectedValues = null;
                 return;
             }
 
             ConfigSchema schema = ConfigReflector.BuildSchema(node.GetType());
-            _selectedValues = ConfigReflector.ReadValues(node);
-
-            var detailVm = new DetailPanelViewModel(
+            _detailVm = new DetailPanelViewModel(
                 EditorUI.Services?.GetService<IUndoService>(),
                 schema.Registry,
                 new SelectionService());
-            detailVm.SetObject(schema.Root, _selectedValues);
 
-            host.Content = new ZenEditor.DetailPanel.Views.DetailPanel { DataContext = detailVm };
+            // 詳細編集はモデルへ直接書き込む。トップレベル書き込みを深度カウンタで括る。
+            var target = new NativeTarget(node, active => _detailWriteDepth += active ? 1 : -1);
+            _detailVm.SetObject(schema.Root, target);
+
+            // 外部変更(自分の書き込み以外)でのみ詳細を再表示する。
+            node.PropertyChanged += OnSelectedModelChanged;
+
+            host.Content = new ZenEditor.DetailPanel.Views.DetailPanel { DataContext = _detailVm };
         }
 
-        private void ApplyDetailEdits()
+        private void OnSelectedModelChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
-            if (_selectedNode != null && _selectedValues != null)
+            if (_detailWriteDepth == 0)
             {
-                ConfigReflector.WriteValues(_selectedNode, _selectedValues);
+                _detailVm?.Refresh(); // インライン編集/グリップ/Undo 等の外部変更を反映
             }
         }
 
-        private void Recompile()
-        {
-            ApplyDetailEdits(); // DetailPanel の編集をモデルへ反映してから生成
-            _graph?.CompileCommand.Execute(null);
-        }
+        // モデルが常に最新なので、コンパイルはそのまま実行するだけ。
+        private void Recompile() => _graph?.CompileCommand.Execute(null);
 
         private void InitializeComponent()
         {

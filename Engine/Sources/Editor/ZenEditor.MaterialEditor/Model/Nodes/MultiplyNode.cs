@@ -3,7 +3,7 @@ using ZenEditor.MaterialEditor.Compiler;
 namespace ZenEditor.MaterialEditor.Model.Nodes
 {
     /// <summary>2 入力の乗算。</summary>
-    public sealed class MultiplyNode : MaterialNode
+    public sealed class MultiplyNode : MaterialNode, IMathNode
     {
         private readonly NodePin _a;
         private readonly NodePin _b;

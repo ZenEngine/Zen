@@ -27,7 +27,7 @@ namespace ZenEditor.Tests
         {
             var (reg, cls, doc) = Setup();
 
-            var cats = DetailRowBuilder.Build(Ctx(reg), cls, doc);
+            var cats = DetailRowBuilder.Build(Ctx(reg), cls, new DocumentTarget(doc));
 
             // カテゴリ見出し行が出来ている。
             var catNames = cats.Select(c => c.Header).ToArray();
@@ -46,7 +46,7 @@ namespace ZenEditor.Tests
         public void StructRow_IsExpandable_WithChildFields()
         {
             var (reg, cls, doc) = Setup();
-            var cats = DetailRowBuilder.Build(Ctx(reg), cls, doc);
+            var cats = DetailRowBuilder.Build(Ctx(reg), cls, new DocumentTarget(doc));
 
             DetailRow loc = cats.First(c => c.Header == "Transform")
                 .Children.First(r => r.Header == "Relative Location");
@@ -59,7 +59,7 @@ namespace ZenEditor.Tests
         public void Handle_SetWritesBackToDocument()
         {
             var (reg, cls, doc) = Setup();
-            var cats = DetailRowBuilder.Build(Ctx(reg), cls, doc);
+            var cats = DetailRowBuilder.Build(Ctx(reg), cls, new DocumentTarget(doc));
 
             DetailRow cast = cats.First(c => c.Header == "Lighting")
                 .Children.First(r => r.Header == "Cast Shadow");
@@ -74,7 +74,7 @@ namespace ZenEditor.Tests
             var (reg, cls, doc) = Setup();
             ((ArrayValue)doc.Fields["ComponentTags"]).Items.Add(new ScalarValue("First"));
             int rebuilds = 0;
-            var cats = DetailRowBuilder.Build(Ctx(reg, _ => rebuilds++), cls, doc);
+            var cats = DetailRowBuilder.Build(Ctx(reg, _ => rebuilds++), cls, new DocumentTarget(doc));
 
             DetailRow tags = cats.First(c => c.Header == "Tags").Children.First(r => r.CanAdd);
             var arr = (ArrayValue)doc.Fields["ComponentTags"];
@@ -93,7 +93,7 @@ namespace ZenEditor.Tests
         {
             var (reg, cls, doc) = Setup();
             doc.Fields["BoundsScale"] = new ScalarValue(7.5);
-            var cats = DetailRowBuilder.Build(Ctx(reg), cls, doc);
+            var cats = DetailRowBuilder.Build(Ctx(reg), cls, new DocumentTarget(doc));
 
             DetailRow bounds = cats.First(c => c.Header == "Rendering")
                 .Children.First(r => r.Header == "Bounds Scale");
@@ -111,7 +111,7 @@ namespace ZenEditor.Tests
             arr.Items.Add(new ScalarValue("B"));
             arr.Items.Add(new ScalarValue("C"));
 
-            var cats = DetailRowBuilder.Build(Ctx(reg), cls, doc);
+            var cats = DetailRowBuilder.Build(Ctx(reg), cls, new DocumentTarget(doc));
             DetailRow tags = cats.First(c => c.Header == "Tags").Children.First(r => r.CanAdd);
 
             // 先頭(A)を index 2 の手前へ → [B, A, C]
@@ -124,7 +124,7 @@ namespace ZenEditor.Tests
         public void IsModified_TracksValueVsDefault()
         {
             var (reg, cls, doc) = Setup();
-            var cats = DetailRowBuilder.Build(Ctx(reg), cls, doc);
+            var cats = DetailRowBuilder.Build(Ctx(reg), cls, new DocumentTarget(doc));
             DetailRow bounds = cats.First(c => c.Header == "Rendering")
                 .Children.First(r => r.Header == "Bounds Scale");
 
@@ -147,7 +147,7 @@ namespace ZenEditor.Tests
             a.Fields["bCastShadow"] = new ScalarValue(true);
             b.Fields["bCastShadow"] = new ScalarValue(true);  // 同じ
 
-            var rows = DetailRowBuilder.Build(Ctx(reg), reg.GetAllFields(cls), new[] { a, b });
+            var rows = DetailRowBuilder.Build(Ctx(reg), reg.GetAllFields(cls), new IPropertyTarget[] { new DocumentTarget(a), new DocumentTarget(b) });
             DetailRow bounds = rows.First(c => c.Header == "Rendering")
                 .Children.First(r => r.Header == "Bounds Scale");
             DetailRow cast = rows.First(c => c.Header == "Lighting")
@@ -176,7 +176,7 @@ namespace ZenEditor.Tests
             ((StructValue)a.Fields["RelativeLocation"]).Fields["Z"] = new ScalarValue(3.0);
             ((StructValue)b.Fields["RelativeLocation"]).Fields["Z"] = new ScalarValue(9.0); // Z 異なる
 
-            var rows = DetailRowBuilder.Build(Ctx(reg), reg.GetAllFields(cls), new[] { a, b });
+            var rows = DetailRowBuilder.Build(Ctx(reg), reg.GetAllFields(cls), new IPropertyTarget[] { new DocumentTarget(a), new DocumentTarget(b) });
             DetailRow loc = rows.First(c => c.Header == "Transform")
                 .Children.First(r => r.Header == "Relative Location");
 
@@ -208,7 +208,7 @@ namespace ZenEditor.Tests
                 RequestRebuild = _ => { },
                 Undo = undo,
             };
-            var rows = DetailRowBuilder.Build(ctx, reg.GetAllFields(cls), new[] { doc });
+            var rows = DetailRowBuilder.Build(ctx, reg.GetAllFields(cls), new IPropertyTarget[] { new DocumentTarget(doc) });
             DetailRow bounds = rows.First(c => c.Header == "Rendering")
                 .Children.First(r => r.Header == "Bounds Scale");
 

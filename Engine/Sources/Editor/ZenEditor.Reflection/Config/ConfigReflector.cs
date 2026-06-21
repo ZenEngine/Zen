@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Linq;
 using System.Reflection;
 
@@ -10,18 +11,114 @@ namespace ZenEditor.Reflection.Config
     public sealed record ConfigSchema(TypeRegistry Registry, ZnClass Root, string Section);
 
     /// <summary>
-    /// C# の設定クラス([Config] 付き)を、PropertyGrid が解釈する <see cref="ZnClass"/>/<see cref="StructValue"/>
-    /// へ橋渡しする。System.Reflection で C# 型を歩いてスキーマと値を構築し、編集結果を C# へ書き戻す。
+    /// C# クラスを、PropertyGrid が解釈する <see cref="ZnClass"/>/<see cref="StructValue"/> へ橋渡しする。
+    /// 編集対象は **public な読み書きプロパティ**(opt-out: <see cref="BrowsableAttribute"/> で除外)。表示メタは
+    /// C# 標準属性([DisplayName]/[Category]/[Description]/[ReadOnly])+ 独自の数値範囲([Min]/[Max]/[UIMin]/[UIMax])。
     /// </summary>
     public static class ConfigReflector
     {
         private const BindingFlags Members = BindingFlags.Public | BindingFlags.Instance;
 
-        /// <summary>[Config] が付いた読み書き可能プロパティ。</summary>
+        private static bool IsBrowsable(MemberInfo m) =>
+            m.GetCustomAttribute<BrowsableAttribute>()?.Browsable ?? true;
+
+        /// <summary>編集対象プロパティ(public 読み書き・[Browsable(false)] でない)。</summary>
         public static IReadOnlyList<PropertyInfo> ConfigProperties(Type type) =>
             type.GetProperties(Members)
-                .Where(p => p.CanRead && p.CanWrite && p.GetCustomAttribute<ConfigAttribute>() != null)
+                .Where(p => p.CanRead && p.CanWrite && IsBrowsable(p))
                 .ToArray();
+
+        /// <summary>struct の編集メンバ。get/set を抽象化し、プロパティとフィールドを同一に扱う。</summary>
+        public readonly struct Member
+        {
+            public Member(string name, Type type, MemberInfo info, Func<object, object?> get, Action<object, object?> set)
+            {
+                Name = name; Type = type; Info = info; Get = get; Set = set;
+            }
+            public string Name { get; }
+            public Type Type { get; }
+
+            /// <summary>属性参照用の基になるメンバ(PropertyInfo / FieldInfo)。</summary>
+            public MemberInfo Info { get; }
+            public Func<object, object?> Get { get; }
+            public Action<object, object?> Set { get; }
+        }
+
+        /// <summary>
+        /// struct の編集メンバ列。public 読み書きプロパティ([Browsable(false)] 除く)があればそれ、
+        /// 無ければ public インスタンスフィールド(LinearColor/Vector 等、属性を付けない数学値型のため)。
+        /// </summary>
+        public static IReadOnlyList<Member> StructMembers(Type type)
+        {
+            IReadOnlyList<PropertyInfo> props = ConfigProperties(type);
+            if (props.Count > 0 || !type.IsValueType)
+            {
+                // クラスは「プロパティのみ」。値型 struct だけ、プロパティが無ければフィールドへフォールバック
+                // (LinearColor/Vector 等、属性を付けない数学値型のため)。
+                return props.Select(p => new Member(
+                    p.Name, p.PropertyType, p,
+                    o => p.GetValue(o), (o, v) => p.SetValue(o, v))).ToArray();
+            }
+            return type.GetFields(Members)
+                .Where(IsBrowsable)
+                .Select(f => new Member(f.Name, f.FieldType, f, o => f.GetValue(o), (o, v) => f.SetValue(o, v)))
+                .ToArray();
+        }
+
+        // ===== 表示メタ(C# 標準属性 + 独自の数値範囲)=====
+
+        private static string? DisplayNameOf(MemberInfo m) =>
+            m.GetCustomAttribute<DisplayNameAttribute>() is { } a && !string.IsNullOrEmpty(a.DisplayName) ? a.DisplayName : null;
+
+        private static string CategoryOf(MemberInfo m) =>
+            m.GetCustomAttribute<CategoryAttribute>()?.Category ?? string.Empty;
+
+        private static bool ReadOnlyOf(MemberInfo m) =>
+            m.GetCustomAttribute<ReadOnlyAttribute>()?.IsReadOnly ?? false;
+
+        private static IReadOnlyDictionary<string, string> MetaOf(MemberInfo m)
+        {
+            var meta = new Dictionary<string, string>();
+            void Num<T>(string key) where T : Attribute
+            {
+                if (m.GetCustomAttribute<T>() is { } a)
+                {
+                    double v = key switch
+                    {
+                        "ClampMin" => ((MinAttribute)(Attribute)a).Value,
+                        "ClampMax" => ((MaxAttribute)(Attribute)a).Value,
+                        "UIMin" => ((UIMinAttribute)(Attribute)a).Value,
+                        _ => ((UIMaxAttribute)(Attribute)a).Value,
+                    };
+                    meta[key] = v.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                }
+            }
+            Num<MinAttribute>("ClampMin");
+            Num<MaxAttribute>("ClampMax");
+            Num<UIMinAttribute>("UIMin");
+            Num<UIMaxAttribute>("UIMax");
+            if (m.GetCustomAttribute<DescriptionAttribute>()?.Description is { Length: > 0 } tip)
+            {
+                meta["ToolTip"] = tip;
+            }
+            return meta;
+        }
+
+        /// <summary>名前で編集メンバを引く(IValueSlot の子ナビゲーション用)。無ければ null。</summary>
+        public static Member? StructMember(Type type, string name)
+        {
+            foreach (Member m in StructMembers(type))
+            {
+                if (m.Name == name)
+                {
+                    return m;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>配列/リストの要素 CLR 型(配列でなければ null)。</summary>
+        public static Type? ElementClrType(Type t) => TryGetElementType(t, out Type? elem) ? elem : null;
 
         // ===== スキーマ構築 =====
 
@@ -30,36 +127,26 @@ namespace ZenEditor.Reflection.Config
             var types = new List<ZnType>();
             var registered = new HashSet<string>();
             ZnClass root = BuildClass(type, types, registered);
-            string section = type.GetCustomAttribute<ConfigSectionAttribute>()?.Path ?? type.Name;
+            string section = type.Name; // セクション名 = クラス名
             return new ConfigSchema(new TypeRegistry("config", types), root, section);
         }
 
         private static ZnClass BuildClass(Type type, List<ZnType> types, HashSet<string> registered)
         {
             var fields = new List<Property>();
-            foreach (PropertyInfo p in ConfigProperties(type))
+            foreach (Member m in StructMembers(type))
             {
-                ConfigAttribute cfg = p.GetCustomAttribute<ConfigAttribute>()!;
                 fields.Add(new Property
                 {
-                    Name = p.Name,
-                    DisplayName = cfg.DisplayName,
-                    Category = cfg.Category ?? string.Empty,
-                    Type = BuildTypeRef(p.PropertyType, types, registered),
-                    Flags = cfg.ReadOnly ? PropertyFlags.ReadOnly : PropertyFlags.None,
-                    Meta = BuildMeta(cfg),
+                    Name = m.Name,
+                    DisplayName = DisplayNameOf(m.Info),
+                    Category = CategoryOf(m.Info),
+                    Type = BuildTypeRef(m.Type, types, registered),
+                    Flags = ReadOnlyOf(m.Info) ? PropertyFlags.ReadOnly : PropertyFlags.None,
+                    Meta = MetaOf(m.Info),
                 });
             }
             return new ZnClass { Id = TypeIdOf(type), Name = type.Name, Fields = fields };
-        }
-
-        private static IReadOnlyDictionary<string, string> BuildMeta(ConfigAttribute cfg)
-        {
-            var meta = new Dictionary<string, string>();
-            if (!double.IsNaN(cfg.Min)) { meta["ClampMin"] = cfg.Min.ToString(System.Globalization.CultureInfo.InvariantCulture); }
-            if (!double.IsNaN(cfg.Max)) { meta["ClampMax"] = cfg.Max.ToString(System.Globalization.CultureInfo.InvariantCulture); }
-            if (cfg.Tooltip != null) { meta["ToolTip"] = cfg.Tooltip; }
-            return meta;
         }
 
         private static ZnTypeRef BuildTypeRef(Type t, List<ZnType> types, HashSet<string> registered)
@@ -105,16 +192,15 @@ namespace ZenEditor.Reflection.Config
         {
             if (!registered.Add(TypeIdOf(t).Value)) return;
             var fields = new List<Property>();
-            foreach (PropertyInfo p in ConfigProperties(t))
+            foreach (Member m in StructMembers(t))
             {
-                ConfigAttribute cfg = p.GetCustomAttribute<ConfigAttribute>()!;
                 fields.Add(new Property
                 {
-                    Name = p.Name,
-                    DisplayName = cfg.DisplayName,
-                    Category = cfg.Category ?? string.Empty,
-                    Type = BuildTypeRef(p.PropertyType, types, registered),
-                    Meta = BuildMeta(cfg),
+                    Name = m.Name,
+                    DisplayName = DisplayNameOf(m.Info),
+                    Category = CategoryOf(m.Info),
+                    Type = BuildTypeRef(m.Type, types, registered),
+                    Meta = MetaOf(m.Info),
                 });
             }
             types.Add(new ZnStruct { Id = TypeIdOf(t), Name = t.Name, Fields = fields });
@@ -125,14 +211,14 @@ namespace ZenEditor.Reflection.Config
         public static StructValue ReadValues(object instance)
         {
             var sv = new StructValue();
-            foreach (PropertyInfo p in ConfigProperties(instance.GetType()))
+            foreach (Member m in StructMembers(instance.GetType()))
             {
-                sv.Fields[p.Name] = ToValue(p.PropertyType, p.GetValue(instance));
+                sv.Fields[m.Name] = ToValue(m.Type, m.Get(instance));
             }
             return sv;
         }
 
-        private static PropertyValue ToValue(Type t, object? value)
+        public static PropertyValue ToValue(Type t, object? value)
         {
             if (t == typeof(bool)) return new ScalarValue(value is true);
             if (t == typeof(string)) return new ScalarValue(value as string ?? string.Empty);
@@ -153,9 +239,9 @@ namespace ZenEditor.Reflection.Config
             if (value != null && (t.IsClass || t.IsValueType))
             {
                 var sv = new StructValue();
-                foreach (PropertyInfo p in ConfigProperties(t))
+                foreach (Member m in StructMembers(t))
                 {
-                    sv.Fields[p.Name] = ToValue(p.PropertyType, p.GetValue(value));
+                    sv.Fields[m.Name] = ToValue(m.Type, m.Get(value));
                 }
                 return sv;
             }
@@ -166,16 +252,16 @@ namespace ZenEditor.Reflection.Config
 
         public static void WriteValues(object instance, StructValue values)
         {
-            foreach (PropertyInfo p in ConfigProperties(instance.GetType()))
+            foreach (Member m in StructMembers(instance.GetType()))
             {
-                if (values.Field(p.Name) is { } fieldValue)
+                if (values.Field(m.Name) is { } fieldValue)
                 {
-                    p.SetValue(instance, FromValue(p.PropertyType, fieldValue, p.GetValue(instance)));
+                    m.Set(instance, FromValue(m.Type, fieldValue, m.Get(instance)));
                 }
             }
         }
 
-        private static object? FromValue(Type t, PropertyValue value, object? current)
+        public static object? FromValue(Type t, PropertyValue value, object? current)
         {
             if (value is ScalarValue s)
             {

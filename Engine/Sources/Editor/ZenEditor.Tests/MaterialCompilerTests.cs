@@ -86,6 +86,37 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void Vector3Node_EmitsFloat3Constructor()
+        {
+            var graph = new MaterialGraph();
+            var v = new Vector3Node { X = 1f, Y = 0f, Z = 0f };
+            graph.Add(v);
+            graph.Connect(v.Outputs[0], graph.Output.BaseColor);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.Contains("float3(1.0, 0.0, 0.0)", r.Source);
+            Assert.False(r.HasErrors);
+        }
+
+        [Fact]
+        public void MathNodes_EmitBuiltinFunctionCalls()
+        {
+            var graph = new MaterialGraph();
+            var a = new ConstantNode { Value = 0.25f };
+            var lerp = new LerpNode();
+            graph.Add(a);
+            graph.Add(lerp);
+            graph.Connect(a.Outputs[0], lerp.Inputs[0]); // A=0.25, B=1.0 既定, Alpha=0 既定
+            graph.Connect(lerp.Outputs[0], graph.Output.BaseColor);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.Contains("lerp(", r.Source); // 組み込み関数として出る
+            Assert.False(r.HasErrors);
+        }
+
+        [Fact]
         public void ScalarParameter_EmittedAsData_NotBakedLiteral()
         {
             var graph = new MaterialGraph();

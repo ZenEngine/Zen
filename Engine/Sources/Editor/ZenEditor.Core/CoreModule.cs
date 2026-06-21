@@ -1,3 +1,6 @@
+using System;
+using System.IO;
+using System.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
@@ -33,7 +36,29 @@ namespace ZenEditor.Core
                 sp.GetRequiredService<IAssetTypeRegistry>(),
                 sp.GetRequiredService<ISourceRootRegistry>(),
                 sp));
-            services.AddSingleton<IAssetDatabase>(_ => new AssetDatabase());
+            // ディレクトリ列挙: Windows は高速 Win32、その他は BCL。
+            services.AddSingleton<IDirectoryEnumerator>(_ =>
+                OperatingSystem.IsWindows() ? new Win32DirectoryEnumerator() : new ManagedDirectoryEnumerator());
+            // 高速・非同期・増分のアセットレジストリ(初回スキャンは Tick→ScanAsync で UI を止めない)。
+            services.AddSingleton<IAssetDatabase>(sp => new AssetRegistry(
+                LongPackagePathsSingleton.Instance.ContentRootToPath,
+                sp.GetRequiredService<IDirectoryEnumerator>(),
+                SynchronizationContext.Current));
+
+            // content source 抽象: 実FS + お気に入り(仮想)を集約。コンテンツブラウザはこれを単一の真実にする。
+            services.AddSingleton<FavoritesStore>(_ =>
+                new FavoritesStore(Path.Combine(AppContext.BaseDirectory, "UserFavorites.json")));
+            services.AddSingleton<FileSystemContentSource>(sp =>
+                new FileSystemContentSource(sp.GetRequiredService<IAssetDatabase>()));
+            services.AddSingleton<FavoritesContentSource>(sp =>
+                new FavoritesContentSource(sp.GetRequiredService<FavoritesStore>(), sp.GetRequiredService<IAssetDatabase>()));
+            services.AddSingleton<ContentSourceRegistry>(sp =>
+            {
+                var r = new ContentSourceRegistry();
+                r.Add(sp.GetRequiredService<FileSystemContentSource>());
+                r.Add(sp.GetRequiredService<FavoritesContentSource>());
+                return r;
+            });
             // TODO: エンジン連携が入ったら EmptyOutlinerDataSource / 実データソースへ差し替える。
             services.AddSingleton<IOutlinerDataSource, DummyOutlinerDataSource>();
             services.AddSingleton<IUndoService, UndoService>();

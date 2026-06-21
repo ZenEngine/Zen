@@ -6,7 +6,7 @@
     ノードグラフ UI は Nodify.Avalonia。モデルは UI 非依存(純 C#)で VM と分離する。
   -->
   <PropertyGroup>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
   </PropertyGroup>
@@ -18,8 +18,10 @@
 
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="11.3.0" />
-    <PackageReference Include="Nodify.Avalonia" Version="1.0.2" />
-    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
+    <!-- メンテされている維持フォーク NodifyAvalonia(=assembly/namespace は Nodify、upstream 6.x 系)。
+         旧 Nodify.Avalonia 1.0.2(未メンテ・古い Avalonia を引き脆弱な Skia/Tmds を巻き込む)から移行。 -->
+    <PackageReference Include="NodifyAvalonia" Version="6.6.0" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
   </ItemGroup>
 
   <ItemGroup>

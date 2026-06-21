@@ -10,6 +10,25 @@ package zen.editor.ipc;
 // =========================================================
 service RuntimeControl {
   rpc CreateGameObject (CreateGameObjectRequest) returns (CreateGameObjectResponse);
+  // リモートオブジェクトのプロパティを書く(editor -> runtime)。
+  rpc SetProperty (SetPropertyRequest) returns (SetPropertyResponse);
+  // リモートオブジェクトの生成/破棄(editor -> runtime)。
+  rpc CreateInstance (CreateInstanceRequest) returns (InstanceAck);
+  rpc DestroyInstance (DestroyInstanceRequest) returns (InstanceAck);
+}
+
+// 生成/破棄共通。instance_id は符号付き(ツール=正 / ランタイム=負)。
+message CreateInstanceRequest {
+  int64 instance_id = 1;
+  string type_name = 2;
+  map<string, PropertyValue> values = 3; // 初期値
+}
+
+message DestroyInstanceRequest {
+  int64 instance_id = 1;
+}
+
+message InstanceAck {
 }
 
 message CreateGameObjectRequest {
@@ -20,12 +39,49 @@ message CreateGameObjectResponse {
   uint64 id = 1;
 }
 
+// リモートオブジェクトのプロパティ値。スカラ/enum は直、struct/array は JSON フォールバック。
+message PropertyValue {
+  oneof kind {
+    bool bool_value = 1;
+    int64 int_value = 2;
+    double double_value = 3;
+    string string_value = 4;
+    int64 enum_value = 5;
+    string json = 6; // StructValue/ArrayValue 用(PropertyValueJson)
+  }
+}
+
+// instance_id は符号付き(ツール生成=正 / ランタイム生成=負)。
+message SetPropertyRequest {
+  int64 instance_id = 1;
+  string property = 2;
+  PropertyValue value = 3;
+}
+
+message SetPropertyResponse {
+}
+
 // =========================================================
 // Runtime -> Editor
 // ランタイムがエディタへ通知する（選択変更など）。
 // =========================================================
 service EditorNotifications {
   rpc SelectedItems (SelectedItemsRequest) returns (SelectedItemsResponse);
+  // ランタイム発のプロパティ変更通知(runtime -> editor)。
+  rpc PropertyChanged (PropertyChangedRequest) returns (PropertyChangedResponse);
+  // ランタイム発のインスタンス生成/破棄通知(runtime -> editor)。
+  rpc InstanceCreated (InstanceCreatedRequest) returns (InstanceAck);
+  rpc InstanceDestroyed (InstanceDestroyedRequest) returns (InstanceAck);
+}
+
+message InstanceCreatedRequest {
+  int64 instance_id = 1;
+  string type_name = 2;
+  map<string, PropertyValue> values = 3;
+}
+
+message InstanceDestroyedRequest {
+  int64 instance_id = 1;
 }
 
 message SelectedItemsRequest {
@@ -33,4 +89,13 @@ message SelectedItemsRequest {
 }
 
 message SelectedItemsResponse {
+}
+
+message PropertyChangedRequest {
+  int64 instance_id = 1;
+  string property = 2;
+  PropertyValue value = 3;
+}
+
+message PropertyChangedResponse {
 }

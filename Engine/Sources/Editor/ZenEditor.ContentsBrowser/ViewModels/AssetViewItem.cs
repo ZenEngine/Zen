@@ -1,44 +1,50 @@
 using System;
 using CommunityToolkit.Mvvm.ComponentModel;
-using ZenEditor.ContentsBrowser.Models;
+using ZenEditor.Core.Assets;
 
 namespace ZenEditor.ContentsBrowser.ViewModels
 {
+    /// <summary>グリッド1セル。<see cref="ContentItem"/> を包み、インライン編集状態を持つ。</summary>
     public partial class AssetViewItem : ObservableObject
     {
-        private readonly ContentBrowserItem _item;
-
-        // 確定後の表示名。実体（実フォルダ／DB）に合わせて補正済みの名前を入れる。
+        // 確定後の表示名(実体に合わせて補正済み)。
         private string? _displayNameOverride;
 
-        public AssetViewItem(ContentBrowserItem item)
+        public AssetViewItem(ContentItem item)
         {
-            _item = item;
+            Item = item;
         }
 
-        public string DisplayName => _displayNameOverride ?? _item.GetDisplayName();
+        public ContentItem Item { get; }
 
-        public bool IsFolder => _item.GetPrimaryInternalItem()?.IsFolder() ?? false;
+        /// <summary>まだ OS フォルダを作っていない「新規作成中」の仮アイテム(確定で実作成・取消で破棄)。</summary>
+        public bool IsPendingCreate { get; set; }
 
-        /// <summary>仮想アセットパス（例: "/Assets/Fonts"）。</summary>
-        public string VirtualPath => _item.GetPrimaryInternalItem()?.VirtualPath ?? string.Empty;
+        public string DisplayName => _displayNameOverride ?? Item.DisplayName;
 
-        /// <summary>当面はアイコン代わりの簡易グリフ（サムネイル未対応）。</summary>
-        public string Glyph => IsFolder ? "📁" : "📄";
+        public bool IsFolder => Item.IsFolder;
 
-        /// <summary>インライン編集（EditableTextBox）中かどうか。</summary>
+        /// <summary>仮想パス(実フォルダ/アセット)または仮想ノードのキー。</summary>
+        public string VirtualPath => Item.Path;
+
+        /// <summary>当面はアイコン代わりの簡易グリフ(サムネイル未対応)。お気に入りは ⭐。</summary>
+        public string Glyph => Item.Kind switch
+        {
+            ContentItemKind.VirtualFolder => "⭐",
+            ContentItemKind.Folder => "📁",
+            _ => "📄",
+        };
+
         [ObservableProperty]
-        private bool _isEditing;
+        public partial bool IsEditing { get; set; }
 
-        /// <summary>編集用バッファ。確定するまで DisplayName には反映しない。</summary>
         [ObservableProperty]
-        private string _editingName = string.Empty;
+        public partial string EditingName { get; set; } = string.Empty;
 
-        /// <summary>編集中テキストが無効（使用不可文字・重複・空）なとき true。赤枠表示に使う。</summary>
         [ObservableProperty]
-        private bool _hasError;
+        public partial bool HasError { get; set; }
 
-        /// <summary>編集中テキストの妥当性判定（VM が設定）。true=有効。</summary>
+        /// <summary>編集中テキストの妥当性判定(VM が設定)。true=有効。</summary>
         public Func<string, bool>? Validator { get; set; }
 
         partial void OnEditingNameChanged(string value)
@@ -46,7 +52,6 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             HasError = Validator != null && !Validator(value);
         }
 
-        /// <summary>編集を開始する（現在の表示名をバッファに入れて TextBox を出す）。</summary>
         public void BeginRename()
         {
             EditingName = DisplayName;
@@ -54,7 +59,6 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             IsEditing = true;
         }
 
-        /// <summary>補正済みの最終名を表示へ反映して編集を終える。</summary>
         public void ApplyName(string finalName)
         {
             _displayNameOverride = finalName;
@@ -62,7 +66,6 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             EndEditing();
         }
 
-        /// <summary>表示名を変えずに編集状態だけ終える。</summary>
         public void EndEditing()
         {
             IsEditing = false;

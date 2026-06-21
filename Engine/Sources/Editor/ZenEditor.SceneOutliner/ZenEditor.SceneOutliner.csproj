@@ -1,18 +1,19 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="11.3.0" />
-    <PackageReference Include="Avalonia.Controls.TreeDataGrid" Version="11.0.10" />
-    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
   </ItemGroup>
 
   <ItemGroup>
+    <!-- TreeDataGrid は NuGet(11.3+ は商用ライセンス必須)でなく、ローカルの MIT 版 11.1.0 ソースを参照。 -->
+    <ProjectReference Include="..\Avalonia.Controls.TreeDataGrid\src\Avalonia.Controls.TreeDataGrid\Avalonia.Controls.TreeDataGrid.csproj" />
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
     <ProjectReference Include="..\ZenEditor.Extensibility\ZenEditor.Extensibility.csproj" />
     <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />

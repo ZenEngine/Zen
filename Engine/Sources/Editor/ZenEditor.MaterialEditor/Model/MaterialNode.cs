@@ -1,23 +1,32 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.MaterialEditor.Compiler;
 
 namespace ZenEditor.MaterialEditor.Model
 {
     /// <summary>
-    /// マテリアル式ノードの基底(純モデル・UI 非依存)。入出力ピンと、出力式を HLSL へ吐く <see cref="Emit"/> を持つ。
+    /// マテリアル式ノードの基底(observable な編集モデル・UI 非依存)。入出力ピンと、型付き IR へ落とす
+    /// <see cref="Lower"/> を持つ。編集対象プロパティは <see cref="ObservableObject"/> 由来の通知を出すので、
+    /// 詳細パネル・キャンバスの両ビューが同一モデルを単一の真実として観測できる(VM のミラー不要)。
     /// 編集座標(<see cref="EditorX"/>/<see cref="EditorY"/>)はレイアウトとして保存対象。
     /// </summary>
-    public abstract class MaterialNode
+    public abstract class MaterialNode : ObservableObject
     {
         private readonly List<NodePin> _inputs = new();
         private readonly List<NodePin> _outputs = new();
 
+        // 詳細パネルの編集対象は public 読み書きプロパティ(opt-out)。識別子と編集座標は除外する。
+        [Browsable(false)]
         public string Id { get; init; } = Guid.NewGuid().ToString("N");
 
         public abstract string Title { get; }
 
+        [Browsable(false)]
         public double EditorX { get; set; }
+
+        [Browsable(false)]
         public double EditorY { get; set; }
 
         public IReadOnlyList<NodePin> Inputs => _inputs;

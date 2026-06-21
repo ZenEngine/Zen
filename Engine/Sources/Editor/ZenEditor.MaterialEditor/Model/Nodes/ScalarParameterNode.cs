@@ -1,5 +1,5 @@
+using System.ComponentModel;
 using ZenEditor.MaterialEditor.Compiler;
-using ZenEditor.Reflection.Config;
 
 namespace ZenEditor.MaterialEditor.Model.Nodes
 {
@@ -15,11 +15,13 @@ namespace ZenEditor.MaterialEditor.Model.Nodes
         public override string Title => "Scalar Parameter";
 
         /// <summary>パラメータ名(コンパイラが有効な Slang 識別子へ正規化する)。</summary>
-        [Config(DisplayName = "Name", Category = "Parameter")]
+        [DisplayName("Name")]
+        [Category("Parameter")]
         public string ParameterName { get; set; } = "Param";
 
         /// <summary>既定値(データ側=パラメータバッファへ書く初期値。ソースには出ない)。</summary>
-        [Config(DisplayName = "Default Value", Category = "Parameter")]
+        [DisplayName("Default Value")]
+        [Category("Parameter")]
         public float Value { get; set; }
 
         public override MaterialExpr Lower(IMaterialLowering lowering) =>

@@ -20,11 +20,11 @@ namespace ZenEditor.App.ViewModels
         private readonly IUndoService _undo;
 
         [ObservableProperty]
-        private IDock? _layout;
+        public partial IDock? Layout { get; set; }
 
         /// <summary>ランタイム接続状態(シェルフ表示用)。</summary>
         [ObservableProperty]
-        private bool _isRuntimeConnected;
+        public partial bool IsRuntimeConnected { get; set; }
 
         public string RuntimeStatusText => IsRuntimeConnected ? "Runtime: Connected" : "Runtime: Stopped";
 

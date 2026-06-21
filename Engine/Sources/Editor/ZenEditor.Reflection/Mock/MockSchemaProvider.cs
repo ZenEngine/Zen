@@ -133,7 +133,7 @@ namespace ZenEditor.Reflection.Mock
                             Name = "Intensity", Category = "Light", Type = ZnTypeRef.Float,
                             Meta = new Dictionary<string, string> { ["ClampMin"] = "0", ["UIMax"] = "20" },
                         },
-                        new Property { Name = "LightColor", DisplayName = "Light Color", Category = "Light", Type = ZnTypeRef.Struct("Color") },
+                        new Property { Name = "LightColor", DisplayName = "Light Color", Category = "Light", Type = ZnTypeRef.Struct("LinearColor") },
                         new Property { Name = "bCastShadows", DisplayName = "Cast Shadows", Category = "Light", Type = ZnTypeRef.Bool },
                         new Property
                         {

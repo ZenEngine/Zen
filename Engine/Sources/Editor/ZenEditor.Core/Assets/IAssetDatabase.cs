@@ -15,6 +15,9 @@ namespace ZenEditor.Core.Assets
         /// <summary>指定した仮想フォルダパス直下のファイル仮想パスを列挙する。</summary>
         IEnumerable<string> EnumerateFiles(string path);
 
+        /// <summary>scope 配下を名前部分一致で検索し、ヒットした仮想パスを返す(フォルダ・ファイル両方)。</summary>
+        IEnumerable<string> Search(string query, string scopePath = "/");
+
         /// <summary>仮想フォルダが索引に存在するか。</summary>
         bool FolderExists(string virtualPath);
 

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
 using Avalonia.Threading;
@@ -9,8 +10,9 @@ using ZenEditor.Reflection.Config;
 namespace ZenEditor.App.Views
 {
     /// <summary>
-    /// 設定編集ウィンドウ。<see cref="ConfigEditSession"/> の StructValue を既存の Details(PropertyGrid)で
-    /// 編集し、閉じるときに <see cref="ConfigEditSession.Save"/> で UserEditor.toml へ書き戻す。
+    /// 設定編集ウィンドウ。<see cref="ConfigEditSession"/> の対象を Details(PropertyGrid)で write-through
+    /// 編集する。observable なら編集が即 INPC を発火するので、変更を **コアレスして1回**だけ保存する
+    /// (一括編集でも保存は tick あたり1回=通知地獄を避ける)。閉じる時に最終フラッシュ。
     /// </summary>
     public partial class SettingsWindow : Window
     {
@@ -40,9 +42,9 @@ namespace ZenEditor.App.Views
                 return;
             }
 
-            // 空の選択サービスを渡してデモ表示パスを避け、設定ドキュメントを直接流す。
+            // 空の選択サービスを渡してデモ表示パスを避け、設定インスタンスを write-through 編集する。
             var vm = new DetailPanelViewModel(undo, session.Schema.Registry, new SelectionService());
-            vm.SetObject(session.Schema.Root, session.Values);
+            vm.SetObject(session.Schema.Root, session.Target);
 
             var window = new SettingsWindow
             {
@@ -55,9 +57,29 @@ namespace ZenEditor.App.Views
             window.FindControl<ContentControl>("DetailHost")!.Content =
                 new ZenEditor.DetailPanel.Views.DetailPanel { DataContext = vm };
 
+            // 変更をコアレスして保存(observable な設定のみ。複数発火を tick で1回に畳む)。
+            bool savePending = false;
+            void OnSettingChanged(object? _, PropertyChangedEventArgs __)
+            {
+                if (savePending)
+                {
+                    return;
+                }
+                savePending = true;
+                Dispatcher.UIThread.Post(() => { savePending = false; session.Save(); }, DispatcherPriority.Background);
+            }
+            if (session.Instance is INotifyPropertyChanged inpc)
+            {
+                inpc.PropertyChanged += OnSettingChanged;
+            }
+
             window.Closed += (_, _) =>
             {
-                session.Save();
+                if (session.Instance is INotifyPropertyChanged i)
+                {
+                    i.PropertyChanged -= OnSettingChanged;
+                }
+                session.Save(); // 最終フラッシュ
                 if (ReferenceEquals(_instance, window))
                 {
                     _instance = null;

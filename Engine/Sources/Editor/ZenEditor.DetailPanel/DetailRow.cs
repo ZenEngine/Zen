@@ -45,11 +45,11 @@ namespace ZenEditor.DetailPanel
         public List<DetailRow> Children { get; } = new();
 
         [ObservableProperty]
-        private bool _isExpanded;
+        public partial bool IsExpanded { get; set; }
 
         /// <summary>値が既定と異なる(Reset を出すかの判定)。handle.Changed で更新される。</summary>
         [ObservableProperty]
-        private bool _isModified;
+        public partial bool IsModified { get; set; }
 
         // 行アクション(配列ヘッダ=Add/Clear / 配列要素=Remove / プロパティ=Reset)。
         public Action? AddAction { get; set; }
@@ -79,7 +79,7 @@ namespace ZenEditor.DetailPanel
 
         /// <summary>D&D 中の挿入ライン位置(この行の上 or 下)。</summary>
         [ObservableProperty]
-        private DropPos _dropIndicator;
+        public partial DropPos DropIndicator { get; set; }
 
         public bool IsDropAbove => DropIndicator == DropPos.Above;
         public bool IsDropBelow => DropIndicator == DropPos.Below;
@@ -104,9 +104,9 @@ namespace ZenEditor.DetailPanel
 
         // 名前列 / 値列の幅(VM から全行へミラーされ、スプリッタで一括変更される)。
         [ObservableProperty]
-        private GridLength _nameWidth = new(4, GridUnitType.Star);
+        public partial GridLength NameWidth { get; set; } = new(4, GridUnitType.Star);
 
         [ObservableProperty]
-        private GridLength _valueWidth = new(6, GridUnitType.Star);
+        public partial GridLength ValueWidth { get; set; } = new(6, GridUnitType.Star);
     }
 }

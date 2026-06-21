@@ -1,16 +1,17 @@
+using System.ComponentModel;
 using ZenEditor.MaterialEditor.Compiler;
-using ZenEditor.Reflection.Config;
 
 namespace ZenEditor.MaterialEditor.Model.Nodes
 {
-    /// <summary>定数スカラ。出力のみ。<see cref="Value"/> は DetailPanel で編集する([Config])。</summary>
+    /// <summary>定数スカラ。出力のみ。<see cref="Value"/> は DetailPanel で編集する。</summary>
     public sealed class ConstantNode : MaterialNode
     {
         public ConstantNode() => AddOutput("Out", MaterialValueType.Float1);
 
         public override string Title => "Constant";
 
-        [Config(DisplayName = "Value", Category = "Constant")]
+        [DisplayName("Value")]
+        [Category("Constant")]
         public float Value { get; set; }
 
         public override MaterialExpr Lower(IMaterialLowering lowering) =>

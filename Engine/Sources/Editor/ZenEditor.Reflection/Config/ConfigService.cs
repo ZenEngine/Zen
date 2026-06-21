@@ -6,8 +6,12 @@ using Tomlyn.Model;
 
 namespace ZenEditor.Reflection.Config
 {
-    /// <summary>PropertyGrid 編集用セッション。<see cref="Values"/> を編集後 <see cref="Save"/> で永続化する。</summary>
-    public sealed record ConfigEditSession(ConfigSchema Schema, StructValue Values, Action Save);
+    /// <summary>
+    /// PropertyGrid 編集用セッション。<see cref="Target"/> 経由でモデル(<see cref="Instance"/>)を直接
+    /// write-through 編集し(snapshot 無し)、<see cref="Save"/> で永続化する。Instance が observable なら
+    /// 編集は即 INPC を発火する(live-apply の前提)。
+    /// </summary>
+    public sealed record ConfigEditSession(ConfigSchema Schema, object Instance, IPropertyTarget Target, Action Save);
 
     public interface IConfigService
     {
@@ -19,6 +23,9 @@ namespace ZenEditor.Reflection.Config
 
         /// <summary>PropertyGrid 表示・編集・保存をまとめたセッションを開く。</summary>
         ConfigEditSession Open<T>() where T : new();
+
+        /// <summary>型指定でセッションを開く(Preferences の発見経路用)。</summary>
+        ConfigEditSession Open(Type type);
     }
 
     /// <summary>
@@ -37,12 +44,25 @@ namespace ZenEditor.Reflection.Config
             _baseLayerFiles = baseLayerFiles ?? Array.Empty<string>();
         }
 
-        public T Load<T>() where T : new()
-        {
-            var instance = new T();
-            string section = SectionOf(typeof(T));
+        public T Load<T>() where T : new() => (T)LoadObject(typeof(T));
 
-            // 下位層 → User の順で上書き(後勝ち)。
+        public void Save<T>(T instance) where T : new() => SaveObject(instance!);
+
+        public ConfigEditSession Open<T>() where T : new() => Open(typeof(T));
+
+        public ConfigEditSession Open(Type type)
+        {
+            object instance = LoadObject(type);
+            ConfigSchema schema = ConfigReflector.BuildSchema(type);
+            // 詳細パネルは NativeTarget でインスタンスを直接編集(write-through)。Save は永続化のみ。
+            return new ConfigEditSession(schema, instance, new NativeTarget(instance), () => SaveObject(instance));
+        }
+
+        // 既定インスタンス + 各層(下→User)の上書きで実効値を組む。
+        private object LoadObject(Type type)
+        {
+            object instance = Activator.CreateInstance(type)!;
+            string section = SectionOf(type);
             foreach (string layer in _baseLayerFiles)
             {
                 ApplyLayer(layer, section, instance);
@@ -51,14 +71,15 @@ namespace ZenEditor.Reflection.Config
             return instance;
         }
 
-        public void Save<T>(T instance) where T : new()
+        // 既定との差分だけを User 層へスパースに書き戻す(全リセットなら節ごと消える)。
+        private void SaveObject(object instance)
         {
-            string section = SectionOf(typeof(T));
+            Type type = instance.GetType();
+            string section = SectionOf(type);
             TomlTable root = ReadTable(_userFilePath);
 
-            // 既存の節を一旦消し、既定との差分だけを書き直す(全リセットなら節ごと消える)。
             RemoveSection(root, section);
-            TomlConfig.WriteSection(root, section, instance!, new T());
+            TomlConfig.WriteSection(root, section, instance, Activator.CreateInstance(type)!);
 
             string? dir = Path.GetDirectoryName(_userFilePath);
             if (!string.IsNullOrEmpty(dir))
@@ -68,23 +89,13 @@ namespace ZenEditor.Reflection.Config
             File.WriteAllText(_userFilePath, Toml.FromModel(root));
         }
 
-        public ConfigEditSession Open<T>() where T : new()
-        {
-            T instance = Load<T>();
-            ConfigSchema schema = ConfigReflector.BuildSchema(typeof(T));
-            StructValue values = ConfigReflector.ReadValues(instance);
-            return new ConfigEditSession(schema, values, () =>
-            {
-                ConfigReflector.WriteValues(instance, values);
-                Save(instance);
-            });
-        }
+        /// <summary>セクション名はクラス名をそのまま使う。</summary>
+        public static string SectionOf(Type type) => type.Name;
 
-        public static string SectionOf(Type type)
-        {
-            var attr = (ConfigSectionAttribute?)Attribute.GetCustomAttribute(type, typeof(ConfigSectionAttribute));
-            return attr?.Path ?? type.Name;
-        }
+        /// <summary>設定クラスの保存先ファイル種別([SettingsFile]。未指定は PerUser)。</summary>
+        public static SettingsFileType SettingsFileTypeOf(Type type) =>
+            ((SettingsFileAttribute?)Attribute.GetCustomAttribute(type, typeof(SettingsFileAttribute)))?.Type
+            ?? SettingsFileType.PerUser;
 
         private static void ApplyLayer(string file, string section, object instance)
         {

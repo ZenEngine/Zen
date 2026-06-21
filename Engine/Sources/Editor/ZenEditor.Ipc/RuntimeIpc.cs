@@ -85,6 +85,36 @@ namespace ZenEditor.Ipc
             }
         }
 
+        /// <summary>エディタ→ランタイム: リモートオブジェクトのプロパティ書き込み(ベストエフォート)。</summary>
+        public async Task SetPropertyAsync(long handle, string property, PropertyValue value)
+        {
+            try
+            {
+                await Client.SetPropertyAsync(new SetPropertyRequest
+                {
+                    InstanceId = handle,
+                    Property = property,
+                    Value = value,
+                });
+            }
+            catch
+            {
+                // ランタイム未接続でも握りつぶす。
+            }
+        }
+
+        /// <summary>エディタ→ランタイム: インスタンス生成要求(ベストエフォート)。</summary>
+        public async Task CreateInstanceAsync(CreateInstanceRequest request)
+        {
+            try { await Client.CreateInstanceAsync(request); } catch { }
+        }
+
+        /// <summary>エディタ→ランタイム: インスタンス破棄要求(ベストエフォート)。</summary>
+        public async Task DestroyInstanceAsync(long handle)
+        {
+            try { await Client.DestroyInstanceAsync(new DestroyInstanceRequest { InstanceId = handle }); } catch { }
+        }
+
         public async ValueTask DisposeAsync()
         {
             _channel?.Dispose();

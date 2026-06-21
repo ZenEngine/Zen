@@ -14,6 +14,7 @@ using ZenEditor.App.Views;
 using ZenEditor.App.Config;
 using ZenEditor.ContentsBrowser.ViewModels;
 using ZenEditor.Core;
+using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.Extensibility;
@@ -85,8 +86,13 @@ namespace ZenEditor.App.Plugins
                 {
                     if (ctx.Services.GetService<IConfigService>() is { } config)
                     {
-                        Window? owner = (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
-                        SettingsWindow.Open(owner, config.Open<EditorGeneralConfig>(), ctx.Services.GetService<IUndoService>());
+                        // 表示対象は ISettingsUIProvider 実装クラスのみ([SettingsFile] の保存とは独立)。
+                        Type? page = SettingsCatalog.Discover(typeof(CoreEditorPlugin).Assembly).FirstOrDefault();
+                        if (page != null)
+                        {
+                            Window? owner = (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
+                            SettingsWindow.Open(owner, config.Open(page), ctx.Services.GetService<IUndoService>());
+                        }
                     }
                 },
             });
@@ -160,6 +166,25 @@ namespace ZenEditor.App.Plugins
                 Id = "ContentBrowser.ShowInExplorer", Title = "Show in Explorer", Category = "Content Browser",
                 CanExecute = ctx => ctx.Selection.Any(o => GetVirtualPath(o) != null),
                 Execute = ShowInExplorer,
+            });
+            commands.Register(new CommandDescriptor
+            {
+                Id = "ContentBrowser.ToggleFavorite", Title = "Toggle Favorite", Category = "Content Browser",
+                CanExecute = ctx => ctx.Selection.Any(o => GetVirtualPath(o) != null),
+                Execute = ctx =>
+                {
+                    if (ctx.Services.GetService<FavoritesStore>() is not { } store)
+                    {
+                        return;
+                    }
+                    foreach (object selected in ctx.Selection)
+                    {
+                        if (GetVirtualPath(selected) is { } vp)
+                        {
+                            store.Toggle(vp);
+                        }
+                    }
+                },
             });
 
             // ============================================================
@@ -244,6 +269,8 @@ namespace ZenEditor.App.Plugins
             menus.Menu(MenuIds.ContentBrowserContextMenu)
                 .Section("Create")
                     .Add("ContentBrowser.NewFolder")
+                .Section("Favorite")
+                    .Add("ContentBrowser.ToggleFavorite")
                 .Section("Navigate")
                     .Add("ContentBrowser.ShowInExplorer");
 
@@ -255,7 +282,7 @@ namespace ZenEditor.App.Plugins
         private static string? GetVirtualPath(object o) => o switch
         {
             AssetViewItem a => a.VirtualPath,
-            TreeItem t => t.Item.GetPrimaryInternalItem()?.VirtualPath,
+            TreeItem t => t.Path,
             _ => null,
         };
 

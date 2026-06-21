@@ -1,9 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using System;
-using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using ZenEditor.ContentsBrowser.Services;
 
 namespace ZenEditor.ContentsBrowser.ViewModels
 {
@@ -11,24 +9,22 @@ namespace ZenEditor.ContentsBrowser.ViewModels
     {
         private const string RootPath = "/";
 
-        private readonly ContentBrowserDataService _contentBrowserDataService;
-
         private readonly NavigationHistory _history = new(RootPath);
 
         [ObservableProperty]
-        private string _searchText = string.Empty;
+        public partial string SearchText { get; set; } = string.Empty;
 
         /// <summary>現在表示中のフォルダ仮想パス。</summary>
         [ObservableProperty]
-        private string _currentPath = RootPath;
+        public partial string CurrentPath { get; set; } = RootPath;
 
         [ObservableProperty]
         [NotifyCanExecuteChangedFor(nameof(GoBackCommand))]
-        private bool _canGoBack;
+        public partial bool CanGoBack { get; set; }
 
         [ObservableProperty]
         [NotifyCanExecuteChangedFor(nameof(GoForwardCommand))]
-        private bool _canGoForward;
+        public partial bool CanGoForward { get; set; }
 
         /// <summary>パンくず(クリック可能な階層リンク)。</summary>
         public ObservableCollection<BreadcrumbSegment> Breadcrumbs { get; } = new();
@@ -37,11 +33,9 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         public AssetViewModel AssetViewModel { get; }
 
         public ContentBrowserViewModel(
-            ContentBrowserDataService contentBrowserDataService,
             DirectoryTreeViewModel directoryTreeViewModel,
             AssetViewModel assetViewModel)
         {
-            _contentBrowserDataService = contentBrowserDataService;
             DirectoryTree = directoryTreeViewModel;
             AssetViewModel = assetViewModel;
 
@@ -147,10 +141,9 @@ namespace ZenEditor.ContentsBrowser.ViewModels
 
         private void AssetViewModel_CreateNewFolder() => CreateNewFolder();
 
-        /// <summary>フォルダ作成・リネームで構成が変わったら左ツリーを再構築して現在位置を選び直す。</summary>
+        /// <summary>フォルダ作成・リネームで構成が変わったとき。ツリーは source 変更で自動追従済みなので位置を選び直すだけ。</summary>
         private void OnFolderStructureChanged()
         {
-            DirectoryTree.RefreshPathTree();
             DirectoryTree.SelectPath(CurrentPath);
         }
 

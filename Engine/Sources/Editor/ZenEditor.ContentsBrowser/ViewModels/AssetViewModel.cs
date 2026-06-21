@@ -1,15 +1,13 @@
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.Linq;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Threading;
-using ZenEditor.ContentsBrowser.Models;
-using ZenEditor.ContentsBrowser.Services;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Extensibility;
@@ -18,13 +16,15 @@ namespace ZenEditor.ContentsBrowser.ViewModels
 {
     public delegate void CreateFolderHandler();
 
+    /// <summary>
+    /// 右側のアセットグリッド。<see cref="ContentSourceRegistry"/> を読みの単一の真実にし、変異(作成/リネーム/
+    /// インポート)は <see cref="IAssetDatabase"/>、お気に入りは <see cref="FavoritesStore"/> へ。検索は索引の高速走査。
+    /// </summary>
     public sealed partial class AssetViewModel : ObservableObject, IDisposable, IMenuContextProvider
     {
-        /// <summary>現在のフォルダで表示中のアイテム（検索フィルタ適用後）。</summary>
         public ObservableCollection<AssetViewItem> FilteredAssetItems { get; } = new();
-
-        /// <summary>現在のフォルダ直下の全アイテム（検索していないときに表示）。</summary>
         private readonly List<AssetViewItem> _sourceItems = new();
+        public ObservableCollection<AssetViewItem> SelectedItems { get; } = new();
 
         private string _filterText = string.Empty;
         private string _currentFolder = "/";
@@ -33,58 +33,63 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         private const int SearchDebounceMs = 250;
         private const int SearchBatchSize = 64;
 
-        /// <summary>選択中のアイテム。</summary>
-        public ObservableCollection<AssetViewItem> SelectedItems { get; } = new();
-
         private readonly IAssetTypeRegistry _assetTypeRegistry;
         private readonly IAssetDatabase _assetDatabase;
         private readonly IAssetImportService _importService;
-        private readonly ContentBrowserDataService _contentBrowserDataService;
+        private readonly ContentSourceRegistry _sources;
         private readonly IAssetEditorService _assetEditorService;
+        private readonly FavoritesStore _favorites;
 
         internal event CreateFolderHandler CreateFolderHandler = delegate { };
-
-        /// <summary>フォルダがダブルクリックで開かれたとき（その仮想パス）。ツリー同期に使う。</summary>
         public event Action<string> FolderNavigated = delegate { };
-
-        /// <summary>フォルダ構成（作成・リネーム）が変わったとき。左ツリーの再構築に使う。</summary>
         internal event Action FolderStructureChanged = delegate { };
 
         [ObservableProperty]
-        private string _statusText = string.Empty;
+        public partial string StatusText { get; set; } = string.Empty;
 
         public AssetViewModel(
             IAssetTypeRegistry assetTypeRegistry,
             IAssetDatabase assetDatabase,
             IAssetImportService importService,
-            ContentBrowserDataService contentBrowserDataService,
-            IAssetEditorService assetEditorService)
+            ContentSourceRegistry sources,
+            IAssetEditorService assetEditorService,
+            FavoritesStore favorites)
         {
             _assetTypeRegistry = assetTypeRegistry;
             _assetDatabase = assetDatabase;
             _importService = importService;
-            _contentBrowserDataService = contentBrowserDataService;
+            _sources = sources;
             _assetEditorService = assetEditorService;
+            _favorites = favorites;
 
-            _contentBrowserDataService.ItemDataUpdated += HandleItemDataUpdated;
-            // 選択が変わったらステータスの選択数を更新する。
             SelectedItems.CollectionChanged += (_, _) => StatusText = GetAssetCountText();
-            _statusText = GetAssetCountText();
+            // スキャン完了 / 監視増分・削除 / お気に入り変更で、現在フォルダの一覧を取り直す。
+            _sources.Changed += OnSourcesChanged;
+            StatusText = GetAssetCountText();
         }
 
-        /// <summary>
-        /// アイテムがダブルクリック等で「実行」されたときの処理。
-        /// フォルダなら下の階層へ移動、アセットなら型に応じた編集ウィンドウを開く。
-        /// </summary>
+        // 検索中・編集中でなければ現在地を取り直す(選択はパスで復元)。
+        private void OnSourcesChanged()
+        {
+            if (!string.IsNullOrWhiteSpace(_filterText) || _sourceItems.Any(i => i.IsEditing))
+            {
+                return;
+            }
+            var selectedPaths = SelectedItems.Select(i => i.VirtualPath).ToHashSet(StringComparer.Ordinal);
+            RefreshSourceItems(_currentFolder);
+            foreach (AssetViewItem item in _sourceItems.Where(i => selectedPaths.Contains(i.VirtualPath)))
+            {
+                SelectedItems.Add(item);
+            }
+        }
+
         public void ActivateItem(AssetViewItem item)
         {
             if (item.IsFolder)
             {
-                // 実際のグリッド更新は ContentBrowserViewModel.NavigateTo が行う（履歴管理のため）。
                 FolderNavigated.Invoke(item.VirtualPath);
                 return;
             }
-
             AssetPathHelper.TryGetAssetPathToFilePath(item.VirtualPath, out string realPath);
             _assetEditorService.OpenAsset(new AssetEditorRequest
             {
@@ -95,41 +100,38 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         }
 
         [RelayCommand]
-        private void CreateFolder()
-        {
-            CreateFolderHandler.Invoke();
-        }
+        private void CreateFolder() => CreateFolderHandler.Invoke();
 
-        /// <summary>
-        /// 現在フォルダ配下に新しいフォルダを作る。名前はユニーク化した既定名（"New Folder"）で実作成し、
-        /// 直後にインライン編集状態にして選択する。
-        /// </summary>
         public void BeginCreateFolder()
         {
             string parent = _currentFolder;
-            string name = GenerateUniqueFolderName(parent, "New Folder", excludeName: null);
-
-            if (!_contentBrowserDataService.CreateFolder(parent, name, out string newPath))
+            if (_sources.IsVirtual(parent))
             {
-                // 仮想ルート直下などコンテンツルートに乗らない場所では作成できない。
                 StatusText = "Cannot create a folder here.";
                 return;
             }
 
-            RefreshSourceItems(parent);
-
-            AssetViewItem? created = _sourceItems.FirstOrDefault(i => i.VirtualPath == newPath);
-            if (created != null)
+            // 実フォルダはまだ作らない。名前確定(Enter)時に作成する仮アイテムを置いてインライン編集する。
+            string name = GenerateUniqueFolderName(parent, "New Folder", excludeName: null);
+            var pending = new AssetViewItem(new ContentItem(name, Combine(parent, name), ContentItemKind.Folder))
             {
-                SelectedItems.Clear();
-                SelectedItems.Add(created);
-                BeginRename(created);
-            }
-
-            FolderStructureChanged.Invoke();
+                IsPendingCreate = true,
+            };
+            _sourceItems.Add(pending);
+            FilteredAssetItems.Add(pending);
+            SelectedItems.Clear();
+            SelectedItems.Add(pending);
+            BeginRename(pending);
         }
 
-        /// <summary>指定アイテムのインライン編集を開始する（検証関数を仕込んでから）。</summary>
+        // 仮アイテム(未作成)を一覧から取り除く。OS フォルダは作らない。
+        private void RemovePending(AssetViewItem item)
+        {
+            _sourceItems.Remove(item);
+            FilteredAssetItems.Remove(item);
+            SelectedItems.Remove(item);
+        }
+
         public void BeginRename(AssetViewItem item)
         {
             string parent = GetParentPath(item.VirtualPath);
@@ -138,121 +140,148 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             item.BeginRename();
         }
 
-        /// <summary>
-        /// インライン編集が確定したとき（Enter / フォーカスアウト）に View から呼ばれる。
-        /// フォルダなら実フォルダ名へ反映し、左ツリーも更新する。使用不可文字・重複は自動補正し、
-        /// 表示名(仮想)も必ず実体と一致させる。非フォルダ（アセット）は表示のみ補正する。
-        /// </summary>
         public void OnRenameCommitted(AssetViewItem item)
         {
             if (!item.IsEditing)
             {
-                return; // 既に確定済み（二重発火を無視）。
+                return;
             }
-
             string typed = item.EditingName;
+
+            // 新規作成中の仮アイテム: ここで初めて OS フォルダを作る。
+            if (item.IsPendingCreate)
+            {
+                string parent = GetParentPath(item.VirtualPath);
+                string desired = SanitizeFolderName(typed);
+                if (string.IsNullOrEmpty(desired))
+                {
+                    desired = "New Folder";
+                }
+                string finalName = GenerateUniqueFolderName(parent, desired, excludeName: null);
+                item.IsPendingCreate = false;
+                item.EndEditing();
+                RemovePending(item);
+
+                if (_assetDatabase.TryCreateFolder(parent, finalName, out string newPath))
+                {
+                    RefreshSourceItems(_currentFolder);
+                    if (_sourceItems.FirstOrDefault(i => i.VirtualPath == newPath) is { } created)
+                    {
+                        SelectedItems.Clear();
+                        SelectedItems.Add(created);
+                    }
+                    FolderStructureChanged.Invoke();
+                }
+                else
+                {
+                    StatusText = "Cannot create a folder here.";
+                }
+                return;
+            }
 
             if (item.IsFolder)
             {
                 string oldPath = item.VirtualPath;
                 string parent = GetParentPath(oldPath);
                 string currentName = AssetPathHelper.GetShortName(oldPath);
-
                 string desired = SanitizeFolderName(typed);
                 if (string.IsNullOrEmpty(desired))
                 {
-                    desired = currentName; // 空なら現在名のまま。
+                    desired = currentName;
                 }
                 string finalName = GenerateUniqueFolderName(parent, desired, excludeName: currentName);
 
                 if (finalName != currentName &&
-                    _contentBrowserDataService.RenameFolder(oldPath, finalName, out string newPath))
+                    _assetDatabase.TryRenameFolder(oldPath, finalName, out string newPath))
                 {
                     item.EndEditing();
                     RefreshSourceItems(_currentFolder);
-                    AssetViewItem? renamed = _sourceItems.FirstOrDefault(i => i.VirtualPath == newPath);
-                    if (renamed != null)
+                    if (_sourceItems.FirstOrDefault(i => i.VirtualPath == newPath) is { } renamed)
                     {
                         SelectedItems.Clear();
                         SelectedItems.Add(renamed);
                     }
-                    // 左ツリー（フォルダ階層）も更新する。
                     FolderStructureChanged.Invoke();
                 }
                 else
                 {
-                    // 変更なし or リネーム失敗 → 現在名のまま（表示も実体と一致させる）。
                     item.ApplyName(currentName);
                 }
                 return;
             }
 
-            // 非フォルダ（アセット）の一般リネーム（実体は未変更・表示のみ補正）。
             string clean = SanitizeFolderName(typed);
             item.ApplyName(string.IsNullOrEmpty(clean) ? item.DisplayName : clean);
         }
 
-        /// <summary>編集がキャンセルされたとき。新規作成フォルダは既定名のまま残す。</summary>
         public void OnRenameCancelled(AssetViewItem item)
         {
             item.EndEditing();
+            // 新規作成を取り消したら仮アイテムごと破棄(OS フォルダは作らない)。
+            if (item.IsPendingCreate)
+            {
+                item.IsPendingCreate = false;
+                RemovePending(item);
+            }
         }
 
-        /// <summary>編集中テキストが有効か（使用不可文字を含まず・空でなく・同名フォルダが無い）。</summary>
+        // ===== お気に入り =====
+
+        public bool IsFavorite(string virtualPath) => _favorites.Contains(virtualPath);
+
+        public void ToggleFavorite(AssetViewItem item) => _favorites.Toggle(item.VirtualPath);
+
+        [RelayCommand]
+        private void ToggleFavoriteSelected()
+        {
+            foreach (AssetViewItem item in SelectedItems.ToList())
+            {
+                _favorites.Toggle(item.VirtualPath);
+            }
+        }
+
+        // ===== 名前検証 =====
+
         private bool IsValidNameInput(string parent, string currentName, string text)
         {
             if (string.IsNullOrWhiteSpace(text))
             {
                 return false;
             }
-
             char[] invalid = Path.GetInvalidFileNameChars();
-            foreach (char c in text)
-            {
-                if (Array.IndexOf(invalid, c) >= 0)
-                {
-                    return false;
-                }
-            }
-
-            string trimmed = text.Trim();
-            if (trimmed.Length == 0 || trimmed.EndsWith(".", StringComparison.Ordinal))
+            if (text.Any(c => Array.IndexOf(invalid, c) >= 0))
             {
                 return false;
             }
-
-            // 自分以外に同名フォルダがあれば無効。
+            string trimmed = text.Trim();
+            if (trimmed.Length == 0 || trimmed.EndsWith('.'))
+            {
+                return false;
+            }
             if (!string.Equals(trimmed, currentName, StringComparison.OrdinalIgnoreCase))
             {
-                foreach (ContentBrowserItemData data in _contentBrowserDataService.EnumerateItemsUnderPath(parent))
+                foreach (ContentItem f in _sources.GetFolders(parent))
                 {
-                    if (data.IsFolder() &&
-                        string.Equals(data.GetItemName(), trimmed, StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(f.DisplayName, trimmed, StringComparison.OrdinalIgnoreCase))
                     {
                         return false;
                     }
                 }
             }
-
             return true;
         }
 
-        /// <summary>parent 配下で baseName と重複しないフォルダ名を返す（"New Folder" → "New Folder 2" …）。</summary>
         private string GenerateUniqueFolderName(string parent, string baseName, string? excludeName)
         {
             var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (ContentBrowserItemData data in _contentBrowserDataService.EnumerateItemsUnderPath(parent))
+            foreach (ContentItem f in _sources.GetFolders(parent))
             {
-                if (data.IsFolder())
-                {
-                    existing.Add(data.GetItemName());
-                }
+                existing.Add(f.DisplayName);
             }
             if (excludeName != null)
             {
                 existing.Remove(excludeName);
             }
-
             if (!existing.Contains(baseName))
             {
                 return baseName;
@@ -273,6 +302,9 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             return i <= 0 ? "/" : virtualPath.Substring(0, i);
         }
 
+        private static string Combine(string parent, string name) =>
+            parent == "/" ? "/" + name : parent.TrimEnd('/') + "/" + name;
+
         private static string SanitizeFolderName(string name)
         {
             char[] invalid = Path.GetInvalidFileNameChars();
@@ -284,45 +316,37 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                     sb.Append(c);
                 }
             }
-            // Windows は末尾のドット・空白を嫌うため落とす。
             return sb.ToString().Trim().TrimEnd('.').Trim();
         }
+
+        // ===== 表示 =====
 
         public void RefreshSourceItems(string folderPath)
         {
             _currentFolder = folderPath;
             _sourceItems.Clear();
             SelectedItems.Clear();
-
-            foreach (ContentBrowserItemData item in _contentBrowserDataService.EnumerateItemsUnderPath(folderPath))
+            foreach (ContentItem item in _sources.GetItems(folderPath))
             {
                 _sourceItems.Add(new AssetViewItem(item));
             }
-
             UpdateView();
         }
 
-        /// <summary>検索フィルタ文字列を設定し、表示を更新する。</summary>
         public void SetFilter(string? text)
         {
             _filterText = text ?? string.Empty;
             UpdateView();
         }
 
-        /// <summary>
-        /// 検索が空なら現在フォルダ直下を表示。検索があれば、選択フォルダ「以下全階層」を
-        /// 再帰的にインクリメンタル検索する（デバウンス＋バックグラウンド＋キャンセル）。
-        /// </summary>
         private void UpdateView()
         {
-            // 進行中の検索があればキャンセル。
             _searchCts?.Cancel();
             _searchCts?.Dispose();
             _searchCts = null;
 
             if (string.IsNullOrWhiteSpace(_filterText))
             {
-                // 直下のみ表示。
                 FilteredAssetItems.Clear();
                 foreach (AssetViewItem item in _sourceItems)
                 {
@@ -332,38 +356,43 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                 return;
             }
 
-            var cts = new CancellationTokenSource();
-            _searchCts = cts;
-            _ = RunRecursiveSearchAsync(_currentFolder, _filterText, cts.Token);
-        }
-
-        private async Task RunRecursiveSearchAsync(string rootFolder, string query, CancellationToken token)
-        {
-            // デバウンス: 連続入力中は前回をキャンセルし、入力が落ち着いてから走らせる。
-            try
+            // 仮想ロケーション(お気に入り等)は手元の items を名前で絞るだけ。
+            if (_sources.IsVirtual(_currentFolder))
             {
-                await Task.Delay(SearchDebounceMs, token);
-            }
-            catch (OperationCanceledException)
-            {
+                FilteredAssetItems.Clear();
+                foreach (AssetViewItem item in _sourceItems.Where(
+                    i => i.DisplayName.Contains(_filterText, StringComparison.OrdinalIgnoreCase)))
+                {
+                    FilteredAssetItems.Add(item);
+                }
+                StatusText = GetAssetCountText();
                 return;
             }
+
+            var cts = new CancellationTokenSource();
+            _searchCts = cts;
+            _ = RunSearchAsync(_currentFolder, _filterText, cts.Token);
+        }
+
+        // 現在地以下を索引で高速検索(デバウンス + バックグラウンド + バッチ + キャンセル)。
+        private async Task RunSearchAsync(string scope, string query, CancellationToken token)
+        {
+            try { await Task.Delay(SearchDebounceMs, token); }
+            catch (OperationCanceledException) { return; }
 
             FilteredAssetItems.Clear();
             StatusText = "Searching…";
 
-            // 配下全階層をバックグラウンドで走査し、一致をバッチで UI に流す。
             await Task.Run(() =>
             {
                 var batch = new List<AssetViewItem>(SearchBatchSize);
-
                 void Flush()
                 {
                     if (batch.Count == 0)
                     {
                         return;
                     }
-                    var toAdd = batch.ToArray();
+                    AssetViewItem[] toAdd = batch.ToArray();
                     batch.Clear();
                     Dispatcher.UIThread.Post(() =>
                     {
@@ -379,22 +408,23 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                     });
                 }
 
-                foreach (ContentBrowserItemData data in _contentBrowserDataService.EnumerateAllItemsUnderPath(rootFolder))
+                foreach (string path in _assetDatabase.Search(query, scope))
                 {
                     if (token.IsCancellationRequested)
                     {
                         return;
                     }
-                    if (data.GetItemName().Contains(query, StringComparison.OrdinalIgnoreCase))
+                    bool isFolder = _assetDatabase.FolderExists(path);
+                    var ci = new ContentItem(
+                        AssetPathHelper.GetShortName(path), path,
+                        isFolder ? ContentItemKind.Folder : ContentItemKind.Asset,
+                        isFolder ? null : path);
+                    batch.Add(new AssetViewItem(ci));
+                    if (batch.Count >= SearchBatchSize)
                     {
-                        batch.Add(new AssetViewItem(data));
-                        if (batch.Count >= SearchBatchSize)
-                        {
-                            Flush();
-                        }
+                        Flush();
                     }
                 }
-
                 Flush();
             }, token);
 
@@ -404,36 +434,23 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             }
         }
 
-        // ===== エクスプローラからのドラッグ&ドロップ インポート =====
+        // ===== ドラッグ&ドロップ インポート =====
 
-        /// <summary>
-        /// これらのファイルをこの場所へインポートできるか。
-        /// 現在フォルダが実フォルダに対応し、かつ 1 つ以上に対応インポータがあれば可。
-        /// プラグインが登録したインポータも同じレジストリ経由でここに効く。
-        /// </summary>
         public bool CanImportFiles(IReadOnlyList<string> paths)
         {
             if (paths.Count == 0 ||
+                _sources.IsVirtual(_currentFolder) ||
                 !AssetPathHelper.TryGetAssetPathToFilePath(_currentFolder, out string real) ||
                 string.IsNullOrEmpty(real))
             {
                 return false;
             }
-            foreach (string path in paths)
-            {
-                if (_assetTypeRegistry.TryResolveImporter(path, out _))
-                {
-                    return true;
-                }
-            }
-            return false;
+            return paths.Any(p => _assetTypeRegistry.TryResolveImporter(p, out _));
         }
 
-        /// <summary>対応インポータを持つファイルを現在フォルダへ取り込む。取り込んだ件数を返す。</summary>
         public int ImportFiles(IReadOnlyList<string> paths)
         {
-            int imported = 0;
-            int skipped = 0;
+            int imported = 0, skipped = 0;
             foreach (string path in paths)
             {
                 if (!_assetTypeRegistry.TryResolveImporter(path, out _))
@@ -441,7 +458,6 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                     skipped++;
                     continue;
                 }
-                // 検証 + リインポート記録の生成(将来の永続化で使う)。可視成果はフォルダへの取り込み。
                 _importService.Import(path);
                 if (_assetDatabase.TryAddExternalFile(_currentFolder, path, out _))
                 {
@@ -452,7 +468,6 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                     skipped++;
                 }
             }
-
             if (imported > 0)
             {
                 RefreshSourceItems(_currentFolder);
@@ -461,13 +476,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             return imported;
         }
 
-        /// <summary>右クリックメニュー構築時に選択中アイテムを供給する。</summary>
         public IReadOnlyList<object> GetSelectedItems() => SelectedItems.Cast<object>().ToList();
-
-        public void HandleItemDataUpdated()
-        {
-            StatusText = GetAssetCountText();
-        }
 
         private string GetAssetCountText()
         {
@@ -477,10 +486,10 @@ namespace ZenEditor.ContentsBrowser.ViewModels
 
         public void Dispose()
         {
+            _sources.Changed -= OnSourcesChanged;
             _searchCts?.Cancel();
             _searchCts?.Dispose();
             _searchCts = null;
-            _contentBrowserDataService.ItemDataUpdated -= HandleItemDataUpdated;
         }
     }
 }

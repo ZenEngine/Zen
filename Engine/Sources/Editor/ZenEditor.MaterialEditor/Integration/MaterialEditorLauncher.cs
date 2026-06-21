@@ -1,5 +1,8 @@
 using Avalonia.Controls;
+using Microsoft.Extensions.DependencyInjection;
+using ZenEditor.Core.Services;
 using ZenEditor.MaterialEditor.Model;
+using ZenEditor.UI;
 using ZenEditor.MaterialEditor.Model.Nodes;
 using ZenEditor.MaterialEditor.ViewModels;
 using ZenEditor.MaterialEditor.Views;
@@ -28,7 +31,9 @@ namespace ZenEditor.MaterialEditor.Integration
                     : WindowStartupLocation.CenterScreen,
                 Content = new MaterialEditorView
                 {
-                    DataContext = new MaterialGraphViewModel(graph, new Compiler.SlangValidator()),
+                    DataContext = new MaterialGraphViewModel(
+                        graph, new Compiler.SlangValidator(),
+                        EditorUI.Services?.GetService<IUndoService>()),
                 },
             };
 

@@ -65,6 +65,23 @@ namespace ZenEditor.MaterialEditor.Compiler
         public MaterialExpr Right { get; }
     }
 
+    /// <summary>
+    /// 組み込み関数呼び出し(<c>normalize(x)</c> / <c>lerp(a,b,t)</c> 等)。
+    /// 結果型はノードが決める(単項=引数型 / dot=Float1 等)。
+    /// </summary>
+    public sealed class CallExpr : MaterialExpr
+    {
+        public CallExpr(string function, System.Collections.Generic.IReadOnlyList<MaterialExpr> args, MaterialValueType type)
+        {
+            Function = function;
+            Args = args;
+            Type = type;
+        }
+
+        public string Function { get; }
+        public System.Collections.Generic.IReadOnlyList<MaterialExpr> Args { get; }
+    }
+
     /// <summary>型変換/ブロードキャスト(スカラ → ベクタ等)。</summary>
     public sealed class ConvertExpr : MaterialExpr
     {

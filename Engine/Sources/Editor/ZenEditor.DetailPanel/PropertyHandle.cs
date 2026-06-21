@@ -6,36 +6,32 @@ using ZenEditor.Reflection;
 namespace ZenEditor.DetailPanel
 {
     /// <summary>
-    /// 1プロパティの編集ハンドル。複数選択に対応し、N 個の対象
-    /// (ドキュメント)へのアクセサを束ねる。<see cref="Set"/> はスナップショット(Clone)で
-    /// Undo を記録する(<see cref="IUndoService"/> 注入時)。純モデル(ZenEditor.Reflection)は
-    /// この型に依存しない。
+    /// 1プロパティの編集ハンドル。複数選択に対応し、N 個の対象スロット(<see cref="IValueSlot"/>)を束ねる。
+    /// 裏取り(C# リフレクション or スキーマ)はスロットが吸収するので、ここは値の読み書き・Undo・子展開だけを担う。
+    /// <see cref="Set"/> はスナップショット(Clone)で Undo を記録する(<see cref="IUndoService"/> 注入時)。
     /// </summary>
     public sealed class PropertyHandle
     {
-        private readonly Func<PropertyValue?>[] _gets;
-        private readonly Action<PropertyValue>[] _sets;
+        private readonly IValueSlot[] _slots;
         private readonly PropertyHandle? _parent;
         private readonly IUndoService? _undo;
         private readonly Action? _refresh;
 
         public PropertyHandle(
-            TypeRegistry registry, Property desc,
-            Func<PropertyValue?>[] gets, Action<PropertyValue>[] sets,
+            TypeRegistry registry, Property desc, IValueSlot[] slots,
             IUndoService? undo = null, Action? refresh = null, PropertyHandle? parent = null)
         {
             Registry = registry;
             Desc = desc;
-            _gets = gets;
-            _sets = sets;
+            _slots = slots;
             _undo = undo;
             _refresh = refresh;
             _parent = parent;
         }
 
         /// <summary>単一対象用の簡易コンストラクタ。</summary>
-        public PropertyHandle(TypeRegistry registry, Property desc, Func<PropertyValue?> get, Action<PropertyValue> set)
-            : this(registry, desc, new[] { get }, new[] { set })
+        public PropertyHandle(TypeRegistry registry, Property desc, IValueSlot slot)
+            : this(registry, desc, new[] { slot })
         {
         }
 
@@ -43,7 +39,7 @@ namespace ZenEditor.DetailPanel
         public Property Desc { get; }
 
         /// <summary>束ねている対象の数(複数選択数)。</summary>
-        public int TargetCount => _gets.Length;
+        public int TargetCount => _slots.Length;
 
         /// <summary>編集ジェスチャを束ねるための Undo サービス(注入されていれば)。</summary>
         public IUndoService? Undo => _undo;
@@ -53,19 +49,19 @@ namespace ZenEditor.DetailPanel
 
         public bool ReadOnly => Desc.HasFlag(PropertyFlags.ReadOnly) || Desc.HasFlag(PropertyFlags.EditConst);
 
-        public PropertyValue? Get() => _gets.Length > 0 ? _gets[0]() : null;
+        public PropertyValue? Get() => _slots.Length > 0 ? _slots[0].Get() : null;
 
         /// <summary>複数対象で値が一致しない(「複数の値」表示)。最初の相違で早期終了。</summary>
         public bool HasMultipleValues()
         {
-            if (_gets.Length <= 1)
+            if (_slots.Length <= 1)
             {
                 return false;
             }
-            PropertyValue? first = _gets[0]();
-            for (int i = 1; i < _gets.Length; i++)
+            PropertyValue? first = _slots[0].Get();
+            for (int i = 1; i < _slots.Length; i++)
             {
-                if (!PropertyValueComparer.Equal(first, _gets[i]()))
+                if (!PropertyValueComparer.Equal(first, _slots[i].Get()))
                 {
                     return true;
                 }
@@ -77,9 +73,9 @@ namespace ZenEditor.DetailPanel
         {
             // 全対象が既に同値なら no-op(無駄な Undo を作らない)。
             bool changed = false;
-            for (int i = 0; i < _gets.Length; i++)
+            for (int i = 0; i < _slots.Length; i++)
             {
-                if (!PropertyValueComparer.Equal(_gets[i](), value))
+                if (!PropertyValueComparer.Equal(_slots[i].Get(), value))
                 {
                     changed = true;
                     break;
@@ -98,10 +94,10 @@ namespace ZenEditor.DetailPanel
             }
 
             // 変更前を対象ごとにスナップショット(Memento)。
-            var olds = new PropertyValue?[_gets.Length];
-            for (int i = 0; i < _gets.Length; i++)
+            var olds = new PropertyValue?[_slots.Length];
+            for (int i = 0; i < _slots.Length; i++)
             {
-                olds[i] = _gets[i]()?.Clone();
+                olds[i] = _slots[i].Get()?.Clone();
             }
             PropertyValue snapshot = value.Clone();
 
@@ -117,19 +113,19 @@ namespace ZenEditor.DetailPanel
         private void ApplyAll(PropertyValue value)
         {
             // 対象間でインスタンスを共有しないよう各対象へ Clone を流す。
-            foreach (Action<PropertyValue> set in _sets)
+            foreach (IValueSlot slot in _slots)
             {
-                set(value.Clone());
+                slot.Set(value.Clone());
             }
         }
 
         private void ApplyEach(PropertyValue?[] perTarget)
         {
-            for (int i = 0; i < _sets.Length && i < perTarget.Length; i++)
+            for (int i = 0; i < _slots.Length && i < perTarget.Length; i++)
             {
                 if (perTarget[i] is { } v)
                 {
-                    _sets[i](v.Clone());
+                    _slots[i].Set(v.Clone());
                 }
             }
         }
@@ -156,6 +152,18 @@ namespace ZenEditor.DetailPanel
         public long GetEnum() => (Get() as EnumValue)?.Underlying ?? 0;
         public void SetEnum(long v) => Set(new EnumValue(v));
 
+        // ---- 配列の構造操作(要素 add/remove/move)。スロット越しに read-modify-write する ----
+
+        /// <summary>現在の配列値(無ければ null)。</summary>
+        public ArrayValue? AsArray() => Get() as ArrayValue;
+
+        /// <summary>変更した配列値をスロットへ書き戻す(構造変更は Undo を作らず即時反映)。</summary>
+        public void CommitArray(ArrayValue array)
+        {
+            _slots[0].Set(array);
+            Notify();
+        }
+
         /// <summary>struct の子フィールド / array の要素ハンドルを列挙する(複数対象対応)。</summary>
         public IEnumerable<PropertyHandle> Children()
         {
@@ -164,30 +172,14 @@ namespace ZenEditor.DetailPanel
                 case TypeKind.Struct:
                     if (Desc.Type.StructId is { } sid && Registry.FindStruct(sid) is { } st)
                     {
-                        var structs = new List<StructValue>(_gets.Length);
-                        foreach (Func<PropertyValue?> g in _gets)
-                        {
-                            if (g() is StructValue sv)
-                            {
-                                structs.Add(sv);
-                            }
-                        }
-                        if (structs.Count == 0)
-                        {
-                            break;
-                        }
                         foreach (Property f in st.Fields)
                         {
-                            string name = f.Name;
-                            var gets = new Func<PropertyValue?>[structs.Count];
-                            var sets = new Action<PropertyValue>[structs.Count];
-                            for (int i = 0; i < structs.Count; i++)
+                            var childSlots = new IValueSlot[_slots.Length];
+                            for (int i = 0; i < _slots.Length; i++)
                             {
-                                StructValue sv = structs[i];
-                                gets[i] = () => sv.Field(name);
-                                sets[i] = v => sv.Fields[name] = v;
+                                childSlots[i] = _slots[i].Child(f);
                             }
-                            yield return new PropertyHandle(Registry, f, gets, sets, _undo, _refresh, this);
+                            yield return new PropertyHandle(Registry, f, childSlots, _undo, _refresh, this);
                         }
                     }
                     break;
@@ -195,16 +187,13 @@ namespace ZenEditor.DetailPanel
                 case TypeKind.Array:
                 case TypeKind.Set:
                     // 配列の要素編集は単一対象のときだけ(複数対象では展開しない)。
-                    if (_gets.Length == 1 && _gets[0]() is ArrayValue av && Desc.Type.Element is { } elem)
+                    if (_slots.Length == 1 && AsArray() is { } av && Desc.Type.Element is { } elem)
                     {
                         for (int i = 0; i < av.Items.Count; i++)
                         {
-                            int idx = i;
-                            var desc = new Property { Name = $"[{idx}]", Type = elem };
+                            var desc = new Property { Name = $"[{i}]", Type = elem };
                             yield return new PropertyHandle(Registry, desc,
-                                new Func<PropertyValue?>[] { () => idx < av.Items.Count ? av.Items[idx] : null },
-                                new Action<PropertyValue>[] { v => { if (idx < av.Items.Count) { av.Items[idx] = v; } } },
-                                _undo, _refresh, this);
+                                new[] { _slots[0].Element(i) }, _undo, _refresh, this);
                         }
                     }
                     break;

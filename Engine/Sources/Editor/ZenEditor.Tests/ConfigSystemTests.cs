@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using Xunit;
@@ -12,23 +13,23 @@ namespace ZenEditor.Tests
 
     public sealed class TestGridConfig
     {
-        [Config] public double Size { get; set; } = 1.0;
-        [Config] public bool Snap { get; set; } = false;
+        public double Size { get; set; } = 1.0;
+        public bool Snap { get; set; } = false;
     }
 
-    [ConfigSection("Editor.Test")]
+    [SettingsFile(SettingsFileType.PerUser)]
     public sealed class TestConfig
     {
-        [Config] public bool ShowGrid { get; set; } = true;
-        [Config(Min = 10, Max = 170, Category = "View")] public float Fov { get; set; } = 90f;
-        [Config] public int MaxItems { get; set; } = 100;
-        [Config] public string Title { get; set; } = "Zen";
-        [Config] public TestGizmo Gizmo { get; set; } = TestGizmo.Translate;
-        [Config] public TestGridConfig Grid { get; set; } = new();
-        [Config] public List<int> Recent { get; set; } = new();
+        public bool ShowGrid { get; set; } = true;
+        [Min(10)][Max(170)][Category("View")] public float Fov { get; set; } = 90f;
+        public int MaxItems { get; set; } = 100;
+        public string Title { get; set; } = "Zen";
+        public TestGizmo Gizmo { get; set; } = TestGizmo.Translate;
+        public TestGridConfig Grid { get; set; } = new();
+        public List<int> Recent { get; set; } = new();
 
-        // 非 [Config] は対象外。
-        public int Ignored { get; set; } = 7;
+        // [Browsable(false)] は対象外。
+        [Browsable(false)] public int Ignored { get; set; } = 7;
     }
 
     public class ConfigSystemTests : IDisposable
@@ -55,7 +56,7 @@ namespace ZenEditor.Tests
         {
             ConfigSchema schema = ConfigReflector.BuildSchema(typeof(TestConfig));
 
-            Assert.Equal("Editor.Test", schema.Section);
+            Assert.Equal("TestConfig", schema.Section); // セクション名 = クラス名
             Property Field(string n) => schema.Root.Fields.First(f => f.Name == n);
 
             Assert.Equal(TypeKind.Bool, Field("ShowGrid").Type.Kind);
@@ -68,7 +69,7 @@ namespace ZenEditor.Tests
 
             // 範囲メタが Property.Meta に載る。
             Assert.Equal("10", Field("Fov").GetMeta("ClampMin"));
-            // 非 [Config] は除外。
+            // [Browsable(false)] は除外。
             Assert.DoesNotContain(schema.Root.Fields, f => f.Name == "Ignored");
             // enum/struct 定義が registry に登録される。
             Assert.NotNull(schema.Registry.Find(ConfigReflector.TypeIdOf(typeof(TestGizmo))));
@@ -134,8 +135,8 @@ namespace ZenEditor.Tests
         public void Layering_BaseThenUser_Overrides()
         {
             string baseFile = Path.Combine(_dir, "ProjectEditor.toml");
-            File.WriteAllText(baseFile, "[Editor.Test]\nMaxItems = 5\nFov = 30.0\n");
-            File.WriteAllText(_userFile, "[Editor.Test]\nFov = 60.0\n");
+            File.WriteAllText(baseFile, "[TestConfig]\nMaxItems = 5\nFov = 30.0\n");
+            File.WriteAllText(_userFile, "[TestConfig]\nFov = 60.0\n");
 
             var svc = new ConfigService(_userFile, new[] { baseFile });
             var cfg = svc.Load<TestConfig>();
@@ -153,8 +154,9 @@ namespace ZenEditor.Tests
             var svc = new ConfigService(_userFile);
             ConfigEditSession session = svc.Open<TestConfig>();
 
-            // PropertyGrid が StructValue を編集する想定。
-            ((ScalarValue)session.Values.Fields["Fov"]).Boxed = 45.0;
+            // PropertyGrid が NativeTarget 経由でインスタンスを write-through 編集する想定。
+            IValueSlot fov = session.Target.Slot(session.Schema.Root.Fields.First(f => f.Name == "Fov"));
+            fov.Set(new ScalarValue(45.0));
             session.Save();
 
             var reloaded = new ConfigService(_userFile).Load<TestConfig>();

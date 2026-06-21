@@ -6,8 +6,10 @@ using System.Linq;
 using Avalonia;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using ZenEditor.Core.Services;
 using ZenEditor.MaterialEditor.Compiler;
 using ZenEditor.MaterialEditor.Model;
+using ZenEditor.MaterialEditor.Model.Nodes;
 
 namespace ZenEditor.MaterialEditor.ViewModels
 {
@@ -19,13 +21,15 @@ namespace ZenEditor.MaterialEditor.ViewModels
     {
         private readonly MaterialGraph _graph;
         private readonly SlangValidator? _validator;
+        private readonly IUndoService? _undo;
         private readonly Dictionary<MaterialNode, MaterialNodeViewModel> _nodeMap = new();
         private ConnectorViewModel? _pendingSource;
 
-        public MaterialGraphViewModel(MaterialGraph graph, SlangValidator? validator = null)
+        public MaterialGraphViewModel(MaterialGraph graph, SlangValidator? validator = null, IUndoService? undo = null)
         {
             _graph = graph;
             _validator = validator;
+            _undo = undo;
 
             foreach (MaterialNode node in graph.Nodes)
             {
@@ -48,17 +52,20 @@ namespace ZenEditor.MaterialEditor.ViewModels
 
         /// <summary>生成された Slang(プレビュー表示用。先頭に診断コメント)。</summary>
         [ObservableProperty]
-        private string _compiledSlang = string.Empty;
+        public partial string CompiledSlang { get; set; } = string.Empty;
 
         // ---- 追加パレット(右クリックメニュー)状態 ----
         [ObservableProperty]
-        private bool _isPaletteOpen;
+        public partial bool IsPaletteOpen { get; set; }
 
         [ObservableProperty]
-        private Point _paletteLocation;
+        public partial Point PaletteLocation { get; set; }
 
         /// <summary>選択ノード(単一選択時)が変わったとき。ホストが DetailPanel へ流す。</summary>
         public event Action<MaterialNode?>? SelectedNodeChanged;
+
+        /// <summary>コメント枠を新規作成したとき。ホストが即インライン編集状態にする。</summary>
+        public event Action<CommentNodeViewModel>? CommentCreated;
 
         public void OpenPaletteAt(Point location)
         {
@@ -107,20 +114,107 @@ namespace ZenEditor.MaterialEditor.ViewModels
         [RelayCommand]
         private void DeleteSelection()
         {
-            foreach (MaterialNodeViewModel nodeVm in SelectedNodes.Where(n => n.CanDelete).ToList())
+            var targets = SelectedNodes.Where(n => n.CanDelete).ToList();
+            if (targets.Count == 0)
             {
-                // このノードに関わる接続線 VM を消す。
-                foreach (ConnectionViewModel c in Connections
-                             .Where(c => c.Output.Node == nodeVm || c.Input.Node == nodeVm).ToList())
-                {
-                    Connections.Remove(c);
-                }
-                _graph.Remove(nodeVm.Model);
-                _nodeMap.Remove(nodeVm.Model);
-                Nodes.Remove(nodeVm);
+                return;
             }
-            RefreshConnectedFlags();
-            Compile();
+
+            // Undo 用に、消すノードと(ノードに繋がる=隣接 Edge を含む)接続をスナップショット。
+            var removedNodes = targets.ToList();
+            var removedConnections = Connections
+                .Where(c => targets.Contains(c.Output.Node) || targets.Contains(c.Input.Node))
+                .Distinct().ToList();
+
+            void Apply()
+            {
+                foreach (MaterialNodeViewModel nodeVm in removedNodes)
+                {
+                    // ノード削除に伴い、そのノードに繋がる接続線(隣接 Edge)も消える。
+                    foreach (ConnectionViewModel c in Connections
+                                 .Where(c => c.Output.Node == nodeVm || c.Input.Node == nodeVm).ToList())
+                    {
+                        Connections.Remove(c);
+                    }
+                    _graph.Remove(nodeVm.Model);
+                    _nodeMap.Remove(nodeVm.Model);
+                    Nodes.Remove(nodeVm);
+                }
+                RefreshConnectedFlags();
+                Compile();
+            }
+
+            void Restore()
+            {
+                foreach (MaterialNodeViewModel nodeVm in removedNodes)
+                {
+                    _graph.Add(nodeVm.Model);
+                    _nodeMap[nodeVm.Model] = nodeVm;
+                    foreach (ConnectorViewModel input in nodeVm.Input)
+                    {
+                        input.DefaultValueEdited = Compile;
+                    }
+                    Nodes.Add(nodeVm);
+                }
+                foreach (ConnectionViewModel c in removedConnections)
+                {
+                    // モデル接続を張り直し、保持していた VM をそのまま復帰させる。
+                    MaterialConnection model = _graph.Connect(c.Output.Pin, c.Input.Pin);
+                    c.RebindModel(model);
+                    Connections.Add(c);
+                }
+                RefreshConnectedFlags();
+                Compile();
+            }
+
+            Apply();
+            _undo?.Push("Delete Node" + (removedNodes.Count > 1 ? "s" : ""), undo: Restore, redo: Apply);
+        }
+
+        // ---- ノード移動の Undo(ドラッグ開始〜完了を1単位に)----
+
+        // ドラッグ開始時点の全ノード位置。グループ移動で内包ノードも動くため全件控える。
+        private Dictionary<MaterialNodeViewModel, Point>? _dragStart;
+
+        [RelayCommand]
+        private void ItemsDragStarted()
+        {
+            if (_undo == null)
+            {
+                return;
+            }
+            _dragStart = new Dictionary<MaterialNodeViewModel, Point>();
+            foreach (MaterialNodeViewModel n in Nodes)
+            {
+                _dragStart[n] = n.Location;
+            }
+        }
+
+        [RelayCommand]
+        private void ItemsDragCompleted()
+        {
+            Dictionary<MaterialNodeViewModel, Point>? before = _dragStart;
+            _dragStart = null;
+            if (_undo == null || before == null)
+            {
+                return;
+            }
+            // 実際に動いたノードだけ before/after を控える。
+            var moved = new List<(MaterialNodeViewModel Node, Point From, Point To)>();
+            foreach (MaterialNodeViewModel n in Nodes)
+            {
+                if (before.TryGetValue(n, out Point from) && from != n.Location)
+                {
+                    moved.Add((n, from, n.Location));
+                }
+            }
+            if (moved.Count == 0)
+            {
+                return;
+            }
+            _undo.Push(moved.Count > 1 ? "Move Nodes" : "Move Node",
+                undo: () => { foreach (var m in moved) { m.Node.Location = m.From; } },
+                redo: () => { foreach (var m in moved) { m.Node.Location = m.To; } });
         }
 
         // ---- 接続(Nodify の PendingConnection)----
@@ -167,6 +261,14 @@ namespace ZenEditor.MaterialEditor.ViewModels
             ConnectorViewModel output = a.IsInput ? b : a;
             ConnectorViewModel input = a.IsInput ? a : b;
 
+            // 型チェック(緩め): スカラ(Float1)はどちらの向きでもブリッジ可、同型も可。
+            // 異なるベクタ幅同士(Float2↔Float3 等)だけ拒否。実際の型は接続後にコンパイラが解決し診断する。
+            MaterialValueType ot = output.Pin.ValueType, it = input.Pin.ValueType;
+            if (ot != it && ot != MaterialValueType.Float1 && it != MaterialValueType.Float1)
+            {
+                return; // 幅違いのベクタ同士のみ不可
+            }
+
             // 入力は単一接続。既存の接続線 VM を置き換える。
             foreach (ConnectionViewModel old in Connections.Where(c => c.Input == input).ToList())
             {
@@ -196,6 +298,170 @@ namespace ZenEditor.MaterialEditor.ViewModels
             Connections.Remove(connection);
             RefreshConnectedFlags();
             Compile();
+        }
+
+        // ---- Reroute / コメント ----
+
+        /// <summary>接続線の途中に Reroute を挿入する(Split ジェスチャ=ダブルクリック)。</summary>
+        private void InsertReroute(ConnectionViewModel connection, Point location)
+        {
+            NodePin from = connection.Output.Pin;
+            NodePin to = connection.Input.Pin;
+
+            // 既存接続を外す。
+            _graph.Disconnect(connection.Model);
+            Connections.Remove(connection);
+
+            // Reroute ノードを分割位置に置く。
+            var reroute = new RerouteNode { EditorX = location.X - 8, EditorY = location.Y - 8 };
+            _graph.Add(reroute);
+            AddNodeViewModel(reroute);
+
+            // from → reroute.In、reroute.Out → to の 2 本に張り直す。
+            AddConnectionViewModel(_graph.Connect(from, reroute.Inputs[0]));
+            AddConnectionViewModel(_graph.Connect(reroute.Outputs[0], to));
+            RefreshConnectedFlags();
+            Compile();
+        }
+
+        /// <summary>
+        /// コメント枠を追加する(C キー)。選択中ノードがあればそれらを内包する矩形にする。
+        /// GroupingNode が枠内のノードを一緒に動かす。
+        /// </summary>
+        [RelayCommand]
+        private void AddComment()
+        {
+            var comment = new CommentNode();
+            var inside = SelectedNodes.Where(n => n.Model is not CommentNode).ToList();
+            if (inside.Count > 0)
+            {
+                const double approxW = 160, approxH = 80, pad = 28, header = 32;
+                double minX = inside.Min(n => n.Location.X);
+                double minY = inside.Min(n => n.Location.Y);
+                double maxX = inside.Max(n => n.Location.X + approxW);
+                double maxY = inside.Max(n => n.Location.Y + approxH);
+                comment.EditorX = minX - pad;
+                comment.EditorY = minY - pad - header;
+                comment.Width = (maxX - minX) + pad * 2;
+                comment.Height = (maxY - minY) + pad * 2 + header;
+            }
+            else
+            {
+                comment.EditorX = PaletteLocation.X;
+                comment.EditorY = PaletteLocation.Y;
+            }
+            _graph.Add(comment);
+            MaterialNodeViewModel vm = AddNodeViewModel(comment);
+            SelectedNodes.Clear();
+            SelectedNodes.Add(vm);
+            if (vm is CommentNodeViewModel commentVm)
+            {
+                CommentCreated?.Invoke(commentVm); // 作成直後にインライン編集へ
+            }
+        }
+
+        // ---- コピー / ペースト / 複製 ----
+
+        [RelayCommand]
+        private void CopySelection()
+        {
+            MaterialClipboardData data = BuildSnapshot(SelectedNodes);
+            if (data.Nodes.Count > 0)
+            {
+                MaterialClipboard.Data = data;
+            }
+        }
+
+        /// <summary>クリップボードを指定座標(通常は表示中心)へグループの中心が来るように貼り付ける。</summary>
+        public void PasteAt(Point center)
+        {
+            if (MaterialClipboard.Data is { } data)
+            {
+                PasteSnapshot(data, center, 0);
+            }
+        }
+
+        [RelayCommand]
+        private void Duplicate() => PasteSnapshot(BuildSnapshot(SelectedNodes), centerAt: null, offset: 28);
+
+        // 選択ノード(Output 除く)とその集合内の接続をスナップショット化(複製を保持)。
+        private MaterialClipboardData BuildSnapshot(IReadOnlyList<MaterialNodeViewModel> selection)
+        {
+            var sel = selection.Where(n => n.Model is not MaterialOutputNode).ToList();
+            var data = new MaterialClipboardData();
+            var index = new Dictionary<MaterialNode, int>();
+            foreach (MaterialNodeViewModel n in sel)
+            {
+                index[n.Model] = data.Nodes.Count;
+                data.Nodes.Add(NodeCloner.Clone(n.Model));
+            }
+            foreach (MaterialConnection conn in _graph.Connections)
+            {
+                if (index.TryGetValue(conn.From.Owner, out int fi) && index.TryGetValue(conn.To.Owner, out int ti))
+                {
+                    data.Connections.Add((fi, PinIndex(conn.From.Owner.Outputs, conn.From),
+                        ti, PinIndex(conn.To.Owner.Inputs, conn.To)));
+                }
+            }
+            return data;
+        }
+
+        // スナップショットを貼り付ける(さらにクローンして元データは再利用可能に)。
+        // centerAt 指定時はグループの中心がそこへ来るよう配置、未指定時は offset だけずらす。
+        private void PasteSnapshot(MaterialClipboardData data, Point? centerAt, double offset)
+        {
+            if (data.Nodes.Count == 0)
+            {
+                return;
+            }
+            double dx, dy;
+            if (centerAt is { } c)
+            {
+                double minX = data.Nodes.Min(n => n.EditorX), minY = data.Nodes.Min(n => n.EditorY);
+                double maxX = data.Nodes.Max(n => n.EditorX), maxY = data.Nodes.Max(n => n.EditorY);
+                dx = c.X - (minX + maxX) / 2;
+                dy = c.Y - (minY + maxY) / 2;
+            }
+            else
+            {
+                dx = offset;
+                dy = offset;
+            }
+            var created = new List<MaterialNodeViewModel>();
+            foreach (MaterialNode node in data.Nodes)
+            {
+                MaterialNode clone = NodeCloner.Clone(node);
+                clone.EditorX += dx;
+                clone.EditorY += dy;
+                _graph.Add(clone);
+                created.Add(AddNodeViewModel(clone));
+            }
+            foreach ((int from, int fromOut, int to, int toIn) in data.Connections)
+            {
+                if (from < created.Count && to < created.Count
+                    && fromOut >= 0 && fromOut < created[from].Model.Outputs.Count
+                    && toIn >= 0 && toIn < created[to].Model.Inputs.Count)
+                {
+                    AddConnectionViewModel(_graph.Connect(
+                        created[from].Model.Outputs[fromOut], created[to].Model.Inputs[toIn]));
+                }
+            }
+            SelectedNodes.Clear();
+            foreach (MaterialNodeViewModel n in created)
+            {
+                SelectedNodes.Add(n);
+            }
+            RefreshConnectedFlags();
+            Compile();
+        }
+
+        private static int PinIndex(IReadOnlyList<NodePin> pins, NodePin pin)
+        {
+            for (int i = 0; i < pins.Count; i++)
+            {
+                if (pins[i] == pin) { return i; }
+            }
+            return -1;
         }
 
         [RelayCommand]
@@ -228,8 +494,19 @@ namespace ZenEditor.MaterialEditor.ViewModels
 
         private MaterialNodeViewModel AddNodeViewModel(MaterialNode node)
         {
-            var vm = new MaterialNodeViewModel(node);
+            // モデル型で見た目(VM 型)を振り分け(Comment=GroupingNode / Reroute=小ドット / その他=Node)。
+            MaterialNodeViewModel vm = node switch
+            {
+                CommentNode comment => new CommentNodeViewModel(comment),
+                RerouteNode => new RerouteNodeViewModel(node),
+                _ => new MaterialNodeViewModel(node),
+            };
             _nodeMap[node] = vm;
+            // 未接続入力の固定値を編集したら再コンパイルする。
+            foreach (ConnectorViewModel input in vm.Input)
+            {
+                input.DefaultValueEdited = Compile;
+            }
             Nodes.Add(vm);
             return vm;
         }
@@ -243,7 +520,8 @@ namespace ZenEditor.MaterialEditor.ViewModels
             {
                 ConnectionViewModel cvm = null!;
                 cvm = new ConnectionViewModel(outVm, inVm, connection,
-                    new RelayCommand(() => RemoveConnection(cvm)));
+                    new RelayCommand(() => RemoveConnection(cvm)),
+                    new RelayCommand<object?>(loc => InsertReroute(cvm, loc is Point p ? p : default)));
                 Connections.Add(cvm);
                 RefreshConnectedFlags();
             }
@@ -270,7 +548,9 @@ namespace ZenEditor.MaterialEditor.ViewModels
             }
         }
 
+        // 6.x の NodifyEditor は DataContext 更新時に SelectionModel 経由で SelectedNodes を操作するため、
+        // 一時的に null 要素が混じり得る。null セーフに単一選択のみ通知する。
         private void OnSelectionChanged(object? sender, NotifyCollectionChangedEventArgs e) =>
-            SelectedNodeChanged?.Invoke(SelectedNodes.Count == 1 ? SelectedNodes[0].Model : null);
+            SelectedNodeChanged?.Invoke(SelectedNodes.Count == 1 ? SelectedNodes[0]?.Model : null);
     }
 }

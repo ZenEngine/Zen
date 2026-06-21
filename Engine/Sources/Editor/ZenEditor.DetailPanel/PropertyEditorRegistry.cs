@@ -6,6 +6,8 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using ZenEditor.Reflection;
 using ZenEditor.UI;
+using ZenEditor.UI.Controls;
+using LinearColor = ZenEditor.Mathematics.LinearColor;
 
 namespace ZenEditor.DetailPanel
 {
@@ -26,6 +28,9 @@ namespace ZenEditor.DetailPanel
             // UE の IPropertyTypeCustomization 相当: struct id ごとに専用エディタを登録。
             RegisterStruct("Vector3", Vector3Editor);
             RegisterStruct("Color", ColorEditor);
+            // LinearColor は円形 ColorPicker(短縮名と FullName 両方で対応)。
+            RegisterStruct("LinearColor", LinearColorEditor);
+            RegisterStruct("ZenEditor.Mathematics.LinearColor", LinearColorEditor);
         }
 
         /// <summary>struct id に専用エディタを登録する(プラグインからも拡張可能)。</summary>
@@ -280,6 +285,59 @@ namespace ZenEditor.DetailPanel
             };
             return button;
         }
+
+        /// <summary>LinearColor: スウォッチをクリックすると円形 ColorPicker のフライアウトを開く。</summary>
+        private static Control LinearColorEditor(PropertyHandle h)
+        {
+            var children = h.Children().ToDictionary(c => c.Desc.Name, c => c);
+            PropertyHandle? Ch(string n) => children.TryGetValue(n, out PropertyHandle? c) ? c : null;
+            float Read(string n, float def) => (float)(Ch(n)?.GetDouble() ?? def);
+
+            var picker = new ColorPicker
+            {
+                Width = 360,
+                Margin = new Avalonia.Thickness(8),
+                Color = new LinearColor(Read("R", 0), Read("G", 0), Read("B", 0), Read("A", 1)),
+            };
+
+            var swatch = new Border
+            {
+                Width = 44,
+                Height = 16,
+                CornerRadius = new Avalonia.CornerRadius(3),
+                BorderThickness = new Avalonia.Thickness(1),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0x55, 0x5B, 0x60)),
+                Background = new SolidColorBrush(ToSrgbColor(picker.Color)),
+            };
+
+            picker.PropertyChanged += (_, e) =>
+            {
+                if (e.Property != ColorPicker.ColorProperty)
+                {
+                    return;
+                }
+                LinearColor c = picker.Color;
+                ((SolidColorBrush)swatch.Background!).Color = ToSrgbColor(c);
+                Ch("R")?.SetDouble(c.R);
+                Ch("G")?.SetDouble(c.G);
+                Ch("B")?.SetDouble(c.B);
+                Ch("A")?.SetDouble(c.A);
+            };
+
+            return new Button
+            {
+                Content = swatch,
+                Padding = new Avalonia.Thickness(2),
+                VerticalAlignment = VerticalAlignment.Center,
+                Flyout = new Flyout { Content = picker },
+            };
+        }
+
+        private static Color ToSrgbColor(LinearColor c) => Color.FromArgb(
+            ColorMath.ToByte(c.A),
+            ColorMath.ToByte(ColorMath.LinearToSrgb(c.R)),
+            ColorMath.ToByte(ColorMath.LinearToSrgb(c.G)),
+            ColorMath.ToByte(ColorMath.LinearToSrgb(c.B)));
 
         private static Color ReadColor(PropertyHandle h)
         {

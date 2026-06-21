@@ -21,9 +21,9 @@ namespace ZenEditor.App.ViewModels
 
         public Array Levels { get; } = Enum.GetValues(typeof(LogLevel));
 
-        [ObservableProperty] private LogLevel _minLevel = LogLevel.Trace;
-        [ObservableProperty] private string _search = string.Empty;
-        [ObservableProperty] private bool _autoScroll = true;
+        [ObservableProperty] public partial LogLevel MinLevel { get; set; } = LogLevel.Trace;
+        [ObservableProperty] public partial string Search { get; set; } = string.Empty;
+        [ObservableProperty] public partial bool AutoScroll { get; set; } = true;
 
         /// <summary>新規追加で(AutoScroll 時に)末尾へスクロールさせるための通知。View が購読する。</summary>
         public event Action? ScrollToEndRequested;

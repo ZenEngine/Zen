@@ -1,0 +1,35 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+
+namespace ZenEditor.Reflection.Config
+{
+    /// <summary>
+    /// 環境設定(Preferences)に出す設定ページ(<see cref="ISettingsUIProvider"/> 実装クラス)の発見。
+    /// 「保存される設定」と「UI に出る設定」を分けるためのゲート。
+    /// </summary>
+    public static class SettingsCatalog
+    {
+        /// <summary>この型が Preferences に表示される(<see cref="ISettingsUIProvider"/> を実装している)か。</summary>
+        public static bool IsUIVisible(Type type) => typeof(ISettingsUIProvider).IsAssignableFrom(type);
+
+        /// <summary>指定アセンブリ内の表示対象設定クラス(public・引数なしで生成可能)を並び順で返す。</summary>
+        public static IReadOnlyList<Type> Discover(params Assembly[] assemblies) =>
+            assemblies.SelectMany(SafeGetTypes)
+                .Where(t => t is { IsClass: true, IsAbstract: false }
+                    && IsUIVisible(t)
+                    && t.GetConstructor(Type.EmptyTypes) != null)
+                .OrderBy(OrderOf)
+                .ToList();
+
+        private static int OrderOf(Type t) =>
+            Activator.CreateInstance(t) is ISettingsUIProvider p ? p.SettingsOrder : 0;
+
+        private static IEnumerable<Type> SafeGetTypes(Assembly a)
+        {
+            try { return a.GetTypes(); }
+            catch (ReflectionTypeLoadException ex) { return ex.Types.Where(t => t != null)!; }
+        }
+    }
+}

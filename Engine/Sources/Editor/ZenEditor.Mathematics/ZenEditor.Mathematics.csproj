@@ -6,7 +6,7 @@
     あえて参照型(class)で実装する。値比較(Equals/==)と Clone を備える。
   -->
   <PropertyGroup>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>

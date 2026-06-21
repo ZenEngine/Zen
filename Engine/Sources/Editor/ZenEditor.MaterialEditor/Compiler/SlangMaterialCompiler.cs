@@ -192,6 +192,7 @@ namespace ZenEditor.MaterialEditor.Compiler
             string code = expr switch
             {
                 BinaryExpr b => $"{EmitExpr(b.Left)} {OpString(b.Op)} {EmitExpr(b.Right)}",
+                CallExpr call => $"{call.Function}({string.Join(", ", call.Args.Select(EmitExpr))})",
                 ConvertExpr cv => ConvertCode(EmitExpr(cv.Operand), cv.Operand.Type, cv.Type),
                 _ => "0.0",
             };

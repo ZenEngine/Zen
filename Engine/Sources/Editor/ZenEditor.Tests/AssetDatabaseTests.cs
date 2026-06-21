@@ -1,12 +1,17 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Xunit;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 
 namespace ZenEditor.Tests
 {
+    /// <summary>
+    /// AssetRegistry(高速・非同期・増分)の索引構築と列挙/検索/増分。Win32 は使わず Managed 列挙で決定的に。
+    /// </summary>
     public class AssetDatabaseTests : IDisposable
     {
         private readonly string _root;
@@ -19,61 +24,93 @@ namespace ZenEditor.Tests
             File.WriteAllText(Path.Combine(_root, "Sub", "b.txt"), "y");
         }
 
-        private AssetDatabase CreateScanned()
+        private async Task<AssetRegistry> CreateScannedAsync()
         {
-            var roots = new List<PathPair>
-            {
-                new PathPair { RootPath = "/TestRoot", ContentPath = _root },
-            };
-            var db = new AssetDatabase(roots);
-            db.Tick(); // 初回スキャン
-            return db;
+            var roots = new List<PathPair> { new() { RootPath = "/TestRoot", ContentPath = _root } };
+            var reg = new AssetRegistry(roots, new ManagedDirectoryEnumerator(), sync: null);
+            await reg.ScanAsync();
+            return reg;
         }
 
         [Fact]
-        public void Scan_RegistersContentRoot_UnderVirtualRoot()
+        public async Task Scan_RegistersContentRoot_UnderVirtualRoot()
         {
-            var db = CreateScanned();
-            var top = db.EnumerateSubPaths("/").ToList();
-            Assert.Contains("/TestRoot", top);
+            AssetRegistry reg = await CreateScannedAsync();
+            Assert.Contains("/TestRoot", reg.EnumerateSubPaths("/").ToList());
         }
 
         [Fact]
-        public void EnumerateSubPaths_ReturnsImmediateChildFolders()
+        public async Task EnumerateSubPaths_ReturnsImmediateChildFolders()
         {
-            var db = CreateScanned();
-            var children = db.EnumerateSubPaths("/TestRoot").ToList();
-            Assert.Contains("/TestRoot/Sub", children);
+            AssetRegistry reg = await CreateScannedAsync();
+            Assert.Contains("/TestRoot/Sub", reg.EnumerateSubPaths("/TestRoot").ToList());
         }
 
         [Fact]
-        public void EnumerateFiles_ReturnsImmediateChildFiles()
+        public async Task EnumerateFiles_ReturnsImmediateChildFiles_NotNested()
         {
-            var db = CreateScanned();
-            var files = db.EnumerateFiles("/TestRoot").ToList();
+            AssetRegistry reg = await CreateScannedAsync();
+            var files = reg.EnumerateFiles("/TestRoot").ToList();
             Assert.Contains("/TestRoot/a.txt", files);
-            Assert.DoesNotContain("/TestRoot/Sub/b.txt", files); // 直下のみ
+            Assert.DoesNotContain("/TestRoot/Sub/b.txt", files);
         }
 
         [Fact]
-        public void EnumerateSubPaths_Recursive_IncludesNested()
+        public async Task EnumerateSubPaths_Recursive_IncludesNested()
         {
-            var db = CreateScanned();
-            var all = db.EnumerateSubPaths("/", SearchOption.AllDirectories).ToList();
+            AssetRegistry reg = await CreateScannedAsync();
+            var all = reg.EnumerateSubPaths("/", SearchOption.AllDirectories).ToList();
             Assert.Contains("/TestRoot", all);
             Assert.Contains("/TestRoot/Sub", all);
         }
 
         [Fact]
-        public void Tick_FiresOnFileLoadedOnce()
+        public async Task Search_FindsByNameSubstring_ScopedAndRecursive()
         {
-            var roots = new List<PathPair> { new PathPair { RootPath = "/TestRoot", ContentPath = _root } };
-            var db = new AssetDatabase(roots);
-            int loaded = 0;
-            db.OnFileLoaded += () => loaded++;
+            AssetRegistry reg = await CreateScannedAsync();
+            var hits = reg.Search("b.txt", "/TestRoot").ToList();
+            Assert.Contains("/TestRoot/Sub/b.txt", hits);
+            Assert.DoesNotContain("/TestRoot/a.txt", hits);
+        }
 
-            db.Tick();
-            db.Tick(); // 2 回目は何もしない
+        [Fact]
+        public async Task ApplyRemoved_RemovesSubtree_FromExternalDelete()
+        {
+            // ContentPath はバックスラッシュ(実構成と同じ)。実→仮想変換が区切り/大小を吸収すること。
+            AssetRegistry reg = await CreateScannedAsync();
+            Assert.Contains("/TestRoot/Sub", reg.EnumerateSubPaths("/TestRoot").ToList());
+
+            int loaded = 0;
+            reg.OnFileLoaded += () => loaded++;
+            reg.ApplyRemoved(Path.Combine(_root, "Sub")); // エクスプローラ削除相当
+
+            Assert.DoesNotContain("/TestRoot/Sub", reg.EnumerateSubPaths("/TestRoot").ToList());
+            Assert.False(reg.FolderExists("/TestRoot/Sub"));
+            Assert.Equal(1, loaded);
+        }
+
+        [Fact]
+        public async Task ApplyCreated_AddsNode_FromExternalCreate()
+        {
+            AssetRegistry reg = await CreateScannedAsync();
+            string newReal = Path.Combine(_root, "Added");
+            Directory.CreateDirectory(newReal);
+
+            reg.ApplyCreated(newReal);
+
+            Assert.Contains("/TestRoot/Added", reg.EnumerateSubPaths("/TestRoot").ToList());
+        }
+
+        [Fact]
+        public async Task ScanAsync_FiresOnFileLoadedOnce()
+        {
+            var roots = new List<PathPair> { new() { RootPath = "/TestRoot", ContentPath = _root } };
+            var reg = new AssetRegistry(roots, new ManagedDirectoryEnumerator(), sync: null);
+            int loaded = 0;
+            reg.OnFileLoaded += () => loaded++;
+
+            await reg.ScanAsync();
+            await reg.ScanAsync(); // 2 回目は何もしない
 
             Assert.Equal(1, loaded);
         }

@@ -2,6 +2,10 @@
   <Folder Name="/Plugins/">
     <Project Path="Plugins/ZenEditor.SamplePlugin/ZenEditor.SamplePlugin.csproj" />
   </Folder>
+  <Folder Name="/Thirdparty/">
+    <!-- ローカルの MIT 版 TreeDataGrid 11.1.0(NuGet の 11.3+ は商用ライセンス必須のため) -->
+    <Project Path="Avalonia.Controls.TreeDataGrid/src/Avalonia.Controls.TreeDataGrid/Avalonia.Controls.TreeDataGrid.csproj" />
+  </Folder>
   <Project Path="ZenEditor.App/ZenEditor.App.csproj" />
   <Project Path="ZenEditor.ContentsBrowser/ZenEditor.ContentsBrowser.csproj" />
   <Project Path="ZenEditor.DetailPanel/ZenEditor.DetailPanel.csproj" />

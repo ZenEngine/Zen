@@ -1,4 +1,5 @@
-using System.Collections.Generic;
+using System.ComponentModel;
+using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Reflection.Config;
 
 namespace ZenEditor.App.Config
@@ -6,29 +7,53 @@ namespace ZenEditor.App.Config
     public enum GizmoSpace { World, Local }
 
     /// <summary>
-    /// エディタの一般設定。[Config] の付いたプロパティが TOML(UserEditor.toml)へスパース保存され、
-    /// PropertyGrid(Details)で編集できる。将来は Engine/Project/User の各 *.toml で層上書きする。
+    /// エディタの一般設定。public 読み書きプロパティが TOML(ユーザー層)へスパース保存され、
+    /// PropertyGrid(Details)で編集できる。observable なので変更を即座に反映(live-apply)できる。
+    /// 保存は [SettingsFile]、Preferences 表示は <see cref="ISettingsUIProvider"/>、表示メタは C# 標準属性。
     /// </summary>
-    [ConfigSection("Editor.General")]
-    public sealed class EditorGeneralConfig
+    [SettingsFile(SettingsFileType.PerUser)]
+    public sealed partial class EditorGeneralConfig : ObservableObject, ISettingsUIProvider
     {
-        [Config(Category = "Viewport", DisplayName = "Field of View", Min = 10, Max = 170,
-            Tooltip = "ビューポートの視野角(度)")]
-        public double FieldOfView { get; set; } = 90.0;
+        public EditorGeneralConfig()
+        {
+            FieldOfView = 90.0;
+            ShowGrid = true;
+            ConfirmOnExit = true;
+            AutoSaveMinutes = 10;
+            Author = string.Empty;
+        }
 
-        [Config(Category = "Viewport")]
-        public bool ShowGrid { get; set; } = true;
+        public string SettingsTitle => "General";
 
-        [Config(Category = "Viewport")]
-        public GizmoSpace GizmoSpace { get; set; } = GizmoSpace.World;
+        [ObservableProperty]
+        [DisplayName("Field of View")]
+        [Category("Viewport")]
+        [Min(10)]
+        [Max(170)]
+        [Description("ビューポートの視野角(度)")]
+        public partial double FieldOfView { get; set; }
 
-        [Config(Category = "General")]
-        public bool ConfirmOnExit { get; set; } = true;
+        [ObservableProperty]
+        [Category("Viewport")]
+        public partial bool ShowGrid { get; set; }
 
-        [Config(Category = "General", Min = 0, Max = 120, DisplayName = "Auto-save (minutes)")]
-        public int AutoSaveMinutes { get; set; } = 10;
+        [ObservableProperty]
+        [Category("Viewport")]
+        public partial GizmoSpace GizmoSpace { get; set; }
 
-        [Config(Category = "General")]
-        public string Author { get; set; } = string.Empty;
+        [ObservableProperty]
+        [Category("General")]
+        public partial bool ConfirmOnExit { get; set; }
+
+        [ObservableProperty]
+        [DisplayName("Auto-save (minutes)")]
+        [Category("General")]
+        [Min(0)]
+        [Max(120)]
+        public partial int AutoSaveMinutes { get; set; }
+
+        [ObservableProperty]
+        [Category("General")]
+        public partial string Author { get; set; }
     }
 }

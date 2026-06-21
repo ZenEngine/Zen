@@ -7,10 +7,7 @@ using Avalonia.Headless.XUnit;
 using Avalonia.Input;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
-using Nodify.Avalonia;
-using Nodify.Avalonia.Connections;
-using Nodify.Avalonia.Events;
-using Nodify.Avalonia.Nodes;
+using Nodify;
 using Xunit;
 using ZenEditor.Extensibility;
 using ZenEditor.MaterialEditor.Integration;
@@ -171,12 +168,12 @@ namespace ZenEditor.UITests
             NodeOutput outC = editor.GetVisualDescendants().OfType<NodeOutput>()
                 .First(c => ReferenceEquals(c.DataContext, outVM));
 
-            outC.RaiseEvent(new PendingConnectionEventArgs(outVM)
+            outC.RaiseEvent(new PendingConnectionEventArgs(outVM, null)
             {
                 RoutedEvent = Connector.PendingConnectionStartedEvent,
                 Source = outC,
             });
-            outC.RaiseEvent(new PendingConnectionEventArgs(outVM)
+            outC.RaiseEvent(new PendingConnectionEventArgs(outVM, null)
             {
                 RoutedEvent = Connector.PendingConnectionCompletedEvent,
                 Source = outC,
@@ -199,12 +196,12 @@ namespace ZenEditor.UITests
             NodeOutput outC = editor.GetVisualDescendants().OfType<NodeOutput>()
                 .First(c => ReferenceEquals(c.DataContext, outVM));
 
-            outC.RaiseEvent(new PendingConnectionEventArgs(outVM)
+            outC.RaiseEvent(new PendingConnectionEventArgs(outVM, null)
             {
                 RoutedEvent = Connector.PendingConnectionStartedEvent,
                 Source = outC,
             });
-            outC.RaiseEvent(new PendingConnectionEventArgs(outVM)
+            outC.RaiseEvent(new PendingConnectionEventArgs(outVM, null)
             {
                 RoutedEvent = Connector.PendingConnectionCompletedEvent,
                 Source = outC,

@@ -9,7 +9,5 @@ namespace ZenEditor.Core.Assets
     public class TextureAsset : IAsset
     {
         public virtual AssetTypeId Type => new("Texture2D");
-
-        public TextureSource Source { get; } = new();
     }
 }

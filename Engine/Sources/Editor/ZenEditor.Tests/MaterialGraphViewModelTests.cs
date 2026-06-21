@@ -1,4 +1,5 @@
 using System.Linq;
+using Avalonia;
 using Xunit;
 using ZenEditor.MaterialEditor.Model;
 using ZenEditor.MaterialEditor.Model.Nodes;
@@ -139,6 +140,132 @@ namespace ZenEditor.Tests
             Assert.Empty(vm.Connections);
             Assert.False(constant.Output[0].IsConnected);
             Assert.False(output.Input[0].IsConnected);
+        }
+
+        [Fact]
+        public void UnconnectedScalarInput_ShowsDefaultEditor_AndEditTriggersRecompile()
+        {
+            MaterialGraphViewModel vm = NewVm();
+            vm.SpawnNodeCommand.Execute(Entry("Add"));
+            MaterialNodeViewModel add = vm.Nodes.Last();
+            ConnectorViewModel inputA = add.Input[0];
+
+            // 未接続のスカラ入力は固定値 TextBox を出す。
+            Assert.True(inputA.ShowDefaultEditor);
+
+            // 固定値を編集すると再コンパイルされ、生成 Slang に反映される。
+            inputA.DefaultValue = 0.7f;
+            // Add を出力へ繋いでコンパイル対象にする。
+            vm.StartConnectionCommand.Execute(add.Output[0]);
+            vm.CreateConnectionCommand.Execute(vm.Nodes.First(n => n.Model is MaterialOutputNode).Input[0]);
+            Assert.Contains("0.7", vm.CompiledSlang);
+
+            // 入力を接続すると TextBox は消える。
+            vm.SpawnNodeCommand.Execute(Entry("Constant"));
+            MaterialNodeViewModel c = vm.Nodes.Last();
+            vm.StartConnectionCommand.Execute(c.Output[0]);
+            vm.CreateConnectionCommand.Execute(inputA);
+            Assert.False(inputA.ShowDefaultEditor);
+        }
+
+        [Fact]
+        public void Split_InsertsReroute_IntoConnection_AsPassThrough()
+        {
+            MaterialGraphViewModel vm = NewVm();
+            vm.SpawnNodeCommand.Execute(Entry("Constant"));
+            MaterialNodeViewModel c = vm.Nodes.Last();
+            ((ConstantNode)c.Model).Value = 0.5f;
+            MaterialNodeViewModel output = vm.Nodes.First(n => n.Model is MaterialOutputNode);
+            vm.StartConnectionCommand.Execute(c.Output[0]);
+            vm.CreateConnectionCommand.Execute(output.Input[0]);
+            ConnectionViewModel wire = vm.Connections.Single();
+
+            // ダブルクリック相当の分割。
+            wire.Split.Execute(new Point(200, 100));
+
+            // 1本→2本(Constant→Reroute→Output)、Reroute ノードが挿入される。
+            Assert.Equal(2, vm.Connections.Count);
+            Assert.Contains(vm.Nodes, n => n.Model is RerouteNode);
+            // パススルーなので値はそのまま生成 Slang に出る。
+            Assert.Contains("0.5", vm.CompiledSlang);
+        }
+
+        [Fact]
+        public void AddComment_WithSelection_CreatesEncompassingComment()
+        {
+            MaterialGraphViewModel vm = NewVm();
+            vm.SpawnNodeCommand.Execute(Entry("Constant"));
+            MaterialNodeViewModel c = vm.Nodes.Last();
+            c.Location = new Point(200, 200);
+            vm.SelectedNodes.Clear();
+            vm.SelectedNodes.Add(c);
+
+            vm.AddCommentCommand.Execute(null);
+
+            var comment = vm.Nodes.OfType<CommentNodeViewModel>().Single();
+            // 選択ノードを内包(左上に寄り、サイズあり)。
+            Assert.True(comment.Location.X < c.Location.X && comment.Location.Y < c.Location.Y);
+            // サイズはモデル(単一の真実)が保持。
+            Assert.True(comment.Comment.Width > 0 && comment.Comment.Height > 0);
+        }
+
+        [Fact]
+        public void Connect_Vector3OutputToScalarInput_IsAllowed()
+        {
+            // Float3 出力をスカラ(Float1)入力へ繋げる(スカラブリッジで許可、実型はコンパイラが解決)。
+            MaterialGraphViewModel vm = NewVm();
+            vm.SpawnNodeCommand.Execute(Entry("Vector3"));
+            vm.SpawnNodeCommand.Execute(Entry("Add"));
+            MaterialNodeViewModel v = vm.Nodes.First(n => n.Model is Vector3Node);
+            MaterialNodeViewModel add = vm.Nodes.First(n => n.Model is AddNode);
+
+            vm.StartConnectionCommand.Execute(v.Output[0]);
+            vm.CreateConnectionCommand.Execute(add.Input[0]);
+
+            Assert.Single(vm.Connections);
+        }
+
+        [Fact]
+        public void Duplicate_ClonesSelectedNode_WithConfigValues()
+        {
+            MaterialGraphViewModel vm = NewVm();
+            vm.SpawnNodeCommand.Execute(Entry("Constant"));
+            MaterialNodeViewModel c = vm.Nodes.Last();
+            ((ConstantNode)c.Model).Value = 0.42f;
+            int before = vm.Nodes.Count;
+
+            vm.SelectedNodes.Clear();
+            vm.SelectedNodes.Add(c);
+            vm.DuplicateCommand.Execute(null);
+
+            Assert.Equal(before + 1, vm.Nodes.Count);
+            MaterialNodeViewModel clone = vm.Nodes.Last();
+            Assert.IsType<ConstantNode>(clone.Model);
+            Assert.NotSame(c.Model, clone.Model);
+            Assert.Equal(0.42f, ((ConstantNode)clone.Model).Value); // [Config] 値が複製される
+        }
+
+        [Fact]
+        public void CopyPaste_RecreatesNodes_AndIntraConnections()
+        {
+            MaterialGraphViewModel vm = NewVm();
+            vm.SpawnNodeCommand.Execute(Entry("Constant"));
+            vm.SpawnNodeCommand.Execute(Entry("Add"));
+            MaterialNodeViewModel c = vm.Nodes.First(n => n.Model is ConstantNode);
+            MaterialNodeViewModel add = vm.Nodes.First(n => n.Model is AddNode);
+            vm.StartConnectionCommand.Execute(c.Output[0]);
+            vm.CreateConnectionCommand.Execute(add.Input[0]);
+            int connBefore = vm.Connections.Count;
+
+            vm.SelectedNodes.Clear();
+            vm.SelectedNodes.Add(c);
+            vm.SelectedNodes.Add(add);
+            vm.CopySelectionCommand.Execute(null);
+            vm.PasteAt(new Point(300, 200)); // 表示中心相当の座標へ貼り付け
+
+            Assert.Equal(2, vm.Nodes.Count(n => n.Model is ConstantNode));
+            Assert.Equal(2, vm.Nodes.Count(n => n.Model is AddNode));
+            Assert.Equal(connBefore + 1, vm.Connections.Count); // 集合内の接続も複製
         }
 
         [Fact]

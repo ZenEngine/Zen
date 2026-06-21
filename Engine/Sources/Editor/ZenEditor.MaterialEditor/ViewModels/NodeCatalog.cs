@@ -24,9 +24,29 @@ namespace ZenEditor.MaterialEditor.ViewModels
         public static IReadOnlyList<NodeCatalogEntry> Entries { get; } = new[]
         {
             new NodeCatalogEntry("Constant", () => new ConstantNode()),
+            new NodeCatalogEntry("Vector2", () => new Vector2Node()),
+            new NodeCatalogEntry("Vector3", () => new Vector3Node()),
+            new NodeCatalogEntry("Vector4", () => new Vector4Node()),
             new NodeCatalogEntry("Scalar Parameter", () => new ScalarParameterNode()),
             new NodeCatalogEntry("Add", () => new AddNode()),
+            new NodeCatalogEntry("Subtract", () => new SubtractNode()),
             new NodeCatalogEntry("Multiply", () => new MultiplyNode()),
+            new NodeCatalogEntry("Divide", () => new DivideNode()),
+            new NodeCatalogEntry("One Minus", () => new OneMinusNode()),
+            new NodeCatalogEntry("Power", () => new PowerNode()),
+            new NodeCatalogEntry("Min", () => new MinNode()),
+            new NodeCatalogEntry("Max", () => new MaxNode()),
+            new NodeCatalogEntry("Clamp", () => new ClampNode()),
+            new NodeCatalogEntry("Saturate", () => new SaturateNode()),
+            new NodeCatalogEntry("Lerp", () => new LerpNode()),
+            new NodeCatalogEntry("Dot", () => new DotNode()),
+            new NodeCatalogEntry("Normalize", () => new NormalizeNode()),
+            new NodeCatalogEntry("Abs", () => new AbsNode()),
+            new NodeCatalogEntry("Frac", () => new FracNode()),
+            new NodeCatalogEntry("Sin", () => new SinNode()),
+            new NodeCatalogEntry("Cos", () => new CosNode()),
+            new NodeCatalogEntry("Reroute", () => new RerouteNode()),
+            new NodeCatalogEntry("Comment", () => new CommentNode()),
         };
     }
 }

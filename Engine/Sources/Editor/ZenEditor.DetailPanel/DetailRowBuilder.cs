@@ -17,6 +17,9 @@ namespace ZenEditor.DetailPanel
 
         /// <summary>Undo/Redo サービス(注入されていれば編集を記録)。</summary>
         public IUndoService? Undo { get; init; }
+
+        /// <summary>いずれかのプロパティ値が編集されたとき(構造の作り直しは伴わない)。ホストのライブ反映用。</summary>
+        public Action? ValueChanged { get; init; }
     }
 
     /// <summary>
@@ -26,12 +29,12 @@ namespace ZenEditor.DetailPanel
     public static class DetailRowBuilder
     {
         /// <summary>単一オブジェクト用(その全フィールドを表示)。</summary>
-        public static List<DetailRow> Build(DetailRowContext ctx, ZnClass cls, StructValue document) =>
-            Build(ctx, ctx.Registry.GetAllFields(cls), new[] { document });
+        public static List<DetailRow> Build(DetailRowContext ctx, ZnClass cls, IPropertyTarget target) =>
+            Build(ctx, ctx.Registry.GetAllFields(cls), new[] { target });
 
-        /// <summary>複数オブジェクト用。共通フィールド + N 個のドキュメントから組む。</summary>
+        /// <summary>複数オブジェクト用。共通フィールド + N 個の対象から組む。</summary>
         public static List<DetailRow> Build(
-            DetailRowContext ctx, IReadOnlyList<Property> fields, IReadOnlyList<StructValue> documents)
+            DetailRowContext ctx, IReadOnlyList<Property> fields, IReadOnlyList<IPropertyTarget> targets)
         {
             var categories = new List<DetailRow>();
             var byCategory = new Dictionary<string, DetailRow>();
@@ -53,17 +56,17 @@ namespace ZenEditor.DetailPanel
                     categories.Add(catRow);
                 }
 
-                string name = p.Name;
-                var gets = new Func<PropertyValue?>[documents.Count];
-                var sets = new Action<PropertyValue>[documents.Count];
-                for (int i = 0; i < documents.Count; i++)
+                var slots = new IValueSlot[targets.Count];
+                for (int i = 0; i < targets.Count; i++)
                 {
-                    StructValue d = documents[i];
-                    gets[i] = () => d.Field(name);
-                    sets[i] = v => d.Fields[name] = v;
+                    slots[i] = targets[i].Slot(p);
                 }
-                var handle = new PropertyHandle(ctx.Registry, p, gets, sets,
+                var handle = new PropertyHandle(ctx.Registry, p, slots,
                     ctx.Undo, () => ctx.RequestRebuild(null));
+                if (ctx.ValueChanged is { } onChanged)
+                {
+                    handle.Changed += onChanged; // 値編集をホストへライブ通知(子 struct の変更も親へ伝播済み)
+                }
                 catRow.Children.Add(BuildProperty(ctx, handle, depth: 1, parentKey: catRow.Key));
             }
 
@@ -113,30 +116,31 @@ namespace ZenEditor.DetailPanel
             if (singleArray)
             {
                 ZnTypeRef elemType = handle.Desc.Type.Element!;
-                row.AddAction = () =>
+
+                // 配列を取得 → 変更 → スロットへ書き戻す(native でも document でも正しく反映)。
+                void Mutate(Action<ArrayValue> change, string? expandKey)
                 {
-                    (handle.Get() as ArrayValue)?.Items.Add(DefaultValues.ForType(ctx.Registry, elemType));
-                    ctx.RequestRebuild(key); // 追加した要素を見せるため配列を展開する
-                };
-                row.ClearAction = () =>
-                {
-                    (handle.Get() as ArrayValue)?.Items.Clear();
-                    ctx.RequestRebuild(null);
-                };
+                    if (handle.AsArray() is { } av)
+                    {
+                        change(av);
+                        handle.CommitArray(av);
+                        ctx.RequestRebuild(expandKey);
+                    }
+                }
+
+                row.AddAction = () => Mutate(
+                    av => av.Items.Add(DefaultValues.ForType(ctx.Registry, elemType)), key);
+                row.ClearAction = () => Mutate(av => av.Items.Clear(), null);
 
                 // 同配列内の from→to 移動(insert-before セマンティクス)。全要素行で共有。
-                void Move(int from, int to)
+                void Move(int from, int to) => Mutate(av =>
                 {
-                    if (handle.Get() is not ArrayValue av || from < 0 || from >= av.Items.Count)
-                    {
-                        return;
-                    }
+                    if (from < 0 || from >= av.Items.Count) { return; }
                     PropertyValue item = av.Items[from];
                     av.Items.RemoveAt(from);
                     int dest = to > from ? to - 1 : to;
                     av.Items.Insert(System.Math.Clamp(dest, 0, av.Items.Count), item);
-                    ctx.RequestRebuild(key);
-                }
+                }, key);
 
                 int index = 0;
                 foreach (PropertyHandle child in handle.Children())
@@ -147,31 +151,19 @@ namespace ZenEditor.DetailPanel
                     elementRow.ElementIndex = captured;
                     elementRow.ArrayKey = key;
                     elementRow.MoveElement = Move;
-                    elementRow.RemoveAction = () =>
+                    elementRow.RemoveAction = () => Mutate(av =>
                     {
-                        if (handle.Get() is ArrayValue av && captured < av.Items.Count)
-                        {
-                            av.Items.RemoveAt(captured);
-                            ctx.RequestRebuild(key);
-                        }
-                    };
-                    elementRow.InsertAction = () =>
+                        if (captured < av.Items.Count) { av.Items.RemoveAt(captured); }
+                    }, key);
+                    elementRow.InsertAction = () => Mutate(av =>
                     {
-                        if (handle.Get() is ArrayValue av)
-                        {
-                            int at = System.Math.Clamp(captured, 0, av.Items.Count);
-                            av.Items.Insert(at, DefaultValues.ForType(ctx.Registry, elemType));
-                            ctx.RequestRebuild(key);
-                        }
-                    };
-                    elementRow.DuplicateAction = () =>
+                        int at = System.Math.Clamp(captured, 0, av.Items.Count);
+                        av.Items.Insert(at, DefaultValues.ForType(ctx.Registry, elemType));
+                    }, key);
+                    elementRow.DuplicateAction = () => Mutate(av =>
                     {
-                        if (handle.Get() is ArrayValue av && captured < av.Items.Count)
-                        {
-                            av.Items.Insert(captured + 1, av.Items[captured].Clone());
-                            ctx.RequestRebuild(key);
-                        }
-                    };
+                        if (captured < av.Items.Count) { av.Items.Insert(captured + 1, av.Items[captured].Clone()); }
+                    }, key);
                     elementRow.RowMenu = BuildElementMenu(elementRow);
                     row.Children.Add(elementRow);
                 }

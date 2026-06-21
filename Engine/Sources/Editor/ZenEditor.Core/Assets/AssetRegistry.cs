@@ -1,0 +1,527 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace ZenEditor.Core.Assets
+{
+    /// <summary>
+    /// コンテンツルート配下を索引する高速アセットレジストリ。フラットなノード配列 + パス→id 辞書 +
+    /// 親→子 索引で、解決 O(1)・子列挙 O(子数)。スキャンは**バックグラウンド非同期**で UI をブロックせず、
+    /// <see cref="FileSystemWatcher"/> で増分更新する(SVN/他ツールの変更も拾う)。
+    ///
+    /// 永続キャッシュ(起動表示の前倒し)は将来 <c>LoadCache/SaveCache</c> として透過追加する seam を残す。
+    /// その際も起動時に実 FS へ reconcile(dir-mtime 差分)するのでキャッシュが原因で恒久的に古くなることはない。
+    /// </summary>
+    public sealed class AssetRegistry : IAssetDatabase, IDisposable
+    {
+        private sealed class Node
+        {
+            public int Id;
+            public int Parent;        // -1 = なし(ルート)
+            public required string Path;
+            public required string Name;
+            public bool IsFolder;
+            public List<int>? Children; // フォルダのみ
+        }
+
+        private sealed class Index
+        {
+            public readonly List<Node> Nodes = new();
+            public readonly Dictionary<string, int> IdByPath = new(StringComparer.Ordinal);
+        }
+
+        public event AssetAddedHandler AssetAdded = delegate { };
+        public event AssetRemovedHandler AssetRemoved = delegate { };
+        public event Action OnFileLoaded = delegate { };
+
+        private readonly IReadOnlyList<PathPair> _contentRoots;
+        private readonly IDirectoryEnumerator _enumerator;
+        private readonly SynchronizationContext? _sync; // UI へのマーシャリング(null=同期実行)
+        private readonly List<FileSystemWatcher> _watchers = new();
+
+        private volatile Index _index = NewIndex();
+        private int _scanStarted;
+
+        public AssetRegistry(
+            IReadOnlyList<PathPair> contentRoots,
+            IDirectoryEnumerator? enumerator = null,
+            SynchronizationContext? sync = null)
+        {
+            _contentRoots = contentRoots;
+            _enumerator = enumerator ?? new ManagedDirectoryEnumerator();
+            _sync = sync;
+        }
+
+        private static Index NewIndex()
+        {
+            var idx = new Index();
+            AddNode(idx, "/", string.Empty, -1, isFolder: true);
+            return idx;
+        }
+
+        // ===== IAssetDatabase: 初回スキャンのキック(非同期) =====
+
+        public void Tick()
+        {
+            _ = ScanAsync();
+        }
+
+        /// <summary>コンテンツルートをバックグラウンドで走査し、完了時に索引を公開する(冪等・初回のみ)。</summary>
+        public async Task ScanAsync()
+        {
+            if (Interlocked.Exchange(ref _scanStarted, 1) == 1)
+            {
+                return;
+            }
+            Index built = await Task.Run(BuildIndex).ConfigureAwait(false);
+            Publish(built);
+        }
+
+        private Index BuildIndex()
+        {
+            var idx = new Index();
+            AddNode(idx, "/", string.Empty, -1, isFolder: true);
+
+            foreach (PathPair root in _contentRoots)
+            {
+                string contentPath = PathHelper.Normalize(root.ContentPath).TrimEnd('/');
+                string rootVirtual = root.RootPath.TrimEnd('/');
+                if (string.IsNullOrEmpty(rootVirtual) || !Directory.Exists(contentPath))
+                {
+                    continue;
+                }
+
+                int rootId = AddNode(idx, rootVirtual, NameOf(rootVirtual), idx.IdByPath["/"], isFolder: true);
+
+                // 反復スキャン(深い木でもスタック安全)。
+                var stack = new Stack<(string Real, int FolderId)>();
+                stack.Push((contentPath, rootId));
+                while (stack.Count > 0)
+                {
+                    (string real, int folderId) = stack.Pop();
+                    string folderVirtual = idx.Nodes[folderId].Path;
+                    foreach (DirEntry e in _enumerator.Enumerate(real))
+                    {
+                        if (IsExcluded(e.Name))
+                        {
+                            continue;
+                        }
+                        string childVirtual = Combine(folderVirtual, e.Name);
+                        int childId = AddNode(idx, childVirtual, e.Name, folderId, e.IsDirectory);
+                        if (e.IsDirectory)
+                        {
+                            stack.Push((real + "/" + e.Name, childId));
+                        }
+                    }
+                }
+            }
+            return idx;
+        }
+
+        private void Publish(Index built)
+        {
+            Marshal(() =>
+            {
+                _index = built;
+                StartWatchers();
+                OnFileLoaded.Invoke();
+            });
+        }
+
+        private static int AddNode(Index idx, string path, string name, int parent, bool isFolder)
+        {
+            int id = idx.Nodes.Count;
+            var node = new Node
+            {
+                Id = id,
+                Parent = parent,
+                Path = path,
+                Name = name,
+                IsFolder = isFolder,
+                Children = isFolder ? new List<int>() : null,
+            };
+            idx.Nodes.Add(node);
+            idx.IdByPath[path] = id;
+            if (parent >= 0)
+            {
+                idx.Nodes[parent].Children!.Add(id);
+            }
+            return id;
+        }
+
+        private static bool IsExcluded(string name) =>
+            name is ".svn" or ".git" or ".vs" || name.StartsWith('.');
+
+        // ===== 高速クエリ(Stage 2 の source が使う) =====
+
+        public bool FolderExists(string virtualPath) =>
+            _index.IdByPath.TryGetValue(virtualPath, out int id) && _index.Nodes[id].IsFolder;
+
+        public IEnumerable<string> EnumerateSubPaths(string path, SearchOption searchOption = SearchOption.TopDirectoryOnly)
+        {
+            Index idx = _index;
+            if (!idx.IdByPath.TryGetValue(path, out int id) || idx.Nodes[id].Children is not { } children)
+            {
+                yield break;
+            }
+            foreach (int childId in children)
+            {
+                Node child = idx.Nodes[childId];
+                if (!child.IsFolder)
+                {
+                    continue;
+                }
+                yield return child.Path;
+                if (searchOption == SearchOption.AllDirectories)
+                {
+                    foreach (string sub in EnumerateSubPaths(child.Path, SearchOption.AllDirectories))
+                    {
+                        yield return sub;
+                    }
+                }
+            }
+        }
+
+        public IEnumerable<string> EnumerateFiles(string path)
+        {
+            Index idx = _index;
+            if (!idx.IdByPath.TryGetValue(path, out int id) || idx.Nodes[id].Children is not { } children)
+            {
+                yield break;
+            }
+            foreach (int childId in children)
+            {
+                Node child = idx.Nodes[childId];
+                if (!child.IsFolder)
+                {
+                    yield return child.Path;
+                }
+            }
+        }
+
+        /// <summary>scope 配下(再帰可)を名前部分一致で検索する。フラット配列の単純走査。</summary>
+        public IEnumerable<string> Search(string query, string scopePath = "/")
+        {
+            Index idx = _index;
+            if (string.IsNullOrEmpty(query) || !idx.IdByPath.TryGetValue(scopePath, out int scopeId))
+            {
+                yield break;
+            }
+            string prefix = scopePath == "/" ? "/" : scopePath + "/";
+            foreach (Node n in idx.Nodes)
+            {
+                if (n.Parent < 0 || n.Id == scopeId)
+                {
+                    continue;
+                }
+                if ((scopePath == "/" || n.Path.StartsWith(prefix, StringComparison.Ordinal))
+                    && n.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
+                {
+                    yield return n.Path;
+                }
+            }
+        }
+
+        // ===== 変異(実 FS + 索引) =====
+
+        public void AddAsset(AssetHandle assetHandle) => AssetAdded.Invoke(assetHandle);
+
+        public bool TryCreateFolder(string parentVirtualPath, string folderName, out string newVirtualPath)
+        {
+            newVirtualPath = Combine(parentVirtualPath, folderName);
+            if (!FolderExists(parentVirtualPath) || _index.IdByPath.ContainsKey(newVirtualPath))
+            {
+                return false;
+            }
+            if (!AssetPathHelper.TryGetAssetPathToFilePath(newVirtualPath, out string realPath) || string.IsNullOrEmpty(realPath))
+            {
+                return false;
+            }
+            try { Directory.CreateDirectory(realPath); }
+            catch { return false; }
+
+            InsertNode(newVirtualPath, folderName, isFolder: true);
+            OnFileLoaded.Invoke();
+            return true;
+        }
+
+        public bool TryRenameFolder(string virtualPath, string newName, out string newVirtualPath)
+        {
+            string parent = ParentOf(virtualPath);
+            newVirtualPath = Combine(parent, newName);
+            if (newVirtualPath == virtualPath)
+            {
+                return true;
+            }
+            if (!FolderExists(virtualPath) || _index.IdByPath.ContainsKey(newVirtualPath))
+            {
+                return false;
+            }
+            if (!AssetPathHelper.TryGetAssetPathToFilePath(virtualPath, out string oldReal) ||
+                !AssetPathHelper.TryGetAssetPathToFilePath(newVirtualPath, out string newReal) ||
+                string.IsNullOrEmpty(oldReal) || string.IsNullOrEmpty(newReal))
+            {
+                return false;
+            }
+            try { Directory.Move(oldReal, newReal); }
+            catch { return false; }
+
+            RemoveSubtree(virtualPath);
+            RescanFolderInto(newVirtualPath);
+            OnFileLoaded.Invoke();
+            return true;
+        }
+
+        public bool TryAddExternalFile(string parentVirtualPath, string sourceRealPath, out string newVirtualPath)
+        {
+            newVirtualPath = string.Empty;
+            if (!FolderExists(parentVirtualPath) ||
+                !AssetPathHelper.TryGetAssetPathToFilePath(parentVirtualPath, out string parentReal) ||
+                string.IsNullOrEmpty(parentReal) || !File.Exists(sourceRealPath))
+            {
+                return false;
+            }
+            string destReal = UniqueDestination(parentReal, Path.GetFileName(sourceRealPath));
+            try
+            {
+                Directory.CreateDirectory(parentReal);
+                File.Copy(sourceRealPath, destReal);
+            }
+            catch { return false; }
+
+            newVirtualPath = Combine(parentVirtualPath, Path.GetFileName(destReal));
+            InsertNode(newVirtualPath, Path.GetFileName(destReal), isFolder: false);
+            AddAsset(new AssetHandle(newVirtualPath));
+            OnFileLoaded.Invoke();
+            return true;
+        }
+
+        // ===== FileSystemWatcher による増分更新 =====
+
+        private void StartWatchers()
+        {
+            foreach (PathPair root in _contentRoots)
+            {
+                string real = PathHelper.Normalize(root.ContentPath).TrimEnd('/');
+                if (!Directory.Exists(real))
+                {
+                    continue;
+                }
+                try
+                {
+                    var w = new FileSystemWatcher(real)
+                    {
+                        IncludeSubdirectories = true,
+                        NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName,
+                    };
+                    w.Created += (_, e) => OnFsChange(e.FullPath);
+                    w.Deleted += (_, e) => OnFsRemove(e.FullPath);
+                    w.Renamed += (_, e) => { OnFsRemove(e.OldFullPath); OnFsChange(e.FullPath); };
+                    w.Error += (_, _) => Marshal(() => { /* バッファ溢れ時はフル再走査の余地(将来) */ });
+                    w.EnableRaisingEvents = true;
+                    _watchers.Add(w);
+                }
+                catch
+                {
+                    // 監視不可でもレジストリは動作する。
+                }
+            }
+        }
+
+        private void OnFsChange(string realFullPath) => Marshal(() => ApplyCreated(realFullPath));
+
+        private void OnFsRemove(string realFullPath) => Marshal(() => ApplyRemoved(realFullPath));
+
+        /// <summary>外部で作成された実パスを索引へ反映する(Watcher / テストから)。UI スレッド前提。</summary>
+        public void ApplyCreated(string realFullPath)
+        {
+            if (TryRealToVirtual(realFullPath, out string vpath) && !_index.IdByPath.ContainsKey(vpath))
+            {
+                bool isDir = Directory.Exists(realFullPath);
+                InsertNode(vpath, NameOf(vpath), isDir);
+                if (!isDir)
+                {
+                    AddAsset(new AssetHandle(vpath));
+                }
+                OnFileLoaded.Invoke();
+            }
+        }
+
+        /// <summary>外部で削除された実パスを索引から取り除く(Watcher / テストから)。UI スレッド前提。</summary>
+        public void ApplyRemoved(string realFullPath)
+        {
+            if (TryRealToVirtual(realFullPath, out string vpath) && _index.IdByPath.ContainsKey(vpath))
+            {
+                RemoveSubtree(vpath);
+                OnFileLoaded.Invoke();
+            }
+        }
+
+        // ===== 索引の局所変異(UI スレッド前提) =====
+
+        private void InsertNode(string virtualPath, string name, bool isFolder)
+        {
+            Index idx = _index;
+            if (idx.IdByPath.ContainsKey(virtualPath))
+            {
+                return;
+            }
+            string parent = ParentOf(virtualPath);
+            if (!idx.IdByPath.TryGetValue(parent, out int parentId))
+            {
+                return;
+            }
+            AddNode(idx, virtualPath, name, parentId, isFolder);
+        }
+
+        private void RemoveSubtree(string virtualPath)
+        {
+            Index idx = _index;
+            if (!idx.IdByPath.TryGetValue(virtualPath, out int id))
+            {
+                return;
+            }
+            // 親の子リストから外す。
+            int parent = idx.Nodes[id].Parent;
+            if (parent >= 0)
+            {
+                idx.Nodes[parent].Children?.Remove(id);
+            }
+            // 自身 + 子孫を辞書から除く(Nodes のスロットは放置=軽微なリーク、無害)。
+            var stack = new Stack<int>();
+            stack.Push(id);
+            while (stack.Count > 0)
+            {
+                Node n = idx.Nodes[stack.Pop()];
+                idx.IdByPath.Remove(n.Path);
+                if (!n.IsFolder)
+                {
+                    AssetRemoved.Invoke(new AssetHandle(n.Path));
+                }
+                if (n.Children != null)
+                {
+                    foreach (int c in n.Children)
+                    {
+                        stack.Push(c);
+                    }
+                }
+            }
+        }
+
+        // newVirtualPath(実在フォルダ)を索引へ再走査して挿入する(リネーム先など)。
+        private void RescanFolderInto(string newVirtualPath)
+        {
+            InsertNode(newVirtualPath, NameOf(newVirtualPath), isFolder: true);
+            if (!AssetPathHelper.TryGetAssetPathToFilePath(newVirtualPath, out string real) || string.IsNullOrEmpty(real))
+            {
+                return;
+            }
+            var stack = new Stack<(string Real, string Virtual)>();
+            stack.Push((PathHelper.Normalize(real).TrimEnd('/'), newVirtualPath));
+            while (stack.Count > 0)
+            {
+                (string r, string v) = stack.Pop();
+                foreach (DirEntry e in _enumerator.Enumerate(r))
+                {
+                    if (IsExcluded(e.Name))
+                    {
+                        continue;
+                    }
+                    string cv = Combine(v, e.Name);
+                    InsertNode(cv, e.Name, e.IsDirectory);
+                    if (e.IsDirectory)
+                    {
+                        stack.Push((r + "/" + e.Name, cv));
+                    }
+                    else
+                    {
+                        AddAsset(new AssetHandle(cv));
+                    }
+                }
+            }
+        }
+
+        // ===== ヘルパ =====
+
+        private void Marshal(Action action)
+        {
+            if (_sync != null)
+            {
+                _sync.Post(_ => action(), null);
+            }
+            else
+            {
+                action();
+            }
+        }
+
+        // 実パス→仮想パス。ContentPath/監視パスの区切り(\/)と大文字小文字の差を吸収する
+        // (AssetPathHelper 版は ContentPath を正規化せず StartsWith するため Watcher のパスと合わない)。
+        private bool TryRealToVirtual(string realPath, out string virtualPath)
+        {
+            string norm = PathHelper.Normalize(realPath).TrimEnd('/');
+            foreach (PathPair r in _contentRoots)
+            {
+                string cp = PathHelper.Normalize(r.ContentPath).TrimEnd('/');
+                string rv = r.RootPath.TrimEnd('/');
+                if (norm.Equals(cp, StringComparison.OrdinalIgnoreCase))
+                {
+                    virtualPath = rv;
+                    return true;
+                }
+                if (norm.StartsWith(cp + "/", StringComparison.OrdinalIgnoreCase))
+                {
+                    virtualPath = rv + norm.Substring(cp.Length);
+                    return true;
+                }
+            }
+            virtualPath = string.Empty;
+            return false;
+        }
+
+        private static string NameOf(string virtualPath)
+        {
+            int i = virtualPath.LastIndexOf('/');
+            return i < 0 ? virtualPath : virtualPath.Substring(i + 1);
+        }
+
+        private static string ParentOf(string virtualPath)
+        {
+            int i = virtualPath.LastIndexOf('/');
+            return i <= 0 ? "/" : virtualPath.Substring(0, i);
+        }
+
+        private static string Combine(string parent, string name) =>
+            parent == "/" ? "/" + name : parent.TrimEnd('/') + "/" + name;
+
+        private static string UniqueDestination(string dir, string fileName)
+        {
+            string dest = Path.Combine(dir, fileName);
+            if (!File.Exists(dest))
+            {
+                return dest;
+            }
+            string stem = Path.GetFileNameWithoutExtension(fileName);
+            string ext = Path.GetExtension(fileName);
+            for (int i = 2; ; i++)
+            {
+                string candidate = Path.Combine(dir, $"{stem} {i}{ext}");
+                if (!File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            foreach (FileSystemWatcher w in _watchers)
+            {
+                try { w.Dispose(); } catch { }
+            }
+            _watchers.Clear();
+        }
+    }
+}

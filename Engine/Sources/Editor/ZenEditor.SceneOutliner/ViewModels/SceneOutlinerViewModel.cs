@@ -32,7 +32,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
 
         /// <summary>検索フィルタ。一致するアイテムとその祖先のみ表示する。</summary>
         [ObservableProperty]
-        private string _searchText = string.Empty;
+        public partial string SearchText { get; set; } = string.Empty;
 
         public SceneOutlinerViewModel(IOutlinerDataSource dataSource, ISelectionService? selection = null)
         {

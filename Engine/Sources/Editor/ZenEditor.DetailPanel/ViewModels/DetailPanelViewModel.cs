@@ -25,24 +25,24 @@ namespace ZenEditor.DetailPanel.ViewModels
         private TypeRegistry _registry;
         private List<DetailRow> _root = new();
 
-        // 複数選択対応: 共通フィールドと N 個のドキュメント。
+        // 複数選択対応: 共通フィールドと N 個の編集対象(native / document / schema を抽象化)。
         private IReadOnlyList<Property> _fields = Array.Empty<Property>();
-        private List<StructValue> _documents = new();
+        private List<IPropertyTarget> _targets = new();
 
         public ObservableCollection<DetailRow> Rows { get; } = new();
 
         [ObservableProperty]
-        private string _searchText = string.Empty;
+        public partial string SearchText { get; set; } = string.Empty;
 
         [ObservableProperty]
-        private string _objectTitle = string.Empty;
+        public partial string ObjectTitle { get; set; } = string.Empty;
 
         // 名前列 / 値列の共有幅(全行 + スプリッタで共有)。既定 4 : 6。
         [ObservableProperty]
-        private GridLength _nameWidth = new(4, GridUnitType.Star);
+        public partial GridLength NameWidth { get; set; } = new(4, GridUnitType.Star);
 
         [ObservableProperty]
-        private GridLength _valueWidth = new(6, GridUnitType.Star);
+        public partial GridLength ValueWidth { get; set; } = new(6, GridUnitType.Star);
 
         /// <summary>スプリッタのドラッグから名前列の比率(0..1)を設定する。</summary>
         public void SetNameFraction(double fraction)
@@ -82,10 +82,10 @@ namespace ZenEditor.DetailPanel.ViewModels
             {
                 // 選択サービス未接続(テスト等)はデモ表示。
                 ZnClass cls = _registry.FindClass("StaticMeshComponent")!;
-                SetObjects(new[]
+                SetObjects(new (ZnClass, IPropertyTarget)[]
                 {
-                    (cls, BuildDemoDocumentA(_registry, cls)),
-                    (cls, BuildDemoDocumentB(_registry, cls)),
+                    (cls, new DocumentTarget(BuildDemoDocumentA(_registry, cls))),
+                    (cls, new DocumentTarget(BuildDemoDocumentB(_registry, cls))),
                 });
             }
         }
@@ -93,30 +93,34 @@ namespace ZenEditor.DetailPanel.ViewModels
         /// <summary>モデル層の選択(ペイロード)から表示対象を組み立てて反映する。</summary>
         private void SyncFromSelection()
         {
-            var targets = new List<(ZnClass, StructValue)>();
+            var targets = new List<(ZnClass, IPropertyTarget)>();
             foreach (object payload in _selection!.Selection)
             {
                 if (payload is PropertyDocument doc)
                 {
-                    targets.Add((doc.Class, doc.Value));
+                    targets.Add((doc.Class, new DocumentTarget(doc.Value)));
                 }
             }
             SetObjects(targets);
         }
 
-        /// <summary>単一オブジェクトを表示する。</summary>
+        /// <summary>単一の <see cref="StructValue"/> ドキュメントを表示する(既定値/デモ/選択ペイロード)。</summary>
         public void SetObject(ZnClass cls, StructValue document) =>
-            SetObjects(new[] { (cls, document) });
+            SetObjects(new (ZnClass, IPropertyTarget)[] { (cls, new DocumentTarget(document)) });
+
+        /// <summary>単一の編集対象を表示する(native オブジェクト等)。</summary>
+        public void SetObject(ZnClass cls, IPropertyTarget target) =>
+            SetObjects(new[] { (cls, target) });
 
         /// <summary>複数オブジェクトを表示する(共通フィールドのみ。値が割れていれば「複数の値」)。</summary>
-        public void SetObjects(IReadOnlyList<(ZnClass Class, StructValue Document)> targets)
+        public void SetObjects(IReadOnlyList<(ZnClass Class, IPropertyTarget Target)> targets)
         {
             var classes = new List<ZnClass>(targets.Count);
-            _documents = new List<StructValue>(targets.Count);
-            foreach ((ZnClass cls, StructValue doc) in targets)
+            _targets = new List<IPropertyTarget>(targets.Count);
+            foreach ((ZnClass cls, IPropertyTarget target) in targets)
             {
                 classes.Add(cls);
-                _documents.Add(doc);
+                _targets.Add(target);
             }
             _fields = targets.Count == 0 ? Array.Empty<Property>() : CommonFields(classes);
             ObjectTitle = targets.Count == 1 ? classes[0].Name :
@@ -171,12 +175,17 @@ namespace ZenEditor.DetailPanel.ViewModels
             _ => true,
         };
 
+        /// <summary>いずれかのプロパティ値が編集されたとき(行ツリーの作り直しは伴わない)。
+        /// ホストが編集中オブジェクトへライブ反映するために購読する。</summary>
+        public event Action? ValueChanged;
+
         private DetailRowContext Context() => new()
         {
             Registry = _registry,
             Editors = _editors,
             RequestRebuild = RebuildAll,
             Undo = _undo,
+            ValueChanged = () => ValueChanged?.Invoke(),
         };
 
         /// <summary>
@@ -193,7 +202,7 @@ namespace ZenEditor.DetailPanel.ViewModels
                 expanded.Add(forceExpandKey);
             }
 
-            _root = DetailRowBuilder.Build(Context(), _fields, _documents);
+            _root = DetailRowBuilder.Build(Context(), _fields, _targets);
             if (hadTree)
             {
                 ApplyExpanded(_root, expanded);
@@ -274,7 +283,7 @@ namespace ZenEditor.DetailPanel.ViewModels
 
         /// <summary>ListBox の選択行。Ctrl+C / Ctrl+V の対象(右クリックは対象行を直接渡す)。</summary>
         [ObservableProperty]
-        private DetailRow? _selectedRow;
+        public partial DetailRow? SelectedRow { get; set; }
 
         /// <summary>選択行の値をコピーできるか(ショートカットの活性判定)。</summary>
         public bool CanCopySelected => SelectedRow?.CanCopy ?? false;

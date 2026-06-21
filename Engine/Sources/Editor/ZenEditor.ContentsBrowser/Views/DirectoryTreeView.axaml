@@ -8,6 +8,12 @@
               SelectedItem="{Binding SelectedItem, Mode=TwoWay}"
               SelectedItems="{Binding SelectedItems}"
               ui:MenuExtensions.ContextMenuId="ContentBrowser.ContextMenu">
+        <!-- 展開を VM へ伝える(遅延ロードのトリガ)。これが無いと子が読み込まれない。 -->
+        <TreeView.Styles>
+            <Style Selector="TreeViewItem">
+                <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
+            </Style>
+        </TreeView.Styles>
         <TreeView.ItemTemplate>
             <TreeDataTemplate DataType="vm:TreeItem" ItemsSource="{Binding Children}">
                 <TextBlock Text="{Binding NameText}" />

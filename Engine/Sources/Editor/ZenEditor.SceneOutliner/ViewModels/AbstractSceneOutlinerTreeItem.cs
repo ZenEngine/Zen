@@ -7,15 +7,15 @@ namespace ZenEditor.SceneOutliner.ViewModels
     public abstract partial class AbstractSceneOutlinerTreeItem : ObservableObject
     {
         [ObservableProperty]
-        public bool _isExpanded = false;
+        public partial bool IsExpanded { get; set; } = false;
 
         /// <summary>インライン リネーム中かどうか(F2 / 右クリック「Rename」で開始)。</summary>
         [ObservableProperty]
-        private bool _isEditing;
+        public partial bool IsEditing { get; set; }
 
         /// <summary>編集用バッファ。確定するまで DisplayName には反映しない。</summary>
         [ObservableProperty]
-        private string _editingName = string.Empty;
+        public partial string EditingName { get; set; } = string.Empty;
 
         public abstract string DisplayName { get; set; }
 
