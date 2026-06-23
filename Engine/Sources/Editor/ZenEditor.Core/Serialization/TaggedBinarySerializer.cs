@@ -1,11 +1,11 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using ZenEditor.Core.Assets;
 
 namespace ZenEditor.Core.Serialization
 {
@@ -29,16 +29,34 @@ namespace ZenEditor.Core.Serialization
         private const ushort Version = 2;
 
         public byte[] Serialize<T>(T value, T? baseline = default, TaggedBinarySerializerOptions? options = null)
-            where T : notnull
+            where T : notnull =>
+            SerializeCore(value, typeof(T), baseline, options);
+
+        /// <summary>
+        /// 実行時型(<c>value.GetType()</c>)で直列化する(IAsset 等を実型のまま書きたい時)。
+        /// ジェネリック版とオーバーロード解決で衝突しないよう名前を分けている。
+        /// </summary>
+        public byte[] SerializeRuntime(object value, TaggedBinarySerializerOptions? options = null) =>
+            SerializeCore(value, value.GetType(), baseline: null, options);
+
+        public T Deserialize<T>(ReadOnlySpan<byte> bytes, T? target = default)
+            where T : notnull =>
+            (T)DeserializeCore(bytes, typeof(T), target);
+
+        /// <summary>型を実行時に指定して復元する(ヘッダの型 ID から逆引きした Type で読みたい時)。</summary>
+        public object DeserializeRuntime(ReadOnlySpan<byte> bytes, Type type, object? target = null) =>
+            DeserializeCore(bytes, type, target);
+
+        private byte[] SerializeCore(object value, Type declaredType, object? baseline, TaggedBinarySerializerOptions? options)
         {
             options ??= new TaggedBinarySerializerOptions();
-            object? baselineObj = baseline ?? CreateDefault(typeof(T));
+            baseline ??= CreateDefault(declaredType);
 
             var names = new NameTable();
             using var body = new MemoryStream();
             using (var bodyWriter = new BinaryWriter(body, Encoding.UTF8, leaveOpen: true))
             {
-                WriteObject(bodyWriter, value, baselineObj, typeof(T), names, options);
+                WriteObject(bodyWriter, value, baseline, declaredType, names, options);
             }
 
             using var stream = new MemoryStream();
@@ -51,8 +69,7 @@ namespace ZenEditor.Core.Serialization
             return stream.ToArray();
         }
 
-        public T Deserialize<T>(ReadOnlySpan<byte> bytes, T? target = default)
-            where T : notnull
+        private object DeserializeCore(ReadOnlySpan<byte> bytes, Type type, object? target)
         {
             using var stream = new MemoryStream(bytes.ToArray());
             using var reader = new BinaryReader(stream, Encoding.UTF8);
@@ -67,10 +84,10 @@ namespace ZenEditor.Core.Serialization
             }
 
             string[] names = NameTable.Read(reader);
-            object instance = target ?? CreateDefault(typeof(T))
-                ?? throw new InvalidOperationException($"Could not create {typeof(T).FullName}.");
-            ReadObjectInto(reader, instance, typeof(T), names);
-            return (T)instance;
+            object instance = target ?? CreateDefault(type)
+                ?? throw new InvalidOperationException($"Could not create {type.FullName}.");
+            ReadObjectInto(reader, instance, type, names);
+            return instance;
         }
 
         // ===== 書き込み =====
@@ -297,7 +314,7 @@ namespace ZenEditor.Core.Serialization
 
         private static IReadOnlyList<SerializableMember> GetMembers(Type type) =>
             type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
-                .Where(p => p.CanRead && p.CanWrite && IsBrowsable(p))
+                .Where(p => p.CanRead && p.CanWrite && !IsBulk(p))
                 .Select(p => new SerializableMember(
                     p.Name,
                     p.PropertyType,
@@ -306,8 +323,10 @@ namespace ZenEditor.Core.Serialization
                     (obj, value) => p.SetValue(obj, value)))
                 .ToArray();
 
-        private static bool IsBrowsable(MemberInfo member) =>
-            member.GetCustomAttribute<BrowsableAttribute>()?.Browsable ?? true;
+        // bulk(AssetBulkData)は常に別経路で保存するので payload からは外す。
+        // 永続化の関心は UI 表示([Browsable])とは独立(Browsable では分岐しない)。
+        private static bool IsBulk(PropertyInfo member) =>
+            typeof(AssetBulkData).IsAssignableFrom(member.PropertyType);
 
         private static object? CreateDefault(Type type)
         {

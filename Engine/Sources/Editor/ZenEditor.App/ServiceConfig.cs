@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Microsoft.Extensions.DependencyInjection;
+using ZenEditor.App.Plugins;
 using ZenEditor.ContentsBrowser.Services;
 using ZenEditor.Core;
 using ZenEditor.Core.Modules;
@@ -23,6 +24,7 @@ namespace ZenEditor.App
             new DetailPanelModule(),
             new ScriptingModule(),
             new AppModule(),
+            new CoreEditorModule(), // 本体の拡張貢献(コマンド/キーマップ/メニュー)
         };
 
         /// <summary>全モジュールのサービスを登録する。</summary>

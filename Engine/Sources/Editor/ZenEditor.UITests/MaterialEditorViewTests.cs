@@ -240,7 +240,6 @@ namespace ZenEditor.UITests
             // 本体 IMenuService を一時的に構成し、View が MenuBar(File/Edit/Add)を描くことを検証。
             IMenuService? prevMenus = EditorUI.Menus;
             ICommandRegistry? prevCommands = EditorUI.Commands;
-            IServiceProvider? prevServices = EditorUI.Services;
             try
             {
                 var commands = new CommandRegistry();
@@ -248,7 +247,6 @@ namespace ZenEditor.UITests
                 MaterialEditorMenu.Register(commands, menus);
                 EditorUI.Commands = commands;
                 EditorUI.Menus = menus;
-                EditorUI.Services = new ServiceCollectionStub();
 
                 var vm = new MaterialGraphViewModel(new MaterialGraph(), validator: null);
                 var window = new Window { Width = 800, Height = 600, Content = new MaterialEditorView { DataContext = vm } };
@@ -267,13 +265,7 @@ namespace ZenEditor.UITests
             {
                 EditorUI.Menus = prevMenus;
                 EditorUI.Commands = prevCommands;
-                EditorUI.Services = prevServices;
             }
-        }
-
-        private sealed class ServiceCollectionStub : IServiceProvider
-        {
-            public object? GetService(Type serviceType) => null;
         }
     }
 }

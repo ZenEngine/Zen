@@ -9,6 +9,12 @@ namespace ZenEditor.App.Viewport
     /// </summary>
     public sealed class ViewportService
     {
+        /// <summary>
+        /// 起動時に App が設定する唯一のインスタンス。<c>ViewportView</c> は Avalonia 生成で DI 構築されないため、
+        /// 開いた埋め込みホストをこの型付きアクセサ経由で登録する(コンテナは公開しない)。
+        /// </summary>
+        public static ViewportService? Current { get; set; }
+
         private NativeAppHost? _host;
 
         public NativeAppHost? Host

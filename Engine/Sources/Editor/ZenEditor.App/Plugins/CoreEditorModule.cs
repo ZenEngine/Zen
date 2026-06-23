@@ -1,0 +1,24 @@
+using Microsoft.Extensions.DependencyInjection;
+using ZenEditor.App.Plugins.Contributions;
+using ZenEditor.Core.Modules;
+using ZenEditor.Extensibility;
+
+namespace ZenEditor.App.Plugins
+{
+    /// <summary>
+    /// エディタ本体機能の貢献(<see cref="IEditorContribution"/>)を登録する第一級モジュール（dogfooding）。
+    /// 配線そのものは機能ごとの貢献クラスが、ctor 注入された依存で行う（locator なし）。
+    /// </summary>
+    internal sealed class CoreEditorModule : IModule
+    {
+        public void RegisterServices(IServiceCollection services)
+        {
+            services.AddSingleton<IEditorContribution, AssetEditorsContribution>();
+            services.AddSingleton<IEditorContribution, CoreShellContribution>();
+            services.AddSingleton<IEditorContribution, ViewportContribution>();
+            services.AddSingleton<IEditorContribution, OutlinerContribution>();
+            services.AddSingleton<IEditorContribution, DetailsContribution>();
+            services.AddSingleton<IEditorContribution, ContentBrowserContribution>();
+        }
+    }
+}

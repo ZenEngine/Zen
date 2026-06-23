@@ -208,7 +208,6 @@ namespace ZenEditor.MaterialEditor.Views
             var ctx = new CommandContext
             {
                 Source = new MaterialEditorCommandContext(_graph, TopLevel.GetTopLevel(this) as Window),
-                Services = EditorUI.Services!,
                 Keys = EditorUI.ContextKeys?.Snapshot() ?? ContextSnapshot.Empty,
             };
             var top = menus.Build(MaterialEditorMenu.MenuId, ctx)
@@ -341,7 +340,7 @@ namespace ZenEditor.MaterialEditor.Views
 
             ConfigSchema schema = ConfigReflector.BuildSchema(node.GetType());
             _detailVm = new DetailPanelViewModel(
-                EditorUI.Services?.GetService<IUndoService>(),
+                _graph?.Undo,
                 schema.Registry,
                 new SelectionService());
 

@@ -1,4 +1,5 @@
 using System;
+using Avalonia.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Core.Assets;
 
@@ -32,7 +33,15 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         /// <summary>仮想パス(実フォルダ/アセット)または仮想ノードのキー。</summary>
         public string VirtualPath => Item.Path;
 
-        /// <summary>当面はアイコン代わりの簡易グリフ(サムネイル未対応)。お気に入りは ⭐。</summary>
+        /// <summary>サムネイル(.znasset の Thumbnail セクション由来)。無ければ <see cref="Glyph"/> にフォールバック。</summary>
+        [ObservableProperty]
+        public partial Bitmap? Thumbnail { get; set; }
+
+        public bool HasThumbnail => Thumbnail != null;
+
+        partial void OnThumbnailChanged(Bitmap? value) => OnPropertyChanged(nameof(HasThumbnail));
+
+        /// <summary>サムネが無いときのフォールバックグリフ。お気に入りは ⭐。</summary>
         public string Glyph => Item.Kind switch
         {
             ContentItemKind.VirtualFolder => "⭐",

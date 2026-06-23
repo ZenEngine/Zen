@@ -1,5 +1,5 @@
-using System.ComponentModel;
 using Xunit;
+using ZenEditor.Core.Assets;
 using ZenEditor.Core.Serialization;
 
 namespace ZenEditor.Tests
@@ -51,14 +51,15 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void Serialize_OmitsBrowsableFalseMembers()
+        public void Serialize_OmitsBulkDataMembers()
         {
             var serializer = new TaggedBinarySerializer();
-            var source = new ParentAsset { Hidden = "secret" };
+            var source = new ParentAsset { Pixels = new AssetBulkData(new byte[] { 1, 2, 3 }) };
 
             ParentAsset restored = serializer.Deserialize<ParentAsset>(serializer.Serialize(source));
 
-            Assert.Equal(string.Empty, restored.Hidden);
+            // AssetBulkData は payload から自動除外される(bulk は別経路)。
+            Assert.Null(restored.Pixels);
         }
 
         [Fact]
@@ -102,8 +103,7 @@ namespace ZenEditor.Tests
             public ChildAsset Child { get; set; } = new();
             public List<string> Tags { get; set; } = new();
 
-            [Browsable(false)]
-            public string Hidden { get; set; } = string.Empty;
+            public AssetBulkData? Pixels { get; set; }
         }
 
         private sealed class ChildAsset

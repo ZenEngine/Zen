@@ -110,21 +110,6 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void TextureSourceData_CanReferenceInlineBulk_WithoutImmediateLoad()
-        {
-            var header = new AssetFileHeader { AssetId = AssetId.New(), AssetTypeId = 12 };
-            byte[] payload = { 1, 3, 5, 7 };
-            File.WriteAllBytes(_path, AssetFile.ToBytesWithInlineBulk(header, payload));
-
-            Assert.True(AssetFile.TryReadHeader(_path, out AssetFileHeader read));
-            Assert.True(TextureSourceData.TryCreateLazy(_path, read, ".tga", out TextureSourceData source));
-            Assert.False(source.EncodedImage.IsLoaded);
-
-            Assert.Equal(payload, source.LoadEncodedImage());
-            Assert.True(source.EncodedImage.IsLoaded);
-        }
-
-        [Fact]
         public void Roundtrip_EditorMetadata()
         {
             var header = new AssetFileHeader

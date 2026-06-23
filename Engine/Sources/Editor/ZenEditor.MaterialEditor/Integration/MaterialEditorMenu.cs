@@ -14,7 +14,7 @@ namespace ZenEditor.MaterialEditor.Integration
     /// <summary>
     /// マテリアルエディタの MenuBar を本体と同じ三層(コマンド / 配置 / 描画)で構築するための登録。
     /// 本体 <see cref="ICommandRegistry"/> にコマンドを、<see cref="IMenuService"/> に配置を登録する
-    /// (CoreEditorPlugin から一度だけ呼ぶ)。各ウィンドウのメニューはこの menuId を Build して描画する。
+    /// (CoreShellContribution から一度だけ呼ぶ)。各ウィンドウのメニューはこの menuId を Build して描画する。
     /// </summary>
     public static class MaterialEditorMenu
     {

@@ -8,6 +8,9 @@ namespace ZenEditor.Core.Modules
     /// </summary>
     public interface IModule
     {
+        /// <summary>診断・隔離ログ用の表示名(既定は型名)。外部プラグインは上書き推奨。</summary>
+        string Name => GetType().Name;
+
         /// <summary>このモジュールが提供するサービスを登録する（DI 構築前に全モジュール分が呼ばれる）。</summary>
         void RegisterServices(IServiceCollection services);
     }

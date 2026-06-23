@@ -15,8 +15,6 @@ namespace ZenEditor.Extensibility
         /// <summary>対象となる選択。経路により供給元が違う（右クリック=対象ビュー / ショートカット=選択サービス）。</summary>
         public IReadOnlyList<object> Selection { get; init; } = Array.Empty<object>();
 
-        public IServiceProvider Services { get; init; } = null!;
-
         /// <summary>評価時点の文脈キー。<c>When</c> 述語とメニュー可視判定が参照する。</summary>
         public IContextSnapshot Keys { get; init; } = ContextSnapshot.Empty;
 

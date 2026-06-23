@@ -15,16 +15,17 @@ namespace ZenEditor.Tests
             _path = Path.Combine(Path.GetTempPath(), "ZenTex_" + Guid.NewGuid().ToString("N") + ".tga");
         }
 
-        private static byte[] ValidTgaHeader(int width, int height)
+        // ヘッダ + 実ピクセル(32bit truecolor)入りの完全な TGA。import がフル decode するので必須。
+        private static byte[] ValidTga(int width, int height)
         {
-            var h = new byte[18];
-            h[2] = 2;  // truecolor
-            h[12] = (byte)(width & 0xFF);
-            h[13] = (byte)(width >> 8);
-            h[14] = (byte)(height & 0xFF);
-            h[15] = (byte)(height >> 8);
-            h[16] = 32; // depth
-            return h;
+            var data = new byte[18 + width * height * 4];
+            data[2] = 2;  // truecolor
+            data[12] = (byte)(width & 0xFF);
+            data[13] = (byte)(width >> 8);
+            data[14] = (byte)(height & 0xFF);
+            data[15] = (byte)(height >> 8);
+            data[16] = 32; // depth
+            return data;
         }
 
         [Fact]
@@ -42,9 +43,9 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void Import_Tga_ProducesTexture2DAsset()
+        public void Import_Tga_DecodesToNormalizedPixels()
         {
-            File.WriteAllBytes(_path, ValidTgaHeader(4, 4));
+            File.WriteAllBytes(_path, ValidTga(4, 4));
 
             AssetImportResult result = RunImporter(new TextureImporter(), _path);
 
@@ -52,6 +53,13 @@ namespace ZenEditor.Tests
             IAsset asset = Assert.Single(result.Assets);
             var texture = Assert.IsType<Texture2DAsset>(asset);
             Assert.Equal(Path.GetFileNameWithoutExtension(_path), texture.Name);
+
+            // 正規化ピクセル(RGBA8)が格納されている(元 .tga コンテナではない)。
+            Assert.NotNull(texture.SourceData);
+            Assert.Equal(4, texture.SourceData!.Width);
+            Assert.Equal(4, texture.SourceData.Height);
+            Assert.Equal(ZenEditor.Image.TextureSourceFormat.RGBA8, texture.SourceData.Format);
+            Assert.Equal(4 * 4 * 4, texture.SourceData.Pixels.Load().Length);
         }
 
         [Fact]

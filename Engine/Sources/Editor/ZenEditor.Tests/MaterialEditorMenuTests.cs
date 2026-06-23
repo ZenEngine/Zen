@@ -23,13 +23,13 @@ namespace ZenEditor.Tests
         }
 
         private static CommandContext Ctx(MaterialGraphViewModel graph) =>
-            new() { Source = new MaterialEditorCommandContext(graph, null), Services = null! };
+            new() { Source = new MaterialEditorCommandContext(graph, null) };
 
         [Fact]
         public void Menu_HasFileEditAdd_TopLevel()
         {
             var (menus, _) = Build();
-            var top = menus.Build(MaterialEditorMenu.MenuId, new CommandContext { Services = null! })
+            var top = menus.Build(MaterialEditorMenu.MenuId, new CommandContext())
                 .Where(n => !n.IsSeparator).Select(n => n.Label).ToList();
 
             Assert.Equal(new[] { "File", "Edit", "Add" }, top);
@@ -39,7 +39,7 @@ namespace ZenEditor.Tests
         public void AddMenu_ListsEveryCatalogEntry()
         {
             var (menus, _) = Build();
-            var add = menus.Build(MaterialEditorMenu.AddMenuId, new CommandContext { Services = null! })
+            var add = menus.Build(MaterialEditorMenu.AddMenuId, new CommandContext())
                 .Where(n => !n.IsSeparator).Select(n => n.Label).ToList();
 
             foreach (NodeCatalogEntry entry in NodeCatalog.Entries)

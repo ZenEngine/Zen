@@ -1,8 +1,6 @@
 using Avalonia.Controls;
-using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.Core.Services;
 using ZenEditor.MaterialEditor.Model;
-using ZenEditor.UI;
 using ZenEditor.MaterialEditor.Model.Nodes;
 using ZenEditor.MaterialEditor.ViewModels;
 using ZenEditor.MaterialEditor.Views;
@@ -12,7 +10,7 @@ namespace ZenEditor.MaterialEditor.Integration
     /// <summary>マテリアルエディタ ウィンドウを開く。アセット保存層が来るまでは新規グラフを開く。</summary>
     public static class MaterialEditorLauncher
     {
-        public static Window OpenNew(Window? owner)
+        public static Window OpenNew(Window? owner, IUndoService? undo = null)
         {
             var graph = new MaterialGraph();
 
@@ -32,8 +30,7 @@ namespace ZenEditor.MaterialEditor.Integration
                 Content = new MaterialEditorView
                 {
                     DataContext = new MaterialGraphViewModel(
-                        graph, new Compiler.SlangValidator(),
-                        EditorUI.Services?.GetService<IUndoService>()),
+                        graph, new Compiler.SlangValidator(), undo),
                 },
             };
 

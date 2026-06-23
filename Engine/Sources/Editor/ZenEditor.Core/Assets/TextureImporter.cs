@@ -2,22 +2,31 @@ using ZenEditor.Image;
 
 namespace ZenEditor.Core.Assets
 {
-    /// <summary>画像ファイル(PNG/TGA)を <see cref="Texture2DAsset"/> へインポートする。無状態・ヘッドレス。</summary>
+    /// <summary>画像ファイル(TGA)を <see cref="Texture2DAsset"/> へインポートする。無状態・ヘッドレス。</summary>
     public sealed class TextureImporter : AbstractAssetImporter
     {
-        protected override IReadOnlyList<string> SupportedExtensions => [".png", ".tga"];
+        // TODO: PNG はデコーダ実装後に追加する(現状 TGA デコーダのみ)。
+        protected override IReadOnlyList<string> SupportedExtensions => [".tga"];
 
         public override object? CreateDefaultOptions() => new TextureImportOptions();
 
         protected override AssetImportResult Import(AssetImportContext context)
         {
-            // path-first: 重い decode/圧縮(フル decode・mip・BC7)は cook 側の native に寄せ、
-            // import は軽量メタ(妥当性 + 寸法)だけ読む。フル decode はしない。
-            string ext = Path.GetExtension(context.SourcePath).ToLowerInvariant();
-
-            if (ext == ".tga" && !TryValidateTga(context.SourcePath, out string error))
+            // UE の "source build" 風: import で元ファイルを 1 回デコードして正規化ピクセル(RGBA8)を保持。
+            // 元コンテナ(.tga)は保存しない。BC7/mip 等の重い派生は cook 側 native が source から生成する。
+            byte[] fileBytes;
+            try
             {
-                return AssetImportResult.Fail(error);
+                fileBytes = File.ReadAllBytes(context.SourcePath);
+            }
+            catch (IOException ex)
+            {
+                return AssetImportResult.Fail($"Failed to read '{context.SourcePath}': {ex.Message}");
+            }
+
+            if (!TgaDecoder.TryDecode(fileBytes, out DecodedImage? image) || image is null)
+            {
+                return AssetImportResult.Fail($"Invalid or unsupported TGA: {context.SourcePath}");
             }
 
             var texture = new Texture2DAsset
@@ -25,34 +34,13 @@ namespace ZenEditor.Core.Assets
                 Name = Path.GetFileNameWithoutExtension(context.SourcePath),
                 SourceData = new TextureSourceData
                 {
-                    SourceExtension = ext,
-                    EncodedImage = new AssetBulkData(File.ReadAllBytes(context.SourcePath)),
+                    Width = image.Width,
+                    Height = image.Height,
+                    Format = TextureSourceFormat.RGBA8,
+                    Pixels = new AssetBulkData(image.Pixels),
                 },
             };
             return AssetImportResult.Ok(texture);
-        }
-
-        // ヘッダ(18B)だけ読んで TGA として妥当か確認する(フル decode は cook で native が行う)。
-        private static bool TryValidateTga(string path, out string error)
-        {
-            error = string.Empty;
-            try
-            {
-                using FileStream stream = File.OpenRead(path);
-                Span<byte> header = stackalloc byte[18];
-                if (stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false) < header.Length
-                    || !TgaDecoder.TryReadInfo(header, out _))
-                {
-                    error = $"Invalid TGA: {path}";
-                    return false;
-                }
-                return true;
-            }
-            catch (IOException ex)
-            {
-                error = $"Failed to read '{path}': {ex.Message}";
-                return false;
-            }
         }
     }
 

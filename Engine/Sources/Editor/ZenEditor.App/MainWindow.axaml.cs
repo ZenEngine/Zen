@@ -39,21 +39,6 @@ namespace ZenEditor.App
                 EditorUI.Menus.Changed += () => Dispatcher.UIThread.Post(BuildMenu);
             }
 
-            // ショートカットの単一窓口。各コントロールへ KeyBinding を撒かず、ここで keymap を解決する。
-            if (EditorUI.Services is { } services)
-            {
-                _input = new InputManager(
-                    this,
-                    services.GetRequiredService<ICommandRegistry>(),
-                    services.GetRequiredService<IKeymap>(),
-                    services.GetRequiredService<IContextKeyService>(),
-                    services.GetRequiredService<ISelectionService>());
-
-                // Undo/Redo の可否が変わったらメニューの活性表示を更新する(Edit > Undo/Redo)。
-                services.GetRequiredService<IUndoService>().Changed +=
-                    () => Dispatcher.UIThread.Post(BuildMenu);
-            }
-
             // ブラウザ/VS 風: フォーカス不可な背景(空白・ラベル等)をクリックしたら、
             // 入力中の TextBox 等からフォーカスを外す。トンネルで最初に見て、子が
             // Handled にしても拾えるよう handledEventsToo を付ける。
@@ -63,6 +48,12 @@ namespace ZenEditor.App
                 Avalonia.Interactivity.RoutingStrategies.Tunnel,
                 handledEventsToo: true);
         }
+
+        /// <summary>composition root が構築した入力ルータを装着する(窓に locator を持たせない)。</summary>
+        public void AttachInput(InputManager input) => _input = input;
+
+        /// <summary>メニューの活性表示を更新する(Undo/Redo の可否変化など)。</summary>
+        public void RebuildMenu() => Dispatcher.UIThread.Post(BuildMenu);
 
         // クリック先(とその祖先)に focusable な要素が無い=背景クリックならフォーカス解除。
         private void OnGlobalPointerPressedClearFocus(object? sender, PointerPressedEventArgs e)
@@ -137,7 +128,6 @@ namespace ZenEditor.App
 
             var ctx = new CommandContext
             {
-                Services = EditorUI.Services!,
                 Keys = EditorUI.ContextKeys?.Snapshot() ?? ContextSnapshot.Empty,
             };
             IReadOnlyList<MenuNode> nodes = menus.Build(MenuIds.MainMenu, ctx);

@@ -50,15 +50,18 @@ namespace ZenEditor.Core.Assets
         private readonly IAssetImporterRegistry _importers;
         private readonly ISourceRootRegistry _roots;
         private readonly IAssetRegistry _registry;
+        private readonly AssetManager _manager;
 
         public AssetImportService(
             IAssetImporterRegistry importers,
             ISourceRootRegistry roots,
-            IAssetRegistry registry)
+            IAssetRegistry registry,
+            AssetManager manager)
         {
             _importers = importers;
             _roots = roots;
             _registry = registry;
+            _manager = manager;
         }
 
         public AssetImportOutcome Import(string sourceAbsolutePath, object? options = null)
@@ -98,7 +101,8 @@ namespace ZenEditor.Core.Assets
                 return null;
             }
 
-            byte[] bytes = SerializeImported(outcome.Result.Assets[0], sourceAbsolutePath);
+            string editorMetadata = JsonSerializer.Serialize(new AssetImportInfo { Source = sourceAbsolutePath });
+            byte[] bytes = _manager.Serialize(outcome.Result.Assets[0], AssetId.New(), editorMetadata);
             string fileName = Path.GetFileNameWithoutExtension(sourceAbsolutePath) + AssetFile.Extension;
             return _registry.TryWriteAsset(targetFolderVirtual, fileName, bytes, out string newVirtual) ? newVirtual : null;
         }
@@ -122,42 +126,17 @@ namespace ZenEditor.Core.Assets
                 return false;
             }
 
-            IAsset asset = outcome.Result.Assets[0];
             // identity(AssetId)と import 情報を保ったまま、その場の .znasset を再生成。
-            var rewritten = new AssetFileHeader
-            {
-                AssetId = header.AssetId,
-                AssetTypeId = AssetTypeKey.Of(asset.GetType()),
-                SchemaVersion = (uint)asset.Version,
-                EditorMetadata = header.EditorMetadata,
-            };
             try
             {
-                AssetFile.Save(assetRealPath, rewritten, ReadOnlySpan<byte>.Empty);
+                byte[] bytes = _manager.Serialize(outcome.Result.Assets[0], header.AssetId, header.EditorMetadata);
+                File.WriteAllBytes(assetRealPath, bytes);
             }
             catch (IOException)
             {
                 return false;
             }
             return true;
-        }
-
-        // 生成アセット → .znasset バイト列(ヘッダ組み立て:AssetId 採番 / 型 / 版 / 再インポート用ソース)。
-        private static byte[] SerializeImported(IAsset asset, string sourcePath)
-        {
-            var header = new AssetFileHeader
-            {
-                AssetId = AssetId.New(),
-                AssetTypeId = AssetTypeKey.Of(asset.GetType()),
-                SchemaVersion = (uint)asset.Version,
-                EditorMetadata = JsonSerializer.Serialize(new AssetImportInfo { Source = sourcePath }),
-            };
-            if (asset is TextureAsset { SourceData: { } sourceData })
-            {
-                return AssetFile.ToBytesWithInlineBulk(header, sourceData.LoadEncodedImage());
-            }
-
-            return AssetFile.ToBytes(header, ReadOnlySpan<byte>.Empty);
         }
 
         private static AssetImportInfo? DeserializeImportInfo(string json)

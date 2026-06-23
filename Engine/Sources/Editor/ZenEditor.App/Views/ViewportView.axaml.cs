@@ -2,7 +2,6 @@ using System.IO;
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
 using Avalonia.Threading;
-using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.App.Viewport;
 using ZenEditor.UI;
 
@@ -39,7 +38,7 @@ namespace ZenEditor.App.Views
             UpdatePlaceholder();
 
             // ViewportService に自身を登録（メニューからの制御用）。
-            if (EditorUI.Services?.GetService<ViewportService>() is { } svc)
+            if (ViewportService.Current is { } svc)
             {
                 svc.Host = _host;
                 svc.ExePath = exe;

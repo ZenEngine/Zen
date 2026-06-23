@@ -1,34 +1,16 @@
-using Microsoft.Extensions.DependencyInjection;
-
 namespace ZenEditor.Extensibility
 {
     /// <summary>
-    /// エディタ拡張プラグインの契約。<see cref="Plugins"/> フォルダの DLL から
-    /// 実装型がロードされ、本体機能も同じ契約で登録される（dogfooding）。
+    /// DI 構築後に、エディタの拡張ポイント（コマンド/キーマップ/メニュー/各種レジストリ）へ登録する単位。
+    /// 必要な依存は<b>コンストラクタ注入</b>で受け取る（サービスロケータは持たない）。
+    /// composition root が <c>IEnumerable&lt;IEditorContribution&gt;</c> を列挙して <see cref="Contribute"/> を一度ずつ呼ぶ。
+    /// 機能ごとに1実装（ContentBrowser/Outliner/…）に分けるのが基本。
+    ///
+    /// サービス登録(プラグインの入口)は <c>ZenEditor.Core.Modules.IModule</c> に統一。
+    /// プラグインは <c>IModule.RegisterServices</c> で <c>AddSingleton&lt;IEditorContribution, T&gt;()</c> する。
     /// </summary>
-    public interface IEditorPlugin
+    public interface IEditorContribution
     {
-        string Name { get; }
-
-        /// <summary>DI 構築前。サービスを登録できる。</summary>
-        void RegisterServices(IServiceCollection services);
-
-        /// <summary>DI 構築後。メニュー等の拡張ポイントへ登録する。</summary>
-        void Initialize(IEditorHost host);
-    }
-
-    /// <summary>プラグインへ公開されるエディタ機能のファサード。</summary>
-    public interface IEditorHost
-    {
-        IServiceProvider Services { get; }
-
-        /// <summary>コマンド本体（id→handler）。メニュー/ショートカット/パレットの単一の真実。</summary>
-        ICommandRegistry Commands { get; }
-
-        /// <summary>キーバインド表（gesture→commandId）。既定バインドを宣言する。</summary>
-        IKeymap Keymap { get; }
-
-        /// <summary>メニュー配置（commandId を参照する）。</summary>
-        IMenuService Menus { get; }
+        void Contribute();
     }
 }

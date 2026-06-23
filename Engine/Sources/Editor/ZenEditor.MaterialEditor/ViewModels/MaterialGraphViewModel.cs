@@ -48,6 +48,9 @@ namespace ZenEditor.MaterialEditor.ViewModels
         public ObservableCollection<ConnectionViewModel> Connections { get; } = new();
         public ObservableCollection<MaterialNodeViewModel> SelectedNodes { get; } = new();
 
+        /// <summary>このエディタの Undo サービス(無ければ null)。子ビュー(詳細パネル)が共有する。</summary>
+        public IUndoService? Undo => _undo;
+
         public IReadOnlyList<NodeCatalogEntry> PaletteEntries => NodeCatalog.Entries;
 
         /// <summary>生成された Slang(プレビュー表示用。先頭に診断コメント)。</summary>

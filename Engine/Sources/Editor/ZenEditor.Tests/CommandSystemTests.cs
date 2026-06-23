@@ -7,7 +7,7 @@ namespace ZenEditor.Tests
     public class CommandSystemTests
     {
         private static CommandContext Ctx(IContextSnapshot? keys = null) =>
-            new() { Services = null!, Keys = keys ?? ContextSnapshot.Empty };
+            new() { Keys = keys ?? ContextSnapshot.Empty };
 
         private static IContextSnapshot Keys(params (string, object?)[] pairs)
         {
@@ -58,7 +58,7 @@ namespace ZenEditor.Tests
             Assert.False(reg.TryInvoke("x", Ctx()));
             Assert.Equal(0, invoked);
 
-            Assert.True(reg.TryInvoke("x", new CommandContext { Services = null!, Selection = new object[] { new() } }));
+            Assert.True(reg.TryInvoke("x", new CommandContext { Selection = new object[] { new() } }));
             Assert.Equal(1, invoked);
         }
 

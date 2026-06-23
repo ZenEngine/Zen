@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -65,11 +66,15 @@ namespace ZenEditor.App.Input
             // フォーカススコープの DataContext を Source に載せる（右クリック経路と対称）。
             Control? scope = InputScope.ResolveControlFrom(e.Source as Visual);
 
+            // 選択はフォーカス中パネルが自前で持つなら（コンテンツブラウザ等）それを使う。
+            // 右クリックメニューと同じ IMenuContextProvider 経路に統一する（無ければモデル選択）。
+            IReadOnlyList<object> selection = (scope?.DataContext as IMenuContextProvider)?.GetSelectedItems()
+                ?? _selection.Selection;
+
             var ctx = new CommandContext
             {
                 Source = scope?.DataContext,
-                Selection = _selection.Selection,
-                Services = EditorUI.Services!,
+                Selection = selection,
                 Keys = _contextKeys.Snapshot(),
                 Clipboard = _clipboard,
             };

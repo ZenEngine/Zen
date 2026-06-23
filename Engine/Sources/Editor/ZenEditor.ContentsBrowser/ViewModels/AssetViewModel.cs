@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using ZenEditor.ContentsBrowser.Services;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Extensibility;
@@ -43,6 +44,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         private readonly ContentSourceRegistry _sources;
         private readonly IAssetEditorService _assetEditorService;
         private readonly FavoritesStore _favorites;
+        private readonly ThumbnailCache _thumbnails = new();
 
         internal event CreateFolderHandler CreateFolderHandler = delegate { };
         public event Action<string> FolderNavigated = delegate { };
@@ -187,6 +189,18 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             _sourceItems.Remove(item);
             FilteredAssetItems.Remove(item);
             SelectedItems.Remove(item);
+        }
+
+        /// <summary>リネーム可能か(単一選択・編集中でない)。コマンドの CanExecute 用。</summary>
+        public bool CanRenameSelected => SelectedItems.Count == 1 && !SelectedItems[0].IsEditing;
+
+        /// <summary>選択中の単一アイテムのインライン リネームを開始する(F2/コンテキストメニュー)。</summary>
+        public void BeginRenameSelected()
+        {
+            if (SelectedItems.Count == 1)
+            {
+                BeginRename(SelectedItems[0]);
+            }
         }
 
         public void BeginRename(AssetViewItem item)
@@ -385,9 +399,31 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             SelectedItems.Clear();
             foreach (ContentItem item in _sources.GetItems(folderPath))
             {
-                _sourceItems.Add(new AssetViewItem(item));
+                var view = new AssetViewItem(item);
+                _sourceItems.Add(view);
+                LoadThumbnail(view);
             }
             UpdateView();
+        }
+
+        // アセットのサムネイルを背景で読み、出来たら UI スレッドでアイテムに反映(無ければグリフのまま)。
+        private void LoadThumbnail(AssetViewItem item)
+        {
+            if (item.IsFolder || item.IsPendingCreate
+                || !AssetPathHelper.TryGetAssetPathToFilePath(item.VirtualPath, out string real)
+                || string.IsNullOrEmpty(real))
+            {
+                return;
+            }
+            _ = _thumbnails.GetAsync(real).ContinueWith(
+                task =>
+                {
+                    if (task.Status == TaskStatus.RanToCompletion && task.Result is { } bitmap)
+                    {
+                        Dispatcher.UIThread.Post(() => item.Thumbnail = bitmap);
+                    }
+                },
+                TaskScheduler.Default);
         }
 
         public void SetFilter(string? text)
@@ -487,6 +523,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                     {
                         continue; // 型フィルタ除外
                     }
+                    LoadThumbnail(item);
                     batch.Add(item);
                     if (batch.Count >= SearchBatchSize)
                     {
@@ -590,10 +627,17 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         }
 
         // 実パスを解決して、再インポート(ソース再読込 + 同一 AssetId で焼き直し)はサービスに委譲。
-        private bool TryReimport(AssetViewItem item) =>
-            AssetPathHelper.TryGetAssetPathToFilePath(item.VirtualPath, out string assetReal)
-            && !string.IsNullOrEmpty(assetReal)
-            && _importService.ReimportInPlace(assetReal);
+        private bool TryReimport(AssetViewItem item)
+        {
+            if (!AssetPathHelper.TryGetAssetPathToFilePath(item.VirtualPath, out string assetReal)
+                || string.IsNullOrEmpty(assetReal)
+                || !_importService.ReimportInPlace(assetReal))
+            {
+                return false;
+            }
+            _thumbnails.Invalidate(assetReal); // 内容が変わったので次回再デコード
+            return true;
+        }
 
         public IReadOnlyList<object> GetSelectedItems() => SelectedItems.Cast<object>().ToList();
 

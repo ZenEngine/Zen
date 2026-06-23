@@ -4,9 +4,12 @@ using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Microsoft.Extensions.DependencyInjection;
+using ZenEditor.App.Input;
 using ZenEditor.App.Plugins;
 using ZenEditor.App.ViewModels;
+using ZenEditor.App.Viewport;
 using ZenEditor.Core.Assets;
+using ZenEditor.Core.Services;
 using ZenEditor.Extensibility;
 using ZenEditor.Ipc;
 using ZenEditor.UI;
@@ -37,19 +40,21 @@ namespace ZenEditor.App
             var serviceCollection = new ServiceCollection();
             ServiceConfig.RegisterModules(serviceCollection);
 
-            // 3. プラグイン探索（組込み + Plugins/ フォルダ）→ RegisterServices
+            // 3. 外部プラグイン探索（Plugins/ フォルダの IModule）→ 隔離付き RegisterServices。
+            //    本体機能(CoreEditorModule 含む)は上の RegisterModules で登録済み。
             var pluginManager = new PluginManager();
             string pluginsDir = Path.Combine(AppContext.BaseDirectory, "Plugins");
-            pluginManager.Discover(new IEditorPlugin[] { new CoreEditorPlugin() }, pluginsDir);
+            pluginManager.Discover(pluginsDir);
             pluginManager.RegisterAll(serviceCollection);
 
             // 4. DI 構築 + UI 静的アクセサ設定
             _services = serviceCollection.BuildServiceProvider();
-            EditorUI.Services = _services;
             EditorUI.Menus = _services.GetRequiredService<IMenuService>();
             EditorUI.Commands = _services.GetRequiredService<ICommandRegistry>();
             EditorUI.Keymap = _services.GetRequiredService<IKeymap>();
             EditorUI.ContextKeys = _services.GetRequiredService<IContextKeyService>();
+            // ViewportView は Avalonia 生成で DI されないため、型付きアクセサで唯一のサービスを渡す。
+            ViewportService.Current = _services.GetRequiredService<ViewportService>();
 
             // 5. gRPC サーバ起動（runtime→editor 通知。ベストエフォート）
             _ipc = _services.GetRequiredService<RuntimeIpc>();
@@ -60,14 +65,29 @@ namespace ZenEditor.App
                 // 6. シェル ViewModel 構築（ドック/ビューポートを含む）
                 var mainViewModel = _services.GetRequiredService<MainWindowViewModel>();
 
-                // 7. プラグイン初期化（メニュー等の拡張ポイント登録）
-                var host = new EditorHost(_services);
-                pluginManager.InitializeAll(host);
+                // 7. 拡張ポイントへの貢献を実行。各貢献は ctor 注入で依存を受け取り、ここで配線する。
+                //    これが composition root における唯一のサービス列挙（locator はここだけ）。
+                foreach (IEditorContribution contribution in _services.GetServices<IEditorContribution>())
+                {
+                    try { contribution.Contribute(); }
+                    catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[Contribution] {contribution.GetType().Name} failed: {ex.Message}"); }
+                }
 
                 // 8. アセット初回スキャン
                 _services.GetRequiredService<IAssetRegistry>().Tick();
 
-                desktop.MainWindow = new MainWindow { DataContext = mainViewModel };
+                // 9. シェル窓 + 入力ルータ。InputManager は composition root で構築して窓へ装着する
+                //    （窓に IServiceProvider を持たせない）。Undo の可否変化はメニュー表示へ反映。
+                var mainWindow = new MainWindow { DataContext = mainViewModel };
+                mainWindow.AttachInput(new InputManager(
+                    mainWindow,
+                    _services.GetRequiredService<ICommandRegistry>(),
+                    _services.GetRequiredService<IKeymap>(),
+                    _services.GetRequiredService<IContextKeyService>(),
+                    _services.GetRequiredService<ISelectionService>()));
+                _services.GetRequiredService<IUndoService>().Changed += mainWindow.RebuildMenu;
+
+                desktop.MainWindow = mainWindow;
                 desktop.Exit += OnExit;
             }
 

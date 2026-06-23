@@ -115,16 +115,8 @@ namespace ZenEditor.ContentsBrowser.Views
             }
         }
 
-        // ===== インライン リネーム。F2 で開始。確定/取消/フォーカス処理は InlineEditTextBox 側。 =====
-
-        private void OnListKeyDown(object? sender, KeyEventArgs e)
-        {
-            if (e.Key == Key.F2 && sender is ListBox lb && lb.SelectedItem is AssetViewItem item)
-            {
-                (DataContext as AssetViewModel)?.BeginRename(item);
-                e.Handled = true;
-            }
-        }
+        // ===== インライン リネーム。開始は keymap（F2→ContentBrowser.Rename）/コンテキストメニュー。
+        //        確定/取消/フォーカス処理は InlineEditTextBox 側。 =====
 
         // Enter / フォーカスアウト / 外側クリックで確定。
         private void OnRenameCommitted(object? sender, RoutedEventArgs e)

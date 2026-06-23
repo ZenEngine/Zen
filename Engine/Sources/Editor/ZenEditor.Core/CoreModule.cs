@@ -37,11 +37,14 @@ namespace ZenEditor.Core
                 return registry;
             });
             services.AddSingleton<ISourceRootRegistry, SourceRootRegistry>();
-            services.AddSingleton<IAssetManager, AssetManager>();
+            // 具象を登録し、AssetId 解決だけの IAssetManager は転送。Load/Serialize は具象のみが知る。
+            services.AddSingleton(sp => new AssetManager(sp.GetRequiredService<IAssetTypeRegistry>()));
+            services.AddSingleton<IAssetManager>(sp => sp.GetRequiredService<AssetManager>());
             services.AddSingleton<IAssetImportService>(sp => new AssetImportService(
                 sp.GetRequiredService<IAssetImporterRegistry>(),
                 sp.GetRequiredService<ISourceRootRegistry>(),
-                sp.GetRequiredService<IAssetRegistry>()));
+                sp.GetRequiredService<IAssetRegistry>(),
+                sp.GetRequiredService<AssetManager>()));
             // ディレクトリ列挙: Windows は高速 Win32、その他は BCL。
             services.AddSingleton<IDirectoryEnumerator>(_ =>
                 OperatingSystem.IsWindows() ? new Win32DirectoryEnumerator() : new ManagedDirectoryEnumerator());

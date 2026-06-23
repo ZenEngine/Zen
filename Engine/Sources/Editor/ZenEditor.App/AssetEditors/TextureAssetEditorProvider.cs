@@ -3,7 +3,6 @@ using System.IO;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
-using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.Extensibility;
@@ -11,25 +10,31 @@ using ZenEditor.Extensibility;
 namespace ZenEditor.App.AssetEditors
 {
     /// <summary>
-    /// 独自アセット(.znasset)をダブルクリックすると Texture2DAsset の編集ウィンドウを開く。
-    /// 後勝ち登録でプレースホルダを上書きする。当面は .znasset = Texture2D とみなす
-    /// (将来はヘッダの型 ID で型別エディタへ振り分ける)。
+    /// Texture2D 型(.znasset)をダブルクリックすると Texture2DAsset の編集ウィンドウを開く。
+    /// 依存(アセットロード/Undo)は明示注入。サービスロケータ(IServiceProvider)は持たない。
     /// </summary>
     public sealed class TextureAssetEditorProvider : IAssetEditorProvider
     {
-        private readonly IServiceProvider _services;
+        private readonly AssetManager _assets;
+        private readonly IUndoService? _undo;
 
-        public TextureAssetEditorProvider(IServiceProvider services) => _services = services;
+        public TextureAssetEditorProvider(AssetManager assets, IUndoService? undo)
+        {
+            _assets = assets;
+            _undo = undo;
+        }
 
         public Type AssetType => typeof(Texture2DAsset);
 
         public void Open(AssetEditorRequest request)
         {
-            // payload 未対応のため既定値を表示・編集(インメモリ)。Name はファイル名から。
-            var texture = new Texture2DAsset { Name = Path.GetFileNameWithoutExtension(request.VirtualPath) };
+            // .znasset の payload から保存済みプロパティ + ピクセルを復元。読めなければ既定値で開く。
+            IAsset? loaded = request.RealPath != null ? _assets.Load(request.RealPath) : null;
+            var texture = loaded as Texture2DAsset
+                ?? new Texture2DAsset { Name = Path.GetFileNameWithoutExtension(request.VirtualPath) };
 
             Window? owner = (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
-            TextureAssetEditorWindow.Show(owner, _services.GetService<IUndoService>(), request.VirtualPath, texture);
+            TextureAssetEditorWindow.Show(owner, _undo, request.VirtualPath, texture);
         }
     }
 }

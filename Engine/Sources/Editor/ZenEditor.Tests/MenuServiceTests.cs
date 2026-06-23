@@ -8,7 +8,7 @@ namespace ZenEditor.Tests
     public class MenuServiceTests
     {
         private static CommandContext Ctx(params object[] selection) =>
-            new() { Selection = selection, Services = null! };
+            new() { Selection = selection };
 
         /// <summary>commandId 参照モデル用に、レジストリ + keymap を備えた MenuService を組む。</summary>
         private static (MenuService Menus, CommandRegistry Commands, Keymap Keymap) NewMenus()

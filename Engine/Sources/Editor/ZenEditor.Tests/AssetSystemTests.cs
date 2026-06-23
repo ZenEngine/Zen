@@ -30,6 +30,20 @@ namespace ZenEditor.Tests
             return path;
         }
 
+        // フル decode 可能な最小 TGA(2x2・32bit truecolor)。TextureImporter は import で decode する。
+        private string WriteTga(string relative)
+        {
+            string path = Path.Combine(_tmp, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var data = new byte[18 + 2 * 2 * 4];
+            data[2] = 2;   // truecolor
+            data[12] = 2;  // width = 2
+            data[14] = 2;  // height = 2
+            data[16] = 32; // depth
+            File.WriteAllBytes(path, data);
+            return path;
+        }
+
         // ===== SourceRootRegistry =====
 
         [Fact]
@@ -144,7 +158,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Import_ProducesResultAndRecord()
         {
-            string file = WriteFile("tex.png", "pngbytes");
+            string file = WriteTga("tex.tga");
             var svc = MakeService(out SourceRootRegistry roots);
             roots.SetRoot("Art", _tmp);
 
@@ -154,7 +168,7 @@ namespace ZenEditor.Tests
             Assert.Single(outcome.Result.Assets);
             AssetImportRecord rec = outcome.Record!;
             Assert.Equal(SourceRootKind.NamedRoot, rec.Source.Kind);     // _tmp を Art ルートにマップ済み
-            Assert.Equal("tex.png", rec.Source.FileName);
+            Assert.Equal("tex.tga", rec.Source.FileName);
             Assert.False(string.IsNullOrEmpty(rec.SourceHash));
             Assert.Equal(new FileInfo(file).Length, rec.SourceSize);
         }
@@ -173,7 +187,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Reimport_ResolvesViaRoots()
         {
-            string file = WriteFile("re.png", "x");
+            string file = WriteTga("re.tga");
             var svc = MakeService(out SourceRootRegistry roots);
             roots.SetRoot("Art", _tmp);
 
@@ -229,7 +243,8 @@ namespace ZenEditor.Tests
             roots = new SourceRootRegistry();
             // Import/Reimport(in-memory)テストでは DB を使わないので空のレジストリで十分。
             var db = new AssetRegistry(new List<PathPair>(), new ManagedDirectoryEnumerator(), sync: null);
-            return new AssetImportService(reg, roots, db);
+            var manager = new AssetManager(new AssetTypeRegistry());
+            return new AssetImportService(reg, roots, db, manager);
         }
 
         private sealed class FakeImporter : AbstractAssetImporter

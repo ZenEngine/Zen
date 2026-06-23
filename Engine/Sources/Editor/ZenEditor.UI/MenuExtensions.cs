@@ -52,7 +52,6 @@ namespace ZenEditor.UI
                 {
                     Source = control.DataContext,
                     Selection = selection,
-                    Services = EditorUI.Services!,
                     Keys = EditorUI.ContextKeys?.Snapshot() ?? ContextSnapshot.Empty,
                     Clipboard = new AvaloniaClipboard(() => TopLevel.GetTopLevel(control)?.Clipboard),
                 };

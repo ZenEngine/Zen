@@ -1,0 +1,371 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using ZenEditor.App.Shell;
+using ZenEditor.App.Views;
+using ZenEditor.ContentsBrowser.ViewModels;
+using ZenEditor.Core;
+using ZenEditor.Core.Assets;
+using ZenEditor.Extensibility;
+
+namespace ZenEditor.App.Plugins.Contributions
+{
+    /// <summary>
+    /// コンテンツブラウザのコマンド(新規フォルダ/リネーム/再インポート/削除/お気に入り/デバッグ)、
+    /// ショートカット、右クリックメニューを登録する。VM・レジストリは ctor 注入(locator なし)。
+    /// </summary>
+    internal sealed class ContentBrowserContribution : IEditorContribution
+    {
+        private readonly ICommandRegistry _commands;
+        private readonly IKeymap _keymap;
+        private readonly IMenuService _menus;
+        private readonly AssetViewModel _assets;
+        private readonly FavoritesStore _favorites;
+        private readonly IAssetTypeRegistry _typeRegistry;
+        private readonly IAssetManager _assetManager;
+
+        public ContentBrowserContribution(
+            ICommandRegistry commands,
+            IKeymap keymap,
+            IMenuService menus,
+            AssetViewModel assets,
+            FavoritesStore favorites,
+            IAssetTypeRegistry typeRegistry,
+            IAssetManager assetManager)
+        {
+            _commands = commands;
+            _keymap = keymap;
+            _menus = menus;
+            _assets = assets;
+            _favorites = favorites;
+            _typeRegistry = typeRegistry;
+            _assetManager = assetManager;
+        }
+
+        private static Window? Owner =>
+            (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
+
+        public void Contribute()
+        {
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "ContentBrowser.NewFolder", Title = "New Folder", Category = "Content Browser",
+                Execute = _ => _assets.CreateFolderCommand.Execute(null),
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "ContentBrowser.ShowInExplorer", Title = "Show in Explorer", Category = "Content Browser",
+                CanExecute = ctx => ctx.Selection.Any(o => GetVirtualPath(o) != null),
+                Execute = ShowInExplorer,
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "ContentBrowser.Rename", Title = "Rename", Category = "Content Browser",
+                CanExecute = _ => _assets.CanRenameSelected,
+                Execute = _ => _assets.BeginRenameSelected(),
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "ContentBrowser.Reimport", Title = "Reimport", Category = "Content Browser",
+                CanExecute = ctx => ctx.Selection.Any(o => o is AssetViewItem { IsFolder: false }),
+                Execute = _ => _assets.ReimportSelected(),
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "ContentBrowser.Delete", Title = "Delete", Category = "Content Browser",
+                CanExecute = ctx => ctx.Selection.Any(o => o is AssetViewItem { IsFolder: false }),
+                Execute = _ => _assets.DeleteSelected(),
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "ContentBrowser.ShowHeaderJson", Title = "Show Header (JSON)", Category = "Content Browser",
+                CanExecute = ctx => ctx.Selection.Any(o => o is AssetViewItem { IsFolder: false } && GetVirtualPath(o) != null),
+                Execute = ShowHeaderJson,
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "ContentBrowser.ForceCookDebug", Title = "Force Cook (Debug)", Category = "Content Browser",
+                CanExecute = ctx => ctx.Selection.Any(o => o is AssetViewItem { IsFolder: false } && GetVirtualPath(o) != null),
+                Execute = ForceCookDebug,
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "ContentBrowser.ToggleFavorite", Title = "Toggle Favorite", Category = "Content Browser",
+                CanExecute = ctx => ctx.Selection.Any(o => GetVirtualPath(o) != null),
+                Execute = ctx =>
+                {
+                    foreach (object selected in ctx.Selection)
+                    {
+                        if (GetVirtualPath(selected) is { } vp)
+                        {
+                            _favorites.Toggle(vp);
+                        }
+                    }
+                },
+            });
+
+            _keymap.Add(new KeyBinding
+            {
+                Chord = new KeyChord(ModKeys.None, "Delete"),
+                CommandId = "ContentBrowser.Delete",
+                When = ctx => ctx.Keys.GetString("focusedPanel") == "ContentBrowser",
+            });
+            _keymap.Add(new KeyBinding
+            {
+                Chord = new KeyChord(ModKeys.None, "F2"),
+                CommandId = "ContentBrowser.Rename",
+                When = ctx => ctx.Keys.GetString("focusedPanel") == "ContentBrowser",
+            });
+
+            _menus.Menu(MenuIds.ContentBrowserContextMenu)
+                .Section("Create")
+                    .Add("ContentBrowser.NewFolder")
+                .Section("Favorite")
+                    .Add("ContentBrowser.ToggleFavorite")
+                .Section("Asset")
+                    .Add("ContentBrowser.Rename")
+                    .Add("ContentBrowser.Reimport")
+                    .Add("ContentBrowser.Delete")
+                .Section("Navigate")
+                    .Add("ContentBrowser.ShowInExplorer")
+                .Section("Debug")
+                    .Add("ContentBrowser.ForceCookDebug")
+                    .Add("ContentBrowser.ShowHeaderJson");
+        }
+
+        /// <summary>選択アイテム（アセットタイル or フォルダツリー）から仮想パスを取り出す。</summary>
+        private static string? GetVirtualPath(object o) => o switch
+        {
+            AssetViewItem a => a.VirtualPath,
+            TreeItem t => t.Path,
+            _ => null,
+        };
+
+        private static void ShowInExplorer(CommandContext ctx)
+        {
+            foreach (object selected in ctx.Selection)
+            {
+                string? virtualPath = GetVirtualPath(selected);
+                if (virtualPath == null ||
+                    !AssetPathHelper.TryGetAssetPathToFilePath(virtualPath, out string real) ||
+                    string.IsNullOrEmpty(real))
+                {
+                    continue;
+                }
+
+                // explorer.exe を Process.Start すると所有プロセスが残ることがあるため、
+                // Windows シェル API を直接呼ぶ。
+                WindowsExplorer.Reveal(real);
+            }
+        }
+
+        // 選択アセットの実ファイルから ZNAS ヘッダを読み、JSON で表示するデバッグ機能。
+        private static void ShowHeaderJson(CommandContext ctx)
+        {
+            object? selected = ctx.Selection.FirstOrDefault(o => o is AssetViewItem { IsFolder: false } && GetVirtualPath(o) != null);
+            if (selected == null
+                || GetVirtualPath(selected) is not { } virtualPath
+                || !AssetPathHelper.TryGetAssetPathToFilePath(virtualPath, out string real)
+                || string.IsNullOrEmpty(real))
+            {
+                return;
+            }
+
+            JsonViewerWindow.Show(Owner, $"Asset Header — {Path.GetFileName(real)}", BuildHeaderJson(real));
+        }
+
+        private void ForceCookDebug(CommandContext ctx)
+        {
+            string[] virtualPaths = ctx.Selection
+                .Where(o => o is AssetViewItem { IsFolder: false } && GetVirtualPath(o) != null)
+                .Select(o => GetVirtualPath(o)!)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            if (virtualPaths.Length == 0)
+            {
+                return;
+            }
+
+            JsonViewerWindow.Show(Owner, "Force Cook Debug", BuildForceCookDebugJson(virtualPaths));
+        }
+
+        private string BuildForceCookDebugJson(IReadOnlyList<string> virtualPaths)
+        {
+            var options = new JsonSerializerOptions { WriteIndented = true };
+            string outputDirectory = Path.Combine(AppContext.BaseDirectory, "Saved", "CookDebug");
+
+            object[] results = virtualPaths.Select(virtualPath => BuildForceCookDebugEntry(
+                virtualPath,
+                outputDirectory,
+                _typeRegistry,
+                _assetManager)).ToArray();
+
+            return JsonSerializer.Serialize(new
+            {
+                command = "ForceCookDebug",
+                outputDirectory,
+                count = results.Length,
+                results,
+            }, options);
+        }
+
+        private static object BuildForceCookDebugEntry(
+            string virtualPath,
+            string outputDirectory,
+            IAssetTypeRegistry? typeRegistry,
+            IAssetManager? assetManager)
+        {
+            if (!AssetPathHelper.TryGetAssetPathToFilePath(virtualPath, out string realPath)
+                || string.IsNullOrEmpty(realPath))
+            {
+                return new
+                {
+                    virtualPath,
+                    success = false,
+                    errors = new[] { "Could not resolve virtual path to real path." },
+                };
+            }
+
+            if (!AssetFile.TryReadHeader(realPath, out AssetFileHeader header))
+            {
+                return new
+                {
+                    virtualPath,
+                    realPath,
+                    success = false,
+                    errors = new[] { "Not a Zen asset file or header is invalid." },
+                };
+            }
+
+            if (typeRegistry == null || !typeRegistry.TryGetTypeByWireId(header.AssetTypeId, out Type? assetType) || assetType == null)
+            {
+                return new
+                {
+                    virtualPath,
+                    realPath,
+                    assetId = header.AssetId.ToString(),
+                    assetTypeId = header.AssetTypeId,
+                    success = false,
+                    errors = new[] { "Asset type is not registered." },
+                };
+            }
+
+            if (!typeRegistry.TryGetType(assetType, out AssetTypeDescriptor descriptor))
+            {
+                return new
+                {
+                    virtualPath,
+                    realPath,
+                    assetId = header.AssetId.ToString(),
+                    assetType = assetType.FullName,
+                    success = false,
+                    errors = new[] { "Asset type descriptor is not registered." },
+                };
+            }
+
+            if (descriptor.Cooker == null)
+            {
+                return new
+                {
+                    virtualPath,
+                    realPath,
+                    assetId = header.AssetId.ToString(),
+                    assetType = assetType.FullName,
+                    success = false,
+                    errors = new[] { "Asset type has no cooker." },
+                };
+            }
+
+            if (assetManager == null || !assetManager.TryGetUntyped(new AssetHandle(header.AssetId), out IAsset asset))
+            {
+                return new
+                {
+                    virtualPath,
+                    realPath,
+                    assetId = header.AssetId.ToString(),
+                    assetType = assetType.FullName,
+                    runtimeResourceType = descriptor.Cooker.RuntimeResourceType,
+                    success = false,
+                    errors = new[] { "Asset is not loaded. Asset deserialize/load path is required before cooking this asset." },
+                };
+            }
+
+            AssetCookResult cookResult = descriptor.Cooker.Cook(new AssetCookContext
+            {
+                Asset = asset,
+                AssetId = header.AssetId,
+                VirtualPath = virtualPath,
+                OutputDirectory = outputDirectory,
+                Options = descriptor.Cooker.CreateDefaultOptions(),
+            });
+
+            return new
+            {
+                virtualPath,
+                realPath,
+                assetId = header.AssetId.ToString(),
+                assetType = assetType.FullName,
+                runtimeResourceType = cookResult.RuntimeResourceType,
+                success = cookResult.Success,
+                payloadBytes = cookResult.Payload.Length,
+                warnings = cookResult.Warnings,
+                errors = cookResult.Errors,
+            };
+        }
+
+        private static string BuildHeaderJson(string path)
+        {
+            var options = new JsonSerializerOptions { WriteIndented = true };
+            if (!File.Exists(path))
+            {
+                return JsonSerializer.Serialize(new { error = "File not found", path }, options);
+            }
+
+            if (AssetFile.TryReadHeader(path, out AssetFileHeader header))
+            {
+                var dto = new
+                {
+                    path,
+                    id = header.AssetId.ToString(),
+                    typeId = header.AssetTypeId,
+                    schemaVersion = header.SchemaVersion,
+                    inputHash = HashHex(header.InputHash),
+                    payloadHash = HashHex(header.PayloadHash),
+                    imports = header.Imports.Select(g => g.ToString()).ToArray(),
+                    softReferences = header.SoftReferences.Select(g => g.ToString()).ToArray(),
+                    bulkChunks = header.BulkChunks.Select(c => new
+                    {
+                        kind = c.Kind.ToString(),
+                        codec = c.Codec.ToString(),
+                        rawSize = c.RawSize,
+                        offset = c.Offset,
+                        size = c.Size,
+                    }).ToArray(),
+                };
+                return JsonSerializer.Serialize(dto, options);
+            }
+
+            // ZNAS でない(生ソース等)。デバッグとして素のファイル情報を返す。
+            var info = new FileInfo(path);
+            return JsonSerializer.Serialize(new
+            {
+                path,
+                note = "Not a Zen asset file (ZNAS header not found). Raw source or unknown format.",
+                extension = Path.GetExtension(path),
+                sizeBytes = info.Length,
+            }, options);
+        }
+
+        private static string HashHex(ContentHash hash)
+        {
+            byte[] bytes = new byte[ContentHash.Size];
+            hash.WriteTo(bytes);
+            return Convert.ToHexString(bytes);
+        }
+    }
+}

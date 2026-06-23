@@ -9,7 +9,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Register_ReturnsHandle_AndTryGetReturnsAsset()
         {
-            var manager = new AssetManager();
+            var manager = new AssetManager(new AssetTypeRegistry());
             var asset = new WorldAsset();
             AssetId id = AssetId.New();
 
@@ -23,7 +23,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Get_Throws_WhenHandleIsNotRegistered()
         {
-            var manager = new AssetManager();
+            var manager = new AssetManager(new AssetTypeRegistry());
             var handle = new AssetHandle<WorldAsset>(AssetId.New());
 
             Assert.Throws<KeyNotFoundException>(() => manager.Get(handle));
@@ -32,7 +32,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void TryGet_ReturnsFalse_WhenTypeDoesNotMatch()
         {
-            var manager = new AssetManager();
+            var manager = new AssetManager(new AssetTypeRegistry());
             AssetId id = AssetId.New();
             manager.Register(id, new WorldAsset());
 

@@ -47,6 +47,9 @@ namespace ZenEditor.Core.Assets
         BulkIndex = 3,
         Debug = 4,
         Payload = 5,
+
+        /// <summary>エディタ用サムネイル(自己記述 blob)。cook で剥がす。ランタイムは読まない。</summary>
+        Thumbnail = 6,
     }
 
     public enum AssetCodec : ushort
@@ -95,6 +98,20 @@ namespace ZenEditor.Core.Assets
         /// cook 時には剥がす想定で、ランタイムは読まない。
         /// </summary>
         public string? EditorMetadata { get; set; }
+
+        /// <summary>
+        /// エディタ用サムネイル blob(Thumbnail セクションへ格納)。書き込み時に設定すると焼かれる。
+        /// 読み込み時は本体を読まず位置だけ記録する(<see cref="AssetFile.ReadThumbnail"/> で遅延読み)。
+        /// </summary>
+        public byte[]? Thumbnail { get; set; }
+
+        /// <summary>読み込み時のみ設定:Payload セクションのファイル内オフセット/長さ(props 復元用)。書き込み時は無視。</summary>
+        public long PayloadOffset { get; set; }
+        public int PayloadLength { get; set; }
+
+        /// <summary>読み込み時のみ設定:Thumbnail セクションのファイル内オフセット/長さ。書き込み時は無視。</summary>
+        public long ThumbnailOffset { get; set; }
+        public int ThumbnailLength { get; set; }
     }
 
     /// <summary>
@@ -116,7 +133,7 @@ namespace ZenEditor.Core.Assets
         private const int SectionEntrySize = 32;   // sizeof(SectionEntry)
         private const int DiskChunkSize = 48;      // sizeof(DiskChunkRef)
         private const int GuidSize = 16;
-        private const int MaxSections = 5;         // Imports / SoftRefs / BulkIndex / Debug / Payload
+        private const int MaxSections = 6;         // Imports / SoftRefs / BulkIndex / Debug / Thumbnail / Payload
 
         private const uint FlagHasBulk = 1u << 0;
 
@@ -166,6 +183,12 @@ namespace ZenEditor.Core.Assets
             {
                 tags[count] = AssetSectionTag.Debug;
                 sizes[count++] = debugBytes.Length;
+            }
+            byte[]? thumbnailBytes = header.Thumbnail is { Length: > 0 } ? header.Thumbnail : null;
+            if (thumbnailBytes != null)
+            {
+                tags[count] = AssetSectionTag.Thumbnail;
+                sizes[count++] = thumbnailBytes.Length;
             }
             tags[count] = AssetSectionTag.Payload;
             sizes[count++] = payload.Length;
@@ -220,6 +243,10 @@ namespace ZenEditor.Core.Assets
             {
                 stream.Write(debugBytes);
             }
+            if (thumbnailBytes != null)
+            {
+                stream.Write(thumbnailBytes);
+            }
             stream.Write(payload);
         }
 
@@ -231,23 +258,75 @@ namespace ZenEditor.Core.Assets
             return stream.ToArray();
         }
 
-        public static byte[] ToBytesWithInlineBulk(AssetFileHeader header, ReadOnlySpan<byte> payload)
+        /// <summary>
+        /// props payload(Payload セクション)+ bulk(末尾に連結し BulkIndex の ChunkRef が指す)をまとめて書く。
+        /// レイアウト: …[BulkIndex][Debug][Payload=props][bulk0][bulk1]…。bulk のオフセットは BulkIndex に焼く。
+        /// </summary>
+        public static byte[] ToBytes(AssetFileHeader header, ReadOnlySpan<byte> payload, IReadOnlyList<byte[]> bulk)
         {
             header.BulkChunks.Clear();
-            if (payload.Length > 0)
+            for (int i = 0; i < bulk.Count; i++)
             {
-                header.BulkChunks.Add(new BulkChunkRef());
-                header.BulkChunks.Add(new BulkChunkRef
+                header.BulkChunks.Add(new BulkChunkRef()); // count を確定(BulkIndex セクションのサイズ計算用)
+            }
+
+            long offset = CalculatePayloadOffset(header) + payload.Length; // Payload(props)直後から bulk
+            for (int i = 0; i < bulk.Count; i++)
+            {
+                header.BulkChunks[i] = new BulkChunkRef
                 {
                     Kind = BulkChunkKind.InlineOffset,
                     Codec = AssetCodec.None,
-                    RawSize = (ulong)payload.Length,
-                    Offset = (ulong)CalculatePayloadOffset(header),
-                    Size = (ulong)payload.Length,
-                });
-                header.BulkChunks.RemoveAt(0);
+                    RawSize = (ulong)bulk[i].LongLength,
+                    Size = (ulong)bulk[i].LongLength,
+                    Offset = (ulong)offset,
+                };
+                offset += bulk[i].LongLength;
             }
-            return ToBytes(header, payload);
+
+            using var stream = new MemoryStream();
+            Write(stream, header, payload);          // envelope..Payload(props)
+            foreach (byte[] chunk in bulk)
+            {
+                stream.Write(chunk, 0, chunk.Length); // 末尾に bulk
+            }
+            return stream.ToArray();
+        }
+
+        /// <summary>props 無し・単一 bulk(エンコード済み画像など)を埋め込む簡易版。</summary>
+        public static byte[] ToBytesWithInlineBulk(AssetFileHeader header, ReadOnlySpan<byte> payload) =>
+            ToBytes(header, ReadOnlySpan<byte>.Empty, new[] { payload.ToArray() });
+
+        /// <summary>Payload セクション(props)を読む。<see cref="TryReadHeader"/> が記録した位置を使う。</summary>
+        public static byte[] ReadPayload(string path, AssetFileHeader header)
+        {
+            if (header.PayloadLength <= 0)
+            {
+                return Array.Empty<byte>();
+            }
+            using SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            byte[] bytes = new byte[header.PayloadLength];
+            if (ReadAt(handle, bytes, header.PayloadOffset) != bytes.Length)
+            {
+                throw new EndOfStreamException("Could not read the full payload section.");
+            }
+            return bytes;
+        }
+
+        /// <summary>Thumbnail セクション(サムネイル blob)を読む。無ければ空配列。</summary>
+        public static byte[] ReadThumbnail(string path, AssetFileHeader header)
+        {
+            if (header.ThumbnailLength <= 0)
+            {
+                return Array.Empty<byte>();
+            }
+            using SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            byte[] bytes = new byte[header.ThumbnailLength];
+            if (ReadAt(handle, bytes, header.ThumbnailOffset) != bytes.Length)
+            {
+                throw new EndOfStreamException("Could not read the full thumbnail section.");
+            }
+            return bytes;
         }
 
         public static byte[] ReadBulkChunk(string path, BulkChunkRef chunk)
@@ -300,6 +379,11 @@ namespace ZenEditor.Core.Assets
             {
                 sectionCount++;
                 bodySize += Encoding.UTF8.GetByteCount(header.EditorMetadata);
+            }
+            if (header.Thumbnail is { Length: > 0 } thumbnail)
+            {
+                sectionCount++;
+                bodySize += thumbnail.Length;
             }
             return EnvelopeSize + sectionCount * SectionEntrySize + bodySize;
         }
@@ -369,10 +453,24 @@ namespace ZenEditor.Core.Assets
                         }
                         continue;
                     }
+                    if (tag == AssetSectionTag.Payload)
+                    {
+                        // payload 本体は読まない(末尾・巨大)。位置だけ記録し、必要時に ReadPayload で読む。
+                        header.PayloadOffset = (long)offset;
+                        header.PayloadLength = (int)size;
+                        continue;
+                    }
+                    if (tag == AssetSectionTag.Thumbnail)
+                    {
+                        // サムネ本体もスキャンでは読まない(コンテンツブラウザが ReadThumbnail で遅延読み)。
+                        header.ThumbnailOffset = (long)offset;
+                        header.ThumbnailLength = (int)size;
+                        continue;
+                    }
                     if (tag != AssetSectionTag.Imports && tag != AssetSectionTag.SoftRefs
                         && tag != AssetSectionTag.BulkIndex && tag != AssetSectionTag.Debug)
                     {
-                        continue; // payload は読まない
+                        continue;
                     }
 
                     // 本体は基本もう手元のバッファ内。外れた時だけ追加 read。
@@ -469,7 +567,7 @@ namespace ZenEditor.Core.Assets
 
         private static bool IsKnownTag(AssetSectionTag tag) => tag is
             AssetSectionTag.Imports or AssetSectionTag.SoftRefs or AssetSectionTag.BulkIndex
-            or AssetSectionTag.Debug or AssetSectionTag.Payload;
+            or AssetSectionTag.Debug or AssetSectionTag.Payload or AssetSectionTag.Thumbnail;
 
         private static bool ParseGuids(ReadOnlySpan<byte> body, List<AssetId> output)
         {

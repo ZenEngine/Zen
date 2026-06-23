@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
+using ZenEditor.Image;
 using ZenEditor.Reflection.Config;
 
 namespace ZenEditor.Core.Assets
@@ -26,33 +27,22 @@ namespace ZenEditor.Core.Assets
         Uncompressed,
     }
 
+    /// <summary>
+    /// テクスチャの<b>ソース</b>(UE の FTextureSource 風): import で元ファイルをデコードした
+    /// <b>正規化ピクセル</b>(RGBA8・左上原点)+ 寸法/形式。元コンテナ(.tga 等)は保持しない。
+    /// BC7/mip はこれを入力に cook が派生する。
+    /// 寸法/形式は payload にシリアライズ、ピクセルだけ bulk(別経路)へ。
+    /// </summary>
     public sealed class TextureSourceData
     {
-        public required string SourceExtension { get; init; }
+        public int Width { get; set; }
 
-        public required AssetBulkData EncodedImage { get; init; }
+        public int Height { get; set; }
 
-        public byte[] LoadEncodedImage() => EncodedImage.Load();
+        public TextureSourceFormat Format { get; set; }
 
-        public static bool TryCreateLazy(
-            string assetFilePath,
-            AssetFileHeader header,
-            string sourceExtension,
-            out TextureSourceData sourceData)
-        {
-            if (header.BulkChunks.Count == 0)
-            {
-                sourceData = null!;
-                return false;
-            }
-
-            sourceData = new TextureSourceData
-            {
-                SourceExtension = sourceExtension,
-                EncodedImage = new AssetBulkData(assetFilePath, header.BulkChunks[0]),
-            };
-            return true;
-        }
+        /// <summary>正規化ピクセル(RGBA8)。AssetBulkData は payload から自動除外され bulk へ。</summary>
+        public AssetBulkData? Pixels { get; set; }
     }
 
     /// <summary>
@@ -61,7 +51,7 @@ namespace ZenEditor.Core.Assets
     /// 編集対象は public 読み書きプロパティ(opt-out: [Browsable(false)])。
     /// 派生のため非 sealed(<see cref="Texture2DAsset"/> が継承)。
     /// </summary>
-    public partial class TextureAsset : ObservableObject, IAsset
+    public partial class TextureAsset : ObservableObject, IAsset, IAssetWithSourceBulk, IAssetWithThumbnail
     {
         public TextureAsset()
         {
@@ -109,5 +99,31 @@ namespace ZenEditor.Core.Assets
 
         [Browsable(false)]
         public TextureSourceData? SourceData { get; set; }
+
+        // bulk マーカー。正規化ピクセル(生)をそのまま返す。寸法/形式は payload 側にシリアライズ済み。
+        // get-only なので serializer のプロパティ走査からも除外される(bulk は別経路)。
+        public AssetBulkData? SourceBulk => SourceData?.Pixels;
+
+        // read 時にピクセル bulk を差し戻す。寸法/形式は payload から復元済みなので Pixels だけ繋ぐ。
+        public void AttachSourceBulk(AssetBulkData bulk)
+        {
+            SourceData ??= new TextureSourceData();
+            SourceData.Pixels = bulk;
+        }
+
+        // サムネイル: ソースの正規化ピクセルをアスペクト維持で縮小する。
+        public byte[]? BuildThumbnail()
+        {
+            if (SourceData is not { Width: > 0, Height: > 0, Pixels: { } pixels })
+            {
+                return null;
+            }
+            byte[] rgba = pixels.Load();
+            if (rgba.Length < SourceData.Width * SourceData.Height * 4)
+            {
+                return null;
+            }
+            return ZenEditor.Image.Thumbnail.FromRgba(rgba, SourceData.Width, SourceData.Height);
+        }
     }
 }

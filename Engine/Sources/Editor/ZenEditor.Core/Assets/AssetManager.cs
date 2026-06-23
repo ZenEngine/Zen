@@ -6,6 +6,16 @@ namespace ZenEditor.Core.Assets
     public sealed class AssetManager : IAssetManager
     {
         private readonly Dictionary<AssetId, IAsset> _assets = new();
+        private readonly AssetSerializer _serializer;
+
+        public AssetManager(IAssetTypeRegistry types) => _serializer = new AssetSerializer(types);
+
+        /// <summary>.znasset(実パス)からアセットを復元する(プロパティ + 遅延 bulk)。</summary>
+        public IAsset? Load(string realPath) => _serializer.Read(realPath);
+
+        /// <summary>アセット → .znasset バイト列。</summary>
+        public byte[] Serialize(IAsset asset, AssetId id, string? editorMetadata) =>
+            _serializer.Write(asset, id, editorMetadata);
 
         public AssetHandle<T> Register<T>(AssetId id, T asset) where T : IAsset
         {
