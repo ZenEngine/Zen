@@ -36,7 +36,7 @@ namespace ZenEditor.Scripting
 
         /// <summary>
         /// DI からサービスを名前(完全修飾型名)で取得する。
-        /// 例: <c>db = zen.get_service("ZenEditor.Core.Assets.IAssetDatabase")</c>。
+        /// 例: <c>db = zen.get_service("ZenEditor.Core.Assets.IAssetRegistry")</c>。
         /// 返り値は .NET オブジェクトなので、そのまま Python からメソッド呼び出しできる。
         /// 型付きヘルパ(zen.assets 等)は今後ここに足していく。
         /// </summary>

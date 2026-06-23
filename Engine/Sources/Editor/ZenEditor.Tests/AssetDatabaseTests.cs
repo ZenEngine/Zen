@@ -74,6 +74,21 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public async Task TryGetAssetPath_ByAssetId_ReturnsVirtualPath()
+        {
+            var assetId = AssetId.New();
+            AssetFile.Save(
+                Path.Combine(_root, "Asset.znasset"),
+                new AssetFileHeader { AssetId = assetId },
+                ReadOnlySpan<byte>.Empty);
+
+            AssetRegistry reg = await CreateScannedAsync();
+
+            Assert.True(reg.TryGetAssetPath(assetId, out string path));
+            Assert.Equal("/TestRoot/Asset.znasset", path);
+        }
+
+        [Fact]
         public async Task ApplyRemoved_RemovesSubtree_FromExternalDelete()
         {
             // ContentPath はバックスラッシュ(実構成と同じ)。実→仮想変換が区切り/大小を吸収すること。

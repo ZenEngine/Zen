@@ -65,7 +65,7 @@ namespace ZenEditor.App
                 pluginManager.InitializeAll(host);
 
                 // 8. アセット初回スキャン
-                _services.GetRequiredService<IAssetDatabase>().Tick();
+                _services.GetRequiredService<IAssetRegistry>().Tick();
 
                 desktop.MainWindow = new MainWindow { DataContext = mainViewModel };
                 desktop.Exit += OnExit;

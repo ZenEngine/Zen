@@ -18,7 +18,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
 
     /// <summary>
     /// 右側のアセットグリッド。<see cref="ContentSourceRegistry"/> を読みの単一の真実にし、変異(作成/リネーム/
-    /// インポート)は <see cref="IAssetDatabase"/>、お気に入りは <see cref="FavoritesStore"/> へ。検索は索引の高速走査。
+    /// インポート)は <see cref="IAssetRegistry"/>、お気に入りは <see cref="FavoritesStore"/> へ。検索は索引の高速走査。
     /// </summary>
     public sealed partial class AssetViewModel : ObservableObject, IDisposable, IMenuContextProvider
     {
@@ -37,7 +37,8 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         private const int SearchBatchSize = 64;
 
         private readonly IAssetTypeRegistry _assetTypeRegistry;
-        private readonly IAssetDatabase _assetDatabase;
+        private readonly IAssetImporterRegistry _assetImporterRegistry;
+        private readonly IAssetRegistry _assetRegistry;
         private readonly IAssetImportService _importService;
         private readonly ContentSourceRegistry _sources;
         private readonly IAssetEditorService _assetEditorService;
@@ -52,14 +53,16 @@ namespace ZenEditor.ContentsBrowser.ViewModels
 
         public AssetViewModel(
             IAssetTypeRegistry assetTypeRegistry,
-            IAssetDatabase assetDatabase,
+            IAssetImporterRegistry assetImporterRegistry,
+            IAssetRegistry assetRegistry,
             IAssetImportService importService,
             ContentSourceRegistry sources,
             IAssetEditorService assetEditorService,
             FavoritesStore favorites)
         {
             _assetTypeRegistry = assetTypeRegistry;
-            _assetDatabase = assetDatabase;
+            _assetImporterRegistry = assetImporterRegistry;
+            _assetRegistry = assetRegistry;
             _importService = importService;
             _sources = sources;
             _assetEditorService = assetEditorService;
@@ -216,7 +219,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                 item.EndEditing();
                 RemovePending(item);
 
-                if (_assetDatabase.TryCreateFolder(parent, finalName, out string newPath))
+                if (_assetRegistry.TryCreateFolder(parent, finalName, out string newPath))
                 {
                     RefreshSourceItems(_currentFolder);
                     if (_sourceItems.FirstOrDefault(i => i.VirtualPath == newPath) is { } created)
@@ -246,7 +249,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                 string finalName = GenerateUniqueFolderName(parent, desired, excludeName: currentName);
 
                 if (finalName != currentName &&
-                    _assetDatabase.TryRenameFolder(oldPath, finalName, out string newPath))
+                    _assetRegistry.TryRenameFolder(oldPath, finalName, out string newPath))
                 {
                     item.EndEditing();
                     RefreshSourceItems(_currentFolder);
@@ -463,13 +466,13 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                     });
                 }
 
-                foreach (string path in _assetDatabase.Search(query, scope))
+                foreach (string path in _assetRegistry.Search(query, scope))
                 {
                     if (token.IsCancellationRequested)
                     {
                         return;
                     }
-                    bool isFolder = _assetDatabase.FolderExists(path);
+                    bool isFolder = _assetRegistry.FolderExists(path);
                     if (!isFolder && !path.EndsWith(AssetFile.Extension, StringComparison.OrdinalIgnoreCase))
                     {
                         continue; // .znasset 以外のファイルは検索結果に出さない
@@ -510,7 +513,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             {
                 return false;
             }
-            return paths.Any(p => _assetTypeRegistry.FindImporter(p) is not null);
+            return paths.Any(p => _assetImporterRegistry.FindImporter(p) is not null);
         }
 
         public int ImportFiles(IReadOnlyList<string> paths)
@@ -547,7 +550,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                 {
                     continue; // 当面はアセットのみ対象
                 }
-                if (_assetDatabase.TryDeleteAsset(item.VirtualPath))
+                if (_assetRegistry.TryDeleteAsset(item.VirtualPath))
                 {
                     deleted++;
                 }

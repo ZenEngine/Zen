@@ -83,12 +83,12 @@ namespace ZenEditor.Tests
             Assert.False(roots.TryResolve(src, out _));
         }
 
-        // ===== AssetTypeRegistry =====
+        // ===== AssetImporterRegistry =====
 
         [Fact]
-        public void Registry_ResolveImporter_IsLastWins()
+        public void ImporterRegistry_ResolveImporter_IsLastWins()
         {
-            var reg = new AssetTypeRegistry();
+            var reg = new AssetImporterRegistry();
             var first = new FakeImporter(".png");
             var second = new FakeImporter(".png");
             reg.RegisterImporter(first);
@@ -98,9 +98,9 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void Registry_ResolveImporter_HigherPriorityWins()
+        public void ImporterRegistry_ResolveImporter_HigherPriorityWins()
         {
-            var reg = new AssetTypeRegistry();
+            var reg = new AssetImporterRegistry();
             var low = new FakeImporter(".png", priority: 0);
             var high = new FakeImporter(".png", priority: 10);
             reg.RegisterImporter(high); // 先に登録した高優先が
@@ -110,12 +110,14 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void Registry_ResolveImporter_NoMatch_Fails()
+        public void ImporterRegistry_ResolveImporter_NoMatch_Fails()
         {
-            var reg = new AssetTypeRegistry();
+            var reg = new AssetImporterRegistry();
             reg.RegisterImporter(new FakeImporter(".png"));
             Assert.Null(reg.FindImporter("foo.fbx"));
         }
+
+        // ===== AssetTypeRegistry =====
 
         [Fact]
         public void Registry_Creators_ListsCreatableTypes()
@@ -155,6 +157,17 @@ namespace ZenEditor.Tests
             Assert.Equal("tex.png", rec.Source.FileName);
             Assert.False(string.IsNullOrEmpty(rec.SourceHash));
             Assert.Equal(new FileInfo(file).Length, rec.SourceSize);
+        }
+
+        [Fact]
+        public void ImportResult_CanReturnWarnings()
+        {
+            AssetImportResult result = AssetImportResult.Ok(
+                new IAsset[] { new WorldAsset() },
+                new[] { "fallback material was assigned" });
+
+            Assert.True(result.Success);
+            Assert.Equal("fallback material was assigned", Assert.Single(result.Warnings));
         }
 
         [Fact]
@@ -211,7 +224,7 @@ namespace ZenEditor.Tests
 
         private AssetImportService MakeService(out SourceRootRegistry roots)
         {
-            var reg = new AssetTypeRegistry();
+            var reg = new AssetImporterRegistry();
             reg.RegisterImporter(new TextureImporter());
             roots = new SourceRootRegistry();
             // Import/Reimport(in-memory)テストでは DB を使わないので空のレジストリで十分。
@@ -224,7 +237,7 @@ namespace ZenEditor.Tests
             public override int Priority { get; }
             protected override IReadOnlyList<string> SupportedExtensions { get; }
             public FakeImporter(string ext, int priority = 0) { SupportedExtensions = [ext]; Priority = priority; }
-            public override AssetImportResult Import(AssetImportContext context) =>
+            protected override AssetImportResult Import(AssetImportContext context) =>
                 AssetImportResult.Ok(new WorldAsset());
         }
     }

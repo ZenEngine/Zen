@@ -4,7 +4,7 @@ namespace ZenEditor.Core
 {
     public class AssetThumbnail
     {
-        private uint _width;
-        private uint _height;
+        public uint Width { get; init; }
+        public uint Height { get; init; }
     }
 }

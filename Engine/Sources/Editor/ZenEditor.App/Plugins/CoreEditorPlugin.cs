@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -190,6 +191,12 @@ namespace ZenEditor.App.Plugins
             });
             commands.Register(new CommandDescriptor
             {
+                Id = "ContentBrowser.ForceCookDebug", Title = "Force Cook (Debug)", Category = "Content Browser",
+                CanExecute = ctx => ctx.Selection.Any(o => o is AssetViewItem { IsFolder: false } && GetVirtualPath(o) != null),
+                Execute = ForceCookDebug,
+            });
+            commands.Register(new CommandDescriptor
+            {
                 Id = "ContentBrowser.ToggleFavorite", Title = "Toggle Favorite", Category = "Content Browser",
                 CanExecute = ctx => ctx.Selection.Any(o => GetVirtualPath(o) != null),
                 Execute = ctx =>
@@ -298,6 +305,7 @@ namespace ZenEditor.App.Plugins
                 .Section("Navigate")
                     .Add("ContentBrowser.ShowInExplorer")
                 .Section("Debug")
+                    .Add("ContentBrowser.ForceCookDebug")
                     .Add("ContentBrowser.ShowHeaderJson");
 
             // マテリアルエディタの MenuBar(File / Edit / Add)。各ウィンドウがこの menuId を描画する。
@@ -344,6 +352,148 @@ namespace ZenEditor.App.Plugins
 
             Window? owner = (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
             JsonViewerWindow.Show(owner, $"Asset Header — {Path.GetFileName(real)}", BuildHeaderJson(real));
+        }
+
+        private static void ForceCookDebug(CommandContext ctx)
+        {
+            string[] virtualPaths = ctx.Selection
+                .Where(o => o is AssetViewItem { IsFolder: false } && GetVirtualPath(o) != null)
+                .Select(o => GetVirtualPath(o)!)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            if (virtualPaths.Length == 0)
+            {
+                return;
+            }
+
+            Window? owner = (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
+            JsonViewerWindow.Show(owner, "Force Cook Debug", BuildForceCookDebugJson(ctx, virtualPaths));
+        }
+
+        private static string BuildForceCookDebugJson(CommandContext ctx, IReadOnlyList<string> virtualPaths)
+        {
+            var options = new JsonSerializerOptions { WriteIndented = true };
+            IAssetTypeRegistry? typeRegistry = ctx.Services.GetService<IAssetTypeRegistry>();
+            IAssetManager? assetManager = ctx.Services.GetService<IAssetManager>();
+            string outputDirectory = Path.Combine(AppContext.BaseDirectory, "Saved", "CookDebug");
+
+            object[] results = virtualPaths.Select(virtualPath => BuildForceCookDebugEntry(
+                virtualPath,
+                outputDirectory,
+                typeRegistry,
+                assetManager)).ToArray();
+
+            return JsonSerializer.Serialize(new
+            {
+                command = "ForceCookDebug",
+                outputDirectory,
+                count = results.Length,
+                results,
+            }, options);
+        }
+
+        private static object BuildForceCookDebugEntry(
+            string virtualPath,
+            string outputDirectory,
+            IAssetTypeRegistry? typeRegistry,
+            IAssetManager? assetManager)
+        {
+            if (!AssetPathHelper.TryGetAssetPathToFilePath(virtualPath, out string realPath)
+                || string.IsNullOrEmpty(realPath))
+            {
+                return new
+                {
+                    virtualPath,
+                    success = false,
+                    errors = new[] { "Could not resolve virtual path to real path." },
+                };
+            }
+
+            if (!AssetFile.TryReadHeader(realPath, out AssetFileHeader header))
+            {
+                return new
+                {
+                    virtualPath,
+                    realPath,
+                    success = false,
+                    errors = new[] { "Not a Zen asset file or header is invalid." },
+                };
+            }
+
+            if (typeRegistry == null || !typeRegistry.TryGetTypeByWireId(header.AssetTypeId, out Type? assetType) || assetType == null)
+            {
+                return new
+                {
+                    virtualPath,
+                    realPath,
+                    assetId = header.AssetId.ToString(),
+                    assetTypeId = header.AssetTypeId,
+                    success = false,
+                    errors = new[] { "Asset type is not registered." },
+                };
+            }
+
+            if (!typeRegistry.TryGetType(assetType, out AssetTypeDescriptor descriptor))
+            {
+                return new
+                {
+                    virtualPath,
+                    realPath,
+                    assetId = header.AssetId.ToString(),
+                    assetType = assetType.FullName,
+                    success = false,
+                    errors = new[] { "Asset type descriptor is not registered." },
+                };
+            }
+
+            if (descriptor.Cooker == null)
+            {
+                return new
+                {
+                    virtualPath,
+                    realPath,
+                    assetId = header.AssetId.ToString(),
+                    assetType = assetType.FullName,
+                    success = false,
+                    errors = new[] { "Asset type has no cooker." },
+                };
+            }
+
+            if (assetManager == null || !assetManager.TryGetUntyped(new AssetHandle(header.AssetId), out IAsset asset))
+            {
+                return new
+                {
+                    virtualPath,
+                    realPath,
+                    assetId = header.AssetId.ToString(),
+                    assetType = assetType.FullName,
+                    runtimeResourceType = descriptor.Cooker.RuntimeResourceType,
+                    success = false,
+                    errors = new[] { "Asset is not loaded. Asset deserialize/load path is required before cooking this asset." },
+                };
+            }
+
+            AssetCookResult cookResult = descriptor.Cooker.Cook(new AssetCookContext
+            {
+                Asset = asset,
+                AssetId = header.AssetId,
+                VirtualPath = virtualPath,
+                OutputDirectory = outputDirectory,
+                Options = descriptor.Cooker.CreateDefaultOptions(),
+            });
+
+            return new
+            {
+                virtualPath,
+                realPath,
+                assetId = header.AssetId.ToString(),
+                assetType = assetType.FullName,
+                runtimeResourceType = cookResult.RuntimeResourceType,
+                success = cookResult.Success,
+                payloadBytes = cookResult.Payload.Length,
+                warnings = cookResult.Warnings,
+                errors = cookResult.Errors,
+            };
         }
 
         private static string BuildHeaderJson(string path)

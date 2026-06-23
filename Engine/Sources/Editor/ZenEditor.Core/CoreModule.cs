@@ -28,30 +28,37 @@ namespace ZenEditor.Core
                     Type = typeof(Texture2DAsset),
                     DisplayName = "Texture",
                 });
+                return registry;
+            });
+            services.AddSingleton<IAssetImporterRegistry>(_ =>
+            {
+                var registry = new AssetImporterRegistry();
                 registry.RegisterImporter(new TextureImporter());
                 return registry;
             });
             services.AddSingleton<ISourceRootRegistry, SourceRootRegistry>();
+            services.AddSingleton<IAssetManager, AssetManager>();
             services.AddSingleton<IAssetImportService>(sp => new AssetImportService(
-                sp.GetRequiredService<IAssetTypeRegistry>(),
+                sp.GetRequiredService<IAssetImporterRegistry>(),
                 sp.GetRequiredService<ISourceRootRegistry>(),
-                sp.GetRequiredService<IAssetDatabase>()));
+                sp.GetRequiredService<IAssetRegistry>()));
             // ディレクトリ列挙: Windows は高速 Win32、その他は BCL。
             services.AddSingleton<IDirectoryEnumerator>(_ =>
                 OperatingSystem.IsWindows() ? new Win32DirectoryEnumerator() : new ManagedDirectoryEnumerator());
             // 高速・非同期・増分のアセットレジストリ(初回スキャンは Tick→ScanAsync で UI を止めない)。
-            services.AddSingleton<IAssetDatabase>(sp => new AssetRegistry(
+            services.AddSingleton(sp => new AssetRegistry(
                 LongPackagePathsSingleton.Instance.ContentRootToPath,
                 sp.GetRequiredService<IDirectoryEnumerator>(),
                 SynchronizationContext.Current));
+            services.AddSingleton<IAssetRegistry>(sp => sp.GetRequiredService<AssetRegistry>());
 
             // content source 抽象: 実FS + お気に入り(仮想)を集約。コンテンツブラウザはこれを単一の真実にする。
             services.AddSingleton<FavoritesStore>(_ =>
                 new FavoritesStore(Path.Combine(AppContext.BaseDirectory, "UserFavorites.json")));
             services.AddSingleton<FileSystemContentSource>(sp =>
-                new FileSystemContentSource(sp.GetRequiredService<IAssetDatabase>()));
+                new FileSystemContentSource(sp.GetRequiredService<IAssetRegistry>()));
             services.AddSingleton<FavoritesContentSource>(sp =>
-                new FavoritesContentSource(sp.GetRequiredService<FavoritesStore>(), sp.GetRequiredService<IAssetDatabase>()));
+                new FavoritesContentSource(sp.GetRequiredService<FavoritesStore>(), sp.GetRequiredService<IAssetRegistry>()));
             services.AddSingleton<ContentSourceRegistry>(sp =>
             {
                 var r = new ContentSourceRegistry();

@@ -27,13 +27,14 @@ namespace ZenEditor.SamplePlugin
             // プラグインがアセット型/インポータ/作成器を追加する。レジストリは可変シングルトンなので
             // host.Services 経由で登録すればよい。インポータを足すと D&D も自動でその拡張子に効く。
             var assets = host.Services.GetRequiredService<IAssetTypeRegistry>();
+            var importers = host.Services.GetRequiredService<IAssetImporterRegistry>();
             assets.RegisterType(new AssetTypeDescriptor
             {
                 Type = typeof(SampleTextAsset),
                 DisplayName = "Sample Text",
                 Factory = new SampleTextFactory(),
             });
-            assets.RegisterImporter(new SampleTextImporter());
+            importers.RegisterImporter(new SampleTextImporter());
 
             // コマンドを登録（メニュー/ショートカット共通の実体）。
             commands.Register(new CommandDescriptor

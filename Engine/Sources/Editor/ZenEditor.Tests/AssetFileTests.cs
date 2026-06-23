@@ -93,6 +93,38 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void InlineBulk_CanBeReadLazily_FromChunkRef()
+        {
+            var header = new AssetFileHeader { AssetId = AssetId.New(), AssetTypeId = 12 };
+            byte[] payload = { 10, 20, 30, 40, 50 };
+            File.WriteAllBytes(_path, AssetFile.ToBytesWithInlineBulk(header, payload));
+
+            Assert.True(AssetFile.TryReadHeader(_path, out AssetFileHeader read));
+            BulkChunkRef chunk = Assert.Single(read.BulkChunks);
+            Assert.Equal(BulkChunkKind.InlineOffset, chunk.Kind);
+            Assert.Equal((ulong)payload.Length, chunk.RawSize);
+            Assert.Equal((ulong)payload.Length, chunk.Size);
+
+            byte[] loaded = AssetFile.ReadBulkChunk(_path, chunk);
+            Assert.Equal(payload, loaded);
+        }
+
+        [Fact]
+        public void TextureSourceData_CanReferenceInlineBulk_WithoutImmediateLoad()
+        {
+            var header = new AssetFileHeader { AssetId = AssetId.New(), AssetTypeId = 12 };
+            byte[] payload = { 1, 3, 5, 7 };
+            File.WriteAllBytes(_path, AssetFile.ToBytesWithInlineBulk(header, payload));
+
+            Assert.True(AssetFile.TryReadHeader(_path, out AssetFileHeader read));
+            Assert.True(TextureSourceData.TryCreateLazy(_path, read, ".tga", out TextureSourceData source));
+            Assert.False(source.EncodedImage.IsLoaded);
+
+            Assert.Equal(payload, source.LoadEncodedImage());
+            Assert.True(source.EncodedImage.IsLoaded);
+        }
+
+        [Fact]
         public void Roundtrip_EditorMetadata()
         {
             var header = new AssetFileHeader
