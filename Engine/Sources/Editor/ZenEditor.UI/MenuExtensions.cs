@@ -45,7 +45,7 @@ namespace ZenEditor.UI
                     return;
                 }
 
-                IReadOnlyList<object> selection = (control.DataContext as IMenuContextProvider)?.GetSelectedItems()
+                IReadOnlyList<object> selection = (control.DataContext as ISelectionSource)?.GetSelectedItems()
                     ?? Array.Empty<object>();
 
                 var ctx = new CommandContext

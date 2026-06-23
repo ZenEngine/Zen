@@ -75,11 +75,25 @@ namespace ZenEditor.App.Plugins.Contributions
                 CanExecute = ctx => ctx.Selection.Any(o => o is AssetViewItem { IsFolder: false }),
                 Execute = _ => _assets.ReimportSelected(),
             });
+            // 削除は「フォーカス/右クリックされたパネル」(ctx.Source)に対して動く。
+            // アセットグリッド = アセット + フォルダ、フォルダツリー = フォルダ(中身ごと)。
             _commands.Register(new CommandDescriptor
             {
                 Id = "ContentBrowser.Delete", Title = "Delete", Category = "Content Browser",
-                CanExecute = ctx => ctx.Selection.Any(o => o is AssetViewItem { IsFolder: false }),
-                Execute = _ => _assets.DeleteSelected(),
+                CanExecute = ctx => ctx.Source switch
+                {
+                    AssetViewModel a => a.CanDeleteSelected,
+                    DirectoryTreeViewModel t => t.CanDeleteSelected,
+                    _ => false,
+                },
+                Execute = ctx =>
+                {
+                    switch (ctx.Source)
+                    {
+                        case AssetViewModel a: a.DeleteSelected(); break;
+                        case DirectoryTreeViewModel t: t.DeleteSelected(); break;
+                    }
+                },
             });
             _commands.Register(new CommandDescriptor
             {
@@ -109,10 +123,30 @@ namespace ZenEditor.App.Plugins.Contributions
                 },
             });
 
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "ContentBrowser.SelectAll", Title = "Select All", Category = "Content Browser",
+                CanExecute = ctx => ctx.Source is AssetViewModel or DirectoryTreeViewModel,
+                Execute = ctx =>
+                {
+                    switch (ctx.Source)
+                    {
+                        case AssetViewModel a: a.SelectAll(); break;          // グリッド: 表示中アイテム
+                        case DirectoryTreeViewModel t: t.SelectAll(); break;  // ツリー: フォルダ
+                    }
+                },
+            });
+
             _keymap.Add(new KeyBinding
             {
                 Chord = new KeyChord(ModKeys.None, "Delete"),
                 CommandId = "ContentBrowser.Delete",
+                When = ctx => ctx.Keys.GetString("focusedPanel") == "ContentBrowser",
+            });
+            _keymap.Add(new KeyBinding
+            {
+                Chord = new KeyChord(ModKeys.Ctrl, "A"),
+                CommandId = "ContentBrowser.SelectAll",
                 When = ctx => ctx.Keys.GetString("focusedPanel") == "ContentBrowser",
             });
             _keymap.Add(new KeyBinding

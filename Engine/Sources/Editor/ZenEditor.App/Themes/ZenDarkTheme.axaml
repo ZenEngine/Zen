@@ -396,4 +396,21 @@
         <Setter Property="BorderBrush" Value="Transparent" />
     </Style>
 
+    <!--
+        Dock タブの文字色。既定テーマは「選択中=非常に暗い / 非選択=明るい」で読みにくいので反転する。
+        非選択は少し暗い muted、選択中は明るい本文色にする(ツール・ドキュメント両方)。
+    -->
+    <Style Selector="idc|ToolTabStripItem">
+        <Setter Property="Foreground" Value="{StaticResource ZenTextDimBrush}" />
+    </Style>
+    <Style Selector="idc|ToolTabStripItem:selected">
+        <Setter Property="Foreground" Value="{StaticResource ZenTextBrush}" />
+    </Style>
+    <Style Selector="idc|DocumentTabStripItem">
+        <Setter Property="Foreground" Value="{StaticResource ZenTextDimBrush}" />
+    </Style>
+    <Style Selector="idc|DocumentTabStripItem:selected">
+        <Setter Property="Foreground" Value="{StaticResource ZenTextBrush}" />
+    </Style>
+
 </Styles>

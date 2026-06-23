@@ -352,6 +352,41 @@ namespace ZenEditor.Core.Assets
             return true;
         }
 
+        public bool TryDeleteFolder(string virtualPath)
+        {
+            // ルート(コンテンツルート/仮想)や存在しないフォルダは対象外。中身ごと再帰削除する。
+            if (!FolderExists(virtualPath) || IsContentRoot(virtualPath)
+                || !AssetPathHelper.TryGetAssetPathToFilePath(virtualPath, out string real)
+                || string.IsNullOrEmpty(real) || !Directory.Exists(real))
+            {
+                return false;
+            }
+            try
+            {
+                Directory.Delete(real, recursive: true);
+            }
+            catch
+            {
+                return false;
+            }
+            RemoveSubtree(virtualPath); // 索引から subtree を除去(Watcher の Deleted 再発火は冪等)
+            OnFileLoaded.Invoke();
+            return true;
+        }
+
+        private bool IsContentRoot(string virtualPath)
+        {
+            string v = virtualPath.TrimEnd('/');
+            foreach (PathPair r in _contentRoots)
+            {
+                if (v.Equals(r.RootPath.TrimEnd('/'), StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         // ===== FileSystemWatcher による増分更新 =====
 
         public bool TryGetAssetPath(AssetId id, out string virtualPath)

@@ -12,9 +12,10 @@ namespace ZenEditor.ContentsBrowser.ViewModels
     /// 左フォルダツリー。<see cref="ContentSourceRegistry"/> を単一の真実にし、ルート(実ルート + Favorites)を出す。
     /// 子は <see cref="TreeItem"/> が展開時に遅延ロードする(全再帰プリビルド・全再構築を廃止)。
     /// </summary>
-    public sealed partial class DirectoryTreeViewModel : ObservableObject, IDisposable, IMenuContextProvider
+    public sealed partial class DirectoryTreeViewModel : ObservableObject, IDisposable, ISelectionSource
     {
         private readonly ContentSourceRegistry _sources;
+        private readonly IAssetRegistry _registry;
         private readonly ObservableCollection<TreeItem> _treeRootItems = new();
         private bool _suppressSelectionEvent;
 
@@ -25,12 +26,66 @@ namespace ZenEditor.ContentsBrowser.ViewModels
 
         public ObservableCollection<TreeItem> SelectedItems { get; } = new();
 
-        public DirectoryTreeViewModel(ContentSourceRegistry sources)
+        public DirectoryTreeViewModel(ContentSourceRegistry sources, IAssetRegistry registry)
         {
             _sources = sources;
+            _registry = registry;
             TreeRootItems = new ReadOnlyObservableCollection<TreeItem>(_treeRootItems);
             RefreshPathTree();
             _sources.Changed += OnSourcesChanged;
+        }
+
+        /// <summary>選択フォルダのうち削除可能(実フォルダ・非ルート・非仮想)なものがあるか。</summary>
+        public bool CanDeleteSelected => DeletableFolders().Any();
+
+        /// <summary>選択中の実フォルダを(中身ごと)削除する。ルート・仮想は対象外。</summary>
+        public int DeleteSelected()
+        {
+            int deleted = 0;
+            foreach (TreeItem item in DeletableFolders().ToList())
+            {
+                if (_registry.TryDeleteFolder(item.Path))
+                {
+                    deleted++;
+                }
+            }
+            return deleted; // 索引更新→Changed でツリーは自動リフレッシュ
+        }
+
+        /// <summary>ツリーに現れている実フォルダ(プレースホルダ除く)を全選択する(Ctrl+A)。</summary>
+        public void SelectAll()
+        {
+            SelectedItems.Clear();
+            var stack = new Stack<TreeItem>();
+            foreach (TreeItem root in _treeRootItems)
+            {
+                stack.Push(root);
+            }
+            while (stack.Count > 0)
+            {
+                TreeItem node = stack.Pop();
+                if (node.IsPlaceholder)
+                {
+                    continue;
+                }
+                if (node.Item.Kind == ContentItemKind.Folder)
+                {
+                    SelectedItems.Add(node);
+                }
+                foreach (TreeItem child in node.Children)
+                {
+                    stack.Push(child);
+                }
+            }
+        }
+
+        // 削除してよいツリー項目: 実フォルダ(仮想でない) かつ ルートでない(親がある)。
+        private IEnumerable<TreeItem> DeletableFolders()
+        {
+            IEnumerable<TreeItem> selection = SelectedItems.Count > 0
+                ? SelectedItems
+                : SelectedItem != null ? new[] { SelectedItem } : Array.Empty<TreeItem>();
+            return selection.Where(t => t.Parent != null && t.Item.Kind == ContentItemKind.Folder);
         }
 
         public ReadOnlyObservableCollection<TreeItem> TreeRootItems { get; }

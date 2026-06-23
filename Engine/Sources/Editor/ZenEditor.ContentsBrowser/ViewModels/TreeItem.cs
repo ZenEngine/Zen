@@ -49,6 +49,9 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         public string NameText => Item.DisplayName;
         public string Path => Item.Path;
         public TreeItem? Parent { get; }
+
+        /// <summary>展開可能を見せるためのダミー子ノード(実体なし)。全選択等の列挙からは除外する。</summary>
+        public bool IsPlaceholder => _isPlaceholder;
         public ObservableCollection<TreeItem> Children { get; } = new();
 
         [ObservableProperty]

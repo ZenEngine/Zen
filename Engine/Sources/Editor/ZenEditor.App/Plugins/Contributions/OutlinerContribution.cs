@@ -35,6 +35,12 @@ namespace ZenEditor.App.Plugins.Contributions
                 CanExecute = ctx => ctx.Selection.Count > 0,
                 Execute = ctx => Debug.WriteLine($"[Outliner] Delete count={ctx.Selection.Count}"),
             });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Outliner.SelectAll", Title = "Select All", Category = "Outliner",
+                CanExecute = ctx => ctx.Source is SceneOutlinerViewModel,
+                Execute = ctx => (ctx.Source as SceneOutlinerViewModel)?.SelectAll(),
+            });
 
             _keymap.Add(new KeyBinding
             {
@@ -46,6 +52,12 @@ namespace ZenEditor.App.Plugins.Contributions
             {
                 Chord = new KeyChord(ModKeys.None, "Delete"),
                 CommandId = "Outliner.Delete",
+                When = ctx => ctx.Keys.GetString("focusedPanel") == "Outliner",
+            });
+            _keymap.Add(new KeyBinding
+            {
+                Chord = new KeyChord(ModKeys.Ctrl, "A"),
+                CommandId = "Outliner.SelectAll",
                 When = ctx => ctx.Keys.GetString("focusedPanel") == "Outliner",
             });
 

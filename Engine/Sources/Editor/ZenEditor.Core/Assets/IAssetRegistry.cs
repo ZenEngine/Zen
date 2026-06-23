@@ -24,6 +24,9 @@ namespace ZenEditor.Core.Assets
 
         bool TryDeleteAsset(string virtualPath);
 
+        /// <summary>フォルダを(中身ごと)削除する。ルート・仮想・存在しないフォルダは false。</summary>
+        bool TryDeleteFolder(string virtualPath);
+
         bool TryGetAssetPath(AssetId id, out string virtualPath);
 
         event Action OnFileLoaded;

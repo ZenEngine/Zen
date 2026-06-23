@@ -19,7 +19,7 @@ using ZenEditor.UI;
 
 namespace ZenEditor.SceneOutliner.ViewModels
 {
-    public partial class SceneOutlinerViewModel : ObservableObject, IMenuContextProvider
+    public partial class SceneOutlinerViewModel : ObservableObject, ISelectionSource
     {
         private readonly ObservableCollection<AbstractSceneOutlinerTreeItem> _rootItems = new();
         public ObservableCollection<AbstractSceneOutlinerTreeItem> SelectedItems { get; } = new();
@@ -196,6 +196,19 @@ namespace ZenEditor.SceneOutliner.ViewModels
 
         /// <summary>右クリックメニュー構築時に選択中アイテムを供給する。</summary>
         public IReadOnlyList<object> GetSelectedItems() => SelectedItems.Cast<object>().ToList();
+
+        /// <summary>全ノードを選択する(Ctrl+A)。</summary>
+        public void SelectAll()
+        {
+            if (Source.RowSelection is not { } rowSelection)
+            {
+                return;
+            }
+            foreach ((AbstractSceneOutlinerTreeItem _, IndexPath path) in EnumerateWithPath(_rootItems, default, true))
+            {
+                rowSelection.Select(path);
+            }
+        }
 
         /// <summary>単一選択時のみインラインリネームを開始できる。</summary>
         public bool CanRenameSelected => SelectedItems.Count == 1;

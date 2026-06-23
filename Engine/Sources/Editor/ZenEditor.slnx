@@ -7,6 +7,7 @@
     <Project Path="Avalonia.Controls.TreeDataGrid/src/Avalonia.Controls.TreeDataGrid/Avalonia.Controls.TreeDataGrid.csproj" />
   </Folder>
   <Project Path="ZenEditor.App/ZenEditor.App.csproj" />
+  <Project Path="ZenEditor.CLI/ZenEditor.CLI.csproj" />
   <Project Path="ZenEditor.ContentsBrowser/ZenEditor.ContentsBrowser.csproj" />
   <Project Path="ZenEditor.DetailPanel/ZenEditor.DetailPanel.csproj" />
   <Project Path="ZenEditor.Core/ZenEditor.Core.csproj" />

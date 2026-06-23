@@ -60,10 +60,12 @@ namespace ZenEditor.Extensibility
     }
 
     /// <summary>
-    /// 右クリック対象のコントロール（その DataContext）が実装すると、
-    /// コンテキストメニュー構築時に選択情報を供給できる。
+    /// フォーカス/右クリック対象のパネル(その DataContext)が実装すると、
+    /// コマンド実行文脈(<c>CommandContext.Selection</c>)へ<b>自分の選択</b>を供給できる。
+    /// 右クリックメニューもキーボードショートカットも同じこの口から選択を得る。
+    /// ドメイン選択(シーン等)は <c>ISelectionService</c>、UI ローカル選択(タイル/ツリー項目)はこちら。
     /// </summary>
-    public interface IMenuContextProvider
+    public interface ISelectionSource
     {
         IReadOnlyList<object> GetSelectedItems();
     }

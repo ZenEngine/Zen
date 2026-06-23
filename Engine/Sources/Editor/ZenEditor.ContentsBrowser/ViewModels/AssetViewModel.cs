@@ -21,7 +21,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
     /// 右側のアセットグリッド。<see cref="ContentSourceRegistry"/> を読みの単一の真実にし、変異(作成/リネーム/
     /// インポート)は <see cref="IAssetRegistry"/>、お気に入りは <see cref="FavoritesStore"/> へ。検索は索引の高速走査。
     /// </summary>
-    public sealed partial class AssetViewModel : ObservableObject, IDisposable, IMenuContextProvider
+    public sealed partial class AssetViewModel : ObservableObject, IDisposable, ISelectionSource
     {
         public ObservableCollection<AssetViewItem> FilteredAssetItems { get; } = new();
         private readonly List<AssetViewItem> _sourceItems = new();
@@ -426,6 +426,16 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                 TaskScheduler.Default);
         }
 
+        /// <summary>現在表示中(フィルタ後)のアイテムを全選択する(Ctrl+A)。</summary>
+        public void SelectAll()
+        {
+            SelectedItems.Clear();
+            foreach (AssetViewItem item in FilteredAssetItems)
+            {
+                SelectedItems.Add(item);
+            }
+        }
+
         public void SetFilter(string? text)
         {
             _filterText = text ?? string.Empty;
@@ -578,16 +588,22 @@ namespace ZenEditor.ContentsBrowser.ViewModels
 
         // ===== 削除 / 再インポート =====
 
+        /// <summary>削除可能な選択(未確定の仮アイテム以外)があるか。</summary>
+        public bool CanDeleteSelected => SelectedItems.Any(i => !i.IsPendingCreate);
+
         public int DeleteSelected()
         {
             int deleted = 0;
             foreach (AssetViewItem item in SelectedItems.ToList())
             {
-                if (item.IsFolder || item.IsPendingCreate)
+                if (item.IsPendingCreate)
                 {
-                    continue; // 当面はアセットのみ対象
+                    continue; // 未確定の仮アイテムはディスクに無い
                 }
-                if (_assetRegistry.TryDeleteAsset(item.VirtualPath))
+                bool ok = item.IsFolder
+                    ? _assetRegistry.TryDeleteFolder(item.VirtualPath) // フォルダは中身ごと
+                    : _assetRegistry.TryDeleteAsset(item.VirtualPath);
+                if (ok)
                 {
                     deleted++;
                 }
