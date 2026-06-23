@@ -9,7 +9,7 @@ namespace ZenEditor.Core.Assets
 
         public override object? CreateDefaultOptions() => new TextureImportOptions();
 
-        public override AssetImportResult Import(AssetImportContext context)
+        protected override AssetImportResult Import(AssetImportContext context)
         {
             // path-first: 重い decode/圧縮(フル decode・mip・BC7)は cook 側の native に寄せ、
             // import は軽量メタ(妥当性 + 寸法)だけ読む。フル decode はしない。
@@ -23,6 +23,11 @@ namespace ZenEditor.Core.Assets
             var texture = new Texture2DAsset
             {
                 Name = Path.GetFileNameWithoutExtension(context.SourcePath),
+                SourceData = new TextureSourceData
+                {
+                    SourceExtension = ext,
+                    EncodedImage = new AssetBulkData(File.ReadAllBytes(context.SourcePath)),
+                },
             };
             return AssetImportResult.Ok(texture);
         }

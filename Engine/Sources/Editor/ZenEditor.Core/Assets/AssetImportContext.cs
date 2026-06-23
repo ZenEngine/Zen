@@ -25,9 +25,14 @@ namespace ZenEditor.Core.Assets
     {
         public IReadOnlyList<IAsset> Assets { get; init; } = Array.Empty<IAsset>();
         public IReadOnlyList<string> Errors { get; init; } = Array.Empty<string>();
+        public IReadOnlyList<string> Warnings { get; init; } = Array.Empty<string>();
         public bool Success => Errors.Count == 0;
 
         public static AssetImportResult Ok(params IAsset[] assets) => new() { Assets = assets };
+        public static AssetImportResult Ok(IReadOnlyList<IAsset> assets, IReadOnlyList<string> warnings) =>
+            new() { Assets = assets, Warnings = warnings };
         public static AssetImportResult Fail(params string[] errors) => new() { Errors = errors };
+        public AssetImportResult WithWarnings(params string[] warnings) =>
+            new() { Assets = Assets, Errors = Errors, Warnings = warnings };
     }
 }

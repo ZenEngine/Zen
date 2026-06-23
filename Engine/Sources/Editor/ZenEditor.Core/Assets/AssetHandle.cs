@@ -1,13 +1,30 @@
 ﻿
 namespace ZenEditor.Core.Assets
 {
-    public sealed record AssetHandle
+    public readonly record struct AssetHandle
     {
-        public string AssetPath { get; }
+        public AssetId Id { get; }
 
-        public AssetHandle(string assetPath)
+        public AssetHandle(AssetId id)
         {
-            AssetPath = assetPath;
+            Id = id;
         }
+    }
+
+    public readonly record struct AssetHandle<T> where T : IAsset
+    {
+        public AssetId Id { get; }
+
+        public AssetHandle(AssetId id)
+        {
+            Id = id;
+        }
+
+        public AssetHandle(AssetHandle handle)
+            : this(handle.Id)
+        {
+        }
+
+        public AssetHandle Untyped => new(Id);
     }
 }

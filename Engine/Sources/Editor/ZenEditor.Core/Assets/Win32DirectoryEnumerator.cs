@@ -13,7 +13,7 @@ namespace ZenEditor.Core.Assets
         public IEnumerable<DirEntry> Enumerate(string realPath)
         {
             var list = new List<DirEntry>();
-            if (!OperatingSystem.IsWindows())
+            if (!OperatingSystem.IsWindowsVersionAtLeast(10))
             {
                 return list;
             }

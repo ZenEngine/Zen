@@ -4,17 +4,17 @@ using System.Linq;
 
 namespace ZenEditor.Core.Assets
 {
-    /// <summary>実ファイルシステム(<see cref="IAssetDatabase"/> の索引)を裏にする content source。</summary>
+    /// <summary>実ファイルシステム(<see cref="IAssetRegistry"/> の索引)を裏にする content source。</summary>
     public sealed class FileSystemContentSource : IContentSource, IDisposable
     {
-        private readonly IAssetDatabase _db;
+        private readonly IAssetRegistry _registry;
         private readonly IReadOnlyList<PathPair> _roots;
 
-        public FileSystemContentSource(IAssetDatabase db, IReadOnlyList<PathPair>? roots = null)
+        public FileSystemContentSource(IAssetRegistry registry, IReadOnlyList<PathPair>? roots = null)
         {
-            _db = db;
+            _registry = registry;
             _roots = roots ?? LongPackagePathsSingleton.Instance.ContentRootToPath;
-            _db.OnFileLoaded += RaiseChanged;
+            _registry.OnFileLoaded += RaiseChanged;
         }
 
         public event Action? Changed;
@@ -42,13 +42,13 @@ namespace ZenEditor.Core.Assets
         }
 
         public IReadOnlyList<ContentItem> GetFolders(string path) =>
-            _db.EnumerateSubPaths(path).Select(Folder).ToList();
+            _registry.EnumerateSubPaths(path).Select(Folder).ToList();
 
         public IReadOnlyList<ContentItem> GetItems(string path)
         {
-            var list = _db.EnumerateSubPaths(path).Select(Folder).ToList();
+            var list = _registry.EnumerateSubPaths(path).Select(Folder).ToList();
             // コンテンツブラウザには独自アセット(.znasset)のみ出す。生ソース等は表示しない。
-            list.AddRange(_db.EnumerateFiles(path)
+            list.AddRange(_registry.EnumerateFiles(path)
                 .Where(f => f.EndsWith(AssetFile.Extension, StringComparison.OrdinalIgnoreCase))
                 .Select(Asset));
             return list;
@@ -61,6 +61,6 @@ namespace ZenEditor.Core.Assets
             new(AssetPathHelper.GetShortName(virtualPath), virtualPath, ContentItemKind.Asset, virtualPath,
                 AssetTypeProbe.ReadTypeId(virtualPath));
 
-        public void Dispose() => _db.OnFileLoaded -= RaiseChanged;
+        public void Dispose() => _registry.OnFileLoaded -= RaiseChanged;
     }
 }

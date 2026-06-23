@@ -5,7 +5,7 @@ namespace ZenEditor.Core.Assets
 {
     /// <summary>
     /// お気に入りを「仮想フォルダ」として供給する content source。ルートは仮想ノード <see cref="RootPath"/>。
-    /// 中身は <see cref="FavoritesStore"/> の参照を <see cref="IAssetDatabase"/> で解決したもの(実体は実フォルダ/アセット)。
+    /// 中身は <see cref="FavoritesStore"/> の参照を <see cref="IAssetRegistry"/> で解決したもの(実体は実フォルダ/アセット)。
     /// </summary>
     public sealed class FavoritesContentSource : IContentSource
     {
@@ -13,12 +13,12 @@ namespace ZenEditor.Core.Assets
         public const string RootPath = "fav:";
 
         private readonly FavoritesStore _store;
-        private readonly IAssetDatabase _db;
+        private readonly IAssetRegistry _registry;
 
-        public FavoritesContentSource(FavoritesStore store, IAssetDatabase db)
+        public FavoritesContentSource(FavoritesStore store, IAssetRegistry registry)
         {
             _store = store;
-            _db = db;
+            _registry = registry;
             _store.Changed += () => Changed?.Invoke();
         }
 
@@ -40,7 +40,7 @@ namespace ZenEditor.Core.Assets
             var list = new List<ContentItem>();
             foreach (string p in _store.Paths)
             {
-                bool isFolder = _db.FolderExists(p);
+                bool isFolder = _registry.FolderExists(p);
                 if (foldersOnly && !isFolder)
                 {
                     continue;

@@ -1,6 +1,8 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace ZenEditor.Core.Assets
@@ -45,15 +47,18 @@ namespace ZenEditor.Core.Assets
 
     public sealed class AssetImportService : IAssetImportService
     {
-        private readonly IAssetTypeRegistry _types;
+        private readonly IAssetImporterRegistry _importers;
         private readonly ISourceRootRegistry _roots;
-        private readonly IAssetDatabase _db;
+        private readonly IAssetRegistry _registry;
 
-        public AssetImportService(IAssetTypeRegistry types, ISourceRootRegistry roots, IAssetDatabase db)
+        public AssetImportService(
+            IAssetImporterRegistry importers,
+            ISourceRootRegistry roots,
+            IAssetRegistry registry)
         {
-            _types = types;
+            _importers = importers;
             _roots = roots;
-            _db = db;
+            _registry = registry;
         }
 
         public AssetImportOutcome Import(string sourceAbsolutePath, object? options = null)
@@ -62,7 +67,7 @@ namespace ZenEditor.Core.Assets
             {
                 return AssetImportOutcome.Fail($"Source not found: {sourceAbsolutePath}");
             }
-            if (_types.FindImporter(sourceAbsolutePath) is not { } importer)
+            if (_importers.FindImporter(sourceAbsolutePath) is not { } importer)
             {
                 return AssetImportOutcome.Fail($"No importer for: {Path.GetExtension(sourceAbsolutePath)}");
             }
@@ -78,7 +83,7 @@ namespace ZenEditor.Core.Assets
                     $"Cannot resolve source '{record.Source.FileName}' (root '{record.Source.RootId}'). Relink required.");
             }
             // インポータは拡張子で再解決する(同一拡張子=同一インポータ前提)。
-            if (_types.FindImporter(abs) is not { } importer)
+            if (_importers.FindImporter(abs) is not { } importer)
             {
                 return AssetImportOutcome.Fail($"No importer for: {Path.GetExtension(abs)}");
             }
@@ -95,7 +100,7 @@ namespace ZenEditor.Core.Assets
 
             byte[] bytes = SerializeImported(outcome.Result.Assets[0], sourceAbsolutePath);
             string fileName = Path.GetFileNameWithoutExtension(sourceAbsolutePath) + AssetFile.Extension;
-            return _db.TryWriteAsset(targetFolderVirtual, fileName, bytes, out string newVirtual) ? newVirtual : null;
+            return _registry.TryWriteAsset(targetFolderVirtual, fileName, bytes, out string newVirtual) ? newVirtual : null;
         }
 
         public bool ReimportInPlace(string assetRealPath)
@@ -147,6 +152,11 @@ namespace ZenEditor.Core.Assets
                 SchemaVersion = (uint)asset.Version,
                 EditorMetadata = JsonSerializer.Serialize(new AssetImportInfo { Source = sourcePath }),
             };
+            if (asset is TextureAsset { SourceData: { } sourceData })
+            {
+                return AssetFile.ToBytesWithInlineBulk(header, sourceData.LoadEncodedImage());
+            }
+
             return AssetFile.ToBytes(header, ReadOnlySpan<byte>.Empty);
         }
 
@@ -170,15 +180,7 @@ namespace ZenEditor.Core.Assets
                 Options = options,
             };
 
-            AssetImportResult result;
-            try
-            {
-                result = importer.Import(ctx);
-            }
-            catch (Exception ex)
-            {
-                return AssetImportOutcome.Fail($"Import threw: {ex.Message}");
-            }
+            AssetImportResult result = RunJob(importer.CreateJob(ctx));
 
             if (!result.Success)
             {
@@ -202,6 +204,92 @@ namespace ZenEditor.Core.Assets
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             return Convert.ToHexString(SHA256.HashData(stream));
+        }
+
+        // ===== import job 実行(in-process / 外部 exe)。import の実装詳細なので private に閉じる。 =====
+
+        private static AssetImportResult RunJob(AssetImportJob job) =>
+            job switch
+            {
+                InProcessAssetImportJob inProcess => RunInProcess(inProcess),
+                ExternalAssetImportJob external => RunExternal(external),
+                _ => AssetImportResult.Fail($"Unsupported import job: {job.GetType().Name}"),
+            };
+
+        private static AssetImportResult RunInProcess(InProcessAssetImportJob job)
+        {
+            try
+            {
+                return job.Execute(job.Context);
+            }
+            catch (Exception ex)
+            {
+                return AssetImportResult.Fail($"Import threw: {ex.Message}");
+            }
+        }
+
+        private static AssetImportResult RunExternal(ExternalAssetImportJob job)
+        {
+            if (!File.Exists(job.ExecutablePath))
+            {
+                return AssetImportResult.Fail($"Importer executable not found: {job.ExecutablePath}");
+            }
+
+            try
+            {
+                using var process = new Process
+                {
+                    StartInfo = new ProcessStartInfo
+                    {
+                        FileName = job.ExecutablePath,
+                        WorkingDirectory = job.WorkingDirectory,
+                        RedirectStandardError = true,
+                        RedirectStandardOutput = true,
+                        UseShellExecute = false,
+                    },
+                };
+                foreach (string argument in job.Arguments)
+                {
+                    process.StartInfo.ArgumentList.Add(argument);
+                }
+
+                // stdout/stderr を exit 前から非同期で排出する(パイプ枯渇デッドロックを防ぐ)。
+                var stderr = new StringBuilder();
+                process.OutputDataReceived += (_, _) => { }; // stdout は捨てるが、読まないと詰まるので drain する
+                process.ErrorDataReceived += (_, e) => { if (e.Data != null) { stderr.AppendLine(e.Data); } };
+
+                process.Start();
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+
+                TimeSpan timeout = job.Timeout ?? TimeSpan.FromMinutes(5);
+                if (!process.WaitForExit((int)timeout.TotalMilliseconds))
+                {
+                    try { process.Kill(entireProcessTree: true); } catch { }
+                    return AssetImportResult.Fail($"Importer timed out: {job.ExecutablePath}");
+                }
+                process.WaitForExit(); // 非同期リーダのフラッシュ完了を待つ(タイムアウト版だけだと取りこぼす)
+
+                if (process.ExitCode != 0)
+                {
+                    string error = stderr.ToString().Trim();
+                    return AssetImportResult.Fail(
+                        string.IsNullOrEmpty(error)
+                            ? $"Importer failed with exit code {process.ExitCode}: {job.ExecutablePath}"
+                            : error);
+                }
+
+                // 外部 importer の manifest 取り込みは後段で対応(今は実行・診断の責務まで)。
+                if (!File.Exists(job.ManifestPath))
+                {
+                    return AssetImportResult.Fail($"Importer manifest not found: {job.ManifestPath}");
+                }
+                return AssetImportResult.Ok(Array.Empty<IAsset>());
+            }
+            catch (Exception ex)
+            {
+                return AssetImportResult.Fail($"Importer launch failed: {ex.Message}");
+            }
         }
     }
 }

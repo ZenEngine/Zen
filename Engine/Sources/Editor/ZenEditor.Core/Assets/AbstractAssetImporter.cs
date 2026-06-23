@@ -29,7 +29,10 @@ namespace ZenEditor.Core.Assets
 
         public virtual object? CreateDefaultOptions() => null;
 
-        public abstract AssetImportResult Import(AssetImportContext context);
+        public virtual AssetImportJob CreateJob(AssetImportContext context) =>
+            AssetImportJob.InProcess(context, Import);
+
+        protected abstract AssetImportResult Import(AssetImportContext context);
 
         // 先頭ドット補完 + 大小無視で 1 回だけ集合化する。
         private static HashSet<string> BuildSet(IReadOnlyList<string> extensions)

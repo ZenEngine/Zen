@@ -19,6 +19,6 @@ namespace ZenEditor.Core.Assets
         /// <summary>このインポータの既定設定(reflected。Detail Panel で編集)。null は設定なし。</summary>
         object? CreateDefaultOptions();
 
-        AssetImportResult Import(AssetImportContext context);
+        AssetImportJob CreateJob(AssetImportContext context);
     }
 }

@@ -231,6 +231,79 @@ namespace ZenEditor.Core.Assets
             return stream.ToArray();
         }
 
+        public static byte[] ToBytesWithInlineBulk(AssetFileHeader header, ReadOnlySpan<byte> payload)
+        {
+            header.BulkChunks.Clear();
+            if (payload.Length > 0)
+            {
+                header.BulkChunks.Add(new BulkChunkRef());
+                header.BulkChunks.Add(new BulkChunkRef
+                {
+                    Kind = BulkChunkKind.InlineOffset,
+                    Codec = AssetCodec.None,
+                    RawSize = (ulong)payload.Length,
+                    Offset = (ulong)CalculatePayloadOffset(header),
+                    Size = (ulong)payload.Length,
+                });
+                header.BulkChunks.RemoveAt(0);
+            }
+            return ToBytes(header, payload);
+        }
+
+        public static byte[] ReadBulkChunk(string path, BulkChunkRef chunk)
+        {
+            if (chunk.Kind != BulkChunkKind.InlineOffset)
+            {
+                throw new NotSupportedException($"Bulk chunk kind is not supported by file-local reader: {chunk.Kind}");
+            }
+            if (chunk.Size > int.MaxValue)
+            {
+                throw new NotSupportedException($"Bulk chunk is too large to read into memory: {chunk.Size} bytes");
+            }
+
+            using SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            long fileSize = RandomAccess.GetLength(handle);
+            if (chunk.Offset > (ulong)fileSize || chunk.Size > (ulong)fileSize - chunk.Offset)
+            {
+                throw new InvalidDataException("Bulk chunk range is outside the asset file.");
+            }
+
+            byte[] bytes = new byte[(int)chunk.Size];
+            int read = ReadAt(handle, bytes, (long)chunk.Offset);
+            if (read != bytes.Length)
+            {
+                throw new EndOfStreamException("Could not read the full bulk chunk.");
+            }
+            return bytes;
+        }
+
+        private static long CalculatePayloadOffset(AssetFileHeader header)
+        {
+            int sectionCount = 1;
+            long bodySize = 0;
+            if (header.Imports.Count > 0)
+            {
+                sectionCount++;
+                bodySize += (long)header.Imports.Count * GuidSize;
+            }
+            if (header.SoftReferences.Count > 0)
+            {
+                sectionCount++;
+                bodySize += (long)header.SoftReferences.Count * GuidSize;
+            }
+            if (header.BulkChunks.Count > 0)
+            {
+                sectionCount++;
+                bodySize += (long)header.BulkChunks.Count * DiskChunkSize;
+            }
+            if (!string.IsNullOrEmpty(header.EditorMetadata))
+            {
+                sectionCount++;
+                bodySize += Encoding.UTF8.GetByteCount(header.EditorMetadata);
+            }
+            return EnvelopeSize + sectionCount * SectionEntrySize + bodySize;
+        }
+
         // 先頭をまとめて読む推測サイズ。envelope+dir+Imports/SoftRefs/BulkIndex はほぼ確実にこの中に収まり、
         // payload(末尾)には触れない。これに収まる限り read syscall は 1 ファイル 1 回。
         private const int SpeculativeReadSize = 8192;
