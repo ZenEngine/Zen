@@ -6,7 +6,7 @@ namespace ZenEditor.Core.Services
 {
     /// <summary>
     /// エディタ全体の「現在の選択」を保持する単一の真実。
-    /// Outliner が選択ペイロード(各要素の <see cref="OutlinerItem.Payload"/>)を publish し、
+    /// Outliner が選択ペイロード(各 <see cref="Assets.Entity.Payload"/>)を publish し、
     /// Details パネル等が購読する。エディタ-オーソリタティブなので選択もエディタ側が持つ。
     /// ペイロードの型は層non依存(object)。消費側(DetailPanel)が自分の型へキャストする。
     /// </summary>

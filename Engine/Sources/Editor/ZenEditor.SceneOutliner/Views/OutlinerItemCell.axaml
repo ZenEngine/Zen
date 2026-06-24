@@ -1,0 +1,20 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             x:Class="ZenEditor.SceneOutliner.Views.OutlinerItemCell">
+    <!-- アウトライナー「Name」セル。バインドはすべて XAML 側で定義する(VM/コードビハインドに置かない)。 -->
+    <Panel>
+        <!-- 通常表示: 検索語ハイライト付き。編集中(IsEditing)は隠す。
+             検索語はグリッドの DataContext(VM)の SearchText を祖先バインドで読む。 -->
+        <ui:HighlightTextBlock VerticalAlignment="Center"
+                               Text="{Binding DisplayName}"
+                               IsVisible="{Binding !IsEditing}"
+                               SearchText="{Binding DataContext.SearchText,
+                                                    RelativeSource={RelativeSource AncestorType=TreeDataGrid}}" />
+        <!-- リネーム編集欄: IsEditing のときだけ表示。確定/取消は code-behind のイベントで Model へ。 -->
+        <ui:InlineEditTextBox Name="Editor"
+                              Padding="2,0" MinHeight="0" VerticalAlignment="Center"
+                              IsVisible="{Binding IsEditing}"
+                              Text="{Binding EditingName, Mode=TwoWay}" />
+    </Panel>
+</UserControl>

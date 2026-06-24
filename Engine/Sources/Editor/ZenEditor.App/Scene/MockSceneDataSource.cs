@@ -1,43 +1,41 @@
 using System;
 using System.Collections.Generic;
+using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.Reflection;
 
 namespace ZenEditor.App.Scene
 {
     /// <summary>
-    /// エンジン未接続時の実務レベルなテストシーン。各アクターに実プロパティ(<see cref="PropertyDocument"/>)を
+    /// エンジン未接続時の実務レベルなテストシーン。各エンティティに実プロパティ(<see cref="PropertyDocument"/>)を
     /// 持たせ、Outliner 選択 → Details 表示の通しを検証できるようにする。値はインデックス由来で
     /// 決定的にばらつかせ、複数選択時に「複数の値」を確認できるようにしている。
     /// </summary>
     public sealed class MockSceneDataSource : IOutlinerDataSource
     {
         private readonly TypeRegistry _registry;
-        private readonly List<OutlinerItem> _roots;
+        private readonly WorldAsset _world;
 
         public MockSceneDataSource(TypeRegistry registry)
         {
             _registry = registry;
-            _roots = BuildScene();
+            _world = BuildScene();
         }
 
-        public IEnumerable<OutlinerItem> EnumerateItems() => _roots;
+        public event System.Action? Changed { add { } remove { } }
 
-        public void SetSelectedItems(IEnumerable<OutlinerItem> itemsToSelect) { }
+        public WorldAsset? Level => _world;
 
-        public bool CanReparent(OutlinerItem item, OutlinerItem? newParent) => true;
+        public void SetSelectedEntities(IReadOnlyList<Entity> entities) { }
 
-        public void Reparent(OutlinerItem item, OutlinerItem? newParent, int index)
-        {
-            RemoveFromModel(item);
-            List<OutlinerItem> list = newParent?.Children ?? _roots;
-            index = Math.Clamp(index, 0, list.Count);
-            list.Insert(index, item);
-        }
+        public bool CanReparent(Entity entity, Entity? newParent) => true;
+
+        public void Reparent(Entity entity, Entity? newParent, int index) =>
+            _world.MoveEntity(entity, newParent, index);
 
         // ===== シーン構築 =====
 
-        private List<OutlinerItem> BuildScene()
+        private WorldAsset BuildScene()
         {
             var lighting = Folder("Lighting",
                 Actor("Directional Light", "DirectionalLightComponent", 0),
@@ -67,35 +65,31 @@ namespace ZenEditor.App.Scene
                 props.Children.Add(Actor($"Barrel_{i:00}", "StaticMeshComponent", 70 + i));
             }
 
-            var level = Folder("Level",
-                lighting,
-                Actor("Player Start", "SceneComponent", 6),
-                Actor("Floor", "StaticMeshComponent", 7),
-                characters,
-                cameras,
-                props);
-
-            return new List<OutlinerItem> { level };
+            var world = new WorldAsset { Name = "Level" };
+            world.Entities.Add(lighting);
+            world.Entities.Add(Actor("Player Start", "SceneComponent", 6));
+            world.Entities.Add(Actor("Floor", "StaticMeshComponent", 7));
+            world.Entities.Add(characters);
+            world.Entities.Add(cameras);
+            world.Entities.Add(props);
+            return world;
         }
 
-        private static OutlinerItem Folder(string name, params OutlinerItem[] children)
-        {
-            var f = new OutlinerItem(name, children) { TypeLabel = "Folder" };
-            return f;
-        }
+        private static Entity Folder(string name, params Entity[] children) =>
+            new(name, children) { TypeLabel = "Folder" };
 
-        /// <summary>アクター 1 体: クラスから既定値を作り、index でばらつかせてペイロードに載せる。</summary>
-        private OutlinerItem Actor(string name, string className, int seed)
+        /// <summary>エンティティ 1 体: クラスから既定値を作り、index でばらつかせてペイロードに載せる。</summary>
+        private Entity Actor(string name, string className, int seed)
         {
-            var item = new OutlinerItem { Name = name, TypeLabel = className };
+            var entity = new Entity { Name = name, TypeLabel = className };
             ZnClass? cls = _registry.FindClass(className);
             if (cls != null)
             {
                 StructValue doc = DefaultValues.ForClass(_registry, cls);
                 Populate(doc, className, seed);
-                item.Payload = new PropertyDocument(cls, doc);
+                entity.Payload = new PropertyDocument(cls, doc);
             }
-            return item;
+            return entity;
         }
 
         /// <summary>決定的にプロパティ値をばらつかせる。</summary>
@@ -171,39 +165,6 @@ namespace ZenEditor.App.Scene
                 color.Fields["B"] = new ScalarValue(Math.Round(rng.NextDouble(), 3));
                 color.Fields["A"] = new ScalarValue(1.0);
             }
-        }
-
-        // ===== 移動補助 =====
-
-        private void RemoveFromModel(OutlinerItem item)
-        {
-            if (_roots.Remove(item))
-            {
-                return;
-            }
-            foreach (OutlinerItem root in _roots)
-            {
-                if (RemoveRecursive(root, item))
-                {
-                    return;
-                }
-            }
-        }
-
-        private static bool RemoveRecursive(OutlinerItem node, OutlinerItem item)
-        {
-            if (node.Children.Remove(item))
-            {
-                return true;
-            }
-            foreach (OutlinerItem child in node.Children)
-            {
-                if (RemoveRecursive(child, item))
-                {
-                    return true;
-                }
-            }
-            return false;
         }
     }
 }

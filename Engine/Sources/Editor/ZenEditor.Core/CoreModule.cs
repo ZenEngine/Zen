@@ -40,6 +40,8 @@ namespace ZenEditor.Core
             // 具象を登録し、AssetId 解決だけの IAssetManager は転送。Load/Serialize は具象のみが知る。
             services.AddSingleton(sp => new AssetManager(sp.GetRequiredService<IAssetTypeRegistry>()));
             services.AddSingleton<IAssetManager>(sp => sp.GetRequiredService<AssetManager>());
+            // 高レベルなアセット操作ファサード(create/duplicate/delete/rename)。低レベルへ委譲のみ。
+            services.AddSingleton<IAssetTools, AssetTools>();
             services.AddSingleton<IAssetImportService>(sp => new AssetImportService(
                 sp.GetRequiredService<IAssetImporterRegistry>(),
                 sp.GetRequiredService<ISourceRootRegistry>(),
@@ -70,10 +72,12 @@ namespace ZenEditor.Core
                 return r;
             });
             // TODO: エンジン連携が入ったら EmptyOutlinerDataSource / 実データソースへ差し替える。
-            services.AddSingleton<IOutlinerDataSource, DummyOutlinerDataSource>();
+            // アウトライナーは現在シーン(ISceneService)駆動。シーンを開くと内容が反映される。
+            services.AddSingleton<IOutlinerDataSource, SceneOutlinerDataSource>();
             services.AddSingleton<IUndoService, UndoService>();
             services.AddSingleton<ILogService>(_ => new LogService());
             services.AddSingleton<ISelectionService, SelectionService>();
+            services.AddSingleton<ISceneService, SceneService>();
         }
     }
 }

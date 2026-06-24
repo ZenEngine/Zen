@@ -103,15 +103,23 @@ namespace ZenEditor.ContentsBrowser.Views
             }
         }
 
-        private void OnItemDoubleTapped(object? sender, TappedEventArgs e)
+        // async 境界(イベントハンドラ)。シーン読み込み等の非同期 open をここで await し、例外を観測する。
+        private async void OnItemDoubleTapped(object? sender, TappedEventArgs e)
         {
             // ダブルクリックされたアイテム（フォルダ or アセット）を実行する。
             if (e.Source is StyledElement element &&
                 element.DataContext is AssetViewItem item &&
                 DataContext is AssetViewModel viewModel)
             {
-                viewModel.ActivateItem(item);
                 e.Handled = true;
+                try
+                {
+                    await viewModel.ActivateItemAsync(item);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[ContentBrowser] Activate failed: {ex.Message}");
+                }
             }
         }
 

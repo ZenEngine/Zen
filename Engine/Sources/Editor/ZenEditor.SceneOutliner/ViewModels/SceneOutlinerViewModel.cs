@@ -2,20 +2,16 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
-using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Models.TreeDataGrid;
-using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Selection;
 using Avalonia.Controls.Templates;
-using Avalonia.Data;
-using Avalonia.Data.Converters;
-using Avalonia.Input;
-using Avalonia.Layout;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
+using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.Extensibility;
-using ZenEditor.UI;
+using ZenEditor.SceneOutliner.Views;
 
 namespace ZenEditor.SceneOutliner.ViewModels
 {
@@ -24,7 +20,11 @@ namespace ZenEditor.SceneOutliner.ViewModels
         private readonly ObservableCollection<AbstractSceneOutlinerTreeItem> _rootItems = new();
         public ObservableCollection<AbstractSceneOutlinerTreeItem> SelectedItems { get; } = new();
 
-        /// <summary>TreeListView(TreeDataGrid)の列付き階層ソース。</summary>
+        /// <summary>
+        /// TreeDataGrid の列付き階層ソース。View が <c>Source="{Binding Source}"</c> で結ぶ。
+        /// セルの見た目とバインドは XAML(<see cref="Views.OutlinerItemCell"/>)側に置き、ここは
+        /// 列構成(TreeDataGrid の制約上コードが必要)だけを宣言する。
+        /// </summary>
         public HierarchicalTreeDataGridSource<AbstractSceneOutlinerTreeItem> Source { get; }
 
         private readonly IOutlinerDataSource _dataSource;
@@ -43,6 +43,8 @@ namespace ZenEditor.SceneOutliner.ViewModels
                 // モデル層の選択を購読し、外部(ランタイムのピッキング等)からの変更を行へ反映する。
                 _selection.Changed += OnModelSelectionChanged;
             }
+            // データ源の変化(シーン切替 = ISceneService 由来)で一覧を取り直す。
+            _dataSource.Changed += () => Dispatcher.UIThread.Post(Populate);
 
             Populate();
 
@@ -50,28 +52,31 @@ namespace ZenEditor.SceneOutliner.ViewModels
             {
                 Columns =
                 {
-                    // 一番左: 可視トグル(目アイコン)。View のみ・状態は ToggleButton 自身が保持する。
+                    // 一番左: 可視トグル(目アイコン)。見た目・状態切替は XAML セル側で完結する。
                     new TemplateColumn<AbstractSceneOutlinerTreeItem>(
                         null,
-                        new FuncDataTemplate<AbstractSceneOutlinerTreeItem>(
-                            (_, _) => new ToggleButton { Classes = { "eye" } }),
+                        new FuncDataTemplate<AbstractSceneOutlinerTreeItem>((_, _) => new OutlinerVisibilityCell()),
                         null,
                         new GridLength(26, GridUnitType.Pixel)),
-                    // 「Name」列にエクスパンダ(展開トグル)を付ける。
-                    // 表示は検索語ハイライト付き(HighlightTextBlock)。リネームは TreeDataGrid 標準の
-                    // 編集ではなく、アイテムの IsEditing で TextBox と差し替える方式にして、
-                    // クリック単体では編集に入らず F2 / 右クリック「Rename」だけで開始できるようにする。
-                    // 検索語はグリッドの DataContext(この VM)の SearchText を祖先バインドで直接読む。
+                    // 「Name」列: エクスパンダ + XAML セル(表示/編集の切替・バインドは OutlinerItemCell 側)。
+                    // 幅は Star(伸縮)。Auto だと内容幅で居座り、パネルを狭めたとき最後の Type 列を
+                    // 右へ押し出して見えなくしてしまうため。比重を大きめ(3)にして Name を主に伸縮させる。
                     new HierarchicalExpanderColumn<AbstractSceneOutlinerTreeItem>(
                         new TemplateColumn<AbstractSceneOutlinerTreeItem>(
                             "Name",
-                            new FuncDataTemplate<AbstractSceneOutlinerTreeItem>((_, _) => BuildNameCell()),
+                            new FuncDataTemplate<AbstractSceneOutlinerTreeItem>((_, _) => new OutlinerItemCell()),
                             null,
-                            null),
+                            new GridLength(3, GridUnitType.Star)),
                         x => x.Children,
                         null,
                         x => x.IsExpanded),
-                    new TextColumn<AbstractSceneOutlinerTreeItem, string>("Type", x => x.TypeLabel),
+                    // 最後の列。Star 幅でパネルの残り幅を埋めつつ、最小幅は確保する(潰れ防止)。
+                    new TextColumn<AbstractSceneOutlinerTreeItem, string>(
+                        "Type", x => x.TypeLabel, new GridLength(1, GridUnitType.Star),
+                        new TextColumnOptions<AbstractSceneOutlinerTreeItem>
+                        {
+                            MinWidth = new GridLength(80, GridUnitType.Pixel),
+                        }),
                 },
             };
 
@@ -80,51 +85,6 @@ namespace ZenEditor.SceneOutliner.ViewModels
                 rowSelection.SingleSelect = false;
                 rowSelection.SelectionChanged += OnRowSelectionChanged;
             }
-        }
-
-        /// <summary>
-        /// 「Name」セルを組み立てる。通常は <see cref="HighlightTextBlock"/>(検索語ハイライト付き)、
-        /// アイテムが編集中(<c>IsEditing</c>)のときだけ <see cref="TextBox"/> を出す。
-        /// 編集は F2 / 右クリック「Rename」からのみ開始される(クリック単体では入らない)。
-        /// </summary>
-        private static Control BuildNameCell()
-        {
-            var text = new HighlightTextBlock { VerticalAlignment = VerticalAlignment.Center };
-            text.Bind(
-                HighlightTextBlock.TextProperty,
-                new Binding(nameof(AbstractSceneOutlinerTreeItem.DisplayName)));
-            text.Bind(
-                HighlightTextBlock.SearchTextProperty,
-                new Binding("DataContext.SearchText")
-                {
-                    RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor)
-                    {
-                        AncestorType = typeof(TreeDataGrid),
-                    },
-                });
-            text.Bind(
-                Visual.IsVisibleProperty,
-                new Binding(nameof(AbstractSceneOutlinerTreeItem.IsEditing)) { Converter = BoolConverters.Not });
-
-            // 編集欄は再利用コントロール。フォーカス/Enter/Esc/外側クリックは中で処理される。
-            var box = new InlineEditTextBox
-            {
-                Padding = new Thickness(2, 0),
-                MinHeight = 0,
-                VerticalAlignment = VerticalAlignment.Center,
-                IsVisible = false,
-            };
-            box.Bind(
-                TextBox.TextProperty,
-                new Binding(nameof(AbstractSceneOutlinerTreeItem.EditingName)) { Mode = BindingMode.TwoWay });
-            box.Bind(
-                Visual.IsVisibleProperty,
-                new Binding(nameof(AbstractSceneOutlinerTreeItem.IsEditing)));
-
-            box.Committed += (_, _) => (box.DataContext as AbstractSceneOutlinerTreeItem)?.CommitRename();
-            box.Cancelled += (_, _) => (box.DataContext as AbstractSceneOutlinerTreeItem)?.CancelRename();
-
-            return new Panel { Children = { text, box } };
         }
 
         /// <summary>ルートが空かどうか（プレースホルダ表示の制御用）。</summary>
@@ -139,39 +99,52 @@ namespace ZenEditor.SceneOutliner.ViewModels
             string filter = SearchText;
             bool hasFilter = !string.IsNullOrWhiteSpace(filter);
 
-            foreach (OutlinerItem item in _dataSource.EnumerateItems())
+            // 最上位 = レベル(WorldAsset)。配下 = エンティティ(Entity ツリー)。
+            WorldAsset? level = _dataSource.Level;
+            if (level != null)
             {
-                AbstractSceneOutlinerTreeItem? node = hasFilter ? BuildFiltered(item, filter) : BuildNode(item);
-                if (node != null)
+                var levelNode = new LevelTreeItemViewModel(level);
+                foreach (Entity entity in level.Entities)
                 {
-                    _rootItems.Add(node);
+                    AbstractSceneOutlinerTreeItem? child =
+                        hasFilter ? BuildFiltered(entity, filter) : BuildNode(entity);
+                    if (child != null)
+                    {
+                        levelNode.AddChild(child);
+                    }
+                }
+                // フィルタ時は一致が配下に無ければレベルごと隠す。無フィルタなら常に表示。
+                if (!hasFilter || levelNode.Children.Count > 0)
+                {
+                    levelNode.IsExpanded = true;
+                    _rootItems.Add(levelNode);
                 }
             }
 
             OnPropertyChanged(nameof(IsEmpty));
         }
 
-        private static AbstractSceneOutlinerTreeItem BuildNode(OutlinerItem item)
+        private static AbstractSceneOutlinerTreeItem BuildNode(Entity entity)
         {
-            var node = new ActorTreeItem(item);
-            foreach (OutlinerItem child in item.Children)
+            var node = new EntityTreeItemViewModel(entity);
+            foreach (Entity child in entity.Children)
             {
                 node.AddChild(BuildNode(child));
             }
-            if (item.Children.Count > 0)
+            if (entity.Children.Count > 0)
             {
                 node.IsExpanded = true; // 既定で展開しておく
             }
             return node;
         }
 
-        /// <summary>検索一致するアイテム＋その祖先だけからなる部分木を作る。一致無しなら null。</summary>
-        private static AbstractSceneOutlinerTreeItem? BuildFiltered(OutlinerItem item, string filter)
+        /// <summary>検索一致するエンティティ＋その祖先だけからなる部分木を作る。一致無しなら null。</summary>
+        private static AbstractSceneOutlinerTreeItem? BuildFiltered(Entity entity, string filter)
         {
-            bool selfMatch = item.Name.Contains(filter, StringComparison.OrdinalIgnoreCase);
+            bool selfMatch = entity.Name.Contains(filter, StringComparison.OrdinalIgnoreCase);
 
             var matchedChildren = new List<AbstractSceneOutlinerTreeItem>();
-            foreach (OutlinerItem child in item.Children)
+            foreach (Entity child in entity.Children)
             {
                 AbstractSceneOutlinerTreeItem? filteredChild = BuildFiltered(child, filter);
                 if (filteredChild != null)
@@ -185,7 +158,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
                 return null;
             }
 
-            var node = new ActorTreeItem(item);
+            var node = new EntityTreeItemViewModel(entity);
             foreach (AbstractSceneOutlinerTreeItem child in matchedChildren)
             {
                 node.AddChild(child);
@@ -240,9 +213,9 @@ namespace ZenEditor.SceneOutliner.ViewModels
 
             foreach (AbstractSceneOutlinerTreeItem item in dragged)
             {
-                if (item is not ActorTreeItem dragItem)
+                if (item is not EntityTreeItemViewModel dragVm)
                 {
-                    return false;
+                    return false; // エンティティ以外(レベル行)は移動対象外。
                 }
 
                 AbstractSceneOutlinerTreeItem? newParentNode =
@@ -258,8 +231,9 @@ namespace ZenEditor.SceneOutliner.ViewModels
                     return false;
                 }
 
-                OutlinerItem? newParentModel = (newParentNode as ActorTreeItem)?.Item;
-                if (!_dataSource.CanReparent(dragItem.Item, newParentModel))
+                // 親がレベル行(Entity 非保持)なら null=ルート扱い。
+                Entity? newParentEntity = (newParentNode as EntityTreeItemViewModel)?.Entity;
+                if (!_dataSource.CanReparent(dragVm.Entity, newParentEntity))
                 {
                     return false;
                 }
@@ -281,30 +255,30 @@ namespace ZenEditor.SceneOutliner.ViewModels
 
             foreach (AbstractSceneOutlinerTreeItem item in dragged)
             {
-                if (item is not ActorTreeItem dragItem)
+                if (item is not EntityTreeItemViewModel dragVm)
                 {
                     continue;
                 }
 
-                OutlinerItem? newParentModel;
+                Entity? newParentEntity;
                 int index;
 
                 if (position == TreeDataGridRowDropPosition.Inside)
                 {
-                    newParentModel = (target as ActorTreeItem)?.Item;
-                    index = newParentModel?.Children.Count ?? int.MaxValue;
+                    newParentEntity = (target as EntityTreeItemViewModel)?.Entity;
+                    index = newParentEntity?.Children.Count ?? int.MaxValue;
                 }
                 else
                 {
                     AbstractSceneOutlinerTreeItem? parentNode = target!.Parent;
-                    newParentModel = (parentNode as ActorTreeItem)?.Item;
+                    newParentEntity = (parentNode as EntityTreeItemViewModel)?.Entity;
                     IList<AbstractSceneOutlinerTreeItem> siblings =
                         (IList<AbstractSceneOutlinerTreeItem>?)parentNode?.Children ?? _rootItems;
                     int targetIndex = siblings.IndexOf(target);
                     index = targetIndex + (position == TreeDataGridRowDropPosition.After ? 1 : 0);
                 }
 
-                _dataSource.Reparent(dragItem.Item, newParentModel, index);
+                _dataSource.Reparent(dragVm.Entity, newParentEntity, index);
             }
 
             // Model が単一の真実。コミット後に再構築して表示を同期する。
@@ -348,12 +322,12 @@ namespace ZenEditor.SceneOutliner.ViewModels
         /// <summary>現在の選択を Model 層(データ源 + 選択サービス)へ 1 回だけ反映する。</summary>
         private void PublishSelection()
         {
-            List<OutlinerItem> items = SelectedItems.OfType<ActorTreeItem>().Select(x => x.Item).ToList();
-            _dataSource.SetSelectedItems(items);
+            List<Entity> items = SelectedItems.OfType<EntityTreeItemViewModel>().Select(x => x.Entity).ToList();
+            _dataSource.SetSelectedEntities(items);
             // モデル層へ選択を publish(source=this。自分が起こした変更は購読側で無視される)。
             if (!_applyingModelSelection)
             {
-                _selection?.SetSelection(items.Where(i => i.Payload != null).Select(i => i.Payload!), source: this);
+                _selection?.SetSelection(items.Where(e => e.Payload != null).Select(e => e.Payload!), source: this);
             }
         }
 
@@ -376,7 +350,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
                 rowSelection.Clear();
                 foreach ((AbstractSceneOutlinerTreeItem node, IndexPath path) in EnumerateWithPath(_rootItems, default, true))
                 {
-                    if (node is ActorTreeItem a && a.Item.Payload != null && payloads.Contains(a.Item.Payload))
+                    if (node is EntityTreeItemViewModel e && e.Entity.Payload is { } payload && payloads.Contains(payload))
                     {
                         rowSelection.Select(path);
                     }

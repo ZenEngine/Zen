@@ -13,10 +13,11 @@ namespace ZenEditor.MaterialEditor.Integration
     {
         public Type AssetType => typeof(MaterialAsset);
 
-        public void Open(AssetEditorRequest request)
+        public System.Threading.Tasks.Task OpenAsync(AssetEditorRequest request)
         {
             Window? owner = (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
             MaterialEditorLauncher.OpenNew(owner);
+            return System.Threading.Tasks.Task.CompletedTask;
         }
     }
 }

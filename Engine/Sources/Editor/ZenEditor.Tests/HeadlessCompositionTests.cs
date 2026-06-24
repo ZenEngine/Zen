@@ -20,6 +20,7 @@ namespace ZenEditor.Tests
 
             // import/cook CLI が必要とする中核サービスが UI 抜きで解決できる。
             Assert.NotNull(provider.GetRequiredService<IAssetImportService>());
+            Assert.NotNull(provider.GetRequiredService<IAssetTools>()); // create/duplicate/delete/rename(CLI からも)
             Assert.NotNull(provider.GetRequiredService<IAssetManager>());
             Assert.NotNull(provider.GetRequiredService<IAssetTypeRegistry>());
             Assert.NotNull(provider.GetRequiredService<IAssetImporterRegistry>());

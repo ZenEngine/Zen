@@ -15,7 +15,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
     public sealed partial class DirectoryTreeViewModel : ObservableObject, IDisposable, ISelectionSource
     {
         private readonly ContentSourceRegistry _sources;
-        private readonly IAssetRegistry _registry;
+        private readonly IAssetTools _tools;
         private readonly ObservableCollection<TreeItem> _treeRootItems = new();
         private bool _suppressSelectionEvent;
 
@@ -26,10 +26,10 @@ namespace ZenEditor.ContentsBrowser.ViewModels
 
         public ObservableCollection<TreeItem> SelectedItems { get; } = new();
 
-        public DirectoryTreeViewModel(ContentSourceRegistry sources, IAssetRegistry registry)
+        public DirectoryTreeViewModel(ContentSourceRegistry sources, IAssetTools tools)
         {
             _sources = sources;
-            _registry = registry;
+            _tools = tools;
             TreeRootItems = new ReadOnlyObservableCollection<TreeItem>(_treeRootItems);
             RefreshPathTree();
             _sources.Changed += OnSourcesChanged;
@@ -44,7 +44,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             int deleted = 0;
             foreach (TreeItem item in DeletableFolders().ToList())
             {
-                if (_registry.TryDeleteFolder(item.Path))
+                if (_tools.DeleteFolder(item.Path))
                 {
                     deleted++;
                 }

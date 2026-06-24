@@ -18,6 +18,9 @@ namespace ZenEditor.Core.Assets
 
         bool TryRenameFolder(string virtualPath, string newName, out string newVirtualPath);
 
+        /// <summary>アセット(.znasset)をその場で改名する(AssetId は不変)。失敗時 false。</summary>
+        bool TryRenameAsset(string virtualPath, string newBaseName, out string newVirtualPath);
+
         bool TryAddExternalFile(string parentVirtualPath, string sourceRealPath, out string newVirtualPath);
 
         bool TryWriteAsset(string parentVirtualPath, string fileName, System.ReadOnlySpan<byte> bytes, out string newVirtualPath);

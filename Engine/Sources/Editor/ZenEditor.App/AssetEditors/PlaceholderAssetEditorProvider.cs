@@ -15,7 +15,7 @@ namespace ZenEditor.App.AssetEditors
     {
         public Type AssetType => typeof(object); // フォールバック登録なので型キーは使われない
 
-        public void Open(AssetEditorRequest request)
+        public System.Threading.Tasks.Task OpenAsync(AssetEditorRequest request)
         {
             string name = Path.GetFileName(request.VirtualPath);
 
@@ -46,6 +46,7 @@ namespace ZenEditor.App.AssetEditors
             };
 
             window.Show();
+            return System.Threading.Tasks.Task.CompletedTask;
         }
     }
 }

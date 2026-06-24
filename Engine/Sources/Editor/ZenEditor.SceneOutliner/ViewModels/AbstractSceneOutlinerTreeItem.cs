@@ -4,7 +4,12 @@ using System.Collections.ObjectModel;
 
 namespace ZenEditor.SceneOutliner.ViewModels
 {
-    public abstract partial class AbstractSceneOutlinerTreeItem : ObservableObject
+    /// <summary>
+    /// アウトライナー行 ViewModel の共通実装(展開・インラインリネーム・子/親)。
+    /// 具象は Model 層をラップする <see cref="LevelTreeItemViewModel"/> /
+    /// <see cref="EntityTreeItemViewModel"/>。
+    /// </summary>
+    public abstract partial class AbstractSceneOutlinerTreeItem : ObservableObject, ISceneOutlinerTreeItemViewModel
     {
         [ObservableProperty]
         public partial bool IsExpanded { get; set; } = false;
@@ -45,7 +50,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
         public void CancelRename() => IsEditing = false;
 
         /// <summary>TreeListView の「Type」列に出す種別ラベル。</summary>
-        public virtual string TypeLabel => Children.Count > 0 ? "Folder" : "Actor";
+        public virtual string TypeLabel => Children.Count > 0 ? "Folder" : "Entity";
 
         protected AbstractSceneOutlinerTreeItem? _parent = null;
 

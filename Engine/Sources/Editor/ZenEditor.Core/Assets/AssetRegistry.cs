@@ -284,6 +284,37 @@ namespace ZenEditor.Core.Assets
             return true;
         }
 
+        public bool TryRenameAsset(string virtualPath, string newBaseName, out string newVirtualPath)
+        {
+            newVirtualPath = string.Empty;
+            if (FolderExists(virtualPath) // フォルダは TryRenameFolder の責務
+                || !AssetPathHelper.TryGetAssetPathToFilePath(virtualPath, out string oldReal)
+                || string.IsNullOrEmpty(oldReal) || !File.Exists(oldReal))
+            {
+                return false;
+            }
+            string parent = ParentOf(virtualPath);
+            string fileName = newBaseName + Path.GetExtension(oldReal); // 拡張子(.znasset)は維持
+            newVirtualPath = Combine(parent, fileName);
+            if (newVirtualPath == virtualPath)
+            {
+                return true;
+            }
+            if (_index.IdByPath.ContainsKey(newVirtualPath)
+                || !AssetPathHelper.TryGetAssetPathToFilePath(newVirtualPath, out string newReal)
+                || string.IsNullOrEmpty(newReal))
+            {
+                return false;
+            }
+            try { File.Move(oldReal, newReal); }
+            catch { return false; }
+
+            RemoveSubtree(virtualPath);                       // 旧パスの索引(AssetId 含む)を除去
+            InsertNode(newVirtualPath, fileName, isFolder: false); // 新パスを挿入(AssetId は再読込)
+            OnFileLoaded.Invoke();
+            return true;
+        }
+
         public bool TryAddExternalFile(string parentVirtualPath, string sourceRealPath, out string newVirtualPath)
         {
             newVirtualPath = string.Empty;

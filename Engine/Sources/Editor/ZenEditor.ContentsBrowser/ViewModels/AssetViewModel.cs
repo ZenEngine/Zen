@@ -41,6 +41,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         private readonly IAssetImporterRegistry _assetImporterRegistry;
         private readonly IAssetRegistry _assetRegistry;
         private readonly IAssetImportService _importService;
+        private readonly IAssetTools _assetTools;
         private readonly ContentSourceRegistry _sources;
         private readonly IAssetEditorService _assetEditorService;
         private readonly FavoritesStore _favorites;
@@ -58,6 +59,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             IAssetImporterRegistry assetImporterRegistry,
             IAssetRegistry assetRegistry,
             IAssetImportService importService,
+            IAssetTools assetTools,
             ContentSourceRegistry sources,
             IAssetEditorService assetEditorService,
             FavoritesStore favorites)
@@ -66,6 +68,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             _assetImporterRegistry = assetImporterRegistry;
             _assetRegistry = assetRegistry;
             _importService = importService;
+            _assetTools = assetTools;
             _sources = sources;
             _assetEditorService = assetEditorService;
             _favorites = favorites;
@@ -134,12 +137,12 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             }
         }
 
-        public void ActivateItem(AssetViewItem item)
+        public Task ActivateItemAsync(AssetViewItem item)
         {
             if (item.IsFolder)
             {
                 FolderNavigated.Invoke(item.VirtualPath);
-                return;
+                return Task.CompletedTask;
             }
             AssetPathHelper.TryGetAssetPathToFilePath(item.VirtualPath, out string realPath);
             // .znasset ヘッダの型 ID でエディタを振り分ける(拡張子・後勝ちではない)。
@@ -149,7 +152,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             {
                 _assetTypeRegistry.TryGetTypeByWireId(header.AssetTypeId, out assetType);
             }
-            _assetEditorService.OpenAsset(new AssetEditorRequest
+            return _assetEditorService.OpenAssetAsync(new AssetEditorRequest
             {
                 VirtualPath = item.VirtualPath,
                 RealPath = string.IsNullOrEmpty(realPath) ? null : realPath,
@@ -262,8 +265,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                 }
                 string finalName = GenerateUniqueFolderName(parent, desired, excludeName: currentName);
 
-                if (finalName != currentName &&
-                    _assetRegistry.TryRenameFolder(oldPath, finalName, out string newPath))
+                if (finalName != currentName && _assetTools.RenameFolder(oldPath, finalName) is { } newPath)
                 {
                     item.EndEditing();
                     RefreshSourceItems(_currentFolder);
@@ -281,8 +283,15 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                 return;
             }
 
+            // アセット改名: ディスク上の .znasset を実改名する(AssetId は不変)。失敗・空なら表示を戻す。
             string clean = SanitizeFolderName(typed);
-            item.ApplyName(string.IsNullOrEmpty(clean) ? item.DisplayName : clean);
+            if (string.IsNullOrEmpty(clean) || _assetTools.RenameAsset(item.VirtualPath, clean) is not { } newAssetPath)
+            {
+                item.ApplyName(item.DisplayName);
+                return;
+            }
+            item.EndEditing();
+            SelectAfterRefresh(newAssetPath);
         }
 
         public void OnRenameCancelled(AssetViewItem item)
@@ -549,6 +558,66 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             }
         }
 
+        // ===== 新規作成("New > 型") =====
+
+        /// <summary>現在フォルダにこの型の空アセットを新規作成して選択する(右クリック「New Asset」)。</summary>
+        public string? CreateAsset(AssetTypeDescriptor descriptor)
+        {
+            if (descriptor.Factory is null || _sources.IsVirtual(_currentFolder))
+            {
+                StatusText = "Cannot create an asset here.";
+                return null;
+            }
+
+            string? newVirtual = _assetTools.CreateAsset(descriptor, _currentFolder);
+            if (newVirtual is null)
+            {
+                StatusText = $"Failed to create {descriptor.DisplayName}.";
+                return null;
+            }
+            SelectAfterRefresh(newVirtual);
+            StatusText = $"Created {descriptor.DisplayName}";
+            return newVirtual;
+        }
+
+        /// <summary>選択中のアセットを複製する(右クリック「Duplicate」)。</summary>
+        public int DuplicateSelected()
+        {
+            int duplicated = 0;
+            string? last = null;
+            foreach (AssetViewItem item in SelectedItems.ToList())
+            {
+                if (item.IsFolder || item.IsPendingCreate)
+                {
+                    continue; // 当面はアセットのみ
+                }
+                if (_assetTools.DuplicateAsset(item.VirtualPath) is { } newVirtual)
+                {
+                    duplicated++;
+                    last = newVirtual;
+                }
+            }
+            if (last != null)
+            {
+                SelectAfterRefresh(last);
+            }
+            StatusText = $"Duplicated {duplicated}";
+            return duplicated;
+        }
+
+        public bool CanDuplicateSelected => SelectedItems.Any(i => i is { IsFolder: false, IsPendingCreate: false });
+
+        // 一覧を取り直して、指定の仮想パスのアイテムを単一選択する。
+        private void SelectAfterRefresh(string virtualPath)
+        {
+            RefreshSourceItems(_currentFolder);
+            if (_sourceItems.FirstOrDefault(i => i.VirtualPath == virtualPath) is { } item)
+            {
+                SelectedItems.Clear();
+                SelectedItems.Add(item);
+            }
+        }
+
         // ===== ドラッグ&ドロップ インポート =====
 
         public bool CanImportFiles(IReadOnlyList<string> paths)
@@ -601,8 +670,8 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                     continue; // 未確定の仮アイテムはディスクに無い
                 }
                 bool ok = item.IsFolder
-                    ? _assetRegistry.TryDeleteFolder(item.VirtualPath) // フォルダは中身ごと
-                    : _assetRegistry.TryDeleteAsset(item.VirtualPath);
+                    ? _assetTools.DeleteFolder(item.VirtualPath) // フォルダは中身ごと
+                    : _assetTools.DeleteAsset(item.VirtualPath);
                 if (ok)
                 {
                     deleted++;

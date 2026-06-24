@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 
 namespace ZenEditor.Extensibility
 {
@@ -29,7 +30,8 @@ namespace ZenEditor.Extensibility
         /// <summary>このプロバイダが開くアセットの CLR 型。</summary>
         Type AssetType { get; }
 
-        void Open(AssetEditorRequest request);
+        /// <summary>アセットを開く。ウィンドウ生成のみで同期完結する実装は <see cref="Task.CompletedTask"/> を返す。</summary>
+        Task OpenAsync(AssetEditorRequest request);
     }
 
     /// <summary>
@@ -46,7 +48,7 @@ namespace ZenEditor.Extensibility
         bool CanOpen(AssetEditorRequest request);
 
         /// <summary>型に対応するエディタ(無ければフォールバック)で開く。</summary>
-        void OpenAsset(AssetEditorRequest request);
+        Task OpenAssetAsync(AssetEditorRequest request);
     }
 
     public sealed class AssetEditorService : IAssetEditorService
@@ -61,7 +63,8 @@ namespace ZenEditor.Extensibility
 
         public bool CanOpen(AssetEditorRequest request) => Resolve(request) != null;
 
-        public void OpenAsset(AssetEditorRequest request) => Resolve(request)?.Open(request);
+        public Task OpenAssetAsync(AssetEditorRequest request) =>
+            Resolve(request)?.OpenAsync(request) ?? Task.CompletedTask;
 
         private IAssetEditorProvider? Resolve(AssetEditorRequest request) =>
             request.AssetType != null && _byType.TryGetValue(request.AssetType, out IAssetEditorProvider? provider)

@@ -8,6 +8,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using ZenEditor.App.Shell;
 using ZenEditor.App.Views;
+using ZenEditor.ContentsBrowser;
 using ZenEditor.ContentsBrowser.ViewModels;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
@@ -68,6 +69,12 @@ namespace ZenEditor.App.Plugins.Contributions
                 Id = "ContentBrowser.Rename", Title = "Rename", Category = "Content Browser",
                 CanExecute = _ => _assets.CanRenameSelected,
                 Execute = _ => _assets.BeginRenameSelected(),
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "ContentBrowser.Duplicate", Title = "Duplicate", Category = "Content Browser",
+                CanExecute = ctx => (ctx.Source as AssetViewModel)?.CanDuplicateSelected ?? false,
+                Execute = ctx => (ctx.Source as AssetViewModel)?.DuplicateSelected(),
             });
             _commands.Register(new CommandDescriptor
             {
@@ -155,21 +162,49 @@ namespace ZenEditor.App.Plugins.Contributions
                 CommandId = "ContentBrowser.Rename",
                 When = ctx => ctx.Keys.GetString("focusedPanel") == "ContentBrowser",
             });
+            _keymap.Add(new KeyBinding
+            {
+                Chord = new KeyChord(ModKeys.Ctrl, "D"),
+                CommandId = "ContentBrowser.Duplicate",
+                When = ctx => ctx.Keys.GetString("focusedPanel") == "ContentBrowser",
+            });
 
+            // "New Asset" サブメニュー: 作成可能型(Factory 持ち)を列挙し、型ごとに作成コマンド + 子メニュー項目を作る。
+            IMenuSection newAssetMenu = _menus.Menu("ContentBrowser.NewAssetMenu").Label("New Asset").Section();
+            foreach (AssetTypeDescriptor descriptor in _typeRegistry.CreatableTypes.OrderBy(d => d.DisplayName))
+            {
+                AssetTypeDescriptor captured = descriptor;
+                string commandId = "ContentBrowser.Create." + (descriptor.Type.FullName ?? descriptor.Type.Name);
+                _commands.Register(new CommandDescriptor
+                {
+                    Id = commandId, Title = descriptor.DisplayName, Category = "Content Browser",
+                    CanExecute = ctx => ctx.Source is AssetViewModel, // グリッド(現在フォルダ)に作る
+                    Execute = _ => _assets.CreateAsset(captured),
+                });
+                newAssetMenu.Add(commandId);
+            }
+
+            // 右クリックメニューは選択状態で項目を出し分ける(配置レベルの表示可否 = IsVisible)。
+            // 述語は ContentSelection の拡張メソッドに集約(UE UToolMenus の IsActionVisibleDelegate 相当)。
+            // 例: フォルダ選択時は「New Asset」を出さない / リネームは単一選択時のみ / 複製はアセットのみ。
             _menus.Menu(MenuIds.ContentBrowserContextMenu)
                 .Section("Create")
-                    .Add("ContentBrowser.NewFolder")
+                    // 作成系はグリッド(現在フォルダ)でのみ。New Asset はフォルダ選択中は出さない。
+                    .Add("ContentBrowser.NewFolder", isVisible: c => c.InGrid())
+                    .AddSubMenu("ContentBrowser.NewAsset", "ContentBrowser.NewAssetMenu", "New Asset",
+                        isVisible: c => c.InGrid() && !c.AnyFolder())
                 .Section("Favorite")
-                    .Add("ContentBrowser.ToggleFavorite")
+                    .Add("ContentBrowser.ToggleFavorite", isVisible: c => c.HasSelection())
                 .Section("Asset")
-                    .Add("ContentBrowser.Rename")
-                    .Add("ContentBrowser.Reimport")
-                    .Add("ContentBrowser.Delete")
+                    .Add("ContentBrowser.Rename", isVisible: c => c.IsSingle())   // 単一選択のみ
+                    .Add("ContentBrowser.Duplicate", isVisible: c => c.AllAssets()) // アセットのみ
+                    .Add("ContentBrowser.Reimport", isVisible: c => c.AnyAsset())
+                    .Add("ContentBrowser.Delete", isVisible: c => c.HasSelection())
                 .Section("Navigate")
-                    .Add("ContentBrowser.ShowInExplorer")
+                    .Add("ContentBrowser.ShowInExplorer", isVisible: c => c.HasSelection())
                 .Section("Debug")
-                    .Add("ContentBrowser.ForceCookDebug")
-                    .Add("ContentBrowser.ShowHeaderJson");
+                    .Add("ContentBrowser.ForceCookDebug", isVisible: c => c.AnyAsset())
+                    .Add("ContentBrowser.ShowHeaderJson", isVisible: c => c.AnyAsset());
         }
 
         /// <summary>選択アイテム（アセットタイル or フォルダツリー）から仮想パスを取り出す。</summary>
