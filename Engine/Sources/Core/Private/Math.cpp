@@ -1,4 +1,5 @@
 #include <ZnCore/Math/Vector2i.h>
+#include <ZnCore/Math/Vector2.h>
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Math/Vector4.h>
 #include <ZnCore/Math/Quaternion.h>
@@ -10,6 +11,9 @@ namespace zen
 {
 	const Vector2i Vector2i::Zero{ 0, 0 };
 	const Vector2i Vector2i::One{ 1, 1 };
+
+	const Vector2f Vector2f::Zero{ 0.0f, 0.0f };
+	const Vector2f Vector2f::One{ 1.0f, 1.0f };
 
 	const Vector3f Vector3f::Zero{ 0.0f, 0.0f, 0.0f };
 	const Vector3f Vector3f::One{ 1.0f, 1.0f, 1.0f };
