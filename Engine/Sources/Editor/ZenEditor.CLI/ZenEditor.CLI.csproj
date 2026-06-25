@@ -16,6 +16,11 @@
   <ItemGroup>
     <!-- データ層のみ。ZenEditor.App / Avalonia は参照しない(ヘッドレスの単一の真実 = DataModules)。 -->
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <!-- CLI コマンド SDK(System.CommandLine を transitively に持ち込む)。 -->
+    <ProjectReference Include="..\ZenEditor.Cli.Sdk\ZenEditor.Cli.Sdk.csproj" />
+    <!-- 組込みコマンドの provider をコンパイル時生成(アナライザ参照)。 -->
+    <ProjectReference Include="..\ZenEditor.Cli.SourceGen\ZenEditor.Cli.SourceGen.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
 </Project>

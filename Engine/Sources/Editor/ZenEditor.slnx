@@ -6,6 +6,11 @@
     <!-- ローカルの MIT 版 TreeDataGrid 11.1.0(NuGet の 11.3+ は商用ライセンス必須のため) -->
     <Project Path="Avalonia.Controls.TreeDataGrid/src/Avalonia.Controls.TreeDataGrid/Avalonia.Controls.TreeDataGrid.csproj" />
   </Folder>
+  <Folder Name="/Tools/">
+    <Project Path="ZenEditor.StressGen/ZenEditor.StressGen.csproj" />
+  </Folder>
+  <Project Path="ZenEditor.Cli.Sdk/ZenEditor.Cli.Sdk.csproj" />
+  <Project Path="ZenEditor.Cli.SourceGen/ZenEditor.Cli.SourceGen.csproj" />
   <Project Path="ZenEditor.App/ZenEditor.App.csproj" />
   <Project Path="ZenEditor.CLI/ZenEditor.CLI.csproj" />
   <Project Path="ZenEditor.ContentsBrowser/ZenEditor.ContentsBrowser.csproj" />

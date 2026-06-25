@@ -40,7 +40,7 @@ namespace ZenEditor.App
 
             // 1. プロジェクト(.znproj)を引数 or 既定パスから読み、その場所を起点にコンテンツルートを固定。
             //    仮想ルート/コンテンツフォルダは znproj 起点の固定相対(ZenProject の定数)。
-            string projectPath = TryGetProjectPathFromArgs(out string arg) ? arg : DefaultProjectPath;
+            string projectPath = ResolveProjectPath();
             ZenProject.TryLoad(projectPath, out ZenProject project); // 版数 DTO(失敗時は既定値)
             // ディレクトリ・レイアウト(エンジン同梱 + .znproj 相対)は static な EditorPaths(UE FPaths 相当)。
             EditorPaths.ConfigureForProject(AppContext.BaseDirectory, projectPath);
@@ -116,19 +116,17 @@ namespace ZenEditor.App
             base.OnFrameworkInitializationCompleted();
         }
         
-        // 起動引数から最初の .znproj パスを拾う(Environment 経由で lifetime に依らず取得)。
-        private static bool TryGetProjectPathFromArgs(out string path)
+        // 起動引数からプロジェクトパスを解決(CLI と同じ ZenProject.TakeProjectPath を使う)。
+        // 受理形式: --project <path> / --project=<path> / 裸の *.znproj。無ければ開発用の既定。
+        private static string ResolveProjectPath()
         {
-            foreach (string arg in Environment.GetCommandLineArgs())
+            string[] raw = Environment.GetCommandLineArgs();
+            var argv = new List<string>(raw.Length);
+            for (int i = 1; i < raw.Length; i++) // [0] は exe 自身なので除く
             {
-                if (arg.EndsWith(".znproj", StringComparison.OrdinalIgnoreCase))
-                {
-                    path = arg;
-                    return true;
-                }
+                argv.Add(raw[i]);
             }
-            path = string.Empty;
-            return false;
+            return ProjectArgs.TakeProjectPath(argv) ?? DefaultProjectPath;
         }
 
         private async void OnExit(object? sender, ControlledApplicationLifetimeExitEventArgs e)

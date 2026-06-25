@@ -30,7 +30,8 @@ namespace Zen
             if (target.Platform == Platform.win64)
             {
                 conf.AddProject<ShaderToolProject>(target);
-                conf.AddProject<ShadersProject>(target);
+                conf.AddProject<ShaderCompileProject>(target);
+                conf.AddProject<ShaderToolTestsProject>(target);
             }
             conf.AddProject<AssetTestsProject>(target);
             conf.AddProject<CoreTestsProject>(target);
@@ -39,6 +40,7 @@ namespace Zen
             conf.AddProject<InputTestsProject>(target);
             conf.AddProject<IoTestsProject>(target);
             conf.AddProject<JsonTestsProject>(target);
+            conf.AddProject<NetTestsProject>(target);
             conf.AddProject<RenderCoreTestsProject>(target);
             conf.AddProject<RhiTestsProject>(target);
         }

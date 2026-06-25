@@ -45,17 +45,13 @@
   <ItemGroup>
     <_PythonBundle Include="..\ZenEditor.Scripting\Python\**\*" />
   </ItemGroup>
-  <Target Name="CopyPythonBundle" AfterTargets="Build"
-          Condition="Exists('..\ZenEditor.Scripting\Python')">
-    <Copy SourceFiles="@(_PythonBundle)"
-          DestinationFiles="@(_PythonBundle->'$(OutDir)Python\%(RecursiveDir)%(Filename)%(Extension)')"
-          SkipUnchangedFiles="true" />
+  <Target Name="CopyPythonBundle" AfterTargets="Build" Condition="Exists('..\ZenEditor.Scripting\Python')">
+    <Copy SourceFiles="@(_PythonBundle)" DestinationFiles="@(_PythonBundle->'$(OutDir)Python\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
   </Target>
 
   <!-- サンプルプラグインをビルド順序に含める（成果物は参照しない） -->
   <ItemGroup>
-    <ProjectReference Include="..\Plugins\ZenEditor.SamplePlugin\ZenEditor.SamplePlugin.csproj"
-                      Private="false" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\Plugins\ZenEditor.SamplePlugin\ZenEditor.SamplePlugin.csproj" Private="false" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <!-- ビルド後にサンプルプラグインの DLL を Plugins/ 出力へコピー -->
@@ -63,10 +59,7 @@
     <ItemGroup>
       <_SamplePluginDll Include="..\Plugins\ZenEditor.SamplePlugin\bin\$(Configuration)\$(TargetFramework)\ZenEditor.SamplePlugin.dll" />
     </ItemGroup>
-    <Copy SourceFiles="@(_SamplePluginDll)"
-          DestinationFolder="$(OutDir)Plugins"
-          SkipUnchangedFiles="true"
-          Condition="Exists('%(_SamplePluginDll.Identity)')" />
+    <Copy SourceFiles="@(_SamplePluginDll)" DestinationFolder="$(OutDir)Plugins" SkipUnchangedFiles="true" Condition="Exists('%(_SamplePluginDll.Identity)')" />
   </Target>
 
 </Project>

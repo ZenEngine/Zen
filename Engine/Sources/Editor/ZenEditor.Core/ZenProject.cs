@@ -1,4 +1,7 @@
+using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Tomlyn;
 using Tomlyn.Model;
 
@@ -17,6 +20,9 @@ namespace ZenEditor.Core
 
         /// <summary>対象エンジン版(TOML <c>EngineVersion</c>)。</summary>
         public string EngineVersion { get; init; } = string.Empty;
+
+        /// <summary>有効なプラグイン id 一覧(TOML <c>EnabledPlugins = ["a","b"]</c>)。project-scoped ロードに使う。</summary>
+        public IReadOnlyList<string> EnabledPlugins { get; init; } = Array.Empty<string>();
 
         /// <summary>.znproj(TOML)を読み、DTO へパースする。失敗時 false(out は空モデル)。</summary>
         public static bool TryLoad(string projectFilePath, out ZenProject project)
@@ -41,6 +47,7 @@ namespace ZenEditor.Core
             {
                 FileVersion = GetInt(model, "FileVersion"),
                 EngineVersion = GetString(model, "EngineVersion") ?? string.Empty,
+                EnabledPlugins = GetStringArray(model, "EnabledPlugins"),
             };
             return true;
         }
@@ -50,5 +57,10 @@ namespace ZenEditor.Core
 
         private static string? GetString(TomlTable model, string key) =>
             model.TryGetValue(key, out object? v) && v is string s ? s : null;
+
+        private static IReadOnlyList<string> GetStringArray(TomlTable model, string key) =>
+            model.TryGetValue(key, out object? v) && v is TomlArray arr
+                ? arr.OfType<string>().ToArray()
+                : Array.Empty<string>();
     }
 }
