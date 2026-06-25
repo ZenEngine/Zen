@@ -17,7 +17,14 @@ namespace ZenEditor.App.AssetEditors
 
         public Type AssetType => typeof(WorldAsset);
 
-        // OpenSceneAsync の Task をそのまま返す(fire-and-forget しない。例外は呼び出し境界で観測される)。
-        public Task OpenAsync(AssetEditorRequest request) => _scene.OpenSceneAsync(request.VirtualPath);
+        // id でシーンを開く。await して例外を呼び出し境界で観測させる(fire-and-forget しない)。
+        // id 未解決なら何もしない。OpenSceneAsync の成否(bool)はここでは使わない。
+        public async Task OpenAsync(AssetEditorRequest request)
+        {
+            if (request.AssetId.IsValid)
+            {
+                await _scene.OpenSceneAsync(new AssetId<WorldAsset>(request.AssetId));
+            }
+        }
     }
 }

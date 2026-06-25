@@ -26,16 +26,18 @@ namespace ZenEditor.App.AssetEditors
 
         public Type AssetType => typeof(Texture2DAsset);
 
-        public System.Threading.Tasks.Task OpenAsync(AssetEditorRequest request)
+        public async System.Threading.Tasks.Task OpenAsync(AssetEditorRequest request)
         {
-            // .znasset の payload から保存済みプロパティ + ピクセルを復元。読めなければ既定値で開く。
-            IAsset? loaded = request.RealPath != null ? _assets.Load(request.RealPath) : null;
-            var texture = loaded as Texture2DAsset
-                ?? new Texture2DAsset { Name = Path.GetFileNameWithoutExtension(request.VirtualPath) };
+            // AssetId からロード(レジストリで id→パス解決 → デシリアライズ)。AssetManager が単一の窓口。
+            // 解決できなければ無効ハンドル → 既定値で開く。
+            AssetHandle<Texture2DAsset> handle =
+                await _assets.LoadAssetAsync(new AssetId<Texture2DAsset>(request.AssetId));
+            Texture2DAsset texture = _assets.TryGet(handle, out Texture2DAsset loaded)
+                ? loaded
+                : new Texture2DAsset { Name = Path.GetFileNameWithoutExtension(request.VirtualPath) };
 
             Window? owner = (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
             TextureAssetEditorWindow.Show(owner, _undo, request.VirtualPath, texture);
-            return System.Threading.Tasks.Task.CompletedTask; // ウィンドウ生成のみ=同期完結
         }
     }
 }

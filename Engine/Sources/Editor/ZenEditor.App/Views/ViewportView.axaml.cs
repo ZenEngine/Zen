@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
@@ -22,7 +23,9 @@ namespace ZenEditor.App.Views
             _placeholderText = this.FindControl<TextBlock>("PlaceholderText")!;
 
             // アタッチ前に exe を設定 → アタッチ時に自動で埋め込み開始。
-            string exe = EditorPaths.ResolveEngineExe();
+            // ランタイム exe は環境変数 ZEN_RUNTIME_EXE を優先、無ければ既定パス。
+            string exe = Environment.GetEnvironmentVariable("ZEN_RUNTIME_EXE")
+                ?? "E:/Zen/Engine/binaries/win64/Zen-Entry.exe";
             _host.ExePath = exe;
             _host.WorkingDirectory = Path.GetDirectoryName(exe) ?? string.Empty;
 

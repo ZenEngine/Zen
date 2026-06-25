@@ -11,11 +11,11 @@ namespace ZenEditor.Core.Services
         /// <summary>現在アクティブなシーン。未オープンなら null。</summary>
         WorldAsset? ActiveScene { get; }
 
-        /// <summary>アクティブシーンの仮想パス(.znasset)。未オープンなら null。</summary>
-        string? ActiveScenePath { get; }
+        /// <summary>アクティブシーンの型付き id。未オープンなら default(IsValid==false)。</summary>
+        AssetId<WorldAsset> ActiveSceneId { get; }
 
-        /// <summary>シーン(WorldAsset の .znasset)を読み込んでアクティブにする。成功で true。</summary>
-        Task<bool> OpenSceneAsync(string sceneVirtualPath, CancellationToken cancellationToken = default);
+        /// <summary>シーン(WorldAsset)を id で読み込んでアクティブにする。成功で true。</summary>
+        Task<bool> OpenSceneAsync(AssetId<WorldAsset> scene, CancellationToken cancellationToken = default);
 
         /// <summary>アクティブシーンが切り替わったとき。</summary>
         event Action? ActiveSceneChanged;
@@ -23,36 +23,28 @@ namespace ZenEditor.Core.Services
 
     public sealed class SceneService : ISceneService
     {
-        private readonly AssetManager _assets;
+        private readonly IAssetManager _assets;
 
-        public SceneService(AssetManager assets) => _assets = assets;
+        public SceneService(IAssetManager assets) => _assets = assets;
 
         public WorldAsset? ActiveScene { get; private set; }
 
-        public string? ActiveScenePath { get; private set; }
+        public AssetId<WorldAsset> ActiveSceneId { get; private set; }
 
         public event Action? ActiveSceneChanged;
 
-        public async Task<bool> OpenSceneAsync(string sceneVirtualPath, CancellationToken cancellationToken = default)
+        public async Task<bool> OpenSceneAsync(AssetId<WorldAsset> scene, CancellationToken cancellationToken = default)
         {
-            if (!AssetPathHelper.TryGetAssetPathToFilePath(sceneVirtualPath, out string realPath)
-                || string.IsNullOrEmpty(realPath))
+            // World は重い。id 解決 + 読み込み + デシリアライズは IAssetManager の非同期 API(背景スレッド)へ。
+            // await は既定で現在の文脈(UI)を捕捉して再開するので、状態更新とイベントは UI スレッドで行われる。
+            AssetHandle<WorldAsset> handle = await _assets.LoadAssetAsync(scene, cancellationToken);
+            if (!_assets.TryGet(handle, out WorldAsset world))
             {
-                return false;
-            }
-
-            // 読み込み(ファイル IO + デシリアライズ)はバックグラウンドで。型が WorldAsset でなければ失敗。
-            WorldAsset? world = await Task
-                .Run(() => _assets.Load(realPath) as WorldAsset, cancellationToken)
-                .ConfigureAwait(true); // 呼び出し元(UI)の文脈で再開し、イベントを UI スレッドで発火させる
-
-            if (world is null)
-            {
-                return false;
+                return false; // 無効ハンドル(id 未解決 / 型不一致)→ 失敗。
             }
 
             ActiveScene = world;
-            ActiveScenePath = sceneVirtualPath;
+            ActiveSceneId = scene;
             ActiveSceneChanged?.Invoke();
             return true;
         }

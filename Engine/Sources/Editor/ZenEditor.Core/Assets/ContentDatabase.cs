@@ -7,14 +7,18 @@ using System.Threading.Tasks;
 namespace ZenEditor.Core.Assets
 {
     /// <summary>
-    /// コンテンツルート配下を索引する高速アセットレジストリ。フラットなノード配列 + パス→id 辞書 +
-    /// 親→子 索引で、解決 O(1)・子列挙 O(子数)。スキャンは**バックグラウンド非同期**で UI をブロックせず、
-    /// <see cref="FileSystemWatcher"/> で増分更新する(SVN/他ツールの変更も拾う)。
+    /// コンテンツルート配下を1回走査して保持する<b>唯一の索引(コンテンツDB)</b>。フラットなノード配列 +
+    /// パス→id 辞書 + 親→子 索引で、解決 O(1)・子列挙 O(子数)。スキャンは**バックグラウンド非同期**で
+    /// UI をブロックせず、<see cref="FileSystemWatcher"/> で増分更新する(SVN/他ツールの変更も拾う)。
+    /// ツリーの store ビューと アセットレジストリ(メタ)ビューは、いずれもこの同じ索引への射影。
     ///
     /// 永続キャッシュ(起動表示の前倒し)は将来 <c>LoadCache/SaveCache</c> として透過追加する seam を残す。
     /// その際も起動時に実 FS へ reconcile(dir-mtime 差分)するのでキャッシュが原因で恒久的に古くなることはない。
     /// </summary>
-    public sealed class AssetRegistry : IAssetRegistry, IDisposable
+    // 同じ索引を2つのロールインターフェースとして公開(ISP で consumer 側を分離):
+    // ツリー read+write は IContentStore、アセットメタ(id/型) read だけは IAssetRegistry。
+    // 監視→索引→両ビューの更新を1クラスでアトミックに保つため、状態を共有する両者を同居させる。
+    public sealed class ContentDatabase : IContentStore, IAssetRegistry, IDisposable
     {
         private sealed class Node
         {
@@ -23,6 +27,7 @@ namespace ZenEditor.Core.Assets
             public required string Path;
             public required string Name;
             public AssetId AssetId;
+            public uint TypeId;       // .znasset ヘッダの AssetTypeId(0=フォルダ/不明)
             public bool IsFolder;
             public List<int>? Children; // フォルダのみ
         }
@@ -36,7 +41,7 @@ namespace ZenEditor.Core.Assets
 
         public event Action OnFileLoaded = delegate { };
 
-        private readonly IReadOnlyList<PathPair> _contentRoots;
+        private readonly IContentMount _mount;
         private readonly IDirectoryEnumerator _enumerator;
         private readonly SynchronizationContext? _sync; // UI へのマーシャリング(null=同期実行)
         private readonly List<FileSystemWatcher> _watchers = new();
@@ -44,12 +49,12 @@ namespace ZenEditor.Core.Assets
         private volatile Index _index = NewIndex();
         private int _scanStarted;
 
-        public AssetRegistry(
-            IReadOnlyList<PathPair> contentRoots,
+        public ContentDatabase(
+            IContentMount mount,
             IDirectoryEnumerator? enumerator = null,
             SynchronizationContext? sync = null)
         {
-            _contentRoots = contentRoots;
+            _mount = mount;
             _enumerator = enumerator ?? new ManagedDirectoryEnumerator();
             _sync = sync;
         }
@@ -84,7 +89,7 @@ namespace ZenEditor.Core.Assets
             var idx = new Index();
             AddNode(idx, "/", string.Empty, -1, isFolder: true, AssetId.Empty);
 
-            foreach (PathPair root in _contentRoots)
+            foreach (PathPair root in _mount.Roots)
             {
                 string contentPath = PathHelper.Normalize(root.ContentPath).TrimEnd('/');
                 string rootVirtual = root.RootPath.TrimEnd('/');
@@ -110,13 +115,15 @@ namespace ZenEditor.Core.Assets
                         }
                         string childVirtual = Combine(folderVirtual, e.Name);
                         string childReal = real + "/" + e.Name;
+                        var meta = e.IsDirectory ? default : ReadHeaderMeta(childReal);
                         int childId = AddNode(
                             idx,
                             childVirtual,
                             e.Name,
                             folderId,
                             e.IsDirectory,
-                            e.IsDirectory ? AssetId.Empty : ReadAssetIdFromRealPath(childReal));
+                            meta.Id,
+                            meta.TypeId);
                         if (e.IsDirectory)
                         {
                             stack.Push((childReal, childId));
@@ -137,7 +144,8 @@ namespace ZenEditor.Core.Assets
             });
         }
 
-        private static int AddNode(Index idx, string path, string name, int parent, bool isFolder, AssetId assetId)
+        private static int AddNode(
+            Index idx, string path, string name, int parent, bool isFolder, AssetId assetId, uint typeId = 0)
         {
             int id = idx.Nodes.Count;
             var node = new Node
@@ -147,6 +155,7 @@ namespace ZenEditor.Core.Assets
                 Path = path,
                 Name = name,
                 AssetId = assetId,
+                TypeId = typeId,
                 IsFolder = isFolder,
                 Children = isFolder ? new List<int>() : null,
             };
@@ -245,7 +254,7 @@ namespace ZenEditor.Core.Assets
             {
                 return false;
             }
-            if (!AssetPathHelper.TryGetAssetPathToFilePath(newVirtualPath, out string realPath) || string.IsNullOrEmpty(realPath))
+            if (!_mount.TryResolve(newVirtualPath, out string realPath) || string.IsNullOrEmpty(realPath))
             {
                 return false;
             }
@@ -269,8 +278,8 @@ namespace ZenEditor.Core.Assets
             {
                 return false;
             }
-            if (!AssetPathHelper.TryGetAssetPathToFilePath(virtualPath, out string oldReal) ||
-                !AssetPathHelper.TryGetAssetPathToFilePath(newVirtualPath, out string newReal) ||
+            if (!_mount.TryResolve(virtualPath, out string oldReal) ||
+                !_mount.TryResolve(newVirtualPath, out string newReal) ||
                 string.IsNullOrEmpty(oldReal) || string.IsNullOrEmpty(newReal))
             {
                 return false;
@@ -288,7 +297,7 @@ namespace ZenEditor.Core.Assets
         {
             newVirtualPath = string.Empty;
             if (FolderExists(virtualPath) // フォルダは TryRenameFolder の責務
-                || !AssetPathHelper.TryGetAssetPathToFilePath(virtualPath, out string oldReal)
+                || !_mount.TryResolve(virtualPath, out string oldReal)
                 || string.IsNullOrEmpty(oldReal) || !File.Exists(oldReal))
             {
                 return false;
@@ -301,7 +310,7 @@ namespace ZenEditor.Core.Assets
                 return true;
             }
             if (_index.IdByPath.ContainsKey(newVirtualPath)
-                || !AssetPathHelper.TryGetAssetPathToFilePath(newVirtualPath, out string newReal)
+                || !_mount.TryResolve(newVirtualPath, out string newReal)
                 || string.IsNullOrEmpty(newReal))
             {
                 return false;
@@ -319,7 +328,7 @@ namespace ZenEditor.Core.Assets
         {
             newVirtualPath = string.Empty;
             if (!FolderExists(parentVirtualPath) ||
-                !AssetPathHelper.TryGetAssetPathToFilePath(parentVirtualPath, out string parentReal) ||
+                !_mount.TryResolve(parentVirtualPath, out string parentReal) ||
                 string.IsNullOrEmpty(parentReal) || !File.Exists(sourceRealPath))
             {
                 return false;
@@ -342,7 +351,7 @@ namespace ZenEditor.Core.Assets
         {
             newVirtualPath = string.Empty;
             if (!FolderExists(parentVirtualPath)
-                || !AssetPathHelper.TryGetAssetPathToFilePath(parentVirtualPath, out string parentReal)
+                || !_mount.TryResolve(parentVirtualPath, out string parentReal)
                 || string.IsNullOrEmpty(parentReal))
             {
                 return false;
@@ -366,7 +375,7 @@ namespace ZenEditor.Core.Assets
 
         public bool TryDeleteAsset(string virtualPath)
         {
-            if (!AssetPathHelper.TryGetAssetPathToFilePath(virtualPath, out string real)
+            if (!_mount.TryResolve(virtualPath, out string real)
                 || string.IsNullOrEmpty(real) || !File.Exists(real))
             {
                 return false;
@@ -387,7 +396,7 @@ namespace ZenEditor.Core.Assets
         {
             // ルート(コンテンツルート/仮想)や存在しないフォルダは対象外。中身ごと再帰削除する。
             if (!FolderExists(virtualPath) || IsContentRoot(virtualPath)
-                || !AssetPathHelper.TryGetAssetPathToFilePath(virtualPath, out string real)
+                || !_mount.TryResolve(virtualPath, out string real)
                 || string.IsNullOrEmpty(real) || !Directory.Exists(real))
             {
                 return false;
@@ -408,7 +417,7 @@ namespace ZenEditor.Core.Assets
         private bool IsContentRoot(string virtualPath)
         {
             string v = virtualPath.TrimEnd('/');
-            foreach (PathPair r in _contentRoots)
+            foreach (PathPair r in _mount.Roots)
             {
                 if (v.Equals(r.RootPath.TrimEnd('/'), StringComparison.OrdinalIgnoreCase))
                 {
@@ -420,19 +429,41 @@ namespace ZenEditor.Core.Assets
 
         // ===== FileSystemWatcher による増分更新 =====
 
-        public bool TryGetAssetPath(AssetId id, out string virtualPath)
+        public bool TryGetAsset(string virtualPath, out AssetRecord record)
         {
-            if (id.IsValid && _index.PathByAssetId.TryGetValue(id, out virtualPath!))
+            // 走査時に拾った AssetId/型 ID をメモリからサーブ(ディスク再読みなし)。
+            // フォルダ・未知パス・読めなかったアセットは false。
+            if (_index.IdByPath.TryGetValue(virtualPath, out int node))
             {
+                Node n = _index.Nodes[node];
+                if (n.AssetId.IsValid)
+                {
+                    record = new AssetRecord(n.Path, n.AssetId, n.TypeId);
+                    return true;
+                }
+            }
+            record = default;
+            return false;
+        }
+
+        public bool TryGetAsset(AssetId id, out AssetRecord record)
+        {
+            // 安定 id → 仮想パス → ノード。未知 id は false。
+            if (id.IsValid
+                && _index.PathByAssetId.TryGetValue(id, out string? path)
+                && _index.IdByPath.TryGetValue(path, out int node))
+            {
+                Node n = _index.Nodes[node];
+                record = new AssetRecord(n.Path, n.AssetId, n.TypeId);
                 return true;
             }
-            virtualPath = string.Empty;
+            record = default;
             return false;
         }
 
         private void StartWatchers()
         {
-            foreach (PathPair root in _contentRoots)
+            foreach (PathPair root in _mount.Roots)
             {
                 string real = PathHelper.Normalize(root.ContentPath).TrimEnd('/');
                 if (!Directory.Exists(real))
@@ -499,7 +530,8 @@ namespace ZenEditor.Core.Assets
             {
                 return;
             }
-            AddNode(idx, virtualPath, name, parentId, isFolder, isFolder ? AssetId.Empty : ReadAssetIdFromVirtualPath(virtualPath));
+            var meta = isFolder ? default : ReadHeaderMetaFromVirtual(virtualPath);
+            AddNode(idx, virtualPath, name, parentId, isFolder, meta.Id, meta.TypeId);
         }
 
         private void RemoveSubtree(string virtualPath)
@@ -540,7 +572,7 @@ namespace ZenEditor.Core.Assets
         private void RescanFolderInto(string newVirtualPath)
         {
             InsertNode(newVirtualPath, NameOf(newVirtualPath), isFolder: true);
-            if (!AssetPathHelper.TryGetAssetPathToFilePath(newVirtualPath, out string real) || string.IsNullOrEmpty(real))
+            if (!_mount.TryResolve(newVirtualPath, out string real) || string.IsNullOrEmpty(real))
             {
                 return;
             }
@@ -580,31 +612,32 @@ namespace ZenEditor.Core.Assets
         }
 
         // 実パス→仮想パス。ContentPath/監視パスの区切り(\/)と大文字小文字の差を吸収する
-        // (AssetPathHelper 版は ContentPath を正規化せず StartsWith するため Watcher のパスと合わない)。
-        private static AssetId ReadAssetIdFromVirtualPath(string virtualPath)
+        // (マウントの TryResolve は ContentPath を正規化せず StartsWith するため Watcher のパスと合わない)。
+        private (AssetId Id, uint TypeId) ReadHeaderMetaFromVirtual(string virtualPath)
         {
-            if (!AssetPathHelper.TryGetAssetPathToFilePath(virtualPath, out string real)
+            if (!_mount.TryResolve(virtualPath, out string real)
                 || string.IsNullOrEmpty(real))
             {
-                return AssetId.Empty;
+                return default;
             }
-            return ReadAssetIdFromRealPath(real);
+            return ReadHeaderMeta(real);
         }
 
-        private static AssetId ReadAssetIdFromRealPath(string realPath)
+        // .znasset ヘッダから AssetId と型 ID を 1 回の読みで拾う(走査/増分でノードに保持)。
+        private static (AssetId Id, uint TypeId) ReadHeaderMeta(string realPath)
         {
             if (realPath.EndsWith(AssetFile.Extension, StringComparison.OrdinalIgnoreCase)
                 && AssetFile.TryReadHeader(realPath, out AssetFileHeader header))
             {
-                return header.AssetId;
+                return (header.AssetId, header.AssetTypeId);
             }
-            return AssetId.Empty;
+            return default;
         }
 
         private bool TryRealToVirtual(string realPath, out string virtualPath)
         {
             string norm = PathHelper.Normalize(realPath).TrimEnd('/');
-            foreach (PathPair r in _contentRoots)
+            foreach (PathPair r in _mount.Roots)
             {
                 string cp = PathHelper.Normalize(r.ContentPath).TrimEnd('/');
                 string rv = r.RootPath.TrimEnd('/');

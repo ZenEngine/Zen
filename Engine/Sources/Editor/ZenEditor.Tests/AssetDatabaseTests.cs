@@ -10,7 +10,7 @@ using ZenEditor.Core.Assets;
 namespace ZenEditor.Tests
 {
     /// <summary>
-    /// AssetRegistry(高速・非同期・増分)の索引構築と列挙/検索/増分。Win32 は使わず Managed 列挙で決定的に。
+    /// ContentDatabase(高速・非同期・増分)の索引構築と列挙/検索/増分。Win32 は使わず Managed 列挙で決定的に。
     /// </summary>
     public class AssetDatabaseTests : IDisposable
     {
@@ -24,10 +24,10 @@ namespace ZenEditor.Tests
             File.WriteAllText(Path.Combine(_root, "Sub", "b.txt"), "y");
         }
 
-        private async Task<AssetRegistry> CreateScannedAsync()
+        private async Task<ContentDatabase> CreateScannedAsync()
         {
             var roots = new List<PathPair> { new() { RootPath = "/TestRoot", ContentPath = _root } };
-            var reg = new AssetRegistry(roots, new ManagedDirectoryEnumerator(), sync: null);
+            var reg = new ContentDatabase(new ContentMount(roots), new ManagedDirectoryEnumerator(), sync: null);
             await reg.ScanAsync();
             return reg;
         }
@@ -35,21 +35,21 @@ namespace ZenEditor.Tests
         [Fact]
         public async Task Scan_RegistersContentRoot_UnderVirtualRoot()
         {
-            AssetRegistry reg = await CreateScannedAsync();
+            ContentDatabase reg = await CreateScannedAsync();
             Assert.Contains("/TestRoot", reg.EnumerateSubPaths("/").ToList());
         }
 
         [Fact]
         public async Task EnumerateSubPaths_ReturnsImmediateChildFolders()
         {
-            AssetRegistry reg = await CreateScannedAsync();
+            ContentDatabase reg = await CreateScannedAsync();
             Assert.Contains("/TestRoot/Sub", reg.EnumerateSubPaths("/TestRoot").ToList());
         }
 
         [Fact]
         public async Task EnumerateFiles_ReturnsImmediateChildFiles_NotNested()
         {
-            AssetRegistry reg = await CreateScannedAsync();
+            ContentDatabase reg = await CreateScannedAsync();
             var files = reg.EnumerateFiles("/TestRoot").ToList();
             Assert.Contains("/TestRoot/a.txt", files);
             Assert.DoesNotContain("/TestRoot/Sub/b.txt", files);
@@ -58,7 +58,7 @@ namespace ZenEditor.Tests
         [Fact]
         public async Task EnumerateSubPaths_Recursive_IncludesNested()
         {
-            AssetRegistry reg = await CreateScannedAsync();
+            ContentDatabase reg = await CreateScannedAsync();
             var all = reg.EnumerateSubPaths("/", SearchOption.AllDirectories).ToList();
             Assert.Contains("/TestRoot", all);
             Assert.Contains("/TestRoot/Sub", all);
@@ -67,32 +67,40 @@ namespace ZenEditor.Tests
         [Fact]
         public async Task Search_FindsByNameSubstring_ScopedAndRecursive()
         {
-            AssetRegistry reg = await CreateScannedAsync();
+            ContentDatabase reg = await CreateScannedAsync();
             var hits = reg.Search("b.txt", "/TestRoot").ToList();
             Assert.Contains("/TestRoot/Sub/b.txt", hits);
             Assert.DoesNotContain("/TestRoot/a.txt", hits);
         }
 
         [Fact]
-        public async Task TryGetAssetPath_ByAssetId_ReturnsVirtualPath()
+        public async Task TryGetAsset_RoundTripsByPathAndId_ForAssetFile()
         {
-            var assetId = AssetId.New();
-            AssetFile.Save(
-                Path.Combine(_root, "Asset.znasset"),
-                new AssetFileHeader { AssetId = assetId },
-                ReadOnlySpan<byte>.Empty);
+            AssetId id = AssetId.New();
+            var header = new AssetFileHeader { AssetId = id, AssetTypeId = 7, SchemaVersion = 1 };
+            AssetFile.Save(Path.Combine(_root, "scene.znasset"), header, ReadOnlySpan<byte>.Empty);
 
-            AssetRegistry reg = await CreateScannedAsync();
+            ContentDatabase reg = await CreateScannedAsync();
 
-            Assert.True(reg.TryGetAssetPath(assetId, out string path));
-            Assert.Equal("/TestRoot/Asset.znasset", path);
+            // path → record と id → record が往復し、メタ(id+型ID)が揃う。
+            Assert.True(reg.TryGetAsset("/TestRoot/scene.znasset", out AssetRecord byPath));
+            Assert.Equal(id, byPath.AssetId);
+            Assert.Equal(7u, byPath.TypeId);
+
+            Assert.True(reg.TryGetAsset(id, out AssetRecord byId));
+            Assert.Equal("/TestRoot/scene.znasset", byId.Path);
+            Assert.Equal(id, byId.AssetId);
+
+            // フォルダ(id なし)・未知パスは false。
+            Assert.False(reg.TryGetAsset("/TestRoot/Sub", out _));
+            Assert.False(reg.TryGetAsset("/TestRoot/missing.znasset", out _));
         }
 
         [Fact]
         public async Task ApplyRemoved_RemovesSubtree_FromExternalDelete()
         {
             // ContentPath はバックスラッシュ(実構成と同じ)。実→仮想変換が区切り/大小を吸収すること。
-            AssetRegistry reg = await CreateScannedAsync();
+            ContentDatabase reg = await CreateScannedAsync();
             Assert.Contains("/TestRoot/Sub", reg.EnumerateSubPaths("/TestRoot").ToList());
 
             int loaded = 0;
@@ -107,7 +115,7 @@ namespace ZenEditor.Tests
         [Fact]
         public async Task ApplyCreated_AddsNode_FromExternalCreate()
         {
-            AssetRegistry reg = await CreateScannedAsync();
+            ContentDatabase reg = await CreateScannedAsync();
             string newReal = Path.Combine(_root, "Added");
             Directory.CreateDirectory(newReal);
 
@@ -120,7 +128,7 @@ namespace ZenEditor.Tests
         public async Task ScanAsync_FiresOnFileLoadedOnce()
         {
             var roots = new List<PathPair> { new() { RootPath = "/TestRoot", ContentPath = _root } };
-            var reg = new AssetRegistry(roots, new ManagedDirectoryEnumerator(), sync: null);
+            var reg = new ContentDatabase(new ContentMount(roots), new ManagedDirectoryEnumerator(), sync: null);
             int loaded = 0;
             reg.OnFileLoaded += () => loaded++;
 

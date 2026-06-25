@@ -1,5 +1,8 @@
+using System;
+using System.Collections.Generic;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
+using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
 
@@ -16,6 +19,8 @@ namespace ZenEditor.Tests
         {
             var services = new ServiceCollection();
             ModuleManager.RegisterAll(services, DataModules.Create());
+            // レイアウト(EditorPaths)は static。マウント表はホスト(App/CLI)が起動時に与える単一の真実。
+            services.AddSingleton<IContentMount>(new ContentMount(new List<PathPair>()));
             using ServiceProvider provider = services.BuildServiceProvider();
 
             // import/cook CLI が必要とする中核サービスが UI 抜きで解決できる。

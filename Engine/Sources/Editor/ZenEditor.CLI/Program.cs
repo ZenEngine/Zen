@@ -27,24 +27,38 @@ namespace ZenEditor.CLI
             string command = rest[0];
             rest.RemoveAt(0);
 
-            // コンテンツルート: --content <dir> か ZEN_ENGINE_DIR/Assets。仮想ルートは "/Assets"(エディタと一致)。
-            string? contentDir = TakeOption(rest, "--content") ?? DefaultContentDir();
-            if (string.IsNullOrEmpty(contentDir) || !Directory.Exists(contentDir))
+            // コンテンツルート: --project <znproj>(起点固定) を優先。無ければ --content <dir> / ZEN_ENGINE_DIR/Assets。
+            // レイアウトは static な EditorPaths(UE FPaths 相当)を起動時に一度構成する。
+            var roots = new List<PathPair>();
+            string? projectPath = TakeOption(rest, "--project");
+            if (projectPath != null)
             {
-                return Fail($"Content directory not found. Pass --content <dir> or set ZEN_ENGINE_DIR. (got: {contentDir ?? "<none>"})");
+                if (!ZenProject.TryLoad(projectPath, out _))
+                {
+                    return Fail($"Project not found or invalid: {projectPath}");
+                }
+                EditorPaths.ConfigureForProject(AppContext.BaseDirectory, projectPath);
+                roots.AddRange(EditorPaths.ContentRoots); // /Game → Project/Assets
             }
-            LongPackagePathsSingleton.Configure(new[]
+            else
             {
-                new PathPair { RootPath = "/Assets", ContentPath = PathHelper.Normalize(contentDir) },
-            });
+                string? contentDir = TakeOption(rest, "--content") ?? DefaultContentDir();
+                if (string.IsNullOrEmpty(contentDir) || !Directory.Exists(contentDir))
+                {
+                    return Fail($"Content directory not found. Pass --project <file.znproj> or --content <dir> or set ZEN_ENGINE_DIR. (got: {contentDir ?? "<none>"})");
+                }
+                EditorPaths.Configure(AppContext.BaseDirectory, string.Empty); // プロジェクト無し: Saved はエンジン直下
+                roots.Add(new PathPair { RootPath = "/Assets", ContentPath = PathHelper.Normalize(contentDir) });
+            }
 
-            // ヘッドレス composition: データ層モジュールだけを登録(UI 無し)。
+            // ヘッドレス composition: データ層モジュールだけを登録(UI 無し)+ マウント表。
             var services = new ServiceCollection();
             ModuleManager.RegisterAll(services, DataModules.Create());
+            services.AddSingleton<IContentMount>(new ContentMount(roots));
             using ServiceProvider provider = services.BuildServiceProvider();
 
             // 索引を構築(import 先フォルダの存在判定 / cook の解決に必要)。
-            await provider.GetRequiredService<IAssetRegistry>().ScanAsync();
+            await provider.GetRequiredService<IContentStore>().ScanAsync();
 
             try
             {
@@ -88,14 +102,15 @@ namespace ZenEditor.CLI
         // zen cook <assetVirtualPath> [--out <dir>]
         private static int RunCook(IServiceProvider provider, List<string> args)
         {
-            string outDir = TakeOption(args, "--out") ?? Path.Combine(AppContext.BaseDirectory, "Cooked");
+            string outDir = TakeOption(args, "--out") ?? EditorPaths.SavedSubDir("Cooked");
             if (args.Count == 0)
             {
                 return Fail("cook: missing <assetVirtualPath>. Usage: zen cook <assetVirtualPath> [--out <dir>]");
             }
             string virtualPath = args[0];
 
-            if (!AssetPathHelper.TryGetAssetPathToFilePath(virtualPath, out string real) || string.IsNullOrEmpty(real) || !File.Exists(real))
+            IContentMount mount = provider.GetRequiredService<IContentMount>();
+            if (!mount.TryResolve(virtualPath, out string real) || string.IsNullOrEmpty(real) || !File.Exists(real))
             {
                 return Fail($"Asset not found: {virtualPath}");
             }

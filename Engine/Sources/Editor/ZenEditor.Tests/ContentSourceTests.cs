@@ -24,9 +24,9 @@ namespace ZenEditor.Tests
             _roots = new List<PathPair> { new() { RootPath = "/TestRoot", ContentPath = _root } };
         }
 
-        private async Task<AssetRegistry> ScannedAsync()
+        private async Task<ContentDatabase> ScannedAsync()
         {
-            var reg = new AssetRegistry(_roots, new ManagedDirectoryEnumerator(), sync: null);
+            var reg = new ContentDatabase(new ContentMount(_roots), new ManagedDirectoryEnumerator(), sync: null);
             await reg.ScanAsync();
             return reg;
         }
@@ -34,8 +34,8 @@ namespace ZenEditor.Tests
         [Fact]
         public async Task FileSystemSource_ListsFoldersAndAssets()
         {
-            AssetRegistry reg = await ScannedAsync();
-            var src = new FileSystemContentSource(reg, _roots);
+            ContentDatabase reg = await ScannedAsync();
+            var src = new FileSystemContentSource(reg, reg, new ContentMount(_roots));
 
             Assert.Contains(src.Roots, r => r.Path == "/TestRoot" && r.Kind == ContentItemKind.Folder);
 
@@ -72,7 +72,7 @@ namespace ZenEditor.Tests
         [Fact]
         public async Task FavoritesSource_ResolvesReferences_AsVirtualFolder()
         {
-            AssetRegistry reg = await ScannedAsync();
+            ContentDatabase reg = await ScannedAsync();
             var store = new FavoritesStore(Path.Combine(_root, "fav.json"));
             store.Add("/TestRoot/Sub");   // フォルダ参照
             store.Add("/TestRoot/a.txt"); // アセット参照
@@ -93,12 +93,12 @@ namespace ZenEditor.Tests
         [Fact]
         public async Task SourceRegistry_AggregatesRoots_AndRoutes()
         {
-            AssetRegistry reg = await ScannedAsync();
+            ContentDatabase reg = await ScannedAsync();
             var store = new FavoritesStore(Path.Combine(_root, "fav.json"));
             store.Add("/TestRoot/Sub");
 
             var registry = new ContentSourceRegistry();
-            registry.Add(new FileSystemContentSource(reg, _roots));
+            registry.Add(new FileSystemContentSource(reg, reg, new ContentMount(_roots)));
             registry.Add(new FavoritesContentSource(store, reg));
 
             // ルートは実ルート + Favorites。

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -8,6 +9,7 @@ using ZenEditor.App.Input;
 using ZenEditor.App.Plugins;
 using ZenEditor.App.ViewModels;
 using ZenEditor.App.Viewport;
+using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.Extensibility;
@@ -18,8 +20,11 @@ namespace ZenEditor.App
 {
     public partial class App : Application
     {
+        // 引数で .znproj が渡されないときの既定(開発用)。
+        private const string DefaultProjectPath = "E:/Zen/Samples/Sandbox/Sandbox.znproj";
+
         private ServiceProvider? _services;
-        private RuntimeIpc? _ipc;
+        private RuntimeChannel? _channel;
 
         public override void Initialize()
         {
@@ -33,18 +38,27 @@ namespace ZenEditor.App
             Dock.Settings.DockSettings.UseFloatingDockAdorner = false;
             Dock.Settings.DockSettings.EnableWindowMagnetism = true;
 
-            // 1. コンテンツルート登録
-            EditorPaths.ConfigureContentRoots();
+            // 1. プロジェクト(.znproj)を引数 or 既定パスから読み、その場所を起点にコンテンツルートを固定。
+            //    仮想ルート/コンテンツフォルダは znproj 起点の固定相対(ZenProject の定数)。
+            string projectPath = TryGetProjectPathFromArgs(out string arg) ? arg : DefaultProjectPath;
+            ZenProject.TryLoad(projectPath, out ZenProject project); // 版数 DTO(失敗時は既定値)
+            // ディレクトリ・レイアウト(エンジン同梱 + .znproj 相対)は static な EditorPaths(UE FPaths 相当)。
+            EditorPaths.ConfigureForProject(AppContext.BaseDirectory, projectPath);
 
-            // 2. モジュール(.csproj)ごとにサービス登録（水平分割）
+            // 2. モジュール(.csproj)ごとにサービス登録（水平分割）+ マウント表を共有。
+            //    仮想⇔実パスのマウント表(IContentMount)は EditorPaths の content root から作る。
             var serviceCollection = new ServiceCollection();
             ServiceConfig.RegisterModules(serviceCollection);
+            serviceCollection.AddSingleton(project);
+            serviceCollection.AddSingleton<IContentMount>(new ContentMount(EditorPaths.ContentRoots));
 
             // 3. 外部プラグイン探索（Plugins/ フォルダの IModule）→ 隔離付き RegisterServices。
             //    本体機能(CoreEditorModule 含む)は上の RegisterModules で登録済み。
             var pluginManager = new PluginManager();
-            string pluginsDir = Path.Combine(AppContext.BaseDirectory, "Plugins");
-            pluginManager.Discover(pluginsDir);
+            foreach (string pluginsDir in EditorPaths.PluginSearchDirs) // エンジン同梱 + プロジェクト固有
+            {
+                pluginManager.Discover(pluginsDir);
+            }
             pluginManager.RegisterAll(serviceCollection);
 
             // 4. DI 構築 + UI 静的アクセサ設定
@@ -56,9 +70,17 @@ namespace ZenEditor.App
             // ViewportView は Avalonia 生成で DI されないため、型付きアクセサで唯一のサービスを渡す。
             ViewportService.Current = _services.GetRequiredService<ViewportService>();
 
-            // 5. gRPC サーバ起動（runtime→editor 通知。ベストエフォート）
-            _ipc = _services.GetRequiredService<RuntimeIpc>();
-            _ = _ipc.StartServerAsync();
+            // 5. ランタイム IPC(生 TCP)を開始。ランタイムが接続し Hello を送ると Output Log に出る。
+            _channel = _services.GetRequiredService<RuntimeChannel>();
+            ILogService log = _services.GetRequiredService<ILogService>();
+            _channel.RuntimeConnected += () =>
+                log.Log(LogLevel.Info, "Runtime connected (raw TCP).", "IPC", "Runtime");
+            _channel.HelloReceived += text =>
+            {
+                log.Log(LogLevel.Info, $"Hello from runtime: {text}", "IPC", "Runtime");
+                _ = _channel.SendHelloAsync("hello world from editor");
+            };
+            _channel.Start();
 
             if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
             {
@@ -74,7 +96,7 @@ namespace ZenEditor.App
                 }
 
                 // 8. アセット初回スキャン
-                _services.GetRequiredService<IAssetRegistry>().Tick();
+                _services.GetRequiredService<IContentStore>().Tick();
 
                 // 9. シェル窓 + 入力ルータ。InputManager は composition root で構築して窓へ装着する
                 //    （窓に IServiceProvider を持たせない）。Undo の可否変化はメニュー表示へ反映。
@@ -94,11 +116,26 @@ namespace ZenEditor.App
             base.OnFrameworkInitializationCompleted();
         }
         
+        // 起動引数から最初の .znproj パスを拾う(Environment 経由で lifetime に依らず取得)。
+        private static bool TryGetProjectPathFromArgs(out string path)
+        {
+            foreach (string arg in Environment.GetCommandLineArgs())
+            {
+                if (arg.EndsWith(".znproj", StringComparison.OrdinalIgnoreCase))
+                {
+                    path = arg;
+                    return true;
+                }
+            }
+            path = string.Empty;
+            return false;
+        }
+
         private async void OnExit(object? sender, ControlledApplicationLifetimeExitEventArgs e)
         {
-            if (_ipc != null)
+            if (_channel != null)
             {
-                await _ipc.DisposeAsync();
+                await _channel.DisposeAsync();
             }
             _services?.Dispose();
         }

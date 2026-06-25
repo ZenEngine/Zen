@@ -210,14 +210,14 @@ namespace ZenEditor.Tests
             Assert.False(rec.IsSourceOutOfDate(10, rec.SourceModifiedUtc));
         }
 
-        // ===== パストラバーサル検証(AssetPathHelper.IsUnderContentRoot) =====
+        // ===== パストラバーサル検証(PathHelper.IsUnderContentRoot) =====
 
         [Fact]
         public void IsUnderContentRoot_AllowsPathsInside()
         {
             string root = Path.Combine(_tmp, "Content");
-            Assert.True(AssetPathHelper.IsUnderContentRoot(root, Path.Combine(root, "Sub", "a.png")));
-            Assert.True(AssetPathHelper.IsUnderContentRoot(root, root)); // ルート自身
+            Assert.True(PathHelper.IsUnderContentRoot(root, Path.Combine(root, "Sub", "a.png")));
+            Assert.True(PathHelper.IsUnderContentRoot(root, root)); // ルート自身
         }
 
         [Fact]
@@ -225,7 +225,7 @@ namespace ZenEditor.Tests
         {
             string root = Path.Combine(_tmp, "Content");
             // ".." でルート外(_tmp/Secret)へ脱出 → 拒否
-            Assert.False(AssetPathHelper.IsUnderContentRoot(root, Path.Combine(root, "..", "Secret", "a.png")));
+            Assert.False(PathHelper.IsUnderContentRoot(root, Path.Combine(root, "..", "Secret", "a.png")));
         }
 
         [Fact]
@@ -233,7 +233,7 @@ namespace ZenEditor.Tests
         {
             string root = Path.Combine(_tmp, "Content");
             // "ContentEvil" は "Content" 配下ではない(境界の取り違え防止)
-            Assert.False(AssetPathHelper.IsUnderContentRoot(root, Path.Combine(_tmp, "ContentEvil", "x")));
+            Assert.False(PathHelper.IsUnderContentRoot(root, Path.Combine(_tmp, "ContentEvil", "x")));
         }
 
         private AssetImportService MakeService(out SourceRootRegistry roots)
@@ -241,9 +241,10 @@ namespace ZenEditor.Tests
             var reg = new AssetImporterRegistry();
             reg.RegisterImporter(new TextureImporter());
             roots = new SourceRootRegistry();
-            // Import/Reimport(in-memory)テストでは DB を使わないので空のレジストリで十分。
-            var db = new AssetRegistry(new List<PathPair>(), new ManagedDirectoryEnumerator(), sync: null);
-            var manager = new AssetManager(new AssetTypeRegistry());
+            // Import/Reimport(in-memory)テストでは DB を使わないので空のレジストリ/マウントで十分。
+            var mount = new ContentMount(new List<PathPair>());
+            var db = new ContentDatabase(mount, new ManagedDirectoryEnumerator(), sync: null);
+            var manager = new AssetManager(new AssetTypeRegistry(), db, mount);
             return new AssetImportService(reg, roots, db, manager);
         }
 

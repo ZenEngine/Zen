@@ -38,32 +38,40 @@ namespace ZenEditor.Core
             });
             services.AddSingleton<ISourceRootRegistry, SourceRootRegistry>();
             // 具象を登録し、AssetId 解決だけの IAssetManager は転送。Load/Serialize は具象のみが知る。
-            services.AddSingleton(sp => new AssetManager(sp.GetRequiredService<IAssetTypeRegistry>()));
+            services.AddSingleton(sp => new AssetManager(
+                sp.GetRequiredService<IAssetTypeRegistry>(),
+                sp.GetRequiredService<IAssetRegistry>(),
+                sp.GetRequiredService<IContentMount>()));
             services.AddSingleton<IAssetManager>(sp => sp.GetRequiredService<AssetManager>());
             // 高レベルなアセット操作ファサード(create/duplicate/delete/rename)。低レベルへ委譲のみ。
             services.AddSingleton<IAssetTools, AssetTools>();
             services.AddSingleton<IAssetImportService>(sp => new AssetImportService(
                 sp.GetRequiredService<IAssetImporterRegistry>(),
                 sp.GetRequiredService<ISourceRootRegistry>(),
-                sp.GetRequiredService<IAssetRegistry>(),
+                sp.GetRequiredService<IContentStore>(),
                 sp.GetRequiredService<AssetManager>()));
             // ディレクトリ列挙: Windows は高速 Win32、その他は BCL。
             services.AddSingleton<IDirectoryEnumerator>(_ =>
                 OperatingSystem.IsWindows() ? new Win32DirectoryEnumerator() : new ManagedDirectoryEnumerator());
             // 高速・非同期・増分のアセットレジストリ(初回スキャンは Tick→ScanAsync で UI を止めない)。
-            services.AddSingleton(sp => new AssetRegistry(
-                LongPackagePathsSingleton.Instance.ContentRootToPath,
+            services.AddSingleton(sp => new ContentDatabase(
+                sp.GetRequiredService<IContentMount>(),
                 sp.GetRequiredService<IDirectoryEnumerator>(),
                 SynchronizationContext.Current));
-            services.AddSingleton<IAssetRegistry>(sp => sp.GetRequiredService<AssetRegistry>());
+            // アセットメタ索引(read)。同一 ContentDatabase をコンテンツツリー(read+write)= IContentStore としても公開。
+            services.AddSingleton<IAssetRegistry>(sp => sp.GetRequiredService<ContentDatabase>());
+            services.AddSingleton<IContentStore>(sp => sp.GetRequiredService<ContentDatabase>());
 
             // content source 抽象: 実FS + お気に入り(仮想)を集約。コンテンツブラウザはこれを単一の真実にする。
             services.AddSingleton<FavoritesStore>(_ =>
-                new FavoritesStore(Path.Combine(AppContext.BaseDirectory, "UserFavorites.json")));
+                new FavoritesStore(Path.Combine(EditorPaths.SavedDir, "UserFavorites.json")));
             services.AddSingleton<FileSystemContentSource>(sp =>
-                new FileSystemContentSource(sp.GetRequiredService<IAssetRegistry>()));
+                new FileSystemContentSource(
+                    sp.GetRequiredService<IContentStore>(),
+                    sp.GetRequiredService<IAssetRegistry>(),
+                    sp.GetRequiredService<IContentMount>()));
             services.AddSingleton<FavoritesContentSource>(sp =>
-                new FavoritesContentSource(sp.GetRequiredService<FavoritesStore>(), sp.GetRequiredService<IAssetRegistry>()));
+                new FavoritesContentSource(sp.GetRequiredService<FavoritesStore>(), sp.GetRequiredService<IContentStore>()));
             services.AddSingleton<ContentSourceRegistry>(sp =>
             {
                 var r = new ContentSourceRegistry();

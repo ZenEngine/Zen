@@ -30,6 +30,9 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         /// <summary>アセット型 ID(.znasset ヘッダ由来)。型フィルタに使う。0=フォルダ/不明。</summary>
         public uint TypeId => Item.TypeId;
 
+        /// <summary>アセットの安定 id(.znasset ヘッダ由来)。Empty=フォルダ/不明。開く/参照に使う。</summary>
+        public AssetId AssetId => Item.AssetId;
+
         /// <summary>仮想パス(実フォルダ/アセット)または仮想ノードのキー。</summary>
         public string VirtualPath => Item.Path;
 

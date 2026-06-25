@@ -4,17 +4,22 @@ using System.Linq;
 
 namespace ZenEditor.Core.Assets
 {
-    /// <summary>実ファイルシステム(<see cref="IAssetRegistry"/> の索引)を裏にする content source。</summary>
+    /// <summary>
+    /// 実ファイルシステムを裏にする content source。ツリー列挙/監視は <see cref="IContentStore"/>、
+    /// アセットのメタ(id/型)は <see cref="IAssetRegistry"/> から取る。
+    /// </summary>
     public sealed class FileSystemContentSource : IContentSource, IDisposable
     {
+        private readonly IContentStore _content;
         private readonly IAssetRegistry _registry;
         private readonly IReadOnlyList<PathPair> _roots;
 
-        public FileSystemContentSource(IAssetRegistry registry, IReadOnlyList<PathPair>? roots = null)
+        public FileSystemContentSource(IContentStore content, IAssetRegistry registry, IContentMount mount)
         {
+            _content = content;
             _registry = registry;
-            _roots = roots ?? LongPackagePathsSingleton.Instance.ContentRootToPath;
-            _registry.OnFileLoaded += RaiseChanged;
+            _roots = mount.Roots;
+            _content.OnFileLoaded += RaiseChanged;
         }
 
         public event Action? Changed;
@@ -42,25 +47,29 @@ namespace ZenEditor.Core.Assets
         }
 
         public IReadOnlyList<ContentItem> GetFolders(string path) =>
-            _registry.EnumerateSubPaths(path).Select(Folder).ToList();
+            _content.EnumerateSubPaths(path).Select(Folder).ToList();
 
         public IReadOnlyList<ContentItem> GetItems(string path)
         {
-            var list = _registry.EnumerateSubPaths(path).Select(Folder).ToList();
+            var list = _content.EnumerateSubPaths(path).Select(Folder).ToList();
             // コンテンツブラウザには独自アセット(.znasset)のみ出す。生ソース等は表示しない。
-            list.AddRange(_registry.EnumerateFiles(path)
+            list.AddRange(_content.EnumerateFiles(path)
                 .Where(f => f.EndsWith(AssetFile.Extension, StringComparison.OrdinalIgnoreCase))
                 .Select(Asset));
             return list;
         }
 
         private static ContentItem Folder(string virtualPath) =>
-            new(AssetPathHelper.GetShortName(virtualPath), virtualPath, ContentItemKind.Folder);
+            new(PathHelper.GetShortName(virtualPath), virtualPath, ContentItemKind.Folder);
 
-        private static ContentItem Asset(string virtualPath) =>
-            new(AssetPathHelper.GetShortName(virtualPath), virtualPath, ContentItemKind.Asset, virtualPath,
-                AssetTypeProbe.ReadTypeId(virtualPath));
+        private ContentItem Asset(string virtualPath)
+        {
+            // 型 ID / AssetId は走査済みレジストリがメモリに保持(ディスク再読みなし)。
+            _registry.TryGetAsset(virtualPath, out AssetRecord record);
+            return new(PathHelper.GetShortName(virtualPath), virtualPath, ContentItemKind.Asset,
+                virtualPath, record.TypeId, record.AssetId);
+        }
 
-        public void Dispose() => _registry.OnFileLoaded -= RaiseChanged;
+        public void Dispose() => _content.OnFileLoaded -= RaiseChanged;
     }
 }

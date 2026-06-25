@@ -1,37 +1,18 @@
 namespace ZenEditor.Core.Assets
 {
+    /// <summary>
+    /// アセットの<b>メタデータ索引</b>(read 専用)。仮想パス/安定 id から <see cref="AssetRecord"/>
+    /// (位置 + AssetId + 型 ID)を引く。ディレクトリツリーの列挙/監視/変更は <see cref="IContentStore"/>。
+    /// </summary>
     public interface IAssetRegistry
     {
-        void Tick();
+        /// <summary>
+        /// 仮想パスからアセットのメタ(<see cref="AssetRecord"/>)を走査済み索引から引く
+        /// (ディスク再読みなし)。フォルダ・未知パスは false。
+        /// </summary>
+        bool TryGetAsset(string virtualPath, out AssetRecord record);
 
-        Task ScanAsync();
-
-        IEnumerable<string> EnumerateSubPaths(string path, System.IO.SearchOption searchOption = SearchOption.TopDirectoryOnly);
-
-        IEnumerable<string> EnumerateFiles(string path);
-
-        IEnumerable<string> Search(string query, string scopePath = "/");
-
-        bool FolderExists(string virtualPath);
-
-        bool TryCreateFolder(string parentVirtualPath, string folderName, out string newVirtualPath);
-
-        bool TryRenameFolder(string virtualPath, string newName, out string newVirtualPath);
-
-        /// <summary>アセット(.znasset)をその場で改名する(AssetId は不変)。失敗時 false。</summary>
-        bool TryRenameAsset(string virtualPath, string newBaseName, out string newVirtualPath);
-
-        bool TryAddExternalFile(string parentVirtualPath, string sourceRealPath, out string newVirtualPath);
-
-        bool TryWriteAsset(string parentVirtualPath, string fileName, System.ReadOnlySpan<byte> bytes, out string newVirtualPath);
-
-        bool TryDeleteAsset(string virtualPath);
-
-        /// <summary>フォルダを(中身ごと)削除する。ルート・仮想・存在しないフォルダは false。</summary>
-        bool TryDeleteFolder(string virtualPath);
-
-        bool TryGetAssetPath(AssetId id, out string virtualPath);
-
-        event Action OnFileLoaded;
+        /// <summary>安定 id からアセットのメタを引く(逆引き)。未知 id は false。</summary>
+        bool TryGetAsset(AssetId id, out AssetRecord record);
     }
 }

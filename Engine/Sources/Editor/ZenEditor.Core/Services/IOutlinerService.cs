@@ -65,21 +65,8 @@ namespace ZenEditor.Core.Services
 
         public event Action? Changed;
 
-        public WorldAsset? Level
-        {
-            get
-            {
-                WorldAsset? world = _scene.ActiveScene;
-                // 名前未設定ならファイル名をレベル表示名に充てる(ブリッジの責務)。
-                if (world != null
-                    && string.IsNullOrEmpty(world.Name)
-                    && !string.IsNullOrEmpty(_scene.ActiveScenePath))
-                {
-                    world.Name = Path.GetFileNameWithoutExtension(_scene.ActiveScenePath);
-                }
-                return world;
-            }
-        }
+        // レベル表示名は WorldAsset.Name(空なら LevelTreeItemViewModel が "Level" フォールバック)。
+        public WorldAsset? Level => _scene.ActiveScene;
 
         public void SetSelectedEntities(IReadOnlyList<Entity> entities) { }
 

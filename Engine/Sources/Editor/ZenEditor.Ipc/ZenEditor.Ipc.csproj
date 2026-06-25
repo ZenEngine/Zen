@@ -6,23 +6,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
-  <!-- エディタ側で gRPC サーバ(Kestrel/h2c)をホストするため ASP.NET Core 共有フレームワークを参照 -->
-  <ItemGroup>
-    <FrameworkReference Include="Microsoft.AspNetCore.App" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <PackageReference Include="Grpc.AspNetCore" Version="2.67.0" />
-    <PackageReference Include="Grpc.Net.Client" Version="2.67.0" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <Protobuf Include="Protos\editor_ipc.proto" GrpcServices="Both" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <!-- PropertyValue ⇔ proto コーデック / IRuntimeBridge 実装のため。Reflection は Ipc を参照しない(循環なし)。 -->
-    <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
-  </ItemGroup>
+  <!-- 生 TCP の RuntimeChannel のみ。gRPC / ASP.NET / protobuf 依存は撤去済み。 -->
 
 </Project>

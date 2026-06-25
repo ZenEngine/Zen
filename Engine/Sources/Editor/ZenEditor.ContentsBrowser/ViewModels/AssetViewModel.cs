@@ -39,12 +39,14 @@ namespace ZenEditor.ContentsBrowser.ViewModels
 
         private readonly IAssetTypeRegistry _assetTypeRegistry;
         private readonly IAssetImporterRegistry _assetImporterRegistry;
-        private readonly IAssetRegistry _assetRegistry;
+        private readonly IContentStore _contentStore;   // ツリー列挙/検索/存在判定
+        private readonly IAssetRegistry _assetRegistry;  // アセットメタ(id/型)
         private readonly IAssetImportService _importService;
         private readonly IAssetTools _assetTools;
         private readonly ContentSourceRegistry _sources;
         private readonly IAssetEditorService _assetEditorService;
         private readonly FavoritesStore _favorites;
+        private readonly IContentMount _mount;            // 仮想パス → 実ファイルパス(エクスプローラ表示等)
         private readonly ThumbnailCache _thumbnails = new();
 
         internal event CreateFolderHandler CreateFolderHandler = delegate { };
@@ -57,21 +59,25 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         public AssetViewModel(
             IAssetTypeRegistry assetTypeRegistry,
             IAssetImporterRegistry assetImporterRegistry,
+            IContentStore contentStore,
             IAssetRegistry assetRegistry,
             IAssetImportService importService,
             IAssetTools assetTools,
             ContentSourceRegistry sources,
             IAssetEditorService assetEditorService,
-            FavoritesStore favorites)
+            FavoritesStore favorites,
+            IContentMount mount)
         {
             _assetTypeRegistry = assetTypeRegistry;
             _assetImporterRegistry = assetImporterRegistry;
+            _contentStore = contentStore;
             _assetRegistry = assetRegistry;
             _importService = importService;
             _assetTools = assetTools;
             _sources = sources;
             _assetEditorService = assetEditorService;
             _favorites = favorites;
+            _mount = mount;
 
             SelectedItems.CollectionChanged += (_, _) => StatusText = GetAssetCountText();
             // スキャン完了 / 監視増分・削除 / お気に入り変更で、現在フォルダの一覧を取り直す。
@@ -144,18 +150,14 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                 FolderNavigated.Invoke(item.VirtualPath);
                 return Task.CompletedTask;
             }
-            AssetPathHelper.TryGetAssetPathToFilePath(item.VirtualPath, out string realPath);
-            // .znasset ヘッダの型 ID でエディタを振り分ける(拡張子・後勝ちではない)。
-            // ヘッダの wire uint を CLR 型へ逆引きしてエディタを振り分ける(in-memory は Type で扱う)。
-            Type? assetType = null;
-            if (!string.IsNullOrEmpty(realPath) && AssetFile.TryReadHeader(realPath, out AssetFileHeader header))
-            {
-                _assetTypeRegistry.TryGetTypeByWireId(header.AssetTypeId, out assetType);
-            }
+            // 型 ID / AssetId は ContentItem が走査時の1回のヘッダ読みから保持済み。ここで再読みも
+            // 実パス解決もしない(開く側は AssetId で AssetManager からロードする)。
+            // 型 ID を CLR 型へ逆引きしてエディタを振り分ける(拡張子・後勝ちではない)。
+            _assetTypeRegistry.TryGetTypeByWireId(item.TypeId, out Type? assetType);
             return _assetEditorService.OpenAssetAsync(new AssetEditorRequest
             {
                 VirtualPath = item.VirtualPath,
-                RealPath = string.IsNullOrEmpty(realPath) ? null : realPath,
+                AssetId = item.AssetId,
                 Extension = Path.GetExtension(item.VirtualPath).ToLowerInvariant(),
                 AssetType = assetType,
             });
@@ -209,7 +211,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         public void BeginRename(AssetViewItem item)
         {
             string parent = GetParentPath(item.VirtualPath);
-            string currentName = AssetPathHelper.GetShortName(item.VirtualPath);
+            string currentName = PathHelper.GetShortName(item.VirtualPath);
             item.Validator = text => IsValidNameInput(parent, currentName, text);
             item.BeginRename();
         }
@@ -236,7 +238,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                 item.EndEditing();
                 RemovePending(item);
 
-                if (_assetRegistry.TryCreateFolder(parent, finalName, out string newPath))
+                if (_assetTools.CreateFolder(parent, finalName) is { } newPath)
                 {
                     RefreshSourceItems(_currentFolder);
                     if (_sourceItems.FirstOrDefault(i => i.VirtualPath == newPath) is { } created)
@@ -257,7 +259,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             {
                 string oldPath = item.VirtualPath;
                 string parent = GetParentPath(oldPath);
-                string currentName = AssetPathHelper.GetShortName(oldPath);
+                string currentName = PathHelper.GetShortName(oldPath);
                 string desired = SanitizeFolderName(typed);
                 if (string.IsNullOrEmpty(desired))
                 {
@@ -419,7 +421,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         private void LoadThumbnail(AssetViewItem item)
         {
             if (item.IsFolder || item.IsPendingCreate
-                || !AssetPathHelper.TryGetAssetPathToFilePath(item.VirtualPath, out string real)
+                || !_mount.TryResolve(item.VirtualPath, out string real)
                 || string.IsNullOrEmpty(real))
             {
                 return;
@@ -521,22 +523,29 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                     });
                 }
 
-                foreach (string path in _assetRegistry.Search(query, scope))
+                foreach (string path in _contentStore.Search(query, scope))
                 {
                     if (token.IsCancellationRequested)
                     {
                         return;
                     }
-                    bool isFolder = _assetRegistry.FolderExists(path);
+                    bool isFolder = _contentStore.FolderExists(path);
                     if (!isFolder && !path.EndsWith(AssetFile.Extension, StringComparison.OrdinalIgnoreCase))
                     {
                         continue; // .znasset 以外のファイルは検索結果に出さない
                     }
+                    uint typeId = 0;
+                    AssetId assetId = AssetId.Empty;
+                    if (!isFolder && _assetRegistry.TryGetAsset(path, out AssetRecord record))
+                    {
+                        assetId = record.AssetId;
+                        typeId = record.TypeId;
+                    }
                     var ci = new ContentItem(
-                        AssetPathHelper.GetShortName(path), path,
+                        PathHelper.GetShortName(path), path,
                         isFolder ? ContentItemKind.Folder : ContentItemKind.Asset,
                         isFolder ? null : path,
-                        isFolder ? 0u : AssetTypeProbe.ReadTypeId(path));
+                        typeId, assetId);
                     var item = new AssetViewItem(ci);
                     if (!PassesTypeFilter(item))
                     {
@@ -569,7 +578,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                 return null;
             }
 
-            string? newVirtual = _assetTools.CreateAsset(descriptor, _currentFolder);
+            string? newVirtual = _assetTools.CreateAsset((SubclassOf<IAsset>)descriptor.Type, _currentFolder);
             if (newVirtual is null)
             {
                 StatusText = $"Failed to create {descriptor.DisplayName}.";
@@ -624,7 +633,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         {
             if (paths.Count == 0 ||
                 _sources.IsVirtual(_currentFolder) ||
-                !AssetPathHelper.TryGetAssetPathToFilePath(_currentFolder, out string real) ||
+                !_mount.TryResolve(_currentFolder, out string real) ||
                 string.IsNullOrEmpty(real))
             {
                 return false;
@@ -714,7 +723,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         // 実パスを解決して、再インポート(ソース再読込 + 同一 AssetId で焼き直し)はサービスに委譲。
         private bool TryReimport(AssetViewItem item)
         {
-            if (!AssetPathHelper.TryGetAssetPathToFilePath(item.VirtualPath, out string assetReal)
+            if (!_mount.TryResolve(item.VirtualPath, out string assetReal)
                 || string.IsNullOrEmpty(assetReal)
                 || !_importService.ReimportInPlace(assetReal))
             {

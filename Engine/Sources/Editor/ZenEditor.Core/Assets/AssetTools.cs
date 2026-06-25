@@ -11,11 +11,17 @@ namespace ZenEditor.Core.Assets
     /// </summary>
     public interface IAssetTools
     {
-        /// <summary>型のファクトリで空アセットを作り、フォルダ(仮想)へ新規作成する。新パス or null。</summary>
-        string? CreateAsset(AssetTypeDescriptor type, string targetFolderVirtual);
+        /// <summary>指定型(IAsset 派生)の空アセットを登録ファクトリで作り、フォルダ(仮想)へ新規作成する。新パス or null。</summary>
+        string? CreateAsset(SubclassOf<IAsset> assetType, string targetFolderVirtual);
+
+        /// <summary>コンパイル時型指定の糖衣。<c>CreateAsset(SubclassOf&lt;IAsset&gt;.Of&lt;T&gt;(), folder)</c> と同じ。</summary>
+        string? CreateAsset<T>(string targetFolderVirtual) where T : class, IAsset;
 
         /// <summary>アセットを同フォルダへ複製する(新 AssetId・"… Copy")。新パス or null。</summary>
         string? DuplicateAsset(string assetVirtualPath);
+
+        /// <summary>フォルダを作成する。新パス or null。</summary>
+        string? CreateFolder(string parentVirtualPath, string folderName);
 
         bool DeleteAsset(string assetVirtualPath);
 
@@ -31,29 +37,38 @@ namespace ZenEditor.Core.Assets
     public sealed class AssetTools : IAssetTools
     {
         private readonly AssetManager _manager;
-        private readonly IAssetRegistry _registry;
+        private readonly IContentStore _content;
+        private readonly IContentMount _mount;
+        private readonly IAssetTypeRegistry _types; // 型 → ファクトリ/表示名 の解決
 
-        public AssetTools(AssetManager manager, IAssetRegistry registry)
+        public AssetTools(AssetManager manager, IContentStore content, IContentMount mount, IAssetTypeRegistry types)
         {
             _manager = manager;
-            _registry = registry;
+            _content = content;
+            _mount = mount;
+            _types = types;
         }
 
-        public string? CreateAsset(AssetTypeDescriptor type, string targetFolderVirtual)
+        public string? CreateAsset(SubclassOf<IAsset> assetType, string targetFolderVirtual)
         {
-            if (type.Factory is null)
+            if (assetType.Type is null
+                || !_types.TryGetType(assetType.Type, out AssetTypeDescriptor descriptor)
+                || descriptor.Factory is null)
             {
                 return null;
             }
-            IAsset asset = type.Factory.Create(type.Factory.CreateDefaultOptions());
+            IAsset asset = descriptor.Factory.Create(descriptor.Factory.CreateDefaultOptions());
             byte[] bytes = _manager.Serialize(asset, AssetId.New(), editorMetadata: null);
-            string fileName = "New " + type.DisplayName + AssetFile.Extension;
-            return _registry.TryWriteAsset(targetFolderVirtual, fileName, bytes, out string newVirtual) ? newVirtual : null;
+            string fileName = "New " + descriptor.DisplayName + AssetFile.Extension;
+            return _content.TryWriteAsset(targetFolderVirtual, fileName, bytes, out string newVirtual) ? newVirtual : null;
         }
+
+        public string? CreateAsset<T>(string targetFolderVirtual) where T : class, IAsset =>
+            CreateAsset(SubclassOf<IAsset>.Of<T>(), targetFolderVirtual);
 
         public string? DuplicateAsset(string assetVirtualPath)
         {
-            if (!AssetPathHelper.TryGetAssetPathToFilePath(assetVirtualPath, out string real)
+            if (!_mount.TryResolve(assetVirtualPath, out string real)
                 || string.IsNullOrEmpty(real) || !File.Exists(real)
                 || !AssetFile.TryReadHeader(real, out AssetFileHeader header))
             {
@@ -67,18 +82,21 @@ namespace ZenEditor.Core.Assets
             // 新 AssetId で焼き直す(props + bulk は元から復元済み)。import 情報は引き継ぐ。
             byte[] bytes = _manager.Serialize(asset, AssetId.New(), header.EditorMetadata);
             string fileName = Path.GetFileNameWithoutExtension(real) + " Copy" + AssetFile.Extension;
-            return _registry.TryWriteAsset(ParentOf(assetVirtualPath), fileName, bytes, out string newVirtual) ? newVirtual : null;
+            return _content.TryWriteAsset(ParentOf(assetVirtualPath), fileName, bytes, out string newVirtual) ? newVirtual : null;
         }
 
-        public bool DeleteAsset(string assetVirtualPath) => _registry.TryDeleteAsset(assetVirtualPath);
+        public string? CreateFolder(string parentVirtualPath, string folderName) =>
+            _content.TryCreateFolder(parentVirtualPath, folderName, out string newVirtual) ? newVirtual : null;
 
-        public bool DeleteFolder(string folderVirtualPath) => _registry.TryDeleteFolder(folderVirtualPath);
+        public bool DeleteAsset(string assetVirtualPath) => _content.TryDeleteAsset(assetVirtualPath);
+
+        public bool DeleteFolder(string folderVirtualPath) => _content.TryDeleteFolder(folderVirtualPath);
 
         public string? RenameAsset(string assetVirtualPath, string newBaseName) =>
-            _registry.TryRenameAsset(assetVirtualPath, newBaseName, out string newVirtual) ? newVirtual : null;
+            _content.TryRenameAsset(assetVirtualPath, newBaseName, out string newVirtual) ? newVirtual : null;
 
         public string? RenameFolder(string folderVirtualPath, string newName) =>
-            _registry.TryRenameFolder(folderVirtualPath, newName, out string newVirtual) ? newVirtual : null;
+            _content.TryRenameFolder(folderVirtualPath, newName, out string newVirtual) ? newVirtual : null;
 
         private static string ParentOf(string virtualPath)
         {

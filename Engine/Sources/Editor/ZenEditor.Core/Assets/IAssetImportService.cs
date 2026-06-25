@@ -49,18 +49,18 @@ namespace ZenEditor.Core.Assets
     {
         private readonly IAssetImporterRegistry _importers;
         private readonly ISourceRootRegistry _roots;
-        private readonly IAssetRegistry _registry;
+        private readonly IContentStore _content;
         private readonly AssetManager _manager;
 
         public AssetImportService(
             IAssetImporterRegistry importers,
             ISourceRootRegistry roots,
-            IAssetRegistry registry,
+            IContentStore content,
             AssetManager manager)
         {
             _importers = importers;
             _roots = roots;
-            _registry = registry;
+            _content = content;
             _manager = manager;
         }
 
@@ -104,7 +104,7 @@ namespace ZenEditor.Core.Assets
             string editorMetadata = JsonSerializer.Serialize(new AssetImportInfo { Source = sourceAbsolutePath });
             byte[] bytes = _manager.Serialize(outcome.Result.Assets[0], AssetId.New(), editorMetadata);
             string fileName = Path.GetFileNameWithoutExtension(sourceAbsolutePath) + AssetFile.Extension;
-            return _registry.TryWriteAsset(targetFolderVirtual, fileName, bytes, out string newVirtual) ? newVirtual : null;
+            return _content.TryWriteAsset(targetFolderVirtual, fileName, bytes, out string newVirtual) ? newVirtual : null;
         }
 
         public bool ReimportInPlace(string assetRealPath)

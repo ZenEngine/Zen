@@ -1,0 +1,100 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using ZenEditor.Core.Assets;
+
+namespace ZenEditor.Core
+{
+    /// <summary>
+    /// エディタの<b>ディレクトリ・レイアウト</b>を決める static ファサード(UE <c>FPaths</c> 相当)。
+    /// 「エンジン同梱(= インストール/exe 相対)」と「プロジェクト(= .znproj 相対)」の2系統を分けて持つ。
+    /// 起動時(App/CLI)に <see cref="Configure"/> / <see cref="ConfigureForProject"/> で一度構成し、
+    /// 以後はどこからでも static に参照する。未構成でもエンジン直下フォールバックで解決する。
+    ///
+    /// シリアライズされるのは版数だけ(<see cref="ZenProject"/> = DTO)で、レイアウトはここに分離する。
+    /// アセットの仮想⇔実マウントは下流の <see cref="Assets.IContentMount"/> が持ち、本型はその根
+    /// (<see cref="ContentRoots"/>)を供給するだけ(レイアウトの単一の真実)。
+    /// </summary>
+    public static class EditorPaths
+    {
+        // レイアウトを定義する固定の名前(プロジェクト/エンジン直下の相対)。
+        public const string ContentFolder = "Assets";
+        public const string PluginsFolder = "Plugins";
+        public const string SavedFolder = "Saved";
+        public const string ConfigFolder = "Config";
+
+        /// <summary>コンテンツの仮想ルート(固定)。</summary>
+        public const string ContentVirtualRoot = "/Game";
+
+        // 起動時に一度構成する状態(未構成の既定: エンジン= exe 直下、プロジェクト= 無し)。
+        private static string _engineDir = PathHelper.Normalize(AppContext.BaseDirectory);
+        private static string _projectDir = string.Empty;
+
+        /// <summary>エンジン基準とプロジェクトディレクトリを直接与えて構成する(起動時に一度)。</summary>
+        public static void Configure(string engineDir, string projectDir)
+        {
+            _engineDir = PathHelper.Normalize(engineDir);
+            _projectDir = string.IsNullOrEmpty(projectDir) ? string.Empty : PathHelper.Normalize(projectDir);
+        }
+
+        /// <summary>.znproj の実パスからプロジェクト相対レイアウトを構成する(ファイルが無ければプロジェクト無し)。</summary>
+        public static void ConfigureForProject(string engineDir, string projectFilePath)
+        {
+            string projectDir = !string.IsNullOrEmpty(projectFilePath) && File.Exists(projectFilePath)
+                ? Path.GetDirectoryName(Path.GetFullPath(projectFilePath)) ?? string.Empty
+                : string.Empty;
+            Configure(engineDir, projectDir);
+        }
+
+        /// <summary>エンジン/エディタ同梱物の基準(exe のあるディレクトリ)。</summary>
+        public static string EngineDir => _engineDir;
+
+        /// <summary>プロジェクト(.znproj)の在るディレクトリ。空 = プロジェクト未ロード。</summary>
+        public static string ProjectDir => _projectDir;
+
+        public static bool HasProject => !string.IsNullOrEmpty(_projectDir);
+
+        // ===== エンジン相対(インストール同梱) =====
+
+        /// <summary>エンジン同梱プラグインのディレクトリ(EngineDir/Plugins)。</summary>
+        public static string EnginePluginsDir => PathHelper.Combine(_engineDir, PluginsFolder);
+
+        // ===== プロジェクト相対 =====
+        // 書込み系(Saved/Config)はプロジェクト未ロード時にエンジン直下へフォールバックして安全に解決する。
+        private static string WritableBase => HasProject ? _projectDir : _engineDir;
+
+        /// <summary>プロジェクトのコンテンツ実フォルダ(ProjectDir/Assets)。プロジェクト無しは空。</summary>
+        public static string ProjectContentDir => HasProject ? PathHelper.Combine(_projectDir, ContentFolder) : string.Empty;
+
+        /// <summary>プロジェクト固有プラグインのディレクトリ(ProjectDir/Plugins)。プロジェクト無しは空。</summary>
+        public static string ProjectPluginsDir => HasProject ? PathHelper.Combine(_projectDir, PluginsFolder) : string.Empty;
+
+        /// <summary>書き出し/ユーザ状態の保存先(Project/Saved。未ロードは Engine/Saved)。</summary>
+        public static string SavedDir => PathHelper.Combine(WritableBase, SavedFolder);
+
+        /// <summary>プロジェクト設定の置き場(Project/Config。未ロードは Engine/Config)。</summary>
+        public static string ConfigDir => PathHelper.Combine(WritableBase, ConfigFolder);
+
+        /// <summary>プラグイン探索ルート: エンジン同梱 → プロジェクト固有(あれば)の順。</summary>
+        public static IEnumerable<string> PluginSearchDirs
+        {
+            get
+            {
+                yield return EnginePluginsDir;
+                if (HasProject)
+                {
+                    yield return ProjectPluginsDir;
+                }
+            }
+        }
+
+        /// <summary>Saved 配下のサブディレクトリ(Cooked / CookDebug 等)のパス。書込み側がディレクトリを作る。</summary>
+        public static string SavedSubDir(string name) => PathHelper.Combine(SavedDir, name);
+
+        /// <summary>コンテンツマウントの根(仮想 /Game → プロジェクトの Assets)。プロジェクト無しは空。</summary>
+        public static IReadOnlyList<PathPair> ContentRoots =>
+            HasProject
+                ? new[] { new PathPair { RootPath = ContentVirtualRoot, ContentPath = ProjectContentDir } }
+                : Array.Empty<PathPair>();
+    }
+}

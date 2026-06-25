@@ -16,11 +16,14 @@ namespace ZenEditor.Core.Assets
     }
 
     /// <summary>
-    /// コンテンツブラウザのツリー/グリッドが扱う統一アイテム。実パス(<see cref="Path"/>)でも
-    /// 仮想ノード(お気に入りルート等)でもよい。アセット参照は <see cref="AssetPath"/> に実アセットの仮想パスを持つ
-    /// (お気に入りは参照なので、表示は別でも指す先は実アセット)。
+    /// コンテンツブラウザのツリー/グリッドが扱う統一アイテム。識別子は位置=<see cref="Path"/>
+    /// (フォルダ/ナビゲーション)。アセット限定のメタは <see cref="TypeId"/>(0=フォルダ)と
+    /// <see cref="AssetId"/>(Empty=フォルダ)で、開く/参照などリネーム/移動を跨ぐ用途に使う。
+    /// アセット参照は <see cref="AssetPath"/> に実アセットの仮想パスを持つ(お気に入り等)。
     /// </summary>
-    public sealed record ContentItem(string DisplayName, string Path, ContentItemKind Kind, string? AssetPath = null, uint TypeId = 0)
+    public sealed record ContentItem(
+        string DisplayName, string Path, ContentItemKind Kind,
+        string? AssetPath = null, uint TypeId = 0, AssetId AssetId = default)
     {
         public bool IsFolder => Kind is ContentItemKind.Folder or ContentItemKind.VirtualFolder;
         public bool IsVirtual => Kind == ContentItemKind.VirtualFolder;

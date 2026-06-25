@@ -29,6 +29,7 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly FavoritesStore _favorites;
         private readonly IAssetTypeRegistry _typeRegistry;
         private readonly IAssetManager _assetManager;
+        private readonly IContentMount _mount;
 
         public ContentBrowserContribution(
             ICommandRegistry commands,
@@ -37,7 +38,8 @@ namespace ZenEditor.App.Plugins.Contributions
             AssetViewModel assets,
             FavoritesStore favorites,
             IAssetTypeRegistry typeRegistry,
-            IAssetManager assetManager)
+            IAssetManager assetManager,
+            IContentMount mount)
         {
             _commands = commands;
             _keymap = keymap;
@@ -46,6 +48,7 @@ namespace ZenEditor.App.Plugins.Contributions
             _favorites = favorites;
             _typeRegistry = typeRegistry;
             _assetManager = assetManager;
+            _mount = mount;
         }
 
         private static Window? Owner =>
@@ -215,13 +218,13 @@ namespace ZenEditor.App.Plugins.Contributions
             _ => null,
         };
 
-        private static void ShowInExplorer(CommandContext ctx)
+        private void ShowInExplorer(CommandContext ctx)
         {
             foreach (object selected in ctx.Selection)
             {
                 string? virtualPath = GetVirtualPath(selected);
                 if (virtualPath == null ||
-                    !AssetPathHelper.TryGetAssetPathToFilePath(virtualPath, out string real) ||
+                    !_mount.TryResolve(virtualPath, out string real) ||
                     string.IsNullOrEmpty(real))
                 {
                     continue;
@@ -234,12 +237,12 @@ namespace ZenEditor.App.Plugins.Contributions
         }
 
         // 選択アセットの実ファイルから ZNAS ヘッダを読み、JSON で表示するデバッグ機能。
-        private static void ShowHeaderJson(CommandContext ctx)
+        private void ShowHeaderJson(CommandContext ctx)
         {
             object? selected = ctx.Selection.FirstOrDefault(o => o is AssetViewItem { IsFolder: false } && GetVirtualPath(o) != null);
             if (selected == null
                 || GetVirtualPath(selected) is not { } virtualPath
-                || !AssetPathHelper.TryGetAssetPathToFilePath(virtualPath, out string real)
+                || !_mount.TryResolve(virtualPath, out string real)
                 || string.IsNullOrEmpty(real))
             {
                 return;
@@ -266,11 +269,12 @@ namespace ZenEditor.App.Plugins.Contributions
         private string BuildForceCookDebugJson(IReadOnlyList<string> virtualPaths)
         {
             var options = new JsonSerializerOptions { WriteIndented = true };
-            string outputDirectory = Path.Combine(AppContext.BaseDirectory, "Saved", "CookDebug");
+            string outputDirectory = EditorPaths.SavedSubDir("CookDebug");
 
             object[] results = virtualPaths.Select(virtualPath => BuildForceCookDebugEntry(
                 virtualPath,
                 outputDirectory,
+                _mount,
                 _typeRegistry,
                 _assetManager)).ToArray();
 
@@ -286,10 +290,11 @@ namespace ZenEditor.App.Plugins.Contributions
         private static object BuildForceCookDebugEntry(
             string virtualPath,
             string outputDirectory,
+            IContentMount mount,
             IAssetTypeRegistry? typeRegistry,
             IAssetManager? assetManager)
         {
-            if (!AssetPathHelper.TryGetAssetPathToFilePath(virtualPath, out string realPath)
+            if (!mount.TryResolve(virtualPath, out string realPath)
                 || string.IsNullOrEmpty(realPath))
             {
                 return new

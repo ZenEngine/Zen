@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using ZenEditor.Core.Assets;
 
 namespace ZenEditor.Extensibility
 {
@@ -10,8 +11,9 @@ namespace ZenEditor.Extensibility
         /// <summary>仮想アセットパス（例: "/Assets/Foo.znasset"）。</summary>
         public required string VirtualPath { get; init; }
 
-        /// <summary>実ファイルパス（解決できた場合）。</summary>
-        public string? RealPath { get; init; }
+        /// <summary>アセットの安定 id(.znasset ヘッダ由来)。未解決は <see cref="AssetId.Empty"/>。
+        /// 開く側はこの id で <c>AssetManager.LoadAssetAsync</c> からロードする(実パスは扱わない)。</summary>
+        public AssetId AssetId { get; init; }
 
         /// <summary>小文字・ドット付きの拡張子（例: ".znasset"）。</summary>
         public string Extension { get; init; } = string.Empty;
