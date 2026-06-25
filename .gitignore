@@ -8,6 +8,10 @@ Engine/*.sln
 
 Engine/binaries/tools/*
 !Engine/binaries/tools/ZenDependencies.exe
+!Engine/binaries/tools/dxc.exe
+!Engine/binaries/tools/dxil.dll
+!Engine/binaries/tools/dxil.dll
+!Engine/binaries/tools/dxcompiler.dll
 
 Engine/binaries/win64/
 
