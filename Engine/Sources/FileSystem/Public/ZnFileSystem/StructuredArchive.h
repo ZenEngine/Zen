@@ -11,7 +11,7 @@
 *
 * タグ付きバイナリ(TaggedSerialization.h)が {fieldId, kind, size} のID駆動・前方互換フォーマット
 * なのに対し、こちらはJSON/TOML/XMLのような「キー=フィールド名」の名前駆動フォーマット向け。
-* どちらも消費するメタデータは同じ TypeInfo ただ1つ ── つまり型に ZEN_PROPERTY を付けるだけで、
+* どちらも消費するメタデータは同じ TypeInfo ただ1つ ── つまり型に ZNPROPERTY を付けるだけで、
 * 手書き Serialize 無しに tagged-binary も JSON も(将来TOMLも)出力できる。
 *
 * このヘッダは特定のフォーマットを知らない。下記2つの「概念(concept)」を満たすシンクなら何でも

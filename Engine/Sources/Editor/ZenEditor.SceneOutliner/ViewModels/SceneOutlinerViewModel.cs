@@ -177,9 +177,19 @@ namespace ZenEditor.SceneOutliner.ViewModels
             {
                 return;
             }
-            foreach ((AbstractSceneOutlinerTreeItem _, IndexPath path) in EnumerateWithPath(_rootItems, default, true))
+            // バッチで括らないと Select 1 回ごとに SelectionChanged → OnRowSelectionChanged が走り、
+            // 毎回 SelectedItems を全件再構築して O(N^2)(= 全選択が激重)になる。End で 1 回に集約する。
+            rowSelection.BeginBatchUpdate();
+            try
             {
-                rowSelection.Select(path);
+                foreach ((AbstractSceneOutlinerTreeItem _, IndexPath path) in EnumerateWithPath(_rootItems, default, true))
+                {
+                    rowSelection.Select(path);
+                }
+            }
+            finally
+            {
+                rowSelection.EndBatchUpdate();
             }
         }
 
@@ -345,6 +355,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
 
             var payloads = new HashSet<object>(_selection.Selection);
             _applyingModelSelection = true;
+            rowSelection.BeginBatchUpdate(); // 多数選択時の SelectionChanged 連発(O(N^2))を 1 回に集約。
             try
             {
                 rowSelection.Clear();
@@ -358,6 +369,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
             }
             finally
             {
+                rowSelection.EndBatchUpdate();
                 _applyingModelSelection = false;
             }
         }
