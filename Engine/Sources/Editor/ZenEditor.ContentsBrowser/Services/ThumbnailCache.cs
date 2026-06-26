@@ -1,5 +1,5 @@
 using System;
-using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Avalonia;
@@ -13,16 +13,68 @@ namespace ZenEditor.ContentsBrowser.Services
     /// <summary>
     /// .znasset の Thumbnail セクションを読み、Avalonia の <see cref="Bitmap"/> にして返す。
     /// 実パス単位でキャッシュし、デコード/読み込みはバックグラウンドで行う。
+    ///
+    /// 直近アクセス順(LRU)で<b>件数を上限</b>し、巨大フォルダを延々スクロールしても warm 集合だけを保持する。
+    /// 上限超過分はキャッシュから外す(=強参照を手放す)だけで <b>Dispose はしない</b>:可視中の
+    /// <c>Image.Source</c> が同じ Bitmap を強参照していることがあり、破棄すると use-after-dispose になるため。
+    /// <see cref="AssetViewItem"/> 側は Bitmap を弱参照で持つので、warm 集合からも表示からも外れたものは GC が回収する。
+    /// (UE の FAssetThumbnailPool 流:可視 + 近傍だけを生かす。)
     /// </summary>
     public sealed class ThumbnailCache
     {
-        private readonly ConcurrentDictionary<string, Task<Bitmap?>> _cache = new(StringComparer.OrdinalIgnoreCase);
+        private readonly int _capacity;
+        private readonly object _gate = new();
+        private readonly Dictionary<string, LinkedListNode<Entry>> _map;
+        private readonly LinkedList<Entry> _lru = new(); // First = 最も最近使った, Last = 最も古い
 
-        public Task<Bitmap?> GetAsync(string realPath) =>
-            _cache.GetOrAdd(realPath, p => Task.Run(() => Load(p)));
+        /// <param name="capacity">保持する Bitmap の最大件数(既定 1024)。サムネは最大 128px(=64KB)なので最悪 ~64MB。</param>
+        public ThumbnailCache(int capacity = 1024)
+        {
+            _capacity = Math.Max(1, capacity);
+            _map = new Dictionary<string, LinkedListNode<Entry>>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        public Task<Bitmap?> GetAsync(string realPath)
+        {
+            lock (_gate)
+            {
+                if (_map.TryGetValue(realPath, out LinkedListNode<Entry>? node))
+                {
+                    _lru.Remove(node);
+                    _lru.AddFirst(node); // 触れたので most-recently used へ
+                    return node.Value.Task;
+                }
+
+                Task<Bitmap?> task = Task.Run(() => Load(realPath));
+                var added = new LinkedListNode<Entry>(new Entry(realPath, task));
+                _map[realPath] = added;
+                _lru.AddFirst(added);
+                Trim();
+                return task;
+            }
+        }
 
         /// <summary>再インポート等で内容が変わったエントリを捨てる(次回再デコード)。</summary>
-        public void Invalidate(string realPath) => _cache.TryRemove(realPath, out _);
+        public void Invalidate(string realPath)
+        {
+            lock (_gate)
+            {
+                if (_map.Remove(realPath, out LinkedListNode<Entry>? node))
+                {
+                    _lru.Remove(node);
+                }
+            }
+        }
+
+        // 上限超過分を LRU 末尾(最も古い)から外す。Dispose しない理由はクラスのコメント参照。
+        private void Trim()
+        {
+            while (_map.Count > _capacity && _lru.Last is { } last)
+            {
+                _lru.RemoveLast();
+                _map.Remove(last.Value.Path);
+            }
+        }
 
         private static Bitmap? Load(string realPath)
         {
@@ -70,5 +122,7 @@ namespace ZenEditor.ContentsBrowser.Services
             }
             return bitmap;
         }
+
+        private readonly record struct Entry(string Path, Task<Bitmap?> Task);
     }
 }

@@ -36,13 +36,46 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         /// <summary>仮想パス(実フォルダ/アセット)または仮想ノードのキー。</summary>
         public string VirtualPath => Item.Path;
 
-        /// <summary>サムネイル(.znasset の Thumbnail セクション由来)。無ければ <see cref="Glyph"/> にフォールバック。</summary>
-        [ObservableProperty]
-        public partial Bitmap? Thumbnail { get; set; }
+        // Bitmap は弱参照で持つ。可視中は Image.Source が、warm 集合内は ThumbnailCache が強参照するので生存し、
+        // 両方から外れたものは GC が回収する(巨大フォルダを全スクロールしても各 item が Bitmap を握り続けない)。
+        private WeakReference<Bitmap>? _thumbnail;
+        private bool _loading;
 
-        public bool HasThumbnail => Thumbnail != null;
+        /// <summary>
+        /// サムネイル(.znasset の Thumbnail セクション由来)。無ければ <see cref="Glyph"/> にフォールバック。
+        /// <b>get(= タイルが可視化されてバインドが評価された時)に遅延読み込みを起動する</b>ので、
+        /// 検索/巨大フォルダで全件のサムネを先読みしない(可視分だけ読む。UE の FAssetThumbnailPool 流)。
+        /// GC 済み(warm 集合からも表示からも外れた)なら再可視時の get で読み直す。
+        /// </summary>
+        public Bitmap? Thumbnail
+        {
+            get
+            {
+                if (_thumbnail is not null && _thumbnail.TryGetTarget(out Bitmap? bitmap))
+                {
+                    return bitmap; // 生存中
+                }
+                // 未読 or GC 済み。可視化時のこの get で(再)読み込みを起動する。
+                if (!_loading && ThumbnailLoader is { } load)
+                {
+                    _loading = true;
+                    load(this);
+                }
+                return null;
+            }
+            set
+            {
+                _loading = false;
+                _thumbnail = value is null ? null : new WeakReference<Bitmap>(value);
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HasThumbnail));
+            }
+        }
 
-        partial void OnThumbnailChanged(Bitmap? value) => OnPropertyChanged(nameof(HasThumbnail));
+        public bool HasThumbnail => _thumbnail is not null && _thumbnail.TryGetTarget(out _);
+
+        /// <summary>サムネ読み込みを起動するコールバック(可視化時に1回だけ呼ばれる)。VM が設定する。</summary>
+        internal Action<AssetViewItem>? ThumbnailLoader { get; set; }
 
         /// <summary>サムネが無いときのフォールバックグリフ。お気に入りは ⭐。</summary>
         public string Glyph => Item.Kind switch

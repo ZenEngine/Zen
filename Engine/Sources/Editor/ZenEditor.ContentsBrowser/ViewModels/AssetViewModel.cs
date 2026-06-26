@@ -23,7 +23,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
     /// </summary>
     public sealed partial class AssetViewModel : ObservableObject, IDisposable, ISelectionSource
     {
-        public ObservableCollection<AssetViewItem> FilteredAssetItems { get; } = new();
+        public RangeObservableCollection<AssetViewItem> FilteredAssetItems { get; } = new();
         private readonly List<AssetViewItem> _sourceItems = new();
         public ObservableCollection<AssetViewItem> SelectedItems { get; } = new();
 
@@ -35,7 +35,6 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         private CancellationTokenSource? _searchCts;
 
         private const int SearchDebounceMs = 250;
-        private const int SearchBatchSize = 64;
 
         private readonly IAssetTypeRegistry _assetTypeRegistry;
         private readonly IAssetImporterRegistry _assetImporterRegistry;
@@ -410,9 +409,8 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             SelectedItems.Clear();
             foreach (ContentItem item in _sources.GetItems(folderPath))
             {
-                var view = new AssetViewItem(item);
-                _sourceItems.Add(view);
-                LoadThumbnail(view);
+                // サムネは可視化時に遅延読み(ThumbnailLoader)。ここでは先読みしない。
+                _sourceItems.Add(new AssetViewItem(item) { ThumbnailLoader = LoadThumbnail });
             }
             UpdateView();
         }
@@ -435,6 +433,15 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                     }
                 },
                 TaskScheduler.Default);
+        }
+
+        /// <summary>選択を解除する(空き領域クリック等)。</summary>
+        public void ClearSelection()
+        {
+            if (SelectedItems.Count > 0)
+            {
+                SelectedItems.Clear();
+            }
         }
 
         /// <summary>現在表示中(フィルタ後)のアイテムを全選択する(Ctrl+A)。</summary>
@@ -462,11 +469,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
 
             if (string.IsNullOrWhiteSpace(_filterText))
             {
-                FilteredAssetItems.Clear();
-                foreach (AssetViewItem item in _sourceItems.Where(PassesTypeFilter))
-                {
-                    FilteredAssetItems.Add(item);
-                }
+                FilteredAssetItems.ReplaceAll(_sourceItems.Where(PassesTypeFilter));
                 StatusText = GetAssetCountText();
                 return;
             }
@@ -474,12 +477,8 @@ namespace ZenEditor.ContentsBrowser.ViewModels
             // 仮想ロケーション(お気に入り等)は手元の items を名前で絞るだけ。
             if (_sources.IsVirtual(_currentFolder))
             {
-                FilteredAssetItems.Clear();
-                foreach (AssetViewItem item in _sourceItems.Where(
-                    i => PassesTypeFilter(i) && i.DisplayName.Contains(_filterText, StringComparison.OrdinalIgnoreCase)))
-                {
-                    FilteredAssetItems.Add(item);
-                }
+                FilteredAssetItems.ReplaceAll(_sourceItems.Where(
+                    i => PassesTypeFilter(i) && i.DisplayName.Contains(_filterText, StringComparison.OrdinalIgnoreCase)));
                 StatusText = GetAssetCountText();
                 return;
             }
@@ -492,42 +491,25 @@ namespace ZenEditor.ContentsBrowser.ViewModels
         // 現在地以下を索引で高速検索(デバウンス + バックグラウンド + バッチ + キャンセル)。
         private async Task RunSearchAsync(string scope, string query, CancellationToken token)
         {
-            try { await Task.Delay(SearchDebounceMs, token); }
-            catch (OperationCanceledException) { return; }
+            // デバウンス。token を Task.Delay に渡すとキャンセル毎に TaskCanceledException が first-chance で
+            // 飛ぶ(打鍵数だけノイズ)。待ち切ってから token を確認する形にして、例外を発生させずに打ち切る。
+            await Task.Delay(SearchDebounceMs);
+            if (token.IsCancellationRequested)
+            {
+                return;
+            }
 
-            FilteredAssetItems.Clear();
             StatusText = "Searching…";
 
-            await Task.Run(() =>
+            // 全マッチを背景で「軽量アイテム」として構築(サムネは読まない=可視時に遅延)。
+            List<AssetViewItem>? results = await Task.Run(() =>
             {
-                var batch = new List<AssetViewItem>(SearchBatchSize);
-                void Flush()
-                {
-                    if (batch.Count == 0)
-                    {
-                        return;
-                    }
-                    AssetViewItem[] toAdd = batch.ToArray();
-                    batch.Clear();
-                    Dispatcher.UIThread.Post(() =>
-                    {
-                        if (token.IsCancellationRequested)
-                        {
-                            return;
-                        }
-                        foreach (AssetViewItem item in toAdd)
-                        {
-                            FilteredAssetItems.Add(item);
-                        }
-                        StatusText = GetAssetCountText();
-                    });
-                }
-
+                var list = new List<AssetViewItem>();
                 foreach (string path in _contentStore.Search(query, scope))
                 {
                     if (token.IsCancellationRequested)
                     {
-                        return;
+                        return null;
                     }
                     bool isFolder = _contentStore.FolderExists(path);
                     if (!isFolder && !path.EndsWith(AssetFile.Extension, StringComparison.OrdinalIgnoreCase))
@@ -546,25 +528,22 @@ namespace ZenEditor.ContentsBrowser.ViewModels
                         isFolder ? ContentItemKind.Folder : ContentItemKind.Asset,
                         isFolder ? null : path,
                         typeId, assetId);
-                    var item = new AssetViewItem(ci);
-                    if (!PassesTypeFilter(item))
+                    var item = new AssetViewItem(ci) { ThumbnailLoader = LoadThumbnail };
+                    if (PassesTypeFilter(item))
                     {
-                        continue; // 型フィルタ除外
-                    }
-                    LoadThumbnail(item);
-                    batch.Add(item);
-                    if (batch.Count >= SearchBatchSize)
-                    {
-                        Flush();
+                        list.Add(item);
                     }
                 }
-                Flush();
-            }, token);
+                return list;
+            }); // token は渡さない(渡すとキャンセル時に await が TaskCanceledException を投げる)。内部の IsCancellationRequested で打ち切る。
 
-            if (!token.IsCancellationRequested)
+            // 戻りは UI スレッド(ConfigureAwait なし)。全件を1回の Reset で反映 → グリッドは可視分だけ実体化。
+            if (token.IsCancellationRequested || results is null)
             {
-                Dispatcher.UIThread.Post(() => StatusText = GetAssetCountText());
+                return;
             }
+            FilteredAssetItems.ReplaceAll(results);
+            StatusText = GetAssetCountText();
         }
 
         // ===== 新規作成("New > 型") =====
