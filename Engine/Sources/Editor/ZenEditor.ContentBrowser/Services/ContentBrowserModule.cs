@@ -1,8 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
-using ZenEditor.ContentsBrowser.ViewModels;
+using ZenEditor.ContentBrowser.ViewModels;
 using ZenEditor.Core.Modules;
 
-namespace ZenEditor.ContentsBrowser.Services
+namespace ZenEditor.ContentBrowser.Services
 {
     /// <summary>コンテンツブラウザの ViewModel を登録するモジュール(データ層は Core の ContentSourceRegistry)。</summary>
     public sealed class ContentBrowserModule : IModule

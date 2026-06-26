@@ -1,10 +1,10 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:vm="clr-namespace:ZenEditor.ContentsBrowser.ViewModels"
-             xmlns:views="clr-namespace:ZenEditor.ContentsBrowser.Views"
+             xmlns:vm="clr-namespace:ZenEditor.ContentBrowser.ViewModels"
+             xmlns:views="clr-namespace:ZenEditor.ContentBrowser.Views"
              xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
              xmlns:ctrl="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls.TileView"
-             x:Class="ZenEditor.ContentsBrowser.Views.AssetView">
+             x:Class="ZenEditor.ContentBrowser.Views.AssetView">
     <UserControl.Styles>
         <!-- 名前編集中、使用不可文字・重複などで無効なときは枠を赤くする。
              :is(TextBox) で派生の InlineEditTextBox にも適用する。 -->

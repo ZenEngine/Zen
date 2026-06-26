@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Zen エディタ用の共有 MVVM/コレクションヘルパ置き場。フレームワーク中立(BCL のみ)で、
+    各パネル VM(ContentBrowser / SceneOutliner 等)から参照する。
+    依存なし(純 C#)。将来は共有 VM 基底やコマンド等もここへ集約してよい。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+</Project>

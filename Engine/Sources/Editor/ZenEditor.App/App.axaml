@@ -1,7 +1,7 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:docking="clr-namespace:ZenEditor.App.Docking"
-             xmlns:cb="clr-namespace:ZenEditor.ContentsBrowser.Views;assembly=ZenEditor.ContentsBrowser"
+             xmlns:cb="clr-namespace:ZenEditor.ContentBrowser.Views;assembly=ZenEditor.ContentBrowser"
              xmlns:so="clr-namespace:ZenEditor.SceneOutliner.Views;assembly=ZenEditor.SceneOutliner"
              xmlns:dp="clr-namespace:ZenEditor.DetailPanel.Views;assembly=ZenEditor.DetailPanel"
              xmlns:views="clr-namespace:ZenEditor.App.Views"

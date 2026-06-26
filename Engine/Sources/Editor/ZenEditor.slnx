@@ -14,7 +14,7 @@
   <Project Path="ZenEditor.Controls.TileView/ZenEditor.Controls.TileView.csproj" />
   <Project Path="ZenEditor.App/ZenEditor.App.csproj" />
   <Project Path="ZenEditor.CLI/ZenEditor.CLI.csproj" />
-  <Project Path="ZenEditor.ContentsBrowser/ZenEditor.ContentsBrowser.csproj" />
+  <Project Path="ZenEditor.ContentBrowser/ZenEditor.ContentBrowser.csproj" />
   <Project Path="ZenEditor.DetailPanel/ZenEditor.DetailPanel.csproj" />
   <Project Path="ZenEditor.Core/ZenEditor.Core.csproj" />
   <Project Path="ZenEditor.Extensibility/ZenEditor.Extensibility.csproj" />
@@ -22,6 +22,7 @@
   <Project Path="ZenEditor.Ipc/ZenEditor.Ipc.csproj" />
   <Project Path="ZenEditor.MaterialEditor/ZenEditor.MaterialEditor.csproj" />
   <Project Path="ZenEditor.Mathematics/ZenEditor.Mathematics.csproj" />
+  <Project Path="ZenEditor.Mvvm/ZenEditor.Mvvm.csproj" />
   <Project Path="ZenEditor.Platform.Windows/ZenEditor.Platform.Windows.csproj" />
   <Project Path="ZenEditor.Reflection/ZenEditor.Reflection.csproj" />
   <Project Path="ZenEditor.Scripting/ZenEditor.Scripting.csproj" />

@@ -5,7 +5,7 @@ using Dock.Model.Core;
 using Dock.Model.Controls;
 using ZenEditor.App.Docking;
 using ZenEditor.App.Viewport;
-using ZenEditor.ContentsBrowser.ViewModels;
+using ZenEditor.ContentBrowser.ViewModels;
 using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.SceneOutliner.ViewModels;

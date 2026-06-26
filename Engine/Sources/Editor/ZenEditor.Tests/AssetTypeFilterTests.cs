@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 using Xunit;
-using ZenEditor.ContentsBrowser.ViewModels;
+using ZenEditor.ContentBrowser.ViewModels;
 
 namespace ZenEditor.Tests
 {

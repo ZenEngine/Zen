@@ -1,9 +1,9 @@
 using System.Collections.Generic;
 using System.Linq;
-using ZenEditor.ContentsBrowser.ViewModels;
+using ZenEditor.ContentBrowser.ViewModels;
 using ZenEditor.Extensibility;
 
-namespace ZenEditor.ContentsBrowser
+namespace ZenEditor.ContentBrowser
 {
     /// <summary>
     /// コンテンツブラウザの右クリックメニュー述語(<c>IsVisible</c> / <c>CanExecute</c>)の共通判定。

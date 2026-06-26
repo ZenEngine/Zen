@@ -4,7 +4,7 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Core.Assets;
 
-namespace ZenEditor.ContentsBrowser.ViewModels
+namespace ZenEditor.ContentBrowser.ViewModels
 {
     /// <summary>
     /// 左ツリーの1ノード。<see cref="ContentItem"/> を包み、子は**展開時に遅延ロード**する

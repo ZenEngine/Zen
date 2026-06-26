@@ -1,9 +1,9 @@
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Markup.Xaml;
-using ZenEditor.ContentsBrowser.ViewModels;
+using ZenEditor.ContentBrowser.ViewModels;
 
-namespace ZenEditor.ContentsBrowser.Views
+namespace ZenEditor.ContentBrowser.Views
 {
     public partial class ContentBrowser : UserControl
     {

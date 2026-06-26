@@ -3,7 +3,7 @@ using CommunityToolkit.Mvvm.Input;
 using System;
 using System.Collections.ObjectModel;
 
-namespace ZenEditor.ContentsBrowser.ViewModels
+namespace ZenEditor.ContentBrowser.ViewModels
 {
     public partial class ContentBrowserViewModel : ObservableObject, IDisposable
     {

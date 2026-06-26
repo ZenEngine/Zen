@@ -8,6 +8,8 @@ namespace ZenEditor.Core.Assets
 
         public string? VirtualPath { get; init; }
 
+        public string? AssetFilePath { get; init; }
+
         public string? OutputDirectory { get; init; }
 
         public object? Options { get; init; }

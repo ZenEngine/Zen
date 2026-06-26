@@ -6,7 +6,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Core.Assets;
 using ZenEditor.Extensibility;
 
-namespace ZenEditor.ContentsBrowser.ViewModels
+namespace ZenEditor.ContentBrowser.ViewModels
 {
     /// <summary>
     /// 左フォルダツリー。<see cref="ContentSourceRegistry"/> を単一の真実にし、ルート(実ルート + Favorites)を出す。

@@ -8,7 +8,7 @@ using Avalonia.Platform;
 using ZenEditor.Core.Assets;
 using ZenEditor.Image;
 
-namespace ZenEditor.ContentsBrowser.Services
+namespace ZenEditor.ContentBrowser.Services
 {
     /// <summary>
     /// .znasset の Thumbnail セクションを読み、Avalonia の <see cref="Bitmap"/> にして返す。

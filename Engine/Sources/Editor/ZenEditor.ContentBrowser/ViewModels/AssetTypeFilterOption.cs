@@ -1,7 +1,7 @@
 using System;
 using CommunityToolkit.Mvvm.ComponentModel;
 
-namespace ZenEditor.ContentsBrowser.ViewModels
+namespace ZenEditor.ContentBrowser.ViewModels
 {
     /// <summary>型フィルタ popup の1項目(アセット型 + チェック状態)。</summary>
     public sealed partial class AssetTypeFilterOption : ObservableObject

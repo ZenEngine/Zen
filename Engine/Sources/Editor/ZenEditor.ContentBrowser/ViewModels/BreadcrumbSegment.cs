@@ -1,4 +1,4 @@
-namespace ZenEditor.ContentsBrowser.ViewModels
+namespace ZenEditor.ContentBrowser.ViewModels
 {
     /// <summary>パンくず1区切り（クリックでそのフォルダへ移動）。</summary>
     public sealed class BreadcrumbSegment

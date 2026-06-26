@@ -1,7 +1,7 @@
 using System.Collections.Generic;
 using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.App.Plugins;
-using ZenEditor.ContentsBrowser.Services;
+using ZenEditor.ContentBrowser.Services;
 using ZenEditor.Core.Modules;
 using ZenEditor.DetailPanel;
 using ZenEditor.SceneOutliner;

@@ -8,12 +8,13 @@ using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using ZenEditor.ContentsBrowser.Services;
+using ZenEditor.ContentBrowser.Services;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Extensibility;
+using ZenEditor.Mvvm;
 
-namespace ZenEditor.ContentsBrowser.ViewModels
+namespace ZenEditor.ContentBrowser.ViewModels
 {
     public delegate void CreateFolderHandler();
 
@@ -23,7 +24,7 @@ namespace ZenEditor.ContentsBrowser.ViewModels
     /// </summary>
     public sealed partial class AssetViewModel : ObservableObject, IDisposable, ISelectionSource
     {
-        public RangeObservableCollection<AssetViewItem> FilteredAssetItems { get; } = new();
+        public BulkObservableCollection<AssetViewItem> FilteredAssetItems { get; } = new();
         private readonly List<AssetViewItem> _sourceItems = new();
         public ObservableCollection<AssetViewItem> SelectedItems { get; } = new();
 

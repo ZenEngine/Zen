@@ -9,9 +9,9 @@ using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
-using ZenEditor.ContentsBrowser.ViewModels;
+using ZenEditor.ContentBrowser.ViewModels;
 
-namespace ZenEditor.ContentsBrowser.Views
+namespace ZenEditor.ContentBrowser.Views
 {
     public partial class AssetView : UserControl
     {

@@ -1,7 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
 
-namespace ZenEditor.ContentsBrowser.Views
+namespace ZenEditor.ContentBrowser.Views
 {
     public partial class DirectoryTreeView : UserControl
     {

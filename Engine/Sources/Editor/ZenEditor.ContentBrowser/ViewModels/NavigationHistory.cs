@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 
-namespace ZenEditor.ContentsBrowser.ViewModels
+namespace ZenEditor.ContentBrowser.ViewModels
 {
     /// <summary>
     /// コンテンツブラウザのフォルダ移動履歴(エクスプローラ風の戻る/進む)。

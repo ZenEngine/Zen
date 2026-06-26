@@ -3,7 +3,7 @@ using Avalonia.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Core.Assets;
 
-namespace ZenEditor.ContentsBrowser.ViewModels
+namespace ZenEditor.ContentBrowser.ViewModels
 {
     /// <summary>グリッド1セル。<see cref="ContentItem"/> を包み、インライン編集状態を持つ。</summary>
     public partial class AssetViewItem : ObservableObject
