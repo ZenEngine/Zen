@@ -1,14 +1,15 @@
-﻿
+using Sharpmake;
+
 namespace Zen
 {
     [Sharpmake.Generate]
-    public class ShaderToolProject : CommonProject
+    public class ZenShaderCompilerProject : CommonProject
     {
-        public ShaderToolProject()
+        public ZenShaderCompilerProject()
         {
-            // シェーダビルドツール(Windows)。NullRHI の Linux ビルドでは不要。
+            // C++ Slang backend. ZenShaderBuild invokes this for single shader compile jobs.
             AddTargets(CommonTarget.GetWin64Targets());
-            Name = "ShaderTool";
+            Name = "ShaderCompiler";
         }
 
         public override void ConfigureAll(Configuration conf, CommonTarget target)
@@ -19,6 +20,7 @@ namespace Zen
             conf.Output = Configuration.OutputType.Exe;
 
             conf.AddPrivateDependency<SlangProject>(target);
+            conf.AddPrivateDependency<CxxoptsProject>(target);
         }
     }
 }

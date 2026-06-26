@@ -26,13 +26,26 @@ internal static class CodeGenerator
         {
             builder.AppendLine();
 
+            if (type.Kind == ReflectedTypeKind.Enum)
+            {
+                string qualifiedName = "::" + string.Join("::", type.NamespaceStack.Append(type.Name));
+                builder.AppendLine($"ZEN_BEGIN_REFLECT_ENUM_NAMED({qualifiedName}, {type.Name})");
+                foreach (ReflectedEnumEntry entry in type.EnumEntries)
+                {
+                    builder.AppendLine($"\tZEN_REFLECT_ENUM_VALUE({entry.Name})");
+                }
+                builder.AppendLine($"ZEN_END_REFLECT_ENUM({qualifiedName})");
+                continue;
+            }
+
             foreach (string ns in type.NamespaceStack)
             {
                 builder.AppendLine($"namespace {ns}");
                 builder.AppendLine("{");
             }
 
-            builder.AppendLine($"ZEN_BEGIN_REFLECT({type.Name})");
+            string beginMacro = type.Kind == ReflectedTypeKind.Class ? "ZEN_BEGIN_REFLECT_CLASS" : "ZEN_BEGIN_REFLECT_STRUCT";
+            builder.AppendLine($"{beginMacro}({type.Name})");
             if (type.BaseName.Length > 0)
             {
                 // 基底がリフレクト済みでなければTrySetSuperが何もしないだけなので、常に出してよい。

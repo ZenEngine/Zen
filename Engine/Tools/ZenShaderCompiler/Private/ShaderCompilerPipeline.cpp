@@ -1,0 +1,111 @@
+#include "ShaderCompilerPipeline.h"
+
+#include "HeaderGenerator.h"
+#include "ReflectionManifestGenerator.h"
+#include "ShaderBinaryWriter.h"
+#include "ShaderBytecodeCompiler.h"
+
+#include <filesystem>
+#include <iostream>
+
+namespace zen::shader_compiler
+{
+	namespace
+	{
+		[[nodiscard]] bool EnsureOutputFileDirectory(const std::string& outputPath)
+		{
+			if (outputPath.empty())
+			{
+				return true;
+			}
+
+			const std::filesystem::path outputDir{ std::filesystem::path(outputPath).parent_path() };
+			if (outputDir.empty() || std::filesystem::exists(outputDir))
+			{
+				return true;
+			}
+
+			std::error_code ec{};
+			std::filesystem::create_directories(outputDir, ec);
+			if (ec)
+			{
+				std::cerr << "[error] Failed to create output directory: " << outputDir << "\n";
+				return false;
+			}
+			return true;
+		}
+	}
+
+	bool CompileShaderArtifacts(const CompilerOptions& opts)
+	{
+		if (opts.entryPoint.empty())
+		{
+			std::cerr << "[error] Zen-ShaderCompiler requires --entry <name> because bytecode generation needs a single entry point.\n";
+			return false;
+		}
+		if (opts.headerOutputPath.empty()
+			|| opts.reflectionOutputPath.empty()
+			|| opts.bytecodeOutputPath.empty())
+		{
+			std::cerr << "[error] Zen-ShaderCompiler requires --out-header, --out-reflection, and --out-bytecode.\n";
+			return false;
+		}
+		if (!EnsureOutputFileDirectory(opts.headerOutputPath)
+			|| !EnsureOutputFileDirectory(opts.reflectionOutputPath)
+			|| !EnsureOutputFileDirectory(opts.bytecodeOutputPath)
+			|| (!opts.shaderBinaryOutputPath.empty() && !EnsureOutputFileDirectory(opts.shaderBinaryOutputPath)))
+		{
+			return false;
+		}
+
+		GenerateOptions headerOptions{};
+		headerOptions.inputPath = opts.inputPath;
+		headerOptions.outputPath = opts.headerOutputPath;
+		headerOptions.entryPoint = opts.entryPoint;
+		headerOptions.namespaceName = opts.namespaceName;
+		headerOptions.profile = opts.profile;
+		headerOptions.format = opts.format;
+		headerOptions.defines = opts.defines;
+
+		ReflectOptions reflectOptions{};
+		reflectOptions.inputPath = opts.inputPath;
+		reflectOptions.outputPath = opts.reflectionOutputPath;
+		reflectOptions.entryPoint = opts.entryPoint;
+		reflectOptions.profile = opts.profile;
+		reflectOptions.format = opts.format;
+		reflectOptions.bytecodeFileName = std::filesystem::path(opts.bytecodeOutputPath).filename().string();
+		reflectOptions.defines = opts.defines;
+
+		CompileOptions compileOptions{};
+		compileOptions.inputPath = opts.inputPath;
+		compileOptions.outputPath = opts.bytecodeOutputPath;
+		compileOptions.entryPoint = opts.entryPoint;
+		compileOptions.profile = opts.profile;
+		compileOptions.format = opts.format;
+		compileOptions.defines = opts.defines;
+
+		if (!GenerateHeader(headerOptions))
+		{
+			return false;
+		}
+		if (!GenerateReflectionManifest(reflectOptions))
+		{
+			return false;
+		}
+		if (!CompileBytecode(compileOptions))
+		{
+			return false;
+		}
+		if (!opts.shaderBinaryOutputPath.empty()
+			&& !WriteShaderBinary(
+				opts.shaderBinaryOutputPath,
+				opts.reflectionOutputPath,
+				opts.bytecodeOutputPath))
+		{
+			return false;
+		}
+
+		std::cout << "[done] Compiled shader artifacts for " << opts.inputPath << "\n";
+		return true;
+	}
+}

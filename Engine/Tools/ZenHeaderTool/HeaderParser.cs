@@ -9,13 +9,23 @@ internal sealed class ParseException : Exception
 }
 
 internal sealed record ReflectedProperty(string Name, List<string> Attributes);
+internal sealed record ReflectedEnumEntry(string Name);
+
+internal enum ReflectedTypeKind
+{
+    Struct,
+    Class,
+    Enum,
+}
 
 internal sealed class ReflectedType
 {
     public required string HeaderPath { get; init; }
     public required string Name { get; init; }
+    public required ReflectedTypeKind Kind { get; init; }
     public required List<string> NamespaceStack { get; init; }
     public required List<ReflectedProperty> Properties { get; init; }
+    public List<ReflectedEnumEntry> EnumEntries { get; } = new();
     public List<string> Functions { get; } = new();
     /** 最初の基底クラス名(なければ空)。単一継承のみリフレクション対象。 */
     public string BaseName { get; set; } = "";
@@ -26,12 +36,12 @@ internal sealed class ReflectedType
  * 制限付きヘッダパーサ(トークン列に対する再帰下降)。
  * 対応する文法(これ以外は file(line): error で停止):
  *
- *   ZEN_CLASS()
+ *   ZNCLASS() / ZNSTRUCT()
  *   struct|class Name [final] [: 基底リスト]
  *   {
  *       ZEN_REFLECT_BODY();
  *
- *       ZEN_PROPERTY([Attr, ...])
+ *       ZNPROPERTY([Attr, ...])
  *       <型トークン列> fieldName [{...}|= ...];
  *   };
  *
@@ -88,18 +98,29 @@ internal sealed class HeaderParser
                 continue;
             }
 
-            if (token.Is("ZEN_CLASS"))
+            if (IsTypeMarker(token))
             {
                 if (namespaceStack.Any(n => n.Name.Length == 0))
                 {
                     throw Error(token, "無名名前空間内の型はリフレクションできません(.generated.cppから定義できないため)");
                 }
-                results.Add(ParseReflectedClass(token, namespaceStack.Select(n => n.Name).ToList(), ref braceDepth));
+                if (token.Is("ZNENUM"))
+                {
+                    results.Add(ParseReflectedEnum(token, namespaceStack.Select(n => n.Name).ToList(), ref braceDepth));
+                }
+                else
+                {
+                    results.Add(ParseReflectedClass(token, namespaceStack.Select(n => n.Name).ToList(), ref braceDepth));
+                }
             }
         }
 
         return results;
     }
+
+    private static bool IsTypeMarker(Token token)
+        => token.Is("ZNCLASS") || token.Is("ZNSTRUCT") || token.Is("ZNENUM")
+        ;
 
     //------------------------------------------------------------------
     // 文法要素
@@ -144,18 +165,24 @@ internal sealed class HeaderParser
 
     private ReflectedType ParseReflectedClass(Token marker, List<string> namespaceStack, ref int braceDepth)
     {
-        // ZEN_CLASS(...) — クラス属性は現状未定義なので空のみ許可。
+        // ZNCLASS(...) / ZNSTRUCT(...) — 型属性は現状未定義なので空のみ許可。
         List<string> classAttributes = ParseAttributeList(marker);
         if (classAttributes.Count > 0)
         {
-            throw Error(marker, $"ZEN_CLASSの属性 '{classAttributes[0]}' は未対応です");
+            throw Error(marker, $"type marker attribute '{classAttributes[0]}' is not supported.");
         }
 
         Token keyword = Next();
         if (!keyword.Is("struct") && !keyword.Is("class"))
         {
-            throw Error(keyword, "ZEN_CLASS()の直後はstructまたはclassの宣言である必要があります");
+            throw Error(keyword, "ZNCLASS()/ZNSTRUCT() must be followed by a struct or class declaration.");
         }
+
+        ReflectedTypeKind kind = marker.Is("ZNCLASS")
+            ? ReflectedTypeKind.Class
+            : marker.Is("ZNSTRUCT")
+                ? ReflectedTypeKind.Struct
+                : keyword.Is("class") ? ReflectedTypeKind.Class : ReflectedTypeKind.Struct;
 
         Token nameToken = Next();
         if (nameToken.Kind != TokenKind.Identifier)
@@ -178,7 +205,7 @@ internal sealed class HeaderParser
             }
             if (token.IsSymbol(';'))
             {
-                throw Error(token, $"ZEN_CLASS()の付いた'{nameToken.Text}'が前方宣言です(定義に付けてください)");
+                throw Error(token, $"'{nameToken.Text}' has a reflection marker on a forward declaration. Put it on the definition.");
             }
             if (token.IsSymbol('{') && baseAngleDepth == 0)
             {
@@ -217,6 +244,7 @@ internal sealed class HeaderParser
         {
             HeaderPath = _filePath,
             Name = nameToken.Text,
+            Kind = kind,
             NamespaceStack = new List<string>(namespaceStack),
             Properties = new List<ReflectedProperty>(),
             BaseName = baseName,
@@ -255,11 +283,11 @@ internal sealed class HeaderParser
                 result.HasReflectBody = true;
                 continue;
             }
-            if (token.Is("ZEN_CLASS"))
+            if (IsTypeMarker(token))
             {
-                throw Error(token, "入れ子のZEN_CLASSは未対応です(型をトップレベルに移動してください)");
+                throw Error(token, "Nested reflection type markers are not supported. Move the type to top level.");
             }
-            if (token.Is("ZEN_PROPERTY"))
+            if (token.Is("ZNPROPERTY"))
             {
                 List<string> attributes = ParseAttributeList(token);
                 foreach (string attribute in attributes)
@@ -274,12 +302,12 @@ internal sealed class HeaderParser
                 result.Properties.Add(new ReflectedProperty(fieldName, attributes));
                 continue;
             }
-            if (token.Is("ZEN_FUNCTION"))
+            if (token.Is("ZNFUNCTION"))
             {
                 List<string> attributes = ParseAttributeList(token);
                 if (attributes.Count > 0)
                 {
-                    throw Error(token, $"ZEN_FUNCTIONの属性 '{attributes[0]}' は未対応です");
+                    throw Error(token, $"ZNFUNCTION attribute '{attributes[0]}' is not supported.");
                 }
 
                 (string functionName, int depthDelta) = ParseFunctionDeclaration(token);
@@ -291,6 +319,93 @@ internal sealed class HeaderParser
         if (!result.HasReflectBody)
         {
             throw Error(marker, $"'{nameToken.Text}'にZEN_REFLECT_BODY();がありません");
+        }
+
+        return result;
+    }
+
+    /** ZNENUM() の付いた enum 定義からエントリ名を拾う。値は生成C++側で評価する。 */
+    private ReflectedType ParseReflectedEnum(Token marker, List<string> namespaceStack, ref int braceDepth)
+    {
+        List<string> attributes = ParseAttributeList(marker);
+        if (attributes.Count > 0)
+        {
+            throw Error(marker, $"ZNENUM attribute '{attributes[0]}' is not supported.");
+        }
+
+        Token enumToken = Next();
+        if (!enumToken.Is("enum"))
+        {
+            throw Error(enumToken, "ZNENUM() must be followed by an enum declaration.");
+        }
+        if (Peek().Is("class") || Peek().Is("struct"))
+        {
+            Next();
+        }
+
+        Token nameToken = Next();
+        if (nameToken.Kind != TokenKind.Identifier)
+        {
+            throw Error(nameToken, "enum name could not be parsed.");
+        }
+
+        while (!PeekSymbol('{'))
+        {
+            Token token = Next();
+            if (token.Kind == TokenKind.EndOfFile || token.IsSymbol(';'))
+            {
+                throw Error(token, $"ZNENUM() attached to '{nameToken.Text}' must be placed on the enum definition.");
+            }
+        }
+        Next();
+        ++braceDepth;
+        int bodyDepth = braceDepth;
+
+        var result = new ReflectedType
+        {
+            HeaderPath = _filePath,
+            Name = nameToken.Text,
+            Kind = ReflectedTypeKind.Enum,
+            NamespaceStack = new List<string>(namespaceStack),
+            Properties = new List<ReflectedProperty>(),
+        };
+
+        bool expectEntryName = true;
+        while (true)
+        {
+            Token token = Next();
+            if (token.Kind == TokenKind.EndOfFile)
+            {
+                throw Error(marker, $"'{nameToken.Text}' enum body is not closed.");
+            }
+            if (token.IsSymbol('{'))
+            {
+                ++braceDepth;
+                continue;
+            }
+            if (token.IsSymbol('}'))
+            {
+                --braceDepth;
+                if (braceDepth < bodyDepth)
+                {
+                    break;
+                }
+                continue;
+            }
+            if (braceDepth != bodyDepth)
+            {
+                continue;
+            }
+            if (token.IsSymbol(','))
+            {
+                expectEntryName = true;
+                continue;
+            }
+            if (expectEntryName && token.Kind == TokenKind.Identifier)
+            {
+                result.EnumEntries.Add(new ReflectedEnumEntry(token.Text));
+                expectEntryName = false;
+            }
         }
 
         return result;
@@ -345,7 +460,7 @@ internal sealed class HeaderParser
     }
 
     /**
-     * ZEN_PROPERTY(...)の直後のメンバ宣言からフィールド名を取り出す。
+     * ZNPROPERTY(...)の直後のメンバ宣言からフィールド名を取り出す。
      * フィールド名 = 初期化子('{' '=' '[')または';'の直前の識別子。
      * テンプレート引数内のカンマと区別するため山括弧の深さを追跡し、
      * トップレベルのカンマ(int a, b;)は複数宣言子としてエラーにする。
@@ -363,7 +478,7 @@ internal sealed class HeaderParser
             Token token = Next();
             if (token.Kind == TokenKind.EndOfFile)
             {
-                throw Error(marker, "ZEN_PROPERTYの次の宣言が';'で終わっていません");
+                throw Error(marker, "ZNPROPERTYの次の宣言が';'で終わっていません");
             }
 
             bool atTopLevel = braceDepth == 0 && parenDepth == 0 && angleDepth == 0;
@@ -376,14 +491,14 @@ internal sealed class HeaderParser
                 }
                 if (fieldName.Length == 0)
                 {
-                    throw Error(marker, "ZEN_PROPERTYの次の宣言からフィールド名が読み取れません");
+                    throw Error(marker, "ZNPROPERTYの次の宣言からフィールド名が読み取れません");
                 }
                 return fieldName;
             }
 
             if (token.IsSymbol(',') && atTopLevel)
             {
-                throw Error(token, "1つのZEN_PROPERTYに複数の宣言子(int a, b; の形)は付けられません。1フィールドずつ宣言してください");
+                throw Error(token, "1つのZNPROPERTYに複数の宣言子(int a, b; の形)は付けられません。1フィールドずつ宣言してください");
             }
 
             if ((token.IsSymbol('{') || token.IsSymbol('=') || token.IsSymbol('[')) && atTopLevel && fieldName.Length == 0)
@@ -393,7 +508,7 @@ internal sealed class HeaderParser
 
             if (token.IsSymbol('(') && atTopLevel && fieldName.Length == 0)
             {
-                throw Error(token, "ZEN_PROPERTYは関数・丸括弧初期化には付けられません(初期化は{}を使い、関数型フィールドはリフレクション非対応です)");
+                throw Error(token, "ZNPROPERTYは関数・丸括弧初期化には付けられません(初期化は{}を使い、関数型フィールドはリフレクション非対応です)");
             }
 
             if (token.IsSymbol('{')) { ++braceDepth; continue; }
@@ -417,7 +532,7 @@ internal sealed class HeaderParser
     }
 
     /**
-     * ZEN_FUNCTION(...)の直後のメンバ関数宣言から関数名を取り出す。
+     * ZNFUNCTION(...)の直後のメンバ関数宣言から関数名を取り出す。
      * 関数名 = 最初の'('の直前の識別子。宣言(;)と定義({...})の両方に対応する。
      * 戻り値の深さ補正は、本体を消費した場合も結果的に0になる(開きと閉じを両方消費するため)。
      */
@@ -432,11 +547,11 @@ internal sealed class HeaderParser
             Token token = Next();
             if (token.Kind == TokenKind.EndOfFile)
             {
-                throw Error(marker, "ZEN_FUNCTIONの次の関数宣言が読み取れません");
+                throw Error(marker, "ZNFUNCTIONの次の関数宣言が読み取れません");
             }
             if (token.IsSymbol(';') || token.IsSymbol('{'))
             {
-                throw Error(marker, "ZEN_FUNCTIONの次の宣言が関数ではありません(フィールドにはZEN_PROPERTYを使ってください)");
+                throw Error(marker, "ZNFUNCTIONの次の宣言が関数ではありません(フィールドにはZNPROPERTYを使ってください)");
             }
             if (token.IsSymbol('<')) { ++angleDepth; continue; }
             if (token.IsSymbol('>') && angleDepth > 0) { --angleDepth; continue; }
@@ -451,7 +566,7 @@ internal sealed class HeaderParser
         }
         if (lastIdentifier.Length == 0)
         {
-            throw Error(marker, "ZEN_FUNCTIONの関数名が読み取れません");
+            throw Error(marker, "ZNFUNCTIONの関数名が読み取れません");
         }
         if (lastIdentifier == "operator")
         {

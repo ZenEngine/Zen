@@ -1,7 +1,7 @@
 // ZenHeaderTool
 // 制限付きヘッダパーサ。
 //
-// ZEN_CLASS() / ZEN_PROPERTY(...) マーカーの付いたヘッダを走査し、リフレクション登録コード
+// ZNCLASS() / ZNSTRUCT() / ZNENUM() / ZNPROPERTY(...) / ZNFUNCTION(...) マーカーの付いたヘッダを走査し、リフレクション登録コード
 // (<Module>/Private/<Module>.generated.cpp)を生成する。
 //
 // 設計方針(ユーザー合意済み):
@@ -55,7 +55,7 @@ internal static class Program
                 string text = File.ReadAllText(headerPath);
 
                 // 高速事前フィルタ: マーカーが無いファイルはパースしない。
-                if (!text.Contains("ZEN_CLASS"))
+                if (!ContainsReflectionMarker(text))
                 {
                     continue;
                 }
@@ -128,4 +128,9 @@ internal static class Program
             }
         }
     }
+
+    private static bool ContainsReflectionMarker(string text)
+        => text.Contains("ZNCLASS", StringComparison.Ordinal)
+        || text.Contains("ZNSTRUCT", StringComparison.Ordinal)
+        || text.Contains("ZNENUM", StringComparison.Ordinal);
 }
