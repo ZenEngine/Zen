@@ -1,11 +1,8 @@
-#include <ZnFileSystem/ReflectionExport.h>
-#include <ZnFileSystem/FileHandle.h>
-#include <ZnFileSystem/IFileProvider.h>
+#include <ZnCore/Reflection/ReflectionJson.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnCore/Strings/String.h>
 #include <cstdio>
 #include <new>
-#include <ZnCore/Containers/Span.h>
 #include <string>
 
 namespace zen
@@ -89,7 +86,7 @@ namespace zen
 		}
 	}
 
-	bool ExportReflectionToJson(const char8_t* path)
+	String SerializeReflectionToJson()
 	{
 		String json{};
 		json.reserve(64 * 1024);
@@ -113,11 +110,31 @@ namespace zen
 			json += String{ u8"\", \"typeId\": " } + ToStr(type.GetTypeId());
 			json += String{ u8", \"size\": " } + ToStr(type.GetSize());
 			json += String{ u8", \"alignment\": " } + ToStr(type.GetAlignment());
+			json += u8", \"kind\": \"";
+			json += ZnTypeKindToString(type.GetKind());
+			json += u8"\"";
 			if (type.GetSuper())
 			{
 				json += u8", \"super\": \"";
 				AppendEscaped(json, type.GetSuper()->GetName());
 				json += u8"\"";
+			}
+
+			if (type.IsEnum())
+			{
+				json += u8",\n   \"entries\": [\n";
+				const std::vector<ZnEnumEntry>& entries{ type.GetEnumEntries() };
+				for (size_t i{ 0 }; i < entries.size(); ++i)
+				{
+					const ZnEnumEntry& entry{ entries[i] };
+					json += u8"    {\"name\": \"";
+					AppendEscaped(json, entry.name);
+					json += String{ u8"\", \"valueId\": " } + ToStr(entry.valueId);
+					json += String{ u8", \"value\": " } + ToStr(entry.value);
+					json += u8"}";
+					json += (i + 1 < entries.size()) ? u8",\n" : u8"\n";
+				}
+				json += u8"   ]";
 			}
 
 			json += u8",\n   \"fields\": [\n";
@@ -207,12 +224,6 @@ namespace zen
 		}
 
 		json += u8"]\n}\n";
-
-		std::unique_ptr<IFileHandle> file{ IFileProvider::GetPhysicalProvider().OpenWrite(path) };
-		if (!file)
-		{
-			return false;
-		}
-		return file->Write(zen::Span<const std::byte>{ reinterpret_cast<const std::byte*>(json.data()), json.size() });
+		return json;
 	}
 }
