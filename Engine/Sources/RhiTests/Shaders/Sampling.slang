@@ -6,7 +6,7 @@ cbuffer Push : register(b0)
 	uint samplerSelect;  // 0=LinearClamp(s2), 1=PointClamp(s0), 2=LinearWrap(s3)
 };
 
-// b1のルートCBV(Device::SetFrameConstantsで設定)。
+// b1の定数バッファスロット(CommandContext::SetShaderConstantBuffer(0)で設定)。
 struct ViewConstants { float4 color; };
 ConstantBuffer<ViewConstants> gView : register(b1);
 
