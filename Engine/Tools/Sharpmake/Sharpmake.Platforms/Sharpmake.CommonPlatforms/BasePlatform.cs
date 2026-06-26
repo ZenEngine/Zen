@@ -474,6 +474,13 @@ namespace Sharpmake
         }
         public virtual void GenerateProjectConfigurationCustomMakeFile(IVcxprojGenerationContext context, IFileGenerator generator)
         {
+            if (context.Configuration.CustomBuildSettings?.AutoConfigure == false)
+            {
+                context.Options["PreprocessorDefinitions"] = RemoveLineTag;
+                context.Options["NMakeIncludeSearchPath"] = RemoveLineTag;
+                context.Options["IntellisenseCommandLineOptions"] = RemoveLineTag;
+            }
+
             generator.Write(_projectConfigurationsCustomMakefile);
         }
 

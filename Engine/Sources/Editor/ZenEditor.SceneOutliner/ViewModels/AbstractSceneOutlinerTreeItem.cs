@@ -78,5 +78,8 @@ namespace ZenEditor.SceneOutliner.ViewModels
                 child._parent = null;
             }
         }
+
+        /// <summary>据え置きツリーの増分同期(可視フィルタ)用に親リンクだけ更新する。コレクション操作は呼び出し側が行う。</summary>
+        internal void SetParent(AbstractSceneOutlinerTreeItem? parent) => _parent = parent;
     }
 }

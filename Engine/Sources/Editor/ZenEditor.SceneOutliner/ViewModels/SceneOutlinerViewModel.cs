@@ -30,6 +30,14 @@ namespace ZenEditor.SceneOutliner.ViewModels
         private readonly IOutlinerDataSource _dataSource;
         private readonly ISelectionService? _selection;
 
+        // 据え置きツリー(UE 流): Entity 1つ = VM ノード1つを使い回す。検索や Reparent で作り直さないので、
+        // 展開状態(IsExpanded)はノード自身に乗ったまま保たれる。Populate は「可視集合の増分同期」だけを行う。
+        private readonly Dictionary<Entity, EntityTreeItemViewModel> _entityNodes = new();
+        private LevelTreeItemViewModel? _levelNode;
+
+        // 検索のために一時展開したノードの「元の IsExpanded」。フィルタ解除時に戻す(検索後に開きっぱなしを防ぐ)。
+        private readonly Dictionary<AbstractSceneOutlinerTreeItem, bool> _revealedExpansion = new();
+
         /// <summary>検索フィルタ。一致するアイテムとその祖先のみ表示する。</summary>
         [ObservableProperty]
         public partial string SearchText { get; set; } = string.Empty;
@@ -43,8 +51,14 @@ namespace ZenEditor.SceneOutliner.ViewModels
                 // モデル層の選択を購読し、外部(ランタイムのピッキング等)からの変更を行へ反映する。
                 _selection.Changed += OnModelSelectionChanged;
             }
-            // データ源の変化(シーン切替 = ISceneService 由来)で一覧を取り直す。
-            _dataSource.Changed += () => Dispatcher.UIThread.Post(Populate);
+            // データ源の変化(シーン切替 = ISceneService 由来)。別シーンなのでノードキャッシュを捨てて作り直す。
+            _dataSource.Changed += () => Dispatcher.UIThread.Post(() =>
+            {
+                _entityNodes.Clear();
+                _revealedExpansion.Clear();
+                _levelNode = null;
+                Populate();
+            });
 
             Populate();
 
@@ -92,79 +106,126 @@ namespace ZenEditor.SceneOutliner.ViewModels
 
         partial void OnSearchTextChanged(string value) => Populate();
 
+        /// <summary>
+        /// 据え置きツリーへ検索フィルタを反映する(作り直さない)。ノードは <see cref="_entityNodes"/> で使い回し、
+        /// 各ノードの可視な子だけを <see cref="AbstractSceneOutlinerTreeItem.Children"/> へ増分同期する。
+        /// 展開状態はノードが持つので保たれる。シーン切替時のみ呼び出し側がキャッシュを捨てて作り直す。
+        /// </summary>
         public void Populate()
         {
-            _rootItems.Clear();
+            string? filter = string.IsNullOrWhiteSpace(SearchText) ? null : SearchText;
 
-            string filter = SearchText;
-            bool hasFilter = !string.IsNullOrWhiteSpace(filter);
-
-            // 最上位 = レベル(WorldAsset)。配下 = エンティティ(Entity ツリー)。
-            WorldAsset? level = _dataSource.Level;
-            if (level != null)
+            // フィルタ解除なら、検索のために一時展開したノードを元の状態へ戻す(検索後に開きっぱなしを防ぐ)。
+            if (filter == null && _revealedExpansion.Count > 0)
             {
-                var levelNode = new LevelTreeItemViewModel(level);
-                foreach (Entity entity in level.Entities)
+                foreach (KeyValuePair<AbstractSceneOutlinerTreeItem, bool> kv in _revealedExpansion)
                 {
-                    AbstractSceneOutlinerTreeItem? child =
-                        hasFilter ? BuildFiltered(entity, filter) : BuildNode(entity);
-                    if (child != null)
-                    {
-                        levelNode.AddChild(child);
-                    }
+                    kv.Key.IsExpanded = kv.Value;
                 }
-                // フィルタ時は一致が配下に無ければレベルごと隠す。無フィルタなら常に表示。
-                if (!hasFilter || levelNode.Children.Count > 0)
+                _revealedExpansion.Clear();
+            }
+
+            WorldAsset? level = _dataSource.Level;
+            if (level == null)
+            {
+                SyncList(_rootItems, EmptyItems, null);
+                OnPropertyChanged(nameof(IsEmpty));
+                return;
+            }
+
+            _levelNode ??= new LevelTreeItemViewModel(level) { IsExpanded = true };
+
+            var visibleRoots = new List<AbstractSceneOutlinerTreeItem>();
+            foreach (Entity entity in level.Entities)
+            {
+                if (BuildVisible(entity, filter) is { } node)
                 {
-                    levelNode.IsExpanded = true;
-                    _rootItems.Add(levelNode);
+                    visibleRoots.Add(node);
                 }
             }
+            SyncList(_levelNode.Children, visibleRoots, _levelNode);
+
+            // フィルタ時は一致が配下に無ければレベルごと隠す。無フィルタなら常に表示。
+            bool levelVisible = filter == null || visibleRoots.Count > 0;
+            SyncList(_rootItems, levelVisible ? new List<AbstractSceneOutlinerTreeItem> { _levelNode } : EmptyItems, null);
 
             OnPropertyChanged(nameof(IsEmpty));
         }
 
-        private static AbstractSceneOutlinerTreeItem BuildNode(Entity entity)
+        private static readonly List<AbstractSceneOutlinerTreeItem> EmptyItems = new();
+
+        // entity に対応する据え置きノードを返し、可視な子を増分同期する。フィルタ時に「自身も子孫も不一致」なら null。
+        private EntityTreeItemViewModel? BuildVisible(Entity entity, string? filter)
         {
-            var node = new EntityTreeItemViewModel(entity);
+            EntityTreeItemViewModel node = GetOrCreateNode(entity);
+            bool selfMatch = filter == null || entity.Name.Contains(filter, StringComparison.OrdinalIgnoreCase);
+
+            var visibleChildren = new List<AbstractSceneOutlinerTreeItem>();
             foreach (Entity child in entity.Children)
             {
-                node.AddChild(BuildNode(child));
+                if (BuildVisible(child, filter) is { } childNode)
+                {
+                    visibleChildren.Add(childNode);
+                }
             }
-            if (entity.Children.Count > 0)
+
+            if (filter != null && !selfMatch && visibleChildren.Count == 0)
             {
-                node.IsExpanded = true; // 既定で展開しておく
+                return null; // 自身も子孫も不一致 → 隠す
+            }
+
+            SyncList(node.Children, visibleChildren, node);
+
+            // 子孫一致を見せるため一時展開する。元の状態は一度だけ保存し、フィルタ解除時に戻す。
+            if (filter != null && visibleChildren.Count > 0 && !node.IsExpanded)
+            {
+                _revealedExpansion.TryAdd(node, node.IsExpanded);
+                node.IsExpanded = true;
             }
             return node;
         }
 
-        /// <summary>検索一致するエンティティ＋その祖先だけからなる部分木を作る。一致無しなら null。</summary>
-        private static AbstractSceneOutlinerTreeItem? BuildFiltered(Entity entity, string filter)
+        private EntityTreeItemViewModel GetOrCreateNode(Entity entity)
         {
-            bool selfMatch = entity.Name.Contains(filter, StringComparison.OrdinalIgnoreCase);
-
-            var matchedChildren = new List<AbstractSceneOutlinerTreeItem>();
-            foreach (Entity child in entity.Children)
+            if (!_entityNodes.TryGetValue(entity, out EntityTreeItemViewModel? node))
             {
-                AbstractSceneOutlinerTreeItem? filteredChild = BuildFiltered(child, filter);
-                if (filteredChild != null)
+                // 新規ノードは既定で展開(初出のみ)。以降はノードが展開状態を保持する。
+                node = new EntityTreeItemViewModel(entity) { IsExpanded = entity.Children.Count > 0 };
+                _entityNodes[entity] = node;
+            }
+            return node;
+        }
+
+        // target を desired に最小操作で一致させる(据え置きノードを使い回し、不要な Reset を出さない)。
+        // parent != null のとき、挿入した子の親リンクも更新する。
+        private static void SyncList(
+            ObservableCollection<AbstractSceneOutlinerTreeItem> target,
+            List<AbstractSceneOutlinerTreeItem> desired,
+            AbstractSceneOutlinerTreeItem? parent)
+        {
+            var desiredSet = new HashSet<AbstractSceneOutlinerTreeItem>(desired);
+            for (int i = target.Count - 1; i >= 0; i--)
+            {
+                if (!desiredSet.Contains(target[i]))
                 {
-                    matchedChildren.Add(filteredChild);
+                    target[i].SetParent(null);
+                    target.RemoveAt(i);
                 }
             }
-
-            if (!selfMatch && matchedChildren.Count == 0)
+            for (int i = 0; i < desired.Count; i++)
             {
-                return null;
+                AbstractSceneOutlinerTreeItem want = desired[i];
+                int cur = target.IndexOf(want);
+                if (cur < 0)
+                {
+                    target.Insert(i, want);
+                    want.SetParent(parent);
+                }
+                else if (cur != i)
+                {
+                    target.Move(cur, i);
+                }
             }
-
-            var node = new EntityTreeItemViewModel(entity);
-            foreach (AbstractSceneOutlinerTreeItem child in matchedChildren)
-            {
-                node.AddChild(child);
-            }
-            node.IsExpanded = true; // 一致を見せるため展開
-            return node;
         }
 
         /// <summary>右クリックメニュー構築時に選択中アイテムを供給する。</summary>

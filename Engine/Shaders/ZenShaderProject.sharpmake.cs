@@ -33,13 +33,8 @@ namespace Zen
             string shaderBuildLauncherPath = @"[project.SharpmakeCsPath]\..\Tools\ZenShaderBuild\ZenShaderBuild.bat";
             const string CommandSeparator = " &amp;&amp; ";
 
-            string environment =
-                @"set ""ZEN_SHADERBUILD_CONFIGURATION=[target.Optimization]""" + CommandSeparator +
-                @"set ""ZEN_SHADERBUILD_OUTPUT_DIR=[conf.TargetPath]""";
-
             string buildCommand =
-                environment +
-                CommandSeparator + "call " + Quote(shaderBuildLauncherPath) +
+                "call " + Quote(shaderBuildLauncherPath) +
                 " build" +
                 " --manifest " + Quote(manifestPath) +
                 " --source-root " + Quote(sourceRoot) +
@@ -48,8 +43,7 @@ namespace Zen
                 " --stamp " + Quote(stampPath);
 
             string cleanCommand =
-                environment +
-                CommandSeparator + "call " + Quote(shaderBuildLauncherPath) +
+                "call " + Quote(shaderBuildLauncherPath) +
                 " clean" +
                 " --manifest " + Quote(manifestPath) +
                 " --generated-dir " + Quote(generatedDir) +
@@ -63,7 +57,32 @@ namespace Zen
                 RebuildCommand = cleanCommand + CommandSeparator + buildCommand,
                 CleanCommand = cleanCommand,
                 OutputFile = stampPath,
+                AutoConfigure = false,
             };
+        }
+
+        [ConfigurePriority(ConfigurePriorities.Compiler + 100)]
+        [Configure]
+        public virtual void ConfigureShaderNMakeDisplay(Configuration conf, CommonTarget target)
+        {
+            if (conf.CustomBuildSettings == null)
+            {
+                return;
+            }
+
+            conf.Defines.Clear();
+            conf.ExportDefines.Clear();
+            conf.IncludePaths.Clear();
+            conf.IncludePrivatePaths.Clear();
+            conf.IncludeSystemPaths.Clear();
+            conf.AdditionalCompilerOptions.Clear();
+            conf.AdditionalLinkerOptions.Clear();
+            conf.IntellisenseAdditionalDefines.Clear();
+            conf.IntellisenseAdditionalCommandLineOptions.Clear();
+
+            conf.CustomProperties["NMakePreprocessorDefinitions"] = "";
+            conf.CustomProperties["NMakeIncludeSearchPath"] = "";
+            conf.CustomProperties["AdditionalOptions"] = "";
         }
 
         private static string Quote(string value)
