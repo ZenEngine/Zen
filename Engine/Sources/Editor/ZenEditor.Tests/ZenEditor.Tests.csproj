@@ -21,7 +21,9 @@
     <ProjectReference Include="..\ZenEditor.App\ZenEditor.App.csproj" />
     <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
     <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
+    <ProjectReference Include="..\ZenEditor.Settings\ZenEditor.Settings.csproj" />
     <ProjectReference Include="..\ZenEditor.Mathematics\ZenEditor.Mathematics.csproj" />
+    <ProjectReference Include="..\ZenEditor.Material\ZenEditor.Material.csproj" />
     <ProjectReference Include="..\ZenEditor.MaterialEditor\ZenEditor.MaterialEditor.csproj" />
   </ItemGroup>
 

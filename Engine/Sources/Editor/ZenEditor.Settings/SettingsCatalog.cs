@@ -3,7 +3,10 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 
-namespace ZenEditor.Reflection.Config
+using ZenEditor.Reflection;
+using ZenEditor.Reflection.Config;
+
+namespace ZenEditor.Settings
 {
     /// <summary>
     /// 環境設定(Preferences)に出す設定ページ(<see cref="ISettingsUIProvider"/> 実装クラス)の発見。

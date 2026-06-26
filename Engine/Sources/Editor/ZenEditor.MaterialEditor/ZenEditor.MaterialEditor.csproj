@@ -25,6 +25,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.Material\ZenEditor.Material.csproj" />
     <ProjectReference Include="..\ZenEditor.Extensibility\ZenEditor.Extensibility.csproj" />
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
     <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />

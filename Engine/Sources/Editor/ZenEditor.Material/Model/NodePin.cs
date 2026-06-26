@@ -1,4 +1,4 @@
-namespace ZenEditor.MaterialEditor.Model
+namespace ZenEditor.Material.Model
 {
     public enum PinDirection { Input, Output }
 

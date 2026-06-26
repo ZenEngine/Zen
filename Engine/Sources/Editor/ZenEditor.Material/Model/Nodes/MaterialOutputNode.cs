@@ -1,6 +1,6 @@
-using ZenEditor.MaterialEditor.Compiler;
+using ZenEditor.Material.Compiler;
 
-namespace ZenEditor.MaterialEditor.Model.Nodes
+namespace ZenEditor.Material.Model.Nodes
 {
     /// <summary>
     /// マテリアルの最終出力(ルート)。コンパイラはここの入力からグラフを遡って HLSL を生成する。

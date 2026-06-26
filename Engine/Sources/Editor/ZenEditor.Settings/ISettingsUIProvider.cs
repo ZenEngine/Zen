@@ -1,4 +1,7 @@
-namespace ZenEditor.Reflection.Config
+using ZenEditor.Reflection;
+using ZenEditor.Reflection.Config;
+
+namespace ZenEditor.Settings
 {
     /// <summary>
     /// 設定クラスがエディタの環境設定(Preferences)UI に**表示**されることを宣言するインターフェース。

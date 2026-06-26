@@ -1,9 +1,9 @@
 using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
-using ZenEditor.MaterialEditor.Compiler;
+using ZenEditor.Material.Compiler;
 using ZenEditor.Mathematics;
 
-namespace ZenEditor.MaterialEditor.Model.Nodes
+namespace ZenEditor.Material.Model.Nodes
 {
     /// <summary>
     /// コメント(グルーピング枠)。ピンを持たず、コンパイル対象外。Blender/UE のコメント枠相当で、

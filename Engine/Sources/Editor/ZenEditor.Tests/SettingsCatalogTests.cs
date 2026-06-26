@@ -1,6 +1,7 @@
 using System.Linq;
 using Xunit;
 using ZenEditor.Reflection.Config;
+using ZenEditor.Settings;
 
 namespace ZenEditor.Tests
 {

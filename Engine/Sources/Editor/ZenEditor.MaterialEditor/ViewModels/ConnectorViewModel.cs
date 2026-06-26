@@ -2,7 +2,7 @@ using System;
 using Avalonia;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
-using ZenEditor.MaterialEditor.Model;
+using ZenEditor.Material.Model;
 
 namespace ZenEditor.MaterialEditor.ViewModels
 {

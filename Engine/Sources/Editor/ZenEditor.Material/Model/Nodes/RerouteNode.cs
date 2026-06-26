@@ -1,6 +1,6 @@
-using ZenEditor.MaterialEditor.Compiler;
+using ZenEditor.Material.Compiler;
 
-namespace ZenEditor.MaterialEditor.Model.Nodes
+namespace ZenEditor.Material.Model.Nodes
 {
     /// <summary>
     /// 配線の中継点(Reroute / Knot)。1 入力 1 出力で、コンパイル時は入力をそのまま通す(パススルー)。

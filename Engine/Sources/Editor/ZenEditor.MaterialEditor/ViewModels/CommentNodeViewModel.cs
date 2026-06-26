@@ -1,4 +1,4 @@
-using ZenEditor.MaterialEditor.Model.Nodes;
+using ZenEditor.Material.Model.Nodes;
 
 namespace ZenEditor.MaterialEditor.ViewModels
 {

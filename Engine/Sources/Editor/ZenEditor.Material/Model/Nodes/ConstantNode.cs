@@ -1,7 +1,7 @@
 using System.ComponentModel;
-using ZenEditor.MaterialEditor.Compiler;
+using ZenEditor.Material.Compiler;
 
-namespace ZenEditor.MaterialEditor.Model.Nodes
+namespace ZenEditor.Material.Model.Nodes
 {
     /// <summary>定数スカラ。出力のみ。<see cref="Value"/> は DetailPanel で編集する。</summary>
     public sealed class ConstantNode : MaterialNode

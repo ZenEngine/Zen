@@ -10,6 +10,7 @@ using ZenEditor.Core.Services;
 using ZenEditor.Extensibility;
 using ZenEditor.MaterialEditor.Integration;
 using ZenEditor.Reflection.Config;
+using ZenEditor.Settings;
 
 namespace ZenEditor.App.Plugins.Contributions
 {

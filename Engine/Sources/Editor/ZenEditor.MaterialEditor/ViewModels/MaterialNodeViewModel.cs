@@ -2,8 +2,8 @@ using System.Collections.ObjectModel;
 using Avalonia;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
-using ZenEditor.MaterialEditor.Model;
-using ZenEditor.MaterialEditor.Model.Nodes;
+using ZenEditor.Material.Model;
+using ZenEditor.Material.Model.Nodes;
 
 namespace ZenEditor.MaterialEditor.ViewModels
 {

@@ -1,4 +1,4 @@
-namespace ZenEditor.MaterialEditor.Model
+namespace ZenEditor.Material.Model
 {
     /// <summary>マテリアル値の型(成分数)。</summary>
     public enum MaterialValueType

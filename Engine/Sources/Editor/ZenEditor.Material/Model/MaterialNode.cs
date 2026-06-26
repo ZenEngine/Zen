@@ -2,9 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
-using ZenEditor.MaterialEditor.Compiler;
+using ZenEditor.Material.Compiler;
 
-namespace ZenEditor.MaterialEditor.Model
+namespace ZenEditor.Material.Model
 {
     /// <summary>
     /// マテリアル式ノードの基底(observable な編集モデル・UI 非依存)。入出力ピンと、型付き IR へ落とす

@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Reflection.Config;
+using ZenEditor.Settings;
 
 namespace ZenEditor.App.Config
 {

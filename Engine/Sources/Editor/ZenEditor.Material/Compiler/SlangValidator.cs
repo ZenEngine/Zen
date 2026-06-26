@@ -4,9 +4,9 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
-using ZenEditor.MaterialEditor.Model;
+using ZenEditor.Material.Model;
 
-namespace ZenEditor.MaterialEditor.Compiler
+namespace ZenEditor.Material.Compiler
 {
     /// <summary>
     /// 生成した Slang を <c>slangc.exe</c> で実コンパイルして検証し、診断を**由来ノード**へ対応づける。

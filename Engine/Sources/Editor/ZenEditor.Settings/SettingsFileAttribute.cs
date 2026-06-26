@@ -1,6 +1,9 @@
 using System;
 
-namespace ZenEditor.Reflection.Config
+using ZenEditor.Reflection;
+using ZenEditor.Reflection.Config;
+
+namespace ZenEditor.Settings
 {
     /// <summary>設定クラスの保存先ファイル(層)の種別。</summary>
     public enum SettingsFileType

@@ -13,13 +13,14 @@ using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.Extensibility;
 using ZenEditor.MaterialEditor.Integration;
-using ZenEditor.MaterialEditor.Model;
+using ZenEditor.Material.Model;
 using ZenEditor.MaterialEditor.ViewModels;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Config;
 using ZenEditor.UI;
 using ZenEditor.Controls;
 
+using ZenEditor.Material;
 namespace ZenEditor.MaterialEditor.Views
 {
     public partial class MaterialEditorView : UserControl
@@ -123,7 +124,7 @@ namespace ZenEditor.MaterialEditor.Views
                 return;
             }
             // サイズ/色などのデータはモデル(observable)が単一の真実。位置(Location)はグラフ構造で VM 側。
-            Model.Nodes.CommentNode comment = vm.Comment;
+            ZenEditor.Material.Model.Nodes.CommentNode comment = vm.Comment;
             const double minW = 80, minH = 50;
             double dx = e.Vector.X, dy = e.Vector.Y;
             switch (thumb.Tag as string)

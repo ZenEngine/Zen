@@ -1,6 +1,6 @@
 using System.Windows.Input;
 using Avalonia.Media;
-using ZenEditor.MaterialEditor.Model;
+using ZenEditor.Material.Model;
 
 namespace ZenEditor.MaterialEditor.ViewModels
 {

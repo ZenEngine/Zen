@@ -1,8 +1,8 @@
 using System.Linq;
 using Avalonia;
 using Xunit;
-using ZenEditor.MaterialEditor.Model;
-using ZenEditor.MaterialEditor.Model.Nodes;
+using ZenEditor.Material.Model;
+using ZenEditor.Material.Model.Nodes;
 using ZenEditor.MaterialEditor.ViewModels;
 
 namespace ZenEditor.Tests

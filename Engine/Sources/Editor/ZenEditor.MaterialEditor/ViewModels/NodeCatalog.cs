@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
-using ZenEditor.MaterialEditor.Model;
-using ZenEditor.MaterialEditor.Model.Nodes;
+using ZenEditor.Material.Model;
+using ZenEditor.Material.Model.Nodes;
 
 namespace ZenEditor.MaterialEditor.ViewModels
 {

@@ -1,4 +1,4 @@
-namespace ZenEditor.MaterialEditor.Model
+namespace ZenEditor.Material.Model
 {
     /// <summary>出力ピン(<see cref="From"/>)→ 入力ピン(<see cref="To"/>)の接続(純モデル)。</summary>
     public sealed class MaterialConnection

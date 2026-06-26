@@ -2,9 +2,9 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
-using ZenEditor.MaterialEditor.Model;
+using ZenEditor.Material.Model;
 
-namespace ZenEditor.MaterialEditor.Compiler
+namespace ZenEditor.Material.Compiler
 {
     public enum DiagnosticSeverity { Error, Warning }
 

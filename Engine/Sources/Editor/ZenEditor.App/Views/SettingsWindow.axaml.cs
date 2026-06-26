@@ -7,6 +7,7 @@ using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.DetailPanel.Views;
 using ZenEditor.Extensibility;
 using ZenEditor.Reflection.Config;
+using ZenEditor.Settings;
 
 namespace ZenEditor.App.Views
 {

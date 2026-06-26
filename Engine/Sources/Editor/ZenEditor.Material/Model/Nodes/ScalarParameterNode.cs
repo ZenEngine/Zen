@@ -1,7 +1,7 @@
 using System.ComponentModel;
-using ZenEditor.MaterialEditor.Compiler;
+using ZenEditor.Material.Compiler;
 
-namespace ZenEditor.MaterialEditor.Model.Nodes
+namespace ZenEditor.Material.Model.Nodes
 {
     /// <summary>
     /// 名前付きスカラパラメータ。出力のみ。<see cref="ConstantNode"/> と違い、値はシェーダに焼かず

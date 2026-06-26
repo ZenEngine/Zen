@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
-using ZenEditor.MaterialEditor.Model;
+using ZenEditor.Material.Model;
 using ZenEditor.Reflection.Config;
 
 namespace ZenEditor.MaterialEditor.ViewModels

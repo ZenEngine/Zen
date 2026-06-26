@@ -1,10 +1,11 @@
 using Avalonia.Controls;
 using ZenEditor.Core.Services;
-using ZenEditor.MaterialEditor.Model;
-using ZenEditor.MaterialEditor.Model.Nodes;
+using ZenEditor.Material.Model;
+using ZenEditor.Material.Model.Nodes;
 using ZenEditor.MaterialEditor.ViewModels;
 using ZenEditor.MaterialEditor.Views;
 
+using ZenEditor.Material;
 namespace ZenEditor.MaterialEditor.Integration
 {
     /// <summary>マテリアルエディタ ウィンドウを開く。アセット保存層が来るまでは新規グラフを開く。</summary>
@@ -30,7 +31,7 @@ namespace ZenEditor.MaterialEditor.Integration
                 Content = new MaterialEditorView
                 {
                     DataContext = new MaterialGraphViewModel(
-                        graph, new Compiler.SlangValidator(), undo),
+                        graph, new ZenEditor.Material.Compiler.SlangValidator(), undo),
                 },
             };
 

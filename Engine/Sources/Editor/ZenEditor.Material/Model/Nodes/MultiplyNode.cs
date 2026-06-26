@@ -1,6 +1,6 @@
-using ZenEditor.MaterialEditor.Compiler;
+using ZenEditor.Material.Compiler;
 
-namespace ZenEditor.MaterialEditor.Model.Nodes
+namespace ZenEditor.Material.Model.Nodes
 {
     /// <summary>2 入力の乗算。</summary>
     public sealed class MultiplyNode : MaterialNode, IMathNode

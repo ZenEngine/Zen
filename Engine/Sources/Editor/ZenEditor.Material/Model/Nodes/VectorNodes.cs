@@ -1,7 +1,7 @@
-using ZenEditor.MaterialEditor.Compiler;
+using ZenEditor.Material.Compiler;
 using System.ComponentModel;
 
-namespace ZenEditor.MaterialEditor.Model.Nodes
+namespace ZenEditor.Material.Model.Nodes
 {
     /// <summary>定数ベクトル(Float2)。成分は DisplayName/Category で編集、<c>float2(x,y)</c> として出力。</summary>
     public sealed class Vector2Node : MaterialNode

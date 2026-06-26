@@ -22,12 +22,14 @@
   <Project Path="ZenEditor.Image/ZenEditor.Image.csproj" />
   <Project Path="ZenEditor.Ipc/ZenEditor.Ipc.csproj" />
   <Project Path="ZenEditor.MaterialEditor/ZenEditor.MaterialEditor.csproj" />
+  <Project Path="ZenEditor.Material/ZenEditor.Material.csproj" />
   <Project Path="ZenEditor.Mathematics/ZenEditor.Mathematics.csproj" />
   <Project Path="ZenEditor.Mvvm/ZenEditor.Mvvm.csproj" />
   <Project Path="ZenEditor.Platform.Windows/ZenEditor.Platform.Windows.csproj" />
   <Project Path="ZenEditor.Reflection/ZenEditor.Reflection.csproj" />
   <Project Path="ZenEditor.Scripting/ZenEditor.Scripting.csproj" />
   <Project Path="ZenEditor.SceneOutliner/ZenEditor.SceneOutliner.csproj" />
+  <Project Path="ZenEditor.Settings/ZenEditor.Settings.csproj" />
   <Project Path="ZenEditor.Tests/ZenEditor.Tests.csproj" />
   <Project Path="ZenEditor.UI/ZenEditor.UI.csproj" />
   <Project Path="ZenEditor.UITests/ZenEditor.UITests.csproj" />

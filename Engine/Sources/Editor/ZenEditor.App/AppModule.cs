@@ -10,6 +10,7 @@ using ZenEditor.Extensibility;
 using ZenEditor.Ipc;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Config;
+using ZenEditor.Settings;
 using ZenEditor.Reflection.Mock;
 
 namespace ZenEditor.App

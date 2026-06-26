@@ -1,8 +1,8 @@
 using System.Collections.Generic;
 using System.Linq;
-using ZenEditor.MaterialEditor.Model.Nodes;
+using ZenEditor.Material.Model.Nodes;
 
-namespace ZenEditor.MaterialEditor.Model
+namespace ZenEditor.Material.Model
 {
     /// <summary>
     /// マテリアルグラフ(マテリアルアセットの中身・純モデル)。ノードと接続を保持し、

@@ -1,6 +1,6 @@
-using ZenEditor.MaterialEditor.Model;
+using ZenEditor.Material.Model;
 
-namespace ZenEditor.MaterialEditor.Compiler
+namespace ZenEditor.Material.Compiler
 {
     /// <summary>
     /// マテリアル式の型付き中間表現(IR)。文字列でなく型を持つノードで、グラフを lower した結果。

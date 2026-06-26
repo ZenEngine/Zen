@@ -1,6 +1,6 @@
-using ZenEditor.MaterialEditor.Model;
+using ZenEditor.Material.Model;
 
-namespace ZenEditor.MaterialEditor.Compiler
+namespace ZenEditor.Material.Compiler
 {
     /// <summary>
     /// ノードを IR へ lower する文脈。入力ピンに繋がる式(接続元ノードの IR、未接続なら既定定数)を解決し、

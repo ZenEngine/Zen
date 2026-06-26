@@ -5,7 +5,10 @@ using System.Globalization;
 using System.Reflection;
 using Tomlyn.Model;
 
-namespace ZenEditor.Reflection.Config
+using ZenEditor.Reflection;
+using ZenEditor.Reflection.Config;
+
+namespace ZenEditor.Settings
 {
     /// <summary>
     /// C# 設定オブジェクト([Config] メンバ)と TOML テーブルの相互変換。

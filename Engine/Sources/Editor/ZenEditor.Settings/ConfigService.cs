@@ -4,7 +4,10 @@ using System.IO;
 using Tomlyn;
 using Tomlyn.Model;
 
-namespace ZenEditor.Reflection.Config
+using ZenEditor.Reflection;
+using ZenEditor.Reflection.Config;
+
+namespace ZenEditor.Settings
 {
     /// <summary>
     /// PropertyGrid 編集用セッション。<see cref="Target"/> 経由でモデル(<see cref="Instance"/>)を直接

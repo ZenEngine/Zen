@@ -2,8 +2,8 @@ using System.Linq;
 using Xunit;
 using ZenEditor.Extensibility;
 using ZenEditor.MaterialEditor.Integration;
-using ZenEditor.MaterialEditor.Model;
-using ZenEditor.MaterialEditor.Model.Nodes;
+using ZenEditor.Material.Model;
+using ZenEditor.Material.Model.Nodes;
 using ZenEditor.MaterialEditor.ViewModels;
 
 namespace ZenEditor.Tests

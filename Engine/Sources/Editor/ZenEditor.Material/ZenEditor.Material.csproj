@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    マテリアルのドメイン: ノードグラフのモデル + Slang/HLSL コンパイラ + .material アセット型(MaterialAsset)。
+    UI 非依存(Avalonia/Nodify を含まない)。エディタ(ZenEditor.MaterialEditor)だけでなく、
+    cook ステップ・ヘッドレス検証・ランタイムからも再利用できる純ドメイン層。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <ProjectReference Include="..\ZenEditor.Mathematics\ZenEditor.Mathematics.csproj" />
+  </ItemGroup>
+
+</Project>

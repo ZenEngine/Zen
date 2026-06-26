@@ -10,9 +10,4 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
-  <ItemGroup>
-    <!-- 設定(Config)層の TOML 読み書き。モデル/AST 両対応・コメント保持。 -->
-    <PackageReference Include="Tomlyn" Version="0.17.0" />
-  </ItemGroup>
-
 </Project>

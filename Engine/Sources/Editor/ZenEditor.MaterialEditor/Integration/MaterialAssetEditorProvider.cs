@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using ZenEditor.Extensibility;
 
+using ZenEditor.Material;
 namespace ZenEditor.MaterialEditor.Integration
 {
     /// <summary>
