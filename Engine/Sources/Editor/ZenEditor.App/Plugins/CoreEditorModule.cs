@@ -17,6 +17,7 @@ namespace ZenEditor.App.Plugins
             services.AddSingleton<IEditorContribution, CoreShellContribution>();
             services.AddSingleton<IEditorContribution, ViewportContribution>();
             services.AddSingleton<IEditorContribution, OutlinerContribution>();
+            services.AddSingleton<IEditorContribution, OutlinerStressContribution>();
             services.AddSingleton<IEditorContribution, DetailsContribution>();
             services.AddSingleton<IEditorContribution, ContentBrowserContribution>();
         }
