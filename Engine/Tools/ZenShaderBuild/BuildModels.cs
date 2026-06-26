@@ -23,6 +23,7 @@ internal sealed class BuildResultIndex
 
 internal sealed class BuildArtifact
 {
+    public string Id { get; set; } = "";
     public string Source { get; set; } = "";
     public string Kind { get; set; } = "shader";
     public string EntryPoint { get; set; } = "";
@@ -34,11 +35,13 @@ internal sealed class BuildArtifact
     public string Reflection { get; set; } = "";
     public string Bytecode { get; set; } = "";
     public string ShaderBinary { get; set; } = "";
+    public string Deps { get; set; } = "";
 
     public static BuildArtifact FromJob(ShaderBuildJob job, string jobKey)
     {
         return new BuildArtifact
         {
+            Id = job.Id,
             Source = job.InputPath,
             EntryPoint = job.EntryPoint,
             Target = job.TargetName,
@@ -49,6 +52,7 @@ internal sealed class BuildArtifact
             Reflection = job.ReflectionOutputPath,
             Bytecode = job.BytecodeOutputPath,
             ShaderBinary = job.ShaderBinaryOutputPath,
+            Deps = job.DepsOutputPath,
         };
     }
 }

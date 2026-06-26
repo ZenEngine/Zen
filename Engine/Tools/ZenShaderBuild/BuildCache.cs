@@ -45,6 +45,18 @@ internal sealed class BuildCache
         _entries[id] = entry;
     }
 
+    public int RemoveExcept(IReadOnlySet<string> idsToKeep)
+    {
+        List<string> staleIds = _entries.Keys
+            .Where(id => !idsToKeep.Contains(id))
+            .ToList();
+        foreach (string id in staleIds)
+        {
+            _entries.Remove(id);
+        }
+        return staleIds.Count;
+    }
+
     public void Save()
     {
         JsonFile.Write(_path, _entries);

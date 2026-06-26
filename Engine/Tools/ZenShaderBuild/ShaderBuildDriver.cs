@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 
 namespace ZenShaderBuild;
 
@@ -68,6 +69,7 @@ internal static class ShaderBuildDriver
         }
 
         ShaderBuildOutputLayout outputLayout = ShaderBuildOutputLayout.Create(generatedDir, manifest.Target.Name);
+        using ShaderBuildLock buildLock = ShaderBuildLock.Acquire(generatedDir, manifest.Target.Name);
         Directory.CreateDirectory(outputLayout.HeaderDir);
         Directory.CreateDirectory(outputLayout.RuntimeDir);
         Directory.CreateDirectory(outputLayout.IntermediateDir);
@@ -77,7 +79,21 @@ internal static class ShaderBuildDriver
             : manifest.CppNamespace;
         string compilerFingerprint = ShaderBuildHash.FileFingerprint(compilerPath);
 
+        string artifactsIndexPath = Path.Combine(outputLayout.IntermediateDir, "artifacts.json");
         BuildCache cache = BuildCache.Load(Path.Combine(outputLayout.IntermediateDir, ".shaderbuildcache.json"));
+        List<ShaderBuildJob> jobs = shaderSources
+            .Select(shader => ShaderBuildJob.Create(
+                shader,
+                outputLayout,
+                namespaceName,
+                manifest.Target))
+            .ToList();
+        BuildResultIndex previousResultIndex = LoadBuildResultIndex(artifactsIndexPath);
+        if (!RemoveStaleArtifacts(previousResultIndex, jobs, generatedDir, cache))
+        {
+            return 1;
+        }
+
         BuildResultIndex resultIndex = new()
         {
             Target = manifest.Target.Name,
@@ -85,14 +101,8 @@ internal static class ShaderBuildDriver
 
         int built = 0;
         int skipped = 0;
-        foreach (ShaderSource shader in shaderSources)
+        foreach (ShaderBuildJob job in jobs)
         {
-            ShaderBuildJob job = ShaderBuildJob.Create(
-                shader,
-                outputLayout,
-                namespaceName,
-                manifest.Target);
-
             IReadOnlyList<string> dependencies = DependencyScanner.Scan(job.InputPath, shaderSourceDir);
             string jobKey;
             try
@@ -135,7 +145,7 @@ internal static class ShaderBuildDriver
         }
 
         cache.Save();
-        JsonFile.Write(Path.Combine(outputLayout.IntermediateDir, "artifacts.json"), resultIndex);
+        JsonFile.Write(artifactsIndexPath, resultIndex);
 
         if (!string.IsNullOrWhiteSpace(opts.StampPath))
         {
@@ -182,6 +192,7 @@ internal static class ShaderBuildDriver
 
         string generatedDir = Path.GetFullPath(opts.GeneratedDir);
         ShaderBuildOutputLayout outputLayout = ShaderBuildOutputLayout.Create(generatedDir, manifest.Target.Name);
+        using ShaderBuildLock buildLock = ShaderBuildLock.Acquire(generatedDir, manifest.Target.Name);
         if (!CleanTargetDirectory(Path.Combine(generatedDir, "include", "targets"), "include", outputLayout.HeaderDir)
             || !CleanTargetDirectory(Path.Combine(generatedDir, "runtime", "targets"), "runtime", outputLayout.RuntimeDir)
             || !CleanTargetDirectory(Path.Combine(generatedDir, "obj", "targets"), "obj", outputLayout.IntermediateDir)
@@ -329,6 +340,157 @@ internal static class ShaderBuildDriver
         }
 
         return true;
+    }
+
+    private static BuildResultIndex LoadBuildResultIndex(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return new BuildResultIndex();
+        }
+
+        try
+        {
+            BuildResultIndex? result = JsonSerializer.Deserialize<BuildResultIndex>(File.ReadAllText(path));
+            return result ?? new BuildResultIndex();
+        }
+        catch
+        {
+            return new BuildResultIndex();
+        }
+    }
+
+    private static bool RemoveStaleArtifacts(
+        BuildResultIndex previousResultIndex,
+        IReadOnlyList<ShaderBuildJob> currentJobs,
+        string generatedDir,
+        BuildCache cache)
+    {
+        HashSet<string> currentJobIds = currentJobs
+            .Select(static job => job.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        cache.RemoveExcept(currentJobIds);
+
+        HashSet<string> currentOutputPaths = currentJobs
+            .SelectMany(static job => EnumerateJobOutputPaths(job))
+            .Select(NormalizePath)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        HashSet<string> stalePaths = new(StringComparer.OrdinalIgnoreCase);
+        foreach (BuildArtifact artifact in previousResultIndex.Artifacts)
+        {
+            foreach (string path in EnumerateArtifactOutputPaths(artifact))
+            {
+                if (string.IsNullOrWhiteSpace(path))
+                {
+                    continue;
+                }
+
+                string fullPath = NormalizePath(path);
+                if (currentOutputPaths.Contains(fullPath))
+                {
+                    continue;
+                }
+                stalePaths.Add(fullPath);
+            }
+        }
+
+        int removedCount = 0;
+        foreach (string path in stalePaths.OrderBy(static value => value, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!TryRemoveGeneratedFile(generatedDir, path, out bool removed))
+            {
+                return false;
+            }
+            if (removed)
+            {
+                ++removedCount;
+            }
+        }
+
+        if (removedCount > 0)
+        {
+            Console.WriteLine($"[stale] Removed {removedCount} obsolete shader artifacts.");
+        }
+        return true;
+    }
+
+    private static IEnumerable<string> EnumerateJobOutputPaths(ShaderBuildJob job)
+    {
+        yield return job.HeaderOutputPath;
+        yield return job.ReflectionOutputPath;
+        yield return job.BytecodeOutputPath;
+        yield return job.ShaderBinaryOutputPath;
+        yield return job.DepsOutputPath;
+    }
+
+    private static IEnumerable<string> EnumerateArtifactOutputPaths(BuildArtifact artifact)
+    {
+        yield return artifact.Header;
+        yield return artifact.Reflection;
+        yield return artifact.Bytecode;
+        yield return artifact.ShaderBinary;
+        if (!string.IsNullOrWhiteSpace(artifact.Deps))
+        {
+            yield return artifact.Deps;
+        }
+        else if (TryInferDepsPath(artifact, out string depsPath))
+        {
+            yield return depsPath;
+        }
+    }
+
+    private static bool TryInferDepsPath(BuildArtifact artifact, out string depsPath)
+    {
+        depsPath = "";
+        if (!string.IsNullOrWhiteSpace(artifact.Bytecode))
+        {
+            depsPath = Path.Combine(
+                Path.GetDirectoryName(artifact.Bytecode) ?? "",
+                Path.GetFileNameWithoutExtension(artifact.Bytecode) + ".deps.json");
+            return true;
+        }
+
+        const string reflectionSuffix = ".shader.json";
+        if (!string.IsNullOrWhiteSpace(artifact.Reflection)
+            && artifact.Reflection.EndsWith(reflectionSuffix, StringComparison.OrdinalIgnoreCase))
+        {
+            depsPath = artifact.Reflection[..^reflectionSuffix.Length] + ".deps.json";
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryRemoveGeneratedFile(string generatedDir, string path, out bool removed)
+    {
+        removed = false;
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return true;
+        }
+
+        string fullPath = NormalizePath(path);
+        if (!IsWithinDirectory(generatedDir, fullPath))
+        {
+            Console.Error.WriteLine($"[error] Refusing to remove stale shader artifact outside generated directory: {fullPath}");
+            return false;
+        }
+
+        if (!File.Exists(fullPath))
+        {
+            return true;
+        }
+
+        File.Delete(fullPath);
+        removed = true;
+        Console.WriteLine($"[stale] Removed {fullPath}");
+        return true;
+    }
+
+    private static string NormalizePath(string path)
+    {
+        return Path.GetFullPath(path);
     }
 
     private static void CleanLegacyRootArtifacts(string generatedDir)
