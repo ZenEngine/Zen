@@ -4,7 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
 using ZenEditor.Mathematics;
 
-namespace ZenEditor.UI.Controls
+namespace ZenEditor.Controls
 {
     /// <summary>
     /// 円形 HSV をメインに、RGBA(線形 0-1)/ HSV / Hex(sRGB)を連動表示・編集する ColorPicker。

@@ -51,6 +51,10 @@ namespace ZenEditor.App
             ServiceConfig.RegisterModules(serviceCollection);
             serviceCollection.AddSingleton(project);
             serviceCollection.AddSingleton<IContentMount>(new ContentMount(EditorPaths.ContentRoots));
+            // 中立 IClipboardService の Avalonia 実装。クリップボードは TopLevel 依存なので、アクティブな
+            // (メイン)窓の Clipboard を遅延解決する。DI 解決される VM(Details パネル等)へ注入される。
+            serviceCollection.AddSingleton<IClipboardService>(_ => new AvaloniaClipboard(
+                () => (ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow?.Clipboard));
 
             // 3. 外部プラグイン探索（Plugins/ フォルダの IModule）→ 隔離付き RegisterServices。
             //    本体機能(CoreEditorModule 含む)は上の RegisterModules で登録済み。
@@ -106,7 +110,8 @@ namespace ZenEditor.App
                     _services.GetRequiredService<ICommandRegistry>(),
                     _services.GetRequiredService<IKeymap>(),
                     _services.GetRequiredService<IContextKeyService>(),
-                    _services.GetRequiredService<ISelectionService>()));
+                    _services.GetRequiredService<ISelectionService>(),
+                    _services.GetRequiredService<IClipboardService>()));
                 _services.GetRequiredService<IUndoService>().Changed += mainWindow.RebuildMenu;
 
                 desktop.MainWindow = mainWindow;

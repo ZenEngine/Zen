@@ -6,7 +6,7 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 
-namespace ZenEditor.UI
+namespace ZenEditor.Controls
 {
     /// <summary>
     /// インライン リネーム用の再利用 TextBox。VS / UE のリネーム欄と同じ体感を提供する:

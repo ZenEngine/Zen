@@ -5,6 +5,7 @@ using Avalonia.Threading;
 using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.DetailPanel.Views;
+using ZenEditor.Extensibility;
 using ZenEditor.Reflection.Config;
 
 namespace ZenEditor.App.Views
@@ -24,12 +25,12 @@ namespace ZenEditor.App.Views
             InitializeComponent();
         }
 
-        public static void Open(Window? owner, ConfigEditSession session, IUndoService? undo)
+        public static void Open(Window? owner, ConfigEditSession session, IUndoService? undo, IClipboardService? clipboard)
         {
-            Dispatcher.UIThread.Post(() => OpenCore(owner, session, undo), DispatcherPriority.Background);
+            Dispatcher.UIThread.Post(() => OpenCore(owner, session, undo, clipboard), DispatcherPriority.Background);
         }
 
-        private static void OpenCore(Window? owner, ConfigEditSession session, IUndoService? undo)
+        private static void OpenCore(Window? owner, ConfigEditSession session, IUndoService? undo, IClipboardService? clipboard)
         {
             if (_instance != null)
             {
@@ -43,7 +44,9 @@ namespace ZenEditor.App.Views
             }
 
             // 空の選択サービスを渡してデモ表示パスを避け、設定インスタンスを write-through 編集する。
-            var vm = new DetailPanelViewModel(undo, session.Schema.Registry, new SelectionService());
+            // VM は session 固有の registry と隔離した選択を持つ別インスタンス(共有 singleton ではない)。
+            // クリップボードは DI 登録済みの中立サービスをそのまま使う(OS グローバルなので窓非依存)。
+            var vm = new DetailPanelViewModel(undo, session.Schema.Registry, new SelectionService(), clipboard);
             vm.SetObject(session.Schema.Root, session.Target);
 
             var window = new SettingsWindow

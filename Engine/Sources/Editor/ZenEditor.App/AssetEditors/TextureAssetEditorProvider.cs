@@ -17,11 +17,13 @@ namespace ZenEditor.App.AssetEditors
     {
         private readonly AssetManager _assets;
         private readonly IUndoService? _undo;
+        private readonly IClipboardService? _clipboard;
 
-        public TextureAssetEditorProvider(AssetManager assets, IUndoService? undo)
+        public TextureAssetEditorProvider(AssetManager assets, IUndoService? undo, IClipboardService? clipboard)
         {
             _assets = assets;
             _undo = undo;
+            _clipboard = clipboard;
         }
 
         public Type AssetType => typeof(Texture2DAsset);
@@ -37,7 +39,7 @@ namespace ZenEditor.App.AssetEditors
                 : new Texture2DAsset { Name = Path.GetFileNameWithoutExtension(request.VirtualPath) };
 
             Window? owner = (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
-            TextureAssetEditorWindow.Show(owner, _undo, request.VirtualPath, texture);
+            TextureAssetEditorWindow.Show(owner, _undo, request.VirtualPath, texture, _clipboard);
         }
     }
 }

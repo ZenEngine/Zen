@@ -6,7 +6,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using ZenEditor.Reflection;
 using ZenEditor.UI;
-using ZenEditor.UI.Controls;
+using ZenEditor.Controls;
 using LinearColor = ZenEditor.Mathematics.LinearColor;
 
 namespace ZenEditor.DetailPanel

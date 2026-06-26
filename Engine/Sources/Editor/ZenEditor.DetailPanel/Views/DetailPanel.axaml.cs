@@ -79,11 +79,6 @@ namespace ZenEditor.DetailPanel.Views
 
         private DetailPanelViewModel? Vm => DataContext as DetailPanelViewModel;
 
-        private IClipboard? Clipboard => TopLevel.GetTopLevel(this)?.Clipboard;
-
-        /// <summary>右クリック経路のクリップボード(コマンド本体は中立 IClipboardService を受け取る)。</summary>
-        private IClipboardService MakeClipboard() => new AvaloniaClipboard(() => Clipboard);
-
         // メニュー項目の DataContext(= 行)。継承されない場合は ContextMenu の対象から辿る。
         private static DetailRow? MenuRow(object? sender)
         {
@@ -119,15 +114,16 @@ namespace ZenEditor.DetailPanel.Views
             }
         }
 
-        // コピー/ペーストの実体は VM(Ctrl+C / Ctrl+V のコマンドと共通)。ここは対象行を渡すだけ。
+        // コピー/ペーストの実体は VM(Ctrl+C / Ctrl+V のコマンドと共通)。クリップボードは VM が ctor で
+        // 受け取っているので、ここは対象行を渡すだけ。
         private void OnCopyValueClick(object? sender, RoutedEventArgs e) =>
-            _ = Vm?.CopyValueAsync(MenuRow(sender), MakeClipboard());
+            _ = Vm?.CopyValueAsync(MenuRow(sender));
 
         private void OnPasteValueClick(object? sender, RoutedEventArgs e) =>
-            _ = Vm?.PasteValueAsync(MenuRow(sender), MakeClipboard());
+            _ = Vm?.PasteValueAsync(MenuRow(sender));
 
         private void OnCopyNameClick(object? sender, RoutedEventArgs e) =>
-            _ = Vm?.CopyNameAsync(MenuRow(sender), MakeClipboard());
+            _ = Vm?.CopyNameAsync(MenuRow(sender));
 
         // ===== 配列要素のドラッグ&ドロップ並べ替え =====
 

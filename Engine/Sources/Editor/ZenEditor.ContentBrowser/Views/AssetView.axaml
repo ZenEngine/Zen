@@ -3,6 +3,7 @@
              xmlns:vm="clr-namespace:ZenEditor.ContentBrowser.ViewModels"
              xmlns:views="clr-namespace:ZenEditor.ContentBrowser.Views"
              xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             xmlns:c="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
              xmlns:ctrl="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls.TileView"
              x:Class="ZenEditor.ContentBrowser.Views.AssetView">
     <UserControl.Styles>
@@ -65,14 +66,14 @@
                         </Panel>
                         <Panel>
                             <!-- 通常時は表示のみ。F2 でインライン編集に切り替わる。検索語に一致した文字をハイライトする。 -->
-                            <ui:HighlightTextBlock Text="{Binding DisplayName}"
+                            <c:HighlightTextBlock Text="{Binding DisplayName}"
                                        SearchText="{Binding $parent[views:ContentBrowser].DataContext.SearchText}"
                                        TextAlignment="Center"
                                        TextWrapping="Wrap"
                                        MaxLines="2"
                                        TextTrimming="CharacterEllipsis"
                                        IsVisible="{Binding !IsEditing}" />
-                            <ui:InlineEditTextBox Text="{Binding EditingName, Mode=TwoWay}"
+                            <c:InlineEditTextBox Text="{Binding EditingName, Mode=TwoWay}"
                                      IsVisible="{Binding IsEditing}"
                                      Classes.error="{Binding HasError}"
                                      TextAlignment="Center"

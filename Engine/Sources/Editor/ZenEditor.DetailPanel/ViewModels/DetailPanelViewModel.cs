@@ -66,11 +66,16 @@ namespace ZenEditor.DetailPanel.ViewModels
 
         private readonly ISelectionService? _selection;
 
-        public DetailPanelViewModel(IUndoService? undo = null, TypeRegistry? registry = null, ISelectionService? selection = null)
+        // クリップボードは view 束縛(TopLevel 依存)なので、ホスト(各窓/パネル)が実装を ctor で渡す。
+        // VM は中立 IClipboardService だけを見る(Avalonia 非依存)。コピペは右クリックと Ctrl+C/V で共通。
+        private readonly IClipboardService? _clipboard;
+
+        public DetailPanelViewModel(IUndoService? undo = null, TypeRegistry? registry = null, ISelectionService? selection = null, IClipboardService? clipboard = null)
         {
             _undo = undo;
             _registry = registry ?? MockSchemaProvider.Build();
             _selection = selection;
+            _clipboard = clipboard;
 
             if (_selection != null)
             {
@@ -291,20 +296,20 @@ namespace ZenEditor.DetailPanel.ViewModels
         partial void OnSelectedRowChanged(DetailRow? value) => OnPropertyChanged(nameof(CanCopySelected));
 
         /// <summary>行の値を JSON 化してクリップボードへ。</summary>
-        public async Task CopyValueAsync(DetailRow? row, IClipboardService? clipboard)
+        public async Task CopyValueAsync(DetailRow? row)
         {
-            if (row?.Handle is { } h && h.Get() is { } value && clipboard != null)
+            if (row?.Handle is { } h && h.Get() is { } value && _clipboard != null)
             {
-                await clipboard.SetTextAsync(PropertyValueJson.Export(value));
+                await _clipboard.SetTextAsync(PropertyValueJson.Export(value));
             }
         }
 
         /// <summary>クリップボードの JSON を行の型へ読み込んで値を設定する。</summary>
-        public async Task PasteValueAsync(DetailRow? row, IClipboardService? clipboard)
+        public async Task PasteValueAsync(DetailRow? row)
         {
-            if (row?.Handle is { } h && clipboard != null)
+            if (row?.Handle is { } h && _clipboard != null)
             {
-                string? text = await clipboard.GetTextAsync();
+                string? text = await _clipboard.GetTextAsync();
                 if (text != null && PropertyValueJson.Import(text, h.Desc.Type, h.Registry) is { } value)
                 {
                     h.Set(value);
@@ -314,11 +319,11 @@ namespace ZenEditor.DetailPanel.ViewModels
         }
 
         /// <summary>行の表示名をクリップボードへ。</summary>
-        public async Task CopyNameAsync(DetailRow? row, IClipboardService? clipboard)
+        public async Task CopyNameAsync(DetailRow? row)
         {
-            if (row != null && clipboard != null)
+            if (row != null && _clipboard != null)
             {
-                await clipboard.SetTextAsync(row.Header);
+                await _clipboard.SetTextAsync(row.Header);
             }
         }
 

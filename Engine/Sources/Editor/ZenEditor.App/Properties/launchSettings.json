@@ -1,0 +1,8 @@
+{
+  "profiles": {
+    "ZenEditor.App": {
+      "commandName": "Project",
+      "commandLineArgs": "--project=\"E:\\ZenBig\\Stress.znproj\""
+    }
+  }
+}

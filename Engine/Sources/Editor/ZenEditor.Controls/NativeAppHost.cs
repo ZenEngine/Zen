@@ -6,7 +6,7 @@ using Avalonia.Controls;
 using Avalonia.Platform;
 using Avalonia.Threading;
 
-namespace ZenEditor.UI
+namespace ZenEditor.Controls
 {
     /// <summary>
     /// 外部 exe を起動し、その最上位ウィンドウを Win32 リペアレントで本コントロール内へ

@@ -5,7 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
 
-namespace ZenEditor.UI.Controls
+namespace ZenEditor.Controls
 {
     /// <summary>
     /// 画面上の 1 ピクセルをスポイトで拾う(Windows のみ)。透明な全画面オーバーレイでクリックを捕まえ、

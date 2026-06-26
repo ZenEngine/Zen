@@ -29,13 +29,14 @@ namespace ZenEditor.App.Input
             ICommandRegistry commands,
             IKeymap keymap,
             IContextKeyService contextKeys,
-            ISelectionService selection)
+            ISelectionService selection,
+            IClipboardService clipboard)
         {
             _commands = commands;
             _keymap = keymap;
             _contextKeys = contextKeys;
             _selection = selection;
-            _clipboard = new AvaloniaClipboard(() => TopLevel.GetTopLevel(window)?.Clipboard);
+            _clipboard = clipboard;
 
             // フォーカスが移るたびに focusedPanel を更新（バブルで拾う）。
             window.AddHandler(InputElement.GotFocusEvent, OnGotFocus, RoutingStrategies.Bubble);

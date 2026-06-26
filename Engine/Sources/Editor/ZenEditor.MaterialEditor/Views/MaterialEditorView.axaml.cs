@@ -18,7 +18,7 @@ using ZenEditor.MaterialEditor.ViewModels;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Config;
 using ZenEditor.UI;
-using ZenEditor.UI.Controls;
+using ZenEditor.Controls;
 
 namespace ZenEditor.MaterialEditor.Views
 {
@@ -342,7 +342,8 @@ namespace ZenEditor.MaterialEditor.Views
             _detailVm = new DetailPanelViewModel(
                 _graph?.Undo,
                 schema.Registry,
-                new SelectionService());
+                new SelectionService(),
+                new AvaloniaClipboard(() => TopLevel.GetTopLevel(this)?.Clipboard));
 
             // 詳細編集はモデルへ直接書き込む。トップレベル書き込みを深度カウンタで括る。
             var target = new NativeTarget(node, active => _detailWriteDepth += active ? 1 : -1);

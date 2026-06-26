@@ -1,7 +1,7 @@
 using System;
 using System.Globalization;
 
-namespace ZenEditor.UI.Controls
+namespace ZenEditor.Controls
 {
     /// <summary>
     /// 色変換ユーティリティ。線形↔sRGB(0-1)、sRGB(0-1)↔HSV(H:0-360, S/V:0-1)、Hex(sRGB)。

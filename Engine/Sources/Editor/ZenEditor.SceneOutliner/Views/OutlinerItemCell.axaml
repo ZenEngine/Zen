@@ -1,6 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             xmlns:ui="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
              x:Class="ZenEditor.SceneOutliner.Views.OutlinerItemCell">
     <!-- アウトライナー「Name」セル。バインドはすべて XAML 側で定義する(VM/コードビハインドに置かない)。 -->
     <Panel>

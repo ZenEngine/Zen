@@ -13,13 +13,15 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly AssetManager _assets;
         private readonly IUndoService _undo;
         private readonly ISceneService _scene;
+        private readonly IClipboardService _clipboard;
 
-        public AssetEditorsContribution(IAssetEditorService editors, AssetManager assets, IUndoService undo, ISceneService scene)
+        public AssetEditorsContribution(IAssetEditorService editors, AssetManager assets, IUndoService undo, ISceneService scene, IClipboardService clipboard)
         {
             _editors = editors;
             _assets = assets;
             _undo = undo;
             _scene = scene;
+            _clipboard = clipboard;
         }
 
         public void Contribute()
@@ -29,7 +31,7 @@ namespace ZenEditor.App.Plugins.Contributions
             // "Material" 型はマテリアルエディタで開く。
             _editors.RegisterProvider(new MaterialAssetEditorProvider());
             // "Texture2D" 型は Texture2DAsset の編集ウィンドウで開く(依存は明示注入)。
-            _editors.RegisterProvider(new TextureAssetEditorProvider(_assets, _undo));
+            _editors.RegisterProvider(new TextureAssetEditorProvider(_assets, _undo, _clipboard));
             // "World" 型はダブルクリックで編集ウィンドウでなくシーンを開く。
             _editors.RegisterProvider(new WorldSceneEditorProvider(_scene));
         }

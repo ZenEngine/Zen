@@ -7,7 +7,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 
-namespace ZenEditor.UI.Controls
+namespace ZenEditor.Controls
 {
     /// <summary>
     /// 円形の HSV 選択(角度=Hue, 半径=Saturation, 明度=Value は外部スライダ)。

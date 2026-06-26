@@ -5,6 +5,7 @@ using Avalonia.Markup.Xaml;
 using Avalonia.Threading;
 using ZenEditor.App.Viewport;
 using ZenEditor.UI;
+using ZenEditor.Controls;
 
 namespace ZenEditor.App.Views
 {

@@ -5,7 +5,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 
-namespace ZenEditor.UI.Controls
+namespace ZenEditor.Controls
 {
     /// <summary>
     /// テキストラベル。通常は <see cref="TextBlock"/> 表示、ダブルクリックまたは <see cref="BeginEdit"/> で

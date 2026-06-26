@@ -4,7 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Documents;
 using Avalonia.Media;
 
-namespace ZenEditor.UI
+namespace ZenEditor.Controls
 {
     /// <summary>
     /// 検索語に一致した部分文字列をハイライト表示する <see cref="TextBlock"/>。

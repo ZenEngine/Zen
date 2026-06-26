@@ -4,6 +4,7 @@ using Avalonia.Media;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel.ViewModels;
+using ZenEditor.Extensibility;
 using ZenEditor.Reflection.Config;
 
 namespace ZenEditor.App.AssetEditors
@@ -15,9 +16,9 @@ namespace ZenEditor.App.AssetEditors
     /// </summary>
     public sealed class TextureAssetEditorWindow : Window
     {
-        public static void Show(Window? owner, IUndoService? undo, string virtualPath, Texture2DAsset texture)
+        public static void Show(Window? owner, IUndoService? undo, string virtualPath, Texture2DAsset texture, IClipboardService? clipboard)
         {
-            var window = new TextureAssetEditorWindow(undo, virtualPath, texture);
+            var window = new TextureAssetEditorWindow(undo, virtualPath, texture, clipboard);
             if (owner != null)
             {
                 window.Show(owner);
@@ -28,7 +29,7 @@ namespace ZenEditor.App.AssetEditors
             }
         }
 
-        private TextureAssetEditorWindow(IUndoService? undo, string virtualPath, Texture2DAsset texture)
+        private TextureAssetEditorWindow(IUndoService? undo, string virtualPath, Texture2DAsset texture, IClipboardService? clipboard)
         {
             TextureSourceData? source = texture.SourceData;
             string dimensions = source is { Width: > 0 } ? $" ({source.Width}×{source.Height})" : string.Empty;
@@ -47,7 +48,7 @@ namespace ZenEditor.App.AssetEditors
 
             // 右: プロパティ詳細。
             ConfigSchema schema = ConfigReflector.BuildSchema(typeof(Texture2DAsset));
-            var vm = new DetailPanelViewModel(undo, schema.Registry, new SelectionService());
+            var vm = new DetailPanelViewModel(undo, schema.Registry, new SelectionService(), clipboard);
             vm.SetObject(schema.Root, new NativeTarget(texture));
             var details = new Border
             {

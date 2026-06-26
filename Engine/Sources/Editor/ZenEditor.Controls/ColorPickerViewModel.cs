@@ -3,7 +3,7 @@ using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Mathematics;
 
-namespace ZenEditor.UI.Controls
+namespace ZenEditor.Controls
 {
     /// <summary>
     /// ColorPicker の状態。真値は LinearColor(線形 RGBA 0-1)。R/G/B/A は線形 0-1、HSV は sRGB から導出、

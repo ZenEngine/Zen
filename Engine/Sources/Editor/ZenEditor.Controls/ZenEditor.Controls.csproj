@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Zen エディタの再利用 UI コントロール群(部品)。Avalonia ベースで、コマンド/メニュー/入力の
+    フレームワーク統合(= ZenEditor.UI)からは独立。依存は Avalonia + Mathematics のみ(Core/Extensibility 非依存)。
+    ColorPicker / HsvWheel / SpinBox / EditableLabel / HighlightTextBlock / InlineEditTextBox / NativeAppHost 等。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+    <!-- ColorPicker の HSV ホイールを WriteableBitmap でピクセル生成するため。 -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.0" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.Mathematics\ZenEditor.Mathematics.csproj" />
+  </ItemGroup>
+
+</Project>

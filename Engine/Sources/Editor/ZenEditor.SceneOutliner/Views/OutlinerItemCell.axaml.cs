@@ -2,6 +2,7 @@ using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
 using ZenEditor.SceneOutliner.ViewModels;
 using ZenEditor.UI;
+using ZenEditor.Controls;
 
 namespace ZenEditor.SceneOutliner.Views
 {

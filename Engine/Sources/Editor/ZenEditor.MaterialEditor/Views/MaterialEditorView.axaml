@@ -3,7 +3,7 @@
              xmlns:nodify="clr-namespace:Nodify;assembly=Nodify"
              xmlns:vm="clr-namespace:ZenEditor.MaterialEditor.ViewModels"
              xmlns:local="clr-namespace:ZenEditor.MaterialEditor.Views"
-             xmlns:ctrl="clr-namespace:ZenEditor.UI.Controls;assembly=ZenEditor.UI"
+             xmlns:ctrl="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
              x:Class="ZenEditor.MaterialEditor.Views.MaterialEditorView"
              x:DataType="vm:MaterialGraphViewModel">
     <!-- NodifyAvalonia 6.x のコントロールテーマ。名前空間/assembly はともに Nodify(フラット)。

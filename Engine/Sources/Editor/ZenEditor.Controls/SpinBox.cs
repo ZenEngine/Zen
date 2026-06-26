@@ -5,7 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 
-namespace ZenEditor.UI
+namespace ZenEditor.Controls
 {
     /// <summary>
     /// DCC 風の数値入力。横ドラッグでスクラブ、クリックで直接編集(四則演算も可)。

@@ -1,5 +1,5 @@
 using Xunit;
-using ZenEditor.UI.Controls;
+using ZenEditor.Controls;
 
 namespace ZenEditor.Tests
 {

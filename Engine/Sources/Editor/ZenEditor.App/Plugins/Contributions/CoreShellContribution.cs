@@ -22,6 +22,7 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly IUndoService _undo;
         private readonly MainWindowViewModel _mainWindow;
         private readonly IConfigService _config;
+        private readonly IClipboardService _clipboard;
 
         public CoreShellContribution(
             ICommandRegistry commands,
@@ -29,7 +30,8 @@ namespace ZenEditor.App.Plugins.Contributions
             IMenuService menus,
             IUndoService undo,
             MainWindowViewModel mainWindow,
-            IConfigService config)
+            IConfigService config,
+            IClipboardService clipboard)
         {
             _commands = commands;
             _keymap = keymap;
@@ -37,6 +39,7 @@ namespace ZenEditor.App.Plugins.Contributions
             _undo = undo;
             _mainWindow = mainWindow;
             _config = config;
+            _clipboard = clipboard;
         }
 
         private static Window? Owner =>
@@ -75,7 +78,7 @@ namespace ZenEditor.App.Plugins.Contributions
                     Type? page = SettingsCatalog.Discover(typeof(CoreShellContribution).Assembly).FirstOrDefault();
                     if (page != null)
                     {
-                        SettingsWindow.Open(Owner, _config.Open(page), _undo);
+                        SettingsWindow.Open(Owner, _config.Open(page), _undo, _clipboard);
                     }
                 },
             });
