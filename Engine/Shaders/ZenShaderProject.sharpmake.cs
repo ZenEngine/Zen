@@ -30,7 +30,7 @@ namespace Zen
                 ? Path.Combine(Globals.IntermediateDirectory, @"Generated\Shaders")
                 : GeneratedDir;
             string stampPath = Path.Combine(conf.IntermediatePath, "ZenShaderBuild.stamp");
-            string shaderBuildExePath = Path.Combine(conf.TargetPath, "Zen-ShaderBuild.exe");
+            string shaderBuildExePath = Path.Combine(HostToolsTargetPath, "Zen-ShaderBuild.exe");
             const string CommandSeparator = " &amp;&amp; ";
 
             string buildCommand =

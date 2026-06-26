@@ -18,7 +18,7 @@ namespace Zen
         [Configure]
         public virtual void ConfigureAll(Configuration conf, CommonTarget target)
         {
-            conf.SolutionFileName = $"[solution.Name]_[target.Platform]_{target.GraphicAPI}";
+            conf.SolutionFileName = $"[solution.Name]_[target.Platform]";
             conf.SolutionPath = @"[solution.SharpmakeCsPath]";
 
             conf.AddProject<ZenToolsProject>(target);

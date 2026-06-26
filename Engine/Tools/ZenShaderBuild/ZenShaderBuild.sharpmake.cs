@@ -19,6 +19,7 @@ namespace Zen
             conf.SolutionFolder = "Tools";
             conf.Output = Configuration.OutputType.Utility;
             conf.SourceFilesBuildExcludeRegex.Add(@".*");
+            UseHostToolsTargetPath(conf);
             conf.AddPrivateDependency<ZenShaderCompilerProject>(
                 target,
                 DependencySetting.OnlyBuildOrder);

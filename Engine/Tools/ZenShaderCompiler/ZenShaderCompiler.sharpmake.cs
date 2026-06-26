@@ -18,6 +18,7 @@ namespace Zen
 
             conf.SolutionFolder = "Tools";
             conf.Output = Configuration.OutputType.Exe;
+            UseHostToolsTargetPath(conf);
 
             conf.AddPrivateDependency<SlangProject>(target);
             conf.AddPrivateDependency<CxxoptsProject>(target);

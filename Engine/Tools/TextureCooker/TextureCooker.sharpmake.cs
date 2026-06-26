@@ -17,6 +17,7 @@ namespace Zen
 
             conf.SolutionFolder = "Tools";
             conf.Output = Configuration.OutputType.Exe;
+            UseHostToolsTargetPath(conf);
         }
     }
 }

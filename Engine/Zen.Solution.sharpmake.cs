@@ -26,14 +26,9 @@ namespace Zen
             conf.AddProject<EntryProject>(target);
             conf.AddProject<ProjectProject>(target);
             conf.AddProject<InputProject>(target);
-            // Shader tools are Windows-only for now.
             if (target.Platform == Platform.win64)
             {
-                conf.AddProject<TextureCookerProject>(target);
-                conf.AddProject<ZenShaderCompilerProject>(target);
-                conf.AddProject<ZenShaderBuildProject>(target);
                 conf.AddProject<ShaderAssetsProject>(target);
-                conf.AddProject<ZenShaderBuildTestsProject>(target);
             }
             conf.AddProject<AssetTestsProject>(target);
             conf.AddProject<CoreTestsProject>(target);

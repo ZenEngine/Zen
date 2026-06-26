@@ -35,6 +35,13 @@ namespace Zen
         // null(既定)= 非モジュール(Exe/テスト/Thirdparty)で、常に既定の出力のまま。
         protected virtual string ModuleApiName => null;
 
+        protected static string HostToolsTargetPath => Path.Combine(Globals.OutputDirectory, "[target.Platform]");
+
+        protected static void UseHostToolsTargetPath(Configuration conf)
+        {
+            conf.TargetPath = HostToolsTargetPath;
+        }
+
         [ConfigurePriority(ConfigurePriorities.All)]
         [Configure]
         public virtual void ConfigureAll(Configuration conf, CommonTarget target)

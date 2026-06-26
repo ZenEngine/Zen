@@ -32,6 +32,9 @@ jobs:
       - name: Generate Project Files
         run: ./GenerateProjectFiles.bat
 
+      - name: Build ZenTools
+        run: msbuild -t:Build /m /p:Configuration=${{ matrix.configuration }} /p:Platform=x64 ./Engine/ZenTools_Win64.sln
+
       - name : Build
         run: msbuild  -t:Rebuild /m /p:Configuration=${{ matrix.configuration }} /p:Platform=x64 ./Engine/Zen_Win64_DirectX12.sln
 
