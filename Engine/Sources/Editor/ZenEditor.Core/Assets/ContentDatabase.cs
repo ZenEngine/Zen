@@ -46,6 +46,12 @@ namespace ZenEditor.Core.Assets
         private readonly SynchronizationContext? _sync; // UI へのマーシャリング(null=同期実行)
         private readonly List<FileSystemWatcher> _watchers = new();
 
+        // 背景スレッドの検索(読み)と UI スレッドの Watcher/SVN 反映(書き)が同じ索引(Nodes リスト・2辞書)を
+        // 触るため、両者を直列化するゲート。低競合(検索1本 vs 変更1本)なので排他ロックで十分。
+        // ロック対象は「背景から到達する読み(Search/FolderExists/TryGetAsset)」と「書き(InsertNode/RemoveSubtree)」のみ。
+        // UI 専用の読み(Enumerate*/ナビ)は書きと同一スレッドで直列なので非ロック。
+        private readonly object _gate = new();
+
         private volatile Index _index = NewIndex();
         private int _scanStarted;
 
@@ -153,7 +159,8 @@ namespace ZenEditor.Core.Assets
                 Id = id,
                 Parent = parent,
                 Path = path,
-                Name = name,
+                // 検索/保持する名前は拡張子なし(全アセットが .znasset なので持つ意味がない。Path は実ファイル解決のため拡張子付きのまま)。
+                Name = isFolder ? name : StripAssetExtension(name),
                 AssetId = assetId,
                 TypeId = typeId,
                 IsFolder = isFolder,
@@ -177,8 +184,14 @@ namespace ZenEditor.Core.Assets
 
         // ===== 高速クエリ(Stage 2 の source が使う) =====
 
-        public bool FolderExists(string virtualPath) =>
-            _index.IdByPath.TryGetValue(virtualPath, out int id) && _index.Nodes[id].IsFolder;
+        public bool FolderExists(string virtualPath)
+        {
+            // 検索処理中に背景スレッドからも呼ばれる(辞書 lookup + Nodes ランダムアクセス)→ ゲートで保護。
+            lock (_gate)
+            {
+                return _index.IdByPath.TryGetValue(virtualPath, out int id) && _index.Nodes[id].IsFolder;
+            }
+        }
 
         public IEnumerable<string> EnumerateSubPaths(string path, SearchOption searchOption = SearchOption.TopDirectoryOnly)
         {
@@ -225,24 +238,31 @@ namespace ZenEditor.Core.Assets
         /// <summary>scope 配下(再帰可)を名前部分一致で検索する。フラット配列の単純走査。</summary>
         public IEnumerable<string> Search(string query, string scopePath = "/")
         {
-            Index idx = _index;
-            if (string.IsNullOrEmpty(query) || !idx.IdByPath.TryGetValue(scopePath, out int scopeId))
+            // 背景スレッドから呼ばれる。走査は _gate 内で完結させ、結果をスナップショット List に確定して返す
+            // (遅延 yield のままだと列挙中に UI スレッドの Add/Remove が割り込み「Collection was modified」になる)。
+            var results = new List<string>();
+            lock (_gate)
             {
-                yield break;
-            }
-            string prefix = scopePath == "/" ? "/" : scopePath + "/";
-            foreach (Node n in idx.Nodes)
-            {
-                if (n.Parent < 0 || n.Id == scopeId)
+                Index idx = _index;
+                if (string.IsNullOrEmpty(query) || !idx.IdByPath.TryGetValue(scopePath, out int scopeId))
                 {
-                    continue;
+                    return results;
                 }
-                if ((scopePath == "/" || n.Path.StartsWith(prefix, StringComparison.Ordinal))
-                    && n.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
+                string prefix = scopePath == "/" ? "/" : scopePath + "/";
+                foreach (Node n in idx.Nodes)
                 {
-                    yield return n.Path;
+                    if (n.Parent < 0 || n.Id == scopeId)
+                    {
+                        continue;
+                    }
+                    if ((scopePath == "/" || n.Path.StartsWith(prefix, StringComparison.Ordinal))
+                        && n.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
+                    {
+                        results.Add(n.Path);
+                    }
                 }
             }
+            return results;
         }
 
         // ===== 変異(実 FS + 索引) =====
@@ -432,14 +452,17 @@ namespace ZenEditor.Core.Assets
         public bool TryGetAsset(string virtualPath, out AssetRecord record)
         {
             // 走査時に拾った AssetId/型 ID をメモリからサーブ(ディスク再読みなし)。
-            // フォルダ・未知パス・読めなかったアセットは false。
-            if (_index.IdByPath.TryGetValue(virtualPath, out int node))
+            // フォルダ・未知パス・読めなかったアセットは false。検索処理中に背景スレッドからも呼ばれる→ゲート保護。
+            lock (_gate)
             {
-                Node n = _index.Nodes[node];
-                if (n.AssetId.IsValid)
+                if (_index.IdByPath.TryGetValue(virtualPath, out int node))
                 {
-                    record = new AssetRecord(n.Path, n.AssetId, n.TypeId);
-                    return true;
+                    Node n = _index.Nodes[node];
+                    if (n.AssetId.IsValid)
+                    {
+                        record = new AssetRecord(n.Path, n.AssetId, n.TypeId);
+                        return true;
+                    }
                 }
             }
             record = default;
@@ -448,14 +471,17 @@ namespace ZenEditor.Core.Assets
 
         public bool TryGetAsset(AssetId id, out AssetRecord record)
         {
-            // 安定 id → 仮想パス → ノード。未知 id は false。
-            if (id.IsValid
-                && _index.PathByAssetId.TryGetValue(id, out string? path)
-                && _index.IdByPath.TryGetValue(path, out int node))
+            // 安定 id → 仮想パス → ノード。未知 id は false。背景スレッドからも到達しうる→ゲート保護。
+            lock (_gate)
             {
-                Node n = _index.Nodes[node];
-                record = new AssetRecord(n.Path, n.AssetId, n.TypeId);
-                return true;
+                if (id.IsValid
+                    && _index.PathByAssetId.TryGetValue(id, out string? path)
+                    && _index.IdByPath.TryGetValue(path, out int node))
+                {
+                    Node n = _index.Nodes[node];
+                    record = new AssetRecord(n.Path, n.AssetId, n.TypeId);
+                    return true;
+                }
             }
             record = default;
             return false;
@@ -520,49 +546,57 @@ namespace ZenEditor.Core.Assets
 
         private void InsertNode(string virtualPath, string name, bool isFolder)
         {
-            Index idx = _index;
-            if (idx.IdByPath.ContainsKey(virtualPath))
-            {
-                return;
-            }
-            string parent = ParentOf(virtualPath);
-            if (!idx.IdByPath.TryGetValue(parent, out int parentId))
-            {
-                return;
-            }
+            // ヘッダ読み(disk I/O)はゲート外で先に済ませ、索引変更だけをゲート内に閉じる
+            // (ロックを I/O 中に握ったままにしない=背景検索を長く待たせない)。
             var meta = isFolder ? default : ReadHeaderMetaFromVirtual(virtualPath);
-            AddNode(idx, virtualPath, name, parentId, isFolder, meta.Id, meta.TypeId);
+            lock (_gate)
+            {
+                Index idx = _index;
+                if (idx.IdByPath.ContainsKey(virtualPath))
+                {
+                    return;
+                }
+                string parent = ParentOf(virtualPath);
+                if (!idx.IdByPath.TryGetValue(parent, out int parentId))
+                {
+                    return;
+                }
+                AddNode(idx, virtualPath, name, parentId, isFolder, meta.Id, meta.TypeId);
+            }
         }
 
         private void RemoveSubtree(string virtualPath)
         {
-            Index idx = _index;
-            if (!idx.IdByPath.TryGetValue(virtualPath, out int id))
+            lock (_gate)
             {
-                return;
-            }
-            // 親の子リストから外す。
-            int parent = idx.Nodes[id].Parent;
-            if (parent >= 0)
-            {
-                idx.Nodes[parent].Children?.Remove(id);
-            }
-            // 自身 + 子孫を辞書から除く(Nodes のスロットは放置=軽微なリーク、無害)。
-            var stack = new Stack<int>();
-            stack.Push(id);
-            while (stack.Count > 0)
-            {
-                Node n = idx.Nodes[stack.Pop()];
-                idx.IdByPath.Remove(n.Path);
-                if (n.AssetId.IsValid)
+                Index idx = _index;
+                if (!idx.IdByPath.TryGetValue(virtualPath, out int id))
                 {
-                    idx.PathByAssetId.Remove(n.AssetId);
+                    return;
                 }
-                if (n.Children != null)
+                // 親の子リストから外す。
+                int parent = idx.Nodes[id].Parent;
+                if (parent >= 0)
                 {
-                    foreach (int c in n.Children)
+                    idx.Nodes[parent].Children?.Remove(id);
+                }
+                // 自身 + 子孫を辞書から除く(Nodes のスロットは放置=軽微なリーク、無害)。
+                var stack = new Stack<int>();
+                stack.Push(id);
+                while (stack.Count > 0)
+                {
+                    Node n = idx.Nodes[stack.Pop()];
+                    idx.IdByPath.Remove(n.Path);
+                    if (n.AssetId.IsValid)
                     {
-                        stack.Push(c);
+                        idx.PathByAssetId.Remove(n.AssetId);
+                    }
+                    if (n.Children != null)
+                    {
+                        foreach (int c in n.Children)
+                        {
+                            stack.Push(c);
+                        }
                     }
                 }
             }
@@ -661,6 +695,12 @@ namespace ZenEditor.Core.Assets
             int i = virtualPath.LastIndexOf('/');
             return i < 0 ? virtualPath : virtualPath.Substring(i + 1);
         }
+
+        // アセット名から .znasset を落とす(全アセット共通の拡張子なので保持しない)。
+        private static string StripAssetExtension(string name) =>
+            name.EndsWith(AssetFile.Extension, StringComparison.OrdinalIgnoreCase)
+                ? name[..^AssetFile.Extension.Length]
+                : name;
 
         private static string ParentOf(string virtualPath)
         {
