@@ -686,6 +686,74 @@ bytecodeFormat = "dxil"
 	EXPECT_FALSE(std::filesystem::exists(generatedDir / "artifacts.json"));
 }
 
+TEST(ZenShaderBuildGeneratedHeaderTest, BuildManifestRemovesStaleShaderArtifacts)
+{
+	const std::filesystem::path tempDir{ MakeTempDirectory() };
+	ASSERT_FALSE(tempDir.empty());
+
+	const std::filesystem::path privateDir{ tempDir / "Private" };
+	const std::filesystem::path generatedDir{ tempDir / "Generated" };
+	std::error_code ec{};
+	std::filesystem::create_directories(privateDir, ec);
+	ASSERT_FALSE(ec);
+
+	const std::filesystem::path liveShaderPath{ privateDir / "RuntimePackage.slang" };
+	const std::filesystem::path staleShaderPath{ privateDir / "StalePackage.slang" };
+	const std::filesystem::path manifestPath{ tempDir / "Shaders.toml" };
+	ASSERT_TRUE(WriteTextFile(liveShaderPath, RuntimePackageShader));
+	ASSERT_TRUE(WriteTextFile(staleShaderPath, RuntimePackageShader));
+	ASSERT_TRUE(WriteTextFile(manifestPath, R"(
+[project]
+name = "TestShaders"
+sourceDir = "Private"
+
+[generated]
+cppNamespace = "zen::generated_test"
+
+[build]
+defaultTarget = "windows-dx12"
+
+[target.windows-dx12]
+shaderProfile = "sm_6_6"
+bytecodeFormat = "dxil"
+)"));
+
+	ASSERT_TRUE(RunZenShaderBuildManifest(manifestPath, tempDir, generatedDir));
+
+	const std::filesystem::path headerDir{ generatedDir / "include" / "targets" / "windows-dx12" };
+	const std::filesystem::path runtimeDir{ generatedDir / "runtime" / "targets" / "windows-dx12" };
+	const std::filesystem::path objDir{ generatedDir / "obj" / "targets" / "windows-dx12" };
+	ASSERT_TRUE(std::filesystem::exists(headerDir / "RuntimePackage.g.h"));
+	ASSERT_TRUE(std::filesystem::exists(runtimeDir / "RuntimePackage.shaderbin"));
+	ASSERT_TRUE(std::filesystem::exists(headerDir / "StalePackage.g.h"));
+	ASSERT_TRUE(std::filesystem::exists(runtimeDir / "StalePackage.shaderbin"));
+	ASSERT_TRUE(std::filesystem::exists(objDir / "StalePackage.shader.json"));
+	ASSERT_TRUE(std::filesystem::exists(objDir / "StalePackage.dxil"));
+	ASSERT_TRUE(std::filesystem::exists(objDir / "StalePackage.deps.json"));
+
+	std::filesystem::remove(staleShaderPath, ec);
+	ASSERT_FALSE(ec);
+	ASSERT_TRUE(RunZenShaderBuildManifest(manifestPath, tempDir, generatedDir));
+
+	EXPECT_TRUE(std::filesystem::exists(headerDir / "RuntimePackage.g.h"));
+	EXPECT_TRUE(std::filesystem::exists(runtimeDir / "RuntimePackage.shaderbin"));
+	EXPECT_FALSE(std::filesystem::exists(headerDir / "StalePackage.g.h"));
+	EXPECT_FALSE(std::filesystem::exists(runtimeDir / "StalePackage.shaderbin"));
+	EXPECT_FALSE(std::filesystem::exists(objDir / "StalePackage.shader.json"));
+	EXPECT_FALSE(std::filesystem::exists(objDir / "StalePackage.dxil"));
+	EXPECT_FALSE(std::filesystem::exists(objDir / "StalePackage.deps.json"));
+
+	const std::string artifacts{ ReadTextFile(objDir / "artifacts.json") };
+	ASSERT_FALSE(artifacts.empty());
+	EXPECT_TRUE(Contains(artifacts, "RuntimePackage"));
+	EXPECT_FALSE(Contains(artifacts, "StalePackage"));
+
+	const std::string cache{ ReadTextFile(objDir / ".shaderbuildcache.json") };
+	ASSERT_FALSE(cache.empty());
+	EXPECT_TRUE(Contains(cache, "RuntimePackage"));
+	EXPECT_FALSE(Contains(cache, "StalePackage"));
+}
+
 TEST(ZenShaderBuildGeneratedHeaderTest, BuildManifestSkipsUnchangedShaderJobs)
 {
 	const std::filesystem::path tempDir{ MakeTempDirectory() };
