@@ -5,8 +5,6 @@ namespace Zen
 {
     public abstract class ZenShaderProject : CommonProject
     {
-        private const Configuration.ProjectReferencesByPathContainer.RefOptions ProjectReferenceOnly = 0;
-
         protected string ManifestPath = "";
         protected string ShaderSourceRoot = "";
         protected string GeneratedDir = "";
@@ -20,16 +18,7 @@ namespace Zen
 
         protected void AddZenShaderBuildStep(Configuration conf, CommonTarget target)
         {
-            conf.Output = Configuration.OutputType.Utility;
-            conf.CustomTargetsFiles.Add(@"[project.SharpmakeCsPath]/VisualStudio/ZenShaderAssets.targets");
-            conf.AddPrivateDependency<ZenShaderBuildProject>(
-                target,
-                DependencySetting.OnlyBuildOrder);
-            conf.ProjectReferencesByPath.Add(
-                Path.Combine(
-                    Globals.IntermediateDirectory,
-                    @"ProjectFiles\ShaderBuild\ShaderBuild_Win64.vcxproj"),
-                refOptions: ProjectReferenceOnly);
+            conf.Output = Configuration.OutputType.None;
 
             string manifestPath = string.IsNullOrWhiteSpace(ManifestPath)
                 ? @"[project.SourceRootPath]\Shaders.toml"
@@ -41,26 +30,40 @@ namespace Zen
                 ? Path.Combine(Globals.IntermediateDirectory, @"Generated\Shaders")
                 : GeneratedDir;
             string stampPath = Path.Combine(conf.IntermediatePath, "ZenShaderBuild.stamp");
-            string shaderBuildExePath = Path.Combine("[conf.TargetPath]", "Zen-ShaderBuild.exe");
+            string shaderBuildLauncherPath = @"[project.SharpmakeCsPath]\..\Tools\ZenShaderBuild\ZenShaderBuild.bat";
+            const string CommandSeparator = " &amp;&amp; ";
 
-            conf.CustomProperties["ZenShaderBuildExe"] = shaderBuildExePath;
-            conf.CustomProperties["ZenShaderManifestPath"] = manifestPath;
-            conf.CustomProperties["ZenShaderGeneratedDir"] = generatedDir;
-            conf.CustomProperties["ZenShaderTarget"] = ShaderTarget;
-            conf.CustomProperties["ZenShaderBuildStamp"] = stampPath;
+            string environment =
+                @"set ""ZEN_SHADERBUILD_CONFIGURATION=[target.Optimization]""" + CommandSeparator +
+                @"set ""ZEN_SHADERBUILD_OUTPUT_DIR=[conf.TargetPath]""";
 
-            // ZenShaderBuild owns incremental/cache decisions. Keep the MSBuild
-            // project event always runnable so newly added convention-discovered
-            // shader files are picked up without regenerating the project first.
-            conf.EventPreBuildDescription = "ZenShaderBuild " + manifestPath;
-            conf.EventPreBuild.Add(
-                Quote(shaderBuildExePath)
-                + " build"
-                + " --manifest " + Quote(manifestPath)
-                + " --source-root " + Quote(sourceRoot)
-                + " --generated-dir " + Quote(generatedDir)
-                + " --target " + Quote(ShaderTarget)
-                + " --stamp " + Quote(stampPath));
+            string buildCommand =
+                environment +
+                CommandSeparator + "call " + Quote(shaderBuildLauncherPath) +
+                " build" +
+                " --manifest " + Quote(manifestPath) +
+                " --source-root " + Quote(sourceRoot) +
+                " --generated-dir " + Quote(generatedDir) +
+                " --target " + Quote(ShaderTarget) +
+                " --stamp " + Quote(stampPath);
+
+            string cleanCommand =
+                environment +
+                CommandSeparator + "call " + Quote(shaderBuildLauncherPath) +
+                " clean" +
+                " --manifest " + Quote(manifestPath) +
+                " --generated-dir " + Quote(generatedDir) +
+                " --target " + Quote(ShaderTarget) +
+                " --stamp " + Quote(stampPath);
+
+            conf.CustomProperties["DisableFastUpToDateCheck"] = "true";
+            conf.CustomBuildSettings = new Configuration.NMakeBuildSettings
+            {
+                BuildCommand = buildCommand,
+                RebuildCommand = cleanCommand + CommandSeparator + buildCommand,
+                CleanCommand = cleanCommand,
+                OutputFile = stampPath,
+            };
         }
 
         private static string Quote(string value)
