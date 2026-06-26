@@ -131,11 +131,12 @@ namespace ZenEditor.App
 
         private async void OnExit(object? sender, ControlledApplicationLifetimeExitEventArgs e)
         {
-            if (_channel != null)
+            // RuntimeChannel など IAsyncDisposable のみのサービスがあるため、コンテナは DisposeAsync で破棄する
+            // (同期 Dispose は InvalidOperationException になる)。所有サービス(_channel 含む)も併せて破棄される。
+            if (_services is not null)
             {
-                await _channel.DisposeAsync();
+                await _services.DisposeAsync();
             }
-            _services?.Dispose();
         }
     }
 }
