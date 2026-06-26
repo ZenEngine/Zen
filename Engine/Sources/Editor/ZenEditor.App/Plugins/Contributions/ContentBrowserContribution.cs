@@ -355,7 +355,13 @@ namespace ZenEditor.App.Plugins.Contributions
                 };
             }
 
-            if (assetManager == null || !assetManager.TryGetUntyped(new AssetHandle(header.AssetId), out IAsset asset))
+            // クッカーはジョブを宣言する。in-proc はここで実行(ジョブが .znasset をロード)、外部ツールは未対応。
+            AssetCookJob job = descriptor.Cooker.CreateJob(new AssetCookContext
+            {
+                AssetFilePath = realPath,
+                Options = descriptor.Cooker.CreateDefaultOptions(),
+            });
+            if (job is not InProcessAssetCookJob inProcess)
             {
                 return new
                 {
@@ -363,20 +369,12 @@ namespace ZenEditor.App.Plugins.Contributions
                     realPath,
                     assetId = header.AssetId.ToString(),
                     assetType = assetType.FullName,
-                    runtimeResourceType = descriptor.Cooker.RuntimeResourceType,
                     success = false,
-                    errors = new[] { "Asset is not loaded. Asset deserialize/load path is required before cooking this asset." },
+                    errors = new[] { "External cook jobs are not supported here yet." },
                 };
             }
 
-            AssetCookResult cookResult = descriptor.Cooker.Cook(new AssetCookContext
-            {
-                Asset = asset,
-                AssetId = header.AssetId,
-                VirtualPath = virtualPath,
-                OutputDirectory = outputDirectory,
-                Options = descriptor.Cooker.CreateDefaultOptions(),
-            });
+            AssetCookResult cookResult = inProcess.Execute(inProcess.Context);
 
             return new
             {
@@ -384,7 +382,6 @@ namespace ZenEditor.App.Plugins.Contributions
                 realPath,
                 assetId = header.AssetId.ToString(),
                 assetType = assetType.FullName,
-                runtimeResourceType = cookResult.RuntimeResourceType,
                 success = cookResult.Success,
                 payloadBytes = cookResult.Payload.Length,
                 warnings = cookResult.Warnings,

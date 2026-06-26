@@ -30,11 +30,11 @@ namespace Zen
                 ? Path.Combine(Globals.IntermediateDirectory, @"Generated\Shaders")
                 : GeneratedDir;
             string stampPath = Path.Combine(conf.IntermediatePath, "ZenShaderBuild.stamp");
-            string shaderBuildLauncherPath = @"[project.SharpmakeCsPath]\..\Tools\ZenShaderBuild\ZenShaderBuild.bat";
+            string shaderBuildExePath = Path.Combine(conf.TargetPath, "Zen-ShaderBuild.exe");
             const string CommandSeparator = " &amp;&amp; ";
 
             string buildCommand =
-                "call " + Quote(shaderBuildLauncherPath) +
+                Quote(shaderBuildExePath) +
                 " build" +
                 " --manifest " + Quote(manifestPath) +
                 " --source-root " + Quote(sourceRoot) +
@@ -43,7 +43,7 @@ namespace Zen
                 " --stamp " + Quote(stampPath);
 
             string cleanCommand =
-                "call " + Quote(shaderBuildLauncherPath) +
+                Quote(shaderBuildExePath) +
                 " clean" +
                 " --manifest " + Quote(manifestPath) +
                 " --generated-dir " + Quote(generatedDir) +

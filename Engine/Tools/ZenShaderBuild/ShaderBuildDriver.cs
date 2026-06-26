@@ -27,7 +27,7 @@ internal static class ShaderBuildDriver
         string compilerPath = LocateCompiler(opts.CompilerPath);
         if (!File.Exists(compilerPath))
         {
-            Console.Error.WriteLine($"[error] Zen-ShaderCompiler was not found: {compilerPath}");
+            ReportMissingCompiler(compilerPath, opts.CompilerPath);
             return 1;
         }
 
@@ -287,11 +287,35 @@ internal static class ShaderBuildDriver
         return Path.Combine(baseDir, "Zen-ShaderCompiler.exe");
     }
 
+    private static void ReportMissingCompiler(string compilerPath, string? explicitPath)
+    {
+        Console.Error.WriteLine("[error] Zen-ShaderCompiler.exe was not found.");
+        Console.Error.WriteLine($"        expected: {Path.GetFullPath(compilerPath)}");
+
+        if (!string.IsNullOrWhiteSpace(explicitPath))
+        {
+            Console.Error.WriteLine("        lookup: --compiler argument");
+        }
+        else if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ZEN_SHADER_COMPILER")))
+        {
+            Console.Error.WriteLine("        lookup: ZEN_SHADER_COMPILER environment variable");
+        }
+        else
+        {
+            Console.Error.WriteLine($"        lookup: next to Zen-ShaderBuild.exe ({AppContext.BaseDirectory})");
+        }
+
+        Console.Error.WriteLine("        Build host tools first from the repository root:");
+        Console.Error.WriteLine("          .\\GenerateProjectFiles.bat");
+        Console.Error.WriteLine("          .\\Build.bat ZenTools");
+        Console.Error.WriteLine("        Or pass --compiler <path> / set ZEN_SHADER_COMPILER to a valid executable.");
+    }
+
     private static int RunCompiler(IReadOnlyList<string> args, string compilerPath)
     {
         if (!File.Exists(compilerPath))
         {
-            Console.Error.WriteLine($"[error] Zen-ShaderCompiler was not found: {compilerPath}");
+            ReportMissingCompiler(compilerPath, null);
             return 1;
         }
 

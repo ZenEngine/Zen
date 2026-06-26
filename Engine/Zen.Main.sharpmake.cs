@@ -99,11 +99,17 @@ namespace Zen
             arguments.Builder.EventPostSolutionLink += GenerateCompileCommandsDatabase;
 
             arguments.Generate<ZenSolution>();
+            arguments.Generate<ZenToolsSolution>();
         }
 
         // Debug 構成の全プロジェクトのコンパイルコマンドを Engine/Intermediate/compile_commands.json へ出力する。
         private static void GenerateCompileCommandsDatabase(Solution solution)
         {
+            if (solution is not ZenSolution)
+            {
+                return;
+            }
+
             Builder builder = Builder.Instance;
             if (builder == null)
             {

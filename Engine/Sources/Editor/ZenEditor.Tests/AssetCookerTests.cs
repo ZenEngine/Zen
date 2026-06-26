@@ -7,36 +7,32 @@ namespace ZenEditor.Tests
     public class AssetCookerTests
     {
         [Fact]
-        public void Cook_WithMatchingAsset_ProducesRuntimePayload()
+        public void Cook_ProducesRuntimePayload()
         {
-            var cooker = new TextCooker();
+            var cooker = new TextCooker(new AssetTypeRegistry());
             var asset = new TextAsset { Text = "hello" };
 
-            AssetCookResult result = cooker.Cook(new AssetCookContext { Asset = asset });
+            // 型付き Cook(asset, ctx) を直接検証(in-proc 経路のロードはここでは経由しない)。
+            AssetCookResult result = cooker.Cook(asset, new AssetCookContext { AssetFilePath = "ignored.znasset" });
 
             Assert.True(result.Success);
-            Assert.Equal("Runtime.Text", result.RuntimeResourceType);
             Assert.Equal("hello", Encoding.UTF8.GetString(result.Payload));
         }
 
         [Fact]
-        public void Cook_WithWrongAssetType_Fails()
+        public void CreateJob_DefaultsToInProcess()
         {
-            var cooker = new TextCooker();
+            var cooker = new TextCooker(new AssetTypeRegistry());
 
-            AssetCookResult result = cooker.Cook(new AssetCookContext { Asset = new WorldAsset() });
+            AssetCookJob job = cooker.CreateJob(new AssetCookContext { AssetFilePath = "ignored.znasset" });
 
-            Assert.False(result.Success);
-            Assert.NotEmpty(result.Errors);
+            Assert.IsType<InProcessAssetCookJob>(job);
         }
 
         [Fact]
         public void Cook_CanReturnWarnings()
         {
-            AssetCookResult result = AssetCookResult.Ok(
-                "Runtime.Text",
-                Encoding.UTF8.GetBytes("hello"),
-                "trimmed whitespace");
+            AssetCookResult result = AssetCookResult.Ok(Encoding.UTF8.GetBytes("hello"), "trimmed whitespace");
 
             Assert.True(result.Success);
             Assert.Equal("trimmed whitespace", Assert.Single(result.Warnings));
@@ -51,10 +47,10 @@ namespace ZenEditor.Tests
 
         private sealed class TextCooker : AssetCooker<TextAsset>
         {
-            public override string RuntimeResourceType => "Runtime.Text";
+            public TextCooker(IAssetTypeRegistry types) : base(types) { }
 
             public override AssetCookResult Cook(TextAsset asset, AssetCookContext context) =>
-                AssetCookResult.Ok(RuntimeResourceType, Encoding.UTF8.GetBytes(asset.Text));
+                AssetCookResult.Ok(Encoding.UTF8.GetBytes(asset.Text));
         }
     }
 }

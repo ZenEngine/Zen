@@ -9,7 +9,7 @@ namespace ZenEditor.CLI.Commands
     /// <summary><c>zen cook &lt;assetPath&gt; [--out &lt;dir&gt;]</c> — アセットをランタイム形式へ cook。</summary>
     [CliCommand("cook", Description = "Cook an asset to its runtime form")]
     internal sealed class CookCommand(
-        IContentMount mount, IAssetTypeRegistry types, AssetManager manager) : ICliCommand
+        IContentMount mount, IAssetTypeRegistry types) : ICliCommand
     {
         [CliArgument(Description = "Virtual path of the asset to cook")]
         public string AssetPath { get; set; } = "";
@@ -40,20 +40,19 @@ namespace ZenEditor.CLI.Commands
                 return CliConsole.Fail($"Asset type '{type.Name}' has no cooker.");
             }
 
-            IAsset? asset = manager.Load(real);
-            if (asset == null)
+            // クッカーはジョブを宣言する。in-proc はここで実行(ジョブが .znasset をロード)、
+            // 外部ツール起動(slangc 等)は未対応(将来の cook ドライバで実行する)。
+            AssetCookJob job = descriptor.Cooker.CreateJob(new AssetCookContext
             {
-                return CliConsole.Fail($"Failed to load asset: {real}");
-            }
-
-            AssetCookResult cook = descriptor.Cooker.Cook(new AssetCookContext
-            {
-                Asset = asset,
-                AssetId = header.AssetId,
-                VirtualPath = virtualPath,
-                OutputDirectory = outDir,
+                AssetFilePath = real,
                 Options = descriptor.Cooker.CreateDefaultOptions(),
             });
+            if (job is not InProcessAssetCookJob inProcess)
+            {
+                return CliConsole.Fail("External cook jobs are not supported by this command yet.");
+            }
+
+            AssetCookResult cook = inProcess.Execute(inProcess.Context);
             if (!cook.Success)
             {
                 return CliConsole.Fail("Cook failed: " + string.Join("; ", cook.Errors));
@@ -62,7 +61,7 @@ namespace ZenEditor.CLI.Commands
             Directory.CreateDirectory(outDir);
             string outFile = Path.Combine(outDir, Path.GetFileNameWithoutExtension(real) + ".cooked");
             File.WriteAllBytes(outFile, cook.Payload);
-            Console.WriteLine($"Cooked: {virtualPath} -> {outFile} ({cook.Payload.Length} bytes, {cook.RuntimeResourceType})");
+            Console.WriteLine($"Cooked: {virtualPath} -> {outFile} ({cook.Payload.Length} bytes)");
             return 0;
         }
     }
