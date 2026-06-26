@@ -11,6 +11,7 @@
   </Folder>
   <Project Path="ZenEditor.Cli.Sdk/ZenEditor.Cli.Sdk.csproj" />
   <Project Path="ZenEditor.Cli.SourceGen/ZenEditor.Cli.SourceGen.csproj" />
+  <Project Path="ZenEditor.Controls.TileView/ZenEditor.Controls.TileView.csproj" />
   <Project Path="ZenEditor.App/ZenEditor.App.csproj" />
   <Project Path="ZenEditor.CLI/ZenEditor.CLI.csproj" />
   <Project Path="ZenEditor.ContentsBrowser/ZenEditor.ContentsBrowser.csproj" />
