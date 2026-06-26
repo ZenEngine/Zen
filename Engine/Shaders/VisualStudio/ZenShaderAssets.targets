@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+
+  <Target Name="ZenCleanShaderAssets"
+          AfterTargets="Clean"
+          Condition="'$(ZenShaderBuildExe)' != '' and Exists('$(ZenShaderBuildExe)')">
+    <Message Text="ZenShaderBuild clean $(ZenShaderManifestPath)"
+             Importance="High" />
+    <Exec Command="&quot;$(ZenShaderBuildExe)&quot; clean --manifest &quot;$(ZenShaderManifestPath)&quot; --generated-dir &quot;$(ZenShaderGeneratedDir)&quot; --target &quot;$(ZenShaderTarget)&quot; --stamp &quot;$(ZenShaderBuildStamp)&quot;" />
+  </Target>
+
+  <Target Name="ZenCleanShaderAssetsSkipped"
+          AfterTargets="Clean"
+          Condition="'$(ZenShaderBuildExe)' != '' and !Exists('$(ZenShaderBuildExe)')">
+    <Message Text="Skip ZenShaderBuild clean because $(ZenShaderBuildExe) was not found."
+             Importance="High" />
+  </Target>
+
+</Project>

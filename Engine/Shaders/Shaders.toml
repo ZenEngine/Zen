@@ -1,0 +1,20 @@
+# Slang build manifest.
+# Entry shaders are discovered from sourceDir by convention.
+# Files without [shader(...)] are treated as modules/includes, not build jobs.
+
+[project]
+name = "ZenShaders"
+sourceDir = "Private"
+
+[generated]
+cppNamespace = "zen::generated"
+
+[build]
+defaultTarget = "windows-dx12"
+
+[target.windows-dx12]
+platform = "windows"
+rhi = "dx12"
+shaderProfile = "sm_6_6"
+bytecodeFormat = "dxil"
+supportsFloat16 = true
