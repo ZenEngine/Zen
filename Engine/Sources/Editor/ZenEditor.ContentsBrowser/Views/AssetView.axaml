@@ -3,6 +3,7 @@
              xmlns:vm="clr-namespace:ZenEditor.ContentsBrowser.ViewModels"
              xmlns:views="clr-namespace:ZenEditor.ContentsBrowser.Views"
              xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             xmlns:ctrl="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls.TileView"
              x:Class="ZenEditor.ContentsBrowser.Views.AssetView">
     <UserControl.Styles>
         <!-- 名前編集中、使用不可文字・重複などで無効なときは枠を赤くする。
@@ -19,23 +20,42 @@
             <Setter Property="BorderBrush" Value="#E5484D" />
             <Setter Property="BorderThickness" Value="1.5" />
         </Style>
+        <!-- タイル(ListBoxItem)は枠いっぱいにカードを敷けるよう、内容をストレッチし既定パディングを消す。
+             カード本体(背景色・角丸・間隔)はテンプレート内の Border で描く。 -->
+        <Style Selector="ListBoxItem">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Stretch" />
+            <Setter Property="Padding" Value="0" />
+        </Style>
     </UserControl.Styles>
     <Grid RowDefinitions="*,Auto" DragDrop.AllowDrop="True">
-        <ListBox Grid.Row="0"
+        <!-- 仮想化タイルビュー(可視分だけ実体化)。寸法はテンプレートに合わせて調整可。 -->
+        <ctrl:TileView Grid.Row="0"
                  ItemsSource="{Binding FilteredAssetItems}"
                  SelectedItems="{Binding SelectedItems}"
                  SelectionMode="Multiple"
+                 ItemWidth="96" ItemHeight="110"
                  DoubleTapped="OnItemDoubleTapped"
                  ui:InputScope.Name="ContentBrowser"
                  ui:MenuExtensions.ContextMenuId="ContentBrowser.ContextMenu">
-            <ListBox.ItemsPanel>
+            <!-- ▼ A/B 切り替え用 ▼
+                 下の ItemsPanel を有効化(コメント解除)すると「非仮想化(WrapPanel=以前の挙動)」になり、
+                 大量(5万件等)フォルダで全件実体化して固まる。
+                 コメントアウトのまま(既定)なら TileView の VirtualizingTilePanel で仮想化される。 -->
+            <!--
+            <ctrl:TileView.ItemsPanel>
                 <ItemsPanelTemplate>
                     <WrapPanel />
                 </ItemsPanelTemplate>
-            </ListBox.ItemsPanel>
-            <ListBox.ItemTemplate>
+            </ctrl:TileView.ItemsPanel>
+            -->
+            <ctrl:TileView.ItemTemplate>
                 <DataTemplate DataType="vm:AssetViewItem">
-                    <StackPanel Width="84" Margin="6" HorizontalAlignment="Center">
+                    <!-- カード: 背景より少し明るい半透明地 + 角丸 + 3px マージン(隣接タイル間で 6px の間隔)。
+                         半透明なので選択/ホバーのハイライト(ListBoxItem)が透けて機能する。 -->
+                    <Border Margin="3" Padding="4" CornerRadius="4"
+                            Background="#22FFFFFF" BorderBrush="#2EFFFFFF" BorderThickness="1">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
                         <Panel Width="64" Height="64" HorizontalAlignment="Center">
                             <TextBlock Text="{Binding Glyph}" FontSize="32"
                                        HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -61,10 +81,11 @@
                                      Committed="OnRenameCommitted"
                                      Cancelled="OnRenameCancelled" />
                         </Panel>
-                    </StackPanel>
+                        </StackPanel>
+                    </Border>
                 </DataTemplate>
-            </ListBox.ItemTemplate>
-        </ListBox>
+            </ctrl:TileView.ItemTemplate>
+        </ctrl:TileView>
 
         <!-- D&D インポートのオーバーレイ。ドロップ可否を色と文言で明示する(可=緑/不可=赤)。
              色・文言・表示は code-behind が DragOver で設定する。入力は透過させる。 -->

@@ -8,6 +8,7 @@ using Avalonia.Markup.Xaml;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using ZenEditor.ContentsBrowser.ViewModels;
 
 namespace ZenEditor.ContentsBrowser.Views
@@ -26,6 +27,30 @@ namespace ZenEditor.ContentsBrowser.Views
             AddHandler(DragDrop.DragOverEvent, OnDragOver);
             AddHandler(DragDrop.DragLeaveEvent, OnDragLeave);
             AddHandler(DragDrop.DropEvent, OnDrop);
+            // タイルビューの空き領域クリックで選択解除。アイテム上のクリックは ListBoxItem が press を
+            // Handled にするが、handledEventsToo で拾い、アイテム上かどうかは祖先で判定する。
+            AddHandler(PointerPressedEvent, OnPointerPressedMaybeClearSelection,
+                RoutingStrategies.Bubble, handledEventsToo: true);
+        }
+
+        // アイテム外(タイルビュー内の空き領域)を押したら選択解除する。
+        private void OnPointerPressedMaybeClearSelection(object? sender, PointerPressedEventArgs e)
+        {
+            if (e.Source is not Visual src)
+            {
+                return;
+            }
+            // アイテム(ListBoxItem)上なら通常選択に任せる。
+            if (src.FindAncestorOfType<ListBoxItem>(includeSelf: true) is not null)
+            {
+                return;
+            }
+            // タイルビュー内の空き領域だけを対象に(ステータスバー等は無視)。
+            if (src.FindAncestorOfType<ZenEditor.Controls.TileView>(includeSelf: true) is null)
+            {
+                return;
+            }
+            (DataContext as AssetViewModel)?.ClearSelection();
         }
 
         // ===== エクスプローラからのドラッグ&ドロップ インポート =====
