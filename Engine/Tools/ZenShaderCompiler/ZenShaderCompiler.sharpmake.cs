@@ -8,7 +8,7 @@ namespace Zen
         public ZenShaderCompilerProject()
         {
             // C++ Slang backend. ZenShaderBuild invokes this for single shader compile jobs.
-            AddTargets(CommonTarget.GetWin64Targets());
+            AddTargets(CommonTarget.GetWin64HostToolTargets());
             Name = "ShaderCompiler";
         }
 

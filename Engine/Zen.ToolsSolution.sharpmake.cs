@@ -10,7 +10,7 @@ namespace Zen
         {
             IsFileNameToLower = false;
 
-            AddTargets(CommonTarget.GetWin64Targets());
+            AddTargets(CommonTarget.GetWin64HostToolTargets());
             Name = "ZenTools";
         }
 

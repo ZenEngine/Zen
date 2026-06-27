@@ -7,7 +7,7 @@ namespace Zen
     {
         public ZenToolsProject()
         {
-            AddTargets(CommonTarget.GetWin64Targets());
+            AddTargets(CommonTarget.GetWin64HostToolTargets());
             Name = "ZenTools";
         }
 

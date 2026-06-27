@@ -8,7 +8,7 @@ namespace Zen
         public ZenShaderBuildProject()
         {
             // C# build driver. It owns build graph, cache, incremental checks, and job scheduling.
-            AddTargets(CommonTarget.GetWin64Targets());
+            AddTargets(CommonTarget.GetWin64HostToolTargets());
             Name = "ShaderBuild";
         }
 

@@ -7,7 +7,7 @@ namespace Zen
     {
         public TextureCookerProject()
         {
-            AddTargets(CommonTarget.GetWin64Targets());
+            AddTargets(CommonTarget.GetWin64HostToolTargets());
             Name = "TextureCooker";
         }
 
@@ -18,6 +18,8 @@ namespace Zen
             conf.SolutionFolder = "Tools";
             conf.Output = Configuration.OutputType.Exe;
             UseHostToolsTargetPath(conf);
+            conf.AddPrivateDependency<CxxoptsProject>(target);
+            conf.AddPrivateDependency<Bc7EncRdoProject>(target);
         }
     }
 }

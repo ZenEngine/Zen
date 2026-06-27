@@ -72,8 +72,8 @@ namespace Zen
         // (HelloLinux サンプルと同じワークアラウンド)。
         private static void OverrideLinuxPlatformDescriptor()
         {
-            var platformDescriptor = (Linux.LinuxPlatform)PlatformRegistry.Get<IPlatformDescriptor>(Platform.linux);
-            platformDescriptor.IsLinkerInvokedViaCompiler = true;
+            //var platformDescriptor = (Linux.LinuxPlatform)PlatformRegistry.Get<IPlatformDescriptor>(Platform.linux);
+            //platformDescriptor.IsLinkerInvokedViaCompiler = true;
         }
 
         [Sharpmake.Main]

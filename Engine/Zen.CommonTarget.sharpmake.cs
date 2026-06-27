@@ -185,5 +185,20 @@ namespace Zen
             //return new[] { defaultTarget, fastBuildTarget };
             return new[] { defaultTarget };
         }
+
+        public static CommonTarget[] GetWin64HostToolTargets()
+        {
+            var defaultTarget = new CommonTarget(
+                Platform.win64,
+                DevEnv.vs2026,
+                Optimization.Debug,
+                Blob.NoBlob,
+                BuildSystem.MSBuild,
+                GraphicAPI.DirectX12,
+                MemoryAllocator.System
+            );
+
+            return new[] { defaultTarget };
+        }
     }
 }

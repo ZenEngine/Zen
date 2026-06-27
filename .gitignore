@@ -5,6 +5,8 @@ bin/
 obj/
 .vs
 Engine/*.sln
+Engine/Sharpmake.*.csproj
+Engine/Properties/launchSettings.json
 
 Engine/binaries/tools/*
 !Engine/binaries/tools/ZenDependencies.exe
