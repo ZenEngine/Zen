@@ -1,11 +1,11 @@
 #pragma once
 #include <ZnUi/UiApi.h>
 #include <ZnRhi/RhiFwd.h>
+#include <ZnRhi/RhiTypes.h>
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
-#include <ZnCore/Math/Matrix44.h>
+#include <ZnEngine/ViewportId.h> // ViewportId / ViewportContextRegistry(描画対象を id で解決)
 #include <unordered_map>
 #include <memory>
-#include <vector>
 
 namespace zen
 {
@@ -14,7 +14,8 @@ namespace zen
 	class RenderGraphProfiler;
 	class ImGuiRenderer;
 	class ConsoleWindow;
-	class IRenderFeature;
+	class ViewportContext;
+	class ShaderLibrary;
 
 	class ZNUI_API UiRenderer final : public IWindowEventListener
 	{
@@ -26,17 +27,18 @@ namespace zen
 		void DrawWindows(UiWindow* window);
 
 		/**
-		* フレームの scene パスを寄与するレンダー機能を登録する(UI パスより前に実行される)。
-		* コンポーザ(本クラス)は backbuffer のクリア後、登録順に各 feature の AddPasses を呼び、
-		* 最後に ImGui を重ねる。所有はしない(呼び出し側が寿命を管理)。
+		* 描画するビューポートを設定する(所有しない)。コンポーザは毎フレーム、その Viewport を
+		* オフスクリーンへ描かせ(`Viewport::Render`)、backbuffer へ合成して ImGui を重ねる。
+		* シーン(features/カメラ)は Viewport 側が持つ(UI は scene を所有しない)。
 		*/
-		void AddFeature(IRenderFeature* feature);
+		void SetViewport(ViewportContextRegistry* registry, ViewportId id)
+		{
+			_viewportRegistry = registry;
+			_viewportId = id;
+		}
 
-		/**
-		* 現在のビュー(カメラ)を設定する。上位(Engine/EngineLoop)が毎フレーム呼ぶ。
-		* 投影はコンポーザがバックバッファの aspect 込みで合成し、各 feature の RenderFeatureView へ渡す。
-		*/
-		void SetView(const Matrix44f& view, float fovYRadians, float nearPlane);
+		/** 合成 PSO 生成に使うシェーダライブラリを与える(所有しない)。上位が起動時に設定。 */
+		void SetShaderLibrary(ShaderLibrary* shaders) { _shaders = shaders; }
 
 		//--- 入力は受け取らない(IWindowEventListenerのうちレンダラの関心はリサイズのみ)。
 		//    キーバインドやImGui IOへの転送は InputRouter / ImGuiInputBackend が担当する。
@@ -46,15 +48,16 @@ namespace zen
 
 	private:
 		void DrawWindow_RenderThread(rhi::SwapChain* swapChain);
+		void EnsureCompositePipeline();
 		std::unordered_map<UiWindow*, std::unique_ptr<rhi::SwapChain>> _windowToViewport;
 		rhi::Device* _device{ nullptr };
 		std::unique_ptr<RenderGraphResourcePool> _resourcePool{};
 		std::unique_ptr<RenderGraphProfiler> _profiler{};
 		std::unique_ptr<ImGuiRenderer> _imgui{};
 		std::unique_ptr<ConsoleWindow> _console{};
-		std::vector<IRenderFeature*> _features{};
-		Matrix44f _view{ Matrix44f::Identity };
-		float _viewFovYRadians{ 1.0472f };
-		float _viewNearPlane{ 0.1f };
+		ViewportContextRegistry* _viewportRegistry{ nullptr }; // 描画対象の解決元(所有しない)
+		ViewportId _viewportId{};                              // 描画する viewport(毎フレーム registry で解決=stale 回避)
+		ShaderLibrary* _shaders{ nullptr };       // 合成 PSO 用(所有しない)
+		rhi::PipelineHandle _compositePipeline{}; // オフスクリーン→backbuffer の合成 PSO(遅延生成)
 	};
 }

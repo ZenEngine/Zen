@@ -17,11 +17,12 @@ namespace zen
 		// リサイズはレンダラ(スワップチェーン)の関心。ImGuiの表示サイズはNewFrameで設定するため何もしない。
 		void OnWindowResized(PlatformBaseWindow& /*window*/, uint32_t /*newWidth*/, uint32_t /*newHeight*/) override {}
 
-		void OnMouseMove(PlatformBaseWindow& window, float x, float y) override;
-		void OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed) override;
-		void OnMouseWheel(PlatformBaseWindow& window, float deltaX, float deltaY) override;
-		void OnKey(PlatformBaseWindow& window, Key key, bool pressed) override;
-		void OnChar(PlatformBaseWindow& window, uint32_t codepoint) override;
+		// 入力を ImGui IO へ送り、ImGui が捕捉したい時(WantCaptureMouse/Keyboard)は Handled を返す(下流へ流さない)。
+		InputReply OnMouseMove(PlatformBaseWindow& window, float x, float y) override;
+		InputReply OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed) override;
+		InputReply OnMouseWheel(PlatformBaseWindow& window, float deltaX, float deltaY) override;
+		InputReply OnKey(PlatformBaseWindow& window, Key key, bool pressed) override;
+		InputReply OnChar(PlatformBaseWindow& window, uint32_t codepoint) override;
 		void OnFocusChanged(PlatformBaseWindow& window, bool focused) override;
 		void OnDpiChanged(PlatformBaseWindow& window, float dpiScale) override;
 	};

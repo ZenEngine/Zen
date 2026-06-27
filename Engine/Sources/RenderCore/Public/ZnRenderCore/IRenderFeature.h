@@ -8,11 +8,11 @@ namespace zen
 	class RenderGraph;
 
 	/**
-	* 1フレームのビュー情報。コンポーザが充填して各 feature に渡す。
-	* viewProj はカメラ(上位=Engine)由来をコンポーザが寸法(aspect)込みで合成したもの。
-	* これにより Renderer(feature)は Camera/Engine に依存しない。
+	* 1フレームのビュー情報(描画に使う view/projection と寸法)。ViewportClient(Engine)が
+	* CameraView + ビューポート寸法(aspect)から合成し、Viewport 経由で各 feature に渡す。
+	* これにより Renderer(feature)は CameraView/Engine に依存しない。
 	*/
-	struct RenderFeatureView final
+	struct RenderView final
 	{
 		uint32_t width{ 0 };
 		uint32_t height{ 0 };
@@ -34,6 +34,6 @@ namespace zen
 		* 戻り値は寄与後の最新 color ハンドル(コンポーザが次の寄与者/合成へ連結する)。
 		*/
 		[[nodiscard]] virtual RGTextureHandle AddPasses(
-			RenderGraph& graph, const RenderFeatureView& view, RGTextureHandle color, RGTextureHandle depth) = 0;
+			RenderGraph& graph, const RenderView& view, RGTextureHandle color, RGTextureHandle depth) = 0;
 	};
 }

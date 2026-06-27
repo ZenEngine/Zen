@@ -10,7 +10,7 @@ namespace zen
 {
 	class ShaderLibrary;
 
-	/** Phase1: 単一の cube を前方シェーディングで描く IRenderFeature(視点は RenderFeatureView.viewProj)。 */
+	/** Phase1: 単一メッシュを前方シェーディングで描く IRenderFeature(視点は RenderView.viewProj)。 */
 	class MeshFeature final : public IRenderFeature
 	{
 	public:
@@ -18,7 +18,7 @@ namespace zen
 		~MeshFeature() override;
 
 		[[nodiscard]] RGTextureHandle AddPasses(
-			RenderGraph& graph, const RenderFeatureView& view, RGTextureHandle color, RGTextureHandle depth) override;
+			RenderGraph& graph, const RenderView& view, RGTextureHandle color, RGTextureHandle depth) override;
 
 	private:
 		rhi::Device& _device;

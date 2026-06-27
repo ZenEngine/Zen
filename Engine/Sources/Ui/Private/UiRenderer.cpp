@@ -9,7 +9,11 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderCore/IRenderFeature.h>
+#include <ZnEngine/ViewportContext.h>
+#include <ZnEngine/ViewportRenderer.h>
+#include <ZnRenderer/ShaderLibrary.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Hal/PlatformInstant.h>
 #include <ZnCore/Profiling/Profiler.h>
@@ -139,21 +143,32 @@ namespace zen
 	{
 	}
 
-	UiRenderer::~UiRenderer() = default;
-
-	void UiRenderer::AddFeature(IRenderFeature* feature)
+	UiRenderer::~UiRenderer()
 	{
-		if (feature != nullptr)
+		if (_device != nullptr && _compositePipeline.IsValid())
 		{
-			_features.push_back(feature);
+			_device->DestroyPipeline(_compositePipeline);
 		}
 	}
 
-	void UiRenderer::SetView(const Matrix44f& view, float fovYRadians, float nearPlane)
+	void UiRenderer::EnsureCompositePipeline()
 	{
-		_view = view;
-		_viewFovYRadians = fovYRadians;
-		_viewNearPlane = nearPlane;
+		if (_compositePipeline.IsValid() || _shaders == nullptr)
+		{
+			return;
+		}
+		// オフスクリーン color を backbuffer へ 1:1 コピーする合成 PSO(Fullscreen VS + PsComposite)。
+		rhi::GraphicsPipelineDesc desc{};
+		desc.vertexShader = _shaders->GetBytecode("Fullscreen", "VsFullscreen");
+		desc.pixelShader = _shaders->GetBytecode("Fullscreen", "PsComposite");
+		desc.topology = rhi::PrimitiveTopology::TriangleList;
+		desc.raster.cullMode = rhi::CullMode::None;
+		desc.depthStencil.depthTestEnable = false;
+		desc.depthStencil.depthWriteEnable = false;
+		desc.numColorTargets = 1;
+		desc.colorFormats[0] = rhi::TextureFormat::B8G8R8A8_Unorm;
+		desc.debugName = u8"CompositePipeline";
+		_compositePipeline = _device->CreateGraphicsPipeline(desc);
 	}
 
 	void UiRenderer::OnWindowResized(PlatformBaseWindow& window, uint32_t newWidth, uint32_t newHeight)
@@ -270,47 +285,57 @@ namespace zen
 			rhi::PipelineAccess::Undefined,
 			rhi::PipelineAccess::Present) };
 
-		// scene 用デプスを宣言(reverse-Z: クリア値 0)。
-		rhi::TextureDesc depthDesc{};
-		depthDesc.width = backBufferDesc.width;
-		depthDesc.height = backBufferDesc.height;
-		depthDesc.format = rhi::TextureFormat::D32_Float;
-		depthDesc.usage = rhi::TextureUsage::DepthStencil;
-		depthDesc.clearDepth = 0.0f;
-		const RGTextureHandle sceneDepth{ renderGraph.CreateTexture(u8"SceneDepth", depthDesc) };
-
-		// クリアパス: カラー(背景色)とデプスを一括クリアする(以降の feature は Load)。
-		struct ClearPassData
+		// シーンビューポートをオフスクリーンへ描き、backbuffer へ合成する(UI は scene を所有しない)。
+		RGTextureHandle composedColor{ backBuffer };
+		// 描画対象は registry + id で都度解決する(動的再生成しても stale ポインタにならない)。
+		ViewportContext* viewportContext{ _viewportRegistry != nullptr ? _viewportRegistry->get(_viewportId) : nullptr };
+		if (viewportContext != nullptr)
 		{
-			RGTextureHandle color{};
-			RGTextureHandle depth{};
-		};
-		const ClearPassData& cleared{ renderGraph.AddRasterPass<ClearPassData>(
-			u8"ClearTargets",
-			[&](RenderGraphBuilder& builder, ClearPassData& passData)
-			{
-				passData.color = builder.UseColorTarget(backBuffer, rhi::RenderTargetAction::Clear_Store,
-					LinearColor{ g_cvarClearR.Get(), g_cvarClearG.Get(), g_cvarClearB.Get(), 1.0f });
-				passData.depth = builder.UseDepthTarget(sceneDepth, rhi::DepthStencilTargetAction::Clear_Store, 0.0f);
-			},
-			[](const RenderGraphRegistry& /*registry*/, const ClearPassData& /*passData*/, rhi::CommandContext& /*commandContext*/)
-			{
-				// クリアのみ(描画なし)。
-			}) };
+			EnsureCompositePipeline();
+			// オフスクリーンを backbuffer と同寸にする(合成は 1:1 Load + 投影 aspect の整合)。
+			viewportContext->GetViewport().Resize(backBufferDesc.width, backBufferDesc.height);
+			const RGTextureHandle sceneColor{ RenderViewport(renderGraph, *viewportContext) };
 
-		// scene 機能群を寄与させる(UI が scene を所有しない。最新 color を連結)。
-		// viewProj はカメラ(view)+ バックバッファ aspect で合成し、各 feature へ渡す。
-		const float aspect{ backBufferDesc.height > 0
-			? static_cast<float>(backBufferDesc.width) / static_cast<float>(backBufferDesc.height) : 1.0f };
-		RGTextureHandle sceneColor{ cleared.color };
-		const RenderFeatureView featureView{
-			.width = backBufferDesc.width,
-			.height = backBufferDesc.height,
-			.viewProj = Matrix44f::PerspectiveInfiniteReverseRh(_viewFovYRadians, aspect, _viewNearPlane) * _view,
-		};
-		for (IRenderFeature* feature : _features)
+			struct CompositePassData
+			{
+				RGTextureHandle source{};
+				RGTextureHandle output{};
+			};
+			const CompositePassData& composite{ renderGraph.AddRasterPass<CompositePassData>(
+				u8"Composite",
+				[&](RenderGraphBuilder& builder, CompositePassData& passData)
+				{
+					passData.source = builder.Read(sceneColor, rhi::PipelineAccess::SrvPixel);
+					passData.output = builder.UseColorTarget(backBuffer, rhi::RenderTargetAction::Clear_Store);
+				},
+				[this](const RenderGraphRegistry& registry, const CompositePassData& passData, rhi::CommandContext& commandContext)
+				{
+					struct CompositePush final { uint32_t sourceTextureIndex; };
+					const CompositePush push{ _device->GetSrvIndex(registry.GetTexture(passData.source)) };
+					commandContext.SetPipeline(_compositePipeline);
+					commandContext.SetPushConstants(push);
+					commandContext.Draw(3, 1, 0, 0);
+				}) };
+			composedColor = composite.output;
+		}
+		else
 		{
-			sceneColor = feature->AddPasses(renderGraph, featureView, sceneColor, cleared.depth);
+			// ビューポート未設定: backbuffer をクリアのみ。
+			struct ClearOnlyData
+			{
+				RGTextureHandle output{};
+			};
+			const ClearOnlyData& cleared{ renderGraph.AddRasterPass<ClearOnlyData>(
+				u8"ClearBackbuffer",
+				[&](RenderGraphBuilder& builder, ClearOnlyData& passData)
+				{
+					passData.output = builder.UseColorTarget(backBuffer, rhi::RenderTargetAction::Clear_Store,
+						LinearColor{ g_cvarClearR.Get(), g_cvarClearG.Get(), g_cvarClearB.Get(), 1.0f });
+				},
+				[](const RenderGraphRegistry& /*registry*/, const ClearOnlyData& /*passData*/, rhi::CommandContext& /*commandContext*/)
+				{
+				}) };
+			composedColor = cleared.output;
 		}
 
 		// ImGuiを最後にバックバッファへ重ねる。
@@ -323,7 +348,7 @@ namespace zen
 			u8"ImGui",
 			[&](RenderGraphBuilder& builder, ImGuiPassData& passData)
 			{
-				passData.output = builder.UseColorTarget(sceneColor, rhi::RenderTargetAction::Load_Store);
+				passData.output = builder.UseColorTarget(composedColor, rhi::RenderTargetAction::Load_Store);
 			},
 			[imguiRenderer](const RenderGraphRegistry& /*registry*/, const ImGuiPassData& /*passData*/, rhi::CommandContext& commandContext)
 			{

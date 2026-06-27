@@ -27,11 +27,11 @@ namespace zen
 		[[nodiscard]] ShortcutMap& Shortcuts() noexcept { return _shortcuts; }
 
 		void OnWindowResized(PlatformBaseWindow& window, uint32_t newWidth, uint32_t newHeight) override;
-		void OnMouseMove(PlatformBaseWindow& window, float x, float y) override;
-		void OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed) override;
-		void OnMouseWheel(PlatformBaseWindow& window, float deltaX, float deltaY) override;
-		void OnKey(PlatformBaseWindow& window, Key key, bool pressed) override;
-		void OnChar(PlatformBaseWindow& window, uint32_t codepoint) override;
+		InputReply OnMouseMove(PlatformBaseWindow& window, float x, float y) override;
+		InputReply OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed) override;
+		InputReply OnMouseWheel(PlatformBaseWindow& window, float deltaX, float deltaY) override;
+		InputReply OnKey(PlatformBaseWindow& window, Key key, bool pressed) override;
+		InputReply OnChar(PlatformBaseWindow& window, uint32_t codepoint) override;
 		void OnFocusChanged(PlatformBaseWindow& window, bool focused) override;
 		void OnDpiChanged(PlatformBaseWindow& window, float dpiScale) override;
 
@@ -40,5 +40,9 @@ namespace zen
 		KeyModifier _activeModifiers{ KeyModifier::None };
 		bool _swallowNextChar{ false };
 		std::vector<IWindowEventListener*> _listeners{};
+		// マウスキャプチャ: ボタン押下を消費したリスナーを記録し、全ボタン解放までマウスを独占配信する
+		// (viewport でドラッグ開始→ImGui パネル上に来ても viewport が受け取り続ける)。
+		IWindowEventListener* _mouseCapture{ nullptr };
+		int _buttonsDown{ 0 };
 	};
 }

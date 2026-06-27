@@ -2,7 +2,7 @@
   "profiles": {
     "ZenEditor.App": {
       "commandName": "Project",
-      "commandLineArgs": "--project=\"E:\\ZenBig\\Stress.znproj\""
+      "commandLineArgs": "--project=\"E:\\Zen\\Samples\\Sandbox\\Sandbox.znproj\""
     }
   }
 }

@@ -471,7 +471,7 @@ namespace zen::rhi
 	struct RasterDesc final
 	{
 		CullMode cullMode{ CullMode::Back };
-		bool frontCounterClockwise{ false };
+		bool frontCounterClockwise{ true };
 		bool wireframe{ false };
 		int32_t depthBias{ 0 };
 		float depthBiasClamp{ 0.0f };

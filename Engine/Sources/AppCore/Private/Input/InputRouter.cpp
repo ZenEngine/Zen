@@ -19,31 +19,72 @@ namespace zen
 		}
 	}
 
-	void InputRouter::OnMouseMove(PlatformBaseWindow& window, float x, float y)
+	InputReply InputRouter::OnMouseMove(PlatformBaseWindow& window, float x, float y)
 	{
+		if (_mouseCapture != nullptr)
+		{
+			return _mouseCapture->OnMouseMove(window, x, y); // ドラッグ中は捕捉先へ独占配信
+		}
 		for (IWindowEventListener* listener : _listeners)
 		{
-			listener->OnMouseMove(window, x, y);
+			if (listener->OnMouseMove(window, x, y).IsHandled()) { return InputReply::Handled(); }
 		}
+		return InputReply::Unhandled();
 	}
 
-	void InputRouter::OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed)
+	InputReply InputRouter::OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed)
 	{
+		if (pressed)
+		{
+			++_buttonsDown;
+			if (_mouseCapture != nullptr)
+			{
+				return _mouseCapture->OnMouseButton(window, button, pressed);
+			}
+			// 押下を最初に消費したリスナーをキャプチャ先にする(以後の解放までマウスを独占)。
+			for (IWindowEventListener* listener : _listeners)
+			{
+				if (listener->OnMouseButton(window, button, pressed).IsHandled())
+				{
+					_mouseCapture = listener;
+					return InputReply::Handled();
+				}
+			}
+			return InputReply::Unhandled();
+		}
+
+		// 解放: 捕捉先(or fan-out)へ配り、全ボタン解放でキャプチャを解除。
+		bool handled{ false };
+		if (_mouseCapture != nullptr)
+		{
+			handled = _mouseCapture->OnMouseButton(window, button, pressed).IsHandled();
+		}
+		else
+		{
+			for (IWindowEventListener* listener : _listeners)
+			{
+				if (listener->OnMouseButton(window, button, pressed).IsHandled()) { handled = true; break; }
+			}
+		}
+		if (_buttonsDown > 0) { --_buttonsDown; }
+		if (_buttonsDown == 0) { _mouseCapture = nullptr; }
+		return handled ? InputReply::Handled() : InputReply::Unhandled();
+	}
+
+	InputReply InputRouter::OnMouseWheel(PlatformBaseWindow& window, float deltaX, float deltaY)
+	{
+		if (_mouseCapture != nullptr)
+		{
+			return _mouseCapture->OnMouseWheel(window, deltaX, deltaY);
+		}
 		for (IWindowEventListener* listener : _listeners)
 		{
-			listener->OnMouseButton(window, button, pressed);
+			if (listener->OnMouseWheel(window, deltaX, deltaY).IsHandled()) { return InputReply::Handled(); }
 		}
+		return InputReply::Unhandled();
 	}
 
-	void InputRouter::OnMouseWheel(PlatformBaseWindow& window, float deltaX, float deltaY)
-	{
-		for (IWindowEventListener* listener : _listeners)
-		{
-			listener->OnMouseWheel(window, deltaX, deltaY);
-		}
-	}
-
-	void InputRouter::OnKey(PlatformBaseWindow& window, Key key, bool pressed)
+	InputReply InputRouter::OnKey(PlatformBaseWindow& window, Key key, bool pressed)
 	{
 		// 修飾キーの集約状態を更新する(チョード判定用)。
 		if (const KeyModifier modifier{ ToKeyModifier(key) }; modifier != KeyModifier::None)
@@ -58,28 +99,30 @@ namespace zen
 			{
 				ConsoleRegistry::Get().Execute(commandLine);
 				_swallowNextChar = true; // 同じ物理キーが生む文字を1つ飲み込む。
-				return;
+				return InputReply::Handled();
 			}
 		}
 
 		for (IWindowEventListener* listener : _listeners)
 		{
-			listener->OnKey(window, key, pressed);
+			if (listener->OnKey(window, key, pressed).IsHandled()) { return InputReply::Handled(); }
 		}
+		return InputReply::Unhandled();
 	}
 
-	void InputRouter::OnChar(PlatformBaseWindow& window, uint32_t codepoint)
+	InputReply InputRouter::OnChar(PlatformBaseWindow& window, uint32_t codepoint)
 	{
 		if (_swallowNextChar)
 		{
 			// 直前にショートカットでキーを消費したので、その文字は下流へ流さない。
 			_swallowNextChar = false;
-			return;
+			return InputReply::Handled();
 		}
 		for (IWindowEventListener* listener : _listeners)
 		{
-			listener->OnChar(window, codepoint);
+			if (listener->OnChar(window, codepoint).IsHandled()) { return InputReply::Handled(); }
 		}
+		return InputReply::Unhandled();
 	}
 
 	void InputRouter::OnFocusChanged(PlatformBaseWindow& window, bool focused)

@@ -26,6 +26,9 @@ namespace Zen
             conf.AddPrivateDependency<FileSystemProject>(target);
             conf.AddPrivateDependency<AppCoreProject>(target);
             conf.AddPublicDependency<ImGuiProject>(target);
+            // コンポーザが Viewport(Engine)を描画→合成する。合成 PSO 用に ShaderLibrary(Renderer)も使う。
+            conf.AddPrivateDependency<EngineProject>(target);
+            conf.AddPrivateDependency<RendererProject>(target);
         }
     }
 }

@@ -106,35 +106,41 @@ namespace zen
 		}
 	}
 
-	void ImGuiInputBackend::OnMouseMove(PlatformBaseWindow& /*window*/, float x, float y)
-	{
-		if (ImGui::GetCurrentContext())
-		{
-			ImGui::GetIO().AddMousePosEvent(x, y);
-		}
-	}
-
-	void ImGuiInputBackend::OnMouseButton(PlatformBaseWindow& /*window*/, MouseButton button, bool pressed)
-	{
-		if (ImGui::GetCurrentContext())
-		{
-			ImGui::GetIO().AddMouseButtonEvent(ToImGuiMouseButton(button), pressed);
-		}
-	}
-
-	void ImGuiInputBackend::OnMouseWheel(PlatformBaseWindow& /*window*/, float deltaX, float deltaY)
-	{
-		if (ImGui::GetCurrentContext())
-		{
-			ImGui::GetIO().AddMouseWheelEvent(deltaX, deltaY);
-		}
-	}
-
-	void ImGuiInputBackend::OnKey(PlatformBaseWindow& /*window*/, Key key, bool pressed)
+	InputReply ImGuiInputBackend::OnMouseMove(PlatformBaseWindow& /*window*/, float x, float y)
 	{
 		if (!ImGui::GetCurrentContext())
 		{
-			return;
+			return InputReply::Unhandled();
+		}
+		ImGui::GetIO().AddMousePosEvent(x, y);
+		return ImGui::GetIO().WantCaptureMouse ? InputReply::Handled() : InputReply::Unhandled();
+	}
+
+	InputReply ImGuiInputBackend::OnMouseButton(PlatformBaseWindow& /*window*/, MouseButton button, bool pressed)
+	{
+		if (!ImGui::GetCurrentContext())
+		{
+			return InputReply::Unhandled();
+		}
+		ImGui::GetIO().AddMouseButtonEvent(ToImGuiMouseButton(button), pressed);
+		return ImGui::GetIO().WantCaptureMouse ? InputReply::Handled() : InputReply::Unhandled();
+	}
+
+	InputReply ImGuiInputBackend::OnMouseWheel(PlatformBaseWindow& /*window*/, float deltaX, float deltaY)
+	{
+		if (!ImGui::GetCurrentContext())
+		{
+			return InputReply::Unhandled();
+		}
+		ImGui::GetIO().AddMouseWheelEvent(deltaX, deltaY);
+		return ImGui::GetIO().WantCaptureMouse ? InputReply::Handled() : InputReply::Unhandled();
+	}
+
+	InputReply ImGuiInputBackend::OnKey(PlatformBaseWindow& /*window*/, Key key, bool pressed)
+	{
+		if (!ImGui::GetCurrentContext())
+		{
+			return InputReply::Unhandled();
 		}
 		ImGuiIO& io{ ImGui::GetIO() };
 		if (const ImGuiKey mod{ ToImGuiMod(key) }; mod != ImGuiMod_None)
@@ -145,14 +151,17 @@ namespace zen
 		{
 			io.AddKeyEvent(imguiKey, pressed);
 		}
+		return io.WantCaptureKeyboard ? InputReply::Handled() : InputReply::Unhandled();
 	}
 
-	void ImGuiInputBackend::OnChar(PlatformBaseWindow& /*window*/, uint32_t codepoint)
+	InputReply ImGuiInputBackend::OnChar(PlatformBaseWindow& /*window*/, uint32_t codepoint)
 	{
-		if (ImGui::GetCurrentContext())
+		if (!ImGui::GetCurrentContext())
 		{
-			ImGui::GetIO().AddInputCharacter(codepoint);
+			return InputReply::Unhandled();
 		}
+		ImGui::GetIO().AddInputCharacter(codepoint);
+		return ImGui::GetIO().WantCaptureKeyboard ? InputReply::Handled() : InputReply::Unhandled();
 	}
 
 	void ImGuiInputBackend::OnFocusChanged(PlatformBaseWindow& /*window*/, bool focused)

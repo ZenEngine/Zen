@@ -10,24 +10,23 @@ namespace Zen
             Name = "Engine";
         }
 
-        // 注: Engine は現状 public な実体シンボルを持たない空モジュール(Viewport は stub)。
-        // export ゼロの DLL は import lib が生成されず消費側が LNK1181 になるため、実APIが付くまで Lib のままにする。
-        // 実装が増えて公開シンボルが出たら ModuleApiName => "ENGINE" を有効化して DLL 化する。
-        // protected override string ModuleApiName => "ENGINE";
+        // Viewport(ZNENGINE_API)等の公開シンボルを持つので DLL 化(Debug)。Profile/Retail は Lib(モノリシック)。
+        protected override string ModuleApiName => "ENGINE";
 
         public override void ConfigureAll(Configuration conf, CommonTarget target)
         {
             base.ConfigureAll(conf, target);
 
             conf.SolutionFolder = "Engine";
-            conf.Output = Configuration.OutputType.Lib;
+            // Output は base が ModuleApiName+Debug で DLL、Profile/Retail で Lib に決める(ここでは上書きしない)。
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
 
-            conf.AddPublicDependency<RendererProject>(target);
+            // Viewport/IViewportClient が RenderGraph/RenderView(RenderCore)と Rhi 型を使う(公開ヘッダに出る)。
+            conf.AddPublicDependency<RenderCoreProject>(target);
+            // ViewportClientList が IWindowEventListener(AppCore)を公開ヘッダで継承する。
+            conf.AddPublicDependency<AppCoreProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);
-            // CameraController が HAL の入力(IWindowEventListener)を実装する。
-            conf.AddPrivateDependency<AppCoreProject>(target);
         }
     }
 }

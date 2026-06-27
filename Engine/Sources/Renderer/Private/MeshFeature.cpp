@@ -78,7 +78,7 @@ namespace zen
 		desc.vertexShader = shaders.GetBytecode("MeshForward", "VsMeshForward");
 		desc.pixelShader = shaders.GetBytecode("MeshForward", "PsMeshForward");
 		desc.topology = rhi::PrimitiveTopology::TriangleList;
-		desc.raster.cullMode = rhi::CullMode::None; // Phase1: 視認性優先(巻き順は後で詰める)。
+		desc.raster.cullMode = rhi::CullMode::Back; // 背面カリング(前面=CW。裏返るなら frontCounterClockwise=true)。
 		desc.depthStencil.depthTestEnable = true;
 		desc.depthStencil.depthWriteEnable = true;
 		desc.depthStencil.depthCompareOp = rhi::CompareOp::Greater; // reverse-Z
@@ -96,7 +96,7 @@ namespace zen
 	}
 
 	RGTextureHandle MeshFeature::AddPasses(
-		RenderGraph& graph, const RenderFeatureView& view, RGTextureHandle color, RGTextureHandle depth)
+		RenderGraph& graph, const RenderView& view, RGTextureHandle color, RGTextureHandle depth)
 	{
 		_viewProj = view.viewProj;
 

@@ -23,6 +23,10 @@ namespace Zen
 
             conf.AddPrivateDependency<AppCoreProject>(target);
             conf.AddPrivateDependency<EngineProject>(target);
+            // EngineLoop が ShaderLibrary / MeshFeature(Renderer)を生成する。
+            conf.AddPrivateDependency<RendererProject>(target);
+            // 合成ルートが EditorViewportClient(具象)を生成する。EngineLoop は IViewportClient 基底のみ依存。
+            conf.AddPrivateDependency<EditorRuntimeProject>(target);
             conf.AddPrivateDependency<UiProject>(target);
             conf.AddPrivateDependency<FileSystemProject>(target);
             conf.AddPrivateDependency<ProjectProject>(
@@ -47,7 +51,7 @@ namespace Zen
             }
             else
             {
-                AddFirstPartyWholeArchive(conf, "Core", "AppCore", "Engine", "Ui", "FileSystem", "Rhi", "RenderCore");
+                AddFirstPartyWholeArchive(conf, "Core", "AppCore", "Engine", "EditorRuntime", "Ui", "FileSystem", "Rhi", "RenderCore");
             }
         }
     }

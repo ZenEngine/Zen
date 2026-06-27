@@ -6,8 +6,8 @@
 #include <ZnUi/UiRenderer.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/MeshFeature.h>
-#include <ZnEngine/Camera.h>
-#include <ZnEngine/CameraController.h>
+#include <ZnEngine/ViewportContext.h>
+#include <ZnEngine/IViewportClient.h>
 #include <memory>
 #include <optional>
 
@@ -60,6 +60,11 @@ namespace zen
 
 	EngineLoop::~EngineLoop() = default;
 
+	void EngineLoop::SetViewportClient(std::unique_ptr<IViewportClient> client)
+	{
+		_viewportClient = std::move(client);
+	}
+
 	void EngineLoop::PreInit()
 	{
 		// Rhiの初期化を行う。GPUプロファイラのバックエンドは起動引数から決めてDeviceDescで渡す。
@@ -69,15 +74,36 @@ namespace zen
 
 		UiApplication::Initialize(std::make_shared<UiRenderer>(_device.get()));
 
-		// フライカメラ + 入力ハンドラ。入力は InputRouter のファンアウトに載せる。
-		_camera = std::make_unique<Camera>();
-		_cameraController = std::make_unique<CameraController>(*_camera);
-		UiApplication::GetInstance()->AddInputListener(_cameraController.get());
-
-		// scene 描画機能(Phase1: cube)を生成し、フレームコンポーザ(UiRenderer)へ登録する。
+		// scene 描画機能(Phase1: mesh)。ViewportContext に登録する(UI は scene を所有しない)。
 		_shaderLibrary = std::make_unique<ShaderLibrary>();
 		_meshFeature = std::make_unique<MeshFeature>(*_device, *_shaderLibrary);
-		UiApplication::GetInstance()->GetRenderer()->AddFeature(_meshFeature.get());
+
+		// 描画対象(scene)に feature を登録(features は ViewportContext から分離)。
+		_scene.AddFeature(_meshFeature.get());
+
+		// ViewportContext をレジストリ(slot_map)へ登録し、id を採番。scene を紐づける。
+		_mainViewportId = _viewports.emplace();
+		ViewportContext* context{ _viewports.get(_mainViewportId) };
+		context->SetId(_mainViewportId);
+		context->SetScene(&_scene);
+
+		// 注入された client を id で context に疎結合し、ClientList に載せる。入力は ClientList を1つ登録。
+		// context は client の CameraState を参照する(RenderView は描画時に context が生成)。
+		_clientList.SetRegistry(&_viewports); // hit-test 用に viewport 矩形を参照できるように
+		if (_viewportClient)
+		{
+			_viewportClient->SetViewport(_mainViewportId);
+			context->SetCamera(&_viewportClient->Camera());
+			_clientList.Add(_viewportClient.get());
+			_clientList.SetFocus(_mainViewportId);
+		}
+		UiApplication::GetInstance()->AddInputListener(&_clientList);
+
+		if (UiRenderer* renderer{ UiApplication::GetInstance()->GetRenderer() })
+		{
+			renderer->SetShaderLibrary(_shaderLibrary.get());
+			renderer->SetViewport(&_viewports, _mainViewportId);
+		}
 
 		_lastTickTime = PlatformInstant::Now();
 
@@ -93,21 +119,10 @@ namespace zen
 			_device->BeginFrame();
 		}
 
-		// フライカメラ更新(前フレームからの経過秒で移動)。
+		// client(CameraState)を更新する。RenderView は描画時に ViewportContext がサイズ確定後に生成する。
 		const float deltaSeconds{ static_cast<float>(_lastTickTime.ElapsedAsSeconds()) };
 		_lastTickTime = PlatformInstant::Now();
-		if (_cameraController)
-		{
-			_cameraController->Update(deltaSeconds);
-		}
-		// 現フレームのビューをコンポーザ(UiRenderer)へ渡す(投影は描画側が aspect 込みで合成)。
-		if (_camera)
-		{
-			if (UiRenderer* renderer{ UiApplication::GetInstance()->GetRenderer() })
-			{
-				renderer->SetView(_camera->ViewMatrix(), _camera->fovYRadians, _camera->nearPlane);
-			}
-		}
+		_clientList.Update(deltaSeconds);
 
 		// OSメッセージのポンプと描画処理を実行。
 		UiApplication::GetInstance()->Tick();
@@ -130,10 +145,10 @@ namespace zen
 		// デバイスより先にUI側(スワップチェーン・リソースプール)を破棄する。
 		UiApplication::Shutdown();
 		// scene 機能の GPU リソースはデバイス破棄前に解放する。
+		_viewports.reset();        // ViewportContext 群(features 参照を断つ)
 		_meshFeature.reset();
 		_shaderLibrary.reset();
-		_cameraController.reset();
-		_camera.reset();
+		_viewportClient.reset();
 		_device.reset();
 	}
 }

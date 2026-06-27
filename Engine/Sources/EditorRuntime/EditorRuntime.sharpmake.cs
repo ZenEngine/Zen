@@ -1,0 +1,33 @@
+
+namespace Zen
+{
+    // C++ ランタイム側のエディタ専用モジュール(エディタビューポート操作)。
+    // フライ/オービットの EditorViewportClient(IViewportClient 具象)を提供する。
+    // ゲーム配布には含めない seam(UE の Editor/Runtime 分離)。
+    [Sharpmake.Generate]
+    public class EditorRuntimeProject : CommonProject
+    {
+        public EditorRuntimeProject()
+        {
+            AddTargets(CommonTarget.GetDefaultTargets());
+            Name = "EditorRuntime";
+        }
+
+        // 公開シンボル(EditorViewportClient)を持つので DLL 化(Debug)。Profile/Retail は Lib(モノリシック)。
+        protected override string ModuleApiName => "EDITORRUNTIME";
+
+        public override void ConfigureAll(Configuration conf, CommonTarget target)
+        {
+            base.ConfigureAll(conf, target);
+
+            conf.SolutionFolder = "Engine";
+
+            conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
+
+            // IViewportClient / CameraView / RenderView は Engine 公開。入力は AppCore(IWindowEventListener)。
+            conf.AddPublicDependency<EngineProject>(target);
+            conf.AddPrivateDependency<AppCoreProject>(target);
+            conf.AddPrivateDependency<CoreProject>(target);
+        }
+    }
+}

@@ -3,7 +3,9 @@
 #include <ZnCore/Misc/Paths.h>
 #include <ZnCore/Modules/ModuleManager.h>
 #include <ZnEntry/EngineLoop.h>
+#include <ZnEditorRuntime/EditorViewportClient.h>
 #include <ZnFileSystem/FileLogSink.h>
+#include <memory>
 
 namespace zen
 {
@@ -13,6 +15,10 @@ namespace zen
 		FileLogSink fileLogSink{ logPath };
 
 		EngineLoop engineLoop{};
+		// 合成ルート(アプリ)がエディタ用ビューポート client を生成して注入する。
+		// EngineLoop は IViewportClient 基底のみ知り、EditorRuntime には依存しない。
+		engineLoop.SetViewportClient(CreateEditorViewportClient());
+
 		ModuleManager& moduleManager{ ModuleManager::Get() };
 		if (!moduleManager.LoadModule(u8"Project"))
 		{

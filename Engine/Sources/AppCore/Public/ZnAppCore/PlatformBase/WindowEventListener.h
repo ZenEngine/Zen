@@ -2,6 +2,7 @@
 #include <ZnAppCore/AppCoreApi.h>
 #include <cstdint>
 #include <ZnAppCore/PlatformBase/InputTypes.h>
+#include <ZnAppCore/PlatformBase/InputReply.h>
 
 namespace zen
 {
@@ -23,18 +24,19 @@ namespace zen
 		/** クライアント領域のサイズが変わったときに呼ばれる(最小化では呼ばれない)。 */
 		virtual void OnWindowResized(PlatformBaseWindow& window, uint32_t newWidth, uint32_t newHeight) = 0;
 
-		//--- 入力(既定は空実装。必要なものだけオーバーライドすればよい)。
+		//--- 入力(既定は空実装=未消費)。戻り値 InputReply は「消費したか(Handled)」。
+		//    InputRouter は Handled で下流配信を止める(ImGui の WantCapture / viewport のドラッグ捕捉)。
 
 		/** マウスがクライアント領域内で移動した(座標は物理ピクセル、クライアント原点)。 */
-		virtual void OnMouseMove(PlatformBaseWindow& /*window*/, float /*x*/, float /*y*/) {}
+		virtual InputReply OnMouseMove(PlatformBaseWindow& /*window*/, float /*x*/, float /*y*/) { return InputReply::Unhandled(); }
 		/** マウスボタンの押下/解放。 */
-		virtual void OnMouseButton(PlatformBaseWindow& /*window*/, MouseButton /*button*/, bool /*pressed*/) {}
+		virtual InputReply OnMouseButton(PlatformBaseWindow& /*window*/, MouseButton /*button*/, bool /*pressed*/) { return InputReply::Unhandled(); }
 		/** マウスホイール(縦・横)。1ノッチ=1.0。 */
-		virtual void OnMouseWheel(PlatformBaseWindow& /*window*/, float /*deltaX*/, float /*deltaY*/) {}
+		virtual InputReply OnMouseWheel(PlatformBaseWindow& /*window*/, float /*deltaX*/, float /*deltaY*/) { return InputReply::Unhandled(); }
 		/** キーの押下/解放。 */
-		virtual void OnKey(PlatformBaseWindow& /*window*/, Key /*key*/, bool /*pressed*/) {}
+		virtual InputReply OnKey(PlatformBaseWindow& /*window*/, Key /*key*/, bool /*pressed*/) { return InputReply::Unhandled(); }
 		/** 文字入力(UTF-32コードポイント)。テキスト入力用。 */
-		virtual void OnChar(PlatformBaseWindow& /*window*/, uint32_t /*codepoint*/) {}
+		virtual InputReply OnChar(PlatformBaseWindow& /*window*/, uint32_t /*codepoint*/) { return InputReply::Unhandled(); }
 		/** ウィンドウのフォーカス取得/喪失。 */
 		virtual void OnFocusChanged(PlatformBaseWindow& /*window*/, bool /*focused*/) {}
 		/** DPIスケールが変わった(モニタ間移動など)。 */
