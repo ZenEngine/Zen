@@ -1,0 +1,31 @@
+using Sharpmake;
+
+namespace Zen
+{
+    // ZnMesh(MeshDescriptor)→ 描画用メッシュ(RenderMeshData)への変換 + .znasset 入出力。
+    // Fbx2Asset(書き出し)/ cooker DLL / ランタイム(読み込み)が共有する。ZnMesh 本体は純ドメインに保つ。
+    [Sharpmake.Generate]
+    public class MeshCookProject : CommonProject
+    {
+        public MeshCookProject()
+        {
+            AddTargets(CommonTarget.GetDefaultTargets());
+            Name = "MeshCook";
+        }
+
+        public override void ConfigureAll(Configuration conf, CommonTarget target)
+        {
+            base.ConfigureAll(conf, target);
+
+            conf.SolutionFolder = "Engine";
+            conf.Output = Configuration.OutputType.Lib;
+
+            conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
+
+            conf.AddPublicDependency<MeshProject>(target);
+            conf.AddPublicDependency<AssetProject>(target);   // AssetFile(ZNAS, bulk)
+            conf.AddPrivateDependency<FileSystemProject>(target); // Archive(BinaryWriter/Reader)
+            conf.AddPrivateDependency<CoreProject>(target);
+        }
+    }
+}

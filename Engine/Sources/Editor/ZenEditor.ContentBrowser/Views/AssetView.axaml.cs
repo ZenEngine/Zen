@@ -74,14 +74,22 @@ namespace ZenEditor.ContentBrowser.Views
 
         private void OnDragLeave(object? sender, RoutedEventArgs e) => HideOverlay();
 
-        private void OnDrop(object? sender, DragEventArgs e)
+        private async void OnDrop(object? sender, DragEventArgs e)
         {
             HideOverlay();
             IReadOnlyList<string> files = ExtractFiles(e.Data);
             if (files.Count > 0 && DataContext is AssetViewModel vm)
             {
-                vm.ImportFiles(files);
                 e.Handled = true;
+                // バックグラウンドでインポート(Fbx2Asset 起動等で時間がかかっても UI を固めない)。
+                try
+                {
+                    await vm.ImportFilesAsync(files);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[ContentBrowser] Import failed: {ex.Message}");
+                }
             }
         }
 

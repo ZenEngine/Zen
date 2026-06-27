@@ -26,6 +26,12 @@ namespace Zen
             conf.AddPrivateDependency<ZenShaderCompilerProject>(
                 target,
                 DependencySetting.OnlyBuildOrder);
+            conf.AddPrivateDependency<Fbx2AssetProject>(
+                target,
+                DependencySetting.OnlyBuildOrder);
+            conf.AddPrivateDependency<MeshCookHostProject>(
+                target,
+                DependencySetting.OnlyBuildOrder);
 
             conf.EventPreBuild.Add(
                 "set DOTNET_CLI_UI_LANGUAGE=en && set VSLANG=1033 && dotnet build \"[project.SharpmakeCsPath]\\..\\ZenShaderBuild\\ZenShaderBuild.csproj\""

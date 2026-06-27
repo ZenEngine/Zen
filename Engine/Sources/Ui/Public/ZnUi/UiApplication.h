@@ -11,6 +11,7 @@ namespace zen
 	class PlatformBaseWindow;
 	class InputRouter;
 	class ImGuiInputBackend;
+	class IWindowEventListener;
 
 	class ZNUI_API UiApplication final
 	{
@@ -30,6 +31,9 @@ namespace zen
 		[[nodiscard]] bool IsExitRequested() const;
 
 		void AddWindow(std::shared_ptr<UiWindow> window);
+
+		/** 入力イベントの下流リスナーを登録する(InputRouter のファンアウトに追加。非所有)。 */
+		void AddInputListener(IWindowEventListener* listener);
 
 		UiRenderer* GetRenderer() const { return _renderer.get(); }
 		UiApplication(std::unique_ptr<PlatformBaseApplication> platformApp);

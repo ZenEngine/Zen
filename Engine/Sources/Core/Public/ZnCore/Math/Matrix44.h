@@ -18,6 +18,12 @@ namespace zen
 
 		[[nodiscard]] bool operator==(const Matrix44f& m) const noexcept;
 		[[nodiscard]] bool operator!=(const Matrix44f& m) const noexcept;
+
+		/**
+		* 行列積。乗算順は数学と同じ((*this) * m)。ベクトル変換では (A*B) * v == A * (B * v)。
+		* 列優先表現なので、結果の各列は (*this) で m の対応する列を変換したもの。
+		*/
+		[[nodiscard]] Matrix44f operator*(const Matrix44f& m) const noexcept;
 		[[nodiscard]] Matrix44f InverseFast() const noexcept;
 
 		/** 
@@ -56,6 +62,46 @@ namespace zen
 	inline bool Matrix44f::operator!=(const Matrix44f& m) const noexcept
 	{
 		return !(*this == m);
+	}
+
+	inline Matrix44f Matrix44f::operator*(const Matrix44f& m) const noexcept
+	{
+		// 結果の列 j = (*this) * (m の列 j) = Σk this.column[k] * m[k][j]
+		const auto transformColumn = [this](Simd::Simd4f column) noexcept -> Simd::Simd4f
+		{
+#if defined(ZEN_SIMD_SSE)
+			Simd::Simd4f x{ _mm_shuffle_ps(column, column, _MM_SHUFFLE(0, 0, 0, 0)) };
+			Simd::Simd4f y{ _mm_shuffle_ps(column, column, _MM_SHUFFLE(1, 1, 1, 1)) };
+			Simd::Simd4f z{ _mm_shuffle_ps(column, column, _MM_SHUFFLE(2, 2, 2, 2)) };
+			Simd::Simd4f w{ _mm_shuffle_ps(column, column, _MM_SHUFFLE(3, 3, 3, 3)) };
+			x = _mm_mul_ps(x, _columns[0]);
+			y = _mm_mul_ps(y, _columns[1]);
+			z = _mm_mul_ps(z, _columns[2]);
+			w = _mm_mul_ps(w, _columns[3]);
+			x = _mm_add_ps(x, z);
+			y = _mm_add_ps(y, w);
+			return _mm_add_ps(x, y);
+#else
+			const Simd::Simd4f xz{
+				Simd::Add(
+					Simd::Mul(_columns[0], Simd::SplatX(column)),
+					Simd::Mul(_columns[2], Simd::SplatZ(column)))
+			};
+			const Simd::Simd4f yw{
+				Simd::Add(
+					Simd::Mul(_columns[1], Simd::SplatY(column)),
+					Simd::Mul(_columns[3], Simd::SplatW(column)))
+			};
+			return Simd::Add(xz, yw);
+#endif
+		};
+		return Matrix44f
+		{
+			transformColumn(m._columns[0]),
+			transformColumn(m._columns[1]),
+			transformColumn(m._columns[2]),
+			transformColumn(m._columns[3])
+		};
 	}
 
 	namespace details

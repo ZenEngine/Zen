@@ -28,12 +28,20 @@ namespace ZenEditor.Core
                     Type = typeof(Texture2DAsset),
                     DisplayName = "Texture",
                 });
+                registry.RegisterType(new AssetTypeDescriptor
+                {
+                    Type = typeof(StaticMeshAsset),
+                    DisplayName = "Static Mesh",
+                    // cook は Zen-MeshCookHost.dll(C++ MeshCook)へ P/Invoke で委譲。
+                    Cooker = new StaticMeshCooker(),
+                });
                 return registry;
             });
             services.AddSingleton<IAssetImporterRegistry>(_ =>
             {
                 var registry = new AssetImporterRegistry();
                 registry.RegisterImporter(new TextureImporter());
+                registry.RegisterImporter(new FbxMeshImporter());
                 return registry;
             });
             services.AddSingleton<ISourceRootRegistry, SourceRootRegistry>();

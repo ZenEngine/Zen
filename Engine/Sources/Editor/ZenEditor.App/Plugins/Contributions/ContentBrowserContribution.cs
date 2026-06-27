@@ -65,7 +65,8 @@ namespace ZenEditor.App.Plugins.Contributions
             _commands.Register(new CommandDescriptor
             {
                 Id = "ContentBrowser.ShowInExplorer", Title = "Show in Explorer", Category = "Content Browser",
-                CanExecute = ctx => ctx.Selection.Any(o => GetVirtualPath(o) != null),
+                // 選択があればそれを、無ければ現在フォルダを開く(空き領域メニュー対応)。
+                CanExecute = ctx => ctx.Selection.Any(o => GetVirtualPath(o) != null) || CurrentFolderReal() != null,
                 Execute = ShowInExplorer,
             });
             _commands.Register(new CommandDescriptor
@@ -205,7 +206,7 @@ namespace ZenEditor.App.Plugins.Contributions
                     .Add("ContentBrowser.Reimport", isVisible: c => c.AnyAsset())
                     .Add("ContentBrowser.Delete", isVisible: c => c.HasSelection())
                 .Section("Navigate")
-                    .Add("ContentBrowser.ShowInExplorer", isVisible: c => c.HasSelection())
+                    .Add("ContentBrowser.ShowInExplorer", isVisible: c => c.HasSelection() || c.InGrid())
                 .Section("Debug")
                     .Add("ContentBrowser.ForceCookDebug", isVisible: c => c.AnyAsset())
                     .Add("ContentBrowser.ShowHeaderJson", isVisible: c => c.AnyAsset());
@@ -221,6 +222,8 @@ namespace ZenEditor.App.Plugins.Contributions
 
         private void ShowInExplorer(CommandContext ctx)
         {
+            // explorer.exe を Process.Start すると所有プロセスが残ることがあるため、Windows シェル API を直接呼ぶ。
+            bool revealedAny = false;
             foreach (object selected in ctx.Selection)
             {
                 string? virtualPath = GetVirtualPath(selected);
@@ -230,11 +233,27 @@ namespace ZenEditor.App.Plugins.Contributions
                 {
                     continue;
                 }
-
-                // explorer.exe を Process.Start すると所有プロセスが残ることがあるため、
-                // Windows シェル API を直接呼ぶ。
                 WindowsExplorer.Reveal(real);
+                revealedAny = true;
             }
+
+            // 選択無し(空き領域メニュー)→ 現在表示中フォルダを開く。
+            if (!revealedAny && CurrentFolderReal() is { } folderReal)
+            {
+                WindowsExplorer.Reveal(folderReal);
+            }
+        }
+
+        // 現在表示中フォルダの実パス(解決できなければ null)。
+        private string? CurrentFolderReal()
+        {
+            if (_assets.CurrentFolder is { } virtualFolder
+                && _mount.TryResolve(virtualFolder, out string real)
+                && !string.IsNullOrEmpty(real))
+            {
+                return real;
+            }
+            return null;
         }
 
         // 選択アセットの実ファイルから ZNAS ヘッダを読み、JSON で表示するデバッグ機能。

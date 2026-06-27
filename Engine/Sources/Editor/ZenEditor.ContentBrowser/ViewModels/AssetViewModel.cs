@@ -609,6 +609,9 @@ namespace ZenEditor.ContentBrowser.ViewModels
 
         // ===== ドラッグ&ドロップ インポート =====
 
+        /// <summary>現在表示中のフォルダ(仮想パス)。空き領域メニュー(Show in Explorer 等)が参照する。</summary>
+        public string CurrentFolder => _currentFolder;
+
         public bool CanImportFiles(IReadOnlyList<string> paths)
         {
             if (paths.Count == 0 ||
@@ -642,6 +645,48 @@ namespace ZenEditor.ContentBrowser.ViewModels
             }
             StatusText = skipped > 0 ? $"Imported {imported}, skipped {skipped}" : $"Imported {imported}";
             return imported;
+        }
+
+        // D&D インポートは時間がかかる(外部ツール=Fbx2Asset 起動・大きいメッシュ変換)。UI スレッドを
+        // 塞がないようバックグラウンドで実行し、結果反映(StatusText/一覧更新)だけ UI スレッドへ戻す。
+        // 同時実行を1件に制限する。重い import 中の再ドロップが同名 .znasset へ同時書き込みして
+        // 「being used by another process」になるのを防ぐ(完了まで以降のドロップは無視)。
+        private bool _isImporting;
+
+        public async System.Threading.Tasks.Task ImportFilesAsync(IReadOnlyList<string> paths)
+        {
+            if (paths.Count == 0)
+            {
+                return;
+            }
+            if (_isImporting)
+            {
+                StatusText = "Import already in progress…";
+                return;
+            }
+            _isImporting = true;
+            string folder = _currentFolder;
+            StatusText = paths.Count == 1 ? "Importing 1 file..." : $"Importing {paths.Count} files...";
+            try
+            {
+                // UI スレッド上で await(外部プロセス待ちだけ非同期)。Task.Run で別スレッドに逃がすと
+                // ImportInto→TryWriteAsset(ContentDatabase 更新=UI スレッド前提)が「Call from invalid thread」になる。
+                int imported = 0, skipped = 0;
+                foreach (string path in paths)
+                {
+                    if (await _importService.ImportIntoAsync(folder, path) is not null) { imported++; } else { skipped++; }
+                }
+
+                if (imported > 0)
+                {
+                    RefreshSourceItems(folder);
+                }
+                StatusText = skipped > 0 ? $"Imported {imported}, skipped {skipped}" : $"Imported {imported}";
+            }
+            finally
+            {
+                _isImporting = false;
+            }
         }
 
         // ===== 削除 / 再インポート =====

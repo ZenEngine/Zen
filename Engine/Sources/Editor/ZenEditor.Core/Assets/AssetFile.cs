@@ -304,7 +304,7 @@ namespace ZenEditor.Core.Assets
             {
                 return Array.Empty<byte>();
             }
-            using SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             byte[] bytes = new byte[header.PayloadLength];
             if (ReadAt(handle, bytes, header.PayloadOffset) != bytes.Length)
             {
@@ -320,7 +320,7 @@ namespace ZenEditor.Core.Assets
             {
                 return Array.Empty<byte>();
             }
-            using SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             byte[] bytes = new byte[header.ThumbnailLength];
             if (ReadAt(handle, bytes, header.ThumbnailOffset) != bytes.Length)
             {
@@ -340,7 +340,7 @@ namespace ZenEditor.Core.Assets
                 throw new NotSupportedException($"Bulk chunk is too large to read into memory: {chunk.Size} bytes");
             }
 
-            using SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             long fileSize = RandomAccess.GetLength(handle);
             if (chunk.Offset > (ulong)fileSize || chunk.Size > (ulong)fileSize - chunk.Offset)
             {
@@ -400,7 +400,7 @@ namespace ZenEditor.Core.Assets
         public static bool TryReadHeader(string path, out AssetFileHeader header)
         {
             header = new AssetFileHeader();
-            using SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             long fileSize = RandomAccess.GetLength(handle);
             if (fileSize < EnvelopeSize)
             {

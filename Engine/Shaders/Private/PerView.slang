@@ -1,8 +1,9 @@
 module PerView;
 
-struct PerView
+public struct PerView
 {
-    float4x4 viewProj;
+    public float4x4 viewProj;
 };
 
-ParameterBlock<PerView> gViewParams;
+// ルートCBV(GlobalRootSignature の [1] = b1)。C++ は SetFrameConstants(GpuVA) で供給する。
+public ConstantBuffer<PerView> gViewParams : register(b1);

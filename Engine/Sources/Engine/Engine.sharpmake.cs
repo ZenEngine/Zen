@@ -26,6 +26,8 @@ namespace Zen
 
             conf.AddPublicDependency<RendererProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);
+            // CameraController が HAL の入力(IWindowEventListener)を実装する。
+            conf.AddPrivateDependency<AppCoreProject>(target);
         }
     }
 }

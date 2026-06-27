@@ -125,6 +125,26 @@ namespace
 				directXTranslation));
 	}
 
+	TEST(Matrix44fTest, MultiplicationMatchesDirectXMathWithColumnVectorConvention)
+	{
+		const zen::Matrix44f first = zen::Matrix44f::FromScaleRotationTranslation(
+			zen::Vector3f{ 2.0f, -3.0f, 0.75f },
+			zen::Quaternion::FromEulerZXYEx(0.4f, -0.7f, 1.1f),
+			zen::Vector3f{ 12.0f, -5.0f, 3.0f });
+		const zen::Matrix44f second = zen::Matrix44f::FromScaleRotationTranslation(
+			zen::Vector3f{ -1.5f, 0.5f, 4.0f },
+			zen::Quaternion::FromEulerZXYEx(-0.2f, 0.9f, -1.4f),
+			zen::Vector3f{ -7.0f, 8.0f, 2.0f });
+
+		const DirectX::XMMATRIX directXFirst{ LoadAsDirectXMatrix(first) };
+		const DirectX::XMMATRIX directXSecond{ LoadAsDirectXMatrix(second) };
+
+		ExpectMatrixNearDirectXMath(
+			first * second,
+			DirectX::XMMatrixMultiply(directXSecond, directXFirst),
+			3.0e-5f);
+	}
+
 	TEST(Matrix44fTest, InverseFastMatchesDirectXMathForCommonMatrices)
 	{
 		const std::array<zen::Matrix44f, 4> matrices{

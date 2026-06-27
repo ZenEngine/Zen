@@ -147,6 +147,11 @@ internal static class ShaderBuildDriver
         cache.Save();
         JsonFile.Write(artifactsIndexPath, resultIndex);
 
+        // ランタイム消費用パッケージ(.shaderpkg)をソース単位で書き出す。
+        // 形式 = エンジンの Archive(ZnFileSystem/Archive.h): メタ(エントリ名)は構造化、bytecode はバルク。
+        // C++ 側は LoadArchiveFromFile + ShaderPackage::Serialize で読む。
+        WriteShaderPackages(jobs, outputLayout);
+
         if (!string.IsNullOrWhiteSpace(opts.StampPath))
         {
             string stampPath = Path.GetFullPath(opts.StampPath);
@@ -566,6 +571,44 @@ internal static class ShaderBuildDriver
 
         Directory.Delete(path);
         Console.WriteLine($"[clean] Removed {path}");
+    }
+
+    // エンジン Archive(ZnFileSystem/Archive.h)互換のバイナリ。ヘッダ = magic "ZNBA"(0x41424E5A) + version。
+    // 以降 payload: vector<ShaderEntry> = u32 count, 各 { String name(u32 len + utf8), vector<byte> bytecode(u32 count + bytes) }。
+    private const uint ArchiveMagic = 0x41424E5Au;
+    private const uint ShaderPackageVersion = 1u;
+
+    private static void WriteShaderPackages(IReadOnlyList<ShaderBuildJob> jobs, ShaderBuildOutputLayout outputLayout)
+    {
+        foreach (IGrouping<string, ShaderBuildJob> group in jobs.GroupBy(
+            job => Path.GetFileNameWithoutExtension(job.InputPath), StringComparer.Ordinal))
+        {
+            string packagePath = Path.Combine(outputLayout.RuntimeDir, group.Key + ".shaderpkg");
+
+            using MemoryStream stream = new();
+            using BinaryWriter writer = new(stream); // 既定で little-endian。
+            writer.Write(ArchiveMagic);
+            writer.Write(ShaderPackageVersion);
+
+            List<ShaderBuildJob> entries = group.ToList();
+            writer.Write((uint)entries.Count);
+            foreach (ShaderBuildJob job in entries)
+            {
+                byte[] nameBytes = Encoding.UTF8.GetBytes(job.EntryPoint);
+                writer.Write((uint)nameBytes.Length);
+                writer.Write(nameBytes);
+
+                byte[] bytecode = File.Exists(job.BytecodeOutputPath)
+                    ? File.ReadAllBytes(job.BytecodeOutputPath)
+                    : [];
+                writer.Write((uint)bytecode.Length);
+                writer.Write(bytecode);
+            }
+
+            writer.Flush();
+            File.WriteAllBytes(packagePath, stream.ToArray());
+            Console.WriteLine($"[done] Packaged {packagePath}");
+        }
     }
 
     private static void WriteDepsFile(

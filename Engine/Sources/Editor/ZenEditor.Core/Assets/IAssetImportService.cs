@@ -40,6 +40,13 @@ namespace ZenEditor.Core.Assets
         string? ImportInto(string targetFolderVirtual, string sourceAbsolutePath);
 
         /// <summary>
+        /// <see cref="ImportInto"/> の非同期版。外部インポータ(別 exe)の待機を非同期化し、UI スレッドを
+        /// 塞がない。呼び出し・継続(コンテンツ索引更新)は UI スレッド上で行う前提
+        /// (<see cref="ContentDatabase"/> は UI スレッド前提)。
+        /// </summary>
+        System.Threading.Tasks.Task<string?> ImportIntoAsync(string targetFolderVirtual, string sourceAbsolutePath);
+
+        /// <summary>
         /// 既存 .znasset(実パス)を、埋め込んだソースから再インポートして<b>同一 AssetId のまま</b>その場で焼き直す。
         /// </summary>
         bool ReimportInPlace(string assetRealPath);
@@ -95,16 +102,87 @@ namespace ZenEditor.Core.Assets
 
         public string? ImportInto(string targetFolderVirtual, string sourceAbsolutePath)
         {
+            if (!File.Exists(sourceAbsolutePath) || _importers.FindImporter(sourceAbsolutePath) is not { } importer)
+            {
+                return null;
+            }
+            string fileName = Path.GetFileNameWithoutExtension(sourceAbsolutePath) + AssetFile.Extension;
+
+            // 外部インポータ: ツールが .znasset(native フォーマット)を直接生成する。生成物をそのまま採用する
+            // (C# で再シリアライズしない。payload/bulk は native が書く)。
+            if (importer is IExternalAssetImporter external)
+            {
+                ExternalImportCommand cmd = external.BuildCommand(new AssetImportContext
+                {
+                    SourcePath = sourceAbsolutePath,
+                    Options = importer.CreateDefaultOptions(),
+                });
+                if (!RunExternal(cmd).Success || !File.Exists(cmd.ManifestPath))
+                {
+                    return null;
+                }
+                byte[] produced;
+                try
+                {
+                    produced = File.ReadAllBytes(cmd.ManifestPath);
+                }
+                catch (IOException)
+                {
+                    return null;
+                }
+                bool wrote = _content.TryWriteAsset(targetFolderVirtual, fileName, produced, out string externalVirtual);
+                try { File.Delete(cmd.ManifestPath); } catch (IOException) { } // 一時生成物の後始末(best-effort)
+                return wrote ? externalVirtual : null;
+            }
+
+            // インプロセス: 生成 IAsset を C# シリアライズして書き出す。
             AssetImportOutcome outcome = Import(sourceAbsolutePath);
             if (!outcome.Success || outcome.Result.Assets.Count == 0)
             {
                 return null;
             }
-
             string editorMetadata = JsonSerializer.Serialize(new AssetImportInfo { Source = sourceAbsolutePath });
             byte[] bytes = _manager.Serialize(outcome.Result.Assets[0], AssetId.New(), editorMetadata);
-            string fileName = Path.GetFileNameWithoutExtension(sourceAbsolutePath) + AssetFile.Extension;
             return _content.TryWriteAsset(targetFolderVirtual, fileName, bytes, out string newVirtual) ? newVirtual : null;
+        }
+
+        public async System.Threading.Tasks.Task<string?> ImportIntoAsync(string targetFolderVirtual, string sourceAbsolutePath)
+        {
+            if (!File.Exists(sourceAbsolutePath) || _importers.FindImporter(sourceAbsolutePath) is not { } importer)
+            {
+                return null;
+            }
+            string fileName = Path.GetFileNameWithoutExtension(sourceAbsolutePath) + AssetFile.Extension;
+
+            // 外部インポータ(別 exe): プロセス待機を非同期化して UI を塞がない。生成物の採用(TryWriteAsset=
+            // コンテンツ索引更新)は await 継続として UI スレッド上で行う(ContentDatabase は UI スレッド前提)。
+            if (importer is IExternalAssetImporter external)
+            {
+                ExternalImportCommand cmd = external.BuildCommand(new AssetImportContext
+                {
+                    SourcePath = sourceAbsolutePath,
+                    Options = importer.CreateDefaultOptions(),
+                });
+                if (!(await RunExternalAsync(cmd)).Success || !File.Exists(cmd.ManifestPath))
+                {
+                    return null;
+                }
+                byte[] produced;
+                try
+                {
+                    produced = await File.ReadAllBytesAsync(cmd.ManifestPath);
+                }
+                catch (IOException)
+                {
+                    return null;
+                }
+                bool wrote = _content.TryWriteAsset(targetFolderVirtual, fileName, produced, out string externalVirtual);
+                try { File.Delete(cmd.ManifestPath); } catch (IOException) { } // 一時生成物の後始末(best-effort)
+                return wrote ? externalVirtual : null;
+            }
+
+            // インプロセスは高速なので同期版に委譲(UI スレッド上で実行)。
+            return ImportInto(targetFolderVirtual, sourceAbsolutePath);
         }
 
         public bool ReimportInPlace(string assetRealPath)
@@ -205,6 +283,72 @@ namespace ZenEditor.Core.Assets
             }
         }
 
+        // 外部 importer を非同期に実行する(プロセス待機で UI を塞がない)。RunExternal の async 版。
+        private static async System.Threading.Tasks.Task<AssetImportResult> RunExternalAsync(ExternalImportCommand cmd)
+        {
+            if (!File.Exists(cmd.ExecutablePath))
+            {
+                return AssetImportResult.Fail($"Importer executable not found: {cmd.ExecutablePath}");
+            }
+            try
+            {
+                using var process = new Process
+                {
+                    StartInfo = new ProcessStartInfo
+                    {
+                        FileName = cmd.ExecutablePath,
+                        WorkingDirectory = cmd.WorkingDirectory,
+                        RedirectStandardError = true,
+                        RedirectStandardOutput = true,
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                    },
+                };
+                foreach (string argument in cmd.Arguments)
+                {
+                    process.StartInfo.ArgumentList.Add(argument);
+                }
+
+                var stderr = new StringBuilder();
+                process.OutputDataReceived += (_, _) => { }; // stdout は捨てるが、読まないと詰まるので drain する
+                process.ErrorDataReceived += (_, e) => { if (e.Data != null) { stderr.AppendLine(e.Data); } };
+
+                process.Start();
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+
+                TimeSpan timeout = cmd.Timeout ?? TimeSpan.FromMinutes(5);
+                using var cts = new System.Threading.CancellationTokenSource(timeout);
+                try
+                {
+                    await process.WaitForExitAsync(cts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    try { process.Kill(entireProcessTree: true); } catch { }
+                    return AssetImportResult.Fail($"Importer timed out: {cmd.ExecutablePath}");
+                }
+
+                if (process.ExitCode != 0)
+                {
+                    string error = stderr.ToString().Trim();
+                    return AssetImportResult.Fail(
+                        string.IsNullOrEmpty(error)
+                            ? $"Importer failed with exit code {process.ExitCode}: {cmd.ExecutablePath}"
+                            : error);
+                }
+                if (!File.Exists(cmd.ManifestPath))
+                {
+                    return AssetImportResult.Fail($"Importer manifest not found: {cmd.ManifestPath}");
+                }
+                return AssetImportResult.Ok(Array.Empty<IAsset>());
+            }
+            catch (Exception ex)
+            {
+                return AssetImportResult.Fail($"Importer launch failed: {ex.Message}");
+            }
+        }
+
         private static AssetImportResult RunExternal(ExternalImportCommand cmd)
         {
             if (!File.Exists(cmd.ExecutablePath))
@@ -223,6 +367,7 @@ namespace ZenEditor.Core.Assets
                         RedirectStandardError = true,
                         RedirectStandardOutput = true,
                         UseShellExecute = false,
+                        CreateNoWindow = true, // コンソールサブシステムの子(Fbx2Asset)の黒窓を出さない
                     },
                 };
                 foreach (string argument in cmd.Arguments)

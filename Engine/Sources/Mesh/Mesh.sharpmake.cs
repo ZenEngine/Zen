@@ -1,6 +1,4 @@
 using Sharpmake;
-using System;
-using System.IO;
 
 namespace Zen
 {
@@ -21,36 +19,10 @@ namespace Zen
             conf.Output = Configuration.OutputType.Lib;
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
+
+            // ZnMesh は MeshDescriptor(純ドメイン)。FBX SDK 等の外部依存は持たない。
+            // FBX 取り込みは Tools/Fbx2Asset(ZnMesh + FbxSdk に依存)が担当する。
             conf.AddPublicDependency<CoreProject>(target);
-
-            ConfigureOptionalFbxSdk(conf, target);
-        }
-
-        private static void ConfigureOptionalFbxSdk(Configuration conf, CommonTarget target)
-        {
-            string fbxSdkRoot = Environment.GetEnvironmentVariable("ZEN_FBXSDK_DIR");
-            if (string.IsNullOrEmpty(fbxSdkRoot))
-                fbxSdkRoot = Environment.GetEnvironmentVariable("FBXSDK_DIR");
-
-            if (string.IsNullOrEmpty(fbxSdkRoot))
-            {
-                conf.Defines.Add("ZEN_WITH_FBXSDK=0");
-                return;
-            }
-
-            conf.Defines.Add("ZEN_WITH_FBXSDK=1");
-            conf.IncludeSystemPaths.Add(Path.Combine(fbxSdkRoot, "include"));
-
-            if (target.Platform != Platform.win64)
-                return;
-
-            string configDir = target.Optimization == Optimization.Debug ? "debug" : "release";
-            string libDir = Path.Combine(fbxSdkRoot, "lib", "vs2022", "x64", configDir);
-
-            conf.LibraryPaths.Add(libDir);
-            conf.LibraryFiles.Add("libfbxsdk.lib");
-            conf.LibraryFiles.Add("libxml2-md.lib");
-            conf.LibraryFiles.Add("zlib-md.lib");
         }
     }
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnFileSystem/FileSystemApi.h>
 #include <ZnCore/Strings/String.h>
 #include <cstdint>
 #include <cstring>
@@ -343,13 +344,13 @@ namespace zen
 	//----------------------------------------------------------------------
 
 	/** 書き込んだ内容をヘッダ付きでファイルへ保存する。 */
-	[[nodiscard]] bool SaveArchiveToFile(const BinaryWriter& writer, const char8_t* path);
+	[[nodiscard]] ZNFILESYSTEM_API bool SaveArchiveToFile(const BinaryWriter& writer, const char8_t* path);
 
 	/**
 	* ファイルを全読みしてリーダーを作る。
 	* ファイルが存在しない・ヘッダが不正な場合はnullopt。
 	*/
-	[[nodiscard]] std::optional<BinaryReader> LoadArchiveFromFile(const char8_t* path);
+	[[nodiscard]] ZNFILESYSTEM_API std::optional<BinaryReader> LoadArchiveFromFile(const char8_t* path);
 }
 
 #ifndef ZEN_NVP

@@ -53,6 +53,42 @@ namespace zen::Simd
 		return vmulq_n_f32(v1, scale);
 	}
 
+	ZEN_FORCEINLINE Simd4f SplatX(Simd4f v)
+	{
+#if defined(__aarch64__) || defined(_M_ARM64)
+		return vdupq_laneq_f32(v, 0);
+#else
+		return vdupq_n_f32(vgetq_lane_f32(v, 0));
+#endif
+	}
+
+	ZEN_FORCEINLINE Simd4f SplatY(Simd4f v)
+	{
+#if defined(__aarch64__) || defined(_M_ARM64)
+		return vdupq_laneq_f32(v, 1);
+#else
+		return vdupq_n_f32(vgetq_lane_f32(v, 1));
+#endif
+	}
+
+	ZEN_FORCEINLINE Simd4f SplatZ(Simd4f v)
+	{
+#if defined(__aarch64__) || defined(_M_ARM64)
+		return vdupq_laneq_f32(v, 2);
+#else
+		return vdupq_n_f32(vgetq_lane_f32(v, 2));
+#endif
+	}
+
+	ZEN_FORCEINLINE Simd4f SplatW(Simd4f v)
+	{
+#if defined(__aarch64__) || defined(_M_ARM64)
+		return vdupq_laneq_f32(v, 3);
+#else
+		return vdupq_n_f32(vgetq_lane_f32(v, 3));
+#endif
+	}
+
 	ZEN_FORCEINLINE Simd4f Div(Simd4f v1, Simd4f v2)
 	{
 		return vdivq_f32(v1, v2);

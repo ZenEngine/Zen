@@ -41,6 +41,26 @@ namespace zen::Simd
 		return _mm_mul_ps(v1, _mm_set1_ps(scale));
 	}
 
+	ZEN_FORCEINLINE Simd4f SplatX(Simd4f v)
+	{
+		return _mm_shuffle_ps(v, v, _MM_SHUFFLE(0, 0, 0, 0));
+	}
+
+	ZEN_FORCEINLINE Simd4f SplatY(Simd4f v)
+	{
+		return _mm_shuffle_ps(v, v, _MM_SHUFFLE(1, 1, 1, 1));
+	}
+
+	ZEN_FORCEINLINE Simd4f SplatZ(Simd4f v)
+	{
+		return _mm_shuffle_ps(v, v, _MM_SHUFFLE(2, 2, 2, 2));
+	}
+
+	ZEN_FORCEINLINE Simd4f SplatW(Simd4f v)
+	{
+		return _mm_shuffle_ps(v, v, _MM_SHUFFLE(3, 3, 3, 3));
+	}
+
 	ZEN_FORCEINLINE Simd4f Div(Simd4f v1, Simd4f v2)
 	{
 		return _mm_div_ps(v1, v2);

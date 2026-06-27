@@ -49,6 +49,14 @@ namespace zen
 		return _platformApp->IsExitRequested();
 	}
 
+	void UiApplication::AddInputListener(IWindowEventListener* listener)
+	{
+		if (_inputRouter && listener)
+		{
+			_inputRouter->AddListener(listener);
+		}
+	}
+
 	void UiApplication::AddWindow(std::shared_ptr<UiWindow> window)
 	{
 		_windows.emplace_back(window);

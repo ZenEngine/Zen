@@ -9,6 +9,7 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
+#include <ZnRenderCore/IRenderFeature.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Hal/PlatformInstant.h>
 #include <ZnCore/Profiling/Profiler.h>
@@ -140,6 +141,21 @@ namespace zen
 
 	UiRenderer::~UiRenderer() = default;
 
+	void UiRenderer::AddFeature(IRenderFeature* feature)
+	{
+		if (feature != nullptr)
+		{
+			_features.push_back(feature);
+		}
+	}
+
+	void UiRenderer::SetView(const Matrix44f& view, float fovYRadians, float nearPlane)
+	{
+		_view = view;
+		_viewFovYRadians = fovYRadians;
+		_viewNearPlane = nearPlane;
+	}
+
 	void UiRenderer::OnWindowResized(PlatformBaseWindow& window, uint32_t newWidth, uint32_t newHeight)
 	{
 		for (const auto& [uiWindow, swapChain] : _windowToViewport)
@@ -254,22 +270,48 @@ namespace zen
 			rhi::PipelineAccess::Undefined,
 			rhi::PipelineAccess::Present) };
 
-		struct DrawUiPassData
-		{
-			RGTextureHandle output{};
-		};
+		// scene 用デプスを宣言(reverse-Z: クリア値 0)。
+		rhi::TextureDesc depthDesc{};
+		depthDesc.width = backBufferDesc.width;
+		depthDesc.height = backBufferDesc.height;
+		depthDesc.format = rhi::TextureFormat::D32_Float;
+		depthDesc.usage = rhi::TextureUsage::DepthStencil;
+		depthDesc.clearDepth = 0.0f;
+		const RGTextureHandle sceneDepth{ renderGraph.CreateTexture(u8"SceneDepth", depthDesc) };
 
-		const DrawUiPassData& drawUi{ renderGraph.AddRasterPass<DrawUiPassData>(
-			u8"DrawUI",
-			[&](RenderGraphBuilder& builder, DrawUiPassData& passData)
+		// クリアパス: カラー(背景色)とデプスを一括クリアする(以降の feature は Load)。
+		struct ClearPassData
+		{
+			RGTextureHandle color{};
+			RGTextureHandle depth{};
+		};
+		const ClearPassData& cleared{ renderGraph.AddRasterPass<ClearPassData>(
+			u8"ClearTargets",
+			[&](RenderGraphBuilder& builder, ClearPassData& passData)
 			{
-				passData.output = builder.UseColorTarget(backBuffer, rhi::RenderTargetAction::Clear_Store,
+				passData.color = builder.UseColorTarget(backBuffer, rhi::RenderTargetAction::Clear_Store,
 					LinearColor{ g_cvarClearR.Get(), g_cvarClearG.Get(), g_cvarClearB.Get(), 1.0f });
+				passData.depth = builder.UseDepthTarget(sceneDepth, rhi::DepthStencilTargetAction::Clear_Store, 0.0f);
 			},
-			[](const RenderGraphRegistry& /*registry*/, const DrawUiPassData& /*passData*/, rhi::CommandContext& /*commandContext*/)
+			[](const RenderGraphRegistry& /*registry*/, const ClearPassData& /*passData*/, rhi::CommandContext& /*commandContext*/)
 			{
-				// @TODO: UIウィジェットの描画。
+				// クリアのみ(描画なし)。
 			}) };
+
+		// scene 機能群を寄与させる(UI が scene を所有しない。最新 color を連結)。
+		// viewProj はカメラ(view)+ バックバッファ aspect で合成し、各 feature へ渡す。
+		const float aspect{ backBufferDesc.height > 0
+			? static_cast<float>(backBufferDesc.width) / static_cast<float>(backBufferDesc.height) : 1.0f };
+		RGTextureHandle sceneColor{ cleared.color };
+		const RenderFeatureView featureView{
+			.width = backBufferDesc.width,
+			.height = backBufferDesc.height,
+			.viewProj = Matrix44f::PerspectiveInfiniteReverseRh(_viewFovYRadians, aspect, _viewNearPlane) * _view,
+		};
+		for (IRenderFeature* feature : _features)
+		{
+			sceneColor = feature->AddPasses(renderGraph, featureView, sceneColor, cleared.depth);
+		}
 
 		// ImGuiを最後にバックバッファへ重ねる。
 		struct ImGuiPassData
@@ -281,7 +323,7 @@ namespace zen
 			u8"ImGui",
 			[&](RenderGraphBuilder& builder, ImGuiPassData& passData)
 			{
-				passData.output = builder.UseColorTarget(drawUi.output, rhi::RenderTargetAction::Load_Store);
+				passData.output = builder.UseColorTarget(sceneColor, rhi::RenderTargetAction::Load_Store);
 			},
 			[imguiRenderer](const RenderGraphRegistry& /*registry*/, const ImGuiPassData& /*passData*/, rhi::CommandContext& commandContext)
 			{
