@@ -1,9 +1,14 @@
+using System;
+using System.Collections.Generic;
+
 namespace ZenEditor.Core.Assets
 {
     /// <summary>
-    /// ソースファイル → アセットへのインポータ。無状態(設定は引数で受け取る)・ヘッドレス・UI なし。
+    /// ソースファイル → アセットへのインポータ(共通)。無状態(設定は引数)・ヘッドレス・UI なし。
     /// 設定はステートフルな自身のプロパティに持たず、<see cref="CreateDefaultOptions"/> が返す
     /// reflected な options オブジェクトとして外で編集される(UE の UFactory + モーダルを避ける)。
+    /// 具象は in-proc(<see cref="IInProcessAssetImporter"/>)か外部ツール(<see cref="IExternalAssetImporter"/>)の
+    /// いずれか一方を実装する。
     /// </summary>
     public interface IAssetImporter
     {
@@ -18,7 +23,25 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>このインポータの既定設定(reflected。Detail Panel で編集)。null は設定なし。</summary>
         object? CreateDefaultOptions();
-
-        AssetImportJob CreateJob(AssetImportContext context);
     }
+
+    /// <summary>インプロセスでインポートする。SourcePath を自分で開いてアセットを生成する。</summary>
+    public interface IInProcessAssetImporter : IAssetImporter
+    {
+        AssetImportResult Import(AssetImportContext context);
+    }
+
+    /// <summary>外部ツールでインポートする。起動仕様を返すだけ(実行・manifest 読み戻しはドライバ)。</summary>
+    public interface IExternalAssetImporter : IAssetImporter
+    {
+        ExternalImportCommand BuildCommand(AssetImportContext context);
+    }
+
+    /// <summary>外部 importer ツールの起動仕様。生成アセットはツールが <see cref="ManifestPath"/> へ書き、ドライバが読み戻す。</summary>
+    public sealed record ExternalImportCommand(
+        string ExecutablePath,
+        IReadOnlyList<string> Arguments,
+        string WorkingDirectory,
+        string ManifestPath,
+        TimeSpan? Timeout = null);
 }

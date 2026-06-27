@@ -10,6 +10,7 @@ using ZenEditor.App.Plugins;
 using ZenEditor.App.ViewModels;
 using ZenEditor.App.Viewport;
 using ZenEditor.Core;
+using ZenEditor.Core.Modules;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.Extensibility;
@@ -93,7 +94,7 @@ namespace ZenEditor.App
 
                 // 7. 拡張ポイントへの貢献を実行。各貢献は ctor 注入で依存を受け取り、ここで配線する。
                 //    これが composition root における唯一のサービス列挙（locator はここだけ）。
-                foreach (IEditorContribution contribution in _services.GetServices<IEditorContribution>())
+                foreach (IModuleContribution contribution in _services.GetServices<IModuleContribution>())
                 {
                     try { contribution.Contribute(); }
                     catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[Contribution] {contribution.GetType().Name} failed: {ex.Message}"); }

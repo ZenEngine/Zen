@@ -22,6 +22,10 @@ namespace ZenEditor.App
             new SceneOutlinerModule(),
             new DetailPanelModule(),
             new AppModule(),
+            // Material ドメイン/エディタの自己登録。型レジストリへの RegisterType(Material)は
+            // CoreEditorModule の ContentBrowserContribution が "New Asset" を構築するより前に走らせる。
+            new ZenEditor.Material.MaterialModule(),
+            new ZenEditor.MaterialEditor.Integration.MaterialEditorModule(),
             new CoreEditorModule(), // 本体の拡張貢献(コマンド/キーマップ/メニュー)
         };
 

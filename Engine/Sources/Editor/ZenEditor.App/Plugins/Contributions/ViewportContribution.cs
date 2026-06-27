@@ -1,10 +1,11 @@
 using ZenEditor.App.Viewport;
+using ZenEditor.Core.Modules;
 using ZenEditor.Extensibility;
 
 namespace ZenEditor.App.Plugins.Contributions
 {
     /// <summary>ランタイム起動/停止と GameObject 生成。Viewport メニュー + F5 系ショートカット。</summary>
-    internal sealed class ViewportContribution : IEditorContribution
+    internal sealed class ViewportContribution : IModuleContribution
     {
         private readonly ICommandRegistry _commands;
         private readonly IKeymap _keymap;

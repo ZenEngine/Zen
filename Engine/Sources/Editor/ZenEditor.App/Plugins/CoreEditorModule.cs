@@ -6,20 +6,20 @@ using ZenEditor.Extensibility;
 namespace ZenEditor.App.Plugins
 {
     /// <summary>
-    /// エディタ本体機能の貢献(<see cref="IEditorContribution"/>)を登録する第一級モジュール（dogfooding）。
+    /// エディタ本体機能の貢献(<see cref="IModuleContribution"/>)を登録する第一級モジュール（dogfooding）。
     /// 配線そのものは機能ごとの貢献クラスが、ctor 注入された依存で行う（locator なし）。
     /// </summary>
     internal sealed class CoreEditorModule : IModule
     {
         public void RegisterServices(IServiceCollection services)
         {
-            services.AddSingleton<IEditorContribution, AssetEditorsContribution>();
-            services.AddSingleton<IEditorContribution, CoreShellContribution>();
-            services.AddSingleton<IEditorContribution, ViewportContribution>();
-            services.AddSingleton<IEditorContribution, OutlinerContribution>();
-            services.AddSingleton<IEditorContribution, OutlinerStressContribution>();
-            services.AddSingleton<IEditorContribution, DetailsContribution>();
-            services.AddSingleton<IEditorContribution, ContentBrowserContribution>();
+            services.AddSingleton<IModuleContribution, AssetEditorsContribution>();
+            services.AddSingleton<IModuleContribution, CoreShellContribution>();
+            services.AddSingleton<IModuleContribution, ViewportContribution>();
+            services.AddSingleton<IModuleContribution, OutlinerContribution>();
+            services.AddSingleton<IModuleContribution, OutlinerStressContribution>();
+            services.AddSingleton<IModuleContribution, DetailsContribution>();
+            services.AddSingleton<IModuleContribution, ContentBrowserContribution>();
         }
     }
 }

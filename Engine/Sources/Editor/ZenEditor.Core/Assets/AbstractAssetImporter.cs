@@ -7,7 +7,7 @@ namespace ZenEditor.Core.Assets
     /// 拡張子集合から <see cref="CanImport"/> を実装する基底。具象は <see cref="SupportedExtensions"/>
     /// (カンマ区切り、例 ".png,.tga")と <see cref="Import"/> を与えるだけでよい。
     /// </summary>
-    public abstract class AbstractAssetImporter : IAssetImporter
+    public abstract class AbstractAssetImporter : IInProcessAssetImporter
     {
         private HashSet<string>? _extensions;
 
@@ -29,10 +29,7 @@ namespace ZenEditor.Core.Assets
 
         public virtual object? CreateDefaultOptions() => null;
 
-        public virtual AssetImportJob CreateJob(AssetImportContext context) =>
-            AssetImportJob.InProcess(context, Import);
-
-        protected abstract AssetImportResult Import(AssetImportContext context);
+        public abstract AssetImportResult Import(AssetImportContext context);
 
         // 先頭ドット補完 + 大小無視で 1 回だけ集合化する。
         private static HashSet<string> BuildSet(IReadOnlyList<string> extensions)

@@ -1,13 +1,13 @@
 using ZenEditor.App.AssetEditors;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.Core.Modules;
 using ZenEditor.Extensibility;
-using ZenEditor.MaterialEditor.Integration;
 
 namespace ZenEditor.App.Plugins.Contributions
 {
     /// <summary>アセット型ごとのエディタ振り分け(型別プロバイダ + フォールバック仮窓)を登録する。</summary>
-    internal sealed class AssetEditorsContribution : IEditorContribution
+    internal sealed class AssetEditorsContribution : IModuleContribution
     {
         private readonly IAssetEditorService _editors;
         private readonly AssetManager _assets;
@@ -28,8 +28,7 @@ namespace ZenEditor.App.Plugins.Contributions
         {
             // 型別エディタが無い型はフォールバック(仮窓)。
             _editors.RegisterFallback(new PlaceholderAssetEditorProvider());
-            // "Material" 型はマテリアルエディタで開く。
-            _editors.RegisterProvider(new MaterialAssetEditorProvider());
+            // "Material" 型のエディタ(provider)は ZenEditor.MaterialEditor が自己登録する。
             // "Texture2D" 型は Texture2DAsset の編集ウィンドウで開く(依存は明示注入)。
             _editors.RegisterProvider(new TextureAssetEditorProvider(_assets, _undo, _clipboard));
             // "World" 型はダブルクリックで編集ウィンドウでなくシーンを開く。

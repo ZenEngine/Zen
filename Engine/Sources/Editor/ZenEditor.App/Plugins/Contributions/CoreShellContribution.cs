@@ -7,15 +7,15 @@ using Avalonia.Controls.ApplicationLifetimes;
 using ZenEditor.App.ViewModels;
 using ZenEditor.App.Views;
 using ZenEditor.Core.Services;
+using ZenEditor.Core.Modules;
 using ZenEditor.Extensibility;
-using ZenEditor.MaterialEditor.Integration;
 using ZenEditor.Reflection.Config;
 using ZenEditor.Settings;
 
 namespace ZenEditor.App.Plugins.Contributions
 {
     /// <summary>シェル骨格: メインメニュー構成・Undo/Redo・Window/File/Help・エディタ設定。</summary>
-    internal sealed class CoreShellContribution : IEditorContribution
+    internal sealed class CoreShellContribution : IModuleContribution
     {
         private readonly ICommandRegistry _commands;
         private readonly IKeymap _keymap;
@@ -85,11 +85,6 @@ namespace ZenEditor.App.Plugins.Contributions
             });
             _commands.Register(new CommandDescriptor
             {
-                Id = "Window.MaterialEditor", Title = "Material Editor (sample)", Category = "Window",
-                Execute = _ => MaterialEditorLauncher.OpenNew(Owner, _undo),
-            });
-            _commands.Register(new CommandDescriptor
-            {
                 Id = "File.Exit", Title = "Exit", Category = "File",
                 Execute = _ => (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Shutdown(),
             });
@@ -126,14 +121,10 @@ namespace ZenEditor.App.Plugins.Contributions
                 .Section("Prefs")
                     .Add("Editor.Settings")
                 .Section("Dev")
-                    .Add("Window.ThemeGallery")
-                    .Add("Window.MaterialEditor");
+                    .Add("Window.ThemeGallery");
 
             _menus.Menu("MainMenu/Help").Label("Help").Section()
                 .Add("Help.About");
-
-            // マテリアルエディタの MenuBar(File / Edit / Add)。各ウィンドウがこの menuId を描画する。
-            MaterialEditorMenu.Register(_commands, _menus);
         }
     }
 }

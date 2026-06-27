@@ -1,4 +1,5 @@
 using ZenEditor.DetailPanel.ViewModels;
+using ZenEditor.Core.Modules;
 using ZenEditor.Extensibility;
 
 namespace ZenEditor.App.Plugins.Contributions
@@ -7,7 +8,7 @@ namespace ZenEditor.App.Plugins.Contributions
     /// 詳細パネルの値コピー/ペースト。対象は「フォーカス中の Details VM」(<c>ctx.Source</c>)の選択行。
     /// テキスト編集中は TextBox が Ctrl+C/V を先に処理する(Handled)ため、行選択時のみ発火する。
     /// </summary>
-    internal sealed class DetailsContribution : IEditorContribution
+    internal sealed class DetailsContribution : IModuleContribution
     {
         private readonly ICommandRegistry _commands;
         private readonly IKeymap _keymap;

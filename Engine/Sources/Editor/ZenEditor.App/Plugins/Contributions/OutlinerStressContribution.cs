@@ -4,6 +4,7 @@ using System.Diagnostics;
 using Avalonia.Threading;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.Core.Modules;
 using ZenEditor.Extensibility;
 
 namespace ZenEditor.App.Plugins.Contributions
@@ -16,7 +17,7 @@ namespace ZenEditor.App.Plugins.Contributions
     /// 注入はディスクを介さない: 合成 <see cref="WorldAsset"/> を <see cref="IAssetManager.Register{T}"/> で
     /// キャッシュへ入れ、その id で <see cref="ISceneService.OpenSceneAsync"/> を呼ぶとキャッシュヒットで開く。
     /// </summary>
-    internal sealed class OutlinerStressContribution : IEditorContribution
+    internal sealed class OutlinerStressContribution : IModuleContribution
     {
         private readonly ICommandRegistry _commands;
         private readonly IMenuService _menus;

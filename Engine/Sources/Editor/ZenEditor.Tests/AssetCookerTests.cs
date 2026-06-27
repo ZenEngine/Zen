@@ -1,3 +1,4 @@
+using System.IO;
 using System.Text;
 using Xunit;
 using ZenEditor.Core.Assets;
@@ -7,32 +8,43 @@ namespace ZenEditor.Tests
     public class AssetCookerTests
     {
         [Fact]
-        public void Cook_ProducesRuntimePayload()
+        public void Cook_WritesOutputToOutputPath()
         {
             var cooker = new TextCooker(new AssetTypeRegistry());
             var asset = new TextAsset { Text = "hello" };
+            string outPath = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
 
-            // 型付き Cook(asset, ctx) を直接検証(in-proc 経路のロードはここでは経由しない)。
-            AssetCookResult result = cooker.Cook(asset, new AssetCookContext { AssetFilePath = "ignored.znasset" });
+            try
+            {
+                // 型付き Cook(asset, ctx) は ctx.OutputPath へ書き、状態だけ返す(Payload は持たない)。
+                AssetCookResult result = cooker.Cook(asset, new AssetCookContext
+                {
+                    AssetFilePath = "ignored.znasset",
+                    OutputPath = outPath,
+                });
 
-            Assert.True(result.Success);
-            Assert.Equal("hello", Encoding.UTF8.GetString(result.Payload));
+                Assert.True(result.Success);
+                Assert.Equal("hello", Encoding.UTF8.GetString(File.ReadAllBytes(outPath)));
+            }
+            finally
+            {
+                if (File.Exists(outPath)) File.Delete(outPath);
+            }
         }
 
         [Fact]
-        public void CreateJob_DefaultsToInProcess()
+        public void InProcessCooker_ImplementsInProcessInterface()
         {
             var cooker = new TextCooker(new AssetTypeRegistry());
 
-            AssetCookJob job = cooker.CreateJob(new AssetCookContext { AssetFilePath = "ignored.znasset" });
-
-            Assert.IsType<InProcessAssetCookJob>(job);
+            Assert.IsAssignableFrom<IInProcessAssetCooker>(cooker);
+            Assert.IsNotAssignableFrom<IExternalAssetCooker>(cooker);
         }
 
         [Fact]
-        public void Cook_CanReturnWarnings()
+        public void Result_CanCarryWarnings()
         {
-            AssetCookResult result = AssetCookResult.Ok(Encoding.UTF8.GetBytes("hello"), "trimmed whitespace");
+            AssetCookResult result = AssetCookResult.Ok("trimmed whitespace");
 
             Assert.True(result.Success);
             Assert.Equal("trimmed whitespace", Assert.Single(result.Warnings));
@@ -49,8 +61,11 @@ namespace ZenEditor.Tests
         {
             public TextCooker(IAssetTypeRegistry types) : base(types) { }
 
-            public override AssetCookResult Cook(TextAsset asset, AssetCookContext context) =>
-                AssetCookResult.Ok(Encoding.UTF8.GetBytes(asset.Text));
+            public override AssetCookResult Cook(TextAsset asset, AssetCookContext context)
+            {
+                File.WriteAllBytes(context.OutputPath, Encoding.UTF8.GetBytes(asset.Text));
+                return AssetCookResult.Ok();
+            }
         }
     }
 }

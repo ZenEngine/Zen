@@ -12,6 +12,7 @@ using ZenEditor.ContentBrowser;
 using ZenEditor.ContentBrowser.ViewModels;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
+using ZenEditor.Core.Modules;
 using ZenEditor.Extensibility;
 
 namespace ZenEditor.App.Plugins.Contributions
@@ -20,7 +21,7 @@ namespace ZenEditor.App.Plugins.Contributions
     /// コンテンツブラウザのコマンド(新規フォルダ/リネーム/再インポート/削除/お気に入り/デバッグ)、
     /// ショートカット、右クリックメニューを登録する。VM・レジストリは ctor 注入(locator なし)。
     /// </summary>
-    internal sealed class ContentBrowserContribution : IEditorContribution
+    internal sealed class ContentBrowserContribution : IModuleContribution
     {
         private readonly ICommandRegistry _commands;
         private readonly IKeymap _keymap;
@@ -355,13 +356,34 @@ namespace ZenEditor.App.Plugins.Contributions
                 };
             }
 
-            // クッカーはジョブを宣言する。in-proc はここで実行(ジョブが .znasset をロード)、外部ツールは未対応。
-            AssetCookJob job = descriptor.Cooker.CreateJob(new AssetCookContext
+            // 出力先はドライバ=ここが決める。in-proc は OutputPath へ書き、外部はこのコマンドを返す(本デバッグは起動しない)。
+            string outputPath = Path.Combine(outputDirectory, Path.GetFileNameWithoutExtension(realPath) + ".cooked");
+            Directory.CreateDirectory(outputDirectory);
+            var context = new AssetCookContext
             {
                 AssetFilePath = realPath,
+                OutputPath = outputPath,
                 Options = descriptor.Cooker.CreateDefaultOptions(),
-            });
-            if (job is not InProcessAssetCookJob inProcess)
+            };
+
+            if (descriptor.Cooker is IExternalAssetCooker external)
+            {
+                ExternalCookCommand cmd = external.BuildCommand(context);
+                return new
+                {
+                    virtualPath,
+                    realPath,
+                    assetId = header.AssetId.ToString(),
+                    assetType = assetType.FullName,
+                    cookKind = "external",
+                    tool = cmd.ExecutablePath,
+                    arguments = cmd.Arguments,
+                    outputPath,
+                    success = true,
+                    note = "External cook command (not executed by this debug endpoint).",
+                };
+            }
+            if (descriptor.Cooker is not IInProcessAssetCooker inProcess)
             {
                 return new
                 {
@@ -370,11 +392,11 @@ namespace ZenEditor.App.Plugins.Contributions
                     assetId = header.AssetId.ToString(),
                     assetType = assetType.FullName,
                     success = false,
-                    errors = new[] { "External cook jobs are not supported here yet." },
+                    errors = new[] { "Cooker implements neither in-process nor external." },
                 };
             }
 
-            AssetCookResult cookResult = inProcess.Execute(inProcess.Context);
+            AssetCookResult cookResult = inProcess.Cook(context);
 
             return new
             {
@@ -382,8 +404,10 @@ namespace ZenEditor.App.Plugins.Contributions
                 realPath,
                 assetId = header.AssetId.ToString(),
                 assetType = assetType.FullName,
+                cookKind = "in-process",
+                outputPath,
+                outputBytes = File.Exists(outputPath) ? new FileInfo(outputPath).Length : 0,
                 success = cookResult.Success,
-                payloadBytes = cookResult.Payload.Length,
                 warnings = cookResult.Warnings,
                 errors = cookResult.Errors,
             };

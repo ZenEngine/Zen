@@ -35,12 +35,9 @@ namespace ZenEditor.Tests
             Assert.True(new TextureImporter().CanImport(".TGA"));
         }
 
-        // in-process job をそのまま実行する(runner は service の private になったので、テストは job を直接走らせる)。
-        private static AssetImportResult RunImporter(IAssetImporter importer, string path)
-        {
-            var job = (InProcessAssetImportJob)importer.CreateJob(new AssetImportContext { SourcePath = path });
-            return job.Execute(job.Context);
-        }
+        // in-process importer を直接走らせる(runner は service の private なので、テストは Import を直接呼ぶ)。
+        private static AssetImportResult RunImporter(IInProcessAssetImporter importer, string path) =>
+            importer.Import(new AssetImportContext { SourcePath = path });
 
         [Fact]
         public void Import_Tga_DecodesToNormalizedPixels()

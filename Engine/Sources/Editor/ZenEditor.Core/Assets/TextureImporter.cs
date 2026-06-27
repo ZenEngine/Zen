@@ -10,7 +10,7 @@ namespace ZenEditor.Core.Assets
 
         public override object? CreateDefaultOptions() => new TextureImportOptions();
 
-        protected override AssetImportResult Import(AssetImportContext context)
+        public override AssetImportResult Import(AssetImportContext context)
         {
             // UE の "source build" 風: import で元ファイルを 1 回デコードして正規化ピクセル(RGBA8)を保持。
             // 元コンテナ(.tga)は保存しない。BC7/mip 等の重い派生は cook 側 native が source から生成する。

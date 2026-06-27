@@ -17,12 +17,12 @@ namespace ZenEditor.SamplePlugin
 
         public void RegisterServices(IServiceCollection services)
         {
-            services.AddSingleton<IEditorContribution, SampleContribution>();
+            services.AddSingleton<IModuleContribution, SampleContribution>();
         }
     }
 
     /// <summary>サンプルのコマンド/ショートカット/メニュー/アセット型を登録する貢献。</summary>
-    internal sealed class SampleContribution : IEditorContribution
+    internal sealed class SampleContribution : IModuleContribution
     {
         private readonly ICommandRegistry _commands;
         private readonly IKeymap _keymap;

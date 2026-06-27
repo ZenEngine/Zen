@@ -40,29 +40,83 @@ namespace ZenEditor.CLI.Commands
                 return CliConsole.Fail($"Asset type '{type.Name}' has no cooker.");
             }
 
-            // クッカーはジョブを宣言する。in-proc はここで実行(ジョブが .znasset をロード)、
-            // 外部ツール起動(slangc 等)は未対応(将来の cook ドライバで実行する)。
-            AssetCookJob job = descriptor.Cooker.CreateJob(new AssetCookContext
+            // 出力先(命名/配置)はドライバ=ここが決める。in-proc/外部ともこの OutputPath へ成果物を書く。
+            Directory.CreateDirectory(outDir);
+            string outFile = Path.Combine(outDir, Path.GetFileNameWithoutExtension(real) + ".cooked");
+            var context = new AssetCookContext
             {
                 AssetFilePath = real,
+                OutputPath = outFile,
                 Options = descriptor.Cooker.CreateDefaultOptions(),
-            });
-            if (job is not InProcessAssetCookJob inProcess)
-            {
-                return CliConsole.Fail("External cook jobs are not supported by this command yet.");
-            }
+            };
 
-            AssetCookResult cook = inProcess.Execute(inProcess.Context);
+            AssetCookResult cook = descriptor.Cooker switch
+            {
+                IInProcessAssetCooker inProc => inProc.Cook(context),     // クッカーが outFile へ書く
+                IExternalAssetCooker external => RunExternal(external.BuildCommand(context), outFile),
+                _ => AssetCookResult.Fail($"Cooker for '{type.Name}' implements neither in-process nor external."),
+            };
             if (!cook.Success)
             {
                 return CliConsole.Fail("Cook failed: " + string.Join("; ", cook.Errors));
             }
 
-            Directory.CreateDirectory(outDir);
-            string outFile = Path.Combine(outDir, Path.GetFileNameWithoutExtension(real) + ".cooked");
-            File.WriteAllBytes(outFile, cook.Payload);
-            Console.WriteLine($"Cooked: {virtualPath} -> {outFile} ({cook.Payload.Length} bytes)");
+            long size = File.Exists(outFile) ? new FileInfo(outFile).Length : 0;
+            Console.WriteLine($"Cooked: {virtualPath} -> {outFile} ({size} bytes)");
             return 0;
+        }
+
+        // 外部ツールを起動して焼く。成否は exit code + 出力ファイルの存在で判定する。
+        private static AssetCookResult RunExternal(ExternalCookCommand cmd, string outputPath)
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo(cmd.ExecutablePath)
+            {
+                WorkingDirectory = cmd.WorkingDirectory,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            };
+            foreach (string arg in cmd.Arguments)
+            {
+                psi.ArgumentList.Add(arg);
+            }
+
+            try
+            {
+                using System.Diagnostics.Process? proc = System.Diagnostics.Process.Start(psi);
+                if (proc == null)
+                {
+                    return AssetCookResult.Fail($"Failed to start tool: {cmd.ExecutablePath}");
+                }
+                string stderr = proc.StandardError.ReadToEnd();
+                bool exited;
+                if (cmd.Timeout is { } t)
+                {
+                    exited = proc.WaitForExit((int)t.TotalMilliseconds);
+                }
+                else
+                {
+                    proc.WaitForExit();
+                    exited = true;
+                }
+                if (!exited)
+                {
+                    try { proc.Kill(entireProcessTree: true); } catch { /* best effort */ }
+                    return AssetCookResult.Fail($"Tool timed out: {cmd.ExecutablePath}");
+                }
+                if (proc.ExitCode != 0)
+                {
+                    return AssetCookResult.Fail($"Tool exited {proc.ExitCode}: {stderr.Trim()}");
+                }
+                if (!File.Exists(outputPath))
+                {
+                    return AssetCookResult.Fail($"Tool produced no output at '{outputPath}'.");
+                }
+                return AssetCookResult.Ok();
+            }
+            catch (Exception ex)
+            {
+                return AssetCookResult.Fail($"Tool launch failed ({cmd.ExecutablePath}): {ex.Message}");
+            }
         }
     }
 }

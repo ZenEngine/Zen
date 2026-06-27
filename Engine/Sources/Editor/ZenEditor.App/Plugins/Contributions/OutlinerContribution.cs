@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using ZenEditor.Core.Modules;
 using ZenEditor.Extensibility;
 using ZenEditor.SceneOutliner.ViewModels;
 
@@ -8,7 +9,7 @@ namespace ZenEditor.App.Plugins.Contributions
     /// アウトライナーの Rename/Delete。対象は「フォーカス中の Outliner VM」(<c>ctx.Source</c>)。
     /// 右クリックは MenuExtensions が、F2/Delete は InputManager が、その VM を Source に載せる。
     /// </summary>
-    internal sealed class OutlinerContribution : IEditorContribution
+    internal sealed class OutlinerContribution : IModuleContribution
     {
         private readonly ICommandRegistry _commands;
         private readonly IKeymap _keymap;

@@ -253,7 +253,7 @@ namespace ZenEditor.Tests
             public override int Priority { get; }
             protected override IReadOnlyList<string> SupportedExtensions { get; }
             public FakeImporter(string ext, int priority = 0) { SupportedExtensions = [ext]; Priority = priority; }
-            protected override AssetImportResult Import(AssetImportContext context) =>
+            public override AssetImportResult Import(AssetImportContext context) =>
                 AssetImportResult.Ok(new WorldAsset());
         }
     }

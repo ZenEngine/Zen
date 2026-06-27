@@ -13,7 +13,7 @@ namespace ZenEditor.SamplePlugin
     {
         protected override IReadOnlyList<string> SupportedExtensions => [".txt"];
 
-        protected override AssetImportResult Import(AssetImportContext context)
+        public override AssetImportResult Import(AssetImportContext context)
         {
             using var reader = new System.IO.StreamReader(context.SourcePath);
             return AssetImportResult.Ok(new SampleTextAsset { Text = reader.ReadToEnd() });
