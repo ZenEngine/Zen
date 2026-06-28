@@ -10,7 +10,7 @@ namespace zen
 	* 空間コンポーネント(transform と親子階層を持つ。UE USceneComponent 相当)。
 	* 階層の張り替えは Entity が管理する(attach/detach)。Transform 等の中身は次段で足す。
 	*/
-	ZEN_CLASS()
+	ZNCLASS()
 	class SpatialComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY();
@@ -31,13 +31,13 @@ namespace zen
 	private:
 		friend class Entity;
 
-		ZEN_PROPERTY()
+		ZNPROPERTY()
 		Vector3f _location{};
 
-		ZEN_PROPERTY()
+		ZNPROPERTY()
 		Quaternion _rotation{};
 
-		ZEN_PROPERTY()
+		ZNPROPERTY()
 		Vector3f _scale{};
 
 		SpatialComponent* _parent{ nullptr };

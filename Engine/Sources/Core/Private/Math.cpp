@@ -9,6 +9,7 @@
 
 namespace zen
 {
+
 	const Vector2i Vector2i::Zero{ 0, 0 };
 	const Vector2i Vector2i::One{ 1, 1 };
 

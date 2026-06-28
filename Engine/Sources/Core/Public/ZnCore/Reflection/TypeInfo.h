@@ -307,12 +307,25 @@ namespace zen
 		}
 	};
 
-	/** リフレクション登録済みの型。 */
+	/** リフレクション登録済みの型(メンバ StaticTypeInfo を持つ)。 */
 	template<typename T>
 	concept ReflectedStruct = requires
 	{
 		{ T::StaticTypeInfo() } -> std::convertible_to<const TypeInfo&>;
 	};
+
+	/**
+	* 非侵入リフレクションのカスタマイゼーションポイント(metareflect 方式)。
+	* メンバ StaticTypeInfo を持てない/持ちたくない外部型(数学型など)の TypeInfo を返す。
+	*
+	* primary は「宣言のみ・定義なし」。各外部型は対応する .cpp で**明示的特殊化を定義**し、リンカが解決する。
+	* この宣言は本ヘッダ(どこからでも include される)にあるため、利用側は対象の型ヘッダを include するだけで
+	* よく、リフレクション宣言用の専用ヘッダを include する必要はない(constexpr フラグや可視性に依存しない)。
+	* 特殊化が存在しない型を reflect しようとすると、未解決シンボルのリンクエラーで顕在化する
+	* (黙って未対応に落ちることはない)。
+	*/
+	template<typename T>
+	[[nodiscard]] const TypeInfo& GetExternalTypeInfo();
 
 	namespace reflection_detail
 	{
@@ -348,19 +361,22 @@ namespace zen
 		[[nodiscard]] ReflectedParameter MakeReflectedParameter()
 		{
 			using Decayed = std::remove_cvref_t<T>;
-			if constexpr (ReflectedStruct<Decayed>)
-			{
-				return ReflectedParameter{ .kind = ReflectedKind::Struct, .structType = &Decayed::StaticTypeInfo() };
-			}
-			else if constexpr (std::is_same_v<Decayed, String>)
+			if constexpr (std::is_same_v<Decayed, String>)
 			{
 				return ReflectedParameter{ .kind = ReflectedKind::String };
 			}
+			else if constexpr (GetPrimitiveKind<Decayed>() != ReflectedKind::None)
+			{
+				return ReflectedParameter{ .kind = GetPrimitiveKind<Decayed>() };
+			}
+			else if constexpr (ReflectedStruct<Decayed>)
+			{
+				return ReflectedParameter{ .kind = ReflectedKind::Struct, .structType = &Decayed::StaticTypeInfo() };
+			}
 			else
 			{
-				static_assert(GetPrimitiveKind<Decayed>() != ReflectedKind::None,
-					"この型は関数リフレクションの引数/戻り値として未対応です");
-				return ReflectedParameter{ .kind = GetPrimitiveKind<Decayed>() };
+				// メンバ StaticTypeInfo を持たない型は外部リフレクションで解決(無ければリンクエラー)。
+				return ReflectedParameter{ .kind = ReflectedKind::Struct, .structType = &GetExternalTypeInfo<Decayed>() };
 			}
 		}
 
@@ -471,10 +487,9 @@ namespace zen
 			field.flags = flags;
 
 			using Decayed = std::remove_cv_t<T>;
-			if constexpr (ReflectedStruct<Decayed>)
+			if constexpr (reflection_detail::GetPrimitiveKind<Decayed>() != ReflectedKind::None)
 			{
-				field.kind = ReflectedKind::Struct;
-				field.structType = &Decayed::StaticTypeInfo();
+				field.kind = reflection_detail::GetPrimitiveKind<Decayed>();
 			}
 			else if constexpr (std::is_same_v<Decayed, String>)
 			{
@@ -492,29 +507,36 @@ namespace zen
 				field.vectorSizeFn = [](const void* vector) -> size_t { return static_cast<const Decayed*>(vector)->size(); };
 				field.vectorResizeFn = [](void* vector, size_t newSize) { static_cast<Decayed*>(vector)->resize(newSize); };
 
-				if constexpr (ReflectedStruct<Element>)
+				if constexpr (reflection_detail::GetPrimitiveKind<Element>() != ReflectedKind::None)
 				{
-					field.elementKind = ReflectedKind::Struct;
-					field.elementStructType = &Element::StaticTypeInfo();
+					field.elementKind = reflection_detail::GetPrimitiveKind<Element>();
 				}
 				else if constexpr (std::is_same_v<Element, String>)
 				{
 					field.elementKind = ReflectedKind::String;
 				}
+				else if constexpr (ReflectedStruct<Element>)
+				{
+					field.elementKind = ReflectedKind::Struct;
+					field.elementStructType = &Element::StaticTypeInfo();
+				}
 				else
 				{
-					field.elementKind = reflection_detail::GetPrimitiveKind<Element>();
-					static_assert(reflection_detail::GetPrimitiveKind<Element>() != ReflectedKind::None,
-						"この要素型はリフレクション非対応");
+					// メンバ StaticTypeInfo を持たない型は外部リフレクションで解決(無ければリンクエラー)。
+					field.elementKind = ReflectedKind::Struct;
+					field.elementStructType = &GetExternalTypeInfo<Element>();
 				}
+			}
+			else if constexpr (ReflectedStruct<Decayed>)
+			{
+				field.kind = ReflectedKind::Struct;
+				field.structType = &Decayed::StaticTypeInfo();
 			}
 			else
 			{
-				field.kind = reflection_detail::GetPrimitiveKind<Decayed>();
-				static_assert(ReflectedStruct<Decayed> || std::is_same_v<Decayed, String>
-					|| reflection_detail::TIsStdVector<Decayed>::value
-					|| reflection_detail::GetPrimitiveKind<Decayed>() != ReflectedKind::None,
-					"この型はリフレクション非対応です(ZEN_REFLECT_BODYを実装するか、対応型を使ってください)");
+				// メンバ StaticTypeInfo を持たない型は外部リフレクションで解決(無ければリンクエラー)。
+				field.kind = ReflectedKind::Struct;
+				field.structType = &GetExternalTypeInfo<Decayed>();
 			}
 
 			_info.AddField(std::move(field));
@@ -529,13 +551,16 @@ namespace zen
 
 /**
 * ZenHeaderTool用のマーカー(コンパイル上は何もしない)。
-* ZEN_CLASS()を付けた型はツールが走査し、ZEN_PROPERTY(...)の付いたフィールドと
-* ZEN_FUNCTION()の付いたメンバ関数の登録コード(<Module>.generated.cpp)を自動生成する。
-* 属性はツールが既知リストと照合する(タイポは生成時エラー)。現在の属性: Transient(フィールドのみ)
+* ZNCLASS()/ZNSTRUCT()を付けた型はツールが走査し、ZNPROPERTY(...)の付いたフィールドと
+* ZNFUNCTION()の付いたメンバ関数の登録コード(<Module>.generated.cpp)を自動生成する。
+* ZNENUM()は enum 用。属性はツールが既知リストと照合する(タイポは生成時エラー)。
+* 現在の属性: Transient(フィールドのみ)
 */
-#define ZEN_CLASS(...)
-#define ZEN_PROPERTY(...)
-#define ZEN_FUNCTION(...)
+#define ZNCLASS(...)
+#define ZNSTRUCT(...)
+#define ZNENUM(...)
+#define ZNPROPERTY(...)
+#define ZNFUNCTION(...)
 
 /** クラス/構造体の中に書く。StaticTypeInfo()を宣言する。 */
 #define ZEN_REFLECT_BODY() static const ::zen::TypeInfo& StaticTypeInfo()

@@ -19,7 +19,7 @@ namespace zen
 	* ID は Entity が AddComponent/CreateComponent 時に採番する。
 	* spatial 判定は RTTI を使わず仮想 `AsSpatial()` で行う(RTTI 無効ビルドでも動く)。
 	*/
-	ZEN_CLASS()
+	ZNCLASS()
 	class EntityComponent
 	{
 		ZEN_REFLECT_BODY();

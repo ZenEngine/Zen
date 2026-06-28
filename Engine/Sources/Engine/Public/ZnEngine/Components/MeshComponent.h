@@ -3,7 +3,7 @@
 
 namespace zen
 {
-	ZEN_CLASS()
+	ZNCLASS()
 	class MeshComponent : public SpatialComponent
 	{
 		ZEN_REFLECT_BODY();

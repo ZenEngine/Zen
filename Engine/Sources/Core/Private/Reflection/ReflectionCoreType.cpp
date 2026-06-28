@@ -1,6 +1,11 @@
-#include <ZnCore/Reflection/ReflectionCoreType.h>
+#include <ZnCore/Reflection/TypeInfo.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Math/Quaternion.h>
 
-// Core の数学型の「非侵入リフレクション」。型にメンバ(StaticTypeInfo)を足さず、TExternalTypeInfo 特殊化で提供する。
+// Core の数学型の「非侵入リフレクション」(metareflect 方式)。型にメンバ(StaticTypeInfo)を足さず、
+// GetExternalTypeInfo<T>() の明示的特殊化として TypeInfo を提供する。primary は TypeInfo.h で宣言のみ・
+// 定義なし。利用側は本 .cpp を知らなくてよく(専用ヘッダ不要)、Vector3f/Quaternion を持つ型を reflect
+// するとリンカがここへ解決する。
 // 成分は private だが、offset は標準レイアウト上の既知値を手書きするため private アクセス不要(offsetof も使わない)。
 // 成分は float のみ=対応型。Core は Debug=DLL / Profile・Retail=whole-archive なので登録子は確実に走る。
 namespace zen
@@ -39,12 +44,20 @@ namespace zen
 			}() };
 			return info;
 		}
-
-		// 起動時に TypeRegistry へ登録(FindByName/列挙用)。
-		const TypeRegistrar s_vector3fRegistrar{ &TExternalTypeInfo<Vector3f>::Get };
-		const TypeRegistrar s_quaternionRegistrar{ &TExternalTypeInfo<Quaternion>::Get };
 	}
 
-	const TypeInfo& TExternalTypeInfo<Vector3f>::Get() { return BuildVector3fTypeInfo(); }
-	const TypeInfo& TExternalTypeInfo<Quaternion>::Get() { return BuildQuaternionTypeInfo(); }
+	// GetExternalTypeInfo<T>() の明示的特殊化。ZNCORE_API で export し、他モジュール(Engine 等)の
+	// 翻訳単位からの呼び出しをリンカが解決できるようにする。
+	template<>
+	ZNCORE_API const TypeInfo& GetExternalTypeInfo<Vector3f>() { return BuildVector3fTypeInfo(); }
+
+	template<>
+	ZNCORE_API const TypeInfo& GetExternalTypeInfo<Quaternion>() { return BuildQuaternionTypeInfo(); }
+
+	namespace
+	{
+		// 起動時に TypeRegistry へ登録(FindByName/列挙用)。
+		const TypeRegistrar s_vector3fRegistrar{ &GetExternalTypeInfo<Vector3f> };
+		const TypeRegistrar s_quaternionRegistrar{ &GetExternalTypeInfo<Quaternion> };
+	}
 }
