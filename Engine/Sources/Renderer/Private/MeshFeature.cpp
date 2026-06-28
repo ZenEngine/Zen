@@ -1,79 +1,31 @@
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/ShaderLibrary.h>
-#include <ZnMeshCook/RenderMesh.h>
 #include <ZnRhi/Rhi.h>
-#include <ZnRenderCore/RenderGraph/RenderGraph.h>
-#include <ZnCore/Misc/Paths.h>
+#include <ZnRenderCore/RenderView.h>
 #include <cstring>
+#include <utility>
 
 namespace zen
 {
 	namespace
 	{
-		// シェーダ MeshForward.slang の MeshPushConstants(b0)と一致させること(72B = 18 dword)。
+		// シェーダ MeshForward.slang の MeshPushConstants(b0)と一致させること(80B = 20 dword)。
 		struct MeshForwardPushConstants final
 		{
 			float model[16];
 			uint32_t vertexBufferIndex;
 			uint32_t vertexOffsetBytes;
+			uint32_t materialBufferIndex; // bindless GpuMaterial バッファの SRV index
+			uint32_t materialId;          // この submesh が引くマテリアル(= materialSlot)
 		};
-		static_assert(sizeof(MeshForwardPushConstants) == 72, "push 定数のサイズがシェーダと一致しない");
+		static_assert(sizeof(MeshForwardPushConstants) == 80, "push 定数のサイズがシェーダと一致しない");
 		static_assert(sizeof(Matrix44f) == 64, "Matrix44f は 16 float 連続(列優先)である前提");
-
-		// フォールバック cube(±0.5、面ごと法線、uv=0)。RenderMeshData(StaticMeshVertex=32B, uint32 index)。
-		[[nodiscard]] RenderMeshData MakeCubeRenderMesh()
-		{
-			auto v = [](float px, float py, float pz, float nx, float ny, float nz) -> StaticMeshVertex
-			{
-				return StaticMeshVertex{ { px, py, pz }, { nx, ny, nz }, { 0.0f, 0.0f } };
-			};
-			RenderMeshData mesh{};
-			mesh.vertices = {
-				v(-0.5f,-0.5f, 0.5f, 0,0,1), v(0.5f,-0.5f, 0.5f, 0,0,1), v(0.5f,0.5f, 0.5f, 0,0,1), v(-0.5f,0.5f, 0.5f, 0,0,1),     // +Z
-				v(0.5f,-0.5f,-0.5f, 0,0,-1), v(-0.5f,-0.5f,-0.5f, 0,0,-1), v(-0.5f,0.5f,-0.5f, 0,0,-1), v(0.5f,0.5f,-0.5f, 0,0,-1), // -Z
-				v(-0.5f,-0.5f,-0.5f, -1,0,0), v(-0.5f,-0.5f,0.5f, -1,0,0), v(-0.5f,0.5f,0.5f, -1,0,0), v(-0.5f,0.5f,-0.5f, -1,0,0), // -X
-				v(0.5f,-0.5f,0.5f, 1,0,0), v(0.5f,-0.5f,-0.5f, 1,0,0), v(0.5f,0.5f,-0.5f, 1,0,0), v(0.5f,0.5f,0.5f, 1,0,0),         // +X
-				v(-0.5f,0.5f,0.5f, 0,1,0), v(0.5f,0.5f,0.5f, 0,1,0), v(0.5f,0.5f,-0.5f, 0,1,0), v(-0.5f,0.5f,-0.5f, 0,1,0),         // +Y
-				v(-0.5f,-0.5f,-0.5f, 0,-1,0), v(0.5f,-0.5f,-0.5f, 0,-1,0), v(0.5f,-0.5f,0.5f, 0,-1,0), v(-0.5f,-0.5f,0.5f, 0,-1,0), // -Y
-			};
-			for (uint32_t face = 0; face < 6; ++face)
-			{
-				const uint32_t b{ face * 4 };
-				mesh.indices.insert(mesh.indices.end(), { b, b + 1, b + 2, b, b + 2, b + 3 });
-			}
-			mesh.subMeshes.push_back(StaticMeshSubMesh{ 0, static_cast<uint32_t>(mesh.indices.size()), 0 });
-			return mesh;
-		}
-
-		[[nodiscard]] StaticMesh CreateStaticMesh(rhi::Device& device, const RenderMeshData& data, const char8_t* debugName)
-		{
-			std::vector<SubMesh> subMeshes;
-			subMeshes.reserve(data.subMeshes.size());
-			for (const StaticMeshSubMesh& sm : data.subMeshes)
-			{
-				subMeshes.push_back(SubMesh{ sm.indexCount, sm.firstIndex, 0, sm.materialSlot });
-			}
-			const Span<const std::byte> vertexBytes{
-				reinterpret_cast<const std::byte*>(data.vertices.data()), data.vertices.size() * sizeof(StaticMeshVertex) };
-			const Span<const std::byte> indexBytes{
-				reinterpret_cast<const std::byte*>(data.indices.data()), data.indices.size() * sizeof(uint32_t) };
-			return StaticMesh::Create(device, vertexBytes, static_cast<uint32_t>(sizeof(StaticMeshVertex)),
-				indexBytes, rhi::IndexFormat::Uint32, Span<const SubMesh>{ subMeshes.data(), subMeshes.size() }, debugName);
-		}
 	}
 
 	MeshFeature::MeshFeature(rhi::Device& device, ShaderLibrary& shaders)
 		: _device{ device }
 	{
-		// dev: Saved/Mesh.znasset があればそれを描く。無ければフォールバック cube。
-		const Path meshPath{ PathOps::Combine(Paths::EngineDirectory(), u8"Saved/Mesh.znasset") };
-		RenderMeshData data{};
-		if (!ReadMeshAssetFile(meshPath.c_str(), data) || data.vertices.empty())
-		{
-			data = MakeCubeRenderMesh();
-		}
-		_mesh = CreateStaticMesh(device, data, u8"StaticMesh");
-
+		// この feature は描画技術(pipeline)のみ持つ。content(mesh/材質)は AddMeshInstance で登録される。
 		rhi::GraphicsPipelineDesc desc{};
 		desc.vertexShader = shaders.GetBytecode("MeshForward", "VsMeshForward");
 		desc.pixelShader = shaders.GetBytecode("MeshForward", "PsMeshForward");
@@ -92,49 +44,48 @@ namespace zen
 	MeshFeature::~MeshFeature()
 	{
 		if (_pipeline.IsValid()) { _device.DestroyPipeline(_pipeline); }
-		_mesh.Destroy(_device);
+		for (MeshInstance& instance : _instances)
+		{
+			if (instance.materialBuffer.IsValid()) { _device.DestroyBuffer(instance.materialBuffer); }
+			instance.mesh.Destroy(_device);
+		}
 	}
 
-	RGTextureHandle MeshFeature::AddPasses(
-		RenderGraph& graph, const RenderView& view, RGTextureHandle color, RGTextureHandle depth)
+	void MeshFeature::AddMeshInstance(StaticMesh&& mesh, rhi::BufferHandle materialBuffer, const Matrix44f& transform)
 	{
-		_viewProj = view.viewProj;
+		_instances.push_back(MeshInstance{ std::move(mesh), materialBuffer, transform });
+	}
 
-		struct MeshPassData final
+	void MeshFeature::CollectDrawPackets(RenderView& view)
+	{
+		// per-view 定数(viewProj)は view 準備側(RenderViewport)が upload 済み。ここは収集のみ(GPU upload なし)。
+		const rhi::GpuVA frameConstants{ view.ViewConstants() };
+
+		for (const MeshInstance& instance : _instances)
 		{
-			RGTextureHandle color;
-			RGTextureHandle depth;
-		};
+			MeshForwardPushConstants push{};
+			std::memcpy(push.model, &instance.transform, sizeof(push.model));
+			push.vertexBufferIndex = _device.GetSrvIndex(instance.mesh.VertexBuffer());
+			push.vertexOffsetBytes = 0;
+			push.materialBufferIndex = _device.GetSrvIndex(instance.materialBuffer);
 
-		const MeshPassData& passData{ graph.AddRasterPass<MeshPassData>(
-			u8"MeshForward",
-			[&](RenderGraphBuilder& builder, MeshPassData& data)
+			const rhi::GpuVA indexBufferVA{ _device.GetGpuAddress(instance.mesh.IndexBuffer()) };
+			for (const SubMesh& subMesh : instance.mesh.SubMeshes())
 			{
-				data.color = builder.UseColorTarget(color, rhi::RenderTargetAction::Load_Store);
-				data.depth = builder.UseDepthTarget(depth, rhi::DepthStencilTargetAction::Load_Store, 0.0f);
-			},
-			[this](const RenderGraphRegistry& /*registry*/, const MeshPassData& /*data*/, rhi::CommandContext& commandContext)
-			{
-				const rhi::TransientAllocation viewAllocation{ _device.AllocateTransient(sizeof(Matrix44f), 256) };
-				std::memcpy(viewAllocation.cpuAddress, &_viewProj, sizeof(Matrix44f));
+				DrawPacket packet{ DrawPacket::CreateDrawIndexed(
+					StringId{ u8"MeshForward" }, _pipeline,
+					indexBufferVA, instance.mesh.IndexSizeInBytes(), instance.mesh.GetIndexFormat(),
+					subMesh.indexCount, subMesh.materialSlot /*sortKey=materialSlot*/) };
+				packet.state.frameConstants = frameConstants;
+				packet.arguments.firstIndex = subMesh.firstIndex;
+				packet.arguments.vertexOffset = subMesh.baseVertex;
 
-				commandContext.SetPipeline(_pipeline);
-				commandContext.SetFrameConstants(viewAllocation.gpuAddress);
-				commandContext.SetIndexBuffer(
-					_device.GetGpuAddress(_mesh.IndexBuffer()), _mesh.IndexSizeInBytes(), _mesh.GetIndexFormat());
+				// materialSlot を materialId としてレコードを bindless 引きする(per-draw の push 定数)。
+				push.materialId = subMesh.materialSlot;
+				packet.SetPushConstants(push);
 
-				MeshForwardPushConstants push{};
-				std::memcpy(push.model, &Matrix44f::Identity, sizeof(push.model));
-				push.vertexBufferIndex = _device.GetSrvIndex(_mesh.VertexBuffer());
-				push.vertexOffsetBytes = 0;
-				commandContext.SetPushConstants(push);
-
-				for (const SubMesh& subMesh : _mesh.SubMeshes())
-				{
-					commandContext.DrawIndexed(subMesh.indexCount, 1, subMesh.firstIndex, subMesh.baseVertex, 0);
-				}
-			}) };
-
-		return passData.color;
+				view.AddDrawPacket(packet);
+			}
+		}
 	}
 }

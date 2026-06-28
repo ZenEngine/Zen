@@ -7,10 +7,37 @@ import PerView;
 // b0: ルート32bit定数(GlobalRootSignature の [0])。C++ MeshForwardPushConstants と一致させること。
 cbuffer MeshPushConstants : register(b0)
 {
-    float4x4 gModel;          // 16 dword
-    uint gVertexBufferIndex;  // bindless SRV index
+    float4x4 gModel;            // 16 dword
+    uint gVertexBufferIndex;    // bindless SRV index(頂点)
     uint gVertexOffsetBytes;
+    uint gMaterialBufferIndex;  // bindless SRV index(GpuMaterial 配列)
+    uint gMaterialId;           // この submesh が引くマテリアル(= materialSlot)
 };
+
+// C++ ZnRenderer/GpuMaterial.h と **完全一致**させること(32B)。
+struct GpuMaterial
+{
+    float4 baseColor;        // +0
+    float roughness;         // +16
+    float metallic;          // +20
+    uint albedoTextureIndex; // +24(無効=0xFFFFFFFF)
+    uint normalTextureIndex; // +28
+};
+
+// bindless マテリアルバッファから materialId でレコードを pull する(ByteAddressBuffer)。
+GpuMaterial LoadGpuMaterial(uint bufferIndex, uint materialId)
+{
+    DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)bufferIndex;
+    ByteAddressBuffer buffer = handle;
+    const uint base = materialId * 32; // GpuMaterial = 32B
+    GpuMaterial m;
+    m.baseColor = asfloat(buffer.Load4(base));
+    m.roughness = asfloat(buffer.Load(base + 16));
+    m.metallic = asfloat(buffer.Load(base + 20));
+    m.albedoTextureIndex = buffer.Load(base + 24);
+    m.normalTextureIndex = buffer.Load(base + 28);
+    return m;
+}
 
 struct VsOut
 {
@@ -38,10 +65,11 @@ VsOut VsMeshForward(uint vertexId : SV_VertexID)
 [shader("pixel")]
 float4 PsMeshForward(VsOut input) : SV_Target0
 {
+    const GpuMaterial material = LoadGpuMaterial(gMaterialBufferIndex, gMaterialId);
     const float3 normal = normalize(input.normalWorld);
     const float3 lightDirection = normalize(float3(0.4, 0.8, 0.5));
     const float ndotl = saturate(dot(normal, lightDirection));
-    const float3 albedo = float3(0.80, 0.80, 0.85);
+    const float3 albedo = material.baseColor.rgb; // bindless レコードの albedo ファクタ(テクスチャは後続)
     const float3 color = albedo * (0.2 + 0.8 * ndotl);
     return float4(color, 1.0);
 }

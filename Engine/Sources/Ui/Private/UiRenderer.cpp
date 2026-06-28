@@ -294,7 +294,7 @@ namespace zen
 			EnsureCompositePipeline();
 			// オフスクリーンを backbuffer と同寸にする(合成は 1:1 Load + 投影 aspect の整合)。
 			viewportContext->GetViewport().Resize(backBufferDesc.width, backBufferDesc.height);
-			const RGTextureHandle sceneColor{ RenderViewport(renderGraph, *viewportContext) };
+			const RGTextureHandle sceneColor{ RenderViewport(renderGraph, *_device, *viewportContext) };
 
 			struct CompositePassData
 			{

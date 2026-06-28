@@ -8,10 +8,10 @@ namespace zen
 	{
 		const float aspect{ height > 0 ? static_cast<float>(width) / static_cast<float>(height) : 1.0f };
 		RenderView view{};
-		view.width = width;
-		view.height = height;
-		view.viewProj =
-			Matrix44f::PerspectiveInfiniteReverseRh(camera.fovYRadians, aspect, camera.nearPlane) * camera.ViewMatrix();
+		view.SetDimensions(width, height);
+		const Matrix44f worldToView{ camera.ViewMatrix() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(camera.fovYRadians, aspect, camera.nearPlane) };
+		view.SetViewTransforms(worldToView, viewToClip); // worldToClip(=viewProj)を内部で合成
 		return view;
 	}
 }

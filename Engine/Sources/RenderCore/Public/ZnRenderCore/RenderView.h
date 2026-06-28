@@ -4,9 +4,11 @@
 #include <ZnRenderCore/RenderCoreApi.h>
 
 #include <ZnCore/Containers/Array.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Misc/StringId.h>
 
-#include <ZnCore/Containers/Span.h>
+#include <cstdint>
 
 namespace zen
 {
@@ -19,8 +21,10 @@ namespace zen
 		bool useScissor{ false };
 	};
 
-	// O3DEのView/DrawPacket収集に近い、RenderCore側のview単位描画リスト。
-	// RenderGraph/RHIの公開APIは変えず、RenderGraph pass内でExecuteDrawPacketsするための中間表現。
+	// O3DE RPI::View 相当の view 単位の描画情報。1フレームのカメラ view 変換 + 寸法と、
+	// その view を対象とする draw list(DrawPacket 収集)を1つにまとめる。
+	// IRenderFeature::AddPasses はこの RenderView を受け取り、view 変換/寸法を読む。
+	// (DrawPacket 収集は RPI 型提出への布石。現状の描画は AddPasses の graph pass 内で行う。)
 	class ZNRENDERCORE_API RenderView final
 	{
 	public:
@@ -39,6 +43,29 @@ namespace zen
 
 		[[nodiscard]] StringId GetName() const noexcept;
 		void SetName(StringId name) noexcept;
+
+		//--- view 変換 + 寸法(旧 simple RenderView struct を統合)。feature が viewProj/aspect に使う。
+		/** レンダーターゲット寸法(aspect 算出/情報用)。 */
+		void SetDimensions(uint32_t width, uint32_t height) noexcept { _width = width; _height = height; }
+		[[nodiscard]] uint32_t Width() const noexcept { return _width; }
+		[[nodiscard]] uint32_t Height() const noexcept { return _height; }
+
+		/** world→view と view→clip を設定し、合成 world→clip(= viewProj)を更新する。 */
+		void SetViewTransforms(const Matrix44f& worldToView, const Matrix44f& viewToClip) noexcept
+		{
+			_worldToView = worldToView;
+			_viewToClip = viewToClip;
+			_worldToClip = viewToClip * worldToView;
+		}
+		[[nodiscard]] const Matrix44f& WorldToView() const noexcept { return _worldToView; }
+		[[nodiscard]] const Matrix44f& ViewToClip() const noexcept { return _viewToClip; }
+		/** 合成 world→clip 行列(GPU の PerView CBV / シェーダ viewProj に供給する値)。 */
+		[[nodiscard]] const Matrix44f& ViewProj() const noexcept { return _worldToClip; }
+
+		//--- per-view 定数(ViewSrg 相当)。RenderViewport が毎フレーム upload し GpuVA をここに置く。
+		//    feature は CollectDrawPackets でこれを読むだけ(GPU upload は feature でなく view 準備側)。
+		void SetViewConstants(rhi::GpuVA va) noexcept { _viewConstants = va; }
+		[[nodiscard]] rhi::GpuVA ViewConstants() const noexcept { return _viewConstants; }
 
 		void SetViewport(const rhi::Viewport& viewport) noexcept;
 		void ClearViewport() noexcept;
@@ -63,6 +90,12 @@ namespace zen
 
 	private:
 		RenderViewDesc _desc{};
+		uint32_t _width{ 0 };
+		uint32_t _height{ 0 };
+		Matrix44f _worldToView{ Matrix44f::Identity };
+		Matrix44f _viewToClip{ Matrix44f::Identity };
+		Matrix44f _worldToClip{ Matrix44f::Identity };
+		rhi::GpuVA _viewConstants{ 0 };
 		TArray<DrawPacket> _drawPackets{};
 	};
 }

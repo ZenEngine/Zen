@@ -1,9 +1,11 @@
 #pragma once
 
 #include <ZnCore/Misc/StringId.h>
+#include <ZnCore/AssertionMacros.h>
 #include <ZnRhi/Rhi.h>
 
 #include <cstdint>
+#include <cstring>
 
 namespace zen
 {
@@ -50,6 +52,23 @@ namespace zen
 		DrawPacketType type{ DrawPacketType::Draw };
 		DrawPacketState state{};
 		DrawPacketArguments arguments{};
+
+		// per-draw のルート定数(b0)。Execute で pipeline/frameConstants の後に展開する。
+		uint32_t pushConstantDwords{ 0 };
+		uint8_t pushConstants[rhi::MaxPushConstantDwords * 4]{};
+
+		/**
+		* 型付きルート定数を設定する。サイズ上限(root 32bit 定数 = `pushConstants` 容量 =
+		* `MaxPushConstantDwords`)を **コンパイル時に検査**する。これがフットガンの無い唯一の公開経路。
+		*/
+		template<typename T>
+		void SetPushConstants(const T& data) noexcept
+		{
+			static_assert(sizeof(T) % 4 == 0, "push 定数は 4 バイト境界である必要がある");
+			static_assert(sizeof(T) <= rhi::MaxPushConstantDwords * 4,
+				"push 定数が root 32bit 定数の上限(MaxPushConstantDwords)を超えている");
+			SetPushConstantsRaw(&data, sizeof(T) / 4);
+		}
 
 		[[nodiscard]] static DrawPacket CreateDraw(
 			StringId name,
@@ -135,6 +154,10 @@ namespace zen
 			{
 				commandContext.SetFrameConstants(state.frameConstants);
 			}
+			if (pushConstantDwords != 0)
+			{
+				commandContext.SetPushConstants(pushConstants, pushConstantDwords);
+			}
 
 			switch (type)
 			{
@@ -177,6 +200,16 @@ namespace zen
 					arguments.indirectCountOffset);
 				break;
 			}
+		}
+
+	private:
+		// バイト列での設定は内部専用(template 版が実装先として使う)。`sizeInDwords` が上限を超えても
+		// release で no-op な `ZEN_EXPECTS` に頼らず、memcpy を必ずバッファ容量にクランプしてメモリ破壊を防ぐ。
+		void SetPushConstantsRaw(const void* data, uint32_t sizeInDwords) noexcept
+		{
+			ZEN_EXPECTS(sizeInDwords <= rhi::MaxPushConstantDwords);
+			pushConstantDwords = (sizeInDwords < rhi::MaxPushConstantDwords) ? sizeInDwords : rhi::MaxPushConstantDwords;
+			std::memcpy(pushConstants, data, static_cast<size_t>(pushConstantDwords) * 4);
 		}
 	};
 }

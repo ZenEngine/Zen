@@ -1,6 +1,6 @@
 #pragma once
 #include <ZnEngine/EngineApi.h>
-#include <ZnRenderCore/IRenderFeature.h> // RenderView
+#include <ZnRenderCore/RenderView.h>
 #include <cstdint>
 
 namespace zen

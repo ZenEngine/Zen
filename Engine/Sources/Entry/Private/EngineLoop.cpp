@@ -6,10 +6,18 @@
 #include <ZnUi/UiRenderer.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/StaticMesh.h>
+#include <ZnRenderer/GpuMaterial.h>
+#include <ZnMeshCook/RenderMesh.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnEngine/IViewportClient.h>
+#include <ZnCore/Misc/Paths.h>
+#include <ZnCore/Containers/Span.h>
+#include <cstring>
 #include <memory>
 #include <optional>
+#include <utility>
+#include <vector>
 
 
 // @TODO Remove
@@ -56,6 +64,106 @@ namespace zen
 
 			return rhi::GpuProfilerBackend::None;
 		}
+
+		//----------------------------------------------------------------------
+		// dev デモ content(@TODO: 将来はレベル/ワールドのロードに置き換える)。
+		// 合成ルートが資産をロード→GPU リソース生成→MeshFeature に登録する。feature は資産を読まない。
+		//----------------------------------------------------------------------
+
+		// マテリアルスロットごとに視覚的に区別できる baseColor(materialId 引きの検証用・テクスチャは後続)。
+		[[nodiscard]] GpuMaterial MakeSlotMaterial(uint32_t slot)
+		{
+			static constexpr float kPalette[][3]{
+				{ 0.85f, 0.30f, 0.30f }, { 0.30f, 0.70f, 0.85f }, { 0.45f, 0.80f, 0.40f }, { 0.90f, 0.75f, 0.30f },
+				{ 0.65f, 0.45f, 0.85f }, { 0.85f, 0.55f, 0.35f }, { 0.40f, 0.80f, 0.75f }, { 0.80f, 0.45f, 0.65f },
+			};
+			const auto& c{ kPalette[slot % (sizeof(kPalette) / sizeof(kPalette[0]))] };
+			GpuMaterial material{};
+			material.baseColor[0] = c[0];
+			material.baseColor[1] = c[1];
+			material.baseColor[2] = c[2];
+			material.baseColor[3] = 1.0f;
+			return material;
+		}
+
+		// submesh の materialSlot から必要数を決め、bindless で引ける GpuMaterial 配列バッファを作る。
+		[[nodiscard]] rhi::BufferHandle CreateMaterialBuffer(rhi::Device& device, const StaticMesh& mesh)
+		{
+			uint32_t count{ 1 };
+			for (const SubMesh& subMesh : mesh.SubMeshes())
+			{
+				count = (subMesh.materialSlot + 1 > count) ? (subMesh.materialSlot + 1) : count;
+			}
+			std::vector<GpuMaterial> materials(count);
+			for (uint32_t slot{ 0 }; slot < count; ++slot)
+			{
+				materials[slot] = MakeSlotMaterial(slot);
+			}
+
+			rhi::BufferDesc desc{};
+			desc.sizeInBytes = materials.size() * sizeof(GpuMaterial);
+			desc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst;
+			desc.memory = rhi::MemoryAccess::Upload;
+			desc.debugName = u8"MaterialBuffer";
+			const rhi::BufferHandle buffer{ device.CreateBuffer(desc) };
+			std::memcpy(device.GetMappedAddress(buffer), materials.data(), desc.sizeInBytes);
+			return buffer;
+		}
+
+		// フォールバック cube(±0.5、面ごと法線、uv=0)。
+		[[nodiscard]] RenderMeshData MakeCubeRenderMesh()
+		{
+			auto v = [](float px, float py, float pz, float nx, float ny, float nz) -> StaticMeshVertex
+			{
+				return StaticMeshVertex{ { px, py, pz }, { nx, ny, nz }, { 0.0f, 0.0f } };
+			};
+			RenderMeshData mesh{};
+			mesh.vertices = {
+				v(-0.5f,-0.5f, 0.5f, 0,0,1), v(0.5f,-0.5f, 0.5f, 0,0,1), v(0.5f,0.5f, 0.5f, 0,0,1), v(-0.5f,0.5f, 0.5f, 0,0,1),     // +Z
+				v(0.5f,-0.5f,-0.5f, 0,0,-1), v(-0.5f,-0.5f,-0.5f, 0,0,-1), v(-0.5f,0.5f,-0.5f, 0,0,-1), v(0.5f,0.5f,-0.5f, 0,0,-1), // -Z
+				v(-0.5f,-0.5f,-0.5f, -1,0,0), v(-0.5f,-0.5f,0.5f, -1,0,0), v(-0.5f,0.5f,0.5f, -1,0,0), v(-0.5f,0.5f,-0.5f, -1,0,0), // -X
+				v(0.5f,-0.5f,0.5f, 1,0,0), v(0.5f,-0.5f,-0.5f, 1,0,0), v(0.5f,0.5f,-0.5f, 1,0,0), v(0.5f,0.5f,0.5f, 1,0,0),         // +X
+				v(-0.5f,0.5f,0.5f, 0,1,0), v(0.5f,0.5f,0.5f, 0,1,0), v(0.5f,0.5f,-0.5f, 0,1,0), v(-0.5f,0.5f,-0.5f, 0,1,0),         // +Y
+				v(-0.5f,-0.5f,-0.5f, 0,-1,0), v(0.5f,-0.5f,-0.5f, 0,-1,0), v(0.5f,-0.5f,0.5f, 0,-1,0), v(-0.5f,-0.5f,0.5f, 0,-1,0), // -Y
+			};
+			for (uint32_t face = 0; face < 6; ++face)
+			{
+				const uint32_t b{ face * 4 };
+				mesh.indices.insert(mesh.indices.end(), { b, b + 1, b + 2, b, b + 2, b + 3 });
+			}
+			mesh.subMeshes.push_back(StaticMeshSubMesh{ 0, static_cast<uint32_t>(mesh.indices.size()), 0 });
+			return mesh;
+		}
+
+		[[nodiscard]] StaticMesh CreateStaticMesh(rhi::Device& device, const RenderMeshData& data)
+		{
+			std::vector<SubMesh> subMeshes;
+			subMeshes.reserve(data.subMeshes.size());
+			for (const StaticMeshSubMesh& sm : data.subMeshes)
+			{
+				subMeshes.push_back(SubMesh{ sm.indexCount, sm.firstIndex, 0, sm.materialSlot });
+			}
+			const Span<const std::byte> vertexBytes{
+				reinterpret_cast<const std::byte*>(data.vertices.data()), data.vertices.size() * sizeof(StaticMeshVertex) };
+			const Span<const std::byte> indexBytes{
+				reinterpret_cast<const std::byte*>(data.indices.data()), data.indices.size() * sizeof(uint32_t) };
+			return StaticMesh::Create(device, vertexBytes, static_cast<uint32_t>(sizeof(StaticMeshVertex)),
+				indexBytes, rhi::IndexFormat::Uint32, Span<const SubMesh>{ subMeshes.data(), subMeshes.size() }, u8"StaticMesh");
+		}
+
+		// Saved/Mesh.znasset があればそれを、無ければ cube を、mesh インスタンスとして feature に登録する。
+		void CreateDevMeshContent(rhi::Device& device, MeshFeature& feature)
+		{
+			const Path meshPath{ PathOps::Combine(Paths::EngineDirectory(), u8"Saved/Mesh.znasset") };
+			RenderMeshData data{};
+			if (!ReadMeshAssetFile(meshPath.c_str(), data) || data.vertices.empty())
+			{
+				data = MakeCubeRenderMesh();
+			}
+			StaticMesh mesh{ CreateStaticMesh(device, data) };
+			const rhi::BufferHandle materialBuffer{ CreateMaterialBuffer(device, mesh) };
+			feature.AddMeshInstance(std::move(mesh), materialBuffer, Matrix44f::Identity);
+		}
 	}
 
 	EngineLoop::~EngineLoop() = default;
@@ -80,6 +188,9 @@ namespace zen
 
 		// 描画対象(scene)に feature を登録(features は ViewportContext から分離)。
 		_scene.AddFeature(_meshFeature.get());
+
+		// dev デモ content を生成して feature に登録(合成ルートの責務。feature は資産を読まない)。
+		CreateDevMeshContent(*_device, *_meshFeature);
 
 		// ViewportContext をレジストリ(slot_map)へ登録し、id を採番。scene を紐づける。
 		_mainViewportId = _viewports.emplace();

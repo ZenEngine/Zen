@@ -8,6 +8,8 @@
 #include <ZnRhi/RhiTypes.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Containers/Span.h>
+#include <cstddef>
 #include <memory_resource>
 #include <type_traits>
 #include <utility>
@@ -91,6 +93,24 @@ namespace zen
 		const PassData& AddAsyncComputePass(const char8_t* name, SetupFn&& setup, ExecuteFn&& execute)
 		{
 			return AddPassInternal<PassData>(name, RGPassType::Compute, true, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
+		}
+
+		//------------------------------------------------------------------
+		// フレームメモリ(CPU)
+		//------------------------------------------------------------------
+
+		/**
+		* グラフのモノトニックアロケータから未初期化の T 配列を確保する。寿命は **このグラフ破棄まで**
+		* (= Execute 完了後)。デストラクタは呼ばれないため trivially destructible のみ。
+		* PassData に Span<T> を持たせ、外部オブジェクトの寿命に暗黙依存せず draw list 等を運ぶのに使う。
+		*/
+		template<typename T>
+		[[nodiscard]] Span<T> AllocateFrameArray(size_t count)
+		{
+			static_assert(std::is_trivially_destructible_v<T>, "frame array element must be trivially destructible(モノトニック上で dtor 未呼出)");
+			if (count == 0) { return {}; }
+			T* data{ _allocator.allocate_object<T>(count) };
+			return Span<T>{ data, count };
 		}
 
 		template<typename PassData, typename SetupFn, typename ExecuteFn>
