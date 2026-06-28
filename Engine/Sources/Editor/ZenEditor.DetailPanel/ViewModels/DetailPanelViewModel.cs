@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using CommunityToolkit.Mvvm.ComponentModel;
+using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.Extensibility;
 using ZenEditor.Reflection;
@@ -101,7 +102,14 @@ namespace ZenEditor.DetailPanel.ViewModels
             var targets = new List<(ZnClass, IPropertyTarget)>();
             foreach (object payload in _selection!.Selection)
             {
-                if (payload is PropertyDocument doc)
+                // 直接 PropertyDocument(レガシ/モック)か、Entity の現在アクティブコンポーネント(無ければ Payload)。
+                PropertyDocument? doc = payload switch
+                {
+                    PropertyDocument d => d,
+                    Entity e => e.ActiveComponent?.ToDocument() ?? e.Payload as PropertyDocument,
+                    _ => null,
+                };
+                if (doc != null)
                 {
                     targets.Add((doc.Class, new DocumentTarget(doc.Value)));
                 }

@@ -19,6 +19,15 @@ namespace ZenEditor.Core.Services
 
         /// <summary>アクティブシーンが切り替わったとき。</summary>
         event Action? ActiveSceneChanged;
+
+        /// <summary>シーン内容(エンティティの追加/削除/改名など)が変わったとき。アウトライナーは再取得する。</summary>
+        event Action? SceneContentChanged;
+
+        /// <summary>空のシーンを新規作成してアクティブにする(in-memory。アセット未保存)。</summary>
+        void NewEmptyScene(string name);
+
+        /// <summary>アクティブシーンの内容が変わったことを通知する(エンティティ追加など編集操作の後に呼ぶ)。</summary>
+        void NotifyContentChanged();
     }
 
     public sealed class SceneService : ISceneService
@@ -32,6 +41,17 @@ namespace ZenEditor.Core.Services
         public AssetId<WorldAsset> ActiveSceneId { get; private set; }
 
         public event Action? ActiveSceneChanged;
+
+        public event Action? SceneContentChanged;
+
+        public void NewEmptyScene(string name)
+        {
+            ActiveScene = new WorldAsset { Name = name };
+            ActiveSceneId = default;
+            ActiveSceneChanged?.Invoke();
+        }
+
+        public void NotifyContentChanged() => SceneContentChanged?.Invoke();
 
         public async Task<bool> OpenSceneAsync(AssetId<WorldAsset> scene, CancellationToken cancellationToken = default)
         {

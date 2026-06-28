@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Text;
 
 namespace ZenEditor.Reflection
 {
@@ -45,7 +44,7 @@ namespace ZenEditor.Reflection
 
         public bool HasFlag(PropertyFlags flag) => (Flags & flag) != 0;
 
-        /// <summary>表示名(無ければ Name を人間可読化)。</summary>
+        /// <summary>表示名(無ければ Name を整形)。</summary>
         public string EffectiveDisplayName => DisplayName ?? Humanize(Name);
 
         public string? GetMeta(string key) => Meta.TryGetValue(key, out string? v) ? v : null;
@@ -57,7 +56,12 @@ namespace ZenEditor.Reflection
                    double.TryParse(s, System.Globalization.CultureInfo.InvariantCulture, out value);
         }
 
-        /// <summary>"bUseGravity" → "Use Gravity"、"RelativeLocation" → "Relative Location" 程度の簡易整形。</summary>
+        /// <summary>
+        /// reflection の実フィールド名を表示名へ整形する。生の <see cref="Name"/> は変えず表示時にだけ使う。
+        /// やることは「先頭の '_'(エンジンの private メンバ規約 "_foo")を除去して先頭を大文字化し UpperCamel にする」だけ。
+        /// 途中の '_' やスペース分割・bool の "b" 除去はしない。例: <c>_location</c> → "Location"、<c>_x</c> → "X"、
+        /// <c>_fieldOfView</c> → "FieldOfView"、<c>RelativeLocation</c> → "RelativeLocation"(変化なし)。
+        /// </summary>
         public static string Humanize(string name)
         {
             if (string.IsNullOrEmpty(name))
@@ -65,24 +69,20 @@ namespace ZenEditor.Reflection
                 return name;
             }
 
+            // 先頭の '_' を落とす。
             int start = 0;
-            // UE 流: bool の "b" 接頭は落とす(bFoo → Foo)。
-            if (name.Length >= 2 && name[0] == 'b' && char.IsUpper(name[1]))
+            while (start < name.Length && name[start] == '_')
             {
-                start = 1;
+                start++;
             }
 
-            var sb = new StringBuilder(name.Length + 4);
-            for (int i = start; i < name.Length; i++)
+            if (start >= name.Length)
             {
-                char c = name[i];
-                if (i > start && char.IsUpper(c) && !char.IsUpper(name[i - 1]))
-                {
-                    sb.Append(' ');
-                }
-                sb.Append(c);
+                return name; // 装飾だけだった(例: "_")。元の名前を返す。
             }
-            return sb.ToString();
+
+            // 先頭を大文字化(camel → UpperCamel)。残りはそのまま。
+            return char.ToUpperInvariant(name[start]) + name[(start + 1)..];
         }
     }
 }

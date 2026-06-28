@@ -22,6 +22,7 @@ namespace ZenEditor.Core
         public const string PluginsFolder = "Plugins";
         public const string SavedFolder = "Saved";
         public const string ConfigFolder = "Config";
+        public const string IntermediateFolder = "Intermediate";
 
         /// <summary>コンテンツの仮想ルート(固定)。</summary>
         public const string ContentVirtualRoot = "/Game";
@@ -74,6 +75,14 @@ namespace ZenEditor.Core
 
         /// <summary>プロジェクト設定の置き場(Project/Config。未ロードは Engine/Config)。</summary>
         public static string ConfigDir => PathHelper.Combine(WritableBase, ConfigFolder);
+
+        /// <summary>ビルド生成物の置き場(Project/Intermediate。未ロードは Engine/Intermediate)。
+        /// 再生成可能な中間生成物(リフレクションスキーマ等)。Saved(揮発実行物)とは区別する。</summary>
+        public static string IntermediateDir => PathHelper.Combine(WritableBase, IntermediateFolder);
+
+        /// <summary>リフレクションスキーマ(C++ SchemaDump 出力)のパス。Intermediate/Reflection/schema.json。</summary>
+        public static string ReflectionSchemaFile =>
+            PathHelper.Combine(PathHelper.Combine(IntermediateDir, "Reflection"), "schema.json");
 
         /// <summary>プラグイン探索ルート: エンジン同梱 → プロジェクト固有(あれば)の順。</summary>
         public static IEnumerable<string> PluginSearchDirs

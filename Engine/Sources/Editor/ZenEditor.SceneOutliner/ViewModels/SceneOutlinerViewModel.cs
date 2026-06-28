@@ -269,6 +269,19 @@ namespace ZenEditor.SceneOutliner.ViewModels
             }
         }
 
+        /// <summary>選択中のエンティティをシーンから削除する(右クリック「Delete」と Delete キーの共通実体)。</summary>
+        public void DeleteSelected()
+        {
+            List<Entity> entities = SelectedItems
+                .OfType<EntityTreeItemViewModel>()
+                .Select(item => item.Entity)
+                .ToList();
+            if (entities.Count > 0)
+            {
+                _dataSource.DeleteEntities(entities);
+            }
+        }
+
         // ===== ドラッグ&ドロップ（親子変更）。検証もコミットも Model 層経由。 =====
 
         /// <summary>dragged を target の位置(position)へ落としてよいか。UI 規則 + Model 検証。</summary>
@@ -398,7 +411,8 @@ namespace ZenEditor.SceneOutliner.ViewModels
             // モデル層へ選択を publish(source=this。自分が起こした変更は購読側で無視される)。
             if (!_applyingModelSelection)
             {
-                _selection?.SetSelection(items.Where(e => e.Payload != null).Select(e => e.Payload!), source: this);
+                // エンティティそのものを publish(コンポーネント階層パネル/Details がこれに反応する)。
+                _selection?.SetSelection(items, source: this);
             }
         }
 
@@ -422,7 +436,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
                 rowSelection.Clear();
                 foreach ((AbstractSceneOutlinerTreeItem node, IndexPath path) in EnumerateWithPath(_rootItems, default, true))
                 {
-                    if (node is EntityTreeItemViewModel e && e.Entity.Payload is { } payload && payloads.Contains(payload))
+                    if (node is EntityTreeItemViewModel e && payloads.Contains(e.Entity))
                     {
                         rowSelection.Select(path);
                     }

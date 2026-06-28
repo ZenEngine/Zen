@@ -31,6 +31,10 @@ namespace ZenEditor.DetailPanel
             // LinearColor は円形 ColorPicker(短縮名と FullName 両方で対応)。
             RegisterStruct("LinearColor", LinearColorEditor);
             RegisterStruct("ZenEditor.Mathematics.LinearColor", LinearColorEditor);
+            // C++ reflection スキーマ由来の数学型(フィールドは _x/_y/_z[/_w])。Vector3Editor は
+            // 子フィールド数に依存しないので Quaternion(4 成分)にも流用できる(横並びスピナー)。
+            RegisterStruct("Vector3f", Vector3Editor);
+            RegisterStruct("Quaternion", Vector3Editor);
         }
 
         /// <summary>struct id に専用エディタを登録する(プラグインからも拡張可能)。</summary>
@@ -212,13 +216,15 @@ namespace ZenEditor.DetailPanel
             var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
             foreach (PropertyHandle child in h.Children())
             {
+                // 軸ラベルは表示名(C++ reflection の "_x" は "X" に整形)。AxisBrush も整形後で判定する。
+                string axis = child.Desc.EffectiveDisplayName;
                 var field = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
                 field.Children.Add(new TextBlock
                 {
-                    Text = child.Desc.Name,
+                    Text = axis,
                     Width = 12,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Foreground = AxisBrush(child.Desc.Name),
+                    Foreground = AxisBrush(axis),
                 });
                 // 狭いので複数値は「—」表記。
                 field.Children.Add(MakeNumber(child, isInt: false, width: 56, multiPlaceholder: "—"));
@@ -256,7 +262,7 @@ namespace ZenEditor.DetailPanel
                 var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
                 row.Children.Add(new TextBlock
                 {
-                    Text = child.Desc.Name,
+                    Text = child.Desc.EffectiveDisplayName,
                     Width = 14,
                     VerticalAlignment = VerticalAlignment.Center,
                 });

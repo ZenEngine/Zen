@@ -30,6 +30,9 @@ namespace ZenEditor.Controls
         private IntPtr _embeddedWindow;
         private Process? _process;
         private DispatcherTimer? _pollTimer;
+        // AttachThreadInput で連結したスレッド対(0=未連結)。解除時に同じ対で detach する。
+        private uint _attachedUiThread;
+        private uint _attachedRuntimeThread;
 
         protected override IPlatformHandle CreateNativeControlCore(IPlatformHandle parent)
         {
@@ -94,6 +97,7 @@ namespace ZenEditor.Controls
                     _process.EnableRaisingEvents = true;
                     _process.Exited += (_, _) => Dispatcher.UIThread.Post(() =>
                     {
+                        DetachInput();
                         _embeddedWindow = IntPtr.Zero;
                         Exited?.Invoke();
                     });
@@ -151,6 +155,7 @@ namespace ZenEditor.Controls
             SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOSIZE | SWP_NOMOVE);
             ResizeEmbedded();
+            AttachInput(hwnd);
             Dispatcher.UIThread.Post(() => StateChanged?.Invoke());
         }
 
@@ -164,6 +169,36 @@ namespace ZenEditor.Controls
             if (GetClientRect(_container, out RECT rc))
             {
                 MoveWindow(_embeddedWindow, 0, 0, rc.Right - rc.Left, rc.Bottom - rc.Top, true);
+            }
+        }
+
+        // 埋め込んだ別プロセス窓へキーボードフォーカス/修飾キー状態(Alt/Ctrl/Shift)が届くよう、
+        // エディタ UI スレッドとランタイム窓のスレッドの入力キューを連結する。これをしないと
+        // クロスプロセスの子窓はフォーカスを得られず、Alt+ドラッグのカメラ操作が効かない。
+        [SupportedOSPlatform("windows")]
+        private void AttachInput(IntPtr hwnd)
+        {
+            DetachInput(); // 取り直し前に前回分を解除。
+
+            uint runtimeThread = GetWindowThreadProcessId(hwnd, out _);
+            uint uiThread = GetCurrentThreadId();
+            if (runtimeThread != 0 && runtimeThread != uiThread)
+            {
+                AttachThreadInput(uiThread, runtimeThread, true);
+                _attachedUiThread = uiThread;
+                _attachedRuntimeThread = runtimeThread;
+            }
+            SetFocus(hwnd); // 連結後ならクロススレッドでもフォーカスを移せる。
+        }
+
+        [SupportedOSPlatform("windows")]
+        private void DetachInput()
+        {
+            if (_attachedRuntimeThread != 0)
+            {
+                AttachThreadInput(_attachedUiThread, _attachedRuntimeThread, false);
+                _attachedUiThread = 0;
+                _attachedRuntimeThread = 0;
             }
         }
 
@@ -186,6 +221,10 @@ namespace ZenEditor.Controls
         {
             _pollTimer?.Stop();
             _pollTimer = null;
+            if (OperatingSystem.IsWindows())
+            {
+                DetachInput();
+            }
             _embeddedWindow = IntPtr.Zero;
 
             if (_process != null)
@@ -217,7 +256,7 @@ namespace ZenEditor.Controls
                 return;
             }
 
-            _wndProc = DefWindowProcW; // GC で回収されないよう保持
+            _wndProc = ContainerWndProc; // GC で回収されないよう保持
             var wc = new WNDCLASSEXW
             {
                 cbSize = (uint)Marshal.SizeOf<WNDCLASSEXW>(),
@@ -236,6 +275,26 @@ namespace ZenEditor.Controls
                 0, ContainerClassName, null,
                 WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
                 0, 0, 0, 0, parent, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        }
+
+        // コンテナの WndProc。WM_SIZE で唯一の子(埋め込み窓)を実クライアント領域へ追従させる。
+        // Avalonia の ArrangeOverride 経由ではコンテナの実リサイズが遅延し、最大化のような一段
+        // ジャンプで埋め込み窓が旧サイズに取り残されるため、コンテナのサイズ変化を直接の駆動源にする。
+        [SupportedOSPlatform("windows")]
+        private static IntPtr ContainerWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
+        {
+            if (msg == WM_SIZE)
+            {
+                IntPtr child = GetWindow(hWnd, GW_CHILD);
+                if (child != IntPtr.Zero)
+                {
+                    long packed = lParam.ToInt64();
+                    int width = (int)(packed & 0xFFFF);
+                    int height = (int)((packed >> 16) & 0xFFFF);
+                    MoveWindow(child, 0, 0, width, height, true);
+                }
+            }
+            return DefWindowProcW(hWnd, msg, wParam, lParam);
         }
 
         private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -267,6 +326,8 @@ namespace ZenEditor.Controls
         private static extern IntPtr CreateSolidBrush(uint color);
 
         // ===== Win32 =====
+        private const uint WM_SIZE = 0x0005;
+        private const uint GW_CHILD = 5;
         private const int GWL_STYLE = -16;
         private const long WS_CHILD = 0x40000000L;
         private const long WS_VISIBLE = 0x10000000L;
@@ -314,5 +375,20 @@ namespace ZenEditor.Controls
 
         [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
         private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetFocus(IntPtr hWnd);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId();
     }
 }

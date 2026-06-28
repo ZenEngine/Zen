@@ -32,6 +32,9 @@ namespace ZenEditor.Core.Services
         /// 検証は呼び出し前に <see cref="CanReparent"/> で済んでいる前提。
         /// </summary>
         void Reparent(Entity entity, Entity? newParent, int index);
+
+        /// <summary>entities をシーンから削除し、Model/ランタイム側を更新する(子も一緒に消える)。</summary>
+        void DeleteEntities(IReadOnlyList<Entity> entities);
     }
 
     /// <summary>データ供給元が未接続のときの既定実装。レベル無し・DnD 不可。</summary>
@@ -46,6 +49,8 @@ namespace ZenEditor.Core.Services
         public bool CanReparent(Entity entity, Entity? newParent) => false;
 
         public void Reparent(Entity entity, Entity? newParent, int index) { }
+
+        public void DeleteEntities(IReadOnlyList<Entity> entities) { }
     }
 
     /// <summary>
@@ -61,6 +66,7 @@ namespace ZenEditor.Core.Services
         {
             _scene = scene;
             _scene.ActiveSceneChanged += () => Changed?.Invoke();
+            _scene.SceneContentChanged += () => Changed?.Invoke();
         }
 
         public event Action? Changed;
@@ -74,5 +80,17 @@ namespace ZenEditor.Core.Services
 
         public void Reparent(Entity entity, Entity? newParent, int index) =>
             _scene.ActiveScene?.MoveEntity(entity, newParent, index);
+
+        public void DeleteEntities(IReadOnlyList<Entity> entities)
+        {
+            if (_scene.ActiveScene is { } world)
+            {
+                foreach (Entity entity in entities)
+                {
+                    world.RemoveEntity(entity);
+                }
+                _scene.NotifyContentChanged();
+            }
+        }
     }
 }
