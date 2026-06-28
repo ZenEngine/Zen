@@ -5,6 +5,7 @@
 #include <ZnEngine/ViewportContext.h>   // ViewportContextRegistry = dod::slot_map<ViewportContext>(完全型が要る)
 #include <ZnEngine/ViewportId.h>
 #include <ZnEngine/RenderScene.h>
+#include <ZnEngine/Entity/EntityWorld.h>
 #include <memory>
 #include <cstdint>
 
@@ -13,6 +14,8 @@ namespace zen
 	class ShaderLibrary;
 	class MeshFeature;
 	class IViewportClient;
+	class AssetManager;
+	class MaterialSystem;
 
 	class EngineLoop final
 	{
@@ -39,10 +42,13 @@ namespace zen
 		std::unique_ptr<rhi::Device> _device{};
 		std::unique_ptr<ShaderLibrary> _shaderLibrary{};
 		std::unique_ptr<MeshFeature> _meshFeature{};
+		std::unique_ptr<AssetManager> _assetManager{};      // アセットの所有/解決(EngineLoop が所有・参照を渡す)
+		std::unique_ptr<MaterialSystem> _materialSystem{};  // 共有 GpuMaterial バッファの所有者
 		std::unique_ptr<IViewportClient> _viewportClient{}; // 具象はアプリが注入(EngineLoop は基底のみ依存)
 		ViewportClientList _clientList{};                   // 入力 fan-out + Update 駆動
 		ViewportContextRegistry _viewports{};               // ViewportContext のレジストリ(注入=本クラス所有)
 		RenderScene _scene{};                               // 描画対象(features)。ViewportContext から分離
+		EntityWorld _world{};                               // シーン(配置 Entity)。当面データのみ(描画配線は次段)
 		ViewportId _mainViewportId{};
 		PlatformInstant _lastTickTime{ PlatformInstant::Now() };
 	};

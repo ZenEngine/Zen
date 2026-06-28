@@ -26,6 +26,13 @@ namespace Zen
             conf.AddPublicDependency<RenderCoreProject>(target);
             // ViewportClientList が IWindowEventListener(AppCore)を公開ヘッダで継承する。
             conf.AddPublicDependency<AppCoreProject>(target);
+            // StaticMeshAsset が StaticMeshRenderResource(Renderer)を所有=公開ヘッダに出る。
+            conf.AddPublicDependency<RendererProject>(target);
+            // StaticMeshAsset::Load が RenderMeshData/ReadMeshAssetFile(MeshCook)・AssetFileHeader(Asset)を .cpp で使う。
+            conf.AddPrivateDependency<MeshCookProject>(target);
+            // TextureAsset::Load が cooked テクスチャ(TextureCook)を .cpp で読む。
+            conf.AddPrivateDependency<TextureCookProject>(target);
+            conf.AddPrivateDependency<AssetProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);
         }
     }

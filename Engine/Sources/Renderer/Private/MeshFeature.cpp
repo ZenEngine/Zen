@@ -43,17 +43,13 @@ namespace zen
 
 	MeshFeature::~MeshFeature()
 	{
+		// geometry(asset 所有)も material(MaterialSystem 所有)も feature は持たない。pipeline のみ破棄。
 		if (_pipeline.IsValid()) { _device.DestroyPipeline(_pipeline); }
-		for (MeshInstance& instance : _instances)
-		{
-			if (instance.materialBuffer.IsValid()) { _device.DestroyBuffer(instance.materialBuffer); }
-			instance.mesh.Destroy(_device);
-		}
 	}
 
-	void MeshFeature::AddMeshInstance(StaticMesh&& mesh, rhi::BufferHandle materialBuffer, const Matrix44f& transform)
+	void MeshFeature::AddMeshInstance(const StaticMeshRenderResource& mesh, std::vector<uint32_t> slotMaterialIds, const Matrix44f& transform)
 	{
-		_instances.push_back(MeshInstance{ std::move(mesh), materialBuffer, transform });
+		_instances.push_back(MeshInstance{ &mesh, std::move(slotMaterialIds), transform });
 	}
 
 	void MeshFeature::CollectDrawPackets(RenderView& view)
@@ -63,25 +59,27 @@ namespace zen
 
 		for (const MeshInstance& instance : _instances)
 		{
+			const StaticMeshRenderResource& mesh{ *instance.mesh };
 			MeshForwardPushConstants push{};
 			std::memcpy(push.model, &instance.transform, sizeof(push.model));
-			push.vertexBufferIndex = _device.GetSrvIndex(instance.mesh.VertexBuffer());
+			push.vertexBufferIndex = _device.GetSrvIndex(mesh.VertexBuffer());
 			push.vertexOffsetBytes = 0;
-			push.materialBufferIndex = _device.GetSrvIndex(instance.materialBuffer);
+			push.materialBufferIndex = _materialBufferSrv; // 共有マテリアルバッファ(materialId で引く)
 
-			const rhi::GpuVA indexBufferVA{ _device.GetGpuAddress(instance.mesh.IndexBuffer()) };
-			for (const SubMesh& subMesh : instance.mesh.SubMeshes())
+			const rhi::GpuVA indexBufferVA{ _device.GetGpuAddress(mesh.IndexBuffer()) };
+			for (const SubMesh& subMesh : mesh.SubMeshes())
 			{
 				DrawPacket packet{ DrawPacket::CreateDrawIndexed(
 					StringId{ u8"MeshForward" }, _pipeline,
-					indexBufferVA, instance.mesh.IndexSizeInBytes(), instance.mesh.GetIndexFormat(),
+					indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
 					subMesh.indexCount, subMesh.materialSlot /*sortKey=materialSlot*/) };
 				packet.state.frameConstants = frameConstants;
 				packet.arguments.firstIndex = subMesh.firstIndex;
 				packet.arguments.vertexOffset = subMesh.baseVertex;
 
-				// materialSlot を materialId としてレコードを bindless 引きする(per-draw の push 定数)。
-				push.materialId = subMesh.materialSlot;
+				// slot→material 結線: materialSlot から共有バッファ内の materialId を引く(per-draw の push 定数)。
+				push.materialId = (subMesh.materialSlot < instance.slotMaterialIds.size())
+					? instance.slotMaterialIds[subMesh.materialSlot] : 0u;
 				packet.SetPushConstants(push);
 
 				view.AddDrawPacket(packet);

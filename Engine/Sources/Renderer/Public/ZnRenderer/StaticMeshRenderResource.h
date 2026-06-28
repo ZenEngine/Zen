@@ -8,6 +8,8 @@
 
 namespace zen
 {
+	struct RenderMeshData; // ZnMeshCook/RenderMesh.h(cooked CPU payload)
+
 	/** サブメッシュ(マテリアルスロット単位の描画範囲)。 */
 	struct SubMesh final
 	{
@@ -18,27 +20,30 @@ namespace zen
 	};
 
 	/**
-	* 実行時の静的メッシュ(GPU 頂点/インデックスバッファ + サブメッシュ範囲)。
-	* 頂点は bindless vertex-pulling 用に ShaderResource、インデックスは Index バッファ。
-	* Phase2 でメッシュアセット(Archive/.znas)からこれを生成し MeshFeature が描画する土台。
-	* 現状は型と GPU 生成/破棄のみ(まだ描画には未配線)。
+	* メッシュの per-asset render resource(GPU 頂点/インデックスバッファ + サブメッシュ範囲)。
+	* `StaticMeshAsset` が所有する「Resource 層」。頂点は bindless vertex-pulling 用に ShaderResource。
+	* これ自体は識別子を持たず直列化もされない(直列化形は RenderMeshData / .znasset)。
 	*/
-	class StaticMesh final
+	class StaticMeshRenderResource final
 	{
 	public:
-		StaticMesh() = default;
-		StaticMesh(StaticMesh&&) noexcept = default;
-		StaticMesh& operator=(StaticMesh&&) noexcept = default;
-		StaticMesh(const StaticMesh&) = delete;
-		StaticMesh& operator=(const StaticMesh&) = delete;
+		StaticMeshRenderResource() = default;
+		StaticMeshRenderResource(StaticMeshRenderResource&&) noexcept = default;
+		StaticMeshRenderResource& operator=(StaticMeshRenderResource&&) noexcept = default;
+		StaticMeshRenderResource(const StaticMeshRenderResource&) = delete;
+		StaticMeshRenderResource& operator=(const StaticMeshRenderResource&) = delete;
 
 		/** CPU データ(インターリーブ頂点 + インデックス)から GPU バッファを生成する(Upload メモリ)。 */
-		static StaticMesh Create(
+		static StaticMeshRenderResource Create(
 			rhi::Device& device,
 			Span<const std::byte> vertexData, uint32_t vertexStride,
 			Span<const std::byte> indexData, rhi::IndexFormat indexFormat,
 			Span<const SubMesh> subMeshes,
 			const char8_t* debugName = u8"StaticMesh");
+
+		/** cooked payload(RenderMeshData)から生成する(StaticMeshVertex=32B, uint32 index)。 */
+		static StaticMeshRenderResource Create(
+			rhi::Device& device, const RenderMeshData& data, const char8_t* debugName = u8"StaticMesh");
 
 		void Destroy(rhi::Device& device);
 

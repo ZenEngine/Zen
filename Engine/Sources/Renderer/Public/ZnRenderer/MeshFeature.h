@@ -1,6 +1,6 @@
 #pragma once
 #include <ZnRenderCore/IRenderFeature.h>
-#include <ZnRenderer/StaticMesh.h>
+#include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Math/Matrix44.h>
@@ -12,9 +12,10 @@ namespace zen
 	class ShaderLibrary;
 
 	/**
-	* メッシュ描画の FeatureProcessor(O3DE RPI 流)。シーン content(StaticMesh + 材質バッファ + transform)を
-	* mesh インスタンスとして所有し、view ごとに DrawPacket を提出する。描画技術(pipeline)のみ自前で持つ。
-	* content のロード/生成は合成ルートが行い `AddMeshInstance` で登録する(feature 自身は資産を読まない)。
+	* メッシュ描画の FeatureProcessor(O3DE RPI 流)。view ごとに DrawPacket を提出する。描画技術(pipeline)のみ自前。
+	* インスタンスは **render resource を参照**(geometry は所有しない)。資産(`StaticMeshAsset`)とその寿命は
+	* 上位(合成ルート/将来の AssetManager)が持ち、合成ルートが `asset->RenderResource()` を `AddMeshInstance` に渡す。
+	* renderer は Asset(Engine 層)を知らず Resource(RenderCore/Renderer 層)だけ扱う(循環回避 + 規約「app=Asset, renderer=Resource」)。
 	*/
 	class MeshFeature final : public IRenderFeature
 	{
@@ -23,23 +24,28 @@ namespace zen
 		~MeshFeature() override;
 
 		/**
-		* mesh インスタンスを登録する。GPU リソース(mesh / 材質バッファ)の所有はこの feature が引き取り、
-		* デストラクタで破棄する(device より前)。materialBuffer は bindless GpuMaterial レコード配列。
+		* mesh インスタンスを登録する。`mesh`(render resource)は**非所有参照**(呼び側が寿命を保証)。
+		* `slotMaterialIds[materialSlot]` = 共有バッファ内の materialId(slot→material の結線)。
+		* マテリアルは共有バッファ(`SetMaterialBuffer`)を materialId で bindless 引きする(feature は非所有)。
 		*/
-		void AddMeshInstance(StaticMesh&& mesh, rhi::BufferHandle materialBuffer, const Matrix44f& transform);
+		void AddMeshInstance(const StaticMeshRenderResource& mesh, std::vector<uint32_t> slotMaterialIds, const Matrix44f& transform);
+
+		/** 共有 GpuMaterial バッファの bindless SRV index(MaterialSystem が所有・合成ルートが設定)。 */
+		void SetMaterialBuffer(uint32_t srvIndex) { _materialBufferSrv = srvIndex; }
 
 		void CollectDrawPackets(RenderView& view) override;
 
 	private:
 		struct MeshInstance final
 		{
-			StaticMesh mesh{};
-			rhi::BufferHandle materialBuffer{}; // materialSlot で ID 引きする GpuMaterial 配列
+			const StaticMeshRenderResource* mesh{ nullptr };  // 非所有(asset が所有)
+			std::vector<uint32_t> slotMaterialIds{};          // materialSlot → 共有バッファの materialId
 			Matrix44f transform{ Matrix44f::Identity };
 		};
 
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
+		uint32_t _materialBufferSrv{ rhi::InvalidBindlessIndex }; // 共有マテリアルバッファ(MaterialSystem 所有)
 		std::vector<MeshInstance> _instances{};
 	};
 }

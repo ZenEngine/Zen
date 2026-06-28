@@ -1,17 +1,19 @@
-#include <ZnRenderer/StaticMesh.h>
+#include <ZnRenderer/StaticMeshRenderResource.h>
+#include <ZnMeshCook/RenderMesh.h>
 #include <ZnRhi/Rhi.h>
 #include <cstring>
+#include <vector>
 
 namespace zen
 {
-	StaticMesh StaticMesh::Create(
+	StaticMeshRenderResource StaticMeshRenderResource::Create(
 		rhi::Device& device,
 		Span<const std::byte> vertexData, uint32_t vertexStride,
 		Span<const std::byte> indexData, rhi::IndexFormat indexFormat,
 		Span<const SubMesh> subMeshes,
 		const char8_t* debugName)
 	{
-		StaticMesh mesh{};
+		StaticMeshRenderResource mesh{};
 		mesh._vertexStride = vertexStride;
 		mesh._indexFormat = indexFormat;
 		mesh._indexSizeInBytes = static_cast<uint32_t>(indexData.size());
@@ -42,7 +44,25 @@ namespace zen
 		return mesh;
 	}
 
-	void StaticMesh::Destroy(rhi::Device& device)
+	StaticMeshRenderResource StaticMeshRenderResource::Create(
+		rhi::Device& device, const RenderMeshData& data, const char8_t* debugName)
+	{
+		// cooked payload(RenderMeshData)→ GPU リソース。submesh は StaticMeshSubMesh→SubMesh へ変換。
+		std::vector<SubMesh> subMeshes;
+		subMeshes.reserve(data.subMeshes.size());
+		for (const StaticMeshSubMesh& sm : data.subMeshes)
+		{
+			subMeshes.push_back(SubMesh{ sm.indexCount, sm.firstIndex, 0, sm.materialSlot });
+		}
+		const Span<const std::byte> vertexBytes{
+			reinterpret_cast<const std::byte*>(data.vertices.data()), data.vertices.size() * sizeof(StaticMeshVertex) };
+		const Span<const std::byte> indexBytes{
+			reinterpret_cast<const std::byte*>(data.indices.data()), data.indices.size() * sizeof(uint32_t) };
+		return Create(device, vertexBytes, static_cast<uint32_t>(sizeof(StaticMeshVertex)),
+			indexBytes, rhi::IndexFormat::Uint32, Span<const SubMesh>{ subMeshes.data(), subMeshes.size() }, debugName);
+	}
+
+	void StaticMeshRenderResource::Destroy(rhi::Device& device)
 	{
 		if (_indexBuffer.IsValid())
 		{

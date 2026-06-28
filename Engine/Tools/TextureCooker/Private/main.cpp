@@ -1,314 +1,142 @@
-#include <charconv>
+// texcook: エディタの Texture2DAsset(.znasset)を読み、BC7 圧縮して runtime 用 cooked .znasset を書き出す。
+// 入力 payload(C# tagged)は読まず、bulk[0](RGBA8 ピクセル)+ guid だけ C++ AssetFile で読む。
+// W/H/Format は CLI で受け取る(C#→C++ の橋渡し)。
+#include <ZnCore/Memory/Memory.h>
+#include <ZnTextureCook/CookedTexture.h>
+#include <ZnAsset/AssetFile.h>
+
+#define CXXOPTS_NO_EXCEPTIONS
+#define CXXOPTS_NO_RTTI
+#ifdef _MSC_VER
+#pragma warning(push, 0)
+#endif
+#include <cxxopts/cxxopts.hpp>
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+
+#include <bc7enc.h>
+
+#include <cstddef>
 #include <cstdint>
-#include <filesystem>
-#include <iostream>
+#include <cstdio>
 #include <optional>
 #include <string>
-#include <string_view>
+#include <vector>
+
+ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()
 
 namespace
 {
-	struct Request
+	[[nodiscard]] const char8_t* AsU8(const std::string& s)
 	{
-		int id{ 0 };
-		std::string command;
-		std::string texturePath;
-		std::string outputPath;
-	};
-
-	[[nodiscard]] bool IsWhitespace(const char c)
-	{
-		return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+		return reinterpret_cast<const char8_t*>(s.c_str());
 	}
 
-	[[nodiscard]] std::optional<size_t> FindValueStart(const std::string& line, const std::string_view field)
+	// RGBA8 → BC7(4x4 ブロックごと)。端は最近傍クランプ。出力は ceil(w/4)*ceil(h/4)*16B。
+	[[nodiscard]] std::vector<std::byte> EncodeBc7(const uint8_t* rgba, uint32_t width, uint32_t height)
 	{
-		const std::string needle{ "\"" + std::string{ field } + "\"" };
-		const size_t keyPos{ line.find(needle) };
-		if (keyPos == std::string::npos)
-		{
-			return std::nullopt;
-		}
+		bc7enc_compress_block_init();
+		bc7enc_compress_block_params params{};
+		bc7enc_compress_block_params_init(&params);
 
-		size_t pos{ line.find(':', keyPos + needle.size()) };
-		if (pos == std::string::npos)
-		{
-			return std::nullopt;
-		}
+		const uint32_t blocksX{ (width + 3u) / 4u };
+		const uint32_t blocksY{ (height + 3u) / 4u };
+		std::vector<std::byte> blocks(static_cast<size_t>(blocksX) * blocksY * 16u);
 
-		++pos;
-		while (pos < line.size() && IsWhitespace(line[pos]))
+		for (uint32_t by{ 0 }; by < blocksY; ++by)
 		{
-			++pos;
-		}
-		return pos;
-	}
-
-	[[nodiscard]] std::optional<std::string> FindStringField(const std::string& line, const std::string_view field)
-	{
-		const std::optional<size_t> start{ FindValueStart(line, field) };
-		if (!start.has_value() || *start >= line.size() || line[*start] != '"')
-		{
-			return std::nullopt;
-		}
-
-		std::string value;
-		bool escaping{ false };
-		for (size_t pos{ *start + 1 }; pos < line.size(); ++pos)
-		{
-			const char c{ line[pos] };
-			if (escaping)
+			for (uint32_t bx{ 0 }; bx < blocksX; ++bx)
 			{
-				switch (c)
+				color_rgba block[16];
+				for (uint32_t py{ 0 }; py < 4u; ++py)
 				{
-				case '"': value.push_back('"'); break;
-				case '\\': value.push_back('\\'); break;
-				case '/': value.push_back('/'); break;
-				case 'b': value.push_back('\b'); break;
-				case 'f': value.push_back('\f'); break;
-				case 'n': value.push_back('\n'); break;
-				case 'r': value.push_back('\r'); break;
-				case 't': value.push_back('\t'); break;
-				default: value.push_back(c); break;
+					for (uint32_t px{ 0 }; px < 4u; ++px)
+					{
+						const uint32_t sx{ (bx * 4u + px < width) ? (bx * 4u + px) : (width - 1u) };
+						const uint32_t sy{ (by * 4u + py < height) ? (by * 4u + py) : (height - 1u) };
+						const uint8_t* p{ rgba + (static_cast<size_t>(sy) * width + sx) * 4u };
+						color_rgba& c{ block[py * 4u + px] };
+						c.m_c[0] = p[0]; c.m_c[1] = p[1]; c.m_c[2] = p[2]; c.m_c[3] = p[3];
+					}
 				}
-				escaping = false;
-				continue;
-			}
-
-			if (c == '\\')
-			{
-				escaping = true;
-				continue;
-			}
-			if (c == '"')
-			{
-				return value;
-			}
-			value.push_back(c);
-		}
-
-		return std::nullopt;
-	}
-
-	[[nodiscard]] std::optional<int> FindIntField(const std::string& line, const std::string_view field)
-	{
-		const std::optional<size_t> start{ FindValueStart(line, field) };
-		if (!start.has_value() || *start >= line.size())
-		{
-			return std::nullopt;
-		}
-
-		int value{ 0 };
-		const char* begin{ line.data() + *start };
-		const char* end{ line.data() + line.size() };
-		const std::from_chars_result result{ std::from_chars(begin, end, value) };
-		if (result.ec != std::errc{})
-		{
-			return std::nullopt;
-		}
-		return value;
-	}
-
-	[[nodiscard]] std::string EscapeJsonString(const std::string_view value)
-	{
-		std::string escaped;
-		escaped.reserve(value.size() + 8);
-		for (const char c : value)
-		{
-			switch (c)
-			{
-			case '"': escaped += "\\\""; break;
-			case '\\': escaped += "\\\\"; break;
-			case '\b': escaped += "\\b"; break;
-			case '\f': escaped += "\\f"; break;
-			case '\n': escaped += "\\n"; break;
-			case '\r': escaped += "\\r"; break;
-			case '\t': escaped += "\\t"; break;
-			default:
-				if (static_cast<unsigned char>(c) < 0x20)
-				{
-					escaped += ' ';
-				}
-				else
-				{
-					escaped.push_back(c);
-				}
-				break;
+				bc7enc_compress_block(&blocks[(static_cast<size_t>(by) * blocksX + bx) * 16u], block, &params);
 			}
 		}
-		return escaped;
-	}
-
-	[[nodiscard]] bool ParseRequest(const std::string& line, Request& request)
-	{
-		request = {};
-		if (const std::optional<int> id{ FindIntField(line, "id") })
-		{
-			request.id = *id;
-		}
-		if (const std::optional<std::string> command{ FindStringField(line, "command") })
-		{
-			request.command = *command;
-		}
-		if (const std::optional<std::string> texturePath{ FindStringField(line, "texturePath") })
-		{
-			request.texturePath = *texturePath;
-		}
-		else if (const std::optional<std::string> asset{ FindStringField(line, "asset") })
-		{
-			request.texturePath = *asset;
-		}
-		else if (const std::optional<std::string> path{ FindStringField(line, "path") })
-		{
-			request.texturePath = *path;
-		}
-		if (const std::optional<std::string> outputPath{ FindStringField(line, "outputPath") })
-		{
-			request.outputPath = *outputPath;
-		}
-		return !request.command.empty();
-	}
-
-	void WriteError(const int id, const std::string_view message)
-	{
-		std::cout
-			<< "{\"id\":" << id
-			<< ",\"success\":false,\"errors\":[\"" << EscapeJsonString(message) << "\"]}\n";
-		std::cout.flush();
-	}
-
-	void WriteCookAccepted(const Request& request)
-	{
-		std::cout
-			<< "{\"id\":" << request.id
-			<< ",\"success\":true"
-			<< ",\"runtimeResourceType\":\"Runtime.Texture2D\""
-			<< ",\"stub\":true"
-			<< ",\"texturePath\":\"" << EscapeJsonString(request.texturePath) << "\""
-			<< ",\"outputPath\":\"" << EscapeJsonString(request.outputPath) << "\""
-			<< ",\"message\":\"texture cook request accepted\""
-			<< "}\n";
-		std::cout.flush();
-	}
-
-	void HandleCook(const Request& request)
-	{
-		if (request.texturePath.empty())
-		{
-			WriteError(request.id, "cook requires texturePath.");
-			return;
-		}
-
-		std::error_code error;
-		const bool exists{ std::filesystem::exists(request.texturePath, error) };
-		if (error)
-		{
-			WriteError(request.id, "failed to query texturePath.");
-			return;
-		}
-		if (!exists)
-		{
-			WriteError(request.id, "texturePath does not exist.");
-			return;
-		}
-
-		WriteCookAccepted(request);
-	}
-
-	int RunWorker()
-	{
-		std::string line;
-		while (std::getline(std::cin, line))
-		{
-			if (line.empty())
-			{
-				continue;
-			}
-
-			Request request;
-			if (!ParseRequest(line, request))
-			{
-				WriteError(0, "invalid worker request.");
-				continue;
-			}
-
-			if (request.command == "cook")
-			{
-				HandleCook(request);
-				continue;
-			}
-			if (request.command == "ping")
-			{
-				std::cout << "{\"id\":" << request.id << ",\"success\":true,\"message\":\"pong\"}\n";
-				std::cout.flush();
-				continue;
-			}
-			if (request.command == "shutdown")
-			{
-				std::cout << "{\"id\":" << request.id << ",\"success\":true,\"message\":\"shutdown\"}\n";
-				std::cout.flush();
-				return 0;
-			}
-
-			WriteError(request.id, "unknown command.");
-		}
-		return 0;
-	}
-
-	void PrintUsage(const char* programName)
-	{
-		const char* const name{ programName != nullptr ? programName : "Zen-TextureCooker" };
-		std::cout << "Usage:\n";
-		std::cout << "  " << name << " --worker\n";
-		std::cout << "  " << name << " --cook <texture.znasset> [--output <path>]\n";
-	}
-
-	[[nodiscard]] bool IsArg(const char* arg, const std::string_view expected)
-	{
-		return arg != nullptr && expected == std::string_view{ arg };
+		return blocks;
 	}
 }
 
-int main(const int argc, char** argv)
+int main(int argc, char** argv)
 {
-	if (argc <= 1 || IsArg(argv[1], "--help") || IsArg(argv[1], "-h"))
+	cxxopts::Options options{ "texcook", "Zen texture cooker (RGBA8 .znasset -> BC7 cooked .znasset)." };
+	options.custom_help("[options]");
+	options.add_options()
+		("in", "Input texture .znasset (editor source).", cxxopts::value<std::string>(), "path")
+		("out", "Output cooked .znasset.", cxxopts::value<std::string>(), "path")
+		("width", "Source width in pixels.", cxxopts::value<uint32_t>(), "n")
+		("height", "Source height in pixels.", cxxopts::value<uint32_t>(), "n")
+		("format", "Target format: bc7 | rgba8.", cxxopts::value<std::string>()->default_value("bc7"), "fmt")
+		("mips", "Generate mips (ignored for now).")
+		("h,help", "Show this help.");
+
+	const cxxopts::ParseResult result{ options.parse(argc, argv) };
+	if (result.count("help") > 0
+		|| result.count("in") == 0 || result.count("out") == 0
+		|| result.count("width") == 0 || result.count("height") == 0)
 	{
-		PrintUsage(argc > 0 ? argv[0] : nullptr);
-		return argc <= 1 ? 1 : 0;
+		std::printf("%s\n", options.help().c_str());
+		return result.count("help") > 0 ? 0 : 1;
 	}
 
-	if (IsArg(argv[1], "--worker"))
+	const std::string inPath{ result["in"].as<std::string>() };
+	const std::string outPath{ result["out"].as<std::string>() };
+	const uint32_t width{ result["width"].as<uint32_t>() };
+	const uint32_t height{ result["height"].as<uint32_t>() };
+	const std::string format{ result["format"].as<std::string>() };
+
+	// 入力 .znasset の bulk[0](RGBA8 ピクセル)と guid を読む(payload=C# tagged は読まない)。
+	const std::optional<zen::AssetFileHeader> header{ zen::ReadAssetFileHeader(AsU8(inPath)) };
+	if (!header || header->bulkChunks.empty())
 	{
-		return RunWorker();
+		std::fprintf(stderr, "texcook: cannot read input or no bulk: %s\n", inPath.c_str());
+		return 2;
+	}
+	std::vector<std::byte> pixels{};
+	if (!zen::ReadAssetBulkChunk(AsU8(inPath), header->bulkChunks[0], pixels))
+	{
+		std::fprintf(stderr, "texcook: cannot read pixel bulk: %s\n", inPath.c_str());
+		return 3;
+	}
+	const size_t expected{ static_cast<size_t>(width) * height * 4u };
+	if (pixels.size() < expected)
+	{
+		std::fprintf(stderr, "texcook: pixel bulk too small (%zu < %zu)\n", pixels.size(), expected);
+		return 4;
 	}
 
-	if (IsArg(argv[1], "--cook"))
+	zen::CookedTextureData cooked{};
+	cooked.width = width;
+	cooked.height = height;
+	cooked.mipCount = 1;
+	const uint8_t* rgba{ reinterpret_cast<const uint8_t*>(pixels.data()) };
+	if (format == "rgba8")
 	{
-		if (argc < 3)
-		{
-			std::cerr << "[error] --cook requires a texture path.\n";
-			return 1;
-		}
-
-		Request request;
-		request.id = 1;
-		request.command = "cook";
-		request.texturePath = argv[2];
-
-		for (int index{ 3 }; index + 1 < argc; ++index)
-		{
-			if (IsArg(argv[index], "--output"))
-			{
-				request.outputPath = argv[index + 1];
-				++index;
-			}
-		}
-
-		HandleCook(request);
-		return 0;
+		cooked.format = zen::CookedTextureFormat::Rgba8Unorm;
+		cooked.data.assign(pixels.begin(), pixels.begin() + static_cast<std::ptrdiff_t>(expected));
+	}
+	else
+	{
+		cooked.format = zen::CookedTextureFormat::Bc7Unorm;
+		cooked.data = EncodeBc7(rgba, width, height);
 	}
 
-	std::cerr << "[error] Unknown TextureCooker mode.\n";
-	PrintUsage(argc > 0 ? argv[0] : nullptr);
-	return 1;
+	if (!zen::WriteCookedTexture(AsU8(outPath), header->assetGuid, cooked))
+	{
+		std::fprintf(stderr, "texcook: write failed: %s\n", outPath.c_str());
+		return 5;
+	}
+	std::printf("texcook: %s -> %s (%ux%u, %s, %zu bytes)\n",
+		inPath.c_str(), outPath.c_str(), width, height, format.c_str(), cooked.data.size());
+	return 0;
 }

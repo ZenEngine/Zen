@@ -6,13 +6,19 @@
 #include <ZnUi/UiRenderer.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/MeshFeature.h>
-#include <ZnRenderer/StaticMesh.h>
+#include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderer/GpuMaterial.h>
 #include <ZnMeshCook/RenderMesh.h>
+#include <ZnEngine/Assets/StaticMeshAsset.h>
+#include <ZnEngine/Assets/MaterialAsset.h>
+#include <ZnEngine/Assets/TextureAsset.h>
+#include <ZnEngine/Assets/AssetManager.h>
+#include <ZnEngine/Assets/MaterialSystem.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnEngine/IViewportClient.h>
 #include <ZnCore/Misc/Paths.h>
 #include <ZnCore/Containers/Span.h>
+#include <cstddef>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -86,28 +92,24 @@ namespace zen
 			return material;
 		}
 
-		// submesh の materialSlot から必要数を決め、bindless で引ける GpuMaterial 配列バッファを作る。
-		[[nodiscard]] rhi::BufferHandle CreateMaterialBuffer(rhi::Device& device, const StaticMesh& mesh)
+		// 手続きチェッカー柄(RGBA8)。テクスチャサンプリング検証用(image デコード非依存)。
+		[[nodiscard]] std::vector<std::byte> MakeCheckerboardRgba8(uint32_t width, uint32_t height)
 		{
-			uint32_t count{ 1 };
-			for (const SubMesh& subMesh : mesh.SubMeshes())
+			std::vector<std::byte> pixels(static_cast<size_t>(width) * height * 4);
+			for (uint32_t y{ 0 }; y < height; ++y)
 			{
-				count = (subMesh.materialSlot + 1 > count) ? (subMesh.materialSlot + 1) : count;
+				for (uint32_t x{ 0 }; x < width; ++x)
+				{
+					const bool cell{ (((x >> 5) ^ (y >> 5)) & 1u) != 0u }; // 32px セル
+					const uint8_t c{ cell ? static_cast<uint8_t>(255) : static_cast<uint8_t>(64) };
+					const size_t i{ (static_cast<size_t>(y) * width + x) * 4 };
+					pixels[i + 0] = std::byte{ c };
+					pixels[i + 1] = std::byte{ c };
+					pixels[i + 2] = std::byte{ c };
+					pixels[i + 3] = std::byte{ 255 };
+				}
 			}
-			std::vector<GpuMaterial> materials(count);
-			for (uint32_t slot{ 0 }; slot < count; ++slot)
-			{
-				materials[slot] = MakeSlotMaterial(slot);
-			}
-
-			rhi::BufferDesc desc{};
-			desc.sizeInBytes = materials.size() * sizeof(GpuMaterial);
-			desc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst;
-			desc.memory = rhi::MemoryAccess::Upload;
-			desc.debugName = u8"MaterialBuffer";
-			const rhi::BufferHandle buffer{ device.CreateBuffer(desc) };
-			std::memcpy(device.GetMappedAddress(buffer), materials.data(), desc.sizeInBytes);
-			return buffer;
+			return pixels;
 		}
 
 		// フォールバック cube(±0.5、面ごと法線、uv=0)。
@@ -126,6 +128,13 @@ namespace zen
 				v(-0.5f,0.5f,0.5f, 0,1,0), v(0.5f,0.5f,0.5f, 0,1,0), v(0.5f,0.5f,-0.5f, 0,1,0), v(-0.5f,0.5f,-0.5f, 0,1,0),         // +Y
 				v(-0.5f,-0.5f,-0.5f, 0,-1,0), v(0.5f,-0.5f,-0.5f, 0,-1,0), v(0.5f,-0.5f,0.5f, 0,-1,0), v(-0.5f,-0.5f,0.5f, 0,-1,0), // -Y
 			};
+			// 各面 4 頂点へ 0..1 の UV(チェッカー可視化用)。頂点順は quad= (0,0)(1,0)(1,1)(0,1)。
+			static constexpr float kFaceUv[4][2]{ { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }, { 0.0f, 1.0f } };
+			for (size_t i{ 0 }; i < mesh.vertices.size(); ++i)
+			{
+				mesh.vertices[i].uv[0] = kFaceUv[i % 4][0];
+				mesh.vertices[i].uv[1] = kFaceUv[i % 4][1];
+			}
 			for (uint32_t face = 0; face < 6; ++face)
 			{
 				const uint32_t b{ face * 4 };
@@ -135,34 +144,52 @@ namespace zen
 			return mesh;
 		}
 
-		[[nodiscard]] StaticMesh CreateStaticMesh(rhi::Device& device, const RenderMeshData& data)
+		// dev content をロード/生成して feature に登録する。所有は AssetManager(mesh/material)/MaterialSystem(GpuMaterial buffer)。
+		// 流れ: AssetManager.Load(StaticMeshAsset) → slot ごとに MaterialAsset を MaterialSystem へ登録(materialId)
+		//       → Upload → feature に共有 material buffer の SRV を設定 → AddMeshInstance。
+		void CreateDevMeshContent(rhi::Device& device, MeshFeature& feature, AssetManager& assets, MaterialSystem& materials)
 		{
-			std::vector<SubMesh> subMeshes;
-			subMeshes.reserve(data.subMeshes.size());
-			for (const StaticMeshSubMesh& sm : data.subMeshes)
+			// cooked テクスチャ(texcook 出力)があればそれを、無ければ手続きチェッカー柄を使う(AssetManager 所有)。
+			const Path texPath{ PathOps::Combine(Paths::EngineDirectory(), u8"Saved/Texture.znasset") };
+			const TextureAsset* albedo{ assets.LoadTexture(texPath.c_str()) };
+			if (albedo == nullptr)
 			{
-				subMeshes.push_back(SubMesh{ sm.indexCount, sm.firstIndex, 0, sm.materialSlot });
+				const std::vector<std::byte> checkerPixels{ MakeCheckerboardRgba8(256, 256) };
+				albedo = assets.AddTexture(u8"<procedural:checker>", TextureAsset::FromPixels(
+					device, 256, 256, rhi::TextureFormat::R8G8B8A8_Unorm,
+					Span<const std::byte>{ checkerPixels.data(), checkerPixels.size() }, Guid{}));
 			}
-			const Span<const std::byte> vertexBytes{
-				reinterpret_cast<const std::byte*>(data.vertices.data()), data.vertices.size() * sizeof(StaticMeshVertex) };
-			const Span<const std::byte> indexBytes{
-				reinterpret_cast<const std::byte*>(data.indices.data()), data.indices.size() * sizeof(uint32_t) };
-			return StaticMesh::Create(device, vertexBytes, static_cast<uint32_t>(sizeof(StaticMeshVertex)),
-				indexBytes, rhi::IndexFormat::Uint32, Span<const SubMesh>{ subMeshes.data(), subMeshes.size() }, u8"StaticMesh");
-		}
+			const uint32_t checkerSrv{ albedo->SrvIndex() };
 
-		// Saved/Mesh.znasset があればそれを、無ければ cube を、mesh インスタンスとして feature に登録する。
-		void CreateDevMeshContent(rhi::Device& device, MeshFeature& feature)
-		{
 			const Path meshPath{ PathOps::Combine(Paths::EngineDirectory(), u8"Saved/Mesh.znasset") };
-			RenderMeshData data{};
-			if (!ReadMeshAssetFile(meshPath.c_str(), data) || data.vertices.empty())
+			const StaticMeshAsset* mesh{ assets.LoadStaticMesh(meshPath.c_str()) };
+			if (mesh == nullptr)
 			{
-				data = MakeCubeRenderMesh();
+				mesh = assets.AddStaticMesh(u8"<procedural:cube>", StaticMeshAsset::FromData(device, MakeCubeRenderMesh(), Guid{}));
 			}
-			StaticMesh mesh{ CreateStaticMesh(device, data) };
-			const rhi::BufferHandle materialBuffer{ CreateMaterialBuffer(device, mesh) };
-			feature.AddMeshInstance(std::move(mesh), materialBuffer, Matrix44f::Identity);
+
+			// slot ごとに MaterialAsset(albedo=チェッカー × baseColor パレット)を MaterialSystem へ登録し、
+			// slot→materialId の対応表を作る(一般結線)。
+			uint32_t slotCount{ 1 };
+			for (const SubMesh& subMesh : mesh->RenderResource().SubMeshes())
+			{
+				slotCount = (subMesh.materialSlot + 1 > slotCount) ? (subMesh.materialSlot + 1) : slotCount;
+			}
+			std::vector<uint32_t> slotMaterialIds(slotCount);
+			for (uint32_t slot{ 0 }; slot < slotCount; ++slot)
+			{
+				GpuMaterial record{ MakeSlotMaterial(slot) };
+				record.albedoTextureIndex = checkerSrv; // テクスチャ参照を解決して bindless index を載せる
+				MaterialAsset material{ MaterialAsset::FromRecord(Guid{}, record) };
+				const uint32_t materialId{ materials.Register(material.Record()) };
+				material.SetMaterialId(materialId);
+				(void)assets.AddMaterial(std::move(material)); // 所有は AssetManager
+				slotMaterialIds[slot] = materialId;
+			}
+			materials.Upload();
+			feature.SetMaterialBuffer(materials.BufferSrvIndex());
+
+			feature.AddMeshInstance(mesh->RenderResource(), std::move(slotMaterialIds), Matrix44f::Identity);
 		}
 	}
 
@@ -189,8 +216,14 @@ namespace zen
 		// 描画対象(scene)に feature を登録(features は ViewportContext から分離)。
 		_scene.AddFeature(_meshFeature.get());
 
-		// dev デモ content を生成して feature に登録(合成ルートの責務。feature は資産を読まない)。
-		CreateDevMeshContent(*_device, *_meshFeature);
+		// アセットの所有/解決は AssetManager、共有マテリアルバッファは MaterialSystem(EngineLoop 所有・参照を渡す)。
+		_assetManager = std::make_unique<AssetManager>(*_device);
+		_materialSystem = std::make_unique<MaterialSystem>(*_device);
+		// dev デモ content をロードして feature に登録(合成ルートの責務)。
+		CreateDevMeshContent(*_device, *_meshFeature, *_assetManager, *_materialSystem);
+
+		// シーンの Entity(当面データのみ。コンポーネント/描画配線は次段)。
+		(void)_world.CreateEntity();
 
 		// ViewportContext をレジストリ(slot_map)へ登録し、id を採番。scene を紐づける。
 		_mainViewportId = _viewports.emplace();
@@ -257,7 +290,9 @@ namespace zen
 		UiApplication::Shutdown();
 		// scene 機能の GPU リソースはデバイス破棄前に解放する。
 		_viewports.reset();        // ViewportContext 群(features 参照を断つ)
-		_meshFeature.reset();
+		_meshFeature.reset();      // mesh インスタンス(asset/material への参照)を断つ
+		_assetManager.reset();     // 所有アセットの GPU リソースを解放(device 破棄前)
+		_materialSystem.reset();   // 共有 GpuMaterial バッファを解放(device 破棄前)
 		_shaderLibrary.reset();
 		_viewportClient.reset();
 		_device.reset();

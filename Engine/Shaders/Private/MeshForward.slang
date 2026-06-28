@@ -39,10 +39,14 @@ GpuMaterial LoadGpuMaterial(uint bufferIndex, uint materialId)
     return m;
 }
 
+// GlobalRootSignature の静的サンプラ s3 = LinearWrap([[rhi-v2-architecture]] の StaticSampler)。
+SamplerState gLinearWrap : register(s3);
+
 struct VsOut
 {
     float4 position : SV_Position;
     float3 normalWorld : NORMAL0;
+    float2 uv : TEXCOORD0;
 };
 
 [shader("vertex")]
@@ -53,12 +57,14 @@ VsOut VsMeshForward(uint vertexId : SV_VertexID)
     const uint base = gVertexOffsetBytes + vertexId * 32; // StaticMeshVertex = pos(12)+normal(12)+uv(8)
     const float3 localPosition = asfloat(vertices.Load3(base));
     const float3 localNormal = asfloat(vertices.Load3(base + 12));
+    const float2 uv = asfloat(vertices.Load2(base + 24));
 
     const float4 worldPosition = mul(gModel, float4(localPosition, 1.0));
 
     VsOut output;
     output.position = mul(gViewParams.viewProj, worldPosition);
     output.normalWorld = mul((float3x3)gModel, localNormal);
+    output.uv = uv;
     return output;
 }
 
@@ -66,10 +72,19 @@ VsOut VsMeshForward(uint vertexId : SV_VertexID)
 float4 PsMeshForward(VsOut input) : SV_Target0
 {
     const GpuMaterial material = LoadGpuMaterial(gMaterialBufferIndex, gMaterialId);
+
+    // albedo: テクスチャが割り当てられていれば bindless サンプリング × baseColor、無ければ baseColor のみ。
+    float3 albedo = material.baseColor.rgb;
+    if (material.albedoTextureIndex != 0xFFFFFFFF)
+    {
+        DescriptorHandle<Texture2D<float4>> texHandle = (DescriptorHandle<Texture2D<float4>>)material.albedoTextureIndex;
+        Texture2D<float4> albedoTex = texHandle;
+        albedo *= albedoTex.Sample(gLinearWrap, input.uv).rgb;
+    }
+
     const float3 normal = normalize(input.normalWorld);
     const float3 lightDirection = normalize(float3(0.4, 0.8, 0.5));
     const float ndotl = saturate(dot(normal, lightDirection));
-    const float3 albedo = material.baseColor.rgb; // bindless レコードの albedo ファクタ(テクスチャは後続)
     const float3 color = albedo * (0.2 + 0.8 * ndotl);
     return float4(color, 1.0);
 }
