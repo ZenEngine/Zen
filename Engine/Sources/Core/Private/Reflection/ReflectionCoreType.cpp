@@ -20,7 +20,7 @@ namespace zen
 		{
 			static const TypeInfo info{ []()
 			{
-				TypeInfoBuilder builder{ reinterpret_cast<const char8_t*>("Vector3f"), sizeof(Vector3f), alignof(Vector3f) };
+				TypeInfoBuilder builder{ u8"Vector3f", sizeof(Vector3f), alignof(Vector3f) };
 				builder.SetOps<Vector3f>();
 				builder.AddField(u8"_x", 0u, static_cast<float*>(nullptr));
 				builder.AddField(u8"_y", 4u, static_cast<float*>(nullptr));
@@ -34,7 +34,7 @@ namespace zen
 		{
 			static const TypeInfo info{ []()
 			{
-				TypeInfoBuilder builder{ reinterpret_cast<const char8_t*>("Quaternion"), sizeof(Quaternion), alignof(Quaternion) };
+				TypeInfoBuilder builder{ u8"Quaternion", sizeof(Quaternion), alignof(Quaternion) };
 				builder.SetOps<Quaternion>();
 				builder.AddField(u8"_x", 0u, static_cast<float*>(nullptr));
 				builder.AddField(u8"_y", 4u, static_cast<float*>(nullptr));
