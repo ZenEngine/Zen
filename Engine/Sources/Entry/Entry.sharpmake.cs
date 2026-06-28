@@ -31,6 +31,9 @@ namespace Zen
             conf.AddPrivateDependency<EditorRuntimeProject>(target);
             conf.AddPrivateDependency<UiProject>(target);
             conf.AddPrivateDependency<FileSystemProject>(target);
+            // dev コマンドレット(--run=SchemaDump 等)。reflection 経由でのみ参照されるため whole-archive で
+            // 登録 TU の生存を保証する(下の ConfigureWin64 を参照)。Development は常に Lib。
+            conf.AddPrivateDependency<DevelopmentProject>(target);
             conf.AddPrivateDependency<ProjectProject>(
                 target,
                 DependencySetting.OnlyBuildOrder);
@@ -48,12 +51,14 @@ namespace Zen
             // 静的自己登録(CVar/ConsoleCommand/TypeRegistry)を保持するためファーストパーティをwhole-archive。
             if (target.Optimization == Optimization.Debug)
             {
-                // CoreはDebugでDLL化済み(残りはLib)。DLLはロード時に登録が走るためwhole-archive対象外。
-                // 全エンジンモジュールがDebugでDLL化済み → whole-archive 対象なし(各DLLがロード時に登録)。
+                // 全エンジンモジュールがDebugでDLL化済み → 各DLLがロード時に登録するため whole-archive 対象外。
+                // ただし Development は常に Lib(自動ロードされる DLL ではない)なので、Debug でも whole-archive で
+                // 自己登録コマンドレットの TU を保持する必要がある。
+                AddFirstPartyWholeArchive(conf, "Development");
             }
             else
             {
-                AddFirstPartyWholeArchive(conf, "Core", "AppCore", "Engine", "EditorRuntime", "Ui", "FileSystem", "Rhi", "RenderCore");
+                AddFirstPartyWholeArchive(conf, "Core", "AppCore", "Engine", "EditorRuntime", "Ui", "FileSystem", "Rhi", "RenderCore", "Development");
             }
         }
     }

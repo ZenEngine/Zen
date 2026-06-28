@@ -1,3 +1,4 @@
+using System.IO;
 
 namespace Zen
 {
@@ -34,6 +35,14 @@ namespace Zen
             conf.AddPrivateDependency<TextureCookProject>(target);
             conf.AddPrivateDependency<AssetProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);
+
+            // ZenHeaderTool: ZNCLASS/ZNPROPERTY 等のマーカーから <Module>.generated.cpp を再生成する。
+            // ZenTools.sln(または GenerateProjectFiles)がビルド済みの Zen-HeaderTool.exe を直接呼ぶ(dotnet run はしない)。
+            // ビルド前に走らせてヘッダのマーカー編集に追従(出力不変ならツールが書き換えないので無駄な再コンパイルは無い)。
+            // 新規 .generated.cpp(あるモジュールで初の reflect 型)は GenerateProjectFiles の事前実行で拾われる。
+            string headerToolExe = Path.Combine(HostToolsTargetPath, "Zen-HeaderTool.exe");
+            string sourcesRoot = Path.Combine(Globals.RootDirectory, "Sources");
+            conf.EventPreBuild.Add("\"" + headerToolExe + "\" \"" + sourcesRoot + "\"");
         }
     }
 }

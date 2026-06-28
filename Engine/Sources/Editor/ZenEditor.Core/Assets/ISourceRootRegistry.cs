@@ -32,7 +32,7 @@ namespace ZenEditor.Core.Assets
         SourceRef Make(string absolutePath);
     }
 
-    public sealed class SourceRootRegistry : ISourceRootRegistry
+    internal sealed class SourceRootRegistry : ISourceRootRegistry
     {
         private readonly Dictionary<string, string> _roots = new(StringComparer.OrdinalIgnoreCase);
 

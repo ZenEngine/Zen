@@ -58,7 +58,7 @@ namespace ZenEditor.Core.Services
     /// 橋渡しする。シーンが切り替わると <see cref="Changed"/> を発火して再取得を促す。
     /// Reparent は WorldAsset のエンティティツリーを直接更新する。
     /// </summary>
-    public sealed class SceneOutlinerDataSource : IOutlinerDataSource
+    internal sealed class SceneOutlinerDataSource : IOutlinerDataSource
     {
         private readonly ISceneService _scene;
 

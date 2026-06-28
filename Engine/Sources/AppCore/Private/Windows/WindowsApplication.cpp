@@ -262,6 +262,11 @@ namespace zen
         // どれか押下中はマウスをキャプチャし、ウィンドウ外のボタンアップも受け取る。
         if (pressed)
         {
+            // クリックでキーボードフォーカスを取得する。最上位窓なら DefWindowProc が
+            // 担うが、エディタへ埋め込んだ子窓(別プロセス)ではクリックしても自動では
+            // フォーカスが来ない。明示 SetFocus しないと Alt 等のキー入力が届かない
+            // (エディタ側が AttachThreadInput で入力キューを連結済みなのでクロススレッドでも有効)。
+            ::SetFocus(window.GetHwnd());
             if (_mouseButtonsDown == 0)
             {
                 ::SetCapture(window.GetHwnd());

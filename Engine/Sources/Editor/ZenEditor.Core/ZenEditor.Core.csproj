@@ -19,4 +19,9 @@
     <ProjectReference Include="..\ZenEditor.Image\ZenEditor.Image.csproj" />
   </ItemGroup>
 
+  <!-- サービス実装を internal にしてもユニットテストから直接 new できるよう公開する。 -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="ZenEditor.Tests" />
+  </ItemGroup>
+
 </Project>

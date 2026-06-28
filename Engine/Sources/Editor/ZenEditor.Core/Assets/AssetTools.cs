@@ -34,7 +34,7 @@ namespace ZenEditor.Core.Assets
         string? RenameFolder(string folderVirtualPath, string newName);
     }
 
-    public sealed class AssetTools : IAssetTools
+    internal sealed class AssetTools : IAssetTools
     {
         private readonly AssetManager _manager;
         private readonly IContentStore _content;

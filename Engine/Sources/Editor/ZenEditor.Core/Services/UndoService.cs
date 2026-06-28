@@ -9,7 +9,7 @@ namespace ZenEditor.Core.Services
     /// 各操作はラベルを持ち、履歴(<see cref="History"/>)として一覧・任意地点へジャンプできる。
     /// (Command/Memento の自前実装。外部コードは流用していない)
     /// </summary>
-    public sealed class UndoService : IUndoService
+    internal sealed class UndoService : IUndoService
     {
         private readonly struct Entry
         {

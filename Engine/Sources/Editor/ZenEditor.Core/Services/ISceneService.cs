@@ -30,7 +30,7 @@ namespace ZenEditor.Core.Services
         void NotifyContentChanged();
     }
 
-    public sealed class SceneService : ISceneService
+    internal sealed class SceneService : ISceneService
     {
         private readonly IAssetManager _assets;
 

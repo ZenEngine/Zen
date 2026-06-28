@@ -28,6 +28,8 @@ namespace Zen
             conf.AddPublicDependency<EngineProject>(target);
             conf.AddPrivateDependency<AppCoreProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);
+            // エディタリンク(EditorLink)の生 TCP は Net モジュール(TcpStream)を使う。
+            conf.AddPrivateDependency<NetProject>(target);
         }
     }
 }

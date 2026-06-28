@@ -59,6 +59,7 @@ namespace zen
 		String,
 		Struct,
 		Vector,
+		Enum,
 	};
 
 	/** プリミティブKindのバイトサイズ(String/Struct/Vectorは0)。 */
@@ -113,7 +114,7 @@ namespace zen
 			return EnumContainsFlags(flags, ReflectedFieldFlags::Transient);
 		}
 
-		/** kind == Struct のときの型情報。 */
+		/** kind == Struct または Enum のときの型情報(Enum のときは指す TypeInfo が IsEnum())。 */
 		const TypeInfo* structType{ nullptr };
 
 		// kind == Vector のときの要素情報と、void*越しにvectorを操作するための関数。
@@ -123,6 +124,15 @@ namespace zen
 		void* (*vectorDataFn)(void* vector){ nullptr };
 		size_t (*vectorSizeFn)(const void* vector){ nullptr };
 		void (*vectorResizeFn)(void* vector, size_t newSize){ nullptr };
+
+		// kind == Vector で要素が Enum のときも elementStructType に enum の TypeInfo を入れる。
+	};
+
+	/** リフレクトされた enum の1エントリ。value は基底整数へ正規化(int64)。 */
+	struct ReflectedEnumValue final
+	{
+		const char8_t* name{ nullptr };
+		int64_t value{ 0 };
 	};
 
 	struct ReflectedParameter final
@@ -169,6 +179,11 @@ namespace zen
 		[[nodiscard]] const TypeInfo* GetSuper() const noexcept { return _superType; }
 		[[nodiscard]] const std::vector<ReflectedField>& GetFields() const noexcept { return _fields; }
 		[[nodiscard]] const std::vector<ReflectedFunction>& GetFunctions() const noexcept { return _functions; }
+
+		/** この型が enum か。true のとき GetUnderlyingKind()/GetEnumValues() が有効。 */
+		[[nodiscard]] bool IsEnum() const noexcept { return _isEnum; }
+		[[nodiscard]] ReflectedKind GetUnderlyingKind() const noexcept { return _underlyingKind; }
+		[[nodiscard]] const std::vector<ReflectedEnumValue>& GetEnumValues() const noexcept { return _enumValues; }
 
 		/** thisがtypeそのもの、またはその派生型ならtrue。 */
 		[[nodiscard]] bool IsA(const TypeInfo& type) const noexcept
@@ -237,6 +252,8 @@ namespace zen
 			_constructFn = constructFn;
 			_destructFn = destructFn;
 		}
+		void SetEnum(ReflectedKind underlyingKind) noexcept { _isEnum = true; _underlyingKind = underlyingKind; }
+		void AddEnumValue(ReflectedEnumValue value) { _enumValues.push_back(value); }
 
 	private:
 		const char8_t* _name;
@@ -248,6 +265,9 @@ namespace zen
 		void (*_destructFn)(void*){ nullptr };
 		std::vector<ReflectedField> _fields{};
 		std::vector<ReflectedFunction> _functions{};
+		bool _isEnum{ false };
+		ReflectedKind _underlyingKind{ ReflectedKind::None };
+		std::vector<ReflectedEnumValue> _enumValues{};
 	};
 
 	/**
@@ -327,6 +347,14 @@ namespace zen
 	template<typename T>
 	[[nodiscard]] const TypeInfo& GetExternalTypeInfo();
 
+	/**
+	* enum 用の非侵入リフレクション(GetExternalTypeInfo の双子)。primary は宣言のみ・定義なし。
+	* ZEN_BEGIN_REFLECT_ENUM が .cpp で明示的特殊化を定義し、リンカが解決する。enum をフィールド/引数に
+	* 使うと本関数経由で解決され、未 reflect の enum はリンクエラーで顕在化する(黙って整数に潰さない)。
+	*/
+	template<typename E>
+	[[nodiscard]] const TypeInfo& GetEnumTypeInfo();
+
 	namespace reflection_detail
 	{
 		template<typename T>
@@ -361,7 +389,12 @@ namespace zen
 		[[nodiscard]] ReflectedParameter MakeReflectedParameter()
 		{
 			using Decayed = std::remove_cvref_t<T>;
-			if constexpr (std::is_same_v<Decayed, String>)
+			if constexpr (std::is_enum_v<Decayed>)
+			{
+				// enum は下位整数より先に判定(GetPrimitiveKind は enum を underlying に潰すため)。
+				return ReflectedParameter{ .kind = ReflectedKind::Enum, .structType = &GetEnumTypeInfo<Decayed>() };
+			}
+			else if constexpr (std::is_same_v<Decayed, String>)
 			{
 				return ReflectedParameter{ .kind = ReflectedKind::String };
 			}
@@ -476,6 +509,19 @@ namespace zen
 			_info.AddFunction(reflection_detail::MakeReflectedFunction<Method>(name, Method));
 		}
 
+		/** enum の基底種別を設定する(ZEN_BEGIN_REFLECT_ENUM 用)。 */
+		template<typename E>
+		void SetEnumUnderlying()
+		{
+			_info.SetEnum(reflection_detail::GetPrimitiveKind<std::underlying_type_t<E>>());
+		}
+
+		/** enum の1エントリを登録する(ZEN_REFLECT_ENUM_VALUE 用)。 */
+		void AddEnumValue(const char8_t* name, int64_t value)
+		{
+			_info.AddEnumValue(ReflectedEnumValue{ name, value });
+		}
+
 		template<typename T>
 		void AddField(const char8_t* name, uint32_t offset, T* typeTag, ReflectedFieldFlags flags = ReflectedFieldFlags::None)
 		{
@@ -487,7 +533,13 @@ namespace zen
 			field.flags = flags;
 
 			using Decayed = std::remove_cv_t<T>;
-			if constexpr (reflection_detail::GetPrimitiveKind<Decayed>() != ReflectedKind::None)
+			if constexpr (std::is_enum_v<Decayed>)
+			{
+				// enum は下位整数より先に判定(GetPrimitiveKind は enum を underlying に潰すため)。
+				field.kind = ReflectedKind::Enum;
+				field.structType = &GetEnumTypeInfo<Decayed>();
+			}
+			else if constexpr (reflection_detail::GetPrimitiveKind<Decayed>() != ReflectedKind::None)
 			{
 				field.kind = reflection_detail::GetPrimitiveKind<Decayed>();
 			}
@@ -507,7 +559,12 @@ namespace zen
 				field.vectorSizeFn = [](const void* vector) -> size_t { return static_cast<const Decayed*>(vector)->size(); };
 				field.vectorResizeFn = [](void* vector, size_t newSize) { static_cast<Decayed*>(vector)->resize(newSize); };
 
-				if constexpr (reflection_detail::GetPrimitiveKind<Element>() != ReflectedKind::None)
+				if constexpr (std::is_enum_v<Element>)
+				{
+					field.elementKind = ReflectedKind::Enum;
+					field.elementStructType = &GetEnumTypeInfo<Element>();
+				}
+				else if constexpr (reflection_detail::GetPrimitiveKind<Element>() != ReflectedKind::None)
 				{
 					field.elementKind = reflection_detail::GetPrimitiveKind<Element>();
 				}
@@ -562,8 +619,12 @@ namespace zen
 #define ZNPROPERTY(...)
 #define ZNFUNCTION(...)
 
-/** クラス/構造体の中に書く。StaticTypeInfo()を宣言する。 */
-#define ZEN_REFLECT_BODY() static const ::zen::TypeInfo& StaticTypeInfo()
+/**
+* クラス/構造体の中に書く。StaticTypeInfo()を宣言する。
+* UE GENERATED_BODY() と同様に public: を出す(名前空間直下のレジストラや非メンバの Host が
+* &Type::StaticTypeInfo を参照できるようにするため)。以降のメンバは public 既定になる。
+*/
+#define ZEN_REFLECT_BODY() public: static const ::zen::TypeInfo& StaticTypeInfo()
 
 /** 識別子を文字列化し、UTF-8(char8_t)として扱う。リフレクション名はASCII識別子なのでreinterpretで安全。 */
 #define ZEN_REFLECT_U8(x) reinterpret_cast<const char8_t*>(#x)
@@ -577,6 +638,10 @@ namespace zen
 		{ \
 			::zen::TypeInfoBuilder builder{ ZEN_REFLECT_U8(Type), sizeof(ReflectedType), alignof(ReflectedType) }; \
 			builder.SetOps<ReflectedType>();
+
+// ZenHeaderTool は class/struct を区別して出力する。TypeInfo は両者を区別しない(record 一本)ため別名にする。
+#define ZEN_BEGIN_REFLECT_CLASS(Type) ZEN_BEGIN_REFLECT(Type)
+#define ZEN_BEGIN_REFLECT_STRUCT(Type) ZEN_BEGIN_REFLECT(Type)
 
 /** 基底型の登録(単一継承。基底がリフレクト済みの場合のみ有効になる)。 */
 #define ZEN_REFLECT_SUPER(BaseType) \
@@ -600,3 +665,39 @@ namespace zen
 		return s_typeInfo; \
 	} \
 	static const ::zen::TypeRegistrar s_zenTypeRegistrar_##Type{ &Type::StaticTypeInfo };
+
+// 一意な識別子生成(enum レジストラ変数名用。型名が修飾名 ::ns::E だと ## できないため __LINE__ を使う)。
+#define ZEN_PRIVATE_REFLECT_CONCAT_IMPL(a, b) a##b
+#define ZEN_PRIVATE_REFLECT_CONCAT(a, b) ZEN_PRIVATE_REFLECT_CONCAT_IMPL(a, b)
+
+/**
+* cppに書く。enum のリフレクション開始(**グローバル名前空間で書くこと**)。
+* enum はメンバ StaticTypeInfo を持てないため zen::GetEnumTypeInfo<E> を明示的特殊化する。任意名前空間の
+* enum に対応するため修飾名で受ける(ZenHeaderTool もこの形で出力する)。
+*   QualifiedEnumType … 完全修飾の enum 型(例 ::zen::EColor)
+*   DisplayName       … リフレクション名に使う単一識別子(例 EColor)
+*/
+#define ZEN_BEGIN_REFLECT_ENUM_NAMED(QualifiedEnumType, DisplayName) \
+	template<> \
+	const ::zen::TypeInfo& zen::GetEnumTypeInfo<QualifiedEnumType>() \
+	{ \
+		using ReflectedEnum = QualifiedEnumType; \
+		static const ::zen::TypeInfo s_typeInfo{ []() \
+		{ \
+			::zen::TypeInfoBuilder builder{ ZEN_REFLECT_U8(DisplayName), sizeof(QualifiedEnumType), alignof(QualifiedEnumType) }; \
+			builder.SetEnumUnderlying<QualifiedEnumType>();
+
+/** 単一名前空間/グローバルの enum 用の簡易版(修飾名と表示名が同じケース)。 */
+#define ZEN_BEGIN_REFLECT_ENUM(EnumType) ZEN_BEGIN_REFLECT_ENUM_NAMED(EnumType, EnumType)
+
+/** enum の1エントリを登録する。 */
+#define ZEN_REFLECT_ENUM_VALUE(Value) \
+			builder.AddEnumValue(ZEN_REFLECT_U8(Value), static_cast<int64_t>(ReflectedEnum::Value));
+
+/** 終了+TypeRegistryへの静的登録。 */
+#define ZEN_END_REFLECT_ENUM(QualifiedEnumType) \
+			return builder.Build(); \
+		}() }; \
+		return s_typeInfo; \
+	} \
+	const ::zen::TypeRegistrar ZEN_PRIVATE_REFLECT_CONCAT(s_zenEnumRegistrar_, __LINE__){ &::zen::GetEnumTypeInfo<QualifiedEnumType> };
