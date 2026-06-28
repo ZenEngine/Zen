@@ -1,0 +1,97 @@
+using ZenEditor.Core.Assets;
+using ZenEditor.Core.Modules;
+using ZenEditor.Core.Services;
+using ZenEditor.Extensibility;
+using ZenEditor.Reflection.Entities;
+
+namespace ZenEditor.App.Plugins.Contributions
+{
+    /// <summary>
+    /// MainMenu に "Entity" を追加し、エンティティ作成コマンドを登録する。
+    /// 「空(SpatialComponent)」に加え、reflection スキーマ(SchemaDump 由来)に居る各コンポーネント型からも作成できる。
+    /// 生成したエンティティをアクティブシーン(無ければ新規作成)へ追加し、選択 → コンポーネント階層 + Details に反映する。
+    /// </summary>
+    internal sealed class EntityContribution : IModuleContribution
+    {
+        private readonly ICommandRegistry _commands;
+        private readonly IMenuService _menus;
+        private readonly ISelectionService _selection;
+        private readonly ISceneService _scene;
+        private readonly EntityFactory _factory;
+        private int _counter;
+
+        public EntityContribution(
+            ICommandRegistry commands,
+            IMenuService menus,
+            ISelectionService selection,
+            ISceneService scene,
+            EntityFactory factory)
+        {
+            _commands = commands;
+            _menus = menus;
+            _selection = selection;
+            _scene = scene;
+            _factory = factory;
+        }
+
+        public void Contribute()
+        {
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Entity.CreateEmpty",
+                Title = "Create Empty Entity",
+                Category = "Entity",
+                Execute = _ => CreateEntity(null),
+            });
+
+            _menus.Menu(MenuIds.MainMenu).Section("Core")
+                .AddSubMenu("Entity", "MainMenu/Entity", "Entity");
+
+            IMenuSection section = _menus.Menu("MainMenu/Entity").Label("Entity").Section();
+            section.Add("Entity.CreateEmpty");
+
+            // スキーマに居るコンポーネント型(EntityComponent 派生)それぞれから作成できるようにする。
+            foreach (string typeName in _factory.ComponentTypeNames())
+            {
+                string id = "Entity.Create." + typeName;
+                _commands.Register(new CommandDescriptor
+                {
+                    Id = id,
+                    Title = "Create Entity with " + typeName,
+                    Category = "Entity",
+                    Execute = _ => CreateEntity(typeName),
+                });
+                section.Add(id);
+            }
+        }
+
+        /// <summary>typeName=null なら既定(SpatialComponent/先頭クラス)。指定があればその型を root コンポーネントにする。</summary>
+        private void CreateEntity(string? typeName)
+        {
+            if (_scene.ActiveScene is null)
+            {
+                _scene.NewEmptyScene("Untitled");
+            }
+            WorldAsset world = _scene.ActiveScene!;
+
+            ComponentInstance? component = typeName is null
+                ? _factory.CreateDefaultComponent()
+                : _factory.CreateComponent(typeName);
+
+            var entity = new Entity
+            {
+                Name = $"Entity {++_counter}",
+                TypeLabel = component?.Type.Name ?? string.Empty,
+            };
+            if (component != null)
+            {
+                entity.AddComponent(component);
+                entity.ActiveComponent = component;
+            }
+
+            world.Entities.Add(entity);
+            _scene.NotifyContentChanged();
+            _selection.SetSelection(new object[] { entity }, source: this);
+        }
+    }
+}

@@ -36,6 +36,7 @@ namespace ZenEditor.App.ViewModels
             DetailPanelViewModel detailPanelViewModel,
             LogPanelViewModel logPanelViewModel,
             HistoryPanelViewModel historyPanelViewModel,
+            ComponentHierarchyViewModel componentHierarchyViewModel,
             ViewportService viewportService,
             IUndoService undoService)
         {
@@ -49,7 +50,7 @@ namespace ZenEditor.App.ViewModels
             _viewport.StateChanged += () =>
                 Dispatcher.UIThread.Post(() => IsRuntimeConnected = _viewport.IsRunning);
             IsRuntimeConnected = _viewport.IsRunning;
-            Factory = new DockFactory(sceneOutlinerViewModel, contentBrowserViewModel, detailPanelViewModel, logPanelViewModel, historyPanelViewModel);
+            Factory = new DockFactory(sceneOutlinerViewModel, contentBrowserViewModel, detailPanelViewModel, logPanelViewModel, historyPanelViewModel, componentHierarchyViewModel);
             Layout = Factory.CreateLayout();
             Factory.InitLayout(Layout);
         }

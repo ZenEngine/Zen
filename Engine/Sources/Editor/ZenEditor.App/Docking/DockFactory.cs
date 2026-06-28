@@ -13,14 +13,16 @@ namespace ZenEditor.App.Docking
         private readonly object _detailVm;
         private readonly object _logVm;
         private readonly object _historyVm;
+        private readonly object _componentHierarchyVm;
 
-        public DockFactory(object outlinerVm, object contentBrowserVm, object detailVm, object logVm, object historyVm)
+        public DockFactory(object outlinerVm, object contentBrowserVm, object detailVm, object logVm, object historyVm, object componentHierarchyVm)
         {
             _outlinerVm = outlinerVm;
             _contentBrowserVm = contentBrowserVm;
             _detailVm = detailVm;
             _logVm = logVm;
             _historyVm = historyVm;
+            _componentHierarchyVm = componentHierarchyVm;
         }
 
         public override IRootDock CreateLayout()
@@ -93,15 +95,44 @@ namespace ZenEditor.App.Docking
                 CanClose = false,
             };
 
+            var componentHierarchy = new ComponentHierarchyTool(_componentHierarchyVm)
+            {
+                Id = "Components",
+                Title = "Components",
+                CanClose = false,
+            };
+
+            // 右段は縦分割: 上=Components(選択エンティティのコンポーネント階層) / 下=Details(該当プロパティ)。
+            // UE の「コンポーネントツリー上・詳細下」レイアウト。上だけ Proportion を与え、下は残りを占める
+            // (両方に明示すると ProportionalStackPanel で潰れることがあるため、片側のみ指定)。
+            var componentsDock = new ToolDock
+            {
+                Id = "ComponentsDock",
+                Proportion = 0.35,
+                VisibleDockables = CreateList<IDockable>(componentHierarchy),
+                ActiveDockable = componentHierarchy,
+            };
+
             var detailDock = new ToolDock
             {
                 Id = "DetailDock",
-                Proportion = 0.25,
                 VisibleDockables = CreateList<IDockable>(detail),
                 ActiveDockable = detail,
             };
 
-            // 上段: 左=Outliner / 中央=Viewport / 右=Details(横並び)。
+            var rightColumn = new ProportionalDock
+            {
+                Id = "RightColumn",
+                Orientation = Orientation.Vertical,
+                Proportion = 0.25,
+                VisibleDockables = CreateList<IDockable>(
+                    componentsDock,
+                    new ProportionalDockSplitter(),
+                    detailDock),
+            };
+
+            // 上段中央: 左=Outliner / 中央=Viewport(横並び)。Details/Components はここに含めず、
+            // 右カラムを別に全高で置く(下段の ContentBrowser に Details の下を奪われないように)。
             var topRow = new ProportionalDock
             {
                 Id = "TopRow",
@@ -109,22 +140,32 @@ namespace ZenEditor.App.Docking
                 VisibleDockables = CreateList<IDockable>(
                     leftDock,
                     new ProportionalDockSplitter(),
-                    viewportDock,
-                    new ProportionalDockSplitter(),
-                    detailDock),
+                    viewportDock),
             };
 
-            // 全体: 上段(横並び) / 下段=ContentBrowser を全幅で。
-            // ネイティブホストは topRow の中に閉じ、root の縦分割は Avalonia ドック同士なので
-            // ContentBrowser が左端まで全幅で確保される。
-            var mainLayout = new ProportionalDock
+            // 左中央カラム(縦分割): 上=Outliner+Viewport / 下=ContentBrowser。
+            // ContentBrowser はこのカラムの幅にだけ広がる(全幅専有をやめる)。
+            var leftCenterColumn = new ProportionalDock
             {
-                Id = "MainLayout",
+                Id = "LeftCenterColumn",
                 Orientation = Orientation.Vertical,
                 VisibleDockables = CreateList<IDockable>(
                     topRow,
                     new ProportionalDockSplitter(),
                     contentBrowserDock),
+            };
+
+            // 全体: 左中央カラム / 右=Components+Details カラム(横並び)。
+            // 右カラムを全高にすることで Details がウィンドウ最下部まで伸びる(ContentBrowser に潰されない)。
+            // ネイティブホストのビューポートは topRow→viewportDock 内に閉じたままなので影響なし。
+            var mainLayout = new ProportionalDock
+            {
+                Id = "MainLayout",
+                Orientation = Orientation.Horizontal,
+                VisibleDockables = CreateList<IDockable>(
+                    leftCenterColumn,
+                    new ProportionalDockSplitter(),
+                    rightColumn),
             };
 
             var root = CreateRootDock();

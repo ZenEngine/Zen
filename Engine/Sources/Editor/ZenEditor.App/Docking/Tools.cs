@@ -41,6 +41,11 @@ namespace ZenEditor.App.Docking
         public HistoryPanelTool(object contentViewModel) : base(contentViewModel) { }
     }
 
+    public sealed class ComponentHierarchyTool : ToolViewModelBase
+    {
+        public ComponentHierarchyTool(object contentViewModel) : base(contentViewModel) { }
+    }
+
     /// <summary>中央のビューポート（埋め込みランタイム）。</summary>
     public sealed class ViewportTool : Tool
     {

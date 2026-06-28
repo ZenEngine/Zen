@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using ZenEditor.Core.Modules;
 using ZenEditor.Extensibility;
 using ZenEditor.SceneOutliner.ViewModels;
@@ -33,8 +32,8 @@ namespace ZenEditor.App.Plugins.Contributions
             _commands.Register(new CommandDescriptor
             {
                 Id = "Outliner.Delete", Title = "Delete", Category = "Outliner",
-                CanExecute = ctx => ctx.Selection.Count > 0,
-                Execute = ctx => Debug.WriteLine($"[Outliner] Delete count={ctx.Selection.Count}"),
+                CanExecute = ctx => (ctx.Source as SceneOutlinerViewModel)?.SelectedItems.Count > 0,
+                Execute = ctx => (ctx.Source as SceneOutlinerViewModel)?.DeleteSelected(),
             });
             _commands.Register(new CommandDescriptor
             {

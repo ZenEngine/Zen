@@ -33,6 +33,14 @@ namespace ZenEditor.App.Scene
         public void Reparent(Entity entity, Entity? newParent, int index) =>
             _world.MoveEntity(entity, newParent, index);
 
+        public void DeleteEntities(IReadOnlyList<Entity> entities)
+        {
+            foreach (Entity entity in entities)
+            {
+                _world.RemoveEntity(entity);
+            }
+        }
+
         // ===== シーン構築 =====
 
         private WorldAsset BuildScene()

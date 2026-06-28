@@ -20,6 +20,7 @@ namespace ZenEditor.App.Plugins
             services.AddSingleton<IModuleContribution, OutlinerStressContribution>();
             services.AddSingleton<IModuleContribution, DetailsContribution>();
             services.AddSingleton<IModuleContribution, ContentBrowserContribution>();
+            services.AddSingleton<IModuleContribution, EntityContribution>();
         }
     }
 }

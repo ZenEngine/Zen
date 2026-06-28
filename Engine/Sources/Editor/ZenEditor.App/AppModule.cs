@@ -5,13 +5,12 @@ using ZenEditor.App.ViewModels;
 using ZenEditor.App.Viewport;
 using ZenEditor.Core;
 using ZenEditor.Core.Modules;
-using ZenEditor.Core.Services;
 using ZenEditor.Extensibility;
 using ZenEditor.Ipc;
 using ZenEditor.Reflection;
-using ZenEditor.Reflection.Config;
+using ZenEditor.Reflection.Entities;
+using ZenEditor.Reflection.Schema;
 using ZenEditor.Settings;
-using ZenEditor.Reflection.Mock;
 
 namespace ZenEditor.App
 {
@@ -28,7 +27,18 @@ namespace ZenEditor.App
             services.AddSingleton<IAssetEditorService, AssetEditorService>();
 
             // リフレクションのスキーマ(Details パネル等で共有する単一インスタンス)。
-            services.AddSingleton<TypeRegistry>(_ => MockSchemaProvider.Build());
+            // C++ ランタイムが --run=SchemaDump で出力した reflection.schema.json を読み込む。
+            // 読めなかった場合、以前はモックへ黙ってフォールバックしていたが、それだと
+            // 実スキーマの読み込み失敗に気付けない。将来は IDialogService でユーザーに通知する想定だが、
+            // 今は例外を投げて即座に失敗させる。
+            services.AddSingleton<TypeRegistry>(_ =>
+                ReflectionSchemaLoader.TryLoadFromFile(EditorPaths.ReflectionSchemaFile, out TypeRegistry loaded)
+                    ? loaded
+                    : throw new InvalidOperationException(
+                        $"リフレクションスキーマを読み込めませんでした: {EditorPaths.ReflectionSchemaFile}。" +
+                        "C++ ランタイムを --run=SchemaDump で実行してスキーマを生成してください。"));
+            // スキーマからエンティティ/コンポーネントを生成するファクトリ(Entity メニューが使う)。
+            services.AddSingleton<EntityFactory>();
             // アウトライナーは Core の SceneOutlinerDataSource(ISceneService 駆動)を使う。
             // MockSceneDataSource での上書きは廃止(以前はこれが後勝ちで SceneOutlinerDataSource を潰していた)。
 
@@ -48,6 +58,7 @@ namespace ZenEditor.App
             services.AddSingleton<ViewportService>();
             services.AddSingleton<LogPanelViewModel>();
             services.AddSingleton<HistoryPanelViewModel>();
+            services.AddSingleton<ComponentHierarchyViewModel>();
             services.AddSingleton<MainWindowViewModel>();
         }
     }
