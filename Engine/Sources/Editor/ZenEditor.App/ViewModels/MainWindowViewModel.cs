@@ -50,9 +50,13 @@ namespace ZenEditor.App.ViewModels
             _viewport.StateChanged += () =>
                 Dispatcher.UIThread.Post(() => IsRuntimeConnected = _viewport.IsRunning);
             IsRuntimeConnected = _viewport.IsRunning;
-            Factory = new DockFactory(sceneOutlinerViewModel, contentBrowserViewModel, detailPanelViewModel, logPanelViewModel, historyPanelViewModel, componentHierarchyViewModel);
-            Layout = Factory.CreateLayout();
-            Factory.InitLayout(Layout);
+            // 具象 DockFactory.CreateLayout() は非 null の IRootDock を返す(IFactory 経由だと nullable 扱い)。
+            // 具象ローカルで受けて InitLayout へ渡し、CS8604(null 渡しの可能性)を防ぐ。
+            var factory = new DockFactory(sceneOutlinerViewModel, contentBrowserViewModel, detailPanelViewModel, logPanelViewModel, historyPanelViewModel, componentHierarchyViewModel);
+            Factory = factory;
+            IRootDock layout = factory.CreateLayout();
+            Layout = layout;
+            factory.InitLayout(layout);
         }
 
         private bool CanUndo => _undo.CanUndo;

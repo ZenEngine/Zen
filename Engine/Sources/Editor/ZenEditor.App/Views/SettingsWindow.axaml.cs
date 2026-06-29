@@ -19,7 +19,6 @@ namespace ZenEditor.App.Views
     public partial class SettingsWindow : Window
     {
         private static SettingsWindow? _instance;
-        private ConfigEditSession? _session;
 
         public SettingsWindow()
         {
@@ -55,7 +54,6 @@ namespace ZenEditor.App.Views
                 WindowStartupLocation = owner != null
                     ? WindowStartupLocation.CenterOwner
                     : WindowStartupLocation.CenterScreen,
-                _session = session,
             };
             window.FindControl<TextBlock>("Subtitle")!.Text = session.Schema.Section;
             window.FindControl<ContentControl>("DetailHost")!.Content =

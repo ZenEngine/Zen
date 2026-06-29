@@ -1,6 +1,7 @@
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Math/Quaternion.h>
+#include <ZnCore/Math/Color.h>
 
 // Core の数学型の「非侵入リフレクション」(metareflect 方式)。型にメンバ(StaticTypeInfo)を足さず、
 // GetExternalTypeInfo<T>() の明示的特殊化として TypeInfo を提供する。primary は TypeInfo.h で宣言のみ・
@@ -15,6 +16,7 @@ namespace zen
 		// 手書き offset の前提(標準レイアウト・パディング無し)を保証する。
 		static_assert(sizeof(Vector3f) == 3 * sizeof(float), "Vector3f の手動 offset 前提(密な float3)が崩れた");
 		static_assert(sizeof(Quaternion) == 4 * sizeof(float), "Quaternion の手動 offset 前提(密な float4)が崩れた");
+		static_assert(sizeof(LinearColor) == 4 * sizeof(float), "LinearColor の手動 offset 前提(密な float4 RGBA)が崩れた");
 
 		[[nodiscard]] const TypeInfo& BuildVector3fTypeInfo()
 		{
@@ -44,6 +46,21 @@ namespace zen
 			}() };
 			return info;
 		}
+
+		[[nodiscard]] const TypeInfo& BuildLinearColorTypeInfo()
+		{
+			static const TypeInfo info{ []()
+			{
+				TypeInfoBuilder builder{ u8"LinearColor", sizeof(LinearColor), alignof(LinearColor) };
+				builder.SetOps<LinearColor>();
+				builder.AddField(u8"_r", 0u, static_cast<float*>(nullptr));
+				builder.AddField(u8"_g", 4u, static_cast<float*>(nullptr));
+				builder.AddField(u8"_b", 8u, static_cast<float*>(nullptr));
+				builder.AddField(u8"_a", 12u, static_cast<float*>(nullptr));
+				return builder.Build();
+			}() };
+			return info;
+		}
 	}
 
 	// GetExternalTypeInfo<T>() の明示的特殊化。ZNCORE_API で export し、他モジュール(Engine 等)の
@@ -54,10 +71,14 @@ namespace zen
 	template<>
 	ZNCORE_API const TypeInfo& GetExternalTypeInfo<Quaternion>() { return BuildQuaternionTypeInfo(); }
 
+	template<>
+	ZNCORE_API const TypeInfo& GetExternalTypeInfo<LinearColor>() { return BuildLinearColorTypeInfo(); }
+
 	namespace
 	{
 		// 起動時に TypeRegistry へ登録(FindByName/列挙用)。
 		const TypeRegistrar s_vector3fRegistrar{ &GetExternalTypeInfo<Vector3f> };
 		const TypeRegistrar s_quaternionRegistrar{ &GetExternalTypeInfo<Quaternion> };
+		const TypeRegistrar s_linearColorRegistrar{ &GetExternalTypeInfo<LinearColor> };
 	}
 }

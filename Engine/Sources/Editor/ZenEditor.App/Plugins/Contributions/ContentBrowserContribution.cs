@@ -222,6 +222,12 @@ namespace ZenEditor.App.Plugins.Contributions
 
         private void ShowInExplorer(CommandContext ctx)
         {
+            // Windows シェル API 直叩き(WindowsExplorer.Reveal は windows 専用)。エディタは Windows 前提だが
+            // CA1416 を満たすため明示的にガードする。
+            if (!OperatingSystem.IsWindows())
+            {
+                return;
+            }
             // explorer.exe を Process.Start すると所有プロセスが残ることがあるため、Windows シェル API を直接呼ぶ。
             bool revealedAny = false;
             foreach (object selected in ctx.Selection)
