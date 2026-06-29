@@ -59,31 +59,41 @@ namespace ZenEditor.App.Plugins.Contributions
         {
             _commands.Register(new CommandDescriptor
             {
-                Id = "ContentBrowser.NewFolder", Title = "New Folder", Category = "Content Browser",
+                Id = "ContentBrowser.NewFolder",
+                Title = "New Folder",
+                Category = "Content Browser",
                 Execute = _ => _assets.CreateFolderCommand.Execute(null),
             });
             _commands.Register(new CommandDescriptor
             {
-                Id = "ContentBrowser.ShowInExplorer", Title = "Show in Explorer", Category = "Content Browser",
+                Id = "ContentBrowser.ShowInExplorer",
+                Title = "Show in Explorer",
+                Category = "Content Browser",
                 // 選択があればそれを、無ければ現在フォルダを開く(空き領域メニュー対応)。
                 CanExecute = ctx => ctx.Selection.Any(o => GetVirtualPath(o) != null) || CurrentFolderReal() != null,
                 Execute = ShowInExplorer,
             });
             _commands.Register(new CommandDescriptor
             {
-                Id = "ContentBrowser.Rename", Title = "Rename", Category = "Content Browser",
+                Id = "ContentBrowser.Rename",
+                Title = "Rename",
+                Category = "Content Browser",
                 CanExecute = _ => _assets.CanRenameSelected,
                 Execute = _ => _assets.BeginRenameSelected(),
             });
             _commands.Register(new CommandDescriptor
             {
-                Id = "ContentBrowser.Duplicate", Title = "Duplicate", Category = "Content Browser",
+                Id = "ContentBrowser.Duplicate",
+                Title = "Duplicate",
+                Category = "Content Browser",
                 CanExecute = ctx => (ctx.Source as AssetViewModel)?.CanDuplicateSelected ?? false,
                 Execute = ctx => (ctx.Source as AssetViewModel)?.DuplicateSelected(),
             });
             _commands.Register(new CommandDescriptor
             {
-                Id = "ContentBrowser.Reimport", Title = "Reimport", Category = "Content Browser",
+                Id = "ContentBrowser.Reimport",
+                Title = "Reimport",
+                Category = "Content Browser",
                 CanExecute = ctx => ctx.Selection.Any(o => o is AssetViewItem { IsFolder: false }),
                 Execute = _ => _assets.ReimportSelected(),
             });
@@ -91,7 +101,9 @@ namespace ZenEditor.App.Plugins.Contributions
             // アセットグリッド = アセット + フォルダ、フォルダツリー = フォルダ(中身ごと)。
             _commands.Register(new CommandDescriptor
             {
-                Id = "ContentBrowser.Delete", Title = "Delete", Category = "Content Browser",
+                Id = "ContentBrowser.Delete",
+                Title = "Delete",
+                Category = "Content Browser",
                 CanExecute = ctx => ctx.Source switch
                 {
                     AssetViewModel a => a.CanDeleteSelected,
@@ -109,19 +121,25 @@ namespace ZenEditor.App.Plugins.Contributions
             });
             _commands.Register(new CommandDescriptor
             {
-                Id = "ContentBrowser.ShowHeaderJson", Title = "Show Header (JSON)", Category = "Content Browser",
+                Id = "ContentBrowser.ShowHeaderJson",
+                Title = "Show Header (JSON)",
+                Category = "Content Browser",
                 CanExecute = ctx => ctx.Selection.Any(o => o is AssetViewItem { IsFolder: false } && GetVirtualPath(o) != null),
                 Execute = ShowHeaderJson,
             });
             _commands.Register(new CommandDescriptor
             {
-                Id = "ContentBrowser.ForceCookDebug", Title = "Force Cook (Debug)", Category = "Content Browser",
+                Id = "ContentBrowser.ForceCookDebug",
+                Title = "Force Cook (Debug)",
+                Category = "Content Browser",
                 CanExecute = ctx => ctx.Selection.Any(o => o is AssetViewItem { IsFolder: false } && GetVirtualPath(o) != null),
                 Execute = ForceCookDebug,
             });
             _commands.Register(new CommandDescriptor
             {
-                Id = "ContentBrowser.ToggleFavorite", Title = "Toggle Favorite", Category = "Content Browser",
+                Id = "ContentBrowser.ToggleFavorite",
+                Title = "Toggle Favorite",
+                Category = "Content Browser",
                 CanExecute = ctx => ctx.Selection.Any(o => GetVirtualPath(o) != null),
                 Execute = ctx =>
                 {
@@ -137,7 +155,9 @@ namespace ZenEditor.App.Plugins.Contributions
 
             _commands.Register(new CommandDescriptor
             {
-                Id = "ContentBrowser.SelectAll", Title = "Select All", Category = "Content Browser",
+                Id = "ContentBrowser.SelectAll",
+                Title = "Select All",
+                Category = "Content Browser",
                 CanExecute = ctx => ctx.Source is AssetViewModel or DirectoryTreeViewModel,
                 Execute = ctx =>
                 {
@@ -182,7 +202,9 @@ namespace ZenEditor.App.Plugins.Contributions
                 string commandId = "ContentBrowser.Create." + (descriptor.Type.FullName ?? descriptor.Type.Name);
                 _commands.Register(new CommandDescriptor
                 {
-                    Id = commandId, Title = descriptor.DisplayName, Category = "Content Browser",
+                    Id = commandId,
+                    Title = descriptor.DisplayName,
+                    Category = "Content Browser",
                     CanExecute = ctx => ctx.Source is AssetViewModel, // グリッド(現在フォルダ)に作る
                     Execute = _ => _assets.CreateAsset(captured),
                 });

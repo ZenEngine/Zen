@@ -23,13 +23,17 @@ namespace ZenEditor.App.Plugins.Contributions
         {
             _commands.Register(new CommandDescriptor
             {
-                Id = "Details.CopyValue", Title = "Copy", Category = "Details",
+                Id = "Details.CopyValue",
+                Title = "Copy",
+                Category = "Details",
                 CanExecute = ctx => (ctx.Source as DetailPanelViewModel)?.CanCopySelected ?? false,
                 Execute = ctx => { if (ctx.Source is DetailPanelViewModel vm) _ = vm.CopyValueAsync(vm.SelectedRow); },
             });
             _commands.Register(new CommandDescriptor
             {
-                Id = "Details.PasteValue", Title = "Paste", Category = "Details",
+                Id = "Details.PasteValue",
+                Title = "Paste",
+                Category = "Details",
                 CanExecute = ctx => (ctx.Source as DetailPanelViewModel)?.SelectedRow?.Handle is { ReadOnly: false },
                 Execute = ctx => { if (ctx.Source is DetailPanelViewModel vm) _ = vm.PasteValueAsync(vm.SelectedRow); },
             });

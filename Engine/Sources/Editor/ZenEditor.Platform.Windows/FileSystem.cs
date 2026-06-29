@@ -39,16 +39,16 @@ namespace ZenEditor.Platform.Windows
                             continue;
                         }
 
-                        if(!action.Invoke(
+                        if (!action.Invoke(
                             path + "/" + fileName.ToString(),
                             new FileInfoSlim()
                             {
-                                 IsDirectory = (findFileData.dwFileAttributes & (uint)FileAttributes.Directory) != 0,
+                                IsDirectory = (findFileData.dwFileAttributes & (uint)FileAttributes.Directory) != 0,
                             }))
                         {
                             break;
                         }
-                    } 
+                    }
                     while (PInvoke.FindNextFile(handle, out findFileData));
                 }
             }

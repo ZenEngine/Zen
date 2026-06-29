@@ -9,7 +9,7 @@ namespace ZenEditor.Core.Assets
     {
         public void Deserialize(Stream stream)
         {
-            
+
         }
     }
 }

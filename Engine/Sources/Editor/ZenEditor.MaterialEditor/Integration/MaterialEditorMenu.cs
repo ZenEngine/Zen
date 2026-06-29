@@ -35,19 +35,25 @@ namespace ZenEditor.MaterialEditor.Integration
         {
             commands.Register(new CommandDescriptor
             {
-                Id = CompileCommandId, Title = "Compile", Category = "Material",
+                Id = CompileCommandId,
+                Title = "Compile",
+                Category = "Material",
                 CanExecute = ctx => Graph(ctx) != null,
                 Execute = ctx => Graph(ctx)?.CompileCommand.Execute(null),
             });
             commands.Register(new CommandDescriptor
             {
-                Id = CloseCommandId, Title = "Close", Category = "Material",
+                Id = CloseCommandId,
+                Title = "Close",
+                Category = "Material",
                 CanExecute = ctx => Ctx(ctx)?.Window != null,
                 Execute = ctx => Ctx(ctx)?.Window?.Close(),
             });
             commands.Register(new CommandDescriptor
             {
-                Id = DeleteCommandId, Title = "Delete Selected Nodes", Category = "Material",
+                Id = DeleteCommandId,
+                Title = "Delete Selected Nodes",
+                Category = "Material",
                 CanExecute = ctx => Graph(ctx)?.SelectedNodes.Any(n => n.CanDelete) ?? false,
                 Execute = ctx => Graph(ctx)?.DeleteSelectionCommand.Execute(null),
             });
@@ -57,7 +63,9 @@ namespace ZenEditor.MaterialEditor.Integration
                 NodeCatalogEntry captured = entry;
                 commands.Register(new CommandDescriptor
                 {
-                    Id = AddCommandId(captured), Title = captured.DisplayName, Category = "Material Add",
+                    Id = AddCommandId(captured),
+                    Title = captured.DisplayName,
+                    Category = "Material Add",
                     CanExecute = ctx => Graph(ctx) != null,
                     Execute = ctx => Graph(ctx)?.SpawnNodeCommand.Execute(captured),
                 });

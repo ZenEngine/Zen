@@ -25,19 +25,25 @@ namespace ZenEditor.App.Plugins.Contributions
         {
             _commands.Register(new CommandDescriptor
             {
-                Id = "Outliner.Rename", Title = "Rename", Category = "Outliner",
+                Id = "Outliner.Rename",
+                Title = "Rename",
+                Category = "Outliner",
                 CanExecute = ctx => (ctx.Source as SceneOutlinerViewModel)?.CanRenameSelected ?? false,
                 Execute = ctx => (ctx.Source as SceneOutlinerViewModel)?.BeginRenameSelected(),
             });
             _commands.Register(new CommandDescriptor
             {
-                Id = "Outliner.Delete", Title = "Delete", Category = "Outliner",
+                Id = "Outliner.Delete",
+                Title = "Delete",
+                Category = "Outliner",
                 CanExecute = ctx => (ctx.Source as SceneOutlinerViewModel)?.SelectedItems.Count > 0,
                 Execute = ctx => (ctx.Source as SceneOutlinerViewModel)?.DeleteSelected(),
             });
             _commands.Register(new CommandDescriptor
             {
-                Id = "Outliner.SelectAll", Title = "Select All", Category = "Outliner",
+                Id = "Outliner.SelectAll",
+                Title = "Select All",
+                Category = "Outliner",
                 CanExecute = ctx => ctx.Source is SceneOutlinerViewModel,
                 Execute = ctx => (ctx.Source as SceneOutlinerViewModel)?.SelectAll(),
             });

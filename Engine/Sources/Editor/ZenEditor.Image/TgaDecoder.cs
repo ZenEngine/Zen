@@ -194,29 +194,29 @@ namespace ZenEditor.Image
             switch (baseType)
             {
                 case 1: // indexed
-                {
-                    int index = (depth == 16 ? (src[0] | (src[1] << 8)) : src[0]) - cmapFirst;
-                    int p = index * 4;
-                    if (palette != null && (uint)p + 4 <= (uint)palette.Length)
                     {
-                        palette.AsSpan(p, 4).CopyTo(dst);
+                        int index = (depth == 16 ? (src[0] | (src[1] << 8)) : src[0]) - cmapFirst;
+                        int p = index * 4;
+                        if (palette != null && (uint)p + 4 <= (uint)palette.Length)
+                        {
+                            palette.AsSpan(p, 4).CopyTo(dst);
+                        }
+                        else
+                        {
+                            dst[0] = dst[1] = dst[2] = 0;
+                            dst[3] = 255;
+                        }
+                        break;
                     }
-                    else
-                    {
-                        dst[0] = dst[1] = dst[2] = 0;
-                        dst[3] = 255;
-                    }
-                    break;
-                }
                 case 3: // grayscale
-                {
-                    byte g = src[0];
-                    dst[0] = g;
-                    dst[1] = g;
-                    dst[2] = g;
-                    dst[3] = 255;
-                    break;
-                }
+                    {
+                        byte g = src[0];
+                        dst[0] = g;
+                        dst[1] = g;
+                        dst[2] = g;
+                        dst[3] = 255;
+                        break;
+                    }
                 default: // truecolor
                     ConvertColor(src, depth, dst);
                     break;
@@ -242,15 +242,15 @@ namespace ZenEditor.Image
                     break;
                 case 15:
                 case 16:
-                {
-                    int v = src[0] | (src[1] << 8);
-                    int r5 = (v >> 10) & 31, g5 = (v >> 5) & 31, b5 = v & 31;
-                    dst[0] = (byte)((r5 << 3) | (r5 >> 2));
-                    dst[1] = (byte)((g5 << 3) | (g5 >> 2));
-                    dst[2] = (byte)((b5 << 3) | (b5 >> 2));
-                    dst[3] = 255; // attribute ビットは不定なので不透明扱い
-                    break;
-                }
+                    {
+                        int v = src[0] | (src[1] << 8);
+                        int r5 = (v >> 10) & 31, g5 = (v >> 5) & 31, b5 = v & 31;
+                        dst[0] = (byte)((r5 << 3) | (r5 >> 2));
+                        dst[1] = (byte)((g5 << 3) | (g5 >> 2));
+                        dst[2] = (byte)((b5 << 3) | (b5 >> 2));
+                        dst[3] = 255; // attribute ビットは不定なので不透明扱い
+                        break;
+                    }
                 case 8:
                     dst[0] = dst[1] = dst[2] = src[0];
                     dst[3] = 255;

@@ -28,12 +28,16 @@ namespace ZenEditor.App.Plugins.Contributions
         {
             _commands.Register(new CommandDescriptor
             {
-                Id = "Viewport.Launch", Title = "Launch Runtime", Category = "Viewport",
+                Id = "Viewport.Launch",
+                Title = "Launch Runtime",
+                Category = "Viewport",
                 Execute = _ => _viewport.Start(),
             });
             _commands.Register(new CommandDescriptor
             {
-                Id = "Viewport.Stop", Title = "Stop Runtime", Category = "Viewport",
+                Id = "Viewport.Stop",
+                Title = "Stop Runtime",
+                Category = "Viewport",
                 Execute = _ => _viewport.Stop(),
             });
             _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.None, "F5"), CommandId = "Viewport.Launch" });

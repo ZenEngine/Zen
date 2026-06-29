@@ -50,29 +50,39 @@ namespace ZenEditor.App.Plugins.Contributions
         {
             _commands.Register(new CommandDescriptor
             {
-                Id = "Undo.Undo", Title = "Undo", Category = "Edit",
+                Id = "Undo.Undo",
+                Title = "Undo",
+                Category = "Edit",
                 CanExecute = _ => _undo.CanUndo,
                 Execute = _ => _undo.Undo(),
             });
             _commands.Register(new CommandDescriptor
             {
-                Id = "Undo.Redo", Title = "Redo", Category = "Edit",
+                Id = "Undo.Redo",
+                Title = "Redo",
+                Category = "Edit",
                 CanExecute = _ => _undo.CanRedo,
                 Execute = _ => _undo.Redo(),
             });
             _commands.Register(new CommandDescriptor
             {
-                Id = "Window.ResetLayout", Title = "Reset Layout", Category = "Window",
+                Id = "Window.ResetLayout",
+                Title = "Reset Layout",
+                Category = "Window",
                 Execute = _ => _mainWindow.ResetLayout(),
             });
             _commands.Register(new CommandDescriptor
             {
-                Id = "Window.ThemeGallery", Title = "Theme Gallery", Category = "Window",
+                Id = "Window.ThemeGallery",
+                Title = "Theme Gallery",
+                Category = "Window",
                 Execute = _ => ThemeGalleryWindow.ShowSingleton(Owner),
             });
             _commands.Register(new CommandDescriptor
             {
-                Id = "Editor.Settings", Title = "Editor Settings…", Category = "Window",
+                Id = "Editor.Settings",
+                Title = "Editor Settings…",
+                Category = "Window",
                 Execute = _ =>
                 {
                     // 表示対象は ISettingsUIProvider 実装クラスのみ([SettingsFile] の保存とは独立)。
@@ -85,12 +95,16 @@ namespace ZenEditor.App.Plugins.Contributions
             });
             _commands.Register(new CommandDescriptor
             {
-                Id = "File.Exit", Title = "Exit", Category = "File",
+                Id = "File.Exit",
+                Title = "Exit",
+                Category = "File",
                 Execute = _ => (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Shutdown(),
             });
             _commands.Register(new CommandDescriptor
             {
-                Id = "Help.About", Title = "About Zen Editor", Category = "Help",
+                Id = "Help.About",
+                Title = "About Zen Editor",
+                Category = "Help",
                 Execute = _ => Debug.WriteLine("[Zen Editor] Avalonia editor — central command/keymap + plugins"),
             });
 

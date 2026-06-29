@@ -50,7 +50,8 @@ namespace ZenEditor.Tests
             int invoked = 0;
             reg.Register(new CommandDescriptor
             {
-                Id = "x", Title = "X",
+                Id = "x",
+                Title = "X",
                 CanExecute = c => c.Selection.Count > 0,
                 Execute = _ => invoked++,
             });

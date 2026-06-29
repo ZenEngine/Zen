@@ -121,7 +121,7 @@ namespace ZenEditor.App
 
             base.OnFrameworkInitializationCompleted();
         }
-        
+
         // 起動引数からプロジェクトパスを解決(CLI と同じ ZenProject.TakeProjectPath を使う)。
         // 受理形式: --project <path> / --project=<path> / 裸の *.znproj。無ければ開発用の既定。
         private static string ResolveProjectPath()

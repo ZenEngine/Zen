@@ -59,12 +59,16 @@ namespace ZenEditor.SamplePlugin
             // コマンドを登録（メニュー/ショートカット共通の実体）。
             _commands.Register(new CommandDescriptor
             {
-                Id = "Sample.Action", Title = "Sample Action", Category = "Tools",
+                Id = "Sample.Action",
+                Title = "Sample Action",
+                Category = "Tools",
                 Execute = _ => Debug.WriteLine("[SamplePlugin] Sample Action invoked"),
             });
             _commands.Register(new CommandDescriptor
             {
-                Id = "Sample.LogSelection", Title = "Sample: Log Selection", Category = "Tools",
+                Id = "Sample.LogSelection",
+                Title = "Sample: Log Selection",
+                Category = "Tools",
                 Execute = ctx => Debug.WriteLine($"[SamplePlugin] Selection count = {ctx.Selection.Count}"),
             });
 
