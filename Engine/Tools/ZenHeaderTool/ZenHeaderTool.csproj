@@ -5,8 +5,17 @@
     <TargetFramework>net8.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <AssemblyName>ZenHeaderTool</AssemblyName>
+    <AssemblyName>Zen-HeaderTool</AssemblyName>
     <RootNamespace>Zen.Tools.ZenHeaderTool</RootNamespace>
+    <UseAppHost>true</UseAppHost>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+    <OutputPath Condition="'$(ZenHeaderToolOutputDir)' != ''">$(ZenHeaderToolOutputDir)</OutputPath>
+    <OutputPath Condition="'$(ZenHeaderToolOutputDir)' == ''">..\..\Binaries\Win64\$(Configuration)\</OutputPath>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="*.sharpmake.cs" />
+  </ItemGroup>
 
 </Project>

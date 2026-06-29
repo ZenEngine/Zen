@@ -64,7 +64,10 @@ namespace ZenEditor.Controls
         protected override Size ArrangeOverride(Size finalSize)
         {
             Size result = base.ArrangeOverride(finalSize);
-            ResizeEmbedded();
+            if (OperatingSystem.IsWindows())
+            {
+                ResizeEmbedded();
+            }
             return result;
         }
 

@@ -7,6 +7,7 @@ using Avalonia;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Core.Services;
+using ZenEditor.Material;
 using ZenEditor.Material.Compiler;
 using ZenEditor.Material.Model;
 using ZenEditor.Material.Model.Nodes;
@@ -22,14 +23,20 @@ namespace ZenEditor.MaterialEditor.ViewModels
         private readonly MaterialGraph _graph;
         private readonly SlangValidator? _validator;
         private readonly IUndoService? _undo;
+        private readonly MaterialAsset? _asset;
         private readonly Dictionary<MaterialNode, MaterialNodeViewModel> _nodeMap = new();
         private ConnectorViewModel? _pendingSource;
 
-        public MaterialGraphViewModel(MaterialGraph graph, SlangValidator? validator = null, IUndoService? undo = null)
+        public MaterialGraphViewModel(
+            MaterialGraph graph,
+            SlangValidator? validator = null,
+            IUndoService? undo = null,
+            MaterialAsset? asset = null)
         {
             _graph = graph;
             _validator = validator;
             _undo = undo;
+            _asset = asset;
 
             foreach (MaterialNode node in graph.Nodes)
             {
@@ -50,6 +57,10 @@ namespace ZenEditor.MaterialEditor.ViewModels
 
         /// <summary>このエディタの Undo サービス(無ければ null)。子ビュー(詳細パネル)が共有する。</summary>
         public IUndoService? Undo => _undo;
+
+        public MaterialAsset? Asset => _asset;
+
+        public SlangCompileResult? LastCompileResult { get; private set; }
 
         public IReadOnlyList<NodeCatalogEntry> PaletteEntries => NodeCatalog.Entries;
 
@@ -471,6 +482,7 @@ namespace ZenEditor.MaterialEditor.ViewModels
         private void Compile()
         {
             SlangCompileResult result = new SlangMaterialCompiler().Compile(_graph);
+            LastCompileResult = result;
 
             // 自前の型チェック診断 + slangc による実コンパイル検証。
             var diagnostics = new List<MaterialDiagnostic>(result.Diagnostics);
@@ -487,6 +499,11 @@ namespace ZenEditor.MaterialEditor.ViewModels
                 node.IsError = errored.TryGetValue(node.Model, out string? msg);
                 node.ErrorMessage = node.IsError ? msg : null;
             }
+
+            _asset?.CaptureCompileResult(
+                _graph,
+                result,
+                diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error));
 
             string header = string.Join("\n", diagnostics
                 .Select(d => $"// [{d.Severity}] {d.Node?.Title ?? "?"}: {d.Message}"));

@@ -6,6 +6,7 @@
 #include <ZnUi/UiRenderer.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/DeferredRenderer.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderer/GpuMaterial.h>
 #include <ZnMeshCook/RenderMesh.h>
@@ -16,7 +17,14 @@
 #include <ZnEngine/Assets/MaterialSystem.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnEngine/IViewportClient.h>
+#include <ZnEngine/Components/LightComponent.h>
+#include <ZnEngine/Components/DirectionalLightComponent.h>
+#include <ZnEngine/Components/PointLightComponent.h>
+#include <ZnRenderer/GpuLight.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/Misc/Paths.h>
+#include <vector>
 #include <ZnCore/Containers/Span.h>
 #include <cstddef>
 #include <cstring>
@@ -212,6 +220,8 @@ namespace zen
 		// scene 描画機能(Phase1: mesh)。ViewportContext に登録する(UI は scene を所有しない)。
 		_shaderLibrary = std::make_unique<ShaderLibrary>();
 		_meshFeature = std::make_unique<MeshFeature>(*_device, *_shaderLibrary);
+		// Deferred のライティング資源(PSO + dev ライト)。G-Buffer は MeshFeature が書く。
+		_deferred = std::make_unique<DeferredRenderer>(*_device, *_shaderLibrary);
 
 		// 描画対象(scene)に feature を登録(features は ViewportContext から分離)。
 		_scene.AddFeature(_meshFeature.get());
@@ -222,14 +232,34 @@ namespace zen
 		// dev デモ content をロードして feature に登録(合成ルートの責務)。
 		CreateDevMeshContent(*_device, *_meshFeature, *_assetManager, *_materialSystem);
 
-		// シーンの Entity(当面データのみ。コンポーネント/描画配線は次段)。
-		(void)_world.CreateEntity();
+		// dev ライト: EntityWorld に LightComponent を持つ Entity を作る。これを毎フレーム走査して
+		// GPU ライトバッファへ流す(LightComponent → Deferred の本配線。content 投入は将来エディタ/ロード)。
+		{
+			const EntityId sunId{ _world.CreateEntity() };
+			auto* sun{ new DirectionalLightComponent{} };
+			sun->SetColor(LinearColor{ 1.0f, 0.98f, 0.95f, 1.0f });
+			sun->SetIntensity(3.0f);
+			// 向き: 回転で表す(forward=-Z を回転)。少し上から差す向きにする。
+			sun->SetLocalTransform(Vector3f{ 0.0f, 0.0f, 0.0f },
+				Quaternion::FromRotationX(-0.9f), Vector3f{ 1.0f, 1.0f, 1.0f });
+			_world.GetEntity(sunId)->AddComponent(sun);
+
+			const EntityId pointId{ _world.CreateEntity() };
+			auto* point{ new PointLightComponent{} };
+			point->SetColor(LinearColor{ 1.0f, 0.6f, 0.3f, 1.0f });
+			point->SetIntensity(5.0f);
+			point->SetAttenuationRadius(15.0f);
+			point->SetLocalTransform(Vector3f{ 2.0f, 2.0f, 2.0f },
+				Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
+			_world.GetEntity(pointId)->AddComponent(point);
+		}
 
 		// ViewportContext をレジストリ(slot_map)へ登録し、id を採番。scene を紐づける。
 		_mainViewportId = _viewports.emplace();
 		ViewportContext* context{ _viewports.get(_mainViewportId) };
 		context->SetId(_mainViewportId);
 		context->SetScene(&_scene);
+		context->SetDeferredRenderer(_deferred.get());
 
 		// 注入された client を id で context に疎結合し、ClientList に載せる。入力は ClientList を1つ登録。
 		// context は client の CameraState を参照する(RenderView は描画時に context が生成)。
@@ -256,6 +286,48 @@ namespace zen
 		UiApplication::GetInstance()->AddWindow(uiWindow);
 	}
 
+	void EngineLoop::CollectAndUploadLights()
+	{
+		// EntityWorld の全 Entity を走査し、LightComponent を GpuLight へ詰める(RTTI 無し: AsLight)。
+		std::vector<GpuLight> lights{};
+		for (Entity& entity : _world.Entities())
+		{
+			entity.ForEachComponent([&lights](EntityComponent& component)
+			{
+				LightComponent* light{ component.AsLight() };
+				if (light == nullptr)
+				{
+					return;
+				}
+
+				GpuLight gpu{};
+				const LinearColor color{ light->GetColor() };
+				gpu.color[0] = color.GetR();
+				gpu.color[1] = color.GetG();
+				gpu.color[2] = color.GetB();
+				gpu.intensity = light->GetIntensity();
+
+				const Vector3f location{ light->GetLocalLocation() };
+				const Quaternion rotation{ light->GetLocalRotation() };
+				if (light->GetLightKind() == LightKind::Point)
+				{
+					gpu.type = static_cast<uint32_t>(GpuLightType::Point);
+					std::memcpy(gpu.position, &location, sizeof(gpu.position));
+					gpu.radius = static_cast<PointLightComponent*>(light)->GetAttenuationRadius();
+				}
+				else
+				{
+					gpu.type = static_cast<uint32_t>(GpuLightType::Directional);
+					// 進行方向 = 回転 × forward(-Z)。シェーダは normalize(-direction) を Ldir に使う。
+					const Vector3f direction{ rotation.RotateVector(Vector3f{ 0.0f, 0.0f, -1.0f }) };
+					std::memcpy(gpu.direction, &direction, sizeof(gpu.direction));
+				}
+				lights.push_back(gpu);
+			});
+		}
+		_deferred->SetLights(lights.data(), static_cast<uint32_t>(lights.size()));
+	}
+
 	void EngineLoop::Tick()
 	{
 		if (_device)
@@ -267,6 +339,12 @@ namespace zen
 		const float deltaSeconds{ static_cast<float>(_lastTickTime.ElapsedAsSeconds()) };
 		_lastTickTime = PlatformInstant::Now();
 		_clientList.Update(deltaSeconds);
+
+		// EntityWorld の LightComponent を集めて GPU ライトバッファへ流す(描画より前)。
+		if (_deferred)
+		{
+			CollectAndUploadLights();
+		}
 
 		// OSメッセージのポンプと描画処理を実行。
 		UiApplication::GetInstance()->Tick();

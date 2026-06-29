@@ -188,10 +188,14 @@ namespace Zen
 
         public static CommonTarget[] GetWin64HostToolTargets()
         {
+            // ホストツール(ZenTools 等)はエンジンと同じ構成セットを持たせる。これにより
+            // どの構成(Debug/Profile/Retail/Asan)からでもビルド/参照でき、CI のマトリクス構成で
+            // ZenTools をビルドできる(以前は Debug のみで Profile/Retail/Asan が解決できず失敗した)。
+            // 中身の .NET ツールは Debug/Release の2種にマップする(ZenToolsProject 側)。
             var defaultTarget = new CommonTarget(
                 Platform.win64,
                 DevEnv.vs2026,
-                Optimization.Debug,
+                Optimization.Debug | Optimization.Profile | Optimization.Retail | Optimization.Asan,
                 Blob.NoBlob,
                 BuildSystem.MSBuild,
                 GraphicAPI.DirectX12,

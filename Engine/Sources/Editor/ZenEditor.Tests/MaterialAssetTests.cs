@@ -1,0 +1,99 @@
+using System;
+using System.IO;
+using System.Linq;
+using Xunit;
+using ZenEditor.Core.Assets;
+using ZenEditor.Material;
+using ZenEditor.Material.Compiler;
+using ZenEditor.Material.Model;
+using ZenEditor.Material.Model.Nodes;
+using ZenEditor.MaterialEditor.ViewModels;
+
+namespace ZenEditor.Tests
+{
+    public sealed class MaterialAssetTests : IDisposable
+    {
+        private readonly string _path = Path.Combine(
+            Path.GetTempPath(),
+            "ZenMaterial_" + Guid.NewGuid().ToString("N") + ".znasset");
+
+        [Fact]
+        public void GraphDocument_RoundTripsNodesConnectionsAndDefaults()
+        {
+            MaterialGraph graph = CreateParameterizedGraph();
+
+            MaterialGraph restored = MaterialGraphDocument.FromGraph(graph).ToGraph();
+            SlangCompileResult result = new SlangMaterialCompiler().Compile(restored);
+
+            var scalar = restored.Nodes.OfType<ScalarParameterNode>().Single();
+            Assert.Equal("Roughness", scalar.ParameterName);
+            Assert.Equal(0.35f, scalar.Value);
+            Assert.Contains("surface.roughness = params.Roughness;", result.Source);
+            Assert.Single(result.Parameters);
+            Assert.Equal("Roughness", result.Parameters[0].Name);
+        }
+
+        [Fact]
+        public void ViewModelCompile_UpdatesMaterialAssetGraphAndArtifact()
+        {
+            MaterialGraph graph = CreateParameterizedGraph();
+            var asset = new MaterialAsset();
+
+            _ = new MaterialGraphViewModel(graph, validator: null, undo: null, asset: asset);
+
+            Assert.NotEmpty(asset.Graph.Nodes);
+            Assert.Contains("public struct GeneratedMaterial : IMaterial", asset.Compiled.Source);
+            Assert.Contains("surface.roughness = params.Roughness;", asset.Compiled.Source);
+            MaterialParameterLayout parameter = Assert.Single(asset.Compiled.Parameters);
+            Assert.Equal("Roughness", parameter.Name);
+            Assert.Equal(MaterialValueType.Float1, parameter.Type);
+            Assert.Equal(0.35f, parameter.DefaultValue);
+            Assert.False(asset.Compiled.HasErrors);
+        }
+
+        [Fact]
+        public void AssetSerializer_RoundTripsMaterialGraphAndCompileArtifact()
+        {
+            MaterialGraph graph = CreateParameterizedGraph();
+            SlangCompileResult result = new SlangMaterialCompiler().Compile(graph);
+            var asset = new MaterialAsset();
+            asset.CaptureCompileResult(graph, result, hasErrors: false);
+
+            var types = new AssetTypeRegistry();
+            types.RegisterType(new AssetTypeDescriptor { Type = typeof(MaterialAsset), DisplayName = "Material" });
+            var serializer = new AssetSerializer(types);
+            File.WriteAllBytes(_path, serializer.Write(asset, AssetId.New(), editorMetadata: null));
+
+            MaterialAsset loaded = Assert.IsType<MaterialAsset>(serializer.Read(_path));
+            Assert.Contains("GeneratedMaterial", loaded.Compiled.Source);
+            Assert.Equal("GeneratedMaterial", loaded.Compiled.MaterialTypeName);
+            Assert.Equal("GeneratedMaterialParams", loaded.Compiled.ParameterTypeName);
+            Assert.Single(loaded.Compiled.Parameters);
+
+            SlangCompileResult restored = new SlangMaterialCompiler().Compile(loaded.ToGraph());
+            Assert.Contains("surface.roughness = params.Roughness;", restored.Source);
+            Assert.Single(restored.Parameters);
+        }
+
+        private static MaterialGraph CreateParameterizedGraph()
+        {
+            var graph = new MaterialGraph();
+            var parameter = new ScalarParameterNode
+            {
+                ParameterName = "Roughness",
+                Value = 0.35f,
+                EditorX = 96,
+                EditorY = 120,
+            };
+            graph.Add(parameter);
+            graph.Connect(parameter.Outputs[0], graph.Output.Roughness);
+            graph.Output.Alpha.DefaultValue = 0.75f;
+            return graph;
+        }
+
+        public void Dispose()
+        {
+            try { File.Delete(_path); } catch { }
+        }
+    }
+}

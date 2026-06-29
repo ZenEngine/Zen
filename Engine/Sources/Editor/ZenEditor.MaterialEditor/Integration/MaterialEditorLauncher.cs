@@ -1,28 +1,40 @@
 using Avalonia.Controls;
 using ZenEditor.Core.Services;
+using ZenEditor.Material;
+using ZenEditor.Material.Compiler;
 using ZenEditor.Material.Model;
 using ZenEditor.Material.Model.Nodes;
 using ZenEditor.MaterialEditor.ViewModels;
 using ZenEditor.MaterialEditor.Views;
 
-using ZenEditor.Material;
 namespace ZenEditor.MaterialEditor.Integration
 {
-    /// <summary>マテリアルエディタ ウィンドウを開く。アセット保存層が来るまでは新規グラフを開く。</summary>
     public static class MaterialEditorLauncher
     {
         public static Window OpenNew(Window? owner, IUndoService? undo = null)
         {
-            var graph = new MaterialGraph();
+            MaterialGraph graph = CreateSampleGraph();
+            return Open(owner, "Material Editor - Zen", graph, asset: null, undo);
+        }
 
-            // 空だと分かりにくいので、Constant → 出力 の最小サンプルを置いておく。
-            var constant = new ConstantNode { Value = 0.5f, EditorX = 120, EditorY = 180 };
-            graph.Add(constant);
-            graph.Connect(constant.Outputs[0], graph.Output.BaseColor);
+        public static Window OpenAsset(Window? owner, string virtualPath, MaterialAsset asset, IUndoService? undo = null)
+        {
+            string title = string.IsNullOrWhiteSpace(virtualPath)
+                ? "Material Editor - Zen"
+                : $"Material Editor - {System.IO.Path.GetFileNameWithoutExtension(virtualPath)}";
+            return Open(owner, title, asset.ToGraph(), asset, undo);
+        }
 
+        private static Window Open(
+            Window? owner,
+            string title,
+            MaterialGraph graph,
+            MaterialAsset? asset,
+            IUndoService? undo)
+        {
             var window = new Window
             {
-                Title = "Material Editor — Zen",
+                Title = title,
                 Width = 1140,
                 Height = 700,
                 WindowStartupLocation = owner != null
@@ -31,7 +43,10 @@ namespace ZenEditor.MaterialEditor.Integration
                 Content = new MaterialEditorView
                 {
                     DataContext = new MaterialGraphViewModel(
-                        graph, new ZenEditor.Material.Compiler.SlangValidator(), undo),
+                        graph,
+                        new SlangValidator(),
+                        undo,
+                        asset),
                 },
             };
 
@@ -43,7 +58,17 @@ namespace ZenEditor.MaterialEditor.Integration
             {
                 window.Show();
             }
+
             return window;
+        }
+
+        private static MaterialGraph CreateSampleGraph()
+        {
+            var graph = new MaterialGraph();
+            var constant = new ConstantNode { Value = 0.5f, EditorX = 120, EditorY = 180 };
+            graph.Add(constant);
+            graph.Connect(constant.Outputs[0], graph.Output.BaseColor);
+            return graph;
         }
     }
 }

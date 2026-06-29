@@ -2,7 +2,10 @@ module PerView;
 
 public struct PerView
 {
-    public float4x4 viewProj;
+    public float4x4 viewProj;       // world→clip(VS が使う)
+    public float4x4 invViewProj;    // clip→world(deferred のワールド座標再構成用)
+    public float3 cameraWorldPos;   // カメラのワールド座標(視線ベクトル用)
+    public float _pad0;
 };
 
 // ルートCBV(GlobalRootSignature の [1] = b1)。C++ は SetFrameConstants(GpuVA) で供給する。

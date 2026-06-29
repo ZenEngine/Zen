@@ -13,6 +13,7 @@ namespace zen
 {
 	class ShaderLibrary;
 	class MeshFeature;
+	class DeferredRenderer;
 	class IViewportClient;
 	class AssetManager;
 	class MaterialSystem;
@@ -38,10 +39,13 @@ namespace zen
 		[[nodiscard]] bool IsExitRequested() const;
 
 	private:
+		void CollectAndUploadLights(); // EntityWorld の LightComponent を集め DeferredRenderer へ毎フレーム供給
+
 		uint64_t _frameCount{ 0 };
 		std::unique_ptr<rhi::Device> _device{};
 		std::unique_ptr<ShaderLibrary> _shaderLibrary{};
 		std::unique_ptr<MeshFeature> _meshFeature{};
+		std::unique_ptr<DeferredRenderer> _deferred{}; // Deferred ライティング資源(PSO + dev ライト)
 		std::unique_ptr<AssetManager> _assetManager{};      // アセットの所有/解決(EngineLoop が所有・参照を渡す)
 		std::unique_ptr<MaterialSystem> _materialSystem{};  // 共有 GpuMaterial バッファの所有者
 		std::unique_ptr<IViewportClient> _viewportClient{}; // 具象はアプリが注入(EngineLoop は基底のみ依存)

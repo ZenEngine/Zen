@@ -26,18 +26,21 @@ namespace zen
 		: _device{ device }
 	{
 		// この feature は描画技術(pipeline)のみ持つ。content(mesh/材質)は AddMeshInstance で登録される。
+		// Deferred: G-Buffer(MRT 3 枚)へ baseColor / 法線 / roughness・metallic を書く(ライティングは後段)。
 		rhi::GraphicsPipelineDesc desc{};
-		desc.vertexShader = shaders.GetBytecode("MeshForward", "VsMeshForward");
-		desc.pixelShader = shaders.GetBytecode("MeshForward", "PsMeshForward");
+		desc.vertexShader = shaders.GetBytecode("MeshGBuffer", "VsMeshGBuffer");
+		desc.pixelShader = shaders.GetBytecode("MeshGBuffer", "PsMeshGBuffer");
 		desc.topology = rhi::PrimitiveTopology::TriangleList;
 		desc.raster.cullMode = rhi::CullMode::Back; // 背面カリング(前面=CW。裏返るなら frontCounterClockwise=true)。
 		desc.depthStencil.depthTestEnable = true;
 		desc.depthStencil.depthWriteEnable = true;
 		desc.depthStencil.depthCompareOp = rhi::CompareOp::Greater; // reverse-Z
-		desc.numColorTargets = 1;
-		desc.colorFormats[0] = rhi::TextureFormat::B8G8R8A8_Unorm;
+		desc.numColorTargets = 3;
+		desc.colorFormats[0] = rhi::TextureFormat::B8G8R8A8_Unorm; // baseColor
+		desc.colorFormats[1] = rhi::TextureFormat::R16G16_Float;   // 法線(octahedral)
+		desc.colorFormats[2] = rhi::TextureFormat::R8G8_Unorm;     // roughness, metallic
 		desc.depthFormat = rhi::TextureFormat::D32_Float;
-		desc.debugName = u8"MeshForwardPipeline";
+		desc.debugName = u8"MeshGBufferPipeline";
 		_pipeline = device.CreateGraphicsPipeline(desc);
 	}
 
@@ -70,7 +73,7 @@ namespace zen
 			for (const SubMesh& subMesh : mesh.SubMeshes())
 			{
 				DrawPacket packet{ DrawPacket::CreateDrawIndexed(
-					StringId{ u8"MeshForward" }, _pipeline,
+					StringId{ u8"MeshGBuffer" }, _pipeline,
 					indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
 					subMesh.indexCount, subMesh.materialSlot /*sortKey=materialSlot*/) };
 				packet.state.frameConstants = frameConstants;

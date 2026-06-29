@@ -5,7 +5,7 @@ namespace ZenEditor.Material.Model.Nodes
 {
     /// <summary>
     /// 名前付きスカラパラメータ。出力のみ。<see cref="ConstantNode"/> と違い、値はシェーダに焼かず
-    /// <c>MaterialParams</c> のフィールド(=データ側)として出力される。値を変えても生成ソースは
+    /// <c>GeneratedMaterialParams</c> のフィールド(=データ側)として出力される。値を変えても生成ソースは
     /// 不変なので再コンパイル不要(permutation が増えない)。
     /// </summary>
     public sealed class ScalarParameterNode : MaterialNode

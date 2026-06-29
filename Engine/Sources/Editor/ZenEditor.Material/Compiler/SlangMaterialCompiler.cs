@@ -12,7 +12,7 @@ namespace ZenEditor.Material.Compiler
     public sealed record MaterialDiagnostic(MaterialNode? Node, DiagnosticSeverity Severity, string Message);
 
     /// <summary>
-    /// マテリアルパラメータ 1 つ(<c>MaterialParams</c> 構造体の 1 フィールド)。
+    /// マテリアルパラメータ 1 つ(<c>GeneratedMaterialParams</c> 構造体の 1 フィールド)。
     /// <see cref="Value"/> は**ソースに焼かず**ランタイムがパラメータバッファへ書く現在値。
     /// 同じトポロジなら値が変わっても生成ソースは不変 = シェーダ permutation が増えない。
     /// </summary>
@@ -21,6 +21,8 @@ namespace ZenEditor.Material.Compiler
     public sealed class SlangCompileResult
     {
         public string Source { get; init; } = string.Empty;
+        public string MaterialTypeName { get; init; } = "GeneratedMaterial";
+        public string ParameterTypeName { get; init; } = "GeneratedMaterialParams";
         public IReadOnlyList<MaterialDiagnostic> Diagnostics { get; init; } = new List<MaterialDiagnostic>();
 
         /// <summary>このマテリアルが必要とするパラメータ(=データ側へ書く値)。空ならパラメータ無し。</summary>
@@ -50,13 +52,18 @@ namespace ZenEditor.Material.Compiler
             _lowered.Clear();
             _diagnostics.Clear();
 
-            MaterialExpr baseColor = LowerInput(graph.Output.BaseColor);
-            MaterialExpr output = Coerce(baseColor, graph.Output.BaseColor.ValueType, graph.Output);
+            MaterialExpr baseColor = Coerce(LowerInput(graph.Output.BaseColor), MaterialValueType.Float3, graph.Output);
+            MaterialExpr roughness = Coerce(LowerInput(graph.Output.Roughness), MaterialValueType.Float1, graph.Output);
+            MaterialExpr metallic = Coerce(LowerInput(graph.Output.Metallic), MaterialValueType.Float1, graph.Output);
+            MaterialExpr emissive = Coerce(LowerInput(graph.Output.Emissive), MaterialValueType.Float3, graph.Output);
+            MaterialExpr alpha = Coerce(LowerInput(graph.Output.Alpha), MaterialValueType.Float1, graph.Output);
 
-            string source = Emit(output);
+            string source = Emit(baseColor, roughness, metallic, emissive, alpha);
             return new SlangCompileResult
             {
                 Source = source,
+                MaterialTypeName = "GeneratedMaterial",
+                ParameterTypeName = "GeneratedMaterialParams",
                 Diagnostics = new List<MaterialDiagnostic>(_diagnostics),
                 Parameters = new List<MaterialParameter>(_params),
                 LineToNode = new Dictionary<int, MaterialNode>(_lineToNode),
@@ -110,7 +117,7 @@ namespace ZenEditor.Material.Compiler
         private readonly Dictionary<MaterialExpr, string> _symbols = new();
         private readonly Dictionary<int, MaterialNode> _lineToNode = new();
 
-        // パラメータ(=MaterialParams のフィールド)。値はソースに焼かずここへ集める。
+        // パラメータ(=GeneratedMaterialParams のフィールド)。値はソースに焼かずここへ集める。
         private readonly List<MaterialParameter> _params = new();
         private readonly Dictionary<string, MaterialParameter> _paramByName = new();
         private readonly HashSet<string> _usedFields = new();
@@ -120,7 +127,12 @@ namespace ZenEditor.Material.Compiler
         private int _counter;
         private int _bodyLines;
 
-        private string Emit(MaterialExpr root)
+        private string Emit(
+            MaterialExpr baseColorRoot,
+            MaterialExpr roughnessRoot,
+            MaterialExpr metallicRoot,
+            MaterialExpr emissiveRoot,
+            MaterialExpr alphaRoot)
         {
             _body = new StringBuilder();
             _symbols.Clear();
@@ -133,36 +145,60 @@ namespace ZenEditor.Material.Compiler
             _bodyLines = 0;
 
             // 先に本体を出す(ここで _params が確定する)。
-            string result = EmitExpr(root);
+            string baseColor = EmitExpr(baseColorRoot);
+            string roughness = EmitExpr(roughnessRoot);
+            string metallic = EmitExpr(metallicRoot);
+            string emissive = EmitExpr(emissiveRoot);
+            string alpha = EmitExpr(alphaRoot);
 
             bool hasParams = _params.Count > 0;
 
             var header = new StringBuilder();
             header.AppendLine("// Auto-generated material (Slang)");
+            header.AppendLine("import ZenMaterial;");
+            header.AppendLine();
+            header.AppendLine("public struct GeneratedMaterialParams");
+            header.AppendLine("{");
             if (hasParams)
             {
                 // パラメータ値はシェーダに焼かずデータ側(このフィールド=パラメータバッファ)に置く。
                 // 同じトポロジなら値が変わってもソースは不変 → permutation が増えない。
-                header.AppendLine("struct MaterialParams");
-                header.AppendLine("{");
                 foreach (MaterialParameter p in _params)
                 {
-                    header.AppendLine($"    {p.Type.SlangType()} {p.Field};");
+                    header.AppendLine($"    public {p.Type.SlangType()} {p.Field};");
                 }
-                header.AppendLine("};");
-                header.AppendLine();
             }
-            header.AppendLine(hasParams
-                ? "float3 evalMaterial(MaterialParams params)"
-                : "float3 evalMaterial()");
+            else
+            {
+                // Slang の実装差異を避けるため、空の parameter struct にはしない。
+                header.AppendLine("    public uint _unused;");
+            }
+            header.AppendLine("};");
+            header.AppendLine();
+            header.AppendLine("public struct GeneratedMaterial : IMaterial");
             header.AppendLine("{");
+            header.AppendLine("    typedef GeneratedMaterialParams ParameterType;");
+            header.AppendLine();
+            header.AppendLine("    public static const bool usesVertexStage = false;");
+            header.AppendLine("    public static const bool usesAlphaTest = false;");
+            header.AppendLine();
+            header.AppendLine("    public MaterialSurface evalSurface(SurfaceContext ctx, GeneratedMaterialParams params)");
+            header.AppendLine("    {");
 
             int headerLines = CountNewlines(header); // 本体直前までの行数
 
             var sb = new StringBuilder();
             sb.Append(header);
             sb.Append(_body);
-            sb.AppendLine($"    return {result};");
+            sb.AppendLine("    MaterialSurface surface;");
+            sb.AppendLine($"    surface.baseColor = {baseColor};");
+            sb.AppendLine("    surface.normalWS = ctx.normalWS;");
+            sb.AppendLine($"    surface.roughness = {roughness};");
+            sb.AppendLine($"    surface.metallic = {metallic};");
+            sb.AppendLine($"    surface.emissive = {emissive};");
+            sb.AppendLine($"    surface.alpha = {alpha};");
+            sb.AppendLine("    return surface;");
+            sb.AppendLine("    }");
             sb.AppendLine("}");
 
             // body 相対行 → 絶対行へ(診断のノード逆引き用)。

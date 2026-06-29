@@ -12,7 +12,7 @@ namespace ZenEditor.Tests
         public void Compile_EmptyGraph_BroadcastsDefaultToFloat3()
         {
             SlangCompileResult r = new SlangMaterialCompiler().Compile(new MaterialGraph());
-            Assert.Contains("float3 evalMaterial()", r.Source);
+            Assert.Contains("public struct GeneratedMaterial : IMaterial", r.Source);
             Assert.Contains("float3(0.0)", r.Source); // 未接続のスカラ既定値を float3 へブロードキャスト
             Assert.False(r.HasErrors);
         }
@@ -28,7 +28,7 @@ namespace ZenEditor.Tests
             SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
 
             Assert.Contains("float3(0.5)", r.Source);
-            Assert.Contains("return n", r.Source);
+            Assert.Contains("surface.baseColor = n", r.Source);
             Assert.False(r.HasErrors);
         }
 
@@ -100,6 +100,47 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void Compile_EmptyGraph_EmitsSurfaceDefaults()
+        {
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(new MaterialGraph());
+
+            Assert.Contains("surface.baseColor =", r.Source);
+            Assert.Contains("surface.normalWS = ctx.normalWS;", r.Source);
+            Assert.Contains("surface.roughness = 0.5;", r.Source);
+            Assert.Contains("surface.metallic = 0.0;", r.Source);
+            Assert.Contains("surface.emissive =", r.Source);
+            Assert.Contains("surface.alpha = 1.0;", r.Source);
+            Assert.False(r.HasErrors);
+        }
+
+        [Fact]
+        public void Compile_SurfaceOutputPins_EmitMaterialSurfaceFields()
+        {
+            var graph = new MaterialGraph();
+            var roughness = new ConstantNode { Value = 0.25f };
+            var metallic = new ConstantNode { Value = 1.0f };
+            var emissive = new Vector3Node { X = 0.1f, Y = 0.2f, Z = 0.3f };
+            var alpha = new ConstantNode { Value = 0.8f };
+            graph.Add(roughness);
+            graph.Add(metallic);
+            graph.Add(emissive);
+            graph.Add(alpha);
+            graph.Connect(roughness.Outputs[0], graph.Output.Roughness);
+            graph.Connect(metallic.Outputs[0], graph.Output.Metallic);
+            graph.Connect(emissive.Outputs[0], graph.Output.Emissive);
+            graph.Connect(alpha.Outputs[0], graph.Output.Alpha);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.Contains("surface.roughness = 0.25;", r.Source);
+            Assert.Contains("surface.metallic = 1.0;", r.Source);
+            Assert.Contains("float3(0.1, 0.2, 0.3)", r.Source);
+            Assert.Contains("surface.emissive =", r.Source);
+            Assert.Contains("surface.alpha = 0.8;", r.Source);
+            Assert.False(r.HasErrors);
+        }
+
+        [Fact]
         public void MathNodes_EmitBuiltinFunctionCalls()
         {
             var graph = new MaterialGraph();
@@ -126,9 +167,9 @@ namespace ZenEditor.Tests
 
             SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
 
-            Assert.Contains("struct MaterialParams", r.Source);
-            Assert.Contains("float Roughness;", r.Source);                    // フィールドとして宣言
-            Assert.Contains("float3 evalMaterial(MaterialParams params)", r.Source);
+            Assert.Contains("public struct GeneratedMaterialParams", r.Source);
+            Assert.Contains("public float Roughness;", r.Source);             // フィールドとして宣言
+            Assert.Contains("public struct GeneratedMaterial : IMaterial", r.Source);
             Assert.Contains("params.Roughness", r.Source);                   // 値でなく参照
             Assert.DoesNotContain("0.7", r.Source);                          // 値はソースに焼かれない
             Assert.Single(r.Parameters);

@@ -5,6 +5,7 @@
 namespace zen
 {
 	class SpatialComponent;
+	class LightComponent;
 
 	/** コンポーネントの安定 ID(当面プロセス内ユニーク。将来 Guid/永続化へ差し替え可)。 */
 	struct ComponentID final
@@ -27,6 +28,8 @@ namespace zen
 		virtual ~EntityComponent() = default;
 		[[nodiscard]] ComponentID GetComponentID() const noexcept { return _id; }
 		[[nodiscard]] virtual SpatialComponent* AsSpatial() noexcept { return nullptr; }
+		// ライト判定も RTTI を使わず仮想で行う(AsSpatial と同じ流儀)。
+		[[nodiscard]] virtual LightComponent* AsLight() noexcept { return nullptr; }
 
 	private:
 		friend class Entity;

@@ -23,33 +23,50 @@ namespace ZenEditor.Material.Compiler
         private static readonly Regex LocationLine =
             new(@"-->\s*.*?:(\d+):\d+", RegexOptions.Compiled);
 
-        private readonly string? _slangcPath;
+        private readonly string? _shaderCompilerPath;
+        private readonly string? _shaderSourceDirectory;
 
-        public SlangValidator(string? slangcPath = null) => _slangcPath = slangcPath ?? FindSlangc();
+        public SlangValidator(string? shaderCompilerPath = null)
+        {
+            _shaderCompilerPath = shaderCompilerPath ?? FindShaderCompiler();
+            _shaderSourceDirectory = FindShaderSourceDirectory();
+        }
 
-        public bool IsAvailable => _slangcPath != null && File.Exists(_slangcPath);
+        public bool IsAvailable =>
+            _shaderCompilerPath != null
+            && File.Exists(_shaderCompilerPath)
+            && _shaderSourceDirectory != null
+            && Directory.Exists(_shaderSourceDirectory);
 
         public IReadOnlyList<MaterialDiagnostic> Validate(SlangCompileResult compiled)
         {
             if (!IsAvailable)
             {
-                return new[] { new MaterialDiagnostic(null, DiagnosticSeverity.Warning, "slangc.exe が見つからず検証をスキップしました。") };
+                return new[] { new MaterialDiagnostic(null, DiagnosticSeverity.Warning, "Zen-ShaderCompiler.exe または ZenMaterial.slang が見つからず検証をスキップしました。") };
             }
 
-            string temp = Path.Combine(Path.GetTempPath(), $"zen_mat_{Guid.NewGuid():N}.slang");
+            string temp = Path.Combine(_shaderSourceDirectory!, $"__zen_mat_{Guid.NewGuid():N}.slang");
+            string tempDir = Path.Combine(Path.GetTempPath(), "ZenEditorMaterialValidation", Guid.NewGuid().ToString("N"));
             try
             {
-                // 末尾にエントリを足すと evalMaterial も型チェックされる。本体の行番号は保たれる。
-                // パラメータ有りの場合はゼロ初期化した MaterialParams を渡す(値は検証に無関係=型だけ見る)。
-                string call = compiled.Parameters.Count > 0
-                    ? "MaterialParams params = (MaterialParams)0; return float4(evalMaterial(params), 1.0);"
-                    : "return float4(evalMaterial(), 1.0);";
+                Directory.CreateDirectory(tempDir);
+
+                // 末尾にエントリを足すと GeneratedMaterial も型チェックされる。本体の行番号は保たれる。
                 var sb = new StringBuilder(compiled.Source);
                 sb.AppendLine();
-                sb.AppendLine($"[shader(\"fragment\")] float4 __zenValidate() : SV_Target {{ {call} }}");
+                sb.AppendLine("[shader(\"fragment\")]");
+                sb.AppendLine("float4 __zenValidate() : SV_Target");
+                sb.AppendLine("{");
+                sb.AppendLine("    SurfaceContext ctx = (SurfaceContext)0;");
+                sb.AppendLine("    ctx.normalWS = float3(0.0, 0.0, 1.0);");
+                sb.AppendLine("    GeneratedMaterialParams params = (GeneratedMaterialParams)0;");
+                sb.AppendLine("    GeneratedMaterial material;");
+                sb.AppendLine("    MaterialSurface surface = material.evalSurface(ctx, params);");
+                sb.AppendLine("    return float4(surface.baseColor + surface.emissive, surface.alpha);");
+                sb.AppendLine("}");
                 File.WriteAllText(temp, sb.ToString());
 
-                string output = RunSlangc(temp);
+                string output = RunShaderCompiler(temp, tempDir);
                 return Parse(output, compiled.LineToNode);
             }
             catch (Exception ex)
@@ -59,31 +76,40 @@ namespace ZenEditor.Material.Compiler
             finally
             {
                 try { File.Delete(temp); } catch { /* best effort */ }
+                try { Directory.Delete(tempDir, recursive: true); } catch { /* best effort */ }
             }
         }
 
-        private string RunSlangc(string slangFile)
+        private string RunShaderCompiler(string slangFile, string outputDir)
         {
             var psi = new ProcessStartInfo
             {
-                FileName = _slangcPath!,
+                FileName = _shaderCompilerPath!,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true,
-                WorkingDirectory = Path.GetDirectoryName(_slangcPath!), // slang.dll 等を見つけるため
+                WorkingDirectory = Path.GetDirectoryName(_shaderCompilerPath!), // slang.dll 等を見つけるため
             };
+            psi.ArgumentList.Add("--input");
             psi.ArgumentList.Add(slangFile);
-            psi.ArgumentList.Add("-target");
-            psi.ArgumentList.Add("spirv");
-            psi.ArgumentList.Add("-o");
-            psi.ArgumentList.Add(slangFile + ".spv");
+            psi.ArgumentList.Add("--entry");
+            psi.ArgumentList.Add("__zenValidate");
+            psi.ArgumentList.Add("--out-header");
+            psi.ArgumentList.Add(Path.Combine(outputDir, "MaterialValidation.h"));
+            psi.ArgumentList.Add("--out-reflection");
+            psi.ArgumentList.Add(Path.Combine(outputDir, "MaterialValidation.shader.json"));
+            psi.ArgumentList.Add("--out-bytecode");
+            psi.ArgumentList.Add(Path.Combine(outputDir, "MaterialValidation.dxil"));
+            psi.ArgumentList.Add("--profile");
+            psi.ArgumentList.Add("sm_6_6");
+            psi.ArgumentList.Add("--format");
+            psi.ArgumentList.Add("dxil");
 
             using var process = Process.Start(psi)!;
             string stderr = process.StandardError.ReadToEnd();
             string stdout = process.StandardOutput.ReadToEnd();
             process.WaitForExit(10000);
-            try { File.Delete(slangFile + ".spv"); } catch { /* ignore */ }
             return stderr + "\n" + stdout;
         }
 
@@ -120,20 +146,63 @@ namespace ZenEditor.Material.Compiler
             return diagnostics;
         }
 
-        // AppContext.BaseDirectory から上に向かって binaries/tools/slangc.exe を探す。
-        private static string? FindSlangc()
+        // AppContext.BaseDirectory から上に向かって Zen-ShaderCompiler.exe を探す。
+        private static string? FindShaderCompiler()
         {
-            string? dir = AppContext.BaseDirectory;
-            for (int i = 0; i < 12 && !string.IsNullOrEmpty(dir); i++)
+            foreach (string start in StartDirectories())
             {
-                string candidate = Path.Combine(dir, "binaries", "tools", "slangc.exe");
-                if (File.Exists(candidate))
+                string? dir = start;
+                for (int i = 0; i < 12 && !string.IsNullOrEmpty(dir); i++)
                 {
-                    return candidate;
+                    string[] candidates =
+                    {
+                        Path.Combine(dir, "Engine", "Binaries", "tools", "Zen-ShaderCompiler.exe"),
+                        Path.Combine(dir, "Engine", "Binaries", "Tools", "Zen-ShaderCompiler.exe"),
+                        Path.Combine(dir, "Binaries", "tools", "Zen-ShaderCompiler.exe"),
+                        Path.Combine(dir, "binaries", "tools", "Zen-ShaderCompiler.exe"),
+                    };
+                    foreach (string candidate in candidates)
+                    {
+                        if (File.Exists(candidate))
+                        {
+                            return candidate;
+                        }
+                    }
+                    dir = Path.GetDirectoryName(dir.TrimEnd(Path.DirectorySeparatorChar));
                 }
-                dir = Path.GetDirectoryName(dir.TrimEnd(Path.DirectorySeparatorChar));
             }
             return null;
+        }
+
+        private static string? FindShaderSourceDirectory()
+        {
+            foreach (string start in StartDirectories())
+            {
+                string? dir = start;
+                for (int i = 0; i < 12 && !string.IsNullOrEmpty(dir); i++)
+                {
+                    string[] candidates =
+                    {
+                        Path.Combine(dir, "Engine", "Shaders", "Private"),
+                        Path.Combine(dir, "Shaders", "Private"),
+                    };
+                    foreach (string candidate in candidates)
+                    {
+                        if (File.Exists(Path.Combine(candidate, "ZenMaterial.slang")))
+                        {
+                            return candidate;
+                        }
+                    }
+                    dir = Path.GetDirectoryName(dir.TrimEnd(Path.DirectorySeparatorChar));
+                }
+            }
+            return null;
+        }
+
+        private static IEnumerable<string> StartDirectories()
+        {
+            yield return AppContext.BaseDirectory;
+            yield return Directory.GetCurrentDirectory();
         }
     }
 }

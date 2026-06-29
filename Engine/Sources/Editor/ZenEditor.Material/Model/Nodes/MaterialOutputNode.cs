@@ -2,20 +2,26 @@ using ZenEditor.Material.Compiler;
 
 namespace ZenEditor.Material.Model.Nodes
 {
-    /// <summary>
-    /// マテリアルの最終出力(ルート)。コンパイラはここの入力からグラフを遡って HLSL を生成する。
-    /// 削除不可・1 グラフに 1 つ。
-    /// </summary>
+    /// <summary>Final material surface output node.</summary>
     public sealed class MaterialOutputNode : MaterialNode
     {
-        public MaterialOutputNode() => BaseColor = AddInput("Base Color", MaterialValueType.Float3);
+        public MaterialOutputNode()
+        {
+            BaseColor = AddInput("Base Color", MaterialValueType.Float3);
+            Roughness = AddInput("Roughness", MaterialValueType.Float1, 0.5f);
+            Metallic = AddInput("Metallic", MaterialValueType.Float1);
+            Emissive = AddInput("Emissive", MaterialValueType.Float3);
+            Alpha = AddInput("Alpha", MaterialValueType.Float1, 1.0f);
+        }
 
         public override string Title => "Material Output";
 
-        /// <summary>最終出力に流し込む入力ピン。</summary>
         public NodePin BaseColor { get; }
+        public NodePin Roughness { get; }
+        public NodePin Metallic { get; }
+        public NodePin Emissive { get; }
+        public NodePin Alpha { get; }
 
-        // ルートは出力ピンを持たない。コンパイラが BaseColor を直接 lower するのでここは通常呼ばれない。
         public override MaterialExpr Lower(IMaterialLowering lowering) => lowering.LowerInput(BaseColor);
     }
 }

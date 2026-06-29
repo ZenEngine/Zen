@@ -26,6 +26,7 @@ namespace Zen
             conf.AddProject<EntryProject>(target);
             conf.AddProject<ProjectProject>(target);
             conf.AddProject<InputProject>(target);
+            conf.AddProject<DevelopmentProject>(target);
             if (target.Platform == Platform.win64)
             {
                 conf.AddProject<ShaderAssetsProject>(target);
