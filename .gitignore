@@ -32,3 +32,4 @@ Engine/Thirdparty/Windows/AgilitySDK/*
 Engine/Thirdparty/Windows/Pix/*
 !Engine/Thirdparty/Windows/Pix/Pix.sharpmake.cs
 Saved/
+Engine/sharpmakeautocleanupdb_debugsolution.json
