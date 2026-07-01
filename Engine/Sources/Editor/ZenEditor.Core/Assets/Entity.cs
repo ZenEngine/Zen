@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Generic;
 using ZenEditor.Reflection.Entities;
 
@@ -11,6 +10,13 @@ namespace ZenEditor.Core.Assets
     /// </summary>
     public sealed class Entity
     {
+        /// <summary>世界内で安定なエンティティ ID(採番は WorldDocument)。既定 None。参照等価の代わりに同定/同期に使う。
+        /// set は WorldDocument が採番/adoption 時に使う(編集は document 経由が原則)。</summary>
+        public EntityId Id { get; set; }
+
+        /// <summary>このエンティティの変更世代(編集/同期の版管理用。変更ごとに更新)。</summary>
+        public uint Revision { get; set; }
+
         public string Name { get; set; } = string.Empty;
 
         /// <summary>「Type」列に出す種別ラベル(例: コンポーネント/クラス名)。空なら既定推定。</summary>
@@ -19,77 +25,31 @@ namespace ZenEditor.Core.Assets
         /// <summary>選択時に Details などへ渡す任意ペイロード(レガシ/モック用。例: PropertyDocument)。</summary>
         public object? Payload { get; set; }
 
-        /// <summary>このエンティティが所有するコンポーネント(動的型。フラットな所有リスト。C++ Entity._components 相当)。</summary>
+        /// <summary>このエンティティが所有するコンポーネント(動的型)。<b>フラット</b>(Unity 同様、コンポーネント間に
+        /// 階層は持たない)。transform の親子は <see cref="Children"/>(エンティティ階層)で表す。C++ Entity._components 相当。</summary>
         public List<ComponentInstance> Components { get; } = new();
 
-        /// <summary>
-        /// ルート Spatial コンポーネント(transform 階層の根。C++ Entity._rootSpatialComponent 相当)。
-        /// 最初に追加された Spatial がルートになり、以降の Spatial はこの配下にぶら下がる。
-        /// </summary>
-        public ComponentInstance? RootSpatial { get; private set; }
-
-        /// <summary>コンポーネント階層パネルで現在選択中=Details に出すコンポーネント。</summary>
+        /// <summary>コンポーネント一覧パネルで現在選択中=Details に出すコンポーネント。</summary>
         public ComponentInstance? ActiveComponent { get; set; }
 
-        /// <summary>
-        /// コンポーネントを追加する。所有リストへ載せ、Spatial なら階層へアタッチする
-        /// (C++ <c>Entity::AddComponent</c> と同じ規則: 最初の Spatial=ルート、以降は parentSpatial か
-        /// ルート配下)。非 Spatial はフラットなまま。
-        /// </summary>
-        public void AddComponent(ComponentInstance component, ComponentInstance? parentSpatial = null)
-        {
-            Components.Add(component);
+        /// <summary>コンポーネントを末尾へ追加する(フラット)。</summary>
+        public void AddComponent(ComponentInstance component) => Components.Add(component);
 
-            if (!component.IsSpatial)
+        /// <summary>コンポーネントを取り除く(フラット)。AddComponent の逆。</summary>
+        public bool RemoveComponent(ComponentInstance component)
+        {
+            if (!Components.Remove(component))
             {
-                return; // 非 Spatial は階層を作らない(エンティティ直下のフラット)。
+                return false;
             }
-            if (RootSpatial == null)
+            if (ReferenceEquals(ActiveComponent, component))
             {
-                RootSpatial = component; // 最初の Spatial がルート。
-                return;
+                ActiveComponent = null;
             }
-            ComponentInstance parent = parentSpatial is { IsSpatial: true } ? parentSpatial : RootSpatial;
-            component.Parent = parent;
-            parent.Children.Add(component);
+            return true;
         }
 
-        /// <summary>comp を newParent 配下へ index 位置に付け替えてよいか(Spatial 同士・循環なし・ルート不可)。</summary>
-        public bool CanReparentComponent(ComponentInstance comp, ComponentInstance? newParent)
-        {
-            if (!comp.IsSpatial || ReferenceEquals(comp, RootSpatial))
-            {
-                return false; // 非 Spatial・ルートは付け替え対象外。
-            }
-            if (newParent is not { IsSpatial: true } || ReferenceEquals(newParent, comp))
-            {
-                return false; // 落とし先は Spatial、かつ自分自身でない。
-            }
-            return !IsDescendant(newParent, comp); // 自分の子孫へは落とせない(循環防止)。
-        }
-
-        /// <summary>comp を newParent.Children の index 位置へ付け替える(検証は CanReparentComponent 済み前提)。</summary>
-        public void ReparentComponent(ComponentInstance comp, ComponentInstance newParent, int index)
-        {
-            comp.Parent?.Children.Remove(comp);
-            comp.Parent = newParent;
-            index = Math.Clamp(index, 0, newParent.Children.Count);
-            newParent.Children.Insert(index, comp);
-        }
-
-        private static bool IsDescendant(ComponentInstance node, ComponentInstance ancestor)
-        {
-            for (ComponentInstance? n = node; n != null; n = n.Parent)
-            {
-                if (ReferenceEquals(n, ancestor))
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        /// <summary>子エンティティ(アタッチ階層)。</summary>
+        /// <summary>子エンティティ(transform 親子 = エンティティ階層。Unity の GameObject 親子相当)。</summary>
         public List<Entity> Children { get; } = new();
 
         public Entity() { }

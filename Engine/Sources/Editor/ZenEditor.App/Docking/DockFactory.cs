@@ -13,16 +13,14 @@ namespace ZenEditor.App.Docking
         private readonly object _detailVm;
         private readonly object _logVm;
         private readonly object _historyVm;
-        private readonly object _componentHierarchyVm;
 
-        public DockFactory(object outlinerVm, object contentBrowserVm, object detailVm, object logVm, object historyVm, object componentHierarchyVm)
+        public DockFactory(object outlinerVm, object contentBrowserVm, object detailVm, object logVm, object historyVm)
         {
             _outlinerVm = outlinerVm;
             _contentBrowserVm = contentBrowserVm;
             _detailVm = detailVm;
             _logVm = logVm;
             _historyVm = historyVm;
-            _componentHierarchyVm = componentHierarchyVm;
         }
 
         public override IRootDock CreateLayout()
@@ -95,24 +93,6 @@ namespace ZenEditor.App.Docking
                 CanClose = false,
             };
 
-            var componentHierarchy = new ComponentHierarchyTool(_componentHierarchyVm)
-            {
-                Id = "Components",
-                Title = "Components",
-                CanClose = false,
-            };
-
-            // 右段は縦分割: 上=Components(選択エンティティのコンポーネント階層) / 下=Details(該当プロパティ)。
-            // UE の「コンポーネントツリー上・詳細下」レイアウト。上だけ Proportion を与え、下は残りを占める
-            // (両方に明示すると ProportionalStackPanel で潰れることがあるため、片側のみ指定)。
-            var componentsDock = new ToolDock
-            {
-                Id = "ComponentsDock",
-                Proportion = 0.35,
-                VisibleDockables = CreateList<IDockable>(componentHierarchy),
-                ActiveDockable = componentHierarchy,
-            };
-
             var detailDock = new ToolDock
             {
                 Id = "DetailDock",
@@ -125,10 +105,7 @@ namespace ZenEditor.App.Docking
                 Id = "RightColumn",
                 Orientation = Orientation.Vertical,
                 Proportion = 0.25,
-                VisibleDockables = CreateList<IDockable>(
-                    componentsDock,
-                    new ProportionalDockSplitter(),
-                    detailDock),
+                VisibleDockables = CreateList<IDockable>(detailDock),
             };
 
             // 上段中央: 左=Outliner / 中央=Viewport(横並び)。Details/Components はここに含めず、

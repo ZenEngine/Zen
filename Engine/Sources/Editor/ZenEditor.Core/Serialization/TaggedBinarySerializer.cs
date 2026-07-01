@@ -33,7 +33,7 @@ namespace ZenEditor.Core.Serialization
             SerializeCore(value, typeof(T), baseline, options);
 
         /// <summary>
-        /// 実行時型(<c>value.GetType()</c>)で直列化する(IAsset 等を実型のまま書きたい時)。
+        /// 実行時型(<c>value.GetType()</c>)で直列化する(Asset 等を実型のまま書きたい時)。
         /// ジェネリック版とオーバーロード解決で衝突しないよう名前を分けている。
         /// </summary>
         public byte[] SerializeRuntime(object value, TaggedBinarySerializerOptions? options = null) =>

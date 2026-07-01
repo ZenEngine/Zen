@@ -11,7 +11,7 @@ namespace ZenEditor.Core.Assets
     // wire ID は native の kStaticMeshAssetTypeId(MeshCook/RenderMesh.h)と一致させる。
     // これが無いと型名 FNV-1a になり、Fbx2Asset が書いた .znasset(0x4853544D)を型解決できず cook 不能。
     [AssetType(0x4853544Du)]
-    public sealed class StaticMeshAsset : IAsset
+    public sealed class StaticMeshAsset : Asset
     {
         [Browsable(false)]
         public string Name { get; set; } = string.Empty;

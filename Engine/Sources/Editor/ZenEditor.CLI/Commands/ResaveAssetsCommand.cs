@@ -32,7 +32,7 @@ namespace ZenEditor.CLI.Commands
                     continue;
                 }
 
-                IAsset? asset = manager.Load(real);
+                Asset? asset = manager.Load(real);
                 if (asset == null)
                 {
                     failed++;

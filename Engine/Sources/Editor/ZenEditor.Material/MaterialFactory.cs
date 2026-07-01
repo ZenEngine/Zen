@@ -7,6 +7,6 @@ namespace ZenEditor.Material
     {
         public object? CreateDefaultOptions() => null;
 
-        public IAsset Create(object? options) => new MaterialAsset();
+        public Asset Create(object? options) => new MaterialAsset();
     }
 }

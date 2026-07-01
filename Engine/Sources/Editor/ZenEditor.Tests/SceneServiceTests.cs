@@ -4,6 +4,7 @@ using Xunit;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.Core.Sync;
 
 namespace ZenEditor.Tests
 {
@@ -13,10 +14,10 @@ namespace ZenEditor.Tests
         private static SceneService Make()
         {
             var mount = new ContentMount(new List<PathPair>());
-            return new(new AssetManager(
-                new AssetTypeRegistry(),
-                new ContentDatabase(mount, new ManagedDirectoryEnumerator(), sync: null),
-                mount));
+            var db = new ContentDatabase(mount, new ManagedDirectoryEnumerator(), sync: null);
+            var sessions = new AssetSessionRegistry();
+            var assets = new AssetManager(new AssetTypeRegistry(), db, mount, db, sessions);
+            return new(assets, new UndoService(), sessions);
         }
 
         [Fact]
@@ -25,6 +26,109 @@ namespace ZenEditor.Tests
             SceneService svc = Make();
             Assert.Null(svc.ActiveScene);
             Assert.False(svc.ActiveSceneId.IsValid);
+        }
+
+        [Fact]
+        public void NewEmptyScene_CreatesDocument_AndEditsRaiseContentChanged()
+        {
+            SceneService svc = Make();
+            svc.NewEmptyScene("L");
+
+            Assert.NotNull(svc.ActiveDocument);
+            Assert.Same(svc.ActiveScene, svc.ActiveDocument!.Asset);
+
+            bool content = false;
+            svc.SceneContentChanged += () => content = true;
+
+            EntityId id = svc.ActiveDocument.AllocateEntityId();
+            svc.ActiveDocument.ApplyLocalChange(new CreateEntity(id, EntityId.None, 0, "A"));
+
+            Assert.True(content); // document.Changed → SceneContentChanged の橋渡し
+            Assert.True(svc.ActiveDocument.Index.TryGetEntity(id, out _));
+        }
+
+        [Fact]
+        public void Edited_CarriesKindAndEntity()
+        {
+            SceneService svc = Make();
+            svc.NewEmptyScene("L");
+            WorldDocument doc = svc.ActiveDocument!;
+            SceneChangeBatch? last = null;
+            svc.Edited += b => last = b;
+
+            EntityId id = doc.AllocateEntityId();
+            doc.ApplyLocalChange(new CreateEntity(id, EntityId.None, 0, "A"));
+            Assert.Equal(SceneChangeKind.Created, last!.Changes[0].Kind);
+            Assert.Equal(id, last.Changes[0].Entity);
+
+            doc.ApplyLocalChange(new RenameEntity(id, "B"));
+            Assert.Equal(SceneChangeKind.Renamed, last!.Changes[0].Kind);
+            Assert.Equal(id, last.Changes[0].Entity);
+        }
+
+        [Fact]
+        public void OutlinerDataSource_ForwardsEdited()
+        {
+            SceneService svc = Make();
+            var ds = new SceneOutlinerDataSource(svc);
+            svc.NewEmptyScene("L");
+
+            SceneChangeBatch? forwarded = null;
+            ds.Edited += b => forwarded = b;
+
+            WorldDocument doc = svc.ActiveDocument!;
+            EntityId id = doc.AllocateEntityId();
+            doc.ApplyLocalChange(new CreateEntity(id, EntityId.None, 0, "A"));
+
+            Assert.Equal(id, forwarded!.Changes[0].Entity);
+            Assert.Equal(SceneChangeKind.Created, forwarded.Changes[0].Kind);
+        }
+
+        [Fact]
+        public async Task Edit_OnOpenedScene_MarksAssetManagerDirty()
+        {
+            var mount = new ContentMount(new List<PathPair>());
+            var db = new ContentDatabase(mount, new ManagedDirectoryEnumerator(), sync: null);
+            var sessions = new AssetSessionRegistry();
+            var assets = new AssetManager(new AssetTypeRegistry(), db, mount, db, sessions);
+            var svc = new SceneService(assets, new UndoService(), sessions);
+
+            AssetId id = AssetId.New();
+            assets.Register(id, new WorldAsset { Name = "L" }); // キャッシュ登録 → open はキャッシュヒット
+            Assert.True(await svc.OpenSceneAsync((AssetId<WorldAsset>)id));
+
+            AssetDirtyChanged? evt = null;
+            assets.DirtyChanged += e => evt = e;
+
+            WorldDocument doc = svc.ActiveDocument!;
+            doc.ApplyLocalChange(new CreateEntity(doc.AllocateEntityId(), EntityId.None, 0, "A"));
+
+            Assert.True(assets.IsDirty(id));
+            Assert.Equal(new AssetDirtyChanged(id, true), evt); // document.DirtyChanged → AssetManager へ橋渡し
+
+            doc.ClearDirty();
+            Assert.False(assets.IsDirty(id));
+        }
+
+        [Fact]
+        public void OpenScene_To_Attach_Wiring_SyncsToRuntimeReplica()
+        {
+            // SceneSyncContribution と同じ配線(ActiveSceneChanged → Attach)を手で組み、
+            // シーンを開く→編集 が in-process runtime replica まで届くことを確認する。
+            SceneService svc = Make();
+            var channel = new InProcessSceneSyncChannel();
+            var sync = new SceneSyncService(channel.EditorEndpoint);
+            var replica = new RuntimeSceneReplica(channel.RuntimeEndpoint);
+            svc.ActiveSceneChanged += () => { if (svc.ActiveDocument is { } d) sync.Attach(d); };
+
+            svc.NewEmptyScene("L"); // ActiveSceneChanged → Attach(初期スナップショット)
+
+            WorldDocument doc = svc.ActiveDocument!;
+            EntityId id = doc.AllocateEntityId();
+            doc.ApplyLocalChange(new CreateEntity(id, EntityId.None, 0, "A"));
+
+            Assert.True(replica.TryGet(id, out ReplicaEntity re)); // 編集が replica へ届く
+            Assert.Equal("A", re.Name);
         }
 
         [Fact]

@@ -35,7 +35,7 @@
                  ItemsSource="{Binding FilteredAssetItems}"
                  SelectedItems="{Binding SelectedItems}"
                  SelectionMode="Multiple"
-                 ItemWidth="96" ItemHeight="110"
+                 ItemWidth="96" ItemHeight="160"
                  DoubleTapped="OnItemDoubleTapped"
                  ui:InputScope.Name="ContentBrowser"
                  ui:MenuExtensions.ContextMenuId="ContentBrowser.ContextMenu">
@@ -56,13 +56,26 @@
                          半透明なので選択/ホバーのハイライト(ListBoxItem)が透けて機能する。 -->
                     <Border Margin="3" Padding="4" CornerRadius="4"
                             Background="#22FFFFFF" BorderBrush="#2EFFFFFF" BorderThickness="1">
-                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <Panel Width="64" Height="64" HorizontalAlignment="Center">
-                            <TextBlock Text="{Binding Glyph}" FontSize="32"
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Top">
+                        <Panel Width="80" Height="80" HorizontalAlignment="Center">
+                            <TextBlock Text="{Binding Glyph}" FontSize="60"
                                        HorizontalAlignment="Center" VerticalAlignment="Center"
                                        IsVisible="{Binding !HasThumbnail}" />
                             <Image Source="{Binding Thumbnail}" Stretch="Uniform"
                                    IsVisible="{Binding HasThumbnail}" />
+                            <!-- 未保存(dirty)バッジ: サムネ右上に * を出す。truth は AssetManager で、
+                                 item.IsDirty に同期済み(DirtyChanged)。どんなサムネ上でも見えるよう暗い丸地を敷く。 -->
+                            <Border IsVisible="{Binding IsDirty}"
+                                    HorizontalAlignment="Right" VerticalAlignment="Top"
+                                    Width="18" Height="18" Margin="0,-4,-4,0"
+                                    Background="#E6202225" CornerRadius="9"
+                                    BorderBrush="#66000000" BorderThickness="1"
+                                    ToolTip.Tip="未保存の変更があります">
+                                <TextBlock Text="*" Foreground="#FFC53D"
+                                           FontWeight="Bold" FontSize="16"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           Margin="0,5,0,0" />
+                            </Border>
                         </Panel>
                         <Panel>
                             <!-- 通常時は表示のみ。F2 でインライン編集に切り替わる。検索語に一致した文字をハイライトする。 -->

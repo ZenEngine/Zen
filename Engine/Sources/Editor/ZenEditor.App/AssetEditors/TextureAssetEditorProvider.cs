@@ -39,7 +39,7 @@ namespace ZenEditor.App.AssetEditors
                 : new Texture2DAsset { Name = Path.GetFileNameWithoutExtension(request.VirtualPath) };
 
             Window? owner = (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
-            TextureAssetEditorWindow.Show(owner, _undo, request.VirtualPath, texture, _clipboard);
+            TextureAssetEditorWindow.Show(owner, _undo, request.VirtualPath, texture, _clipboard, _assets);
         }
     }
 }

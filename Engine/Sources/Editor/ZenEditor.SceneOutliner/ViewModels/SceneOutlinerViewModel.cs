@@ -32,7 +32,8 @@ namespace ZenEditor.SceneOutliner.ViewModels
 
         // 据え置きツリー(UE 流): Entity 1つ = VM ノード1つを使い回す。検索や Reparent で作り直さないので、
         // 展開状態(IsExpanded)はノード自身に乗ったまま保たれる。Populate は「可視集合の増分同期」だけを行う。
-        private readonly Dictionary<Entity, EntityTreeItemViewModel> _entityNodes = new();
+        // キーは安定 EntityId(document 採番)。削除差分で id から prune できる(参照キーだとリークする)。
+        private readonly Dictionary<EntityId, EntityTreeItemViewModel> _entityNodes = new();
         private LevelTreeItemViewModel? _levelNode;
 
         // 検索のために一時展開したノードの「元の IsExpanded」。フィルタ解除時に戻す(検索後に開きっぱなしを防ぐ)。
@@ -51,7 +52,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
                 // モデル層の選択を購読し、外部(ランタイムのピッキング等)からの変更を行へ反映する。
                 _selection.Changed += OnModelSelectionChanged;
             }
-            // データ源の変化(シーン切替 = ISceneService 由来)。別シーンなのでノードキャッシュを捨てて作り直す。
+            // 供給元が入れ替わる(シーン切替)= 別シーンなのでノードキャッシュを捨てて全再構築する。
             _dataSource.Changed += () => Dispatcher.UIThread.Post(() =>
             {
                 _entityNodes.Clear();
@@ -59,6 +60,9 @@ namespace ZenEditor.SceneOutliner.ViewModels
                 _levelNode = null;
                 Populate();
             });
+            // 同一シーン内の編集 = 差分。改名は該当ノードの表示だけ、構造変更はキャッシュを保ったまま Populate
+            // (ノード=据え置き → 展開状態を保持。3万件でも VM 全再生成しない)。
+            _dataSource.Edited += batch => Dispatcher.UIThread.Post(() => ApplyEdit(batch));
 
             Populate();
 
@@ -103,6 +107,47 @@ namespace ZenEditor.SceneOutliner.ViewModels
 
         /// <summary>ルートが空かどうか（プレースホルダ表示の制御用）。</summary>
         public bool IsEmpty => _rootItems.Count == 0;
+
+        /// <summary>
+        /// 編集差分を据え置きツリーへ反映する。改名は該当ノードの表示だけ更新(O(1))、構造変更
+        /// (作成/削除/付け替え)はノードキャッシュを保ったまま <see cref="Populate"/>(展開状態を保持)。
+        /// 供給元(シーン)が入れ替わる場合は <see cref="_dataSource"/>.Changed が全再構築するので、ここは来ない。
+        /// </summary>
+        private void ApplyEdit(SceneChangeBatch batch)
+        {
+            bool structural = false;
+            foreach (ISceneChange change in batch.Changes)
+            {
+                switch (change.Kind)
+                {
+                    case SceneChangeKind.Renamed:
+                        // 表示だけ更新(O(1))。Undo 経由の改名もここで反映される。
+                        if (_entityNodes.TryGetValue(change.Entity, out EntityTreeItemViewModel? node))
+                        {
+                            node.RefreshName();
+                        }
+                        break;
+
+                    case SceneChangeKind.Deleted:
+                        // 据え置きノードを破棄してから構造同期(残すとシーン切替まで溜まる=リーク)。
+                        _entityNodes.Remove(change.Entity);
+                        structural = true;
+                        break;
+
+                    case SceneChangeKind.ComponentChanged:
+                        break; // エンティティツリーには影響しない(コンポーネント階層パネルが更新する)。
+
+                    default: // Created / Reparented
+                        structural = true;
+                        break;
+                }
+            }
+
+            if (structural)
+            {
+                Populate(); // キャッシュ非クリア → ノード据え置き(展開状態保持)、構造だけ最小差分で同期
+            }
+        }
 
         partial void OnSearchTextChanged(string value) => Populate();
 
@@ -187,11 +232,11 @@ namespace ZenEditor.SceneOutliner.ViewModels
 
         private EntityTreeItemViewModel GetOrCreateNode(Entity entity)
         {
-            if (!_entityNodes.TryGetValue(entity, out EntityTreeItemViewModel? node))
+            if (!_entityNodes.TryGetValue(entity.Id, out EntityTreeItemViewModel? node))
             {
                 // 新規ノードは既定で展開(初出のみ)。以降はノードが展開状態を保持する。
-                node = new EntityTreeItemViewModel(entity) { IsExpanded = entity.Children.Count > 0 };
-                _entityNodes[entity] = node;
+                node = new EntityTreeItemViewModel(entity, _dataSource) { IsExpanded = entity.Children.Count > 0 };
+                _entityNodes[entity.Id] = node;
             }
             return node;
         }

@@ -37,6 +37,9 @@ namespace ZenEditor.Core.Assets
 
         bool TryWriteAsset(string parentVirtualPath, string fileName, System.ReadOnlySpan<byte> bytes, out string newVirtualPath);
 
+        /// <summary>既存アセット(仮想パス)をその場で上書きする(保存)。AssetId は不変。解決できなければ例外。</summary>
+        Task OverwriteAsync(string virtualPath, byte[] bytes);
+
         bool TryDeleteAsset(string virtualPath);
 
         /// <summary>フォルダを(中身ごと)削除する。ルート・仮想・存在しないフォルダは false。</summary>

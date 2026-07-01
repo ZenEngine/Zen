@@ -10,6 +10,6 @@ namespace ZenEditor.Core.Assets
         /// <summary>作成時設定(親マテリアル選択等)。null は設定なし。</summary>
         object? CreateDefaultOptions();
 
-        IAsset Create(object? options);
+        Asset Create(object? options);
     }
 }

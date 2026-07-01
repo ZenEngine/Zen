@@ -9,5 +9,7 @@ Thirdparty/* linguist-vendored
 *.cpp       eol=lf
 *.cc        eol=lf
 *.cs        eol=lf
+*.axaml     eol=lf
+*.xaml      eol=lf
 *.txt       eol=lf
 *.bat       eol=crlf

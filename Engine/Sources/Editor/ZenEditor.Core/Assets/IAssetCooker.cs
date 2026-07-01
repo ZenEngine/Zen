@@ -69,7 +69,7 @@ namespace ZenEditor.Core.Assets
     /// を呼ぶ(未ロード前提)。具象は型付き Cook 一つを実装するだけでよい。
     /// </summary>
     public abstract class AssetCooker<TAsset> : IInProcessAssetCooker
-        where TAsset : IAsset
+        where TAsset : Asset
     {
         private readonly AssetSerializer _serializer;
 

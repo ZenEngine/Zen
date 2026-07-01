@@ -27,7 +27,7 @@ namespace ZenEditor.Core.Assets
     /// </summary>
     public interface IAssetImportService
     {
-        /// <summary>絶対パスのソースをインポートする(in-memory の IAsset を返す。ファイルは書かない)。</summary>
+        /// <summary>絶対パスのソースをインポートする(in-memory の Asset を返す。ファイルは書かない)。</summary>
         AssetImportOutcome Import(string sourceAbsolutePath, object? options = null);
 
         /// <summary>記録から同条件で再インポートする(ソース再解決込み)。</summary>
@@ -135,7 +135,7 @@ namespace ZenEditor.Core.Assets
                 return wrote ? externalVirtual : null;
             }
 
-            // インプロセス: 生成 IAsset を C# シリアライズして書き出す。
+            // インプロセス: 生成 Asset を C# シリアライズして書き出す。
             AssetImportOutcome outcome = Import(sourceAbsolutePath);
             if (!outcome.Success || outcome.Result.Assets.Count == 0)
             {
@@ -341,7 +341,7 @@ namespace ZenEditor.Core.Assets
                 {
                     return AssetImportResult.Fail($"Importer manifest not found: {cmd.ManifestPath}");
                 }
-                return AssetImportResult.Ok(Array.Empty<IAsset>());
+                return AssetImportResult.Ok(Array.Empty<Asset>());
             }
             catch (Exception ex)
             {
@@ -406,7 +406,7 @@ namespace ZenEditor.Core.Assets
                 {
                     return AssetImportResult.Fail($"Importer manifest not found: {cmd.ManifestPath}");
                 }
-                return AssetImportResult.Ok(Array.Empty<IAsset>());
+                return AssetImportResult.Ok(Array.Empty<Asset>());
             }
             catch (Exception ex)
             {

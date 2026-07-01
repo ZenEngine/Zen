@@ -11,7 +11,7 @@ namespace zen
 		uint64_t g_nextComponentId{ 1 };
 	}
 
-	void Entity::CreateComponent(const TypeInfo* componentType, ComponentID parentSpatialComponentID)
+	void Entity::CreateComponent(const TypeInfo* componentType)
 	{
 		if (componentType == nullptr || !componentType->CanConstruct())
 		{
@@ -21,81 +21,28 @@ namespace zen
 		// alignment は既定 new 境界内を想定(過大アラインのコンポーネントは未対応)。
 		void* memory{ ::operator new(componentType->GetSize()) };
 		componentType->ConstructAt(memory);
-		AddComponent(static_cast<EntityComponent*>(memory), parentSpatialComponentID);
+		AddComponent(static_cast<EntityComponent*>(memory));
 	}
 
-	void Entity::AddComponent(EntityComponent* component, ComponentID parentSpatialComponentID)
+	void Entity::AddComponent(EntityComponent* component)
 	{
 		if (component == nullptr)
 		{
 			return;
 		}
 		component->_id = ComponentID{ g_nextComponentId++ };
-
-		// spatial は階層へ attach: parent 指定が無ければ root へ。root 不在なら自身が root。
-		if (SpatialComponent* spatial{ component->AsSpatial() })
-		{
-			if (_rootSpatialComponent == nullptr)
-			{
-				_rootSpatialComponent = spatial;
-			}
-			else
-			{
-				SpatialComponent* parent{ parentSpatialComponentID.IsValid()
-					? FindSpatialComponent(parentSpatialComponentID) : _rootSpatialComponent };
-				if (parent == nullptr) { parent = _rootSpatialComponent; }
-				spatial->_parent = parent;
-				parent->_children.push_back(spatial);
-			}
-		}
-
-		_components.push_back(std::unique_ptr<EntityComponent>(component));
+		_components.push_back(std::unique_ptr<EntityComponent>(component)); // フラット(階層なし)
 	}
 
 	void Entity::DestroyComponent(ComponentID componentID)
 	{
 		for (size_t i{ 0 }; i < _components.size(); ++i)
 		{
-			EntityComponent* component{ _components[i].get() };
-			if (!(component->GetComponentID() == componentID))
+			if (_components[i]->GetComponentID() == componentID)
 			{
-				continue;
-			}
-
-			if (SpatialComponent* spatial{ component->AsSpatial() })
-			{
-				// 子は親(または root)へ繋ぎ替え、自身は親の children から外す。
-				SpatialComponent* parent{ spatial->_parent };
-				for (SpatialComponent* child : spatial->_children)
-				{
-					child->_parent = parent;
-					if (parent != nullptr) { parent->_children.push_back(child); }
-				}
-				if (parent != nullptr)
-				{
-					std::erase(parent->_children, spatial);
-				}
-				if (_rootSpatialComponent == spatial)
-				{
-					_rootSpatialComponent = (parent != nullptr) ? parent
-						: (spatial->_children.empty() ? nullptr : spatial->_children.front());
-				}
-			}
-
-			_components.erase(_components.begin() + static_cast<std::ptrdiff_t>(i));
-			return;
-		}
-	}
-
-	SpatialComponent* Entity::FindSpatialComponent(ComponentID id) const
-	{
-		for (const std::unique_ptr<EntityComponent>& component : _components)
-		{
-			if (component->GetComponentID() == id)
-			{
-				return component->AsSpatial();
+				_components.erase(_components.begin() + static_cast<std::ptrdiff_t>(i));
+				return;
 			}
 		}
-		return nullptr;
 	}
 }

@@ -23,13 +23,13 @@ namespace ZenEditor.Core.Assets
     /// <summary>インポート結果。生成アセットとエラーを返す(例外でなく値で伝える)。</summary>
     public sealed class AssetImportResult
     {
-        public IReadOnlyList<IAsset> Assets { get; init; } = Array.Empty<IAsset>();
+        public IReadOnlyList<Asset> Assets { get; init; } = Array.Empty<Asset>();
         public IReadOnlyList<string> Errors { get; init; } = Array.Empty<string>();
         public IReadOnlyList<string> Warnings { get; init; } = Array.Empty<string>();
         public bool Success => Errors.Count == 0;
 
-        public static AssetImportResult Ok(params IAsset[] assets) => new() { Assets = assets };
-        public static AssetImportResult Ok(IReadOnlyList<IAsset> assets, IReadOnlyList<string> warnings) =>
+        public static AssetImportResult Ok(params Asset[] assets) => new() { Assets = assets };
+        public static AssetImportResult Ok(IReadOnlyList<Asset> assets, IReadOnlyList<string> warnings) =>
             new() { Assets = assets, Warnings = warnings };
         public static AssetImportResult Fail(params string[] errors) => new() { Errors = errors };
         public AssetImportResult WithWarnings(params string[] warnings) =>

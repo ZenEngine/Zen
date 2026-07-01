@@ -11,11 +11,11 @@ namespace ZenEditor.Core.Assets
     /// </summary>
     public interface IAssetTools
     {
-        /// <summary>指定型(IAsset 派生)の空アセットを登録ファクトリで作り、フォルダ(仮想)へ新規作成する。新パス or null。</summary>
-        string? CreateAsset(SubclassOf<IAsset> assetType, string targetFolderVirtual);
+        /// <summary>指定型(Asset 派生)の空アセットを登録ファクトリで作り、フォルダ(仮想)へ新規作成する。新パス or null。</summary>
+        string? CreateAsset(SubclassOf<Asset> assetType, string targetFolderVirtual);
 
-        /// <summary>コンパイル時型指定の糖衣。<c>CreateAsset(SubclassOf&lt;IAsset&gt;.Of&lt;T&gt;(), folder)</c> と同じ。</summary>
-        string? CreateAsset<T>(string targetFolderVirtual) where T : class, IAsset;
+        /// <summary>コンパイル時型指定の糖衣。<c>CreateAsset(SubclassOf&lt;Asset&gt;.Of&lt;T&gt;(), folder)</c> と同じ。</summary>
+        string? CreateAsset<T>(string targetFolderVirtual) where T : Asset;
 
         /// <summary>アセットを同フォルダへ複製する(新 AssetId・"… Copy")。新パス or null。</summary>
         string? DuplicateAsset(string assetVirtualPath);
@@ -49,7 +49,7 @@ namespace ZenEditor.Core.Assets
             _types = types;
         }
 
-        public string? CreateAsset(SubclassOf<IAsset> assetType, string targetFolderVirtual)
+        public string? CreateAsset(SubclassOf<Asset> assetType, string targetFolderVirtual)
         {
             if (assetType.Type is null
                 || !_types.TryGetType(assetType.Type, out AssetTypeDescriptor descriptor)
@@ -57,14 +57,14 @@ namespace ZenEditor.Core.Assets
             {
                 return null;
             }
-            IAsset asset = descriptor.Factory.Create(descriptor.Factory.CreateDefaultOptions());
+            Asset asset = descriptor.Factory.Create(descriptor.Factory.CreateDefaultOptions());
             byte[] bytes = _manager.Serialize(asset, AssetId.New(), editorMetadata: null);
             string fileName = "New " + descriptor.DisplayName + AssetFile.Extension;
             return _content.TryWriteAsset(targetFolderVirtual, fileName, bytes, out string newVirtual) ? newVirtual : null;
         }
 
-        public string? CreateAsset<T>(string targetFolderVirtual) where T : class, IAsset =>
-            CreateAsset(SubclassOf<IAsset>.Of<T>(), targetFolderVirtual);
+        public string? CreateAsset<T>(string targetFolderVirtual) where T : Asset =>
+            CreateAsset(SubclassOf<Asset>.Of<T>(), targetFolderVirtual);
 
         public string? DuplicateAsset(string assetVirtualPath)
         {
@@ -74,7 +74,7 @@ namespace ZenEditor.Core.Assets
             {
                 return null;
             }
-            IAsset? asset = _manager.Load(real);
+            Asset? asset = _manager.Load(real);
             if (asset is null)
             {
                 return null;

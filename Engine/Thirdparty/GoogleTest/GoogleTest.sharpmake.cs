@@ -3,43 +3,37 @@ using System.IO;
 
 namespace Zen
 {
-    // GoogleTest + GoogleMock (v1.15.2)。
-    // amalgamationのgtest-all.cc / gmock-all.ccだけをコンパイルする(個別.ccやsamples/testは対象外)。
-    [Sharpmake.Generate]
+    // GoogleTest + GoogleMock プレビルド(ZenThirdparty で生成)。Debug=/MTd, Release=/MT。
+    // gtest/ と gmock/ の公開ヘッダは include\ 配下に統合済み。利用側は <gtest/gtest.h> / <gmock/gmock.h>。
+    // 注意: これは Engine の既存ソース統合(GoogleTest をソースからビルド)を「差し替える」エクスポート。
+    [Sharpmake.Export]
     public class GoogleTestProject : CommonProject
     {
         public static readonly string GoogleTestRootPath = @"[project.SharpmakeCsPath]";
 
         public GoogleTestProject()
         {
-            AddTargets(CommonTarget.GetDefaultTargets());
+            AddTargets(CommonTarget.GetWin64Targets());
             Name = "GoogleTest";
-
-            // 巨大なリポジトリツリーをglobしないよう、拡張子globを無効化して明示指定する。
-            SourceRootPath = @"[project.SharpmakeCsPath]";
-            SourceFilesExtensions.Clear();
-            SourceFiles.Add(@"[project.SharpmakeCsPath]\googletest\src\gtest-all.cc");
-            SourceFiles.Add(@"[project.SharpmakeCsPath]\googlemock\src\gmock-all.cc");
         }
 
         public override void ConfigureAll(Configuration conf, CommonTarget target)
         {
             base.ConfigureAll(conf, target);
 
+            conf.Output = Configuration.OutputType.None;
             conf.SolutionFolder = "Thirdparty";
-            conf.Output = Configuration.OutputType.Lib;
+        }
 
-            // gtest-all.cc は src/gtest.cc を、gmock-all.cc は src/gmock.cc を相対includeするため、
-            // 各モジュールのルート(src/の親)を内部includeに加える。
-            conf.IncludePrivatePaths.Add(Path.Combine(GoogleTestRootPath, "googletest"));
-            conf.IncludePrivatePaths.Add(Path.Combine(GoogleTestRootPath, "googlemock"));
+        public override void ConfigureWin64(Configuration conf, CommonTarget target)
+        {
+            base.ConfigureWin64(conf, target);
 
-            // 公開ヘッダ。
-            conf.IncludePaths.Add(Path.Combine(GoogleTestRootPath, "googletest", "include"));
-            conf.IncludePaths.Add(Path.Combine(GoogleTestRootPath, "googlemock", "include"));
+            conf.IncludeSystemPaths.Add(Path.Combine(GoogleTestRootPath, "include"));
 
-            // サードパーティなので警告レベルを下げる。
-            conf.Options.Add(Options.Vc.General.WarningLevel.Level3);
+            string variant = target.Optimization == Optimization.Debug ? "debug" : "release";
+            conf.LibraryPaths.Add(Path.Combine(GoogleTestRootPath, "lib", "win64", variant));
+            conf.LibraryFiles.Add("GoogleTest.lib");
         }
     }
 }

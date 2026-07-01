@@ -27,9 +27,6 @@
         <DataTemplate DataType="docking:HistoryPanelTool">
             <views:HistoryPanelView DataContext="{Binding ContentViewModel}" />
         </DataTemplate>
-        <DataTemplate DataType="docking:ComponentHierarchyTool">
-            <views:ComponentHierarchyView DataContext="{Binding ContentViewModel}" />
-        </DataTemplate>
     </Application.DataTemplates>
 
     <Application.Styles>

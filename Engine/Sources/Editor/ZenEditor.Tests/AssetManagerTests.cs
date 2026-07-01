@@ -1,7 +1,11 @@
+using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Threading.Tasks;
 using Xunit;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
+using ZenEditor.Core.Services;
 
 namespace ZenEditor.Tests
 {
@@ -11,9 +15,8 @@ namespace ZenEditor.Tests
         private static AssetManager Manager()
         {
             var mount = new ContentMount(new List<PathPair>());
-            return new(new AssetTypeRegistry(),
-                new ContentDatabase(mount, new ManagedDirectoryEnumerator(), sync: null),
-                mount);
+            var db = new ContentDatabase(mount, new ManagedDirectoryEnumerator(), sync: null);
+            return new(new AssetTypeRegistry(), db, mount, db, new AssetSessionRegistry());
         }
 
         [Fact]
@@ -47,6 +50,46 @@ namespace ZenEditor.Tests
             manager.Register(id, new WorldAsset());
 
             Assert.False(manager.TryGet(new AssetHandle<Texture2DAsset>(id), out _));
+        }
+
+        // 型に依らない保存: セッションを渡すと id で保存先を引き、上書きして dirty を解除する。
+        [Fact]
+        public async Task SaveAsync_OverwritesAssetFile_AndClearsSessionDirty()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "ZenSaveTests_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var mount = new ContentMount(new List<PathPair> { new() { RootPath = "/T", ContentPath = root } });
+                var db = new ContentDatabase(mount, new ManagedDirectoryEnumerator(), sync: null);
+
+                // 既存アセットを用意して索引へ載せる(id → 保存先パスの解決に必要)。
+                AssetId id = AssetId.New();
+                AssetFile.Save(Path.Combine(root, "scene.znasset"),
+                    new AssetFileHeader { AssetId = id, AssetTypeId = 1, SchemaVersion = 1 },
+                    ReadOnlySpan<byte>.Empty);
+                await db.ScanAsync();
+
+                var sessions = new AssetSessionRegistry();
+                var manager = new AssetManager(new AssetTypeRegistry(), db, mount, db, sessions);
+
+                var world = new WorldAsset { Name = "Saved" };
+                world.SetAssetId(id); // id の正本は Asset(通常はロード時に設定)
+                var session = new AssetSession<WorldAsset>(world);
+                sessions.Register(session); // 保存は asset の id でセッションを引き当てるので登録が要る
+                session.MarkDirty();
+                Assert.True(session.IsDirty);
+
+                await manager.SaveAsync(session.Asset); // 公開 API は asset を渡す
+
+                Assert.False(session.IsDirty); // 保存後に MarkSaved 済み
+                Assert.True(AssetFile.TryReadHeader(Path.Combine(root, "scene.znasset"), out AssetFileHeader saved));
+                Assert.Equal(id, saved.AssetId); // 同じ id で上書きされている
+            }
+            finally
+            {
+                Directory.Delete(root, recursive: true);
+            }
         }
     }
 }

@@ -2,13 +2,12 @@
 #include "EntityComponent.h"
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Math/Quaternion.h>
-#include <vector>
 
 namespace zen
 {
 	/**
-	* 空間コンポーネント(transform と親子階層を持つ。UE USceneComponent 相当)。
-	* 階層の張り替えは Entity が管理する(attach/detach)。Transform 等の中身は次段で足す。
+	* 空間コンポーネント(ローカル transform を持つ。UE USceneComponent 相当だが<b>コンポーネント階層は持たない</b>)。
+	* transform の親子は Entity(GameObject)階層で表す(Unity 流)。1 エンティティ内のコンポーネントはフラット。
 	*/
 	ZNCLASS()
 	class SpatialComponent : public EntityComponent
@@ -29,8 +28,6 @@ namespace zen
 		const Vector3f& GetLocalScale() const noexcept { return _scale; }
 
 	private:
-		friend class Entity;
-
 		ZNPROPERTY()
 		Vector3f _location{};
 
@@ -39,8 +36,5 @@ namespace zen
 
 		ZNPROPERTY()
 		Vector3f _scale{};
-
-		SpatialComponent* _parent{ nullptr };
-		std::vector<SpatialComponent*> _children{};
 	};
 }

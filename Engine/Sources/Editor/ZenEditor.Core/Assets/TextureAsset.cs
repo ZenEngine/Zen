@@ -51,7 +51,7 @@ namespace ZenEditor.Core.Assets
     /// 編集対象は public 読み書きプロパティ(opt-out: [Browsable(false)])。
     /// 派生のため非 sealed(<see cref="Texture2DAsset"/> が継承)。
     /// </summary>
-    public partial class TextureAsset : ObservableObject, IAsset, IAssetWithSourceBulk, IAssetWithThumbnail
+    public partial class TextureAsset : Asset, IAssetWithSourceBulk, IAssetWithThumbnail
     {
         public TextureAsset()
         {

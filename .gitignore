@@ -1,12 +1,16 @@
 _build/
 Intermediate/
+Saved/
 
 bin/
 obj/
+lib/
+
 .vs
 Engine/*.sln
 Engine/Sharpmake.*.csproj
 Engine/Properties/launchSettings.json
+Engine/sharpmakeautocleanupdb_debugsolution.json
 
 Engine/binaries/tools/*
 !Engine/binaries/tools/ZenDependencies.exe
@@ -31,5 +35,18 @@ Engine/Thirdparty/Windows/AgilitySDK/*
 
 Engine/Thirdparty/Windows/Pix/*
 !Engine/Thirdparty/Windows/Pix/Pix.sharpmake.cs
-Saved/
-Engine/sharpmakeautocleanupdb_debugsolution.json
+
+Engine/Thirdparty/FbxSdk/include
+
+# ZenThirdparty プレビルド(ZenDependencies が ZenDeps.json から取得。git管理は .sharpmake.cs のみ)
+Engine/Thirdparty/zlib/*
+!Engine/Thirdparty/zlib/zlib.sharpmake.cs
+Engine/Thirdparty/libpng/*
+!Engine/Thirdparty/libpng/libpng.sharpmake.cs
+Engine/Thirdparty/bc7e/*
+!Engine/Thirdparty/bc7e/bc7e.sharpmake.cs
+Engine/Thirdparty/ispc_texcomp/*
+!Engine/Thirdparty/ispc_texcomp/ispc_texcomp.sharpmake.cs
+Engine/Thirdparty/GoogleTest/*
+!Engine/Thirdparty/GoogleTest/GoogleTest.sharpmake.cs
+

@@ -11,7 +11,7 @@ namespace ZenEditor.Core.Assets
         }
     }
 
-    public readonly record struct AssetHandle<T> where T : IAsset
+    public readonly record struct AssetHandle<T> where T : Asset
     {
         public AssetId Id { get; }
 

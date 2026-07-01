@@ -393,6 +393,18 @@ namespace ZenEditor.Core.Assets
             return true;
         }
 
+        public async Task OverwriteAsync(string virtualPath, byte[] bytes)
+        {
+            // 既存アセットの上書き(保存)。仮想パスは不変・AssetId 不変なので索引ノードはそのまま。
+            // ペイロード hash 等が変わるので、書き込み後に OnFileLoaded で購読側(サムネ等)を更新する。
+            if (!_mount.TryResolve(virtualPath, out string real) || string.IsNullOrEmpty(real))
+            {
+                throw new System.IO.FileNotFoundException($"Cannot resolve asset path for overwrite: {virtualPath}");
+            }
+            await File.WriteAllBytesAsync(real, bytes);
+            OnFileLoaded.Invoke();
+        }
+
         public bool TryDeleteAsset(string virtualPath)
         {
             if (!_mount.TryResolve(virtualPath, out string real)

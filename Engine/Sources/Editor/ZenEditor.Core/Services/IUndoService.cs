@@ -3,14 +3,14 @@ using System.Collections.Generic;
 
 namespace ZenEditor.Core.Services
 {
+    /// <summary>履歴1件の表示用エントリ。</summary>
+    public readonly record struct HistoryEntry(string Label);
+
     /// <summary>
     /// エディタ共通の Undo/Redo サービス。可逆操作(undo/redo の Action ペア)のスタック。
     /// Command + Memento パターンの最小実装。複数操作を1単位に束ねる Batch と、
     /// Undo/Redo 適用中の再記録を防ぐ <see cref="IsRestoring"/> を持つ。
     /// </summary>
-    /// <summary>履歴1件の表示用エントリ。</summary>
-    public readonly record struct HistoryEntry(string Label);
-
     public interface IUndoService
     {
         bool CanUndo { get; }

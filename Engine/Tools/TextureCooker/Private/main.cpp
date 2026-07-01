@@ -15,7 +15,7 @@
 #pragma warning(pop)
 #endif
 
-#include <bc7enc.h>
+#include <bc7e_ispc.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -34,21 +34,26 @@ namespace
 	}
 
 	// RGBA8 → BC7(4x4 ブロックごと)。端は最近傍クランプ。出力は ceil(w/4)*ceil(h/4)*16B。
+	// bc7e(Intel ISPC)版: ブロック行を uint32 RGBA(R が下位バイト)にパックし、行単位で一括圧縮する。
+	// 出力ブロックは 16B(=uint64 x2)。perceptual=false(線形 RGBA 誤差。sRGB でも見た目十分・A も等価に扱う)。
 	[[nodiscard]] std::vector<std::byte> EncodeBc7(const uint8_t* rgba, uint32_t width, uint32_t height)
 	{
-		bc7enc_compress_block_init();
-		bc7enc_compress_block_params params{};
-		bc7enc_compress_block_params_init(&params);
+		ispc::bc7e_compress_block_init();
+		ispc::bc7e_compress_block_params params{};
+		ispc::bc7e_compress_block_params_init(&params, /*perceptual*/ false);
 
 		const uint32_t blocksX{ (width + 3u) / 4u };
 		const uint32_t blocksY{ (height + 3u) / 4u };
 		std::vector<std::byte> blocks(static_cast<size_t>(blocksX) * blocksY * 16u);
 
+		// 1 ブロック = 16 ピクセル(uint32 RGBA)。行(blocksX 個)ぶんをまとめて 1 回の呼び出しで圧縮する。
+		std::vector<uint32_t> rowPixels(static_cast<size_t>(blocksX) * 16u);
+
 		for (uint32_t by{ 0 }; by < blocksY; ++by)
 		{
 			for (uint32_t bx{ 0 }; bx < blocksX; ++bx)
 			{
-				color_rgba block[16];
+				uint32_t* dst{ &rowPixels[static_cast<size_t>(bx) * 16u] };
 				for (uint32_t py{ 0 }; py < 4u; ++py)
 				{
 					for (uint32_t px{ 0 }; px < 4u; ++px)
@@ -56,12 +61,16 @@ namespace
 						const uint32_t sx{ (bx * 4u + px < width) ? (bx * 4u + px) : (width - 1u) };
 						const uint32_t sy{ (by * 4u + py < height) ? (by * 4u + py) : (height - 1u) };
 						const uint8_t* p{ rgba + (static_cast<size_t>(sy) * width + sx) * 4u };
-						color_rgba& c{ block[py * 4u + px] };
-						c.m_c[0] = p[0]; c.m_c[1] = p[1]; c.m_c[2] = p[2]; c.m_c[3] = p[3];
+						dst[py * 4u + px] = static_cast<uint32_t>(p[0])
+							| (static_cast<uint32_t>(p[1]) << 8)
+							| (static_cast<uint32_t>(p[2]) << 16)
+							| (static_cast<uint32_t>(p[3]) << 24);
 					}
 				}
-				bc7enc_compress_block(&blocks[(static_cast<size_t>(by) * blocksX + bx) * 16u], block, &params);
 			}
+			// 出力の行先頭(16B 境界)。bc7e は num_blocks 個へ 2x uint64/block を書く。
+			uint64_t* outRow{ reinterpret_cast<uint64_t*>(&blocks[static_cast<size_t>(by) * blocksX * 16u]) };
+			ispc::bc7e_compress_blocks(blocksX, outRow, rowPixels.data(), &params);
 		}
 		return blocks;
 	}

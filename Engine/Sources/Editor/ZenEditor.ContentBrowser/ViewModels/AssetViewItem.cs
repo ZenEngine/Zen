@@ -85,6 +85,10 @@ namespace ZenEditor.ContentBrowser.ViewModels
             _ => "📄",
         };
 
+        /// <summary>未保存編集マーク(*)の表示キャッシュ。truth は AssetManager/編集セッション側。VM が同期する。</summary>
+        [ObservableProperty]
+        public partial bool IsDirty { get; set; }
+
         [ObservableProperty]
         public partial bool IsEditing { get; set; }
 

@@ -5,6 +5,6 @@ namespace ZenEditor.Core.Assets
     {
         public object? CreateDefaultOptions() => null;
 
-        public IAsset Create(object? options) => new WorldAsset();
+        public Asset Create(object? options) => new WorldAsset();
     }
 }

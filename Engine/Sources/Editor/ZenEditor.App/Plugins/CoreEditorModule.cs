@@ -21,6 +21,8 @@ namespace ZenEditor.App.Plugins
             services.AddSingleton<IModuleContribution, DetailsContribution>();
             services.AddSingleton<IModuleContribution, ContentBrowserContribution>();
             services.AddSingleton<IModuleContribution, EntityContribution>();
+            services.AddSingleton<IModuleContribution, ScenePropertyDirtyContribution>();
+            services.AddSingleton<IModuleContribution, SceneSyncContribution>();
         }
     }
 }

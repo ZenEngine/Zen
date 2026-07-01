@@ -19,7 +19,7 @@ namespace Zen
             conf.Output = Configuration.OutputType.Exe;
             UseHostToolsTargetPath(conf);
             conf.AddPrivateDependency<CxxoptsProject>(target);
-            conf.AddPrivateDependency<Bc7EncRdoProject>(target);
+            conf.AddPrivateDependency<Bc7eProject>(target); // BC7 エンコーダ(Intel ISPC 版。ZenDependencies 配布)
             conf.AddPrivateDependency<TextureCookProject>(target); // cooked 形式の書き出し
             conf.AddPrivateDependency<AssetProject>(target);        // 入力 .znasset(bulk ピクセル)読み
             conf.AddPrivateDependency<CoreProject>(target);

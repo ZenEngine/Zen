@@ -24,6 +24,20 @@
                 </ControlTemplate>
             </Setter>
         </Style>
+        <Style Selector="Button.shelf">
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="Background" Value="#2A2F34" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.shelf:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#3A4046" />
+        </Style>
         <!-- Reroute の In/Out コネクタは見た目を消す(点だけ見せる)。アンカーは中心から計算される。 -->
         <Style Selector="nodify|NodeInput.dot, nodify|NodeOutput.dot">
             <Setter Property="Background" Value="Transparent" />
@@ -92,14 +106,21 @@
         <!-- 最上段: MenuBar(File / Edit / Add)。本体 IMenuService から構築する(コードビハインド)。 -->
         <Menu Name="MaterialMenu" DockPanel.Dock="Top" Background="#1B1E20" />
 
-        <!-- 右: Details(選択ノード) + Compile + 生成 Slang プレビュー -->
-        <Grid DockPanel.Dock="Right" Width="340" RowDefinitions="*,Auto,Auto,2*"
+        <Border DockPanel.Dock="Top" Height="34" Background="#1E2225"
+                BorderBrush="#0F1113" BorderThickness="0,0,0,1">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Left"
+                        VerticalAlignment="Center" Margin="6,0" Spacing="2">
+                <Button Name="CompileButton" Classes="shelf" Content="&#x25B6;" Foreground="#6FCF7F"
+                        ToolTip.Tip="Compile" />
+            </StackPanel>
+        </Border>
+
+        <!-- 右: Details(選択ノード) + 生成 Slang プレビュー -->
+        <Grid DockPanel.Dock="Right" Width="340" RowDefinitions="*,Auto,2*"
               Background="#1E2123">
             <ContentControl Grid.Row="0" Name="DetailHost" />
             <Border Grid.Row="1" Height="1" Background="#33000000" />
-            <Button Grid.Row="2" Name="CompileButton" Content="Compile" Margin="6"
-                    HorizontalAlignment="Stretch" />
-            <TextBox Grid.Row="3" Text="{Binding CompiledSlang}" IsReadOnly="True"
+            <TextBox Grid.Row="2" Text="{Binding CompiledSlang}" IsReadOnly="True"
                      AcceptsReturn="True" TextWrapping="NoWrap" Margin="6,0,6,6"
                      FontFamily="Cascadia Mono,Consolas,monospace" FontSize="12"
                      VerticalContentAlignment="Top" />

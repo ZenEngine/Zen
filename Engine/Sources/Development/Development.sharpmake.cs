@@ -26,6 +26,7 @@ namespace Zen
             conf.AddPrivateDependency<JsonProject>(target);       // JSON 書き出し
             conf.AddPrivateDependency<FileSystemProject>(target); // ファイル書き込み
             conf.AddPrivateDependency<CoreProject>(target);       // TypeRegistry / CommandLine / Paths
+            conf.AddPrivateDependency<NetProject>(target);        // TcpListener / TcpStream(SceneSync server)
         }
     }
 }

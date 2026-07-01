@@ -59,7 +59,7 @@ namespace ZenEditor.Core.Assets
     /// <see cref="AssetHandle{T}"/> とは別物で、こちらはシリアライズ可能な参照・
     /// 「このアセットを開く/ロードする」等の型安全な指定に使う。
     /// </summary>
-    public readonly record struct AssetId<T>(AssetId Value) where T : IAsset
+    public readonly record struct AssetId<T>(AssetId Value) where T : Asset
     {
         public bool IsValid => Value.IsValid;
 

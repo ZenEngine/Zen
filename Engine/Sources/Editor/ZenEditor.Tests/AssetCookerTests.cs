@@ -50,10 +50,8 @@ namespace ZenEditor.Tests
             Assert.Equal("trimmed whitespace", Assert.Single(result.Warnings));
         }
 
-        private sealed class TextAsset : IAsset
+        private sealed class TextAsset : Asset
         {
-            public int Version => 1;
-
             public string Text { get; init; } = string.Empty;
         }
 

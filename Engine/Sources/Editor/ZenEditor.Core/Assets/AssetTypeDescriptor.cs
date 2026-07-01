@@ -12,6 +12,6 @@ namespace ZenEditor.Core.Assets
 
         public IAssetCooker? Cooker { get; init; }
 
-        public Func<IAsset, ObjectThumbnail?>? Thumbnail { get; init; }
+        public Func<Asset, ObjectThumbnail?>? Thumbnail { get; init; }
     }
 }

@@ -50,6 +50,9 @@ namespace ZenEditor.ContentBrowser
         public static IEnumerable<AssetViewItem> Assets(this CommandContext c) =>
             c.Selection.OfType<AssetViewItem>().Where(a => !a.IsFolder);
 
+        /// <summary>選択に未保存(dirty)のアセットが含まれるか。保存メニューの表示可否に使う。</summary>
+        public static bool AnyDirty(this CommandContext c) => c.Assets().Any(a => a.IsDirty);
+
         private static bool IsFolderItem(object o) => o is AssetViewItem { IsFolder: true } or TreeItem;
 
         private static bool IsAssetItem(object o) => o is AssetViewItem { IsFolder: false };

@@ -40,7 +40,6 @@ namespace ZenEditor.App
             // スキーマからエンティティ/コンポーネントを生成するファクトリ(Entity メニューが使う)。
             services.AddSingleton<EntityFactory>();
             // アウトライナーは Core の SceneOutlinerDataSource(ISceneService 駆動)を使う。
-            // MockSceneDataSource での上書きは廃止(以前はこれが後勝ちで SceneOutlinerDataSource を潰していた)。
 
             // 設定(TOML)。User 層が書き込み先、Engine/Project 層は読み取り専用の下位層(あれば上書き元)。
             services.AddSingleton<IConfigService>(_ =>
@@ -58,7 +57,6 @@ namespace ZenEditor.App
             services.AddSingleton<ViewportService>();
             services.AddSingleton<LogPanelViewModel>();
             services.AddSingleton<HistoryPanelViewModel>();
-            services.AddSingleton<ComponentHierarchyViewModel>();
             services.AddSingleton<MainWindowViewModel>();
         }
     }

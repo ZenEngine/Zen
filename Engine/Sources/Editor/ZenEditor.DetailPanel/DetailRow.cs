@@ -3,11 +3,14 @@ using System.Collections.Generic;
 using Avalonia;
 using Avalonia.Controls;
 using CommunityToolkit.Mvvm.ComponentModel;
+using ZenEditor.Reflection.Entities;
 
 namespace ZenEditor.DetailPanel
 {
     public enum DetailRowKind
     {
+        /// <summary>コンポーネント見出し(エンティティ選択時。Unity のコンポーネント区切り相当)。</summary>
+        ComponentHeader,
         CategoryHeader,
         Property,
     }
@@ -92,6 +95,16 @@ namespace ZenEditor.DetailPanel
 
         public bool IsCategory => Kind == DetailRowKind.CategoryHeader;
         public bool IsProperty => Kind == DetailRowKind.Property;
+        public bool IsComponentHeader => Kind == DetailRowKind.ComponentHeader;
+
+        /// <summary>コンポーネント見出し行が指すコンポーネント実体(Remove コマンドの引数)。見出し以外は null。</summary>
+        public ComponentInstance? Component { get; init; }
+
+        /// <summary>このコンポーネントを編集(削除)できるか(= アクティブシーンに属するエンティティ)。</summary>
+        public bool IsEditableComponent { get; init; }
+
+        /// <summary>コンポーネント見出しに削除ボタンを見せるか。</summary>
+        public bool CanRemoveComponent => IsComponentHeader && IsEditableComponent && Component != null;
 
         /// <summary>値の右クリックメニュー(コピー/ペースト/表示名)を出す行=非展開のプロパティ。</summary>
         public bool ShowValueMenu => IsProperty && !IsExpandable;

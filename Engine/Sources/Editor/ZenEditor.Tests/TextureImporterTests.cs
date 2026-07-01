@@ -47,7 +47,7 @@ namespace ZenEditor.Tests
             AssetImportResult result = RunImporter(new TextureImporter(), _path);
 
             Assert.True(result.Success);
-            IAsset asset = Assert.Single(result.Assets);
+            Asset asset = Assert.Single(result.Assets);
             var texture = Assert.IsType<Texture2DAsset>(asset);
             Assert.Equal(Path.GetFileNameWithoutExtension(_path), texture.Name);
 

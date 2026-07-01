@@ -68,11 +68,11 @@ namespace ZenEditor.App.Plugins.Contributions
         /// <summary>typeName=null なら既定(SpatialComponent/先頭クラス)。指定があればその型を root コンポーネントにする。</summary>
         private void CreateEntity(string? typeName)
         {
-            if (_scene.ActiveScene is null)
+            if (_scene.ActiveDocument is null)
             {
                 _scene.NewEmptyScene("Untitled");
             }
-            WorldAsset world = _scene.ActiveScene!;
+            WorldDocument doc = _scene.ActiveDocument!;
 
             ComponentInstance? component = typeName is null
                 ? _factory.CreateDefaultComponent()
@@ -80,17 +80,19 @@ namespace ZenEditor.App.Plugins.Contributions
 
             var entity = new Entity
             {
+                Id = doc.AllocateEntityId(),
                 Name = $"Entity {++_counter}",
                 TypeLabel = component?.Type.Name ?? string.Empty,
             };
             if (component != null)
             {
+                component.Id = doc.AllocateComponentId();
                 entity.AddComponent(component);
                 entity.ActiveComponent = component;
             }
 
-            world.Entities.Add(entity);
-            _scene.NotifyContentChanged();
+            // 編集入口は WorldDocument 一本(索引維持・Undo・Changed 通知が一括)。
+            doc.ApplyLocalChange(new CreateEntity(entity, EntityId.None, doc.Asset.Entities.Count));
             _selection.SetSelection(new object[] { entity }, source: this);
         }
     }

@@ -75,55 +75,7 @@ namespace ZenEditor.DetailPanel.Views
 
         private void OnResetClick(object? sender, RoutedEventArgs e) => RowOf(sender)?.ResetAction?.Invoke();
 
-        // ===== 右クリック コンテキストメニュー =====
-
-        private DetailPanelViewModel? Vm => DataContext as DetailPanelViewModel;
-
-        // メニュー項目の DataContext(= 行)。継承されない場合は ContextMenu の対象から辿る。
-        private static DetailRow? MenuRow(object? sender)
-        {
-            if (sender is not Control c)
-            {
-                return null;
-            }
-            if (c.DataContext is DetailRow r)
-            {
-                return r;
-            }
-            if (c.FindLogicalAncestorOfType<ContextMenu>() is { PlacementTarget: Control target } &&
-                target.DataContext is DetailRow r2)
-            {
-                return r2;
-            }
-            return null;
-        }
-
-        private void OnExpandAllClick(object? sender, RoutedEventArgs e)
-        {
-            if (MenuRow(sender) is { } row)
-            {
-                Vm?.ExpandSubtree(row, true);
-            }
-        }
-
-        private void OnCollapseAllClick(object? sender, RoutedEventArgs e)
-        {
-            if (MenuRow(sender) is { } row)
-            {
-                Vm?.ExpandSubtree(row, false);
-            }
-        }
-
-        // コピー/ペーストの実体は VM(Ctrl+C / Ctrl+V のコマンドと共通)。クリップボードは VM が ctor で
-        // 受け取っているので、ここは対象行を渡すだけ。
-        private void OnCopyValueClick(object? sender, RoutedEventArgs e) =>
-            _ = Vm?.CopyValueAsync(MenuRow(sender));
-
-        private void OnPasteValueClick(object? sender, RoutedEventArgs e) =>
-            _ = Vm?.PasteValueAsync(MenuRow(sender));
-
-        private void OnCopyNameClick(object? sender, RoutedEventArgs e) =>
-            _ = Vm?.CopyNameAsync(MenuRow(sender));
+        // 右クリックメニュー(展開/折りたたみ・コピー/ペースト)は XAML から VM の RelayCommand へ直接バインド。
 
         // ===== 配列要素のドラッグ&ドロップ並べ替え =====
 

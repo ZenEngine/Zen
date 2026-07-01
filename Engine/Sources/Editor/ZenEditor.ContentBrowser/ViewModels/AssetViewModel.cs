@@ -41,6 +41,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
         private readonly IAssetImporterRegistry _assetImporterRegistry;
         private readonly IContentStore _contentStore;   // ツリー列挙/検索/存在判定
         private readonly IAssetRegistry _assetRegistry;  // アセットメタ(id/型)
+        private readonly IAssetManager _assetManager;    // dirty(未保存編集)状態の問い合わせ/購読
         private readonly IAssetImportService _importService;
         private readonly IAssetTools _assetTools;
         private readonly ContentSourceRegistry _sources;
@@ -66,12 +67,14 @@ namespace ZenEditor.ContentBrowser.ViewModels
             ContentSourceRegistry sources,
             IAssetEditorService assetEditorService,
             FavoritesStore favorites,
-            IContentMount mount)
+            IContentMount mount,
+            IAssetManager assetManager)
         {
             _assetTypeRegistry = assetTypeRegistry;
             _assetImporterRegistry = assetImporterRegistry;
             _contentStore = contentStore;
             _assetRegistry = assetRegistry;
+            _assetManager = assetManager;
             _importService = importService;
             _assetTools = assetTools;
             _sources = sources;
@@ -82,6 +85,8 @@ namespace ZenEditor.ContentBrowser.ViewModels
             SelectedItems.CollectionChanged += (_, _) => StatusText = GetAssetCountText();
             // スキャン完了 / 監視増分・削除 / お気に入り変更で、現在フォルダの一覧を取り直す。
             _sources.Changed += OnSourcesChanged;
+            // 未保存編集マーク(*)の同期。truth は AssetManager(編集セッション由来)。表示は item.IsDirty キャッシュ。
+            _assetManager.DirtyChanged += OnAssetDirtyChanged;
             StatusText = GetAssetCountText();
 
             // 型フィルタの選択肢を登録済みアセット型から作る(チェック変更で UpdateView)。
@@ -411,7 +416,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
             foreach (ContentItem item in _sources.GetItems(folderPath))
             {
                 // サムネは可視化時に遅延読み(ThumbnailLoader)。ここでは先読みしない。
-                _sourceItems.Add(new AssetViewItem(item) { ThumbnailLoader = LoadThumbnail });
+                _sourceItems.Add(new AssetViewItem(item) { ThumbnailLoader = LoadThumbnail, IsDirty = _assetManager.IsDirty(item.AssetId) });
             }
             UpdateView();
         }
@@ -529,7 +534,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
                         isFolder ? ContentItemKind.Folder : ContentItemKind.Asset,
                         isFolder ? null : path,
                         typeId, assetId);
-                    var item = new AssetViewItem(ci) { ThumbnailLoader = LoadThumbnail };
+                    var item = new AssetViewItem(ci) { ThumbnailLoader = LoadThumbnail, IsDirty = _assetManager.IsDirty(ci.AssetId) };
                     if (PassesTypeFilter(item))
                     {
                         list.Add(item);
@@ -558,7 +563,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
                 return null;
             }
 
-            string? newVirtual = _assetTools.CreateAsset((SubclassOf<IAsset>)descriptor.Type, _currentFolder);
+            string? newVirtual = _assetTools.CreateAsset((SubclassOf<Asset>)descriptor.Type, _currentFolder);
             if (newVirtual is null)
             {
                 StatusText = $"Failed to create {descriptor.DisplayName}.";
@@ -766,9 +771,22 @@ namespace ZenEditor.ContentBrowser.ViewModels
             return $"{FilteredAssetItems.Count} {itemWord} ({SelectedItems.Count} selected)";
         }
 
+        // dirty 変化を該当アイテムの表示キャッシュへ反映する(同一インスタンスを FilteredAssetItems と共有)。
+        private void OnAssetDirtyChanged(AssetDirtyChanged e) => Dispatcher.UIThread.Post(() =>
+        {
+            foreach (AssetViewItem item in _sourceItems)
+            {
+                if (item.AssetId == e.Id)
+                {
+                    item.IsDirty = e.IsDirty;
+                }
+            }
+        });
+
         public void Dispose()
         {
             _sources.Changed -= OnSourcesChanged;
+            _assetManager.DirtyChanged -= OnAssetDirtyChanged;
             _searchCts?.Cancel();
             _searchCts?.Dispose();
             _searchCts = null;

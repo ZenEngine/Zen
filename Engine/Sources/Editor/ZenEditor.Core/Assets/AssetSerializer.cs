@@ -4,7 +4,7 @@ using ZenEditor.Core.Serialization;
 namespace ZenEditor.Core.Assets
 {
     /// <summary>
-    /// IAsset ⇄ .znasset の橋。編集プロパティは <see cref="TaggedBinarySerializer"/> で Payload に、
+    /// Asset ⇄ .znasset の橋。編集プロパティは <see cref="TaggedBinarySerializer"/> で Payload に、
     /// bulk(画像など)は <see cref="IAssetWithSourceBulk"/> 経由で末尾チャンクに。型分岐は持たない。
     /// </summary>
     public sealed class AssetSerializer
@@ -15,7 +15,7 @@ namespace ZenEditor.Core.Assets
         public AssetSerializer(IAssetTypeRegistry types) => _types = types;
 
         /// <summary>アセット → .znasset バイト列(プロパティ payload + 任意 bulk)。</summary>
-        public byte[] Write(IAsset asset, AssetId id, string? editorMetadata)
+        public byte[] Write(Asset asset, AssetId id, string? editorMetadata)
         {
             var header = new AssetFileHeader
             {
@@ -35,7 +35,7 @@ namespace ZenEditor.Core.Assets
         }
 
         /// <summary>.znasset(実パス)→ アセット(プロパティ復元)。型はヘッダの型 ID から逆引き。</summary>
-        public IAsset? Read(string realPath)
+        public Asset? Read(string realPath)
         {
             if (!AssetFile.TryReadHeader(realPath, out AssetFileHeader header)
                 || !_types.TryGetTypeByWireId(header.AssetTypeId, out Type? type) || type == null)
@@ -53,7 +53,11 @@ namespace ZenEditor.Core.Assets
             {
                 withBulk.AttachSourceBulk(new AssetBulkData(realPath, header.BulkChunks[0]));
             }
-            return instance as IAsset;
+            if (instance is Asset asset)
+            {
+                asset.SetAssetId(header.AssetId); // アセットは自身の id を持つ(ヘッダ由来)
+            }
+            return instance as Asset;
         }
     }
 }

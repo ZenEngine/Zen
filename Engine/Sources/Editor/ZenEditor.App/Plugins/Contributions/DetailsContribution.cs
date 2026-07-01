@@ -27,7 +27,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 Title = "Copy",
                 Category = "Details",
                 CanExecute = ctx => (ctx.Source as DetailPanelViewModel)?.CanCopySelected ?? false,
-                Execute = ctx => { if (ctx.Source is DetailPanelViewModel vm) _ = vm.CopyValueAsync(vm.SelectedRow); },
+                Execute = ctx => { if (ctx.Source is DetailPanelViewModel vm) vm.CopyValueCommand.Execute(vm.SelectedRow); },
             });
             _commands.Register(new CommandDescriptor
             {
@@ -35,7 +35,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 Title = "Paste",
                 Category = "Details",
                 CanExecute = ctx => (ctx.Source as DetailPanelViewModel)?.SelectedRow?.Handle is { ReadOnly: false },
-                Execute = ctx => { if (ctx.Source is DetailPanelViewModel vm) _ = vm.PasteValueAsync(vm.SelectedRow); },
+                Execute = ctx => { if (ctx.Source is DetailPanelViewModel vm) vm.PasteValueCommand.Execute(vm.SelectedRow); },
             });
 
             _keymap.Add(new KeyBinding

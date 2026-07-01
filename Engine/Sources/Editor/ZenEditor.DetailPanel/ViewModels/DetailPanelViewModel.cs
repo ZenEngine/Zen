@@ -2,14 +2,17 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.Extensibility;
 using ZenEditor.Reflection;
+using ZenEditor.Reflection.Entities;
 using ZenEditor.Reflection.Mock;
 
 namespace ZenEditor.DetailPanel.ViewModels
@@ -71,12 +74,23 @@ namespace ZenEditor.DetailPanel.ViewModels
         // VM は中立 IClipboardService だけを見る(Avalonia 非依存)。コピペは右クリックと Ctrl+C/V で共通。
         private readonly IClipboardService? _clipboard;
 
-        public DetailPanelViewModel(IUndoService? undo = null, TypeRegistry? registry = null, ISelectionService? selection = null, IClipboardService? clipboard = null)
+        // エンティティ選択時に「コンポーネント別にグループ化 + Add Component」を出すための依存。
+        // scene = コンポーネント追加/削除を WorldDocument 経由(index/undo/dirty 一括)で行う入口。
+        // factory = 追加候補の列挙とコンポーネント実体の生成。どちらも主 detail panel でのみ注入される。
+        private readonly ISceneService? _scene;
+        private readonly EntityFactory? _factory;
+
+        // 現在エンティティを表示中なら非 null(コンポーネント別グループ表示)。それ以外はフラット表示(_targets)。
+        private Entity? _entity;
+
+        public DetailPanelViewModel(IUndoService? undo = null, TypeRegistry? registry = null, ISelectionService? selection = null, IClipboardService? clipboard = null, ISceneService? scene = null, EntityFactory? factory = null)
         {
             _undo = undo;
             _registry = registry ?? MockSchemaProvider.Build();
             _selection = selection;
             _clipboard = clipboard;
+            _scene = scene;
+            _factory = factory;
 
             if (_selection != null)
             {
@@ -99,14 +113,23 @@ namespace ZenEditor.DetailPanel.ViewModels
         /// <summary>モデル層の選択(ペイロード)から表示対象を組み立てて反映する。</summary>
         private void SyncFromSelection()
         {
-            var targets = new List<(ZnClass, IPropertyTarget)>();
-            foreach (object payload in _selection!.Selection)
+            // 単一エンティティ選択なら Unity 風にコンポーネント別グループ + Add Component を出す。
+            var payloads = _selection!.Selection.ToList();
+            if (payloads.Count == 1 && payloads[0] is Entity entity)
             {
-                // 直接 PropertyDocument(レガシ/モック)か、Entity の現在アクティブコンポーネント(無ければ Payload)。
+                SetEntity(entity);
+                return;
+            }
+
+            var targets = new List<(ZnClass, IPropertyTarget)>();
+            foreach (object payload in payloads)
+            {
+                // 直接 PropertyDocument(レガシ/モック)か、Entity のアクティブ(無ければ先頭)コンポーネント。
+                // コンポーネントはフラット。階層パネル廃止後はアクティブ未設定なら先頭を出す。
                 PropertyDocument? doc = payload switch
                 {
                     PropertyDocument d => d,
-                    Entity e => e.ActiveComponent?.ToDocument() ?? e.Payload as PropertyDocument,
+                    Entity e => (e.ActiveComponent ?? e.Components.FirstOrDefault())?.ToDocument() ?? e.Payload as PropertyDocument,
                     _ => null,
                 };
                 if (doc != null)
@@ -115,6 +138,18 @@ namespace ZenEditor.DetailPanel.ViewModels
                 }
             }
             SetObjects(targets);
+        }
+
+        /// <summary>単一エンティティを、その全コンポーネントをグループ化して表示する(Add Component 付き)。</summary>
+        public void SetEntity(Entity entity)
+        {
+            _entity = entity;
+            _fields = Array.Empty<Property>();
+            _targets = new List<IPropertyTarget>();
+            ObjectTitle = entity.Name;
+            RefreshAddComponentCandidates();
+            OnPropertyChanged(nameof(HasEntity));
+            RebuildAll();
         }
 
         /// <summary>単一の <see cref="StructValue"/> ドキュメントを表示する(既定値/デモ/選択ペイロード)。</summary>
@@ -128,6 +163,8 @@ namespace ZenEditor.DetailPanel.ViewModels
         /// <summary>複数オブジェクトを表示する(共通フィールドのみ。値が割れていれば「複数の値」)。</summary>
         public void SetObjects(IReadOnlyList<(ZnClass Class, IPropertyTarget Target)> targets)
         {
+            _entity = null;
+            OnPropertyChanged(nameof(HasEntity));
             var classes = new List<ZnClass>(targets.Count);
             _targets = new List<IPropertyTarget>(targets.Count);
             foreach ((ZnClass cls, IPropertyTarget target) in targets)
@@ -209,43 +246,90 @@ namespace ZenEditor.DetailPanel.ViewModels
         {
             bool hadTree = _root.Count > 0;
             var expanded = new HashSet<string>();
-            CollectExpanded(_root, expanded);
+            var known = new HashSet<string>(); // 旧ツリーに存在した展開キー(新規行は既定の展開状態を保つ)
+            CollectExpanded(_root, expanded, known);
             if (forceExpandKey != null)
             {
                 expanded.Add(forceExpandKey);
+                known.Add(forceExpandKey);
             }
 
-            _root = DetailRowBuilder.Build(Context(), _fields, _targets);
+            _root = _entity != null
+                ? BuildComponentGroups(_entity)
+                : DetailRowBuilder.Build(Context(), _fields, _targets);
             if (hadTree)
             {
-                ApplyExpanded(_root, expanded);
+                ApplyExpanded(_root, expanded, known);
             }
             ApplyWidths(_root);
             WireExpansion(_root);
             Rebuild();
         }
 
-        private static void CollectExpanded(IEnumerable<DetailRow> rows, HashSet<string> set)
+        /// <summary>
+        /// エンティティの各コンポーネントを見出し行にし、その配下へコンポーネントのカテゴリ/プロパティを組む
+        /// (Unity のインスペクタ相当)。展開キーはコンポーネント別に名前空間化してカテゴリ名の衝突を避ける。
+        /// </summary>
+        private List<DetailRow> BuildComponentGroups(Entity entity)
         {
-            foreach (DetailRow r in rows)
+            // Add/Remove は WorldDocument(このシーンに属するとき)経由でのみ。編集不能なら見出しに削除を出さない。
+            bool editable = _scene?.ActiveDocument is { } doc && doc.Index.TryGetEntity(entity.Id, out _);
+
+            var rows = new List<DetailRow>();
+            int index = 0;
+            foreach (ComponentInstance comp in entity.Components)
             {
-                if (r.IsExpandable && r.IsExpanded)
+                int slot = index++;
+                string prefix = "@comp:" + slot + ":" + comp.Id + "/";
+                var header = new DetailRow
                 {
-                    set.Add(r.Key);
+                    Kind = DetailRowKind.ComponentHeader,
+                    Header = comp.Name,
+                    IsExpandable = true,
+                    IsExpanded = true,
+                    Key = "@comp:" + slot + ":" + comp.Id,
+                    Component = comp,
+                    IsEditableComponent = editable,
+                };
+
+                var target = new IPropertyTarget[] { new DocumentTarget(comp.Values) };
+                foreach (DetailRow cat in DetailRowBuilder.Build(
+                             Context(), _registry.GetAllFields(comp.Type), target, prefix, depth: 1))
+                {
+                    header.Children.Add(cat);
                 }
-                CollectExpanded(r.Children, set);
+                rows.Add(header);
             }
+            return rows;
         }
 
-        private static void ApplyExpanded(IEnumerable<DetailRow> rows, HashSet<string> set)
+        private static void CollectExpanded(IEnumerable<DetailRow> rows, HashSet<string> set, HashSet<string> known)
         {
             foreach (DetailRow r in rows)
             {
                 if (r.IsExpandable)
                 {
+                    known.Add(r.Key);
+                    if (r.IsExpanded)
+                    {
+                        set.Add(r.Key);
+                    }
+                }
+                CollectExpanded(r.Children, set, known);
+            }
+        }
+
+        // 旧ツリーに在った行だけ展開状態を復元する。新規行(追加コンポーネント等)は
+        // ビルド時の既定(コンポーネント見出し = 展開)をそのまま残す。
+        private static void ApplyExpanded(IEnumerable<DetailRow> rows, HashSet<string> set, HashSet<string> known)
+        {
+            foreach (DetailRow r in rows)
+            {
+                if (r.IsExpandable && known.Contains(r.Key))
+                {
                     r.IsExpanded = set.Contains(r.Key);
                 }
-                ApplyExpanded(r.Children, set);
+                ApplyExpanded(r.Children, set, known);
             }
         }
 
@@ -268,9 +352,21 @@ namespace ZenEditor.DetailPanel.ViewModels
             }
         }
 
-        /// <summary>指定行のサブツリー(その行 + 子孫)だけを全展開/全折りたたみする。1回だけ平坦化。</summary>
-        public void ExpandSubtree(DetailRow row, bool expanded)
+        /// <summary>指定行のサブツリー(その行 + 子孫)を全展開する。</summary>
+        [RelayCommand]
+        private void ExpandSubtree(DetailRow? row) => SetSubtreeExpanded(row, true);
+
+        /// <summary>指定行のサブツリー(その行 + 子孫)を全折りたたみする。</summary>
+        [RelayCommand]
+        private void CollapseSubtree(DetailRow? row) => SetSubtreeExpanded(row, false);
+
+        // サブツリーの展開状態をまとめて設定し、1回だけ平坦化する(Expand/CollapseSubtreeCommand の実体)。
+        private void SetSubtreeExpanded(DetailRow? row, bool expanded)
         {
+            if (row == null)
+            {
+                return;
+            }
             _suppressExpandRebuild = true;
             SetExpandedRecursive(new[] { row }, expanded);
             _suppressExpandRebuild = false;
@@ -292,6 +388,71 @@ namespace ZenEditor.DetailPanel.ViewModels
         /// <summary>値を外部から書き換えた後(ペースト等)に表示を作り直す。</summary>
         public void Refresh() => RebuildAll();
 
+        // ===== Add Component(エンティティ選択時のみ)=====
+
+        /// <summary>コンポーネント別グループ + Add Component を出す状態か(= 単一エンティティ選択中)。</summary>
+        public bool HasEntity => _entity != null;
+
+        /// <summary>Add Component ポップアップが開いているか(View の Popup.IsOpen と双方向)。</summary>
+        [ObservableProperty]
+        public partial bool IsAddComponentPopupOpen { get; set; }
+
+        /// <summary>Add Component ポップアップの絞り込み文字列。</summary>
+        [ObservableProperty]
+        public partial string AddComponentQuery { get; set; } = string.Empty;
+
+        /// <summary>Add Component ポップアップに出す候補型名(絞り込み反映済み)。</summary>
+        public ObservableCollection<string> AddComponentCandidates { get; } = new();
+
+        partial void OnAddComponentQueryChanged(string value) => RefreshAddComponentCandidates();
+
+        private void RefreshAddComponentCandidates()
+        {
+            AddComponentCandidates.Clear();
+            if (_factory == null)
+            {
+                return;
+            }
+            string q = AddComponentQuery?.Trim() ?? string.Empty;
+            foreach (string name in _factory.ComponentTypeNames())
+            {
+                if (q.Length == 0 || name.Contains(q, StringComparison.OrdinalIgnoreCase))
+                {
+                    AddComponentCandidates.Add(name);
+                }
+            }
+        }
+
+        /// <summary>選択中エンティティへ指定型のコンポーネントを追加する(WorldDocument 経由 = index/undo/dirty 一括)。</summary>
+        [RelayCommand]
+        private void AddComponent(string typeName)
+        {
+            if (_entity is not { } entity || _factory == null ||
+                _scene?.ActiveDocument is not { } doc ||
+                _factory.CreateComponent(typeName) is not { } component)
+            {
+                return;
+            }
+            component.Id = doc.AllocateComponentId();
+            doc.ApplyLocalChange(new AddComponentChange(entity.Id, component));
+            entity.ActiveComponent = component;
+            AddComponentQuery = string.Empty;
+            IsAddComponentPopupOpen = false; // 追加が済んでからポップアップを閉じる(バインドは切れない)
+            RebuildAll(forceExpandKey: null);
+        }
+
+        /// <summary>選択中エンティティからコンポーネントを取り除く(WorldDocument 経由)。</summary>
+        [RelayCommand]
+        private void RemoveComponent(ComponentInstance component)
+        {
+            if (_entity is not { } entity || _scene?.ActiveDocument is not { } doc)
+            {
+                return;
+            }
+            doc.ApplyLocalChange(new RemoveComponentChange(entity.Id, component));
+            RebuildAll();
+        }
+
         // ===== コピー/ペースト(右クリックメニューと Ctrl+C / Ctrl+V の共通実体)=====
 
         /// <summary>ListBox の選択行。Ctrl+C / Ctrl+V の対象(右クリックは対象行を直接渡す)。</summary>
@@ -304,7 +465,8 @@ namespace ZenEditor.DetailPanel.ViewModels
         partial void OnSelectedRowChanged(DetailRow? value) => OnPropertyChanged(nameof(CanCopySelected));
 
         /// <summary>行の値を JSON 化してクリップボードへ。</summary>
-        public async Task CopyValueAsync(DetailRow? row)
+        [RelayCommand(CanExecute = nameof(CanCopyValue))]
+        private async Task CopyValueAsync(DetailRow? row)
         {
             if (row?.Handle is { } h && h.Get() is { } value && _clipboard != null)
             {
@@ -312,8 +474,11 @@ namespace ZenEditor.DetailPanel.ViewModels
             }
         }
 
+        private static bool CanCopyValue(DetailRow? row) => row?.CanCopy ?? false;
+
         /// <summary>クリップボードの JSON を行の型へ読み込んで値を設定する。</summary>
-        public async Task PasteValueAsync(DetailRow? row)
+        [RelayCommand(CanExecute = nameof(CanPasteValue))]
+        private async Task PasteValueAsync(DetailRow? row)
         {
             if (row?.Handle is { } h && _clipboard != null)
             {
@@ -326,8 +491,11 @@ namespace ZenEditor.DetailPanel.ViewModels
             }
         }
 
+        private static bool CanPasteValue(DetailRow? row) => row?.Handle is { ReadOnly: false };
+
         /// <summary>行の表示名をクリップボードへ。</summary>
-        public async Task CopyNameAsync(DetailRow? row)
+        [RelayCommand]
+        private async Task CopyNameAsync(DetailRow? row)
         {
             if (row != null && _clipboard != null)
             {

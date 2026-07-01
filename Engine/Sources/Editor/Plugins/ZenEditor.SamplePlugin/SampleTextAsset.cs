@@ -3,7 +3,7 @@ using ZenEditor.Core.Assets;
 namespace ZenEditor.SamplePlugin
 {
     /// <summary>プラグインが追加する独自アセット型(.txt 用のデモ)。</summary>
-    public sealed class SampleTextAsset : IAsset
+    public sealed class SampleTextAsset : Asset
     {
         public string Text { get; set; } = string.Empty;
     }
@@ -24,6 +24,6 @@ namespace ZenEditor.SamplePlugin
     public sealed class SampleTextFactory : IAssetFactory
     {
         public object? CreateDefaultOptions() => null;
-        public IAsset Create(object? options) => new SampleTextAsset();
+        public Asset Create(object? options) => new SampleTextAsset();
     }
 }

@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
+using ZenEditor.Core.Sync;
 
 namespace ZenEditor.Core
 {
@@ -49,7 +50,9 @@ namespace ZenEditor.Core
             services.AddSingleton(sp => new AssetManager(
                 sp.GetRequiredService<IAssetTypeRegistry>(),
                 sp.GetRequiredService<IAssetRegistry>(),
-                sp.GetRequiredService<IContentMount>()));
+                sp.GetRequiredService<IContentMount>(),
+                sp.GetRequiredService<IContentStore>(),
+                sp.GetRequiredService<IAssetSessionRegistry>()));
             services.AddSingleton<IAssetManager>(sp => sp.GetRequiredService<AssetManager>());
             // 高レベルなアセット操作ファサード(create/duplicate/delete/rename)。低レベルへ委譲のみ。
             services.AddSingleton<IAssetTools, AssetTools>();
@@ -93,7 +96,46 @@ namespace ZenEditor.Core
             services.AddSingleton<IUndoService, UndoService>();
             services.AddSingleton<ILogService>(_ => new LogService());
             services.AddSingleton<ISelectionService, SelectionService>();
+            // 開いている編集セッションの id 索引。型に依らない保存(コンテンツブラウザ等)の窓口。
+            services.AddSingleton<IAssetSessionRegistry, AssetSessionRegistry>();
             services.AddSingleton<ISceneService, SceneService>();
+
+            // シーン同期(Editor ⇄ Runtime)。実 gRPC 受信側が出るまでの既定 transport は in-process ループバック
+            // + C# 参照 replica(RuntimeSceneReplica)。外部 runtime に繋ぐときは ISceneSyncBridge を実 bridge へ
+            // 差し替えるだけ(InProcessSceneSyncChannel / RuntimeSceneReplica の登録を外す)。
+            // OpenScene→Attach の配線は App 側 SceneSyncContribution が行う。
+            services.AddSingleton<InProcessSceneSyncChannel>();
+            services.AddSingleton<ISceneSyncBridge>(CreateSceneSyncBridge);
+            services.AddSingleton<SceneSyncService>(sp =>
+                new SceneSyncService(sp.GetRequiredService<ISceneSyncBridge>()));
+            services.AddSingleton<RuntimeSceneReplica>(sp =>
+                new RuntimeSceneReplica(sp.GetRequiredService<InProcessSceneSyncChannel>().RuntimeEndpoint));
+        }
+
+        // 既定は in-process ループバック。環境変数 ZEN_SCENESYNC_TCP="host:port" があれば自前 TCP で
+        // 外部 Runtime(C++)へ接続する。接続失敗(Runtime 未起動等)は in-process にフォールバックして
+        // エディタ起動を止めない。
+        private static ISceneSyncBridge CreateSceneSyncBridge(IServiceProvider sp)
+        {
+            string? endpoint = Environment.GetEnvironmentVariable("ZEN_SCENESYNC_TCP");
+            if (!string.IsNullOrWhiteSpace(endpoint))
+            {
+                int colon = endpoint.LastIndexOf(':');
+                if (colon > 0 && int.TryParse(endpoint[(colon + 1)..], out int port))
+                {
+                    string host = endpoint[..colon];
+                    try
+                    {
+                        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                        return TcpSceneSyncBridge.ConnectAsync(host, port, cts.Token).GetAwaiter().GetResult();
+                    }
+                    catch
+                    {
+                        // Runtime 未起動/到達不可 → in-process へフォールバック。
+                    }
+                }
+            }
+            return sp.GetRequiredService<InProcessSceneSyncChannel>().EditorEndpoint;
         }
     }
 }

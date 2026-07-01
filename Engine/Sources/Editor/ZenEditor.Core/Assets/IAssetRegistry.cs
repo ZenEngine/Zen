@@ -14,5 +14,11 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>安定 id からアセットのメタを引く(逆引き)。未知 id は false。</summary>
         bool TryGetAsset(AssetId id, out AssetRecord record);
+
+        /// <summary>安定 id からアセットのメタを引く。未知 id は例外(保存先が必ず在る前提の保存経路用)。</summary>
+        AssetRecord GetAsset(AssetId id) =>
+            TryGetAsset(id, out AssetRecord record)
+                ? record
+                : throw new System.Collections.Generic.KeyNotFoundException($"No asset for id {id}.");
     }
 }

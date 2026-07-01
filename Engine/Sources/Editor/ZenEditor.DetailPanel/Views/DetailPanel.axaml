@@ -52,6 +52,10 @@
         <Style Selector="Button.arraybtn:pointerover /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="#474F57" />
         </Style>
+        <!-- Add Component 候補行のホバー。 -->
+        <Style Selector="Button.additem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#3A424B" />
+        </Style>
         <!-- 配列要素のドラッグつまみ。 -->
         <Style Selector="TextBlock.draghandle">
             <Setter Property="Foreground" Value="#6A7177" />
@@ -67,6 +71,47 @@
     <DockPanel>
         <TextBox DockPanel.Dock="Top" Classes="search" Margin="4,3" Watermark="Search"
                  Text="{Binding SearchText}" />
+
+        <!-- Add Component(エンティティ選択時のみ)。押すと検索付きの候補リストをポップアップで出す(Unity 風)。
+             開閉は VM の IsAddComponentPopupOpen と双方向。候補選択→追加→VM が閉じる、まで全て宣言的(コードビハインド不使用)。 -->
+        <Border DockPanel.Dock="Bottom" IsVisible="{Binding HasEntity}"
+                BorderThickness="0,1,0,0" BorderBrush="#33000000" Padding="8,6">
+            <Panel>
+                <ToggleButton Name="AddComponentButton"
+                              HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                              Background="#3A4650" Foreground="#EEF1F4" FontWeight="SemiBold"
+                              CornerRadius="4" Padding="0,6" Content="Add Component"
+                              IsChecked="{Binding IsAddComponentPopupOpen, Mode=TwoWay}" />
+                <Popup PlacementTarget="{Binding #AddComponentButton}" Placement="Top"
+                       IsLightDismissEnabled="True"
+                       IsOpen="{Binding IsAddComponentPopupOpen, Mode=TwoWay}">
+                    <Border Background="#232A30" BorderBrush="#4D555C" BorderThickness="1"
+                            CornerRadius="4" Padding="4">
+                        <Grid RowDefinitions="Auto,*" Width="240" Height="280">
+                            <TextBox Grid.Row="0" Classes="search" Margin="0,0,0,4"
+                                     Watermark="Search components"
+                                     Text="{Binding AddComponentQuery}" />
+                            <!-- 候補行は Button で VM の AddComponentCommand へ直結。追加後 VM が IsOpen=false にして閉じる。 -->
+                            <ScrollViewer Grid.Row="1">
+                                <ItemsControl ItemsSource="{Binding AddComponentCandidates}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Classes="additem"
+                                                    HorizontalAlignment="Stretch"
+                                                    HorizontalContentAlignment="Left"
+                                                    Padding="6,3" Background="Transparent"
+                                                    BorderThickness="0" Content="{Binding}"
+                                                    Command="{Binding $parent[ItemsControl].DataContext.AddComponentCommand}"
+                                                    CommandParameter="{Binding}" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </Grid>
+                    </Border>
+                </Popup>
+            </Panel>
+        </Border>
 
       <Grid>
         <ListBox Name="RowList" ItemsSource="{Binding Rows}" Background="Transparent"
@@ -84,24 +129,48 @@
                     <!-- Background を敷いて行全体を右クリック対象にする(空白部分も当たる)。 -->
                     <Panel Background="Transparent">
                         <Panel.ContextMenu>
+                            <!-- コマンドは VM の RelayCommand を直接バインド。対象行は各項目の DataContext(=行)を
+                                 CommandParameter で渡す。VM は ListBox の DataContext から辿る。 -->
                             <ContextMenu>
                                 <!-- 開閉する行(カテゴリ/展開可能) -->
                                 <MenuItem Header="すべて展開" IsVisible="{Binding IsExpandable}"
-                                          Click="OnExpandAllClick" />
+                                          Command="{Binding $parent[ListBox].DataContext.ExpandSubtreeCommand}"
+                                          CommandParameter="{Binding}" />
                                 <MenuItem Header="すべて折りたたむ" IsVisible="{Binding IsExpandable}"
-                                          Click="OnCollapseAllClick" />
+                                          Command="{Binding $parent[ListBox].DataContext.CollapseSubtreeCommand}"
+                                          CommandParameter="{Binding}" />
                                 <!-- 値の行(非展開プロパティ) -->
                                 <MenuItem Header="コピー" IsVisible="{Binding ShowValueMenu}"
-                                          IsEnabled="{Binding CanCopy}" Click="OnCopyValueClick" />
+                                          Command="{Binding $parent[ListBox].DataContext.CopyValueCommand}"
+                                          CommandParameter="{Binding}" />
                                 <MenuItem Header="ペースト" IsVisible="{Binding ShowValueMenu}"
-                                          Click="OnPasteValueClick" />
+                                          Command="{Binding $parent[ListBox].DataContext.PasteValueCommand}"
+                                          CommandParameter="{Binding}" />
                                 <MenuItem Header="表示名のコピー" IsVisible="{Binding ShowValueMenu}"
-                                          Click="OnCopyNameClick" />
+                                          Command="{Binding $parent[ListBox].DataContext.CopyNameCommand}"
+                                          CommandParameter="{Binding}" />
                             </ContextMenu>
                         </Panel.ContextMenu>
+                        <!-- コンポーネント見出し(エンティティ選択時。Unity のコンポーネント区切り相当)。
+                             カテゴリより一段濃く・太字にして境界を強調し、右端に削除(✕)を出す。 -->
+                        <Border IsVisible="{Binding IsComponentHeader}" Background="#3A424B"
+                                BorderBrush="#4D555C" BorderThickness="0,0,0,1" Padding="2,5" Margin="0,4,0,0">
+                            <Grid ColumnDefinitions="Auto,*,Auto">
+                                <ToggleButton Grid.Column="0" Classes="chevron"
+                                              IsChecked="{Binding IsExpanded, Mode=TwoWay}" />
+                                <TextBlock Grid.Column="1" Text="{Binding Header}" FontWeight="Bold"
+                                           FontSize="13" Foreground="#EEF1F4" VerticalAlignment="Center" />
+                                <Button Grid.Column="2" Classes="rowbtn" Content="&#x2715;"
+                                        IsVisible="{Binding CanRemoveComponent}"
+                                        Command="{Binding $parent[ListBox].DataContext.RemoveComponentCommand}"
+                                        CommandParameter="{Binding Component}"
+                                        ToolTip.Tip="Remove Component" />
+                            </Grid>
+                        </Border>
+
                         <!-- カテゴリ見出し -->
                         <Border IsVisible="{Binding IsCategory}" Background="#2B3036" Padding="2,3" Margin="0,1">
-                            <StackPanel Orientation="Horizontal">
+                            <StackPanel Orientation="Horizontal" Margin="{Binding IndentMargin}">
                                 <ToggleButton Classes="chevron" IsChecked="{Binding IsExpanded, Mode=TwoWay}" />
                                 <TextBlock Text="{Binding Header}" FontWeight="SemiBold"
                                            Foreground="#E1E6EB" VerticalAlignment="Center" />

@@ -42,6 +42,17 @@
                     "Filter": [ "*/bin/clang-tidy.exe", "*/lib/clang/**" ]
                 }
             }
+        },
+        {
+            "//": "ZenThirdparty prebuilt bundle (all libs in one archive). Archive ROOT holds per-lib folders (zlib/, libpng/, bc7e/, ispc_texcomp/), each with include/ and lib/. Extracts onto Engine/Thirdparty without touching the committed <lib>.sharpmake.cs. Build with Tools/Package-Prebuilt.ps1 -Zip; fill Url+SHA512 after uploading.",
+            "Name": "ZenThirdparty",
+            "Entries": {
+                "Windows": {
+                    "Url": "https://github.com/ZenEngine/ZenThirdparty/releases/download/v0.1.0/ZenThirdparty-win64.zip",
+                    "SHA512": "3C5C009717A39E5E7BCA4CDC37FE066AD44CC319869C6F607E024B0093741F5BBF784549D457C2D01AA1172D718C770D846242354551F32688611A53DCA3AF65",
+                    "ExtractTo": "Engine/Thirdparty"
+                }
+            }
         }
     ]
 }

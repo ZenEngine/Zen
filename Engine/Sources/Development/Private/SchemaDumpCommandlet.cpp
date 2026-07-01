@@ -2,7 +2,7 @@
 
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Misc/CommandLine.h>
-#include <ZnCore/Misc/Paths.h>
+#include <ZnCore/Misc/Path.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnCore/Strings/String.h>
 #include <ZnCore/Containers/Span.h>
@@ -19,7 +19,7 @@
 #include <vector>
 
 // リフレクションスキーマ(エディタ用)を JSON で出力するコマンドレット。
-//   Zen-Entry --run=SchemaDump [--out <path>] [--with-layout]
+//   Zen-Entry --run=SchemaDump --out <path> [--with-layout]   (--out は必須)
 // TypeRegistry に登録された全型を走査し、record/enum を JSON v1 形式で書き出す。JSON 依存は本モジュール内に閉じる。
 namespace zen
 {
@@ -187,22 +187,15 @@ namespace zen
 
 			[[nodiscard]] int Run(const CommandLine& args) override
 			{
-				// 出力先は <base>/Intermediate/Reflection/schema.json(エディタの EditorPaths.ReflectionSchemaFile と一致)。
-				// 既定の base はエンジンディレクトリ。プロジェクト配下へ出すときは --out を明示する。
-				String outPath;
-				if (const std::optional<StringView> out{ args.GetOptionValue(u8"out") })
+				// 出力先は呼び出し側が --out で確定する(エディタ/CLI が EditorPaths.ReflectionSchemaFile=
+				// プロジェクトルート相対のパスを渡す)。--out 無しでは生成先が曖昧になるため失敗させる。
+				const std::optional<StringView> out{ args.GetOptionValue(u8"out") };
+				if (!out)
 				{
-					outPath = String{ *out };
+					ZEN_LOG(LogSchemaDump, Error, u8"--out <path> が必要です(例: --out=<Project>/Intermediate/Reflection/schema.json)。");
+					return 1;
 				}
-				else if (const Path engine{ Paths::EngineDirectory() }; !engine.IsEmpty())
-				{
-					outPath = PathOps::Combine(engine, u8"Intermediate", u8"Reflection", u8"schema.json");
-				}
-				else
-				{
-					// コマンドレット経路は Paths 未設定のことがある。CWD 相対に退避。
-					outPath = PathOps::Combine(u8"Intermediate", u8"Reflection", u8"schema.json");
-				}
+				const String outPath{ *out };
 
 				const bool withLayout{ args.HasOption(u8"with-layout") };
 

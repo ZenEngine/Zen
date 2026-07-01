@@ -5,7 +5,7 @@ using ZenEditor.Material.Model;
 namespace ZenEditor.Material
 {
     /// <summary>Material graph asset plus its latest compiler artifact.</summary>
-    public sealed class MaterialAsset : IAsset
+    public sealed class MaterialAsset : Asset
     {
         public MaterialGraphDocument Graph { get; set; } = new();
         public MaterialCompileArtifact Compiled { get; set; } = new();

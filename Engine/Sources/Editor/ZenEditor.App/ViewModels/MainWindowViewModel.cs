@@ -36,7 +36,6 @@ namespace ZenEditor.App.ViewModels
             DetailPanelViewModel detailPanelViewModel,
             LogPanelViewModel logPanelViewModel,
             HistoryPanelViewModel historyPanelViewModel,
-            ComponentHierarchyViewModel componentHierarchyViewModel,
             ViewportService viewportService,
             IUndoService undoService)
         {
@@ -52,7 +51,7 @@ namespace ZenEditor.App.ViewModels
             IsRuntimeConnected = _viewport.IsRunning;
             // 具象 DockFactory.CreateLayout() は非 null の IRootDock を返す(IFactory 経由だと nullable 扱い)。
             // 具象ローカルで受けて InitLayout へ渡し、CS8604(null 渡しの可能性)を防ぐ。
-            var factory = new DockFactory(sceneOutlinerViewModel, contentBrowserViewModel, detailPanelViewModel, logPanelViewModel, historyPanelViewModel, componentHierarchyViewModel);
+            var factory = new DockFactory(sceneOutlinerViewModel, contentBrowserViewModel, detailPanelViewModel, logPanelViewModel, historyPanelViewModel);
             Factory = factory;
             IRootDock layout = factory.CreateLayout();
             Layout = layout;

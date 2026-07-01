@@ -32,9 +32,12 @@ namespace ZenEditor.DetailPanel
         public static List<DetailRow> Build(DetailRowContext ctx, ZnClass cls, IPropertyTarget target) =>
             Build(ctx, ctx.Registry.GetAllFields(cls), new[] { target });
 
-        /// <summary>複数オブジェクト用。共通フィールド + N 個の対象から組む。</summary>
+        /// <summary>複数オブジェクト用。共通フィールド + N 個の対象から組む。
+        /// <paramref name="keyPrefix"/> は展開状態の復元キーの名前空間(コンポーネント別にカテゴリ名の衝突を避ける)。
+        /// <paramref name="depth"/> はカテゴリ見出しの深さ(コンポーネント見出しの下にネストするとき +1)。</summary>
         public static List<DetailRow> Build(
-            DetailRowContext ctx, IReadOnlyList<Property> fields, IReadOnlyList<IPropertyTarget> targets)
+            DetailRowContext ctx, IReadOnlyList<Property> fields, IReadOnlyList<IPropertyTarget> targets,
+            string keyPrefix = "", int depth = 0)
         {
             var categories = new List<DetailRow>();
             var byCategory = new Dictionary<string, DetailRow>();
@@ -47,10 +50,11 @@ namespace ZenEditor.DetailPanel
                     catRow = new DetailRow
                     {
                         Kind = DetailRowKind.CategoryHeader,
+                        Depth = depth,
                         Header = cat,
                         IsExpandable = true,
                         IsExpanded = true,
-                        Key = "#" + cat,
+                        Key = keyPrefix + "#" + cat,
                     };
                     byCategory[cat] = catRow;
                     categories.Add(catRow);
@@ -67,7 +71,7 @@ namespace ZenEditor.DetailPanel
                 {
                     handle.Changed += onChanged; // 値編集をホストへライブ通知(子 struct の変更も親へ伝播済み)
                 }
-                catRow.Children.Add(BuildProperty(ctx, handle, depth: 1, parentKey: catRow.Key));
+                catRow.Children.Add(BuildProperty(ctx, handle, depth: depth + 1, parentKey: catRow.Key));
             }
 
             return categories;

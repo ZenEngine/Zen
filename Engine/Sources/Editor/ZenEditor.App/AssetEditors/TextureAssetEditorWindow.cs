@@ -1,5 +1,6 @@
 using System.IO;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Media;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
@@ -12,13 +13,14 @@ namespace ZenEditor.App.AssetEditors
     /// <summary>
     /// Texture2DAsset の編集ウィンドウ。左に <see cref="TextureViewer"/>(ズーム/パン/チャンネル分離)、
     /// 右に ConfigReflector のスキーマ + NativeTarget(write-through)の Details。コードのみ構成(XAML なし)。
-    /// 編集はインメモリ(保存は未対応)。
+    /// dirty は AssetManager が自動追跡(ObservableObject 観測)。ここは Ctrl+S 保存だけ担う。
     /// </summary>
     public sealed class TextureAssetEditorWindow : Window
     {
-        public static void Show(Window? owner, IUndoService? undo, string virtualPath, Texture2DAsset texture, IClipboardService? clipboard)
+        public static void Show(Window? owner, IUndoService? undo, string virtualPath, Texture2DAsset texture, IClipboardService? clipboard,
+            IAssetManager assetManager)
         {
-            var window = new TextureAssetEditorWindow(undo, virtualPath, texture, clipboard);
+            var window = new TextureAssetEditorWindow(undo, virtualPath, texture, clipboard, assetManager);
             if (owner != null)
             {
                 window.Show(owner);
@@ -29,7 +31,8 @@ namespace ZenEditor.App.AssetEditors
             }
         }
 
-        private TextureAssetEditorWindow(IUndoService? undo, string virtualPath, Texture2DAsset texture, IClipboardService? clipboard)
+        private TextureAssetEditorWindow(IUndoService? undo, string virtualPath, Texture2DAsset texture, IClipboardService? clipboard,
+            IAssetManager assetManager)
         {
             TextureSourceData? source = texture.SourceData;
             string dimensions = source is { Width: > 0 } ? $" ({source.Width}×{source.Height})" : string.Empty;
@@ -63,6 +66,17 @@ namespace ZenEditor.App.AssetEditors
             grid.Children.Add(viewer);
             grid.Children.Add(details);
             Content = grid;
+
+            // dirty は AssetManager が自動で追跡する(ロード時に PropertyChanged を購読)。ここは Ctrl+S 保存のみ。
+            // 保存後 AssetManager が dirty を解除 → コンテンツブラウザの未保存バッジも消える。
+            KeyDown += (_, e) =>
+            {
+                if (e.Key == Key.S && e.KeyModifiers == KeyModifiers.Control && texture.AssetId.IsValid)
+                {
+                    _ = assetManager.SaveAsync(texture);
+                    e.Handled = true;
+                }
+            };
         }
     }
 }

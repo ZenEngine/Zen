@@ -2,7 +2,6 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Data;
 using Avalonia.Input;
-using Avalonia.Interactivity;
 using Avalonia.Layout;
 
 namespace ZenEditor.Controls
@@ -18,7 +17,7 @@ namespace ZenEditor.Controls
                 nameof(Text), defaultBindingMode: BindingMode.TwoWay);
 
         private readonly TextBlock _label = new() { VerticalAlignment = VerticalAlignment.Center };
-        private readonly TextBox _box = new()
+        private readonly InlineEditTextBox _box = new()
         {
             IsVisible = false,
             MinHeight = 0,
@@ -38,8 +37,8 @@ namespace ZenEditor.Controls
             _label.Bind(TextBlock.TextProperty, new Binding(nameof(Text)) { Source = this });
 
             DoubleTapped += OnDoubleTapped;
-            _box.KeyDown += OnBoxKeyDown;
-            _box.LostFocus += (_, _) => Commit();
+            _box.Committed += (_, _) => Commit();
+            _box.Cancelled += (_, _) => Cancel();
         }
 
         public string? Text
@@ -67,20 +66,6 @@ namespace ZenEditor.Controls
         {
             BeginEdit();
             e.Handled = true; // GroupingNode 側の操作を抑止。
-        }
-
-        private void OnBoxKeyDown(object? sender, KeyEventArgs e)
-        {
-            if (e.Key == Key.Enter)
-            {
-                Commit();
-                e.Handled = true;
-            }
-            else if (e.Key == Key.Escape)
-            {
-                Cancel();
-                e.Handled = true;
-            }
         }
 
         private void Commit()

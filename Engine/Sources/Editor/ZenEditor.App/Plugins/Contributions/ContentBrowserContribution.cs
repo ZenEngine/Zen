@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -13,6 +14,7 @@ using ZenEditor.ContentBrowser.ViewModels;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
+using ZenEditor.Core.Services;
 using ZenEditor.Extensibility;
 
 namespace ZenEditor.App.Plugins.Contributions
@@ -80,6 +82,25 @@ namespace ZenEditor.App.Plugins.Contributions
                 Category = "Content Browser",
                 CanExecute = _ => _assets.CanRenameSelected,
                 Execute = _ => _assets.BeginRenameSelected(),
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "ContentBrowser.Save",
+                Title = "Save",
+                Category = "Content Browser",
+                // 未保存(dirty)のアセットが選択にあるとき有効。ロード済みアセットを AssetManager から id で
+                // 取り、型に依らない SaveAsync(asset) へ渡す(テクスチャ/マテリアル/シーンすべて同経路)。
+                CanExecute = ctx => ctx.AnyDirty(),
+                Execute = ctx =>
+                {
+                    foreach (AssetViewItem item in ctx.Assets())
+                    {
+                        if (item.IsDirty && _assetManager.TryGetUntyped(new AssetHandle(item.AssetId), out Asset asset))
+                        {
+                            _ = SaveAssetAsync(asset);
+                        }
+                    }
+                },
             });
             _commands.Register(new CommandDescriptor
             {
@@ -193,6 +214,12 @@ namespace ZenEditor.App.Plugins.Contributions
                 CommandId = "ContentBrowser.Duplicate",
                 When = ctx => ctx.Keys.GetString("focusedPanel") == "ContentBrowser",
             });
+            _keymap.Add(new KeyBinding
+            {
+                Chord = new KeyChord(ModKeys.Ctrl, "S"),
+                CommandId = "ContentBrowser.Save",
+                When = ctx => ctx.Keys.GetString("focusedPanel") == "ContentBrowser",
+            });
 
             // "New Asset" サブメニュー: 作成可能型(Factory 持ち)を列挙し、型ごとに作成コマンド + 子メニュー項目を作る。
             IMenuSection newAssetMenu = _menus.Menu("ContentBrowser.NewAssetMenu").Label("New Asset").Section();
@@ -223,6 +250,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 .Section("Favorite")
                     .Add("ContentBrowser.ToggleFavorite", isVisible: c => c.HasSelection())
                 .Section("Asset")
+                    .Add("ContentBrowser.Save", isVisible: c => c.AnyDirty())     // 未保存があるときだけ
                     .Add("ContentBrowser.Rename", isVisible: c => c.IsSingle())   // 単一選択のみ
                     .Add("ContentBrowser.Duplicate", isVisible: c => c.AllAssets()) // アセットのみ
                     .Add("ContentBrowser.Reimport", isVisible: c => c.AnyAsset())
@@ -232,6 +260,19 @@ namespace ZenEditor.App.Plugins.Contributions
                 .Section("Debug")
                     .Add("ContentBrowser.ForceCookDebug", isVisible: c => c.AnyAsset())
                     .Add("ContentBrowser.ShowHeaderJson", isVisible: c => c.AnyAsset());
+        }
+
+        // 保存は非同期。コマンド実行は同期なので fire-and-forget し、失敗はログのみ(UI はブロックしない)。
+        private async Task SaveAssetAsync(Asset asset)
+        {
+            try
+            {
+                await _assetManager.SaveAsync(asset);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[ContentBrowser] Save failed: {ex}");
+            }
         }
 
         /// <summary>選択アイテム（アセットタイル or フォルダツリー）から仮想パスを取り出す。</summary>

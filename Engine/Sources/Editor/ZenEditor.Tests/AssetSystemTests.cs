@@ -4,6 +4,7 @@ using System.Linq;
 using Xunit;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
+using ZenEditor.Core.Services;
 
 namespace ZenEditor.Tests
 {
@@ -177,7 +178,7 @@ namespace ZenEditor.Tests
         public void ImportResult_CanReturnWarnings()
         {
             AssetImportResult result = AssetImportResult.Ok(
-                new IAsset[] { new WorldAsset() },
+                new Asset[] { new WorldAsset() },
                 new[] { "fallback material was assigned" });
 
             Assert.True(result.Success);
@@ -244,7 +245,7 @@ namespace ZenEditor.Tests
             // Import/Reimport(in-memory)テストでは DB を使わないので空のレジストリ/マウントで十分。
             var mount = new ContentMount(new List<PathPair>());
             var db = new ContentDatabase(mount, new ManagedDirectoryEnumerator(), sync: null);
-            var manager = new AssetManager(new AssetTypeRegistry(), db, mount);
+            var manager = new AssetManager(new AssetTypeRegistry(), db, mount, db, new AssetSessionRegistry());
             return new AssetImportService(reg, roots, db, manager);
         }
 

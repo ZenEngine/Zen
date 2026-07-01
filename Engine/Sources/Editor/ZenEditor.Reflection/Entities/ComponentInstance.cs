@@ -1,5 +1,3 @@
-using System.Collections.Generic;
-
 namespace ZenEditor.Reflection.Entities
 {
     /// <summary>
@@ -11,6 +9,10 @@ namespace ZenEditor.Reflection.Entities
     /// </summary>
     public sealed class ComponentInstance
     {
+        /// <summary>世界内で安定なコンポーネント ID(採番は WorldDocument)。既定 None。参照等価の代わりに同定/同期に使う。
+        /// set は WorldDocument が採番/adoption 時に使う(編集は document 経由が原則)。</summary>
+        public ComponentId Id { get; set; }
+
         public ZnClass Type { get; }
         public StructValue Values { get; }
 
@@ -23,12 +25,6 @@ namespace ZenEditor.Reflection.Entities
         /// 判定は生成時(<see cref="EntityFactory"/>)に reflection スキーマの継承チェーンから決まる。
         /// </summary>
         public bool IsSpatial { get; }
-
-        /// <summary>親 Spatial コンポーネント(ルート/非 Spatial は null)。階層の付け替えで更新する。</summary>
-        public ComponentInstance? Parent { get; set; }
-
-        /// <summary>子コンポーネント(アタッチ階層。Spatial のみ)。</summary>
-        public List<ComponentInstance> Children { get; } = new();
 
         public ComponentInstance(ZnClass type, StructValue values, bool isSpatial = false)
         {
