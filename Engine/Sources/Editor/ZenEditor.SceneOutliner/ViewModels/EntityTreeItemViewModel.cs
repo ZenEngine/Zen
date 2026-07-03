@@ -5,7 +5,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
 {
     /// <summary>
     /// シーン内の 1 エンティティ(オブジェクト)を表す ViewModel。Model 層の
-    /// <see cref="Core.Assets.Entity"/> をラップし、表示名のリネームを WorldDocument(編集入口)へ流す。
+    /// <see cref="Core.Assets.Entity"/> をラップし、表示名のリネームを LevelDocument(編集入口)へ流す。
     /// </summary>
     public sealed class EntityTreeItemViewModel : AbstractSceneOutlinerTreeItem
     {
@@ -28,7 +28,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
             {
                 if (_entity.Name != value)
                 {
-                    // 編集入口は WorldDocument 経由(Undo 可能)。データ源未接続(モック等)は直接書き戻し。
+                    // 編集入口は LevelDocument 経由(Undo 可能)。データ源未接続(モック等)は直接書き戻し。
                     if (_dataSource != null)
                     {
                         _dataSource.Rename(_entity, value);

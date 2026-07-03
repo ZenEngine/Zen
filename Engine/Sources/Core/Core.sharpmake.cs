@@ -1,3 +1,4 @@
+using Sharpmake;
 
 namespace Zen
 {
@@ -39,6 +40,9 @@ namespace Zen
                 // するため、Zen-Tracy.lib を whole-archive する。
                 conf.AdditionalLinkerOptions.Add("/WHOLEARCHIVE:Zen-Tracy");
             }
+
+            // PIX(USE_PIX + WinPixEventRuntime.lib)は全 win64 モジュールへ CommonProject.ConfigureWin64 が
+            // 一元供給する(CPU PIX マーカーは各モジュールで実体化し import lib を直接リンクする必要があるため)。
         }
     }
 }

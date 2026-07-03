@@ -13,6 +13,7 @@ namespace zen::Paths
 		{
 			std::mutex mutex;
 			std::optional<Path> engineDirectoryOverride;
+			std::optional<Path> projectDirectoryOverride;
 		};
 
 		[[nodiscard]] PathsState& GetPathsState()
@@ -98,6 +99,23 @@ namespace zen::Paths
 		return PathOps::Combine(EngineDirectory(), u8"Saved");
 	}
 
+	Path ProjectDirectory()
+	{
+		PathsState& state{ GetPathsState() };
+		std::lock_guard lock{ state.mutex };
+		if (state.projectDirectoryOverride)
+		{
+			return *state.projectDirectoryOverride;
+		}
+		// 既定はリポジトリ/プロジェクトルート = Engine の親(exe→Binaries の親が Engine、そのさらに親)。
+		return PathOps::Parent(EngineDirectory());
+	}
+
+	Path ProjectSavedDirectory()
+	{
+		return PathOps::Combine(ProjectDirectory(), u8"Saved");
+	}
+
 	void SetEngineDirectory(PathView directory)
 	{
 		PathsState& state{ GetPathsState() };
@@ -110,5 +128,19 @@ namespace zen::Paths
 		PathsState& state{ GetPathsState() };
 		std::lock_guard lock{ state.mutex };
 		state.engineDirectoryOverride.reset();
+	}
+
+	void SetProjectDirectory(PathView directory)
+	{
+		PathsState& state{ GetPathsState() };
+		std::lock_guard lock{ state.mutex };
+		state.projectDirectoryOverride = ConvertToAbsolutePath(directory);
+	}
+
+	void ResetProjectDirectory()
+	{
+		PathsState& state{ GetPathsState() };
+		std::lock_guard lock{ state.mutex };
+		state.projectDirectoryOverride.reset();
 	}
 }

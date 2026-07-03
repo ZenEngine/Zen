@@ -1,28 +1,32 @@
 using Avalonia.Controls;
 using ZenEditor.Core.Services;
 using ZenEditor.Material;
+using ZenEditor.UI.Services;
 using ZenEditor.Material.Compiler;
 using ZenEditor.Material.Model;
 using ZenEditor.Material.Model.Nodes;
 using ZenEditor.MaterialEditor.ViewModels;
 using ZenEditor.MaterialEditor.Views;
 
+using ZenEditor.DetailPanel;
 namespace ZenEditor.MaterialEditor.Integration
 {
     public static class MaterialEditorLauncher
     {
-        public static Window OpenNew(Window? owner, IUndoService? undo = null)
+        public static Window OpenNew(Window? owner, IUndoService? undo = null,
+            AssetReferencePropertyEditor? assetEditor = null, IThumbnailService? thumbnails = null)
         {
             MaterialGraph graph = CreateSampleGraph();
-            return Open(owner, "Material Editor - Zen", graph, asset: null, undo);
+            return Open(owner, "Material Editor - Zen", graph, asset: null, undo, assetEditor, thumbnails);
         }
 
-        public static Window OpenAsset(Window? owner, string virtualPath, MaterialAsset asset, IUndoService? undo = null)
+        public static Window OpenAsset(Window? owner, string virtualPath, MaterialAsset asset, IUndoService? undo = null,
+            AssetReferencePropertyEditor? assetEditor = null, IThumbnailService? thumbnails = null)
         {
             string title = string.IsNullOrWhiteSpace(virtualPath)
                 ? "Material Editor - Zen"
                 : $"Material Editor - {System.IO.Path.GetFileNameWithoutExtension(virtualPath)}";
-            return Open(owner, title, asset.ToGraph(), asset, undo);
+            return Open(owner, title, asset.ToGraph(), asset, undo, assetEditor, thumbnails);
         }
 
         private static Window Open(
@@ -30,7 +34,9 @@ namespace ZenEditor.MaterialEditor.Integration
             string title,
             MaterialGraph graph,
             MaterialAsset? asset,
-            IUndoService? undo)
+            IUndoService? undo,
+            AssetReferencePropertyEditor? assetEditor = null,
+            IThumbnailService? thumbnails = null)
         {
             var window = new Window
             {
@@ -42,11 +48,13 @@ namespace ZenEditor.MaterialEditor.Integration
                     : WindowStartupLocation.CenterScreen,
                 Content = new MaterialEditorView
                 {
+                    AssetEditor = assetEditor,
                     DataContext = new MaterialGraphViewModel(
                         graph,
                         new SlangValidator(),
                         undo,
-                        asset),
+                        asset,
+                        thumbnails),
                 },
             };
 

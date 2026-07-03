@@ -26,7 +26,7 @@ namespace ZenEditor.Core.Assets
 
     /// <summary>
     /// 汎用の編集セッション。型付きの <see cref="Asset"/> と未保存状態を持つ再利用可能な土台。
-    /// WorldAsset / テクスチャ / マテリアル等の各エディタは、これを合成(has-a)して自分のモデルに
+    /// LevelAsset / テクスチャ / マテリアル等の各エディタは、これを合成(has-a)して自分のモデルに
     /// dirty と保存の口を足す。
     /// </summary>
     public sealed class AssetSession<TAsset> : IAssetSession where TAsset : Asset

@@ -6,9 +6,11 @@
 #include <ZnNet/TcpStream.h>
 
 #include <atomic>
+#include <array>
 #include <cstddef>
 #include <cstring>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace zen
@@ -18,7 +20,8 @@ namespace zen
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogEditorLink, Log, All);
 
 		// C# RuntimeChannel.MessageType と一致させる。
-		constexpr int32_t MessageTypeHello{ 1 };
+		constexpr int32_t MessageTypeHello{ static_cast<int32_t>(EditorRuntimeMessageType::Hello) };
+		constexpr int32_t MaxFrameBytes{ 16 * 1024 * 1024 };
 
 		void WriteInt32LE(std::byte* dst, int32_t value) noexcept
 		{
@@ -50,6 +53,50 @@ namespace zen
 			}
 			return payload.empty() || stream.WriteExactly(payload);
 		}
+
+		template<size_t Capacity>
+		class RuntimeMessageQueue final
+		{
+		public:
+			[[nodiscard]] bool TryPush(EditorRuntimeMessage&& message)
+			{
+				const size_t write{ _write.load(std::memory_order::relaxed) };
+				const size_t next{ Increment(write) };
+				if (next == _read.load(std::memory_order::acquire))
+				{
+					return false;
+				}
+
+				_buffer[write] = std::move(message);
+				_write.store(next, std::memory_order::release);
+				return true;
+			}
+
+			[[nodiscard]] bool TryPop(EditorRuntimeMessage& outMessage)
+			{
+				const size_t read{ _read.load(std::memory_order::relaxed) };
+				if (read == _write.load(std::memory_order::acquire))
+				{
+					return false;
+				}
+
+				outMessage = std::move(_buffer[read]);
+				_read.store(Increment(read), std::memory_order::release);
+				return true;
+			}
+
+		private:
+			[[nodiscard]] static constexpr size_t Increment(size_t value) noexcept
+			{
+				return (value + 1) % Capacity;
+			}
+
+			static_assert(Capacity >= 2);
+
+			std::array<EditorRuntimeMessage, Capacity> _buffer{};
+			std::atomic<size_t> _write{ 0 };
+			std::atomic<size_t> _read{ 0 };
+		};
 
 		class EditorLinkImpl final : public IEditorLink
 		{
@@ -94,12 +141,18 @@ namespace zen
 				{
 					_readThread.join();
 				}
+				_stream.Close();
 				_connected.store(false, std::memory_order::relaxed);
 			}
 
 			[[nodiscard]] bool IsConnected() const override
 			{
 				return _connected.load(std::memory_order::relaxed);
+			}
+
+			[[nodiscard]] bool TryDequeue(EditorRuntimeMessage& outMessage) override
+			{
+				return _incoming.TryPop(outMessage);
 			}
 
 		private:
@@ -114,6 +167,12 @@ namespace zen
 					}
 					const int32_t length{ ReadInt32LE(header) };
 					const int32_t type{ ReadInt32LE(header + 4) };
+					if (length < 0 || length > MaxFrameBytes)
+					{
+						ZEN_LOG(LogEditorLink, Error, u8"不正な RuntimeChannel frame length: {Length}",
+							static_cast<int64_t>(length));
+						break;
+					}
 
 					std::vector<std::byte> payload(length > 0 ? static_cast<size_t>(length) : 0);
 					if (length > 0 && !_stream.ReadExactly(Span<std::byte>{ payload.data(), payload.size() }))
@@ -126,6 +185,16 @@ namespace zen
 						const StringView text{
 							reinterpret_cast<const char8_t*>(payload.data()), payload.size() };
 						ZEN_LOG(LogEditorLink, Display, u8"エディタから Hello: {Text}", text);
+						continue;
+					}
+
+					EditorRuntimeMessage message{};
+					message.type = type;
+					message.payload = std::move(payload);
+					if (!_incoming.TryPush(std::move(message)))
+					{
+						ZEN_LOG(LogEditorLink, Error, u8"RuntimeChannel 受信キューがあふれました。接続を閉じます。");
+						break;
 					}
 				}
 				_connected.store(false, std::memory_order::relaxed);
@@ -133,6 +202,7 @@ namespace zen
 
 			TcpStream _stream{};
 			std::thread _readThread{};
+			RuntimeMessageQueue<1024> _incoming{};
 			std::atomic<bool> _connected{ false };
 			std::atomic<bool> _stopping{ false };
 		};

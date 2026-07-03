@@ -14,6 +14,7 @@ namespace ZenEditor.DetailPanel
     /// <summary>
     /// 基本型エディタ(bool/int/float/string/enum)+ struct 専用エディタ(Vector3/Color)。
     /// 複数選択で値が割れている場合はプレースホルダ(「複数の値」)や三状態で表す。
+    /// 特定型に依存した編集子(アセット参照ピッカー等)は基盤に持たず、<see cref="RegisterEditor"/> で外から差す。
     /// </summary>
     public sealed class PropertyEditorRegistry : IPropertyEditorRegistry
     {
@@ -22,6 +23,9 @@ namespace ZenEditor.DetailPanel
         private const string MultiText = "複数の値";
 
         private readonly Dictionary<TypeId, Func<PropertyHandle, Control>> _structEditors = new();
+
+        // 型に依らないカスタム編集子(先勝ち)。DetailPanel は中身を知らず、ホストが登録する。
+        private readonly List<Func<PropertyHandle, Control?>> _custom = new();
 
         public PropertyEditorRegistry()
         {
@@ -41,9 +45,29 @@ namespace ZenEditor.DetailPanel
         public void RegisterStruct(TypeId structId, Func<PropertyHandle, Control> factory) =>
             _structEditors[structId] = factory;
 
+        /// <summary>
+        /// 型非依存のカスタム編集子を登録する。<see cref="Create"/> は組み込み判定より先に、登録順で
+        /// 各ファクトリを試し、最初に非 null を返したものを使う(該当しなければ null を返し組み込みへ委ねる)。
+        /// アセット参照ピッカーのような上位知識はここから差す(基盤は特定型を知らない)。
+        /// </summary>
+        public void RegisterEditor(Func<PropertyHandle, Control?> factory) => _custom.Add(factory);
+
         public Control? Create(PropertyHandle handle)
         {
             ZnTypeRef t = handle.Desc.Type;
+
+            // まず外部登録のカスタム編集子(先勝ち)。基盤は中身を知らない。
+            foreach (Func<PropertyHandle, Control?> factory in _custom)
+            {
+                if (factory(handle) is { } custom)
+                {
+                    if (handle.ReadOnly)
+                    {
+                        custom.IsEnabled = false;
+                    }
+                    return custom;
+                }
+            }
 
             Control? editor;
             if (t.Kind == TypeKind.Struct && t.StructId is { } sid &&

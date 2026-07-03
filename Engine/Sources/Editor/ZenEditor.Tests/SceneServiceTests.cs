@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Xunit;
@@ -10,6 +11,19 @@ namespace ZenEditor.Tests
 {
     public class SceneServiceTests
     {
+        private sealed class RecordingSceneSyncBridge : ISceneSyncBridge
+        {
+            public List<SceneSyncMessage> Sent { get; } = new();
+
+            public event Action<SceneSyncMessage>? Received
+            {
+                add { }
+                remove { }
+            }
+
+            public void Send(SceneSyncMessage message) => Sent.Add(message);
+        }
+
         // 空のレジストリ(走査なし)= どの id も解決できない → LoadAssetAsync は無効ハンドルを返す。
         private static SceneService Make()
         {
@@ -52,7 +66,7 @@ namespace ZenEditor.Tests
         {
             SceneService svc = Make();
             svc.NewEmptyScene("L");
-            WorldDocument doc = svc.ActiveDocument!;
+            LevelDocument doc = svc.ActiveDocument!;
             SceneChangeBatch? last = null;
             svc.Edited += b => last = b;
 
@@ -76,7 +90,7 @@ namespace ZenEditor.Tests
             SceneChangeBatch? forwarded = null;
             ds.Edited += b => forwarded = b;
 
-            WorldDocument doc = svc.ActiveDocument!;
+            LevelDocument doc = svc.ActiveDocument!;
             EntityId id = doc.AllocateEntityId();
             doc.ApplyLocalChange(new CreateEntity(id, EntityId.None, 0, "A"));
 
@@ -94,13 +108,13 @@ namespace ZenEditor.Tests
             var svc = new SceneService(assets, new UndoService(), sessions);
 
             AssetId id = AssetId.New();
-            assets.Register(id, new WorldAsset { Name = "L" }); // キャッシュ登録 → open はキャッシュヒット
-            Assert.True(await svc.OpenSceneAsync((AssetId<WorldAsset>)id));
+            assets.Register(id, new LevelAsset { Name = "L" }); // キャッシュ登録 → open はキャッシュヒット
+            Assert.True(await svc.OpenSceneAsync((AssetId<LevelAsset>)id));
 
             AssetDirtyChanged? evt = null;
             assets.DirtyChanged += e => evt = e;
 
-            WorldDocument doc = svc.ActiveDocument!;
+            LevelDocument doc = svc.ActiveDocument!;
             doc.ApplyLocalChange(new CreateEntity(doc.AllocateEntityId(), EntityId.None, 0, "A"));
 
             Assert.True(assets.IsDirty(id));
@@ -111,24 +125,26 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void OpenScene_To_Attach_Wiring_SyncsToRuntimeReplica()
+        public void OpenScene_To_Attach_Wiring_SendsSnapshotAndDiffs()
         {
             // SceneSyncContribution と同じ配線(ActiveSceneChanged → Attach)を手で組み、
-            // シーンを開く→編集 が in-process runtime replica まで届くことを確認する。
+            // シーンを開く→編集 が SceneSync bridge へ届くことを確認する。
             SceneService svc = Make();
-            var channel = new InProcessSceneSyncChannel();
-            var sync = new SceneSyncService(channel.EditorEndpoint);
-            var replica = new RuntimeSceneReplica(channel.RuntimeEndpoint);
+            var bridge = new RecordingSceneSyncBridge();
+            using var sync = new SceneSyncService(bridge);
             svc.ActiveSceneChanged += () => { if (svc.ActiveDocument is { } d) sync.Attach(d); };
 
             svc.NewEmptyScene("L"); // ActiveSceneChanged → Attach(初期スナップショット)
+            Assert.IsType<BeginLoadLevel>(bridge.Sent[0]);
+            Assert.IsType<EndLoadLevel>(bridge.Sent[^1]);
 
-            WorldDocument doc = svc.ActiveDocument!;
+            LevelDocument doc = svc.ActiveDocument!;
             EntityId id = doc.AllocateEntityId();
             doc.ApplyLocalChange(new CreateEntity(id, EntityId.None, 0, "A"));
 
-            Assert.True(replica.TryGet(id, out ReplicaEntity re)); // 編集が replica へ届く
-            Assert.Equal("A", re.Name);
+            var spawn = Assert.IsType<SpawnEntity>(bridge.Sent[^1]);
+            Assert.Equal(id, spawn.Id);
+            Assert.Equal("A", spawn.Name);
         }
 
         [Fact]
@@ -139,7 +155,7 @@ namespace ZenEditor.Tests
             svc.ActiveSceneChanged += () => raised = true;
 
             // 未知の id → registry が解決失敗 → 無効ハンドル → false。状態は変わらずイベントも出ない。
-            bool ok = await svc.OpenSceneAsync((AssetId<WorldAsset>)AssetId.New());
+            bool ok = await svc.OpenSceneAsync((AssetId<LevelAsset>)AssetId.New());
 
             Assert.False(ok);
             Assert.Null(svc.ActiveScene);

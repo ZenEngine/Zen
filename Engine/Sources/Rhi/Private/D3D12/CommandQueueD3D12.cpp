@@ -8,6 +8,7 @@
 #include <ZnCore/NarrowCast.h>
 #include <algorithm>
 #include <cstdio>
+#include <ZnCore/Profiling/Profiler.h>
 
 namespace zen::rhi
 {
@@ -125,7 +126,11 @@ namespace zen::rhi
 			commandLists.push_back(context->GetD3D12CommandList());
 		}
 
-		_commandQueue->ExecuteCommandLists(NarrowCast<uint32_t>(commandLists.size()), commandLists.data());
+		{
+			ZEN_PROFILE_ZONE_NAMED("ID3D12CommandQueue::ExecuteCommandLists");
+			_commandQueue->ExecuteCommandLists(NarrowCast<uint32_t>(commandLists.size()), commandLists.data());
+		}
+
 
 		// コンテキスト(コマンドリスト)は実行中でもResetできるため、即座にプールへ返却する。
 		// https://learn.microsoft.com/ja-jp/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-reset

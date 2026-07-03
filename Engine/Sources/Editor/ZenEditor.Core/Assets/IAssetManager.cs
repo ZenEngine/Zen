@@ -8,7 +8,7 @@ namespace ZenEditor.Core.Assets
     public interface IAssetManager
     {
         // ===== Dirty(未保存編集)の id 索引ファサード =====
-        // 真実は編集セッション(WorldDocument 等)側。ここは「id でブラウザ等が引く/購読する」ためのミラー。
+        // 真実は編集セッション(LevelDocument 等)側。ここは「id でブラウザ等が引く/購読する」ためのミラー。
 
         /// <summary>この id のアセットに未保存編集があるか。</summary>
         bool IsDirty(AssetId id);
@@ -23,7 +23,7 @@ namespace ZenEditor.Core.Assets
         event Action<AssetDirtyChanged>? DirtyChanged;
 
         /// <summary>
-        /// 型付き id からアセットを非同期にロードして実行時ハンドルを返す。重い World 等を背景スレッドへ
+        /// 型付き id からアセットを非同期にロードして実行時ハンドルを返す。重い Level 等を背景スレッドへ
         /// 逃がす。既にロード済み(同 id)なら再読込せずキャッシュ済みハンドルを返す(冪等)。
         /// id が解決できない/ディスク上の型が <typeparamref name="T"/> でない場合は無効ハンドル
         /// (<c>default</c>, <c>Id.IsValid==false</c>)を返す(例外は投げない)。
@@ -33,7 +33,7 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>
         /// 編集中のアセットを .znasset へ保存する。開いているセッションを内部で引き当て、実型でシリアライズ
-        /// して上書きし dirty を解除する。型に依らないので WorldAsset/テクスチャ/マテリアル等を同経路で保存。
+        /// して上書きし dirty を解除する。型に依らないので LevelAsset/テクスチャ/マテリアル等を同経路で保存。
         /// </summary>
         Task SaveAsync(Asset assetToSave);
 

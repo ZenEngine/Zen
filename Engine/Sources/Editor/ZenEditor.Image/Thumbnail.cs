@@ -1,49 +1,29 @@
 using System;
-using System.Buffers.Binary;
 
 namespace ZenEditor.Image
 {
     /// <summary>
-    /// アセットのサムネイル(自己記述 blob: <c>[w:i32][h:i32][rgba8...]</c>)。
-    /// RGBA8 ソースをアスペクト維持で縮小(面積平均=area average。拡大はしない)して生成する。
-    /// .znasset の Thumbnail セクションへそのまま格納し、コンテンツブラウザが読む。reflection ゼロ。
+    /// アセットのサムネイル。RGBA8 ソースをアスペクト維持で縮小(面積平均。拡大はしない)し、
+    /// <b>baseline JPEG</b> にエンコードして返す。長辺が <see cref="DefaultMaxSize"/> になるよう収める。
+    /// .znasset の Thumbnail セクションへ JPEG バイト列をそのまま格納する。表示側は Skia/Avalonia が読む。
     /// </summary>
     public static class Thumbnail
     {
-        public const int DefaultMaxSize = 128;
-        private const int HeaderSize = 8;
+        /// <summary>長辺の最大サイズ(アスペクト維持で長い方をこれに合わせる)。</summary>
+        public const int DefaultMaxSize = 256;
 
-        /// <summary>RGBA8 ソースから縮小サムネイル blob を作る。</summary>
-        public static byte[] FromRgba(byte[] sourceRgba, int sourceWidth, int sourceHeight, int maxSize = DefaultMaxSize)
+        /// <summary>JPEG 品質(0..100)。</summary>
+        public const int DefaultQuality = 80;
+
+        /// <summary>RGBA8 ソースから、アスペクト維持で長辺 <paramref name="maxSize"/> の JPEG サムネイルを作る。</summary>
+        public static byte[] FromRgba(byte[] sourceRgba, int sourceWidth, int sourceHeight,
+            int maxSize = DefaultMaxSize, int quality = DefaultQuality)
         {
             Resize(sourceRgba, sourceWidth, sourceHeight, maxSize, out int dw, out int dh, out byte[] pixels);
-            byte[] blob = new byte[HeaderSize + pixels.Length];
-            BinaryPrimitives.WriteInt32LittleEndian(blob.AsSpan(0), dw);
-            BinaryPrimitives.WriteInt32LittleEndian(blob.AsSpan(4), dh);
-            pixels.CopyTo(blob.AsSpan(HeaderSize));
-            return blob;
+            return JpegEncoder.EncodeRgba(pixels, dw, dh, quality);
         }
 
-        public static bool TryUnpack(ReadOnlySpan<byte> blob, out int width, out int height, out ReadOnlySpan<byte> rgba)
-        {
-            width = 0;
-            height = 0;
-            rgba = default;
-            if (blob.Length < HeaderSize)
-            {
-                return false;
-            }
-            width = BinaryPrimitives.ReadInt32LittleEndian(blob.Slice(0, 4));
-            height = BinaryPrimitives.ReadInt32LittleEndian(blob.Slice(4, 4));
-            if (width <= 0 || height <= 0 || blob.Length < HeaderSize + width * height * 4)
-            {
-                return false;
-            }
-            rgba = blob.Slice(HeaderSize, width * height * 4);
-            return true;
-        }
-
-        // アスペクト維持で maxSize に収める面積平均ダウンサンプル(拡大はしない)。
+        // アスペクト維持で長辺を maxSize に収める面積平均ダウンサンプル(拡大はしない)。
         private static void Resize(byte[] src, int sw, int sh, int maxSize, out int dw, out int dh, out byte[] dst)
         {
             double scale = Math.Min((double)maxSize / sw, (double)maxSize / sh);

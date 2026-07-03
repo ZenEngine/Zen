@@ -173,9 +173,15 @@ namespace zen
                     window->GetEventListener()->OnKey(*window, key, pressed);
                 }
             }
-            // Alt単独押下のメニュー起動などを抑止するためSYSKEYは消費しつつ、F10等は既定に流す。
+            // Alt(VK_MENU)を既定へ流すと、エディタ埋め込みの子窓では親(エディタ)へ伝播して
+            // Avalonia のメニュー/アクセスキーがフォーカスを奪い、以後 Alt が子へ届かなくなる。
+            // Alt は完全に消費し(メニュー起動も抑止)、F10 等その他の system key のみ既定へ流す。
             if (message == WM_SYSKEYDOWN || message == WM_SYSKEYUP)
             {
+                if (wParam == VK_MENU || wParam == VK_LMENU || wParam == VK_RMENU)
+                {
+                    return 0;
+                }
                 break;
             }
             return 0;

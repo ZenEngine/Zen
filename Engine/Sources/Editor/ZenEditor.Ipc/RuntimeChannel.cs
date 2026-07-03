@@ -17,6 +17,7 @@ namespace ZenEditor.Ipc
         public enum MessageType
         {
             Hello = 1,
+            SceneSync = 2,
         }
 
         /// <summary>listen ポート。0 で OS 任せ(テスト用。実際の値は <see cref="BoundPort"/>)。</summary>
@@ -30,6 +31,8 @@ namespace ZenEditor.Ipc
 
         /// <summary>Hello メッセージを受信したとき(本文テキスト)。</summary>
         public event Action<string>? HelloReceived;
+
+        public event Action<byte[]>? SceneSyncReceived;
 
         private TcpListener? _listener;
         private NetworkStream? _stream;
@@ -107,12 +110,18 @@ namespace ZenEditor.Ipc
                 case MessageType.Hello:
                     HelloReceived?.Invoke(Encoding.UTF8.GetString(payload));
                     break;
+                case MessageType.SceneSync:
+                    SceneSyncReceived?.Invoke(payload);
+                    break;
             }
         }
 
         /// <summary>Hello を送る(未接続なら何もしない・ベストエフォート)。</summary>
         public Task SendHelloAsync(string text) =>
             SendAsync(MessageType.Hello, Encoding.UTF8.GetBytes(text));
+
+        public Task SendSceneSyncAsync(byte[] payload) =>
+            SendAsync(MessageType.SceneSync, payload);
 
         private async Task SendAsync(MessageType type, byte[] payload)
         {

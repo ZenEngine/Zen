@@ -23,13 +23,13 @@ namespace ZenEditor.Tests
         public void Register_ReturnsHandle_AndTryGetReturnsAsset()
         {
             var manager = Manager();
-            var asset = new WorldAsset();
+            var asset = new LevelAsset();
             AssetId id = AssetId.New();
 
-            AssetHandle<WorldAsset> handle = manager.Register(id, asset);
+            AssetHandle<LevelAsset> handle = manager.Register(id, asset);
 
             Assert.Equal(id, handle.Id);
-            Assert.True(manager.TryGet(handle, out WorldAsset loaded));
+            Assert.True(manager.TryGet(handle, out LevelAsset loaded));
             Assert.Same(asset, loaded);
         }
 
@@ -37,7 +37,7 @@ namespace ZenEditor.Tests
         public void Get_Throws_WhenHandleIsNotRegistered()
         {
             var manager = Manager();
-            var handle = new AssetHandle<WorldAsset>(AssetId.New());
+            var handle = new AssetHandle<LevelAsset>(AssetId.New());
 
             Assert.Throws<KeyNotFoundException>(() => manager.Get(handle));
         }
@@ -47,7 +47,7 @@ namespace ZenEditor.Tests
         {
             var manager = Manager();
             AssetId id = AssetId.New();
-            manager.Register(id, new WorldAsset());
+            manager.Register(id, new LevelAsset());
 
             Assert.False(manager.TryGet(new AssetHandle<Texture2DAsset>(id), out _));
         }
@@ -73,9 +73,9 @@ namespace ZenEditor.Tests
                 var sessions = new AssetSessionRegistry();
                 var manager = new AssetManager(new AssetTypeRegistry(), db, mount, db, sessions);
 
-                var world = new WorldAsset { Name = "Saved" };
+                var world = new LevelAsset { Name = "Saved" };
                 world.SetAssetId(id); // id の正本は Asset(通常はロード時に設定)
-                var session = new AssetSession<WorldAsset>(world);
+                var session = new AssetSession<LevelAsset>(world);
                 sessions.Register(session); // 保存は asset の id でセッションを引き当てるので登録が要る
                 session.MarkDirty();
                 Assert.True(session.IsDirty);

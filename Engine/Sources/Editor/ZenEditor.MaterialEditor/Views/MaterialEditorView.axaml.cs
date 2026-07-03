@@ -21,12 +21,17 @@ using ZenEditor.UI;
 using ZenEditor.Controls;
 
 using ZenEditor.Material;
+using ZenEditor.DetailPanel;
 namespace ZenEditor.MaterialEditor.Views
 {
     public partial class MaterialEditorView : UserControl
     {
         private MaterialGraphViewModel? _graph;
         private DetailPanelViewModel? _detailVm;
+
+        /// <summary>ノードのアセット参照(テクスチャ等)を選ぶピッカー編集子。ランチャが注入する。</summary>
+        public AssetReferencePropertyEditor? AssetEditor { get; set; }
+
         private MaterialNode? _selectedNode;          // 詳細表示中のノード(INPC 購読解除用)
         private int _detailWriteDepth;                // 詳細編集起点の書き込み中(外部変更→再表示と区別)
         private ContextMenu? _paletteMenu;
@@ -340,11 +345,19 @@ namespace ZenEditor.MaterialEditor.Views
             }
 
             ConfigSchema schema = ConfigReflector.BuildSchema(node.GetType());
+
+            // アセット参照ピッカーは DetailPanel の拡張点(RegisterEditor)から差す。基盤は AssetId を知らない。
+            // 未注入でも常に登録して「生 GUID 文字列」表示を防ぐ(その場合は候補無しの "None" 表示)。
+            var editors = new ZenEditor.DetailPanel.PropertyEditorRegistry();
+            AssetReferencePropertyEditor picker = AssetEditor ?? new AssetReferencePropertyEditor(null, null);
+            editors.RegisterEditor(picker.Create);
+
             _detailVm = new DetailPanelViewModel(
                 _graph?.Undo,
                 schema.Registry,
                 new SelectionService(),
-                new AvaloniaClipboard(() => TopLevel.GetTopLevel(this)?.Clipboard));
+                new AvaloniaClipboard(() => TopLevel.GetTopLevel(this)?.Clipboard),
+                editors: editors);
 
             // 詳細編集はモデルへ直接書き込む。トップレベル書き込みを深度カウンタで括る。
             var target = new NativeTarget(node, active => _detailWriteDepth += active ? 1 : -1);

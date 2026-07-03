@@ -9,7 +9,7 @@ namespace ZenEditor.App.Plugins.Contributions
     /// <summary>
     /// detail panel でのプロパティ編集をシーンの未保存(dirty)へ橋渡しする。
     /// プロパティ編集は <see cref="ZenEditor.DetailPanel.PropertyHandle"/> が slot へ書き + memento undo を持ち、
-    /// WorldDocument の変更コマンドを経由しない。そのため編集通知(<see cref="DetailPanelViewModel.ValueChanged"/>)を
+    /// LevelDocument の変更コマンドを経由しない。そのため編集通知(<see cref="DetailPanelViewModel.ValueChanged"/>)を
     /// 拾い、選択中エンティティがアクティブシーンに属していれば document を dirty にする。
     /// アセットエディタ窓は別の DetailPanelViewModel/SelectionService なので、ここ(主 detail panel + 全体選択)には影響しない。
     /// </summary>

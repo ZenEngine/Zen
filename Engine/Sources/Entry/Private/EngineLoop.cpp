@@ -10,16 +10,17 @@
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderer/GpuMaterial.h>
 #include <ZnMeshCook/RenderMesh.h>
-#include <ZnEngine/Assets/StaticMeshAsset.h>
-#include <ZnEngine/Assets/MaterialAsset.h>
-#include <ZnEngine/Assets/TextureAsset.h>
-#include <ZnEngine/Assets/AssetManager.h>
+#include <ZnEngine/Assets/ResStaticMesh.h>
+#include <ZnEngine/Assets/ResMaterial.h>
+#include <ZnEngine/Assets/ResTexture.h>
+#include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Assets/MaterialSystem.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnEngine/IViewportClient.h>
 #include <ZnEngine/Components/LightComponent.h>
 #include <ZnEngine/Components/DirectionalLightComponent.h>
 #include <ZnEngine/Components/PointLightComponent.h>
+#include <ZnEditorRuntime/EditorLink.h>
 #include <ZnRenderer/GpuLight.h>
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Math/Quaternion.h>
@@ -30,6 +31,8 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -44,7 +47,7 @@ namespace zen
 		// GPUプロファイラのバックエンドを起動引数から決める(PIXとTracyは排他)。
 		//   --attachPIX     → PIX(マーカー)
 		//   --trace=...,gpu → Tracy(GPUタイムライン)
-		// PIX固有の起動検出(PIXから起動 / ZEN_PIX_ATTACH=1)はRHI側(CreateDevice)が補う。
+		// PIX固有の起動検出(PIXから起動された場合の自動検出)はRHI側(CreateDevice)が補う。
 		[[nodiscard]] rhi::GpuProfilerBackend ResolveGpuProfilerBackend(const CommandLine& commandLine)
 		{
 			if (commandLine.HasOption(u8"attachPIX"))
@@ -152,32 +155,36 @@ namespace zen
 			return mesh;
 		}
 
-		// dev content をロード/生成して feature に登録する。所有は AssetManager(mesh/material)/MaterialSystem(GpuMaterial buffer)。
-		// 流れ: AssetManager.Load(StaticMeshAsset) → slot ごとに MaterialAsset を MaterialSystem へ登録(materialId)
+		// dev content をロード/生成して feature に登録する。所有は ResourceManager(mesh/material)/MaterialSystem(GpuMaterial buffer)。
+		// 流れ: ResourceManager.Load<ResStaticMesh> → slot ごとに ResMaterial を MaterialSystem へ登録(materialId)
 		//       → Upload → feature に共有 material buffer の SRV を設定 → AddMeshInstance。
-		void CreateDevMeshContent(rhi::Device& device, MeshFeature& feature, AssetManager& assets, MaterialSystem& materials)
+		void CreateDevMeshContent(rhi::Device& device, MeshFeature& feature, ResourceManager& resources, MaterialSystem& materials)
 		{
-			// cooked テクスチャ(texcook 出力)があればそれを、無ければ手続きチェッカー柄を使う(AssetManager 所有)。
+			// cooked テクスチャ(texcook 出力)があればそれを、無ければ手続きチェッカー柄を使う(ResourceManager 所有)。
 			const Path texPath{ PathOps::Combine(Paths::EngineDirectory(), u8"Saved/Texture.znasset") };
-			const TextureAsset* albedo{ assets.LoadTexture(texPath.c_str()) };
-			if (albedo == nullptr)
+			TResourcePtr<ResTexture> albedo{ resources.Load<ResTexture>(texPath.c_str()) };
+			if (!albedo)
 			{
 				const std::vector<std::byte> checkerPixels{ MakeCheckerboardRgba8(256, 256) };
-				albedo = assets.AddTexture(u8"<procedural:checker>", TextureAsset::FromPixels(
+				albedo = resources.Add<ResTexture>(ResTexture::FromPixels(
 					device, 256, 256, rhi::TextureFormat::R8G8B8A8_Unorm,
 					Span<const std::byte>{ checkerPixels.data(), checkerPixels.size() }, Guid{}));
 			}
 			const uint32_t checkerSrv{ albedo->SrvIndex() };
 
 			const Path meshPath{ PathOps::Combine(Paths::EngineDirectory(), u8"Saved/Mesh.znasset") };
-			const StaticMeshAsset* mesh{ assets.LoadStaticMesh(meshPath.c_str()) };
-			if (mesh == nullptr)
+			TResourcePtr<ResStaticMesh> mesh{ resources.Load<ResStaticMesh>(meshPath.c_str()) };
+			if (!mesh)
 			{
-				mesh = assets.AddStaticMesh(u8"<procedural:cube>", StaticMeshAsset::FromData(device, MakeCubeRenderMesh(), Guid{}));
+				mesh = resources.Add<ResStaticMesh>(ResStaticMesh::FromData(device, MakeCubeRenderMesh(), Guid{}));
 			}
 
-			// slot ごとに MaterialAsset(albedo=チェッカー × baseColor パレット)を MaterialSystem へ登録し、
-			// slot→materialId の対応表を作る(一般結線)。
+			// エディタで作った cook 済みマテリアル(Saved/Material.znasset = C# MaterialCooker 出力)があれば
+			// それを全 slot に使う。無ければ従来のチェッカー×baseColor パレットへフォールバック。
+			const Path matPath{ PathOps::Combine(Paths::EngineDirectory(), u8"Saved/Material.znasset") };
+			TResourcePtr<ResMaterial> cooked{ resources.Load<ResMaterial>(matPath.c_str()) };
+
+			// slot ごとに GpuMaterial を MaterialSystem へ登録し、slot→materialId の対応表を作る(一般結線)。
 			uint32_t slotCount{ 1 };
 			for (const SubMesh& subMesh : mesh->RenderResource().SubMeshes())
 			{
@@ -186,20 +193,284 @@ namespace zen
 			std::vector<uint32_t> slotMaterialIds(slotCount);
 			for (uint32_t slot{ 0 }; slot < slotCount; ++slot)
 			{
-				GpuMaterial record{ MakeSlotMaterial(slot) };
-				record.albedoTextureIndex = checkerSrv; // テクスチャ参照を解決して bindless index を載せる
-				MaterialAsset material{ MaterialAsset::FromRecord(Guid{}, record) };
-				const uint32_t materialId{ materials.Register(material.Record()) };
-				material.SetMaterialId(materialId);
-				(void)assets.AddMaterial(std::move(material)); // 所有は AssetManager
-				slotMaterialIds[slot] = materialId;
+				GpuMaterial record{};
+				if (cooked)
+				{
+					record = cooked->Record(); // エディタ製の固定 PBR(baseColor/roughness/metallic)
+				}
+				else
+				{
+					record = MakeSlotMaterial(slot);
+					record.albedoTextureIndex = checkerSrv; // テクスチャ参照を解決して bindless index を載せる
+					(void)resources.Add<ResMaterial>(ResMaterial::FromRecord(Guid{}, record)); // 所有は ResourceManager
+				}
+				slotMaterialIds[slot] = materials.Register(record);
 			}
 			materials.Upload();
 			feature.SetMaterialBuffer(materials.BufferSrvIndex());
 
 			feature.AddMeshInstance(mesh->RenderResource(), std::move(slotMaterialIds), Matrix44f::Identity);
 		}
+
+		struct SceneSyncReader
+		{
+			const std::byte* p{};
+			const std::byte* end{};
+			bool ok{ true };
+
+			[[nodiscard]] uint8_t U8()
+			{
+				if (p >= end)
+				{
+					ok = false;
+					return 0;
+				}
+				return static_cast<uint8_t>(*p++);
+			}
+
+			[[nodiscard]] uint32_t U32()
+			{
+				uint32_t value{ 0 };
+				for (int i{ 0 }; i < 4; ++i)
+				{
+					value |= static_cast<uint32_t>(U8()) << (8 * i);
+				}
+				return value;
+			}
+
+			[[nodiscard]] int32_t I32()
+			{
+				return static_cast<int32_t>(U32());
+			}
+
+			[[nodiscard]] uint64_t U64()
+			{
+				uint64_t value{ 0 };
+				for (int i{ 0 }; i < 8; ++i)
+				{
+					value |= static_cast<uint64_t>(U8()) << (8 * i);
+				}
+				return value;
+			}
+
+			void Skip(size_t count)
+			{
+				for (size_t i{ 0 }; i < count && ok; ++i)
+				{
+					(void)U8();
+				}
+			}
+
+			[[nodiscard]] std::string String()
+			{
+				const int32_t length{ I32() };
+				if (!ok || length <= 0)
+				{
+					return {};
+				}
+				if (static_cast<size_t>(end - p) < static_cast<size_t>(length))
+				{
+					ok = false;
+					return {};
+				}
+
+				std::string value;
+				value.resize(static_cast<size_t>(length));
+				for (int32_t i{ 0 }; i < length; ++i)
+				{
+					value[static_cast<size_t>(i)] = static_cast<char>(U8());
+				}
+				return value;
+			}
+		};
+
 	}
+
+	class SceneSyncWorldApplier final
+		{
+		public:
+			explicit SceneSyncWorldApplier(World& world)
+				: _world{ world }
+			{
+			}
+
+			void Apply(Span<const std::byte> payload)
+			{
+				if (payload.empty())
+				{
+					return;
+				}
+
+				SceneSyncReader reader{ payload.data(), payload.data() + payload.size() };
+				const uint8_t type{ reader.U8() };
+				reader.Skip(25); // ChangeStamp: 16-byte Guid + u64 sequence + u8 origin.
+
+				switch (type)
+				{
+				case 1:
+					reader.Skip(16); // AssetId Low/High. Level loading is snapshot-scoped for now.
+					if (reader.ok)
+					{
+						BeginLoad();
+					}
+					break;
+				case 2:
+					EndLoad();
+					break;
+				case 3:
+				{
+					const uint64_t id{ reader.U64() };
+					const uint64_t parent{ reader.U64() };
+					const int32_t index{ reader.I32() };
+					std::string name{ reader.String() };
+					if (reader.ok)
+					{
+						Spawn(id, parent, index, std::move(name));
+					}
+					break;
+				}
+				case 4:
+				{
+					const uint64_t id{ reader.U64() };
+					if (reader.ok)
+					{
+						Destroy(id);
+					}
+					break;
+				}
+				case 5:
+				{
+					const uint64_t id{ reader.U64() };
+					std::string name{ reader.String() };
+					if (reader.ok)
+					{
+						Rename(id, std::move(name));
+					}
+					break;
+				}
+				case 6:
+				{
+					const uint64_t id{ reader.U64() };
+					const uint64_t parent{ reader.U64() };
+					const int32_t index{ reader.I32() };
+					if (reader.ok)
+					{
+						Reparent(id, parent, index);
+					}
+					break;
+				}
+				default:
+					break;
+				}
+			}
+
+		private:
+			void BeginLoad()
+			{
+				const std::vector<EntityId> roots{ _world.Roots() };
+				for (const EntityId root : roots)
+				{
+					_world.DestroyEntity(root);
+				}
+				_toNative.clear();
+				_toEditor.clear();
+			}
+
+			void EndLoad()
+			{
+			}
+
+			void Spawn(uint64_t id, uint64_t parent, int32_t index, std::string name)
+			{
+				const EntityId nativeId{ _world.CreateEntity(std::move(name)) };
+				_toNative[id] = nativeId;
+				_toEditor[Raw(nativeId)] = id;
+
+				if (parent != 0)
+				{
+					const auto it{ _toNative.find(parent) };
+					if (it != _toNative.end())
+					{
+						_world.SetParent(nativeId, it->second, index);
+					}
+				}
+			}
+
+			void Destroy(uint64_t id)
+			{
+				const auto it{ _toNative.find(id) };
+				if (it == _toNative.end())
+				{
+					return;
+				}
+
+				const EntityId nativeRoot{ it->second };
+				EraseSubtreeFromMaps(nativeRoot);
+				_world.DestroyEntity(nativeRoot);
+			}
+
+			void Rename(uint64_t id, std::string name)
+			{
+				const auto it{ _toNative.find(id) };
+				if (it == _toNative.end())
+				{
+					return;
+				}
+
+				if (Entity* entity{ _world.GetEntity(it->second) })
+				{
+					entity->SetName(std::move(name));
+				}
+			}
+
+			void Reparent(uint64_t id, uint64_t parent, int32_t index)
+			{
+				const auto it{ _toNative.find(id) };
+				if (it == _toNative.end())
+				{
+					return;
+				}
+
+				EntityId nativeParent{};
+				if (parent != 0)
+				{
+					const auto parentIt{ _toNative.find(parent) };
+					if (parentIt != _toNative.end())
+					{
+						nativeParent = parentIt->second;
+					}
+				}
+				_world.SetParent(it->second, nativeParent, index);
+			}
+
+			void EraseSubtreeFromMaps(EntityId native)
+			{
+				if (const Entity* entity{ _world.GetEntity(native) })
+				{
+					const std::vector<EntityId> children{ entity->GetChildren() };
+					for (const EntityId child : children)
+					{
+						EraseSubtreeFromMaps(child);
+					}
+				}
+
+				const auto editorIt{ _toEditor.find(Raw(native)) };
+				if (editorIt != _toEditor.end())
+				{
+					_toNative.erase(editorIt->second);
+					_toEditor.erase(editorIt);
+				}
+			}
+
+			[[nodiscard]] static uint64_t Raw(EntityId id)
+			{
+				return static_cast<uint64_t>(id);
+			}
+
+			World& _world;
+			std::unordered_map<uint64_t, EntityId> _toNative{};
+			std::unordered_map<uint64_t, uint64_t> _toEditor{};
+	};
 
 	EngineLoop::~EngineLoop() = default;
 
@@ -208,11 +479,16 @@ namespace zen
 		_viewportClient = std::move(client);
 	}
 
+	void EngineLoop::SetEditorLink(IEditorLink* link)
+	{
+		_editorLink = link;
+	}
+
 	void EngineLoop::PreInit()
 	{
 		// Rhiの初期化を行う。GPUプロファイラのバックエンドは起動引数から決めてDeviceDescで渡す。
 		_device = rhi::CreateDevice(rhi::DeviceDesc{
-			.validationLevel = rhi::ValidationLevel::Full,
+			.validationLevel = rhi::ValidationLevel::Disabled,
 			.gpuProfilerBackend = ResolveGpuProfilerBackend(CommandLine::Get()) });
 
 		UiApplication::Initialize(std::make_shared<UiRenderer>(_device.get()));
@@ -226,13 +502,14 @@ namespace zen
 		// 描画対象(scene)に feature を登録(features は ViewportContext から分離)。
 		_scene.AddFeature(_meshFeature.get());
 
-		// アセットの所有/解決は AssetManager、共有マテリアルバッファは MaterialSystem(EngineLoop 所有・参照を渡す)。
-		_assetManager = std::make_unique<AssetManager>(*_device);
+		// アセットの所有/解決は ResourceManager、共有マテリアルバッファは MaterialSystem(EngineLoop 所有・参照を渡す)。
+		_resourceManager = std::make_unique<ResourceManager>(*_device);
 		_materialSystem = std::make_unique<MaterialSystem>(*_device);
+		_sceneSyncApplier = std::make_unique<SceneSyncWorldApplier>(_world);
 		// dev デモ content をロードして feature に登録(合成ルートの責務)。
-		CreateDevMeshContent(*_device, *_meshFeature, *_assetManager, *_materialSystem);
+		CreateDevMeshContent(*_device, *_meshFeature, *_resourceManager, *_materialSystem);
 
-		// dev ライト: EntityWorld に LightComponent を持つ Entity を作る。これを毎フレーム走査して
+		// dev ライト: World に LightComponent を持つ Entity を作る。これを毎フレーム走査して
 		// GPU ライトバッファへ流す(LightComponent → Deferred の本配線。content 投入は将来エディタ/ロード)。
 		{
 			const EntityId sunId{ _world.CreateEntity() };
@@ -286,9 +563,26 @@ namespace zen
 		UiApplication::GetInstance()->AddWindow(uiWindow);
 	}
 
+	void EngineLoop::ProcessEditorRuntimeMessages()
+	{
+		if (_editorLink == nullptr || !_sceneSyncApplier)
+		{
+			return;
+		}
+
+		EditorRuntimeMessage message{};
+		while (_editorLink->TryDequeue(message))
+		{
+			if (message.type == static_cast<int32_t>(EditorRuntimeMessageType::SceneSync))
+			{
+				_sceneSyncApplier->Apply(Span<const std::byte>{ message.payload.data(), message.payload.size() });
+			}
+		}
+	}
+
 	void EngineLoop::CollectAndUploadLights()
 	{
-		// EntityWorld の全 Entity を走査し、LightComponent を GpuLight へ詰める(RTTI 無し: AsLight)。
+		// World の全 Entity を走査し、LightComponent を GpuLight へ詰める(RTTI 無し: AsLight)。
 		std::vector<GpuLight> lights{};
 		for (Entity& entity : _world.Entities())
 		{
@@ -307,7 +601,7 @@ namespace zen
 				gpu.color[2] = color.GetB();
 				gpu.intensity = light->GetIntensity();
 
-				const Vector3f location{ light->GetLocalLocation() };
+				const Vector3f location{ light->GetLocalTranslation() };
 				const Quaternion rotation{ light->GetLocalRotation() };
 				if (light->GetLightKind() == LightKind::Point)
 				{
@@ -335,12 +629,14 @@ namespace zen
 			_device->BeginFrame();
 		}
 
+		ProcessEditorRuntimeMessages();
+
 		// client(CameraState)を更新する。RenderView は描画時に ViewportContext がサイズ確定後に生成する。
 		const float deltaSeconds{ static_cast<float>(_lastTickTime.ElapsedAsSeconds()) };
 		_lastTickTime = PlatformInstant::Now();
 		_clientList.Update(deltaSeconds);
 
-		// EntityWorld の LightComponent を集めて GPU ライトバッファへ流す(描画より前)。
+		// World の LightComponent を集めて GPU ライトバッファへ流す(描画より前)。
 		if (_deferred)
 		{
 			CollectAndUploadLights();
@@ -369,8 +665,10 @@ namespace zen
 		// scene 機能の GPU リソースはデバイス破棄前に解放する。
 		_viewports.reset();        // ViewportContext 群(features 参照を断つ)
 		_meshFeature.reset();      // mesh インスタンス(asset/material への参照)を断つ
-		_assetManager.reset();     // 所有アセットの GPU リソースを解放(device 破棄前)
+		_deferred.reset();         // Deferred ライティング資源(PSO + light buffer)を device 破棄前に解放
+		_resourceManager.reset();     // 所有アセットの GPU リソースを解放(device 破棄前)
 		_materialSystem.reset();   // 共有 GpuMaterial バッファを解放(device 破棄前)
+		_sceneSyncApplier.reset();
 		_shaderLibrary.reset();
 		_viewportClient.reset();
 		_device.reset();

@@ -36,7 +36,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
         /// <summary>仮想パス(実フォルダ/アセット)または仮想ノードのキー。</summary>
         public string VirtualPath => Item.Path;
 
-        // Bitmap は弱参照で持つ。可視中は Image.Source が、warm 集合内は ThumbnailCache が強参照するので生存し、
+        // Bitmap は弱参照で持つ。可視中は Image.Source が、warm 集合内は ThumbnailService が強参照するので生存し、
         // 両方から外れたものは GC が回収する(巨大フォルダを全スクロールしても各 item が Bitmap を握り続けない)。
         private WeakReference<Bitmap>? _thumbnail;
         private bool _loading;

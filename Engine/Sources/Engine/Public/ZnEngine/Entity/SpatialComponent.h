@@ -16,20 +16,20 @@ namespace zen
 	public:
 		[[nodiscard]] SpatialComponent* AsSpatial() noexcept override { return this; }
 
-		void SetLocalTransform(const Vector3f& location, const Quaternion& rotation, const Vector3f& scale)
+		void SetLocalTransform(const Vector3f& translation, const Quaternion& rotation, const Vector3f& scale)
 		{
-			_location = location;
+			_translation = translation;
 			_rotation = rotation;
 			_scale = scale;
 		}
 
-		const Vector3f& GetLocalLocation() const noexcept { return _location; }
+		const Vector3f& GetLocalTranslation() const noexcept { return _translation; }
 		const Quaternion& GetLocalRotation() const noexcept { return _rotation; }
 		const Vector3f& GetLocalScale() const noexcept { return _scale; }
 
 	private:
 		ZNPROPERTY()
-		Vector3f _location{};
+		Vector3f _translation{};
 
 		ZNPROPERTY()
 		Quaternion _rotation{};

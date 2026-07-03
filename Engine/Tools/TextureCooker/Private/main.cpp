@@ -1,9 +1,11 @@
 // texcook: エディタの Texture2DAsset(.znasset)を読み、BC7 圧縮して runtime 用 cooked .znasset を書き出す。
-// 入力 payload(C# tagged)は読まず、bulk[0](RGBA8 ピクセル)+ guid だけ C++ AssetFile で読む。
-// W/H/Format は CLI で受け取る(C#→C++ の橋渡し)。
+// 入力の bulk[0](RGBA8 ピクセル)+ guid + W/H を C++ AssetFile で読む。W/H は payload(C# tagged=ZTBS)の
+// SourceData.Width/Height を ParseTaggedBinary で直読みする(以前は「C++ が tagged を読めない」ため CLI で
+// 橋渡ししていたが、ZnAsset に汎用リーダーができたので根本解決。--width/--height は任意 override として残す)。
 #include <ZnCore/Memory/Memory.h>
 #include <ZnTextureCook/CookedTexture.h>
 #include <ZnAsset/AssetFile.h>
+#include <ZnAsset/TaggedBinaryReader.h>
 
 #define CXXOPTS_NO_EXCEPTIONS
 #define CXXOPTS_NO_RTTI
@@ -90,9 +92,7 @@ int main(int argc, char** argv)
 		("h,help", "Show this help.");
 
 	const cxxopts::ParseResult result{ options.parse(argc, argv) };
-	if (result.count("help") > 0
-		|| result.count("in") == 0 || result.count("out") == 0
-		|| result.count("width") == 0 || result.count("height") == 0)
+	if (result.count("help") > 0 || result.count("in") == 0 || result.count("out") == 0)
 	{
 		std::printf("%s\n", options.help().c_str());
 		return result.count("help") > 0 ? 0 : 1;
@@ -100,17 +100,42 @@ int main(int argc, char** argv)
 
 	const std::string inPath{ result["in"].as<std::string>() };
 	const std::string outPath{ result["out"].as<std::string>() };
-	const uint32_t width{ result["width"].as<uint32_t>() };
-	const uint32_t height{ result["height"].as<uint32_t>() };
 	const std::string format{ result["format"].as<std::string>() };
 
-	// 入力 .znasset の bulk[0](RGBA8 ピクセル)と guid を読む(payload=C# tagged は読まない)。
+	// 入力 .znasset の bulk[0](RGBA8 ピクセル)と guid を読む。
 	const std::optional<zen::AssetFileHeader> header{ zen::ReadAssetFileHeader(AsU8(inPath)) };
 	if (!header || header->bulkChunks.empty())
 	{
 		std::fprintf(stderr, "texcook: cannot read input or no bulk: %s\n", inPath.c_str());
 		return 2;
 	}
+
+	// W/H: CLI 指定があれば優先、無ければ payload(tagged=ZTBS)の SourceData.Width/Height を読む。
+	uint32_t width{ result.count("width") > 0 ? result["width"].as<uint32_t>() : 0u };
+	uint32_t height{ result.count("height") > 0 ? result["height"].as<uint32_t>() : 0u };
+	if (width == 0u || height == 0u)
+	{
+		std::vector<std::byte> payload{};
+		if (zen::ReadAssetPayload(AsU8(inPath), *header, payload))
+		{
+			if (const std::optional<zen::TaggedValue> root{ zen::ParseTaggedBinary(
+					zen::Span<const std::byte>{ payload.data(), payload.size() }) })
+			{
+				if (const zen::TaggedValue* src{ root->Field(u8"SourceData") })
+				{
+					int64_t v{ 0 };
+					if (width == 0u && src->TryGetInt(u8"Width", v)) { width = static_cast<uint32_t>(v); }
+					if (height == 0u && src->TryGetInt(u8"Height", v)) { height = static_cast<uint32_t>(v); }
+				}
+			}
+		}
+	}
+	if (width == 0u || height == 0u)
+	{
+		std::fprintf(stderr, "texcook: width/height unknown (not in CLI nor payload SourceData): %s\n", inPath.c_str());
+		return 6;
+	}
+
 	std::vector<std::byte> pixels{};
 	if (!zen::ReadAssetBulkChunk(AsU8(inPath), header->bulkChunks[0], pixels))
 	{

@@ -60,6 +60,8 @@ namespace zen
 		Struct,
 		Vector,
 		Enum,
+		/** アセット/リソース参照(値は対象アセットの Guid)。`resourceTypeId` に参照先の wire 型 ID を持つ。 */
+		ResourceRef,
 	};
 
 	/** プリミティブKindのバイトサイズ(String/Struct/Vectorは0)。 */
@@ -78,6 +80,7 @@ namespace zen
 		case ReflectedKind::Int64:
 		case ReflectedKind::UInt64:
 		case ReflectedKind::Double: return 8;
+		case ReflectedKind::ResourceRef: return 16; // 値=Guid(参照アセットの identity)
 		default: return 0;
 		}
 	}
@@ -116,6 +119,9 @@ namespace zen
 
 		/** kind == Struct または Enum のときの型情報(Enum のときは指す TypeInfo が IsEnum())。 */
 		const TypeInfo* structType{ nullptr };
+
+		/** kind == ResourceRef のときの参照先アセットの wire 型 ID(= 対象 Resource の kTypeId)。 */
+		uint32_t resourceTypeId{ 0 };
 
 		// kind == Vector のときの要素情報と、void*越しにvectorを操作するための関数。
 		ReflectedKind elementKind{ ReflectedKind::None };
@@ -588,6 +594,13 @@ namespace zen
 			{
 				field.kind = ReflectedKind::Struct;
 				field.structType = &Decayed::StaticTypeInfo();
+			}
+			else if constexpr (requires { Decayed::kResourceTypeId; })
+			{
+				// TResourcePtr<T> 等のアセット参照ハンドル(静的 kResourceTypeId を持つ型)をダックタイプで検出する。
+				// ZnCore は TResourcePtr を直接知らずに「T 型アセットへの参照」と分類できる(レイヤリング維持)。
+				field.kind = ReflectedKind::ResourceRef;
+				field.resourceTypeId = Decayed::kResourceTypeId;
 			}
 			else
 			{

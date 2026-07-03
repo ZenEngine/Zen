@@ -4,7 +4,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
 {
     /// <summary>
     /// アウトライナー1行の ViewModel 契約。Model 層をラップする
-    /// <see cref="LevelTreeItemViewModel"/>(レベル= <see cref="WorldAsset"/>)と
+    /// <see cref="LevelTreeItemViewModel"/>(レベル= <see cref="LevelAsset"/>)と
     /// <see cref="EntityTreeItemViewModel"/>(エンティティ= <see cref="Entity"/>)が実装する。
     /// 表示・インラインリネームの共通面を公開する。
     /// </summary>

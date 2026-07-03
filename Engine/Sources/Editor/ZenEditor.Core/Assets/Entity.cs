@@ -4,14 +4,14 @@ using ZenEditor.Reflection.Entities;
 namespace ZenEditor.Core.Assets
 {
     /// <summary>
-    /// シーン(<see cref="WorldAsset"/>)内の 1 オブジェクトを表すモデル層の要素。
+    /// シーン(<see cref="LevelAsset"/>)内の 1 オブジェクトを表すモデル層の要素。
     /// アウトライナーはこれを直接ラップして表示する(旧 Outliner 用 DTO は廃止)。
     /// 将来エンジン(C++)連携が入ったら、ここに実体への参照や ID を持たせる。
     /// </summary>
     public sealed class Entity
     {
-        /// <summary>世界内で安定なエンティティ ID(採番は WorldDocument)。既定 None。参照等価の代わりに同定/同期に使う。
-        /// set は WorldDocument が採番/adoption 時に使う(編集は document 経由が原則)。</summary>
+        /// <summary>世界内で安定なエンティティ ID(採番は LevelDocument)。既定 None。参照等価の代わりに同定/同期に使う。
+        /// set は LevelDocument が採番/adoption 時に使う(編集は document 経由が原則)。</summary>
         public EntityId Id { get; set; }
 
         /// <summary>このエンティティの変更世代(編集/同期の版管理用。変更ごとに更新)。</summary>

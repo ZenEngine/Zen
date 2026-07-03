@@ -47,6 +47,7 @@ namespace zen
 			case ReflectedKind::Struct: return u8"Struct";
 			case ReflectedKind::Vector: return u8"Vector";
 			case ReflectedKind::Enum:   return u8"Enum";
+			case ReflectedKind::ResourceRef: return u8"ResourceRef";
 			default:                    return u8"None";
 			}
 		}
@@ -81,6 +82,12 @@ namespace zen
 			else
 			{
 				WriteTypeRef(w, field.kind, field.structType);
+			}
+
+			// アセット参照は参照先の wire 型 ID を出す(エディタが型制約=どのアセット型を選べるかに使う)。
+			if (field.kind == ReflectedKind::ResourceRef)
+			{
+				w.BeginField(u8"resourceTypeId"); w.WriteUInt64(field.resourceTypeId); w.EndField();
 			}
 
 			if (field.IsTransient())

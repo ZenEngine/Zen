@@ -10,12 +10,12 @@
 namespace zen
 {
 	class TypeInfo;     // ZnCore/Reflection/TypeInfo.h(= C++ の型情報。C# 側ミラーは ZnClass)
-	class EntityWorld;  // 階層(親子)の張り替えを管理する所有者
+	class World;  // 階層(親子)の張り替えを管理する所有者
 
 	/**
 	* シーンの配置オブジェクト(Unity の GameObject 相当)。コンポーネントの集合を<b>フラット</b>に所有する
 	* (コンポーネント間の階層は持たない)。transform の親子は<b>エンティティ階層</b>(<see cref="GetChildren"/>)で表し、
-	* 張り替えは <see cref="EntityWorld"/> が管理する。EntityWorld が Entity を所有(slot_map)。move-only。
+	* 張り替えは <see cref="World"/> が管理する。World が Entity を所有(slot_map)。move-only。
 	*/
 	class Entity
 	{
@@ -24,7 +24,7 @@ namespace zen
 		[[nodiscard]] const std::string& GetName() const noexcept { return _name; }
 		void SetName(std::string name) { _name = std::move(name); }
 
-		// ----- エンティティ階層(transform 親子)。張り替えは EntityWorld::SetParent / Reparent -----
+		// ----- エンティティ階層(transform 親子)。張り替えは World::SetParent / Reparent -----
 		[[nodiscard]] EntityId GetParent() const noexcept { return _parent; }
 		[[nodiscard]] const std::vector<EntityId>& GetChildren() const noexcept { return _children; }
 
@@ -52,7 +52,7 @@ namespace zen
 		}
 
 	private:
-		friend class EntityWorld; // _name/_parent/_children は EntityWorld(階層の真実)が更新する
+		friend class World; // _name/_parent/_children は World(階層の真実)が更新する
 
 		std::string _name;
 		EntityId _parent{};                  // 既定(raw 0)= ルート(親なし)

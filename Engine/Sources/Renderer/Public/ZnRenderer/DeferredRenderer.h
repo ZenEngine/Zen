@@ -15,7 +15,7 @@ namespace zen
 	*
 	* G-Buffer の生成は MeshFeature(geometry)が、パスの編成は RenderViewport が担う。
 	* この型は「ライティングに必要な PSO とライト配列」だけを所有する(MeshFeature と対称)。
-	* ライトの収集(EntityWorld の LightComponent 走査)は合成ルート(EngineLoop)が行い SetLights で渡す。
+	* ライトの収集(World の LightComponent 走査)は合成ルート(EngineLoop)が行い SetLights で渡す。
 	*/
 	class DeferredRenderer final
 	{

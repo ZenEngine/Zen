@@ -10,6 +10,9 @@ namespace ZenEditor.Material.Compiler
     {
         MaterialExpr LowerInput(NodePin inputPin);
 
+        /// <summary>接続がある入力ピンだけを lower する(未接続なら null)。既定値の解釈をノード側で選びたいとき用。</summary>
+        MaterialExpr? LowerConnectedInput(NodePin inputPin);
+
         void Error(MaterialNode? node, string message);
     }
 

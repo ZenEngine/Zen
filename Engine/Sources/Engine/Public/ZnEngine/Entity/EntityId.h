@@ -9,6 +9,6 @@ namespace zen
 	// 将来のエディタ同期(instance_id)/参照にこの ID を使う。
 	using EntityId = dod::slot_map_key64<Entity>;
 
-	// Entity のレジストリ(EntityWorld が所有)。
+	// Entity のレジストリ(World が所有)。
 	using EntityRegistry = dod::slot_map<Entity>;
 }

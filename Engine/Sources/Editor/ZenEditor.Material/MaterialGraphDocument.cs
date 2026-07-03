@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
+using ZenEditor.Core.Assets;
 using ZenEditor.Material.Model;
 using ZenEditor.Material.Model.Nodes;
 using ZenEditor.Mathematics;
@@ -193,8 +194,14 @@ namespace ZenEditor.Material
                 || type == typeof(int)
                 || type == typeof(uint)
                 || type.IsEnum
-                || type == typeof(LinearColor);
+                || type == typeof(LinearColor)
+                || IsAssetId(type);
         }
+
+        // AssetId(無印)/ AssetId&lt;T&gt;(型付き参照)。どちらも標準 Guid 文字列で保存する。
+        private static bool IsAssetId(Type type) =>
+            type == typeof(AssetId)
+            || (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(AssetId<>));
 
         public static bool TryCreate(PropertyInfo property, object owner, out MaterialNodePropertyRecord? record)
         {
@@ -244,6 +251,12 @@ namespace ZenEditor.Material
                     color.A.ToString("R", CultureInfo.InvariantCulture));
                 return true;
             }
+            if (IsAssetId(type))
+            {
+                // AssetId / AssetId<T> ともに ToString() は標準 Guid 文字列(型付きは Value を委譲)。
+                text = value.ToString() ?? string.Empty;
+                return true;
+            }
 
             return false;
         }
@@ -272,6 +285,12 @@ namespace ZenEditor.Material
                     value = new LinearColor(r, g, b2, a);
                     return true;
                 }
+            }
+            if (IsAssetId(type) && AssetId.TryParse(text, out AssetId id))
+            {
+                // 無印はそのまま、型付き AssetId<T> は Value を渡す ctor で復元。
+                value = type == typeof(AssetId) ? id : Activator.CreateInstance(type, id);
+                return true;
             }
 
             return false;

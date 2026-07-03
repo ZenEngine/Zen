@@ -31,8 +31,8 @@ namespace ZenEditor.App.Plugins.Contributions
             // "Material" 型のエディタ(provider)は ZenEditor.MaterialEditor が自己登録する。
             // "Texture2D" 型は Texture2DAsset の編集ウィンドウで開く(依存は明示注入)。
             _editors.RegisterProvider(new TextureAssetEditorProvider(_assets, _undo, _clipboard));
-            // "World" 型はダブルクリックで編集ウィンドウでなくシーンを開く。
-            _editors.RegisterProvider(new WorldSceneEditorProvider(_scene));
+            // "Level" 型はダブルクリックで編集ウィンドウでなくシーンを開く。
+            _editors.RegisterProvider(new LevelEditorProvider(_scene));
         }
     }
 }

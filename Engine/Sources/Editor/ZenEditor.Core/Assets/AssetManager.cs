@@ -28,7 +28,7 @@ namespace ZenEditor.Core.Assets
         public Asset? Load(string realPath) => _serializer.Read(realPath);
 
         /// <summary>
-        /// 型付き id からアセットを非同期ロードして実行時ハンドルを返す。重い World 等を背景スレッドへ
+        /// 型付き id からアセットを非同期ロードして実行時ハンドルを返す。重い Level 等を背景スレッドへ
         /// 逃がす。既にロード済みなら再読込せずキャッシュ済みハンドルを返す(冪等)。id が解決できない/
         /// ディスク上の型が <typeparamref name="T"/> でない場合は無効ハンドル(<c>default</c>)を返す。
         /// </summary>
@@ -49,7 +49,7 @@ namespace ZenEditor.Core.Assets
                 return default;
             }
 
-            // 3. 背景でデシリアライズ(重い World)。Read は共有可変状態なしでスレッドセーフ。
+            // 3. 背景でデシリアライズ(重い Level)。Read は共有可変状態なしでスレッドセーフ。
             Asset? loaded = await System.Threading.Tasks.Task.Run(() => _serializer.Read(realPath), cancellationToken);
 
             // 4. await 後(= 呼び出し元の UI 文脈)で型チェック + キャッシュ登録。型不一致は無効ハンドル。
@@ -66,7 +66,7 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>
         /// 編集中のアセットを .znasset へ保存する。開いているセッションを asset から引き当て、実型で
-        /// シリアライズしてコンテンツストアへ上書きし、dirty を解除する。型に依らない(WorldAsset/テクスチャ等)。
+        /// シリアライズしてコンテンツストアへ上書きし、dirty を解除する。型に依らない(LevelAsset/テクスチャ等)。
         /// </summary>
         public async Task SaveAsync(Asset assetToSave)
         {
@@ -76,7 +76,7 @@ namespace ZenEditor.Core.Assets
                 throw new InvalidOperationException("Cannot save: the asset has no id (new/unsaved asset).");
             }
             AssetRecord record = _registry.GetAsset(id);
-            // シーン等はセッション(WorldDocument)を持つ。あれば EditorMetadata を焼き、保存後に document の
+            // シーン等はセッション(LevelDocument)を持つ。あれば EditorMetadata を焼き、保存後に document の
             // dirty も解除する。単純アセット(テクスチャ等)はセッション不要 — dirty は AssetManager が持つ。
             IAssetSession? session = _sessions.TryGet(id, out IAssetSession s) ? s : null;
 

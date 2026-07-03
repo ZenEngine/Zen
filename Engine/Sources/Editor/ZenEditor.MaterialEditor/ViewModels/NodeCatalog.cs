@@ -28,6 +28,8 @@ namespace ZenEditor.MaterialEditor.ViewModels
             new NodeCatalogEntry("Vector3", () => new Vector3Node()),
             new NodeCatalogEntry("Vector4", () => new Vector4Node()),
             new NodeCatalogEntry("Scalar Parameter", () => new ScalarParameterNode()),
+            new NodeCatalogEntry("Texture Coordinate", () => new TextureCoordinateNode()),
+            new NodeCatalogEntry("Texture Sample", () => new TextureSampleNode()),
             new NodeCatalogEntry("Add", () => new AddNode()),
             new NodeCatalogEntry("Subtract", () => new SubtractNode()),
             new NodeCatalogEntry("Multiply", () => new MultiplyNode()),

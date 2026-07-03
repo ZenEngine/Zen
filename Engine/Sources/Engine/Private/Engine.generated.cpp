@@ -28,7 +28,7 @@ ZEN_END_REFLECT(LightComponent)
 namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(MeshComponent)
-	ZEN_REFLECT_SUPER(SpatialComponent)
+	ZEN_REFLECT_SUPER(EntityComponent)
 ZEN_END_REFLECT(MeshComponent)
 }
 
@@ -44,6 +44,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(StaticMeshComponent)
 	ZEN_REFLECT_SUPER(MeshComponent)
+	ZEN_REFLECT_FIELD(_mesh)
 ZEN_END_REFLECT(StaticMeshComponent)
 }
 
@@ -57,7 +58,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(SpatialComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
-	ZEN_REFLECT_FIELD(_location)
+	ZEN_REFLECT_FIELD(_translation)
 	ZEN_REFLECT_FIELD(_rotation)
 	ZEN_REFLECT_FIELD(_scale)
 ZEN_END_REFLECT(SpatialComponent)

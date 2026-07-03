@@ -48,5 +48,11 @@ namespace ZenEditor.Material.Model
 
         /// <summary>このノードを型付き IR(<see cref="MaterialExpr"/>)へ lower する。入力は <c>lowering.LowerInput(pin)</c> で解決。</summary>
         public abstract MaterialExpr Lower(IMaterialLowering lowering);
+
+        /// <summary>
+        /// 複数出力ノードで、指定の出力ピンに対応する式を選ぶ。<paramref name="baseExpr"/> は
+        /// <see cref="Lower"/> の結果(全出力で共有される基底式)。既定(単一出力)はそのまま返す。
+        /// </summary>
+        public virtual MaterialExpr LowerOutput(NodePin outputPin, MaterialExpr baseExpr) => baseExpr;
     }
 }

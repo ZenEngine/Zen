@@ -13,6 +13,7 @@ using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Extensibility;
 using ZenEditor.Mvvm;
+using ZenEditor.UI.Services;
 
 namespace ZenEditor.ContentBrowser.ViewModels
 {
@@ -48,7 +49,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
         private readonly IAssetEditorService _assetEditorService;
         private readonly FavoritesStore _favorites;
         private readonly IContentMount _mount;            // 仮想パス → 実ファイルパス(エクスプローラ表示等)
-        private readonly ThumbnailCache _thumbnails = new();
+        private readonly IThumbnailService _thumbnails;   // AssetId → サムネ(アプリ共有・LRU)
 
         internal event CreateFolderHandler CreateFolderHandler = delegate { };
         public event Action<string> FolderNavigated = delegate { };
@@ -68,7 +69,8 @@ namespace ZenEditor.ContentBrowser.ViewModels
             IAssetEditorService assetEditorService,
             FavoritesStore favorites,
             IContentMount mount,
-            IAssetManager assetManager)
+            IAssetManager assetManager,
+            IThumbnailService thumbnails)
         {
             _assetTypeRegistry = assetTypeRegistry;
             _assetImporterRegistry = assetImporterRegistry;
@@ -81,6 +83,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
             _assetEditorService = assetEditorService;
             _favorites = favorites;
             _mount = mount;
+            _thumbnails = thumbnails;
 
             SelectedItems.CollectionChanged += (_, _) => StatusText = GetAssetCountText();
             // スキャン完了 / 監視増分・削除 / お気に入り変更で、現在フォルダの一覧を取り直す。
@@ -424,13 +427,12 @@ namespace ZenEditor.ContentBrowser.ViewModels
         // アセットのサムネイルを背景で読み、出来たら UI スレッドでアイテムに反映(無ければグリフのまま)。
         private void LoadThumbnail(AssetViewItem item)
         {
-            if (item.IsFolder || item.IsPendingCreate
-                || !_mount.TryResolve(item.VirtualPath, out string real)
-                || string.IsNullOrEmpty(real))
+            if (item.IsFolder || item.IsPendingCreate || !item.AssetId.IsValid)
             {
                 return;
             }
-            _ = _thumbnails.GetAsync(real).ContinueWith(
+            // 実パス解決はサービス内(AssetId → 索引 → mount)へ集約。
+            _ = _thumbnails.GetAsync(item.AssetId).ContinueWith(
                 task =>
                 {
                     if (task.Status == TaskStatus.RanToCompletion && task.Result is { } bitmap)
@@ -759,7 +761,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
             {
                 return false;
             }
-            _thumbnails.Invalidate(assetReal); // 内容が変わったので次回再デコード
+            _thumbnails.Invalidate(item.AssetId); // 内容が変わったので次回再デコード
             return true;
         }
 

@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using ZenEditor.Core.Assets;
 using ZenEditor.Material.Model;
 
 namespace ZenEditor.Material.Compiler
@@ -18,6 +19,12 @@ namespace ZenEditor.Material.Compiler
     /// </summary>
     public sealed record MaterialParameter(string Name, string Field, MaterialValueType Type, float Value);
 
+    /// <summary>
+    /// テクスチャバインディング 1 つ(<c>GeneratedMaterialParams</c> の <c>uint &lt;Field&gt;</c> = bindless SRV index)。
+    /// <see cref="Texture"/> は参照アセット。ランタイム/cook が id → SrvIndex を解決してデータ側へ書く。
+    /// </summary>
+    public sealed record MaterialTextureBinding(string Name, string Field, AssetId Texture);
+
     public sealed class SlangCompileResult
     {
         public string Source { get; init; } = string.Empty;
@@ -27,6 +34,9 @@ namespace ZenEditor.Material.Compiler
 
         /// <summary>このマテリアルが必要とするパラメータ(=データ側へ書く値)。空ならパラメータ無し。</summary>
         public IReadOnlyList<MaterialParameter> Parameters { get; init; } = new List<MaterialParameter>();
+
+        /// <summary>このマテリアルが参照するテクスチャ(=データ側で bindless index へ解決)。空ならテクスチャ無し。</summary>
+        public IReadOnlyList<MaterialTextureBinding> Textures { get; init; } = new List<MaterialTextureBinding>();
 
         /// <summary>生成ソースの行番号(1始まり)→ 由来ノード。外部コンパイラ(slangc)の診断をノードへ戻すのに使う。</summary>
         public IReadOnlyDictionary<int, MaterialNode> LineToNode { get; init; } =
@@ -44,12 +54,14 @@ namespace ZenEditor.Material.Compiler
     {
         private MaterialGraph _graph = null!;
         private readonly Dictionary<MaterialNode, MaterialExpr> _lowered = new();
+        private readonly Dictionary<NodePin, MaterialExpr> _loweredOutputs = new();
         private readonly List<MaterialDiagnostic> _diagnostics = new();
 
         public SlangCompileResult Compile(MaterialGraph graph)
         {
             _graph = graph;
             _lowered.Clear();
+            _loweredOutputs.Clear();
             _diagnostics.Clear();
 
             MaterialExpr baseColor = Coerce(LowerInput(graph.Output.BaseColor), MaterialValueType.Float3, graph.Output);
@@ -66,6 +78,7 @@ namespace ZenEditor.Material.Compiler
                 ParameterTypeName = "GeneratedMaterialParams",
                 Diagnostics = new List<MaterialDiagnostic>(_diagnostics),
                 Parameters = new List<MaterialParameter>(_params),
+                Textures = new List<MaterialTextureBinding>(_textures),
                 LineToNode = new Dictionary<int, MaterialNode>(_lineToNode),
             };
         }
@@ -79,7 +92,29 @@ namespace ZenEditor.Material.Compiler
             {
                 return new ConstantExpr(inputPin.DefaultValue);
             }
-            return LowerNode(connection.From.Owner);
+            return LowerOutput(connection.From);
+        }
+
+        public MaterialExpr? LowerConnectedInput(NodePin inputPin)
+        {
+            MaterialConnection? connection = _graph.ConnectionTo(inputPin);
+            return connection == null ? null : LowerOutput(connection.From);
+        }
+
+        // 出力ピン単位の lower。単一出力は基底式そのまま、複数出力はノードにピン→式を選ばせる
+        // (TextureSample の RGB/A 分離等)。ピン単位でメモ化し、同じ出力を共有させる。
+        public MaterialExpr LowerOutput(NodePin outputPin)
+        {
+            if (_loweredOutputs.TryGetValue(outputPin, out MaterialExpr? cached))
+            {
+                return cached;
+            }
+            MaterialExpr baseExpr = LowerNode(outputPin.Owner);
+            MaterialExpr result = outputPin.Owner.Outputs.Count == 1
+                ? baseExpr
+                : outputPin.Owner.LowerOutput(outputPin, baseExpr);
+            _loweredOutputs[outputPin] = result;
+            return result;
         }
 
         public void Error(MaterialNode? node, string message) =>
@@ -122,6 +157,10 @@ namespace ZenEditor.Material.Compiler
         private readonly Dictionary<string, MaterialParameter> _paramByName = new();
         private readonly HashSet<string> _usedFields = new();
 
+        // テクスチャバインディング(=GeneratedMaterialParams の uint フィールド)。同名は 1 フィールドへ集約。
+        private readonly List<MaterialTextureBinding> _textures = new();
+        private readonly Dictionary<string, MaterialTextureBinding> _textureByName = new();
+
         // body は header の行数が確定してから絶対行へ直す(struct のフィールド数で header 長が変わるため)。
         private readonly Dictionary<int, MaterialNode> _bodyLineToNode = new();
         private int _counter;
@@ -140,6 +179,8 @@ namespace ZenEditor.Material.Compiler
             _bodyLineToNode.Clear();
             _params.Clear();
             _paramByName.Clear();
+            _textures.Clear();
+            _textureByName.Clear();
             _usedFields.Clear();
             _counter = 0;
             _bodyLines = 0;
@@ -151,7 +192,7 @@ namespace ZenEditor.Material.Compiler
             string emissive = EmitExpr(emissiveRoot);
             string alpha = EmitExpr(alphaRoot);
 
-            bool hasParams = _params.Count > 0;
+            bool hasFields = _params.Count > 0 || _textures.Count > 0;
 
             var header = new StringBuilder();
             header.AppendLine("// Auto-generated material (Slang)");
@@ -159,13 +200,18 @@ namespace ZenEditor.Material.Compiler
             header.AppendLine();
             header.AppendLine("public struct GeneratedMaterialParams");
             header.AppendLine("{");
-            if (hasParams)
+            if (hasFields)
             {
                 // パラメータ値はシェーダに焼かずデータ側(このフィールド=パラメータバッファ)に置く。
                 // 同じトポロジなら値が変わってもソースは不変 → permutation が増えない。
                 foreach (MaterialParameter p in _params)
                 {
                     header.AppendLine($"    public {p.Type.SlangType()} {p.Field};");
+                }
+                // テクスチャは bindless SRV index(uint)。ランタイムが解決値を書く。
+                foreach (MaterialTextureBinding t in _textures)
+                {
+                    header.AppendLine($"    public uint {t.Field};");
                 }
             }
             else
@@ -216,13 +262,15 @@ namespace ZenEditor.Material.Compiler
                 return symbol; // 共有ノードは記号を再利用
             }
 
-            // 定数とパラメータはインライン(let を作らない)。パラメータはデータ参照に化ける。
+            // 定数・パラメータ・UV はインライン(let を作らない)。パラメータはデータ参照に化ける。
             switch (expr)
             {
                 case ConstantExpr c:
                     return Literal(c.Value);
                 case ParamExpr p:
                     return $"params.{ResolveParam(p)}";
+                case TexCoordExpr:
+                    return "ctx.uv0";
             }
 
             string code = expr switch
@@ -230,6 +278,8 @@ namespace ZenEditor.Material.Compiler
                 BinaryExpr b => $"{EmitExpr(b.Left)} {OpString(b.Op)} {EmitExpr(b.Right)}",
                 CallExpr call => $"{call.Function}({string.Join(", ", call.Args.Select(EmitExpr))})",
                 ConvertExpr cv => ConvertCode(EmitExpr(cv.Operand), cv.Operand.Type, cv.Type),
+                TextureSampleExpr tex => $"sampleBindless2D(params.{ResolveTexture(tex)}, {EmitExpr(tex.Uv)})",
+                SwizzleExpr sw => $"{EmitExpr(sw.Operand)}.{sw.Mask}",
                 _ => "0.0",
             };
 
@@ -258,6 +308,21 @@ namespace ZenEditor.Material.Compiler
             var param = new MaterialParameter(p.Name, field, p.Type, p.Value);
             _paramByName[p.Name] = param;
             _params.Add(param);
+            _usedFields.Add(field);
+            return field;
+        }
+
+        // 同名テクスチャは 1 フィールドへ集約。フィールド名はパラメータと衝突しないよう一意化する。
+        private string ResolveTexture(TextureSampleExpr t)
+        {
+            if (_textureByName.TryGetValue(t.Name, out MaterialTextureBinding? existing))
+            {
+                return existing.Field;
+            }
+            string field = MakeUniqueField(t.Name);
+            var binding = new MaterialTextureBinding(t.Name, field, t.Texture);
+            _textureByName[t.Name] = binding;
+            _textures.Add(binding);
             _usedFields.Add(field);
             return field;
         }

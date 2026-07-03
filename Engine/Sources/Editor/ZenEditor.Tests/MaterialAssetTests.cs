@@ -75,6 +75,32 @@ namespace ZenEditor.Tests
             Assert.Single(restored.Parameters);
         }
 
+        [Fact]
+        public void GraphDocument_RoundTripsTextureReference()
+        {
+            var graph = new MaterialGraph();
+            AssetId texId = AssetId.New();
+            var tex = new TextureSampleNode
+            {
+                ParameterName = "Albedo",
+                Texture = new AssetId<Texture2DAsset>(texId),
+            };
+            graph.Add(tex);
+            graph.Connect(tex.Outputs.Single(o => o.Name == "RGB"), graph.Output.BaseColor);
+
+            MaterialGraph restored = MaterialGraphDocument.FromGraph(graph).ToGraph();
+
+            var restoredTex = restored.Nodes.OfType<TextureSampleNode>().Single();
+            Assert.Equal("Albedo", restoredTex.ParameterName);
+            Assert.Equal(texId, restoredTex.Texture.Value); // AssetId 参照が往復で保たれる
+
+            SlangCompileResult result = new SlangMaterialCompiler().Compile(restored);
+            MaterialTextureBindingLayout binding = Assert.Single(
+                MaterialCompileArtifact.FromResult(result, hasErrors: false).Textures);
+            Assert.Equal("Albedo", binding.Name);
+            Assert.Equal(texId, binding.Texture); // artifact にも参照が残る(後段 cook 用)
+        }
+
         private static MaterialGraph CreateParameterizedGraph()
         {
             var graph = new MaterialGraph();

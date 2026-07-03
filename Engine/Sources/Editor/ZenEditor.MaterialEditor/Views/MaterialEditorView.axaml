@@ -4,11 +4,15 @@
              xmlns:vm="clr-namespace:ZenEditor.MaterialEditor.ViewModels"
              xmlns:local="clr-namespace:ZenEditor.MaterialEditor.Views"
              xmlns:ctrl="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             xmlns:ae="using:AvaloniaEdit"
+             xmlns:beh="using:ZenEditor.MaterialEditor.Behaviors"
              x:Class="ZenEditor.MaterialEditor.Views.MaterialEditorView"
              x:DataType="vm:MaterialGraphViewModel">
     <!-- NodifyAvalonia 6.x のコントロールテーマ。名前空間/assembly はともに Nodify(フラット)。
          6.x は Controls.xaml も ResourceDictionary(1.0.2 の Styles と違う)なので Resources へ取り込む。 -->
     <UserControl.Styles>
+        <!-- AvaloniaEdit(生成 Slang プレビュー)の Fluent テーマ。 -->
+        <StyleInclude Source="avares://AvaloniaEdit/Themes/Fluent/AvaloniaEdit.xaml" />
         <!-- ノード座標はコンテナの Location に双方向バインド(暗黙テーマに上乗せ)。
              ノード上(=動かせる位置)では移動カーソル(四方向矢印)。子の TextBox/コネクタは各自上書き。 -->
         <Style Selector="nodify|ItemContainer">
@@ -99,6 +103,28 @@
                                           DisconnectCommand="{Binding Disconnect}"
                                           SplitCommand="{Binding Split}" />
             </DataTemplate>
+
+            <!-- 入出力コネクタのテンプレート(通常ノードと Texture ノードで共有)。 -->
+            <DataTemplate x:Key="NodeInputConnectorTemplate" DataType="vm:ConnectorViewModel">
+                <nodify:NodeInput IsConnected="{Binding IsConnected}"
+                                  Anchor="{Binding Anchor, Mode=TwoWay}">
+                    <nodify:NodeInput.Header>
+                        <!-- 未接続スカラ入力は固定値の TextBox を表示(ノード接続が無くても値を入れられる)。 -->
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <TextBlock Text="{Binding Title}" VerticalAlignment="Center" />
+                            <TextBox Width="52" Height="22" Padding="3,0" FontSize="11"
+                                     VerticalContentAlignment="Center"
+                                     IsVisible="{Binding ShowDefaultEditor}"
+                                     Text="{Binding DefaultValue, Mode=TwoWay}" />
+                        </StackPanel>
+                    </nodify:NodeInput.Header>
+                </nodify:NodeInput>
+            </DataTemplate>
+            <DataTemplate x:Key="NodeOutputConnectorTemplate" DataType="vm:ConnectorViewModel">
+                <nodify:NodeOutput Header="{Binding Title}"
+                                   IsConnected="{Binding IsConnected}"
+                                   Anchor="{Binding Anchor, Mode=TwoWay}" />
+            </DataTemplate>
         </ResourceDictionary>
     </UserControl.Resources>
 
@@ -120,10 +146,14 @@
               Background="#1E2123">
             <ContentControl Grid.Row="0" Name="DetailHost" />
             <Border Grid.Row="1" Height="1" Background="#33000000" />
-            <TextBox Grid.Row="2" Text="{Binding CompiledSlang}" IsReadOnly="True"
-                     AcceptsReturn="True" TextWrapping="NoWrap" Margin="6,0,6,6"
-                     FontFamily="Cascadia Mono,Consolas,monospace" FontSize="12"
-                     VerticalContentAlignment="Top" />
+            <!-- 生成 Slang プレビュー(AvaloniaEdit)。Text/ハイライトは添付プロパティで VM とバインド。 -->
+            <ae:TextEditor Grid.Row="2" IsReadOnly="True"
+                           beh:AvaloniaEditHelper.Text="{Binding CompiledSlang}"
+                           beh:AvaloniaEditHelper.SyntaxHighlightingName="C++"
+                           ShowLineNumbers="True" WordWrap="False" Margin="6,0,6,6"
+                           FontFamily="Cascadia Mono,Consolas,monospace" FontSize="12"
+                           Background="#15171A" Foreground="#E6E6E6"
+                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" />
         </Grid>
 
         <!-- 中央: グリッド背景 + ノードグラフ(Nodify)。エディタは透明背景にして下のグリッドを透かす。 -->
@@ -201,38 +231,36 @@
                                                Anchor="{Binding Output[0].Anchor, Mode=TwoWay}" />
                         </Grid>
                     </DataTemplate>
-                    <!-- 通常ノード。HeaderBrush はノード種別で決まる(演算ノードは緑系)。 -->
+                    <!-- Texture Sample: 通常ノード + 選択テクスチャのサムネイルを本体に表示(派生なので基底より前)。 -->
+                    <DataTemplate DataType="vm:TextureSampleNodeViewModel">
+                        <nodify:Node Header="{Binding Title}"
+                                     HeaderBrush="{Binding HeaderBrush}"
+                                     Input="{Binding Input}"
+                                     Output="{Binding Output}"
+                                     InputConnectorTemplate="{StaticResource NodeInputConnectorTemplate}"
+                                     OutputConnectorTemplate="{StaticResource NodeOutputConnectorTemplate}"
+                                     ToolTip.Tip="{Binding ErrorMessage}">
+                            <Border Width="96" Height="96" Margin="4" CornerRadius="3"
+                                    Background="#15171A" BorderBrush="#3A4148" BorderThickness="1"
+                                    HorizontalAlignment="Center">
+                                <Panel>
+                                    <Image Source="{Binding Thumbnail}" Stretch="Uniform" />
+                                    <TextBlock Text="No Texture" Foreground="#66FFFFFF" FontSize="10"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"
+                                               IsVisible="{Binding !HasThumbnail}" />
+                                </Panel>
+                            </Border>
+                        </nodify:Node>
+                    </DataTemplate>
+                    <!-- 通常ノード。HeaderBrush はノード種別で決まる(演算ノードは緑系)。コネクタは共有リソース。 -->
                     <DataTemplate DataType="vm:MaterialNodeViewModel">
                         <nodify:Node Header="{Binding Title}"
                                      HeaderBrush="{Binding HeaderBrush}"
                                      Input="{Binding Input}"
                                      Output="{Binding Output}"
-                                     ToolTip.Tip="{Binding ErrorMessage}">
-                            <nodify:Node.InputConnectorTemplate>
-                                <DataTemplate DataType="vm:ConnectorViewModel">
-                                    <nodify:NodeInput IsConnected="{Binding IsConnected}"
-                                                      Anchor="{Binding Anchor, Mode=TwoWay}">
-                                        <nodify:NodeInput.Header>
-                                            <!-- 未接続スカラ入力は固定値の TextBox を表示(ノード接続が無くても値を入れられる)。 -->
-                                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                                <TextBlock Text="{Binding Title}" VerticalAlignment="Center" />
-                                                <TextBox Width="52" Height="22" Padding="3,0" FontSize="11"
-                                                         VerticalContentAlignment="Center"
-                                                         IsVisible="{Binding ShowDefaultEditor}"
-                                                         Text="{Binding DefaultValue, Mode=TwoWay}" />
-                                            </StackPanel>
-                                        </nodify:NodeInput.Header>
-                                    </nodify:NodeInput>
-                                </DataTemplate>
-                            </nodify:Node.InputConnectorTemplate>
-                            <nodify:Node.OutputConnectorTemplate>
-                                <DataTemplate DataType="vm:ConnectorViewModel">
-                                    <nodify:NodeOutput Header="{Binding Title}"
-                                                       IsConnected="{Binding IsConnected}"
-                                                       Anchor="{Binding Anchor, Mode=TwoWay}" />
-                                </DataTemplate>
-                            </nodify:Node.OutputConnectorTemplate>
-                        </nodify:Node>
+                                     InputConnectorTemplate="{StaticResource NodeInputConnectorTemplate}"
+                                     OutputConnectorTemplate="{StaticResource NodeOutputConnectorTemplate}"
+                                     ToolTip.Tip="{Binding ErrorMessage}" />
                     </DataTemplate>
                 </nodify:NodifyEditor.DataTemplates>
 

@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+
 namespace ZenEditor.Core.Assets
 {
     /// <summary>
@@ -6,6 +8,9 @@ namespace ZenEditor.Core.Assets
     /// </summary>
     public interface IAssetRegistry
     {
+        /// <summary>索引済みの全アセット(フォルダを除く)を列挙する。ディスク再読みなし。</summary>
+        IEnumerable<AssetRecord> Enumerate();
+
         /// <summary>
         /// 仮想パスからアセットのメタ(<see cref="AssetRecord"/>)を走査済み索引から引く
         /// (ディスク再読みなし)。フォルダ・未知パスは false。

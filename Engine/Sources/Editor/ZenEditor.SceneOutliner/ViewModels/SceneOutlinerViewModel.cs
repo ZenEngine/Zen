@@ -170,7 +170,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
                 _revealedExpansion.Clear();
             }
 
-            WorldAsset? level = _dataSource.Level;
+            LevelAsset? level = _dataSource.Level;
             if (level == null)
             {
                 SyncList(_rootItems, EmptyItems, null);

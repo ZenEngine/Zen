@@ -76,7 +76,7 @@ namespace ZenEditor.App.ViewModels
         private void Stop() => _viewport.Stop();
 
         /// <summary>シェルフの Save: 現在のシーン/ワールドを保存。
-        /// TODO: 実際の保存パイプライン(World アセットへのシリアライズ)に接続する。</summary>
+        /// TODO: 実際の保存パイプライン(Level アセットへのシリアライズ)に接続する。</summary>
         [RelayCommand]
         private void Save() => System.Diagnostics.Debug.WriteLine("[Shelf] Save (未配線)");
 

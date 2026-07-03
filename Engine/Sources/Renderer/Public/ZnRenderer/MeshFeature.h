@@ -14,7 +14,7 @@ namespace zen
 	/**
 	* メッシュ描画の FeatureProcessor(O3DE RPI 流)。view ごとに DrawPacket を提出する。描画技術(pipeline)のみ自前。
 	* インスタンスは **render resource を参照**(geometry は所有しない)。資産(`StaticMeshAsset`)とその寿命は
-	* 上位(合成ルート/将来の AssetManager)が持ち、合成ルートが `asset->RenderResource()` を `AddMeshInstance` に渡す。
+	* 上位(合成ルート/将来の ResourceManager)が持ち、合成ルートが `asset->RenderResource()` を `AddMeshInstance` に渡す。
 	* renderer は Asset(Engine 層)を知らず Resource(RenderCore/Renderer 層)だけ扱う(循環回避 + 規約「app=Asset, renderer=Resource」)。
 	*/
 	class MeshFeature final : public IRenderFeature

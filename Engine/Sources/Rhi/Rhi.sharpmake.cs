@@ -44,7 +44,7 @@ namespace Zen
             base.ConfigureDirectX12(conf, target);
 
             conf.AddPublicDependency<AgilitySDKProject>(target);
-            conf.AddPublicDependency<PixProject>(target);
+            // PixProject(USE_PIX + WinPixEventRuntime.lib)は CommonProject.ConfigureWin64 が全 win64 モジュールへ供給。
             conf.LibraryFiles.Add("d3d12.lib");
             conf.LibraryFiles.Add("dxgi.lib");
             conf.LibraryFiles.Add("dxguid.lib");

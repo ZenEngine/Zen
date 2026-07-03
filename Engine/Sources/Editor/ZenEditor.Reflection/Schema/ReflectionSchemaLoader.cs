@@ -122,10 +122,23 @@ namespace ZenEditor.Reflection.Schema
                         Name = f.GetProperty("name").GetString()!,
                         Type = ReadFieldType(f),
                         Flags = ReadFlags(f),
+                        Meta = ReadMeta(f),
                     });
                 }
             }
             return fields;
+        }
+
+        private static IReadOnlyDictionary<string, string> ReadMeta(JsonElement f)
+        {
+            var meta = new Dictionary<string, string>(StringComparer.Ordinal);
+            // ResourceRef(アセット参照)は参照先アセットの wire 型 ID を meta で運ぶ。詳細パネルのアセット
+            // ピッカーが AssetTypeId → CLR 型へ解決して「選べるアセット型」を制約する(値は選択 Guid の文字列)。
+            if (f.TryGetProperty("resourceTypeId", out JsonElement rid) && rid.TryGetUInt64(out ulong id))
+            {
+                meta["AssetTypeId"] = id.ToString(CultureInfo.InvariantCulture);
+            }
+            return meta;
         }
 
         private static PropertyFlags ReadFlags(JsonElement f)
@@ -169,6 +182,7 @@ namespace ZenEditor.Reflection.Schema
             "String" => ZnTypeRef.String,
             "Struct" => ZnTypeRef.Struct(typeName ?? string.Empty),
             "Enum" => ZnTypeRef.Enum(typeName ?? string.Empty),
+            "ResourceRef" => ZnTypeRef.String, // 値=Guid 文字列。型制約は Property.Meta["AssetTypeId"] 側で持つ。
             _ => ZnTypeRef.String,
         };
 

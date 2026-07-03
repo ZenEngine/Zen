@@ -3,22 +3,22 @@ using ZenEditor.Core.Assets;
 namespace ZenEditor.Core.Services
 {
     /// <summary>
-    /// 現在開いているシーン(= <see cref="WorldAsset"/>)を管理する単一の窓口。
+    /// 現在開いているシーン(= <see cref="LevelAsset"/>)を管理する単一の窓口。
     /// シーンの読み込み/切替を扱い、変化を購読側(アウトライナー/ビューポート/タイトル等)へ通知する。
     /// </summary>
     public interface ISceneService
     {
         /// <summary>現在アクティブなシーン。未オープンなら null。</summary>
-        WorldAsset? ActiveScene { get; }
+        LevelAsset? ActiveScene { get; }
 
         /// <summary>現在開いているレベルの編集セッション(authoritative モデル + 索引 + 編集入口)。未オープンなら null。</summary>
-        WorldDocument? ActiveDocument { get; }
+        LevelDocument? ActiveDocument { get; }
 
         /// <summary>アクティブシーンの型付き id。未オープンなら default(IsValid==false)。</summary>
-        AssetId<WorldAsset> ActiveSceneId { get; }
+        AssetId<LevelAsset> ActiveSceneId { get; }
 
-        /// <summary>シーン(WorldAsset)を id で読み込んでアクティブにする。成功で true。</summary>
-        Task<bool> OpenSceneAsync(AssetId<WorldAsset> scene, CancellationToken cancellationToken = default);
+        /// <summary>シーン(LevelAsset)を id で読み込んでアクティブにする。成功で true。</summary>
+        Task<bool> OpenSceneAsync(AssetId<LevelAsset> scene, CancellationToken cancellationToken = default);
 
         /// <summary>アクティブシーンが切り替わったとき。</summary>
         event Action? ActiveSceneChanged;
@@ -41,7 +41,7 @@ namespace ZenEditor.Core.Services
         private readonly IAssetManager _assets;
         private readonly IUndoService _undo;
         private readonly IAssetSessionRegistry _sessions; // 開いているセッションを id で引けるよう登録
-        private WorldDocument? _document;
+        private LevelDocument? _document;
 
         public SceneService(IAssetManager assets, IUndoService undo, IAssetSessionRegistry sessions)
         {
@@ -50,11 +50,11 @@ namespace ZenEditor.Core.Services
             _sessions = sessions;
         }
 
-        public WorldAsset? ActiveScene => _document?.Asset;
+        public LevelAsset? ActiveScene => _document?.Asset;
 
-        public WorldDocument? ActiveDocument => _document;
+        public LevelDocument? ActiveDocument => _document;
 
-        public AssetId<WorldAsset> ActiveSceneId { get; private set; }
+        public AssetId<LevelAsset> ActiveSceneId { get; private set; }
 
         public event Action? ActiveSceneChanged;
 
@@ -64,28 +64,28 @@ namespace ZenEditor.Core.Services
 
         public void NewEmptyScene(string name)
         {
-            SetDocument(new WorldDocument(new WorldAsset { Name = name }, _undo), default);
+            SetDocument(new LevelDocument(new LevelAsset { Name = name }, _undo), default);
         }
 
         public void NotifyContentChanged() => SceneContentChanged?.Invoke();
 
-        public async Task<bool> OpenSceneAsync(AssetId<WorldAsset> scene, CancellationToken cancellationToken = default)
+        public async Task<bool> OpenSceneAsync(AssetId<LevelAsset> scene, CancellationToken cancellationToken = default)
         {
-            // World は重い。id 解決 + 読み込み + デシリアライズは IAssetManager の非同期 API(背景スレッド)へ。
+            // Level は重い。id 解決 + 読み込み + デシリアライズは IAssetManager の非同期 API(背景スレッド)へ。
             // await は既定で現在の文脈(UI)を捕捉して再開するので、状態更新とイベントは UI スレッドで行われる。
-            AssetHandle<WorldAsset> handle = await _assets.LoadAssetAsync(scene, cancellationToken);
-            if (!_assets.TryGet(handle, out WorldAsset world))
+            AssetHandle<LevelAsset> handle = await _assets.LoadAssetAsync(scene, cancellationToken);
+            if (!_assets.TryGet(handle, out LevelAsset world))
             {
                 return false; // 無効ハンドル(id 未解決 / 型不一致)→ 失敗。
             }
 
-            // world は LoadAssetAsync→Register で自身の id を持つ。WorldDocument へ id を渡す必要はない。
-            SetDocument(new WorldDocument(world, _undo), scene);
+            // world は LoadAssetAsync→Register で自身の id を持つ。LevelDocument へ id を渡す必要はない。
+            SetDocument(new LevelDocument(world, _undo), scene);
             return true;
         }
 
         // 開いている document を差し替え、編集の Changed を SceneContentChanged へ橋渡しする(Outliner 再取得の起点)。
-        private void SetDocument(WorldDocument document, AssetId<WorldAsset> sceneId)
+        private void SetDocument(LevelDocument document, AssetId<LevelAsset> sceneId)
         {
             if (_document != null)
             {
@@ -109,7 +109,7 @@ namespace ZenEditor.Core.Services
             SceneContentChanged?.Invoke(); // 粗い通知(タイトル/ビューポート等)
         }
 
-        // dirty の真実は WorldDocument。AssetManager の id 索引へミラーする(コンテンツブラウザの未保存マーク用)。
+        // dirty の真実は LevelDocument。AssetManager の id 索引へミラーする(コンテンツブラウザの未保存マーク用)。
         private void OnDocumentDirtyChanged(bool dirty)
         {
             if (_document is null)

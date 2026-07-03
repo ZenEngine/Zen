@@ -8,12 +8,12 @@ namespace ZenEditor.Core.Services
     /// <summary>
     /// アウトライナーへシーン(レベル)を供給する seam。
     /// 既定は <see cref="SceneOutlinerDataSource"/>(<see cref="ISceneService"/> 駆動)。
-    /// アウトライナーはここから得た <see cref="WorldAsset"/> / <see cref="Entity"/> を直接ラップする。
+    /// アウトライナーはここから得た <see cref="LevelAsset"/> / <see cref="Entity"/> を直接ラップする。
     /// </summary>
     public interface IOutlinerDataSource
     {
         /// <summary>現在のレベル(= 開いているシーン)。未オープンなら null。</summary>
-        WorldAsset? Level { get; }
+        LevelAsset? Level { get; }
 
         /// <summary>供給元そのものが入れ替わったとき(シーン切替など)。アウトライナーは全再構築する。</summary>
         event Action? Changed;
@@ -43,30 +43,10 @@ namespace ZenEditor.Core.Services
         void Rename(Entity entity, string newName);
     }
 
-    /// <summary>データ供給元が未接続のときの既定実装。レベル無し・DnD 不可。</summary>
-    public sealed class EmptyOutlinerDataSource : IOutlinerDataSource
-    {
-        public WorldAsset? Level => null;
-
-        public event Action? Changed { add { } remove { } }
-
-        public event Action<SceneChangeBatch>? Edited { add { } remove { } }
-
-        public void SetSelectedEntities(IReadOnlyList<Entity> entities) { }
-
-        public bool CanReparent(Entity entity, Entity? newParent) => false;
-
-        public void Reparent(Entity entity, Entity? newParent, int index) { }
-
-        public void DeleteEntities(IReadOnlyList<Entity> entities) { }
-
-        public void Rename(Entity entity, string newName) { }
-    }
-
     /// <summary>
-    /// <see cref="ISceneService"/>(現在開いているシーン= <see cref="WorldAsset"/>)をアウトライナーへ
+    /// <see cref="ISceneService"/>(現在開いているシーン= <see cref="LevelAsset"/>)をアウトライナーへ
     /// 橋渡しする。シーンが切り替わると <see cref="Changed"/> を発火して再取得を促す。
-    /// Reparent は WorldAsset のエンティティツリーを直接更新する。
+    /// Reparent は LevelAsset のエンティティツリーを直接更新する。
     /// </summary>
     internal sealed class SceneOutlinerDataSource : IOutlinerDataSource
     {
@@ -84,14 +64,14 @@ namespace ZenEditor.Core.Services
 
         public event Action<SceneChangeBatch>? Edited;
 
-        // レベル表示名は WorldAsset.Name(空なら LevelTreeItemViewModel が "Level" フォールバック)。
-        public WorldAsset? Level => _scene.ActiveScene;
+        // レベル表示名は LevelAsset.Name(空なら LevelTreeItemViewModel が "Level" フォールバック)。
+        public LevelAsset? Level => _scene.ActiveScene;
 
         public void SetSelectedEntities(IReadOnlyList<Entity> entities) { }
 
         public bool CanReparent(Entity entity, Entity? newParent) => _scene.ActiveDocument != null;
 
-        // 編集はすべて WorldDocument.ApplyLocalChange を通す(索引維持・Undo・Changed 通知が一括で行われる)。
+        // 編集はすべて LevelDocument.ApplyLocalChange を通す(索引維持・Undo・Changed 通知が一括で行われる)。
         public void Reparent(Entity entity, Entity? newParent, int index) =>
             _scene.ActiveDocument?.ApplyLocalChange(
                 new ReparentEntity(entity.Id, newParent?.Id ?? EntityId.None, index));

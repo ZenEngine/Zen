@@ -11,6 +11,26 @@ namespace ZenEditor.Reflection.Config
     public sealed record ConfigSchema(TypeRegistry Registry, ZnClass Root, string Section);
 
     /// <summary>
+    /// 特定 CLR 型のスキーマ/値変換を差し替える拡張点。基盤(Reflection)は上位レイヤの具体型を知らないので、
+    /// 上位(Core 等)が自分の型のアダプタを <see cref="ConfigReflector.RegisterAdapter"/> で登録する(依存は下向きのみ)。
+    /// 例: <c>AssetId&lt;T&gt;</c> を Guid 文字列スカラとして扱い、ピッカー起動用の meta を付ける。
+    /// </summary>
+    public interface ITypeAdapter
+    {
+        bool Handles(Type type);
+
+        /// <summary>スキーマ上の型(例: 文字列)。</summary>
+        ZnTypeRef TypeRef(Type type);
+
+        /// <summary>フィールドに足す表示メタ(エディタ選択用など)。不要なら null。</summary>
+        IReadOnlyDictionary<string, string>? Meta(Type type);
+
+        PropertyValue ToValue(Type type, object? instance);
+
+        object? FromValue(Type type, PropertyValue value, object? current);
+    }
+
+    /// <summary>
     /// C# クラスを、PropertyGrid が解釈する <see cref="ZnClass"/>/<see cref="StructValue"/> へ橋渡しする。
     /// 編集対象は **public な読み書きプロパティ**(opt-out: <see cref="BrowsableAttribute"/> で除外)。表示メタは
     /// C# 標準属性([DisplayName]/[Category]/[Description]/[ReadOnly])+ 独自の数値範囲([Min]/[Max]/[UIMin]/[UIMax])。
@@ -18,6 +38,34 @@ namespace ZenEditor.Reflection.Config
     public static class ConfigReflector
     {
         private const BindingFlags Members = BindingFlags.Public | BindingFlags.Instance;
+
+        // 上位レイヤが登録する型アダプタ(AssetId 等)。基盤はここを通して具体型を知らずに委譲する。
+        private static readonly List<ITypeAdapter> _adapters = new();
+
+        /// <summary>型アダプタを登録する(同型の重複登録は無視)。アプリ/モジュール初期化で 1 度呼ぶ。</summary>
+        public static void RegisterAdapter(ITypeAdapter adapter)
+        {
+            foreach (ITypeAdapter existing in _adapters)
+            {
+                if (existing.GetType() == adapter.GetType())
+                {
+                    return;
+                }
+            }
+            _adapters.Add(adapter);
+        }
+
+        private static ITypeAdapter? AdapterFor(Type t)
+        {
+            foreach (ITypeAdapter a in _adapters)
+            {
+                if (a.Handles(t))
+                {
+                    return a;
+                }
+            }
+            return null;
+        }
 
         private static bool IsBrowsable(MemberInfo m) =>
             m.GetCustomAttribute<BrowsableAttribute>()?.Browsable ?? true;
@@ -104,6 +152,23 @@ namespace ZenEditor.Reflection.Config
             return meta;
         }
 
+        // メンバの表示メタ(標準属性)+ 型アダプタが足すメタ(AssetType 等)をマージする。
+        private static IReadOnlyDictionary<string, string> FieldMeta(Member m)
+        {
+            IReadOnlyDictionary<string, string> baseMeta = MetaOf(m.Info);
+            IReadOnlyDictionary<string, string>? extra = AdapterFor(m.Type)?.Meta(m.Type);
+            if (extra == null || extra.Count == 0)
+            {
+                return baseMeta;
+            }
+            var merged = new Dictionary<string, string>(baseMeta);
+            foreach (KeyValuePair<string, string> kv in extra)
+            {
+                merged[kv.Key] = kv.Value;
+            }
+            return merged;
+        }
+
         /// <summary>名前で編集メンバを引く(IValueSlot の子ナビゲーション用)。無ければ null。</summary>
         public static Member? StructMember(Type type, string name)
         {
@@ -143,7 +208,7 @@ namespace ZenEditor.Reflection.Config
                     Category = CategoryOf(m.Info),
                     Type = BuildTypeRef(m.Type, types, registered),
                     Flags = ReadOnlyOf(m.Info) ? PropertyFlags.ReadOnly : PropertyFlags.None,
-                    Meta = MetaOf(m.Info),
+                    Meta = FieldMeta(m),
                 });
             }
             return new ZnClass { Id = TypeIdOf(type), Name = type.Name, Fields = fields };
@@ -151,6 +216,8 @@ namespace ZenEditor.Reflection.Config
 
         private static ZnTypeRef BuildTypeRef(Type t, List<ZnType> types, HashSet<string> registered)
         {
+            if (AdapterFor(t) is { } adapter) return adapter.TypeRef(t);
+
             if (t == typeof(bool)) return ZnTypeRef.Bool;
             if (t == typeof(float)) return ZnTypeRef.Float;
             if (t == typeof(double)) return ZnTypeRef.Double;
@@ -200,7 +267,7 @@ namespace ZenEditor.Reflection.Config
                     DisplayName = DisplayNameOf(m.Info),
                     Category = CategoryOf(m.Info),
                     Type = BuildTypeRef(m.Type, types, registered),
-                    Meta = MetaOf(m.Info),
+                    Meta = FieldMeta(m),
                 });
             }
             types.Add(new ZnStruct { Id = TypeIdOf(t), Name = t.Name, Fields = fields });
@@ -220,6 +287,8 @@ namespace ZenEditor.Reflection.Config
 
         public static PropertyValue ToValue(Type t, object? value)
         {
+            if (AdapterFor(t) is { } adapter) return adapter.ToValue(t, value);
+
             if (t == typeof(bool)) return new ScalarValue(value is true);
             if (t == typeof(string)) return new ScalarValue(value as string ?? string.Empty);
             if (t == typeof(float) || t == typeof(double)) return new ScalarValue(value == null ? 0.0 : Convert.ToDouble(value));
@@ -263,6 +332,8 @@ namespace ZenEditor.Reflection.Config
 
         public static object? FromValue(Type t, PropertyValue value, object? current)
         {
+            if (AdapterFor(t) is { } adapter) return adapter.FromValue(t, value, current);
+
             if (value is ScalarValue s)
             {
                 if (t == typeof(bool)) return s.AsBool();

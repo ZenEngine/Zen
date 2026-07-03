@@ -7,6 +7,7 @@ using Avalonia;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Core.Services;
+using ZenEditor.UI.Services;
 using ZenEditor.Material;
 using ZenEditor.Material.Compiler;
 using ZenEditor.Material.Model;
@@ -24,6 +25,7 @@ namespace ZenEditor.MaterialEditor.ViewModels
         private readonly SlangValidator? _validator;
         private readonly IUndoService? _undo;
         private readonly MaterialAsset? _asset;
+        private readonly IThumbnailService? _thumbnails;
         private readonly Dictionary<MaterialNode, MaterialNodeViewModel> _nodeMap = new();
         private ConnectorViewModel? _pendingSource;
 
@@ -31,12 +33,14 @@ namespace ZenEditor.MaterialEditor.ViewModels
             MaterialGraph graph,
             SlangValidator? validator = null,
             IUndoService? undo = null,
-            MaterialAsset? asset = null)
+            MaterialAsset? asset = null,
+            IThumbnailService? thumbnails = null)
         {
             _graph = graph;
             _validator = validator;
             _undo = undo;
             _asset = asset;
+            _thumbnails = thumbnails;
 
             foreach (MaterialNode node in graph.Nodes)
             {
@@ -519,6 +523,7 @@ namespace ZenEditor.MaterialEditor.ViewModels
             {
                 CommentNode comment => new CommentNodeViewModel(comment),
                 RerouteNode => new RerouteNodeViewModel(node),
+                TextureSampleNode tex => new TextureSampleNodeViewModel(tex, _thumbnails),
                 _ => new MaterialNodeViewModel(node),
             };
             _nodeMap[node] = vm;

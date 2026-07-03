@@ -1,5 +1,6 @@
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
+using ZenEditor.Material.Cook;
 
 namespace ZenEditor.Material
 {
@@ -20,6 +21,8 @@ namespace ZenEditor.Material
                 Type = typeof(MaterialAsset),
                 DisplayName = "Material",
                 Factory = new MaterialFactory(),
+                // .material → 固定 GpuMaterial 中間形式(CookedMaterialV1)へ cook(MVP)。
+                Cooker = new MaterialCooker(_types),
             });
         }
     }

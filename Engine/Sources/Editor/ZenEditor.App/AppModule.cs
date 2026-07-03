@@ -5,6 +5,7 @@ using ZenEditor.App.ViewModels;
 using ZenEditor.App.Viewport;
 using ZenEditor.Core;
 using ZenEditor.Core.Modules;
+using ZenEditor.Core.Sync;
 using ZenEditor.Extensibility;
 using ZenEditor.Ipc;
 using ZenEditor.Reflection;
@@ -25,6 +26,8 @@ namespace ZenEditor.App
             services.AddSingleton<IContextKeyService, ContextKeyService>();
             services.AddSingleton<IMenuService, MenuService>();
             services.AddSingleton<IAssetEditorService, AssetEditorService>();
+            // アセットのサムネイル(AssetId → JPEG デコード + LRU)。ContentBrowser/マテリアルエディタで共有。
+            services.AddSingleton<UI.Services.IThumbnailService, UI.Services.ThumbnailService>();
 
             // リフレクションのスキーマ(Details パネル等で共有する単一インスタンス)。
             // C++ ランタイムが --run=SchemaDump で出力した reflection.schema.json を読み込む。
@@ -54,6 +57,8 @@ namespace ZenEditor.App
 
             // ホスト固有
             services.AddSingleton<RuntimeChannel>(); // ランタイム⇔エディタの生 TCP チャネル
+            services.AddSingleton<RuntimeSceneSyncBridge>();
+            services.AddSingleton<ISceneSyncBridge>(sp => sp.GetRequiredService<RuntimeSceneSyncBridge>());
             services.AddSingleton<ViewportService>();
             services.AddSingleton<LogPanelViewModel>();
             services.AddSingleton<HistoryPanelViewModel>();

@@ -1400,18 +1400,18 @@ namespace zen::rhi
 
 	std::unique_ptr<Device> CreateDevice(const DeviceDesc& desc)
 	{
-		// GPUプロファイラのバックエンドは呼び出し側(EngineLoop)がコマンドラインから決めてdescで渡す。
-		// ここで行うのはPIX固有の起動時検出だけ: PIXから起動 / ZEN_PIX_ATTACH=1 はPIXとして扱い(PIX優先)、
-		// PIX選択時はGPUキャプチャDLLをデバイス生成より前にロードする。
+		// GPUプロファイラのバックエンドは呼び出し側(EngineLoop)が --attachPIX 等のコマンドラインから決めてdescで渡す。
+		// ここで行うのはPIX固有の起動時検出だけ(UE の PIX 検出相当):
+		//   - PIXから起動された場合は WinPixGpuCapturer が既にロード済み → PIX として扱う(自動検出)。
+		//   - PIX選択時(--attachPIX または上記自動検出)は GPUキャプチャDLLをデバイス生成より前にロードする。
+		// 環境変数トリガー(旧 ZEN_PIX_ATTACH)は廃止。アタッチは --attachPIX か PIX からの起動で行う。
 		DeviceDesc effectiveDesc{ desc };
 #if defined(USE_PIX)
 		{
-			wchar_t pixAttachValue[8]{};
-			const bool pixEnv{ ::GetEnvironmentVariableW(L"ZEN_PIX_ATTACH", pixAttachValue, 8) > 0 && pixAttachValue[0] == L'1' };
 			const bool pixAlreadyLoaded{ ::GetModuleHandleW(L"WinPixGpuCapturer.dll") != nullptr };
-			if (pixEnv || pixAlreadyLoaded)
+			if (pixAlreadyLoaded)
 			{
-				effectiveDesc.gpuProfilerBackend = GpuProfilerBackend::Pix; // PIXシグナルがあればPIX優先。
+				effectiveDesc.gpuProfilerBackend = GpuProfilerBackend::Pix; // PIXから起動 = PIX優先(自動検出)。
 			}
 
 			// 常時ロードにしないのは、キャプチャレイヤーが内部リソース起因のデバッグレイヤー警告や

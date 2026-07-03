@@ -97,6 +97,11 @@ namespace ZenEditor.Controls
                 _process = Process.Start(psi);
                 if (_process != null)
                 {
+                    // Job Object(kill-on-close)へ入れる。エディタプロセスが理由を問わず終了(通常終了・
+                    // クラッシュ・デバッガ停止・kill)すると OS が Job ハンドルを閉じ、子(ランタイム)も
+                    // 道連れに kill される。Stop() の明示 Kill は正常時のみなので、その保険。
+                    AssignToKillOnCloseJob(_process);
+
                     _process.EnableRaisingEvents = true;
                     _process.Exited += (_, _) => Dispatcher.UIThread.Post(() =>
                     {
@@ -205,6 +210,49 @@ namespace ZenEditor.Controls
             }
         }
 
+        // 全 NativeAppHost で共有する kill-on-close Job。ハンドルはエディタプロセスの寿命と一致させ
+        // (明示的に閉じない)、プロセス終了時に OS が閉じることで中の子プロセスを道連れに kill させる。
+        private static IntPtr _killOnCloseJob;
+
+        [SupportedOSPlatform("windows")]
+        private static void AssignToKillOnCloseJob(Process process)
+        {
+            try
+            {
+                if (_killOnCloseJob == IntPtr.Zero)
+                {
+                    IntPtr job = CreateJobObjectW(IntPtr.Zero, null);
+                    if (job == IntPtr.Zero)
+                    {
+                        return;
+                    }
+                    var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+                    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                    int len = Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>();
+                    IntPtr ptr = Marshal.AllocHGlobal(len);
+                    try
+                    {
+                        Marshal.StructureToPtr(info, ptr, false);
+                        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, ptr, (uint)len))
+                        {
+                            CloseHandle(job);
+                            return;
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(ptr);
+                    }
+                    _killOnCloseJob = job; // 意図的に閉じない(親終了時に OS が閉じ kill-on-close 発火)。
+                }
+                AssignProcessToJobObject(_killOnCloseJob, process.Handle);
+            }
+            catch
+            {
+                // ベストエフォート(通常終了は Stop()/Kill が主経路)。
+            }
+        }
+
         /// <summary>埋め込み対象を（再）起動する。アタッチ済みでのみ有効。</summary>
         public void Start()
         {
@@ -297,6 +345,22 @@ namespace ZenEditor.Controls
                     MoveWindow(child, 0, 0, width, height, true);
                 }
             }
+            else if (msg == WM_PARENTNOTIFY)
+            {
+                // 子(ランタイム)窓でマウスボタンが押されたら、エディタ UI スレッド側からも
+                // キーボードフォーカスを子へ移す。ランタイム側の SetFocus(self) だけだと
+                // Avalonia にフォーカスを取り戻され Alt(WM_SYSKEYDOWN)が子へ届かないことがあるため、
+                // 親(=このコンテナ, UI スレッド所有)からも再フォーカスして Alt+ドラッグを確実にする。
+                uint evt = (uint)(wParam.ToInt64() & 0xFFFF);
+                if (evt == WM_LBUTTONDOWN || evt == WM_RBUTTONDOWN || evt == WM_MBUTTONDOWN)
+                {
+                    IntPtr child = GetWindow(hWnd, GW_CHILD);
+                    if (child != IntPtr.Zero)
+                    {
+                        SetFocus(child);
+                    }
+                }
+            }
             return DefWindowProcW(hWnd, msg, wParam, lParam);
         }
 
@@ -330,6 +394,10 @@ namespace ZenEditor.Controls
 
         // ===== Win32 =====
         private const uint WM_SIZE = 0x0005;
+        private const uint WM_PARENTNOTIFY = 0x0210;
+        private const uint WM_LBUTTONDOWN = 0x0201;
+        private const uint WM_RBUTTONDOWN = 0x0204;
+        private const uint WM_MBUTTONDOWN = 0x0207;
         private const uint GW_CHILD = 5;
         private const int GWL_STYLE = -16;
         private const long WS_CHILD = 0x40000000L;
@@ -393,5 +461,58 @@ namespace ZenEditor.Controls
 
         [DllImport("kernel32.dll")]
         private static extern uint GetCurrentThreadId();
+
+        // ===== Job Object(kill-on-close)=====
+        private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+        private const int JobObjectExtendedLimitInformation = 9;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+        {
+            public long PerProcessUserTimeLimit;
+            public long PerJobUserTimeLimit;
+            public uint LimitFlags;
+            public UIntPtr MinimumWorkingSetSize;
+            public UIntPtr MaximumWorkingSetSize;
+            public uint ActiveProcessLimit;
+            public UIntPtr Affinity;
+            public uint PriorityClass;
+            public uint SchedulingClass;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct IO_COUNTERS
+        {
+            public ulong ReadOperationCount;
+            public ulong WriteOperationCount;
+            public ulong OtherOperationCount;
+            public ulong ReadTransferCount;
+            public ulong WriteTransferCount;
+            public ulong OtherTransferCount;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        {
+            public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+            public IO_COUNTERS IoInfo;
+            public UIntPtr ProcessMemoryLimit;
+            public UIntPtr JobMemoryLimit;
+            public UIntPtr PeakProcessMemoryUsed;
+            public UIntPtr PeakJobMemoryUsed;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string? lpName);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetInformationJobObject(
+            IntPtr hJob, int jobObjectInfoClass, IntPtr lpJobObjectInfo, uint cbJobObjectInfoLength);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
     }
 }

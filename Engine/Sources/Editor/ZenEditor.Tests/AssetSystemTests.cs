@@ -138,11 +138,11 @@ namespace ZenEditor.Tests
         public void Registry_Creators_ListsCreatableTypes()
         {
             var reg = new AssetTypeRegistry();
-            reg.RegisterType(new AssetTypeDescriptor { Type = typeof(WorldAsset), DisplayName = "World", Factory = new WorldFactory() });
+            reg.RegisterType(new AssetTypeDescriptor { Type = typeof(LevelAsset), DisplayName = "Level", Factory = new LevelFactory() });
             reg.RegisterType(new AssetTypeDescriptor { Type = typeof(Texture2DAsset), DisplayName = "Texture" });
 
             Assert.Single(reg.CreatableTypes);
-            Assert.Equal("World", reg.CreatableTypes.First().DisplayName);
+            Assert.Equal("Level", reg.CreatableTypes.First().DisplayName);
         }
 
         // ===== AssetImportService =====
@@ -178,7 +178,7 @@ namespace ZenEditor.Tests
         public void ImportResult_CanReturnWarnings()
         {
             AssetImportResult result = AssetImportResult.Ok(
-                new Asset[] { new WorldAsset() },
+                new Asset[] { new LevelAsset() },
                 new[] { "fallback material was assigned" });
 
             Assert.True(result.Success);
@@ -255,7 +255,7 @@ namespace ZenEditor.Tests
             protected override IReadOnlyList<string> SupportedExtensions { get; }
             public FakeImporter(string ext, int priority = 0) { SupportedExtensions = [ext]; Priority = priority; }
             public override AssetImportResult Import(AssetImportContext context) =>
-                AssetImportResult.Ok(new WorldAsset());
+                AssetImportResult.Ok(new LevelAsset());
         }
     }
 }

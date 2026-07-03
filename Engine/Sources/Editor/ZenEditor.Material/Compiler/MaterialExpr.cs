@@ -1,3 +1,4 @@
+using ZenEditor.Core.Assets;
 using ZenEditor.Material.Model;
 
 namespace ZenEditor.Material.Compiler
@@ -92,5 +93,55 @@ namespace ZenEditor.Material.Compiler
         }
 
         public MaterialExpr Operand { get; }
+    }
+
+    /// <summary>テクスチャ座標(<c>ctx.uv0</c>)。定数と同様インライン展開する。</summary>
+    public sealed class TexCoordExpr : MaterialExpr
+    {
+        public TexCoordExpr()
+        {
+            Type = MaterialValueType.Float2;
+        }
+    }
+
+    /// <summary>
+    /// bindless テクスチャサンプル(結果は常に Float4 RGBA)。テクスチャ参照は
+    /// <c>GeneratedMaterialParams</c> の <c>uint</c> フィールド(bindless SRV index)へ落ち、値(<see cref="Texture"/>)は
+    /// シェーダに焼かずデータ側へ集める。同名(<see cref="Name"/>)は 1 フィールドへ集約。
+    /// </summary>
+    public sealed class TextureSampleExpr : MaterialExpr
+    {
+        public TextureSampleExpr(string name, AssetId texture, MaterialExpr uv)
+        {
+            Name = name;
+            Texture = texture;
+            Uv = uv;
+            Type = MaterialValueType.Float4;
+        }
+
+        /// <summary>ユーザー指定のパラメータ名(コンパイラが有効識別子へ正規化)。</summary>
+        public string Name { get; }
+
+        /// <summary>参照テクスチャ(データ側で bindless index へ解決する)。</summary>
+        public AssetId Texture { get; }
+
+        /// <summary>サンプルする UV(未接続なら <see cref="TexCoordExpr"/>)。</summary>
+        public MaterialExpr Uv { get; }
+    }
+
+    /// <summary>成分抽出(<c>x.rgb</c> / <c>x.a</c> 等)。float4 → float3 は <c>float3(x)</c> では不正なのでスウィズルで出す。</summary>
+    public sealed class SwizzleExpr : MaterialExpr
+    {
+        public SwizzleExpr(MaterialExpr operand, string mask, MaterialValueType type)
+        {
+            Operand = operand;
+            Mask = mask;
+            Type = type;
+        }
+
+        public MaterialExpr Operand { get; }
+
+        /// <summary>スウィズルマスク(<c>rgb</c>/<c>r</c>/<c>a</c> 等)。</summary>
+        public string Mask { get; }
     }
 }

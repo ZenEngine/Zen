@@ -5,10 +5,6 @@ using ZenEditor.Reflection.Config;
 
 namespace ZenEditor.Core.Assets
 {
-    public enum TextureAddress
-    {
-    }
-
     /// <summary>ミップマップ生成方式(UE の TextureMipGenSettings 風)。</summary>
     public enum MipGenSettings
     {

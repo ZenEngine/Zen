@@ -24,7 +24,7 @@ namespace ZenEditor.DetailPanel.ViewModels
     /// </summary>
     public partial class DetailPanelViewModel : ObservableObject
     {
-        private readonly IPropertyEditorRegistry _editors = new PropertyEditorRegistry();
+        private readonly IPropertyEditorRegistry _editors;
         private readonly IUndoService? _undo;
         private TypeRegistry _registry;
         private List<DetailRow> _root = new();
@@ -75,7 +75,7 @@ namespace ZenEditor.DetailPanel.ViewModels
         private readonly IClipboardService? _clipboard;
 
         // エンティティ選択時に「コンポーネント別にグループ化 + Add Component」を出すための依存。
-        // scene = コンポーネント追加/削除を WorldDocument 経由(index/undo/dirty 一括)で行う入口。
+        // scene = コンポーネント追加/削除を LevelDocument 経由(index/undo/dirty 一括)で行う入口。
         // factory = 追加候補の列挙とコンポーネント実体の生成。どちらも主 detail panel でのみ注入される。
         private readonly ISceneService? _scene;
         private readonly EntityFactory? _factory;
@@ -83,8 +83,9 @@ namespace ZenEditor.DetailPanel.ViewModels
         // 現在エンティティを表示中なら非 null(コンポーネント別グループ表示)。それ以外はフラット表示(_targets)。
         private Entity? _entity;
 
-        public DetailPanelViewModel(IUndoService? undo = null, TypeRegistry? registry = null, ISelectionService? selection = null, IClipboardService? clipboard = null, ISceneService? scene = null, EntityFactory? factory = null)
+        public DetailPanelViewModel(IUndoService? undo = null, TypeRegistry? registry = null, ISelectionService? selection = null, IClipboardService? clipboard = null, ISceneService? scene = null, EntityFactory? factory = null, IPropertyEditorRegistry? editors = null)
         {
+            _editors = editors ?? new PropertyEditorRegistry();
             _undo = undo;
             _registry = registry ?? MockSchemaProvider.Build();
             _selection = selection;
@@ -272,7 +273,7 @@ namespace ZenEditor.DetailPanel.ViewModels
         /// </summary>
         private List<DetailRow> BuildComponentGroups(Entity entity)
         {
-            // Add/Remove は WorldDocument(このシーンに属するとき)経由でのみ。編集不能なら見出しに削除を出さない。
+            // Add/Remove は LevelDocument(このシーンに属するとき)経由でのみ。編集不能なら見出しに削除を出さない。
             bool editable = _scene?.ActiveDocument is { } doc && doc.Index.TryGetEntity(entity.Id, out _);
 
             var rows = new List<DetailRow>();
@@ -423,7 +424,7 @@ namespace ZenEditor.DetailPanel.ViewModels
             }
         }
 
-        /// <summary>選択中エンティティへ指定型のコンポーネントを追加する(WorldDocument 経由 = index/undo/dirty 一括)。</summary>
+        /// <summary>選択中エンティティへ指定型のコンポーネントを追加する(LevelDocument 経由 = index/undo/dirty 一括)。</summary>
         [RelayCommand]
         private void AddComponent(string typeName)
         {
@@ -441,7 +442,7 @@ namespace ZenEditor.DetailPanel.ViewModels
             RebuildAll(forceExpandKey: null);
         }
 
-        /// <summary>選択中エンティティからコンポーネントを取り除く(WorldDocument 経由)。</summary>
+        /// <summary>選択中エンティティからコンポーネントを取り除く(LevelDocument 経由)。</summary>
         [RelayCommand]
         private void RemoveComponent(ComponentInstance component)
         {

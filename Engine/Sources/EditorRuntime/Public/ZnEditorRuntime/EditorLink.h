@@ -1,11 +1,25 @@
 #pragma once
 #include <ZnEditorRuntime/EditorRuntimeApi.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace zen
 {
+	enum class EditorRuntimeMessageType : int32_t
+	{
+		Hello = 1,
+		SceneSync = 2,
+	};
+
+	struct EditorRuntimeMessage
+	{
+		int32_t type{ 0 };
+		std::vector<std::byte> payload{};
+	};
+
 	/**
 	* ランタイム⇔エディタの生 TCP リンク(クライアント側)。エディタ(C# RuntimeChannel)が listen し、
 	* ランタイム(Zen-Entry.exe)が connect する。1 接続で双方向に流す。
@@ -25,6 +39,9 @@ namespace zen
 		virtual void Stop() = 0;
 
 		[[nodiscard]] virtual bool IsConnected() const = 0;
+
+		/** 受信スレッドが積んだメッセージを main thread 側で取り出す。 */
+		[[nodiscard]] virtual bool TryDequeue(EditorRuntimeMessage& outMessage) = 0;
 	};
 
 	/** エディタリンクを生成する(合成ルート=Launcher が呼ぶ)。基底型で返し具象を隠す。 */

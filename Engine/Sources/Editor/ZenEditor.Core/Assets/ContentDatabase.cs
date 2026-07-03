@@ -461,6 +461,27 @@ namespace ZenEditor.Core.Assets
 
         // ===== FileSystemWatcher による増分更新 =====
 
+        public IEnumerable<AssetRecord> Enumerate()
+        {
+            // 索引を走査して全アセット(非フォルダ + 有効 AssetId)をスナップショットで返す。
+            // 遅延 yield のままだと列挙中に索引が差し替わり得るため、確定リストで返す(Search と同方針)。
+            var results = new List<AssetRecord>();
+            lock (_gate)
+            {
+                Index idx = _index;
+                // IdByPath が live なノードの集合(RemoveSubtree は Nodes スロットを残すため直走査は stale を拾う)。
+                foreach (int id in idx.IdByPath.Values)
+                {
+                    Node n = idx.Nodes[id];
+                    if (!n.IsFolder && n.AssetId.IsValid)
+                    {
+                        results.Add(new AssetRecord(n.Path, n.AssetId, n.TypeId));
+                    }
+                }
+            }
+            return results;
+        }
+
         public bool TryGetAsset(string virtualPath, out AssetRecord record)
         {
             // 走査時に拾った AssetId/型 ID をメモリからサーブ(ディスク再読みなし)。

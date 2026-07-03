@@ -97,6 +97,25 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public async Task Enumerate_ReturnsAssetRecords_ExcludingFoldersNonAssetsAndRemoved()
+        {
+            AssetId id = AssetId.New();
+            AssetFile.Save(Path.Combine(_root, "tex.znasset"),
+                new AssetFileHeader { AssetId = id, AssetTypeId = 3, SchemaVersion = 1 }, ReadOnlySpan<byte>.Empty);
+            ContentDatabase reg = await CreateScannedAsync();
+
+            var all = reg.Enumerate().ToList();
+            Assert.Contains(all, r => r.AssetId == id && r.Path == "/TestRoot/tex.znasset" && r.TypeId == 3u);
+            // フォルダや AssetId を持たないファイル(.txt)は含まれない。
+            Assert.DoesNotContain(all, r => r.Path is "/TestRoot" or "/TestRoot/Sub");
+            Assert.DoesNotContain(all, r => r.Path.EndsWith("a.txt", StringComparison.Ordinal));
+
+            // 外部削除後は列挙から外れる(RemoveSubtree は Nodes スロットを残すが IdByPath 経由で除外)。
+            reg.ApplyRemoved(Path.Combine(_root, "tex.znasset"));
+            Assert.DoesNotContain(reg.Enumerate().ToList(), r => r.AssetId == id);
+        }
+
+        [Fact]
         public async Task ApplyRemoved_RemovesSubtree_FromExternalDelete()
         {
             // ContentPath はバックスラッシュ(実構成と同じ)。実→仮想変換が区切り/大小を吸収すること。

@@ -5,6 +5,8 @@ using ZenEditor.Material.Model;
 namespace ZenEditor.Material
 {
     /// <summary>Material graph asset plus its latest compiler artifact.</summary>
+    // wire 型 ID を明示して C++ ランタイム(MaterialAsset::kTypeId)と一致させる。'MATL'。
+    [AssetType(0x4D41544Cu)]
     public sealed class MaterialAsset : Asset
     {
         public MaterialGraphDocument Graph { get; set; } = new();

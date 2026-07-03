@@ -9,8 +9,8 @@ namespace ZenEditor.Reflection.Entities
     /// </summary>
     public sealed class ComponentInstance
     {
-        /// <summary>世界内で安定なコンポーネント ID(採番は WorldDocument)。既定 None。参照等価の代わりに同定/同期に使う。
-        /// set は WorldDocument が採番/adoption 時に使う(編集は document 経由が原則)。</summary>
+        /// <summary>世界内で安定なコンポーネント ID(採番は LevelDocument)。既定 None。参照等価の代わりに同定/同期に使う。
+        /// set は LevelDocument が採番/adoption 時に使う(編集は document 経由が原則)。</summary>
         public ComponentId Id { get; set; }
 
         public ZnClass Type { get; }

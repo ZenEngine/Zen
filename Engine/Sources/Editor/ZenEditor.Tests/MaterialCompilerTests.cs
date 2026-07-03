@@ -212,6 +212,101 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void TextureSample_RgbToBaseColor_EmitsBindlessSampleAndSwizzle()
+        {
+            var graph = new MaterialGraph();
+            var tex = new TextureSampleNode { ParameterName = "Albedo" };
+            graph.Add(tex);
+            // RGB(Float3)出力を BaseColor へ。UV 未接続 → ctx.uv0 が既定。
+            NodePin rgb = tex.Outputs.Single(p => p.Name == "RGB");
+            graph.Connect(rgb, graph.Output.BaseColor);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.Contains("public uint Albedo;", r.Source);                       // bindless index フィールド
+            Assert.Contains("sampleBindless2D(params.Albedo, ctx.uv0)", r.Source);  // UV 未接続は ctx.uv0
+            Assert.Contains(".rgb", r.Source);                                       // Float4 → Float3 はスウィズル
+            Assert.Single(r.Textures);
+            Assert.Equal("Albedo", r.Textures[0].Name);
+            Assert.False(r.HasErrors);
+        }
+
+        [Fact]
+        public void TextureSample_TextureCoordinateInput_UsesConnectedUv()
+        {
+            var graph = new MaterialGraph();
+            var uv = new TextureCoordinateNode();
+            var tex = new TextureSampleNode { ParameterName = "Tex" };
+            graph.Add(uv);
+            graph.Add(tex);
+            graph.Connect(uv.Outputs[0], tex.Inputs.Single(p => p.Name == "UV"));
+            graph.Connect(tex.Outputs.Single(p => p.Name == "RGB"), graph.Output.BaseColor);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            // TextureCoordinate も ctx.uv0 を出すので、接続時も同じ引数になる。
+            Assert.Contains("sampleBindless2D(params.Tex, ctx.uv0)", r.Source);
+            Assert.False(r.HasErrors);
+        }
+
+        [Fact]
+        public void TextureSample_SharedAcrossOutputs_SamplesOnce()
+        {
+            // 同一 TextureSample の RGB と A を別入力へ → サンプルは 1 度だけ let 展開(出力ピン単位で共有)。
+            var graph = new MaterialGraph();
+            var tex = new TextureSampleNode { ParameterName = "Tex" };
+            graph.Add(tex);
+            graph.Connect(tex.Outputs.Single(p => p.Name == "RGB"), graph.Output.BaseColor);
+            graph.Connect(tex.Outputs.Single(p => p.Name == "A"), graph.Output.Alpha);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.Equal(1, r.Source.Split("sampleBindless2D(").Length - 1); // サンプルは 1 回
+            Assert.Single(r.Textures);                                        // バインディングも 1 個
+            Assert.Contains(".rgb", r.Source);
+            Assert.Contains(".a", r.Source);
+        }
+
+        [Fact]
+        public void TextureSample_MixedWithScalarParam_EmitsBothFieldsNoUnused()
+        {
+            var graph = new MaterialGraph();
+            var tex = new TextureSampleNode { ParameterName = "Tex" };
+            var p = new ScalarParameterNode { ParameterName = "Rough", Value = 0.3f };
+            graph.Add(tex);
+            graph.Add(p);
+            graph.Connect(tex.Outputs.Single(o => o.Name == "RGB"), graph.Output.BaseColor);
+            graph.Connect(p.Outputs[0], graph.Output.Roughness);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.Contains("public float Rough;", r.Source);
+            Assert.Contains("public uint Tex;", r.Source);
+            Assert.DoesNotContain("_unused", r.Source); // フィールドがあるので空 struct 回避は不要
+        }
+
+        [Fact]
+        public void Validate_TextureGraph_CompilesWithSlangc_NoErrors()
+        {
+            // テクスチャサンプルを含む生成 Slang が実 ZenMaterial.slang(sampleBindless2D)込みで slangc を通る。
+            var graph = new MaterialGraph();
+            var tex = new TextureSampleNode { ParameterName = "Albedo" };
+            graph.Add(tex);
+            graph.Connect(tex.Outputs.Single(o => o.Name == "RGB"), graph.Output.BaseColor);
+            graph.Connect(tex.Outputs.Single(o => o.Name == "A"), graph.Output.Alpha);
+
+            SlangCompileResult result = new SlangMaterialCompiler().Compile(graph);
+            var validator = new SlangValidator();
+            if (!validator.IsAvailable)
+            {
+                return; // slangc.exe 不在はスキップ
+            }
+
+            var diagnostics = validator.Validate(result);
+            Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        }
+
+        [Fact]
         public void Validate_ParameterGraph_CompilesWithSlangc_NoErrors()
         {
             // パラメータ付きの生成 Slang が slangc を通る(MaterialParams を渡すラッパも含め)。

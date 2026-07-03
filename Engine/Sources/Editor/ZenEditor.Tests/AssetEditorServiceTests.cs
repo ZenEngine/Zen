@@ -50,7 +50,7 @@ namespace ZenEditor.Tests
             var tex = new RecordingProvider(typeof(Texture2DAsset));
             svc.RegisterProvider(tex);
 
-            await svc.OpenAssetAsync(Req(typeof(WorldAsset))); // 別型 → フォールバック無しなので何も起きない
+            await svc.OpenAssetAsync(Req(typeof(LevelAsset))); // 別型 → フォールバック無しなので何も起きない
             Assert.Equal(0, tex.OpenCount);
         }
 
@@ -63,7 +63,7 @@ namespace ZenEditor.Tests
             svc.RegisterFallback(fallback);
             svc.RegisterProvider(tex);
 
-            await svc.OpenAssetAsync(Req(typeof(WorldAsset)));      // 型別なし → フォールバック
+            await svc.OpenAssetAsync(Req(typeof(LevelAsset)));      // 型別なし → フォールバック
             await svc.OpenAssetAsync(Req(typeof(Texture2DAsset)));  // 型別あり → そちら
 
             Assert.Equal(1, fallback.OpenCount);

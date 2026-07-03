@@ -1,11 +1,11 @@
 using System;
 using System.IO;
-using System.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
 using ZenEditor.Core.Sync;
+using ZenEditor.Reflection.Config;
 
 namespace ZenEditor.Core
 {
@@ -14,20 +14,26 @@ namespace ZenEditor.Core
     {
         public void RegisterServices(IServiceCollection services)
         {
+            // PropertyGrid で AssetId / AssetId<T> を Guid 文字列 + アセットピッカーとして扱う型アダプタ。
+            // 基盤(Reflection)は具体型を知らず、Core がここで登録する(依存は下向きのみ)。
+            ConfigReflector.RegisterAdapter(new AssetIdTypeAdapter());
+
             // アセット型・インポータの中央レジストリ(本体既定を登録。プラグインは後勝ちで上書き可)。
             services.AddSingleton<IAssetTypeRegistry>(_ =>
             {
                 var registry = new AssetTypeRegistry();
                 registry.RegisterType(new AssetTypeDescriptor
                 {
-                    Type = typeof(WorldAsset),
-                    DisplayName = "World",
-                    Factory = new WorldFactory(),
+                    Type = typeof(LevelAsset),
+                    DisplayName = "Level",
+                    Factory = new LevelFactory(),
                 });
                 registry.RegisterType(new AssetTypeDescriptor
                 {
                     Type = typeof(Texture2DAsset),
                     DisplayName = "Texture",
+                    // cook は Zen-TextureCooker.exe(C++ texcook)へ委譲(BC7 圧縮・入力 payload から W/H 直読み)。
+                    Cooker = new TextureCooker(),
                 });
                 registry.RegisterType(new AssetTypeDescriptor
                 {
@@ -90,7 +96,6 @@ namespace ZenEditor.Core
                 r.Add(sp.GetRequiredService<FavoritesContentSource>());
                 return r;
             });
-            // TODO: エンジン連携が入ったら EmptyOutlinerDataSource / 実データソースへ差し替える。
             // アウトライナーは現在シーン(ISceneService)駆動。シーンを開くと内容が反映される。
             services.AddSingleton<IOutlinerDataSource, SceneOutlinerDataSource>();
             services.AddSingleton<IUndoService, UndoService>();
@@ -100,42 +105,23 @@ namespace ZenEditor.Core
             services.AddSingleton<IAssetSessionRegistry, AssetSessionRegistry>();
             services.AddSingleton<ISceneService, SceneService>();
 
-            // シーン同期(Editor ⇄ Runtime)。実 gRPC 受信側が出るまでの既定 transport は in-process ループバック
-            // + C# 参照 replica(RuntimeSceneReplica)。外部 runtime に繋ぐときは ISceneSyncBridge を実 bridge へ
-            // 差し替えるだけ(InProcessSceneSyncChannel / RuntimeSceneReplica の登録を外す)。
-            // OpenScene→Attach の配線は App 側 SceneSyncContribution が行う。
-            services.AddSingleton<InProcessSceneSyncChannel>();
-            services.AddSingleton<ISceneSyncBridge>(CreateSceneSyncBridge);
+            // Core owns the sync model/service. ZenEditor.App replaces this with RuntimeSceneSyncBridge.
+            services.AddSingleton<ISceneSyncBridge>(_ => new NoopSceneSyncBridge());
             services.AddSingleton<SceneSyncService>(sp =>
                 new SceneSyncService(sp.GetRequiredService<ISceneSyncBridge>()));
-            services.AddSingleton<RuntimeSceneReplica>(sp =>
-                new RuntimeSceneReplica(sp.GetRequiredService<InProcessSceneSyncChannel>().RuntimeEndpoint));
         }
 
-        // 既定は in-process ループバック。環境変数 ZEN_SCENESYNC_TCP="host:port" があれば自前 TCP で
-        // 外部 Runtime(C++)へ接続する。接続失敗(Runtime 未起動等)は in-process にフォールバックして
-        // エディタ起動を止めない。
-        private static ISceneSyncBridge CreateSceneSyncBridge(IServiceProvider sp)
+        private sealed class NoopSceneSyncBridge : ISceneSyncBridge
         {
-            string? endpoint = Environment.GetEnvironmentVariable("ZEN_SCENESYNC_TCP");
-            if (!string.IsNullOrWhiteSpace(endpoint))
+            public event Action<SceneSyncMessage>? Received
             {
-                int colon = endpoint.LastIndexOf(':');
-                if (colon > 0 && int.TryParse(endpoint[(colon + 1)..], out int port))
-                {
-                    string host = endpoint[..colon];
-                    try
-                    {
-                        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                        return TcpSceneSyncBridge.ConnectAsync(host, port, cts.Token).GetAwaiter().GetResult();
-                    }
-                    catch
-                    {
-                        // Runtime 未起動/到達不可 → in-process へフォールバック。
-                    }
-                }
+                add { }
+                remove { }
             }
-            return sp.GetRequiredService<InProcessSceneSyncChannel>().EditorEndpoint;
+
+            public void Send(SceneSyncMessage message)
+            {
+            }
         }
     }
 }

@@ -5,8 +5,8 @@ using ZenEditor.Core.Assets;
 namespace ZenEditor.Core.Sync
 {
     /// <summary>
-    /// WorldDocument ⇄ Runtime replica の同期境界(Level スケール)。EntityId を越境キーにし、編集を差分コマンドで
-    /// 送り、Runtime 発の変更を <see cref="WorldDocument.ApplyRemoteChange"/> で取り込む。echo は <see cref="ChangeStamp"/>
+    /// LevelDocument ⇄ Runtime replica の同期境界(Level スケール)。EntityId を越境キーにし、編集を差分コマンドで
+    /// 送り、Runtime 発の変更を <see cref="LevelDocument.ApplyRemoteChange"/> で取り込む。echo は <see cref="ChangeStamp"/>
     /// の SessionId / Origin で抑止し、適用方向は <see cref="Mode"/> で切り替える。
     ///
     /// 注意: 実 Runtime(gRPC/C++ 受信側)は未実装。本サービスは fake ループバックでの検証用 + 配線準備。
@@ -16,7 +16,7 @@ namespace ZenEditor.Core.Sync
         private readonly ISceneSyncBridge _bridge;
         private readonly Guid _sessionId = Guid.NewGuid();
         private ulong _sequence;
-        private WorldDocument? _document;
+        private LevelDocument? _document;
         private bool _applyingRemote; // 受信適用中は送り返さない(echo 防止)
 
         public SceneSyncService(ISceneSyncBridge bridge)
@@ -32,7 +32,7 @@ namespace ZenEditor.Core.Sync
         public Guid SessionId => _sessionId;
 
         /// <summary>ドキュメントを同期対象にし、初期スナップショットを送る。</summary>
-        public void Attach(WorldDocument document)
+        public void Attach(LevelDocument document)
         {
             if (_document != null)
             {
@@ -46,7 +46,7 @@ namespace ZenEditor.Core.Sync
         private ChangeStamp NextStamp(ChangeOrigin origin) => new(_sessionId, ++_sequence, origin);
 
         // ===== スナップショット(Begin..Spawn*..End)。Spawn は親+index を持つので attach は不要 =====
-        public void SendSnapshot(WorldDocument document)
+        public void SendSnapshot(LevelDocument document)
         {
             _bridge.Send(new BeginLoadLevel(NextStamp(ChangeOrigin.Editor), document.AssetId));
             foreach (Entity root in document.Asset.Entities)
@@ -56,7 +56,7 @@ namespace ZenEditor.Core.Sync
             _bridge.Send(new EndLoadLevel(NextStamp(ChangeOrigin.Editor)));
         }
 
-        private void SendSpawnRecursive(WorldDocument document, Entity entity, EntityId parent)
+        private void SendSpawnRecursive(LevelDocument document, Entity entity, EntityId parent)
         {
             int index = document.SiblingList(parent).IndexOf(entity);
             _bridge.Send(new SpawnEntity(NextStamp(ChangeOrigin.Editor), entity.Id, parent, index, entity.Name));
@@ -82,7 +82,7 @@ namespace ZenEditor.Core.Sync
             }
         }
 
-        private SceneSyncMessage? TranslateLocal(WorldDocument document, ISceneChange change)
+        private SceneSyncMessage? TranslateLocal(LevelDocument document, ISceneChange change)
         {
             ChangeStamp stamp = NextStamp(ChangeOrigin.Editor);
             switch (change.Kind)

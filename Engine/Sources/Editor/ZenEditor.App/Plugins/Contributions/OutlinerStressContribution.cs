@@ -14,7 +14,7 @@ namespace ZenEditor.App.Plugins.Contributions
     /// その場でアクティブシーンに差し込み、<see cref="ZenEditor.SceneOutliner.ViewModels.SceneOutlinerViewModel.Populate"/>
     /// + TreeDataGrid のフラット化が固まらないかを確認する。
     ///
-    /// 注入はディスクを介さない: 合成 <see cref="WorldAsset"/> を <see cref="IAssetManager.Register{T}"/> で
+    /// 注入はディスクを介さない: 合成 <see cref="LevelAsset"/> を <see cref="IAssetManager.Register{T}"/> で
     /// キャッシュへ入れ、その id で <see cref="ISceneService.OpenSceneAsync"/> を呼ぶとキャッシュヒットで開く。
     /// </summary>
     internal sealed class OutlinerStressContribution : IModuleContribution
@@ -59,14 +59,14 @@ namespace ZenEditor.App.Plugins.Contributions
             _log.Log(LogLevel.Info, $"building {count:N0} entities…", "Stress", "Outliner");
 
             var build = Stopwatch.StartNew();
-            WorldAsset world = BuildStressScene(count);
+            LevelAsset world = BuildStressScene(count);
             build.Stop();
 
             AssetId id = AssetId.New();
             _assets.Register(id, world);
 
             var open = Stopwatch.StartNew();
-            await _scene.OpenSceneAsync((AssetId<WorldAsset>)id); // ActiveSceneChanged → outliner が Populate を Post
+            await _scene.OpenSceneAsync((AssetId<LevelAsset>)id); // ActiveSceneChanged → outliner が Populate を Post
 
             // outliner の Populate(Normal 優先)より後ろで計測を確定する(Background は Normal 完了後に走る)。
             // ここで体感する固まりが build 後の Populate + TreeDataGrid フラット化のコスト。
@@ -81,9 +81,9 @@ namespace ZenEditor.App.Plugins.Contributions
 
         // total 個ぴったりのエンティティを分岐 8 の平衡木で作る。ルート数を絞って深い木にし、
         // 既定全展開(Populate が IsExpanded=true を撒く)での最悪ケースを再現する。
-        private static WorldAsset BuildStressScene(int total)
+        private static LevelAsset BuildStressScene(int total)
         {
-            var world = new WorldAsset { Name = $"Stress ({total:N0})" };
+            var world = new LevelAsset { Name = $"Stress ({total:N0})" };
             if (total <= 0)
             {
                 return world;

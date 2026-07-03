@@ -1,5 +1,17 @@
 module ZenMaterial;
 
+// bindless サンプル用の静的サンプラ(RhiTests/Shaders/Sampling.slang と同じヒープスロット規約)。
+SamplerState gLinearWrap : register(s3);
+
+// bindless SRV index を Texture2D として解決し、LinearWrap でサンプルする。
+// 生成マテリアルの Texture Sample ノードはここへ落ちる(index は params の uint フィールド由来)。
+public float4 sampleBindless2D(uint index, float2 uv)
+{
+    DescriptorHandle<Texture2D<float4>> handle = (DescriptorHandle<Texture2D<float4>>)index;
+    Texture2D<float4> texture = handle;
+    return texture.Sample(gLinearWrap, uv);
+}
+
 public struct VertexContext
 {
     public float3 positionOS;

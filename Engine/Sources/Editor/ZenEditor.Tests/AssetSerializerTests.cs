@@ -91,11 +91,12 @@ namespace ZenEditor.Tests
             };
             File.WriteAllBytes(_path, serializer.Write(asset, AssetId.New(), editorMetadata: null));
 
-            // Thumbnail セクションが焼かれ、遅延読み + unpack できる(4x4 は縮小なし)。
+            // Thumbnail セクションが焼かれ、遅延読みできる。中身は JPEG(4x4 は縮小なし)。
             Assert.True(AssetFile.TryReadHeader(_path, out AssetFileHeader header));
             Assert.True(header.ThumbnailLength > 0);
             byte[] blob = AssetFile.ReadThumbnail(_path, header);
-            Assert.True(ZenEditor.Image.Thumbnail.TryUnpack(blob, out int w, out int h, out _));
+            Assert.True(blob.Length > 2 && blob[0] == 0xFF && blob[1] == 0xD8); // JPEG SOI
+            Assert.True(JpegDimensions.TryGet(blob, out int w, out int h));
             Assert.Equal(4, w);
             Assert.Equal(4, h);
         }

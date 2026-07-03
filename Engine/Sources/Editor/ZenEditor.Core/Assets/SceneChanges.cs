@@ -18,13 +18,13 @@ namespace ZenEditor.Core.Assets
         public SceneChangeKind Kind => SceneChangeKind.ComponentChanged;
         public EntityId Entity => _owner;
 
-        public void Apply(WorldDocument doc)
+        public void Apply(LevelDocument doc)
         {
             doc.GetEntity(_owner).AddComponent(_component);
             doc.Index.AddComponent(_owner, _component);
         }
 
-        public void Invert(WorldDocument doc)
+        public void Invert(LevelDocument doc)
         {
             doc.GetEntity(_owner).RemoveComponent(_component);
             doc.Index.RemoveComponent(_component.Id);
@@ -49,7 +49,7 @@ namespace ZenEditor.Core.Assets
         public SceneChangeKind Kind => SceneChangeKind.ComponentChanged;
         public EntityId Entity => _owner;
 
-        public void Apply(WorldDocument doc)
+        public void Apply(LevelDocument doc)
         {
             Entity entity = doc.GetEntity(_owner);
             if (!_captured)
@@ -61,7 +61,7 @@ namespace ZenEditor.Core.Assets
             doc.Index.RemoveComponent(_component.Id);
         }
 
-        public void Invert(WorldDocument doc)
+        public void Invert(LevelDocument doc)
         {
             Entity entity = doc.GetEntity(_owner);
             int at = System.Math.Clamp(_index, 0, entity.Components.Count);
@@ -72,7 +72,7 @@ namespace ZenEditor.Core.Assets
 
     /// <summary>
     /// 事前構築したエンティティ(id・コンポーネント込み)を parent(None=ルート)の index 位置へ挿入する。
-    /// id 採番は呼び出し側(WorldDocument.Allocate*)。redo でも同一参照を使い回すので id/参照は安定。
+    /// id 採番は呼び出し側(LevelDocument.Allocate*)。redo でも同一参照を使い回すので id/参照は安定。
     /// </summary>
     public sealed class CreateEntity : ISceneChange
     {
@@ -97,9 +97,9 @@ namespace ZenEditor.Core.Assets
         public SceneChangeKind Kind => SceneChangeKind.Created;
         public EntityId Entity => _entity.Id;
 
-        public void Apply(WorldDocument doc) => doc.LinkEntity(_entity, _parent, _index);
+        public void Apply(LevelDocument doc) => doc.LinkEntity(_entity, _parent, _index);
 
-        public void Invert(WorldDocument doc) => doc.UnlinkEntity(_entity);
+        public void Invert(LevelDocument doc) => doc.UnlinkEntity(_entity);
     }
 
     /// <summary>エンティティ(と子孫)を削除する。逆変換用に削除前の位置と実体を捕捉する。</summary>
@@ -117,7 +117,7 @@ namespace ZenEditor.Core.Assets
         public SceneChangeKind Kind => SceneChangeKind.Deleted;
         public EntityId Entity => _id;
 
-        public void Apply(WorldDocument doc)
+        public void Apply(LevelDocument doc)
         {
             Entity entity = doc.GetEntity(_id);
             if (!_captured)
@@ -130,7 +130,7 @@ namespace ZenEditor.Core.Assets
             doc.UnlinkEntity(entity);
         }
 
-        public void Invert(WorldDocument doc) => doc.LinkEntity(_entity!, _parent, _index);
+        public void Invert(LevelDocument doc) => doc.LinkEntity(_entity!, _parent, _index);
     }
 
     /// <summary>エンティティ名を変更する。</summary>
@@ -151,7 +151,7 @@ namespace ZenEditor.Core.Assets
         public SceneChangeKind Kind => SceneChangeKind.Renamed;
         public EntityId Entity => _id;
 
-        public void Apply(WorldDocument doc)
+        public void Apply(LevelDocument doc)
         {
             Entity entity = doc.GetEntity(_id);
             if (!_captured)
@@ -163,7 +163,7 @@ namespace ZenEditor.Core.Assets
             entity.Revision++;
         }
 
-        public void Invert(WorldDocument doc)
+        public void Invert(LevelDocument doc)
         {
             Entity entity = doc.GetEntity(_id);
             entity.Name = _oldName;
@@ -192,7 +192,7 @@ namespace ZenEditor.Core.Assets
         public SceneChangeKind Kind => SceneChangeKind.Reparented;
         public EntityId Entity => _id;
 
-        public void Apply(WorldDocument doc)
+        public void Apply(LevelDocument doc)
         {
             if (!_captured)
             {
@@ -205,7 +205,7 @@ namespace ZenEditor.Core.Assets
             entity.Revision++;
         }
 
-        public void Invert(WorldDocument doc)
+        public void Invert(LevelDocument doc)
         {
             Entity entity = doc.GetEntity(_id);
             doc.MoveEntity(entity, _oldParent, _oldIndex);

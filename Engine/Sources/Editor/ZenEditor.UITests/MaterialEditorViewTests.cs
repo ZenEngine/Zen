@@ -49,6 +49,35 @@ namespace ZenEditor.UITests
         }
 
         [AvaloniaFact]
+        public void MaterialEditorView_SlangPreview_BoundToCompiledSlang()
+        {
+            // 生成 Slang プレビュー(AvaloniaEdit)が VM の CompiledSlang と添付プロパティ経由でバインドされている
+            // ことを検証する(code-behind 同期でなく MVVM 経路)。
+            var graph = new MaterialGraph();
+            var c = new ConstantNode { Value = 0.5f };
+            graph.Add(c);
+            graph.Connect(c.Outputs[0], graph.Output.BaseColor);
+            var vm = new MaterialGraphViewModel(graph, validator: null); // ctor でコンパイル → CompiledSlang 設定
+
+            var window = new Window
+            {
+                Width = 800,
+                Height = 600,
+                Content = new MaterialEditorView { DataContext = vm },
+            };
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            AvaloniaEdit.TextEditor preview = window.GetVisualDescendants()
+                .OfType<AvaloniaEdit.TextEditor>().Single();
+
+            Assert.False(string.IsNullOrEmpty(vm.CompiledSlang));
+            Assert.Equal(vm.CompiledSlang, preview.Text); // バインドで流れている
+            Assert.Contains("GeneratedMaterial", preview.Text);
+            window.Close();
+        }
+
+        [AvaloniaFact]
         public void MaterialEditorView_RealizesNodeContainers()
         {
             // 「ノードグラフが全く表示されない」回帰の検出。

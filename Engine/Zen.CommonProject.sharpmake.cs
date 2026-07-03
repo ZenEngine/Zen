@@ -122,6 +122,16 @@ namespace Zen
             conf.Defines.Add("PLATFORM_HEADER_NAME=Windows");
             conf.Defines.Add("ZEN_SIMD_SSE=1");
             conf.Defines.Add("ZEN_SIMD_SSE42=1");
+
+            // PIX(USE_PIX + WinPixEventRuntime.lib)を全 win64 モジュールへ一元供給する。
+            // PIX の CPU マーカー(PIXBeginEvent 等)は include した各モジュールで実体化されるため、その
+            // import lib を各モジュールが直接リンクする必要がある(Export lib は DLL 境界を越えて推移伝播しない
+            // ので、Core→Pix 公開だけでは中間 DLL に届かない)。PixProject 自身は自己依存になるため除外。
+            // 非Retail のみ USE_PIX/lib を出すのは PixProject 側の分岐に従う。
+            if (!(this is PixProject))
+            {
+                conf.AddPublicDependency<PixProject>(target);
+            }
         }
 
         [ConfigurePriority(ConfigurePriorities.Platform)]
@@ -209,6 +219,11 @@ namespace Zen
         }
 
         #region Optimizations
+
+        // ▼▼ CPU プロファイラのバックエンド切替(Debug)。ここを書き換えて GenerateProjectFiles.bat を再実行する。▼▼
+        //   false = Tracy(既定・クロスプラットフォーム) / true = PIX(Windows。CPU+GPU を PIX Timing Capture で見る)
+        private static readonly bool UseProfilerPix = true;
+
         [ConfigurePriority(ConfigurePriorities.Optimization)]
         [Configure(Optimization.Debug)]
         public virtual void ConfigureDebug(Configuration conf, CommonTarget target)
@@ -217,15 +232,25 @@ namespace Zen
             //conf.Options.Add(Options.Vc.General.DebugInformation.ProgramDatabase);
             conf.Defines.Add("ZEN_BUILD_DEBUG=1");
 
-            // CPUプロファイリング(Tracy)をDebugで有効化する([[cpu-profiling]])。
-            // 計装マクロ ZEN_PROFILE_* / Tracyのゾーンマクロが有効になり、Tracyクライアント実体も
-            // この定義で有効化される(Tracyプロジェクトも CommonProject なのでこの定義を受ける)。
-            // include パスを全Debugプロジェクトへ通し、どのTUからでも <tracy/Tracy.hpp> を引けるようにする。
-            // クライアント.libのリンクは Entry(exe)が Debug限定で Tracy へ依存して行う。
+            // CPUプロファイリングをDebugで有効化する([[cpu-profiling]])。計装マクロ ZEN_PROFILE_* が有効になる。
+            // バックエンドは下の UseProfilerPix 定数で切替(生成時に決定):
+            //   - false(既定)= Tracy: クロスプラットフォーム。<tracy/Tracy.hpp> を全Debug TU へ通す。クライアント.libは Entry がリンク。
+            //   - true         = PIX  : Windows のみ。CPU 区間を PIXBeginEvent で出し、PIX Timing Capture に CPU+GPU が揃う。
+            //                           USE_PIX / WinPixEventRuntime は Core→Pix 公開で Windows 非Retail に供給済み。
+            //                           GPU も PIX で見るには --attachPIX(GPUキャプチャ)/ timing.capture(タイミングキャプチャ)を使う。
+            // 切替: この定数を書き換えて GenerateProjectFiles.bat を再実行する。
             conf.Defines.Add("ZEN_PROFILE_ENABLED=1");
-            conf.Defines.Add("ZEN_PROFILE_BACKEND_TRACY");
-            conf.Defines.Add("TRACY_ENABLE");
-            conf.IncludePaths.Add(Path.Combine(Globals.RootDirectory, @"Thirdparty\tracy\public"));
+
+            if (UseProfilerPix)
+            {
+                conf.Defines.Add("ZEN_PROFILE_BACKEND_PIX");
+            }
+            else
+            {
+                conf.Defines.Add("ZEN_PROFILE_BACKEND_TRACY");
+                conf.Defines.Add("TRACY_ENABLE");
+                conf.IncludePaths.Add(Path.Combine(Globals.RootDirectory, @"Thirdparty\tracy\public"));
+            }
         }
 
         [ConfigurePriority(ConfigurePriorities.Optimization)]
