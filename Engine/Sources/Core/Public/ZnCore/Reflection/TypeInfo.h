@@ -2,6 +2,7 @@
 #include <ZnCore/CoreApi.h>
 #include <ZnCore/Strings/String.h>
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Containers/Array.h> // TArray フィールドを Vector として reflect する(std::vector と両対応)
 #include <ZnCore/Misc/EnumBitFlags.h>
 #include <cstddef>
 #include <cstdint>
@@ -104,34 +105,39 @@ namespace zen
 	};
 	ZEN_IMPLEMENT_FLAG_OPERATORS(ReflectedFieldFlags)
 
+	/**
+	* 値型の記述。**フィールド自身にも動的配列の要素にも同じ形を使う**(エディタ側スキーマの ZnTypeRef と同形)。
+	* Struct/Enum のとき structType(Enum のときは指す TypeInfo が IsEnum())、
+	* ResourceRef のとき resourceTypeId(参照先 Resource の kTypeId)が有効。
+	*/
+	struct ReflectedTypeDesc final
+	{
+		ReflectedKind kind{ ReflectedKind::None };
+		const TypeInfo* structType{ nullptr };
+		uint32_t resourceTypeId{ 0 };
+	};
+
 	struct ReflectedField final
 	{
 		const char8_t* name{ nullptr };
 		uint32_t fieldId{ 0 };
 		uint32_t offset{ 0 };
-		ReflectedKind kind{ ReflectedKind::None };
 		ReflectedFieldFlags flags{ ReflectedFieldFlags::None };
 
-		[[nodiscard]] bool IsTransient() const noexcept
-		{
-			return EnumContainsFlags(flags, ReflectedFieldFlags::Transient);
-		}
+		/** フィールド自身の型。kind == Vector のときは element が要素型を記述する。 */
+		ReflectedTypeDesc type{};
 
-		/** kind == Struct または Enum のときの型情報(Enum のときは指す TypeInfo が IsEnum())。 */
-		const TypeInfo* structType{ nullptr };
-
-		/** kind == ResourceRef のときの参照先アセットの wire 型 ID(= 対象 Resource の kTypeId)。 */
-		uint32_t resourceTypeId{ 0 };
-
-		// kind == Vector のときの要素情報と、void*越しにvectorを操作するための関数。
-		ReflectedKind elementKind{ ReflectedKind::None };
-		const TypeInfo* elementStructType{ nullptr };
+		// type.kind == Vector のときの要素型と、void* 越しに配列を操作するための関数(std::vector/TArray 両対応)。
+		ReflectedTypeDesc element{};
 		uint32_t elementSize{ 0 };
 		void* (*vectorDataFn)(void* vector){ nullptr };
 		size_t (*vectorSizeFn)(const void* vector){ nullptr };
 		void (*vectorResizeFn)(void* vector, size_t newSize){ nullptr };
 
-		// kind == Vector で要素が Enum のときも elementStructType に enum の TypeInfo を入れる。
+		[[nodiscard]] bool IsTransient() const noexcept
+		{
+			return EnumContainsFlags(flags, ReflectedFieldFlags::Transient);
+		}
 	};
 
 	/** リフレクトされた enum の1エントリ。value は基底整数へ正規化(int64)。 */
@@ -191,8 +197,12 @@ namespace zen
 		[[nodiscard]] ReflectedKind GetUnderlyingKind() const noexcept { return _underlyingKind; }
 		[[nodiscard]] const std::vector<ReflectedEnumValue>& GetEnumValues() const noexcept { return _enumValues; }
 
-		/** thisがtypeそのもの、またはその派生型ならtrue。 */
-		[[nodiscard]] bool IsA(const TypeInfo& type) const noexcept
+		/**
+		* this が type そのもの、またはその派生型なら true(UE の UClass::IsChildOf と同形)。
+		* 注意: 名前に反して**自身を含む**(反射的: `A.IsChildOf(A)==true`)。クラス→クラスの判定。
+		* インスタンス→クラスの判定は ZEN_REFLECT_BODY が生やす `obj->IsA<T>()` / `Cast<T>` を使う。
+		*/
+		[[nodiscard]] bool IsChildOf(const TypeInfo& type) const noexcept
 		{
 			for (const TypeInfo* current{ this }; current; current = current->_superType)
 			{
@@ -368,6 +378,16 @@ namespace zen
 		template<typename T, typename A>
 		struct TIsStdVector<std::vector<T, A>> : std::true_type {};
 
+		// TArray(ZnCore/Containers/Array.h)も Vector として reflect する(std::vector と並立中のため両対応)。
+		template<typename T>
+		struct TIsTArray : std::false_type {};
+		template<typename T, typename A>
+		struct TIsTArray<TArray<T, A>> : std::true_type {};
+
+		/** reflection が Vector(動的配列)として扱うコンテナか。 */
+		template<typename T>
+		inline constexpr bool kIsReflectedArray{ TIsStdVector<T>::value || TIsTArray<T>::value };
+
 		template<typename T>
 		[[nodiscard]] constexpr ReflectedKind GetPrimitiveKind() noexcept
 		{
@@ -388,6 +408,45 @@ namespace zen
 			else if constexpr (std::is_same_v<Decayed, float>) { return ReflectedKind::Float; }
 			else if constexpr (std::is_same_v<Decayed, double>) { return ReflectedKind::Double; }
 			else { return ReflectedKind::None; }
+		}
+
+		/**
+		* 値型 T を ReflectedTypeDesc へ分類する**単一の推論関数**。フィールド自身と動的配列の要素の両方が
+		* これを使う(分類チェーンの重複を持たない)。動的配列そのものは対象外(呼び出し側が Vector として扱う)。
+		*/
+		template<typename T>
+		[[nodiscard]] ReflectedTypeDesc DescribeReflectedType()
+		{
+			using Decayed = std::remove_cv_t<T>;
+			static_assert(!kIsReflectedArray<Decayed>, "動的配列の入れ子は未対応");
+			if constexpr (std::is_enum_v<Decayed>)
+			{
+				// enum は下位整数より先に判定(GetPrimitiveKind は enum を underlying に潰すため)。
+				return ReflectedTypeDesc{ .kind = ReflectedKind::Enum, .structType = &GetEnumTypeInfo<Decayed>() };
+			}
+			else if constexpr (GetPrimitiveKind<Decayed>() != ReflectedKind::None)
+			{
+				return ReflectedTypeDesc{ .kind = GetPrimitiveKind<Decayed>() };
+			}
+			else if constexpr (std::is_same_v<Decayed, String>)
+			{
+				return ReflectedTypeDesc{ .kind = ReflectedKind::String };
+			}
+			else if constexpr (ReflectedStruct<Decayed>)
+			{
+				return ReflectedTypeDesc{ .kind = ReflectedKind::Struct, .structType = &Decayed::StaticTypeInfo() };
+			}
+			else if constexpr (requires { Decayed::kResourceTypeId; })
+			{
+				// TResourcePtr<T> 等のアセット参照ハンドル(静的 kResourceTypeId を持つ型)をダックタイプで検出する。
+				// ZnCore は TResourcePtr を直接知らずに「T 型アセットへの参照」と分類できる(レイヤリング維持)。
+				return ReflectedTypeDesc{ .kind = ReflectedKind::ResourceRef, .resourceTypeId = Decayed::kResourceTypeId };
+			}
+			else
+			{
+				// メンバ StaticTypeInfo を持たない型は外部リフレクションで解決(無ければリンクエラー)。
+				return ReflectedTypeDesc{ .kind = ReflectedKind::Struct, .structType = &GetExternalTypeInfo<Decayed>() };
+			}
 		}
 
 		/** 関数の引数・戻り値の型(参照・cv除去後)をReflectedParameterへ変換する。 */
@@ -539,74 +598,32 @@ namespace zen
 			field.flags = flags;
 
 			using Decayed = std::remove_cv_t<T>;
-			if constexpr (std::is_enum_v<Decayed>)
+			if constexpr (reflection_detail::kIsReflectedArray<Decayed>)
 			{
-				// enum は下位整数より先に判定(GetPrimitiveKind は enum を underlying に潰すため)。
-				field.kind = ReflectedKind::Enum;
-				field.structType = &GetEnumTypeInfo<Decayed>();
-			}
-			else if constexpr (reflection_detail::GetPrimitiveKind<Decayed>() != ReflectedKind::None)
-			{
-				field.kind = reflection_detail::GetPrimitiveKind<Decayed>();
-			}
-			else if constexpr (std::is_same_v<Decayed, String>)
-			{
-				field.kind = ReflectedKind::String;
-			}
-			else if constexpr (reflection_detail::TIsStdVector<Decayed>::value)
-			{
+				// 動的配列(std::vector/TArray)は Vector。要素型は単一の推論関数で分類する
+				// (Struct/Enum/primitive/String に加え ResourceRef=TResourcePtr<T> 要素も表現できる)。
 				using Element = typename Decayed::value_type;
-				static_assert(!std::is_same_v<Element, bool>, "std::vector<bool>はリフレクション非対応");
-				static_assert(!reflection_detail::TIsStdVector<Element>::value, "vectorの入れ子は未対応");
+				static_assert(!std::is_same_v<Element, bool>, "bool 要素の動的配列はリフレクション非対応");
 
-				field.kind = ReflectedKind::Vector;
+				field.type.kind = ReflectedKind::Vector;
+				field.element = reflection_detail::DescribeReflectedType<Element>();
 				field.elementSize = sizeof(Element);
-				field.vectorDataFn = [](void* vector) -> void* { return static_cast<Decayed*>(vector)->data(); };
-				field.vectorSizeFn = [](const void* vector) -> size_t { return static_cast<const Decayed*>(vector)->size(); };
-				field.vectorResizeFn = [](void* vector, size_t newSize) { static_cast<Decayed*>(vector)->resize(newSize); };
-
-				if constexpr (std::is_enum_v<Element>)
+				if constexpr (reflection_detail::TIsStdVector<Decayed>::value)
 				{
-					field.elementKind = ReflectedKind::Enum;
-					field.elementStructType = &GetEnumTypeInfo<Element>();
-				}
-				else if constexpr (reflection_detail::GetPrimitiveKind<Element>() != ReflectedKind::None)
-				{
-					field.elementKind = reflection_detail::GetPrimitiveKind<Element>();
-				}
-				else if constexpr (std::is_same_v<Element, String>)
-				{
-					field.elementKind = ReflectedKind::String;
-				}
-				else if constexpr (ReflectedStruct<Element>)
-				{
-					field.elementKind = ReflectedKind::Struct;
-					field.elementStructType = &Element::StaticTypeInfo();
+					field.vectorDataFn = [](void* vector) -> void* { return static_cast<Decayed*>(vector)->data(); };
+					field.vectorSizeFn = [](const void* vector) -> size_t { return static_cast<const Decayed*>(vector)->size(); };
+					field.vectorResizeFn = [](void* vector, size_t newSize) { static_cast<Decayed*>(vector)->resize(newSize); };
 				}
 				else
 				{
-					// メンバ StaticTypeInfo を持たない型は外部リフレクションで解決(無ければリンクエラー)。
-					field.elementKind = ReflectedKind::Struct;
-					field.elementStructType = &GetExternalTypeInfo<Element>();
+					field.vectorDataFn = [](void* vector) -> void* { return static_cast<Decayed*>(vector)->GetData(); };
+					field.vectorSizeFn = [](const void* vector) -> size_t { return static_cast<const Decayed*>(vector)->Num(); };
+					field.vectorResizeFn = [](void* vector, size_t newSize) { static_cast<Decayed*>(vector)->Resize(newSize); };
 				}
-			}
-			else if constexpr (ReflectedStruct<Decayed>)
-			{
-				field.kind = ReflectedKind::Struct;
-				field.structType = &Decayed::StaticTypeInfo();
-			}
-			else if constexpr (requires { Decayed::kResourceTypeId; })
-			{
-				// TResourcePtr<T> 等のアセット参照ハンドル(静的 kResourceTypeId を持つ型)をダックタイプで検出する。
-				// ZnCore は TResourcePtr を直接知らずに「T 型アセットへの参照」と分類できる(レイヤリング維持)。
-				field.kind = ReflectedKind::ResourceRef;
-				field.resourceTypeId = Decayed::kResourceTypeId;
 			}
 			else
 			{
-				// メンバ StaticTypeInfo を持たない型は外部リフレクションで解決(無ければリンクエラー)。
-				field.kind = ReflectedKind::Struct;
-				field.structType = &GetExternalTypeInfo<Decayed>();
+				field.type = reflection_detail::DescribeReflectedType<Decayed>();
 			}
 
 			_info.AddField(std::move(field));
@@ -633,11 +650,24 @@ namespace zen
 #define ZNFUNCTION(...)
 
 /**
-* クラス/構造体の中に書く。StaticTypeInfo()を宣言する。
-* UE GENERATED_BODY() と同様に public: を出す(名前空間直下のレジストラや非メンバの Host が
-* &Type::StaticTypeInfo を参照できるようにするため)。以降のメンバは public 既定になる。
+* クラス/構造体の中に書く(UE GENERATED_BODY() 相当)。宣言するもの:
+*   - `StaticTypeInfo()`  : 静的な型情報(定義は cpp の ZEN_BEGIN_REFLECT)。
+*   - `GetTypeInfo()`     : **動的型**(UE の GetClass() 相当)。virtual で、派生の BODY 展開が自動 override
+*                            するため基底ポインタ経由でも実型が返る。BODY を持つ型は多相になる点に注意
+*                            (**BODY は多相 class 用**。POD 値型は external reflection = GetExternalTypeInfo を使う)。
+*   - `IsA<T>()`          : インスタンス→クラス判定(UE の UObject::IsA 相当)= GetTypeInfo().IsChildOf(T)。
+* 安全ダウンキャストは `ZnCore/Reflection/Cast.h` の `Cast<T>(obj)`。
+* **DLL 公開クラスは UE と同様にクラス宣言へ API を付ける**(例: `class ZNENGINE_API TransformComponent`)。
+* Cast<T>/GetTypeInfo は利用側モジュールへインライン展開され StaticTypeInfo を直接参照するため、
+* export が無いと DLL 境界でリンクエラーになる(GENERATED_BODY と同じく本マクロは API を受け取らない)。
+* public: を出す(名前空間直下のレジストラや非メンバの Host が &Type::StaticTypeInfo を参照できるように
+* するため)。以降のメンバは public 既定になる。
 */
-#define ZEN_REFLECT_BODY() public: static const ::zen::TypeInfo& StaticTypeInfo()
+#define ZEN_REFLECT_BODY() \
+	public: \
+	[[nodiscard]] virtual const ::zen::TypeInfo& GetTypeInfo() const { return StaticTypeInfo(); } \
+	template<typename TOther> [[nodiscard]] bool IsA() const { return GetTypeInfo().IsChildOf(TOther::StaticTypeInfo()); } \
+	static const ::zen::TypeInfo& StaticTypeInfo()
 
 /** 識別子を文字列化し、UTF-8(char8_t)として扱う。リフレクション名はASCII識別子なのでreinterpretで安全。 */
 #define ZEN_REFLECT_U8(x) reinterpret_cast<const char8_t*>(#x)
