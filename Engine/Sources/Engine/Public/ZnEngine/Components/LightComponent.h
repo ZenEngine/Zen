@@ -1,5 +1,5 @@
 #pragma once
-#include <ZnEngine/Entity/SpatialComponent.h>
+#include <ZnEngine/Entity/EntityComponent.h>
 #include <ZnCore/Math/Color.h>
 
 namespace zen
@@ -11,14 +11,12 @@ namespace zen
 		Point = 1,
 	};
 
-	// ライトの基底。transform(向き=回転)は SpatialComponent から継承する。
 	// 具象は DirectionalLightComponent / PointLightComponent。
 	ZNCLASS()
-	class LightComponent : public SpatialComponent
+	class ZNENGINE_API LightComponent : public EntityComponent
 	{
-		ZEN_REFLECT_BODY();
+		ZEN_REFLECT_BODY()
 	public:
-		[[nodiscard]] LightComponent* AsLight() noexcept override { return this; }
 
 		// 種別(派生が上書き)。既定は Directional。
 		[[nodiscard]] virtual LightKind GetLightKind() const noexcept { return LightKind::Directional; }
@@ -30,6 +28,8 @@ namespace zen
 		[[nodiscard]] float GetIntensity() const noexcept { return _intensity; }
 
 	protected:
+		ComponentID _transformComponentId{};
+
 		ZNPROPERTY()
 		LinearColor _color{ 1.0f, 1.0f, 1.0f, 1.0f };
 

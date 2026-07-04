@@ -37,14 +37,14 @@ namespace zen
 
 		void WriteFieldPayload(BinaryWriter& writer, const void* fieldAddress, const ReflectedField& field)
 		{
-			switch (field.kind)
+			switch (field.type.kind)
 			{
 			case ReflectedKind::String:
 				WriteString(writer, *static_cast<const String*>(fieldAddress));
 				break;
 
 			case ReflectedKind::Struct:
-				WriteStructBlock(writer, fieldAddress, *field.structType);
+				WriteStructBlock(writer, fieldAddress, *field.type.structType);
 				break;
 
 			case ReflectedKind::Vector:
@@ -54,20 +54,31 @@ namespace zen
 
 				// vectorDataFnは非constだが、書き込み時は読み取りにしか使わない。
 				void* elements{ field.vectorDataFn(const_cast<void*>(fieldAddress)) };
-				if (field.elementKind == ReflectedKind::Struct)
+				if (field.element.kind == ReflectedKind::Struct)
 				{
 					for (uint32_t i{ 0 }; i < count; ++i)
 					{
-						WriteStructBlock(writer, static_cast<const std::byte*>(elements) + static_cast<size_t>(i) * field.elementSize, *field.elementStructType);
+						WriteStructBlock(writer, static_cast<const std::byte*>(elements) + static_cast<size_t>(i) * field.elementSize, *field.element.structType);
 					}
 				}
-				else if (field.elementKind == ReflectedKind::String)
+				else if (field.element.kind == ReflectedKind::String)
 				{
 					const String* strings{ static_cast<const String*>(elements) };
 					for (uint32_t i{ 0 }; i < count; ++i)
 					{
 						WriteU32(writer, static_cast<uint32_t>(strings[i].size()));
 						WriteString(writer, strings[i]);
+					}
+				}
+				else if (field.element.kind == ReflectedKind::ResourceRef)
+				{
+					// TResourcePtr は {Guid _id(先頭) + 実行時ポインタ}。直列化するのは identity(Guid=16B)だけ。
+					// 生バイト一括(elementSize)だと _ptr まで書いてしまうため、要素ごとに先頭 16B を書く。
+					for (uint32_t i{ 0 }; i < count; ++i)
+					{
+						writer.SerializeBytes(
+							static_cast<const std::byte*>(elements) + static_cast<size_t>(i) * field.elementSize,
+							GetReflectedKindSize(ReflectedKind::ResourceRef));
 					}
 				}
 				else
@@ -79,7 +90,7 @@ namespace zen
 
 			default:
 				// プリミティブ。
-				writer.SerializeBytes(fieldAddress, GetReflectedKindSize(field.kind));
+				writer.SerializeBytes(fieldAddress, GetReflectedKindSize(field.type.kind));
 				break;
 			}
 		}
@@ -111,10 +122,10 @@ namespace zen
 			{
 				const ReflectedField& field{ *fieldPtr };
 				WriteU32(writer, field.fieldId);
-				WriteU8(writer, static_cast<uint8_t>(field.kind));
-				if (field.kind == ReflectedKind::Vector)
+				WriteU8(writer, static_cast<uint8_t>(field.type.kind));
+				if (field.type.kind == ReflectedKind::Vector)
 				{
-					WriteU8(writer, static_cast<uint8_t>(field.elementKind));
+					WriteU8(writer, static_cast<uint8_t>(field.element.kind));
 				}
 
 				// ペイロードサイズは書いた後に確定するので、後からPatchする。
@@ -167,13 +178,13 @@ namespace zen
 		/** フィールドの中身を読む。型が照合済みであることが前提。 */
 		[[nodiscard]] bool ReadFieldPayload(BinaryReader& reader, void* fieldAddress, const ReflectedField& field, uint32_t payloadSize)
 		{
-			switch (field.kind)
+			switch (field.type.kind)
 			{
 			case ReflectedKind::String:
 				return ReadString(reader, *static_cast<String*>(fieldAddress), payloadSize);
 
 			case ReflectedKind::Struct:
-				return ReadStructBlock(reader, fieldAddress, *field.structType);
+				return ReadStructBlock(reader, fieldAddress, *field.type.structType);
 
 			case ReflectedKind::Vector:
 			{
@@ -187,17 +198,17 @@ namespace zen
 				field.vectorResizeFn(fieldAddress, count);
 				void* elements{ field.vectorDataFn(fieldAddress) };
 
-				if (field.elementKind == ReflectedKind::Struct)
+				if (field.element.kind == ReflectedKind::Struct)
 				{
 					for (uint32_t i{ 0 }; i < count; ++i)
 					{
-						if (!ReadStructBlock(reader, static_cast<std::byte*>(elements) + static_cast<size_t>(i) * field.elementSize, *field.elementStructType))
+						if (!ReadStructBlock(reader, static_cast<std::byte*>(elements) + static_cast<size_t>(i) * field.elementSize, *field.element.structType))
 						{
 							return false;
 						}
 					}
 				}
-				else if (field.elementKind == ReflectedKind::String)
+				else if (field.element.kind == ReflectedKind::String)
 				{
 					String* strings{ static_cast<String*>(elements) };
 					for (uint32_t i{ 0 }; i < count; ++i)
@@ -209,6 +220,17 @@ namespace zen
 						}
 					}
 				}
+				else if (field.element.kind == ReflectedKind::ResourceRef)
+				{
+					// 要素ごとに Guid(16B)だけを読む。Resize 直後の要素は既定構築済み=解決ポインタは null のまま
+					// (identity のみ復元し、実体は PostLoad/遅延解決に委ねる。書き込み側と対)。
+					for (uint32_t i{ 0 }; i < count; ++i)
+					{
+						reader.SerializeBytes(
+							static_cast<std::byte*>(elements) + static_cast<size_t>(i) * field.elementSize,
+							GetReflectedKindSize(ReflectedKind::ResourceRef));
+					}
+				}
 				else
 				{
 					reader.SerializeBytes(elements, static_cast<size_t>(count) * field.elementSize);
@@ -218,7 +240,7 @@ namespace zen
 
 			default:
 				// プリミティブ。サイズが想定と違うなら型が変わっている = スキップ対象なのでここには来ない。
-				reader.SerializeBytes(fieldAddress, GetReflectedKindSize(field.kind));
+				reader.SerializeBytes(fieldAddress, GetReflectedKindSize(field.type.kind));
 				return !reader.HasError();
 			}
 		}
@@ -251,8 +273,8 @@ namespace zen
 				// 未知のフィールド、型が変わったフィールド、Transient化されたフィールドはスキップ(スキーマ進化)。
 				const bool matches{ field != nullptr
 					&& !field->IsTransient()
-					&& field->kind == kind
-					&& (kind != ReflectedKind::Vector || field->elementKind == elementKind)
+					&& field->type.kind == kind
+					&& (kind != ReflectedKind::Vector || field->element.kind == elementKind)
 					&& (GetReflectedKindSize(kind) == 0 || GetReflectedKindSize(kind) == payloadSize) };
 				if (!matches)
 				{

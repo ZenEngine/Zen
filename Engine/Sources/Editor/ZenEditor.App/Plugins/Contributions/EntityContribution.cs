@@ -8,7 +8,7 @@ namespace ZenEditor.App.Plugins.Contributions
 {
     /// <summary>
     /// MainMenu に "Entity" を追加し、エンティティ作成コマンドを登録する。
-    /// 「空(SpatialComponent)」に加え、reflection スキーマ(SchemaDump 由来)に居る各コンポーネント型からも作成できる。
+    /// 「空(TransformComponent)」に加え、reflection スキーマ(SchemaDump 由来)に居る各コンポーネント型からも作成できる。
     /// 生成したエンティティをアクティブシーン(無ければ新規作成)へ追加し、選択 → コンポーネント階層 + Details に反映する。
     /// </summary>
     internal sealed class EntityContribution : IModuleContribution
@@ -65,7 +65,7 @@ namespace ZenEditor.App.Plugins.Contributions
             }
         }
 
-        /// <summary>typeName=null なら既定(SpatialComponent/先頭クラス)。指定があればその型を root コンポーネントにする。</summary>
+        /// <summary>typeName=null なら既定(TransformComponent/先頭クラス)。指定があればその型を root コンポーネントにする。</summary>
         private void CreateEntity(string? typeName)
         {
             if (_scene.ActiveDocument is null)

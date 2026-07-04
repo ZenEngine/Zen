@@ -11,7 +11,7 @@ namespace zen
 {
 	namespace
 	{
-		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogCommandlet, Display, All);
+		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogCommandlet, Info, All);
 
 		constexpr StringView kCommandletSuffix{ u8"Commandlet" };
 
@@ -30,9 +30,10 @@ namespace zen
 		}
 
 		// Commandlet 派生かつ Commandlet 自身(抽象)ではない=実体化候補。
+		// IsChildOf は自身を含む(反射的)ため、基底自身は先頭の比較で除外する。
 		[[nodiscard]] bool IsConcreteCommandlet(const TypeInfo& type) noexcept
 		{
-			return &type != &Commandlet::StaticTypeInfo() && type.IsA(Commandlet::StaticTypeInfo());
+			return &type != &Commandlet::StaticTypeInfo() && type.IsChildOf(Commandlet::StaticTypeInfo());
 		}
 	}
 
@@ -70,7 +71,7 @@ namespace zen
 		found->ConstructAt(storage);
 		Commandlet* const commandlet{ static_cast<Commandlet*>(storage) };
 
-		ZEN_LOG(LogCommandlet, Display, u8"コマンドレット '{Name}' を実行します", found->GetName());
+		ZEN_LOG(LogCommandlet, Info, u8"コマンドレット '{Name}' を実行します", found->GetName());
 		const int exitCode{ commandlet->Run(args) };
 
 		found->DestructAt(storage);
@@ -80,12 +81,12 @@ namespace zen
 
 	void CommandletHost::List()
 	{
-		ZEN_LOG(LogCommandlet, Display, u8"利用可能なコマンドレット:");
+		ZEN_LOG(LogCommandlet, Info, u8"利用可能なコマンドレット:");
 		for (const TypeInfo* type : TypeRegistry::Get().GetAllTypes())
 		{
 			if (IsConcreteCommandlet(*type))
 			{
-				ZEN_LOG(LogCommandlet, Display, u8"  {Name}", type->GetName());
+				ZEN_LOG(LogCommandlet, Info, u8"  {Name}", type->GetName());
 			}
 		}
 	}

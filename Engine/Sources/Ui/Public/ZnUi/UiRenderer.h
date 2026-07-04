@@ -15,7 +15,7 @@ namespace zen
 	class ImGuiRenderer;
 	class ConsoleWindow;
 	class ViewportContext;
-	class ShaderLibrary;
+	class RenderSystem;
 
 	class ZNUI_API UiRenderer final : public IWindowEventListener
 	{
@@ -37,8 +37,9 @@ namespace zen
 			_viewportId = id;
 		}
 
-		/** 合成 PSO 生成に使うシェーダライブラリを与える(所有しない)。上位が起動時に設定。 */
-		void SetShaderLibrary(ShaderLibrary* shaders) { _shaders = shaders; }
+		/** レンダラのグローバルサービス(シェーダ/ライティング PSO 等)を与える(所有しない)。上位が起動時に設定。
+		* 合成 PSO のシェーダ取得と、RenderViewport への「どう描くか」の受け渡しに使う。 */
+		void SetRenderSystem(RenderSystem* system) { _renderSystem = system; }
 
 		//--- 入力は受け取らない(IWindowEventListenerのうちレンダラの関心はリサイズのみ)。
 		//    キーバインドやImGui IOへの転送は InputRouter / ImGuiInputBackend が担当する。
@@ -57,7 +58,7 @@ namespace zen
 		std::unique_ptr<ConsoleWindow> _console{};
 		ViewportContextRegistry* _viewportRegistry{ nullptr }; // 描画対象の解決元(所有しない)
 		ViewportId _viewportId{};                              // 描画する viewport(毎フレーム registry で解決=stale 回避)
-		ShaderLibrary* _shaders{ nullptr };       // 合成 PSO 用(所有しない)
+		RenderSystem* _renderSystem{ nullptr };   // レンダラのグローバルサービス(所有しない)
 		rhi::PipelineHandle _compositePipeline{}; // オフスクリーン→backbuffer の合成 PSO(遅延生成)
 	};
 }

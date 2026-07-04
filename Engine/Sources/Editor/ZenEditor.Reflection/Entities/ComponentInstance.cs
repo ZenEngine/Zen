@@ -20,18 +20,18 @@ namespace ZenEditor.Reflection.Entities
         public string Name { get; set; }
 
         /// <summary>
-        /// SpatialComponent(C++ の <c>SpatialComponent</c> 派生 = transform と親子階層を持つ)か。
-        /// これが true のものだけがツリー状にネストできる(非 Spatial はエンティティ直下のフラット)。
+        /// TransformComponent(C++ の <c>TransformComponent</c> 派生 = transform と親子階層を持つ)か。
+        /// これが true のものだけがツリー状にネストできる(非 transform はエンティティ直下のフラット)。
         /// 判定は生成時(<see cref="EntityFactory"/>)に reflection スキーマの継承チェーンから決まる。
         /// </summary>
-        public bool IsSpatial { get; }
+        public bool IsTransform { get; }
 
-        public ComponentInstance(ZnClass type, StructValue values, bool isSpatial = false)
+        public ComponentInstance(ZnClass type, StructValue values, bool isTransform = false)
         {
             Type = type;
             Values = values;
             Name = type.Name;
-            IsSpatial = isSpatial;
+            IsTransform = isTransform;
         }
 
         /// <summary>Details パネル(選択ペイロード)へ渡す運搬役。</summary>

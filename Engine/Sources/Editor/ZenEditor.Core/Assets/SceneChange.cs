@@ -39,6 +39,15 @@ namespace ZenEditor.Core.Assets
         void Invert(LevelDocument doc);
     }
 
-    /// <summary>1 回の編集で適用された変更の束(<see cref="LevelDocument.Changed"/> のペイロード)。</summary>
-    public sealed record SceneChangeBatch(IReadOnlyList<ISceneChange> Changes);
+    /// <summary>
+    /// 1 回の編集で適用された変更の束(<see cref="LevelDocument.Changed"/> のペイロード)。
+    /// <para><paramref name="Inverted"/>: Undo による逆適用か。SceneSync はこれを見て送信方向を反転する
+    /// (例: RemoveComponent の Undo=復活 → Detach ではなく Attach を送る)。型だけで方向を決めると Undo で
+    /// 「削除の再送」になりランタイムが復元されない。</para>
+    /// <para><paramref name="FromRemote"/>: この変更が **remote(ランタイム)適用由来**か。SceneSync の
+    /// ループ防止の主役。<c>true</c>(remote 起点)は送り返さない。<c>false</c>(ローカル=エディタ起点)は転送する。
+    /// これにより「remote 適用中に起きた**ローカル発の副作用**」は正しく転送される(グローバル flag だと握り潰される)。</para>
+    /// </summary>
+    public sealed record SceneChangeBatch(
+        IReadOnlyList<ISceneChange> Changes, bool Inverted = false, bool FromRemote = false);
 }

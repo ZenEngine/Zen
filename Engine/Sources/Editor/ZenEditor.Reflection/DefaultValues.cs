@@ -12,7 +12,8 @@ namespace ZenEditor.Reflection
             var sv = new StructValue();
             foreach (Property p in registry.GetAllFields(cls))
             {
-                sv.Fields[p.Name] = ForType(registry, p.Type);
+                // スキーマ既定(C++ 初期化子)があればそれを使う。無ければ型の 0/空/null。
+                sv.Fields[p.Name] = p.Default?.Clone() ?? ForType(registry, p.Type);
             }
             return sv;
         }
@@ -40,7 +41,7 @@ namespace ZenEditor.Reflection
             {
                 foreach (Property f in st.Fields)
                 {
-                    sv.Fields[f.Name] = ForType(registry, f.Type);
+                    sv.Fields[f.Name] = f.Default?.Clone() ?? ForType(registry, f.Type);
                 }
             }
             return sv;

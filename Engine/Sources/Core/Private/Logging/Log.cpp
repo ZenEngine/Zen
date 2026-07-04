@@ -19,17 +19,16 @@ namespace zen
 {
 	namespace
 	{
-		[[nodiscard]] const char* ToString(const LogVerbosity verbosity) noexcept
+		[[nodiscard]] const char* ToString(const LogLevel level) noexcept
 		{
-			switch (verbosity)
+			switch (level)
 			{
-			case LogVerbosity::Fatal: return "Fatal";
-			case LogVerbosity::Error: return "Error";
-			case LogVerbosity::Warning: return "Warning";
-			case LogVerbosity::Display: return "Display";
-			case LogVerbosity::Log: return "Log";
-			case LogVerbosity::Verbose: return "Verbose";
-			case LogVerbosity::VeryVerbose: return "VeryVerbose";
+			case LogLevel::Trace: return "Trace";
+			case LogLevel::Debug: return "Debug";
+			case LogLevel::Info: return "Info";
+			case LogLevel::Warning: return "Warning";
+			case LogLevel::Error: return "Error";
+			case LogLevel::Fatal: return "Fatal";
 			default: return "Unknown";
 			}
 		}
@@ -89,7 +88,7 @@ namespace zen
 
 			void WriteStructured(
 				const LogCategoryBase& category,
-				const LogVerbosity verbosity,
+				const LogLevel level,
 				const FormattedUtf8<>& message)
 			{
 				Logger::StructuredSink sink{ nullptr };
@@ -111,7 +110,7 @@ namespace zen
 				}
 				sink(
 					category,
-					verbosity,
+					level,
 					message.ToView(),
 					fields.data(),
 					message.FieldCount(),
@@ -184,11 +183,11 @@ namespace zen
 
 	void Logger::LogFormatted(
 		const LogCategoryBase& category,
-		const LogVerbosity verbosity,
+		const LogLevel level,
 		const FormattedUtf8<>& message)
 	{
 		LoggerState& state{ GetLoggerState() };
-		state.WriteStructured(category, verbosity, message);
+		state.WriteStructured(category, level, message);
 
 		char line[2304]{};
 		const DateTime now{ DateTime::Now() };
@@ -206,7 +205,7 @@ namespace zen
 			now.millisecond,
 			static_cast<unsigned long long>(threadId),
 			reinterpret_cast<const char*>(category.GetName()),
-			ToString(verbosity),
+			ToString(level),
 			reinterpret_cast<const char*>(message.ToView().GetData())) };
 		if (lineLength <= 0)
 		{
@@ -225,7 +224,7 @@ namespace zen
 		}
 
 		state.Enqueue(line, length);
-		if (verbosity == LogVerbosity::Fatal)
+		if (level == LogLevel::Fatal)
 		{
 			state.Flush();
 			if (PlatformMisc::IsDebuggerPresent())
@@ -238,7 +237,7 @@ namespace zen
 
 	void Logger::LogMessage(
 		const LogCategoryBase& category,
-		const LogVerbosity verbosity,
+		const LogLevel level,
 		const char* format,
 		...)
 	{
@@ -256,7 +255,7 @@ namespace zen
 		message.Append(
 			reinterpret_cast<const char8_t*>(buffer),
 			(std::min)(static_cast<size_t>(length), sizeof(buffer) - 1));
-		LogFormatted(category, verbosity, message);
+		LogFormatted(category, level, message);
 	}
 
 	void Logger::Flush()

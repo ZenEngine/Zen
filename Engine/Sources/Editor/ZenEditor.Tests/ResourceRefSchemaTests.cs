@@ -7,12 +7,14 @@ namespace ZenEditor.Tests
 {
     /// <summary>
     /// C++ reflection の <c>ResourceRef</c>(<c>TResourcePtr&lt;T&gt;</c>)フィールドが schema.json 経由で
-    /// 「String 型 + Meta["AssetTypeId"]」へ写ることを検証する(詳細パネルのアセットピッカーが型制約に使う入力)。
+    /// 「String 型 + <see cref="ZnTypeRef.ResourceTypeId"/>」へ写ることを検証する(詳細パネルのアセット
+    /// ピッカーが型制約に使う入力)。配列(<c>TArray&lt;TResourcePtr&lt;T&gt;&gt;</c>)は要素の型記述が
+    /// 同じ形で ResourceTypeId を運ぶ(=要素にもピッカーが出る)。
     /// </summary>
     public sealed class ResourceRefSchemaTests
     {
         [Fact]
-        public void ResourceRefField_MapsToStringWithAssetTypeIdMeta()
+        public void ResourceRefField_MapsToStringWithResourceTypeId()
         {
             // SchemaDumpCommandlet が出す形。_mesh は StaticMesh(0x4853544D=1213420621)への参照。
             const string json = """
@@ -28,9 +30,35 @@ namespace ZenEditor.Tests
             ZnClass cls = reg.FindClass("StaticMeshComponent")!;
             Property mesh = cls.Fields.First(f => f.Name == "_mesh");
 
-            // 値は Guid 文字列(String)、型制約は Meta["AssetTypeId"] で運ぶ。
+            // 値は Guid 文字列(String)、型制約は型自身(ResourceTypeId)が運ぶ。
             Assert.Equal(TypeKind.String, mesh.Type.Kind);
-            Assert.Equal("1213420621", mesh.GetMeta("AssetTypeId"));
+            Assert.True(mesh.Type.IsResourceRef);
+            Assert.Equal(1213420621u, mesh.Type.ResourceTypeId);
+        }
+
+        [Fact]
+        public void ArrayOfResourceRef_CarriesResourceTypeIdOnElement()
+        {
+            // MeshComponent._overrideMaterials(TArray<TResourcePtr<ResMaterial>>)の SchemaDump 出力形。
+            // 'MATL' = 0x4D41544C = 1296127052。
+            const string json = """
+            { "schemaVersion":1, "types":[
+              { "name":"EntityComponent", "id":2, "category":"record", "fields":[] },
+              { "name":"MeshComponent", "id":1, "category":"record", "super":"EntityComponent", "fields":[
+                { "name":"_overrideMaterials", "kind":"Vector",
+                  "element": { "kind":"ResourceRef", "resourceTypeId":1296127052 } } ] }
+            ] }
+            """;
+
+            TypeRegistry reg = ReflectionSchemaLoader.LoadFromJson(json);
+            ZnClass cls = reg.FindClass("MeshComponent")!;
+            Property overrides = cls.Fields.First(f => f.Name == "_overrideMaterials");
+
+            Assert.Equal(TypeKind.Array, overrides.Type.Kind);
+            Assert.NotNull(overrides.Type.Element);
+            Assert.Equal(TypeKind.String, overrides.Type.Element!.Kind);
+            Assert.True(overrides.Type.Element!.IsResourceRef);
+            Assert.Equal(1296127052u, overrides.Type.Element!.ResourceTypeId);
         }
     }
 }

@@ -64,6 +64,14 @@ namespace ZenEditor.App.Plugins.Contributions
                 CanExecute = _ => _undo.CanRedo,
                 Execute = _ => _undo.Redo(),
             });
+            // 現在のレベルを保存する(上部シェルフの Save と同経路)。Ctrl+S のグローバル既定。
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "File.SaveLevel",
+                Title = "Save Level",
+                Category = "File",
+                Execute = _ => _mainWindow.SaveCommand.Execute(null),
+            });
             _commands.Register(new CommandDescriptor
             {
                 Id = "Window.ResetLayout",
@@ -85,11 +93,12 @@ namespace ZenEditor.App.Plugins.Contributions
                 Category = "Window",
                 Execute = _ =>
                 {
-                    // 表示対象は ISettingsUIProvider 実装クラスのみ([SettingsFile] の保存とは独立)。
-                    Type? page = SettingsCatalog.Discover(typeof(CoreShellContribution).Assembly).FirstOrDefault();
-                    if (page != null)
+                    // 表示対象は ISettingsUIProvider 実装クラス([SettingsFile] の保存とは独立)。
+                    // 全ページを左ナビに並べ、選択したページを PropertyGrid で編集する。
+                    var pages = SettingsCatalog.Discover(typeof(CoreShellContribution).Assembly);
+                    if (pages.Count > 0)
                     {
-                        SettingsWindow.Open(Owner, _config.Open(page), _undo, _clipboard);
+                        SettingsWindow.Open(Owner, pages, _config, _undo, _clipboard);
                     }
                 },
             });
@@ -109,6 +118,9 @@ namespace ZenEditor.App.Plugins.Contributions
             });
 
             _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.Ctrl, "Q"), CommandId = "File.Exit" });
+            // Ctrl+S のグローバル既定 = 現在レベルの保存(アウトライナー/詳細パネル/コンテンツブラウザの空き)。
+            // コンテンツブラウザでアセット選択中のときは ContentBrowser.Save(高 Priority)が上書きする。
+            _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.Ctrl, "S"), CommandId = "File.SaveLevel" });
             // Undo/Redo。テキスト編集中は TextBox 自身の undo が先に処理する(Handled)ので、
             // それ以外の文脈でエディタ操作の Undo として効く。Ctrl+Y を後に足してメニュー表示の代表 chord にする。
             _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.Ctrl, "Z"), CommandId = "Undo.Undo" });

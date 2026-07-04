@@ -49,7 +49,12 @@ namespace ZenEditor.Material.Cook
                 SchemaVersion = 1,
             };
             AssetFile.Save(context.OutputPath, header, payload);
-            return AssetCookResult.Ok(warnings.ToArray());
+            // cooked が参照するアセット(albedo テクスチャ)を宣言する。cook-on-resolve(SceneSync)が
+            // これを辿って依存の RegisterAssetPath も送る(ランタイムの Guid→SRV 解決に必要)。
+            System.Collections.Generic.IReadOnlyList<AssetId> dependencies = r.AlbedoTex.IsValid
+                ? new[] { r.AlbedoTex }
+                : System.Array.Empty<AssetId>();
+            return AssetCookResult.Ok(dependencies, warnings.ToArray());
         }
 
         private readonly record struct Reduced(

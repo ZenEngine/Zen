@@ -2,14 +2,35 @@ using System;
 
 namespace ZenEditor.Core.Services
 {
-    /// <summary>ログの重大度。</summary>
+    /// <summary>
+    /// ログメッセージの重大度。数値が大きいほど重大。**C++ <c>zen::LogLevel</c> と値・順序を一致させる**
+    /// (ランタイム→エディタのログ転送でそのままキャストできる)。
+    /// </summary>
     public enum LogLevel
     {
-        Trace,
+        Trace = 0,
         Debug,
         Info,
         Warning,
         Error,
+        Fatal,
+    }
+
+    /// <summary>
+    /// ログの表示閾値(メッセージ重大度ではない)。<c>level &gt;= filter</c> のものだけ通す。
+    /// <see cref="All"/>=全部通す・<see cref="NoLogging"/>=全部止める。閾値部分は <see cref="LogLevel"/> と
+    /// 値を揃える(素の数値比較で判定できる)。**C++ <c>zen::LogLevelFilter</c> と一致**。
+    /// </summary>
+    public enum LogLevelFilter
+    {
+        Trace = 0,
+        Debug,
+        Info,
+        Warning,
+        Error,
+        Fatal,
+        NoLogging,   // 何も出さない(最上位より上の番兵)
+        All = Trace, // 全部通す
     }
 
     /// <summary>

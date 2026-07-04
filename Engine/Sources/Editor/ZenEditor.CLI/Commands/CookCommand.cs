@@ -50,12 +50,7 @@ namespace ZenEditor.CLI.Commands
                 Options = descriptor.Cooker.CreateDefaultOptions(),
             };
 
-            AssetCookResult cook = descriptor.Cooker switch
-            {
-                IInProcessAssetCooker inProc => inProc.Cook(context),     // クッカーが outFile へ書く
-                IExternalAssetCooker external => RunExternal(external.BuildCommand(context), outFile),
-                _ => AssetCookResult.Fail($"Cooker for '{type.Name}' implements neither in-process nor external."),
-            };
+            AssetCookResult cook = AssetCookDriver.Cook(descriptor.Cooker, context); // in-proc/外部を共通ドライバで駆動
             if (!cook.Success)
             {
                 return CliConsole.Fail("Cook failed: " + string.Join("; ", cook.Errors));
@@ -66,57 +61,5 @@ namespace ZenEditor.CLI.Commands
             return 0;
         }
 
-        // 外部ツールを起動して焼く。成否は exit code + 出力ファイルの存在で判定する。
-        private static AssetCookResult RunExternal(ExternalCookCommand cmd, string outputPath)
-        {
-            var psi = new System.Diagnostics.ProcessStartInfo(cmd.ExecutablePath)
-            {
-                WorkingDirectory = cmd.WorkingDirectory,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            foreach (string arg in cmd.Arguments)
-            {
-                psi.ArgumentList.Add(arg);
-            }
-
-            try
-            {
-                using System.Diagnostics.Process? proc = System.Diagnostics.Process.Start(psi);
-                if (proc == null)
-                {
-                    return AssetCookResult.Fail($"Failed to start tool: {cmd.ExecutablePath}");
-                }
-                string stderr = proc.StandardError.ReadToEnd();
-                bool exited;
-                if (cmd.Timeout is { } t)
-                {
-                    exited = proc.WaitForExit((int)t.TotalMilliseconds);
-                }
-                else
-                {
-                    proc.WaitForExit();
-                    exited = true;
-                }
-                if (!exited)
-                {
-                    try { proc.Kill(entireProcessTree: true); } catch { /* best effort */ }
-                    return AssetCookResult.Fail($"Tool timed out: {cmd.ExecutablePath}");
-                }
-                if (proc.ExitCode != 0)
-                {
-                    return AssetCookResult.Fail($"Tool exited {proc.ExitCode}: {stderr.Trim()}");
-                }
-                if (!File.Exists(outputPath))
-                {
-                    return AssetCookResult.Fail($"Tool produced no output at '{outputPath}'.");
-                }
-                return AssetCookResult.Ok();
-            }
-            catch (Exception ex)
-            {
-                return AssetCookResult.Fail($"Tool launch failed ({cmd.ExecutablePath}): {ex.Message}");
-            }
-        }
     }
 }

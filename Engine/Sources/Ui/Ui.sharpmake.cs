@@ -29,6 +29,11 @@ namespace Zen
             // コンポーザが Viewport(Engine)を描画→合成する。合成 PSO 用に ShaderLibrary(Renderer)も使う。
             conf.AddPrivateDependency<EngineProject>(target);
             conf.AddPrivateDependency<RendererProject>(target);
+            // viewport 1 枚の描画は結線層の RenderViewport(RenderIntegration)を呼ぶ。
+            conf.AddPrivateDependency<RenderIntegrationProject>(target);
+
+            // シェーダーコンパイラ生成の .g.h(Composite パス定数ミラー)を使用する。
+            AddGeneratedShaderHeaders(conf, target);
         }
     }
 }

@@ -8,8 +8,8 @@
 namespace
 {
 	using TestLogCategory = zen::TLogCategory<
-		zen::LogVerbosity::Log,
-		zen::LogVerbosity::All>;
+		zen::LogLevelFilter::Info,
+		zen::LogLevelFilter::All>;
 
 	struct CapturedLog final
 	{
@@ -22,7 +22,7 @@ namespace
 
 	void CaptureStructured(
 		const zen::LogCategoryBase&,
-		const zen::LogVerbosity,
+		const zen::LogLevel,
 		const zen::Utf8StringView message,
 		const zen::FormatFieldView* fields,
 		const size_t fieldCount,
@@ -55,7 +55,7 @@ namespace
 
 		zen::Logger::LogMessage(
 			category,
-			zen::LogVerbosity::Log,
+			zen::LogLevel::Info,
 			u8"Loaded {Asset} in {Milliseconds:.2f} ms",
 			u8"Hero.mesh",
 			1.5);
@@ -81,39 +81,39 @@ namespace
 
 		zen::Logger::LogMessage(
 			category,
-			zen::LogVerbosity::Display,
+			zen::LogLevel::Info,
 			u8"asset={Asset}",
 			u8"Hero.mesh");
 		zen::Logger::LogMessage(
 			category,
-			zen::LogVerbosity::Verbose,
+			zen::LogLevel::Debug,
 			"legacy=%d",
 			42);
 		zen::Logger::LogMessage(
 			category,
-			zen::LogVerbosity::VeryVerbose,
+			zen::LogLevel::Trace,
 			u8"detail");
 		zen::Logger::LogMessage(
 			category,
-			zen::LogVerbosity::Warning,
+			zen::LogLevel::Warning,
 			"");
 		zen::Logger::Flush();
 		zen::Logger::SetExternalSink(nullptr);
 
-		EXPECT_NE(output.find("[LogSinkTest][Display] asset=Hero.mesh"), std::string::npos);
-		EXPECT_NE(output.find("[LogSinkTest][Verbose] legacy=42"), std::string::npos);
-		EXPECT_NE(output.find("[LogSinkTest][VeryVerbose] detail"), std::string::npos);
+		EXPECT_NE(output.find("[LogSinkTest][Info] asset=Hero.mesh"), std::string::npos);
+		EXPECT_NE(output.find("[LogSinkTest][Debug] legacy=42"), std::string::npos);
+		EXPECT_NE(output.find("[LogSinkTest][Trace] detail"), std::string::npos);
 	}
 
 	TEST(LoggingTest, SuppressedMacroDoesNotEvaluateArguments)
 	{
 		TestLogCategory category{ u8"LogSuppressionTest" };
-		category.SetVerbosity(zen::LogVerbosity::NoLogging);
+		category.SetFilter(zen::LogLevelFilter::NoLogging);
 		int evaluations{ 0 };
 
-		ZEN_LOG(category, Verbose, u8"value={Value}", ++evaluations);
+		ZEN_LOG(category, Debug, u8"value={Value}", ++evaluations);
 
 		EXPECT_EQ(evaluations, 0);
-		EXPECT_TRUE(category.IsSuppressed(zen::LogVerbosity::Verbose));
+		EXPECT_TRUE(category.IsSuppressed(zen::LogLevel::Debug));
 	}
 }

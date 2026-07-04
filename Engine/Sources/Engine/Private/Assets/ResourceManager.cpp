@@ -103,6 +103,40 @@ namespace zen
 		return IndexResource(std::move(key), std::move(resource));
 	}
 
+	void ResourceManager::RegisterGuidPath(const Guid& guid, std::u8string absolutePath)
+	{
+		if (guid.IsValid() && !absolutePath.empty())
+		{
+			_guidPaths[guid] = std::move(absolutePath); // 後着優先(エディタが再送した場合は更新)
+			_failedGuidLoads.erase(guid);               // パス更新でロード失敗の negative cache を解除
+		}
+	}
+
+	const Resource* ResourceManager::LoadResourceByGuid(const Guid& guid)
+	{
+		// ① ロード済み(2段キャッシュの上段)。
+		if (const auto it{ _resourcesByGuid.find(guid) }; it != _resourcesByGuid.end())
+		{
+			return it->second;
+		}
+		// ロード失敗の negative cache(毎フレーム収集からの再試行でディスクを叩き続けない)。
+		if (_failedGuidLoads.contains(guid))
+		{
+			return nullptr;
+		}
+		// ② 登録済みパス → 通常ロード(path キャッシュ+Guid 索引に載る)。
+		if (const auto it{ _guidPaths.find(guid) }; it != _guidPaths.end())
+		{
+			const Resource* resource{ LoadResource(it->second.c_str()) };
+			if (resource == nullptr)
+			{
+				_failedGuidLoads.insert(guid); // 壊れ/型不一致。RegisterGuidPath の再登録で解除
+			}
+			return resource;
+		}
+		return nullptr;
+	}
+
 	uint32_t ResourceManager::ResolveTextureSrv(const Guid& guid) const
 	{
 		if (const auto it{ _resourcesByGuid.find(guid) }; it != _resourcesByGuid.end()

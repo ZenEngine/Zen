@@ -24,7 +24,7 @@
 *       String name{};
 *       std::vector<Item> items{};
 *
-*       ZEN_REFLECT_BODY();
+*       ZEN_REFLECT_BODY()
 *   };
 *
 *   // cpp(通常はZenHeaderToolが自動生成する)
@@ -667,7 +667,7 @@ namespace zen
 	public: \
 	[[nodiscard]] virtual const ::zen::TypeInfo& GetTypeInfo() const { return StaticTypeInfo(); } \
 	template<typename TOther> [[nodiscard]] bool IsA() const { return GetTypeInfo().IsChildOf(TOther::StaticTypeInfo()); } \
-	static const ::zen::TypeInfo& StaticTypeInfo()
+	static const ::zen::TypeInfo& StaticTypeInfo();
 
 /** 識別子を文字列化し、UTF-8(char8_t)として扱う。リフレクション名はASCII識別子なのでreinterpretで安全。 */
 #define ZEN_REFLECT_U8(x) reinterpret_cast<const char8_t*>(#x)

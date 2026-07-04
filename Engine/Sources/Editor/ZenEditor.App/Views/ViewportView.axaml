@@ -1,22 +1,37 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
-             x:Class="ZenEditor.App.Views.ViewportView">
-    <Panel Background="#15181A">
-        <ui:NativeAppHost x:Name="Host" />
-        <StackPanel x:Name="Placeholder"
-                    HorizontalAlignment="Center"
-                    VerticalAlignment="Center"
-                    Spacing="6"
-                    IsHitTestVisible="False">
-            <TextBlock Text="VIEWPORT"
-                       FontSize="13"
-                       Opacity="0.5"
-                       HorizontalAlignment="Center" />
-            <TextBlock x:Name="PlaceholderText"
-                       Text="Launching runtime…"
-                       Opacity="0.4"
-                       HorizontalAlignment="Center" />
-        </StackPanel>
-    </Panel>
+             xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
+             x:Class="ZenEditor.App.Views.ViewportView"
+             x:DataType="vm:ViewportViewModel">
+    <DockPanel>
+        <!-- ツールバー: 表示モード(r.DebugView を IPC 実行)。ネイティブ埋め込み窓の上にはオーバーレイ
+             できない(airspace)ため、ホストの外側=上部バーに置く。 -->
+        <Border DockPanel.Dock="Top" Background="#1E2225" BorderBrush="#0F1113"
+                BorderThickness="0,0,0,1" Padding="6,3">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <TextBlock Text="表示" VerticalAlignment="Center" Foreground="#9AA1A7" FontSize="11" />
+                <ComboBox ItemsSource="{Binding ViewModes}"
+                          SelectedIndex="{Binding SelectedViewModeIndex}"
+                          MinWidth="150" FontSize="11" />
+            </StackPanel>
+        </Border>
+
+        <Panel Background="#15181A">
+            <ui:NativeAppHost x:Name="Host" />
+            <StackPanel HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Spacing="6"
+                        IsHitTestVisible="False"
+                        IsVisible="{Binding IsPlaceholderVisible}">
+                <TextBlock Text="VIEWPORT"
+                           FontSize="13"
+                           Opacity="0.5"
+                           HorizontalAlignment="Center" />
+                <TextBlock Text="{Binding PlaceholderText}"
+                           Opacity="0.4"
+                           HorizontalAlignment="Center" />
+            </StackPanel>
+        </Panel>
+    </DockPanel>
 </UserControl>

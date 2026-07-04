@@ -20,7 +20,7 @@ namespace
 
 	struct EnumFieldProbe
 	{
-		ZEN_REFLECT_BODY();
+		ZEN_REFLECT_BODY()
 		EProbeColor color{ EProbeColor::Green };
 		std::vector<EProbeColor> palette{};
 		std::int32_t count{ 0 };
@@ -61,10 +61,10 @@ namespace
 
 		const zen::ReflectedField* color{ FindFieldByName(type, u8"color") };
 		ASSERT_NE(color, nullptr);
-		EXPECT_EQ(color->kind, zen::ReflectedKind::Enum);
-		ASSERT_NE(color->structType, nullptr);
+		EXPECT_EQ(color->type.kind, zen::ReflectedKind::Enum);
+		ASSERT_NE(color->type.structType, nullptr);
 
-		const zen::TypeInfo& enumType{ *color->structType };
+		const zen::TypeInfo& enumType{ *color->type.structType };
 		EXPECT_TRUE(enumType.IsEnum());
 		EXPECT_EQ(std::u8string_view(enumType.GetName()), std::u8string_view(u8"EProbeColor"));
 		EXPECT_EQ(enumType.GetUnderlyingKind(), zen::ReflectedKind::UInt8);
@@ -83,10 +83,10 @@ namespace
 
 		const zen::ReflectedField* palette{ FindFieldByName(type, u8"palette") };
 		ASSERT_NE(palette, nullptr);
-		EXPECT_EQ(palette->kind, zen::ReflectedKind::Vector);
-		EXPECT_EQ(palette->elementKind, zen::ReflectedKind::Enum);
-		ASSERT_NE(palette->elementStructType, nullptr);
-		EXPECT_TRUE(palette->elementStructType->IsEnum());
-		EXPECT_EQ(std::u8string_view(palette->elementStructType->GetName()), std::u8string_view(u8"EProbeColor"));
+		EXPECT_EQ(palette->type.kind, zen::ReflectedKind::Vector);
+		EXPECT_EQ(palette->element.kind, zen::ReflectedKind::Enum);
+		ASSERT_NE(palette->element.structType, nullptr);
+		EXPECT_TRUE(palette->element.structType->IsEnum());
+		EXPECT_EQ(std::u8string_view(palette->element.structType->GetName()), std::u8string_view(u8"EProbeColor"));
 	}
 }

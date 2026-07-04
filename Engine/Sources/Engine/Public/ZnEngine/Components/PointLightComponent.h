@@ -3,11 +3,11 @@
 
 namespace zen
 {
-	// 点光源。位置は SpatialComponent の座標、減衰半径までを照らす。
+	// 点光源。
 	ZNCLASS()
-	class PointLightComponent : public LightComponent
+	class ZNENGINE_API PointLightComponent : public LightComponent
 	{
-		ZEN_REFLECT_BODY();
+		ZEN_REFLECT_BODY()
 	public:
 		[[nodiscard]] LightKind GetLightKind() const noexcept override { return LightKind::Point; }
 

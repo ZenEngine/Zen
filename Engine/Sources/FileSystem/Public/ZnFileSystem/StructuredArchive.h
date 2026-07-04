@@ -101,20 +101,20 @@ namespace zen
 			}
 		}
 
-		/** スカラ or String or struct を1値として書く(配列要素・単一フィールド共通)。 */
+		/** スカラ or String or struct を1値として書く(配列要素・単一フィールド共通。型は ReflectedTypeDesc で受ける)。 */
 		template<StructuredWriteArchive W>
-		void WriteScalar(W& archive, const void* address, const ReflectedKind kind, const TypeInfo* structType)
+		void WriteScalar(W& archive, const void* address, const ReflectedTypeDesc& type)
 		{
-			switch (kind)
+			switch (type.kind)
 			{
 			case ReflectedKind::String:
 				archive.WriteString(*static_cast<const String*>(address));
 				break;
 			case ReflectedKind::Struct:
-				WriteStruct(archive, address, *structType);
+				WriteStruct(archive, address, *type.structType);
 				break;
 			default:
-				WritePrimitive(archive, address, kind);
+				WritePrimitive(archive, address, type.kind);
 				break;
 			}
 		}
@@ -122,7 +122,7 @@ namespace zen
 		template<StructuredWriteArchive W>
 		void WriteField(W& archive, const void* address, const ReflectedField& field)
 		{
-			if (field.kind == ReflectedKind::Vector)
+			if (field.type.kind == ReflectedKind::Vector)
 			{
 				archive.BeginArray();
 				const size_t count{ field.vectorSizeFn(address) };
@@ -130,13 +130,13 @@ namespace zen
 				const std::byte* elements{ static_cast<const std::byte*>(field.vectorDataFn(const_cast<void*>(address))) };
 				for (size_t i{ 0 }; i < count; ++i)
 				{
-					WriteScalar(archive, elements + i * field.elementSize, field.elementKind, field.elementStructType);
+					WriteScalar(archive, elements + i * field.elementSize, field.element);
 				}
 				archive.EndArray();
 			}
 			else
 			{
-				WriteScalar(archive, address, field.kind, field.structType);
+				WriteScalar(archive, address, field.type);
 			}
 		}
 
@@ -231,18 +231,18 @@ namespace zen
 		}
 
 		template<StructuredReadArchive R>
-		void ReadScalar(R& archive, void* address, const ReflectedKind kind, const TypeInfo* structType)
+		void ReadScalar(R& archive, void* address, const ReflectedTypeDesc& type)
 		{
-			switch (kind)
+			switch (type.kind)
 			{
 			case ReflectedKind::String:
 				(void)archive.ReadString(*static_cast<String*>(address));
 				break;
 			case ReflectedKind::Struct:
-				ReadStruct(archive, address, *structType);
+				ReadStruct(archive, address, *type.structType);
 				break;
 			default:
-				ReadPrimitive(archive, address, kind);
+				ReadPrimitive(archive, address, type.kind);
 				break;
 			}
 		}
@@ -250,7 +250,7 @@ namespace zen
 		template<StructuredReadArchive R>
 		void ReadField(R& archive, void* address, const ReflectedField& field)
 		{
-			if (field.kind == ReflectedKind::Vector)
+			if (field.type.kind == ReflectedKind::Vector)
 			{
 				size_t count{ 0 };
 				if (!archive.BeginArray(count))
@@ -263,7 +263,7 @@ namespace zen
 				{
 					if (archive.BeginArrayElement(i))
 					{
-						ReadScalar(archive, elements + i * field.elementSize, field.elementKind, field.elementStructType);
+						ReadScalar(archive, elements + i * field.elementSize, field.element);
 						archive.EndArrayElement();
 					}
 				}
@@ -271,7 +271,7 @@ namespace zen
 			}
 			else
 			{
-				ReadScalar(archive, address, field.kind, field.structType);
+				ReadScalar(archive, address, field.type);
 			}
 		}
 

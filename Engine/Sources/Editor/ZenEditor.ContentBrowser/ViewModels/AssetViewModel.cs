@@ -55,6 +55,23 @@ namespace ZenEditor.ContentBrowser.ViewModels
         public event Action<string> FolderNavigated = delegate { };
         internal event Action FolderStructureChanged = delegate { };
 
+        /// <summary>指定アイテムを可視域へスクロールしてほしい(View が購読して ScrollIntoView する)。</summary>
+        public event Action<AssetViewItem>? ScrollToItemRequested;
+
+        /// <summary>
+        /// 現在フォルダ内の指定アセット(仮想パス)を選択し、View へスクロール要求を出す。フォルダ移動は
+        /// 呼び出し側(ContentBrowserViewModel.RevealAsset)が済ませている前提。見つからなければ何もしない。
+        /// </summary>
+        public void RevealItem(string virtualPath)
+        {
+            if (_sourceItems.FirstOrDefault(i => i.VirtualPath == virtualPath) is { } item)
+            {
+                SelectedItems.Clear();
+                SelectedItems.Add(item);
+                ScrollToItemRequested?.Invoke(item);
+            }
+        }
+
         [ObservableProperty]
         public partial string StatusText { get; set; } = string.Empty;
 
@@ -184,7 +201,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
             }
 
             // 実フォルダはまだ作らない。名前確定(Enter)時に作成する仮アイテムを置いてインライン編集する。
-            string name = GenerateUniqueFolderName(parent, "New Folder", excludeName: null);
+            string name = GenerateUniqueFolderName(parent, "NewFolder", excludeName: null);
             var pending = new AssetViewItem(new ContentItem(name, Combine(parent, name), ContentItemKind.Folder))
             {
                 IsPendingCreate = true,
@@ -239,7 +256,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
                 string desired = SanitizeFolderName(typed);
                 if (string.IsNullOrEmpty(desired))
                 {
-                    desired = "New Folder";
+                    desired = "NewFolder";
                 }
                 string finalName = GenerateUniqueFolderName(parent, desired, excludeName: null);
                 item.IsPendingCreate = false;
@@ -338,8 +355,8 @@ namespace ZenEditor.ContentBrowser.ViewModels
             {
                 return false;
             }
-            char[] invalid = Path.GetInvalidFileNameChars();
-            if (text.Any(c => Array.IndexOf(invalid, c) >= 0))
+            // アセット/フォルダ共通の禁止文字ルール(空白/^// /? 等)。入力中にライブで弾く。
+            if (!AssetNaming.IsValid(text))
             {
                 return false;
             }
@@ -378,7 +395,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
             }
             for (int i = 2; ; i++)
             {
-                string candidate = $"{baseName} {i}";
+                string candidate = $"{baseName}{i}"; // 空白は禁止なので連番は詰めて付ける(NewFolder2)
                 if (!existing.Contains(candidate))
                 {
                     return candidate;
@@ -395,19 +412,9 @@ namespace ZenEditor.ContentBrowser.ViewModels
         private static string Combine(string parent, string name) =>
             parent == "/" ? "/" + name : parent.TrimEnd('/') + "/" + name;
 
-        private static string SanitizeFolderName(string name)
-        {
-            char[] invalid = Path.GetInvalidFileNameChars();
-            var sb = new System.Text.StringBuilder(name.Length);
-            foreach (char c in name)
-            {
-                if (Array.IndexOf(invalid, c) < 0)
-                {
-                    sb.Append(c);
-                }
-            }
-            return sb.ToString().Trim().TrimEnd('.').Trim();
-        }
+        // フォルダ名もアセットと同じ禁止文字ルール(空白/^ 等を除去)。末尾ドットも落とす。空になり得る。
+        private static string SanitizeFolderName(string name) =>
+            AssetNaming.Sanitize(name, string.Empty).TrimEnd('.');
 
         // ===== 表示 =====
 
@@ -774,13 +781,21 @@ namespace ZenEditor.ContentBrowser.ViewModels
         }
 
         // dirty 変化を該当アイテムの表示キャッシュへ反映する(同一インスタンスを FilteredAssetItems と共有)。
+        // フォルダは再構築しない(スクロール/選択保持)。保存で dirty→false になったら中身が変わったので、
+        // そのアセットのサムネだけターゲット無効化して再取得する(旧 OverwriteAsync→OnFileLoaded→全再構築の代替)。
         private void OnAssetDirtyChanged(AssetDirtyChanged e) => Dispatcher.UIThread.Post(() =>
         {
             foreach (AssetViewItem item in _sourceItems)
             {
-                if (item.AssetId == e.Id)
+                if (item.AssetId != e.Id)
                 {
-                    item.IsDirty = e.IsDirty;
+                    continue;
+                }
+                item.IsDirty = e.IsDirty;
+                if (!e.IsDirty)
+                {
+                    _thumbnails.Invalidate(item.AssetId); // 保存済み=ディスク内容が変わったので次回再デコード
+                    LoadThumbnail(item);                   // 可視なら即再取得(不可視でも無害)
                 }
             }
         });

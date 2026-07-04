@@ -41,13 +41,16 @@ namespace ZenEditor.Core.Services
         private readonly IAssetManager _assets;
         private readonly IUndoService _undo;
         private readonly IAssetSessionRegistry _sessions; // 開いているセッションを id で引けるよう登録
+        private readonly Reflection.Entities.EntityFactory? _entityFactory; // Level 永続化の Hydrate/Capture(null=省略)
         private LevelDocument? _document;
 
-        public SceneService(IAssetManager assets, IUndoService undo, IAssetSessionRegistry sessions)
+        public SceneService(IAssetManager assets, IUndoService undo, IAssetSessionRegistry sessions,
+            Reflection.Entities.EntityFactory? entityFactory = null)
         {
             _assets = assets;
             _undo = undo;
             _sessions = sessions;
+            _entityFactory = entityFactory;
         }
 
         public LevelAsset? ActiveScene => _document?.Asset;
@@ -64,7 +67,12 @@ namespace ZenEditor.Core.Services
 
         public void NewEmptyScene(string name)
         {
-            SetDocument(new LevelDocument(new LevelAsset { Name = name }, _undo), default);
+            var asset = new LevelAsset { Name = name };
+            if (_entityFactory != null)
+            {
+                asset.BindSchema(_entityFactory.Registry); // 新規レベルも保存時に Capture できるように
+            }
+            SetDocument(new LevelDocument(asset, _undo), default);
         }
 
         public void NotifyContentChanged() => SceneContentChanged?.Invoke();
@@ -77,6 +85,13 @@ namespace ZenEditor.Core.Services
             if (!_assets.TryGet(handle, out LevelAsset world))
             {
                 return false; // 無効ハンドル(id 未解決 / 型不一致)→ 失敗。
+            }
+
+            // 永続 DTO → 実体モデル(Entity/ComponentInstance)の再構築 + 保存用スキーマの bind。
+            // (factory 無し=テスト/ヘッドレスでは DTO のまま=Persisted getter が劣化なしで返す)。
+            if (_entityFactory != null)
+            {
+                LevelPersistence.Hydrate(world, _entityFactory);
             }
 
             // world は LoadAssetAsync→Register で自身の id を持つ。LevelDocument へ id を渡す必要はない。

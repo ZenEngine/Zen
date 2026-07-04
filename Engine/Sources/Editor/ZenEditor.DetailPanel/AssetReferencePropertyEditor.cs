@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using Avalonia;
@@ -8,15 +7,17 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using ZenEditor.Core.Assets;
+using ZenEditor.Core.Services;
 
 namespace ZenEditor.DetailPanel
 {
     /// <summary>
     /// アセット参照プロパティ(値=参照先アセットの Guid 文字列)を編集するカスタム DetailPanel 編集子。
-    /// 参照先の型制約は meta で与える(2 経路):
-    ///   meta["AssetType"]   … CLR FullName(C# <c>[Config]</c> の <c>AssetId&lt;T&gt;</c> 経路)。
-    ///   meta["AssetTypeId"] … wire 型 ID(C++ reflection の <c>ResourceRef</c>=<c>TResourcePtr&lt;T&gt;</c> 経路。
+    /// 参照先の型制約は2 経路:
+    ///   Type.ResourceTypeId … wire 型 ID(C++ reflection の <c>ResourceRef</c>=<c>TResourcePtr&lt;T&gt;</c> 経路。
+    ///                          型自身が運ぶため**配列要素でもそのまま効く**。
     ///                          <see cref="IAssetTypeRegistry.TryGetTypeByWireId"/> で CLR 型へ解決)。
+    ///   meta["AssetType"]   … CLR FullName(C# <c>[Config]</c> の <c>AssetId&lt;T&gt;</c> 経路)。
     /// <see cref="PropertyEditorRegistry.RegisterEditor"/> の拡張点から差す(基盤は AssetId を知らない)。候補は
     /// <see cref="IAssetRegistry"/> の索引から <see cref="AssetRecord"/> を直接引き、参照先型へ代入可能なものへ絞る。
     /// </summary>
@@ -25,24 +26,27 @@ namespace ZenEditor.DetailPanel
         private const double EditorHeight = 22;
         private readonly IAssetRegistry? _registry;
         private readonly IAssetTypeRegistry? _types;
+        private readonly IContentBrowserNavigator? _navigator;
 
-        public AssetReferencePropertyEditor(IAssetRegistry? registry, IAssetTypeRegistry? types)
+        public AssetReferencePropertyEditor(
+            IAssetRegistry? registry, IAssetTypeRegistry? types, IContentBrowserNavigator? navigator = null)
         {
             _registry = registry;
             _types = types;
+            _navigator = navigator;
         }
 
         /// <summary>アセット参照プロパティなら編集子を返す。それ以外は null(組み込みへ委ねる)。</summary>
         public Control? Create(PropertyHandle h)
         {
-            // AssetType(FullName)か AssetTypeId(wire id)のどちらかがあればアセット参照として扱う。
+            // 型の ResourceTypeId(reflection 経路)か meta["AssetType"](C# Config 経路)があればアセット参照。
             string? fullName = h.Desc.GetMeta("AssetType");
-            string? wireIdStr = h.Desc.GetMeta("AssetTypeId");
-            if (fullName == null && wireIdStr == null)
+            uint resourceTypeId = h.Desc.Type.ResourceTypeId;
+            if (fullName == null && resourceTypeId == 0)
             {
                 return null;
             }
-            Type? target = ResolveTarget(fullName, wireIdStr);
+            Type? target = ResolveTarget(fullName, resourceTypeId);
 
             var label = new TextBlock
             {
@@ -128,7 +132,39 @@ namespace ZenEditor.DetailPanel
                 Populate(string.Empty);
             };
             h.Changed += RefreshLabel; // 外部変更(Undo 等)に追従。
-            return button;
+
+            // navigator があれば「コンテンツブラウザで表示(ScrollIntoView)」ボタンを右に足す。
+            if (_navigator == null || _registry == null)
+            {
+                return button;
+            }
+            var locate = new Button
+            {
+                Content = new TextBlock
+                {
+                    Text = "", // Segoe Fluent: Search(コンテンツブラウザで探して表示)
+                    FontFamily = new FontFamily("Segoe Fluent Icons,Segoe MDL2 Assets"),
+                },
+                Height = EditorHeight,
+                Padding = new Thickness(6, 0),
+                Margin = new Thickness(4, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            ToolTip.SetTip(locate, "コンテンツブラウザで表示");
+            locate.Click += (_, _) =>
+            {
+                if (AssetId.TryParse(h.GetString(), out AssetId id) && id.IsValid
+                    && _registry.TryGetAsset(id, out AssetRecord rec))
+                {
+                    _navigator.RevealAsset(rec.Path);
+                }
+            };
+
+            var dock = new DockPanel();
+            DockPanel.SetDock(locate, Dock.Right);
+            dock.Children.Add(locate);
+            dock.Children.Add(button); // 残り幅を占める
+            return dock;
         }
 
         // 参照先型に代入可能なアセットを索引から列挙し、ファイル名順に並べる(target==null は任意型)。
@@ -159,15 +195,14 @@ namespace ZenEditor.DetailPanel
         private static string NameOf(string virtualPath) => Path.GetFileNameWithoutExtension(virtualPath);
 
         // 参照先型を CLR 型へ。FullName 優先、無ければ wire id を IAssetTypeRegistry で解決。両方無効なら任意型(null)。
-        private Type? ResolveTarget(string? fullName, string? wireIdStr)
+        private Type? ResolveTarget(string? fullName, uint resourceTypeId)
         {
             if (!string.IsNullOrEmpty(fullName))
             {
                 return typeof(Asset).Assembly.GetType(fullName);
             }
-            if (!string.IsNullOrEmpty(wireIdStr)
-                && uint.TryParse(wireIdStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint wireId)
-                && _types != null && _types.TryGetTypeByWireId(wireId, out Type? t))
+            if (resourceTypeId != 0
+                && _types != null && _types.TryGetTypeByWireId(resourceTypeId, out Type? t))
             {
                 return t;
             }

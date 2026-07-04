@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using ZenEditor.Core.Assets;
 
 namespace ZenEditor.Core.Sync
@@ -41,6 +42,37 @@ namespace ZenEditor.Core.Sync
     public sealed record DestroyEntity(ChangeStamp Stamp, EntityId Id) : SceneSyncMessage(Stamp);
     public sealed record RenameEntityMsg(ChangeStamp Stamp, EntityId Id, string Name) : SceneSyncMessage(Stamp);
     public sealed record ReparentEntityMsg(ChangeStamp Stamp, EntityId Id, EntityId Parent, int Index) : SceneSyncMessage(Stamp);
+
+    /// <summary>
+    /// エンティティへコンポーネントを付ける(Spawn 後/追加時)。<paramref name="Fields"/> は
+    /// <c>StructValueTaggedCodec</c> が書いた ZTBS の完全 document(フィールド名がランタイム reflection との契約)。
+    /// ランタイムは型名 → TypeInfo → 生成 → reflection でフィールドを適用する。
+    /// </summary>
+    public sealed record AttachComponentMsg(ChangeStamp Stamp, EntityId Id, string ComponentTypeName, byte[] Fields) : SceneSyncMessage(Stamp);
+
+    /// <summary>
+    /// エンティティからコンポーネントを取り除く(detail panel の Remove Component 等)。ランタイムは
+    /// 型名 → TypeInfo で実型一致の既存コンポーネントを探して破棄する(次フレームの走査で mesh/light も消える)。
+    /// 1 エンティティに同型は 1 つ想定なので型名で一意に特定できる。
+    /// </summary>
+    public sealed record DetachComponentMsg(ChangeStamp Stamp, EntityId Id, string ComponentTypeName) : SceneSyncMessage(Stamp);
+
+    /// <summary>
+    /// アセット参照 Guid → ファイル絶対パスの対応をランタイムへ供給する(dev: エディタ組込みランタイム前提。
+    /// wire にはパス文字列のみ=軽量。ランタイムはマッピングをキャッシュし、実ロードは初回参照時に遅延)。
+    /// </summary>
+    public sealed record RegisterAssetPathMsg(ChangeStamp Stamp, AssetId Asset, string AbsolutePath) : SceneSyncMessage(Stamp);
+
+    /// <summary>
+    /// アセット参照 Guid → ランタイムが読める実ファイル絶対パスの解決(App の IAssetRegistry+IContentMount が実装)。
+    /// ランタイムがソースを読めない型(material/texture)は cook 出力のパスを返し(cook-on-resolve)、
+    /// cooked が参照する他アセット(material→albedo テクスチャ等)を <paramref name="dependencies"/> で報告する
+    /// (SceneSync が依存の RegisterAssetPath も送る)。
+    /// </summary>
+    public interface ISyncAssetPathResolver
+    {
+        bool TryResolve(AssetId id, out string absolutePath, out IReadOnlyList<AssetId> dependencies);
+    }
 
     /// <summary>
     /// Editor ⇄ Runtime のトランスポート seam。実体は gRPC(将来)、テストは fake のループバック。

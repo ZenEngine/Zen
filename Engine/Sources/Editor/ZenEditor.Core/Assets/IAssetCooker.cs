@@ -27,14 +27,24 @@ namespace ZenEditor.Core.Assets
 
         public IReadOnlyList<string> Warnings { get; init; } = Array.Empty<string>();
 
+        /// <summary>
+        /// cooked 成果物が参照する他アセット(例: material → albedo テクスチャ)。**cooker が宣言する**。
+        /// SceneSync の cook-on-resolve はこれを辿って依存の RegisterAssetPath も送る(型特判をしない)。
+        /// </summary>
+        public IReadOnlyList<AssetId> Dependencies { get; init; } = Array.Empty<AssetId>();
+
         public bool Success => Errors.Count == 0;
 
         public static AssetCookResult Ok(params string[] warnings) => new() { Warnings = warnings };
 
+        /// <summary>依存つきの成功(cooked が参照する他アセットを宣言する)。</summary>
+        public static AssetCookResult Ok(IReadOnlyList<AssetId> dependencies, params string[] warnings) =>
+            new() { Warnings = warnings, Dependencies = dependencies };
+
         public static AssetCookResult Fail(params string[] errors) => new() { Errors = errors };
 
         public AssetCookResult WithWarnings(params string[] warnings) =>
-            new() { Errors = Errors, Warnings = warnings };
+            new() { Errors = Errors, Warnings = warnings, Dependencies = Dependencies };
     }
 
     /// <summary>外部ツール起動仕様。実行はドライバ(成否は exit code + OutputPath の存在/manifest で判定)。</summary>

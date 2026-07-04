@@ -3,6 +3,8 @@
 #include "EntityId.h"
 #include <ZnEngine/EngineApi.h>
 #include <ZnCore/Containers/InplaceVector.h>
+#include <ZnCore/Reflection/Cast.h>       // FindComponentByType<T>(多相 Cast 検索)用
+#include <ZnCore/Reflection/SubclassOf.h> // FindComponentByType(TSubclassOf) 用
 #include <memory>
 #include <string>
 #include <vector>
@@ -17,9 +19,17 @@ namespace zen
 	* (コンポーネント間の階層は持たない)。transform の親子は<b>エンティティ階層</b>(<see cref="GetChildren"/>)で表し、
 	* 張り替えは <see cref="World"/> が管理する。World が Entity を所有(slot_map)。move-only。
 	*/
-	class Entity
+	class ZNENGINE_API Entity
 	{
 	public:
+		// unique_ptr のコンポーネントを所有するため move-only(暗黙 copy は InplaceVector のシグネチャに引きずられて
+		// 「使うと ill-formed」になり誤検出を招くので明示 delete する)。
+		Entity() = default;
+		Entity(Entity&&) noexcept = default;
+		Entity& operator=(Entity&&) noexcept = default;
+		Entity(const Entity&) = delete;
+		Entity& operator=(const Entity&) = delete;
+
 		// ----- 名前(GameObject 名相当)-----
 		[[nodiscard]] const std::string& GetName() const noexcept { return _name; }
 		void SetName(std::string name) { _name = std::move(name); }
@@ -32,14 +42,38 @@ namespace zen
 		/**
 		* 型からコンポーネントを生成して追加する(フラット)。
 		* `componentType` は EntityComponent 派生かつ reflection 登録(ZEN_REFLECT)済みでデフォルト構築可能なこと。
+		* 生成したコンポーネントを返す(呼び出し側がフィールドを書ける。所有は本エンティティ)。失敗で nullptr。
 		*/
-		ZNENGINE_API void CreateComponent(const TypeInfo* componentType);
+		EntityComponent* CreateComponent(const TypeInfo* componentType);
+
+		/**
+		* T(またはその派生)の最初のコンポーネントを reflection Cast で多相検索する(RTTI 非依存・無ければ nullptr)。
+		* ライト/メッシュ収集で sibling の TransformComponent や、基底 LightComponent(派生 Point/Directional 含む)を
+		* 拾うのに使う。型引数版なので戻り値も T*。
+		*/
+		template<typename T>
+		[[nodiscard]] T* FindComponentByType()
+		{
+			T* found{ nullptr };
+			ForEachComponent([&found](EntityComponent& component)
+			{
+				if (found == nullptr) { found = Cast<T>(&component); }
+			});
+			return found;
+		}
+
+		/**
+		* componentClass の<b>実型に厳密一致</b>する最初のコンポーネントを返す(無ければ nullptr)。型を値で受ける版。
+		* SceneSync の AttachComponent(upsert=既存があれば生成せず上書き)/ DetachComponent で使う。
+		* const TypeInfo* からは TSubclassOf の暗黙変換でそのまま渡せる。
+		*/
+		[[nodiscard]] EntityComponent* FindComponentByType(TSubclassOf<EntityComponent> componentClass);
 
 		/** 既存コンポーネントを追加し所有を引き取る(フラット)。component は new 済みであること。 */
-		ZNENGINE_API void AddComponent(EntityComponent* component);
+		void AddComponent(EntityComponent* component);
 
 		/** このエンティティのコンポーネントを破棄する。 */
-		ZNENGINE_API void DestroyComponent(ComponentID componentID);
+		void DestroyComponent(ComponentID componentID);
 
 		/** 所有する各コンポーネントへ fn(EntityComponent&) を適用する(ライト収集などの走査用)。 */
 		template<typename F>

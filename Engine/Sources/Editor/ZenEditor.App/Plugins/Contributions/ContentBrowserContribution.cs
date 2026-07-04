@@ -218,7 +218,10 @@ namespace ZenEditor.App.Plugins.Contributions
             {
                 Chord = new KeyChord(ModKeys.Ctrl, "S"),
                 CommandId = "ContentBrowser.Save",
-                When = ctx => ctx.Keys.GetString("focusedPanel") == "ContentBrowser",
+                // コンテンツブラウザにフォーカスがあり、**アセットが選択されている**ときだけ資産保存にする。
+                // Priority を上げてグローバルの File.SaveLevel に勝つ。アセット未選択(フォルダ/空)ならレベル保存へ委ねる。
+                When = ctx => ctx.Keys.GetString("focusedPanel") == "ContentBrowser" && ctx.AnyAsset(),
+                Priority = 10,
             });
 
             // "New Asset" サブメニュー: 作成可能型(Factory 持ち)を列挙し、型ごとに作成コマンド + 子メニュー項目を作る。

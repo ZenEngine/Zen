@@ -10,12 +10,15 @@ namespace Zen
             Name = "Renderer";
         }
 
+        // Debug=DLL / 非Debug=モノリシックLib(base が決める)。静的 Lib を複数モジュールへリンクすると
+        // 静的変数(CVar/TypeRegistry 登録)がモジュールごとに重複するため、Debug は DLL であること。
+        protected override string ModuleApiName => "RENDERER";
+
         public override void ConfigureAll(Configuration conf, CommonTarget target)
         {
             base.ConfigureAll(conf, target);
 
             conf.SolutionFolder = "Engine";
-            conf.Output = Configuration.OutputType.Lib;
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
 
@@ -25,6 +28,9 @@ namespace Zen
             conf.AddPrivateDependency<FileSystemProject>(target);
             // MeshFeature が znasset(RenderMeshData)を読み StaticMesh を生成する。
             conf.AddPrivateDependency<MeshCookProject>(target);
+
+            // シェーダーコンパイラ生成の .g.h(パス定数ミラー)を使用する。
+            AddGeneratedShaderHeaders(conf, target);
         }
     }
 }

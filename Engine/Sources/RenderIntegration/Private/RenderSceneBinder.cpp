@@ -1,0 +1,422 @@
+#include <ZnRenderIntegration/RenderSceneBinder.h>
+#include <ZnEngine/Entity/Entity.h>
+#include <ZnEngine/Entity/World.h>
+#include <ZnEngine/Entity/TransformComponent.h>
+#include <ZnEngine/Components/StaticMeshComponent.h>
+#include <ZnEngine/Components/LightComponent.h>
+#include <ZnEngine/Components/PointLightComponent.h>
+#include <ZnEngine/Components/DirectionalLightComponent.h>
+#include <ZnEngine/Components/SkyAtmosphereComponent.h>
+#include <ZnEngine/Assets/ResMaterial.h>
+#include <ZnEngine/Assets/ResStaticMesh.h>
+#include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnRenderer/MaterialSystem.h>
+#include <ZnRenderer/StaticMeshRenderResource.h>
+#include <ZnCore/Logging/Log.h>
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnCore/Math/Quaternion.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Reflection/Cast.h>
+#include <algorithm>
+#include <cstring>
+#include <utility>
+#include <vector>
+
+namespace zen
+{
+	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogRenderSceneBinder, Info, All);
+
+	RenderSceneBinder::RenderSceneBinder(World& world, RenderScene& scene, ResourceManager& resources)
+		: _world{ world }
+		, _meshFeature{ scene.GetMeshFeature() }
+		, _pointLights{ scene.GetPointLightFeature() }
+		, _directionalLights{ scene.GetDirectionalLightFeature() }
+		, _skyAtmosphere{ scene.GetSkyAtmosphereFeature() }
+		, _resources{ resources }
+		, _materials{ scene.GetMaterialSystem() } // feature processor / MaterialSystem は scene 経由で内部解決
+	{
+	}
+
+	RenderSceneBinder::~RenderSceneBinder()
+	{
+		Reset(); // features より先に破棄される前提(EngineLoop の Shutdown 順)で handle を返しておく
+	}
+
+	void RenderSceneBinder::SyncEntity(Entity& entity, EntityId id)
+	{
+		const uint64_t entityRaw{ static_cast<uint64_t>(id) };
+
+		// transform は sibling TransformComponent から(無ければ原点/単位回転)。entity 全体で共有して再導出する。
+		TransformComponent* spatial{ entity.FindComponentByType<TransformComponent>() };
+		const Vector3f translation{ spatial != nullptr ? spatial->GetLocalTranslation() : Vector3f{} };
+		const Quaternion rotation{ spatial != nullptr ? spatial->GetLocalRotation() : Quaternion::Identity };
+		const Matrix44f transform{ spatial != nullptr
+			? Matrix44f::FromScaleRotationTranslation(
+				spatial->GetLocalScale(), spatial->GetLocalRotation(), spatial->GetLocalTranslation())
+			: Matrix44f::Identity };
+
+		// 現況 component を upsert し、追跡中の ComponentID を集める。
+		std::vector<uint64_t> present{};
+		entity.ForEachComponent([&](EntityComponent& component)
+		{
+			if (SyncComponent(component, transform, translation, rotation, entityRaw))
+			{
+				present.push_back(component.GetComponentID().value);
+			}
+		});
+
+		// 消えた component の binding を解放する(diff)。
+		if (const auto it{ _entities.find(entityRaw) }; it != _entities.end())
+		{
+			for (const uint64_t componentId : it->second)
+			{
+				if (std::find(present.begin(), present.end(), componentId) == present.end())
+				{
+					ReleaseComponent(componentId);
+				}
+			}
+		}
+
+		if (present.empty())
+		{
+			_entities.erase(entityRaw);
+		}
+		else
+		{
+			_entities[entityRaw] = std::move(present);
+		}
+	}
+
+	void RenderSceneBinder::RemoveEntity(EntityId id)
+	{
+		const auto it{ _entities.find(static_cast<uint64_t>(id)) };
+		if (it == _entities.end())
+		{
+			return; // 未登録(描画対象を持たない entity / Reset 済み)は no-op(冪等)
+		}
+		for (const uint64_t componentId : it->second)
+		{
+			ReleaseComponent(componentId);
+		}
+		_entities.erase(it);
+	}
+
+	void RenderSceneBinder::Reset()
+	{
+		for (auto& [componentId, binding] : _components)
+		{
+			switch (binding.kind)
+			{
+			case ComponentBinding::Kind::StaticMesh:
+				_meshFeature.ReleaseMesh(binding.mesh); // 無効ハンドル(未取得)は no-op(冪等)
+				break;
+			case ComponentBinding::Kind::PointLight:
+				_pointLights.ReleaseLight(binding.pointLight);
+				break;
+			case ComponentBinding::Kind::DirectionalLight:
+				_directionalLights.ReleaseLight(binding.directionalLight);
+				break;
+			case ComponentBinding::Kind::SkyAtmosphere:
+				_skyAtmosphere.ClearParameters();
+				break;
+			}
+		}
+		_components.clear();
+		_entities.clear();
+	}
+
+	void RenderSceneBinder::RetryUnresolvedMeshes()
+	{
+		// SyncEntity は binding 群を書き換えるので、先に対象 entity を集めてから同期し直す。
+		std::vector<uint64_t> entityRaws{};
+		for (const auto& [componentId, binding] : _components)
+		{
+			if (binding.kind == ComponentBinding::Kind::StaticMesh && binding.unresolvedRefs
+				&& std::find(entityRaws.begin(), entityRaws.end(), binding.entityRaw) == entityRaws.end())
+			{
+				entityRaws.push_back(binding.entityRaw);
+			}
+		}
+		for (const uint64_t raw : entityRaws)
+		{
+			const EntityId id{ raw };
+			if (Entity* entity{ _world.GetEntity(id) })
+			{
+				SyncEntity(*entity, id);
+			}
+		}
+	}
+
+	bool RenderSceneBinder::SyncComponent(EntityComponent& component,
+		const Matrix44f& transform, const Vector3f& translation, const Quaternion& rotation, uint64_t entityRaw)
+	{
+		if (StaticMeshComponent* meshComponent{ Cast<StaticMeshComponent>(&component) })
+		{
+			return SyncMesh(*meshComponent, transform, entityRaw);
+		}
+		if (LightComponent* light{ Cast<LightComponent>(&component) })
+		{
+			SyncLight(*light, translation, rotation, entityRaw);
+			return true;
+		}
+		if (SkyAtmosphereComponent* skyAtmosphere{ Cast<SkyAtmosphereComponent>(&component) })
+		{
+			SyncSkyAtmosphere(*skyAtmosphere, rotation, entityRaw);
+			return true;
+		}
+		return false; // 描画に関与しない component(TransformComponent 等)は追跡しない
+	}
+
+	bool RenderSceneBinder::SyncMesh(StaticMeshComponent& component, const Matrix44f& transform, uint64_t entityRaw)
+	{
+		const uint64_t componentId{ component.GetComponentID().value };
+		bool unresolved{ false };
+
+		// 参照 Guid → Resource の解決(attach/変更時のみここへ来る。解決結果は component へ書き戻し=キャッシュ)。
+		TResourcePtr<ResStaticMesh> mesh{ component.Mesh() };
+		if (!mesh && mesh.AssetId().IsValid())
+		{
+			mesh = _resources.LoadByGuid<ResStaticMesh>(mesh.AssetId());
+			if (mesh)
+			{
+				component.SetMesh(mesh);
+				ZEN_LOG(LogRenderSceneBinder, Info, u8"StaticMesh を解決しました: guid={Guid}",
+					mesh.AssetId().ToString().GetData());
+			}
+			else
+			{
+				unresolved = true;
+			}
+		}
+
+		const auto found{ _components.find(componentId) };
+
+		if (!mesh && !mesh.AssetId().IsValid())
+		{
+			// 参照なし(guid 未設定/クリア): binding があれば外し、追跡しない。
+			if (found != _components.end())
+			{
+				ReleaseComponent(componentId);
+			}
+			return false;
+		}
+
+		if (!mesh)
+		{
+			// 参照はあるが未解決(パス未登録/ロード失敗): 未解決マークで RegisterAssetPath 到着を待つ。
+			if (found != _components.end())
+			{
+				_meshFeature.ReleaseMesh(found->second.mesh); // 解決済みだった参照が差し替えで未解決化した場合(無効は no-op)
+			}
+			ComponentBinding& binding{ _components[componentId] };
+			binding.kind = ComponentBinding::Kind::StaticMesh;
+			binding.mesh = MeshHandle{};
+			binding.unresolvedRefs = true;
+			binding.entityRaw = entityRaw;
+			return true;
+		}
+
+		// 解決済み: slot 数を算出し、slot ごとの上書きマテリアルを解決して acquire / 更新。
+		const StaticMeshRenderResource& resource{ mesh->RenderResource() };
+		uint32_t slotCount{ 1 };
+		for (const SubMesh& subMesh : resource.SubMeshes())
+		{
+			slotCount = (subMesh.materialSlot + 1 > slotCount) ? (subMesh.materialSlot + 1) : slotCount;
+		}
+
+		// per-slot: _overrideMaterials[slot] を attach 時に解決(書き戻し=キャッシュ)。無効 Guid/範囲外/未解決 slot は
+		// 既定(MaterialSystem の fallback を使用時に読む=EngineLoop の登録順序に依存しない)。
+		std::vector<uint32_t> slotMaterialIds(slotCount, _materials.GetFallbackMaterialId());
+		TArray<TResourcePtr<ResMaterial>>& overrides{ component.OverrideMaterials() };
+		const uint32_t overrideCount{ static_cast<uint32_t>(overrides.Num()) };
+		for (uint32_t slot{ 0 }; slot < slotCount && slot < overrideCount; ++slot)
+		{
+			TResourcePtr<ResMaterial> material{ overrides[slot] };
+			if (!material && material.AssetId().IsValid())
+			{
+				material = _resources.LoadByGuid<ResMaterial>(material.AssetId());
+				if (material)
+				{
+					overrides[slot] = material;
+					// slotCount(メッシュの materialSlot 総数)を併記: override は該当 slot の submesh にだけ効く。
+					ZEN_LOG(LogRenderSceneBinder, Info,
+						u8"Material を解決しました: slot={Slot}/{SlotCount} guid={Guid}",
+						slot, slotCount, material.AssetId().ToString().GetData());
+				}
+				else
+				{
+					unresolved = true; // RegisterAssetPath 到着時に再同期(それまでこの slot は既定)
+					continue;
+				}
+			}
+			if (material)
+			{
+				slotMaterialIds[slot] = ResolveMaterialId(material.AssetId(), *material);
+			}
+		}
+
+		ComponentBinding& binding{ _components[componentId] }; // 既存 or 新規(新規は mesh=無効)
+		binding.kind = ComponentBinding::Kind::StaticMesh;
+		binding.unresolvedRefs = unresolved;
+		binding.entityRaw = entityRaw;
+		if (binding.mesh == MeshHandle{})
+		{
+			binding.mesh = _meshFeature.AcquireMesh(resource, std::move(slotMaterialIds), transform);
+		}
+		else
+		{
+			// 参照差し替え・transform/マテリアル変更の全部を吸収する(per-entity 再導出なので常に上書きで十分)。
+			_meshFeature.SetMesh(binding.mesh, resource, std::move(slotMaterialIds));
+			_meshFeature.SetTransform(binding.mesh, transform);
+		}
+		return true;
+	}
+
+	uint32_t RenderSceneBinder::ResolveMaterialId(const Guid& guid, const ResMaterial& material)
+	{
+		// 同じマテリアル(Guid)は共有バッファに 1 レコード。ResMaterial は ResourceManager 所有の const 参照
+		// なので、Guid→materialId の対応は binding 側で持つ。
+		if (const auto it{ _materialIds.find(guid) }; it != _materialIds.end())
+		{
+			return it->second;
+		}
+		const uint32_t materialId{ _materials.Register(material.Record()) };
+		// 登録は attach/編集時のみ=その場で反映(件数小。dirty range 化は将来)。Upload が容量拡張で
+		// バッファを再生成しても、描画側(MeshFeature)は SRV を record 時に毎フレーム pull するので安全。
+		_materials.Upload();
+		_materialIds.emplace(guid, materialId);
+		return materialId;
+	}
+
+	void RenderSceneBinder::SyncLight(LightComponent& component,
+		const Vector3f& translation, const Quaternion& rotation, uint64_t entityRaw)
+	{
+		const uint64_t componentId{ component.GetComponentID().value };
+		const LinearColor color{ component.GetColor() };
+		const auto found{ _components.find(componentId) };
+
+		// kind はクラス型(実型)なので、同一 ComponentID の間は変わらない(upsert は同型再利用)。
+		if (component.GetLightKind() == LightKind::Point)
+		{
+			GpuPointLight record{};
+			record.color[0] = color.GetR();
+			record.color[1] = color.GetG();
+			record.color[2] = color.GetB();
+			record.intensity = component.GetIntensity();
+			std::memcpy(record.position, &translation, sizeof(record.position));
+			record.radius = Cast<PointLightComponent>(&component)->GetAttenuationRadius();
+
+			if (found == _components.end())
+			{
+				ComponentBinding& binding{ _components[componentId] };
+				binding.kind = ComponentBinding::Kind::PointLight;
+				binding.pointLight = _pointLights.AcquireLight(record);
+				binding.entityRaw = entityRaw;
+			}
+			else
+			{
+				_pointLights.UpdateLight(found->second.pointLight, record);
+			}
+		}
+		else
+		{
+			GpuDirectionalLight record{};
+			record.color[0] = color.GetR();
+			record.color[1] = color.GetG();
+			record.color[2] = color.GetB();
+			record.intensity = component.GetIntensity();
+			// 進行方向 = 回転 × forward(-Z)。シェーダは normalize(-direction) を Ldir に使う。
+			const Vector3f direction{ rotation.RotateVector(Vector3f{ 0.0f, 0.0f, -1.0f }) };
+			std::memcpy(record.direction, &direction, sizeof(record.direction));
+
+			if (found == _components.end())
+			{
+				ComponentBinding& binding{ _components[componentId] };
+				binding.kind = ComponentBinding::Kind::DirectionalLight;
+				binding.directionalLight = _directionalLights.AcquireLight(record);
+				binding.entityRaw = entityRaw;
+			}
+			else
+			{
+				_directionalLights.UpdateLight(found->second.directionalLight, record);
+			}
+		}
+	}
+
+	void RenderSceneBinder::SyncSkyAtmosphere(SkyAtmosphereComponent& component, const Quaternion& rotation, uint64_t entityRaw)
+	{
+		const uint64_t componentId{ component.GetComponentID().value };
+
+		// 単一レコード: 複数の SkyAtmosphereComponent があれば最後に同期されたものが勝つ。
+		SkyAtmosphereParams params{};
+		params.bottomRadiusKm = component.GetBottomRadiusKm();
+		params.topRadiusKm = component.GetTopRadiusKm();
+		const Vector3f rayleigh{ component.GetRayleighScattering() };
+		const Vector3f mieScattering{ component.GetMieScattering() };
+		const Vector3f mieExtinction{ component.GetMieExtinction() };
+		const Vector3f absorption{ component.GetAbsorptionExtinction() };
+		std::memcpy(params.rayleighScattering, &rayleigh, sizeof(params.rayleighScattering));
+		std::memcpy(params.mieScattering, &mieScattering, sizeof(params.mieScattering));
+		std::memcpy(params.mieExtinction, &mieExtinction, sizeof(params.mieExtinction));
+		std::memcpy(params.absorptionExtinction, &absorption, sizeof(params.absorptionExtinction));
+		params.rayleighScaleHeightKm = component.GetRayleighScaleHeightKm();
+		params.mieScaleHeightKm = component.GetMieScaleHeightKm();
+		params.miePhaseG = component.GetMiePhaseG();
+
+		const LinearColor groundAlbedo{ component.GetGroundAlbedo() };
+		params.groundAlbedo[0] = groundAlbedo.GetR();
+		params.groundAlbedo[1] = groundAlbedo.GetG();
+		params.groundAlbedo[2] = groundAlbedo.GetB();
+
+		// 太陽方向 = 「太陽へ向かう」方向。DirectionalLight と同じ規約(forward(-Z) = 光の進行方向)
+		// なので、その逆 = 回転 × (0,0,+1)。
+		const Vector3f sunDirection{ rotation.RotateVector(Vector3f{ 0.0f, 0.0f, 1.0f }) };
+		std::memcpy(params.sunDirection, &sunDirection, sizeof(params.sunDirection));
+
+		const LinearColor sunColor{ component.GetSunColor() };
+		const float sunIntensity{ component.GetSunIntensity() };
+		params.sunIlluminance[0] = sunColor.GetR() * sunIntensity;
+		params.sunIlluminance[1] = sunColor.GetG() * sunIntensity;
+		params.sunIlluminance[2] = sunColor.GetB() * sunIntensity;
+
+		params.multipleScatteringFactor = component.GetMultipleScatteringFactor();
+		params.kilometersPerWorldUnit = component.GetKilometersPerWorldUnit();
+		params.rayMarchMinSpp = component.GetRayMarchMinSpp();
+		params.rayMarchMaxSpp = component.GetRayMarchMaxSpp();
+		params.fastSky = component.GetFastSky();
+		params.fastAerialPerspective = component.GetFastAerialPerspective();
+		params.renderSunDisk = component.GetRenderSunDisk();
+		params.useDirectionalLightAsSun = component.GetUseDirectionalLightAsSun();
+
+		_skyAtmosphere.SetParameters(params);
+
+		ComponentBinding& binding{ _components[componentId] }; // 既存 or 新規(upsert)
+		binding.kind = ComponentBinding::Kind::SkyAtmosphere;
+		binding.entityRaw = entityRaw;
+	}
+
+	void RenderSceneBinder::ReleaseComponent(uint64_t componentId)
+	{
+		const auto it{ _components.find(componentId) };
+		if (it == _components.end())
+		{
+			return; // 未登録は no-op(冪等)
+		}
+		switch (it->second.kind)
+		{
+		case ComponentBinding::Kind::StaticMesh:
+			_meshFeature.ReleaseMesh(it->second.mesh); // 無効ハンドル(未取得)は no-op(冪等)
+			break;
+		case ComponentBinding::Kind::PointLight:
+			_pointLights.ReleaseLight(it->second.pointLight);
+			break;
+		case ComponentBinding::Kind::DirectionalLight:
+			_directionalLights.ReleaseLight(it->second.directionalLight);
+			break;
+		case ComponentBinding::Kind::SkyAtmosphere:
+			_skyAtmosphere.ClearParameters();
+			break;
+		}
+		_components.erase(it);
+	}
+}

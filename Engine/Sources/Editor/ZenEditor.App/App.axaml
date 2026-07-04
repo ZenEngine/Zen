@@ -19,7 +19,7 @@
             <dp:DetailPanel DataContext="{Binding ContentViewModel}" />
         </DataTemplate>
         <DataTemplate DataType="docking:ViewportTool">
-            <views:ViewportView />
+            <views:ViewportView DataContext="{Binding ContentViewModel}" />
         </DataTemplate>
         <DataTemplate DataType="docking:LogPanelTool">
             <views:LogPanelView DataContext="{Binding ContentViewModel}" />

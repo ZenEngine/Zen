@@ -87,12 +87,21 @@ namespace zen::rhi
 		}
 	}
 
-	void CommandContextD3D12::SetFrameConstants(GpuVA va)
+	void CommandContextD3D12::SetViewConstants(GpuVA va)
 	{
 		_commandList->SetComputeRootConstantBufferView(1, va);
 		if (_queueType == CommandQueueType::Graphics)
 		{
 			_commandList->SetGraphicsRootConstantBufferView(1, va);
+		}
+	}
+
+	void CommandContextD3D12::SetPassConstants(GpuVA va)
+	{
+		_commandList->SetComputeRootConstantBufferView(2, va);
+		if (_queueType == CommandQueueType::Graphics)
+		{
+			_commandList->SetGraphicsRootConstantBufferView(2, va);
 		}
 	}
 

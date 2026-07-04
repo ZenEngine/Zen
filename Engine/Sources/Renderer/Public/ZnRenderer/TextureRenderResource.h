@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRenderer/RendererApi.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Containers/Span.h>
@@ -12,7 +13,7 @@ namespace zen
 	* これ自体は識別子を持たず直列化もされない(直列化形は cooked ピクセル/.znasset)。move-only。
 	* 現状 RGBA8(R8G8B8A8_Unorm)のみ・mip 無し(骨格)。
 	*/
-	class TextureRenderResource final
+	class ZNRENDERER_API TextureRenderResource final
 	{
 	public:
 		TextureRenderResource() = default;

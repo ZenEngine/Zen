@@ -1,0 +1,30 @@
+#include <ZnRenderer/RenderScene.h>
+#include <ZnRenderCore/IRenderFeature.h>
+#include <ZnRenderer/RenderSystem.h>
+
+namespace zen
+{
+	RenderScene::RenderScene(RenderSystem& system)
+		: _meshFeature{ std::make_unique<MeshFeature>(system.GetDevice(), system.GetShaderLibrary()) }
+		, _pointLights{ std::make_unique<PointLightFeature>(system.GetDevice()) }
+		, _directionalLights{ std::make_unique<DirectionalLightFeature>(system.GetDevice()) }
+		, _skyAtmosphere{ std::make_unique<SkyAtmosphereFeature>(system.GetDevice(), system.GetShaderLibrary()) }
+		, _materials{ system.GetMaterialSystem() }
+	{
+		// 組み込みの draw-packet feature を列挙対象へ(light features は draw packet を出さないので載せない)。
+		_features.push_back(_meshFeature.get());
+		// 共有マテリアルバッファは参照で結線(SRV index は feature が record 時に毎フレーム pull する。
+		// index をキャッシュするとバッファ再生成=SRV 変化で stale になるため、キャッシュ API は持たない)。
+		_meshFeature->SetMaterialSystem(&system.GetMaterialSystem());
+	}
+
+	RenderScene::~RenderScene() = default;
+
+	void RenderScene::AddFeature(IRenderFeature* feature)
+	{
+		if (feature != nullptr)
+		{
+			_features.push_back(feature);
+		}
+	}
+}

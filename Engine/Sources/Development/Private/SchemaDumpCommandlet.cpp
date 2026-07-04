@@ -11,9 +11,11 @@
 #include <ZnJson/JsonSerializer.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <new>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -25,7 +27,7 @@ namespace zen
 {
 	namespace
 	{
-		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogSchemaDump, Display, All);
+		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogSchemaDump, Info, All);
 
 		// ReflectedKind → 安定文字列(C++ enum と 1:1)。
 		[[nodiscard]] const char8_t* KindName(ReflectedKind kind) noexcept
@@ -52,42 +54,124 @@ namespace zen
 			}
 		}
 
-		// 「type」参照(Struct/Enum のとき型名を書く)。
-		void WriteTypeRef(JsonWriter& w, ReflectedKind kind, const TypeInfo* refType)
+		/**
+		* 型記述(ReflectedTypeDesc)の属性を書く。**フィールド自身と配列要素の両方がこの1関数を通る**ので、
+		* Struct/Enum の型名も ResourceRef の resourceTypeId も置き場所によらず同じ形で出る。
+		*/
+		void WriteTypeDescAttributes(JsonWriter& w, const ReflectedTypeDesc& type)
 		{
-			if ((kind == ReflectedKind::Struct || kind == ReflectedKind::Enum) && refType != nullptr)
+			if ((type.kind == ReflectedKind::Struct || type.kind == ReflectedKind::Enum) && type.structType != nullptr)
 			{
 				w.BeginField(u8"type");
-				w.WriteString(refType->GetName());
+				w.WriteString(type.structType->GetName());
 				w.EndField();
+			}
+			// アセット参照は参照先の wire 型 ID を出す(エディタが型制約=どのアセット型を選べるかに使う)。
+			if (type.kind == ReflectedKind::ResourceRef)
+			{
+				w.BeginField(u8"resourceTypeId"); w.WriteUInt64(type.resourceTypeId); w.EndField();
 			}
 		}
 
-		void WriteField(JsonWriter& w, const ReflectedField& field, bool withLayout)
+		// この kind は field の既定値を JSON に出せるか(scalar/enum/struct のみ。
+		// String/Vector/ResourceRef/Map はエディタの空/null が正しいので出さない)。
+		[[nodiscard]] bool HasEmittableDefault(ReflectedKind kind) noexcept
+		{
+			switch (kind)
+			{
+			case ReflectedKind::Bool:
+			case ReflectedKind::Int8:  case ReflectedKind::UInt8:
+			case ReflectedKind::Int16: case ReflectedKind::UInt16:
+			case ReflectedKind::Int32: case ReflectedKind::UInt32:
+			case ReflectedKind::Int64: case ReflectedKind::UInt64:
+			case ReflectedKind::Float: case ReflectedKind::Double:
+			case ReflectedKind::Enum:  case ReflectedKind::Struct:
+				return true;
+			default:
+				return false;
+			}
+		}
+
+		[[nodiscard]] int64_t ReadIntegerAsInt64(ReflectedKind kind, const void* p) noexcept
+		{
+			switch (kind)
+			{
+			case ReflectedKind::Int8:   return *static_cast<const int8_t*>(p);
+			case ReflectedKind::UInt8:  return *static_cast<const uint8_t*>(p);
+			case ReflectedKind::Int16:  return *static_cast<const int16_t*>(p);
+			case ReflectedKind::UInt16: return *static_cast<const uint16_t*>(p);
+			case ReflectedKind::Int32:  return *static_cast<const int32_t*>(p);
+			case ReflectedKind::UInt32: return *static_cast<const uint32_t*>(p);
+			case ReflectedKind::Int64:  return *static_cast<const int64_t*>(p);
+			case ReflectedKind::UInt64: return static_cast<int64_t>(*static_cast<const uint64_t*>(p));
+			default:                    return 0;
+			}
+		}
+
+		// 型記述に従って valuePtr の既定値を書く。**scalar と nested struct を再帰**で扱う
+		// (struct は所有インスタンスの該当バイト列から各サブフィールドを読む=フィールド単位の既定を捉える)。
+		void WriteDefaultValue(JsonWriter& w, const ReflectedTypeDesc& type, const void* valuePtr)
+		{
+			switch (type.kind)
+			{
+			case ReflectedKind::Bool:   w.WriteBool(*static_cast<const bool*>(valuePtr)); break;
+			case ReflectedKind::Float:  w.WriteDouble(*static_cast<const float*>(valuePtr)); break;
+			case ReflectedKind::Double: w.WriteDouble(*static_cast<const double*>(valuePtr)); break;
+			case ReflectedKind::UInt8:  w.WriteUInt64(*static_cast<const uint8_t*>(valuePtr)); break;
+			case ReflectedKind::UInt16: w.WriteUInt64(*static_cast<const uint16_t*>(valuePtr)); break;
+			case ReflectedKind::UInt32: w.WriteUInt64(*static_cast<const uint32_t*>(valuePtr)); break;
+			case ReflectedKind::UInt64: w.WriteUInt64(*static_cast<const uint64_t*>(valuePtr)); break;
+			case ReflectedKind::Int8:
+			case ReflectedKind::Int16:
+			case ReflectedKind::Int32:
+			case ReflectedKind::Int64:  w.WriteInt64(ReadIntegerAsInt64(type.kind, valuePtr)); break;
+			case ReflectedKind::Enum:
+				w.WriteInt64(ReadIntegerAsInt64(
+					type.structType != nullptr ? type.structType->GetUnderlyingKind() : ReflectedKind::Int32,
+					valuePtr));
+				break;
+			case ReflectedKind::Struct:
+				w.BeginObject();
+				if (type.structType != nullptr)
+				{
+					for (const ReflectedField& sub : type.structType->GetFields())
+					{
+						if (!HasEmittableDefault(sub.type.kind))
+						{
+							continue;
+						}
+						w.BeginField(sub.name);
+						WriteDefaultValue(w, sub.type, static_cast<const std::byte*>(valuePtr) + sub.offset);
+						w.EndField();
+					}
+				}
+				w.EndObject();
+				break;
+			default:
+				w.WriteNull();
+				break;
+			}
+		}
+
+		void WriteField(JsonWriter& w, const ReflectedField& field, bool withLayout, const void* instanceBase)
 		{
 			w.BeginObject();
 
 			w.BeginField(u8"name"); w.WriteString(field.name); w.EndField();
-			w.BeginField(u8"kind"); w.WriteString(KindName(field.kind)); w.EndField();
+			w.BeginField(u8"kind"); w.WriteString(KindName(field.type.kind)); w.EndField();
 
-			if (field.kind == ReflectedKind::Vector)
+			if (field.type.kind == ReflectedKind::Vector)
 			{
 				w.BeginField(u8"element");
 				w.BeginObject();
-				w.BeginField(u8"kind"); w.WriteString(KindName(field.elementKind)); w.EndField();
-				WriteTypeRef(w, field.elementKind, field.elementStructType);
+				w.BeginField(u8"kind"); w.WriteString(KindName(field.element.kind)); w.EndField();
+				WriteTypeDescAttributes(w, field.element);
 				w.EndObject();
 				w.EndField();
 			}
 			else
 			{
-				WriteTypeRef(w, field.kind, field.structType);
-			}
-
-			// アセット参照は参照先の wire 型 ID を出す(エディタが型制約=どのアセット型を選べるかに使う)。
-			if (field.kind == ReflectedKind::ResourceRef)
-			{
-				w.BeginField(u8"resourceTypeId"); w.WriteUInt64(field.resourceTypeId); w.EndField();
+				WriteTypeDescAttributes(w, field.type);
 			}
 
 			if (field.IsTransient())
@@ -102,6 +186,15 @@ namespace zen
 			if (withLayout)
 			{
 				w.BeginField(u8"offset"); w.WriteUInt64(field.offset); w.EndField();
+			}
+
+			// 既定値: 所有インスタンスの当該フィールド(base + offset)から読む。エディタが 0 合成ではなく
+			// C++ の初期化子(例 LinearColor _color{1,1,1,1})を使えるようにする。
+			if (instanceBase != nullptr && HasEmittableDefault(field.type.kind))
+			{
+				w.BeginField(u8"default");
+				WriteDefaultValue(w, field.type, static_cast<const std::byte*>(instanceBase) + field.offset);
+				w.EndField();
 			}
 
 			w.EndObject();
@@ -172,9 +265,21 @@ namespace zen
 				}
 				w.BeginField(u8"fields");
 				w.BeginArray();
+				// 既定値を読むため一度だけデフォルト構築する(可能な型のみ)。全フィールドで共有して読む。
+				void* instance{ nullptr };
+				if (type.CanConstruct() && type.GetSize() > 0)
+				{
+					instance = ::operator new(type.GetSize(), std::align_val_t{ type.GetAlignment() });
+					type.ConstructAt(instance);
+				}
 				for (const ReflectedField& field : type.GetFields())
 				{
-					WriteField(w, field, withLayout);
+					WriteField(w, field, withLayout, instance);
+				}
+				if (instance != nullptr)
+				{
+					type.DestructAt(instance);
+					::operator delete(instance, std::align_val_t{ type.GetAlignment() });
 				}
 				w.EndArray();
 				w.EndField();
@@ -185,7 +290,7 @@ namespace zen
 
 		class SchemaDumpCommandlet final : public Commandlet
 		{
-			ZEN_REFLECT_BODY();
+			ZEN_REFLECT_BODY()
 		public:
 			[[nodiscard]] const char8_t* Description() const override
 			{
@@ -255,7 +360,7 @@ namespace zen
 					return 1;
 				}
 
-				ZEN_LOG(LogSchemaDump, Display, u8"スキーマを書き出しました: {Path} ({Count} 型)",
+				ZEN_LOG(LogSchemaDump, Info, u8"スキーマを書き出しました: {Path} ({Count} 型)",
 					outPath.GetData(), static_cast<int64_t>(sorted.size()));
 				return 0;
 			}

@@ -38,7 +38,8 @@ namespace ZenEditor.DetailPanel
             // C++ reflection スキーマ由来の数学型(フィールドは _x/_y/_z[/_w])。Vector3Editor は
             // 子フィールド数に依存しないので Quaternion(4 成分)にも流用できる(横並びスピナー)。
             RegisterStruct("Vector3f", Vector3Editor);
-            RegisterStruct("Quaternion", Vector3Editor);
+            // Quaternion は内部はクォータニオン(_x/_y/_z/_w)のまま、表示・編集は ZXY オイラー角(度)で行う。
+            RegisterStruct("Quaternion", QuaternionEditor);
         }
 
         /// <summary>struct id に専用エディタを登録する(プラグインからも拡張可能)。</summary>
@@ -165,9 +166,10 @@ namespace ZenEditor.DetailPanel
                     h.SetDouble(v);
                 }
             };
-            // 1ジェスチャ(スクラブ/編集)を1 Undo に束ねる。
-            sb.EditStarted += () => h.Undo?.BeginBatch("Edit " + h.Desc.EffectiveDisplayName);
-            sb.EditEnded += () => h.Undo?.EndBatch();
+            // 1ジェスチャ(スクラブ/編集)= ライブ編集。ドラッグ中はランタイムへ反映するが履歴は積まず、
+            // 確定時(EditEnded)に「開始前→確定値」の Undo を1件だけ積む。
+            sb.EditStarted += () => h.BeginLiveEdit();
+            sb.EditEnded += () => h.EndLiveEdit();
             return sb;
         }
 
@@ -257,6 +259,80 @@ namespace ZenEditor.DetailPanel
             return panel;
         }
 
+        /// <summary>
+        /// Quaternion: 内部は四元数(_x/_y/_z/_w)のまま、表示・編集は **ZXY 外部回転のオイラー角(度)**。
+        /// 変換はランタイム(<c>Quaternion::ToEulerZXYEx/FromEulerZXYEx</c>)ミラーの Mathematics を使う
+        /// (特異点=フリップは Ex 変種が処理)。編集中はパネルを作り直さないので表示角は安定(ドラッグで巻き上げ可)。
+        /// </summary>
+        private static Control QuaternionEditor(PropertyHandle h)
+        {
+            var children = h.Children().ToList();
+            PropertyHandle? Comp(string n) => children.FirstOrDefault(
+                c => string.Equals(c.Desc.Name.TrimStart('_'), n, StringComparison.OrdinalIgnoreCase));
+            PropertyHandle? cx = Comp("x"), cy = Comp("y"), cz = Comp("z"), cw = Comp("w");
+            if (cx is null || cy is null || cz is null || cw is null)
+            {
+                return Vector3Editor(h); // 想定外スキーマ(4成分でない)は生成分表示にフォールバック
+            }
+
+            const double R2D = 180.0 / Math.PI;
+            const double D2R = Math.PI / 180.0;
+
+            Mathematics.Vector3 euler = new Mathematics.Quaternion(
+                (float)cx.GetDouble(), (float)cy.GetDouble(), (float)cz.GetDouble(), (float)cw.GetDouble()).ToEulerZXYEx();
+            double[] deg = { euler.X * R2D, euler.Y * R2D, euler.Z * R2D };
+
+            var boxes = new SpinBox[3];
+
+            void WriteBack()
+            {
+                Mathematics.Quaternion q = Mathematics.Quaternion.FromEulerZXYEx(
+                    (float)(boxes[0].Value * D2R), (float)(boxes[1].Value * D2R), (float)(boxes[2].Value * D2R));
+                // 4成分をまとめて親(struct)ハンドルへ1 Set。内部はクォータニオンのまま。ライブ編集中は
+                // ランタイム反映のみ(履歴は積まない)、確定時に1件だけ積まれる(下の BeginLiveEdit/EndLiveEdit)。
+                var sv = new StructValue();
+                sv.Fields[cx.Desc.Name] = new ScalarValue((double)q.X);
+                sv.Fields[cy.Desc.Name] = new ScalarValue((double)q.Y);
+                sv.Fields[cz.Desc.Name] = new ScalarValue((double)q.Z);
+                sv.Fields[cw.Desc.Name] = new ScalarValue((double)q.W);
+                h.Set(sv);
+            }
+
+            var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            string[] axes = { "X", "Y", "Z" };
+            for (int i = 0; i < 3; i++)
+            {
+                var box = new SpinBox
+                {
+                    MinWidth = 56,
+                    MinHeight = 0,
+                    Height = EditorHeight,
+                    Padding = new Avalonia.Thickness(4, 0),
+                    FormatString = "0.###",
+                    Increment = 0.5, // 度/px(回転のスクラブ速度)
+                    Value = deg[i],
+                    VerticalAlignment = VerticalAlignment.Center,
+                    VerticalContentAlignment = VerticalAlignment.Center,
+                };
+                box.ValueChanged += _ => WriteBack();
+                box.EditStarted += () => h.BeginLiveEdit();
+                box.EditEnded += () => h.EndLiveEdit();
+                boxes[i] = box;
+
+                var field = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+                field.Children.Add(new TextBlock
+                {
+                    Text = axes[i],
+                    Width = 12,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = AxisBrush(axes[i]),
+                });
+                field.Children.Add(box);
+                panel.Children.Add(field);
+            }
+            return panel;
+        }
+
         private static IBrush AxisBrush(string axis) => axis switch
         {
             "X" => new SolidColorBrush(Color.FromRgb(0xD8, 0x5A, 0x5A)),
@@ -319,8 +395,13 @@ namespace ZenEditor.DetailPanel
         /// <summary>LinearColor: スウォッチをクリックすると円形 ColorPicker のフライアウトを開く。</summary>
         private static Control LinearColorEditor(PropertyHandle h)
         {
-            var children = h.Children().ToDictionary(c => c.Desc.Name, c => c);
-            PropertyHandle? Ch(string n) => children.TryGetValue(n, out PropertyHandle? c) ? c : null;
+            // 成分の照合は先頭アンダースコアを除いた大小文字非依存で行う。C++ reflection スキーマ由来の
+            // LinearColor はフィールド名が _r/_g/_b/_a(小文字・下線付き)なので、"R"/"G"/"B"/"A" 直引きだと
+            // 全て null になり、書き込み(→dirty)も初期読み取りも失われていた。
+            var children = h.Children().ToList();
+            static string Norm(string n) => n.TrimStart('_');
+            PropertyHandle? Ch(string n) =>
+                children.FirstOrDefault(c => string.Equals(Norm(c.Desc.Name), n, StringComparison.OrdinalIgnoreCase));
             float Read(string n, float def) => (float)(Ch(n)?.GetDouble() ?? def);
 
             var picker = new ColorPicker
@@ -340,26 +421,45 @@ namespace ZenEditor.DetailPanel
                 Background = new SolidColorBrush(ToSrgbColor(picker.Color)),
             };
 
+            void WriteColor(LinearColor c)
+            {
+                ((SolidColorBrush)swatch.Background!).Color = ToSrgbColor(c);
+                // 4成分をまとめて親(struct)ハンドルへ1 Set(ライブ編集中は反映のみ・履歴は積まない)。
+                var sv = new StructValue();
+                void Set(string n, float v)
+                {
+                    if (Ch(n) is { } ch)
+                    {
+                        sv.Fields[ch.Desc.Name] = new ScalarValue((double)v);
+                    }
+                }
+                Set("R", c.R);
+                Set("G", c.G);
+                Set("B", c.B);
+                Set("A", c.A);
+                h.Set(sv);
+            }
+
             picker.PropertyChanged += (_, e) =>
             {
-                if (e.Property != ColorPicker.ColorProperty)
+                if (e.Property == ColorPicker.ColorProperty)
                 {
-                    return;
+                    WriteColor(picker.Color);
                 }
-                LinearColor c = picker.Color;
-                ((SolidColorBrush)swatch.Background!).Color = ToSrgbColor(c);
-                Ch("R")?.SetDouble(c.R);
-                Ch("G")?.SetDouble(c.G);
-                Ch("B")?.SetDouble(c.B);
-                Ch("A")?.SetDouble(c.A);
             };
+
+            var flyout = new Flyout { Content = picker };
+            // フライアウト開→閉を1ジェスチャに。開いている間はランタイムへライブ反映(履歴は積まない)、
+            // 閉じたときに「開始前→確定色」の Undo を1件だけ積む。
+            flyout.Opened += (_, _) => h.BeginLiveEdit();
+            flyout.Closed += (_, _) => h.EndLiveEdit();
 
             return new Button
             {
                 Content = swatch,
                 Padding = new Avalonia.Thickness(2),
                 VerticalAlignment = VerticalAlignment.Center,
-                Flyout = new Flyout { Content = picker },
+                Flyout = flyout,
             };
         }
 

@@ -19,14 +19,22 @@ namespace ZenEditor.Reflection.Entities
             {
                 return null;
             }
-            return new ComponentInstance(cls, DefaultValues.ForClass(_registry, cls), IsSpatial(cls));
+            return Build(cls);
         }
 
         /// <summary>
-        /// cls が SpatialComponent(C++ の <c>SpatialComponent</c> 派生)かどうかを継承チェーンから判定する。
-        /// Spatial なコンポーネントだけが階層(ツリー)にネストできる。
+        /// クラスからコンポーネント実体を組む。既定値は <see cref="DefaultValues"/>(スキーマの per-field 既定=
+        /// C++ 初期化子を反映)。TransformComponent の scale=1/rotation=identity や Light の color=白も、
+        /// スキーマ既定として自然に入る(以前の型別の特別対応は不要)。
         /// </summary>
-        public bool IsSpatial(ZnClass cls) => DerivesFrom(cls, "SpatialComponent");
+        private ComponentInstance Build(ZnClass cls) =>
+            new(cls, DefaultValues.ForClass(_registry, cls), IsTransform(cls));
+
+        /// <summary>
+        /// cls が TransformComponent(C++ の <c>TransformComponent</c> 派生)かどうかを継承チェーンから判定する。
+        /// transform なコンポーネントだけが階層(ツリー)にネストできる。
+        /// </summary>
+        public bool IsTransform(ZnClass cls) => DerivesFrom(cls, "TransformComponent");
 
         private bool DerivesFrom(ZnClass cls, string baseName)
         {
@@ -42,11 +50,11 @@ namespace ZenEditor.Reflection.Entities
         }
 
         /// <summary>
-        /// 新規エンティティの既定コンポーネントを作る。SpatialComponent があればそれ、
+        /// 新規エンティティの既定コンポーネントを作る。TransformComponent があればそれ、
         /// 無ければ(mock スキーマ等)レジストリ内の最初のクラスにフォールバックする。
         /// </summary>
         public ComponentInstance? CreateDefaultComponent() =>
-            CreateComponent("SpatialComponent") ?? CreateFirstClass();
+            CreateComponent("TransformComponent") ?? CreateFirstClass();
 
         /// <summary>
         /// 追加候補のコンポーネント型を名前順で返す。基本は EntityComponent 派生(基底自身は除く)。
@@ -82,7 +90,7 @@ namespace ZenEditor.Reflection.Entities
             {
                 if (type is ZnClass cls)
                 {
-                    return new ComponentInstance(cls, DefaultValues.ForClass(_registry, cls), IsSpatial(cls));
+                    return Build(cls);
                 }
             }
             return null;

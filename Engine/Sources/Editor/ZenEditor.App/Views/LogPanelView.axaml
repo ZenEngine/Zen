@@ -25,6 +25,17 @@
             </StackPanel>
         </Border>
 
+        <!-- コンソール入力: Enter でランタイムのコンソールコマンドを IPC 実行(例: r.DebugView 1)。 -->
+        <Border DockPanel.Dock="Bottom" Background="#1E2225" BorderBrush="#0F1113"
+                BorderThickness="0,1,0,0" Padding="6,4">
+            <TextBox Text="{Binding CommandInput}" Watermark="コンソールコマンド (例: r.DebugView 1)"
+                     FontFamily="Cascadia Mono,Consolas,monospace" FontSize="12">
+                <TextBox.KeyBindings>
+                    <KeyBinding Gesture="Enter" Command="{Binding SubmitCommandCommand}" />
+                </TextBox.KeyBindings>
+            </TextBox>
+        </Border>
+
         <!-- ログ本体 -->
         <ListBox x:Name="List" ItemsSource="{Binding Entries}"
                  Background="Transparent" BorderThickness="0"

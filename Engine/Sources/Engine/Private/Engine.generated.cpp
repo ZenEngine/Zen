@@ -5,9 +5,10 @@
 #include <ZnEngine/Components/LightComponent.h>
 #include <ZnEngine/Components/MeshComponent.h>
 #include <ZnEngine/Components/PointLightComponent.h>
+#include <ZnEngine/Components/SkyAtmosphereComponent.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Entity/EntityComponent.h>
-#include <ZnEngine/Entity/SpatialComponent.h>
+#include <ZnEngine/Entity/TransformComponent.h>
 
 namespace zen
 {
@@ -19,7 +20,7 @@ ZEN_END_REFLECT(DirectionalLightComponent)
 namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(LightComponent)
-	ZEN_REFLECT_SUPER(SpatialComponent)
+	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_FIELD(_color)
 	ZEN_REFLECT_FIELD(_intensity)
 ZEN_END_REFLECT(LightComponent)
@@ -29,6 +30,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(MeshComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_FIELD(_overrideMaterials)
 ZEN_END_REFLECT(MeshComponent)
 }
 
@@ -38,6 +40,33 @@ ZEN_BEGIN_REFLECT_CLASS(PointLightComponent)
 	ZEN_REFLECT_SUPER(LightComponent)
 	ZEN_REFLECT_FIELD(_attenuationRadius)
 ZEN_END_REFLECT(PointLightComponent)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(SkyAtmosphereComponent)
+	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_FIELD(_bottomRadiusKm)
+	ZEN_REFLECT_FIELD(_topRadiusKm)
+	ZEN_REFLECT_FIELD(_rayleighScattering)
+	ZEN_REFLECT_FIELD(_rayleighScaleHeightKm)
+	ZEN_REFLECT_FIELD(_mieScattering)
+	ZEN_REFLECT_FIELD(_mieExtinction)
+	ZEN_REFLECT_FIELD(_mieScaleHeightKm)
+	ZEN_REFLECT_FIELD(_miePhaseG)
+	ZEN_REFLECT_FIELD(_absorptionExtinction)
+	ZEN_REFLECT_FIELD(_groundAlbedo)
+	ZEN_REFLECT_FIELD(_sunColor)
+	ZEN_REFLECT_FIELD(_sunIntensity)
+	ZEN_REFLECT_FIELD(_multipleScatteringFactor)
+	ZEN_REFLECT_FIELD(_kilometersPerWorldUnit)
+	ZEN_REFLECT_FIELD(_rayMarchMinSpp)
+	ZEN_REFLECT_FIELD(_rayMarchMaxSpp)
+	ZEN_REFLECT_FIELD(_fastSky)
+	ZEN_REFLECT_FIELD(_fastAerialPerspective)
+	ZEN_REFLECT_FIELD(_renderSunDisk)
+	ZEN_REFLECT_FIELD(_useDirectionalLightAsSun)
+ZEN_END_REFLECT(SkyAtmosphereComponent)
 }
 
 namespace zen
@@ -56,10 +85,10 @@ ZEN_END_REFLECT(EntityComponent)
 
 namespace zen
 {
-ZEN_BEGIN_REFLECT_CLASS(SpatialComponent)
+ZEN_BEGIN_REFLECT_CLASS(TransformComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_FIELD(_translation)
 	ZEN_REFLECT_FIELD(_rotation)
 	ZEN_REFLECT_FIELD(_scale)
-ZEN_END_REFLECT(SpatialComponent)
+ZEN_END_REFLECT(TransformComponent)
 }

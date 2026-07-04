@@ -12,6 +12,8 @@ namespace zen
 	{
 		Hello = 1,
 		SceneSync = 2,
+		Log = 3,            // ランタイム → エディタのログ転送(C# RuntimeChannel.MessageType.Log と一致)。
+		ConsoleCommand = 4, // エディタ → ランタイムのコンソールコマンド実行(payload = UTF-8 のコマンド行)。
 	};
 
 	struct EditorRuntimeMessage
@@ -42,6 +44,13 @@ namespace zen
 
 		/** 受信スレッドが積んだメッセージを main thread 側で取り出す。 */
 		[[nodiscard]] virtual bool TryDequeue(EditorRuntimeMessage& outMessage) = 0;
+
+		/**
+		* ログ1件をエディタへ転送する(Log フレーム)。**任意スレッドから呼べる**(ログは各スレッドが出す)。
+		* 実際の送信は内部の送信スレッドが行い、呼び出し側は待たない(ゲームスレッドを塞がない)。
+		* 未接続/キュー溢れ時はドロップ(ベストエフォート)。`category` は null 終端、`message` は長さ指定。
+		*/
+		virtual void SendLog(uint8_t verbosity, const char8_t* category, const char8_t* message, size_t messageLength) = 0;
 	};
 
 	/** エディタリンクを生成する(合成ルート=Launcher が呼ぶ)。基底型で返し具象を隠す。 */

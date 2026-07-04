@@ -39,7 +39,8 @@ namespace ZenEditor.App
                     ? loaded
                     : throw new InvalidOperationException(
                         $"リフレクションスキーマを読み込めませんでした: {EditorPaths.ReflectionSchemaFile}。" +
-                        "C++ ランタイムを --run=SchemaDump で実行してスキーマを生成してください。"));
+                        "ランタイムで生成してください: " +
+                        $"Zen-Entry.exe --run=SchemaDump --out=\"{EditorPaths.ReflectionSchemaFile}\""));
             // スキーマからエンティティ/コンポーネントを生成するファクトリ(Entity メニューが使う)。
             services.AddSingleton<EntityFactory>();
             // アウトライナーは Core の SceneOutlinerDataSource(ISceneService 駆動)を使う。
@@ -59,7 +60,14 @@ namespace ZenEditor.App
             services.AddSingleton<RuntimeChannel>(); // ランタイム⇔エディタの生 TCP チャネル
             services.AddSingleton<RuntimeSceneSyncBridge>();
             services.AddSingleton<ISceneSyncBridge>(sp => sp.GetRequiredService<RuntimeSceneSyncBridge>());
+            // アセット参照 Guid → ランタイムが読める絶対パス(SceneSync の RegisterAssetPath 用)。
+            // material/texture は cook-on-resolve(descriptor の RuntimeUsesCookedOutput 駆動)で cooked パスを返す。
+            services.AddSingleton<ISyncAssetPathResolver>(sp => new AssetPathResolver(
+                sp.GetRequiredService<Core.Assets.IAssetRegistry>(),
+                sp.GetRequiredService<Core.Assets.IContentMount>(),
+                sp.GetRequiredService<Core.Assets.IAssetTypeRegistry>()));
             services.AddSingleton<ViewportService>();
+            services.AddSingleton<ViewportViewModel>();
             services.AddSingleton<LogPanelViewModel>();
             services.AddSingleton<HistoryPanelViewModel>();
             services.AddSingleton<MainWindowViewModel>();

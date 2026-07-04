@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRenderer/RendererApi.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Containers/Span.h>
@@ -24,7 +25,7 @@ namespace zen
 	* `StaticMeshAsset` が所有する「Resource 層」。頂点は bindless vertex-pulling 用に ShaderResource。
 	* これ自体は識別子を持たず直列化もされない(直列化形は RenderMeshData / .znasset)。
 	*/
-	class StaticMeshRenderResource final
+	class ZNRENDERER_API StaticMeshRenderResource final
 	{
 	public:
 		StaticMeshRenderResource() = default;

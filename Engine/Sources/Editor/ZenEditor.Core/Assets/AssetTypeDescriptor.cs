@@ -12,6 +12,13 @@ namespace ZenEditor.Core.Assets
 
         public IAssetCooker? Cooker { get; init; }
 
+        /// <summary>
+        /// ランタイムがソース .znasset(エディタ payload)を直接読めず、<see cref="Cooker"/> の出力を読む型か。
+        /// true の型は SceneSync の RegisterAssetPath で **cook 出力のパス**を登録する(cook-on-resolve)。
+        /// false(既定)はソースのまま登録する(メッシュ等、source=runtime 兼用の型)。
+        /// </summary>
+        public bool RuntimeUsesCookedOutput { get; init; }
+
         public Func<Asset, ObjectThumbnail?>? Thumbnail { get; init; }
     }
 }

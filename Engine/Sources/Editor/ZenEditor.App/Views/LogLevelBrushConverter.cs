@@ -16,6 +16,7 @@ namespace ZenEditor.App.Views
         private static readonly IBrush Info = new SolidColorBrush(Color.FromRgb(0xD8, 0xDC, 0xE0));
         private static readonly IBrush Warning = new SolidColorBrush(Color.FromRgb(0xE6, 0xB4, 0x50));
         private static readonly IBrush Error = new SolidColorBrush(Color.FromRgb(0xE5, 0x70, 0x5A));
+        private static readonly IBrush Fatal = new SolidColorBrush(Color.FromRgb(0xFF, 0x3B, 0x30));
 
         public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
             value switch
@@ -24,6 +25,7 @@ namespace ZenEditor.App.Views
                 LogLevel.Debug => Debug,
                 LogLevel.Warning => Warning,
                 LogLevel.Error => Error,
+                LogLevel.Fatal => Fatal,
                 _ => Info,
             };
 

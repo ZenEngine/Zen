@@ -2,10 +2,11 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using System;
 using System.Collections.ObjectModel;
+using ZenEditor.Core.Services;
 
 namespace ZenEditor.ContentBrowser.ViewModels
 {
-    public partial class ContentBrowserViewModel : ObservableObject, IDisposable
+    public partial class ContentBrowserViewModel : ObservableObject, IDisposable, IContentBrowserNavigator
     {
         private const string RootPath = "/";
 
@@ -63,6 +64,22 @@ namespace ZenEditor.ContentBrowser.ViewModels
             }
             _history.NavigateTo(path);
             SetCurrent(_history.Current);
+        }
+
+        /// <summary>
+        /// 詳細パネル等からの「このアセットを表示せよ」。アセットの親フォルダへ移動(階層/ツリー/パンくずも同期)し、
+        /// グリッドで選択して可視域へスクロールする。<see cref="IContentBrowserNavigator"/>。
+        /// </summary>
+        public void RevealAsset(string assetVirtualPath)
+        {
+            if (string.IsNullOrEmpty(assetVirtualPath))
+            {
+                return;
+            }
+            int slash = assetVirtualPath.LastIndexOf('/');
+            string folder = slash <= 0 ? RootPath : assetVirtualPath.Substring(0, slash);
+            NavigateTo(folder);                       // 階層移動(ツリー/パンくず/グリッド更新)
+            AssetViewModel.RevealItem(assetVirtualPath); // グリッドで選択 + ScrollIntoView 要求
         }
 
         [RelayCommand(CanExecute = nameof(CanGoBack))]

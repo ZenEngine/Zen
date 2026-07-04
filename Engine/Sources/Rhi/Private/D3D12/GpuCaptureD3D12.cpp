@@ -23,7 +23,7 @@
 
 namespace zen
 {
-	ZEN_DECLARE_LOG_CATEGORY_EXTERN(LogGpuCapture, Log, All);
+	ZEN_DECLARE_LOG_CATEGORY_EXTERN(LogGpuCapture, Info, All);
 	ZEN_DEFINE_LOG_CATEGORY(LogGpuCapture);
 }
 
@@ -76,7 +76,7 @@ namespace zen::rhi
 
 		ZEN_LOG(
 			LogGpuCapture,
-			Display,
+			Info,
 			u8"GPUキャプチャ開始: {FrameCount} フレーム(保存先: {Path})",
 			numFrames,
 			filePath);
@@ -158,7 +158,7 @@ namespace zen::rhi
 		}
 		g_timingCaptureActive.store(true);
 		g_timingCapturePath = zen::String{ filePath };
-		ZEN_LOG(LogGpuCapture, Display, u8"タイミングキャプチャ開始(保存先: {Path})", filePath);
+		ZEN_LOG(LogGpuCapture, Info, u8"タイミングキャプチャ開始(保存先: {Path})", filePath);
 		return true;
 #else
 		ZEN_LOG(LogGpuCapture, Warning, u8"タイミングキャプチャ無効: USE_PIX 未定義のビルドです");
@@ -180,7 +180,7 @@ namespace zen::rhi
 			ZEN_LOG(LogGpuCapture, Error, u8"PIXEndCapture 失敗 (hr=0x{Result:08X})", static_cast<unsigned>(hr));
 			return false;
 		}
-		ZEN_LOG(LogGpuCapture, Display, u8"タイミングキャプチャを保存しました: {Path}", zen::StringView{ g_timingCapturePath });
+		ZEN_LOG(LogGpuCapture, Info, u8"タイミングキャプチャを保存しました: {Path}", zen::StringView{ g_timingCapturePath });
 		return true;
 #else
 		return false;

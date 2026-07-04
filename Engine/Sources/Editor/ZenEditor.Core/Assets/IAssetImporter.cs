@@ -38,10 +38,15 @@ namespace ZenEditor.Core.Assets
     }
 
     /// <summary>外部 importer ツールの起動仕様。生成アセットはツールが <see cref="ManifestPath"/> へ書き、ドライバが読み戻す。</summary>
+    /// <summary>
+    /// 外部インポータの起動仕様。ツールは <paramref name="OutputDirectory"/> へ **1 個以上**の .znasset を書く
+    /// (FBX のノード分割のように 1 ソース→複数アセットを自然に表せる)。ドライバはディレクトリ内の生成物を
+    /// すべて対象フォルダへ採用する。成否は exit code + 生成物の有無で判定する。
+    /// </summary>
     public sealed record ExternalImportCommand(
         string ExecutablePath,
         IReadOnlyList<string> Arguments,
         string WorkingDirectory,
-        string ManifestPath,
+        string OutputDirectory,
         TimeSpan? Timeout = null);
 }

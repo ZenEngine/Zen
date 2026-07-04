@@ -10,7 +10,7 @@
 
 namespace zen
 {
-	ZEN_DECLARE_LOG_CATEGORY_EXTERN(LogModule, Log, All);
+	ZEN_DECLARE_LOG_CATEGORY_EXTERN(LogModule, Info, All);
 	ZEN_DEFINE_LOG_CATEGORY(LogModule);
 
 	ModuleManager& ModuleManager::Get()

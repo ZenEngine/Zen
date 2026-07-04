@@ -132,7 +132,9 @@ namespace zen::shader_compiler
 						return "::zen::Vector4f";
 					}
 				}
-				return std::string(elemType) + "[" + std::to_string(count) + "]";
+				// 非 float32 ベクトル(int2 等)は C 配列として宣言する(配列次元はフィールド名側に付ける)。
+				outFieldName = fieldName + "[" + std::to_string(count) + "]";
+				return elemType;
 			}
 			case slang::TypeReflection::Kind::Matrix:
 			{
@@ -151,7 +153,8 @@ namespace zen::shader_compiler
 				const uint32_t count{ static_cast<uint32_t>(type->getElementCount()) };
 				std::string innerName{};
 				std::string innerType{ ToCppFieldType(type->getElementType(), fieldName, innerName, requiredHeaders) };
-				outFieldName = fieldName + "[" + std::to_string(count) + "]";
+				// 内側が配列次元を持つ場合(ベクトルのC配列化・多次元配列)も次元順を保って連結する。
+				outFieldName = fieldName + "[" + std::to_string(count) + "]" + innerName.substr(fieldName.size());
 				return innerType;
 			}
 			case slang::TypeReflection::Kind::Struct:
@@ -218,11 +221,13 @@ namespace zen::shader_compiler
 					<< "u, \"" << structName << " size does not match Slang layout.\");\n";
 			}
 
+			// C++ 側はスカラのみの構造体で alignof が小さくなる(例: uint のみ → 4)。アップロードの正しさに
+			// 必要なのは size/offset の一致なので、alignment は「Slang の要求を超えない」ことだけ検証する。
 			const int32_t alignment{ typeLayout->getAlignment(slang::ParameterCategory::Uniform) };
 			if (alignment > 0)
 			{
-				out << "static_assert(alignof(" << structName << ") == " << alignment
-					<< "u, \"" << structName << " alignment does not match Slang layout.\");\n";
+				out << "static_assert(alignof(" << structName << ") <= " << alignment
+					<< "u, \"" << structName << " alignment exceeds Slang layout.\");\n";
 			}
 
 			const uint32_t fieldCount{ typeLayout->getFieldCount() };
@@ -252,6 +257,78 @@ namespace zen::shader_compiler
 			}
 		}
 
+		// 配列型を要素型まで剥がす(構造体配列フィールドのネスト定義発見用)。
+		[[nodiscard]] slang::TypeLayoutReflection* UnwrapArrayTypeLayout(slang::TypeLayoutReflection* typeLayout)
+		{
+			while (typeLayout != nullptr && typeLayout->getType() != nullptr
+				&& typeLayout->getType()->getKind() == slang::TypeReflection::Kind::Array)
+			{
+				typeLayout = typeLayout->getElementTypeLayout();
+			}
+			return typeLayout;
+		}
+
+		// 構造体定義 + レイアウト検証を、TU 内再定義ガード(#ifndef)付きで書き出す。
+		// 同名構造体は複数の .g.h に生成されるため、同一 TU で複数 include しても衝突しないようにする。
+		// (同名で異レイアウトの定義が混在した場合は先勝ちになるが、各 .g.h を単独 include する
+		//  TU の static_assert が不一致を検出する)
+		void EmitGuardedStructDefinition(
+			std::ostream& out,
+			slang::TypeLayoutReflection* typeLayout,
+			const std::string& structName,
+			const std::string& comment,
+			RequiredHeaderSet& requiredHeaders)
+		{
+			out << "#ifndef ZEN_GEN_STRUCT_" << structName << "\n";
+			out << "#define ZEN_GEN_STRUCT_" << structName << "\n";
+			out << "// " << comment << "\n";
+			out << "struct " << structName << "\n";
+			out << "{\n";
+			WriteConstantBufferFields(out, typeLayout, "    ", requiredHeaders);
+			out << "};\n\n";
+			requiredHeaders.usesTypeTraits = true;
+			out << "static_assert(std::is_standard_layout_v<" << structName
+				<< ">, \"" << structName << " must stay standard-layout for shader upload.\");\n";
+			requiredHeaders.usesCstddef = true;
+			WriteConstantBufferLayoutChecks(out, typeLayout, structName);
+			out << "#endif // ZEN_GEN_STRUCT_" << structName << "\n\n";
+		}
+
+		// フィールドが参照する構造体型の定義を再帰的に(依存が先になる順で)書き出す。
+		void EmitNestedStructDefinitions(
+			std::ostream& out,
+			slang::TypeLayoutReflection* structTypeLayout,
+			RequiredHeaderSet& requiredHeaders)
+		{
+			if (structTypeLayout == nullptr)
+			{
+				return;
+			}
+
+			const uint32_t fieldCount{ structTypeLayout->getFieldCount() };
+			for (uint32_t i{ 0 }; i < fieldCount; ++i)
+			{
+				slang::VariableLayoutReflection* fieldLayout{ structTypeLayout->getFieldByIndex(i) };
+				if (fieldLayout == nullptr)
+				{
+					continue;
+				}
+
+				slang::TypeLayoutReflection* fieldTypeLayout{ UnwrapArrayTypeLayout(fieldLayout->getTypeLayout()) };
+				slang::TypeReflection* fieldType{ fieldTypeLayout != nullptr ? fieldTypeLayout->getType() : nullptr };
+				if (fieldType == nullptr || fieldType->getKind() != slang::TypeReflection::Kind::Struct)
+				{
+					continue;
+				}
+
+				const char* typeName{ fieldType->getName() };
+				const std::string nestedName{ typeName ? typeName : "UnknownStruct" };
+				EmitNestedStructDefinitions(out, fieldTypeLayout, requiredHeaders);
+				EmitGuardedStructDefinition(out, fieldTypeLayout, nestedName,
+					"Nested struct used by constant buffers", requiredHeaders);
+			}
+		}
+
 		[[nodiscard]] char ToCategoryPrefix(slang::ParameterCategory category)
 		{
 			switch (category)
@@ -274,11 +351,11 @@ namespace zen::shader_compiler
 			}
 			if (bindingIndex == 1)
 			{
-				return "Frame";
+				return "View";
 			}
 			if (bindingIndex == 2)
 			{
-				return "View";
+				return "Pass";
 			}
 			return nullptr;
 		}
@@ -332,17 +409,10 @@ namespace zen::shader_compiler
 				std::string structName{ paramName ? paramName : ("CBuffer" + std::to_string(i)) };
 				structName += "CB";
 
-				out << "// Constant buffer backing struct for " << (paramName ? paramName : "") << "\n";
-				out << "struct " << structName << "\n";
-				out << "{\n";
-				WriteConstantBufferFields(out, elementTypeLayout, "    ", requiredHeaders);
-				out << "};\n\n";
-				requiredHeaders.usesTypeTraits = true;
-				out << "static_assert(std::is_standard_layout_v<" << structName
-					<< ">, \"" << structName << " must stay standard-layout for shader upload.\");\n";
-				requiredHeaders.usesCstddef = true;
-				WriteConstantBufferLayoutChecks(out, elementTypeLayout, structName);
-				out << "\n";
+				// フィールドが参照するネスト構造体を先に定義してから本体を書く。
+				EmitNestedStructDefinitions(out, elementTypeLayout, requiredHeaders);
+				EmitGuardedStructDefinition(out, elementTypeLayout, structName,
+					std::string("Constant buffer backing struct for ") + (paramName ? paramName : ""), requiredHeaders);
 			}
 		}
 

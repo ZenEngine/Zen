@@ -1,0 +1,119 @@
+#pragma once
+#include <ZnRenderIntegration/RenderIntegrationApi.h>
+#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Assets/ResourceManager.h> // GuidHash(Guid キーの materialId キャッシュ)
+#include <ZnRenderer/RenderScene.h>            // features(handle 型含む)は scene が所有
+#include <cstdint>
+#include <unordered_map>
+#include <vector>
+
+namespace zen
+{
+	class Entity;
+	class EntityComponent;
+	class StaticMeshComponent;
+	class LightComponent;
+	class SkyAtmosphereComponent;
+	class World;
+	class ResourceManager;
+	class MaterialSystem;
+	class ResMaterial;
+	struct Matrix44f;
+	struct Vector3f;
+	struct Quaternion;
+
+	/**
+	* World(シーンの真実)と RenderScene(render features・保持型)の**唯一の橋渡し**。UE の FScene 登録 /
+	* O3DE の FeatureProcessor handle 取得に相当する結線層で、component reflection(Cast)・参照 Guid の解決・
+	* GPU レコードの組み立てをここに閉じ込める。render features は World / reflection / ResourceManager を
+	* 知らず(循環回避)、ループ(EngineLoop)は毎フレームの抽出をしない(旧 CollectAndUpload* の置き換え)。
+	*
+	* 公開 ctor は (World, RenderScene, ResourceManager) だけを受ける。個々の feature processor や
+	* MaterialSystem は scene 経由で内部解決し、結線層の API を Renderer 内部構造に寄せない。
+	* 既定マテリアルは MaterialSystem の fallback(使用時読み=初期化順序に依存しない)。
+	*
+	* 更新は **push(変更駆動)**: World の変更点(SceneSyncWorldApplier / dev 初期化)が
+	* <see cref="SyncEntity"/> を呼ぶ。粒度は per-entity(entity 全体を再導出) — TransformComponent の
+	* 変更が sibling の mesh/light の transform に波及するため、field 単位の dirty 機構なしで正しくなる。
+	*
+	* handle は component に持たせず **side table**(runtime ComponentID → binding)で持つ(component は
+	* reflection 対象の純データのまま)。EntityId → ComponentID 群の索引で diff/解放する。
+	*/
+	class ZNRENDERINTEGRATION_API RenderSceneBinder final
+	{
+	public:
+		RenderSceneBinder(World& world, RenderScene& scene, ResourceManager& resources);
+
+		RenderSceneBinder(const RenderSceneBinder&) = delete;
+		RenderSceneBinder& operator=(const RenderSceneBinder&) = delete;
+		~RenderSceneBinder();
+
+		/**
+		* entity の現況(components)と手持ちの binding を突き合わせ、acquire/update/release する。
+		* component の追加/削除/プロパティ変更(upsert 再適用)後に呼ぶ。**entity 全体を再導出**するので、
+		* TransformComponent だけが変わった場合も mesh/light の transform が追随する。
+		*/
+		void SyncEntity(Entity& entity, EntityId id);
+
+		/** entity 破棄: その全 binding を解放する。未登録 id は no-op(冪等)。 */
+		void RemoveEntity(EntityId id);
+
+		/** レベル全消し(BeginLoad): 全 binding を解放する。World 側の破棄より**先に**呼ぶこと。 */
+		void Reset();
+
+		/**
+		* 参照(mesh / override material)が未解決の binding を再同期する。RegisterAssetPath 受信時に呼ぶ
+		* (attach 時に解決できなかった Guid の再試行)。
+		*/
+		void RetryUnresolvedMeshes();
+
+	private:
+		/** 1 component ぶんの描画側 handle(kind で使い分け)。 */
+		struct ComponentBinding final
+		{
+			enum class Kind : uint8_t
+			{
+				StaticMesh,
+				PointLight,
+				DirectionalLight,
+				SkyAtmosphere,
+			};
+
+			Kind kind{ Kind::StaticMesh };
+			MeshHandle mesh{};                          // StaticMesh(無効=raw0 なら未取得)
+			PointLightHandle pointLight{};              // PointLight
+			DirectionalLightHandle directionalLight{};  // DirectionalLight
+			bool unresolvedRefs{ false };               // StaticMesh: mesh/材料の参照に未解決がある(RegisterAssetPath で再試行)
+			uint64_t entityRaw{ 0 };                    // 所属 entity(RetryUnresolvedMeshes が SyncEntity し直す用)
+		};
+
+		/** 現況 component 1 個を upsert する。追跡対象なら true(参照なしの mesh 等は false)。 */
+		bool SyncComponent(EntityComponent& component,
+			const Matrix44f& transform, const Vector3f& translation, const Quaternion& rotation, uint64_t entityRaw);
+		bool SyncMesh(StaticMeshComponent& component, const Matrix44f& transform, uint64_t entityRaw);
+		void SyncLight(LightComponent& component,
+			const Vector3f& translation, const Quaternion& rotation, uint64_t entityRaw);
+		void SyncSkyAtmosphere(SkyAtmosphereComponent& component, const Quaternion& rotation, uint64_t entityRaw);
+
+		/** binding を(あれば)解放して外す。未登録は no-op(冪等)。 */
+		void ReleaseComponent(uint64_t componentId);
+
+		/**
+		* ResMaterial を共有マテリアルバッファへ登録して materialId を得る(Guid でキャッシュ=同じマテリアルは
+		* 1 レコード)。ResMaterial 自身は ResourceManager 所有の const 参照なので、対応表は binding が持つ。
+		*/
+		[[nodiscard]] uint32_t ResolveMaterialId(const Guid& guid, const ResMaterial& material);
+
+		World& _world;                              // 非所有(EngineLoop が所有)
+		MeshFeature& _meshFeature;                  // 実体は scene が所有(ctor で引き当て)
+		PointLightFeature& _pointLights;            // 同上
+		DirectionalLightFeature& _directionalLights; // 同上
+		SkyAtmosphereFeature& _skyAtmosphere;       // 同上(単一レコード)
+		ResourceManager& _resources;
+		MaterialSystem& _materials;                 // 共有 GpuMaterial バッファ(RenderSystem 所有・scene 経由で解決)
+
+		std::unordered_map<uint64_t, ComponentBinding> _components{};    // runtime ComponentID → binding
+		std::unordered_map<uint64_t, std::vector<uint64_t>> _entities{}; // EntityId raw → ComponentID 群(diff/解放用)
+		std::unordered_map<Guid, uint32_t, GuidHash> _materialIds{};     // マテリアル Guid → 共有バッファ materialId
+	};
+}

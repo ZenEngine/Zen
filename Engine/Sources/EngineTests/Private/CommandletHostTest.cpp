@@ -12,7 +12,7 @@ namespace
 {
 	class HostProbeCommandlet : public zen::Commandlet
 	{
-		ZEN_REFLECT_BODY();
+		ZEN_REFLECT_BODY()
 	public:
 		int Run(const zen::CommandLine& /*args*/) override
 		{

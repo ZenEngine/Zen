@@ -41,6 +41,13 @@ SOFTWARE.
 
 namespace rigtorp {
 
+    // C4324: alignas(cache line) で意図的にパディングして false sharing を避けるための構造(=設計どおり)。
+    // /WX でエラー化するため、この1クラスに限定して抑止する(グローバル disable ではない)。
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
+
     template <typename T, typename Allocator = std::allocator<T>> class SPSCQueue {
 
 #if defined(__cpp_if_constexpr) && defined(__cpp_lib_void_t)
@@ -235,4 +242,9 @@ namespace rigtorp {
         alignas(kCacheLineSize) std::atomic<size_t> readIdx_ = { 0 };
         alignas(kCacheLineSize) size_t writeIdxCache_ = 0;
     };
+
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+
 } // namespace rigtorp

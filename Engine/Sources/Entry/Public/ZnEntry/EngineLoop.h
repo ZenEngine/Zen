@@ -1,24 +1,21 @@
 #pragma once
-#include <ZnRhi/RhiFwd.h>
 #include <ZnCore/Hal/PlatformInstant.h>
 #include <ZnEngine/ViewportClientList.h>
 #include <ZnEngine/ViewportContext.h>   // ViewportContextRegistry = dod::slot_map<ViewportContext>(完全型が要る)
 #include <ZnEngine/ViewportId.h>
-#include <ZnEngine/RenderScene.h>
 #include <ZnEngine/Entity/World.h>
 #include <memory>
 #include <cstdint>
 
 namespace zen
 {
-	class ShaderLibrary;
-	class MeshFeature;
-	class DeferredRenderer;
+	class RenderSystem;
+	class RenderScene;
 	class IViewportClient;
 	class IEditorLink;
 	class ResourceManager;
-	class MaterialSystem;
 	class SceneSyncWorldApplier;
+	class RenderSceneBinder;
 
 	class EngineLoop final
 	{
@@ -43,20 +40,16 @@ namespace zen
 
 	private:
 		void ProcessEditorRuntimeMessages();
-		void CollectAndUploadLights(); // World の LightComponent を集め DeferredRenderer へ毎フレーム供給
 
 		uint64_t _frameCount{ 0 };
-		std::unique_ptr<rhi::Device> _device{};
-		std::unique_ptr<ShaderLibrary> _shaderLibrary{};
-		std::unique_ptr<MeshFeature> _meshFeature{};
-		std::unique_ptr<DeferredRenderer> _deferred{}; // Deferred ライティング資源(PSO + dev ライト)
+		std::unique_ptr<RenderSystem> _renderSystem{}; // レンダラのグローバルサービス(device 所有+シェーダ/マテリアルバッファ/ライティング PSO)
+		std::unique_ptr<RenderScene> _scene{};         // 描画対象=render features の所有者(ループは feature を個別に知らない)
 		std::unique_ptr<ResourceManager> _resourceManager{};      // アセットの所有/解決(EngineLoop が所有・参照を渡す)
-		std::unique_ptr<MaterialSystem> _materialSystem{};  // 共有 GpuMaterial バッファの所有者
 		std::unique_ptr<IViewportClient> _viewportClient{}; // 具象はアプリが注入(EngineLoop は基底のみ依存)
 		ViewportClientList _clientList{};                   // 入力 fan-out + Update 駆動
 		ViewportContextRegistry _viewports{};               // ViewportContext のレジストリ(注入=本クラス所有)
-		RenderScene _scene{};                               // 描画対象(features)。ViewportContext から分離
-		World _world{};                               // シーン(配置 Entity)。当面データのみ(描画配線は次段)
+		World _world{};                               // シーン(配置 Entity)。描画へは RenderSceneBinder が push
+		std::unique_ptr<RenderSceneBinder> _renderBinding{}; // World⇄RenderScene の結線(保持 handle の side table)
 		std::unique_ptr<SceneSyncWorldApplier> _sceneSyncApplier{};
 		IEditorLink* _editorLink{};
 		ViewportId _mainViewportId{};

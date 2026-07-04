@@ -49,4 +49,16 @@ Engine/Thirdparty/ispc_texcomp/*
 !Engine/Thirdparty/ispc_texcomp/ispc_texcomp.sharpmake.cs
 Engine/Thirdparty/GoogleTest/*
 !Engine/Thirdparty/GoogleTest/GoogleTest.sharpmake.cs
+Engine/Thirdparty/TomlPlusPlus/*
+!Engine/Thirdparty/TomlPlusPlus/TomlPlusPlus.sharpmake.cs
+Engine/Thirdparty/MikkTSpace/*
+!Engine/Thirdparty/MikkTSpace/MikkTSpace.sharpmake.cs
+Engine/Thirdparty/xxHash/*
+!Engine/Thirdparty/xxHash/xxHash.sharpmake.cs
+Engine/Thirdparty/Imath/*
+!Engine/Thirdparty/Imath/Imath.sharpmake.cs
+Engine/Thirdparty/openexr/*
+!Engine/Thirdparty/openexr/openexr.sharpmake.cs
+Engine/Thirdparty/JoltPhysics/*
+!Engine/Thirdparty/JoltPhysics/JoltPhysics.sharpmake.cs
 

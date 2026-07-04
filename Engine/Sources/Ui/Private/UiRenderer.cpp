@@ -10,9 +10,13 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
+#include <ZnRenderCore/PassConstants.h>
+// Fullscreen.slang の CompositePassConstants(b2)の生成ミラー。
+#include <Fullscreen.PsComposite.g.h>
 #include <ZnRenderCore/IRenderFeature.h>
 #include <ZnEngine/ViewportContext.h>
-#include <ZnEngine/ViewportRenderer.h>
+#include <ZnRenderIntegration/ViewportRenderer.h>
+#include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Hal/PlatformInstant.h>
@@ -153,14 +157,14 @@ namespace zen
 
 	void UiRenderer::EnsureCompositePipeline()
 	{
-		if (_compositePipeline.IsValid() || _shaders == nullptr)
+		if (_compositePipeline.IsValid() || _renderSystem == nullptr)
 		{
 			return;
 		}
 		// オフスクリーン color を backbuffer へ 1:1 コピーする合成 PSO(Fullscreen VS + PsComposite)。
 		rhi::GraphicsPipelineDesc desc{};
-		desc.vertexShader = _shaders->GetBytecode("Fullscreen", "VsFullscreen");
-		desc.pixelShader = _shaders->GetBytecode("Fullscreen", "PsComposite");
+		desc.vertexShader = _renderSystem->GetShaderLibrary().GetBytecode("Fullscreen", "VsFullscreen");
+		desc.pixelShader = _renderSystem->GetShaderLibrary().GetBytecode("Fullscreen", "PsComposite");
 		desc.topology = rhi::PrimitiveTopology::TriangleList;
 		desc.raster.cullMode = rhi::CullMode::None;
 		desc.depthStencil.depthTestEnable = false;
@@ -289,12 +293,12 @@ namespace zen
 		RGTextureHandle composedColor{ backBuffer };
 		// 描画対象は registry + id で都度解決する(動的再生成しても stale ポインタにならない)。
 		ViewportContext* viewportContext{ _viewportRegistry != nullptr ? _viewportRegistry->get(_viewportId) : nullptr };
-		if (viewportContext != nullptr)
+		if (viewportContext != nullptr && _renderSystem != nullptr)
 		{
 			EnsureCompositePipeline();
 			// オフスクリーンを backbuffer と同寸にする(合成は 1:1 Load + 投影 aspect の整合)。
 			viewportContext->GetViewport().Resize(backBufferDesc.width, backBufferDesc.height);
-			const RGTextureHandle sceneColor{ RenderViewport(renderGraph, *_device, *viewportContext) };
+			const RGTextureHandle sceneColor{ RenderViewport(renderGraph, *_renderSystem, *viewportContext) };
 
 			struct CompositePassData
 			{
@@ -310,10 +314,11 @@ namespace zen
 				},
 				[this](const RenderGraphRegistry& registry, const CompositePassData& passData, rhi::CommandContext& commandContext)
 				{
-					struct CompositePush final { uint32_t sourceTextureIndex; };
-					const CompositePush push{ _device->GetSrvIndex(registry.GetTexture(passData.source)) };
+					// パス定数(b2)。Fullscreen.slang の CompositePassConstants の生成ミラー。
+					generated::targets::windows_dx12::gCompositeConstantsCB constants{};
+					constants.sourceTextureIndex = _device->GetSrvIndex(registry.GetTexture(passData.source));
 					commandContext.SetPipeline(_compositePipeline);
-					commandContext.SetPushConstants(push);
+					UploadPassConstants(*_device, commandContext, constants);
 					commandContext.Draw(3, 1, 0, 0);
 				}) };
 			composedColor = composite.output;

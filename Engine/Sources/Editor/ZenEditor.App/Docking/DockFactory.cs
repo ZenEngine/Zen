@@ -13,14 +13,16 @@ namespace ZenEditor.App.Docking
         private readonly object _detailVm;
         private readonly object _logVm;
         private readonly object _historyVm;
+        private readonly object _viewportVm;
 
-        public DockFactory(object outlinerVm, object contentBrowserVm, object detailVm, object logVm, object historyVm)
+        public DockFactory(object outlinerVm, object contentBrowserVm, object detailVm, object logVm, object historyVm, object viewportVm)
         {
             _outlinerVm = outlinerVm;
             _contentBrowserVm = contentBrowserVm;
             _detailVm = detailVm;
             _logVm = logVm;
             _historyVm = historyVm;
+            _viewportVm = viewportVm;
         }
 
         public override IRootDock CreateLayout()
@@ -39,7 +41,7 @@ namespace ZenEditor.App.Docking
                 CanClose = false,
             };
 
-            var viewport = new ViewportTool
+            var viewport = new ViewportTool(_viewportVm)
             {
                 Id = "Viewport",
                 Title = "Viewport",

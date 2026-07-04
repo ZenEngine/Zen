@@ -6,6 +6,7 @@ using Dock.Model.Controls;
 using ZenEditor.App.Docking;
 using ZenEditor.App.Viewport;
 using ZenEditor.ContentBrowser.ViewModels;
+using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.SceneOutliner.ViewModels;
@@ -18,6 +19,8 @@ namespace ZenEditor.App.ViewModels
 
         private readonly ViewportService _viewport;
         private readonly IUndoService _undo;
+        private readonly ISceneService _scene;
+        private readonly IAssetManager _assets;
 
         [ObservableProperty]
         public partial IDock? Layout { get; set; }
@@ -36,11 +39,16 @@ namespace ZenEditor.App.ViewModels
             DetailPanelViewModel detailPanelViewModel,
             LogPanelViewModel logPanelViewModel,
             HistoryPanelViewModel historyPanelViewModel,
+            ViewportViewModel viewportViewModel,
             ViewportService viewportService,
-            IUndoService undoService)
+            IUndoService undoService,
+            ISceneService sceneService,
+            IAssetManager assetManager)
         {
             _viewport = viewportService;
             _undo = undoService;
+            _scene = sceneService;
+            _assets = assetManager;
             _undo.Changed += () =>
             {
                 UndoCommand.NotifyCanExecuteChanged();
@@ -51,7 +59,7 @@ namespace ZenEditor.App.ViewModels
             IsRuntimeConnected = _viewport.IsRunning;
             // 具象 DockFactory.CreateLayout() は非 null の IRootDock を返す(IFactory 経由だと nullable 扱い)。
             // 具象ローカルで受けて InitLayout へ渡し、CS8604(null 渡しの可能性)を防ぐ。
-            var factory = new DockFactory(sceneOutlinerViewModel, contentBrowserViewModel, detailPanelViewModel, logPanelViewModel, historyPanelViewModel);
+            var factory = new DockFactory(sceneOutlinerViewModel, contentBrowserViewModel, detailPanelViewModel, logPanelViewModel, historyPanelViewModel, viewportViewModel);
             Factory = factory;
             IRootDock layout = factory.CreateLayout();
             Layout = layout;
@@ -75,10 +83,31 @@ namespace ZenEditor.App.ViewModels
         [RelayCommand]
         private void Stop() => _viewport.Stop();
 
-        /// <summary>シェルフの Save: 現在のシーン/ワールドを保存。
-        /// TODO: 実際の保存パイプライン(Level アセットへのシリアライズ)に接続する。</summary>
+        /// <summary>シェルフの Save: アクティブなレベルを保存する。
+        /// dirty の真実は LevelDocument。保存は型非依存の <see cref="IAssetManager.SaveAsync"/> へ Level アセットを渡す
+        /// (LevelAsset.Persisted getter が実体モデルを Capture してシリアライズ)。コンテンツブラウザの保存と同経路。</summary>
         [RelayCommand]
-        private void Save() => System.Diagnostics.Debug.WriteLine("[Shelf] Save (未配線)");
+        private void Save()
+        {
+            if (_scene.ActiveDocument is not { IsDirty: true } doc)
+            {
+                return;
+            }
+            _ = SaveActiveAsync(doc.Asset);
+        }
+
+        // 保存は非同期。コマンド実行は同期なので fire-and-forget し、失敗はログのみ(UI はブロックしない)。
+        private async System.Threading.Tasks.Task SaveActiveAsync(Asset asset)
+        {
+            try
+            {
+                await _assets.SaveAsync(asset);
+            }
+            catch (System.Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Shelf] Save failed: {ex}");
+            }
+        }
 
         /// <summary>ドックレイアウトを既定状態に作り直す。</summary>
         public void ResetLayout()

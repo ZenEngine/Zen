@@ -42,6 +42,15 @@ namespace Zen
             conf.TargetPath = HostToolsTargetPath;
         }
 
+        // ZenShaderCompiler 生成の .g.h(C++ ミラー構造体 + レイアウト static_assert)を使うプロジェクト用。
+        // include パスを通し、シェーダービルド(ShaderAssets)が先に走るようビルド順依存を張る。
+        // 依存は OnlyBuildOrder(リンクなし。ShaderAssets は NMake でスタンプのみ出力)。
+        protected static void AddGeneratedShaderHeaders(Configuration conf, CommonTarget target)
+        {
+            conf.IncludePaths.Add(Path.Combine(Globals.IntermediateDirectory, @"Generated\Shaders\include\targets\windows-dx12"));
+            conf.AddPrivateDependency<ShaderAssetsProject>(target, DependencySetting.OnlyBuildOrder);
+        }
+
         [ConfigurePriority(ConfigurePriorities.All)]
         [Configure]
         public virtual void ConfigureAll(Configuration conf, CommonTarget target)

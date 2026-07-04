@@ -1,0 +1,72 @@
+#include <ZnRenderIntegration/DevContent.h>
+#include <ZnEngine/Assets/ResMaterial.h>
+#include <ZnEngine/Assets/ResTexture.h>
+#include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnRenderer/RenderSystem.h>
+#include <ZnRenderer/GpuMaterial.h>
+#include <ZnRhi/Rhi.h>
+#include <ZnCore/Containers/Span.h>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace zen
+{
+	namespace
+	{
+		// マテリアルスロットごとに視覚的に区別できる baseColor(materialId 引きの検証用)。既定 fallback には
+		// 使わない(先頭が赤寄りのため)。per-slot デバッグ用に残す。
+		[[maybe_unused]] [[nodiscard]] GpuMaterial MakeSlotMaterial(uint32_t slot)
+		{
+			static constexpr float kPalette[][3]{
+				{ 0.85f, 0.30f, 0.30f }, { 0.30f, 0.70f, 0.85f }, { 0.45f, 0.80f, 0.40f }, { 0.90f, 0.75f, 0.30f },
+				{ 0.65f, 0.45f, 0.85f }, { 0.85f, 0.55f, 0.35f }, { 0.40f, 0.80f, 0.75f }, { 0.80f, 0.45f, 0.65f },
+			};
+			const auto& c{ kPalette[slot % (sizeof(kPalette) / sizeof(kPalette[0]))] };
+			GpuMaterial material{};
+			material.baseColor[0] = c[0];
+			material.baseColor[1] = c[1];
+			material.baseColor[2] = c[2];
+			material.baseColor[3] = 1.0f;
+			return material;
+		}
+
+		// 手続きチェッカー柄(RGBA8)。テクスチャサンプリング検証用(image デコード非依存)。
+		[[nodiscard]] std::vector<std::byte> MakeCheckerboardRgba8(uint32_t width, uint32_t height)
+		{
+			std::vector<std::byte> pixels(static_cast<size_t>(width) * height * 4);
+			for (uint32_t y{ 0 }; y < height; ++y)
+			{
+				for (uint32_t x{ 0 }; x < width; ++x)
+				{
+					const bool cell{ (((x >> 5) ^ (y >> 5)) & 1u) != 0u }; // 32px セル
+					const uint8_t c{ cell ? static_cast<uint8_t>(255) : static_cast<uint8_t>(64) };
+					const size_t i{ (static_cast<size_t>(y) * width + x) * 4 };
+					pixels[i + 0] = std::byte{ c };
+					pixels[i + 1] = std::byte{ c };
+					pixels[i + 2] = std::byte{ c };
+					pixels[i + 3] = std::byte{ 255 };
+				}
+			}
+			return pixels;
+		}
+	}
+
+	// メッシュはここでは登録しない: World の StaticMeshComponent は RenderSceneBinder が push で結線する。
+	// SRV の配線は不要(MeshFeature が record 時に MaterialSystem から毎フレーム pull する)。
+	// 本物のテクスチャ/マテリアルは cook-on-resolve(RegisterAssetPath)経路のみ。ここは合成 fallback だけ。
+	void CreateDevMaterialContent(ResourceManager& resources, RenderSystem& renderSystem)
+	{
+		rhi::Device& device{ renderSystem.GetDevice() };
+
+		// 手続きチェッカー柄の albedo(ResourceManager 所有)。
+		const std::vector<std::byte> checkerPixels{ MakeCheckerboardRgba8(256, 256) };
+		const TResourcePtr<ResTexture> albedo{ resources.Add<ResTexture>(ResTexture::FromPixels(
+			device, 256, 256, rhi::TextureFormat::R8G8B8A8_Unorm,
+			Span<const std::byte>{ checkerPixels.data(), checkerPixels.size() }, Guid{})) };
+
+		// レコード合成+MaterialSystem 登録+fallback 宣言+Upload は Renderer 側。所有登録はこちら。
+		const GpuMaterial record{ renderSystem.RegisterDevFallbackMaterial(albedo->SrvIndex()) };
+		(void)resources.Add<ResMaterial>(ResMaterial::FromRecord(Guid{}, record)); // 所有は ResourceManager
+	}
+}

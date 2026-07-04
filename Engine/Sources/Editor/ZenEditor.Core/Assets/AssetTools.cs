@@ -59,7 +59,8 @@ namespace ZenEditor.Core.Assets
             }
             Asset asset = descriptor.Factory.Create(descriptor.Factory.CreateDefaultOptions());
             byte[] bytes = _manager.Serialize(asset, AssetId.New(), editorMetadata: null);
-            string fileName = "New " + descriptor.DisplayName + AssetFile.Extension;
+            // 既定名は空白なし("New Level" ではなく "NewLevel")。ContentDatabase 側でも禁止文字は最終的に除去される。
+            string fileName = "New" + descriptor.DisplayName + AssetFile.Extension;
             return _content.TryWriteAsset(targetFolderVirtual, fileName, bytes, out string newVirtual) ? newVirtual : null;
         }
 

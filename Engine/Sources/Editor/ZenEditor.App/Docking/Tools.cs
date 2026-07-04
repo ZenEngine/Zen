@@ -42,7 +42,8 @@ namespace ZenEditor.App.Docking
     }
 
     /// <summary>中央のビューポート（埋め込みランタイム）。</summary>
-    public sealed class ViewportTool : Tool
+    public sealed class ViewportTool : ToolViewModelBase
     {
+        public ViewportTool(object contentViewModel) : base(contentViewModel) { }
     }
 }

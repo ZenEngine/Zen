@@ -25,20 +25,19 @@ namespace ZenEditor.Core.Assets
             // 見つからなければ名前のみ渡す(ドライバが存在チェックで失敗報告する)。
             string exe = EngineTools.ResolveTool(ToolExe) ?? ToolExe;
 
-            // 出力(= manifest)は temp に出し、ドライバが対象フォルダへ採用する。
-            // 一意名にして、同一 FBX の連続/同時インポートでも一時ファイルが衝突しないようにする。
-            string outputDir = Path.Combine(Path.GetTempPath(), "ZenFbxImport");
+            // 出力は temp の一意ディレクトリ。ツールは **メッシュノードごとに <ノード名>.znasset を生成**し
+            // (Unity/UE の Combine off と同じ)、ドライバがディレクトリ内の生成物をすべて対象フォルダへ採用する。
+            string outputDir = Path.Combine(
+                Path.GetTempPath(), "ZenFbxImport",
+                Path.GetFileNameWithoutExtension(context.SourcePath) + "_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(outputDir);
-            string output = Path.Combine(
-                outputDir,
-                Path.GetFileNameWithoutExtension(context.SourcePath) + "_" + Guid.NewGuid().ToString("N") + AssetFile.Extension);
 
             string workingDir = Path.GetDirectoryName(exe) ?? ".";
             return new ExternalImportCommand(
                 exe,
-                new[] { context.SourcePath, output },
+                new[] { context.SourcePath, outputDir },
                 workingDir,
-                output,
+                outputDir,
                 TimeSpan.FromMinutes(5));
         }
     }

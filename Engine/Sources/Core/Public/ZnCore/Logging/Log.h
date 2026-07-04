@@ -12,25 +12,37 @@
 
 namespace zen
 {
-	enum class LogVerbosity : uint8_t
+	// ログメッセージの重大度。数値が大きいほど重大(C# 側 LogLevel と値・順序を一致させること)。
+	enum class LogLevel : uint8_t
 	{
-		NoLogging = 0,
-		Fatal,
-		Error,
+		Trace = 0,
+		Debug,
+		Info,
 		Warning,
-		Display,
-		Log,
-		Verbose,
-		VeryVerbose,
-		All = VeryVerbose,
+		Error,
+		Fatal,
+	};
+
+	// カテゴリの表示閾値(メッセージ重大度ではない)。`level >= filter` のメッセージだけ出す。
+	// `All`=全部出す・`NoLogging`=全部抑制。閾値部分は LogLevel と値を揃える(比較を素の数値でできる)。
+	enum class LogLevelFilter : uint8_t
+	{
+		Trace = 0,
+		Debug,
+		Info,
+		Warning,
+		Error,
+		Fatal,
+		NoLogging, // 何も出さない(最上位より上の番兵)
+		All = Trace,
 	};
 
 	class LogCategoryBase
 	{
 	public:
-		LogCategoryBase(const char8_t* name, const LogVerbosity defaultVerbosity)
+		LogCategoryBase(const char8_t* name, const LogLevelFilter defaultFilter)
 			: _name{ name }
-			, _runtimeVerbosity{ defaultVerbosity }
+			, _runtimeFilter{ defaultFilter }
 		{
 		}
 
@@ -38,28 +50,30 @@ namespace zen
 		LogCategoryBase& operator=(const LogCategoryBase&) = delete;
 
 		[[nodiscard]] const char8_t* GetName() const noexcept { return _name; }
-		[[nodiscard]] bool IsSuppressed(const LogVerbosity verbosity) const noexcept
+		[[nodiscard]] bool IsSuppressed(const LogLevel level) const noexcept
 		{
-			return verbosity > _runtimeVerbosity.load(std::memory_order::relaxed);
+			const LogLevelFilter filter{ _runtimeFilter.load(std::memory_order::relaxed) };
+			return filter == LogLevelFilter::NoLogging
+				|| static_cast<uint8_t>(level) < static_cast<uint8_t>(filter);
 		}
-		void SetVerbosity(const LogVerbosity verbosity) noexcept
+		void SetFilter(const LogLevelFilter filter) noexcept
 		{
-			_runtimeVerbosity.store(verbosity, std::memory_order::relaxed);
+			_runtimeFilter.store(filter, std::memory_order::relaxed);
 		}
 
 	private:
 		const char8_t* _name;
-		std::atomic<LogVerbosity> _runtimeVerbosity;
+		std::atomic<LogLevelFilter> _runtimeFilter;
 	};
 
-	template<LogVerbosity DefaultVerbosity, LogVerbosity InCompileTimeVerbosity>
+	template<LogLevelFilter DefaultFilter, LogLevelFilter InCompileTimeFilter>
 	class TLogCategory : public LogCategoryBase
 	{
 	public:
-		static constexpr LogVerbosity CompileTimeVerbosity{ InCompileTimeVerbosity };
+		static constexpr LogLevelFilter CompileTimeFilter{ InCompileTimeFilter };
 
 		explicit TLogCategory(const char8_t* name)
-			: LogCategoryBase{ name, DefaultVerbosity }
+			: LogCategoryBase{ name, DefaultFilter }
 		{
 		}
 	};
@@ -70,7 +84,7 @@ namespace zen
 		using ExternalSink = void(*)(const char* data, size_t length, void* context) noexcept;
 		using StructuredSink = void(*)(
 			const LogCategoryBase& category,
-			LogVerbosity verbosity,
+			LogLevel level,
 			Utf8StringView message,
 			const FormatFieldView* fields,
 			size_t fieldCount,
@@ -79,19 +93,19 @@ namespace zen
 		template<typename... Args>
 		static void LogMessage(
 			const LogCategoryBase& category,
-			const LogVerbosity verbosity,
+			const LogLevel level,
 			FormatDetail::FormatString<std::type_identity_t<Args>...> format,
 			Args&&... args)
 		{
 			const FormattedUtf8<> result{
 				FormatStructured(format, std::forward<Args>(args)...) };
-			LogFormatted(category, verbosity, result);
+			LogFormatted(category, level, result);
 		}
 
 		// Compatibility path for existing printf-style call sites.
 		static void LogMessage(
 			const LogCategoryBase& category,
-			LogVerbosity verbosity,
+			LogLevel level,
 			const char* format,
 			...);
 
@@ -102,7 +116,7 @@ namespace zen
 	private:
 		static void LogFormatted(
 			const LogCategoryBase& category,
-			LogVerbosity verbosity,
+			LogLevel level,
 			const FormattedUtf8<>& message);
 	};
 }
@@ -113,9 +127,10 @@ namespace zen
 #define ZEN_PRIVATE_LOG_U8STR(x) ZEN_PRIVATE_LOG_U8_(#x)
 
 // ヘッダで extern 宣言(複数TUから参照するカテゴリ)。対の ZEN_DEFINE_LOG_CATEGORY を1つの.cppに置く。
-#define ZEN_DECLARE_LOG_CATEGORY_EXTERN(CategoryName, DefaultVerbosity, CompileTimeVerbosity) \
+// DefaultFilter/CompileTimeFilter は LogLevelFilter(表示閾値)。
+#define ZEN_DECLARE_LOG_CATEGORY_EXTERN(CategoryName, DefaultFilter, CompileTimeFilter) \
 	extern struct ZenLogCategory##CategoryName final \
-		: public ::zen::TLogCategory<::zen::LogVerbosity::DefaultVerbosity, ::zen::LogVerbosity::CompileTimeVerbosity> \
+		: public ::zen::TLogCategory<::zen::LogLevelFilter::DefaultFilter, ::zen::LogLevelFilter::CompileTimeFilter> \
 	{ \
 		ZenLogCategory##CategoryName() : TLogCategory(ZEN_PRIVATE_LOG_U8STR(CategoryName)) {} \
 	} CategoryName
@@ -124,23 +139,25 @@ namespace zen
 
 // 1つの .cpp 内だけで使うローカルカテゴリ(宣言+定義を一括、TUローカルの static 実体)。
 // ログカテゴリの定義。ヘッダには置かない(置くとTUごとに別実体になる)。
-#define ZEN_DEFINE_LOG_CATEGORY_STATIC(CategoryName, DefaultVerbosity, CompileTimeVerbosity) \
+#define ZEN_DEFINE_LOG_CATEGORY_STATIC(CategoryName, DefaultFilter, CompileTimeFilter) \
 	static struct ZenLogCategory##CategoryName final \
-		: public ::zen::TLogCategory<::zen::LogVerbosity::DefaultVerbosity, ::zen::LogVerbosity::CompileTimeVerbosity> \
+		: public ::zen::TLogCategory<::zen::LogLevelFilter::DefaultFilter, ::zen::LogLevelFilter::CompileTimeFilter> \
 	{ \
 		ZenLogCategory##CategoryName() : TLogCategory(ZEN_PRIVATE_LOG_U8STR(CategoryName)) {} \
 	} CategoryName
 
-#define ZEN_LOG(CategoryName, Verbosity, Format, ...) \
+// メッセージは LogLevel。コンパイル時に「level >= カテゴリの CompileTimeFilter」でなければ消える。
+#define ZEN_LOG(CategoryName, Level, Format, ...) \
 	do \
 	{ \
-		if constexpr (::zen::LogVerbosity::Verbosity <= std::remove_reference_t<decltype(CategoryName)>::CompileTimeVerbosity) \
+		if constexpr (static_cast<std::uint8_t>(::zen::LogLevel::Level) \
+			>= static_cast<std::uint8_t>(std::remove_reference_t<decltype(CategoryName)>::CompileTimeFilter)) \
 		{ \
-			if (::zen::LogVerbosity::Verbosity == ::zen::LogVerbosity::Fatal || !(CategoryName).IsSuppressed(::zen::LogVerbosity::Verbosity)) \
+			if (::zen::LogLevel::Level == ::zen::LogLevel::Fatal || !(CategoryName).IsSuppressed(::zen::LogLevel::Level)) \
 			{ \
 				::zen::Logger::LogMessage( \
 					(CategoryName), \
-					::zen::LogVerbosity::Verbosity, \
+					::zen::LogLevel::Level, \
 					(Format), ##__VA_ARGS__); \
 			} \
 		} \

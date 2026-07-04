@@ -23,6 +23,9 @@ namespace ZenEditor.Core.Sync
             Destroy = 4,
             Rename = 5,
             Reparent = 6,
+            AttachComponent = 7,
+            RegisterAssetPath = 8,
+            DetachComponent = 9,
         }
 
         /// <summary>1 メッセージの payload(フレーム長プレフィックスは含まない)を作る。</summary>
@@ -69,6 +72,27 @@ namespace ZenEditor.Core.Sync
                     w.Write(m.Parent.Value);
                     w.Write(m.Index);
                     break;
+                case AttachComponentMsg m:
+                    w.Write((byte)MsgType.AttachComponent);
+                    WriteStamp(w, m.Stamp);
+                    w.Write(m.Id.Value);
+                    WriteString(w, m.ComponentTypeName);
+                    w.Write(m.Fields.Length); // [i32 blobLen][blob=ZTBS full doc]
+                    w.Write(m.Fields);
+                    break;
+                case RegisterAssetPathMsg m:
+                    w.Write((byte)MsgType.RegisterAssetPath);
+                    WriteStamp(w, m.Stamp);
+                    w.Write(m.Asset.Low);
+                    w.Write(m.Asset.High);
+                    WriteString(w, m.AbsolutePath);
+                    break;
+                case DetachComponentMsg m:
+                    w.Write((byte)MsgType.DetachComponent);
+                    WriteStamp(w, m.Stamp);
+                    w.Write(m.Id.Value);
+                    WriteString(w, m.ComponentTypeName);
+                    break;
                 default:
                     throw new NotSupportedException($"Unknown sync message: {message.GetType().Name}");
             }
@@ -93,6 +117,9 @@ namespace ZenEditor.Core.Sync
                 MsgType.Destroy => new DestroyEntity(stamp, new EntityId(r.ReadUInt64())),
                 MsgType.Rename => new RenameEntityMsg(stamp, new EntityId(r.ReadUInt64()), ReadString(r)),
                 MsgType.Reparent => new ReparentEntityMsg(stamp, new EntityId(r.ReadUInt64()), new EntityId(r.ReadUInt64()), r.ReadInt32()),
+                MsgType.AttachComponent => new AttachComponentMsg(stamp, new EntityId(r.ReadUInt64()), ReadString(r), r.ReadBytes(r.ReadInt32())),
+                MsgType.RegisterAssetPath => new RegisterAssetPathMsg(stamp, new AssetId(r.ReadUInt64(), r.ReadUInt64()), ReadString(r)),
+                MsgType.DetachComponent => new DetachComponentMsg(stamp, new EntityId(r.ReadUInt64()), ReadString(r)),
                 _ => throw new InvalidDataException($"Unknown sync message type: {(byte)type}"),
             };
         }

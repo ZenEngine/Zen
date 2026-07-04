@@ -7,7 +7,9 @@ namespace ZenEditor.Material.Model.Nodes
     {
         public MaterialOutputNode()
         {
-            BaseColor = AddInput("Base Color", MaterialValueType.Float3);
+            // BaseColor の既定は中立グレー(0.8 = ランタイム GpuMaterial の既定と一致)。
+            // 0 だと未接続(新規マテリアル含む)が (0,0,0,1)=真っ黒に cook され、貼った瞬間に黒く見える。
+            BaseColor = AddInput("Base Color", MaterialValueType.Float3, 0.8f);
             Roughness = AddInput("Roughness", MaterialValueType.Float1, 0.5f);
             Metallic = AddInput("Metallic", MaterialValueType.Float1);
             Emissive = AddInput("Emissive", MaterialValueType.Float3);

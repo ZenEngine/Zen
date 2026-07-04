@@ -12,6 +12,8 @@
 #include <cstring>
 #include <string>
 #include <chrono>
+#include <unordered_set>
+#include <vector>
 
 // 各 EXE/DLL は global new/delete を zen::Memory(単一共有ヒープ)へ流す規約。
 // これが無いと DLL 側で確保した STL を本 exe の既定CRTヒープで解放し、ヒープ不一致クラッシュになる。
@@ -19,20 +21,57 @@ ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()
 
 namespace
 {
-	void TraverseNode(fbxsdk::FbxNode* node, zen::MeshDescriptor& outMesh, const zen::FbxMeshImportOptions& options)
+	// メッシュを持つノードを収集する(Unity/UE と同じく「ノード=メッシュアセットの単位」)。
+	void CollectMeshNodes(fbxsdk::FbxNode* node, std::vector<fbxsdk::FbxNode*>& outNodes)
 	{
 		if (node == nullptr)
 		{
 			return;
 		}
-		if (fbxsdk::FbxMesh* mesh = node->GetMesh())
+		if (node->GetMesh() != nullptr)
 		{
-			zen::AppendFbxMeshToMeshDescriptor(*mesh, outMesh, options);
+			outNodes.push_back(node);
 		}
 		for (int childIndex = 0; childIndex < node->GetChildCount(); ++childIndex)
 		{
-			TraverseNode(node->GetChild(childIndex), outMesh, options);
+			CollectMeshNodes(node->GetChild(childIndex), outNodes);
 		}
+	}
+
+	// geometric offset(ピボット補正)。メッシュ自身の空間の一部なので頂点へ焼く(Unity/UE と同じ)。
+	// **ノードの transform(親子/配置)は焼かない**: メッシュ資産はローカル空間で再利用可能にし、
+	// シーン内の位置はエンティティ配置(将来の Import Into Level)が持つ。
+	[[nodiscard]] fbxsdk::FbxAMatrix EvaluateGeometricOffset(fbxsdk::FbxNode* node)
+	{
+		return fbxsdk::FbxAMatrix{
+			node->GetGeometricTranslation(fbxsdk::FbxNode::eSourcePivot),
+			node->GetGeometricRotation(fbxsdk::FbxNode::eSourcePivot),
+			node->GetGeometricScaling(fbxsdk::FbxNode::eSourcePivot) };
+	}
+
+	// 統合(互換)モード用: 全ノードを1メッシュへ合流させるため、global transform まで焼いて整合させる。
+	[[nodiscard]] fbxsdk::FbxAMatrix EvaluateCombineBakeTransform(fbxsdk::FbxNode* node)
+	{
+		return node->EvaluateGlobalTransform() * EvaluateGeometricOffset(node);
+	}
+
+	// ノード名 → ファイル名(不正文字を '_' へ。空なら mesh_<idx>)。
+	[[nodiscard]] std::string SanitizeName(const char* name, size_t fallbackIndex)
+	{
+		std::string result{ name != nullptr ? name : "" };
+		for (char& c : result)
+		{
+			if (c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>'
+				|| c == '|' || static_cast<unsigned char>(c) < 0x20)
+			{
+				c = '_';
+			}
+		}
+		if (result.empty())
+		{
+			result = "mesh_" + std::to_string(fallbackIndex);
+		}
+		return result;
 	}
 }
 
@@ -40,7 +79,8 @@ int main(int argc, char** argv)
 {
 	if (argc < 2)
 	{
-		std::printf("usage: Fbx2Asset <input.fbx> [output.znasset]\n");
+		std::printf("usage: Fbx2Asset <input.fbx> <outputDir>      (メッシュノードごとに <node>.znasset を出力)\n");
+		std::printf("       Fbx2Asset <input.fbx> <output.znasset> (互換: 全ノードを1メッシュへ統合)\n");
 		std::printf("       Fbx2Asset --selftest <output.znasset>\n");
 		return 1;
 	}
@@ -106,35 +146,115 @@ int main(int argc, char** argv)
 	// そのまま取り込み、BuildRenderMesh 側でファン分割する(凸多角形前提。凹対応が要れば後で自前実装)。
 	std::printf("[4/6] (skip FBX triangulate; fan-triangulate at build time)\n");
 
-	std::printf("[5/6] traverse + build MeshDescriptor\n");
-	zen::MeshDescriptor mesh{};
+	std::printf("[5/6] collect mesh nodes\n");
+	std::vector<fbxsdk::FbxNode*> meshNodes{};
+	CollectMeshNodes(scene->GetRootNode(), meshNodes);
+	std::printf("    mesh nodes: %zu\n", meshNodes.size());
+
 	const zen::FbxMeshImportOptions options{};
-	TraverseNode(scene->GetRootNode(), mesh, options);
-	std::printf("    traverse+build: %.0f ms\n", stageMs());
-
-	std::printf("[ok] points=%zu polygons=%zu faceVertices=%zu\n",
-		mesh.GetPointCount(), mesh.GetPolygonCount(), mesh.GetFaceVertexCount());
-
-	// 描画用メッシュへ変換し、.znasset(meta=Payload, 頂点/index=Bulk)へ書き出す。
-	std::printf("[6/6] build render mesh + write\n");
-	const zen::RenderMeshData renderMesh{ zen::BuildRenderMesh(mesh) };
-	std::printf("    build render mesh (weld): %.0f ms\n", stageMs());
-	std::printf("[ok] renderVertices=%zu indices=%zu subMeshes=%zu\n",
-		renderMesh.vertices.size(), renderMesh.indices.size(), renderMesh.subMeshes.size());
-
 	int result{ 0 };
-	if (argc >= 3)
+
+	// 互換モード: 出力が .znasset なら従来どおり全ノードを1メッシュへ統合して書く(selftest/手動用)。
+	const bool combineToSingle{ argc >= 3 && std::strlen(argv[2]) > 8
+		&& std::strcmp(argv[2] + std::strlen(argv[2]) - 8, ".znasset") == 0 };
+
+	std::printf("[6/6] build render mesh + write (%s)\n", combineToSingle ? "combine" : "per-node");
+	if (combineToSingle)
 	{
+		zen::MeshDescriptor mesh{};
+		for (fbxsdk::FbxNode* node : meshNodes)
+		{
+			const fbxsdk::FbxAMatrix bake{ EvaluateCombineBakeTransform(node) };
+			zen::AppendFbxMeshToMeshDescriptor(*node->GetMesh(), mesh, options, &bake);
+		}
+		std::printf("    traverse+build: %.0f ms\n", stageMs());
+		const zen::RenderMeshData renderMesh{ zen::BuildRenderMesh(mesh) };
+		std::printf("[ok] renderVertices=%zu indices=%zu subMeshes=%zu\n",
+			renderMesh.vertices.size(), renderMesh.indices.size(), renderMesh.subMeshes.size());
 		const char8_t* outPath{ reinterpret_cast<const char8_t*>(argv[2]) };
 		if (zen::WriteMeshAssetFile(outPath, zen::Guid::Generate(), renderMesh))
 		{
-			std::printf("    write znasset: %.0f ms\n", stageMs());
-			std::printf("[ok] wrote %s\n", argv[2]);
+			std::printf("[wrote] %s\n", argv[2]);
 		}
 		else
 		{
 			std::printf("[error] failed to write %s\n", argv[2]);
 			result = 3;
+		}
+	}
+	else if (argc >= 3)
+	{
+		// ノード分割(既定): Unity/UE と同じく「FBX ノード = メッシュアセット」。頂点は**ノードローカル空間**
+		// (geometric offset のみ焼く)。シーン内の配置(node transform)はメッシュ資産に混ぜない=再利用可能。
+		// 名前はノード名(重複は _N)。
+		const std::string outDir{ argv[2] };
+		std::unordered_set<std::string> usedNames{};
+		size_t written{ 0 };
+		for (size_t nodeIndex = 0; nodeIndex < meshNodes.size(); ++nodeIndex)
+		{
+			fbxsdk::FbxNode* node{ meshNodes[nodeIndex] };
+			zen::MeshDescriptor mesh{};
+			const fbxsdk::FbxAMatrix bake{ EvaluateGeometricOffset(node) };
+
+			// 診断: 配置(node transform)を持つノードは、ローカル空間資産を原点に置いても元の位置に出ない
+			// (=Import Into Level が要る)。負スケールは巻き順反転で背面カリングに消える可能性。
+			{
+				const fbxsdk::FbxAMatrix global{ node->EvaluateGlobalTransform() };
+				const fbxsdk::FbxVector4 t4{ global.GetT() };
+				const fbxsdk::FbxVector4 s4{ global.GetS() };
+				const fbxsdk::FbxVector4 r4{ global.GetR() };
+				const bool hasT{ t4.Length() > 1e-4 };
+				const bool hasR{ r4.Length() > 1e-4 };
+				const bool hasS{ (s4 - fbxsdk::FbxVector4(1, 1, 1)).Length() > 1e-4 };
+				const bool negDet{ (s4[0] * s4[1] * s4[2]) < 0.0 };
+				const fbxsdk::FbxVector4 geoT{ EvaluateGeometricOffset(node).GetT() };
+				const bool hasGeo{ geoT.Length() > 1e-4 };
+				if (hasT || hasR || hasS || negDet || hasGeo)
+				{
+					std::printf("[xform] %s T=(%.2f,%.2f,%.2f) R=(%.1f,%.1f,%.1f) S=(%.2f,%.2f,%.2f)%s%s\n",
+						node->GetName(), t4[0], t4[1], t4[2], r4[0], r4[1], r4[2], s4[0], s4[1], s4[2],
+						negDet ? " NEG-DET" : "", hasGeo ? " GEO" : "");
+				}
+			}
+			if (zen::AppendFbxMeshToMeshDescriptor(*node->GetMesh(), mesh, options, &bake)
+				!= zen::FbxMeshImportResult::Succeeded)
+			{
+				std::printf("[warn] skip node '%s' (empty/invalid mesh)\n", node->GetName());
+				continue;
+			}
+			const zen::RenderMeshData renderMesh{ zen::BuildRenderMesh(mesh) };
+			if (renderMesh.vertices.empty() || renderMesh.indices.empty())
+			{
+				std::printf("[warn] skip node '%s' (no renderable geometry)\n", node->GetName());
+				continue;
+			}
+
+			std::string name{ SanitizeName(node->GetName(), nodeIndex) };
+			if (!usedNames.insert(name).second)
+			{
+				size_t suffix{ 1 };
+				std::string candidate;
+				do { candidate = name + "_" + std::to_string(suffix++); } while (!usedNames.insert(candidate).second);
+				name = std::move(candidate);
+			}
+			const std::string outPath{ outDir + "/" + name + ".znasset" };
+			if (zen::WriteMeshAssetFile(reinterpret_cast<const char8_t*>(outPath.c_str()),
+				zen::Guid::Generate(), renderMesh))
+			{
+				std::printf("[wrote] %s (vertices=%zu subMeshes=%zu)\n",
+					outPath.c_str(), renderMesh.vertices.size(), renderMesh.subMeshes.size());
+				++written;
+			}
+			else
+			{
+				std::printf("[error] failed to write %s\n", outPath.c_str());
+				result = 3;
+			}
+		}
+		std::printf("[ok] wrote %zu/%zu mesh assets in %.0f ms\n", written, meshNodes.size(), stageMs());
+		if (written == 0 && result == 0)
+		{
+			result = 3; // 1つも書けなかったら失敗扱い(空 FBX 等)
 		}
 	}
 

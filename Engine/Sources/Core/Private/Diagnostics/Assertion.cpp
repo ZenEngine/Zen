@@ -14,7 +14,7 @@ namespace zen
 {
 	namespace
 	{
-		ZEN_DECLARE_LOG_CATEGORY_EXTERN(LogAssertion, Log, All);
+		ZEN_DECLARE_LOG_CATEGORY_EXTERN(LogAssertion, Info, All);
 		ZEN_DEFINE_LOG_CATEGORY(LogAssertion);
 
 		std::atomic<AssertionHandler> GAssertionHandler{ nullptr };

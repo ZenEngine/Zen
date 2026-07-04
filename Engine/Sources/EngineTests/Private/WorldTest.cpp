@@ -1,5 +1,6 @@
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Components/LightComponent.h>
+#include <ZnCore/Reflection/Cast.h>
 
 #include <gtest/gtest.h>
 
@@ -62,7 +63,7 @@ namespace
 		int lightCount{ 0 };
 		entity->ForEachComponent([&](zen::EntityComponent& component)
 		{
-			if (zen::LightComponent* light{ component.AsLight() })
+			if (zen::LightComponent* light{ zen::Cast<zen::LightComponent>(&component) })
 			{
 				EXPECT_EQ(light->GetLightKind(), zen::LightKind::Directional);
 				++lightCount;

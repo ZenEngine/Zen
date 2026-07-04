@@ -117,12 +117,14 @@ namespace ZenEditor.Reflection.Schema
             {
                 foreach (JsonElement f in fieldsEl.EnumerateArray())
                 {
+                    ZnTypeRef fieldType = ReadFieldType(f);
                     fields.Add(new Property
                     {
                         Name = f.GetProperty("name").GetString()!,
-                        Type = ReadFieldType(f),
+                        Type = fieldType,
                         Flags = ReadFlags(f),
                         Meta = ReadMeta(f),
+                        Default = ReadDefault(f, fieldType),
                     });
                 }
             }
@@ -131,14 +133,10 @@ namespace ZenEditor.Reflection.Schema
 
         private static IReadOnlyDictionary<string, string> ReadMeta(JsonElement f)
         {
-            var meta = new Dictionary<string, string>(StringComparer.Ordinal);
-            // ResourceRef(アセット参照)は参照先アセットの wire 型 ID を meta で運ぶ。詳細パネルのアセット
-            // ピッカーが AssetTypeId → CLR 型へ解決して「選べるアセット型」を制約する(値は選択 Guid の文字列)。
-            if (f.TryGetProperty("resourceTypeId", out JsonElement rid) && rid.TryGetUInt64(out ulong id))
-            {
-                meta["AssetTypeId"] = id.ToString(CultureInfo.InvariantCulture);
-            }
-            return meta;
+            // ResourceRef の型制約(resourceTypeId)は Meta ではなく ZnTypeRef.ResourceTypeId が運ぶ
+            // (配列要素にも型として自然に伝播するため)。Meta は将来のフィールド属性用に残す。
+            _ = f;
+            return new Dictionary<string, string>(StringComparer.Ordinal);
         }
 
         private static PropertyFlags ReadFlags(JsonElement f)
@@ -157,32 +155,74 @@ namespace ZenEditor.Reflection.Schema
             return flags;
         }
 
+        // フィールドの "default"(SchemaDump が C++ 初期化子から出力)を PropertyValue へ。無ければ null。
+        private static PropertyValue? ReadDefault(JsonElement f, ZnTypeRef type) =>
+            f.TryGetProperty("default", out JsonElement d) ? BuildDefault(d, type) : null;
+
+        private static PropertyValue BuildDefault(JsonElement d, ZnTypeRef type) => type.Kind switch
+        {
+            TypeKind.Bool => new ScalarValue(d.ValueKind == JsonValueKind.True),
+            TypeKind.Int => new ScalarValue(d.TryGetInt64(out long l) ? l : 0L),
+            TypeKind.Float => new ScalarValue(d.TryGetSingle(out float fv) ? fv : 0f),
+            TypeKind.Double => new ScalarValue(d.TryGetDouble(out double dv) ? dv : 0d),
+            TypeKind.Enum => new EnumValue(d.TryGetInt64(out long e) ? e : 0L),
+            TypeKind.Struct => BuildStructDefault(d),
+            _ => new ScalarValue(null),
+        };
+
+        // struct 既定(JSON オブジェクト)。サブフィールド型は registry を辿らず JSON の種別から推定する
+        // (実在する struct 既定=Vector/Color/Quaternion は全て float。codec は schema 型で読むので寛容)。
+        private static StructValue BuildStructDefault(JsonElement obj)
+        {
+            var sv = new StructValue();
+            if (obj.ValueKind == JsonValueKind.Object)
+            {
+                foreach (JsonProperty p in obj.EnumerateObject())
+                {
+                    sv.Fields[p.Name] = p.Value.ValueKind switch
+                    {
+                        JsonValueKind.True or JsonValueKind.False => new ScalarValue(p.Value.GetBoolean()),
+                        JsonValueKind.Number => new ScalarValue(p.Value.GetDouble()),
+                        JsonValueKind.Object => BuildStructDefault(p.Value),
+                        _ => new ScalarValue(null),
+                    };
+                }
+            }
+            return sv;
+        }
+
         private static ZnTypeRef ReadFieldType(JsonElement f)
         {
             string kind = f.GetProperty("kind").GetString()!;
             if (kind == "Vector")
             {
+                // 要素はフィールド自身と同じ型記述(kind/type/resourceTypeId)を持つ(C++ ReflectedTypeDesc と同形)。
                 ZnTypeRef element = f.TryGetProperty("element", out JsonElement el)
-                    ? MapType(el.GetProperty("kind").GetString()!, TypeName(el))
+                    ? MapType(el)
                     : ZnTypeRef.String;
                 return ZnTypeRef.Array(element);
             }
-            return MapType(kind, TypeName(f));
+            return MapType(f);
         }
 
         private static string? TypeName(JsonElement e) =>
             e.TryGetProperty("type", out JsonElement ty) ? ty.GetString() : null;
 
-        private static ZnTypeRef MapType(string kind, string? typeName) => kind switch
+        private static uint ResourceTypeId(JsonElement e) =>
+            e.TryGetProperty("resourceTypeId", out JsonElement rid) && rid.TryGetUInt32(out uint id) ? id : 0;
+
+        /// <summary>型記述ノード(フィールド or 配列要素)を ZnTypeRef へ写す。</summary>
+        private static ZnTypeRef MapType(JsonElement e) => e.GetProperty("kind").GetString()! switch
         {
             "Bool" => ZnTypeRef.Bool,
             "Int8" or "UInt8" or "Int16" or "UInt16" or "Int32" or "UInt32" or "Int64" or "UInt64" => ZnTypeRef.Int,
             "Float" => ZnTypeRef.Float,
             "Double" => ZnTypeRef.Double,
             "String" => ZnTypeRef.String,
-            "Struct" => ZnTypeRef.Struct(typeName ?? string.Empty),
-            "Enum" => ZnTypeRef.Enum(typeName ?? string.Empty),
-            "ResourceRef" => ZnTypeRef.String, // 値=Guid 文字列。型制約は Property.Meta["AssetTypeId"] 側で持つ。
+            "Struct" => ZnTypeRef.Struct(TypeName(e) ?? string.Empty),
+            "Enum" => ZnTypeRef.Enum(TypeName(e) ?? string.Empty),
+            // アセット参照: 値=Guid 文字列。型制約(参照先の kTypeId)は ZnTypeRef.ResourceTypeId が運ぶ。
+            "ResourceRef" => ZnTypeRef.ResourceRef(ResourceTypeId(e)),
             _ => ZnTypeRef.String,
         };
 

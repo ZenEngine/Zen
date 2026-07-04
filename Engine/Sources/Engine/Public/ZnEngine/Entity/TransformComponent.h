@@ -1,0 +1,41 @@
+#pragma once
+#include "EntityComponent.h"
+#include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Math/Quaternion.h>
+
+namespace zen
+{
+	/**
+	* Transform コンポーネント(ローカル transform を持つ。UE USceneComponent 相当だが<b>コンポーネント階層は持たない</b>)。
+	* transform の親子は Entity(GameObject)階層で表す(Unity 流)。1 エンティティ内のコンポーネントはフラット。
+	*/
+	ZNCLASS()
+	class ZNENGINE_API TransformComponent : public EntityComponent
+	{
+		ZEN_REFLECT_BODY()
+	public:
+
+		void SetLocalTransform(const Vector3f& translation, const Quaternion& rotation, const Vector3f& scale)
+		{
+			_translation = translation;
+			_rotation = rotation;
+			_scale = scale;
+		}
+
+		const Vector3f& GetLocalTranslation() const noexcept { return _translation; }
+		const Quaternion& GetLocalRotation() const noexcept { return _rotation; }
+		const Vector3f& GetLocalScale() const noexcept { return _scale; }
+
+	private:
+		ZNPROPERTY()
+		Vector3f _translation{};
+
+		// 既定は単位クォータニオン(x=y=z=0, w=1)。ゼロ初期化 {} だと (0,0,0,0) となり回転が退化する。
+		ZNPROPERTY()
+		Quaternion _rotation{ 0.0f, 0.0f, 0.0f, 1.0f };
+
+		// 既定は等倍スケール。ゼロ初期化 {} だと (0,0,0) となりメッシュが1点に潰れて不可視になる。
+		ZNPROPERTY()
+		Vector3f _scale{ 1.0f, 1.0f, 1.0f };
+	};
+}

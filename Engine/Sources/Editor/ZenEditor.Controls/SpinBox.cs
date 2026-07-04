@@ -63,7 +63,20 @@ namespace ZenEditor.Controls
         private bool _pressed;
         private bool _scrubbing;
         private Point _pressPoint;
-        private double _lastX;
+        private double _scrubAnchorLocalX;   // スクラブ基準の control ローカル X(DIP)
+        private PixelPoint _scrubAnchorScreen; // その画面座標。毎ムーブここへカーソルを戻す(画面端で止めない=無制限ドラッグ)
+        private PixelPoint _pressScreen;       // 押下時の画面座標(スクラブ終了時にカーソルを戻す)
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool SetCursorPos(int x, int y);
+
+        private static void WarpCursor(PixelPoint screen)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                _ = SetCursorPos(screen.X, screen.Y);
+            }
+        }
 
         public SpinBox()
         {
@@ -121,7 +134,7 @@ namespace ZenEditor.Controls
             _pressed = true;
             _scrubbing = false;
             _pressPoint = e.GetPosition(this);
-            _lastX = _pressPoint.X;
+            _pressScreen = this.PointToScreen(_pressPoint);
             e.Pointer.Capture(this);
             e.Handled = true; // 既定のキャレット配置を抑止(クリック確定時に編集へ)
         }
@@ -133,20 +146,25 @@ namespace ZenEditor.Controls
                 base.OnPointerMoved(e);
                 return;
             }
-            double x = e.GetPosition(this).X;
+            Point local = e.GetPosition(this);
+            double x = local.X;
             if (!_scrubbing && Math.Abs(x - _pressPoint.X) > 4)
             {
                 _scrubbing = true;
                 Cursor = HiddenCursor; // ドラッグ中はカーソル非表示
+                _scrubAnchorLocalX = x;
+                _scrubAnchorScreen = this.PointToScreen(local);
                 EditStarted?.Invoke();
             }
             if (_scrubbing)
             {
-                double dx = x - _lastX;
-                _lastX = x;
+                // アンカーからの変位を値へ反映し、カーソルをアンカーへ戻す。カーソルが画面端に達しないので
+                // 無制限にドラッグでき、値もいくらでも増減できる(SetCursorPos が生む move は dx=0 で無害)。
+                double dx = x - _scrubAnchorLocalX;
                 if (dx != 0)
                 {
                     Commit(Value + (dx * Increment));
+                    WarpCursor(_scrubAnchorScreen);
                 }
             }
             e.Handled = true;
@@ -166,6 +184,7 @@ namespace ZenEditor.Controls
             {
                 _scrubbing = false;
                 Cursor = ScrubCursor;
+                WarpCursor(_pressScreen); // 隠していたカーソルを押下位置へ戻す(飛ばない)
                 EditEnded?.Invoke();
             }
             else

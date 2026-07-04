@@ -23,6 +23,8 @@ namespace ZenEditor.Material
                 Factory = new MaterialFactory(),
                 // .material → 固定 GpuMaterial 中間形式(CookedMaterialV1)へ cook(MVP)。
                 Cooker = new MaterialCooker(_types),
+                // ランタイム(ResMaterial)はソース(グラフ payload)を読めない → cook 出力を登録する。
+                RuntimeUsesCookedOutput = true,
             });
         }
     }

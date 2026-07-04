@@ -6,10 +6,14 @@
 namespace zen
 {
 	ZNCLASS()
-	class StaticMeshComponent : public MeshComponent
+	class ZNENGINE_API StaticMeshComponent : public MeshComponent
 	{
-		ZEN_REFLECT_BODY();
+		ZEN_REFLECT_BODY()
 	public:
+
+		/** メッシュ参照(Guid + 解決済みポインタ)。描画収集が lazy 解決の結果を書き戻すため可変参照も公開。 */
+		[[nodiscard]] const TResourcePtr<ResStaticMesh>& Mesh() const noexcept { return _mesh; }
+		void SetMesh(TResourcePtr<ResStaticMesh> mesh) noexcept { _mesh = mesh; }
 
 	private:
 		ZNPROPERTY()

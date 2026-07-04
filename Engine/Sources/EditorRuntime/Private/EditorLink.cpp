@@ -1,14 +1,18 @@
 #include <ZnEditorRuntime/EditorLink.h>
 
+#include <ZnCore/Containers/BoundedSpscQueue.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Strings/String.h>
 #include <ZnNet/TcpStream.h>
 
 #include <atomic>
-#include <array>
+#include <condition_variable>
 #include <cstddef>
 #include <cstring>
+#include <deque>
+#include <mutex>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -17,11 +21,14 @@ namespace zen
 {
 	namespace
 	{
-		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogEditorLink, Log, All);
+		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogEditorLink, Info, All);
 
 		// C# RuntimeChannel.MessageType と一致させる。
 		constexpr int32_t MessageTypeHello{ static_cast<int32_t>(EditorRuntimeMessageType::Hello) };
+		constexpr int32_t MessageTypeLog{ static_cast<int32_t>(EditorRuntimeMessageType::Log) };
 		constexpr int32_t MaxFrameBytes{ 16 * 1024 * 1024 };
+		// 送信待ちログの上限。溢れたら古い順に捨てる(バックプレッシャ・接続断や遅延で無制限に溜めない)。
+		constexpr size_t MaxOutboundMessages{ 4096 };
 
 		void WriteInt32LE(std::byte* dst, int32_t value) noexcept
 		{
@@ -54,49 +61,8 @@ namespace zen
 			return payload.empty() || stream.WriteExactly(payload);
 		}
 
-		template<size_t Capacity>
-		class RuntimeMessageQueue final
-		{
-		public:
-			[[nodiscard]] bool TryPush(EditorRuntimeMessage&& message)
-			{
-				const size_t write{ _write.load(std::memory_order::relaxed) };
-				const size_t next{ Increment(write) };
-				if (next == _read.load(std::memory_order::acquire))
-				{
-					return false;
-				}
-
-				_buffer[write] = std::move(message);
-				_write.store(next, std::memory_order::release);
-				return true;
-			}
-
-			[[nodiscard]] bool TryPop(EditorRuntimeMessage& outMessage)
-			{
-				const size_t read{ _read.load(std::memory_order::relaxed) };
-				if (read == _write.load(std::memory_order::acquire))
-				{
-					return false;
-				}
-
-				outMessage = std::move(_buffer[read]);
-				_read.store(Increment(read), std::memory_order::release);
-				return true;
-			}
-
-		private:
-			[[nodiscard]] static constexpr size_t Increment(size_t value) noexcept
-			{
-				return (value + 1) % Capacity;
-			}
-
-			static_assert(Capacity >= 2);
-
-			std::array<EditorRuntimeMessage, Capacity> _buffer{};
-			std::atomic<size_t> _write{ 0 };
-			std::atomic<size_t> _read{ 0 };
-		};
+		// 受信キューの容量(単一プロデューサ=受信スレッド / 単一コンシューマ=main の TryDequeue)。
+		constexpr size_t IncomingQueueCapacity{ 1024 };
 
 		class EditorLinkImpl final : public IEditorLink
 		{
@@ -129,20 +95,30 @@ namespace zen
 				_connected.store(true, std::memory_order::relaxed);
 				_stopping.store(false, std::memory_order::relaxed);
 				_readThread = std::thread{ [this] { ReadLoop(); } };
-				ZEN_LOG(LogEditorLink, Display, u8"エディタへ接続しました(port={Port})。", port);
+				_writeThread = std::thread{ [this] { WriteLoop(); } };
+				ZEN_LOG(LogEditorLink, Info, u8"エディタへ接続しました(port={Port})。", port);
 				return true;
 			}
 
 			void Stop() override
 			{
 				_stopping.store(true, std::memory_order::relaxed);
-				_stream.Close(); // ブロック中の recv を解除する。
+				_outCondition.notify_all(); // 送信スレッドを起こして終了させる。
+				_stream.Close();            // ブロック中の recv/send を解除する。
 				if (_readThread.joinable())
 				{
 					_readThread.join();
 				}
+				if (_writeThread.joinable())
+				{
+					_writeThread.join();
+				}
 				_stream.Close();
 				_connected.store(false, std::memory_order::relaxed);
+
+				// 未送信ログを捨てる(次の接続へ古いログを持ち越さない)。
+				std::lock_guard lock{ _outMutex };
+				_outbound.clear();
 			}
 
 			[[nodiscard]] bool IsConnected() const override
@@ -152,7 +128,48 @@ namespace zen
 
 			[[nodiscard]] bool TryDequeue(EditorRuntimeMessage& outMessage) override
 			{
-				return _incoming.TryPop(outMessage);
+				if (EditorRuntimeMessage* front{ _incoming.front() })
+				{
+					outMessage = std::move(*front);
+					_incoming.pop();
+					return true;
+				}
+				return false;
+			}
+
+			void SendLog(uint8_t verbosity, const char8_t* category, const char8_t* message, size_t messageLength) override
+			{
+				if (!_connected.load(std::memory_order::relaxed))
+				{
+					return; // 未接続はドロップ(ベストエフォート)。
+				}
+
+				// Log フレーム本文: [u8 verbosity][i32 catLen][cat utf8][i32 msgLen][msg utf8](C# 側 Dispatch と一致)。
+				const std::u8string_view cat{ category != nullptr ? category : u8"" };
+				const size_t catLen{ cat.size() };
+				std::vector<std::byte> payload(1 + 4 + catLen + 4 + messageLength);
+				size_t at{ 0 };
+				payload[at++] = static_cast<std::byte>(verbosity);
+				WriteInt32LE(payload.data() + at, static_cast<int32_t>(catLen)); at += 4;
+				std::memcpy(payload.data() + at, cat.data(), catLen); at += catLen;
+				WriteInt32LE(payload.data() + at, static_cast<int32_t>(messageLength)); at += 4;
+				if (messageLength > 0)
+				{
+					std::memcpy(payload.data() + at, message, messageLength);
+				}
+
+				EditorRuntimeMessage outgoing{};
+				outgoing.type = MessageTypeLog;
+				outgoing.payload = std::move(payload);
+				{
+					std::lock_guard lock{ _outMutex };
+					if (_outbound.size() >= MaxOutboundMessages)
+					{
+						_outbound.pop_front(); // 溢れたら古いログを捨てる。
+					}
+					_outbound.push_back(std::move(outgoing));
+				}
+				_outCondition.notify_one();
 			}
 
 		private:
@@ -184,14 +201,14 @@ namespace zen
 					{
 						const StringView text{
 							reinterpret_cast<const char8_t*>(payload.data()), payload.size() };
-						ZEN_LOG(LogEditorLink, Display, u8"エディタから Hello: {Text}", text);
+						ZEN_LOG(LogEditorLink, Info, u8"エディタから Hello: {Text}", text);
 						continue;
 					}
 
 					EditorRuntimeMessage message{};
 					message.type = type;
 					message.payload = std::move(payload);
-					if (!_incoming.TryPush(std::move(message)))
+					if (!_incoming.try_push(std::move(message)))
 					{
 						ZEN_LOG(LogEditorLink, Error, u8"RuntimeChannel 受信キューがあふれました。接続を閉じます。");
 						break;
@@ -200,9 +217,49 @@ namespace zen
 				_connected.store(false, std::memory_order::relaxed);
 			}
 
+			// 送信専用スレッド。任意スレッドが SendLog で積んだフレームを1本のストリームへ直列に書き出す
+			// (書き込みは単一スレッドに集約し、ゲームスレッドは待たせない)。
+			void WriteLoop()
+			{
+				std::unique_lock lock{ _outMutex };
+				while (true)
+				{
+					_outCondition.wait(lock, [this]
+						{ return !_outbound.empty() || _stopping.load(std::memory_order::relaxed); });
+
+					if (_outbound.empty())
+					{
+						if (_stopping.load(std::memory_order::relaxed))
+						{
+							break;
+						}
+						continue;
+					}
+
+					EditorRuntimeMessage outgoing{ std::move(_outbound.front()) };
+					_outbound.pop_front();
+					lock.unlock();
+
+					const bool ok{ SendFrame(_stream, outgoing.type,
+						Span<const std::byte>{ outgoing.payload.data(), outgoing.payload.size() }) };
+					if (!ok)
+					{
+						// 送信失敗=切断。以後の SendLog は未接続でドロップし、フィードバックループを断つ。
+						_connected.store(false, std::memory_order::relaxed);
+						lock.lock();
+						break;
+					}
+					lock.lock();
+				}
+			}
+
 			TcpStream _stream{};
 			std::thread _readThread{};
-			RuntimeMessageQueue<1024> _incoming{};
+			std::thread _writeThread{};
+			rigtorp::SPSCQueue<EditorRuntimeMessage> _incoming{ IncomingQueueCapacity };
+			std::mutex _outMutex{};
+			std::condition_variable _outCondition{};
+			std::deque<EditorRuntimeMessage> _outbound{};
 			std::atomic<bool> _connected{ false };
 			std::atomic<bool> _stopping{ false };
 		};

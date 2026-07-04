@@ -24,6 +24,11 @@
                        Foreground="{DynamicResource ZenTextDimBrush}" VerticalAlignment="Center" />
         </Border>
 
+        <!-- 左: 設定ページ一覧(ISettingsUIProvider 実装ごと)。右: 選択ページの PropertyGrid。 -->
+        <ListBox x:Name="PageList" DockPanel.Dock="Left" Width="160"
+                 Background="{DynamicResource ZenBgToolbarBrush}"
+                 BorderBrush="{DynamicResource ZenBorderDarkBrush}" BorderThickness="0,0,1,0" />
+
         <!-- DetailPanel を code-behind で埋め込む。 -->
         <ContentControl x:Name="DetailHost" />
     </DockPanel>

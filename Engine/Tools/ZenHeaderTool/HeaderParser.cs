@@ -185,6 +185,12 @@ internal sealed class HeaderParser
                 : keyword.Is("class") ? ReflectedTypeKind.Class : ReflectedTypeKind.Struct;
 
         Token nameToken = Next();
+        // DLL export 注釈(class ZNENGINE_API Foo の "ZN*_API"。UE の UHT が MODULE_API を読み飛ばすのと同じ)。
+        // 実際の型名は次のトークン。
+        if (nameToken.Kind == TokenKind.Identifier && nameToken.Text.EndsWith("_API", StringComparison.Ordinal))
+        {
+            nameToken = Next();
+        }
         if (nameToken.Kind != TokenKind.Identifier)
         {
             throw Error(nameToken, "型名が読み取れません");

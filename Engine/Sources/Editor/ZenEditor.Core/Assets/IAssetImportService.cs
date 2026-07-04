@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -106,10 +107,9 @@ namespace ZenEditor.Core.Assets
             {
                 return null;
             }
-            string fileName = Path.GetFileNameWithoutExtension(sourceAbsolutePath) + AssetFile.Extension;
-
-            // 外部インポータ: ツールが .znasset(native フォーマット)を直接生成する。生成物をそのまま採用する
-            // (C# で再シリアライズしない。payload/bulk は native が書く)。
+            // 外部インポータ: ツールが出力ディレクトリへ .znasset(native フォーマット)を 1 個以上生成する。
+            // 生成物を**すべて**対象フォルダへ採用する(FBX のノード分割で 1 ソース→多アセットになる。
+            // C# で再シリアライズしない。payload/bulk は native が書く)。
             if (importer is IExternalAssetImporter external)
             {
                 ExternalImportCommand cmd = external.BuildCommand(new AssetImportContext
@@ -117,25 +117,15 @@ namespace ZenEditor.Core.Assets
                     SourcePath = sourceAbsolutePath,
                     Options = importer.CreateDefaultOptions(),
                 });
-                if (!RunExternal(cmd).Success || !File.Exists(cmd.ManifestPath))
+                if (!RunExternal(cmd).Success)
                 {
                     return null;
                 }
-                byte[] produced;
-                try
-                {
-                    produced = File.ReadAllBytes(cmd.ManifestPath);
-                }
-                catch (IOException)
-                {
-                    return null;
-                }
-                bool wrote = _content.TryWriteAsset(targetFolderVirtual, fileName, produced, out string externalVirtual);
-                try { File.Delete(cmd.ManifestPath); } catch (IOException) { } // 一時生成物の後始末(best-effort)
-                return wrote ? externalVirtual : null;
+                return AdoptProducedAssets(cmd.OutputDirectory, targetFolderVirtual);
             }
 
-            // インプロセス: 生成 Asset を C# シリアライズして書き出す。
+            // インプロセス: 生成 Asset を C# シリアライズして書き出す(単一アセット・ソース名を使う)。
+            string fileName = Path.GetFileNameWithoutExtension(sourceAbsolutePath) + AssetFile.Extension;
             AssetImportOutcome outcome = Import(sourceAbsolutePath);
             if (!outcome.Success || outcome.Result.Assets.Count == 0)
             {
@@ -152,8 +142,6 @@ namespace ZenEditor.Core.Assets
             {
                 return null;
             }
-            string fileName = Path.GetFileNameWithoutExtension(sourceAbsolutePath) + AssetFile.Extension;
-
             // 外部インポータ(別 exe): プロセス待機を非同期化して UI を塞がない。生成物の採用(TryWriteAsset=
             // コンテンツ索引更新)は await 継続として UI スレッド上で行う(ContentDatabase は UI スレッド前提)。
             if (importer is IExternalAssetImporter external)
@@ -163,22 +151,11 @@ namespace ZenEditor.Core.Assets
                     SourcePath = sourceAbsolutePath,
                     Options = importer.CreateDefaultOptions(),
                 });
-                if (!(await RunExternalAsync(cmd)).Success || !File.Exists(cmd.ManifestPath))
+                if (!(await RunExternalAsync(cmd)).Success)
                 {
                     return null;
                 }
-                byte[] produced;
-                try
-                {
-                    produced = await File.ReadAllBytesAsync(cmd.ManifestPath);
-                }
-                catch (IOException)
-                {
-                    return null;
-                }
-                bool wrote = _content.TryWriteAsset(targetFolderVirtual, fileName, produced, out string externalVirtual);
-                try { File.Delete(cmd.ManifestPath); } catch (IOException) { } // 一時生成物の後始末(best-effort)
-                return wrote ? externalVirtual : null;
+                return AdoptProducedAssets(cmd.OutputDirectory, targetFolderVirtual);
             }
 
             // インプロセスは高速なので同期版に委譲(UI スレッド上で実行)。
@@ -337,9 +314,9 @@ namespace ZenEditor.Core.Assets
                             ? $"Importer failed with exit code {process.ExitCode}: {cmd.ExecutablePath}"
                             : error);
                 }
-                if (!File.Exists(cmd.ManifestPath))
+                if (!HasProducedAssets(cmd.OutputDirectory))
                 {
-                    return AssetImportResult.Fail($"Importer manifest not found: {cmd.ManifestPath}");
+                    return AssetImportResult.Fail($"Importer produced no assets in: {cmd.OutputDirectory}");
                 }
                 return AssetImportResult.Ok(Array.Empty<Asset>());
             }
@@ -401,10 +378,9 @@ namespace ZenEditor.Core.Assets
                             : error);
                 }
 
-                // 外部 importer の manifest 取り込みは後段で対応(今は実行・診断の責務まで)。
-                if (!File.Exists(cmd.ManifestPath))
+                if (!HasProducedAssets(cmd.OutputDirectory))
                 {
-                    return AssetImportResult.Fail($"Importer manifest not found: {cmd.ManifestPath}");
+                    return AssetImportResult.Fail($"Importer produced no assets in: {cmd.OutputDirectory}");
                 }
                 return AssetImportResult.Ok(Array.Empty<Asset>());
             }
@@ -412,6 +388,45 @@ namespace ZenEditor.Core.Assets
             {
                 return AssetImportResult.Fail($"Importer launch failed: {ex.Message}");
             }
+        }
+
+        private static bool HasProducedAssets(string outputDirectory) =>
+            Directory.Exists(outputDirectory)
+            && Directory.EnumerateFiles(outputDirectory, "*" + AssetFile.Extension).Any();
+
+        /// <summary>
+        /// 外部インポータの生成物(出力ディレクトリの *.znasset)をすべて対象フォルダへ採用し、
+        /// 最初に採用した仮想パスを返す(0 件なら null)。ファイル名はツールが決めた名前(FBX ノード名等)を使う。
+        /// 一時ディレクトリは後始末する(best-effort)。
+        /// </summary>
+        private string? AdoptProducedAssets(string outputDirectory, string targetFolderVirtual)
+        {
+            string? firstVirtual = null;
+            try
+            {
+                foreach (string produced in Directory.EnumerateFiles(outputDirectory, "*" + AssetFile.Extension)
+                    .OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                {
+                    byte[] bytes;
+                    try
+                    {
+                        bytes = File.ReadAllBytes(produced);
+                    }
+                    catch (IOException)
+                    {
+                        continue;
+                    }
+                    if (_content.TryWriteAsset(targetFolderVirtual, Path.GetFileName(produced), bytes, out string virtualPath))
+                    {
+                        firstVirtual ??= virtualPath;
+                    }
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(outputDirectory, recursive: true); } catch (IOException) { }
+            }
+            return firstVirtual;
         }
     }
 }

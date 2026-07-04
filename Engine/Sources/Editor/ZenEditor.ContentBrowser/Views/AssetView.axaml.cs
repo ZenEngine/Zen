@@ -21,9 +21,13 @@ namespace ZenEditor.ContentBrowser.Views
         private static readonly IBrush DenyBack = new SolidColorBrush(Color.FromArgb(0x33, 0xE5, 0x48, 0x4D));
         private static readonly IBrush DenyBorder = new SolidColorBrush(Color.FromArgb(0xCC, 0xE5, 0x48, 0x4D));
 
+        private AssetViewModel? _hookedVm;
+
         public AssetView()
         {
             InitializeComponent();
+            // VM の「アイテムへスクロール」要求をグリッド(TileView)へ橋渡しする。DataContext 差し替えにも追従。
+            DataContextChanged += (_, _) => HookScrollRequest();
             AddHandler(DragDrop.DragOverEvent, OnDragOver);
             AddHandler(DragDrop.DragLeaveEvent, OnDragLeave);
             AddHandler(DragDrop.DropEvent, OnDrop);
@@ -31,6 +35,26 @@ namespace ZenEditor.ContentBrowser.Views
             // Handled にするが、handledEventsToo で拾い、アイテム上かどうかは祖先で判定する。
             AddHandler(PointerPressedEvent, OnPointerPressedMaybeClearSelection,
                 RoutingStrategies.Bubble, handledEventsToo: true);
+        }
+
+        private void HookScrollRequest()
+        {
+            if (_hookedVm != null)
+            {
+                _hookedVm.ScrollToItemRequested -= OnScrollToItem;
+                _hookedVm = null;
+            }
+            if (DataContext is AssetViewModel vm)
+            {
+                vm.ScrollToItemRequested += OnScrollToItem;
+                _hookedVm = vm;
+            }
+        }
+
+        private void OnScrollToItem(AssetViewItem item)
+        {
+            // レイアウト後(グリッド更新直後)に実体化されるので、次サイクルでスクロールする。
+            Dispatcher.UIThread.Post(() => this.FindControl<ZenEditor.Controls.TileView>("Tiles")?.ScrollIntoView(item));
         }
 
         // アイテム外(タイルビュー内の空き領域)を押したら選択解除する。

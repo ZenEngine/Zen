@@ -57,8 +57,11 @@ namespace zen::rhi
 			SetPushConstants(&data, sizeof(T) / 4);
 		}
 
-		/** フレーム/ビュー単位の定数バッファをGPU VAで設定する(ルートCBV)。Open中は設定が維持される。 */
-		void SetFrameConstants(GpuVA va);
+		/** view 単位の定数バッファをGPU VAで設定する(ルートCBV b1)。Open中は設定が維持される。 */
+		void SetViewConstants(GpuVA va);
+
+		/** パス単位の定数バッファをGPU VAで設定する(ルートCBV b2)。Open中は設定が維持される。 */
+		void SetPassConstants(GpuVA va);
 
 		void SetIndexBuffer(GpuVA va, uint64_t sizeInBytes, IndexFormat format)
 		{

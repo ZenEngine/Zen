@@ -1,28 +1,60 @@
 #pragma once
+#include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/PointLightFeature.h>
+#include <ZnRenderer/DirectionalLightFeature.h>
+#include <ZnRenderer/SkyAtmosphereFeature.h>
+#include <ZnRhi/RhiFwd.h>
+#include <memory>
 #include <vector>
 
 namespace zen
 {
 	class IRenderFeature;
+	class MaterialSystem;
+	class RenderSystem;
 
 	/**
-	* ビューポートが描く対象(レンダー機能の集合)。ViewportContext から分離し、描画対象を別管理にする。
-	* 当面は feature リストのみ。将来はエンティティ/ECS や可視性カリングへ拡張する。所有はしない。
+	* 描画対象のシーン = **render features の所有者**(O3DE の RPI::Scene が FeatureProcessor を所有するのと同型)。
+	* 組み込み feature(mesh / point light / directional light)はここが生成・所有し、World との結線
+	* (RenderSceneBinder)や描画(RenderViewport)は scene 経由で feature に触る。ループ(EngineLoop)は
+	* scene を1つ持つだけで、個々の feature を知らない。
+	* 当面は所有+列挙のみ。将来はエンティティ/ECS や可視性カリングへ拡張する。
 	*/
-	class RenderScene final
+	class ZNRENDERER_API RenderScene final
 	{
 	public:
-		void AddFeature(IRenderFeature* feature)
-		{
-			if (feature != nullptr)
-			{
-				_features.push_back(feature);
-			}
-		}
+		/** 組み込み features を生成し、グローバルサービス(シェーダ/共有マテリアルバッファ)と結線する(device は system が所有)。 */
+		explicit RenderScene(RenderSystem& system);
+		~RenderScene();
 
-		[[nodiscard]] const std::vector<IRenderFeature*>& Features() const { return _features; }
+		RenderScene(const RenderScene&) = delete;
+		RenderScene& operator=(const RenderScene&) = delete;
+
+		[[nodiscard]] MeshFeature& GetMeshFeature() noexcept { return *_meshFeature; }
+		[[nodiscard]] const MeshFeature& GetMeshFeature() const noexcept { return *_meshFeature; }
+		[[nodiscard]] PointLightFeature& GetPointLightFeature() noexcept { return *_pointLights; }
+		[[nodiscard]] const PointLightFeature& GetPointLightFeature() const noexcept { return *_pointLights; }
+		[[nodiscard]] DirectionalLightFeature& GetDirectionalLightFeature() noexcept { return *_directionalLights; }
+		[[nodiscard]] const DirectionalLightFeature& GetDirectionalLightFeature() const noexcept { return *_directionalLights; }
+		[[nodiscard]] SkyAtmosphereFeature& GetSkyAtmosphereFeature() noexcept { return *_skyAtmosphere; }
+		[[nodiscard]] const SkyAtmosphereFeature& GetSkyAtmosphereFeature() const noexcept { return *_skyAtmosphere; }
+
+		/** 共有マテリアルバッファ(RenderSystem 所有・非所有参照)。結線層が scene 経由で内部解決するための口。 */
+		[[nodiscard]] MaterialSystem& GetMaterialSystem() const noexcept { return _materials; }
+
+		/** 組み込み以外の feature を追加登録する(非所有・拡張用)。 */
+		void AddFeature(IRenderFeature* feature);
+
+		/** DrawPacket を提出する feature 群(RenderViewport が毎フレーム回す)。 */
+		[[nodiscard]] const std::vector<IRenderFeature*>& Features() const noexcept { return _features; }
 
 	private:
-		std::vector<IRenderFeature*> _features{};
+		std::unique_ptr<MeshFeature> _meshFeature;
+		std::unique_ptr<PointLightFeature> _pointLights;
+		std::unique_ptr<DirectionalLightFeature> _directionalLights;
+		std::unique_ptr<SkyAtmosphereFeature> _skyAtmosphere;
+		std::vector<IRenderFeature*> _features{}; // 非所有ビュー(組み込み mesh + 外部追加)
+		MaterialSystem& _materials;               // 非所有(RenderSystem が所有)
 	};
 }

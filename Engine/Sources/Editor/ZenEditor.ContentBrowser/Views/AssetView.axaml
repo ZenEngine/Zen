@@ -32,6 +32,7 @@
     <Grid RowDefinitions="*,Auto" DragDrop.AllowDrop="True">
         <!-- 仮想化タイルビュー(可視分だけ実体化)。寸法はテンプレートに合わせて調整可。 -->
         <ctrl:TileView Grid.Row="0"
+                 x:Name="Tiles"
                  ItemsSource="{Binding FilteredAssetItems}"
                  SelectedItems="{Binding SelectedItems}"
                  SelectionMode="Multiple"

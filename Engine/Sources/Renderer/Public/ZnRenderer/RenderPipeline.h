@@ -1,44 +1,74 @@
 #pragma once
+#include <ZnRenderer/RendererApi.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
-#include <cstdint>
+#include <memory>
 
 namespace zen
 {
+	class DirectionalLightFeature;
+	class RenderGraph;
+	class RenderScene;
+	class RenderView;
 	class ShaderLibrary;
-	struct GpuLight;
+	class DebugViewPass;
+	class SkyAtmosphereFeature;
+	class SSAOPass;
+	class TonemapPass;
 
 	/**
-	* Deferred のライティングパスが使う永続リソースの保有者。
-	* - フルスクリーンのライティング PSO(DeferredLighting.slang)
-	* - ライトバッファ(bindless ByteAddressBuffer)。中身は毎フレーム SetLights で更新する。
+	* 1 view を描く**パス構成の実行者**(O3DE の RPI RenderPipeline 相当。現状は Deferred 固定:
+	* G-Buffer 3 枚 + フルスクリーンライティング)。永続リソースはライティング PSO(DeferredLighting.slang)のみ。
 	*
-	* G-Buffer の生成は MeshFeature(geometry)が、パスの編成は RenderViewport が担う。
-	* この型は「ライティングに必要な PSO とライト配列」だけを所有する(MeshFeature と対称)。
-	* ライトの収集(World の LightComponent 走査)は合成ルート(EngineLoop)が行い SetLights で渡す。
+	* <see cref="Render"/> が「準備済みの view(定数 upload 済み)+ scene」を受けて RenderGraph へパス群を積み、
+	* 最終 lit color を返す。view の準備(camera → RenderView・per-view 定数)は結線層(RenderViewport)の責務。
+	*
+	* ライト自体は所有しない: 権威データは World の LightComponent、GPU レコードは
+	* PointLightFeature / DirectionalLightFeature が保持・upload し、ライティングパスが
+	* それらの BufferSrv/LightCount を pull する。G-Buffer の生成は MeshFeature(geometry)が担う。
 	*/
-	class DeferredRenderer final
+	class ZNRENDERER_API RenderPipeline final
 	{
 	public:
-		DeferredRenderer(rhi::Device& device, ShaderLibrary& shaders);
-		~DeferredRenderer();
+		RenderPipeline(rhi::Device& device, ShaderLibrary& shaders);
+		~RenderPipeline();
 
-		DeferredRenderer(const DeferredRenderer&) = delete;
-		DeferredRenderer& operator=(const DeferredRenderer&) = delete;
+		RenderPipeline(const RenderPipeline&) = delete;
+		RenderPipeline& operator=(const RenderPipeline&) = delete;
 
-		/** ライト配列を GPU バッファへ更新する(毎フレーム)。容量不足なら拡張(再生成)する。 */
-		void SetLights(const GpuLight* lights, uint32_t count);
+		/**
+		* view 1 枚ぶんのパス群(G-Buffer → ライティング)を graph へ積み、最終 lit color を返す。
+		* `view` はサイズ・viewProj・per-view 定数(ViewConstants)が設定済みであること。
+		* `scene` が null なら空のシーンを描く(クリアのみ)。
+		*/
+		[[nodiscard]] RGTextureHandle Render(RenderGraph& graph, const RenderScene* scene, RenderView& view);
 
 		[[nodiscard]] rhi::PipelineHandle LightingPipeline() const { return _pipeline; }
-		[[nodiscard]] uint32_t LightBufferSrv() const { return _lightBufferSrv; }
-		[[nodiscard]] uint32_t LightCount() const { return _lightCount; }
+
+		/** SSAO(XeGTAO)パス。設定変更は Ssao().Settings() 経由(Renderer/Private/SSAOPass.h)。 */
+		[[nodiscard]] SSAOPass& Ssao() noexcept { return *_ssaoPass; }
+		[[nodiscard]] const SSAOPass& Ssao() const noexcept { return *_ssaoPass; }
+
+		/** トーンマップ(GT + sRGB OETF)パス。露出変更は Tonemap().Settings() 経由(Renderer/Private/TonemapPass.h)。 */
+		[[nodiscard]] TonemapPass& Tonemap() noexcept { return *_tonemapPass; }
+		[[nodiscard]] const TonemapPass& Tonemap() const noexcept { return *_tonemapPass; }
 
 	private:
+		/**
+		* 大気散乱のパス群(LUT 生成 CS ×4 → フルスクリーン合成)を graph へ積む。
+		* LUT はトランジェント(毎フレーム再生成)。合成は sceneColor への premultiplied alpha ブレンド。
+		* directionalLights は太陽方向の連動用(null 可。useDirectionalLightAsSun 時に先頭ライトを使う)。
+		* 返り値はスカイ合成後の color ハンドル。
+		*/
+		[[nodiscard]] RGTextureHandle AddSkyAtmospherePasses(RenderGraph& graph, const SkyAtmosphereFeature& sky,
+			const DirectionalLightFeature* directionalLights, RenderView& view,
+			RGTextureHandle sceneDepth, RGTextureHandle sceneColor);
+
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
-		rhi::BufferHandle _lightBuffer{};
-		uint32_t _lightBufferSrv{ rhi::InvalidBindlessIndex };
-		uint32_t _lightCount{ 0 };
-		uint32_t _lightCapacity{ 0 };
+		std::unique_ptr<SSAOPass> _ssaoPass;
+		std::unique_ptr<TonemapPass> _tonemapPass;
+		std::unique_ptr<DebugViewPass> _debugViewPass; // バッファ可視化(r.DebugView で切り替え)
 	};
 }

@@ -1,0 +1,74 @@
+#include "TonemapPass.h"
+#include <ZnRenderer/ShaderLibrary.h>
+#include <ZnRenderCore/PassConstants.h>
+#include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRhi/Rhi.h>
+
+// ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
+#include <Tonemap.PsTonemap.g.h>
+
+namespace zen
+{
+	namespace shadergen = generated::targets::windows_dx12;
+
+	TonemapPass::TonemapPass(rhi::Device& device, ShaderLibrary& shaders)
+		: _device{ device }
+	{
+		// フルスクリーンのトーンマップ PSO。深度・ブレンド無しの単純な変換(HDR → LDR)。
+		rhi::GraphicsPipelineDesc desc{};
+		desc.vertexShader = shaders.GetBytecode("Tonemap", "VsTonemap");
+		desc.pixelShader = shaders.GetBytecode("Tonemap", "PsTonemap");
+		desc.topology = rhi::PrimitiveTopology::TriangleList;
+		desc.raster.cullMode = rhi::CullMode::None;
+		desc.depthStencil.depthTestEnable = false;
+		desc.depthStencil.depthWriteEnable = false;
+		desc.numColorTargets = 1;
+		desc.colorFormats[0] = rhi::TextureFormat::B8G8R8A8_Unorm;
+		desc.depthFormat = rhi::TextureFormat::Undefined;
+		desc.debugName = u8"TonemapPipeline";
+		_pipeline = device.CreateGraphicsPipeline(desc);
+	}
+
+	TonemapPass::~TonemapPass()
+	{
+		if (_pipeline.IsValid()) { _device.DestroyPipeline(_pipeline); }
+	}
+
+	RGTextureHandle TonemapPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
+		uint32_t width, uint32_t height)
+	{
+		// LDR 出力(backbuffer と同形式。UiRenderer の合成はこれを 1:1 コピーする)。
+		rhi::TextureDesc ldrDesc{};
+		ldrDesc.width = width;
+		ldrDesc.height = height;
+		ldrDesc.format = rhi::TextureFormat::B8G8R8A8_Unorm;
+		ldrDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
+		const RGTextureHandle tonemappedColor{ graph.CreateTexture(u8"TonemappedColor", ldrDesc) };
+
+		struct TonemapPassData
+		{
+			RGTextureHandle sceneColor{};
+			RGTextureHandle output{};
+		};
+		const TonemapPassData& pass{ graph.AddRasterPass<TonemapPassData>(
+			u8"Tonemap",
+			[&](RenderGraphBuilder& builder, TonemapPassData& passData)
+			{
+				passData.sceneColor = builder.Read(sceneColorHdr, rhi::PipelineAccess::SrvPixel);
+				passData.output = builder.UseColorTarget(tonemappedColor, rhi::RenderTargetAction::Clear_Store);
+			},
+			[device = &_device, pipeline = _pipeline, exposure = _settings.exposure](
+				const RenderGraphRegistry& registry, const TonemapPassData& passData, rhi::CommandContext& commandContext)
+			{
+				// パス定数(b2)。Tonemap.slang の TonemapPassConstants の生成ミラー。
+				shadergen::gTonemapConstantsCB constants{};
+				constants.sceneColorIndex = device->GetSrvIndex(registry.GetTexture(passData.sceneColor));
+				constants.exposure = exposure;
+				commandContext.SetPipeline(pipeline);
+				UploadPassConstants(*device, commandContext, constants);
+				commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形
+			}) };
+
+		return pass.output;
+	}
+}

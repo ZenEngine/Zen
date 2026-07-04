@@ -20,7 +20,7 @@ namespace zen
 	struct DrawPacketState final
 	{
 		rhi::PipelineHandle pipeline{};
-		rhi::GpuVA frameConstants{ 0 };
+		rhi::GpuVA viewConstants{ 0 };
 		rhi::GpuVA indexBuffer{ 0 };
 		uint64_t indexBufferSizeInBytes{ 0 };
 		rhi::IndexFormat indexFormat{ rhi::IndexFormat::Uint32 };
@@ -53,7 +53,7 @@ namespace zen
 		DrawPacketState state{};
 		DrawPacketArguments arguments{};
 
-		// per-draw のルート定数(b0)。Execute で pipeline/frameConstants の後に展開する。
+		// per-draw のルート定数(b0)。Execute で pipeline/viewConstants の後に展開する。
 		uint32_t pushConstantDwords{ 0 };
 		uint8_t pushConstants[rhi::MaxPushConstantDwords * 4]{};
 
@@ -150,9 +150,9 @@ namespace zen
 			{
 				commandContext.SetPipeline(state.pipeline);
 			}
-			if (state.frameConstants != 0)
+			if (state.viewConstants != 0)
 			{
-				commandContext.SetFrameConstants(state.frameConstants);
+				commandContext.SetViewConstants(state.viewConstants);
 			}
 			if (pushConstantDwords != 0)
 			{

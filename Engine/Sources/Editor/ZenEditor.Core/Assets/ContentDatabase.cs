@@ -269,7 +269,8 @@ namespace ZenEditor.Core.Assets
 
         public bool TryCreateFolder(string parentVirtualPath, string folderName, out string newVirtualPath)
         {
-            newVirtualPath = Combine(parentVirtualPath, folderName);
+            string name = AssetNaming.Sanitize(folderName, "Folder"); // フォルダ名も禁止文字(空白/^ 等)を許可しない
+            newVirtualPath = Combine(parentVirtualPath, name);
             if (!FolderExists(parentVirtualPath) || _index.IdByPath.ContainsKey(newVirtualPath))
             {
                 return false;
@@ -281,7 +282,7 @@ namespace ZenEditor.Core.Assets
             try { Directory.CreateDirectory(realPath); }
             catch { return false; }
 
-            InsertNode(newVirtualPath, folderName, isFolder: true);
+            InsertNode(newVirtualPath, name, isFolder: true);
             OnFileLoaded.Invoke();
             return true;
         }
@@ -289,7 +290,7 @@ namespace ZenEditor.Core.Assets
         public bool TryRenameFolder(string virtualPath, string newName, out string newVirtualPath)
         {
             string parent = ParentOf(virtualPath);
-            newVirtualPath = Combine(parent, newName);
+            newVirtualPath = Combine(parent, AssetNaming.Sanitize(newName, "Folder")); // 禁止文字を許可しない
             if (newVirtualPath == virtualPath)
             {
                 return true;
@@ -323,7 +324,8 @@ namespace ZenEditor.Core.Assets
                 return false;
             }
             string parent = ParentOf(virtualPath);
-            string fileName = newBaseName + Path.GetExtension(oldReal); // 拡張子(.znasset)は維持
+            // アセット名は禁止文字(空白/^ 等)を許可しない。拡張子(.znasset)は維持。
+            string fileName = AssetNaming.Sanitize(newBaseName) + Path.GetExtension(oldReal);
             newVirtualPath = Combine(parent, fileName);
             if (newVirtualPath == virtualPath)
             {
@@ -376,7 +378,8 @@ namespace ZenEditor.Core.Assets
             {
                 return false;
             }
-            string destReal = UniqueDestination(parentReal, fileName);
+            // アセット名は禁止文字(空白/^ 等)を許可しない(作成/複製/インポート採用すべてがここを通る)。
+            string destReal = UniqueDestination(parentReal, AssetNaming.SanitizeFileName(fileName));
             try
             {
                 Directory.CreateDirectory(parentReal);
@@ -395,14 +398,15 @@ namespace ZenEditor.Core.Assets
 
         public async Task OverwriteAsync(string virtualPath, byte[] bytes)
         {
-            // 既存アセットの上書き(保存)。仮想パスは不変・AssetId 不変なので索引ノードはそのまま。
-            // ペイロード hash 等が変わるので、書き込み後に OnFileLoaded で購読側(サムネ等)を更新する。
+            // 既存アセットの上書き(保存)。仮想パスも AssetId も索引ノードも一切変わらない=純粋な in-place 書込み。
+            // ここで OnFileLoaded(構造変更イベント)を撒くと購読側(コンテンツブラウザ)がフォルダを丸ごと再構築し、
+            // スクロール/選択が飛ぶ。保存で変わるのは「そのアセットの中身」だけなので構造イベントは発火しない。
+            // サムネ等の中身依存の更新は dirty 解除(AssetDirtyChanged)を購読する側でターゲット無効化する。
             if (!_mount.TryResolve(virtualPath, out string real) || string.IsNullOrEmpty(real))
             {
                 throw new System.IO.FileNotFoundException($"Cannot resolve asset path for overwrite: {virtualPath}");
             }
             await File.WriteAllBytesAsync(real, bytes);
-            OnFileLoaded.Invoke();
         }
 
         public bool TryDeleteAsset(string virtualPath)

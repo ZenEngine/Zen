@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace zen
@@ -65,6 +66,24 @@ namespace zen
 		}
 
 		/**
+		* Guid → アセットファイル絶対パスの対応を登録する(ロードはしない=マッピングのキャッシュ)。
+		* 供給元はエディタの SceneSync `RegisterAssetPath`(エディタが IAssetRegistry で解決したパスを送る)。
+		* 将来 manifest/cook ディレクトリ規約に差し替え可能な seam。
+		*/
+		ZNENGINE_API void RegisterGuidPath(const Guid& guid, std::u8string absolutePath);
+
+		/**
+		* Guid で Resource を解決する。①ロード済み(`_resourcesByGuid`)→即返す ②登録済みパス→`Load<T>`
+		* (path キャッシュに載る=2段キャッシュ)。未登録/失敗は空。
+		*/
+		template<ResourceType T>
+		[[nodiscard]] TResourcePtr<T> LoadByGuid(const Guid& guid)
+		{
+			const Resource* r{ LoadResourceByGuid(guid) };
+			return TResourcePtr<T>{ (r != nullptr && r->TypeId() == T::kTypeId) ? static_cast<const T*>(r) : nullptr };
+		}
+
+		/**
 		* テクスチャ参照 Guid を bindless SRV index へ解決する(マテリアルの albedo 等が使う)。
 		* ロード/登録済みで有効 Guid を持つテクスチャを索引済み。未登録(未ロード/未 cook)は `kInvalidBindlessIndex`。
 		* 注: 現状は**ロード済み Resource の索引のみ**。Guid→path の load-on-demand(manifest/命名規約)は follow-up。
@@ -74,6 +93,8 @@ namespace zen
 	private:
 		/** 汎用ロードの非 template 実体(ヘッダ→factory→Serialize→PostLoad→索引)。失敗/未対応で nullptr。 */
 		[[nodiscard]] ZNENGINE_API const Resource* LoadResource(const char8_t* path);
+		/** Guid 解決の非 template 実体(ロード済み→登録パス→LoadResource)。 */
+		[[nodiscard]] ZNENGINE_API const Resource* LoadResourceByGuid(const Guid& guid);
 		/** Resource を所有マップ + guid 索引(有効 Guid のみ)へ登録し、生ポインタを返す。 */
 		ZNENGINE_API Resource* IndexResource(std::u8string key, std::unique_ptr<Resource> resource);
 		/** path を持たない procedural Resource 用の一意な合成キーを採番する。 */
@@ -89,5 +110,9 @@ namespace zen
 		std::unordered_map<std::u8string, std::unique_ptr<Resource>> _resources{};
 		// 非所有(実体は _resources)。有効 Guid → Resource。参照(material albedo 等)の Guid 解決用。
 		std::unordered_map<Guid, Resource*, GuidHash> _resourcesByGuid{};
+		// Guid → アセットファイル絶対パス(エディタ供給の load-on-demand マッピング。実ロードは遅延)。
+		std::unordered_map<Guid, std::u8string, GuidHash> _guidPaths{};
+		// ロード失敗の negative cache(毎フレームの lazy 解決がディスクを叩き続けないため)。
+		std::unordered_set<Guid, GuidHash> _failedGuidLoads{};
 	};
 }

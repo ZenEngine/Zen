@@ -1,4 +1,5 @@
 #include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnRenderCore/RenderView.h>
@@ -25,7 +26,7 @@ namespace zen
 	MeshFeature::MeshFeature(rhi::Device& device, ShaderLibrary& shaders)
 		: _device{ device }
 	{
-		// この feature は描画技術(pipeline)のみ持つ。content(mesh/材質)は AddMeshInstance で登録される。
+		// この feature は描画技術(pipeline)のみ持つ。content(mesh/材質)は AcquireMesh で登録される(保持型)。
 		// Deferred: G-Buffer(MRT 3 枚)へ baseColor / 法線 / roughness・metallic を書く(ライティングは後段)。
 		rhi::GraphicsPipelineDesc desc{};
 		desc.vertexShader = shaders.GetBytecode("MeshGBuffer", "VsMeshGBuffer");
@@ -50,15 +51,41 @@ namespace zen
 		if (_pipeline.IsValid()) { _device.DestroyPipeline(_pipeline); }
 	}
 
-	void MeshFeature::AddMeshInstance(const StaticMeshRenderResource& mesh, std::vector<uint32_t> slotMaterialIds, const Matrix44f& transform)
+	MeshHandle MeshFeature::AcquireMesh(
+		const StaticMeshRenderResource& mesh, std::vector<uint32_t> slotMaterialIds, const Matrix44f& transform)
 	{
-		_instances.push_back(MeshInstance{ &mesh, std::move(slotMaterialIds), transform });
+		return _instances.emplace(MeshInstance{ &mesh, std::move(slotMaterialIds), transform });
+	}
+
+	void MeshFeature::SetTransform(MeshHandle handle, const Matrix44f& transform)
+	{
+		if (MeshInstance* instance{ _instances.get(handle) })
+		{
+			instance->transform = transform;
+		}
+	}
+
+	void MeshFeature::SetMesh(MeshHandle handle, const StaticMeshRenderResource& mesh, std::vector<uint32_t> slotMaterialIds)
+	{
+		if (MeshInstance* instance{ _instances.get(handle) })
+		{
+			instance->mesh = &mesh;
+			instance->slotMaterialIds = std::move(slotMaterialIds);
+		}
+	}
+
+	void MeshFeature::ReleaseMesh(MeshHandle handle)
+	{
+		_instances.erase(handle); // 無効/解放済みハンドルは version 不一致で no-op(冪等)
 	}
 
 	void MeshFeature::CollectDrawPackets(RenderView& view)
 	{
 		// per-view 定数(viewProj)は view 準備側(RenderViewport)が upload 済み。ここは収集のみ(GPU upload なし)。
-		const rhi::GpuVA frameConstants{ view.ViewConstants() };
+		const rhi::GpuVA viewConstants{ view.ViewConstants() };
+		// 共有マテリアルバッファの SRV は record 時に毎フレーム pull(再生成で index が変わっても常に最新)。
+		const uint32_t materialBufferSrv{
+			_materials != nullptr ? _materials->BufferSrvIndex() : rhi::InvalidBindlessIndex };
 
 		for (const MeshInstance& instance : _instances)
 		{
@@ -67,7 +94,7 @@ namespace zen
 			std::memcpy(push.model, &instance.transform, sizeof(push.model));
 			push.vertexBufferIndex = _device.GetSrvIndex(mesh.VertexBuffer());
 			push.vertexOffsetBytes = 0;
-			push.materialBufferIndex = _materialBufferSrv; // 共有マテリアルバッファ(materialId で引く)
+			push.materialBufferIndex = materialBufferSrv; // 共有マテリアルバッファ(materialId で引く)
 
 			const rhi::GpuVA indexBufferVA{ _device.GetGpuAddress(mesh.IndexBuffer()) };
 			for (const SubMesh& subMesh : mesh.SubMeshes())
@@ -76,7 +103,7 @@ namespace zen
 					StringId{ u8"MeshGBuffer" }, _pipeline,
 					indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
 					subMesh.indexCount, subMesh.materialSlot /*sortKey=materialSlot*/) };
-				packet.state.frameConstants = frameConstants;
+				packet.state.viewConstants = viewConstants;
 				packet.arguments.firstIndex = subMesh.firstIndex;
 				packet.arguments.vertexOffset = subMesh.baseVertex;
 

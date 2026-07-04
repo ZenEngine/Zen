@@ -36,6 +36,12 @@ namespace ZenEditor.Reflection
 
         public PropertyFlags Flags { get; init; }
 
+        /// <summary>
+        /// スキーマ由来の既定値(C++ の初期化子。例 <c>LinearColor _color{1,1,1,1}</c>)。無ければ null で、
+        /// その場合は型の 0/空/null を既定とする(<see cref="DefaultValues"/>)。struct はサブフィールド既定を持つ。
+        /// </summary>
+        public PropertyValue? Default { get; init; }
+
         /// <summary>自由メタデータ(ClampMin/ClampMax/UIMin/UIMax/Units/ToolTip/EditCondition…)。</summary>
         public IReadOnlyDictionary<string, string> Meta { get; init; } = EmptyMeta;
 

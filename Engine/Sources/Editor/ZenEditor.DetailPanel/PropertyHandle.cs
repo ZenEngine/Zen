@@ -17,6 +17,9 @@ namespace ZenEditor.DetailPanel
         private readonly IUndoService? _undo;
         private readonly Action? _refresh;
 
+        private bool _live;                  // ライブ編集(スクラブ等)中: Set は反映+Notify するが Undo は積まない
+        private PropertyValue?[]? _liveOlds; // ライブ編集開始時の各対象スナップショット(確定時に1件だけ Push)
+
         public PropertyHandle(
             TypeRegistry registry, Property desc, IValueSlot[] slots,
             IUndoService? undo = null, Action? refresh = null, PropertyHandle? parent = null)
@@ -86,6 +89,15 @@ namespace ZenEditor.DetailPanel
                 return;
             }
 
+            if (_live)
+            {
+                // ライブ編集中(スクラブ): ランタイムへ反映(Notify)するが Undo 履歴は積まない。
+                // 履歴には EndLiveEdit で「開始前→確定値」の1件だけを積む。
+                ApplyAll(value);
+                Notify();
+                return;
+            }
+
             if (_undo == null || _undo.IsRestoring)
             {
                 ApplyAll(value);
@@ -105,9 +117,12 @@ namespace ZenEditor.DetailPanel
             Notify();
 
             Action? refresh = _refresh;
+            // Undo/Redo でも Notify() を呼ぶ。値スロットへ書き戻すだけだと handle.Changed(→ ValueChanged →
+            // ScenePropertyDirtyContribution → SceneSync.ResyncEntityComponents)が発火せず、ランタイム replica が
+            // 復元されない(編集は Notify するのに Undo は Notify しない非対称が原因)。
             _undo.Push("Edit " + Desc.EffectiveDisplayName,
-                undo: () => { ApplyEach(olds); refresh?.Invoke(); },
-                redo: () => { ApplyAll(snapshot); refresh?.Invoke(); });
+                undo: () => { ApplyEach(olds); Notify(); refresh?.Invoke(); },
+                redo: () => { ApplyAll(snapshot); Notify(); refresh?.Invoke(); });
         }
 
         private void ApplyAll(PropertyValue value)
@@ -128,6 +143,61 @@ namespace ZenEditor.DetailPanel
                     _slots[i].Set(v.Clone());
                 }
             }
+        }
+
+        /// <summary>
+        /// ライブ編集(SpinBox スクラブ等)を開始する。以後の <see cref="Set"/> はランタイムへ反映(Notify)するが
+        /// Undo 履歴には積まない。確定は <see cref="EndLiveEdit"/> で行い、そこで「開始前→確定値」を1件だけ積む。
+        /// </summary>
+        public void BeginLiveEdit()
+        {
+            if (_live)
+            {
+                return;
+            }
+            _live = true;
+            _liveOlds = new PropertyValue?[_slots.Length];
+            for (int i = 0; i < _slots.Length; i++)
+            {
+                _liveOlds[i] = _slots[i].Get()?.Clone();
+            }
+        }
+
+        /// <summary>ライブ編集を確定する。開始前と値が変わっていれば before→after の Undo を1件だけ積む(無変化なら積まない)。</summary>
+        public void EndLiveEdit()
+        {
+            if (!_live)
+            {
+                return;
+            }
+            _live = false;
+            PropertyValue?[]? olds = _liveOlds;
+            _liveOlds = null;
+
+            if (olds == null || _undo == null || _undo.IsRestoring)
+            {
+                return;
+            }
+
+            var news = new PropertyValue?[_slots.Length];
+            bool changed = false;
+            for (int i = 0; i < _slots.Length && i < olds.Length; i++)
+            {
+                news[i] = _slots[i].Get()?.Clone();
+                if (!PropertyValueComparer.Equal(olds[i], news[i]))
+                {
+                    changed = true;
+                }
+            }
+            if (!changed)
+            {
+                return; // 実質変化なし=履歴に載せない
+            }
+
+            Action? refresh = _refresh;
+            _undo.Push("Edit " + Desc.EffectiveDisplayName,
+                undo: () => { ApplyEach(olds); Notify(); refresh?.Invoke(); },
+                redo: () => { ApplyEach(news); Notify(); refresh?.Invoke(); });
         }
 
         private void Notify()

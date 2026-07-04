@@ -118,5 +118,25 @@ namespace ZenEditor.Tests
 
             Assert.Equal(0, doc.Index.EntityCount); // Edit は Runtime 発を受けない
         }
+
+        [Fact]
+        public void UndoDelete_ReSpawnsEntity_NotDestroyAgain()
+        {
+            (LevelDocument doc, UndoService undo) = NewDoc();
+            EntityId a = Create(doc, EntityId.None, 0, "A");
+            var bridge = new FakeSceneSyncBridge();
+            using var sync = new SceneSyncService(bridge);
+            sync.Attach(doc);
+            bridge.Sent.Clear();
+
+            doc.ApplyLocalChange(new DeleteEntity(a));
+            Assert.IsType<DestroyEntity>(bridge.Sent.Single()); // 削除 → Destroy
+            bridge.Sent.Clear();
+
+            // Undo(復活): 型だけで方向を決めると Destroy を再送してしまう(=バグ)。方向反転で Spawn を送る。
+            undo.Undo();
+            Assert.Contains(bridge.Sent, m => m is SpawnEntity s && s.Name == "A");
+            Assert.DoesNotContain(bridge.Sent, m => m is DestroyEntity);
+        }
     }
 }

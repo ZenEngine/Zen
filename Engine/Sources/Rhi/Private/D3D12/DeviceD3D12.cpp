@@ -409,10 +409,12 @@ namespace zen::rhi
 	ResultCode DeviceD3D12::CreateGlobalRootSignature()
 	{
 		// グローバルルートシグネチャ。全PSO共通でこれ1つしか存在しない。
-		// [0] ルート定数 32 DWORD (b0)
-		// [1] ルートCBV (b1) : フレーム/ビュー定数
+		// 更新頻度の階層(ZnRenderCore/ShaderConstantSlot.h と対応):
+		// [0] ルート定数 32 DWORD (b0) : per-draw/dispatch 専用
+		// [1] ルートCBV (b1) : per-view 定数(SetViewConstants)
+		// [2] ルートCBV (b2) : per-pass 定数(SetPassConstants)
 		// SRV/UAVはResourceDescriptorHeapで直接インデックスするため、ディスクリプタテーブルは存在しない。
-		D3D12_ROOT_PARAMETER1 rootParams[2]{};
+		D3D12_ROOT_PARAMETER1 rootParams[3]{};
 		rootParams[0] = D3D12_ROOT_PARAMETER1
 		{
 			.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
@@ -423,6 +425,12 @@ namespace zen::rhi
 		{
 			.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV,
 			.Descriptor = {.ShaderRegister = 1, .RegisterSpace = 0, .Flags = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE },
+			.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL
+		};
+		rootParams[2] = D3D12_ROOT_PARAMETER1
+		{
+			.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV,
+			.Descriptor = {.ShaderRegister = 2, .RegisterSpace = 0, .Flags = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE },
 			.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL
 		};
 

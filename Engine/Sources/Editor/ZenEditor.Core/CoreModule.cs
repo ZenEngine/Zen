@@ -34,6 +34,8 @@ namespace ZenEditor.Core
                     DisplayName = "Texture",
                     // cook は Zen-TextureCooker.exe(C++ texcook)へ委譲(BC7 圧縮・入力 payload から W/H 直読み)。
                     Cooker = new TextureCooker(),
+                    // ランタイム(ResTexture)はソース(TextureSource payload)を読めない → cook 出力を登録する。
+                    RuntimeUsesCookedOutput = true,
                 });
                 registry.RegisterType(new AssetTypeDescriptor
                 {
@@ -106,9 +108,14 @@ namespace ZenEditor.Core
             services.AddSingleton<ISceneService, SceneService>();
 
             // Core owns the sync model/service. ZenEditor.App replaces this with RuntimeSceneSyncBridge.
+            // schema(TypeRegistry)/asset path resolver は上位(App)が登録すれば使われる(無ければコンポーネント
+            // 随伴送信を行わない=エンティティ骨格のみの同期にフォールバック)。
             services.AddSingleton<ISceneSyncBridge>(_ => new NoopSceneSyncBridge());
             services.AddSingleton<SceneSyncService>(sp =>
-                new SceneSyncService(sp.GetRequiredService<ISceneSyncBridge>()));
+                new SceneSyncService(
+                    sp.GetRequiredService<ISceneSyncBridge>(),
+                    sp.GetService<Reflection.TypeRegistry>(),
+                    sp.GetService<ISyncAssetPathResolver>()));
         }
 
         private sealed class NoopSceneSyncBridge : ISceneSyncBridge

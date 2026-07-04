@@ -16,7 +16,7 @@ namespace
 {
 	struct ExternalFieldProbe
 	{
-		ZEN_REFLECT_BODY();
+		ZEN_REFLECT_BODY()
 		zen::Vector3f position{};
 		zen::Quaternion orientation{};
 		float scalar{ 0.0f };
@@ -46,18 +46,18 @@ namespace
 
 		const zen::ReflectedField* position{ FindFieldByName(type, u8"position") };
 		ASSERT_NE(position, nullptr);
-		EXPECT_EQ(position->kind, zen::ReflectedKind::Struct);
-		ASSERT_NE(position->structType, nullptr);
-		EXPECT_EQ(std::u8string_view(position->structType->GetName()), std::u8string_view(u8"Vector3f"));
+		EXPECT_EQ(position->type.kind, zen::ReflectedKind::Struct);
+		ASSERT_NE(position->type.structType, nullptr);
+		EXPECT_EQ(std::u8string_view(position->type.structType->GetName()), std::u8string_view(u8"Vector3f"));
 
 		const zen::ReflectedField* orientation{ FindFieldByName(type, u8"orientation") };
 		ASSERT_NE(orientation, nullptr);
-		EXPECT_EQ(orientation->kind, zen::ReflectedKind::Struct);
-		ASSERT_NE(orientation->structType, nullptr);
-		EXPECT_EQ(std::u8string_view(orientation->structType->GetName()), std::u8string_view(u8"Quaternion"));
+		EXPECT_EQ(orientation->type.kind, zen::ReflectedKind::Struct);
+		ASSERT_NE(orientation->type.structType, nullptr);
+		EXPECT_EQ(std::u8string_view(orientation->type.structType->GetName()), std::u8string_view(u8"Quaternion"));
 
 		const zen::ReflectedField* scalar{ FindFieldByName(type, u8"scalar") };
 		ASSERT_NE(scalar, nullptr);
-		EXPECT_EQ(scalar->kind, zen::ReflectedKind::Float);
+		EXPECT_EQ(scalar->type.kind, zen::ReflectedKind::Float);
 	}
 }

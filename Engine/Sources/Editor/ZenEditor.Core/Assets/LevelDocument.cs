@@ -138,7 +138,8 @@ namespace ZenEditor.Core.Assets
             change.Apply(this);
             _undo.Push(
                 change.Label,
-                undo: () => { change.Invert(this); RaiseChanged(change); },
+                // Undo は逆適用(inverted=true)。SceneSync が送信方向を反転して復元させる(Detach 再送を防ぐ)。
+                undo: () => { change.Invert(this); RaiseChanged(change, inverted: true); },
                 redo: () => { change.Apply(this); RaiseChanged(change); });
             _session.MarkDirty();
             RaiseChanged(change);
@@ -161,13 +162,13 @@ namespace ZenEditor.Core.Assets
                 throw new ArgumentNullException(nameof(change));
             }
             change.Apply(this);
-            RaiseChanged(change);
+            RaiseChanged(change, fromRemote: true); // remote(ランタイム)起点 → SceneSync は送り返さない
         }
 
-        private void RaiseChanged(ISceneChange change)
+        private void RaiseChanged(ISceneChange change, bool inverted = false, bool fromRemote = false)
         {
             Revision++;
-            Changed?.Invoke(new SceneChangeBatch(new[] { change }));
+            Changed?.Invoke(new SceneChangeBatch(new[] { change }, inverted, fromRemote));
         }
 
         // ===== 変更コマンドが使う構造プリミティブ(索引と LevelAsset を atomically に更新) =====

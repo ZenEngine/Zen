@@ -9,6 +9,7 @@ using ZenEditor.App.Input;
 using ZenEditor.App.Plugins;
 using ZenEditor.App.ViewModels;
 using ZenEditor.App.Viewport;
+using ZenEditor.Settings;
 using ZenEditor.Core;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Assets;
@@ -72,8 +73,6 @@ namespace ZenEditor.App
             EditorUI.Commands = _services.GetRequiredService<ICommandRegistry>();
             EditorUI.Keymap = _services.GetRequiredService<IKeymap>();
             EditorUI.ContextKeys = _services.GetRequiredService<IContextKeyService>();
-            // ViewportView は Avalonia 生成で DI されないため、型付きアクセサで唯一のサービスを渡す。
-            ViewportService.Current = _services.GetRequiredService<ViewportService>();
 
             // 5. ランタイム IPC(生 TCP)を開始。ランタイムが接続し Hello を送ると Output Log に出る。
             _channel = _services.GetRequiredService<RuntimeChannel>();
@@ -85,7 +84,30 @@ namespace ZenEditor.App
                 log.Log(LogLevel.Info, $"Hello from runtime: {text}", "IPC", "Runtime");
                 _ = _channel.SendHelloAsync("hello world from editor");
             };
+            // ランタイムのログを Output Log へマージする(Source="Runtime"・カテゴリ/重大度はランタイム由来)。
+            _channel.LogReceived += entry =>
+                log.Log(MapRuntimeVerbosity(entry.Verbosity), entry.Message, entry.Category, "Runtime");
             _channel.Start();
+
+            // 埋め込みランタイム exe を解決する。RuntimeSettings(PerUser)に明示パスがあればそれ、
+            // 空ならエディタと同じ構成の dev レイアウト(binaries/win64/<config>/)。見つからなければ例外 →
+            // ここ(composition root)で握ってエラーログにする(Viewport は placeholder 表示)。
+            // ViewportViewModel は MainWindowViewModel の依存としてこの後に構築されるため、ここで設定を済ませておく。
+            {
+                ViewportService viewport = _services.GetRequiredService<ViewportService>();
+                // ビューポートのツールバー(表示モード等)がランタイムへコンソールコマンドを送るための IPC。
+                viewport.Channel = _channel;
+                try
+                {
+                    Config.RuntimeSettings runtimeSettings =
+                        _services.GetRequiredService<IConfigService>().Load<Config.RuntimeSettings>();
+                    viewport.ExePath = Viewport.RuntimeLocator.ResolveRuntimeExe(runtimeSettings);
+                }
+                catch (Exception ex)
+                {
+                    log.Log(LogLevel.Error, ex.Message, "Runtime", "Editor");
+                }
+            }
 
             if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
             {
@@ -121,6 +143,11 @@ namespace ZenEditor.App
 
             base.OnFrameworkInitializationCompleted();
         }
+
+        // ランタイムのログレベル。C++ zen::LogLevel と C# LogLevel は値が一致しているので素直にキャストする
+        // (範囲外は Info にフォールバック)。
+        private static LogLevel MapRuntimeVerbosity(byte level) =>
+            level <= (byte)LogLevel.Fatal ? (LogLevel)level : LogLevel.Info;
 
         // 起動引数からプロジェクトパスを解決(CLI と同じ ZenProject.TakeProjectPath を使う)。
         // 受理形式: --project <path> / --project=<path> / 裸の *.znproj。無ければ開発用の既定。

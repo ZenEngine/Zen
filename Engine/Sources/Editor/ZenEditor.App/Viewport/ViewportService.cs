@@ -1,21 +1,17 @@
-using ZenEditor.UI;
+using System.IO;
+using Avalonia.Threading;
 using ZenEditor.Controls;
+using ZenEditor.Ipc;
 
 namespace ZenEditor.App.Viewport
 {
     /// <summary>
-    /// ビューポート（埋め込みランタイム）の起動/停止を仲介する。
-    /// 実体の <see cref="NativeAppHost"/> は <c>ViewportView</c> が生成して登録する。
+    /// ビューポート（埋め込みランタイム）の起動/停止とランタイム操作(IPC)を仲介する。
+    /// 実体の <see cref="NativeAppHost"/> は View が生成し、ViewportViewModel 経由で <see cref="Host"/> に登録される。
     /// メニュー(Viewport → Launch/Stop)からはこのサービス経由で制御する。
     /// </summary>
     public sealed class ViewportService
     {
-        /// <summary>
-        /// 起動時に App が設定する唯一のインスタンス。<c>ViewportView</c> は Avalonia 生成で DI 構築されないため、
-        /// 開いた埋め込みホストをこの型付きアクセサ経由で登録する(コンテナは公開しない)。
-        /// </summary>
-        public static ViewportService? Current { get; set; }
-
         private NativeAppHost? _host;
 
         public NativeAppHost? Host
@@ -26,13 +22,16 @@ namespace ZenEditor.App.Viewport
                 if (_host != null)
                 {
                     _host.StateChanged -= RaiseStateChanged;
-                    _host.Exited -= RaiseStateChanged;
+                    _host.Exited -= OnHostExited;
                 }
                 _host = value;
                 if (_host != null)
                 {
+                    // アタッチ前に exe を設定しておくと、ビジュアルツリーへのアタッチ時に自動で埋め込みが始まる。
+                    // WorkingDirectory はホスト側が exe のディレクトリへフォールバックするため設定不要。
+                    _host.ExePath = ExePath;
                     _host.StateChanged += RaiseStateChanged;
-                    _host.Exited += RaiseStateChanged;
+                    _host.Exited += OnHostExited;
                 }
                 RaiseStateChanged();
             }
@@ -41,12 +40,27 @@ namespace ZenEditor.App.Viewport
         /// <summary>ランタイム(埋め込みプロセス)が接続中か。</summary>
         public bool IsRunning => _host?.IsEmbedded ?? false;
 
-        /// <summary>接続状態が変化したとき。</summary>
+        /// <summary>接続状態が変化したとき。ホストのイベント由来のため非 UI スレッドから届き得る。</summary>
         public event System.Action? StateChanged;
 
         private void RaiseStateChanged() => StateChanged?.Invoke();
 
+        /// <summary>埋め込みランタイム exe。composition root(App)が解決して設定する(見つからなければ空)。</summary>
         public string ExePath { get; set; } = string.Empty;
+
+        /// <summary>ランタイム exe が解決済みで存在するか(プレースホルダの案内文の出し分け用)。</summary>
+        public bool HasRuntimeExe => !string.IsNullOrEmpty(ExePath) && File.Exists(ExePath);
+
+        /// <summary>
+        /// ランタイム IPC(コンソールコマンド送信用)。起動時に App が設定する。
+        /// </summary>
+        public RuntimeChannel? Channel { get; set; }
+
+        /// <summary>バッファ可視化モード(r.DebugView)をランタイムへ送る。未接続なら何もしない。</summary>
+        public void SetDebugViewMode(int modeIndex)
+        {
+            _ = Channel?.SendConsoleCommandAsync($"r.DebugView {modeIndex}");
+        }
 
         public void Start()
         {
@@ -66,5 +80,16 @@ namespace ZenEditor.App.Viewport
                 Host.IsVisible = false; // ネイティブ窓を外してドック可能に戻す
             }
         }
+
+        // ランタイムが自分から終了したら、ネイティブウィンドウを外して Viewport を純 Avalonia 化する
+        // (ネイティブ窓が乗っていると Dock のドロップ先を塞いで再ドックできなくなるため)。
+        private void OnHostExited() => Dispatcher.UIThread.Post(() =>
+        {
+            if (_host != null)
+            {
+                _host.IsVisible = false;
+            }
+            RaiseStateChanged();
+        });
     }
 }

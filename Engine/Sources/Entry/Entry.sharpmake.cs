@@ -23,10 +23,14 @@ namespace Zen
 
             conf.AddPrivateDependency<AppCoreProject>(target);
             conf.AddPrivateDependency<EngineProject>(target);
-            // EngineLoop が ShaderLibrary / MeshFeature(Renderer)を生成する。
+            // EngineLoop が RenderSystem/RenderScene(Renderer)を生成する。
             conf.AddPrivateDependency<RendererProject>(target);
+            // EngineLoop が RenderSceneBinder(World⇄RenderScene の結線)を生成・注入する(合成ルート)。
+            conf.AddPrivateDependency<RenderIntegrationProject>(target);
             // 合成ルートが dev content として mesh 資産をロードする(ReadMeshAssetFile / RenderMeshData)。
             conf.AddPrivateDependency<MeshCookProject>(target);
+            // SceneSync の AttachComponent payload(ZTBS)を ParseTaggedBinary で読む。
+            conf.AddPrivateDependency<AssetProject>(target);
             // 合成ルートが EditorViewportClient(具象)を生成する。EngineLoop は IViewportClient 基底のみ依存。
             conf.AddPrivateDependency<EditorRuntimeProject>(target);
             conf.AddPrivateDependency<UiProject>(target);

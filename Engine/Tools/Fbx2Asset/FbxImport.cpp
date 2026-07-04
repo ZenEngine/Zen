@@ -5,6 +5,7 @@
 #include <fbxsdk.h>
 
 #include <algorithm>
+#include <unordered_map>
 #include <vector>
 #endif
 
@@ -26,6 +27,28 @@ namespace zen
 				static_cast<float>(value.mBlue),
 				static_cast<float>(value.mAlpha)
 			};
+		}
+
+		/** 点を bakeTransform で変換(null なら素通し)。 */
+		[[nodiscard]] Vector3f TransformPoint(const FbxAMatrix* m, const FbxVector4& p) noexcept
+		{
+			return m != nullptr ? ToVector3f(m->MultT(p)) : ToVector3f(p);
+		}
+
+		/**
+		* 方向(法線/接線)を bakeTransform の線形部で変換して正規化(null なら素通し)。
+		* 非一様スケールの法線は厳密には inverse-transpose だが、当面は線形部+正規化の近似で足りる。
+		*/
+		[[nodiscard]] Vector3f TransformDirection(const FbxAMatrix* m, const FbxVector4& d) noexcept
+		{
+			if (m == nullptr)
+			{
+				return ToVector3f(d);
+			}
+			static const FbxVector4 kOrigin{ 0.0, 0.0, 0.0, 1.0 };
+			FbxVector4 v{ m->MultT(d) - m->MultT(kOrigin) };
+			v.Normalize();
+			return ToVector3f(v);
 		}
 
 		template<typename ElementType>
@@ -111,14 +134,14 @@ namespace zen
 			return static_cast<uint32_t>(smoothing->GetDirectArray().GetAt(smoothingIndex));
 		}
 
-		void ImportTangents(const FbxMesh& fbxMesh, MeshDescriptor& outMesh, MeshFaceVertexId faceVertex, int32_t controlPointIndex, int32_t polygonVertexIndex, int32_t polygonIndex, bool importTangents, bool importBitangents)
+		void ImportTangents(const FbxMesh& fbxMesh, MeshDescriptor& outMesh, MeshFaceVertexId faceVertex, int32_t controlPointIndex, int32_t polygonVertexIndex, int32_t polygonIndex, bool importTangents, bool importBitangents, const FbxAMatrix* bakeTransform)
 		{
 			if (importTangents)
 			{
 				const FbxGeometryElementTangent* tangent = fbxMesh.GetElementTangent();
 				int32_t tangentIndex = ResolveLayerElementIndex(tangent, controlPointIndex, polygonVertexIndex, polygonIndex);
 				if (tangentIndex >= 0 && tangentIndex < tangent->GetDirectArray().GetCount())
-					outMesh.SetFaceVertexTangent(faceVertex, ToVector3f(tangent->GetDirectArray().GetAt(tangentIndex)));
+					outMesh.SetFaceVertexTangent(faceVertex, TransformDirection(bakeTransform, tangent->GetDirectArray().GetAt(tangentIndex)));
 			}
 
 			if (importBitangents)
@@ -126,7 +149,7 @@ namespace zen
 				const FbxGeometryElementBinormal* bitangent = fbxMesh.GetElementBinormal();
 				int32_t bitangentIndex = ResolveLayerElementIndex(bitangent, controlPointIndex, polygonVertexIndex, polygonIndex);
 				if (bitangentIndex >= 0 && bitangentIndex < bitangent->GetDirectArray().GetCount())
-					outMesh.SetFaceVertexBitangent(faceVertex, ToVector3f(bitangent->GetDirectArray().GetAt(bitangentIndex)));
+					outMesh.SetFaceVertexBitangent(faceVertex, TransformDirection(bakeTransform, bitangent->GetDirectArray().GetAt(bitangentIndex)));
 			}
 		}
 
@@ -144,7 +167,8 @@ namespace zen
 	}
 #endif
 
-	FbxMeshImportResult AppendFbxMeshToMeshDescriptor(const fbxsdk::FbxMesh& fbxMesh, MeshDescriptor& outMesh, const FbxMeshImportOptions& options)
+	FbxMeshImportResult AppendFbxMeshToMeshDescriptor(const fbxsdk::FbxMesh& fbxMesh, MeshDescriptor& outMesh, const FbxMeshImportOptions& options,
+		const fbxsdk::FbxAMatrix* bakeTransform)
 	{
 #if ZEN_WITH_FBXSDK
 		const int32_t controlPointCount = fbxMesh.GetControlPointsCount();
@@ -174,24 +198,35 @@ namespace zen
 		pointMap.reserve(static_cast<size_t>(controlPointCount));
 		for (int32_t controlPointIndex = 0; controlPointIndex < controlPointCount; ++controlPointIndex)
 		{
-			MeshPointId point = outMesh.AddPoint(ToVector3f(controlPoints[controlPointIndex]));
+			MeshPointId point = outMesh.AddPoint(TransformPoint(bakeTransform, controlPoints[controlPointIndex]));
 			outMesh.SetPointSourceIndex(point, static_cast<uint32_t>(controlPointIndex));
 			pointMap.push_back(point);
 		}
 
-		std::vector<MeshPolygonGroupId> polygonGroupMap{};
+		// polygon group = materialSlot は **FbxSurfaceMaterial 単位に統合**する。ノードのマテリアルリストに
+		// 同一マテリアルが重複していても slot は増えない(UE/Unity と同じ「slot=マテリアル単位」)。
+		std::vector<MeshPolygonGroupId> polygonGroupMap{}; // node material index → 統合後 group
 		if (options.importMaterials)
 		{
 			const FbxNode* node = fbxMesh.GetNode();
 			int32_t materialCount = node ? node->GetMaterialCount() : 0;
 			polygonGroupMap.reserve(static_cast<size_t>(std::max(0, materialCount)));
 
+			std::unordered_map<const FbxSurfaceMaterial*, MeshPolygonGroupId> uniqueGroups{};
+			uint32_t nextSlot{ static_cast<uint32_t>(outMesh.GetPolygonGroupCount()) };
 			for (int32_t materialIndex = 0; materialIndex < materialCount; ++materialIndex)
 			{
 				const FbxSurfaceMaterial* material = node->GetMaterial(materialIndex);
+				if (const auto it{ uniqueGroups.find(material) }; it != uniqueGroups.end())
+				{
+					polygonGroupMap.push_back(it->second);
+					continue;
+				}
 				const char* materialName = material ? material->GetName() : nullptr;
-				polygonGroupMap.push_back(outMesh.AddPolygonGroup(
-					materialName ? zen::AsUtf8(materialName) : zen::StringView{}, static_cast<uint32_t>(materialIndex)));
+				const MeshPolygonGroupId group{ outMesh.AddPolygonGroup(
+					materialName ? zen::AsUtf8(materialName) : zen::StringView{}, nextSlot++) };
+				uniqueGroups.emplace(material, group);
+				polygonGroupMap.push_back(group);
 			}
 		}
 
@@ -229,10 +264,10 @@ namespace zen
 				{
 					FbxVector4 normal{};
 					if (fbxMesh.GetPolygonVertexNormal(polygonIndex, localFaceVertexIndex, normal))
-						outMesh.SetFaceVertexNormal(faceVertex, ToVector3f(normal));
+						outMesh.SetFaceVertexNormal(faceVertex, TransformDirection(bakeTransform, normal));
 				}
 
-				ImportTangents(fbxMesh, outMesh, faceVertex, controlPointIndex, polygonVertexIndex, polygonIndex, options.importTangents, options.importBitangents);
+				ImportTangents(fbxMesh, outMesh, faceVertex, controlPointIndex, polygonVertexIndex, polygonIndex, options.importTangents, options.importBitangents, bakeTransform);
 
 				if (options.importTexCoords)
 				{
@@ -265,6 +300,7 @@ namespace zen
 		(void)fbxMesh;
 		(void)outMesh;
 		(void)options;
+		(void)bakeTransform;
 		return FbxMeshImportResult::FbxSdkNotEnabled;
 #endif
 	}

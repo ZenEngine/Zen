@@ -18,6 +18,9 @@ namespace ZenEditor.Core.Assets
         public SceneChangeKind Kind => SceneChangeKind.ComponentChanged;
         public EntityId Entity => _owner;
 
+        /// <summary>追加したコンポーネント(SceneSync がランタイムへ随伴送信するために公開)。</summary>
+        public ComponentInstance Component => _component;
+
         public void Apply(LevelDocument doc)
         {
             doc.GetEntity(_owner).AddComponent(_component);
@@ -48,6 +51,9 @@ namespace ZenEditor.Core.Assets
         public string Label => "Remove Component";
         public SceneChangeKind Kind => SceneChangeKind.ComponentChanged;
         public EntityId Entity => _owner;
+
+        /// <summary>取り除いたコンポーネント(SceneSync がランタイムへ Detach 送信するために公開)。</summary>
+        public ComponentInstance Component => _component;
 
         public void Apply(LevelDocument doc)
         {

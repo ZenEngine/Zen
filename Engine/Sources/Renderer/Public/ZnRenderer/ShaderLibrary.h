@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRenderer/RendererApi.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Strings/String.h>
 #include <ZnCore/Misc/Path.h>
@@ -35,7 +36,7 @@ namespace zen
 	* .shaderpkg をエンジン Archive で読み、bytecode(バルク)を PSO へ渡す。
 	* Phase1: dev の Intermediate/runtime ディレクトリを参照(デプロイ/ホットリロードは後日)。
 	*/
-	class ShaderLibrary final
+	class ZNRENDERER_API ShaderLibrary final
 	{
 	public:
 		ShaderLibrary();

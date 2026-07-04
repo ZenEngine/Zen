@@ -20,7 +20,7 @@ namespace zen
 	*/
 	class ZNENGINE_API Commandlet
 	{
-		ZEN_REFLECT_BODY();
+		ZEN_REFLECT_BODY()
 	public:
 		virtual ~Commandlet() = default;
 

@@ -18,7 +18,15 @@ namespace ZenEditor.Ipc
         {
             Hello = 1,
             SceneSync = 2,
+            Log = 3,            // ランタイム → エディタのログ転送(C++ EditorRuntimeMessageType.Log と一致)。
+            ConsoleCommand = 4, // エディタ → ランタイムのコンソールコマンド実行(payload = UTF-8 のコマンド行)。
         }
+
+        /// <summary>
+        /// ランタイムから届いた 1 行のログ。<see cref="Verbosity"/> は C++ <c>zen::LogLevel</c>(Trace=0..Fatal=5)
+        /// の値そのまま。エディタの <c>LogLevel</c> と値が一致するのでそのままキャストできる。
+        /// </summary>
+        public readonly record struct RuntimeLogMessage(byte Verbosity, string Category, string Message);
 
         /// <summary>listen ポート。0 で OS 任せ(テスト用。実際の値は <see cref="BoundPort"/>)。</summary>
         public int Port { get; init; } = 51234;
@@ -33,6 +41,9 @@ namespace ZenEditor.Ipc
         public event Action<string>? HelloReceived;
 
         public event Action<byte[]>? SceneSyncReceived;
+
+        /// <summary>ランタイムのログを受信したとき(任意スレッド。UI 側でマーシャリングすること)。</summary>
+        public event Action<RuntimeLogMessage>? LogReceived;
 
         private TcpListener? _listener;
         private NetworkStream? _stream;
@@ -113,7 +124,47 @@ namespace ZenEditor.Ipc
                 case MessageType.SceneSync:
                     SceneSyncReceived?.Invoke(payload);
                     break;
+                case MessageType.Log:
+                    if (TryDecodeLog(payload, out RuntimeLogMessage log))
+                    {
+                        LogReceived?.Invoke(log);
+                    }
+                    break;
             }
+        }
+
+        // Log 本文: [u8 verbosity][i32 catLen][cat utf8][i32 msgLen][msg utf8](C++ EditorLink.SendLog と一致)。
+        // 壊れた/範囲外のフレームは false(無害化。接続は維持する)。
+        private static bool TryDecodeLog(byte[] payload, out RuntimeLogMessage message)
+        {
+            message = default;
+            int at = 0;
+            if (payload.Length < 1 + 4)
+            {
+                return false;
+            }
+            byte verbosity = payload[at];
+            at += 1;
+
+            int catLen = BinaryPrimitives.ReadInt32LittleEndian(payload.AsSpan(at, 4));
+            at += 4;
+            if (catLen < 0 || at + catLen + 4 > payload.Length)
+            {
+                return false;
+            }
+            string category = Encoding.UTF8.GetString(payload, at, catLen);
+            at += catLen;
+
+            int msgLen = BinaryPrimitives.ReadInt32LittleEndian(payload.AsSpan(at, 4));
+            at += 4;
+            if (msgLen < 0 || at + msgLen > payload.Length)
+            {
+                return false;
+            }
+            string text = Encoding.UTF8.GetString(payload, at, msgLen);
+
+            message = new RuntimeLogMessage(verbosity, category, text);
+            return true;
         }
 
         /// <summary>Hello を送る(未接続なら何もしない・ベストエフォート)。</summary>
@@ -122,6 +173,13 @@ namespace ZenEditor.Ipc
 
         public Task SendSceneSyncAsync(byte[] payload) =>
             SendAsync(MessageType.SceneSync, payload);
+
+        /// <summary>
+        /// ランタイムのコンソールコマンドを実行する(例: "r.DebugView 1")。実行結果はランタイムの
+        /// ログ転送(<see cref="LogReceived"/>)経由で Output Log に届く。未接続なら何もしない。
+        /// </summary>
+        public Task SendConsoleCommandAsync(string commandLine) =>
+            SendAsync(MessageType.ConsoleCommand, Encoding.UTF8.GetBytes(commandLine));
 
         private async Task SendAsync(MessageType type, byte[] payload)
         {

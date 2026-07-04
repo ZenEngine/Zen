@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
+using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel.ViewModels;
 
 namespace ZenEditor.DetailPanel
@@ -17,7 +18,8 @@ namespace ZenEditor.DetailPanel
             {
                 var registry = new PropertyEditorRegistry();
                 var picker = new AssetReferencePropertyEditor(
-                    sp.GetService<IAssetRegistry>(), sp.GetService<IAssetTypeRegistry>());
+                    sp.GetService<IAssetRegistry>(), sp.GetService<IAssetTypeRegistry>(),
+                    sp.GetService<IContentBrowserNavigator>());
                 registry.RegisterEditor(picker.Create);
                 return registry;
             });
