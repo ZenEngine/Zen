@@ -1,5 +1,5 @@
 // 前方シェーディングの最小メッシュシェーダ(Phase 1: cube)。
-// - view/proj は PerView(ルートCBV b1, C++ の SetFrameConstants で供給)。
+// - view/proj は PerView(ルートCBV b1, C++ の SetViewConstants で供給)。
 // - model 行列と頂点バッファ参照は push 定数(b0, SetPushConstants)。
 // - 頂点は bindless ByteAddressBuffer から pull(stride 32B = position(12)+normal(12)+uv(8))。
 import PerView;

@@ -8,5 +8,5 @@ public struct PerView
     public float _pad0;
 };
 
-// ルートCBV(GlobalRootSignature の [1] = b1)。C++ は SetFrameConstants(GpuVA) で供給する。
+// ルートCBV(GlobalRootSignature の [1] = b1)。C++ は SetViewConstants(GpuVA) で供給する。
 public ConstantBuffer<PerView> gViewParams : register(b1);

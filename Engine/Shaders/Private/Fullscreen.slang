@@ -18,16 +18,20 @@ VsOut VsFullscreen(uint id : SV_VertexID)
 	return output;
 }
 
-// b0: ルート32bit定数。C++ の合成 push 定数(offscreen color の SRV index)と一致させること。
-cbuffer CompositePushConstants : register(b0)
+// パス定数(b2)。C++ は生成ミラー(.g.h の gCompositeConstantsCB)を充填し SetPassConstants で供給する。
+struct CompositePassConstants
 {
-	uint gSourceTextureIndex;
+	uint sourceTextureIndex; // offscreen color の SRV
+	uint pad0;               // 16B 境界合わせ(C++ ミラーの sizeof 一致条件)
+	uint pad1;
+	uint pad2;
 };
+ConstantBuffer<CompositePassConstants> gCompositeConstants : register(b2);
 
 [shader("pixel")]
 float4 PsComposite(VsOut input) : SV_Target0
 {
-	DescriptorHandle<Texture2D<float4>> handle = (DescriptorHandle<Texture2D<float4>>)gSourceTextureIndex;
+	DescriptorHandle<Texture2D<float4>> handle = (DescriptorHandle<Texture2D<float4>>)gCompositeConstants.sourceTextureIndex;
 	Texture2D<float4> source = handle;
 	const int2 pixel = int2(input.position.xy); // backbuffer と同寸 → 1:1
 	return source.Load(int3(pixel, 0));

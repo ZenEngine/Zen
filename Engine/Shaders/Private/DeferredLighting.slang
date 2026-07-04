@@ -2,40 +2,68 @@
 // オフスクリーン color へ書く。深度からワールド座標を再構成する(invViewProj)。
 import PerView;
 
-// b0: ルート32bit定数。C++ DeferredLightingPushConstants と一致させること。
-cbuffer LightingPushConstants : register(b0)
+// パス定数(b2)。C++ は生成ミラー(DeferredLighting.*.g.h の gLightingConstantsCB)を充填して
+// SetPassConstants で供給する。ライトは種別ごとの専用バッファ(PointLightFeature / DirectionalLightFeature 所有)。
+struct LightingPassConstants
 {
-    uint gBaseColorIndex;   // G-Buffer0 SRV(RGBA8 albedo)
-    uint gNormalIndex;      // G-Buffer1 SRV(RG16F oct 法線)
-    uint gRmIndex;          // G-Buffer2 SRV(RG8 roughness/metallic)
-    uint gDepthIndex;       // 深度 SRV(R32_Float, reverse-Z)
-    uint gLightBufferIndex; // GpuLight 配列の SRV(ByteAddressBuffer)
-    uint gLightCount;
-};
+    // SceneTextures(スクリーンスペース入力のインデックス束)
+    uint baseColorIndex;              // G-Buffer0 SRV(RGBA8 albedo)
+    uint normalIndex;                 // G-Buffer1 SRV(RG16F oct 法線)
+    uint rmIndex;                     // G-Buffer2 SRV(RG8 roughness/metallic)
+    uint depthIndex;                  // 深度 SRV(R32_Float, reverse-Z)
+    uint ssaoIndex;                   // XeGTAO AO term SRV(R8_Uint、可視率 × 255)
 
-// C++ ZnRenderer/GpuLight.h と一致(48B)。
-struct GpuLight
+    // ライト
+    uint directionalLightBufferIndex; // GpuDirectionalLight 配列の SRV(ByteAddressBuffer)
+    uint directionalLightCount;
+    uint pointLightBufferIndex;       // GpuPointLight 配列の SRV(ByteAddressBuffer)
+    uint pointLightCount;
+
+    // 16B 境界合わせ(C++ ミラーの sizeof 一致条件)
+    uint pad0;
+    uint pad1;
+    uint pad2;
+};
+ConstantBuffer<LightingPassConstants> gLightingConstants : register(b2);
+
+// C++ ZnRenderer/GpuLight.h と一致(各 32B)。
+struct GpuDirectionalLight
 {
     float3 color;
     float intensity;
-    float3 direction; // 進行方向(directional)
-    uint type;        // 0=directional, 1=point
-    float3 position;  // point の位置
-    float radius;     // point の減衰半径
+    float3 direction; // 進行方向
 };
 
-GpuLight LoadLight(uint bufferIndex, uint index)
+struct GpuPointLight
+{
+    float3 color;
+    float intensity;
+    float3 position;
+    float radius; // 減衰半径
+};
+
+GpuDirectionalLight LoadDirectionalLight(uint bufferIndex, uint index)
 {
     DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)bufferIndex;
     ByteAddressBuffer buffer = handle;
-    const uint base = index * 48;
-    GpuLight l;
+    const uint base = index * 32;
+    GpuDirectionalLight l;
     l.color = asfloat(buffer.Load3(base));
     l.intensity = asfloat(buffer.Load(base + 12));
     l.direction = asfloat(buffer.Load3(base + 16));
-    l.type = buffer.Load(base + 28);
-    l.position = asfloat(buffer.Load3(base + 32));
-    l.radius = asfloat(buffer.Load(base + 44));
+    return l;
+}
+
+GpuPointLight LoadPointLight(uint bufferIndex, uint index)
+{
+    DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)bufferIndex;
+    ByteAddressBuffer buffer = handle;
+    const uint base = index * 32;
+    GpuPointLight l;
+    l.color = asfloat(buffer.Load3(base));
+    l.intensity = asfloat(buffer.Load(base + 12));
+    l.position = asfloat(buffer.Load3(base + 16));
+    l.radius = asfloat(buffer.Load(base + 28));
     return l;
 }
 
@@ -70,9 +98,9 @@ float4 PsDeferredLighting(VsOut input) : SV_Target0
 {
     const int2 pixel = int2(input.position.xy);
 
-    DescriptorHandle<Texture2D<float4>> baseHandle = (DescriptorHandle<Texture2D<float4>>)gBaseColorIndex;
-    DescriptorHandle<Texture2D<float4>> normalHandle = (DescriptorHandle<Texture2D<float4>>)gNormalIndex;
-    DescriptorHandle<Texture2D<float4>> depthHandle = (DescriptorHandle<Texture2D<float4>>)gDepthIndex;
+    DescriptorHandle<Texture2D<float4>> baseHandle = (DescriptorHandle<Texture2D<float4>>)gLightingConstants.baseColorIndex;
+    DescriptorHandle<Texture2D<float4>> normalHandle = (DescriptorHandle<Texture2D<float4>>)gLightingConstants.normalIndex;
+    DescriptorHandle<Texture2D<float4>> depthHandle = (DescriptorHandle<Texture2D<float4>>)gLightingConstants.depthIndex;
     Texture2D<float4> baseColorTex = baseHandle;
     Texture2D<float4> normalTex = normalHandle;
     Texture2D<float4> depthTex = depthHandle;
@@ -94,24 +122,29 @@ float4 PsDeferredLighting(VsOut input) : SV_Target0
     const float4 worldH = mul(gViewParams.invViewProj, clip);
     const float3 worldPos = worldH.xyz / worldH.w;
 
-    float3 lit = baseColor * 0.03; // 環境光(簡易)
-    for (uint i = 0; i < gLightCount; ++i)
+    // SSAO(XeGTAO)の可視率。環境光(間接光)にのみ乗算する(直接光は遮蔽計算済みのため対象外)。
+    DescriptorHandle<Texture2D<uint>> ssaoHandle = (DescriptorHandle<Texture2D<uint>>)gLightingConstants.ssaoIndex;
+    Texture2D<uint> ssaoTex = ssaoHandle;
+    const float aoVisibility = saturate(float(ssaoTex.Load(int3(pixel, 0)).x) / 255.0);
+
+    float3 lit = baseColor * (0.03 * aoVisibility); // 環境光(簡易)× AO
+
+    for (uint i = 0; i < gLightingConstants.directionalLightCount; ++i)
     {
-        const GpuLight light = LoadLight(gLightBufferIndex, i);
-        float3 lightDir;
-        float attenuation = 1.0;
-        if (light.type == 0u) // directional
-        {
-            lightDir = normalize(-light.direction);
-        }
-        else // point
-        {
-            const float3 toLight = light.position - worldPos;
-            const float dist = length(toLight);
-            lightDir = toLight / max(dist, 1e-4);
-            const float falloff = saturate(1.0 - dist / max(light.radius, 1e-4));
-            attenuation = falloff * falloff;
-        }
+        const GpuDirectionalLight light = LoadDirectionalLight(gLightingConstants.directionalLightBufferIndex, i);
+        const float3 lightDir = normalize(-light.direction);
+        const float ndotl = saturate(dot(N, lightDir));
+        lit += baseColor * light.color * (light.intensity * ndotl);
+    }
+
+    for (uint j = 0; j < gLightingConstants.pointLightCount; ++j)
+    {
+        const GpuPointLight light = LoadPointLight(gLightingConstants.pointLightBufferIndex, j);
+        const float3 toLight = light.position - worldPos;
+        const float dist = length(toLight);
+        const float3 lightDir = toLight / max(dist, 1e-4);
+        const float falloff = saturate(1.0 - dist / max(light.radius, 1e-4));
+        const float attenuation = falloff * falloff;
         const float ndotl = saturate(dot(N, lightDir));
         lit += baseColor * light.color * (light.intensity * ndotl * attenuation);
     }
