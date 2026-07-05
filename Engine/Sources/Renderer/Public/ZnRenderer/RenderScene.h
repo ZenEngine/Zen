@@ -4,6 +4,7 @@
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
 #include <ZnRenderer/SkyAtmosphereFeature.h>
+#include <ZnRenderer/SkyLightFeature.h>
 #include <ZnRhi/RhiFwd.h>
 #include <memory>
 #include <vector>
@@ -12,6 +13,7 @@ namespace zen
 {
 	class IRenderFeature;
 	class MaterialSystem;
+	class MaterialShaderCache;
 	class RenderSystem;
 
 	/**
@@ -39,9 +41,14 @@ namespace zen
 		[[nodiscard]] const DirectionalLightFeature& GetDirectionalLightFeature() const noexcept { return *_directionalLights; }
 		[[nodiscard]] SkyAtmosphereFeature& GetSkyAtmosphereFeature() noexcept { return *_skyAtmosphere; }
 		[[nodiscard]] const SkyAtmosphereFeature& GetSkyAtmosphereFeature() const noexcept { return *_skyAtmosphere; }
+		/** スカイライト(IBL)feature。MaterialSystem と同じく非所有参照の口(const scene 経由でも操作可)。 */
+		[[nodiscard]] SkyLightFeature& GetSkyLightFeature() const noexcept { return *_skyLight; }
 
 		/** 共有マテリアルバッファ(RenderSystem 所有・非所有参照)。結線層が scene 経由で内部解決するための口。 */
 		[[nodiscard]] MaterialSystem& GetMaterialSystem() const noexcept { return _materials; }
+
+		/** マテリアルシェーダの PSO キャッシュ(RenderSystem 所有・非所有参照)。結線層が PSO を解決する口。 */
+		[[nodiscard]] MaterialShaderCache& GetMaterialShaderCache() const noexcept { return _materialShaders; }
 
 		/** 組み込み以外の feature を追加登録する(非所有・拡張用)。 */
 		void AddFeature(IRenderFeature* feature);
@@ -54,7 +61,9 @@ namespace zen
 		std::unique_ptr<PointLightFeature> _pointLights;
 		std::unique_ptr<DirectionalLightFeature> _directionalLights;
 		std::unique_ptr<SkyAtmosphereFeature> _skyAtmosphere;
+		std::unique_ptr<SkyLightFeature> _skyLight;
 		std::vector<IRenderFeature*> _features{}; // 非所有ビュー(組み込み mesh + 外部追加)
 		MaterialSystem& _materials;               // 非所有(RenderSystem が所有)
+		MaterialShaderCache& _materialShaders;    // 非所有(RenderSystem が所有)
 	};
 }

@@ -20,7 +20,7 @@ namespace zen
 		}
 	}
 
-	ResourceManager::ResourceManager(rhi::Device& device) : _device{ device }
+	ResourceManager::ResourceManager(rhi::Device& device, GpuUploadManager& uploads) : _device{ device }, _uploads{ uploads }
 	{
 		// 汎用 Load の型 factory(assetTypeId → 空サブクラス生成)。Load が Serialize→PostLoad を駆動する。
 		_factories[ResMaterial::kTypeId] = &MakeResource<ResMaterial>;
@@ -97,10 +97,32 @@ namespace zen
 		}
 
 		// ② PostLoad: GPU リソース等の初期化(参照解決に本マネージャを渡す)。
-		const ResourceInitContext initCtx{ _device, *this };
+		const ResourceInitContext initCtx{ _device, _uploads, *this };
 		resource->PostLoad(initCtx);
 
 		return IndexResource(std::move(key), std::move(resource));
+	}
+
+	bool ResourceManager::EvictByGuid(const Guid& guid, uint32_t typeId)
+	{
+		const auto it{ _resourcesByGuid.find(guid) };
+		if (it == _resourcesByGuid.end() || it->second->TypeId() != typeId)
+		{
+			return false;
+		}
+
+		// 実体(_resources)を key で探して両索引から外す(所有は _resources 側)。
+		for (auto res{ _resources.begin() }; res != _resources.end(); ++res)
+		{
+			if (res->second.get() == it->second)
+			{
+				_resources.erase(res);
+				break;
+			}
+		}
+		_resourcesByGuid.erase(it);
+		_failedGuidLoads.erase(guid);
+		return true;
 	}
 
 	void ResourceManager::RegisterGuidPath(const Guid& guid, std::u8string absolutePath)

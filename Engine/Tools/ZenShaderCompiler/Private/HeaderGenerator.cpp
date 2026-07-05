@@ -428,6 +428,11 @@ namespace zen::shader_compiler
 				baseName[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(baseName[0])));
 			}
 
+			// 同一 slang ファイルの複数エントリの .g.h を 1 つの TU で include できるよう、
+			// バインディング定数構造体はエントリ毎に一意な名前にする(登録一覧はエントリ毎に異なるため
+			// ガードによる先勝ち共有はできない)。
+			baseName += opts.entryPoint;
+
 			out << "// Binding constants for " << baseName << "\n";
 			out << "struct " << baseName << "Params\n";
 			out << "{\n";
@@ -586,7 +591,7 @@ namespace zen::shader_compiler
 	bool GenerateHeader(const GenerateOptions& opts)
 	{
 		ShaderProgram program{};
-		if (!BuildShaderProgram(opts.inputPath, opts.entryPoint, opts.profile, opts.format, opts.defines, program))
+		if (!BuildShaderProgram(opts.inputPath, opts.entryPoint, opts.profile, opts.format, opts.defines, opts.searchPaths, program))
 		{
 			return false;
 		}

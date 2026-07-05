@@ -11,6 +11,7 @@
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnRenderer/MaterialSystem.h>
+#include <ZnRenderer/MaterialShaderCache.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Math/Matrix44.h>
@@ -34,6 +35,7 @@ namespace zen
 		, _skyAtmosphere{ scene.GetSkyAtmosphereFeature() }
 		, _resources{ resources }
 		, _materials{ scene.GetMaterialSystem() } // feature processor / MaterialSystem は scene 経由で内部解決
+		, _materialShaders{ scene.GetMaterialShaderCache() }
 	{
 	}
 
@@ -226,7 +228,8 @@ namespace zen
 
 		// per-slot: _overrideMaterials[slot] を attach 時に解決(書き戻し=キャッシュ)。無効 Guid/範囲外/未解決 slot は
 		// 既定(MaterialSystem の fallback を使用時に読む=EngineLoop の登録順序に依存しない)。
-		std::vector<uint32_t> slotMaterialIds(slotCount, _materials.GetFallbackMaterialId());
+		std::vector<MeshMaterialBinding> slotMaterials(slotCount,
+			MeshMaterialBinding{ _materialShaders.DefaultPipeline(), _materials.GetFallbackParamOffset() });
 		TArray<TResourcePtr<ResMaterial>>& overrides{ component.OverrideMaterials() };
 		const uint32_t overrideCount{ static_cast<uint32_t>(overrides.Num()) };
 		for (uint32_t slot{ 0 }; slot < slotCount && slot < overrideCount; ++slot)
@@ -251,7 +254,7 @@ namespace zen
 			}
 			if (material)
 			{
-				slotMaterialIds[slot] = ResolveMaterialId(material.AssetId(), *material);
+				slotMaterials[slot] = ResolveMaterialBinding(material.AssetId(), *material);
 			}
 		}
 
@@ -261,31 +264,62 @@ namespace zen
 		binding.entityRaw = entityRaw;
 		if (binding.mesh == MeshHandle{})
 		{
-			binding.mesh = _meshFeature.AcquireMesh(resource, std::move(slotMaterialIds), transform);
+			binding.mesh = _meshFeature.AcquireMesh(resource, std::move(slotMaterials), transform);
 		}
 		else
 		{
 			// 参照差し替え・transform/マテリアル変更の全部を吸収する(per-entity 再導出なので常に上書きで十分)。
-			_meshFeature.SetMesh(binding.mesh, resource, std::move(slotMaterialIds));
+			_meshFeature.SetMesh(binding.mesh, resource, std::move(slotMaterials));
 			_meshFeature.SetTransform(binding.mesh, transform);
 		}
 		return true;
 	}
 
-	uint32_t RenderSceneBinder::ResolveMaterialId(const Guid& guid, const ResMaterial& material)
+	MeshMaterialBinding RenderSceneBinder::ResolveMaterialBinding(const Guid& guid, const ResMaterial& material)
 	{
-		// 同じマテリアル(Guid)は共有バッファに 1 レコード。ResMaterial は ResourceManager 所有の const 参照
-		// なので、Guid→materialId の対応は binding 側で持つ。
-		if (const auto it{ _materialIds.find(guid) }; it != _materialIds.end())
+		// 同じマテリアル(Guid)はパラメータブロック 1 つ + PSO 1 つを共有。ResMaterial は ResourceManager 所有の
+		// const 参照なので、Guid→結線の対応は binding 側で持つ(InvalidateMaterial で破棄=ホットリロード)。
+		if (const auto it{ _materialBindings.find(guid) }; it != _materialBindings.end())
 		{
 			return it->second;
 		}
-		const uint32_t materialId{ _materials.Register(material.Record()) };
+
+		MeshMaterialBinding binding{};
+		binding.paramOffset = _materials.RegisterBlock(material.ParamBlock());
+		// 生成シェーダを持つマテリアルは PSO を hash で共有解決。無し(既定/palette/v1)は DefaultPipeline。
+		binding.pipeline = _materialShaders.GetOrCreate(material.SourceHash(), material.PixelShader());
 		// 登録は attach/編集時のみ=その場で反映(件数小。dirty range 化は将来)。Upload が容量拡張で
 		// バッファを再生成しても、描画側(MeshFeature)は SRV を record 時に毎フレーム pull するので安全。
 		_materials.Upload();
-		_materialIds.emplace(guid, materialId);
-		return materialId;
+		_materialBindings.emplace(guid, binding);
+		return binding;
+	}
+
+	void RenderSceneBinder::InvalidateMaterial(const Guid& guid)
+	{
+		if (_materialBindings.erase(guid) == 0)
+		{
+			return; // 未使用のマテリアル(結線なし)は何もしない
+		}
+		// 対象マテリアルを参照する結線をやり直す。対象追跡は持たないため StaticMesh を全再同期する
+		// (エディタのマテリアル保存時のみの低頻度操作。件数はシーンのメッシュ数)。
+		std::vector<uint64_t> entityRaws{};
+		for (const auto& [componentId, binding] : _components)
+		{
+			if (binding.kind == ComponentBinding::Kind::StaticMesh
+				&& std::find(entityRaws.begin(), entityRaws.end(), binding.entityRaw) == entityRaws.end())
+			{
+				entityRaws.push_back(binding.entityRaw);
+			}
+		}
+		for (const uint64_t raw : entityRaws)
+		{
+			const EntityId id{ raw };
+			if (Entity* entity{ _world.GetEntity(id) })
+			{
+				SyncEntity(*entity, id);
+			}
+		}
 	}
 
 	void RenderSceneBinder::SyncLight(LightComponent& component,

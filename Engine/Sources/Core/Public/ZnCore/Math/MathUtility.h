@@ -87,6 +87,19 @@ namespace zen
 			return (value + (alignment - 1)) & ~(alignment - 1);
 		}
 
+		template<std::size_t Alignment, typename T>
+		[[nodiscard]] ZEN_FORCEINLINE constexpr T AlignUp(T value) noexcept
+		{
+			static_assert(Alignment != 0);
+			static_assert((Alignment & (Alignment - 1)) == 0, "Alignment must be power of two.");
+			static_assert(std::is_integral_v<T>, "AlignUp requires an integral type.");
+
+			using U = std::make_unsigned_t<T>;
+			const U v = static_cast<U>(value);
+			const U a = static_cast<U>(Alignment);
+			return static_cast<T>((v + (a - 1)) & ~(a - 1));
+		}
+
 		[[nodiscard]] ZEN_FORCEINLINE uint32_t FloorLog2(uint32_t x)
 		{
 #if defined(ZEN_COMPILER_MSVC)

@@ -155,6 +155,20 @@ namespace ZenEditor.Core.Sync
             SendAssetPathById(id);
         }
 
+        /// <summary>
+        /// アセット保存の通知(ホットリロード)。dedupe を解除して RegisterAssetPath を再送する。
+        /// resolver(cook-on-resolve)がソース更新を検知して再 cook し、ランタイムは同 Guid の再登録を
+        /// 「変更」として扱い、ロード済みリソースの evict と結線の引き直しを行う。
+        /// 未送信(=ランタイムが未参照)のアセットは何もしない。
+        /// </summary>
+        public void NotifyAssetSaved(AssetId id)
+        {
+            if (_sentAssetPaths.Remove(id))
+            {
+                SendAssetPathById(id);
+            }
+        }
+
         private void SendAssetPathById(AssetId id)
         {
             if (_assetPaths == null || _sentAssetPaths.Contains(id))

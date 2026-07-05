@@ -13,6 +13,7 @@
 
 namespace zen
 {
+	class GpuUploadManager; // ZnRenderCore/GpuUploadManager.h
 	/** Guid を unordered_map のキーにするための軽量ハッシュ(std::hash<Guid> 未定義のため)。 */
 	struct GuidHash final
 	{
@@ -38,7 +39,7 @@ namespace zen
 	class ResourceManager final
 	{
 	public:
-		ZNENGINE_API explicit ResourceManager(rhi::Device& device);
+		ZNENGINE_API ResourceManager(rhi::Device& device, GpuUploadManager& uploads);
 		ZNENGINE_API ~ResourceManager();
 
 		ResourceManager(const ResourceManager&) = delete;
@@ -90,6 +91,13 @@ namespace zen
 		*/
 		[[nodiscard]] ZNENGINE_API uint32_t ResolveTextureSrv(const Guid& guid) const;
 
+		/**
+		* Guid のロード済み Resource をキャッシュから外す(ホットリロード用)。次の LoadByGuid が再ロードする。
+		* typeId が一致する場合のみ evict する(mesh 等は描画側が生ポインタを保持しており安全に外せないため、
+		* 呼び出し側が data-only の型に限定する。例: ResMaterial::kTypeId)。外したら true。
+		*/
+		ZNENGINE_API bool EvictByGuid(const Guid& guid, uint32_t typeId);
+
 	private:
 		/** 汎用ロードの非 template 実体(ヘッダ→factory→Serialize→PostLoad→索引)。失敗/未対応で nullptr。 */
 		[[nodiscard]] ZNENGINE_API const Resource* LoadResource(const char8_t* path);
@@ -104,6 +112,7 @@ namespace zen
 		using ResourceFactoryFn = std::unique_ptr<Resource>(*)();
 
 		rhi::Device& _device;
+		GpuUploadManager& _uploads;
 		uint64_t _nextSyntheticKey{ 0 };
 		std::unordered_map<uint32_t, ResourceFactoryFn> _factories{};
 		// 全 Resource の一元所有(基底 Resource で多相所有・dtor で Destroy)。key = path / synthetic。

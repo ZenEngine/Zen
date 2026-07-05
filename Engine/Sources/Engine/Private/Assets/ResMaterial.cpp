@@ -1,49 +1,115 @@
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnAsset/AssetFile.h>
 #include <ZnAsset/TaggedBinaryReader.h>
+#include <cstring>
 
 namespace zen
 {
+	namespace
+	{
+		// v1 payload(固定 8 スカラ)を既定マテリアルのブロック(32B GpuMaterial)として読む。
+		// 旧 cooked が残っている間の後方互換(ソース更新で v2 へ再 cook される)。
+		bool ReadLegacyFixedPbr(const TaggedValue& root, std::vector<std::byte>& outBlock, Guid& outAlbedo)
+		{
+			GpuMaterial record{};
+			float f{};
+			if (root.TryGetFloat(u8"BaseColorR", f)) { record.baseColor[0] = f; }
+			if (root.TryGetFloat(u8"BaseColorG", f)) { record.baseColor[1] = f; }
+			if (root.TryGetFloat(u8"BaseColorB", f)) { record.baseColor[2] = f; }
+			if (root.TryGetFloat(u8"BaseColorA", f)) { record.baseColor[3] = f; }
+			if (root.TryGetFloat(u8"Roughness", f)) { record.roughness = f; }
+			if (root.TryGetFloat(u8"Metallic", f)) { record.metallic = f; }
+
+			uint64_t low{ 0 };
+			uint64_t high{ 0 };
+			(void)root.TryGetUInt(u8"AlbedoTexLow", low);
+			(void)root.TryGetUInt(u8"AlbedoTexHigh", high);
+			outAlbedo = Guid{ low, high };
+
+			const auto* bytes{ reinterpret_cast<const std::byte*>(&record) };
+			outBlock.assign(bytes, bytes + sizeof(record));
+			return true;
+		}
+	}
+
 	bool ResMaterial::Serialize(const ResourceLoadContext& ctx)
 	{
-		// payload は C# MaterialCooker が出力した CookedMaterial の tagged binary(ZTBS)。自分で parse して名前で引く。
 		const std::optional<TaggedValue> root{ ParseTaggedBinary(ctx.payload) };
 		if (!root)
 		{
 			return false;
 		}
 
-		// 欠落フィールドは GpuMaterial の既定のまま(cooker は OmitDefaultValues=false で全フィールド出力)。
-		float f{};
-		if (root->TryGetFloat(u8"BaseColorR", f)) { _record.baseColor[0] = f; }
-		if (root->TryGetFloat(u8"BaseColorG", f)) { _record.baseColor[1] = f; }
-		if (root->TryGetFloat(u8"BaseColorB", f)) { _record.baseColor[2] = f; }
-		if (root->TryGetFloat(u8"BaseColorA", f)) { _record.baseColor[3] = f; }
-		if (root->TryGetFloat(u8"Roughness", f)) { _record.roughness = f; }
-		if (root->TryGetFloat(u8"Metallic", f)) { _record.metallic = f; }
+		// ---- v2(生成シェーダ): SourceHash + bulk(パラメータブロック / PS DXIL) + テクスチャ表。 ----
+		if (const TaggedValue* hash{ root->Field(u8"SourceHash") })
+		{
+			_sourceHash.assign(reinterpret_cast<const char*>(hash->AsString().c_str()),
+				hash->AsString().size());
 
-		// albedo テクスチャ参照 Guid(AssetId=Low,High)。解決は PostLoad(device/ResourceManager が要る)。
-		uint64_t low{ 0 };
-		uint64_t high{ 0 };
-		(void)root->TryGetUInt(u8"AlbedoTexLow", low);   // 欠落は 0(=テクスチャ無し)のまま。
-		(void)root->TryGetUInt(u8"AlbedoTexHigh", high);
-		_albedoTextureGuid = Guid{ low, high };
+			uint64_t paramChunk{ 0 };
+			uint64_t pixelChunk{ 0 };
+			if (!root->TryGetUInt(u8"ParamBlockChunk", paramChunk) ||
+				!root->TryGetUInt(u8"PixelShaderChunk", pixelChunk) ||
+				paramChunk >= ctx.header.bulkChunks.size() ||
+				pixelChunk >= ctx.header.bulkChunks.size())
+			{
+				return false;
+			}
+			if (!ReadAssetBulkChunk(ctx.path, ctx.header.bulkChunks[paramChunk], _paramBlock) ||
+				!ReadAssetBulkChunk(ctx.path, ctx.header.bulkChunks[pixelChunk], _pixelShader))
+			{
+				return false;
+			}
 
-		// bindless index は PostLoad で解決するまで未割当。
-		_record.albedoTextureIndex = kInvalidBindlessIndex;
-		_record.normalTextureIndex = kInvalidBindlessIndex;
+			// テクスチャ参照: { Offset(ブロック内 bytes), GuidLow, GuidHigh }。解決は PostLoad。
+			if (const TaggedValue* textures{ root->Field(u8"Textures") })
+			{
+				for (const TaggedValue& item : textures->Items())
+				{
+					uint64_t offset{ 0 };
+					uint64_t low{ 0 };
+					uint64_t high{ 0 };
+					(void)item.TryGetUInt(u8"Offset", offset);
+					(void)item.TryGetUInt(u8"GuidLow", low);
+					(void)item.TryGetUInt(u8"GuidHigh", high);
+					if (offset + sizeof(uint32_t) <= _paramBlock.size())
+					{
+						_textures.push_back(TextureRef{ static_cast<uint32_t>(offset), Guid{ low, high } });
+					}
+				}
+			}
+			return true;
+		}
+
+		// ---- v1(固定 PBR)フォールバック: 既定マテリアルのブロックとして読む。 ----
+		Guid albedo{};
+		if (!ReadLegacyFixedPbr(*root, _paramBlock, albedo))
+		{
+			return false;
+		}
+		if (albedo.IsValid())
+		{
+			// GpuMaterial.albedoTextureIndex(+24)を PostLoad で解決する。
+			_textures.push_back(TextureRef{ 24u, albedo });
+		}
 		return true;
 	}
 
 	void ResMaterial::PostLoad(const ResourceInitContext& ctx)
 	{
-		// 参照テクスチャ Guid → bindless SRV index。索引に無い(未ロード/未 cook)場合は invalid のまま=定数色。
-		if (_albedoTextureGuid.IsValid())
+		// 参照テクスチャ Guid → bindless SRV index をパラメータブロックへ書き込む。
+		// 索引に無い(未ロード/未 cook)場合は cook が書いた既定(invalid)のまま=定数のみで描く。
+		for (const TextureRef& ref : _textures)
 		{
-			const uint32_t srv{ ctx.resources.ResolveTextureSrv(_albedoTextureGuid) };
-			if (srv != kInvalidBindlessIndex)
+			if (!ref.guid.IsValid())
 			{
-				_record.albedoTextureIndex = srv;
+				continue;
+			}
+			const uint32_t srv{ ctx.resources.ResolveTextureSrv(ref.guid) };
+			if (srv != kInvalidBindlessIndex && ref.offsetInBlock + sizeof(uint32_t) <= _paramBlock.size())
+			{
+				std::memcpy(_paramBlock.data() + ref.offsetInBlock, &srv, sizeof(srv));
 			}
 		}
 	}

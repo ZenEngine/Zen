@@ -3,7 +3,7 @@
 
 // SkyView LUT 生成 CS。カメラ高度における全天の輝度を経度/緯度パラメータ化で焼き込む。
 // 出力想定: 192x108 RGBA16F(サイズは SkyAtmosphereConstants.skyViewLutSize)。
-import SkyAtmosphereCommon;
+import ZnShaders.SkyAtmosphere;
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gSkyViewConstantsCB)を充填し SetPassConstants で供給する。
 struct SkyViewLutPassConstants

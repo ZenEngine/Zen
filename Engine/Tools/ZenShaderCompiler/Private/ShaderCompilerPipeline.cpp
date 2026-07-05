@@ -66,6 +66,7 @@ namespace zen::shader_compiler
 		headerOptions.profile = opts.profile;
 		headerOptions.format = opts.format;
 		headerOptions.defines = opts.defines;
+		headerOptions.searchPaths = opts.searchPaths;
 
 		ReflectOptions reflectOptions{};
 		reflectOptions.inputPath = opts.inputPath;
@@ -75,6 +76,7 @@ namespace zen::shader_compiler
 		reflectOptions.format = opts.format;
 		reflectOptions.bytecodeFileName = std::filesystem::path(opts.bytecodeOutputPath).filename().string();
 		reflectOptions.defines = opts.defines;
+		reflectOptions.searchPaths = opts.searchPaths;
 
 		CompileOptions compileOptions{};
 		compileOptions.inputPath = opts.inputPath;
@@ -83,6 +85,7 @@ namespace zen::shader_compiler
 		compileOptions.profile = opts.profile;
 		compileOptions.format = opts.format;
 		compileOptions.defines = opts.defines;
+		compileOptions.searchPaths = opts.searchPaths;
 
 		if (!GenerateHeader(headerOptions))
 		{

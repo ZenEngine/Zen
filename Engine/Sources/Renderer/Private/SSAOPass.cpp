@@ -7,7 +7,7 @@
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Vector2.h>
 #include <ZnCore/Math/Vector4.h>
-#include <Ssao.CsSsaoMainHigh.g.h> // 生成ミラー(gSsaoConstantsCB / GtaoConstants)。レイアウトは static_assert 済み。
+#include <ZnShaders.PostProcess.Ssao.CsSsaoMainHigh.g.h> // 生成ミラー(gSsaoConstantsCB / GtaoConstants)。レイアウトは static_assert 済み。
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -85,11 +85,11 @@ namespace zen
 	SSAOPass::SSAOPass(rhi::Device& device, ShaderLibrary& shaders)
 		: _device{ device }
 	{
-		// エントリはすべて Ssao.slang(Ssao.shaderpkg)。PSO はここで一度だけ作る。
+		// エントリはすべて Zen/PostProcess/Ssao.slang(ZnShaders.PostProcess.Ssao.shaderpkg)。PSO はここで一度だけ作る。
 		const auto makeComputePipeline = [&](const char* entryPoint, const char8_t* debugName)
 		{
 			rhi::ComputePipelineDesc desc{};
-			desc.computeShader = shaders.GetBytecode("Ssao", entryPoint);
+			desc.computeShader = shaders.GetBytecode("ZnShaders.PostProcess.Ssao", entryPoint);
 			desc.debugName = debugName;
 			return device.CreateComputePipeline(desc);
 		};

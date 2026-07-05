@@ -5,11 +5,13 @@
 namespace zen
 {
 	RenderScene::RenderScene(RenderSystem& system)
-		: _meshFeature{ std::make_unique<MeshFeature>(system.GetDevice(), system.GetShaderLibrary()) }
+		: _meshFeature{ std::make_unique<MeshFeature>(system.GetDevice()) }
 		, _pointLights{ std::make_unique<PointLightFeature>(system.GetDevice()) }
 		, _directionalLights{ std::make_unique<DirectionalLightFeature>(system.GetDevice()) }
 		, _skyAtmosphere{ std::make_unique<SkyAtmosphereFeature>(system.GetDevice(), system.GetShaderLibrary()) }
+		, _skyLight{ std::make_unique<SkyLightFeature>(system.GetDevice(), system.GetShaderLibrary()) }
 		, _materials{ system.GetMaterialSystem() }
+		, _materialShaders{ system.GetMaterialShaderCache() }
 	{
 		// 組み込みの draw-packet feature を列挙対象へ(light features は draw packet を出さないので載せない)。
 		_features.push_back(_meshFeature.get());

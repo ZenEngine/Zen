@@ -26,6 +26,7 @@ namespace zen::shader_compiler
 		const std::string& profile,
 		BytecodeFormat format,
 		const std::vector<std::string>& defines,
+		const std::vector<std::string>& searchPaths,
 		ShaderProgram& outProgram);
 
 	[[nodiscard]] bool GetEntryPointCode(

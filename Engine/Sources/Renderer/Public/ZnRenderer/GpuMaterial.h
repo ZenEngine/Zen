@@ -15,7 +15,7 @@ namespace zen
 	* これは UE(Substrate)/Unity(SRP Batcher・DOTS)双方が収束した「マテリアル=GPUレコード」の形で、
 	* 将来 Substrate 的に拡張する場合もレコード中身が変わるだけで materialId→buffer→bindless の継ぎ目は不変。
 	*
-	* レイアウトは MeshForward.slang の GpuMaterial と **完全一致**させること(32B)。
+	* レイアウトは MeshGBufferMaterial.slang の DefaultMaterialParams と **完全一致**させること(32B)。
 	*/
 	struct GpuMaterial final
 	{
@@ -25,5 +25,5 @@ namespace zen
 		uint32_t albedoTextureIndex{ kInvalidBindlessIndex }; // bindless SRV index(無効=未割当) +24
 		uint32_t normalTextureIndex{ kInvalidBindlessIndex }; // 予約(法線。現状未使用)          +28
 	};
-	static_assert(sizeof(GpuMaterial) == 32, "GpuMaterial は MeshForward.slang と一致する 32B である前提");
+	static_assert(sizeof(GpuMaterial) == 32, "GpuMaterial は DefaultMaterialParams と一致する 32B である前提");
 }

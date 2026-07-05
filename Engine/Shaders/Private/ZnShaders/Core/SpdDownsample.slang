@@ -1,0 +1,224 @@
+// SPD(単一パス・ミップチェーン生成)のエントリポイント群。コアは Zen.Core.Spd モジュール
+// (FidelityFX SPD の移植。出自と移植方針は Spd.slang 冒頭を参照)。
+// 1 ディスパッチで最大 12 mip(ソース 4096px 相当)を生成する。縮小演算別に Avg / Min / Max の 3 エントリ。
+// Min / Max は Hi-Z(深度ピラミッド)や輝度ピラミッド用。
+//
+// C++ 側セットアップ(ffx_spd.h の ffxSpdSetup 相当):
+//   const uint32_t xTiles = (width + 63) / 64, yTiles = (height + 63) / 64;  // 全面ダウンサンプル時
+//   Dispatch(xTiles, yTiles, sliceCount);
+//   mips            = min(floor(log2(max(width, height))), 12)   // 生成ミップ数(mip0 は含まない)
+//   numWorkGroups   = xTiles * yTiles                            // スライスあたり
+//   workGroupOffset = (0, 0)                                     // 部分矩形更新時は (left/64, top/64)。
+//                                                                // その場合タイル数も矩形から求める(ffxSpdSetup 参照)
+//   sourceIndex     = ソースの Texture2DArray SRV(非配列テクスチャは ArraySize=1 の配列ビューでよい)
+//   atomicIndex     = 要素数 sliceCount の RWStructuredBuffer<uint> UAV。初回使用前に 0 クリア必須
+//                     (シェーダーが使用後に 0 へ戻すので毎フレームのクリアは不要)。mips <= 6 なら未使用
+//   scratchIndex    = mip6 受け渡し用スクラッチ(RWStructuredBuffer<uint>、要素数 = sliceCount * 64 * 64 * 4)。
+//                     クリア不要。mips <= 6 なら未使用(0 でよい)
+//   mipUavIndices   = 出力 mip1..12 の RWTexture2DArray UAV インデックス。
+//                     mipUavIndices[m >> 2][m & 3] = テクスチャ mip(m+1) の UAV(m = 0..mips-1)。未使用スロットは 0 でよい
+//
+// 制約・注意:
+//  - テクスチャは ALLOW_UNORDERED_ACCESS かつ typed UAV store 可能なフォーマットであること。
+//  - 4096px 超のソースは 1 パスで全ミップを生成できない(SPD の仕様。その場合は分割する)。
+//  - 非 2 冪サイズの端の範囲外読みは DX12 の OOB 規定で 0 が返る(Avg では端がわずかに暗くなる)。
+//    厳密さが必要になったら FFX の線形サンプラモード相当(clamp サンプラで LoadSource2x2 を実装)に差し替える。
+//  - FFX 原典は mip6 を globallycoherent UAV で受け渡すが、現行 Slang(2026.5.2)は bindless
+//    (DescriptorHandle)リソースに coherent 修飾を付けられない(付けても黙って落ちることを確認済み)。
+//    このため mip6 の WG 間受け渡しはアトミック演算(キャッシュをバイパスしデバイスコヒーレント保証)で
+//    スクラッチバッファを経由する。Slang が対応したら scratchIndex を廃止して原典方式に戻せる。
+
+import ZnShaders.Core.Spd;
+
+// パス定数(b2)。C++ は生成ミラー(.g.h)を充填し SetPassConstants で供給する。
+struct SpdPassConstants
+{
+    uint mips;            // 生成するミップ数(1..12)
+    uint numWorkGroups;   // スライスあたりのワークグループ総数
+    uint2 workGroupOffset; // 部分矩形更新時のタイルオフセット(全面なら 0,0)
+
+    uint sourceIndex;     // ソース(Texture2DArray<float4> SRV)
+    uint atomicIndex;     // グローバルアトミックカウンタ(RWStructuredBuffer<uint>、要素数 = スライス数)
+    uint scratchIndex;    // mip6 受け渡しスクラッチ(RWStructuredBuffer<uint>、要素数 = スライス数 * 64*64*4)
+    uint pad0;            // 16B 境界合わせ(C++ ミラーの sizeof 一致条件)
+
+    uint4 mipUavIndices[3]; // 出力 mip1..12 の UAV インデックス(4 個ずつパック)
+};
+ConstantBuffer<SpdPassConstants> gSpdConstants : register(b2);
+
+//----------------------------------------------------------------------------------------------------------------
+// ISpdClient 実装(リソースアクセスは Avg / Min / Max で共通。Reduce4 だけ差し替える)
+
+// タイル内中間値(16x16)。バンクコンフリクト緩和のため FFX と同じくチャンネル別配列。
+groupshared float gSpdIntermediateR[16][16];
+groupshared float gSpdIntermediateG[16][16];
+groupshared float gSpdIntermediateB[16][16];
+groupshared float gSpdIntermediateA[16][16];
+// アトミックカウンタの旧値(スレッド 0 が読み、バリア後に全スレッドが参照する)
+groupshared uint gSpdCounter;
+
+uint SpdGetMipUavIndex(uint mip)
+{
+    return gSpdConstants.mipUavIndices[mip >> 2][mip & 3];
+}
+
+// ソース 1 テクセルのロード。2x2 の縮小は各クライアントの LoadSource2x2 が自分の Reduce4 で行う。
+float4 SpdLoadSourceTexel(uint2 p, uint slice)
+{
+    Texture2DArray<float4> src = (DescriptorHandle<Texture2DArray<float4>>)gSpdConstants.sourceIndex;
+    return src.Load(int4(p, slice, 0));
+}
+
+// mip6 スクラッチの要素インデックス(mip6 は最大 64x64、texel あたり RGBA の 4 要素)
+uint SpdScratchIndex(uint2 p, uint slice, uint channel)
+{
+    return ((slice * 64 + p.y) * 64 + p.x) * 4 + channel;
+}
+
+void SpdStoreImpl(int2 p, float4 value, uint mip, uint slice)
+{
+    RWTexture2DArray<float4> tex = (DescriptorHandle<RWTexture2DArray<float4>>)SpdGetMipUavIndex(mip);
+    tex[uint3(p, slice)] = value;
+
+    // mip6 は最終ワークグループが他ワークグループの書き込みを読む。bindless では coherent 修飾が
+    // 使えないため(ファイル冒頭コメント参照)、受け渡し分はアトミック交換でスクラッチへも書く。
+    if (mip == 5 && gSpdConstants.mips > 6)
+    {
+        RWStructuredBuffer<uint> scratch = (DescriptorHandle<RWStructuredBuffer<uint>>)gSpdConstants.scratchIndex;
+        uint old;
+        InterlockedExchange(scratch[SpdScratchIndex(uint2(p), slice, 0)], asuint(value.x), old);
+        InterlockedExchange(scratch[SpdScratchIndex(uint2(p), slice, 1)], asuint(value.y), old);
+        InterlockedExchange(scratch[SpdScratchIndex(uint2(p), slice, 2)], asuint(value.z), old);
+        InterlockedExchange(scratch[SpdScratchIndex(uint2(p), slice, 3)], asuint(value.w), old);
+    }
+}
+
+float4 SpdLoadMip5Impl(int2 p, uint slice)
+{
+    // アトミック RMW(+0)で読むことでキャッシュを介さず他ワークグループの書き込みを見る
+    RWStructuredBuffer<uint> scratch = (DescriptorHandle<RWStructuredBuffer<uint>>)gSpdConstants.scratchIndex;
+    uint4 raw;
+    InterlockedAdd(scratch[SpdScratchIndex(uint2(p), slice, 0)], 0, raw.x);
+    InterlockedAdd(scratch[SpdScratchIndex(uint2(p), slice, 1)], 0, raw.y);
+    InterlockedAdd(scratch[SpdScratchIndex(uint2(p), slice, 2)], 0, raw.z);
+    InterlockedAdd(scratch[SpdScratchIndex(uint2(p), slice, 3)], 0, raw.w);
+    return asfloat(raw);
+}
+
+float4 SpdLoadIntermediateImpl(uint x, uint y)
+{
+    return float4(gSpdIntermediateR[x][y], gSpdIntermediateG[x][y], gSpdIntermediateB[x][y], gSpdIntermediateA[x][y]);
+}
+
+void SpdStoreIntermediateImpl(uint x, uint y, float4 value)
+{
+    gSpdIntermediateR[x][y] = value.x;
+    gSpdIntermediateG[x][y] = value.y;
+    gSpdIntermediateB[x][y] = value.z;
+    gSpdIntermediateA[x][y] = value.w;
+}
+
+void SpdIncreaseAtomicCounterImpl(uint slice)
+{
+    // アトミック演算なので coherent 修飾なしでもデバイス全体で一貫する
+    RWStructuredBuffer<uint> atomicBuf = (DescriptorHandle<RWStructuredBuffer<uint>>)gSpdConstants.atomicIndex;
+    InterlockedAdd(atomicBuf[slice], 1, gSpdCounter);
+}
+
+void SpdResetAtomicCounterImpl(uint slice)
+{
+    // 次ディスパッチの InterlockedAdd から確実に見えるよう、リセットもアトミックで行う
+    RWStructuredBuffer<uint> atomicBuf = (DescriptorHandle<RWStructuredBuffer<uint>>)gSpdConstants.atomicIndex;
+    uint old;
+    InterlockedExchange(atomicBuf[slice], 0, old);
+}
+
+// 平均(通常のカラーミップチェーン)
+struct SpdAvgClient : ISpdClient
+{
+    float4 Reduce4(float4 v0, float4 v1, float4 v2, float4 v3) { return (v0 + v1 + v2 + v3) * 0.25; }
+
+    float4 LoadSource2x2(uint2 base, uint slice)
+    {
+        return Reduce4(
+            SpdLoadSourceTexel(base + uint2(0, 0), slice), SpdLoadSourceTexel(base + uint2(0, 1), slice),
+            SpdLoadSourceTexel(base + uint2(1, 0), slice), SpdLoadSourceTexel(base + uint2(1, 1), slice));
+    }
+    float4 LoadMip5(int2 p, uint slice) { return SpdLoadMip5Impl(p, slice); }
+    void Store(int2 p, float4 value, uint mip, uint slice) { SpdStoreImpl(p, value, mip, slice); }
+    float4 LoadIntermediate(uint x, uint y) { return SpdLoadIntermediateImpl(x, y); }
+    void StoreIntermediate(uint x, uint y, float4 value) { SpdStoreIntermediateImpl(x, y, value); }
+    void IncreaseAtomicCounter(uint slice) { SpdIncreaseAtomicCounterImpl(slice); }
+    uint GetAtomicCounter() { return gSpdCounter; }
+    void ResetAtomicCounter(uint slice) { SpdResetAtomicCounterImpl(slice); }
+}
+
+// 最小値(reversed-Z の Hi-Z など)
+struct SpdMinClient : ISpdClient
+{
+    float4 Reduce4(float4 v0, float4 v1, float4 v2, float4 v3) { return min(min(v0, v1), min(v2, v3)); }
+
+    float4 LoadSource2x2(uint2 base, uint slice)
+    {
+        return Reduce4(
+            SpdLoadSourceTexel(base + uint2(0, 0), slice), SpdLoadSourceTexel(base + uint2(0, 1), slice),
+            SpdLoadSourceTexel(base + uint2(1, 0), slice), SpdLoadSourceTexel(base + uint2(1, 1), slice));
+    }
+    float4 LoadMip5(int2 p, uint slice) { return SpdLoadMip5Impl(p, slice); }
+    void Store(int2 p, float4 value, uint mip, uint slice) { SpdStoreImpl(p, value, mip, slice); }
+    float4 LoadIntermediate(uint x, uint y) { return SpdLoadIntermediateImpl(x, y); }
+    void StoreIntermediate(uint x, uint y, float4 value) { SpdStoreIntermediateImpl(x, y, value); }
+    void IncreaseAtomicCounter(uint slice) { SpdIncreaseAtomicCounterImpl(slice); }
+    uint GetAtomicCounter() { return gSpdCounter; }
+    void ResetAtomicCounter(uint slice) { SpdResetAtomicCounterImpl(slice); }
+}
+
+// 最大値(標準 Z の Hi-Z など)
+struct SpdMaxClient : ISpdClient
+{
+    float4 Reduce4(float4 v0, float4 v1, float4 v2, float4 v3) { return max(max(v0, v1), max(v2, v3)); }
+
+    float4 LoadSource2x2(uint2 base, uint slice)
+    {
+        return Reduce4(
+            SpdLoadSourceTexel(base + uint2(0, 0), slice), SpdLoadSourceTexel(base + uint2(0, 1), slice),
+            SpdLoadSourceTexel(base + uint2(1, 0), slice), SpdLoadSourceTexel(base + uint2(1, 1), slice));
+    }
+    float4 LoadMip5(int2 p, uint slice) { return SpdLoadMip5Impl(p, slice); }
+    void Store(int2 p, float4 value, uint mip, uint slice) { SpdStoreImpl(p, value, mip, slice); }
+    float4 LoadIntermediate(uint x, uint y) { return SpdLoadIntermediateImpl(x, y); }
+    void StoreIntermediate(uint x, uint y, float4 value) { SpdStoreIntermediateImpl(x, y, value); }
+    void IncreaseAtomicCounter(uint slice) { SpdIncreaseAtomicCounterImpl(slice); }
+    uint GetAtomicCounter() { return gSpdCounter; }
+    void ResetAtomicCounter(uint slice) { SpdResetAtomicCounterImpl(slice); }
+}
+
+//----------------------------------------------------------------------------------------------------------------
+// エントリポイント。Dispatch(xTiles, yTiles, sliceCount)
+
+[numthreads(256, 1, 1)]
+[shader("compute")]
+void CsSpdDownsampleAvg(uint3 workGroupId : SV_GroupID, uint localThreadIndex : SV_GroupIndex)
+{
+    SpdAvgClient client;
+    SpdDownsample(client, workGroupId.xy + gSpdConstants.workGroupOffset, localThreadIndex,
+                  gSpdConstants.mips, gSpdConstants.numWorkGroups, workGroupId.z);
+}
+
+[numthreads(256, 1, 1)]
+[shader("compute")]
+void CsSpdDownsampleMin(uint3 workGroupId : SV_GroupID, uint localThreadIndex : SV_GroupIndex)
+{
+    SpdMinClient client;
+    SpdDownsample(client, workGroupId.xy + gSpdConstants.workGroupOffset, localThreadIndex,
+                  gSpdConstants.mips, gSpdConstants.numWorkGroups, workGroupId.z);
+}
+
+[numthreads(256, 1, 1)]
+[shader("compute")]
+void CsSpdDownsampleMax(uint3 workGroupId : SV_GroupID, uint localThreadIndex : SV_GroupIndex)
+{
+    SpdMaxClient client;
+    SpdDownsample(client, workGroupId.xy + gSpdConstants.workGroupOffset, localThreadIndex,
+                  gSpdConstants.mips, gSpdConstants.numWorkGroups, workGroupId.z);
+}

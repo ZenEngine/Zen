@@ -1,4 +1,4 @@
-﻿// SPDX-FileCopyrightText: Copyright (c) 2020 Epic Games, Inc.
+// SPDX-FileCopyrightText: Copyright (c) 2020 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
 // スカイ最終描画パス。フルスクリーン三角形で深度を読み、大気の輝度を出力する。
@@ -7,7 +7,7 @@
 // - フラグなし: フルレイマーチ(高品質・高コスト)
 // 出力は float4(輝度, 1 - 平均透過率)。シーンへの合成は premultiplied alpha
 // (SrcBlend = One, DestBlend = InvSrcAlpha)を想定する。
-import SkyAtmosphereCommon;
+import ZnShaders.SkyAtmosphere;
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gSkyRayMarchingConstantsCB)を充填し SetPassConstants で供給する。
 struct SkyRayMarchingPassConstants

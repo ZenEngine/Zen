@@ -38,7 +38,7 @@ namespace zen
 			view.SetDimensions(width, height);
 		}
 
-		// per-view 定数(viewProj + invViewProj + cameraWorldPos)を upload し view へ GpuVA を載せる。
+		// per-view 定数(viewProj + invViewProj + cameraWorldPos)を upload し view へ GpuVirtualAddress を載せる。
 		PerViewConstants perView{};
 		perView.viewProj = view.ViewProj();
 		perView.invViewProj = view.ViewProj().InverseFast();

@@ -5,7 +5,7 @@
 // オリジナルの vaGTAO.hlsl に相当するエンジン依存層:
 //  - 法線は G-Buffer(RG16F oct・ワールド空間)から読み、view 空間へ回して XeGTAO 規約(+Z 前方)に z 反転する。
 //  - ノイズは Hilbert 曲線 + R2 シーケンスを in-place 生成(LUT 不使用)。
-import XeGtao;
+import ZnShaders.PostProcess.XeGTAO;
 
 // パス定数(b2)。C++ は生成ミラー(Ssao.*.g.h の gSsaoConstantsCB)を充填し SetPassConstants で供給する。
 // 入出力インデックスの割り当てはパスごとに異なる:

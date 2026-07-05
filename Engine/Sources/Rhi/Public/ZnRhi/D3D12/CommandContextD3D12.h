@@ -58,12 +58,12 @@ namespace zen::rhi
 		}
 
 		/** view 単位の定数バッファをGPU VAで設定する(ルートCBV b1)。Open中は設定が維持される。 */
-		void SetViewConstants(GpuVA va);
+		void SetViewConstants(GpuVirtualAddress va);
 
 		/** パス単位の定数バッファをGPU VAで設定する(ルートCBV b2)。Open中は設定が維持される。 */
-		void SetPassConstants(GpuVA va);
+		void SetPassConstants(GpuVirtualAddress va);
 
-		void SetIndexBuffer(GpuVA va, uint64_t sizeInBytes, IndexFormat format)
+		void SetIndexBuffer(GpuVirtualAddress va, uint64_t sizeInBytes, IndexFormat format)
 		{
 			const D3D12_INDEX_BUFFER_VIEW view
 			{

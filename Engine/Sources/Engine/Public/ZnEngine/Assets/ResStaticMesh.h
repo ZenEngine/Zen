@@ -9,7 +9,8 @@
 
 namespace zen
 {
-	struct RenderMeshData; // ZnMeshCook/RenderMesh.h(cooked CPU payload)
+	class GpuUploadManager; // ZnRenderCore/GpuUploadManager.h
+	struct RenderMeshData;  // ZnMeshCook/RenderMesh.h(cooked CPU payload)
 
 	/**
 	* runtime のメッシュ資産(Resource 層)。identity(基底 Guid)+ ローカル bounds + per-asset の render resource
@@ -35,7 +36,7 @@ namespace zen
 		ResStaticMesh& operator=(const ResStaticMesh&) = delete;
 
 		/** in-memory の cooked データから生成する(cube fallback 等・device で即 GPU 化)。 */
-		[[nodiscard]] ZNENGINE_API static ResStaticMesh FromData(rhi::Device& device, const RenderMeshData& data, const Guid& sourceGuid);
+		[[nodiscard]] ZNENGINE_API static ResStaticMesh FromData(rhi::Device& device, GpuUploadManager& uploads, const RenderMeshData& data, const Guid& sourceGuid);
 
 		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
 

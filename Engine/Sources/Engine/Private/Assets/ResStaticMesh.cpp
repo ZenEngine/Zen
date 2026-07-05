@@ -11,13 +11,13 @@ namespace zen
 	ResStaticMesh::ResStaticMesh(ResStaticMesh&&) noexcept = default;
 	ResStaticMesh& ResStaticMesh::operator=(ResStaticMesh&&) noexcept = default;
 
-	ResStaticMesh ResStaticMesh::FromData(rhi::Device& device, const RenderMeshData& data, const Guid& sourceGuid)
+	ResStaticMesh ResStaticMesh::FromData(rhi::Device& device, GpuUploadManager& uploads, const RenderMeshData& data, const Guid& sourceGuid)
 	{
 		ResStaticMesh asset{};
 		asset.SetSourceGuid(sourceGuid);
 		asset._boundsMin = data.boundsMin;
 		asset._boundsMax = data.boundsMax;
-		asset._renderResource = StaticMeshRenderResource::Create(device, data, u8"StaticMesh");
+		asset._renderResource = StaticMeshRenderResource::Create(device, uploads, data, u8"StaticMesh");
 		return asset;
 	}
 
@@ -42,7 +42,7 @@ namespace zen
 		{
 			return;
 		}
-		_renderResource = StaticMeshRenderResource::Create(ctx.device, *_pendingMesh, u8"StaticMesh");
+		_renderResource = StaticMeshRenderResource::Create(ctx.device, ctx.uploads, *_pendingMesh, u8"StaticMesh");
 		_pendingMesh.reset(); // GPU 化後の CPU コピーは解放。
 	}
 

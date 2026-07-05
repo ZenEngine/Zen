@@ -40,9 +40,9 @@ namespace zen::rhi
 			SetPushConstants(&data, sizeof(T) / 4);
 		}
 
-		void SetViewConstants(GpuVA) {}
-		void SetPassConstants(GpuVA) {}
-		void SetIndexBuffer(GpuVA, uint64_t, IndexFormat) {}
+		void SetViewConstants(GpuVirtualAddress) {}
+		void SetPassConstants(GpuVirtualAddress) {}
+		void SetIndexBuffer(GpuVirtualAddress, uint64_t, IndexFormat) {}
 		void SetViewport(const Viewport&) {}
 		void SetScissorRect(const ScissorRect&) {}
 

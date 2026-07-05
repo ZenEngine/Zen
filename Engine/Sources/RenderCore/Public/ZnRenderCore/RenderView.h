@@ -62,10 +62,10 @@ namespace zen
 		/** 合成 world→clip 行列(GPU の PerView CBV / シェーダ viewProj に供給する値)。 */
 		[[nodiscard]] const Matrix44f& ViewProj() const noexcept { return _worldToClip; }
 
-		//--- per-view 定数(ViewSrg 相当)。RenderViewport が毎フレーム upload し GpuVA をここに置く。
+		//--- per-view 定数(ViewSrg 相当)。RenderViewport が毎フレーム upload し GpuVirtualAddress をここに置く。
 		//    feature は CollectDrawPackets でこれを読むだけ(GPU upload は feature でなく view 準備側)。
-		void SetViewConstants(rhi::GpuVA va) noexcept { _viewConstants = va; }
-		[[nodiscard]] rhi::GpuVA ViewConstants() const noexcept { return _viewConstants; }
+		void SetViewConstants(rhi::GpuVirtualAddress va) noexcept { _viewConstants = va; }
+		[[nodiscard]] rhi::GpuVirtualAddress ViewConstants() const noexcept { return _viewConstants; }
 
 		void SetViewport(const rhi::Viewport& viewport) noexcept;
 		void ClearViewport() noexcept;
@@ -95,7 +95,7 @@ namespace zen
 		Matrix44f _worldToView{ Matrix44f::Identity };
 		Matrix44f _viewToClip{ Matrix44f::Identity };
 		Matrix44f _worldToClip{ Matrix44f::Identity };
-		rhi::GpuVA _viewConstants{ 0 };
+		rhi::GpuVirtualAddress _viewConstants{ 0 };
 		TArray<DrawPacket> _drawPackets{};
 	};
 }

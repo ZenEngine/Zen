@@ -9,7 +9,8 @@
 
 namespace zen
 {
-	struct RenderMeshData; // ZnMeshCook/RenderMesh.h(cooked CPU payload)
+	class GpuUploadManager; // ZnRenderCore/GpuUploadManager.h
+	struct RenderMeshData;  // ZnMeshCook/RenderMesh.h(cooked CPU payload)
 
 	/** サブメッシュ(マテリアルスロット単位の描画範囲)。 */
 	struct SubMesh final
@@ -34,9 +35,12 @@ namespace zen
 		StaticMeshRenderResource(const StaticMeshRenderResource&) = delete;
 		StaticMeshRenderResource& operator=(const StaticMeshRenderResource&) = delete;
 
-		/** CPU データ(インターリーブ頂点 + インデックス)から GPU バッファを生成する(Upload メモリ)。 */
+		/**
+		* CPU データ(インターリーブ頂点 + インデックス)から GPU バッファを生成する(Default ヒープ常駐)。
+		* 実データは uploads のバッチ転送で描画前に GPU へコピーされる(呼び側での完了待ちは不要)。
+		*/
 		static StaticMeshRenderResource Create(
-			rhi::Device& device,
+			rhi::Device& device, GpuUploadManager& uploads,
 			Span<const std::byte> vertexData, uint32_t vertexStride,
 			Span<const std::byte> indexData, rhi::IndexFormat indexFormat,
 			Span<const SubMesh> subMeshes,
@@ -44,7 +48,7 @@ namespace zen
 
 		/** cooked payload(RenderMeshData)から生成する(StaticMeshVertex=32B, uint32 index)。 */
 		static StaticMeshRenderResource Create(
-			rhi::Device& device, const RenderMeshData& data, const char8_t* debugName = u8"StaticMesh");
+			rhi::Device& device, GpuUploadManager& uploads, const RenderMeshData& data, const char8_t* debugName = u8"StaticMesh");
 
 		void Destroy(rhi::Device& device);
 

@@ -4,7 +4,7 @@
 // 多重散乱 LUT 生成 CS(論文の Ψ_ms)。各テクセル = (太陽天頂角, 高度)。
 // 1 テクセルにつき 64 方向(8x8)を Z スレッドで積分し、groupshared で合算する。
 // Dispatch は (res, res, 1)。出力想定: 32x32 RGBA16F。
-import SkyAtmosphereCommon;
+import ZnShaders.SkyAtmosphere;
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gSkyMultiScatteringConstantsCB)を充填し SetPassConstants で供給する。
 struct SkyMultiScatteringLutPassConstants

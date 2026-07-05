@@ -18,6 +18,24 @@ namespace ZenEditor.Tests
             "ZenMaterial_" + Guid.NewGuid().ToString("N") + ".znasset");
 
         [Fact]
+        public void CaptureCompileResult_RaisesPropertyChanged_ForAutoDirty()
+        {
+            // AssetManager は asset.PropertyChanged を購読して自動 dirty にする(統一設計)。
+            // Graph/Compiled が通知プロパティでないと、ノード編集(=毎回新インスタンス再代入)が
+            // dirty にならない回帰を防ぐ。
+            var asset = new MaterialAsset();
+            int changed = 0;
+            asset.PropertyChanged += (_, _) => changed++;
+
+            asset.CaptureCompileResult(
+                new ZenEditor.Material.Model.MaterialGraph(),
+                new ZenEditor.Material.Compiler.SlangCompileResult(),
+                hasErrors: false);
+
+            Assert.True(changed >= 2); // Graph と Compiled の両方が発火
+        }
+
+        [Fact]
         public void GraphDocument_RoundTripsNodesConnectionsAndDefaults()
         {
             MaterialGraph graph = CreateParameterizedGraph();

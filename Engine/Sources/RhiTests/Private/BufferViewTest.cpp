@@ -11,7 +11,7 @@ namespace zen::test
 		struct SamplePush { uint32_t texIndex{ 0 }; uint32_t samplerSelect{ 0 }; };
 
 		[[nodiscard]] TestImage FullscreenColor(RhiTest& test, rhi::Device& device, rhi::PipelineHandle pso,
-			const SamplePush& push, rhi::GpuVA frameCbv)
+			const SamplePush& push, rhi::GpuVirtualAddress frameCbv)
 		{
 			const rhi::TextureHandle out{ test.CreateColorTarget(kOut, kBlack, "BufViewOut") };
 			test.SubmitAndWait(rhi::CommandQueueType::Graphics, [&](rhi::CommandContext& ctx)

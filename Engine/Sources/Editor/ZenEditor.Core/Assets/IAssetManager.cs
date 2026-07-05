@@ -37,6 +37,9 @@ namespace ZenEditor.Core.Assets
         /// </summary>
         Task SaveAsync(Asset assetToSave);
 
+        /// <summary>アセットが .znasset へ保存されたとき(id)。保存起点の同期(ホットリロード)用。</summary>
+        event Action<AssetId>? Saved;
+
         AssetHandle<T> Register<T>(AssetId id, T asset) where T : Asset;
 
         bool TryGet<T>(AssetHandle<T> handle, out T asset) where T : Asset;

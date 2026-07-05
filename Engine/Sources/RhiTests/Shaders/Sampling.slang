@@ -65,3 +65,23 @@ float4 PsByteAddress(FullVsOut i) : SV_Target0
 	ByteAddressBuffer buffer = handle;
 	return asfloat(buffer.Load4(0));
 }
+
+// TextureCubeビューの検証。uv.xで画面を6縦帯に割り、各帯で±X/±Y/±Z(D3D面順)方向をサンプルする。
+[shader("pixel")]
+float4 PsSampleCube(FullVsOut i) : SV_Target0
+{
+	DescriptorHandle<TextureCube<float4>> handle = (DescriptorHandle<TextureCube<float4>>)texIndex;
+	TextureCube<float4> texture = handle;
+	const uint face = min(uint(i.uv.x * 6.0), 5u);
+	float3 dir;
+	switch (face)
+	{
+	case 0: dir = float3(1, 0, 0); break;
+	case 1: dir = float3(-1, 0, 0); break;
+	case 2: dir = float3(0, 1, 0); break;
+	case 3: dir = float3(0, -1, 0); break;
+	case 4: dir = float3(0, 0, 1); break;
+	default: dir = float3(0, 0, -1); break;
+	}
+	return texture.Sample(gLinearClamp, dir);
+}

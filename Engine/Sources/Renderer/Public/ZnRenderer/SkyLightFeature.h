@@ -1,0 +1,96 @@
+#pragma once
+#include <ZnRenderer/RendererApi.h>
+#include <ZnRhi/RhiFwd.h>
+#include <ZnRhi/RhiTypes.h>
+#include <cstdint>
+
+namespace zen
+{
+	class RenderGraph;
+	class ShaderLibrary;
+
+	/**
+	* スカイライト(IBL 環境光)の feature。UE の SkyLightComponent(SpecifiedCubemap)相当の受け皿。
+	*
+	* 所有する永続リソース(いずれも一度焼けば SRV 状態で安定。graph はキャプチャ時のみ import):
+	*  - 環境 BRDF LUT(R16G16_Float)      : split-sum 第 2 項。初回フレームに一度だけ焼く(シーン非依存)
+	*  - 環境キューブマップ(RGBA16F ×6)   : equirect(.hdr/.exr)ソースから CaptureFromEquirect で焼く
+	*  - 放射照度 SH9 バッファ(float4×9)  : ディフューズ項。cosine 畳み込み+1/π 込みの係数
+	*  - プリフィルタ済みキューブ(ミップ=roughness): スペキュラ項
+	*
+	* 消費側(ライティング)は SRV アクセサ + EnvBrdfLutSrv で split-sum を評価する:
+	*   diffuse  = Σ sh[i]·Y_i(N) × albedo
+	*   specular = prefiltered.SampleLevel(R, roughness×(mips-1)) × (F0×lut.x + lut.y)
+	* device を ctor 注入し dtor でリソース破棄(**device 破棄より前に破棄すること**)。
+	*/
+	class ZNRENDERER_API SkyLightFeature final
+	{
+	public:
+		// UE と同じ既定(128x32)。バンディングが見えるようなら 256x256 へ。
+		static constexpr uint32_t kEnvBrdfLutWidth{ 128 };
+		static constexpr uint32_t kEnvBrdfLutHeight{ 32 };
+
+		// 環境キューブマップの面サイズと、プリフィルタのミップ段数(128 → 4)。
+		static constexpr uint32_t kEnvCubemapSize{ 128 };
+		static constexpr uint32_t kPrefilteredMipCount{ 6 };
+
+		SkyLightFeature(rhi::Device& device, ShaderLibrary& shaders);
+		~SkyLightFeature();
+
+		SkyLightFeature(const SkyLightFeature&) = delete;
+		SkyLightFeature& operator=(const SkyLightFeature&) = delete;
+
+		/**
+		* 必要なパス群を graph へ積む。環境 BRDF LUT は未焼き込みのときだけ compute パスを 1 回積み、
+		* 以後のフレームは何もしない(毎フレーム呼んでよい)。
+		*/
+		void AddPasses(RenderGraph& graph);
+
+		/**
+		* equirectangular(パノラマ HDR)テクスチャから IBL 一式を焼く:
+		* equirect → 環境キューブ → { 放射照度 SH9, GGX プリフィルタ済みキューブ(全ミップ) }。
+		* ソース変更時に呼ぶ(毎フレームではない)。equirectSrv は SRV 状態で安定な永続テクスチャであること。
+		*/
+		void CaptureFromEquirect(RenderGraph& graph, uint32_t equirectSrv);
+
+		/**
+		* 消費(ライティングでのサンプル)が安全か。キャプチャの**翌フレーム**から true になる:
+		* import した永続リソースの SRV への終端遷移はグラフ末尾で行われるため、キャプチャと同じ
+		* フレームのライティングが読むと UAV 状態のまま読む競合になる(1 フレーム遅延で回避)。
+		*/
+		[[nodiscard]] bool IsReadyForSampling() const noexcept { return _readyForSampling; }
+
+		/** キャプチャ済みか(未キャプチャの間、消費側はスカイライト項をスキップする)。 */
+		[[nodiscard]] bool IsCaptured() const noexcept { return _captured; }
+
+		/** 環境 BRDF LUT の bindless SRV(x = F0 スケール, y = バイアス。UV = (NoV, roughness))。 */
+		[[nodiscard]] uint32_t EnvBrdfLutSrv() const;
+
+		/** 放射照度 SH9(float4×9、cosine 畳み込み+1/π 込み)raw バッファの bindless SRV。 */
+		[[nodiscard]] uint32_t IrradianceShSrv() const;
+
+		/** GGX プリフィルタ済みキューブマップ(TextureCube)の bindless SRV。 */
+		[[nodiscard]] uint32_t PrefilteredCubemapSrv() const;
+
+	private:
+		rhi::Device& _device;
+
+		rhi::PipelineHandle _envBrdfPipeline{};
+		rhi::PipelineHandle _equirectToCubePipeline{};
+		rhi::PipelineHandle _irradianceShPipeline{};
+		rhi::PipelineHandle _prefilterPipeline{};
+
+		rhi::TextureHandle _envBrdfLut{};         // 永続(初回フレームに一度だけ焼く)
+		rhi::TextureHandle _sourceCubemap{};      // 永続(キャプチャ時に焼き直す)
+		rhi::TextureHandle _prefilteredCubemap{}; // 永続(同上)
+		rhi::BufferHandle _irradianceSh{};        // 永続(同上)
+
+		// TextureCube ビュー(消費側が TextureCube<float4> で読むための専用 descriptor。既定 SRV は 2DArray)。
+		rhi::DescriptorIndex _sourceCubemapSrv{ rhi::InvalidBindlessIndex };
+		rhi::DescriptorIndex _prefilteredCubemapSrv{ rhi::InvalidBindlessIndex };
+
+		bool _envBrdfBaked{ false };
+		bool _captured{ false };
+		bool _readyForSampling{ false };
+	};
+}

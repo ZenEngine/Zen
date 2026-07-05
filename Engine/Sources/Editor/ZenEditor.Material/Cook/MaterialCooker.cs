@@ -1,40 +1,66 @@
+using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Serialization;
+using ZenEditor.Material.Compiler;
 using ZenEditor.Material.Model;
-using ZenEditor.Material.Model.Nodes;
 
 namespace ZenEditor.Material.Cook
 {
     /// <summary>
-    /// マテリアル(.material)を、ランタイムの固定 <c>GpuMaterial</c> に落ちる中間形式へ cook する(MVP)。
-    /// 生成 Slang は使わず、グラフの Material Output 直結ノードを固定PBRへ還元する:
-    /// BaseColor(定数/Vector/テクスチャ)・Roughness/Metallic(定数)。対応外は既定+警告。
+    /// マテリアル(.material)をランタイム消費形式へ cook する。
     ///
-    /// 出力 payload = <see cref="CookedMaterial"/> を <b>tagged binary(ZTBS)</b>で直列化したもの。
-    /// C++ 側は <c>ParseTaggedBinary</c> で同じ形式を読む(生バイト固定形式でなく C#/C++ 共通の直列化)。
+    /// グラフを <see cref="SlangMaterialCompiler"/> で lower → 生成 Slang を MeshMaterial テンプレートへ
+    /// 差し込んだ PS を <c>Zen-ShaderCompiler</c> で DXIL 化し、パラメータブロック(既定値焼き込み)と
+    /// 共に znasset の bulk へ格納する。Payload(ZTBS)は <see cref="CookedMaterial"/> のメタデータのみ。
+    ///
+    /// パラメータ値はソースに焼かれない(<see cref="SlangMaterialCompiler"/> がリフト済み)ため、
+    /// **値の編集は SourceHash を変えず、グラフ構造の編集だけが再コンパイル/新 PSO になる**。
+    /// パラメータブロックのレイアウトは生成 GeneratedMaterialParams と同じ自然パッキング
+    /// (float=4B / float2=8B / float3=12B / float4=16B / テクスチャ=uint 4B、宣言順)。
     /// </summary>
     public sealed class MaterialCooker : AssetCooker<MaterialAsset>
     {
+        // MeshMaterial.slang(テンプレート)へ差し込む PS エントリ。C++ MaterialShaderCache が PSO 化する。
+        private const string PixelEntryPoint = "PsMaterial";
+
         public MaterialCooker(IAssetTypeRegistry types) : base(types) { }
 
         public override AssetCookResult Cook(MaterialAsset asset, AssetCookContext context)
         {
-            var warnings = new List<string>();
-            Reduced r = Reduce(asset.ToGraph(), warnings);
+            // 1) グラフ → 生成 Slang(パラメータ/テクスチャのレイアウト込み)。
+            SlangCompileResult compiled = new SlangMaterialCompiler().Compile(asset.ToGraph());
+            if (compiled.HasErrors)
+            {
+                return AssetCookResult.Fail(compiled.Diagnostics
+                    .Where(d => d.Severity == DiagnosticSeverity.Error)
+                    .Select(d => $"Material graph: {d.Message}")
+                    .ToArray());
+            }
 
+            // 2) パラメータブロック構築(既定値焼き込み)+ テクスチャ参照表。
+            byte[] paramBlock = BuildParamBlock(compiled, out List<CookedMaterialTexture> textures);
+
+            // 3) テンプレートへ差し込んだ PS を DXIL へコンパイル。
+            string pixelSource = ComposePixelShaderSource(compiled);
+            byte[]? dxil = new MaterialPixelShaderCompiler().Compile(pixelSource, PixelEntryPoint, out string log);
+            if (dxil == null)
+            {
+                return AssetCookResult.Fail($"Material PS のコンパイルに失敗: {log}");
+            }
+
+            // 4) メタデータ(ZTBS)+ bulk(パラメータブロック / DXIL)を znasset へ。
             var cooked = new CookedMaterial
             {
-                BaseColorR = r.R,
-                BaseColorG = r.G,
-                BaseColorB = r.B,
-                BaseColorA = r.A,
-                Roughness = r.Roughness,
-                Metallic = r.Metallic,
-                AlbedoTexLow = r.AlbedoTex.Low,
-                AlbedoTexHigh = r.AlbedoTex.High,
+                SourceHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(compiled.Source))),
+                ParamBlockChunk = 0,
+                PixelShaderChunk = 1,
+                Textures = textures,
             };
-            // cooked は全フィールドを書く(既定差分を切る)ので、ランタイムは常に名前で引ける。
             byte[] payload = new TaggedBinarySerializer().SerializeRuntime(
                 cooked, new TaggedBinarySerializerOptions { OmitDefaultValues = false });
 
@@ -46,71 +72,87 @@ namespace ZenEditor.Material.Cook
             {
                 AssetId = src.AssetId,
                 AssetTypeId = src.AssetTypeId,
-                SchemaVersion = 1,
+                SchemaVersion = 2,
             };
-            AssetFile.Save(context.OutputPath, header, payload);
-            // cooked が参照するアセット(albedo テクスチャ)を宣言する。cook-on-resolve(SceneSync)が
-            // これを辿って依存の RegisterAssetPath も送る(ランタイムの Guid→SRV 解決に必要)。
-            System.Collections.Generic.IReadOnlyList<AssetId> dependencies = r.AlbedoTex.IsValid
-                ? new[] { r.AlbedoTex }
-                : System.Array.Empty<AssetId>();
+
+            string? directory = Path.GetDirectoryName(context.OutputPath);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+            File.WriteAllBytes(context.OutputPath, AssetFile.ToBytes(header, payload, new[] { paramBlock, dxil }));
+
+            // 5) cooked が参照するテクスチャを依存として宣言する。cook-on-resolve(SceneSync)がこれを辿って
+            //    依存の RegisterAssetPath も送る(ランタイムの Guid→SRV 解決に必要)。
+            IReadOnlyList<AssetId> dependencies = compiled.Textures
+                .Select(t => t.Texture)
+                .Where(id => id.IsValid)
+                .Distinct()
+                .ToArray();
+            IReadOnlyList<string> warnings = compiled.Diagnostics
+                .Where(d => d.Severity == DiagnosticSeverity.Warning)
+                .Select(d => d.Message)
+                .ToArray();
             return AssetCookResult.Ok(dependencies, warnings.ToArray());
         }
 
-        private readonly record struct Reduced(
-            float R, float G, float B, float A, float Roughness, float Metallic, AssetId AlbedoTex);
-
-        private static Reduced Reduce(MaterialGraph graph, List<string> warnings)
+        /// <summary>
+        /// 生成 GeneratedMaterialParams と同レイアウトのブロックを構築する(宣言順=パラメータ→テクスチャ)。
+        /// テクスチャ欄は invalid(0xFFFFFFFF)で焼き、ランタイム(ResMaterial::PostLoad)が SRV へ解決して書き込む。
+        /// </summary>
+        private static byte[] BuildParamBlock(SlangCompileResult compiled, out List<CookedMaterialTexture> textures)
         {
-            MaterialOutputNode o = graph.Output;
-            (float r, float g, float b, float a) = ReduceColor(graph, o.BaseColor, warnings);
-            float rough = ReduceScalar(graph, o.Roughness, "Roughness", warnings);
-            float metal = ReduceScalar(graph, o.Metallic, "Metallic", warnings);
-            AssetId albedo = ReduceAlbedoTexture(graph, o.BaseColor);
-            return new Reduced(r, g, b, a, rough, metal, albedo);
+            textures = new List<CookedMaterialTexture>();
+
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            foreach (MaterialParameter parameter in compiled.Parameters)
+            {
+                // 現状パラメータノードはスカラのみ(値は先頭成分。ベクタ型パラメータ導入時に成分値へ拡張する)。
+                int components = parameter.Type switch
+                {
+                    MaterialValueType.Float1 => 1,
+                    MaterialValueType.Float2 => 2,
+                    MaterialValueType.Float3 => 3,
+                    MaterialValueType.Float4 => 4,
+                    _ => 1,
+                };
+                writer.Write(parameter.Value);
+                for (int i = 1; i < components; i++)
+                {
+                    writer.Write(0.0f);
+                }
+            }
+            foreach (MaterialTextureBinding binding in compiled.Textures)
+            {
+                textures.Add(new CookedMaterialTexture
+                {
+                    Offset = (uint)stream.Position,
+                    GuidLow = binding.Texture.Low,
+                    GuidHigh = binding.Texture.High,
+                });
+                writer.Write(0xFFFFFFFFu); // invalid = 未解決(定数のみで描く)
+            }
+            if (stream.Length == 0)
+            {
+                writer.Write(0u); // 生成側の `uint _unused` と対応(空 struct を避ける)
+            }
+            return stream.ToArray();
         }
 
-        // BaseColor 入力を固定 RGBA へ。定数/Vector はそのまま、テクスチャは白(色はテクスチャ由来)。
-        private static (float, float, float, float) ReduceColor(MaterialGraph g, NodePin pin, List<string> w)
+        /// <summary>生成マテリアルを MeshMaterial テンプレートへ差し込んだ PS ソースを組み立てる。</summary>
+        private static string ComposePixelShaderSource(SlangCompileResult compiled)
         {
-            MaterialConnection? c = g.ConnectionTo(pin);
-            if (c == null)
-            {
-                float d = pin.DefaultValue;
-                return (d, d, d, 1f);
-            }
-            switch (c.From.Owner)
-            {
-                case Vector3Node v: return (v.X, v.Y, v.Z, 1f);
-                case Vector4Node v: return (v.X, v.Y, v.Z, v.W);
-                case ConstantNode k: return (k.Value, k.Value, k.Value, 1f);
-                case TextureSampleNode: return (1f, 1f, 1f, 1f);
-                default:
-                    w.Add($"BaseColor: 固定cook非対応ノード '{c.From.Owner.Title}' → 白で代用。");
-                    return (1f, 1f, 1f, 1f);
-            }
-        }
-
-        private static float ReduceScalar(MaterialGraph g, NodePin pin, string name, List<string> w)
-        {
-            MaterialConnection? c = g.ConnectionTo(pin);
-            if (c == null)
-            {
-                return pin.DefaultValue;
-            }
-            if (c.From.Owner is ConstantNode k)
-            {
-                return k.Value;
-            }
-            w.Add($"{name}: 固定cook非対応ノード '{c.From.Owner.Title}' → 既定 {pin.DefaultValue} で代用。");
-            return pin.DefaultValue;
-        }
-
-        // BaseColor がテクスチャサンプル直結なら、その参照テクスチャ Guid を albedo に。
-        private static AssetId ReduceAlbedoTexture(MaterialGraph g, NodePin baseColor)
-        {
-            MaterialConnection? c = g.ConnectionTo(baseColor);
-            return c?.From.Owner is TextureSampleNode t ? t.Texture.Value : AssetId.Empty;
+            var sb = new StringBuilder();
+            sb.AppendLine("import MeshMaterial;");
+            sb.Append(compiled.Source); // import ZenMaterial; + GeneratedMaterialParams + GeneratedMaterial
+            sb.AppendLine();
+            sb.AppendLine("[shader(\"pixel\")]");
+            sb.AppendLine($"GBufferOut {PixelEntryPoint}(MeshVsOut input)");
+            sb.AppendLine("{");
+            sb.AppendLine($"    return MeshMaterialPixelStage<{compiled.MaterialTypeName}>(input);");
+            sb.AppendLine("}");
+            return sb.ToString();
         }
     }
 }

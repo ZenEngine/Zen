@@ -9,6 +9,7 @@ namespace zen
 		: _device{ std::move(device) }
 		, _shaders{}
 		, _materials{ *_device }
+		, _materialShaders{ *_device, _shaders }
 		, _pipeline{ *_device, _shaders }
 	{
 	}
@@ -21,10 +22,10 @@ namespace zen
 		// 使わない(以前パレット先頭の赤が「既定で赤い」の原因になっていた)。
 		GpuMaterial record{};
 		record.albedoTextureIndex = albedoSrvIndex;
-		const uint32_t materialId{ _materials.Register(record) };
+		const uint32_t paramOffset{ _materials.Register(record) };
 		// 既定(fallback)マテリアルとして宣言する。上書きマテリアルを持たない slot は結線層
 		// (RenderSceneBinder)がこれで描く(使用時に MaterialSystem から読む)。
-		_materials.SetFallbackMaterialId(materialId);
+		_materials.SetFallbackParamOffset(paramOffset);
 		_materials.Upload();
 		return record;
 	}

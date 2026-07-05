@@ -17,6 +17,7 @@ namespace zen
 	class World;
 	class ResourceManager;
 	class MaterialSystem;
+	class MaterialShaderCache;
 	class ResMaterial;
 	struct Matrix44f;
 	struct Vector3f;
@@ -67,6 +68,12 @@ namespace zen
 		*/
 		void RetryUnresolvedMeshes();
 
+		/**
+		* マテリアル(Guid)の結線キャッシュを破棄し、全メッシュを再同期する(ホットリロード用)。
+		* 次の解決で ResMaterial の新しいパラメータ/シェーダから PSO とオフセットを引き直す。
+		*/
+		void InvalidateMaterial(const Guid& guid);
+
 	private:
 		/** 1 component ぶんの描画側 handle(kind で使い分け)。 */
 		struct ComponentBinding final
@@ -102,7 +109,7 @@ namespace zen
 		* ResMaterial を共有マテリアルバッファへ登録して materialId を得る(Guid でキャッシュ=同じマテリアルは
 		* 1 レコード)。ResMaterial 自身は ResourceManager 所有の const 参照なので、対応表は binding が持つ。
 		*/
-		[[nodiscard]] uint32_t ResolveMaterialId(const Guid& guid, const ResMaterial& material);
+		[[nodiscard]] MeshMaterialBinding ResolveMaterialBinding(const Guid& guid, const ResMaterial& material);
 
 		World& _world;                              // 非所有(EngineLoop が所有)
 		MeshFeature& _meshFeature;                  // 実体は scene が所有(ctor で引き当て)
@@ -110,10 +117,11 @@ namespace zen
 		DirectionalLightFeature& _directionalLights; // 同上
 		SkyAtmosphereFeature& _skyAtmosphere;       // 同上(単一レコード)
 		ResourceManager& _resources;
-		MaterialSystem& _materials;                 // 共有 GpuMaterial バッファ(RenderSystem 所有・scene 経由で解決)
+		MaterialSystem& _materials;                 // 共有マテリアルパラメータバッファ(RenderSystem 所有・scene 経由で解決)
+		MaterialShaderCache& _materialShaders;      // マテリアルシェーダ PSO キャッシュ(RenderSystem 所有・scene 経由で解決)
 
 		std::unordered_map<uint64_t, ComponentBinding> _components{};    // runtime ComponentID → binding
 		std::unordered_map<uint64_t, std::vector<uint64_t>> _entities{}; // EntityId raw → ComponentID 群(diff/解放用)
-		std::unordered_map<Guid, uint32_t, GuidHash> _materialIds{};     // マテリアル Guid → 共有バッファ materialId
+		std::unordered_map<Guid, MeshMaterialBinding, GuidHash> _materialBindings{}; // マテリアル Guid → {PSO, パラメータオフセット}
 	};
 }

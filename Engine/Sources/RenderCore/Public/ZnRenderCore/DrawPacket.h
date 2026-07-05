@@ -20,8 +20,8 @@ namespace zen
 	struct DrawPacketState final
 	{
 		rhi::PipelineHandle pipeline{};
-		rhi::GpuVA viewConstants{ 0 };
-		rhi::GpuVA indexBuffer{ 0 };
+		rhi::GpuVirtualAddress viewConstants{ 0 };
+		rhi::GpuVirtualAddress indexBuffer{ 0 };
 		uint64_t indexBufferSizeInBytes{ 0 };
 		rhi::IndexFormat indexFormat{ rhi::IndexFormat::Uint32 };
 	};
@@ -88,7 +88,7 @@ namespace zen
 		[[nodiscard]] static DrawPacket CreateDrawIndexed(
 			StringId name,
 			rhi::PipelineHandle pipeline,
-			rhi::GpuVA indexBuffer,
+			rhi::GpuVirtualAddress indexBuffer,
 			uint64_t indexBufferSizeInBytes,
 			rhi::IndexFormat indexFormat,
 			uint32_t indexCount,

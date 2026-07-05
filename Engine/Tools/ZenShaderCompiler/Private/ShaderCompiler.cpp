@@ -78,6 +78,7 @@ namespace zen::shader_compiler
 			const std::string& profile,
 			const BytecodeFormat format,
 			const std::vector<std::string>& defines,
+			const std::vector<std::string>& extraSearchPaths,
 			Slang::ComPtr<slang::ISession>& session)
 		{
 			if (globalSession == nullptr)
@@ -90,6 +91,15 @@ namespace zen::shader_compiler
 			if (!inputDir.empty())
 			{
 				searchPaths.push_back(inputDir.c_str());
+			}
+			// ソースルート等の追加検索パス(--search-path)。サブフォルダのエントリが
+			// `import A.B.C`(= A/B/C.slang)をルート起点で解決できるようにする。
+			for (const std::string& extraPath : extraSearchPaths)
+			{
+				if (!extraPath.empty())
+				{
+					searchPaths.push_back(extraPath.c_str());
+				}
 			}
 
 			std::vector<std::string> macroNames{};
@@ -274,13 +284,14 @@ namespace zen::shader_compiler
 		const std::string& profile,
 		const BytecodeFormat format,
 		const std::vector<std::string>& defines,
+		const std::vector<std::string>& searchPaths,
 		ShaderProgram& outProgram)
 	{
 		if (!CreateGlobalSession(outProgram.globalSession))
 		{
 			return false;
 		}
-		if (!CreateSession(outProgram.globalSession, inputPath, profile, format, defines, outProgram.session))
+		if (!CreateSession(outProgram.globalSession, inputPath, profile, format, defines, searchPaths, outProgram.session))
 		{
 			return false;
 		}

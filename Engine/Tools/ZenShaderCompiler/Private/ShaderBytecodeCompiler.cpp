@@ -39,7 +39,7 @@ namespace zen::shader_compiler
 		}
 
 		ShaderProgram program{};
-		if (!BuildShaderProgram(opts.inputPath, opts.entryPoint, opts.profile, opts.format, opts.defines, program))
+		if (!BuildShaderProgram(opts.inputPath, opts.entryPoint, opts.profile, opts.format, opts.defines, opts.searchPaths, program))
 		{
 			return false;
 		}

@@ -7,6 +7,7 @@
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
 #include <ZnRenderer/SkyAtmosphereFeature.h>
+#include <ZnRenderer/SkyLightFeature.h>
 #include <ZnRenderer/GpuSkyAtmosphere.h>
 #include <ZnRenderCore/IRenderFeature.h>
 #include <ZnRenderCore/PassConstants.h>
@@ -24,11 +25,11 @@
 #include <ZnCore/Math/Vector4.h>
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは各 .g.h の static_assert が保証)。
 #include <DeferredLighting.PsDeferredLighting.g.h>
-#include <SkyTransmittanceLut.CsSkyTransmittanceLut.g.h>
-#include <SkyMultiScatteringLut.CsSkyMultiScatteringLut.g.h>
-#include <SkyViewLut.CsSkyViewLut.g.h>
-#include <SkyAerialPerspectiveLut.CsSkyAerialPerspectiveLut.g.h>
-#include <SkyRayMarching.PsSkyRayMarching.g.h>
+#include <ZnShaders.SkyAtmosphere.SkyTransmittanceLut.CsSkyTransmittanceLut.g.h>
+#include <ZnShaders.SkyAtmosphere.SkyMultiScatteringLut.CsSkyMultiScatteringLut.g.h>
+#include <ZnShaders.SkyAtmosphere.SkyViewLut.CsSkyViewLut.g.h>
+#include <ZnShaders.SkyAtmosphere.SkyAerialPerspectiveLut.CsSkyAerialPerspectiveLut.g.h>
+#include <ZnShaders.SkyAtmosphere.SkyRayMarching.PsSkyRayMarching.g.h>
 #include <cstdint>
 #include <cstring>
 
@@ -159,6 +160,12 @@ namespace zen
 				}
 			}) };
 
+		// ---- スカイライト: 環境 BRDF LUT を永続テクスチャへ初回のみ焼く(以後のフレームは no-op)。 ----
+		if (scene != nullptr)
+		{
+			scene->GetSkyLightFeature().AddPasses(graph);
+		}
+
 		// ---- SSAO(XeGTAO): 深度+法線から AO term(R8_Uint、255 = 遮蔽なし)を計算する。 ----
 		const RGTextureHandle ssaoTerm{ _ssaoPass->AddPasses(graph, view, gbuffer.depth, gbuffer.normal) };
 
@@ -167,7 +174,13 @@ namespace zen
 		const PointLightFeature* pointLights{ scene != nullptr ? &scene->GetPointLightFeature() : nullptr };
 		const DirectionalLightFeature* directionalLights{ scene != nullptr ? &scene->GetDirectionalLightFeature() : nullptr };
 		const rhi::PipelineHandle lightingPipeline{ _pipeline };
-		const rhi::GpuVA viewConstantsVa{ view.ViewConstants() };
+		const rhi::GpuVirtualAddress viewConstantsVa{ view.ViewConstants() };
+		// スカイライト(IBL)。キャプチャ翌フレームから有効(未キャプチャ/準備前は invalid = シェーダ側で定数環境光へ)。
+		const SkyLightFeature* skyLight{ scene != nullptr ? &scene->GetSkyLightFeature() : nullptr };
+		const bool skyLightReady{ skyLight != nullptr && skyLight->IsReadyForSampling() };
+		const uint32_t skyIrradianceShSrv{ skyLightReady ? skyLight->IrradianceShSrv() : rhi::InvalidBindlessIndex };
+		const uint32_t prefilteredEnvSrv{ skyLightReady ? skyLight->PrefilteredCubemapSrv() : rhi::InvalidBindlessIndex };
+		const uint32_t envBrdfLutSrv{ skyLightReady ? skyLight->EnvBrdfLutSrv() : rhi::InvalidBindlessIndex };
 		struct LightingPassData
 		{
 			RGTextureHandle baseColor{};
@@ -188,7 +201,8 @@ namespace zen
 				passData.ssao = builder.Read(ssaoTerm, rhi::PipelineAccess::SrvPixel);
 				passData.output = builder.UseColorTarget(viewportColor, rhi::RenderTargetAction::Clear_Store);
 			},
-			[device = &_device, lightingPipeline, pointLights, directionalLights, viewConstantsVa](
+			[device = &_device, lightingPipeline, pointLights, directionalLights, viewConstantsVa,
+				skyIrradianceShSrv, prefilteredEnvSrv, envBrdfLutSrv](
 				const RenderGraphRegistry& registry, const LightingPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。DeferredLighting.slang の LightingPassConstants の生成ミラー。
@@ -202,6 +216,10 @@ namespace zen
 				constants.directionalLightCount = directionalLights != nullptr ? directionalLights->LightCount() : 0u;
 				constants.pointLightBufferIndex = pointLights != nullptr ? pointLights->BufferSrv() : rhi::InvalidBindlessIndex;
 				constants.pointLightCount = pointLights != nullptr ? pointLights->LightCount() : 0u;
+				constants.skyIrradianceShIndex = skyIrradianceShSrv;
+				constants.prefilteredEnvIndex = prefilteredEnvSrv;
+				constants.envBrdfLutIndex = envBrdfLutSrv;
+				constants.prefilteredMipCount = SkyLightFeature::kPrefilteredMipCount;
 				commandContext.SetPipeline(lightingPipeline);
 				commandContext.SetViewConstants(viewConstantsVa); // b1: PerView(invViewProj/cameraWorldPos)
 				UploadPassConstants(*device, commandContext, constants);

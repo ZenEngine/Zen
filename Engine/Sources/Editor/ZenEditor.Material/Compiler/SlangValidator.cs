@@ -147,7 +147,7 @@ namespace ZenEditor.Material.Compiler
         }
 
         // AppContext.BaseDirectory から上に向かって Zen-ShaderCompiler.exe を探す。
-        private static string? FindShaderCompiler()
+        internal static string? FindShaderCompiler()
         {
             foreach (string start in StartDirectories())
             {
@@ -174,7 +174,7 @@ namespace ZenEditor.Material.Compiler
             return null;
         }
 
-        private static string? FindShaderSourceDirectory()
+        internal static string? FindShaderSourceDirectory()
         {
             foreach (string start in StartDirectories())
             {

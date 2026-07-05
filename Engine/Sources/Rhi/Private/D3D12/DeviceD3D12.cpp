@@ -760,6 +760,148 @@ namespace zen::rhi
 		return MemoryRequirements{ .sizeInBytes = info.SizeInBytes, .alignment = info.Alignment };
 	}
 
+	namespace
+	{
+		// TextureViewDesc の Default 群をリソースの TextureDesc から実値へ解決する(ビューキャッシュのキーは正規形)。
+		// 併せて範囲/次元の整合を検証する。
+		[[nodiscard]] TextureViewDesc CanonicalizeTextureViewDesc(const TextureDesc& textureDesc, const TextureViewDesc& viewDesc)
+		{
+			TextureViewDesc canonical{ viewDesc };
+
+			if (canonical.dimension == TextureViewDimension::Default)
+			{
+				switch (textureDesc.dimension)
+				{
+				case TextureDimension::Texture1D:
+					canonical.dimension = TextureViewDimension::Texture1D;
+					break;
+				case TextureDimension::Texture3D:
+					canonical.dimension = TextureViewDimension::Texture3D;
+					break;
+				case TextureDimension::Texture2D:
+				default:
+					canonical.dimension = textureDesc.depthOrArraySize > 1
+						? TextureViewDimension::Texture2DArray : TextureViewDimension::Texture2D;
+					break;
+				}
+			}
+			if (canonical.colorSpace == TextureViewColorSpace::Default)
+			{
+				canonical.colorSpace = textureDesc.srgb ? TextureViewColorSpace::Srgb : TextureViewColorSpace::Linear;
+			}
+			// 下限検証は「0 = 残り全部」を解決する減算より**前**に行う
+			// (baseMip >= numMipLevels のまま減算すると underflow した値が正規形として流れてしまう)。
+			ZEN_EXPECTS(canonical.baseMip < textureDesc.numMipLevels);
+			ZEN_EXPECTS(canonical.firstSlice < textureDesc.depthOrArraySize);
+
+			if (canonical.mipCount == 0)
+			{
+				canonical.mipCount = static_cast<uint8_t>(textureDesc.numMipLevels - canonical.baseMip);
+			}
+			if (canonical.sliceCount == 0)
+			{
+				canonical.sliceCount = static_cast<uint16_t>(textureDesc.depthOrArraySize - canonical.firstSlice);
+			}
+
+			// 上限検証。
+			ZEN_EXPECTS(canonical.baseMip + canonical.mipCount <= textureDesc.numMipLevels);
+			ZEN_EXPECTS(canonical.firstSlice + canonical.sliceCount <= textureDesc.depthOrArraySize);
+
+			// 次元の整合検証。TextureCube は D3D12 の TEXTURECUBE が FirstArraySlice を持てないため厳しめに
+			// (6 スライスちょうど・先頭から。TextureCubeArray は用途が出た時に追加する)。
+			switch (canonical.dimension)
+			{
+			case TextureViewDimension::Texture1D:
+				ZEN_EXPECTS(textureDesc.dimension == TextureDimension::Texture1D);
+				break;
+			case TextureViewDimension::Texture3D:
+				ZEN_EXPECTS(textureDesc.dimension == TextureDimension::Texture3D);
+				break;
+			case TextureViewDimension::TextureCube:
+				ZEN_EXPECTS(textureDesc.dimension == TextureDimension::Texture2D);
+				ZEN_EXPECTS(textureDesc.depthOrArraySize == 6);
+				ZEN_EXPECTS(canonical.firstSlice == 0 && canonical.sliceCount == 6);
+				break;
+			case TextureViewDimension::Texture2D:
+				// TEXTURE2D SRV は FirstArraySlice を持てず先頭スライス固定になるため、
+				// 配列リソースには許可しない(スライス選択は Texture2DArray ビューで表現する)。
+				ZEN_EXPECTS(textureDesc.dimension == TextureDimension::Texture2D);
+				ZEN_EXPECTS(textureDesc.depthOrArraySize == 1);
+				break;
+			case TextureViewDimension::Texture2DArray:
+			default:
+				ZEN_EXPECTS(textureDesc.dimension == TextureDimension::Texture2D);
+				break;
+			}
+			return canonical;
+		}
+	}
+
+	DescriptorIndex DeviceD3D12::GetSrvIndex(TextureHandle handle, const TextureViewDesc& viewDesc)
+	{
+		TextureSlotD3D12& slot{ _textures.Get(handle) };
+		ZEN_EXPECTS(EnumContainsFlags(slot.desc.usage, TextureUsage::ShaderResource));
+
+		// 既定ビューの正規形と一致する要求は必ず既定の index を返す(同一ビューのディスクリプタ重複と、
+		// TextureViewDesc{} が引数なし版と別 index になる事故の防止。キャッシュには既定を入れない)。
+		const TextureViewDesc canonical{ CanonicalizeTextureViewDesc(slot.desc, viewDesc) };
+		if (canonical == CanonicalizeTextureViewDesc(slot.desc, TextureViewDesc{}))
+		{
+			return slot.srvIndex;
+		}
+
+		for (const auto& [key, index] : slot.srvViews)
+		{
+			if (key == canonical)
+			{
+				return index;
+			}
+		}
+
+		D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc
+		{
+			.Format = d3d12::ToSrvFormat(slot.desc.format, canonical.colorSpace == TextureViewColorSpace::Srgb),
+			.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING
+		};
+		switch (canonical.dimension)
+		{
+		case TextureViewDimension::Texture1D:
+			srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE1D;
+			srvDesc.Texture1D = { .MostDetailedMip = canonical.baseMip, .MipLevels = canonical.mipCount, .ResourceMinLODClamp = 0.0f };
+			break;
+		case TextureViewDimension::Texture3D:
+			srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+			srvDesc.Texture3D = { .MostDetailedMip = canonical.baseMip, .MipLevels = canonical.mipCount, .ResourceMinLODClamp = 0.0f };
+			break;
+		case TextureViewDimension::TextureCube:
+			srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+			srvDesc.TextureCube = { .MostDetailedMip = canonical.baseMip, .MipLevels = canonical.mipCount, .ResourceMinLODClamp = 0.0f };
+			break;
+		case TextureViewDimension::Texture2DArray:
+			srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+			srvDesc.Texture2DArray =
+			{
+				.MostDetailedMip = canonical.baseMip,
+				.MipLevels = canonical.mipCount,
+				.FirstArraySlice = canonical.firstSlice,
+				.ArraySize = canonical.sliceCount,
+				.PlaneSlice = 0,
+				.ResourceMinLODClamp = 0.0f
+			};
+			break;
+		case TextureViewDimension::Texture2D:
+		default:
+			srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+			srvDesc.Texture2D = { .MostDetailedMip = canonical.baseMip, .MipLevels = canonical.mipCount, .PlaneSlice = 0, .ResourceMinLODClamp = 0.0f };
+			break;
+		}
+
+		const uint32_t index{ _bindlessResources.AllocateIndex() };
+		_device->CreateShaderResourceView(slot.resource.Get(), &srvDesc, _bindlessResources.GetCpuHandle(index));
+		slot.srvViews.emplace_back(canonical, index);
+		return index;
+	}
+
 	void DeviceD3D12::CreateTextureViews(TextureSlotD3D12& slot)
 	{
 		const TextureDesc& desc{ slot.desc };
@@ -788,7 +930,6 @@ namespace zen::rhi
 			default:
 				if (isArray)
 				{
-					// @TODO: キューブマップ対応(TextureViewDimensionをDescに追加する)。
 					srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
 					srvDesc.Texture2DArray =
 					{
@@ -909,6 +1050,10 @@ namespace zen::rhi
 		for (const uint32_t uavIndex : slot.uavIndices)
 		{
 			entry.bindlessIndices.push_back(uavIndex);
+		}
+		for (const auto& [viewDesc, viewIndex] : slot.srvViews)
+		{
+			entry.bindlessIndices.push_back(viewIndex);
 		}
 		entry.rtvs = std::move(slot.rtvs);
 		entry.dsvs = std::move(slot.dsvs);

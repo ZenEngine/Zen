@@ -1,3 +1,4 @@
+using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Core.Assets;
 using ZenEditor.Material.Compiler;
 using ZenEditor.Material.Model;
@@ -7,10 +8,16 @@ namespace ZenEditor.Material
     /// <summary>Material graph asset plus its latest compiler artifact.</summary>
     // wire 型 ID を明示して C++ ランタイム(MaterialAsset::kTypeId)と一致させる。'MATL'。
     [AssetType(0x4D41544Cu)]
-    public sealed class MaterialAsset : Asset
+    public sealed partial class MaterialAsset : Asset
     {
-        public MaterialGraphDocument Graph { get; set; } = new();
-        public MaterialCompileArtifact Compiled { get; set; } = new();
+        // 通知プロパティにすること(TextureAsset と同じ規約)。編集(CaptureCompileResult)は毎回
+        // 新インスタンスを再代入するので、PropertyChanged → AssetManager の自動 dirty 購読 →
+        // 未保存マーク、が成立する(プレーン auto-property だと dirty にならない)。
+        [ObservableProperty]
+        public partial MaterialGraphDocument Graph { get; set; } = new();
+
+        [ObservableProperty]
+        public partial MaterialCompileArtifact Compiled { get; set; } = new();
 
         public MaterialGraph ToGraph() => Graph.ToGraph();
 

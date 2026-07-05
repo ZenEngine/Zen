@@ -15,16 +15,16 @@ namespace zen
 			desc.debugName = debugName;
 			return device.CreateComputePipeline(desc);
 		};
-		_transmittanceLutPipeline = makeComputePipeline("SkyTransmittanceLut", "CsSkyTransmittanceLut", u8"SkyTransmittanceLutPipeline");
-		_multiScatteringLutPipeline = makeComputePipeline("SkyMultiScatteringLut", "CsSkyMultiScatteringLut", u8"SkyMultiScatteringLutPipeline");
-		_skyViewLutPipeline = makeComputePipeline("SkyViewLut", "CsSkyViewLut", u8"SkyViewLutPipeline");
-		_aerialPerspectiveLutPipeline = makeComputePipeline("SkyAerialPerspectiveLut", "CsSkyAerialPerspectiveLut", u8"SkyAerialPerspectiveLutPipeline");
+		_transmittanceLutPipeline = makeComputePipeline("ZnShaders.SkyAtmosphere.SkyTransmittanceLut", "CsSkyTransmittanceLut", u8"SkyTransmittanceLutPipeline");
+		_multiScatteringLutPipeline = makeComputePipeline("ZnShaders.SkyAtmosphere.SkyMultiScatteringLut", "CsSkyMultiScatteringLut", u8"SkyMultiScatteringLutPipeline");
+		_skyViewLutPipeline = makeComputePipeline("ZnShaders.SkyAtmosphere.SkyViewLut", "CsSkyViewLut", u8"SkyViewLutPipeline");
+		_aerialPerspectiveLutPipeline = makeComputePipeline("ZnShaders.SkyAtmosphere.SkyAerialPerspectiveLut", "CsSkyAerialPerspectiveLut", u8"SkyAerialPerspectiveLutPipeline");
 
 		// スカイ最終描画: フルスクリーン、深度なし、HDR シーンカラー(RGBA16F)へ premultiplied alpha で合成
 		// (シェーダ出力 = float4(輝度, 1-平均透過率)。SrcBlend=One, DestBlend=InvSrcAlpha)。
 		rhi::GraphicsPipelineDesc desc{};
-		desc.vertexShader = shaders.GetBytecode("SkyRayMarching", "VsSkyRayMarching");
-		desc.pixelShader = shaders.GetBytecode("SkyRayMarching", "PsSkyRayMarching");
+		desc.vertexShader = shaders.GetBytecode("ZnShaders.SkyAtmosphere.SkyRayMarching", "VsSkyRayMarching");
+		desc.pixelShader = shaders.GetBytecode("ZnShaders.SkyAtmosphere.SkyRayMarching", "PsSkyRayMarching");
 		desc.topology = rhi::PrimitiveTopology::TriangleList;
 		desc.raster.cullMode = rhi::CullMode::None;
 		desc.depthStencil.depthTestEnable = false;

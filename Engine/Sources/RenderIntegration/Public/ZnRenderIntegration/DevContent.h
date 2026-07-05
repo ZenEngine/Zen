@@ -3,6 +3,7 @@
 
 namespace zen
 {
+	class GpuUploadManager;
 	class RenderSystem;
 	class ResourceManager;
 
@@ -15,5 +16,5 @@ namespace zen
 	* 本物のテクスチャ/マテリアルはここを通らない: cook-on-resolve(エディタが Intermediate/Cooked へ焼き、
 	* SceneSync の RegisterAssetPath で guid→パスが届く)経路のみが正規のマテリアルパス。
 	*/
-	ZNRENDERINTEGRATION_API void CreateDevMaterialContent(ResourceManager& resources, RenderSystem& renderSystem);
+	ZNRENDERINTEGRATION_API void CreateDevMaterialContent(ResourceManager& resources, RenderSystem& renderSystem, GpuUploadManager& uploads);
 }

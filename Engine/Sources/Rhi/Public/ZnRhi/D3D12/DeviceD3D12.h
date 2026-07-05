@@ -4,6 +4,7 @@
 #include <ZnRhi/HandlePool.h>
 #include <ZnRhi/D3D12/DescriptorAllocatorD3D12.h>
 #include <ZnRhi/D3D12/CommandQueueD3D12.h>
+#include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <ZnCore/Strings/String.h>
 #include <d3d12.h>
@@ -36,8 +37,10 @@ namespace zen::rhi
 	{
 		TRefCountPtr<ID3D12Resource> resource{};
 		TextureDesc desc{};
-		uint32_t srvIndex{ InvalidBindlessIndex };
-		std::vector<uint32_t> uavIndices{};   /// ミップごとのUAVインデックス。
+		DescriptorIndex srvIndex{ InvalidBindlessIndex };
+		std::vector<DescriptorIndex> uavIndices{};   /// ミップごとのUAVインデックス。
+		/// 既定以外の SRV ビュー(正規化済み TextureViewDesc → DescriptorIndex)。既定ビューは含めない。
+		std::vector<std::pair<TextureViewDesc, DescriptorIndex>> srvViews{};
 		std::vector<CpuDescriptor> rtvs{};    /// ミップごとのRTV。
 		std::vector<CpuDescriptor> dsvs{};    /// ミップごとのDSV。
 	};
@@ -46,9 +49,9 @@ namespace zen::rhi
 	{
 		TRefCountPtr<ID3D12Resource> resource{};
 		BufferDesc desc{};
-		GpuVA gpuAddress{ 0 };
-		uint32_t srvIndex{ InvalidBindlessIndex };
-		uint32_t uavIndex{ InvalidBindlessIndex };
+		GpuVirtualAddress gpuAddress{ 0 };
+		DescriptorIndex srvIndex{ InvalidBindlessIndex };
+		DescriptorIndex uavIndex{ InvalidBindlessIndex };
 		void* mappedAddress{ nullptr };
 	};
 
@@ -85,11 +88,11 @@ namespace zen::rhi
 		{
 			TRefCountPtr<ID3D12Resource> resource{};
 			uint8_t* cpuBase{ nullptr };
-			GpuVA gpuBase{ 0 };
+			GpuVirtualAddress gpuBase{ 0 };
 			uint64_t size{ 0 };
 			uint64_t offset{ 0 };
 			/** チャンク全体のraw SRV。デバイス生存中は解放しない。 */
-			uint32_t srvIndex{ InvalidBindlessIndex };
+			DescriptorIndex srvIndex{ InvalidBindlessIndex };
 		};
 		std::vector<Chunk> _chunks{};
 		uint32_t _currentChunk{ 0 };
@@ -164,12 +167,24 @@ namespace zen::rhi
 		[[nodiscard]] const BufferDesc& GetBufferDesc(BufferHandle handle) const { return _buffers.Get(handle).desc; }
 
 		/** bindlessディスクリプタインデックス。シェーダにはルート定数で渡す。 */
-		[[nodiscard]] uint32_t GetSrvIndex(TextureHandle handle) const { return _textures.Get(handle).srvIndex; }
-		[[nodiscard]] uint32_t GetUavIndex(TextureHandle handle, uint32_t mipLevel = 0) const { return _textures.Get(handle).uavIndices[mipLevel]; }
-		[[nodiscard]] uint32_t GetSrvIndex(BufferHandle handle) const { return _buffers.Get(handle).srvIndex; }
-		[[nodiscard]] uint32_t GetUavIndex(BufferHandle handle) const { return _buffers.Get(handle).uavIndex; }
+		[[nodiscard]] DescriptorIndex GetSrvIndex(TextureHandle handle) const { return _textures.Get(handle).srvIndex; }
 
-		[[nodiscard]] GpuVA GetGpuAddress(BufferHandle handle) const { return _buffers.Get(handle).gpuAddress; }
+		/**
+		* ビュー指定付き SRV(GetOrCreate)。desc を正規化し、既定ビューと一致すれば既定 index を返す。
+		* 生成したビューはテクスチャスロットにキャッシュされ、DestroyTexture の遅延解放で回収される。
+		*/
+		[[nodiscard]] DescriptorIndex GetSrvIndex(TextureHandle handle, const TextureViewDesc& viewDesc);
+		[[nodiscard]] DescriptorIndex GetUavIndex(TextureHandle handle, uint32_t mipLevel = 0) const { return _textures.Get(handle).uavIndices[mipLevel]; }
+		[[nodiscard]] DescriptorIndex GetSrvIndex(BufferHandle handle) const { return _buffers.Get(handle).srvIndex; }
+		[[nodiscard]] DescriptorIndex GetUavIndex(BufferHandle handle) const { return _buffers.Get(handle).uavIndex; }
+
+		/** バッファの GPU 仮想アドレス。offsetBytes はバッファ内サブアロケーション(リング/ブロック割り当て)の先頭指定用。 */
+		[[nodiscard]] GpuVirtualAddress GetGpuAddress(BufferHandle handle, uint64_t offsetBytes = 0) const
+		{
+			const BufferSlotD3D12& slot{ _buffers.Get(handle) };
+			ZEN_EXPECTS(offsetBytes < slot.desc.sizeInBytes);
+			return slot.gpuAddress + offsetBytes;
+		}
 
 		/** Upload/ReadbackバッファのCPUアドレス。生成時に永続マップされている。 */
 		[[nodiscard]] void* GetMappedAddress(BufferHandle handle) const { return _buffers.Get(handle).mappedAddress; }
@@ -198,6 +213,9 @@ namespace zen::rhi
 
 		[[nodiscard]] bool IsComplete(SyncPoint syncPoint);
 		void WaitCpu(SyncPoint syncPoint);
+
+		/** SyncPoint のフェンスが完了済みかを非ブロッキングで照会する(ページプールの回収判定等)。 */
+		[[nodiscard]] bool IsSyncPointReached(SyncPoint syncPoint) { return GetQueue(syncPoint.queue).IsFenceComplete(syncPoint.fenceValue); }
 
 		/**
 		* 全キューのGPU完了をCPUで待機する。

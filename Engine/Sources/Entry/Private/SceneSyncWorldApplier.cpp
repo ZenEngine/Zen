@@ -2,6 +2,7 @@
 
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/Entity.h>
+#include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
@@ -302,6 +303,13 @@ namespace zen
 			{
 				_resources.RegisterGuidPath(Guid{ low, high },
 					std::u8string{ reinterpret_cast<const char8_t*>(path.data()), path.size() });
+				// マテリアルの再登録(エディタの保存→再 cook →パス再送)はホットリロードとして扱う:
+				// ロード済みの旧 ResMaterial を捨てて次の解決で再ロードさせ、結線(PSO/パラメータ)を引き直す。
+				// data-only の ResMaterial に限定する(mesh 等は描画側が生ポインタを保持するため evict しない)。
+				if (_resources.EvictByGuid(Guid{ low, high }, ResMaterial::kTypeId))
+				{
+					_renderBinding.InvalidateMaterial(Guid{ low, high });
+				}
 				// attach 時に解決できなかった参照はここで再試行する(wire 順は path→attach だが、
 				// 別コンポーネントの後着 path や再接続の順序ずれに寛容にする)。
 				_renderBinding.RetryUnresolvedMeshes();

@@ -6,12 +6,12 @@
 namespace zen
 {
 	ResTexture ResTexture::FromPixels(
-		rhi::Device& device, uint32_t width, uint32_t height, rhi::TextureFormat format,
+		rhi::Device& device, GpuUploadManager& uploads, uint32_t width, uint32_t height, rhi::TextureFormat format,
 		Span<const std::byte> pixels, const Guid& sourceGuid)
 	{
 		ResTexture asset{};
 		asset.SetSourceGuid(sourceGuid);
-		asset._renderResource = TextureRenderResource::Create(device, width, height, format, pixels, u8"Texture");
+		asset._renderResource = TextureRenderResource::Create(device, uploads, width, height, format, pixels, u8"Texture");
 		return asset;
 	}
 
@@ -39,7 +39,7 @@ namespace zen
 			return;
 		}
 		_renderResource = TextureRenderResource::Create(
-			ctx.device, _width, _height, _format,
+			ctx.device, ctx.uploads, _width, _height, _format,
 			Span<const std::byte>{ _pixels.data(), _pixels.size() }, u8"Texture");
 		_pixels = {}; // GPU 化後の CPU コピーは解放。
 	}

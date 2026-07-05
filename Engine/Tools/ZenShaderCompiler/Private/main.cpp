@@ -49,6 +49,7 @@ namespace
 			("profile", "Slang profile. Default: sm_6_6.", cxxopts::value<std::string>(), "name")
 			("format", "Bytecode format: dxil, spirv, hlsl. Default: dxil.", cxxopts::value<std::string>(), "name")
 			("D,define", "Preprocessor define passed to Slang. Use NAME or NAME=VALUE.", cxxopts::value<std::vector<std::string>>(), "define")
+			("search-path", "Additional import search path (repeatable). e.g. shader source root.", cxxopts::value<std::vector<std::string>>(), "dir")
 			("h,help", "Show this help.");
 		return options;
 	}
@@ -297,6 +298,10 @@ namespace
 		if (parseResult.count("define") > 0)
 		{
 			opts.defines = parseResult["define"].as<std::vector<std::string>>();
+		}
+		if (parseResult.count("search-path") > 0)
+		{
+			opts.searchPaths = parseResult["search-path"].as<std::vector<std::string>>();
 		}
 		if (parseResult.count("input") > 0)
 		{

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2020 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-module SkyAtmosphereCommon;
+module "ZnShaders.SkyAtmosphere";
 
 // Sky Atmosphere 共通モジュール。
 // Hillaire 2020 "A Scalable and Production Ready Sky and Atmosphere Rendering Technique"

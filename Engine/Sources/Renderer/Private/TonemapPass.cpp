@@ -5,7 +5,7 @@
 #include <ZnRhi/Rhi.h>
 
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
-#include <Tonemap.PsTonemap.g.h>
+#include <ZnShaders.PostProcess.Tonemap.PsTonemap.g.h>
 
 namespace zen
 {
@@ -16,8 +16,8 @@ namespace zen
 	{
 		// フルスクリーンのトーンマップ PSO。深度・ブレンド無しの単純な変換(HDR → LDR)。
 		rhi::GraphicsPipelineDesc desc{};
-		desc.vertexShader = shaders.GetBytecode("Tonemap", "VsTonemap");
-		desc.pixelShader = shaders.GetBytecode("Tonemap", "PsTonemap");
+		desc.vertexShader = shaders.GetBytecode("ZnShaders.PostProcess.Tonemap", "VsTonemap");
+		desc.pixelShader = shaders.GetBytecode("ZnShaders.PostProcess.Tonemap", "PsTonemap");
 		desc.topology = rhi::PrimitiveTopology::TriangleList;
 		desc.raster.cullMode = rhi::CullMode::None;
 		desc.depthStencil.depthTestEnable = false;

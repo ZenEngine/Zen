@@ -19,6 +19,7 @@ internal static partial class ShaderSourceDiscovery
         {
             string text = File.ReadAllText(file, Encoding.UTF8);
             List<string> entryPoints = DiscoverEntryPoints(text).Distinct(StringComparer.Ordinal).ToList();
+            string packageName = MakePackageName(root, file);
             for (int i = 0; i < entryPoints.Count; ++i)
             {
                 string entryPoint = entryPoints[i];
@@ -26,7 +27,8 @@ internal static partial class ShaderSourceDiscovery
                 {
                     InputPath = Path.GetFullPath(file),
                     EntryPoint = entryPoint,
-                    OutputName = MakeOutputName(root, file, entryPoint, entryPoints.Count),
+                    OutputName = MakeOutputName(packageName, entryPoint, entryPoints.Count),
+                    PackageName = packageName,
                 });
             }
         }
@@ -41,16 +43,26 @@ internal static partial class ShaderSourceDiscovery
         }
     }
 
-    private static string MakeOutputName(string sourceRoot, string inputPath, string entryPoint, int entryPointCount)
+    /// <summary>
+    /// パッケージ名 = ソースルートからの相対パスのドット結合(例: Zen\Sky\Foo.slang → Zen.Sky.Foo)。
+    /// モジュール命名(A.B.C)と揃い、別フォルダの同名ファイルとも衝突しない。
+    /// C++ 側は ShaderLibrary::GetBytecode(この名前, エントリ名) で引く。
+    /// </summary>
+    private static string MakePackageName(string sourceRoot, string inputPath)
     {
         string relativePath = Path.GetRelativePath(sourceRoot, inputPath);
         string stem = Path.ChangeExtension(relativePath, null) ?? Path.GetFileNameWithoutExtension(inputPath);
-        string normalizedStem = ShaderBuildTargetNaming.ToFileStem(stem);
+        stem = stem.Replace(Path.DirectorySeparatorChar, '.').Replace(Path.AltDirectorySeparatorChar, '.');
+        return ShaderBuildTargetNaming.ToFileStem(stem);
+    }
+
+    private static string MakeOutputName(string packageName, string entryPoint, int entryPointCount)
+    {
         if (entryPointCount == 1 && string.Equals(entryPoint, "main", StringComparison.Ordinal))
         {
-            return normalizedStem;
+            return packageName;
         }
-        return normalizedStem + "." + ShaderBuildTargetNaming.ToFileStem(entryPoint);
+        return packageName + "." + ShaderBuildTargetNaming.ToFileStem(entryPoint);
     }
 
     [GeneratedRegex(@"\[\s*shader\s*\(\s*""[^""]+""\s*\)\s*\]\s*(?:[A-Za-z_][A-Za-z0-9_:<>]*\s+)*(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*\(", RegexOptions.Singleline)]

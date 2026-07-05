@@ -1,0 +1,129 @@
+#pragma once
+#include <ZnRenderCore/RenderCoreApi.h>
+#include <ZnRhi/RhiFwd.h>
+#include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Containers/Span.h>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace zen
+{
+	/**
+	* 書き込み一度きりの GpuOnly リソースへの**ページアロケータ式**バッチアップローダ。
+	* メッシュ VB/IB のような静的データを Default ヒープへ転送する共通サービス
+	* (将来: texture upload / BLAS build input / shader table / streaming buffer)。
+	*
+	* 毎フレーム CPU が書き換える動的データ(MaterialSystem のパラメータブロブ、GpuUploadArray の
+	* ライト配列等)は Upload 常駐が正しく、**ここを使ってはならない**(Default 化すると毎フレーム
+	* staging コピーが増えるだけ)。GpuUploadArray が「Upload 常駐の動的配列」、本クラスが
+	* 「Default 常駐への一括転送」という役割分担。
+	*
+	* 使い方(フレームライフサイクル。単一レンダースレッド前提):
+	*   BeginFrame 直後       : RetireCompleted()  — フェンス完了ページの回収
+	*   ロード中(PostLoad 等) : UploadBuffer(...)   — staging へ memcpy + コピー要求を積む
+	*   描画 submit の前      : Flush()             — 全コピーを 1 コンテキスト・1 submit で流す
+	* Flush は描画と同じ Graphics キューへ先に submit するため、キューの FIFO 順序が完了を保証する
+	* (CPU 同期 = WaitCpu は不要)。
+	*
+	* ページの状態遷移: Free → Active(書き込み中) → Flush() → InFlight(フェンス待ち)
+	*                  → RetireCompleted() → Free(規格外の大型一時ページはここで破棄)。
+	*
+	* 将来拡張(必要になった時に追加): UploadBufferWithFinalAccess / SetBudget(uint64_t maxBytesPerFrame)。
+	* device を ctor 注入し dtor でページを破棄する(**device 破棄より前に破棄すること**)。
+	*/
+	class ZNRENDERCORE_API GpuUploadManager final
+	{
+	public:
+		explicit GpuUploadManager(rhi::Device& device);
+		~GpuUploadManager();
+
+		GpuUploadManager(const GpuUploadManager&) = delete;
+		GpuUploadManager& operator=(const GpuUploadManager&) = delete;
+
+		/**
+		* Active ページから領域を確保して data を memcpy し、dst へのコピー要求を積む(submit はしない)。
+		* dst は CopyDst usage 付きの GpuOnly バッファであること。data が空なら no-op。
+		*/
+		void UploadBuffer(rhi::BufferHandle dst, uint64_t dstOffsetBytes, Span<const std::byte> data);
+
+		/**
+		* テクスチャの 1 サブリソース(mip × slice)へのコピー要求を積む(submit はしない)。
+		* data は**密に詰まった**ピクセル行(rowSizeInBytes × numRows。BC 系はブロック行)であること —
+		* 256B 行ピッチへの整形はここで行う。dst は CopyDestination usage 付きであること。
+		* レイアウト遷移(Undefined → CopyDst → SrvPixel)は Flush がテクスチャ単位で 1 回ずつ積む。
+		*/
+		void UploadTexture(rhi::TextureHandle dst, uint32_t mipLevel, uint32_t arraySlice, Span<const std::byte> data);
+
+		/**
+		* 積まれた全コピーを 1 つの CommandContext に記録して 1 回だけ submit する(空なら no-op)。
+		* 末尾にグローバルバリア(CopyDst → バッチ内 finalAccess の和集合)を 1 発。
+		* 使用中(Active)ページに SyncPoint を記録して InFlight へ移す。毎フレーム描画前に呼ぶ。
+		*/
+		void Flush();
+
+		/**
+		* InFlight のうちフェンス完了済みページを Free へ返却する(BeginFrame 相当のタイミングで呼ぶ)。
+		* ページ規格(kPageSizeBytes)超の一時大型ページはプールへ戻さずここで破棄する。
+		*/
+		void RetireCompleted();
+
+	private:
+		enum class PageState : uint8_t
+		{
+			Free = 0,
+			Active,   // 今フレーム書き込み中
+			InFlight, // submit 済み・フェンス待ち
+		};
+
+		// std::vector 再配置で参照が死なないよう unique_ptr 保持。破棄済みスロットは nullptr にして再利用する。
+		struct Page final
+		{
+			rhi::BufferHandle buffer{};
+			uint64_t capacity{ 0 };
+			uint64_t used{ 0 };
+			rhi::SyncPoint lastUse{};
+			PageState state{ PageState::Free };
+			bool pooled{ true }; // false = 規格外の一時大型ページ(Retire 時に破棄)
+		};
+
+		struct PendingCopy final
+		{
+			uint32_t pageIndex{ 0 };
+			uint64_t stagingOffset{ 0 };
+			rhi::BufferHandle dst{};
+			uint64_t dstOffset{ 0 };
+			uint64_t size{ 0 };
+			rhi::PipelineAccess finalAccess{ rhi::PipelineAccess::Undefined }; // Flush で和集合にしてバリア 1 発
+		};
+
+		struct PendingTextureCopy final
+		{
+			uint32_t pageIndex{ 0 };
+			uint64_t stagingOffset{ 0 }; // 512B(placement)アライン済み
+			rhi::TextureHandle dst{};
+			uint32_t mipLevel{ 0 };
+			uint32_t arraySlice{ 0 };
+		};
+
+		struct StagingAllocation final
+		{
+			uint32_t pageIndex{ 0 };
+			uint64_t offset{ 0 };
+			std::byte* cpuAddress{ nullptr };
+		};
+
+		/** Active ページ(なければ Free 再利用 or 新規)から size バイトを align 境界で bump 確保する。 */
+		[[nodiscard]] StagingAllocation Allocate(uint64_t sizeInBytes, uint64_t alignment);
+
+		static constexpr uint64_t kPageSizeBytes{ 4ull * 1024 * 1024 };
+		static constexpr uint64_t kAllocAlignment{ 16 };
+		static constexpr uint64_t kTexturePlacementAlignment{ 512 }; // D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT
+
+		rhi::Device& _device;
+		std::vector<std::unique_ptr<Page>> _pages;
+		std::vector<PendingCopy> _pending;
+		std::vector<PendingTextureCopy> _pendingTextures;
+	};
+}

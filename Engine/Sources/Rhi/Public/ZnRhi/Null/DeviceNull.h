@@ -65,12 +65,14 @@ namespace zen::rhi
 		[[nodiscard]] const TextureDesc& GetTextureDesc(TextureHandle handle) const { return _textures.Get(handle).desc; }
 		[[nodiscard]] const BufferDesc& GetBufferDesc(BufferHandle handle) const { return _buffers.Get(handle).desc; }
 
-		[[nodiscard]] uint32_t GetSrvIndex(TextureHandle handle) const { return _textures.Get(handle).srvIndex; }
-		[[nodiscard]] uint32_t GetUavIndex(TextureHandle handle, uint32_t /*mipLevel*/ = 0) const { return _textures.Get(handle).uavIndex; }
-		[[nodiscard]] uint32_t GetSrvIndex(BufferHandle handle) const { return _buffers.Get(handle).srvIndex; }
-		[[nodiscard]] uint32_t GetUavIndex(BufferHandle handle) const { return _buffers.Get(handle).uavIndex; }
+		[[nodiscard]] DescriptorIndex GetSrvIndex(TextureHandle handle) const { return _textures.Get(handle).srvIndex; }
+		/** ビュー指定付き SRV(no-op: viewDesc は無視してダミーの既定 index を返す)。 */
+		[[nodiscard]] DescriptorIndex GetSrvIndex(TextureHandle handle, const TextureViewDesc&) const { return _textures.Get(handle).srvIndex; }
+		[[nodiscard]] DescriptorIndex GetUavIndex(TextureHandle handle, uint32_t /*mipLevel*/ = 0) const { return _textures.Get(handle).uavIndex; }
+		[[nodiscard]] DescriptorIndex GetSrvIndex(BufferHandle handle) const { return _buffers.Get(handle).srvIndex; }
+		[[nodiscard]] DescriptorIndex GetUavIndex(BufferHandle handle) const { return _buffers.Get(handle).uavIndex; }
 
-		[[nodiscard]] GpuVA GetGpuAddress(BufferHandle handle) const { return _buffers.Get(handle).gpuAddress; }
+		[[nodiscard]] GpuVirtualAddress GetGpuAddress(BufferHandle handle, uint64_t offsetBytes = 0) const { return _buffers.Get(handle).gpuAddress + offsetBytes; }
 		[[nodiscard]] void* GetMappedAddress(BufferHandle handle) const { return _buffers.Get(handle).mappedAddress; }
 
 		[[nodiscard]] TextureUploadLayout GetTextureUploadLayout(TextureHandle handle, uint32_t mipLevel) const;
@@ -92,6 +94,7 @@ namespace zen::rhi
 
 		[[nodiscard]] bool IsComplete(SyncPoint) { return true; }
 		void WaitCpu(SyncPoint) {}
+		[[nodiscard]] bool IsSyncPointReached(SyncPoint) const { return true; }
 		void WaitIdle() {}
 		void CheckDeviceRemoved() {}
 
@@ -123,16 +126,16 @@ namespace zen::rhi
 		struct TextureSlotNull final
 		{
 			TextureDesc desc{};
-			uint32_t srvIndex{ InvalidBindlessIndex };
-			uint32_t uavIndex{ InvalidBindlessIndex };
+			DescriptorIndex srvIndex{ InvalidBindlessIndex };
+			DescriptorIndex uavIndex{ InvalidBindlessIndex };
 		};
 
 		struct BufferSlotNull final
 		{
 			BufferDesc desc{};
-			GpuVA gpuAddress{ 0 };
-			uint32_t srvIndex{ InvalidBindlessIndex };
-			uint32_t uavIndex{ InvalidBindlessIndex };
+			GpuVirtualAddress gpuAddress{ 0 };
+			DescriptorIndex srvIndex{ InvalidBindlessIndex };
+			DescriptorIndex uavIndex{ InvalidBindlessIndex };
 			void* mappedAddress{ nullptr }; // Upload/Readback のとき実 CPU メモリ(所有)。
 		};
 

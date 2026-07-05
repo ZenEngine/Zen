@@ -55,14 +55,14 @@ namespace zen
 	// メッシュはここでは登録しない: World の StaticMeshComponent は RenderSceneBinder が push で結線する。
 	// SRV の配線は不要(MeshFeature が record 時に MaterialSystem から毎フレーム pull する)。
 	// 本物のテクスチャ/マテリアルは cook-on-resolve(RegisterAssetPath)経路のみ。ここは合成 fallback だけ。
-	void CreateDevMaterialContent(ResourceManager& resources, RenderSystem& renderSystem)
+	void CreateDevMaterialContent(ResourceManager& resources, RenderSystem& renderSystem, GpuUploadManager& uploads)
 	{
 		rhi::Device& device{ renderSystem.GetDevice() };
 
 		// 手続きチェッカー柄の albedo(ResourceManager 所有)。
 		const std::vector<std::byte> checkerPixels{ MakeCheckerboardRgba8(256, 256) };
 		const TResourcePtr<ResTexture> albedo{ resources.Add<ResTexture>(ResTexture::FromPixels(
-			device, 256, 256, rhi::TextureFormat::R8G8B8A8_Unorm,
+			device, uploads, 256, 256, rhi::TextureFormat::R8G8B8A8_Unorm,
 			Span<const std::byte>{ checkerPixels.data(), checkerPixels.size() }, Guid{})) };
 
 		// レコード合成+MaterialSystem 登録+fallback 宣言+Upload は Renderer 側。所有登録はこちら。

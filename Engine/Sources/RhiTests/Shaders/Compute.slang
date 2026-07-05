@@ -58,3 +58,14 @@ void CsAtomics(uint3 tid : SV_DispatchThreadID)
 	uint original;
 	buffer.InterlockedAdd(0, addValue, original);
 }
+
+// キューブの6面それぞれへ面番号の色(r = (face+1)/8)を書く(TextureCubeビュー検証用)。Dispatch z=6。
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void CsWriteCubeFaces(uint3 tid : SV_DispatchThreadID)
+{
+	if (tid.x >= width || tid.y >= height) return;
+	DescriptorHandle<RWTexture2DArray<float4>> handle = (DescriptorHandle<RWTexture2DArray<float4>>)uavIndex;
+	RWTexture2DArray<float4> output = handle;
+	output[tid] = float4(float(tid.z + 1) / 8.0, 0.0, 0.0, 1.0);
+}

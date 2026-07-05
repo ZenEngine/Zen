@@ -123,7 +123,10 @@ internal static class ShaderBuildDriver
             }
             else
             {
-                int exitCode = RunCompiler(job.ToCompilerArguments(), compilerPath);
+                // ソースルートを import 解決の検索パスとして渡す(サブフォルダのエントリが
+                // `import A.B.C`(= <root>/A/B/C.slang)を解決できるようにする)。
+                List<string> compilerArgs = [.. job.ToCompilerArguments(), "--search-path", shaderSourceDir];
+                int exitCode = RunCompiler(compilerArgs, compilerPath);
                 if (exitCode != 0)
                 {
                     return exitCode;
@@ -580,8 +583,10 @@ internal static class ShaderBuildDriver
 
     private static void WriteShaderPackages(IReadOnlyList<ShaderBuildJob> jobs, ShaderBuildOutputLayout outputLayout)
     {
+        // パッケージ名 = 相対パスのドット結合(PackageName)。ファイル名単位だと別フォルダの
+        // 同名ファイルが 1 つの .shaderpkg に混ざってしまうため、フルパス由来の名前で分ける。
         foreach (IGrouping<string, ShaderBuildJob> group in jobs.GroupBy(
-            job => Path.GetFileNameWithoutExtension(job.InputPath), StringComparer.Ordinal))
+            job => job.PackageName, StringComparer.Ordinal))
         {
             string packagePath = Path.Combine(outputLayout.RuntimeDir, group.Key + ".shaderpkg");
 

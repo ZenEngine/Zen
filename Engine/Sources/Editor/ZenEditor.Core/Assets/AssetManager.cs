@@ -85,6 +85,7 @@ namespace ZenEditor.Core.Assets
 
             ClearDirty(id);        // 未保存バッジ(id 索引)を解除
             session?.MarkSaved();  // セッションを持つ編集(シーン)はその dirty も解除
+            Saved?.Invoke(id);     // 保存の観測点(SceneSync がランタイムのホットリロードを駆動する)
         }
 
         public AssetHandle<T> Register<T>(AssetId id, T asset) where T : Asset
@@ -134,6 +135,9 @@ namespace ZenEditor.Core.Assets
         // ===== Dirty ファサード(真実は編集セッション側。ここは id 索引のミラー) =====
 
         public event Action<AssetDirtyChanged>? DirtyChanged;
+
+        /// <summary>アセットが .znasset へ保存されたとき(id)。保存起点の同期(ホットリロード)用。</summary>
+        public event Action<AssetId>? Saved;
 
         public bool IsDirty(AssetId id) => _dirty.Contains(id);
 

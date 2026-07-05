@@ -2,6 +2,7 @@
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/MaterialSystem.h>
+#include <ZnRenderer/MaterialShaderCache.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRhi/RhiFwd.h>
 #include <memory>
@@ -34,6 +35,7 @@ namespace zen
 		[[nodiscard]] const ShaderLibrary& GetShaderLibrary() const noexcept { return _shaders; }
 		[[nodiscard]] MaterialSystem& GetMaterialSystem() noexcept { return _materials; }
 		[[nodiscard]] const MaterialSystem& GetMaterialSystem() const noexcept { return _materials; }
+		[[nodiscard]] MaterialShaderCache& GetMaterialShaderCache() noexcept { return _materialShaders; }
 		[[nodiscard]] RenderPipeline& GetRenderPipeline() noexcept { return _pipeline; }
 		[[nodiscard]] const RenderPipeline& GetRenderPipeline() const noexcept { return _pipeline; }
 
@@ -53,6 +55,7 @@ namespace zen
 		std::unique_ptr<rhi::Device> _device;
 		ShaderLibrary _shaders;
 		MaterialSystem _materials;
+		MaterialShaderCache _materialShaders;
 		RenderPipeline _pipeline;
 	};
 }

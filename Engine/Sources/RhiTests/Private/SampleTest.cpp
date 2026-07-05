@@ -122,4 +122,75 @@ namespace zen::test
 		Device().DestroyTexture(tex);
 		Device().DestroyPipeline(pso);
 	}
+
+	// TextureViewDesc 駆動の SRV(GetOrCreate + 正規化)。キューブビューでの実サンプルまで検証する。
+	TEST_F(RhiTest, SampleTextureCubeView)
+	{
+		constexpr uint32_t kFace{ 8 };
+
+		// Compute.slang の Push(b0)と一致させること。
+		struct CubeFillPush
+		{
+			uint32_t uavIndex{ 0 };
+			uint32_t srvIndex{ 0 };
+			uint32_t width{ 0 };
+			uint32_t height{ 0 };
+			uint32_t arrayLayer{ 0 };
+			uint32_t addValue{ 0 };
+		};
+
+		// 6 スライスの 2D 配列を作り、各面へ face 番号の色(r = (face+1)/8)を compute で書く。
+		rhi::TextureCreateDesc desc{};
+		desc.width = kFace;
+		desc.height = kFace;
+		desc.depthOrArraySize = 6;
+		desc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
+		desc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
+		desc.debugName = u8"CubeViewTex";
+		const rhi::TextureHandle tex{ Device().CreateTexture(desc) };
+		const rhi::PipelineHandle fill{ Device().CreateComputePipeline(
+			{ .computeShader = AsBytes(shaders::g_CsWriteCubeFaces), .debugName = u8"CubeFillPSO" }) };
+
+		SubmitAndWait(rhi::CommandQueueType::Graphics, [&](rhi::CommandContext& ctx)
+			{
+				ctx.TextureLayoutBarrier({ .texture = tex, .before = rhi::PipelineAccess::Undefined, .after = rhi::PipelineAccess::UavCompute });
+				CubeFillPush push{};
+				push.uavIndex = Device().GetUavIndex(tex);
+				push.width = kFace;
+				push.height = kFace;
+				ctx.SetPipeline(fill);
+				ctx.SetPushConstants(push);
+				ctx.Dispatch(1, 1, 6);
+				ctx.TextureLayoutBarrier({ .texture = tex, .before = rhi::PipelineAccess::UavCompute, .after = rhi::PipelineAccess::SrvPixel });
+			});
+
+		// 正規化: TextureViewDesc{} と「明示 2DArray 全範囲」は既定 index にエイリアスされる(重複ディスクリプタ無し)。
+		const uint32_t defaultSrv{ Device().GetSrvIndex(tex) };
+		EXPECT_EQ(Device().GetSrvIndex(tex, rhi::TextureViewDesc{}), defaultSrv);
+		EXPECT_EQ(Device().GetSrvIndex(tex,
+			rhi::TextureViewDesc{ .dimension = rhi::TextureViewDimension::Texture2DArray }), defaultSrv);
+
+		// キューブビューは別 index で、同じ要求は同一 index(GetOrCreate)。
+		const rhi::TextureViewDesc cubeView{ .dimension = rhi::TextureViewDimension::TextureCube };
+		const uint32_t cubeSrv{ Device().GetSrvIndex(tex, cubeView) };
+		EXPECT_NE(cubeSrv, defaultSrv);
+		EXPECT_EQ(Device().GetSrvIndex(tex, cubeView), cubeSrv);
+
+		// 実サンプル: 画面を 6 縦帯に割り、各帯が ±X/±Y/±Z 方向 = 対応する面色になる。
+		const rhi::PipelineHandle pso{ CreateColorPipeline(
+			AsBytes(shaders::g_VsFullscreen), AsBytes(shaders::g_PsSampleCube), "CubePSO") };
+		const TestImage image{ SampleToImage(*this, Device(), pso, { cubeSrv, 0 }) };
+		for (uint32_t face{ 0 }; face < 6; ++face)
+		{
+			const uint8_t expected{ static_cast<uint8_t>((face + 1) * 255 / 8) };
+			const uint8_t* p{ image.PixelAt(kOut * (2 * face + 1) / 12, kOut / 2) };
+			EXPECT_NEAR(p[0], expected, 3) << "face " << face;
+			EXPECT_LT(p[1], 8u);
+		}
+		SaveArtifact(image, "sample_cube_view.png");
+
+		Device().DestroyTexture(tex);
+		Device().DestroyPipeline(fill);
+		Device().DestroyPipeline(pso);
+	}
 }

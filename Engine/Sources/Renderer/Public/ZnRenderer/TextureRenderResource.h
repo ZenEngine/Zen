@@ -8,6 +8,8 @@
 
 namespace zen
 {
+	class GpuUploadManager; // ZnRenderCore/GpuUploadManager.h
+
 	/**
 	* テクスチャの per-asset render resource(GPU テクスチャ + bindless SRV index)。`TextureAsset` が所有。
 	* これ自体は識別子を持たず直列化もされない(直列化形は cooked ピクセル/.znasset)。move-only。
@@ -22,9 +24,12 @@ namespace zen
 		TextureRenderResource(const TextureRenderResource&) = delete;
 		TextureRenderResource& operator=(const TextureRenderResource&) = delete;
 
-		/** GPU テクスチャを生成しピクセル(RGBA8, 行密)をアップロードする(同期・ステージング経由)。 */
+		/**
+		* GPU テクスチャを生成しピクセル(行密。RGBA8 / BC 系ブロック行)のアップロードを uploads へ積む。
+		* 実データは描画前のバッチ Flush で GPU へコピーされる(呼び側での完了待ちは不要)。
+		*/
 		static TextureRenderResource Create(
-			rhi::Device& device, uint32_t width, uint32_t height, rhi::TextureFormat format,
+			rhi::Device& device, GpuUploadManager& uploads, uint32_t width, uint32_t height, rhi::TextureFormat format,
 			Span<const std::byte> pixels, const char8_t* debugName = u8"Texture");
 
 		void Destroy(rhi::Device& device);

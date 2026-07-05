@@ -10,6 +10,7 @@
 namespace zen
 {
 	class RenderSystem;
+	class GpuUploadManager;
 	class RenderScene;
 	class IViewportClient;
 	class IEditorLink;
@@ -44,6 +45,7 @@ namespace zen
 		uint64_t _frameCount{ 0 };
 		std::unique_ptr<RenderSystem> _renderSystem{}; // レンダラのグローバルサービス(device 所有+シェーダ/マテリアルバッファ/ライティング PSO)
 		std::unique_ptr<RenderScene> _scene{};         // 描画対象=render features の所有者(ループは feature を個別に知らない)
+		std::unique_ptr<GpuUploadManager> _uploads{};  // GpuOnly リソースへのバッチ転送サービス(RenderCore。Retire/Flush は Tick が駆動)
 		std::unique_ptr<ResourceManager> _resourceManager{};      // アセットの所有/解決(EngineLoop が所有・参照を渡す)
 		std::unique_ptr<IViewportClient> _viewportClient{}; // 具象はアプリが注入(EngineLoop は基底のみ依存)
 		ViewportClientList _clientList{};                   // 入力 fan-out + Update 駆動

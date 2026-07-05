@@ -8,6 +8,7 @@
 
 namespace zen
 {
+	class GpuUploadManager; // ZnRenderCore/GpuUploadManager.h
 	class ResourceManager;
 	struct AssetFileHeader;
 
@@ -25,11 +26,13 @@ namespace zen
 	};
 
 	/**
-	* PostLoad(GPU 初期化)に渡す文脈。device と、参照 Resource 解決用の ResourceManager を束ねる(参照のみ・非所有)。
+	* PostLoad(GPU 初期化)に渡す文脈。device / バッチアップローダ / 参照 Resource 解決用の
+	* ResourceManager を束ねる(いずれも参照のみ・非所有。uploads の所有とライフサイクルは EngineLoop 側)。
 	*/
 	struct ResourceInitContext final
 	{
 		rhi::Device& device;
+		GpuUploadManager& uploads;
 		ResourceManager& resources;
 	};
 

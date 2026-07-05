@@ -29,10 +29,13 @@ namespace zen::rhi
 	inline constexpr uint32_t MaxFramesInFlight = 3;
 
 	inline constexpr uint32_t InvalidBindlessIndex = 0xFFFFFFFFu;
+
+	/** bindless ディスクリプタヒープのスロット番号。シェーダへは push/pass 定数の uint として渡す。 */
+	using DescriptorIndex = uint32_t;
 	inline constexpr uint64_t BeginningOfGPUTime = 1;
 
 	/** GPU仮想アドレス。バッファはディスクリプタを介さずこれで参照する。 */
-	using GpuVA = uint64_t;
+	using GpuVirtualAddress = uint64_t;
 
 	//----------------------------------------------------------------------
 	// ハンドル
@@ -373,6 +376,42 @@ namespace zen::rhi
 		Texture3D
 	};
 
+	/** SRV ビューの次元。Default はリソースの TextureDesc から自動解決(1D/2D/2DArray/3D)。 */
+	enum class TextureViewDimension : uint8_t
+	{
+		Default = 0,
+		Texture1D,
+		Texture2D,
+		Texture2DArray,
+		TextureCube,
+		Texture3D,
+	};
+
+	/** SRV ビューの色空間。Default は TextureDesc::srgb を継承する(=TextureViewDesc{} が既定ビューを意味できる)。 */
+	enum class TextureViewColorSpace : uint8_t
+	{
+		Default = 0,
+		Linear,
+		Srgb,
+	};
+
+	/**
+	* SRV ビューの記述。ビューは**オブジェクトではなく bindless ヒープのスロット(DescriptorIndex)**で、
+	* アイデンティティは (テクスチャ, 本 desc)。Device::GetSrvIndex(handle, desc) が正規化(Default の解決)後に
+	* GetOrCreate し、既定ビューと一致する要求は既定の index を返す。寿命はリソースと同一
+	* (DestroyTexture の遅延解放で全ビューが回収される。個別の破棄 API は無い)。
+	*/
+	struct TextureViewDesc final
+	{
+		TextureViewDimension dimension{ TextureViewDimension::Default };
+		TextureViewColorSpace colorSpace{ TextureViewColorSpace::Default };
+		uint8_t baseMip{ 0 };
+		uint8_t mipCount{ 0 };    // 0 = baseMip から残り全部
+		uint16_t firstSlice{ 0 };
+		uint16_t sliceCount{ 0 }; // 0 = firstSlice から残り全部
+		bool operator==(const TextureViewDesc&) const = default;
+	};
+
 	struct TextureDesc
 	{
 		uint32_t width{ 1 };
@@ -621,7 +660,7 @@ namespace zen::rhi
 	struct TransientAllocation final
 	{
 		void* cpuAddress{ nullptr };
-		GpuVA gpuAddress{ 0 };
+		GpuVirtualAddress gpuAddress{ 0 };
 
 		/** 割り当て元チャンク全体を見るraw SRV(ByteAddressBuffer)のbindlessインデックス。 */
 		uint32_t srvIndex{ InvalidBindlessIndex };

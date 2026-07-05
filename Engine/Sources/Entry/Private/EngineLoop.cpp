@@ -10,6 +10,7 @@
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
 #include <ZnRenderIntegration/DevContent.h>
 #include <ZnEngine/ViewportContext.h>
@@ -97,10 +98,13 @@ namespace zen
 		// (device/共有マテリアルバッファ等のグローバルサービス結線は scene の ctor が system 経由で行う)。
 		_scene = std::make_unique<RenderScene>(*_renderSystem);
 
+		// GpuOnly リソースへのバッチ転送(メッシュ VB/IB 等)。所有はここ、Retire/Flush は Tick が駆動する。
+		_uploads = std::make_unique<GpuUploadManager>(device);
+
 		// アセットの所有/解決は ResourceManager(EngineLoop 所有・参照を渡す)。
-		_resourceManager = std::make_unique<ResourceManager>(device);
+		_resourceManager = std::make_unique<ResourceManager>(device, *_uploads);
 		// dev の既定マテリアル(fallback)を用意(一時的 dev content。実体は結線層の DevContent に移動済み)。
-		CreateDevMaterialContent(*_resourceManager, *_renderSystem);
+		CreateDevMaterialContent(*_resourceManager, *_renderSystem, *_uploads);
 
 		// World ⇄ RenderScene の結線層(保持型・push 更新)。World の変更点(applier / dev 初期化)が
 		// SyncEntity を呼び、毎フレームの World 全走査はしない。feature/MaterialSystem は scene 経由で内部解決。
@@ -175,7 +179,20 @@ namespace zen
 			_renderSystem->GetDevice().BeginFrame();
 		}
 
+		if (_uploads)
+		{
+			_uploads->RetireCompleted(); // フェンス完了済みアップロードページの回収
+		}
+
+
 		ProcessEditorRuntimeMessages();
+
+		// フレーム中に積まれたバッチ転送(メッシュ VB/IB 等)を描画前に 1 回だけ submit する
+		// (同一 Graphics キューの FIFO 順序が描画前の完了を保証する)。
+		if (_uploads)
+		{
+			_uploads->Flush();
+		}
 
 		// client(CameraState)を更新する。RenderView は描画時に ViewportContext がサイズ確定後に生成する。
 		const float deltaSeconds{ static_cast<float>(_lastTickTime.ElapsedAsSeconds()) };
@@ -210,6 +227,7 @@ namespace zen
 		_renderBinding.reset();    // scene(features)より先(保持 handle を返す)
 		_scene.reset();            // features(mesh/light の GPU 資源)を解放
 		_resourceManager.reset();  // 所有アセットの GPU リソースを解放
+		_uploads.reset();          // 転送ページ(staging)を解放(利用者が全て消えた後・device より前)
 		_viewportClient.reset();
 		_renderSystem.reset();     // 最後: 共有資源(マテリアルバッファ/PSO/シェーダ)→ device の順で死ぬ
 	}

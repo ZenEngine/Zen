@@ -10,6 +10,7 @@ internal sealed class ShaderBuildJob
     public required string ShaderBinaryOutputPath { get; init; }
     public required string DepsOutputPath { get; init; }
     public required string EntryPoint { get; init; }
+    public required string PackageName { get; init; } // .shaderpkg のグルーピング名(相対パスのドット結合)
     public required string NamespaceName { get; init; }
     public required string Profile { get; init; }
     public required string Format { get; init; }
@@ -47,6 +48,7 @@ internal sealed class ShaderBuildJob
             ShaderBinaryOutputPath = Path.Combine(outputLayout.RuntimeDir, shader.OutputName + ".shaderbin"),
             DepsOutputPath = Path.Combine(outputLayout.IntermediateDir, shader.OutputName + ".deps.json"),
             EntryPoint = shader.EntryPoint,
+            PackageName = shader.PackageName,
             NamespaceName = commonNamespaceName,
             Profile = target.Profile,
             Format = normalizedFormat,

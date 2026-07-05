@@ -4,7 +4,7 @@
 // エアリアルパースペクティブ 3D LUT 生成 CS。カメラ錐台を 32^3 のフロクセルに切り、
 // 各スライス深度までの散乱(rgb)と不透明度(a = 1 - 透過率)を焼き込む。
 // 元実装は PS + GS で 3D テクスチャのスライスへ描画していたが、CS の RWTexture3D 直書きに置き換えた。
-import SkyAtmosphereCommon;
+import ZnShaders.SkyAtmosphere;
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gSkyAerialPerspectiveConstantsCB)を充填し SetPassConstants で供給する。
 struct SkyAerialPerspectiveLutPassConstants

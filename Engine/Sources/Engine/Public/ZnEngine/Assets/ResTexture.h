@@ -12,6 +12,7 @@
 
 namespace zen
 {
+	class GpuUploadManager; // ZnRenderCore/GpuUploadManager.h
 	/**
 	* テクスチャ資産(Resource 層)。identity(基底 Guid)+ per-asset の `TextureRenderResource`(GPU)を束ねる。
 	* マテリアルは `SrvIndex()` を bindless index として GpuMaterial レコードに載せる。GPU 解放は
@@ -35,7 +36,7 @@ namespace zen
 
 		/** in-memory ピクセル(RGBA8)から生成する(手続き・device で即 GPU 化)。 */
 		[[nodiscard]] ZNENGINE_API static ResTexture FromPixels(
-			rhi::Device& device, uint32_t width, uint32_t height, rhi::TextureFormat format,
+			rhi::Device& device, GpuUploadManager& uploads, uint32_t width, uint32_t height, rhi::TextureFormat format,
 			Span<const std::byte> pixels, const Guid& sourceGuid);
 
 		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }

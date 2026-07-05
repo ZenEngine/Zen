@@ -21,6 +21,7 @@ namespace zen::shader_compiler
 		std::string profile{ "sm_6_6" };
 		BytecodeFormat format{ BytecodeFormat::Dxil };
 		std::vector<std::string> defines;
+		std::vector<std::string> searchPaths; // import 解決の追加検索パス(ソースルート等)
 	};
 
 	struct CompileOptions
@@ -31,6 +32,7 @@ namespace zen::shader_compiler
 		std::string profile{ "sm_6_6" };
 		BytecodeFormat format{ BytecodeFormat::Dxil };
 		std::vector<std::string> defines;
+		std::vector<std::string> searchPaths;
 	};
 
 	struct ReflectOptions
@@ -42,6 +44,7 @@ namespace zen::shader_compiler
 		BytecodeFormat format{ BytecodeFormat::Dxil };
 		std::string bytecodeFileName;
 		std::vector<std::string> defines;
+		std::vector<std::string> searchPaths;
 	};
 
 	struct CompilerOptions
@@ -56,5 +59,6 @@ namespace zen::shader_compiler
 		std::string profile{ "sm_6_6" };
 		BytecodeFormat format{ BytecodeFormat::Dxil };
 		std::vector<std::string> defines;
+		std::vector<std::string> searchPaths; // --search-path。サブフォルダのモジュール(import A.B.C)解決用
 	};
 }
