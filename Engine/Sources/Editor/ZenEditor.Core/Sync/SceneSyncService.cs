@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Serialization;
 using ZenEditor.Reflection;
@@ -27,11 +29,23 @@ namespace ZenEditor.Core.Sync
         // **再入ガードの最終安全弁**で、remote 適用中に ResyncEntityComponents 等が走らないようにするだけ。
         private bool _applyingRemote;
 
-        public SceneSyncService(ISceneSyncBridge bridge, TypeRegistry? schema = null, ISyncAssetPathResolver? assetPaths = null)
+        // ===== 非同期 asset path 解決(cook-on-resolve を UI スレッドから外す)=====
+        // resolver の解決は material の Slang コンパイル / texture の BC7 など秒単位かかり得る。
+        // resolveContext(UI の SynchronizationContext)が与えられたら、解決はバックグラウンドの
+        // 単一チェーンで直列に行い(並列 cook の抑制 + resolver 内キャッシュのスレッド安全)、
+        // 送信と dedupe 更新だけを UI スレッドへ戻す。null なら従来どおり同期(テスト/ヘッドレス)。
+        private readonly SynchronizationContext? _resolveContext;
+        private readonly HashSet<AssetId> _pendingAssetPaths = new(); // 解決中(二重投入防止。UI スレッドのみ触る)
+        private Task _resolveChain = Task.CompletedTask;
+        private bool _disposed;
+
+        public SceneSyncService(ISceneSyncBridge bridge, TypeRegistry? schema = null,
+            ISyncAssetPathResolver? assetPaths = null, SynchronizationContext? resolveContext = null)
         {
             _bridge = bridge;
             _schema = schema;
             _assetPaths = assetPaths;
+            _resolveContext = resolveContext;
             _bridge.Received += OnReceived;
         }
 
@@ -171,23 +185,98 @@ namespace ZenEditor.Core.Sync
 
         private void SendAssetPathById(AssetId id)
         {
-            if (_assetPaths == null || _sentAssetPaths.Contains(id))
+            if (_assetPaths == null || _sentAssetPaths.Contains(id) || _pendingAssetPaths.Contains(id))
             {
-                return; // resolver 未提供(テスト/ヘッドレス)/送信済み(dedupe)
+                return; // resolver 未提供(テスト/ヘッドレス)/送信済み(dedupe)/解決中
             }
-            // dedupe 登録は「実際に解決して送れたもの」だけに行う。解決失敗(レジストリ未整備等)で先に
-            // 送信済み扱いにすると、後で解決可能になっても二度と送られなくなる。
-            if (_assetPaths.TryResolve(id, out string absolutePath, out IReadOnlyList<AssetId> dependencies))
+
+            // **deps-first(post-order)**: 被参照(テクスチャ等)のパスを必ず参照元(マテリアル)より先に
+            // 送る。これにより「参照元ロード時点で依存は登録済み」が順序として保証され、ランタイムの
+            // 後着 evict はホットリロード専用に戻る(バーストで同一フレームに詰まっても順序は不変)。
+
+            // 同期経路: cook 不要(メッシュ等=索引引きのみ、または cook キャッシュ有効)は UI スレッドで
+            // 即時解決して送る。テスト/ヘッドレス(_resolveContext null)も同経路。
+            if (_resolveContext == null || !_assetPaths.RequiresCook(id))
             {
-                _bridge.Send(new RegisterAssetPathMsg(NextStamp(ChangeOrigin.Editor), id, absolutePath));
-                _sentAssetPaths.Add(id);
-                // cooked が参照する他アセット(material→albedo テクスチャ等)も登録する。
-                // 再帰は dedupe(_sentAssetPaths)で必ず停止する。
-                foreach (AssetId dependency in dependencies)
+                // 再帰の循環は _pendingAssetPaths(冒頭の早期 return)で停止する。
+                // dedupe 登録は「実際に解決して送れたもの」だけ(失敗を送信済み扱いにしない)。
+                _pendingAssetPaths.Add(id);
+                try
                 {
-                    SendAssetPathById(dependency);
+                    if (_assetPaths.TryResolve(id, out string absolutePath, out IReadOnlyList<AssetId> dependencies))
+                    {
+                        foreach (AssetId dependency in dependencies)
+                        {
+                            SendAssetPathById(dependency); // 依存を先に
+                        }
+                        _bridge.Send(new RegisterAssetPathMsg(NextStamp(ChangeOrigin.Editor), id, absolutePath));
+                        _sentAssetPaths.Add(id);
+                    }
                 }
+                finally
+                {
+                    _pendingAssetPaths.Remove(id);
+                }
+                return;
             }
+
+            // 非同期経路: cook-on-resolve を UI から外す。依存もバックグラウンドで再帰的に解決し切ってから、
+            // post-order(依存→自分)の一括リストを UI スレッドで順に送る。
+            _pendingAssetPaths.Add(id);
+            ISyncAssetPathResolver resolver = _assetPaths;
+            _resolveChain = _resolveChain.ContinueWith(_ =>
+            {
+                var ordered = new List<(AssetId Id, string Path)>();
+                ResolveDepsFirst(resolver, id, new HashSet<AssetId>(), ordered);
+                _resolveContext.Post(state =>
+                {
+                    _pendingAssetPaths.Remove(id);
+                    if (_disposed)
+                    {
+                        return;
+                    }
+                    foreach ((AssetId assetId, string path) in ordered)
+                    {
+                        if (_sentAssetPaths.Add(assetId)) // 未送信のみ(dedupe は UI スレッドで判定)
+                        {
+                            _bridge.Send(new RegisterAssetPathMsg(NextStamp(ChangeOrigin.Editor), assetId, path));
+                        }
+                    }
+                }, null);
+            }, TaskScheduler.Default);
+        }
+
+        /// <summary>
+        /// バックグラウンドで依存グラフを post-order(依存が先・自分が最後)に解決して展開する。
+        /// visited が循環を止める。解決失敗は黙って除外(dedupe を汚さない=後で再試行できる)。
+        /// </summary>
+        private static void ResolveDepsFirst(ISyncAssetPathResolver resolver, AssetId id,
+            HashSet<AssetId> visited, List<(AssetId Id, string Path)> ordered)
+        {
+            if (!visited.Add(id))
+            {
+                return;
+            }
+            bool success;
+            string absolutePath = string.Empty;
+            IReadOnlyList<AssetId> dependencies = Array.Empty<AssetId>();
+            try
+            {
+                success = resolver.TryResolve(id, out absolutePath, out dependencies);
+            }
+            catch (Exception)
+            {
+                success = false; // cook 失敗は未解決扱い
+            }
+            if (!success)
+            {
+                return;
+            }
+            foreach (AssetId dependency in dependencies)
+            {
+                ResolveDepsFirst(resolver, dependency, visited, ordered);
+            }
+            ordered.Add((id, absolutePath));
         }
 
         // ===== ローカル編集 → 差分送信 =====
@@ -332,6 +421,7 @@ namespace ZenEditor.Core.Sync
 
         public void Dispose()
         {
+            _disposed = true; // 進行中の非同期解決の完了コールバックを無効化する
             _bridge.Received -= OnReceived;
             if (_document != null)
             {

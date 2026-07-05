@@ -1,0 +1,431 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Platform.Storage;
+using ZenEditor.Core;
+using ZenEditor.Core.Assets;
+using ZenEditor.Core.Modules;
+using ZenEditor.Core.Services;
+using ZenEditor.Extensibility;
+using ZenEditor.Material;
+using ZenEditor.Material.Model;
+using ZenEditor.Material.Model.Nodes;
+using ZenEditor.Reflection;
+using ZenEditor.Reflection.Entities;
+
+namespace ZenEditor.App.Plugins.Contributions
+{
+    /// <summary>
+    /// File &gt; Import Into Level…。FBX をシーンとしてインポートする:
+    /// メッシュ群(ノード単位)を採用し、シーンマニフェスト(scene.json)からマテリアルを復元
+    /// (テクスチャ解決 → MaterialAsset 生成)し、ノードごとに Entity
+    /// (TransformComponent + StaticMeshComponent{_mesh, _overrideMaterials})をアクティブレベルへ生成する。
+    /// 以降は既存機構がすべて面倒を見る: SceneSync が Spawn/Attach + RegisterAssetPath を送り、
+    /// ランタイムは cook-on-resolve でマテリアル/テクスチャを解決して描画する。保存も通常の Save で載る。
+    /// </summary>
+    internal sealed class ImportIntoLevelContribution : IModuleContribution
+    {
+        private readonly ICommandRegistry _commands;
+        private readonly IMenuService _menus;
+        private readonly ISceneService _scene;
+        private readonly ISelectionService _selection;
+        private readonly EntityFactory _factory;
+        private readonly IAssetImportService _importService;
+        private readonly IAssetRegistry _registry;
+        private readonly IContentStore _content;
+        private readonly AssetManager _manager;
+        private readonly ILogService _log;
+
+        public ImportIntoLevelContribution(
+            ICommandRegistry commands,
+            IMenuService menus,
+            ISceneService scene,
+            ISelectionService selection,
+            EntityFactory factory,
+            IAssetImportService importService,
+            IAssetRegistry registry,
+            IContentStore content,
+            AssetManager manager,
+            ILogService log)
+        {
+            _commands = commands;
+            _menus = menus;
+            _scene = scene;
+            _selection = selection;
+            _factory = factory;
+            _importService = importService;
+            _registry = registry;
+            _content = content;
+            _manager = manager;
+            _log = log;
+        }
+
+        public void Contribute()
+        {
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "File.ImportIntoLevel",
+                Title = "Import Into Level…",
+                Category = "File",
+                Execute = context => { _ = ImportIntoLevelAsync(); },
+            });
+            // "Import" セクションは既存の "Exit" セクションと自動セパレータで区切られる。
+            _menus.Menu("MainMenu/File").Section("Import").Add("File.ImportIntoLevel");
+        }
+
+        private async Task ImportIntoLevelAsync()
+        {
+            try
+            {
+                await ImportIntoLevelCoreAsync();
+            }
+            catch (Exception ex)
+            {
+                // fire-and-forget(メニューコマンド)なので、ここで握り潰さず必ず痕跡を残す。
+                _log.Log(LogLevel.Error, $"Import Into Level failed: {ex.Message}", category: "Import");
+                System.Diagnostics.Debug.WriteLine($"[ImportIntoLevel] failed: {ex}");
+            }
+        }
+
+        private async Task ImportIntoLevelCoreAsync()
+        {
+            // ---- 1) ソース FBX を選ぶ。 ----
+            var lifetime = Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime;
+            if (lifetime?.MainWindow is not { } window)
+            {
+                return;
+            }
+            IReadOnlyList<IStorageFile> files = await window.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "Import Into Level",
+                AllowMultiple = false,
+                FileTypeFilter = new[] { new FilePickerFileType("FBX Scene") { Patterns = new[] { "*.fbx" } } },
+            });
+            string? sourcePath = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+            if (string.IsNullOrEmpty(sourcePath))
+            {
+                return;
+            }
+
+            // ---- 2) 取り込み先フォルダ(<コンテンツルート>/<FBX名>)を用意し、メッシュ + マニフェストをインポートする。 ----
+            // 仮想ルートは "/" ではなく EditorPaths.ContentVirtualRoot("/Game")。"/" は索引に存在しない。
+            string baseName = Path.GetFileNameWithoutExtension(sourcePath);
+            string contentRoot = EditorPaths.ContentVirtualRoot;
+            string folderVirtual = contentRoot + "/" + baseName;
+            if (!_content.FolderExists(folderVirtual)
+                && !_content.TryCreateFolder(contentRoot, baseName, out folderVirtual))
+            {
+                folderVirtual = contentRoot; // フォルダが作れない場合はコンテンツルート直下へ(致命ではない)
+            }
+
+            _log.Log(LogLevel.Info, $"Import Into Level: {sourcePath} -> {folderVirtual}", category: "Import");
+            SceneImportOutcome? outcome = await _importService.ImportSceneAsync(folderVirtual, sourcePath);
+            if (outcome is null)
+            {
+                _log.Log(LogLevel.Error, $"Import Into Level: import failed for {sourcePath}(インポータ実行または採用に失敗)", category: "Import");
+                return;
+            }
+
+            // ツール出力ファイル名 → メッシュ AssetId(GUID は native ツールがヘッダへ焼済み。索引から引く)。
+            var meshIds = new Dictionary<string, AssetId>(StringComparer.OrdinalIgnoreCase);
+            foreach ((string fileName, string virtualPath) in outcome.AdoptedAssets)
+            {
+                if (_registry.TryGetAsset(virtualPath, out AssetRecord record))
+                {
+                    meshIds[fileName] = record.AssetId;
+                }
+            }
+
+            FbxSceneManifest? manifest = outcome.Manifest;
+            if (manifest is null)
+            {
+                return; // 旧ツール等でマニフェストが無い場合はメッシュ採用のみで終了
+            }
+
+            // ---- 3) テクスチャ解決 → マテリアル復元 → エンティティ生成。 ----
+            Dictionary<string, AssetId> materialIds = await CreateMaterialsAsync(manifest, sourcePath, folderVirtual);
+            int entityCount = CreateEntities(manifest, baseName, meshIds, materialIds);
+            _log.Log(LogLevel.Info,
+                $"Import Into Level: meshes={meshIds.Count} materials={materialIds.Count} entities={entityCount}",
+                category: "Import");
+        }
+
+        // ===== マテリアル復元 =====
+
+        /// <summary>マニフェストのマテリアル定義から MaterialAsset(.znasset)を生成する。名前 → AssetId を返す。</summary>
+        private async Task<Dictionary<string, AssetId>> CreateMaterialsAsync(
+            FbxSceneManifest manifest, string sourcePath, string folderVirtual)
+        {
+            string sourceDir = Path.GetDirectoryName(sourcePath) ?? ".";
+            uint textureTypeId = AssetTypeKey.Of(typeof(Texture2DAsset));
+
+            // 既存テクスチャアセットの再利用表(ファイル名ステム → AssetId)。再インポートの重複を避ける。
+            var textureByStem = new Dictionary<string, AssetId>(StringComparer.OrdinalIgnoreCase);
+            foreach (AssetRecord record in _registry.Enumerate())
+            {
+                if (record.TypeId == textureTypeId)
+                {
+                    textureByStem.TryAdd(Path.GetFileNameWithoutExtension(record.Path), record.AssetId);
+                }
+            }
+
+            var materialIds = new Dictionary<string, AssetId>(StringComparer.Ordinal);
+            foreach (FbxSceneMaterial material in manifest.Materials)
+            {
+                if (string.IsNullOrEmpty(material.Name) || materialIds.ContainsKey(material.Name))
+                {
+                    continue;
+                }
+
+                AssetId albedoId = await ResolveTextureAsync(
+                    sourceDir, folderVirtual, textureByStem, material.AlbedoTexture, material.AlbedoTextureRelative);
+                AssetId normalId = await ResolveTextureAsync(
+                    sourceDir, folderVirtual, textureByStem, material.NormalTexture, material.NormalTextureRelative);
+                AssetId roughnessId = await ResolveTextureAsync(
+                    sourceDir, folderVirtual, textureByStem, material.RoughnessTexture, material.RoughnessTextureRelative);
+                AssetId metallicId = await ResolveTextureAsync(
+                    sourceDir, folderVirtual, textureByStem, material.MetallicTexture, material.MetallicTextureRelative);
+
+                // グラフ構築: Albedo テクスチャがあれば TextureSample.RGB → BaseColor、
+                // 無ければ Vector3(baseColor 係数)→ BaseColor。Roughness/Metallic もテクスチャがあれば
+                // TextureSample.R(単一チャネル・linear)→ ピンへ接続、無ければピン既定値へフォールバック。
+                var graph = new MaterialGraph();
+                graph.Output.Roughness.DefaultValue = material.Roughness;
+                graph.Output.Metallic.DefaultValue = material.Metallic;
+                if (albedoId.IsValid)
+                {
+                    var sample = new TextureSampleNode
+                    {
+                        Texture = new AssetId<Texture2DAsset>(albedoId),
+                        ParameterName = "Albedo",
+                        EditorX = 160,
+                        EditorY = 160,
+                    };
+                    graph.Add(sample);
+                    graph.Connect(sample.Outputs.First(p => p.Name == "RGB"), graph.Output.BaseColor);
+                }
+                else
+                {
+                    float[] color = material.BaseColor;
+                    var constant = new Vector3Node
+                    {
+                        X = color.Length > 0 ? color[0] : 0.8f,
+                        Y = color.Length > 1 ? color[1] : 0.8f,
+                        Z = color.Length > 2 ? color[2] : 0.8f,
+                        EditorX = 160,
+                        EditorY = 160,
+                    };
+                    graph.Add(constant);
+                    graph.Connect(constant.Outputs[0], graph.Output.BaseColor);
+                }
+                // ノーマルマップ: Output.Normal へ接続(生成コードが微分 TBN でワールドへ変換する)。
+                if (normalId.IsValid)
+                {
+                    var normalSample = new TextureSampleNode
+                    {
+                        Texture = new AssetId<Texture2DAsset>(normalId),
+                        ParameterName = "Normal",
+                        EditorX = 160,
+                        EditorY = 360,
+                    };
+                    graph.Add(normalSample);
+                    graph.Connect(normalSample.Outputs.First(p => p.Name == "RGB"), graph.Output.Normal);
+                }
+                // ラフネス/メタリック: スカラ(linear)なので単一チャネル R を対応ピンへ接続する。
+                // (テクスチャは linear データ。ランタイムは Unorm でサンプルするので色空間変換は不要。)
+                if (roughnessId.IsValid)
+                {
+                    var roughnessSample = new TextureSampleNode
+                    {
+                        Texture = new AssetId<Texture2DAsset>(roughnessId),
+                        ParameterName = "Roughness",
+                        EditorX = 160,
+                        EditorY = 560,
+                    };
+                    graph.Add(roughnessSample);
+                    graph.Connect(roughnessSample.Outputs.First(p => p.Name == "R"), graph.Output.Roughness);
+                }
+                if (metallicId.IsValid)
+                {
+                    var metallicSample = new TextureSampleNode
+                    {
+                        Texture = new AssetId<Texture2DAsset>(metallicId),
+                        ParameterName = "Metallic",
+                        EditorX = 160,
+                        EditorY = 760,
+                    };
+                    graph.Add(metallicSample);
+                    graph.Connect(metallicSample.Outputs.First(p => p.Name == "R"), graph.Output.Metallic);
+                }
+
+                var asset = new MaterialAsset
+                {
+                    Graph = MaterialGraphDocument.FromGraph(graph),
+                };
+                // AssetId は自前採番(索引の反映を待たずに参照へ使える)。cook はランタイム解決時に走る。
+                AssetId id = AssetId.New();
+                byte[] bytes = _manager.Serialize(asset, id, editorMetadata: null);
+                if (_content.TryWriteAsset(folderVirtual, "M_" + material.Name + AssetFile.Extension, bytes, out _))
+                {
+                    materialIds[material.Name] = id;
+                }
+            }
+            return materialIds;
+        }
+
+        /// <summary>
+        /// FBX が参照するテクスチャを AssetId へ解決する。既存アセット(ファイル名ステム一致)を優先し、
+        /// 無ければ実ファイル(絶対 → FBX 相対 → FBX 隣のファイル名)を探してインポートする。
+        /// </summary>
+        private async Task<AssetId> ResolveTextureAsync(
+            string sourceDir, string folderVirtual, Dictionary<string, AssetId> textureByStem,
+            string absolute, string relative)
+        {
+            string fileName = Path.GetFileName(!string.IsNullOrEmpty(relative) ? relative : absolute);
+            if (string.IsNullOrEmpty(fileName))
+            {
+                return default; // テクスチャ参照なし
+            }
+
+            string stem = Path.GetFileNameWithoutExtension(fileName);
+            if (textureByStem.TryGetValue(stem, out AssetId existing))
+            {
+                return existing;
+            }
+
+            // オーサリング時の絶対パスは大抵無効なので、FBX 起点の相対を優先的に探す。
+            // 拡張子は参照どおり → .tga → .png の順で試す(FBX が .png を参照していても
+            // 手元の実体が .tga(等)のことはよくある。インポータ対応形式に限る)。
+            var candidates = new List<string>();
+            void AddWithExtensionVariants(string path)
+            {
+                if (string.IsNullOrEmpty(path))
+                {
+                    return;
+                }
+                candidates.Add(path);
+                candidates.Add(Path.ChangeExtension(path, ".tga"));
+                candidates.Add(Path.ChangeExtension(path, ".png"));
+            }
+            AddWithExtensionVariants(string.IsNullOrEmpty(relative) ? string.Empty : Path.Combine(sourceDir, relative));
+            AddWithExtensionVariants(Path.Combine(sourceDir, fileName));
+            AddWithExtensionVariants(absolute);
+            string? found = candidates.FirstOrDefault(c => !string.IsNullOrEmpty(c) && File.Exists(c));
+            if (found is null)
+            {
+                // 実体無し。FBX と同じフォルダに画像(.tga/.png)を置けば拾える(参照と拡張子が違ってもよい)。
+                _log.Log(LogLevel.Warning,
+                    $"Import Into Level: texture not found: {fileName}(FBXフォルダ {sourceDir} に実体がありません。マテリアルは baseColor へフォールバック)",
+                    category: "Import");
+                return default;
+            }
+
+            string? virtualPath = await _importService.ImportIntoAsync(folderVirtual, found);
+            if (virtualPath is null || !_registry.TryGetAsset(virtualPath, out AssetRecord record))
+            {
+                _log.Log(LogLevel.Warning,
+                    $"Import Into Level: texture import failed: {found}", category: "Import");
+                return default;
+            }
+            textureByStem[stem] = record.AssetId;
+            return record.AssetId;
+        }
+
+        // ===== エンティティ生成 =====
+
+        private int CreateEntities(FbxSceneManifest manifest, string rootName,
+            Dictionary<string, AssetId> meshIds, Dictionary<string, AssetId> materialIds)
+        {
+            if (_scene.ActiveDocument is null)
+            {
+                _scene.NewEmptyScene(rootName);
+            }
+            LevelDocument doc = _scene.ActiveDocument!;
+
+            // ルート(グループ)エンティティ。ノードは全部この子(FBX の global transform を使うので階層は平坦で等価)。
+            var root = new Entity
+            {
+                Id = doc.AllocateEntityId(),
+                Name = rootName,
+                TypeLabel = "TransformComponent",
+            };
+            if (_factory.CreateComponent("TransformComponent") is { } rootTransform)
+            {
+                rootTransform.Id = doc.AllocateComponentId();
+                root.AddComponent(rootTransform);
+            }
+            doc.ApplyLocalChange(new CreateEntity(root, EntityId.None, doc.Asset.Entities.Count));
+
+            int childIndex = 0;
+            foreach (FbxSceneNode node in manifest.Nodes)
+            {
+                if (!meshIds.TryGetValue(node.File, out AssetId meshId))
+                {
+                    continue;
+                }
+
+                ComponentInstance? transform = _factory.CreateComponent("TransformComponent");
+                ComponentInstance? meshComponent = _factory.CreateComponent("StaticMeshComponent");
+                if (transform is null || meshComponent is null)
+                {
+                    continue; // スキーマ未整備(SchemaDump 未生成)の場合は何もできない
+                }
+
+                transform.Values.Fields["_translation"] = Vec3(node.Translation, 0f);
+                transform.Values.Fields["_rotation"] = Quat(node.Rotation);
+                transform.Values.Fields["_scale"] = Vec3(node.Scale, 1f);
+
+                meshComponent.Values.Fields["_mesh"] = new ScalarValue(meshId.ToString());
+                var overrides = new ArrayValue();
+                foreach (string materialName in node.Materials)
+                {
+                    // スロット位置は保持する(未解決スロットは空文字 = 既定マテリアル)。
+                    overrides.Items.Add(new ScalarValue(
+                        materialIds.TryGetValue(materialName, out AssetId materialId) ? materialId.ToString() : string.Empty));
+                }
+                meshComponent.Values.Fields["_overrideMaterials"] = overrides;
+
+                var entity = new Entity
+                {
+                    Id = doc.AllocateEntityId(),
+                    Name = node.Name,
+                    TypeLabel = "StaticMeshComponent",
+                };
+                transform.Id = doc.AllocateComponentId();
+                meshComponent.Id = doc.AllocateComponentId();
+                entity.AddComponent(transform);
+                entity.AddComponent(meshComponent);
+                entity.ActiveComponent = meshComponent;
+
+                // 1 エンティティ = 1 変更(SceneSync は Created 単位で Spawn + 全コンポーネント Attach を送る)。
+                doc.ApplyLocalChange(new CreateEntity(entity, root.Id, childIndex++));
+            }
+
+            _selection.SetSelection(new object[] { root }, source: this);
+            return childIndex;
+        }
+
+        private static StructValue Vec3(IReadOnlyList<float> values, float fallback)
+        {
+            var result = new StructValue();
+            result.Fields["_x"] = new ScalarValue(values.Count > 0 ? values[0] : fallback);
+            result.Fields["_y"] = new ScalarValue(values.Count > 1 ? values[1] : fallback);
+            result.Fields["_z"] = new ScalarValue(values.Count > 2 ? values[2] : fallback);
+            return result;
+        }
+
+        private static StructValue Quat(IReadOnlyList<float> values)
+        {
+            var result = new StructValue();
+            result.Fields["_x"] = new ScalarValue(values.Count > 0 ? values[0] : 0f);
+            result.Fields["_y"] = new ScalarValue(values.Count > 1 ? values[1] : 0f);
+            result.Fields["_z"] = new ScalarValue(values.Count > 2 ? values[2] : 0f);
+            result.Fields["_w"] = new ScalarValue(values.Count > 3 ? values[3] : 1f);
+            return result;
+        }
+    }
+}

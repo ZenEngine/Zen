@@ -5,7 +5,7 @@
 #include <ZnRhi/Rhi.h>
 
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
-#include <DebugView.PsDebugView.g.h>
+#include <Passes/DebugView.PsDebugView.g.h>
 
 namespace zen
 {
@@ -16,8 +16,8 @@ namespace zen
 	{
 		// フルスクリーンの可視化 PSO。深度・ブレンド無し(選択バッファ → 表示用 LDR の変換のみ)。
 		rhi::GraphicsPipelineDesc desc{};
-		desc.vertexShader = shaders.GetBytecode("DebugView", "VsDebugView");
-		desc.pixelShader = shaders.GetBytecode("DebugView", "PsDebugView");
+		desc.vertexShader = shaders.GetBytecode("Passes.DebugView", "VsDebugView");
+		desc.pixelShader = shaders.GetBytecode("Passes.DebugView", "PsDebugView");
 		desc.topology = rhi::PrimitiveTopology::TriangleList;
 		desc.raster.cullMode = rhi::CullMode::None;
 		desc.depthStencil.depthTestEnable = false;
@@ -50,7 +50,7 @@ namespace zen
 			RGTextureHandle output{};
 		};
 		const DebugViewPassData& pass{ graph.AddRasterPass<DebugViewPassData>(
-			u8"DebugView",
+			u8"Passes.DebugView",
 			[&](RenderGraphBuilder& builder, DebugViewPassData& passData)
 			{
 				// 全対象を Read 宣言する(実際に表示するのは 1 枚だが、宣言による生存で

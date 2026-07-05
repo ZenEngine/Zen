@@ -1,4 +1,4 @@
-module ZenMaterial;
+module "ZnShaders.Scene.ZenMaterial";
 
 // bindless サンプル用の静的サンプラ(RhiTests/Shaders/Sampling.slang と同じヒープスロット規約)。
 SamplerState gLinearWrap : register(s3);
@@ -42,6 +42,33 @@ public struct MaterialSurface
     public float3 emissive;
     public float alpha;
 };
+
+// スクリーン微分から接空間基底(cotangent frame)を作り、ノーマルマップの法線をワールドへ変換する。
+// 頂点フォーマットにタンジェントが無い(pos/normal/uv の 32B)ため、ddx/ddy から導出する(Mikkelsen 流)。
+// encodedNormalTS は**テクスチャ符号化([0,1])**のタンジェント空間法線(サンプル値をそのまま渡す)。
+public float3 PerturbNormalFromMap(SurfaceContext ctx, float3 encodedNormalTS)
+{
+    const float3 normalTS = normalize(encodedNormalTS * 2.0 - 1.0);
+    const float3 n = normalize(ctx.normalWS);
+    const float3 dp1 = ddx(ctx.positionWS);
+    const float3 dp2 = ddy(ctx.positionWS);
+    const float2 duv1 = ddx(ctx.uv0);
+    const float2 duv2 = ddy(ctx.uv0);
+    const float3 dp2perp = cross(dp2, n);
+    const float3 dp1perp = cross(n, dp1);
+    float3 tangent = dp2perp * duv1.x + dp1perp * duv2.x;
+    float3 bitangent = dp2perp * duv1.y + dp1perp * duv2.y;
+    const float maxLenSq = max(dot(tangent, tangent), dot(bitangent, bitangent));
+    if (maxLenSq <= 1e-20)
+    {
+        return n; // UV 退化(微分ゼロ)は摂動なし
+    }
+    const float invMax = rsqrt(maxLenSq);
+    tangent *= invMax;
+    bitangent *= invMax;
+    // world = T*x + B*y + N*z(明示式。mul の行列規約に依存しない)
+    return normalize(tangent * normalTS.x + bitangent * normalTS.y + n * normalTS.z);
+}
 
 public interface IMaterial
 {

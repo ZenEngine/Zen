@@ -12,7 +12,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderCore/PassConstants.h>
 // Fullscreen.slang の CompositePassConstants(b2)の生成ミラー。
-#include <Fullscreen.PsComposite.g.h>
+#include <Passes/Fullscreen.PsComposite.g.h>
 #include <ZnRenderCore/IRenderFeature.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnRenderIntegration/ViewportRenderer.h>
@@ -163,8 +163,8 @@ namespace zen
 		}
 		// オフスクリーン color を backbuffer へ 1:1 コピーする合成 PSO(Fullscreen VS + PsComposite)。
 		rhi::GraphicsPipelineDesc desc{};
-		desc.vertexShader = _renderSystem->GetShaderLibrary().GetBytecode("Fullscreen", "VsFullscreen");
-		desc.pixelShader = _renderSystem->GetShaderLibrary().GetBytecode("Fullscreen", "PsComposite");
+		desc.vertexShader = _renderSystem->GetShaderLibrary().GetBytecode("Passes.Fullscreen", "VsFullscreen");
+		desc.pixelShader = _renderSystem->GetShaderLibrary().GetBytecode("Passes.Fullscreen", "PsComposite");
 		desc.topology = rhi::PrimitiveTopology::TriangleList;
 		desc.raster.cullMode = rhi::CullMode::None;
 		desc.depthStencil.depthTestEnable = false;

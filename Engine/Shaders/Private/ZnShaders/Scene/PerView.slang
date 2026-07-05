@@ -1,4 +1,4 @@
-module PerView;
+module "ZnShaders.Scene.PerView";
 
 public struct PerView
 {

@@ -7,12 +7,14 @@
 
 namespace zen
 {
+	class AutoExposurePass;
 	class DirectionalLightFeature;
 	class RenderGraph;
 	class RenderScene;
 	class RenderView;
 	class ShaderLibrary;
 	class DebugViewPass;
+	class GridPass;
 	class SkyAtmosphereFeature;
 	class SSAOPass;
 	class TonemapPass;
@@ -54,6 +56,10 @@ namespace zen
 		[[nodiscard]] TonemapPass& Tonemap() noexcept { return *_tonemapPass; }
 		[[nodiscard]] const TonemapPass& Tonemap() const noexcept { return *_tonemapPass; }
 
+		/** 自動露出(ヒストグラム + EV100)パス。r.AutoExposure で有効/無効(Renderer/Private/AutoExposurePass.h)。 */
+		[[nodiscard]] AutoExposurePass& AutoExposure() noexcept { return *_autoExposurePass; }
+		[[nodiscard]] const AutoExposurePass& AutoExposure() const noexcept { return *_autoExposurePass; }
+
 	private:
 		/**
 		* 大気散乱のパス群(LUT 生成 CS ×4 → フルスクリーン合成)を graph へ積む。
@@ -68,7 +74,9 @@ namespace zen
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
 		std::unique_ptr<SSAOPass> _ssaoPass;
+		std::unique_ptr<AutoExposurePass> _autoExposurePass; // 自動露出(r.AutoExposure で切り替え)
 		std::unique_ptr<TonemapPass> _tonemapPass;
 		std::unique_ptr<DebugViewPass> _debugViewPass; // バッファ可視化(r.DebugView で切り替え)
+		std::unique_ptr<GridPass> _gridPass;           // エディタ床グリッド(r.Grid で切り替え)
 	};
 }

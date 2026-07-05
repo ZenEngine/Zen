@@ -5,7 +5,7 @@
 #include <ZnRhi/Rhi.h>
 
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
-#include <ZnShaders.PostProcess.Tonemap.PsTonemap.g.h>
+#include <ZnShaders/PostProcess/Tonemap.PsTonemap.g.h>
 
 namespace zen
 {
@@ -35,7 +35,7 @@ namespace zen
 	}
 
 	RGTextureHandle TonemapPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-		uint32_t width, uint32_t height)
+		uint32_t width, uint32_t height, RGBufferHandle autoExposureState)
 	{
 		// LDR 出力(backbuffer と同形式。UiRenderer の合成はこれを 1:1 コピーする)。
 		rhi::TextureDesc ldrDesc{};
@@ -48,6 +48,7 @@ namespace zen
 		struct TonemapPassData
 		{
 			RGTextureHandle sceneColor{};
+			RGBufferHandle autoExposure{};
 			RGTextureHandle output{};
 		};
 		const TonemapPassData& pass{ graph.AddRasterPass<TonemapPassData>(
@@ -55,6 +56,11 @@ namespace zen
 			[&](RenderGraphBuilder& builder, TonemapPassData& passData)
 			{
 				passData.sceneColor = builder.Read(sceneColorHdr, rhi::PipelineAccess::SrvPixel);
+				if (autoExposureState.IsValid())
+				{
+					// 自動露出の縮約 CS の出力を読む(依存宣言で UAV 書き → SRV 読みのバリアが引かれる)。
+					passData.autoExposure = builder.Read(autoExposureState, rhi::PipelineAccess::SrvPixel);
+				}
 				passData.output = builder.UseColorTarget(tonemappedColor, rhi::RenderTargetAction::Clear_Store);
 			},
 			[device = &_device, pipeline = _pipeline, exposure = _settings.exposure](
@@ -64,6 +70,9 @@ namespace zen
 				shadergen::gTonemapConstantsCB constants{};
 				constants.sceneColorIndex = device->GetSrvIndex(registry.GetTexture(passData.sceneColor));
 				constants.exposure = exposure;
+				constants.exposureBufferIndex = passData.autoExposure.IsValid()
+					? device->GetSrvIndex(registry.GetBuffer(passData.autoExposure))
+					: rhi::InvalidBindlessIndex;
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形

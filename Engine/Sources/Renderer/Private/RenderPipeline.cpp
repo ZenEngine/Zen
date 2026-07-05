@@ -1,5 +1,7 @@
-﻿#include <ZnRenderer/RenderPipeline.h>
+#include <ZnRenderer/RenderPipeline.h>
+#include "AutoExposurePass.h"
 #include "DebugViewPass.h"
+#include "GridPass.h"
 #include "SSAOPass.h"
 #include "TonemapPass.h"
 #include <ZnRenderer/RenderScene.h>
@@ -24,12 +26,12 @@
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Math/Vector4.h>
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは各 .g.h の static_assert が保証)。
-#include <DeferredLighting.PsDeferredLighting.g.h>
-#include <ZnShaders.SkyAtmosphere.SkyTransmittanceLut.CsSkyTransmittanceLut.g.h>
-#include <ZnShaders.SkyAtmosphere.SkyMultiScatteringLut.CsSkyMultiScatteringLut.g.h>
-#include <ZnShaders.SkyAtmosphere.SkyViewLut.CsSkyViewLut.g.h>
-#include <ZnShaders.SkyAtmosphere.SkyAerialPerspectiveLut.CsSkyAerialPerspectiveLut.g.h>
-#include <ZnShaders.SkyAtmosphere.SkyRayMarching.PsSkyRayMarching.g.h>
+#include <Passes/DeferredLighting.PsDeferredLighting.g.h>
+#include <ZnShaders/SkyAtmosphere/SkyTransmittanceLut.CsSkyTransmittanceLut.g.h>
+#include <ZnShaders/SkyAtmosphere/SkyMultiScatteringLut.CsSkyMultiScatteringLut.g.h>
+#include <ZnShaders/SkyAtmosphere/SkyViewLut.CsSkyViewLut.g.h>
+#include <ZnShaders/SkyAtmosphere/SkyAerialPerspectiveLut.CsSkyAerialPerspectiveLut.g.h>
+#include <ZnShaders/SkyAtmosphere/SkyRayMarching.PsSkyRayMarching.g.h>
 #include <cstdint>
 #include <cstring>
 
@@ -44,14 +46,20 @@ namespace zen
 	static CVarInt GCVarDebugView(u8"r.DebugView", 0,
 		u8"バッファ可視化: 0=None 1=Albedo 2=Normal 3=Roughness 4=Metallic 5=Depth 6=SSAO 7=SceneColorHDR");
 
+	// エディタ床グリッド。lighting/sky の後・tonemap の前に Y=0 平面へ合成する(GridPass)。
+	static CVarInt GCVarGrid(u8"r.Grid", 1, u8"エディタ床グリッド表示: 0=Off 1=On");
+
+	// 自動露出(ヒストグラム + EV100 + 時間適応)。0 でマニュアル露出(Tonemap Settings の exposure)。
+	static CVarInt GCVarAutoExposure(u8"r.AutoExposure", 1, u8"自動露出: 0=Manual 1=Histogram");
+
 	RenderPipeline::RenderPipeline(rhi::Device& device, ShaderLibrary& shaders)
 		: _device{ device }
 	{
 		// フルスクリーンのライティング PSO。深度テスト無し・単一カラー(HDR シーンカラーと同形式)。
 		// ライトバッファはここでは持たない(PointLightFeature / DirectionalLightFeature が所有)。
 		rhi::GraphicsPipelineDesc desc{};
-		desc.vertexShader = shaders.GetBytecode("DeferredLighting", "VsDeferredLighting");
-		desc.pixelShader = shaders.GetBytecode("DeferredLighting", "PsDeferredLighting");
+		desc.vertexShader = shaders.GetBytecode("Passes.DeferredLighting", "VsDeferredLighting");
+		desc.pixelShader = shaders.GetBytecode("Passes.DeferredLighting", "PsDeferredLighting");
 		desc.topology = rhi::PrimitiveTopology::TriangleList;
 		desc.raster.cullMode = rhi::CullMode::None;
 		desc.depthStencil.depthTestEnable = false;
@@ -65,11 +73,17 @@ namespace zen
 		// SSAO(XeGTAO)。G-Buffer 深度+法線から AO term を計算し、ライティングの環境光へ乗算する。
 		_ssaoPass = std::make_unique<SSAOPass>(device, shaders);
 
+		// 自動露出(ヒストグラム + EV100)。トーンマップの露出を GPU 常駐値で毎フレーム更新する。
+		_autoExposurePass = std::make_unique<AutoExposurePass>(device, shaders);
+
 		// トーンマップ(GT + sRGB OETF)。HDR シーンカラーを最終段で LDR へ変換する。
 		_tonemapPass = std::make_unique<TonemapPass>(device, shaders);
 
 		// バッファ可視化(r.DebugView)。有効時はトーンマップの代わりに選択バッファを表示する。
 		_debugViewPass = std::make_unique<DebugViewPass>(device, shaders);
+
+		// エディタ床グリッド(r.Grid)。フルスクリーンで Y=0 平面へ合成する。
+		_gridPass = std::make_unique<GridPass>(device, shaders);
 	}
 
 	RenderPipeline::~RenderPipeline()
@@ -191,7 +205,7 @@ namespace zen
 			RGTextureHandle output{};
 		};
 		const LightingPassData& lighting{ graph.AddRasterPass<LightingPassData>(
-			u8"DeferredLighting",
+			u8"Passes.DeferredLighting",
 			[&](RenderGraphBuilder& builder, LightingPassData& passData)
 			{
 				passData.baseColor = builder.Read(gbuffer.baseColor, rhi::PipelineAccess::SrvPixel);
@@ -254,8 +268,25 @@ namespace zen
 				static_cast<DebugViewMode>(debugViewValue), _tonemapPass->Settings().exposure, nearPlane);
 		}
 
-		// ---- トーンマップ(GT + sRGB OETF): HDR → LDR。返り値 = 表示用 LDR。 ----
-		return _tonemapPass->AddPass(graph, sceneColor, width, height);
+		// ---- 自動露出(r.AutoExposure): HDR シーンカラーから露出を GPU 上で計測・適応する。 ----
+		// 無効時はパスを積まない(= コストゼロ。トーンマップはマニュアル露出へフォールバック)。
+		RGBufferHandle autoExposureState{};
+		if (GCVarAutoExposure.Get() != 0)
+		{
+			autoExposureState = _autoExposurePass->AddPasses(graph, sceneColor, width, height);
+		}
+
+		// ---- トーンマップ(GT + sRGB OETF): HDR → LDR。 ----
+		RGTextureHandle ldrColor{ _tonemapPass->AddPass(graph, sceneColor, width, height, autoExposureState) };
+
+		// ---- エディタ床グリッド(r.Grid): tonemap 後の LDR へ Y=0 平面のグリッドを深度テスト付きで
+		//      合成する。HDR 段だと exposure×トーンマップで線が飽和するため、あえてここで乗せる。 ----
+		if (GCVarGrid.Get() != 0)
+		{
+			ldrColor = _gridPass->AddPass(graph, ldrColor, gbuffer.depth, view);
+		}
+
+		return ldrColor;
 	}
 
 	RGTextureHandle RenderPipeline::AddSkyAtmospherePasses(RenderGraph& graph, const SkyAtmosphereFeature& sky,

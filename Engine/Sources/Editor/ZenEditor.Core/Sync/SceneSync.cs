@@ -72,6 +72,14 @@ namespace ZenEditor.Core.Sync
     public interface ISyncAssetPathResolver
     {
         bool TryResolve(AssetId id, out string absolutePath, out IReadOnlyList<AssetId> dependencies);
+
+        /// <summary>
+        /// この id の解決に重い cook(material の Slang コンパイル / texture の BC7 等)が必要か。
+        /// false(メッシュ等のソース直読み型、または cook キャッシュが有効)なら <see cref="TryResolve"/> は
+        /// 軽量(索引引きのみ)なので、SceneSync は UI スレッドで即時解決してよい。
+        /// 既定 false = 常に即時解決(テスト/ヘッドレスの互換動作)。
+        /// </summary>
+        bool RequiresCook(AssetId id) => false;
     }
 
     /// <summary>

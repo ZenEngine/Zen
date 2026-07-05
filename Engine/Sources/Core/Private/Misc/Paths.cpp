@@ -23,7 +23,7 @@ namespace zen::Paths
 		}
 
 		// ディレクトリ名のASCIIケース無視比較。実行ファイルパスのケーシング(例: "Binaries" と
-		// "binaries")はOSやビルド出力で揺れるため、UE(FPaths::IsSamePath)同様に大小無視で照合する。
+		// "binaries")はOSやビルド出力で揺れるため、大小無視で照合する。
 		[[nodiscard]] bool EqualsIgnoreCaseAscii(PathView lhs, PathView rhs) noexcept
 		{
 			if (lhs.size() != rhs.size())

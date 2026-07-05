@@ -14,6 +14,9 @@ namespace ZenEditor.Material.Model.Nodes
             Metallic = AddInput("Metallic", MaterialValueType.Float1);
             Emissive = AddInput("Emissive", MaterialValueType.Float3);
             Alpha = AddInput("Alpha", MaterialValueType.Float1, 1.0f);
+            // Normal は末尾に追加すること(保存済みグラフの接続はピン index 参照のため、途中挿入は互換を壊す)。
+            // タンジェント空間・テクスチャ符号化([0,1])。未接続なら頂点法線のまま(摂動なし)。
+            Normal = AddInput("Normal", MaterialValueType.Float3);
         }
 
         public override string Title => "Material Output";
@@ -23,6 +26,7 @@ namespace ZenEditor.Material.Model.Nodes
         public NodePin Metallic { get; }
         public NodePin Emissive { get; }
         public NodePin Alpha { get; }
+        public NodePin Normal { get; }
 
         public override MaterialExpr Lower(IMaterialLowering lowering) => lowering.LowerInput(BaseColor);
     }

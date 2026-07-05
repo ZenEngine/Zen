@@ -6,7 +6,7 @@
 namespace zen
 {
 	/**
-	* Transform コンポーネント(ローカル transform を持つ。UE USceneComponent 相当だが<b>コンポーネント階層は持たない</b>)。
+	* Transform コンポーネント(ローカル transform を持つ。<b>コンポーネント階層は持たない</b>)。
 	* transform の親子は Entity(GameObject)階層で表す(Unity 流)。1 エンティティ内のコンポーネントはフラット。
 	*/
 	ZNCLASS()

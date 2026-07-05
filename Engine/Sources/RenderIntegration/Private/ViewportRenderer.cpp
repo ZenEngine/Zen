@@ -8,7 +8,7 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Math/Matrix44.h>
 // PerView.slang の PerView(b1)の生成ミラー(gViewParamsCB)。PerView を import する任意のエントリの .g.h に含まれる。
-#include <DeferredLighting.PsDeferredLighting.g.h>
+#include <Passes/DeferredLighting.PsDeferredLighting.g.h>
 #include <cstring>
 
 namespace zen

@@ -3,7 +3,7 @@
 
 // 透過率 LUT 生成 CS。各テクセル = (高度, 天頂角) から大気上端方向への透過率。
 // 出力想定: 256x64 RGBA16F(サイズは SkyAtmosphereConstants.transmittanceLutSize)。
-import ZnShaders.SkyAtmosphere;
+import ZnShaders.SkyAtmosphere.Common;
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gSkyTransmittanceConstantsCB)を充填し SetPassConstants で供給する。
 struct SkyTransmittanceLutPassConstants

@@ -76,6 +76,12 @@ namespace zen
 		[[nodiscard]] uint32_t ParamOffset() const noexcept { return _paramOffset; }
 		void SetParamOffset(uint32_t offset) noexcept { _paramOffset = offset; }
 
+		/** テクスチャ参照(後着 RegisterAssetPath 時の逆引き evict 用。ResourceManager が使う)。 */
+		[[nodiscard]] Span<const TextureRef> Textures() const noexcept
+		{
+			return Span<const TextureRef>{ _textures.data(), _textures.size() };
+		}
+
 	private:
 		std::vector<std::byte> _pixelShader{};
 		std::vector<std::byte> _paramBlock{};

@@ -14,7 +14,7 @@ namespace zen
 
 	/**
 	* runtime のメッシュ資産(Resource 層)。identity(基底 Guid)+ ローカル bounds + per-asset の render resource
-	* (`StaticMeshRenderResource`)を束ねる。UE の `UStaticMesh` 相当。
+	* (`StaticMeshRenderResource`)を束ねる。
 	*
 	* 汎用 Load 経路に対応: `Serialize` が `.znasset`(cooked `RenderMeshData`=独自 BinaryReader 形式)を CPU へ
 	* 復号(device 非依存・pimpl `_pendingMesh` に保持)、`PostLoad` が GPU render resource を生成する。手続き生成は

@@ -2,7 +2,7 @@
 // 各テクセル = (NoV, roughness) に対する GGX スペキュラ積分の scale/bias:
 //   PrefilteredColor * (F0 * lut.x + lut.y)
 // SkyLight(IBL)のスペキュラ項が参照する。ビュー/シーン非依存なので一度だけ生成すればよい。
-// 出力想定: 128x32 以上の RG16F(UE は 128x32、精度重視なら 256x256)。
+// 出力想定: 128x32 以上の RG16F(精度重視なら 256x256)。
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gEnvBrdfConstantsCB)を充填し SetPassConstants で供給する。
 struct EnvBrdfLutPassConstants
@@ -15,23 +15,10 @@ struct EnvBrdfLutPassConstants
 ConstantBuffer<EnvBrdfLutPassConstants> gEnvBrdfConstants : register(b2);
 
 static const uint kSampleCount = 1024;
+import ZnShaders.Core.Sampling;
+
 static const float PI = 3.1415926535897932384626433832795;
 
-// Van der Corput 基数反転 + Hammersley 点列(準モンテカルロの低食い違い量列)。
-float RadicalInverseVdC(uint bits)
-{
-    bits = (bits << 16) | (bits >> 16);
-    bits = ((bits & 0x55555555u) << 1) | ((bits & 0xAAAAAAAAu) >> 1);
-    bits = ((bits & 0x33333333u) << 2) | ((bits & 0xCCCCCCCCu) >> 2);
-    bits = ((bits & 0x0F0F0F0Fu) << 4) | ((bits & 0xF0F0F0F0u) >> 4);
-    bits = ((bits & 0x00FF00FFu) << 8) | ((bits & 0xFF00FF00u) >> 8);
-    return float(bits) * 2.3283064365386963e-10; // / 0x100000000
-}
-
-float2 Hammersley(uint i, uint count)
-{
-    return float2(float(i) / float(count), RadicalInverseVdC(i));
-}
 
 // GGX(Trowbridge-Reitz)の重点サンプリング。接空間(N = +Z)のハーフベクトルを返す。
 float3 ImportanceSampleGGX(float2 xi, float roughness)

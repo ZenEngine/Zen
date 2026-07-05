@@ -12,7 +12,7 @@ namespace zen
 		ZEN_REFLECT_BODY()
 	public:
 		/**
-		* slot ごとの上書きマテリアル(UE の OverrideMaterials 相当。index = materialSlot)。
+		* slot ごとの上書きマテリアル(index = materialSlot)。
 		* 無効 Guid / 範囲外の slot は既定マテリアルで描く。描画結線(WorldRenderBinding)が
 		* 解決結果(TResourcePtr の解決ポインタ)を書き戻してキャッシュするため可変参照も公開する。
 		*/

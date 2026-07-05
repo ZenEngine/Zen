@@ -14,7 +14,7 @@ namespace zen::Paths
 	/// エンジンの Saved(ログ・中間物など、エンジン固有の出力)。= EngineDirectory/Saved。
 	[[nodiscard]] ZNCORE_API Path SavedDirectory();
 
-	/// プロジェクトルート(UE の FPaths::ProjectDir 相当)。既定は Engine の親=リポジトリルート。
+	/// プロジェクトルート。既定は Engine の親=リポジトリルート。
 	/// 将来 SetProjectDirectory で明示指定可能。
 	[[nodiscard]] ZNCORE_API Path ProjectDirectory();
 

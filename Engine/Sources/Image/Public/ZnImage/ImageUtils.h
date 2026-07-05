@@ -12,6 +12,7 @@ namespace zen
 	enum class ImageFormat : uint8_t
 	{
 		Tga,
+		Png,
 	};
 
 	namespace ImageUtils

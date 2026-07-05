@@ -11,7 +11,7 @@ namespace zen
 	{
 		// 既定マテリアル(固定 PBR)。エンジン組み込みの PS を使う。
 		_defaultPipeline = CreateGBufferPipeline(
-			shaders.GetBytecode("MeshGBufferMaterial", "PsMeshGBufferDefault"), u8"MeshGBufferDefaultPipeline");
+			shaders.GetBytecode("Passes.MeshGBuffer", "PsMeshGBufferDefault"), u8"MeshGBufferDefaultPipeline");
 	}
 
 	MaterialShaderCache::~MaterialShaderCache()
@@ -58,7 +58,7 @@ namespace zen
 		// G-Buffer パス固定のステート(MRT 3 枚 + reverse-Z 深度)。パス/ステートの次元を足すときは
 		// キーと一緒にここをパラメータ化する。
 		rhi::GraphicsPipelineDesc desc{};
-		desc.vertexShader = _shaders.GetBytecode("MeshGBufferMaterial", "VsMeshGBufferMaterial");
+		desc.vertexShader = _shaders.GetBytecode("Passes.MeshGBuffer", "VsMeshGBufferMaterial");
 		desc.pixelShader = psBytecode;
 		desc.topology = rhi::PrimitiveTopology::TriangleList;
 		desc.raster.cullMode = rhi::CullMode::Back;

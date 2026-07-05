@@ -69,8 +69,14 @@ namespace ZenEditor.Material.Compiler
             MaterialExpr metallic = Coerce(LowerInput(graph.Output.Metallic), MaterialValueType.Float1, graph.Output);
             MaterialExpr emissive = Coerce(LowerInput(graph.Output.Emissive), MaterialValueType.Float3, graph.Output);
             MaterialExpr alpha = Coerce(LowerInput(graph.Output.Alpha), MaterialValueType.Float1, graph.Output);
+            // Normal は「接続時のみ」摂動を出す(未接続は頂点法線のまま。ピン既定値 0 を法線にしない)。
+            MaterialExpr? normal = LowerConnectedInput(graph.Output.Normal);
+            if (normal != null)
+            {
+                normal = Coerce(normal, MaterialValueType.Float3, graph.Output);
+            }
 
-            string source = Emit(baseColor, roughness, metallic, emissive, alpha);
+            string source = Emit(baseColor, roughness, metallic, emissive, alpha, normal);
             return new SlangCompileResult
             {
                 Source = source,
@@ -171,7 +177,8 @@ namespace ZenEditor.Material.Compiler
             MaterialExpr roughnessRoot,
             MaterialExpr metallicRoot,
             MaterialExpr emissiveRoot,
-            MaterialExpr alphaRoot)
+            MaterialExpr alphaRoot,
+            MaterialExpr? normalRoot)
         {
             _body = new StringBuilder();
             _symbols.Clear();
@@ -191,12 +198,13 @@ namespace ZenEditor.Material.Compiler
             string metallic = EmitExpr(metallicRoot);
             string emissive = EmitExpr(emissiveRoot);
             string alpha = EmitExpr(alphaRoot);
+            string? normal = normalRoot != null ? EmitExpr(normalRoot) : null;
 
             bool hasFields = _params.Count > 0 || _textures.Count > 0;
 
             var header = new StringBuilder();
             header.AppendLine("// Auto-generated material (Slang)");
-            header.AppendLine("import ZenMaterial;");
+            header.AppendLine("import ZnShaders.Scene.ZenMaterial;");
             header.AppendLine();
             header.AppendLine("public struct GeneratedMaterialParams");
             header.AppendLine("{");
@@ -238,7 +246,10 @@ namespace ZenEditor.Material.Compiler
             sb.Append(_body);
             sb.AppendLine("    MaterialSurface surface;");
             sb.AppendLine($"    surface.baseColor = {baseColor};");
-            sb.AppendLine("    surface.normalWS = ctx.normalWS;");
+            // Normal 接続時はタンジェント空間法線([0,1]符号化)を微分 TBN でワールドへ(ZenMaterial.slang)。
+            sb.AppendLine(normal != null
+                ? $"    surface.normalWS = PerturbNormalFromMap(ctx, {normal});"
+                : "    surface.normalWS = ctx.normalWS;");
             sb.AppendLine($"    surface.roughness = {roughness};");
             sb.AppendLine($"    surface.metallic = {metallic};");
             sb.AppendLine($"    surface.emissive = {emissive};");

@@ -2,8 +2,8 @@
 // ここでは頂点エントリと「既定マテリアル」のピクセルエントリを定義する。
 // グラフ由来のマテリアルは、エディタの MaterialCooker が同じテンプレートに GeneratedMaterial を
 // 差し込んだ PS を cook 時にコンパイルする(このファイルの PsMeshGBufferDefault と同型)。
-import ZenMaterial;
-import MeshMaterial;
+import ZnShaders.Scene.ZenMaterial;
+import ZnShaders.Shading.Material;
 
 [shader("vertex")]
 MeshVsOut VsMeshGBufferMaterial(uint vertexId : SV_VertexID)

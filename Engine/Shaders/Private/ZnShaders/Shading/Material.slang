@@ -1,4 +1,4 @@
-module MeshMaterial;
+module "ZnShaders.Shading.Material";
 
 // メッシュ描画のマテリアルテンプレート。頂点フェッチ/変換と G-Buffer パッキングを共通化し、
 // マテリアル固有のシェーディング(IMaterial.evalSurface)をジェネリクスで差し込む。
@@ -11,8 +11,8 @@ module MeshMaterial;
 // パラメータは可変長のマテリアルパラメータバッファ(raw SRV)から Load<T> で読む。
 // レイアウトは自然パッキング(float=4B/float2=8B/float3=12B/float4=16B/uint=4B、宣言順)で、
 // C# MaterialCooker がブロブを構築し、C++ MaterialSystem が offset を割り当てる。
-import PerView;
-import ZenMaterial;
+import ZnShaders.Scene.PerView;
+import ZnShaders.Scene.ZenMaterial;
 
 // b0: ルート32bit定数。C++ MeshFeature.cpp の push 定数(生成ミラー gMeshPushConstantsCB)と一致(80B = 20 dword)。
 cbuffer MeshPushConstants : register(b0)

@@ -7,7 +7,7 @@ namespace zen
 	class IWindowEventListener;
 
 	/**
-	* ビューポートの操作主体(UE FViewportClient 相当)。CameraState を所有し、入力(InputListener 経由)と
+	* ビューポートの操作主体。CameraState を所有し、入力(InputListener 経由)と
 	* 毎フレームの Update で視点を更新する。担当する ViewportContext は ViewportId で疎結合に紐づく
 	* (render 側=EngineLoop が id でこの client と context を対応付け、CameraState から RenderView を作る)。
 	*/

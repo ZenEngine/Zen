@@ -10,7 +10,7 @@ namespace zen
 	class ShaderLibrary;
 
 	/**
-	* スカイライト(IBL 環境光)の feature。UE の SkyLightComponent(SpecifiedCubemap)相当の受け皿。
+	* スカイライト(IBL 環境光)の feature。SkyLightComponent(SpecifiedCubemap)相当の受け皿。
 	*
 	* 所有する永続リソース(いずれも一度焼けば SRV 状態で安定。graph はキャプチャ時のみ import):
 	*  - 環境 BRDF LUT(R16G16_Float)      : split-sum 第 2 項。初回フレームに一度だけ焼く(シーン非依存)
@@ -26,7 +26,7 @@ namespace zen
 	class ZNRENDERER_API SkyLightFeature final
 	{
 	public:
-		// UE と同じ既定(128x32)。バンディングが見えるようなら 256x256 へ。
+		// バンディングが見えるようなら 256x256 へ。
 		static constexpr uint32_t kEnvBrdfLutWidth{ 128 };
 		static constexpr uint32_t kEnvBrdfLutHeight{ 32 };
 

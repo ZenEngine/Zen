@@ -87,6 +87,17 @@ namespace zen
 		}
 		resource->SetSourceGuid(header->assetGuid);
 
+		// ⓪ Imports(コンテナ宣言の被参照アセット)を先に自動ロードする。これにより PostLoad の
+		//    参照解決(ResolveTextureSrv 等)がロード済み索引にヒットする。パス未登録の依存は失敗する
+		//    だけで続行し、後着の RegisterAssetPath 時に参照元ごと再解決される(applier の evict 経路)。
+		for (const Guid& importGuid : header->imports)
+		{
+			if (importGuid.IsValid() && importGuid != header->assetGuid)
+			{
+				(void)LoadResourceByGuid(importGuid);
+			}
+		}
+
 		// ① Serialize: cooked payload → CPU データ復元(device 非依存)。payload は小さいメタ(bulk は各 Resource が読む)。
 		std::vector<std::byte> payload{};
 		(void)ReadAssetPayload(path, *header, payload);
@@ -123,6 +134,37 @@ namespace zen
 		_resourcesByGuid.erase(it);
 		_failedGuidLoads.erase(guid);
 		return true;
+	}
+
+	std::vector<Guid> ResourceManager::EvictMaterialsReferencingTexture(const Guid& textureGuid)
+	{
+		if (!textureGuid.IsValid())
+		{
+			return {};
+		}
+
+		// evict は索引を書き換えるため、先に対象を集めてから外す。
+		std::vector<Guid> evicted{};
+		for (const auto& [guid, resource] : _resourcesByGuid)
+		{
+			if (resource == nullptr || resource->TypeId() != ResMaterial::kTypeId)
+			{
+				continue;
+			}
+			for (const ResMaterial::TextureRef& ref : static_cast<const ResMaterial*>(resource)->Textures())
+			{
+				if (ref.guid == textureGuid)
+				{
+					evicted.push_back(guid);
+					break;
+				}
+			}
+		}
+		for (const Guid& guid : evicted)
+		{
+			(void)EvictByGuid(guid, ResMaterial::kTypeId);
+		}
+		return evicted;
 	}
 
 	void ResourceManager::RegisterGuidPath(const Guid& guid, std::u8string absolutePath)

@@ -188,7 +188,8 @@ namespace ZenEditor.Material.Compiler
                     };
                     foreach (string candidate in candidates)
                     {
-                        if (File.Exists(Path.Combine(candidate, "ZenMaterial.slang")))
+                        // 目印はシェーダ再編後の配置(ZnShaders/Scene/ZenMaterial.slang)。
+                        if (File.Exists(Path.Combine(candidate, "ZnShaders", "Scene", "ZenMaterial.slang")))
                         {
                             return candidate;
                         }

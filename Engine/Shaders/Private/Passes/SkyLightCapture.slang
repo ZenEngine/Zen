@@ -1,3 +1,4 @@
+import ZnShaders.Core.Sampling;
 // スカイライト(IBL)キャプチャ CS 群。equirectangular(パノラマ .hdr/.exr)テクスチャから
 //   1. CsEquirectToCube   : 環境キューブマップ(ソース)を焼く
 //   2. CsSkyIrradianceSh  : ディフューズ放射照度を SH9(L2)へ射影(バッファ 9×float4)
@@ -192,15 +193,6 @@ ConstantBuffer<PrefilterEnvMapPassConstants> gPrefilterEnvMap : register(b2);
 
 static const uint kPrefilterSampleCount = 512;
 
-float RadicalInverseVdC(uint bits)
-{
-    bits = (bits << 16) | (bits >> 16);
-    bits = ((bits & 0x55555555u) << 1) | ((bits & 0xAAAAAAAAu) >> 1);
-    bits = ((bits & 0x33333333u) << 2) | ((bits & 0xCCCCCCCCu) >> 2);
-    bits = ((bits & 0x0F0F0F0Fu) << 4) | ((bits & 0xF0F0F0F0u) >> 4);
-    bits = ((bits & 0x00FF00FFu) << 8) | ((bits & 0xFF00FF00u) >> 8);
-    return float(bits) * 2.3283064365386963e-10;
-}
 
 float3 ImportanceSampleGGX(float2 xi, float roughness, float3 n)
 {

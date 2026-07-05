@@ -3,7 +3,7 @@
 
 #include <gtest/gtest.h>
 
-// reflection ベースの UE 風 Cast<T> / IsChildOf / インスタンス IsA<T> の検証。
+// reflection ベースのCast<T> / IsChildOf / インスタンス IsA<T> の検証。
 // 3 階層(Base ← Mid ← Derived)+ 無関係な兄弟(Sibling)で、動的型・方向・反射性を確かめる。
 namespace
 {
@@ -49,7 +49,7 @@ namespace
 		const zen::TypeInfo& base{ CastProbeBase::StaticTypeInfo() };
 		const zen::TypeInfo& derived{ CastProbeDerived::StaticTypeInfo() };
 
-		EXPECT_TRUE(base.IsChildOf(base));      // 反射的(UE の UClass::IsChildOf と同じ)
+		EXPECT_TRUE(base.IsChildOf(base));      // 反射的
 		EXPECT_TRUE(derived.IsChildOf(base));   // 孫→祖父もチェーンで真
 		EXPECT_FALSE(base.IsChildOf(derived));  // 逆方向は偽
 		EXPECT_FALSE(CastProbeSibling::StaticTypeInfo().IsChildOf(derived)); // 兄弟は偽

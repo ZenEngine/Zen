@@ -3,7 +3,7 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnRenderCore/RenderView.h>
 // シェーダ MeshMaterial.slang の push 定数(b0)の生成ミラー(レイアウトは static_assert 済み)。
-#include <MeshGBufferMaterial.VsMeshGBufferMaterial.g.h>
+#include <Passes/MeshGBuffer.VsMeshGBufferMaterial.g.h>
 #include <cstring>
 #include <utility>
 

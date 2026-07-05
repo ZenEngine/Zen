@@ -8,7 +8,7 @@ namespace zen
 	{
 		constexpr float kLookSensitivity{ 0.0035f };  // ピクセルあたりのラジアン(look/orbit)
 		constexpr float kPitchLimit{ 1.5f };          // ±約86度
-		constexpr float kBaseSpeed{ 4.0f };           // m/s(UE フライ WASD)
+		constexpr float kBaseSpeed{ 4.0f };           // m/s
 		constexpr float kFastSpeed{ 16.0f };
 		constexpr float kPanFactor{ 0.0015f };        // パン量 = dpx * focusDistance * これ
 		constexpr float kDollyDragFactor{ 0.005f };   // Alt+RMB ドラッグの dolly 量 = dpx * focusDistance * これ

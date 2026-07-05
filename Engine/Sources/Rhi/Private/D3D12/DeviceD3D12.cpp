@@ -1554,7 +1554,7 @@ namespace zen::rhi
 	std::unique_ptr<Device> CreateDevice(const DeviceDesc& desc)
 	{
 		// GPUプロファイラのバックエンドは呼び出し側(EngineLoop)が --attachPIX 等のコマンドラインから決めてdescで渡す。
-		// ここで行うのはPIX固有の起動時検出だけ(UE の PIX 検出相当):
+		// ここで行うのはPIX固有の起動時検出だけ:
 		//   - PIXから起動された場合は WinPixGpuCapturer が既にロード済み → PIX として扱う(自動検出)。
 		//   - PIX選択時(--attachPIX または上記自動検出)は GPUキャプチャDLLをデバイス生成より前にロードする。
 		// 環境変数トリガー(旧 ZEN_PIX_ATTACH)は廃止。アタッチは --attachPIX か PIX からの起動で行う。

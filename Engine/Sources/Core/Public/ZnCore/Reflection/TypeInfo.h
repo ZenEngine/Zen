@@ -198,7 +198,7 @@ namespace zen
 		[[nodiscard]] const std::vector<ReflectedEnumValue>& GetEnumValues() const noexcept { return _enumValues; }
 
 		/**
-		* this が type そのもの、またはその派生型なら true(UE の UClass::IsChildOf と同形)。
+		* this が type そのもの、またはその派生型なら true。
 		* 注意: 名前に反して**自身を含む**(反射的: `A.IsChildOf(A)==true`)。クラス→クラスの判定。
 		* インスタンス→クラスの判定は ZEN_REFLECT_BODY が生やす `obj->IsA<T>()` / `Cast<T>` を使う。
 		*/
@@ -650,14 +650,14 @@ namespace zen
 #define ZNFUNCTION(...)
 
 /**
-* クラス/構造体の中に書く(UE GENERATED_BODY() 相当)。宣言するもの:
+* クラス/構造体の中に書く。宣言するもの:
 *   - `StaticTypeInfo()`  : 静的な型情報(定義は cpp の ZEN_BEGIN_REFLECT)。
-*   - `GetTypeInfo()`     : **動的型**(UE の GetClass() 相当)。virtual で、派生の BODY 展開が自動 override
+*   - `GetTypeInfo()`     : **動的型**。virtual で、派生の BODY 展開が自動 override
 *                            するため基底ポインタ経由でも実型が返る。BODY を持つ型は多相になる点に注意
 *                            (**BODY は多相 class 用**。POD 値型は external reflection = GetExternalTypeInfo を使う)。
-*   - `IsA<T>()`          : インスタンス→クラス判定(UE の UObject::IsA 相当)= GetTypeInfo().IsChildOf(T)。
+*   - `IsA<T>()`          : インスタンス→クラス判定。
 * 安全ダウンキャストは `ZnCore/Reflection/Cast.h` の `Cast<T>(obj)`。
-* **DLL 公開クラスは UE と同様にクラス宣言へ API を付ける**(例: `class ZNENGINE_API TransformComponent`)。
+* **DLL 公開クラスはAPI を付ける**(例: `class ZNENGINE_API TransformComponent`)。
 * Cast<T>/GetTypeInfo は利用側モジュールへインライン展開され StaticTypeInfo を直接参照するため、
 * export が無いと DLL 境界でリンクエラーになる(GENERATED_BODY と同じく本マクロは API を受け取らない)。
 * public: を出す(名前空間直下のレジストラや非メンバの Host が &Type::StaticTypeInfo を参照できるように

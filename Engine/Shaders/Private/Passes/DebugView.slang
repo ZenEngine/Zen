@@ -29,20 +29,13 @@ struct DebugViewPassConstants
 };
 ConstantBuffer<DebugViewPassConstants> gDebugViewConstants : register(b2);
 
-struct VsOut
-{
-    float4 position : SV_Position;
-    float2 uv : TEXCOORD0;
-};
+import ZnShaders.Core.Color;
+import ZnShaders.Core.FullscreenTriangle;
 
 [shader("vertex")]
-VsOut VsDebugView(uint id : SV_VertexID)
+FullscreenVsOut VsDebugView(uint id : SV_VertexID)
 {
-    const float2 uv = float2((id << 1) & 2, id & 2);
-    VsOut output;
-    output.uv = uv;
-    output.position = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
-    return output;
+    return MakeFullscreenTriangleVertex(id);
 }
 
 // DeferredLighting.slang と同じ octahedral デコード。
@@ -56,12 +49,6 @@ float3 OctDecode(float2 f)
     return normalize(n);
 }
 
-float3 LinearToSrgb(float3 c)
-{
-    const float3 lo = c * 12.92;
-    const float3 hi = 1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055;
-    return select(c <= 0.0031308, lo, hi);
-}
 
 float4 SampleFloatTexture(uint srvIndex, int2 pixel)
 {
@@ -71,7 +58,7 @@ float4 SampleFloatTexture(uint srvIndex, int2 pixel)
 }
 
 [shader("pixel")]
-float4 PsDebugView(VsOut input) : SV_Target0
+float4 PsDebugView(FullscreenVsOut input) : SV_Target0
 {
     const int2 pixel = int2(input.position.xy); // 全バッファ画面同寸 → 1:1 Load
 

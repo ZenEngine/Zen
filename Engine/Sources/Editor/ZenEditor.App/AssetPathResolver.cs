@@ -26,10 +26,20 @@ namespace ZenEditor.App
         private readonly IContentMount _mount;
         private readonly IAssetTypeRegistry _types;
 
-        // cook-on-resolve のキャッシュ。ソースの書込時刻が変わらない限り再 cook しない
-        // (依存宣言も cook 結果ごと保持するので、再接続時の再送でも cook をスキップできる)。
-        private sealed record CookedEntry(string OutputPath, IReadOnlyList<AssetId> Dependencies, DateTime SourceWriteTimeUtc);
+        // cook-on-resolve のキャッシュ。**ソース内容の SHA-256** が変わらない限り再 cook しない
+        // (タイムスタンプはコピー/チェックアウトで嘘をつくため使わない)。ディスク側の正当性は
+        // cooked の隣のサイドカー(.cookmeta = ハッシュ hex)で検証する(外部 cooker でも機能する)。
+        // TODO: cooker のバージョン/オプションが cook 結果に影響するようになったらハッシュへ混ぜる。
+        // RequiresCook(UI スレッド)と TryResolve(バックグラウンド解決チェーン)の両方から触るためロック保護。
+        private sealed record CookedEntry(string OutputPath, IReadOnlyList<AssetId> Dependencies, string SourceHash);
         private readonly Dictionary<AssetId, CookedEntry> _cooked = new();
+        private readonly object _gate = new();
+
+        private static string HashFileHex(string path)
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+        }
 
         public AssetPathResolver(IAssetRegistry registry, IContentMount mount, IAssetTypeRegistry types)
         {
@@ -57,19 +67,39 @@ namespace ZenEditor.App
                 return true;
             }
 
-            // cook-on-resolve: ソース不変ならキャッシュした cooked を返す。
-            DateTime sourceWrite = File.GetLastWriteTimeUtc(sourcePath);
-            if (_cooked.TryGetValue(id, out CookedEntry? cached)
-                && cached.SourceWriteTimeUtc == sourceWrite && File.Exists(cached.OutputPath))
+            // cook-on-resolve: ソース内容が不変ならキャッシュした cooked を返す。
+            string sourceHash = HashFileHex(sourcePath);
+            lock (_gate)
             {
-                absolutePath = cached.OutputPath;
-                dependencies = cached.Dependencies;
-                return true;
+                if (_cooked.TryGetValue(id, out CookedEntry? cached)
+                    && cached.SourceHash == sourceHash && File.Exists(cached.OutputPath))
+                {
+                    absolutePath = cached.OutputPath;
+                    dependencies = cached.Dependencies;
+                    return true;
+                }
             }
 
             string outDir = Path.Combine(EditorPaths.IntermediateDir, "Cooked");
             Directory.CreateDirectory(outDir);
             string outputPath = Path.GetFullPath(Path.Combine(outDir, id.ToString() + ".znasset"));
+            string metaPath = outputPath + ".cookmeta";
+
+            // ディスクキャッシュ: サイドカーのソースハッシュが一致すれば再 cook しない(エディタ再起動を跨いで有効。
+            // BC7/Slang の初回 cook は数十秒規模)。依存リストは cooked コンテナの Imports 宣言から復元する。
+            if (File.Exists(outputPath) && File.Exists(metaPath)
+                && string.Equals(File.ReadAllText(metaPath).Trim(), sourceHash, StringComparison.OrdinalIgnoreCase)
+                && AssetFile.TryReadHeader(outputPath, out AssetFileHeader cookedHeader))
+            {
+                var cachedDeps = (IReadOnlyList<AssetId>)cookedHeader.Imports.ToArray();
+                lock (_gate)
+                {
+                    _cooked[id] = new CookedEntry(outputPath, cachedDeps, sourceHash);
+                }
+                absolutePath = outputPath;
+                dependencies = cachedDeps;
+                return true;
+            }
             var context = new AssetCookContext
             {
                 AssetFilePath = sourcePath,
@@ -84,10 +114,41 @@ namespace ZenEditor.App
                 return false; // 未解決扱い(RegisterAssetPath を送らない。dedupe に汚染されない)
             }
 
-            _cooked[id] = new CookedEntry(outputPath, result.Dependencies, sourceWrite);
+            // ディスクキャッシュ用のサイドカー(ソースの SHA-256)。書けなくても cook 自体は成立している。
+            try { File.WriteAllText(metaPath, sourceHash); } catch (IOException) { }
+
+            lock (_gate)
+            {
+                _cooked[id] = new CookedEntry(outputPath, result.Dependencies, sourceHash);
+            }
             absolutePath = outputPath;
             dependencies = result.Dependencies;
             return true;
+        }
+
+        /// <summary>
+        /// 重い cook が必要か(= UI スレッドで解決してはいけないか)。メッシュ等のソース直読み型と、
+        /// cook キャッシュが有効なものは false(TryResolve は索引引きだけで返る)。
+        /// </summary>
+        public bool RequiresCook(AssetId id)
+        {
+            if (!_registry.TryGetAsset(id, out AssetRecord record)
+                || !_mount.TryResolve(record.Path, out string realPath)
+                || string.IsNullOrEmpty(realPath))
+            {
+                return false; // 解決不能 → TryResolve も即 false で返る(軽量)ので同期経路でよい
+            }
+            if (!TryGetRuntimeCookedDescriptor(record.TypeId, out _))
+            {
+                return false; // ソース直読み型(メッシュ等)
+            }
+            // UI スレッドではハッシュ計算(数 MB の読み込み)をしない。メモリキャッシュ命中時だけ「cook 不要」
+            // (= セッション内で一度ハッシュ検証済み)。未検証はバックグラウンド経路に回し、そちらで
+            // ディスクキャッシュ(サイドカーのハッシュ照合)により即返す。
+            lock (_gate)
+            {
+                return !(_cooked.TryGetValue(id, out CookedEntry? cached) && File.Exists(cached.OutputPath));
+            }
         }
 
         // 「ランタイムは cook 出力を読む」型なら descriptor を返す(cooker 必須)。

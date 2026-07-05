@@ -1,4 +1,4 @@
-module SceneResources;
+module "ZnShaders.Scene.SceneResources";
 
 static const uint ZEN_INVALID_SHADER_RESOURCE_INDEX = 0xFFFFFFFF;
 static const uint ZEN_INVALID_DRAW_INDEX = 0xFFFFFFFF;

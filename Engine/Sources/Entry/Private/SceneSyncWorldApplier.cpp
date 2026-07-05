@@ -7,6 +7,7 @@
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
 #include <ZnAsset/TaggedBinaryReader.h>
+#include <ZnCore/Logging/Log.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 
@@ -19,6 +20,8 @@ namespace zen
 {
 	namespace
 	{
+		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogSceneSyncApplier, Info, All);
+
 		// wire の手書きリーダ(C# SceneSyncCodec と一致・little-endian)。範囲外は ok=false で無害化。
 		struct SceneSyncReader
 		{
@@ -309,6 +312,22 @@ namespace zen
 				if (_resources.EvictByGuid(Guid{ low, high }, ResMaterial::kTypeId))
 				{
 					_renderBinding.InvalidateMaterial(Guid{ low, high });
+				}
+				// テクスチャの後着: これを参照しているロード済みマテリアルを evict して再解決させる。
+				// マテリアルは PostLoad 時点で SRV をパラメータブロックへ焼き込むため、テクスチャのパスが
+				// 後から届いても自動では直らない(cook 非同期化でマテリアル→テクスチャの順が常態化した)。
+				ZEN_LOG(LogSceneSyncApplier, Info, u8"RegisterAssetPath: {GuidLow}", low);
+				const std::vector<Guid> evictedMaterials{
+					_resources.EvictMaterialsReferencingTexture(Guid{ low, high }) };
+				if (!evictedMaterials.empty())
+				{
+					ZEN_LOG(LogSceneSyncApplier, Info,
+						u8"テクスチャ後着 {GuidLow}: 参照マテリアル {Count} 件を再解決",
+						low, static_cast<uint64_t>(evictedMaterials.size()));
+				}
+				for (const Guid& materialGuid : evictedMaterials)
+				{
+					_renderBinding.InvalidateMaterial(materialGuid);
 				}
 				// attach 時に解決できなかった参照はここで再試行する(wire 順は path→attach だが、
 				// 別コンポーネントの後着 path や再接続の順序ずれに寛容にする)。

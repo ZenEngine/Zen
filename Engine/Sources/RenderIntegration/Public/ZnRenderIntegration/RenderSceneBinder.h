@@ -24,7 +24,7 @@ namespace zen
 	struct Quaternion;
 
 	/**
-	* World(シーンの真実)と RenderScene(render features・保持型)の**唯一の橋渡し**。UE の FScene 登録 /
+	* World(シーンの真実)と RenderScene(render features・保持型)の**唯一の橋渡し**。 /
 	* O3DE の FeatureProcessor handle 取得に相当する結線層で、component reflection(Cast)・参照 Guid の解決・
 	* GPU レコードの組み立てをここに閉じ込める。render features は World / reflection / ResourceManager を
 	* 知らず(循環回避)、ループ(EngineLoop)は毎フレームの抽出をしない(旧 CollectAndUpload* の置き換え)。

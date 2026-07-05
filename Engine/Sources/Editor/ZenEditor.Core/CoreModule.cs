@@ -115,7 +115,10 @@ namespace ZenEditor.Core
                 new SceneSyncService(
                     sp.GetRequiredService<ISceneSyncBridge>(),
                     sp.GetService<Reflection.TypeRegistry>(),
-                    sp.GetService<ISyncAssetPathResolver>()));
+                    sp.GetService<ISyncAssetPathResolver>(),
+                    // UI の SynchronizationContext を渡すと cook-on-resolve がバックグラウンド化される
+                    // (レベルオープン時に material/texture の cook で UI が固まらない)。
+                    SynchronizationContext.Current));
         }
 
         private sealed class NoopSceneSyncBridge : ISceneSyncBridge

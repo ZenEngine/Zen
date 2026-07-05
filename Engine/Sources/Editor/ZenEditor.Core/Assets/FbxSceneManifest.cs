@@ -1,0 +1,84 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace ZenEditor.Core.Assets
+{
+    /// <summary>
+    /// Zen-Fbx2Asset が per-node インポート時に出力するシーンマニフェスト(scene.json)。
+    /// Import Into Level がこれを読み、エンティティ生成(配置 transform)とマテリアル復元
+    /// (係数+テクスチャ参照 → MaterialAsset)を行う。座標系・単位は FBX のまま
+    /// (メッシュ頂点と同じ系なので、そのまま transform に使えば整合する)。
+    /// </summary>
+    public sealed class FbxSceneManifest
+    {
+        [JsonPropertyName("source")] public string Source { get; set; } = string.Empty;
+        [JsonPropertyName("unitScaleFactor")] public double UnitScaleFactor { get; set; } = 1.0;
+        [JsonPropertyName("materials")] public List<FbxSceneMaterial> Materials { get; set; } = new();
+        [JsonPropertyName("nodes")] public List<FbxSceneNode> Nodes { get; set; } = new();
+
+        public const string FileName = "scene.json";
+
+        public static FbxSceneManifest? TryLoad(string path)
+        {
+            try
+            {
+                if (!File.Exists(path))
+                {
+                    return null;
+                }
+                return JsonSerializer.Deserialize<FbxSceneManifest>(File.ReadAllText(path));
+            }
+            catch (Exception ex) when (ex is JsonException or IOException)
+            {
+                return null;
+            }
+        }
+    }
+
+    public sealed class FbxSceneMaterial
+    {
+        [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+        [JsonPropertyName("baseColor")] public float[] BaseColor { get; set; } = { 0.8f, 0.8f, 0.8f };
+        [JsonPropertyName("roughness")] public float Roughness { get; set; } = 0.8f;
+        [JsonPropertyName("metallic")] public float Metallic { get; set; }
+        [JsonPropertyName("albedoTexture")] public string AlbedoTexture { get; set; } = string.Empty;
+        [JsonPropertyName("albedoTextureRelative")] public string AlbedoTextureRelative { get; set; } = string.Empty;
+        [JsonPropertyName("normalTexture")] public string NormalTexture { get; set; } = string.Empty;
+        [JsonPropertyName("normalTextureRelative")] public string NormalTextureRelative { get; set; } = string.Empty;
+        [JsonPropertyName("roughnessTexture")] public string RoughnessTexture { get; set; } = string.Empty;
+        [JsonPropertyName("roughnessTextureRelative")] public string RoughnessTextureRelative { get; set; } = string.Empty;
+        [JsonPropertyName("metallicTexture")] public string MetallicTexture { get; set; } = string.Empty;
+        [JsonPropertyName("metallicTextureRelative")] public string MetallicTextureRelative { get; set; } = string.Empty;
+    }
+
+    public sealed class FbxSceneNode
+    {
+        [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+
+        /// <summary>ツールが出力した .znasset のファイル名(採用後の仮想パス解決キー)。</summary>
+        [JsonPropertyName("file")] public string File { get; set; } = string.Empty;
+
+        [JsonPropertyName("translation")] public float[] Translation { get; set; } = { 0, 0, 0 };
+
+        /// <summary>クォータニオン x, y, z, w。</summary>
+        [JsonPropertyName("rotation")] public float[] Rotation { get; set; } = { 0, 0, 0, 1 };
+
+        [JsonPropertyName("scale")] public float[] Scale { get; set; } = { 1, 1, 1 };
+
+        /// <summary>materialSlot 順のマテリアル名(<see cref="FbxSceneManifest.Materials"/> の Name を引く)。</summary>
+        [JsonPropertyName("materials")] public List<string> Materials { get; set; } = new();
+    }
+
+    /// <summary>
+    /// シーンインポート(FBX → メッシュ群 + マニフェスト)の成果。
+    /// <see cref="AdoptedAssets"/> はツール出力ファイル名 → 採用後の仮想パス。
+    /// </summary>
+    public sealed class SceneImportOutcome
+    {
+        public FbxSceneManifest? Manifest { get; init; }
+        public required IReadOnlyDictionary<string, string> AdoptedAssets { get; init; }
+    }
+}

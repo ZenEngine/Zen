@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace zen
 {
@@ -97,6 +98,14 @@ namespace zen
 		* 呼び出し側が data-only の型に限定する。例: ResMaterial::kTypeId)。外したら true。
 		*/
 		ZNENGINE_API bool EvictByGuid(const Guid& guid, uint32_t typeId);
+
+		/**
+		* 指定テクスチャ Guid を参照している**ロード済み ResMaterial**をすべて evict し、その Guid 一覧を返す。
+		* テクスチャの RegisterAssetPath がマテリアルのロードより後着した場合の再解決用
+		* (マテリアルは PostLoad 時点で SRV を焼き込むため、後からテクスチャが来ても自動では直らない)。
+		* 呼び出し側は返った Guid の結線を無効化(InvalidateMaterial)して再ロードを促すこと。
+		*/
+		ZNENGINE_API std::vector<Guid> EvictMaterialsReferencingTexture(const Guid& textureGuid);
 
 	private:
 		/** 汎用ロードの非 template 実体(ヘッダ→factory→Serialize→PostLoad→索引)。失敗/未対応で nullptr。 */

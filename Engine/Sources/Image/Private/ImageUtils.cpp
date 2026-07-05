@@ -1,5 +1,6 @@
 #include <ZnImage/ImageUtils.h>
 
+#include "Formats/PngDecoder.h"
 #include "Formats/TgaDecoder.h"
 #include <ZnImage/Image2D.h>
 #include <algorithm>
@@ -16,6 +17,11 @@ namespace zen
 			if (format == ImageFormat::Tga)
 			{
 				TgaDecoder decoder{};
+				return decoder.Decode(compressedData, outImage);
+			}
+			if (format == ImageFormat::Png)
+			{
+				PngDecoder decoder{};
 				return decoder.Decode(compressedData, outImage);
 			}
 

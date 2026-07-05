@@ -1,5 +1,6 @@
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnCore/Logging/Log.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnAsset/TaggedBinaryReader.h>
 #include <cstring>
@@ -8,6 +9,8 @@ namespace zen
 {
 	namespace
 	{
+		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogResMaterial, Info, All);
+
 		// v1 payload(固定 8 スカラ)を既定マテリアルのブロック(32B GpuMaterial)として読む。
 		// 旧 cooked が残っている間の後方互換(ソース更新で v2 へ再 cook される)。
 		bool ReadLegacyFixedPbr(const TaggedValue& root, std::vector<std::byte>& outBlock, Guid& outAlbedo)
@@ -99,7 +102,9 @@ namespace zen
 	void ResMaterial::PostLoad(const ResourceInitContext& ctx)
 	{
 		// 参照テクスチャ Guid → bindless SRV index をパラメータブロックへ書き込む。
-		// 索引に無い(未ロード/未 cook)場合は cook が書いた既定(invalid)のまま=定数のみで描く。
+		// 被参照テクスチャのロードはコンテナの Imports 宣言経由で汎用ローダが済ませている
+		// (ResourceManager::LoadResource ⓪)。ここで未解決なら invalid のまま=定数のみで描き、
+		// 後着の RegisterAssetPath 時に applier が本マテリアルを evict → 再ロードで再解決する。
 		for (const TextureRef& ref : _textures)
 		{
 			if (!ref.guid.IsValid())
@@ -107,6 +112,13 @@ namespace zen
 				continue;
 			}
 			const uint32_t srv{ ctx.resources.ResolveTextureSrv(ref.guid) };
+			if (srv == kInvalidBindlessIndex)
+			{
+				// どの参照がどの段で落ちているかの一次情報(エディタの Output Log へ転送される)。
+				ZEN_LOG(LogResMaterial, Warning,
+					u8"テクスチャ未解決: material={MatLow}, texture={TexLow}(パス未登録 or ロード失敗。後着パスで再解決予定)",
+					SourceGuid().low, ref.guid.low);
+			}
 			if (srv != kInvalidBindlessIndex && ref.offsetInBlock + sizeof(uint32_t) <= _paramBlock.size())
 			{
 				std::memcpy(_paramBlock.data() + ref.offsetInBlock, &srv, sizeof(srv));

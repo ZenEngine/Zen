@@ -1,5 +1,5 @@
 #pragma once
-#include <ZnEngine/EngineApi.h> // class ZNENGINE_API(UE 同様クラスごと export)用。派生コンポーネント全ヘッダへ連鎖
+#include <ZnEngine/EngineApi.h> // class ZNENGINE_API用。派生コンポーネント全ヘッダへ連鎖
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <cstdint>
 

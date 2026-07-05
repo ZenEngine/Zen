@@ -4,10 +4,10 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
 // パス定数(b2)の生成ミラー(レイアウトは static_assert 済み)。
-#include <EnvBrdfLut.CsEnvBrdfLut.g.h>
-#include <SkyLightCapture.CsEquirectToCube.g.h>
-#include <SkyLightCapture.CsSkyIrradianceSh.g.h>
-#include <SkyLightCapture.CsPrefilterEnvMap.g.h>
+#include <Passes/EnvBrdfLut.CsEnvBrdfLut.g.h>
+#include <Passes/SkyLightCapture.CsEquirectToCube.g.h>
+#include <Passes/SkyLightCapture.CsSkyIrradianceSh.g.h>
+#include <Passes/SkyLightCapture.CsPrefilterEnvMap.g.h>
 
 namespace zen
 {
@@ -21,10 +21,10 @@ namespace zen
 			desc.debugName = debugName;
 			return device.CreateComputePipeline(desc);
 		};
-		_envBrdfPipeline = makeComputePipeline("EnvBrdfLut", "CsEnvBrdfLut", u8"EnvBrdfLutPipeline");
-		_equirectToCubePipeline = makeComputePipeline("SkyLightCapture", "CsEquirectToCube", u8"SkyLightEquirectToCubePipeline");
-		_irradianceShPipeline = makeComputePipeline("SkyLightCapture", "CsSkyIrradianceSh", u8"SkyLightIrradianceShPipeline");
-		_prefilterPipeline = makeComputePipeline("SkyLightCapture", "CsPrefilterEnvMap", u8"SkyLightPrefilterPipeline");
+		_envBrdfPipeline = makeComputePipeline("Passes.EnvBrdfLut", "CsEnvBrdfLut", u8"EnvBrdfLutPipeline");
+		_equirectToCubePipeline = makeComputePipeline("Passes.SkyLightCapture", "CsEquirectToCube", u8"SkyLightEquirectToCubePipeline");
+		_irradianceShPipeline = makeComputePipeline("Passes.SkyLightCapture", "CsSkyIrradianceSh", u8"SkyLightIrradianceShPipeline");
+		_prefilterPipeline = makeComputePipeline("Passes.SkyLightCapture", "CsPrefilterEnvMap", u8"SkyLightPrefilterPipeline");
 
 		// 環境 BRDF LUT(永続。初回フレームに一度だけ焼き、以後は bindless SRV で読むだけ)。
 		rhi::TextureCreateDesc lutDesc{};
@@ -32,7 +32,7 @@ namespace zen
 		lutDesc.height = kEnvBrdfLutHeight;
 		lutDesc.format = rhi::TextureFormat::R16G16_Float;
 		lutDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-		lutDesc.debugName = u8"EnvBrdfLut";
+		lutDesc.debugName = u8"Passes.EnvBrdfLut";
 		_envBrdfLut = device.CreateTexture(lutDesc);
 
 		// 環境キューブマップ(equirect からの変換先。SH/プリフィルタのソース)。
@@ -89,7 +89,7 @@ namespace zen
 
 		// 永続テクスチャを import して 1 回だけ焼く。終了状態を SrvPixel にしておけば、
 		// 以後の消費(ライティング PS)は import もバリアも不要で bindless 読みできる。
-		const RGTextureHandle lut{ graph.ImportTexture(u8"EnvBrdfLut", _envBrdfLut,
+		const RGTextureHandle lut{ graph.ImportTexture(u8"Passes.EnvBrdfLut", _envBrdfLut,
 			_device.GetTextureDesc(_envBrdfLut), rhi::PipelineAccess::Undefined, rhi::PipelineAccess::SrvPixel) };
 
 		struct EnvBrdfPassData
@@ -97,7 +97,7 @@ namespace zen
 			RGTextureHandle output{};
 		};
 		(void)graph.AddComputePass<EnvBrdfPassData>(
-			u8"EnvBrdfLut",
+			u8"Passes.EnvBrdfLut",
 			[&](RenderGraphBuilder& builder, EnvBrdfPassData& passData)
 			{
 				passData.output = builder.Write(lut, rhi::PipelineAccess::UavCompute);

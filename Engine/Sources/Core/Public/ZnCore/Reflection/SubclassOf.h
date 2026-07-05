@@ -6,7 +6,7 @@
 namespace zen
 {
 	/**
-	* UE の TSubclassOf<T> 相当。「T もしくはその派生の型」という制約付きで型情報(TypeInfo)を
+	* 「T もしくはその派生の型」という制約付きで型情報(TypeInfo)を
 	* <b>値として</b>保持する型安全ラッパ。代入時に IsChildOf(自身含む反射的判定)で検証し、制約を外れる型は
 	* nullptr にする。素の const TypeInfo* を渡すより「この基底の派生型」という意図が型に出る。
 	*
@@ -24,7 +24,7 @@ namespace zen
 		TSubclassOf() = default;
 		TSubclassOf(std::nullptr_t) noexcept {}
 
-		/** 具体型の TypeInfo から。T(自身含む)の派生でなければ nullptr(UE 準拠の安全代入)。 */
+		/** 具体型の TypeInfo から。T(自身含む)の派生でなければ nullptr。 */
 		TSubclassOf(const TypeInfo& typeInfo) noexcept
 			: _typeInfo{ typeInfo.IsChildOf(T::StaticTypeInfo()) ? &typeInfo : nullptr }
 		{

@@ -1,6 +1,7 @@
 // Deferred のライティングパス。フルスクリーン三角形で G-Buffer + 深度を読み、ライトを累積して
 // オフスクリーン color へ書く。深度からワールド座標を再構成する(invViewProj)。
-import PerView;
+import ZnShaders.Scene.PerView;
+import ZnShaders.Core.FullscreenTriangle;
 import ZnShaders.Shading.Brdf;
 
 // パス定数(b2)。C++ は生成ミラー(DeferredLighting.*.g.h の gLightingConstantsCB)を充填して
@@ -133,24 +134,14 @@ float3 OctDecode(float2 f)
     return normalize(n);
 }
 
-struct VsOut
-{
-    float4 position : SV_Position;
-    float2 uv : TEXCOORD0;
-};
-
 [shader("vertex")]
-VsOut VsDeferredLighting(uint id : SV_VertexID)
+FullscreenVsOut VsDeferredLighting(uint id : SV_VertexID)
 {
-    const float2 uv = float2((id << 1) & 2, id & 2);
-    VsOut output;
-    output.uv = uv;
-    output.position = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
-    return output;
+    return MakeFullscreenTriangleVertex(id);
 }
 
 [shader("pixel")]
-float4 PsDeferredLighting(VsOut input) : SV_Target0
+float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
 {
     const int2 pixel = int2(input.position.xy);
 

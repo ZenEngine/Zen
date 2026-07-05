@@ -8,8 +8,10 @@
 #include <ZnCore/Memory/Memory.h>
 
 #include <fbxsdk.h>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <chrono>
 #include <unordered_set>
@@ -53,6 +55,182 @@ namespace
 	[[nodiscard]] fbxsdk::FbxAMatrix EvaluateCombineBakeTransform(fbxsdk::FbxNode* node)
 	{
 		return node->EvaluateGlobalTransform() * EvaluateGeometricOffset(node);
+	}
+
+	// ===== シーンマニフェスト(scene.json)=====
+	// Import Into Level 用: ノードの配置(transform)・スロット別マテリアル名・マテリアル定義
+	// (係数+テクスチャ参照)をメッシュ資産と別に書き出す。メッシュ .znasset 自体は従来どおり
+	// ローカル空間・整数スロットのみ(資産の再利用性を保つ)。エディタ(C#)がこれを読んで
+	// エンティティ生成とマテリアル復元を行う。
+
+	struct ManifestMaterial
+	{
+		std::string name{};
+		double baseColor[3]{ 0.8, 0.8, 0.8 };
+		double roughness{ 0.8 };
+		double metallic{ 0.0 };
+		std::string albedoTexture{};         // FbxFileTexture::GetFileName()(オーサリング時の絶対パス)
+		std::string albedoTextureRelative{}; // GetRelativeFileName()(FBX からの相対。移動後はこちらが有効なことが多い)
+		std::string normalTexture{};
+		std::string normalTextureRelative{};
+		std::string roughnessTexture{};
+		std::string roughnessTextureRelative{};
+		std::string metallicTexture{};
+		std::string metallicTextureRelative{};
+	};
+
+	struct ManifestNode
+	{
+		std::string name{};   // FBX ノード名(エンティティ名に使う)
+		std::string file{};   // 出力した .znasset ファイル名
+		double t[3]{};        // global transform(FBX 座標系のまま。頂点と同じ系で整合)
+		double q[4]{ 0, 0, 0, 1 };
+		double s[3]{ 1, 1, 1 };
+		std::vector<std::string> materials{}; // materialSlot 順のマテリアル名
+	};
+
+	// プロパティからファイルテクスチャを引く(レイヤードは先頭のみ)。
+	void ReadTexture(const fbxsdk::FbxSurfaceMaterial& material, const char* propertyName,
+		std::string& outAbsolute, std::string& outRelative)
+	{
+		const fbxsdk::FbxProperty prop{ material.FindProperty(propertyName) };
+		if (!prop.IsValid())
+		{
+			return;
+		}
+		if (const auto* texture{ prop.GetSrcObject<fbxsdk::FbxFileTexture>(0) })
+		{
+			outAbsolute = texture->GetFileName() != nullptr ? texture->GetFileName() : "";
+			outRelative = texture->GetRelativeFileName() != nullptr ? texture->GetRelativeFileName() : "";
+		}
+	}
+
+	[[nodiscard]] ManifestMaterial ExtractMaterial(const fbxsdk::FbxSurfaceMaterial& material)
+	{
+		ManifestMaterial result{};
+		result.name = material.GetName() != nullptr ? material.GetName() : "";
+
+		// Lambert/Phong の古典係数を PBR へ近似変換する(FBX 標準マテリアルの範囲)。
+		if (material.GetClassId().Is(fbxsdk::FbxSurfacePhong::ClassId))
+		{
+			const auto& phong{ static_cast<const fbxsdk::FbxSurfacePhong&>(material) };
+			const fbxsdk::FbxDouble3 diffuse{ phong.Diffuse.Get() };
+			const double factor{ phong.DiffuseFactor.Get() };
+			result.baseColor[0] = diffuse[0] * factor;
+			result.baseColor[1] = diffuse[1] * factor;
+			result.baseColor[2] = diffuse[2] * factor;
+			// Phong 指数 → roughness(Blinn-Phong 近似: r = sqrt(2/(shininess+2)))。
+			const double shininess{ phong.Shininess.Get() };
+			result.roughness = std::sqrt(2.0 / (shininess > 0.0 ? shininess + 2.0 : 2.0));
+			if (result.roughness > 1.0) { result.roughness = 1.0; }
+			if (result.roughness < 0.04) { result.roughness = 0.04; }
+		}
+		else if (material.GetClassId().Is(fbxsdk::FbxSurfaceLambert::ClassId))
+		{
+			const auto& lambert{ static_cast<const fbxsdk::FbxSurfaceLambert&>(material) };
+			const fbxsdk::FbxDouble3 diffuse{ lambert.Diffuse.Get() };
+			const double factor{ lambert.DiffuseFactor.Get() };
+			result.baseColor[0] = diffuse[0] * factor;
+			result.baseColor[1] = diffuse[1] * factor;
+			result.baseColor[2] = diffuse[2] * factor;
+			result.roughness = 1.0; // 鏡面項なし = 完全拡散
+		}
+
+		ReadTexture(material, fbxsdk::FbxSurfaceMaterial::sDiffuse, result.albedoTexture, result.albedoTextureRelative);
+		ReadTexture(material, fbxsdk::FbxSurfaceMaterial::sNormalMap, result.normalTexture, result.normalTextureRelative);
+		if (result.normalTexture.empty())
+		{
+			ReadTexture(material, fbxsdk::FbxSurfaceMaterial::sBump, result.normalTexture, result.normalTextureRelative);
+		}
+		// PBR マップは FBX の標準チャンネルが無いため、DCC エクスポータが legacy Phong スロットへ詰めるのが慣例:
+		// roughness → ShininessExponent(sShininess)、metallic → AmbientColor(sAmbient)。この Sponza もこの規約。
+		// (glTF や Maya PBR 拡張の別プロパティ名を使う FBX もあるが、まずこの慣例を拾う。)
+		ReadTexture(material, fbxsdk::FbxSurfaceMaterial::sShininess, result.roughnessTexture, result.roughnessTextureRelative);
+		ReadTexture(material, fbxsdk::FbxSurfaceMaterial::sAmbient, result.metallicTexture, result.metallicTextureRelative);
+		return result;
+	}
+
+	[[nodiscard]] std::string EscapeJson(const std::string& text)
+	{
+		std::string result{};
+		result.reserve(text.size() + 8);
+		for (const char c : text)
+		{
+			switch (c)
+			{
+			case '"': result += "\\\""; break;
+			case '\\': result += "\\\\"; break;
+			case '\n': result += "\\n"; break;
+			case '\r': result += "\\r"; break;
+			case '\t': result += "\\t"; break;
+			default:
+				if (static_cast<unsigned char>(c) < 0x20)
+				{
+					constexpr char kHex[]{ "0123456789abcdef" };
+					result += "\\u00";
+					result += kHex[(static_cast<unsigned char>(c) >> 4) & 0xF];
+					result += kHex[static_cast<unsigned char>(c) & 0xF];
+				}
+				else
+				{
+					result += c; // UTF-8 マルチバイトはそのまま通す
+				}
+				break;
+			}
+		}
+		return result;
+	}
+
+	[[nodiscard]] bool WriteSceneManifest(const std::string& path, const char* sourcePath,
+		double unitScaleFactor, const std::vector<ManifestNode>& nodes,
+		const std::vector<ManifestMaterial>& materials)
+	{
+		std::ofstream file{ path, std::ios::binary };
+		if (!file)
+		{
+			return false;
+		}
+		file << "{\n";
+		file << "  \"source\": \"" << EscapeJson(sourcePath != nullptr ? sourcePath : "") << "\",\n";
+		file << "  \"unitScaleFactor\": " << unitScaleFactor << ",\n";
+		file << "  \"materials\": [\n";
+		for (size_t i = 0; i < materials.size(); ++i)
+		{
+			const ManifestMaterial& m{ materials[i] };
+			file << "    { \"name\": \"" << EscapeJson(m.name) << "\","
+				<< " \"baseColor\": [" << m.baseColor[0] << ", " << m.baseColor[1] << ", " << m.baseColor[2] << "],"
+				<< " \"roughness\": " << m.roughness << ","
+				<< " \"metallic\": " << m.metallic << ","
+				<< " \"albedoTexture\": \"" << EscapeJson(m.albedoTexture) << "\","
+				<< " \"albedoTextureRelative\": \"" << EscapeJson(m.albedoTextureRelative) << "\","
+				<< " \"normalTexture\": \"" << EscapeJson(m.normalTexture) << "\","
+				<< " \"normalTextureRelative\": \"" << EscapeJson(m.normalTextureRelative) << "\","
+				<< " \"roughnessTexture\": \"" << EscapeJson(m.roughnessTexture) << "\","
+				<< " \"roughnessTextureRelative\": \"" << EscapeJson(m.roughnessTextureRelative) << "\","
+				<< " \"metallicTexture\": \"" << EscapeJson(m.metallicTexture) << "\","
+				<< " \"metallicTextureRelative\": \"" << EscapeJson(m.metallicTextureRelative) << "\" }"
+				<< (i + 1 < materials.size() ? ",\n" : "\n");
+		}
+		file << "  ],\n";
+		file << "  \"nodes\": [\n";
+		for (size_t i = 0; i < nodes.size(); ++i)
+		{
+			const ManifestNode& n{ nodes[i] };
+			file << "    { \"name\": \"" << EscapeJson(n.name) << "\","
+				<< " \"file\": \"" << EscapeJson(n.file) << "\","
+				<< " \"translation\": [" << n.t[0] << ", " << n.t[1] << ", " << n.t[2] << "],"
+				<< " \"rotation\": [" << n.q[0] << ", " << n.q[1] << ", " << n.q[2] << ", " << n.q[3] << "],"
+				<< " \"scale\": [" << n.s[0] << ", " << n.s[1] << ", " << n.s[2] << "],"
+				<< " \"materials\": [";
+			for (size_t slot = 0; slot < n.materials.size(); ++slot)
+			{
+				file << "\"" << EscapeJson(n.materials[slot]) << "\"" << (slot + 1 < n.materials.size() ? ", " : "");
+			}
+			file << "] }" << (i + 1 < nodes.size() ? ",\n" : "\n");
+		}
+		file << "  ]\n";
+		file << "}\n";
+		return file.good();
 	}
 
 	// ノード名 → ファイル名(不正文字を '_' へ。空なら mesh_<idx>)。
@@ -151,7 +329,11 @@ int main(int argc, char** argv)
 	CollectMeshNodes(scene->GetRootNode(), meshNodes);
 	std::printf("    mesh nodes: %zu\n", meshNodes.size());
 
-	const zen::FbxMeshImportOptions options{};
+	// FBX の UV はネイティブが bottom-left origin(OpenGL/Maya 流。V=0=下端)。エンジンの
+	// テクスチャ規約は top-left(D3D12/glTF 流。V=0=上端)なので、取り込み時に V を反転して
+	// 正規化する(これをしないとサンプル結果が上下反転する)。
+	zen::FbxMeshImportOptions options{};
+	options.flipTexCoordV = true;
 	int result{ 0 };
 
 	// 互換モード: 出力が .znasset なら従来どおり全ノードを1メッシュへ統合して書く(selftest/手動用)。
@@ -190,6 +372,12 @@ int main(int argc, char** argv)
 		const std::string outDir{ argv[2] };
 		std::unordered_set<std::string> usedNames{};
 		size_t written{ 0 };
+
+		// Import Into Level 用のマニフェスト収集(配置 transform / スロット別マテリアル名 / マテリアル定義)。
+		std::vector<ManifestNode> manifestNodes{};
+		std::vector<ManifestMaterial> manifestMaterials{};
+		std::unordered_set<std::string> manifestMaterialNames{};
+
 		for (size_t nodeIndex = 0; nodeIndex < meshNodes.size(); ++nodeIndex)
 		{
 			fbxsdk::FbxNode* node{ meshNodes[nodeIndex] };
@@ -244,6 +432,42 @@ int main(int argc, char** argv)
 				std::printf("[wrote] %s (vertices=%zu subMeshes=%zu)\n",
 					outPath.c_str(), renderMesh.vertices.size(), renderMesh.subMeshes.size());
 				++written;
+
+				// マニフェストへノードを記録する。transform は global(階層を畳んだ配置)を
+				// FBX 座標系のまま出す(頂点も未変換なので系が一致する)。
+				ManifestNode manifestNode{};
+				manifestNode.name = node->GetName() != nullptr ? node->GetName() : name;
+				manifestNode.file = name + ".znasset";
+				const fbxsdk::FbxAMatrix global{ node->EvaluateGlobalTransform() };
+				const fbxsdk::FbxVector4 t{ global.GetT() };
+				const fbxsdk::FbxQuaternion q{ global.GetQ() };
+				const fbxsdk::FbxVector4 s{ global.GetS() };
+				manifestNode.t[0] = t[0]; manifestNode.t[1] = t[1]; manifestNode.t[2] = t[2];
+				manifestNode.q[0] = q[0]; manifestNode.q[1] = q[1]; manifestNode.q[2] = q[2]; manifestNode.q[3] = q[3];
+				manifestNode.s[0] = s[0]; manifestNode.s[1] = s[1]; manifestNode.s[2] = s[2];
+
+				// materialSlot 順のマテリアル名 = MeshDescriptor の polygon group(取り込み時にスロット順で追加済み)。
+				for (const zen::MeshPolygonGroup& group : mesh.GetPolygonGroups())
+				{
+					manifestNode.materials.emplace_back(
+						reinterpret_cast<const char*>(group.name.GetData()), group.name.Len());
+				}
+				manifestNodes.push_back(std::move(manifestNode));
+
+				// マテリアル定義(名前で一意化。ノード間で共有されるものは1回だけ)。
+				for (int materialIndex = 0; materialIndex < node->GetMaterialCount(); ++materialIndex)
+				{
+					const fbxsdk::FbxSurfaceMaterial* material{ node->GetMaterial(materialIndex) };
+					if (material == nullptr)
+					{
+						continue;
+					}
+					const std::string materialName{ material->GetName() != nullptr ? material->GetName() : "" };
+					if (manifestMaterialNames.insert(materialName).second)
+					{
+						manifestMaterials.push_back(ExtractMaterial(*material));
+					}
+				}
 			}
 			else
 			{
@@ -252,6 +476,23 @@ int main(int argc, char** argv)
 			}
 		}
 		std::printf("[ok] wrote %zu/%zu mesh assets in %.0f ms\n", written, meshNodes.size(), stageMs());
+
+		// シーンマニフェスト(scene.json)。エディタの Import Into Level がエンティティ生成・
+		// マテリアル復元に使う。単位系は変換しない(unitScaleFactor は cm 基準の係数を記録するのみ)。
+		if (written > 0)
+		{
+			const double unitScaleFactor{ scene->GetGlobalSettings().GetSystemUnit().GetScaleFactor() };
+			const std::string manifestPath{ outDir + "/scene.json" };
+			if (WriteSceneManifest(manifestPath, argv[1], unitScaleFactor, manifestNodes, manifestMaterials))
+			{
+				std::printf("[wrote] %s (nodes=%zu materials=%zu)\n",
+					manifestPath.c_str(), manifestNodes.size(), manifestMaterials.size());
+			}
+			else
+			{
+				std::printf("[warn] failed to write %s (Import Into Level 情報なしで続行)\n", manifestPath.c_str());
+			}
+		}
 		if (written == 0 && result == 0)
 		{
 			result = 3; // 1つも書けなかったら失敗扱い(空 FBX 等)

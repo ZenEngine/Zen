@@ -7,7 +7,7 @@ namespace zen
 	class CommandLine;
 
 	/**
-	* バッチ実行コマンドの基底(UE UCommandlet 相当)。
+	* バッチ実行コマンドの基底。
 	*
 	* 派生型は `class FooCommandlet : public Commandlet` とし、ZEN_REFLECT_BODY() を本体に置き、
 	* .cpp で ZEN_BEGIN_REFLECT/ZEN_REFLECT_SUPER(Commandlet)/ZEN_END_REFLECT を書いて登録する

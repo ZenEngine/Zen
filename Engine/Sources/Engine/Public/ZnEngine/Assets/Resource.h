@@ -37,7 +37,7 @@ namespace zen
 	};
 
 	/**
-	* ランタイム資産(runtime object)の多相基底。ロードのライフサイクルを2段に分ける(UE の Serialize/PostLoad 型):
+	* ランタイム資産(runtime object)の多相基底。ロードのライフサイクルを2段に分ける:
 	*   ① Serialize : cooked payload/bulk → 自身の CPU データフィールドを復元(device 非依存)。
 	*   ② PostLoad  : 復元済み CPU データから GPU リソース等を初期化(device + 参照解決が要る)。
 	*   ③ Destroy   : GPU リソースを破棄(data-only 資産は no-op)。device 破棄より前に呼ぶ。

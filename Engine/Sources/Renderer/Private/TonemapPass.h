@@ -32,9 +32,13 @@ namespace zen
 		[[nodiscard]] TonemapSettings& Settings() noexcept { return _settings; }
 		[[nodiscard]] const TonemapSettings& Settings() const noexcept { return _settings; }
 
-		/** トーンマップパスを graph へ積み、LDR 出力(B8G8R8A8)のハンドルを返す。 */
+		/**
+		* トーンマップパスを graph へ積み、LDR 出力(B8G8R8A8)のハンドルを返す。
+		* `autoExposureState` が有効なら露出はそのバッファ(AutoExposurePass が書く GPU 常駐値)から読み、
+		* 無効ならマニュアル露出(Settings().exposure)を使う。
+		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-			uint32_t width, uint32_t height);
+			uint32_t width, uint32_t height, RGBufferHandle autoExposureState = {});
 
 	private:
 		rhi::Device& _device;

@@ -43,7 +43,7 @@ namespace zen
 		float _yaw{ 0.0f };
 		float _pitch{ 0.0f };
 		float _focusDistance{ 5.0f };
-		// 移動(UE フライ: RMB 押下中のみ)
+		// 移動(RMB 押下中のみ)
 		bool _moveForward{ false };
 		bool _moveBack{ false };
 		bool _moveLeft{ false };

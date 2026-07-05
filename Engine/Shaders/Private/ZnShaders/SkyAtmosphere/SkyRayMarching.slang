@@ -7,7 +7,8 @@
 // - フラグなし: フルレイマーチ(高品質・高コスト)
 // 出力は float4(輝度, 1 - 平均透過率)。シーンへの合成は premultiplied alpha
 // (SrcBlend = One, DestBlend = InvSrcAlpha)を想定する。
-import ZnShaders.SkyAtmosphere;
+import ZnShaders.Core.FullscreenTriangle;
+import ZnShaders.SkyAtmosphere.Common;
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gSkyRayMarchingConstantsCB)を充填し SetPassConstants で供給する。
 struct SkyRayMarchingPassConstants
@@ -24,24 +25,14 @@ struct SkyRayMarchingPassConstants
 };
 ConstantBuffer<SkyRayMarchingPassConstants> gSkyRayMarchingConstants : register(b2);
 
-struct VsOut
-{
-    float4 position : SV_Position;
-    float2 uv : TEXCOORD0;
-};
-
 [shader("vertex")]
-VsOut VsSkyRayMarching(uint id : SV_VertexID)
+FullscreenVsOut VsSkyRayMarching(uint id : SV_VertexID)
 {
-    const float2 uv = float2((id << 1) & 2, id & 2);
-    VsOut output;
-    output.uv = uv;
-    output.position = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
-    return output;
+    return MakeFullscreenTriangleVertex(id);
 }
 
 [shader("pixel")]
-float4 PsSkyRayMarching(VsOut input) : SV_Target0
+float4 PsSkyRayMarching(FullscreenVsOut input) : SV_Target0
 {
     const SkyAtmosphereConstants constants = gSkyRayMarchingConstants.atmosphere;
     const AtmosphereParameters atmosphere = GetAtmosphereParameters(constants);

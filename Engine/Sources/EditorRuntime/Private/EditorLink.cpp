@@ -7,6 +7,7 @@
 #include <ZnNet/TcpStream.h>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstring>
@@ -62,7 +63,9 @@ namespace zen
 		}
 
 		// 受信キューの容量(単一プロデューサ=受信スレッド / 単一コンシューマ=main の TryDequeue)。
-		constexpr size_t IncomingQueueCapacity{ 1024 };
+		// 満杯時は受信スレッドが空きを待つ(ReadLoop の背圧)ので上限はレイテンシ調整の意味しかないが、
+		// レベルスナップショットのバースト(数千メッセージ)を 1〜2 フレームで捌ける程度に取る。
+		constexpr size_t IncomingQueueCapacity{ 4096 };
 
 		class EditorLinkImpl final : public IEditorLink
 		{
@@ -210,8 +213,25 @@ namespace zen
 					message.payload = std::move(payload);
 					if (!_incoming.try_push(std::move(message)))
 					{
-						ZEN_LOG(LogEditorLink, Error, u8"RuntimeChannel 受信キューがあふれました。接続を閉じます。");
-						break;
+						// レベルスナップショット(数千メッセージのバースト)ではゲームスレッドの消化
+						// (フレームに 1 回の drain)より受信が速く、一時的に満杯になる。切断はせず、
+						// 空くまで待って背圧を掛ける(受信専用スレッドなのでブロックしてよい。読み取りが
+						// 止まれば TCP フロー制御でエディタ側の送信が自然に減速する)。
+						// rigtorp::SPSCQueue の try_push は失敗時に引数を消費しない=リトライ安全。
+						bool pushed{ false };
+						while (!_stopping.load(std::memory_order::relaxed))
+						{
+							std::this_thread::sleep_for(std::chrono::milliseconds(1));
+							if (_incoming.try_push(std::move(message)))
+							{
+								pushed = true;
+								break;
+							}
+						}
+						if (!pushed)
+						{
+							break; // 停止要求(シャットダウン)。
+						}
 					}
 				}
 				_connected.store(false, std::memory_order::relaxed);

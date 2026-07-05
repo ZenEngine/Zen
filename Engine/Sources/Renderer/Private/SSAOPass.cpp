@@ -7,7 +7,7 @@
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Vector2.h>
 #include <ZnCore/Math/Vector4.h>
-#include <ZnShaders.PostProcess.Ssao.CsSsaoMainHigh.g.h> // 生成ミラー(gSsaoConstantsCB / GtaoConstants)。レイアウトは static_assert 済み。
+#include <ZnShaders/PostProcess/Ssao.CsSsaoMainHigh.g.h> // 生成ミラー(gSsaoConstantsCB / GtaoConstants)。レイアウトは static_assert 済み。
 #include <algorithm>
 #include <cstdint>
 #include <cstring>

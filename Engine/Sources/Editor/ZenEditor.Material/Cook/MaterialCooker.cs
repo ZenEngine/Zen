@@ -74,6 +74,13 @@ namespace ZenEditor.Material.Cook
                 AssetTypeId = src.AssetTypeId,
                 SchemaVersion = 2,
             };
+            // 参照テクスチャをコンテナの Imports セクションへ宣言する。ランタイムの汎用ローダが
+            // これを見て被参照アセットを自動ロードする(ResourceManager::LoadResource)。
+            header.Imports.AddRange(compiled.Textures
+                .Select(t => t.Texture)
+                .Where(id => id.IsValid)
+                .Select(id => (AssetId)id)
+                .Distinct());
 
             string? directory = Path.GetDirectoryName(context.OutputPath);
             if (!string.IsNullOrEmpty(directory))
@@ -144,8 +151,8 @@ namespace ZenEditor.Material.Cook
         private static string ComposePixelShaderSource(SlangCompileResult compiled)
         {
             var sb = new StringBuilder();
-            sb.AppendLine("import MeshMaterial;");
-            sb.Append(compiled.Source); // import ZenMaterial; + GeneratedMaterialParams + GeneratedMaterial
+            sb.AppendLine("import ZnShaders.Shading.Material;");
+            sb.Append(compiled.Source); // import ZnShaders.Scene.ZenMaterial; + GeneratedMaterialParams + GeneratedMaterial
             sb.AppendLine();
             sb.AppendLine("[shader(\"pixel\")]");
             sb.AppendLine($"GBufferOut {PixelEntryPoint}(MeshVsOut input)");

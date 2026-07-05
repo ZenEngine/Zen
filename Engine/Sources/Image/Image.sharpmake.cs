@@ -20,6 +20,9 @@ namespace Zen
             conf.SourceFilesBuildExcludeRegex.Add(@"[\\/]Tests[\\/]");
 
             conf.AddPublicDependency<CoreProject>(target);
+
+            // PNG デコード(PngDecoder)。libpng はプレビルド静的 lib(zlib は libpng 側から伝播)。
+            conf.AddPrivateDependency<LibpngProject>(target);
         }
     }
 

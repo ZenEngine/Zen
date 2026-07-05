@@ -2,11 +2,10 @@ using ZenEditor.Image;
 
 namespace ZenEditor.Core.Assets
 {
-    /// <summary>画像ファイル(TGA)を <see cref="Texture2DAsset"/> へインポートする。無状態・ヘッドレス。</summary>
+    /// <summary>画像ファイル(TGA/PNG)を <see cref="Texture2DAsset"/> へインポートする。無状態・ヘッドレス。</summary>
     public sealed class TextureImporter : AbstractAssetImporter
     {
-        // TODO: PNG はデコーダ実装後に追加する(現状 TGA デコーダのみ)。
-        protected override IReadOnlyList<string> SupportedExtensions => [".tga"];
+        protected override IReadOnlyList<string> SupportedExtensions => [".tga", ".png"];
 
         public override object? CreateDefaultOptions() => new TextureImportOptions();
 
@@ -24,9 +23,13 @@ namespace ZenEditor.Core.Assets
                 return AssetImportResult.Fail($"Failed to read '{context.SourcePath}': {ex.Message}");
             }
 
-            if (!TgaDecoder.TryDecode(fileBytes, out DecodedImage? image) || image is null)
+            bool isPng = string.Equals(Path.GetExtension(context.SourcePath), ".png", StringComparison.OrdinalIgnoreCase);
+            bool decoded = isPng
+                ? PngDecoder.TryDecode(fileBytes, out DecodedImage? image)
+                : TgaDecoder.TryDecode(fileBytes, out image);
+            if (!decoded || image is null)
             {
-                return AssetImportResult.Fail($"Invalid or unsupported TGA: {context.SourcePath}");
+                return AssetImportResult.Fail($"Invalid or unsupported {(isPng ? "PNG" : "TGA")}: {context.SourcePath}");
             }
 
             var texture = new Texture2DAsset

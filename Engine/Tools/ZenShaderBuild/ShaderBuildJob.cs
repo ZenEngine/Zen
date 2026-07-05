@@ -42,7 +42,7 @@ internal sealed class ShaderBuildJob
         {
             Id = id,
             InputPath = Path.GetFullPath(shader.InputPath),
-            HeaderOutputPath = Path.Combine(outputLayout.HeaderDir, shader.OutputName + ".g.h"),
+            HeaderOutputPath = Path.GetFullPath(Path.Combine(outputLayout.HeaderDir, shader.HeaderName + ".g.h")), // ソースと同じフォルダ階層
             ReflectionOutputPath = Path.Combine(outputLayout.IntermediateDir, shader.OutputName + ".shader.json"),
             BytecodeOutputPath = Path.Combine(outputLayout.IntermediateDir, shader.OutputName + ShaderBytecodeFormat.GetExtension(normalizedFormat)),
             ShaderBinaryOutputPath = Path.Combine(outputLayout.RuntimeDir, shader.OutputName + ".shaderbin"),

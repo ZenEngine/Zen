@@ -51,6 +51,14 @@ namespace ZenEditor.Core.Assets
         /// 既存 .znasset(実パス)を、埋め込んだソースから再インポートして<b>同一 AssetId のまま</b>その場で焼き直す。
         /// </summary>
         bool ReimportInPlace(string assetRealPath);
+
+        /// <summary>
+        /// シーンとしてインポートする(Import Into Level 用)。<see cref="ImportIntoAsync"/> と同じく
+        /// 生成メッシュを対象フォルダへ採用するのに加え、ツールが出力したシーンマニフェスト
+        /// (scene.json: ノード配置・マテリアル定義)と「出力ファイル名 → 採用仮想パス」の対応を返す。
+        /// 失敗時 null。マニフェスト無しのソース(非 FBX 等)は Manifest=null で採用結果のみ返す。
+        /// </summary>
+        System.Threading.Tasks.Task<SceneImportOutcome?> ImportSceneAsync(string targetFolderVirtual, string sourceAbsolutePath);
     }
 
     public sealed class AssetImportService : IAssetImportService
@@ -160,6 +168,35 @@ namespace ZenEditor.Core.Assets
 
             // インプロセスは高速なので同期版に委譲(UI スレッド上で実行)。
             return ImportInto(targetFolderVirtual, sourceAbsolutePath);
+        }
+
+        public async System.Threading.Tasks.Task<SceneImportOutcome?> ImportSceneAsync(string targetFolderVirtual, string sourceAbsolutePath)
+        {
+            if (!File.Exists(sourceAbsolutePath) || _importers.FindImporter(sourceAbsolutePath) is not IExternalAssetImporter external)
+            {
+                return null;
+            }
+            ExternalImportCommand cmd = external.BuildCommand(new AssetImportContext
+            {
+                SourcePath = sourceAbsolutePath,
+                Options = external.CreateDefaultOptions(),
+            });
+            if (!(await RunExternalAsync(cmd)).Success)
+            {
+                return null;
+            }
+
+            // マニフェストは採用(=一時ディレクトリ削除)前に読む。
+            FbxSceneManifest? manifest = FbxSceneManifest.TryLoad(
+                Path.Combine(cmd.OutputDirectory, FbxSceneManifest.FileName));
+
+            var adopted = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            AdoptProducedAssets(cmd.OutputDirectory, targetFolderVirtual, adopted);
+            if (adopted.Count == 0)
+            {
+                return null;
+            }
+            return new SceneImportOutcome { Manifest = manifest, AdoptedAssets = adopted };
         }
 
         public bool ReimportInPlace(string assetRealPath)
@@ -399,7 +436,8 @@ namespace ZenEditor.Core.Assets
         /// 最初に採用した仮想パスを返す(0 件なら null)。ファイル名はツールが決めた名前(FBX ノード名等)を使う。
         /// 一時ディレクトリは後始末する(best-effort)。
         /// </summary>
-        private string? AdoptProducedAssets(string outputDirectory, string targetFolderVirtual)
+        private string? AdoptProducedAssets(string outputDirectory, string targetFolderVirtual,
+            Dictionary<string, string>? adoptedByFileName = null)
         {
             string? firstVirtual = null;
             try
@@ -419,6 +457,7 @@ namespace ZenEditor.Core.Assets
                     if (_content.TryWriteAsset(targetFolderVirtual, Path.GetFileName(produced), bytes, out string virtualPath))
                     {
                         firstVirtual ??= virtualPath;
+                        adoptedByFileName?.TryAdd(Path.GetFileName(produced), virtualPath);
                     }
                 }
             }

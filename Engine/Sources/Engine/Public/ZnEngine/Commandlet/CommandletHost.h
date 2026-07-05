@@ -20,7 +20,7 @@ namespace zen
 
 		/**
 		* name に一致するコマンドレットを実行し exit code を返す。
-		* name は型名そのもの、または "Commandlet" サフィックスを省いた名前で一致する(UE 流)。
+		* name は型名そのもの、または "Commandlet" サフィックスを省いた名前で一致する。
 		* name が "help" / "list" の場合は登録済みコマンドレットを列挙して 0 を返す。
 		*/
 		[[nodiscard]] static int Run(StringView name, const CommandLine& args);
