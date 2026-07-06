@@ -76,8 +76,8 @@ namespace zen
 			consts.gtao.FinalValuePower = settings.finalValuePower;
 			consts.gtao.DepthMIPSamplingOffset = settings.depthMipSamplingOffset;
 
-			// TAA 使用時は frameIndex % 64 を渡す(XeGTAO.h コメント参照)。Zen は現状 TAA 無しのため 0 固定。
-			consts.gtao.NoiseIndex = 0;
+			// TAA 有効時は frameIndex % 64(XeGTAO.h コメント参照。蓄積でノイズが平滑化される)。無効時は 0 固定。
+			consts.gtao.NoiseIndex = static_cast<int32_t>(settings.temporalNoiseIndex);
 		}
 
 	}

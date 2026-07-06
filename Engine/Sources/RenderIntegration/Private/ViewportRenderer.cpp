@@ -17,6 +17,20 @@ namespace zen
 	{
 		// 手書きミラーは廃止。レイアウトは .g.h の static_assert が保証する。
 		using PerViewConstants = generated::targets::windows_dx12::gViewParamsCB;
+
+		// Halton 列(TAA のサブピクセルジッタ用。base 2/3 で 8 位相)。
+		float Halton(uint32_t index, uint32_t base)
+		{
+			float f{ 1.0f };
+			float r{ 0.0f };
+			while (index > 0)
+			{
+				f /= static_cast<float>(base);
+				r += f * static_cast<float>(index % base);
+				index /= base;
+			}
+			return r;
+		}
 	}
 
 	// 結線層の責務は **view の準備だけ**: ViewportContext(camera/size・Engine)から RenderView を組み、
@@ -39,8 +53,30 @@ namespace zen
 			view.SetDimensions(width, height);
 		}
 
+		// ---- TAA ジッタ注入(Halton(2,3)・8 位相)。 ----
+		// prev 行列と velocity は **unjittered** で計算するため、注入前の viewProj を控えてから
+		// viewToClip の列 2 x/y を書き換える(ndc.x = ... - m[8] なので +jitter するには減算)。
+		const Matrix44f unjitteredViewProj{ view.ViewProj() };
+		const Matrix44f unjitteredInvViewProj{ unjitteredViewProj.InverseFast() };
+		float jitterX{ 0.0f };
+		float jitterY{ 0.0f };
+		if (system.GetRenderPipeline().IsTaaEnabled() && context.Camera() != nullptr && width > 0 && height > 0)
+		{
+			const uint32_t phase{ static_cast<uint32_t>(context.FrameCount() % 8) + 1 }; // Halton は index 1 始まり
+			jitterX = (Halton(phase, 2) - 0.5f) * 2.0f / static_cast<float>(width);  // NDC 単位(±0.5px)
+			jitterY = (Halton(phase, 3) - 0.5f) * 2.0f / static_cast<float>(height);
+			Matrix44f jitteredProj{ view.ViewToClip() };
+			float m[16];
+			std::memcpy(m, &jitteredProj, sizeof(m));
+			m[8] -= jitterX;
+			m[9] -= jitterY;
+			std::memcpy(&jitteredProj, m, sizeof(m));
+			view.SetViewTransforms(view.WorldToView(), jitteredProj);
+		}
+
 		// per-view 定数(viewProj + invViewProj + cameraWorldPos + 前フレーム行列)を upload し
-		// view へ GpuVirtualAddress を載せる。
+		// view へ GpuVirtualAddress を載せる。viewProj/invViewProj はジッタ入り(描画・深度復元と整合)、
+		// prev 行列は unjittered(モーション/再投影をジッタで汚さない)。
 		PerViewConstants perView{};
 		perView.viewProj = view.ViewProj();
 		perView.invViewProj = view.ViewProj().InverseFast();
@@ -52,17 +88,24 @@ namespace zen
 		// 前フレーム行列(テンポラルリプロジェクション用)。初回/カメラカット(valid=false)は現在値で
 		// 代用し、再投影を恒等にする=ゴーストを出さない。
 		ViewportContext::ViewHistory& history{ context.History() };
-		perView.prevViewProj = history.valid ? history.prevViewProj : perView.viewProj;
-		perView.prevInvViewProj = history.valid ? history.prevInvViewProj : perView.invViewProj;
+		perView.prevViewProj = history.valid ? history.prevViewProj : unjitteredViewProj;
+		perView.prevInvViewProj = history.valid ? history.prevInvViewProj : unjitteredInvViewProj;
 		perView.frameIndex = static_cast<uint32_t>(context.FrameCount());
+		const float jitter[2]{ jitterX, jitterY };
+		const float prevJitter[2]{ history.valid ? history.prevJitterX : jitterX,
+			history.valid ? history.prevJitterY : jitterY };
+		std::memcpy(&perView.jitter, jitter, sizeof(jitter));
+		std::memcpy(&perView.prevJitter, prevJitter, sizeof(prevJitter));
 
 		const rhi::TransientAllocation viewConstants{ device.AllocateTransient(sizeof(PerViewConstants), 256) };
 		std::memcpy(viewConstants.cpuAddress, &perView, sizeof(PerViewConstants));
 		view.SetViewConstants(viewConstants.gpuAddress);
 
-		// 今フレームの行列を保存する(次フレームの prev になる)。
-		history.prevViewProj = perView.viewProj;
-		history.prevInvViewProj = perView.invViewProj;
+		// 今フレームの行列を保存する(次フレームの prev になる)。**unjittered** を保存すること。
+		history.prevViewProj = unjitteredViewProj;
+		history.prevInvViewProj = unjitteredInvViewProj;
+		history.prevJitterX = jitterX;
+		history.prevJitterY = jitterY;
 		history.valid = true;
 
 		// 視点依存リソース(履歴テクスチャ等)のキーと時刻。Renderer 層を Engine 層(ViewportId)に

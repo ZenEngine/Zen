@@ -12,6 +12,7 @@ namespace zen
 		const Matrix44f worldToView{ camera.ViewMatrix() };
 		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(camera.fovYRadians, aspect, camera.nearPlane) };
 		view.SetViewTransforms(worldToView, viewToClip); // worldToClip(=viewProj)を内部で合成
+		view.SetNearPlane(camera.nearPlane); // Clustered の froxel Z 分布用
 		return view;
 	}
 }

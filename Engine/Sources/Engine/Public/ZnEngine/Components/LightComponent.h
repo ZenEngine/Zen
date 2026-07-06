@@ -9,6 +9,7 @@ namespace zen
 	{
 		Directional = 0,
 		Point = 1,
+		Spot = 2,
 	};
 
 	// 具象は DirectionalLightComponent / PointLightComponent。

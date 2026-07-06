@@ -405,6 +405,61 @@ namespace ZenEditor.App.Plugins.Contributions
                 doc.ApplyLocalChange(new CreateEntity(entity, root.Id, childIndex++));
             }
 
+            // ---- FBX ライト → PointLight/DirectionalLightComponent。スポットは現状 point 扱い。 ----
+            foreach (FbxSceneLight light in manifest.Lights)
+            {
+                string lightTypeName = light.Type switch
+                {
+                    1 => "DirectionalLightComponent",
+                    2 => "SpotLightComponent",
+                    _ => "PointLightComponent",
+                };
+
+                ComponentInstance? transform = _factory.CreateComponent("TransformComponent");
+                ComponentInstance? lightComponent = _factory.CreateComponent(lightTypeName);
+                if (transform is null || lightComponent is null)
+                {
+                    continue; // スキーマ未整備なら光源はスキップ(メッシュのみ取り込む)
+                }
+
+                transform.Values.Fields["_translation"] = Vec3(light.Translation, 0f);
+                transform.Values.Fields["_rotation"] = Quat(light.Rotation);
+                transform.Values.Fields["_scale"] = Vec3(Array.Empty<float>(), 1f);
+
+                lightComponent.Values.Fields["_color"] = Color(light.Color);
+                // FBX の Intensity(多くは 0〜100 規模)をエンジン値へ緩くマッピング(視認できる範囲へクランプ。編集で微調整可)。
+                lightComponent.Values.Fields["_intensity"] = new ScalarValue(Math.Clamp(light.Intensity * 0.02f, 0.5f, 10f));
+                if (light.Type != 1) // point / spot は減衰半径を持つ
+                {
+                    lightComponent.Values.Fields["_attenuationRadius"] =
+                        new ScalarValue(light.Radius > 0.01f ? light.Radius : 8f);
+                }
+                if (light.Type == 2) // spot: コーン角(FBX は全角。エンジンは軸からの半角なので 1/2)
+                {
+                    float inner = light.InnerAngle > 0.01f ? light.InnerAngle * 0.5f : 15f;
+                    float outer = light.OuterAngle > 0.01f ? light.OuterAngle * 0.5f : 25f;
+                    if (outer <= inner)
+                    {
+                        outer = inner + 5f;
+                    }
+                    lightComponent.Values.Fields["_innerConeAngle"] = new ScalarValue(inner);
+                    lightComponent.Values.Fields["_outerConeAngle"] = new ScalarValue(outer);
+                }
+
+                var lightEntity = new Entity
+                {
+                    Id = doc.AllocateEntityId(),
+                    Name = string.IsNullOrEmpty(light.Name) ? lightTypeName : light.Name,
+                    TypeLabel = lightTypeName,
+                };
+                transform.Id = doc.AllocateComponentId();
+                lightComponent.Id = doc.AllocateComponentId();
+                lightEntity.AddComponent(transform);
+                lightEntity.AddComponent(lightComponent);
+                lightEntity.ActiveComponent = lightComponent;
+                doc.ApplyLocalChange(new CreateEntity(lightEntity, root.Id, childIndex++));
+            }
+
             _selection.SetSelection(new object[] { root }, source: this);
             return childIndex;
         }
@@ -415,6 +470,16 @@ namespace ZenEditor.App.Plugins.Contributions
             result.Fields["_x"] = new ScalarValue(values.Count > 0 ? values[0] : fallback);
             result.Fields["_y"] = new ScalarValue(values.Count > 1 ? values[1] : fallback);
             result.Fields["_z"] = new ScalarValue(values.Count > 2 ? values[2] : fallback);
+            return result;
+        }
+
+        private static StructValue Color(IReadOnlyList<float> rgb)
+        {
+            var result = new StructValue();
+            result.Fields["_r"] = new ScalarValue(rgb.Count > 0 ? rgb[0] : 1f);
+            result.Fields["_g"] = new ScalarValue(rgb.Count > 1 ? rgb[1] : 1f);
+            result.Fields["_b"] = new ScalarValue(rgb.Count > 2 ? rgb[2] : 1f);
+            result.Fields["_a"] = new ScalarValue(1f);
             return result;
         }
 

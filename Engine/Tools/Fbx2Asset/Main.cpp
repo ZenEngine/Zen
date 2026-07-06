@@ -40,6 +40,23 @@ namespace
 		}
 	}
 
+	// ライトを持つノードを収集する(Import Into Level 用。メッシュとは別ツリー走査)。
+	void CollectLightNodes(fbxsdk::FbxNode* node, std::vector<fbxsdk::FbxNode*>& outNodes)
+	{
+		if (node == nullptr)
+		{
+			return;
+		}
+		if (node->GetLight() != nullptr)
+		{
+			outNodes.push_back(node);
+		}
+		for (int childIndex = 0; childIndex < node->GetChildCount(); ++childIndex)
+		{
+			CollectLightNodes(node->GetChild(childIndex), outNodes);
+		}
+	}
+
 	// geometric offset(ピボット補正)。メッシュ自身の空間の一部なので頂点へ焼く(Unity/UE と同じ)。
 	// **ノードの transform(親子/配置)は焼かない**: メッシュ資産はローカル空間で再利用可能にし、
 	// シーン内の位置はエンティティ配置(将来の Import Into Level)が持つ。
@@ -88,6 +105,52 @@ namespace
 		double s[3]{ 1, 1, 1 };
 		std::vector<std::string> materials{}; // materialSlot 順のマテリアル名
 	};
+
+	// FBX ライト → マニフェスト(Import Into Level が PointLight/DirectionalLightComponent を生成する)。
+	struct ManifestLight
+	{
+		std::string name{};
+		int type{ 0 };            // 0=point, 1=directional, 2=spot(現状エディタは point 扱い)
+		double t[3]{};            // world 位置(m 変換済み)
+		double q[4]{ 0, 0, 0, 1 };// world 回転(directional/spot の向き)
+		double color[3]{ 1, 1, 1 };
+		double intensity{ 1.0 };  // FBX の Intensity(実値。エディタ側でエンジン値へマッピング)
+		double radius{ 0.0 };     // 減衰半径(m。FBX far attenuation。0=エディタ既定)
+		double innerAngleDeg{ 0.0 };
+		double outerAngleDeg{ 0.0 };
+	};
+
+	// FBX ライトノードから ManifestLight を抽出する。位置/回転は global transform(m 変換)。
+	[[nodiscard]] ManifestLight ExtractLight(fbxsdk::FbxNode* node, double metersPerFbxUnit)
+	{
+		const fbxsdk::FbxLight* light{ node->GetLight() };
+		ManifestLight result{};
+		result.name = node->GetName() != nullptr ? node->GetName() : "";
+		switch (light->LightType.Get())
+		{
+		case fbxsdk::FbxLight::ePoint: result.type = 0; break;
+		case fbxsdk::FbxLight::eDirectional: result.type = 1; break;
+		case fbxsdk::FbxLight::eSpot: result.type = 2; break;
+		default: result.type = 0; break; // area/volume → point フォールバック
+		}
+
+		const fbxsdk::FbxAMatrix global{ node->EvaluateGlobalTransform() };
+		const fbxsdk::FbxVector4 t{ global.GetT() * metersPerFbxUnit };
+		const fbxsdk::FbxQuaternion q{ global.GetQ() };
+		result.t[0] = t[0]; result.t[1] = t[1]; result.t[2] = t[2];
+		result.q[0] = q[0]; result.q[1] = q[1]; result.q[2] = q[2]; result.q[3] = q[3];
+
+		const fbxsdk::FbxDouble3 c{ light->Color.Get() };
+		result.color[0] = c[0]; result.color[1] = c[1]; result.color[2] = c[2];
+		result.intensity = light->Intensity.Get();
+		if (light->EnableFarAttenuation.Get())
+		{
+			result.radius = light->FarAttenuationEnd.Get() * metersPerFbxUnit;
+		}
+		result.innerAngleDeg = light->InnerAngle.Get();
+		result.outerAngleDeg = light->OuterAngle.Get();
+		return result;
+	}
 
 	// プロパティからファイルテクスチャを引く(レイヤードは先頭のみ)。
 	void ReadTexture(const fbxsdk::FbxSurfaceMaterial& material, const char* propertyName,
@@ -183,7 +246,7 @@ namespace
 
 	[[nodiscard]] bool WriteSceneManifest(const std::string& path, const char* sourcePath,
 		double unitScaleFactor, double appliedMetersPerUnit, const std::vector<ManifestNode>& nodes,
-		const std::vector<ManifestMaterial>& materials)
+		const std::vector<ManifestMaterial>& materials, const std::vector<ManifestLight>& lights)
 	{
 		std::ofstream file{ path, std::ios::binary };
 		if (!file)
@@ -228,6 +291,22 @@ namespace
 				file << "\"" << EscapeJson(n.materials[slot]) << "\"" << (slot + 1 < n.materials.size() ? ", " : "");
 			}
 			file << "] }" << (i + 1 < nodes.size() ? ",\n" : "\n");
+		}
+		file << "  ],\n";
+		file << "  \"lights\": [\n";
+		for (size_t i = 0; i < lights.size(); ++i)
+		{
+			const ManifestLight& l{ lights[i] };
+			file << "    { \"name\": \"" << EscapeJson(l.name) << "\","
+				<< " \"type\": " << l.type << ","
+				<< " \"translation\": [" << l.t[0] << ", " << l.t[1] << ", " << l.t[2] << "],"
+				<< " \"rotation\": [" << l.q[0] << ", " << l.q[1] << ", " << l.q[2] << ", " << l.q[3] << "],"
+				<< " \"color\": [" << l.color[0] << ", " << l.color[1] << ", " << l.color[2] << "],"
+				<< " \"intensity\": " << l.intensity << ","
+				<< " \"radius\": " << l.radius << ","
+				<< " \"innerAngle\": " << l.innerAngleDeg << ","
+				<< " \"outerAngle\": " << l.outerAngleDeg << " }"
+				<< (i + 1 < lights.size() ? ",\n" : "\n");
 		}
 		file << "  ]\n";
 		file << "}\n";
@@ -508,6 +587,19 @@ int main(int argc, char** argv)
 		}
 		std::printf("[ok] wrote %zu/%zu mesh assets in %.0f ms\n", written, meshNodes.size(), stageMs());
 
+		// FBX ライトを収集する(Import Into Level が PointLight/DirectionalLightComponent を生成)。
+		std::vector<ManifestLight> manifestLights{};
+		{
+			std::vector<fbxsdk::FbxNode*> lightNodes{};
+			CollectLightNodes(scene->GetRootNode(), lightNodes);
+			manifestLights.reserve(lightNodes.size());
+			for (fbxsdk::FbxNode* lightNode : lightNodes)
+			{
+				manifestLights.push_back(ExtractLight(lightNode, metersPerFbxUnit));
+			}
+			std::printf("    light nodes: %zu\n", lightNodes.size());
+		}
+
 		// シーンマニフェスト(scene.json)。エディタの Import Into Level がエンティティ生成・
 		// マテリアル復元に使う。頂点・translation は m へ変換済み(unitScaleFactor は変換に使った
 		// 元 FBX の係数の記録。エディタ側で再適用しないこと)。
@@ -515,10 +607,10 @@ int main(int argc, char** argv)
 		{
 			const double unitScaleFactor{ scene->GetGlobalSettings().GetSystemUnit().GetScaleFactor() };
 			const std::string manifestPath{ outDir + "/scene.json" };
-			if (WriteSceneManifest(manifestPath, argv[1], unitScaleFactor, metersPerFbxUnit, manifestNodes, manifestMaterials))
+			if (WriteSceneManifest(manifestPath, argv[1], unitScaleFactor, metersPerFbxUnit, manifestNodes, manifestMaterials, manifestLights))
 			{
-				std::printf("[wrote] %s (nodes=%zu materials=%zu)\n",
-					manifestPath.c_str(), manifestNodes.size(), manifestMaterials.size());
+				std::printf("[wrote] %s (nodes=%zu materials=%zu lights=%zu)\n",
+					manifestPath.c_str(), manifestNodes.size(), manifestMaterials.size(), manifestLights.size());
 			}
 			else
 			{

@@ -22,12 +22,12 @@ struct ClusterBuildConstants
     uint pointLightBufferIndex;   // GpuPointLight 配列 SRV
     uint clusterAabbIndex;        // build:UAV / cull:SRV(RWByteAddressBuffer / ByteAddressBuffer、各 32B)
     uint clusterLightCountIndex;  // cull:UAV(uint/cluster)
-    uint clusterLightIndicesIndex;// cull:UAV(uint、cluster*maxLightsPerCluster ストライド)
+    uint clusterLightIndicesIndex;// cull:UAV(uint、cluster*maxLightsPerCluster ストライド。bit31=スポット)
 
+    uint spotLightBufferIndex;    // GpuSpotLight 配列 SRV(64B)
+    uint spotLightCount;
     float zNear;                  // クラスタ近距離(= camera near)
     float zFar;                   // クラスタ遠距離(reverse-Z 無限遠のため CVar 指定の有限値)
-    float _pad0;
-    float _pad1;
 
     float4x4 invProj;             // clip→view(build: タイル隅を view 空間へ逆投影)
     float4x4 worldToView;         // world→view(cull: ライト位置を view 空間へ)
@@ -53,8 +53,8 @@ bool SphereAabbIntersect(float3 c, float r, float3 mn, float3 mx)
     return dot(d, d) <= r * r;
 }
 
-[shader("compute")]
 [numthreads(64, 1, 1)]
+[shader("compute")]
 void CsBuildClusters(uint3 dtid : SV_DispatchThreadID)
 {
     const uint clusterCount = gCluster.gridX * gCluster.gridY * gCluster.gridZ;
@@ -118,8 +118,8 @@ void CsBuildClusters(uint3 dtid : SV_DispatchThreadID)
     aabb.Store3(base + 16, asuint(mx));
 }
 
-[shader("compute")]
 [numthreads(64, 1, 1)]
+[shader("compute")]
 void CsCullLights(uint3 dtid : SV_DispatchThreadID)
 {
     const uint clusterCount = gCluster.gridX * gCluster.gridY * gCluster.gridZ;
@@ -142,6 +142,8 @@ void CsCullLights(uint3 dtid : SV_DispatchThreadID)
 
     const uint listBase = idx * gCluster.maxLightsPerCluster;
     uint count = 0;
+
+    // ポイントライト(インデックスはそのまま)。
     for (uint li = 0; li < gCluster.pointLightCount && count < gCluster.maxLightsPerCluster; ++li)
     {
         const GpuPointLight light = LoadPointLight(gCluster.pointLightBufferIndex, li);
@@ -152,5 +154,18 @@ void CsCullLights(uint3 dtid : SV_DispatchThreadID)
             count += 1;
         }
     }
+
+    // スポットライト(境界球 = position+radius で保守的にカリング)。bit31 を立てて種別を区別する。
+    for (uint si = 0; si < gCluster.spotLightCount && count < gCluster.maxLightsPerCluster; ++si)
+    {
+        const GpuSpotLight light = LoadSpotLight(gCluster.spotLightBufferIndex, si);
+        const float3 centerView = mul(gCluster.worldToView, float4(light.position, 1.0)).xyz;
+        if (SphereAabbIntersect(centerView, light.radius, mn, mx))
+        {
+            indices.Store((listBase + count) * 4, si | 0x80000000u);
+            count += 1;
+        }
+    }
+
     counts.Store(idx * 4, count);
 }

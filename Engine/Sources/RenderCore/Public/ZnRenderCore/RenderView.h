@@ -50,6 +50,10 @@ namespace zen
 		[[nodiscard]] uint32_t Width() const noexcept { return _width; }
 		[[nodiscard]] uint32_t Height() const noexcept { return _height; }
 
+		/** カメラ near 平面(Clustered の froxel Z 分布に使う)。RenderViewBuilder が camera から設定。 */
+		void SetNearPlane(float nearPlane) noexcept { _nearPlane = nearPlane; }
+		[[nodiscard]] float NearPlane() const noexcept { return _nearPlane; }
+
 		/** world→view と view→clip を設定し、合成 world→clip(= viewProj)を更新する。 */
 		void SetViewTransforms(const Matrix44f& worldToView, const Matrix44f& viewToClip) noexcept
 		{
@@ -102,6 +106,7 @@ namespace zen
 		RenderViewDesc _desc{};
 		uint32_t _width{ 0 };
 		uint32_t _height{ 0 };
+		float _nearPlane{ 0.1f };
 		Matrix44f _worldToView{ Matrix44f::Identity };
 		Matrix44f _viewToClip{ Matrix44f::Identity };
 		Matrix44f _worldToClip{ Matrix44f::Identity };

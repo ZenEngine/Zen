@@ -7,6 +7,7 @@ namespace zen
 	RenderScene::RenderScene(RenderSystem& system)
 		: _meshFeature{ std::make_unique<MeshFeature>(system.GetDevice()) }
 		, _pointLights{ std::make_unique<PointLightFeature>(system.GetDevice()) }
+		, _spotLights{ std::make_unique<SpotLightFeature>(system.GetDevice()) }
 		, _directionalLights{ std::make_unique<DirectionalLightFeature>(system.GetDevice()) }
 		, _skyAtmosphere{ std::make_unique<SkyAtmosphereFeature>(system.GetDevice(), system.GetShaderLibrary()) }
 		, _skyLight{ std::make_unique<SkyLightFeature>(system.GetDevice(), system.GetShaderLibrary()) }

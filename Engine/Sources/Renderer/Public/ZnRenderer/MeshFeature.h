@@ -30,6 +30,8 @@ namespace zen
 		const StaticMeshRenderResource* mesh{ nullptr };   // 非所有(ResourceManager 側の資産が所有)
 		std::vector<MeshMaterialBinding> slotMaterials{};  // materialSlot → {PSO, パラメータオフセット}
 		Matrix44f transform{ Matrix44f::Identity };
+		Matrix44f prevTransform{ Matrix44f::Identity };    // 前フレームの transform(TAA velocity 用。EndFrame で追従)
+		bool prevValid{ false };                           // 初回 acquire 直後は prev 無し(velocity 0 扱い)
 	};
 
 	/** MeshFeature 内の 1 インスタンスを指す安定ハンドル(index+version)。取得側(WorldRenderBinding)が保持する。 */
@@ -74,6 +76,19 @@ namespace zen
 		void SetMaterialSystem(const MaterialSystem* materials) { _materials = materials; }
 
 		void CollectDrawPackets(RenderView& view) override;
+
+		/**
+		* TAA velocity 用: transform が前フレームから変わったインスタンスの packet だけを提出する
+		* (静的シーンでは 0 draw)。PSO は呼び側(VelocityPass)が持つため無効ハンドルで積む
+		* (パス先頭で set-once。ShadowRenderer と同じ規約)。push 定数は MeshVelocity.slang の専用 136B。
+		*/
+		void CollectVelocityPackets(RenderView& view) const;
+
+		/**
+		* フレーム末に 1 回(EngineLoop::Tick。ビュー数非依存): prevTransform を現 transform へ追従させる。
+		* これを呼ばないと velocity が出続ける/出ないので、呼び忘れは TAA のゴーストとして現れる。
+		*/
+		void EndFrame();
 
 	private:
 		rhi::Device& _device;

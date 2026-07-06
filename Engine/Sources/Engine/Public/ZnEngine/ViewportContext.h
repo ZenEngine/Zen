@@ -25,8 +25,10 @@ namespace zen
 		*/
 		struct ViewHistory final
 		{
-			Matrix44f prevViewProj{ Matrix44f::Identity };
-			Matrix44f prevInvViewProj{ Matrix44f::Identity };
+			Matrix44f prevViewProj{ Matrix44f::Identity };    // unjittered(TAA ジッタは含めない)
+			Matrix44f prevInvViewProj{ Matrix44f::Identity }; // 同上
+			float prevJitterX{ 0.0f };                        // 前フレームの TAA ジッタ(NDC 単位)
+			float prevJitterY{ 0.0f };
 			bool valid{ false };
 		};
 

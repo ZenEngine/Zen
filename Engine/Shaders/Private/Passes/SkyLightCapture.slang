@@ -9,8 +9,8 @@ import ZnShaders.SkyAtmosphere.Common;
 // EnvBRDF LUT(EnvBrdfLut.slang)の split-sum。
 
 
-// GlobalRootSignature の静的サンプラ。equirect の経度は wrap が正しい(s3)。キューブは clamp(s2)。
-SamplerState gCaptureLinearClamp : register(s2);
+// GlobalRootSignature の静的サンプラ。equirect の経度は wrap が正しい(s3)。キューブの clamp(s2)は
+// import した Common の gSkyLinearClampSampler(同じ s2)を使う(重複宣言=binding overlap を避ける)。
 SamplerState gCaptureLinearWrap : register(s3);
 
 // キューブフェイス(D3D 順: +X -X +Y -Y +Z -Z)の (face, uv[0,1]) → 方向ベクトル。
@@ -39,30 +39,37 @@ float2 DirectionToEquirectUv(float3 dir)
 //----------------------------------------------------------------------------------------------------------------
 // 1) equirect → 環境キューブマップ(ソース)。Dispatch: (faceSize/8, faceSize/8, 6)
 
-struct EquirectToCubePassConstants
+// 全キャプチャパス共有のパス定数(b2)。1 ファイルに複数の b2 CB を置くと explicit binding overlap
+// になるため、SSAO と同じく 1 つの superset に集約する(各エントリは自分が使う field だけ埋める)。
+struct SkyCapturePassConstants
 {
-    uint equirectSrvIndex; // 入力 equirect(2D、HDR)
-    uint outputUavIndex;   // 出力 RWTexture2DArray<float4>(6 スライス)
-    uint faceSize;
-    uint pad0;
+    SkyAtmosphereConstants atmosphere; // CsSkyViewToCube のみ(先頭固定=C++ が memcpy する)
+    uint equirectSrvIndex;   // CsEquirectToCube 入力(equirect 2D、HDR)
+    uint sourceCubeSrvIndex; // CsSkyIrradianceSh / CsPrefilterEnvMap 入力(環境キューブ)
+    uint skyViewLutIndex;    // CsSkyViewToCube 入力(SkyView LUT)
+    uint outputUavIndex;     // 全エントリの出力 UAV
+    uint faceSize;           // CsEquirectToCube / CsSkyViewToCube
+    uint mipSize;            // CsPrefilterEnvMap
+    float roughness;         // CsPrefilterEnvMap
+    uint pad0;               // 16B 境界合わせ
 };
-ConstantBuffer<EquirectToCubePassConstants> gEquirectToCube : register(b2);
+ConstantBuffer<SkyCapturePassConstants> gSkyCapture : register(b2);
 
 [numthreads(8, 8, 1)]
 [shader("compute")]
 void CsEquirectToCube(uint3 threadId : SV_DispatchThreadID)
 {
-    if (threadId.x >= gEquirectToCube.faceSize || threadId.y >= gEquirectToCube.faceSize)
+    if (threadId.x >= gSkyCapture.faceSize || threadId.y >= gSkyCapture.faceSize)
     {
         return;
     }
 
-    DescriptorHandle<Texture2D<float4>> equirectHandle = (DescriptorHandle<Texture2D<float4>>)gEquirectToCube.equirectSrvIndex;
+    DescriptorHandle<Texture2D<float4>> equirectHandle = (DescriptorHandle<Texture2D<float4>>)gSkyCapture.equirectSrvIndex;
     Texture2D<float4> equirect = equirectHandle;
-    DescriptorHandle<RWTexture2DArray<float4>> outputHandle = (DescriptorHandle<RWTexture2DArray<float4>>)gEquirectToCube.outputUavIndex;
+    DescriptorHandle<RWTexture2DArray<float4>> outputHandle = (DescriptorHandle<RWTexture2DArray<float4>>)gSkyCapture.outputUavIndex;
     RWTexture2DArray<float4> output = outputHandle;
 
-    const float2 uv = (float2(threadId.xy) + 0.5) / float(gEquirectToCube.faceSize);
+    const float2 uv = (float2(threadId.xy) + 0.5) / float(gSkyCapture.faceSize);
     const float3 dir = CubeDirection(threadId.z, uv);
     // 経度の継ぎ目は wrap サンプラで解決。緯度端(極)は clamp 挙動が欲しいが、v=0/1 近傍は
     // 全方位が同一点に収束するため wrap の折り返し誤差は視認されない。
@@ -75,15 +82,6 @@ void CsEquirectToCube(uint3 threadId : SV_DispatchThreadID)
 // 出力バッファ(RWByteAddressBuffer): float4 × 9(xyz = 係数 RGB、w = 未使用)。
 // 係数には cosine 畳み込み(Â_l = {π, 2π/3, π/4})まで含めるので、消費側は
 // irradiance/π = Σ sh[i] * Y_i(N) をそのまま diffuse に使える(除算 π 込み)。
-
-struct IrradianceShPassConstants
-{
-    uint sourceCubeSrvIndex; // 環境キューブマップ(TextureCube)
-    uint outputUavIndex;     // 出力 raw バッファ UAV(144B = float4×9)
-    uint pad0;
-    uint pad1;
-};
-ConstantBuffer<IrradianceShPassConstants> gIrradianceSh : register(b2);
 
 static const uint kShThreads = 64;
 static const uint kShGridSize = 16; // 6 面 × 16×16 = 1536 方向を kShThreads で分担
@@ -108,7 +106,7 @@ void ShBasis(float3 d, out float y[9])
 [shader("compute")]
 void CsSkyIrradianceSh(uint threadIndex : SV_GroupIndex)
 {
-    DescriptorHandle<TextureCube<float4>> cubeHandle = (DescriptorHandle<TextureCube<float4>>)gIrradianceSh.sourceCubeSrvIndex;
+    DescriptorHandle<TextureCube<float4>> cubeHandle = (DescriptorHandle<TextureCube<float4>>)gSkyCapture.sourceCubeSrvIndex;
     TextureCube<float4> source = cubeHandle;
 
     float3 sh[9];
@@ -131,7 +129,7 @@ void CsSkyIrradianceSh(uint threadIndex : SV_GroupIndex)
         const float lenSq = st.x * st.x + st.y * st.y + 1.0;
         const float solidAngle = 4.0 / (float(kShGridSize * kShGridSize) * lenSq * sqrt(lenSq));
 
-        const float3 radiance = source.SampleLevel(gCaptureLinearClamp, dir, 0).rgb;
+        const float3 radiance = source.SampleLevel(gSkyLinearClampSampler, dir, 0).rgb;
         float y[9];
         ShBasis(dir, y);
         for (uint c = 0; c < 9; ++c)
@@ -161,7 +159,7 @@ void CsSkyIrradianceSh(uint threadIndex : SV_GroupIndex)
 
     if (threadIndex == 0)
     {
-        DescriptorHandle<RWByteAddressBuffer> outputHandle = (DescriptorHandle<RWByteAddressBuffer>)gIrradianceSh.outputUavIndex;
+        DescriptorHandle<RWByteAddressBuffer> outputHandle = (DescriptorHandle<RWByteAddressBuffer>)gSkyCapture.outputUavIndex;
         RWByteAddressBuffer output = outputHandle;
 
         // cosine ローブ畳み込み(Â_l)と 1/π(Lambert)を係数へ焼き込む:
@@ -181,15 +179,6 @@ void CsSkyIrradianceSh(uint threadIndex : SV_GroupIndex)
 // Dispatch: (mipSize/8, mipSize/8, 6)。roughness=0(mip0)は素通しコピーになる。
 // 注: ソースはミップ無しの環境キューブを mip0 サンプルするため、高 roughness × 高輝度点光源では
 // ノイズが残り得る(ソースのミップチェーン+ソリッドアングルベースの LOD 選択は将来の品質改善)。
-
-struct PrefilterEnvMapPassConstants
-{
-    uint sourceCubeSrvIndex; // 環境キューブマップ(TextureCube)
-    uint outputUavIndex;     // このミップの RWTexture2DArray<float4> UAV
-    uint mipSize;
-    float roughness;
-};
-ConstantBuffer<PrefilterEnvMapPassConstants> gPrefilterEnvMap : register(b2);
 
 static const uint kPrefilterSampleCount = 512;
 
@@ -214,24 +203,24 @@ float3 ImportanceSampleGGX(float2 xi, float roughness, float3 n)
 [shader("compute")]
 void CsPrefilterEnvMap(uint3 threadId : SV_DispatchThreadID)
 {
-    if (threadId.x >= gPrefilterEnvMap.mipSize || threadId.y >= gPrefilterEnvMap.mipSize)
+    if (threadId.x >= gSkyCapture.mipSize || threadId.y >= gSkyCapture.mipSize)
     {
         return;
     }
 
-    DescriptorHandle<TextureCube<float4>> cubeHandle = (DescriptorHandle<TextureCube<float4>>)gPrefilterEnvMap.sourceCubeSrvIndex;
+    DescriptorHandle<TextureCube<float4>> cubeHandle = (DescriptorHandle<TextureCube<float4>>)gSkyCapture.sourceCubeSrvIndex;
     TextureCube<float4> source = cubeHandle;
-    DescriptorHandle<RWTexture2DArray<float4>> outputHandle = (DescriptorHandle<RWTexture2DArray<float4>>)gPrefilterEnvMap.outputUavIndex;
+    DescriptorHandle<RWTexture2DArray<float4>> outputHandle = (DescriptorHandle<RWTexture2DArray<float4>>)gSkyCapture.outputUavIndex;
     RWTexture2DArray<float4> output = outputHandle;
 
-    const float2 uv = (float2(threadId.xy) + 0.5) / float(gPrefilterEnvMap.mipSize);
+    const float2 uv = (float2(threadId.xy) + 0.5) / float(gSkyCapture.mipSize);
     const float3 n = CubeDirection(threadId.z, uv);
-    const float roughness = gPrefilterEnvMap.roughness;
+    const float roughness = gSkyCapture.roughness;
 
     if (roughness <= 0.0)
     {
         // mip0 = 鏡面(そのまま)。
-        output[threadId] = float4(source.SampleLevel(gCaptureLinearClamp, n, 0).rgb, 1.0);
+        output[threadId] = float4(source.SampleLevel(gSkyLinearClampSampler, n, 0).rgb, 1.0);
         return;
     }
 
@@ -246,7 +235,7 @@ void CsPrefilterEnvMap(uint3 threadId : SV_DispatchThreadID)
         const float nDotL = saturate(dot(n, l));
         if (nDotL > 0.0)
         {
-            filtered += source.SampleLevel(gCaptureLinearClamp, l, 0).rgb * nDotL;
+            filtered += source.SampleLevel(gSkyLinearClampSampler, l, 0).rgb * nDotL;
             weightSum += nDotL;
         }
     }
@@ -256,16 +245,6 @@ void CsPrefilterEnvMap(uint3 threadId : SV_DispatchThreadID)
 // ===== スカイ(SkyView LUT)→ キューブマップ(Procedural SkyLight。UE の Real-Time Capture 相当)=====
 // 大気散乱が毎フレーム生成する SkyView LUT をキューブ 6 面へ展開する。太陽ディスクは LUT に
 // 含まれない=直接光(DirectionalLight)との二重照明を自然に回避。後段(SH9/プリフィルタ)は共通。
-
-struct SkyViewToCubePassConstants
-{
-    SkyAtmosphereConstants atmosphere; // SkyRayMarching と同じネスト(レイアウトは .g.h の static_assert が保証)
-    uint skyViewLutIndex;              // SkyView LUT の SRV
-    uint outputUavIndex;               // 出力キューブ(RWTexture2DArray<float4>、6 面)の UAV
-    uint faceSize;                     // キューブ 1 面の解像度
-    uint pad0;                         // 16B 境界合わせ
-};
-ConstantBuffer<SkyViewToCubePassConstants> gSkyViewToCube : register(b2);
 
 // D3D キューブ面 index(+X,-X,+Y,-Y,+Z,-Z)と面内 uv([-1,1]、v は下向き)→ ワールド方向。
 float3 CubeFaceDirection(uint face, float2 uv)
@@ -285,7 +264,7 @@ float3 CubeFaceDirection(uint face, float2 uv)
 [shader("compute")]
 void CsSkyViewToCube(uint3 dispatchThreadId : SV_DispatchThreadID)
 {
-    const uint faceSize = gSkyViewToCube.faceSize;
+    const uint faceSize = gSkyCapture.faceSize;
     if (dispatchThreadId.x >= faceSize || dispatchThreadId.y >= faceSize)
     {
         return;
@@ -296,7 +275,7 @@ void CsSkyViewToCube(uint3 dispatchThreadId : SV_DispatchThreadID)
     // world(RH Y-up)→ sky 空間(RH Z-up)。RenderPipeline の sunDirection と同じ変換 (x, -z, y)。
     const float3 dir = float3(worldDir.x, -worldDir.z, worldDir.y);
 
-    const SkyAtmosphereConstants constants = gSkyViewToCube.atmosphere;
+    const SkyAtmosphereConstants constants = gSkyCapture.atmosphere;
     const AtmosphereParameters atmosphere = GetAtmosphereParameters(constants);
     const float3 worldPos = GetClampedCameraPosKm(constants);
     const float viewHeight = length(worldPos);
@@ -318,11 +297,11 @@ void CsSkyViewToCube(uint3 dispatchThreadId : SV_DispatchThreadID)
     float2 lutUv;
     SkyViewLutParamsToUv(atmosphere, intersectGround, viewZenithCosAngle, lightViewCosAngle, viewHeight, lutUv, constants.skyViewLutSize);
 
-    DescriptorHandle<Texture2D<float4>> skyViewHandle = (DescriptorHandle<Texture2D<float4>>)gSkyViewToCube.skyViewLutIndex;
+    DescriptorHandle<Texture2D<float4>> skyViewHandle = (DescriptorHandle<Texture2D<float4>>)gSkyCapture.skyViewLutIndex;
     Texture2D<float4> skyViewLut = skyViewHandle;
     const float3 luminance = skyViewLut.SampleLevel(gSkyLinearClampSampler, lutUv, 0).rgb;
 
-    DescriptorHandle<RWTexture2DArray<float4>> outputHandle = (DescriptorHandle<RWTexture2DArray<float4>>)gSkyViewToCube.outputUavIndex;
+    DescriptorHandle<RWTexture2DArray<float4>> outputHandle = (DescriptorHandle<RWTexture2DArray<float4>>)gSkyCapture.outputUavIndex;
     RWTexture2DArray<float4> output = outputHandle;
     output[dispatchThreadId] = float4(luminance, 1.0);
 }

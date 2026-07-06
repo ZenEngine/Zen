@@ -9,6 +9,7 @@
 namespace zen
 {
 	class AutoExposurePass;
+	class ClusteredLightCulling;
 	class DirectionalLightFeature;
 	class HistoryDebugPass;
 	class ReflectionProbeFeature;
@@ -21,10 +22,13 @@ namespace zen
 	class FxaaPass;
 	class GizmoPass;
 	class GridPass;
+	class ShadowRenderer;
 	class SkyAtmosphereFeature;
 	class SkyLightFeature;
 	class SSAOPass;
+	class TaaPass;
 	class TonemapPass;
+	class VelocityPass;
 	class VolumetricCloudsPass;
 
 	/**
@@ -55,6 +59,9 @@ namespace zen
 		[[nodiscard]] RGTextureHandle Render(RenderGraph& graph, const RenderScene* scene, RenderView& view);
 
 		[[nodiscard]] rhi::PipelineHandle LightingPipeline() const { return _pipeline; }
+
+		/** TAA が有効か(r.TAA)。結線層(ViewportRenderer)がジッタ注入の要否判定に使う。 */
+		[[nodiscard]] bool IsTaaEnabled() const;
 
 		/** SSAO(XeGTAO)パス。設定変更は Ssao().Settings() 経由(Renderer/Private/SSAOPass.h)。 */
 		[[nodiscard]] SSAOPass& Ssao() noexcept { return *_ssaoPass; }
@@ -89,7 +96,11 @@ namespace zen
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
 		rhi::PipelineHandle _debugLightingSpheresPipeline{}; // ライティング参照スフィア(r.DebugLightingSpheres)
+		std::unique_ptr<ShadowRenderer> _shadowRenderer; // CSM(r.Shadow / r.Shadow.Distance。太陽=先頭 DirectionalLight)
+		std::unique_ptr<VelocityPass> _velocityPass;     // TAA velocity(動的メッシュのみ・depth EQUAL)
+		std::unique_ptr<TaaPass> _taaPass;               // TAA resolve(r.TAA。履歴は ViewId 毎)
 		std::unique_ptr<SSAOPass> _ssaoPass;
+		std::unique_ptr<ClusteredLightCulling> _clusteredLightCulling; // Clustered Deferred のライトカリング(r.Lighting.Clustered)
 		std::unique_ptr<AutoExposurePass> _autoExposurePass; // 自動露出(r.AutoExposure で切り替え)
 		std::unique_ptr<TonemapPass> _tonemapPass;
 		std::unique_ptr<FxaaPass> _fxaaPass;           // FXAA(r.Fxaa で切り替え。トーンマップ後の LDR へ)

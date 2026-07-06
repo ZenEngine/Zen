@@ -84,6 +84,7 @@ namespace zen
 			{
 				StaticMesh,
 				PointLight,
+				SpotLight,
 				DirectionalLight,
 				SkyAtmosphere,
 				ReflectionProbe,
@@ -92,6 +93,7 @@ namespace zen
 			Kind kind{ Kind::StaticMesh };
 			MeshHandle mesh{};                          // StaticMesh(無効=raw0 なら未取得)
 			PointLightHandle pointLight{};              // PointLight
+			SpotLightHandle spotLight{};                // SpotLight
 			DirectionalLightHandle directionalLight{};  // DirectionalLight
 			Vector3f probePosition{};                   // ReflectionProbe: 直近要求位置(移動検出=再キャプチャ判定用)
 			bool unresolvedRefs{ false };               // StaticMesh: mesh/材料の参照に未解決がある(RegisterAssetPath で再試行)
@@ -119,6 +121,7 @@ namespace zen
 		World& _world;                              // 非所有(EngineLoop が所有)
 		MeshFeature& _meshFeature;                  // 実体は scene が所有(ctor で引き当て)
 		PointLightFeature& _pointLights;            // 同上
+		SpotLightFeature& _spotLights;              // 同上
 		DirectionalLightFeature& _directionalLights; // 同上
 		SkyAtmosphereFeature& _skyAtmosphere;       // 同上(単一レコード)
 		ReflectionProbeFeature& _reflectionProbe;   // 同上(単一プローブ・キャプチャ要求を積む)

@@ -7,6 +7,7 @@
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <cstdint>
+#include <unordered_map>
 
 namespace zen
 {
@@ -14,7 +15,7 @@ namespace zen
 	class RenderView;
 	class ShaderLibrary;
 
-	/** CSM の設定(CVar からは r.Shadow / r.Shadow.Distance のみ。他はコード既定)。 */
+	/** CSM の設定(CVar からは r.Shadow / r.Shadow.Distance / r.Shadow.SDSM。他はコード既定)。 */
 	struct ShadowSettings final
 	{
 		float distance{ 60.0f };        // シャドウが届く最大距離(m)。以遠はライティング側でフェード
@@ -24,6 +25,7 @@ namespace zen
 		int32_t depthBias{ 32 };
 		float normalBiasScale{ 1.5f };  // 法線オフセット = カスケードのワールドテクセルサイズ × これ
 		float casterMargin{ 30.0f };    // ライト後方へ near を引く距離(視錐台外のキャスターを拾う。パンケーキング併用)
+		bool sdsm{ true };              // SDSM: 深度リダクションで分割レンジを可視深度へタイトフィット
 	};
 
 	/** 1 カスケードの出力(ライティングパスへ渡す)。 */
@@ -53,14 +55,14 @@ namespace zen
 	* - 描画は G-Buffer 用に収集済みの DrawPacket を複製し、PSO(depth-only)と b1(カスケード viewProj)
 	*   だけ差し替えて再実行する(ShadowDepth.slang の push 定数レイアウトが MeshGBuffer と一致している前提)。
 	*/
-	class ShadowPass final
+	class ShadowRenderer final
 	{
 	public:
-		ShadowPass(rhi::Device& device, ShaderLibrary& shaders);
-		~ShadowPass();
+		ShadowRenderer(rhi::Device& device, ShaderLibrary& shaders);
+		~ShadowRenderer();
 
-		ShadowPass(const ShadowPass&) = delete;
-		ShadowPass& operator=(const ShadowPass&) = delete;
+		ShadowRenderer(const ShadowRenderer&) = delete;
+		ShadowRenderer& operator=(const ShadowRenderer&) = delete;
 
 		[[nodiscard]] ShadowSettings& Settings() noexcept { return _settings; }
 
@@ -72,9 +74,34 @@ namespace zen
 		[[nodiscard]] ShadowOutput AddPasses(RenderGraph& graph, const RenderView& mainView,
 			const Vector3f& lightDirection, Span<const DrawPacket> packets);
 
+		/**
+		* SDSM の深度リダクション(min/max CS → readback リングへコピー)を積む。G-Buffer の後に呼ぶ。
+		* 結果は MaxFramesInFlight 遅延で以後の AddPasses が分割レンジに使う(sdsm=false なら no-op)。
+		* リソースは view.ViewId() ごとに分離(複数ビューでスロット衝突・二重 import しない)。
+		*/
+		void AddDepthReducePasses(RenderGraph& graph, RGTextureHandle sceneDepth, const RenderView& view);
+
 	private:
+		/** 1 ビューぶんの SDSM リソース(ViewId キーで遅延生成。ビュー数は少数なので破棄は dtor 一括)。 */
+		struct SdsmViewState final
+		{
+			rhi::BufferHandle minMax{};   // GPU 側の結果(uint×2 = minBits/maxBits)
+			rhi::BufferHandle readback{}; // リング(8B × MaxFramesInFlight)。frameIndex % N のスロットへ書く
+		};
+
+		[[nodiscard]] SdsmViewState& GetOrCreateSdsmState(uint64_t viewId);
+
+		/** 指定ビューの readback リングから可視深度レンジ(view 距離)を読む。未確定/無効なら false。 */
+		[[nodiscard]] bool TryReadVisibleRange(uint64_t viewId, uint64_t frameIndex, float nearPlane,
+			float& outMinDistance, float& outMaxDistance) const;
+
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
 		ShadowSettings _settings{};
+
+		// ---- SDSM(深度 min/max リダクション + readback リング。per-view)。 ----
+		rhi::PipelineHandle _reduceInitPipeline{};
+		rhi::PipelineHandle _reducePipeline{};
+		std::unordered_map<uint64_t, SdsmViewState> _sdsmStates{}; // ViewId → リソース
 	};
 }

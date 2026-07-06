@@ -293,6 +293,12 @@ namespace zen
 		// デバッグ描画キューをフレーム末に前進(全ビューポートの flush が読んだ後)。one-shot を消し timed を減衰。
 		DebugDrawQueue::Get().EndFrame(deltaSeconds);
 
+		// TAA velocity 用: prevTransform を現 transform へ追従(フレーム末に 1 回・ビュー数非依存)。
+		if (_scene)
+		{
+			_scene->GetMeshFeature().EndFrame();
+		}
+
 		if (_renderSystem)
 		{
 			_renderSystem->GetDevice().EndFrame();

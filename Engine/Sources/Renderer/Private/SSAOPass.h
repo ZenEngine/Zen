@@ -23,6 +23,9 @@ namespace zen
 		float thinOccluderCompensation{ 0.0f };
 		float finalValuePower{ 2.2f };
 		float depthMipSamplingOffset{ 3.30f };
+
+		/** XeGTAO の空間ノイズ位相。TAA 有効時に RenderPipeline が frameIndex%64 を入れる(蓄積で平滑化)。 */
+		uint32_t temporalNoiseIndex{ 0 };
 	};
 
 	/**

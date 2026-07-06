@@ -23,8 +23,10 @@ namespace zen::rhi
 	//----------------------------------------------------------------------
 
 	inline constexpr uint32_t MaxColorAttachments = 8;
-	/** ルート定数の最大サイズ(DWORD単位)。全PSOで共通の固定値。 */
-	inline constexpr uint32_t MaxPushConstantDwords = 32;
+	/** ルート定数の最大サイズ(DWORD単位)。全PSOで共通の固定値。
+	* 36 = MeshVelocity の push(gModel+gPrevModel+VB index 等 = 136B)が収まる最小 4 の倍数。
+	* ルートシグネチャ予算(64 DWORD)内: 36 + ルート CBV 2 本(2×2)= 40。 */
+	inline constexpr uint32_t MaxPushConstantDwords = 36;
 	/** CPUが先行できる最大フレーム数。トランジェントアロケータのリング数。 */
 	inline constexpr uint32_t MaxFramesInFlight = 3;
 

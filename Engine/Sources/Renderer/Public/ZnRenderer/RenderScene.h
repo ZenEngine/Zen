@@ -2,6 +2,7 @@
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/PointLightFeature.h>
+#include <ZnRenderer/SpotLightFeature.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
 #include <ZnRenderer/SkyAtmosphereFeature.h>
 #include <ZnRenderer/SkyLightFeature.h>
@@ -38,6 +39,8 @@ namespace zen
 		[[nodiscard]] const MeshFeature& GetMeshFeature() const noexcept { return *_meshFeature; }
 		[[nodiscard]] PointLightFeature& GetPointLightFeature() noexcept { return *_pointLights; }
 		[[nodiscard]] const PointLightFeature& GetPointLightFeature() const noexcept { return *_pointLights; }
+		[[nodiscard]] SpotLightFeature& GetSpotLightFeature() noexcept { return *_spotLights; }
+		[[nodiscard]] const SpotLightFeature& GetSpotLightFeature() const noexcept { return *_spotLights; }
 		[[nodiscard]] DirectionalLightFeature& GetDirectionalLightFeature() noexcept { return *_directionalLights; }
 		[[nodiscard]] const DirectionalLightFeature& GetDirectionalLightFeature() const noexcept { return *_directionalLights; }
 		[[nodiscard]] SkyAtmosphereFeature& GetSkyAtmosphereFeature() noexcept { return *_skyAtmosphere; }
@@ -63,6 +66,7 @@ namespace zen
 	private:
 		std::unique_ptr<MeshFeature> _meshFeature;
 		std::unique_ptr<PointLightFeature> _pointLights;
+		std::unique_ptr<SpotLightFeature> _spotLights;
 		std::unique_ptr<DirectionalLightFeature> _directionalLights;
 		std::unique_ptr<SkyAtmosphereFeature> _skyAtmosphere;
 		std::unique_ptr<SkyLightFeature> _skyLight;

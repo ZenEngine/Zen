@@ -9,7 +9,10 @@ public struct PerView
     public float4x4 prevViewProj;     // 前フレーム world→clip(テンポラルリプロジェクション用。初回は現在値)
     public float4x4 prevInvViewProj;  // 前フレーム clip→world
     public uint frameIndex;           // Engine フレーム番号の下位 32bit(ノイズ index / テンポラルジッタ用)
-    public float3 _pad1;
+    public float _pad1;
+    public float2 jitter;             // 現フレームの TAA ジッタ(クリップ空間で viewToClip へ加算済みの値。unjitter 用)
+    public float2 prevJitter;         // 前フレームのジッタ(履歴の unjitter 用)
+    public float2 _pad2;
 };
 
 // ルートCBV(GlobalRootSignature の [1] = b1)。C++ は SetViewConstants(GpuVA) で供給する。

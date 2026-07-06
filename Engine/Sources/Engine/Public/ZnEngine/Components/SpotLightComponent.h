@@ -1,0 +1,33 @@
+#pragma once
+#include "LightComponent.h"
+
+namespace zen
+{
+	// スポットライト(点光源 + 円錐)。向きは sibling TransformComponent の回転(forward=-Z)。
+	ZNCLASS()
+	class ZNENGINE_API SpotLightComponent : public LightComponent
+	{
+		ZEN_REFLECT_BODY()
+	public:
+		[[nodiscard]] LightKind GetLightKind() const noexcept override { return LightKind::Spot; }
+
+		void SetAttenuationRadius(float radius) noexcept { _attenuationRadius = radius; }
+		[[nodiscard]] float GetAttenuationRadius() const noexcept { return _attenuationRadius; }
+
+		void SetInnerConeAngle(float degrees) noexcept { _innerConeAngle = degrees; }
+		[[nodiscard]] float GetInnerConeAngle() const noexcept { return _innerConeAngle; }
+
+		void SetOuterConeAngle(float degrees) noexcept { _outerConeAngle = degrees; }
+		[[nodiscard]] float GetOuterConeAngle() const noexcept { return _outerConeAngle; }
+
+	private:
+		ZNPROPERTY()
+		float _attenuationRadius{ 10.0f };
+
+		ZNPROPERTY()
+		float _innerConeAngle{ 15.0f }; // 内角(度)。ここまでは全光量。
+
+		ZNPROPERTY()
+		float _outerConeAngle{ 25.0f }; // 外角(度)。内→外で減衰して 0。
+	};
+}

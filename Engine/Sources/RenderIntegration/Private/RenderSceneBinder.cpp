@@ -5,6 +5,7 @@
 #include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Components/LightComponent.h>
 #include <ZnEngine/Components/PointLightComponent.h>
+#include <ZnEngine/Components/SpotLightComponent.h>
 #include <ZnEngine/Components/DirectionalLightComponent.h>
 #include <ZnEngine/Components/SkyAtmosphereComponent.h>
 #include <ZnEngine/Components/ReflectionProbeComponent.h>
@@ -21,6 +22,7 @@
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Reflection/Cast.h>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -33,6 +35,7 @@ namespace zen
 		: _world{ world }
 		, _meshFeature{ scene.GetMeshFeature() }
 		, _pointLights{ scene.GetPointLightFeature() }
+		, _spotLights{ scene.GetSpotLightFeature() }
 		, _directionalLights{ scene.GetDirectionalLightFeature() }
 		, _skyAtmosphere{ scene.GetSkyAtmosphereFeature() }
 		, _reflectionProbe{ scene.GetReflectionProbeFeature() }
@@ -117,6 +120,9 @@ namespace zen
 				break;
 			case ComponentBinding::Kind::PointLight:
 				_pointLights.ReleaseLight(binding.pointLight);
+				break;
+			case ComponentBinding::Kind::SpotLight:
+				_spotLights.ReleaseLight(binding.spotLight);
 				break;
 			case ComponentBinding::Kind::DirectionalLight:
 				_directionalLights.ReleaseLight(binding.directionalLight);
@@ -363,6 +369,35 @@ namespace zen
 				_pointLights.UpdateLight(found->second.pointLight, record);
 			}
 		}
+		else if (component.GetLightKind() == LightKind::Spot)
+		{
+			const SpotLightComponent* spot{ Cast<SpotLightComponent>(&component) };
+			GpuSpotLight record{};
+			record.color[0] = color.GetR();
+			record.color[1] = color.GetG();
+			record.color[2] = color.GetB();
+			record.intensity = component.GetIntensity();
+			std::memcpy(record.position, &translation, sizeof(record.position));
+			record.radius = spot->GetAttenuationRadius();
+			// 円錐の進行方向 = 回転 × forward(-Z)(Directional と同じ規約)。
+			const Vector3f direction{ rotation.RotateVector(Vector3f{ 0.0f, 0.0f, -1.0f }) };
+			std::memcpy(record.direction, &direction, sizeof(record.direction));
+			constexpr float kDegToRad{ 3.14159265358979323846f / 180.0f };
+			record.cosInner = std::cos(spot->GetInnerConeAngle() * kDegToRad);
+			record.cosOuter = std::cos(spot->GetOuterConeAngle() * kDegToRad);
+
+			if (found == _components.end())
+			{
+				ComponentBinding& binding{ _components[componentId] };
+				binding.kind = ComponentBinding::Kind::SpotLight;
+				binding.spotLight = _spotLights.AcquireLight(record);
+				binding.entityRaw = entityRaw;
+			}
+			else
+			{
+				_spotLights.UpdateLight(found->second.spotLight, record);
+			}
+		}
 		else
 		{
 			GpuDirectionalLight record{};
@@ -476,6 +511,9 @@ namespace zen
 			break;
 		case ComponentBinding::Kind::PointLight:
 			_pointLights.ReleaseLight(it->second.pointLight);
+			break;
+		case ComponentBinding::Kind::SpotLight:
+			_spotLights.ReleaseLight(it->second.spotLight);
 			break;
 		case ComponentBinding::Kind::DirectionalLight:
 			_directionalLights.ReleaseLight(it->second.directionalLight);

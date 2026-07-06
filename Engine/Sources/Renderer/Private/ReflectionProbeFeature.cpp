@@ -129,7 +129,7 @@ namespace zen
 			[device = &_device, pipeline = _irradianceShPipeline, sourceCubeSrv = _sourceCubemapSrv](
 				const RenderGraphRegistry& registry, const IrradiancePassData& passData, rhi::CommandContext& commandContext)
 			{
-				shadergen::gIrradianceShCB constants{};
+				shadergen::gSkyCaptureCB constants{};
 				constants.sourceCubeSrvIndex = sourceCubeSrv;
 				constants.outputUavIndex = device->GetUavIndex(registry.GetBuffer(passData.outputSh));
 				commandContext.SetPipeline(pipeline);
@@ -158,7 +158,7 @@ namespace zen
 					const RenderGraphRegistry& registry, const PrefilterPassData& passData, rhi::CommandContext& commandContext)
 				{
 					const uint32_t mipSize{ kCubemapSize >> mip };
-					shadergen::gPrefilterEnvMapCB constants{};
+					shadergen::gSkyCaptureCB constants{};
 					constants.sourceCubeSrvIndex = sourceCubeSrv;
 					constants.outputUavIndex = device->GetUavIndex(registry.GetTexture(passData.outputCube), mip);
 					constants.mipSize = mipSize;

@@ -62,6 +62,42 @@ public float PointAttenuation(float dist, float radius)
     return falloff * falloff;
 }
 
+// C++ ZnRenderer/GpuLight.h の GpuSpotLight と一致(64B)。
+public struct GpuSpotLight
+{
+    public float3 color;
+    public float intensity;
+    public float3 position;
+    public float radius;
+    public float3 direction; // 円錐の進行方向
+    public float cosInner;
+    public float cosOuter;
+};
+
+public GpuSpotLight LoadSpotLight(uint bufferIndex, uint index)
+{
+    DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)bufferIndex;
+    ByteAddressBuffer buffer = handle;
+    const uint base = index * 64;
+    GpuSpotLight l;
+    l.color = asfloat(buffer.Load3(base));
+    l.intensity = asfloat(buffer.Load(base + 12));
+    l.position = asfloat(buffer.Load3(base + 16));
+    l.radius = asfloat(buffer.Load(base + 28));
+    l.direction = asfloat(buffer.Load3(base + 32));
+    l.cosInner = asfloat(buffer.Load(base + 44));
+    l.cosOuter = asfloat(buffer.Load(base + 48));
+    return l;
+}
+
+// 円錐の減衰係数(1=内角内, 0=外角外, 縁は smooth)。lightDir は面→光源の正規化方向、
+// spotDir は円錐の進行方向。光源→面(=-lightDir)と spotDir の角度で判定する。
+public float SpotConeAttenuation(float3 spotDir, float3 lightDir, float cosInner, float cosOuter)
+{
+    const float cd = dot(normalize(spotDir), -lightDir);
+    return smoothstep(cosOuter, cosInner, cd);
+}
+
 // 直接光の BRDF 評価(GGX スペキュラ + Lambert ディフューズ)。l は光源へ向かう正規化方向。
 // 返り値に光源の放射輝度(color × intensity × 減衰)を掛けて加算する。
 public float3 EvaluateDirectBrdf(float3 n, float3 v, float3 l, float nDotV, float3 diffuseColor, float3 f0, float alpha)

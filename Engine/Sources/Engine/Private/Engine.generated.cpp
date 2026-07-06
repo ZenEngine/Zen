@@ -7,6 +7,7 @@
 #include <ZnEngine/Components/PointLightComponent.h>
 #include <ZnEngine/Components/ReflectionProbeComponent.h>
 #include <ZnEngine/Components/SkyAtmosphereComponent.h>
+#include <ZnEngine/Components/SpotLightComponent.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Entity/EntityComponent.h>
 #include <ZnEngine/Entity/TransformComponent.h>
@@ -75,6 +76,16 @@ ZEN_BEGIN_REFLECT_CLASS(SkyAtmosphereComponent)
 	ZEN_REFLECT_FIELD(_renderSunDisk)
 	ZEN_REFLECT_FIELD(_useDirectionalLightAsSun)
 ZEN_END_REFLECT(SkyAtmosphereComponent)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(SpotLightComponent)
+	ZEN_REFLECT_SUPER(LightComponent)
+	ZEN_REFLECT_FIELD(_attenuationRadius)
+	ZEN_REFLECT_FIELD(_innerConeAngle)
+	ZEN_REFLECT_FIELD(_outerConeAngle)
+ZEN_END_REFLECT(SpotLightComponent)
 }
 
 namespace zen

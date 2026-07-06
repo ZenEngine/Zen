@@ -1,8 +1,10 @@
 // Deferred のライティングパス。フルスクリーン三角形で G-Buffer + 深度を読み、ライトを累積して
 // オフスクリーン color へ書く。深度からワールド座標を再構成する(invViewProj)。
+// ポイントライトは useClusters=1 で froxel のライトリストのみ走査する(Clustered Deferred。
+// リストは ClusteredLighting.slang の CsBuildClusters/CsCullLights が構築する)。0 で全ライトブルート。
 import ZnShaders.Scene.PerView;
 import ZnShaders.Core.FullscreenTriangle;
-import ZnShaders.Shading.Brdf;
+import ZnShaders.Shading.DeferredCommon;
 
 // パス定数(b2)。C++ は生成ミラー(DeferredLighting.*.g.h の gLightingConstantsCB)を充填して
 // SetPassConstants で供給する。ライトは種別ごとの専用バッファ(PointLightFeature / DirectionalLightFeature 所有)。
@@ -27,10 +29,10 @@ struct LightingPassConstants
     uint envBrdfLutIndex;       // split-sum 第 2 項 LUT(RG16F、UV=(NoV, roughness))
     uint prefilteredMipCount;
 
-    // 16B 境界合わせ(C++ ミラーの sizeof 一致条件)
-    uint pad0;
-    uint pad1;
-    uint pad2;
+    // スポットライト(GpuSpotLight 配列 SRV=64B)。ポイントと同型でクラスタ/ブルート走査する。
+    uint spotLightBufferIndex;
+    uint spotLightCount;
+    uint pad2; // 16B 境界合わせ(C++ ミラーの sizeof 一致条件)
 
     // ---- CSM(太陽=先頭 DirectionalLight のみ)。shadowCascadeCount==0 でシャドウ無効。 ----
     // 行列は world→シャドウ clip(ortho・標準 Z: 近=0)。カスケード選択はカバレッジ方式
@@ -48,6 +50,28 @@ struct LightingPassConstants
     float shadowNormalBiasScale; // 法線オフセット = texelWorldSize × これ
     float shadowDistance;        // 以遠はシャドウをフェードアウト
     float shadowInvResolution;   // 1/解像度(PCF のテクセル UV)
+
+    // ---- Clustered Deferred(useClusters=1 でポイントライトを froxel リスト走査。0=全ライトブルート) ----
+    uint useClusters;
+    uint clusterLightCountIndex;    // per-cluster ライト件数 SRV(ByteAddressBuffer、uint/cluster)
+    uint clusterLightIndicesIndex;  // per-cluster ライトインデックス SRV(uint、cluster*maxLightsPerCluster ストライド)
+    uint maxLightsPerCluster;
+
+    uint clusterGridX;
+    uint clusterGridY;
+    uint clusterGridZ;
+    uint clusterTileSizePx;
+
+    uint clusterScreenWidth;
+    uint clusterScreenHeight;
+    float clusterZNear;
+    float clusterZFar;
+
+    // ---- デバッグ ----
+    uint shadowDebugCascades; // 1 でカスケードを色分けティント表示(r.Shadow.Visualize)
+    uint debugPad0;           // 16B 境界合わせ(C++ ミラーの sizeof 一致条件)
+    uint debugPad1;
+    uint debugPad2;
 };
 ConstantBuffer<LightingPassConstants> gLightingConstants : register(b2);
 
@@ -58,91 +82,6 @@ static const uint kInvalidResourceIndex = 0xFFFFFFFF;
 
 // GlobalRootSignature の静的サンプラ s2 = LinearClamp(プリフィルタ済みキューブ / EnvBRDF LUT 用)。
 SamplerState gIblLinearClampSampler : register(s2);
-
-// 放射照度 SH9 の評価(SkyLightCapture.slang の ShBasis と同一基底)。
-// 係数は cosine 畳み込みと 1/π を焼き込み済みなので、この和がそのまま diffuse 係数になる。
-float3 EvaluateIrradianceSh(uint bufferIndex, float3 n)
-{
-    DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)bufferIndex;
-    ByteAddressBuffer sh = handle;
-
-    float y[9];
-    y[0] = 0.282095;
-    y[1] = 0.488603 * n.y;
-    y[2] = 0.488603 * n.z;
-    y[3] = 0.488603 * n.x;
-    y[4] = 1.092548 * n.x * n.y;
-    y[5] = 1.092548 * n.y * n.z;
-    y[6] = 0.315392 * (3.0 * n.z * n.z - 1.0);
-    y[7] = 1.092548 * n.x * n.z;
-    y[8] = 0.546274 * (n.x * n.x - n.y * n.y);
-
-    float3 irradiance = 0.0;
-    for (uint i = 0; i < 9; ++i)
-    {
-        irradiance += asfloat(sh.Load4(i * 16).xyz) * y[i];
-    }
-    return max(irradiance, 0.0); // L2 近似のリンギングで負になり得る
-}
-
-// C++ ZnRenderer/GpuLight.h と一致(各 32B)。
-struct GpuDirectionalLight
-{
-    float3 color;
-    float intensity;
-    float3 direction; // 進行方向
-};
-
-struct GpuPointLight
-{
-    float3 color;
-    float intensity;
-    float3 position;
-    float radius; // 減衰半径
-};
-
-GpuDirectionalLight LoadDirectionalLight(uint bufferIndex, uint index)
-{
-    DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)bufferIndex;
-    ByteAddressBuffer buffer = handle;
-    const uint base = index * 32;
-    GpuDirectionalLight l;
-    l.color = asfloat(buffer.Load3(base));
-    l.intensity = asfloat(buffer.Load(base + 12));
-    l.direction = asfloat(buffer.Load3(base + 16));
-    return l;
-}
-
-GpuPointLight LoadPointLight(uint bufferIndex, uint index)
-{
-    DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)bufferIndex;
-    ByteAddressBuffer buffer = handle;
-    const uint base = index * 32;
-    GpuPointLight l;
-    l.color = asfloat(buffer.Load3(base));
-    l.intensity = asfloat(buffer.Load(base + 12));
-    l.position = asfloat(buffer.Load3(base + 16));
-    l.radius = asfloat(buffer.Load(base + 28));
-    return l;
-}
-
-// 直接光の BRDF 評価(ZnShaders.Shading.Brdf: GGX スペキュラ + Lambert ディフューズ)。
-// l は光源へ向かう正規化方向。返り値に光源の放射輝度(color × intensity × 減衰)を掛けて加算する。
-float3 EvaluateDirectBrdf(float3 n, float3 v, float3 l, float nDotV, float3 diffuseColor, float3 f0, float alpha)
-{
-    const float nDotL = saturate(dot(n, l));
-    if (nDotL <= 0.0)
-    {
-        return 0.0;
-    }
-    const float3 h = normalize(v + l);
-    const float nDotH = saturate(dot(n, h));
-    const float lDotH = saturate(dot(l, h));
-
-    const float3 specular = SpecularD(alpha, nDotH) * SpecularV(alpha, nDotV, nDotL) * SpecularF(f0, lDotH);
-    const float3 diffuse = diffuseColor * Diffuse();
-    return (diffuse + specular) * nDotL;
-}
 
 // ===== CSM シャドウ評価 =====
 
@@ -168,23 +107,48 @@ uint GetShadowMapIndex(uint cascade)
     }
 }
 
-// 5×5 PCF(ハードウェア比較フィルタ 25 タップ)。TODO: 分離重み 9 タップ最適化(数学的に等価)。
+// 5×5 PCF の分離重み最適化(Castaño の optimized PCF)。一様 5×5 ボックスフィルタを
+// バイリニア比較タップ 3×3=9 本の重み付き和に分解する(25 タップの総当たりと数学的に等価)。
+// 各軸の重み uw0..2 の和は 12 なので正規化は 1/144。
 float SampleShadowPcf(uint mapIndex, float2 uv, float receiverDepth)
 {
     DescriptorHandle<Texture2D<float>> handle = (DescriptorHandle<Texture2D<float>>)mapIndex;
     Texture2D<float> shadowMap = handle;
-    const float texel = gLightingConstants.shadowInvResolution;
+    const float texelUv = gLightingConstants.shadowInvResolution;
+    const float mapSize = 1.0 / texelUv;
+
+    // テクセル空間へ。base = 最寄りのテクセル境界、s/t = その中の小数位置 [0,1)。
+    const float2 texelPos = uv * mapSize;
+    float2 baseUv = floor(texelPos + 0.5);
+    const float s = texelPos.x + 0.5 - baseUv.x;
+    const float t = texelPos.y + 0.5 - baseUv.y;
+    baseUv = (baseUv - 0.5) * texelUv;
+
+    const float uw0 = 4.0 - 3.0 * s;
+    const float uw1 = 7.0;
+    const float uw2 = 1.0 + 3.0 * s;
+    const float u0 = (3.0 - 2.0 * s) / uw0 - 2.0;
+    const float u1 = (3.0 + s) / uw1;
+    const float u2 = s / uw2 + 2.0;
+
+    const float vw0 = 4.0 - 3.0 * t;
+    const float vw1 = 7.0;
+    const float vw2 = 1.0 + 3.0 * t;
+    const float v0 = (3.0 - 2.0 * t) / vw0 - 2.0;
+    const float v1 = (3.0 + t) / vw1;
+    const float v2 = t / vw2 + 2.0;
+
     float sum = 0.0;
-    [unroll]
-    for (int y = -2; y <= 2; ++y)
-    {
-        [unroll]
-        for (int x = -2; x <= 2; ++x)
-        {
-            sum += shadowMap.SampleCmpLevelZero(gShadowCmpSampler, uv + float2(x, y) * texel, receiverDepth);
-        }
-    }
-    return sum / 25.0;
+    sum += uw0 * vw0 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, baseUv + float2(u0, v0) * texelUv, receiverDepth);
+    sum += uw1 * vw0 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, baseUv + float2(u1, v0) * texelUv, receiverDepth);
+    sum += uw2 * vw0 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, baseUv + float2(u2, v0) * texelUv, receiverDepth);
+    sum += uw0 * vw1 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, baseUv + float2(u0, v1) * texelUv, receiverDepth);
+    sum += uw1 * vw1 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, baseUv + float2(u1, v1) * texelUv, receiverDepth);
+    sum += uw2 * vw1 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, baseUv + float2(u2, v1) * texelUv, receiverDepth);
+    sum += uw0 * vw2 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, baseUv + float2(u0, v2) * texelUv, receiverDepth);
+    sum += uw1 * vw2 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, baseUv + float2(u1, v2) * texelUv, receiverDepth);
+    sum += uw2 * vw2 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, baseUv + float2(u2, v2) * texelUv, receiverDepth);
+    return sum / 144.0;
 }
 
 // 指定カスケードでの遮蔽率(1=lit)。outCoverage = max(|ndc.xy|)(選択・ブレンド判定用)。
@@ -243,14 +207,79 @@ float ComputeSunShadow(float3 worldPos, float3 N)
     return 1.0; // どのカスケードにも入らない(shadowDistance 外)
 }
 
-float3 OctDecode(float2 f)
+// カスケード可視化(r.Shadow.Visualize): このピクセルを受け持つカスケードの index を返す(無し=0xFFFFFFFF)。
+// 選択ロジックは ComputeSunShadow と同じカバレッジ方式(PCF は省く)。
+uint FindShadowCascade(float3 worldPos, float3 N)
 {
-    f = f * 2.0 - 1.0;
-    float3 n = float3(f.x, f.y, 1.0 - abs(f.x) - abs(f.y));
-    const float t = saturate(-n.z);
-    n.x += n.x >= 0.0 ? -t : t;
-    n.y += n.y >= 0.0 ? -t : t;
-    return normalize(n);
+    const uint count = gLightingConstants.shadowCascadeCount;
+    for (uint cascade = 0; cascade < count; ++cascade)
+    {
+        const float texelWorld = gLightingConstants.shadowTexelSizes[cascade];
+        const float3 biased = worldPos + N * (texelWorld * gLightingConstants.shadowNormalBiasScale);
+        const float4 clip = mul(GetShadowMatrix(cascade), float4(biased, 1.0));
+        if (max(abs(clip.x), abs(clip.y)) < 1.0 && clip.z > 0.0 && clip.z < 1.0)
+        {
+            return cascade;
+        }
+    }
+    return 0xFFFFFFFF;
+}
+
+// カスケードのティント色(0=赤 1=緑 2=青 3=黄)。
+float3 CascadeTint(uint cascade)
+{
+    switch (cascade)
+    {
+    case 0: return float3(1.0, 0.2, 0.2);
+    case 1: return float3(0.2, 1.0, 0.2);
+    case 2: return float3(0.2, 0.4, 1.0);
+    default: return float3(1.0, 1.0, 0.2);
+    }
+}
+
+// ポイントライト1個ぶんの寄与(ブルート/クラスタ両経路で共有)。
+float3 ShadePointLight(uint lightIndex, float3 N, float3 viewDir, float3 worldPos,
+    float nDotV, float3 diffuseColor, float3 f0, float alpha)
+{
+    const GpuPointLight light = LoadPointLight(gLightingConstants.pointLightBufferIndex, lightIndex);
+    const float3 toLight = light.position - worldPos;
+    const float dist = length(toLight);
+    const float3 lightDir = toLight / max(dist, 1e-4);
+    const float attenuation = PointAttenuation(dist, light.radius);
+    return EvaluateDirectBrdf(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha)
+        * light.color * (light.intensity * attenuation);
+}
+
+// スポットライト1個ぶんの寄与(距離減衰 × 円錐減衰)。
+float3 ShadeSpotLight(uint lightIndex, float3 N, float3 viewDir, float3 worldPos,
+    float nDotV, float3 diffuseColor, float3 f0, float alpha)
+{
+    const GpuSpotLight light = LoadSpotLight(gLightingConstants.spotLightBufferIndex, lightIndex);
+    const float3 toLight = light.position - worldPos;
+    const float dist = length(toLight);
+    const float3 lightDir = toLight / max(dist, 1e-4);
+    const float attenuation = PointAttenuation(dist, light.radius)
+        * SpotConeAttenuation(light.direction, lightDir, light.cosInner, light.cosOuter);
+    if (attenuation <= 0.0)
+    {
+        return 0.0;
+    }
+    return EvaluateDirectBrdf(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha)
+        * light.color * (light.intensity * attenuation);
+}
+
+// ピクセルが属する froxel の線形インデックスを返す(reverse-Z 無限遠 → 線形 view 距離 = near/depth)。
+uint ComputeClusterIndex(int2 pixel, float depth)
+{
+    const float viewZ = gLightingConstants.clusterZNear / depth;
+    const float logRatio = log2(gLightingConstants.clusterZFar / gLightingConstants.clusterZNear);
+    const float zScale = float(gLightingConstants.clusterGridZ) / logRatio;
+    const float zBias = -float(gLightingConstants.clusterGridZ) * log2(gLightingConstants.clusterZNear) / logRatio;
+    uint slice = uint(max(log2(viewZ) * zScale + zBias, 0.0));
+    slice = min(slice, gLightingConstants.clusterGridZ - 1);
+    const uint tileX = min(uint(pixel.x) / gLightingConstants.clusterTileSizePx, gLightingConstants.clusterGridX - 1);
+    const uint tileY = min(uint(pixel.y) / gLightingConstants.clusterTileSizePx, gLightingConstants.clusterGridY - 1);
+    return tileX + gLightingConstants.clusterGridX * (tileY + gLightingConstants.clusterGridY * slice);
 }
 
 [shader("vertex")]
@@ -341,22 +370,62 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
 
     float3 lit = ambient;
 
+    // ---- 平行光源(太陽)。件数が少ないのでクラスタ化しない(従来どおり全件ブルート)。 ----
+    // CSM は先頭ライト(=太陽)のみ。shadowCascadeCount==0 なら ComputeSunShadow が 1 を返し旧挙動。
     for (uint i = 0; i < gLightingConstants.directionalLightCount; ++i)
     {
         const GpuDirectionalLight light = LoadDirectionalLight(gLightingConstants.directionalLightBufferIndex, i);
         const float3 lightDir = normalize(-light.direction);
-        lit += EvaluateDirectBrdf(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha) * light.color * light.intensity;
+        const float shadow = (i == 0) ? ComputeSunShadow(worldPos, N) : 1.0;
+        lit += EvaluateDirectBrdf(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha)
+            * light.color * (light.intensity * shadow);
     }
 
-    for (uint j = 0; j < gLightingConstants.pointLightCount; ++j)
+    // ---- ローカルライト(ポイント+スポット)。useClusters=1 で froxel のライトリストのみ、0 で全ライトブルート。
+    //      クラスタリストは bit31 で種別を区別する(立=スポット、無=ポイント)。 ----
+    if (gLightingConstants.useClusters != 0)
     {
-        const GpuPointLight light = LoadPointLight(gLightingConstants.pointLightBufferIndex, j);
-        const float3 toLight = light.position - worldPos;
-        const float dist = length(toLight);
-        const float3 lightDir = toLight / max(dist, 1e-4);
-        const float falloff = saturate(1.0 - dist / max(light.radius, 1e-4));
-        const float attenuation = falloff * falloff;
-        lit += EvaluateDirectBrdf(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha) * light.color * (light.intensity * attenuation);
+        const uint clusterIndex = ComputeClusterIndex(pixel, depth);
+        DescriptorHandle<ByteAddressBuffer> cntHandle = (DescriptorHandle<ByteAddressBuffer>)gLightingConstants.clusterLightCountIndex;
+        ByteAddressBuffer clusterCounts = cntHandle;
+        DescriptorHandle<ByteAddressBuffer> idxHandle = (DescriptorHandle<ByteAddressBuffer>)gLightingConstants.clusterLightIndicesIndex;
+        ByteAddressBuffer clusterIndices = idxHandle;
+
+        const uint count = clusterCounts.Load(clusterIndex * 4);
+        const uint listBase = clusterIndex * gLightingConstants.maxLightsPerCluster;
+        for (uint k = 0; k < count; ++k)
+        {
+            const uint entry = clusterIndices.Load((listBase + k) * 4);
+            if ((entry & 0x80000000u) != 0)
+            {
+                lit += ShadeSpotLight(entry & 0x7FFFFFFFu, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha);
+            }
+            else
+            {
+                lit += ShadePointLight(entry, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha);
+            }
+        }
+    }
+    else
+    {
+        for (uint j = 0; j < gLightingConstants.pointLightCount; ++j)
+        {
+            lit += ShadePointLight(j, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha);
+        }
+        for (uint s = 0; s < gLightingConstants.spotLightCount; ++s)
+        {
+            lit += ShadeSpotLight(s, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha);
+        }
+    }
+
+    // ---- カスケード可視化(r.Shadow.Visualize): 受け持ちカスケードの色をティントする。 ----
+    if (gLightingConstants.shadowDebugCascades != 0 && gLightingConstants.shadowCascadeCount != 0)
+    {
+        const uint cascade = FindShadowCascade(worldPos, N);
+        if (cascade != 0xFFFFFFFF)
+        {
+            lit = lerp(lit, CascadeTint(cascade) * max(dot(lit, float3(0.299, 0.587, 0.114)), 0.05), 0.5);
+        }
     }
 
     return float4(lit, 1.0);

@@ -21,6 +21,7 @@ namespace ZenEditor.Core.Assets
         [JsonPropertyName("appliedMetersPerUnit")] public double AppliedMetersPerUnit { get; set; } = 1.0;
         [JsonPropertyName("materials")] public List<FbxSceneMaterial> Materials { get; set; } = new();
         [JsonPropertyName("nodes")] public List<FbxSceneNode> Nodes { get; set; } = new();
+        [JsonPropertyName("lights")] public List<FbxSceneLight> Lights { get; set; } = new();
 
         public const string FileName = "scene.json";
 
@@ -73,6 +74,24 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>materialSlot 順のマテリアル名(<see cref="FbxSceneManifest.Materials"/> の Name を引く)。</summary>
         [JsonPropertyName("materials")] public List<string> Materials { get; set; } = new();
+    }
+
+    /// <summary>
+    /// FBX ライト(Import Into Level が PointLight/DirectionalLightComponent を生成する)。
+    /// <see cref="Type"/>: 0=point / 1=directional / 2=spot(現状はスポット未実装のため point 扱い)。
+    /// 位置/回転は m 変換済み・FBX 座標系のまま。<see cref="Radius"/> は減衰半径(m。0=エディタ既定)。
+    /// </summary>
+    public sealed class FbxSceneLight
+    {
+        [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+        [JsonPropertyName("type")] public int Type { get; set; }
+        [JsonPropertyName("translation")] public float[] Translation { get; set; } = { 0, 0, 0 };
+        [JsonPropertyName("rotation")] public float[] Rotation { get; set; } = { 0, 0, 0, 1 };
+        [JsonPropertyName("color")] public float[] Color { get; set; } = { 1, 1, 1 };
+        [JsonPropertyName("intensity")] public float Intensity { get; set; } = 1f;
+        [JsonPropertyName("radius")] public float Radius { get; set; }
+        [JsonPropertyName("innerAngle")] public float InnerAngle { get; set; }
+        [JsonPropertyName("outerAngle")] public float OuterAngle { get; set; }
     }
 
     /// <summary>

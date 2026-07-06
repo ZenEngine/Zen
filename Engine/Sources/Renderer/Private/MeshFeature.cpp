@@ -4,6 +4,8 @@
 #include <ZnRenderCore/RenderView.h>
 // シェーダ MeshMaterial.slang の push 定数(b0)の生成ミラー(レイアウトは static_assert 済み)。
 #include <Passes/MeshGBuffer.VsMeshGBufferMaterial.g.h>
+// TAA velocity パスの push 定数(独自 136B。専用収集なので G-Buffer レイアウトと独立)。
+#include <Passes/MeshVelocity.VsMeshVelocity.g.h>
 #include <cstring>
 #include <utility>
 
@@ -29,7 +31,8 @@ namespace zen
 	MeshHandle MeshFeature::AcquireMesh(
 		const StaticMeshRenderResource& mesh, std::vector<MeshMaterialBinding> slotMaterials, const Matrix44f& transform)
 	{
-		return _instances.emplace(MeshInstance{ &mesh, std::move(slotMaterials), transform });
+		// prev は現在値で初期化(初フレームに velocity を出さない)。
+		return _instances.emplace(MeshInstance{ &mesh, std::move(slotMaterials), transform, transform, true });
 	}
 
 	void MeshFeature::SetTransform(MeshHandle handle, const Matrix44f& transform)
@@ -95,6 +98,49 @@ namespace zen
 
 				view.AddDrawPacket(packet);
 			}
+		}
+	}
+
+	void MeshFeature::CollectVelocityPackets(RenderView& view) const
+	{
+		// 動いたインスタンスだけ(静的シーンでは 0 draw)。PSO/b1 はパス先頭で set-once するため
+		// packet 側は無効/0 で積む(ShadowRenderer と同じ「pass 側で差し替える」規約)。
+		using VelocityPushConstants = generated::targets::windows_dx12::VelocityPushConstantsCB;
+		for (const MeshInstance& instance : _instances)
+		{
+			if (!instance.prevValid
+				|| std::memcmp(&instance.transform, &instance.prevTransform, sizeof(Matrix44f)) == 0)
+			{
+				continue;
+			}
+			const StaticMeshRenderResource& mesh{ *instance.mesh };
+			VelocityPushConstants push{};
+			std::memcpy(&push.gModel, &instance.transform, sizeof(push.gModel));
+			std::memcpy(&push.gPrevModel, &instance.prevTransform, sizeof(push.gPrevModel));
+			push.gVertexBufferIndex = _device.GetSrvIndex(mesh.VertexBuffer());
+			push.gVertexOffsetBytes = 0;
+
+			const rhi::GpuVirtualAddress indexBufferVA{ _device.GetGpuAddress(mesh.IndexBuffer()) };
+			for (const SubMesh& subMesh : mesh.SubMeshes())
+			{
+				DrawPacket packet{ DrawPacket::CreateDrawIndexed(
+					StringId{ u8"MeshVelocity" }, rhi::PipelineHandle{},
+					indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
+					subMesh.indexCount, 0 /*sortKey*/) };
+				packet.arguments.firstIndex = subMesh.firstIndex;
+				packet.arguments.vertexOffset = subMesh.baseVertex;
+				packet.SetPushConstants(push);
+				view.AddDrawPacket(packet);
+			}
+		}
+	}
+
+	void MeshFeature::EndFrame()
+	{
+		for (MeshInstance& instance : _instances)
+		{
+			instance.prevTransform = instance.transform;
+			instance.prevValid = true;
 		}
 	}
 }

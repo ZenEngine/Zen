@@ -5,10 +5,8 @@
 #include <ZnRhi/Rhi.h>
 // パス定数(b2)の生成ミラー(レイアウトは static_assert 済み)。
 #include <Passes/EnvBrdfLut.CsEnvBrdfLut.g.h>
+// 4 エントリは共有の gSkyCapture(b2)を使う=生成ミラーは gSkyCaptureCB(どのエントリの .g.h でも同一)。
 #include <Passes/SkyLightCapture.CsEquirectToCube.g.h>
-#include <Passes/SkyLightCapture.CsSkyIrradianceSh.g.h>
-#include <Passes/SkyLightCapture.CsPrefilterEnvMap.g.h>
-#include <Passes/SkyLightCapture.CsSkyViewToCube.g.h>
 #include <cstring>
 
 namespace zen
@@ -149,7 +147,7 @@ namespace zen
 			[device = &_device, pipeline = _equirectToCubePipeline, equirectSrv](
 				const RenderGraphRegistry& registry, const EquirectPassData& passData, rhi::CommandContext& commandContext)
 			{
-				generated::targets::windows_dx12::gEquirectToCubeCB constants{};
+				generated::targets::windows_dx12::gSkyCaptureCB constants{};
 				constants.equirectSrvIndex = equirectSrv;
 				constants.outputUavIndex = device->GetUavIndex(registry.GetTexture(passData.outputCube));
 				constants.faceSize = kEnvCubemapSize;
@@ -175,7 +173,7 @@ namespace zen
 			[device = &_device, pipeline = _irradianceShPipeline, sourceCubeSrv = _sourceCubemapSrv](
 				const RenderGraphRegistry& registry, const IrradiancePassData& passData, rhi::CommandContext& commandContext)
 			{
-				generated::targets::windows_dx12::gIrradianceShCB constants{};
+				generated::targets::windows_dx12::gSkyCaptureCB constants{};
 				constants.sourceCubeSrvIndex = sourceCubeSrv;
 				constants.outputUavIndex = device->GetUavIndex(registry.GetBuffer(passData.outputSh));
 				commandContext.SetPipeline(pipeline);
@@ -204,7 +202,7 @@ namespace zen
 					const RenderGraphRegistry& registry, const PrefilterPassData& passData, rhi::CommandContext& commandContext)
 				{
 					const uint32_t mipSize{ kEnvCubemapSize >> mip };
-					generated::targets::windows_dx12::gPrefilterEnvMapCB constants{};
+					generated::targets::windows_dx12::gSkyCaptureCB constants{};
 					constants.sourceCubeSrvIndex = sourceCubeSrv;
 					constants.outputUavIndex = device->GetUavIndex(registry.GetTexture(passData.outputCube), mip);
 					constants.mipSize = mipSize;
@@ -221,7 +219,7 @@ namespace zen
 	void SkyLightFeature::CaptureFromSkyView(RenderGraph& graph, RGTextureHandle skyViewLut,
 		Span<const std::byte> atmosphereConstants)
 	{
-		generated::targets::windows_dx12::gSkyViewToCubeCB constants{};
+		generated::targets::windows_dx12::gSkyCaptureCB constants{};
 		if (atmosphereConstants.size() != sizeof(constants.atmosphere))
 		{
 			return; // レイアウト不一致(生成ミラーの版ずれ)。安全側の no-op
@@ -277,7 +275,7 @@ namespace zen
 			[device = &_device, pipeline = _irradianceShPipeline, sourceCubeSrv = _sourceCubemapSrv](
 				const RenderGraphRegistry& registry, const IrradiancePassData& passData, rhi::CommandContext& commandContext)
 			{
-				generated::targets::windows_dx12::gIrradianceShCB shConstants{};
+				generated::targets::windows_dx12::gSkyCaptureCB shConstants{};
 				shConstants.sourceCubeSrvIndex = sourceCubeSrv;
 				shConstants.outputUavIndex = device->GetUavIndex(registry.GetBuffer(passData.outputSh));
 				commandContext.SetPipeline(pipeline);
@@ -305,7 +303,7 @@ namespace zen
 					const RenderGraphRegistry& registry, const PrefilterPassData& passData, rhi::CommandContext& commandContext)
 				{
 					const uint32_t mipSize{ kEnvCubemapSize >> mip };
-					generated::targets::windows_dx12::gPrefilterEnvMapCB prefilterConstants{};
+					generated::targets::windows_dx12::gSkyCaptureCB prefilterConstants{};
 					prefilterConstants.sourceCubeSrvIndex = sourceCubeSrv;
 					prefilterConstants.outputUavIndex = device->GetUavIndex(registry.GetTexture(passData.outputCube), mip);
 					prefilterConstants.mipSize = mipSize;

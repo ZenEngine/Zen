@@ -25,4 +25,20 @@ namespace zen
 		float radius{ 10.0f };                  // +28(減衰半径)
 	};
 	static_assert(sizeof(GpuPointLight) == 32, "GpuPointLight はシェーダと一致する 32B である必要がある");
+
+	// スポットライト(点光源 + 円錐の cos 内外角)。シェーダ DeferredCommon.slang の GpuSpotLight と一致(64B)。
+	struct GpuSpotLight final
+	{
+		float color[3]{ 1.0f, 1.0f, 1.0f };      // +0
+		float intensity{ 1.0f };                 // +12
+		float position[3]{ 0.0f, 0.0f, 0.0f };   // +16
+		float radius{ 10.0f };                   // +28(減衰半径)
+		float direction[3]{ 0.0f, -1.0f, 0.0f }; // +32(円錐の進行方向)
+		float cosInner{ 0.9659258f };            // +44(内角の cos。既定=cos(15°))
+		float cosOuter{ 0.9063078f };            // +48(外角の cos。既定=cos(25°))
+		float _pad0{ 0.0f };                     // +52
+		float _pad1{ 0.0f };                     // +56
+		float _pad2{ 0.0f };                     // +60
+	};
+	static_assert(sizeof(GpuSpotLight) == 64, "GpuSpotLight はシェーダと一致する 64B である必要がある");
 }
