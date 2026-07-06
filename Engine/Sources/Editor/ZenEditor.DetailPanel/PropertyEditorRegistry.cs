@@ -236,7 +236,7 @@ namespace ZenEditor.DetailPanel
 
         // ===== struct 専用 =====
 
-        /// <summary>Vector3: X/Y/Z を横並びの数値フィールド(スピナー無し・UE 風の軸色ラベル)で。</summary>
+        /// <summary>Vector3: X/Y/Z を横並びの数値フィールド(スピナー無し・軸色ラベル)で。</summary>
         private static Control Vector3Editor(PropertyHandle h)
         {
             var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };

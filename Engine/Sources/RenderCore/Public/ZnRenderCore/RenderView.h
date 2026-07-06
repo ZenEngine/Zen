@@ -67,6 +67,16 @@ namespace zen
 		void SetViewConstants(rhi::GpuVirtualAddress va) noexcept { _viewConstants = va; }
 		[[nodiscard]] rhi::GpuVirtualAddress ViewConstants() const noexcept { return _viewConstants; }
 
+		//--- view の同一性/時刻(テンポラルリソース用)。RenderViewport が ViewportContext から詰める。
+		//    履歴テクスチャ等の視点依存リソースをパスがビューごとに引くためのキー(ViewportId.raw 等)。0 = 無効。
+		//    素の uint64 で運ぶのは、RenderCore/Renderer を Engine 層(ViewportId)に依存させないため。
+		void SetViewId(uint64_t viewId) noexcept { _viewId = viewId; }
+		[[nodiscard]] uint64_t ViewId() const noexcept { return _viewId; }
+
+		/** Engine フレーム番号(履歴テクスチャのパリティ/ノイズ index 用。単調増加)。 */
+		void SetFrameIndex(uint64_t frameIndex) noexcept { _frameIndex = frameIndex; }
+		[[nodiscard]] uint64_t FrameIndex() const noexcept { return _frameIndex; }
+
 		void SetViewport(const rhi::Viewport& viewport) noexcept;
 		void ClearViewport() noexcept;
 
@@ -96,6 +106,8 @@ namespace zen
 		Matrix44f _viewToClip{ Matrix44f::Identity };
 		Matrix44f _worldToClip{ Matrix44f::Identity };
 		rhi::GpuVirtualAddress _viewConstants{ 0 };
+		uint64_t _viewId{ 0 };
+		uint64_t _frameIndex{ 0 };
 		TArray<DrawPacket> _drawPackets{};
 	};
 }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
+using ZenEditor.Core.Services;
 using ZenEditor.Core.Sync;
 
 namespace ZenEditor.App
@@ -25,6 +26,7 @@ namespace ZenEditor.App
         private readonly IAssetRegistry _registry;
         private readonly IContentMount _mount;
         private readonly IAssetTypeRegistry _types;
+        private readonly ILogService _log;
 
         // cook-on-resolve のキャッシュ。**ソース内容の SHA-256** が変わらない限り再 cook しない
         // (タイムスタンプはコピー/チェックアウトで嘘をつくため使わない)。ディスク側の正当性は
@@ -41,11 +43,12 @@ namespace ZenEditor.App
             return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
         }
 
-        public AssetPathResolver(IAssetRegistry registry, IContentMount mount, IAssetTypeRegistry types)
+        public AssetPathResolver(IAssetRegistry registry, IContentMount mount, IAssetTypeRegistry types, ILogService log)
         {
             _registry = registry;
             _mount = mount;
             _types = types;
+            _log = log;
         }
 
         public bool TryResolve(AssetId id, out string absolutePath, out IReadOnlyList<AssetId> dependencies)
@@ -106,11 +109,14 @@ namespace ZenEditor.App
                 OutputPath = outputPath,
                 Options = descriptor!.Cooker!.CreateDefaultOptions(),
             };
-            AssetCookResult result = AssetCookDriver.Cook(descriptor.Cooker, context);
+            // cook の進捗/警告は外部ツールの stdout/stderr を Output Log へ流す(Source="Cook")。
+            _log.Log(LogLevel.Info, $"Cooking {record.Path}...", "Cook", "Editor");
+            AssetCookResult result = AssetCookDriver.Cook(
+                descriptor.Cooker, context, line => _log.Log(LogLevel.Info, line, "Cook", "Editor"));
             if (!result.Success)
             {
-                System.Diagnostics.Debug.WriteLine(
-                    $"[AssetPathResolver] cook-on-resolve failed for {record.Path}: {string.Join("; ", result.Errors)}");
+                _log.Log(LogLevel.Error,
+                    $"cook-on-resolve failed for {record.Path}: {string.Join("; ", result.Errors)}", "Cook", "Editor");
                 return false; // 未解決扱い(RegisterAssetPath を送らない。dedupe に汚染されない)
             }
 

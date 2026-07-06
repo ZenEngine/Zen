@@ -3,7 +3,7 @@ namespace ZenEditor.Core.Assets
     /// <summary>
     /// コンテンツ・ディレクトリツリー(フォルダ + ファイル)。スキャン/監視で索引を維持し、列挙/検索/
     /// 存在判定(read)と、フォルダ/アセットファイルの作成/改名/削除/書き込み(write)を1面で提供する
-    /// (FS 風に query + mutate を同居)。書き込みは実 FS を変更し索引も即時更新する。
+    /// (query + mutate を同居)。書き込みは実 FS を変更し索引も即時更新する。
     /// アセットの「メタデータ(id/型)」だけが要る consumer は <see cref="IAssetRegistry"/> を見る。
     /// 高レベル操作(create/duplicate/import 等)は <see cref="IAssetTools"/> / <see cref="IAssetImportService"/>。
     /// </summary>

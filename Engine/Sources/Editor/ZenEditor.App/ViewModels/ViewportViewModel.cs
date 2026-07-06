@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using ZenEditor.App.Viewport;
 using ZenEditor.Controls;
 
@@ -43,6 +44,10 @@ namespace ZenEditor.App.ViewModels
             viewport.StateChanged += OnViewportStateChanged;
             IsPlaceholderVisible = !viewport.IsRunning;
         }
+
+        /// <summary>PIX の GPU フレームキャプチャ(gpu.capture)。--attachPIX 起動時のみ有効。</summary>
+        [RelayCommand]
+        private void CapturePix() => _viewport.CapturePixFrame();
 
         partial void OnSelectedViewModeIndexChanged(int value)
         {

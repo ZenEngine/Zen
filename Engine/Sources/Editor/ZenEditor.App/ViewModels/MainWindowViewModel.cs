@@ -17,6 +17,9 @@ namespace ZenEditor.App.ViewModels
     {
         public IFactory Factory { get; }
 
+        /// <summary>トーストのオーバーレイ(MainWindow 右下に重ねる)。</summary>
+        public ToastHostViewModel Toasts { get; }
+
         private readonly ViewportService _viewport;
         private readonly IUndoService _undo;
         private readonly ISceneService _scene;
@@ -41,11 +44,13 @@ namespace ZenEditor.App.ViewModels
             HistoryPanelViewModel historyPanelViewModel,
             ViewportViewModel viewportViewModel,
             ViewportService viewportService,
+            ToastHostViewModel toastHostViewModel,
             IUndoService undoService,
             ISceneService sceneService,
             IAssetManager assetManager)
         {
             _viewport = viewportService;
+            Toasts = toastHostViewModel;
             _undo = undoService;
             _scene = sceneService;
             _assets = assetManager;

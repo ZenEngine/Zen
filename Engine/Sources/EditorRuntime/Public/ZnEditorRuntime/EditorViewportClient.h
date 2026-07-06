@@ -53,6 +53,7 @@ namespace zen
 		bool _fast{ false };
 		// 修飾/ボタン状態
 		bool _altDown{ false };
+		bool _gizmoDragging{ false }; // 素の LMB をギズモが捕捉中(カメラへ渡さない)
 		bool _lmbDown{ false };
 		bool _mmbDown{ false };
 		bool _rmbDown{ false };

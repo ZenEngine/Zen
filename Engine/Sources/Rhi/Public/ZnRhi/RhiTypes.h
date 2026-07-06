@@ -512,6 +512,8 @@ namespace zen::rhi
 		CullMode cullMode{ CullMode::Back };
 		bool frontCounterClockwise{ true };
 		bool wireframe{ false };
+		/** false でシャドウパンケーキング(near より手前のジオメトリを clip せず depth clamp する)。 */
+		bool depthClipEnable{ true };
 		int32_t depthBias{ 0 };
 		float depthBiasClamp{ 0.0f };
 		float slopeScaledDepthBias{ 0.0f };
@@ -697,6 +699,7 @@ namespace zen::rhi
 		LinearWrap,      // s3
 		AnisoClamp,      // s4
 		AnisoWrap,       // s5
+		ShadowCmp,       // s6(比較サンプラ LessEqual・境界=白。シャドウマップの PCF 用)
 
 		Count
 	};

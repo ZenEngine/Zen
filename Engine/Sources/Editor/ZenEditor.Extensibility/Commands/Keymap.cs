@@ -8,7 +8,7 @@ namespace ZenEditor.Extensibility
     public enum KeymapLayer
     {
         Default = 0, // エンジン既定（コードで宣言）
-        Preset = 1,  // プリセット（Maya/Blender 風など）
+        Preset = 1,  // プリセット（他ツール互換のキーマップ）
         User = 2,    // ユーザー上書き（永続化）
     }
 

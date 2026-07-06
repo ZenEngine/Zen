@@ -9,6 +9,7 @@
 #include <ZnEditorRuntime/EditorViewportClient.h>
 #include <ZnEditorRuntime/EditorLink.h>
 #include <ZnFileSystem/FileLogSink.h>
+#include <ZnRhi/GpuCapture.h>
 
 #include <cstdint>
 #include <memory>
@@ -42,6 +43,18 @@ namespace zen
 			}
 			link->SendLog(static_cast<uint8_t>(level), category.GetName(), message.GetData(), message.Len());
 		}
+
+		// GPUキャプチャ開始を RHI から受けてエディタへトースト通知する(rhi::SetGpuCaptureNotifier のフック)。
+		// severity=1(Success)、リンクをクリックすると .wpix が OS 関連付けアプリ(PIX)で開く。
+		void ForwardGpuCaptureToEditor(void* context, StringView filePath, uint32_t /*numFrames*/) noexcept
+		{
+			IEditorLink* link{ static_cast<IEditorLink*>(context) };
+			if (link == nullptr)
+			{
+				return;
+			}
+			link->SendNotification(1, u8"GPUキャプチャを保存しました", u8"開く", filePath);
+		}
 	}
 
 	int32_t MainRun()
@@ -73,11 +86,15 @@ namespace zen
 		// external sink)とは別スロット(structured sink)なので併存する。
 		Logger::SetStructuredSink(&ForwardRuntimeLogToEditor, editorLink.get());
 
+		// GPUキャプチャ開始をエディタへトースト通知する(gpu.capture 実行時にパス付きで飛ぶ)。
+		rhi::SetGpuCaptureNotifier(&ForwardGpuCaptureToEditor, editorLink.get());
+
 		while (!engineLoop.IsExitRequested())
 		{
 			engineLoop.Tick();
 		}
 
+		rhi::SetGpuCaptureNotifier(nullptr, nullptr); // link 破棄より先に外す(dangling 参照を残さない)。
 		Logger::SetStructuredSink(nullptr); // link 破棄より先に外す(dangling 参照を残さない)。
 		editorLink->Stop();
 		engineLoop.Shutdown();

@@ -10,6 +10,7 @@ namespace zen
 		, _directionalLights{ std::make_unique<DirectionalLightFeature>(system.GetDevice()) }
 		, _skyAtmosphere{ std::make_unique<SkyAtmosphereFeature>(system.GetDevice(), system.GetShaderLibrary()) }
 		, _skyLight{ std::make_unique<SkyLightFeature>(system.GetDevice(), system.GetShaderLibrary()) }
+	, _reflectionProbe{ std::make_unique<ReflectionProbeFeature>(system.GetDevice(), system.GetShaderLibrary()) }
 		, _materials{ system.GetMaterialSystem() }
 		, _materialShaders{ system.GetMaterialShaderCache() }
 	{

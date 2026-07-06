@@ -72,7 +72,7 @@
         <TextBox DockPanel.Dock="Top" Classes="search" Margin="4,3" Watermark="Search"
                  Text="{Binding SearchText}" />
 
-        <!-- Add Component(エンティティ選択時のみ)。押すと検索付きの候補リストをポップアップで出す(Unity 風)。
+        <!-- Add Component(エンティティ選択時のみ)。押すと検索付きの候補リストをポップアップで出す。
              開閉は VM の IsAddComponentPopupOpen と双方向。候補選択→追加→VM が閉じる、まで全て宣言的(コードビハインド不使用)。 -->
         <Border DockPanel.Dock="Bottom" IsVisible="{Binding HasEntity}"
                 BorderThickness="0,1,0,0" BorderBrush="#33000000" Padding="8,6">

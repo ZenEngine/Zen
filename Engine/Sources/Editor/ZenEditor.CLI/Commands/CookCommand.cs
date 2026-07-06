@@ -50,7 +50,7 @@ namespace ZenEditor.CLI.Commands
                 Options = descriptor.Cooker.CreateDefaultOptions(),
             };
 
-            AssetCookResult cook = AssetCookDriver.Cook(descriptor.Cooker, context); // in-proc/外部を共通ドライバで駆動
+            AssetCookResult cook = AssetCookDriver.Cook(descriptor.Cooker, context, Console.WriteLine); // in-proc/外部を共通ドライバで駆動
             if (!cook.Success)
             {
                 return CliConsole.Fail("Cook failed: " + string.Join("; ", cook.Errors));

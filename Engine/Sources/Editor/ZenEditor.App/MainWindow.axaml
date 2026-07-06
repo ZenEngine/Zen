@@ -2,6 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:idc="clr-namespace:Dock.Avalonia.Controls;assembly=Dock.Avalonia"
         xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
+        xmlns:views="clr-namespace:ZenEditor.App.Views"
         x:Class="ZenEditor.App.MainWindow"
         x:DataType="vm:MainWindowViewModel"
         Width="1280" Height="800"
@@ -65,8 +66,9 @@
         </Style>
     </Window.Styles>
 
+    <Grid>
     <DockPanel Margin="{Binding $parent[Window].OffScreenMargin}">
-        <!-- タイトルバーに統合したメニュー（VS2026/UE5風）+ 自前キャプションボタン -->
+        <!-- タイトルバーに統合したメニュー+ 自前キャプションボタン -->
         <Grid x:Name="TitleBar" DockPanel.Dock="Top" Height="34" Background="#1A1D1F"
               ColumnDefinitions="*,Auto">
             <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Spacing="10" Margin="10,0">
@@ -116,4 +118,44 @@
         </Border>
         <idc:DockControl Layout="{Binding Layout}" Factory="{Binding Factory}" />
     </DockPanel>
+
+    <!-- トーストのオーバーレイ(右下)。空のときは内容ゼロサイズなので他 UI の操作を妨げない。 -->
+    <ItemsControl ItemsSource="{Binding Toasts.Items}"
+                  HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                  Margin="{Binding $parent[Window].OffScreenMargin}" Padding="0,0,16,16">
+        <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+                <StackPanel />
+            </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.DataTemplates>
+            <DataTemplate DataType="vm:ToastItemViewModel">
+                <Border Background="#242A2E" CornerRadius="6" Margin="0,6,0,0"
+                        BorderBrush="#0F1113" BorderThickness="1" MinWidth="300" MaxWidth="440"
+                        BoxShadow="0 4 16 0 #66000000">
+                    <Grid ColumnDefinitions="4,*,Auto">
+                        <!-- 左アクセントストライプ(重大度色) -->
+                        <Border Grid.Column="0" CornerRadius="6,0,0,6"
+                                Background="{Binding Severity, Converter={x:Static views:ToastSeverityBrushConverter.Instance}}" />
+                        <StackPanel Grid.Column="1" Margin="12,9" Spacing="4">
+                            <TextBlock Text="{Binding Message}" TextWrapping="Wrap"
+                                       Foreground="#E4E8EB" FontSize="12" />
+                            <Button Content="{Binding LinkText}" Command="{Binding LinkCommand}"
+                                    IsVisible="{Binding HasLink}" Cursor="Hand"
+                                    Padding="0" Background="Transparent" BorderThickness="0"
+                                    HorizontalAlignment="Left" FontSize="12"
+                                    Foreground="{Binding Severity, Converter={x:Static views:ToastSeverityBrushConverter.Instance}}" />
+                        </StackPanel>
+                        <!-- 閉じる -->
+                        <Button Grid.Column="2" Command="{Binding DismissCommand}"
+                                Content="&#xE8BB;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                                FontSize="9" Width="24" Height="24" VerticalAlignment="Top"
+                                Background="Transparent" BorderThickness="0" Foreground="#9AA1A7"
+                                ToolTip.Tip="閉じる" />
+                    </Grid>
+                </Border>
+            </DataTemplate>
+        </ItemsControl.DataTemplates>
+    </ItemsControl>
+    </Grid>
 </Window>

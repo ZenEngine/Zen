@@ -23,14 +23,13 @@ namespace ZenEditor.Core.Services
     /// </summary>
     public enum LogLevelFilter
     {
-        Trace = 0,
-        Debug,
-        Info,
-        Warning,
-        Error,
-        Fatal,
-        NoLogging,   // 何も出さない(最上位より上の番兵)
-        All = Trace, // 全部通す
+        All = 0,       // 全部通す(= LogLevel.Trace と同値)。UI ドロップダウンの先頭。
+        Debug = 1,
+        Info = 2,
+        Warning = 3,
+        Error = 4,
+        Fatal = 5,
+        NoLogging = 6, // 何も出さない番兵。UI には出さない(コードから内部利用のみ)。
     }
 
     /// <summary>

@@ -1,4 +1,5 @@
 #include <ZnEditorRuntime/EditorViewportClient.h>
+#include <ZnRenderCore/TransformGizmo.h>
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Math/Quaternion.h>
 
@@ -42,6 +43,22 @@ namespace zen
 
 	InputReply EditorViewportClient::OnMouseButton(PlatformBaseWindow& /*window*/, MouseButton button, bool pressed)
 	{
+		// 素の LMB はギズモが優先(ホバー中のみ受理)。Alt+LMB(オービット)等のカメラ操作は従来通り。
+		if (button == MouseButton::Left)
+		{
+			if (pressed && !_altDown && !_rmbDown && !_mmbDown && TransformGizmo::Get().BeginPress())
+			{
+				_gizmoDragging = true;
+				return InputReply::Handled(); // カメラのドラッグ状態にしない
+			}
+			if (!pressed && _gizmoDragging)
+			{
+				TransformGizmo::Get().EndPress();
+				_gizmoDragging = false;
+				return InputReply::Handled();
+			}
+		}
+
 		switch (button)
 		{
 		case MouseButton::Left: _lmbDown = pressed; break;
@@ -58,7 +75,20 @@ namespace zen
 
 	InputReply EditorViewportClient::OnMouseMove(PlatformBaseWindow& /*window*/, float x, float y)
 	{
+		// ギズモドラッグ中はポインタだけ更新して消費(カメラを動かさない)。
+		if (_gizmoDragging)
+		{
+			TransformGizmo::Get().SetPointer(x, y);
+			_lastMouseX = x;
+			_lastMouseY = y;
+			return InputReply::Handled();
+		}
+
 		const bool anyDrag{ _lmbDown || _mmbDown || _rmbDown };
+		if (!anyDrag)
+		{
+			TransformGizmo::Get().SetPointer(x, y); // ホバー判定用(カメラナビ中は据え置き)
+		}
 		if (anyDrag && _haveLastMouse)
 		{
 			const float dx{ x - _lastMouseX };

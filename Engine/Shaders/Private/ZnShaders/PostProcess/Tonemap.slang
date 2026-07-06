@@ -73,5 +73,7 @@ float4 PsTonemap(FullscreenVsOut input) : SV_Target0
     }
 
     const float3 hdr = sceneColor.Load(int3(pixel, 0)).rgb * exposure;
-    return float4(LinearToSrgb(saturate(TonemapGT(hdr))), 1.0);
+    // α に知覚空間の luma を書く(後段 FXAA の入力。FXAA 無効時は無害=コンポジットは α を使わない)。
+    const float3 srgb = LinearToSrgb(saturate(TonemapGT(hdr)));
+    return float4(srgb, dot(srgb, float3(0.299, 0.587, 0.114)));
 }

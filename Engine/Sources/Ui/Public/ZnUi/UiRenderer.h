@@ -4,6 +4,9 @@
 #include <ZnRhi/RhiTypes.h>
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
 #include <ZnEngine/ViewportId.h> // ViewportId / ViewportContextRegistry(描画対象を id で解決)
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnCore/Misc/Paths.h>
+#include <ZnCore/Strings/String.h>
 #include <unordered_map>
 #include <memory>
 
@@ -47,9 +50,18 @@ namespace zen
 		/** ウィンドウのリサイズにスワップチェーンを追従させる。 */
 		void OnWindowResized(PlatformBaseWindow& window, uint32_t newWidth, uint32_t newHeight) override;
 
+		/**
+		* 次に描くフレームの合成結果(UI 込みの backbuffer)を PNG へ書き出す(TakeScreenShot コマンド)。
+		* 出力先: ProjectSavedDirectory()/ScreenShots/。fileName 空ならタイムスタンプ名。
+		* GPU 完了待ちのため実際の書き込みは数フレーム後(完了は stdout ログ)。
+		*/
+		void RequestScreenshot(StringView fileName);
+
 	private:
 		void DrawWindow_RenderThread(rhi::SwapChain* swapChain);
 		void EnsureCompositePipeline();
+		// backbuffer(Present 状態)を同期コピーで readback し、即 PNG 書き出す(グラフ外・Present 前)。
+		void CaptureScreenshot(rhi::TextureHandle backBuffer);
 		std::unordered_map<UiWindow*, std::unique_ptr<rhi::SwapChain>> _windowToViewport;
 		rhi::Device* _device{ nullptr };
 		std::unique_ptr<RenderGraphResourcePool> _resourcePool{};
@@ -60,5 +72,9 @@ namespace zen
 		ViewportId _viewportId{};                              // 描画する viewport(毎フレーム registry で解決=stale 回避)
 		RenderSystem* _renderSystem{ nullptr };   // レンダラのグローバルサービス(所有しない)
 		rhi::PipelineHandle _compositePipeline{}; // オフスクリーン→backbuffer の合成 PSO(遅延生成)
+
+		// スクリーンショット(TakeScreenShot): 次フレームの Present 直前に同期コピー→PNG 書き出し。
+		String _screenshotRequestName{};
+		bool _screenshotRequested{ false };
 	};
 }

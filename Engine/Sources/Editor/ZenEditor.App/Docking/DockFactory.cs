@@ -79,7 +79,7 @@ namespace ZenEditor.App.Docking
                 CanClose = false,
             };
 
-            // 下段は Content Browser / Output Log / History をタブで並べる(UE 風)。
+            // 下段は Content Browser / Output Log / History をタブで並べる。
             var contentBrowserDock = new ToolDock
             {
                 Id = "ContentBrowserDock",

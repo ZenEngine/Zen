@@ -7,11 +7,13 @@
 #include <ZnEngine/Components/PointLightComponent.h>
 #include <ZnEngine/Components/DirectionalLightComponent.h>
 #include <ZnEngine/Components/SkyAtmosphereComponent.h>
+#include <ZnEngine/Components/ReflectionProbeComponent.h>
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderer/MaterialShaderCache.h>
+#include <ZnRenderer/ReflectionProbeFeature.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Math/Matrix44.h>
@@ -33,6 +35,7 @@ namespace zen
 		, _pointLights{ scene.GetPointLightFeature() }
 		, _directionalLights{ scene.GetDirectionalLightFeature() }
 		, _skyAtmosphere{ scene.GetSkyAtmosphereFeature() }
+		, _reflectionProbe{ scene.GetReflectionProbeFeature() }
 		, _resources{ resources }
 		, _materials{ scene.GetMaterialSystem() } // feature processor / MaterialSystem は scene 経由で内部解決
 		, _materialShaders{ scene.GetMaterialShaderCache() }
@@ -121,6 +124,9 @@ namespace zen
 			case ComponentBinding::Kind::SkyAtmosphere:
 				_skyAtmosphere.ClearParameters();
 				break;
+			case ComponentBinding::Kind::ReflectionProbe:
+				_reflectionProbe.Clear();
+				break;
 			}
 		}
 		_components.clear();
@@ -164,6 +170,11 @@ namespace zen
 		if (SkyAtmosphereComponent* skyAtmosphere{ Cast<SkyAtmosphereComponent>(&component) })
 		{
 			SyncSkyAtmosphere(*skyAtmosphere, rotation, entityRaw);
+			return true;
+		}
+		if (ReflectionProbeComponent* reflectionProbe{ Cast<ReflectionProbeComponent>(&component) })
+		{
+			SyncReflectionProbe(*reflectionProbe, translation, entityRaw);
 			return true;
 		}
 		return false; // 描画に関与しない component(TransformComponent 等)は追跡しない
@@ -429,6 +440,28 @@ namespace zen
 		binding.entityRaw = entityRaw;
 	}
 
+	void RenderSceneBinder::SyncReflectionProbe(ReflectionProbeComponent& component, const Vector3f& translation, uint64_t entityRaw)
+	{
+		const uint64_t componentId{ component.GetComponentID().value };
+		const auto found{ _components.find(componentId) };
+
+		// 配置(新規 binding)or 位置変更でのみ再キャプチャ要求を積む(焼きは高コスト=毎 sync では焼かない)。
+		// 単一プローブ MVP: 複数の ReflectionProbeComponent があれば最後に要求されたものが勝つ。
+		const bool isNew{ found == _components.end() };
+		const Vector3f previous{ isNew ? Vector3f{} : found->second.probePosition };
+		const Vector3f delta{ translation - previous };
+		const bool moved{ delta.LengthSquared() > 1e-6f };
+		if (isNew || moved)
+		{
+			_reflectionProbe.RequestCapture(translation);
+		}
+
+		ComponentBinding& binding{ _components[componentId] }; // 既存 or 新規(upsert)
+		binding.kind = ComponentBinding::Kind::ReflectionProbe;
+		binding.probePosition = translation;
+		binding.entityRaw = entityRaw;
+	}
+
 	void RenderSceneBinder::ReleaseComponent(uint64_t componentId)
 	{
 		const auto it{ _components.find(componentId) };
@@ -449,6 +482,9 @@ namespace zen
 			break;
 		case ComponentBinding::Kind::SkyAtmosphere:
 			_skyAtmosphere.ClearParameters();
+			break;
+		case ComponentBinding::Kind::ReflectionProbe:
+			_reflectionProbe.Clear();
 			break;
 		}
 		_components.erase(it);

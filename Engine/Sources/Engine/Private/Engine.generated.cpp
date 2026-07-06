@@ -5,6 +5,7 @@
 #include <ZnEngine/Components/LightComponent.h>
 #include <ZnEngine/Components/MeshComponent.h>
 #include <ZnEngine/Components/PointLightComponent.h>
+#include <ZnEngine/Components/ReflectionProbeComponent.h>
 #include <ZnEngine/Components/SkyAtmosphereComponent.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Entity/EntityComponent.h>
@@ -40,6 +41,13 @@ ZEN_BEGIN_REFLECT_CLASS(PointLightComponent)
 	ZEN_REFLECT_SUPER(LightComponent)
 	ZEN_REFLECT_FIELD(_attenuationRadius)
 ZEN_END_REFLECT(PointLightComponent)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(ReflectionProbeComponent)
+	ZEN_REFLECT_SUPER(EntityComponent)
+ZEN_END_REFLECT(ReflectionProbeComponent)
 }
 
 namespace zen

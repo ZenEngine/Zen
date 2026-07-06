@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -22,15 +23,39 @@ namespace ZenEditor.App.ViewModels
 
         public ObservableCollection<LogEntry> Entries { get; } = new();
 
-        // フィルタは LogLevelFilter(閾値)。All=全部・NoLogging=止める・その他は「その level 以上」。
-        public Array Levels { get; } = Enum.GetValues(typeof(LogLevelFilter));
+        /// <summary>
+        /// ランタイムが接続時に送ってきたコンソールコマンド/CVar 一覧。入力欄の補完候補として使う。
+        /// 未接続なら空。再接続のたびに差し替える。
+        /// </summary>
+        public ObservableCollection<ConsoleCommandInfo> Commands { get; } = new();
+
+        // フィルタは LogLevelFilter(閾値)。All=全部・その他は「その level 以上」。
+        // NoLogging(全止め番兵)は UI に出さない。All は Trace と同値なので重複させず 1 つだけ載せる。
+        public IReadOnlyList<LogLevelFilter> Levels { get; } = new[]
+        {
+            LogLevelFilter.All,
+            LogLevelFilter.Debug,
+            LogLevelFilter.Info,
+            LogLevelFilter.Warning,
+            LogLevelFilter.Error,
+            LogLevelFilter.Fatal,
+        };
 
         [ObservableProperty] public partial LogLevelFilter MinLevel { get; set; } = LogLevelFilter.All;
         [ObservableProperty] public partial string Search { get; set; } = string.Empty;
         [ObservableProperty] public partial bool AutoScroll { get; set; } = true;
 
+        /// <summary>時刻カラムの表示。既定は非表示で、ツールバーのチェックで切り替える。</summary>
+        [ObservableProperty] public partial bool ShowTimestamp { get; set; } = false;
+
         /// <summary>コンソール入力欄のテキスト(Enter でランタイムへ送信)。</summary>
         [ObservableProperty] public partial string CommandInput { get; set; } = string.Empty;
+
+        // ===== コンソール入力履歴(エディタローカル。ランタイムのヒストリーとは同期しない) =====
+        private const int MaxHistory = 200;
+        private readonly List<string> _history = new();
+        private int _historyIndex;              // _history.Count = 未確定の下書き位置(履歴の末尾より後ろ)
+        private string _draft = string.Empty;   // 履歴を辿り始める前に入力していた下書き
 
         /// <summary>新規追加で(AutoScroll 時に)末尾へスクロールさせるための通知。View が購読する。</summary>
         public event Action? ScrollToEndRequested;
@@ -42,7 +67,18 @@ namespace ZenEditor.App.ViewModels
             Rebuild();
             _log.Added += OnAdded;
             _log.Cleared += OnCleared;
+            _channel.ConsoleCatalogReceived += OnConsoleCatalog;
         }
+
+        // 接続時に届くカタログで補完候補を差し替える(任意スレッド → UI スレッドへマーシャリング)。
+        private void OnConsoleCatalog(IReadOnlyList<ConsoleCommandInfo> commands) => Dispatcher.UIThread.Post(() =>
+        {
+            Commands.Clear();
+            foreach (ConsoleCommandInfo command in commands)
+            {
+                Commands.Add(command);
+            }
+        });
 
         private void OnAdded(LogEntry e) => Dispatcher.UIThread.Post(() =>
         {
@@ -118,7 +154,49 @@ namespace ZenEditor.App.ViewModels
             }
             _log.Log(LogLevel.Info, $"> {command}", "Console", "Editor"); // エコーバック
             _ = _channel.SendConsoleCommandAsync(command);
+
+            // 履歴へ追加(直前と同一なら重複させない)。
+            if (_history.Count == 0 || _history[^1] != command)
+            {
+                _history.Add(command);
+                while (_history.Count > MaxHistory)
+                {
+                    _history.RemoveAt(0);
+                }
+            }
+            _historyIndex = _history.Count;
+            _draft = string.Empty;
+
             CommandInput = string.Empty;
+        }
+
+        /// <summary>↑: 1つ前のコマンドを呼び戻す(先頭で止まる)。View から呼ぶ。</summary>
+        public void HistoryPrevious()
+        {
+            if (_history.Count == 0)
+            {
+                return;
+            }
+            if (_historyIndex == _history.Count)
+            {
+                _draft = CommandInput ?? string.Empty; // 下書きを退避(↓で戻れるように)
+            }
+            if (_historyIndex > 0)
+            {
+                _historyIndex--;
+                CommandInput = _history[_historyIndex];
+            }
+        }
+
+        /// <summary>↓: 1つ後のコマンドへ。末尾を越えたら退避した下書きに戻る。View から呼ぶ。</summary>
+        public void HistoryNext()
+        {
+            if (_historyIndex >= _history.Count)
+            {
+                return;
+            }
+            _historyIndex++;
+            CommandInput = _historyIndex == _history.Count ? _draft : _history[_historyIndex];
         }
     }
 }

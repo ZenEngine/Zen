@@ -3,7 +3,7 @@
         xmlns:idc="clr-namespace:Dock.Avalonia.Controls;assembly=Dock.Avalonia">
 
     <!--
-        Zen Editor 商用級ダークテーマ。Cinema 4D 風のクールグレー(やや青み) + teal アクセント。
+        Zen Editor 商用級ダークテーマ。クールグレー(やや青み) + teal アクセント。
         FluentTheme + DockFluentTheme の後に読み込み、配色とコントロール外観を上書きする。
     -->
 
@@ -131,7 +131,7 @@
     </Style>
 
     <!-- ===== TreeDataGrid (TreeListView) =====
-         行高は他コントロール(ZenControlHeight)に揃え、Cinema4D/Blender 風のゼブラを付ける。 -->
+         行高は他コントロール(ZenControlHeight)に揃え、交互行のゼブラを付ける。 -->
     <Style Selector="TreeDataGridRow">
         <Setter Property="MinHeight" Value="{StaticResource ZenControlHeight}" />
     </Style>
@@ -183,18 +183,21 @@
         <Setter Property="MinHeight" Value="{StaticResource ZenControlHeight}" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
-    <!-- チェック/ラジオ/トグルスイッチを約80%に縮小する。
-         コントロール全体を 0.8 倍し、ラベル(PART_ContentPresenter)だけ 1.25 倍で
-         等倍に戻す = インジケータのみ縮小・文字サイズは維持。 -->
-    <Style Selector="CheckBox, RadioButton, ToggleSwitch">
-        <Setter Property="RenderTransformOrigin" Value="0%,50%" />
-        <Setter Property="RenderTransform" Value="scale(0.8)" />
+    <!-- インジケータ(チェックボックスの箱 / ラジオの丸)だけを約82%に縮小する。
+         RenderTransform は measure に影響しない。以前の「全体を0.8倍→ラベルを1.25倍で戻す」だと
+         ラベルの描画幅が確保幅(1.0)を超えて右端が見切れていた(フィルタ名・"時刻"チェック等)。
+         ラベルには一切トランスフォームを掛けず、インジケータ部品のみを縮小する
+         (縮小方向なので確保幅を超えず見切れない)。 -->
+    <Style Selector="CheckBox /template/ Border#NormalRectangle,
+                     CheckBox /template/ Path#CheckGlyph">
+        <Setter Property="RenderTransformOrigin" Value="50%,50%" />
+        <Setter Property="RenderTransform" Value="scale(0.82)" />
     </Style>
-    <Style Selector="CheckBox /template/ ContentPresenter#PART_ContentPresenter,
-                     RadioButton /template/ ContentPresenter#PART_ContentPresenter,
-                     ToggleSwitch /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="RenderTransformOrigin" Value="0%,50%" />
-        <Setter Property="RenderTransform" Value="scale(1.25)" />
+    <Style Selector="RadioButton /template/ Ellipse#OuterEllipse,
+                     RadioButton /template/ Ellipse#CheckOuterEllipse,
+                     RadioButton /template/ Ellipse#CheckGlyph">
+        <Setter Property="RenderTransformOrigin" Value="50%,50%" />
+        <Setter Property="RenderTransform" Value="scale(0.82)" />
     </Style>
     <!-- ToggleButton も Button と同じ見た目・高さに揃える(チェック時はアクセント)。 -->
     <Style Selector="ToggleButton">

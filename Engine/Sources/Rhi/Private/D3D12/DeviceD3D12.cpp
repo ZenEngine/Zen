@@ -442,6 +442,22 @@ namespace zen::rhi
 			MakeStaticSampler(3, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_WRAP),  // LinearWrap
 			MakeStaticSampler(4, D3D12_FILTER_ANISOTROPIC, D3D12_TEXTURE_ADDRESS_MODE_CLAMP),        // AnisoClamp
 			MakeStaticSampler(5, D3D12_FILTER_ANISOTROPIC, D3D12_TEXTURE_ADDRESS_MODE_WRAP),         // AnisoWrap
+			// ShadowCmp(s6): シャドウマップの PCF 用比較サンプラ。標準 Z(近=0)なので LessEqual、
+			// マップ外は白(=遮蔽なし)にフォールバックする border。
+			D3D12_STATIC_SAMPLER_DESC{
+				.Filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT,
+				.AddressU = D3D12_TEXTURE_ADDRESS_MODE_BORDER,
+				.AddressV = D3D12_TEXTURE_ADDRESS_MODE_BORDER,
+				.AddressW = D3D12_TEXTURE_ADDRESS_MODE_BORDER,
+				.MipLODBias = 0.0f,
+				.MaxAnisotropy = 1u,
+				.ComparisonFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL,
+				.BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE,
+				.MinLOD = 0.0f,
+				.MaxLOD = D3D12_FLOAT32_MAX,
+				.ShaderRegister = 6,
+				.RegisterSpace = 0,
+				.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL },
 		};
 		static_assert(std::size(staticSamplers) == static_cast<size_t>(StaticSampler::Count));
 
@@ -1287,7 +1303,7 @@ namespace zen::rhi
 			.DepthBias = desc.raster.depthBias,
 			.DepthBiasClamp = desc.raster.depthBiasClamp,
 			.SlopeScaledDepthBias = desc.raster.slopeScaledDepthBias,
-			.DepthClipEnable = TRUE,
+			.DepthClipEnable = desc.raster.depthClipEnable ? TRUE : FALSE,
 			.MultisampleEnable = desc.numSamples > 1,
 			.AntialiasedLineEnable = FALSE,
 			.ForcedSampleCount = 0,

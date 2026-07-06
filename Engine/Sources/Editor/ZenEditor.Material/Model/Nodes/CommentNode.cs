@@ -6,7 +6,7 @@ using ZenEditor.Mathematics;
 namespace ZenEditor.Material.Model.Nodes
 {
     /// <summary>
-    /// コメント(グルーピング枠)。ピンを持たず、コンパイル対象外。Blender/UE のコメント枠相当で、
+    /// コメント(グルーピング枠)。ピンを持たず、コンパイル対象外。UE のコメント枠相当で、
     /// 矩形内のノードを視覚的に内包し、枠を動かすと中のノードも一緒に動く(GroupingNode の挙動)。
     /// データプロパティは observable。詳細パネルとキャンバス(インライン編集/グリップ)が同一モデルを観測する。
     /// </summary>

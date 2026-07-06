@@ -83,7 +83,7 @@ namespace
 	{
 		std::string name{};   // FBX ノード名(エンティティ名に使う)
 		std::string file{};   // 出力した .znasset ファイル名
-		double t[3]{};        // global transform(FBX 座標系のまま。頂点と同じ系で整合)
+		double t[3]{};        // global transform(座標系は FBX のまま、単位は m 変換済み。頂点と同じ系で整合)
 		double q[4]{ 0, 0, 0, 1 };
 		double s[3]{ 1, 1, 1 };
 		std::vector<std::string> materials{}; // materialSlot 順のマテリアル名
@@ -182,7 +182,7 @@ namespace
 	}
 
 	[[nodiscard]] bool WriteSceneManifest(const std::string& path, const char* sourcePath,
-		double unitScaleFactor, const std::vector<ManifestNode>& nodes,
+		double unitScaleFactor, double appliedMetersPerUnit, const std::vector<ManifestNode>& nodes,
 		const std::vector<ManifestMaterial>& materials)
 	{
 		std::ofstream file{ path, std::ios::binary };
@@ -193,6 +193,7 @@ namespace
 		file << "{\n";
 		file << "  \"source\": \"" << EscapeJson(sourcePath != nullptr ? sourcePath : "") << "\",\n";
 		file << "  \"unitScaleFactor\": " << unitScaleFactor << ",\n";
+		file << "  \"appliedMetersPerUnit\": " << appliedMetersPerUnit << ",\n";
 		file << "  \"materials\": [\n";
 		for (size_t i = 0; i < materials.size(); ++i)
 		{
@@ -257,9 +258,12 @@ int main(int argc, char** argv)
 {
 	if (argc < 2)
 	{
-		std::printf("usage: Fbx2Asset <input.fbx> <outputDir>      (メッシュノードごとに <node>.znasset を出力)\n");
-		std::printf("       Fbx2Asset <input.fbx> <output.znasset> (互換: 全ノードを1メッシュへ統合)\n");
+		std::printf("usage: Fbx2Asset <input.fbx> <outputDir> [options]      (メッシュノードごとに <node>.znasset を出力)\n");
+		std::printf("       Fbx2Asset <input.fbx> <output.znasset> [options] (互換: 全ノードを1メッシュへ統合)\n");
 		std::printf("       Fbx2Asset --selftest <output.znasset>\n");
+		std::printf("options:\n");
+		std::printf("  --unit-scale=<metersPerFbxUnit>  単位変換の係数を指定(省略時は FBX の SystemUnit から自動決定。\n");
+		std::printf("                                   例: cm アセット=0.01、変換なし=1。メタデータが嘘の FBX 向け)\n");
 		return 1;
 	}
 
@@ -320,6 +324,31 @@ int main(int argc, char** argv)
 	importer->Destroy();
 	std::printf("    import: %.0f ms\n", stageMs());
 
+	// 単位変換: FBX の正準単位は cm(GetScaleFactor は「1 FBX 単位 = 何 cm か」: cm=1, m=100)。
+	// Zen の規約は 1 unit = 1 m なので、取り込み時に頂点と配置(translation)を m へ変換する
+	// (UE/Unity と同じ「エンジン正準単位へのインポート」。cm の Sponza をそのまま使うと 100 倍になる)。
+	// --unit-scale=<metersPerFbxUnit> で上書き可能(SystemUnit メタデータが嘘の FBX 向け。1 で変換なし)。
+	double unitScaleOverride{ 0.0 }; // 0 = 自動(SystemUnit から決定)
+	for (int argIndex = 3; argIndex < argc; ++argIndex)
+	{
+		if (std::strncmp(argv[argIndex], "--unit-scale=", 13) == 0)
+		{
+			unitScaleOverride = std::atof(argv[argIndex] + 13);
+			if (unitScaleOverride <= 0.0)
+			{
+				std::printf("[error] invalid --unit-scale (must be > 0): %s\n", argv[argIndex]);
+				manager->Destroy();
+				return 4;
+			}
+		}
+	}
+	const double autoMetersPerFbxUnit{ scene->GetGlobalSettings().GetSystemUnit().GetScaleFactor() / 100.0 };
+	const double metersPerFbxUnit{ unitScaleOverride > 0.0 ? unitScaleOverride : autoMetersPerFbxUnit };
+	fbxsdk::FbxAMatrix unitScale{};
+	unitScale.SetS(fbxsdk::FbxVector4(metersPerFbxUnit, metersPerFbxUnit, metersPerFbxUnit));
+	std::printf("    unit: %.4f m per FBX unit (%s; auto=%.4f)\n", metersPerFbxUnit,
+		unitScaleOverride > 0.0 ? "override" : "auto from SystemUnit", autoMetersPerFbxUnit);
+
 	// 三角形化は FBX SDK の Triangulate を使わない(Sponza で ~85s と激遅)。多角形は MeshDescriptor へ
 	// そのまま取り込み、BuildRenderMesh 側でファン分割する(凸多角形前提。凹対応が要れば後で自前実装)。
 	std::printf("[4/6] (skip FBX triangulate; fan-triangulate at build time)\n");
@@ -346,7 +375,8 @@ int main(int argc, char** argv)
 		zen::MeshDescriptor mesh{};
 		for (fbxsdk::FbxNode* node : meshNodes)
 		{
-			const fbxsdk::FbxAMatrix bake{ EvaluateCombineBakeTransform(node) };
+			// unitScale を最後に適用(= m 化)。既存の global * geometric と同じ「右が先」の合成順。
+			const fbxsdk::FbxAMatrix bake{ unitScale * EvaluateCombineBakeTransform(node) };
 			zen::AppendFbxMeshToMeshDescriptor(*node->GetMesh(), mesh, options, &bake);
 		}
 		std::printf("    traverse+build: %.0f ms\n", stageMs());
@@ -382,7 +412,8 @@ int main(int argc, char** argv)
 		{
 			fbxsdk::FbxNode* node{ meshNodes[nodeIndex] };
 			zen::MeshDescriptor mesh{};
-			const fbxsdk::FbxAMatrix bake{ EvaluateGeometricOffset(node) };
+			// unitScale を最後に適用(頂点を m 化)。法線/接線は線形部+正規化なので一様スケールは無害。
+			const fbxsdk::FbxAMatrix bake{ unitScale * EvaluateGeometricOffset(node) };
 
 			// 診断: 配置(node transform)を持つノードは、ローカル空間資産を原点に置いても元の位置に出ない
 			// (=Import Into Level が要る)。負スケールは巻き順反転で背面カリングに消える可能性。
@@ -433,13 +464,13 @@ int main(int argc, char** argv)
 					outPath.c_str(), renderMesh.vertices.size(), renderMesh.subMeshes.size());
 				++written;
 
-				// マニフェストへノードを記録する。transform は global(階層を畳んだ配置)を
-				// FBX 座標系のまま出す(頂点も未変換なので系が一致する)。
+				// マニフェストへノードを記録する。transform は global(階層を畳んだ配置)。
+				// translation は頂点と同じく m へ変換する(回転/スケールは相対値なのでそのまま)。
 				ManifestNode manifestNode{};
 				manifestNode.name = node->GetName() != nullptr ? node->GetName() : name;
 				manifestNode.file = name + ".znasset";
 				const fbxsdk::FbxAMatrix global{ node->EvaluateGlobalTransform() };
-				const fbxsdk::FbxVector4 t{ global.GetT() };
+				const fbxsdk::FbxVector4 t{ global.GetT() * metersPerFbxUnit };
 				const fbxsdk::FbxQuaternion q{ global.GetQ() };
 				const fbxsdk::FbxVector4 s{ global.GetS() };
 				manifestNode.t[0] = t[0]; manifestNode.t[1] = t[1]; manifestNode.t[2] = t[2];
@@ -478,12 +509,13 @@ int main(int argc, char** argv)
 		std::printf("[ok] wrote %zu/%zu mesh assets in %.0f ms\n", written, meshNodes.size(), stageMs());
 
 		// シーンマニフェスト(scene.json)。エディタの Import Into Level がエンティティ生成・
-		// マテリアル復元に使う。単位系は変換しない(unitScaleFactor は cm 基準の係数を記録するのみ)。
+		// マテリアル復元に使う。頂点・translation は m へ変換済み(unitScaleFactor は変換に使った
+		// 元 FBX の係数の記録。エディタ側で再適用しないこと)。
 		if (written > 0)
 		{
 			const double unitScaleFactor{ scene->GetGlobalSettings().GetSystemUnit().GetScaleFactor() };
 			const std::string manifestPath{ outDir + "/scene.json" };
-			if (WriteSceneManifest(manifestPath, argv[1], unitScaleFactor, manifestNodes, manifestMaterials))
+			if (WriteSceneManifest(manifestPath, argv[1], unitScaleFactor, metersPerFbxUnit, manifestNodes, manifestMaterials))
 			{
 				std::printf("[wrote] %s (nodes=%zu materials=%zu)\n",
 					manifestPath.c_str(), manifestNodes.size(), manifestMaterials.size());

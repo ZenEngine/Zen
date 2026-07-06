@@ -1,18 +1,25 @@
 #include <ZnRenderer/RenderPipeline.h>
 #include "AutoExposurePass.h"
+#include "DebugDrawPass.h"
 #include "DebugViewPass.h"
+#include "FxaaPass.h"
+#include "GizmoPass.h"
 #include "GridPass.h"
+#include "HistoryDebugPass.h"
 #include "SSAOPass.h"
 #include "TonemapPass.h"
+#include "VolumetricCloudsPass.h"
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
 #include <ZnRenderer/SkyAtmosphereFeature.h>
 #include <ZnRenderer/SkyLightFeature.h>
+#include <ZnRenderer/ReflectionProbeFeature.h>
 #include <ZnRenderer/GpuSkyAtmosphere.h>
 #include <ZnRenderCore/IRenderFeature.h>
 #include <ZnRenderCore/PassConstants.h>
+#include <ZnRenderCore/TransformGizmo.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/DrawPacket.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
@@ -27,11 +34,13 @@
 #include <ZnCore/Math/Vector4.h>
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは各 .g.h の static_assert が保証)。
 #include <Passes/DeferredLighting.PsDeferredLighting.g.h>
+#include <Passes/DebugLightingSpheres.PsDebugLightingSpheres.g.h>
 #include <ZnShaders/SkyAtmosphere/SkyTransmittanceLut.CsSkyTransmittanceLut.g.h>
 #include <ZnShaders/SkyAtmosphere/SkyMultiScatteringLut.CsSkyMultiScatteringLut.g.h>
 #include <ZnShaders/SkyAtmosphere/SkyViewLut.CsSkyViewLut.g.h>
 #include <ZnShaders/SkyAtmosphere/SkyAerialPerspectiveLut.CsSkyAerialPerspectiveLut.g.h>
 #include <ZnShaders/SkyAtmosphere/SkyRayMarching.PsSkyRayMarching.g.h>
+#include <array>
 #include <cstdint>
 #include <cstring>
 
@@ -51,6 +60,29 @@ namespace zen
 
 	// 自動露出(ヒストグラム + EV100 + 時間適応)。0 でマニュアル露出(Tonemap Settings の exposure)。
 	static CVarInt GCVarAutoExposure(u8"r.AutoExposure", 1, u8"自動露出: 0=Manual 1=Histogram");
+
+	// スカイライト(Procedural IBL)。0 で環境光を定数フォールバックへ(A/B 比較・切り分け用)。
+	static CVarInt GCVarSkyLight(u8"r.SkyLight", 1, u8"スカイライト(空からのIBL): 0=Off 1=On");
+
+	// ライティング参照スフィア(IBL 応答の可視化)。カメラ前に球を並べ、プローブ(未キャプチャ時はスカイ)の
+	// IBL を Diffuse / Specular で見せる。0=Off / 1=鏡面のみ / 2=Diffuse+Specular / 3=roughness グラデ列。
+	static CVarInt GCVarDebugLightingSpheres(u8"r.DebugLightingSpheres", 0,
+		u8"ライティング参照スフィア: 0=Off 1=鏡面 2=Diffuse+Specular 3=roughnessグラデ列");
+
+	// トランスフォームギズモのテストハーネス(Entity/選択と未結合の暫定トグル。結合層が入ったら
+	// TransformGizmo::SetVisible は選択有無で駆動され、この CVar は撤去する)。
+	static CVarInt GCVarGizmoTest(u8"r.GizmoTest", 0, u8"移動ギズモのテスト表示(選択結合前の暫定): 0=Off 1=On");
+
+	// FXAA(FXAA3 CONSOLE + G3D パッチ、Filament 移植)。トーンマップ後の LDR へ掛ける。
+	static CVarInt GCVarFxaa(u8"r.Fxaa", 1, u8"FXAA: 0=Off 1=On");
+
+	// 履歴バッファ基盤(HistoryTexture + prevViewProj)の検証パス。Off ならパスも履歴確保も発生しない。
+	static CVarInt GCVarHistoryDebug(u8"r.HistoryDebug", 0,
+		u8"履歴バッファ検証: 0=Off 1=Accumulate(残像) 2=ReprojectedAccumulate(再投影蓄積)");
+
+	// ボリューメトリック雲(Nubis 系 Vertical Profile・段階1 = フル解像度レイマーチ)。
+	static CVarInt GCVarVolumetricClouds(u8"r.VolumetricClouds", 1,
+		u8"ボリューメトリック雲: 0=Off 1=On 2=DimensionalProfile可視化 3=NoiseComposite可視化 4=Density可視化");
 
 	RenderPipeline::RenderPipeline(rhi::Device& device, ShaderLibrary& shaders)
 		: _device{ device }
@@ -79,15 +111,47 @@ namespace zen
 		// トーンマップ(GT + sRGB OETF)。HDR シーンカラーを最終段で LDR へ変換する。
 		_tonemapPass = std::make_unique<TonemapPass>(device, shaders);
 
+		// FXAA(Filament 移植)。トーンマップ後の LDR(α = luma)へ掛ける。
+		_fxaaPass = std::make_unique<FxaaPass>(device, shaders);
+
+		// ライティング参照スフィア(r.DebugLightingSpheres)。HDR シーンカラーへ上書き合成(HUD=常に手前)。
+		{
+			rhi::GraphicsPipelineDesc sphereDesc{};
+			sphereDesc.vertexShader = shaders.GetBytecode("Passes.DebugLightingSpheres", "VsDebugLightingSpheres");
+			sphereDesc.pixelShader = shaders.GetBytecode("Passes.DebugLightingSpheres", "PsDebugLightingSpheres");
+			sphereDesc.topology = rhi::PrimitiveTopology::TriangleList;
+			sphereDesc.raster.cullMode = rhi::CullMode::None;
+			sphereDesc.depthStencil.depthTestEnable = false;
+			sphereDesc.depthStencil.depthWriteEnable = false;
+			sphereDesc.numColorTargets = 1;
+			sphereDesc.colorFormats[0] = rhi::TextureFormat::R16G16B16A16_Float;
+			sphereDesc.depthFormat = rhi::TextureFormat::Undefined;
+			sphereDesc.debugName = u8"DebugLightingSpheresPipeline";
+			_debugLightingSpheresPipeline = device.CreateGraphicsPipeline(sphereDesc);
+		}
+
 		// バッファ可視化(r.DebugView)。有効時はトーンマップの代わりに選択バッファを表示する。
 		_debugViewPass = std::make_unique<DebugViewPass>(device, shaders);
 
 		// エディタ床グリッド(r.Grid)。フルスクリーンで Y=0 平面へ合成する。
 		_gridPass = std::make_unique<GridPass>(device, shaders);
+
+		// デバッグ描画フラッシュ。DebugDrawQueue のライン群を LineList で LDR へ乗せる。
+		_debugDrawPass = std::make_unique<DebugDrawPass>(device, shaders);
+
+		// トランスフォームギズモ(TransformGizmo のハンドル描画 + インタラクション駆動)。
+		_gizmoPass = std::make_unique<GizmoPass>(device, shaders);
+
+		// 履歴バッファ検証(r.HistoryDebug)。テンポラル基盤(HistoryTexture/prevViewProj)の動作確認用。
+		_historyDebugPass = std::make_unique<HistoryDebugPass>(device, shaders);
+
+		// ボリューメトリック雲(r.VolumetricClouds)。ノイズは初回フレームに一度だけ焼く。
+		_volumetricCloudsPass = std::make_unique<VolumetricCloudsPass>(device, shaders);
 	}
 
 	RenderPipeline::~RenderPipeline()
 	{
+		if (_debugLightingSpheresPipeline.IsValid()) { _device.DestroyPipeline(_debugLightingSpheresPipeline); }
 		if (_pipeline.IsValid()) { _device.DestroyPipeline(_pipeline); }
 	}
 
@@ -178,6 +242,17 @@ namespace zen
 		if (scene != nullptr)
 		{
 			scene->GetSkyLightFeature().AddPasses(graph);
+
+			// ---- ReflectionProbe: ready ラッチ(1 フレーム遅延)+ one-shot キャプチャトリガ。 ----
+			// キャプチャ位置は ReflectionProbeComponent の配置/移動で binder が積む(RequestCapture)。
+			ReflectionProbeFeature& reflectionProbeFeature{ scene->GetReflectionProbeFeature() };
+			reflectionProbeFeature.UpdateReady();
+			if (reflectionProbeFeature.HasPendingCapture())
+			{
+				const Vector3f capturePosition{ reflectionProbeFeature.ConsumePendingCapture() };
+				reflectionProbeFeature.SetLastCapturePosition(capturePosition);
+				AddReflectionProbeCapturePasses(graph, scene, capturePosition);
+			}
 		}
 
 		// ---- SSAO(XeGTAO): 深度+法線から AO term(R8_Uint、255 = 遮蔽なし)を計算する。 ----
@@ -191,10 +266,17 @@ namespace zen
 		const rhi::GpuVirtualAddress viewConstantsVa{ view.ViewConstants() };
 		// スカイライト(IBL)。キャプチャ翌フレームから有効(未キャプチャ/準備前は invalid = シェーダ側で定数環境光へ)。
 		const SkyLightFeature* skyLight{ scene != nullptr ? &scene->GetSkyLightFeature() : nullptr };
-		const bool skyLightReady{ skyLight != nullptr && skyLight->IsReadyForSampling() };
-		const uint32_t skyIrradianceShSrv{ skyLightReady ? skyLight->IrradianceShSrv() : rhi::InvalidBindlessIndex };
-		const uint32_t prefilteredEnvSrv{ skyLightReady ? skyLight->PrefilteredCubemapSrv() : rhi::InvalidBindlessIndex };
-		const uint32_t envBrdfLutSrv{ skyLightReady ? skyLight->EnvBrdfLutSrv() : rhi::InvalidBindlessIndex };
+		const bool skyLightReady{ skyLight != nullptr && GCVarSkyLight.Get() != 0 && skyLight->IsReadyForSampling() };
+		// ReflectionProbe が焼けていればスカイ IBL を**置換**する(MVP: 単一プローブ・ブレンド無し。
+		// EnvBRDF LUT はシーン非依存なので SkyLight のものを共用)。
+		const ReflectionProbeFeature* reflectionProbe{ scene != nullptr ? &scene->GetReflectionProbeFeature() : nullptr };
+		const bool probeReady{ reflectionProbe != nullptr && reflectionProbe->IsReadyForSampling() };
+		const uint32_t skyIrradianceShSrv{ probeReady ? reflectionProbe->IrradianceShSrv()
+			: (skyLightReady ? skyLight->IrradianceShSrv() : rhi::InvalidBindlessIndex) };
+		const uint32_t prefilteredEnvSrv{ probeReady ? reflectionProbe->PrefilteredCubemapSrv()
+			: (skyLightReady ? skyLight->PrefilteredCubemapSrv() : rhi::InvalidBindlessIndex) };
+		const uint32_t envBrdfLutSrv{ (probeReady || skyLightReady) && skyLight != nullptr
+			? skyLight->EnvBrdfLutSrv() : rhi::InvalidBindlessIndex };
 		struct LightingPassData
 		{
 			RGTextureHandle baseColor{};
@@ -244,7 +326,113 @@ namespace zen
 		RGTextureHandle sceneColor{ lighting.output };
 		if (scene != nullptr && scene->GetSkyAtmosphereFeature().IsActive())
 		{
-			sceneColor = AddSkyAtmospherePasses(graph, scene->GetSkyAtmosphereFeature(), directionalLights, view, gbuffer.depth, sceneColor);
+			sceneColor = AddSkyAtmospherePasses(graph, scene->GetSkyAtmosphereFeature(), directionalLights,
+				GCVarSkyLight.Get() != 0 ? &scene->GetSkyLightFeature() : nullptr, view, gbuffer.depth, sceneColor);
+		}
+
+		// ---- ボリューメトリック雲(r.VolumetricClouds): スカイの上へ premultiplied alpha で合成。 ----
+		// 単位系(km/惑星半径)と太陽はスカイと共有する(スカイ非アクティブ時は既定パラメータ)。
+		const int32_t volumetricCloudsMode{ GCVarVolumetricClouds.Get() };
+		if (volumetricCloudsMode != 0)
+		{
+			const SkyAtmosphereParams defaultSkyParams{};
+			const SkyAtmosphereParams& skyParams{ scene != nullptr
+				? scene->GetSkyAtmosphereFeature().Parameters() : defaultSkyParams };
+			// 1=通常、2〜4=密度パイプラインの段階可視化(白黒)。
+			const uint32_t cloudDebugMode{ volumetricCloudsMode >= 2 ? static_cast<uint32_t>(volumetricCloudsMode) : 0u };
+			sceneColor = _volumetricCloudsPass->AddPasses(graph, skyParams, directionalLights, view,
+				gbuffer.depth, sceneColor, cloudDebugMode);
+		}
+
+		// ---- ライティング参照スフィア(r.DebugLightingSpheres): カメラ前に IBL 応答の球を並べる。 ----
+		// IBL(プローブ優先・無ければスカイ)を Diffuse / Specular で可視化する HUD。球ごとに 1 draw。
+		const int32_t lightingSpheresMode{ GCVarDebugLightingSpheres.Get() };
+		if (lightingSpheresMode != 0 && scene != nullptr && (probeReady || skyLightReady))
+		{
+			// カメラ基底(viewToWorld の列)。translation=col3、右/上=col0/col1、前方=-col2(RH: forward=-Z)。
+			const Matrix44f viewToWorld{ view.WorldToView().InverseFast() };
+			float m[16];
+			std::memcpy(m, &viewToWorld, sizeof(m));
+			const Vector3f camPos{ m[12], m[13], m[14] };
+			const Vector3f camRight{ m[0], m[1], m[2] };
+			const Vector3f camUp{ m[4], m[5], m[6] };
+			const Vector3f camForward{ -m[8], -m[9], -m[10] };
+
+			// 球 1 個の記述(ワールド中心 + シェーディング種別)。execute ラムダ捕捉のため trivially-destructible に保つ
+			// (RenderGraph の制約)ので std::array 固定長で運ぶ。
+			struct DebugSphere { Vector3f center; float radius; uint32_t mode; float roughness; float metallic; };
+			constexpr float kDist{ 3.0f };    // カメラ前方の距離(固定=画面上サイズ一定)
+			constexpr float kRadius{ 0.4f };
+			constexpr float kSpacing{ 1.0f }; // 横並び間隔
+			constexpr float kRowY{ -0.7f };   // やや下
+			constexpr uint32_t kMaxSpheres{ 6 };
+
+			// モード別レイアウト(mode: 0=Diffuse, 1=Specular)。{mode, roughness, metallic}
+			struct SphereSpec { uint32_t mode; float roughness; float metallic; };
+			std::array<SphereSpec, kMaxSpheres> specs{};
+			uint32_t count{ 0 };
+			switch (lightingSpheresMode)
+			{
+			case 1: // 鏡面のみ
+				specs[count++] = { 1u, 0.0f, 1.0f };
+				break;
+			case 2: // Diffuse + Specular(鏡面)
+				specs[count++] = { 0u, 0.0f, 0.0f };
+				specs[count++] = { 1u, 0.05f, 1.0f };
+				break;
+			default: // 3 以上: Diffuse + roughness グラデ列(金属)
+				specs[count++] = { 0u, 0.0f, 0.0f };
+				specs[count++] = { 1u, 0.0f, 1.0f };
+				specs[count++] = { 1u, 0.25f, 1.0f };
+				specs[count++] = { 1u, 0.5f, 1.0f };
+				specs[count++] = { 1u, 0.75f, 1.0f };
+				specs[count++] = { 1u, 1.0f, 1.0f };
+				break;
+			}
+
+			std::array<DebugSphere, kMaxSpheres> spheres{};
+			for (uint32_t i{ 0 }; i < count; ++i)
+			{
+				const float xOffset{ (static_cast<float>(i) - static_cast<float>(count - 1) * 0.5f) * kSpacing };
+				const Vector3f center{ camPos + camForward * kDist + camRight * xOffset + camUp * kRowY };
+				spheres[i] = { center, kRadius, specs[i].mode, specs[i].roughness, specs[i].metallic };
+			}
+
+			const uint32_t irradianceShSrv{ skyIrradianceShSrv };
+			const uint32_t prefEnvSrv{ prefilteredEnvSrv };
+			const uint32_t brdfLutSrv{ envBrdfLutSrv };
+			const uint32_t mipCount{ SkyLightFeature::kPrefilteredMipCount };
+
+			struct SpheresPassData { RGTextureHandle output{}; };
+			const SpheresPassData& spherePass{ graph.AddRasterPass<SpheresPassData>(
+				u8"DebugLightingSpheres",
+				[&](RenderGraphBuilder& builder, SpheresPassData& passData)
+				{
+					passData.output = builder.UseColorTarget(sceneColor, rhi::RenderTargetAction::Load_Store);
+				},
+				[device = &_device, pipeline = _debugLightingSpheresPipeline, viewConstantsVa = view.ViewConstants(),
+					spheres, count, irradianceShSrv, prefEnvSrv, brdfLutSrv, mipCount](
+					const RenderGraphRegistry&, const SpheresPassData&, rhi::CommandContext& commandContext)
+				{
+					commandContext.SetPipeline(pipeline);
+					commandContext.SetViewConstants(viewConstantsVa); // b1: PerView(invViewProj/cameraWorldPos)
+					for (uint32_t i{ 0 }; i < count; ++i)
+					{
+						const DebugSphere& s{ spheres[i] };
+						shadergen::gDebugLightingSpheresCB constants{};
+						constants.irradianceShIndex = irradianceShSrv;
+						constants.prefilteredEnvIndex = prefEnvSrv;
+						constants.envBrdfLutIndex = brdfLutSrv;
+						constants.prefilteredMipCount = mipCount;
+						constants.mode = s.mode;
+						constants.roughness = s.roughness;
+						constants.metallic = s.metallic;
+						constants.sphereCenterRadius = Vector4f{ s.center.GetX(), s.center.GetY(), s.center.GetZ(), s.radius };
+						UploadPassConstants(*device, commandContext, constants);
+						commandContext.Draw(3, 1, 0, 0);
+					}
+				}) };
+			sceneColor = spherePass.output;
 		}
 
 		// ---- バッファ可視化(r.DebugView): 有効時は選択バッファの表示で置き換える。 ----
@@ -276,8 +464,14 @@ namespace zen
 			autoExposureState = _autoExposurePass->AddPasses(graph, sceneColor, width, height);
 		}
 
-		// ---- トーンマップ(GT + sRGB OETF): HDR → LDR。 ----
+		// ---- トーンマップ(GT + sRGB OETF): HDR → LDR。α に知覚 luma(FXAA 入力)。 ----
 		RGTextureHandle ldrColor{ _tonemapPass->AddPass(graph, sceneColor, width, height, autoExposureState) };
+
+		// ---- FXAA(r.Fxaa): LDR + α luma へ掛ける。グリッド等のエディタ描画は AA 後に乗せて鮮明に保つ。 ----
+		if (GCVarFxaa.Get() != 0)
+		{
+			ldrColor = _fxaaPass->AddPass(graph, ldrColor, width, height);
+		}
 
 		// ---- エディタ床グリッド(r.Grid): tonemap 後の LDR へ Y=0 平面のグリッドを深度テスト付きで
 		//      合成する。HDR 段だと exposure×トーンマップで線が飽和するため、あえてここで乗せる。 ----
@@ -286,11 +480,214 @@ namespace zen
 			ldrColor = _gridPass->AddPass(graph, ldrColor, gbuffer.depth, view);
 		}
 
+		// ---- デバッグ描画(DebugDrawQueue): ライン群を LDR へ乗せる。キューが空なら no-op。 ----
+		// CVar は持たない(積まれた線分の有無がそのままトグル)。深度テストは線分ごとに PS で手動。
+		ldrColor = _debugDrawPass->AddPass(graph, ldrColor, gbuffer.depth, view);
+
+		// ---- トランスフォームギズモ: Update(ホバー/ドラッグ解決)+ ハンドル描画を LDR の最前面へ。 ----
+		// 表示は暫定で r.GizmoTest(選択結合層が入ったら選択有無で SetVisible する)。
+		TransformGizmo::Get().SetVisible(GCVarGizmoTest.Get() != 0);
+		ldrColor = _gizmoPass->AddPass(graph, ldrColor, view);
+
+		// ---- 履歴バッファ検証(r.HistoryDebug): LDR へテンポラル蓄積を適用する(基盤の動作確認用)。 ----
+		// mode 1 = 残像(prev が前フレームである証明)、mode 2 = 再投影蓄積(prevViewProj の証明)。
+		const int32_t historyDebugMode{ GCVarHistoryDebug.Get() };
+		if (historyDebugMode != 0)
+		{
+			ldrColor = _historyDebugPass->AddPass(graph, view, ldrColor, gbuffer.depth, historyDebugMode);
+		}
+
 		return ldrColor;
 	}
 
+	// ReflectionProbe のキャプチャ: probePosition から 6 面(90° FoV・128²)のミニパイプライン
+	// (G-Buffer + ライティングのみ。SSAO/スカイ合成/雲/ポストは省略)を実行し、面ごとに
+	// プローブのソースキューブへ書き込む(遠平面はスカイキューブで補完)。最後に SH/プリフィルタを焼く。
+	void RenderPipeline::AddReflectionProbeCapturePasses(RenderGraph& graph, const RenderScene* scene, const Vector3f& probePosition)
+	{
+		ReflectionProbeFeature& probe{ scene->GetReflectionProbeFeature() };
+		constexpr uint32_t kFaceSize{ ReflectionProbeFeature::kCubemapSize };
+
+		RGTextureHandle sourceCube{ probe.BeginCapture(graph) };
+
+		// キャプチャ内ライティングの入力(前フレームまでの安定状態を使う)。
+		const SkyLightFeature& skyLight{ scene->GetSkyLightFeature() };
+		const uint32_t skyCubeSrv{ skyLight.IsCaptured() ? skyLight.SourceCubemapSrv() : rhi::InvalidBindlessIndex };
+		const bool skyReady{ skyLight.IsReadyForSampling() };
+		const uint32_t captureShSrv{ skyReady ? skyLight.IrradianceShSrv() : rhi::InvalidBindlessIndex };
+		const uint32_t capturePrefilteredSrv{ skyReady ? skyLight.PrefilteredCubemapSrv() : rhi::InvalidBindlessIndex };
+		const uint32_t captureEnvBrdfSrv{ skyReady ? skyLight.EnvBrdfLutSrv() : rhi::InvalidBindlessIndex };
+		const PointLightFeature* pointLights{ &scene->GetPointLightFeature() };
+		const DirectionalLightFeature* directionalLights{ &scene->GetDirectionalLightFeature() };
+
+		// 面ごとの視点基底。キューブ規約(CubeFaceDirection: +X,-X,+Y,-Y,+Z,-Z、v 下向き)と一致させる
+		// (right × up = forward の右手直交。uAxis = right、vAxis = -up)。
+		struct FaceBasis final
+		{
+			Vector3f right;
+			Vector3f up;
+			Vector3f forward;
+		};
+		static const FaceBasis kFaces[6]{
+			{ { 0.0f, 0.0f, -1.0f }, { 0.0f, 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f } },   // +X
+			{ { 0.0f, 0.0f, 1.0f },  { 0.0f, 1.0f, 0.0f }, { -1.0f, 0.0f, 0.0f } },  // -X
+			{ { 1.0f, 0.0f, 0.0f },  { 0.0f, 0.0f, -1.0f }, { 0.0f, 1.0f, 0.0f } },  // +Y
+			{ { 1.0f, 0.0f, 0.0f },  { 0.0f, 0.0f, 1.0f },  { 0.0f, -1.0f, 0.0f } }, // -Y
+			{ { 1.0f, 0.0f, 0.0f },  { 0.0f, 1.0f, 0.0f },  { 0.0f, 0.0f, 1.0f } },  // +Z
+			{ { -1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f },  { 0.0f, 0.0f, -1.0f } }, // -Z
+		};
+
+		constexpr float kHalfPi{ 1.5707963267948966f };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(kHalfPi, 1.0f, 0.1f) };
+
+		for (uint32_t face{ 0 }; face < 6; ++face)
+		{
+			const FaceBasis& basis{ kFaces[face] };
+
+			// world→view(列優先・列ベクトル。行 = right/up/back、平行移動 = -dot(axis, eye))。
+			const Vector3f back{ -basis.forward.GetX(), -basis.forward.GetY(), -basis.forward.GetZ() };
+			const auto dot3 = [](const Vector3f& a, const Vector3f& b)
+			{
+				return a.GetX() * b.GetX() + a.GetY() * b.GetY() + a.GetZ() * b.GetZ();
+			};
+			float m[16]{};
+			m[0] = basis.right.GetX(); m[4] = basis.right.GetY(); m[8] = basis.right.GetZ();  m[12] = -dot3(basis.right, probePosition);
+			m[1] = basis.up.GetX();    m[5] = basis.up.GetY();    m[9] = basis.up.GetZ();     m[13] = -dot3(basis.up, probePosition);
+			m[2] = back.GetX();        m[6] = back.GetY();        m[10] = back.GetZ();        m[14] = -dot3(back, probePosition);
+			m[15] = 1.0f;
+			Matrix44f worldToView{};
+			std::memcpy(&worldToView, m, sizeof(m));
+
+			RenderView faceView{};
+			faceView.SetDimensions(kFaceSize, kFaceSize);
+			faceView.SetViewTransforms(worldToView, viewToClip);
+
+			// per-view 定数(transient)。テンポラル系は使わないので prev は現在値。
+			shadergen::gViewParamsCB perView{};
+			perView.viewProj = faceView.ViewProj();
+			perView.invViewProj = faceView.ViewProj().InverseFast();
+			std::memcpy(&perView.cameraWorldPos, &probePosition, sizeof(perView.cameraWorldPos));
+			perView.prevViewProj = perView.viewProj;
+			perView.prevInvViewProj = perView.invViewProj;
+			perView.frameIndex = 0;
+			const rhi::TransientAllocation viewConstants{ _device.AllocateTransient(sizeof(perView), 256) };
+			std::memcpy(viewConstants.cpuAddress, &perView, sizeof(perView));
+			faceView.SetViewConstants(viewConstants.gpuAddress);
+
+			// collect(カリング無し)→ graph 所有メモリへコピー(faceView はループローカルで寿命が短い)。
+			for (IRenderFeature* feature : scene->Features())
+			{
+				feature->CollectDrawPackets(faceView);
+			}
+			faceView.SortDrawPackets();
+			const Span<const DrawPacket> collected{ faceView.GetDrawPackets() };
+			const Span<DrawPacket> packets{ graph.AllocateFrameArray<DrawPacket>(collected.size()) };
+			if (!collected.empty())
+			{
+				std::memcpy(packets.data(), collected.data(), collected.size() * sizeof(DrawPacket));
+			}
+
+			// ---- 面の G-Buffer(トランジェント 128²)。 ----
+			const auto makeFaceTexture = [&](const char8_t* name, rhi::TextureFormat format) -> RGTextureHandle
+			{
+				rhi::TextureDesc desc{};
+				desc.width = kFaceSize;
+				desc.height = kFaceSize;
+				desc.format = format;
+				desc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
+				return graph.CreateTexture(name, desc);
+			};
+			const RGTextureHandle faceBaseColor{ makeFaceTexture(u8"ProbeFaceBaseColor", rhi::TextureFormat::B8G8R8A8_Unorm) };
+			const RGTextureHandle faceNormal{ makeFaceTexture(u8"ProbeFaceNormal", rhi::TextureFormat::R16G16_Float) };
+			const RGTextureHandle faceRm{ makeFaceTexture(u8"ProbeFaceRoughnessMetallic", rhi::TextureFormat::R8G8_Unorm) };
+			const RGTextureHandle faceLit{ makeFaceTexture(u8"ProbeFaceLit", rhi::TextureFormat::R16G16B16A16_Float) };
+
+			rhi::TextureDesc faceDepthDesc{};
+			faceDepthDesc.width = kFaceSize;
+			faceDepthDesc.height = kFaceSize;
+			faceDepthDesc.format = rhi::TextureFormat::D32_Float;
+			faceDepthDesc.usage = rhi::TextureUsage::DepthStencil | rhi::TextureUsage::ShaderResource;
+			faceDepthDesc.clearDepth = 0.0f;
+			const RGTextureHandle faceDepth{ graph.CreateTexture(u8"ProbeFaceDepth", faceDepthDesc) };
+
+			struct ProbeGBufferPassData
+			{
+				RGTextureHandle baseColor{};
+				RGTextureHandle normal{};
+				RGTextureHandle rm{};
+				RGTextureHandle depth{};
+				Span<const DrawPacket> packets{};
+			};
+			const ProbeGBufferPassData& faceGBuffer{ graph.AddRasterPass<ProbeGBufferPassData>(
+				u8"ProbeFaceGBuffer",
+				[&](RenderGraphBuilder& builder, ProbeGBufferPassData& passData)
+				{
+					passData.baseColor = builder.UseColorTarget(faceBaseColor, rhi::RenderTargetAction::Clear_Store);
+					passData.normal = builder.UseColorTarget(faceNormal, rhi::RenderTargetAction::Clear_Store);
+					passData.rm = builder.UseColorTarget(faceRm, rhi::RenderTargetAction::Clear_Store);
+					passData.depth = builder.UseDepthTarget(faceDepth, rhi::DepthStencilTargetAction::Clear_Store, 0.0f);
+					passData.packets = Span<const DrawPacket>{ packets.data(), packets.size() };
+				},
+				[](const RenderGraphRegistry& /*registry*/, const ProbeGBufferPassData& passData, rhi::CommandContext& commandContext)
+				{
+					for (const DrawPacket& packet : passData.packets)
+					{
+						packet.Execute(commandContext);
+					}
+				}) };
+
+			// ---- 面のライティング(SSAO 無し=無効 index。シェーダ側で遮蔽なし扱い)。 ----
+			struct ProbeLightingPassData
+			{
+				RGTextureHandle baseColor{};
+				RGTextureHandle normal{};
+				RGTextureHandle rm{};
+				RGTextureHandle depth{};
+				RGTextureHandle output{};
+			};
+			const ProbeLightingPassData& faceLighting{ graph.AddRasterPass<ProbeLightingPassData>(
+				u8"ProbeFaceLighting",
+				[&](RenderGraphBuilder& builder, ProbeLightingPassData& passData)
+				{
+					passData.baseColor = builder.Read(faceGBuffer.baseColor, rhi::PipelineAccess::SrvPixel);
+					passData.normal = builder.Read(faceGBuffer.normal, rhi::PipelineAccess::SrvPixel);
+					passData.rm = builder.Read(faceGBuffer.rm, rhi::PipelineAccess::SrvPixel);
+					passData.depth = builder.Read(faceGBuffer.depth, rhi::PipelineAccess::SrvPixel);
+					passData.output = builder.UseColorTarget(faceLit, rhi::RenderTargetAction::Clear_Store);
+				},
+				[device = &_device, lightingPipeline = _pipeline, pointLights, directionalLights,
+					viewConstantsVa = viewConstants.gpuAddress, captureShSrv, capturePrefilteredSrv, captureEnvBrdfSrv](
+					const RenderGraphRegistry& registry, const ProbeLightingPassData& passData, rhi::CommandContext& commandContext)
+				{
+					shadergen::gLightingConstantsCB constants{};
+					constants.baseColorIndex = device->GetSrvIndex(registry.GetTexture(passData.baseColor));
+					constants.normalIndex = device->GetSrvIndex(registry.GetTexture(passData.normal));
+					constants.rmIndex = device->GetSrvIndex(registry.GetTexture(passData.rm));
+					constants.depthIndex = device->GetSrvIndex(registry.GetTexture(passData.depth));
+					constants.ssaoIndex = rhi::InvalidBindlessIndex;
+					constants.directionalLightBufferIndex = directionalLights->BufferSrv();
+					constants.directionalLightCount = directionalLights->LightCount();
+					constants.pointLightBufferIndex = pointLights->BufferSrv();
+					constants.pointLightCount = pointLights->LightCount();
+					constants.skyIrradianceShIndex = captureShSrv;
+					constants.prefilteredEnvIndex = capturePrefilteredSrv;
+					constants.envBrdfLutIndex = captureEnvBrdfSrv;
+					constants.prefilteredMipCount = SkyLightFeature::kPrefilteredMipCount;
+					commandContext.SetPipeline(lightingPipeline);
+					commandContext.SetViewConstants(viewConstantsVa);
+					UploadPassConstants(*device, commandContext, constants);
+					commandContext.Draw(3, 1, 0, 0);
+				}) };
+
+			// ---- 面をプローブキューブへ(遠平面はスカイ補完)。 ----
+			sourceCube = probe.AddFaceCopyPass(graph, face, faceLighting.output, faceGBuffer.depth, skyCubeSrv, sourceCube);
+		}
+
+		probe.FinishCapture(graph, sourceCube);
+	}
+
 	RGTextureHandle RenderPipeline::AddSkyAtmospherePasses(RenderGraph& graph, const SkyAtmosphereFeature& sky,
-		const DirectionalLightFeature* directionalLights, RenderView& view,
+		const DirectionalLightFeature* directionalLights, SkyLightFeature* skyLight, RenderView& view,
 		RGTextureHandle sceneDepth, RGTextureHandle sceneColor)
 	{
 		const SkyAtmosphereParams& params{ sky.Parameters() };
@@ -481,6 +878,14 @@ namespace zen
 					(SkyAtmosphereFeature::kSkyViewLutWidth + 7) / 8,
 					(SkyAtmosphereFeature::kSkyViewLutHeight + 7) / 8, 1);
 			}) };
+
+		// ---- Procedural SkyLight: SkyView LUT からキューブへ展開して IBL(SH9/プリフィルタ)を毎フレーム焼く。
+		//      太陽方向・大気変化に自動追従(UE の Real-Time Capture 相当)。 ----
+		if (skyLight != nullptr)
+		{
+			skyLight->CaptureFromSkyView(graph, skyViewPass.output,
+				Span<const std::byte>{ reinterpret_cast<const std::byte*>(&atmosphere), sizeof(atmosphere) });
+		}
 
 		// ---- エアリアルパースペクティブ 3D LUT(4x4x4 スレッドグループ、32^3)。 ----
 		const SkyLutPassData& aerialPerspectivePass{ graph.AddComputePass<SkyLutPassData>(

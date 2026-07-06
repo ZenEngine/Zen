@@ -18,7 +18,7 @@ namespace zen
 		float minorLineWidth{ 1.0f };  // 細線の線幅(テクセル)
 		float majorLineWidth{ 1.8f };  // 太線・軸線の線幅(テクセル。太くして 10m 階層を強調)
 		float horizonFade{ 0.10f };    // 地平線フェード閾値(abs(rayDir.y) の smoothstep 0..this)。放射状ムラを避けるため距離フェードは使わない
-		// 落ち着いたグレー(UE/Unity 風)。minor は控えめ・major を主線に。
+		// 落ち着いたグレー。minor は控えめ・major を主線に。
 		float minorColor[4]{ 0.5f, 0.5f, 0.52f, 0.35f };
 		float majorColor[4]{ 0.7f, 0.7f, 0.72f, 0.85f };
 		float axisColorX[4]{ 0.8f, 0.25f, 0.25f, 1.0f };  // ワールド X 軸 = 赤

@@ -74,15 +74,24 @@ namespace ZenEditor.Tests
         {
             ContentDatabase reg = await ScannedAsync();
             var store = new FavoritesStore(Path.Combine(_root, "fav.json"));
-            store.Add("/TestRoot/Sub");   // フォルダ参照
-            store.Add("/TestRoot/a.txt"); // アセット参照
-            var fav = new FavoritesContentSource(store, reg);
+            store.Add("/TestRoot/Sub");          // フォルダ参照
+            store.Add("/TestRoot/a.txt");        // アセット参照
+            store.Add("/TestRoot/tex.znasset");  // 実アセット参照
+            var fav = new FavoritesContentSource(store, reg, reg);
 
             Assert.Contains(fav.Roots, r => r.Path == FavoritesContentSource.RootPath && r.Kind == ContentItemKind.VirtualFolder);
 
             var items = fav.GetItems(FavoritesContentSource.RootPath);
             Assert.Contains(items, i => i.Path == "/TestRoot/Sub" && i.Kind == ContentItemKind.Folder);
             Assert.Contains(items, i => i.Path == "/TestRoot/a.txt" && i.Kind == ContentItemKind.Asset);
+
+            // お気に入り経由のアセットも通常(FileSystem)ソースと同じ型ID/AssetId を持つこと。
+            // これが空だと ActivateItemAsync が型解決/ロードできず、ダブルクリックしても開かない(回帰防止)。
+            var fs = new FileSystemContentSource(reg, reg, new ContentMount(_roots));
+            ContentItem fsTex = Assert.Single(fs.GetItems("/TestRoot"), i => i.Path == "/TestRoot/tex.znasset");
+            ContentItem favTex = Assert.Single(items, i => i.Path == "/TestRoot/tex.znasset");
+            Assert.Equal(fsTex.TypeId, favTex.TypeId);
+            Assert.Equal(fsTex.AssetId, favTex.AssetId);
 
             // ツリー用はフォルダのみ。
             var folders = fav.GetFolders(FavoritesContentSource.RootPath);
@@ -99,7 +108,7 @@ namespace ZenEditor.Tests
 
             var registry = new ContentSourceRegistry();
             registry.Add(new FileSystemContentSource(reg, reg, new ContentMount(_roots)));
-            registry.Add(new FavoritesContentSource(store, reg));
+            registry.Add(new FavoritesContentSource(store, reg, reg));
 
             // ルートは実ルート + Favorites。
             Assert.Contains(registry.Roots, r => r.Path == "/TestRoot");

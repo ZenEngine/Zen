@@ -42,7 +42,7 @@ namespace ZenEditor.MaterialEditor.Views
         static MaterialEditorView()
         {
             // NodifyAvalonia 6.x のジェスチャは EditorGestures.Mappings(静的シングルトン)経由。
-            // 右ボタンドラッグ=パン(Unreal/Blueprint 風)。右クリック単発はコンテキストメニュー(下で判定)。
+            // 右ボタンドラッグ=パン。右クリック単発はコンテキストメニュー(下で判定)。
             EditorGestures.Mappings.Editor.Pan.Value = new MouseGesture(MouseAction.RightClick);
             // 接続線は Alt+左クリックで切断 / ダブルクリックで Reroute 挿入(Split)。
             EditorGestures.Mappings.Connection.Disconnect.Value =

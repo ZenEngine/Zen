@@ -1,6 +1,8 @@
 #pragma once
+#include <ZnCore/Math/Matrix44.h>
 #include <ZnEngine/Viewport.h>
 #include <ZnEngine/ViewportId.h>
+#include <cstdint>
 
 namespace zen
 {
@@ -16,6 +18,18 @@ namespace zen
 	class ViewportContext final
 	{
 	public:
+		/**
+		* 前フレームの視点行列(テンポラルリプロジェクション用)。視点の時系列記述であり
+		* GPU リソースは含まない(履歴テクスチャ実体は消費側パスが ViewportId キーで所有する)。
+		* valid=false は「前フレームの値が無い」(初回/カメラカット)を意味し、fill 側は現在値で代用する。
+		*/
+		struct ViewHistory final
+		{
+			Matrix44f prevViewProj{ Matrix44f::Identity };
+			Matrix44f prevInvViewProj{ Matrix44f::Identity };
+			bool valid{ false };
+		};
+
 		ViewportContext() = default;
 
 		void SetId(ViewportId id) { _id = id; }
@@ -32,10 +46,20 @@ namespace zen
 		void SetScene(RenderScene* scene) { _scene = scene; }
 		[[nodiscard]] RenderScene* Scene() const { return _scene; }
 
+		/** Engine のフレーム番号(EngineLoop::Tick が毎フレーム描画前に書き込む)。履歴のパリティ/ノイズ index 用。 */
+		void SetFrameCount(uint64_t frameCount) { _frameCount = frameCount; }
+		[[nodiscard]] uint64_t FrameCount() const { return _frameCount; }
+
+		/** 前フレーム視点行列(RenderViewport が fill 後に更新する)。カメラカット時は valid=false に戻すこと。 */
+		[[nodiscard]] ViewHistory& History() { return _history; }
+		[[nodiscard]] const ViewHistory& History() const { return _history; }
+
 	private:
 		ViewportId _id{};
 		Viewport _viewport{};
 		const CameraState* _camera{ nullptr };
 		RenderScene* _scene{ nullptr };
+		uint64_t _frameCount{ 0 };
+		ViewHistory _history{};
 	};
 }

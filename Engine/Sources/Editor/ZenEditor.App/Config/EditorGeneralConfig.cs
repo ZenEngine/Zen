@@ -42,6 +42,7 @@ namespace ZenEditor.App.Config
         [Category("Viewport")]
         public partial GizmoSpace GizmoSpace { get; set; }
 
+
         [ObservableProperty]
         [Category("General")]
         public partial bool ConfirmOnExit { get; set; }

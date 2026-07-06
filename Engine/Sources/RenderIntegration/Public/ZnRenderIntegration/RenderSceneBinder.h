@@ -3,6 +3,7 @@
 #include <ZnEngine/Entity/EntityId.h>
 #include <ZnEngine/Assets/ResourceManager.h> // GuidHash(Guid キーの materialId キャッシュ)
 #include <ZnRenderer/RenderScene.h>            // features(handle 型含む)は scene が所有
+#include <ZnCore/Math/Vector3.h>              // ComponentBinding::probePosition(値保持)
 #include <cstdint>
 #include <unordered_map>
 #include <vector>
@@ -14,6 +15,7 @@ namespace zen
 	class StaticMeshComponent;
 	class LightComponent;
 	class SkyAtmosphereComponent;
+	class ReflectionProbeComponent;
 	class World;
 	class ResourceManager;
 	class MaterialSystem;
@@ -84,12 +86,14 @@ namespace zen
 				PointLight,
 				DirectionalLight,
 				SkyAtmosphere,
+				ReflectionProbe,
 			};
 
 			Kind kind{ Kind::StaticMesh };
 			MeshHandle mesh{};                          // StaticMesh(無効=raw0 なら未取得)
 			PointLightHandle pointLight{};              // PointLight
 			DirectionalLightHandle directionalLight{};  // DirectionalLight
+			Vector3f probePosition{};                   // ReflectionProbe: 直近要求位置(移動検出=再キャプチャ判定用)
 			bool unresolvedRefs{ false };               // StaticMesh: mesh/材料の参照に未解決がある(RegisterAssetPath で再試行)
 			uint64_t entityRaw{ 0 };                    // 所属 entity(RetryUnresolvedMeshes が SyncEntity し直す用)
 		};
@@ -101,6 +105,7 @@ namespace zen
 		void SyncLight(LightComponent& component,
 			const Vector3f& translation, const Quaternion& rotation, uint64_t entityRaw);
 		void SyncSkyAtmosphere(SkyAtmosphereComponent& component, const Quaternion& rotation, uint64_t entityRaw);
+		void SyncReflectionProbe(ReflectionProbeComponent& component, const Vector3f& translation, uint64_t entityRaw);
 
 		/** binding を(あれば)解放して外す。未登録は no-op(冪等)。 */
 		void ReleaseComponent(uint64_t componentId);
@@ -116,6 +121,7 @@ namespace zen
 		PointLightFeature& _pointLights;            // 同上
 		DirectionalLightFeature& _directionalLights; // 同上
 		SkyAtmosphereFeature& _skyAtmosphere;       // 同上(単一レコード)
+		ReflectionProbeFeature& _reflectionProbe;   // 同上(単一プローブ・キャプチャ要求を積む)
 		ResourceManager& _resources;
 		MaterialSystem& _materials;                 // 共有マテリアルパラメータバッファ(RenderSystem 所有・scene 経由で解決)
 		MaterialShaderCache& _materialShaders;      // マテリアルシェーダ PSO キャッシュ(RenderSystem 所有・scene 経由で解決)

@@ -31,8 +31,28 @@ struct LightingPassConstants
     uint pad0;
     uint pad1;
     uint pad2;
+
+    // ---- CSM(太陽=先頭 DirectionalLight のみ)。shadowCascadeCount==0 でシャドウ無効。 ----
+    // 行列は world→シャドウ clip(ortho・標準 Z: 近=0)。カスケード選択はカバレッジ方式
+    // (投影して |ndc|<1 の最初のカスケード)なのでビュー深度の split 配列は不要。
+    float4x4 shadowMatrix0;
+    float4x4 shadowMatrix1;
+    float4x4 shadowMatrix2;
+    float4x4 shadowMatrix3;
+    float4 shadowTexelSizes;     // 各カスケードのワールドテクセルサイズ(法線オフセットバイアス用)
+    uint shadowMapIndex0;        // 各カスケードの深度マップ SRV
+    uint shadowMapIndex1;
+    uint shadowMapIndex2;
+    uint shadowMapIndex3;
+    uint shadowCascadeCount;
+    float shadowNormalBiasScale; // 法線オフセット = texelWorldSize × これ
+    float shadowDistance;        // 以遠はシャドウをフェードアウト
+    float shadowInvResolution;   // 1/解像度(PCF のテクセル UV)
 };
 ConstantBuffer<LightingPassConstants> gLightingConstants : register(b2);
+
+// GlobalRootSignature の静的サンプラ s6 = 比較サンプラ(LessEqual・境界=白)。シャドウ PCF 用。
+SamplerComparisonState gShadowCmpSampler : register(s6);
 
 static const uint kInvalidResourceIndex = 0xFFFFFFFF;
 
@@ -124,6 +144,105 @@ float3 EvaluateDirectBrdf(float3 n, float3 v, float3 l, float nDotV, float3 diff
     return (diffuse + specular) * nDotL;
 }
 
+// ===== CSM シャドウ評価 =====
+
+float4x4 GetShadowMatrix(uint cascade)
+{
+    switch (cascade)
+    {
+    case 0: return gLightingConstants.shadowMatrix0;
+    case 1: return gLightingConstants.shadowMatrix1;
+    case 2: return gLightingConstants.shadowMatrix2;
+    default: return gLightingConstants.shadowMatrix3;
+    }
+}
+
+uint GetShadowMapIndex(uint cascade)
+{
+    switch (cascade)
+    {
+    case 0: return gLightingConstants.shadowMapIndex0;
+    case 1: return gLightingConstants.shadowMapIndex1;
+    case 2: return gLightingConstants.shadowMapIndex2;
+    default: return gLightingConstants.shadowMapIndex3;
+    }
+}
+
+// 5×5 PCF(ハードウェア比較フィルタ 25 タップ)。TODO: 分離重み 9 タップ最適化(数学的に等価)。
+float SampleShadowPcf(uint mapIndex, float2 uv, float receiverDepth)
+{
+    DescriptorHandle<Texture2D<float>> handle = (DescriptorHandle<Texture2D<float>>)mapIndex;
+    Texture2D<float> shadowMap = handle;
+    const float texel = gLightingConstants.shadowInvResolution;
+    float sum = 0.0;
+    [unroll]
+    for (int y = -2; y <= 2; ++y)
+    {
+        [unroll]
+        for (int x = -2; x <= 2; ++x)
+        {
+            sum += shadowMap.SampleCmpLevelZero(gShadowCmpSampler, uv + float2(x, y) * texel, receiverDepth);
+        }
+    }
+    return sum / 25.0;
+}
+
+// 指定カスケードでの遮蔽率(1=lit)。outCoverage = max(|ndc.xy|)(選択・ブレンド判定用)。
+// 法線オフセットバイアス: 受光点をカスケードのテクセルサイズに比例して法線方向へ押し出し、
+// 斜面のシャドウアクネを防ぐ(バイアスがテクセル密度へ自動追従)。
+float SampleCascade(uint cascade, float3 worldPos, float3 N, out float coverage)
+{
+    const float texelWorld = gLightingConstants.shadowTexelSizes[cascade];
+    const float3 biased = worldPos + N * (texelWorld * gLightingConstants.shadowNormalBiasScale);
+    const float4 clip = mul(GetShadowMatrix(cascade), float4(biased, 1.0)); // ortho なので w=1
+    coverage = max(abs(clip.x), abs(clip.y));
+    if (coverage >= 1.0 || clip.z <= 0.0 || clip.z >= 1.0)
+    {
+        return 1.0; // このカスケードの範囲外
+    }
+    const float2 uv = clip.xy * float2(0.5, -0.5) + 0.5;
+    return SampleShadowPcf(GetShadowMapIndex(cascade), uv, clip.z);
+}
+
+// 太陽シャドウ(1=lit, 0=全遮蔽)。カバレッジでカスケード選択し、縁 20% は次カスケードへブレンド。
+// shadowDistance 付近では距離フェードして「シャドウが突然切れる」のを隠す。
+float ComputeSunShadow(float3 worldPos, float3 N)
+{
+    const uint count = gLightingConstants.shadowCascadeCount;
+    if (count == 0)
+    {
+        return 1.0;
+    }
+    const float dist = length(worldPos - gViewParams.cameraWorldPos);
+    const float fadeRange = max(gLightingConstants.shadowDistance * 0.1, 1e-3);
+    const float distanceFade = saturate((gLightingConstants.shadowDistance - dist) / fadeRange);
+    if (distanceFade <= 0.0)
+    {
+        return 1.0;
+    }
+
+    for (uint cascade = 0; cascade < count; ++cascade)
+    {
+        float coverage;
+        float shadow = SampleCascade(cascade, worldPos, N, coverage);
+        if (coverage >= 1.0)
+        {
+            continue; // 次のカスケードへ
+        }
+        if (coverage > 0.8 && cascade + 1 < count)
+        {
+            float nextCoverage;
+            const float nextShadow = SampleCascade(cascade + 1, worldPos, N, nextCoverage);
+            if (nextCoverage < 1.0)
+            {
+                shadow = lerp(shadow, nextShadow, saturate((coverage - 0.8) / 0.2));
+            }
+        }
+        return lerp(1.0, shadow, distanceFade);
+    }
+    return 1.0; // どのカスケードにも入らない(shadowDistance 外)
+}
+
 float3 OctDecode(float2 f)
 {
     f = f * 2.0 - 1.0;
@@ -170,9 +289,14 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
     const float3 worldPos = worldH.xyz / worldH.w;
 
     // SSAO(XeGTAO)の可視率。環境光(間接光)にのみ乗算する(直接光は遮蔽計算済みのため対象外)。
-    DescriptorHandle<Texture2D<uint>> ssaoHandle = (DescriptorHandle<Texture2D<uint>>)gLightingConstants.ssaoIndex;
-    Texture2D<uint> ssaoTex = ssaoHandle;
-    const float aoVisibility = saturate(float(ssaoTex.Load(int3(pixel, 0)).x) / 255.0);
+    // ssaoIndex 無効(ReflectionProbe キャプチャ等の SSAO 省略パス)は遮蔽なし扱い。
+    float aoVisibility = 1.0;
+    if (gLightingConstants.ssaoIndex != kInvalidResourceIndex)
+    {
+        DescriptorHandle<Texture2D<uint>> ssaoHandle = (DescriptorHandle<Texture2D<uint>>)gLightingConstants.ssaoIndex;
+        Texture2D<uint> ssaoTex = ssaoHandle;
+        aoVisibility = saturate(float(ssaoTex.Load(int3(pixel, 0)).x) / 255.0);
+    }
 
     // ---- 環境光(スカイライト IBL: SH diffuse + split-sum specular)。 ----
     DescriptorHandle<Texture2D<float4>> rmHandle = (DescriptorHandle<Texture2D<float4>>)gLightingConstants.rmIndex;

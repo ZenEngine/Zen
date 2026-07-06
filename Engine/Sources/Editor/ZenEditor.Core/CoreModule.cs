@@ -90,7 +90,10 @@ namespace ZenEditor.Core
                     sp.GetRequiredService<IAssetRegistry>(),
                     sp.GetRequiredService<IContentMount>()));
             services.AddSingleton<FavoritesContentSource>(sp =>
-                new FavoritesContentSource(sp.GetRequiredService<FavoritesStore>(), sp.GetRequiredService<IContentStore>()));
+                new FavoritesContentSource(
+                    sp.GetRequiredService<FavoritesStore>(),
+                    sp.GetRequiredService<IContentStore>(),
+                    sp.GetRequiredService<IAssetRegistry>()));
             services.AddSingleton<ContentSourceRegistry>(sp =>
             {
                 var r = new ContentSourceRegistry();
@@ -102,6 +105,7 @@ namespace ZenEditor.Core
             services.AddSingleton<IOutlinerDataSource, SceneOutlinerDataSource>();
             services.AddSingleton<IUndoService, UndoService>();
             services.AddSingleton<ILogService>(_ => new LogService());
+            services.AddSingleton<IToastService, ToastService>();
             services.AddSingleton<ISelectionService, SelectionService>();
             // 開いている編集セッションの id 索引。型に依らない保存(コンテンツブラウザ等)の窓口。
             services.AddSingleton<IAssetSessionRegistry, AssetSessionRegistry>();

@@ -9,7 +9,7 @@ namespace ZenEditor.Tests
 {
     /// <summary>
     /// ノードグラフの編集操作(生成/接続/削除)を VM レベルで検証する。
-    /// 実機 UI(Nodify)を介さずに「Unreal 風にノードを置いて繋ぐ」中身が動くことを保証する。
+    /// 実機 UI(Nodify)を介さずに「ノードを置いて繋ぐ」中身が動くことを保証する。
     /// </summary>
     public class MaterialGraphViewModelTests
     {

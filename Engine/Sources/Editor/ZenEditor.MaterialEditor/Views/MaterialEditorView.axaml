@@ -62,7 +62,7 @@
                 <ResourceInclude Source="avares://Nodify/Themes/Generic.xaml" />
             </ResourceDictionary.MergedDictionaries>
 
-            <!-- ===== Blender/UE 風ダークパレットで Nodify の色キーを上書き =====
+            <!-- ===== ダークパレットで Nodify の色キーを上書き =====
                  既定は紫×オレンジでエディタ(暗いスレート)と合わないため、ニュートラルなダークへ。 -->
             <Color x:Key="NodifyEditor.BackgroundColor">#FF15171A</Color>
             <Color x:Key="NodifyEditor.ForegroundColor">#FFE6E6E6</Color>

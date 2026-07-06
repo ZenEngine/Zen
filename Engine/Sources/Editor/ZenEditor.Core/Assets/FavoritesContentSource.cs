@@ -14,11 +14,13 @@ namespace ZenEditor.Core.Assets
 
         private readonly FavoritesStore _store;
         private readonly IContentStore _content;
+        private readonly IAssetRegistry _registry;
 
-        public FavoritesContentSource(FavoritesStore store, IContentStore content)
+        public FavoritesContentSource(FavoritesStore store, IContentStore content, IAssetRegistry registry)
         {
             _store = store;
             _content = content;
+            _registry = registry;
             _store.Changed += () => Changed?.Invoke();
         }
 
@@ -46,11 +48,18 @@ namespace ZenEditor.Core.Assets
                     continue;
                 }
                 // 参照先(実パス)を Path に持たせるので、クリックすると実フォルダ/アセットへ辿れる。
-                list.Add(new ContentItem(
-                    PathHelper.GetShortName(p),
-                    p,
-                    isFolder ? ContentItemKind.Folder : ContentItemKind.Asset,
-                    isFolder ? null : p));
+                if (isFolder)
+                {
+                    list.Add(new ContentItem(PathHelper.GetShortName(p), p, ContentItemKind.Folder));
+                }
+                else
+                {
+                    // 通常グリッド(FileSystemContentSource.Asset)と同様に型ID/AssetId を埋める。
+                    // これが無いと ActivateItemAsync が型解決/ロードできず、ダブルクリックしても開かない。
+                    _registry.TryGetAsset(p, out AssetRecord record);
+                    list.Add(new ContentItem(PathHelper.GetShortName(p), p, ContentItemKind.Asset,
+                        p, record.TypeId, record.AssetId));
+                }
             }
             return list;
         }

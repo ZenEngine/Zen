@@ -2,10 +2,14 @@ module "ZnShaders.Scene.PerView";
 
 public struct PerView
 {
-    public float4x4 viewProj;       // world→clip(VS が使う)
-    public float4x4 invViewProj;    // clip→world(deferred のワールド座標再構成用)
-    public float3 cameraWorldPos;   // カメラのワールド座標(視線ベクトル用)
+    public float4x4 viewProj;         // world→clip(VS が使う)
+    public float4x4 invViewProj;      // clip→world(deferred のワールド座標再構成用)
+    public float3 cameraWorldPos;     // カメラのワールド座標(視線ベクトル用)
     public float _pad0;
+    public float4x4 prevViewProj;     // 前フレーム world→clip(テンポラルリプロジェクション用。初回は現在値)
+    public float4x4 prevInvViewProj;  // 前フレーム clip→world
+    public uint frameIndex;           // Engine フレーム番号の下位 32bit(ノイズ index / テンポラルジッタ用)
+    public float3 _pad1;
 };
 
 // ルートCBV(GlobalRootSignature の [1] = b1)。C++ は SetViewConstants(GpuVA) で供給する。

@@ -1,5 +1,6 @@
 #include <ZnEditorRuntime/EditorLink.h>
 
+#include <ZnCore/Console/Console.h>
 #include <ZnCore/Containers/BoundedSpscQueue.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Logging/Log.h>
@@ -27,6 +28,8 @@ namespace zen
 		// C# RuntimeChannel.MessageType と一致させる。
 		constexpr int32_t MessageTypeHello{ static_cast<int32_t>(EditorRuntimeMessageType::Hello) };
 		constexpr int32_t MessageTypeLog{ static_cast<int32_t>(EditorRuntimeMessageType::Log) };
+		constexpr int32_t MessageTypeConsoleCatalog{ static_cast<int32_t>(EditorRuntimeMessageType::ConsoleCatalog) };
+		constexpr int32_t MessageTypeNotification{ static_cast<int32_t>(EditorRuntimeMessageType::Notification) };
 		constexpr int32_t MaxFrameBytes{ 16 * 1024 * 1024 };
 		// 送信待ちログの上限。溢れたら古い順に捨てる(バックプレッシャ・接続断や遅延で無制限に溜めない)。
 		constexpr size_t MaxOutboundMessages{ 4096 };
@@ -62,6 +65,70 @@ namespace zen
 			return payload.empty() || stream.WriteExactly(payload);
 		}
 
+		void AppendInt32LE(std::vector<std::byte>& buffer, int32_t value)
+		{
+			std::byte tmp[4];
+			WriteInt32LE(tmp, value);
+			buffer.insert(buffer.end(), tmp, tmp + sizeof(tmp));
+		}
+
+		// 長さ前置き UTF-8 文字列を積む([i32 len][utf8])。C# 側 TryReadString と一致。
+		void AppendString(std::vector<std::byte>& buffer, StringView text)
+		{
+			AppendInt32LE(buffer, static_cast<int32_t>(text.Len()));
+			const auto* bytes{ reinterpret_cast<const std::byte*>(text.GetData()) };
+			buffer.insert(buffer.end(), bytes, bytes + text.Len());
+		}
+
+		[[nodiscard]] StringView AsView(const char8_t* str) noexcept
+		{
+			return str != nullptr ? StringView{ str } : StringView{};
+		}
+
+		// コンソールカタログ本文を作る。ConsoleRegistry を列挙し、CVar/コマンドを並べる。
+		// フレーム: [i32 count] を先頭に、各要素 [u8 kind][u8 type][name][help][value]。
+		//   kind: 0=コマンド, 1=CVar / type: CVar は CVarType(0=Int,1=Float,2=Bool,3=String)、コマンドは 0xFF。
+		//   value: CVar は現在値文字列、コマンドは空。Hidden な CVar は除外(コンソール UI に出さない規約)。
+		[[nodiscard]] std::vector<std::byte> BuildConsoleCatalogPayload()
+		{
+			const ConsoleRegistry& registry{ ConsoleRegistry::Get() };
+
+			// count は先頭なので、本体を別バッファに積んでから連結する。
+			std::vector<std::byte> body{};
+			int32_t count{ 0 };
+
+			registry.ForEachCommand([&](const ConsoleCommand& command)
+				{
+					body.push_back(static_cast<std::byte>(0));    // kind = command
+					body.push_back(static_cast<std::byte>(0xFF)); // type = 該当なし
+					AppendString(body, AsView(command.GetName()));
+					AppendString(body, AsView(command.GetHelp()));
+					AppendInt32LE(body, 0); // value(空)
+					++count;
+				});
+
+			registry.ForEachCVar([&](const ICVar& cvar)
+				{
+					if (cvar.IsHidden())
+					{
+						return;
+					}
+					body.push_back(static_cast<std::byte>(1)); // kind = cvar
+					body.push_back(static_cast<std::byte>(cvar.GetType()));
+					AppendString(body, AsView(cvar.GetName()));
+					AppendString(body, AsView(cvar.GetHelp()));
+					const String value{ cvar.GetValueString() };
+					AppendString(body, value);
+					++count;
+				});
+
+			std::vector<std::byte> payload{};
+			payload.reserve(sizeof(int32_t) + body.size());
+			AppendInt32LE(payload, count);
+			payload.insert(payload.end(), body.begin(), body.end());
+			return payload;
+		}
+
 		// 受信キューの容量(単一プロデューサ=受信スレッド / 単一コンシューマ=main の TryDequeue)。
 		// 満杯時は受信スレッドが空きを待つ(ReadLoop の背圧)ので上限はレイテンシ調整の意味しかないが、
 		// レベルスナップショットのバースト(数千メッセージ)を 1〜2 フレームで捌ける程度に取る。
@@ -91,6 +158,17 @@ namespace zen
 				if (!SendFrame(_stream, MessageTypeHello, payload))
 				{
 					ZEN_LOG(LogEditorLink, Warning, u8"エディタへ Hello を送信できませんでした。");
+					_stream.Close();
+					return false;
+				}
+
+				// 接続時にサポート中の CVar/コマンド一覧を1回送る(エディタのコンソール補完用)。
+				// static 自己登録は起動時に済んでいるので、この時点で全登録が揃っている。
+				const std::vector<std::byte> catalog{ BuildConsoleCatalogPayload() };
+				if (!SendFrame(_stream, MessageTypeConsoleCatalog,
+					Span<const std::byte>{ catalog.data(), catalog.size() }))
+				{
+					ZEN_LOG(LogEditorLink, Warning, u8"エディタへコンソールカタログを送信できませんでした。");
 					_stream.Close();
 					return false;
 				}
@@ -169,6 +247,35 @@ namespace zen
 					if (_outbound.size() >= MaxOutboundMessages)
 					{
 						_outbound.pop_front(); // 溢れたら古いログを捨てる。
+					}
+					_outbound.push_back(std::move(outgoing));
+				}
+				_outCondition.notify_one();
+			}
+
+			void SendNotification(uint8_t severity, StringView message, StringView linkLabel, StringView linkPath) override
+			{
+				if (!_connected.load(std::memory_order::relaxed))
+				{
+					return; // 未接続はドロップ(ベストエフォート)。
+				}
+
+				// Notification フレーム本文: [u8 severity][message][linkLabel][linkPath]
+				// (文字列は [i32 len][utf8]。C# 側 TryDecodeNotification と一致)。
+				std::vector<std::byte> payload{};
+				payload.push_back(static_cast<std::byte>(severity));
+				AppendString(payload, message);
+				AppendString(payload, linkLabel);
+				AppendString(payload, linkPath);
+
+				EditorRuntimeMessage outgoing{};
+				outgoing.type = MessageTypeNotification;
+				outgoing.payload = std::move(payload);
+				{
+					std::lock_guard lock{ _outMutex };
+					if (_outbound.size() >= MaxOutboundMessages)
+					{
+						_outbound.pop_front();
 					}
 					_outbound.push_back(std::move(outgoing));
 				}

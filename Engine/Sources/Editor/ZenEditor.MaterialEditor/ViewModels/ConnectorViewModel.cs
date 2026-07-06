@@ -6,7 +6,7 @@ using ZenEditor.Material.Model;
 
 namespace ZenEditor.MaterialEditor.ViewModels
 {
-    /// <summary>値型ごとの配色(UE/Blender 風: スカラ=緑, Float2=黄, Float3=シアン, Float4=紫)。</summary>
+    /// <summary>値型ごとの配色(スカラ=緑, Float2=黄, Float3=シアン, Float4=紫)。</summary>
     public static class MaterialTypeColors
     {
         private static readonly IBrush Float1 = new SolidColorBrush(Color.Parse("#9FD356"));

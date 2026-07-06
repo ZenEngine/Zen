@@ -8,7 +8,7 @@ using Avalonia.Interactivity;
 namespace ZenEditor.Controls
 {
     /// <summary>
-    /// DCC 風の数値入力。横ドラッグでスクラブ、クリックで直接編集(四則演算も可)。
+    /// 数値入力。横ドラッグでスクラブ、クリックで直接編集(四則演算も可)。
     /// アップダウンボタンやスライダは持たない。ドラッグ中はカーソルを隠す。
     /// </summary>
     public class SpinBox : TextBox

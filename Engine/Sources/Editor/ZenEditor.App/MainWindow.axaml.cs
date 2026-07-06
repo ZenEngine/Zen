@@ -39,7 +39,7 @@ namespace ZenEditor.App
                 EditorUI.Menus.Changed += () => Dispatcher.UIThread.Post(BuildMenu);
             }
 
-            // ブラウザ/VS 風: フォーカス不可な背景(空白・ラベル等)をクリックしたら、
+            // フォーカス不可な背景(空白・ラベル等)をクリックしたら、
             // 入力中の TextBox 等からフォーカスを外す。トンネルで最初に見て、子が
             // Handled にしても拾えるよう handledEventsToo を付ける。
             AddHandler(

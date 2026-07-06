@@ -3,21 +3,29 @@
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Math/Vector3.h>
 #include <memory>
 
 namespace zen
 {
 	class AutoExposurePass;
 	class DirectionalLightFeature;
+	class HistoryDebugPass;
+	class ReflectionProbeFeature;
 	class RenderGraph;
 	class RenderScene;
 	class RenderView;
 	class ShaderLibrary;
+	class DebugDrawPass;
 	class DebugViewPass;
+	class FxaaPass;
+	class GizmoPass;
 	class GridPass;
 	class SkyAtmosphereFeature;
+	class SkyLightFeature;
 	class SSAOPass;
 	class TonemapPass;
+	class VolumetricCloudsPass;
 
 	/**
 	* 1 view を描く**パス構成の実行者**(O3DE の RPI RenderPipeline 相当。現状は Deferred 固定:
@@ -67,16 +75,29 @@ namespace zen
 		* directionalLights は太陽方向の連動用(null 可。useDirectionalLightAsSun 時に先頭ライトを使う)。
 		* 返り値はスカイ合成後の color ハンドル。
 		*/
+		/**
+		* ReflectionProbe のキャプチャ: probePosition から 6 面(90°FoV)のミニパイプライン
+		* (G-Buffer + ライティング。SSAO/スカイ合成/ポストは省略、遠平面はスカイキューブで補完)を積み、
+		* feature の SH/プリフィルタへ焼く。one-shot(トリガ時のみ)。
+		*/
+		void AddReflectionProbeCapturePasses(RenderGraph& graph, const RenderScene* scene, const Vector3f& probePosition);
+
 		[[nodiscard]] RGTextureHandle AddSkyAtmospherePasses(RenderGraph& graph, const SkyAtmosphereFeature& sky,
-			const DirectionalLightFeature* directionalLights, RenderView& view,
+			const DirectionalLightFeature* directionalLights, SkyLightFeature* skyLight, RenderView& view,
 			RGTextureHandle sceneDepth, RGTextureHandle sceneColor);
 
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
+		rhi::PipelineHandle _debugLightingSpheresPipeline{}; // ライティング参照スフィア(r.DebugLightingSpheres)
 		std::unique_ptr<SSAOPass> _ssaoPass;
 		std::unique_ptr<AutoExposurePass> _autoExposurePass; // 自動露出(r.AutoExposure で切り替え)
 		std::unique_ptr<TonemapPass> _tonemapPass;
+		std::unique_ptr<FxaaPass> _fxaaPass;           // FXAA(r.Fxaa で切り替え。トーンマップ後の LDR へ)
 		std::unique_ptr<DebugViewPass> _debugViewPass; // バッファ可視化(r.DebugView で切り替え)
 		std::unique_ptr<GridPass> _gridPass;           // エディタ床グリッド(r.Grid で切り替え)
+		std::unique_ptr<DebugDrawPass> _debugDrawPass; // デバッグ描画フラッシュ(DebugDrawQueue のライン群)
+		std::unique_ptr<GizmoPass> _gizmoPass;         // トランスフォームギズモ(表示は TransformGizmo::SetVisible)
+		std::unique_ptr<HistoryDebugPass> _historyDebugPass; // 履歴バッファ検証(r.HistoryDebug で切り替え)
+		std::unique_ptr<VolumetricCloudsPass> _volumetricCloudsPass; // ボリューメトリック雲(r.VolumetricClouds)
 	};
 }

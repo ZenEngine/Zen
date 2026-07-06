@@ -1,7 +1,10 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Containers/Span.h>
+#include <cstddef>
 #include <cstdint>
 
 namespace zen
@@ -54,6 +57,15 @@ namespace zen
 		void CaptureFromEquirect(RenderGraph& graph, uint32_t equirectSrv);
 
 		/**
+		* SkyView LUT(大気散乱が毎フレーム生成するトランジェント)からキューブへ展開して IBL 一式を焼く
+		* (Procedural SkyLight = UE の Real-Time Capture 相当)。`atmosphereConstants` は
+		* SkyRayMarching と同じ SkyAtmosphereConstants のバイト列(生成ミラー同型。サイズ不一致は no-op)。
+		* 毎フレーム呼んでよい(128²×6 + SH/プリフィルタで軽量)。
+		*/
+		void CaptureFromSkyView(RenderGraph& graph, RGTextureHandle skyViewLut,
+			Span<const std::byte> atmosphereConstants);
+
+		/**
 		* 消費(ライティングでのサンプル)が安全か。キャプチャの**翌フレーム**から true になる:
 		* import した永続リソースの SRV への終端遷移はグラフ末尾で行われるため、キャプチャと同じ
 		* フレームのライティングが読むと UAV 状態のまま読む競合になる(1 フレーム遅延で回避)。
@@ -69,6 +81,9 @@ namespace zen
 		/** 放射照度 SH9(float4×9、cosine 畳み込み+1/π 込み)raw バッファの bindless SRV。 */
 		[[nodiscard]] uint32_t IrradianceShSrv() const;
 
+		/** ソースキューブ(手続きスカイ/equirect 変換結果、TextureCube)の bindless SRV。ReflectionProbe のスカイ補完用。 */
+		[[nodiscard]] uint32_t SourceCubemapSrv() const noexcept { return _sourceCubemapSrv; }
+
 		/** GGX プリフィルタ済みキューブマップ(TextureCube)の bindless SRV。 */
 		[[nodiscard]] uint32_t PrefilteredCubemapSrv() const;
 
@@ -77,6 +92,7 @@ namespace zen
 
 		rhi::PipelineHandle _envBrdfPipeline{};
 		rhi::PipelineHandle _equirectToCubePipeline{};
+		rhi::PipelineHandle _skyViewToCubePipeline{}; // Procedural(SkyView LUT → キューブ)
 		rhi::PipelineHandle _irradianceShPipeline{};
 		rhi::PipelineHandle _prefilterPipeline{};
 

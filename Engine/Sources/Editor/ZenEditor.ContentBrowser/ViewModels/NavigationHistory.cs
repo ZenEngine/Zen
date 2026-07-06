@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace ZenEditor.ContentBrowser.ViewModels
 {
     /// <summary>
-    /// コンテンツブラウザのフォルダ移動履歴(エクスプローラ風の戻る/進む)。
+    /// コンテンツブラウザのフォルダ移動履歴(戻る/進む)。
     /// 純ロジックなので単体テストしやすいよう ViewModel から分離している。
     /// </summary>
     public sealed class NavigationHistory

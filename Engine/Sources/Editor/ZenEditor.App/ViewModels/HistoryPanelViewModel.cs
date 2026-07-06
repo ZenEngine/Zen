@@ -8,7 +8,7 @@ using ZenEditor.Core.Services;
 
 namespace ZenEditor.App.ViewModels
 {
-    /// <summary>履歴1行(Photoshop 風)。クリックでその地点へジャンプする。</summary>
+    /// <summary>履歴1行。クリックでその地点へジャンプする。</summary>
     public sealed class HistoryRow
     {
         public HistoryRow(string label, int target, bool isCurrent, bool isUndone)

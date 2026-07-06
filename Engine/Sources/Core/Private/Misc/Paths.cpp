@@ -101,13 +101,17 @@ namespace zen::Paths
 
 	Path ProjectDirectory()
 	{
-		PathsState& state{ GetPathsState() };
-		std::lock_guard lock{ state.mutex };
-		if (state.projectDirectoryOverride)
 		{
-			return *state.projectDirectoryOverride;
+			PathsState& state{ GetPathsState() };
+			std::lock_guard lock{ state.mutex };
+			if (state.projectDirectoryOverride)
+			{
+				return *state.projectDirectoryOverride;
+			}
 		}
 		// 既定はリポジトリ/プロジェクトルート = Engine の親(exe→Binaries の親が Engine、そのさらに親)。
+		// EngineDirectory() は同じ mutex をロックするため、必ずロック解放後に呼ぶこと
+		// (std::mutex は非再帰=保持したまま呼ぶと自己デッドロックする)。
 		return PathOps::Parent(EngineDirectory());
 	}
 

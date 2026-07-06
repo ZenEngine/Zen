@@ -9,13 +9,16 @@ namespace ZenEditor.Core.Assets
     /// <summary>
     /// Zen-Fbx2Asset が per-node インポート時に出力するシーンマニフェスト(scene.json)。
     /// Import Into Level がこれを読み、エンティティ生成(配置 transform)とマテリアル復元
-    /// (係数+テクスチャ参照 → MaterialAsset)を行う。座標系・単位は FBX のまま
-    /// (メッシュ頂点と同じ系なので、そのまま transform に使えば整合する)。
+    /// (係数+テクスチャ参照 → MaterialAsset)を行う。座標系は FBX のまま、単位は
+    /// **インポータ側で m へ変換済み**(頂点・translation とも。Zen の規約 1 unit = 1 m)。
+    /// UnitScaleFactor は変換に使った元 FBX の係数の記録であり、再適用しないこと。
     /// </summary>
     public sealed class FbxSceneManifest
     {
         [JsonPropertyName("source")] public string Source { get; set; } = string.Empty;
         [JsonPropertyName("unitScaleFactor")] public double UnitScaleFactor { get; set; } = 1.0;
+        /// <summary>インポータが頂点/translation に適用済みの m 変換係数(記録のみ。再適用しないこと)。</summary>
+        [JsonPropertyName("appliedMetersPerUnit")] public double AppliedMetersPerUnit { get; set; } = 1.0;
         [JsonPropertyName("materials")] public List<FbxSceneMaterial> Materials { get; set; } = new();
         [JsonPropertyName("nodes")] public List<FbxSceneNode> Nodes { get; set; } = new();
 

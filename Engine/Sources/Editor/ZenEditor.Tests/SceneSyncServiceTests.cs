@@ -77,7 +77,7 @@ namespace ZenEditor.Tests
             using var sync = new SceneSyncService(bridge) { Mode = SceneSyncMode.Possess };
             sync.Attach(doc);
 
-            // 自分の SessionId を持つ Runtime 風メッセージ(=エコー)は適用しない。
+            // 自分の SessionId を持つ Runtime を装ったメッセージ(=エコー)は適用しない。
             var echo = new SpawnEntity(
                 new ChangeStamp(sync.SessionId, 999, ChangeOrigin.Runtime),
                 new EntityId(EntityId.RuntimeRangeStart | 1), EntityId.None, 0, "Echo");

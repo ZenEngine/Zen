@@ -14,6 +14,9 @@
                 <ComboBox ItemsSource="{Binding ViewModes}"
                           SelectedIndex="{Binding SelectedViewModeIndex}"
                           MinWidth="150" FontSize="11" />
+                <Button Content="PIX" Command="{Binding CapturePixCommand}"
+                        FontSize="11" Padding="8,2" VerticalAlignment="Center"
+                        ToolTip.Tip="現在フレームの GPU キャプチャ(gpu.capture。--attachPIX 起動時のみ有効。保存先: Saved/Captures)" />
             </StackPanel>
         </Border>
 

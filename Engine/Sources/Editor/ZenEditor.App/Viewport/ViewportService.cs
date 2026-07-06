@@ -30,6 +30,7 @@ namespace ZenEditor.App.Viewport
                     // アタッチ前に exe を設定しておくと、ビジュアルツリーへのアタッチ時に自動で埋め込みが始まる。
                     // WorkingDirectory はホスト側が exe のディレクトリへフォールバックするため設定不要。
                     _host.ExePath = ExePath;
+                _host.Arguments = Arguments;
                     _host.StateChanged += RaiseStateChanged;
                     _host.Exited += OnHostExited;
                 }
@@ -48,6 +49,9 @@ namespace ZenEditor.App.Viewport
         /// <summary>埋め込みランタイム exe。composition root(App)が解決して設定する(見つからなければ空)。</summary>
         public string ExePath { get; set; } = string.Empty;
 
+        /// <summary>ランタイムの起動引数(EditorGeneralConfig.RuntimeArguments。例: --attachPIX)。</summary>
+        public string Arguments { get; set; } = string.Empty;
+
         /// <summary>ランタイム exe が解決済みで存在するか(プレースホルダの案内文の出し分け用)。</summary>
         public bool HasRuntimeExe => !string.IsNullOrEmpty(ExePath) && File.Exists(ExePath);
 
@@ -55,6 +59,13 @@ namespace ZenEditor.App.Viewport
         /// ランタイム IPC(コンソールコマンド送信用)。起動時に App が設定する。
         /// </summary>
         public RuntimeChannel? Channel { get; set; }
+
+        /// <summary>PIX の GPU フレームキャプチャを要求する(ランタイムの gpu.capture コマンド。
+        /// --attachPIX 起動時のみ有効。保存先は Saved/Captures)。未接続なら何もしない。</summary>
+        public void CapturePixFrame()
+        {
+            _ = Channel?.SendConsoleCommandAsync("gpu.capture");
+        }
 
         /// <summary>バッファ可視化モード(r.DebugView)をランタイムへ送る。未接続なら何もしない。</summary>
         public void SetDebugViewMode(int modeIndex)
@@ -67,6 +78,7 @@ namespace ZenEditor.App.Viewport
             if (Host != null)
             {
                 Host.ExePath = ExePath;
+            Host.Arguments = Arguments;
                 Host.IsVisible = true; // 一度終了して隠している場合に再表示してアタッチさせる
                 Host.Restart();
             }

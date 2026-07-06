@@ -31,6 +31,8 @@ namespace Zen
             conf.AddPrivateDependency<RendererProject>(target);
             // viewport 1 枚の描画は結線層の RenderViewport(RenderIntegration)を呼ぶ。
             conf.AddPrivateDependency<RenderIntegrationProject>(target);
+            // TakeScreenShot: backbuffer readback → PNG 書き出し(stb_image_write)。
+            conf.AddPrivateDependency<StbProject>(target);
 
             // シェーダーコンパイラ生成の .g.h(Composite パス定数ミラー)を使用する。
             AddGeneratedShaderHeaders(conf, target);

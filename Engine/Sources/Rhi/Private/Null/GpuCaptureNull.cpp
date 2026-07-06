@@ -12,4 +12,9 @@ namespace zen::rhi
 	{
 		return false;
 	}
+
+	// Null では GPU キャプチャが起きないので通知フックは保持だけして呼ばれない。
+	void SetGpuCaptureNotifier(GpuCaptureNotifier /*notifier*/, void* /*user*/)
+	{
+	}
 }

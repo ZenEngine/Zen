@@ -114,7 +114,7 @@ namespace ZenEditor.DetailPanel.ViewModels
         /// <summary>モデル層の選択(ペイロード)から表示対象を組み立てて反映する。</summary>
         private void SyncFromSelection()
         {
-            // 単一エンティティ選択なら Unity 風にコンポーネント別グループ + Add Component を出す。
+            // 単一エンティティ選択ならコンポーネント別グループ + Add Component を出す。
             var payloads = _selection!.Selection.ToList();
             if (payloads.Count == 1 && payloads[0] is Entity entity)
             {

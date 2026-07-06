@@ -1,6 +1,8 @@
 #pragma once
 #include <ZnEditorRuntime/EditorRuntimeApi.h>
 
+#include <ZnCore/Strings/String.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -14,6 +16,8 @@ namespace zen
 		SceneSync = 2,
 		Log = 3,            // ランタイム → エディタのログ転送(C# RuntimeChannel.MessageType.Log と一致)。
 		ConsoleCommand = 4, // エディタ → ランタイムのコンソールコマンド実行(payload = UTF-8 のコマンド行)。
+		ConsoleCatalog = 5, // ランタイム → エディタのコンソールカタログ(接続時に一度。エディタの補完用)。
+		Notification = 6,   // ランタイム → エディタの通知(トースト用。GPUキャプチャ完了など。将来スクショ等も)。
 	};
 
 	struct EditorRuntimeMessage
@@ -51,6 +55,14 @@ namespace zen
 		* 未接続/キュー溢れ時はドロップ(ベストエフォート)。`category` は null 終端、`message` は長さ指定。
 		*/
 		virtual void SendLog(uint8_t verbosity, const char8_t* category, const char8_t* message, size_t messageLength) = 0;
+
+		/**
+		* エディタへトースト通知を1件送る(Notification フレーム)。**任意スレッドから呼べる**。
+		* severity は C# 側 ToastSeverity と一致(0=Info,1=Success,2=Warning,3=Error)。
+		* linkLabel/linkPath が非空なら、エディタ側でクリック可能なリンク(OS 関連付けアプリで開く)になる。
+		* GPUキャプチャ完了通知などに使う(将来スクリーンショット等にも再利用)。未接続/溢れ時はドロップ。
+		*/
+		virtual void SendNotification(uint8_t severity, StringView message, StringView linkLabel, StringView linkPath) = 0;
 	};
 
 	/** エディタリンクを生成する(合成ルート=Launcher が呼ぶ)。基底型で返し具象を隠す。 */

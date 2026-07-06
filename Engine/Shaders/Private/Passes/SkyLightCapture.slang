@@ -1,4 +1,5 @@
 import ZnShaders.Core.Sampling;
+import ZnShaders.SkyAtmosphere.Common;
 // スカイライト(IBL)キャプチャ CS 群。equirectangular(パノラマ .hdr/.exr)テクスチャから
 //   1. CsEquirectToCube   : 環境キューブマップ(ソース)を焼く
 //   2. CsSkyIrradianceSh  : ディフューズ放射照度を SH9(L2)へ射影(バッファ 9×float4)
@@ -7,7 +8,6 @@ import ZnShaders.Core.Sampling;
 // 消費側: ディフューズ = SH9 評価、スペキュラ = prefiltered.SampleLevel(R, roughness*(mips-1)) ×
 // EnvBRDF LUT(EnvBrdfLut.slang)の split-sum。
 
-static const float PI = 3.1415926535897932384626433832795;
 
 // GlobalRootSignature の静的サンプラ。equirect の経度は wrap が正しい(s3)。キューブは clamp(s2)。
 SamplerState gCaptureLinearClamp : register(s2);
@@ -251,4 +251,78 @@ void CsPrefilterEnvMap(uint3 threadId : SV_DispatchThreadID)
         }
     }
     output[threadId] = float4(filtered / max(weightSum, 1e-4), 1.0);
+}
+
+// ===== スカイ(SkyView LUT)→ キューブマップ(Procedural SkyLight。UE の Real-Time Capture 相当)=====
+// 大気散乱が毎フレーム生成する SkyView LUT をキューブ 6 面へ展開する。太陽ディスクは LUT に
+// 含まれない=直接光(DirectionalLight)との二重照明を自然に回避。後段(SH9/プリフィルタ)は共通。
+
+struct SkyViewToCubePassConstants
+{
+    SkyAtmosphereConstants atmosphere; // SkyRayMarching と同じネスト(レイアウトは .g.h の static_assert が保証)
+    uint skyViewLutIndex;              // SkyView LUT の SRV
+    uint outputUavIndex;               // 出力キューブ(RWTexture2DArray<float4>、6 面)の UAV
+    uint faceSize;                     // キューブ 1 面の解像度
+    uint pad0;                         // 16B 境界合わせ
+};
+ConstantBuffer<SkyViewToCubePassConstants> gSkyViewToCube : register(b2);
+
+// D3D キューブ面 index(+X,-X,+Y,-Y,+Z,-Z)と面内 uv([-1,1]、v は下向き)→ ワールド方向。
+float3 CubeFaceDirection(uint face, float2 uv)
+{
+    switch (face)
+    {
+    case 0: return float3( 1.0, -uv.y, -uv.x);
+    case 1: return float3(-1.0, -uv.y,  uv.x);
+    case 2: return float3( uv.x,  1.0,  uv.y);
+    case 3: return float3( uv.x, -1.0, -uv.y);
+    case 4: return float3( uv.x, -uv.y,  1.0);
+    default: return float3(-uv.x, -uv.y, -1.0);
+    }
+}
+
+[numthreads(8, 8, 1)]
+[shader("compute")]
+void CsSkyViewToCube(uint3 dispatchThreadId : SV_DispatchThreadID)
+{
+    const uint faceSize = gSkyViewToCube.faceSize;
+    if (dispatchThreadId.x >= faceSize || dispatchThreadId.y >= faceSize)
+    {
+        return;
+    }
+
+    const float2 faceUv = ((float2(dispatchThreadId.xy) + 0.5) / float(faceSize)) * 2.0 - 1.0;
+    const float3 worldDir = normalize(CubeFaceDirection(dispatchThreadId.z, faceUv));
+    // world(RH Y-up)→ sky 空間(RH Z-up)。RenderPipeline の sunDirection と同じ変換 (x, -z, y)。
+    const float3 dir = float3(worldDir.x, -worldDir.z, worldDir.y);
+
+    const SkyAtmosphereConstants constants = gSkyViewToCube.atmosphere;
+    const AtmosphereParameters atmosphere = GetAtmosphereParameters(constants);
+    const float3 worldPos = GetClampedCameraPosKm(constants);
+    const float viewHeight = length(worldPos);
+    const float3 upVector = normalize(worldPos);
+    const float viewZenithCosAngle = dot(dir, upVector);
+
+    // SkyRayMarching の FastSky と同じ水平基準の構築(天頂付近の退化ガード込み)。
+    const float3 sideRaw = cross(upVector, dir);
+    const float sideLen = length(sideRaw);
+    const float3 sideFallback = normalize(cross(upVector, abs(upVector.z) < 0.999 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0)));
+    const float3 sideVector = sideLen > 0.0001 ? sideRaw / sideLen : sideFallback;
+    const float3 forwardVector = normalize(cross(sideVector, upVector));
+    const float2 lightOnPlane = float2(dot(constants.sunDirection, forwardVector), dot(constants.sunDirection, sideVector));
+    const float lightPlaneLen = length(lightOnPlane);
+    const float lightViewCosAngle = lightPlaneLen > 0.0001 ? lightOnPlane.x / lightPlaneLen : 1.0;
+
+    const bool intersectGround = RaySphereIntersectNearest(worldPos, dir, float3(0.0, 0.0, 0.0), atmosphere.BottomRadius) >= 0.0;
+
+    float2 lutUv;
+    SkyViewLutParamsToUv(atmosphere, intersectGround, viewZenithCosAngle, lightViewCosAngle, viewHeight, lutUv, constants.skyViewLutSize);
+
+    DescriptorHandle<Texture2D<float4>> skyViewHandle = (DescriptorHandle<Texture2D<float4>>)gSkyViewToCube.skyViewLutIndex;
+    Texture2D<float4> skyViewLut = skyViewHandle;
+    const float3 luminance = skyViewLut.SampleLevel(gSkyLinearClampSampler, lutUv, 0).rgb;
+
+    DescriptorHandle<RWTexture2DArray<float4>> outputHandle = (DescriptorHandle<RWTexture2DArray<float4>>)gSkyViewToCube.outputUavIndex;
+    RWTexture2DArray<float4> output = outputHandle;
+    output[dispatchThreadId] = float4(luminance, 1.0);
 }

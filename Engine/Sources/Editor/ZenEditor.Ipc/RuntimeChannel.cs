@@ -1,10 +1,26 @@
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
 
 namespace ZenEditor.Ipc
 {
+    /// <summary>
+    /// ランタイムがサポートするコンソールエントリ 1 件(接続時にカタログとして届く)。
+    /// <see cref="IsCVar"/> が true なら CVar(<see cref="Type"/> は <c>zen::CVarType</c>: 0=Int,1=Float,2=Bool,3=String、
+    /// <see cref="Value"/> は現在値文字列)、false ならコマンド(<see cref="Type"/>=0xFF・<see cref="Value"/> は空)。
+    /// </summary>
+    public sealed record ConsoleCommandInfo(bool IsCVar, byte Type, string Name, string Help, string Value);
+
+    /// <summary>
+    /// ランタイムから届いた通知1件(エディタ内トースト用)。<see cref="Severity"/> は C++/C# 共通の
+    /// ToastSeverity(0=Info,1=Success,2=Warning,3=Error)。<see cref="LinkPath"/> が非空なら
+    /// <see cref="LinkLabel"/> をクリック可能リンクとして表示し、OS 関連付けアプリで開く(例: .wpix→PIX)。
+    /// GPUキャプチャ完了などに使う(将来スクリーンショット等も)。
+    /// </summary>
+    public readonly record struct RuntimeNotification(byte Severity, string Message, string LinkLabel, string LinkPath);
+
     /// <summary>
     /// エディタ⇔ランタイムの生 TCP チャネル(全二重・長さ前置きフレーム)。gRPC を置き換える最小実装。
     /// エディタが listen、ランタイム(Zen-Entry.exe)が connect。1 接続で双方向に流す。
@@ -20,6 +36,8 @@ namespace ZenEditor.Ipc
             SceneSync = 2,
             Log = 3,            // ランタイム → エディタのログ転送(C++ EditorRuntimeMessageType.Log と一致)。
             ConsoleCommand = 4, // エディタ → ランタイムのコンソールコマンド実行(payload = UTF-8 のコマンド行)。
+            ConsoleCatalog = 5, // ランタイム → エディタのコンソールカタログ(接続時に一度。補完用)。
+            Notification = 6,   // ランタイム → エディタの通知(トースト用。GPUキャプチャ完了など)。
         }
 
         /// <summary>
@@ -44,6 +62,15 @@ namespace ZenEditor.Ipc
 
         /// <summary>ランタイムのログを受信したとき(任意スレッド。UI 側でマーシャリングすること)。</summary>
         public event Action<RuntimeLogMessage>? LogReceived;
+
+        /// <summary>
+        /// ランタイムのコンソールカタログを受信したとき(接続直後に一度・任意スレッド)。
+        /// エディタのコンソール入力補完に使う。UI 側でマーシャリングすること。
+        /// </summary>
+        public event Action<IReadOnlyList<ConsoleCommandInfo>>? ConsoleCatalogReceived;
+
+        /// <summary>ランタイムから通知(トースト)を受信したとき(任意スレッド。UI 側でマーシャリングすること)。</summary>
+        public event Action<RuntimeNotification>? NotificationReceived;
 
         private TcpListener? _listener;
         private NetworkStream? _stream;
@@ -130,7 +157,103 @@ namespace ZenEditor.Ipc
                         LogReceived?.Invoke(log);
                     }
                     break;
+                case MessageType.ConsoleCatalog:
+                    if (TryDecodeConsoleCatalog(payload, out IReadOnlyList<ConsoleCommandInfo> catalog))
+                    {
+                        ConsoleCatalogReceived?.Invoke(catalog);
+                    }
+                    break;
+                case MessageType.Notification:
+                    if (TryDecodeNotification(payload, out RuntimeNotification notification))
+                    {
+                        NotificationReceived?.Invoke(notification);
+                    }
+                    break;
             }
+        }
+
+        // 通知本文: [u8 severity][message][linkLabel][linkPath](文字列は [i32 len][utf8]。C++ SendNotification と一致)。
+        // 壊れた/範囲外のフレームは false(無害化。接続は維持する)。
+        private static bool TryDecodeNotification(byte[] payload, out RuntimeNotification notification)
+        {
+            notification = default;
+            if (payload.Length < 1)
+            {
+                return false;
+            }
+            int at = 0;
+            byte severity = payload[at];
+            at += 1;
+
+            if (!TryReadString(payload, ref at, out string message) ||
+                !TryReadString(payload, ref at, out string linkLabel) ||
+                !TryReadString(payload, ref at, out string linkPath))
+            {
+                return false;
+            }
+            notification = new RuntimeNotification(severity, message, linkLabel, linkPath);
+            return true;
+        }
+
+        // カタログ本文: [i32 count] + 各要素 [u8 kind][u8 type][name][help][value]
+        //   kind: 0=コマンド, 1=CVar / 文字列は [i32 len][utf8](C++ EditorLink.BuildConsoleCatalogPayload と一致)。
+        // 壊れた/範囲外のフレームは false(無害化。接続は維持する)。
+        private static bool TryDecodeConsoleCatalog(byte[] payload, out IReadOnlyList<ConsoleCommandInfo> commands)
+        {
+            commands = Array.Empty<ConsoleCommandInfo>();
+            int at = 0;
+            if (payload.Length < 4)
+            {
+                return false;
+            }
+            int count = BinaryPrimitives.ReadInt32LittleEndian(payload.AsSpan(at, 4));
+            at += 4;
+            if (count < 0)
+            {
+                return false;
+            }
+
+            var list = new List<ConsoleCommandInfo>(count);
+            for (int i = 0; i < count; i++)
+            {
+                if (at + 2 > payload.Length)
+                {
+                    return false;
+                }
+                bool isCVar = payload[at] == 1;
+                byte type = payload[at + 1];
+                at += 2;
+
+                if (!TryReadString(payload, ref at, out string name) ||
+                    !TryReadString(payload, ref at, out string help) ||
+                    !TryReadString(payload, ref at, out string value))
+                {
+                    return false;
+                }
+                list.Add(new ConsoleCommandInfo(isCVar, type, name, help, value));
+            }
+
+            commands = list;
+            return true;
+        }
+
+        // [i32 len][utf8] を 1 個読み、at を進める。範囲外なら false。
+        private static bool TryReadString(byte[] payload, ref int at, out string value)
+        {
+            value = string.Empty;
+            if (at + 4 > payload.Length)
+            {
+                return false;
+            }
+            int len = BinaryPrimitives.ReadInt32LittleEndian(payload.AsSpan(at, 4));
+            at += 4;
+            if (len < 0 || at + len > payload.Length)
+            {
+                return false;
+            }
+            value = Encoding.UTF8.GetString(payload, at, len);
+            at += len;
+            return true;
         }
 
         // Log 本文: [u8 verbosity][i32 catLen][cat utf8][i32 msgLen][msg utf8](C++ EditorLink.SendLog と一致)。

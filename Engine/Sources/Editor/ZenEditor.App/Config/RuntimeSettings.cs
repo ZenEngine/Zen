@@ -18,6 +18,7 @@ namespace ZenEditor.App.Config
         {
             DebugRuntimeExe = string.Empty;
             ReleaseRuntimeExe = string.Empty;
+            RuntimeArguments = string.Empty;
         }
 
         public string SettingsTitle => "Runtime";
@@ -35,5 +36,11 @@ namespace ZenEditor.App.Config
         [Category("Runtime")]
         [Description("Release ビルドのエディタが起動するランタイム exe。空なら binaries/win64/retail/Zen-Entry.exe。")]
         public partial string ReleaseRuntimeExe { get; set; }
+
+        [ObservableProperty]
+        [DisplayName("Runtime arguments")]
+        [Category("Runtime")]
+        [Description("ランタイムの起動引数(例: --attachPIX)。exe パスではなく引数のみを書く。次回のランタイム起動から有効")]
+        public partial string RuntimeArguments { get; set; }
     }
 }

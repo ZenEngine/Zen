@@ -22,8 +22,19 @@
 #include <ZnCore/Hal/PlatformInstant.h>
 #include <ZnCore/Profiling/Profiler.h>
 #include <ZnAppCore/PlatformBase/InputTypes.h>
+#include <ZnUi/UiApplication.h>
 #include <imgui.h>
 #include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <vector>
+// PNG 書き出し(TakeScreenShot)。実装は本 .cpp で 1 回だけ展開する。
+// stb 内部の sprintf が C4996(警告=エラー)に当たるため、サードパーティに限り抑制する。
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#include <stb_image_write.h>
+#pragma warning(pop)
 
 namespace
 {
@@ -110,6 +121,20 @@ namespace
 		CompactBottom,
 		DrawerTop,
 	};
+
+	// スクリーンショット: 合成結果(UI 込み)を Saved/ScreenShots へ PNG 保存する。
+	// 引数: [ファイル名](省略時はタイムスタンプ名)。
+	zen::ConsoleCommand g_cmdTakeScreenshot{ u8"TakeScreenShot", u8"合成結果を ProjectSaved/ScreenShots へ PNG 保存。引数: [ファイル名]",
+		[](zen::Span<const zen::StringView> args)
+		{
+			if (zen::UiApplication* app{ zen::UiApplication::GetInstance() })
+			{
+				if (zen::UiRenderer* renderer{ app->GetRenderer() })
+				{
+					renderer->RequestScreenshot(args.size() > 0 ? args[0] : zen::StringView{});
+				}
+			}
+		} };
 
 	ConsoleDisplayMode g_consoleMode{ ConsoleDisplayMode::Closed };
 	zen::ConsoleCommand g_cmdToggleConsole{ u8"console.toggle", u8"コンソールの表示/非表示",
@@ -236,6 +261,94 @@ namespace zen
 			}
 		}
 		_resourcePool->EndFrame();
+	}
+
+	void UiRenderer::RequestScreenshot(StringView fileName)
+	{
+		_screenshotRequested = true;
+		_screenshotRequestName = String{ fileName };
+	}
+
+	// backbuffer(Present 状態・合成 + UI 済み)を同期コピーで CPU へ読み戻し、即 PNG へ書き出す。
+	// グラフ外で完結させる(RhiTestFixture::ReadbackRgba8 と同じ実績パターン)。Present の直前に呼ぶこと。
+	void UiRenderer::CaptureScreenshot(rhi::TextureHandle backBuffer)
+	{
+		const rhi::TextureDesc& desc{ _device->GetTextureDesc(backBuffer) };
+		const rhi::TextureUploadLayout layout{ _device->GetTextureUploadLayout(backBuffer, 0) };
+		const uint32_t width{ desc.width };
+		const uint32_t height{ desc.height };
+
+		rhi::BufferDesc readbackDesc{};
+		readbackDesc.sizeInBytes = layout.totalBytes;
+		readbackDesc.usage = rhi::BufferUsage::CopyDst;
+		readbackDesc.memory = rhi::MemoryAccess::Readback;
+		readbackDesc.debugName = u8"ScreenshotReadback";
+		const rhi::BufferHandle readback{ _device->CreateBuffer(readbackDesc) };
+
+		// Present → CopySrc へ遷移してコピー、CopySrc → Present へ戻す(swapchain の Present 前提を維持)。
+		rhi::CommandContext* context{ _device->AcquireContext(rhi::CommandQueueType::Graphics) };
+		const rhi::TextureBarrier toCopy{ backBuffer, rhi::PipelineAccess::Present, rhi::PipelineAccess::CopySrc };
+		context->TextureLayoutBarrier(toCopy);
+		context->CopyTextureToBuffer(readback, 0, backBuffer, 0, 0);
+		const rhi::TextureBarrier toPresent{ backBuffer, rhi::PipelineAccess::CopySrc, rhi::PipelineAccess::Present };
+		context->TextureLayoutBarrier(toPresent);
+		rhi::CommandContext* contexts[]{ context };
+		const rhi::SyncPoint syncPoint{ _device->GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts) };
+		_device->WaitCpu(syncPoint); // GPU 完了を待つ = 以降 mapped は有効
+
+		// 出力先: Saved/ScreenShots/<name>.png(name 省略時はタイムスタンプ)。
+		IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
+		const Path directory{ PathOps::Combine(Paths::ProjectSavedDirectory(), u8"ScreenShots") };
+		files.MakeDirectoryTree(directory);
+		char nameBuffer[128]{};
+		if (_screenshotRequestName.Len() > 0)
+		{
+			std::snprintf(nameBuffer, sizeof(nameBuffer), "%.*s",
+				static_cast<int>(_screenshotRequestName.Len()),
+				reinterpret_cast<const char*>(_screenshotRequestName.GetData()));
+		}
+		else
+		{
+			const std::time_t now{ std::time(nullptr) };
+			std::tm local{};
+			localtime_s(&local, &now);
+			std::snprintf(nameBuffer, sizeof(nameBuffer), "Screenshot_%04d%02d%02d_%02d%02d%02d",
+				local.tm_year + 1900, local.tm_mon + 1, local.tm_mday,
+				local.tm_hour, local.tm_min, local.tm_sec);
+		}
+		char fileName[144]{};
+		std::snprintf(fileName, sizeof(fileName),
+			std::strstr(nameBuffer, ".png") != nullptr ? "%s" : "%s.png", nameBuffer);
+		const Path outPath{ PathOps::Combine(directory, reinterpret_cast<const char8_t*>(fileName)) };
+
+		// BGRA(バックバッファ) → RGBA、行ピッチ(256B アライン)を詰める。
+		const uint8_t* mapped{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+		if (mapped != nullptr)
+		{
+			std::vector<uint8_t> rgba(static_cast<size_t>(width) * height * 4u);
+			for (uint32_t y{ 0 }; y < height; ++y)
+			{
+				const uint8_t* srcRow{ mapped + static_cast<size_t>(y) * layout.rowPitchInBytes };
+				uint8_t* dstRow{ rgba.data() + static_cast<size_t>(y) * width * 4u };
+				for (uint32_t x{ 0 }; x < width; ++x)
+				{
+					dstRow[x * 4 + 0] = srcRow[x * 4 + 2];
+					dstRow[x * 4 + 1] = srcRow[x * 4 + 1];
+					dstRow[x * 4 + 2] = srcRow[x * 4 + 0];
+					dstRow[x * 4 + 3] = 255;
+				}
+			}
+			const int wrote{ stbi_write_png(reinterpret_cast<const char*>(outPath.c_str()),
+				static_cast<int>(width), static_cast<int>(height), 4, rgba.data(), static_cast<int>(width * 4u)) };
+			std::printf("[screenshot] %s %s (%ux%u)\n", wrote != 0 ? "wrote" : "FAILED to write",
+				reinterpret_cast<const char*>(outPath.c_str()), width, height);
+		}
+		else
+		{
+			std::printf("[screenshot] readback buffer has no CPU address\n");
+		}
+
+		_device->DestroyBuffer(readback);
 	}
 
 	void UiRenderer::
@@ -374,6 +487,14 @@ namespace zen
 		}
 
 		renderGraph.Execute();
+
+		// スクリーンショット要求: グラフ実行後(backbuffer は epilogue で Present 状態)、Present の直前に
+		// 同期コピーで読み戻して PNG 保存する。TakeScreenShot コマンド / --screenshot-frame から要求される。
+		if (_screenshotRequested)
+		{
+			_screenshotRequested = false;
+			CaptureScreenshot(backBufferTexture);
+		}
 
 		{
 			ZEN_PROFILE_ZONE_NAMED("Present");

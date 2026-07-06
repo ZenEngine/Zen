@@ -29,6 +29,19 @@ namespace zen
 
 namespace zen::rhi
 {
+	namespace
+	{
+		// GPUキャプチャ開始通知フック(合成ルートで設定)。ゲームスレッドからのみ触る前提でロックなし。
+		GpuCaptureNotifier g_captureNotifier{ nullptr };
+		void* g_captureNotifierUser{ nullptr };
+	}
+
+	void SetGpuCaptureNotifier(GpuCaptureNotifier notifier, void* user)
+	{
+		g_captureNotifier = notifier;
+		g_captureNotifierUser = user;
+	}
+
 	bool IsGpuCaptureAvailable()
 	{
 #if defined(USE_PIX)
@@ -80,6 +93,12 @@ namespace zen::rhi
 			u8"GPUキャプチャ開始: {FrameCount} フレーム(保存先: {Path})",
 			numFrames,
 			filePath);
+
+		// 上位(エディタ通知など)へ知らせる。設定されていなければ何もしない。
+		if (g_captureNotifier != nullptr)
+		{
+			g_captureNotifier(g_captureNotifierUser, filePath, numFrames);
+		}
 		return true;
 #else
 		ZEN_LOG(LogGpuCapture, Warning, u8"GPUキャプチャ無効: USE_PIX 未定義のビルドです");

@@ -3,11 +3,14 @@
              xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
              xmlns:views="clr-namespace:ZenEditor.App.Views"
              xmlns:core="clr-namespace:ZenEditor.Core.Services;assembly=ZenEditor.Core"
+             xmlns:ipc="clr-namespace:ZenEditor.Ipc;assembly=ZenEditor.Ipc"
              x:Class="ZenEditor.App.Views.LogPanelView"
              x:DataType="vm:LogPanelViewModel"
              Background="#1A1D1F">
     <UserControl.Resources>
         <views:LogLevelBrushConverter x:Key="LevelBrush" />
+        <views:LogSourceGlyphConverter x:Key="SourceGlyph" />
+        <views:LogSourceBrushConverter x:Key="SourceBrush" />
     </UserControl.Resources>
     <DockPanel>
         <!-- ツールバー: 重大度 / 検索 / 自動スクロール / クリア -->
@@ -21,26 +24,59 @@
                          Width="240" FontSize="11" />
                 <CheckBox IsChecked="{Binding AutoScroll}" Content="自動スクロール"
                           FontSize="11" VerticalAlignment="Center" />
+                <CheckBox IsChecked="{Binding ShowTimestamp}" Content="時刻"
+                          FontSize="11" VerticalAlignment="Center" />
                 <Button Command="{Binding ClearCommand}" Content="クリア" FontSize="11" />
             </StackPanel>
         </Border>
 
-        <!-- コンソール入力: Enter でランタイムのコンソールコマンドを IPC 実行(例: r.DebugView 1)。 -->
+        <!-- コンソール入力: Enter でランタイムのコンソールコマンドを IPC 実行(例: r.DebugView 1)。
+             候補(Commands)はランタイム接続時に届くカタログ。前方一致で補完する。 -->
         <Border DockPanel.Dock="Bottom" Background="#1E2225" BorderBrush="#0F1113"
                 BorderThickness="0,1,0,0" Padding="6,4">
-            <TextBox Text="{Binding CommandInput}" Watermark="コンソールコマンド (例: r.DebugView 1)"
-                     FontFamily="Cascadia Mono,Consolas,monospace" FontSize="12">
-                <TextBox.KeyBindings>
+            <AutoCompleteBox x:Name="CommandBox"
+                             Text="{Binding CommandInput, Mode=TwoWay}"
+                             ItemsSource="{Binding Commands}"
+                             ValueMemberBinding="{Binding Name}"
+                             FilterMode="StartsWith"
+                             MinimumPrefixLength="1"
+                             MaxDropDownHeight="260"
+                             Watermark="コンソールコマンド (例: r.DebugView 1)"
+                             FontFamily="Cascadia Mono,Consolas,monospace" FontSize="12">
+                <AutoCompleteBox.KeyBindings>
                     <KeyBinding Gesture="Enter" Command="{Binding SubmitCommandCommand}" />
-                </TextBox.KeyBindings>
-            </TextBox>
+                </AutoCompleteBox.KeyBindings>
+                <AutoCompleteBox.ItemTemplate>
+                    <DataTemplate x:DataType="ipc:ConsoleCommandInfo">
+                        <StackPanel Spacing="1" Margin="2,1">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <TextBlock Text="{Binding Name}"
+                                           FontFamily="Cascadia Mono,Consolas,monospace" FontSize="12"
+                                           Foreground="#D6DBE0" />
+                                <TextBlock Text="{Binding Value}"
+                                           FontFamily="Cascadia Mono,Consolas,monospace" FontSize="11"
+                                           Foreground="#7F9A6F" IsVisible="{Binding IsCVar}" />
+                            </StackPanel>
+                            <TextBlock Text="{Binding Help}" FontSize="10" Foreground="#8B9298"
+                                       TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                    </DataTemplate>
+                </AutoCompleteBox.ItemTemplate>
+            </AutoCompleteBox>
         </Border>
 
-        <!-- ログ本体 -->
+        <!-- ログ本体(複数選択 + Ctrl+C / 右クリックでコピー。コピー処理は code-behind) -->
         <ListBox x:Name="List" ItemsSource="{Binding Entries}"
+                 SelectionMode="Multiple"
                  Background="Transparent" BorderThickness="0"
                  FontFamily="Cascadia Mono,Consolas,monospace" FontSize="12"
                  ScrollViewer.HorizontalScrollBarVisibility="Auto">
+            <ListBox.ContextMenu>
+                <ContextMenu>
+                    <MenuItem Header="コピー" InputGesture="Ctrl+C" Click="OnCopySelectedClick" />
+                    <MenuItem Header="すべてコピー" Click="OnCopyAllClick" />
+                </ContextMenu>
+            </ListBox.ContextMenu>
             <ListBox.Styles>
                 <Style Selector="ListBoxItem">
                     <Setter Property="Padding" Value="4,0" />
@@ -49,13 +85,24 @@
             </ListBox.Styles>
             <ListBox.ItemTemplate>
                 <DataTemplate x:DataType="core:LogEntry">
-                    <Grid ColumnDefinitions="78,52,72,*">
+                    <!-- 時刻(既定非表示・ツールバーで切替) / ソースアイコン(Editor=青ペン, Runtime=緑再生) / 重大度 / カテゴリ / 本文 -->
+                    <Grid ColumnDefinitions="Auto,20,52,110,*">
                         <TextBlock Grid.Column="0" Text="{Binding Time, StringFormat='{}{0:HH:mm:ss.fff}'}"
-                                   Foreground="#6A7177" />
-                        <TextBlock Grid.Column="1" Text="{Binding Level}"
+                                   Foreground="#6A7177" Margin="0,0,6,0"
+                                   IsVisible="{Binding #List.((vm:LogPanelViewModel)DataContext).ShowTimestamp}" />
+                        <TextBlock Grid.Column="1"
+                                   Text="{Binding Source, Converter={StaticResource SourceGlyph}}"
+                                   Foreground="{Binding Source, Converter={StaticResource SourceBrush}}"
+                                   FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets" FontSize="11"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                   ToolTip.Tip="{Binding Source}" />
+                        <TextBlock Grid.Column="2" Text="{Binding Level}"
                                    Foreground="{Binding Level, Converter={StaticResource LevelBrush}}" />
-                        <TextBlock Grid.Column="2" Text="{Binding Source}" Foreground="#7D8B9A" />
-                        <TextBlock Grid.Column="3" Text="{Binding Message}" TextWrapping="NoWrap"
+                        <TextBlock Grid.Column="3" Text="{Binding Category}" Foreground="#8892A0"
+                                   TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Category}" />
+                        <!-- 本文はドラッグで部分選択→Ctrl+C でその範囲だけコピーできる(行全体は右クリック/複数選択)。 -->
+                        <SelectableTextBlock Grid.Column="4" Text="{Binding Message}" TextWrapping="NoWrap"
+                                   Focusable="True"
                                    Foreground="{Binding Level, Converter={StaticResource LevelBrush}}" />
                     </Grid>
                 </DataTemplate>

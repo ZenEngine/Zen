@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 
 namespace ZenEditor.Core.Assets
 {
@@ -11,21 +12,29 @@ namespace ZenEditor.Core.Assets
     /// </summary>
     public static class AssetCookDriver
     {
-        public static AssetCookResult Cook(IAssetCooker cooker, AssetCookContext context) => cooker switch
+        /// <param name="log">
+        /// 外部ツールの stdout/stderr を1行ずつ受け取る(任意)。エディタの Output Log や CLI コンソールへ流す用途。
+        /// in-proc クッカーは出力を持たないので呼ばれない。
+        /// </param>
+        public static AssetCookResult Cook(IAssetCooker cooker, AssetCookContext context, Action<string>? log = null) => cooker switch
         {
             IInProcessAssetCooker inProc => inProc.Cook(context),
-            IExternalAssetCooker external => RunExternal(external.BuildCommand(context), context.OutputPath),
+            IExternalAssetCooker external => RunExternal(external.BuildCommand(context), context.OutputPath, log),
             _ => AssetCookResult.Fail($"Cooker '{cooker.GetType().Name}' implements neither in-process nor external."),
         };
 
         // 外部ツールを起動して焼く。成否は exit code + 出力ファイルの存在で判定する。
-        private static AssetCookResult RunExternal(ExternalCookCommand cmd, string outputPath)
+        // 黒いコンソール窓を出さない(CreateNoWindow)。stdout/stderr は exit 前から非同期で排出し
+        // (パイプ枯渇デッドロック防止)、各行を log へ流す。
+        private static AssetCookResult RunExternal(ExternalCookCommand cmd, string outputPath, Action<string>? log)
         {
             var psi = new ProcessStartInfo(cmd.ExecutablePath)
             {
                 WorkingDirectory = cmd.WorkingDirectory,
+                RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
+                CreateNoWindow = true, // コンソールサブシステムのツールの黒窓を出さない
             };
             foreach (string arg in cmd.Arguments)
             {
@@ -34,30 +43,40 @@ namespace ZenEditor.Core.Assets
 
             try
             {
-                using Process? proc = Process.Start(psi);
-                if (proc == null)
+                using var proc = new Process { StartInfo = psi };
+
+                var stderr = new StringBuilder();
+                proc.OutputDataReceived += (_, e) => { if (e.Data != null) { log?.Invoke(e.Data); } };
+                proc.ErrorDataReceived += (_, e) =>
                 {
-                    return AssetCookResult.Fail($"Failed to start tool: {cmd.ExecutablePath}");
-                }
-                string stderr = proc.StandardError.ReadToEnd();
-                bool exited;
+                    if (e.Data != null)
+                    {
+                        stderr.AppendLine(e.Data);
+                        log?.Invoke(e.Data);
+                    }
+                };
+
+                proc.Start();
+                proc.BeginOutputReadLine();
+                proc.BeginErrorReadLine();
+
                 if (cmd.Timeout is { } t)
                 {
-                    exited = proc.WaitForExit((int)t.TotalMilliseconds);
+                    if (!proc.WaitForExit((int)t.TotalMilliseconds))
+                    {
+                        try { proc.Kill(entireProcessTree: true); } catch { /* best effort */ }
+                        return AssetCookResult.Fail($"Tool timed out: {cmd.ExecutablePath}");
+                    }
                 }
                 else
                 {
                     proc.WaitForExit();
-                    exited = true;
                 }
-                if (!exited)
-                {
-                    try { proc.Kill(entireProcessTree: true); } catch { /* best effort */ }
-                    return AssetCookResult.Fail($"Tool timed out: {cmd.ExecutablePath}");
-                }
+                proc.WaitForExit(); // 非同期リーダのフラッシュ完了を待つ(タイムアウト版だけだと取りこぼす)
+
                 if (proc.ExitCode != 0)
                 {
-                    return AssetCookResult.Fail($"Tool exited {proc.ExitCode}: {stderr.Trim()}");
+                    return AssetCookResult.Fail($"Tool exited {proc.ExitCode}: {stderr.ToString().Trim()}");
                 }
                 if (!File.Exists(outputPath))
                 {

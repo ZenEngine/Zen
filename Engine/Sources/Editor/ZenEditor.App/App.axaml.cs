@@ -7,6 +7,7 @@ using Avalonia.Markup.Xaml;
 using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.App.Input;
 using ZenEditor.App.Plugins;
+using ZenEditor.App.Shell;
 using ZenEditor.App.ViewModels;
 using ZenEditor.App.Viewport;
 using ZenEditor.Settings;
@@ -87,6 +88,29 @@ namespace ZenEditor.App
             // ランタイムのログを Output Log へマージする(Source="Runtime"・カテゴリ/重大度はランタイム由来)。
             _channel.LogReceived += entry =>
                 log.Log(MapRuntimeVerbosity(entry.Verbosity), entry.Message, entry.Category, "Runtime");
+            // ランタイムの通知(GPUキャプチャ完了など)をエディタ内トーストで出す。リンクがあれば
+            // クリックで OS 関連付けアプリ(例: .wpix→PIX)で開く。将来スクショ等もこの経路を再利用。
+            IToastService toasts = _services.GetRequiredService<IToastService>();
+            _channel.NotificationReceived += n =>
+            {
+                bool hasLink = !string.IsNullOrEmpty(n.LinkLabel) && !string.IsNullOrEmpty(n.LinkPath);
+                string linkPath = n.LinkPath;
+                toasts.Show(new Toast
+                {
+                    Message = n.Message,
+                    Severity = Enum.IsDefined((ToastSeverity)n.Severity) ? (ToastSeverity)n.Severity : ToastSeverity.Info,
+                    LinkText = hasLink ? n.LinkLabel : null,
+                    OnLinkClick = hasLink ? OpenLink : null,
+                });
+
+                void OpenLink()
+                {
+                    if (OperatingSystem.IsWindows()) // CA1416: WindowsExplorer は Windows 限定(呼び出し側でガード)
+                    {
+                        WindowsExplorer.Open(linkPath);
+                    }
+                }
+            };
             _channel.Start();
 
             // 埋め込みランタイム exe を解決する。RuntimeSettings(PerUser)に明示パスがあればそれ、
@@ -102,6 +126,8 @@ namespace ZenEditor.App
                     Config.RuntimeSettings runtimeSettings =
                         _services.GetRequiredService<IConfigService>().Load<Config.RuntimeSettings>();
                     viewport.ExePath = Viewport.RuntimeLocator.ResolveRuntimeExe(runtimeSettings);
+                    // 起動引数(例: --attachPIX)はユーザー設定(Runtime)から。次回起動から有効。
+                    viewport.Arguments = runtimeSettings.RuntimeArguments;
                 }
                 catch (Exception ex)
                 {

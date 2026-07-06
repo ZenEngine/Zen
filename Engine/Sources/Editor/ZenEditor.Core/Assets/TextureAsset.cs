@@ -5,7 +5,7 @@ using ZenEditor.Reflection.Config;
 
 namespace ZenEditor.Core.Assets
 {
-    /// <summary>ミップマップ生成方式(UE の TextureMipGenSettings 風)。</summary>
+    /// <summary>ミップマップ生成方式。</summary>
     public enum MipGenSettings
     {
         FromTextureGroup,
@@ -24,7 +24,7 @@ namespace ZenEditor.Core.Assets
     }
 
     /// <summary>
-    /// テクスチャの<b>ソース</b>(UE の FTextureSource 風): import で元ファイルをデコードした
+    /// テクスチャの<b>ソース</b>: import で元ファイルをデコードした
     /// <b>正規化ピクセル</b>(RGBA8・左上原点)+ 寸法/形式。元コンテナ(.tga 等)は保持しない。
     /// BC7/mip はこれを入力に cook が派生する。
     /// 寸法/形式は payload にシリアライズ、ピクセルだけ bulk(別経路)へ。

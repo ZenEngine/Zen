@@ -41,6 +41,26 @@ namespace ZenEditor.App.Shell
             }
         }
 
+        /// <summary>
+        /// ファイル/URL を OS の関連付けアプリで開く(例: .wpix→PIX、http(s)→既定ブラウザ)。
+        /// ShellExecute("open") 経由なのでこちらでプロセスを保持しない。ベストエフォート。
+        /// </summary>
+        public static void Open(string pathOrUrl)
+        {
+            if (!OperatingSystem.IsWindows() || string.IsNullOrEmpty(pathOrUrl))
+            {
+                return;
+            }
+            try
+            {
+                ShellExecuteW(IntPtr.Zero, "open", pathOrUrl, null, null, SW_SHOWNORMAL);
+            }
+            catch
+            {
+                // ベストエフォート。失敗してもエディタは継続。
+            }
+        }
+
         private static void OpenFolder(string folderPath)
         {
             // ShellExecute("open") はシェル経由でフォルダを開く（こちらでプロセスを保持しない）。

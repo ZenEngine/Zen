@@ -12,7 +12,7 @@ namespace ZenEditor.ContentBrowser.Views
             InitializeComponent();
         }
 
-        /// <summary>マウスの戻る/進むボタンで履歴ナビゲーションする（エクスプローラ風）。</summary>
+        /// <summary>マウスの戻る/進むボタンで履歴ナビゲーションする。</summary>
         private void OnPointerPressed(object? sender, PointerPressedEventArgs e)
         {
             if (DataContext is not ContentBrowserViewModel vm)

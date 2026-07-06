@@ -9,8 +9,12 @@
 #include "SceneSyncWorldApplier.h"
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/SkyAtmosphereFeature.h> // --devsky(スタンドアロンの空/太陽)
+#include <cstdlib>
+#include <string>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnRenderCore/GpuUploadManager.h>
+#include <ZnRenderCore/DebugDraw.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
 #include <ZnRenderIntegration/DevContent.h>
 #include <ZnEngine/ViewportContext.h>
@@ -88,7 +92,8 @@ namespace zen
 		// Rhiの初期化を行う。GPUプロファイラのバックエンドは起動引数から決めてDeviceDescで渡す。
 		// 生成は合成ルート(ここ)、所有は RenderSystem(「device 寿命で1個」を所有で構造化)。
 		_renderSystem = std::make_unique<RenderSystem>(rhi::CreateDevice(rhi::DeviceDesc{
-			.validationLevel = rhi::ValidationLevel::Disabled,
+			.validationLevel = CommandLine::Get().HasOption(u8"gpuvalidation")
+				? rhi::ValidationLevel::Full : rhi::ValidationLevel::Disabled,
 			.gpuProfilerBackend = ResolveGpuProfilerBackend(CommandLine::Get()) }));
 		rhi::Device& device{ _renderSystem->GetDevice() };
 
@@ -113,6 +118,66 @@ namespace zen
 
 		// World の中身(メッシュ/ライト)は SceneSync(エディタのレベル)から入る。スタンドアロン起動時は
 		// レベル未接続のため何も描かれない(意図どおり。dev 用の仮ライトは廃止=ライトはレベルに置く)。
+
+		// 開発用(--devsky): スタンドアロン(レベル未接続)でも空+太陽+雲を検証できるように、
+		// 既定パラメータの大気を有効化する(自動チューニング/CI 用。太陽は仰角 ~48°)。
+		if (CommandLine::Get().HasOption(u8"devsky"))
+		{
+			SkyAtmosphereParams skyParams{};
+			skyParams.sunDirection[0] = 0.473f;
+			skyParams.sunDirection[1] = 0.743f;
+			skyParams.sunDirection[2] = 0.473f;
+			skyParams.sunIlluminance[0] = 10.0f;
+			skyParams.sunIlluminance[1] = 10.0f;
+			skyParams.sunIlluminance[2] = 9.2f;
+			_scene->GetSkyAtmosphereFeature().SetParameters(skyParams);
+		}
+
+		// 自動化オプション(CI/自動チューニング):
+		//   --screenshot-frame=N [--screenshot-name=X] : N フレーム目に TakeScreenShot を発行
+		//   --exit-frame=M                             : M フレーム目で終了
+		const auto parseFrameOption = [](const char8_t* name) -> uint64_t
+		{
+			if (const std::optional<StringView> value{ CommandLine::Get().GetOptionValue(name) })
+			{
+				const String text{ *value };
+				return std::strtoull(reinterpret_cast<const char*>(text.GetData()), nullptr, 10);
+			}
+			return 0;
+		};
+		_screenshotFrame = parseFrameOption(u8"screenshot-frame");
+		_exitFrame = parseFrameOption(u8"exit-frame");
+
+		// 起動時 CVar 設定(自動チューニング用): --cvars="name=value,name2=value2,..."
+		// 例: --cvars="r.cloud.coverage=0.5,r.cloud.extinction=80"
+		if (const std::optional<StringView> cvars{ CommandLine::Get().GetOptionValue(u8"cvars") })
+		{
+			const String text{ *cvars };
+			const char* data{ reinterpret_cast<const char*>(text.GetData()) };
+			std::string buffer{ data, text.Len() };
+			size_t start{ 0 };
+			while (start <= buffer.size())
+			{
+				const size_t comma{ buffer.find(',', start) };
+				const size_t end{ comma == std::string::npos ? buffer.size() : comma };
+				std::string entry{ buffer.substr(start, end - start) };
+				// "name=value" → "name value"(ConsoleRegistry::Execute の書式)へ変換。
+				const size_t eq{ entry.find('=') };
+				if (eq != std::string::npos)
+				{
+					entry[eq] = ' ';
+					const String command{ reinterpret_cast<const char8_t*>(entry.c_str()), entry.size() };
+					const String result{ ConsoleRegistry::Get().Execute(command, CVarSetBy::CommandLine) };
+					ZEN_LOG(LogEngineLoop, Info, u8"[cvars] {Result}", result.GetData());
+				}
+				if (comma == std::string::npos) { break; }
+				start = comma + 1;
+			}
+		}
+		if (const std::optional<StringView> name{ CommandLine::Get().GetOptionValue(u8"screenshot-name") })
+		{
+			_screenshotName = String{ *name };
+		}
 
 		// ViewportContext をレジストリ(slot_map)へ登録し、id を採番。context は視点記述子(scene/camera/size)のみで、
 		// 「どう描くか」(RenderSystem)は UiRenderer が RenderViewport へ渡す。
@@ -199,10 +264,34 @@ namespace zen
 		_lastTickTime = PlatformInstant::Now();
 		_clientList.Update(deltaSeconds);
 
+		// Engine のフレーム番号を各 ViewportContext へ配る(描画=UiApplication::Tick より前)。
+		// 履歴テクスチャのパリティや per-view 定数の frameIndex がこの値を参照する。
+		for (ViewportContext& context : _viewports)
+		{
+			context.SetFrameCount(_frameCount);
+		}
+
+		// 自動化: 指定フレームでスクリーンショット発行 / 終了(CI・自動チューニング用)。
+		if (_screenshotFrame != 0 && _frameCount == _screenshotFrame)
+		{
+			if (UiRenderer* renderer{ UiApplication::GetInstance() != nullptr
+				? UiApplication::GetInstance()->GetRenderer() : nullptr })
+			{
+				renderer->RequestScreenshot(_screenshotName);
+			}
+		}
+		if (_exitFrame != 0 && _frameCount >= _exitFrame)
+		{
+			_exitRequested = true;
+		}
+
 		// 描画データは保持型(WorldRenderBinding が World の変更時に push 済み)。ここでの毎フレーム抽出は無い。
 
 		// OSメッセージのポンプと描画処理を実行。
 		UiApplication::GetInstance()->Tick();
+
+		// デバッグ描画キューをフレーム末に前進(全ビューポートの flush が読んだ後)。one-shot を消し timed を減衰。
+		DebugDrawQueue::Get().EndFrame(deltaSeconds);
 
 		if (_renderSystem)
 		{
@@ -214,7 +303,7 @@ namespace zen
 
 	bool EngineLoop::IsExitRequested() const
 	{
-		return UiApplication::GetInstance() && UiApplication::GetInstance()->IsExitRequested();
+		return _exitRequested || (UiApplication::GetInstance() && UiApplication::GetInstance()->IsExitRequested());
 	}
 
 	void EngineLoop::Shutdown()

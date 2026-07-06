@@ -4,8 +4,8 @@ namespace ZenEditor.Reflection.Mock
 {
     /// <summary>
     /// エンジン未接続でも Details パネルを開発するための代表スキーマ。
-    /// UStaticMeshComponent 風のクラス階層(SceneComponent ← StaticMeshComponent)に、
-    /// bool/int/float/enum/struct/array と C++ 風 enum・Vector3 struct を含める。
+    /// 継承のあるクラス階層(SceneComponent ← StaticMeshComponent)に、
+    /// bool/int/float/enum/struct/array とランタイム C++ 相当の enum・Vector3 struct を含める。
     /// </summary>
     public sealed class MockSchemaProvider : ISchemaProvider
     {

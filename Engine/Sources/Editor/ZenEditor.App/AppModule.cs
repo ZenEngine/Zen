@@ -65,11 +65,13 @@ namespace ZenEditor.App
             services.AddSingleton<ISyncAssetPathResolver>(sp => new AssetPathResolver(
                 sp.GetRequiredService<Core.Assets.IAssetRegistry>(),
                 sp.GetRequiredService<Core.Assets.IContentMount>(),
-                sp.GetRequiredService<Core.Assets.IAssetTypeRegistry>()));
+                sp.GetRequiredService<Core.Assets.IAssetTypeRegistry>(),
+                sp.GetRequiredService<Core.Services.ILogService>()));
             services.AddSingleton<ViewportService>();
             services.AddSingleton<ViewportViewModel>();
             services.AddSingleton<LogPanelViewModel>();
             services.AddSingleton<HistoryPanelViewModel>();
+            services.AddSingleton<ToastHostViewModel>(); // トーストオーバーレイ(IToastService を購読)
             services.AddSingleton<MainWindowViewModel>();
         }
     }
