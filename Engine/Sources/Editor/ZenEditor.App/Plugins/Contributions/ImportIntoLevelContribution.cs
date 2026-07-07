@@ -181,14 +181,20 @@ namespace ZenEditor.App.Plugins.Contributions
                     continue;
                 }
 
+                // 役割ごとに圧縮を指定する(sRGB は Compression から導出=BaseColor のみ sRGB)。
+                // 色=BC1/BC3、法線=BC5、ラフネス/メタリック=パックマスク(PackedMask)。
                 AssetId albedoId = await ResolveTextureAsync(
-                    sourceDir, folderVirtual, textureByStem, material.AlbedoTexture, material.AlbedoTextureRelative);
+                    sourceDir, folderVirtual, textureByStem, material.AlbedoTexture, material.AlbedoTextureRelative,
+                    compression: TextureCompression.BaseColor);
                 AssetId normalId = await ResolveTextureAsync(
-                    sourceDir, folderVirtual, textureByStem, material.NormalTexture, material.NormalTextureRelative);
+                    sourceDir, folderVirtual, textureByStem, material.NormalTexture, material.NormalTextureRelative,
+                    compression: TextureCompression.NormalMap);
                 AssetId roughnessId = await ResolveTextureAsync(
-                    sourceDir, folderVirtual, textureByStem, material.RoughnessTexture, material.RoughnessTextureRelative);
+                    sourceDir, folderVirtual, textureByStem, material.RoughnessTexture, material.RoughnessTextureRelative,
+                    compression: TextureCompression.PackedMask);
                 AssetId metallicId = await ResolveTextureAsync(
-                    sourceDir, folderVirtual, textureByStem, material.MetallicTexture, material.MetallicTextureRelative);
+                    sourceDir, folderVirtual, textureByStem, material.MetallicTexture, material.MetallicTextureRelative,
+                    compression: TextureCompression.PackedMask);
 
                 // グラフ構築: Albedo テクスチャがあれば TextureSample.RGB → BaseColor、
                 // 無ければ Vector3(baseColor 係数)→ BaseColor。Roughness/Metallic もテクスチャがあれば
@@ -283,7 +289,7 @@ namespace ZenEditor.App.Plugins.Contributions
         /// </summary>
         private async Task<AssetId> ResolveTextureAsync(
             string sourceDir, string folderVirtual, Dictionary<string, AssetId> textureByStem,
-            string absolute, string relative)
+            string absolute, string relative, TextureCompression compression)
         {
             string fileName = Path.GetFileName(!string.IsNullOrEmpty(relative) ? relative : absolute);
             if (string.IsNullOrEmpty(fileName))
@@ -294,6 +300,9 @@ namespace ZenEditor.App.Plugins.Contributions
             string stem = Path.GetFileNameWithoutExtension(fileName);
             if (textureByStem.TryGetValue(stem, out AssetId existing))
             {
+                // 既存(共有 or 再インポート)テクスチャも役割どおりの圧縮へ矯正する。
+                // 変更するとソース payload が変わり、cook-on-resolve が自動で焼き直す。
+                await ApplyTextureRoleAsync(existing, compression);
                 return existing;
             }
 
@@ -332,7 +341,32 @@ namespace ZenEditor.App.Plugins.Contributions
                 return default;
             }
             textureByStem[stem] = record.AssetId;
+            await ApplyTextureRoleAsync(record.AssetId, compression);
             return record.AssetId;
+        }
+
+        /// <summary>
+        /// テクスチャアセットの Compression を役割どおりに矯正する(色=BaseColor / 法線=NormalMap /
+        /// ラフネス・メタリック=PackedMask)。sRGB は cook 時に Compression から導出される(BaseColor のみ sRGB)。
+        /// アセット既定は Compression=BaseColor。変更時はソース payload が変わり、cook-on-resolve
+        /// (ソースハッシュ判定)が自動で再 cook する(texcook が payload の Compression を読んでフォーマット/sRGB を決める)。
+        /// </summary>
+        private async Task ApplyTextureRoleAsync(AssetId id, TextureCompression compression)
+        {
+            if (compression == TextureCompression.BaseColor)
+            {
+                return; // アセット既定のまま(Compression=BaseColor)
+            }
+            AssetHandle<Texture2DAsset> handle = await _manager.LoadAssetAsync(new AssetId<Texture2DAsset>(id));
+            if (!handle.Id.IsValid || !_manager.TryGet(handle, out Texture2DAsset tex))
+            {
+                return;
+            }
+            if (tex.Compression != compression)
+            {
+                tex.Compression = compression;
+                await _manager.SaveAsync(tex);
+            }
         }
 
         // ===== エンティティ生成 =====

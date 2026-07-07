@@ -1,8 +1,12 @@
 #include "DebugViewPass.h"
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/PassConstants.h>
+#include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnCore/Math/Vector3.h>
+#include <cstring>
 
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
 #include <Passes/DebugView.PsDebugView.g.h>
@@ -27,16 +31,38 @@ namespace zen
 		desc.depthFormat = rhi::TextureFormat::Undefined;
 		desc.debugName = u8"DebugViewPipeline";
 		_pipeline = device.CreateGraphicsPipeline(desc);
+
+		// RT 検証ビュー(RayQuery 入り)。非対応ハードでは PSO 生成が失敗するため対応時のみ作る。
+		if (device.SupportsRayTracing())
+		{
+			desc.pixelShader = shaders.GetBytecode("Passes.DebugView", "PsDebugViewRt");
+			desc.debugName = u8"DebugViewRtPipeline";
+			_rtPipeline = device.CreateGraphicsPipeline(desc);
+		}
 	}
 
 	DebugViewPass::~DebugViewPass()
 	{
+		if (_rtPipeline.IsValid()) { _device.DestroyPipeline(_rtPipeline); }
 		if (_pipeline.IsValid()) { _device.DestroyPipeline(_pipeline); }
 	}
 
 	RGTextureHandle DebugViewPass::AddPass(RenderGraph& graph, const DebugViewInputs& inputs,
-		uint32_t width, uint32_t height, DebugViewMode mode, float exposure, float nearPlane)
+		uint32_t width, uint32_t height, DebugViewMode mode, float exposure, float nearPlane, RenderView& view)
 	{
+		// RT モードは専用 PSO(RayQuery 入り)。非対応デバイスで RT モードが選ばれたら基本 PSO
+		// (未知モード=マゼンタ)へフォールバックして落ちないようにする。
+		const bool isRtMode{ mode == DebugViewMode::RtAlbedo || mode == DebugViewMode::RtNormal
+			|| mode == DebugViewMode::RtInstance };
+		const rhi::PipelineHandle pipeline{ (isRtMode && _rtPipeline.IsValid()) ? _rtPipeline : _pipeline };
+
+		// カメラレイ復元(RT モード)。
+		const Matrix44f invViewProj{ view.ViewProj().InverseFast() };
+		float viewToWorldM[16];
+		const Matrix44f viewToWorld{ view.WorldToView().InverseFast() };
+		std::memcpy(viewToWorldM, &viewToWorld, sizeof(viewToWorldM));
+		const Vector3f cameraPos{ viewToWorldM[12], viewToWorldM[13], viewToWorldM[14] };
+
 		rhi::TextureDesc ldrDesc{};
 		ldrDesc.width = width;
 		ldrDesc.height = height;
@@ -63,7 +89,9 @@ namespace zen
 				passData.inputs.sceneColorHdr = builder.Read(inputs.sceneColorHdr, rhi::PipelineAccess::SrvPixel);
 				passData.output = builder.UseColorTarget(debugColor, rhi::RenderTargetAction::Clear_Store);
 			},
-			[device = &_device, pipeline = _pipeline, mode, exposure, nearPlane](
+			[device = &_device, pipeline, mode, exposure, nearPlane, invViewProj, cameraPos,
+				tlasSrv = inputs.tlasSrv, shadeTableSrv = inputs.shadeTableSrv,
+				shadeTableOffset = inputs.shadeTableOffset, ambientShSrv = inputs.ambientShSrv](
 				const RenderGraphRegistry& registry, const DebugViewPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。DebugView.slang の DebugViewPassConstants の生成ミラー。
@@ -77,6 +105,12 @@ namespace zen
 				constants.sceneColorIndex = device->GetSrvIndex(registry.GetTexture(passData.inputs.sceneColorHdr));
 				constants.exposure = exposure;
 				constants.nearPlane = nearPlane;
+				constants.tlasIndex = tlasSrv;
+				constants.shadeTableIndex = shadeTableSrv;
+				constants.shadeTableOffset = shadeTableOffset;
+				constants.invViewProj = invViewProj;
+				constants.cameraPos = cameraPos;
+				constants.ambientShIndex = ambientShSrv;
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形

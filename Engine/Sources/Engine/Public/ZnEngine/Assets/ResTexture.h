@@ -58,6 +58,7 @@ namespace zen
 		uint32_t _width{ 0 };
 		uint32_t _height{ 0 };
 		rhi::TextureFormat _format{ rhi::TextureFormat::R8G8B8A8_Unorm };
+		bool _srgb{ false }; // cooked の srgb フラグ(アルベド=true)。SRV を sRGB として読む。
 		std::vector<std::byte> _pixels{};
 	};
 }

@@ -1,5 +1,7 @@
 #include "ShadowRenderer.h"
 #include <ZnRenderer/ShaderLibrary.h>
+#include <ZnRenderer/PointLightFeature.h>
+#include <ZnRenderer/SpotLightFeature.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/PassConstants.h>
@@ -11,6 +13,8 @@
 #include <Passes/ShadowDepth.VsShadowDepth.g.h>
 // SDSM 深度リダクションのパス定数ミラー。
 #include <Passes/DepthReduce.CsDepthReduce.g.h>
+// ポイントライト距離マップのパス定数ミラー。
+#include <Passes/ShadowDistance.PsShadowDistance.g.h>
 
 namespace zen
 {
@@ -34,6 +38,21 @@ namespace zen
 			m[1] = up.GetX();    m[5] = up.GetY();    m[9] = up.GetZ();     m[13] = -Dot3(up, eye);
 			m[2] = back.GetX();  m[6] = back.GetY();  m[10] = back.GetZ();  m[14] = -Dot3(back, eye);
 			m[15] = 1.0f;
+			Matrix44f result{};
+			std::memcpy(&result, m, sizeof(m));
+			return result;
+		}
+
+		/** 透視投影(RH・標準 Z・正方形)。前方(-viewZ)∈[near,far] → z∈[0,1]。スポット/ポイント面用。 */
+		Matrix44f MakePerspectiveStandardZ(float fovYRadians, float nearZ, float farZ)
+		{
+			const float cot{ 1.0f / std::tan(0.5f * fovYRadians) };
+			float m[16]{};
+			m[0] = cot;
+			m[5] = cot;
+			m[10] = -farZ / (farZ - nearZ);          // z' = (-viewZ - near) * far / ((far-near) * -viewZ)
+			m[11] = -1.0f;                            // w = -viewZ
+			m[14] = -farZ * nearZ / (farZ - nearZ);
 			Matrix44f result{};
 			std::memcpy(&result, m, sizeof(m));
 			return result;
@@ -74,6 +93,21 @@ namespace zen
 		desc.debugName = u8"ShadowDepthPipeline";
 		_pipeline = device.CreateGraphicsPipeline(desc);
 
+		// ポイントライト距離マップ PSO(R16F 正規化距離 + D32。標準 Z・透視 90°)。
+		rhi::GraphicsPipelineDesc distanceDesc{};
+		distanceDesc.vertexShader = shaders.GetBytecode("Passes.ShadowDistance", "VsShadowDistance");
+		distanceDesc.pixelShader = shaders.GetBytecode("Passes.ShadowDistance", "PsShadowDistance");
+		distanceDesc.topology = rhi::PrimitiveTopology::TriangleList;
+		distanceDesc.raster.cullMode = rhi::CullMode::None;
+		distanceDesc.depthStencil.depthTestEnable = true;
+		distanceDesc.depthStencil.depthWriteEnable = true;
+		distanceDesc.depthStencil.depthCompareOp = rhi::CompareOp::Less;
+		distanceDesc.numColorTargets = 1;
+		distanceDesc.colorFormats[0] = rhi::TextureFormat::R16_Float;
+		distanceDesc.depthFormat = rhi::TextureFormat::D32_Float;
+		distanceDesc.debugName = u8"ShadowDistancePipeline";
+		_distancePipeline = device.CreateGraphicsPipeline(distanceDesc);
+
 		// ---- SDSM: 深度 min/max リダクション(CS)と readback リング。 ----
 		const auto makeComputePipeline = [&](const char* entryPoint, const char8_t* debugName)
 		{
@@ -89,6 +123,7 @@ namespace zen
 
 	ShadowRenderer::~ShadowRenderer()
 	{
+		if (_distancePipeline.IsValid()) { _device.DestroyPipeline(_distancePipeline); }
 		for (auto& [viewId, state] : _sdsmStates)
 		{
 			if (state.readback.IsValid()) { _device.DestroyBuffer(state.readback); }
@@ -204,6 +239,196 @@ namespace zen
 			});
 	}
 
+	ShadowRenderer::LocalShadowOutput ShadowRenderer::AddLocalLightShadowPasses(RenderGraph& graph,
+		const SpotLightFeature* spotLights, const PointLightFeature* pointLights, Span<const DrawPacket> packets)
+	{
+		LocalShadowOutput output{};
+
+		// packet 複製(pipeline/b1 クリア=パス先頭で set-once する規約。CSM と同じ)。
+		const auto makeClearedPackets = [&]() -> Span<DrawPacket>
+		{
+			const Span<DrawPacket> copy{ graph.AllocateFrameArray<DrawPacket>(packets.size()) };
+			if (!packets.empty())
+			{
+				std::memcpy(copy.data(), packets.data(), packets.size() * sizeof(DrawPacket));
+			}
+			for (DrawPacket& packet : copy)
+			{
+				packet.state.pipeline = rhi::PipelineHandle{};
+				packet.state.viewConstants = 0;
+			}
+			return copy;
+		};
+
+		// 面/スポット 1 枚ぶんの b1(viewProj)を transient で供給する。
+		const auto makeViewConstants = [&](const Matrix44f& viewProj) -> rhi::GpuVirtualAddress
+		{
+			shadowgen::gViewParamsCB perView{};
+			perView.viewProj = viewProj;
+			perView.invViewProj = Matrix44f::Identity;
+			perView.prevViewProj = viewProj;
+			perView.prevInvViewProj = Matrix44f::Identity;
+			const rhi::TransientAllocation allocation{ _device.AllocateTransient(sizeof(perView), 256) };
+			std::memcpy(allocation.cpuAddress, &perView, sizeof(perView));
+			return allocation.gpuAddress;
+		};
+
+		// ---- スポット(GPU バッファ順の先頭 kMaxShadowedSpots 灯。シェーダのライト index と同順)。 ----
+		if (spotLights != nullptr)
+		{
+			for (uint32_t i{ 0 }; i < LocalShadowOutput::kMaxShadowedSpots; ++i)
+			{
+				GpuSpotLight light{};
+				if (!spotLights->TryGetLight(i, light))
+				{
+					break;
+				}
+				const Vector3f position{ light.position[0], light.position[1], light.position[2] };
+				const Vector3f direction{ light.direction[0], light.direction[1], light.direction[2] };
+				const float directionLength{ direction.Length() };
+				if (directionLength <= 1.0e-6f)
+				{
+					break; // 不正な向き(index 対応を保つため以降も打ち切る)
+				}
+				const Vector3f forward{ direction * (1.0f / directionLength) };
+				const Vector3f seed{ (std::abs(forward.GetY()) > 0.99f) ? Vector3f{ 1.0f, 0.0f, 0.0f } : Vector3f{ 0.0f, 1.0f, 0.0f } };
+				const Vector3f right{ Vector3f::Cross(seed, forward).NormalizedUnsafe() };
+				const Vector3f up{ Vector3f::Cross(forward, right) };
+				const Vector3f back{ -forward.GetX(), -forward.GetY(), -forward.GetZ() };
+
+				// 円錐の外角ぴったりの透視(fov = 2·acos(cosOuter))。far = 減衰半径。
+				const float cosOuter{ std::fmin(std::fmax(light.cosOuter, -1.0f), 1.0f) };
+				const float fov{ 2.0f * std::acos(cosOuter) };
+				const float farZ{ std::fmax(light.radius, 0.5f) };
+				const Matrix44f viewProj{
+					MakePerspectiveStandardZ(fov, 0.05f, farZ) * MakeLightView(right, up, back, position) };
+				output.spotMatrices[i] = viewProj;
+
+				const rhi::GpuVirtualAddress viewConstants{ makeViewConstants(viewProj) };
+				const Span<DrawPacket> shadowPackets{ makeClearedPackets() };
+
+				rhi::TextureDesc depthDesc{};
+				depthDesc.width = 1024;
+				depthDesc.height = 1024;
+				depthDesc.format = rhi::TextureFormat::D32_Float;
+				depthDesc.usage = rhi::TextureUsage::DepthStencil | rhi::TextureUsage::ShaderResource;
+				depthDesc.clearDepth = 1.0f;
+				const RGTextureHandle shadowMap{ graph.CreateTexture(u8"SpotShadow", depthDesc) };
+
+				struct SpotPassData
+				{
+					RGTextureHandle depth{};
+					Span<const DrawPacket> packets{};
+				};
+				const SpotPassData& pass{ graph.AddRasterPass<SpotPassData>(
+					u8"SpotShadow",
+					[&](RenderGraphBuilder& builder, SpotPassData& passData)
+					{
+						passData.depth = builder.UseDepthTarget(shadowMap, rhi::DepthStencilTargetAction::Clear_Store, 1.0f);
+						passData.packets = Span<const DrawPacket>{ shadowPackets.data(), shadowPackets.size() };
+					},
+					[pipeline = _pipeline, viewConstants](
+						const RenderGraphRegistry&, const SpotPassData& passData, rhi::CommandContext& commandContext)
+					{
+						commandContext.SetPipeline(pipeline);
+						commandContext.SetViewConstants(viewConstants);
+						for (const DrawPacket& packet : passData.packets)
+						{
+							packet.Execute(commandContext);
+						}
+					}) };
+				output.spotMaps[i] = pass.depth;
+				output.spotCount = i + 1;
+			}
+		}
+
+		// ---- ポイント(先頭 1 灯・6 面の正規化距離マップ)。面基底は probe capture と同一規約。 ----
+		GpuPointLight pointLight{};
+		if (pointLights != nullptr && pointLights->TryGetLight(0, pointLight))
+		{
+			struct FaceBasis final
+			{
+				Vector3f right;
+				Vector3f up;
+				Vector3f forward;
+			};
+			// ライティング側(DeferredLighting.slang の kPointFaces)と**完全一致**させること。
+			static const FaceBasis kFaces[LocalShadowOutput::kPointFaces]{
+				{ { 0.0f, 0.0f, -1.0f }, { 0.0f, 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f } },   // +X
+				{ { 0.0f, 0.0f, 1.0f },  { 0.0f, 1.0f, 0.0f }, { -1.0f, 0.0f, 0.0f } },  // -X
+				{ { 1.0f, 0.0f, 0.0f },  { 0.0f, 0.0f, -1.0f }, { 0.0f, 1.0f, 0.0f } },  // +Y
+				{ { 1.0f, 0.0f, 0.0f },  { 0.0f, 0.0f, 1.0f },  { 0.0f, -1.0f, 0.0f } }, // -Y
+				{ { 1.0f, 0.0f, 0.0f },  { 0.0f, 1.0f, 0.0f },  { 0.0f, 0.0f, 1.0f } },  // +Z
+				{ { -1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f },  { 0.0f, 0.0f, -1.0f } }, // -Z
+			};
+
+			const Vector3f position{ pointLight.position[0], pointLight.position[1], pointLight.position[2] };
+			const float range{ std::fmax(pointLight.radius, 0.25f) };
+			constexpr float kHalfPi{ 1.5707963267948966f };
+			const Matrix44f proj{ MakePerspectiveStandardZ(kHalfPi, 0.05f, range) };
+
+			for (uint32_t face{ 0 }; face < LocalShadowOutput::kPointFaces; ++face)
+			{
+				const FaceBasis& basis{ kFaces[face] };
+				const Vector3f back{ -basis.forward.GetX(), -basis.forward.GetY(), -basis.forward.GetZ() };
+				const Matrix44f viewProj{ proj * MakeLightView(basis.right, basis.up, back, position) };
+				const rhi::GpuVirtualAddress viewConstants{ makeViewConstants(viewProj) };
+				const Span<DrawPacket> shadowPackets{ makeClearedPackets() };
+
+				rhi::TextureDesc distanceDesc{};
+				distanceDesc.width = 512;
+				distanceDesc.height = 512;
+				distanceDesc.format = rhi::TextureFormat::R16_Float;
+				distanceDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
+				const RGTextureHandle distanceMap{ graph.CreateTexture(u8"PointShadowFace", distanceDesc) };
+
+				rhi::TextureDesc depthDesc{};
+				depthDesc.width = 512;
+				depthDesc.height = 512;
+				depthDesc.format = rhi::TextureFormat::D32_Float;
+				depthDesc.usage = rhi::TextureUsage::DepthStencil;
+				depthDesc.clearDepth = 1.0f;
+				const RGTextureHandle faceDepth{ graph.CreateTexture(u8"PointShadowFaceDepth", depthDesc) };
+
+				struct PointPassData
+				{
+					RGTextureHandle distance{};
+					RGTextureHandle depth{};
+					Span<const DrawPacket> packets{};
+				};
+				const PointPassData& pass{ graph.AddRasterPass<PointPassData>(
+					u8"PointShadowFace",
+					[&](RenderGraphBuilder& builder, PointPassData& passData)
+					{
+						// クリア=1(最遠)。ジオメトリ無しの方向は「遮蔽なし」に落ちる。
+						passData.distance = builder.UseColorTarget(distanceMap, rhi::RenderTargetAction::Clear_Store,
+							LinearColor{ 1.0f, 1.0f, 1.0f, 1.0f });
+						passData.depth = builder.UseDepthTarget(faceDepth, rhi::DepthStencilTargetAction::Clear_DontStore, 1.0f);
+						passData.packets = Span<const DrawPacket>{ shadowPackets.data(), shadowPackets.size() };
+					},
+					[device = &_device, pipeline = _distancePipeline, viewConstants,
+						lightX = position.GetX(), lightY = position.GetY(), lightZ = position.GetZ(), invRange = 1.0f / range](
+						const RenderGraphRegistry&, const PointPassData& passData, rhi::CommandContext& commandContext)
+					{
+						shadowgen::gShadowDistanceCB constants{};
+						constants.lightPosition = Vector3f{ lightX, lightY, lightZ };
+						constants.invRange = invRange;
+						commandContext.SetPipeline(pipeline);
+						commandContext.SetViewConstants(viewConstants);
+						UploadPassConstants(*device, commandContext, constants);
+						for (const DrawPacket& packet : passData.packets)
+						{
+							packet.Execute(commandContext);
+						}
+					}) };
+				output.pointMaps[face] = pass.distance;
+			}
+			output.pointEnabled = true;
+		}
+
+		return output;
+	}
+
 	bool ShadowRenderer::TryReadVisibleRange(uint64_t viewId, uint64_t frameIndex, float nearPlane,
 		float& outMinDistance, float& outMaxDistance) const
 	{
@@ -295,6 +520,18 @@ namespace zen
 			float visibleMax{ 0.0f };
 			if (TryReadVisibleRange(mainView.ViewId(), mainView.FrameIndex(), nearPlane, visibleMin, visibleMax))
 			{
+				// ヒステリシス: 拡大(min 減少 / max 増加)は即時(影の欠けは許容しない)、縮小は
+				// 10%/frame に制限。カーテン通過などで視界が急変してもカスケードが 1 フレームで跳ばない。
+				SdsmViewState& state{ GetOrCreateSdsmState(mainView.ViewId()) };
+				if (state.rangeValid)
+				{
+					visibleMin = std::fmin(visibleMin, state.smoothedMin * 1.10f);
+					visibleMax = std::fmax(visibleMax, state.smoothedMax * 0.90f);
+				}
+				state.smoothedMin = visibleMin;
+				state.smoothedMax = visibleMax;
+				state.rangeValid = true;
+
 				const float step{ std::log(1.2f) };
 				visibleMin = std::exp(std::floor(std::log(std::fmax(visibleMin, nearPlane)) / step) * step);
 				visibleMax = std::exp(std::ceil(std::log(std::fmax(visibleMax, visibleMin)) / step) * step);
@@ -318,6 +555,12 @@ namespace zen
 			const float logSplit{ rangeNear * std::pow(rangeFar / rangeNear, t) };
 			const float uniformSplit{ rangeNear + (rangeFar - rangeNear) * t };
 			splits[i] = _settings.splitLambda * logSplit + (1.0f - _settings.splitLambda) * uniformSplit;
+		}
+		// シェーダのカスケード選択(ビュー深度 vs 分割距離)用に far 側の分割距離を出力する。
+		output.nearPlane = nearPlane;
+		for (uint32_t i{ 0 }; i < kCount; ++i)
+		{
+			output.splits[i] = splits[i + 1];
 		}
 
 		const float k2{ tanHalfX * tanHalfX + tanHalfY * tanHalfY };

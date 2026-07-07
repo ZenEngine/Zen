@@ -61,6 +61,10 @@ namespace zen::rhi
 		void DrawIndexedIndirect(BufferHandle, uint64_t, uint32_t, BufferHandle = {}, uint64_t = 0) {}
 		void DispatchIndirect(BufferHandle, uint64_t) {}
 
+		// レイトレース加速構造(no-op)
+		void BuildBlas(AccelStructHandle) {}
+		void BuildTlas(AccelStructHandle, zen::Span<const TlasInstance>) {}
+
 		//------------------------------------------------------------------
 		// バリア
 		//------------------------------------------------------------------

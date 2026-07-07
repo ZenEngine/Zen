@@ -12,9 +12,34 @@ namespace ZenEditor.SceneOutliner.Views
         private IReadOnlyList<AbstractSceneOutlinerTreeItem> _draggedItems =
             new List<AbstractSceneOutlinerTreeItem>();
 
+        private SceneOutlinerViewModel? _vm;
+
         public SceneOutliner()
         {
             InitializeComponent();
+            DataContextChanged += OnDataContextChanged;
+        }
+
+        private void OnDataContextChanged(object? sender, System.EventArgs e)
+        {
+            if (_vm != null)
+            {
+                _vm.ScrollToRowRequested -= OnScrollToRowRequested;
+            }
+            _vm = DataContext as SceneOutlinerViewModel;
+            if (_vm != null)
+            {
+                _vm.ScrollToRowRequested += OnScrollToRowRequested;
+            }
+        }
+
+        // 外部選択(ランタイムのピッキング等)で選ばれた行を表示領域へ。祖先展開直後のレイアウト確定後に実行する。
+        private void OnScrollToRowRequested(int rowIndex)
+        {
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                this.FindControl<TreeDataGrid>("Tree")?.RowsPresenter?.BringIntoView(rowIndex);
+            }, Avalonia.Threading.DispatcherPriority.Background);
         }
 
         // リネーム(F2)は中央のコマンド/キーマップ(Outliner.Rename)へ統一。InputManager が

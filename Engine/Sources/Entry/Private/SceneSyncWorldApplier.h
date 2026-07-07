@@ -28,6 +28,12 @@ namespace zen
 		/** 1 メッセージ(payload)を適用する。壊れた/未知のメッセージは無視(寛容)。 */
 		void Apply(Span<const std::byte> payload);
 
+		/** エディタ採番 id → native EntityId raw(未知は 0)。選択セット(SetSelection)の越境変換に使う。 */
+		[[nodiscard]] uint64_t ToNativeRaw(uint64_t editorId) const;
+
+		/** native EntityId raw → エディタ採番 id(未知は 0)。ピック結果(PickResult)の越境変換に使う。 */
+		[[nodiscard]] uint64_t ToEditorId(uint64_t nativeRaw) const;
+
 	private:
 		void BeginLoad();
 		void EndLoad();

@@ -30,7 +30,8 @@ namespace zen
 
 		rhi::BufferDesc indexDesc{};
 		indexDesc.sizeInBytes = indexData.size();
-		indexDesc.usage = rhi::BufferUsage::Index | rhi::BufferUsage::CopyDst;
+		// ShaderResource: レイトレースのヒットシェーディング(PrimitiveIndex→頂点)が raw SRV で読む。
+		indexDesc.usage = rhi::BufferUsage::Index | rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst;
 		indexDesc.memory = rhi::MemoryAccess::GpuOnly;
 		indexDesc.debugName = debugName;
 		mesh._indexBuffer = device.CreateBuffer(indexDesc);

@@ -38,7 +38,15 @@ namespace ZenEditor.Ipc
             ConsoleCommand = 4, // エディタ → ランタイムのコンソールコマンド実行(payload = UTF-8 のコマンド行)。
             ConsoleCatalog = 5, // ランタイム → エディタのコンソールカタログ(接続時に一度。補完用)。
             Notification = 6,   // ランタイム → エディタの通知(トースト用。GPUキャプチャ完了など)。
+            PickResult = 7,     // ランタイム → エディタのピック結果(ビューポートクリック。entityId + 修飾キー)。
+            SetSelection = 8,   // エディタ → ランタイムの選択セット(アウトライン表示対象の entityId 群)。
         }
+
+        /// <summary>
+        /// ランタイムのビューポートクリックで確定したピック結果。<see cref="EntityId"/> は SceneSync の
+        /// EntityId(uint64)そのまま(0 = 何もない場所をクリック)。<see cref="Modifiers"/> は bit0=Ctrl, bit1=Shift。
+        /// </summary>
+        public readonly record struct RuntimePickResult(ulong EntityId, byte Modifiers);
 
         /// <summary>
         /// ランタイムから届いた 1 行のログ。<see cref="Verbosity"/> は C++ <c>zen::LogLevel</c>(Trace=0..Fatal=5)
@@ -71,6 +79,9 @@ namespace ZenEditor.Ipc
 
         /// <summary>ランタイムから通知(トースト)を受信したとき(任意スレッド。UI 側でマーシャリングすること)。</summary>
         public event Action<RuntimeNotification>? NotificationReceived;
+
+        /// <summary>ランタイムのピック結果を受信したとき(任意スレッド。UI 側でマーシャリングすること)。</summary>
+        public event Action<RuntimePickResult>? PickResultReceived;
 
         private TcpListener? _listener;
         private NetworkStream? _stream;
@@ -169,7 +180,27 @@ namespace ZenEditor.Ipc
                         NotificationReceived?.Invoke(notification);
                     }
                     break;
+                case MessageType.PickResult:
+                    if (TryDecodePickResult(payload, out RuntimePickResult pick))
+                    {
+                        PickResultReceived?.Invoke(pick);
+                    }
+                    break;
             }
+        }
+
+        // ピック結果本文: [u64 entityId][u8 modifiers](C++ EditorLink.SendPickResult と一致)。
+        // 壊れたフレームは false(無害化。接続は維持する)。
+        private static bool TryDecodePickResult(byte[] payload, out RuntimePickResult pick)
+        {
+            pick = default;
+            if (payload.Length < 9)
+            {
+                return false;
+            }
+            ulong entityId = BinaryPrimitives.ReadUInt64LittleEndian(payload.AsSpan(0, 8));
+            pick = new RuntimePickResult(entityId, payload[8]);
+            return true;
         }
 
         // 通知本文: [u8 severity][message][linkLabel][linkPath](文字列は [i32 len][utf8]。C++ SendNotification と一致)。
@@ -303,6 +334,21 @@ namespace ZenEditor.Ipc
         /// </summary>
         public Task SendConsoleCommandAsync(string commandLine) =>
             SendAsync(MessageType.ConsoleCommand, Encoding.UTF8.GetBytes(commandLine));
+
+        /// <summary>
+        /// 選択セットをランタイムへ送る(選択アウトラインの表示対象)。本文: [i32 count][u64 entityId]…。
+        /// 空リスト = 選択解除。未接続なら何もしない。
+        /// </summary>
+        public Task SendSetSelectionAsync(IReadOnlyList<ulong> entityIds)
+        {
+            var payload = new byte[4 + entityIds.Count * 8];
+            BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(0, 4), entityIds.Count);
+            for (int i = 0; i < entityIds.Count; i++)
+            {
+                BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(4 + i * 8, 8), entityIds[i]);
+            }
+            return SendAsync(MessageType.SetSelection, payload);
+        }
 
         private async Task SendAsync(MessageType type, byte[] payload)
         {

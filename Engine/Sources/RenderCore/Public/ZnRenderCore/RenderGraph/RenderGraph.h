@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnRenderCore/RenderCoreApi.h>
 #include "RenderGraphHandle.h"
+#include "RenderGraphBlackboard.h"
 #include "RenderGraphPass.h"
 #include "RenderGraphRegistry.h"
 #include "RenderGraphPool.h"
@@ -28,7 +29,10 @@ namespace zen
 	*   4. Execute()でコマンドの記録とサブミットを行う(Presentとプールのエージングは呼び出し側)。
 	*
 	* 設計:
-	* - ハンドルはバージョン付き(書き込みごとに新バージョン)。依存関係はバージョン単位で追跡される。
+	* - ハンドルは**リソースの同一性**を表す(version-less 意味論)。Read/Write は宣言時点の最新
+	*   バージョンへ自動束縛され、依存関係は内部のバージョン単位で追跡される(WAW は宣言順で連鎖)。
+	*   write が返す新ハンドルは同じリソースを指すため、連鎖させてもさせなくても等価。
+	* - 「論理リソースの現在のハンドル」(物理差し替えを伴う SceneColor 等)は Blackboard() で共有する。
 	* - 出力が消費されないパスは参照カウントでカリングされる。
 	* - バリアは宣言されたPipelineAccessから自動導出される。レイアウト遷移が必要なテクスチャだけ
 	*   TextureBarrierになり、それ以外はパス単位でマージされたグローバルバリア1つに畳まれる。
@@ -94,6 +98,13 @@ namespace zen
 		{
 			return AddPassInternal<PassData>(name, RGPassType::Compute, true, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
 		}
+
+		//------------------------------------------------------------------
+		// Blackboard(フレーム寿命の論理リソース共有)
+		//------------------------------------------------------------------
+
+		[[nodiscard]] RenderGraphBlackboard& Blackboard() noexcept { return _blackboard; }
+		[[nodiscard]] const RenderGraphBlackboard& Blackboard() const noexcept { return _blackboard; }
 
 		//------------------------------------------------------------------
 		// フレームメモリ(CPU)
@@ -256,6 +267,8 @@ namespace zen
 
 		std::pmr::monotonic_buffer_resource _memoryResource{ 1024 * 1024 }; // 1MB。足りなければ内部で拡張される。
 		std::pmr::polymorphic_allocator<> _allocator{ &_memoryResource };
+
+		RenderGraphBlackboard _blackboard{}; // 論理リソースの現在ハンドル共有(フレーム寿命=グラフと同じ)
 
 		std::pmr::vector<TextureRecord> _textures{ &_memoryResource };
 		std::pmr::vector<BufferRecord> _buffers{ &_memoryResource };

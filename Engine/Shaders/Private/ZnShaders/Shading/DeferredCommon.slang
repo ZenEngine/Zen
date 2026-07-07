@@ -116,9 +116,9 @@ public float3 EvaluateDirectBrdf(float3 n, float3 v, float3 l, float nDotV, floa
     return (diffuse + specular) * nDotL;
 }
 
-// 放射照度 SH9 の評価(SkyLightCapture.slang の ShBasis と同一基底)。
-// 係数は cosine 畳み込みと 1/π を焼き込み済みなので、この和がそのまま diffuse 係数になる。
-public float3 EvaluateIrradianceSh(uint bufferIndex, float3 n)
+// 放射照度 SH9 の評価(SkyLightCapture.slang の ShBasis と同一基底)。バッファ内の任意オフセット
+// (プローブアトラス: probeIndex×144B)から読む。係数は cosine 畳み込みと 1/π を焼き込み済み。
+public float3 EvaluateIrradianceShAt(uint bufferIndex, uint byteOffset, float3 n)
 {
     DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)bufferIndex;
     ByteAddressBuffer sh = handle;
@@ -137,7 +137,53 @@ public float3 EvaluateIrradianceSh(uint bufferIndex, float3 n)
     float3 irradiance = 0.0;
     for (uint i = 0; i < 9; ++i)
     {
-        irradiance += asfloat(sh.Load4(i * 16).xyz) * y[i];
+        irradiance += asfloat(sh.Load4(byteOffset + i * 16).xyz) * y[i];
     }
     return max(irradiance, 0.0); // L2 近似のリンギングで負になり得る
+}
+
+public float3 EvaluateIrradianceSh(uint bufferIndex, float3 n)
+{
+    return EvaluateIrradianceShAt(bufferIndex, 0, n);
+}
+
+/**
+* プローブボリューム(SH9 グリッド)の放射照度サンプル。周囲 8 プローブの三線形補間。
+* プローブ index = x + Nx*(y + Ny*z)(ProbeBake.CsProbeVolumeBake と同一規約)。
+* outWeight: ボリューム境界の半セルでフェードする採用率(0=外・呼び出し側が空 SH へブレンド)。
+*/
+public float3 SampleProbeVolume(uint atlasIndex, float3 gridOriginWs, float3 gridSpacingWs,
+    uint3 gridCounts, float3 worldPos, float3 n, out float outWeight)
+{
+    const float3 maxCoord = float3(gridCounts) - 1.0;
+    const float3 local = (worldPos - gridOriginWs) / gridSpacingWs; // グリッド座標(プローブ間隔単位)
+
+    // 境界フェード: 端の半セルで 1→0(外は 0)。ボリューム外や境界面での継ぎ目を隠す。
+    const float3 edge = min(local, maxCoord - local);
+    outWeight = saturate(min(edge.x, min(edge.y, edge.z)) / 0.5);
+    if (outWeight <= 0.0)
+    {
+        return float3(0.0, 0.0, 0.0);
+    }
+
+    const float3 clamped = clamp(local, float3(0.0, 0.0, 0.0), maxCoord);
+    const uint3 base = uint3(min(floor(clamped), maxCoord - 1.0));
+    const float3 f = saturate(clamped - float3(base));
+
+    float3 irradiance = 0.0;
+    [unroll]
+    for (uint corner = 0; corner < 8; ++corner)
+    {
+        const uint3 offset = uint3(corner & 1u, (corner >> 1) & 1u, (corner >> 2) & 1u);
+        const uint3 coord = base + offset;
+        const float3 w3 = lerp(1.0 - f, f, float3(offset));
+        const float w = w3.x * w3.y * w3.z;
+        if (w <= 0.0)
+        {
+            continue;
+        }
+        const uint probeIndex = coord.x + gridCounts.x * (coord.y + gridCounts.y * coord.z);
+        irradiance += w * EvaluateIrradianceShAt(atlasIndex, probeIndex * 144, n);
+    }
+    return irradiance;
 }

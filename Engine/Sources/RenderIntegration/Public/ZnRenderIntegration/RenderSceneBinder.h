@@ -4,6 +4,7 @@
 #include <ZnEngine/Assets/ResourceManager.h> // GuidHash(Guid キーの materialId キャッシュ)
 #include <ZnRenderer/RenderScene.h>            // features(handle 型含む)は scene が所有
 #include <ZnCore/Math/Vector3.h>              // ComponentBinding::probePosition(値保持)
+#include <ZnCore/Containers/Span.h>           // SetSelectedEntities(複数選択の EntityId 群)
 #include <cstdint>
 #include <unordered_map>
 #include <vector>
@@ -76,6 +77,19 @@ namespace zen
 		*/
 		void InvalidateMaterial(const Guid& guid);
 
+		/**
+		* GPU ピッキング結果(PickingPass の pickingId)→ エンティティ(EntityId raw)の解決。
+		* 0 / 未登録は 0 を返す(何もない)。採番はメッシュ binding 生成時にここが行う。
+		*/
+		[[nodiscard]] uint64_t ResolvePickingId(uint32_t pickingId) const;
+
+		/**
+		* 選択セットを差し替える(複数選択)。全メッシュの選択を解除してから、指定エンティティの
+		* メッシュ binding に選択フラグを立てる(選択アウトラインのマスク描画対象になる)。
+		* 空 Span = 選択解除のみ。エディタの選択同期(将来の IPC)がここを呼ぶ。
+		*/
+		void SetSelectedEntities(Span<const uint64_t> entityRaws);
+
 	private:
 		/** 1 component ぶんの描画側 handle(kind で使い分け)。 */
 		struct ComponentBinding final
@@ -96,6 +110,7 @@ namespace zen
 			SpotLightHandle spotLight{};                // SpotLight
 			DirectionalLightHandle directionalLight{};  // DirectionalLight
 			Vector3f probePosition{};                   // ReflectionProbe: 直近要求位置(移動検出=再キャプチャ判定用)
+			uint32_t pickingId{ 0 };                    // StaticMesh: GPU ピッキング ID(採番はここ。0 = 未採番)
 			bool unresolvedRefs{ false };               // StaticMesh: mesh/材料の参照に未解決がある(RegisterAssetPath で再試行)
 			uint64_t entityRaw{ 0 };                    // 所属 entity(RetryUnresolvedMeshes が SyncEntity し直す用)
 		};
@@ -131,6 +146,8 @@ namespace zen
 
 		std::unordered_map<uint64_t, ComponentBinding> _components{};    // runtime ComponentID → binding
 		std::unordered_map<uint64_t, std::vector<uint64_t>> _entities{}; // EntityId raw → ComponentID 群(diff/解放用)
+		std::unordered_map<uint32_t, uint64_t> _pickingEntities{};       // pickingId → EntityId raw(GPU ピッキングの解決)
+		uint32_t _nextPickingId{ 1 };                                    // ピッキング ID 採番(0 = 無効なので 1 始まり)
 		std::unordered_map<Guid, MeshMaterialBinding, GuidHash> _materialBindings{}; // マテリアル Guid → {PSO, パラメータオフセット}
 	};
 }

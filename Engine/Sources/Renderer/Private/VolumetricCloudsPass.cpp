@@ -135,7 +135,7 @@ namespace zen
 
 	RGTextureHandle VolumetricCloudsPass::AddPasses(RenderGraph& graph, const SkyAtmosphereParams& skyParams,
 		const DirectionalLightFeature* directionalLights, RenderView& view,
-		RGTextureHandle sceneDepth, RGTextureHandle sceneColor, uint32_t debugMode)
+		RGTextureHandle sceneDepth, RGTextureHandle sceneColor, uint32_t debugMode, uint32_t skyIrradianceShSrv)
 	{
 		// ベイク翌フレームからサンプル可能(終端 SRV 遷移がグラフ末尾のため。SkyLightFeature と同様)。
 		_readyForSampling = _noiseBaked;
@@ -272,6 +272,7 @@ namespace zen
 		clouds.noiseIndex = _noiseCompositeSrv;
 		clouds.weatherMapIndex = _weatherMapSrv;
 		clouds.debugMode = debugMode;
+		clouds.skyIrradianceShIndex = skyIrradianceShSrv; // 環境光色 = 天頂の空 SH(無効=太陽色フォールバック)
 
 		// ---- 1) 雲レイマーチ: 深度を読み、散乱(premult)+ 代表距離を MRT へ書く。 ----
 		const uint32_t width{ view.Width() };

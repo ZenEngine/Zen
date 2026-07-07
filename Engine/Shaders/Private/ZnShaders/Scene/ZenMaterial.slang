@@ -48,7 +48,9 @@ public struct MaterialSurface
 // encodedNormalTS は**テクスチャ符号化([0,1])**のタンジェント空間法線(サンプル値をそのまま渡す)。
 public float3 PerturbNormalFromMap(SurfaceContext ctx, float3 encodedNormalTS)
 {
-    const float3 normalTS = normalize(encodedNormalTS * 2.0 - 1.0);
+    // Z はサンプルの B ではなく XY から再構成する(BC5=RG 2ch のノーマルにも対応。単位半球 +Z 前提)。
+    const float2 nxy = encodedNormalTS.xy * 2.0 - 1.0;
+    const float3 normalTS = float3(nxy, sqrt(saturate(1.0 - dot(nxy, nxy))));
     const float3 n = normalize(ctx.normalWS);
     const float3 dp1 = ddx(ctx.positionWS);
     const float3 dp2 = ddy(ctx.positionWS);

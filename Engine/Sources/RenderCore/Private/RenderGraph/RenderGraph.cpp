@@ -41,12 +41,16 @@ namespace zen
 	// RenderGraphBuilder
 	//----------------------------------------------------------------------
 
+	// version-less 意味論: ハンドルは**リソースの同一性のみ**を表し、Read/Write は宣言時点の最新バージョンへ
+	// 自動束縛される(UE RDG と同じ)。線形なフレームでは過去バージョンの内容は取得不能なので、古い version の
+	// 指定は「介在する write を知らない」だけであり、機能選択ではない。version はグラフ内部の WAW/RAW 追跡
+	// (VersionInfo)にのみ使う。write が返す新ハンドルの連鎖(probe 面コピー等)は従来どおり有効(冗長なだけ)。
+
 	RGTextureHandle RenderGraphBuilder::Read(RGTextureHandle handle, rhi::PipelineAccess access)
 	{
 		ValidateAccess(access);
 		auto& record{ _renderGraph._textures[handle.index] };
-		// 古いバージョンの読み取りは、その内容が既に上書きされているため不正。
-		ZEN_EXPECTS(handle.version == record.latestVersion);
+		handle.version = record.latestVersion; // 宣言順=データフロー(immediate-mode 構築)なので常に最新へ
 
 		RenderGraph::VersionInfo& version{ record.versions[handle.version] };
 		++version.readerCount;
@@ -60,7 +64,7 @@ namespace zen
 	{
 		ValidateAccess(access);
 		auto& record{ _renderGraph._buffers[handle.index] };
-		ZEN_EXPECTS(handle.version == record.latestVersion);
+		handle.version = record.latestVersion;
 
 		RenderGraph::VersionInfo& version{ record.versions[handle.version] };
 		++version.readerCount;
@@ -74,7 +78,7 @@ namespace zen
 	{
 		ValidateAccess(access);
 		auto& record{ _renderGraph._textures[handle.index] };
-		ZEN_EXPECTS(handle.version == record.latestVersion);
+		handle.version = record.latestVersion; // WAW は宣言順で連鎖(最新版の上に積む)
 
 		// Read-Modify-Write: 直前バージョンの生産者をカリングから保護する。
 		++record.versions[handle.version].readerCount;
@@ -99,7 +103,7 @@ namespace zen
 	{
 		ValidateAccess(access);
 		auto& record{ _renderGraph._buffers[handle.index] };
-		ZEN_EXPECTS(handle.version == record.latestVersion);
+		handle.version = record.latestVersion; // WAW は宣言順で連鎖(最新版の上に積む)
 
 		++record.versions[handle.version].readerCount;
 
@@ -139,6 +143,10 @@ namespace zen
 		ZEN_EXPECTS(_pass._type == RGPassType::Raster);
 		ZEN_EXPECTS(!_pass._depthAttachment.texture.IsValid());
 
+		// 読み取り専用はクリア(=書き込み)と両立しない(実行側 CommandContext でも検査される)。
+		ZEN_EXPECTS(!readOnly || (action != rhi::DepthStencilTargetAction::Clear_Store
+			&& action != rhi::DepthStencilTargetAction::Clear_DontStore));
+
 		const RGTextureHandle resultHandle{ readOnly
 			? Read(handle, rhi::PipelineAccess::DsvRead)
 			: Write(handle, rhi::PipelineAccess::DsvWrite) };
@@ -147,7 +155,8 @@ namespace zen
 		{
 			.texture = resultHandle,
 			.action = action,
-			.clearDepth = clearDepth
+			.clearDepth = clearDepth,
+			.readOnly = readOnly
 		};
 		return resultHandle;
 	}
@@ -793,7 +802,8 @@ namespace zen
 						.texture = _textures[pass._depthAttachment.texture.index].physical,
 						.depthAction = pass._depthAttachment.action,
 						.clearDepth = pass._depthAttachment.clearDepth,
-						.clearStencil = pass._depthAttachment.clearStencil
+						.clearStencil = pass._depthAttachment.clearStencil,
+						.readOnly = pass._depthAttachment.readOnly
 					};
 				}
 

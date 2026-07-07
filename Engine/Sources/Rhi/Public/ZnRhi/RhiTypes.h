@@ -62,6 +62,8 @@ namespace zen::rhi
 	using PipelineHandle = THandle<struct PipelineHandleTag>;
 	/** GPUヒープ。Placedリソースの配置先で、エイリアシング(同一メモリの時分割)が可能。 */
 	using HeapHandle = THandle<struct HeapHandleTag>;
+	/** レイトレース加速構造(BLAS/TLAS)。TLAS は bindless SRV でシェーダの RayQuery から参照する。 */
+	using AccelStructHandle = THandle<struct AccelStructHandleTag>;
 
 	//----------------------------------------------------------------------
 	// 基本enum
@@ -201,6 +203,11 @@ namespace zen::rhi
 		// ReadWrite系
 		UavCompute = 1 << 11,
 		UavGraphics = 1 << 12,
+
+		// レイトレース加速構造。Build は BLAS/TLAS のビルド(書き込み+入力 BLAS の読み)、
+		// Read はシェーダの RayQuery からの参照。
+		AccelStructBuild = 1 << 13,
+		AccelStructRead = 1 << 14,
 	};
 	ZEN_IMPLEMENT_FLAG_OPERATORS(PipelineAccess)
 
@@ -216,6 +223,7 @@ namespace zen::rhi
 		RenderTarget,
 		DepthStencilWrite,
 		DepthStencilRead,
+		GenericRead, // 複数種の読み取り併用(例: readOnly depth + SRV)。D3D12 の GENERIC_READ に対応
 		UnorderedAccess,
 		CopySource,
 		CopyDest,
@@ -244,6 +252,11 @@ namespace zen::rhi
 		}
 		if (has(PipelineAccess::DsvRead))
 		{
+			// readOnly depth と SRV の同時読みは GENERIC_READ(D3D12 側 ToTextureLayout と同じ優先順位)。
+			if (has(PipelineAccess::SrvCompute) || has(PipelineAccess::SrvPixel) || has(PipelineAccess::SrvNonPixel))
+			{
+				return TextureLayoutClass::GenericRead;
+			}
 			return TextureLayoutClass::DepthStencilRead;
 		}
 		if (has(PipelineAccess::UavCompute) || has(PipelineAccess::UavGraphics))
@@ -357,6 +370,51 @@ namespace zen::rhi
 		BufferUsage usage{ BufferUsage::None };
 		MemoryAccess memory{ MemoryAccess::GpuOnly };
 		const char8_t* debugName{ nullptr };
+	};
+
+	//----------------------------------------------------------------------
+	// レイトレース加速構造(BLAS/TLAS)
+	//
+	// 対象はインラインレイトレース(シェーダ内 RayQuery)のみ。専用のレイトレースパイプライン/
+	// シェーダテーブルは持たない(bindless 一本化の方針と揃える: TLAS は SRV index で参照する)。
+	// 生成は Device(サイズ確定+バッファ確保)、ビルドは CommandContext(GPU 実行)。
+	// ビルド→参照の同期は PipelineAccess::AccelStructBuild/AccelStructRead のグローバルバリア。
+	//----------------------------------------------------------------------
+
+	/** BLAS の三角形ジオメトリ 1 レンジ(頂点は先頭 12B が float3 position の前提)。 */
+	struct BlasTriangleGeometry final
+	{
+		BufferHandle vertexBuffer{};
+		uint64_t vertexOffsetBytes{ 0 };
+		uint32_t vertexCount{ 0 };
+		uint32_t vertexStrideBytes{ 0 };
+		BufferHandle indexBuffer{};
+		uint64_t indexOffsetBytes{ 0 };
+		uint32_t indexCount{ 0 };
+		bool uint16Indices{ false }; // false = 32bit インデックス
+		bool opaque{ true };         // 不透明(any-hit 不要)。アルファテストを撃ちたい場合 false
+	};
+
+	struct BlasDesc final
+	{
+		const BlasTriangleGeometry* geometries{ nullptr };
+		uint32_t geometryCount{ 0 };
+		const char8_t* debugName{ nullptr };
+	};
+
+	struct TlasDesc final
+	{
+		uint32_t maxInstances{ 0 }; // ビルド時に渡せるインスタンス数の上限(結果バッファのサイズ確定用)
+		const char8_t* debugName{ nullptr };
+	};
+
+	/** TLAS のインスタンス(CommandContext::BuildTlas へ渡す)。 */
+	struct TlasInstance final
+	{
+		float transform[12]{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 }; // 行優先 3x4(ワールド行列の上 3 行)
+		uint32_t instanceId{ 0 }; // シェーダの InstanceID()(下位 24bit)
+		uint8_t mask{ 0xFF };     // RayQuery の InstanceInclusionMask と AND
+		AccelStructHandle blas{};
 	};
 
 	enum class TextureUsage : uint8_t
@@ -615,6 +673,8 @@ namespace zen::rhi
 			DepthStencilTargetAction depthAction{ DepthStencilTargetAction::DontLoad_DontStore };
 			float clearDepth{ 0.0f };
 			uint8_t clearStencil{ 0 };
+			/** 読み取り専用 DSV でバインドする(深度テストのみ。クリア/書き込み不可。状態は DsvRead と整合)。 */
+			bool readOnly{ false };
 		};
 
 		ColorAttachment colorAttachments[MaxColorAttachments]{};

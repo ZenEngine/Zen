@@ -62,6 +62,16 @@ namespace zen::rhi
 		[[nodiscard]] PipelineHandle CreateComputePipeline(const ComputePipelineDesc& desc);
 		void DestroyPipeline(PipelineHandle handle);
 
+		//------------------------------------------------------------------
+		// レイトレース加速構造(no-op: 非対応として振る舞う)
+		//------------------------------------------------------------------
+
+		[[nodiscard]] bool SupportsRayTracing() const noexcept { return false; }
+		[[nodiscard]] AccelStructHandle CreateBlas(const BlasDesc&) { return {}; }
+		[[nodiscard]] AccelStructHandle CreateTlas(const TlasDesc&) { return {}; }
+		void DestroyAccelStruct(AccelStructHandle) {}
+		[[nodiscard]] DescriptorIndex GetSrvIndex(AccelStructHandle) const { return InvalidBindlessIndex; }
+
 		[[nodiscard]] const TextureDesc& GetTextureDesc(TextureHandle handle) const { return _textures.Get(handle).desc; }
 		[[nodiscard]] const BufferDesc& GetBufferDesc(BufferHandle handle) const { return _buffers.Get(handle).desc; }
 

@@ -137,6 +137,7 @@ namespace zen
 		}
 		_components.clear();
 		_entities.clear();
+		_pickingEntities.clear(); // 採番カウンタは進めたまま(ID 再利用による誤ピックを避ける)
 	}
 
 	void RenderSceneBinder::RetryUnresolvedMeshes()
@@ -282,6 +283,10 @@ namespace zen
 		if (binding.mesh == MeshHandle{})
 		{
 			binding.mesh = _meshFeature.AcquireMesh(resource, std::move(slotMaterials), transform);
+			// GPU ピッキング ID を採番して entity と対応づける(PickingPass の結果はこの ID で返る)。
+			binding.pickingId = _nextPickingId++;
+			_pickingEntities.emplace(binding.pickingId, entityRaw);
+			_meshFeature.SetPickingId(binding.mesh, binding.pickingId);
 		}
 		else
 		{
@@ -305,6 +310,17 @@ namespace zen
 		binding.paramOffset = _materials.RegisterBlock(material.ParamBlock());
 		// 生成シェーダを持つマテリアルは PSO を hash で共有解決。無し(既定/palette/v1)は DefaultPipeline。
 		binding.pipeline = _materialShaders.GetOrCreate(material.SourceHash(), material.PixelShader());
+		// レイトレースのヒットシェーディング用アルベド近似: 先頭のテクスチャ参照の解決済み SRV を採用する
+		// (インポートのグラフはアルベドサンプルを最初に接続する慣習。生成マテリアルの完全評価は
+		// レイでは実行できないため近似で持つ。参照なし/未解決は invalid=シェーダが定数色で描く)。
+		{
+			const Span<const ResMaterial::TextureRef> textures{ material.Textures() };
+			const Span<const std::byte> block{ material.ParamBlock() };
+			if (!textures.empty() && textures[0].offsetInBlock + sizeof(uint32_t) <= block.size())
+			{
+				std::memcpy(&binding.rtAlbedoTextureSrv, block.data() + textures[0].offsetInBlock, sizeof(uint32_t));
+			}
+		}
 		// 登録は attach/編集時のみ=その場で反映(件数小。dirty range 化は将来)。Upload が容量拡張で
 		// バッファを再生成しても、描画側(MeshFeature)は SRV を record 時に毎フレーム pull するので安全。
 		_materials.Upload();
@@ -508,6 +524,7 @@ namespace zen
 		{
 		case ComponentBinding::Kind::StaticMesh:
 			_meshFeature.ReleaseMesh(it->second.mesh); // 無効ハンドル(未取得)は no-op(冪等)
+			_pickingEntities.erase(it->second.pickingId); // ピッキング ID の対応も外す(0 は no-op)
 			break;
 		case ComponentBinding::Kind::PointLight:
 			_pointLights.ReleaseLight(it->second.pointLight);
@@ -526,5 +543,41 @@ namespace zen
 			break;
 		}
 		_components.erase(it);
+	}
+
+	uint64_t RenderSceneBinder::ResolvePickingId(uint32_t pickingId) const
+	{
+		if (pickingId == 0)
+		{
+			return 0; // 0 = 何もない(ID ターゲットのクリア値)
+		}
+		const auto it{ _pickingEntities.find(pickingId) };
+		return it != _pickingEntities.end() ? it->second : 0;
+	}
+
+	void RenderSceneBinder::SetSelectedEntities(Span<const uint64_t> entityRaws)
+	{
+		// 選択セットの差し替え(複数選択)。全解除 → 指定 entity のメッシュ binding へフラグを立てる。
+		_meshFeature.ClearSelection();
+		uint32_t flagged{ 0 };
+		for (const uint64_t raw : entityRaws)
+		{
+			const auto entityIt{ _entities.find(raw) };
+			if (entityIt == _entities.end())
+			{
+				continue; // 描画結線の無い entity(ライトのみ等)は選択表示なし
+			}
+			for (const uint64_t componentId : entityIt->second)
+			{
+				const auto it{ _components.find(componentId) };
+				if (it != _components.end() && it->second.kind == ComponentBinding::Kind::StaticMesh)
+				{
+					_meshFeature.SetSelected(it->second.mesh, true);
+					++flagged;
+				}
+			}
+		}
+		ZEN_LOG(LogRenderSceneBinder, Info, u8"[Selection] {In} 件中 {Flagged} 件のメッシュへ選択フラグ",
+			entityRaws.size(), flagged);
 	}
 }

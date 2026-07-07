@@ -3,12 +3,16 @@ using System.IO;
 
 namespace ZenEditor.Core.Assets
 {
-    // BC7 圧縮は重いので外部ツール(Zen-TextureCooker.exe = C++ texcook)へ委譲。in-proc では焼かず起動仕様を返す。
+    // 圧縮は外部ツール(Zen-TextureCooker.exe = C++ texcook)へ委譲。in-proc では焼かず起動仕様を返す。
+    // Compression(役割)はここで読んで --compression で渡す(texcook が cxxopts でパースしフォーマット/sRGB を決める)。
     // W/H は渡さない: ツールが入力 .znasset の payload(tagged)の SourceData.Width/Height を直読みする
     // (guid も入力ヘッダから引き継ぐ)。ランタイムは cooked のヘッダ guid で参照解決する。
     internal sealed class TextureCooker : IExternalAssetCooker
     {
         private const string ToolName = "Zen-TextureCooker.exe";
+        private readonly AssetSerializer _serializer;
+
+        public TextureCooker(IAssetTypeRegistry types) => _serializer = new AssetSerializer(types);
 
         public Type AssetType => typeof(Texture2DAsset);
 
@@ -20,9 +24,16 @@ namespace ZenEditor.Core.Assets
                 ?? throw new FileNotFoundException(
                     $"{ToolName} not found. Build engine tools, set ZEN_ENGINE_TOOLS_DIR, " +
                     "or place it under <engine>/binaries/tools.");
+            // ソースの Compression を読んで意味づけを渡す(BaseColor/NormalMap/PackedMask/HDR/Uncompressed)。
+            TextureCompression compression = _serializer.Read(context.AssetFilePath) is Texture2DAsset tex
+                ? tex.Compression : TextureCompression.BaseColor;
             return new ExternalCookCommand(
                 exe,
-                new[] { "--in", context.AssetFilePath, "--out", context.OutputPath, "--format", "bc7" },
+                new[]
+                {
+                    "--in", context.AssetFilePath, "--out", context.OutputPath,
+                    "--compression", compression.ToString().ToLowerInvariant(),
+                },
                 Path.GetDirectoryName(context.AssetFilePath) ?? ".",
                 TimeSpan.FromMinutes(2));
         }

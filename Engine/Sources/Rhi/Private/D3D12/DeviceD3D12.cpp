@@ -301,6 +301,14 @@ namespace zen::rhi
 			return ResultCode::Failure;
 		}
 
+		// DXR Tier 1.1(インライン RayQuery)。機能フロアには含めない(非対応 GPU でもレイトレ以外は動く)。
+		{
+			D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5{};
+			_supportsRayTracing = SUCCEEDED(_device->CheckFeatureSupport(
+				D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5)))
+				&& options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1;
+		}
+
 		if (desc.validationLevel != ValidationLevel::Disabled)
 		{
 			EnableBreakOnD3D12Error(_device.Get());
@@ -1050,6 +1058,29 @@ namespace zen::rhi
 				slot.dsvs[mip] = _dsvAllocator.Allocate();
 				_device->CreateDepthStencilView(slot.resource.Get(), &dsvDesc, slot.dsvs[mip].handle);
 			}
+
+			// 読み取り専用 DSV(深度テストのみのパス用。DEPTH_READ 状態でバインドできる)。
+			slot.readOnlyDsvs.resize(desc.numMipLevels);
+			for (uint32_t mip{ 0 }; mip < desc.numMipLevels; ++mip)
+			{
+				D3D12_DEPTH_STENCIL_VIEW_DESC dsvDesc
+				{
+					.Format = mapping.rtvOrDsv,
+					.ViewDimension = isArray ? D3D12_DSV_DIMENSION_TEXTURE2DARRAY : D3D12_DSV_DIMENSION_TEXTURE2D,
+					.Flags = D3D12_DSV_FLAG_READ_ONLY_DEPTH
+				};
+				if (isArray)
+				{
+					dsvDesc.Texture2DArray = { .MipSlice = mip, .FirstArraySlice = 0, .ArraySize = desc.depthOrArraySize };
+				}
+				else
+				{
+					dsvDesc.Texture2D = { .MipSlice = mip };
+				}
+
+				slot.readOnlyDsvs[mip] = _dsvAllocator.Allocate();
+				_device->CreateDepthStencilView(slot.resource.Get(), &dsvDesc, slot.readOnlyDsvs[mip].handle);
+			}
 		}
 	}
 
@@ -1073,6 +1104,7 @@ namespace zen::rhi
 		}
 		entry.rtvs = std::move(slot.rtvs);
 		entry.dsvs = std::move(slot.dsvs);
+		entry.readOnlyDsvs = std::move(slot.readOnlyDsvs);
 		EnqueueDeferredRelease(std::move(entry));
 
 		_textures.Free(handle);
@@ -1388,6 +1420,182 @@ namespace zen::rhi
 	}
 
 	//----------------------------------------------------------------------
+	// レイトレース加速構造(BLAS/TLAS)
+	//----------------------------------------------------------------------
+
+	namespace
+	{
+		/**
+		* 加速構造用の GPU バッファ(committed)。結果バッファは加速構造専用フラグ(+UAV)、
+		* スクラッチは UAV のみ。enhanced barriers 環境なのでレイアウトは持たない。
+		*/
+		[[nodiscard]] TRefCountPtr<ID3D12Resource> CreateAccelStructBuffer(
+			ID3D12Device10* device, uint64_t sizeInBytes, bool isResult, const char8_t* debugName)
+		{
+			const D3D12_HEAP_PROPERTIES heapProps{ .Type = D3D12_HEAP_TYPE_DEFAULT };
+			const D3D12_RESOURCE_DESC1 resourceDesc
+			{
+				.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
+				.Alignment = 0,
+				.Width = sizeInBytes,
+				.Height = 1,
+				.DepthOrArraySize = 1,
+				.MipLevels = 1,
+				.Format = DXGI_FORMAT_UNKNOWN,
+				.SampleDesc = {.Count = 1, .Quality = 0 },
+				.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+				.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+					| (isResult ? D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE : D3D12_RESOURCE_FLAG_NONE),
+				.SamplerFeedbackMipRegion = {}
+			};
+			TRefCountPtr<ID3D12Resource> resource{};
+			if (FAILED(device->CreateCommittedResource3(
+				&heapProps, D3D12_HEAP_FLAG_NONE, &resourceDesc,
+				D3D12_BARRIER_LAYOUT_UNDEFINED, nullptr, nullptr, 0, nullptr,
+				IID_PPV_ARGS(resource.GetInitAddress()))))
+			{
+				return {};
+			}
+			d3d12::SetDebugObjectName(resource.Get(), debugName);
+			return resource;
+		}
+	}
+
+	AccelStructHandle DeviceD3D12::CreateBlas(const BlasDesc& desc)
+	{
+		if (!_supportsRayTracing || desc.geometryCount == 0 || desc.geometries == nullptr)
+		{
+			return {};
+		}
+
+		// ジオメトリの GPU VA を生成時に解決して保持する(ビルド時は焼き直すだけ)。
+		std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometries{};
+		geometries.reserve(desc.geometryCount);
+		for (uint32_t i{ 0 }; i < desc.geometryCount; ++i)
+		{
+			const BlasTriangleGeometry& g{ desc.geometries[i] };
+			D3D12_RAYTRACING_GEOMETRY_DESC d{};
+			d.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+			d.Flags = g.opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
+			d.Triangles.Transform3x4 = 0;
+			d.Triangles.IndexFormat = g.indexBuffer.IsValid()
+				? (g.uint16Indices ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT) : DXGI_FORMAT_UNKNOWN;
+			d.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT; // 先頭 12B = float3 position 前提
+			d.Triangles.IndexCount = g.indexBuffer.IsValid() ? g.indexCount : 0;
+			d.Triangles.VertexCount = g.vertexCount;
+			d.Triangles.IndexBuffer = g.indexBuffer.IsValid() ? GetGpuAddress(g.indexBuffer, g.indexOffsetBytes) : 0;
+			d.Triangles.VertexBuffer = { GetGpuAddress(g.vertexBuffer, g.vertexOffsetBytes), g.vertexStrideBytes };
+			geometries.push_back(d);
+		}
+
+		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs{};
+		inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+		inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+		inputs.NumDescs = desc.geometryCount;
+		inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+		inputs.pGeometryDescs = geometries.data();
+
+		D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO prebuild{};
+		_device->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &prebuild);
+		if (prebuild.ResultDataMaxSizeInBytes == 0)
+		{
+			return {};
+		}
+
+		TRefCountPtr<ID3D12Resource> result{ CreateAccelStructBuffer(
+			_device.Get(), prebuild.ResultDataMaxSizeInBytes, true, desc.debugName) };
+		TRefCountPtr<ID3D12Resource> scratch{ CreateAccelStructBuffer(
+			_device.Get(), prebuild.ScratchDataSizeInBytes, false, u8"BlasScratch") };
+		if (!result || !scratch)
+		{
+			return {};
+		}
+
+		const AccelStructHandle handle{ _accelStructs.Allocate() };
+		AccelStructSlotD3D12& slot{ _accelStructs.Get(handle) };
+		slot.resultVa = result->GetGPUVirtualAddress();
+		slot.scratchVa = scratch->GetGPUVirtualAddress();
+		slot.result = std::move(result);
+		slot.scratch = std::move(scratch);
+		slot.geometries = std::move(geometries);
+		slot.maxInstances = 0;
+		slot.isTlas = false;
+		slot.srvIndex = InvalidBindlessIndex;
+		return handle;
+	}
+
+	AccelStructHandle DeviceD3D12::CreateTlas(const TlasDesc& desc)
+	{
+		if (!_supportsRayTracing || desc.maxInstances == 0)
+		{
+			return {};
+		}
+
+		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs{};
+		inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+		inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+		inputs.NumDescs = desc.maxInstances;
+		inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+		inputs.InstanceDescs = 0; // プレビルドは件数のみ参照する
+
+		D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO prebuild{};
+		_device->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &prebuild);
+		if (prebuild.ResultDataMaxSizeInBytes == 0)
+		{
+			return {};
+		}
+
+		TRefCountPtr<ID3D12Resource> result{ CreateAccelStructBuffer(
+			_device.Get(), prebuild.ResultDataMaxSizeInBytes, true, desc.debugName) };
+		TRefCountPtr<ID3D12Resource> scratch{ CreateAccelStructBuffer(
+			_device.Get(), prebuild.ScratchDataSizeInBytes, false, u8"TlasScratch") };
+		if (!result || !scratch)
+		{
+			return {};
+		}
+
+		const AccelStructHandle handle{ _accelStructs.Allocate() };
+		AccelStructSlotD3D12& slot{ _accelStructs.Get(handle) };
+		slot.resultVa = result->GetGPUVirtualAddress();
+		slot.scratchVa = scratch->GetGPUVirtualAddress();
+		slot.result = std::move(result);
+		slot.scratch = std::move(scratch);
+		slot.maxInstances = desc.maxInstances;
+		slot.isTlas = true;
+
+		// TLAS の bindless SRV(加速構造ビューは resource=nullptr で VA を直接指す)。
+		const D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc
+		{
+			.Format = DXGI_FORMAT_UNKNOWN,
+			.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
+			.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+			.RaytracingAccelerationStructure = {.Location = slot.resultVa }
+		};
+		slot.srvIndex = _bindlessResources.AllocateIndex();
+		_device->CreateShaderResourceView(nullptr, &srvDesc, _bindlessResources.GetCpuHandle(slot.srvIndex));
+		return handle;
+	}
+
+	void DeviceD3D12::DestroyAccelStruct(AccelStructHandle handle)
+	{
+		AccelStructSlotD3D12& slot{ _accelStructs.Get(handle) };
+
+		DeferredRelease resultEntry{};
+		resultEntry.resource = std::move(slot.result);
+		if (slot.srvIndex != InvalidBindlessIndex)
+		{
+			resultEntry.bindlessIndices.push_back(slot.srvIndex);
+		}
+		EnqueueDeferredRelease(std::move(resultEntry));
+
+		DeferredRelease scratchEntry{};
+		scratchEntry.resource = std::move(slot.scratch);
+		EnqueueDeferredRelease(std::move(scratchEntry));
+
+		_accelStructs.Free(handle);
+	}
+
+	//----------------------------------------------------------------------
 	// 遅延破棄
 	//----------------------------------------------------------------------
 
@@ -1426,6 +1634,10 @@ namespace zen::rhi
 				_rtvAllocator.Free(rtv);
 			}
 			for (const CpuDescriptor& dsv : entry.dsvs)
+			{
+				_dsvAllocator.Free(dsv);
+			}
+			for (const CpuDescriptor& dsv : entry.readOnlyDsvs)
 			{
 				_dsvAllocator.Free(dsv);
 			}

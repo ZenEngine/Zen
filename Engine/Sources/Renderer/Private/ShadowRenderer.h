@@ -11,9 +11,11 @@
 
 namespace zen
 {
+	class PointLightFeature;
 	class RenderGraph;
 	class RenderView;
 	class ShaderLibrary;
+	class SpotLightFeature;
 
 	/** CSM の設定(CVar からは r.Shadow / r.Shadow.Distance / r.Shadow.SDSM。他はコード既定)。 */
 	struct ShadowSettings final
@@ -41,6 +43,8 @@ namespace zen
 		static constexpr uint32_t kCascadeCount{ 4 };
 		RGTextureHandle maps[kCascadeCount]{};
 		ShadowCascade cascades[kCascadeCount]{};
+		float splits[kCascadeCount]{};  // 各カスケードの far 分割距離(ビュー深度)。シェーダの選択に使う
+		float nearPlane{ 0.0f };        // カメラ near(reverse-Z 深度のビュー深度線形化用)
 		uint32_t count{ 0 };
 	};
 
@@ -81,12 +85,38 @@ namespace zen
 		*/
 		void AddDepthReducePasses(RenderGraph& graph, RGTextureHandle sceneDepth, const RenderView& view);
 
+		/** ローカルライトシャドウの出力(スポット=先頭 kMaxShadowedSpots 灯、ポイント=先頭 1 灯)。 */
+		struct LocalShadowOutput final
+		{
+			static constexpr uint32_t kMaxShadowedSpots{ 4 };
+			static constexpr uint32_t kPointFaces{ 6 };
+			Matrix44f spotMatrices[kMaxShadowedSpots]{};      // world→スポット clip(透視・標準 Z)
+			RGTextureHandle spotMaps[kMaxShadowedSpots]{};    // 1024² D32
+			uint32_t spotCount{ 0 };
+			RGTextureHandle pointMaps[kPointFaces]{};         // 512² R16F 正規化距離(+X,-X,+Y,-Y,+Z,-Z)
+			bool pointEnabled{ false };
+		};
+
+		/**
+		* スポット(先頭 4 灯)とポイント(先頭 1 灯)のシャドウパス群を積む。
+		* シェーダのライト index との対応は「GPU バッファ順の先頭 N」(features の TryGetLight と同順)。
+		* packets = G-Buffer 用の複製(pipeline/b1 クリア+set-once 方式で再実行)。
+		*/
+		[[nodiscard]] LocalShadowOutput AddLocalLightShadowPasses(RenderGraph& graph,
+			const SpotLightFeature* spotLights, const PointLightFeature* pointLights,
+			Span<const DrawPacket> packets);
+
 	private:
 		/** 1 ビューぶんの SDSM リソース(ViewId キーで遅延生成。ビュー数は少数なので破棄は dtor 一括)。 */
 		struct SdsmViewState final
 		{
 			rhi::BufferHandle minMax{};   // GPU 側の結果(uint×2 = minBits/maxBits)
 			rhi::BufferHandle readback{}; // リング(8B × MaxFramesInFlight)。frameIndex % N のスロットへ書く
+			// レンジのヒステリシス(拡大=即時、縮小=10%/frame)。カーテン通過等でレンジが急変しても
+			// カスケードが 1 フレームで跳ばない(揺り戻しの「崩れ」防止)。
+			float smoothedMin{ 0.0f };
+			float smoothedMax{ 0.0f };
+			bool rangeValid{ false };
 		};
 
 		[[nodiscard]] SdsmViewState& GetOrCreateSdsmState(uint64_t viewId);
@@ -96,7 +126,8 @@ namespace zen
 			float& outMinDistance, float& outMaxDistance) const;
 
 		rhi::Device& _device;
-		rhi::PipelineHandle _pipeline{};
+		rhi::PipelineHandle _pipeline{};         // depth-only(CSM とスポットで共用)
+		rhi::PipelineHandle _distancePipeline{}; // 距離マップ(ポイントの 6 面。R16F + D32)
 		ShadowSettings _settings{};
 
 		// ---- SDSM(深度 min/max リダクション + readback リング。per-view)。 ----

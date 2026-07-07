@@ -197,6 +197,19 @@ namespace zen::rhi::d3d12
 			sync |= D3D12_BARRIER_SYNC_ALL_SHADING;
 			d3d12Access |= D3D12_BARRIER_ACCESS_UNORDERED_ACCESS;
 		}
+		if (has(PipelineAccess::AccelStructBuild))
+		{
+			// ビルドは結果へ書き、TLAS ビルドは入力 BLAS を読む(両アクセスを立てる)。
+			sync |= D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE;
+			d3d12Access |= D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE
+				| D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ;
+		}
+		if (has(PipelineAccess::AccelStructRead))
+		{
+			// シェーダの RayQuery 参照(コンピュート/ピクセル両方をカバー)。
+			sync |= D3D12_BARRIER_SYNC_ALL_SHADING;
+			d3d12Access |= D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ;
+		}
 
 		return { sync, d3d12Access };
 	}
@@ -225,6 +238,14 @@ namespace zen::rhi::d3d12
 		}
 		if (has(PipelineAccess::DsvRead))
 		{
+			// 読み取り専用 depth を SRV と同時に読む(readOnly DSV + シェーダ読み)。
+			// DEPTH_STENCIL_READ は depth 専用・GENERIC_READ は SRV/コピー専用で、両方を許すのは
+			// DIRECT_QUEUE_GENERIC_READ(direct キュー限定の全読み取りレイアウト)のみ。
+			// depth に触るパスは全て direct キュー(非 async)なので成立する。
+			if (has(PipelineAccess::SrvCompute) || has(PipelineAccess::SrvPixel) || has(PipelineAccess::SrvNonPixel))
+			{
+				return D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_GENERIC_READ;
+			}
 			return D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ;
 		}
 		if (has(PipelineAccess::UavCompute) || has(PipelineAccess::UavGraphics))

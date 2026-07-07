@@ -23,7 +23,7 @@ namespace ZenEditor.Tests
             AssetSerializer serializer = MakeSerializer();
             var asset = new Texture2DAsset
             {
-                SRGB = false,
+                Compression = TextureCompression.NormalMap,
                 MipGen = MipGenSettings.Sharpen,
                 MaxTextureSize = 512,
                 CompressionQuality = 0.5,
@@ -32,7 +32,7 @@ namespace ZenEditor.Tests
 
             var loaded = serializer.Read(_path) as Texture2DAsset;
             Assert.NotNull(loaded);
-            Assert.False(loaded!.SRGB);
+            Assert.Equal(TextureCompression.NormalMap, loaded!.Compression);
             Assert.Equal(MipGenSettings.Sharpen, loaded.MipGen);
             Assert.Equal(512, loaded.MaxTextureSize);
             Assert.Equal(0.5, loaded.CompressionQuality);
@@ -45,7 +45,7 @@ namespace ZenEditor.Tests
             byte[] pixels = { 1, 2, 3, 4, 5, 6, 7, 8 }; // 2x1 RGBA8
             var asset = new Texture2DAsset
             {
-                SRGB = false,
+                Compression = TextureCompression.NormalMap,
                 SourceData = new TextureSourceData
                 {
                     Width = 2,
@@ -56,9 +56,9 @@ namespace ZenEditor.Tests
             };
             File.WriteAllBytes(_path, serializer.Write(asset, AssetId.New(), editorMetadata: null));
 
-            // props(SRGB)+ ソースのメタ(W/H/Format)は payload にシリアライズされ復元される。
+            // props(Compression)+ ソースのメタ(W/H/Format)は payload にシリアライズされ復元される。
             var loaded = (Texture2DAsset)serializer.Read(_path)!;
-            Assert.False(loaded.SRGB);
+            Assert.Equal(TextureCompression.NormalMap, loaded.Compression);
             Assert.NotNull(loaded.SourceData);
             Assert.Equal(2, loaded.SourceData!.Width);
             Assert.Equal(1, loaded.SourceData.Height);

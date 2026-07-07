@@ -18,6 +18,8 @@ namespace zen
 		ConsoleCommand = 4, // エディタ → ランタイムのコンソールコマンド実行(payload = UTF-8 のコマンド行)。
 		ConsoleCatalog = 5, // ランタイム → エディタのコンソールカタログ(接続時に一度。エディタの補完用)。
 		Notification = 6,   // ランタイム → エディタの通知(トースト用。GPUキャプチャ完了など。将来スクショ等も)。
+		PickResult = 7,     // ランタイム → エディタのピック結果(ビューポートクリック。entityId + 修飾キー)。
+		SetSelection = 8,   // エディタ → ランタイムの選択セット(アウトライン表示対象の entityId 群)。
 	};
 
 	struct EditorRuntimeMessage
@@ -63,6 +65,13 @@ namespace zen
 		* GPUキャプチャ完了通知などに使う(将来スクリーンショット等にも再利用)。未接続/溢れ時はドロップ。
 		*/
 		virtual void SendNotification(uint8_t severity, StringView message, StringView linkLabel, StringView linkPath) = 0;
+
+		/**
+		* ビューポートクリックのピック結果をエディタへ送る(PickResult フレーム)。ゲームスレッドから呼ぶ。
+		* entityId は SceneSync の EntityId(uint64。0 = 何もない場所)。modifiers は bit0=Ctrl, bit1=Shift。
+		* エディタ側はこれで選択を更新し、SetSelection で選択セットを送り返す(アウトライン表示)。
+		*/
+		virtual void SendPickResult(uint64_t entityId, uint8_t modifiers) = 0;
 	};
 
 	/** エディタリンクを生成する(合成ルート=Launcher が呼ぶ)。基底型で返し具象を隠す。 */

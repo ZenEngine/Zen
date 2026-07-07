@@ -54,7 +54,7 @@ public struct VolumetricCloudsConstants
     public uint depthTextureIndex;  // シーン深度(R32_Float, reverse-Z)
 
     public uint debugMode;          // 0=通常 2=dimensional profile 3=noise composite 4=density(白黒可視化)
-    public uint pad0;
+    public uint skyIrradianceShIndex; // 空の放射照度 SH9(raw バッファ SRV)。無効=太陽色フォールバック
     public uint pad1;
     public uint pad2;
 };

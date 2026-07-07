@@ -24,6 +24,8 @@ namespace ZenEditor.App.Plugins
             services.AddSingleton<IModuleContribution, ImportIntoLevelContribution>();
             services.AddSingleton<IModuleContribution, ScenePropertyDirtyContribution>();
             services.AddSingleton<IModuleContribution, SceneSyncContribution>();
+            services.AddSingleton<IModuleContribution, SelectionSyncContribution>(); // 選択⇔ランタイム(ピック/アウトライン)
+            services.AddSingleton<IModuleContribution, RenderGraphDumpContribution>(); // Tools > RenderGraph Dump (HTML)
         }
     }
 }

@@ -23,6 +23,10 @@ namespace zen
 		[[nodiscard]] ViewportId Viewport() const override { return _viewportId; }
 		void SetViewport(ViewportId id) override { _viewportId = id; }
 		[[nodiscard]] IWindowEventListener* InputListener() override { return this; }
+		[[nodiscard]] bool TryConsumePendingPick(uint32_t& outX, uint32_t& outY, uint8_t& outModifiers) override;
+		void SetCameraPose(const Vector3f& position, float yawRadians, float pitchRadians, float fovYRadians) override;
+		[[nodiscard]] bool GetCameraPose(Vector3f& outPosition, float& outYawRadians,
+			float& outPitchRadians, float& outFovYRadians) const override;
 
 		// IWindowEventListener(入力のみ。リサイズは無視)。戻り値=消費したか(InputReply)。
 		void OnWindowResized(PlatformBaseWindow&, uint32_t, uint32_t) override {}
@@ -53,6 +57,7 @@ namespace zen
 		bool _fast{ false };
 		// 修飾/ボタン状態
 		bool _altDown{ false };
+		bool _ctrlDown{ false };      // ピックの修飾(トグル選択)用。キー自体は消費しない
 		bool _gizmoDragging{ false }; // 素の LMB をギズモが捕捉中(カメラへ渡さない)
 		bool _lmbDown{ false };
 		bool _mmbDown{ false };
@@ -60,6 +65,11 @@ namespace zen
 		bool _haveLastMouse{ false };
 		float _lastMouseX{ 0.0f };
 		float _lastMouseY{ 0.0f };
+		// 保留中のピック要求(素の LMB クリック。EngineLoop が TryConsumePendingPick で消費)
+		bool _hasPendingPick{ false };
+		uint32_t _pendingPickX{ 0 };
+		uint32_t _pendingPickY{ 0 };
+		uint8_t _pendingPickModifiers{ 0 };
 	};
 
 	/** エディタビューポート client を生成する(合成ルート=アプリが呼ぶ)。基底型で返し具象を隠す。 */

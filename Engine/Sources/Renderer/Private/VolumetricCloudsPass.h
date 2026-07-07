@@ -25,7 +25,7 @@ namespace zen
 		float msDepthPower{ 0.5f };      // 多重散乱の深さ項 pow(attenuated_light, p)。大きいほど陰影のコントラストが立つ
 		float msHeightPower{ 0.35f };    // 多重散乱の高さ項 pow(height_fraction, p)
 		float extinction{ 85.0f };       // 消散係数の最大値(1/km)
-		float ambientStrength{ 0.16f };  // 環境光の強さ(太陽イルミナンス比。強すぎると陰影が平坦化する)
+		float ambientStrength{ 1.0f };   // 環境光の倍率(1=空 SH の実放射照度そのまま。SH 無し時は太陽比 0.16 へ内部フォールバック)
 		float phasePrimaryG{ 0.7f };     // 一次散乱 HG g(強い前方=銀縁)
 		float phaseSecondaryG{ 0.2f };   // 二次(多重)散乱 HG g(広い)
 		float maxMarchKm{ 40.0f };       // マーチ距離上限
@@ -63,10 +63,14 @@ namespace zen
 		* skyParams はスカイ空間の単位系(kilometersPerWorldUnit/bottomRadiusKm)と太陽の共有元
 		* (SkyAtmosphere 非アクティブ時は既定値でよい)。
 		*/
-		/** debugMode: 0=通常 2=dimensional profile 3=noise composite 4=density(白黒可視化)。 */
+		/**
+		* debugMode: 0=通常 2=dimensional profile 3=noise composite 4=density(白黒可視化)。
+		* skyIrradianceShSrv: 空の放射照度 SH9(raw SRV)。雲の環境光色(天頂の空色)に使う。無効=太陽色フォールバック。
+		*/
 		[[nodiscard]] RGTextureHandle AddPasses(RenderGraph& graph, const SkyAtmosphereParams& skyParams,
 			const DirectionalLightFeature* directionalLights, RenderView& view,
-			RGTextureHandle sceneDepth, RGTextureHandle sceneColor, uint32_t debugMode = 0);
+			RGTextureHandle sceneDepth, RGTextureHandle sceneColor, uint32_t debugMode = 0,
+			uint32_t skyIrradianceShSrv = 0xFFFFFFFFu);
 
 	private:
 		rhi::Device& _device;

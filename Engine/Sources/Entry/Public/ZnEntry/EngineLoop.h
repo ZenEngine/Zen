@@ -44,6 +44,8 @@ namespace zen
 		void ProcessEditorRuntimeMessages();
 
 		uint64_t _frameCount{ 0 };
+		uint8_t _pendingPickModifiers{ 0 }; // 直近のピック要求の修飾キー(結果送信時に添える)
+		uint64_t _gizmoTargetNative{ 0 };   // ギズモのターゲット entity(native EntityId raw。0 = 非表示)
 		// 自動化(CI/自動チューニング): --screenshot-frame=N [--screenshot-name=X] --exit-frame=M
 		uint64_t _screenshotFrame{ 0 }; // 0 = 無効
 		uint64_t _exitFrame{ 0 };       // 0 = 無効

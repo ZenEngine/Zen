@@ -15,6 +15,7 @@
 //    1-exp(-density×extinction×step) で正規化する=ステップ長に依存しない)
 import ZnShaders.Core.FullscreenTriangle;
 import ZnShaders.Scene.PerView;
+import ZnShaders.Shading.DeferredCommon; // EvaluateIrradianceSh(空色アンビエント)
 import ZnShaders.VolumetricClouds.Common;
 
 // パス定数(b2)。
@@ -33,7 +34,15 @@ float InterleavedGradientNoise(float2 pixel, uint frameIndex)
 
 // 太陽方向の光学的深さ。5 サンプル・指数的にステップを広げる。
 // 資料(Nubis 2017): 「ライト方向のコーンで 5 サンプル、サンプルごとに LOD を下げる。
-// コーンサンプルと LOD 低下がアーティファクトを平滑化する」→ MIP をサンプルごとに上げる。
+// コーンサンプルと LOD 低下がアーティファクトを平滑化する」→ MIP をサンプルごとに上げ、
+// サンプル点を太陽軸から横へ散らして距離に比例して広がるコーンにする(直線 5 点だと
+// 単一ノイズ柱を貫通して自己影が縞状に硬くなる。コーンは周囲の密度を平均して半影が滑らかになる)。
+static const float2 kSunConeOffsets[5] = {
+    float2( 0.000,  0.000), float2( 0.707,  0.407), float2(-0.550,  0.700),
+    float2(-0.450, -0.750), float2( 0.800, -0.520),
+};
+static const float kSunConeSpread = 0.35; // 進行距離に対するコーン半径比(tan の近似)
+
 float SampleSunOpticalDepth(
     VolumetricCloudsConstants c,
     Texture3D<float4> noiseTex,
@@ -41,13 +50,19 @@ float SampleSunOpticalDepth(
     float3 posKm,
     float mipLevel)
 {
+    // 太陽軸に直交する基底(コーンの横ずらし用)。
+    const float3 axisSeed = (abs(c.sunDirection.z) > 0.99) ? float3(1.0, 0.0, 0.0) : float3(0.0, 0.0, 1.0);
+    const float3 coneU = normalize(cross(c.sunDirection, axisSeed));
+    const float3 coneV = cross(coneU, c.sunDirection);
+
     float opticalDepth = 0.0;
     float stepKm = 0.12;
     float t = stepKm * 0.5;
     [unroll]
     for (int i = 0; i < 5; ++i)
     {
-        const float3 samplePos = posKm + c.sunDirection * t;
+        const float2 offset = kSunConeOffsets[i] * (t * kSunConeSpread);
+        const float3 samplePos = posKm + c.sunDirection * t + coneU * offset.x + coneV * offset.y;
         CloudSample s = SampleCloudProfile(c, weatherMap, samplePos);
         if (s.dimensionalProfile > kDimensionalProfileThreshold)
         {
@@ -215,8 +230,19 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
     const float jitter = InterleavedGradientNoise(pixPos, gViewParams.frameIndex);
 
     const float cosTheta = dot(dir, c.sunDirection);
-    const float phasePrimary = HenyeyGreenstein(cosTheta, c.phasePrimaryG);
+    // 一次散乱は二葉 HG: 強い前方(銀縁)+ 弱い後方散乱。太陽を背にした雲が
+    // 前方単葉だと不自然に暗く落ちる(実雲は後方散乱で僅かに明るく返す)。
+    const float phasePrimary = lerp(
+        HenyeyGreenstein(cosTheta, c.phasePrimaryG),
+        HenyeyGreenstein(cosTheta, -0.15),
+        0.3);
     const float phaseSecondary = HenyeyGreenstein(cosTheta, c.phaseSecondaryG);
+
+    // 環境光の色 = 天頂の空の放射照度(SH)。雲は空の下にあるので上面が受けるのは空色
+    // (晴天なら青み)であって太陽色ではない。SH 未キャプチャ時は従来の太陽色近似へ。
+    const float3 ambientLuminance = (c.skyIrradianceShIndex != 0xFFFFFFFF)
+        ? EvaluateIrradianceSh(c.skyIrradianceShIndex, float3(0.0, 1.0, 0.0)) // SH はワールド(Y-up)
+        : c.sunIlluminance * 0.16;
 
     // 蓄積(資料の積分。direct と ambient を別々に貯めて最後に色を掛ける)。
     float directIntensity = 0.0;
@@ -287,8 +313,8 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
         t += stepKm;
     }
 
-    // color = direct × sun_color + ambient × ambient_color(資料)。環境光色は太陽イルミナンス基準。
-    const float3 luminance = c.sunIlluminance * directIntensity + c.sunIlluminance * ambientIntensity;
+    // color = direct × sun_color + ambient × ambient_color(資料)。環境光色は天頂の空放射照度(上で解決済み)。
+    const float3 luminance = c.sunIlluminance * directIntensity + ambientLuminance * ambientIntensity;
     result.scattering = float4(luminance, lightAbsorption);
     result.distanceKm = firstHitT > 0.0 ? firstHitT : tStart;
     return result;

@@ -461,6 +461,9 @@ namespace ZenEditor.SceneOutliner.ViewModels
             }
         }
 
+        /// <summary>外部要因の選択変更で、最初の選択行を表示領域へスクロールさせる通知(行 index)。View が購読する。</summary>
+        public event Action<int>? ScrollToRowRequested;
+
         /// <summary>モデル層の選択変更(外部要因)を TreeDataGrid の行選択へ反映する。</summary>
         private void OnModelSelectionChanged(object? source)
         {
@@ -474,6 +477,8 @@ namespace ZenEditor.SceneOutliner.ViewModels
             }
 
             var payloads = new HashSet<object>(_selection.Selection);
+            IndexPath firstPath = default;
+            bool haveFirst = false;
             _applyingModelSelection = true;
             rowSelection.BeginBatchUpdate(); // 多数選択時の SelectionChanged 連発(O(N^2))を 1 回に集約。
             try
@@ -484,6 +489,11 @@ namespace ZenEditor.SceneOutliner.ViewModels
                     if (node is EntityTreeItemViewModel e && payloads.Contains(e.Entity))
                     {
                         rowSelection.Select(path);
+                        if (!haveFirst)
+                        {
+                            firstPath = path;
+                            haveFirst = true;
+                        }
                     }
                 }
             }
@@ -491,6 +501,22 @@ namespace ZenEditor.SceneOutliner.ViewModels
             {
                 rowSelection.EndBatchUpdate();
                 _applyingModelSelection = false;
+            }
+
+            // 外部選択(ランタイムのピッキング等)で選ばれた行を可視化: 祖先を展開してからスクロールを要求する。
+            if (haveFirst)
+            {
+                IndexPath prefix = default;
+                for (int depth = 0; depth < firstPath.Count - 1; depth++)
+                {
+                    prefix = prefix.Append(firstPath[depth]);
+                    Source.Expand(prefix); // 折りたたまれた親の下でも行が見えるようにする
+                }
+                int rowIndex = Source.Rows.ModelIndexToRowIndex(firstPath);
+                if (rowIndex >= 0)
+                {
+                    ScrollToRowRequested?.Invoke(rowIndex);
+                }
             }
         }
 

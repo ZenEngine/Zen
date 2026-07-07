@@ -35,7 +35,9 @@ $entries = @(
     @{ File = 'Sampling.slang'; Entry = 'PsConstantColor'; Stage = 'pixel';  Var = 'g_PsConstantColor' },
     @{ File = 'Sampling.slang'; Entry = 'PsByteAddress';   Stage = 'pixel';  Var = 'g_PsByteAddress' },
     @{ File = 'Sampling.slang'; Entry = 'PsSampleCube';    Stage = 'pixel';  Var = 'g_PsSampleCube' },
-    @{ File = 'Compute.slang';  Entry = 'CsWriteCubeFaces'; Stage = 'compute'; Var = 'g_CsWriteCubeFaces' }
+    @{ File = 'Compute.slang';  Entry = 'CsWriteCubeFaces'; Stage = 'compute'; Var = 'g_CsWriteCubeFaces' },
+    # RayTracing(インライン RayQuery)
+    @{ File = 'RayTracing.slang'; Entry = 'CsRayQuery';     Stage = 'compute'; Var = 'g_CsRayQuery' }
 )
 
 $header = "// このファイルはCompileShaders.ps1によって自動生成されています。手で編集しないでください。`r`n#pragma once`r`n#include <cstdint>`r`n`r`nnamespace zen::test::shaders`r`n{`r`n"

@@ -25,7 +25,6 @@ namespace ZenEditor.Tests
             var src = new TextureAsset
             {
                 Name = "rock_albedo",
-                SRGB = false,
                 MipGen = MipGenSettings.Sharpen,
                 Compression = TextureCompression.NormalMap,
                 CompressionQuality = 0.75,
@@ -35,7 +34,6 @@ namespace ZenEditor.Tests
             string json = JsonSerializer.Serialize(src, Options);
             TextureAsset dst = JsonSerializer.Deserialize<TextureAsset>(json, Options)!;
 
-            Assert.False(dst.SRGB);
             Assert.Equal(MipGenSettings.Sharpen, dst.MipGen);
             Assert.Equal(TextureCompression.NormalMap, dst.Compression);
             Assert.Equal(0.75, dst.CompressionQuality);

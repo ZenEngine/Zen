@@ -150,8 +150,20 @@ namespace zen::rhi
 		if (info.depthStencil.texture.IsValid())
 		{
 			const TextureSlotD3D12& slot{ _device.GetTextureSlot(info.depthStencil.texture) };
-			ZEN_EXPECTS(!slot.dsvs.empty());
-			dsv = slot.dsvs[0].handle;
+			if (info.depthStencil.readOnly)
+			{
+				// 読み取り専用 DSV(D3D12_DSV_FLAG_READ_ONLY_DEPTH)。リソース状態 DEPTH_READ と整合する。
+				// クリアは書き込みなので readOnly と両立しない(呼び出し側の宣言ミス)。
+				ZEN_EXPECTS(info.depthStencil.depthAction != DepthStencilTargetAction::Clear_Store
+					&& info.depthStencil.depthAction != DepthStencilTargetAction::Clear_DontStore);
+				ZEN_EXPECTS(!slot.readOnlyDsvs.empty());
+				dsv = slot.readOnlyDsvs[0].handle;
+			}
+			else
+			{
+				ZEN_EXPECTS(!slot.dsvs.empty());
+				dsv = slot.dsvs[0].handle;
+			}
 			dsvHandle = &dsv;
 			width = slot.desc.width;
 			height = slot.desc.height;
@@ -218,6 +230,62 @@ namespace zen::rhi
 			argsOffset,
 			nullptr,
 			0);
+	}
+
+	//----------------------------------------------------------------------
+	// レイトレース加速構造のビルド
+	//----------------------------------------------------------------------
+
+	void CommandContextD3D12::BuildBlas(AccelStructHandle handle)
+	{
+		const AccelStructSlotD3D12& slot{ _device.GetAccelStructSlot(handle) };
+		ZEN_EXPECTS(!slot.isTlas && !slot.geometries.empty());
+
+		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
+		build.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+		build.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+		build.Inputs.NumDescs = static_cast<UINT>(slot.geometries.size());
+		build.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+		build.Inputs.pGeometryDescs = slot.geometries.data();
+		build.DestAccelerationStructureData = slot.resultVa;
+		build.ScratchAccelerationStructureData = slot.scratchVa;
+		_commandList->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
+	}
+
+	void CommandContextD3D12::BuildTlas(AccelStructHandle handle, zen::Span<const TlasInstance> instances)
+	{
+		const AccelStructSlotD3D12& slot{ _device.GetAccelStructSlot(handle) };
+		ZEN_EXPECTS(slot.isTlas && instances.size() <= slot.maxInstances);
+
+		// インスタンス記述子をこのフレームのトランジェントへ書く(要 16B アライン)。
+		const size_t instanceCount{ instances.size() > 0 ? instances.size() : 1 };
+		const uint64_t sizeInBytes{ sizeof(D3D12_RAYTRACING_INSTANCE_DESC) * instanceCount };
+		const TransientAllocation allocation{ _device.AllocateTransient(
+			sizeInBytes, D3D12_RAYTRACING_INSTANCE_DESCS_BYTE_ALIGNMENT) };
+		auto* descs{ reinterpret_cast<D3D12_RAYTRACING_INSTANCE_DESC*>(allocation.cpuAddress) };
+		for (size_t i{ 0 }; i < instances.size(); ++i)
+		{
+			const TlasInstance& instance{ instances[i] };
+			D3D12_RAYTRACING_INSTANCE_DESC d{};
+			static_assert(sizeof(d.Transform) == sizeof(instance.transform));
+			std::memcpy(d.Transform, instance.transform, sizeof(d.Transform));
+			d.InstanceID = instance.instanceId & 0xFFFFFFu;
+			d.InstanceMask = instance.mask;
+			d.InstanceContributionToHitGroupIndex = 0; // インライン RayQuery のみ=シェーダテーブル不使用
+			d.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_NONE;
+			d.AccelerationStructure = _device.GetAccelStructSlot(instance.blas).resultVa;
+			descs[i] = d;
+		}
+
+		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
+		build.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+		build.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+		build.Inputs.NumDescs = static_cast<UINT>(instances.size());
+		build.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+		build.Inputs.InstanceDescs = allocation.gpuAddress;
+		build.DestAccelerationStructureData = slot.resultVa;
+		build.ScratchAccelerationStructureData = slot.scratchVa;
+		_commandList->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
 	}
 
 	void CommandContextD3D12::Barrier(zen::Span<const GlobalBarrier> barriers)

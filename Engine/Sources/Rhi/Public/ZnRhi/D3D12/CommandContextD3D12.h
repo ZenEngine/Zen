@@ -121,6 +121,25 @@ namespace zen::rhi
 		void DispatchIndirect(BufferHandle argsBuffer, uint64_t argsOffset);
 
 		//------------------------------------------------------------------
+		// レイトレース加速構造のビルド(Graphics/Compute キューで記録可能)
+		//
+		// 同期は呼び出し側の責任(グローバルバリア):
+		//   頂点/インデックス書き込み → BLAS ビルド : Barrier(CopyDst 等, AccelStructBuild)
+		//   BLAS ビルド → TLAS ビルド              : Barrier(AccelStructBuild, AccelStructBuild)
+		//   TLAS ビルド → RayQuery 参照            : Barrier(AccelStructBuild, AccelStructRead)
+		//------------------------------------------------------------------
+
+		/** BLAS をビルドする(ジオメトリは Device::CreateBlas で解決済み)。再ビルドも同じ呼び出し。 */
+		void BuildBlas(AccelStructHandle handle);
+
+		/**
+		* TLAS をインスタンス列でビルドする。インスタンス記述子はこのフレームのトランジェントへ
+		* 書かれる(呼び出しごとに全件を渡す=毎フレーム再ビルドが基本形)。
+		* instances.size() は CreateTlas の maxInstances 以下であること。
+		*/
+		void BuildTlas(AccelStructHandle handle, zen::Span<const TlasInstance> instances);
+
+		//------------------------------------------------------------------
 		// バリア
 		//------------------------------------------------------------------
 

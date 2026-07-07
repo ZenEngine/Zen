@@ -18,6 +18,7 @@
 #endif
 
 #include <bc7e_ispc.h>
+#include <ispc_texcomp.h> // BC1/BC3/BC5(Intel ISPC Texture Compressor)
 
 #include <cstddef>
 #include <cstdint>
@@ -76,6 +77,83 @@ namespace
 		}
 		return blocks;
 	}
+
+	// ispc_texcomp は「幅/高さがブロック(4)の倍数」を要求する。端をクランプ複製して 4 の倍数へ pad する。
+	[[nodiscard]] std::vector<uint8_t> PadRgba(const uint8_t* rgba, uint32_t w, uint32_t h, uint32_t padW, uint32_t padH)
+	{
+		std::vector<uint8_t> out(static_cast<size_t>(padW) * padH * 4u);
+		for (uint32_t y{ 0 }; y < padH; ++y)
+		{
+			const uint32_t sy{ (y < h) ? y : (h - 1u) };
+			for (uint32_t x{ 0 }; x < padW; ++x)
+			{
+				const uint32_t sx{ (x < w) ? x : (w - 1u) };
+				const uint8_t* p{ rgba + (static_cast<size_t>(sy) * w + sx) * 4u };
+				uint8_t* d{ out.data() + (static_cast<size_t>(y) * padW + x) * 4u };
+				d[0] = p[0]; d[1] = p[1]; d[2] = p[2]; d[3] = p[3];
+			}
+		}
+		return out;
+	}
+
+	// ispc_texcomp(BC1/BC3/BC5)。dst は blocksX*blocksY*blockBytes(BC1=8 / BC3・BC5=16)。
+	[[nodiscard]] std::vector<std::byte> EncodeIspc(
+		zen::CookedTextureFormat format, const uint8_t* rgba, uint32_t width, uint32_t height)
+	{
+		const uint32_t padW{ (width + 3u) & ~3u };
+		const uint32_t padH{ (height + 3u) & ~3u };
+		const uint32_t blocksX{ padW / 4u };
+		const uint32_t blocksY{ padH / 4u };
+		const std::vector<uint8_t> padded{ PadRgba(rgba, width, height, padW, padH) };
+
+		const uint32_t blockBytes{ (format == zen::CookedTextureFormat::Bc1Unorm) ? 8u : 16u };
+		std::vector<std::byte> blocks(static_cast<size_t>(blocksX) * blocksY * blockBytes);
+
+		rgba_surface surface{};
+		surface.width = static_cast<int32_t>(padW);
+		surface.height = static_cast<int32_t>(padH);
+
+		std::vector<uint8_t> rg{}; // BC5 用 RG8(16bit/pixel)
+		if (format == zen::CookedTextureFormat::Bc5Unorm)
+		{
+			rg.resize(static_cast<size_t>(padW) * padH * 2u);
+			for (size_t i{ 0 }, n{ static_cast<size_t>(padW) * padH }; i < n; ++i)
+			{
+				rg[i * 2u + 0u] = padded[i * 4u + 0u];
+				rg[i * 2u + 1u] = padded[i * 4u + 1u];
+			}
+			surface.ptr = rg.data();
+			surface.stride = static_cast<int32_t>(padW * 2u);
+		}
+		else
+		{
+			surface.ptr = const_cast<uint8_t*>(padded.data());
+			surface.stride = static_cast<int32_t>(padW * 4u);
+		}
+
+		uint8_t* dst{ reinterpret_cast<uint8_t*>(blocks.data()) };
+		switch (format)
+		{
+		case zen::CookedTextureFormat::Bc1Unorm: CompressBlocksBC1(&surface, dst); break;
+		case zen::CookedTextureFormat::Bc3Unorm: CompressBlocksBC3(&surface, dst); break;
+		case zen::CookedTextureFormat::Bc5Unorm: CompressBlocksBC5(&surface, dst); break;
+		default: break;
+		}
+		return blocks;
+	}
+
+	// 不透明判定(全ピクセル A==255 なら BC1、そうでなければ BC3)。
+	[[nodiscard]] bool HasAlpha(const uint8_t* rgba, uint32_t width, uint32_t height)
+	{
+		for (size_t i{ 0 }, n{ static_cast<size_t>(width) * height }; i < n; ++i)
+		{
+			if (rgba[i * 4u + 3u] != 255u)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
 }
 
 int main(int argc, char** argv)
@@ -87,7 +165,9 @@ int main(int argc, char** argv)
 		("out", "Output cooked .znasset.", cxxopts::value<std::string>(), "path")
 		("width", "Source width in pixels.", cxxopts::value<uint32_t>(), "n")
 		("height", "Source height in pixels.", cxxopts::value<uint32_t>(), "n")
-		("format", "Target format: bc7 | rgba8.", cxxopts::value<std::string>()->default_value("bc7"), "fmt")
+		("format", "Low-level override: rgba8(=無圧縮テスト用)。空なら --compression で決める。", cxxopts::value<std::string>()->default_value(""), "fmt")
+		("compression", "Semantic compression: basecolor|normalmap|packedmask|hdr|uncompressed.",
+			cxxopts::value<std::string>()->default_value("basecolor"), "name")
 		("mips", "Generate mips (ignored for now).")
 		("h,help", "Show this help.");
 
@@ -101,6 +181,8 @@ int main(int argc, char** argv)
 	const std::string inPath{ result["in"].as<std::string>() };
 	const std::string outPath{ result["out"].as<std::string>() };
 	const std::string format{ result["format"].as<std::string>() };
+	// 圧縮の意味づけは C#(TextureAsset.Compression)が決めて CLI で渡す。texcook は payload を掘らない。
+	const std::string compression{ result["compression"].as<std::string>() };
 
 	// 入力 .znasset の bulk[0](RGBA8 ピクセル)と guid を読む。
 	const std::optional<zen::AssetFileHeader> header{ zen::ReadAssetFileHeader(AsU8(inPath)) };
@@ -130,6 +212,8 @@ int main(int argc, char** argv)
 			}
 		}
 	}
+	// sRGB は Compression(意味づけ)から導出する(色=basecolor のみ sRGB。法線/マスク/HDR は linear)。
+	const bool srgb{ compression == "basecolor" };
 	if (width == 0u || height == 0u)
 	{
 		std::fprintf(stderr, "texcook: width/height unknown (not in CLI nor payload SourceData): %s\n", inPath.c_str());
@@ -153,16 +237,31 @@ int main(int argc, char** argv)
 	cooked.width = width;
 	cooked.height = height;
 	cooked.mipCount = 1;
+	cooked.srgb = srgb;
 	const uint8_t* rgba{ reinterpret_cast<const uint8_t*>(pixels.data()) };
-	if (format == "rgba8")
+
+	// フォーマット選択: CLI --format=rgba8 は明示 override(テスト用)。それ以外は --compression で決める:
+	//   normalmap→BC5 / uncompressed→RGBA8 / basecolor・packedmask→BC1(不透明) or BC3(アルファ) / hdr・他→BC7。
+	if (format == "rgba8" || compression == "uncompressed")
 	{
 		cooked.format = zen::CookedTextureFormat::Rgba8Unorm;
 		cooked.data.assign(pixels.begin(), pixels.begin() + static_cast<std::ptrdiff_t>(expected));
 	}
-	else
+	else if (compression == "normalmap")
 	{
-		cooked.format = zen::CookedTextureFormat::Bc7Unorm;
+		cooked.format = zen::CookedTextureFormat::Bc5Unorm;
+		cooked.data = EncodeIspc(cooked.format, rgba, width, height);
+	}
+	else if (compression == "hdr")
+	{
+		cooked.format = zen::CookedTextureFormat::Bc7Unorm; // HDR は当面 BC7(float ソース非対応)
 		cooked.data = EncodeBc7(rgba, width, height);
+	}
+	else // basecolor / packedmask: RGB(A)。sRGB は srgb 側(basecolor のみ)で決まる。
+	{
+		cooked.format = HasAlpha(rgba, width, height)
+			? zen::CookedTextureFormat::Bc3Unorm : zen::CookedTextureFormat::Bc1Unorm;
+		cooked.data = EncodeIspc(cooked.format, rgba, width, height);
 	}
 
 	if (!zen::WriteCookedTexture(AsU8(outPath), header->assetGuid, cooked))
@@ -170,7 +269,8 @@ int main(int argc, char** argv)
 		std::fprintf(stderr, "texcook: write failed: %s\n", outPath.c_str());
 		return 5;
 	}
-	std::printf("texcook: %s -> %s (%ux%u, %s, %zu bytes)\n",
-		inPath.c_str(), outPath.c_str(), width, height, format.c_str(), cooked.data.size());
+	std::printf("texcook: %s -> %s (%ux%u, cookedFormat=%u srgb=%d, %zu bytes)\n",
+		inPath.c_str(), outPath.c_str(), width, height,
+		static_cast<uint32_t>(cooked.format), srgb ? 1 : 0, cooked.data.size());
 	return 0;
 }

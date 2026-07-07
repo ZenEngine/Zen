@@ -32,8 +32,8 @@ namespace ZenEditor.Core
                 {
                     Type = typeof(Texture2DAsset),
                     DisplayName = "Texture",
-                    // cook は Zen-TextureCooker.exe(C++ texcook)へ委譲(BC7 圧縮・入力 payload から W/H 直読み)。
-                    Cooker = new TextureCooker(),
+                    // cook は Zen-TextureCooker.exe(C++ texcook)へ委譲。Compression を読んで --compression で渡す。
+                    Cooker = new TextureCooker(registry),
                     // ランタイム(ResTexture)はソース(TextureSource payload)を読めない → cook 出力を登録する。
                     RuntimeUsesCookedOutput = true,
                 });

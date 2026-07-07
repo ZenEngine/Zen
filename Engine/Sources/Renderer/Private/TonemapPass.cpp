@@ -3,6 +3,7 @@
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnCore/Console/Console.h>
 
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
 #include <ZnShaders/PostProcess/Tonemap.PsTonemap.g.h>
@@ -10,6 +11,11 @@
 namespace zen
 {
 	namespace shadergen = generated::targets::windows_dx12;
+
+	// トーンマップ演算子(A/B 用にロックフリー読みで毎フレーム参照)。
+	// 2=ACES 2.0(Daniele Evo トーンスケール。mid-gray 0.18 → 表示 10%)。1=GT(旧既定・フォールバック)。
+	static CVarInt GCVarTonemap(u8"r.Tonemap", 2,
+		u8"トーンマップ演算子: 1=GT(Uchimura) 2=ACES 2.0");
 
 	TonemapPass::TonemapPass(rhi::Device& device, ShaderLibrary& shaders)
 		: _device{ device }
@@ -63,7 +69,8 @@ namespace zen
 				}
 				passData.output = builder.UseColorTarget(tonemappedColor, rhi::RenderTargetAction::Clear_Store);
 			},
-			[device = &_device, pipeline = _pipeline, exposure = _settings.exposure](
+			[device = &_device, pipeline = _pipeline, exposure = _settings.exposure,
+				tonemapOperator = static_cast<uint32_t>(GCVarTonemap.Get())](
 				const RenderGraphRegistry& registry, const TonemapPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。Tonemap.slang の TonemapPassConstants の生成ミラー。
@@ -73,6 +80,7 @@ namespace zen
 				constants.exposureBufferIndex = passData.autoExposure.IsValid()
 					? device->GetSrvIndex(registry.GetBuffer(passData.autoExposure))
 					: rhi::InvalidBindlessIndex;
+				constants.tonemapOperator = tonemapOperator;
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形

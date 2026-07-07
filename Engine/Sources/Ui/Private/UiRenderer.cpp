@@ -55,25 +55,26 @@ namespace
 		}
 	}
 
-	void DrawStatsOverlay(const zen::RenderGraphProfiler& profiler, uint32_t renderWidth, uint32_t renderHeight, bool showGpu)
+	void DrawStatsOverlay(const zen::RenderGraphProfiler& profiler, uint32_t renderWidth, uint32_t renderHeight, bool showPassTimings)
 	{
 		const ImGuiIO& io{ ImGui::GetIO() };
 		const float frameMs{ io.DeltaTime * 1000.0f };
 		const float fps{ io.Framerate };
 
-		double gpuMs{ 0.0 };
-		for (const zen::RenderGraphProfiler::PassTiming& timing : profiler.GetLatestTimings())
-		{
-			gpuMs += timing.milliseconds;
-		}
+		// GPU 時間 = フレームの最初のタイムスタンプ → 最後のタイムスタンプ(壁時計スパン)。
+		// パス合計と違い async compute で重なった時間を二重計上しない「実際に掛かった時間」。
+		const double gpuMs{ profiler.GetLatestGpuFrameMs() };
 
 		const ImGuiViewport* viewport{ ImGui::GetMainViewport() };
 		ImDrawList* drawList{ ImGui::GetForegroundDrawList() };
 		const ImU32 shadowColor{ IM_COL32(0, 0, 0, 220) };
-		const ImU32 frameColor{ frameMs < 16.7f ? IM_COL32(120, 255, 120, 255)
-			: (frameMs < 33.4f ? IM_COL32(255, 230, 90, 255) : IM_COL32(255, 100, 100, 255)) };
-		const ImU32 gpuColor{ gpuMs < 16.7 ? IM_COL32(120, 255, 120, 255)
-			: (gpuMs < 33.4 ? IM_COL32(255, 230, 90, 255) : IM_COL32(255, 100, 100, 255)) };
+		const auto costColor = [](double ms)
+		{
+			return ms < 16.7 ? IM_COL32(120, 255, 120, 255)
+				: (ms < 33.4 ? IM_COL32(255, 230, 90, 255) : IM_COL32(255, 100, 100, 255));
+		};
+		const ImU32 frameColor{ costColor(frameMs) };
+		const ImU32 gpuColor{ costColor(gpuMs) };
 
 		char fpsLine[128]{};
 		char resolutionLine[96]{};
@@ -84,7 +85,7 @@ namespace
 		std::snprintf(cpuLine, sizeof(cpuLine), "CPU %.2f ms", frameMs);
 		std::snprintf(gpuLine, sizeof(gpuLine), "GPU %.2f ms", gpuMs);
 
-		const float blockWidth{ 180.0f };
+		const float blockWidth{ showPassTimings ? 300.0f : 180.0f };
 		const float rightMargin{ 24.0f };
 		const float top{ viewport->WorkPos.y + viewport->WorkSize.y * 0.25f };
 		const float left{ viewport->WorkPos.x + viewport->WorkSize.x - blockWidth - rightMargin };
@@ -100,9 +101,20 @@ namespace
 		drawText(top, fpsLine, frameColor);
 		drawText(top + lineHeight, resolutionLine, frameColor);
 		drawText(top + lineHeight * 2.0f, cpuLine, frameColor);
-		if (showGpu)
+		drawText(top + lineHeight * 3.0f, gpuLine, gpuColor);
+
+		// stats.GPU: パス別の内訳(実行順)。同名パス(カスケード等)は行が分かれる。
+		if (showPassTimings)
 		{
-			drawText(top + lineHeight * 3.0f, gpuLine, gpuColor);
+			float y{ top + lineHeight * 4.5f };
+			for (const zen::RenderGraphProfiler::PassTiming& timing : profiler.GetLatestTimings())
+			{
+				char passLine[160]{};
+				std::snprintf(passLine, sizeof(passLine), "%-24s %6.3f ms",
+					reinterpret_cast<const char*>(timing.passName.GetData()), timing.milliseconds);
+				drawText(y, passLine, costColor(timing.milliseconds * 8.0)); // 2ms 超で黄、4ms 超で赤
+				y += lineHeight;
+			}
 		}
 	}
 	// @TODO Remove: コンソール検証用のデモCVar/コマンド。
@@ -111,8 +123,8 @@ namespace
 	zen::CVarFloat g_cvarClearG{ u8"ui.clearColor.g", 0.58f, u8"背景クリア色 G" };
 	zen::CVarFloat g_cvarClearB{ u8"ui.clearColor.b", 0.93f, u8"背景クリア色 B" };
 	zen::CVarBool g_cvarShowDemo{ u8"ui.showImGuiDemo", false, u8"ImGuiデモウィンドウを表示" };
-	zen::CVarBool g_cvarStatsFps{ u8"stats.FPS", true, u8"Show frame rate and render resolution" };
-	zen::CVarBool g_cvarStatsGpu{ u8"stats.GPU", false, u8"Show GPU frame cost" };
+	zen::CVarBool g_cvarStatsFps{ u8"stats.FPS", true, u8"FPS/解像度/CPU/GPU(壁時計)を表示" };
+	zen::CVarBool g_cvarStatsGpu{ u8"stats.GPU", false, u8"パス別の GPU 時間内訳を表示(合計は stats.FPS 側)" };
 	zen::CVarBool g_cvarVSync{ u8"r.vsync", true, u8"Present時にVSyncを待つ。falseならDXGI_PRESENT_ALLOW_TEARINGを許可" };
 
 	enum class ConsoleDisplayMode

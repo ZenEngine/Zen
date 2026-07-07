@@ -11,7 +11,7 @@ namespace zen
 	{
 		ResTexture asset{};
 		asset.SetSourceGuid(sourceGuid);
-		asset._renderResource = TextureRenderResource::Create(device, uploads, width, height, format, pixels, u8"Texture");
+		asset._renderResource = TextureRenderResource::Create(device, uploads, width, height, format, pixels, false, u8"Texture");
 		return asset;
 	}
 
@@ -26,8 +26,15 @@ namespace zen
 		}
 		_width = cooked.width;
 		_height = cooked.height;
-		_format = (cooked.format == CookedTextureFormat::Bc7Unorm)
-			? rhi::TextureFormat::Bc7Rgba_Unorm : rhi::TextureFormat::R8G8B8A8_Unorm;
+		switch (cooked.format)
+		{
+		case CookedTextureFormat::Bc7Unorm: _format = rhi::TextureFormat::Bc7Rgba_Unorm; break;
+		case CookedTextureFormat::Bc1Unorm: _format = rhi::TextureFormat::Bc1Rgba_Unorm; break;
+		case CookedTextureFormat::Bc3Unorm: _format = rhi::TextureFormat::Bc3Rgba_Unorm; break;
+		case CookedTextureFormat::Bc5Unorm: _format = rhi::TextureFormat::Bc5Rg_Unorm; break;
+		default:                            _format = rhi::TextureFormat::R8G8B8A8_Unorm; break;
+		}
+		_srgb = cooked.srgb;
 		_pixels = std::move(cooked.data);
 		return true;
 	}
@@ -40,7 +47,7 @@ namespace zen
 		}
 		_renderResource = TextureRenderResource::Create(
 			ctx.device, ctx.uploads, _width, _height, _format,
-			Span<const std::byte>{ _pixels.data(), _pixels.size() }, u8"Texture");
+			Span<const std::byte>{ _pixels.data(), _pixels.size() }, _srgb, u8"Texture");
 		_pixels = {}; // GPU 化後の CPU コピーは解放。
 	}
 

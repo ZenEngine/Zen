@@ -24,6 +24,18 @@ namespace zen
 
 	InputReply EditorViewportClient::OnKey(PlatformBaseWindow& /*window*/, Key key, bool pressed)
 	{
+		// ギズモのモード切替(W/E/R)。RMB フライ中はカメラ移動キーとして扱う(押下時のみ・ドラッグ中は無視)。
+		if (pressed && !_rmbDown)
+		{
+			switch (key)
+			{
+			case Key::W: TransformGizmo::Get().SetMode(GizmoMode::Translate); break;
+			case Key::E: TransformGizmo::Get().SetMode(GizmoMode::Rotate); break;
+			case Key::R: TransformGizmo::Get().SetMode(GizmoMode::Scale); break;
+			default: break;
+			}
+		}
+
 		switch (key)
 		{
 		case Key::W: _moveForward = pressed; break;
@@ -36,6 +48,10 @@ namespace zen
 		case Key::RightShift: _fast = pressed; break;
 		case Key::LeftAlt:
 		case Key::RightAlt: _altDown = pressed; break;
+		case Key::LeftCtrl:
+		case Key::RightCtrl:
+			_ctrlDown = pressed;              // ピック修飾(トグル選択)用に状態だけ追跡し、
+			return InputReply::Unhandled();   // キー自体は消費しない(ショートカット等へ流す)
 		default: return InputReply::Unhandled(); // ナビ以外のキーは消費しない
 		}
 		return InputReply::Handled();
@@ -46,10 +62,19 @@ namespace zen
 		// 素の LMB はギズモが優先(ホバー中のみ受理)。Alt+LMB(オービット)等のカメラ操作は従来通り。
 		if (button == MouseButton::Left)
 		{
-			if (pressed && !_altDown && !_rmbDown && !_mmbDown && TransformGizmo::Get().BeginPress())
+			if (pressed && !_altDown && !_rmbDown && !_mmbDown)
 			{
-				_gizmoDragging = true;
-				return InputReply::Handled(); // カメラのドラッグ状態にしない
+				if (TransformGizmo::Get().BeginPress())
+				{
+					_gizmoDragging = true;
+					return InputReply::Handled(); // カメラのドラッグ状態にしない
+				}
+				// ギズモが取らなかった素のクリック = ピック要求(座標は直近のホバー位置。
+				// HAL はボタンの前に move を届けるので _lastMouseX/Y が最新)。
+				_hasPendingPick = true;
+				_pendingPickX = _lastMouseX > 0.0f ? static_cast<uint32_t>(_lastMouseX) : 0u;
+				_pendingPickY = _lastMouseY > 0.0f ? static_cast<uint32_t>(_lastMouseY) : 0u;
+				_pendingPickModifiers = static_cast<uint8_t>((_ctrlDown ? 0x1 : 0x0) | (_fast ? 0x2 : 0x0));
 			}
 			if (!pressed && _gizmoDragging)
 			{
@@ -162,6 +187,41 @@ namespace zen
 
 		const float speed{ (_fast ? kFastSpeed : kBaseSpeed) * deltaSeconds };
 		_camera.position += move * speed;
+	}
+
+	void EditorViewportClient::SetCameraPose(const Vector3f& position, float yawRadians, float pitchRadians, float fovYRadians)
+	{
+		_camera.position = position;
+		_yaw = yawRadians;
+		_pitch = (pitchRadians > kPitchLimit) ? kPitchLimit : ((pitchRadians < -kPitchLimit) ? -kPitchLimit : pitchRadians);
+		if (fovYRadians > 0.0f)
+		{
+			_camera.fovYRadians = fovYRadians;
+		}
+		ApplyRotation(); // _yaw/_pitch → _camera.rotation(以降のマウス操作と整合)
+	}
+
+	bool EditorViewportClient::GetCameraPose(Vector3f& outPosition, float& outYawRadians,
+		float& outPitchRadians, float& outFovYRadians) const
+	{
+		outPosition = _camera.position;
+		outYawRadians = _yaw;
+		outPitchRadians = _pitch;
+		outFovYRadians = _camera.fovYRadians;
+		return true;
+	}
+
+	bool EditorViewportClient::TryConsumePendingPick(uint32_t& outX, uint32_t& outY, uint8_t& outModifiers)
+	{
+		if (!_hasPendingPick)
+		{
+			return false;
+		}
+		_hasPendingPick = false;
+		outX = _pendingPickX;
+		outY = _pendingPickY;
+		outModifiers = _pendingPickModifiers;
+		return true;
 	}
 
 	std::unique_ptr<IViewportClient> CreateEditorViewportClient()

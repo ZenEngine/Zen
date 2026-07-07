@@ -116,6 +116,14 @@ namespace zen
 		{
 			return (v < 0.0f) ? 0.0f : ((v > 1.0f) ? 1.0f : v);
 		}
+
+		// 軸まわり angle ラジアンの回転(q = { axis·sin(θ/2), cos(θ/2) })。axis は正規化済み前提。
+		Quaternion QuaternionFromAxisAngle(const Vector3f& axis, float angle)
+		{
+			const float half{ angle * 0.5f };
+			const float s{ std::sin(half) };
+			return Quaternion{ axis.GetX() * s, axis.GetY() * s, axis.GetZ() * s, std::cos(half) };
+		}
 	}
 
 	TransformGizmo& TransformGizmo::Get() noexcept
@@ -166,13 +174,15 @@ namespace zen
 		// 視線とほぼ平行な軸(ドラッグ不能)・ほぼ edge-on の平面はフェードアウトして掴めなくする。
 		const Vector3f viewDir{ (distance > 1.0e-6f) ? (_position - view.cameraPos) * (1.0f / distance)
 			: Vector3f{ 0.0f, 0.0f, -1.0f } };
+		// スケールはローカル軸固定(非一様スケールはローカスペースでのみ意味を持つ)。
+		const bool localAxes{ _space == GizmoSpace::Local || _mode == GizmoMode::Scale };
 		for (uint32_t i{ 0 }; i < 3; ++i)
 		{
 			const Vector3f unit{ (i == 0) ? 1.0f : 0.0f, (i == 1) ? 1.0f : 0.0f, (i == 2) ? 1.0f : 0.0f };
-			_axes[i] = (_space == GizmoSpace::Local) ? _rotation.RotateVector(unit) : unit;
+			_axes[i] = localAxes ? _rotation.RotateVector(unit) : unit;
 			const float parallel{ std::abs(Vector3f::Dot(_axes[i], viewDir)) };
 			_axisFade[i] = Saturate((0.995f - parallel) / 0.025f);      // |dot|>0.97 で消え始める
-			_planeFade[i] = Saturate((parallel - 0.08f) / 0.12f);       // 平面(法線=軸)は edge-on で消す
+			_planeFade[i] = Saturate((parallel - 0.08f) / 0.12f);       // 平面/リング(法線=軸)は edge-on で消す
 		}
 
 		if (!_pointerValid)
@@ -205,8 +215,47 @@ namespace zen
 	{
 		_hover = GizmoHandle::None;
 
+		// ---- 回転モード: 3 リング(法線=軸)のスクリーン距離でホバー判定。他ハンドルは無い。 ----
+		if (_mode == GizmoMode::Rotate)
+		{
+			constexpr uint32_t kRingSamples{ 48 };
+			float bestRingDistance{ kAxisPickPx };
+			for (uint32_t i{ 0 }; i < 3; ++i)
+			{
+				if (_planeFade[i] < kMinFadeForPick)
+				{
+					continue; // edge-on のリングはレイ交差が不安定なので掴めない
+				}
+				const Vector3f& basisU{ _axes[(i + 1) % 3] };
+				const Vector3f& basisV{ _axes[(i + 2) % 3] };
+				const float radius{ kRingRadius * _worldSize };
+				float prevX{ 0.0f }, prevY{ 0.0f };
+				bool prevValid{ false };
+				for (uint32_t s{ 0 }; s <= kRingSamples; ++s)
+				{
+					const float t{ 2.0f * 3.14159265358979323846f * static_cast<float>(s % kRingSamples) / kRingSamples };
+					const Vector3f p{ _position + (basisU * std::cos(t) + basisV * std::sin(t)) * radius };
+					float sx, sy;
+					const bool valid{ WorldToScreen(view, p, sx, sy) };
+					if (valid && prevValid)
+					{
+						const float d{ DistancePointSegment2D(_pointerX, _pointerY, prevX, prevY, sx, sy) };
+						if (d < bestRingDistance)
+						{
+							bestRingDistance = d;
+							_hover = static_cast<GizmoHandle>(static_cast<uint8_t>(GizmoHandle::AxisX) + i);
+						}
+					}
+					prevX = sx;
+					prevY = sy;
+					prevValid = valid;
+				}
+			}
+			return;
+		}
+
 		// 優先度: 軸(最も使う)→ 平面(領域ヒット)→ 中心。ギズモは画面一定サイズなので閾値は px 定数。
-		// ---- 軸: 矢印線分のスクリーン距離。 ----
+		// ---- 軸: 矢印線分のスクリーン距離(移動/スケール共通)。 ----
 		float bestAxisDistance{ kAxisPickPx };
 		for (uint32_t i{ 0 }; i < 3; ++i)
 		{
@@ -229,6 +278,22 @@ namespace zen
 		}
 		if (_hover != GizmoHandle::None)
 		{
+			return;
+		}
+
+		// ---- スケールモード: 軸 + 中心(一様スケール)のみ。平面ハンドルは無い。 ----
+		if (_mode == GizmoMode::Scale)
+		{
+			float cx, cy;
+			if (WorldToScreen(view, _position, cx, cy))
+			{
+				const float dx{ _pointerX - cx };
+				const float dy{ _pointerY - cy };
+				if (std::sqrt(dx * dx + dy * dy) < kCenterPickPx)
+				{
+					_hover = GizmoHandle::Screen; // Screen = 一様スケール
+				}
+			}
 			return;
 		}
 
@@ -295,10 +360,40 @@ namespace zen
 		{
 			const uint32_t i{ static_cast<uint32_t>(_active) - static_cast<uint32_t>(GizmoHandle::AxisX) };
 			_dragAxis = _axes[i];
+			if (_mode == GizmoMode::Rotate)
+			{
+				// リング: 回転平面(法線=軸)との交点から開始ベクトルを取る。
+				Vector3f hit{};
+				if (!RayPlane(view.cameraPos, rayDir, _position, _dragAxis, hit))
+				{
+					_active = GizmoHandle::None;
+					return;
+				}
+				const Vector3f offset{ hit - _position };
+				const float length{ offset.Length() };
+				if (length < 1.0e-5f)
+				{
+					_active = GizmoHandle::None;
+					return; // 中心ちょうど=方向が定まらない
+				}
+				_dragStartVector = offset * (1.0f / length);
+				_dragStartRotation = _rotation;
+				break;
+			}
+			// 移動/スケール: 軸ライン上の最近接パラメータ。
 			if (!ClosestParamOnLineToRay(_position, _dragAxis, view.cameraPos, rayDir, _dragStartParam))
 			{
 				_active = GizmoHandle::None;
 				return; // 視線とほぼ平行(フェードで通常来ないが保険)
+			}
+			if (_mode == GizmoMode::Scale)
+			{
+				if (std::abs(_dragStartParam) < 1.0e-4f)
+				{
+					_active = GizmoHandle::None;
+					return; // 中心ちょうど=倍率が定まらない(ハンドルは中心から離れているので通常来ない)
+				}
+				_dragStartScale = _scale;
 			}
 			break;
 		}
@@ -317,7 +412,7 @@ namespace zen
 		}
 		case GizmoHandle::Screen:
 		{
-			// ビュー平面拘束: ギズモ位置を通る、視線に垂直な平面。
+			// ビュー平面拘束: ギズモ位置を通る、視線に垂直な平面(移動=平面移動 / スケール=一様スケール)。
 			const Vector3f toGizmo{ _position - view.cameraPos };
 			const float length{ toGizmo.Length() };
 			_dragPlaneNormal = (length > 1.0e-6f) ? toGizmo * (1.0f / length) : Vector3f{ 0.0f, 0.0f, -1.0f };
@@ -325,6 +420,16 @@ namespace zen
 			{
 				_active = GizmoHandle::None;
 				return;
+			}
+			if (_mode == GizmoMode::Scale)
+			{
+				_dragStartDistance = (_dragStartHit - _position).Length();
+				if (_dragStartDistance < 1.0e-5f)
+				{
+					_active = GizmoHandle::None;
+					return; // 中心ちょうど=倍率が定まらない
+				}
+				_dragStartScale = _scale;
 			}
 			break;
 		}
@@ -342,11 +447,42 @@ namespace zen
 		case GizmoHandle::AxisY:
 		case GizmoHandle::AxisZ:
 		{
+			// 拘束は**開始時**の位置・軸で固定する(ドラッグ中に拘束が動くとカーソルから滑る)。
+			if (_mode == GizmoMode::Rotate)
+			{
+				Vector3f hit{};
+				if (RayPlane(view.cameraPos, rayDir, _dragStartPos, _dragAxis, hit))
+				{
+					const Vector3f offset{ hit - _dragStartPos };
+					const float length{ offset.Length() };
+					if (length > 1.0e-5f)
+					{
+						const Vector3f current{ offset * (1.0f / length) };
+						// 符号付き角度: atan2(sin, cos)。sin は外積の軸成分(リング法線=回転軸)。
+						const float cosAngle{ Vector3f::Dot(_dragStartVector, current) };
+						const float sinAngle{ Vector3f::Dot(Vector3f::Cross(_dragStartVector, current), _dragAxis) };
+						const float angle{ std::atan2(sinAngle, cosAngle) };
+						_rotation = QuaternionFromAxisAngle(_dragAxis, angle) * _dragStartRotation;
+					}
+				}
+				break;
+			}
 			float t{ 0.0f };
-			// ラインは**開始時**の位置・軸で固定する(ドラッグ中に拘束が動くとカーソルから滑る)。
 			if (ClosestParamOnLineToRay(_dragStartPos, _dragAxis, view.cameraPos, rayDir, t))
 			{
-				_position = _dragStartPos + _dragAxis * (t - _dragStartParam);
+				if (_mode == GizmoMode::Scale)
+				{
+					// 掴んだ点の軸パラメータ比 = 倍率。該当ローカル軸の成分だけ伸縮する。
+					const float factor{ t / _dragStartParam };
+					const uint32_t i{ static_cast<uint32_t>(_active) - static_cast<uint32_t>(GizmoHandle::AxisX) };
+					float s[3]{ _dragStartScale.GetX(), _dragStartScale.GetY(), _dragStartScale.GetZ() };
+					s[i] *= factor;
+					_scale = Vector3f{ s[0], s[1], s[2] };
+				}
+				else
+				{
+					_position = _dragStartPos + _dragAxis * (t - _dragStartParam);
+				}
 			}
 			break;
 		}
@@ -358,7 +494,16 @@ namespace zen
 			Vector3f hit{};
 			if (RayPlane(view.cameraPos, rayDir, _dragStartPos, _dragPlaneNormal, hit))
 			{
-				_position = _dragStartPos + (hit - _dragStartHit);
+				if (_mode == GizmoMode::Scale && _active == GizmoHandle::Screen)
+				{
+					// 一様スケール: 中心からの距離比 = 倍率(全成分)。
+					const float factor{ (hit - _dragStartPos).Length() / _dragStartDistance };
+					_scale = _dragStartScale * factor;
+				}
+				else
+				{
+					_position = _dragStartPos + (hit - _dragStartHit);
+				}
 			}
 			break;
 		}

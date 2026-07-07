@@ -7,6 +7,7 @@
 namespace zen
 {
 	class RenderGraph;
+	class RenderView;
 	class ShaderLibrary;
 
 	/** バッファ可視化モード。シェーダ側 DebugView.slang の kDebugView* と値を一致させること。 */
@@ -20,6 +21,10 @@ namespace zen
 		Depth,
 		Ssao,
 		SceneColorHdr,
+		RtAlbedo,   // 8: カメラレイの RayQuery(TLAS/シェーディングテーブル検証)
+		RtNormal,   // 9: レイヒットの幾何法線
+		RtInstance, // 10: エントリ index の色分け(インスタンス/ジオメトリ境界)
+		AmbientSh,  // 11: 現在の拡散アンビエント SH(gi.bakeprobe 前後の比較)
 
 		Count
 	};
@@ -33,6 +38,11 @@ namespace zen
 		RGTextureHandle depth{};         // 深度(reverse-Z)
 		RGTextureHandle ssao{};          // SSAO AO term(R8_Uint)
 		RGTextureHandle sceneColorHdr{}; // HDR シーンカラー
+		// ---- グラフ外リソース(bindless index 直渡し) ----
+		uint32_t tlasSrv{ 0xFFFFFFFFu };        // RT モード用(無効 = RT シーン未構築)
+		uint32_t shadeTableSrv{ 0xFFFFFFFFu };
+		uint32_t shadeTableOffset{ 0 };
+		uint32_t ambientShSrv{ 0xFFFFFFFFu };   // AmbientSh モード用(baked or 空)
 	};
 
 	/**
@@ -50,12 +60,16 @@ namespace zen
 		DebugViewPass(const DebugViewPass&) = delete;
 		DebugViewPass& operator=(const DebugViewPass&) = delete;
 
-		/** 可視化パスを graph へ積み、LDR 出力(B8G8R8A8)のハンドルを返す。mode は None/Count 以外であること。 */
+		/**
+		* 可視化パスを graph へ積み、LDR 出力(B8G8R8A8)のハンドルを返す。mode は None/Count 以外であること。
+		* RT モード(RtAlbedo/RtNormal/RtInstance)はカメラレイ復元用に view の invViewProj/cameraPos を使う。
+		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, const DebugViewInputs& inputs,
-			uint32_t width, uint32_t height, DebugViewMode mode, float exposure, float nearPlane);
+			uint32_t width, uint32_t height, DebugViewMode mode, float exposure, float nearPlane, RenderView& view);
 
 	private:
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
+		rhi::PipelineHandle _rtPipeline{}; // RayQuery 入り(DXR 対応デバイスのみ生成。無効なら RT モードは基本 PSO へ)
 	};
 }

@@ -26,7 +26,8 @@ namespace zen
 		float mieScaleHeightKm{ 1.2f };
 		float miePhaseG{ 0.8f };
 		float absorptionExtinction[3]{ 0.000650f, 0.001881f, 0.000085f };
-		float groundAlbedo[3]{ 0.0f, 0.0f, 0.0f };
+		// 0 だと地面→大気の多重散乱が消えて空が純青へ寄りすぎる(実地球の平均は 0.1〜0.3 程度)。
+		float groundAlbedo[3]{ 0.25f, 0.22f, 0.18f };
 		float sunDirection[3]{ 0.0f, 1.0f, 0.0f }; // world(Y-up)、太陽へ向かう方向
 		float sunIlluminance[3]{ 1.0f, 1.0f, 1.0f };
 		/** true なら sunDirection の代わりにシーン先頭の DirectionalLight の逆方向を太陽にする。 */

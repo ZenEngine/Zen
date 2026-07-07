@@ -6,6 +6,9 @@
 #include <Passes/MeshGBuffer.VsMeshGBufferMaterial.g.h>
 // TAA velocity パスの push 定数(独自 136B。専用収集なので G-Buffer レイアウトと独立)。
 #include <Passes/MeshVelocity.VsMeshVelocity.g.h>
+// GPU ピッキング / 選択アウトラインの push 定数(いずれも専用収集の 80B)。
+#include <Passes/MeshPicking.VsMeshPicking.g.h>
+#include <Passes/SelectionOutline.VsSelectionMask.g.h>
 #include <cstring>
 #include <utility>
 
@@ -54,7 +57,44 @@ namespace zen
 
 	void MeshFeature::ReleaseMesh(MeshHandle handle)
 	{
+		if (const MeshInstance* instance{ _instances.get(handle) }; instance != nullptr && instance->selected)
+		{
+			--_selectedCount; // 選択中のまま消えるインスタンスのぶんカウントを戻す
+		}
 		_instances.erase(handle); // 無効/解放済みハンドルは version 不一致で no-op(冪等)
+	}
+
+	void MeshFeature::SetPickingId(MeshHandle handle, uint32_t pickingId)
+	{
+		if (MeshInstance* instance{ _instances.get(handle) })
+		{
+			instance->pickingId = pickingId;
+		}
+	}
+
+	void MeshFeature::SetSelected(MeshHandle handle, bool selected)
+	{
+		if (MeshInstance* instance{ _instances.get(handle) })
+		{
+			if (instance->selected != selected)
+			{
+				instance->selected = selected;
+				_selectedCount += selected ? 1u : static_cast<uint32_t>(-1);
+			}
+		}
+	}
+
+	void MeshFeature::ClearSelection()
+	{
+		if (_selectedCount == 0)
+		{
+			return;
+		}
+		for (MeshInstance& instance : _instances)
+		{
+			instance.selected = false;
+		}
+		_selectedCount = 0;
 	}
 
 	void MeshFeature::CollectDrawPackets(RenderView& view)
@@ -125,6 +165,69 @@ namespace zen
 			{
 				DrawPacket packet{ DrawPacket::CreateDrawIndexed(
 					StringId{ u8"MeshVelocity" }, rhi::PipelineHandle{},
+					indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
+					subMesh.indexCount, 0 /*sortKey*/) };
+				packet.arguments.firstIndex = subMesh.firstIndex;
+				packet.arguments.vertexOffset = subMesh.baseVertex;
+				packet.SetPushConstants(push);
+				view.AddDrawPacket(packet);
+			}
+		}
+	}
+
+	void MeshFeature::CollectPickingPackets(RenderView& view) const
+	{
+		// 全インスタンスを pickingId 付きで提出(0 = ピック対象外はスキップ)。PSO/b1 はパス側 set-once。
+		using PickingPushConstants = generated::targets::windows_dx12::PickingPushConstantsCB;
+		for (const MeshInstance& instance : _instances)
+		{
+			if (instance.pickingId == 0)
+			{
+				continue;
+			}
+			const StaticMeshRenderResource& mesh{ *instance.mesh };
+			PickingPushConstants push{};
+			std::memcpy(&push.gModel, &instance.transform, sizeof(push.gModel));
+			push.gVertexBufferIndex = _device.GetSrvIndex(mesh.VertexBuffer());
+			push.gVertexOffsetBytes = 0;
+			push.gPickingId = instance.pickingId;
+
+			const rhi::GpuVirtualAddress indexBufferVA{ _device.GetGpuAddress(mesh.IndexBuffer()) };
+			for (const SubMesh& subMesh : mesh.SubMeshes())
+			{
+				DrawPacket packet{ DrawPacket::CreateDrawIndexed(
+					StringId{ u8"MeshPicking" }, rhi::PipelineHandle{},
+					indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
+					subMesh.indexCount, 0 /*sortKey*/) };
+				packet.arguments.firstIndex = subMesh.firstIndex;
+				packet.arguments.vertexOffset = subMesh.baseVertex;
+				packet.SetPushConstants(push);
+				view.AddDrawPacket(packet);
+			}
+		}
+	}
+
+	void MeshFeature::CollectSelectionMaskPackets(RenderView& view) const
+	{
+		// selected なインスタンスだけ(選択なしは 0 draw)。PSO/b1 はパス側 set-once。
+		using MaskPushConstants = generated::targets::windows_dx12::MaskPushConstantsCB;
+		for (const MeshInstance& instance : _instances)
+		{
+			if (!instance.selected)
+			{
+				continue;
+			}
+			const StaticMeshRenderResource& mesh{ *instance.mesh };
+			MaskPushConstants push{};
+			std::memcpy(&push.gModel, &instance.transform, sizeof(push.gModel));
+			push.gVertexBufferIndex = _device.GetSrvIndex(mesh.VertexBuffer());
+			push.gVertexOffsetBytes = 0;
+
+			const rhi::GpuVirtualAddress indexBufferVA{ _device.GetGpuAddress(mesh.IndexBuffer()) };
+			for (const SubMesh& subMesh : mesh.SubMeshes())
+			{
+				DrawPacket packet{ DrawPacket::CreateDrawIndexed(
+					StringId{ u8"SelectionMask" }, rhi::PipelineHandle{},
 					indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
 					subMesh.indexCount, 0 /*sortKey*/) };
 				packet.arguments.firstIndex = subMesh.firstIndex;

@@ -30,7 +30,7 @@ namespace zen
 		*/
 		static TextureRenderResource Create(
 			rhi::Device& device, GpuUploadManager& uploads, uint32_t width, uint32_t height, rhi::TextureFormat format,
-			Span<const std::byte> pixels, const char8_t* debugName = u8"Texture");
+			Span<const std::byte> pixels, bool srgb = false, const char8_t* debugName = u8"Texture");
 
 		void Destroy(rhi::Device& device);
 

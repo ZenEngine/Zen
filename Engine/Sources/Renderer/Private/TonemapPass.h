@@ -17,8 +17,8 @@ namespace zen
 
 	/**
 	* HDR シーンカラー(RGBA16F)を LDR(B8G8R8A8)へ変換するフルスクリーンパス。
-	* 演算子は GT(Uchimura 2017)+ sRGB OETF(Tonemap.slang)。
-	* TODO: ACES 2.0 への差し替えを予定(シェーダ側 TonemapGT の置き換えのみで済む)。
+	* 演算子は r.Tonemap で選択(2=ACES 2.0 既定・1=GT フォールバック)+ sRGB OETF。
+	* ACES 変換は AcesTonemap.slang の純関数(将来は 3D LUT へベイクし LUT サンプルへ置換予定)。
 	*/
 	class TonemapPass final
 	{

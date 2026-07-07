@@ -30,6 +30,24 @@ namespace zen
 		[[nodiscard]] uint32_t BufferSrv() const noexcept { return _gpu.Srv(); }
 		[[nodiscard]] uint32_t LightCount() const noexcept { return _gpu.Count(); }
 
+		/**
+		* GPU バッファ順(=Flush の詰め順)で index 番目のレコードを返す。範囲外は false。
+		* シャドウ割当(先頭 N 灯)がシェーダのライト index と一致する根拠は「両者とも slot_map 順」であること。
+		*/
+		[[nodiscard]] bool TryGetLight(uint32_t index, GpuSpotLight& outLight) const
+		{
+			uint32_t i{ 0 };
+			for (const GpuSpotLight& light : _lights)
+			{
+				if (i++ == index)
+				{
+					outLight = light;
+					return true;
+				}
+			}
+			return false;
+		}
+
 	private:
 		void Flush(); // 保持レコード → 連続配列 → GPU upload(変更時のみ)
 

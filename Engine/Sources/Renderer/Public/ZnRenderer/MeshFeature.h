@@ -22,6 +22,11 @@ namespace zen
 	{
 		rhi::PipelineHandle pipeline{};
 		uint32_t paramOffset{ 0 };
+		/**
+		* レイトレースのヒットシェーディング用アルベドテクスチャ(bindless SRV。無効=定数色)。
+		* ラスタの正確なマテリアル評価(生成シェーダ)はレイでは実行できないため、近似として持つ。
+		*/
+		uint32_t rtAlbedoTextureSrv{ 0xFFFFFFFFu };
 	};
 
 	/** MeshFeature が保持する 1 インスタンス(POD レコード。GPUScene 化の際はこのままバッファレコードへ寄せる)。 */
@@ -32,6 +37,9 @@ namespace zen
 		Matrix44f transform{ Matrix44f::Identity };
 		Matrix44f prevTransform{ Matrix44f::Identity };    // 前フレームの transform(TAA velocity 用。EndFrame で追従)
 		bool prevValid{ false };                           // 初回 acquire 直後は prev 無し(velocity 0 扱い)
+		// ピッキング/選択はインスタンス単位の永続データ(メッシュレット/GPUScene 化でもレコードごと移行できる)。
+		uint32_t pickingId{ 0 };                           // GPU ピッキング ID(0 = ピック対象外。binder が採番)
+		bool selected{ false };                            // 選択中(アウトラインのマスク描画対象)
 	};
 
 	/** MeshFeature 内の 1 インスタンスを指す安定ハンドル(index+version)。取得側(WorldRenderBinding)が保持する。 */
@@ -68,6 +76,21 @@ namespace zen
 		/** インスタンスを外す(component 破棄/detach)。無効ハンドルは no-op(冪等)。 */
 		void ReleaseMesh(MeshHandle handle);
 
+		/** GPU ピッキング ID を設定する(0 = ピック対象外。binder が entity と対応づけて採番)。 */
+		void SetPickingId(MeshHandle handle, uint32_t pickingId);
+
+		/** 選択状態を設定する(アウトラインのマスク描画対象)。無効ハンドルは no-op。 */
+		void SetSelected(MeshHandle handle, bool selected);
+
+		/** 全インスタンスの選択を解除する(選択セット差し替えの起点)。 */
+		void ClearSelection();
+
+		/** 選択中のインスタンスが 1 つでもあるか(アウトラインパスの実行判定)。 */
+		[[nodiscard]] bool HasSelection() const noexcept { return _selectedCount > 0; }
+
+		/** 全インスタンスの読み取り走査(RayTracingScene の TLAS 収集用)。 */
+		[[nodiscard]] const dod::slot_map<MeshInstance>& Instances() const noexcept { return _instances; }
+
 		/**
 		* 共有マテリアルパラメータバッファの所有者(MaterialSystem・非所有参照)。SRV index は **record 時に
 		* 毎フレーム pull する**(index をキャッシュすると、バッファ再生成=SRV 変化で stale index を焼き込み
@@ -85,6 +108,18 @@ namespace zen
 		void CollectVelocityPackets(RenderView& view) const;
 
 		/**
+		* GPU ピッキング用: 全インスタンスの packet を pickingId 付き push 定数(MeshPicking.slang の 80B)で
+		* 提出する。PSO/b1 はパス側 set-once(packet は無効/0)。ピック要求のあるフレームだけ呼ばれる。
+		*/
+		void CollectPickingPackets(RenderView& view) const;
+
+		/**
+		* 選択アウトライン用: selected なインスタンスだけをマスク描画 packet(SelectionOutline.slang の 80B)で
+		* 提出する。PSO/b1 はパス側 set-once。複数選択はマスクの合併としてそのまま表現される。
+		*/
+		void CollectSelectionMaskPackets(RenderView& view) const;
+
+		/**
 		* フレーム末に 1 回(EngineLoop::Tick。ビュー数非依存): prevTransform を現 transform へ追従させる。
 		* これを呼ばないと velocity が出続ける/出ないので、呼び忘れは TAA のゴーストとして現れる。
 		*/
@@ -94,5 +129,6 @@ namespace zen
 		rhi::Device& _device;
 		const MaterialSystem* _materials{ nullptr }; // 共有マテリアルバッファ(非所有。SRV は毎フレーム pull)
 		dod::slot_map<MeshInstance> _instances{};    // 保持型(handle で増分更新)
+		uint32_t _selectedCount{ 0 };                // 選択中インスタンス数(HasSelection の O(1) 判定)
 	};
 }

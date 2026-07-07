@@ -524,4 +524,16 @@ namespace zen
 	{
 		return static_cast<uint64_t>(id);
 	}
+
+	uint64_t SceneSyncWorldApplier::ToNativeRaw(uint64_t editorId) const
+	{
+		const auto it{ _toNative.find(editorId) };
+		return it != _toNative.end() ? Raw(it->second) : 0;
+	}
+
+	uint64_t SceneSyncWorldApplier::ToEditorId(uint64_t nativeRaw) const
+	{
+		const auto it{ _toEditor.find(nativeRaw) };
+		return it != _toEditor.end() ? it->second : 0;
+	}
 }

@@ -33,7 +33,7 @@ namespace zen
 		if (_pipeline.IsValid()) { _device.DestroyPipeline(_pipeline); }
 	}
 
-	VelocityOutput VelocityPass::AddPass(RenderGraph& graph, RGTextureHandle sceneDepth,
+	RGTextureHandle VelocityPass::AddPass(RenderGraph& graph, RGTextureHandle sceneDepth,
 		const MeshFeature* meshes, RenderView& view)
 	{
 		rhi::TextureDesc velocityDesc{};
@@ -67,8 +67,9 @@ namespace zen
 			[&](RenderGraphBuilder& builder, VelocityPassData& passData)
 			{
 				passData.velocity = builder.UseColorTarget(velocity, rhi::RenderTargetAction::Clear_Store);
-				// depth は EQUAL テストの読み取り専用アタッチ(書き込み無し)。
-				passData.depth = builder.UseDepthTarget(sceneDepth, rhi::DepthStencilTargetAction::Load_Store, 0.0f);
+				// depth は EQUAL テストの**読み取り専用**アタッチ(read-only DSV + DsvRead 状態で整合)。
+				passData.depth = builder.UseDepthTarget(sceneDepth, rhi::DepthStencilTargetAction::Load_Store, 0.0f,
+					/*readOnly=*/true);
 				passData.packets = Span<const DrawPacket>{ packets.data(), packets.size() };
 			},
 			[pipeline = _pipeline, viewConstantsVa = view.ViewConstants()](
@@ -85,6 +86,6 @@ namespace zen
 					packet.Execute(commandContext);
 				}
 			}) };
-		return VelocityOutput{ pass.velocity, pass.depth };
+		return pass.velocity;
 	}
 }

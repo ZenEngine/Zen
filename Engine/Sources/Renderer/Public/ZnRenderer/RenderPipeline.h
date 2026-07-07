@@ -22,10 +22,14 @@ namespace zen
 	class FxaaPass;
 	class GizmoPass;
 	class GridPass;
+	class PickingPass;
+	class ProbeBakePass;
+	class SelectionOutlinePass;
 	class ShadowRenderer;
 	class SkyAtmosphereFeature;
 	class SkyLightFeature;
 	class SSAOPass;
+	class BloomPass;
 	class TaaPass;
 	class TonemapPass;
 	class VelocityPass;
@@ -75,12 +79,26 @@ namespace zen
 		[[nodiscard]] AutoExposurePass& AutoExposure() noexcept { return *_autoExposurePass; }
 		[[nodiscard]] const AutoExposurePass& AutoExposure() const noexcept { return *_autoExposurePass; }
 
+		/**
+		* GPU オブジェクトピッキング(Renderer/Private/PickingPass.h)。結線層がビューポートのクリック座標で
+		* RequestPick し、N フレーム後に TryConsumeResult で pickingId を受け取る(0 = 何もない。
+		* pickingId → エンティティの解決は RenderSceneBinder)。
+		*/
+		[[nodiscard]] PickingPass& Picking() noexcept { return *_pickingPass; }
+		[[nodiscard]] const PickingPass& Picking() const noexcept { return *_pickingPass; }
+
+		/** GPU ピックを要求する(PickingPass への転送。ループが private ヘッダへ依存しないための口)。 */
+		void RequestPick(uint32_t x, uint32_t y);
+
+		/** 完了したピック結果を取り出す(同上の転送。true = outPickingId 有効。0 = 何もない)。 */
+		[[nodiscard]] bool TryConsumePick(uint64_t currentFrameIndex, uint32_t& outPickingId);
+
 	private:
 		/**
 		* 大気散乱のパス群(LUT 生成 CS ×4 → フルスクリーン合成)を graph へ積む。
-		* LUT はトランジェント(毎フレーム再生成)。合成は sceneColor への premultiplied alpha ブレンド。
+		* LUT はトランジェント(毎フレーム再生成)。合成は premultiplied alpha ブレンド。
 		* directionalLights は太陽方向の連動用(null 可。useDirectionalLightAsSun 時に先頭ライトを使う)。
-		* 返り値はスカイ合成後の color ハンドル。
+		* 入出力は graph.Blackboard() の SceneColor/SceneDepth(合成後の SceneColor を Set し直す)。
 		*/
 		/**
 		* ReflectionProbe のキャプチャ: probePosition から 6 面(90°FoV)のミニパイプライン
@@ -89,9 +107,8 @@ namespace zen
 		*/
 		void AddReflectionProbeCapturePasses(RenderGraph& graph, const RenderScene* scene, const Vector3f& probePosition);
 
-		[[nodiscard]] RGTextureHandle AddSkyAtmospherePasses(RenderGraph& graph, const SkyAtmosphereFeature& sky,
-			const DirectionalLightFeature* directionalLights, SkyLightFeature* skyLight, RenderView& view,
-			RGTextureHandle sceneDepth, RGTextureHandle sceneColor);
+		void AddSkyAtmospherePasses(RenderGraph& graph, const SkyAtmosphereFeature& sky,
+			const DirectionalLightFeature* directionalLights, SkyLightFeature* skyLight, RenderView& view);
 
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
@@ -99,8 +116,11 @@ namespace zen
 		std::unique_ptr<ShadowRenderer> _shadowRenderer; // CSM(r.Shadow / r.Shadow.Distance。太陽=先頭 DirectionalLight)
 		std::unique_ptr<VelocityPass> _velocityPass;     // TAA velocity(動的メッシュのみ・depth EQUAL)
 		std::unique_ptr<TaaPass> _taaPass;               // TAA resolve(r.TAA。履歴は ViewId 毎)
+		std::unique_ptr<BloomPass> _bloomPass;           // Bloom(r.Bloom。TAA 後の HDR へ)
 		std::unique_ptr<SSAOPass> _ssaoPass;
 		std::unique_ptr<ClusteredLightCulling> _clusteredLightCulling; // Clustered Deferred のライトカリング(r.Lighting.Clustered)
+		std::unique_ptr<PickingPass> _pickingPass;                     // GPU ピッキング(要求フレームのみ実行)
+		std::unique_ptr<SelectionOutlinePass> _selectionOutlinePass;   // 選択アウトライン(r.SelectionOutline)
 		std::unique_ptr<AutoExposurePass> _autoExposurePass; // 自動露出(r.AutoExposure で切り替え)
 		std::unique_ptr<TonemapPass> _tonemapPass;
 		std::unique_ptr<FxaaPass> _fxaaPass;           // FXAA(r.Fxaa で切り替え。トーンマップ後の LDR へ)
@@ -110,5 +130,6 @@ namespace zen
 		std::unique_ptr<GizmoPass> _gizmoPass;         // トランスフォームギズモ(表示は TransformGizmo::SetVisible)
 		std::unique_ptr<HistoryDebugPass> _historyDebugPass; // 履歴バッファ検証(r.HistoryDebug で切り替え)
 		std::unique_ptr<VolumetricCloudsPass> _volumetricCloudsPass; // ボリューメトリック雲(r.VolumetricClouds)
+		std::unique_ptr<ProbeBakePass> _probeBakePass; // DXR プローブベイク(gi.bakeprobe。SH をアンビエントへ差し替え)
 	};
 }

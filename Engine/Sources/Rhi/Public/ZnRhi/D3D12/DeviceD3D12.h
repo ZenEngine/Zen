@@ -43,6 +43,7 @@ namespace zen::rhi
 		std::vector<std::pair<TextureViewDesc, DescriptorIndex>> srvViews{};
 		std::vector<CpuDescriptor> rtvs{};    /// ミップごとのRTV。
 		std::vector<CpuDescriptor> dsvs{};    /// ミップごとのDSV。
+		std::vector<CpuDescriptor> readOnlyDsvs{}; /// ミップごとの読み取り専用DSV(深度テストのみのパス用)。
 	};
 
 	struct BufferSlotD3D12 final
@@ -66,6 +67,19 @@ namespace zen::rhi
 	{
 		TRefCountPtr<ID3D12Heap> heap{};
 		uint64_t sizeInBytes{ 0 };
+	};
+
+	/** レイトレース加速構造(BLAS/TLAS)のスロット。生成時にサイズ確定+バッファ確保し、ビルドは CommandContext。 */
+	struct AccelStructSlotD3D12 final
+	{
+		TRefCountPtr<ID3D12Resource> result{};   // 加速構造本体(RAYTRACING_ACCELERATION_STRUCTURE フラグ)
+		TRefCountPtr<ID3D12Resource> scratch{};  // ビルド用スクラッチ(保持=再ビルド可能)
+		GpuVirtualAddress resultVa{ 0 };
+		GpuVirtualAddress scratchVa{ 0 };
+		std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometries{}; // BLAS: 生成時に解決した VA 入り
+		uint32_t maxInstances{ 0 };              // TLAS のみ >0
+		bool isTlas{ false };
+		DescriptorIndex srvIndex{ InvalidBindlessIndex }; // TLAS のみ(RayQuery 用 bindless SRV)
 	};
 
 	/**
@@ -162,6 +176,28 @@ namespace zen::rhi
 		[[nodiscard]] PipelineHandle CreateGraphicsPipeline(const GraphicsPipelineDesc& desc);
 		[[nodiscard]] PipelineHandle CreateComputePipeline(const ComputePipelineDesc& desc);
 		void DestroyPipeline(PipelineHandle handle);
+
+		//------------------------------------------------------------------
+		// レイトレース加速構造(インライン RayQuery 用。DXR Tier 1.1)
+		//------------------------------------------------------------------
+
+		/** インラインレイトレース(RayQuery)が使えるか。false のとき CreateBlas/CreateTlas は無効ハンドルを返す。 */
+		[[nodiscard]] bool SupportsRayTracing() const noexcept { return _supportsRayTracing; }
+
+		/**
+		* BLAS を生成する(プレビルド情報でサイズを確定し、結果+スクラッチのバッファを確保する)。
+		* 頂点/インデックスバッファの GPU VA を生成時に解決して保持するため、ビルドまでに
+		* 該当バッファを破棄しないこと。実ビルドは CommandContext::BuildBlas。
+		*/
+		[[nodiscard]] AccelStructHandle CreateBlas(const BlasDesc& desc);
+
+		/** TLAS を生成する(maxInstances でサイズ確定)。実ビルドは CommandContext::BuildTlas。 */
+		[[nodiscard]] AccelStructHandle CreateTlas(const TlasDesc& desc);
+
+		void DestroyAccelStruct(AccelStructHandle handle);
+
+		/** TLAS の bindless SRV(シェーダの RayQuery が RaytracingAccelerationStructure として引く)。 */
+		[[nodiscard]] DescriptorIndex GetSrvIndex(AccelStructHandle handle) const { return _accelStructs.Get(handle).srvIndex; }
 
 		[[nodiscard]] const TextureDesc& GetTextureDesc(TextureHandle handle) const { return _textures.Get(handle).desc; }
 		[[nodiscard]] const BufferDesc& GetBufferDesc(BufferHandle handle) const { return _buffers.Get(handle).desc; }
@@ -272,6 +308,7 @@ namespace zen::rhi
 		[[nodiscard]] TextureSlotD3D12& GetTextureSlot(TextureHandle handle) { return _textures.Get(handle); }
 		[[nodiscard]] BufferSlotD3D12& GetBufferSlot(BufferHandle handle) { return _buffers.Get(handle); }
 		[[nodiscard]] PipelineSlotD3D12& GetPipelineSlot(PipelineHandle handle) { return _pipelines.Get(handle); }
+		[[nodiscard]] AccelStructSlotD3D12& GetAccelStructSlot(AccelStructHandle handle) { return _accelStructs.Get(handle); }
 
 		[[nodiscard]] ID3D12RootSignature* GetGlobalRootSignature() const noexcept { return _globalRootSignature.Get(); }
 		[[nodiscard]] BindlessHeapD3D12& GetBindlessResourceHeap() noexcept { return _bindlessResources; }
@@ -315,6 +352,8 @@ namespace zen::rhi
 		THandlePool<BufferSlotD3D12, BufferHandle> _buffers{};
 		THandlePool<PipelineSlotD3D12, PipelineHandle> _pipelines{};
 		THandlePool<HeapSlotD3D12, HeapHandle> _heaps{};
+		THandlePool<AccelStructSlotD3D12, AccelStructHandle> _accelStructs{};
+		bool _supportsRayTracing{ false }; // DXR Tier 1.1(インライン RayQuery)。Init で判定
 
 		BindlessHeapD3D12 _bindlessResources{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, BindlessResourceCapacity };
 		BindlessHeapD3D12 _bindlessSamplers{ D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, BindlessSamplerCapacity };
@@ -359,6 +398,7 @@ namespace zen::rhi
 			std::vector<uint32_t> bindlessIndices{};
 			std::vector<CpuDescriptor> rtvs{};
 			std::vector<CpuDescriptor> dsvs{};
+			std::vector<CpuDescriptor> readOnlyDsvs{};
 		};
 		std::deque<DeferredRelease> _deferredReleases{};
 

@@ -39,6 +39,14 @@ namespace zen
 		/** 直近に回収できたフレームのパス別GPU時間。 */
 		[[nodiscard]] const std::vector<PassTiming>& GetLatestTimings() const { return _latestTimings; }
 
+		/**
+		* 直近フレームの GPU 壁時計時間(グラフィックスキューの最初のタイムスタンプ → 最後のタイムスタンプ)。
+		* パス合計と違い、async compute で重なった時間を二重に数えない「フレームが GPU を占有した実時間」。
+		* (異キューのタイムスタンプは比較できないため、コンピュートキューのパスは含めない。フレーム終端で
+		*  グラフィックスが最後のコンピュートバッチを待つ設計なので、このスパンが実質のフレーム時間になる。)
+		*/
+		[[nodiscard]] double GetLatestGpuFrameMs() const noexcept { return _latestGpuFrameMs; }
+
 		/** RenderGraphが実行時に呼ぶ内部API。パスのタイムスタンプ範囲を記録する。 */
 		void RecordPassRange(const char8_t* passName, rhi::CommandQueueType queue, uint32_t beginTimestamp, uint32_t endTimestamp);
 
@@ -56,5 +64,6 @@ namespace zen
 		uint64_t _frameCount{ 0 };
 		uint32_t _ringIndex{ 0 };
 		std::vector<PassTiming> _latestTimings{};
+		double _latestGpuFrameMs{ 0.0 }; // 先頭→最後のタイムスタンプ差(グラフィックスキュー)
 	};
 }

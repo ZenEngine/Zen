@@ -42,6 +42,7 @@ struct LightingPassConstants
     float4x4 shadowMatrix2;
     float4x4 shadowMatrix3;
     float4 shadowTexelSizes;     // 各カスケードのワールドテクセルサイズ(法線オフセットバイアス用)
+    float4 shadowSplits;         // 各カスケードの far 分割距離(ビュー深度)。選択はこれとの比較で行う
     uint shadowMapIndex0;        // 各カスケードの深度マップ SRV
     uint shadowMapIndex1;
     uint shadowMapIndex2;
@@ -67,11 +68,44 @@ struct LightingPassConstants
     float clusterZNear;
     float clusterZFar;
 
-    // ---- デバッグ ----
-    uint shadowDebugCascades; // 1 でカスケードを色分けティント表示(r.Shadow.Visualize)
-    uint debugPad0;           // 16B 境界合わせ(C++ ミラーの sizeof 一致条件)
-    uint debugPad1;
+    // ---- デバッグ / その他 ----
+    uint shadowDebugCascades;  // 1 でカスケードを色分けティント表示(r.Shadow.Visualize)
+    float shadowNearPlane;     // カメラ near(reverse-Z 深度 → ビュー深度の復元 viewZ = near/depth 用)
+    uint debugPad1;            // 16B 境界合わせ(C++ ミラーの sizeof 一致条件)
     uint debugPad2;
+
+    // ---- ローカルライトシャドウ(スポット=バッファ先頭 4 灯 / ポイント=先頭 1 灯)。 ----
+    // ライト index との対応は「GPU バッファ順の先頭 N」(C++ ShadowRenderer::AddLocalLightShadowPasses と同順)。
+    float4x4 spotShadowMatrix0; // world→スポット clip(透視・標準 Z)
+    float4x4 spotShadowMatrix1;
+    float4x4 spotShadowMatrix2;
+    float4x4 spotShadowMatrix3;
+    uint spotShadowMapIndex0;
+    uint spotShadowMapIndex1;
+    uint spotShadowMapIndex2;
+    uint spotShadowMapIndex3;
+    uint spotShadowCount;            // 0 = スポットシャドウ無効
+    float spotShadowInvResolution;   // 1/1024(PCF テクセル UV)
+    uint pointShadowEnabled;         // 0/1(先頭ポイントライト)
+    float pointShadowBias;           // 正規化距離単位の比較バイアス
+    uint pointShadowMapIndex0;       // 面順 +X,-X,+Y,-Y,+Z,-Z(正規化距離 R16F)
+    uint pointShadowMapIndex1;
+    uint pointShadowMapIndex2;
+    uint pointShadowMapIndex3;
+    uint pointShadowMapIndex4;
+    uint pointShadowMapIndex5;
+    uint localShadowPad0;
+    uint localShadowPad1;
+
+    // ---- プローブボリューム GI(gi.bakevolume)。無効 index = 未ベイク(空 SH のまま)。 ----
+    float3 probeGridOriginWs;   // プローブ(0,0,0) のワールド位置
+    uint probeVolumeShIndex;    // SH9 アトラス(raw SRV。プローブ数×144B)
+    float3 probeGridSpacingWs;  // プローブ間隔(軸別)
+    uint probeGridCountX;
+    uint probeGridCountY;
+    uint probeGridCountZ;
+    uint probePad0;
+    uint probePad1;
 };
 ConstantBuffer<LightingPassConstants> gLightingConstants : register(b2);
 
@@ -107,48 +141,35 @@ uint GetShadowMapIndex(uint cascade)
     }
 }
 
-// 5×5 PCF の分離重み最適化(Castaño の optimized PCF)。一様 5×5 ボックスフィルタを
-// バイリニア比較タップ 3×3=9 本の重み付き和に分解する(25 タップの総当たりと数学的に等価)。
-// 各軸の重み uw0..2 の和は 12 なので正規化は 1/144。
-float SampleShadowPcf(uint mapIndex, float2 uv, float receiverDepth)
+// スクリーン座標駆動の擬似乱数(interleaved gradient noise)。カスケード境界のディザ選択用。
+// TAA(既定 ON)が時間方向に均して滑らかなブレンドに収束する。
+float ShadowDitherNoise(float2 pixel)
+{
+    return frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+}
+
+// 回転拡張 9 タップ PCF。中心(重み 2)+ 軸から 22.5° 回した半径 2 テクセルの 8 方向(重み 1)。
+// 各タップはハードウェアのバイリニア比較(SampleCmp)なので実効フットプリントは約 6×6 テクセル。
+// 軸非整列の回転配置で格子状のバンディングを散らし、最後に二乗して半影の中間調を引き締める
+// (完全 lit / 完全影は不変・境界だけ暗側へ寄る = 接触部が締まって見える)。
+static const float2 kShadowPcfTaps[8] = {
+    float2( 1.848,  0.765), float2( 0.765,  1.848), float2(-0.765,  1.848), float2(-1.848,  0.765),
+    float2(-1.848, -0.765), float2(-0.765, -1.848), float2( 0.765, -1.848), float2( 1.848, -0.765),
+};
+
+float SampleShadowPcf(uint mapIndex, float2 uv, float receiverDepth, float texelUv)
 {
     DescriptorHandle<Texture2D<float>> handle = (DescriptorHandle<Texture2D<float>>)mapIndex;
     Texture2D<float> shadowMap = handle;
-    const float texelUv = gLightingConstants.shadowInvResolution;
-    const float mapSize = 1.0 / texelUv;
 
-    // テクセル空間へ。base = 最寄りのテクセル境界、s/t = その中の小数位置 [0,1)。
-    const float2 texelPos = uv * mapSize;
-    float2 baseUv = floor(texelPos + 0.5);
-    const float s = texelPos.x + 0.5 - baseUv.x;
-    const float t = texelPos.y + 0.5 - baseUv.y;
-    baseUv = (baseUv - 0.5) * texelUv;
-
-    const float uw0 = 4.0 - 3.0 * s;
-    const float uw1 = 7.0;
-    const float uw2 = 1.0 + 3.0 * s;
-    const float u0 = (3.0 - 2.0 * s) / uw0 - 2.0;
-    const float u1 = (3.0 + s) / uw1;
-    const float u2 = s / uw2 + 2.0;
-
-    const float vw0 = 4.0 - 3.0 * t;
-    const float vw1 = 7.0;
-    const float vw2 = 1.0 + 3.0 * t;
-    const float v0 = (3.0 - 2.0 * t) / vw0 - 2.0;
-    const float v1 = (3.0 + t) / vw1;
-    const float v2 = t / vw2 + 2.0;
-
-    float sum = 0.0;
-    sum += uw0 * vw0 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, baseUv + float2(u0, v0) * texelUv, receiverDepth);
-    sum += uw1 * vw0 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, baseUv + float2(u1, v0) * texelUv, receiverDepth);
-    sum += uw2 * vw0 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, baseUv + float2(u2, v0) * texelUv, receiverDepth);
-    sum += uw0 * vw1 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, baseUv + float2(u0, v1) * texelUv, receiverDepth);
-    sum += uw1 * vw1 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, baseUv + float2(u1, v1) * texelUv, receiverDepth);
-    sum += uw2 * vw1 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, baseUv + float2(u2, v1) * texelUv, receiverDepth);
-    sum += uw0 * vw2 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, baseUv + float2(u0, v2) * texelUv, receiverDepth);
-    sum += uw1 * vw2 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, baseUv + float2(u1, v2) * texelUv, receiverDepth);
-    sum += uw2 * vw2 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, baseUv + float2(u2, v2) * texelUv, receiverDepth);
-    return sum / 144.0;
+    float sum = 2.0 * shadowMap.SampleCmpLevelZero(gShadowCmpSampler, uv, receiverDepth);
+    [unroll]
+    for (uint i = 0; i < 8; ++i)
+    {
+        sum += shadowMap.SampleCmpLevelZero(gShadowCmpSampler, uv + kShadowPcfTaps[i] * texelUv, receiverDepth);
+    }
+    const float visibility = sum / 10.0;
+    return visibility * visibility;
 }
 
 // 指定カスケードでの遮蔽率(1=lit)。outCoverage = max(|ndc.xy|)(選択・ブレンド判定用)。
@@ -165,12 +186,32 @@ float SampleCascade(uint cascade, float3 worldPos, float3 N, out float coverage)
         return 1.0; // このカスケードの範囲外
     }
     const float2 uv = clip.xy * float2(0.5, -0.5) + 0.5;
-    return SampleShadowPcf(GetShadowMapIndex(cascade), uv, clip.z);
+    return SampleShadowPcf(GetShadowMapIndex(cascade), uv, clip.z, gLightingConstants.shadowInvResolution);
 }
 
-// 太陽シャドウ(1=lit, 0=全遮蔽)。カバレッジでカスケード選択し、縁 20% は次カスケードへブレンド。
-// shadowDistance 付近では距離フェードして「シャドウが突然切れる」のを隠す。
-float ComputeSunShadow(float3 worldPos, float3 N)
+// カスケード選択: **ビュー深度 vs 分割距離**(スライス定義と同じ軸)。カスケード球は自分のスライスを
+// 構造的に全被覆する(スフィア・フィットの定義)ので、深度選択なら被覆漏れは原理的に起きない。
+// ※カバレッジ方式(投影して入った最初のカスケード)は不採用: 球はビューレイ上に浮くため、見下ろし視点で
+//   近距離カスケードの柱が遠くの床をスタンプし、カスケード割当が U 字/リング状に崩れる(実測)。
+uint SelectShadowCascade(float viewDepth)
+{
+    const uint count = gLightingConstants.shadowCascadeCount;
+    [unroll]
+    for (uint cascade = 0; cascade < 4; ++cascade)
+    {
+        if (cascade < count && viewDepth <= gLightingConstants.shadowSplits[cascade])
+        {
+            return cascade;
+        }
+    }
+    return 0xFFFFFFFF; // 分割レンジ外(SDSM の可視レンジ外=描画対象が無いはずの深度)
+}
+
+// 太陽シャドウ(1=lit, 0=全遮蔽)。viewDepth = near/depth(reverse-Z の線形化)。
+// 分割境界の末尾 20% はディザで確率的に次カスケードへ昇格させる(帯の中でブレンド率に応じた
+// 割合のピクセルだけ次カスケードをサンプル)。1 ピクセル 1 カスケードで済み、TAA が均して
+// 滑らかな遷移に収束する。shadowDistance 付近では距離フェードして「シャドウが突然切れる」のを隠す。
+float ComputeSunShadow(float3 worldPos, float3 N, float viewDepth, float2 pixel)
 {
     const uint count = gLightingConstants.shadowCascadeCount;
     if (count == 0)
@@ -185,44 +226,45 @@ float ComputeSunShadow(float3 worldPos, float3 N)
         return 1.0;
     }
 
-    for (uint cascade = 0; cascade < count; ++cascade)
+    uint cascade = SelectShadowCascade(viewDepth);
+    if (cascade == 0xFFFFFFFF)
     {
-        float coverage;
-        float shadow = SampleCascade(cascade, worldPos, N, coverage);
-        if (coverage >= 1.0)
+        return 1.0;
+    }
+
+    // 分割境界ディザ: スライス末尾 20% の帯で、ブレンド率を閾値に確率昇格。
+    {
+        const float splitFar = gLightingConstants.shadowSplits[cascade];
+        const float splitNear = (cascade == 0) ? 0.0 : gLightingConstants.shadowSplits[cascade - 1];
+        const float blendStart = lerp(splitNear, splitFar, 0.8);
+        if (viewDepth > blendStart && cascade + 1 < count)
         {
-            continue; // 次のカスケードへ
-        }
-        if (coverage > 0.8 && cascade + 1 < count)
-        {
-            float nextCoverage;
-            const float nextShadow = SampleCascade(cascade + 1, worldPos, N, nextCoverage);
-            if (nextCoverage < 1.0)
+            const float blend = saturate((viewDepth - blendStart) / max(splitFar - blendStart, 1e-4));
+            if (ShadowDitherNoise(pixel) < blend)
             {
-                shadow = lerp(shadow, nextShadow, saturate((coverage - 0.8) / 0.2));
+                ++cascade;
             }
         }
-        return lerp(1.0, shadow, distanceFade);
     }
-    return 1.0; // どのカスケードにも入らない(shadowDistance 外)
-}
 
-// カスケード可視化(r.Shadow.Visualize): このピクセルを受け持つカスケードの index を返す(無し=0xFFFFFFFF)。
-// 選択ロジックは ComputeSunShadow と同じカバレッジ方式(PCF は省く)。
-uint FindShadowCascade(float3 worldPos, float3 N)
-{
-    const uint count = gLightingConstants.shadowCascadeCount;
-    for (uint cascade = 0; cascade < count; ++cascade)
+    float coverage;
+    float shadow = SampleCascade(cascade, worldPos, N, coverage);
+    if (coverage >= 1.0)
     {
-        const float texelWorld = gLightingConstants.shadowTexelSizes[cascade];
-        const float3 biased = worldPos + N * (texelWorld * gLightingConstants.shadowNormalBiasScale);
-        const float4 clip = mul(GetShadowMatrix(cascade), float4(biased, 1.0));
-        if (max(abs(clip.x), abs(clip.y)) < 1.0 && clip.z > 0.0 && clip.z < 1.0)
+        // テクセルスナップ等でスライス境界ピクセルが球からわずかに外れた場合の安全フォールバック。
+        if (cascade + 1 >= count)
         {
-            return cascade;
+            return 1.0;
+        }
+        ++cascade;
+        shadow = SampleCascade(cascade, worldPos, N, coverage);
+        if (coverage >= 1.0)
+        {
+            return 1.0;
         }
     }
-    return 0xFFFFFFFF;
+
+    return lerp(1.0, shadow, distanceFade);
 }
 
 // カスケードのティント色(0=赤 1=緑 2=青 3=黄)。
@@ -237,6 +279,98 @@ float3 CascadeTint(uint cascade)
     }
 }
 
+// ===== ローカルライトシャドウ(スポット/ポイント) =====
+
+float4x4 GetSpotShadowMatrix(uint slot)
+{
+    switch (slot)
+    {
+    case 0: return gLightingConstants.spotShadowMatrix0;
+    case 1: return gLightingConstants.spotShadowMatrix1;
+    case 2: return gLightingConstants.spotShadowMatrix2;
+    default: return gLightingConstants.spotShadowMatrix3;
+    }
+}
+
+uint GetSpotShadowMapIndex(uint slot)
+{
+    switch (slot)
+    {
+    case 0: return gLightingConstants.spotShadowMapIndex0;
+    case 1: return gLightingConstants.spotShadowMapIndex1;
+    case 2: return gLightingConstants.spotShadowMapIndex2;
+    default: return gLightingConstants.spotShadowMapIndex3;
+    }
+}
+
+// スポットシャドウ(先頭 spotShadowCount 灯)。透視・標準 Z の 9 タップ PCF。
+float ComputeSpotShadow(uint lightIndex, float3 worldPos, float3 N)
+{
+    if (lightIndex >= gLightingConstants.spotShadowCount)
+    {
+        return 1.0;
+    }
+    const float4 clip = mul(GetSpotShadowMatrix(lightIndex), float4(worldPos + N * 0.02, 1.0));
+    if (clip.w <= 0.0)
+    {
+        return 1.0;
+    }
+    const float3 ndc = clip.xyz / clip.w;
+    if (max(abs(ndc.x), abs(ndc.y)) >= 1.0 || ndc.z <= 0.0 || ndc.z >= 1.0)
+    {
+        return 1.0; // 円錐減衰が別途効くので範囲外は lit で問題ない
+    }
+    const float2 uv = ndc.xy * float2(0.5, -0.5) + 0.5;
+    return SampleShadowPcf(GetSpotShadowMapIndex(lightIndex), uv, ndc.z, gLightingConstants.spotShadowInvResolution);
+}
+
+// ポイントシャドウの面基底(C++ ShadowRenderer の kFaces と**完全一致**。+X,-X,+Y,-Y,+Z,-Z)。
+static const float3 kPointFaceRight[6] = {
+    float3(0, 0, -1), float3(0, 0, 1), float3(1, 0, 0), float3(1, 0, 0), float3(1, 0, 0), float3(-1, 0, 0) };
+static const float3 kPointFaceUp[6] = {
+    float3(0, 1, 0), float3(0, 1, 0), float3(0, 0, -1), float3(0, 0, 1), float3(0, 1, 0), float3(0, 1, 0) };
+static const float3 kPointFaceForward[6] = {
+    float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
+
+uint GetPointShadowMapIndex(uint face)
+{
+    switch (face)
+    {
+    case 0: return gLightingConstants.pointShadowMapIndex0;
+    case 1: return gLightingConstants.pointShadowMapIndex1;
+    case 2: return gLightingConstants.pointShadowMapIndex2;
+    case 3: return gLightingConstants.pointShadowMapIndex3;
+    case 4: return gLightingConstants.pointShadowMapIndex4;
+    default: return gLightingConstants.pointShadowMapIndex5;
+    }
+}
+
+// ポイントシャドウ(先頭 1 灯)。方向の主軸で面を選び、正規化距離を手動比較する。
+float ComputePointShadow(uint lightIndex, float3 worldPos, float3 lightPos, float range)
+{
+    if (lightIndex != 0 || gLightingConstants.pointShadowEnabled == 0)
+    {
+        return 1.0;
+    }
+    const float3 d = worldPos - lightPos;
+    const float3 ad = abs(d);
+    uint face;
+    if (ad.x >= ad.y && ad.x >= ad.z) { face = (d.x >= 0.0) ? 0 : 1; }
+    else if (ad.y >= ad.z)            { face = (d.y >= 0.0) ? 2 : 3; }
+    else                              { face = (d.z >= 0.0) ? 4 : 5; }
+
+    // 90° 透視(cot=1): ndc = (right·d, up·d) / (forward·d)。レンダ側の面ビューと同じ式。
+    const float f = max(dot(kPointFaceForward[face], d), 1e-6);
+    const float2 ndc = float2(dot(kPointFaceRight[face], d), dot(kPointFaceUp[face], d)) / f;
+    const float2 uv = ndc * float2(0.5, -0.5) + 0.5;
+
+    DescriptorHandle<Texture2D<float>> handle = (DescriptorHandle<Texture2D<float>>)GetPointShadowMapIndex(face);
+    Texture2D<float> distanceMap = handle;
+    const float stored = distanceMap.SampleLevel(gIblLinearClampSampler, uv, 0); // 正規化距離(クリア=1=遮蔽なし)
+    const float current = length(d) / max(range, 1e-4);
+    return (current - gLightingConstants.pointShadowBias > stored) ? 0.0 : 1.0;
+}
+
 // ポイントライト1個ぶんの寄与(ブルート/クラスタ両経路で共有)。
 float3 ShadePointLight(uint lightIndex, float3 N, float3 viewDir, float3 worldPos,
     float nDotV, float3 diffuseColor, float3 f0, float alpha)
@@ -246,8 +380,9 @@ float3 ShadePointLight(uint lightIndex, float3 N, float3 viewDir, float3 worldPo
     const float dist = length(toLight);
     const float3 lightDir = toLight / max(dist, 1e-4);
     const float attenuation = PointAttenuation(dist, light.radius);
+    const float shadow = ComputePointShadow(lightIndex, worldPos, light.position, light.radius);
     return EvaluateDirectBrdf(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha)
-        * light.color * (light.intensity * attenuation);
+        * light.color * (light.intensity * attenuation * shadow);
 }
 
 // スポットライト1個ぶんの寄与(距離減衰 × 円錐減衰)。
@@ -264,8 +399,9 @@ float3 ShadeSpotLight(uint lightIndex, float3 N, float3 viewDir, float3 worldPos
     {
         return 0.0;
     }
+    const float shadow = ComputeSpotShadow(lightIndex, worldPos, N);
     return EvaluateDirectBrdf(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha)
-        * light.color * (light.intensity * attenuation);
+        * light.color * (light.intensity * attenuation * shadow);
 }
 
 // ピクセルが属する froxel の線形インデックスを返す(reverse-Z 無限遠 → 線形 view 距離 = near/depth)。
@@ -345,7 +481,20 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
     {
 
         // ディフューズ: SH9 放射照度(cosine 畳み込み+1/π 込み)× ディフューズ色。
-        const float3 diffuseIbl = diffuseColor * EvaluateIrradianceSh(gLightingConstants.skyIrradianceShIndex, N);
+        // プローブボリューム(gi.bakevolume)がベイク済みなら、ボリューム内は 8 プローブ三線形の
+        // 空間変化する放射照度を使う(境界の半セルで空 SH へフェード=継ぎ目なし)。
+        float3 irradiance = EvaluateIrradianceSh(gLightingConstants.skyIrradianceShIndex, N);
+        if (gLightingConstants.probeVolumeShIndex != kInvalidResourceIndex)
+        {
+            float volumeWeight;
+            const float3 volumeIrradiance = SampleProbeVolume(
+                gLightingConstants.probeVolumeShIndex,
+                gLightingConstants.probeGridOriginWs, gLightingConstants.probeGridSpacingWs,
+                uint3(gLightingConstants.probeGridCountX, gLightingConstants.probeGridCountY, gLightingConstants.probeGridCountZ),
+                worldPos, N, volumeWeight);
+            irradiance = lerp(irradiance, volumeIrradiance, volumeWeight);
+        }
+        const float3 diffuseIbl = diffuseColor * irradiance;
 
         // スペキュラ: プリフィルタ済みキューブ(ミップ=roughness)× EnvBRDF LUT(split-sum)。
         DescriptorHandle<TextureCube<float4>> envHandle = (DescriptorHandle<TextureCube<float4>>)gLightingConstants.prefilteredEnvIndex;
@@ -372,11 +521,13 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
 
     // ---- 平行光源(太陽)。件数が少ないのでクラスタ化しない(従来どおり全件ブルート)。 ----
     // CSM は先頭ライト(=太陽)のみ。shadowCascadeCount==0 なら ComputeSunShadow が 1 を返し旧挙動。
+    // viewDepth = ビュー深度(reverse-Z 無限遠の線形化 near/depth)。カスケード選択に使う。
+    const float shadowViewDepth = gLightingConstants.shadowNearPlane / depth;
     for (uint i = 0; i < gLightingConstants.directionalLightCount; ++i)
     {
         const GpuDirectionalLight light = LoadDirectionalLight(gLightingConstants.directionalLightBufferIndex, i);
         const float3 lightDir = normalize(-light.direction);
-        const float shadow = (i == 0) ? ComputeSunShadow(worldPos, N) : 1.0;
+        const float shadow = (i == 0) ? ComputeSunShadow(worldPos, N, shadowViewDepth, input.position.xy) : 1.0;
         lit += EvaluateDirectBrdf(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha)
             * light.color * (light.intensity * shadow);
     }
@@ -421,7 +572,7 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
     // ---- カスケード可視化(r.Shadow.Visualize): 受け持ちカスケードの色をティントする。 ----
     if (gLightingConstants.shadowDebugCascades != 0 && gLightingConstants.shadowCascadeCount != 0)
     {
-        const uint cascade = FindShadowCascade(worldPos, N);
+        const uint cascade = SelectShadowCascade(shadowViewDepth);
         if (cascade != 0xFFFFFFFF)
         {
             lit = lerp(lit, CascadeTint(cascade) * max(dot(lit, float3(0.299, 0.587, 0.114)), 0.05), 0.5);

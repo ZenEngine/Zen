@@ -27,6 +27,14 @@ namespace zen
 		Local,
 	};
 
+	/** ギズモの操作モード(移動/回転/スケール)。ビューポートの W/E/R で切り替える。 */
+	enum class GizmoMode : uint8_t
+	{
+		Translate,
+		Rotate,
+		Scale,
+	};
+
 	/** Update に渡す view 情報(1 フレームぶん)。GizmoPass が RenderView から組み立てる。 */
 	struct GizmoFrameView final
 	{
@@ -64,6 +72,8 @@ namespace zen
 		static constexpr float kPlaneMin{ 0.33f };
 		static constexpr float kPlaneMax{ 0.57f };
 		static constexpr float kCenterRadius{ 0.11f };
+		static constexpr float kRingRadius{ 0.88f };    // 回転リングの半径(WorldSize 比)
+		static constexpr float kScaleHeadHalf{ 0.05f }; // スケールの立方体ヘッドの半辺(WorldSize 比)
 
 		[[nodiscard]] static TransformGizmo& Get() noexcept;
 
@@ -74,8 +84,20 @@ namespace zen
 		[[nodiscard]] const Vector3f& Position() const noexcept { return _position; }
 		void SetRotation(const Quaternion& rotation) noexcept { _rotation = rotation; }
 		[[nodiscard]] const Quaternion& Rotation() const noexcept { return _rotation; }
+		void SetScale(const Vector3f& scale) noexcept { _scale = scale; }
+		[[nodiscard]] const Vector3f& Scale() const noexcept { return _scale; }
 		void SetSpace(GizmoSpace space) noexcept { _space = space; }
 		[[nodiscard]] GizmoSpace Space() const noexcept { return _space; }
+
+		/** 操作モード(移動/回転/スケール)。ドラッグ中の切り替えは無視する(拘束が壊れるため)。 */
+		void SetMode(GizmoMode mode) noexcept
+		{
+			if (!_dragging)
+			{
+				_mode = mode;
+			}
+		}
+		[[nodiscard]] GizmoMode Mode() const noexcept { return _mode; }
 
 		//--- 入力(生産者: viewport client。座標はビューポートのピクセル)
 		void SetPointer(float x, float y) noexcept
@@ -114,7 +136,9 @@ namespace zen
 		//--- ターゲット
 		Vector3f _position{};
 		Quaternion _rotation{ Quaternion::Identity };
+		Vector3f _scale{ 1.0f, 1.0f, 1.0f };
 		GizmoSpace _space{ GizmoSpace::World };
+		GizmoMode _mode{ GizmoMode::Translate };
 		bool _visible{ false };
 
 		//--- 入力状態
@@ -134,9 +158,13 @@ namespace zen
 		GizmoHandle _active{ GizmoHandle::None };
 		bool _dragging{ false };
 		Vector3f _dragStartPos{};    // ドラッグ開始時のギズモ位置
-		Vector3f _dragAxis{};        // Axis*: 拘束軸(ワールド)
+		Vector3f _dragAxis{};        // Axis*: 拘束軸(ワールド。回転はリング法線)
 		float _dragStartParam{ 0.0f }; // Axis*: 開始時の軸ライン上パラメータ
 		Vector3f _dragPlaneNormal{}; // Plane*/Screen: 拘束平面の法線
 		Vector3f _dragStartHit{};    // Plane*/Screen: 開始時の平面ヒット点
+		Quaternion _dragStartRotation{ Quaternion::Identity }; // Rotate: 開始時の回転
+		Vector3f _dragStartVector{}; // Rotate: 開始時の中心→ヒット方向(正規化)
+		Vector3f _dragStartScale{ 1.0f, 1.0f, 1.0f }; // Scale: 開始時のスケール
+		float _dragStartDistance{ 0.0f };              // Scale(uniform): 開始時の中心→ヒット距離
 	};
 }

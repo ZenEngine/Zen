@@ -30,6 +30,7 @@ namespace zen
 		constexpr int32_t MessageTypeLog{ static_cast<int32_t>(EditorRuntimeMessageType::Log) };
 		constexpr int32_t MessageTypeConsoleCatalog{ static_cast<int32_t>(EditorRuntimeMessageType::ConsoleCatalog) };
 		constexpr int32_t MessageTypeNotification{ static_cast<int32_t>(EditorRuntimeMessageType::Notification) };
+		constexpr int32_t MessageTypePickResult{ static_cast<int32_t>(EditorRuntimeMessageType::PickResult) };
 		constexpr int32_t MaxFrameBytes{ 16 * 1024 * 1024 };
 		// 送信待ちログの上限。溢れたら古い順に捨てる(バックプレッシャ・接続断や遅延で無制限に溜めない)。
 		constexpr size_t MaxOutboundMessages{ 4096 };
@@ -270,6 +271,33 @@ namespace zen
 
 				EditorRuntimeMessage outgoing{};
 				outgoing.type = MessageTypeNotification;
+				outgoing.payload = std::move(payload);
+				{
+					std::lock_guard lock{ _outMutex };
+					if (_outbound.size() >= MaxOutboundMessages)
+					{
+						_outbound.pop_front();
+					}
+					_outbound.push_back(std::move(outgoing));
+				}
+				_outCondition.notify_one();
+			}
+
+			void SendPickResult(uint64_t entityId, uint8_t modifiers) override
+			{
+				if (!_connected.load(std::memory_order::relaxed))
+				{
+					return; // 未接続はドロップ(ベストエフォート)。
+				}
+
+				// PickResult フレーム本文: [u64 entityId][u8 modifiers](C# 側 TryDecodePickResult と一致)。
+				std::vector<std::byte> payload{};
+				AppendInt32LE(payload, static_cast<int32_t>(entityId & 0xFFFFFFFFull));         // 下位 32bit
+				AppendInt32LE(payload, static_cast<int32_t>((entityId >> 32) & 0xFFFFFFFFull)); // 上位 32bit(LE 合成で u64)
+				payload.push_back(static_cast<std::byte>(modifiers));
+
+				EditorRuntimeMessage outgoing{};
+				outgoing.type = MessageTypePickResult;
 				outgoing.payload = std::move(payload);
 				{
 					std::lock_guard lock{ _outMutex };

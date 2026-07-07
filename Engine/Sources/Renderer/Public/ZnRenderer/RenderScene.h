@@ -7,6 +7,7 @@
 #include <ZnRenderer/SkyAtmosphereFeature.h>
 #include <ZnRenderer/SkyLightFeature.h>
 #include <ZnRenderer/ReflectionProbeFeature.h>
+#include <ZnRenderer/RayTracingScene.h>
 #include <ZnRhi/RhiFwd.h>
 #include <memory>
 #include <vector>
@@ -51,6 +52,9 @@ namespace zen
 		/** ReflectionProbe(ローカル反射)feature。SkyLight と同じく非所有参照の口。 */
 		[[nodiscard]] ReflectionProbeFeature& GetReflectionProbeFeature() const noexcept { return *_reflectionProbe; }
 
+		/** シーンのレイトレース表現(BLAS/TLAS + シェーディングテーブル)。非対応デバイスは Update が no-op。 */
+		[[nodiscard]] RayTracingScene& GetRayTracingScene() const noexcept { return *_rayTracing; }
+
 		/** 共有マテリアルバッファ(RenderSystem 所有・非所有参照)。結線層が scene 経由で内部解決するための口。 */
 		[[nodiscard]] MaterialSystem& GetMaterialSystem() const noexcept { return _materials; }
 
@@ -71,6 +75,7 @@ namespace zen
 		std::unique_ptr<SkyAtmosphereFeature> _skyAtmosphere;
 		std::unique_ptr<SkyLightFeature> _skyLight;
 		std::unique_ptr<ReflectionProbeFeature> _reflectionProbe;
+		std::unique_ptr<RayTracingScene> _rayTracing;
 		std::vector<IRenderFeature*> _features{}; // 非所有ビュー(組み込み mesh + 外部追加)
 		MaterialSystem& _materials;               // 非所有(RenderSystem が所有)
 		MaterialShaderCache& _materialShaders;    // 非所有(RenderSystem が所有)

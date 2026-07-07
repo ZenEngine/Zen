@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnEngine/CameraState.h>
 #include <ZnEngine/ViewportId.h>
+#include <cstdint>
 
 namespace zen
 {
@@ -29,5 +30,33 @@ namespace zen
 
 		/** 入力を受ける具象は自身の IWindowEventListener を返す(ViewportClientList が fan-out)。既定 nullptr。 */
 		[[nodiscard]] virtual IWindowEventListener* InputListener() { return nullptr; }
+
+		/**
+		* 保留中のピック要求(カメラ操作/ギズモに使われなかった素の LMB クリック)を取り出す。
+		* 取り出せたら true(1 回で消費)。座標はビューポートのピクセル、modifiers は bit0=Ctrl, bit1=Shift。
+		* ループ(EngineLoop)が毎フレーム消費し、GPU ピッキング(PickingPass)へ橋渡しする。既定=無し。
+		*/
+		[[nodiscard]] virtual bool TryConsumePendingPick(uint32_t& outX, uint32_t& outY, uint8_t& outModifiers)
+		{
+			(void)outX; (void)outY; (void)outModifiers;
+			return false;
+		}
+
+		/**
+		* 視点を正確な姿勢へ設定する(比較/再現用。内部の yaw/pitch も同期させ、以降のマウス操作が飛ばないようにする)。
+		* yaw/pitch はラジアン。既定 no-op(フライ操作を持たない client 向け)。
+		*/
+		virtual void SetCameraPose(const Vector3f& position, float yawRadians, float pitchRadians, float fovYRadians)
+		{
+			(void)position; (void)yawRadians; (void)pitchRadians; (void)fovYRadians;
+		}
+
+		/** 現在の視点姿勢を取り出す(camera.get 用)。取得できたら true。既定=無し。 */
+		[[nodiscard]] virtual bool GetCameraPose(Vector3f& outPosition, float& outYawRadians,
+			float& outPitchRadians, float& outFovYRadians) const
+		{
+			(void)outPosition; (void)outYawRadians; (void)outPitchRadians; (void)outFovYRadians;
+			return false;
+		}
 	};
 }

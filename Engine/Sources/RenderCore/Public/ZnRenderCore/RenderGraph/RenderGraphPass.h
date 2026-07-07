@@ -82,6 +82,7 @@ namespace zen
 			rhi::DepthStencilTargetAction action{ rhi::DepthStencilTargetAction::DontLoad_DontStore };
 			float clearDepth{ 0.0f };
 			uint8_t clearStencil{ 0 };
+			bool readOnly{ false }; // 読み取り専用 DSV でバインド(バリアの DsvRead と整合させる)
 		};
 
 		RenderGraphPass(const char8_t* name, RGPassType type, bool asyncCompute, std::pmr::polymorphic_allocator<> allocator)

@@ -35,6 +35,8 @@ namespace ZenEditor.Core.Assets
             var texture = new Texture2DAsset
             {
                 Name = Path.GetFileNameWithoutExtension(context.SourcePath),
+                // 役割(圧縮)を内容から自動判定する(法線は青主体シグネチャ)。sRGB は cook 時に Compression から導出。
+                Compression = LooksLikeNormalMap(image) ? TextureCompression.NormalMap : TextureCompression.BaseColor,
                 SourceData = new TextureSourceData
                 {
                     Width = image.Width,
@@ -44,6 +46,33 @@ namespace ZenEditor.Core.Assets
                 },
             };
             return AssetImportResult.Ok(texture);
+        }
+
+        /// <summary>
+        /// 平均色から接空間ノーマルマップらしさを判定する(青が強く R/G が中央付近=概ね (128,128,255))。
+        /// 色への誤判定を避けるため保守的な閾値。全ピクセルを見ず一定間隔でサンプルする。
+        /// </summary>
+        private static bool LooksLikeNormalMap(DecodedImage image)
+        {
+            byte[] px = image.Pixels;
+            int pixelCount = px.Length / 4;
+            if (pixelCount == 0)
+            {
+                return false;
+            }
+            int step = Math.Max(1, pixelCount / 4096); // 最大 ~4096 サンプル
+            long sumR = 0, sumG = 0, sumB = 0;
+            int n = 0;
+            for (int i = 0; i < pixelCount; i += step)
+            {
+                sumR += px[i * 4 + 0];
+                sumG += px[i * 4 + 1];
+                sumB += px[i * 4 + 2];
+                n++;
+            }
+            double avgR = (double)sumR / n, avgG = (double)sumG / n, avgB = (double)sumB / n;
+            // 青が支配的 + R/G が中央付近(接空間法線の統計的中心)。色/空などの青は R/G が中央から外れる。
+            return avgB > 190.0 && avgR is > 100.0 and < 160.0 && avgG is > 100.0 and < 160.0;
         }
     }
 

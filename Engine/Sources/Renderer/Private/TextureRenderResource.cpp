@@ -6,7 +6,7 @@ namespace zen
 {
 	TextureRenderResource TextureRenderResource::Create(
 		rhi::Device& device, GpuUploadManager& uploads, uint32_t width, uint32_t height, rhi::TextureFormat format,
-		Span<const std::byte> pixels, const char8_t* debugName)
+		Span<const std::byte> pixels, bool srgb, const char8_t* debugName)
 	{
 		TextureRenderResource resource{};
 
@@ -14,6 +14,7 @@ namespace zen
 		desc.width = width;
 		desc.height = height;
 		desc.format = format;
+		desc.srgb = srgb; // true=SRV を sRGB として読む(アルベド)。バックエンドが ToSrvFormat で sRGB 変種を選ぶ。
 		desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination;
 		desc.debugName = debugName;
 		resource._texture = device.CreateTexture(desc);

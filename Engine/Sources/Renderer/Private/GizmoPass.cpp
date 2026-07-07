@@ -127,7 +127,7 @@ namespace zen
 				}
 			}
 
-			/** normal に正対するリング(輪郭円。中心のビュー平面移動ハンドル)。 */
+			/** normal に正対するリング(輪郭円。中心のビュー平面移動ハンドル / 回転リング)。 */
 			void Ring(const Vector3f& center, const Vector3f& basisU, const Vector3f& basisV,
 				float innerRadius, float outerRadius, const Rgba& color, uint32_t segments)
 			{
@@ -140,6 +140,29 @@ namespace zen
 					Quad(center + d0 * innerRadius, center + d0 * outerRadius,
 						center + d1 * outerRadius, center + d1 * innerRadius, color, 0.0f);
 				}
+			}
+
+			/** 軸整列の立方体(スケールの軸ヘッド)。u/v/w は正規直交基底、half は半辺。 */
+			void Cube(const Vector3f& center, const Vector3f& u, const Vector3f& v, const Vector3f& w,
+				float half, const Rgba& color)
+			{
+				const Vector3f du{ u * half };
+				const Vector3f dv{ v * half };
+				const Vector3f dw{ w * half };
+				const Vector3f c000{ center - du - dv - dw };
+				const Vector3f c100{ center + du - dv - dw };
+				const Vector3f c010{ center - du + dv - dw };
+				const Vector3f c110{ center + du + dv - dw };
+				const Vector3f c001{ center - du - dv + dw };
+				const Vector3f c101{ center + du - dv + dw };
+				const Vector3f c011{ center - du + dv + dw };
+				const Vector3f c111{ center + du + dv + dw };
+				Quad(c000, c100, c110, c010, color, 0.0f); // -w
+				Quad(c001, c011, c111, c101, color, 0.0f); // +w
+				Quad(c000, c001, c101, c100, color, 0.0f); // -v
+				Quad(c010, c110, c111, c011, color, 0.0f); // +v
+				Quad(c000, c010, c011, c001, color, 0.0f); // -u
+				Quad(c100, c101, c111, c110, color, 0.0f); // +u
 			}
 
 		private:
@@ -234,6 +257,7 @@ namespace zen
 		const Vector3f origin{ gizmo.Position() };
 		const GizmoHandle hover{ gizmo.HoverHandle() };
 		const GizmoHandle active{ gizmo.ActiveHandle() };
+		const GizmoMode mode{ gizmo.Mode() };
 		const bool anyActive{ active != GizmoHandle::None };
 		const float worldPerPixel{ S / TransformGizmo::kScreenSizePx };
 
@@ -245,7 +269,8 @@ namespace zen
 		vertices.reserve(1024);
 		GizmoTessellator tess{ vertices };
 
-		// 中心リング(カメラ正対・ビュー平面移動)。白い輪郭円で、ホバーで薄いフィルが付く。
+		// 中心ハンドル(カメラ正対)。移動=ビュー平面移動のリング / スケール=一様スケールのリング。回転は無し。
+		if (mode != GizmoMode::Rotate)
 		{
 			Vector3f faceU{}, faceV{};
 			MakeBasis(viewDir, faceU, faceV);
@@ -265,8 +290,33 @@ namespace zen
 			}
 		}
 
-		// 平面クアッド ×3(法線 = 軸 i、対応 2 軸の正象限)。半透明フィル + 濃いボーダー枠。
-		for (uint32_t i{ 0 }; i < 3; ++i)
+		// 回転リング ×3(リング面の法線 = 回転軸)。edge-on はフェード(PlaneFade と同条件)。
+		if (mode == GizmoMode::Rotate)
+		{
+			for (uint32_t i{ 0 }; i < 3; ++i)
+			{
+				const float fade{ gizmo.PlaneFade(i) };
+				if (fade <= 0.02f)
+				{
+					continue;
+				}
+				const GizmoHandle handle{ static_cast<GizmoHandle>(static_cast<uint8_t>(GizmoHandle::AxisX) + i) };
+				const bool isActive{ active == handle };
+				Rgba base{ kAxisColors[i] };
+				base.a = 0.95f;
+				const Rgba color{ ResolveColor(base, hover == handle, isActive, anyActive && !isActive, fade) };
+				if (color.a <= 0.01f)
+				{
+					continue;
+				}
+				const float radius{ TransformGizmo::kRingRadius * S };
+				tess.Ring(origin, gizmo.Axis((i + 1) % 3), gizmo.Axis((i + 2) % 3),
+					radius - worldPerPixel * 2.5f, radius, color, 48);
+			}
+		}
+
+		// 平面クアッド ×3(法線 = 軸 i、対応 2 軸の正象限)。半透明フィル + 濃いボーダー枠。移動のみ。
+		for (uint32_t i{ 0 }; mode == GizmoMode::Translate && i < 3; ++i)
 		{
 			const float fade{ gizmo.PlaneFade(i) };
 			if (fade <= 0.02f)
@@ -306,8 +356,8 @@ namespace zen
 			tess.Quad(c3, c0, c0 + du + dv, c3 + du - dv, border, 0.0f);            // 左辺
 		}
 
-		// 矢印 ×3(シャフト円筒 + ヘッド円錐)。フラット(無陰影)のベタ色で描く。
-		for (uint32_t i{ 0 }; i < 3; ++i)
+		// 軸ハンドル ×3(シャフト円筒 + 移動=円錐ヘッド / スケール=立方体ヘッド)。回転は無し。
+		for (uint32_t i{ 0 }; mode != GizmoMode::Rotate && i < 3; ++i)
 		{
 			const float fade{ gizmo.AxisFade(i) };
 			if (fade <= 0.02f)
@@ -326,12 +376,22 @@ namespace zen
 			}
 			tess.Cylinder(origin + axis * (TransformGizmo::kShaftStart * S), origin + axis * (TransformGizmo::kShaftEnd * S),
 				TransformGizmo::kShaftRadius * S, basisU, basisV, color);
-			tess.Cone(origin + axis * (TransformGizmo::kShaftEnd * S), origin + axis * (TransformGizmo::kHeadEnd * S),
-				TransformGizmo::kHeadRadius * S, basisU, basisV, color);
+			if (mode == GizmoMode::Scale)
+			{
+				const float half{ TransformGizmo::kScaleHeadHalf * S };
+				const Vector3f headCenter{ origin + axis * ((TransformGizmo::kShaftEnd + TransformGizmo::kHeadEnd) * 0.5f * S) };
+				tess.Cube(headCenter, basisU, basisV, axis, half, color);
+			}
+			else
+			{
+				tess.Cone(origin + axis * (TransformGizmo::kShaftEnd * S), origin + axis * (TransformGizmo::kHeadEnd * S),
+					TransformGizmo::kHeadRadius * S, basisU, basisV, color);
+			}
 		}
 
-		// 軸ドラッグ中のガイド線(拘束軸に沿う細い billboard クアッド。拘束方向の視覚フィードバック)。
-		if (active == GizmoHandle::AxisX || active == GizmoHandle::AxisY || active == GizmoHandle::AxisZ)
+		// 軸ドラッグ中のガイド線(拘束軸に沿う細い billboard クアッド)。回転のガイドはリング自体なので無し。
+		if (mode != GizmoMode::Rotate
+			&& (active == GizmoHandle::AxisX || active == GizmoHandle::AxisY || active == GizmoHandle::AxisZ))
 		{
 			const uint32_t i{ static_cast<uint32_t>(active) - static_cast<uint32_t>(GizmoHandle::AxisX) };
 			const Vector3f& axis{ gizmo.Axis(i) };

@@ -15,15 +15,22 @@
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRenderCore/DebugDraw.h>
+#include <ZnRenderCore/TransformGizmo.h>
+#include <ZnEngine/Entity/Entity.h>
+#include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
 #include <ZnRenderIntegration/DevContent.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnEngine/IViewportClient.h>
 #include <ZnEditorRuntime/EditorLink.h>
 #include <ZnCore/Containers/Span.h>
+#include <ZnCore/Strings/String.h> // AsChar(camera.set の数値パース)
+#include <charconv>
 #include <cstddef>
+#include <cstring>
 #include <memory>
 #include <optional>
+#include <vector>
 
 
 // @TODO Remove
@@ -34,6 +41,80 @@ namespace zen
 	namespace
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogEngineLoop, Info, All);
+
+		// ---- カメラ再現コンソールコマンド(比較/A-B 用。参照リファレンスと同じ視点を固定して撮る) ----
+		// 現在の EngineLoop が注入した viewport client。camera.set/get はこれを介して姿勢を読み書きする。
+		IViewportClient* g_consoleViewportClient{ nullptr };
+
+		[[nodiscard]] float ParseFloatOr(StringView text, float fallback)
+		{
+			float value{ fallback };
+			const char* first{ AsChar(text.data()) };
+			const auto result{ std::from_chars(first, first + text.size(), value) };
+			return (result.ec == std::errc{}) ? value : fallback;
+		}
+
+		constexpr float kDegToRad{ 3.14159265358979323846f / 180.0f };
+		constexpr float kRadToDeg{ 180.0f / 3.14159265358979323846f };
+
+		// camera.set x y z [yawDeg pitchDeg] [fovDeg] — 省略した成分は現在値を維持する。
+		zen::ConsoleCommand g_cmdCameraSet{
+			u8"camera.set",
+			u8"視点を正確に設定(再現/比較用)。 camera.set x y z [yawDeg pitchDeg] [fovDeg]",
+			[](Span<const StringView> args)
+			{
+				if (g_consoleViewportClient == nullptr)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[camera.set] ビューポート未初期化");
+					return;
+				}
+				Vector3f position{};
+				float yaw{ 0.0f };
+				float pitch{ 0.0f };
+				float fov{ 0.0f };
+				(void)g_consoleViewportClient->GetCameraPose(position, yaw, pitch, fov); // 現在値をベースに部分更新
+				if (args.size() < 3)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[camera.set] 引数不足。 camera.set x y z [yawDeg pitchDeg] [fovDeg]");
+					return;
+				}
+				position = Vector3f{ ParseFloatOr(args[0], position.GetX()),
+					ParseFloatOr(args[1], position.GetY()), ParseFloatOr(args[2], position.GetZ()) };
+				if (args.size() >= 5)
+				{
+					yaw = ParseFloatOr(args[3], yaw * kRadToDeg) * kDegToRad;
+					pitch = ParseFloatOr(args[4], pitch * kRadToDeg) * kDegToRad;
+				}
+				if (args.size() >= 6)
+				{
+					fov = ParseFloatOr(args[5], fov * kRadToDeg) * kDegToRad;
+				}
+				g_consoleViewportClient->SetCameraPose(position, yaw, pitch, fov);
+				ZEN_LOG(LogEngineLoop, Info, u8"[camera.set] pos=({X},{Y},{Z}) yaw={Yaw} pitch={Pitch} fov={Fov}",
+					position.GetX(), position.GetY(), position.GetZ(), yaw * kRadToDeg, pitch * kRadToDeg, fov * kRadToDeg);
+			}
+		};
+
+		// camera.get — 現在の視点を print(良い視点を飛んで探し、数値を控えて再現するため)。
+		zen::ConsoleCommand g_cmdCameraGet{
+			u8"camera.get",
+			u8"現在の視点を出力(camera.set にそのまま渡せる形式)",
+			[](Span<const StringView>)
+			{
+				Vector3f position{};
+				float yaw{ 0.0f };
+				float pitch{ 0.0f };
+				float fov{ 0.0f };
+				if (g_consoleViewportClient == nullptr || !g_consoleViewportClient->GetCameraPose(position, yaw, pitch, fov))
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[camera.get] 視点を取得できません");
+					return;
+				}
+				ZEN_LOG(LogEngineLoop, Info, u8"[camera.get] camera.set {X} {Y} {Z} {Yaw} {Pitch} {Fov}",
+					position.GetX(), position.GetY(), position.GetZ(),
+					yaw * kRadToDeg, pitch * kRadToDeg, fov * kRadToDeg);
+			}
+		};
 
 		// GPUプロファイラのバックエンドを起動引数から決める(PIXとTracyは排他)。
 		//   --attachPIX     → PIX(マーカー)
@@ -195,6 +276,11 @@ namespace zen
 			context->SetCamera(&_viewportClient->Camera());
 			_clientList.Add(_viewportClient.get());
 			_clientList.SetFocus(_mainViewportId);
+			g_consoleViewportClient = _viewportClient.get(); // camera.set/get の対象
+		}
+		else
+		{
+			g_consoleViewportClient = nullptr;
 		}
 		UiApplication::GetInstance()->AddInputListener(&_clientList);
 
@@ -233,6 +319,58 @@ namespace zen
 					reinterpret_cast<const char8_t*>(message.payload.data()), message.payload.size() };
 				const String result{ ConsoleRegistry::Get().Execute(commandLine) };
 				ZEN_LOG(LogEngineLoop, Info, u8"[Console] {Result}", result.GetData());
+			}
+			else if (message.type == static_cast<int32_t>(EditorRuntimeMessageType::SetSelection))
+			{
+				// エディタの選択セット([i32 count][u64 entityId]…)。選択アウトラインの表示対象を差し替える。
+				const std::byte* data{ message.payload.data() };
+				const size_t size{ message.payload.size() };
+				if (_renderBinding && size >= 4)
+				{
+					int32_t count{ 0 };
+					std::memcpy(&count, data, 4);
+					const size_t expected{ 4 + static_cast<size_t>(count > 0 ? count : 0) * 8 };
+					if (count >= 0 && size >= expected)
+					{
+						std::vector<uint64_t> entityRaws{};
+						entityRaws.resize(static_cast<size_t>(count));
+						if (count > 0)
+						{
+							std::memcpy(entityRaws.data(), data + 4, static_cast<size_t>(count) * 8);
+						}
+						// wire はエディタ採番 id。World/binder はネイティブ EntityId なので越境変換する
+						// (未知 id = 0 は SetSelectedEntities 側で自然にスキップされる)。
+						for (uint64_t& raw : entityRaws)
+						{
+							raw = _sceneSyncApplier->ToNativeRaw(raw);
+						}
+						_renderBinding->SetSelectedEntities(
+							Span<const uint64_t>{ entityRaws.data(), entityRaws.size() });
+						ZEN_LOG(LogEngineLoop, Info, u8"[Selection] エディタから選択セットを受信: {Count} 件", count);
+
+						// ギズモ連動: 末尾(=最後に選択された)から Transform を持つ entity をターゲットにする。
+						_gizmoTargetNative = 0;
+						for (auto it = entityRaws.rbegin(); it != entityRaws.rend(); ++it)
+						{
+							if (*it == 0)
+							{
+								continue;
+							}
+							Entity* entity{ _world.GetEntity(EntityId{ *it }) };
+							TransformComponent* transform{
+								entity != nullptr ? entity->FindComponentByType<TransformComponent>() : nullptr };
+							if (transform != nullptr)
+							{
+								_gizmoTargetNative = *it;
+								TransformGizmo::Get().SetPosition(transform->GetLocalTranslation());
+								TransformGizmo::Get().SetRotation(transform->GetLocalRotation());
+								TransformGizmo::Get().SetScale(transform->GetLocalScale());
+								break;
+							}
+						}
+						TransformGizmo::Get().SetVisible(_gizmoTargetNative != 0);
+					}
+				}
 			}
 		}
 	}
@@ -287,8 +425,75 @@ namespace zen
 
 		// 描画データは保持型(WorldRenderBinding が World の変更時に push 済み)。ここでの毎フレーム抽出は無い。
 
+		// ---- ギズモ⇔選択エンティティの連動(描画=ギズモ Update の前): 非ドラッグ中はエンティティへ追従
+		//      (エディタ側の transform 編集にも追随)。対象が消えていたら隠す。 ----
+		if (_gizmoTargetNative != 0)
+		{
+			Entity* entity{ _world.GetEntity(EntityId{ _gizmoTargetNative }) };
+			TransformComponent* transform{
+				entity != nullptr ? entity->FindComponentByType<TransformComponent>() : nullptr };
+			if (transform == nullptr)
+			{
+				_gizmoTargetNative = 0;
+				TransformGizmo::Get().SetVisible(false); // 選択対象が破棄された
+			}
+			else if (!TransformGizmo::Get().IsDragging())
+			{
+				TransformGizmo::Get().SetPosition(transform->GetLocalTranslation());
+				TransformGizmo::Get().SetRotation(transform->GetLocalRotation());
+				TransformGizmo::Get().SetScale(transform->GetLocalScale());
+			}
+		}
+
+		// ---- GPU ピッキングの橋渡し: ビューポートクリック → 要求、完了した結果 → エディタへ送信。 ----
+		if (_renderSystem && _viewportClient != nullptr)
+		{
+			uint32_t pickX{ 0 };
+			uint32_t pickY{ 0 };
+			uint8_t pickModifiers{ 0 };
+			if (_viewportClient->TryConsumePendingPick(pickX, pickY, pickModifiers))
+			{
+				_pendingPickModifiers = pickModifiers; // 結果送信時に添える(同時 in-flight は直近優先で十分)
+				_renderSystem->GetRenderPipeline().RequestPick(pickX, pickY);
+				ZEN_LOG(LogEngineLoop, Info, u8"[Pick] 要求 ({X}, {Y}) mods={Mods}", pickX, pickY, pickModifiers);
+			}
+			uint32_t pickingId{ 0 };
+			if (_renderSystem->GetRenderPipeline().TryConsumePick(_frameCount, pickingId))
+			{
+				// pickingId → native EntityId → エディタ採番 id へ越境変換して返す
+				// (エディタは自分の id 空間でしか Entity を引けない)。0 = 何もない場所(エディタ側で選択解除)。
+				const uint64_t nativeRaw{ _renderBinding ? _renderBinding->ResolvePickingId(pickingId) : 0 };
+				const uint64_t editorId{ nativeRaw != 0 && _sceneSyncApplier
+					? _sceneSyncApplier->ToEditorId(nativeRaw) : 0 };
+				ZEN_LOG(LogEngineLoop, Info, u8"[Pick] 結果 pickingId={Id} native={Raw} editor={EditorId}",
+					pickingId, nativeRaw, editorId);
+				if (_editorLink != nullptr)
+				{
+					_editorLink->SendPickResult(editorId, _pendingPickModifiers);
+				}
+			}
+		}
+
 		// OSメッセージのポンプと描画処理を実行。
 		UiApplication::GetInstance()->Tick();
+
+		// ---- ギズモのドラッグ書き戻し(描画=ギズモ Update の後): ドラッグ中はギズモ位置を
+		//      エンティティへ反映し、描画側(メッシュ/アウトライン)を追従させる。
+		//      エディタへの transform 書き戻し(live 編集同期)は未実装=エディタ側の値は据え置き。 ----
+		if (_gizmoTargetNative != 0 && TransformGizmo::Get().IsDragging())
+		{
+			Entity* entity{ _world.GetEntity(EntityId{ _gizmoTargetNative }) };
+			TransformComponent* transform{
+				entity != nullptr ? entity->FindComponentByType<TransformComponent>() : nullptr };
+			if (transform != nullptr && _renderBinding)
+			{
+				// モードに関わらずギズモの transform 全体を反映(非ドラッグ中の追従で常に entity と一致
+				// しているため、ドラッグで変わった成分だけが実質更新される)。
+				transform->SetLocalTransform(TransformGizmo::Get().Position(),
+					TransformGizmo::Get().Rotation(), TransformGizmo::Get().Scale());
+				_renderBinding->SyncEntity(*entity, EntityId{ _gizmoTargetNative });
+			}
+		}
 
 		// デバッグ描画キューをフレーム末に前進(全ビューポートの flush が読んだ後)。one-shot を消し timed を減衰。
 		DebugDrawQueue::Get().EndFrame(deltaSeconds);
@@ -323,6 +528,7 @@ namespace zen
 		_scene.reset();            // features(mesh/light の GPU 資源)を解放
 		_resourceManager.reset();  // 所有アセットの GPU リソースを解放
 		_uploads.reset();          // 転送ページ(staging)を解放(利用者が全て消えた後・device より前)
+		g_consoleViewportClient = nullptr; // client 破棄前に無効化
 		_viewportClient.reset();
 		_renderSystem.reset();     // 最後: 共有資源(マテリアルバッファ/PSO/シェーダ)→ device の順で死ぬ
 	}

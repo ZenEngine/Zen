@@ -20,6 +20,10 @@ namespace zen
 		const zen::Span<const uint64_t> timestamps{ _device.GetCompletedTimestamps() };
 
 		_latestTimings.clear();
+		_latestGpuFrameMs = 0.0;
+		uint64_t frameMinTicks{ ~0ull }; // グラフィックスキューの最初/最後のタイムスタンプ(壁時計スパン用)
+		uint64_t frameMaxTicks{ 0 };
+		uint64_t graphicsFrequency{ 0 };
 		for (const PassRange& range : completedRanges)
 		{
 			if (range.beginTimestamp >= timestamps.size() || range.endTimestamp >= timestamps.size())
@@ -31,13 +35,27 @@ namespace zen
 			{
 				continue;
 			}
-			const uint64_t deltaTicks{ timestamps[range.endTimestamp] - timestamps[range.beginTimestamp] };
+			const uint64_t beginTicks{ timestamps[range.beginTimestamp] };
+			const uint64_t endTicks{ timestamps[range.endTimestamp] };
 			_latestTimings.push_back(PassTiming
 				{
 					.passName = range.passName,
 					.queue = range.queue,
-					.milliseconds = static_cast<double>(deltaTicks) * 1000.0 / static_cast<double>(frequency)
+					.milliseconds = static_cast<double>(endTicks - beginTicks) * 1000.0 / static_cast<double>(frequency)
 				});
+
+			// 壁時計スパンは同一キュー内でのみ比較可能(異キューはエポックが違う)。
+			if (range.queue == rhi::CommandQueueType::Graphics)
+			{
+				frameMinTicks = (beginTicks < frameMinTicks) ? beginTicks : frameMinTicks;
+				frameMaxTicks = (endTicks > frameMaxTicks) ? endTicks : frameMaxTicks;
+				graphicsFrequency = frequency;
+			}
+		}
+		if (graphicsFrequency != 0 && frameMaxTicks > frameMinTicks)
+		{
+			_latestGpuFrameMs = static_cast<double>(frameMaxTicks - frameMinTicks) * 1000.0
+				/ static_cast<double>(graphicsFrequency);
 		}
 
 		completedRanges.clear();

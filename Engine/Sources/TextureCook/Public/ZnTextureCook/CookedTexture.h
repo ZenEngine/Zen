@@ -13,6 +13,9 @@ namespace zen
 	{
 		Rgba8Unorm = 0,
 		Bc7Unorm = 1,
+		Bc1Unorm = 2, // RGB(+1bit alpha)。既定・不透明色
+		Bc3Unorm = 3, // RGBA。既定・アルファ付き
+		Bc5Unorm = 4, // RG 2ch。法線(Z はシェーダで再構成)
 	};
 
 	/** cooked テクスチャ(直列化形)。metadata は payload、ブロック/ピクセル本体は bulk。 */
@@ -22,6 +25,7 @@ namespace zen
 		uint32_t height{ 0 };
 		uint32_t mipCount{ 1 };
 		CookedTextureFormat format{ CookedTextureFormat::Bc7Unorm };
+		bool srgb{ false }; // true=sRGB としてサンプル(アルベド等)。法線/データは false。
 		std::vector<std::byte> data{}; // mip0 のブロック(BC7)または生ピクセル(RGBA8)
 	};
 

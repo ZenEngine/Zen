@@ -80,9 +80,9 @@ namespace zen
 		ZNPROPERTY()
 		Vector3f _absorptionExtinction{ 0.000650f, 0.001881f, 0.000085f };
 
-		/** 地表のアルベド。 */
+		/** 地表のアルベド。0 だと地面→大気の多重散乱が消えて空が純青へ寄りすぎる(実地球の平均は 0.1〜0.3 程度)。 */
 		ZNPROPERTY()
-		LinearColor _groundAlbedo{ 0.0f, 0.0f, 0.0f, 1.0f };
+		LinearColor _groundAlbedo{ 0.25f, 0.22f, 0.18f, 1.0f };
 
 		/** 太陽光の色(イルミナンス = 色 × 強度)。 */
 		ZNPROPERTY()

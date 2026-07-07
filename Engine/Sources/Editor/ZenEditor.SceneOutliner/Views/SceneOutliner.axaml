@@ -7,7 +7,8 @@
         <TextBox DockPanel.Dock="Top" Classes="search" Margin="4,3" Watermark="Search"
                  Text="{Binding SearchText}" />
         <Panel>
-            <TreeDataGrid Source="{Binding Source}"
+            <TreeDataGrid x:Name="Tree"
+                          Source="{Binding Source}"
                           ShowColumnHeaders="True"
                           AutoDragDropRows="True"
                           RowDragStarted="OnRowDragStarted"

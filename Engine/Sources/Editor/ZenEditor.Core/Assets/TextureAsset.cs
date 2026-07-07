@@ -17,8 +17,10 @@ namespace ZenEditor.Core.Assets
     /// <summary>テクスチャ圧縮方式。</summary>
     public enum TextureCompression
     {
-        Default,
+        BaseColor,
         NormalMap,
+        /// <summary>Metallic/Roughnessなど</summary>
+        PackedMask,
         HDR,
         Uncompressed,
     }
@@ -51,9 +53,8 @@ namespace ZenEditor.Core.Assets
     {
         public TextureAsset()
         {
-            SRGB = true;
             MipGen = MipGenSettings.FromTextureGroup;
-            Compression = TextureCompression.Default;
+            Compression = TextureCompression.BaseColor;
             MaxTextureSize = 0;
             CompressionQuality = 1.0;
         }
@@ -62,11 +63,6 @@ namespace ZenEditor.Core.Assets
         [Browsable(false)]
         public string Name { get; set; } = string.Empty;
 
-        [ObservableProperty]
-        [DisplayName("sRGB")]
-        [Category("Texture")]
-        [Description("カラーを sRGB として扱う(アルベド等は ON、法線/データは OFF)。")]
-        public partial bool SRGB { get; set; }
 
         [ObservableProperty]
         [DisplayName("Mip Gen Settings")]

@@ -1,6 +1,6 @@
 // トーンマップ + sRGB OETF のフルスクリーンパス。HDR シーンカラー(RGBA16F)を LDR(B8G8R8A8)へ変換する。
-// トーンマップ演算子は GT(Uchimura 2017「HDR Theory and practice」= Gran Turismo のカーブ)。
-// TODO: ACES 2.0 への差し替えを予定(TonemapGT の呼び出しを置き換えるだけで済む構造にしておく)。
+// 演算子は r.Tonemap で選択: 1=GT(Uchimura 2017)、2=ACES 2.0(既定。AcesTonemap.slang)。
+// 将来は ACES 変換を 3D LUT へベイクして LUT サンプルに置き換える(同モジュールの関数を焼くだけ)。
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gTonemapConstantsCB)を充填し SetPassConstants で供給する。
 struct TonemapPassConstants
@@ -8,12 +8,13 @@ struct TonemapPassConstants
     uint sceneColorIndex;      // HDR シーンカラー(RGBA16F)の SRV
     float exposure;            // マニュアル露出(自動露出が無効なときに使う)
     uint exposureBufferIndex;  // 自動露出状態バッファ(AutoExposure.slang)の SRV。0xFFFFFFFF = マニュアル
-    uint pad0;                 // 16B 境界合わせ(C++ ミラーの sizeof 一致条件)
+    uint tonemapOperator;      // 1=GT(Uchimura) 2=ACES 2.0(r.Tonemap の値そのまま)
 };
 ConstantBuffer<TonemapPassConstants> gTonemapConstants : register(b2);
 
 import ZnShaders.Core.Color;
 import ZnShaders.Core.FullscreenTriangle;
+import ZnShaders.PostProcess.AcesTonemap;
 
 [shader("vertex")]
 FullscreenVsOut VsTonemap(uint id : SV_VertexID)
@@ -73,7 +74,10 @@ float4 PsTonemap(FullscreenVsOut input) : SV_Target0
     }
 
     const float3 hdr = sceneColor.Load(int3(pixel, 0)).rgb * exposure;
+    const float3 display = gTonemapConstants.tonemapOperator == 2
+        ? TonemapAces2(hdr)            // ACES 2.0(表示リニア [0,1]。saturate 済み)
+        : saturate(TonemapGT(hdr));    // GT(Uchimura)フォールバック
     // α に知覚空間の luma を書く(後段 FXAA の入力。FXAA 無効時は無害=コンポジットは α を使わない)。
-    const float3 srgb = LinearToSrgb(saturate(TonemapGT(hdr)));
+    const float3 srgb = LinearToSrgb(display);
     return float4(srgb, dot(srgb, float3(0.299, 0.587, 0.114)));
 }
