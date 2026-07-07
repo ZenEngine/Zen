@@ -6,6 +6,8 @@
 //  5. 輝度重み付きブレンド(ハイライトのちらつき抑制)
 // 出力 = HistoryTexture の cur(全画素上書き契約)。次段(AutoExposure/Tonemap)はこれを読む。
 import ZnShaders.Scene.PerView;
+import ZnShaders.Core.View;   // ワールド座標復元 / 前フレーム再投影
+import ZnShaders.Core.Color;  // LumaRec601(輝度重みブレンド)
 
 struct TaaResolveConstants
 {
@@ -134,13 +136,12 @@ void CsTaaResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
         const float depth = depthTex.Load(int3(pixel, 0)).x;
         if (depth > 0.0)
         {
-            const float2 ndc = uv * float2(2, -2) + float2(-1, 1);
-            const float4 worldH = mul(gViewParams.invViewProj, float4(ndc, depth, 1.0));
-            const float3 worldPos = worldH.xyz / worldH.w;
-            const float4 prevClip = mul(gViewParams.prevViewProj, float4(worldPos, 1.0)); // unjittered
-            if (prevClip.w > 0.0)
+            const float3 worldPos = WorldPositionFromUv(gViewParams.invViewProj, uv, depth);
+            bool valid;
+            const float2 reproj = UvFromWorldPosition(gViewParams.prevViewProj, worldPos, valid); // unjittered
+            if (valid)
             {
-                prevUv = prevClip.xy / prevClip.w * float2(0.5, -0.5) + 0.5;
+                prevUv = reproj;
             }
         }
     }
@@ -179,8 +180,8 @@ void CsTaaResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     // ---- 5) 輝度重み付きブレンド(HDR のハイライトフリッカ抑制)。 ----
     const float3 currentRgb = current.rgb;
-    const float lumaC = dot(currentRgb, float3(0.299, 0.587, 0.114));
-    const float lumaH = dot(history, float3(0.299, 0.587, 0.114));
+    const float lumaC = LumaRec601(currentRgb);
+    const float lumaH = LumaRec601(history);
     const float wH = gTaa.blendFactor / (1.0 + lumaH);
     const float wC = (1.0 - gTaa.blendFactor) / (1.0 + lumaC);
     const float3 resolved = (history * wH + currentRgb * wC) / max(wH + wC, 1e-6);

@@ -79,5 +79,5 @@ float4 PsTonemap(FullscreenVsOut input) : SV_Target0
         : saturate(TonemapGT(hdr));    // GT(Uchimura)フォールバック
     // α に知覚空間の luma を書く(後段 FXAA の入力。FXAA 無効時は無害=コンポジットは α を使わない)。
     const float3 srgb = LinearToSrgb(display);
-    return float4(srgb, dot(srgb, float3(0.299, 0.587, 0.114)));
+    return float4(srgb, LumaRec601(srgb));
 }

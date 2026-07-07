@@ -144,7 +144,7 @@ namespace zen
 	void MeshFeature::CollectVelocityPackets(RenderView& view) const
 	{
 		// 動いたインスタンスだけ(静的シーンでは 0 draw)。PSO/b1 はパス先頭で set-once するため
-		// packet 側は無効/0 で積む(ShadowRenderer と同じ「pass 側で差し替える」規約)。
+		// packet 側は無効/0 で積む(シャドウ深度パス=ShadowDrawSupport と同じ「pass 側で差し替える」規約)。
 		using VelocityPushConstants = generated::targets::windows_dx12::VelocityPushConstantsCB;
 		for (const MeshInstance& instance : _instances)
 		{

@@ -12,7 +12,7 @@
 #include <cstring>
 
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
-#include <Passes/ProbeBake.CsProbeBake.g.h>
+#include <Passes/ProbeBake.CsProbeVolumeBake.g.h>
 #include <Passes/GiProbeDebug.PsGiProbeDebug.g.h>
 
 namespace zen
@@ -28,10 +28,6 @@ namespace zen
 		: _device{ device }
 	{
 		rhi::ComputePipelineDesc desc{};
-		desc.computeShader = shaders.GetBytecode("Passes.ProbeBake", "CsProbeBake");
-		desc.debugName = u8"ProbeBakePipeline";
-		_pipeline = device.CreateComputePipeline(desc);
-
 		desc.computeShader = shaders.GetBytecode("Passes.ProbeBake", "CsProbeVolumeBake");
 		desc.debugName = u8"ProbeVolumeBakePipeline";
 		_volumePipeline = device.CreateComputePipeline(desc);
@@ -53,13 +49,6 @@ namespace zen
 			debugDesc.debugName = u8"GiProbeDebugPipeline";
 			_debugSpheresPipeline = device.CreateGraphicsPipeline(debugDesc);
 		}
-
-		rhi::BufferDesc shDesc{};
-		shDesc.sizeInBytes = 9ull * 16ull; // float4×9(EvaluateIrradianceSh のレイアウト)
-		shDesc.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::ShaderResource;
-		shDesc.memory = rhi::MemoryAccess::GpuOnly;
-		shDesc.debugName = u8"ProbeBakeIrradianceSh";
-		_shBuffer = device.CreateBuffer(shDesc);
 	}
 
 	ProbeBakePass::~ProbeBakePass()
@@ -68,74 +57,13 @@ namespace zen
 		{
 			if (atlas.IsValid()) { _device.DestroyBuffer(atlas); }
 		}
-		if (_shBuffer.IsValid()) { _device.DestroyBuffer(_shBuffer); }
 		if (_debugSpheresPipeline.IsValid()) { _device.DestroyPipeline(_debugSpheresPipeline); }
 		if (_volumePipeline.IsValid()) { _device.DestroyPipeline(_volumePipeline); }
-		if (_pipeline.IsValid()) { _device.DestroyPipeline(_pipeline); }
-	}
-
-	uint32_t ProbeBakePass::IrradianceShSrv() const
-	{
-		return _device.GetSrvIndex(_shBuffer);
 	}
 
 	uint32_t ProbeBakePass::VolumeAtlasSrv() const
 	{
 		return _device.GetSrvIndex(_volumeAtlases[_volumeFront]);
-	}
-
-	void ProbeBakePass::AddPass(RenderGraph& graph, const RayTracingScene& rtScene, uint32_t skyCubeSrv,
-		uint32_t fallbackShSrv, const Vector3f& sunDirection, const Vector3f& sunIlluminance)
-	{
-		if (!_pending || !rtScene.IsReady() || !_pipeline.IsValid())
-		{
-			return; // 要求は RT シーンが ready になるフレームまで持ち越す
-		}
-		_pending = false;
-
-		shadergen::gProbeBakeCB constants{};
-		constants.probePosition = _position;
-		constants.tlasIndex = rtScene.TlasSrv();
-		constants.shadeTableIndex = rtScene.ShadeTableSrv();
-		constants.shadeTableOffset = rtScene.ShadeTableOffsetBytes();
-		constants.outputUavIndex = _device.GetUavIndex(_shBuffer);
-		constants.skyCubeIndex = skyCubeSrv;
-		constants.fallbackShIndex = fallbackShSrv;
-		constants.raysPerThread = 64; // 256 スレッド × 64 = 16384 レイ
-		constants.maxRayDistance = 500.0f;
-		constants.sunDirection = sunDirection;
-		constants.sunIlluminance = sunIlluminance;
-
-		struct ProbeBakePassData final
-		{
-		};
-		(void)graph.AddComputePass<ProbeBakePassData>(
-			u8"ProbeBake",
-			[&](RenderGraphBuilder& builder, ProbeBakePassData&)
-			{
-				builder.SideEffect(); // 出力 SH は永続バッファ(グラフ外リソース)
-			},
-			[device = &_device, pipeline = _pipeline, constants](
-				const RenderGraphRegistry&, const ProbeBakePassData&, rhi::CommandContext& commandContext)
-			{
-				// 前フレームまでのライティング読み(SRV)と直列化してから UAV へ書く。
-				commandContext.Barrier(rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::UavCompute);
-				commandContext.SetPipeline(pipeline);
-				UploadPassConstants(*device, commandContext, constants);
-				commandContext.Dispatch(1, 1, 1);
-				// 同フレームのライティング(ピクセル)が読めるように可視化。
-				commandContext.Barrier(rhi::PipelineAccess::UavCompute,
-					rhi::PipelineAccess::SrvPixel | rhi::PipelineAccess::SrvCompute);
-			});
-
-		_ready = true; // このフレームのライティングから差し替え可能(パスは lighting より先に積まれる)
-
-		ZEN_LOG(LogProbeBake, Info,
-			u8"[GI] プローブベイク実行: pos=({X}, {Y}, {Z}) rays={Rays} sky={Sky} fallbackSh={Fallback}"
-			u8"(確認: r.DebugView 11=アンビエントSH / gi.clearprobe で空へ戻す)",
-			_position.GetX(), _position.GetY(), _position.GetZ(),
-			256u * constants.raysPerThread,
-			skyCubeSrv != 0xFFFFFFFFu ? 1 : 0, fallbackShSrv != 0xFFFFFFFFu ? 1 : 0);
 	}
 
 	void ProbeBakePass::RequestVolumeBake(const Vector3f& boundsMin, const Vector3f& boundsMax, float spacing)

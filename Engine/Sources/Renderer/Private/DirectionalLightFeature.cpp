@@ -8,18 +8,19 @@ namespace zen
 	{
 	}
 
-	DirectionalLightHandle DirectionalLightFeature::AcquireLight(const GpuDirectionalLight& record)
+	DirectionalLightHandle DirectionalLightFeature::AcquireLight(const GpuDirectionalLight& record, bool castShadows)
 	{
-		const DirectionalLightHandle handle{ _lights.emplace(record) };
+		const DirectionalLightHandle handle{ _lights.emplace(DirectionalLightEntry{ record, castShadows }) };
 		Flush();
 		return handle;
 	}
 
-	void DirectionalLightFeature::UpdateLight(DirectionalLightHandle handle, const GpuDirectionalLight& record)
+	void DirectionalLightFeature::UpdateLight(DirectionalLightHandle handle, const GpuDirectionalLight& record, bool castShadows)
 	{
-		if (GpuDirectionalLight* light{ _lights.get(handle) })
+		if (DirectionalLightEntry* entry{ _lights.get(handle) })
 		{
-			*light = record;
+			entry->record = record;
+			entry->castShadows = castShadows;
 			Flush();
 		}
 	}
@@ -35,10 +36,19 @@ namespace zen
 
 	bool DirectionalLightFeature::TryGetFirstLight(GpuDirectionalLight& outLight) const
 	{
-		for (const GpuDirectionalLight& light : _lights)
+		for (const DirectionalLightEntry& entry : _lights)
 		{
-			outLight = light;
+			outLight = entry.record;
 			return true;
+		}
+		return false;
+	}
+
+	bool DirectionalLightFeature::FirstLightCastsShadows() const
+	{
+		for (const DirectionalLightEntry& entry : _lights)
+		{
+			return entry.castShadows;
 		}
 		return false;
 	}
@@ -48,9 +58,9 @@ namespace zen
 		// 件数が小さい前提で全詰め直し(将来レコードが育ったら dirty range 化)。
 		std::vector<GpuDirectionalLight> records{};
 		records.reserve(_lights.size());
-		for (const GpuDirectionalLight& light : _lights)
+		for (const DirectionalLightEntry& entry : _lights)
 		{
-			records.push_back(light);
+			records.push_back(entry.record);
 		}
 		_gpu.Upload(records.data(), static_cast<uint32_t>(records.size()));
 	}

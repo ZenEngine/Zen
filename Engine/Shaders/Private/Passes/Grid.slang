@@ -8,6 +8,7 @@
 
 import ZnShaders.Scene.PerView;
 import ZnShaders.Core.FullscreenTriangle;
+import ZnShaders.Core.View; // カメラワールドレイ復元
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gGridConstantsCB)を充填し SetPassConstants で供給する。
 struct GridPassConstants
@@ -56,13 +57,10 @@ float4 PsGrid(FullscreenVsOut input) : SV_Target0
     const int2 pixel = int2(input.position.xy);
 
     // ---- カメラからのワールドレイを復元(原点 = cameraWorldPos、方向 = 近平面点への逆投影)。 ----
-    // reverse-Z(無限遠 far)では depth 0 = 無限遠 → w≈0 で NaN になる。近平面(depth 1)は w 有限なので
-    // 近平面上の点を逆投影し、そこへの方向をレイ方向にする(NaN 回避)。
-    const float2 ndc = input.uv * float2(2, -2) + float2(-1, 1);
-    const float4 nearH = mul(gViewParams.invViewProj, float4(ndc, 1.0, 1.0)); // reverse-Z: depth 1 = 近平面
-    const float3 nearWorld = nearH.xyz / nearH.w;
+    // reverse-Z(無限遠 far)では depth 0 = 無限遠 → w≈0 で NaN になる。CameraRayDirection は
+    // 近平面(depth 1)を逆投影してこれを回避する。
     const float3 camPos = gViewParams.cameraWorldPos;
-    const float3 rayDir = normalize(nearWorld - camPos);
+    const float3 rayDir = CameraRayDirection(gViewParams.invViewProj, camPos, input.uv);
 
     // ---- Y=0 平面との交差。平面が背後/ほぼ平行なら描かない。 ----
     if (abs(rayDir.y) < 1e-6)

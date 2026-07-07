@@ -1,0 +1,225 @@
+#include "LocalShadowRenderer.h"
+#include "ShadowCascadeFit.h"
+#include "ShadowDrawSupport.h"
+#include <ZnRenderer/ShaderLibrary.h>
+#include <ZnRenderer/PointLightFeature.h>
+#include <ZnRenderer/SpotLightFeature.h>
+#include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRenderCore/PassConstants.h>
+#include <ZnRhi/Rhi.h>
+#include <cmath>
+
+// ポイントライト距離マップのパス定数ミラー。
+#include <Passes/ShadowDistance.PsShadowDistance.g.h>
+
+namespace zen
+{
+	namespace localshadowgen = generated::targets::windows_dx12;
+
+	LocalShadowRenderer::LocalShadowRenderer(rhi::Device& device, ShaderLibrary& shaders)
+		: _device{ device }
+	{
+		// depth-only PSO(スポット)。カリング無し・パンケーキング・slope-scaled バイアス(標準 Z=正)。
+		rhi::GraphicsPipelineDesc desc{};
+		desc.vertexShader = shaders.GetBytecode("Passes.ShadowDepth", "VsShadowDepth");
+		desc.pixelShader = shaders.GetBytecode("Passes.ShadowDepth", "PsShadowDepth");
+		desc.topology = rhi::PrimitiveTopology::TriangleList;
+		desc.raster.cullMode = rhi::CullMode::None;
+		desc.raster.depthClipEnable = false;
+		desc.raster.depthBias = _settings.depthBias;
+		desc.raster.slopeScaledDepthBias = _settings.slopeScaledDepthBias;
+		desc.depthStencil.depthTestEnable = true;
+		desc.depthStencil.depthWriteEnable = true;
+		desc.depthStencil.depthCompareOp = rhi::CompareOp::Less; // 標準 Z(クリア=1)
+		desc.numColorTargets = 0;
+		desc.depthFormat = rhi::TextureFormat::D32_Float;
+		desc.debugName = u8"SpotShadowDepthPipeline";
+		_depthPipeline = device.CreateGraphicsPipeline(desc);
+
+		// ポイントライト距離マップ PSO(R16F 正規化距離 + D32。標準 Z・透視 90°)。
+		rhi::GraphicsPipelineDesc distanceDesc{};
+		distanceDesc.vertexShader = shaders.GetBytecode("Passes.ShadowDistance", "VsShadowDistance");
+		distanceDesc.pixelShader = shaders.GetBytecode("Passes.ShadowDistance", "PsShadowDistance");
+		distanceDesc.topology = rhi::PrimitiveTopology::TriangleList;
+		distanceDesc.raster.cullMode = rhi::CullMode::None;
+		distanceDesc.depthStencil.depthTestEnable = true;
+		distanceDesc.depthStencil.depthWriteEnable = true;
+		distanceDesc.depthStencil.depthCompareOp = rhi::CompareOp::Less;
+		distanceDesc.numColorTargets = 1;
+		distanceDesc.colorFormats[0] = rhi::TextureFormat::R16_Float;
+		distanceDesc.depthFormat = rhi::TextureFormat::D32_Float;
+		distanceDesc.debugName = u8"ShadowDistancePipeline";
+		_distancePipeline = device.CreateGraphicsPipeline(distanceDesc);
+	}
+
+	LocalShadowRenderer::~LocalShadowRenderer()
+	{
+		if (_distancePipeline.IsValid()) { _device.DestroyPipeline(_distancePipeline); }
+		if (_depthPipeline.IsValid()) { _device.DestroyPipeline(_depthPipeline); }
+	}
+
+	LocalShadowOutput LocalShadowRenderer::AddPasses(RenderGraph& graph,
+		const SpotLightFeature* spotLights, const PointLightFeature* pointLights, Span<const DrawPacket> packets)
+	{
+		LocalShadowOutput output{};
+
+		// ---- スポット(GPU バッファ順の先頭 kMaxShadowedSpots 灯。シェーダのライト index と同順)。 ----
+		if (spotLights != nullptr)
+		{
+			// casters-first の先頭 min(kMaxShadowedSpots, casterCount) 灯だけ影マップを作る
+			// (シェーダは「シャドウスロット == ライト index」で参照する)。
+			const uint32_t spotCasters{ spotLights->ShadowCasterCount() };
+			for (uint32_t i{ 0 }; i < LocalShadowOutput::kMaxShadowedSpots && i < spotCasters; ++i)
+			{
+				GpuSpotLight light{};
+				if (!spotLights->TryGetLight(i, light))
+				{
+					break;
+				}
+				const Vector3f position{ light.position[0], light.position[1], light.position[2] };
+				const Vector3f direction{ light.direction[0], light.direction[1], light.direction[2] };
+				const float directionLength{ direction.Length() };
+				if (directionLength <= 1.0e-6f)
+				{
+					break; // 不正な向き(index 対応を保つため以降も打ち切る)
+				}
+				const Vector3f forward{ direction * (1.0f / directionLength) };
+				const Vector3f seed{ (std::abs(forward.GetY()) > 0.99f) ? Vector3f{ 1.0f, 0.0f, 0.0f } : Vector3f{ 0.0f, 1.0f, 0.0f } };
+				const Vector3f right{ Vector3f::Cross(seed, forward).NormalizedUnsafe() };
+				const Vector3f up{ Vector3f::Cross(forward, right) };
+				const Vector3f back{ -forward.GetX(), -forward.GetY(), -forward.GetZ() };
+
+				// 円錐の外角ぴったりの透視(fov = 2·acos(cosOuter))。far = 減衰半径。
+				const float cosOuter{ std::fmin(std::fmax(light.cosOuter, -1.0f), 1.0f) };
+				const float fov{ 2.0f * std::acos(cosOuter) };
+				const float farZ{ std::fmax(light.radius, 0.5f) };
+				const Matrix44f viewProj{
+					MakePerspectiveStandardZ(fov, _settings.spotNearZ, farZ) * MakeLightView(right, up, back, position) };
+				output.spotMatrices[i] = viewProj;
+
+				const rhi::GpuVirtualAddress viewConstants{ AllocateShadowViewConstants(_device, viewProj) };
+				const Span<DrawPacket> shadowPackets{ CloneShadowPackets(graph, packets) };
+
+				rhi::TextureDesc depthDesc{};
+				depthDesc.width = _settings.spotResolution;
+				depthDesc.height = _settings.spotResolution;
+				depthDesc.format = rhi::TextureFormat::D32_Float;
+				depthDesc.usage = rhi::TextureUsage::DepthStencil | rhi::TextureUsage::ShaderResource;
+				depthDesc.clearDepth = 1.0f;
+				const RGTextureHandle shadowMap{ graph.CreateTexture(u8"SpotShadow", depthDesc) };
+
+				struct SpotPassData
+				{
+					RGTextureHandle depth{};
+					Span<const DrawPacket> packets{};
+				};
+				const SpotPassData& pass{ graph.AddRasterPass<SpotPassData>(
+					u8"SpotShadow",
+					[&](RenderGraphBuilder& builder, SpotPassData& passData)
+					{
+						passData.depth = builder.UseDepthTarget(shadowMap, rhi::DepthStencilTargetAction::Clear_Store, 1.0f);
+						passData.packets = Span<const DrawPacket>{ shadowPackets.data(), shadowPackets.size() };
+					},
+					[pipeline = _depthPipeline, viewConstants](
+						const RenderGraphRegistry&, const SpotPassData& passData, rhi::CommandContext& commandContext)
+					{
+						commandContext.SetPipeline(pipeline);
+						commandContext.SetViewConstants(viewConstants);
+						for (const DrawPacket& packet : passData.packets)
+						{
+							packet.Execute(commandContext);
+						}
+					}) };
+				output.spotMaps[i] = pass.depth;
+				output.spotCount = i + 1;
+			}
+		}
+
+		// ---- ポイント(先頭 1 灯・6 面の正規化距離マップ)。面基底は probe capture と同一規約。 ----
+		// casters-first なので index 0 は caster が居るときだけ caster(ShadowCasterCount>0 で判定)。
+		GpuPointLight pointLight{};
+		if (pointLights != nullptr && pointLights->ShadowCasterCount() > 0 && pointLights->TryGetLight(0, pointLight))
+		{
+			struct FaceBasis final
+			{
+				Vector3f right;
+				Vector3f up;
+				Vector3f forward;
+			};
+			// ライティング側(DeferredLighting.slang の kPointFaces)と**完全一致**させること。
+			static const FaceBasis kFaces[LocalShadowOutput::kPointFaces]{
+				{ { 0.0f, 0.0f, -1.0f }, { 0.0f, 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f } },   // +X
+				{ { 0.0f, 0.0f, 1.0f },  { 0.0f, 1.0f, 0.0f }, { -1.0f, 0.0f, 0.0f } },  // -X
+				{ { 1.0f, 0.0f, 0.0f },  { 0.0f, 0.0f, -1.0f }, { 0.0f, 1.0f, 0.0f } },  // +Y
+				{ { 1.0f, 0.0f, 0.0f },  { 0.0f, 0.0f, 1.0f },  { 0.0f, -1.0f, 0.0f } }, // -Y
+				{ { 1.0f, 0.0f, 0.0f },  { 0.0f, 1.0f, 0.0f },  { 0.0f, 0.0f, 1.0f } },  // +Z
+				{ { -1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f },  { 0.0f, 0.0f, -1.0f } }, // -Z
+			};
+
+			const Vector3f position{ pointLight.position[0], pointLight.position[1], pointLight.position[2] };
+			const float range{ std::fmax(pointLight.radius, 0.25f) };
+			constexpr float kHalfPi{ 1.5707963267948966f };
+			const Matrix44f proj{ MakePerspectiveStandardZ(kHalfPi, _settings.pointNearZ, range) };
+
+			for (uint32_t face{ 0 }; face < LocalShadowOutput::kPointFaces; ++face)
+			{
+				const FaceBasis& basis{ kFaces[face] };
+				const Vector3f back{ -basis.forward.GetX(), -basis.forward.GetY(), -basis.forward.GetZ() };
+				const Matrix44f viewProj{ proj * MakeLightView(basis.right, basis.up, back, position) };
+				const rhi::GpuVirtualAddress viewConstants{ AllocateShadowViewConstants(_device, viewProj) };
+				const Span<DrawPacket> shadowPackets{ CloneShadowPackets(graph, packets) };
+
+				rhi::TextureDesc distanceDesc{};
+				distanceDesc.width = _settings.pointResolution;
+				distanceDesc.height = _settings.pointResolution;
+				distanceDesc.format = rhi::TextureFormat::R16_Float;
+				distanceDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
+				const RGTextureHandle distanceMap{ graph.CreateTexture(u8"PointShadowFace", distanceDesc) };
+
+				rhi::TextureDesc depthDesc{};
+				depthDesc.width = _settings.pointResolution;
+				depthDesc.height = _settings.pointResolution;
+				depthDesc.format = rhi::TextureFormat::D32_Float;
+				depthDesc.usage = rhi::TextureUsage::DepthStencil;
+				depthDesc.clearDepth = 1.0f;
+				const RGTextureHandle faceDepth{ graph.CreateTexture(u8"PointShadowFaceDepth", depthDesc) };
+
+				struct PointPassData
+				{
+					RGTextureHandle distance{};
+					RGTextureHandle depth{};
+					Span<const DrawPacket> packets{};
+				};
+				const PointPassData& pass{ graph.AddRasterPass<PointPassData>(
+					u8"PointShadowFace",
+					[&](RenderGraphBuilder& builder, PointPassData& passData)
+					{
+						// クリア=1(最遠)。ジオメトリ無しの方向は「遮蔽なし」に落ちる。
+						passData.distance = builder.UseColorTarget(distanceMap, rhi::RenderTargetAction::Clear_Store,
+							LinearColor{ 1.0f, 1.0f, 1.0f, 1.0f });
+						passData.depth = builder.UseDepthTarget(faceDepth, rhi::DepthStencilTargetAction::Clear_DontStore, 1.0f);
+						passData.packets = Span<const DrawPacket>{ shadowPackets.data(), shadowPackets.size() };
+					},
+					[device = &_device, pipeline = _distancePipeline, viewConstants,
+						lightX = position.GetX(), lightY = position.GetY(), lightZ = position.GetZ(), invRange = 1.0f / range](
+						const RenderGraphRegistry&, const PointPassData& passData, rhi::CommandContext& commandContext)
+					{
+						localshadowgen::gShadowDistanceCB constants{};
+						constants.lightPosition = Vector3f{ lightX, lightY, lightZ };
+						constants.invRange = invRange;
+						commandContext.SetPipeline(pipeline);
+						commandContext.SetViewConstants(viewConstants);
+						UploadPassConstants(*device, commandContext, constants);
+						for (const DrawPacket& packet : passData.packets)
+						{
+							packet.Execute(commandContext);
+						}
+					}) };
+				output.pointMaps[face] = pass.distance;
+			}
+			output.pointEnabled = true;
+		}
+
+		return output;
+	}
+}

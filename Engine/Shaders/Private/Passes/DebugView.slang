@@ -41,6 +41,8 @@ struct DebugViewPassConstants
 ConstantBuffer<DebugViewPassConstants> gDebugViewConstants : register(b2);
 
 import ZnShaders.Core.Color;
+import ZnShaders.Core.Normal;           // OctDecode(G-Buffer 法線)
+import ZnShaders.Core.View;             // CameraRayDirection(RT モードのカメラレイ)
 import ZnShaders.Core.FullscreenTriangle;
 import ZnShaders.Debug.S2h;             // シェーダ内デバッグ印字(左上のモード表示)
 import ZnShaders.Shading.DeferredCommon; // EvaluateIrradianceSh(AmbientSh モード)
@@ -50,18 +52,6 @@ FullscreenVsOut VsDebugView(uint id : SV_VertexID)
 {
     return MakeFullscreenTriangleVertex(id);
 }
-
-// DeferredLighting.slang と同じ octahedral デコード。
-float3 OctDecode(float2 f)
-{
-    f = f * 2.0 - 1.0;
-    float3 n = float3(f.x, f.y, 1.0 - abs(f.x) - abs(f.y));
-    const float t = saturate(-n.z);
-    n.x += n.x >= 0.0 ? -t : t;
-    n.y += n.y >= 0.0 ? -t : t;
-    return normalize(n);
-}
-
 
 float4 SampleFloatTexture(uint srvIndex, int2 pixel)
 {
@@ -189,11 +179,8 @@ float4 PsDebugViewRt(FullscreenVsOut input) : SV_Target0
         return float4(0.25, 0.0, 0.0, 1.0); // RT シーン未構築(非対応/メッシュ 0)
     }
 
-    // カメラレイ(reverse-Z: 近平面 z=1 の逆射影。Grid.slang と同じ NaN 回避)。
-    const float2 ndc = input.uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
-    const float4 nearH = mul(gDebugViewConstants.invViewProj, float4(ndc, 1.0, 1.0));
-    const float3 nearWorld = nearH.xyz / nearH.w;
-    const float3 dir = normalize(nearWorld - gDebugViewConstants.cameraPos);
+    // カメラレイ(reverse-Z の近平面逆射影で NaN 回避。パス定数の invViewProj/cameraPos を使う)。
+    const float3 dir = CameraRayDirection(gDebugViewConstants.invViewProj, gDebugViewConstants.cameraPos, input.uv);
 
     DescriptorHandle<RaytracingAccelerationStructure> tlasHandle =
         (DescriptorHandle<RaytracingAccelerationStructure>)gDebugViewConstants.tlasIndex;

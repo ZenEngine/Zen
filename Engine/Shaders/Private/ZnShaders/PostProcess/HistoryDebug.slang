@@ -8,6 +8,7 @@
 // 契約: cur は discard import のため、範囲内スレッドは**全分岐で必ず** output[pixel] へ書き込む
 // (範囲外スレッドのみ早期 return)。
 import ZnShaders.Scene.PerView;
+import ZnShaders.Core.View; // ワールド座標復元 / 前フレーム再投影
 
 static const uint kHistoryDebugModeAccumulate = 1;
 static const uint kHistoryDebugModeReproject = 2;
@@ -75,16 +76,13 @@ void CsHistoryDebug(uint3 dispatchThreadId : SV_DispatchThreadID)
                 // 深度 + invViewProj でワールド座標を再構成する(DeferredLighting と同じ規約)。
                 const float2 uv = (float2(pixel) + 0.5)
                     / float2(gHistoryDebugConstants.width, gHistoryDebugConstants.height);
-                const float2 ndc = uv * float2(2, -2) + float2(-1, 1);
-                const float4 worldH = mul(gViewParams.invViewProj, float4(ndc, depth, 1.0));
-                const float3 worldPos = worldH.xyz / worldH.w;
+                const float3 worldPos = WorldPositionFromUv(gViewParams.invViewProj, uv, depth);
 
                 // 前フレームのクリップ空間へ再投影し、履歴をサンプルする。
-                const float4 prevClip = mul(gViewParams.prevViewProj, float4(worldPos, 1.0));
-                if (prevClip.w > 0.0)
+                bool valid;
+                const float2 prevUv = UvFromWorldPosition(gViewParams.prevViewProj, worldPos, valid);
+                if (valid)
                 {
-                    const float2 prevNdc = prevClip.xy / prevClip.w;
-                    const float2 prevUv = prevNdc * float2(0.5, -0.5) + 0.5;
                     if (all(prevUv >= 0.0) && all(prevUv <= 1.0))
                     {
                         const float4 history = prev.SampleLevel(gHistoryLinearClampSampler, prevUv, 0);

@@ -1,5 +1,4 @@
 #include <ZnRenderer/SpotLightFeature.h>
-#include <vector>
 
 namespace zen
 {
@@ -8,18 +7,19 @@ namespace zen
 	{
 	}
 
-	SpotLightHandle SpotLightFeature::AcquireLight(const GpuSpotLight& record)
+	SpotLightHandle SpotLightFeature::AcquireLight(const GpuSpotLight& record, bool castShadows)
 	{
-		const SpotLightHandle handle{ _lights.emplace(record) };
+		const SpotLightHandle handle{ _lights.emplace(SpotLightEntry{ record, castShadows }) };
 		Flush();
 		return handle;
 	}
 
-	void SpotLightFeature::UpdateLight(SpotLightHandle handle, const GpuSpotLight& record)
+	void SpotLightFeature::UpdateLight(SpotLightHandle handle, const GpuSpotLight& record, bool castShadows)
 	{
-		if (GpuSpotLight* light{ _lights.get(handle) })
+		if (SpotLightEntry* entry{ _lights.get(handle) })
 		{
-			*light = record;
+			entry->record = record;
+			entry->castShadows = castShadows;
 			Flush();
 		}
 	}
@@ -35,12 +35,25 @@ namespace zen
 
 	void SpotLightFeature::Flush()
 	{
-		std::vector<GpuSpotLight> records{};
-		records.reserve(_lights.size());
-		for (const GpuSpotLight& light : _lights)
+		// casters-first に詰める(影を落とすライトを先頭へ)。TryGetLight とシェーダのライト index が
+		// 一致するため、シャドウ側は先頭 _shadowCasterCount 灯だけ影マップを作ればよい。
+		_packed.clear();
+		_packed.reserve(_lights.size());
+		for (const SpotLightEntry& entry : _lights)
 		{
-			records.push_back(light);
+			if (entry.castShadows)
+			{
+				_packed.push_back(entry.record);
+			}
 		}
-		_gpu.Upload(records.data(), static_cast<uint32_t>(records.size()));
+		_shadowCasterCount = static_cast<uint32_t>(_packed.size());
+		for (const SpotLightEntry& entry : _lights)
+		{
+			if (!entry.castShadows)
+			{
+				_packed.push_back(entry.record);
+			}
+		}
+		_gpu.Upload(_packed.data(), static_cast<uint32_t>(_packed.size()));
 	}
 }

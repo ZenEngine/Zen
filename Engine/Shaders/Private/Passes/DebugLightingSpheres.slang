@@ -2,6 +2,7 @@
 // 可視化する(r.DebugLightingSpheres で切り替え)。球は 1 個ずつ描画し、HDR シーンカラーへ上書き合成する
 // (HUD 用途なのでシーン深度テストはせず常に手前)。球の外側ピクセルは discard。
 import ZnShaders.Core.FullscreenTriangle;
+import ZnShaders.Core.View; // カメラワールドレイ復元
 import ZnShaders.Scene.PerView;
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gDebugLightingSpheresCB)を充填し SetPassConstants で供給する。
@@ -59,12 +60,9 @@ FullscreenVsOut VsDebugLightingSpheres(uint id : SV_VertexID)
 [shader("pixel")]
 float4 PsDebugLightingSpheres(FullscreenVsOut input) : SV_Target0
 {
-    // カメラレイ復元(Grid.slang と同じ: reverse-Z の近平面 depth=1 を逆投影して NaN を回避)。
-    const float2 ndc = input.uv * float2(2, -2) + float2(-1, 1);
-    const float4 nearH = mul(gViewParams.invViewProj, float4(ndc, 1.0, 1.0));
-    const float3 nearWorld = nearH.xyz / nearH.w;
+    // カメラレイ復元(reverse-Z の近平面 depth=1 を逆投影して NaN を回避)。
     const float3 camPos = gViewParams.cameraWorldPos;
-    const float3 rayDir = normalize(nearWorld - camPos);
+    const float3 rayDir = CameraRayDirection(gViewParams.invViewProj, camPos, input.uv);
 
     // レイと球の交差(手前側の解)。
     const float3 center = gDebugLightingSpheres.sphereCenterRadius.xyz;

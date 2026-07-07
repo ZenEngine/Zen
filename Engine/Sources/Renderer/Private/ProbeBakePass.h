@@ -13,13 +13,13 @@ namespace zen
 	class ShaderLibrary;
 
 	/**
-	* プローブベイク(Passes/ProbeBake.slang)。1 点からインライン RayQuery で球状にトレースし、
-	* 放射輝度を SH9(SkyLight と同レイアウトの float4×9)へ焼く。レイが可視性を正確に運ぶため、
-	* 空 SH 直採用と違い屋内で空の寄与が正しく消える(=青被りの物理的解決)。
+	* プローブボリュームベイク(Passes/ProbeBake.slang)。グリッド状の各プローブから インライン RayQuery で
+	* 球状にトレースし、放射輝度を SH9(SkyLight と同レイアウトの float4×9)アトラスへ焼く。レイが可視性を
+	* 正確に運ぶため、空 SH 直採用と違い屋内で空の寄与が正しく消える(=青被りの物理的解決)。
 	*
-	* - RequestBake(位置) → 次に RT シーンが ready のフレームで 1 回焼く(コンソール gi.bakeprobe)。
+	* - RequestVolumeBake(範囲, spacing) → RT シーンが ready のフレームからタイムスライスで焼く(gi.bakevolume)。
 	* - fallbackShSrv に前回のベイク結果を渡すので、繰り返しベイクすると多バウンスへ収束する。
-	* - 消費: IsReady() なら IrradianceShSrv() を DeferredLighting の skyIrradianceShIndex に差し替える。
+	* - 消費: DeferredLighting の probeVolumeShIndex にアトラスを供給(スカイライト非依存で空間変化 GI)。
 	*/
 	class ProbeBakePass final
 	{
@@ -30,30 +30,12 @@ namespace zen
 		ProbeBakePass(const ProbeBakePass&) = delete;
 		ProbeBakePass& operator=(const ProbeBakePass&) = delete;
 
-		void RequestBake(const Vector3f& position)
-		{
-			_pending = true;
-			_position = position;
-		}
-
-		/** ベイク結果(単一+ボリューム)を破棄して空 SH アンビエントへ戻す(gi.clearprobe)。 */
+		/** ベイク済みプローブボリュームを破棄して空 SH アンビエントへ戻す(gi.clearprobe)。 */
 		void Clear()
 		{
-			_ready = false;
 			_volumeReady = false;
 			_volumeBaking = false;
 		}
-
-		[[nodiscard]] bool IsReady() const noexcept { return _ready; }
-		[[nodiscard]] bool HasPendingBake() const noexcept { return _pending; }
-		[[nodiscard]] uint32_t IrradianceShSrv() const;
-
-		/**
-		* ベイク要求があり RT シーンが ready ならベイクパスを積む(1 回で消費)。
-		* skyCubeSrv = ミス時の空放射輝度(SkyLight キャプチャ)。fallbackShSrv = ヒット面の間接光近似。
-		*/
-		void AddPass(RenderGraph& graph, const RayTracingScene& rtScene, uint32_t skyCubeSrv,
-			uint32_t fallbackShSrv, const Vector3f& sunDirection, const Vector3f& sunIlluminance);
 
 		//------------------------------------------------------------------
 		// プローブボリューム(gi.bakevolume): 空間変化する GI。SH9 アトラス+グリッドパラメータが契約で、
@@ -92,13 +74,8 @@ namespace zen
 		static constexpr uint32_t kMaxTotalProbes{ 65536 };  // アトラス上限 65536×144B ≈ 9.4MB
 
 		rhi::Device& _device;
-		rhi::PipelineHandle _pipeline{};        // CsProbeBake(単一)
 		rhi::PipelineHandle _volumePipeline{};  // CsProbeVolumeBake(グリッド)
 		rhi::PipelineHandle _debugSpheresPipeline{}; // GiProbeDebug(デバッグ球・HDR ラスタ)
-		rhi::BufferHandle _shBuffer{};          // 単一: float4×9(144B)。UAV(ベイク)+SRV(ライティング)
-		Vector3f _position{};
-		bool _pending{ false };
-		bool _ready{ false };
 
 		// ボリューム状態。アトラスはピンポン: front=消費(ライティング/デバッグ球/再ベイクの間接光源)、
 		// back=ベイク書き込み。完了時にスワップ(再ベイク中も front の照明が生き続ける)。

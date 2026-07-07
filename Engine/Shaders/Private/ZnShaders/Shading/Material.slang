@@ -13,6 +13,7 @@ module "ZnShaders.Shading.Material";
 // C# MaterialCooker がブロブを構築し、C++ MaterialSystem が offset を割り当てる。
 import ZnShaders.Scene.PerView;
 import ZnShaders.Scene.ZenMaterial;
+import ZnShaders.Core.Normal;
 
 // b0: ルート32bit定数。C++ MeshFeature.cpp の push 定数(生成ミラー gMeshPushConstantsCB)と一致(80B = 20 dword)。
 cbuffer MeshPushConstants : register(b0)
@@ -50,19 +51,6 @@ public MeshVsOut MeshMaterialVertexStage(uint vertexId)
     output.uv0 = uv;
     output.positionWS = worldPosition.xyz;
     return output;
-}
-
-// 法線を 2 成分へ octahedral 符号化する(RG16F に格納)。
-float2 SignNotZero(float2 v)
-{
-    return float2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
-}
-
-float2 OctEncode(float3 n)
-{
-    n /= (abs(n.x) + abs(n.y) + abs(n.z));
-    float2 e = (n.z >= 0.0) ? n.xy : ((1.0 - abs(n.yx)) * SignNotZero(n.xy));
-    return e * 0.5 + 0.5;
 }
 
 public struct GBufferOut

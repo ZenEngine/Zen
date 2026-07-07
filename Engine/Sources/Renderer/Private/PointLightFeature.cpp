@@ -1,5 +1,4 @@
 #include <ZnRenderer/PointLightFeature.h>
-#include <vector>
 
 namespace zen
 {
@@ -8,18 +7,19 @@ namespace zen
 	{
 	}
 
-	PointLightHandle PointLightFeature::AcquireLight(const GpuPointLight& record)
+	PointLightHandle PointLightFeature::AcquireLight(const GpuPointLight& record, bool castShadows)
 	{
-		const PointLightHandle handle{ _lights.emplace(record) };
+		const PointLightHandle handle{ _lights.emplace(PointLightEntry{ record, castShadows }) };
 		Flush();
 		return handle;
 	}
 
-	void PointLightFeature::UpdateLight(PointLightHandle handle, const GpuPointLight& record)
+	void PointLightFeature::UpdateLight(PointLightHandle handle, const GpuPointLight& record, bool castShadows)
 	{
-		if (GpuPointLight* light{ _lights.get(handle) })
+		if (PointLightEntry* entry{ _lights.get(handle) })
 		{
-			*light = record;
+			entry->record = record;
+			entry->castShadows = castShadows;
 			Flush();
 		}
 	}
@@ -35,13 +35,25 @@ namespace zen
 
 	void PointLightFeature::Flush()
 	{
-		// 件数が小さい前提で全詰め直し(将来レコードが育ったら dirty range 化)。
-		std::vector<GpuPointLight> records{};
-		records.reserve(_lights.size());
-		for (const GpuPointLight& light : _lights)
+		// casters-first に詰める(影を落とすライトを先頭へ)。ポイント影は先頭 1 灯のみ対応で、
+		// caster が居れば index 0 が caster になる(シェーダの「light 0 = point shadow」前提と一致)。
+		_packed.clear();
+		_packed.reserve(_lights.size());
+		for (const PointLightEntry& entry : _lights)
 		{
-			records.push_back(light);
+			if (entry.castShadows)
+			{
+				_packed.push_back(entry.record);
+			}
 		}
-		_gpu.Upload(records.data(), static_cast<uint32_t>(records.size()));
+		_shadowCasterCount = static_cast<uint32_t>(_packed.size());
+		for (const PointLightEntry& entry : _lights)
+		{
+			if (!entry.castShadows)
+			{
+				_packed.push_back(entry.record);
+			}
+		}
+		_gpu.Upload(_packed.data(), static_cast<uint32_t>(_packed.size()));
 	}
 }

@@ -1,0 +1,68 @@
+#pragma once
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/DrawPacket.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnRhi/RhiFwd.h>
+#include <ZnRhi/RhiTypes.h>
+#include <cstdint>
+
+namespace zen
+{
+	class PointLightFeature;
+	class RenderGraph;
+	class ShaderLibrary;
+	class SpotLightFeature;
+
+	/** ローカルライトシャドウ(スポット/ポイント)の設定。旧: ShadowRenderer 内の散在リテラル。 */
+	struct LocalShadowSettings final
+	{
+		uint32_t spotResolution{ 1024 };       // スポット影マップ 1 枚の解像度
+		uint32_t pointResolution{ 512 };       // ポイント距離マップ 1 面の解像度
+		float spotNearZ{ 0.05f };              // スポット透視の near
+		float pointNearZ{ 0.05f };             // ポイント面透視の near
+		float slopeScaledDepthBias{ 2.5f };    // depth-only PSO の slope-scaled バイアス(CSM と同値)
+		int32_t depthBias{ 32 };               // depth-only PSO の定数バイアス(CSM と同値)
+		float spotNormalOffset{ 0.02f };       // スポット PCF の受光点法線オフセット(ワールド)
+		float pointBias{ 0.01f };              // ポイント影の比較バイアス(正規化距離。range 比 1%)
+	};
+
+	/** ローカルライトシャドウの出力(スポット=先頭 kMaxShadowedSpots 灯、ポイント=先頭 1 灯)。 */
+	struct LocalShadowOutput final
+	{
+		static constexpr uint32_t kMaxShadowedSpots{ 4 };
+		static constexpr uint32_t kPointFaces{ 6 };
+		Matrix44f spotMatrices[kMaxShadowedSpots]{};      // world→スポット clip(透視・標準 Z)
+		RGTextureHandle spotMaps[kMaxShadowedSpots]{};    // 影マップ(D32)
+		uint32_t spotCount{ 0 };
+		RGTextureHandle pointMaps[kPointFaces]{};         // 正規化距離マップ(R16F。+X,-X,+Y,-Y,+Z,-Z)
+		bool pointEnabled{ false };
+	};
+
+	/**
+	* スポット/ポイントのシャドウパスを積む(CSM の CascadedShadowRenderer とは独立)。
+	* シャドウを落とすライトは feature 側で casters-first に詰められており、先頭 N 灯だけ影マップを作る
+	* (シェーダは「シャドウスロット == ライト index」で参照する)。
+	*/
+	class LocalShadowRenderer final
+	{
+	public:
+		LocalShadowRenderer(rhi::Device& device, ShaderLibrary& shaders);
+		~LocalShadowRenderer();
+
+		LocalShadowRenderer(const LocalShadowRenderer&) = delete;
+		LocalShadowRenderer& operator=(const LocalShadowRenderer&) = delete;
+
+		[[nodiscard]] LocalShadowSettings& Settings() noexcept { return _settings; }
+
+		[[nodiscard]] LocalShadowOutput AddPasses(RenderGraph& graph,
+			const SpotLightFeature* spotLights, const PointLightFeature* pointLights,
+			Span<const DrawPacket> packets);
+
+	private:
+		rhi::Device& _device;
+		rhi::PipelineHandle _depthPipeline{};    // depth-only(スポット)
+		rhi::PipelineHandle _distancePipeline{}; // 距離マップ(ポイントの 6 面。R16F + D32)
+		LocalShadowSettings _settings{};
+	};
+}

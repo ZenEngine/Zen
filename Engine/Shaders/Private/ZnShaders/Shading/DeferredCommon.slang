@@ -3,17 +3,6 @@
 module "ZnShaders.Shading.DeferredCommon";
 import ZnShaders.Shading.Brdf;
 
-// G-Buffer 法線の octahedral デコード(RG16F → ワールド法線)。
-public float3 OctDecode(float2 f)
-{
-    f = f * 2.0 - 1.0;
-    float3 n = float3(f.x, f.y, 1.0 - abs(f.x) - abs(f.y));
-    const float t = saturate(-n.z);
-    n.x += n.x >= 0.0 ? -t : t;
-    n.y += n.y >= 0.0 ? -t : t;
-    return normalize(n);
-}
-
 // C++ ZnRenderer/GpuLight.h と一致(各 32B)。
 public struct GpuDirectionalLight
 {

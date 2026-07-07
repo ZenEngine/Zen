@@ -4,16 +4,28 @@
 #include <ZnRenderer/GpuUploadArray.h>
 #include <ZnCore/Containers/SlotMap.h>
 #include <cstdint>
+#include <vector>
 
 namespace zen
 {
+	/** 保持レコード = GPU レコード + castShadows(CPU メタ)。 */
+	struct SpotLightEntry final
+	{
+		GpuSpotLight record{};
+		bool castShadows{ true };
+	};
+
 	/** SpotLightFeature 内の 1 ライトを指す安定ハンドル(index+version)。 */
-	using SpotLightHandle = dod::slot_map_key64<GpuSpotLight>;
+	using SpotLightHandle = dod::slot_map_key64<SpotLightEntry>;
 
 	/**
 	* スポットライトの FeatureProcessor(PointLightFeature と同型の保持型)。レコード(GpuSpotLight)を
 	* slot_map で所有し、Acquire/Update/Release のハンドル API で増分更新して自前の GPU バッファ
 	* (bindless SRV)へ upload する。ライティング/クラスタカリングが BufferSrv/LightCount を pull する。
+	*
+	* シャドウ割当の規約: Flush は **影を落とすライトを先頭に詰める**(casters-first)。これにより
+	* 「シャドウスロット == ライト index」というシェーダの前提を保ったまま castShadows を尊重できる
+	* (シャドウ側は先頭 ShadowCasterCount() 灯だけ影マップを作る)。
 	*/
 	class ZNRENDERER_API SpotLightFeature final
 	{
@@ -23,35 +35,33 @@ namespace zen
 		SpotLightFeature(const SpotLightFeature&) = delete;
 		SpotLightFeature& operator=(const SpotLightFeature&) = delete;
 
-		[[nodiscard]] SpotLightHandle AcquireLight(const GpuSpotLight& record);
-		void UpdateLight(SpotLightHandle handle, const GpuSpotLight& record);
+		[[nodiscard]] SpotLightHandle AcquireLight(const GpuSpotLight& record, bool castShadows);
+		void UpdateLight(SpotLightHandle handle, const GpuSpotLight& record, bool castShadows);
 		void ReleaseLight(SpotLightHandle handle);
 
 		[[nodiscard]] uint32_t BufferSrv() const noexcept { return _gpu.Srv(); }
 		[[nodiscard]] uint32_t LightCount() const noexcept { return _gpu.Count(); }
 
-		/**
-		* GPU バッファ順(=Flush の詰め順)で index 番目のレコードを返す。範囲外は false。
-		* シャドウ割当(先頭 N 灯)がシェーダのライト index と一致する根拠は「両者とも slot_map 順」であること。
-		*/
+		/** GPU バッファと同順(casters-first)の index 番目のレコードを返す。範囲外は false。 */
 		[[nodiscard]] bool TryGetLight(uint32_t index, GpuSpotLight& outLight) const
 		{
-			uint32_t i{ 0 };
-			for (const GpuSpotLight& light : _lights)
+			if (index >= _packed.size())
 			{
-				if (i++ == index)
-				{
-					outLight = light;
-					return true;
-				}
+				return false;
 			}
-			return false;
+			outLight = _packed[index];
+			return true;
 		}
 
-	private:
-		void Flush(); // 保持レコード → 連続配列 → GPU upload(変更時のみ)
+		/** 影を落とすライトの数(GPU バッファ先頭からこの数だけが caster)。 */
+		[[nodiscard]] uint32_t ShadowCasterCount() const noexcept { return _shadowCasterCount; }
 
-		dod::slot_map<GpuSpotLight> _lights{};
+	private:
+		void Flush(); // 保持レコード → casters-first 連続配列 → GPU upload(変更時のみ)
+
+		dod::slot_map<SpotLightEntry> _lights{};
+		std::vector<GpuSpotLight> _packed{};   // GPU バッファと同順(casters-first)。TryGetLight が引く
+		uint32_t _shadowCasterCount{ 0 };
 		TGpuUploadArray<GpuSpotLight> _gpu;
 	};
 }

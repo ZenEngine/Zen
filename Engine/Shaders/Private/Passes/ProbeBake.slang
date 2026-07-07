@@ -285,13 +285,6 @@ void BakeProbe(float3 probePosition, uint threadIndex, uint outputByteOffset)
     }
 }
 
-[numthreads(kThreads, 1, 1)]
-[shader("compute")]
-void CsProbeBake(uint3 groupThreadId : SV_GroupThreadID)
-{
-    BakeProbe(gProbeBake.probePosition, groupThreadId.x, 0);
-}
-
 // ボリュームベイク: 1 グループ = 1 プローブ(タイムスライス。CPU が firstProbeIndex とディスパッチ数で範囲指定)。
 // プローブ index → グリッド座標は x + Nx*(y + Ny*z)(DeferredCommon.SampleProbeVolume と一致させること)。
 [numthreads(kThreads, 1, 1)]

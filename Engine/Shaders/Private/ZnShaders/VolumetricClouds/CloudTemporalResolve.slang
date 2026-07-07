@@ -6,6 +6,7 @@
 // マーチのジッタは常時アニメーション(フレームごとに違う位相)なので、蓄積がステップの
 // 等高線(同心円の縞)とアンダーサンプリングノイズを数フレームで消す。
 import ZnShaders.Core.FullscreenTriangle;
+import ZnShaders.Core.View; // カメラレイ / 前フレーム再投影
 import ZnShaders.Scene.PerView;
 
 // パス定数(b2)。resolve と composite で共有する(1 ファイル 1 つの b2 が規約)。
@@ -49,9 +50,7 @@ void CsCloudTemporalResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
         // ワールド点の復元: ピクセルの視線方向 × マーチの代表距離。
         const float2 uv = (float2(pixel) + 0.5)
             / float2(gCloudTemporalConstants.width, gCloudTemporalConstants.height);
-        const float2 ndc = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
-        const float4 farH = mul(gViewParams.invViewProj, float4(ndc, 0.00001, 1.0));
-        const float3 dirW = normalize(farH.xyz / farH.w - gViewParams.cameraWorldPos);
+        const float3 dirW = CameraRayDirection(gViewParams.invViewProj, gViewParams.cameraWorldPos, uv);
 
         DescriptorHandle<Texture2D<float4>> distanceHandle =
             (DescriptorHandle<Texture2D<float4>>)gCloudTemporalConstants.distanceIndex;
@@ -61,11 +60,10 @@ void CsCloudTemporalResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
         const float3 worldPos = gViewParams.cameraWorldPos + dirW * distWorld;
 
         // 前フレームへ再投影して履歴をサンプルする。画面外(disocclusion)は今フレームのみ。
-        const float4 prevClip = mul(gViewParams.prevViewProj, float4(worldPos, 1.0));
-        if (prevClip.w > 0.0)
+        bool valid;
+        const float2 prevUv = UvFromWorldPosition(gViewParams.prevViewProj, worldPos, valid);
+        if (valid)
         {
-            const float2 prevNdc = prevClip.xy / prevClip.w;
-            const float2 prevUv = prevNdc * float2(0.5, -0.5) + 0.5;
             if (all(prevUv >= 0.0) && all(prevUv <= 1.0))
             {
                 DescriptorHandle<Texture2D<float4>> historyHandle =

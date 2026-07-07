@@ -360,6 +360,7 @@ namespace zen
 	{
 		const uint64_t componentId{ component.GetComponentID().value };
 		const LinearColor color{ component.GetColor() };
+		const bool castShadows{ component.GetCastShadows() };
 		const auto found{ _components.find(componentId) };
 
 		// kind はクラス型(実型)なので、同一 ComponentID の間は変わらない(upsert は同型再利用)。
@@ -377,12 +378,12 @@ namespace zen
 			{
 				ComponentBinding& binding{ _components[componentId] };
 				binding.kind = ComponentBinding::Kind::PointLight;
-				binding.pointLight = _pointLights.AcquireLight(record);
+				binding.pointLight = _pointLights.AcquireLight(record, castShadows);
 				binding.entityRaw = entityRaw;
 			}
 			else
 			{
-				_pointLights.UpdateLight(found->second.pointLight, record);
+				_pointLights.UpdateLight(found->second.pointLight, record, castShadows);
 			}
 		}
 		else if (component.GetLightKind() == LightKind::Spot)
@@ -406,12 +407,12 @@ namespace zen
 			{
 				ComponentBinding& binding{ _components[componentId] };
 				binding.kind = ComponentBinding::Kind::SpotLight;
-				binding.spotLight = _spotLights.AcquireLight(record);
+				binding.spotLight = _spotLights.AcquireLight(record, castShadows);
 				binding.entityRaw = entityRaw;
 			}
 			else
 			{
-				_spotLights.UpdateLight(found->second.spotLight, record);
+				_spotLights.UpdateLight(found->second.spotLight, record, castShadows);
 			}
 		}
 		else
@@ -429,12 +430,12 @@ namespace zen
 			{
 				ComponentBinding& binding{ _components[componentId] };
 				binding.kind = ComponentBinding::Kind::DirectionalLight;
-				binding.directionalLight = _directionalLights.AcquireLight(record);
+				binding.directionalLight = _directionalLights.AcquireLight(record, castShadows);
 				binding.entityRaw = entityRaw;
 			}
 			else
 			{
-				_directionalLights.UpdateLight(found->second.directionalLight, record);
+				_directionalLights.UpdateLight(found->second.directionalLight, record, castShadows);
 			}
 		}
 	}

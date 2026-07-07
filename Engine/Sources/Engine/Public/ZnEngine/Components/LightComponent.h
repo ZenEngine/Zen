@@ -28,6 +28,10 @@ namespace zen
 		void SetIntensity(float intensity) noexcept { _intensity = intensity; }
 		[[nodiscard]] float GetIntensity() const noexcept { return _intensity; }
 
+		// このライトが影を落とすか(オーサリング指定)。false のライトはシャドウ割当から外れる。
+		void SetCastShadows(bool castShadows) noexcept { _castShadows = castShadows; }
+		[[nodiscard]] bool GetCastShadows() const noexcept { return _castShadows; }
+
 	protected:
 		ComponentID _transformComponentId{};
 
@@ -36,5 +40,8 @@ namespace zen
 
 		ZNPROPERTY()
 		float _intensity{ 1.0f };
+
+		ZNPROPERTY()
+		bool _castShadows{ true };
 	};
 }

@@ -5,6 +5,8 @@
 //   EV100 = log2(avgLum * 100 / 12.5),  exposure = 1 / (1.2 * 2^EV100)
 // 露出は 12B の raw バッファ({ exposure, ev100, magic })に常駐し、Tonemap がフレーム内バリア越しに読む。
 
+import ZnShaders.Core.Color; // Luminance(Rec.709 測光輝度)
+
 static const uint kHistogramBins = 64;
 
 // 適応状態が初期化済みであることを示すマーカー(未初期化 GPU メモリと区別し、初回は目標値へスナップする)。
@@ -53,7 +55,7 @@ void CsAutoExposureHistogram(uint3 dispatchThreadId : SV_DispatchThreadID, uint 
             (DescriptorHandle<Texture2D<float4>>)gAutoExposureConstants.sceneColorIndex;
         Texture2D<float4> sceneColor = sceneHandle;
         const float3 color = sceneColor.Load(int3(dispatchThreadId.xy, 0)).rgb;
-        const float luminance = dot(color, float3(0.2126, 0.7152, 0.0722));
+        const float luminance = Luminance(color);
 
         // ビン 0 = ほぼ黒(計測から除外)。ビン 1..63 = [minLogLum, minLogLum + range] を線形分割。
         uint bin = 0;

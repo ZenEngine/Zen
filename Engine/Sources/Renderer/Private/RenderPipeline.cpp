@@ -5,7 +5,8 @@
 #include "FxaaPass.h"
 #include "GizmoPass.h"
 #include "GridPass.h"
-#include "ShadowRenderer.h"
+#include "Shadow/CascadedShadowRenderer.h"
+#include "Shadow/LocalShadowRenderer.h"
 #include "TaaPass.h"
 #include "BloomPass.h"
 #include "VelocityPass.h"
@@ -67,7 +68,7 @@ namespace zen
 	// リンクされると実体が重複して設定が反映されなくなる(Debug=DLL 化で回避。ModuleApiName 参照)。
 	static CVarInt GCVarDebugView(u8"r.DebugView", 0,
 		u8"バッファ可視化: 0=None 1=Albedo 2=Normal 3=Roughness 4=Metallic 5=Depth 6=SSAO 7=SceneColorHDR "
-		u8"8=RTAlbedo 9=RTNormal 10=RTInstance(レイトレ検証) 11=AmbientSH(gi.bakeprobe 前後比較)");
+		u8"8=RTAlbedo 9=RTNormal 10=RTInstance(レイトレ検証) 11=AmbientSH(gi.bakevolume 前後比較)");
 
 	// エディタ床グリッド。lighting/sky の後・tonemap の前に Y=0 平面へ合成する(GridPass)。
 	static CVarInt GCVarGrid(u8"r.Grid", 1, u8"エディタ床グリッド表示: 0=Off 1=On");
@@ -131,17 +132,11 @@ namespace zen
 	// 選択アウトライン(エディタの選択中メッシュの縁取り)。
 	static CVarInt GCVarSelectionOutline(u8"r.SelectionOutline", 1, u8"選択アウトライン表示: 0=Off 1=On");
 
-	// ---- DXR プローブベイク(gi.bakeprobe / gi.clearprobe)。コマンドは要求フラグだけ立て、
-	//      実処理は Render がフレーム内で消費する(位置は現在のカメラ)。 ----
-	static bool GProbeBakeRequested{ false };
+	// ---- DXR プローブボリュームベイク(gi.bakevolume / gi.clearprobe)。コマンドは要求フラグだけ立て、
+	//      実処理は Render がフレーム内で消費する。 ----
 	static bool GProbeClearRequested{ false };
 	static bool GVolumeBakeRequested{ false };
 	static float GVolumeBakeSpacing{ 1.5f };
-	static ConsoleCommand GCmdProbeBake{
-		u8"gi.bakeprobe",
-		u8"現在のカメラ位置でプローブをレイトレースベイクし、拡散アンビエントを差し替える(繰り返すと多バウンス化)",
-		[](Span<const StringView>) { GProbeBakeRequested = true; }
-	};
 	static ConsoleCommand GCmdProbeVolumeBake{
 		u8"gi.bakevolume",
 		u8"シーン全体のプローブグリッドをレイトレースベイクし、空間変化する拡散 GI を適用する。 gi.bakevolume [spacingMeters=1.5]",
@@ -164,7 +159,7 @@ namespace zen
 	};
 	static ConsoleCommand GCmdProbeClear{
 		u8"gi.clearprobe",
-		u8"ベイク済みプローブ(単一/ボリューム)を破棄して空 SH アンビエントへ戻す",
+		u8"ベイク済みプローブボリュームを破棄して空 SH アンビエントへ戻す",
 		[](Span<const StringView>) { GProbeClearRequested = true; }
 	};
 
@@ -199,7 +194,7 @@ namespace zen
 		// GPU オブジェクトピッキング(ID バッファ + readback。要求のあるフレームだけ実行)。
 		_pickingPass = std::make_unique<PickingPass>(device, shaders);
 
-		// DXR プローブベイク(gi.bakeprobe)。焼いた SH を拡散アンビエントへ差し替える。
+		// DXR プローブボリュームベイク(gi.bakevolume)。空間変化する拡散 GI を焼いてアンビエントへ供給する。
 		_probeBakePass = std::make_unique<ProbeBakePass>(device, shaders);
 
 		// 選択アウトライン(選択メッシュのマスク + エッジ検出合成。r.SelectionOutline)。
@@ -234,7 +229,8 @@ namespace zen
 		_debugViewPass = std::make_unique<DebugViewPass>(device, shaders);
 
 		// CSM(r.Shadow)。太陽のカスケード深度パス群を生成し、ライティングが ShadowOutput を読む。
-		_shadowRenderer = std::make_unique<ShadowRenderer>(device, shaders);
+		_shadowRenderer = std::make_unique<CascadedShadowRenderer>(device, shaders);
+		_localShadowRenderer = std::make_unique<LocalShadowRenderer>(device, shaders);
 
 		// TAA(r.TAA)。velocity(動的メッシュ)+ resolve(履歴蓄積)。
 		_velocityPass = std::make_unique<VelocityPass>(device, shaders);
@@ -340,7 +336,8 @@ namespace zen
 		if (scene != nullptr && GCVarShadow.Get() != 0)
 		{
 			GpuDirectionalLight sun{};
-			if (scene->GetDirectionalLightFeature().TryGetFirstLight(sun))
+			const DirectionalLightFeature& dirFeature{ scene->GetDirectionalLightFeature() };
+			if (dirFeature.TryGetFirstLight(sun) && dirFeature.FirstLightCastsShadows())
 			{
 				_shadowRenderer->Settings().distance = GCVarShadowDistance.Get();
 				_shadowRenderer->Settings().sdsm = GCVarShadowSdsm.Get() != 0;
@@ -351,10 +348,10 @@ namespace zen
 		}
 
 		// ---- ローカルライトシャドウ: スポット=先頭 4 灯 / ポイント=先頭 1 灯(r.Shadow に連動)。 ----
-		ShadowRenderer::LocalShadowOutput localShadow{};
+		LocalShadowOutput localShadow{};
 		if (scene != nullptr && GCVarShadow.Get() != 0)
 		{
-			localShadow = _shadowRenderer->AddLocalLightShadowPasses(graph,
+			localShadow = _localShadowRenderer->AddPasses(graph,
 				&scene->GetSpotLightFeature(), &scene->GetPointLightFeature(),
 				Span<const DrawPacket>{ packets.data(), packets.size() });
 		}
@@ -454,14 +451,6 @@ namespace zen
 				GProbeClearRequested = false;
 				_probeBakePass->Clear();
 			}
-			if (GProbeBakeRequested)
-			{
-				GProbeBakeRequested = false;
-				float m[16];
-				const Matrix44f viewToWorld{ view.WorldToView().InverseFast() };
-				std::memcpy(m, &viewToWorld, sizeof(m));
-				_probeBakePass->RequestBake(Vector3f{ m[12], m[13], m[14] });
-			}
 			if (GVolumeBakeRequested)
 			{
 				GVolumeBakeRequested = false;
@@ -495,7 +484,7 @@ namespace zen
 					_probeBakePass->RequestVolumeBake(boundsMin - pad, boundsMax + pad, GVolumeBakeSpacing);
 				}
 			}
-			if (_probeBakePass->HasPendingBake() || _probeBakePass->HasPendingVolumeWork())
+			if (_probeBakePass->HasPendingVolumeWork())
 			{
 				// 太陽 = 先頭 DirectionalLight(無ければゼロ=空のみ)。
 				Vector3f sunDirection{ 0.0f, 0.0f, 0.0f };
@@ -508,17 +497,11 @@ namespace zen
 						sun.color[0] * sun.intensity, sun.color[1] * sun.intensity, sun.color[2] * sun.intensity };
 				}
 				// ミス時の空 = SkyLight のソースキューブ(プリフィルタ前の生の放射輝度)。フォールバック SH には
-				// 現在のアンビエント(前回ベイク or 空)を渡す=繰り返しベイクで多バウンスへ収束。
+				// 現在のアンビエント(空 or 前回ボリューム)を渡す=繰り返しベイクで多バウンスへ収束。
 				const uint32_t skyCubeSrv{ skyLightReady ? skyLight->SourceCubemapSrv() : rhi::InvalidBindlessIndex };
-				const uint32_t fallbackShSrv{ _probeBakePass->IsReady() ? _probeBakePass->IrradianceShSrv() : skyOnlyShSrv };
-				_probeBakePass->AddPass(graph, scene->GetRayTracingScene(), skyCubeSrv, fallbackShSrv,
-					sunDirection, sunIlluminance);
+				const uint32_t fallbackShSrv{ skyOnlyShSrv };
 				_probeBakePass->AddVolumePass(graph, scene->GetRayTracingScene(), skyCubeSrv, fallbackShSrv,
 					sunDirection, sunIlluminance);
-			}
-			if (_probeBakePass->IsReady())
-			{
-				skyIrradianceShSrv = _probeBakePass->IrradianceShSrv();
 			}
 		}
 		// ---- Clustered Deferred: froxel を構築しポイントライトをカリング(r.Lighting.Clustered)。
@@ -546,8 +529,8 @@ namespace zen
 			RGTextureHandle depth{};
 			RGTextureHandle ssao{};
 			RGTextureHandle shadowMaps[ShadowOutput::kCascadeCount]{};
-			RGTextureHandle spotShadowMaps[ShadowRenderer::LocalShadowOutput::kMaxShadowedSpots]{};
-			RGTextureHandle pointShadowMaps[ShadowRenderer::LocalShadowOutput::kPointFaces]{};
+			RGTextureHandle spotShadowMaps[LocalShadowOutput::kMaxShadowedSpots]{};
+			RGTextureHandle pointShadowMaps[LocalShadowOutput::kPointFaces]{};
 			RGTextureHandle output{};
 			RGBufferHandle clusterLightCount{};   // Clustered: per-cluster ライト件数(valid 時のみ Read)
 			RGBufferHandle clusterLightIndices{}; // Clustered: per-cluster ライトインデックス
@@ -556,6 +539,9 @@ namespace zen
 		const float shadowDistance{ _shadowRenderer->Settings().distance };
 		const float shadowInvResolution{ 1.0f / static_cast<float>(_shadowRenderer->Settings().resolution) };
 		const uint32_t shadowDebugCascades{ GCVarShadowVisualize.Get() != 0 ? 1u : 0u };
+		const float spotShadowInvResolution{ 1.0f / static_cast<float>(_localShadowRenderer->Settings().spotResolution) };
+		const float spotShadowNormalOffset{ _localShadowRenderer->Settings().spotNormalOffset };
+		const float pointShadowBias{ _localShadowRenderer->Settings().pointBias };
 		const LightingPassData& lighting{ graph.AddRasterPass<LightingPassData>(
 			u8"Passes.DeferredLighting",
 			[&](RenderGraphBuilder& builder, LightingPassData& passData)
@@ -575,7 +561,7 @@ namespace zen
 				}
 				if (localShadow.pointEnabled)
 				{
-					for (uint32_t i{ 0 }; i < ShadowRenderer::LocalShadowOutput::kPointFaces; ++i)
+					for (uint32_t i{ 0 }; i < LocalShadowOutput::kPointFaces; ++i)
 					{
 						passData.pointShadowMaps[i] = builder.Read(localShadow.pointMaps[i], rhi::PipelineAccess::SrvPixel);
 					}
@@ -590,7 +576,8 @@ namespace zen
 			[device = &_device, lightingPipeline, pointLights, spotLights, directionalLights, viewConstantsVa,
 				skyIrradianceShSrv, prefilteredEnvSrv, envBrdfLutSrv,
 				probeVolumeShSrv, probeGridOrigin, probeGridSpacing, probeGridCountX, probeGridCountY, probeGridCountZ,
-				sunShadow, localShadow, shadowNormalBiasScale, shadowDistance, shadowInvResolution, shadowDebugCascades, clusterGrid](
+				sunShadow, localShadow, shadowNormalBiasScale, shadowDistance, shadowInvResolution, shadowDebugCascades,
+				spotShadowInvResolution, spotShadowNormalOffset, pointShadowBias, clusterGrid](
 				const RenderGraphRegistry& registry, const LightingPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。DeferredLighting.slang の LightingPassConstants の生成ミラー。
@@ -636,17 +623,17 @@ namespace zen
 				// ---- CSM(count==0 は全フィールド 0 のまま=シェーダ側でシャドウ無効)。 ----
 				if (sunShadow.count > 0)
 				{
-					constants.shadowMatrix0 = sunShadow.cascades[0].viewProj;
-					constants.shadowMatrix1 = sunShadow.cascades[1].viewProj;
-					constants.shadowMatrix2 = sunShadow.cascades[2].viewProj;
-					constants.shadowMatrix3 = sunShadow.cascades[3].viewProj;
+					constants.shadowMatrices[0] = sunShadow.cascades[0].viewProj;
+					constants.shadowMatrices[1] = sunShadow.cascades[1].viewProj;
+					constants.shadowMatrices[2] = sunShadow.cascades[2].viewProj;
+					constants.shadowMatrices[3] = sunShadow.cascades[3].viewProj;
 					constants.shadowTexelSizes = Vector4f{
 						sunShadow.cascades[0].texelWorldSize, sunShadow.cascades[1].texelWorldSize,
 						sunShadow.cascades[2].texelWorldSize, sunShadow.cascades[3].texelWorldSize };
-					constants.shadowMapIndex0 = device->GetSrvIndex(registry.GetTexture(passData.shadowMaps[0]));
-					constants.shadowMapIndex1 = device->GetSrvIndex(registry.GetTexture(passData.shadowMaps[1]));
-					constants.shadowMapIndex2 = device->GetSrvIndex(registry.GetTexture(passData.shadowMaps[2]));
-					constants.shadowMapIndex3 = device->GetSrvIndex(registry.GetTexture(passData.shadowMaps[3]));
+					constants.shadowMapIndices[0] = device->GetSrvIndex(registry.GetTexture(passData.shadowMaps[0]));
+					constants.shadowMapIndices[1] = device->GetSrvIndex(registry.GetTexture(passData.shadowMaps[1]));
+					constants.shadowMapIndices[2] = device->GetSrvIndex(registry.GetTexture(passData.shadowMaps[2]));
+					constants.shadowMapIndices[3] = device->GetSrvIndex(registry.GetTexture(passData.shadowMaps[3]));
 					constants.shadowSplits = Vector4f{
 						sunShadow.splits[0], sunShadow.splits[1], sunShadow.splits[2], sunShadow.splits[3] };
 					constants.shadowNearPlane = sunShadow.nearPlane;
@@ -662,24 +649,25 @@ namespace zen
 					const uint32_t srv{ device->GetSrvIndex(registry.GetTexture(passData.spotShadowMaps[i])) };
 					switch (i)
 					{
-					case 0: constants.spotShadowMatrix0 = localShadow.spotMatrices[0]; constants.spotShadowMapIndex0 = srv; break;
-					case 1: constants.spotShadowMatrix1 = localShadow.spotMatrices[1]; constants.spotShadowMapIndex1 = srv; break;
-					case 2: constants.spotShadowMatrix2 = localShadow.spotMatrices[2]; constants.spotShadowMapIndex2 = srv; break;
-					default: constants.spotShadowMatrix3 = localShadow.spotMatrices[3]; constants.spotShadowMapIndex3 = srv; break;
+					case 0: constants.spotShadowMatrices[0] = localShadow.spotMatrices[0]; constants.spotShadowMapIndices[0] = srv; break;
+					case 1: constants.spotShadowMatrices[1] = localShadow.spotMatrices[1]; constants.spotShadowMapIndices[1] = srv; break;
+					case 2: constants.spotShadowMatrices[2] = localShadow.spotMatrices[2]; constants.spotShadowMapIndices[2] = srv; break;
+					default: constants.spotShadowMatrices[3] = localShadow.spotMatrices[3]; constants.spotShadowMapIndices[3] = srv; break;
 					}
 				}
 				constants.spotShadowCount = localShadow.spotCount;
-				constants.spotShadowInvResolution = 1.0f / 1024.0f;
+				constants.spotShadowInvResolution = spotShadowInvResolution;
+				constants.spotShadowNormalOffset = spotShadowNormalOffset;
 				if (localShadow.pointEnabled)
 				{
 					constants.pointShadowEnabled = 1u;
-					constants.pointShadowBias = 0.01f; // 正規化距離(range 比 1%)
-					constants.pointShadowMapIndex0 = device->GetSrvIndex(registry.GetTexture(passData.pointShadowMaps[0]));
-					constants.pointShadowMapIndex1 = device->GetSrvIndex(registry.GetTexture(passData.pointShadowMaps[1]));
-					constants.pointShadowMapIndex2 = device->GetSrvIndex(registry.GetTexture(passData.pointShadowMaps[2]));
-					constants.pointShadowMapIndex3 = device->GetSrvIndex(registry.GetTexture(passData.pointShadowMaps[3]));
-					constants.pointShadowMapIndex4 = device->GetSrvIndex(registry.GetTexture(passData.pointShadowMaps[4]));
-					constants.pointShadowMapIndex5 = device->GetSrvIndex(registry.GetTexture(passData.pointShadowMaps[5]));
+					constants.pointShadowBias = pointShadowBias;
+					constants.pointShadowMapIndices[0][0] = device->GetSrvIndex(registry.GetTexture(passData.pointShadowMaps[0]));
+					constants.pointShadowMapIndices[0][1] = device->GetSrvIndex(registry.GetTexture(passData.pointShadowMaps[1]));
+					constants.pointShadowMapIndices[0][2] = device->GetSrvIndex(registry.GetTexture(passData.pointShadowMaps[2]));
+					constants.pointShadowMapIndices[0][3] = device->GetSrvIndex(registry.GetTexture(passData.pointShadowMaps[3]));
+					constants.pointShadowMapIndices[1][0] = device->GetSrvIndex(registry.GetTexture(passData.pointShadowMaps[4]));
+					constants.pointShadowMapIndices[1][1] = device->GetSrvIndex(registry.GetTexture(passData.pointShadowMaps[5]));
 				}
 				commandContext.SetPipeline(lightingPipeline);
 				commandContext.SetViewConstants(viewConstantsVa); // b1: PerView(invViewProj/cameraWorldPos)

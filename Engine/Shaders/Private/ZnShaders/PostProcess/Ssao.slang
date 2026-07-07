@@ -6,6 +6,7 @@
 //  - 法線は G-Buffer(RG16F oct・ワールド空間)から読み、view 空間へ回して XeGTAO 規約(+Z 前方)に z 反転する。
 //  - ノイズは Hilbert 曲線 + R2 シーケンスを in-place 生成(LUT 不使用)。
 import ZnShaders.PostProcess.XeGTAO;
+import ZnShaders.Core.Normal;
 
 // パス定数(b2)。C++ は生成ミラー(Ssao.*.g.h の gSsaoConstantsCB)を充填し SetPassConstants で供給する。
 // 入出力インデックスの割り当てはパスごとに異なる:
@@ -75,18 +76,8 @@ float2 SpatioTemporalNoise(uint2 pixCoord, uint temporalIndex)
 }
 
 //----------------------------------------------------------------------------------------------------------------
-// 法線ロード(エンジン固有: G-Buffer の oct 符号化ワールド法線 → XeGTAO 規約の view 空間法線)
-
-// MeshGBuffer.slang の OctEncode の逆(DeferredLighting.slang と同一)。
-float3 OctDecode(float2 f)
-{
-    f = f * 2.0 - 1.0;
-    float3 n = float3(f.x, f.y, 1.0 - abs(f.x) - abs(f.y));
-    const float t = saturate(-n.z);
-    n.x += n.x >= 0.0 ? -t : t;
-    n.y += n.y >= 0.0 ? -t : t;
-    return normalize(n);
-}
+// 法線ロード(エンジン固有: G-Buffer の oct 符号化ワールド法線 → XeGTAO 規約の view 空間法線)。
+// oct デコードは Core.Normal.OctDecode(G-Buffer 書き込みの OctEncode と対)。
 
 float3 LoadViewspaceNormal(int2 pos)
 {

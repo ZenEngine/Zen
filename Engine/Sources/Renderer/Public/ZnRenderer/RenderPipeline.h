@@ -25,7 +25,8 @@ namespace zen
 	class PickingPass;
 	class ProbeBakePass;
 	class SelectionOutlinePass;
-	class ShadowRenderer;
+	class CascadedShadowRenderer;
+	class LocalShadowRenderer;
 	class SkyAtmosphereFeature;
 	class SkyLightFeature;
 	class SSAOPass;
@@ -113,7 +114,8 @@ namespace zen
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
 		rhi::PipelineHandle _debugLightingSpheresPipeline{}; // ライティング参照スフィア(r.DebugLightingSpheres)
-		std::unique_ptr<ShadowRenderer> _shadowRenderer; // CSM(r.Shadow / r.Shadow.Distance。太陽=先頭 DirectionalLight)
+		std::unique_ptr<CascadedShadowRenderer> _shadowRenderer; // CSM+SDSM(r.Shadow / r.Shadow.Distance。太陽=先頭 DirectionalLight)
+		std::unique_ptr<LocalShadowRenderer> _localShadowRenderer; // スポット/ポイントのシャドウ
 		std::unique_ptr<VelocityPass> _velocityPass;     // TAA velocity(動的メッシュのみ・depth EQUAL)
 		std::unique_ptr<TaaPass> _taaPass;               // TAA resolve(r.TAA。履歴は ViewId 毎)
 		std::unique_ptr<BloomPass> _bloomPass;           // Bloom(r.Bloom。TAA 後の HDR へ)

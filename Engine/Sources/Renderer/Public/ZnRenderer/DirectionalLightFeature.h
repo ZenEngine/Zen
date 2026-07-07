@@ -7,8 +7,15 @@
 
 namespace zen
 {
+	/** 保持レコード = GPU レコード + castShadows(CPU メタ。GPU レコードは詰め直し時のみ使う)。 */
+	struct DirectionalLightEntry final
+	{
+		GpuDirectionalLight record{};
+		bool castShadows{ true };
+	};
+
 	/** DirectionalLightFeature 内の 1 ライトを指す安定ハンドル(index+version)。取得側(WorldRenderBinding)が保持する。 */
-	using DirectionalLightHandle = dod::slot_map_key64<GpuDirectionalLight>;
+	using DirectionalLightHandle = dod::slot_map_key64<DirectionalLightEntry>;
 
 	/**
 	* 平行光源の FeatureProcessor(O3DE の DirectionalLightFeatureProcessor と同型)。
@@ -26,10 +33,10 @@ namespace zen
 		DirectionalLightFeature& operator=(const DirectionalLightFeature&) = delete;
 
 		/** ライトを登録し、以後の更新/解除に使う安定ハンドルを返す。 */
-		[[nodiscard]] DirectionalLightHandle AcquireLight(const GpuDirectionalLight& record);
+		[[nodiscard]] DirectionalLightHandle AcquireLight(const GpuDirectionalLight& record, bool castShadows);
 
-		/** レコード全体を更新する(色/強度/向き)。無効ハンドルは no-op。 */
-		void UpdateLight(DirectionalLightHandle handle, const GpuDirectionalLight& record);
+		/** レコード全体を更新する(色/強度/向き + castShadows)。無効ハンドルは no-op。 */
+		void UpdateLight(DirectionalLightHandle handle, const GpuDirectionalLight& record, bool castShadows);
 
 		/** ライトを外す。無効/解放済みハンドルは no-op(冪等)。 */
 		void ReleaseLight(DirectionalLightHandle handle);
@@ -44,10 +51,13 @@ namespace zen
 		*/
 		[[nodiscard]] bool TryGetFirstLight(GpuDirectionalLight& outLight) const;
 
+		/** 先頭ライト(太陽)が影を落とすか。ライト無しは false。CSM は先頭 DirectionalLight のみ対応。 */
+		[[nodiscard]] bool FirstLightCastsShadows() const;
+
 	private:
 		void Flush(); // 保持レコード → 連続配列 → GPU upload(変更時のみ呼ばれる)
 
-		dod::slot_map<GpuDirectionalLight> _lights{};
+		dod::slot_map<DirectionalLightEntry> _lights{};
 		TGpuUploadArray<GpuDirectionalLight> _gpu;
 	};
 }

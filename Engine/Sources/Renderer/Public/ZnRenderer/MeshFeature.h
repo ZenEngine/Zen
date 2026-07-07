@@ -103,7 +103,7 @@ namespace zen
 		/**
 		* TAA velocity 用: transform が前フレームから変わったインスタンスの packet だけを提出する
 		* (静的シーンでは 0 draw)。PSO は呼び側(VelocityPass)が持つため無効ハンドルで積む
-		* (パス先頭で set-once。ShadowRenderer と同じ規約)。push 定数は MeshVelocity.slang の専用 136B。
+		* (パス先頭で set-once。シャドウ深度パスと同じ規約)。push 定数は MeshVelocity.slang の専用 136B。
 		*/
 		void CollectVelocityPackets(RenderView& view) const;
 

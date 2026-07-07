@@ -25,6 +25,7 @@ ZEN_BEGIN_REFLECT_CLASS(LightComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_FIELD(_color)
 	ZEN_REFLECT_FIELD(_intensity)
+	ZEN_REFLECT_FIELD(_castShadows)
 ZEN_END_REFLECT(LightComponent)
 }
 

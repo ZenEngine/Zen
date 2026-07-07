@@ -40,6 +40,7 @@ namespace Zen
             conf.AddProject<JsonTestsProject>(target);
             conf.AddProject<NetTestsProject>(target);
             conf.AddProject<RenderCoreTestsProject>(target);
+            conf.AddProject<RendererTestsProject>(target);
             conf.AddProject<RhiTestsProject>(target);
         }
     }
