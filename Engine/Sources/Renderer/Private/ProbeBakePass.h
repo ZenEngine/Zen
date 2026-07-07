@@ -3,7 +3,9 @@
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Containers/Span.h>
 #include <cstdint>
+#include <vector>
 
 namespace zen
 {
@@ -13,13 +15,21 @@ namespace zen
 	class ShaderLibrary;
 
 	/**
-	* プローブボリュームベイク(Passes/ProbeBake.slang)。グリッド状の各プローブから インライン RayQuery で
-	* 球状にトレースし、放射輝度を SH9(SkyLight と同レイアウトの float4×9)アトラスへ焼く。レイが可視性を
-	* 正確に運ぶため、空 SH 直採用と違い屋内で空の寄与が正しく消える(=青被りの物理的解決)。
+	* 適応プローブボリューム(gi.bakevolume)。ジオメトリ密度に応じて密度が変わるブリック方式の
+	* プローブ格子を CPU で構築し、各プローブを DXR インライン RayQuery でベイクする
+	* (Passes/ProbeBake.slang)。レイが可視性を運ぶため屋内で空の寄与が正しく消える。
 	*
-	* - RequestVolumeBake(範囲, spacing) → RT シーンが ready のフレームからタイムスライスで焼く(gi.bakevolume)。
-	* - fallbackShSrv に前回のベイク結果を渡すので、繰り返しベイクすると多バウンスへ収束する。
-	* - 消費: DeferredLighting の probeVolumeShIndex にアトラスを供給(スカイライト非依存で空間変化 GI)。
+	* データ契約(消費側 = DeferredCommon.SampleProbeVolumeAdaptive):
+	*   - インデックス格子: セル寸 = 3×最小間隔 の一様格子。エントリ = (brickIndex<<2)|level。
+	*   - ブリックメタ: float4{ originWs, probeSpacingWs }。ブリック = 4×4×4 プローブ(範囲 3×spacing)。
+	*     レベル l のプローブ間隔 = 最小間隔 × 3^l(L0=ジオメトリ隣接、L1=近傍、L2=空間)。
+	*   - プローブプール: 416B/プローブ(SH9+validity+skyVisibility+virtual offset+深度モーメント)。ピンポン 2 面で多バウンス収束。
+	*
+	* リーク対策: ベイク側 = virtual offset(埋没プローブの押し出し)+ validity(裏面ヒット率)
+	* + 深度モーメント(8×8 oct の平均距離/分散)。サンプル側 = 法線バイアス + validity 加重
+	* + Chebyshev 可視性テスト(壁越しプローブの遮断。DDGI/Unity APV 相当)。
+	*
+	* 生産者(静的ベイク→将来はライブ更新/アセットロード)を差し替えても消費側は不変。
 	*/
 	class ProbeBakePass final
 	{
@@ -30,63 +40,105 @@ namespace zen
 		ProbeBakePass(const ProbeBakePass&) = delete;
 		ProbeBakePass& operator=(const ProbeBakePass&) = delete;
 
-		/** ベイク済みプローブボリュームを破棄して空 SH アンビエントへ戻す(gi.clearprobe)。 */
+		/** ベイク済みボリュームを破棄して空 SH アンビエントへ戻す(gi.clearprobe)。 */
 		void Clear()
 		{
 			_volumeReady = false;
 			_volumeBaking = false;
 		}
 
-		//------------------------------------------------------------------
-		// プローブボリューム(gi.bakevolume): 空間変化する GI。SH9 アトラス+グリッドパラメータが契約で、
-		// 生産者(静的ベイク→将来はライブ更新/アセットロード)を差し替えても消費側は不変。
-		//------------------------------------------------------------------
+		/** ジオメトリ範囲(インスタンスのワールド AABB)。占有セル判定と全体範囲の算出に使う。 */
+		struct GeometryBounds final
+		{
+			Vector3f min{};
+			Vector3f max{};
+		};
 
 		/**
-		* グリッドベイクを要求する。counts = ceil(size/spacing)+1(軸ごと 2..kMaxProbesPerAxis、
-		* 総数が kMaxTotalProbes を超える場合は spacing を自動で広げる)。ベイク中は volume 無効
-		* (空 SH へフォールバック)で、全プローブ完了時に有効化される。
+		* 適応格子を構築してベイクを要求する。bounds = 各メッシュインスタンスのワールド AABB。
+		* AABB が重なるセル=L0、近傍=L1、それ以遠=L2 のブリックを配置する。総プローブ数が上限を
+		* 超える場合は最小間隔を自動で広げる。
+		* ベイクは kBounceSweeps 回自動で繰り返す(スイープ n は n-1 の結果をヒット面の間接光源に
+		* 使う=1 コマンドで多バウンス。Unity/UE のベイクと同じ体験)。
 		*/
-		void RequestVolumeBake(const Vector3f& boundsMin, const Vector3f& boundsMax, float spacing);
+		void RequestVolumeBake(Span<const GeometryBounds> bounds, float minSpacing);
+
+		/**
+		* 毎フレームの GPU データ準備。インデックス格子とブリックメタをトランジェントへ上げる
+		* (ライティング/ベイク/デバッグ球が同じフレームデータを参照する)。レイアウト未構築なら no-op。
+		* ライティングより前・RT シーン更新後に 1 回呼ぶこと。
+		*/
+		void PrepareFrame();
 
 		/** ボリュームベイクのタイムスライス(1 フレーム kProbesPerFrame 個)。要求消化中のみパスを積む。 */
 		void AddVolumePass(RenderGraph& graph, const RayTracingScene& rtScene, uint32_t skyCubeSrv,
 			uint32_t fallbackShSrv, const Vector3f& sunDirection, const Vector3f& sunIlluminance);
 
 		[[nodiscard]] bool HasPendingVolumeWork() const noexcept { return _volumeBaking; }
-		[[nodiscard]] bool VolumeReady() const noexcept { return _volumeReady; }
-		[[nodiscard]] uint32_t VolumeAtlasSrv() const;
+
+		/** ライティングがサンプル可能か(ベイク完了 + フレームデータ準備済み)。 */
+		[[nodiscard]] bool VolumeSampleReady() const noexcept { return _volumeReady && _frameDataValid; }
+		[[nodiscard]] uint32_t IndexGridSrv() const noexcept { return _frameIndexGridSrv; }
+		[[nodiscard]] uint32_t IndexGridOffsetBytes() const noexcept { return _frameIndexGridOffset; }
+		[[nodiscard]] uint32_t BrickMetaSrv() const noexcept { return _frameBrickMetaSrv; }
+		[[nodiscard]] uint32_t BrickMetaOffsetBytes() const noexcept { return _frameBrickMetaOffset; }
+		[[nodiscard]] uint32_t PoolSrv() const;
 		[[nodiscard]] const Vector3f& GridOrigin() const noexcept { return _gridOrigin; }
-		[[nodiscard]] const Vector3f& GridSpacing() const noexcept { return _gridSpacing; }
-		[[nodiscard]] const uint32_t* GridCounts() const noexcept { return _gridCounts; }
+		[[nodiscard]] float CellSizeWs() const noexcept { return _cellSize; }
+		[[nodiscard]] const uint32_t* CellCounts() const noexcept { return _cellCounts; }
+		[[nodiscard]] float NormalBiasWs() const noexcept { return _minSpacing * 0.25f; }
 
 		/**
-		* プローブ格子のデバッグ球(r.GI.ShowProbes)。各プローブ位置に SH で陰影づけした小球を
-		* HDR シーンカラーへ描く(遮蔽はシーン深度 SRV との手動比較)。ベイク中も描く(進捗が見える)。
-		* アトラス未生成(一度も gi.bakevolume していない)なら no-op。
+		* プローブのデバッグ球(r.GI.ShowProbes)。各プローブ位置に SH で陰影づけした小球を描く
+		* (半径=所属ブリックの間隔比例・validity 低は赤)。ベイク中も描く(進捗が見える)。
+		* レイアウト未構築なら no-op。
 		*/
 		[[nodiscard]] RGTextureHandle AddDebugSpheresPass(RenderGraph& graph, RGTextureHandle sceneColor,
 			RGTextureHandle sceneDepth, RenderView& view);
 
 	private:
-		static constexpr uint32_t kProbesPerFrame{ 64 };     // タイムスライス(64×16384 レイ/フレーム)
-		static constexpr uint32_t kMaxProbesPerAxis{ 64 };
-		static constexpr uint32_t kMaxTotalProbes{ 65536 };  // アトラス上限 65536×144B ≈ 9.4MB
+		static constexpr uint32_t kProbesPerFrame{ 64 };      // タイムスライス(64×16384 レイ/フレーム)
+		static constexpr uint32_t kBounceSweeps{ 2 };         // 1 コマンドの自動バウンス回数
+		static constexpr uint32_t kProbesPerBrick{ 64 };      // 4×4×4
+		static constexpr uint32_t kMaxIndexCellsPerAxis{ 64 };
+		static constexpr uint32_t kMaxTotalProbes{ 65536 };   // プール上限 65536×416B ≈ 27MB
+		static constexpr uint32_t kProbeStrideBytes{ 416 };   // SH9+validity+skyVis+offset+深度モーメント(8×8 oct)
+		static constexpr uint32_t kInvalidCell{ 0xFFFFFFFFu };
+
+		struct BrickMeta final
+		{
+			float origin[3];
+			float spacing;
+		};
+		static_assert(sizeof(BrickMeta) == 16, "BrickMeta must match float4 in shaders");
 
 		rhi::Device& _device;
-		rhi::PipelineHandle _volumePipeline{};  // CsProbeVolumeBake(グリッド)
-		rhi::PipelineHandle _debugSpheresPipeline{}; // GiProbeDebug(デバッグ球・HDR ラスタ)
+		rhi::PipelineHandle _volumePipeline{};        // CsProbeVolumeBake
+		rhi::PipelineHandle _debugSpheresPipeline{};  // GiProbeDebug(デバッグ球・HDR ラスタ)
 
-		// ボリューム状態。アトラスはピンポン: front=消費(ライティング/デバッグ球/再ベイクの間接光源)、
-		// back=ベイク書き込み。完了時にスワップ(再ベイク中も front の照明が生き続ける)。
-		rhi::BufferHandle _volumeAtlases[2]{};  // 各プローブ数×144B
-		uint32_t _volumeFront{ 0 };
-		uint32_t _volumeCapacityProbes{ 0 };
+		// CPU レイアウト(RequestVolumeBake が構築、PrepareFrame が毎フレームトランジェントへ上げる)。
+		std::vector<uint32_t> _indexGrid;  // セル → (brickIndex<<2)|level
+		std::vector<BrickMeta> _bricks;
 		Vector3f _gridOrigin{};
-		Vector3f _gridSpacing{ 1.0f, 1.0f, 1.0f };
-		uint32_t _gridCounts[3]{ 0, 0, 0 };
-		uint32_t _volumeTotalProbes{ 0 };
-		uint32_t _volumeNextProbe{ 0 };
+		float _cellSize{ 3.0f };
+		float _minSpacing{ 1.0f };
+		uint32_t _cellCounts[3]{ 0, 0, 0 };
+
+		// フレームデータ(トランジェント。毎フレーム PrepareFrame が更新)。
+		bool _frameDataValid{ false };
+		uint32_t _frameIndexGridSrv{ 0xFFFFFFFFu };
+		uint32_t _frameIndexGridOffset{ 0 };
+		uint32_t _frameBrickMetaSrv{ 0xFFFFFFFFu };
+		uint32_t _frameBrickMetaOffset{ 0 };
+
+		// プローブプール。ピンポン: front=消費(ライティング/デバッグ球/再ベイクの間接光源)、
+		// back=ベイク書き込み。完了時にスワップ(再ベイク中も front の照明が生き続ける)。
+		rhi::BufferHandle _pools[2]{};
+		uint32_t _poolFront{ 0 };
+		uint32_t _poolCapacityProbes{ 0 };
+		uint32_t _totalProbes{ 0 };
+		uint32_t _nextProbe{ 0 };
+		uint32_t _sweepsRemaining{ 0 }; // 残りバウンススイープ(完了ごとにデクリメントし 0 で終了)
 		bool _volumeBaking{ false };
 		bool _volumeReady{ false };
 	};

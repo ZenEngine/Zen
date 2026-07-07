@@ -36,8 +36,14 @@ namespace zen
 			uint32_t indexOffsetBytes{ 0 };  // firstIndex 込み
 			uint32_t indexIs16bit{ 0 };
 			uint32_t albedoTextureSrv{ 0xFFFFFFFFu };
-			uint32_t pad0{ 0 };
-			uint32_t pad1{ 0 };
+			/**
+			* 共有マテリアルパラメータバッファ内のブロック先頭(bytes。MeshMaterialBinding.paramOffset)。
+			* materialFlags bit0=1 のときブロックは DefaultMaterialParams(=GpuMaterial 32B)レイアウトで、
+			* パストレーサはフル PBR(baseColor/roughness/metallic/albedoTex)を読める。bit0=0(生成
+			* マテリアル等のレイアウト不明)は albedoTextureSrv の近似にフォールバックする。
+			*/
+			uint32_t materialParamOffset{ 0 };
+			uint32_t materialFlags{ 0 };
 		};
 		static_assert(sizeof(ShadeEntry) == 32);
 

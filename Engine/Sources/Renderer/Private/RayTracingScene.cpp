@@ -125,8 +125,17 @@ namespace zen
 				entry.indexBufferSrv = _device.GetSrvIndex(mesh->IndexBuffer());
 				entry.indexOffsetBytes = subMesh.firstIndex * indexSize;
 				entry.indexIs16bit = (indexSize == 2) ? 1u : 0u;
-				entry.albedoTextureSrv = (subMesh.materialSlot < instance.slotMaterials.size())
-					? instance.slotMaterials[subMesh.materialSlot].rtAlbedoTextureSrv : 0xFFFFFFFFu;
+				if (subMesh.materialSlot < instance.slotMaterials.size())
+				{
+					const MeshMaterialBinding& binding{ instance.slotMaterials[subMesh.materialSlot] };
+					entry.albedoTextureSrv = binding.rtAlbedoTextureSrv;
+					entry.materialParamOffset = binding.paramOffset;
+					entry.materialFlags = binding.rtDefaultMaterialLayout ? 1u : 0u;
+				}
+				else
+				{
+					entry.albedoTextureSrv = 0xFFFFFFFFu;
+				}
 				shadeEntries.push_back(entry);
 			}
 		}

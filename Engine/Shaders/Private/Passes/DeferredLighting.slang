@@ -82,15 +82,25 @@ struct LightingPassConstants
     // 面順 +X,-X,+Y,-Y,+Z,-Z の距離マップ SRV。uint4×2(32B)= 6 面 + 末尾 2 要素は未使用パディング。
     uint4 pointShadowMapIndices[2];
 
-    // ---- プローブボリューム GI(gi.bakevolume)。無効 index = 未ベイク(空 SH のまま)。 ----
-    float3 probeGridOriginWs;   // プローブ(0,0,0) のワールド位置
-    uint probeVolumeShIndex;    // SH9 アトラス(raw SRV。プローブ数×144B)
-    float3 probeGridSpacingWs;  // プローブ間隔(軸別)
-    uint probeGridCountX;
+    // ---- 適応プローブボリューム GI(gi.bakevolume・ブリック方式)。無効 index = 未ベイク。 ----
+    // データ契約は DeferredCommon.SampleProbeVolumeAdaptive を参照(インデックス格子+ブリックメタ+プール)。
+    float3 probeGridOriginWs;   // インデックス格子の原点
+    uint probeIndexGridIndex;   // セル→ブリックのインデックス格子(raw SRV)。無効=未ベイク
+
+    float probeCellSizeWs;      // インデックスセル寸(= 3 × 最小プローブ間隔)
+    uint probeIndexGridOffset;  // 格子先頭バイトオフセット(トランジェント内)
+    uint probeBrickMetaIndex;   // ブリックメタ(float4{origin,spacing} 配列 SRV)
+    uint probeBrickMetaOffset;  // メタ先頭バイトオフセット
+
+    uint probePoolIndex;        // プローブプール(160B/プローブ: SH9+validity)
+    uint probeGridCountX;       // インデックス格子のセル数
     uint probeGridCountY;
     uint probeGridCountZ;
+
+    float probeNormalBiasWs;    // 法線方向のサンプルオフセット(リーク抑制)
     uint probePad0;
     uint probePad1;
+    uint probePad2;
 };
 ConstantBuffer<LightingPassConstants> gLightingConstants : register(b2);
 
@@ -411,18 +421,24 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
     // 優先順: ボリューム内 = プローブ(空間変化) → ボリューム外/未ベイク = 空 SH → どちらも無ければ 0(影は黒)。
     // 定数環境光フォールバックは持たない(物理的に不正。環境光が要ればスカイライト or gi.bakevolume)。
     float3 diffuseIrradiance = float3(0.0, 0.0, 0.0);
+    float skyVisibility = 1.0; // スペキュラ IBL(空キューブ)の遮蔽率(プローブが焼いた空可視率)
     const bool hasSkySh = gLightingConstants.skyIrradianceShIndex != kInvalidResourceIndex;
-    if (gLightingConstants.probeVolumeShIndex != kInvalidResourceIndex)
+    if (gLightingConstants.probeIndexGridIndex != kInvalidResourceIndex)
     {
         float volumeWeight;
-        const float3 volumeIrradiance = SampleProbeVolume(
-            gLightingConstants.probeVolumeShIndex,
-            gLightingConstants.probeGridOriginWs, gLightingConstants.probeGridSpacingWs,
+        float volumeSkyVisibility;
+        const float3 volumeIrradiance = SampleProbeVolumeAdaptive(
+            gLightingConstants.probeIndexGridIndex, gLightingConstants.probeIndexGridOffset,
+            gLightingConstants.probeBrickMetaIndex, gLightingConstants.probeBrickMetaOffset,
+            gLightingConstants.probePoolIndex,
+            gLightingConstants.probeGridOriginWs, gLightingConstants.probeCellSizeWs,
             uint3(gLightingConstants.probeGridCountX, gLightingConstants.probeGridCountY, gLightingConstants.probeGridCountZ),
-            worldPos, N, volumeWeight);
-        // 境界の半セルで、空 SH があれば空へ、無ければ 0 へフェードする(継ぎ目なし)。
+            worldPos, N, gLightingConstants.probeNormalBiasWs, volumeWeight, volumeSkyVisibility);
+        // 境界の半セル/無効プローブでは、空 SH があれば空へ、無ければ 0 へフェード(継ぎ目なし)。
         const float3 outside = hasSkySh ? EvaluateIrradianceSh(gLightingConstants.skyIrradianceShIndex, N) : float3(0.0, 0.0, 0.0);
         diffuseIrradiance = lerp(outside, volumeIrradiance, volumeWeight);
+        // 空可視率はそのまま使わず √ で緩める(モンテカルロの半球平均は鏡面ローブより過大に遮蔽するため)。
+        skyVisibility = lerp(1.0, sqrt(saturate(volumeSkyVisibility * 2.0)), volumeWeight);
     }
     else if (hasSkySh)
     {
@@ -444,7 +460,10 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
         const float mip = roughness * float(gLightingConstants.prefilteredMipCount - 1);
         const float3 prefiltered = prefilteredEnv.SampleLevel(gIblLinearClampSampler, r, mip).rgb;
         const float2 envBrdf = envBrdfLut.SampleLevel(gIblLinearClampSampler, float2(nDotV, roughness), 0);
-        specularIbl = prefiltered * (f0 * envBrdf.x + envBrdf.y);
+        // 空可視率で遮蔽: プリフィルタキューブは空のみ(シーン遮蔽なし)なので、屋内では
+        // グレージング角のフレネルが青被りを作る。プローブの空可視率で物理的に減衰させる。
+        // 屋内のシーン映り込みはフォールバックせず SSR/ローカルプローブ導入で解く(UE と同じ方針)。
+        specularIbl = prefiltered * (f0 * envBrdf.x + envBrdf.y) * skyVisibility;
     }
 
     // AO はディフューズ/スペキュラ両方へ乗算(スペキュラ遮蔽の高品質化=SO 項は将来)。

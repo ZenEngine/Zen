@@ -27,6 +27,12 @@ namespace zen
 		* ラスタの正確なマテリアル評価(生成シェーダ)はレイでは実行できないため、近似として持つ。
 		*/
 		uint32_t rtAlbedoTextureSrv{ 0xFFFFFFFFu };
+		/**
+		* paramOffset のブロックが既定マテリアルレイアウト(DefaultMaterialParams=GpuMaterial 32B)か。
+		* true ならレイのヒットシェーディング(パストレーサ)がフル PBR パラメータを読める。
+		* 生成シェーダのマテリアルはレイアウト不明のため false(albedo 近似のみ)。
+		*/
+		bool rtDefaultMaterialLayout{ false };
 	};
 
 	/** MeshFeature が保持する 1 インスタンス(POD レコード。GPUScene 化の際はこのままバッファレコードへ寄せる)。 */

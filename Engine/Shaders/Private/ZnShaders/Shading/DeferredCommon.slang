@@ -2,6 +2,7 @@
 // クラスタ版 ClusteredLighting.slang が共有する)。グローバル(b2/b1)へは依存しない純関数のみ。
 module "ZnShaders.Shading.DeferredCommon";
 import ZnShaders.Shading.Brdf;
+import ZnShaders.Core.Normal; // OctEncode(プローブ深度モーメントの方向→テクセル)
 
 // C++ ZnRenderer/GpuLight.h と一致(各 32B)。
 public struct GpuDirectionalLight
@@ -137,42 +138,133 @@ public float3 EvaluateIrradianceSh(uint bufferIndex, float3 n)
 }
 
 /**
-* プローブボリューム(SH9 グリッド)の放射照度サンプル。周囲 8 プローブの三線形補間。
-* プローブ index = x + Nx*(y + Ny*z)(ProbeBake.CsProbeVolumeBake と同一規約)。
-* outWeight: ボリューム境界の半セルでフェードする採用率(0=外・呼び出し側が空 SH へブレンド)。
+* 適応プローブボリューム(ブリック方式)の放射照度サンプル。
+*
+* データ契約(ProbeBakePass が生産。レコード 416B は ProbeBake.slang 冒頭のレイアウト表を参照):
+*   - インデックス格子: セル寸 cellSizeWs(= 3 × 最小プローブ間隔)の一様格子。エントリ uint =
+*     (brickIndex << 2) | level、0xFFFFFFFF = 無効。ジオメトリ密度に応じてレベルが変わる。
+*   - ブリックメタ: float4{ originWs.xyz, probeSpacingWs } 配列。ブリック = 4×4×4 プローブで
+*     ワールド範囲 3×spacing を覆う(レベル l の spacing = 最小間隔 × 3^l)。
+*   - プローブプール: 416B/プローブ(SH9 + validity + skyVisibility + virtual offset + 深度モーメント)。
+*     プローブ index = brickIndex×64 + x + 4*(y + 4*z)。
+*
+* リーク対策: worldPos を法線方向へ normalBiasWs 押し出してからセル/ブリックを引き、各コーナーは
+*   ① validity(1-裏面ヒット率。壁内プローブ≈0)
+*   ② Chebyshev 可視性(深度モーメント: プローブ→シェード点方向の平均距離/分散と実距離を比較。
+*      壁越しのプローブは平均距離より奥=遮蔽率が上がる。DDGI と同じ VSM 型テスト)
+* で重み付けして正規化する。
+* outWeight: 境界フェード×有効プローブ有無(0=採用不可。呼び出し側が空 SH へフォールバック)。
+* outSkyVisibility: 空可視率(+148B)の加重平均(屋内≈0)。スペキュラ IBL(空キューブ)の遮蔽に使う。
 */
-public float3 SampleProbeVolume(uint atlasIndex, float3 gridOriginWs, float3 gridSpacingWs,
-    uint3 gridCounts, float3 worldPos, float3 n, out float outWeight)
+public float3 SampleProbeVolumeAdaptive(
+    uint indexGridIndex, uint indexGridOffsetBytes,
+    uint brickMetaIndex, uint brickMetaOffsetBytes,
+    uint poolIndex,
+    float3 gridOriginWs, float cellSizeWs, uint3 cellCounts,
+    float3 worldPos, float3 n, float normalBiasWs,
+    out float outWeight, out float outSkyVisibility)
 {
-    const float3 maxCoord = float3(gridCounts) - 1.0;
-    const float3 local = (worldPos - gridOriginWs) / gridSpacingWs; // グリッド座標(プローブ間隔単位)
+    outWeight = 0.0;
+    outSkyVisibility = 1.0;
+    const float3 biased = worldPos + n * normalBiasWs;
+    const float3 local = (biased - gridOriginWs) / cellSizeWs; // セル座標
 
-    // 境界フェード: 端の半セルで 1→0(外は 0)。ボリューム外や境界面での継ぎ目を隠す。
-    const float3 edge = min(local, maxCoord - local);
-    outWeight = saturate(min(edge.x, min(edge.y, edge.z)) / 0.5);
-    if (outWeight <= 0.0)
+    // 境界フェード: 格子端の半セルで 1→0(外は 0)。
+    const float3 edge = min(local, float3(cellCounts) - local);
+    const float boundsWeight = saturate(min(edge.x, min(edge.y, edge.z)) / 0.5);
+    if (boundsWeight <= 0.0)
     {
         return float3(0.0, 0.0, 0.0);
     }
 
-    const float3 clamped = clamp(local, float3(0.0, 0.0, 0.0), maxCoord);
-    const uint3 base = uint3(min(floor(clamped), maxCoord - 1.0));
-    const float3 f = saturate(clamped - float3(base));
+    const int3 cell = clamp(int3(floor(local)), int3(0, 0, 0), int3(cellCounts) - 1);
+    const uint cellIndex = uint(cell.x) + cellCounts.x * (uint(cell.y) + cellCounts.y * uint(cell.z));
+
+    DescriptorHandle<ByteAddressBuffer> indexHandle = (DescriptorHandle<ByteAddressBuffer>)indexGridIndex;
+    ByteAddressBuffer indexGrid = indexHandle;
+    const uint entry = indexGrid.Load(indexGridOffsetBytes + cellIndex * 4);
+    if (entry == 0xFFFFFFFF)
+    {
+        return float3(0.0, 0.0, 0.0);
+    }
+    const uint brickIndex = entry >> 2;
+
+    DescriptorHandle<ByteAddressBuffer> metaHandle = (DescriptorHandle<ByteAddressBuffer>)brickMetaIndex;
+    ByteAddressBuffer brickMeta = metaHandle;
+    const float4 meta = asfloat(brickMeta.Load4(brickMetaOffsetBytes + brickIndex * 16));
+
+    // ブリック内プローブ空間(0..3)でトライリニア。
+    const float3 t = clamp((biased - meta.xyz) / meta.w, 0.0, 3.0);
+    const uint3 base = uint3(min(floor(t), float3(2.0, 2.0, 2.0)));
+    const float3 f = saturate(t - float3(base));
+
+    DescriptorHandle<ByteAddressBuffer> poolHandle = (DescriptorHandle<ByteAddressBuffer>)poolIndex;
+    ByteAddressBuffer pool = poolHandle;
 
     float3 irradiance = 0.0;
+    float skyVisibility = 0.0;
+    float totalWeight = 0.0;
     [unroll]
     for (uint corner = 0; corner < 8; ++corner)
     {
         const uint3 offset = uint3(corner & 1u, (corner >> 1) & 1u, (corner >> 2) & 1u);
         const uint3 coord = base + offset;
         const float3 w3 = lerp(1.0 - f, f, float3(offset));
-        const float w = w3.x * w3.y * w3.z;
+        float w = w3.x * w3.y * w3.z;
         if (w <= 0.0)
         {
             continue;
         }
-        const uint probeIndex = coord.x + gridCounts.x * (coord.y + gridCounts.y * coord.z);
-        irradiance += w * EvaluateIrradianceShAt(atlasIndex, probeIndex * 144, n);
+        const uint probeIndex = brickIndex * 64 + coord.x + 4 * (coord.y + 4 * coord.z);
+        const uint byteAddress = probeIndex * 416;
+        const float validity = asfloat(pool.Load(byteAddress + 144));
+        w *= smoothstep(0.25, 0.6, validity); // 壁内プローブ(裏面率高)を除外
+        if (w <= 0.0)
+        {
+            continue;
+        }
+
+        // ---- Chebyshev 可視性(DDGI 型)。プローブの実ベイク位置(virtual offset 込み)から
+        // シェード点への方向・距離を、ベイク済み深度モーメント(平均/平均²)と比較する。
+        // 実距離が平均より奥 = プローブとシェード点の間に面がある = 壁越し → 重みを潰す。 ----
+        {
+            const uint2 packedOffset = pool.Load2(byteAddress + 152);
+            const float3 probeOffset = float3(
+                f16tof32(packedOffset.x & 0xFFFF), f16tof32(packedOffset.x >> 16), f16tof32(packedOffset.y & 0xFFFF));
+            const float3 probeWorldPos = meta.xyz + float3(coord) * meta.w + probeOffset;
+            const float3 toPoint = biased - probeWorldPos;
+            const float dist = length(toPoint);
+            if (dist > 1.0e-4)
+            {
+                const float distNorm = saturate(dist / (meta.w * 2.0)); // ベイク側と同じ正規化
+                const float2 octUv = OctEncode(toPoint / dist) * 0.5 + 0.5;
+                const uint2 texel = min(uint2(octUv * 8.0), uint2(7, 7));
+                const uint packedMoments = pool.Load(byteAddress + 160 + (texel.x + texel.y * 8) * 4);
+                const float mean = f16tof32(packedMoments & 0xFFFF);
+                const float meanSq = f16tof32(packedMoments >> 16);
+                if (distNorm > mean)
+                {
+                    const float variance = max(meanSq - mean * mean, 1.0e-4);
+                    const float delta = distNorm - mean;
+                    const float chebyshev = variance / (variance + delta * delta);
+                    w *= max(chebyshev * chebyshev * chebyshev, 0.0); // ^3 でリークをさらに締める(DDGI 同様)
+                }
+            }
+        }
+        if (w <= 1.0e-6)
+        {
+            continue;
+        }
+
+        irradiance += w * EvaluateIrradianceShAt(poolIndex, byteAddress, n);
+        skyVisibility += w * asfloat(pool.Load(byteAddress + 148));
+        totalWeight += w;
     }
-    return irradiance;
+    if (totalWeight <= 1.0e-4)
+    {
+        return float3(0.0, 0.0, 0.0); // 周囲 8 プローブ全滅(全部壁内など) → 呼び出し側フォールバック
+    }
+    outWeight = boundsWeight;
+    outSkyVisibility = skyVisibility / totalWeight;
+    return irradiance / totalWeight;
 }

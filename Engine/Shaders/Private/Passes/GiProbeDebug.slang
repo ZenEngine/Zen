@@ -1,6 +1,8 @@
-// プローブボリュームのデバッグ球(r.GI.ShowProbes)。各プローブ位置にビルボード球を描き、
+// 適応プローブボリュームのデバッグ球(r.GI.ShowProbes)。各プローブ位置にビルボード球を描き、
 // そのプローブの SH 放射照度で法線方向に陰影づけする(=焼かれた値がそのまま見える)。
-// 頂点は 6 頂点 × プローブ数の 1 draw(VS がプローブ index から位置を生成)。
+// 球の半径は所属ブリックのプローブ間隔に比例(=細分化レベルが大きさで読める)。
+// validity が低いプローブ(壁の中)は赤く表示する。
+// 頂点は 6 頂点 × プローブ数の 1 draw(VS がプローブ index → ブリックメタから位置を生成)。
 // 遮蔽はシーン深度をターゲットに固定機能の深度テスト(GREATER)+書き込み(球同士の前後も正しくなる)。
 import ZnShaders.Scene.PerView;
 import ZnShaders.Shading.DeferredCommon;
@@ -8,15 +10,10 @@ import ZnShaders.Shading.DeferredCommon;
 // パス定数(b2)。C++ は生成ミラー(gGiProbeDebugCB)を充填する。
 struct GiProbeDebugConstants
 {
-    float3 gridOriginWs;
-    uint gridCountX;
-    float3 gridSpacingWs;
-    uint gridCountY;
-
-    uint gridCountZ;
-    uint atlasIndex;      // SH9 アトラス(raw SRV)
-    uint pad3;
-    float sphereRadiusWs; // 球の半径(ワールド)
+    uint brickMetaIndex;  // ブリックメタ(float4{origin,spacing} 配列 SRV)
+    uint brickMetaOffset; // メタ先頭バイトオフセット(トランジェント内)
+    uint poolIndex;       // プローブプール(416B/プローブ: SH9+validity+深度モーメント)
+    float radiusScale;    // 球半径 = ブリックのプローブ間隔 × これ
 
     float3 cameraRightWs; // ビルボード基底(カメラの右/上/カメラへ向かう方向)
     float pad0;
@@ -46,14 +43,19 @@ ProbeDebugVsOut VsGiProbeDebug(uint vertexId : SV_VertexID)
     const uint probeIndex = vertexId / 6;
     const float2 corner = kQuadCorners[vertexId % 6];
 
-    uint3 coord;
-    coord.x = probeIndex % gGiProbeDebug.gridCountX;
-    coord.y = (probeIndex / gGiProbeDebug.gridCountX) % gGiProbeDebug.gridCountY;
-    coord.z = probeIndex / (gGiProbeDebug.gridCountX * gGiProbeDebug.gridCountY);
+    // プローブ index = brickIndex×64 + x + 4*(y + 4*z)(ProbeBake.CsProbeVolumeBake と同一)。
+    const uint brickIndex = probeIndex / 64;
+    const uint localIndex = probeIndex % 64;
+    const uint3 coord = uint3(localIndex % 4, (localIndex / 4) % 4, localIndex / 16);
 
-    const float3 center = gGiProbeDebug.gridOriginWs + float3(coord) * gGiProbeDebug.gridSpacingWs;
+    DescriptorHandle<ByteAddressBuffer> metaHandle = (DescriptorHandle<ByteAddressBuffer>)gGiProbeDebug.brickMetaIndex;
+    ByteAddressBuffer brickMeta = metaHandle;
+    const float4 meta = asfloat(brickMeta.Load4(gGiProbeDebug.brickMetaOffset + brickIndex * 16));
+
+    const float3 center = meta.xyz + float3(coord) * meta.w;
+    const float radius = max(meta.w * gGiProbeDebug.radiusScale, 0.03);
     const float3 worldPos = center
-        + (gGiProbeDebug.cameraRightWs * corner.x + gGiProbeDebug.cameraUpWs * corner.y) * gGiProbeDebug.sphereRadiusWs;
+        + (gGiProbeDebug.cameraRightWs * corner.x + gGiProbeDebug.cameraUpWs * corner.y) * radius;
 
     ProbeDebugVsOut output;
     output.position = mul(gViewParams.viewProj, float4(worldPos, 1.0));
@@ -79,6 +81,13 @@ float4 PsGiProbeDebug(ProbeDebugVsOut input) : SV_Target0
         + gGiProbeDebug.cameraUpWs * input.quadUv.y
         + gGiProbeDebug.cameraBackWs * w);
 
-    const float3 irradiance = EvaluateIrradianceShAt(gGiProbeDebug.atlasIndex, input.probeIndex * 144, n);
-    return float4(irradiance, 1.0);
+    const uint byteAddress = input.probeIndex * 416;
+    const float3 irradiance = EvaluateIrradianceShAt(gGiProbeDebug.poolIndex, byteAddress, n);
+
+    // validity が低い(壁の中)プローブは赤で明示(サンプリングから除外されていることが見える)。
+    DescriptorHandle<ByteAddressBuffer> poolHandle = (DescriptorHandle<ByteAddressBuffer>)gGiProbeDebug.poolIndex;
+    ByteAddressBuffer pool = poolHandle;
+    const float validity = asfloat(pool.Load(byteAddress + 144));
+    const float3 color = lerp(float3(0.35, 0.02, 0.02), irradiance, smoothstep(0.25, 0.6, validity));
+    return float4(color, 1.0);
 }

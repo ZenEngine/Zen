@@ -22,6 +22,7 @@ namespace zen
 	class FxaaPass;
 	class GizmoPass;
 	class GridPass;
+	class PathTracerPass;
 	class PickingPass;
 	class ProbeBakePass;
 	class SelectionOutlinePass;
@@ -133,5 +134,6 @@ namespace zen
 		std::unique_ptr<HistoryDebugPass> _historyDebugPass; // 履歴バッファ検証(r.HistoryDebug で切り替え)
 		std::unique_ptr<VolumetricCloudsPass> _volumetricCloudsPass; // ボリューメトリック雲(r.VolumetricClouds)
 		std::unique_ptr<ProbeBakePass> _probeBakePass; // DXR プローブベイク(gi.bakeprobe。SH をアンビエントへ差し替え)
+		std::unique_ptr<PathTracerPass> _pathTracerPass; // リファレンス・パストレーサ(r.PathTracer。DXR 必須)
 	};
 }

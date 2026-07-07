@@ -2,6 +2,9 @@
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRhi/Rhi.h>
+#include <algorithm>
+#include <cfloat>
+#include <cstring>
 #include <vector>
 
 namespace zen
@@ -18,6 +21,27 @@ namespace zen
 		mesh._indexFormat = indexFormat;
 		mesh._indexSizeInBytes = static_cast<uint32_t>(indexData.size());
 		mesh._subMeshes.assign(subMeshes.data(), subMeshes.data() + subMeshes.size());
+
+		// ローカル AABB(頂点レイアウトは先頭 12B = float3 position 前提。BLAS と同じ契約)。
+		// GI のプローブ配置などワールド範囲の見積もりに使う。
+		if (vertexData.size() >= vertexStride && vertexStride >= 12)
+		{
+			float boundsMin[3]{ FLT_MAX, FLT_MAX, FLT_MAX };
+			float boundsMax[3]{ -FLT_MAX, -FLT_MAX, -FLT_MAX };
+			const size_t vertexCount{ vertexData.size() / vertexStride };
+			for (size_t v{ 0 }; v < vertexCount; ++v)
+			{
+				float p[3];
+				std::memcpy(p, vertexData.data() + v * vertexStride, sizeof(p));
+				for (int axis{ 0 }; axis < 3; ++axis)
+				{
+					boundsMin[axis] = (std::min)(boundsMin[axis], p[axis]);
+					boundsMax[axis] = (std::max)(boundsMax[axis], p[axis]);
+				}
+			}
+			mesh._boundsMin = Vector3f{ boundsMin[0], boundsMin[1], boundsMin[2] };
+			mesh._boundsMax = Vector3f{ boundsMax[0], boundsMax[1], boundsMax[2] };
+		}
 
 		// Default ヒープ(VRAM)常駐。書き込みは GpuUploadManager のバッチ転送(描画前 Flush)で行う。
 		rhi::BufferDesc vertexDesc{};

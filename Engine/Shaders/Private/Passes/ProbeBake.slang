@@ -1,46 +1,60 @@
-// プローブベイク: 1 点からインライン RayQuery で球状にレイを撃ち、放射輝度を SH9 へ射影する。
-// 出力レイアウトは SkyLightCapture の放射照度 SH と同一(float4×9・cosine 畳み込み+1/π 込み)なので、
-// DeferredLighting の skyIrradianceShIndex をそのまま差し替えられる。
+// 適応プローブボリュームのベイク: ブリック(4×4×4 プローブ)単位の格子から、各プローブ位置で
+// インライン RayQuery を球状に撃ち、放射輝度を SH9 へ射影してプールへ焼く(1 グループ = 1 プローブ)。
+// プールのレイアウトは 160B/プローブ(SH9 float4×9 = 144B + validity float + pad)。SH は
+// SkyLightCapture の放射照度 SH と同一規約(cosine 畳み込み+1/π 込み)。
+//
+// リーク対策(ベイク側):
+//   - virtual offset: ベイク前に短いレイで裏面を探し、壁に埋まったプローブは表面の外側へ押し出す。
+//   - validity: メインレイの裏面ヒット率から 1-率 を +144B に書く(サンプル側が重みに使う)。
 //
 // レイのシェーディング(1 バウンス近似):
-//   ヒット: albedo × ( 太陽直接光(シャドウレイで遮蔽) + フォールバック SH の間接光 )
-//           フォールバック SH に前回のベイク結果を渡せば繰り返しで多バウンスへ収束する。
-//   ミス  : 空キューブ(SkyLight のキャプチャ)の放射輝度。
-// 可視性はレイそのものが正確に運ぶ(=屋内で空の寄与が正しく消える。SH 直採用との本質差)。
+//   ヒット(表面): albedo × ( 太陽直接光(シャドウレイ) + 間接光(前回ボリューム or フォールバック SH) )
+//   ヒット(裏面): 0(validity 減点のみ)
+//   ミス        : 空キューブ(SkyLight のキャプチャ)の放射輝度。
+// 前回ボリュームを間接光源に使うので、gi.bakevolume を重ねると多バウンスへ収束する。
+//
+// プローブレコード(416B。DeferredCommon.SampleProbeVolumeAdaptive / GiProbeDebug と一致):
+//   [  0..143] SH9(float4×9)
+//   [144]      validity(1-裏面ヒット率)
+//   [148]      skyVisibility(空へ抜けたレイの割合)
+//   [152..159] virtual offset(half3。ベイク位置 - 格子位置。可視性テストの基準点)
+//   [160..415] 深度モーメント 8×8 octahedral(uint = f16(mean) | f16(mean²)<<16。
+//              距離は clampMax = spacing×2 で正規化。Chebyshev 可視性テスト用)
 import ZnShaders.Shading.DeferredCommon;
+import ZnShaders.Core.Normal; // OctEncode(深度モーメントの方向→テクセル)
 
 // パス定数(b2)。C++ は生成ミラー(gProbeBakeCB)を充填する。
-// CsProbeBake(単一プローブ)と CsProbeVolumeBake(グリッド)で共有(SSAO 方式の superset)。
 struct ProbeBakeConstants
 {
-    float3 probePosition;     // 単一ベイクの位置(ワールド)。ボリュームはグリッドから算出
     uint tlasIndex;           // シーン TLAS(bindless SRV)
-
     uint shadeTableIndex;     // ヒットシェーディングテーブル(raw SRV)
     uint shadeTableOffset;    // テーブル先頭バイトオフセット(トランジェント内)
-    uint outputUavIndex;      // 出力 SH9 アトラス(RWByteAddressBuffer。単一=先頭 144B)
-    uint skyCubeIndex;        // ミス時の空放射輝度(TextureCube)。無効=黒
+    uint poolUavIndex;        // 出力プローブプール(RWByteAddressBuffer。160B/プローブ)
 
+    uint skyCubeIndex;        // ミス時の空放射輝度(TextureCube)。無効=黒
     uint fallbackShIndex;     // ヒット面の間接光近似(SH9 raw SRV)。無効=無し
     uint raysPerThread;       // 総レイ数 = 256 × これ
     float maxRayDistance;     // レイの TMax(ワールド)
-    uint firstProbeIndex;     // ボリューム: このディスパッチが焼く先頭プローブ(タイムスライス)
+
+    uint firstProbeIndex;     // このディスパッチが焼く先頭プローブ(タイムスライス)
+    uint probeTotalCount;     // 総プローブ数(範囲ガード)
+    uint brickMetaIndex;      // ブリックメタ(float4{origin,spacing} 配列 SRV)
+    uint brickMetaOffset;     // メタ先頭バイトオフセット(トランジェント内)
 
     float3 sunDirection;      // 太陽へ向かう方向(ワールド・正規化)。ゼロ=太陽無し
-    uint probeTotalCount;     // ボリューム: 総プローブ数(範囲ガード)
+    uint fallbackPoolIndex;   // 前回ボリュームのプール(SRV)。有効なら hit の間接光をこれでサンプル
+                              // (=再ベイクごとに多バウンス収束。レイアウトは同一前提)。無効=SH のみ
+
     float3 sunIlluminance;    // 太陽イルミナンス(色×強度)
-    float pad0;
+    uint indexGridIndex;      // インデックス格子(SRV。フォールバックボリュームのサンプル用)
 
-    float3 gridOriginWs;      // ボリューム: グリッド原点(プローブ(0,0,0) のワールド位置)
+    float3 gridOriginWs;      // インデックス格子の原点
+    float cellSizeWs;         // インデックスセル寸(= 3 × 最小プローブ間隔)
+
     uint gridCountX;
-    float3 gridSpacingWs;     // ボリューム: プローブ間隔(軸別)
     uint gridCountY;
-
     uint gridCountZ;
-    uint fallbackVolumeIndex; // ボリューム: 前回ベイクのアトラス(SRV)。有効なら hit の間接光をこれで
-                              // サンプル(=再ベイクごとに多バウンス収束。グリッドは同一前提)。無効=SH のみ
-    uint pad2;
-    uint pad3;
+    uint indexGridOffset;     // 格子先頭バイトオフセット(トランジェント内)
 };
 ConstantBuffer<ProbeBakeConstants> gProbeBake : register(b2);
 
@@ -123,7 +137,7 @@ float3 ShadeHit(RaytracingAccelerationStructure tlas, uint entryIndex, uint prim
     float3 n = mul(objectToWorld, normalOS);
     const float normalLength = length(n);
     n = (normalLength > 1.0e-12) ? n / normalLength : float3(0.0, 1.0, 0.0);
-    // 面をレイ側へ向ける(裏面ヒット対応)。
+    // 面をレイ側へ向ける(裏面ヒットは呼び出し側で 0 になるが、保険で両面扱い)。
     if (dot(n, rayDir) > 0.0)
     {
         n = -n;
@@ -164,32 +178,92 @@ float3 ShadeHit(RaytracingAccelerationStructure tlas, uint entryIndex, uint prim
         }
     }
 
-    // 間接光近似。前回ベイクのボリューム(fallbackVolumeIndex)があればヒット点の位置で空間サンプル
-    // (=再ベイクごとに床→天井→…の多バウンスへ収束。天井下面が黒のままにならない)。
-    // 無ければフォールバック SH(単一プローブ or 空)。
+    // 間接光近似。前回ボリューム(fallbackPoolIndex)があればヒット点の位置で空間サンプル
+    // (=再ベイクごとに床→天井→…の多バウンスへ収束)。無ければフォールバック SH(空)。
     float3 indirect = 0.0;
     if (gProbeBake.fallbackShIndex != 0xFFFFFFFF)
     {
         indirect = EvaluateIrradianceSh(gProbeBake.fallbackShIndex, n);
     }
-    if (gProbeBake.fallbackVolumeIndex != 0xFFFFFFFF)
+    if (gProbeBake.fallbackPoolIndex != 0xFFFFFFFF)
     {
         float volumeWeight;
-        const float3 volumeIndirect = SampleProbeVolume(gProbeBake.fallbackVolumeIndex,
-            gProbeBake.gridOriginWs, gProbeBake.gridSpacingWs,
+        float volumeSkyVisibility;
+        const float3 volumeIndirect = SampleProbeVolumeAdaptive(
+            gProbeBake.indexGridIndex, gProbeBake.indexGridOffset,
+            gProbeBake.brickMetaIndex, gProbeBake.brickMetaOffset,
+            gProbeBake.fallbackPoolIndex,
+            gProbeBake.gridOriginWs, gProbeBake.cellSizeWs,
             uint3(gProbeBake.gridCountX, gProbeBake.gridCountY, gProbeBake.gridCountZ),
-            hitPos, n, volumeWeight);
+            hitPos, n, 0.0, volumeWeight, volumeSkyVisibility);
         indirect = lerp(indirect, volumeIndirect, volumeWeight);
     }
 
     return albedo * (direct + indirect);
 }
 
-// groupshared 縮約(SH9 × RGB × 256 スレッド = 27KB)。
-groupshared float3 gsSh[kThreads * 9];
+// virtual offset の探索方向(6 軸 + 8 対角・正規化済み)。
+static const float3 kOffsetDirs[14] = {
+    float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1),
+    float3(0.5774, 0.5774, 0.5774), float3(-0.5774, 0.5774, 0.5774),
+    float3(0.5774, -0.5774, 0.5774), float3(0.5774, 0.5774, -0.5774),
+    float3(-0.5774, -0.5774, 0.5774), float3(-0.5774, 0.5774, -0.5774),
+    float3(0.5774, -0.5774, -0.5774), float3(-0.5774, -0.5774, -0.5774),
+};
 
-// 1 プローブぶんのベイク(全スレッド参加)。thread0 が outputByteOffset へ SH9(144B)を書く。
-void BakeProbe(float3 probePosition, uint threadIndex, uint outputByteOffset)
+// 壁に埋まったプローブを表面の外側へ押し出す(Unity APV の virtual offset 相当)。
+// 短いレイで最も近い裏面ヒットを探し、面を貫通した少し先へ移動する。埋まっていなければそのまま。
+float3 VirtualOffsetPosition(RaytracingAccelerationStructure tlas, float3 position, float probeSpacing)
+{
+    const float searchDistance = probeSpacing * 0.6;
+    float bestT = 1.0e9;
+    float3 bestDir = float3(0.0, 0.0, 0.0);
+    for (uint i = 0; i < 14; ++i)
+    {
+        RayDesc ray;
+        ray.Origin = position;
+        ray.Direction = kOffsetDirs[i];
+        ray.TMin = 0.0;
+        ray.TMax = searchDistance;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+        query.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
+        query.Proceed();
+        if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT
+            && !query.CommittedTriangleFrontFace()
+            && query.CommittedRayT() < bestT)
+        {
+            bestT = query.CommittedRayT();
+            bestDir = kOffsetDirs[i];
+        }
+    }
+    if (bestT < 1.0e8)
+    {
+        return position + bestDir * (bestT + 0.05); // 面を貫通して外側へ(+5cm)
+    }
+    return position;
+}
+
+// groupshared 縮約(SH9 × RGB × 256 スレッド = 27KB)+ virtual offset 位置 + 裏面/空ミスカウント
+// + 深度モーメント(8×8 oct、16.16 固定小数で InterlockedAdd 集計)。
+static const uint kDepthTexels = 64; // 8×8
+groupshared float3 gsSh[kThreads * 9];
+groupshared float3 gsProbePosition;
+groupshared uint gsBackfaceCount;
+groupshared uint gsSkyMissCount;
+groupshared uint gsDepthSum[kDepthTexels];
+groupshared uint gsDepthSqSum[kDepthTexels];
+groupshared uint gsDepthCount[kDepthTexels];
+
+// 方向 → 8×8 octahedral テクセル index。
+uint DepthTexelIndex(float3 dir)
+{
+    const float2 uv = OctEncode(dir) * 0.5 + 0.5;
+    const uint2 texel = min(uint2(uv * 8.0), uint2(7, 7));
+    return texel.x + texel.y * 8;
+}
+
+// 1 プローブぶんのベイク(全スレッド参加)。thread0 が outputByteOffset へ SH9+validity(160B)を書く。
+void BakeProbe(float3 gridPosition, float probeSpacing, uint threadIndex, uint outputByteOffset)
 {
     const uint totalRays = kThreads * gProbeBake.raysPerThread;
 
@@ -197,12 +271,31 @@ void BakeProbe(float3 probePosition, uint threadIndex, uint outputByteOffset)
         (DescriptorHandle<RaytracingAccelerationStructure>)gProbeBake.tlasIndex;
     RaytracingAccelerationStructure tlas = tlasHandle;
 
+    // virtual offset(thread0 が代表で計算し、全スレッドが同じベイク位置を使う)。
+    if (threadIndex == 0)
+    {
+        gsBackfaceCount = 0;
+        gsSkyMissCount = 0;
+        gsProbePosition = VirtualOffsetPosition(tlas, gridPosition, probeSpacing);
+    }
+    if (threadIndex < kDepthTexels)
+    {
+        gsDepthSum[threadIndex] = 0;
+        gsDepthSqSum[threadIndex] = 0;
+        gsDepthCount[threadIndex] = 0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    const float3 probePosition = gsProbePosition;
+    const float depthClampMax = probeSpacing * 2.0; // 深度モーメントの正規化距離(セル近傍だけ見れば足りる)
+
     float3 sh[9];
     [unroll]
     for (uint i = 0; i < 9; ++i)
     {
         sh[i] = 0.0;
     }
+    uint backfaceHits = 0;
+    uint skyMisses = 0;
 
     for (uint rayIndex = 0; rayIndex < gProbeBake.raysPerThread; ++rayIndex)
     {
@@ -222,20 +315,31 @@ void BakeProbe(float3 probePosition, uint threadIndex, uint outputByteOffset)
         float3 radiance;
         if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
         {
-            const uint entryIndex = query.CommittedInstanceID() + query.CommittedGeometryIndex();
-            const float3x3 objectToWorld = (float3x3)query.CommittedObjectToWorld3x4();
-            radiance = ShadeHit(tlas, entryIndex, query.CommittedPrimitiveIndex(),
-                query.CommittedTriangleBarycentrics(), ray.Origin, dir, query.CommittedRayT(), objectToWorld);
+            if (!query.CommittedTriangleFrontFace())
+            {
+                // 裏面ヒット = 壁の中を見ている。放射輝度 0 + validity 減点。
+                ++backfaceHits;
+                radiance = 0.0;
+            }
+            else
+            {
+                const uint entryIndex = query.CommittedInstanceID() + query.CommittedGeometryIndex();
+                const float3x3 objectToWorld = (float3x3)query.CommittedObjectToWorld3x4();
+                radiance = ShadeHit(tlas, entryIndex, query.CommittedPrimitiveIndex(),
+                    query.CommittedTriangleBarycentrics(), ray.Origin, dir, query.CommittedRayT(), objectToWorld);
+            }
         }
         else if (gProbeBake.skyCubeIndex != 0xFFFFFFFF)
         {
             DescriptorHandle<TextureCube<float4>> skyHandle = (DescriptorHandle<TextureCube<float4>>)gProbeBake.skyCubeIndex;
             TextureCube<float4> skyCube = skyHandle;
             radiance = skyCube.SampleLevel(gBakeLinearClamp, dir, 0.0).rgb;
+            ++skyMisses; // 空へ抜けた=このプローブから空が見える(スペキュラ遮蔽の材料)
         }
         else
         {
             radiance = 0.0;
+            ++skyMisses;
         }
 
         float y[9];
@@ -245,6 +349,24 @@ void BakeProbe(float3 probePosition, uint threadIndex, uint outputByteOffset)
         {
             sh[c] += radiance * y[c];
         }
+
+        // 深度モーメント集計(Chebyshev 可視性用)。ミスは clampMax(=正規化 1.0)。16.16 固定小数。
+        const float hitDistance = (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+            ? query.CommittedRayT() : depthClampMax;
+        const float distNorm = saturate(hitDistance / depthClampMax);
+        const uint depthTexel = DepthTexelIndex(dir);
+        InterlockedAdd(gsDepthSum[depthTexel], uint(distNorm * 65536.0));
+        InterlockedAdd(gsDepthSqSum[depthTexel], uint(distNorm * distNorm * 65536.0));
+        InterlockedAdd(gsDepthCount[depthTexel], 1);
+    }
+
+    if (backfaceHits > 0)
+    {
+        InterlockedAdd(gsBackfaceCount, backfaceHits);
+    }
+    if (skyMisses > 0)
+    {
+        InterlockedAdd(gsSkyMissCount, skyMisses);
     }
 
     // モンテカルロ重み(一様球サンプル: 4π/N)を掛けて groupshared へ。
@@ -270,37 +392,61 @@ void BakeProbe(float3 probePosition, uint threadIndex, uint outputByteOffset)
         GroupMemoryBarrierWithGroupSync();
     }
 
-    // cosine 畳み込み(Â_i/π。SkyLightCapture と同一)を掛けて書き出し。
+    // cosine 畳み込み(Â_i/π。SkyLightCapture と同一)を掛けて SH+メタデータを書き出し。
+    DescriptorHandle<RWByteAddressBuffer> outputHandle = (DescriptorHandle<RWByteAddressBuffer>)gProbeBake.poolUavIndex;
+    RWByteAddressBuffer output = outputHandle;
     if (threadIndex == 0)
     {
         const float bands[9] = { 1.0, 2.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0, 0.25, 0.25, 0.25, 0.25, 0.25 };
-        DescriptorHandle<RWByteAddressBuffer> outputHandle = (DescriptorHandle<RWByteAddressBuffer>)gProbeBake.outputUavIndex;
-        RWByteAddressBuffer output = outputHandle;
         [unroll]
         for (uint c = 0; c < 9; ++c)
         {
             const float3 value = gsSh[c] * bands[c];
             output.Store4(outputByteOffset + c * 16, uint4(asuint(value.x), asuint(value.y), asuint(value.z), 0));
         }
+        const float validity = 1.0 - float(gsBackfaceCount) / float(totalRays);
+        output.Store(outputByteOffset + 144, asuint(validity));
+        // 空可視率(空へ抜けたレイの割合)。屋内≈0・屋外≈0.5。スペキュラ IBL(空キューブ)の遮蔽に使う。
+        const float skyVisibility = float(gsSkyMissCount) / float(totalRays);
+        output.Store(outputByteOffset + 148, asuint(skyVisibility));
+        // virtual offset(可視性テストの基準点 = 実際にレイを撃った位置)。half3 で 8B。
+        const float3 probeOffset = probePosition - gridPosition;
+        output.Store2(outputByteOffset + 152, uint2(
+            f32tof16(probeOffset.x) | (f32tof16(probeOffset.y) << 16),
+            f32tof16(probeOffset.z)));
+    }
+    // 深度モーメント(8×8 oct)。texel ごとに mean / mean² を half2 パックで書く(threads 0..63)。
+    if (threadIndex < kDepthTexels)
+    {
+        const uint count = gsDepthCount[threadIndex];
+        float mean = 1.0;   // レイが 1 本も通らなかったテクセルは「遮蔽なし(最遠)」扱い
+        float meanSq = 1.0;
+        if (count > 0)
+        {
+            mean = (float(gsDepthSum[threadIndex]) / 65536.0) / float(count);
+            meanSq = (float(gsDepthSqSum[threadIndex]) / 65536.0) / float(count);
+        }
+        output.Store(outputByteOffset + 160 + threadIndex * 4, f32tof16(mean) | (f32tof16(meanSq) << 16));
     }
 }
 
 // ボリュームベイク: 1 グループ = 1 プローブ(タイムスライス。CPU が firstProbeIndex とディスパッチ数で範囲指定)。
-// プローブ index → グリッド座標は x + Nx*(y + Ny*z)(DeferredCommon.SampleProbeVolume と一致させること)。
+// プローブ index = brickIndex×64 + x + 4*(y + 4*z)(DeferredCommon.SampleProbeVolumeAdaptive と一致)。
 [numthreads(kThreads, 1, 1)]
 [shader("compute")]
 void CsProbeVolumeBake(uint3 groupThreadId : SV_GroupThreadID, uint3 groupId : SV_GroupID)
 {
-    const uint probeIndex = gProbeBake.firstProbeIndex + groupId.x;
+    // 範囲外グループは最終プローブへクランプ(重複ベイクは無害。barrier 参加のため early return はしない)。
+    const uint probeIndex = min(gProbeBake.firstProbeIndex + groupId.x, gProbeBake.probeTotalCount - 1);
 
-    uint3 coord;
-    coord.x = probeIndex % gProbeBake.gridCountX;
-    coord.y = (probeIndex / gProbeBake.gridCountX) % gProbeBake.gridCountY;
-    coord.z = probeIndex / (gProbeBake.gridCountX * gProbeBake.gridCountY);
+    const uint brickIndex = probeIndex / 64;
+    const uint localIndex = probeIndex % 64;
+    const uint3 coord = uint3(localIndex % 4, (localIndex / 4) % 4, localIndex / 16);
 
-    const float3 probePosition = gProbeBake.gridOriginWs + float3(coord) * gProbeBake.gridSpacingWs;
+    DescriptorHandle<ByteAddressBuffer> metaHandle = (DescriptorHandle<ByteAddressBuffer>)gProbeBake.brickMetaIndex;
+    ByteAddressBuffer brickMeta = metaHandle;
+    const float4 meta = asfloat(brickMeta.Load4(gProbeBake.brickMetaOffset + brickIndex * 16));
 
-    // 範囲外グループはベイクに参加するが書き込まない(barrier 参加のため early return はしない)。
-    const uint outputByteOffset = min(probeIndex, gProbeBake.probeTotalCount - 1) * 144;
-    BakeProbe(probePosition, groupThreadId.x, outputByteOffset);
+    const float3 gridPosition = meta.xyz + float3(coord) * meta.w;
+    BakeProbe(gridPosition, meta.w, groupThreadId.x, probeIndex * 416);
 }

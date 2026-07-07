@@ -3,6 +3,7 @@
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Containers/Span.h>
+#include <ZnCore/Math/Vector3.h>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -60,6 +61,10 @@ namespace zen
 		[[nodiscard]] rhi::IndexFormat GetIndexFormat() const { return _indexFormat; }
 		[[nodiscard]] const std::vector<SubMesh>& SubMeshes() const { return _subMeshes; }
 
+		/** ローカル空間 AABB(Create 時に頂点から算出。GI のプローブ配置などワールド範囲の見積もり用)。 */
+		[[nodiscard]] const Vector3f& BoundsMin() const { return _boundsMin; }
+		[[nodiscard]] const Vector3f& BoundsMax() const { return _boundsMax; }
+
 	private:
 		rhi::BufferHandle _vertexBuffer{};
 		rhi::BufferHandle _indexBuffer{};
@@ -67,5 +72,7 @@ namespace zen
 		uint32_t _indexSizeInBytes{ 0 };
 		rhi::IndexFormat _indexFormat{ rhi::IndexFormat::Uint16 };
 		std::vector<SubMesh> _subMeshes{};
+		Vector3f _boundsMin{ Vector3f::Zero };
+		Vector3f _boundsMax{ Vector3f::Zero };
 	};
 }

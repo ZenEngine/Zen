@@ -53,122 +53,332 @@ namespace zen
 
 	ProbeBakePass::~ProbeBakePass()
 	{
-		for (rhi::BufferHandle& atlas : _volumeAtlases)
+		for (rhi::BufferHandle& pool : _pools)
 		{
-			if (atlas.IsValid()) { _device.DestroyBuffer(atlas); }
+			if (pool.IsValid()) { _device.DestroyBuffer(pool); }
 		}
 		if (_debugSpheresPipeline.IsValid()) { _device.DestroyPipeline(_debugSpheresPipeline); }
 		if (_volumePipeline.IsValid()) { _device.DestroyPipeline(_volumePipeline); }
 	}
 
-	uint32_t ProbeBakePass::VolumeAtlasSrv() const
+	uint32_t ProbeBakePass::PoolSrv() const
 	{
-		return _device.GetSrvIndex(_volumeAtlases[_volumeFront]);
+		return _device.GetSrvIndex(_pools[_poolFront]);
 	}
 
-	void ProbeBakePass::RequestVolumeBake(const Vector3f& boundsMin, const Vector3f& boundsMax, float spacing)
+	void ProbeBakePass::RequestVolumeBake(Span<const GeometryBounds> bounds, float minSpacing)
 	{
-		spacing = (spacing > 0.05f) ? spacing : 1.5f;
+		minSpacing = (minSpacing > 0.05f) ? minSpacing : 1.0f;
+		if (bounds.empty())
+		{
+			ZEN_LOG(LogProbeBake, Warning, u8"[GI] gi.bakevolume: ジオメトリが無いためスキップ");
+			return;
+		}
 
+		// ---- 全体範囲 = 全インスタンス AABB の合併 + 余白。 ----
+		Vector3f boundsMin{ bounds[0].min };
+		Vector3f boundsMax{ bounds[0].max };
+		for (const GeometryBounds& b : bounds)
+		{
+			boundsMin = Vector3f{ (std::min)(boundsMin.GetX(), b.min.GetX()),
+				(std::min)(boundsMin.GetY(), b.min.GetY()), (std::min)(boundsMin.GetZ(), b.min.GetZ()) };
+			boundsMax = Vector3f{ (std::max)(boundsMax.GetX(), b.max.GetX()),
+				(std::max)(boundsMax.GetY(), b.max.GetY()), (std::max)(boundsMax.GetZ(), b.max.GetZ()) };
+		}
+		const Vector3f pad{ 2.0f, 2.0f, 2.0f };
+		boundsMin = boundsMin - pad;
+		boundsMax = boundsMax + pad;
 		const float size[3]{
 			(std::max)(boundsMax.GetX() - boundsMin.GetX(), 0.1f),
 			(std::max)(boundsMax.GetY() - boundsMin.GetY(), 0.1f),
 			(std::max)(boundsMax.GetZ() - boundsMin.GetZ(), 0.1f) };
 
-		// counts = ceil(size/spacing)+1(端点含む)。総数が上限を超えたら spacing を広げて再計算。
+		// ---- 適応レイアウト構築。総プローブ数が上限を超えたら最小間隔を広げて再試行。 ----
+		std::vector<uint32_t> indexGrid;
+		std::vector<BrickMeta> bricks;
 		uint32_t counts[3]{};
-		for (int attempt{ 0 }; attempt < 16; ++attempt)
+		uint32_t levelBrickCounts[3]{};
+		for (int attempt{ 0 }; attempt < 8; ++attempt)
 		{
-			uint64_t total{ 1 };
+			const float cellSize{ 3.0f * minSpacing }; // インデックスセル = L0 ブリック 1 個ぶん
 			for (int axis{ 0 }; axis < 3; ++axis)
 			{
-				const uint32_t n{ static_cast<uint32_t>(std::ceil(size[axis] / spacing)) + 1u };
-				counts[axis] = (std::min)((std::max)(n, 2u), kMaxProbesPerAxis);
-				total *= counts[axis];
+				const uint32_t n{ static_cast<uint32_t>(std::ceil(size[axis] / cellSize)) };
+				counts[axis] = (std::min)((std::max)(n, 1u), kMaxIndexCellsPerAxis);
 			}
-			if (total <= kMaxTotalProbes)
+			const uint32_t nx{ counts[0] };
+			const uint32_t ny{ counts[1] };
+			const uint32_t nz{ counts[2] };
+			const uint32_t cellTotal{ nx * ny * nz };
+			const auto cellIndex = [nx, ny](uint32_t x, uint32_t y, uint32_t z) noexcept
+			{
+				return x + nx * (y + ny * z);
+			};
+
+			// 占有: 各インスタンスのワールド AABB が重なるセルを全部マーク(ジオメトリのある空間=最密 L0)。
+			std::vector<uint8_t> distance(cellTotal, 0xFF);
+			std::vector<uint32_t> bfsQueue;
+			bfsQueue.reserve(cellTotal);
+			const auto toCell = [&](float v, float origin, uint32_t count) noexcept
+			{
+				const float local{ (v - origin) / cellSize };
+				return (std::min)(static_cast<uint32_t>((std::max)(local, 0.0f)), count - 1u);
+			};
+			for (const GeometryBounds& b : bounds)
+			{
+				const uint32_t x0{ toCell(b.min.GetX(), boundsMin.GetX(), nx) };
+				const uint32_t x1{ toCell(b.max.GetX(), boundsMin.GetX(), nx) };
+				const uint32_t y0{ toCell(b.min.GetY(), boundsMin.GetY(), ny) };
+				const uint32_t y1{ toCell(b.max.GetY(), boundsMin.GetY(), ny) };
+				const uint32_t z0{ toCell(b.min.GetZ(), boundsMin.GetZ(), nz) };
+				const uint32_t z1{ toCell(b.max.GetZ(), boundsMin.GetZ(), nz) };
+				for (uint32_t cz{ z0 }; cz <= z1; ++cz)
+				{
+					for (uint32_t cy{ y0 }; cy <= y1; ++cy)
+					{
+						for (uint32_t cx{ x0 }; cx <= x1; ++cx)
+						{
+							const uint32_t c{ cellIndex(cx, cy, cz) };
+							if (distance[c] != 0)
+							{
+								distance[c] = 0;
+								bfsQueue.push_back(c);
+							}
+						}
+					}
+				}
+			}
+
+			// チェビシェフ距離の BFS(26 近傍)。細分レベルの判定に使う(4 以上は不要なので打ち切り)。
+			for (size_t head{ 0 }; head < bfsQueue.size(); ++head)
+			{
+				const uint32_t c{ bfsQueue[head] };
+				const uint8_t d{ distance[c] };
+				if (d >= 4)
+				{
+					continue;
+				}
+				const uint32_t cx{ c % nx };
+				const uint32_t cy{ (c / nx) % ny };
+				const uint32_t cz{ c / (nx * ny) };
+				for (int dz{ -1 }; dz <= 1; ++dz)
+				{
+					for (int dy{ -1 }; dy <= 1; ++dy)
+					{
+						for (int dx{ -1 }; dx <= 1; ++dx)
+						{
+							if (dx == 0 && dy == 0 && dz == 0)
+							{
+								continue;
+							}
+							const int tx{ static_cast<int>(cx) + dx };
+							const int ty{ static_cast<int>(cy) + dy };
+							const int tz{ static_cast<int>(cz) + dz };
+							if (tx < 0 || ty < 0 || tz < 0
+								|| tx >= static_cast<int>(nx) || ty >= static_cast<int>(ny) || tz >= static_cast<int>(nz))
+							{
+								continue;
+							}
+							const uint32_t t{ cellIndex(static_cast<uint32_t>(tx), static_cast<uint32_t>(ty), static_cast<uint32_t>(tz)) };
+							if (distance[t] > d + 1)
+							{
+								distance[t] = static_cast<uint8_t>(d + 1);
+								bfsQueue.push_back(t);
+							}
+						}
+					}
+				}
+			}
+
+			// レベル: 占有セル=L0(最密)、近傍(距離1..2)=L1、それ以遠=L2(最疎)。
+			// ブリック配置: L0=セルごと、L1=3³ セルブロック、L2=9³ セルブロックに 1 個。
+			// どのセルも必ず 1 個のブリック(自分の細分レベル)を指す。
+			indexGrid.assign(cellTotal, kInvalidCell);
+			bricks.clear();
+			levelBrickCounts[0] = levelBrickCounts[1] = levelBrickCounts[2] = 0;
+			const uint32_t blocks1X{ (nx + 2) / 3 };
+			const uint32_t blocks1Y{ (ny + 2) / 3 };
+			const uint32_t blocks2X{ (nx + 8) / 9 };
+			const uint32_t blocks2Y{ (ny + 8) / 9 };
+			std::vector<uint32_t> blockBrick1(blocks1X * blocks1Y * ((nz + 2) / 3), kInvalidCell);
+			std::vector<uint32_t> blockBrick2(blocks2X * blocks2Y * ((nz + 8) / 9), kInvalidCell);
+			for (uint32_t cz{ 0 }; cz < nz; ++cz)
+			{
+				for (uint32_t cy{ 0 }; cy < ny; ++cy)
+				{
+					for (uint32_t cx{ 0 }; cx < nx; ++cx)
+					{
+						const uint32_t c{ cellIndex(cx, cy, cz) };
+						const uint8_t d{ distance[c] };
+						const uint32_t level{ d == 0 ? 0u : (d <= 2 ? 1u : 2u) };
+						uint32_t brickIndex{ kInvalidCell };
+						if (level == 0)
+						{
+							brickIndex = static_cast<uint32_t>(bricks.size());
+							BrickMeta meta{};
+							meta.origin[0] = boundsMin.GetX() + static_cast<float>(cx) * cellSize;
+							meta.origin[1] = boundsMin.GetY() + static_cast<float>(cy) * cellSize;
+							meta.origin[2] = boundsMin.GetZ() + static_cast<float>(cz) * cellSize;
+							meta.spacing = minSpacing;
+							bricks.push_back(meta);
+							++levelBrickCounts[0];
+						}
+						else if (level == 1)
+						{
+							const uint32_t block{ (cx / 3) + blocks1X * ((cy / 3) + blocks1Y * (cz / 3)) };
+							if (blockBrick1[block] == kInvalidCell)
+							{
+								blockBrick1[block] = static_cast<uint32_t>(bricks.size());
+								BrickMeta meta{};
+								meta.origin[0] = boundsMin.GetX() + static_cast<float>((cx / 3) * 3) * cellSize;
+								meta.origin[1] = boundsMin.GetY() + static_cast<float>((cy / 3) * 3) * cellSize;
+								meta.origin[2] = boundsMin.GetZ() + static_cast<float>((cz / 3) * 3) * cellSize;
+								meta.spacing = minSpacing * 3.0f;
+								bricks.push_back(meta);
+								++levelBrickCounts[1];
+							}
+							brickIndex = blockBrick1[block];
+						}
+						else
+						{
+							const uint32_t block{ (cx / 9) + blocks2X * ((cy / 9) + blocks2Y * (cz / 9)) };
+							if (blockBrick2[block] == kInvalidCell)
+							{
+								blockBrick2[block] = static_cast<uint32_t>(bricks.size());
+								BrickMeta meta{};
+								meta.origin[0] = boundsMin.GetX() + static_cast<float>((cx / 9) * 9) * cellSize;
+								meta.origin[1] = boundsMin.GetY() + static_cast<float>((cy / 9) * 9) * cellSize;
+								meta.origin[2] = boundsMin.GetZ() + static_cast<float>((cz / 9) * 9) * cellSize;
+								meta.spacing = minSpacing * 9.0f;
+								bricks.push_back(meta);
+								++levelBrickCounts[2];
+							}
+							brickIndex = blockBrick2[block];
+						}
+						indexGrid[c] = (brickIndex << 2) | level;
+					}
+				}
+			}
+
+			if (static_cast<uint64_t>(bricks.size()) * kProbesPerBrick <= kMaxTotalProbes)
 			{
 				break;
 			}
-			spacing *= 1.3f;
+			minSpacing *= 1.5f; // 密度過多 → 最小間隔を広げて再構築
 		}
 
-		// 同一グリッドの再ベイクなら front を生かしたまま(照明は旧結果で継続)、hit の間接光源にも使う
-		// =多バウンス収束。グリッドが変わる場合は front も無効(完了まで空 SH フォールバック)。
-		const uint32_t total{ counts[0] * counts[1] * counts[2] };
-		const bool sameGrid{ _volumeReady
-			&& _gridCounts[0] == counts[0] && _gridCounts[1] == counts[1] && _gridCounts[2] == counts[2]
+		const uint32_t totalProbes{ static_cast<uint32_t>(bricks.size()) * kProbesPerBrick };
+
+		// 同一レイアウトの再ベイクなら front を生かしたまま(照明は旧結果で継続)、hit の間接光源にも
+		// 使う=多バウンス収束。レイアウトが変わる場合は front も無効(完了まで空 SH フォールバック)。
+		const bool sameLayout{ _volumeReady
+			&& _cellCounts[0] == counts[0] && _cellCounts[1] == counts[1] && _cellCounts[2] == counts[2]
+			&& _bricks.size() == bricks.size() && _minSpacing == minSpacing
 			&& _gridOrigin.GetX() == boundsMin.GetX() && _gridOrigin.GetY() == boundsMin.GetY()
-			&& _gridOrigin.GetZ() == boundsMin.GetZ() && _gridSpacing.GetX() == spacing };
+			&& _gridOrigin.GetZ() == boundsMin.GetZ() };
 
+		_indexGrid = std::move(indexGrid);
+		_bricks = std::move(bricks);
 		_gridOrigin = boundsMin;
-		_gridSpacing = Vector3f{ spacing, spacing, spacing };
-		_gridCounts[0] = counts[0];
-		_gridCounts[1] = counts[1];
-		_gridCounts[2] = counts[2];
-		_volumeTotalProbes = total;
-		_volumeNextProbe = 0;
+		_cellSize = 3.0f * minSpacing;
+		_minSpacing = minSpacing;
+		_cellCounts[0] = counts[0];
+		_cellCounts[1] = counts[1];
+		_cellCounts[2] = counts[2];
+		_totalProbes = totalProbes;
+		_nextProbe = 0;
+		_sweepsRemaining = kBounceSweeps;
 		_volumeBaking = true;
-		_volumeReady = sameGrid; // 同一グリッドなら front の照明を維持したまま back を焼く
+		_volumeReady = sameLayout;
 
-		// アトラス(ピンポン 2 枚)を容量不足なら作り直す(各プローブ数×144B)。
-		if (!_volumeAtlases[0].IsValid() || _volumeCapacityProbes < _volumeTotalProbes)
+		// プール(ピンポン 2 面)を容量不足なら作り直す(各プローブ数×160B)。
+		if (!_pools[0].IsValid() || _poolCapacityProbes < _totalProbes)
 		{
-			for (rhi::BufferHandle& atlas : _volumeAtlases)
+			for (rhi::BufferHandle& pool : _pools)
 			{
-				if (atlas.IsValid()) { _device.DestroyBuffer(atlas); }
+				if (pool.IsValid()) { _device.DestroyBuffer(pool); }
 			}
-			_volumeCapacityProbes = _volumeTotalProbes;
-			rhi::BufferDesc atlasDesc{};
-			atlasDesc.sizeInBytes = static_cast<uint64_t>(_volumeCapacityProbes) * 144ull;
-			atlasDesc.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::ShaderResource;
-			atlasDesc.memory = rhi::MemoryAccess::GpuOnly;
-			atlasDesc.debugName = u8"ProbeVolumeShAtlasA";
-			_volumeAtlases[0] = _device.CreateBuffer(atlasDesc);
-			atlasDesc.debugName = u8"ProbeVolumeShAtlasB";
-			_volumeAtlases[1] = _device.CreateBuffer(atlasDesc);
+			_poolCapacityProbes = _totalProbes;
+			rhi::BufferDesc poolDesc{};
+			poolDesc.sizeInBytes = static_cast<uint64_t>(_poolCapacityProbes) * kProbeStrideBytes;
+			poolDesc.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::ShaderResource;
+			poolDesc.memory = rhi::MemoryAccess::GpuOnly;
+			poolDesc.debugName = u8"ProbeVolumePoolA";
+			_pools[0] = _device.CreateBuffer(poolDesc);
+			poolDesc.debugName = u8"ProbeVolumePoolB";
+			_pools[1] = _device.CreateBuffer(poolDesc);
 			_volumeReady = false; // 作り直し=front の中身も消えた
 		}
 
 		ZEN_LOG(LogProbeBake, Info,
-			u8"[GI] ボリュームベイク開始: origin=({X}, {Y}, {Z}) spacing={Spacing} grid={Gx}x{Gy}x{Gz}={Total} probes"
-			u8"({PerFrame}/frame でタイムスライス)",
-			_gridOrigin.GetX(), _gridOrigin.GetY(), _gridOrigin.GetZ(), spacing,
-			counts[0], counts[1], counts[2], _volumeTotalProbes, kProbesPerFrame);
+			u8"[GI] 適応ボリュームベイク開始: origin=({X}, {Y}, {Z}) 最小間隔={Spacing} セル={Cx}x{Cy}x{Cz}"
+			u8" ブリック={Bricks}(L0={L0} L1={L1} L2={L2}) プローブ={Total}({PerFrame}/frame)",
+			_gridOrigin.GetX(), _gridOrigin.GetY(), _gridOrigin.GetZ(), minSpacing,
+			counts[0], counts[1], counts[2],
+			static_cast<uint32_t>(_bricks.size()), levelBrickCounts[0], levelBrickCounts[1], levelBrickCounts[2],
+			_totalProbes, kProbesPerFrame);
+	}
+
+	void ProbeBakePass::PrepareFrame()
+	{
+		_frameDataValid = false;
+		if (_bricks.empty() || _indexGrid.empty())
+		{
+			return;
+		}
+
+		const uint64_t indexBytes{ _indexGrid.size() * sizeof(uint32_t) };
+		const rhi::TransientAllocation indexAllocation{ _device.AllocateTransient(indexBytes, 16) };
+		std::memcpy(indexAllocation.cpuAddress, _indexGrid.data(), indexBytes);
+		_frameIndexGridSrv = indexAllocation.srvIndex;
+		_frameIndexGridOffset = indexAllocation.offsetInBytes;
+
+		const uint64_t metaBytes{ _bricks.size() * sizeof(BrickMeta) };
+		const rhi::TransientAllocation metaAllocation{ _device.AllocateTransient(metaBytes, 16) };
+		std::memcpy(metaAllocation.cpuAddress, _bricks.data(), metaBytes);
+		_frameBrickMetaSrv = metaAllocation.srvIndex;
+		_frameBrickMetaOffset = metaAllocation.offsetInBytes;
+
+		_frameDataValid = true;
 	}
 
 	void ProbeBakePass::AddVolumePass(RenderGraph& graph, const RayTracingScene& rtScene, uint32_t skyCubeSrv,
 		uint32_t fallbackShSrv, const Vector3f& sunDirection, const Vector3f& sunIlluminance)
 	{
-		if (!_volumeBaking || !rtScene.IsReady() || !_volumePipeline.IsValid() || !_volumeAtlases[0].IsValid())
+		if (!_volumeBaking || !rtScene.IsReady() || !_volumePipeline.IsValid()
+			|| !_pools[0].IsValid() || !_frameDataValid)
 		{
-			return; // 要求は RT シーンが ready になるフレームまで持ち越す
+			return; // 要求は RT シーン/フレームデータが ready になるフレームまで持ち越す
 		}
-		const uint32_t backIndex{ 1u - _volumeFront };
+		const uint32_t backIndex{ 1u - _poolFront };
 
-		const uint32_t probesThisFrame{ (std::min)(kProbesPerFrame, _volumeTotalProbes - _volumeNextProbe) };
+		const uint32_t probesThisFrame{ (std::min)(kProbesPerFrame, _totalProbes - _nextProbe) };
 
 		shadergen::gProbeBakeCB constants{};
 		constants.tlasIndex = rtScene.TlasSrv();
 		constants.shadeTableIndex = rtScene.ShadeTableSrv();
 		constants.shadeTableOffset = rtScene.ShadeTableOffsetBytes();
-		constants.outputUavIndex = _device.GetUavIndex(_volumeAtlases[backIndex]);
+		constants.poolUavIndex = _device.GetUavIndex(_pools[backIndex]);
 		constants.skyCubeIndex = skyCubeSrv;
 		constants.fallbackShIndex = fallbackShSrv;
 		constants.raysPerThread = 64; // 256 スレッド × 64 = 16384 レイ/プローブ
 		constants.maxRayDistance = 500.0f;
-		constants.firstProbeIndex = _volumeNextProbe;
+		constants.firstProbeIndex = _nextProbe;
+		constants.probeTotalCount = _totalProbes;
+		constants.brickMetaIndex = _frameBrickMetaSrv;
+		constants.brickMetaOffset = _frameBrickMetaOffset;
 		constants.sunDirection = sunDirection;
-		constants.probeTotalCount = _volumeTotalProbes;
 		constants.sunIlluminance = sunIlluminance;
 		constants.gridOriginWs = _gridOrigin;
-		constants.gridCountX = _gridCounts[0];
-		constants.gridSpacingWs = _gridSpacing;
-		constants.gridCountY = _gridCounts[1];
-		constants.gridCountZ = _gridCounts[2];
-		// 前回ボリューム(front)が同一グリッドで有効なら hit の間接光源に=多バウンス収束。
-		constants.fallbackVolumeIndex = _volumeReady
-			? _device.GetSrvIndex(_volumeAtlases[_volumeFront]) : 0xFFFFFFFFu;
+		constants.cellSizeWs = _cellSize;
+		constants.gridCountX = _cellCounts[0];
+		constants.gridCountY = _cellCounts[1];
+		constants.gridCountZ = _cellCounts[2];
+		constants.indexGridIndex = _frameIndexGridSrv;
+		constants.indexGridOffset = _frameIndexGridOffset;
+		// 前回ボリューム(front)が同一レイアウトで有効なら hit の間接光源に=多バウンス収束。
+		constants.fallbackPoolIndex = _volumeReady
+			? _device.GetSrvIndex(_pools[_poolFront]) : 0xFFFFFFFFu;
 
 		struct ProbeVolumeBakePassData final
 		{
@@ -177,7 +387,7 @@ namespace zen
 			u8"ProbeVolumeBake",
 			[&](RenderGraphBuilder& builder, ProbeVolumeBakePassData&)
 			{
-				builder.SideEffect(); // アトラスは永続バッファ(グラフ外リソース)
+				builder.SideEffect(); // プールは永続バッファ(グラフ外リソース)
 			},
 			[device = &_device, pipeline = _volumePipeline, constants, probesThisFrame](
 				const RenderGraphRegistry&, const ProbeVolumeBakePassData&, rhi::CommandContext& commandContext)
@@ -191,22 +401,34 @@ namespace zen
 					rhi::PipelineAccess::SrvPixel | rhi::PipelineAccess::SrvCompute);
 			});
 
-		_volumeNextProbe += probesThisFrame;
-		if (_volumeNextProbe >= _volumeTotalProbes)
+		_nextProbe += probesThisFrame;
+		if (_nextProbe >= _totalProbes)
 		{
-			_volumeBaking = false;
-			_volumeFront = backIndex; // 完成した back を消費側へスワップ
+			_poolFront = backIndex; // 完成した back を消費側へスワップ
 			_volumeReady = true;
-			ZEN_LOG(LogProbeBake, Info,
-				u8"[GI] ボリュームベイク完了: {Total} probes(拡散アンビエントへ適用。gi.bakevolume を重ねると多バウンス収束・gi.clearprobe で解除)",
-				_volumeTotalProbes);
+			--_sweepsRemaining;
+			if (_sweepsRemaining > 0)
+			{
+				// 次スイープ: 今完成した front をヒット面の間接光源にして焼き直す(=多バウンス)。
+				_nextProbe = 0;
+				ZEN_LOG(LogProbeBake, Info,
+					u8"[GI] バウンススイープ完了({Remaining} 回残り): {Total} probes(次スイープはこの結果を間接光源に使用)",
+					_sweepsRemaining, _totalProbes);
+			}
+			else
+			{
+				_volumeBaking = false;
+				ZEN_LOG(LogProbeBake, Info,
+					u8"[GI] 適応ボリュームベイク完了: {Total} probes × {Sweeps} バウンス(拡散アンビエントへ適用。gi.clearprobe で解除)",
+					_totalProbes, kBounceSweeps);
+			}
 		}
 	}
 
 	RGTextureHandle ProbeBakePass::AddDebugSpheresPass(RenderGraph& graph, RGTextureHandle sceneColor,
 		RGTextureHandle sceneDepth, RenderView& view)
 	{
-		if (!_volumeAtlases[0].IsValid() || _volumeTotalProbes == 0 || !_debugSpheresPipeline.IsValid())
+		if (!_pools[0].IsValid() || _totalProbes == 0 || !_debugSpheresPipeline.IsValid() || !_frameDataValid)
 		{
 			return sceneColor; // 一度も gi.bakevolume していない
 		}
@@ -219,19 +441,12 @@ namespace zen
 		const Vector3f cameraUp{ m[4], m[5], m[6] };
 		const Vector3f cameraBack{ m[8], m[9], m[10] }; // +Z 列 = 視線の逆
 
-		// 球の半径 = プローブ間隔の 12%(格子として読める大きさ)。
-		const float minSpacing{ (std::min)(_gridSpacing.GetX(), (std::min)(_gridSpacing.GetY(), _gridSpacing.GetZ())) };
-		const float sphereRadius{ (std::max)(minSpacing * 0.12f, 0.03f) };
-
 		shadergen::gGiProbeDebugCB constants{};
-		constants.gridOriginWs = _gridOrigin;
-		constants.gridCountX = _gridCounts[0];
-		constants.gridSpacingWs = _gridSpacing;
-		constants.gridCountY = _gridCounts[1];
-		constants.gridCountZ = _gridCounts[2];
+		constants.brickMetaIndex = _frameBrickMetaSrv;
+		constants.brickMetaOffset = _frameBrickMetaOffset;
 		// ベイク中は書き込み中の back(進捗が見える)、完了後は front を表示する。
-		constants.atlasIndex = _device.GetSrvIndex(_volumeAtlases[_volumeBaking ? (1u - _volumeFront) : _volumeFront]);
-		constants.sphereRadiusWs = sphereRadius;
+		constants.poolIndex = _device.GetSrvIndex(_pools[_volumeBaking ? (1u - _poolFront) : _poolFront]);
+		constants.radiusScale = 0.12f; // 半径 = ブリックのプローブ間隔 × 12%(格子として読める大きさ)
 		constants.cameraRightWs = cameraRight;
 		constants.cameraUpWs = cameraUp;
 		constants.cameraBackWs = cameraBack;
@@ -251,7 +466,7 @@ namespace zen
 				passData.output = builder.UseColorTarget(sceneColor, rhi::RenderTargetAction::Load_Store);
 			},
 			[device = &_device, pipeline = _debugSpheresPipeline, viewConstantsVa = view.ViewConstants(),
-				constants, probeCount = _volumeTotalProbes](
+				constants, probeCount = _totalProbes](
 				const RenderGraphRegistry&, const ProbeDebugPassData&, rhi::CommandContext& commandContext)
 			{
 				commandContext.SetPipeline(pipeline);

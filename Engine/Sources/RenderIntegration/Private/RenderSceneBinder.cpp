@@ -310,6 +310,9 @@ namespace zen
 		binding.paramOffset = _materials.RegisterBlock(material.ParamBlock());
 		// 生成シェーダを持つマテリアルは PSO を hash で共有解決。無し(既定/palette/v1)は DefaultPipeline。
 		binding.pipeline = _materialShaders.GetOrCreate(material.SourceHash(), material.PixelShader());
+		// 既定マテリアル(生成 PS なし)のパラメータブロックは DefaultMaterialParams(=GpuMaterial 32B)
+		// レイアウト。パストレーサのヒットシェーディングがフル PBR を読める(生成シェーダは近似のみ)。
+		binding.rtDefaultMaterialLayout = material.PixelShader().empty();
 		// レイトレースのヒットシェーディング用アルベド近似: 先頭のテクスチャ参照の解決済み SRV を採用する
 		// (インポートのグラフはアルベドサンプルを最初に接続する慣習。生成マテリアルの完全評価は
 		// レイでは実行できないため近似で持つ。参照なし/未解決は invalid=シェーダが定数色で描く)。

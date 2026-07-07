@@ -28,6 +28,7 @@
 #include <ZnRenderer/RayTracingScene.h>
 #include <ZnRenderer/GpuSkyAtmosphere.h>
 #include "ProbeBakePass.h"
+#include "PathTracerPass.h"
 #include <ZnRenderCore/IRenderFeature.h>
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRenderCore/TransformGizmo.h>
@@ -41,6 +42,7 @@
 #include <ZnCore/Math/MathUtility.h>
 #include <algorithm>
 #include <charconv>
+#include <vector>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/Math/Vector2.h>
@@ -110,6 +112,16 @@ namespace zen
 	static CVarInt GCVarAA(u8"r.AA", 1, u8"アンチエイリアシング: 0=Off 1=TAA 2=FXAA");
 	static AaMode GetAaMode() { const int32_t v{ GCVarAA.Get() }; return (v >= 0 && v <= 2) ? static_cast<AaMode>(v) : AaMode::Off; }
 
+	// リファレンス・パストレーサ(DXR インライン RayQuery・プログレッシブ蓄積)。有効時はシーンカラーを
+	// パストレース結果へ差し替え、スカイ/雲/TAA をスキップする(空はミスシェーディング・AA/GI は蓄積が担う)。
+	// カメラ静止で収束する参照画像=ラスタパイプラインの検証基準。
+	static CVarInt GCVarPathTracer(u8"r.PathTracer", 0,
+		u8"リファレンス・パストレーサ: 0=Off 1=On(DXR 必須。NEE+MIS・プログレッシブ蓄積)");
+	static CVarInt GCVarPathTracerBounces(u8"r.PathTracer.Bounces", 4,
+		u8"パストレーサの最大バウンス数(1=直接光のみ)");
+	static CVarFloat GCVarPathTracerClamp(u8"r.PathTracer.Clamp", 0.0f,
+		u8"パス放射輝度の上限(ファイアフライ抑制。0=クランプなし=完全無バイアス)");
+
 	// ---- RenderGraph Blackboard の正準キー(発行者=このパイプライン)。 ----
 	// 「論理リソースの現在のハンドル」を共有する。物理リソースを差し替えたパスは必ず Set し直す規約
 	// (SceneColor はライティング → スカイ → 雲 → TAA と物理実体が移る)。
@@ -136,13 +148,14 @@ namespace zen
 	//      実処理は Render がフレーム内で消費する。 ----
 	static bool GProbeClearRequested{ false };
 	static bool GVolumeBakeRequested{ false };
-	static float GVolumeBakeSpacing{ 1.5f };
+	static float GVolumeBakeSpacing{ 1.0f };
 	static ConsoleCommand GCmdProbeVolumeBake{
 		u8"gi.bakevolume",
-		u8"シーン全体のプローブグリッドをレイトレースベイクし、空間変化する拡散 GI を適用する。 gi.bakevolume [spacingMeters=1.5]",
+		u8"適応プローブボリューム(ブリック方式)をレイトレースベイクし、空間変化する拡散 GI を適用する。"
+		u8"ジオメトリ近傍ほど高密度。 gi.bakevolume [最小間隔m=1.0]",
 		[](Span<const StringView> args)
 		{
-			float spacing{ 1.5f };
+			float spacing{ 1.0f };
 			if (!args.empty())
 			{
 				float parsed{ 0.0f };
@@ -438,10 +451,9 @@ namespace zen
 		const uint32_t envBrdfLutSrv{ (probeReady || skyLightReady) && skyLight != nullptr
 			? skyLight->EnvBrdfLutSrv() : rhi::InvalidBindlessIndex };
 
-		// ---- レイトレースシーン(BLAS/TLAS)+ DXR プローブベイク(gi.bakeprobe)。 ----
-		// TLAS は毎フレーム再ビルド(標準形)。ベイク要求はカメラ位置で消費し、焼けた SH を
-		// **拡散アンビエントへ差し替える**(レイが可視性を運ぶので屋内で空の寄与が正しく消える。
-		// 鏡面(prefilteredEnv)は従来のスカイ/プローブのまま)。
+		// ---- レイトレースシーン(BLAS/TLAS)+ 適応プローブボリュームベイク(gi.bakevolume)。 ----
+		// TLAS は毎フレーム再ビルド(標準形)。焼けた SH プールを拡散アンビエントへ供給する
+		// (レイが可視性を運ぶので屋内で空の寄与が正しく消える。鏡面(prefilteredEnv)は従来のまま)。
 		if (scene != nullptr && _device.SupportsRayTracing())
 		{
 			scene->GetRayTracingScene().Update(graph, scene->GetMeshFeature());
@@ -454,36 +466,52 @@ namespace zen
 			if (GVolumeBakeRequested)
 			{
 				GVolumeBakeRequested = false;
-				// グリッド範囲 = 全メッシュインスタンスの平行移動の AABB + 余白(メッシュ AABB は
-				// 未保持のための近似。インポートはノード分割なので実用上シーンを覆う)。
-				Vector3f boundsMin{ 0.0f, 0.0f, 0.0f };
-				Vector3f boundsMax{ 0.0f, 0.0f, 0.0f };
-				bool any{ false };
+				// ジオメトリ分布 = 各インスタンスのワールド AABB(メッシュのローカル AABB を transform で
+				// 変換した 8 頂点の AABB)。AABB が重なるセルが高密度ブリック(L0)になる。
+				std::vector<ProbeBakePass::GeometryBounds> geometryBounds;
+				geometryBounds.reserve(scene->GetMeshFeature().Instances().size());
 				for (const MeshInstance& instance : scene->GetMeshFeature().Instances())
 				{
+					if (instance.mesh == nullptr || !instance.mesh->IsValid())
+					{
+						continue;
+					}
+					const Vector3f localMin{ instance.mesh->BoundsMin() };
+					const Vector3f localMax{ instance.mesh->BoundsMax() };
 					float im[16];
-					std::memcpy(im, &instance.transform, sizeof(im));
-					const Vector3f p{ im[12], im[13], im[14] };
-					if (!any)
+					std::memcpy(im, &instance.transform, sizeof(im)); // 列優先 m[c*4+r]
+					ProbeBakePass::GeometryBounds world{};
+					bool first{ true };
+					for (uint32_t corner{ 0 }; corner < 8; ++corner)
 					{
-						boundsMin = p;
-						boundsMax = p;
-						any = true;
+						const float lx{ (corner & 1u) != 0 ? localMax.GetX() : localMin.GetX() };
+						const float ly{ (corner & 2u) != 0 ? localMax.GetY() : localMin.GetY() };
+						const float lz{ (corner & 4u) != 0 ? localMax.GetZ() : localMin.GetZ() };
+						const float wx{ im[0] * lx + im[4] * ly + im[8] * lz + im[12] };
+						const float wy{ im[1] * lx + im[5] * ly + im[9] * lz + im[13] };
+						const float wz{ im[2] * lx + im[6] * ly + im[10] * lz + im[14] };
+						if (first)
+						{
+							world.min = Vector3f{ wx, wy, wz };
+							world.max = world.min;
+							first = false;
+						}
+						else
+						{
+							world.min = Vector3f{ (std::min)(world.min.GetX(), wx),
+								(std::min)(world.min.GetY(), wy), (std::min)(world.min.GetZ(), wz) };
+							world.max = Vector3f{ (std::max)(world.max.GetX(), wx),
+								(std::max)(world.max.GetY(), wy), (std::max)(world.max.GetZ(), wz) };
+						}
 					}
-					else
-					{
-						boundsMin = Vector3f{ (std::min)(boundsMin.GetX(), p.GetX()),
-							(std::min)(boundsMin.GetY(), p.GetY()), (std::min)(boundsMin.GetZ(), p.GetZ()) };
-						boundsMax = Vector3f{ (std::max)(boundsMax.GetX(), p.GetX()),
-							(std::max)(boundsMax.GetY(), p.GetY()), (std::max)(boundsMax.GetZ(), p.GetZ()) };
-					}
+					geometryBounds.push_back(world);
 				}
-				if (any)
-				{
-					const Vector3f pad{ 2.0f, 2.0f, 2.0f };
-					_probeBakePass->RequestVolumeBake(boundsMin - pad, boundsMax + pad, GVolumeBakeSpacing);
-				}
+				_probeBakePass->RequestVolumeBake(
+					Span<const ProbeBakePass::GeometryBounds>{ geometryBounds.data(), geometryBounds.size() },
+					GVolumeBakeSpacing);
 			}
+			// 毎フレーム: インデックス格子/ブリックメタをトランジェントへ(ライティング/ベイク/デバッグ球が参照)。
+			_probeBakePass->PrepareFrame();
 			if (_probeBakePass->HasPendingVolumeWork())
 			{
 				// 太陽 = 先頭 DirectionalLight(無ければゼロ=空のみ)。
@@ -512,14 +540,19 @@ namespace zen
 			clusterGrid = _clusteredLightCulling->AddPasses(graph, view, *scene);
 		}
 
-		// ---- プローブボリューム GI(gi.bakevolume): 完了時のみライティングへ供給(ベイク中は空 SH のまま)。 ----
-		const bool probeVolumeReady{ _probeBakePass->VolumeReady() };
-		const uint32_t probeVolumeShSrv{ probeVolumeReady ? _probeBakePass->VolumeAtlasSrv() : rhi::InvalidBindlessIndex };
+		// ---- 適応プローブボリューム GI(gi.bakevolume): 完了時のみライティングへ供給(ベイク中は空 SH のまま)。 ----
+		const bool probeVolumeReady{ _probeBakePass->VolumeSampleReady() };
+		const uint32_t probeIndexGridSrv{ probeVolumeReady ? _probeBakePass->IndexGridSrv() : rhi::InvalidBindlessIndex };
+		const uint32_t probeIndexGridOffset{ probeVolumeReady ? _probeBakePass->IndexGridOffsetBytes() : 0u };
+		const uint32_t probeBrickMetaSrv{ probeVolumeReady ? _probeBakePass->BrickMetaSrv() : rhi::InvalidBindlessIndex };
+		const uint32_t probeBrickMetaOffset{ probeVolumeReady ? _probeBakePass->BrickMetaOffsetBytes() : 0u };
+		const uint32_t probePoolSrv{ probeVolumeReady ? _probeBakePass->PoolSrv() : rhi::InvalidBindlessIndex };
 		const Vector3f probeGridOrigin{ probeVolumeReady ? _probeBakePass->GridOrigin() : Vector3f{ 0.0f, 0.0f, 0.0f } };
-		const Vector3f probeGridSpacing{ probeVolumeReady ? _probeBakePass->GridSpacing() : Vector3f{ 1.0f, 1.0f, 1.0f } };
-		const uint32_t probeGridCountX{ probeVolumeReady ? _probeBakePass->GridCounts()[0] : 0u };
-		const uint32_t probeGridCountY{ probeVolumeReady ? _probeBakePass->GridCounts()[1] : 0u };
-		const uint32_t probeGridCountZ{ probeVolumeReady ? _probeBakePass->GridCounts()[2] : 0u };
+		const float probeCellSize{ probeVolumeReady ? _probeBakePass->CellSizeWs() : 1.0f };
+		const float probeNormalBias{ probeVolumeReady ? _probeBakePass->NormalBiasWs() : 0.0f };
+		const uint32_t probeGridCountX{ probeVolumeReady ? _probeBakePass->CellCounts()[0] : 0u };
+		const uint32_t probeGridCountY{ probeVolumeReady ? _probeBakePass->CellCounts()[1] : 0u };
+		const uint32_t probeGridCountZ{ probeVolumeReady ? _probeBakePass->CellCounts()[2] : 0u };
 
 		struct LightingPassData
 		{
@@ -575,7 +608,8 @@ namespace zen
 			},
 			[device = &_device, lightingPipeline, pointLights, spotLights, directionalLights, viewConstantsVa,
 				skyIrradianceShSrv, prefilteredEnvSrv, envBrdfLutSrv,
-				probeVolumeShSrv, probeGridOrigin, probeGridSpacing, probeGridCountX, probeGridCountY, probeGridCountZ,
+				probeIndexGridSrv, probeIndexGridOffset, probeBrickMetaSrv, probeBrickMetaOffset, probePoolSrv,
+				probeGridOrigin, probeCellSize, probeNormalBias, probeGridCountX, probeGridCountY, probeGridCountZ,
 				sunShadow, localShadow, shadowNormalBiasScale, shadowDistance, shadowInvResolution, shadowDebugCascades,
 				spotShadowInvResolution, spotShadowNormalOffset, pointShadowBias, clusterGrid](
 				const RenderGraphRegistry& registry, const LightingPassData& passData, rhi::CommandContext& commandContext)
@@ -597,10 +631,15 @@ namespace zen
 				constants.prefilteredEnvIndex = prefilteredEnvSrv;
 				constants.envBrdfLutIndex = envBrdfLutSrv;
 				constants.prefilteredMipCount = SkyLightFeature::kPrefilteredMipCount;
-				// ---- プローブボリューム GI(無効 index = 未ベイク=空 SH のまま)。 ----
-				constants.probeVolumeShIndex = probeVolumeShSrv;
+				// ---- 適応プローブボリューム GI(無効 index = 未ベイク=空 SH のまま)。 ----
+				constants.probeIndexGridIndex = probeIndexGridSrv;
+				constants.probeIndexGridOffset = probeIndexGridOffset;
+				constants.probeBrickMetaIndex = probeBrickMetaSrv;
+				constants.probeBrickMetaOffset = probeBrickMetaOffset;
+				constants.probePoolIndex = probePoolSrv;
 				constants.probeGridOriginWs = probeGridOrigin;
-				constants.probeGridSpacingWs = probeGridSpacing;
+				constants.probeCellSizeWs = probeCellSize;
+				constants.probeNormalBiasWs = probeNormalBias;
 				constants.probeGridCountX = probeGridCountX;
 				constants.probeGridCountY = probeGridCountY;
 				constants.probeGridCountZ = probeGridCountZ;
