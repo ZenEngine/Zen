@@ -24,21 +24,27 @@ namespace zen
 	*
 	* 使い方:
 	*   1. CreateTexture/ImportTextureで仮想リソースを宣言する。
-	*   2. AddRasterPass/AddComputePass/AddAsyncComputePassでパスとそのアクセスを宣言する。
-	*   3. Compile()でカリング・物理リソース割り当て・バリア導出を行う。
-	*   4. Execute()でコマンドの記録とサブミットを行う(Presentとプールのエージングは呼び出し側)。
+	*   2. CreateSRV/CreateUAV/CreateRTV/CreateDSVでビュー(サブリソース範囲)を作る。
+	*   3. AddRasterPass/AddComputePass/AddAsyncComputePassでパスとそのアクセスをビュー単位で宣言する。
+	*   4. Compile()でカリング・物理リソース割り当て・バリア導出を行う。
+	*   5. Execute()でコマンドの記録とサブミットを行う(Presentとプールのエージングは呼び出し側)。
 	*
 	* 設計:
-	* - ハンドルは**リソースの同一性**を表す(version-less 意味論)。Read/Write は宣言時点の最新
-	*   バージョンへ自動束縛され、依存関係は内部のバージョン単位で追跡される(WAW は宣言順で連鎖)。
-	*   write が返す新ハンドルは同じリソースを指すため、連鎖させてもさせなくても等価。
+	* - テクスチャハンドルは**リソースの同一性**を表す(version-less)。アクセスはビュー
+	*   (SRV/UAV/RTV/DSV = 元テクスチャ + サブリソース範囲)単位で宣言し、依存関係は
+	*   **サブリソース範囲の重なり**で追跡される(mip0 への書き込みと mip1 の読み取りは独立)。
+	* - 書き込み順序は宣言順(immediate-mode 構築)。内部ではバージョン(SSA 世代)が
+	*   サブリソース範囲付きで積まれ、読み取りは範囲を最新被覆するバージョン群へ束縛される。
 	* - 「論理リソースの現在のハンドル」(物理差し替えを伴う SceneColor 等)は Blackboard() で共有する。
-	* - 出力が消費されないパスは参照カウントでカリングされる。
+	* - 出力が消費されないパスは参照カウントでカリングされる(サブリソース単位の依存を尊重)。
 	* - バリアは宣言されたPipelineAccessから自動導出される。レイアウト遷移が必要なテクスチャだけ
-	*   TextureBarrierになり、それ以外はパス単位でマージされたグローバルバリア1つに畳まれる。
+	*   TextureBarrier(サブリソース範囲付き)になり、それ以外はパス単位でマージされた
+	*   グローバルバリア1つに畳まれる。範囲全体が同一状態なら 1 バリアに融合される。
 	* - 同一キュー上で1パス以上離れた遷移はSplit Barrier(Begin/End)に分割される。
 	* - トランジェントテクスチャはGPUヒープの時分割で配置され、寿命が重ならないリソース同士は
-	*   同じメモリにエイリアスされる(最初の使用時にdiscardバリアで有効化)。
+	*   同じメモリにエイリアスされる(最初の使用時に全サブリソースのdiscardバリアで有効化)。
+	* - 宣言の誤り(範囲外ビュー・同一パス内のサブリソース衝突等)は検証エラーとして記録される
+	*   (ValidationErrorCount。テストが検査できるようアサートでなくログ+クランプ)。
 	*
 	* 非同期コンピュート:
 	* - AddAsyncComputePassのパスはコンピュートキューの「バッチ」(連続する非同期パス群)として
@@ -66,7 +72,7 @@ namespace zen
 
 		/**
 		* グラフ管理外のテクスチャ(バックバッファ等)をインポートする。
-		* @param currentAccess 現在のアクセス状態。不明・内容破棄でよい場合はUndefined。
+		* @param currentAccess 現在のアクセス状態(全サブリソース一様の前提)。不明・内容破棄でよい場合はUndefined。
 		* @param finalAccess   グラフ終了時に遷移させる状態(例: Present)。Undefinedなら遷移しない。
 		*/
 		[[nodiscard]] RGTextureHandle ImportTexture(const char8_t* name, rhi::TextureHandle texture, const rhi::TextureDesc& desc,
@@ -75,6 +81,38 @@ namespace zen
 		[[nodiscard]] RGBufferHandle CreateBuffer(const char8_t* name, const rhi::BufferDesc& desc);
 		[[nodiscard]] RGBufferHandle ImportBuffer(const char8_t* name, rhi::BufferHandle buffer, const rhi::BufferDesc& desc,
 			rhi::PipelineAccess currentAccess, rhi::PipelineAccess finalAccess);
+
+		//------------------------------------------------------------------
+		// ビュー宣言(アクセス宣言はビュー単位で行う)
+		//------------------------------------------------------------------
+
+		/**
+		* SRV(任意の mip/slice 範囲。既定 = 全サブリソース)。colorSpace で sRGB 再解釈を上書きできる。
+		* dimension を指定すると次元を上書きできる(非配列テクスチャの Texture2DArray ビュー等。SPD 用)。
+		*/
+		[[nodiscard]] RGTextureSRV CreateSRV(RGTextureHandle texture,
+			const RGTextureSubresourceRange& range = {},
+			rhi::TextureViewColorSpace colorSpace = rhi::TextureViewColorSpace::Default,
+			rhi::TextureViewDimension dimension = rhi::TextureViewDimension::Default);
+
+		/**
+		* UAV(単一 mip 必須。既定 = mip0 全 slice)。dimension で次元上書き可(非配列テクスチャの
+		* RWTexture2DArray ビュー等。SPD の per-mip 出力)。
+		*/
+		[[nodiscard]] RGTextureUAV CreateUAV(RGTextureHandle texture,
+			const RGTextureSubresourceRange& range = RGTextureSubresourceRange::Mip(0),
+			rhi::TextureViewDimension dimension = rhi::TextureViewDimension::Default);
+
+		/** RTV(単一 mip 必須。既定 = mip0 全 slice。cube 面は Slice 指定)。 */
+		[[nodiscard]] RGTextureRTV CreateRTV(RGTextureHandle texture,
+			const RGTextureSubresourceRange& range = RGTextureSubresourceRange::Mip(0));
+
+		/** DSV(単一 mip 必須。既定 = mip0 全 slice)。 */
+		[[nodiscard]] RGTextureDSV CreateDSV(RGTextureHandle texture,
+			const RGTextureSubresourceRange& range = RGTextureSubresourceRange::Mip(0));
+
+		/** 宣言検証エラーの累計(範囲外ビュー・同一パス内サブリソース衝突等)。0 以外は宣言バグ。 */
+		[[nodiscard]] uint32_t ValidationErrorCount() const noexcept { return _validationErrors; }
 
 		//------------------------------------------------------------------
 		// パス追加
@@ -151,7 +189,7 @@ namespace zen
 		rhi::SyncPoint Execute();
 
 		/**
-		* コンパイル結果(passes/resources/edges + barriers/lifetimes/aliases/queueSyncs)をJSONに書き出す。
+		* コンパイル結果(passes/resources/views/edges + barriers/lifetimes/aliases/queueSyncs)をJSONに書き出す。
 		* Compile()の後に呼ぶこと。RenderGraphViewerツールでHTML可視化できる。
 		*/
 		bool ExportJson(const char8_t* filePath) const;
@@ -162,18 +200,45 @@ namespace zen
 
 		static constexpr uint16_t InvalidIndex16{ 0xFFFF };
 
-		/** リソースバージョン1つ分の依存情報。 */
+		/** ビュー種別(テクスチャビューのレコードが持つ)。 */
+		enum class RGViewType : uint8_t
+		{
+			Srv = 0,
+			Uav,
+			Rtv,
+			Dsv,
+		};
+
+		/** テクスチャビューのレコード。範囲は desc に対して解決・検証済みの具体値。 */
+		struct TextureViewRecord final
+		{
+			uint16_t textureIndex{ InvalidIndex16 };
+			RGViewType type{ RGViewType::Srv };
+			rhi::TextureViewColorSpace colorSpace{ rhi::TextureViewColorSpace::Default };
+			rhi::TextureViewDimension dimension{ rhi::TextureViewDimension::Default };
+			uint16_t baseMip{ 0 };
+			uint16_t mipCount{ 0 };
+			uint16_t baseSlice{ 0 };
+			uint16_t sliceCount{ 0 };
+		};
+
+		/** リソースバージョン1つ分の依存情報。テクスチャは書き込み範囲(解決済み)を持つ。 */
 		struct VersionInfo final
 		{
 			uint16_t producerPassIndex{ InvalidIndex16 };
 			uint16_t readerCount{ 0 };
-			/** このバージョンを読む全パスのアクセスの和集合。最初の読み取りで一括遷移する。 */
+			/** このバージョンを読む全パスのアクセスの和集合。読み取り遷移はこの状態へ一括で行う。 */
 			rhi::PipelineAccess readUnion{ rhi::PipelineAccess::Undefined };
-			bool readTransitionDone{ false };
+			/** 書き込み範囲(テクスチャのみ)。バージョン0 = 全サブリソース(初期状態)。 */
+			uint16_t baseMip{ 0 };
+			uint16_t mipCount{ 0 };
+			uint16_t baseSlice{ 0 };
+			uint16_t sliceCount{ 0 };
 		};
 
 		struct ResourceTrackingState final
 		{
+			/** バッファの現在アクセス(テクスチャは per-subresource の subAccess を使う)。 */
 			rhi::PipelineAccess currentAccess{ rhi::PipelineAccess::Undefined };
 			/** このリソースが受けた全アクセスの和集合(プール返却時のエイリアス同期用)。 */
 			rhi::PipelineAccess accessUnion{ rhi::PipelineAccess::Undefined };
@@ -203,12 +268,28 @@ namespace zen
 			bool imported{ false };
 			bool acquiredFromPool{ false };
 			uint32_t poolAllocationId{ 0xFFFFFFFFu };
-			uint16_t latestVersion{ 0 };
 			ResourceTrackingState state{};
 			PlacementInfo placement{};
 			std::pmr::vector<VersionInfo> versions;
+			/** per-subresource の現在アクセス(index = slice * numMipLevels + mip)。 */
+			std::pmr::vector<rhi::PipelineAccess> subAccess;
 
-			explicit TextureRecord(std::pmr::polymorphic_allocator<> allocator) : versions{ allocator } {}
+			explicit TextureRecord(std::pmr::polymorphic_allocator<> allocator)
+				: versions{ allocator }
+				, subAccess{ allocator }
+			{
+			}
+
+			[[nodiscard]] uint16_t SubresourceIndex(uint16_t mip, uint16_t slice) const noexcept
+			{
+				return static_cast<uint16_t>(slice * desc.numMipLevels + mip);
+			}
+
+			/** slice ドメイン。3D テクスチャのサブリソースは mip のみ(depth は slice ではない)なので 1。 */
+			[[nodiscard]] uint16_t SliceCount() const noexcept
+			{
+				return desc.dimension == rhi::TextureDimension::Texture3D ? uint16_t{ 1 } : desc.depthOrArraySize;
+			}
 		};
 
 		struct BufferRecord final
@@ -219,7 +300,6 @@ namespace zen
 			rhi::PipelineAccess importedFinalAccess{ rhi::PipelineAccess::Undefined };
 			bool imported{ false };
 			bool acquiredFromPool{ false };
-			uint16_t latestVersion{ 0 };
 			ResourceTrackingState state{};
 			std::pmr::vector<VersionInfo> versions;
 
@@ -250,6 +330,16 @@ namespace zen
 		template<typename PassData, typename SetupFn, typename ExecuteFn>
 		const PassData& AddPassInternal(const char8_t* name, RGPassType type, bool asyncCompute, SetupFn&& setup, ExecuteFn&& execute);
 
+		/** ビュー生成の共通経路(範囲解決+検証。エラーはログ+クランプで継続)。 */
+		uint16_t CreateTextureViewInternal(RGTextureHandle texture, RGViewType type,
+			const RGTextureSubresourceRange& range, rhi::TextureViewColorSpace colorSpace,
+			rhi::TextureViewDimension dimension);
+
+		/** 同一パス内のサブリソース衝突検証(setup 完了後に呼ぶ)。 */
+		void ValidatePassAccesses(const RenderGraphPass& pass);
+
+		void AddValidationError(const char8_t* message, const char8_t* resourceName);
+
 		void CullPasses();
 		void ComputeLastUses();
 		void BuildBatches();
@@ -272,6 +362,7 @@ namespace zen
 
 		std::pmr::vector<TextureRecord> _textures{ &_memoryResource };
 		std::pmr::vector<BufferRecord> _buffers{ &_memoryResource };
+		std::pmr::vector<TextureViewRecord> _textureViews{ &_memoryResource };
 		std::pmr::vector<RenderGraphPass*> _passes{ &_memoryResource };
 		std::pmr::vector<Batch> _batches{ &_memoryResource };
 
@@ -280,12 +371,14 @@ namespace zen
 		rhi::GlobalBarrier _epilogueGlobalBarrier{};
 		bool _hasEpilogueGlobalBarrier{ false };
 
+		uint32_t _validationErrors{ 0 };
 		bool _compiled{ false };
 	};
 
 	/**
-	* Setupラムダに渡されるビルダー。パスのリソースアクセスを宣言する。
+	* Setupラムダに渡されるビルダー。パスのリソースアクセスを**ビュー単位**で宣言する。
 	* Read/Writeは宣言したアクセスに対応するバリアの自動発行を保証する。
+	* ステージ(SrvPixel/SrvCompute 等)はパス種別から推論される(明示 overload で上書き可能)。
 	*/
 	class RenderGraphBuilder final
 	{
@@ -300,20 +393,23 @@ namespace zen
 		RenderGraphBuilder(const RenderGraphBuilder&) = delete;
 		RenderGraphBuilder& operator=(const RenderGraphBuilder&) = delete;
 
-		/** 読み取りアクセスを宣言する。accessはSrvPixel/SrvCompute/CopySrc等のRead系であること。 */
-		RGTextureHandle Read(RGTextureHandle handle, rhi::PipelineAccess access);
+		/** SRV 読み取りを宣言する。ステージはパス種別から推論(Compute→SrvCompute / Raster→SrvPixel)。 */
+		RGTextureSRV Read(RGTextureSRV srv);
+		/** SRV 読み取り(ステージ明示。SrvNonPixel 等)。 */
+		RGTextureSRV Read(RGTextureSRV srv, rhi::PipelineAccess access);
 		RGBufferHandle Read(RGBufferHandle handle, rhi::PipelineAccess access);
 
-		/** 書き込みアクセスを宣言する。新しいバージョンのハンドルを返す。 */
-		[[nodiscard]] RGTextureHandle Write(RGTextureHandle handle, rhi::PipelineAccess access);
-		[[nodiscard]] RGBufferHandle Write(RGBufferHandle handle, rhi::PipelineAccess access);
+		/** UAV 書き込みを宣言する。ステージはパス種別から推論(Compute→UavCompute / Raster→UavGraphics)。 */
+		RGTextureUAV Write(RGTextureUAV uav);
+		RGTextureUAV Write(RGTextureUAV uav, rhi::PipelineAccess access);
+		RGBufferHandle Write(RGBufferHandle handle, rhi::PipelineAccess access);
 
-		/** カラーターゲットとして使用する(Rasterパス専用)。新しいバージョンのハンドルを返す。 */
-		[[nodiscard]] RGTextureHandle UseColorTarget(RGTextureHandle handle, rhi::RenderTargetAction action,
-			const LinearColor& clearColor = {}, uint8_t mipLevel = 0);
+		/** カラーターゲットとして使用する(Rasterパス専用)。返り値は元テクスチャの identity ハンドル。 */
+		RGTextureHandle UseColorTarget(RGTextureRTV rtv, rhi::RenderTargetAction action,
+			const LinearColor& clearColor = {});
 
-		/** デプスターゲットとして使用する(Rasterパス専用)。 */
-		[[nodiscard]] RGTextureHandle UseDepthTarget(RGTextureHandle handle, rhi::DepthStencilTargetAction action,
+		/** デプスターゲットとして使用する(Rasterパス専用)。readOnly は深度テストのみ(DsvRead)。 */
+		RGTextureHandle UseDepthTarget(RGTextureDSV dsv, rhi::DepthStencilTargetAction action,
 			float clearDepth = 0.0f, bool readOnly = false);
 
 		/** 出力が消費されなくてもパスをカリングさせない。 */
@@ -325,6 +421,12 @@ namespace zen
 			// 非同期コンピュートパスはコンピュートキュー互換のアクセスしか宣言できない。
 			ZEN_EXPECTS(!_pass._asyncCompute || rhi::IsComputeQueueCompatible(access));
 		}
+
+		/** テクスチャアクセス宣言の共通経路(バージョン束縛+アクセス記録)。 */
+		void DeclareTextureAccess(uint16_t viewIndex, rhi::PipelineAccess access, bool write);
+
+		[[nodiscard]] rhi::PipelineAccess DefaultSrvAccess() const noexcept;
+		[[nodiscard]] rhi::PipelineAccess DefaultUavAccess() const noexcept;
 
 		RenderGraph& _renderGraph;
 		RenderGraphPass& _pass;
@@ -353,6 +455,8 @@ namespace zen
 
 		RenderGraphBuilder builder{ *this, *pass, passIndex };
 		setup(builder, executor->GetPassData());
+
+		ValidatePassAccesses(*pass);
 
 		return executor->GetPassData();
 	}

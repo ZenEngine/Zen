@@ -10,11 +10,13 @@
 /**
 * RenderGraphのコンパイル結果をJSONに書き出す。
 *
-* スキーマ(version 1):
-* - passes / resources / edges が基本。edgesはResourceGraph(パス→リソース版→パス)の意味を持つ。
-* - barriers / lifetimes / aliases / queueSyncs は派生情報として別セクション。
+* スキーマ(version 2):
+* - passes / resources / views / edges が基本。edgesはResourceGraph(パス→リソース版→パス)の意味を持つ。
+*   テクスチャの edge はビュー(V0..)とサブリソース範囲(baseMip/mipCount/baseSlice/sliceCount)を持つ。
+* - barriers / lifetimes / aliases / queueSyncs は派生情報として別セクション。テクスチャバリアは
+*   範囲指定時に subresources フィールドを持つ(無し = 全サブリソース)。
 * - 座標情報は持たない(レイアウトはビューア側で計算する)。
-* - "id" は機械可読な識別子(P0/T0/B0/batch0)、"name" は表示名で、常に分離される。
+* - "id" は機械可読な識別子(P0/T0/B0/V0/batch0)、"name" は表示名で、常に分離される。
 */
 namespace zen
 {
@@ -147,6 +149,7 @@ namespace zen
 		const auto passId = [](size_t index) { return String{ u8"P" } + ToStr(index); };
 		const auto textureId = [](size_t index) { return String{ u8"T" } + ToStr(index); };
 		const auto bufferId = [](size_t index) { return String{ u8"B" } + ToStr(index); };
+		const auto viewId = [](size_t index) { return String{ u8"V" } + ToStr(index); };
 		const auto batchId = [](size_t index) { return String{ u8"batch" } + ToStr(index); };
 
 		// 物理テクスチャハンドル → リソースID(バリアの解決用)。
@@ -162,7 +165,7 @@ namespace zen
 			return String{ u8"unknown" };
 		};
 
-		json += u8"{\n\"version\": 1,\n";
+		json += u8"{\n\"version\": 2,\n";
 
 		//------------------------------------------------------------------
 		// passes
@@ -208,6 +211,8 @@ namespace zen
 				json += FormatToString(record.desc.format);
 				json += String{ u8"\", \"width\": " } + ToStr(record.desc.width);
 				json += String{ u8", \"height\": " } + ToStr(record.desc.height);
+				json += String{ u8", \"mipLevels\": " } + ToStr(record.desc.numMipLevels);
+				json += String{ u8", \"arraySize\": " } + ToStr(record.desc.depthOrArraySize);
 				json += u8"}";
 				json += (++written < total) ? u8",\n" : u8"\n";
 			}
@@ -226,7 +231,35 @@ namespace zen
 		json += u8"],\n";
 
 		//------------------------------------------------------------------
+		// views (テクスチャビュー: 元テクスチャ + 種別 + サブリソース範囲)
+		//------------------------------------------------------------------
+		json += u8"\"views\": [\n";
+		for (size_t i{ 0 }; i < _textureViews.size(); ++i)
+		{
+			const TextureViewRecord& view{ _textureViews[i] };
+			const char8_t* typeName{ u8"SRV" };
+			switch (view.type)
+			{
+			case RGViewType::Uav: typeName = u8"UAV"; break;
+			case RGViewType::Rtv: typeName = u8"RTV"; break;
+			case RGViewType::Dsv: typeName = u8"DSV"; break;
+			case RGViewType::Srv: default: break;
+			}
+			json += String{ u8"  {\"id\": \"" } + viewId(i) + u8"\", \"texture\": \"" + textureId(view.textureIndex) + u8"\"";
+			json += String{ u8", \"type\": \"" } + typeName + u8"\"";
+			json += String{ u8", \"baseMip\": " } + ToStr(view.baseMip);
+			json += String{ u8", \"mipCount\": " } + ToStr(view.mipCount);
+			json += String{ u8", \"baseSlice\": " } + ToStr(view.baseSlice);
+			json += String{ u8", \"sliceCount\": " } + ToStr(view.sliceCount);
+			json += u8"}";
+			json += (i + 1 < _textureViews.size()) ? u8",\n" : u8"\n";
+		}
+		json += u8"],\n";
+
+		//------------------------------------------------------------------
 		// edges (ResourceGraph: 書き込み = パス→リソース版、読み取り = リソース版→パス)
+		// テクスチャはビューとサブリソース範囲を持つ。version は write = 生成した版、
+		// read = 範囲先頭サブリソースを最新被覆する版(部分読みでは代表値)。
 		//------------------------------------------------------------------
 		json += u8"\"edges\": [\n";
 		{
@@ -236,16 +269,39 @@ namespace zen
 				const RenderGraphPass& pass{ *_passes[i] };
 				for (const RenderGraphPass::TextureAccess& access : pass._textureAccesses)
 				{
+					const TextureRecord& record{ _textures[access.textureIndex] };
+					uint16_t version{ access.versionWatermark };
+					if (!access.write)
+					{
+						// 範囲先頭サブリソースの被覆版(watermark 以前で範囲を含む最新の版)。
+						version = 0;
+						for (uint16_t v{ access.versionWatermark }; v-- > 0;)
+						{
+							const VersionInfo& info{ record.versions[v] };
+							if (access.baseMip >= info.baseMip && access.baseMip < info.baseMip + info.mipCount
+								&& access.baseSlice >= info.baseSlice && access.baseSlice < info.baseSlice + info.sliceCount)
+							{
+								version = v;
+								break;
+							}
+						}
+					}
+
 					String edge{ u8"  {" };
 					if (access.write)
 					{
-						edge += String{ u8"\"from\": \"" } + passId(i) + u8"\", \"to\": \"" + textureId(access.handle.index) + u8"\", \"kind\": \"write\"";
+						edge += String{ u8"\"from\": \"" } + passId(i) + u8"\", \"to\": \"" + textureId(access.textureIndex) + u8"\", \"kind\": \"write\"";
 					}
 					else
 					{
-						edge += String{ u8"\"from\": \"" } + textureId(access.handle.index) + u8"\", \"to\": \"" + passId(i) + u8"\", \"kind\": \"read\"";
+						edge += String{ u8"\"from\": \"" } + textureId(access.textureIndex) + u8"\", \"to\": \"" + passId(i) + u8"\", \"kind\": \"read\"";
 					}
-					edge += String{ u8", \"version\": " } + ToStr(access.handle.version);
+					edge += String{ u8", \"version\": " } + ToStr(version);
+					edge += String{ u8", \"view\": \"" } + viewId(access.viewIndex) + u8"\"";
+					edge += String{ u8", \"baseMip\": " } + ToStr(access.baseMip);
+					edge += String{ u8", \"mipCount\": " } + ToStr(access.mipCount);
+					edge += String{ u8", \"baseSlice\": " } + ToStr(access.baseSlice);
+					edge += String{ u8", \"sliceCount\": " } + ToStr(access.sliceCount);
 					edge += String{ u8", \"access\": \"" } + AccessToString(access.access) + u8"\"}";
 					edges.push_back(std::move(edge));
 				}
@@ -254,13 +310,13 @@ namespace zen
 					String edge{ u8"  {" };
 					if (access.write)
 					{
-						edge += String{ u8"\"from\": \"" } + passId(i) + u8"\", \"to\": \"" + bufferId(access.handle.index) + u8"\", \"kind\": \"write\"";
+						edge += String{ u8"\"from\": \"" } + passId(i) + u8"\", \"to\": \"" + bufferId(access.bufferIndex) + u8"\", \"kind\": \"write\"";
 					}
 					else
 					{
-						edge += String{ u8"\"from\": \"" } + bufferId(access.handle.index) + u8"\", \"to\": \"" + passId(i) + u8"\", \"kind\": \"read\"";
+						edge += String{ u8"\"from\": \"" } + bufferId(access.bufferIndex) + u8"\", \"to\": \"" + passId(i) + u8"\", \"kind\": \"read\"";
 					}
-					edge += String{ u8", \"version\": " } + ToStr(access.handle.version);
+					edge += String{ u8", \"version\": " } + ToStr(access.version);
 					edge += String{ u8", \"access\": \"" } + AccessToString(access.access) + u8"\"}";
 					edges.push_back(std::move(edge));
 				}
@@ -287,6 +343,14 @@ namespace zen
 				text += String{ u8", \"after\": \"" } + AccessToString(barrier.after) + u8"\"";
 				text += u8", \"discard\": ";
 				text += (barrier.discard || barrier.before == rhi::PipelineAccess::Undefined) ? u8"true" : u8"false";
+				if (!barrier.subresources.IsAllSubresources())
+				{
+					text += String{ u8", \"subresources\": {\"baseMip\": " } + ToStr(barrier.subresources.baseMip);
+					text += String{ u8", \"mipCount\": " } + ToStr(barrier.subresources.mipCount);
+					text += String{ u8", \"firstSlice\": " } + ToStr(barrier.subresources.firstSlice);
+					text += String{ u8", \"sliceCount\": " } + ToStr(barrier.subresources.sliceCount);
+					text += u8"}";
+				}
 				text += u8", \"split\": \"";
 				text += split;
 				text += u8"\"}";

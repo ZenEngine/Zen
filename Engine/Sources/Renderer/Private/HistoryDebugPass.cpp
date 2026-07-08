@@ -47,34 +47,34 @@ namespace zen
 
 		struct HistoryDebugPassData
 		{
-			RGTextureHandle scene{};
-			RGTextureHandle depth{};
-			RGTextureHandle prev{};
-			RGTextureHandle output{};
+			RGTextureSRV scene{};
+			RGTextureSRV depth{};
+			RGTextureSRV prev{};
+			RGTextureUAV output{};
 		};
-		const HistoryDebugPassData& pass{ graph.AddComputePass<HistoryDebugPassData>(
+		(void)graph.AddComputePass<HistoryDebugPassData>(
 			u8"HistoryDebug",
 			[&](RenderGraphBuilder& builder, HistoryDebugPassData& passData)
 			{
-				passData.scene = builder.Read(sceneColor, rhi::PipelineAccess::SrvCompute);
-				passData.depth = builder.Read(sceneDepth, rhi::PipelineAccess::SrvCompute);
+				passData.scene = builder.Read(graph.CreateSRV(sceneColor));
+				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
 				if (hist.valid)
 				{
-					passData.prev = builder.Read(hist.prev, rhi::PipelineAccess::SrvCompute);
+					passData.prev = builder.Read(graph.CreateSRV(hist.prev));
 				}
-				passData.output = builder.Write(hist.cur, rhi::PipelineAccess::UavCompute);
+				passData.output = builder.Write(graph.CreateUAV(hist.cur));
 			},
 			[device = &_device, pipeline = _pipeline, mode, width, height,
 				historyValid = hist.valid, viewConstantsVa = view.ViewConstants()](
 				const RenderGraphRegistry& registry, const HistoryDebugPassData& passData, rhi::CommandContext& commandContext)
 			{
 				generated::targets::windows_dx12::gHistoryDebugConstantsCB constants{};
-				constants.sceneColorIndex = device->GetSrvIndex(registry.GetTexture(passData.scene));
+				constants.sceneColorIndex = registry.GetSrvIndex(passData.scene);
 				constants.prevIndex = historyValid
-					? device->GetSrvIndex(registry.GetTexture(passData.prev))
+					? registry.GetSrvIndex(passData.prev)
 					: rhi::InvalidBindlessIndex;
-				constants.depthIndex = device->GetSrvIndex(registry.GetTexture(passData.depth));
-				constants.outputUavIndex = device->GetUavIndex(registry.GetTexture(passData.output));
+				constants.depthIndex = registry.GetSrvIndex(passData.depth);
+				constants.outputUavIndex = registry.GetUavIndex(passData.output);
 				constants.blendFactor = 0.9f;
 				constants.mode = static_cast<uint32_t>(mode);
 				constants.historyValid = historyValid ? 1u : 0u;
@@ -84,8 +84,8 @@ namespace zen
 				commandContext.SetViewConstants(viewConstantsVa); // b1: PerView(invViewProj/prevViewProj)
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch((width + 7) / 8, (height + 7) / 8, 1);
-			}) };
+			});
 
-		return pass.output;
+		return hist.cur;
 	}
 }

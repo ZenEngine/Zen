@@ -11,9 +11,9 @@
 //   workGroupOffset = (0, 0)                                     // 部分矩形更新時は (left/64, top/64)。
 //                                                                // その場合タイル数も矩形から求める(ffxSpdSetup 参照)
 //   sourceIndex     = ソースの Texture2DArray SRV(非配列テクスチャは ArraySize=1 の配列ビューでよい)
-//   atomicIndex     = 要素数 sliceCount の RWStructuredBuffer<uint> UAV。初回使用前に 0 クリア必須
+//   atomicIndex     = sliceCount 個の uint を持つ RWByteAddressBuffer(idx*4 バイト)。初回使用前に 0 クリア必須
 //                     (シェーダーが使用後に 0 へ戻すので毎フレームのクリアは不要)。mips <= 6 なら未使用
-//   scratchIndex    = mip6 受け渡し用スクラッチ(RWStructuredBuffer<uint>、要素数 = sliceCount * 64 * 64 * 4)。
+//   scratchIndex    = mip6 受け渡し用スクラッチ(RWByteAddressBuffer、uint 要素数 = sliceCount * 64 * 64 * 4)。
 //                     クリア不要。mips <= 6 なら未使用(0 でよい)
 //   mipUavIndices   = 出力 mip1..12 の RWTexture2DArray UAV インデックス。
 //                     mipUavIndices[m >> 2][m & 3] = テクスチャ mip(m+1) の UAV(m = 0..mips-1)。未使用スロットは 0 でよい
@@ -38,8 +38,8 @@ struct SpdPassConstants
     uint2 workGroupOffset; // 部分矩形更新時のタイルオフセット(全面なら 0,0)
 
     uint sourceIndex;     // ソース(Texture2DArray<float4> SRV)
-    uint atomicIndex;     // グローバルアトミックカウンタ(RWStructuredBuffer<uint>、要素数 = スライス数)
-    uint scratchIndex;    // mip6 受け渡しスクラッチ(RWStructuredBuffer<uint>、要素数 = スライス数 * 64*64*4)
+    uint atomicIndex;     // グローバルアトミックカウンタ(RWByteAddressBuffer、uint 要素数 = スライス数)
+    uint scratchIndex;    // mip6 受け渡しスクラッチ(RWByteAddressBuffer、uint 要素数 = スライス数 * 64*64*4)
     uint pad0;            // 16B 境界合わせ(C++ ミラーの sizeof 一致条件)
 
     uint4 mipUavIndices[3]; // 出力 mip1..12 の UAV インデックス(4 個ずつパック)
@@ -84,24 +84,24 @@ void SpdStoreImpl(int2 p, float4 value, uint mip, uint slice)
     // 使えないため(ファイル冒頭コメント参照)、受け渡し分はアトミック交換でスクラッチへも書く。
     if (mip == 5 && gSpdConstants.mips > 6)
     {
-        RWStructuredBuffer<uint> scratch = (DescriptorHandle<RWStructuredBuffer<uint>>)gSpdConstants.scratchIndex;
+        RWByteAddressBuffer scratch = (DescriptorHandle<RWByteAddressBuffer>)gSpdConstants.scratchIndex;
         uint old;
-        InterlockedExchange(scratch[SpdScratchIndex(uint2(p), slice, 0)], asuint(value.x), old);
-        InterlockedExchange(scratch[SpdScratchIndex(uint2(p), slice, 1)], asuint(value.y), old);
-        InterlockedExchange(scratch[SpdScratchIndex(uint2(p), slice, 2)], asuint(value.z), old);
-        InterlockedExchange(scratch[SpdScratchIndex(uint2(p), slice, 3)], asuint(value.w), old);
+        scratch.InterlockedExchange(SpdScratchIndex(uint2(p), slice, 0) * 4, asuint(value.x), old);
+        scratch.InterlockedExchange(SpdScratchIndex(uint2(p), slice, 1) * 4, asuint(value.y), old);
+        scratch.InterlockedExchange(SpdScratchIndex(uint2(p), slice, 2) * 4, asuint(value.z), old);
+        scratch.InterlockedExchange(SpdScratchIndex(uint2(p), slice, 3) * 4, asuint(value.w), old);
     }
 }
 
 float4 SpdLoadMip5Impl(int2 p, uint slice)
 {
     // アトミック RMW(+0)で読むことでキャッシュを介さず他ワークグループの書き込みを見る
-    RWStructuredBuffer<uint> scratch = (DescriptorHandle<RWStructuredBuffer<uint>>)gSpdConstants.scratchIndex;
+    RWByteAddressBuffer scratch = (DescriptorHandle<RWByteAddressBuffer>)gSpdConstants.scratchIndex;
     uint4 raw;
-    InterlockedAdd(scratch[SpdScratchIndex(uint2(p), slice, 0)], 0, raw.x);
-    InterlockedAdd(scratch[SpdScratchIndex(uint2(p), slice, 1)], 0, raw.y);
-    InterlockedAdd(scratch[SpdScratchIndex(uint2(p), slice, 2)], 0, raw.z);
-    InterlockedAdd(scratch[SpdScratchIndex(uint2(p), slice, 3)], 0, raw.w);
+    scratch.InterlockedAdd(SpdScratchIndex(uint2(p), slice, 0) * 4, 0, raw.x);
+    scratch.InterlockedAdd(SpdScratchIndex(uint2(p), slice, 1) * 4, 0, raw.y);
+    scratch.InterlockedAdd(SpdScratchIndex(uint2(p), slice, 2) * 4, 0, raw.z);
+    scratch.InterlockedAdd(SpdScratchIndex(uint2(p), slice, 3) * 4, 0, raw.w);
     return asfloat(raw);
 }
 
@@ -121,16 +121,16 @@ void SpdStoreIntermediateImpl(uint x, uint y, float4 value)
 void SpdIncreaseAtomicCounterImpl(uint slice)
 {
     // アトミック演算なので coherent 修飾なしでもデバイス全体で一貫する
-    RWStructuredBuffer<uint> atomicBuf = (DescriptorHandle<RWStructuredBuffer<uint>>)gSpdConstants.atomicIndex;
-    InterlockedAdd(atomicBuf[slice], 1, gSpdCounter);
+    RWByteAddressBuffer atomicBuf = (DescriptorHandle<RWByteAddressBuffer>)gSpdConstants.atomicIndex;
+    atomicBuf.InterlockedAdd(slice * 4, 1, gSpdCounter);
 }
 
 void SpdResetAtomicCounterImpl(uint slice)
 {
     // 次ディスパッチの InterlockedAdd から確実に見えるよう、リセットもアトミックで行う
-    RWStructuredBuffer<uint> atomicBuf = (DescriptorHandle<RWStructuredBuffer<uint>>)gSpdConstants.atomicIndex;
+    RWByteAddressBuffer atomicBuf = (DescriptorHandle<RWByteAddressBuffer>)gSpdConstants.atomicIndex;
     uint old;
-    InterlockedExchange(atomicBuf[slice], 0, old);
+    atomicBuf.InterlockedExchange(slice * 4, 0, old);
 }
 
 // 平均(通常のカラーミップチェーン)
@@ -195,6 +195,17 @@ struct SpdMaxClient : ISpdClient
 
 //----------------------------------------------------------------------------------------------------------------
 // エントリポイント。Dispatch(xTiles, yTiles, sliceCount)
+
+// アトミックカウンタ(atomicIndex)の初回ゼロ初期化。SPD 本体は使用後に 0 へ戻すので、
+// バッファ生成直後の未定義値を消すために各カウンタ用バッファにつき一度だけ実行すればよい。
+// バッファは固定 64 スロット(= 対応スライス上限)で確保する前提なので全域をクリアする。
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsSpdClearAtomic(uint threadId : SV_DispatchThreadID)
+{
+    RWByteAddressBuffer atomicBuf = (DescriptorHandle<RWByteAddressBuffer>)gSpdConstants.atomicIndex;
+    atomicBuf.Store(threadId * 4, 0);
+}
 
 [numthreads(256, 1, 1)]
 [shader("compute")]

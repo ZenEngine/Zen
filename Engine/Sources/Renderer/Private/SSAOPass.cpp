@@ -150,61 +150,66 @@ namespace zen
 		const RGTextureHandle workingEdges{ makeAoTexture(u8"SsaoEdges", rhi::TextureFormat::R8_Unorm) };
 
 		// ---- パス 1: 深度プリフィルタ(NDC 深度 → view 空間深度 MIP ×5)。 ----
+		// 5 mip を per-mip UAV ビューで**正直に宣言**する(旧: whole Write 1 個の裏で per-mip UAV を
+		// 直接引いていた=グラフ追跡外)。
 		struct PrefilterPassData
 		{
-			RGTextureHandle srcDepth{};
-			RGTextureHandle workingDepth{};
+			RGTextureSRV srcDepth{};
+			RGTextureUAV workingDepthMips[kSsaoDepthMipLevels]{};
 		};
-		const PrefilterPassData& prefilter{ graph.AddComputePass<PrefilterPassData>(
+		(void)graph.AddComputePass<PrefilterPassData>(
 			u8"SsaoPrefilterDepths",
 			[&](RenderGraphBuilder& builder, PrefilterPassData& passData)
 			{
-				passData.srcDepth = builder.Read(sceneDepth, rhi::PipelineAccess::SrvCompute);
-				passData.workingDepth = builder.Write(workingDepth, rhi::PipelineAccess::UavCompute);
+				passData.srcDepth = builder.Read(graph.CreateSRV(sceneDepth));
+				for (uint16_t mip{ 0 }; mip < kSsaoDepthMipLevels; ++mip)
+				{
+					passData.workingDepthMips[mip] = builder.Write(
+						graph.CreateUAV(workingDepth, RGTextureSubresourceRange::Mip(mip)));
+				}
 			},
 			[device = &_device, pipeline = _prefilterPipeline, constants = baseConstants, width, height](
 				const RenderGraphRegistry& registry, const PrefilterPassData& passData, rhi::CommandContext& commandContext)
 			{
-				const rhi::TextureHandle workingDepthTexture{ registry.GetTexture(passData.workingDepth) };
 				SsaoPassConstants passConstants{ constants };
-				passConstants.input0Index = device->GetSrvIndex(registry.GetTexture(passData.srcDepth));
-				passConstants.output0Index = device->GetUavIndex(workingDepthTexture, 0);
-				passConstants.output1Index = device->GetUavIndex(workingDepthTexture, 1);
-				passConstants.output2Index = device->GetUavIndex(workingDepthTexture, 2);
-				passConstants.output3Index = device->GetUavIndex(workingDepthTexture, 3);
-				passConstants.output4Index = device->GetUavIndex(workingDepthTexture, 4);
+				passConstants.input0Index = registry.GetSrvIndex(passData.srcDepth);
+				passConstants.output0Index = registry.GetUavIndex(passData.workingDepthMips[0]);
+				passConstants.output1Index = registry.GetUavIndex(passData.workingDepthMips[1]);
+				passConstants.output2Index = registry.GetUavIndex(passData.workingDepthMips[2]);
+				passConstants.output3Index = registry.GetUavIndex(passData.workingDepthMips[3]);
+				passConstants.output4Index = registry.GetUavIndex(passData.workingDepthMips[4]);
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, passConstants);
 				// 1 スレッドが 2x2 ピクセル処理(16x16 タイル / グループ)。
 				commandContext.Dispatch((width + 15) / 16, (height + 15) / 16, 1);
-			}) };
+			});
 
 		// ---- パス 2: メイン GTAO(AO term + エッジ出力)。 ----
 		const int qualityLevel{ std::clamp(_settings.qualityLevel, 0, 3) };
 		struct MainPassData
 		{
-			RGTextureHandle workingDepth{};
-			RGTextureHandle normal{};
-			RGTextureHandle aoTerm{};
-			RGTextureHandle edges{};
+			RGTextureSRV workingDepth{};
+			RGTextureSRV normal{};
+			RGTextureUAV aoTerm{};
+			RGTextureUAV edges{};
 		};
 		const MainPassData& main{ graph.AddComputePass<MainPassData>(
 			u8"SsaoMain",
 			[&](RenderGraphBuilder& builder, MainPassData& passData)
 			{
-				passData.workingDepth = builder.Read(prefilter.workingDepth, rhi::PipelineAccess::SrvCompute);
-				passData.normal = builder.Read(gbufferNormal, rhi::PipelineAccess::SrvCompute);
-				passData.aoTerm = builder.Write(aoTermPing, rhi::PipelineAccess::UavCompute);
-				passData.edges = builder.Write(workingEdges, rhi::PipelineAccess::UavCompute);
+				passData.workingDepth = builder.Read(graph.CreateSRV(workingDepth));
+				passData.normal = builder.Read(graph.CreateSRV(gbufferNormal));
+				passData.aoTerm = builder.Write(graph.CreateUAV(aoTermPing));
+				passData.edges = builder.Write(graph.CreateUAV(workingEdges));
 			},
 			[device = &_device, pipeline = _mainPipelines[qualityLevel], constants = baseConstants, width, height](
 				const RenderGraphRegistry& registry, const MainPassData& passData, rhi::CommandContext& commandContext)
 			{
 				SsaoPassConstants passConstants{ constants };
-				passConstants.input0Index = device->GetSrvIndex(registry.GetTexture(passData.workingDepth));
-				passConstants.input1Index = device->GetSrvIndex(registry.GetTexture(passData.normal));
-				passConstants.output0Index = device->GetUavIndex(registry.GetTexture(passData.aoTerm));
-				passConstants.output1Index = device->GetUavIndex(registry.GetTexture(passData.edges));
+				passConstants.input0Index = registry.GetSrvIndex(passData.workingDepth);
+				passConstants.input1Index = registry.GetSrvIndex(passData.normal);
+				passConstants.output0Index = registry.GetUavIndex(passData.aoTerm);
+				passConstants.output1Index = registry.GetUavIndex(passData.edges);
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, passConstants);
 				commandContext.Dispatch((width + 7) / 8, (height + 7) / 8, 1);
@@ -213,40 +218,40 @@ namespace zen
 		// ---- パス 3: デノイズ(ピンポン)。denoisePasses=0 でも最終スケール適用のため 1 回は回す。 ----
 		struct DenoisePassData
 		{
-			RGTextureHandle srcAoTerm{};
-			RGTextureHandle edges{};
-			RGTextureHandle outAoTerm{};
+			RGTextureSRV srcAoTerm{};
+			RGTextureSRV edges{};
+			RGTextureUAV outAoTerm{};
 		};
 		const int denoisePassCount{ std::clamp(_settings.denoisePasses, 1, 3) };
-		RGTextureHandle currentAoTerm{ main.aoTerm };
+		RGTextureHandle currentAoTerm{ aoTermPing }; // main が書いた側から開始(version-less の identity)
 		RGTextureHandle spareAoTerm{ aoTermPong };
+		(void)main;
 		for (int pass{ 0 }; pass < denoisePassCount; ++pass)
 		{
 			const bool lastPass{ pass == denoisePassCount - 1 };
-			const DenoisePassData& denoise{ graph.AddComputePass<DenoisePassData>(
+			(void)graph.AddComputePass<DenoisePassData>(
 				lastPass ? u8"SsaoDenoiseLast" : u8"SsaoDenoise",
 				[&](RenderGraphBuilder& builder, DenoisePassData& passData)
 				{
-					passData.srcAoTerm = builder.Read(currentAoTerm, rhi::PipelineAccess::SrvCompute);
-					passData.edges = builder.Read(main.edges, rhi::PipelineAccess::SrvCompute);
-					passData.outAoTerm = builder.Write(spareAoTerm, rhi::PipelineAccess::UavCompute);
+					passData.srcAoTerm = builder.Read(graph.CreateSRV(currentAoTerm));
+					passData.edges = builder.Read(graph.CreateSRV(workingEdges));
+					passData.outAoTerm = builder.Write(graph.CreateUAV(spareAoTerm));
 				},
 				[device = &_device, pipeline = lastPass ? _denoiseLastPipeline : _denoisePipeline,
 					constants = baseConstants, width, height](
 					const RenderGraphRegistry& registry, const DenoisePassData& passData, rhi::CommandContext& commandContext)
 				{
 					SsaoPassConstants passConstants{ constants };
-					passConstants.input0Index = device->GetSrvIndex(registry.GetTexture(passData.srcAoTerm));
-					passConstants.input1Index = device->GetSrvIndex(registry.GetTexture(passData.edges));
-					passConstants.output0Index = device->GetUavIndex(registry.GetTexture(passData.outAoTerm));
+					passConstants.input0Index = registry.GetSrvIndex(passData.srcAoTerm);
+					passConstants.input1Index = registry.GetSrvIndex(passData.edges);
+					passConstants.output0Index = registry.GetUavIndex(passData.outAoTerm);
 					commandContext.SetPipeline(pipeline);
 					UploadPassConstants(*device, commandContext, passConstants);
 					// 1 スレッドが水平 2 ピクセル処理。
 					commandContext.Dispatch((width + 15) / 16, (height + 7) / 8, 1);
-				}) };
+				});
 
-			spareAoTerm = currentAoTerm;
-			currentAoTerm = denoise.outAoTerm;
+			std::swap(currentAoTerm, spareAoTerm); // 書いた側が次の入力(version-less の identity swap)
 		}
 
 		return currentAoTerm;

@@ -46,22 +46,22 @@ namespace zen
 
 		struct FxaaPassData
 		{
-			RGTextureHandle source{};
+			RGTextureSRV source{};
 			RGTextureHandle output{};
 		};
 		const FxaaPassData& pass{ graph.AddRasterPass<FxaaPassData>(
 			u8"Fxaa",
 			[&](RenderGraphBuilder& builder, FxaaPassData& passData)
 			{
-				passData.source = builder.Read(ldrColor, rhi::PipelineAccess::SrvPixel);
-				passData.output = builder.UseColorTarget(aaColor, rhi::RenderTargetAction::Clear_Store);
+				passData.source = builder.Read(graph.CreateSRV(ldrColor));
+				passData.output = builder.UseColorTarget(graph.CreateRTV(aaColor), rhi::RenderTargetAction::Clear_Store);
 			},
 			[device = &_device, pipeline = _pipeline, width, height](
 				const RenderGraphRegistry& registry, const FxaaPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。Fxaa.slang の FxaaPassConstants の生成ミラー。
 				shadergen::gFxaaConstantsCB constants{};
-				constants.colorIndex = device->GetSrvIndex(registry.GetTexture(passData.source));
+				constants.colorIndex = registry.GetSrvIndex(passData.source);
 				constants.texelSizeX = 1.0f / static_cast<float>(width);
 				constants.texelSizeY = 1.0f / static_cast<float>(height);
 				commandContext.SetPipeline(pipeline);

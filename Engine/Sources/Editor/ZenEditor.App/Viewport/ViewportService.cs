@@ -73,6 +73,12 @@ namespace ZenEditor.App.Viewport
             _ = Channel?.SendConsoleCommandAsync($"r.DebugView {modeIndex}");
         }
 
+        /// <summary>リファレンス・パストレーサ(r.PathTracer)の有効/無効をランタイムへ送る。未接続なら何もしない。</summary>
+        public void SetPathTracerEnabled(bool enabled)
+        {
+            _ = Channel?.SendConsoleCommandAsync($"r.PathTracer {(enabled ? 1 : 0)}");
+        }
+
         public void Start()
         {
             if (Host != null)

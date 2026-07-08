@@ -79,6 +79,8 @@ namespace zen::rhi
 		/** ビュー指定付き SRV(no-op: viewDesc は無視してダミーの既定 index を返す)。 */
 		[[nodiscard]] DescriptorIndex GetSrvIndex(TextureHandle handle, const TextureViewDesc&) const { return _textures.Get(handle).srvIndex; }
 		[[nodiscard]] DescriptorIndex GetUavIndex(TextureHandle handle, uint32_t /*mipLevel*/ = 0) const { return _textures.Get(handle).uavIndex; }
+		/** ビュー指定付き UAV(no-op: viewDesc は無視してダミーの既定 index を返す)。 */
+		[[nodiscard]] DescriptorIndex GetUavIndex(TextureHandle handle, const TextureViewDesc&) const { return _textures.Get(handle).uavIndex; }
 		[[nodiscard]] DescriptorIndex GetSrvIndex(BufferHandle handle) const { return _buffers.Get(handle).srvIndex; }
 		[[nodiscard]] DescriptorIndex GetUavIndex(BufferHandle handle) const { return _buffers.Get(handle).uavIndex; }
 

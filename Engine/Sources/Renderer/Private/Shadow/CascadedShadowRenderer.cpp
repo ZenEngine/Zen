@@ -125,21 +125,21 @@ namespace zen
 		// ---- リダクション本体(16×16 グループで groupshared 縮約 → グローバル atomic)。 ----
 		struct ReducePassData
 		{
-			RGTextureHandle depth{};
+			RGTextureSRV depth{};
 			RGBufferHandle buffer{};
 		};
 		const ReducePassData& reduce{ graph.AddComputePass<ReducePassData>(
 			u8"SdsmReduce",
 			[&](RenderGraphBuilder& builder, ReducePassData& passData)
 			{
-				passData.depth = builder.Read(sceneDepth, rhi::PipelineAccess::SrvCompute);
+				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
 				passData.buffer = builder.Write(init.buffer, rhi::PipelineAccess::UavCompute);
 			},
 			[device = &_device, pipeline = _reducePipeline, width, height](
 				const RenderGraphRegistry& registry, const ReducePassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadowgen::gDepthReduceCB constants{};
-				constants.depthTextureIndex = device->GetSrvIndex(registry.GetTexture(passData.depth));
+				constants.depthTextureIndex = registry.GetSrvIndex(passData.depth);
 				constants.outputUavIndex = device->GetUavIndex(registry.GetBuffer(passData.buffer));
 				constants.width = width;
 				constants.height = height;
@@ -300,7 +300,7 @@ namespace zen
 				u8"ShadowCascade",
 				[&](RenderGraphBuilder& builder, ShadowPassData& passData)
 				{
-					passData.depth = builder.UseDepthTarget(shadowMap, rhi::DepthStencilTargetAction::Clear_Store, 1.0f);
+					passData.depth = builder.UseDepthTarget(graph.CreateDSV(shadowMap), rhi::DepthStencilTargetAction::Clear_Store, 1.0f);
 					passData.packets = Span<const DrawPacket>{ shadowPackets.data(), shadowPackets.size() };
 				},
 				[pipeline = _pipeline, cascadeViewConstants](

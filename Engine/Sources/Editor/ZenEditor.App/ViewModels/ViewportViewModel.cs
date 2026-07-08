@@ -16,11 +16,18 @@ namespace ZenEditor.App.ViewModels
     {
         private readonly ViewportService _viewport;
 
-        /// <summary>r.DebugView のモード名(インデックス = CVar 値。C++ DebugViewMode と一致)。</summary>
+        /// <summary>
+        /// 表示モード名。先頭 8 個はインデックス = r.DebugView の CVar 値(C++ DebugViewMode と一致)。
+        /// 末尾の "Path Traced" だけは別系統(r.PathTracer)で、選択時は r.DebugView を 0 に戻す。
+        /// </summary>
         public IReadOnlyList<string> ViewModes { get; } = new[]
         {
             "Lit", "Albedo", "Normal", "Roughness", "Metallic", "Depth", "SSAO", "SceneColorHDR",
+            "Path Traced",
         };
+
+        /// <summary>"Path Traced" のインデックス(r.DebugView 系列の直後 = 末尾)。</summary>
+        private const int PathTracedModeIndex = 8;
 
         /// <summary>選択中の表示モード。変更でランタイムへ r.DebugView を送る。</summary>
         [ObservableProperty]
@@ -51,8 +58,19 @@ namespace ZenEditor.App.ViewModels
 
         partial void OnSelectedViewModeIndexChanged(int value)
         {
-            if (value >= 0)
+            if (value < 0)
             {
+                return;
+            }
+            if (value == PathTracedModeIndex)
+            {
+                // パストレーサはバッファ可視化(r.DebugView)と別系統。可視化を解除して有効化する。
+                _viewport.SetDebugViewMode(0);
+                _viewport.SetPathTracerEnabled(true);
+            }
+            else
+            {
+                _viewport.SetPathTracerEnabled(false);
                 _viewport.SetDebugViewMode(value);
             }
         }

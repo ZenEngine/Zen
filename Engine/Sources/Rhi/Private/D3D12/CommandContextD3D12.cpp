@@ -120,7 +120,9 @@ namespace zen::rhi
 			const TextureSlotD3D12& slot{ _device.GetTextureSlot(attachment.texture) };
 			ZEN_EXPECTS(attachment.mipLevel < slot.rtvs.size());
 
-			rtvHandles[i] = slot.rtvs[attachment.mipLevel].handle;
+			// mip + slice 範囲の RTV(既定=全 slice は生成済みの per-mip RTV。cube 面は slice 指定)。
+			rtvHandles[i] = _device.GetRtvDescriptor(attachment.texture, attachment.mipLevel,
+				attachment.firstSlice, attachment.sliceCount).handle;
 			width = (std::max)(1u, slot.desc.width >> attachment.mipLevel);
 			height = (std::max)(1u, slot.desc.height >> attachment.mipLevel);
 
@@ -157,16 +159,17 @@ namespace zen::rhi
 				ZEN_EXPECTS(info.depthStencil.depthAction != DepthStencilTargetAction::Clear_Store
 					&& info.depthStencil.depthAction != DepthStencilTargetAction::Clear_DontStore);
 				ZEN_EXPECTS(!slot.readOnlyDsvs.empty());
-				dsv = slot.readOnlyDsvs[0].handle;
 			}
 			else
 			{
 				ZEN_EXPECTS(!slot.dsvs.empty());
-				dsv = slot.dsvs[0].handle;
 			}
+			// mip + slice 範囲の DSV(既定=全 slice は生成済みの per-mip DSV)。
+			dsv = _device.GetDsvDescriptor(info.depthStencil.texture, info.depthStencil.mipLevel,
+				info.depthStencil.firstSlice, info.depthStencil.sliceCount, info.depthStencil.readOnly).handle;
 			dsvHandle = &dsv;
-			width = slot.desc.width;
-			height = slot.desc.height;
+			width = (std::max)(1u, slot.desc.width >> info.depthStencil.mipLevel);
+			height = (std::max)(1u, slot.desc.height >> info.depthStencil.mipLevel);
 
 			switch (info.depthStencil.depthAction)
 			{
@@ -335,29 +338,56 @@ namespace zen::rhi
 		const d3d12::SyncAccess after{ d3d12::ToTextureSyncAccess(barrier.after) };
 
 		// discard = エイリアシングの有効化。直前の使用者(beforeのsync)とは同期するが、
-		// レイアウトと内容は引き継がない(LayoutBefore=UNDEFINED + DISCARD)。
-		const bool discard{ barrier.discard || barrier.before == PipelineAccess::Undefined };
+		// レイアウトと内容は引き継がない(LayoutBefore=UNDEFINED)。
+		const bool undefinedBefore{ barrier.discard || barrier.before == PipelineAccess::Undefined };
+
+		// サブリソース範囲。既定(IsAllSubresources)は全サブリソース(IndexOrFirstMipLevel=0xFFFFFFFF)。
+		// 範囲指定時は「count 0 = base から残り全部」を desc で解決して具体値にする(mip チェーン内の
+		// SRV read / UAV write 分離など、mip/slice 単位のレイアウト遷移に使う)。
+		// 3D テクスチャのサブリソースは mip のみ(depth は slice ではない)なので NumArraySlices=1 固定。
+		const TextureSlotD3D12& slot{ device.GetTextureSlot(barrier.texture) };
+		D3D12_BARRIER_SUBRESOURCE_RANGE subresources
+		{
+			.IndexOrFirstMipLevel = 0xFFFFFFFFu,
+			.NumMipLevels = 0,
+			.FirstArraySlice = 0,
+			.NumArraySlices = 0,
+			.FirstPlane = 0,
+			.NumPlanes = 0
+		};
+		const TextureSubresourceRange& range{ barrier.subresources };
+		const bool wholeResource{ range.IsAllSubresources() };
+		if (!wholeResource)
+		{
+			const TextureDesc& desc{ slot.desc };
+			const bool is3D{ desc.dimension == TextureDimension::Texture3D };
+			const uint32_t mipCount{ range.mipCount != 0
+				? range.mipCount : static_cast<uint32_t>(desc.numMipLevels) - range.baseMip };
+			const uint32_t sliceCount{ is3D ? 1u : (range.sliceCount != 0
+				? range.sliceCount : static_cast<uint32_t>(desc.depthOrArraySize) - range.firstSlice) };
+			subresources.IndexOrFirstMipLevel = range.baseMip;
+			subresources.NumMipLevels = mipCount;
+			subresources.FirstArraySlice = is3D ? 0u : range.firstSlice;
+			subresources.NumArraySlices = sliceCount;
+			subresources.FirstPlane = 0;
+			subresources.NumPlanes = 1;
+		}
+
+		// DISCARD フラグは**全サブリソース対象のときのみ**有効(D3D12 の要件)。部分範囲の初回使用は
+		// LayoutBefore=UNDEFINED(+NO_ACCESS)のみで表現する(内容未定義の遷移として合法)。
+		const bool discardFlag{ undefinedBefore && wholeResource };
 
 		return D3D12_TEXTURE_BARRIER
 		{
 			.SyncBefore = (splitPhase == SplitBarrierPhase::End) ? D3D12_BARRIER_SYNC_SPLIT : before.sync,
 			.SyncAfter = (splitPhase == SplitBarrierPhase::Begin) ? D3D12_BARRIER_SYNC_SPLIT : after.sync,
-			.AccessBefore = discard ? D3D12_BARRIER_ACCESS_NO_ACCESS : before.access,
+			.AccessBefore = undefinedBefore ? D3D12_BARRIER_ACCESS_NO_ACCESS : before.access,
 			.AccessAfter = after.access,
-			.LayoutBefore = discard ? D3D12_BARRIER_LAYOUT_UNDEFINED : d3d12::ToTextureLayout(barrier.before),
+			.LayoutBefore = undefinedBefore ? D3D12_BARRIER_LAYOUT_UNDEFINED : d3d12::ToTextureLayout(barrier.before),
 			.LayoutAfter = d3d12::ToTextureLayout(barrier.after),
-			.pResource = device.GetTextureSlot(barrier.texture).resource.Get(),
-			.Subresources =
-			{
-				// 全サブリソースを対象にする。
-				.IndexOrFirstMipLevel = 0xFFFFFFFFu,
-				.NumMipLevels = 0,
-				.FirstArraySlice = 0,
-				.NumArraySlices = 0,
-				.FirstPlane = 0,
-				.NumPlanes = 0
-			},
-			.Flags = discard ? D3D12_TEXTURE_BARRIER_FLAG_DISCARD : D3D12_TEXTURE_BARRIER_FLAG_NONE
+			.pResource = slot.resource.Get(),
+			.Subresources = subresources,
+			.Flags = discardFlag ? D3D12_TEXTURE_BARRIER_FLAG_DISCARD : D3D12_TEXTURE_BARRIER_FLAG_NONE
 		};
 	}
 

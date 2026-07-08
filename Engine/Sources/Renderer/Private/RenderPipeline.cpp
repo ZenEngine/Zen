@@ -2,6 +2,7 @@
 #include "AutoExposurePass.h"
 #include "DebugDrawPass.h"
 #include "DebugViewPass.h"
+#include "HzbPass.h"
 #include "FxaaPass.h"
 #include "GizmoPass.h"
 #include "GridPass.h"
@@ -41,6 +42,7 @@
 #include <ZnCore/Strings/String.h> // AsChar(gi.bakevolume の引数パース)
 #include <ZnCore/Math/MathUtility.h>
 #include <algorithm>
+#include <cmath>
 #include <charconv>
 #include <vector>
 #include <ZnCore/Math/Matrix44.h>
@@ -70,10 +72,13 @@ namespace zen
 	// リンクされると実体が重複して設定が反映されなくなる(Debug=DLL 化で回避。ModuleApiName 参照)。
 	static CVarInt GCVarDebugView(u8"r.DebugView", 0,
 		u8"バッファ可視化: 0=None 1=Albedo 2=Normal 3=Roughness 4=Metallic 5=Depth 6=SSAO 7=SceneColorHDR "
-		u8"8=RTAlbedo 9=RTNormal 10=RTInstance(レイトレ検証) 11=AmbientSH(gi.bakevolume 前後比較)");
+		u8"8=RTAlbedo 9=RTNormal 10=RTInstance(レイトレ検証) 11=AmbientSH(gi.bakevolume 前後比較) 12=Hi-Z");
 
 	// エディタ床グリッド。lighting/sky の後・tonemap の前に Y=0 平面へ合成する(GridPass)。
-	static CVarInt GCVarGrid(u8"r.Grid", 1, u8"エディタ床グリッド表示: 0=Off 1=On");
+		// Hi-Z 可視化(r.DebugView 12)で表示するミップレベル。生成レベル数でクランプされる。
+		static CVarInt GCVarHzbMip(u8"r.Hzb.Mip", 0, u8"Hi-Z 可視化で表示するミップレベル(0=最詳細)");
+
+			static CVarInt GCVarGrid(u8"r.Grid", 1, u8"エディタ床グリッド表示: 0=Off 1=On");
 
 	// 自動露出(ヒストグラム + EV100 + 時間適応)。0 でマニュアル露出(Tonemap Settings の exposure)。
 	static CVarInt GCVarAutoExposure(u8"r.AutoExposure", 1, u8"自動露出: 0=Manual 1=Histogram");
@@ -209,6 +214,7 @@ namespace zen
 
 		// DXR プローブボリュームベイク(gi.bakevolume)。空間変化する拡散 GI を焼いてアンビエントへ供給する。
 		_probeBakePass = std::make_unique<ProbeBakePass>(device, shaders);
+		_pathTracerPass = std::make_unique<PathTracerPass>(device, shaders); // DXR 非対応なら内部で無効化
 
 		// 選択アウトライン(選択メッシュのマスク + エッジ検出合成。r.SelectionOutline)。
 		_selectionOutlinePass = std::make_unique<SelectionOutlinePass>(device, shaders);
@@ -240,6 +246,7 @@ namespace zen
 
 		// バッファ可視化(r.DebugView)。有効時はトーンマップの代わりに選択バッファを表示する。
 		_debugViewPass = std::make_unique<DebugViewPass>(device, shaders);
+		_hzbPass = std::make_unique<HzbPass>(device, shaders);
 
 		// CSM(r.Shadow)。太陽のカスケード深度パス群を生成し、ライティングが ShadowOutput を読む。
 		_shadowRenderer = std::make_unique<CascadedShadowRenderer>(device, shaders);
@@ -284,6 +291,12 @@ namespace zen
 
 	bool RenderPipeline::IsTaaEnabled() const
 	{
+		// パストレーサ有効時は TAA(とそのジッタ注入)を止める: 蓄積リセットの判定が
+		// unjittered viewProj のビット比較で、ジッタが入ると毎フレームリセットされてしまう。
+		if (GCVarPathTracer.Get() != 0 && _pathTracerPass != nullptr && _pathTracerPass->IsSupported())
+		{
+			return false;
+		}
 		return GetAaMode() == AaMode::Taa;
 	}
 
@@ -382,10 +395,10 @@ namespace zen
 			u8"GBuffer",
 			[&](RenderGraphBuilder& builder, GBufferPassData& passData)
 			{
-				passData.baseColor = builder.UseColorTarget(gBaseColor, rhi::RenderTargetAction::Clear_Store);
-				passData.normal = builder.UseColorTarget(gNormal, rhi::RenderTargetAction::Clear_Store);
-				passData.rm = builder.UseColorTarget(gRm, rhi::RenderTargetAction::Clear_Store);
-				passData.depth = builder.UseDepthTarget(viewportDepth, rhi::DepthStencilTargetAction::Clear_Store, 0.0f);
+				passData.baseColor = builder.UseColorTarget(graph.CreateRTV(gBaseColor), rhi::RenderTargetAction::Clear_Store);
+				passData.normal = builder.UseColorTarget(graph.CreateRTV(gNormal), rhi::RenderTargetAction::Clear_Store);
+				passData.rm = builder.UseColorTarget(graph.CreateRTV(gRm), rhi::RenderTargetAction::Clear_Store);
+				passData.depth = builder.UseDepthTarget(graph.CreateDSV(viewportDepth), rhi::DepthStencilTargetAction::Clear_Store, 0.0f);
 				passData.packets = Span<const DrawPacket>{ packets.data(), packets.size() };
 			},
 			[](const RenderGraphRegistry& /*registry*/, const GBufferPassData& passData, rhi::CommandContext& commandContext)
@@ -556,14 +569,14 @@ namespace zen
 
 		struct LightingPassData
 		{
-			RGTextureHandle baseColor{};
-			RGTextureHandle normal{};
-			RGTextureHandle rm{};
-			RGTextureHandle depth{};
-			RGTextureHandle ssao{};
-			RGTextureHandle shadowMaps[ShadowOutput::kCascadeCount]{};
-			RGTextureHandle spotShadowMaps[LocalShadowOutput::kMaxShadowedSpots]{};
-			RGTextureHandle pointShadowMaps[LocalShadowOutput::kPointFaces]{};
+			RGTextureSRV baseColor{};
+			RGTextureSRV normal{};
+			RGTextureSRV rm{};
+			RGTextureSRV depth{};
+			RGTextureSRV ssao{};
+			RGTextureSRV shadowMaps[ShadowOutput::kCascadeCount]{};
+			RGTextureSRV spotShadowMaps[LocalShadowOutput::kMaxShadowedSpots]{};
+			RGTextureSRV pointShadowMaps[LocalShadowOutput::kPointFaces]{};
 			RGTextureHandle output{};
 			RGBufferHandle clusterLightCount{};   // Clustered: per-cluster ライト件数(valid 時のみ Read)
 			RGBufferHandle clusterLightIndices{}; // Clustered: per-cluster ライトインデックス
@@ -579,24 +592,24 @@ namespace zen
 			u8"Passes.DeferredLighting",
 			[&](RenderGraphBuilder& builder, LightingPassData& passData)
 			{
-				passData.baseColor = builder.Read(gbuffer.baseColor, rhi::PipelineAccess::SrvPixel);
-				passData.normal = builder.Read(gbuffer.normal, rhi::PipelineAccess::SrvPixel);
-				passData.rm = builder.Read(gbuffer.rm, rhi::PipelineAccess::SrvPixel);
-				passData.depth = builder.Read(gbuffer.depth, rhi::PipelineAccess::SrvPixel);
-				passData.ssao = builder.Read(ssaoTerm, rhi::PipelineAccess::SrvPixel);
+				passData.baseColor = builder.Read(graph.CreateSRV(gbuffer.baseColor));
+				passData.normal = builder.Read(graph.CreateSRV(gbuffer.normal));
+				passData.rm = builder.Read(graph.CreateSRV(gbuffer.rm));
+				passData.depth = builder.Read(graph.CreateSRV(gbuffer.depth));
+				passData.ssao = builder.Read(graph.CreateSRV(ssaoTerm));
 				for (uint32_t i{ 0 }; i < sunShadow.count; ++i)
 				{
-					passData.shadowMaps[i] = builder.Read(sunShadow.maps[i], rhi::PipelineAccess::SrvPixel);
+					passData.shadowMaps[i] = builder.Read(graph.CreateSRV(sunShadow.maps[i]));
 				}
 				for (uint32_t i{ 0 }; i < localShadow.spotCount; ++i)
 				{
-					passData.spotShadowMaps[i] = builder.Read(localShadow.spotMaps[i], rhi::PipelineAccess::SrvPixel);
+					passData.spotShadowMaps[i] = builder.Read(graph.CreateSRV(localShadow.spotMaps[i]));
 				}
 				if (localShadow.pointEnabled)
 				{
 					for (uint32_t i{ 0 }; i < LocalShadowOutput::kPointFaces; ++i)
 					{
-						passData.pointShadowMaps[i] = builder.Read(localShadow.pointMaps[i], rhi::PipelineAccess::SrvPixel);
+						passData.pointShadowMaps[i] = builder.Read(graph.CreateSRV(localShadow.pointMaps[i]));
 					}
 				}
 				if (clusterGrid.valid)
@@ -604,7 +617,7 @@ namespace zen
 					passData.clusterLightCount = builder.Read(clusterGrid.lightCountBuffer, rhi::PipelineAccess::SrvPixel);
 					passData.clusterLightIndices = builder.Read(clusterGrid.lightIndicesBuffer, rhi::PipelineAccess::SrvPixel);
 				}
-				passData.output = builder.UseColorTarget(viewportColor, rhi::RenderTargetAction::Clear_Store);
+				passData.output = builder.UseColorTarget(graph.CreateRTV(viewportColor), rhi::RenderTargetAction::Clear_Store);
 			},
 			[device = &_device, lightingPipeline, pointLights, spotLights, directionalLights, viewConstantsVa,
 				skyIrradianceShSrv, prefilteredEnvSrv, envBrdfLutSrv,
@@ -616,11 +629,11 @@ namespace zen
 			{
 				// パス定数(b2)。DeferredLighting.slang の LightingPassConstants の生成ミラー。
 				shadergen::gLightingConstantsCB constants{};
-				constants.baseColorIndex = device->GetSrvIndex(registry.GetTexture(passData.baseColor));
-				constants.normalIndex = device->GetSrvIndex(registry.GetTexture(passData.normal));
-				constants.rmIndex = device->GetSrvIndex(registry.GetTexture(passData.rm));
-				constants.depthIndex = device->GetSrvIndex(registry.GetTexture(passData.depth));
-				constants.ssaoIndex = device->GetSrvIndex(registry.GetTexture(passData.ssao));
+				constants.baseColorIndex = registry.GetSrvIndex(passData.baseColor);
+				constants.normalIndex = registry.GetSrvIndex(passData.normal);
+				constants.rmIndex = registry.GetSrvIndex(passData.rm);
+				constants.depthIndex = registry.GetSrvIndex(passData.depth);
+				constants.ssaoIndex = registry.GetSrvIndex(passData.ssao);
 				constants.directionalLightBufferIndex = directionalLights != nullptr ? directionalLights->BufferSrv() : rhi::InvalidBindlessIndex;
 				constants.directionalLightCount = directionalLights != nullptr ? directionalLights->LightCount() : 0u;
 				constants.pointLightBufferIndex = pointLights != nullptr ? pointLights->BufferSrv() : rhi::InvalidBindlessIndex;
@@ -669,10 +682,10 @@ namespace zen
 					constants.shadowTexelSizes = Vector4f{
 						sunShadow.cascades[0].texelWorldSize, sunShadow.cascades[1].texelWorldSize,
 						sunShadow.cascades[2].texelWorldSize, sunShadow.cascades[3].texelWorldSize };
-					constants.shadowMapIndices[0] = device->GetSrvIndex(registry.GetTexture(passData.shadowMaps[0]));
-					constants.shadowMapIndices[1] = device->GetSrvIndex(registry.GetTexture(passData.shadowMaps[1]));
-					constants.shadowMapIndices[2] = device->GetSrvIndex(registry.GetTexture(passData.shadowMaps[2]));
-					constants.shadowMapIndices[3] = device->GetSrvIndex(registry.GetTexture(passData.shadowMaps[3]));
+					constants.shadowMapIndices[0] = registry.GetSrvIndex(passData.shadowMaps[0]);
+					constants.shadowMapIndices[1] = registry.GetSrvIndex(passData.shadowMaps[1]);
+					constants.shadowMapIndices[2] = registry.GetSrvIndex(passData.shadowMaps[2]);
+					constants.shadowMapIndices[3] = registry.GetSrvIndex(passData.shadowMaps[3]);
 					constants.shadowSplits = Vector4f{
 						sunShadow.splits[0], sunShadow.splits[1], sunShadow.splits[2], sunShadow.splits[3] };
 					constants.shadowNearPlane = sunShadow.nearPlane;
@@ -685,7 +698,7 @@ namespace zen
 				// ---- ローカルライトシャドウ(スポット先頭 4 灯 / ポイント先頭 1 灯)。 ----
 				for (uint32_t i{ 0 }; i < localShadow.spotCount; ++i)
 				{
-					const uint32_t srv{ device->GetSrvIndex(registry.GetTexture(passData.spotShadowMaps[i])) };
+					const uint32_t srv{ registry.GetSrvIndex(passData.spotShadowMaps[i]) };
 					switch (i)
 					{
 					case 0: constants.spotShadowMatrices[0] = localShadow.spotMatrices[0]; constants.spotShadowMapIndices[0] = srv; break;
@@ -701,12 +714,12 @@ namespace zen
 				{
 					constants.pointShadowEnabled = 1u;
 					constants.pointShadowBias = pointShadowBias;
-					constants.pointShadowMapIndices[0][0] = device->GetSrvIndex(registry.GetTexture(passData.pointShadowMaps[0]));
-					constants.pointShadowMapIndices[0][1] = device->GetSrvIndex(registry.GetTexture(passData.pointShadowMaps[1]));
-					constants.pointShadowMapIndices[0][2] = device->GetSrvIndex(registry.GetTexture(passData.pointShadowMaps[2]));
-					constants.pointShadowMapIndices[0][3] = device->GetSrvIndex(registry.GetTexture(passData.pointShadowMaps[3]));
-					constants.pointShadowMapIndices[1][0] = device->GetSrvIndex(registry.GetTexture(passData.pointShadowMaps[4]));
-					constants.pointShadowMapIndices[1][1] = device->GetSrvIndex(registry.GetTexture(passData.pointShadowMaps[5]));
+					constants.pointShadowMapIndices[0][0] = registry.GetSrvIndex(passData.pointShadowMaps[0]);
+					constants.pointShadowMapIndices[0][1] = registry.GetSrvIndex(passData.pointShadowMaps[1]);
+					constants.pointShadowMapIndices[0][2] = registry.GetSrvIndex(passData.pointShadowMaps[2]);
+					constants.pointShadowMapIndices[0][3] = registry.GetSrvIndex(passData.pointShadowMaps[3]);
+					constants.pointShadowMapIndices[1][0] = registry.GetSrvIndex(passData.pointShadowMaps[4]);
+					constants.pointShadowMapIndices[1][1] = registry.GetSrvIndex(passData.pointShadowMaps[5]);
 				}
 				commandContext.SetPipeline(lightingPipeline);
 				commandContext.SetViewConstants(viewConstantsVa); // b1: PerView(invViewProj/cameraWorldPos)
@@ -722,9 +735,34 @@ namespace zen
 		graph.Blackboard().Set(kBbSceneColor, sceneColor);
 		graph.Blackboard().Set(kBbSceneDepth, sceneDepth);
 
+		// ---- リファレンス・パストレーサ(r.PathTracer): シーンカラーをパストレース結果へ差し替える。 ----
+		// 空はミスシェーディング(スカイキューブ)・AA/GI は蓄積が担うため、後続のスカイ/雲/デバッグ球/TAA は
+		// スキップする。ラスタのライティングは消費者を失い graph の参照カウントで淘汰される(深度は
+		// グリッド/ピッキングが読むので生きる)。露出/トーンマップは共通経路=ラスタと直接比較できる。
+		const bool pathTracerActive{ GCVarPathTracer.Get() != 0 && scene != nullptr
+			&& _pathTracerPass->IsSupported() && scene->GetRayTracingScene().IsReady() };
+		if (pathTracerActive)
+		{
+			const int32_t bounces{ GCVarPathTracerBounces.Get() };
+			_pathTracerPass->Settings().maxBounces = static_cast<uint32_t>(std::clamp(bounces, 1, 16));
+			_pathTracerPass->Settings().radianceClamp = std::fmax(GCVarPathTracerClamp.Get(), 0.0f);
+
+			PathTracerInputs ptInputs{};
+			ptInputs.tlasSrv = scene->GetRayTracingScene().TlasSrv();
+			ptInputs.shadeTableSrv = scene->GetRayTracingScene().ShadeTableSrv();
+			ptInputs.shadeTableOffset = scene->GetRayTracingScene().ShadeTableOffsetBytes();
+			ptInputs.skyCubeSrv = skyLightReady ? skyLight->SourceCubemapSrv() : rhi::InvalidBindlessIndex;
+			ptInputs.materials = &scene->GetMaterialSystem();
+			ptInputs.directionalLights = directionalLights;
+			ptInputs.pointLights = pointLights;
+			ptInputs.spotLights = spotLights;
+			sceneColor = _pathTracerPass->AddPass(graph, ptInputs, view);
+			graph.Blackboard().Set(kBbSceneColor, sceneColor);
+		}
+
 		// ---- スカイ大気散乱: LUT 生成(CS ×4)→ HDR シーンカラーへフルスクリーン合成。未設定ならスキップ。
 		//      入出力は Blackboard(SceneColor/SceneDepth)経由。 ----
-		if (scene != nullptr && scene->GetSkyAtmosphereFeature().IsActive())
+		if (!pathTracerActive && scene != nullptr && scene->GetSkyAtmosphereFeature().IsActive())
 		{
 			AddSkyAtmospherePasses(graph, scene->GetSkyAtmosphereFeature(), directionalLights,
 				GCVarSkyLight.Get() != 0 ? &scene->GetSkyLightFeature() : nullptr, view);
@@ -734,7 +772,7 @@ namespace zen
 		// ---- ボリューメトリック雲(r.VolumetricClouds): スカイの上へ premultiplied alpha で合成。 ----
 		// 単位系(km/惑星半径)と太陽はスカイと共有する(スカイ非アクティブ時は既定パラメータ)。
 		const int32_t volumetricCloudsMode{ GCVarVolumetricClouds.Get() };
-		if (volumetricCloudsMode != 0)
+		if (!pathTracerActive && volumetricCloudsMode != 0)
 		{
 			const SkyAtmosphereParams defaultSkyParams{};
 			const SkyAtmosphereParams& skyParams{ scene != nullptr
@@ -750,7 +788,7 @@ namespace zen
 
 		// ---- プローブ格子のデバッグ球(r.GI.ShowProbes): 焼かれた SH がそのまま見える。 ----
 		// HDR ラスタなので TAA より前(TAA/Bloom 出力は RTV 無し)。遮蔽は深度 SRV の手動比較。
-		if (GCVarGiShowProbes.Get() != 0 && scene != nullptr && _device.SupportsRayTracing())
+		if (!pathTracerActive && GCVarGiShowProbes.Get() != 0 && scene != nullptr && _device.SupportsRayTracing())
 		{
 			sceneColor = _probeBakePass->AddDebugSpheresPass(graph, sceneColor, sceneDepth, view);
 			graph.Blackboard().Set(kBbSceneColor, sceneColor);
@@ -761,7 +799,7 @@ namespace zen
 		//   ここでラスタのカラーターゲットにはできない(後段に置くと BeginRendering の RTV アサートで落ちる)。
 		// IBL(プローブ優先・無ければスカイ)を Diffuse / Specular で可視化する HUD。球ごとに 1 draw。
 		const int32_t lightingSpheresMode{ GCVarDebugLightingSpheres.Get() };
-		if (lightingSpheresMode != 0 && scene != nullptr && (probeReady || skyLightReady))
+		if (!pathTracerActive && lightingSpheresMode != 0 && scene != nullptr && (probeReady || skyLightReady))
 		{
 			// カメラ基底(viewToWorld の列)。translation=col3、右/上=col0/col1、前方=-col2(RH: forward=-Z)。
 			const Matrix44f viewToWorld{ view.WorldToView().InverseFast() };
@@ -822,7 +860,7 @@ namespace zen
 				u8"DebugLightingSpheres",
 				[&](RenderGraphBuilder& builder, SpheresPassData& passData)
 				{
-					passData.output = builder.UseColorTarget(sceneColor, rhi::RenderTargetAction::Load_Store);
+					passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
 				},
 				[device = &_device, pipeline = _debugLightingSpheresPipeline, viewConstantsVa = view.ViewConstants(),
 					spheres, count, irradianceShSrv, prefEnvSrv, brdfLutSrv, mipCount](
@@ -852,7 +890,8 @@ namespace zen
 		// ---- TAA(r.TAA): 雲合成後の HDR へ履歴を蓄積(トーンマップ前=線形色で蓄積が正道)。 ----
 		// velocity は動的メッシュのみ描き、静的ピクセルは resolve 内のカメラ再投影がカバーする。
 		// ジッタの注入と PerView(prevViewProj/jitter)は ViewportRenderer の責務(ここは消費のみ)。
-		if (GetAaMode() == AaMode::Taa)
+		// パストレーサ有効時はスキップ(蓄積が AA を担う。IsTaaEnabled も false になりジッタ注入も止まる)。
+		if (!pathTracerActive && GetAaMode() == AaMode::Taa)
 		{
 			const MeshFeature* meshes{ scene != nullptr ? &scene->GetMeshFeature() : nullptr };
 			const RGTextureHandle velocity{ _velocityPass->AddPass(graph, sceneDepth, meshes, view) };
@@ -895,6 +934,15 @@ namespace zen
 				inputs.shadeTableOffset = scene->GetRayTracingScene().ShadeTableOffsetBytes();
 			}
 			inputs.ambientShSrv = skyIrradianceShSrv;
+			// Hi-Z モード(12)は深度ピラミッドを SPD で生成して可視化する。他モードでは生成しない
+			//(= コストゼロ)。r.Hzb.Mip で表示レベルを選ぶ。
+			if (debugViewValue == static_cast<int32_t>(DebugViewMode::Hzb))
+			{
+				const HzbResult hzb{ _hzbPass->AddPass(graph, sceneDepth, width, height) };
+				inputs.hzb = hzb.texture;
+				inputs.hzbMip = static_cast<uint32_t>(
+					std::clamp(GCVarHzbMip.Get(), 0, static_cast<int32_t>(hzb.mipLevels) - 1));
+			}
 			return _debugViewPass->AddPass(graph, inputs, width, height,
 				static_cast<DebugViewMode>(debugViewValue), _tonemapPass->Settings().exposure, nearPlane, view);
 		}
@@ -1077,10 +1125,10 @@ namespace zen
 				u8"ProbeFaceGBuffer",
 				[&](RenderGraphBuilder& builder, ProbeGBufferPassData& passData)
 				{
-					passData.baseColor = builder.UseColorTarget(faceBaseColor, rhi::RenderTargetAction::Clear_Store);
-					passData.normal = builder.UseColorTarget(faceNormal, rhi::RenderTargetAction::Clear_Store);
-					passData.rm = builder.UseColorTarget(faceRm, rhi::RenderTargetAction::Clear_Store);
-					passData.depth = builder.UseDepthTarget(faceDepth, rhi::DepthStencilTargetAction::Clear_Store, 0.0f);
+					passData.baseColor = builder.UseColorTarget(graph.CreateRTV(faceBaseColor), rhi::RenderTargetAction::Clear_Store);
+					passData.normal = builder.UseColorTarget(graph.CreateRTV(faceNormal), rhi::RenderTargetAction::Clear_Store);
+					passData.rm = builder.UseColorTarget(graph.CreateRTV(faceRm), rhi::RenderTargetAction::Clear_Store);
+					passData.depth = builder.UseDepthTarget(graph.CreateDSV(faceDepth), rhi::DepthStencilTargetAction::Clear_Store, 0.0f);
 					passData.packets = Span<const DrawPacket>{ packets.data(), packets.size() };
 				},
 				[](const RenderGraphRegistry& /*registry*/, const ProbeGBufferPassData& passData, rhi::CommandContext& commandContext)
@@ -1094,31 +1142,31 @@ namespace zen
 			// ---- 面のライティング(SSAO 無し=無効 index。シェーダ側で遮蔽なし扱い)。 ----
 			struct ProbeLightingPassData
 			{
-				RGTextureHandle baseColor{};
-				RGTextureHandle normal{};
-				RGTextureHandle rm{};
-				RGTextureHandle depth{};
+				RGTextureSRV baseColor{};
+				RGTextureSRV normal{};
+				RGTextureSRV rm{};
+				RGTextureSRV depth{};
 				RGTextureHandle output{};
 			};
 			const ProbeLightingPassData& faceLighting{ graph.AddRasterPass<ProbeLightingPassData>(
 				u8"ProbeFaceLighting",
 				[&](RenderGraphBuilder& builder, ProbeLightingPassData& passData)
 				{
-					passData.baseColor = builder.Read(faceGBuffer.baseColor, rhi::PipelineAccess::SrvPixel);
-					passData.normal = builder.Read(faceGBuffer.normal, rhi::PipelineAccess::SrvPixel);
-					passData.rm = builder.Read(faceGBuffer.rm, rhi::PipelineAccess::SrvPixel);
-					passData.depth = builder.Read(faceGBuffer.depth, rhi::PipelineAccess::SrvPixel);
-					passData.output = builder.UseColorTarget(faceLit, rhi::RenderTargetAction::Clear_Store);
+					passData.baseColor = builder.Read(graph.CreateSRV(faceGBuffer.baseColor));
+					passData.normal = builder.Read(graph.CreateSRV(faceGBuffer.normal));
+					passData.rm = builder.Read(graph.CreateSRV(faceGBuffer.rm));
+					passData.depth = builder.Read(graph.CreateSRV(faceGBuffer.depth));
+					passData.output = builder.UseColorTarget(graph.CreateRTV(faceLit), rhi::RenderTargetAction::Clear_Store);
 				},
 				[device = &_device, lightingPipeline = _pipeline, pointLights, spotLights, directionalLights,
 					viewConstantsVa = viewConstants.gpuAddress, captureShSrv, capturePrefilteredSrv, captureEnvBrdfSrv](
 					const RenderGraphRegistry& registry, const ProbeLightingPassData& passData, rhi::CommandContext& commandContext)
 				{
 					shadergen::gLightingConstantsCB constants{};
-					constants.baseColorIndex = device->GetSrvIndex(registry.GetTexture(passData.baseColor));
-					constants.normalIndex = device->GetSrvIndex(registry.GetTexture(passData.normal));
-					constants.rmIndex = device->GetSrvIndex(registry.GetTexture(passData.rm));
-					constants.depthIndex = device->GetSrvIndex(registry.GetTexture(passData.depth));
+					constants.baseColorIndex = registry.GetSrvIndex(passData.baseColor);
+					constants.normalIndex = registry.GetSrvIndex(passData.normal);
+					constants.rmIndex = registry.GetSrvIndex(passData.rm);
+					constants.depthIndex = registry.GetSrvIndex(passData.depth);
 					constants.ssaoIndex = rhi::InvalidBindlessIndex;
 					constants.directionalLightBufferIndex = directionalLights->BufferSrv();
 					constants.directionalLightCount = directionalLights->LightCount();
@@ -1265,17 +1313,17 @@ namespace zen
 
 		struct SkyLutPassData
 		{
-			RGTextureHandle output{};
-			RGTextureHandle transmittance{};
-			RGTextureHandle multiScattering{};
+			RGTextureUAV output{};
+			RGTextureSRV transmittance{};
+			RGTextureSRV multiScattering{};
 		};
 
 		// ---- 透過率 LUT(8x8 スレッドグループ)。 ----
-		const SkyLutPassData& transmittancePass{ graph.AddComputePass<SkyLutPassData>(
+		(void)graph.AddComputePass<SkyLutPassData>(
 			u8"SkyTransmittanceLut",
 			[&](RenderGraphBuilder& builder, SkyLutPassData& passData)
 			{
-				passData.output = builder.Write(transmittanceLut, rhi::PipelineAccess::UavCompute);
+				passData.output = builder.Write(graph.CreateUAV(transmittanceLut));
 			},
 			[device = &_device, pipeline = sky.TransmittanceLutPipeline(), atmosphere](
 				const RenderGraphRegistry& registry, const SkyLutPassData& passData, rhi::CommandContext& commandContext)
@@ -1283,21 +1331,21 @@ namespace zen
 				// パス定数(b2)。SkyTransmittanceLut.slang の SkyTransmittanceLutPassConstants の生成ミラー。
 				shadergen::gSkyTransmittanceConstantsCB constants{};
 				constants.atmosphere = atmosphere;
-				constants.outputUavIndex = device->GetUavIndex(registry.GetTexture(passData.output));
+				constants.outputUavIndex = registry.GetUavIndex(passData.output);
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch(
 					(SkyAtmosphereFeature::kTransmittanceLutWidth + 7) / 8,
 					(SkyAtmosphereFeature::kTransmittanceLutHeight + 7) / 8, 1);
-			}) };
+			});
 
 		// ---- 多重散乱 LUT(1 テクセル = 1 グループ、Z 64 方向を groupshared で合算)。 ----
-		const SkyLutPassData& multiScatteringPass{ graph.AddComputePass<SkyLutPassData>(
+		(void)graph.AddComputePass<SkyLutPassData>(
 			u8"SkyMultiScatteringLut",
 			[&](RenderGraphBuilder& builder, SkyLutPassData& passData)
 			{
-				passData.transmittance = builder.Read(transmittancePass.output, rhi::PipelineAccess::SrvCompute);
-				passData.output = builder.Write(multiScatteringLut, rhi::PipelineAccess::UavCompute);
+				passData.transmittance = builder.Read(graph.CreateSRV(transmittanceLut));
+				passData.output = builder.Write(graph.CreateUAV(multiScatteringLut));
 			},
 			[device = &_device, pipeline = sky.MultiScatteringLutPipeline(), atmosphere](
 				const RenderGraphRegistry& registry, const SkyLutPassData& passData, rhi::CommandContext& commandContext)
@@ -1305,23 +1353,23 @@ namespace zen
 				// パス定数(b2)。SkyMultiScatteringLut.slang の SkyMultiScatteringLutPassConstants の生成ミラー。
 				shadergen::gSkyMultiScatteringConstantsCB constants{};
 				constants.atmosphere = atmosphere;
-				constants.transmittanceLutIndex = device->GetSrvIndex(registry.GetTexture(passData.transmittance));
-				constants.outputUavIndex = device->GetUavIndex(registry.GetTexture(passData.output));
+				constants.transmittanceLutIndex = registry.GetSrvIndex(passData.transmittance);
+				constants.outputUavIndex = registry.GetUavIndex(passData.output);
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch(
 					SkyAtmosphereFeature::kMultiScatteringLutRes,
 					SkyAtmosphereFeature::kMultiScatteringLutRes, 1);
-			}) };
+			});
 
 		// ---- SkyView LUT(8x8 スレッドグループ)。 ----
-		const SkyLutPassData& skyViewPass{ graph.AddComputePass<SkyLutPassData>(
+		(void)graph.AddComputePass<SkyLutPassData>(
 			u8"SkyViewLut",
 			[&](RenderGraphBuilder& builder, SkyLutPassData& passData)
 			{
-				passData.transmittance = builder.Read(transmittancePass.output, rhi::PipelineAccess::SrvCompute);
-				passData.multiScattering = builder.Read(multiScatteringPass.output, rhi::PipelineAccess::SrvCompute);
-				passData.output = builder.Write(skyViewLut, rhi::PipelineAccess::UavCompute);
+				passData.transmittance = builder.Read(graph.CreateSRV(transmittanceLut));
+				passData.multiScattering = builder.Read(graph.CreateSRV(multiScatteringLut));
+				passData.output = builder.Write(graph.CreateUAV(skyViewLut));
 			},
 			[device = &_device, pipeline = sky.SkyViewLutPipeline(), atmosphere](
 				const RenderGraphRegistry& registry, const SkyLutPassData& passData, rhi::CommandContext& commandContext)
@@ -1329,32 +1377,32 @@ namespace zen
 				// パス定数(b2)。SkyViewLut.slang の SkyViewLutPassConstants の生成ミラー。
 				shadergen::gSkyViewConstantsCB constants{};
 				constants.atmosphere = atmosphere;
-				constants.transmittanceLutIndex = device->GetSrvIndex(registry.GetTexture(passData.transmittance));
-				constants.multiScatteringLutIndex = device->GetSrvIndex(registry.GetTexture(passData.multiScattering));
-				constants.outputUavIndex = device->GetUavIndex(registry.GetTexture(passData.output));
+				constants.transmittanceLutIndex = registry.GetSrvIndex(passData.transmittance);
+				constants.multiScatteringLutIndex = registry.GetSrvIndex(passData.multiScattering);
+				constants.outputUavIndex = registry.GetUavIndex(passData.output);
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch(
 					(SkyAtmosphereFeature::kSkyViewLutWidth + 7) / 8,
 					(SkyAtmosphereFeature::kSkyViewLutHeight + 7) / 8, 1);
-			}) };
+			});
 
 		// ---- Procedural SkyLight: SkyView LUT からキューブへ展開して IBL(SH9/プリフィルタ)を毎フレーム焼く。
 		//      太陽方向・大気変化に自動追従(UE の Real-Time Capture 相当)。 ----
 		if (skyLight != nullptr)
 		{
-			skyLight->CaptureFromSkyView(graph, skyViewPass.output,
+			skyLight->CaptureFromSkyView(graph, skyViewLut,
 				Span<const std::byte>{ reinterpret_cast<const std::byte*>(&atmosphere), sizeof(atmosphere) });
 		}
 
 		// ---- エアリアルパースペクティブ 3D LUT(4x4x4 スレッドグループ、32^3)。 ----
-		const SkyLutPassData& aerialPerspectivePass{ graph.AddComputePass<SkyLutPassData>(
+		(void)graph.AddComputePass<SkyLutPassData>(
 			u8"SkyAerialPerspectiveLut",
 			[&](RenderGraphBuilder& builder, SkyLutPassData& passData)
 			{
-				passData.transmittance = builder.Read(transmittancePass.output, rhi::PipelineAccess::SrvCompute);
-				passData.multiScattering = builder.Read(multiScatteringPass.output, rhi::PipelineAccess::SrvCompute);
-				passData.output = builder.Write(aerialPerspectiveLut, rhi::PipelineAccess::UavCompute);
+				passData.transmittance = builder.Read(graph.CreateSRV(transmittanceLut));
+				passData.multiScattering = builder.Read(graph.CreateSRV(multiScatteringLut));
+				passData.output = builder.Write(graph.CreateUAV(aerialPerspectiveLut));
 			},
 			[device = &_device, pipeline = sky.AerialPerspectiveLutPipeline(), atmosphere](
 				const RenderGraphRegistry& registry, const SkyLutPassData& passData, rhi::CommandContext& commandContext)
@@ -1362,14 +1410,14 @@ namespace zen
 				// パス定数(b2)。SkyAerialPerspectiveLut.slang の SkyAerialPerspectiveLutPassConstants の生成ミラー。
 				shadergen::gSkyAerialPerspectiveConstantsCB constants{};
 				constants.atmosphere = atmosphere;
-				constants.transmittanceLutIndex = device->GetSrvIndex(registry.GetTexture(passData.transmittance));
-				constants.multiScatteringLutIndex = device->GetSrvIndex(registry.GetTexture(passData.multiScattering));
-				constants.outputUavIndex = device->GetUavIndex(registry.GetTexture(passData.output));
+				constants.transmittanceLutIndex = registry.GetSrvIndex(passData.transmittance);
+				constants.multiScatteringLutIndex = registry.GetSrvIndex(passData.multiScattering);
+				constants.outputUavIndex = registry.GetUavIndex(passData.output);
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				constexpr uint32_t groups{ SkyAtmosphereFeature::kAerialPerspectiveResolution / 4 };
 				commandContext.Dispatch(groups, groups, groups);
-			}) };
+			});
 
 		// ---- スカイ合成: 深度 + LUT 群を読み、lit color へ premultiplied alpha でブレンドする。 ----
 		uint32_t skyFlags{ 0 };
@@ -1379,23 +1427,23 @@ namespace zen
 
 		struct SkyRayMarchPassData
 		{
-			RGTextureHandle transmittance{};
-			RGTextureHandle multiScattering{};
-			RGTextureHandle skyView{};
-			RGTextureHandle aerialPerspective{};
-			RGTextureHandle depth{};
+			RGTextureSRV transmittance{};
+			RGTextureSRV multiScattering{};
+			RGTextureSRV skyView{};
+			RGTextureSRV aerialPerspective{};
+			RGTextureSRV depth{};
 			RGTextureHandle output{};
 		};
 		const SkyRayMarchPassData& skyPass{ graph.AddRasterPass<SkyRayMarchPassData>(
 			u8"SkyRayMarching",
 			[&](RenderGraphBuilder& builder, SkyRayMarchPassData& passData)
 			{
-				passData.transmittance = builder.Read(transmittancePass.output, rhi::PipelineAccess::SrvPixel);
-				passData.multiScattering = builder.Read(multiScatteringPass.output, rhi::PipelineAccess::SrvPixel);
-				passData.skyView = builder.Read(skyViewPass.output, rhi::PipelineAccess::SrvPixel);
-				passData.aerialPerspective = builder.Read(aerialPerspectivePass.output, rhi::PipelineAccess::SrvPixel);
-				passData.depth = builder.Read(sceneDepth, rhi::PipelineAccess::SrvPixel);
-				passData.output = builder.UseColorTarget(sceneColor, rhi::RenderTargetAction::Load_Store);
+				passData.transmittance = builder.Read(graph.CreateSRV(transmittanceLut));
+				passData.multiScattering = builder.Read(graph.CreateSRV(multiScatteringLut));
+				passData.skyView = builder.Read(graph.CreateSRV(skyViewLut));
+				passData.aerialPerspective = builder.Read(graph.CreateSRV(aerialPerspectiveLut));
+				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
+				passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
 			},
 			[device = &_device, pipeline = sky.RayMarchingPipeline(), atmosphere, skyFlags](
 				const RenderGraphRegistry& registry, const SkyRayMarchPassData& passData, rhi::CommandContext& commandContext)
@@ -1403,11 +1451,11 @@ namespace zen
 				// パス定数(b2)。SkyRayMarching.slang の SkyRayMarchingPassConstants の生成ミラー。
 				shadergen::gSkyRayMarchingConstantsCB constants{};
 				constants.atmosphere = atmosphere;
-				constants.transmittanceLutIndex = device->GetSrvIndex(registry.GetTexture(passData.transmittance));
-				constants.multiScatteringLutIndex = device->GetSrvIndex(registry.GetTexture(passData.multiScattering));
-				constants.skyViewLutIndex = device->GetSrvIndex(registry.GetTexture(passData.skyView));
-				constants.aerialPerspectiveLutIndex = device->GetSrvIndex(registry.GetTexture(passData.aerialPerspective));
-				constants.depthTextureIndex = device->GetSrvIndex(registry.GetTexture(passData.depth));
+				constants.transmittanceLutIndex = registry.GetSrvIndex(passData.transmittance);
+				constants.multiScatteringLutIndex = registry.GetSrvIndex(passData.multiScattering);
+				constants.skyViewLutIndex = registry.GetSrvIndex(passData.skyView);
+				constants.aerialPerspectiveLutIndex = registry.GetSrvIndex(passData.aerialPerspective);
+				constants.depthTextureIndex = registry.GetSrvIndex(passData.depth);
 				constants.flags = skyFlags;
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);

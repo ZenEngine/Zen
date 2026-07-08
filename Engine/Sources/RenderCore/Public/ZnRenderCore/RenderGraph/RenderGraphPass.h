@@ -54,35 +54,51 @@ namespace zen
 	class ZNRENDERCORE_API RenderGraphPass final
 	{
 	public:
+		/**
+		* テクスチャアクセス 1 件(ビュー単位)。range はビューの解決済みサブリソース範囲のコピー
+		* (compile がビュー表を引かずに済む)。versionWatermark は宣言時点のバージョン数で、
+		* 「このアクセスが束縛したバージョン集合」(= watermark 以前で range を最新被覆する版)を
+		* カリング時に決定論的に再計算するために使う。write の場合、生成した新バージョンの index は
+		* versionWatermark 自身になる。
+		*/
 		struct TextureAccess final
 		{
-			RGTextureHandle handle{};
+			uint16_t textureIndex{ 0xFFFF };
+			uint16_t viewIndex{ 0xFFFF };
 			rhi::PipelineAccess access{ rhi::PipelineAccess::Undefined };
 			bool write{ false };
+			uint16_t baseMip{ 0 };
+			uint16_t mipCount{ 0 };
+			uint16_t baseSlice{ 0 };
+			uint16_t sliceCount{ 0 };
+			uint16_t versionWatermark{ 0 };
 		};
 
 		struct BufferAccess final
 		{
-			RGBufferHandle handle{};
+			uint16_t bufferIndex{ 0xFFFF };
 			rhi::PipelineAccess access{ rhi::PipelineAccess::Undefined };
 			bool write{ false };
+			/** read: 束縛したバージョン。write: 生成した新バージョン(RMW 保護は version-1)。 */
+			uint16_t version{ 0 };
 		};
 
 		struct ColorAttachment final
 		{
-			RGTextureHandle texture{};
-			uint8_t mipLevel{ 0 };
+			uint16_t viewIndex{ 0xFFFF }; // RTV ビュー(mip/slice はビューが持つ)
 			rhi::RenderTargetAction action{ rhi::RenderTargetAction::DontLoad_DontStore };
 			LinearColor clearColor{};
 		};
 
 		struct DepthAttachment final
 		{
-			RGTextureHandle texture{};
+			uint16_t viewIndex{ 0xFFFF }; // DSV ビュー
 			rhi::DepthStencilTargetAction action{ rhi::DepthStencilTargetAction::DontLoad_DontStore };
 			float clearDepth{ 0.0f };
 			uint8_t clearStencil{ 0 };
 			bool readOnly{ false }; // 読み取り専用 DSV でバインド(バリアの DsvRead と整合させる)
+
+			[[nodiscard]] bool IsValid() const noexcept { return viewIndex != 0xFFFF; }
 		};
 
 		RenderGraphPass(const char8_t* name, RGPassType type, bool asyncCompute, std::pmr::polymorphic_allocator<> allocator)

@@ -23,7 +23,7 @@ namespace zen::test
 			const StringId key{ u8"SceneTextures" };
 			EXPECT_FALSE(blackboard.Contains(key));
 
-			const SceneTexturesEntry entry{ RGTextureHandle{ .index = 3, .version = 1 }, RGTextureHandle{ .index = 7, .version = 0 } };
+			const SceneTexturesEntry entry{ RGTextureHandle{ .index = 3 }, RGTextureHandle{ .index = 7 } };
 			blackboard.Set(key, entry);
 			EXPECT_TRUE(blackboard.Contains(key));
 
@@ -36,8 +36,8 @@ namespace zen::test
 		{
 			RenderGraphBlackboard blackboard{};
 			const StringId key{ u8"SceneColor" };
-			blackboard.Set(key, RGTextureHandle{ .index = 1, .version = 0 });
-			blackboard.Set(key, RGTextureHandle{ .index = 9, .version = 0 }); // 物理差し替え=上書き
+			blackboard.Set(key, RGTextureHandle{ .index = 1 });
+			blackboard.Set(key, RGTextureHandle{ .index = 9 }); // 物理差し替え=上書き
 			EXPECT_EQ(blackboard.Get<RGTextureHandle>(key).index, 9);
 		}
 
@@ -45,7 +45,7 @@ namespace zen::test
 		{
 			RenderGraphBlackboard blackboard{};
 			const StringId key{ u8"SceneColor" };
-			blackboard.Set(key, RGTextureHandle{ .index = 1, .version = 0 });
+			blackboard.Set(key, RGTextureHandle{ .index = 1 });
 
 			SceneTexturesEntry wrongType{};
 			EXPECT_FALSE(blackboard.TryGet(key, wrongType)); // サイズ不一致(型違い)は失敗
@@ -95,19 +95,19 @@ namespace zen::test
 				[&](RenderGraphBuilder& builder, WritePassData& passData)
 				{
 					// 返り値ハンドルを**あえて捨てる**(旧 API ではこの後の Read が古い version になる)。
-					passData.target = builder.UseColorTarget(texture, rhi::RenderTargetAction::Clear_Store);
+					passData.target = builder.UseColorTarget(graph.CreateRTV(texture), rhi::RenderTargetAction::Clear_Store);
 				},
 				[](const RenderGraphRegistry&, const WritePassData&, rhi::CommandContext&) {});
 
 			struct ReadPassData
 			{
-				RGTextureHandle input{};
+				RGTextureSRV input{};
 			};
 			(void)graph.AddComputePass<ReadPassData>(
 				u8"Read",
 				[&](RenderGraphBuilder& builder, ReadPassData& passData)
 				{
-					passData.input = builder.Read(texture, rhi::PipelineAccess::SrvCompute); // 古いハンドル=v0 のまま
+					passData.input = builder.Read(graph.CreateSRV(texture)); // 古いハンドル=v0 のまま
 					builder.SideEffect();
 				},
 				[](const RenderGraphRegistry&, const ReadPassData&, rhi::CommandContext&) {});

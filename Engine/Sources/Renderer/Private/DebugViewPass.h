@@ -25,6 +25,7 @@ namespace zen
 		RtNormal,   // 9: レイヒットの幾何法線
 		RtInstance, // 10: エントリ index の色分け(インスタンス/ジオメトリ境界)
 		AmbientSh,  // 11: 現在の拡散アンビエント SH(gi.bakeprobe 前後の比較)
+		Hzb,        // 12: 深度ピラミッド(Hi-Z)。GPU オクルージョンカリングの土台の確認用
 
 		Count
 	};
@@ -38,6 +39,8 @@ namespace zen
 		RGTextureHandle depth{};         // 深度(reverse-Z)
 		RGTextureHandle ssao{};          // SSAO AO term(R8_Uint)
 		RGTextureHandle sceneColorHdr{}; // HDR シーンカラー
+		RGTextureHandle hzb{};           // 深度ピラミッド(Hzb モード。無効 = 未生成)
+		uint32_t hzbMip{ 0 };            // Hzb モードで表示する mip レベル
 		// ---- グラフ外リソース(bindless index 直渡し) ----
 		uint32_t tlasSrv{ 0xFFFFFFFFu };        // RT モード用(無効 = RT シーン未構築)
 		uint32_t shadeTableSrv{ 0xFFFFFFFFu };

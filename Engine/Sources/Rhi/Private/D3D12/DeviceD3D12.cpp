@@ -926,6 +926,141 @@ namespace zen::rhi
 		return index;
 	}
 
+	DescriptorIndex DeviceD3D12::GetUavIndex(TextureHandle handle, const TextureViewDesc& viewDesc)
+	{
+		TextureSlotD3D12& slot{ _textures.Get(handle) };
+		ZEN_EXPECTS(EnumContainsFlags(slot.desc.usage, TextureUsage::UnorderedAccess));
+
+		// UAV は単一 mip(D3D12 の MipSlice)。dimension は 2D/2DArray/1D/3D のみ(TextureCube UAV は無い)。
+		const TextureViewDesc canonical{ CanonicalizeTextureViewDesc(slot.desc, viewDesc) };
+		ZEN_EXPECTS(canonical.mipCount == 1);
+		ZEN_EXPECTS(canonical.dimension != TextureViewDimension::TextureCube);
+
+		// 全 slice かつ既定次元の要求のみ、生成済みの per-mip UAV(既定)を返す。次元が異なる要求
+		// (非配列テクスチャの Texture2DArray ビュー等。SPD が使う)は既定と別のディスクリプタ型なので
+		// 早期 return せず個別に作る(既定は Texture2D なので RWTexture2DArray と互換でない)。
+		const TextureViewDimension defaultDimension{ CanonicalizeTextureViewDesc(slot.desc, TextureViewDesc{}).dimension };
+		if (canonical.dimension == defaultDimension
+			&& canonical.firstSlice == 0 && canonical.sliceCount == slot.desc.depthOrArraySize)
+		{
+			return slot.uavIndices[canonical.baseMip];
+		}
+
+		for (const auto& [key, index] : slot.uavViews)
+		{
+			if (key == canonical)
+			{
+				return index;
+			}
+		}
+
+		const d3d12::FormatMapping& mapping{ d3d12::GetFormatMapping(slot.desc.format) };
+		D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc{ .Format = mapping.srv };
+		switch (canonical.dimension)
+		{
+		case TextureViewDimension::Texture1D:
+			uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE1D;
+			uavDesc.Texture1D = { .MipSlice = canonical.baseMip };
+			break;
+		case TextureViewDimension::Texture3D:
+			uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
+			uavDesc.Texture3D = { .MipSlice = canonical.baseMip, .FirstWSlice = canonical.firstSlice,
+				.WSize = canonical.sliceCount };
+			break;
+		case TextureViewDimension::Texture2DArray:
+			uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+			uavDesc.Texture2DArray = { .MipSlice = canonical.baseMip, .FirstArraySlice = canonical.firstSlice,
+				.ArraySize = canonical.sliceCount, .PlaneSlice = 0 };
+			break;
+		case TextureViewDimension::Texture2D:
+		default:
+			uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+			uavDesc.Texture2D = { .MipSlice = canonical.baseMip, .PlaneSlice = 0 };
+			break;
+		}
+
+		const uint32_t index{ _bindlessResources.AllocateIndex() };
+		_device->CreateUnorderedAccessView(slot.resource.Get(), nullptr, &uavDesc, _bindlessResources.GetCpuHandle(index));
+		slot.uavViews.emplace_back(canonical, index);
+		return index;
+	}
+
+	CpuDescriptor DeviceD3D12::GetRtvDescriptor(TextureHandle handle, uint8_t mipLevel, uint16_t firstSlice, uint16_t sliceCount)
+	{
+		TextureSlotD3D12& slot{ _textures.Get(handle) };
+		ZEN_EXPECTS(mipLevel < slot.rtvs.size());
+		ZEN_EXPECTS(firstSlice < slot.desc.depthOrArraySize);
+		const uint16_t resolvedCount{ sliceCount != 0
+			? sliceCount : static_cast<uint16_t>(slot.desc.depthOrArraySize - firstSlice) };
+		ZEN_EXPECTS(firstSlice + resolvedCount <= slot.desc.depthOrArraySize);
+
+		// 全 slice は生成済みの per-mip RTV(既定)を返す。
+		if (firstSlice == 0 && resolvedCount == slot.desc.depthOrArraySize)
+		{
+			return slot.rtvs[mipLevel];
+		}
+
+		const TextureViewDesc key{ TextureViewDimension::Texture2DArray, TextureViewColorSpace::Default,
+			mipLevel, 1, firstSlice, resolvedCount };
+		for (const auto& [viewKey, descriptor] : slot.rtvViews)
+		{
+			if (viewKey == key)
+			{
+				return descriptor;
+			}
+		}
+
+		D3D12_RENDER_TARGET_VIEW_DESC rtvDesc{ .Format = d3d12::ToRtvFormat(slot.desc.format, slot.desc.srgb) };
+		rtvDesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
+		rtvDesc.Texture2DArray = { .MipSlice = mipLevel, .FirstArraySlice = firstSlice,
+			.ArraySize = resolvedCount, .PlaneSlice = 0 };
+
+		const CpuDescriptor descriptor{ _rtvAllocator.Allocate() };
+		_device->CreateRenderTargetView(slot.resource.Get(), &rtvDesc, descriptor.handle);
+		slot.rtvViews.emplace_back(key, descriptor);
+		return descriptor;
+	}
+
+	CpuDescriptor DeviceD3D12::GetDsvDescriptor(TextureHandle handle, uint8_t mipLevel, uint16_t firstSlice, uint16_t sliceCount, bool readOnly)
+	{
+		TextureSlotD3D12& slot{ _textures.Get(handle) };
+		ZEN_EXPECTS(mipLevel < slot.dsvs.size());
+		ZEN_EXPECTS(firstSlice < slot.desc.depthOrArraySize);
+		const uint16_t resolvedCount{ sliceCount != 0
+			? sliceCount : static_cast<uint16_t>(slot.desc.depthOrArraySize - firstSlice) };
+		ZEN_EXPECTS(firstSlice + resolvedCount <= slot.desc.depthOrArraySize);
+
+		if (firstSlice == 0 && resolvedCount == slot.desc.depthOrArraySize)
+		{
+			return readOnly ? slot.readOnlyDsvs[mipLevel] : slot.dsvs[mipLevel];
+		}
+
+		const TextureViewDesc key{ TextureViewDimension::Texture2DArray, TextureViewColorSpace::Default,
+			mipLevel, 1, firstSlice, resolvedCount };
+		std::vector<std::pair<TextureViewDesc, CpuDescriptor>>& cache{ readOnly ? slot.readOnlyDsvViews : slot.dsvViews };
+		for (const auto& [viewKey, descriptor] : cache)
+		{
+			if (viewKey == key)
+			{
+				return descriptor;
+			}
+		}
+
+		const d3d12::FormatMapping& mapping{ d3d12::GetFormatMapping(slot.desc.format) };
+		D3D12_DEPTH_STENCIL_VIEW_DESC dsvDesc
+		{
+			.Format = mapping.rtvOrDsv,
+			.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY,
+			.Flags = readOnly ? D3D12_DSV_FLAG_READ_ONLY_DEPTH : D3D12_DSV_FLAG_NONE
+		};
+		dsvDesc.Texture2DArray = { .MipSlice = mipLevel, .FirstArraySlice = firstSlice, .ArraySize = resolvedCount };
+
+		const CpuDescriptor descriptor{ _dsvAllocator.Allocate() };
+		_device->CreateDepthStencilView(slot.resource.Get(), &dsvDesc, descriptor.handle);
+		cache.emplace_back(key, descriptor);
+		return descriptor;
+	}
+
 	void DeviceD3D12::CreateTextureViews(TextureSlotD3D12& slot)
 	{
 		const TextureDesc& desc{ slot.desc };
@@ -1102,9 +1237,25 @@ namespace zen::rhi
 		{
 			entry.bindlessIndices.push_back(viewIndex);
 		}
+		for (const auto& [viewDesc, viewIndex] : slot.uavViews)
+		{
+			entry.bindlessIndices.push_back(viewIndex);
+		}
 		entry.rtvs = std::move(slot.rtvs);
 		entry.dsvs = std::move(slot.dsvs);
 		entry.readOnlyDsvs = std::move(slot.readOnlyDsvs);
+		for (const auto& [viewKey, descriptor] : slot.rtvViews)
+		{
+			entry.rtvs.push_back(descriptor);
+		}
+		for (const auto& [viewKey, descriptor] : slot.dsvViews)
+		{
+			entry.dsvs.push_back(descriptor);
+		}
+		for (const auto& [viewKey, descriptor] : slot.readOnlyDsvViews)
+		{
+			entry.readOnlyDsvs.push_back(descriptor);
+		}
 		EnqueueDeferredRelease(std::move(entry));
 
 		_textures.Free(handle);

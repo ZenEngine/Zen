@@ -427,21 +427,21 @@ namespace zen
 
 			struct CompositePassData
 			{
-				RGTextureHandle source{};
+				RGTextureSRV source{};
 				RGTextureHandle output{};
 			};
 			const CompositePassData& composite{ renderGraph.AddRasterPass<CompositePassData>(
 				u8"Composite",
 				[&](RenderGraphBuilder& builder, CompositePassData& passData)
 				{
-					passData.source = builder.Read(sceneColor, rhi::PipelineAccess::SrvPixel);
-					passData.output = builder.UseColorTarget(backBuffer, rhi::RenderTargetAction::Clear_Store);
+					passData.source = builder.Read(renderGraph.CreateSRV(sceneColor));
+					passData.output = builder.UseColorTarget(renderGraph.CreateRTV(backBuffer), rhi::RenderTargetAction::Clear_Store);
 				},
 				[this](const RenderGraphRegistry& registry, const CompositePassData& passData, rhi::CommandContext& commandContext)
 				{
 					// パス定数(b2)。Fullscreen.slang の CompositePassConstants の生成ミラー。
 					generated::targets::windows_dx12::gCompositeConstantsCB constants{};
-					constants.sourceTextureIndex = _device->GetSrvIndex(registry.GetTexture(passData.source));
+					constants.sourceTextureIndex = registry.GetSrvIndex(passData.source);
 					commandContext.SetPipeline(_compositePipeline);
 					UploadPassConstants(*_device, commandContext, constants);
 					commandContext.Draw(3, 1, 0, 0);
@@ -459,7 +459,7 @@ namespace zen
 				u8"ClearBackbuffer",
 				[&](RenderGraphBuilder& builder, ClearOnlyData& passData)
 				{
-					passData.output = builder.UseColorTarget(backBuffer, rhi::RenderTargetAction::Clear_Store,
+					passData.output = builder.UseColorTarget(renderGraph.CreateRTV(backBuffer), rhi::RenderTargetAction::Clear_Store,
 						LinearColor{ g_cvarClearR.Get(), g_cvarClearG.Get(), g_cvarClearB.Get(), 1.0f });
 				},
 				[](const RenderGraphRegistry& /*registry*/, const ClearOnlyData& /*passData*/, rhi::CommandContext& /*commandContext*/)
@@ -478,7 +478,7 @@ namespace zen
 			u8"ImGui",
 			[&](RenderGraphBuilder& builder, ImGuiPassData& passData)
 			{
-				passData.output = builder.UseColorTarget(composedColor, rhi::RenderTargetAction::Load_Store);
+				passData.output = builder.UseColorTarget(renderGraph.CreateRTV(composedColor), rhi::RenderTargetAction::Load_Store);
 			},
 			[imguiRenderer](const RenderGraphRegistry& /*registry*/, const ImGuiPassData& /*passData*/, rhi::CommandContext& commandContext)
 			{

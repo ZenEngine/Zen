@@ -108,7 +108,7 @@ namespace zen
 			u8"SelectionMask",
 			[&](RenderGraphBuilder& builder, MaskPassData& passData)
 			{
-				passData.mask = builder.UseColorTarget(maskTexture, rhi::RenderTargetAction::Clear_Store);
+				passData.mask = builder.UseColorTarget(graph.CreateRTV(maskTexture), rhi::RenderTargetAction::Clear_Store);
 				passData.packets = Span<const DrawPacket>{ packets.data(), packets.size() };
 			},
 			[pipeline = _maskPipeline, viewConstantsVa = view.ViewConstants()](
@@ -125,21 +125,21 @@ namespace zen
 		// ---- パス 2: エッジ検出 → LDR へ合成。 ----
 		struct CompositePassData
 		{
-			RGTextureHandle mask{};
+			RGTextureSRV mask{};
 			RGTextureHandle output{};
 		};
 		const CompositePassData& composite{ graph.AddRasterPass<CompositePassData>(
 			u8"SelectionOutline",
 			[&](RenderGraphBuilder& builder, CompositePassData& passData)
 			{
-				passData.mask = builder.Read(maskPass.mask, rhi::PipelineAccess::SrvPixel);
-				passData.output = builder.UseColorTarget(ldrColor, rhi::RenderTargetAction::Load_Store);
+				passData.mask = builder.Read(graph.CreateSRV(maskPass.mask));
+				passData.output = builder.UseColorTarget(graph.CreateRTV(ldrColor), rhi::RenderTargetAction::Load_Store);
 			},
 			[device = &_device, pipeline = _compositePipeline, width, height](
 				const RenderGraphRegistry& registry, const CompositePassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadergen::gOutlineConstantsCB constants{};
-				constants.maskIndex = device->GetSrvIndex(registry.GetTexture(passData.mask));
+				constants.maskIndex = registry.GetSrvIndex(passData.mask);
 				constants.thicknessPx = kOutlineThicknessPx;
 				constants.screenWidth = width;
 				constants.screenHeight = height;

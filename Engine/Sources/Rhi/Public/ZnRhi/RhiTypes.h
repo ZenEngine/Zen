@@ -293,6 +293,24 @@ namespace zen::rhi
 	};
 
 	/**
+	* テクスチャのサブリソース範囲(mip × array slice)。既定値 = 全サブリソース。
+	* 規約は TextureViewDesc と同じ「count 0 = base から残り全部」。cube 面は array slice として扱う。
+	*/
+	struct TextureSubresourceRange final
+	{
+		uint8_t baseMip{ 0 };
+		uint8_t mipCount{ 0 };    // 0 = baseMip から残り全部
+		uint16_t firstSlice{ 0 };
+		uint16_t sliceCount{ 0 }; // 0 = firstSlice から残り全部
+
+		[[nodiscard]] constexpr bool IsAllSubresources() const noexcept
+		{
+			return baseMip == 0 && mipCount == 0 && firstSlice == 0 && sliceCount == 0;
+		}
+		bool operator==(const TextureSubresourceRange&) const = default;
+	};
+
+	/**
 	* レイアウト遷移を伴うテクスチャ専用バリア。
 	* レイアウトを持つハードウェア(PC)のためのもので、グローバルバリアで表現できないケースにのみ使う。
 	* beforeがUndefinedの場合、内容は破棄される。
@@ -302,6 +320,9 @@ namespace zen::rhi
 		TextureHandle texture{};
 		PipelineAccess before{ PipelineAccess::Undefined };
 		PipelineAccess after{ PipelineAccess::Undefined };
+
+		/** 遷移対象のサブリソース範囲(既定 = 全サブリソース)。mip チェーン内 read/write の分離に使う。 */
+		TextureSubresourceRange subresources{};
 
 		/**
 		* 内容を破棄する(エイリアシングの有効化)。
@@ -663,6 +684,8 @@ namespace zen::rhi
 		{
 			TextureHandle texture{};
 			uint8_t mipLevel{ 0 };
+			uint16_t firstSlice{ 0 };
+			uint16_t sliceCount{ 0 }; // 0 = firstSlice から残り全部(既定 = 全 slice。cube 面は slice 指定)
 			RenderTargetAction action{ RenderTargetAction::DontLoad_DontStore };
 			LinearColor clearColor{};
 		};
@@ -670,6 +693,9 @@ namespace zen::rhi
 		struct DepthStencilAttachment final
 		{
 			TextureHandle texture{};
+			uint8_t mipLevel{ 0 };
+			uint16_t firstSlice{ 0 };
+			uint16_t sliceCount{ 0 }; // 0 = firstSlice から残り全部
 			DepthStencilTargetAction depthAction{ DepthStencilTargetAction::DontLoad_DontStore };
 			float clearDepth{ 0.0f };
 			uint8_t clearStencil{ 0 };

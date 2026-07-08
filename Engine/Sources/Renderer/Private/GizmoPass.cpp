@@ -432,7 +432,7 @@ namespace zen
 			u8"GizmoHandles",
 			[&](RenderGraphBuilder& builder, GizmoPassData& passData)
 			{
-				passData.output = builder.UseColorTarget(ldrColor, rhi::RenderTargetAction::Load_Store);
+				passData.output = builder.UseColorTarget(graph.CreateRTV(ldrColor), rhi::RenderTargetAction::Load_Store);
 			},
 			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstants(),
 				vertexSrv, vertexOffset, vertexCount](

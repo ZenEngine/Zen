@@ -337,7 +337,7 @@ namespace zen::test
 			[&](RenderGraphBuilder& builder, int& data)
 			{
 				data = 7;
-				(void)builder.UseColorTarget(backBuffer, rhi::RenderTargetAction::Clear_Store);
+				(void)builder.UseColorTarget(graph.CreateRTV(backBuffer), rhi::RenderTargetAction::Clear_Store);
 			},
 			[](const RenderGraphRegistry&, const int&, rhi::CommandContext&) {});
 
@@ -377,7 +377,7 @@ namespace zen::test
 			[&](RenderGraphBuilder& builder, int& data)
 			{
 				data = 1;
-				texture = builder.UseColorTarget(texture, rhi::RenderTargetAction::Clear_Store);
+				texture = builder.UseColorTarget(graph.CreateRTV(texture), rhi::RenderTargetAction::Clear_Store);
 			},
 			[](const RenderGraphRegistry&, const int&, rhi::CommandContext&) {});
 
@@ -386,7 +386,7 @@ namespace zen::test
 			[&](RenderGraphBuilder& builder, int& data)
 			{
 				data = 2;
-				(void)builder.Read(texture, rhi::PipelineAccess::SrvCompute);
+				(void)builder.Read(graph.CreateSRV(texture));
 				(void)builder.Write(output, rhi::PipelineAccess::UavCompute);
 			},
 			[](const RenderGraphRegistry&, const int&, rhi::CommandContext&) {});

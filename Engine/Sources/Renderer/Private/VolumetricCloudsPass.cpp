@@ -152,15 +152,19 @@ namespace zen
 
 			struct CloudNoiseBakePassData
 			{
-				RGTextureHandle noise{};
-				RGTextureHandle weather{};
+				RGTextureUAV noiseMips[kNoiseMipCount]{};
+				RGTextureUAV weather{};
 			};
 			(void)graph.AddComputePass<CloudNoiseBakePassData>(
 				u8"CloudNoiseBake",
 				[&](RenderGraphBuilder& builder, CloudNoiseBakePassData& passData)
 				{
-					passData.noise = builder.Write(noise, rhi::PipelineAccess::UavCompute);
-					passData.weather = builder.Write(weather, rhi::PipelineAccess::UavCompute);
+					for (uint16_t mip{ 0 }; mip < kNoiseMipCount; ++mip)
+					{
+						passData.noiseMips[mip] = builder.Write(
+							graph.CreateUAV(noise, RGTextureSubresourceRange::Mip(mip)));
+					}
+					passData.weather = builder.Write(graph.CreateUAV(weather));
 					// import への書き込みは自動で SideEffect(グラフ内で消費されなくてもカリングされない)
 				},
 				[device = &_device, noisePipeline = _noisePipeline, weatherPipeline = _weatherMapPipeline](
@@ -177,14 +181,14 @@ namespace zen
 					{
 						const uint32_t mipRes{ kNoiseResolution >> mip };
 						constants.outputMip = mip;
-						constants.noiseUavIndex = device->GetUavIndex(registry.GetTexture(passData.noise), mip);
+						constants.noiseUavIndex = registry.GetUavIndex(passData.noiseMips[mip]);
 						UploadPassConstants(*device, commandContext, constants);
 						commandContext.Dispatch((mipRes + 7) / 8, (mipRes + 7) / 8, (mipRes + 7) / 8);
 					}
 
 					commandContext.SetPipeline(weatherPipeline);
 					constants.outputMip = 0;
-					constants.weatherUavIndex = device->GetUavIndex(registry.GetTexture(passData.weather));
+					constants.weatherUavIndex = registry.GetUavIndex(passData.weather);
 					UploadPassConstants(*device, commandContext, constants);
 					commandContext.Dispatch(kWeatherMapResolution / 8, kWeatherMapResolution / 8, 1);
 				});
@@ -291,29 +295,29 @@ namespace zen
 
 		struct CloudRayMarchPassData
 		{
-			RGTextureHandle depth{};
+			RGTextureSRV depth{};
 			RGTextureHandle scattering{};
 			RGTextureHandle distance{};
 		};
-		const CloudRayMarchPassData& marchPass{ graph.AddRasterPass<CloudRayMarchPassData>(
+		(void)graph.AddRasterPass<CloudRayMarchPassData>(
 			u8"CloudRayMarching",
 			[&](RenderGraphBuilder& builder, CloudRayMarchPassData& passData)
 			{
-				passData.depth = builder.Read(sceneDepth, rhi::PipelineAccess::SrvPixel);
-				passData.scattering = builder.UseColorTarget(scattering, rhi::RenderTargetAction::Clear_Store);
-				passData.distance = builder.UseColorTarget(cloudDistance, rhi::RenderTargetAction::Clear_Store);
+				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
+				passData.scattering = builder.UseColorTarget(graph.CreateRTV(scattering), rhi::RenderTargetAction::Clear_Store);
+				passData.distance = builder.UseColorTarget(graph.CreateRTV(cloudDistance), rhi::RenderTargetAction::Clear_Store);
 			},
 			[device = &_device, pipeline = _rayMarchingPipeline, clouds, viewConstantsVa = view.ViewConstants()](
 				const RenderGraphRegistry& registry, const CloudRayMarchPassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadergen::gCloudRayMarchingConstantsCB constants{};
 				constants.clouds = clouds;
-				constants.clouds.depthTextureIndex = device->GetSrvIndex(registry.GetTexture(passData.depth));
+				constants.clouds.depthTextureIndex = registry.GetSrvIndex(passData.depth);
 				commandContext.SetPipeline(pipeline);
 				commandContext.SetViewConstants(viewConstantsVa); // b1: PerView(frameIndex ジッタ用)
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形
-			}) };
+			});
 
 		// ---- 2) 時間蓄積: 再投影した履歴とブレンドし、履歴(cur)へ書く。 ----
 		// ジッタが常時アニメーションなので、蓄積がステップの縞とノイズを数フレームで消す
@@ -334,22 +338,22 @@ namespace zen
 
 		struct CloudResolvePassData
 		{
-			RGTextureHandle scattering{};
-			RGTextureHandle distance{};
-			RGTextureHandle prev{};
-			RGTextureHandle output{};
+			RGTextureSRV scattering{};
+			RGTextureSRV distance{};
+			RGTextureSRV prev{};
+			RGTextureUAV output{};
 		};
-		const CloudResolvePassData& resolvePass{ graph.AddComputePass<CloudResolvePassData>(
+		(void)graph.AddComputePass<CloudResolvePassData>(
 			u8"CloudTemporalResolve",
 			[&](RenderGraphBuilder& builder, CloudResolvePassData& passData)
 			{
-				passData.scattering = builder.Read(marchPass.scattering, rhi::PipelineAccess::SrvCompute);
-				passData.distance = builder.Read(marchPass.distance, rhi::PipelineAccess::SrvCompute);
+				passData.scattering = builder.Read(graph.CreateSRV(scattering));
+				passData.distance = builder.Read(graph.CreateSRV(cloudDistance));
 				if (hist.valid)
 				{
-					passData.prev = builder.Read(hist.prev, rhi::PipelineAccess::SrvCompute);
+					passData.prev = builder.Read(graph.CreateSRV(hist.prev));
 				}
-				passData.output = builder.Write(hist.cur, rhi::PipelineAccess::UavCompute);
+				passData.output = builder.Write(graph.CreateUAV(hist.cur));
 			},
 			[device = &_device, pipeline = _temporalResolvePipeline, width, height,
 				historyValid = hist.valid, blend = s.temporalBlend, km,
@@ -357,12 +361,12 @@ namespace zen
 				const RenderGraphRegistry& registry, const CloudResolvePassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadergen::gCloudTemporalConstantsCB constants{};
-				constants.currentIndex = device->GetSrvIndex(registry.GetTexture(passData.scattering));
-				constants.distanceIndex = device->GetSrvIndex(registry.GetTexture(passData.distance));
+				constants.currentIndex = registry.GetSrvIndex(passData.scattering);
+				constants.distanceIndex = registry.GetSrvIndex(passData.distance);
 				constants.historyIndex = historyValid
-					? device->GetSrvIndex(registry.GetTexture(passData.prev))
+					? registry.GetSrvIndex(passData.prev)
 					: rhi::InvalidBindlessIndex;
-				constants.outputUavIndex = device->GetUavIndex(registry.GetTexture(passData.output));
+				constants.outputUavIndex = registry.GetUavIndex(passData.output);
 				constants.historyValid = historyValid ? 1u : 0u;
 				constants.blendFactor = blend;
 				constants.width = width;
@@ -372,26 +376,26 @@ namespace zen
 				commandContext.SetViewConstants(viewConstantsVa); // b1: PerView(invViewProj/prevViewProj)
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch((width + 7) / 8, (height + 7) / 8, 1);
-			}) };
+			});
 
 		// ---- 3) 合成: 蓄積結果を lit color へ premultiplied alpha でブレンドする。 ----
 		struct CloudCompositePassData
 		{
-			RGTextureHandle resolved{};
+			RGTextureSRV resolved{};
 			RGTextureHandle output{};
 		};
 		const CloudCompositePassData& compositePass{ graph.AddRasterPass<CloudCompositePassData>(
 			u8"CloudComposite",
 			[&](RenderGraphBuilder& builder, CloudCompositePassData& passData)
 			{
-				passData.resolved = builder.Read(resolvePass.output, rhi::PipelineAccess::SrvPixel);
-				passData.output = builder.UseColorTarget(sceneColor, rhi::RenderTargetAction::Load_Store);
+				passData.resolved = builder.Read(graph.CreateSRV(hist.cur));
+				passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
 			},
 			[device = &_device, pipeline = _compositePipeline](
 				const RenderGraphRegistry& registry, const CloudCompositePassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadergen::gCloudTemporalConstantsCB constants{};
-				constants.resolvedIndex = device->GetSrvIndex(registry.GetTexture(passData.resolved));
+				constants.resolvedIndex = registry.GetSrvIndex(passData.resolved);
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形

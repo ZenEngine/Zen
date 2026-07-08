@@ -152,8 +152,11 @@ float3 SampleCone(float3 axis, float cosThetaMax, float2 u)
 
 struct PtSurface
 {
-    float3 position;   // ワールドヒット位置
-    float3 normal;     // 幾何法線(レイ側へ反転済み)
+    float3 position;   // ワールドヒット位置(三角形平面上)
+    float3 safeOrigin; // 二次レイ(シャドウ/バウンス)の原点。ターミネータ補正でスムーズ仮想面の
+                       // 上へ持ち上げ済み+幾何法線イプシロン(自己交差・面アクネの両方を防ぐ)
+    float3 normal;     // シェーディング法線(頂点法線の重心補間。レイ側へ反転済み)
+    float3 geoNormal;  // 幾何法線(三角形平面。レイ側へ反転済み)
     float3 albedo;     // ベースカラー(テクスチャ込み)
     float roughness;
     float metallic;
@@ -194,6 +197,9 @@ PtSurface FetchSurface(uint entryIndex, uint primitiveIndex, float2 bary,
     const float3 p0 = asfloat(vertices.Load3(a.y + i0 * 32));
     const float3 p1 = asfloat(vertices.Load3(a.y + i1 * 32));
     const float3 p2 = asfloat(vertices.Load3(a.y + i2 * 32));
+    const float3 n0 = asfloat(vertices.Load3(a.y + i0 * 32 + 12));
+    const float3 n1 = asfloat(vertices.Load3(a.y + i1 * 32 + 12));
+    const float3 n2 = asfloat(vertices.Load3(a.y + i2 * 32 + 12));
     const float2 uv0 = asfloat(vertices.Load2(a.y + i0 * 32 + 24));
     const float2 uv1 = asfloat(vertices.Load2(a.y + i1 * 32 + 24));
     const float2 uv2 = asfloat(vertices.Load2(a.y + i2 * 32 + 24));
@@ -204,9 +210,36 @@ PtSurface FetchSurface(uint entryIndex, uint primitiveIndex, float2 bary,
     PtSurface s;
     s.position = rayOrigin + rayDir * hitT;
 
-    // 幾何法線(等方スケール前提の回転変換)。両面扱い: レイの入射側へ反転する。
-    float3 n = normalize(mul(objectToWorld, cross(p1 - p0, p2 - p0)));
-    s.normal = (dot(n, rayDir) > 0.0) ? -n : n;
+    // 幾何法線 = 三角形平面(等方スケール前提の回転変換)。両面扱い: レイの入射側へ反転する。
+    const float3 ngRaw = normalize(mul(objectToWorld, cross(p1 - p0, p2 - p0)));
+    const float sideFlip = (dot(ngRaw, rayDir) > 0.0) ? -1.0 : 1.0; // 裏面ヒットなら基準を反転
+    const float3 ng = ngRaw * sideFlip;
+    s.geoNormal = ng;
+
+    // シェーディング法線 = 頂点法線の重心補間(ラスタの G-Buffer と同じスムーズシェーディング。
+    // 幾何法線だと低ポリ曲面(カーテン等)が面ごとのフラット陰影=カクカクになる)。
+    // 幾何法線と同じ側へ揃える(両面ジオメトリで裏を向いた頂点法線の対策)。
+    float3 ns = normalize(mul(objectToWorld, n0 * w + n1 * bary.x + n2 * bary.y));
+    ns = (dot(ns, ng) < 0.0) ? -ns : ns;
+    s.normal = ns;
+
+    // ---- シャドウターミネータ補正: 二次レイの原点をスムーズ仮想面の上へ持ち上げる。 ----
+    // 補間法線を使うと「滑らかな面」を装うが、実ジオメトリは平面タイルのままなので、シャドウレイが
+    // 自分/隣接三角形にヒットして三角形状のセルフシャドウ(アクネ)が出る。対策として、ヒット点を
+    // 各頂点の接平面(頂点位置+頂点法線)へ射影し重心座標でブレンドした点=補間法線が定義する
+    // 仮想曲面上の点を二次レイの原点にする。持ち上げのみ(min(0,·) で平面より下へは押し込まない)。
+    // 計算はオブジェクト空間の補正ベクトルだけ行い回転(3x3)で変換する=translation 不要。
+    {
+        const float3 pObj = p0 * w + p1 * bary.x + p2 * bary.y; // オブジェクト空間のヒット点
+        const float3 vn0 = normalize(n0) * sideFlip;            // シェーディング側の頂点法線
+        const float3 vn1 = normalize(n1) * sideFlip;
+        const float3 vn2 = normalize(n2) * sideFlip;
+        const float3 lift0 = -min(0.0, dot(pObj - p0, vn0)) * vn0; // 各接平面より下なら持ち上げ
+        const float3 lift1 = -min(0.0, dot(pObj - p1, vn1)) * vn1;
+        const float3 lift2 = -min(0.0, dot(pObj - p2, vn2)) * vn2;
+        const float3 liftObj = lift0 * w + lift1 * bary.x + lift2 * bary.y;
+        s.safeOrigin = s.position + mul(objectToWorld, liftObj) + ng * kRayOffset;
+    }
 
     // マテリアル。
     s.albedo = float3(0.5, 0.5, 0.5);
@@ -357,7 +390,7 @@ float3 SampleLightsNee(RaytracingAccelerationStructure tlas, BsdfContext c, PtSu
     const float pickCountF = float(lightCount); // 1/pickPdf
 
     const float nDotV = max(dot(s.normal, v), 1e-4);
-    const float3 shadowOrigin = s.position + s.normal * kRayOffset;
+    const float3 shadowOrigin = s.safeOrigin; // ターミネータ補正済み(FetchSurface)
 
     if (pick < sunCount)
     {
@@ -545,7 +578,7 @@ void CsPathTracer(uint3 dispatchThreadId : SV_DispatchThreadID)
         throughput *= BsdfEval(bsdf, surface.normal, v, l) * (nDotL / bsdfPdf);
         prevBsdfPdf = bsdfPdf;
 
-        rayOrigin = surface.position + surface.normal * kRayOffset;
+        rayOrigin = surface.safeOrigin; // ターミネータ補正済み(FetchSurface)
         rayDir = l;
     }
 

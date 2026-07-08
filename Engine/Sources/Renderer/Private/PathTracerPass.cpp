@@ -68,18 +68,18 @@ namespace zen
 
 		struct PathTracerPassData
 		{
-			RGTextureHandle prev{};
-			RGTextureHandle cur{};
+			RGTextureSRV prev{};
+			RGTextureUAV cur{};
 		};
-		const PathTracerPassData& pass{ graph.AddComputePass<PathTracerPassData>(
+		(void)graph.AddComputePass<PathTracerPassData>(
 			u8"Passes.PathTracer",
 			[&](RenderGraphBuilder& builder, PathTracerPassData& passData)
 			{
 				if (handles.valid)
 				{
-					passData.prev = builder.Read(handles.prev, rhi::PipelineAccess::SrvCompute);
+					passData.prev = builder.Read(graph.CreateSRV(handles.prev));
 				}
-				passData.cur = builder.Write(handles.cur, rhi::PipelineAccess::UavCompute);
+				passData.cur = builder.Write(graph.CreateUAV(handles.cur));
 			},
 			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstants(),
 				inputs, historyValid = handles.valid, sampleIndex = state.sampleCount,
@@ -105,8 +105,8 @@ namespace zen
 					? inputs.spotLights->BufferSrv() : 0xFFFFFFFFu;
 				constants.spotLightCount = (inputs.spotLights != nullptr) ? inputs.spotLights->LightCount() : 0u;
 				constants.prevIndex = historyValid
-					? device->GetSrvIndex(registry.GetTexture(passData.prev)) : 0u;
-				constants.outputUavIndex = device->GetUavIndex(registry.GetTexture(passData.cur));
+					? registry.GetSrvIndex(passData.prev) : 0u;
+				constants.outputUavIndex = registry.GetUavIndex(passData.cur);
 				constants.historyValid = historyValid ? 1u : 0u;
 				constants.sampleIndex = sampleIndex;
 				constants.maxBounces = settings.maxBounces;
@@ -117,9 +117,9 @@ namespace zen
 				commandContext.SetViewConstants(viewConstantsVa); // b1: invViewProj/cameraWorldPos
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch((width + 7) / 8, (height + 7) / 8, 1);
-			}) };
+			});
 
 		++state.sampleCount;
-		return pass.cur;
+		return handles.cur;
 	}
 }

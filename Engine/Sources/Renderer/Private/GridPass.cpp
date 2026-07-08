@@ -50,22 +50,22 @@ namespace zen
 	{
 		struct GridPassData
 		{
-			RGTextureHandle depth{};
+			RGTextureSRV depth{};
 			RGTextureHandle output{};
 		};
 		const GridPassData& pass{ graph.AddRasterPass<GridPassData>(
 			u8"Passes.Grid",
 			[&](RenderGraphBuilder& builder, GridPassData& passData)
 			{
-				passData.depth = builder.Read(sceneDepth, rhi::PipelineAccess::SrvPixel);
-				passData.output = builder.UseColorTarget(sceneColor, rhi::RenderTargetAction::Load_Store);
+				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
+				passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
 			},
 			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstants(), settings = _settings](
 				const RenderGraphRegistry& registry, const GridPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。Grid.slang の GridPassConstants の生成ミラー。
 				shadergen::gGridConstantsCB constants{};
-				constants.depthTextureIndex = device->GetSrvIndex(registry.GetTexture(passData.depth));
+				constants.depthTextureIndex = registry.GetSrvIndex(passData.depth);
 				constants.minorSpacing = settings.minorSpacing;
 				constants.majorSpacing = settings.majorSpacing;
 				constants.minorLineWidth = settings.minorLineWidth;

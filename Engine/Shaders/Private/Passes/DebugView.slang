@@ -16,6 +16,8 @@ static const uint kDebugViewRtNormal = 9;
 static const uint kDebugViewRtInstance = 10;
 // 拡散アンビエント SH の可視化(ベイク前=空/ベイク後=プローブ の差分確認用)。
 static const uint kDebugViewAmbientSh = 11;
+// Hi-Z(深度ピラミッド)の可視化。hzbMip で表示するレベルを選ぶ(GPU オクルージョンの土台の確認用)。
+static const uint kDebugViewHzb = 12;
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gDebugViewConstantsCB)を充填し SetPassConstants で供給する。
 struct DebugViewPassConstants
@@ -37,6 +39,10 @@ struct DebugViewPassConstants
 
     float3 cameraPos;     // RT モード: レイ原点
     uint ambientShIndex;  // AmbientSh モード: 現在の拡散アンビエント SH(raw SRV。無効=無し)
+
+    uint hzbIndex;        // Hzb モード: 深度ピラミッド全 mip の SRV(無効=無し)
+    uint hzbMip;          // Hzb モード: 表示する mip レベル
+    uint2 debugPad;       // 16B 境界合わせ
 };
 ConstantBuffer<DebugViewPassConstants> gDebugViewConstants : register(b2);
 
@@ -58,6 +64,14 @@ float4 SampleFloatTexture(uint srvIndex, int2 pixel)
     DescriptorHandle<Texture2D<float4>> handle = (DescriptorHandle<Texture2D<float4>>)srvIndex;
     Texture2D<float4> texture = handle;
     return texture.Load(int3(pixel, 0));
+}
+
+// Hi-Z の指定 mip を読む。Hi-Z mip0 は画面の半解像度なので、フル解像度ピクセルは (mip+1) だけシフトする。
+float SampleHzbMip(uint srvIndex, int2 pixel, uint mip)
+{
+    Texture2D<float4> texture = (DescriptorHandle<Texture2D<float4>>)srvIndex;
+    const int2 texel = pixel >> (mip + 1);
+    return texture.Load(int3(texel, int(mip))).x;
 }
 
 [shader("pixel")]
@@ -125,6 +139,28 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             const float3 n = OctDecode(SampleFloatTexture(gDebugViewConstants.normalIndex, pixel).xy);
             const float3 irradiance = EvaluateIrradianceSh(gDebugViewConstants.ambientShIndex, n);
             color = LinearToSrgb(saturate(irradiance * gDebugViewConstants.exposure));
+        }
+        break;
+    }
+    case kDebugViewHzb:
+    {
+        // 深度ピラミッド(reverse-Z なので各 texel = タイル内の最遠深度)。深度モードと同じ対数グレースケール。
+        if (gDebugViewConstants.hzbIndex == 0xFFFFFFFF)
+        {
+            color = float3(0.25, 0.0, 0.25);
+        }
+        else
+        {
+            const float depth = SampleHzbMip(gDebugViewConstants.hzbIndex, pixel, gDebugViewConstants.hzbMip);
+            if (depth <= 0.0)
+            {
+                color = float3(0.0, 0.0, 0.0);
+            }
+            else
+            {
+                const float viewDepth = gDebugViewConstants.nearPlane / depth;
+                color = saturate(log2(1.0 + viewDepth) / 16.0).xxx;
+            }
         }
         break;
     }

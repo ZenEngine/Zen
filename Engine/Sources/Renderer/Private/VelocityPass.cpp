@@ -66,9 +66,9 @@ namespace zen
 			u8"MeshVelocity",
 			[&](RenderGraphBuilder& builder, VelocityPassData& passData)
 			{
-				passData.velocity = builder.UseColorTarget(velocity, rhi::RenderTargetAction::Clear_Store);
+				passData.velocity = builder.UseColorTarget(graph.CreateRTV(velocity), rhi::RenderTargetAction::Clear_Store);
 				// depth は EQUAL テストの**読み取り専用**アタッチ(read-only DSV + DsvRead 状態で整合)。
-				passData.depth = builder.UseDepthTarget(sceneDepth, rhi::DepthStencilTargetAction::Load_Store, 0.0f,
+				passData.depth = builder.UseDepthTarget(graph.CreateDSV(sceneDepth), rhi::DepthStencilTargetAction::Load_Store, 0.0f,
 					/*readOnly=*/true);
 				passData.packets = Span<const DrawPacket>{ packets.data(), packets.size() };
 			},

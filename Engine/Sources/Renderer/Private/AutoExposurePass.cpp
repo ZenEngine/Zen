@@ -100,14 +100,14 @@ namespace zen
 		// ---- パス 1: log2 輝度ヒストグラム集計(16x16 タイル、groupshared 経由)。 ----
 		struct HistogramPassData
 		{
-			RGTextureHandle sceneColor{};
+			RGTextureSRV sceneColor{};
 			RGBufferHandle histogram{};
 		};
 		const HistogramPassData& histogramPass{ graph.AddComputePass<HistogramPassData>(
 			u8"AutoExposureHistogram",
 			[&](RenderGraphBuilder& builder, HistogramPassData& passData)
 			{
-				passData.sceneColor = builder.Read(sceneColorHdr, rhi::PipelineAccess::SrvCompute);
+				passData.sceneColor = builder.Read(graph.CreateSRV(sceneColorHdr));
 				passData.histogram = builder.Write(histogram, rhi::PipelineAccess::UavCompute);
 			},
 			[device = &_device, pipeline = _histogramPipeline, settings = _settings, width, height, deltaTime](
@@ -115,7 +115,7 @@ namespace zen
 			{
 				shadergen::gAutoExposureConstantsCB constants{};
 				FillConstants(constants, settings, width, height, deltaTime);
-				constants.sceneColorIndex = device->GetSrvIndex(registry.GetTexture(passData.sceneColor));
+				constants.sceneColorIndex = registry.GetSrvIndex(passData.sceneColor);
 				constants.histogramUavIndex = device->GetUavIndex(registry.GetBuffer(passData.histogram));
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);

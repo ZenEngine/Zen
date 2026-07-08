@@ -26,6 +26,13 @@ namespace zen
 		[[nodiscard]] rhi::BufferHandle GetBuffer(RGBufferHandle handle) const;
 		[[nodiscard]] const rhi::TextureDesc& GetTextureDesc(RGTextureHandle handle) const;
 
+		/**
+		* ビューの bindless ディスクリプタ index を返す(シェーダへルート定数で渡す)。
+		* ビューのサブリソース範囲・色空間はデバイス側でキャッシュされる(GetOrCreate)。
+		*/
+		[[nodiscard]] uint32_t GetSrvIndex(RGTextureSRV view) const;
+		[[nodiscard]] uint32_t GetUavIndex(RGTextureUAV view) const;
+
 	private:
 		const RenderGraph& _renderGraph;
 	};

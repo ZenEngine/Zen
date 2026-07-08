@@ -53,7 +53,7 @@ namespace zen
 
 		struct TonemapPassData
 		{
-			RGTextureHandle sceneColor{};
+			RGTextureSRV sceneColor{};
 			RGBufferHandle autoExposure{};
 			RGTextureHandle output{};
 		};
@@ -61,13 +61,13 @@ namespace zen
 			u8"Tonemap",
 			[&](RenderGraphBuilder& builder, TonemapPassData& passData)
 			{
-				passData.sceneColor = builder.Read(sceneColorHdr, rhi::PipelineAccess::SrvPixel);
+				passData.sceneColor = builder.Read(graph.CreateSRV(sceneColorHdr));
 				if (autoExposureState.IsValid())
 				{
 					// 自動露出の縮約 CS の出力を読む(依存宣言で UAV 書き → SRV 読みのバリアが引かれる)。
 					passData.autoExposure = builder.Read(autoExposureState, rhi::PipelineAccess::SrvPixel);
 				}
-				passData.output = builder.UseColorTarget(tonemappedColor, rhi::RenderTargetAction::Clear_Store);
+				passData.output = builder.UseColorTarget(graph.CreateRTV(tonemappedColor), rhi::RenderTargetAction::Clear_Store);
 			},
 			[device = &_device, pipeline = _pipeline, exposure = _settings.exposure,
 				tonemapOperator = static_cast<uint32_t>(GCVarTonemap.Get())](
@@ -75,7 +75,7 @@ namespace zen
 			{
 				// パス定数(b2)。Tonemap.slang の TonemapPassConstants の生成ミラー。
 				shadergen::gTonemapConstantsCB constants{};
-				constants.sceneColorIndex = device->GetSrvIndex(registry.GetTexture(passData.sceneColor));
+				constants.sceneColorIndex = registry.GetSrvIndex(passData.sceneColor);
 				constants.exposure = exposure;
 				constants.exposureBufferIndex = passData.autoExposure.IsValid()
 					? device->GetSrvIndex(registry.GetBuffer(passData.autoExposure))

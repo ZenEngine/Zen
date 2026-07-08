@@ -20,6 +20,7 @@ namespace zen
 	class DebugDrawPass;
 	class DebugViewPass;
 	class FxaaPass;
+	class HzbPass;
 	class GizmoPass;
 	class GridPass;
 	class PathTracerPass;
@@ -128,6 +129,7 @@ namespace zen
 		std::unique_ptr<TonemapPass> _tonemapPass;
 		std::unique_ptr<FxaaPass> _fxaaPass;           // FXAA(r.Fxaa で切り替え。トーンマップ後の LDR へ)
 		std::unique_ptr<DebugViewPass> _debugViewPass; // バッファ可視化(r.DebugView で切り替え)
+		std::unique_ptr<HzbPass> _hzbPass;             // 深度ピラミッド(Hi-Z 可視化 / 将来の GPU オクルージョン)
 		std::unique_ptr<GridPass> _gridPass;           // エディタ床グリッド(r.Grid で切り替え)
 		std::unique_ptr<DebugDrawPass> _debugDrawPass; // デバッグ描画フラッシュ(DebugDrawQueue のライン群)
 		std::unique_ptr<GizmoPass> _gizmoPass;         // トランスフォームギズモ(表示は TransformGizmo::SetVisible)

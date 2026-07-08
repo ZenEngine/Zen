@@ -107,21 +107,21 @@ namespace zen
 
 		struct DebugDrawPassData
 		{
-			RGTextureHandle depth{};
+			RGTextureSRV depth{};
 			RGTextureHandle output{};
 		};
 		const DebugDrawPassData& pass{ graph.AddRasterPass<DebugDrawPassData>(
 			u8"DebugPrimitives",
 			[&](RenderGraphBuilder& builder, DebugDrawPassData& passData)
 			{
-				passData.depth = builder.Read(sceneDepth, rhi::PipelineAccess::SrvPixel);
-				passData.output = builder.UseColorTarget(ldrColor, rhi::RenderTargetAction::Load_Store);
+				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
+				passData.output = builder.UseColorTarget(graph.CreateRTV(ldrColor), rhi::RenderTargetAction::Load_Store);
 			},
 			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstants(),
 				vertexSrv, baseOffset, depthVerts, alwaysVerts](
 				const RenderGraphRegistry& registry, const DebugDrawPassData& passData, rhi::CommandContext& commandContext)
 			{
-				const uint32_t depthSrv{ device->GetSrvIndex(registry.GetTexture(passData.depth)) };
+				const uint32_t depthSrv{ registry.GetSrvIndex(passData.depth) };
 				commandContext.SetPipeline(pipeline);
 				commandContext.SetViewConstants(viewConstantsVa); // b1: PerView(viewProj)
 

@@ -3,6 +3,7 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnRhi/RhiGpuProfiling.h>
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Logging/Log.h>
 #include <ZnCore/Profiling/Profiler.h>
 #include <ZnCore/Strings/String.h>
 #include <algorithm>
@@ -11,6 +12,71 @@
 
 namespace zen
 {
+	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogRenderGraph, Info, All);
+
+	namespace
+	{
+		/**
+		* 「watermark 以前のバージョン列から、範囲内の各サブリソースを最新被覆するバージョン」を列挙する。
+		* fn(versionIndex, mip, slice) をサブリソースごとに呼ぶ。バージョン0 は全サブリソースを被覆する
+		* (レコード生成時に全範囲で登録される)ため、必ずヒットする。
+		*
+		* 読み取りのバージョン束縛・カリングの参照取り消し・読み取り遷移の目標算出がすべてこの単一実装を
+		* 共有する(増分と取り消しの集合が必ず一致する=カリングの参照カウントが破綻しない)。
+		*/
+		template<typename VersionVector, typename Fn>
+		void ForEachCoveringSubresource(const VersionVector& versions,
+			uint16_t baseMip, uint16_t mipCount, uint16_t baseSlice, uint16_t sliceCount,
+			uint16_t watermark, Fn&& fn)
+		{
+			for (uint16_t slice{ baseSlice }; slice < baseSlice + sliceCount; ++slice)
+			{
+				for (uint16_t mip{ baseMip }; mip < baseMip + mipCount; ++mip)
+				{
+					uint16_t covering{ 0 };
+					for (uint16_t v{ watermark }; v-- > 0;)
+					{
+						const auto& info{ versions[v] };
+						if (mip >= info.baseMip && mip < info.baseMip + info.mipCount
+							&& slice >= info.baseSlice && slice < info.baseSlice + info.sliceCount)
+						{
+							covering = v;
+							break;
+						}
+					}
+					fn(covering, mip, slice);
+				}
+			}
+		}
+
+		/** 範囲内のサブリソースを最新被覆するバージョン集合(重複なし)を列挙する。 */
+		template<typename VersionVector, typename Fn>
+		void ForEachBoundVersion(const VersionVector& versions,
+			uint16_t baseMip, uint16_t mipCount, uint16_t baseSlice, uint16_t sliceCount,
+			uint16_t watermark, std::pmr::polymorphic_allocator<> allocator, Fn&& fn)
+		{
+			std::pmr::vector<uint16_t> bound{ allocator };
+			ForEachCoveringSubresource(versions, baseMip, mipCount, baseSlice, sliceCount, watermark,
+				[&](uint16_t version, uint16_t /*mip*/, uint16_t /*slice*/)
+				{
+					if (std::find(bound.begin(), bound.end(), version) == bound.end())
+					{
+						bound.push_back(version);
+					}
+				});
+			for (const uint16_t version : bound)
+			{
+				fn(version);
+			}
+		}
+
+		[[nodiscard]] constexpr bool RangesOverlap(
+			uint16_t aBase, uint16_t aCount, uint16_t bBase, uint16_t bCount) noexcept
+		{
+			return aBase < bBase + bCount && bBase < aBase + aCount;
+		}
+	}
+
 	//----------------------------------------------------------------------
 	// RenderGraphRegistry
 	//----------------------------------------------------------------------
@@ -37,132 +103,229 @@ namespace zen
 		return _renderGraph._textures[handle.index].desc;
 	}
 
+	uint32_t RenderGraphRegistry::GetSrvIndex(RGTextureSRV view) const
+	{
+		ZEN_EXPECTS(view.index < _renderGraph._textureViews.size());
+		const RenderGraph::TextureViewRecord& record{ _renderGraph._textureViews[view.index] };
+		ZEN_EXPECTS(record.type == RenderGraph::RGViewType::Srv);
+		const rhi::TextureHandle physical{ _renderGraph._textures[record.textureIndex].physical };
+		ZEN_ASSERT(physical.IsValid());
+
+		rhi::TextureViewDesc viewDesc{};
+		viewDesc.colorSpace = record.colorSpace;
+		viewDesc.dimension = record.dimension;
+		viewDesc.baseMip = static_cast<uint8_t>(record.baseMip);
+		viewDesc.mipCount = static_cast<uint8_t>(record.mipCount);
+		viewDesc.firstSlice = record.baseSlice;
+		viewDesc.sliceCount = record.sliceCount;
+		// グラフの slice ドメイン全域は既定(0 = 残り全部)へ翻訳する(3D はドメイン 1 だが実体は W 全域)。
+		if (record.baseSlice == 0 && record.sliceCount == _renderGraph._textures[record.textureIndex].SliceCount())
+		{
+			viewDesc.sliceCount = 0;
+		}
+		// 既定ビューとの一致はデバイス側が正規化して判定する(重複ディスクリプタは作られない)。
+		return _renderGraph._device.GetSrvIndex(physical, viewDesc);
+	}
+
+	uint32_t RenderGraphRegistry::GetUavIndex(RGTextureUAV view) const
+	{
+		ZEN_EXPECTS(view.index < _renderGraph._textureViews.size());
+		const RenderGraph::TextureViewRecord& record{ _renderGraph._textureViews[view.index] };
+		ZEN_EXPECTS(record.type == RenderGraph::RGViewType::Uav);
+		const rhi::TextureHandle physical{ _renderGraph._textures[record.textureIndex].physical };
+		ZEN_ASSERT(physical.IsValid());
+
+		rhi::TextureViewDesc viewDesc{};
+		viewDesc.dimension = record.dimension;
+		viewDesc.baseMip = static_cast<uint8_t>(record.baseMip);
+		viewDesc.mipCount = static_cast<uint8_t>(record.mipCount);
+		viewDesc.firstSlice = record.baseSlice;
+		viewDesc.sliceCount = record.sliceCount;
+		// グラフの slice ドメイン全域は既定(0 = 残り全部)へ翻訳する(3D はドメイン 1 だが実体は W 全域)。
+		if (record.baseSlice == 0 && record.sliceCount == _renderGraph._textures[record.textureIndex].SliceCount())
+		{
+			viewDesc.sliceCount = 0;
+		}
+		return _renderGraph._device.GetUavIndex(physical, viewDesc);
+	}
+
 	//----------------------------------------------------------------------
 	// RenderGraphBuilder
 	//----------------------------------------------------------------------
 
-	// version-less 意味論: ハンドルは**リソースの同一性のみ**を表し、Read/Write は宣言時点の最新バージョンへ
-	// 自動束縛される(UE RDG と同じ)。線形なフレームでは過去バージョンの内容は取得不能なので、古い version の
-	// 指定は「介在する write を知らない」だけであり、機能選択ではない。version はグラフ内部の WAW/RAW 追跡
-	// (VersionInfo)にのみ使う。write が返す新ハンドルの連鎖(probe 面コピー等)は従来どおり有効(冗長なだけ)。
+	// version-less 意味論: ハンドルは**リソースの同一性のみ**を表す。アクセスはビュー(サブリソース範囲)
+	// 単位で宣言され、宣言時点のバージョン列に対して「範囲を最新被覆するバージョン集合」へ束縛される
+	// (watermark = 宣言時点のバージョン数。カリング時に同じ集合を決定論的に再計算できる)。
 
-	RGTextureHandle RenderGraphBuilder::Read(RGTextureHandle handle, rhi::PipelineAccess access)
+	rhi::PipelineAccess RenderGraphBuilder::DefaultSrvAccess() const noexcept
+	{
+		switch (_pass._type)
+		{
+		case RGPassType::Raster: return rhi::PipelineAccess::SrvPixel;
+		case RGPassType::Copy: return rhi::PipelineAccess::CopySrc;
+		case RGPassType::Compute:
+		default: return rhi::PipelineAccess::SrvCompute;
+		}
+	}
+
+	rhi::PipelineAccess RenderGraphBuilder::DefaultUavAccess() const noexcept
+	{
+		return _pass._type == RGPassType::Raster ? rhi::PipelineAccess::UavGraphics : rhi::PipelineAccess::UavCompute;
+	}
+
+	void RenderGraphBuilder::DeclareTextureAccess(uint16_t viewIndex, rhi::PipelineAccess access, bool write)
 	{
 		ValidateAccess(access);
-		auto& record{ _renderGraph._textures[handle.index] };
-		handle.version = record.latestVersion; // 宣言順=データフロー(immediate-mode 構築)なので常に最新へ
+		ZEN_EXPECTS(viewIndex < _renderGraph._textureViews.size());
+		const RenderGraph::TextureViewRecord& view{ _renderGraph._textureViews[viewIndex] };
+		RenderGraph::TextureRecord& record{ _renderGraph._textures[view.textureIndex] };
 
-		RenderGraph::VersionInfo& version{ record.versions[handle.version] };
-		++version.readerCount;
-		version.readUnion |= access;
+		const uint16_t watermark{ static_cast<uint16_t>(record.versions.size()) };
 
-		_pass._textureAccesses.push_back({ handle, access, false });
-		return handle;
+		// 束縛バージョン集合の参照カウント(read: 消費 / write: RMW 保護=部分上書きの下地を守る)。
+		ForEachBoundVersion(record.versions, view.baseMip, view.mipCount, view.baseSlice, view.sliceCount,
+			watermark, _renderGraph._allocator,
+			[&](uint16_t version)
+			{
+				++record.versions[version].readerCount;
+				if (!write)
+				{
+					record.versions[version].readUnion |= access;
+				}
+			});
+
+		if (write)
+		{
+			RenderGraph::VersionInfo newVersion{};
+			newVersion.producerPassIndex = _passIndex;
+			newVersion.baseMip = view.baseMip;
+			newVersion.mipCount = view.mipCount;
+			newVersion.baseSlice = view.baseSlice;
+			newVersion.sliceCount = view.sliceCount;
+			record.versions.push_back(newVersion);
+
+			// インポートリソースへの書き込みは外部から観測されるため、サイドエフェクト扱い。
+			if (record.imported)
+			{
+				_pass._hasSideEffect = true;
+			}
+		}
+
+		_pass._textureAccesses.push_back(RenderGraphPass::TextureAccess
+			{
+				.textureIndex = view.textureIndex,
+				.viewIndex = viewIndex,
+				.access = access,
+				.write = write,
+				.baseMip = view.baseMip,
+				.mipCount = view.mipCount,
+				.baseSlice = view.baseSlice,
+				.sliceCount = view.sliceCount,
+				.versionWatermark = watermark,
+			});
+	}
+
+	RGTextureSRV RenderGraphBuilder::Read(RGTextureSRV srv)
+	{
+		return Read(srv, DefaultSrvAccess());
+	}
+
+	RGTextureSRV RenderGraphBuilder::Read(RGTextureSRV srv, rhi::PipelineAccess access)
+	{
+		DeclareTextureAccess(srv.index, access, false);
+		return srv;
 	}
 
 	RGBufferHandle RenderGraphBuilder::Read(RGBufferHandle handle, rhi::PipelineAccess access)
 	{
 		ValidateAccess(access);
 		auto& record{ _renderGraph._buffers[handle.index] };
-		handle.version = record.latestVersion;
+		const uint16_t version{ static_cast<uint16_t>(record.versions.size() - 1) }; // 常に最新へ束縛
 
-		RenderGraph::VersionInfo& version{ record.versions[handle.version] };
-		++version.readerCount;
-		version.readUnion |= access;
+		RenderGraph::VersionInfo& info{ record.versions[version] };
+		++info.readerCount;
+		info.readUnion |= access;
 
-		_pass._bufferAccesses.push_back({ handle, access, false });
+		_pass._bufferAccesses.push_back({ .bufferIndex = handle.index, .access = access, .write = false, .version = version });
 		return handle;
 	}
 
-	RGTextureHandle RenderGraphBuilder::Write(RGTextureHandle handle, rhi::PipelineAccess access)
+	RGTextureUAV RenderGraphBuilder::Write(RGTextureUAV uav)
 	{
-		ValidateAccess(access);
-		auto& record{ _renderGraph._textures[handle.index] };
-		handle.version = record.latestVersion; // WAW は宣言順で連鎖(最新版の上に積む)
+		return Write(uav, DefaultUavAccess());
+	}
 
-		// Read-Modify-Write: 直前バージョンの生産者をカリングから保護する。
-		++record.versions[handle.version].readerCount;
-
-		++record.latestVersion;
-		RenderGraph::VersionInfo newVersion{};
-		newVersion.producerPassIndex = _passIndex;
-		record.versions.push_back(newVersion);
-
-		// インポートリソースへの書き込みは外部から観測されるため、サイドエフェクト扱い。
-		if (record.imported)
-		{
-			_pass._hasSideEffect = true;
-		}
-
-		const RGTextureHandle newHandle{ .index = handle.index, .version = record.latestVersion };
-		_pass._textureAccesses.push_back({ newHandle, access, true });
-		return newHandle;
+	RGTextureUAV RenderGraphBuilder::Write(RGTextureUAV uav, rhi::PipelineAccess access)
+	{
+		DeclareTextureAccess(uav.index, access, true);
+		return uav;
 	}
 
 	RGBufferHandle RenderGraphBuilder::Write(RGBufferHandle handle, rhi::PipelineAccess access)
 	{
 		ValidateAccess(access);
 		auto& record{ _renderGraph._buffers[handle.index] };
-		handle.version = record.latestVersion; // WAW は宣言順で連鎖(最新版の上に積む)
 
-		++record.versions[handle.version].readerCount;
+		// Read-Modify-Write: 直前バージョンの生産者をカリングから保護する。
+		++record.versions.back().readerCount;
 
-		++record.latestVersion;
-		RenderGraph::VersionInfo newVersion{};
-		newVersion.producerPassIndex = _passIndex;
-		record.versions.push_back(newVersion);
+		const uint16_t newVersion{ static_cast<uint16_t>(record.versions.size()) };
+		RenderGraph::VersionInfo info{};
+		info.producerPassIndex = _passIndex;
+		record.versions.push_back(info);
 
 		if (record.imported)
 		{
 			_pass._hasSideEffect = true;
 		}
 
-		const RGBufferHandle newHandle{ .index = handle.index, .version = record.latestVersion };
-		_pass._bufferAccesses.push_back({ newHandle, access, true });
-		return newHandle;
+		_pass._bufferAccesses.push_back({ .bufferIndex = handle.index, .access = access, .write = true, .version = newVersion });
+		return handle;
 	}
 
-	RGTextureHandle RenderGraphBuilder::UseColorTarget(RGTextureHandle handle, rhi::RenderTargetAction action, const LinearColor& clearColor, uint8_t mipLevel)
+	RGTextureHandle RenderGraphBuilder::UseColorTarget(RGTextureRTV rtv, rhi::RenderTargetAction action, const LinearColor& clearColor)
 	{
 		ZEN_EXPECTS(_pass._type == RGPassType::Raster);
 		ZEN_EXPECTS(_pass._numColorAttachments < rhi::MaxColorAttachments);
+		ZEN_EXPECTS(rtv.index < _renderGraph._textureViews.size());
+		ZEN_EXPECTS(_renderGraph._textureViews[rtv.index].type == RenderGraph::RGViewType::Rtv);
 
-		const RGTextureHandle newHandle{ Write(handle, rhi::PipelineAccess::Rtv) };
+		DeclareTextureAccess(rtv.index, rhi::PipelineAccess::Rtv, true);
 		_pass._colorAttachments[_pass._numColorAttachments++] = RenderGraphPass::ColorAttachment
 		{
-			.texture = newHandle,
-			.mipLevel = mipLevel,
+			.viewIndex = rtv.index,
 			.action = action,
 			.clearColor = clearColor
 		};
-		return newHandle;
+		return RGTextureHandle{ .index = _renderGraph._textureViews[rtv.index].textureIndex };
 	}
 
-	RGTextureHandle RenderGraphBuilder::UseDepthTarget(RGTextureHandle handle, rhi::DepthStencilTargetAction action, float clearDepth, bool readOnly)
+	RGTextureHandle RenderGraphBuilder::UseDepthTarget(RGTextureDSV dsv, rhi::DepthStencilTargetAction action, float clearDepth, bool readOnly)
 	{
 		ZEN_EXPECTS(_pass._type == RGPassType::Raster);
-		ZEN_EXPECTS(!_pass._depthAttachment.texture.IsValid());
+		ZEN_EXPECTS(!_pass._depthAttachment.IsValid());
+		ZEN_EXPECTS(dsv.index < _renderGraph._textureViews.size());
+		ZEN_EXPECTS(_renderGraph._textureViews[dsv.index].type == RenderGraph::RGViewType::Dsv);
 
 		// 読み取り専用はクリア(=書き込み)と両立しない(実行側 CommandContext でも検査される)。
 		ZEN_EXPECTS(!readOnly || (action != rhi::DepthStencilTargetAction::Clear_Store
 			&& action != rhi::DepthStencilTargetAction::Clear_DontStore));
 
-		const RGTextureHandle resultHandle{ readOnly
-			? Read(handle, rhi::PipelineAccess::DsvRead)
-			: Write(handle, rhi::PipelineAccess::DsvWrite) };
+		DeclareTextureAccess(dsv.index,
+			readOnly ? rhi::PipelineAccess::DsvRead : rhi::PipelineAccess::DsvWrite, !readOnly);
 
 		_pass._depthAttachment = RenderGraphPass::DepthAttachment
 		{
-			.texture = resultHandle,
+			.viewIndex = dsv.index,
 			.action = action,
 			.clearDepth = clearDepth,
 			.readOnly = readOnly
 		};
-		return resultHandle;
+		return RGTextureHandle{ .index = _renderGraph._textureViews[dsv.index].textureIndex };
 	}
 
 	//----------------------------------------------------------------------
-	// RenderGraph: リソース宣言
+	// RenderGraph: リソース・ビュー宣言
 	//----------------------------------------------------------------------
 
 	RenderGraph::RenderGraph(rhi::Device& device, RenderGraphResourcePool& pool, RenderGraphProfiler* profiler)
@@ -172,14 +335,30 @@ namespace zen
 	{
 	}
 
+	namespace
+	{
+		/** バージョン0(初期状態)を全サブリソース範囲で登録する。 */
+		template<typename Record>
+		void PushInitialVersion(Record& record)
+		{
+			typename std::remove_reference_t<decltype(record.versions)>::value_type initial{};
+			initial.baseMip = 0;
+			initial.mipCount = record.desc.numMipLevels;
+			initial.baseSlice = 0;
+			initial.sliceCount = record.SliceCount();
+			record.versions.push_back(initial);
+		}
+	}
+
 	RGTextureHandle RenderGraph::CreateTexture(const char8_t* name, const rhi::TextureDesc& desc)
 	{
 		const uint16_t index{ static_cast<uint16_t>(_textures.size()) };
 		TextureRecord& record{ _textures.emplace_back(_allocator) };
 		record.name = name;
 		record.desc = desc;
-		record.versions.emplace_back(); // バージョン0 = 初期状態(未定義の内容)。
-		return RGTextureHandle{ .index = index, .version = 0 };
+		PushInitialVersion(record);
+		record.subAccess.resize(static_cast<size_t>(desc.numMipLevels) * record.SliceCount(), rhi::PipelineAccess::Undefined);
+		return RGTextureHandle{ .index = index };
 	}
 
 	RGTextureHandle RenderGraph::ImportTexture(const char8_t* name, rhi::TextureHandle texture, const rhi::TextureDesc& desc,
@@ -191,11 +370,11 @@ namespace zen
 		record.name = name;
 		record.desc = desc;
 		record.physical = texture;
-		record.state.currentAccess = currentAccess;
 		record.importedFinalAccess = finalAccess;
 		record.imported = true;
-		record.versions.emplace_back();
-		return RGTextureHandle{ .index = index, .version = 0 };
+		PushInitialVersion(record);
+		record.subAccess.resize(static_cast<size_t>(desc.numMipLevels) * record.SliceCount(), currentAccess);
+		return RGTextureHandle{ .index = index };
 	}
 
 	RGBufferHandle RenderGraph::CreateBuffer(const char8_t* name, const rhi::BufferDesc& desc)
@@ -205,7 +384,7 @@ namespace zen
 		record.name = name;
 		record.desc = desc;
 		record.versions.emplace_back();
-		return RGBufferHandle{ .index = index, .version = 0 };
+		return RGBufferHandle{ .index = index };
 	}
 
 	RGBufferHandle RenderGraph::ImportBuffer(const char8_t* name, rhi::BufferHandle buffer, const rhi::BufferDesc& desc,
@@ -221,7 +400,146 @@ namespace zen
 		record.importedFinalAccess = finalAccess;
 		record.imported = true;
 		record.versions.emplace_back();
-		return RGBufferHandle{ .index = index, .version = 0 };
+		return RGBufferHandle{ .index = index };
+	}
+
+	void RenderGraph::AddValidationError(const char8_t* message, const char8_t* resourceName)
+	{
+		++_validationErrors;
+		ZEN_LOG(LogRenderGraph, Error, u8"RenderGraph validation: {Message} (resource: {Name})",
+			message, resourceName ? resourceName : u8"<unknown>");
+	}
+
+	uint16_t RenderGraph::CreateTextureViewInternal(RGTextureHandle texture, RGViewType type,
+		const RGTextureSubresourceRange& range, rhi::TextureViewColorSpace colorSpace,
+		rhi::TextureViewDimension dimension)
+	{
+		ZEN_EXPECTS(texture.index < _textures.size());
+		const TextureRecord& record{ _textures[texture.index] };
+		const uint16_t numMips{ record.desc.numMipLevels };
+		const uint16_t numSlices{ record.SliceCount() };
+
+		// 範囲の解決(count 0 = base から残り全部)+ 検証。エラーはログ+クランプで継続する
+		// (テストが ValidationErrorCount で検査できるよう、ここではアサートしない)。
+		uint16_t baseMip{ range.baseMip };
+		uint16_t baseSlice{ range.baseSlice };
+		if (baseMip >= numMips)
+		{
+			AddValidationError(u8"ビューの baseMip がテクスチャの mip 数を超えている", record.name);
+			baseMip = static_cast<uint16_t>(numMips - 1);
+		}
+		if (baseSlice >= numSlices)
+		{
+			AddValidationError(u8"ビューの baseSlice がテクスチャの slice 数を超えている", record.name);
+			baseSlice = static_cast<uint16_t>(numSlices - 1);
+		}
+		uint16_t mipCount{ range.mipCount != 0 ? range.mipCount : static_cast<uint16_t>(numMips - baseMip) };
+		uint16_t sliceCount{ range.sliceCount != 0 ? range.sliceCount : static_cast<uint16_t>(numSlices - baseSlice) };
+		if (baseMip + mipCount > numMips)
+		{
+			AddValidationError(u8"ビューの mip 範囲がテクスチャの mip 数を超えている", record.name);
+			mipCount = static_cast<uint16_t>(numMips - baseMip);
+		}
+		if (baseSlice + sliceCount > numSlices)
+		{
+			AddValidationError(u8"ビューの slice 範囲がテクスチャの slice 数を超えている", record.name);
+			sliceCount = static_cast<uint16_t>(numSlices - baseSlice);
+		}
+
+		// 種別ごとの制約。UAV/RTV/DSV は単一 mip(D3D12 の MipSlice)。
+		if (type != RGViewType::Srv && mipCount != 1)
+		{
+			AddValidationError(u8"UAV/RTV/DSV は単一 mip のビューであること", record.name);
+			mipCount = 1;
+		}
+		// 用途フラグの整合。
+		const rhi::TextureUsage usage{ record.desc.usage };
+		const auto hasUsage = [usage](rhi::TextureUsage flag)
+		{
+			return EnumContainsFlags(usage, flag);
+		};
+		if ((type == RGViewType::Srv && !hasUsage(rhi::TextureUsage::ShaderResource))
+			|| (type == RGViewType::Uav && !hasUsage(rhi::TextureUsage::UnorderedAccess))
+			|| (type == RGViewType::Rtv && !hasUsage(rhi::TextureUsage::RenderTarget))
+			|| (type == RGViewType::Dsv && !hasUsage(rhi::TextureUsage::DepthStencil)))
+		{
+			AddValidationError(u8"ビュー種別がテクスチャの usage と一致しない", record.name);
+		}
+		// 色空間上書きは SRV のみ(RTV は desc.srgb、UAV/DSV は常に線形)。
+		if (type != RGViewType::Srv && colorSpace != rhi::TextureViewColorSpace::Default)
+		{
+			AddValidationError(u8"色空間の上書きは SRV ビューのみ対応", record.name);
+			colorSpace = rhi::TextureViewColorSpace::Default;
+		}
+
+		const uint16_t viewIndex{ static_cast<uint16_t>(_textureViews.size()) };
+		_textureViews.push_back(TextureViewRecord
+			{
+				.textureIndex = texture.index,
+				.type = type,
+				.colorSpace = colorSpace,
+				.dimension = dimension,
+				.baseMip = baseMip,
+				.mipCount = mipCount,
+				.baseSlice = baseSlice,
+				.sliceCount = sliceCount,
+			});
+		return viewIndex;
+	}
+
+	RGTextureSRV RenderGraph::CreateSRV(RGTextureHandle texture, const RGTextureSubresourceRange& range,
+		rhi::TextureViewColorSpace colorSpace, rhi::TextureViewDimension dimension)
+	{
+		return RGTextureSRV{ .index = CreateTextureViewInternal(texture, RGViewType::Srv, range, colorSpace, dimension) };
+	}
+
+	RGTextureUAV RenderGraph::CreateUAV(RGTextureHandle texture, const RGTextureSubresourceRange& range,
+		rhi::TextureViewDimension dimension)
+	{
+		return RGTextureUAV{ .index = CreateTextureViewInternal(texture, RGViewType::Uav, range,
+			rhi::TextureViewColorSpace::Default, dimension) };
+	}
+
+	RGTextureRTV RenderGraph::CreateRTV(RGTextureHandle texture, const RGTextureSubresourceRange& range)
+	{
+		return RGTextureRTV{ .index = CreateTextureViewInternal(texture, RGViewType::Rtv, range,
+			rhi::TextureViewColorSpace::Default, rhi::TextureViewDimension::Default) };
+	}
+
+	RGTextureDSV RenderGraph::CreateDSV(RGTextureHandle texture, const RGTextureSubresourceRange& range)
+	{
+		return RGTextureDSV{ .index = CreateTextureViewInternal(texture, RGViewType::Dsv, range,
+			rhi::TextureViewColorSpace::Default, rhi::TextureViewDimension::Default) };
+	}
+
+	void RenderGraph::ValidatePassAccesses(const RenderGraphPass& pass)
+	{
+		// 同一パス内のサブリソース衝突検証。
+		//  - write × write の重なり: 多重書き込み(宣言バグ)
+		//  - write × read の重なり: 同一サブリソースの同時 RW(SRV+UAV / RTV+SRV 等は D3D12 で不正)
+		//  - read × read はアクセス種別が違っても合法(readUnion。readOnly DSV + SRV の GenericRead を含む)
+		const auto& accesses{ pass._textureAccesses };
+		for (size_t i{ 0 }; i < accesses.size(); ++i)
+		{
+			for (size_t j{ i + 1 }; j < accesses.size(); ++j)
+			{
+				const RenderGraphPass::TextureAccess& a{ accesses[i] };
+				const RenderGraphPass::TextureAccess& b{ accesses[j] };
+				if (a.textureIndex != b.textureIndex || (!a.write && !b.write))
+				{
+					continue;
+				}
+				if (!RangesOverlap(a.baseMip, a.mipCount, b.baseMip, b.mipCount)
+					|| !RangesOverlap(a.baseSlice, a.sliceCount, b.baseSlice, b.sliceCount))
+				{
+					continue;
+				}
+				AddValidationError((a.write && b.write)
+					? u8"同一パス内で同一サブリソースへ多重書き込みしている"
+					: u8"同一パス内で同一サブリソースを read と write の両方で使用している",
+					_textures[a.textureIndex].name);
+			}
+		}
 	}
 
 	//----------------------------------------------------------------------
@@ -252,7 +570,8 @@ namespace zen
 			{
 				for (const RenderGraphPass::TextureAccess& access : pass._textureAccesses)
 				{
-					if (access.write && _textures[access.handle.index].versions[access.handle.version].readerCount > 0)
+					// write が生成したバージョンの index = 宣言時 watermark。
+					if (access.write && _textures[access.textureIndex].versions[access.versionWatermark].readerCount > 0)
 					{
 						alive = true;
 						break;
@@ -263,7 +582,7 @@ namespace zen
 			{
 				for (const RenderGraphPass::BufferAccess& access : pass._bufferAccesses)
 				{
-					if (access.write && _buffers[access.handle.index].versions[access.handle.version].readerCount > 0)
+					if (access.write && _buffers[access.bufferIndex].versions[access.version].readerCount > 0)
 					{
 						alive = true;
 						break;
@@ -278,16 +597,22 @@ namespace zen
 
 			pass._culled = true;
 
-			// このパスの読み取り(Writeの暗黙RMW読み取りは1つ前のバージョン)を取り消す。
+			// このパスが束縛したバージョン参照(read の消費 / write の暗黙 RMW 保護)を取り消す。
+			// 宣言時と同じ watermark で同じ集合を再計算するため、増分と必ず対称になる。
 			for (const RenderGraphPass::TextureAccess& access : pass._textureAccesses)
 			{
-				const uint16_t readVersion{ static_cast<uint16_t>(access.write ? access.handle.version - 1 : access.handle.version) };
-				--_textures[access.handle.index].versions[readVersion].readerCount;
+				TextureRecord& record{ _textures[access.textureIndex] };
+				ForEachBoundVersion(record.versions, access.baseMip, access.mipCount, access.baseSlice, access.sliceCount,
+					access.versionWatermark, _allocator,
+					[&](uint16_t version)
+					{
+						--record.versions[version].readerCount;
+					});
 			}
 			for (const RenderGraphPass::BufferAccess& access : pass._bufferAccesses)
 			{
-				const uint16_t readVersion{ static_cast<uint16_t>(access.write ? access.handle.version - 1 : access.handle.version) };
-				--_buffers[access.handle.index].versions[readVersion].readerCount;
+				const uint16_t readVersion{ static_cast<uint16_t>(access.write ? access.version - 1 : access.version) };
+				--_buffers[access.bufferIndex].versions[readVersion].readerCount;
 			}
 		}
 	}
@@ -303,7 +628,7 @@ namespace zen
 			}
 			for (const RenderGraphPass::TextureAccess& access : pass._textureAccesses)
 			{
-				ResourceTrackingState& state{ _textures[access.handle.index].state };
+				ResourceTrackingState& state{ _textures[access.textureIndex].state };
 				if (state.firstUsePassIndex == InvalidIndex16)
 				{
 					state.firstUsePassIndex = passIndex;
@@ -312,7 +637,7 @@ namespace zen
 			}
 			for (const RenderGraphPass::BufferAccess& access : pass._bufferAccesses)
 			{
-				ResourceTrackingState& state{ _buffers[access.handle.index].state };
+				ResourceTrackingState& state{ _buffers[access.bufferIndex].state };
 				if (state.firstUsePassIndex == InvalidIndex16)
 				{
 					state.firstUsePassIndex = passIndex;
@@ -390,12 +715,13 @@ namespace zen
 			}
 
 			//------------------------------------------------------------------
-			// テクスチャ
+			// テクスチャ(per-subresource 状態から run 単位で遷移を導出する)
 			//------------------------------------------------------------------
 
-			const auto emitTextureTransition = [&](TextureRecord& record, rhi::PipelineAccess target, bool crossQueue, bool discard)
+			// 遷移 1 件の発行先を決める(グローバル/テクスチャ(範囲付き)/ハンドオフ/Split)。
+			const auto emitTextureTransition = [&](TextureRecord& record, rhi::PipelineAccess before, rhi::PipelineAccess target,
+				uint16_t baseMip, uint16_t mipCount, uint16_t baseSlice, uint16_t sliceCount, bool crossQueue, bool discard)
 			{
-				const rhi::PipelineAccess before{ record.state.currentAccess };
 				const bool layoutChanged{ discard || rhi::GetTextureLayoutClass(before) != rhi::GetTextureLayoutClass(target) };
 
 				if (!layoutChanged)
@@ -408,7 +734,18 @@ namespace zen
 					return;
 				}
 
-				const rhi::TextureBarrier barrier{ .texture = record.physical, .before = before, .after = target, .discard = discard };
+				// 範囲が全サブリソースなら既定(all)にする(単一 mip/slice テクスチャの出力を従来と一致させる)。
+				rhi::TextureSubresourceRange range{};
+				if (!(baseMip == 0 && mipCount == record.desc.numMipLevels
+					&& baseSlice == 0 && sliceCount == record.SliceCount()))
+				{
+					range.baseMip = static_cast<uint8_t>(baseMip);
+					range.mipCount = static_cast<uint8_t>(mipCount);
+					range.firstSlice = baseSlice;
+					range.sliceCount = sliceCount;
+				}
+				const rhi::TextureBarrier barrier{ .texture = record.physical, .before = before, .after = target,
+					.subresources = range, .discard = discard };
 
 				if (isComputeQueue && (!rhi::IsComputeQueueCompatible(before) || !rhi::IsComputeQueueCompatible(target)))
 				{
@@ -438,7 +775,7 @@ namespace zen
 
 			for (const RenderGraphPass::TextureAccess& access : pass._textureAccesses)
 			{
-				TextureRecord& record{ _textures[access.handle.index] };
+				TextureRecord& record{ _textures[access.textureIndex] };
 
 				// 最初の使用ならヒープから物理リソースを取得する(Devirtualize)。
 				if (!record.physical.IsValid() && !record.imported)
@@ -455,10 +792,9 @@ namespace zen
 						.valid = true
 					};
 					// エイリアス元のアクセスを遷移元として、最初の使用時にdiscardで有効化する。
-					record.state.currentAccess = acquired.aliasingBefore;
+					std::fill(record.subAccess.begin(), record.subAccess.end(), acquired.aliasingBefore);
 					record.state.pendingDiscard = true;
 				}
-				const bool discard{ record.state.pendingDiscard };
 
 				// クロスキュー依存ならGPU待機を挿入する。
 				bool crossQueue{ false };
@@ -469,34 +805,135 @@ namespace zen
 					crossQueue = true;
 				}
 
-				if (access.write)
+				// ---- discard(エイリアス有効化): 最初の使用で**全サブリソース**を一括で有効化する。 ----
+				// エイリアスは物理メモリ単位のため、部分範囲アクセスでもリソース全体を discard 遷移する
+				// (残りのサブリソースも定義済みレイアウトになる)。
+				if (record.state.pendingDiscard)
 				{
-					const rhi::PipelineAccess target{ access.access };
-					// ラスタ出力同士(RTV/DSV)はハードウェアが順序を保証するため、同一アクセスの連続書き込みにバリアは不要。
-					const bool orderedByRop{ !discard && !crossQueue && record.state.currentAccess == target
-						&& (target == rhi::PipelineAccess::Rtv || target == rhi::PipelineAccess::DsvWrite) };
-					if (!orderedByRop)
+					rhi::PipelineAccess target{ access.access };
+					if (!access.write)
 					{
-						emitTextureTransition(record, target, crossQueue, discard);
+						// 最初の使用が読み取り(未書き込みの内容を読む=通常は宣言バグだが従来挙動を維持)。
+						// 目標は束縛バージョンの readUnion(先頭サブリソースの被覆から代表を取る)。
+						ForEachCoveringSubresource(record.versions, access.baseMip, 1, access.baseSlice, 1,
+							access.versionWatermark,
+							[&](uint16_t version, uint16_t, uint16_t)
+							{
+								target = record.versions[version].readUnion;
+							});
 					}
-					record.state.currentAccess = target;
+					emitTextureTransition(record, record.subAccess[0], target,
+						0, record.desc.numMipLevels, 0, record.SliceCount(), crossQueue, true);
+					std::fill(record.subAccess.begin(), record.subAccess.end(), target);
 					record.state.accessUnion |= target;
 					record.state.pendingDiscard = false;
+					record.state.lastTouchPassIndex = passIndex;
+					record.state.lastBatchIndex = batchIndex;
+					continue;
 				}
-				else
+
+				// ---- 通常経路: per-subresource の (before, target) で run を切って遷移する。 ----
+				// target: write は宣言アクセス、read は被覆バージョンの readUnion(全読者の和集合へ一括遷移)。
+				// skip:   write は ROP 順序保証(連続 RTV/DsvWrite)のみ、read は既に目標状態のとき。
+				const auto subresourceTarget = [&](uint16_t mip, uint16_t slice) -> rhi::PipelineAccess
 				{
-					// 読み取りは「このバージョンを読む全パスの和集合」へ最初の読み取りで一括遷移する。
-					VersionInfo& version{ record.versions[access.handle.version] };
-					if (!version.readTransitionDone)
+					if (access.write)
 					{
-						if (discard || record.state.currentAccess != version.readUnion)
+						return access.access;
+					}
+					rhi::PipelineAccess target{ access.access };
+					ForEachCoveringSubresource(record.versions, mip, 1, slice, 1, access.versionWatermark,
+						[&](uint16_t version, uint16_t, uint16_t)
 						{
-							emitTextureTransition(record, version.readUnion, crossQueue, discard);
+							target = record.versions[version].readUnion;
+						});
+					return target;
+				};
+				const auto shouldSkip = [&](rhi::PipelineAccess before, rhi::PipelineAccess target)
+				{
+					if (access.write)
+					{
+						// ラスタ出力同士(RTV/DSV)はハードウェアが順序を保証する。UAV 連続書き込み等は
+						// 同一アクセスでも同期が必要(グローバルバリアへ落ちる)。
+						return !crossQueue && before == target
+							&& (target == rhi::PipelineAccess::Rtv || target == rhi::PipelineAccess::DsvWrite);
+					}
+					return before == target; // 既に読者和集合の状態(先行する読者が遷移済み)
+				};
+
+				// run 走査: slice ごとに mip 方向へ連続する同一 (before, target) をまとめて emit する。
+				// 全範囲が一様なら 1 バリアに融合される(cube 全面の一括遷移等が従来と同じ 1 件になる)。
+				{
+					// 一様判定(fast path)。
+					const uint16_t firstSub{ record.SubresourceIndex(access.baseMip, access.baseSlice) };
+					const rhi::PipelineAccess uniformBefore{ record.subAccess[firstSub] };
+					const rhi::PipelineAccess uniformTarget{ subresourceTarget(access.baseMip, access.baseSlice) };
+					bool uniform{ true };
+					for (uint16_t slice{ access.baseSlice }; uniform && slice < access.baseSlice + access.sliceCount; ++slice)
+					{
+						for (uint16_t mip{ access.baseMip }; mip < access.baseMip + access.mipCount; ++mip)
+						{
+							if (record.subAccess[record.SubresourceIndex(mip, slice)] != uniformBefore
+								|| subresourceTarget(mip, slice) != uniformTarget)
+							{
+								uniform = false;
+								break;
+							}
 						}
-						record.state.currentAccess = version.readUnion;
-						record.state.accessUnion |= version.readUnion;
-						record.state.pendingDiscard = false;
-						version.readTransitionDone = true;
+					}
+
+					if (uniform)
+					{
+						if (!shouldSkip(uniformBefore, uniformTarget))
+						{
+							emitTextureTransition(record, uniformBefore, uniformTarget,
+								access.baseMip, access.mipCount, access.baseSlice, access.sliceCount, crossQueue, false);
+						}
+						for (uint16_t slice{ access.baseSlice }; slice < access.baseSlice + access.sliceCount; ++slice)
+						{
+							for (uint16_t mip{ access.baseMip }; mip < access.baseMip + access.mipCount; ++mip)
+							{
+								record.subAccess[record.SubresourceIndex(mip, slice)] = uniformTarget;
+							}
+						}
+						record.state.accessUnion |= uniformTarget;
+					}
+					else
+					{
+						for (uint16_t slice{ access.baseSlice }; slice < access.baseSlice + access.sliceCount; ++slice)
+						{
+							uint16_t runStart{ access.baseMip };
+							rhi::PipelineAccess runBefore{ record.subAccess[record.SubresourceIndex(access.baseMip, slice)] };
+							rhi::PipelineAccess runTarget{ subresourceTarget(access.baseMip, slice) };
+
+							const auto flushRun = [&](uint16_t endMip)
+							{
+								if (!shouldSkip(runBefore, runTarget))
+								{
+									emitTextureTransition(record, runBefore, runTarget,
+										runStart, static_cast<uint16_t>(endMip - runStart), slice, 1, crossQueue, false);
+								}
+								for (uint16_t mip{ runStart }; mip < endMip; ++mip)
+								{
+									record.subAccess[record.SubresourceIndex(mip, slice)] = runTarget;
+								}
+								record.state.accessUnion |= runTarget;
+							};
+
+							for (uint16_t mip{ static_cast<uint16_t>(access.baseMip + 1) }; mip < access.baseMip + access.mipCount; ++mip)
+							{
+								const rhi::PipelineAccess before{ record.subAccess[record.SubresourceIndex(mip, slice)] };
+								const rhi::PipelineAccess target{ subresourceTarget(mip, slice) };
+								if (before != runBefore || target != runTarget)
+								{
+									flushRun(mip);
+									runStart = mip;
+									runBefore = before;
+									runTarget = target;
+								}
+							}
+							flushRun(static_cast<uint16_t>(access.baseMip + access.mipCount));
+						}
 					}
 				}
 
@@ -534,7 +971,7 @@ namespace zen
 
 			for (const RenderGraphPass::BufferAccess& access : pass._bufferAccesses)
 			{
-				BufferRecord& record{ _buffers[access.handle.index] };
+				BufferRecord& record{ _buffers[access.bufferIndex] };
 
 				if (!record.physical.IsValid() && !record.imported)
 				{
@@ -560,17 +997,13 @@ namespace zen
 				}
 				else
 				{
-					VersionInfo& version{ record.versions[access.handle.version] };
-					if (!version.readTransitionDone)
+					const VersionInfo& version{ record.versions[access.version] };
+					if (record.state.currentAccess != version.readUnion)
 					{
-						if (record.state.currentAccess != version.readUnion)
-						{
-							emitBufferTransition(record.state.currentAccess, version.readUnion, crossQueue, record.state.lastBatchIndex);
-						}
+						emitBufferTransition(record.state.currentAccess, version.readUnion, crossQueue, record.state.lastBatchIndex);
 						record.state.currentAccess = version.readUnion;
-						record.state.accessUnion |= version.readUnion;
-						version.readTransitionDone = true;
 					}
+					record.state.accessUnion |= version.readUnion;
 				}
 
 				record.state.lastTouchPassIndex = passIndex;
@@ -584,7 +1017,7 @@ namespace zen
 
 			for (const RenderGraphPass::TextureAccess& access : pass._textureAccesses)
 			{
-				TextureRecord& record{ _textures[access.handle.index] };
+				TextureRecord& record{ _textures[access.textureIndex] };
 				if (record.acquiredFromPool
 					&& record.poolAllocationId != 0xFFFFFFFFu
 					&& record.state.lastUsePassIndex == passIndex)
@@ -598,32 +1031,84 @@ namespace zen
 
 	void RenderGraph::CompileEpilogue()
 	{
-		// インポートリソースを宣言されたfinalAccessへ遷移させる終端バリア。
+		// インポートリソースを宣言されたfinalAccessへ遷移させる終端バリア(サブリソース単位の run で発行)。
 		for (TextureRecord& record : _textures)
 		{
-			if (!record.imported
-				|| record.importedFinalAccess == rhi::PipelineAccess::Undefined
-				|| record.state.currentAccess == record.importedFinalAccess)
+			if (!record.imported || record.importedFinalAccess == rhi::PipelineAccess::Undefined)
 			{
 				continue;
 			}
+			const rhi::PipelineAccess final{ record.importedFinalAccess };
+			const uint16_t numMips{ record.desc.numMipLevels };
+			const uint16_t numSlices{ record.SliceCount() };
 
-			if (rhi::GetTextureLayoutClass(record.state.currentAccess) != rhi::GetTextureLayoutClass(record.importedFinalAccess))
+			const auto emitEpilogue = [&](rhi::PipelineAccess before,
+				uint16_t baseMip, uint16_t mipCount, uint16_t baseSlice, uint16_t sliceCount)
 			{
-				_epilogueTextureBarriers.push_back(rhi::TextureBarrier
+				if (before == final)
+				{
+					return;
+				}
+				if (rhi::GetTextureLayoutClass(before) != rhi::GetTextureLayoutClass(final))
+				{
+					rhi::TextureSubresourceRange range{};
+					if (!(baseMip == 0 && mipCount == numMips && baseSlice == 0 && sliceCount == numSlices))
 					{
-						.texture = record.physical,
-						.before = record.state.currentAccess,
-						.after = record.importedFinalAccess
-					});
-			}
-			else if (record.state.currentAccess != rhi::PipelineAccess::Undefined)
+						range.baseMip = static_cast<uint8_t>(baseMip);
+						range.mipCount = static_cast<uint8_t>(mipCount);
+						range.firstSlice = baseSlice;
+						range.sliceCount = sliceCount;
+					}
+					_epilogueTextureBarriers.push_back(rhi::TextureBarrier
+						{
+							.texture = record.physical,
+							.before = before,
+							.after = final,
+							.subresources = range
+						});
+				}
+				else if (before != rhi::PipelineAccess::Undefined)
+				{
+					_epilogueGlobalBarrier.before |= before;
+					_epilogueGlobalBarrier.after |= final;
+					_hasEpilogueGlobalBarrier = true;
+				}
+			};
+
+			// 一様なら 1 件(従来と同じ出力)。そうでなければ slice ごとの mip run で発行する。
+			bool uniform{ true };
+			for (const rhi::PipelineAccess before : record.subAccess)
 			{
-				_epilogueGlobalBarrier.before |= record.state.currentAccess;
-				_epilogueGlobalBarrier.after |= record.importedFinalAccess;
-				_hasEpilogueGlobalBarrier = true;
+				if (before != record.subAccess[0])
+				{
+					uniform = false;
+					break;
+				}
 			}
-			record.state.currentAccess = record.importedFinalAccess;
+			if (uniform)
+			{
+				emitEpilogue(record.subAccess[0], 0, numMips, 0, numSlices);
+			}
+			else
+			{
+				for (uint16_t slice{ 0 }; slice < numSlices; ++slice)
+				{
+					uint16_t runStart{ 0 };
+					rhi::PipelineAccess runBefore{ record.subAccess[record.SubresourceIndex(0, slice)] };
+					for (uint16_t mip{ 1 }; mip <= numMips; ++mip)
+					{
+						const rhi::PipelineAccess before{ mip < numMips
+							? record.subAccess[record.SubresourceIndex(mip, slice)] : rhi::PipelineAccess::Undefined };
+						if (mip == numMips || before != runBefore)
+						{
+							emitEpilogue(runBefore, runStart, static_cast<uint16_t>(mip - runStart), slice, 1);
+							runStart = mip;
+							runBefore = before;
+						}
+					}
+				}
+			}
+			std::fill(record.subAccess.begin(), record.subAccess.end(), final);
 		}
 
 		for (BufferRecord& record : _buffers)
@@ -787,19 +1272,26 @@ namespace zen
 				for (uint32_t i{ 0 }; i < pass._numColorAttachments; ++i)
 				{
 					const RenderGraphPass::ColorAttachment& attachment{ pass._colorAttachments[i] };
+					const TextureViewRecord& view{ _textureViews[attachment.viewIndex] };
 					renderingInfo.colorAttachments[i] = rhi::RenderingInfo::ColorAttachment
 					{
-						.texture = _textures[attachment.texture.index].physical,
-						.mipLevel = attachment.mipLevel,
+						.texture = _textures[view.textureIndex].physical,
+						.mipLevel = static_cast<uint8_t>(view.baseMip),
+						.firstSlice = view.baseSlice,
+						.sliceCount = view.sliceCount,
 						.action = attachment.action,
 						.clearColor = attachment.clearColor
 					};
 				}
-				if (pass._depthAttachment.texture.IsValid())
+				if (pass._depthAttachment.IsValid())
 				{
+					const TextureViewRecord& view{ _textureViews[pass._depthAttachment.viewIndex] };
 					renderingInfo.depthStencil = rhi::RenderingInfo::DepthStencilAttachment
 					{
-						.texture = _textures[pass._depthAttachment.texture.index].physical,
+						.texture = _textures[view.textureIndex].physical,
+						.mipLevel = static_cast<uint8_t>(view.baseMip),
+						.firstSlice = view.baseSlice,
+						.sliceCount = view.sliceCount,
 						.depthAction = pass._depthAttachment.action,
 						.clearDepth = pass._depthAttachment.clearDepth,
 						.clearStencil = pass._depthAttachment.clearStencil,

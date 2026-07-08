@@ -38,12 +38,18 @@ namespace zen::rhi
 		TRefCountPtr<ID3D12Resource> resource{};
 		TextureDesc desc{};
 		DescriptorIndex srvIndex{ InvalidBindlessIndex };
-		std::vector<DescriptorIndex> uavIndices{};   /// ミップごとのUAVインデックス。
+		std::vector<DescriptorIndex> uavIndices{};   /// ミップごとのUAVインデックス(全 slice)。
 		/// 既定以外の SRV ビュー(正規化済み TextureViewDesc → DescriptorIndex)。既定ビューは含めない。
 		std::vector<std::pair<TextureViewDesc, DescriptorIndex>> srvViews{};
-		std::vector<CpuDescriptor> rtvs{};    /// ミップごとのRTV。
-		std::vector<CpuDescriptor> dsvs{};    /// ミップごとのDSV。
+		/// 既定(per-mip 全 slice)以外の UAV ビュー(正規化済み TextureViewDesc → DescriptorIndex)。
+		std::vector<std::pair<TextureViewDesc, DescriptorIndex>> uavViews{};
+		std::vector<CpuDescriptor> rtvs{};    /// ミップごとのRTV(全 slice)。
+		std::vector<CpuDescriptor> dsvs{};    /// ミップごとのDSV(全 slice)。
 		std::vector<CpuDescriptor> readOnlyDsvs{}; /// ミップごとの読み取り専用DSV(深度テストのみのパス用)。
+		/// 既定(全 slice)以外の RTV/DSV ビュー(mip+slice 範囲指定。cube 面ラスタ等)。
+		std::vector<std::pair<TextureViewDesc, CpuDescriptor>> rtvViews{};
+		std::vector<std::pair<TextureViewDesc, CpuDescriptor>> dsvViews{};
+		std::vector<std::pair<TextureViewDesc, CpuDescriptor>> readOnlyDsvViews{};
 	};
 
 	struct BufferSlotD3D12 final
@@ -211,6 +217,19 @@ namespace zen::rhi
 		*/
 		[[nodiscard]] DescriptorIndex GetSrvIndex(TextureHandle handle, const TextureViewDesc& viewDesc);
 		[[nodiscard]] DescriptorIndex GetUavIndex(TextureHandle handle, uint32_t mipLevel = 0) const { return _textures.Get(handle).uavIndices[mipLevel]; }
+
+		/**
+		* ビュー指定付き UAV(GetOrCreate)。UAV は単一 mip(正規化後 mipCount==1 を要求)。slice 範囲指定可。
+		* 既定(全 slice)の要求は per-mip の既定 index を返す。キャッシュ寿命は SRV ビューと同じ。
+		*/
+		[[nodiscard]] DescriptorIndex GetUavIndex(TextureHandle handle, const TextureViewDesc& viewDesc);
+
+		/**
+		* RTV/DSV の CPU ディスクリプタ(GetOrCreate)。sliceCount 0 = firstSlice から残り全部。
+		* 既定(全 slice)は生成済みの per-mip ディスクリプタを返す。BeginRendering が使う内部向け API。
+		*/
+		[[nodiscard]] CpuDescriptor GetRtvDescriptor(TextureHandle handle, uint8_t mipLevel, uint16_t firstSlice, uint16_t sliceCount);
+		[[nodiscard]] CpuDescriptor GetDsvDescriptor(TextureHandle handle, uint8_t mipLevel, uint16_t firstSlice, uint16_t sliceCount, bool readOnly);
 		[[nodiscard]] DescriptorIndex GetSrvIndex(BufferHandle handle) const { return _buffers.Get(handle).srvIndex; }
 		[[nodiscard]] DescriptorIndex GetUavIndex(BufferHandle handle) const { return _buffers.Get(handle).uavIndex; }
 

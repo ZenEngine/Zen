@@ -104,10 +104,10 @@ namespace zen
 			u8"PickingId",
 			[&](RenderGraphBuilder& builder, IdPassData& passData)
 			{
-				passData.id = builder.UseColorTarget(idTarget, rhi::RenderTargetAction::Clear_Store);
+				passData.id = builder.UseColorTarget(graph.CreateRTV(idTarget), rhi::RenderTargetAction::Clear_Store);
 				// depth は EQUAL テスト用(PSO 側 depthWrite=false)。readOnly 宣言は未完成機能のため
 				// VelocityPass と同じく write 宣言で使う(version-less ハンドルなので下流に影響しない)。
-				passData.depth = builder.UseDepthTarget(sceneDepth, rhi::DepthStencilTargetAction::Load_Store, 0.0f);
+				passData.depth = builder.UseDepthTarget(graph.CreateDSV(sceneDepth), rhi::DepthStencilTargetAction::Load_Store, 0.0f);
 				passData.packets = Span<const DrawPacket>{ packets.data(), packets.size() };
 			},
 			[pipeline = _idPipeline, viewConstantsVa = view.ViewConstants()](
@@ -135,21 +135,21 @@ namespace zen
 
 		struct ExtractPassData
 		{
-			RGTextureHandle id{};
+			RGTextureSRV id{};
 			RGBufferHandle output{};
 		};
 		const ExtractPassData& extractPass{ graph.AddComputePass<ExtractPassData>(
 			u8"PickingExtract",
 			[&](RenderGraphBuilder& builder, ExtractPassData& passData)
 			{
-				passData.id = builder.Read(idPass.id, rhi::PipelineAccess::SrvCompute);
+				passData.id = builder.Read(graph.CreateSRV(idPass.id));
 				passData.output = builder.Write(extractBuffer, rhi::PipelineAccess::UavCompute);
 			},
 			[device = &_device, pipeline = _extractPipeline, pickX, pickY](
 				const RenderGraphRegistry& registry, const ExtractPassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadergen::gPickingExtractCB constants{};
-				constants.idTextureIndex = device->GetSrvIndex(registry.GetTexture(passData.id));
+				constants.idTextureIndex = registry.GetSrvIndex(passData.id);
 				constants.outputUavIndex = device->GetUavIndex(registry.GetBuffer(passData.output));
 				constants.pickX = pickX;
 				constants.pickY = pickY;

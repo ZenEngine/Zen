@@ -45,36 +45,36 @@ namespace zen
 
 		struct TaaPassData
 		{
-			RGTextureHandle sceneColor{};
-			RGTextureHandle depth{};
-			RGTextureHandle velocity{};
-			RGTextureHandle historyPrev{};
-			RGTextureHandle historyCur{};
+			RGTextureSRV sceneColor{};
+			RGTextureSRV depth{};
+			RGTextureSRV velocity{};
+			RGTextureSRV historyPrev{};
+			RGTextureUAV historyCur{};
 		};
-		const TaaPassData& pass{ graph.AddComputePass<TaaPassData>(
+		(void)graph.AddComputePass<TaaPassData>(
 			u8"Passes.TaaResolve",
 			[&](RenderGraphBuilder& builder, TaaPassData& passData)
 			{
-				passData.sceneColor = builder.Read(sceneColor, rhi::PipelineAccess::SrvCompute);
-				passData.depth = builder.Read(sceneDepth, rhi::PipelineAccess::SrvCompute);
-				passData.velocity = builder.Read(velocity, rhi::PipelineAccess::SrvCompute);
+				passData.sceneColor = builder.Read(graph.CreateSRV(sceneColor));
+				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
+				passData.velocity = builder.Read(graph.CreateSRV(velocity));
 				if (handles.valid)
 				{
-					passData.historyPrev = builder.Read(handles.prev, rhi::PipelineAccess::SrvCompute);
+					passData.historyPrev = builder.Read(graph.CreateSRV(handles.prev));
 				}
-				passData.historyCur = builder.Write(handles.cur, rhi::PipelineAccess::UavCompute);
+				passData.historyCur = builder.Write(graph.CreateUAV(handles.cur));
 			},
 			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstants(),
 				historyValid = handles.valid, width, height, settings = _settings](
 				const RenderGraphRegistry& registry, const TaaPassData& passData, rhi::CommandContext& commandContext)
 			{
 				taagen::gTaaCB constants{};
-				constants.sceneColorIndex = device->GetSrvIndex(registry.GetTexture(passData.sceneColor));
+				constants.sceneColorIndex = registry.GetSrvIndex(passData.sceneColor);
 				constants.historyIndex = historyValid
-					? device->GetSrvIndex(registry.GetTexture(passData.historyPrev)) : 0u;
-				constants.velocityIndex = device->GetSrvIndex(registry.GetTexture(passData.velocity));
-				constants.depthIndex = device->GetSrvIndex(registry.GetTexture(passData.depth));
-				constants.outputUavIndex = device->GetUavIndex(registry.GetTexture(passData.historyCur));
+					? registry.GetSrvIndex(passData.historyPrev) : 0u;
+				constants.velocityIndex = registry.GetSrvIndex(passData.velocity);
+				constants.depthIndex = registry.GetSrvIndex(passData.depth);
+				constants.outputUavIndex = registry.GetUavIndex(passData.historyCur);
 				constants.historyValid = historyValid ? 1u : 0u;
 				constants.width = width;
 				constants.height = height;
@@ -84,7 +84,7 @@ namespace zen
 				commandContext.SetViewConstants(viewConstantsVa); // b1: invViewProj/prevViewProj/jitter
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch((width + 7) / 8, (height + 7) / 8, 1);
-			}) };
-		return pass.historyCur;
+			});
+		return handles.cur;
 	}
 }

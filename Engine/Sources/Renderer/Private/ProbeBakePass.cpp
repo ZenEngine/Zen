@@ -462,8 +462,8 @@ namespace zen
 			{
 				// シーン深度を Load でターゲットに(デバッグ球の深度も書く=球同士の遮蔽が正しくなる。
 				// readOnly の UseDepthTarget は未完成機能のため write 宣言=VelocityPass と同じ規約)。
-				passData.depth = builder.UseDepthTarget(sceneDepth, rhi::DepthStencilTargetAction::Load_Store);
-				passData.output = builder.UseColorTarget(sceneColor, rhi::RenderTargetAction::Load_Store);
+				passData.depth = builder.UseDepthTarget(graph.CreateDSV(sceneDepth), rhi::DepthStencilTargetAction::Load_Store);
+				passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
 			},
 			[device = &_device, pipeline = _debugSpheresPipeline, viewConstantsVa = view.ViewConstants(),
 				constants, probeCount = _totalProbes](

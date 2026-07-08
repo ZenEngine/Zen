@@ -76,33 +76,33 @@ namespace zen
 	{
 		struct FaceCopyPassData
 		{
-			RGTextureHandle litColor{};
-			RGTextureHandle depth{};
-			RGTextureHandle outputCube{};
+			RGTextureSRV litColor{};
+			RGTextureSRV depth{};
+			RGTextureUAV outputCube{};
 		};
-		const FaceCopyPassData& pass{ graph.AddComputePass<FaceCopyPassData>(
+		(void)graph.AddComputePass<FaceCopyPassData>(
 			u8"ReflectionProbeFaceCopy",
 			[&](RenderGraphBuilder& builder, FaceCopyPassData& passData)
 			{
-				passData.litColor = builder.Read(litColor, rhi::PipelineAccess::SrvCompute);
-				passData.depth = builder.Read(depth, rhi::PipelineAccess::SrvCompute);
-				passData.outputCube = builder.Write(sourceCube, rhi::PipelineAccess::UavCompute);
+				passData.litColor = builder.Read(graph.CreateSRV(litColor));
+				passData.depth = builder.Read(graph.CreateSRV(depth));
+				passData.outputCube = builder.Write(graph.CreateUAV(sourceCube));
 			},
 			[device = &_device, pipeline = _faceCopyPipeline, faceIndex, skyCubeSrv](
 				const RenderGraphRegistry& registry, const FaceCopyPassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadergen::gProbeFaceCopyCB constants{};
-				constants.litColorIndex = device->GetSrvIndex(registry.GetTexture(passData.litColor));
-				constants.depthIndex = device->GetSrvIndex(registry.GetTexture(passData.depth));
+				constants.litColorIndex = registry.GetSrvIndex(passData.litColor);
+				constants.depthIndex = registry.GetSrvIndex(passData.depth);
 				constants.skyCubeIndex = skyCubeSrv;
-				constants.outputUavIndex = device->GetUavIndex(registry.GetTexture(passData.outputCube));
+				constants.outputUavIndex = registry.GetUavIndex(passData.outputCube);
 				constants.faceIndex = faceIndex;
 				constants.faceSize = kCubemapSize;
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch((kCubemapSize + 7) / 8, (kCubemapSize + 7) / 8, 1);
-			}) };
-		return pass.outputCube;
+			});
+		return sourceCube;
 	}
 
 	void ReflectionProbeFeature::FinishCapture(RenderGraph& graph, RGTextureHandle sourceCube)
@@ -115,14 +115,14 @@ namespace zen
 		// ---- SH9(単一グループの縮約。SkyLightCapture の CS を共用)。 ----
 		struct IrradiancePassData
 		{
-			RGTextureHandle sourceCube{};
+			RGTextureSRV sourceCube{};
 			RGBufferHandle outputSh{};
 		};
 		(void)graph.AddComputePass<IrradiancePassData>(
 			u8"ReflectionProbeIrradianceSh",
 			[&](RenderGraphBuilder& builder, IrradiancePassData& passData)
 			{
-				passData.sourceCube = builder.Read(sourceCube, rhi::PipelineAccess::SrvCompute);
+				passData.sourceCube = builder.Read(graph.CreateSRV(sourceCube));
 				passData.outputSh = builder.Write(shBuffer, rhi::PipelineAccess::UavCompute);
 				builder.SideEffect(); // 出力はグラフ内で消費されない(永続バッファ)
 			},
@@ -140,18 +140,19 @@ namespace zen
 		// ---- GGX プリフィルタ(ミップごとに 1 パス。roughness = mip/(mips-1))。 ----
 		struct PrefilterPassData
 		{
-			RGTextureHandle sourceCube{};
-			RGTextureHandle outputCube{};
+			RGTextureSRV sourceCube{};
+			RGTextureUAV outputCube{};
 		};
-		RGTextureHandle prefilterTarget{ prefiltered };
+		// mip ごとに独立した UAV ビューへ書く(サブリソース追跡により mip 間の偽の直列依存が無い)。
 		for (uint32_t mip{ 0 }; mip < kPrefilteredMipCount; ++mip)
 		{
-			const PrefilterPassData& pass{ graph.AddComputePass<PrefilterPassData>(
+			(void)graph.AddComputePass<PrefilterPassData>(
 				u8"ReflectionProbePrefilter",
 				[&](RenderGraphBuilder& builder, PrefilterPassData& passData)
 				{
-					passData.sourceCube = builder.Read(sourceCube, rhi::PipelineAccess::SrvCompute);
-					passData.outputCube = builder.Write(prefilterTarget, rhi::PipelineAccess::UavCompute);
+					passData.sourceCube = builder.Read(graph.CreateSRV(sourceCube));
+					passData.outputCube = builder.Write(graph.CreateUAV(prefiltered,
+						RGTextureSubresourceRange::Mip(static_cast<uint16_t>(mip))));
 					builder.SideEffect(); // 出力はグラフ内で消費されない(永続キューブ)
 				},
 				[device = &_device, pipeline = _prefilterPipeline, mip, sourceCubeSrv = _sourceCubemapSrv](
@@ -160,14 +161,13 @@ namespace zen
 					const uint32_t mipSize{ kCubemapSize >> mip };
 					shadergen::gSkyCaptureCB constants{};
 					constants.sourceCubeSrvIndex = sourceCubeSrv;
-					constants.outputUavIndex = device->GetUavIndex(registry.GetTexture(passData.outputCube), mip);
+					constants.outputUavIndex = registry.GetUavIndex(passData.outputCube);
 					constants.mipSize = mipSize;
 					constants.roughness = static_cast<float>(mip) / static_cast<float>(kPrefilteredMipCount - 1);
 					commandContext.SetPipeline(pipeline);
 					UploadPassConstants(*device, commandContext, constants);
 					commandContext.Dispatch((mipSize + 7) / 8, (mipSize + 7) / 8, 6);
-				}) };
-			prefilterTarget = pass.outputCube;
+				});
 		}
 	}
 

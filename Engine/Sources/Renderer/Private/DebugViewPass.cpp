@@ -72,7 +72,13 @@ namespace zen
 
 		struct DebugViewPassData
 		{
-			DebugViewInputs inputs{};
+			RGTextureSRV albedo{};
+			RGTextureSRV normal{};
+			RGTextureSRV rm{};
+			RGTextureSRV depth{};
+			RGTextureSRV ssao{};
+			RGTextureSRV sceneColorHdr{};
+			RGTextureSRV hzb{}; // Hzb モードのみ有効(未生成なら無効)
 			RGTextureHandle output{};
 		};
 		const DebugViewPassData& pass{ graph.AddRasterPass<DebugViewPassData>(
@@ -81,28 +87,34 @@ namespace zen
 			{
 				// 全対象を Read 宣言する(実際に表示するのは 1 枚だが、宣言による生存で
 				// どのモードでも同じグラフ形状になり切り替えが単純になる)。
-				passData.inputs.albedo = builder.Read(inputs.albedo, rhi::PipelineAccess::SrvPixel);
-				passData.inputs.normal = builder.Read(inputs.normal, rhi::PipelineAccess::SrvPixel);
-				passData.inputs.rm = builder.Read(inputs.rm, rhi::PipelineAccess::SrvPixel);
-				passData.inputs.depth = builder.Read(inputs.depth, rhi::PipelineAccess::SrvPixel);
-				passData.inputs.ssao = builder.Read(inputs.ssao, rhi::PipelineAccess::SrvPixel);
-				passData.inputs.sceneColorHdr = builder.Read(inputs.sceneColorHdr, rhi::PipelineAccess::SrvPixel);
-				passData.output = builder.UseColorTarget(debugColor, rhi::RenderTargetAction::Clear_Store);
+				passData.albedo = builder.Read(graph.CreateSRV(inputs.albedo));
+				passData.normal = builder.Read(graph.CreateSRV(inputs.normal));
+				passData.rm = builder.Read(graph.CreateSRV(inputs.rm));
+				passData.depth = builder.Read(graph.CreateSRV(inputs.depth));
+				passData.ssao = builder.Read(graph.CreateSRV(inputs.ssao));
+				passData.sceneColorHdr = builder.Read(graph.CreateSRV(inputs.sceneColorHdr));
+				// Hi-Z は Hzb モードでのみ生成される。全 mip の SRV を読む(シェーダが hzbMip で Load する)。
+				if (inputs.hzb.IsValid())
+				{
+					passData.hzb = builder.Read(graph.CreateSRV(inputs.hzb));
+				}
+				passData.output = builder.UseColorTarget(graph.CreateRTV(debugColor), rhi::RenderTargetAction::Clear_Store);
 			},
 			[device = &_device, pipeline, mode, exposure, nearPlane, invViewProj, cameraPos,
 				tlasSrv = inputs.tlasSrv, shadeTableSrv = inputs.shadeTableSrv,
-				shadeTableOffset = inputs.shadeTableOffset, ambientShSrv = inputs.ambientShSrv](
+				shadeTableOffset = inputs.shadeTableOffset, ambientShSrv = inputs.ambientShSrv,
+				hzbMip = inputs.hzbMip](
 				const RenderGraphRegistry& registry, const DebugViewPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。DebugView.slang の DebugViewPassConstants の生成ミラー。
 				shadergen::gDebugViewConstantsCB constants{};
 				constants.mode = static_cast<uint32_t>(mode);
-				constants.albedoIndex = device->GetSrvIndex(registry.GetTexture(passData.inputs.albedo));
-				constants.normalIndex = device->GetSrvIndex(registry.GetTexture(passData.inputs.normal));
-				constants.rmIndex = device->GetSrvIndex(registry.GetTexture(passData.inputs.rm));
-				constants.depthIndex = device->GetSrvIndex(registry.GetTexture(passData.inputs.depth));
-				constants.ssaoIndex = device->GetSrvIndex(registry.GetTexture(passData.inputs.ssao));
-				constants.sceneColorIndex = device->GetSrvIndex(registry.GetTexture(passData.inputs.sceneColorHdr));
+				constants.albedoIndex = registry.GetSrvIndex(passData.albedo);
+				constants.normalIndex = registry.GetSrvIndex(passData.normal);
+				constants.rmIndex = registry.GetSrvIndex(passData.rm);
+				constants.depthIndex = registry.GetSrvIndex(passData.depth);
+				constants.ssaoIndex = registry.GetSrvIndex(passData.ssao);
+				constants.sceneColorIndex = registry.GetSrvIndex(passData.sceneColorHdr);
 				constants.exposure = exposure;
 				constants.nearPlane = nearPlane;
 				constants.tlasIndex = tlasSrv;
@@ -111,6 +123,8 @@ namespace zen
 				constants.invViewProj = invViewProj;
 				constants.cameraPos = cameraPos;
 				constants.ambientShIndex = ambientShSrv;
+				constants.hzbIndex = passData.hzb.IsValid() ? registry.GetSrvIndex(passData.hzb) : 0xFFFFFFFFu;
+				constants.hzbMip = hzbMip;
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形
