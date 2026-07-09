@@ -112,7 +112,7 @@ namespace zen
 		};
 		const DebugDrawPassData& pass{ graph.AddRasterPass<DebugDrawPassData>(
 			u8"DebugPrimitives",
-			[&](RenderGraphBuilder& builder, DebugDrawPassData& passData)
+			[&](RasterPassBuilder& builder, DebugDrawPassData& passData)
 			{
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
 				passData.output = builder.UseColorTarget(graph.CreateRTV(ldrColor), rhi::RenderTargetAction::Load_Store);

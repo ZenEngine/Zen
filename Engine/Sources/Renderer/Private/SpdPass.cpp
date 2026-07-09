@@ -86,11 +86,11 @@ namespace zen
 			_atomicCleared = true;
 			struct ClearPassData
 			{
-				RGBufferHandle atomic{};
+				RGBufferWriteAccess atomic{};
 			};
 			(void)graph.AddComputePass<ClearPassData>(
 				u8"SpdClearAtomic",
-				[&](RenderGraphBuilder& builder, ClearPassData& passData)
+				[&](ComputePassBuilder& builder, ClearPassData& passData)
 				{
 					passData.atomic = builder.Write(atomic, rhi::PipelineAccess::UavCompute);
 				},
@@ -98,7 +98,7 @@ namespace zen
 					const RenderGraphRegistry& registry, const ClearPassData& passData, rhi::CommandContext& commandContext)
 				{
 					shadergen::gSpdConstantsCB constants{};
-					constants.atomicIndex = device->GetUavIndex(registry.GetBuffer(passData.atomic));
+					constants.atomicIndex = registry.GetUavIndex(passData.atomic);
 					commandContext.SetPipeline(pipeline);
 					UploadPassConstants(*device, commandContext, constants);
 					commandContext.Dispatch(1, 1, 1); // 64 スレッドで 64 スロット全クリア
@@ -109,12 +109,12 @@ namespace zen
 		{
 			RGTextureSRV source{};
 			RGTextureUAV mips[kSpdMaxLevels]{};
-			RGBufferHandle atomic{};
-			RGBufferHandle scratch{};
+			RGBufferWriteAccess atomic{};
+			RGBufferWriteAccess scratch{};
 		};
 		(void)graph.AddComputePass<SpdPassData>(
 			u8"SpdDownsample",
-			[&](RenderGraphBuilder& builder, SpdPassData& passData)
+			[&](ComputePassBuilder& builder, SpdPassData& passData)
 			{
 				passData.source = builder.Read(source);
 				for (uint16_t k{ 0 }; k < numLevels; ++k)
@@ -125,8 +125,8 @@ namespace zen
 						RGTextureSubresourceRange::Mip(static_cast<uint16_t>(baseOutputMip + k)),
 						rhi::TextureViewDimension::Texture2DArray));
 				}
-				passData.atomic = builder.Write(atomic, rhi::PipelineAccess::UavCompute);
-				passData.scratch = builder.Write(scratch, rhi::PipelineAccess::UavCompute);
+				passData.atomic = builder.ReadWrite(atomic, rhi::PipelineAccess::UavCompute);
+				passData.scratch = builder.ReadWrite(scratch, rhi::PipelineAccess::UavCompute);
 			},
 			[device = &_device, pipeline = _pipelines[static_cast<uint8_t>(reduction)], numLevels, numWorkGroups,
 				xTiles, yTiles](
@@ -138,8 +138,8 @@ namespace zen
 				constants.workGroupOffset[0] = 0;
 				constants.workGroupOffset[1] = 0;
 				constants.sourceIndex = registry.GetSrvIndex(passData.source);
-				constants.atomicIndex = device->GetUavIndex(registry.GetBuffer(passData.atomic));
-				constants.scratchIndex = device->GetUavIndex(registry.GetBuffer(passData.scratch));
+				constants.atomicIndex = registry.GetUavIndex(passData.atomic);
+				constants.scratchIndex = registry.GetUavIndex(passData.scratch);
 				for (uint16_t k{ 0 }; k < numLevels; ++k)
 				{
 					constants.mipUavIndices[k >> 2][k & 3] = registry.GetUavIndex(passData.mips[k]);

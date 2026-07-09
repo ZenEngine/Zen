@@ -82,7 +82,7 @@ namespace zen
 		};
 		(void)graph.AddComputePass<FaceCopyPassData>(
 			u8"ReflectionProbeFaceCopy",
-			[&](RenderGraphBuilder& builder, FaceCopyPassData& passData)
+			[&](ComputePassBuilder& builder, FaceCopyPassData& passData)
 			{
 				passData.litColor = builder.Read(graph.CreateSRV(litColor));
 				passData.depth = builder.Read(graph.CreateSRV(depth));
@@ -116,11 +116,11 @@ namespace zen
 		struct IrradiancePassData
 		{
 			RGTextureSRV sourceCube{};
-			RGBufferHandle outputSh{};
+			RGBufferWriteAccess outputSh{};
 		};
 		(void)graph.AddComputePass<IrradiancePassData>(
 			u8"ReflectionProbeIrradianceSh",
-			[&](RenderGraphBuilder& builder, IrradiancePassData& passData)
+			[&](ComputePassBuilder& builder, IrradiancePassData& passData)
 			{
 				passData.sourceCube = builder.Read(graph.CreateSRV(sourceCube));
 				passData.outputSh = builder.Write(shBuffer, rhi::PipelineAccess::UavCompute);
@@ -131,7 +131,7 @@ namespace zen
 			{
 				shadergen::gSkyCaptureCB constants{};
 				constants.sourceCubeSrvIndex = sourceCubeSrv;
-				constants.outputUavIndex = device->GetUavIndex(registry.GetBuffer(passData.outputSh));
+				constants.outputUavIndex = registry.GetUavIndex(passData.outputSh);
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch(1, 1, 1);
@@ -148,7 +148,7 @@ namespace zen
 		{
 			(void)graph.AddComputePass<PrefilterPassData>(
 				u8"ReflectionProbePrefilter",
-				[&](RenderGraphBuilder& builder, PrefilterPassData& passData)
+				[&](ComputePassBuilder& builder, PrefilterPassData& passData)
 				{
 					passData.sourceCube = builder.Read(graph.CreateSRV(sourceCube));
 					passData.outputCube = builder.Write(graph.CreateUAV(prefiltered,

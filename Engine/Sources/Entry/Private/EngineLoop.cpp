@@ -28,6 +28,7 @@
 #include <charconv>
 #include <cstddef>
 #include <cstring>
+#include <cmath>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -45,6 +46,27 @@ namespace zen
 		// ---- カメラ再現コンソールコマンド(比較/A-B 用。参照リファレンスと同じ視点を固定して撮る) ----
 		// 現在の EngineLoop が注入した viewport client。camera.set/get はこれを介して姿勢を読み書きする。
 		IViewportClient* g_consoleViewportClient{ nullptr };
+
+		// camera.set.ue の水平FOV→垂直FOV変換に使う、現在ビューポートのアスペクト取得用。
+		ViewportContextRegistry* g_consoleViewportRegistry{ nullptr };
+		ViewportId g_consoleViewportId{};
+
+		[[nodiscard]] float ConsoleViewportAspect()
+		{
+			if (g_consoleViewportRegistry != nullptr)
+			{
+				if (const ViewportContext* ctx{ g_consoleViewportRegistry->get(g_consoleViewportId) })
+				{
+					const uint32_t w{ ctx->GetViewport().Width() };
+					const uint32_t h{ ctx->GetViewport().Height() };
+					if (w > 0 && h > 0)
+					{
+						return static_cast<float>(w) / static_cast<float>(h);
+					}
+				}
+			}
+			return 16.0f / 9.0f; // フォールバック(未初期化 / サイズ未確定)
+		}
 
 		[[nodiscard]] float ParseFloatOr(StringView text, float fallback)
 		{
@@ -113,6 +135,78 @@ namespace zen
 				ZEN_LOG(LogEngineLoop, Info, u8"[camera.get] camera.set {X} {Y} {Z} {Yaw} {Pitch} {Fov}",
 					position.GetX(), position.GetY(), position.GetZ(),
 					yaw * kRadToDeg, pitch * kRadToDeg, fov * kRadToDeg);
+			}
+		};
+
+		// camera.set.ue X Y Z [hFovDeg] — UE の Location(cm・Z-up・左手)と水平FOV(度)を受け、Zen 座標系
+		// (m・Y-up・右手)と垂直FOV へ変換して設定する(UE との A-B 比較用)。回転は現在値を維持する
+		// (向きは手動で合わせる想定)。位置: Zen=(UE.Y, UE.Z, -UE.X)/100、vFov=2*atan(tan(hFov/2)/aspect)。
+		zen::ConsoleCommand g_cmdCameraSetUe{
+			u8"camera.set.ue",
+			u8"UE の位置とFOVで設定(A-B比較用)。 camera.set.ue X Y Z [hFovDeg](UE単位: cm/水平FOV度)",
+			[](Span<const StringView> args)
+			{
+				if (g_consoleViewportClient == nullptr)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[camera.set.ue] ビューポート未初期化");
+					return;
+				}
+				if (args.size() < 3)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[camera.set.ue] 引数不足。 camera.set.ue X Y Z [hFovDeg]");
+					return;
+				}
+				Vector3f curPos{};
+				float yaw{ 0.0f };
+				float pitch{ 0.0f };
+				float fov{ 0.0f };
+				(void)g_consoleViewportClient->GetCameraPose(curPos, yaw, pitch, fov); // 回転/FOV は現在値を維持
+
+				// UE Location(cm, Z-up, 左手) → Zen(m, Y-up, 右手)。
+				const float ueX{ ParseFloatOr(args[0], 0.0f) };
+				const float ueY{ ParseFloatOr(args[1], 0.0f) };
+				const float ueZ{ ParseFloatOr(args[2], 0.0f) };
+				const Vector3f position{ ueY * 0.01f, ueZ * 0.01f, -ueX * 0.01f };
+
+				// UE 水平FOV(度) → Zen 垂直FOV(省略時は現在値のまま)。
+				const float aspect{ ConsoleViewportAspect() };
+				if (args.size() >= 4)
+				{
+					const float hFovDeg{ ParseFloatOr(args[3], 90.0f) };
+					fov = 2.0f * std::atan(std::tan(0.5f * hFovDeg * kDegToRad) / aspect);
+				}
+
+				g_consoleViewportClient->SetCameraPose(position, yaw, pitch, fov);
+				ZEN_LOG(LogEngineLoop, Info,
+					u8"[camera.set.ue] Zen pos=({X},{Y},{Z}) vFov={Fov} (aspect={A})",
+					position.GetX(), position.GetY(), position.GetZ(), fov * kRadToDeg, aspect);
+			}
+		};
+
+		// camera.get.ue — 現在の視点を UE の Location(cm)と水平FOV(度)へ変換して出力(UE へ貼る用)。
+		zen::ConsoleCommand g_cmdCameraGetUe{
+			u8"camera.get.ue",
+			u8"現在の視点を UE パラメータ(Location cm / 水平FOV度)で出力",
+			[](Span<const StringView>)
+			{
+				Vector3f pos{};
+				float yaw{ 0.0f };
+				float pitch{ 0.0f };
+				float fov{ 0.0f };
+				if (g_consoleViewportClient == nullptr || !g_consoleViewportClient->GetCameraPose(pos, yaw, pitch, fov))
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[camera.get.ue] 視点を取得できません");
+					return;
+				}
+				// Zen(m, Y-up, 右手) → UE(cm, Z-up, 左手): UE=(-Zen.z, Zen.x, Zen.y)*100。
+				const float ueX{ -pos.GetZ() * 100.0f };
+				const float ueY{ pos.GetX() * 100.0f };
+				const float ueZ{ pos.GetY() * 100.0f };
+				const float aspect{ ConsoleViewportAspect() };
+				const float hFovDeg{ 2.0f * std::atan(std::tan(0.5f * fov) * aspect) * kRadToDeg };
+				ZEN_LOG(LogEngineLoop, Info,
+					u8"[camera.get.ue] Location=({X}, {Y}, {Z}) hFov={F}",
+					ueX, ueY, ueZ, hFovDeg);
 			}
 		};
 
@@ -229,6 +323,43 @@ namespace zen
 		_screenshotFrame = parseFrameOption(u8"screenshot-frame");
 		_exitFrame = parseFrameOption(u8"exit-frame");
 
+		if (const std::optional<StringView> name{ CommandLine::Get().GetOptionValue(u8"screenshot-name") })
+		{
+			_screenshotName = String{ *name };
+		}
+
+		// ViewportContext をレジストリ(slot_map)へ登録し、id を採番。context は視点記述子(scene/camera/size)のみで、
+		// 「どう描くか」(RenderSystem)は UiRenderer が RenderViewport へ渡す。
+		_mainViewportId = _viewports.emplace();
+		ViewportContext* context{ _viewports.get(_mainViewportId) };
+		context->SetId(_mainViewportId);
+		context->SetScene(_scene.get());
+
+		// 注入された client を id で context に疎結合し、ClientList に載せる。入力は ClientList を1つ登録。
+		// context は client の CameraState を参照する(RenderView は描画時に context が生成)。
+		_clientList.SetRegistry(&_viewports); // hit-test 用に viewport 矩形を参照できるように
+		g_consoleViewportRegistry = &_viewports; // camera.set.ue のアスペクト参照
+		g_consoleViewportId = _mainViewportId;
+		if (_viewportClient)
+		{
+			_viewportClient->SetViewport(_mainViewportId);
+			context->SetCamera(&_viewportClient->Camera());
+			_clientList.Add(_viewportClient.get());
+			_clientList.SetFocus(_mainViewportId);
+			g_consoleViewportClient = _viewportClient.get(); // camera.set/get の対象
+		}
+		else
+		{
+			g_consoleViewportClient = nullptr;
+		}
+		UiApplication::GetInstance()->AddInputListener(&_clientList);
+
+		if (UiRenderer* renderer{ UiApplication::GetInstance()->GetRenderer() })
+		{
+			renderer->SetRenderSystem(_renderSystem.get());
+			renderer->SetViewport(&_viewports, _mainViewportId);
+		}
+
 		// 起動時 CVar 設定(自動チューニング用): --cvars="name=value,name2=value2,..."
 		// 例: --cvars="r.cloud.coverage=0.5,r.cloud.extinction=80"
 		if (const std::optional<StringView> cvars{ CommandLine::Get().GetOptionValue(u8"cvars") })
@@ -254,40 +385,6 @@ namespace zen
 				if (comma == std::string::npos) { break; }
 				start = comma + 1;
 			}
-		}
-		if (const std::optional<StringView> name{ CommandLine::Get().GetOptionValue(u8"screenshot-name") })
-		{
-			_screenshotName = String{ *name };
-		}
-
-		// ViewportContext をレジストリ(slot_map)へ登録し、id を採番。context は視点記述子(scene/camera/size)のみで、
-		// 「どう描くか」(RenderSystem)は UiRenderer が RenderViewport へ渡す。
-		_mainViewportId = _viewports.emplace();
-		ViewportContext* context{ _viewports.get(_mainViewportId) };
-		context->SetId(_mainViewportId);
-		context->SetScene(_scene.get());
-
-		// 注入された client を id で context に疎結合し、ClientList に載せる。入力は ClientList を1つ登録。
-		// context は client の CameraState を参照する(RenderView は描画時に context が生成)。
-		_clientList.SetRegistry(&_viewports); // hit-test 用に viewport 矩形を参照できるように
-		if (_viewportClient)
-		{
-			_viewportClient->SetViewport(_mainViewportId);
-			context->SetCamera(&_viewportClient->Camera());
-			_clientList.Add(_viewportClient.get());
-			_clientList.SetFocus(_mainViewportId);
-			g_consoleViewportClient = _viewportClient.get(); // camera.set/get の対象
-		}
-		else
-		{
-			g_consoleViewportClient = nullptr;
-		}
-		UiApplication::GetInstance()->AddInputListener(&_clientList);
-
-		if (UiRenderer* renderer{ UiApplication::GetInstance()->GetRenderer() })
-		{
-			renderer->SetRenderSystem(_renderSystem.get());
-			renderer->SetViewport(&_viewports, _mainViewportId);
 		}
 
 		_lastTickTime = PlatformInstant::Now();

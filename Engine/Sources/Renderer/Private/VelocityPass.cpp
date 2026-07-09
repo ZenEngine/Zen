@@ -64,7 +64,7 @@ namespace zen
 		};
 		const VelocityPassData& pass{ graph.AddRasterPass<VelocityPassData>(
 			u8"MeshVelocity",
-			[&](RenderGraphBuilder& builder, VelocityPassData& passData)
+			[&](RasterPassBuilder& builder, VelocityPassData& passData)
 			{
 				passData.velocity = builder.UseColorTarget(graph.CreateRTV(velocity), rhi::RenderTargetAction::Clear_Store);
 				// depth は EQUAL テストの**読み取り専用**アタッチ(read-only DSV + DsvRead 状態で整合)。

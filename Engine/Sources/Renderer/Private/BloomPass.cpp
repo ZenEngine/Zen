@@ -109,7 +109,7 @@ namespace zen
 		{
 			(void)graph.AddComputePass<BloomPassData>(
 				name,
-				[&](RenderGraphBuilder& builder, BloomPassData& passData)
+				[&](ComputePassBuilder& builder, BloomPassData& passData)
 				{
 					passData.source = builder.Read(source);
 					if (sourceB.IsValid())

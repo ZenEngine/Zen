@@ -53,7 +53,7 @@ namespace zen
 		};
 		(void)graph.AddComputePass<TaaPassData>(
 			u8"Passes.TaaResolve",
-			[&](RenderGraphBuilder& builder, TaaPassData& passData)
+			[&](ComputePassBuilder& builder, TaaPassData& passData)
 			{
 				passData.sceneColor = builder.Read(graph.CreateSRV(sceneColor));
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));

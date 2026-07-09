@@ -120,10 +120,10 @@ namespace zen
 		// ---- パス 1: froxel AABB 構築(view 空間)。 ----
 		struct BuildPassData
 		{
-			RGBufferHandle aabb{};
+			RGBufferWriteAccess aabb{};
 		};
 		graph.AddComputePass<BuildPassData>(u8"ClusterBuild",
-			[&](RenderGraphBuilder& builder, BuildPassData& passData)
+			[&](ComputePassBuilder& builder, BuildPassData& passData)
 			{
 				passData.aabb = builder.Write(clusterAabb, rhi::PipelineAccess::UavCompute);
 			},
@@ -131,7 +131,7 @@ namespace zen
 				const RenderGraphRegistry& registry, const BuildPassData& passData, rhi::CommandContext& commandContext)
 			{
 				ClusterConstants constants{ base };
-				constants.clusterAabbIndex = device->GetUavIndex(registry.GetBuffer(passData.aabb));
+				constants.clusterAabbIndex = registry.GetUavIndex(passData.aabb);
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch((clusterCount + 63) / 64, 1, 1);
@@ -140,12 +140,12 @@ namespace zen
 		// ---- パス 2: ライトカリング(sphere-vs-AABB → per-cluster リスト)。 ----
 		struct CullPassData
 		{
-			RGBufferHandle aabb{};
-			RGBufferHandle count{};
-			RGBufferHandle indices{};
+			RGBufferReadAccess aabb{};
+			RGBufferWriteAccess count{};
+			RGBufferWriteAccess indices{};
 		};
 		graph.AddComputePass<CullPassData>(u8"ClusterCull",
-			[&](RenderGraphBuilder& builder, CullPassData& passData)
+			[&](ComputePassBuilder& builder, CullPassData& passData)
 			{
 				passData.aabb = builder.Read(clusterAabb, rhi::PipelineAccess::SrvCompute);
 				passData.count = builder.Write(clusterLightCount, rhi::PipelineAccess::UavCompute);
@@ -155,9 +155,9 @@ namespace zen
 				const RenderGraphRegistry& registry, const CullPassData& passData, rhi::CommandContext& commandContext)
 			{
 				ClusterConstants constants{ base };
-				constants.clusterAabbIndex = device->GetSrvIndex(registry.GetBuffer(passData.aabb));
-				constants.clusterLightCountIndex = device->GetUavIndex(registry.GetBuffer(passData.count));
-				constants.clusterLightIndicesIndex = device->GetUavIndex(registry.GetBuffer(passData.indices));
+				constants.clusterAabbIndex = registry.GetSrvIndex(passData.aabb);
+				constants.clusterLightCountIndex = registry.GetUavIndex(passData.count);
+				constants.clusterLightIndicesIndex = registry.GetUavIndex(passData.indices);
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch((clusterCount + 63) / 64, 1, 1);

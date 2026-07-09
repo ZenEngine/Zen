@@ -72,6 +72,8 @@ namespace zen
 			uint16_t baseSlice{ 0 };
 			uint16_t sliceCount{ 0 };
 			uint16_t versionWatermark{ 0 };
+			// write のみ有効。true=旧内容を読まない全上書き(Write)、false=RMW(ReadWrite)。カリング精度用。
+			bool overwrite{ false };
 		};
 
 		struct BufferAccess final
@@ -81,6 +83,7 @@ namespace zen
 			bool write{ false };
 			/** read: 束縛したバージョン。write: 生成した新バージョン(RMW 保護は version-1)。 */
 			uint16_t version{ 0 };
+			bool overwrite{ false }; // write のみ有効(true=全上書き Write / false=RMW ReadWrite)
 		};
 
 		struct ColorAttachment final
@@ -120,6 +123,7 @@ namespace zen
 	private:
 		friend class RenderGraph;
 		friend class RenderGraphBuilder;
+		friend class RasterPassBuilder; // UseColorTarget/UseDepthTarget が _colorAttachments 等を書く
 
 		const char8_t* _name;
 		RGPassType _type;

@@ -101,14 +101,14 @@ namespace zen
 		struct HistogramPassData
 		{
 			RGTextureSRV sceneColor{};
-			RGBufferHandle histogram{};
+			RGBufferWriteAccess histogram{};
 		};
-		const HistogramPassData& histogramPass{ graph.AddComputePass<HistogramPassData>(
+		[[maybe_unused]] const HistogramPassData& histogramPass{ graph.AddComputePass<HistogramPassData>(
 			u8"AutoExposureHistogram",
-			[&](RenderGraphBuilder& builder, HistogramPassData& passData)
+			[&](ComputePassBuilder& builder, HistogramPassData& passData)
 			{
 				passData.sceneColor = builder.Read(graph.CreateSRV(sceneColorHdr));
-				passData.histogram = builder.Write(histogram, rhi::PipelineAccess::UavCompute);
+				passData.histogram = builder.ReadWrite(histogram, rhi::PipelineAccess::UavCompute);
 			},
 			[device = &_device, pipeline = _histogramPipeline, settings = _settings, width, height, deltaTime](
 				const RenderGraphRegistry& registry, const HistogramPassData& passData, rhi::CommandContext& commandContext)
@@ -116,7 +116,7 @@ namespace zen
 				shadergen::gAutoExposureConstantsCB constants{};
 				FillConstants(constants, settings, width, height, deltaTime);
 				constants.sceneColorIndex = registry.GetSrvIndex(passData.sceneColor);
-				constants.histogramUavIndex = device->GetUavIndex(registry.GetBuffer(passData.histogram));
+				constants.histogramUavIndex = registry.GetUavIndex(passData.histogram);
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch((width + 15) / 16, (height + 15) / 16, 1);
@@ -125,14 +125,14 @@ namespace zen
 		// ---- パス 2: 縮約 + EV100 化 + 時間適応(単一グループ)。 ----
 		struct ReducePassData
 		{
-			RGBufferHandle histogram{};
-			RGBufferHandle exposureState{};
+			RGBufferWriteAccess histogram{};
+			RGBufferWriteAccess exposureState{};
 		};
-		const ReducePassData& reducePass{ graph.AddComputePass<ReducePassData>(
+		[[maybe_unused]] const ReducePassData& reducePass{ graph.AddComputePass<ReducePassData>(
 			u8"AutoExposureReduce",
-			[&](RenderGraphBuilder& builder, ReducePassData& passData)
+			[&](ComputePassBuilder& builder, ReducePassData& passData)
 			{
-				passData.histogram = builder.Write(histogramPass.histogram, rhi::PipelineAccess::UavCompute);
+				passData.histogram = builder.ReadWrite(histogram, rhi::PipelineAccess::UavCompute);
 				passData.exposureState = builder.Write(exposureState, rhi::PipelineAccess::UavCompute);
 			},
 			[device = &_device, pipeline = _reducePipeline, settings = _settings, width, height, deltaTime](
@@ -140,13 +140,13 @@ namespace zen
 			{
 				shadergen::gAutoExposureConstantsCB constants{};
 				FillConstants(constants, settings, width, height, deltaTime);
-				constants.histogramUavIndex = device->GetUavIndex(registry.GetBuffer(passData.histogram));
-				constants.exposureUavIndex = device->GetUavIndex(registry.GetBuffer(passData.exposureState));
+				constants.histogramUavIndex = registry.GetUavIndex(passData.histogram);
+				constants.exposureUavIndex = registry.GetUavIndex(passData.exposureState);
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch(1, 1, 1);
 			}) };
 
-		return reducePass.exposureState;
+		return exposureState;
 	}
 }

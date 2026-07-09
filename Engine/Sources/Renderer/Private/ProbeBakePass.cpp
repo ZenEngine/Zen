@@ -385,7 +385,7 @@ namespace zen
 		};
 		(void)graph.AddComputePass<ProbeVolumeBakePassData>(
 			u8"ProbeVolumeBake",
-			[&](RenderGraphBuilder& builder, ProbeVolumeBakePassData&)
+			[&](ComputePassBuilder& builder, ProbeVolumeBakePassData&)
 			{
 				builder.SideEffect(); // プールは永続バッファ(グラフ外リソース)
 			},
@@ -458,7 +458,7 @@ namespace zen
 		};
 		const ProbeDebugPassData& pass{ graph.AddRasterPass<ProbeDebugPassData>(
 			u8"GiProbeDebug",
-			[&](RenderGraphBuilder& builder, ProbeDebugPassData& passData)
+			[&](RasterPassBuilder& builder, ProbeDebugPassData& passData)
 			{
 				// シーン深度を Load でターゲットに(デバッグ球の深度も書く=球同士の遮蔽が正しくなる。
 				// readOnly の UseDepthTarget は未完成機能のため write 宣言=VelocityPass と同じ規約)。

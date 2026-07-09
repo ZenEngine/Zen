@@ -3,6 +3,8 @@
 #include <ZnFileSystem/IFileProvider.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
+#include <ZnCore/AssertionMacros.h>
 #include <ZnRhi/Rhi.h>
 #include <gtest/gtest.h>
 
@@ -236,12 +238,12 @@ namespace zen::test
 			const RGTextureHandle texture{ graph.CreateTexture(u8"Mipped", MippedDesc()) };
 
 			graph.AddComputePass<int>(u8"WriterMip0",
-				[&](RenderGraphBuilder& builder, int&)
+				[&](ComputePassBuilder& builder, int&)
 				{
 					(void)builder.Write(graph.CreateUAV(texture, RGTextureSubresourceRange::Mip(0)));
 				}, kNoopExecute);
 			graph.AddComputePass<int>(u8"ReaderMip0",
-				[&](RenderGraphBuilder& builder, int&)
+				[&](ComputePassBuilder& builder, int&)
 				{
 					(void)builder.Read(graph.CreateSRV(texture, RGTextureSubresourceRange::Mip(0)));
 					builder.SideEffect();
@@ -260,12 +262,12 @@ namespace zen::test
 			const RGTextureHandle texture{ graph.CreateTexture(u8"Mipped", MippedDesc()) };
 
 			graph.AddComputePass<int>(u8"WriterMip0",
-				[&](RenderGraphBuilder& builder, int&)
+				[&](ComputePassBuilder& builder, int&)
 				{
 					(void)builder.Write(graph.CreateUAV(texture, RGTextureSubresourceRange::Mip(0)));
 				}, kNoopExecute);
 			graph.AddComputePass<int>(u8"ReaderMip1",
-				[&](RenderGraphBuilder& builder, int&)
+				[&](ComputePassBuilder& builder, int&)
 				{
 					(void)builder.Read(graph.CreateSRV(texture, RGTextureSubresourceRange::Mip(1)));
 					builder.SideEffect();
@@ -284,12 +286,12 @@ namespace zen::test
 			const RGTextureHandle texture{ graph.CreateTexture(u8"Array", ArrayDesc()) };
 
 			graph.AddComputePass<int>(u8"WriterSlice0",
-				[&](RenderGraphBuilder& builder, int&)
+				[&](ComputePassBuilder& builder, int&)
 				{
 					(void)builder.Write(graph.CreateUAV(texture, RGTextureSubresourceRange::MipSlice(0, 0)));
 				}, kNoopExecute);
 			graph.AddComputePass<int>(u8"ReaderSlice1",
-				[&](RenderGraphBuilder& builder, int&)
+				[&](ComputePassBuilder& builder, int&)
 				{
 					(void)builder.Read(graph.CreateSRV(texture, RGTextureSubresourceRange::Slice(1)));
 					builder.SideEffect();
@@ -307,12 +309,12 @@ namespace zen::test
 			const RGTextureHandle texture{ graph.CreateTexture(u8"Array", ArrayDesc()) };
 
 			graph.AddComputePass<int>(u8"WriterAllSlices",
-				[&](RenderGraphBuilder& builder, int&)
+				[&](ComputePassBuilder& builder, int&)
 				{
 					(void)builder.Write(graph.CreateUAV(texture)); // 既定 = mip0 全 slice
 				}, kNoopExecute);
 			graph.AddComputePass<int>(u8"ReaderSlice1",
-				[&](RenderGraphBuilder& builder, int&)
+				[&](ComputePassBuilder& builder, int&)
 				{
 					(void)builder.Read(graph.CreateSRV(texture, RGTextureSubresourceRange::Slice(1)));
 					builder.SideEffect();
@@ -329,12 +331,12 @@ namespace zen::test
 			const RGTextureHandle texture{ graph.CreateTexture(u8"Mipped", MippedDesc()) };
 
 			graph.AddComputePass<int>(u8"WriterMip1",
-				[&](RenderGraphBuilder& builder, int&)
+				[&](ComputePassBuilder& builder, int&)
 				{
 					(void)builder.Write(graph.CreateUAV(texture, RGTextureSubresourceRange::Mip(1)));
 				}, kNoopExecute);
 			graph.AddComputePass<int>(u8"ReaderMips01",
-				[&](RenderGraphBuilder& builder, int&)
+				[&](ComputePassBuilder& builder, int&)
 				{
 					(void)builder.Read(graph.CreateSRV(texture, RGTextureSubresourceRange::Mips(0, 2)));
 					builder.SideEffect();
@@ -355,13 +357,13 @@ namespace zen::test
 			const RGTextureHandle texture{ graph.CreateTexture(u8"MipChain", MippedDesc()) };
 
 			graph.AddComputePass<int>(u8"WriterMip0",
-				[&](RenderGraphBuilder& builder, int&)
+				[&](ComputePassBuilder& builder, int&)
 				{
 					(void)builder.Write(graph.CreateUAV(texture, RGTextureSubresourceRange::Mip(0)));
 				}, kNoopExecute);
 			// downsample: mip0 を SRV で読みつつ mip1 を UAV で書く(重なりが無いので合法)。
 			graph.AddComputePass<int>(u8"Downsample",
-				[&](RenderGraphBuilder& builder, int&)
+				[&](ComputePassBuilder& builder, int&)
 				{
 					(void)builder.Read(graph.CreateSRV(texture, RGTextureSubresourceRange::Mip(0)));
 					(void)builder.Write(graph.CreateUAV(texture, RGTextureSubresourceRange::Mip(1)));
@@ -415,7 +417,7 @@ namespace zen::test
 			const RGTextureHandle texture{ graph.CreateTexture(u8"Mipped", MippedDesc()) };
 
 			graph.AddComputePass<int>(u8"Conflict",
-				[&](RenderGraphBuilder& builder, int&)
+				[&](ComputePassBuilder& builder, int&)
 				{
 					(void)builder.Read(graph.CreateSRV(texture, RGTextureSubresourceRange::Mip(0)));
 					(void)builder.Write(graph.CreateUAV(texture, RGTextureSubresourceRange::Mip(0))); // 同一 mip → 衝突
@@ -431,7 +433,7 @@ namespace zen::test
 			const RGTextureHandle texture{ graph.CreateTexture(u8"Mipped", MippedDesc()) };
 
 			graph.AddComputePass<int>(u8"DoubleWrite",
-				[&](RenderGraphBuilder& builder, int&)
+				[&](ComputePassBuilder& builder, int&)
 				{
 					(void)builder.Write(graph.CreateUAV(texture, RGTextureSubresourceRange::Mip(0)));
 					(void)builder.Write(graph.CreateUAV(texture, RGTextureSubresourceRange::Mip(0)));
@@ -454,7 +456,7 @@ namespace zen::test
 				rhi::PipelineAccess::SrvCompute, rhi::PipelineAccess::SrvCompute) };
 
 			graph.AddComputePass<int>(u8"WriteMip1",
-				[&](RenderGraphBuilder& builder, int&)
+				[&](ComputePassBuilder& builder, int&)
 				{
 					(void)builder.Write(graph.CreateUAV(texture, RGTextureSubresourceRange::Mip(1)));
 				}, kNoopExecute);
@@ -480,5 +482,204 @@ namespace zen::test
 			EXPECT_EQ(epilogue->textures[0].before, String{ u8"UavCompute" });
 			EXPECT_EQ(epilogue->textures[0].after, String{ u8"SrvCompute" });
 		}
+		//------------------------------------------------------------------
+		// P1: buffer の同一パス hazard 検証
+		//------------------------------------------------------------------
+
+		[[nodiscard]] rhi::BufferDesc UavBufferDesc(const char8_t* name)
+		{
+			rhi::BufferDesc desc{};
+			desc.sizeInBytes = 256;
+			desc.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::ShaderResource;
+			desc.memory = rhi::MemoryAccess::GpuOnly;
+			desc.debugName = name;
+			return desc;
+		}
+
+		TEST_F(RenderGraphSubresourceTest, BufferReadWriteSamePassIsValidationError)
+		{
+			RenderGraph graph{ Device(), Pool() };
+			const RGBufferHandle buffer{ graph.CreateBuffer(u8"HazardBuf", UavBufferDesc(u8"HazardBuf")) };
+			graph.AddComputePass<int>(u8"BufRW",
+				[&](ComputePassBuilder& builder, int&)
+				{
+					(void)builder.Read(buffer, rhi::PipelineAccess::SrvCompute);
+					(void)builder.Write(buffer, rhi::PipelineAccess::UavCompute); // 同一 buffer を SRV+UAV = 危険
+					builder.SideEffect();
+				}, kNoopExecute);
+			EXPECT_GE(graph.ValidationErrorCount(), 1u);
+		}
+
+		TEST_F(RenderGraphSubresourceTest, BufferDoubleWriteSamePassIsValidationError)
+		{
+			RenderGraph graph{ Device(), Pool() };
+			const RGBufferHandle buffer{ graph.CreateBuffer(u8"HazardBuf2", UavBufferDesc(u8"HazardBuf2")) };
+			graph.AddComputePass<int>(u8"BufWW",
+				[&](ComputePassBuilder& builder, int&)
+				{
+					(void)builder.Write(buffer, rhi::PipelineAccess::UavCompute);
+					(void)builder.Write(buffer, rhi::PipelineAccess::UavCompute); // 多重 write
+					builder.SideEffect();
+				}, kNoopExecute);
+			EXPECT_GE(graph.ValidationErrorCount(), 1u);
+		}
+
+		//------------------------------------------------------------------
+		// P2c: write intent(Modify / Overwrite)によるカリング
+		//------------------------------------------------------------------
+
+		TEST_F(RenderGraphSubresourceTest, OverwriteCullsFullyCoveredProducer)
+		{
+			RenderGraph graph{ Device(), Pool() };
+			const RGTextureHandle texture{ graph.CreateTexture(u8"Mipped", MippedDesc()) };
+			graph.AddComputePass<int>(u8"DeadWriter",
+				[&](ComputePassBuilder& builder, int&)
+				{
+					(void)builder.Write(graph.CreateUAV(texture, RGTextureSubresourceRange::Mip(0)));
+				}, kNoopExecute);
+			graph.AddComputePass<int>(u8"Overwriter",
+				[&](ComputePassBuilder& builder, int&)
+				{
+					(void)builder.Write(graph.CreateUAV(texture, RGTextureSubresourceRange::Mip(0)));
+					builder.SideEffect();
+				}, kNoopExecute);
+			graph.Compile();
+			const SubresourceGraphDump dump{ Parse(Export(graph, u8"overwrite_cull.json")) };
+			// mip0 を完全上書き・DeadWriter の版に他の読者が無い → DeadWriter はカリングされる。
+			EXPECT_TRUE(FindPass(dump, u8"DeadWriter")->culled);
+		}
+
+		TEST_F(RenderGraphSubresourceTest, ReadWriteKeepsProducer)
+		{
+			RenderGraph graph{ Device(), Pool() };
+			const RGTextureHandle texture{ graph.CreateTexture(u8"Mipped", MippedDesc()) };
+			graph.AddComputePass<int>(u8"Writer",
+				[&](ComputePassBuilder& builder, int&)
+				{
+					(void)builder.Write(graph.CreateUAV(texture, RGTextureSubresourceRange::Mip(0)));
+				}, kNoopExecute);
+			graph.AddComputePass<int>(u8"Rmw",
+				[&](ComputePassBuilder& builder, int&)
+				{
+					(void)builder.ReadWrite(graph.CreateUAV(texture, RGTextureSubresourceRange::Mip(0))); // ReadWrite=RMW → 旧生産者を保持
+					builder.SideEffect();
+				}, kNoopExecute);
+			graph.Compile();
+			const SubresourceGraphDump dump{ Parse(Export(graph, u8"modify_keep.json")) };
+			EXPECT_FALSE(FindPass(dump, u8"Writer")->culled); // ReadWrite は旧内容依存 → 保持
+		}
+
+		TEST_F(RenderGraphSubresourceTest, OverwriteKeepsProducerWithOtherReader)
+		{
+			RenderGraph graph{ Device(), Pool() };
+			const RGTextureHandle texture{ graph.CreateTexture(u8"Mipped", MippedDesc()) };
+			graph.AddComputePass<int>(u8"Writer",
+				[&](ComputePassBuilder& builder, int&)
+				{
+					(void)builder.Write(graph.CreateUAV(texture, RGTextureSubresourceRange::Mip(0)));
+				}, kNoopExecute);
+			graph.AddComputePass<int>(u8"Reader",
+				[&](ComputePassBuilder& builder, int&)
+				{
+					(void)builder.Read(graph.CreateSRV(texture, RGTextureSubresourceRange::Mip(0)));
+					builder.SideEffect();
+				}, kNoopExecute);
+			graph.AddComputePass<int>(u8"Overwriter",
+				[&](ComputePassBuilder& builder, int&)
+				{
+					(void)builder.Write(graph.CreateUAV(texture, RGTextureSubresourceRange::Mip(0)));
+					builder.SideEffect();
+				}, kNoopExecute);
+			graph.Compile();
+			const SubresourceGraphDump dump{ Parse(Export(graph, u8"overwrite_reader.json")) };
+			// Overwrite は自分の依存だけ張らない。Reader が版を保持しているので Writer は生存。
+			EXPECT_FALSE(FindPass(dump, u8"Writer")->culled);
+		}
+
+		TEST_F(RenderGraphSubresourceTest, ClearColorTargetCullsDeadProducer)
+		{
+			RenderGraph graph{ Device(), Pool() };
+			rhi::TextureDesc desc{};
+			desc.width = 64;
+			desc.height = 64;
+			desc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
+			desc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
+			const RGTextureHandle texture{ graph.CreateTexture(u8"ColorRt", desc) };
+			graph.AddComputePass<int>(u8"DeadWriter",
+				[&](ComputePassBuilder& builder, int&)
+				{
+					(void)builder.Write(graph.CreateUAV(texture));
+				}, kNoopExecute);
+			graph.AddRasterPass<int>(u8"ClearPass",
+				[&](RasterPassBuilder& builder, int&)
+				{
+					// Clear_Store は旧内容を読まない → 自動的に Overwrite 意図。
+					(void)builder.UseColorTarget(graph.CreateRTV(texture), rhi::RenderTargetAction::Clear_Store);
+					builder.SideEffect();
+				}, kNoopExecute);
+			graph.Compile();
+			const SubresourceGraphDump dump{ Parse(Export(graph, u8"clear_cull.json")) };
+			EXPECT_TRUE(FindPass(dump, u8"DeadWriter")->culled); // Clear が上書き → 先行 UAV writer 不要
+		}
+
+		//------------------------------------------------------------------
+		// buffer 宣言済みアクセストークン: 種別ズレ / 別グラフ stale の検出
+		//------------------------------------------------------------------
+#if ZEN_ENABLE_ASSERT
+		// アサーションを致命化せず回数だけ数えるスコープハンドラ(検出の実証用)。
+		struct ScopedAssertCounter final
+		{
+			int count{ 0 };
+			AssertionHandler previous{};
+			static inline ScopedAssertCounter* s_active{ nullptr };
+			ScopedAssertCounter()
+			{
+				s_active = this;
+				previous = SetAssertionHandler([](const AssertionFailure&) noexcept -> AssertionAction
+					{
+						if (s_active != nullptr) { ++s_active->count; }
+						return AssertionAction::Continue; // 致命化せず継続(テスト側で安全に続行できる状況で使う)
+					});
+			}
+			~ScopedAssertCounter()
+			{
+				(void)SetAssertionHandler(previous);
+				s_active = nullptr;
+			}
+		};
+
+		// 種別ズレ(read トークンを UAV 解決 / write トークンを SRV 解決)は **コンパイル時**に弾かれる:
+		// GetSrvIndex は RGBufferReadAccess、GetUavIndex は RGBufferWriteAccess しか受けないので、
+		//   registry.GetSrvIndex(builder.Write(...))  // ← RGBufferWriteAccess を渡すと compile error
+		// となりランタイムテスト不能(= 型で保証されている)。ここでは世代 stale の検出のみ実証する。
+
+		TEST_F(RenderGraphSubresourceTest, BufferTokenStaleGenerationDetected)
+		{
+			const rhi::BufferHandle real{ Device().CreateBuffer(UavBufferDesc(u8"GenBuf")) };
+			RGBufferWriteAccess tokenFromA{};
+			{
+				RenderGraph graphA{ Device(), Pool() };
+				const RGBufferHandle buf{ graphA.ImportBuffer(u8"GenBuf", real, Device().GetBufferDesc(real),
+					rhi::PipelineAccess::Undefined, rhi::PipelineAccess::UavCompute) };
+				graphA.AddComputePass<int>(u8"W",
+					[&](ComputePassBuilder& builder, int&)
+					{
+						tokenFromA = builder.Write(buf, rhi::PipelineAccess::UavCompute);
+					}, kNoopExecute);
+			}
+			// 別グラフ(別世代)で同じ実体を import。bufferIndex は有効だが世代が違う。
+			RenderGraph graphB{ Device(), Pool() };
+			(void)graphB.ImportBuffer(u8"GenBuf", real, Device().GetBufferDesc(real),
+				rhi::PipelineAccess::Undefined, rhi::PipelineAccess::UavCompute);
+
+			ScopedAssertCounter counter;
+			const RenderGraphRegistry registry{ graphB };
+			(void)registry.GetBuffer(tokenFromA); // A 世代のトークンを B で解決 → 世代 assert
+			EXPECT_GT(counter.count, 0);
+
+			Device().DestroyBuffer(real);
+		}
+#endif // ZEN_ENABLE_ASSERT
+
 	}
 }

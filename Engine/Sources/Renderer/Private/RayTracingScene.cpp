@@ -187,7 +187,7 @@ namespace zen
 		};
 		(void)graph.AddComputePass<RayTracingBuildPassData>(
 			u8"RayTracingSceneBuild",
-			[&](RenderGraphBuilder& builder, RayTracingBuildPassData&)
+			[&](ComputePassBuilder& builder, RayTracingBuildPassData&)
 			{
 				builder.SideEffect(); // AS はグラフ外リソース(参照が無くてもカリングさせない)
 			},

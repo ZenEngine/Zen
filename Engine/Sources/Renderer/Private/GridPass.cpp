@@ -55,7 +55,7 @@ namespace zen
 		};
 		const GridPassData& pass{ graph.AddRasterPass<GridPassData>(
 			u8"Passes.Grid",
-			[&](RenderGraphBuilder& builder, GridPassData& passData)
+			[&](RasterPassBuilder& builder, GridPassData& passData)
 			{
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
 				passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);

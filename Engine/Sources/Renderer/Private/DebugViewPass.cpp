@@ -83,7 +83,7 @@ namespace zen
 		};
 		const DebugViewPassData& pass{ graph.AddRasterPass<DebugViewPassData>(
 			u8"Passes.DebugView",
-			[&](RenderGraphBuilder& builder, DebugViewPassData& passData)
+			[&](RasterPassBuilder& builder, DebugViewPassData& passData)
 			{
 				// 全対象を Read 宣言する(実際に表示するのは 1 枚だが、宣言による生存で
 				// どのモードでも同じグラフ形状になり切り替えが単純になる)。

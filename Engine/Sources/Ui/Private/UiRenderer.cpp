@@ -432,7 +432,7 @@ namespace zen
 			};
 			const CompositePassData& composite{ renderGraph.AddRasterPass<CompositePassData>(
 				u8"Composite",
-				[&](RenderGraphBuilder& builder, CompositePassData& passData)
+				[&](RasterPassBuilder& builder, CompositePassData& passData)
 				{
 					passData.source = builder.Read(renderGraph.CreateSRV(sceneColor));
 					passData.output = builder.UseColorTarget(renderGraph.CreateRTV(backBuffer), rhi::RenderTargetAction::Clear_Store);
@@ -457,7 +457,7 @@ namespace zen
 			};
 			const ClearOnlyData& cleared{ renderGraph.AddRasterPass<ClearOnlyData>(
 				u8"ClearBackbuffer",
-				[&](RenderGraphBuilder& builder, ClearOnlyData& passData)
+				[&](RasterPassBuilder& builder, ClearOnlyData& passData)
 				{
 					passData.output = builder.UseColorTarget(renderGraph.CreateRTV(backBuffer), rhi::RenderTargetAction::Clear_Store,
 						LinearColor{ g_cvarClearR.Get(), g_cvarClearG.Get(), g_cvarClearB.Get(), 1.0f });
@@ -476,7 +476,7 @@ namespace zen
 		ImGuiRenderer* imguiRenderer{ _imgui.get() };
 		renderGraph.AddRasterPass<ImGuiPassData>(
 			u8"ImGui",
-			[&](RenderGraphBuilder& builder, ImGuiPassData& passData)
+			[&](RasterPassBuilder& builder, ImGuiPassData& passData)
 			{
 				passData.output = builder.UseColorTarget(renderGraph.CreateRTV(composedColor), rhi::RenderTargetAction::Load_Store);
 			},

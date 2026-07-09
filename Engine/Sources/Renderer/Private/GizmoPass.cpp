@@ -430,7 +430,7 @@ namespace zen
 		};
 		const GizmoPassData& pass{ graph.AddRasterPass<GizmoPassData>(
 			u8"GizmoHandles",
-			[&](RenderGraphBuilder& builder, GizmoPassData& passData)
+			[&](RasterPassBuilder& builder, GizmoPassData& passData)
 			{
 				passData.output = builder.UseColorTarget(graph.CreateRTV(ldrColor), rhi::RenderTargetAction::Load_Store);
 			},

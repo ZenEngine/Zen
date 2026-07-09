@@ -73,7 +73,7 @@ namespace zen
 		};
 		(void)graph.AddComputePass<PathTracerPassData>(
 			u8"Passes.PathTracer",
-			[&](RenderGraphBuilder& builder, PathTracerPassData& passData)
+			[&](ComputePassBuilder& builder, PathTracerPassData& passData)
 			{
 				if (handles.valid)
 				{

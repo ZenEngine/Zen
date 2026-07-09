@@ -51,7 +51,7 @@ namespace zen
 		};
 		const FxaaPassData& pass{ graph.AddRasterPass<FxaaPassData>(
 			u8"Fxaa",
-			[&](RenderGraphBuilder& builder, FxaaPassData& passData)
+			[&](RasterPassBuilder& builder, FxaaPassData& passData)
 			{
 				passData.source = builder.Read(graph.CreateSRV(ldrColor));
 				passData.output = builder.UseColorTarget(graph.CreateRTV(aaColor), rhi::RenderTargetAction::Clear_Store);

@@ -106,7 +106,7 @@ namespace zen
 		};
 		const MaskPassData& maskPass{ graph.AddRasterPass<MaskPassData>(
 			u8"SelectionMask",
-			[&](RenderGraphBuilder& builder, MaskPassData& passData)
+			[&](RasterPassBuilder& builder, MaskPassData& passData)
 			{
 				passData.mask = builder.UseColorTarget(graph.CreateRTV(maskTexture), rhi::RenderTargetAction::Clear_Store);
 				passData.packets = Span<const DrawPacket>{ packets.data(), packets.size() };
@@ -130,7 +130,7 @@ namespace zen
 		};
 		const CompositePassData& composite{ graph.AddRasterPass<CompositePassData>(
 			u8"SelectionOutline",
-			[&](RenderGraphBuilder& builder, CompositePassData& passData)
+			[&](RasterPassBuilder& builder, CompositePassData& passData)
 			{
 				passData.mask = builder.Read(graph.CreateSRV(maskPass.mask));
 				passData.output = builder.UseColorTarget(graph.CreateRTV(ldrColor), rhi::RenderTargetAction::Load_Store);

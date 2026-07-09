@@ -54,12 +54,12 @@ namespace zen
 		struct TonemapPassData
 		{
 			RGTextureSRV sceneColor{};
-			RGBufferHandle autoExposure{};
+			RGBufferReadAccess autoExposure{};
 			RGTextureHandle output{};
 		};
 		const TonemapPassData& pass{ graph.AddRasterPass<TonemapPassData>(
 			u8"Tonemap",
-			[&](RenderGraphBuilder& builder, TonemapPassData& passData)
+			[&](RasterPassBuilder& builder, TonemapPassData& passData)
 			{
 				passData.sceneColor = builder.Read(graph.CreateSRV(sceneColorHdr));
 				if (autoExposureState.IsValid())
@@ -78,7 +78,7 @@ namespace zen
 				constants.sceneColorIndex = registry.GetSrvIndex(passData.sceneColor);
 				constants.exposure = exposure;
 				constants.exposureBufferIndex = passData.autoExposure.IsValid()
-					? device->GetSrvIndex(registry.GetBuffer(passData.autoExposure))
+					? registry.GetSrvIndex(passData.autoExposure)
 					: rhi::InvalidBindlessIndex;
 				constants.tonemapOperator = tonemapOperator;
 				commandContext.SetPipeline(pipeline);

@@ -305,7 +305,7 @@ namespace zen::test
 
 		graph.AddComputePass<int>(
 			u8"UnusedWrite",
-			[&](RenderGraphBuilder& builder, int& data)
+			[&](ComputePassBuilder& builder, int& data)
 			{
 				data = 1;
 				(void)builder.Write(scratch, rhi::PipelineAccess::UavCompute);
@@ -334,7 +334,7 @@ namespace zen::test
 
 		graph.AddRasterPass<int>(
 			u8"DrawBackBuffer",
-			[&](RenderGraphBuilder& builder, int& data)
+			[&](RasterPassBuilder& builder, int& data)
 			{
 				data = 7;
 				(void)builder.UseColorTarget(graph.CreateRTV(backBuffer), rhi::RenderTargetAction::Clear_Store);
@@ -374,7 +374,7 @@ namespace zen::test
 
 		graph.AddRasterPass<int>(
 			u8"GraphicsWrite",
-			[&](RenderGraphBuilder& builder, int& data)
+			[&](RasterPassBuilder& builder, int& data)
 			{
 				data = 1;
 				texture = builder.UseColorTarget(graph.CreateRTV(texture), rhi::RenderTargetAction::Clear_Store);
@@ -383,7 +383,7 @@ namespace zen::test
 
 		graph.AddAsyncComputePass<int>(
 			u8"ComputeRead",
-			[&](RenderGraphBuilder& builder, int& data)
+			[&](ComputePassBuilder& builder, int& data)
 			{
 				data = 2;
 				(void)builder.Read(graph.CreateSRV(texture));

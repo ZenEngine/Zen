@@ -159,7 +159,7 @@ namespace zen
 		};
 		(void)graph.AddComputePass<PrefilterPassData>(
 			u8"SsaoPrefilterDepths",
-			[&](RenderGraphBuilder& builder, PrefilterPassData& passData)
+			[&](ComputePassBuilder& builder, PrefilterPassData& passData)
 			{
 				passData.srcDepth = builder.Read(graph.CreateSRV(sceneDepth));
 				for (uint16_t mip{ 0 }; mip < kSsaoDepthMipLevels; ++mip)
@@ -195,7 +195,7 @@ namespace zen
 		};
 		const MainPassData& main{ graph.AddComputePass<MainPassData>(
 			u8"SsaoMain",
-			[&](RenderGraphBuilder& builder, MainPassData& passData)
+			[&](ComputePassBuilder& builder, MainPassData& passData)
 			{
 				passData.workingDepth = builder.Read(graph.CreateSRV(workingDepth));
 				passData.normal = builder.Read(graph.CreateSRV(gbufferNormal));
@@ -231,7 +231,7 @@ namespace zen
 			const bool lastPass{ pass == denoisePassCount - 1 };
 			(void)graph.AddComputePass<DenoisePassData>(
 				lastPass ? u8"SsaoDenoiseLast" : u8"SsaoDenoise",
-				[&](RenderGraphBuilder& builder, DenoisePassData& passData)
+				[&](ComputePassBuilder& builder, DenoisePassData& passData)
 				{
 					passData.srcAoTerm = builder.Read(graph.CreateSRV(currentAoTerm));
 					passData.edges = builder.Read(graph.CreateSRV(workingEdges));

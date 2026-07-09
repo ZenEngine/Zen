@@ -104,11 +104,11 @@ namespace zen
 		// ---- 初期化(min=FLT_MAX / max=0)。 ----
 		struct InitPassData
 		{
-			RGBufferHandle buffer{};
+			RGBufferWriteAccess buffer{};
 		};
-		const InitPassData& init{ graph.AddComputePass<InitPassData>(
+		[[maybe_unused]] const InitPassData& init{ graph.AddComputePass<InitPassData>(
 			u8"SdsmReduceInit",
-			[&](RenderGraphBuilder& builder, InitPassData& passData)
+			[&](ComputePassBuilder& builder, InitPassData& passData)
 			{
 				passData.buffer = builder.Write(minMax, rhi::PipelineAccess::UavCompute);
 			},
@@ -116,7 +116,7 @@ namespace zen
 				const RenderGraphRegistry& registry, const InitPassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadowgen::gDepthReduceCB constants{};
-				constants.outputUavIndex = device->GetUavIndex(registry.GetBuffer(passData.buffer));
+				constants.outputUavIndex = registry.GetUavIndex(passData.buffer);
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch(1, 1, 1);
@@ -126,21 +126,21 @@ namespace zen
 		struct ReducePassData
 		{
 			RGTextureSRV depth{};
-			RGBufferHandle buffer{};
+			RGBufferWriteAccess buffer{};
 		};
-		const ReducePassData& reduce{ graph.AddComputePass<ReducePassData>(
+		[[maybe_unused]] const ReducePassData& reduce{ graph.AddComputePass<ReducePassData>(
 			u8"SdsmReduce",
-			[&](RenderGraphBuilder& builder, ReducePassData& passData)
+			[&](ComputePassBuilder& builder, ReducePassData& passData)
 			{
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
-				passData.buffer = builder.Write(init.buffer, rhi::PipelineAccess::UavCompute);
+				passData.buffer = builder.ReadWrite(minMax, rhi::PipelineAccess::UavCompute);
 			},
 			[device = &_device, pipeline = _reducePipeline, width, height](
 				const RenderGraphRegistry& registry, const ReducePassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadowgen::gDepthReduceCB constants{};
 				constants.depthTextureIndex = registry.GetSrvIndex(passData.depth);
-				constants.outputUavIndex = device->GetUavIndex(registry.GetBuffer(passData.buffer));
+				constants.outputUavIndex = registry.GetUavIndex(passData.buffer);
 				constants.width = width;
 				constants.height = height;
 				commandContext.SetPipeline(pipeline);
@@ -151,13 +151,13 @@ namespace zen
 		// ---- readback リングの今フレームスロットへコピー(読み出しは MaxFramesInFlight 後の build 時)。 ----
 		struct ReadbackPassData
 		{
-			RGBufferHandle buffer{};
+			RGBufferReadAccess buffer{};
 		};
 		(void)graph.AddComputePass<ReadbackPassData>(
 			u8"SdsmReadback",
-			[&](RenderGraphBuilder& builder, ReadbackPassData& passData)
+			[&](ComputePassBuilder& builder, ReadbackPassData& passData)
 			{
-				passData.buffer = builder.Read(reduce.buffer, rhi::PipelineAccess::CopySrc);
+				passData.buffer = builder.Read(minMax, rhi::PipelineAccess::CopySrc);
 				builder.SideEffect(); // 出力(readback バッファ)はグラフ外リソース
 			},
 			[readback = state.readback, slotOffset = (frameIndex % rhi::MaxFramesInFlight) * 8ull](
@@ -298,7 +298,7 @@ namespace zen
 			};
 			const ShadowPassData& pass{ graph.AddRasterPass<ShadowPassData>(
 				u8"ShadowCascade",
-				[&](RenderGraphBuilder& builder, ShadowPassData& passData)
+				[&](RasterPassBuilder& builder, ShadowPassData& passData)
 				{
 					passData.depth = builder.UseDepthTarget(graph.CreateDSV(shadowMap), rhi::DepthStencilTargetAction::Clear_Store, 1.0f);
 					passData.packets = Span<const DrawPacket>{ shadowPackets.data(), shadowPackets.size() };

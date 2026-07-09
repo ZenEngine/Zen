@@ -115,7 +115,7 @@ namespace zen
 				};
 				const SpotPassData& pass{ graph.AddRasterPass<SpotPassData>(
 					u8"SpotShadow",
-					[&](RenderGraphBuilder& builder, SpotPassData& passData)
+					[&](RasterPassBuilder& builder, SpotPassData& passData)
 					{
 						passData.depth = builder.UseDepthTarget(graph.CreateDSV(shadowMap), rhi::DepthStencilTargetAction::Clear_Store, 1.0f);
 						passData.packets = Span<const DrawPacket>{ shadowPackets.data(), shadowPackets.size() };
@@ -192,7 +192,7 @@ namespace zen
 				};
 				const PointPassData& pass{ graph.AddRasterPass<PointPassData>(
 					u8"PointShadowFace",
-					[&](RenderGraphBuilder& builder, PointPassData& passData)
+					[&](RasterPassBuilder& builder, PointPassData& passData)
 					{
 						// クリア=1(最遠)。ジオメトリ無しの方向は「遮蔽なし」に落ちる。
 						passData.distance = builder.UseColorTarget(graph.CreateRTV(distanceMap), rhi::RenderTargetAction::Clear_Store,

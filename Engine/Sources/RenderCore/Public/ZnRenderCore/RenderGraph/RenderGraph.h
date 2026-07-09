@@ -18,6 +18,9 @@
 namespace zen
 {
 	class RenderGraphProfiler;
+	class RenderGraphBuilder;   // 基底(Read/Write/ReadWrite/buffer)
+	class ComputePassBuilder;   // compute/copy パス用(基底 + 将来の dispatch 系)
+	class RasterPassBuilder;    // raster パス用(基底 + UseColorTarget/UseDepthTarget)
 
 	/**
 	* フレームごとに構築・破棄されるRenderGraph。
@@ -121,20 +124,20 @@ namespace zen
 		template<typename PassData, typename SetupFn, typename ExecuteFn>
 		const PassData& AddRasterPass(const char8_t* name, SetupFn&& setup, ExecuteFn&& execute)
 		{
-			return AddPassInternal<PassData>(name, RGPassType::Raster, false, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
+			return AddPassInternal<RasterPassBuilder, PassData>(name, RGPassType::Raster, false, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
 		}
 
 		template<typename PassData, typename SetupFn, typename ExecuteFn>
 		const PassData& AddComputePass(const char8_t* name, SetupFn&& setup, ExecuteFn&& execute)
 		{
-			return AddPassInternal<PassData>(name, RGPassType::Compute, false, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
+			return AddPassInternal<ComputePassBuilder, PassData>(name, RGPassType::Compute, false, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
 		}
 
 		/** コンピュートキューで非同期実行されるパス。アクセスはIsComputeQueueCompatibleを満たすこと。 */
 		template<typename PassData, typename SetupFn, typename ExecuteFn>
 		const PassData& AddAsyncComputePass(const char8_t* name, SetupFn&& setup, ExecuteFn&& execute)
 		{
-			return AddPassInternal<PassData>(name, RGPassType::Compute, true, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
+			return AddPassInternal<ComputePassBuilder, PassData>(name, RGPassType::Compute, true, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
 		}
 
 		//------------------------------------------------------------------
@@ -165,14 +168,14 @@ namespace zen
 		template<typename PassData, typename SetupFn, typename ExecuteFn>
 		const PassData& AddCopyPass(const char8_t* name, SetupFn&& setup, ExecuteFn&& execute)
 		{
-			return AddPassInternal<PassData>(name, RGPassType::Copy, false, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
+			return AddPassInternal<ComputePassBuilder, PassData>(name, RGPassType::Copy, false, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
 		}
 
 		/** コンピュートキューで非同期実行されるコピーパス。 */
 		template<typename PassData, typename SetupFn, typename ExecuteFn>
 		const PassData& AddAsyncCopyPass(const char8_t* name, SetupFn&& setup, ExecuteFn&& execute)
 		{
-			return AddPassInternal<PassData>(name, RGPassType::Copy, true, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
+			return AddPassInternal<ComputePassBuilder, PassData>(name, RGPassType::Copy, true, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
 		}
 
 		//------------------------------------------------------------------
@@ -196,6 +199,7 @@ namespace zen
 
 	private:
 		friend class ZNRENDERCORE_API RenderGraphBuilder;
+		friend class ZNRENDERCORE_API RasterPassBuilder; // UseColorTarget/UseDepthTarget が _textureViews を参照する
 		friend class RenderGraphRegistry;
 
 		static constexpr uint16_t InvalidIndex16{ 0xFFFF };
@@ -327,7 +331,7 @@ namespace zen
 			}
 		};
 
-		template<typename PassData, typename SetupFn, typename ExecuteFn>
+		template<typename BuilderType, typename PassData, typename SetupFn, typename ExecuteFn>
 		const PassData& AddPassInternal(const char8_t* name, RGPassType type, bool asyncCompute, SetupFn&& setup, ExecuteFn&& execute);
 
 		/** ビュー生成の共通経路(範囲解決+検証。エラーはログ+クランプで継続)。 */
@@ -372,15 +376,19 @@ namespace zen
 		bool _hasEpilogueGlobalBarrier{ false };
 
 		uint32_t _validationErrors{ 0 };
+		// このグラフインスタンスの世代(構築ごとに採番)。RGBufferAccess トークンに焼き込み、
+		// 別フレーム/別グラフの stale トークンを registry 解決時に検出する。
+		uint32_t _generation{ 0 };
 		bool _compiled{ false };
 	};
 
 	/**
-	* Setupラムダに渡されるビルダー。パスのリソースアクセスを**ビュー単位**で宣言する。
-	* Read/Writeは宣言したアクセスに対応するバリアの自動発行を保証する。
+	* パスのリソースアクセスを**ビュー単位**で宣言する共通ビルダー(基底)。
+	* Read/Write/ReadWrite は宣言したアクセスに対応するバリアの自動発行を保証する。
 	* ステージ(SrvPixel/SrvCompute 等)はパス種別から推論される(明示 overload で上書き可能)。
+	* カラー/デプスターゲットは raster パス専用なので RasterPassBuilder(派生)にのみ存在する。
 	*/
-	class RenderGraphBuilder final
+	class RenderGraphBuilder
 	{
 	public:
 		RenderGraphBuilder(RenderGraph& renderGraph, RenderGraphPass& pass, uint16_t passIndex)
@@ -397,25 +405,31 @@ namespace zen
 		RGTextureSRV Read(RGTextureSRV srv);
 		/** SRV 読み取り(ステージ明示。SrvNonPixel 等)。 */
 		RGTextureSRV Read(RGTextureSRV srv, rhi::PipelineAccess access);
-		RGBufferHandle Read(RGBufferHandle handle, rhi::PipelineAccess access);
+		/** buffer 読み取りを宣言し、read アクセストークンを返す(GetSrvIndex/GetBuffer で解決)。 */
+		RGBufferReadAccess Read(RGBufferHandle handle, rhi::PipelineAccess access);
 
-		/** UAV 書き込みを宣言する。ステージはパス種別から推論(Compute→UavCompute / Raster→UavGraphics)。 */
+		/**
+		* UAV 書き込みを宣言する(旧内容を読まない**全上書き**)。ステージはパス種別から推論
+		* (Compute→UavCompute / Raster→UavGraphics)。書き込み範囲を完全被覆する前段の生産者は
+		* (他に読者が無ければ)カリングされる。
+		*/
 		RGTextureUAV Write(RGTextureUAV uav);
 		RGTextureUAV Write(RGTextureUAV uav, rhi::PipelineAccess access);
-		RGBufferHandle Write(RGBufferHandle handle, rhi::PipelineAccess access);
+		/**
+		* UAV の read-modify-write を宣言する(旧内容に**依存する**。atomic / 累積 / in-place 変換など)。
+		* 前段の生産者を保持する(= 全上書きでないので旧内容を読む前提)。
+		*/
+		RGTextureUAV ReadWrite(RGTextureUAV uav);
+		RGTextureUAV ReadWrite(RGTextureUAV uav, rhi::PipelineAccess access);
 
-		/** カラーターゲットとして使用する(Rasterパス専用)。返り値は元テクスチャの identity ハンドル。 */
-		RGTextureHandle UseColorTarget(RGTextureRTV rtv, rhi::RenderTargetAction action,
-			const LinearColor& clearColor = {});
-
-		/** デプスターゲットとして使用する(Rasterパス専用)。readOnly は深度テストのみ(DsvRead)。 */
-		RGTextureHandle UseDepthTarget(RGTextureDSV dsv, rhi::DepthStencilTargetAction action,
-			float clearDepth = 0.0f, bool readOnly = false);
+		/** buffer 書き込み(全上書き)。read-modify-write は ReadWrite を使う。write トークンを返す。 */
+		RGBufferWriteAccess Write(RGBufferHandle handle, rhi::PipelineAccess access);
+		RGBufferWriteAccess ReadWrite(RGBufferHandle handle, rhi::PipelineAccess access);
 
 		/** 出力が消費されなくてもパスをカリングさせない。 */
 		void SideEffect() { _pass._hasSideEffect = true; }
 
-	private:
+	protected:
 		void ValidateAccess([[maybe_unused]] rhi::PipelineAccess access) const
 		{
 			// 非同期コンピュートパスはコンピュートキュー互換のアクセスしか宣言できない。
@@ -423,7 +437,9 @@ namespace zen
 		}
 
 		/** テクスチャアクセス宣言の共通経路(バージョン束縛+アクセス記録)。 */
-		void DeclareTextureAccess(uint16_t viewIndex, rhi::PipelineAccess access, bool write);
+		void DeclareTextureAccess(uint16_t viewIndex, rhi::PipelineAccess access, bool write,
+			bool overwrite = false);
+		RGBufferWriteAccess WriteBufferInternal(RGBufferHandle handle, rhi::PipelineAccess access, bool overwrite);
 
 		[[nodiscard]] rhi::PipelineAccess DefaultSrvAccess() const noexcept;
 		[[nodiscard]] rhi::PipelineAccess DefaultUavAccess() const noexcept;
@@ -433,11 +449,33 @@ namespace zen
 		uint16_t _passIndex;
 	};
 
-	template<typename PassData, typename SetupFn, typename ExecuteFn>
+	/** compute / copy パスのビルダー(基底のまま。将来の dispatch 系ヘルパの置き場)。 */
+	class ComputePassBuilder final : public RenderGraphBuilder
+	{
+	public:
+		using RenderGraphBuilder::RenderGraphBuilder;
+	};
+
+	/** raster パスのビルダー。カラー/デプスターゲットの宣言を持つ(compute パスからは呼べない)。 */
+	class RasterPassBuilder final : public RenderGraphBuilder
+	{
+	public:
+		using RenderGraphBuilder::RenderGraphBuilder;
+
+		/** カラーターゲットとして使用する。返り値は元テクスチャの identity ハンドル。 */
+		RGTextureHandle UseColorTarget(RGTextureRTV rtv, rhi::RenderTargetAction action,
+			const LinearColor& clearColor = {});
+
+		/** デプスターゲットとして使用する。readOnly は深度テストのみ(DsvRead)。 */
+		RGTextureHandle UseDepthTarget(RGTextureDSV dsv, rhi::DepthStencilTargetAction action,
+			float clearDepth = 0.0f, bool readOnly = false);
+	};
+
+	template<typename BuilderType, typename PassData, typename SetupFn, typename ExecuteFn>
 	inline const PassData& RenderGraph::AddPassInternal(const char8_t* name, RGPassType type, bool asyncCompute, SetupFn&& setup, ExecuteFn&& execute)
 	{
-		static_assert(std::is_invocable_v<SetupFn, RenderGraphBuilder&, PassData&>,
-			"Setup must be callable as setup(RenderGraphBuilder&, PassData&)");
+		static_assert(std::is_invocable_v<SetupFn, BuilderType&, PassData&>,
+			"Setup lambda must take the pass-type builder (RasterPassBuilder& for raster, ComputePassBuilder& for compute/copy).");
 		static_assert(sizeof(ExecuteFn) < 2048, "Execute() lambda is capturing too much data.");
 		// モノトニックアロケータ上に確保されデストラクタが呼ばれないため、自明に破棄可能であること。
 		static_assert(std::is_trivially_destructible_v<PassData>, "PassData must be trivially destructible.");
@@ -450,10 +488,12 @@ namespace zen
 		RenderGraphPass* pass{ _allocator.new_object<RenderGraphPass>(name, type, asyncCompute, _allocator) };
 		pass->_executor = executor;
 
+		// pass index も InvalidIndex16(0xFFFF)と衝突させない(lastTouchPassIndex 等の番兵と両立)。
+		ZEN_ASSERT(_passes.size() < 0xFFFFu);
 		const uint16_t passIndex{ static_cast<uint16_t>(_passes.size()) };
 		_passes.push_back(pass);
 
-		RenderGraphBuilder builder{ *this, *pass, passIndex };
+		BuilderType builder{ *this, *pass, passIndex };
 		setup(builder, executor->GetPassData());
 
 		ValidatePassAccesses(*pass);

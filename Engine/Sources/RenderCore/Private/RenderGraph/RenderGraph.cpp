@@ -8,6 +8,7 @@
 #include <ZnCore/Strings/String.h>
 #include <algorithm>
 #include <cstring>
+#include <atomic>
 #include <ZnCore/Containers/Span.h>
 
 namespace zen
@@ -75,6 +76,23 @@ namespace zen
 		{
 			return aBase < bBase + bCount && bBase < aBase + aCount;
 		}
+
+		// size_t → uint16_t の縮小。ハンドル/バージョン/ビュー/バッチindex は設計上 uint16。
+		// 0xFFFF は InvalidIndex(=IsValid() の番兵)なので有効 index の上限は 0xFFFE。値が 0xFFFF に達すると
+		// 「valid だが IsValid()=false」の破綻や silent wrap を招くため、縮小前に必ず検査する
+		// (構造上の上限なので validation ではなく assert)。
+		[[nodiscard]] uint16_t ToIndex16(size_t value)
+		{
+			ZEN_ASSERT(value < 0xFFFFu);
+			return static_cast<uint16_t>(value);
+		}
+
+		/** outer 範囲が inner 範囲を完全に含むか(write が旧バージョンを完全上書きするかの判定)。 */
+		[[nodiscard]] constexpr bool RangeCovers(
+			uint16_t outerBase, uint16_t outerCount, uint16_t innerBase, uint16_t innerCount) noexcept
+		{
+			return outerBase <= innerBase && innerBase + innerCount <= outerBase + outerCount;
+		}
 	}
 
 	//----------------------------------------------------------------------
@@ -89,12 +107,40 @@ namespace zen
 		return physical;
 	}
 
-	rhi::BufferHandle RenderGraphRegistry::GetBuffer(RGBufferHandle handle) const
+	rhi::BufferHandle RenderGraphRegistry::ResolveBuffer(uint16_t bufferIndex, uint32_t graphGeneration) const
 	{
-		ZEN_EXPECTS(handle.index < _renderGraph._buffers.size());
-		const rhi::BufferHandle physical{ _renderGraph._buffers[handle.index].physical };
+		ZEN_EXPECTS(bufferIndex < _renderGraph._buffers.size());
+		// 別フレーム/別グラフのトークンを別グラフで解決していないか(宣言と実使用のグラフ一致)。
+		ZEN_ASSERT(graphGeneration == _renderGraph._generation);
+		const rhi::BufferHandle physical{ _renderGraph._buffers[bufferIndex].physical };
 		ZEN_ASSERT(physical.IsValid());
 		return physical;
+	}
+
+	rhi::BufferHandle RenderGraphRegistry::GetBuffer(RGBufferReadAccess token) const
+	{
+		return ResolveBuffer(token.bufferIndex, token.graphGeneration);
+	}
+
+	rhi::BufferHandle RenderGraphRegistry::GetBuffer(RGBufferWriteAccess token) const
+	{
+		return ResolveBuffer(token.bufferIndex, token.graphGeneration);
+	}
+
+	uint32_t RenderGraphRegistry::GetSrvIndex(RGBufferReadAccess token) const
+	{
+		// 宣言した access が SRV クラスであること(CopySrc/IndexRead 等を SRV 解決するズレ検出)。
+		constexpr rhi::PipelineAccess srvMask{ rhi::PipelineAccess::SrvCompute
+			| rhi::PipelineAccess::SrvPixel | rhi::PipelineAccess::SrvNonPixel };
+		ZEN_ASSERT((token.access & srvMask) != rhi::PipelineAccess::Undefined);
+		return _renderGraph._device.GetSrvIndex(ResolveBuffer(token.bufferIndex, token.graphGeneration));
+	}
+
+	uint32_t RenderGraphRegistry::GetUavIndex(RGBufferWriteAccess token) const
+	{
+		constexpr rhi::PipelineAccess uavMask{ rhi::PipelineAccess::UavCompute | rhi::PipelineAccess::UavGraphics };
+		ZEN_ASSERT((token.access & uavMask) != rhi::PipelineAccess::Undefined);
+		return _renderGraph._device.GetUavIndex(ResolveBuffer(token.bufferIndex, token.graphGeneration));
 	}
 
 	const rhi::TextureDesc& RenderGraphRegistry::GetTextureDesc(RGTextureHandle handle) const
@@ -173,21 +219,30 @@ namespace zen
 		return _pass._type == RGPassType::Raster ? rhi::PipelineAccess::UavGraphics : rhi::PipelineAccess::UavCompute;
 	}
 
-	void RenderGraphBuilder::DeclareTextureAccess(uint16_t viewIndex, rhi::PipelineAccess access, bool write)
+	void RenderGraphBuilder::DeclareTextureAccess(uint16_t viewIndex, rhi::PipelineAccess access, bool write,
+		bool overwrite)
 	{
 		ValidateAccess(access);
 		ZEN_EXPECTS(viewIndex < _renderGraph._textureViews.size());
 		const RenderGraph::TextureViewRecord& view{ _renderGraph._textureViews[viewIndex] };
 		RenderGraph::TextureRecord& record{ _renderGraph._textures[view.textureIndex] };
 
-		const uint16_t watermark{ static_cast<uint16_t>(record.versions.size()) };
+		const uint16_t watermark{ ToIndex16(record.versions.size()) };
 
 		// 束縛バージョン集合の参照カウント(read: 消費 / write: RMW 保護=部分上書きの下地を守る)。
+		// Overwrite かつ書き込みが旧バージョンを完全被覆する場合は依存を張らない(旧生産者をカリング可能に)。
 		ForEachBoundVersion(record.versions, view.baseMip, view.mipCount, view.baseSlice, view.sliceCount,
 			watermark, _renderGraph._allocator,
 			[&](uint16_t version)
 			{
-				++record.versions[version].readerCount;
+				const RenderGraph::VersionInfo& v{ record.versions[version] };
+				const bool dropDependency{ write && overwrite
+					&& RangeCovers(view.baseMip, view.mipCount, v.baseMip, v.mipCount)
+					&& RangeCovers(view.baseSlice, view.sliceCount, v.baseSlice, v.sliceCount) };
+				if (!dropDependency)
+				{
+					++record.versions[version].readerCount;
+				}
 				if (!write)
 				{
 					record.versions[version].readUnion |= access;
@@ -222,6 +277,7 @@ namespace zen
 				.baseSlice = view.baseSlice,
 				.sliceCount = view.sliceCount,
 				.versionWatermark = watermark,
+				.overwrite = overwrite,
 			});
 	}
 
@@ -236,18 +292,18 @@ namespace zen
 		return srv;
 	}
 
-	RGBufferHandle RenderGraphBuilder::Read(RGBufferHandle handle, rhi::PipelineAccess access)
+	RGBufferReadAccess RenderGraphBuilder::Read(RGBufferHandle handle, rhi::PipelineAccess access)
 	{
 		ValidateAccess(access);
 		auto& record{ _renderGraph._buffers[handle.index] };
-		const uint16_t version{ static_cast<uint16_t>(record.versions.size() - 1) }; // 常に最新へ束縛
+		const uint16_t version{ ToIndex16(record.versions.size() - 1) }; // 常に最新へ束縛
 
 		RenderGraph::VersionInfo& info{ record.versions[version] };
 		++info.readerCount;
 		info.readUnion |= access;
 
 		_pass._bufferAccesses.push_back({ .bufferIndex = handle.index, .access = access, .write = false, .version = version });
-		return handle;
+		return RGBufferReadAccess{ .bufferIndex = handle.index, .access = access, .graphGeneration = _renderGraph._generation };
 	}
 
 	RGTextureUAV RenderGraphBuilder::Write(RGTextureUAV uav)
@@ -257,19 +313,44 @@ namespace zen
 
 	RGTextureUAV RenderGraphBuilder::Write(RGTextureUAV uav, rhi::PipelineAccess access)
 	{
-		DeclareTextureAccess(uav.index, access, true);
+		DeclareTextureAccess(uav.index, access, true, /*overwrite*/ true);
 		return uav;
 	}
 
-	RGBufferHandle RenderGraphBuilder::Write(RGBufferHandle handle, rhi::PipelineAccess access)
+	RGTextureUAV RenderGraphBuilder::ReadWrite(RGTextureUAV uav)
+	{
+		return ReadWrite(uav, DefaultUavAccess());
+	}
+
+	RGTextureUAV RenderGraphBuilder::ReadWrite(RGTextureUAV uav, rhi::PipelineAccess access)
+	{
+		DeclareTextureAccess(uav.index, access, true, /*overwrite*/ false);
+		return uav;
+	}
+
+	RGBufferWriteAccess RenderGraphBuilder::Write(RGBufferHandle handle, rhi::PipelineAccess access)
+	{
+		return WriteBufferInternal(handle, access, /*overwrite*/ true);
+	}
+
+	RGBufferWriteAccess RenderGraphBuilder::ReadWrite(RGBufferHandle handle, rhi::PipelineAccess access)
+	{
+		return WriteBufferInternal(handle, access, /*overwrite*/ false);
+	}
+
+	RGBufferWriteAccess RenderGraphBuilder::WriteBufferInternal(RGBufferHandle handle, rhi::PipelineAccess access, bool overwrite)
 	{
 		ValidateAccess(access);
 		auto& record{ _renderGraph._buffers[handle.index] };
 
-		// Read-Modify-Write: 直前バージョンの生産者をカリングから保護する。
-		++record.versions.back().readerCount;
+		// Read-Modify-Write: 直前バージョンの生産者をカリングから保護する。バッファはサブリソースを持たない
+		// (=書き込みは常に全体被覆)ので、全上書き(overwrite)なら旧生産者への依存を張らない。
+		if (!overwrite)
+		{
+			++record.versions.back().readerCount;
+		}
 
-		const uint16_t newVersion{ static_cast<uint16_t>(record.versions.size()) };
+		const uint16_t newVersion{ ToIndex16(record.versions.size()) };
 		RenderGraph::VersionInfo info{};
 		info.producerPassIndex = _passIndex;
 		record.versions.push_back(info);
@@ -279,18 +360,23 @@ namespace zen
 			_pass._hasSideEffect = true;
 		}
 
-		_pass._bufferAccesses.push_back({ .bufferIndex = handle.index, .access = access, .write = true, .version = newVersion });
-		return handle;
+		_pass._bufferAccesses.push_back({ .bufferIndex = handle.index, .access = access, .write = true,
+			.version = newVersion, .overwrite = overwrite });
+		return RGBufferWriteAccess{ .bufferIndex = handle.index, .access = access, .graphGeneration = _renderGraph._generation };
 	}
 
-	RGTextureHandle RenderGraphBuilder::UseColorTarget(RGTextureRTV rtv, rhi::RenderTargetAction action, const LinearColor& clearColor)
+	RGTextureHandle RasterPassBuilder::UseColorTarget(RGTextureRTV rtv, rhi::RenderTargetAction action, const LinearColor& clearColor)
 	{
 		ZEN_EXPECTS(_pass._type == RGPassType::Raster);
 		ZEN_EXPECTS(_pass._numColorAttachments < rhi::MaxColorAttachments);
 		ZEN_EXPECTS(rtv.index < _renderGraph._textureViews.size());
 		ZEN_EXPECTS(_renderGraph._textureViews[rtv.index].type == RenderGraph::RGViewType::Rtv);
 
-		DeclareTextureAccess(rtv.index, rhi::PipelineAccess::Rtv, true);
+		// Load_* は旧内容に依存(RMW)。Clear_* / DontLoad は旧内容を読まない(全上書き)。
+		const bool overwrite{ action != rhi::RenderTargetAction::Load_Store
+			&& action != rhi::RenderTargetAction::Load_DontStore
+			&& action != rhi::RenderTargetAction::Load_Resolve };
+		DeclareTextureAccess(rtv.index, rhi::PipelineAccess::Rtv, true, overwrite);
 		_pass._colorAttachments[_pass._numColorAttachments++] = RenderGraphPass::ColorAttachment
 		{
 			.viewIndex = rtv.index,
@@ -300,7 +386,7 @@ namespace zen
 		return RGTextureHandle{ .index = _renderGraph._textureViews[rtv.index].textureIndex };
 	}
 
-	RGTextureHandle RenderGraphBuilder::UseDepthTarget(RGTextureDSV dsv, rhi::DepthStencilTargetAction action, float clearDepth, bool readOnly)
+	RGTextureHandle RasterPassBuilder::UseDepthTarget(RGTextureDSV dsv, rhi::DepthStencilTargetAction action, float clearDepth, bool readOnly)
 	{
 		ZEN_EXPECTS(_pass._type == RGPassType::Raster);
 		ZEN_EXPECTS(!_pass._depthAttachment.IsValid());
@@ -311,8 +397,11 @@ namespace zen
 		ZEN_EXPECTS(!readOnly || (action != rhi::DepthStencilTargetAction::Clear_Store
 			&& action != rhi::DepthStencilTargetAction::Clear_DontStore));
 
+		// Load_* は旧深度に依存(RMW)。Clear_* / DontLoad は旧深度を読まない(全上書き)。readOnly は read。
+		const bool overwrite{ action != rhi::DepthStencilTargetAction::Load_Store
+			&& action != rhi::DepthStencilTargetAction::Load_DontStore };
 		DeclareTextureAccess(dsv.index,
-			readOnly ? rhi::PipelineAccess::DsvRead : rhi::PipelineAccess::DsvWrite, !readOnly);
+			readOnly ? rhi::PipelineAccess::DsvRead : rhi::PipelineAccess::DsvWrite, !readOnly, overwrite);
 
 		_pass._depthAttachment = RenderGraphPass::DepthAttachment
 		{
@@ -333,6 +422,10 @@ namespace zen
 		, _pool{ pool }
 		, _profiler{ profiler }
 	{
+		// グラフ構築ごとに一意な世代を採番する(0 は無効トークン用に予約=1 から始める)。
+		// RGBufferRead/WriteAccess トークンに焼き込み、別フレーム/別グラフのトークンを別グラフで解決したら assert で弾く。
+		static std::atomic<uint32_t> s_generationCounter{ 1 };
+		_generation = s_generationCounter.fetch_add(1, std::memory_order_relaxed);
 	}
 
 	namespace
@@ -352,7 +445,7 @@ namespace zen
 
 	RGTextureHandle RenderGraph::CreateTexture(const char8_t* name, const rhi::TextureDesc& desc)
 	{
-		const uint16_t index{ static_cast<uint16_t>(_textures.size()) };
+		const uint16_t index{ ToIndex16(_textures.size()) };
 		TextureRecord& record{ _textures.emplace_back(_allocator) };
 		record.name = name;
 		record.desc = desc;
@@ -365,7 +458,7 @@ namespace zen
 		rhi::PipelineAccess currentAccess, rhi::PipelineAccess finalAccess)
 	{
 		ZEN_EXPECTS(texture.IsValid());
-		const uint16_t index{ static_cast<uint16_t>(_textures.size()) };
+		const uint16_t index{ ToIndex16(_textures.size()) };
 		TextureRecord& record{ _textures.emplace_back(_allocator) };
 		record.name = name;
 		record.desc = desc;
@@ -379,7 +472,7 @@ namespace zen
 
 	RGBufferHandle RenderGraph::CreateBuffer(const char8_t* name, const rhi::BufferDesc& desc)
 	{
-		const uint16_t index{ static_cast<uint16_t>(_buffers.size()) };
+		const uint16_t index{ ToIndex16(_buffers.size()) };
 		BufferRecord& record{ _buffers.emplace_back(_allocator) };
 		record.name = name;
 		record.desc = desc;
@@ -391,7 +484,7 @@ namespace zen
 		rhi::PipelineAccess currentAccess, rhi::PipelineAccess finalAccess)
 	{
 		ZEN_EXPECTS(buffer.IsValid());
-		const uint16_t index{ static_cast<uint16_t>(_buffers.size()) };
+		const uint16_t index{ ToIndex16(_buffers.size()) };
 		BufferRecord& record{ _buffers.emplace_back(_allocator) };
 		record.name = name;
 		record.desc = desc;
@@ -472,7 +565,7 @@ namespace zen
 			colorSpace = rhi::TextureViewColorSpace::Default;
 		}
 
-		const uint16_t viewIndex{ static_cast<uint16_t>(_textureViews.size()) };
+		const uint16_t viewIndex{ ToIndex16(_textureViews.size()) };
 		_textureViews.push_back(TextureViewRecord
 			{
 				.textureIndex = texture.index,
@@ -538,6 +631,26 @@ namespace zen
 					? u8"同一パス内で同一サブリソースへ多重書き込みしている"
 					: u8"同一パス内で同一サブリソースを read と write の両方で使用している",
 					_textures[a.textureIndex].name);
+			}
+		}
+
+		// バッファはサブリソースを持たないため、同一バッファへの (write×write / read×write) は無条件で衝突。
+		// パス内は RG が順序付けできないので、SRV+UAV の同時束縛や多重 UAV write を宣言バグとして弾く。
+		const auto& bufferAccesses{ pass._bufferAccesses };
+		for (size_t i{ 0 }; i < bufferAccesses.size(); ++i)
+		{
+			for (size_t j{ i + 1 }; j < bufferAccesses.size(); ++j)
+			{
+				const RenderGraphPass::BufferAccess& a{ bufferAccesses[i] };
+				const RenderGraphPass::BufferAccess& b{ bufferAccesses[j] };
+				if (a.bufferIndex != b.bufferIndex || (!a.write && !b.write))
+				{
+					continue;
+				}
+				AddValidationError((a.write && b.write)
+					? u8"同一パス内で同一バッファへ多重書き込みしている"
+					: u8"同一パス内で同一バッファを read と write の両方で使用している",
+					_buffers[a.bufferIndex].name);
 			}
 		}
 	}
@@ -606,11 +719,24 @@ namespace zen
 					access.versionWatermark, _allocator,
 					[&](uint16_t version)
 					{
-						--record.versions[version].readerCount;
+						// 宣言時と同条件で対称化する(Overwrite×完全被覆は増分していない)。
+						const VersionInfo& v{ record.versions[version] };
+						const bool dropped{ access.write && access.overwrite
+							&& RangeCovers(access.baseMip, access.mipCount, v.baseMip, v.mipCount)
+							&& RangeCovers(access.baseSlice, access.sliceCount, v.baseSlice, v.sliceCount) };
+						if (!dropped)
+						{
+							--record.versions[version].readerCount;
+						}
 					});
 			}
 			for (const RenderGraphPass::BufferAccess& access : pass._bufferAccesses)
 			{
+				// 全上書き(overwrite)の write は増分していないので取り消しも不要。
+				if (access.write && access.overwrite)
+				{
+					continue;
+				}
 				const uint16_t readVersion{ static_cast<uint16_t>(access.write ? access.version - 1 : access.version) };
 				--_buffers[access.bufferIndex].versions[readVersion].readerCount;
 			}
@@ -664,7 +790,7 @@ namespace zen
 				batch.queue = queue;
 			}
 			_batches.back().passIndices.push_back(passIndex);
-			pass._batchIndex = static_cast<uint16_t>(_batches.size() - 1);
+			pass._batchIndex = ToIndex16(_batches.size() - 1);
 		}
 	}
 

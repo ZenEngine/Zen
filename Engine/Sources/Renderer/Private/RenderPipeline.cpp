@@ -393,7 +393,7 @@ namespace zen
 		};
 		const GBufferPassData& gbuffer{ graph.AddRasterPass<GBufferPassData>(
 			u8"GBuffer",
-			[&](RenderGraphBuilder& builder, GBufferPassData& passData)
+			[&](RasterPassBuilder& builder, GBufferPassData& passData)
 			{
 				passData.baseColor = builder.UseColorTarget(graph.CreateRTV(gBaseColor), rhi::RenderTargetAction::Clear_Store);
 				passData.normal = builder.UseColorTarget(graph.CreateRTV(gNormal), rhi::RenderTargetAction::Clear_Store);
@@ -578,8 +578,8 @@ namespace zen
 			RGTextureSRV spotShadowMaps[LocalShadowOutput::kMaxShadowedSpots]{};
 			RGTextureSRV pointShadowMaps[LocalShadowOutput::kPointFaces]{};
 			RGTextureHandle output{};
-			RGBufferHandle clusterLightCount{};   // Clustered: per-cluster ライト件数(valid 時のみ Read)
-			RGBufferHandle clusterLightIndices{}; // Clustered: per-cluster ライトインデックス
+			RGBufferReadAccess clusterLightCount{};   // Clustered: per-cluster ライト件数(valid 時のみ Read)
+			RGBufferReadAccess clusterLightIndices{}; // Clustered: per-cluster ライトインデックス
 		};
 		const float shadowNormalBiasScale{ _shadowRenderer->Settings().normalBiasScale };
 		const float shadowDistance{ _shadowRenderer->Settings().distance };
@@ -590,7 +590,7 @@ namespace zen
 		const float pointShadowBias{ _localShadowRenderer->Settings().pointBias };
 		const LightingPassData& lighting{ graph.AddRasterPass<LightingPassData>(
 			u8"Passes.DeferredLighting",
-			[&](RenderGraphBuilder& builder, LightingPassData& passData)
+			[&](RasterPassBuilder& builder, LightingPassData& passData)
 			{
 				passData.baseColor = builder.Read(graph.CreateSRV(gbuffer.baseColor));
 				passData.normal = builder.Read(graph.CreateSRV(gbuffer.normal));
@@ -660,8 +660,8 @@ namespace zen
 				if (clusterGrid.valid)
 				{
 					constants.useClusters = 1u;
-					constants.clusterLightCountIndex = device->GetSrvIndex(registry.GetBuffer(passData.clusterLightCount));
-					constants.clusterLightIndicesIndex = device->GetSrvIndex(registry.GetBuffer(passData.clusterLightIndices));
+					constants.clusterLightCountIndex = registry.GetSrvIndex(passData.clusterLightCount);
+					constants.clusterLightIndicesIndex = registry.GetSrvIndex(passData.clusterLightIndices);
 					constants.maxLightsPerCluster = clusterGrid.maxLightsPerCluster;
 					constants.clusterGridX = clusterGrid.gridX;
 					constants.clusterGridY = clusterGrid.gridY;
@@ -858,7 +858,7 @@ namespace zen
 			struct SpheresPassData { RGTextureHandle output{}; };
 			const SpheresPassData& spherePass{ graph.AddRasterPass<SpheresPassData>(
 				u8"DebugLightingSpheres",
-				[&](RenderGraphBuilder& builder, SpheresPassData& passData)
+				[&](RasterPassBuilder& builder, SpheresPassData& passData)
 				{
 					passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
 				},
@@ -1123,7 +1123,7 @@ namespace zen
 			};
 			const ProbeGBufferPassData& faceGBuffer{ graph.AddRasterPass<ProbeGBufferPassData>(
 				u8"ProbeFaceGBuffer",
-				[&](RenderGraphBuilder& builder, ProbeGBufferPassData& passData)
+				[&](RasterPassBuilder& builder, ProbeGBufferPassData& passData)
 				{
 					passData.baseColor = builder.UseColorTarget(graph.CreateRTV(faceBaseColor), rhi::RenderTargetAction::Clear_Store);
 					passData.normal = builder.UseColorTarget(graph.CreateRTV(faceNormal), rhi::RenderTargetAction::Clear_Store);
@@ -1150,7 +1150,7 @@ namespace zen
 			};
 			const ProbeLightingPassData& faceLighting{ graph.AddRasterPass<ProbeLightingPassData>(
 				u8"ProbeFaceLighting",
-				[&](RenderGraphBuilder& builder, ProbeLightingPassData& passData)
+				[&](RasterPassBuilder& builder, ProbeLightingPassData& passData)
 				{
 					passData.baseColor = builder.Read(graph.CreateSRV(faceGBuffer.baseColor));
 					passData.normal = builder.Read(graph.CreateSRV(faceGBuffer.normal));
@@ -1321,7 +1321,7 @@ namespace zen
 		// ---- 透過率 LUT(8x8 スレッドグループ)。 ----
 		(void)graph.AddComputePass<SkyLutPassData>(
 			u8"SkyTransmittanceLut",
-			[&](RenderGraphBuilder& builder, SkyLutPassData& passData)
+			[&](ComputePassBuilder& builder, SkyLutPassData& passData)
 			{
 				passData.output = builder.Write(graph.CreateUAV(transmittanceLut));
 			},
@@ -1342,7 +1342,7 @@ namespace zen
 		// ---- 多重散乱 LUT(1 テクセル = 1 グループ、Z 64 方向を groupshared で合算)。 ----
 		(void)graph.AddComputePass<SkyLutPassData>(
 			u8"SkyMultiScatteringLut",
-			[&](RenderGraphBuilder& builder, SkyLutPassData& passData)
+			[&](ComputePassBuilder& builder, SkyLutPassData& passData)
 			{
 				passData.transmittance = builder.Read(graph.CreateSRV(transmittanceLut));
 				passData.output = builder.Write(graph.CreateUAV(multiScatteringLut));
@@ -1365,7 +1365,7 @@ namespace zen
 		// ---- SkyView LUT(8x8 スレッドグループ)。 ----
 		(void)graph.AddComputePass<SkyLutPassData>(
 			u8"SkyViewLut",
-			[&](RenderGraphBuilder& builder, SkyLutPassData& passData)
+			[&](ComputePassBuilder& builder, SkyLutPassData& passData)
 			{
 				passData.transmittance = builder.Read(graph.CreateSRV(transmittanceLut));
 				passData.multiScattering = builder.Read(graph.CreateSRV(multiScatteringLut));
@@ -1398,7 +1398,7 @@ namespace zen
 		// ---- エアリアルパースペクティブ 3D LUT(4x4x4 スレッドグループ、32^3)。 ----
 		(void)graph.AddComputePass<SkyLutPassData>(
 			u8"SkyAerialPerspectiveLut",
-			[&](RenderGraphBuilder& builder, SkyLutPassData& passData)
+			[&](ComputePassBuilder& builder, SkyLutPassData& passData)
 			{
 				passData.transmittance = builder.Read(graph.CreateSRV(transmittanceLut));
 				passData.multiScattering = builder.Read(graph.CreateSRV(multiScatteringLut));
@@ -1436,7 +1436,7 @@ namespace zen
 		};
 		const SkyRayMarchPassData& skyPass{ graph.AddRasterPass<SkyRayMarchPassData>(
 			u8"SkyRayMarching",
-			[&](RenderGraphBuilder& builder, SkyRayMarchPassData& passData)
+			[&](RasterPassBuilder& builder, SkyRayMarchPassData& passData)
 			{
 				passData.transmittance = builder.Read(graph.CreateSRV(transmittanceLut));
 				passData.multiScattering = builder.Read(graph.CreateSRV(multiScatteringLut));

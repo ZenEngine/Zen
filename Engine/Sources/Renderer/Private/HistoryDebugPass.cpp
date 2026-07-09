@@ -54,7 +54,7 @@ namespace zen
 		};
 		(void)graph.AddComputePass<HistoryDebugPassData>(
 			u8"HistoryDebug",
-			[&](RenderGraphBuilder& builder, HistoryDebugPassData& passData)
+			[&](ComputePassBuilder& builder, HistoryDebugPassData& passData)
 			{
 				passData.scene = builder.Read(graph.CreateSRV(sceneColor));
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));

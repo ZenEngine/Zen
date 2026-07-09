@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <ZnRhi/RhiTypes.h>
 
 namespace zen
 {
@@ -20,6 +21,28 @@ namespace zen
 
 	using RGTextureHandle = TRenderGraphHandle<struct RGTextureTag>;
 	using RGBufferHandle = TRenderGraphHandle<struct RGBufferTag>;
+
+	/**
+	* buffer の「宣言済みアクセストークン」。builder.Read が RGBufferReadAccess を、Write/ReadWrite が
+	* RGBufferWriteAccess を返し、execute 側の registry 解決へ渡す。Texture の RGTextureSRV/UAV に相当する
+	* execute 用ハンドル(buffer は subresource を持たないのでレンジは無い)。read/write を**型で分離**し、
+	* GetSrvIndex は read トークン・GetUavIndex は write トークンしか受けない(取り違えをコンパイル時に弾く)。
+	* 宣言した access(SRV/CopySrc 等の細分は runtime assert)と生成元グラフの世代を持ち歩き、registry 解決時に
+	* 別フレーム/別グラフの stale トークン(世代不一致)を検出する。
+	* Create/Import が返す RGBufferHandle は「リソースの同一性」で、こちらは「宣言したアクセス」。
+	*/
+	template<typename Tag>
+	struct TRGBufferAccess final
+	{
+		uint16_t bufferIndex{ 0xFFFF };
+		rhi::PipelineAccess access{ rhi::PipelineAccess::Undefined };
+		uint32_t graphGeneration{ 0 }; // 0 = 無効(実グラフの世代は 1 以上)
+
+		[[nodiscard]] constexpr bool IsValid() const noexcept { return bufferIndex != 0xFFFF; }
+	};
+
+	using RGBufferReadAccess = TRGBufferAccess<struct RGBufferReadTag>;   // Read が返す(GetSrvIndex/GetBuffer)
+	using RGBufferWriteAccess = TRGBufferAccess<struct RGBufferWriteTag>; // Write/ReadWrite が返す(GetUavIndex/GetBuffer)
 
 	/**
 	* RenderGraph内のテクスチャ**ビュー**を指すハンドル(SRV/UAV/RTV/DSV で型分離)。

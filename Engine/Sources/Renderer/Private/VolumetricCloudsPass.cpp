@@ -157,7 +157,7 @@ namespace zen
 			};
 			(void)graph.AddComputePass<CloudNoiseBakePassData>(
 				u8"CloudNoiseBake",
-				[&](RenderGraphBuilder& builder, CloudNoiseBakePassData& passData)
+				[&](ComputePassBuilder& builder, CloudNoiseBakePassData& passData)
 				{
 					for (uint16_t mip{ 0 }; mip < kNoiseMipCount; ++mip)
 					{
@@ -301,7 +301,7 @@ namespace zen
 		};
 		(void)graph.AddRasterPass<CloudRayMarchPassData>(
 			u8"CloudRayMarching",
-			[&](RenderGraphBuilder& builder, CloudRayMarchPassData& passData)
+			[&](RasterPassBuilder& builder, CloudRayMarchPassData& passData)
 			{
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
 				passData.scattering = builder.UseColorTarget(graph.CreateRTV(scattering), rhi::RenderTargetAction::Clear_Store);
@@ -345,7 +345,7 @@ namespace zen
 		};
 		(void)graph.AddComputePass<CloudResolvePassData>(
 			u8"CloudTemporalResolve",
-			[&](RenderGraphBuilder& builder, CloudResolvePassData& passData)
+			[&](ComputePassBuilder& builder, CloudResolvePassData& passData)
 			{
 				passData.scattering = builder.Read(graph.CreateSRV(scattering));
 				passData.distance = builder.Read(graph.CreateSRV(cloudDistance));
@@ -386,7 +386,7 @@ namespace zen
 		};
 		const CloudCompositePassData& compositePass{ graph.AddRasterPass<CloudCompositePassData>(
 			u8"CloudComposite",
-			[&](RenderGraphBuilder& builder, CloudCompositePassData& passData)
+			[&](RasterPassBuilder& builder, CloudCompositePassData& passData)
 			{
 				passData.resolved = builder.Read(graph.CreateSRV(hist.cur));
 				passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);

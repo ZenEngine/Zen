@@ -102,7 +102,7 @@ namespace zen
 		};
 		const IdPassData& idPass{ graph.AddRasterPass<IdPassData>(
 			u8"PickingId",
-			[&](RenderGraphBuilder& builder, IdPassData& passData)
+			[&](RasterPassBuilder& builder, IdPassData& passData)
 			{
 				passData.id = builder.UseColorTarget(graph.CreateRTV(idTarget), rhi::RenderTargetAction::Clear_Store);
 				// depth は EQUAL テスト用(PSO 側 depthWrite=false)。readOnly 宣言は未完成機能のため
@@ -136,11 +136,11 @@ namespace zen
 		struct ExtractPassData
 		{
 			RGTextureSRV id{};
-			RGBufferHandle output{};
+			RGBufferWriteAccess output{};
 		};
-		const ExtractPassData& extractPass{ graph.AddComputePass<ExtractPassData>(
+		[[maybe_unused]] const ExtractPassData& extractPass{ graph.AddComputePass<ExtractPassData>(
 			u8"PickingExtract",
-			[&](RenderGraphBuilder& builder, ExtractPassData& passData)
+			[&](ComputePassBuilder& builder, ExtractPassData& passData)
 			{
 				passData.id = builder.Read(graph.CreateSRV(idPass.id));
 				passData.output = builder.Write(extractBuffer, rhi::PipelineAccess::UavCompute);
@@ -150,7 +150,7 @@ namespace zen
 			{
 				shadergen::gPickingExtractCB constants{};
 				constants.idTextureIndex = registry.GetSrvIndex(passData.id);
-				constants.outputUavIndex = device->GetUavIndex(registry.GetBuffer(passData.output));
+				constants.outputUavIndex = registry.GetUavIndex(passData.output);
 				constants.pickX = pickX;
 				constants.pickY = pickY;
 				commandContext.SetPipeline(pipeline);
@@ -161,13 +161,13 @@ namespace zen
 		// ---- パス 3: readback リングの今フレームスロットへコピー(読み出しは N フレーム後)。 ----
 		struct ReadbackPassData
 		{
-			RGBufferHandle buffer{};
+			RGBufferReadAccess buffer{};
 		};
 		(void)graph.AddComputePass<ReadbackPassData>(
 			u8"PickingReadback",
-			[&](RenderGraphBuilder& builder, ReadbackPassData& passData)
+			[&](ComputePassBuilder& builder, ReadbackPassData& passData)
 			{
-				passData.buffer = builder.Read(extractPass.output, rhi::PipelineAccess::CopySrc);
+				passData.buffer = builder.Read(extractBuffer, rhi::PipelineAccess::CopySrc);
 				builder.SideEffect(); // 出力(readback バッファ)はグラフ外リソース
 			},
 			[readback = _readback, slotOffset = (frameIndex % rhi::MaxFramesInFlight) * 4ull](

@@ -92,7 +92,7 @@ namespace zen::test
 			};
 			(void)graph.AddRasterPass<WritePassData>(
 				u8"Write",
-				[&](RenderGraphBuilder& builder, WritePassData& passData)
+				[&](RasterPassBuilder& builder, WritePassData& passData)
 				{
 					// 返り値ハンドルを**あえて捨てる**(旧 API ではこの後の Read が古い version になる)。
 					passData.target = builder.UseColorTarget(graph.CreateRTV(texture), rhi::RenderTargetAction::Clear_Store);
@@ -105,7 +105,7 @@ namespace zen::test
 			};
 			(void)graph.AddComputePass<ReadPassData>(
 				u8"Read",
-				[&](RenderGraphBuilder& builder, ReadPassData& passData)
+				[&](ComputePassBuilder& builder, ReadPassData& passData)
 				{
 					passData.input = builder.Read(graph.CreateSRV(texture)); // 古いハンドル=v0 のまま
 					builder.SideEffect();
