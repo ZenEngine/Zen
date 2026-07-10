@@ -85,14 +85,21 @@ namespace zen
 			u8"Passes.DebugView",
 			[&](RasterPassBuilder& builder, DebugViewPassData& passData)
 			{
-				// 全対象を Read 宣言する(実際に表示するのは 1 枚だが、宣言による生存で
-				// どのモードでも同じグラフ形状になり切り替えが単純になる)。
-				passData.albedo = builder.Read(graph.CreateSRV(inputs.albedo));
-				passData.normal = builder.Read(graph.CreateSRV(inputs.normal));
-				passData.rm = builder.Read(graph.CreateSRV(inputs.rm));
-				passData.depth = builder.Read(graph.CreateSRV(inputs.depth));
-				passData.ssao = builder.Read(graph.CreateSRV(inputs.ssao));
-				passData.sceneColorHdr = builder.Read(graph.CreateSRV(inputs.sceneColorHdr));
+				// 選択モードが実際にサンプルする入力だけを Read 宣言する(対応は DebugView.slang の switch)。
+				// 読まない入力の上流パス(SSAO/ライティング/スカイ/Bloom 等)は RenderGraph の参照カウント
+				// カリングで自動的に消える=デバッグビュー中は表示に寄与しないパスを計算しない。
+				const bool needAlbedo{ mode == DebugViewMode::Albedo };
+				const bool needNormal{ mode == DebugViewMode::Normal || mode == DebugViewMode::AmbientSh };
+				const bool needRm{ mode == DebugViewMode::Roughness || mode == DebugViewMode::Metallic };
+				const bool needDepth{ mode == DebugViewMode::Depth || mode == DebugViewMode::AmbientSh };
+				const bool needSsao{ mode == DebugViewMode::Ssao };
+				const bool needScene{ mode == DebugViewMode::SceneColorHdr };
+				if (needAlbedo) { passData.albedo = builder.Read(graph.CreateSRV(inputs.albedo)); }
+				if (needNormal) { passData.normal = builder.Read(graph.CreateSRV(inputs.normal)); }
+				if (needRm) { passData.rm = builder.Read(graph.CreateSRV(inputs.rm)); }
+				if (needDepth) { passData.depth = builder.Read(graph.CreateSRV(inputs.depth)); }
+				if (needSsao && inputs.ssao.IsValid()) { passData.ssao = builder.Read(graph.CreateSRV(inputs.ssao)); } // SSAO Off 時は無効
+				if (needScene) { passData.sceneColorHdr = builder.Read(graph.CreateSRV(inputs.sceneColorHdr)); }
 				// Hi-Z は Hzb モードでのみ生成される。全 mip の SRV を読む(シェーダが hzbMip で Load する)。
 				if (inputs.hzb.IsValid())
 				{
@@ -109,12 +116,13 @@ namespace zen
 				// パス定数(b2)。DebugView.slang の DebugViewPassConstants の生成ミラー。
 				shadergen::gDebugViewConstantsCB constants{};
 				constants.mode = static_cast<uint32_t>(mode);
-				constants.albedoIndex = registry.GetSrvIndex(passData.albedo);
-				constants.normalIndex = registry.GetSrvIndex(passData.normal);
-				constants.rmIndex = registry.GetSrvIndex(passData.rm);
-				constants.depthIndex = registry.GetSrvIndex(passData.depth);
-				constants.ssaoIndex = registry.GetSrvIndex(passData.ssao);
-				constants.sceneColorIndex = registry.GetSrvIndex(passData.sceneColorHdr);
+				// 宣言していない入力は 0xFFFFFFFF(未使用)。選択モードが使う index だけが有効になる。
+				constants.albedoIndex = passData.albedo.IsValid() ? registry.GetSrvIndex(passData.albedo) : 0xFFFFFFFFu;
+				constants.normalIndex = passData.normal.IsValid() ? registry.GetSrvIndex(passData.normal) : 0xFFFFFFFFu;
+				constants.rmIndex = passData.rm.IsValid() ? registry.GetSrvIndex(passData.rm) : 0xFFFFFFFFu;
+				constants.depthIndex = passData.depth.IsValid() ? registry.GetSrvIndex(passData.depth) : 0xFFFFFFFFu;
+				constants.ssaoIndex = passData.ssao.IsValid() ? registry.GetSrvIndex(passData.ssao) : 0xFFFFFFFFu;
+				constants.sceneColorIndex = passData.sceneColorHdr.IsValid() ? registry.GetSrvIndex(passData.sceneColorHdr) : 0xFFFFFFFFu;
 				constants.exposure = exposure;
 				constants.nearPlane = nearPlane;
 				constants.tlasIndex = tlasSrv;

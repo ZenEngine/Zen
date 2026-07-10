@@ -67,6 +67,14 @@ namespace ZenEditor.Controls
             if (OperatingSystem.IsWindows())
             {
                 ResizeEmbedded();
+                // base.ArrangeOverride はコンテナ HWND のリサイズをキューするだけで、直後の
+                // GetClientRect は旧サイズを返すことがある(最大化のような一段ジャンプで顕著)。
+                // その旧サイズで子(ランタイム窓)を MoveWindow すると、子がコンテナより大きいまま
+                // 取り残される。子は WS_CLIPCHILDREN で見た目は正常でも、ランタイムは SwapChain/
+                // Viewport/SSAO を子のクライアント寸で作るため、実表示領域より大きい解像度で描き
+                // 続け高負荷で固定される(手動リサイズで別サイズの WM_SIZE が届くまで治らない)。
+                // レイアウト確定後にもう一度、実クライアント矩形へ追従させて過大サイズを解消する。
+                Dispatcher.UIThread.Post(ResizeEmbedded, DispatcherPriority.Background);
             }
             return result;
         }
@@ -343,6 +351,20 @@ namespace ZenEditor.Controls
                     int width = (int)(packed & 0xFFFF);
                     int height = (int)((packed >> 16) & 0xFFFF);
                     MoveWindow(child, 0, 0, width, height, true);
+
+                    // 最大化の一段ジャンプでは、この WM_SIZE の後にコンテナが実パネル寸へ
+                    // 縮む二段目の変化が起き得る。その確定後にもう一度コンテナの実クライアント
+                    // 矩形へ追従させ、子が過大サイズに取り残されない(=ランタイムが実表示領域より
+                    // 大きい解像度で描き続けない)よう保証する。
+                    IntPtr container = hWnd;
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        IntPtr c = GetWindow(container, GW_CHILD);
+                        if (c != IntPtr.Zero && GetClientRect(container, out RECT rc))
+                        {
+                            MoveWindow(c, 0, 0, rc.Right - rc.Left, rc.Bottom - rc.Top, true);
+                        }
+                    }, DispatcherPriority.Background);
                 }
             }
             else if (msg == WM_PARENTNOTIFY)

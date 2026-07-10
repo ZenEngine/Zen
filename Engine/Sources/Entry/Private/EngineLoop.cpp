@@ -22,7 +22,7 @@
 #include <ZnRenderIntegration/DevContent.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnEngine/IViewportClient.h>
-#include <ZnEditorRuntime/EditorLink.h>
+#include <ZnEditorRuntime/EditorLinkSubsystem.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Strings/String.h> // AsChar(camera.set の数値パース)
 #include <charconv>
@@ -257,7 +257,7 @@ namespace zen
 		_viewportClient = std::move(client);
 	}
 
-	void EngineLoop::SetEditorLink(IEditorLink* link)
+	void EngineLoop::SetEditorLink(EditorLinkSubsystem* link)
 	{
 		_editorLink = link;
 	}

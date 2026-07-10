@@ -231,7 +231,7 @@ namespace Zen
 
         // ▼▼ CPU プロファイラのバックエンド切替(Debug)。ここを書き換えて GenerateProjectFiles.bat を再実行する。▼▼
         //   false = Tracy(既定・クロスプラットフォーム) / true = PIX(Windows。CPU+GPU を PIX Timing Capture で見る)
-        private static readonly bool UseProfilerPix = true;
+        private static readonly bool UseProfilerPix = false;
 
         [ConfigurePriority(ConfigurePriorities.Optimization)]
         [Configure(Optimization.Debug)]

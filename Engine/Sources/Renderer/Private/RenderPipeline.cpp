@@ -88,6 +88,10 @@ namespace zen
 	// スカイライト(Procedural IBL)。0 で環境光を定数フォールバックへ(A/B 比較・切り分け用)。
 	static CVarInt GCVarSkyLight(u8"r.SkyLight", 1, u8"スカイライト(空からのIBL): 0=Off 1=On");
 
+	// SSAO(XeGTAO)。0 で完全 Off(パス群を積まず、ライティングは AO=1.0 で描く=遮蔽なし)。1-4 で画質。
+	// 既定 3(High)= 従来の内部 qualityLevel 2 と同じ。
+	static CVarInt GCVarSsaoQuality(u8"r.SSAO.Quality", 3, u8"SSAO: 0=Off 1=Low 2=Medium 3=High 4=Ultra");
+
 	// CSM(太陽=先頭 DirectionalLight のシャドウ)。0 で旧挙動(シャドウ無し)。
 	static CVarInt GCVarShadow(u8"r.Shadow", 1, u8"太陽のカスケードシャドウ: 0=Off 1=On");
 	static CVarInt GCVarBloom(u8"r.Bloom", 1, u8"Bloom(しきい値なしピラミッド): 0=Off 1=On");
@@ -434,10 +438,17 @@ namespace zen
 		}
 
 		// ---- SSAO(XeGTAO): 深度+法線から AO term(R8_Uint、255 = 遮蔽なし)を計算する。 ----
+		// r.SSAO.Quality 0 で完全 Off = パス群を積まず ssaoTerm を無効のままにする。ライティングは
+		// ssaoIndex 無効を「遮蔽なし(AO=1.0)」として扱うので追加分岐なしで正しく描ける。
 		// TAA 有効時はノイズ位相を回してフレーム間で異なるサンプルを取らせる(TAA 蓄積で平滑化)。
-		_ssaoPass->Settings().temporalNoiseIndex =
-			(GetAaMode() == AaMode::Taa) ? static_cast<uint32_t>(view.FrameIndex() % 64) : 0u;
-		const RGTextureHandle ssaoTerm{ _ssaoPass->AddPasses(graph, view, gbuffer.depth, gbuffer.normal) };
+		RGTextureHandle ssaoTerm{}; // 無効 = SSAO Off
+		if (const int ssaoQuality{ GCVarSsaoQuality.Get() }; ssaoQuality > 0)
+		{
+			_ssaoPass->Settings().qualityLevel = std::clamp(ssaoQuality - 1, 0, 3);
+			_ssaoPass->Settings().temporalNoiseIndex =
+				(GetAaMode() == AaMode::Taa) ? static_cast<uint32_t>(view.FrameIndex() % 64) : 0u;
+			ssaoTerm = _ssaoPass->AddPasses(graph, view, gbuffer.depth, gbuffer.normal);
+		}
 
 		// ---- GPU ピッキング(オンデマンド): 要求があれば ID パス + 抽出 + readback を積む。 ----
 		// シーン深度に depth EQUAL で描くため G-Buffer の後(可視フラグメントだけ ID が残る)。
@@ -596,7 +607,10 @@ namespace zen
 				passData.normal = builder.Read(graph.CreateSRV(gbuffer.normal));
 				passData.rm = builder.Read(graph.CreateSRV(gbuffer.rm));
 				passData.depth = builder.Read(graph.CreateSRV(gbuffer.depth));
-				passData.ssao = builder.Read(graph.CreateSRV(ssaoTerm));
+				if (ssaoTerm.IsValid()) // SSAO Off 時は無効=読まない(下で ssaoIndex を無効に)
+				{
+					passData.ssao = builder.Read(graph.CreateSRV(ssaoTerm));
+				}
 				for (uint32_t i{ 0 }; i < sunShadow.count; ++i)
 				{
 					passData.shadowMaps[i] = builder.Read(graph.CreateSRV(sunShadow.maps[i]));
@@ -633,7 +647,7 @@ namespace zen
 				constants.normalIndex = registry.GetSrvIndex(passData.normal);
 				constants.rmIndex = registry.GetSrvIndex(passData.rm);
 				constants.depthIndex = registry.GetSrvIndex(passData.depth);
-				constants.ssaoIndex = registry.GetSrvIndex(passData.ssao);
+				constants.ssaoIndex = passData.ssao.IsValid() ? registry.GetSrvIndex(passData.ssao) : rhi::InvalidBindlessIndex;
 				constants.directionalLightBufferIndex = directionalLights != nullptr ? directionalLights->BufferSrv() : rhi::InvalidBindlessIndex;
 				constants.directionalLightCount = directionalLights != nullptr ? directionalLights->LightCount() : 0u;
 				constants.pointLightBufferIndex = pointLights != nullptr ? pointLights->BufferSrv() : rhi::InvalidBindlessIndex;

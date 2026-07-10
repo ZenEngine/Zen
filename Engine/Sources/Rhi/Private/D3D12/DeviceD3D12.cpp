@@ -6,6 +6,7 @@
 #include <ZnRhi/RhiGpuProfiling.h>
 #include "ConvertersD3D12.h"
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Logging/Log.h>
 #include <ZnCore/NarrowCast.h>
 #include <dxgi1_6.h>
 #include <algorithm>
@@ -23,6 +24,8 @@ extern "C" { __declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\
 
 namespace zen::rhi
 {
+	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogRhiMemory, Info, All);
+
 	namespace
 	{
 		constexpr uint8_t NumQueues{ static_cast<uint8_t>(CommandQueueType::Count) };
@@ -555,6 +558,52 @@ namespace zen::rhi
 		_timestampCounts[_frameRingIndex] = 0;
 
 		ProcessDeferredReleases();
+
+		CheckVideoMemoryBudget();
+	}
+
+	bool DeviceD3D12::QueryLocalVideoMemory(uint64_t& outBudgetBytes, uint64_t& outUsageBytes) const
+	{
+		DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+		if (_adapter == nullptr
+			|| FAILED(_adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)))
+		{
+			return false;
+		}
+		outBudgetBytes = info.Budget;
+		outUsageBytes = info.CurrentUsage;
+		return true;
+	}
+
+	void DeviceD3D12::CheckVideoMemoryBudget()
+	{
+		uint64_t budget{ 0 };
+		uint64_t usage{ 0 };
+		if (!QueryLocalVideoMemory(budget, usage) || budget == 0)
+		{
+			return;
+		}
+
+		const bool overBudget{ usage > budget };
+		// 超過へ遷移した瞬間と、超過継続中は約 120 フレームごとに警告する(毎フレームのスパムを避ける)。
+		if (overBudget)
+		{
+			if (!_videoMemoryOverBudget || (_frameCount - _lastVideoMemoryWarnFrame) >= 120)
+			{
+				constexpr uint64_t kMB{ 1024ull * 1024ull };
+				ZEN_LOG(LogRhiMemory, Warning,
+					u8"ビデオメモリが予算を超過しています: 使用 {Used} MB / 予算 {Budget} MB ({Over} MB 超過)。"
+					u8"GPU リソースがシステムメモリへ退避され描画が著しく低速化します"
+					u8"(レンダー解像度/作業セットを下げるか、他アプリの VRAM を解放してください)。",
+					usage / kMB, budget / kMB, (usage - budget) / kMB);
+				_lastVideoMemoryWarnFrame = _frameCount;
+			}
+		}
+		else if (_videoMemoryOverBudget)
+		{
+			ZEN_LOG(LogRhiMemory, Info, u8"ビデオメモリが予算内に復帰しました。");
+		}
+		_videoMemoryOverBudget = overBudget;
 	}
 
 	void DeviceD3D12::EndFrame()

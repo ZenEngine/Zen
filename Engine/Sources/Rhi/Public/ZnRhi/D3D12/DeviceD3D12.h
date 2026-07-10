@@ -152,6 +152,13 @@ namespace zen::rhi
 		/** フレーム終了。全キューにSignalを発行し、このフレームのGPU作業を追跡可能にする。 */
 		void EndFrame();
 
+		/**
+		* ローカル(専用)ビデオメモリの OS 割当予算と現在使用量[bytes]を取得する。false = 取得不可。
+		* Budget は他プロセスの VRAM 使用に応じて OS が動的に縮める値(物理 VRAM 量ではない)。
+		* 使用量 > 予算 になると OS がリソースをシステムメモリへ退避し著しく低速化する。stats/警告用。
+		*/
+		[[nodiscard]] bool QueryLocalVideoMemory(uint64_t& outBudgetBytes, uint64_t& outUsageBytes) const;
+
 		//------------------------------------------------------------------
 		// リソース
 		//------------------------------------------------------------------
@@ -387,6 +394,11 @@ namespace zen::rhi
 		// コンテキストプール(キュータイプごと)。
 		std::vector<std::unique_ptr<CommandContextD3D12>> _allContexts{};
 		std::vector<CommandContextD3D12*> _availableContexts[static_cast<uint8_t>(CommandQueueType::Count)];
+
+		// ビデオメモリ予算監視(BeginFrame で照会し、超過時に警告)。
+		void CheckVideoMemoryBudget();
+		bool _videoMemoryOverBudget{ false };   // 直近の予算超過状態(遷移検出用)
+		uint64_t _lastVideoMemoryWarnFrame{ 0 }; // 直近に警告したフレーム(スパム抑止の間引き用)
 
 		// フレームリング。
 		uint64_t _frameCount{ 0 };

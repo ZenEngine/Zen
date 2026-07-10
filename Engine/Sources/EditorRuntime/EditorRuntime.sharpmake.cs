@@ -30,6 +30,8 @@ namespace Zen
             conf.AddPrivateDependency<CoreProject>(target);
             // エディタリンク(EditorLink)の生 TCP は Net モジュール(TcpStream)を使う。
             conf.AddPrivateDependency<NetProject>(target);
+            // EditorLinkSubsystem が GPU キャプチャ通知(rhi::SetGpuCaptureNotifier)を直接フックする。
+            conf.AddPrivateDependency<RhiProject>(target);
         }
     }
 }

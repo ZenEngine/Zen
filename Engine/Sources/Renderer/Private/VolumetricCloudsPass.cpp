@@ -1,4 +1,5 @@
 #include "VolumetricCloudsPass.h"
+#include <algorithm>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
 #include <ZnRenderer/GpuSkyAtmosphere.h>
@@ -217,6 +218,21 @@ namespace zen
 		over(GCloudTopKm.Get(), s.cloudTopKm);
 		over(GCloudNoiseScale.Get(), s.noiseScale);
 		over(GCloudTemporalBlend.Get(), s.temporalBlend);
+
+		// ---- 値域クランプ(CVar/設定の異常値でシェーダの位相・密度・積分が破綻しないように) ----
+		s.coverage = std::clamp(s.coverage, 0.0f, 1.0f);
+		s.cloudType = std::clamp(s.cloudType, 0.0f, 1.0f);
+		s.temporalBlend = std::clamp(s.temporalBlend, 0.0f, 0.98f); // >1 は履歴の外挿(発散)
+		s.phasePrimaryG = std::clamp(s.phasePrimaryG, -0.95f, 0.95f); // |g|→1 で HG が発散
+		s.phaseSecondaryG = std::clamp(s.phaseSecondaryG, -0.95f, 0.95f);
+		s.extinction = (std::max)(s.extinction, 0.0001f);   // <=0 は密度/積分が壊れる
+		s.noiseScale = (std::max)(s.noiseScale, 0.0001f);
+		s.maxMarchKm = (std::max)(s.maxMarchKm, 0.001f);
+		s.ambientStrength = (std::max)(s.ambientStrength, 0.0f);
+		s.msDepthPower = (std::max)(s.msDepthPower, 0.0f);
+		s.msHeightPower = (std::max)(s.msHeightPower, 0.0f);
+		s.cloudBottomKm = (std::max)(s.cloudBottomKm, 0.0f);
+		s.cloudTopKm = (std::max)(s.cloudTopKm, s.cloudBottomKm + 0.01f); // 雲頂 > 雲底(等号/逆転で層が消える)
 
 		// ---- GPU 定数(Common.slang の VolumetricCloudsConstants の生成ミラー)。 ----
 		// スカイ空間(惑星中心・Z-up・km)の構成は AddSkyAtmospherePasses と同一。

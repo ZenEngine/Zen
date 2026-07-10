@@ -14,7 +14,7 @@ namespace zen
 	class GpuUploadManager;
 	class RenderScene;
 	class IViewportClient;
-	class IEditorLink;
+	class EditorLinkSubsystem;
 	class ResourceManager;
 	class SceneSyncWorldApplier;
 	class RenderSceneBinder;
@@ -30,7 +30,7 @@ namespace zen
 		* (例: EditorViewportClient)は合成ルート=アプリ側が生成する。EngineLoop は基底のみ知る。
 		*/
 		void SetViewportClient(std::unique_ptr<IViewportClient> client);
-		void SetEditorLink(IEditorLink* link);
+		void SetEditorLink(EditorLinkSubsystem* link);
 
 		void PreInit();
 		void Tick();
@@ -61,7 +61,7 @@ namespace zen
 		World _world{};                               // シーン(配置 Entity)。描画へは RenderSceneBinder が push
 		std::unique_ptr<RenderSceneBinder> _renderBinding{}; // World⇄RenderScene の結線(保持 handle の side table)
 		std::unique_ptr<SceneSyncWorldApplier> _sceneSyncApplier{};
-		IEditorLink* _editorLink{};
+		EditorLinkSubsystem* _editorLink{};
 		ViewportId _mainViewportId{};
 		PlatformInstant _lastTickTime{ PlatformInstant::Now() };
 	};

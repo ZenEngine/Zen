@@ -19,6 +19,7 @@ namespace Zen
             conf.Output = Configuration.OutputType.Exe;
 
             conf.AddPrivateDependency<EngineProject>(target);
+            conf.AddPrivateDependency<EditorRuntimeProject>(target);
             conf.AddPrivateDependency<ProjectProject>(
                 target,
                 DependencySetting.OnlyBuildOrder);

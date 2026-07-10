@@ -11,6 +11,7 @@
 #include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Entity/EntityComponent.h>
 #include <ZnEngine/Entity/TransformComponent.h>
+#include <ZnEngine/Subsystems/EngineSubsystem.h>
 
 namespace zen
 {
@@ -111,4 +112,10 @@ ZEN_BEGIN_REFLECT_CLASS(TransformComponent)
 	ZEN_REFLECT_FIELD(_rotation)
 	ZEN_REFLECT_FIELD(_scale)
 ZEN_END_REFLECT(TransformComponent)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(EngineSubsystem)
+ZEN_END_REFLECT(EngineSubsystem)
 }

@@ -130,6 +130,8 @@ namespace zen
 					constants.karisAverage = karis;
 					constants.targetInvSize = Vector2f{ 1.0f / static_cast<float>(targetWidth),
 						1.0f / static_cast<float>(targetHeight) };
+					constants.targetSize[0] = targetWidth;
+					constants.targetSize[1] = targetHeight;
 					constants.radiusStrength = radiusStrength;
 					commandContext.SetPipeline(pipeline);
 					UploadPassConstants(*device, commandContext, constants);
