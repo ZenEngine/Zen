@@ -231,6 +231,18 @@ namespace zen
 		ImGui::NewFrame();
 	}
 
+	void ImGuiRenderer::ProcessTextureRequests()
+	{
+		// platform_io.Textures = 登録済み全テクスチャ(drawData->Textures と同じ集合の上位集合)。
+		for (ImTextureData* textureData : ImGui::GetPlatformIO().Textures)
+		{
+			if (textureData->Status != ImTextureStatus_OK)
+			{
+				UpdateTexture(textureData);
+			}
+		}
+	}
+
 	void ImGuiRenderer::Render(rhi::CommandContext& commandContext)
 	{
 		ImGui::Render();

@@ -1,11 +1,12 @@
 #pragma once
+#include <ZnRenderCore/DrawPacket.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 
 namespace zen
 {
-	class MeshFeature;
 	class RenderGraph;
 	class RenderView;
 	class ShaderLibrary;
@@ -27,10 +28,11 @@ namespace zen
 
 		/**
 		* マスク描画+縁取り合成を graph へ積み、合成後の LDR ハンドルを返す。
-		* 選択インスタンスが無ければ何もしない(ldrColor をそのまま返す)。
+		* `packets` は SelectionMask リスト(MeshFeature が selected インスタンスだけ提出済み。
+		* graph フレームメモリ上)。空なら何もしない(ldrColor をそのまま返す)。
 		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle ldrColor,
-			const MeshFeature* meshes, RenderView& view);
+			Span<const DrawPacket> packets, RenderView& view);
 
 	private:
 		rhi::Device& _device;

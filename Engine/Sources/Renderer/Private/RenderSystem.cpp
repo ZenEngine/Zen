@@ -7,6 +7,7 @@ namespace zen
 {
 	RenderSystem::RenderSystem(std::unique_ptr<rhi::Device> device)
 		: _device{ std::move(device) }
+		, _uploads{ *_device }
 		, _shaders{}
 		, _materials{ *_device }
 		, _materialShaders{ *_device, _shaders }

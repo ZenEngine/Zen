@@ -1,11 +1,12 @@
 #pragma once
+#include <ZnRenderCore/DrawPacket.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 
 namespace zen
 {
-	class MeshFeature;
 	class RenderGraph;
 	class RenderView;
 	class ShaderLibrary;
@@ -25,9 +26,12 @@ namespace zen
 		VelocityPass(const VelocityPass&) = delete;
 		VelocityPass& operator=(const VelocityPass&) = delete;
 
-		/** velocity テクスチャ(RG16F、クリア 0)を返す。動的メッシュ 0 でもクリア済みを返す。 */
+		/**
+		* velocity テクスチャ(RG16F、クリア 0)を返す。動的メッシュ 0 でもクリア済みを返す。
+		* `packets` は Velocity リスト(MeshFeature が動いたインスタンスだけ提出済み。graph フレームメモリ上)。
+		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneDepth,
-			const MeshFeature* meshes, RenderView& view);
+			Span<const DrawPacket> packets, RenderView& view);
 
 	private:
 		rhi::Device& _device;

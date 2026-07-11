@@ -1,8 +1,8 @@
 #pragma once
 #include <ZnRenderIntegration/RenderIntegrationApi.h>
 #include <ZnEngine/Entity/EntityId.h>
-#include <ZnEngine/Assets/ResourceManager.h> // GuidHash(Guid キーの materialId キャッシュ)
 #include <ZnRenderer/RenderScene.h>            // features(handle 型含む)は scene が所有
+#include <ZnCore/Misc/Guid.h>                 // OnAssetPathRegistered(const Guid&)
 #include <ZnCore/Math/Vector3.h>              // ComponentBinding::probePosition(値保持)
 #include <ZnCore/Containers/Span.h>           // SetSelectedEntities(複数選択の EntityId 群)
 #include <cstdint>
@@ -19,9 +19,7 @@ namespace zen
 	class ReflectionProbeComponent;
 	class World;
 	class ResourceManager;
-	class MaterialSystem;
-	class MaterialShaderCache;
-	class ResMaterial;
+	class RenderResourceBridge;
 	struct Matrix44f;
 	struct Vector3f;
 	struct Quaternion;
@@ -32,9 +30,10 @@ namespace zen
 	* GPU レコードの組み立てをここに閉じ込める。render features は World / reflection / ResourceManager を
 	* 知らず(循環回避)、ループ(EngineLoop)は毎フレームの抽出をしない(旧 CollectAndUpload* の置き換え)。
 	*
-	* 公開 ctor は (World, RenderScene, ResourceManager) だけを受ける。個々の feature processor や
-	* MaterialSystem は scene 経由で内部解決し、結線層の API を Renderer 内部構造に寄せない。
-	* 既定マテリアルは MaterialSystem の fallback(使用時読み=初期化順序に依存しない)。
+	* GPU 化(Guid→GPU 実体)は `RenderResourceBridge`(EngineLoop 所有・注入)が担い、本クラスは
+	* **コンポーネント同期に専念**する(O3DE の AtomLyIntegration と同形)。個々の feature processor は
+	* scene 経由で内部解決し、結線層の API を Renderer 内部構造に寄せない。
+	* 既定マテリアルは bridge の fallback(使用時読み=初期化順序に依存しない)。
 	*
 	* 更新は **push(変更駆動)**: World の変更点(SceneSyncWorldApplier / dev 初期化)が
 	* <see cref="SyncEntity"/> を呼ぶ。粒度は per-entity(entity 全体を再導出) — TransformComponent の
@@ -46,7 +45,8 @@ namespace zen
 	class ZNRENDERINTEGRATION_API RenderSceneBinder final
 	{
 	public:
-		RenderSceneBinder(World& world, RenderScene& scene, ResourceManager& resources);
+		RenderSceneBinder(World& world, RenderScene& scene, ResourceManager& resources,
+			RenderResourceBridge& bridge);
 
 		RenderSceneBinder(const RenderSceneBinder&) = delete;
 		RenderSceneBinder& operator=(const RenderSceneBinder&) = delete;
@@ -66,16 +66,14 @@ namespace zen
 		void Reset();
 
 		/**
-		* 参照(mesh / override material)が未解決の binding を再同期する。RegisterAssetPath 受信時に呼ぶ
-		* (attach 時に解決できなかった Guid の再試行)。
+		* アセットパス登録(RegisterAssetPath)後の無効化・再解決の**単一入口**。applier は
+		* `ResourceManager::RegisterGuidPath` とこれを呼ぶだけでよい(型別の手続きはここに閉じる):
+		*  - 正本 Resource を detach(ホットリロード。旧世代は参照が生かし再バインドで自然死)
+		*  - material なら結線キャッシュ破棄+全メッシュ再同期 / texture なら参照マテリアルの再解決
+		*  - mesh なら参照 StaticMesh の再同期(SyncMesh の staleness 規則が新世代へ差し替える)
+		*  - attach 時未解決の参照の再試行
 		*/
-		void RetryUnresolvedMeshes();
-
-		/**
-		* マテリアル(Guid)の結線キャッシュを破棄し、全メッシュを再同期する(ホットリロード用)。
-		* 次の解決で ResMaterial の新しいパラメータ/シェーダから PSO とオフセットを引き直す。
-		*/
-		void InvalidateMaterial(const Guid& guid);
+		void OnAssetPathRegistered(const Guid& guid);
 
 		/**
 		* GPU ピッキング結果(PickingPass の pickingId)→ エンティティ(EntityId raw)の解決。
@@ -128,10 +126,19 @@ namespace zen
 		void ReleaseComponent(uint64_t componentId);
 
 		/**
-		* ResMaterial を共有マテリアルバッファへ登録して materialId を得る(Guid でキャッシュ=同じマテリアルは
-		* 1 レコード)。ResMaterial 自身は ResourceManager 所有の const 参照なので、対応表は binding が持つ。
+		* 参照(mesh / override material)が未解決の binding を再同期する
+		* (attach 時に解決できなかった Guid の再試行。OnAssetPathRegistered から呼ばれる)。
 		*/
-		[[nodiscard]] MeshMaterialBinding ResolveMaterialBinding(const Guid& guid, const ResMaterial& material);
+		void RetryUnresolvedMeshes();
+
+		/**
+		* マテリアル(Guid)の結線キャッシュを破棄し、全メッシュを再同期する(ホットリロード用)。
+		* 次の解決で ResMaterial の新しいパラメータ/シェーダから PSO とオフセットを引き直す。
+		*/
+		void InvalidateMaterial(const Guid& guid);
+
+		/** 全 StaticMesh binding の entity を SyncEntity し直す(結線引き直しの共通経路)。 */
+		void ResyncAllStaticMeshEntities();
 
 		World& _world;                              // 非所有(EngineLoop が所有)
 		MeshFeature& _meshFeature;                  // 実体は scene が所有(ctor で引き当て)
@@ -141,13 +148,11 @@ namespace zen
 		SkyAtmosphereFeature& _skyAtmosphere;       // 同上(単一レコード)
 		ReflectionProbeFeature& _reflectionProbe;   // 同上(単一プローブ・キャプチャ要求を積む)
 		ResourceManager& _resources;
-		MaterialSystem& _materials;                 // 共有マテリアルパラメータバッファ(RenderSystem 所有・scene 経由で解決)
-		MaterialShaderCache& _materialShaders;      // マテリアルシェーダ PSO キャッシュ(RenderSystem 所有・scene 経由で解決)
+		RenderResourceBridge& _bridge; // Guid→GPU 実体(EngineLoop 所有・非所有参照)
 
 		std::unordered_map<uint64_t, ComponentBinding> _components{};    // runtime ComponentID → binding
 		std::unordered_map<uint64_t, std::vector<uint64_t>> _entities{}; // EntityId raw → ComponentID 群(diff/解放用)
 		std::unordered_map<uint32_t, uint64_t> _pickingEntities{};       // pickingId → EntityId raw(GPU ピッキングの解決)
 		uint32_t _nextPickingId{ 1 };                                    // ピッキング ID 採番(0 = 無効なので 1 始まり)
-		std::unordered_map<Guid, MeshMaterialBinding, GuidHash> _materialBindings{}; // マテリアル Guid → {PSO, パラメータオフセット}
 	};
 }

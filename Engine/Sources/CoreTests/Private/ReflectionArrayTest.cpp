@@ -4,21 +4,28 @@
 #include <vector>
 
 #include <ZnCore/Containers/Array.h>
+#include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 
 // 動的配列フィールドのリフレクション検証。
 // - TArray も std::vector と同じく kind=Vector として reflect されること(両対応)。
 // - 要素が ResourceRef(kResourceTypeId を持つダック型=TResourcePtr 相当)のとき、
-//   element.kind=ResourceRef + element.resourceTypeId が入ること(配列に ResXXX を入れる要件の土台)。
+//   element.kind=ResourceRef + element.resourceTypeId + resourceAssignFn が入ること
+//   (配列に ResXXX を入れる要件の土台)。
 namespace
 {
-	// TResourcePtr 相当のダック型(静的 kResourceTypeId + 先頭 16B が identity)。
+	// TResourcePtr 相当のダック型(静的 kResourceTypeId + identity 代入の SetAssetId)。
 	struct FakeResourceRef final
 	{
 		static constexpr uint32_t kResourceTypeId{ 0xABCD1234u };
-		uint64_t low{ 0 };
-		uint64_t high{ 0 };
+		zen::Guid id{};
 		const void* resolved{ nullptr };
+
+		void SetAssetId(const zen::Guid& newId) noexcept
+		{
+			id = newId;
+			resolved = nullptr;
+		}
 	};
 
 	struct ArrayFieldProbe
@@ -75,10 +82,12 @@ namespace
 		EXPECT_EQ(refs->vectorSizeFn(fieldAddress), 3u);
 		EXPECT_EQ(probe.refs.Num(), 3u);
 
-		// data ポインタ越しに要素へ書けること(applier が使う経路)。
+		// data ポインタ + 代入フック越しに要素へ書けること(applier/シリアライザが使う経路)。
 		auto* elements{ static_cast<FakeResourceRef*>(refs->vectorDataFn(fieldAddress)) };
-		elements[1].low = 42;
-		EXPECT_EQ(probe.refs[1].low, 42u);
+		ASSERT_NE(refs->element.resourceAssignFn, nullptr);
+		refs->element.resourceAssignFn(&elements[1], zen::Guid{ 42u, 7u });
+		EXPECT_EQ(probe.refs[1].id.low, 42u);
+		EXPECT_EQ(probe.refs[1].id.high, 7u);
 
 		refs->vectorResizeFn(fieldAddress, 1);
 		EXPECT_EQ(probe.refs.Num(), 1u);

@@ -1,7 +1,5 @@
 #pragma once
 #include <ZnUi/UiApi.h>
-#include "UiSingleChildWidget.h"
-#include <ZnCore/Math/Vector3.h>
 #include <memory>
 
 namespace zen
@@ -9,9 +7,13 @@ namespace zen
 	class Window;
 	class PlatformBaseWindow;
 
-	class ZNUI_API UiWindow : public UiSingleChildWidget
+	// OSウィンドウのUI側ラッパ(SwapChain の生成単位)。
+	// ウィジェットではない(ウィジェットツリーは ZnUiCore の zen::ui::UiWidget が担う)。
+	class ZNUI_API UiWindow
 	{
 	public:
+		virtual ~UiWindow() = default;
+
 		void Show();
 
 		PlatformBaseWindow* GetPlatformWindow() const { return _platformWindow.get(); }

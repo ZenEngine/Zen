@@ -32,6 +32,10 @@ namespace Zen
             conf.AddPrivateDependency<NetProject>(target);
             // EditorLinkSubsystem が GPU キャプチャ通知(rhi::SetGpuCaptureNotifier)を直接フックする。
             conf.AddPrivateDependency<RhiProject>(target);
+            // SceneSync/Picking サブシステムが RenderSceneBinder(World⇄RenderScene の結線)を使う。
+            conf.AddPrivateDependency<RenderIntegrationProject>(target);
+            // SceneSyncWorldApplier がコンポーネント blob の読みに TaggedBinaryReader を使う。
+            conf.AddPrivateDependency<AssetProject>(target);
         }
     }
 }

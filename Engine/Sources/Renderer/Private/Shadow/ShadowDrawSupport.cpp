@@ -1,5 +1,4 @@
 #include "ShadowDrawSupport.h"
-#include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
 #include <cstring>
 
@@ -9,21 +8,6 @@
 namespace zen
 {
 	namespace shadowsupportgen = generated::targets::windows_dx12;
-
-	Span<DrawPacket> CloneShadowPackets(RenderGraph& graph, Span<const DrawPacket> source)
-	{
-		const Span<DrawPacket> copy{ graph.AllocateFrameArray<DrawPacket>(source.size()) };
-		if (!source.empty())
-		{
-			std::memcpy(copy.data(), source.data(), source.size() * sizeof(DrawPacket));
-		}
-		for (DrawPacket& packet : copy)
-		{
-			packet.state.pipeline = rhi::PipelineHandle{};
-			packet.state.viewConstants = 0;
-		}
-		return copy;
-	}
 
 	rhi::GpuVirtualAddress AllocateShadowViewConstants(rhi::Device& device, const Matrix44f& viewProj)
 	{

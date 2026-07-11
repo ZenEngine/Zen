@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Concurrent;
 using System.IO;
+using System.Security.Cryptography;
 
 namespace ZenEditor.Core.Assets
 {
@@ -22,6 +24,30 @@ namespace ZenEditor.Core.Assets
             }
             string path = Path.Combine(ToolsDir, fileName);
             return File.Exists(path) ? path : null;
+        }
+
+        // ツールバイナリのスタンプ。(パス, 更新時刻) をキーに 1 回だけハッシュする
+        // (セッション中にツールを再ビルドしても次の解決で検知される)。
+        private static readonly ConcurrentDictionary<(string Path, long WriteTicks), string> _stampCache = new();
+
+        /// <summary>
+        /// ツールバイナリの内容ハッシュ(SHA-256 の先頭 16 hex)。cook キャッシュキー用:
+        /// **cooker 実装(ネイティブツール)が変わると自動で全対象が再 cook される**(手動バージョン管理の
+        /// 上げ忘れを構造的に排除)。ツール未解決は "missing"(cook 自体が失敗するのでキーの質は不問)。
+        /// </summary>
+        public static string ToolStamp(string fileName)
+        {
+            string? path = ResolveTool(fileName);
+            if (path == null)
+            {
+                return "missing";
+            }
+            long writeTicks = File.GetLastWriteTimeUtc(path).Ticks;
+            return _stampCache.GetOrAdd((path, writeTicks), static key =>
+            {
+                using var stream = new FileStream(key.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                return Convert.ToHexString(SHA256.HashData(stream))[..16];
+            });
         }
 
         private static string? Resolve()

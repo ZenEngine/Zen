@@ -1,0 +1,258 @@
+#include "ImGuiFontProvider.h"
+#include "UiInputBackend.h"
+
+#include <ZnCore/Console/Console.h>
+#include <ZnInput/Gamepad.h>
+#include <ZnUi/UiApplication.h>
+#include <ZnUi/UiSystem.h>
+#include <ZnUiCore/Dsl/UiBuilders.h>
+#include <ZnUiCore/Signals/UiSignalThread.h>
+
+#include <cstdio>
+
+namespace
+{
+	zen::UiSystem* g_uiSystem{ nullptr };
+
+	/** ui.demo のモデル(dev content)。ゲーム側 ViewModel の形の実例を兼ねる。 */
+	struct UiDemoModel final
+	{
+		zen::ui::UiState<float> health{ 100.0f };
+		zen::ui::UiState<float> maxHealth{ 100.0f };
+		zen::ui::UiState<int> ammo{ 12 };
+		zen::ui::UiState<int> reserve{ 48 };
+		zen::ui::UiState<bool> paused{ false };
+	};
+
+	std::unique_ptr<UiDemoModel> g_demoModel;
+
+	[[nodiscard]] zen::String FormatText(const char* const format, const int value)
+	{
+		char buffer[64]{};
+		std::snprintf(buffer, sizeof(buffer), format, value);
+		return zen::String{ zen::AsUtf8(buffer) };
+	}
+
+	/**
+	* ui.demo: HUD+ポーズメニューの実働デモ。
+	* HPバーの中断可能ブレンド・クリック/連打ガード・フォーカスナビ・フェード付きポーズを一通り踏む。
+	*/
+	std::unique_ptr<zen::ui::UiWidget> BuildDemoContent(UiDemoModel& model)
+	{
+		using namespace zen::ui;
+		using zen::Vector2f;
+		using zen::String;
+
+		const auto menuButton{ [](const zen::StringView label, auto&& onClick)
+		{
+			return Button().PreferredSize(Vector2f{ 280.0f, 48.0f }).CornerRadius(8.0f)
+				.MultiClickGuard(0.25f)
+				.OnClick(std::forward<decltype(onClick)>(onClick))
+				.Children(Text().Content(label).FontSize(22.0f).Anchors(UiAnchorPreset::Center));
+		} };
+
+		// ポーズを開いたときの初期フォーカス先(パッド/キーボード操作の起点)。
+		auto resumeButton{ menuButton(u8"再開", [&model] { model.paused.Set(false); }).Build() };
+		UiButton* const resumePtr{ resumeButton.get() };
+
+		return Overlay().Children(
+			// HUD 左上: HP テキスト+バー(0.15s CubicOut の中断可能ブレンド)+操作ボタン
+			VStack().Anchors(UiAnchorPreset::TopLeft).Margin(24.0f).Spacing(8.0f).Children(
+				Text().FontSize(28.0f).BindText(
+					[&model] { return FormatText("HP %d", static_cast<int>(model.health.Get())); }),
+				ProgressBar().PreferredSize(Vector2f{ 320.0f, 18.0f }).CornerRadius(6.0f)
+					.FillColor(UiColor{ 0.85f, 0.2f, 0.2f, 1.0f })
+					.BackgroundColor(UiColor{ 0.08f, 0.08f, 0.10f, 0.9f })
+					.Transition(UiProgressBar::kFillProperty, 0.15f, UiEasing::CubicOut)
+					.BindFill([&model] { return model.health.Get() / model.maxHealth.Get(); }),
+				HStack().Spacing(8.0f).Children(
+					Button().PreferredSize(Vector2f{ 130.0f, 36.0f }).CornerRadius(6.0f)
+						.OnClick([&model]
+						{
+							const float next{ model.health.Peek() - 15.0f };
+							model.health.Set(next > 0.0f ? next : 0.0f);
+						})
+						.Children(Text().Content(u8"ダメージ").FontSize(18.0f).Anchors(UiAnchorPreset::Center)),
+					Button().PreferredSize(Vector2f{ 130.0f, 36.0f }).CornerRadius(6.0f)
+						.OnClick([&model]
+						{
+							const float next{ model.health.Peek() + 20.0f };
+							const float max{ model.maxHealth.Peek() };
+							model.health.Set(next < max ? next : max);
+						})
+						.Children(Text().Content(u8"回復").FontSize(18.0f).Anchors(UiAnchorPreset::Center)))),
+			// 弾薬 右下
+			Text().Anchors(UiAnchorPreset::BottomRight).Margin(24.0f).FontSize(22.0f)
+				.BindText([&model] { return FormatText("%d / 48", model.ammo.Get()); }),
+			// ポーズ開始 右上(開くと同時に「再開」へフォーカス=パッド/キーボード操作の起点)
+			Button().Anchors(UiAnchorPreset::TopRight).Margin(24.0f)
+				.PreferredSize(Vector2f{ 130.0f, 36.0f }).CornerRadius(6.0f)
+				.OnClick([&model, resumePtr]
+				{
+					model.paused.Set(true);
+					if (g_uiSystem != nullptr)
+					{
+						g_uiSystem->GetRoot().GetInputDispatcher().GetFocusManager().SetFocus(resumePtr);
+					}
+				})
+				.Children(Text().Content(u8"ポーズ").FontSize(18.0f).Anchors(UiAnchorPreset::Center)),
+			// ポーズメニュー(全画面。0.2s フェード。退場中はレイアウト維持のまま薄くなって遅延 unmount)
+			Show([&model] { return model.paused.Get(); })
+				.Anchors(UiAnchorPreset::Fill)
+				.Transition(UiShow::kOpacityProperty, 0.2f, UiEasing::QuadOut)
+				.Children(Overlay().Children(
+					Image().Anchors(UiAnchorPreset::Fill).Tint(UiColor{ 0.0f, 0.0f, 0.0f, 0.6f }),	// 暗幕(下をクリック不可に)
+					VStack().Anchors(UiAnchorPreset::Center).Spacing(12.0f).Children(
+						Text().Content(u8"ポーズ").FontSize(40.0f).Align(UiAlignment::Center),
+						std::move(resumeButton),
+						menuButton(u8"設定", [] {}),
+						menuButton(u8"タイトルへ戻る", [&model] { model.paused.Set(false); }))))
+		).Build();
+	}
+
+	// 起動引数(--cvars="ui.demo=1")は UiSystem 生成より前に処理されるため、要求を保留して
+	// 生成時に反映する。
+	bool g_demoRequestedBeforeInit{ false };
+	bool g_demoPauseRequestedBeforeInit{ false };
+
+	zen::ConsoleCommand g_cmdUiDemoPause{ u8"ui.demo.pause", u8"デモのポーズメニューを開閉(スクリーンショット検証用)",
+		[](zen::Span<const zen::StringView>)
+		{
+			if (g_demoModel != nullptr)
+			{
+				g_demoModel->paused.Set(!g_demoModel->paused.Peek());
+			}
+			else
+			{
+				g_demoPauseRequestedBeforeInit = true;
+			}
+		} };
+
+	zen::ConsoleCommand g_cmdUiDemo{ u8"ui.demo", u8"ゲームUIフレームワークのデモHUDを表示/消去",
+		[](zen::Span<const zen::StringView>)
+		{
+			if (g_uiSystem != nullptr)
+			{
+				zen::ui::UiRoot& root{ g_uiSystem->GetRoot() };
+				if (root.GetContent() != nullptr)
+				{
+					root.SetContent(nullptr);
+					g_demoModel.reset();
+				}
+				else
+				{
+					g_demoModel = std::make_unique<UiDemoModel>();
+					root.SetContent(BuildDemoContent(*g_demoModel));
+				}
+			}
+			else
+			{
+				g_demoRequestedBeforeInit = true;
+			}
+		} };
+}
+
+namespace zen
+{
+	/** ゲームパッド→navアクション変換(エッジ検出+左スティック閾値)。 */
+	struct UiSystem::GamepadNav final
+	{
+		static constexpr float kStickThreshold{ 0.6f };
+
+		std::unique_ptr<input::IGamepadDevice> device{ input::CreateDefaultGamepadDevice() };
+		input::GamepadState previous{};
+
+		void Poll(ui::UiInputDispatcher& dispatcher)
+		{
+			input::GamepadState current{};
+			if (device == nullptr || !device->Poll(0, current) || !current.connected)
+			{
+				previous = input::GamepadState{};
+				return;
+			}
+			// フォーカスが無ければ何もしない(UIがパッドを奪わない。メニューが開いたときに SetFocus される)。
+			if (dispatcher.GetFocusManager().GetFocused() == nullptr)
+			{
+				previous = current;
+				return;
+			}
+
+			const auto pressed{ [&](const input::GamepadButton button)
+			{
+				const std::size_t index{ static_cast<std::size_t>(button) };
+				return current.buttons[index] && !previous.buttons[index];
+			} };
+			if (pressed(input::GamepadButton::DPadUp)) { dispatcher.QueueNavAction(ui::UiNavAction::Up); }
+			if (pressed(input::GamepadButton::DPadDown)) { dispatcher.QueueNavAction(ui::UiNavAction::Down); }
+			if (pressed(input::GamepadButton::DPadLeft)) { dispatcher.QueueNavAction(ui::UiNavAction::Left); }
+			if (pressed(input::GamepadButton::DPadRight)) { dispatcher.QueueNavAction(ui::UiNavAction::Right); }
+			if (pressed(input::GamepadButton::FaceDown)) { dispatcher.QueueNavAction(ui::UiNavAction::Accept); }
+			if (pressed(input::GamepadButton::FaceRight)) { dispatcher.QueueNavAction(ui::UiNavAction::Back); }
+
+			// 左スティック: 閾値をまたいだフレームで1回だけ発火(リピートは将来)。
+			const float y{ current.axes[static_cast<std::size_t>(input::GamepadAxis::LeftY)] };
+			const float previousY{ previous.axes[static_cast<std::size_t>(input::GamepadAxis::LeftY)] };
+			if (y <= -kStickThreshold && previousY > -kStickThreshold) { dispatcher.QueueNavAction(ui::UiNavAction::Up); }
+			if (y >= kStickThreshold && previousY < kStickThreshold) { dispatcher.QueueNavAction(ui::UiNavAction::Down); }
+
+			previous = current;
+		}
+	};
+
+	UiSystem::UiSystem()
+		: _fontProvider{ std::make_unique<ImGuiFontProvider>() }
+		, _inputBackend{ std::make_unique<UiInputBackend>(*this) }
+		, _gamepadNav{ std::make_unique<GamepadNav>() }
+	{
+		// signal(UiState::Set 等)はゲームスレッド専用。デバッグ検証の基準スレッドをここで固定する。
+		ui::UiSignalThread::SetOwningThreadToCurrent();
+		_root.SetFontProvider(_fontProvider.get());
+		g_uiSystem = this;
+
+		// 入力リスナー登録(登録順=配信順: ImGui → ゲームUI → viewport client の並びになるよう、
+		// EngineLoop は UiSystem を viewport client リスナーより先に生成する)。
+		if (UiApplication* const application{ UiApplication::GetInstance() })
+		{
+			application->AddInputListener(_inputBackend.get());
+		}
+
+		if (g_demoRequestedBeforeInit)
+		{
+			g_demoRequestedBeforeInit = false;
+			g_demoModel = std::make_unique<UiDemoModel>();
+			_root.SetContent(BuildDemoContent(*g_demoModel));
+			if (g_demoPauseRequestedBeforeInit)
+			{
+				g_demoPauseRequestedBeforeInit = false;
+				g_demoModel->paused.Set(true);
+			}
+		}
+	}
+
+	UiSystem::~UiSystem()
+	{
+		if (g_uiSystem == this)
+		{
+			g_uiSystem = nullptr;
+			g_demoModel.reset();
+		}
+	}
+
+	void UiSystem::DispatchInput(const float deltaSeconds)
+	{
+		ui::UiInputDispatcher& dispatcher{ _root.GetInputDispatcher() };
+		_gamepadNav->Poll(dispatcher);
+		dispatcher.Dispatch(deltaSeconds);
+	}
+
+	void UiSystem::Update(const float deltaSeconds, const uint32_t viewportWidth, const uint32_t viewportHeight)
+	{
+		_root.BeginFrame();
+		_root.SetViewportSize(Vector2f{ static_cast<float>(viewportWidth), static_cast<float>(viewportHeight) });
+		// binding が目標を書く → 遷移が同フレームで dt ぶん進む → レイアウト/描画に反映、の順。
+		_root.GetScheduler().Flush();
+		_root.TickAnimations(deltaSeconds);
+		_root.UpdateLayout();
+		_root.PaintIfNeeded(_drawList);
+	}
+}

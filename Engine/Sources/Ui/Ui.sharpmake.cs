@@ -21,8 +21,13 @@ namespace Zen
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
 
+            // ゲームUIフレームワーク(ウィジェットツリー/binding/DrawList)。UiSystem.h が公開ヘッダで
+            // ZnUiCore 型を返すため public 伝播。
+            conf.AddPublicDependency<UiCoreProject>(target);
             conf.AddPrivateDependency<RhiProject>(target);
             conf.AddPrivateDependency<RenderCoreProject>(target);
+            // ゲームパッドのフォーカスナビゲーション(UiSystem がポーリングして nav アクション化)。
+            conf.AddPrivateDependency<InputProject>(target);
             conf.AddPrivateDependency<FileSystemProject>(target);
             conf.AddPrivateDependency<AppCoreProject>(target);
             conf.AddPublicDependency<ImGuiProject>(target);

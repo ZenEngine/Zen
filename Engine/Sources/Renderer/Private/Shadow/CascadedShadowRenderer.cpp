@@ -278,10 +278,9 @@ namespace zen
 			output.cascades[cascade].viewProj = fit.viewProj[cascade];
 			output.cascades[cascade].texelWorldSize = fit.texelWorldSize[cascade];
 
-			// ---- 深度パス: b1(カスケード viewProj)を確保し、packet を PSO/b1 差し替えで再実行。 ----
+			// ---- 深度パス: b1(カスケード viewProj)を確保し、洗い済み packet をパス側 set-once で実行。 ----
 			const rhi::GpuVirtualAddress cascadeViewConstants{
 				AllocateShadowViewConstants(_device, output.cascades[cascade].viewProj) };
-			const Span<DrawPacket> shadowPackets{ CloneShadowPackets(graph, packets) };
 
 			rhi::TextureDesc depthDesc{};
 			depthDesc.width = _settings.resolution;
@@ -301,7 +300,7 @@ namespace zen
 				[&](RasterPassBuilder& builder, ShadowPassData& passData)
 				{
 					passData.depth = builder.UseDepthTarget(graph.CreateDSV(shadowMap), rhi::DepthStencilTargetAction::Clear_Store, 1.0f);
-					passData.packets = Span<const DrawPacket>{ shadowPackets.data(), shadowPackets.size() };
+					passData.packets = packets;
 				},
 				[pipeline = _pipeline, cascadeViewConstants](
 					const RenderGraphRegistry& /*registry*/, const ShadowPassData& passData, rhi::CommandContext& commandContext)

@@ -1,5 +1,7 @@
 #pragma once
+#include <ZnRenderCore/DrawPacket.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <cstdint>
@@ -7,7 +9,6 @@
 
 namespace zen
 {
-	class MeshFeature;
 	class RenderGraph;
 	class RenderView;
 	class ShaderLibrary;
@@ -37,11 +38,15 @@ namespace zen
 		/** ピクセル座標でピックを要求する(最後の要求が勝つ。結果は TryConsumeResult で受け取る)。 */
 		void RequestPick(uint32_t x, uint32_t y);
 
+		/** 未処理のピック要求があるか(パイプラインが Picking リストの収集要否=DrawListMask を決める判定)。 */
+		[[nodiscard]] bool HasPendingPick() const noexcept { return _pending.has_value(); }
+
 		/**
 		* 要求があれば ID パス+抽出+readback コピーを graph へ積む(無ければ何もしない)。
+		* `packets` は Picking リスト(MeshFeature が pickingId 付き push で提出済み。graph フレームメモリ上)。
 		* `sceneDepth` は G-Buffer の深度(EQUAL テスト用)。view の FrameIndex でリングスロットを回す。
 		*/
-		void AddPasses(RenderGraph& graph, const MeshFeature* meshes, RGTextureHandle sceneDepth, RenderView& view);
+		void AddPasses(RenderGraph& graph, Span<const DrawPacket> packets, RGTextureHandle sceneDepth, RenderView& view);
 
 		/**
 		* 完了したピック結果を取り出す(GPU 完了済み=提出から MaxFramesInFlight 後)。

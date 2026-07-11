@@ -5,8 +5,11 @@
 #include <ZnCore/Modules/ModuleManager.h>
 #include <ZnEngine/Commandlet/CommandletHost.h>
 #include <ZnEntry/EngineLoop.h>
+#include <ZnRenderIntegration/WorldRenderAttachment.h>
 #include <ZnEditorRuntime/EditorEngine.h>
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
+#include <ZnEditorRuntime/EditorPickingSubsystem.h>
+#include <ZnEditorRuntime/SceneSyncSubsystem.h>
 #include <ZnEditorRuntime/EditorViewportClient.h>
 #include <ZnFileSystem/FileLogSink.h>
 
@@ -37,21 +40,26 @@ namespace zen
 		engineLoop.PreInit();
 
 		// エディタ連携サービスはサブシステムとして EditorEngine に載せる(登録=合成ルートの判断)。
-		// EditorLinkSubsystem が接続・ログ転送・GPU キャプチャ通知のフックまで面倒を見る。
+		// 依存は ctor 注入(EngineLoop のサービス参照 + TickScheduler)。毎フレーム処理は各サブシステムが
+		// TickFunction を TickScheduler へ登録して駆動される(EngineLoop はエディタを知らない)。
+		// 描画結線(binder)は World の描画添付から引く=「この World は描画添付を持つ前提」の明示。
+		RenderSceneBinder& renderBinding{ GetWorldRenderAttachment(engineLoop.GetWorld()).Binding() };
 		EditorEngine editorEngine{};
 		editorEngine.RegisterSubsystem<EditorLinkSubsystem>();
-		if (editorEngine.InitializeSubsystems())
-		{
-			engineLoop.SetEditorLink(&editorEngine.GetRequiredSubsystem<EditorLinkSubsystem>());
-		}
+		editorEngine.RegisterSubsystem<SceneSyncSubsystem>(
+			engineLoop.GetWorld(), engineLoop.GetResourceManager(),
+			renderBinding, engineLoop.GetTickScheduler());
+		editorEngine.RegisterSubsystem<EditorPickingSubsystem>(
+			engineLoop.GetRenderSystem(), renderBinding,
+			engineLoop.GetViewportClient(), engineLoop.GetTickScheduler());
+		(void)editorEngine.InitializeSubsystems();
 
 		while (!engineLoop.IsExitRequested())
 		{
 			engineLoop.Tick();
 		}
 
-		engineLoop.SetEditorLink(nullptr);      // link 破棄(下の Deinitialize)より先に参照を断つ
-		editorEngine.DeinitializeSubsystems();  // フック解除 → 切断 → link 破棄
+		editorEngine.DeinitializeSubsystems();  // tick 解除 → applier 破棄 → フック解除 → 切断(逆順 Deinit)
 		engineLoop.Shutdown();
 		moduleManager.UnloadModule(u8"Project");
 		return 0;

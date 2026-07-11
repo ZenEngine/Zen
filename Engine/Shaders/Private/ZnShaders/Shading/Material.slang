@@ -14,6 +14,9 @@ module "ZnShaders.Shading.Material";
 import ZnShaders.Scene.PerView;
 import ZnShaders.Scene.ZenMaterial;
 import ZnShaders.Core.Normal;
+// インターポラント署名(MeshVsOut)/G-Buffer 出力(GBufferOut)は純型モジュールへ分離し再公開する
+// (別頂点経路の VS が b0 衝突なしで同一署名を生成できるように)。
+__exported import ZnShaders.Shading.MaterialInterpolants;
 
 // b0: ルート32bit定数。C++ MeshFeature.cpp の push 定数(生成ミラー gMeshPushConstantsCB)と一致(80B = 20 dword)。
 cbuffer MeshPushConstants : register(b0)
@@ -23,14 +26,6 @@ cbuffer MeshPushConstants : register(b0)
     uint gVertexOffsetBytes;
     uint gMaterialBufferIndex; // 共有マテリアルパラメータバッファ(raw SRV)
     uint gMaterialParamOffset; // この draw のパラメータブロック先頭(bytes)
-};
-
-public struct MeshVsOut
-{
-    public float4 position : SV_Position;
-    public float3 normalWS : NORMAL0;
-    public float2 uv0 : TEXCOORD0;
-    public float3 positionWS : TEXCOORD1;
 };
 
 // 頂点ステージ共通処理(bindless 頂点 pull: 32B = pos3 + normal3 + uv2)。
@@ -52,13 +47,6 @@ public MeshVsOut MeshMaterialVertexStage(uint vertexId)
     output.positionWS = worldPosition.xyz;
     return output;
 }
-
-public struct GBufferOut
-{
-    public float4 baseColor : SV_Target0; // RGBA8 : アルベド
-    public float2 normal : SV_Target1;    // RG16F : octahedral 法線
-    public float2 rm : SV_Target2;        // RG8   : roughness, metallic
-};
 
 // ピクセルステージ共通処理。マテリアル M のパラメータをパラメータバッファから読み、
 // evalSurface の結果を G-Buffer へパックする。

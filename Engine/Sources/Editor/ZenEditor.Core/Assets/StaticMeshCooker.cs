@@ -13,6 +13,10 @@ namespace ZenEditor.Core.Assets
     {
         public Type AssetType => typeof(StaticMeshAsset);
 
+        // cook 実装はネイティブ側なので、DLL の内容ハッシュがそのまま cook キャッシュの無効化キーになる
+        // (MeshCook を再ビルドすると全メッシュが自動再 cook される)。
+        public string CacheStamp => EngineTools.ToolStamp("Zen-MeshCookHost.dll");
+
         public object? CreateDefaultOptions() => null;
 
         public AssetCookResult Cook(AssetCookContext context)

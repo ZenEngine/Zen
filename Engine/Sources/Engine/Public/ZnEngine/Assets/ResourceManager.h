@@ -1,7 +1,6 @@
 #pragma once
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/Resource.h>
-#include <ZnRhi/RhiFwd.h>
 #include <ZnCore/Misc/Guid.h>
 #include <cstddef>
 #include <cstdint>
@@ -14,40 +13,37 @@
 
 namespace zen
 {
-	class GpuUploadManager; // ZnRenderCore/GpuUploadManager.h
-	/** Guid を unordered_map のキーにするための軽量ハッシュ(std::hash<Guid> 未定義のため)。 */
-	struct GuidHash final
-	{
-		[[nodiscard]] size_t operator()(const Guid& g) const noexcept
-		{
-			return static_cast<size_t>(g.low ^ (g.high * 0x9E3779B97F4A7C15ull));
-		}
-	};
-
 	/**
-	* runtime Resource の所有 + 解決(load/cache)を担う最小マネージャ。
+	* runtime Resource の解決(load/cache)+ 正本ピン + 死亡回収を担うマネージャ(弱レジストリ+ピン)。
+	* **device 非依存**(Resource は純 CPU データ。GPU 実体はブリッジ層のキャッシュ群が持つ)—
+	* ヘッドレス(cook ツール/サーバ/GPU 無しテスト)でそのまま動く。
 	*
-	* 責務: Resource の**寿命所有**・**キー(path)での解決とキャッシュ(=共有)**。アプリ/合成ルートは
-	* ここ経由で Resource を得る(自前で所有しない)。GPU リソースを持つ Resource の破棄に device が要るため
-	* device を ctor で受け取り、デストラクタで所有 Resource を破棄する(**device 破棄より前に本マネージャを破棄すること**)。
+	* **寿命モデル**: identity(Guid)は安定、メモリは世代ごとの別インスタンス。
+	*  - 登録(正本)エントリ(`_resources`)は**所有ピン**: 参照ゼロでも勝手にアンロードしない(今日の挙動を維持。
+	*    weak/LRU 化はエントリ単位のポリシーとして将来足す)。
+	*  - 消費側は `TResourcePtr`(侵入参照カウント)でピンする。`Invalidate(guid)` は正本を**外すだけ**
+	*    (detach)で、旧世代は残った参照が生かし、最後の Release → dead row → フレーム末 `DrainDeadResources`
+	*    で delete される。
+	*  - 次の `LoadByGuid` は新インスタンスをロードして正本にする=ホットリロード。
+	*  - 破棄順: 破棄時点で参照が残る Resource は手放し(owner=null の zombie)、CPU 実体は最後の Release が
+	*    delete する(World のコンポーネントがマネージャより長生きしても安全)。
 	*
-	* **全 Resource を基底 `Resource` として一元所有**(`_resources`: path/synthetic key → `unique_ptr<Resource>`)。
 	* API は型付きテンプレート一本: **`Load<T>(path)`**(assetTypeId → factory で `Resource` サブクラスを生成し
-	* `Serialize`→`PostLoad` を駆動、`TypeId==T::kTypeId` を確かめて `TResourcePtr<T>` を返す)/ **`Add<T>(T&&)`**
+	* `Serialize` を駆動、`TypeId==T::kTypeId` を確かめて `TResourcePtr<T>` を返す)/ **`Add<T>(T&&)`**
 	* (procedural/外部生成を所有)。`T` は `ResourceType` concept(Resource 派生 + `kTypeId`)で制約。有効 Guid を持つ
-	* Resource は `_resourcesByGuid` にも索引(参照解決用)。async/参照カウント/handle/Guid→path の load-on-demand は follow-up。
+	* Resource は `_resourcesByGuid` にも索引(参照解決用)。async/streaming は follow-up(カウントは atomic 済み)。
 	*/
 	class ResourceManager final
 	{
 	public:
-		ZNENGINE_API ResourceManager(rhi::Device& device, GpuUploadManager& uploads);
+		ZNENGINE_API ResourceManager();
 		ZNENGINE_API ~ResourceManager();
 
 		ResourceManager(const ResourceManager&) = delete;
 		ResourceManager& operator=(const ResourceManager&) = delete;
 
 		/**
-		* assetTypeId 駆動の汎用ロード(path キャッシュ=共有)。ヘッダ→factory→`Serialize`→`PostLoad`。
+		* assetTypeId 駆動の汎用ロード(path キャッシュ=共有)。ヘッダ→factory→`Serialize`。
 		* 型不一致(assetTypeId != `T::kTypeId`)/読み込み失敗は空 `TResourcePtr<T>`。
 		*/
 		template<ResourceType T>
@@ -85,30 +81,42 @@ namespace zen
 			return TResourcePtr<T>{ (r != nullptr && r->TypeId() == T::kTypeId) ? static_cast<const T*>(r) : nullptr };
 		}
 
-		/**
-		* テクスチャ参照 Guid を bindless SRV index へ解決する(マテリアルの albedo 等が使う)。
-		* ロード/登録済みで有効 Guid を持つテクスチャを索引済み。未登録(未ロード/未 cook)は `kInvalidBindlessIndex`。
-		* 注: 現状は**ロード済み Resource の索引のみ**。Guid→path の load-on-demand(manifest/命名規約)は follow-up。
-		*/
-		[[nodiscard]] ZNENGINE_API uint32_t ResolveTextureSrv(const Guid& guid) const;
+		/** `Invalidate` の結果(detach したか+その型。呼び側が型別の再バインドをルーティングする)。 */
+		struct InvalidateResult final
+		{
+			bool detached{ false };
+			uint32_t typeId{ 0 };
+		};
 
 		/**
-		* Guid のロード済み Resource をキャッシュから外す(ホットリロード用)。次の LoadByGuid が再ロードする。
-		* typeId が一致する場合のみ evict する(mesh 等は描画側が生ポインタを保持しており安全に外せないため、
-		* 呼び出し側が data-only の型に限定する。例: ResMaterial::kTypeId)。外したら true。
+		* Guid の正本 Resource をレジストリから外す(ホットリロード用の detach)。次の LoadByGuid が
+		* **新インスタンス**をロードして正本になる。外した旧世代は残った `TResourcePtr` 参照が生かし、
+		* 最後の Release で自然死する(型制限なし=mesh も安全。旧「EvictByGuid」の置き換え)。
+		* negative cache も解除する(未登録 guid では detach なしで解除のみ)。
 		*/
-		ZNENGINE_API bool EvictByGuid(const Guid& guid, uint32_t typeId);
+		ZNENGINE_API InvalidateResult Invalidate(const Guid& guid);
 
 		/**
-		* 指定テクスチャ Guid を参照している**ロード済み ResMaterial**をすべて evict し、その Guid 一覧を返す。
+		* 指定テクスチャ Guid を参照している**ロード済み ResMaterial**をすべて detach し、その Guid 一覧を返す。
 		* テクスチャの RegisterAssetPath がマテリアルのロードより後着した場合の再解決用
-		* (マテリアルは PostLoad 時点で SRV を焼き込むため、後からテクスチャが来ても自動では直らない)。
+		* (結線時に SRV をパラメータブロックへ焼き込むため、後からテクスチャが来ても自動では直らない)。
 		* 呼び出し側は返った Guid の結線を無効化(InvalidateMaterial)して再ロードを促すこと。
 		*/
-		ZNENGINE_API std::vector<Guid> EvictMaterialsReferencingTexture(const Guid& textureGuid);
+		ZNENGINE_API std::vector<Guid> DetachMaterialsReferencingTexture(const Guid& textureGuid);
+
+		/**
+		* dead row(参照ゼロになった非正本 Resource)を回収する。フレーム末に 1 回呼ぶ(EngineLoop::Tick)。
+		* 再取得で参照が復活したもの・正本(ピン中)はスキップ。回収 = delete(純 CPU データ)。
+		*/
+		ZNENGINE_API void DrainDeadResources();
 
 	private:
-		/** 汎用ロードの非 template 実体(ヘッダ→factory→Serialize→PostLoad→索引)。失敗/未対応で nullptr。 */
+		friend class Resource; // Release()→0 が OnZeroRef で死亡通知する
+
+		/** Release()→0 の通知(main thread 前提)。dead row へ積む(回収は DrainDeadResources)。 */
+		ZNENGINE_API void OnZeroRef(const Resource* resource) noexcept;
+
+		/** 汎用ロードの非 template 実体(ヘッダ→factory→Serialize→索引)。失敗/未対応で nullptr。 */
 		[[nodiscard]] ZNENGINE_API const Resource* LoadResource(const char8_t* path);
 		/** Guid 解決の非 template 実体(ロード済み→登録パス→LoadResource)。 */
 		[[nodiscard]] ZNENGINE_API const Resource* LoadResourceByGuid(const Guid& guid);
@@ -120,17 +128,19 @@ namespace zen
 		/** assetTypeId → 空の Resource サブクラスを生成する factory(ctor で登録)。 */
 		using ResourceFactoryFn = std::unique_ptr<Resource>(*)();
 
-		rhi::Device& _device;
-		GpuUploadManager& _uploads;
 		uint64_t _nextSyntheticKey{ 0 };
 		std::unordered_map<uint32_t, ResourceFactoryFn> _factories{};
 		// 全 Resource の一元所有(基底 Resource で多相所有・dtor で Destroy)。key = path / synthetic。
 		std::unordered_map<std::u8string, std::unique_ptr<Resource>> _resources{};
 		// 非所有(実体は _resources)。有効 Guid → Resource。参照(material albedo 等)の Guid 解決用。
-		std::unordered_map<Guid, Resource*, GuidHash> _resourcesByGuid{};
+		std::unordered_map<Guid, Resource*> _resourcesByGuid{};
 		// Guid → アセットファイル絶対パス(エディタ供給の load-on-demand マッピング。実ロードは遅延)。
-		std::unordered_map<Guid, std::u8string, GuidHash> _guidPaths{};
+		std::unordered_map<Guid, std::u8string> _guidPaths{};
 		// ロード失敗の negative cache(毎フレームの lazy 解決がディスクを叩き続けないため)。
-		std::unordered_set<Guid, GuidHash> _failedGuidLoads{};
+		std::unordered_set<Guid> _failedGuidLoads{};
+		// 生成済み全 Resource(非所有)。破棄時の GPU 解放+owner null 化と、drain の削除追跡に使う。
+		std::unordered_set<Resource*> _allLive{};
+		// 参照ゼロ通知を受けた Resource(非正本のみ回収対象)。DrainDeadResources が再確認して破棄する。
+		std::vector<const Resource*> _deadRow{};
 	};
 }

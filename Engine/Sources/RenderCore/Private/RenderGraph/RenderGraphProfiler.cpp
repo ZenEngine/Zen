@@ -1,4 +1,5 @@
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
+#include <mutex>
 #include <ZnCore/Containers/Span.h>
 #include <ZnRhi/Rhi.h>
 
@@ -63,6 +64,8 @@ namespace zen
 
 	void RenderGraphProfiler::RecordPassRange(const char8_t* passName, rhi::CommandQueueType queue, uint32_t beginTimestamp, uint32_t endTimestamp)
 	{
+		// 並列コマンド記録中は複数スレッドから呼ばれる(頻度=パス数/フレームなので mutex で十分)。
+		std::lock_guard lock{ _recordMutex };
 		_ringRanges[_ringIndex].push_back(PassRange
 			{
 				.passName = passName ? String{ passName } : String{},

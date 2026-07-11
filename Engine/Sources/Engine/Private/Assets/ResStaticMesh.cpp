@@ -1,6 +1,5 @@
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnMeshCook/RenderMesh.h>
-#include <ZnRhi/Rhi.h>
 #include <utility>
 
 namespace zen
@@ -10,16 +9,6 @@ namespace zen
 	ResStaticMesh::~ResStaticMesh() = default;
 	ResStaticMesh::ResStaticMesh(ResStaticMesh&&) noexcept = default;
 	ResStaticMesh& ResStaticMesh::operator=(ResStaticMesh&&) noexcept = default;
-
-	ResStaticMesh ResStaticMesh::FromData(rhi::Device& device, GpuUploadManager& uploads, const RenderMeshData& data, const Guid& sourceGuid)
-	{
-		ResStaticMesh asset{};
-		asset.SetSourceGuid(sourceGuid);
-		asset._boundsMin = data.boundsMin;
-		asset._boundsMax = data.boundsMax;
-		asset._renderResource = StaticMeshRenderResource::Create(device, uploads, data, u8"StaticMesh");
-		return asset;
-	}
 
 	bool ResStaticMesh::Serialize(const ResourceLoadContext& ctx)
 	{
@@ -32,22 +21,7 @@ namespace zen
 		}
 		_boundsMin = mesh->boundsMin;
 		_boundsMax = mesh->boundsMax;
-		_pendingMesh = std::move(mesh);
+		_mesh = std::move(mesh); // CPU データは保持する(GPU 化と hot-reload の源泉はブリッジ層が引く)
 		return true;
-	}
-
-	void ResStaticMesh::PostLoad(const ResourceInitContext& ctx)
-	{
-		if (!_pendingMesh)
-		{
-			return;
-		}
-		_renderResource = StaticMeshRenderResource::Create(ctx.device, ctx.uploads, *_pendingMesh, u8"StaticMesh");
-		_pendingMesh.reset(); // GPU 化後の CPU コピーは解放。
-	}
-
-	void ResStaticMesh::Destroy(rhi::Device& device)
-	{
-		_renderResource.Destroy(device);
 	}
 }

@@ -1,4 +1,5 @@
 #include <ZnRenderIntegration/RenderSceneBinder.h>
+#include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/TransformComponent.h>
@@ -12,8 +13,6 @@
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnEngine/Assets/ResourceManager.h>
-#include <ZnRenderer/MaterialSystem.h>
-#include <ZnRenderer/MaterialShaderCache.h>
 #include <ZnRenderer/ReflectionProbeFeature.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnCore/Logging/Log.h>
@@ -31,7 +30,8 @@ namespace zen
 {
 	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogRenderSceneBinder, Info, All);
 
-	RenderSceneBinder::RenderSceneBinder(World& world, RenderScene& scene, ResourceManager& resources)
+	RenderSceneBinder::RenderSceneBinder(World& world, RenderScene& scene, ResourceManager& resources,
+		RenderResourceBridge& bridge)
 		: _world{ world }
 		, _meshFeature{ scene.GetMeshFeature() }
 		, _pointLights{ scene.GetPointLightFeature() }
@@ -40,8 +40,7 @@ namespace zen
 		, _skyAtmosphere{ scene.GetSkyAtmosphereFeature() }
 		, _reflectionProbe{ scene.GetReflectionProbeFeature() }
 		, _resources{ resources }
-		, _materials{ scene.GetMaterialSystem() } // feature processor / MaterialSystem は scene 経由で内部解決
-		, _materialShaders{ scene.GetMaterialShaderCache() }
+		, _bridge{ bridge }
 	{
 	}
 
@@ -192,20 +191,25 @@ namespace zen
 		const uint64_t componentId{ component.GetComponentID().value };
 		bool unresolved{ false };
 
-		// 参照 Guid → Resource の解決(attach/変更時のみここへ来る。解決結果は component へ書き戻し=キャッシュ)。
+		// 参照 Guid → Resource の解決(attach/変更/再同期時のみここへ来る。解決結果は component へ書き戻し=キャッシュ)。
+		// **staleness 規則**: 常に正本を引く(キャッシュ命中はハッシュ 1 回)。ホットリロード(Invalidate)後は
+		// 新世代が返るので書き戻しで差し替わり、旧世代は参照が離れて自然死する。ロード失敗時は手持ちの
+		// 旧世代を**維持**して描き続け(keep-old)、再試行だけ積む。
 		TResourcePtr<ResStaticMesh> mesh{ component.Mesh() };
-		if (!mesh && mesh.AssetId().IsValid())
+		if (mesh.AssetId().IsValid())
 		{
-			mesh = _resources.LoadByGuid<ResStaticMesh>(mesh.AssetId());
-			if (mesh)
+			TResourcePtr<ResStaticMesh> fresh{ _resources.LoadByGuid<ResStaticMesh>(mesh.AssetId()) };
+			if (fresh && fresh.Get() != mesh.Get())
 			{
+				const bool firstResolve{ !mesh.IsValid() };
+				mesh = std::move(fresh);
 				component.SetMesh(mesh);
-				ZEN_LOG(LogRenderSceneBinder, Info, u8"StaticMesh を解決しました: guid={Guid}",
-					mesh.AssetId().ToString().GetData());
+				ZEN_LOG(LogRenderSceneBinder, Info, u8"StaticMesh を{Action}しました: guid={Guid}",
+					firstResolve ? u8"解決" : u8"差し替え(reload)", mesh.AssetId().ToString().GetData());
 			}
-			else
+			else if (!fresh)
 			{
-				unresolved = true;
+				unresolved = true; // 未登録/ロード失敗。手持ちがあれば旧世代のまま描き続ける(keep-old)
 			}
 		}
 
@@ -236,8 +240,25 @@ namespace zen
 			return true;
 		}
 
-		// 解決済み: slot 数を算出し、slot ごとの上書きマテリアルを解決して acquire / 更新。
-		const StaticMeshRenderResource& resource{ mesh->RenderResource() };
+		// 解決済み: CPU データ → GPU 実体をブリッジキャッシュで解決(同一アセットは 1 実体を共有)。
+		const StaticMeshRenderResource* resourcePtr{ _bridge.ResolveMesh(*mesh) };
+		if (resourcePtr == nullptr)
+		{
+			// CPU データ欠落/GPU 生成失敗: 未解決として扱う(後着の RegisterAssetPath で再試行)。
+			if (found != _components.end())
+			{
+				_meshFeature.ReleaseMesh(found->second.mesh);
+			}
+			ComponentBinding& binding{ _components[componentId] };
+			binding.kind = ComponentBinding::Kind::StaticMesh;
+			binding.mesh = MeshHandle{};
+			binding.unresolvedRefs = true;
+			binding.entityRaw = entityRaw;
+			return true;
+		}
+		const StaticMeshRenderResource& resource{ *resourcePtr };
+
+		// slot 数を算出し、slot ごとの上書きマテリアルを解決して acquire / 更新。
 		uint32_t slotCount{ 1 };
 		for (const SubMesh& subMesh : resource.SubMeshes())
 		{
@@ -246,8 +267,7 @@ namespace zen
 
 		// per-slot: _overrideMaterials[slot] を attach 時に解決(書き戻し=キャッシュ)。無効 Guid/範囲外/未解決 slot は
 		// 既定(MaterialSystem の fallback を使用時に読む=EngineLoop の登録順序に依存しない)。
-		std::vector<MeshMaterialBinding> slotMaterials(slotCount,
-			MeshMaterialBinding{ _materialShaders.DefaultPipeline(), _materials.GetFallbackParamOffset() });
+		std::vector<MeshMaterialBinding> slotMaterials(slotCount, _bridge.FallbackMaterial());
 		TArray<TResourcePtr<ResMaterial>>& overrides{ component.OverrideMaterials() };
 		const uint32_t overrideCount{ static_cast<uint32_t>(overrides.Num()) };
 		for (uint32_t slot{ 0 }; slot < slotCount && slot < overrideCount; ++slot)
@@ -272,7 +292,7 @@ namespace zen
 			}
 			if (material)
 			{
-				slotMaterials[slot] = ResolveMaterialBinding(material.AssetId(), *material);
+				slotMaterials[slot] = _bridge.ResolveMaterial(material.AssetId(), *material);
 			}
 		}
 
@@ -297,48 +317,59 @@ namespace zen
 		return true;
 	}
 
-	MeshMaterialBinding RenderSceneBinder::ResolveMaterialBinding(const Guid& guid, const ResMaterial& material)
+	void RenderSceneBinder::OnAssetPathRegistered(const Guid& guid)
 	{
-		// 同じマテリアル(Guid)はパラメータブロック 1 つ + PSO 1 つを共有。ResMaterial は ResourceManager 所有の
-		// const 参照なので、Guid→結線の対応は binding 側で持つ(InvalidateMaterial で破棄=ホットリロード)。
-		if (const auto it{ _materialBindings.find(guid) }; it != _materialBindings.end())
+		// 再登録(エディタの保存→再 cook →パス再送)はホットリロード: 正本を detach(型不問)し、
+		// 次の解決が新インスタンスをロードする(旧世代は残った参照が生かし、再バインドで自然死)。
+		const ResourceManager::InvalidateResult invalidated{ _resources.Invalidate(guid) };
+		if (invalidated.detached && invalidated.typeId == ResMaterial::kTypeId)
 		{
-			return it->second;
+			InvalidateMaterial(guid); // 結線(PSO/パラメータ)を引き直す
 		}
 
-		MeshMaterialBinding binding{};
-		binding.paramOffset = _materials.RegisterBlock(material.ParamBlock());
-		// 生成シェーダを持つマテリアルは PSO を hash で共有解決。無し(既定/palette/v1)は DefaultPipeline。
-		binding.pipeline = _materialShaders.GetOrCreate(material.SourceHash(), material.PixelShader());
-		// 既定マテリアル(生成 PS なし)のパラメータブロックは DefaultMaterialParams(=GpuMaterial 32B)
-		// レイアウト。パストレーサのヒットシェーディングがフル PBR を読める(生成シェーダは近似のみ)。
-		binding.rtDefaultMaterialLayout = material.PixelShader().empty();
-		// レイトレースのヒットシェーディング用アルベド近似: 先頭のテクスチャ参照の解決済み SRV を採用する
-		// (インポートのグラフはアルベドサンプルを最初に接続する慣習。生成マテリアルの完全評価は
-		// レイでは実行できないため近似で持つ。参照なし/未解決は invalid=シェーダが定数色で描く)。
+		// テクスチャの後着/再 cook: GPU 実体キャッシュを retire し、これを参照しているロード済み
+		// マテリアルを detach して再解決させる(結線は SRV をパラメータブロックへ焼き込むため、
+		// テクスチャが後から/新しく届いても自動では直らない)。
+		(void)_bridge.InvalidateTexture(guid);
+		const std::vector<Guid> detachedMaterials{ _resources.DetachMaterialsReferencingTexture(guid) };
+		if (!detachedMaterials.empty())
 		{
-			const Span<const ResMaterial::TextureRef> textures{ material.Textures() };
-			const Span<const std::byte> block{ material.ParamBlock() };
-			if (!textures.empty() && textures[0].offsetInBlock + sizeof(uint32_t) <= block.size())
-			{
-				std::memcpy(&binding.rtAlbedoTextureSrv, block.data() + textures[0].offsetInBlock, sizeof(uint32_t));
-			}
+			ZEN_LOG(LogRenderSceneBinder, Info,
+				u8"テクスチャ後着 {GuidLow}: 参照マテリアル {Count} 件を再解決",
+				guid.low, static_cast<uint64_t>(detachedMaterials.size()));
 		}
-		// 登録は attach/編集時のみ=その場で反映(件数小。dirty range 化は将来)。Upload が容量拡張で
-		// バッファを再生成しても、描画側(MeshFeature)は SRV を record 時に毎フレーム pull するので安全。
-		_materials.Upload();
-		_materialBindings.emplace(guid, binding);
-		return binding;
+		for (const Guid& materialGuid : detachedMaterials)
+		{
+			InvalidateMaterial(materialGuid);
+		}
+
+		// メッシュの reload: GPU 実体キャッシュを retire し、参照する StaticMesh を再同期
+		// (SyncMesh の staleness 規則が新世代 CPU データ → 新 GPU 実体へ差し替える)。
+		const bool meshRetired{ _bridge.InvalidateMesh(guid) };
+		if (meshRetired || (invalidated.detached && invalidated.typeId == ResStaticMesh::kTypeId))
+		{
+			ResyncAllStaticMeshEntities();
+		}
+
+		// attach 時に解決できなかった参照はここで再試行する(wire 順は path→attach だが、
+		// 別コンポーネントの後着 path や再接続の順序ずれに寛容にする)。
+		RetryUnresolvedMeshes();
 	}
 
 	void RenderSceneBinder::InvalidateMaterial(const Guid& guid)
 	{
-		if (_materialBindings.erase(guid) == 0)
+		if (!_bridge.InvalidateMaterialBinding(guid))
 		{
 			return; // 未使用のマテリアル(結線なし)は何もしない
 		}
 		// 対象マテリアルを参照する結線をやり直す。対象追跡は持たないため StaticMesh を全再同期する
 		// (エディタのマテリアル保存時のみの低頻度操作。件数はシーンのメッシュ数)。
+		ResyncAllStaticMeshEntities();
+	}
+
+	void RenderSceneBinder::ResyncAllStaticMeshEntities()
+	{
+		// SyncEntity は binding 群を書き換えるので、先に対象 entity を集めてから同期し直す。
 		std::vector<uint64_t> entityRaws{};
 		for (const auto& [componentId, binding] : _components)
 		{

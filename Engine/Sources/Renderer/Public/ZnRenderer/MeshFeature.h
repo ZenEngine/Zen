@@ -11,6 +11,7 @@
 
 namespace zen
 {
+	class TaskSystem;
 	class MaterialSystem;
 
 	/**
@@ -52,7 +53,9 @@ namespace zen
 	using MeshHandle = dod::slot_map_key64<MeshInstance>;
 
 	/**
-	* メッシュ描画の FeatureProcessor(O3DE RPI 流)。view ごとに DrawPacket を提出する。
+	* メッシュ描画の FeatureProcessor(O3DE RPI 流)。mesh が参加できる draw list(GBuffer /
+	* ShadowDepth / Velocity / Picking / SelectionMask)へ、view の DrawListMask に従い
+	* インスタンス 1 回走査で描画候補を提出する。
 	* PSO はマテリアル由来(MeshMaterialBinding が持つ。所有は MaterialShaderCache)で、feature 自身は
 	* 描画技術を持たない。インスタンスは**保持型**: Acquire/SetTransform/SetMesh/Release のハンドル API で
 	* 増分更新される。毎フレームの仕事は保持データからの DrawPacket 収集のみ。
@@ -104,26 +107,22 @@ namespace zen
 		*/
 		void SetMaterialSystem(const MaterialSystem* materials) { _materials = materials; }
 
+		/**
+		* DrawPacket 収集の並列化に使う TaskSystem(非所有。EngineLoop が注入)。null なら逐次収集。
+		* 収集はインスタンスをチャンク分割して worker で並列構築し、チャンク順(=インスタンス順)に
+		* view へ連結するため、結果の並びは逐次収集と同一(決定的)。
+		*/
+		void SetTaskSystem(TaskSystem* taskSystem) noexcept { _taskSystem = taskSystem; }
+
+		/**
+		* view の DrawListMask が要求する各リストへ、インスタンス 1 回走査で候補を提出する:
+		*  - GBuffer      : マテリアル PSO + b1 設定済み(80B push)
+		*  - ShadowDepth  : PSO 無効/b1=0 の「洗い済み」packet(パス先頭で set-once)
+		*  - Velocity     : 動いたインスタンスのみ(MeshVelocity.slang の 136B push)
+		*  - Picking      : pickingId != 0 のみ(MeshPicking.slang の 80B push)
+		*  - SelectionMask: selected のみ(SelectionOutline.slang の 80B push。複数選択=マスクの合併)
+		*/
 		void CollectDrawPackets(RenderView& view) override;
-
-		/**
-		* TAA velocity 用: transform が前フレームから変わったインスタンスの packet だけを提出する
-		* (静的シーンでは 0 draw)。PSO は呼び側(VelocityPass)が持つため無効ハンドルで積む
-		* (パス先頭で set-once。シャドウ深度パスと同じ規約)。push 定数は MeshVelocity.slang の専用 136B。
-		*/
-		void CollectVelocityPackets(RenderView& view) const;
-
-		/**
-		* GPU ピッキング用: 全インスタンスの packet を pickingId 付き push 定数(MeshPicking.slang の 80B)で
-		* 提出する。PSO/b1 はパス側 set-once(packet は無効/0)。ピック要求のあるフレームだけ呼ばれる。
-		*/
-		void CollectPickingPackets(RenderView& view) const;
-
-		/**
-		* 選択アウトライン用: selected なインスタンスだけをマスク描画 packet(SelectionOutline.slang の 80B)で
-		* 提出する。PSO/b1 はパス側 set-once。複数選択はマスクの合併としてそのまま表現される。
-		*/
-		void CollectSelectionMaskPackets(RenderView& view) const;
 
 		/**
 		* フレーム末に 1 回(EngineLoop::Tick。ビュー数非依存): prevTransform を現 transform へ追従させる。
@@ -133,6 +132,7 @@ namespace zen
 
 	private:
 		rhi::Device& _device;
+		TaskSystem* _taskSystem{ nullptr };          // 収集並列化の供給元(非所有。null = 逐次)
 		const MaterialSystem* _materials{ nullptr }; // 共有マテリアルバッファ(非所有。SRV は毎フレーム pull)
 		dod::slot_map<MeshInstance> _instances{};    // 保持型(handle で増分更新)
 		uint32_t _selectedCount{ 0 };                // 選択中インスタンス数(HasSelection の O(1) 判定)

@@ -14,6 +14,8 @@ struct BloomPassConstants
     float2 targetInvSize; // 1/出力解像度
     float radiusStrength; // up: radius(オクターブ減衰)/ composite: strength
     float pad0;
+    uint2 targetSize;     // 出力解像度(8 の倍数でないサイズの範囲外スレッドを早期 return)
+    uint2 pad12;
 };
 ConstantBuffer<BloomPassConstants> gBloom : register(b2);
 
@@ -43,6 +45,7 @@ float3 ComputePartialAverage(float3 v0, float3 v1, float3 v2, float3 v3)
 [shader("compute")]
 void CsBloomDownsample(uint3 dispatchThreadId : SV_DispatchThreadID)
 {
+    if (any(dispatchThreadId.xy >= gBloom.targetSize)) { return; } // 範囲外スレッド(非8倍数解像度)
     const float2 uv = (float2(dispatchThreadId.xy) + 0.5) * gBloom.targetInvSize;
     DescriptorHandle<Texture2D<float4>> sourceHandle = (DescriptorHandle<Texture2D<float4>>)gBloom.sourceIndex;
     Texture2D<float4> source = sourceHandle;
@@ -78,6 +81,7 @@ void CsBloomDownsample(uint3 dispatchThreadId : SV_DispatchThreadID)
 [shader("compute")]
 void CsBloomUpsample(uint3 dispatchThreadId : SV_DispatchThreadID)
 {
+    if (any(dispatchThreadId.xy >= gBloom.targetSize)) { return; } // 範囲外スレッド(非8倍数解像度)
     const float2 uv = (float2(dispatchThreadId.xy) + 0.5) * gBloom.targetInvSize;
     DescriptorHandle<Texture2D<float4>> currentHandle = (DescriptorHandle<Texture2D<float4>>)gBloom.sourceIndex;
     Texture2D<float4> current = currentHandle;
@@ -108,6 +112,7 @@ void CsBloomUpsample(uint3 dispatchThreadId : SV_DispatchThreadID)
 [shader("compute")]
 void CsBloomComposite(uint3 dispatchThreadId : SV_DispatchThreadID)
 {
+    if (any(dispatchThreadId.xy >= gBloom.targetSize)) { return; } // 範囲外スレッド(非8倍数解像度)
     const float2 uv = (float2(dispatchThreadId.xy) + 0.5) * gBloom.targetInvSize;
     DescriptorHandle<Texture2D<float4>> sceneHandle = (DescriptorHandle<Texture2D<float4>>)gBloom.sourceIndex;
     Texture2D<float4> scene = sceneHandle;

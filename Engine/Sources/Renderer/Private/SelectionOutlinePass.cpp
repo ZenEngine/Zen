@@ -1,5 +1,4 @@
 #include "SelectionOutlinePass.h"
-#include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRenderCore/RenderView.h>
@@ -70,11 +69,11 @@ namespace zen
 	}
 
 	RGTextureHandle SelectionOutlinePass::AddPass(RenderGraph& graph, RGTextureHandle ldrColor,
-		const MeshFeature* meshes, RenderView& view)
+		Span<const DrawPacket> packets, RenderView& view)
 	{
-		if (meshes == nullptr || !meshes->HasSelection())
+		if (packets.empty())
 		{
-			return ldrColor; // 選択なし = 何もしない(パスも積まない)
+			return ldrColor; // 選択なし = 何もしない(パスも積まない。HasSelection ゲートは mask 側)
 		}
 
 		const uint32_t width{ view.Width() };
@@ -88,15 +87,7 @@ namespace zen
 		maskDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
 		const RGTextureHandle maskTexture{ graph.CreateTexture(u8"SelectionMask", maskDesc) };
 
-		// 選択インスタンスの packet をローカル view へ収集 → graph メモリへ。
-		RenderView maskView{};
-		meshes->CollectSelectionMaskPackets(maskView);
-		const Span<const DrawPacket> collected{ maskView.GetDrawPackets() };
-		const Span<DrawPacket> packets{ graph.AllocateFrameArray<DrawPacket>(collected.size()) };
-		if (!collected.empty())
-		{
-			std::memcpy(packets.data(), collected.data(), collected.size() * sizeof(DrawPacket));
-		}
+		// packet は MeshFeature が SelectionMask リストへ提出済み(graph フレームメモリ上の span を受け取る)。
 
 		// ---- パス 1: マスク描画。 ----
 		struct MaskPassData

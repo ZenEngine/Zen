@@ -12,6 +12,10 @@
 #include <deque>
 #include <memory>
 #include <ZnCore/Containers/Span.h>
+#include <array>
+#include <atomic>
+#include <memory>
+#include <mutex>
 #include <vector>
 
 // TracyのGPUプロファイリングコンテキスト。前方宣言のみ(TRACY_ENABLE時に実体が定義される)。
@@ -89,8 +93,11 @@ namespace zen::rhi
 	};
 
 	/**
-	* フレームリング式のリニアアロケータ(UPLOADヒープ)。
-	* 毎ドローの定数など、当該フレームのGPU完了までしか生きないデータ用。
+	* フレームリング1スロット分のトランジェント(upload)アロケータ(UPLOAD ヒープ。
+	* 毎ドローの定数など、当該フレームの GPU 完了までしか生きないデータ用)。
+	* Allocate は**複数の記録スレッドから並列に呼べる**(RenderGraph の並列コマンド記録が
+	* パス定数 upload に使うための機能要求): チャンク内は offset の CAS で確保し、
+	* チャンク追加(稀)のみ mutex。Reset/ReleaseAll は単一スレッド(フレーム境界)前提。
 	*/
 	class TransientAllocatorD3D12 final
 	{
@@ -110,12 +117,16 @@ namespace zen::rhi
 			uint8_t* cpuBase{ nullptr };
 			GpuVirtualAddress gpuBase{ 0 };
 			uint64_t size{ 0 };
-			uint64_t offset{ 0 };
+			std::atomic<uint64_t> offset{ 0 }; // CAS 確保(並列 Allocate)
 			/** チャンク全体のraw SRV。デバイス生存中は解放しない。 */
 			DescriptorIndex srvIndex{ InvalidBindlessIndex };
 		};
-		std::vector<Chunk> _chunks{};
-		uint32_t _currentChunk{ 0 };
+		// 並列 Allocate 中でも既存チャンク参照が無効化されないよう、固定スロット+公開カウントで持つ
+		// (成長は mutex 下で末尾に追加し、カウントを release 公開。読みは acquire)。
+		static constexpr size_t kMaxChunks{ 64 };
+		std::array<std::unique_ptr<Chunk>, kMaxChunks> _chunks{};
+		std::atomic<uint32_t> _chunkCount{ 0 };
+		std::mutex _growthMutex{};
 	};
 
 	/**
@@ -123,7 +134,10 @@ namespace zen::rhi
 	*
 	* スレッディングモデル:
 	* - Create/Destroy/AcquireContext/Submit/BeginFrame/EndFrameは単一スレッド(レンダースレッド)前提。
-	* - 並列化されるのはCommandContextへのコマンド記録のみ。
+	* - 並列化されるのはCommandContextへのコマンド記録のみ(1コンテキスト=1スレッド)。
+	* - 記録スレッドから呼べるのは AllocateTransient / AllocateTimestamp(内部同期済み)と、
+	*   生成済み view/descriptor の読み取り getter のみ。**view の遅延生成(GetSrvIndex 等の初回)は
+	*   不可**=記録前に単一スレッドで解決しておくこと(RenderGraph は Execute 冒頭で全ビューを実体化する)。
 	*
 	* 破棄は明示的(DestroyTexture等)。内部でGPUのフェンス完了まで遅延解放されるため、
 	* 「投入済みのフレームで使用中のリソース」をそのまま破棄してよい。
@@ -415,7 +429,7 @@ namespace zen::rhi
 		TRefCountPtr<ID3D12Resource> _timestampReadback{};
 		const uint64_t* _timestampReadbackData{ nullptr };
 		uint64_t _timestampFrequencies[static_cast<uint8_t>(CommandQueueType::Count)]{};
-		uint32_t _timestampCounts[MaxFramesInFlight]{};
+		std::atomic<uint32_t> _timestampCounts[MaxFramesInFlight]{}; // 並列記録中の AllocateTimestamp 用(fetch_add)
 		/** 現在のリングスロットに残っていた、MaxFramesInFlight前のフレームのタイムスタンプ数。 */
 		uint32_t _completedTimestampCount{ 0 };
 

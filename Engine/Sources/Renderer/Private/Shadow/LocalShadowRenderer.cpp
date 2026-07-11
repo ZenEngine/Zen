@@ -98,7 +98,6 @@ namespace zen
 				output.spotMatrices[i] = viewProj;
 
 				const rhi::GpuVirtualAddress viewConstants{ AllocateShadowViewConstants(_device, viewProj) };
-				const Span<DrawPacket> shadowPackets{ CloneShadowPackets(graph, packets) };
 
 				rhi::TextureDesc depthDesc{};
 				depthDesc.width = _settings.spotResolution;
@@ -118,7 +117,7 @@ namespace zen
 					[&](RasterPassBuilder& builder, SpotPassData& passData)
 					{
 						passData.depth = builder.UseDepthTarget(graph.CreateDSV(shadowMap), rhi::DepthStencilTargetAction::Clear_Store, 1.0f);
-						passData.packets = Span<const DrawPacket>{ shadowPackets.data(), shadowPackets.size() };
+						passData.packets = packets;
 					},
 					[pipeline = _depthPipeline, viewConstants](
 						const RenderGraphRegistry&, const SpotPassData& passData, rhi::CommandContext& commandContext)
@@ -167,7 +166,6 @@ namespace zen
 				const Vector3f back{ -basis.forward.GetX(), -basis.forward.GetY(), -basis.forward.GetZ() };
 				const Matrix44f viewProj{ proj * MakeLightView(basis.right, basis.up, back, position) };
 				const rhi::GpuVirtualAddress viewConstants{ AllocateShadowViewConstants(_device, viewProj) };
-				const Span<DrawPacket> shadowPackets{ CloneShadowPackets(graph, packets) };
 
 				rhi::TextureDesc distanceDesc{};
 				distanceDesc.width = _settings.pointResolution;
@@ -198,7 +196,7 @@ namespace zen
 						passData.distance = builder.UseColorTarget(graph.CreateRTV(distanceMap), rhi::RenderTargetAction::Clear_Store,
 							LinearColor{ 1.0f, 1.0f, 1.0f, 1.0f });
 						passData.depth = builder.UseDepthTarget(graph.CreateDSV(faceDepth), rhi::DepthStencilTargetAction::Clear_DontStore, 1.0f);
-						passData.packets = Span<const DrawPacket>{ shadowPackets.data(), shadowPackets.size() };
+						passData.packets = packets;
 					},
 					[device = &_device, pipeline = _distancePipeline, viewConstants,
 						lightX = position.GetX(), lightY = position.GetY(), lightZ = position.GetZ(), invRange = 1.0f / range](

@@ -289,6 +289,14 @@ namespace zen
 
 		void Shutdown();
 
+		/**
+		* デバッグ用の単一スレッドモード。true の間、TaskGroup::Launch と ParallelFor は worker へ
+		* fork せず呼び出しスレッドで inline 実行する(データ競合の切り分け・決定的な再現用)。
+		* Launch/LaunchAfter/TaskGraph の挙動は変えない。切替はフレーム境界で行うこと。
+		*/
+		void SetSingleThreaded(bool singleThreaded) noexcept;
+		[[nodiscard]] bool IsSingleThreaded() const noexcept;
+
 		[[nodiscard]] uint32_t GetWorkerCount() const noexcept;
 		[[nodiscard]] bool IsShutdownRequested() const noexcept;
 
@@ -520,8 +528,9 @@ namespace zen
 				function(begin, end);
 			};
 
-		if (TaskSystem::IsWorkerThread())
+		if (TaskSystem::IsWorkerThread() || tasks.IsSingleThreaded())
 		{
+			// worker 上(ネスト)または単一スレッドモード(デバッグ)では fork せず inline 実行する。
 			for (size_t begin{ 0 }; begin < desc.count; begin += batchSize)
 			{
 				const size_t end{ (begin + batchSize < desc.count) ? begin + batchSize : desc.count };

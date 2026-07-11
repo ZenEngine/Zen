@@ -3,6 +3,7 @@
 #include <ZnRhi/RhiTypes.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnCore/Strings/String.h>
+#include <mutex>
 #include <span>
 #include <vector>
 
@@ -61,6 +62,7 @@ namespace zen
 
 		rhi::Device& _device;
 		std::vector<PassRange> _ringRanges[rhi::MaxFramesInFlight]{};
+		std::mutex _recordMutex{}; // RecordPassRange は並列記録スレッドから呼ばれる
 		uint64_t _frameCount{ 0 };
 		uint32_t _ringIndex{ 0 };
 		std::vector<PassTiming> _latestTimings{};

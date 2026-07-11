@@ -1,36 +1,63 @@
 #include <ZnRenderer/MaterialShaderCache.h>
+#include "GBufferPass.h" // G-Buffer MRT フォーマットの単一定義(ターゲットとの不一致防止)
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Containers/InlineString.h>
 
 namespace zen
 {
+	namespace
+	{
+		/** 頂点経路 → 共有 VS エントリ(package, entry)。経路を足すときはここに 1 行足す。 */
+		struct VertexEntry final
+		{
+			const char* package;
+			const char* entry;
+		};
+		[[nodiscard]] VertexEntry VertexEntryOf(MaterialVertexPath path) noexcept
+		{
+			switch (path)
+			{
+			case MaterialVertexPath::Standard:
+			default:
+				return VertexEntry{ "Passes.MeshGBuffer", "VsMeshGBufferMaterial" };
+			}
+		}
+	}
+
 	MaterialShaderCache::MaterialShaderCache(rhi::Device& device, ShaderLibrary& shaders)
 		: _device{ device }
 		, _shaders{ shaders }
 	{
-		// 既定マテリアル(固定 PBR)。エンジン組み込みの PS を使う。
-		_defaultPipeline = CreateGBufferPipeline(
+		// 既定マテリアル(固定 PBR)。エンジン組み込みの PS を頂点経路ごとの共有 VS と組む。
+		// (Meshlet 経路の既定 PSO は経路追加時にここへ足す。)
+		_defaultPipelines[static_cast<size_t>(MaterialVertexPath::Standard)] = CreateGBufferPipeline(
+			MaterialVertexPath::Standard,
 			shaders.GetBytecode("Passes.MeshGBuffer", "PsMeshGBufferDefault"), u8"MeshGBufferDefaultPipeline");
 	}
 
 	MaterialShaderCache::~MaterialShaderCache()
 	{
-		for (auto& [hash, pipeline] : _pipelines)
+		for (auto& [key, pipeline] : _pipelines)
 		{
 			if (pipeline.IsValid()) { _device.DestroyPipeline(pipeline); }
 		}
-		if (_defaultPipeline.IsValid()) { _device.DestroyPipeline(_defaultPipeline); }
+		for (rhi::PipelineHandle& pipeline : _defaultPipelines)
+		{
+			if (pipeline.IsValid()) { _device.DestroyPipeline(pipeline); }
+		}
 	}
 
-	rhi::PipelineHandle MaterialShaderCache::GetOrCreate(std::string_view sourceHash, Span<const std::byte> psBytecode)
+	rhi::PipelineHandle MaterialShaderCache::GetOrCreate(
+		std::string_view sourceHash, Span<const std::byte> psBytecode, MaterialVertexPath path)
 	{
 		if (sourceHash.empty() || psBytecode.empty())
 		{
-			return _defaultPipeline;
+			return DefaultPipeline(path);
 		}
 
-		const auto it{ _pipelines.find(std::string{ sourceHash }) };
+		PipelineKey key{ std::string{ sourceHash }, path };
+		const auto it{ _pipelines.find(key) };
 		if (it != _pipelines.end())
 		{
 			return it->second;
@@ -43,22 +70,23 @@ namespace zen
 		debugName.Append(TStringView<char8_t>{ reinterpret_cast<const char8_t*>(sourceHash.data()),
 			sourceHash.size() < 16 ? sourceHash.size() : 16 });
 
-		const rhi::PipelineHandle pipeline{ CreateGBufferPipeline(psBytecode, debugName.c_str()) };
+		const rhi::PipelineHandle pipeline{ CreateGBufferPipeline(path, psBytecode, debugName.c_str()) };
 		if (!pipeline.IsValid())
 		{
-			return _defaultPipeline; // 生成失敗はフォールバックで描画継続(エディタを止めない)
+			return DefaultPipeline(path); // 生成失敗はフォールバックで描画継続(エディタを止めない)
 		}
-		_pipelines.emplace(std::string{ sourceHash }, pipeline);
+		_pipelines.emplace(std::move(key), pipeline);
 		return pipeline;
 	}
 
 	rhi::PipelineHandle MaterialShaderCache::CreateGBufferPipeline(
-		Span<const std::byte> psBytecode, const char8_t* debugName) const
+		MaterialVertexPath path, Span<const std::byte> psBytecode, const char8_t* debugName) const
 	{
 		// G-Buffer パス固定のステート(MRT 3 枚 + reverse-Z 深度)。パス/ステートの次元を足すときは
 		// キーと一緒にここをパラメータ化する。
+		const VertexEntry vertex{ VertexEntryOf(path) };
 		rhi::GraphicsPipelineDesc desc{};
-		desc.vertexShader = _shaders.GetBytecode("Passes.MeshGBuffer", "VsMeshGBufferMaterial");
+		desc.vertexShader = _shaders.GetBytecode(vertex.package, vertex.entry);
 		desc.pixelShader = psBytecode;
 		desc.topology = rhi::PrimitiveTopology::TriangleList;
 		desc.raster.cullMode = rhi::CullMode::Back;
@@ -66,10 +94,10 @@ namespace zen
 		desc.depthStencil.depthWriteEnable = true;
 		desc.depthStencil.depthCompareOp = rhi::CompareOp::Greater; // reverse-Z
 		desc.numColorTargets = 3;
-		desc.colorFormats[0] = rhi::TextureFormat::B8G8R8A8_Unorm; // baseColor
-		desc.colorFormats[1] = rhi::TextureFormat::R16G16_Float;   // 法線(octahedral)
-		desc.colorFormats[2] = rhi::TextureFormat::R8G8_Unorm;     // roughness, metallic
-		desc.depthFormat = rhi::TextureFormat::D32_Float;
+		desc.colorFormats[0] = kGBufferBaseColorFormat;        // baseColor
+		desc.colorFormats[1] = kGBufferNormalFormat;           // 法線(octahedral)
+		desc.colorFormats[2] = kGBufferRoughnessMetallicFormat; // roughness, metallic
+		desc.depthFormat = kGBufferDepthFormat;
 		desc.debugName = debugName;
 		return _device.CreateGraphicsPipeline(desc);
 	}

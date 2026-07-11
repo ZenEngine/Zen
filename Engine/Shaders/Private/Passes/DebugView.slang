@@ -112,9 +112,17 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
     }
     case kDebugViewSsao:
     {
-        DescriptorHandle<Texture2D<uint>> ssaoHandle = (DescriptorHandle<Texture2D<uint>>)gDebugViewConstants.ssaoIndex;
-        Texture2D<uint> ssaoTex = ssaoHandle;
-        color = (float(ssaoTex.Load(int3(pixel, 0))) / 255.0).xxx;
+        // SSAO Off(r.SSAO.Quality 0)のときは AO term が無い=遮蔽なし(白)を表示する。
+        if (gDebugViewConstants.ssaoIndex == 0xFFFFFFFF)
+        {
+            color = float3(1.0, 1.0, 1.0);
+        }
+        else
+        {
+            DescriptorHandle<Texture2D<uint>> ssaoHandle = (DescriptorHandle<Texture2D<uint>>)gDebugViewConstants.ssaoIndex;
+            Texture2D<uint> ssaoTex = ssaoHandle;
+            color = (float(ssaoTex.Load(int3(pixel, 0))) / 255.0).xxx;
+        }
         break;
     }
     case kDebugViewSceneColorHdr:

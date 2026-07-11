@@ -1,4 +1,6 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnCore/Console/Console.h>
+#include <ZnCore/Tasks/TaskSystem.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnRhi/RhiGpuProfiling.h>
@@ -417,10 +419,19 @@ namespace zen
 	// RenderGraph: リソース・ビュー宣言
 	//----------------------------------------------------------------------
 
-	RenderGraph::RenderGraph(rhi::Device& device, RenderGraphResourcePool& pool, RenderGraphProfiler* profiler)
+	namespace
+	{
+		// バッチ単位の並列コマンド記録(TaskSystem が配線されている場合のみ効く)。切り分け用に off 可。
+		CVarBool GCVarParallelRecording{ u8"r.ParallelRecording", true,
+			u8"RenderGraph のコマンド記録をバッチ単位で並列化: 0=Off(逐次) 1=On" };
+	}
+
+	RenderGraph::RenderGraph(rhi::Device& device, RenderGraphResourcePool& pool, RenderGraphProfiler* profiler,
+		TaskSystem* taskSystem)
 		: _device{ device }
 		, _pool{ pool }
 		, _profiler{ profiler }
+		, _taskSystem{ taskSystem }
 	{
 		// グラフ構築ごとに一意な世代を採番する(0 は無効トークン用に予約=1 から始める)。
 		// RGBufferRead/WriteAccess トークンに焼き込み、別フレーム/別グラフのトークンを別グラフで解決したら assert で弾く。
@@ -1262,8 +1273,103 @@ namespace zen
 		ZEN_PROFILE_ZONE_NAMED("RenderGraph::Execute");
 		ZEN_EXPECTS(_compiled);
 
+		// ---- フェーズ0(単一スレッド): 全ビューをデバイスへ実体化する。 ----
+		// デバイス側の遅延生成(bindless 割当/ディスクリプタ確保)は非スレッドセーフのため、記録の
+		// fork より前にここで済ませる(Compile ではなく Execute に置くのは、Compile のみ行い実行しない
+		// 経路=テスト/エクスポートがデバイスへ触れないようにするため)。
+		MaterializeViews();
+
+		// ---- フェーズ1(単一スレッド): 記録区間(セグメント)を決め、コンテキストを先行取得する。 ----
+		// バッチ(キュー連続区間)をさらにパス連続区間へ分割する。同一キューへ区間順に Submit すれば
+		// 単一コンテキストと同じコマンド列になるので、区間ごとに別コンテキストで並列記録できる。
+		// 全パスが単一キュー=単一バッチでも並列になるのはこの分割のおかげ。
+		struct Segment final
+		{
+			uint16_t batchIndex{ 0 };
+			uint16_t firstPass{ 0 };  // batch.passIndices 内のオフセット
+			uint16_t passCount{ 0 };
+			bool lastOfBatch{ false }; // バッチ末尾の区間(handoff バリアを併記する)
+			rhi::CommandContext* context{ nullptr };
+		};
+
+		const bool parallel{ _taskSystem != nullptr && GCVarParallelRecording.Get() };
+		constexpr uint16_t kMinPassesPerSegment{ 4 }; // 記録タスクの最低粒度(発行コストの回収ライン)
+		const uint32_t workerCount{ parallel ? _taskSystem->GetWorkerCount() : 0 };
+
+		std::pmr::vector<Segment> segments{ &_memoryResource };
+		for (uint16_t batchIndex{ 0 }; batchIndex < _batches.size(); ++batchIndex)
+		{
+			const Batch& batch{ _batches[batchIndex] };
+			const uint16_t passCount{ static_cast<uint16_t>(batch.passIndices.size()) };
+			uint16_t segmentCount{ 1 };
+			if (parallel && workerCount > 1 && passCount > kMinPassesPerSegment)
+			{
+				const uint16_t byGranularity{ static_cast<uint16_t>(passCount / kMinPassesPerSegment) };
+				segmentCount = byGranularity < workerCount ? byGranularity : static_cast<uint16_t>(workerCount);
+				if (segmentCount == 0)
+				{
+					segmentCount = 1;
+				}
+			}
+			const uint16_t perSegment{ static_cast<uint16_t>((passCount + segmentCount - 1) / segmentCount) };
+			for (uint16_t first{ 0 }; first < passCount; first = static_cast<uint16_t>(first + perSegment))
+			{
+				const uint16_t count{ static_cast<uint16_t>(
+					(first + perSegment < passCount) ? perSegment : passCount - first) };
+				segments.push_back(Segment
+					{
+						.batchIndex = batchIndex,
+						.firstPass = first,
+						.passCount = count,
+						.lastOfBatch = (first + count == passCount),
+						.context = _device.AcquireContext(batch.queue) // 取得は単一スレッドのここで
+					});
+			}
+			// 空バッチ(パス0)でも handoff バリアがあり得るため、区間を最低1つ確保する。
+			if (passCount == 0)
+			{
+				segments.push_back(Segment
+					{
+						.batchIndex = batchIndex,
+						.firstPass = 0,
+						.passCount = 0,
+						.lastOfBatch = true,
+						.context = _device.AcquireContext(batch.queue)
+					});
+			}
+		}
+
+		// ---- フェーズ2: 区間単位の記録(1区間=1コンテキスト=1スレッド)。 ----
+		// 記録中に触れる共有状態は同期済みのものだけ(AllocateTransient/AllocateTimestamp=内部同期、
+		// ビュー index=フェーズ0で実体化済み=読み取りのみ、Tracy query=atomic、profiler=内部 mutex)。
+		if (parallel && segments.size() > 1)
+		{
+			TaskGroup group{ *_taskSystem };
+			for (Segment& segment : segments)
+			{
+				group.Launch(TaskDesc{ .name = u8"RenderGraph.Record" },
+					[this, &segment]
+					{
+						RecordSegment(_batches[segment.batchIndex], segment.firstPass, segment.passCount,
+							*segment.context, segment.lastOfBatch);
+					});
+			}
+			group.Wait();
+		}
+		else
+		{
+			for (Segment& segment : segments)
+			{
+				RecordSegment(_batches[segment.batchIndex], segment.firstPass, segment.passCount,
+					*segment.context, segment.lastOfBatch);
+			}
+		}
+
+		// ---- フェーズ3(単一スレッド): バッチ順に GPU 依存を積み、区間コンテキストを順に Submit する。 ----
+		// waitBatches は常に前方のバッチを指すため、順に Submit すれば依存先の syncPoint は確定済み。
 		rhi::SyncPoint lastGraphicsSync{};
 		uint16_t lastComputeBatch{ InvalidIndex16 };
+		size_t segmentCursor{ 0 };
 
 		for (uint16_t batchIndex{ 0 }; batchIndex < _batches.size(); ++batchIndex)
 		{
@@ -1277,27 +1383,16 @@ namespace zen
 				queue.WaitGpu(_batches[waitBatch].syncPoint);
 			}
 
-			rhi::CommandContext* commandContext{ _device.AcquireContext(batch.queue) };
-
-			for (const uint16_t passIndex : batch.passIndices)
+			// このバッチの区間コンテキストを記録順に集めて 1 回で Submit する。
+			std::pmr::vector<rhi::CommandContext*> contexts{ &_memoryResource };
+			while (segmentCursor < segments.size() && segments[segmentCursor].batchIndex == batchIndex)
 			{
-				ExecutePass(*_passes[passIndex], *commandContext);
+				contexts.push_back(segments[segmentCursor].context);
+				++segmentCursor;
 			}
-
-			// 後続の非同期バッチへの引き渡し遷移(このバッチのSignal前に完了する)。
-			if (!batch.handoffTextureBarriers.empty())
-			{
-				commandContext->TextureLayoutBarrier(Span{ batch.handoffTextureBarriers.data(), batch.handoffTextureBarriers.size() });
-			}
-			if (batch.hasHandoffGlobalBarrier)
-			{
-				commandContext->Barrier(batch.handoffGlobalBarrier);
-			}
-
-			rhi::CommandContext* contexts[]{ commandContext };
 			{
 				ZEN_PROFILE_ZONE_NAMED("Queue::Submit");
-				batch.syncPoint = queue.Submit(contexts);
+				batch.syncPoint = queue.Submit(Span{ contexts.data(), contexts.size() });
 			}
 
 			if (batch.queue == rhi::CommandQueueType::Graphics)
@@ -1356,6 +1451,84 @@ namespace zen
 
 		ReleaseTransients();
 		return lastGraphicsSync;
+	}
+
+	void RenderGraph::RecordSegment(Batch& batch, uint16_t firstPass, uint16_t passCount,
+		rhi::CommandContext& context, bool emitHandoff)
+	{
+		ZEN_PROFILE_ZONE_NAMED("RenderGraph::RecordSegment");
+
+		for (uint16_t i{ 0 }; i < passCount; ++i)
+		{
+			const uint16_t passIndex{ batch.passIndices[firstPass + i] };
+			ExecutePass(*_passes[passIndex], context);
+		}
+
+		if (emitHandoff)
+		{
+			// 後続の非同期バッチへの引き渡し遷移(このバッチのSignal前に完了する)。
+			if (!batch.handoffTextureBarriers.empty())
+			{
+				context.TextureLayoutBarrier(Span{ batch.handoffTextureBarriers.data(), batch.handoffTextureBarriers.size() });
+			}
+			if (batch.hasHandoffGlobalBarrier)
+			{
+				context.Barrier(batch.handoffGlobalBarrier);
+			}
+		}
+	}
+
+	void RenderGraph::MaterializeViews()
+	{
+		ZEN_PROFILE_ZONE_NAMED("RenderGraph::MaterializeViews");
+
+		// 宣言済みの全ビューを単一スレッドでデバイスへ実体化しておく(SRV/UAV=bindless index、
+		// RTV/DSV=CPU descriptor)。並列コマンド記録の前提(Execute 冒頭・fork 前に呼ぶ)。
+		// 副次効果として実行中の生成ヒッチも消える。culled パス専用のビュー(physical 未確保)はスキップ。
+		for (const TextureViewRecord& record : _textureViews)
+		{
+			const rhi::TextureHandle physical{ _textures[record.textureIndex].physical };
+			if (!physical.IsValid())
+			{
+				continue; // culled(実体化されていない)
+			}
+
+			rhi::TextureViewDesc viewDesc{};
+			viewDesc.dimension = record.dimension;
+			viewDesc.baseMip = static_cast<uint8_t>(record.baseMip);
+			viewDesc.mipCount = static_cast<uint8_t>(record.mipCount);
+			viewDesc.firstSlice = record.baseSlice;
+			viewDesc.sliceCount = record.sliceCount;
+			// グラフの slice ドメイン全域は既定(0 = 残り全部)へ翻訳する(registry の解決と同一規則)。
+			if (record.baseSlice == 0 && record.sliceCount == _textures[record.textureIndex].SliceCount())
+			{
+				viewDesc.sliceCount = 0;
+			}
+
+			switch (record.type)
+			{
+			case RGViewType::Srv:
+				viewDesc.colorSpace = record.colorSpace;
+				(void)_device.GetSrvIndex(physical, viewDesc);
+				break;
+			case RGViewType::Uav:
+				(void)_device.GetUavIndex(physical, viewDesc);
+				break;
+			case RGViewType::Rtv:
+				(void)_device.GetRtvDescriptor(physical, static_cast<uint8_t>(record.baseMip),
+					record.baseSlice, record.sliceCount);
+				break;
+			case RGViewType::Dsv:
+				// readOnly は使用パス側の属性のため両方温める(生成は冪等・低コスト)。
+				(void)_device.GetDsvDescriptor(physical, static_cast<uint8_t>(record.baseMip),
+					record.baseSlice, record.sliceCount, false);
+				(void)_device.GetDsvDescriptor(physical, static_cast<uint8_t>(record.baseMip),
+					record.baseSlice, record.sliceCount, true);
+				break;
+			default:
+				break;
+			}
+		}
 	}
 
 	void RenderGraph::ExecutePass(RenderGraphPass& pass, rhi::CommandContext& commandContext)

@@ -44,6 +44,13 @@ namespace zen
 		*/
 		void Render(rhi::CommandContext& commandContext);
 
+		/**
+		* ImGuiの動的テクスチャ要求(フォントatlasの生成/更新/破棄)を全て処理する。
+		* ゲームUI(UiBatchRenderer)はImGuiパスより先に実行されるため、atlasに相乗りする
+		* テキストを描く前に呼ぶこと(Render 内でも同処理が走る=二重呼びは無害)。
+		*/
+		void ProcessTextureRequests();
+
 	private:
 		void SetupFonts();
 		void CreatePipeline();

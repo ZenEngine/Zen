@@ -1,17 +1,19 @@
 #include <ZnEngine/Assets/ResTexture.h>
 #include <ZnTextureCook/CookedTexture.h>
-#include <ZnRhi/Rhi.h>
 #include <utility>
 
 namespace zen
 {
 	ResTexture ResTexture::FromPixels(
-		rhi::Device& device, GpuUploadManager& uploads, uint32_t width, uint32_t height, rhi::TextureFormat format,
+		uint32_t width, uint32_t height, rhi::TextureFormat format,
 		Span<const std::byte> pixels, const Guid& sourceGuid)
 	{
 		ResTexture asset{};
 		asset.SetSourceGuid(sourceGuid);
-		asset._renderResource = TextureRenderResource::Create(device, uploads, width, height, format, pixels, false, u8"Texture");
+		asset._width = width;
+		asset._height = height;
+		asset._format = format;
+		asset._pixels.assign(pixels.begin(), pixels.end());
 		return asset;
 	}
 
@@ -35,24 +37,7 @@ namespace zen
 		default:                            _format = rhi::TextureFormat::R8G8B8A8_Unorm; break;
 		}
 		_srgb = cooked.srgb;
-		_pixels = std::move(cooked.data);
+		_pixels = std::move(cooked.data); // CPU ピクセルは保持する(GPU 化の源泉はブリッジ層が引く)
 		return true;
-	}
-
-	void ResTexture::PostLoad(const ResourceInitContext& ctx)
-	{
-		if (_pixels.empty())
-		{
-			return;
-		}
-		_renderResource = TextureRenderResource::Create(
-			ctx.device, ctx.uploads, _width, _height, _format,
-			Span<const std::byte>{ _pixels.data(), _pixels.size() }, _srgb, u8"Texture");
-		_pixels = {}; // GPU 化後の CPU コピーは解放。
-	}
-
-	void ResTexture::Destroy(rhi::Device& device)
-	{
-		_renderResource.Destroy(device);
 	}
 }

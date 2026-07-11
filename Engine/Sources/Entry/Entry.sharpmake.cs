@@ -62,7 +62,8 @@ namespace Zen
             }
             else
             {
-                AddFirstPartyWholeArchive(conf, "Core", "AppCore", "Engine", "EditorRuntime", "Ui", "FileSystem", "Rhi", "RenderCore", "Development");
+                // RenderIntegration: WorldRenderAttachment の TypeRegistrar(リフレクション静的登録)を保持する。
+                AddFirstPartyWholeArchive(conf, "Core", "AppCore", "Engine", "EditorRuntime", "Ui", "FileSystem", "Rhi", "RenderCore", "RenderIntegration", "Development");
             }
         }
     }

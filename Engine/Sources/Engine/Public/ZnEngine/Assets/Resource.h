@@ -1,14 +1,14 @@
 #pragma once
-#include <ZnRhi/RhiFwd.h>
+#include <ZnEngine/EngineApi.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Containers/Span.h>
+#include <atomic>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 
 namespace zen
 {
-	class GpuUploadManager; // ZnRenderCore/GpuUploadManager.h
 	class ResourceManager;
 	struct AssetFileHeader;
 
@@ -26,23 +26,18 @@ namespace zen
 	};
 
 	/**
-	* PostLoad(GPU 初期化)に渡す文脈。device / バッチアップローダ / 参照 Resource 解決用の
-	* ResourceManager を束ねる(いずれも参照のみ・非所有。uploads の所有とライフサイクルは EngineLoop 側)。
-	*/
-	struct ResourceInitContext final
-	{
-		rhi::Device& device;
-		GpuUploadManager& uploads;
-		ResourceManager& resources;
-	};
-
-	/**
-	* ランタイム資産(runtime object)の多相基底。ロードのライフサイクルを2段に分ける:
-	*   ① Serialize : cooked payload/bulk → 自身の CPU データフィールドを復元(device 非依存)。
-	*   ② PostLoad  : 復元済み CPU データから GPU リソース等を初期化(device + 参照解決が要る)。
-	*   ③ Destroy   : GPU リソースを破棄(data-only 資産は no-op)。device 破棄より前に呼ぶ。
+	* ランタイム資産(runtime object)の多相基底(**純 CPU データ**)。ロードは `Serialize`
+	* (cooked payload/bulk → 自身の CPU データフィールドを復元)の 1 段のみ。
+	* GPU 実体はここでは持たない — Guid→GPU 実体の対応はブリッジ層(RenderIntegration のキャッシュ群)が
+	* 持つ(Engine は Renderer を知らず、device 無しで動く=ヘッドレス/cook ツールで再利用可能)。
 	*
-	* ResourceManager が生成・所有し `unique_ptr<Resource>` で束ねる。汎用 `Load<T>`(assetTypeId→factory)が ①→② を駆動。
+	* **寿命モデル(O3DE 型の identity/インスタンス分離)**: identity は Guid で安定、メモリは世代ごとの
+	* 別インスタンス。ResourceManager の登録(正本)エントリが所有ピンを持ち、消費側は `TResourcePtr` の
+	* 侵入参照カウントでピンする。ホットリロードは「新インスタンスをロード → 消費側が再バインド →
+	* 旧世代は最後の Release で自然死」(in-place 書き換えはしない)。カウントが 0 になった非正本は
+	* owner(ResourceManager)の dead row に積まれ、フレーム末に delete される。
+	* owner が既に無い(マネージャ破棄後の zombie)場合は自己 delete。
+	*
 	* `TypeId()` は非 RTTI 環境での安全な down-cast 用(ResourceManager が `TypeId()==T::kTypeId` を確かめて static_cast)。
 	* 仮想 dispatch は ResourceManager と同じ ZnEngine 内で起きるため DLL 越境の vtable 問題は無い。
 	*/
@@ -61,23 +56,32 @@ namespace zen
 			return false;
 		}
 
-		/** 復元済み CPU データから GPU リソース等を初期化する(既定 no-op = data-only)。 */
-		virtual void PostLoad(const ResourceInitContext& ctx)
-		{
-			(void)ctx;
-		}
-
-		/** GPU リソースを破棄する(既定 no-op = data-only)。 */
-		virtual void Destroy(rhi::Device& device)
-		{
-			(void)device;
-		}
-
 		[[nodiscard]] const Guid& SourceGuid() const noexcept { return _guid; }
 		void SetSourceGuid(const Guid& guid) noexcept { _guid = guid; }
 
+		//--- 侵入参照カウント(TResourcePtr が呼ぶ。const 参照から数えるため const)。
+		void AddRef() const noexcept { _refCount.fetch_add(1, std::memory_order_relaxed); }
+		/** 参照を放す。0 になったら owner の dead row へ(owner 無しは自己 delete)。DLL 越境のため out-of-line。 */
+		ZNENGINE_API void Release() const noexcept;
+		[[nodiscard]] uint32_t RefCount() const noexcept { return _refCount.load(std::memory_order_relaxed); }
+
 	protected:
+		Resource() = default;
+		// 参照カウント/owner はインスタンス固有(移動・コピーで運ばない)。登録済み Resource が移動される
+		// ことはない(unique_ptr 所有)ため、これは Add<T>(T&&)/FromRecord 等の「登録前の値運搬」専用。
+		Resource(const Resource& other) noexcept : _guid{ other._guid } {}
+		Resource(Resource&& other) noexcept : _guid{ other._guid } {}
+		Resource& operator=(const Resource& other) noexcept { _guid = other._guid; return *this; }
+		Resource& operator=(Resource&& other) noexcept { _guid = other._guid; return *this; }
+
 		Guid _guid{};
+
+	private:
+		friend class ResourceManager;
+		mutable std::atomic<uint32_t> _refCount{ 0 };
+		ResourceManager* _owner{ nullptr }; // 非所有 backptr(死亡通知先。マネージャ破棄で null 化=zombie)
+		bool _canonical{ false };           // 正本(マネージャの登録エントリが所有ピン)か。Invalidate で false
+		mutable bool _inDeadRow{ false };   // dead row 二重積み防止(drain が再確認して外す)
 	};
 
 	/** `Resource` 派生かつ wire 型 ID(`kTypeId`)を持つ具象 Resource 型。`Load<T>`/`Add<T>`/`TResourcePtr<T>` の制約。 */
@@ -88,13 +92,15 @@ namespace zen
 	};
 
 	/**
-	* Resource への型付きハンドル。**参照 identity(`_id`=対象アセットの Guid)を持ち直列化される**(エディタが詳細
-	* パネルで設定/永続化する参照)＋ **解決済みポインタ `_ptr`(runtime のみ・非直列化)** を束ねる。
-	* `Load<T>`/`Add<T>` の戻り値。未解決/型不一致は `!ptr`/`IsValid()==false`。
+	* Resource への型付き**所有**ハンドル(参照カウント)。**参照 identity(`_id`=対象アセットの Guid)を持ち
+	* 直列化される**(エディタが詳細パネルで設定/永続化する参照)＋ **解決済みポインタ `_ptr`(runtime のみ・
+	* 非直列化・保持中は AddRef でピン)** を束ねる。`Load<T>`/`Add<T>` の戻り値。未解決/型不一致は
+	* `!ptr`/`IsValid()==false`。直列化の wire は Guid 16B のみ(コピー/破棄のカウント操作は wire に影響しない)。
 	*
 	* `kResourceTypeId`(=`T::kTypeId`)はリフレクションが本型を「T 型アセットへの参照」と分類するための signal
 	* (ZnCore の `AddField` がこの静的定数をダックタイプで検出 → `ReflectedKind::ResourceRef`。ZnCore は本型を
 	* 直接知らずに済む)。`_id` は**先頭メンバ**(reflection が field.offset で Guid を読めるように)。
+	* リフレクション経由の代入は型消去 memcpy ではなく `resourceAssignFn`(=SetAssetId)を通すこと(参照の解放漏れ防止)。
 	*/
 	template<ResourceType T>
 	class TResourcePtr final
@@ -105,12 +111,57 @@ namespace zen
 
 		TResourcePtr() = default;
 		explicit TResourcePtr(const T* ptr) noexcept
-			: _id{ ptr != nullptr ? ptr->SourceGuid() : Guid{} }, _ptr{ ptr } {}
-		explicit TResourcePtr(const Guid& id) noexcept : _id{ id } {} // 未解決の参照(id のみ・PostLoad で解決)
+			: _id{ ptr != nullptr ? ptr->SourceGuid() : Guid{} }, _ptr{ ptr }
+		{
+			if (_ptr != nullptr) { _ptr->AddRef(); }
+		}
+		explicit TResourcePtr(const Guid& id) noexcept : _id{ id } {} // 未解決の参照(id のみ・遅延解決)
+
+		TResourcePtr(const TResourcePtr& other) noexcept : _id{ other._id }, _ptr{ other._ptr }
+		{
+			if (_ptr != nullptr) { _ptr->AddRef(); }
+		}
+		TResourcePtr(TResourcePtr&& other) noexcept : _id{ other._id }, _ptr{ other._ptr }
+		{
+			other._ptr = nullptr;
+		}
+		TResourcePtr& operator=(const TResourcePtr& other) noexcept
+		{
+			// 先に AddRef(自己代入・同一対象でも安全)。
+			if (other._ptr != nullptr) { other._ptr->AddRef(); }
+			if (_ptr != nullptr) { _ptr->Release(); }
+			_id = other._id;
+			_ptr = other._ptr;
+			return *this;
+		}
+		TResourcePtr& operator=(TResourcePtr&& other) noexcept
+		{
+			if (this != &other)
+			{
+				if (_ptr != nullptr) { _ptr->Release(); }
+				_id = other._id;
+				_ptr = other._ptr;
+				other._ptr = nullptr;
+			}
+			return *this;
+		}
+		~TResourcePtr()
+		{
+			if (_ptr != nullptr) { _ptr->Release(); }
+		}
 
 		/** 参照アセットの identity(直列化される)。 */
 		[[nodiscard]] const Guid& AssetId() const noexcept { return _id; }
-		void SetAssetId(const Guid& id) noexcept { _id = id; _ptr = nullptr; } // 参照先変更=未解決に戻す
+		/** 参照先変更=未解決に戻す(旧参照は解放)。同一 id は no-op(解決済みキャッシュを壊さない)。 */
+		void SetAssetId(const Guid& id) noexcept
+		{
+			if (_id == id)
+			{
+				return;
+			}
+			if (_ptr != nullptr) { _ptr->Release(); _ptr = nullptr; }
+			_id = id;
+		}
 
 		[[nodiscard]] const T* Get() const noexcept { return _ptr; }
 		[[nodiscard]] const T* operator->() const noexcept { return _ptr; }
@@ -120,6 +171,6 @@ namespace zen
 
 	private:
 		Guid _id{};                // 参照アセットの identity(直列化・エディタ設定)。先頭メンバ=reflection が offset0 で読む。
-		const T* _ptr{ nullptr };  // 解決済みポインタ(runtime のみ・非直列化)
+		const T* _ptr{ nullptr };  // 解決済みポインタ(保持中は AddRef ピン。runtime のみ・非直列化)
 	};
 }

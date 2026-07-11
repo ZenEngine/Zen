@@ -1,0 +1,90 @@
+#include "MaterialBindingCache.h"
+#include "TextureRenderCache.h"
+#include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Assets/ResMaterial.h>
+#include <ZnEngine/Assets/ResTexture.h>
+#include <ZnRenderer/MaterialSystem.h>
+#include <ZnRenderer/MaterialShaderCache.h>
+#include <ZnCore/Logging/Log.h>
+#include <cstring>
+#include <vector>
+
+namespace zen
+{
+	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogMaterialBinding, Info, All);
+
+	MaterialBindingCache::MaterialBindingCache(ResourceManager& resources, TextureRenderCache& textures,
+		MaterialSystem& materials, MaterialShaderCache& shaders)
+		: _resources{ resources }
+		, _textures{ textures }
+		, _materials{ materials }
+		, _shaders{ shaders }
+	{
+	}
+
+	MeshMaterialBinding MaterialBindingCache::Resolve(const Guid& guid, const ResMaterial& material)
+	{
+		if (const auto it{ _bindings.find(guid) }; it != _bindings.end())
+		{
+			return it->second;
+		}
+
+		// テクスチャ参照 Guid → bindless SRV をパラメータブロックの**コピー**へ焼き込む(ResMaterial の
+		// 生ブロックは不変=Engine は Renderer を知らない)。被参照テクスチャのロードはコンテナの Imports
+		// 宣言経由で汎用ローダが済ませている(ResourceManager::LoadResource ⓪)。GPU 化はここで初回解決。
+		const Span<const std::byte> source{ material.ParamBlock() };
+		std::vector<std::byte> block(source.begin(), source.end());
+		for (const ResMaterial::TextureRef& ref : material.Textures())
+		{
+			if (!ref.guid.IsValid() || ref.offsetInBlock + sizeof(uint32_t) > block.size())
+			{
+				continue;
+			}
+			const TResourcePtr<ResTexture> texture{ _resources.LoadByGuid<ResTexture>(ref.guid) };
+			const TextureRenderResource* resolved{ texture ? _textures.Resolve(*texture) : nullptr };
+			if (resolved == nullptr)
+			{
+				// どの参照がどの段で落ちているかの一次情報(エディタの Output Log へ転送される)。
+				ZEN_LOG(LogMaterialBinding, Warning,
+					u8"テクスチャ未解決: material={MatLow}, texture={TexLow}(パス未登録 or ロード失敗。後着パスで再解決予定)",
+					guid.low, ref.guid.low);
+				continue; // invalid のまま=シェーダが定数色で描く
+			}
+			const uint32_t srv{ resolved->SrvIndex() };
+			std::memcpy(block.data() + ref.offsetInBlock, &srv, sizeof(srv));
+		}
+
+		MeshMaterialBinding binding{};
+		binding.paramOffset = _materials.RegisterBlock(Span<const std::byte>{ block.data(), block.size() });
+		// 生成シェーダを持つマテリアルは PSO を hash で共有解決。無し(既定/palette/v1)は DefaultPipeline。
+		binding.pipeline = _shaders.GetOrCreate(material.SourceHash(), material.PixelShader());
+		// 既定マテリアル(生成 PS なし)のパラメータブロックは DefaultMaterialParams(=GpuMaterial 32B)
+		// レイアウト。パストレーサのヒットシェーディングがフル PBR を読める(生成シェーダは近似のみ)。
+		binding.rtDefaultMaterialLayout = material.PixelShader().empty();
+		// レイトレースのヒットシェーディング用アルベド近似: 先頭のテクスチャ参照の解決済み SRV を採用する
+		// (インポートのグラフはアルベドサンプルを最初に接続する慣習。生成マテリアルの完全評価は
+		// レイでは実行できないため近似で持つ。参照なし/未解決は invalid=シェーダが定数色で描く)。
+		{
+			const Span<const ResMaterial::TextureRef> textures{ material.Textures() };
+			if (!textures.empty() && textures[0].offsetInBlock + sizeof(uint32_t) <= block.size())
+			{
+				std::memcpy(&binding.rtAlbedoTextureSrv, block.data() + textures[0].offsetInBlock, sizeof(uint32_t));
+			}
+		}
+		// 登録は attach/編集時のみ=その場で反映(件数小。dirty range 化は将来)。Upload が容量拡張で
+		// バッファを再生成しても、描画側(MeshFeature)は SRV を record 時に毎フレーム pull するので安全。
+		_materials.Upload();
+		_bindings.emplace(guid, binding);
+		return binding;
+	}
+
+	MeshMaterialBinding MaterialBindingCache::Fallback() const
+	{
+		return MeshMaterialBinding{ _shaders.DefaultPipeline(), _materials.GetFallbackParamOffset() };
+	}
+
+	bool MaterialBindingCache::Invalidate(const Guid& guid)
+	{
+		return _bindings.erase(guid) != 0;
+	}
+}

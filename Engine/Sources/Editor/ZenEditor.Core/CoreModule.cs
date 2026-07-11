@@ -43,6 +43,9 @@ namespace ZenEditor.Core
                     DisplayName = "Static Mesh",
                     // cook は Zen-MeshCookHost.dll(C++ MeshCook)へ P/Invoke で委譲。
                     Cooker = new StaticMeshCooker(),
+                    // ランタイムへは cook 出力を届ける(cook 段で焼く最適化をランタイムが読む前提。
+                    // ReadMeshAssetFile はソースも読めるが、エディタ経路の正は cooked)。
+                    RuntimeUsesCookedOutput = true,
                 });
                 return registry;
             });

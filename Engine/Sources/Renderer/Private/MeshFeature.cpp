@@ -1,4 +1,5 @@
 #include <ZnRenderer/MeshFeature.h>
+#include <ZnCore/Tasks/TaskSystem.h>
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnRenderCore/RenderView.h>
@@ -9,8 +10,11 @@
 // GPU ピッキング / 選択アウトラインの push 定数(いずれも専用収集の 80B)。
 #include <Passes/MeshPicking.VsMeshPicking.g.h>
 #include <Passes/SelectionOutline.VsSelectionMask.g.h>
+#include <ZnCore/Profiling/Profiler.h>
+#include <algorithm>
 #include <cstring>
 #include <utility>
+#include <vector>
 
 namespace zen
 {
@@ -97,143 +101,224 @@ namespace zen
 		_selectedCount = 0;
 	}
 
+	namespace
+	{
+		// 収集の出力先(チャンク=インスタンス区間ごとのタグ別ローカルリスト)。
+		// worker はローカルへ書くだけで view には触れない(view への連結はゲームスレッドが
+		// チャンク順に行う=結果の並びは逐次収集と同一)。
+		struct CollectChunk final
+		{
+			TArray<DrawPacket> lists[kDrawListCount]{};
+
+			void Add(DrawListTag tag, DrawPacket&& packet)
+			{
+				lists[static_cast<size_t>(tag)].Add(std::move(packet));
+			}
+		};
+
+		// サブメッシュ間で push が不変なリスト(Velocity/Picking/SelectionMask)の共通提出経路。
+		// PSO/b1 はパス側 set-once 規約のため packet 側は無効/0。
+		template<typename TPush>
+		void EmitUniformPackets(CollectChunk& sink, DrawListTag tag, StringId name,
+			const StaticMeshRenderResource& mesh, rhi::GpuVirtualAddress indexBufferVA, const TPush& push)
+		{
+			for (const SubMesh& subMesh : mesh.SubMeshes())
+			{
+				DrawPacket packet{ DrawPacket::CreateDrawIndexed(
+					name, rhi::PipelineHandle{},
+					indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
+					subMesh.indexCount, 0 /*sortKey*/) };
+				packet.arguments.firstIndex = subMesh.firstIndex;
+				packet.arguments.vertexOffset = subMesh.baseVertex;
+				packet.SetPushConstants(push);
+				sink.Add(tag, std::move(packet));
+			}
+		}
+	}
+
 	void MeshFeature::CollectDrawPackets(RenderView& view)
 	{
+		const bool wantGBuffer{ view.NeedsDrawList(DrawListTag::GBuffer) };
+		const bool wantShadow{ view.NeedsDrawList(DrawListTag::ShadowDepth) };
+		const bool wantVelocity{ view.NeedsDrawList(DrawListTag::Velocity) };
+		const bool wantPicking{ view.NeedsDrawList(DrawListTag::Picking) };
+		const bool wantSelection{ view.NeedsDrawList(DrawListTag::SelectionMask) };
+
 		// per-view 定数(viewProj)は view 準備側(RenderViewport)が upload 済み。ここは収集のみ(GPU upload なし)。
 		const rhi::GpuVirtualAddress viewConstants{ view.ViewConstants() };
 		// 共有マテリアルバッファの SRV は record 時に毎フレーム pull(再生成で index が変わっても常に最新)。
 		const uint32_t materialBufferSrv{
 			_materials != nullptr ? _materials->BufferSrvIndex() : rhi::InvalidBindlessIndex };
 
+		using VelocityPushConstants = generated::targets::windows_dx12::VelocityPushConstantsCB;
+		using PickingPushConstants = generated::targets::windows_dx12::PickingPushConstantsCB;
+		using MaskPushConstants = generated::targets::windows_dx12::MaskPushConstantsCB;
+
+		// slot_map はページ式でインデックス分割できないため、走査順を固定したポインタ配列を作る
+		// (O(n)・8B×N。チャンク境界=この配列の区間で、順序はページ走査順=逐次収集と同一)。
+		std::vector<const MeshInstance*> instancePtrs{};
+		instancePtrs.reserve(_instances.size());
 		for (const MeshInstance& instance : _instances)
 		{
-			const StaticMeshRenderResource& mesh{ *instance.mesh };
-			MeshPushConstants push{};
-			std::memcpy(&push.gModel, &instance.transform, sizeof(push.gModel));
-			push.gVertexBufferIndex = _device.GetSrvIndex(mesh.VertexBuffer());
-			push.gVertexOffsetBytes = 0;
-			push.gMaterialBufferIndex = materialBufferSrv; // 共有パラメータバッファ(offset で Load)
+			instancePtrs.push_back(&instance);
+		}
+		const size_t count{ instancePtrs.size() };
+		if (count == 0)
+		{
+			return;
+		}
 
-			const rhi::GpuVirtualAddress indexBufferVA{ _device.GetGpuAddress(mesh.IndexBuffer()) };
-			for (const SubMesh& subMesh : mesh.SubMeshes())
+		// 1チャンク分の収集本体。worker から呼ばれても安全な操作のみ:
+		//  - _instances/instancePtrs は収集中不変(変更はゲームスレッドの別位相)
+		//  - _device.GetSrvIndex(buffer)/GetGpuAddress は生成済み値の読み取り専用
+		//  - StringId の登録はレジストリ内部のバケット mutex で保護済み
+		const auto collectRange = [&](CollectChunk& sink, const size_t rangeBegin, const size_t rangeEnd)
+		{
+			ZEN_PROFILE_ZONE_NAMED("MeshFeature::CollectRange");
+			for (size_t index{ rangeBegin }; index < rangeEnd; ++index)
 			{
-				// slot→material 結線: PSO(マテリアルシェーダ)とパラメータオフセットを slot から引く。
-				const MeshMaterialBinding binding{ (subMesh.materialSlot < instance.slotMaterials.size())
-					? instance.slotMaterials[subMesh.materialSlot] : MeshMaterialBinding{} };
-				if (!binding.pipeline.IsValid())
+				const MeshInstance& instance{ *instancePtrs[index] };
+				const StaticMeshRenderResource& mesh{ *instance.mesh };
+				const uint32_t vertexBufferSrv{ _device.GetSrvIndex(mesh.VertexBuffer()) };
+				const rhi::GpuVirtualAddress indexBufferVA{ _device.GetGpuAddress(mesh.IndexBuffer()) };
+
+				// ---- GBuffer / ShadowDepth: マテリアル結線がサブメッシュ単位なので同一ループで提出。
+				//      ShadowDepth は PSO 無効/b1=0 の「洗い済み」packet(パス先頭で set-once)。
+				if (wantGBuffer || wantShadow)
 				{
-					continue; // 結線未解決(既定すら無い初期化順)は描かない
+					MeshPushConstants push{};
+					std::memcpy(&push.gModel, &instance.transform, sizeof(push.gModel));
+					push.gVertexBufferIndex = vertexBufferSrv;
+					push.gVertexOffsetBytes = 0;
+					push.gMaterialBufferIndex = materialBufferSrv; // 共有パラメータバッファ(offset で Load)
+
+					for (const SubMesh& subMesh : mesh.SubMeshes())
+					{
+						// slot→material 結線: PSO(マテリアルシェーダ)とパラメータオフセットを slot から引く。
+						const MeshMaterialBinding binding{ (subMesh.materialSlot < instance.slotMaterials.size())
+							? instance.slotMaterials[subMesh.materialSlot] : MeshMaterialBinding{} };
+						if (!binding.pipeline.IsValid())
+						{
+							continue; // 結線未解決(既定すら無い初期化順)は描かない
+						}
+						push.gMaterialParamOffset = binding.paramOffset;
+
+						if (wantGBuffer)
+						{
+							DrawPacket packet{ DrawPacket::CreateDrawIndexed(
+								StringId{ u8"MeshGBuffer" }, binding.pipeline,
+								indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
+								subMesh.indexCount, subMesh.materialSlot /*sortKey=materialSlot*/) };
+							packet.state.viewConstants = viewConstants;
+							packet.arguments.firstIndex = subMesh.firstIndex;
+							packet.arguments.vertexOffset = subMesh.baseVertex;
+							packet.SetPushConstants(push);
+							sink.Add(DrawListTag::GBuffer, std::move(packet));
+						}
+						if (wantShadow)
+						{
+							DrawPacket packet{ DrawPacket::CreateDrawIndexed(
+								StringId{ u8"MeshShadowDepth" }, rhi::PipelineHandle{},
+								indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
+								subMesh.indexCount, 0 /*sortKey*/) };
+							packet.arguments.firstIndex = subMesh.firstIndex;
+							packet.arguments.vertexOffset = subMesh.baseVertex;
+							packet.SetPushConstants(push);
+							sink.Add(DrawListTag::ShadowDepth, std::move(packet));
+						}
+					}
 				}
 
-				DrawPacket packet{ DrawPacket::CreateDrawIndexed(
-					StringId{ u8"MeshGBuffer" }, binding.pipeline,
-					indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
-					subMesh.indexCount, subMesh.materialSlot /*sortKey=materialSlot*/) };
-				packet.state.viewConstants = viewConstants;
-				packet.arguments.firstIndex = subMesh.firstIndex;
-				packet.arguments.vertexOffset = subMesh.baseVertex;
+				// ---- Velocity: 動いたインスタンスのみ(静的シーンでは 0 draw)。
+				if (wantVelocity && instance.prevValid
+					&& std::memcmp(&instance.transform, &instance.prevTransform, sizeof(Matrix44f)) != 0)
+				{
+					VelocityPushConstants push{};
+					std::memcpy(&push.gModel, &instance.transform, sizeof(push.gModel));
+					std::memcpy(&push.gPrevModel, &instance.prevTransform, sizeof(push.gPrevModel));
+					push.gVertexBufferIndex = vertexBufferSrv;
+					push.gVertexOffsetBytes = 0;
+					EmitUniformPackets(sink, DrawListTag::Velocity, StringId{ u8"MeshVelocity" }, mesh, indexBufferVA, push);
+				}
 
-				push.gMaterialParamOffset = binding.paramOffset;
-				packet.SetPushConstants(push);
+				// ---- Picking: pickingId != 0 のみ。
+				if (wantPicking && instance.pickingId != 0)
+				{
+					PickingPushConstants push{};
+					std::memcpy(&push.gModel, &instance.transform, sizeof(push.gModel));
+					push.gVertexBufferIndex = vertexBufferSrv;
+					push.gVertexOffsetBytes = 0;
+					push.gPickingId = instance.pickingId;
+					EmitUniformPackets(sink, DrawListTag::Picking, StringId{ u8"MeshPicking" }, mesh, indexBufferVA, push);
+				}
 
-				view.AddDrawPacket(packet);
+				// ---- SelectionMask: selected のみ(複数選択はマスクの合併としてそのまま表現される)。
+				if (wantSelection && instance.selected)
+				{
+					MaskPushConstants push{};
+					std::memcpy(&push.gModel, &instance.transform, sizeof(push.gModel));
+					push.gVertexBufferIndex = vertexBufferSrv;
+					push.gVertexOffsetBytes = 0;
+					EmitUniformPackets(sink, DrawListTag::SelectionMask, StringId{ u8"SelectionMask" }, mesh, indexBufferVA, push);
+				}
 			}
-		}
-	}
+		};
 
-	void MeshFeature::CollectVelocityPackets(RenderView& view) const
-	{
-		// 動いたインスタンスだけ(静的シーンでは 0 draw)。PSO/b1 はパス先頭で set-once するため
-		// packet 側は無効/0 で積む(シャドウ深度パス=ShadowDrawSupport と同じ「pass 側で差し替える」規約)。
-		using VelocityPushConstants = generated::targets::windows_dx12::VelocityPushConstantsCB;
-		for (const MeshInstance& instance : _instances)
+		// チャンク数を決める。TaskSystem 未設定・少数インスタンス・worker 上(再入)では 1=逐次。
+		size_t chunkCount{ 1 };
+		if (_taskSystem != nullptr && !TaskSystem::IsWorkerThread())
 		{
-			if (!instance.prevValid
-				|| std::memcmp(&instance.transform, &instance.prevTransform, sizeof(Matrix44f)) == 0)
+			constexpr size_t kMinInstancesPerChunk{ 64 }; // 1チャンクの最低粒度(タスク発行コストの回収ライン)
+			const size_t maxChunks{ (std::max)(static_cast<size_t>(_taskSystem->GetWorkerCount()), size_t{ 1 }) };
+			chunkCount = std::clamp<size_t>(count / kMinInstancesPerChunk, size_t{ 1 }, maxChunks);
+		}
+
+		std::vector<CollectChunk> chunks(chunkCount);
+		if (chunkCount == 1)
+		{
+			collectRange(chunks[0], 0, count);
+		}
+		else
+		{
+			const size_t perChunk{ (count + chunkCount - 1) / chunkCount };
+			TaskGroup group{ *_taskSystem };
+			for (size_t chunkIndex{ 0 }; chunkIndex < chunkCount; ++chunkIndex)
+			{
+				const size_t rangeBegin{ chunkIndex * perChunk };
+				const size_t rangeEnd{ (std::min)(rangeBegin + perChunk, count) };
+				if (rangeBegin >= rangeEnd)
+				{
+					break;
+				}
+				group.Launch(TaskDesc{ .name = u8"MeshFeature.Collect" },
+					[&collectRange, &chunks, chunkIndex, rangeBegin, rangeEnd]
+					{
+						collectRange(chunks[chunkIndex], rangeBegin, rangeEnd);
+					});
+			}
+			group.Wait();
+		}
+
+		// チャンク順に view へ連結(=インスタンス順。逐次収集と同一の決定的な並び)。
+		for (size_t tagIndex{ 0 }; tagIndex < kDrawListCount; ++tagIndex)
+		{
+			const DrawListTag tag{ static_cast<DrawListTag>(tagIndex) };
+			size_t total{ 0 };
+			for (const CollectChunk& chunk : chunks)
+			{
+				total += chunk.lists[tagIndex].Num();
+			}
+			if (total == 0)
 			{
 				continue;
 			}
-			const StaticMeshRenderResource& mesh{ *instance.mesh };
-			VelocityPushConstants push{};
-			std::memcpy(&push.gModel, &instance.transform, sizeof(push.gModel));
-			std::memcpy(&push.gPrevModel, &instance.prevTransform, sizeof(push.gPrevModel));
-			push.gVertexBufferIndex = _device.GetSrvIndex(mesh.VertexBuffer());
-			push.gVertexOffsetBytes = 0;
-
-			const rhi::GpuVirtualAddress indexBufferVA{ _device.GetGpuAddress(mesh.IndexBuffer()) };
-			for (const SubMesh& subMesh : mesh.SubMeshes())
+			view.ReserveDrawPackets(tag, view.GetDrawPacketCount(tag) + total);
+			for (CollectChunk& chunk : chunks)
 			{
-				DrawPacket packet{ DrawPacket::CreateDrawIndexed(
-					StringId{ u8"MeshVelocity" }, rhi::PipelineHandle{},
-					indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
-					subMesh.indexCount, 0 /*sortKey*/) };
-				packet.arguments.firstIndex = subMesh.firstIndex;
-				packet.arguments.vertexOffset = subMesh.baseVertex;
-				packet.SetPushConstants(push);
-				view.AddDrawPacket(packet);
-			}
-		}
-	}
-
-	void MeshFeature::CollectPickingPackets(RenderView& view) const
-	{
-		// 全インスタンスを pickingId 付きで提出(0 = ピック対象外はスキップ)。PSO/b1 はパス側 set-once。
-		using PickingPushConstants = generated::targets::windows_dx12::PickingPushConstantsCB;
-		for (const MeshInstance& instance : _instances)
-		{
-			if (instance.pickingId == 0)
-			{
-				continue;
-			}
-			const StaticMeshRenderResource& mesh{ *instance.mesh };
-			PickingPushConstants push{};
-			std::memcpy(&push.gModel, &instance.transform, sizeof(push.gModel));
-			push.gVertexBufferIndex = _device.GetSrvIndex(mesh.VertexBuffer());
-			push.gVertexOffsetBytes = 0;
-			push.gPickingId = instance.pickingId;
-
-			const rhi::GpuVirtualAddress indexBufferVA{ _device.GetGpuAddress(mesh.IndexBuffer()) };
-			for (const SubMesh& subMesh : mesh.SubMeshes())
-			{
-				DrawPacket packet{ DrawPacket::CreateDrawIndexed(
-					StringId{ u8"MeshPicking" }, rhi::PipelineHandle{},
-					indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
-					subMesh.indexCount, 0 /*sortKey*/) };
-				packet.arguments.firstIndex = subMesh.firstIndex;
-				packet.arguments.vertexOffset = subMesh.baseVertex;
-				packet.SetPushConstants(push);
-				view.AddDrawPacket(packet);
-			}
-		}
-	}
-
-	void MeshFeature::CollectSelectionMaskPackets(RenderView& view) const
-	{
-		// selected なインスタンスだけ(選択なしは 0 draw)。PSO/b1 はパス側 set-once。
-		using MaskPushConstants = generated::targets::windows_dx12::MaskPushConstantsCB;
-		for (const MeshInstance& instance : _instances)
-		{
-			if (!instance.selected)
-			{
-				continue;
-			}
-			const StaticMeshRenderResource& mesh{ *instance.mesh };
-			MaskPushConstants push{};
-			std::memcpy(&push.gModel, &instance.transform, sizeof(push.gModel));
-			push.gVertexBufferIndex = _device.GetSrvIndex(mesh.VertexBuffer());
-			push.gVertexOffsetBytes = 0;
-
-			const rhi::GpuVirtualAddress indexBufferVA{ _device.GetGpuAddress(mesh.IndexBuffer()) };
-			for (const SubMesh& subMesh : mesh.SubMeshes())
-			{
-				DrawPacket packet{ DrawPacket::CreateDrawIndexed(
-					StringId{ u8"SelectionMask" }, rhi::PipelineHandle{},
-					indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
-					subMesh.indexCount, 0 /*sortKey*/) };
-				packet.arguments.firstIndex = subMesh.firstIndex;
-				packet.arguments.vertexOffset = subMesh.baseVertex;
-				packet.SetPushConstants(push);
-				view.AddDrawPacket(packet);
+				for (DrawPacket& packet : chunk.lists[tagIndex])
+				{
+					view.AddDrawPacket(tag, std::move(packet));
+				}
 			}
 		}
 	}

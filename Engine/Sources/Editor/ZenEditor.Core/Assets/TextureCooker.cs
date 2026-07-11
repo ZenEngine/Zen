@@ -16,6 +16,9 @@ namespace ZenEditor.Core.Assets
 
         public Type AssetType => typeof(Texture2DAsset);
 
+        // cook 実装は外部ツールなので、exe の内容ハッシュがそのまま cook キャッシュの無効化キーになる。
+        public string CacheStamp => EngineTools.ToolStamp(ToolName);
+
         public object? CreateDefaultOptions() => null;
 
         public ExternalCookCommand BuildCommand(AssetCookContext context)

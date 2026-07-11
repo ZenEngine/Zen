@@ -1,5 +1,6 @@
 #pragma once
 
+#include <ZnRenderCore/DrawList.h>
 #include <ZnRenderCore/DrawPacket.h>
 #include <ZnRenderCore/RenderCoreApi.h>
 
@@ -22,9 +23,9 @@ namespace zen
 	};
 
 	// O3DE RPI::View 相当の view 単位の描画情報。1フレームのカメラ view 変換 + 寸法と、
-	// その view を対象とする draw list(DrawPacket 収集)を1つにまとめる。
-	// IRenderFeature::AddPasses はこの RenderView を受け取り、view 変換/寸法を読む。
-	// (DrawPacket 収集は RPI 型提出への布石。現状の描画は AddPasses の graph pass 内で行う。)
+	// その view を対象とするタグ別 draw list(DrawListTag ごとの DrawPacket リスト)を1つにまとめる。
+	// パイプラインが DrawListMask で「このフレームに必要なリスト」を宣言し、feature は
+	// NeedsDrawList が真のリストへだけ候補を提出する。パスは自タグのリストを消費する。
 	class ZNRENDERCORE_API RenderView final
 	{
 	public:
@@ -87,20 +88,22 @@ namespace zen
 		void SetScissor(const rhi::ScissorRect& scissor) noexcept;
 		void ClearScissor() noexcept;
 
-		[[nodiscard]] size_t GetDrawPacketCount() const noexcept;
-		[[nodiscard]] bool HasDrawPackets() const noexcept;
+		//--- draw list(タグ別)。feature は NeedsDrawList が真のリストへだけ候補を提出する。
+		void SetDrawListMask(DrawListMask mask) noexcept { _collectMask = mask; }
+		[[nodiscard]] DrawListMask GetDrawListMask() const noexcept { return _collectMask; }
+		[[nodiscard]] bool NeedsDrawList(DrawListTag tag) const noexcept { return _collectMask.Has(tag); }
 
-		void ReserveDrawPackets(size_t count);
-		void ResetDrawPackets() noexcept;
+		[[nodiscard]] size_t GetDrawPacketCount(DrawListTag tag) const noexcept;
+		[[nodiscard]] bool HasDrawPackets(DrawListTag tag) const noexcept;
+		void ReserveDrawPackets(DrawListTag tag, size_t count);
+		void ResetDrawPackets() noexcept; // 全リストをクリア(desc/変換は保持)
 
-		void AddDrawPacket(const DrawPacket& packet);
-		void AddDrawPacket(DrawPacket&& packet);
+		void AddDrawPacket(DrawListTag tag, const DrawPacket& packet);
+		void AddDrawPacket(DrawListTag tag, DrawPacket&& packet);
 
-		[[nodiscard]] zen::Span<const DrawPacket> GetDrawPackets() const noexcept;
-		[[nodiscard]] zen::Span<DrawPacket> GetMutableDrawPackets() noexcept;
-
-		void SortDrawPackets();
-		void ExecuteDrawPackets(rhi::CommandContext& commandContext) const;
+		[[nodiscard]] zen::Span<const DrawPacket> GetDrawList(DrawListTag tag) const noexcept;
+		void SortDrawList(DrawListTag tag); // sortKey 昇順(GBuffer=materialSlot。深度系は順序不問)
+		void ExecuteDrawList(DrawListTag tag, rhi::CommandContext& commandContext) const;
 
 	private:
 		RenderViewDesc _desc{};
@@ -113,6 +116,8 @@ namespace zen
 		rhi::GpuVirtualAddress _viewConstants{ 0 };
 		uint64_t _viewId{ 0 };
 		uint64_t _frameIndex{ 0 };
-		TArray<DrawPacket> _drawPackets{};
+		// 既定マスクは GBuffer のみ(probe capture 等のミニ view が明示設定なしで従来動作)。
+		DrawListMask _collectMask{ DrawListMask::Bit(DrawListTag::GBuffer) };
+		TArray<DrawPacket> _drawLists[kDrawListCount]{};
 	};
 }

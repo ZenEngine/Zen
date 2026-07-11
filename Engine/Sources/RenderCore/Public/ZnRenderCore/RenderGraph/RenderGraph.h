@@ -17,6 +17,7 @@
 
 namespace zen
 {
+	class TaskSystem;
 	class RenderGraphProfiler;
 	class RenderGraphBuilder;   // 基底(Read/Write/ReadWrite/buffer)
 	class ComputePassBuilder;   // compute/copy パス用(基底 + 将来の dispatch 系)
@@ -61,7 +62,12 @@ namespace zen
 	{
 	public:
 		/** profilerを渡すと、パスごとのGPU時間が計測される(JSONダンプのgpuTimingsにも含まれる)。 */
-		RenderGraph(rhi::Device& device, RenderGraphResourcePool& pool, RenderGraphProfiler* profiler = nullptr);
+		/**
+		* taskSystem を渡すと Execute がバッチ単位の並列コマンド記録を行う(r.ParallelRecording で切替可)。
+		* null なら従来どおり逐次記録。
+		*/
+		RenderGraph(rhi::Device& device, RenderGraphResourcePool& pool, RenderGraphProfiler* profiler = nullptr,
+			TaskSystem* taskSystem = nullptr);
 
 		RenderGraph(const RenderGraph&) = delete;
 		RenderGraph& operator=(const RenderGraph&) = delete;
@@ -350,6 +356,15 @@ namespace zen
 		void CompileBarriers();
 		void CompileEpilogue();
 		void ExecutePass(RenderGraphPass& pass, rhi::CommandContext& commandContext);
+		void MaterializeViews(); // Execute 冒頭(fork 前): 全ビュー/RTV/DSV を単一スレッドで実体化(並列記録の前提)
+		/**
+		* バッチ内の連続パス区間 [firstPass, firstPass+passCount) を context へ記録する
+		* (emitHandoff = バッチ末尾の区間のみ true: handoff バリアを併記)。並列時は worker で走る。
+		* 同一キューへ区間順に Submit すれば単一コンテキストと同じコマンド列になるため、
+		* バッチ内バリア/実行順は分割しても不変。
+		*/
+		void RecordSegment(Batch& batch, uint16_t firstPass, uint16_t passCount,
+			rhi::CommandContext& context, bool emitHandoff);
 		void ReleaseTransients();
 
 		void AddWaitEdge(uint16_t batchIndex, uint16_t waitOnBatchIndex);
@@ -358,6 +373,7 @@ namespace zen
 		rhi::Device& _device;
 		RenderGraphResourcePool& _pool;
 		RenderGraphProfiler* _profiler{ nullptr };
+		TaskSystem* _taskSystem{ nullptr }; // 並列記録の供給元(非所有。null=逐次)
 
 		std::pmr::monotonic_buffer_resource _memoryResource{ 1024 * 1024 }; // 1MB。足りなければ内部で拡張される。
 		std::pmr::polymorphic_allocator<> _allocator{ &_memoryResource };

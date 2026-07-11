@@ -6,6 +6,7 @@
 #include <ZnAppCore/Window.h>
 #include <ZnUi/ImGuiRenderer.h>
 #include "ConsoleWindow.h"
+#include "UiBatchRenderer.h"
 #include <ZnRhi/Rhi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
@@ -403,7 +404,7 @@ namespace zen
 			}
 		}
 
-		RenderGraph renderGraph{ *_device, *_resourcePool, _profiler.get() };
+		RenderGraph renderGraph{ *_device, *_resourcePool, _profiler.get(), _taskSystem };
 
 		// バックバッファをインポートする。前フレームの内容は不要なのでUndefined(破棄)、
 		// グラフ終了時にPresent可能な状態へ遷移させる。
@@ -466,6 +467,34 @@ namespace zen
 				{
 				}) };
 			composedColor = cleared.output;
+		}
+
+		// ゲームUI(ZnUiCore の DrawList)を合成結果へ重ねる(ImGui より先=エディタUIが常に最前面)。
+		if (_gameUiDrawList != nullptr && !_gameUiDrawList->IsEmpty() && _imgui != nullptr)
+		{
+			if (_gameUi == nullptr)
+			{
+				_gameUi = std::make_unique<UiBatchRenderer>(*_device, *_imgui);
+			}
+			struct GameUiPassData
+			{
+				RGTextureHandle output{};
+			};
+			UiBatchRenderer* const gameUi{ _gameUi.get() };
+			const ui::UiDrawList* const gameUiDrawList{ _gameUiDrawList };
+			const uint32_t gameUiWidth{ backBufferDesc.width };
+			const uint32_t gameUiHeight{ backBufferDesc.height };
+			renderGraph.AddRasterPass<GameUiPassData>(
+				u8"GameUi",
+				[&](RasterPassBuilder& builder, GameUiPassData& passData)
+				{
+					passData.output = builder.UseColorTarget(renderGraph.CreateRTV(composedColor), rhi::RenderTargetAction::Load_Store);
+				},
+				[gameUi, gameUiDrawList, gameUiWidth, gameUiHeight](
+					const RenderGraphRegistry& /*registry*/, const GameUiPassData& /*passData*/, rhi::CommandContext& commandContext)
+				{
+					gameUi->Render(commandContext, *gameUiDrawList, gameUiWidth, gameUiHeight);
+				});
 		}
 
 		// ImGuiを最後にバックバッファへ重ねる。

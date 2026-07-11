@@ -4,6 +4,7 @@
 #include <ZnCore/Strings/String.h>
 #include <cstdint>
 #include <cstring>
+#include <functional> // std::hash 特殊化(unordered_map キー対応)
 
 namespace zen
 {
@@ -37,3 +38,13 @@ namespace zen
 	};
 	static_assert(sizeof(Guid) == 16);
 }
+
+/** unordered_map/set のキーにそのまま使えるようにする(`std::hash` 特殊化)。 */
+template<>
+struct std::hash<zen::Guid>
+{
+	[[nodiscard]] size_t operator()(const zen::Guid& g) const noexcept
+	{
+		return static_cast<size_t>(g.low ^ (g.high * 0x9E3779B97F4A7C15ull));
+	}
+};

@@ -42,6 +42,7 @@
 namespace zen
 {
 	class TypeInfo;
+	struct Guid; // ZnCore/Misc/Guid.h(ResourceRef 代入フックの引数。宣言のみで足りる)
 
 	enum class ReflectedKind : uint8_t
 	{
@@ -108,13 +109,20 @@ namespace zen
 	/**
 	* 値型の記述。**フィールド自身にも動的配列の要素にも同じ形を使う**(エディタ側スキーマの ZnTypeRef と同形)。
 	* Struct/Enum のとき structType(Enum のときは指す TypeInfo が IsEnum())、
-	* ResourceRef のとき resourceTypeId(参照先 Resource の kTypeId)が有効。
+	* ResourceRef のとき resourceTypeId(参照先 Resource の kTypeId)と resourceAssignFn が有効。
 	*/
 	struct ReflectedTypeDesc final
 	{
 		ReflectedKind kind{ ReflectedKind::None };
 		const TypeInfo* structType{ nullptr };
 		uint32_t resourceTypeId{ 0 };
+		/**
+		* ResourceRef の型付き代入フック(実体は `TResourcePtr<T>::SetAssetId`)。参照ハンドルが所有
+		* (参照カウント)を持つため、型消去した生 memcpy での書き込みは参照の解放漏れになる — 適用側
+		* (シリアライザ/SceneSync applier)は必ずこのフック経由で identity を代入すること。
+		* 同一 Guid は no-op(解決済みキャッシュを壊さない)。
+		*/
+		void (*resourceAssignFn)(void* ref, const Guid& id){ nullptr };
 	};
 
 	struct ReflectedField final
@@ -440,7 +448,12 @@ namespace zen
 			{
 				// TResourcePtr<T> 等のアセット参照ハンドル(静的 kResourceTypeId を持つ型)をダックタイプで検出する。
 				// ZnCore は TResourcePtr を直接知らずに「T 型アセットへの参照」と分類できる(レイヤリング維持)。
-				return ReflectedTypeDesc{ .kind = ReflectedKind::ResourceRef, .resourceTypeId = Decayed::kResourceTypeId };
+				// 代入フックも同じダックタイプで具象型から生成する(所有ハンドルの参照解放は SetAssetId が行う)。
+				return ReflectedTypeDesc{
+					.kind = ReflectedKind::ResourceRef,
+					.resourceTypeId = Decayed::kResourceTypeId,
+					.resourceAssignFn = [](void* ref, const Guid& id) { static_cast<Decayed*>(ref)->SetAssetId(id); },
+				};
 			}
 			else
 			{

@@ -1,28 +1,27 @@
 #include <ZnEntry/EngineLoop.h>
 #include <ZnCore/Console/Console.h>
+#include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Tasks/TaskSystem.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Profiling/Profiler.h>
 #include <ZnCore/Misc/CommandLine.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnUi/UiApplication.h>
 #include <ZnUi/UiRenderer.h>
-#include "SceneSyncWorldApplier.h"
+#include <ZnUi/UiSystem.h>
+#include <ZnAppCore/Window.h> // PlatformBaseWindow::GetClientSize(UIビューポートサイズ)
 #include <ZnRenderer/RenderSystem.h>
+#include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/SkyAtmosphereFeature.h> // --devsky(スタンドアロンの空/太陽)
 #include <cstdlib>
 #include <string>
 #include <ZnEngine/Assets/ResourceManager.h>
-#include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRenderCore/DebugDraw.h>
-#include <ZnRenderCore/TransformGizmo.h>
-#include <ZnEngine/Entity/Entity.h>
-#include <ZnEngine/Entity/TransformComponent.h>
-#include <ZnRenderIntegration/RenderSceneBinder.h>
 #include <ZnRenderIntegration/DevContent.h>
+#include <ZnRenderIntegration/WorldRenderAttachment.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnEngine/IViewportClient.h>
-#include <ZnEditorRuntime/EditorLinkSubsystem.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Strings/String.h> // AsChar(camera.set の数値パース)
 #include <charconv>
@@ -210,6 +209,11 @@ namespace zen
 			}
 		};
 
+		// デバッグ用: TaskGroup/ParallelFor を fork せず呼び出しスレッドで inline 実行する
+		// (データ競合の切り分け・決定的な再現用。tick 並列/collect 並列/並列記録が一括で単一スレッド化)。
+		CVarBool GCVarTaskSingleThreaded{ u8"task.SingleThreaded", false,
+			u8"並列ジョブ(TaskGroup/ParallelFor)を単一スレッドで inline 実行: 0=Off 1=On(デバッグ用)" };
+
 		// GPUプロファイラのバックエンドを起動引数から決める(PIXとTracyは排他)。
 		//   --attachPIX     → PIX(マーカー)
 		//   --trace=...,gpu → Tracy(GPUタイムライン)
@@ -257,13 +261,15 @@ namespace zen
 		_viewportClient = std::move(client);
 	}
 
-	void EngineLoop::SetEditorLink(EditorLinkSubsystem* link)
-	{
-		_editorLink = link;
-	}
-
 	void EngineLoop::PreInit()
 	{
+		// ジョブ基盤は全サービスより先に立てる(並列 tick / 描画準備ジョブの供給元)。
+		// メインスレッドを GameThread として登録する(所有ガードのみ。GameThread 宛タスクを使い始める
+		// ときに Pump(GameThread) を FrameBegin アンカー直前へ置く。早期 return 経路が増えたら RAII 化を検討)。
+		_taskSystem = std::make_unique<TaskSystem>(TaskSystemDesc{ .debugName = u8"Zen" });
+		_taskSystem->RegisterNamedThread(TaskExecutionTarget::GameThread);
+		_tickScheduler.SetTaskSystem(_taskSystem.get());
+
 		// Rhiの初期化を行う。GPUプロファイラのバックエンドは起動引数から決めてDeviceDescで渡す。
 		// 生成は合成ルート(ここ)、所有は RenderSystem(「device 寿命で1個」を所有で構造化)。
 		_renderSystem = std::make_unique<RenderSystem>(rhi::CreateDevice(rhi::DeviceDesc{
@@ -274,22 +280,19 @@ namespace zen
 
 		UiApplication::Initialize(std::make_shared<UiRenderer>(&device));
 
-		// 描画対象のシーン = render features(mesh/light)の所有者。ループは feature を個別に知らない
-		// (device/共有マテリアルバッファ等のグローバルサービス結線は scene の ctor が system 経由で行う)。
-		_scene = std::make_unique<RenderScene>(*_renderSystem);
+		// アセットの所有/解決は ResourceManager(EngineLoop 所有・参照を渡す)。device 非依存
+		// (Res* は純 CPU データ。GPU 実体はブリッジが持つ)。
+		_resourceManager = std::make_unique<ResourceManager>();
 
-		// GpuOnly リソースへのバッチ転送(メッシュ VB/IB 等)。所有はここ、Retire/Flush は Tick が駆動する。
-		_uploads = std::make_unique<GpuUploadManager>(device);
+		// World へ描画アスペクト一式(scene/bridge/binding)を添付する。内部の寿命順は添付物のメンバ順で
+		// 型として固定。取り外しは Shutdown が device より先に行う(World dtor の残存 check が契約を守る)。
+		WorldRenderAttachment& render{ _world.AttachWorldSubsystem(
+			std::make_unique<WorldRenderAttachment>(_world, *_renderSystem, *_resourceManager)) };
+		// DrawPacket 収集の並列化(チャンク分割)に使う TaskSystem を注入する(null なら逐次のまま)。
+		render.Scene().GetMeshFeature().SetTaskSystem(_taskSystem.get());
 
-		// アセットの所有/解決は ResourceManager(EngineLoop 所有・参照を渡す)。
-		_resourceManager = std::make_unique<ResourceManager>(device, *_uploads);
-		// dev の既定マテリアル(fallback)を用意(一時的 dev content。実体は結線層の DevContent に移動済み)。
-		CreateDevMaterialContent(*_resourceManager, *_renderSystem, *_uploads);
-
-		// World ⇄ RenderScene の結線層(保持型・push 更新)。World の変更点(applier / dev 初期化)が
-		// SyncEntity を呼び、毎フレームの World 全走査はしない。feature/MaterialSystem は scene 経由で内部解決。
-		_renderBinding = std::make_unique<RenderSceneBinder>(_world, *_scene, *_resourceManager);
-		_sceneSyncApplier = std::make_unique<SceneSyncWorldApplier>(_world, *_resourceManager, *_renderBinding);
+		// dev の既定マテリアル(fallback)を用意(一時的 dev content。GPU 化はブリッジ経由)。
+		CreateDevMaterialContent(*_resourceManager, *_renderSystem, render.Bridge());
 
 		// World の中身(メッシュ/ライト)は SceneSync(エディタのレベル)から入る。スタンドアロン起動時は
 		// レベル未接続のため何も描かれない(意図どおり。dev 用の仮ライトは廃止=ライトはレベルに置く)。
@@ -305,7 +308,7 @@ namespace zen
 			skyParams.sunIlluminance[0] = 10.0f;
 			skyParams.sunIlluminance[1] = 10.0f;
 			skyParams.sunIlluminance[2] = 9.2f;
-			_scene->GetSkyAtmosphereFeature().SetParameters(skyParams);
+			render.Scene().GetSkyAtmosphereFeature().SetParameters(skyParams);
 		}
 
 		// 自動化オプション(CI/自動チューニング):
@@ -322,6 +325,9 @@ namespace zen
 		};
 		_screenshotFrame = parseFrameOption(u8"screenshot-frame");
 		_exitFrame = parseFrameOption(u8"exit-frame");
+		// ピック診断: --pick-frame=N でフレーム N に画面中央へピック要求を注入する(CI/切り分け用。
+		// 入力経路を迂回して RenderPipeline へ直接要求する=GPU チェーン+readback+サブシステム消費の検証)。
+		_pickFrame = parseFrameOption(u8"pick-frame");
 
 		if (const std::optional<StringView> name{ CommandLine::Get().GetOptionValue(u8"screenshot-name") })
 		{
@@ -333,7 +339,7 @@ namespace zen
 		_mainViewportId = _viewports.emplace();
 		ViewportContext* context{ _viewports.get(_mainViewportId) };
 		context->SetId(_mainViewportId);
-		context->SetScene(_scene.get());
+		context->SetScene(&render.Scene());
 
 		// 注入された client を id で context に疎結合し、ClientList に載せる。入力は ClientList を1つ登録。
 		// context は client の CameraState を参照する(RenderView は描画時に context が生成)。
@@ -352,12 +358,23 @@ namespace zen
 		{
 			g_consoleViewportClient = nullptr;
 		}
+		// メインウィンドウ(最初のウィンドウで ImGui コンテキストも初期化される)。
+		// @TODO Remove: ウィンドウ生成は本来 Launcher 側。
+		_mainWindow = std::make_shared<UiWindow>();
+		UiApplication::GetInstance()->AddWindow(_mainWindow);
+
+		// ゲームUI(ZnUiCore)。ctor が入力リスナーを登録するため、viewport client(_clientList)より
+		// 先に生成する(配信順: ImGui → ゲームUI → カメラ。UIがヒットした入力をカメラへ漏らさない)。
+		_uiSystem = std::make_unique<UiSystem>();
+
 		UiApplication::GetInstance()->AddInputListener(&_clientList);
 
 		if (UiRenderer* renderer{ UiApplication::GetInstance()->GetRenderer() })
 		{
 			renderer->SetRenderSystem(_renderSystem.get());
+			renderer->SetTaskSystem(_taskSystem.get()); // RenderGraph の並列コマンド記録用
 			renderer->SetViewport(&_viewports, _mainViewportId);
+			renderer->SetGameUiSource(&_uiSystem->GetDrawList());
 		}
 
 		// 起動時 CVar 設定(自動チューニング用): --cvars="name=value,name2=value2,..."
@@ -389,87 +406,6 @@ namespace zen
 
 		_lastTickTime = PlatformInstant::Now();
 
-		// @TODO Remove
-		std::shared_ptr<UiWindow> uiWindow{ std::make_shared<UiWindow>() };
-		UiApplication::GetInstance()->AddWindow(uiWindow);
-	}
-
-	void EngineLoop::ProcessEditorRuntimeMessages()
-	{
-		if (_editorLink == nullptr || !_sceneSyncApplier)
-		{
-			return;
-		}
-
-		EditorRuntimeMessage message{};
-		while (_editorLink->TryDequeue(message))
-		{
-			if (message.type == static_cast<int32_t>(EditorRuntimeMessageType::SceneSync))
-			{
-				_sceneSyncApplier->Apply(Span<const std::byte>{ message.payload.data(), message.payload.size() });
-			}
-			else if (message.type == static_cast<int32_t>(EditorRuntimeMessageType::ConsoleCommand))
-			{
-				// エディタ(Output Log の入力欄)からのコンソールコマンド。結果はログ転送で
-				// エディタ側へ戻る(SendLog 経由)。実行はゲームスレッド=ここで安全。
-				const StringView commandLine{
-					reinterpret_cast<const char8_t*>(message.payload.data()), message.payload.size() };
-				const String result{ ConsoleRegistry::Get().Execute(commandLine) };
-				ZEN_LOG(LogEngineLoop, Info, u8"[Console] {Result}", result.GetData());
-			}
-			else if (message.type == static_cast<int32_t>(EditorRuntimeMessageType::SetSelection))
-			{
-				// エディタの選択セット([i32 count][u64 entityId]…)。選択アウトラインの表示対象を差し替える。
-				const std::byte* data{ message.payload.data() };
-				const size_t size{ message.payload.size() };
-				if (_renderBinding && size >= 4)
-				{
-					int32_t count{ 0 };
-					std::memcpy(&count, data, 4);
-					const size_t expected{ 4 + static_cast<size_t>(count > 0 ? count : 0) * 8 };
-					if (count >= 0 && size >= expected)
-					{
-						std::vector<uint64_t> entityRaws{};
-						entityRaws.resize(static_cast<size_t>(count));
-						if (count > 0)
-						{
-							std::memcpy(entityRaws.data(), data + 4, static_cast<size_t>(count) * 8);
-						}
-						// wire はエディタ採番 id。World/binder はネイティブ EntityId なので越境変換する
-						// (未知 id = 0 は SetSelectedEntities 側で自然にスキップされる)。
-						for (uint64_t& raw : entityRaws)
-						{
-							raw = _sceneSyncApplier->ToNativeRaw(raw);
-						}
-						_renderBinding->SetSelectedEntities(
-							Span<const uint64_t>{ entityRaws.data(), entityRaws.size() });
-						ZEN_LOG(LogEngineLoop, Info, u8"[Selection] エディタから選択セットを受信: {Count} 件", count);
-
-						// ギズモ連動: 末尾(=最後に選択された)から Transform を持つ entity をターゲットにする。
-						_gizmoTargetNative = 0;
-						for (auto it = entityRaws.rbegin(); it != entityRaws.rend(); ++it)
-						{
-							if (*it == 0)
-							{
-								continue;
-							}
-							Entity* entity{ _world.GetEntity(EntityId{ *it }) };
-							TransformComponent* transform{
-								entity != nullptr ? entity->FindComponentByType<TransformComponent>() : nullptr };
-							if (transform != nullptr)
-							{
-								_gizmoTargetNative = *it;
-								TransformGizmo::Get().SetPosition(transform->GetLocalTranslation());
-								TransformGizmo::Get().SetRotation(transform->GetLocalRotation());
-								TransformGizmo::Get().SetScale(transform->GetLocalScale());
-								break;
-							}
-						}
-						TransformGizmo::Get().SetVisible(_gizmoTargetNative != 0);
-					}
-				}
-			}
-		}
 	}
 
 	void EngineLoop::Tick()
@@ -479,25 +415,45 @@ namespace zen
 			_renderSystem->GetDevice().BeginFrame();
 		}
 
-		if (_uploads)
+		if (_renderSystem)
 		{
-			_uploads->RetireCompleted(); // フェンス完了済みアップロードページの回収
+			_renderSystem->GetUploads().RetireCompleted(); // フェンス完了済みアップロードページの回収
 		}
 
+		// デバッグ切替(task.SingleThreaded)をフレーム境界で TaskSystem へ反映する。
+		if (_taskSystem)
+		{
+			_taskSystem->SetSingleThreaded(GCVarTaskSingleThreaded.Get());
+		}
 
-		ProcessEditorRuntimeMessages();
+		// フレーム時刻は先頭で 1 回だけ計測し、全位相が同一の dt/frameNumber を共有する。
+		const float deltaSeconds{ static_cast<float>(_lastTickTime.ElapsedAsSeconds()) };
+		_lastTickTime = PlatformInstant::Now();
+		const TickInfo tickInfo{ .deltaSeconds = deltaSeconds, .frameNumber = _frameCount };
+
+		// FrameBegin: 外部入力の取り込み(エディタ等)。アップロード Flush 前=ここで積んだ GPU 転送は
+		// 同フレームで届く。
+		_tickScheduler.Tick(TickGroup::FrameBegin, tickInfo);
+
+		// ゲームUIの入力配送(キュー放流+ジェスチャ時間前進)。Update 位相より前=クリック等の
+		// UI状態変化がゲームロジックから同フレームで見える。
+		if (_uiSystem)
+		{
+			_uiSystem->DispatchInput(deltaSeconds);
+		}
 
 		// フレーム中に積まれたバッチ転送(メッシュ VB/IB 等)を描画前に 1 回だけ submit する
 		// (同一 Graphics キューの FIFO 順序が描画前の完了を保証する)。
-		if (_uploads)
+		if (_renderSystem)
 		{
-			_uploads->Flush();
+			_renderSystem->GetUploads().Flush();
 		}
 
 		// client(CameraState)を更新する。RenderView は描画時に ViewportContext がサイズ確定後に生成する。
-		const float deltaSeconds{ static_cast<float>(_lastTickTime.ElapsedAsSeconds()) };
-		_lastTickTime = PlatformInstant::Now();
 		_clientList.Update(deltaSeconds);
+
+		// Update: ゲーム/カメラ更新の位相。
+		_tickScheduler.Tick(TickGroup::Update, tickInfo);
 
 		// Engine のフレーム番号を各 ViewportContext へ配る(描画=UiApplication::Tick より前)。
 		// 履歴テクスチャのパリティや per-view 定数の frameIndex がこの値を参照する。
@@ -522,83 +478,57 @@ namespace zen
 
 		// 描画データは保持型(WorldRenderBinding が World の変更時に push 済み)。ここでの毎フレーム抽出は無い。
 
-		// ---- ギズモ⇔選択エンティティの連動(描画=ギズモ Update の前): 非ドラッグ中はエンティティへ追従
-		//      (エディタ側の transform 編集にも追随)。対象が消えていたら隠す。 ----
-		if (_gizmoTargetNative != 0)
+		// ピック診断(--pick-frame): 指定フレームで画面中央へピック要求を注入する。
+		if (_pickFrame != 0 && _frameCount == _pickFrame && _renderSystem)
 		{
-			Entity* entity{ _world.GetEntity(EntityId{ _gizmoTargetNative }) };
-			TransformComponent* transform{
-				entity != nullptr ? entity->FindComponentByType<TransformComponent>() : nullptr };
-			if (transform == nullptr)
+			uint32_t width{ 640 };
+			uint32_t height{ 360 };
+			if (const ViewportContext* context{ _viewports.get(_mainViewportId) })
 			{
-				_gizmoTargetNative = 0;
-				TransformGizmo::Get().SetVisible(false); // 選択対象が破棄された
+				width = context->GetViewport().Width() / 2;
+				height = context->GetViewport().Height() / 2;
 			}
-			else if (!TransformGizmo::Get().IsDragging())
-			{
-				TransformGizmo::Get().SetPosition(transform->GetLocalTranslation());
-				TransformGizmo::Get().SetRotation(transform->GetLocalRotation());
-				TransformGizmo::Get().SetScale(transform->GetLocalScale());
-			}
+			_renderSystem->GetRenderPipeline().RequestPick(width, height);
+			ZEN_LOG(LogEngineLoop, Info, u8"[PickDiag] フレーム {Frame} で中央へピック要求", _frameCount);
 		}
 
-		// ---- GPU ピッキングの橋渡し: ビューポートクリック → 要求、完了した結果 → エディタへ送信。 ----
-		if (_renderSystem && _viewportClient != nullptr)
+		// PreRender: 描画発行の直前=CPU 状態が今フレームの描画へ反映される最終点
+		// (ギズモ追従・ピック橋渡し等のエディタ連携はサブシステムがここに登録する)。
+		_tickScheduler.Tick(TickGroup::PreRender, tickInfo);
+
+		// ゲームUI: binding flush → layout → (dirty時のみ)paint。PreRender 後=ゲーム/エディタの
+		// UiState::Set が全て済んだ後、描画発行(UiApplication::Tick)の直前に UI 状態を確定する。
+		if (_uiSystem && _mainWindow)
 		{
-			uint32_t pickX{ 0 };
-			uint32_t pickY{ 0 };
-			uint8_t pickModifiers{ 0 };
-			if (_viewportClient->TryConsumePendingPick(pickX, pickY, pickModifiers))
+			uint32_t uiWidth{ 0 };
+			uint32_t uiHeight{ 0 };
+			if (PlatformBaseWindow* platformWindow{ _mainWindow->GetPlatformWindow() })
 			{
-				_pendingPickModifiers = pickModifiers; // 結果送信時に添える(同時 in-flight は直近優先で十分)
-				_renderSystem->GetRenderPipeline().RequestPick(pickX, pickY);
-				ZEN_LOG(LogEngineLoop, Info, u8"[Pick] 要求 ({X}, {Y}) mods={Mods}", pickX, pickY, pickModifiers);
+				platformWindow->GetClientSize(uiWidth, uiHeight);
 			}
-			uint32_t pickingId{ 0 };
-			if (_renderSystem->GetRenderPipeline().TryConsumePick(_frameCount, pickingId))
-			{
-				// pickingId → native EntityId → エディタ採番 id へ越境変換して返す
-				// (エディタは自分の id 空間でしか Entity を引けない)。0 = 何もない場所(エディタ側で選択解除)。
-				const uint64_t nativeRaw{ _renderBinding ? _renderBinding->ResolvePickingId(pickingId) : 0 };
-				const uint64_t editorId{ nativeRaw != 0 && _sceneSyncApplier
-					? _sceneSyncApplier->ToEditorId(nativeRaw) : 0 };
-				ZEN_LOG(LogEngineLoop, Info, u8"[Pick] 結果 pickingId={Id} native={Raw} editor={EditorId}",
-					pickingId, nativeRaw, editorId);
-				if (_editorLink != nullptr)
-				{
-					_editorLink->SendPickResult(editorId, _pendingPickModifiers);
-				}
-			}
+			_uiSystem->Update(deltaSeconds, uiWidth, uiHeight);
 		}
 
 		// OSメッセージのポンプと描画処理を実行。
 		UiApplication::GetInstance()->Tick();
 
-		// ---- ギズモのドラッグ書き戻し(描画=ギズモ Update の後): ドラッグ中はギズモ位置を
-		//      エンティティへ反映し、描画側(メッシュ/アウトライン)を追従させる。
-		//      エディタへの transform 書き戻し(live 編集同期)は未実装=エディタ側の値は据え置き。 ----
-		if (_gizmoTargetNative != 0 && TransformGizmo::Get().IsDragging())
-		{
-			Entity* entity{ _world.GetEntity(EntityId{ _gizmoTargetNative }) };
-			TransformComponent* transform{
-				entity != nullptr ? entity->FindComponentByType<TransformComponent>() : nullptr };
-			if (transform != nullptr && _renderBinding)
-			{
-				// モードに関わらずギズモの transform 全体を反映(非ドラッグ中の追従で常に entity と一致
-				// しているため、ドラッグで変わった成分だけが実質更新される)。
-				transform->SetLocalTransform(TransformGizmo::Get().Position(),
-					TransformGizmo::Get().Rotation(), TransformGizmo::Get().Scale());
-				_renderBinding->SyncEntity(*entity, EntityId{ _gizmoTargetNative });
-			}
-		}
+		// PostRender: 描画発行の後(readback 消費・World への書き戻し)。
+		_tickScheduler.Tick(TickGroup::PostRender, tickInfo);
 
 		// デバッグ描画キューをフレーム末に前進(全ビューポートの flush が読んだ後)。one-shot を消し timed を減衰。
 		DebugDrawQueue::Get().EndFrame(deltaSeconds);
 
 		// TAA velocity 用: prevTransform を現 transform へ追従(フレーム末に 1 回・ビュー数非依存)。
-		if (_scene)
+		// ワールドの描画アスペクトのフレーム末処理(prevTransform 追従 + retire 済み旧 GPU 実体の破棄)。
+		if (WorldRenderAttachment* render{ _world.FindWorldSubsystem<WorldRenderAttachment>() })
 		{
-			_scene->GetMeshFeature().EndFrame();
+			render->EndFrame();
+		}
+
+		// 参照ゼロになった非正本 Resource(CPU データ)の回収。
+		if (_resourceManager)
+		{
+			_resourceManager->DrainDeadResources();
 		}
 
 		if (_renderSystem)
@@ -609,6 +539,31 @@ namespace zen
 		++_frameCount;
 	}
 
+	TaskSystem& EngineLoop::GetTaskSystem()
+	{
+		ZEN_ASSERT_MSG(_taskSystem != nullptr, u8"PreInit 前に GetTaskSystem が呼ばれた");
+		return *_taskSystem;
+	}
+
+	ResourceManager& EngineLoop::GetResourceManager()
+	{
+		ZEN_ASSERT_MSG(_resourceManager != nullptr, u8"PreInit 前に GetResourceManager が呼ばれた");
+		return *_resourceManager;
+	}
+
+
+	RenderSystem& EngineLoop::GetRenderSystem()
+	{
+		ZEN_ASSERT_MSG(_renderSystem != nullptr, u8"PreInit 前に GetRenderSystem が呼ばれた");
+		return *_renderSystem;
+	}
+
+	IViewportClient& EngineLoop::GetViewportClient()
+	{
+		ZEN_ASSERT_MSG(_viewportClient != nullptr, u8"viewport client 未注入で GetViewportClient が呼ばれた");
+		return *_viewportClient;
+	}
+
 	bool EngineLoop::IsExitRequested() const
 	{
 		return _exitRequested || (UiApplication::GetInstance() && UiApplication::GetInstance()->IsExitRequested());
@@ -616,15 +571,25 @@ namespace zen
 
 	void EngineLoop::Shutdown()
 	{
+		// 最初に worker を静止させる(tick/収集ジョブが renderer/world 参照を持つため、リソース破棄より
+		// 先に全ジョブを join する)。Shutdown は冪等(ThreadPool 側 CAS ガード)なので dtor 経由の再実行も安全。
+		if (_taskSystem)
+		{
+			_taskSystem->UnregisterNamedThread(TaskExecutionTarget::GameThread);
+			_taskSystem->Shutdown();
+		}
+
 		// デバイスより先にUI側(スワップチェーン・リソースプール)を破棄する。
+		// UiSystem(DrawList 所有)は GameUi パスの供給元なので UiApplication(レンダラ)より後に消す。
 		UiApplication::Shutdown();
+		_uiSystem.reset();
+		_mainWindow.reset();
 		// GPU リソース所有者を device(RenderSystem 内)破棄前に解放する。
 		_viewports.reset();        // ViewportContext 群(scene/deferred 参照を断つ)
-		_sceneSyncApplier.reset(); // binding より先(applier は binding を参照する)
-		_renderBinding.reset();    // scene(features)より先(保持 handle を返す)
-		_scene.reset();            // features(mesh/light の GPU 資源)を解放
-		_resourceManager.reset();  // 所有アセットの GPU リソースを解放
-		_uploads.reset();          // 転送ページ(staging)を解放(利用者が全て消えた後・device より前)
+		// 描画アスペクト(binding→bridge→scene の順で死ぬ=添付物のメンバ順)を device より先に外す。
+		// 取り外し漏れは World dtor の残存 check が捕まえる(契約のコメント運用への逆戻り防止)。
+		_world.DetachWorldSubsystem<WorldRenderAttachment>();
+		_resourceManager.reset();  // 所有アセット(CPU データ)を解放(参照が残る分は zombie で遅延)
 		g_consoleViewportClient = nullptr; // client 破棄前に無効化
 		_viewportClient.reset();
 		_renderSystem.reset();     // 最後: 共有資源(マテリアルバッファ/PSO/シェーダ)→ device の順で死ぬ

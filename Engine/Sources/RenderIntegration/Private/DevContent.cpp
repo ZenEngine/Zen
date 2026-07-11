@@ -1,4 +1,6 @@
 #include <ZnRenderIntegration/DevContent.h>
+#include <ZnRenderIntegration/RenderResourceBridge.h>
+#include <ZnRenderer/TextureRenderResource.h>
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResTexture.h>
 #include <ZnEngine/Assets/ResourceManager.h>
@@ -14,6 +16,9 @@ namespace zen
 {
 	namespace
 	{
+		// dev 合成資産の固定 Guid(ブリッジキャッシュのキーに有効 Guid が要る。ファイル資産と衝突しない値)。
+		constexpr Guid kDevCheckerTextureGuid{ 0x00000000DEC0DE01ull, 0x5A454E00DEADC0DEull };
+		constexpr Guid kDevFallbackMaterialGuid{ 0x00000000DEC0DE02ull, 0x5A454E00DEADC0DEull };
 		// マテリアルスロットごとに視覚的に区別できる baseColor(materialId 引きの検証用)。既定 fallback には
 		// 使わない(先頭が赤寄りのため)。per-slot デバッグ用に残す。
 		[[maybe_unused]] [[nodiscard]] GpuMaterial MakeSlotMaterial(uint32_t slot)
@@ -55,18 +60,20 @@ namespace zen
 	// メッシュはここでは登録しない: World の StaticMeshComponent は RenderSceneBinder が push で結線する。
 	// SRV の配線は不要(MeshFeature が record 時に MaterialSystem から毎フレーム pull する)。
 	// 本物のテクスチャ/マテリアルは cook-on-resolve(RegisterAssetPath)経路のみ。ここは合成 fallback だけ。
-	void CreateDevMaterialContent(ResourceManager& resources, RenderSystem& renderSystem, GpuUploadManager& uploads)
+	void CreateDevMaterialContent(ResourceManager& resources, RenderSystem& renderSystem, RenderResourceBridge& bridge)
 	{
-		rhi::Device& device{ renderSystem.GetDevice() };
-
-		// 手続きチェッカー柄の albedo(ResourceManager 所有)。
+		// 手続きチェッカー柄の albedo(CPU 生成・ResourceManager 所有)。GPU 化はブリッジ。
 		const std::vector<std::byte> checkerPixels{ MakeCheckerboardRgba8(256, 256) };
 		const TResourcePtr<ResTexture> albedo{ resources.Add<ResTexture>(ResTexture::FromPixels(
-			device, uploads, 256, 256, rhi::TextureFormat::R8G8B8A8_Unorm,
-			Span<const std::byte>{ checkerPixels.data(), checkerPixels.size() }, Guid{})) };
+			256, 256, rhi::TextureFormat::R8G8B8A8_Unorm,
+			Span<const std::byte>{ checkerPixels.data(), checkerPixels.size() }, kDevCheckerTextureGuid)) };
+		const TextureRenderResource* albedoGpu{ albedo ? bridge.ResolveTexture(*albedo) : nullptr };
+		const uint32_t albedoSrv{ albedoGpu != nullptr ? albedoGpu->SrvIndex() : rhi::InvalidBindlessIndex };
 
 		// レコード合成+MaterialSystem 登録+fallback 宣言+Upload は Renderer 側。所有登録はこちら。
-		const GpuMaterial record{ renderSystem.RegisterDevFallbackMaterial(albedo->SrvIndex()) };
-		(void)resources.Add<ResMaterial>(ResMaterial::FromRecord(Guid{}, record)); // 所有は ResourceManager
+		const GpuMaterial record{ renderSystem.RegisterDevFallbackMaterial(albedoSrv) };
+		const auto* recordBytes{ reinterpret_cast<const std::byte*>(&record) };
+		(void)resources.Add<ResMaterial>(ResMaterial::FromParamBlock(
+			kDevFallbackMaterialGuid, Span<const std::byte>{ recordBytes, sizeof(record) })); // 所有は ResourceManager
 	}
 }

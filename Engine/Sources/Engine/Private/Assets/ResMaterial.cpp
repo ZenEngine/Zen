@@ -1,6 +1,4 @@
 #include <ZnEngine/Assets/ResMaterial.h>
-#include <ZnEngine/Assets/ResourceManager.h>
-#include <ZnCore/Logging/Log.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnAsset/TaggedBinaryReader.h>
 #include <cstring>
@@ -9,13 +7,24 @@ namespace zen
 {
 	namespace
 	{
-		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogResMaterial, Info, All);
+		// 既定マテリアルレイアウト(Renderer 側 GpuMaterial=32B)の v1 互換ミラー。Engine は Renderer を
+		// 知らないため、v1 読みに必要なフィールドだけをここで再現する(レイアウトの正は Renderer/GpuMaterial.h。
+		// v1 は消えゆく後方互換なので、ずれても新規 cook で v2 になれば影響しない)。
+		struct LegacyFixedPbrBlock final
+		{
+			float baseColor[4]{ 1.0f, 1.0f, 1.0f, 1.0f };
+			float roughness{ 0.8f };
+			float metallic{ 0.0f };
+			uint32_t albedoTextureIndex{ 0xFFFFFFFFu };
+			uint32_t normalTextureIndex{ 0xFFFFFFFFu };
+		};
+		static_assert(sizeof(LegacyFixedPbrBlock) == 32, "既定マテリアルブロックは 32B(GpuMaterial と一致)");
 
-		// v1 payload(固定 8 スカラ)を既定マテリアルのブロック(32B GpuMaterial)として読む。
+		// v1 payload(固定 8 スカラ)を既定マテリアルレイアウトのブロックとして読む。
 		// 旧 cooked が残っている間の後方互換(ソース更新で v2 へ再 cook される)。
 		bool ReadLegacyFixedPbr(const TaggedValue& root, std::vector<std::byte>& outBlock, Guid& outAlbedo)
 		{
-			GpuMaterial record{};
+			LegacyFixedPbrBlock record{};
 			float f{};
 			if (root.TryGetFloat(u8"BaseColorR", f)) { record.baseColor[0] = f; }
 			if (root.TryGetFloat(u8"BaseColorG", f)) { record.baseColor[1] = f; }
@@ -34,6 +43,14 @@ namespace zen
 			outBlock.assign(bytes, bytes + sizeof(record));
 			return true;
 		}
+	}
+
+	ResMaterial ResMaterial::FromParamBlock(const Guid& guid, Span<const std::byte> block)
+	{
+		ResMaterial asset{};
+		asset.SetSourceGuid(guid);
+		asset._paramBlock.assign(block.begin(), block.end());
+		return asset;
 	}
 
 	bool ResMaterial::Serialize(const ResourceLoadContext& ctx)
@@ -65,7 +82,7 @@ namespace zen
 				return false;
 			}
 
-			// テクスチャ参照: { Offset(ブロック内 bytes), GuidLow, GuidHigh }。解決は PostLoad。
+			// テクスチャ参照: { Offset(ブロック内 bytes), GuidLow, GuidHigh }。解決・焼き込みはブリッジ層。
 			if (const TaggedValue* textures{ root->Field(u8"Textures") })
 			{
 				for (const TaggedValue& item : textures->Items())
@@ -85,7 +102,7 @@ namespace zen
 			return true;
 		}
 
-		// ---- v1(固定 PBR)フォールバック: 既定マテリアルのブロックとして読む。 ----
+		// ---- v1(固定 PBR)フォールバック: 既定マテリアルレイアウトのブロックとして読む。 ----
 		Guid albedo{};
 		if (!ReadLegacyFixedPbr(*root, _paramBlock, albedo))
 		{
@@ -93,36 +110,9 @@ namespace zen
 		}
 		if (albedo.IsValid())
 		{
-			// GpuMaterial.albedoTextureIndex(+24)を PostLoad で解決する。
+			// albedoTextureIndex(ブロック内 +24)はブリッジ層(MaterialBindingCache)が SRV を焼き込む。
 			_textures.push_back(TextureRef{ 24u, albedo });
 		}
 		return true;
-	}
-
-	void ResMaterial::PostLoad(const ResourceInitContext& ctx)
-	{
-		// 参照テクスチャ Guid → bindless SRV index をパラメータブロックへ書き込む。
-		// 被参照テクスチャのロードはコンテナの Imports 宣言経由で汎用ローダが済ませている
-		// (ResourceManager::LoadResource ⓪)。ここで未解決なら invalid のまま=定数のみで描き、
-		// 後着の RegisterAssetPath 時に applier が本マテリアルを evict → 再ロードで再解決する。
-		for (const TextureRef& ref : _textures)
-		{
-			if (!ref.guid.IsValid())
-			{
-				continue;
-			}
-			const uint32_t srv{ ctx.resources.ResolveTextureSrv(ref.guid) };
-			if (srv == kInvalidBindlessIndex)
-			{
-				// どの参照がどの段で落ちているかの一次情報(エディタの Output Log へ転送される)。
-				ZEN_LOG(LogResMaterial, Warning,
-					u8"テクスチャ未解決: material={MatLow}, texture={TexLow}(パス未登録 or ロード失敗。後着パスで再解決予定)",
-					SourceGuid().low, ref.guid.low);
-			}
-			if (srv != kInvalidBindlessIndex && ref.offsetInBlock + sizeof(uint32_t) <= _paramBlock.size())
-			{
-				std::memcpy(_paramBlock.data() + ref.offsetInBlock, &srv, sizeof(srv));
-			}
-		}
 	}
 }

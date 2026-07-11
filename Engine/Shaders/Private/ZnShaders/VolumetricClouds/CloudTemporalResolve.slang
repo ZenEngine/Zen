@@ -62,16 +62,39 @@ void CsCloudTemporalResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
         // 前フレームへ再投影して履歴をサンプルする。画面外(disocclusion)は今フレームのみ。
         bool valid;
         const float2 prevUv = UvFromWorldPosition(gViewParams.prevViewProj, worldPos, valid);
-        if (valid)
+        if (valid && all(prevUv >= 0.0) && all(prevUv <= 1.0))
         {
-            if (all(prevUv >= 0.0) && all(prevUv <= 1.0))
+            DescriptorHandle<Texture2D<float4>> historyHandle =
+                (DescriptorHandle<Texture2D<float4>>)gCloudTemporalConstants.historyIndex;
+            Texture2D<float4> history = historyHandle;
+            const float4 hist = history.SampleLevel(gCloudHistoryLinearClampSampler, prevUv, 0.0);
+
+            // ---- ゴースト抑制(雲は premultiplied alpha。alpha = 1-透過率 = 雲シルエット)。 ----
+            // 履歴 alpha を「今フレーム alpha の 3x3 空間平均」と比べ、差が大きいほど履歴を捨てる。
+            // 空間平均でレイマーチのピクセル毎ジッタ(ノイズ)を均すため、
+            //   - ノイズは平均で消える → 安定領域では棄却されず時間平滑がそのまま効く(縞が出ない)、
+            //   - 本当のシルエット変化(雲の出入り・手前ジオメトリでの遮蔽・カメラ移動でのズレ)だけが
+            //     局所平均を動かす → その境界でのみ履歴を棄却しゴースト/にじみを防ぐ。
+            // (単ピクセルの alpha 差や近傍 RGB クランプは、ノイズを変化と誤認して平滑まで潰すため不採用。)
+            float avgAlpha = 0.0;
+            const int2 maxPixel = int2(int(gCloudTemporalConstants.width) - 1, int(gCloudTemporalConstants.height) - 1);
+            [unroll] for (int dy = -1; dy <= 1; ++dy)
             {
-                DescriptorHandle<Texture2D<float4>> historyHandle =
-                    (DescriptorHandle<Texture2D<float4>>)gCloudTemporalConstants.historyIndex;
-                Texture2D<float4> history = historyHandle;
-                const float4 hist = history.SampleLevel(gCloudHistoryLinearClampSampler, prevUv, 0.0);
-                resolved = lerp(resolved, hist, gCloudTemporalConstants.blendFactor);
+                [unroll] for (int dx = -1; dx <= 1; ++dx)
+                {
+                    const int2 np = clamp(int2(pixel) + int2(dx, dy), int2(0, 0), maxPixel);
+                    avgAlpha += current.Load(int3(np, 0)).a;
+                }
             }
+            avgAlpha *= (1.0 / 9.0);
+
+            // デッドゾーン付き: 小さな差(残留ノイズ/薄雲のわずかな揺れ)は棄却ゼロ=平滑を全く削らない。
+            // 本当のシルエット変化(出入り・遮蔽・移動)だけがしきい値を超えて棄却に効く。
+            const float alphaDiff = abs(hist.a - avgAlpha);
+            const float rejection = smoothstep(0.12, 0.5, alphaDiff);
+            const float blend = gCloudTemporalConstants.blendFactor * (1.0 - rejection);
+
+            resolved = lerp(resolved, hist, blend);
         }
     }
 

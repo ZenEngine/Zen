@@ -28,12 +28,12 @@ namespace ZenEditor.App
         private readonly IAssetTypeRegistry _types;
         private readonly ILogService _log;
 
-        // cook-on-resolve のキャッシュ。**ソース内容の SHA-256** が変わらない限り再 cook しない
-        // (タイムスタンプはコピー/チェックアウトで嘘をつくため使わない)。ディスク側の正当性は
-        // cooked の隣のサイドカー(.cookmeta = ハッシュ hex)で検証する(外部 cooker でも機能する)。
-        // TODO: cooker のバージョン/オプションが cook 結果に影響するようになったらハッシュへ混ぜる。
+        // cook-on-resolve のキャッシュ。キーは **ソース内容の SHA-256 + cooker スタンプ**
+        // (タイムスタンプはコピー/チェックアウトで嘘をつくため使わない。スタンプはネイティブ cooker なら
+        // ツールバイナリの内容ハッシュ=実装変更で全対象が自動再 cook)。ディスク側の正当性は cooked の隣の
+        // サイドカー(.cookmeta = キー文字列)で検証する(外部 cooker でも機能する)。
         // RequiresCook(UI スレッド)と TryResolve(バックグラウンド解決チェーン)の両方から触るためロック保護。
-        private sealed record CookedEntry(string OutputPath, IReadOnlyList<AssetId> Dependencies, string SourceHash);
+        private sealed record CookedEntry(string OutputPath, IReadOnlyList<AssetId> Dependencies, string CookKey);
         private readonly Dictionary<AssetId, CookedEntry> _cooked = new();
         private readonly object _gate = new();
 
@@ -70,12 +70,12 @@ namespace ZenEditor.App
                 return true;
             }
 
-            // cook-on-resolve: ソース内容が不変ならキャッシュした cooked を返す。
-            string sourceHash = HashFileHex(sourcePath);
+            // cook-on-resolve: ソース内容と cooker 実装が不変ならキャッシュした cooked を返す。
+            string cookKey = $"{HashFileHex(sourcePath)}-{descriptor!.Cooker!.CacheStamp}";
             lock (_gate)
             {
                 if (_cooked.TryGetValue(id, out CookedEntry? cached)
-                    && cached.SourceHash == sourceHash && File.Exists(cached.OutputPath))
+                    && cached.CookKey == cookKey && File.Exists(cached.OutputPath))
                 {
                     absolutePath = cached.OutputPath;
                     dependencies = cached.Dependencies;
@@ -88,16 +88,17 @@ namespace ZenEditor.App
             string outputPath = Path.GetFullPath(Path.Combine(outDir, id.ToString() + ".znasset"));
             string metaPath = outputPath + ".cookmeta";
 
-            // ディスクキャッシュ: サイドカーのソースハッシュが一致すれば再 cook しない(エディタ再起動を跨いで有効。
-            // BC7/Slang の初回 cook は数十秒規模)。依存リストは cooked コンテナの Imports 宣言から復元する。
+            // ディスクキャッシュ: サイドカーのキー(ソースハッシュ+cooker バージョン)が一致すれば再 cook しない
+            // (エディタ再起動を跨いで有効。BC7/Slang の初回 cook は数十秒規模)。依存リストは cooked コンテナの
+            // Imports 宣言から復元する。
             if (File.Exists(outputPath) && File.Exists(metaPath)
-                && string.Equals(File.ReadAllText(metaPath).Trim(), sourceHash, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(File.ReadAllText(metaPath).Trim(), cookKey, StringComparison.OrdinalIgnoreCase)
                 && AssetFile.TryReadHeader(outputPath, out AssetFileHeader cookedHeader))
             {
                 var cachedDeps = (IReadOnlyList<AssetId>)cookedHeader.Imports.ToArray();
                 lock (_gate)
                 {
-                    _cooked[id] = new CookedEntry(outputPath, cachedDeps, sourceHash);
+                    _cooked[id] = new CookedEntry(outputPath, cachedDeps, cookKey);
                 }
                 absolutePath = outputPath;
                 dependencies = cachedDeps;
@@ -107,7 +108,7 @@ namespace ZenEditor.App
             {
                 AssetFilePath = sourcePath,
                 OutputPath = outputPath,
-                Options = descriptor!.Cooker!.CreateDefaultOptions(),
+                Options = descriptor.Cooker.CreateDefaultOptions(),
             };
             // cook の進捗/警告は外部ツールの stdout/stderr を Output Log へ流す(Source="Cook")。
             _log.Log(LogLevel.Info, $"Cooking {record.Path}...", "Cook", "Editor");
@@ -120,12 +121,12 @@ namespace ZenEditor.App
                 return false; // 未解決扱い(RegisterAssetPath を送らない。dedupe に汚染されない)
             }
 
-            // ディスクキャッシュ用のサイドカー(ソースの SHA-256)。書けなくても cook 自体は成立している。
-            try { File.WriteAllText(metaPath, sourceHash); } catch (IOException) { }
+            // ディスクキャッシュ用のサイドカー(キー=ソース SHA-256 + cooker バージョン)。書けなくても cook 自体は成立している。
+            try { File.WriteAllText(metaPath, cookKey); } catch (IOException) { }
 
             lock (_gate)
             {
-                _cooked[id] = new CookedEntry(outputPath, result.Dependencies, sourceHash);
+                _cooked[id] = new CookedEntry(outputPath, result.Dependencies, cookKey);
             }
             absolutePath = outputPath;
             dependencies = result.Dependencies;

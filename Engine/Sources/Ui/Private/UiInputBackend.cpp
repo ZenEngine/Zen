@@ -1,0 +1,66 @@
+#include "UiInputBackend.h"
+
+#include <ZnUi/UiSystem.h>
+#include <ZnUiCore/Input/UiInputDispatcher.h>
+
+namespace zen
+{
+	void UiInputBackend::OnWindowResized(PlatformBaseWindow& /*window*/, uint32_t /*newWidth*/, uint32_t /*newHeight*/)
+	{
+	}
+
+	InputReply UiInputBackend::OnMouseMove(PlatformBaseWindow& /*window*/, const float x, const float y)
+	{
+		_lastMousePosition = Vector2f{ x, y };
+		ui::UiInputDispatcher& dispatcher{ _uiSystem->GetRoot().GetInputDispatcher() };
+		const bool consumed{ dispatcher.QueuePointerEvent(ui::UiPointerEvent{
+			.type = ui::UiPointerEventType::Move, .position = _lastMousePosition }) };
+		return consumed ? InputReply::Handled() : InputReply::Unhandled();
+	}
+
+	InputReply UiInputBackend::OnMouseButton(PlatformBaseWindow& /*window*/, const MouseButton button, const bool pressed)
+	{
+		ui::UiInputDispatcher& dispatcher{ _uiSystem->GetRoot().GetInputDispatcher() };
+		const bool consumed{ dispatcher.QueuePointerEvent(ui::UiPointerEvent{
+			.type = pressed ? ui::UiPointerEventType::Down : ui::UiPointerEventType::Up,
+			.position = _lastMousePosition,
+			.button = button }) };
+		return consumed ? InputReply::Handled() : InputReply::Unhandled();
+	}
+
+	InputReply UiInputBackend::OnKey(PlatformBaseWindow& /*window*/, const Key key, const bool pressed)
+	{
+		if (!pressed)
+		{
+			return InputReply::Unhandled();
+		}
+		ui::UiInputDispatcher& dispatcher{ _uiSystem->GetRoot().GetInputDispatcher() };
+		// フォーカスが無ければナビキーを奪わない(HUD 表示中の矢印キーはゲームのもの)。
+		if (dispatcher.GetFocusManager().GetFocused() == nullptr)
+		{
+			return InputReply::Unhandled();
+		}
+
+		switch (key)
+		{
+		case Key::UpArrow:
+			dispatcher.QueueNavAction(ui::UiNavAction::Up);
+			return InputReply::Handled();
+		case Key::DownArrow:
+			dispatcher.QueueNavAction(ui::UiNavAction::Down);
+			return InputReply::Handled();
+		case Key::LeftArrow:
+			dispatcher.QueueNavAction(ui::UiNavAction::Left);
+			return InputReply::Handled();
+		case Key::RightArrow:
+			dispatcher.QueueNavAction(ui::UiNavAction::Right);
+			return InputReply::Handled();
+		case Key::Enter:
+		case Key::Space:
+			dispatcher.QueueNavAction(ui::UiNavAction::Accept);
+			return InputReply::Handled();
+		default:
+			return InputReply::Unhandled();
+		}
+	}
+}

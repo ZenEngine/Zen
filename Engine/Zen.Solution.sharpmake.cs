@@ -42,6 +42,7 @@ namespace Zen
             conf.AddProject<RenderCoreTestsProject>(target);
             conf.AddProject<RendererTestsProject>(target);
             conf.AddProject<RhiTestsProject>(target);
+            conf.AddProject<UiCoreTestsProject>(target);
         }
     }
 }

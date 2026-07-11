@@ -481,6 +481,16 @@ namespace zen
 			return _shutdownRequested.load(std::memory_order::acquire) || _threadPool.IsShutdownRequested();
 		}
 
+		void SetSingleThreaded(const bool singleThreaded) noexcept
+		{
+			_singleThreaded.store(singleThreaded, std::memory_order::relaxed);
+		}
+
+		[[nodiscard]] bool IsSingleThreaded() const noexcept
+		{
+			return _singleThreaded.load(std::memory_order::relaxed);
+		}
+
 		size_t Pump(const TaskExecutionTarget target, const size_t maxTasks)
 		{
 			ZEN_PROFILE_ZONE_NAMED("TaskSystem Pump");
@@ -784,6 +794,7 @@ namespace zen
 		ThreadPool _threadPool;
 		std::array<NamedQueue, ToExecutionTargetIndex(TaskExecutionTarget::Count)> _namedQueues{};
 		std::atomic<bool> _shutdownRequested{ false };
+		std::atomic<bool> _singleThreaded{ false }; // デバッグ用: TaskGroup/ParallelFor を inline 実行
 	};
 
 	TaskSystem::TaskSystem(const TaskSystemDesc& desc)
@@ -846,6 +857,16 @@ namespace zen
 	void TaskSystem::Shutdown()
 	{
 		_impl->Shutdown();
+	}
+
+	void TaskSystem::SetSingleThreaded(const bool singleThreaded) noexcept
+	{
+		_impl->SetSingleThreaded(singleThreaded);
+	}
+
+	bool TaskSystem::IsSingleThreaded() const noexcept
+	{
+		return _impl->IsSingleThreaded();
 	}
 
 	uint32_t TaskSystem::GetWorkerCount() const noexcept
@@ -1255,7 +1276,8 @@ namespace zen
 
 	void TaskGroup::Launch(const TaskDesc& desc, TaskFunction function)
 	{
-		if (desc.target == TaskExecutionTarget::Worker && TaskSystem::IsWorkerThread())
+		if (desc.target == TaskExecutionTarget::Worker
+			&& (TaskSystem::IsWorkerThread() || _tasks->IsSingleThreaded()))
 		{
 			ZEN_PROFILE_ZONE_NAMED("TaskGroup Inline Task");
 			ZEN_PROFILE_ZONE_NAME(reinterpret_cast<const char*>(desc.name.GetData()), desc.name.Len());

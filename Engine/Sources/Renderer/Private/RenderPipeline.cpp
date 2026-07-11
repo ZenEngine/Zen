@@ -6,6 +6,7 @@
 #include "FxaaPass.h"
 #include "GizmoPass.h"
 #include "GridPass.h"
+#include "GBufferPass.h"
 #include "Shadow/CascadedShadowRenderer.h"
 #include "Shadow/LocalShadowRenderer.h"
 #include "TaaPass.h"
@@ -319,30 +320,28 @@ namespace zen
 		colorDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
 		const RGTextureHandle viewportColor{ graph.CreateTexture(u8"SceneColorHdr", colorDesc) };
 
-		// G-Buffer 3 枚: baseColor / 法線(octahedral RG16F) / roughness・metallic(RG8)。
-		auto makeGBuffer = [&](const char8_t* name, rhi::TextureFormat format) -> RGTextureHandle
+		// ---- draw list mask: このフレームで必要なリストだけ収集させる(feature は 1 回走査)。 ----
+		DrawListMask drawListMask{};
+		drawListMask.Set(DrawListTag::GBuffer);
+		if (scene != nullptr && GCVarShadow.Get() != 0)
 		{
-			rhi::TextureDesc desc{};
-			desc.width = width;
-			desc.height = height;
-			desc.format = format;
-			desc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
-			return graph.CreateTexture(name, desc);
-		};
-		const RGTextureHandle gBaseColor{ makeGBuffer(u8"GBufferBaseColor", rhi::TextureFormat::B8G8R8A8_Unorm) };
-		const RGTextureHandle gNormal{ makeGBuffer(u8"GBufferNormal", rhi::TextureFormat::R16G16_Float) };
-		const RGTextureHandle gRm{ makeGBuffer(u8"GBufferRoughnessMetallic", rhi::TextureFormat::R8G8_Unorm) };
+			drawListMask.Set(DrawListTag::ShadowDepth);
+		}
+		if (GetAaMode() == AaMode::Taa)
+		{
+			drawListMask.Set(DrawListTag::Velocity); // パストレーサ有効時は未消費(収集コストのみ)
+		}
+		if (_pickingPass->HasPendingPick())
+		{
+			drawListMask.Set(DrawListTag::Picking);
+		}
+		if (scene != nullptr && GCVarSelectionOutline.Get() != 0 && scene->GetMeshFeature().HasSelection())
+		{
+			drawListMask.Set(DrawListTag::SelectionMask);
+		}
+		view.SetDrawListMask(drawListMask);
 
-		// 深度(reverse-Z: クリア値 0)。ライティングで SRV として読むので ShaderResource も付ける。
-		rhi::TextureDesc depthDesc{};
-		depthDesc.width = width;
-		depthDesc.height = height;
-		depthDesc.format = rhi::TextureFormat::D32_Float;
-		depthDesc.usage = rhi::TextureUsage::DepthStencil | rhi::TextureUsage::ShaderResource;
-		depthDesc.clearDepth = 0.0f;
-		const RGTextureHandle viewportDepth{ graph.CreateTexture(u8"ViewportDepth", depthDesc) };
-
-		// 各 feature が view へ DrawPacket を提出(O3DE RPI 流の collect。GPU upload は伴わない)。
+		// 各 feature が view のタグ別 draw list へ DrawPacket を提出(O3DE RPI 流の collect。GPU upload は伴わない)。
 		if (scene != nullptr)
 		{
 			for (IRenderFeature* feature : scene->Features())
@@ -350,18 +349,27 @@ namespace zen
 				feature->CollectDrawPackets(view);
 			}
 		}
-		view.SortDrawPackets();
+		view.SortDrawList(DrawListTag::GBuffer); // 深度/ID 系リストは順序不問(ソート不要)
 
-		// draw list を graph 所有のフレームメモリへコピー(外部寿命に依存しない=暗黙 lifetime を排除)。
-		const Span<const DrawPacket> collected{ view.GetDrawPackets() };
-		const Span<DrawPacket> packets{ graph.AllocateFrameArray<DrawPacket>(collected.size()) };
-		if (!collected.empty())
+		// 各リストを graph 所有のフレームメモリへコピー(外部寿命に依存しない=暗黙 lifetime を排除)。
+		const auto copyList = [&graph, &view](DrawListTag tag) -> Span<const DrawPacket>
 		{
-			std::memcpy(packets.data(), collected.data(), collected.size() * sizeof(DrawPacket));
-		}
+			const Span<const DrawPacket> src{ view.GetDrawList(tag) };
+			const Span<DrawPacket> dst{ graph.AllocateFrameArray<DrawPacket>(src.size()) };
+			if (!src.empty())
+			{
+				std::memcpy(dst.data(), src.data(), src.size() * sizeof(DrawPacket));
+			}
+			return Span<const DrawPacket>{ dst.data(), dst.size() };
+		};
+		const Span<const DrawPacket> gbufferPackets{ copyList(DrawListTag::GBuffer) };
+		const Span<const DrawPacket> shadowPackets{ copyList(DrawListTag::ShadowDepth) };
+		const Span<const DrawPacket> velocityPackets{ copyList(DrawListTag::Velocity) };
+		const Span<const DrawPacket> pickingPackets{ copyList(DrawListTag::Picking) };
+		const Span<const DrawPacket> selectionPackets{ copyList(DrawListTag::SelectionMask) };
 
 		// ---- CSM: 太陽(先頭 DirectionalLight)のカスケード深度パス群。r.Shadow=0/ライト無しは count=0
-		//      (ライティング側で shadow=1 に落ちる=旧挙動)。packet は G-Buffer 用の複製を再利用する。 ----
+		//      (ライティング側で shadow=1 に落ちる=旧挙動)。packet は ShadowDepth リスト(洗い済み)。 ----
 		ShadowOutput sunShadow{};
 		if (scene != nullptr && GCVarShadow.Get() != 0)
 		{
@@ -373,7 +381,7 @@ namespace zen
 				_shadowRenderer->Settings().sdsm = GCVarShadowSdsm.Get() != 0;
 				sunShadow = _shadowRenderer->AddPasses(graph, view,
 					Vector3f{ sun.direction[0], sun.direction[1], sun.direction[2] },
-					Span<const DrawPacket>{ packets.data(), packets.size() });
+					shadowPackets);
 			}
 		}
 
@@ -383,35 +391,11 @@ namespace zen
 		{
 			localShadow = _localShadowRenderer->AddPasses(graph,
 				&scene->GetSpotLightFeature(), &scene->GetPointLightFeature(),
-				Span<const DrawPacket>{ packets.data(), packets.size() });
+				shadowPackets);
 		}
 
-		// ---- G-Buffer パス: MRT 3 枚 + 深度をクリアしてバインドし、メッシュ packet を Execute。 ----
-		struct GBufferPassData
-		{
-			RGTextureHandle baseColor{};
-			RGTextureHandle normal{};
-			RGTextureHandle rm{};
-			RGTextureHandle depth{};
-			Span<const DrawPacket> packets{};
-		};
-		const GBufferPassData& gbuffer{ graph.AddRasterPass<GBufferPassData>(
-			u8"GBuffer",
-			[&](RasterPassBuilder& builder, GBufferPassData& passData)
-			{
-				passData.baseColor = builder.UseColorTarget(graph.CreateRTV(gBaseColor), rhi::RenderTargetAction::Clear_Store);
-				passData.normal = builder.UseColorTarget(graph.CreateRTV(gNormal), rhi::RenderTargetAction::Clear_Store);
-				passData.rm = builder.UseColorTarget(graph.CreateRTV(gRm), rhi::RenderTargetAction::Clear_Store);
-				passData.depth = builder.UseDepthTarget(graph.CreateDSV(viewportDepth), rhi::DepthStencilTargetAction::Clear_Store, 0.0f);
-				passData.packets = Span<const DrawPacket>{ packets.data(), packets.size() };
-			},
-			[](const RenderGraphRegistry& /*registry*/, const GBufferPassData& passData, rhi::CommandContext& commandContext)
-			{
-				for (const DrawPacket& packet : passData.packets)
-				{
-					packet.Execute(commandContext);
-				}
-			}) };
+		// ---- G-Buffer パス(GBufferPass.h): MRT 生成+GBuffer リスト実行。メッシュレット分岐はパス側に閉じる。 ----
+		const GBufferOutput gbuffer{ AddGBufferPass(graph, width, height, gbufferPackets) };
 
 		// ---- SDSM: 今フレームの深度を min/max リダクションして readback リングへ(結果は
 		//      MaxFramesInFlight 遅延で次回以降のカスケードフィットに使う)。 ----
@@ -452,7 +436,7 @@ namespace zen
 
 		// ---- GPU ピッキング(オンデマンド): 要求があれば ID パス + 抽出 + readback を積む。 ----
 		// シーン深度に depth EQUAL で描くため G-Buffer の後(可視フラグメントだけ ID が残る)。
-		_pickingPass->AddPasses(graph, scene != nullptr ? &scene->GetMeshFeature() : nullptr, gbuffer.depth, view);
+		_pickingPass->AddPasses(graph, pickingPackets, gbuffer.depth, view);
 
 		// ---- ライティングパス: G-Buffer + 深度を読み、ライトを累積して viewportColor へ書く。 ----
 		// ライトは scene が所有する種別ごとの feature(保持型)の GPU バッファを pull する(scene 無しは件数 0)。
@@ -907,8 +891,7 @@ namespace zen
 		// パストレーサ有効時はスキップ(蓄積が AA を担う。IsTaaEnabled も false になりジッタ注入も止まる)。
 		if (!pathTracerActive && GetAaMode() == AaMode::Taa)
 		{
-			const MeshFeature* meshes{ scene != nullptr ? &scene->GetMeshFeature() : nullptr };
-			const RGTextureHandle velocity{ _velocityPass->AddPass(graph, sceneDepth, meshes, view) };
+			const RGTextureHandle velocity{ _velocityPass->AddPass(graph, sceneDepth, velocityPackets, view) };
 			sceneColor = _taaPass->AddPass(graph, sceneColor, sceneDepth, velocity, view);
 			graph.Blackboard().Set(kBbSceneColor, sceneColor); // TAA 履歴(蓄積結果)へ差し替え
 		}
@@ -991,10 +974,10 @@ namespace zen
 		ldrColor = _debugDrawPass->AddPass(graph, ldrColor, sceneDepth, view);
 
 		// ---- 選択アウトライン(r.SelectionOutline): 選択メッシュの縁取りを LDR へ合成(ギズモの下)。 ----
+		// HasSelection ゲートは mask 構築側(選択なし = SelectionMask リスト未収集 = 空 span で no-op)。
 		if (GCVarSelectionOutline.Get() != 0)
 		{
-			ldrColor = _selectionOutlinePass->AddPass(graph, ldrColor,
-				scene != nullptr ? &scene->GetMeshFeature() : nullptr, view);
+			ldrColor = _selectionOutlinePass->AddPass(graph, ldrColor, selectionPackets, view);
 		}
 
 		// ---- トランスフォームギズモ: Update(ホバー/ドラッグ解決)+ ハンドル描画を LDR の最前面へ。 ----
@@ -1092,12 +1075,13 @@ namespace zen
 			faceView.SetViewConstants(viewConstants.gpuAddress);
 
 			// collect(カリング無し)→ graph 所有メモリへコピー(faceView はループローカルで寿命が短い)。
+			// faceView は既定マスク = GBuffer のみ(明示設定なしで従来動作)。
 			for (IRenderFeature* feature : scene->Features())
 			{
 				feature->CollectDrawPackets(faceView);
 			}
-			faceView.SortDrawPackets();
-			const Span<const DrawPacket> collected{ faceView.GetDrawPackets() };
+			faceView.SortDrawList(DrawListTag::GBuffer);
+			const Span<const DrawPacket> collected{ faceView.GetDrawList(DrawListTag::GBuffer) };
 			const Span<DrawPacket> packets{ graph.AllocateFrameArray<DrawPacket>(collected.size()) };
 			if (!collected.empty())
 			{
@@ -1114,15 +1098,15 @@ namespace zen
 				desc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
 				return graph.CreateTexture(name, desc);
 			};
-			const RGTextureHandle faceBaseColor{ makeFaceTexture(u8"ProbeFaceBaseColor", rhi::TextureFormat::B8G8R8A8_Unorm) };
-			const RGTextureHandle faceNormal{ makeFaceTexture(u8"ProbeFaceNormal", rhi::TextureFormat::R16G16_Float) };
-			const RGTextureHandle faceRm{ makeFaceTexture(u8"ProbeFaceRoughnessMetallic", rhi::TextureFormat::R8G8_Unorm) };
+			const RGTextureHandle faceBaseColor{ makeFaceTexture(u8"ProbeFaceBaseColor", kGBufferBaseColorFormat) };
+			const RGTextureHandle faceNormal{ makeFaceTexture(u8"ProbeFaceNormal", kGBufferNormalFormat) };
+			const RGTextureHandle faceRm{ makeFaceTexture(u8"ProbeFaceRoughnessMetallic", kGBufferRoughnessMetallicFormat) };
 			const RGTextureHandle faceLit{ makeFaceTexture(u8"ProbeFaceLit", rhi::TextureFormat::R16G16B16A16_Float) };
 
 			rhi::TextureDesc faceDepthDesc{};
 			faceDepthDesc.width = kFaceSize;
 			faceDepthDesc.height = kFaceSize;
-			faceDepthDesc.format = rhi::TextureFormat::D32_Float;
+			faceDepthDesc.format = kGBufferDepthFormat;
 			faceDepthDesc.usage = rhi::TextureUsage::DepthStencil | rhi::TextureUsage::ShaderResource;
 			faceDepthDesc.clearDepth = 0.0f;
 			const RGTextureHandle faceDepth{ graph.CreateTexture(u8"ProbeFaceDepth", faceDepthDesc) };

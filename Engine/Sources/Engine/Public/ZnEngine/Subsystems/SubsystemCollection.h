@@ -1,13 +1,16 @@
 #pragma once
 #include <ZnEngine/EngineApi.h>
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Delegate/Delegate.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnCore/Strings/String.h>
 
 #include <concepts>
 #include <deque>
 #include <memory>
+#include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace zen
@@ -115,14 +118,25 @@ namespace zen
 		TSubsystemCollection(TSubsystemCollection&&) noexcept = delete;
 		TSubsystemCollection& operator=(TSubsystemCollection&&) noexcept = delete;
 
-		template<class T>
-		void Register()
+		/**
+		* サブシステム型を登録する。追加引数はそのまま T の ctor へ渡される(owner の後ろ):
+		* `Register<MySubsystem>(world, renderSystem)` → `MySubsystem(TOwner&, World&, RenderSystem&)`。
+		* 依存はサブシステムの ctor シグネチャに現れ、コンパイル時に検査される(サービスロケータを置かない)。
+		* 参照引数は factory が参照のまま捕捉する = **長寿命サービスの参照を渡すこと**(一時オブジェクト不可。
+		* Deinitialize→再 Initialize でも同じ引数で再生成される)。
+		*/
+		template<class T, class... Args>
+		void Register(Args&&... args)
 		{
 			Register(&subsystem_detail::SubsystemType<TBase, T>(),
-				[](TOwner& owner) -> std::unique_ptr<TBase>
-				{
-					return std::make_unique<T>(owner);
-				});
+				Factory::CreateLambda(
+					[tuple = std::tuple<Args...>(std::forward<Args>(args)...)](TOwner& owner) mutable
+						-> std::unique_ptr<TBase>
+					{
+						return std::apply(
+							[&owner](auto&... captured) { return std::make_unique<T>(owner, captured...); },
+							tuple);
+					}));
 		}
 
 		template<class T>
@@ -173,7 +187,7 @@ namespace zen
 			// 1) 生成 + 依存宣言の収集(Initialize はまだ呼ばない)。
 			for (Descriptor& descriptor : _descriptors)
 			{
-				descriptor.instance = descriptor.factory(_owner);
+				descriptor.instance = descriptor.factory.Execute(_owner);
 				DependencyBuilder builder{};
 				descriptor.instance->DeclareDependencies(builder);
 				descriptor.dependencies = builder.Dependencies();
@@ -214,7 +228,8 @@ namespace zen
 		[[nodiscard]] const String& LastError() const noexcept { return _lastError; }
 
 	private:
-		using Factory = std::unique_ptr<TBase>(*)(TOwner&);
+		// 生成 factory。Register の追加引数(ctor 注入)を捕捉するため delegate(64B SBO・move-only)。
+		using Factory = TDelegate<std::unique_ptr<TBase>(TOwner&)>;
 
 		static constexpr size_t kInvalidIndex{ static_cast<size_t>(-1) };
 
@@ -226,17 +241,17 @@ namespace zen
 			std::vector<typename DependencyBuilder::Dependency> dependencies{};
 		};
 
-		void Register(const TypeInfo* type, Factory factory)
+		void Register(const TypeInfo* type, Factory&& factory)
 		{
 			ZEN_ASSERT_MSG(!_initialized, u8"初期化後にサブシステムは登録できない");
 			ZEN_ASSERT(type != nullptr);
-			ZEN_ASSERT(factory != nullptr);
+			ZEN_ASSERT(factory.IsBound());
 			if (Find(type) != nullptr)
 			{
 				ZEN_ASSERT_MSG(false, u8"同じサブシステム型が二重登録された");
 				return;
 			}
-			_descriptors.push_back(Descriptor{ type, factory });
+			_descriptors.push_back(Descriptor{ type, std::move(factory) });
 		}
 
 		[[nodiscard]] TBase* GetInstance(const TypeInfo* type) const

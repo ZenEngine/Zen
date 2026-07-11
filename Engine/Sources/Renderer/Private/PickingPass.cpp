@@ -1,5 +1,4 @@
 #include "PickingPass.h"
-#include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRenderCore/RenderView.h>
@@ -59,7 +58,7 @@ namespace zen
 		_pending = PendingPick{ x, y };
 	}
 
-	void PickingPass::AddPasses(RenderGraph& graph, const MeshFeature* meshes, RGTextureHandle sceneDepth, RenderView& view)
+	void PickingPass::AddPasses(RenderGraph& graph, Span<const DrawPacket> packets, RGTextureHandle sceneDepth, RenderView& view)
 	{
 		if (!_pending.has_value())
 		{
@@ -80,18 +79,7 @@ namespace zen
 		idDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
 		const RGTextureHandle idTarget{ graph.CreateTexture(u8"PickingId", idDesc) };
 
-		// ピッキング packet をローカル view へ収集(メインの draw list を汚さない)→ graph メモリへ。
-		RenderView pickingView{};
-		if (meshes != nullptr)
-		{
-			meshes->CollectPickingPackets(pickingView);
-		}
-		const Span<const DrawPacket> collected{ pickingView.GetDrawPackets() };
-		const Span<DrawPacket> packets{ graph.AllocateFrameArray<DrawPacket>(collected.size()) };
-		if (!collected.empty())
-		{
-			std::memcpy(packets.data(), collected.data(), collected.size() * sizeof(DrawPacket));
-		}
+		// packet は MeshFeature が Picking リストへ提出済み(graph フレームメモリ上の span を受け取る)。
 
 		// ---- パス 1: ID 描画(シーン深度に EQUAL。可視フラグメントだけ ID が残る)。 ----
 		struct IdPassData

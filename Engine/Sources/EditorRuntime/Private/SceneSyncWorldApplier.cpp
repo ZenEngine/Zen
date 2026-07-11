@@ -2,8 +2,6 @@
 
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/Entity.h>
-#include <ZnEngine/Assets/ResMaterial.h>
-#include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
 #include <ZnAsset/TaggedBinaryReader.h>
@@ -184,25 +182,16 @@ namespace zen
 			case ReflectedKind::ResourceRef:
 			{
 				// wire 表現は Object{low,high}(C++ Guid に文字列 parse が無いため)。
-				// TResourcePtr のレイアウトは T 非依存で {Guid _id(先頭・Resource.h で保証), const T* _ptr}。
-				// AttachComponent は upsert なので、解決済み _ptr を持つ生きたコンポーネントへ再適用される。
-				// guid が変わったときだけ _id を書き換え _ptr を無効化する(= SetAssetId と同じ意味論を
-				// 型消去で行う)。同一 guid では何もしない(解決済みキャッシュを壊さない)。配列要素も同じ経路。
-				static_assert(sizeof(TResourcePtr<ResStaticMesh>) == sizeof(Guid) + sizeof(void*),
-					"TResourcePtr のレイアウト(_id 先頭 + _ptr)が変わったら下の型消去書き込みを見直すこと");
+				// TResourcePtr は所有(参照カウント)ハンドルなので、生 memcpy でなく型付き代入フック
+				// (resourceAssignFn = SetAssetId)を通す(guid 変更時は旧参照を解放して未解決化・
+				// 同一 guid は no-op で解決済みキャッシュを壊さない)。AttachComponent は upsert なので
+				// 生きたコンポーネントへの再適用でも安全。配列要素も同じ経路。
+				ZEN_CHECK(type.resourceAssignFn != nullptr);
 				uint64_t low{ 0 };
 				uint64_t high{ 0 };
 				(void)value.TryGetUInt(u8"low", low);
 				(void)value.TryGetUInt(u8"high", high);
-				const Guid guid{ low, high };
-				Guid current{};
-				std::memcpy(&current, dst, sizeof(Guid));
-				if (current != guid)
-				{
-					std::memcpy(dst, &guid, sizeof(Guid));
-					const void* nullResolved{ nullptr };
-					std::memcpy(dst + sizeof(Guid), &nullResolved, sizeof(nullResolved));
-				}
+				type.resourceAssignFn(dst, Guid{ low, high });
 				break;
 			}
 			default:
@@ -304,34 +293,12 @@ namespace zen
 			std::string path{ reader.String() };
 			if (reader.ok && !path.empty())
 			{
-				_resources.RegisterGuidPath(Guid{ low, high },
+				const Guid guid{ low, high };
+				_resources.RegisterGuidPath(guid,
 					std::u8string{ reinterpret_cast<const char8_t*>(path.data()), path.size() });
-				// マテリアルの再登録(エディタの保存→再 cook →パス再送)はホットリロードとして扱う:
-				// ロード済みの旧 ResMaterial を捨てて次の解決で再ロードさせ、結線(PSO/パラメータ)を引き直す。
-				// data-only の ResMaterial に限定する(mesh 等は描画側が生ポインタを保持するため evict しない)。
-				if (_resources.EvictByGuid(Guid{ low, high }, ResMaterial::kTypeId))
-				{
-					_renderBinding.InvalidateMaterial(Guid{ low, high });
-				}
-				// テクスチャの後着: これを参照しているロード済みマテリアルを evict して再解決させる。
-				// マテリアルは PostLoad 時点で SRV をパラメータブロックへ焼き込むため、テクスチャのパスが
-				// 後から届いても自動では直らない(cook 非同期化でマテリアル→テクスチャの順が常態化した)。
 				ZEN_LOG(LogSceneSyncApplier, Info, u8"RegisterAssetPath: {GuidLow}", low);
-				const std::vector<Guid> evictedMaterials{
-					_resources.EvictMaterialsReferencingTexture(Guid{ low, high }) };
-				if (!evictedMaterials.empty())
-				{
-					ZEN_LOG(LogSceneSyncApplier, Info,
-						u8"テクスチャ後着 {GuidLow}: 参照マテリアル {Count} 件を再解決",
-						low, static_cast<uint64_t>(evictedMaterials.size()));
-				}
-				for (const Guid& materialGuid : evictedMaterials)
-				{
-					_renderBinding.InvalidateMaterial(materialGuid);
-				}
-				// attach 時に解決できなかった参照はここで再試行する(wire 順は path→attach だが、
-				// 別コンポーネントの後着 path や再接続の順序ずれに寛容にする)。
-				_renderBinding.RetryUnresolvedMeshes();
+				// 型別の無効化・再解決(ホットリロード/後着依存/未解決再試行)は binder の単一入口に集約。
+				_renderBinding.OnAssetPathRegistered(guid);
 			}
 			break;
 		}

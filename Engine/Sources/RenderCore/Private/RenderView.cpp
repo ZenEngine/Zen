@@ -59,58 +59,66 @@ namespace zen
 		_desc.useScissor = false;
 	}
 
-	size_t RenderView::GetDrawPacketCount() const noexcept
+	namespace
 	{
-		return _drawPackets.Num();
+		[[nodiscard]] constexpr size_t ListIndex(DrawListTag tag) noexcept
+		{
+			return static_cast<size_t>(tag);
+		}
 	}
 
-	bool RenderView::HasDrawPackets() const noexcept
+	size_t RenderView::GetDrawPacketCount(DrawListTag tag) const noexcept
 	{
-		return !_drawPackets.IsEmpty();
+		return _drawLists[ListIndex(tag)].Num();
 	}
 
-	void RenderView::ReserveDrawPackets(size_t count)
+	bool RenderView::HasDrawPackets(DrawListTag tag) const noexcept
 	{
-		_drawPackets.Reserve(count);
+		return !_drawLists[ListIndex(tag)].IsEmpty();
+	}
+
+	void RenderView::ReserveDrawPackets(DrawListTag tag, size_t count)
+	{
+		_drawLists[ListIndex(tag)].Reserve(count);
 	}
 
 	void RenderView::ResetDrawPackets() noexcept
 	{
-		_drawPackets.Reset();
+		for (TArray<DrawPacket>& list : _drawLists)
+		{
+			list.Reset();
+		}
 	}
 
-	void RenderView::AddDrawPacket(const DrawPacket& packet)
+	void RenderView::AddDrawPacket(DrawListTag tag, const DrawPacket& packet)
 	{
-		_drawPackets.Add(packet);
+		_drawLists[ListIndex(tag)].Add(packet);
 	}
 
-	void RenderView::AddDrawPacket(DrawPacket&& packet)
+	void RenderView::AddDrawPacket(DrawListTag tag, DrawPacket&& packet)
 	{
-		_drawPackets.Add(std::move(packet));
+		_drawLists[ListIndex(tag)].Add(std::move(packet));
 	}
 
-	zen::Span<const DrawPacket> RenderView::GetDrawPackets() const noexcept
+	zen::Span<const DrawPacket> RenderView::GetDrawList(DrawListTag tag) const noexcept
 	{
-		return zen::Span<const DrawPacket>{ _drawPackets.GetData(), _drawPackets.Num() };
+		const TArray<DrawPacket>& list{ _drawLists[ListIndex(tag)] };
+		return zen::Span<const DrawPacket>{ list.GetData(), list.Num() };
 	}
 
-	zen::Span<DrawPacket> RenderView::GetMutableDrawPackets() noexcept
+	void RenderView::SortDrawList(DrawListTag tag)
 	{
-		return zen::Span<DrawPacket>{ _drawPackets.GetData(), _drawPackets.Num() };
-	}
-
-	void RenderView::SortDrawPackets()
-	{
+		TArray<DrawPacket>& list{ _drawLists[ListIndex(tag)] };
 		std::sort(
-			_drawPackets.begin(),
-			_drawPackets.end(),
+			list.begin(),
+			list.end(),
 			[](const DrawPacket& lhs, const DrawPacket& rhs)
 			{
 				return lhs.sortKey < rhs.sortKey;
 			});
 	}
 
-	void RenderView::ExecuteDrawPackets(rhi::CommandContext& commandContext) const
+	void RenderView::ExecuteDrawList(DrawListTag tag, rhi::CommandContext& commandContext) const
 	{
 		if (_desc.useViewport)
 		{
@@ -121,7 +129,7 @@ namespace zen
 			commandContext.SetScissorRect(_desc.scissor);
 		}
 
-		for (const DrawPacket& packet : _drawPackets)
+		for (const DrawPacket& packet : _drawLists[ListIndex(tag)])
 		{
 			packet.Execute(commandContext);
 		}

@@ -1,4 +1,5 @@
 #include <ZnFileSystem/TaggedSerialization.h>
+#include <ZnCore/Misc/Guid.h> // ResourceRef の identity(所有ハンドルへは resourceAssignFn で代入する)
 
 /**
 * タグ付きフォーマット:
@@ -222,18 +223,35 @@ namespace zen
 				}
 				else if (field.element.kind == ReflectedKind::ResourceRef)
 				{
-					// 要素ごとに Guid(16B)だけを読む。Resize 直後の要素は既定構築済み=解決ポインタは null のまま
-					// (identity のみ復元し、実体は PostLoad/遅延解決に委ねる。書き込み側と対)。
+					// 要素ごとに Guid(16B)を読み、代入は型付きフック(SetAssetId)経由。所有(参照カウント)
+					// ハンドルへの生バイト書き込みは参照の解放漏れになるため禁止(identity のみ復元し、
+					// 実体は PostLoad/遅延解決に委ねる。書き込み側と対)。
 					for (uint32_t i{ 0 }; i < count; ++i)
 					{
-						reader.SerializeBytes(
-							static_cast<std::byte*>(elements) + static_cast<size_t>(i) * field.elementSize,
-							GetReflectedKindSize(ReflectedKind::ResourceRef));
+						Guid guid{};
+						reader.SerializeBytes(&guid, GetReflectedKindSize(ReflectedKind::ResourceRef));
+						if (field.element.resourceAssignFn != nullptr)
+						{
+							field.element.resourceAssignFn(
+								static_cast<std::byte*>(elements) + static_cast<size_t>(i) * field.elementSize, guid);
+						}
 					}
 				}
 				else
 				{
 					reader.SerializeBytes(elements, static_cast<size_t>(count) * field.elementSize);
+				}
+				return !reader.HasError();
+			}
+
+			case ReflectedKind::ResourceRef:
+			{
+				// Guid(16B)を読み、代入は型付きフック(SetAssetId)経由(所有ハンドルの参照解放のため)。
+				Guid guid{};
+				reader.SerializeBytes(&guid, GetReflectedKindSize(ReflectedKind::ResourceRef));
+				if (field.type.resourceAssignFn != nullptr)
+				{
+					field.type.resourceAssignFn(fieldAddress, guid);
 				}
 				return !reader.HasError();
 			}

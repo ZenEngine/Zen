@@ -144,109 +144,129 @@ namespace zen::rhi
 	{
 		ZEN_EXPECTS(alignment > 0 && (alignment & (alignment - 1)) == 0);
 
-		for (; _currentChunk < _chunks.size(); ++_currentChunk)
+		for (;;)
 		{
-			Chunk& chunk{ _chunks[_currentChunk] };
-			const uint64_t alignedOffset{ (chunk.offset + alignment - 1) & ~(alignment - 1) };
-			if (alignedOffset + sizeInBytes <= chunk.size)
+			// 公開済みチャンクを CAS で確保(複数記録スレッドから並列に呼ばれる)。
+			const uint32_t chunkCount{ _chunkCount.load(std::memory_order::acquire) };
+			for (uint32_t chunkIndex{ 0 }; chunkIndex < chunkCount; ++chunkIndex)
 			{
-				chunk.offset = alignedOffset + sizeInBytes;
-				return TransientAllocation
+				Chunk& chunk{ *_chunks[chunkIndex] };
+				uint64_t oldOffset{ chunk.offset.load(std::memory_order::relaxed) };
+				for (;;)
 				{
-					.cpuAddress = chunk.cpuBase + alignedOffset,
-					.gpuAddress = chunk.gpuBase + alignedOffset,
-					.srvIndex = chunk.srvIndex,
-					.offsetInBytes = static_cast<uint32_t>(alignedOffset)
-				};
-			}
-		}
-
-		// 新しいチャンクを確保する。
-		const uint64_t chunkSize{ (std::max)(TransientChunkSize, sizeInBytes) };
-
-		const D3D12_HEAP_PROPERTIES heapProps{ .Type = D3D12_HEAP_TYPE_UPLOAD };
-		const D3D12_RESOURCE_DESC1 bufferDesc
-		{
-			.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
-			.Alignment = 0,
-			.Width = chunkSize,
-			.Height = 1,
-			.DepthOrArraySize = 1,
-			.MipLevels = 1,
-			.Format = DXGI_FORMAT_UNKNOWN,
-			.SampleDesc = {.Count = 1, .Quality = 0 },
-			.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-			.Flags = D3D12_RESOURCE_FLAG_NONE,
-			.SamplerFeedbackMipRegion = {}
-		};
-
-		Chunk chunk{};
-		[[maybe_unused]] const HRESULT hr{ device.GetD3D12Device()->CreateCommittedResource3(
-			&heapProps,
-			D3D12_HEAP_FLAG_NONE,
-			&bufferDesc,
-			D3D12_BARRIER_LAYOUT_UNDEFINED, // バッファにレイアウトはない。
-			nullptr,
-			nullptr,
-			0,
-			nullptr,
-			IID_PPV_ARGS(chunk.resource.GetInitAddress())) };
-		ZEN_ASSERT(SUCCEEDED(hr));
-
-		void* mapped{ nullptr };
-		chunk.resource->Map(0, nullptr, &mapped);
-		chunk.cpuBase = static_cast<uint8_t*>(mapped);
-		chunk.gpuBase = chunk.resource->GetGPUVirtualAddress();
-		chunk.size = chunkSize;
-		chunk.offset = sizeInBytes;
-		d3d12::SetDebugObjectName(chunk.resource.Get(), u8"TransientAllocatorChunk");
-
-		// チャンク全体を見るraw SRV。シェーダがトランジェントメモリを
-		// ByteAddressBufferとして読めるようにする(頂点プリング等)。
-		{
-			const D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc
-			{
-				.Format = DXGI_FORMAT_R32_TYPELESS,
-				.ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
-				.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-				.Buffer =
-				{
-					.FirstElement = 0,
-					.NumElements = static_cast<UINT>(chunkSize / 4),
-					.StructureByteStride = 0,
-					.Flags = D3D12_BUFFER_SRV_FLAG_RAW
+					const uint64_t alignedOffset{ (oldOffset + alignment - 1) & ~(alignment - 1) };
+					const uint64_t newOffset{ alignedOffset + sizeInBytes };
+					if (newOffset > chunk.size)
+					{
+						break; // このチャンクは満杯 → 次へ
+					}
+					if (chunk.offset.compare_exchange_weak(oldOffset, newOffset,
+						std::memory_order::acq_rel, std::memory_order::relaxed))
+					{
+						return TransientAllocation
+						{
+							.cpuAddress = chunk.cpuBase + alignedOffset,
+							.gpuAddress = chunk.gpuBase + alignedOffset,
+							.srvIndex = chunk.srvIndex,
+							.offsetInBytes = static_cast<uint32_t>(alignedOffset)
+						};
+					}
+					// CAS 失敗 = oldOffset が更新されている → 再計算
 				}
+			}
+
+			// 全チャンク満杯 → 成長(稀・mutex 下)。他スレッドが先に成長させていたら再試行。
+			std::lock_guard lock{ _growthMutex };
+			if (_chunkCount.load(std::memory_order::relaxed) != chunkCount)
+			{
+				continue;
+			}
+			ZEN_ASSERT_MSG(chunkCount < kMaxChunks, u8"トランジェントチャンク上限(kMaxChunks)超過");
+
+			const uint64_t chunkSize{ (std::max)(TransientChunkSize, sizeInBytes) };
+
+			const D3D12_HEAP_PROPERTIES heapProps{ .Type = D3D12_HEAP_TYPE_UPLOAD };
+			const D3D12_RESOURCE_DESC1 bufferDesc
+			{
+				.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
+				.Alignment = 0,
+				.Width = chunkSize,
+				.Height = 1,
+				.DepthOrArraySize = 1,
+				.MipLevels = 1,
+				.Format = DXGI_FORMAT_UNKNOWN,
+				.SampleDesc = {.Count = 1, .Quality = 0 },
+				.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+				.Flags = D3D12_RESOURCE_FLAG_NONE,
+				.SamplerFeedbackMipRegion = {}
 			};
-			chunk.srvIndex = device.GetBindlessResourceHeap().AllocateIndex();
-			device.GetD3D12Device()->CreateShaderResourceView(chunk.resource.Get(), &srvDesc, device.GetBindlessResourceHeap().GetCpuHandle(chunk.srvIndex));
+
+			auto chunk{ std::make_unique<Chunk>() };
+			[[maybe_unused]] const HRESULT hr{ device.GetD3D12Device()->CreateCommittedResource3(
+				&heapProps,
+				D3D12_HEAP_FLAG_NONE,
+				&bufferDesc,
+				D3D12_BARRIER_LAYOUT_UNDEFINED, // バッファにレイアウトはない。
+				nullptr,
+				nullptr,
+				0,
+				nullptr,
+				IID_PPV_ARGS(chunk->resource.GetInitAddress())) };
+			ZEN_ASSERT(SUCCEEDED(hr));
+
+			void* mapped{ nullptr };
+			chunk->resource->Map(0, nullptr, &mapped);
+			chunk->cpuBase = static_cast<uint8_t*>(mapped);
+			chunk->gpuBase = chunk->resource->GetGPUVirtualAddress();
+			chunk->size = chunkSize;
+			chunk->offset.store(0, std::memory_order::relaxed); // 確保はループ先頭の CAS 経路で行う
+			d3d12::SetDebugObjectName(chunk->resource.Get(), u8"TransientAllocatorChunk");
+
+			// チャンク全体を見るraw SRV。シェーダがトランジェントメモリを
+			// ByteAddressBufferとして読めるようにする(頂点プリング等)。
+			{
+				const D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc
+				{
+					.Format = DXGI_FORMAT_R32_TYPELESS,
+					.ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
+					.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+					.Buffer =
+					{
+						.FirstElement = 0,
+						.NumElements = static_cast<UINT>(chunkSize / 4),
+						.StructureByteStride = 0,
+						.Flags = D3D12_BUFFER_SRV_FLAG_RAW
+					}
+				};
+				chunk->srvIndex = device.GetBindlessResourceHeap().AllocateIndex();
+				device.GetD3D12Device()->CreateShaderResourceView(chunk->resource.Get(), &srvDesc,
+					device.GetBindlessResourceHeap().GetCpuHandle(chunk->srvIndex));
+			}
+
+			_chunks[chunkCount] = std::move(chunk);
+			_chunkCount.store(chunkCount + 1, std::memory_order::release); // 公開(以後の acquire 読みで可視)
+			// ループ先頭へ戻り、新チャンクから CAS で確保する。
 		}
-
-		_chunks.emplace_back(std::move(chunk));
-		_currentChunk = static_cast<uint32_t>(_chunks.size() - 1);
-
-		Chunk& newChunk{ _chunks.back() };
-		return TransientAllocation
-		{
-			.cpuAddress = newChunk.cpuBase,
-			.gpuAddress = newChunk.gpuBase,
-			.srvIndex = newChunk.srvIndex,
-			.offsetInBytes = 0
-		};
 	}
 
 	void TransientAllocatorD3D12::Reset()
 	{
-		for (Chunk& chunk : _chunks)
+		// フレーム境界(単一スレッド)。記録ジョブは全て join 済みが前提。
+		const uint32_t chunkCount{ _chunkCount.load(std::memory_order::relaxed) };
+		for (uint32_t chunkIndex{ 0 }; chunkIndex < chunkCount; ++chunkIndex)
 		{
-			chunk.offset = 0;
+			_chunks[chunkIndex]->offset.store(0, std::memory_order::relaxed);
 		}
-		_currentChunk = 0;
 	}
 
 	void TransientAllocatorD3D12::ReleaseAll()
 	{
-		_chunks.clear();
-		_currentChunk = 0;
+		const uint32_t chunkCount{ _chunkCount.load(std::memory_order::relaxed) };
+		for (uint32_t chunkIndex{ 0 }; chunkIndex < chunkCount; ++chunkIndex)
+		{
+			_chunks[chunkIndex].reset();
+		}
+		_chunkCount.store(0, std::memory_order::relaxed);
 	}
 
 	//----------------------------------------------------------------------
@@ -554,8 +574,8 @@ namespace zen::rhi
 
 		// このリングスロットに残っているタイムスタンプはMaxFramesInFlight前のフレームのもので、
 		// 上のフェンス待機により読み取り可能になっている。スロットを再利用する前に件数を退避する。
-		_completedTimestampCount = _timestampCounts[_frameRingIndex];
-		_timestampCounts[_frameRingIndex] = 0;
+		_completedTimestampCount = _timestampCounts[_frameRingIndex].load(std::memory_order::relaxed);
+		_timestampCounts[_frameRingIndex].store(0, std::memory_order::relaxed);
 
 		ProcessDeferredReleases();
 
@@ -631,13 +651,15 @@ namespace zen::rhi
 
 	uint32_t DeviceD3D12::AllocateTimestamp()
 	{
-		ZEN_EXPECTS(_timestampCounts[_frameRingIndex] < MaxTimestampsPerFrame);
-		return _timestampCounts[_frameRingIndex]++;
+		// 並列コマンド記録中に複数スレッドから呼ばれる(パス境界のタイムスタンプ)。
+		const uint32_t index{ _timestampCounts[_frameRingIndex].fetch_add(1, std::memory_order::relaxed) };
+		ZEN_EXPECTS(index < MaxTimestampsPerFrame);
+		return index;
 	}
 
 	void DeviceD3D12::ResolveTimestamps(CommandContextD3D12& context)
 	{
-		const uint32_t count{ _timestampCounts[_frameRingIndex] };
+		const uint32_t count{ _timestampCounts[_frameRingIndex].load(std::memory_order::relaxed) };
 		if (count == 0)
 		{
 			return;

@@ -1,10 +1,8 @@
 #include "VelocityPass.h"
 #include <ZnRenderer/ShaderLibrary.h>
-#include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
-#include <cstring>
 
 namespace zen
 {
@@ -34,7 +32,7 @@ namespace zen
 	}
 
 	RGTextureHandle VelocityPass::AddPass(RenderGraph& graph, RGTextureHandle sceneDepth,
-		const MeshFeature* meshes, RenderView& view)
+		Span<const DrawPacket> packets, RenderView& view)
 	{
 		rhi::TextureDesc velocityDesc{};
 		velocityDesc.width = view.Width();
@@ -43,19 +41,7 @@ namespace zen
 		velocityDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
 		const RGTextureHandle velocity{ graph.CreateTexture(u8"Velocity", velocityDesc) };
 
-		// 動的メッシュの packet をローカル view へ収集(メインの draw list を汚さない)→ graph メモリへ。
-		RenderView velocityView{};
-		if (meshes != nullptr)
-		{
-			meshes->CollectVelocityPackets(velocityView);
-		}
-		const Span<const DrawPacket> collected{ velocityView.GetDrawPackets() };
-		const Span<DrawPacket> packets{ graph.AllocateFrameArray<DrawPacket>(collected.size()) };
-		if (!collected.empty())
-		{
-			std::memcpy(packets.data(), collected.data(), collected.size() * sizeof(DrawPacket));
-		}
-
+		// packet は MeshFeature が Velocity リストへ提出済み(graph フレームメモリ上の span を受け取る)。
 		struct VelocityPassData
 		{
 			RGTextureHandle velocity{};

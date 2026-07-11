@@ -59,6 +59,15 @@ namespace ZenEditor.Core.Assets
     {
         Type AssetType { get; }
 
+        /// <summary>
+        /// cook 結果に影響する実装のスタンプ。cook-on-resolve のキャッシュキーに混ざり、変わると
+        /// 既存の cooked が全て無効化されて再 cook される。ネイティブツール委譲型は
+        /// <see cref="EngineTools.ToolStamp"/>(ツールバイナリの内容ハッシュ)を返すこと —
+        /// 実装変更で自動無効化され、手動バージョンの上げ忘れが構造的に起きない。
+        /// 純 C# クッカーの既定は固定値(出力へ影響する変更をしたら具象で値を変える)。
+        /// </summary>
+        string CacheStamp => "1";
+
         object? CreateDefaultOptions();
     }
 

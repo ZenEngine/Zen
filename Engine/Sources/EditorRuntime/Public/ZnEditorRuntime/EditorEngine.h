@@ -15,10 +15,11 @@ namespace zen
 		EditorEngine(EditorEngine&&) noexcept = delete;
 		EditorEngine& operator=(EditorEngine&&) noexcept = delete;
 
-		template<class T>
-		void RegisterSubsystem()
+		/** サブシステムを登録する。追加引数は T の ctor へ渡される(ctor 注入。SubsystemCollection.h 参照)。 */
+		template<class T, class... Args>
+		void RegisterSubsystem(Args&&... args)
 		{
-			_subsystems.Register<T>();
+			_subsystems.Register<T>(std::forward<Args>(args)...);
 		}
 
 		template<class T>

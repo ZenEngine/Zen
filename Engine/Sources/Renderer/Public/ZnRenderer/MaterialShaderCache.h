@@ -13,16 +13,26 @@ namespace zen
 	class ShaderLibrary;
 
 	/**
+	* マテリアル PSO の頂点経路(頂点ファクトリ次元)。同じマテリアル PS を異なる VS と組む permutation。
+	* 追加時は MaterialShaderCache.cpp の VertexEntryOf に VS エントリを足すだけでよい。
+	*/
+	enum class MaterialVertexPath : uint8_t
+	{
+		Standard = 0, // VsMeshGBufferMaterial(draw 毎 push 定数の頂点 pull)
+		// Meshlet をここに追加予定(可視メッシュレットリスト経由の頂点 pull・b0 は byte72/76 互換)
+		Count,
+	};
+
+	/**
 	* マテリアルシェーダ(=グラフから生成された PS)の PSO キャッシュ。
 	*
-	* キーは概念的には (生成ソースのハッシュ, パス種別, 頂点ファクトリ, レンダーステート, permutation フラグ)。
-	* 現状はパス=GBuffer / 頂点ファクトリ=静的メッシュ / ステート=不透明の 1 通りに固定しているため、
-	* 実キーは sourceHash のみ(次元を足すときにキー構造体へ拡張する)。
+	* キーは (生成ソースのハッシュ, 頂点経路)。パス=GBuffer / ステート=不透明は現状 1 通りに固定
+	* (次元を足すときにキー構造体へさらに拡張する)。
 	* **同じグラフ構造(=同じ生成ソース)のマテリアルは PSO を共有し、パラメータ値だけ違うものは
 	* 新しい PSO を作らない**(値はソースに焼かれずパラメータバッファ側にあるため hash が一致する)。
 	*
-	* VS は共有(MeshGBufferMaterial.slang の VsMeshGBufferMaterial)。PS は cook 済みマテリアル
-	* (.znasset の bulk)の DXIL を受け取る。bytecode を持たないマテリアルは DefaultPipeline
+	* VS は頂点経路ごとに共有(Standard = MeshGBuffer.slang の VsMeshGBufferMaterial)。PS は cook 済み
+	* マテリアル(.znasset の bulk)の DXIL を受け取る。bytecode を持たないマテリアルは DefaultPipeline
 	* (PsMeshGBufferDefault = 固定 PBR)で描く。
 	*
 	* エントリはセッション中保持する(ホットリロードで hash が変わると新エントリが増える。
@@ -39,21 +49,43 @@ namespace zen
 		MaterialShaderCache& operator=(const MaterialShaderCache&) = delete;
 
 		/** 既定マテリアル(固定 PBR)の PSO。グラフ未割当/palette/バイトコード欠落の slot はこれで描く。 */
-		[[nodiscard]] rhi::PipelineHandle DefaultPipeline() const noexcept { return _defaultPipeline; }
+		[[nodiscard]] rhi::PipelineHandle DefaultPipeline(
+			MaterialVertexPath path = MaterialVertexPath::Standard) const noexcept
+		{
+			return _defaultPipelines[static_cast<size_t>(path)];
+		}
 
 		/**
-		* 生成ソースハッシュに対応する PSO を返す(未作成なら psBytecode から作成してキャッシュ)。
+		* (生成ソースハッシュ, 頂点経路)に対応する PSO を返す(未作成なら psBytecode から作成してキャッシュ)。
 		* psBytecode が空、または PSO 生成に失敗した場合は DefaultPipeline を返す(描画は止めない)。
 		*/
-		[[nodiscard]] rhi::PipelineHandle GetOrCreate(std::string_view sourceHash, Span<const std::byte> psBytecode);
+		[[nodiscard]] rhi::PipelineHandle GetOrCreate(std::string_view sourceHash, Span<const std::byte> psBytecode,
+			MaterialVertexPath path = MaterialVertexPath::Standard);
 
 	private:
+		/** PSO キー(ソースハッシュ × 頂点経路)。 */
+		struct PipelineKey final
+		{
+			std::string sourceHash{};
+			MaterialVertexPath vertexPath{ MaterialVertexPath::Standard };
+
+			[[nodiscard]] bool operator==(const PipelineKey&) const = default;
+		};
+		struct PipelineKeyHash final
+		{
+			[[nodiscard]] size_t operator()(const PipelineKey& key) const noexcept
+			{
+				return std::hash<std::string>{}(key.sourceHash)
+					^ (static_cast<size_t>(key.vertexPath) * 0x9E3779B97F4A7C15ull);
+			}
+		};
+
 		[[nodiscard]] rhi::PipelineHandle CreateGBufferPipeline(
-			Span<const std::byte> psBytecode, const char8_t* debugName) const;
+			MaterialVertexPath path, Span<const std::byte> psBytecode, const char8_t* debugName) const;
 
 		rhi::Device& _device;
 		ShaderLibrary& _shaders;
-		rhi::PipelineHandle _defaultPipeline{};
-		std::unordered_map<std::string, rhi::PipelineHandle> _pipelines{};
+		rhi::PipelineHandle _defaultPipelines[static_cast<size_t>(MaterialVertexPath::Count)]{};
+		std::unordered_map<PipelineKey, rhi::PipelineHandle, PipelineKeyHash> _pipelines{};
 	};
 }

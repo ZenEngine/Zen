@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnCore/Hal/PlatformInstant.h>
 #include <ZnCore/Strings/String.h>
+#include <ZnEngine/Tick/TickScheduler.h>
 #include <ZnEngine/ViewportClientList.h>
 #include <ZnEngine/ViewportContext.h>   // ViewportContextRegistry = dod::slot_map<ViewportContext>(完全型が要る)
 #include <ZnEngine/ViewportId.h>
@@ -10,14 +11,13 @@
 
 namespace zen
 {
+	class TaskSystem;
 	class RenderSystem;
-	class GpuUploadManager;
 	class RenderScene;
 	class IViewportClient;
-	class EditorLinkSubsystem;
 	class ResourceManager;
-	class SceneSyncWorldApplier;
-	class RenderSceneBinder;
+	class UiSystem;
+	class UiWindow;
 
 	class EngineLoop final
 	{
@@ -30,7 +30,6 @@ namespace zen
 		* (例: EditorViewportClient)は合成ルート=アプリ側が生成する。EngineLoop は基底のみ知る。
 		*/
 		void SetViewportClient(std::unique_ptr<IViewportClient> client);
-		void SetEditorLink(EditorLinkSubsystem* link);
 
 		void PreInit();
 		void Tick();
@@ -40,28 +39,38 @@ namespace zen
 
 		[[nodiscard]] bool IsExitRequested() const;
 
-	private:
-		void ProcessEditorRuntimeMessages();
+		//--- 合成ルート(Launcher)向けのサービス参照。エディタ連携等の追加機能はこれらを使って
+		//    TickScheduler / サブシステムへ外から結線する(EngineLoop は個別機能を知らない)。
+		//    _tickScheduler/_world 以外は PreInit 後に有効(前に呼ぶと assert)。 ---
+		[[nodiscard]] TaskSystem& GetTaskSystem();
+		[[nodiscard]] TickScheduler& GetTickScheduler() noexcept { return _tickScheduler; }
+		[[nodiscard]] World& GetWorld() noexcept { return _world; }
+		[[nodiscard]] ResourceManager& GetResourceManager();
+		// 描画結線は World の添付から引く: GetWorldRenderAttachment(GetWorld()).Binding()
+		// (ZnRenderIntegration/WorldRenderAttachment.h。「World が描画添付を持つ前提」を呼び出し側に明示する)
+		[[nodiscard]] RenderSystem& GetRenderSystem();
+		[[nodiscard]] IViewportClient& GetViewportClient();
 
+	private:
 		uint64_t _frameCount{ 0 };
-		uint8_t _pendingPickModifiers{ 0 }; // 直近のピック要求の修飾キー(結果送信時に添える)
-		uint64_t _gizmoTargetNative{ 0 };   // ギズモのターゲット entity(native EntityId raw。0 = 非表示)
 		// 自動化(CI/自動チューニング): --screenshot-frame=N [--screenshot-name=X] --exit-frame=M
 		uint64_t _screenshotFrame{ 0 }; // 0 = 無効
 		uint64_t _exitFrame{ 0 };       // 0 = 無効
+		uint64_t _pickFrame{ 0 };       // 0 = 無効(--pick-frame 診断)
 		String _screenshotName{};
 		bool _exitRequested{ false };
+		// TaskSystem は全サービスより前に宣言する(C++ の逆順破棄で最後に壊れる=Shutdown() の明示 join が
+		// 漏れた場合でも、worker が参照する renderer/world より TaskSystem が長生きする保険)。
+		std::unique_ptr<TaskSystem> _taskSystem{};
 		std::unique_ptr<RenderSystem> _renderSystem{}; // レンダラのグローバルサービス(device 所有+シェーダ/マテリアルバッファ/ライティング PSO)
-		std::unique_ptr<RenderScene> _scene{};         // 描画対象=render features の所有者(ループは feature を個別に知らない)
-		std::unique_ptr<GpuUploadManager> _uploads{};  // GpuOnly リソースへのバッチ転送サービス(RenderCore。Retire/Flush は Tick が駆動)
 		std::unique_ptr<ResourceManager> _resourceManager{};      // アセットの所有/解決(EngineLoop が所有・参照を渡す)
 		std::unique_ptr<IViewportClient> _viewportClient{}; // 具象はアプリが注入(EngineLoop は基底のみ依存)
+		std::unique_ptr<UiSystem> _uiSystem{};              // ゲームUI(UiRoot 所有。binding flush→layout→paint を PreRender 後に駆動)
+		std::shared_ptr<UiWindow> _mainWindow{};            // メインウィンドウ(UIビューポートサイズの取得元)
 		ViewportClientList _clientList{};                   // 入力 fan-out + Update 駆動
 		ViewportContextRegistry _viewports{};               // ViewportContext のレジストリ(注入=本クラス所有)
-		World _world{};                               // シーン(配置 Entity)。描画へは RenderSceneBinder が push
-		std::unique_ptr<RenderSceneBinder> _renderBinding{}; // World⇄RenderScene の結線(保持 handle の side table)
-		std::unique_ptr<SceneSyncWorldApplier> _sceneSyncApplier{};
-		EditorLinkSubsystem* _editorLink{};
+		World _world{}; // シーン(配置 Entity)。描画アスペクト(scene/bridge/binding)は WorldRenderAttachment として添付
+		TickScheduler _tickScheduler{};               // フレーム位相スケジューラ(Tick 内のアンカーで駆動)
 		ViewportId _mainViewportId{};
 		PlatformInstant _lastTickTime{ PlatformInstant::Now() };
 	};
