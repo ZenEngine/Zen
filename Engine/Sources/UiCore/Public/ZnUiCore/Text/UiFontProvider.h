@@ -86,5 +86,12 @@ namespace zen::ui
 		* (動的アトラスの成長/再パック等)。UiTextBlock は世代不一致で再整形する。
 		*/
 		[[nodiscard]] virtual uint32_t GetGlyphCacheVersion() { return 0; }
+
+		/**
+		* コンテンツスケール(DPI等の論理px→物理pxの倍率)。実装はグリフを論理サイズ×scale の
+		* 物理解像度でラスタライズし、**返すメトリクス/座標は論理単位のまま**にする
+		* (レイアウトは常に論理px。拡大時もテキストがボケない)。変更は世代を進めること。
+		*/
+		virtual void SetContentScale(float /*scale*/) {}
 	};
 }

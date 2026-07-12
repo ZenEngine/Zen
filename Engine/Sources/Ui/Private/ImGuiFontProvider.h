@@ -28,10 +28,14 @@ namespace zen
 		*/
 		[[nodiscard]] uint32_t GetGlyphCacheVersion() override;
 
+		/** 論理サイズ×scale で物理ラスタライズし、論理単位のメトリクスを返す(DPI対応)。 */
+		void SetContentScale(float scale) override;
+
 	private:
 		const void* _lastTexData{ nullptr };
 		int _lastTexWidth{ 0 };
 		int _lastTexHeight{ 0 };
 		uint32_t _version{ 0 };
+		float _contentScale{ 1.0f };
 	};
 }

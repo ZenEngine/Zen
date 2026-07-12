@@ -9,6 +9,8 @@
 #include <ZnUi/UiApplication.h>
 #include <ZnUi/UiRenderer.h>
 #include <ZnUi/UiSystem.h>
+#include <ZnUiCore/Widgets/UiOverlay.h>      // 既定 UI コンテンツ(viewport スロットの器)
+#include <ZnUiCore/Widgets/UiViewportSlot.h> // シーン viewport の合成先スロット(矩形の真実=UI layout)
 #include <ZnAppCore/Window.h> // PlatformBaseWindow::GetClientSize(UIビューポートサイズ)
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/RenderPipeline.h>
@@ -16,6 +18,7 @@
 #include <ZnRenderer/SkyAtmosphereFeature.h> // --devsky(スタンドアロンの空/太陽)
 #include <cstdlib>
 #include <string>
+#include <ZnEngine/Assets/EngineResourceTypes.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnRenderCore/DebugDraw.h>
 #include <ZnRenderIntegration/DevContent.h>
@@ -281,8 +284,9 @@ namespace zen
 		UiApplication::Initialize(std::make_shared<UiRenderer>(&device));
 
 		// アセットの所有/解決は ResourceManager(EngineLoop 所有・参照を渡す)。device 非依存
-		// (Res* は純 CPU データ。GPU 実体はブリッジが持つ)。
+		// (Res* は純 CPU データ。GPU 実体はブリッジが持つ)。型 factory は合成ルートの明示登録。
 		_resourceManager = std::make_unique<ResourceManager>();
+		RegisterEngineResourceTypes(*_resourceManager);
 
 		// World へ描画アスペクト一式(scene/bridge/binding)を添付する。内部の寿命順は添付物のメンバ順で
 		// 型として固定。取り外しは Shutdown が device より先に行う(World dtor の残存 check が契約を守る)。
@@ -343,7 +347,7 @@ namespace zen
 
 		// 注入された client を id で context に疎結合し、ClientList に載せる。入力は ClientList を1つ登録。
 		// context は client の CameraState を参照する(RenderView は描画時に context が生成)。
-		_clientList.SetRegistry(&_viewports); // hit-test 用に viewport 矩形を参照できるように
+		// hit-test 矩形は毎フレーム draw item(UI layout 由来)で供給する(SetDrawItems)。
 		g_consoleViewportRegistry = &_viewports; // camera.set.ue のアスペクト参照
 		g_consoleViewportId = _mainViewportId;
 		if (_viewportClient)
@@ -373,8 +377,57 @@ namespace zen
 		{
 			renderer->SetRenderSystem(_renderSystem.get());
 			renderer->SetTaskSystem(_taskSystem.get()); // RenderGraph の並列コマンド記録用
-			renderer->SetViewport(&_viewports, _mainViewportId);
+			renderer->SetViewportRegistry(&_viewports); // 矩形は毎フレーム draw item で供給(Tick)
 			renderer->SetGameUiSource(&_uiSystem->GetDrawList());
+		}
+
+		// 開発用(--devpreview): 2 個目の World+描画添付+viewport を作り、小窓合成を実証する
+		// (マルチワールド/複数 viewport の土台確認。UiViewport ウィジェット化までの暫定経路)。
+		// プレビュー側は別パラメータの空だけを描く=メインと目視で区別できる。
+		if (CommandLine::Get().HasOption(u8"devpreview"))
+		{
+			_previewWorld = std::make_unique<World>();
+			WorldRenderAttachment& preview{ _previewWorld->AttachWorldSubsystem(
+				std::make_unique<WorldRenderAttachment>(*_previewWorld, *_renderSystem, *_resourceManager)) };
+			SkyAtmosphereParams previewSky{};
+			previewSky.sunDirection[0] = 0.696f; // 低い太陽(仰角 ~10°)=夕方寄りの空でメインと色が変わる
+			previewSky.sunDirection[1] = 0.174f;
+			previewSky.sunDirection[2] = 0.696f;
+			previewSky.sunIlluminance[0] = 10.0f;
+			previewSky.sunIlluminance[1] = 8.0f;
+			previewSky.sunIlluminance[2] = 6.0f;
+			preview.Scene().GetSkyAtmosphereFeature().SetParameters(previewSky);
+
+			_previewViewportId = _viewports.emplace();
+			ViewportContext* previewContext{ _viewports.get(_previewViewportId) };
+			previewContext->SetId(_previewViewportId);
+			previewContext->SetScene(&preview.Scene());
+			if (_viewportClient)
+			{
+				// 視点は暫定でメインと共有(視点記述子の独立はプレビュー用 client を作る段で)。
+				previewContext->SetCamera(&_viewportClient->Camera());
+			}
+		}
+
+		// UI ツリーのシーンレイヤー = viewport スロット(**矩形の真実は UI layout**)。メイン=全面、
+		// --devpreview=右下の点アンカー小窓。ゲームUI/デバッグは別レイヤーなので、HUD やデモが
+		// 差し替えてもこのレイヤーは残る(レイヤーは所有者ごとに独立)。
+		{
+			auto viewportLayer{ std::make_unique<ui::UiOverlay>() };
+			auto mainSlot{ std::make_unique<ui::UiViewportSlot>() };
+			mainSlot->SetViewportId(_mainViewportId.raw);
+			mainSlot->SetAnchors(ui::UiAnchorPreset::Fill);
+			viewportLayer->AddChild(std::move(mainSlot));
+			if (!(_previewViewportId == ViewportId::invalid()))
+			{
+				auto previewSlot{ std::make_unique<ui::UiViewportSlot>() };
+				previewSlot->SetViewportId(_previewViewportId.raw);
+				previewSlot->SetAnchors(ui::UiAnchorPreset::BottomRight); // pivot=右下(右下合わせ)
+				previewSlot->SetAnchorOffset(Vector2f{ -16.0f, -16.0f });
+				previewSlot->SetPreferredSize(Vector2f{ 480.0f, 270.0f }); // 論理px
+				viewportLayer->AddChild(std::move(previewSlot));
+			}
+			_uiSystem->GetRoot().SetLayer(ui::UiRoot::kSceneLayer, std::move(viewportLayer));
 		}
 
 		// 起動時 CVar 設定(自動チューニング用): --cvars="name=value,name2=value2,..."
@@ -430,6 +483,13 @@ namespace zen
 		const float deltaSeconds{ static_cast<float>(_lastTickTime.ElapsedAsSeconds()) };
 		_lastTickTime = PlatformInstant::Now();
 		const TickInfo tickInfo{ .deltaSeconds = deltaSeconds, .frameNumber = _frameCount };
+
+		// 非同期ロード完了の適用(ローダスレッドの decode 済み Resource を正本へ登録)。FrameBegin より前=
+		// 同フレームの SceneSync/遅延解決が新しい正本を見られる。
+		if (_resourceManager)
+		{
+			_resourceManager->DrainCompletedLoads();
+		}
 
 		// FrameBegin: 外部入力の取り込み(エディタ等)。アップロード Flush 前=ここで積んだ GPU 転送は
 		// 同フレームで届く。
@@ -502,11 +562,57 @@ namespace zen
 		{
 			uint32_t uiWidth{ 0 };
 			uint32_t uiHeight{ 0 };
+			float uiDpiScale{ 1.0f };
 			if (PlatformBaseWindow* platformWindow{ _mainWindow->GetPlatformWindow() })
 			{
 				platformWindow->GetClientSize(uiWidth, uiHeight);
+				uiDpiScale = platformWindow->GetDpiScale();
 			}
-			_uiSystem->Update(deltaSeconds, uiWidth, uiHeight);
+			_uiSystem->Update(deltaSeconds, uiWidth, uiHeight, uiDpiScale);
+			// GameUi パスはレイアウト・入力と同一のコンテンツスケールで論理px→物理pxへ射影する。
+			if (UiRenderer* renderer{ UiApplication::GetInstance()->GetRenderer() })
+			{
+				renderer->SetGameUiContentScale(_uiSystem->GetContentScale());
+			}
+		}
+
+		// viewport 合成矩形(draw item)の発行。**矩形の真実は UI layout(UiViewportSlot の arrange 結果)**で、
+		// ここは論理px→backbuffer 物理px 変換(contentScale)と ViewportId 復元だけを行う(発行側=DPI 変換の
+		// 責務)。コンポジタと入力配送(hit-test)へ**同じリスト**を配る。
+		{
+			ViewportDrawItem items[8]{};
+			size_t itemCount{ 0 };
+			if (_uiSystem)
+			{
+				const float scale{ _uiSystem->GetContentScale() };
+				for (const ui::UiViewportSlotItem& slot : _uiSystem->GetViewportSlots())
+				{
+					if (itemCount >= std::size(items))
+					{
+						break;
+					}
+					// 縁を丸めてから 幅=右-左 で確定する(隣接スロット間にギャップ/重なりを作らない)。
+					const int32_t left{ static_cast<int32_t>(std::lround(slot.rect.Left() * scale)) };
+					const int32_t top{ static_cast<int32_t>(std::lround(slot.rect.Top() * scale)) };
+					const int32_t right{ static_cast<int32_t>(std::lround(slot.rect.Right() * scale)) };
+					const int32_t bottom{ static_cast<int32_t>(std::lround(slot.rect.Bottom() * scale)) };
+					if (right <= left || bottom <= top)
+					{
+						continue;
+					}
+					// リスト順=合成順(スロットは paint 走査順で届く)。
+					items[itemCount++] = ViewportDrawItem{ ViewportId{ slot.viewportId }, left, top,
+						static_cast<uint32_t>(right - left), static_cast<uint32_t>(bottom - top) };
+				}
+			}
+			// スロットが 1 枚も無ければ何も合成しない(シーンレイヤーは UI ツリーの真実。ゲームUI/デバッグは
+			// 別レイヤーなので、HUD の差し替えでスロットが消えることはない)。
+			const Span<const ViewportDrawItem> itemSpan{ items, itemCount };
+			if (UiRenderer* renderer{ UiApplication::GetInstance()->GetRenderer() })
+			{
+				renderer->SetViewportDrawItems(itemSpan);
+			}
+			_clientList.SetDrawItems(itemSpan);
 		}
 
 		// OSメッセージのポンプと描画処理を実行。
@@ -589,6 +695,11 @@ namespace zen
 		// 描画アスペクト(binding→bridge→scene の順で死ぬ=添付物のメンバ順)を device より先に外す。
 		// 取り外し漏れは World dtor の残存 check が捕まえる(契約のコメント運用への逆戻り防止)。
 		_world.DetachWorldSubsystem<WorldRenderAttachment>();
+		if (_previewWorld)
+		{
+			_previewWorld->DetachWorldSubsystem<WorldRenderAttachment>();
+			_previewWorld.reset();
+		}
 		_resourceManager.reset();  // 所有アセット(CPU データ)を解放(参照が残る分は zombie で遅延)
 		g_consoleViewportClient = nullptr; // client 破棄前に無効化
 		_viewportClient.reset();

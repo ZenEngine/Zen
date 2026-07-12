@@ -70,6 +70,10 @@ namespace zen
 		ViewportClientList _clientList{};                   // 入力 fan-out + Update 駆動
 		ViewportContextRegistry _viewports{};               // ViewportContext のレジストリ(注入=本クラス所有)
 		World _world{}; // シーン(配置 Entity)。描画アスペクト(scene/bridge/binding)は WorldRenderAttachment として添付
+		// 開発用(--devpreview): 2 個目の World+描画添付+viewport で小窓合成を実証する(暫定。
+		// マルチワールド/複数 viewport の土台確認 → UiViewport ウィジェット化で置き換え予定)。
+		std::unique_ptr<World> _previewWorld{};
+		ViewportId _previewViewportId{ ViewportId::invalid() };
 		TickScheduler _tickScheduler{};               // フレーム位相スケジューラ(Tick 内のアンカーで駆動)
 		ViewportId _mainViewportId{};
 		PlatformInstant _lastTickTime{ PlatformInstant::Now() };

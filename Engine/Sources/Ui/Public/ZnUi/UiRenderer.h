@@ -3,12 +3,15 @@
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
+#include <ZnEngine/ViewportDrawItem.h> // 合成する viewport 矩形(発行側=合成ルート/UI layout)
 #include <ZnEngine/ViewportId.h> // ViewportId / ViewportContextRegistry(描画対象を id で解決)
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnCore/Misc/Paths.h>
 #include <ZnCore/Strings/String.h>
 #include <unordered_map>
 #include <memory>
+#include <vector>
 
 namespace zen::ui
 {
@@ -36,16 +39,16 @@ namespace zen
 		void CreateViewport(UiWindow& window);
 		void DrawWindows(UiWindow* window);
 
+		/** ViewportId → context の解決元(所有しない)。矩形は持たない=どこへ描くかは draw item が決める。 */
+		void SetViewportRegistry(ViewportContextRegistry* registry) { _viewportRegistry = registry; }
+
 		/**
-		* 描画するビューポートを設定する(所有しない)。コンポーザは毎フレーム、その Viewport を
-		* オフスクリーンへ描かせ(`Viewport::Render`)、backbuffer へ合成して ImGui を重ねる。
-		* シーン(features/カメラ)は Viewport 側が持つ(UI は scene を所有しない)。
+		* このフレームに合成する viewport 矩形(draw item)を設定する(コピー保持。リスト順=合成順)。
+		* コンポーザは item ごとにオフスクリーンへ描かせ(`RenderViewport`)、backbuffer の item 矩形へ
+		* 合成して GameUi/ImGui を重ねる。矩形は backbuffer の物理ピクセル空間(ViewportDrawItem 参照)。
+		* シーン(features/カメラ)は ViewportContext 側が持つ(UI は scene を所有しない)。
 		*/
-		void SetViewport(ViewportContextRegistry* registry, ViewportId id)
-		{
-			_viewportRegistry = registry;
-			_viewportId = id;
-		}
+		void SetViewportDrawItems(Span<const ViewportDrawItem> items);
 
 		/** レンダラのグローバルサービス(シェーダ/ライティング PSO 等)を与える(所有しない)。上位が起動時に設定。
 		* 合成 PSO のシェーダ取得と、RenderViewport への「どう描くか」の受け渡しに使う。 */
@@ -59,6 +62,12 @@ namespace zen
 		* ImGui の間に GameUi パスが入り、毎フレームその内容を発行する(エディタImGuiが常に最前面)。
 		*/
 		void SetGameUiSource(const ui::UiDrawList* drawList) { _gameUiDrawList = drawList; }
+
+		/**
+		* ゲームUIのコンテンツスケール(論理px→物理px)。UiSystem::GetContentScale と同じ値を
+		* 毎フレーム供給する(レイアウト・入力・描画で同一スケールを共有する契約)。
+		*/
+		void SetGameUiContentScale(const float scale) { _gameUiContentScale = scale; }
 
 		//--- 入力は受け取らない(IWindowEventListenerのうちレンダラの関心はリサイズのみ)。
 		//    キーバインドやImGui IOへの転送は InputRouter / ImGuiInputBackend が担当する。
@@ -84,8 +93,8 @@ namespace zen
 		std::unique_ptr<RenderGraphProfiler> _profiler{};
 		std::unique_ptr<ImGuiRenderer> _imgui{};
 		std::unique_ptr<ConsoleWindow> _console{};
-		ViewportContextRegistry* _viewportRegistry{ nullptr }; // 描画対象の解決元(所有しない)
-		ViewportId _viewportId{};                              // 描画する viewport(毎フレーム registry で解決=stale 回避)
+		ViewportContextRegistry* _viewportRegistry{ nullptr };   // 描画対象の解決元(所有しない)
+		std::vector<ViewportDrawItem> _viewportDrawItems{};      // このフレームの合成矩形(発行順=合成順。毎フレーム供給)
 		RenderSystem* _renderSystem{ nullptr };   // レンダラのグローバルサービス(所有しない)
 		TaskSystem* _taskSystem{ nullptr };       // 並列記録の供給元(所有しない)
 		rhi::PipelineHandle _compositePipeline{}; // オフスクリーン→backbuffer の合成 PSO(遅延生成)
@@ -93,6 +102,7 @@ namespace zen
 		// ゲームUI(ZnUiCore)の発行。DrawList は UiSystem 所有(非所有)、バッチレンダラは遅延生成。
 		std::unique_ptr<UiBatchRenderer> _gameUi{};
 		const ui::UiDrawList* _gameUiDrawList{ nullptr };
+		float _gameUiContentScale{ 1.0f };	// 論理px→物理px(UiSystem と同値を毎フレーム供給)
 
 		// スクリーンショット(TakeScreenShot): 次フレームの Present 直前に同期コピー→PNG 書き出し。
 		String _screenshotRequestName{};

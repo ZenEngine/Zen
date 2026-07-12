@@ -2,6 +2,8 @@
 
 #include <ZnUiCore/Paint/UiDrawList.h>
 #include <ZnUiCore/UiCoreApi.h>
+#include <ZnUiCore/UiViewportSlotItem.h>
+#include <ZnCore/Containers/Array.h>
 
 namespace zen::ui
 {
@@ -14,14 +16,29 @@ namespace zen::ui
 	class UiPaintContext final
 	{
 	public:
-		UiPaintContext(UiDrawList& drawList, IUiFontProvider* fontProvider) noexcept
+		UiPaintContext(UiDrawList& drawList, IUiFontProvider* fontProvider,
+			TArray<UiViewportSlotItem>* viewportSlots = nullptr) noexcept
 			: _drawList{ &drawList }
 			, _fontProvider{ fontProvider }
+			, _viewportSlots{ viewportSlots }
 		{
 		}
 
 		[[nodiscard]] UiDrawList& DrawList() noexcept { return *_drawList; }
 		[[nodiscard]] IUiFontProvider* FontProvider() const noexcept { return _fontProvider; }
+
+		/**
+		* シーン viewport 合成項目を発行する(UiViewportSlot の PaintContent が呼ぶ)。
+		* 発行順(paint 走査順=木順)がそのまま合成の重なり順になる。
+		* 収集先未設定(単体 paint テスト等)は no-op。
+		*/
+		void AddViewportSlot(const uint64_t viewportId, const UiRect& rect)
+		{
+			if (_viewportSlots != nullptr)
+			{
+				_viewportSlots->Add(UiViewportSlotItem{ viewportId, rect });
+			}
+		}
 
 		//--- グループ不透明度(UiShow のフェード等。乗算合成)
 
@@ -43,6 +60,7 @@ namespace zen::ui
 	private:
 		UiDrawList* _drawList;
 		IUiFontProvider* _fontProvider;
+		TArray<UiViewportSlotItem>* _viewportSlots{ nullptr }; // 収集先(UiRoot 所有・非所有参照。null = 収集しない)
 		float _opacity{ 1.0f };
 	};
 }

@@ -5,20 +5,27 @@ namespace zen::ui::UiHitTest
 {
 	UiWidget* Query(UiWidget& root, const Vector2f position)
 	{
-		if (!root.IsVisible())
+		// HitTestInvisible / Hidden / Collapsed はサブツリーごと透過。
+		if (root.IsHitTestTransparentSubtree())
 		{
 			return nullptr;
 		}
-		// 後の兄弟ほど手前(paint 順の逆に探索)。
-		const Span<const std::unique_ptr<UiWidget>> children{ root.GetChildren() };
-		for (std::size_t i{ children.size() }; i-- > 0;)
+		// クリップするコンテナ(ScrollBox 等)は、矩形外なら子を判定しない
+		// (スクロールで画面外に出た子が当たり続けるのを防ぐ)。
+		const bool childrenReachable{ !root.ClipsChildren() || root.GetArrangedRect().Contains(position) };
+		if (childrenReachable)
 		{
-			if (UiWidget* const hit{ Query(*children[i], position) })
+			// 後の兄弟ほど手前(paint 順の逆に探索)。SelfHitTestInvisible は子だけ判定する。
+			const Span<const std::unique_ptr<UiWidget>> children{ root.GetChildren() };
+			for (std::size_t i{ children.size() }; i-- > 0;)
 			{
-				return hit;
+				if (UiWidget* const hit{ Query(*children[i], position) })
+				{
+					return hit;
+				}
 			}
 		}
-		if (root.IsHitTestVisible() && root.GetArrangedRect().Contains(position))
+		if (root.IsHitTestable() && root.GetArrangedRect().Contains(position))
 		{
 			return &root;
 		}

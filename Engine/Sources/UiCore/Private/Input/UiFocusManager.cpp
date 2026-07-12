@@ -6,19 +6,21 @@ namespace zen::ui
 {
 	namespace
 	{
-		void CollectFocusable(UiWidget& widget, TempArray<UiWidget*>& out)
+		void CollectFocusable(UiWidget& widget, const bool parentEnabled, TempArray<UiWidget*>& out)
 		{
-			if (!widget.IsVisible())
+			// 描画されていないもの(Hidden/Collapsed)と実効 disabled はナビ対象外。
+			if (!widget.IsPaintVisible())
 			{
 				return;
 			}
-			if (widget.IsFocusable())
+			const bool enabled{ parentEnabled && widget.IsEnabled() };
+			if (widget.IsFocusable() && enabled)
 			{
 				out.Add(&widget);
 			}
 			for (const std::unique_ptr<UiWidget>& child : widget.GetChildren())
 			{
-				CollectFocusable(*child, out);
+				CollectFocusable(*child, enabled, out);
 			}
 		}
 	}
@@ -45,7 +47,7 @@ namespace zen::ui
 	{
 		if (action == UiNavAction::Accept)
 		{
-			if (_focused != nullptr)
+			if (_focused != nullptr && _focused->IsEnabledInHierarchy())
 			{
 				_focused->OnNavAccept();
 			}
@@ -56,13 +58,20 @@ namespace zen::ui
 			SetFocus(nullptr);
 			return;
 		}
+		// 左右はまずフォーカス中ウィジェットに値調整の機会を与える(スライダー等)。
+		if ((action == UiNavAction::Left || action == UiNavAction::Right)
+			&& _focused != nullptr && _focused->IsEnabledInHierarchy()
+			&& _focused->OnNavAdjust(action == UiNavAction::Right ? 1 : -1))
+		{
+			return;
+		}
 		if (contentRoot == nullptr)
 		{
 			return;
 		}
 
 		TempArray<UiWidget*> focusables;
-		CollectFocusable(*contentRoot, focusables);
+		CollectFocusable(*contentRoot, /*parentEnabled*/ true, focusables);
 		if (focusables.IsEmpty())
 		{
 			SetFocus(nullptr);

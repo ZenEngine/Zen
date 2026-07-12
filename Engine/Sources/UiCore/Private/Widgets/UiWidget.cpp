@@ -7,8 +7,58 @@
 
 namespace zen::ui
 {
-	UiWidget::UiWidget() = default;
-	UiWidget::~UiWidget() = default;
+	namespace
+	{
+		/**
+		* ハンドル→ウィジェットの中央レジストリ(ゲームスレッド専用)。
+		* ウィジェットはヒープ安定なので値はポインタでよい。generation はスロット再利用を防ぐ。
+		*/
+		[[nodiscard]] dod::slot_map<UiWidget*>& WidgetRegistry()
+		{
+			static dod::slot_map<UiWidget*> registry{};
+			return registry;
+		}
+	}
+
+	UiWidget::UiWidget()
+	{
+		_handle = WidgetRegistry().emplace(this);
+		const float unitScale[2]{ 1.0f, 1.0f };
+		_renderScale.SetImmediate(Span<const float>{ unitScale, 2 });
+	}
+
+	UiWidget::~UiWidget()
+	{
+		WidgetRegistry().erase(_handle);
+	}
+
+	UiWidget* UiWidget::Resolve(const UiWidgetHandle handle) noexcept
+	{
+		UiWidget* const* const slot{ WidgetRegistry().get(handle) };
+		return slot != nullptr ? *slot : nullptr;
+	}
+
+	void UiWidget::SetEnabled(const bool enabled)
+	{
+		if (_enabled == enabled)
+		{
+			return;
+		}
+		_enabled = enabled;
+		InvalidatePaint();	// 見た目(グレーアウト等)のみ。ヒット/フォーカスは参照側が実効状態を見る
+	}
+
+	bool UiWidget::IsEnabledInHierarchy() const noexcept
+	{
+		for (const UiWidget* widget{ this }; widget != nullptr; widget = widget->_parent)
+		{
+			if (!widget->_enabled)
+			{
+				return false;
+			}
+		}
+		return true;
+	}
 
 	void UiWidget::SetMargin(const UiMargin& margin)
 	{
@@ -75,18 +125,33 @@ namespace zen::ui
 		InvalidateLayout();
 	}
 
-	void UiWidget::SetVisible(const bool visible)
+	void UiWidget::SetVisibility(const UiVisibility visibility)
 	{
-		if (_visible == visible)
+		if (_visibility == visibility)
 		{
 			return;
 		}
-		_visible = visible;
-		InvalidatePaint();
+		// Collapsed との行き来だけレイアウトが変わる(他は描画/ヒットのみ)。
+		const bool layoutChanged{ _visibility == UiVisibility::Collapsed || visibility == UiVisibility::Collapsed };
+		_visibility = visibility;
+		if (layoutChanged)
+		{
+			InvalidateLayout();
+		}
+		else
+		{
+			InvalidatePaint();
+		}
 	}
 
 	Vector2f UiWidget::Measure(const UiConstraints& constraints)
 	{
+		if (_visibility == UiVisibility::Collapsed)
+		{
+			// Collapsed = レイアウト非占有。パネル側もスキップするが、単一子コンテナ経由の安全網。
+			_desiredSize = Vector2f{};
+			return _desiredSize;
+		}
 		if (_hasMeasured && !_layoutDirty && !_childLayoutDirty && constraints == _lastMeasureConstraints)
 		{
 			return _desiredSize;
@@ -134,7 +199,7 @@ namespace zen::ui
 
 	void UiWidget::Paint(UiPaintContext& context)
 	{
-		if (!_visible)
+		if (!IsPaintVisible())
 		{
 			return;
 		}
@@ -148,10 +213,30 @@ namespace zen::ui
 		{
 			context.PushOpacity(opacity);
 		}
+		// レンダートランスフォーム(見た目だけ。レイアウト・ヒットテストには効かない)。
+		const bool pushTransform{ HasRenderTransform() };
+		if (pushTransform)
+		{
+			context.DrawList().PushTransform(GetRenderTransform());
+		}
 		PaintContent(context);
+		const bool clip{ ClipsChildren() };
+		if (clip)
+		{
+			context.DrawList().PushClipRect(GetArrangedRect());
+		}
 		for (const std::unique_ptr<UiWidget>& child : GetChildren())
 		{
 			child->Paint(context);
+		}
+		if (clip)
+		{
+			context.DrawList().PopClipRect();
+		}
+		PaintPostChildren(context);
+		if (pushTransform)
+		{
+			context.DrawList().PopTransform();
 		}
 		if (pushOpacity)
 		{
@@ -165,13 +250,13 @@ namespace zen::ui
 
 	void UiWidget::InvalidateLayout() noexcept
 	{
-		if (!_layoutDirty)
+		// 「自分が既に dirty なら伝播不要」とは言えない(Collapsed 中の子は arrange されず
+		// dirty のまま残るため、祖先側のフラグだけ先に消えていることがある)。
+		// 伝播は毎回行い、祖先ループの既立打ち切りだけで償却する。
+		_layoutDirty = true;
+		for (UiWidget* ancestor{ _parent }; ancestor != nullptr && !ancestor->_childLayoutDirty; ancestor = ancestor->_parent)
 		{
-			_layoutDirty = true;
-			for (UiWidget* ancestor{ _parent }; ancestor != nullptr && !ancestor->_childLayoutDirty; ancestor = ancestor->_parent)
-			{
-				ancestor->_childLayoutDirty = true;
-			}
+			ancestor->_childLayoutDirty = true;
 		}
 		if (_root != nullptr)
 		{
@@ -240,13 +325,15 @@ namespace zen::ui
 		return *_gestures.Emplace(std::move(gesture));
 	}
 
-	void UiWidget::RoutePointerEvent(const UiPointerEvent& event)
+	bool UiWidget::DeliverPointerEvent(const UiPointerEvent& event)
 	{
-		OnPointerEvent(event);
+		// ジェスチャは全部に配送する(短絡しない=複数ジェスチャの併用を壊さない)。
+		bool consumed{ OnPointerEvent(event) };
 		for (const std::unique_ptr<UiGestureRecognizer>& gesture : _gestures)
 		{
-			gesture->OnPointer(*this, event);
+			consumed |= gesture->OnPointer(*this, event);
 		}
+		return consumed;
 	}
 
 	void UiWidget::TickGestures(const float deltaSeconds)
@@ -281,6 +368,52 @@ namespace zen::ui
 			}
 		}
 		return nullptr;
+	}
+
+	void UiWidget::SetRenderScale(const Vector2f scale)
+	{
+		const float value[2]{ scale.GetX(), scale.GetY() };
+		SetAnimatedValue(_renderScale, Span<const float>{ value, 2 }, kRenderScaleProperty, /*affectsLayout*/ false);
+	}
+
+	Vector2f UiWidget::GetRenderScale() const noexcept
+	{
+		const Span<const float> value{ _renderScale.Effective() };
+		return Vector2f{ value[0], value[1] };
+	}
+
+	void UiWidget::SetRenderAngle(const float radians)
+	{
+		SetAnimatedValue(_renderAngle, Span<const float>{ &radians, 1 }, kRenderAngleProperty, /*affectsLayout*/ false);
+	}
+
+	void UiWidget::SetRenderOffset(const Vector2f offset)
+	{
+		const float value[2]{ offset.GetX(), offset.GetY() };
+		SetAnimatedValue(_renderOffset, Span<const float>{ value, 2 }, kRenderOffsetProperty, /*affectsLayout*/ false);
+	}
+
+	Vector2f UiWidget::GetRenderOffset() const noexcept
+	{
+		const Span<const float> value{ _renderOffset.Effective() };
+		return Vector2f{ value[0], value[1] };
+	}
+
+	bool UiWidget::HasRenderTransform() const noexcept
+	{
+		return GetRenderScale() != Vector2f{ 1.0f, 1.0f }
+			|| _renderAngle.AsFloat() != 0.0f
+			|| GetRenderOffset() != Vector2f{};
+	}
+
+	UiTransform2D UiWidget::GetRenderTransform() const noexcept
+	{
+		// pivot はウィジェット矩形に対する正規化位置(既定=中心)。
+		const UiRect& rect{ _arrangedRect };
+		const Vector2f pivot{
+			rect.Left() + rect.Width() * _renderPivot.GetX(),
+			rect.Top() + rect.Height() * _renderPivot.GetY() };
+		return UiTransform2D::FromPivot(pivot, _renderAngle.AsFloat(), GetRenderScale(), GetRenderOffset());
 	}
 
 	void UiWidget::SetAnimatedValue(

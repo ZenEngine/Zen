@@ -35,6 +35,7 @@ namespace zen
 		{
 			return;
 		}
+		++_frameIndex;
 
 		// ---- 収集: インスタンス→BLAS(キャッシュ)+ TLAS インスタンス + シェーディングテーブル。 ----
 		std::vector<rhi::TlasInstance> instances{};
@@ -51,6 +52,7 @@ namespace zen
 
 			// BLAS を取得/生成する(リソースポインタ再利用は頂点バッファハンドルの世代で検出して作り直す)。
 			BlasEntry& blasEntry{ _blasCache[mesh] };
+			blasEntry.lastUsedFrame = _frameIndex; // sweep のマーク(生成失敗エントリも参照中は保持=毎フレーム再生成を試みる)
 			if (blasEntry.handle.IsValid() && !(blasEntry.vertexBuffer == mesh->VertexBuffer()))
 			{
 				_device.DestroyAccelStruct(blasEntry.handle);
@@ -137,6 +139,24 @@ namespace zen
 					entry.albedoTextureSrv = 0xFFFFFFFFu;
 				}
 				shadeEntries.push_back(entry);
+			}
+		}
+
+		// ---- sweep: このフレームで参照されなかった BLAS を破棄する。 ----
+		// hot-reload の旧 render resource(再バインドで参照が新実体へ移る)や全インスタンス release で
+		// 参照が消えたエントリはここで回収される(放置すると VRAM リーク)。TLAS は毎フレーム今フレームの
+		// インスタンスだけで再ビルドするため即時破棄で正しく、前フレームの GPU in-flight 参照は RHI の
+		// 遅延破棄(フェンス)が守る。
+		for (auto it{ _blasCache.begin() }; it != _blasCache.end();)
+		{
+			if (it->second.lastUsedFrame != _frameIndex)
+			{
+				if (it->second.handle.IsValid()) { _device.DestroyAccelStruct(it->second.handle); }
+				it = _blasCache.erase(it);
+			}
+			else
+			{
+				++it;
 			}
 		}
 

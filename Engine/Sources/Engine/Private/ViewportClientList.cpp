@@ -1,6 +1,5 @@
 #include <ZnEngine/ViewportClientList.h>
 #include <ZnEngine/IViewportClient.h>
-#include <ZnEngine/ViewportContext.h>
 
 namespace zen
 {
@@ -10,6 +9,12 @@ namespace zen
 		{
 			_clients.push_back(client);
 		}
+	}
+
+	void ViewportClientList::SetDrawItems(Span<const ViewportDrawItem> items)
+	{
+		// リスト順=合成順(先頭が下)。並べ替えはしない(hit-test 側が逆順に走査する)。
+		_drawItems.assign(items.begin(), items.end());
 	}
 
 	void ViewportClientList::Update(float deltaSeconds)
@@ -34,17 +39,14 @@ namespace zen
 
 	IViewportClient* ViewportClientList::HitTest(float x, float y) const
 	{
-		// registry が無ければ単一 viewport とみなし先頭を返す(全画面 fallback)。
-		if (_registry == nullptr)
+		// 矩形の真実は発行側(UI layout の paint 走査)。リスト末尾=最も手前なので逆順に判定する。
+		// item 未供給(=viewport が 1 枚も無いフレーム)はどこにもヒットしない。
+		for (std::size_t i{ _drawItems.size() }; i-- > 0;)
 		{
-			return _clients.empty() ? nullptr : _clients.front();
-		}
-		for (IViewportClient* client : _clients)
-		{
-			const ViewportContext* context{ _registry->get(client->Viewport()) };
-			if (context != nullptr && context->GetViewport().Contains(x, y))
+			const ViewportDrawItem& item{ _drawItems[i] };
+			if (item.Contains(x, y))
 			{
-				return client;
+				return FindByViewport(item.id); // client 不在の viewport(プレビュー等)は素通り=下へは通さない
 			}
 		}
 		return nullptr;

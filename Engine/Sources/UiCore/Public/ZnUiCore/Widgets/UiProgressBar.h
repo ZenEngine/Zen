@@ -15,7 +15,8 @@ namespace zen::ui
 
 		UiProgressBar()
 		{
-			SetHitTestVisible(true);
+			SetVisibility(UiVisibility::Visible);	// 塗りのある可視要素=ヒット対象
+			SetSemanticRole(UiSemanticRole::ProgressBar);
 			_fill.SetImmediate(1.0f);
 		}
 

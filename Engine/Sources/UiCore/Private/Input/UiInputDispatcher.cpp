@@ -7,8 +7,18 @@ namespace zen::ui
 {
 	UiWidget* UiInputDispatcher::HitTestContent(const Vector2f position) const
 	{
-		UiWidget* const content{ _root->GetContent() };
-		return content != nullptr ? UiHitTest::Query(*content, position) : nullptr;
+		// 手前のレイヤーから探す(ゲームUIがシーン viewport スロットより先に当たる)。
+		for (uint32_t layer{ UiRoot::kLayerCount }; layer-- > 0;)
+		{
+			if (UiWidget* const content{ _root->GetLayer(layer) })
+			{
+				if (UiWidget* const hit{ UiHitTest::Query(*content, position) })
+				{
+					return hit;
+				}
+			}
+		}
+		return nullptr;
 	}
 
 	bool UiInputDispatcher::QueuePointerEvent(const UiPointerEvent& event)
@@ -20,6 +30,7 @@ namespace zen::ui
 		switch (event.type)
 		{
 		case UiPointerEventType::Down:
+			// 無効ウィジェットのヒットも「塞ぐ」=消費する(下のカメラ等へ通さない)。
 			_syncPressTracking = HitTestContent(event.position) != nullptr;
 			return _syncPressTracking;
 		case UiPointerEventType::Up:
@@ -30,6 +41,16 @@ namespace zen::ui
 		}
 		case UiPointerEventType::Move:
 			return _syncPressTracking;
+		case UiPointerEventType::Wheel:
+			// ヒットパス上に wheel を欲しがるウィジェット(ScrollBox 等)がいるときだけ消費する。
+			for (UiWidget* widget{ HitTestContent(event.position) }; widget != nullptr; widget = widget->GetParent())
+			{
+				if (widget->WantsWheelInput() && widget->IsEnabledInHierarchy())
+				{
+					return true;
+				}
+			}
+			return false;
 		}
 		return false;
 	}
@@ -46,7 +67,8 @@ namespace zen::ui
 			const QueuedEvent event{ _queue[i] };	// 配送中の再入(SetContent等)に備えてコピー
 			if (event.isNav)
 			{
-				_focus.Navigate(event.nav, _root->GetContent());
+				// ナビは最前面レイヤー内で回す(メニュー表示中に背後のUIへ抜けない)。
+				_focus.Navigate(event.nav, _root->GetTopmostLayer());
 			}
 			else
 			{
@@ -66,6 +88,19 @@ namespace zen::ui
 		}
 	}
 
+	void UiInputDispatcher::SetPointerCapture(UiWidget& widget) noexcept
+	{
+		_pointerCapture = &widget;
+	}
+
+	void UiInputDispatcher::ReleasePointerCapture(UiWidget& widget) noexcept
+	{
+		if (_pointerCapture == &widget)
+		{
+			_pointerCapture = nullptr;
+		}
+	}
+
 	void UiInputDispatcher::DispatchPointer(const UiPointerEvent& event)
 	{
 		switch (event.type)
@@ -73,27 +108,48 @@ namespace zen::ui
 		case UiPointerEventType::Move:
 		{
 			UiWidget* const hit{ HitTestContent(event.position) };
-			// hover はキャプチャ中でも実ヒットに追従させる(ボタン外へドラッグで hover が外れる)。
-			UpdateHover(hit);
-			if (UiWidget* const target{ _pointerCapture != nullptr ? _pointerCapture : hit })
+			// hover はキャプチャ中でも実ヒットに追従(ボタン外へドラッグで hover が外れる)。
+			// 無効ウィジェットは hover 対象にしない(塞ぐだけ)。
+			UpdateHover(hit != nullptr && hit->IsEnabledInHierarchy() ? hit : nullptr);
+			if (_pointerCapture != nullptr)
 			{
-				target->RoutePointerEvent(event);
+				// キャプチャ中は独占配送(バブリングしない)。
+				(void)_pointerCapture->DeliverPointerEvent(event);
+			}
+			else if (_hovered != nullptr)
+			{
+				(void)_hovered->DeliverPointerEvent(event);
 			}
 			break;
 		}
 		case UiPointerEventType::Down:
 		{
-			UiWidget* const target{ HitTestContent(event.position) };
-			if (target != nullptr)
+			UiWidget* const hit{ HitTestContent(event.position) };
+			if (hit == nullptr || !hit->IsEnabledInHierarchy())
 			{
-				// クリックでフォーカス移動(focusable のみ)。
-				if (target->IsFocusable())
-				{
-					_focus.SetFocus(target);
-				}
-				_pointerCapture = target;	// Up まで独占配送
-				target->RoutePointerEvent(event);
+				break;	// 無効はここで塞ぐ(消費判定は同期段で済み)
 			}
+			// バブリング: leaf→root。最初に反応したウィジェットが押下追跡(キャプチャ)対象。
+			UiWidget* consumer{ nullptr };
+			for (UiWidget* widget{ hit }; widget != nullptr; widget = widget->GetParent())
+			{
+				if (widget->DeliverPointerEvent(event))
+				{
+					consumer = widget;
+					break;
+				}
+			}
+			UiWidget* const target{ consumer != nullptr ? consumer : hit };
+			// フォーカス: 追跡対象から上へ最初の focusable。
+			for (UiWidget* widget{ target }; widget != nullptr; widget = widget->GetParent())
+			{
+				if (widget->IsFocusable() && widget->IsEnabledInHierarchy())
+				{
+					_focus.SetFocus(widget);
+					break;
+				}
+			}
+			_pointerCapture = target;	// Up まで独占配送
 			break;
 		}
 		case UiPointerEventType::Up:
@@ -102,7 +158,19 @@ namespace zen::ui
 			_pointerCapture = nullptr;
 			if (target != nullptr)
 			{
-				target->RoutePointerEvent(event);
+				(void)target->DeliverPointerEvent(event);
+			}
+			break;
+		}
+		case UiPointerEventType::Wheel:
+		{
+			// バブリング: leaf→root。消費したところで停止(ScrollBox のネストは内側優先)。
+			for (UiWidget* widget{ HitTestContent(event.position) }; widget != nullptr; widget = widget->GetParent())
+			{
+				if (widget->IsEnabledInHierarchy() && widget->DeliverPointerEvent(event))
+				{
+					break;
+				}
 			}
 			break;
 		}

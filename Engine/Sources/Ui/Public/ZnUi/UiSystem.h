@@ -33,11 +33,31 @@ namespace zen
 		/** GameUi パスが消費する記録済み DrawList(無変化フレームは前回内容のまま)。 */
 		[[nodiscard]] const ui::UiDrawList& GetDrawList() const noexcept { return _drawList; }
 
+		/**
+		* 直近 paint の viewport 合成スロット(UiViewportSlot が layout 矩形から発行・**論理px**)。
+		* backbuffer 物理px 化は GetContentScale を掛けて合成ルートが行う(ViewportDrawItem の発行側責務)。
+		* 無変化フレームは前回内容のまま(GetDrawList と同じ規約)。
+		*/
+		[[nodiscard]] Span<const ui::UiViewportSlotItem> GetViewportSlots() const noexcept
+		{
+			return _root.GetViewportSlots();
+		}
+
 		/** FrameBegin: 入力キューの配送(hover/capture/focus/ジェスチャ)。Update 位相より前に呼ぶ。 */
 		void DispatchInput(float deltaSeconds);
 
-		/** binding flush → アニメ前進 → layout → (dirty時のみ)paint。viewport はバックバッファ(物理px)。 */
-		void Update(float deltaSeconds, uint32_t viewportWidth, uint32_t viewportHeight);
+		/**
+		* binding flush → アニメ前進 → layout → (dirty時のみ)paint。
+		* viewport はバックバッファ(物理px)、dpiScale はウィンドウのモニタDPI倍率。
+		* レイアウトは論理px(物理/scale)で行われ、描画・入力が縁でスケール変換する。
+		*/
+		void Update(float deltaSeconds, uint32_t viewportWidth, uint32_t viewportHeight, float dpiScale);
+
+		/**
+		* このフレームの実効コンテンツスケール(論理px→物理px。DPI×`ui.scaleOverride`)。
+		* 入力の物理→論理変換と、GameUi パスの論理→物理射影が同じ値を使う。
+		*/
+		[[nodiscard]] float GetContentScale() const noexcept { return _contentScale; }
 
 	private:
 		struct GamepadNav;	// ゲームパッド→navアクション変換(実装は cpp。エッジ検出+スティック閾値)
@@ -47,5 +67,6 @@ namespace zen
 		std::unique_ptr<GamepadNav> _gamepadNav;
 		ui::UiRoot _root;
 		ui::UiDrawList _drawList;
+		float _contentScale{ 1.0f };
 	};
 }

@@ -9,35 +9,59 @@ namespace zen::ui
 {
 	UiRoot::~UiRoot()
 	{
-		if (_content != nullptr)
+		for (uint32_t layer{ 0 }; layer < kLayerCount; ++layer)
 		{
-			_contentScope.Reset();
-			_content->Unmount();
+			if (_layers[layer] != nullptr)
+			{
+				_layerScopes[layer].Reset();
+				_layers[layer]->Unmount();
+			}
 		}
 	}
 
-	void UiRoot::SetContent(std::unique_ptr<UiWidget> content)
+	void UiRoot::SetLayer(const uint32_t layer, std::unique_ptr<UiWidget> content)
 	{
-		// 誤用検出: SetContent はマウント境界の全再構築(画面遷移)。連続フレームで呼ばれている
-		// なら宣言層を毎フレーム再実行している(このフレームワークに diff は無い)。
-		ZEN_ASSERT(_lastSetContentFrame == kNoFrame || _frameNumber > _lastSetContentFrame + 1);
-		_lastSetContentFrame = _frameNumber;
+		ZEN_ASSERT(layer < kLayerCount);
+		// 誤用検出: SetLayer はそのレイヤーの全再構築(画面遷移)。連続フレームで呼ばれているなら
+		// 宣言層を毎フレーム再実行している(このフレームワークに diff は無い)。
+		// レイヤーごとに判定するので、別レイヤーの所有者(合成ルートとゲーム)は干渉しない。
+		ZEN_ASSERT(_lastSetLayerFrame[layer] == kNoFrame || _frameNumber > _lastSetLayerFrame[layer] + 1);
+		_lastSetLayerFrame[layer] = _frameNumber;
 
-		if (_content != nullptr)
+		if (_layers[layer] != nullptr)
 		{
 			// effect(binding)を先に殺してから unmount → 破棄。
-			_contentScope.Reset();
-			_content->Unmount();
-			_content.reset();
+			_layerScopes[layer].Reset();
+			_layers[layer]->Unmount();
+			_layers[layer].reset();
 		}
 
-		_content = std::move(content);
-		if (_content != nullptr)
+		_layers[layer] = std::move(content);
+		if (_layers[layer] != nullptr)
 		{
-			_content->Mount(*this, _contentScope);
-			_content->InvalidateLayout();
+			_layers[layer]->Mount(*this, _layerScopes[layer]);
+			_layers[layer]->InvalidateLayout();
 		}
+		_viewportDirty = true;	// 新レイヤーは未 arrange(次の UpdateLayout で必ず配置する)
 		RequestRepaint();
+	}
+
+	UiWidget* UiRoot::GetLayer(const uint32_t layer) const noexcept
+	{
+		ZEN_ASSERT(layer < kLayerCount);
+		return _layers[layer].get();
+	}
+
+	UiWidget* UiRoot::GetTopmostLayer() const noexcept
+	{
+		for (uint32_t layer{ kLayerCount }; layer-- > 0;)
+		{
+			if (_layers[layer] != nullptr)
+			{
+				return _layers[layer].get();
+			}
+		}
+		return nullptr;
 	}
 
 	void UiRoot::SetViewportSize(const Vector2f size)
@@ -53,16 +77,17 @@ namespace zen::ui
 
 	void UiRoot::UpdateLayout()
 	{
-		if (_content == nullptr)
+		// レイヤーは互いに独立(各々がビューポート全面に measure/arrange される)。
+		for (uint32_t layer{ 0 }; layer < kLayerCount; ++layer)
 		{
-			return;
+			UiWidget* const content{ _layers[layer].get() };
+			if (content == nullptr || (!_viewportDirty && !content->NeedsLayout()))
+			{
+				continue;	// 定常フレーム: 何もしない
+			}
+			content->Measure(UiConstraints::Tight(_viewportSize));
+			content->Arrange(UiRect{ Vector2f{}, _viewportSize });
 		}
-		if (!_viewportDirty && !_content->NeedsLayout())
-		{
-			return;	// 定常フレーム: 何もしない
-		}
-		_content->Measure(UiConstraints::Tight(_viewportSize));
-		_content->Arrange(UiRect{ Vector2f{}, _viewportSize });
 		_viewportDirty = false;
 	}
 
@@ -101,14 +126,22 @@ namespace zen::ui
 
 	bool UiRoot::PaintIfNeeded(UiDrawList& drawList)
 	{
-		if (_content == nullptr || !ConsumeRepaintRequest())
+		if (GetTopmostLayer() == nullptr || !ConsumeRepaintRequest())
 		{
 			return false;
 		}
 		const uint32_t fontVersionBefore{ _fontProvider != nullptr ? _fontProvider->GetGlyphCacheVersion() : 0u };
 		drawList.Reset(UiRect{ Vector2f{}, _viewportSize });
-		UiPaintContext context{ drawList, _fontProvider };
-		_content->Paint(context);
+		_viewportSlots.Reset(); // 再記録時のみクリア(定常フレームは drawList と同じく前回の内容を再利用)
+		UiPaintContext context{ drawList, _fontProvider, &_viewportSlots };
+		// 奥のレイヤーから順に記録する(scene viewport → ゲームUI → デバッグ)。
+		for (uint32_t layer{ 0 }; layer < kLayerCount; ++layer)
+		{
+			if (_layers[layer] != nullptr)
+			{
+				_layers[layer]->Paint(context);
+			}
+		}
 		// 描画中にグリフキャッシュ世代が変わった(後から描いたテキストがアトラスを成長させた)なら、
 		// 先に描いたテキストの UV が古い。次フレームで再記録する(グリフ確保済みなので収束する)。
 		if (_fontProvider != nullptr && _fontProvider->GetGlyphCacheVersion() != fontVersionBefore)

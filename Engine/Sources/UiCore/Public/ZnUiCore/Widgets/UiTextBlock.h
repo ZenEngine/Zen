@@ -14,6 +14,11 @@ namespace zen::ui
 	class ZNUICORE_API UiTextBlock final : public UiWidget
 	{
 	public:
+		UiTextBlock()
+		{
+			SetSemanticRole(UiSemanticRole::Text);
+		}
+
 		void SetText(StringView text);
 		[[nodiscard]] StringView GetText() const noexcept { return _text.ToView(); }
 

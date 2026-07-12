@@ -12,6 +12,7 @@ namespace zen::ui
 		Move,
 		Down,
 		Up,
+		Wheel,
 	};
 
 	/** ポインタイベント(座標は UiRoot ローカル・論理px)。 */
@@ -20,6 +21,7 @@ namespace zen::ui
 		UiPointerEventType type{ UiPointerEventType::Move };
 		Vector2f position{};
 		MouseButton button{ MouseButton::Left };
+		Vector2f wheelDelta{};	// 1ノッチ=1.0(Wheel のみ)
 	};
 
 	/** フォーカスナビゲーション(キーボード/ゲームパッドから中立化した操作)。 */

@@ -327,26 +327,35 @@ namespace zen
 			InvalidateMaterial(guid); // 結線(PSO/パラメータ)を引き直す
 		}
 
-		// テクスチャの後着/再 cook: GPU 実体キャッシュを retire し、これを参照しているロード済み
-		// マテリアルを detach して再解決させる(結線は SRV をパラメータブロックへ焼き込むため、
-		// テクスチャが後から/新しく届いても自動では直らない)。
+		// 被参照アセット(テクスチャ等)の後着/再 cook: GPU 実体キャッシュを retire し、これを imports で
+		// 参照しているロード済み Resource を detach して再解決させる(結線は SRV をパラメータブロックへ
+		// 焼き込むため、被参照が後から/新しく届いても自動では直らない)。逆引きは header imports 由来の
+		// 型不問(ResourceManager::DetachDependents)なので、型別の後始末はここでルーティングする。
 		(void)_bridge.InvalidateTexture(guid);
-		const std::vector<Guid> detachedMaterials{ _resources.DetachMaterialsReferencingTexture(guid) };
-		if (!detachedMaterials.empty())
+		const std::vector<ResourceManager::DetachedDependent> detachedDependents{ _resources.DetachDependents(guid) };
+		if (!detachedDependents.empty())
 		{
 			ZEN_LOG(LogRenderSceneBinder, Info,
-				u8"テクスチャ後着 {GuidLow}: 参照マテリアル {Count} 件を再解決",
-				guid.low, static_cast<uint64_t>(detachedMaterials.size()));
+				u8"被参照後着 {GuidLow}: 依存 Resource {Count} 件を再解決",
+				guid.low, static_cast<uint64_t>(detachedDependents.size()));
 		}
-		for (const Guid& materialGuid : detachedMaterials)
+		bool dependentMeshDetached{ false };
+		for (const ResourceManager::DetachedDependent& dependent : detachedDependents)
 		{
-			InvalidateMaterial(materialGuid);
+			if (dependent.typeId == ResMaterial::kTypeId)
+			{
+				InvalidateMaterial(dependent.guid); // 結線(PSO/パラメータ)を引き直す
+			}
+			else if (dependent.typeId == ResStaticMesh::kTypeId)
+			{
+				dependentMeshDetached = true; // 下の再同期にまとめる
+			}
 		}
 
 		// メッシュの reload: GPU 実体キャッシュを retire し、参照する StaticMesh を再同期
 		// (SyncMesh の staleness 規則が新世代 CPU データ → 新 GPU 実体へ差し替える)。
 		const bool meshRetired{ _bridge.InvalidateMesh(guid) };
-		if (meshRetired || (invalidated.detached && invalidated.typeId == ResStaticMesh::kTypeId))
+		if (meshRetired || dependentMeshDetached || (invalidated.detached && invalidated.typeId == ResStaticMesh::kTypeId))
 		{
 			ResyncAllStaticMeshEntities();
 		}

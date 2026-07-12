@@ -7,6 +7,10 @@ namespace zen::ui
 		Vector2f desired{};
 		for (const std::unique_ptr<UiWidget>& child : _children)
 		{
+			if (child->GetVisibility() == UiVisibility::Collapsed)
+			{
+				continue;
+			}
 			const UiMargin& margin{ child->GetLayoutParams().margin };
 			// 子には margin ぶん狭い空間を渡す(unbounded 軸はそのまま)。
 			const Vector2f available{
@@ -25,6 +29,10 @@ namespace zen::ui
 	{
 		for (const std::unique_ptr<UiWidget>& child : _children)
 		{
+			if (child->GetVisibility() == UiVisibility::Collapsed)
+			{
+				continue;
+			}
 			const UiLayoutParams& params{ child->GetLayoutParams() };
 			const UiRect area{ finalRect.Deflate(params.margin) };
 			const Vector2f desired{ child->Measure(UiConstraints::Loose(area.size)) };

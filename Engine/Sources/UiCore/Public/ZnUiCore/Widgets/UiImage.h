@@ -19,17 +19,24 @@ namespace zen::ui
 
 		UiImage()
 		{
-			// 塗りのある可視要素=既定でヒット対象(暗幕がクリックを塞ぐ等)。装飾は .HitTest(false)。
-			SetHitTestVisible(true);
+			// 塗りのある可視要素=既定でヒット対象(暗幕がクリックを塞ぐ等)。
+			// 装飾は .Visibility(UiVisibility::SelfHitTestInvisible)。
+			SetVisibility(UiVisibility::Visible);
+			SetSemanticRole(UiSemanticRole::Image);
 		}
 
-		void SetTexture(uint32_t texture);
+		/** テクスチャ id(不透明)と寸法(テクセル。9-slice の UV 換算に使う。不要なら 0)。 */
+		void SetTexture(uint32_t texture, Vector2f textureSize = Vector2f{});
 		[[nodiscard]] uint32_t GetTexture() const noexcept { return _texture; }
+		[[nodiscard]] Vector2f GetTextureSize() const noexcept { return _textureSize; }
 
 		void SetTint(const UiColor& tint);
 		[[nodiscard]] const UiColor& GetTint() const noexcept { return _tint; }
 
-		/** 9-slice の分割幅(0なら通常の引き伸ばし)。描画対応はテクスチャ寸法の導入と同時(M5)。 */
+		/**
+		* 9-slice の分割幅(**テクセル単位**。0なら通常の引き伸ばし)。角は原寸のまま辺と中央が伸びる。
+		* テクスチャ寸法(SetTexture の第2引数)が必要。
+		*/
 		void SetNineSlice(const UiMargin& slice);
 		[[nodiscard]] const UiMargin& GetNineSlice() const noexcept { return _nineSlice; }
 
@@ -37,13 +44,23 @@ namespace zen::ui
 		void SetCornerRadius(float radius);
 		[[nodiscard]] float GetCornerRadius() const noexcept { return _cornerRadius; }
 
+		/** 線形グラデーション塗り(テクスチャ無しのとき。tint の代わりに使う)。 */
+		void SetGradient(const UiColor& start, const UiColor& end, bool vertical = true);
+		void ClearGradient();
+		[[nodiscard]] bool HasGradient() const noexcept { return _hasGradient; }
+
 	protected:
 		void PaintContent(UiPaintContext& context) override;
 
 	private:
 		uint32_t _texture{ kNoTexture };
+		Vector2f _textureSize{};
 		UiColor _tint{ UiColor::White };
 		UiMargin _nineSlice{};
 		float _cornerRadius{ 0.0f };
+		UiColor _gradientStart{ UiColor::White };
+		UiColor _gradientEnd{ UiColor::White };
+		bool _gradientVertical{ true };
+		bool _hasGradient{ false };
 	};
 }

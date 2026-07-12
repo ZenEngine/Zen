@@ -50,6 +50,10 @@ namespace zen::ui
 		[[nodiscard]] UiWidget* GetPointerCapture() const noexcept { return _pointerCapture; }
 		[[nodiscard]] UiWidget* GetHovered() const noexcept { return _hovered; }
 
+		/** 明示キャプチャ(ドラッグ開始等。通常は Down→Up の自動キャプチャで足りる)。 */
+		void SetPointerCapture(UiWidget& widget) noexcept;
+		void ReleasePointerCapture(UiWidget& widget) noexcept;
+
 		/** unmount するウィジェットへの参照(hover/capture/focus)を断つ(UiWidget::Unmount が呼ぶ)。 */
 		void OnWidgetUnmounted(UiWidget& widget) noexcept;
 

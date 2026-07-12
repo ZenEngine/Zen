@@ -22,6 +22,8 @@ namespace
 		zen::ui::UiState<int> ammo{ 12 };
 		zen::ui::UiState<int> reserve{ 48 };
 		zen::ui::UiState<bool> paused{ false };
+		zen::ui::UiState<float> volume{ 0.7f };
+		zen::ui::UiState<bool> vsync{ true };
 	};
 
 	std::unique_ptr<UiDemoModel> g_demoModel;
@@ -43,17 +45,32 @@ namespace
 		using zen::Vector2f;
 		using zen::String;
 
-		const auto menuButton{ [](const zen::StringView label, auto&& onClick)
+		// メニューボタン: ホバーで軽く膨らむ(レンダートランスフォーム=レイアウトは動かない)。
+		// 交差軸は Center。膨らみ分(280*0.06/2 ≈ 8px)がクリップ(ScrollBox の矩形)に当たらないよう、
+		// ボタン幅はコンテナより十分小さくし、左右に余白を残す。
+		// SDF ボックスなので、ドロップシャドウは距離場から出る(追加のパスもテクスチャも不要)。
+		UiButtonStyle menuStyle{};
+		menuStyle.cornerRadius = 8.0f;
+		menuStyle.shadow.size = 12.0f;
+		menuStyle.shadow.offset = Vector2f{ 0.0f, 3.0f };
+		menuStyle.shadow.color = UiColor{ 0.0f, 0.0f, 0.0f, 0.55f };
+
+		const auto menuButton{ [menuStyle](const zen::StringView label, auto&& onClick)
 		{
-			return Button().PreferredSize(Vector2f{ 280.0f, 48.0f }).CornerRadius(8.0f)
+			return Button().PreferredSize(Vector2f{ 280.0f, 48.0f }).Style(menuStyle)
+				.Align(UiAlignment::Center)
 				.MultiClickGuard(0.25f)
+				.HoverScale(1.06f, 0.97f)	// ホバーで膨らみ、押下で沈む
+				.Transition(UiWidget::kRenderScaleProperty, 0.12f, UiEasing::CubicOut)
 				.OnClick(std::forward<decltype(onClick)>(onClick))
 				.Children(Text().Content(label).FontSize(22.0f).Anchors(UiAnchorPreset::Center));
 		} };
 
 		// ポーズを開いたときの初期フォーカス先(パッド/キーボード操作の起点)。
-		auto resumeButton{ menuButton(u8"再開", [&model] { model.paused.Set(false); }).Build() };
-		UiButton* const resumePtr{ resumeButton.get() };
+		// ラムダへ持ち出す参照は生ポインタでなく弱ハンドル(ツリー再構築後の使用でも安全)。
+		zen::ui::UiWidgetHandle resumeHandle{};
+		auto resumeButton{ menuButton(u8"再開", [&model] { model.paused.Set(false); })
+			.CaptureHandle(resumeHandle).Build() };
 
 		return Overlay().Children(
 			// HUD 左上: HP テキスト+バー(0.15s CubicOut の中断可能ブレンド)+操作ボタン
@@ -87,28 +104,52 @@ namespace
 			// ポーズ開始 右上(開くと同時に「再開」へフォーカス=パッド/キーボード操作の起点)
 			Button().Anchors(UiAnchorPreset::TopRight).Margin(24.0f)
 				.PreferredSize(Vector2f{ 130.0f, 36.0f }).CornerRadius(6.0f)
-				.OnClick([&model, resumePtr]
+				.OnClick([&model, resumeHandle]
 				{
 					model.paused.Set(true);
 					if (g_uiSystem != nullptr)
 					{
-						g_uiSystem->GetRoot().GetInputDispatcher().GetFocusManager().SetFocus(resumePtr);
+						// ハンドル解決(破棄済みなら no-op)。生ポインタのキャプチャは持ち出し禁止の例示。
+						g_uiSystem->GetRoot().GetInputDispatcher().GetFocusManager().SetFocus(resumeHandle);
 					}
 				})
 				.Children(Text().Content(u8"ポーズ").FontSize(18.0f).Anchors(UiAnchorPreset::Center)),
 			// ポーズメニュー(全画面。0.2s フェード。退場中はレイアウト維持のまま薄くなって遅延 unmount)
+			// 中身は ScrollBox: 高さ 300 を超える分はホイールでスクロール(バー表示・クリップ)。
 			Show([&model] { return model.paused.Get(); })
 				.Anchors(UiAnchorPreset::Fill)
 				.Transition(UiShow::kOpacityProperty, 0.2f, UiEasing::QuadOut)
 				.Children(Overlay().Children(
-					Image().Anchors(UiAnchorPreset::Fill).Tint(UiColor{ 0.0f, 0.0f, 0.0f, 0.6f }),	// 暗幕(下をクリック不可に)
-					VStack().Anchors(UiAnchorPreset::Center).Spacing(12.0f).Children(
-						Text().Content(u8"ポーズ").FontSize(40.0f).Align(UiAlignment::Center),
-						std::move(resumeButton),
-						menuButton(u8"設定", [] {}),
-						menuButton(u8"タイトルへ戻る", [&model] { model.paused.Set(false); }))))
+					// 暗幕(下をクリック不可に)。上から下へ濃くなるグラデーション。
+					Image().Anchors(UiAnchorPreset::Fill)
+						.Gradient(UiColor{ 0.0f, 0.0f, 0.0f, 0.45f }, UiColor{ 0.0f, 0.0f, 0.05f, 0.8f }),
+					ScrollBox().Anchors(UiAnchorPreset::Center).PreferredSize(Vector2f{ 340.0f, 300.0f })
+						.Children(VStack().Spacing(12.0f).Children(
+							Text().Content(u8"ポーズ").FontSize(40.0f).Align(UiAlignment::Center),
+							std::move(resumeButton),
+							menuButton(u8"設定(無効の例)", [] {}).Enabled(false),
+							HStack().Spacing(8.0f).Align(UiAlignment::Center).Children(
+								Text().Content(u8"音量").FontSize(18.0f),
+								Slider().PreferredSize(Vector2f{ 150.0f, 18.0f })
+									.BindValue([&model] { return model.volume.Get(); })
+									.OnValueChanged([&model](const float value) { model.volume.Set(value); }),
+								Text().FontSize(18.0f).BindText([&model]
+								{
+									return FormatText("%d%%", static_cast<int>(model.volume.Get() * 100.0f + 0.5f));
+								})),
+							HStack().Spacing(8.0f).Align(UiAlignment::Center).Children(
+								CheckBox()
+									.BindChecked([&model] { return model.vsync.Get(); })
+									.OnChanged([&model](const bool value) { model.vsync.Set(value); }),
+								Text().Content(u8"垂直同期").FontSize(18.0f)),
+							menuButton(u8"タイトルへ戻る", [&model] { model.paused.Set(false); })))))
 		).Build();
 	}
+
+	// UIスケールの強制(0=モニタDPI自動)。DPI環境が手元に無いときの検証と、
+	// ユーザー設定としてのUI拡大(アクセシビリティ)を兼ねる。
+	zen::CVarFloat g_cvarUiScaleOverride{ u8"ui.scaleOverride", 0.0f,
+		u8"UIコンテンツスケールの強制(0=モニタDPI自動)。例: 1.5" };
 
 	// 起動引数(--cvars="ui.demo=1")は UiSystem 生成より前に処理されるため、要求を保留して
 	// 生成時に反映する。
@@ -133,16 +174,17 @@ namespace
 		{
 			if (g_uiSystem != nullptr)
 			{
+				// ゲームUIレイヤーのみを差し替える(シーン viewport スロットのレイヤーは触らない)。
 				zen::ui::UiRoot& root{ g_uiSystem->GetRoot() };
-				if (root.GetContent() != nullptr)
+				if (root.GetLayer(zen::ui::UiRoot::kGameLayer) != nullptr)
 				{
-					root.SetContent(nullptr);
+					root.SetLayer(zen::ui::UiRoot::kGameLayer, nullptr);
 					g_demoModel.reset();
 				}
 				else
 				{
 					g_demoModel = std::make_unique<UiDemoModel>();
-					root.SetContent(BuildDemoContent(*g_demoModel));
+					root.SetLayer(zen::ui::UiRoot::kGameLayer, BuildDemoContent(*g_demoModel));
 				}
 			}
 			else
@@ -220,7 +262,7 @@ namespace zen
 		{
 			g_demoRequestedBeforeInit = false;
 			g_demoModel = std::make_unique<UiDemoModel>();
-			_root.SetContent(BuildDemoContent(*g_demoModel));
+			_root.SetLayer(ui::UiRoot::kGameLayer, BuildDemoContent(*g_demoModel));
 			if (g_demoPauseRequestedBeforeInit)
 			{
 				g_demoPauseRequestedBeforeInit = false;
@@ -245,10 +287,23 @@ namespace zen
 		dispatcher.Dispatch(deltaSeconds);
 	}
 
-	void UiSystem::Update(const float deltaSeconds, const uint32_t viewportWidth, const uint32_t viewportHeight)
+	void UiSystem::Update(
+		const float deltaSeconds, const uint32_t viewportWidth, const uint32_t viewportHeight, const float dpiScale)
 	{
+		// 実効スケール = モニタDPI(override 指定時はそちら)。レイアウトは論理px(物理/scale)で行い、
+		// テキストは物理解像度でラスタライズ、描画・入力は縁で変換する(UiCore はスケールを知らない)。
+		const float overrideScale{ g_cvarUiScaleOverride.Get() };
+		float scale{ overrideScale > 0.01f ? overrideScale : dpiScale };
+		if (scale <= 0.1f)
+		{
+			scale = 1.0f;
+		}
+		_contentScale = scale;
+		_fontProvider->SetContentScale(scale);
+
 		_root.BeginFrame();
-		_root.SetViewportSize(Vector2f{ static_cast<float>(viewportWidth), static_cast<float>(viewportHeight) });
+		_root.SetViewportSize(Vector2f{
+			static_cast<float>(viewportWidth) / scale, static_cast<float>(viewportHeight) / scale });
 		// binding が目標を書く → 遷移が同フレームで dt ぶん進む → レイアウト/描画に反映、の順。
 		_root.GetScheduler().Flush();
 		_root.TickAnimations(deltaSeconds);

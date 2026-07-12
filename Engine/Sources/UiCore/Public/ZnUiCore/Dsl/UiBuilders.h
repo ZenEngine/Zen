@@ -1,11 +1,15 @@
 #pragma once
 
+#include <ZnUiCore/Style/UiStyles.h>
 #include <ZnUiCore/Widgets/UiButton.h>
+#include <ZnUiCore/Widgets/UiCheckBox.h>
 #include <ZnUiCore/Widgets/UiForEach.h>
 #include <ZnUiCore/Widgets/UiImage.h>
 #include <ZnUiCore/Widgets/UiOverlay.h>
 #include <ZnUiCore/Widgets/UiProgressBar.h>
+#include <ZnUiCore/Widgets/UiScrollBox.h>
 #include <ZnUiCore/Widgets/UiShow.h>
+#include <ZnUiCore/Widgets/UiSlider.h>
 #include <ZnUiCore/Widgets/UiStackPanel.h>
 #include <ZnUiCore/Widgets/UiTextBlock.h>
 
@@ -114,15 +118,47 @@ namespace zen::ui
 			return Self();
 		}
 
-		[[nodiscard]] DerivedBuilder&& Visible(const bool visible) &&
+		/** 可視性(描画/レイアウト占有/ヒットの語彙は UiVisibility の表を参照)。 */
+		[[nodiscard]] DerivedBuilder&& Visibility(const UiVisibility visibility) &&
 		{
-			_widget->SetVisible(visible);
+			_widget->SetVisibility(visibility);
 			return Self();
 		}
 
-		[[nodiscard]] DerivedBuilder&& HitTest(const bool visible) &&
+		[[nodiscard]] DerivedBuilder&& Enabled(const bool enabled) &&
 		{
-			_widget->SetHitTestVisible(visible);
+			_widget->SetEnabled(enabled);
+			return Self();
+		}
+
+		/** fn() の真偽を有効/無効へ束縛する。 */
+		template<typename Fn>
+		[[nodiscard]] DerivedBuilder&& BindEnabled(Fn fn) &&
+		{
+			UiWidget* const widget{ _widget.get() };
+			widget->AddBindingDeclaration(UiBindingDeclaration::CreateLambda(
+				[widget, fn = std::move(fn)](UiBindingScope& scope, UiBindingScheduler& scheduler)
+				{
+					scope.AddEffect(scheduler, [widget, fn] { widget->SetEnabled(fn()); });
+				}));
+			return Self();
+		}
+
+		/** semantic 名(アクセシビリティ/ツール用)。 */
+		[[nodiscard]] DerivedBuilder&& SemanticName(const StringView name) &&
+		{
+			_widget->SetSemanticName(name);
+			return Self();
+		}
+
+		/**
+		* 弱ハンドルを受け取る(ビルド式を分割せずに参照を確保する)。
+		* ラムダや遅延 callback へウィジェット参照を持ち出すときは生ポインタでなくこれを使い、
+		* 使用時に UiWidget::Resolve で解決する(破棄済みなら nullptr)。
+		*/
+		[[nodiscard]] DerivedBuilder&& CaptureHandle(UiWidgetHandle& outHandle) &&
+		{
+			outHandle = _widget->GetHandle();
 			return Self();
 		}
 
@@ -136,6 +172,46 @@ namespace zen::ui
 		[[nodiscard]] DerivedBuilder&& Transition(const UiPropertyId property, const float duration, const UiEasing easing) &&
 		{
 			_widget->SetTransition(property, duration, easing);
+			return Self();
+		}
+
+		//--- レンダートランスフォーム(見た目のみ。レイアウト/ヒットテストは動かない)
+
+		[[nodiscard]] DerivedBuilder&& RenderScale(const Vector2f scale) &&
+		{
+			_widget->SetRenderScale(scale);
+			return Self();
+		}
+
+		[[nodiscard]] DerivedBuilder&& RenderAngle(const float radians) &&
+		{
+			_widget->SetRenderAngle(radians);
+			return Self();
+		}
+
+		[[nodiscard]] DerivedBuilder&& RenderOffset(const Vector2f offset) &&
+		{
+			_widget->SetRenderOffset(offset);
+			return Self();
+		}
+
+		/** 変換の中心(矩形に対する正規化。既定=中心 {0.5, 0.5})。 */
+		[[nodiscard]] DerivedBuilder&& RenderPivot(const Vector2f pivot) &&
+		{
+			_widget->SetRenderPivot(pivot);
+			return Self();
+		}
+
+		/** fn() の戻り(Vector2f)を描画スケールへ束縛する(遷移宣言があれば現在値からブレンド)。 */
+		template<typename Fn>
+		[[nodiscard]] DerivedBuilder&& BindRenderScale(Fn fn) &&
+		{
+			UiWidget* const widget{ _widget.get() };
+			widget->AddBindingDeclaration(UiBindingDeclaration::CreateLambda(
+				[widget, fn = std::move(fn)](UiBindingScope& scope, UiBindingScheduler& scheduler)
+				{
+					scope.AddEffect(scheduler, [widget, fn] { widget->SetRenderScale(fn()); });
+				}));
 			return Self();
 		}
 
@@ -212,6 +288,13 @@ namespace zen::ui
 			return Self();
 		}
 
+		[[nodiscard]] UiTextBuilder&& Style(const UiTextStyle& style) &&
+		{
+			Widget().SetFontSize(style.fontSize);
+			Widget().SetColor(style.color);
+			return Self();
+		}
+
 		/** fn() の戻り(String / StringView / const char8_t*)をテキストへ束縛する。 */
 		template<typename Fn>
 		[[nodiscard]] UiTextBuilder&& BindText(Fn fn) &&
@@ -229,9 +312,17 @@ namespace zen::ui
 	class UiImageBuilder final : public TUiWidgetBuilder<UiImage, UiImageBuilder>
 	{
 	public:
-		[[nodiscard]] UiImageBuilder&& Texture(const uint32_t texture) &&
+		/** テクスチャ id と寸法(テクセル。9-slice を使うなら必須)。 */
+		[[nodiscard]] UiImageBuilder&& Texture(const uint32_t texture, const Vector2f textureSize = Vector2f{}) &&
 		{
-			Widget().SetTexture(texture);
+			Widget().SetTexture(texture, textureSize);
+			return Self();
+		}
+
+		/** 線形グラデーション塗り(テクスチャ無しのとき)。 */
+		[[nodiscard]] UiImageBuilder&& Gradient(const UiColor& start, const UiColor& end, const bool vertical = true) &&
+		{
+			Widget().SetGradient(start, end, vertical);
 			return Self();
 		}
 
@@ -294,6 +385,20 @@ namespace zen::ui
 			Widget().SetMultiClickGuard(seconds);
 			return Self();
 		}
+
+		[[nodiscard]] UiButtonBuilder&& Style(const UiButtonStyle& style) &&
+		{
+			Widget().SetStyle(style);
+			return Self();
+		}
+
+		/** ホバー/押下の膨らみ演出(Transition(kRenderScaleProperty,...) と併用する)。 */
+		[[nodiscard]] UiButtonBuilder&& HoverScale(const float hover, const float pressed = 1.0f) &&
+		{
+			Widget().SetHoverScale(hover);
+			Widget().SetPressedScale(pressed);
+			return Self();
+		}
 	};
 
 	class UiProgressBarBuilder final : public TUiWidgetBuilder<UiProgressBar, UiProgressBarBuilder>
@@ -323,6 +428,14 @@ namespace zen::ui
 			return Self();
 		}
 
+		[[nodiscard]] UiProgressBarBuilder&& Style(const UiProgressBarStyle& style) &&
+		{
+			Widget().SetFillColor(style.fill);
+			Widget().SetBackgroundColor(style.background);
+			Widget().SetCornerRadius(style.cornerRadius);
+			return Self();
+		}
+
 		/** fn() の戻り(0..1)を fill へ束縛する(遷移宣言があれば現在値からブレンド)。 */
 		template<typename Fn>
 		[[nodiscard]] UiProgressBarBuilder&& BindFill(Fn fn) &&
@@ -333,6 +446,102 @@ namespace zen::ui
 				{
 					scope.AddEffect(scheduler, [widget, fn] { widget->SetFill(fn()); });
 				}));
+			return Self();
+		}
+	};
+
+	class UiScrollBoxBuilder final : public TUiWidgetBuilder<UiScrollBox, UiScrollBoxBuilder>
+	{
+	public:
+		/** 単一の子(中身は通常 VStack / ForEach)。 */
+		template<typename ChildType>
+		[[nodiscard]] UiScrollBoxBuilder&& Children(ChildType&& child) &&
+		{
+			Widget().SetChild(ToWidget(std::forward<ChildType>(child)));
+			return Self();
+		}
+
+		[[nodiscard]] UiScrollBoxBuilder&& WheelStep(const float step) &&
+		{
+			Widget().SetWheelStep(step);
+			return Self();
+		}
+	};
+
+	class UiCheckBoxBuilder final : public TUiWidgetBuilder<UiCheckBox, UiCheckBoxBuilder>
+	{
+	public:
+		[[nodiscard]] UiCheckBoxBuilder&& Checked(const bool checked) &&
+		{
+			Widget().SetChecked(checked);
+			return Self();
+		}
+
+		template<typename Fn>
+		[[nodiscard]] UiCheckBoxBuilder&& OnChanged(Fn callback) &&
+		{
+			Widget().SetOnChanged(TDelegate<void(bool)>::CreateLambda(std::move(callback)));
+			return Self();
+		}
+
+		/** fn() の真偽をチェック状態へ束縛する(モデル→UI。操作は OnChanged で受ける)。 */
+		template<typename Fn>
+		[[nodiscard]] UiCheckBoxBuilder&& BindChecked(Fn fn) &&
+		{
+			UiCheckBox* const widget{ &Widget() };
+			widget->AddBindingDeclaration(UiBindingDeclaration::CreateLambda(
+				[widget, fn = std::move(fn)](UiBindingScope& scope, UiBindingScheduler& scheduler)
+				{
+					scope.AddEffect(scheduler, [widget, fn] { widget->SetChecked(fn()); });
+				}));
+			return Self();
+		}
+
+		[[nodiscard]] UiCheckBoxBuilder&& Style(const UiCheckBoxStyle& style) &&
+		{
+			Widget().SetStyle(style);
+			return Self();
+		}
+	};
+
+	class UiSliderBuilder final : public TUiWidgetBuilder<UiSlider, UiSliderBuilder>
+	{
+	public:
+		[[nodiscard]] UiSliderBuilder&& Value(const float value) &&
+		{
+			Widget().SetValue(value);
+			return Self();
+		}
+
+		template<typename Fn>
+		[[nodiscard]] UiSliderBuilder&& OnValueChanged(Fn callback) &&
+		{
+			Widget().SetOnValueChanged(TDelegate<void(float)>::CreateLambda(std::move(callback)));
+			return Self();
+		}
+
+		/** fn() の戻り(0..1)を値へ束縛する(モデル→UI。操作は OnValueChanged で受ける)。 */
+		template<typename Fn>
+		[[nodiscard]] UiSliderBuilder&& BindValue(Fn fn) &&
+		{
+			UiSlider* const widget{ &Widget() };
+			widget->AddBindingDeclaration(UiBindingDeclaration::CreateLambda(
+				[widget, fn = std::move(fn)](UiBindingScope& scope, UiBindingScheduler& scheduler)
+				{
+					scope.AddEffect(scheduler, [widget, fn] { widget->SetValue(fn()); });
+				}));
+			return Self();
+		}
+
+		[[nodiscard]] UiSliderBuilder&& NavStep(const float step) &&
+		{
+			Widget().SetNavStep(step);
+			return Self();
+		}
+
+		[[nodiscard]] UiSliderBuilder&& Style(const UiSliderStyle& style) &&
+		{
+			Widget().SetStyle(style);
 			return Self();
 		}
 	};
@@ -423,6 +632,21 @@ namespace zen::ui
 	[[nodiscard]] inline UiProgressBarBuilder ProgressBar()
 	{
 		return UiProgressBarBuilder{};
+	}
+
+	[[nodiscard]] inline UiScrollBoxBuilder ScrollBox()
+	{
+		return UiScrollBoxBuilder{};
+	}
+
+	[[nodiscard]] inline UiCheckBoxBuilder CheckBox()
+	{
+		return UiCheckBoxBuilder{};
+	}
+
+	[[nodiscard]] inline UiSliderBuilder Slider()
+	{
+		return UiSliderBuilder{};
 	}
 
 	template<typename Fn>

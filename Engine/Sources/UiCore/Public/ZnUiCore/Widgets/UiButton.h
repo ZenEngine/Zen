@@ -1,5 +1,6 @@
 #pragma once
 
+#include <ZnUiCore/Style/UiStyles.h>
 #include <ZnUiCore/Widgets/UiOverlay.h>
 
 namespace zen::ui
@@ -29,8 +30,19 @@ namespace zen::ui
 		void SetPressedColor(const UiColor& color);
 		void SetCornerRadius(float radius);
 
+		/** 名前付きスタイルの一括適用(値コピー)。 */
+		void SetStyle(const UiButtonStyle& style);
+
 		/** 連打ガード(この秒数以内の再クリックを無視。0=無効)。 */
 		void SetMultiClickGuard(float seconds);
+
+		/**
+		* ホバー/押下でのスケール演出(レンダートランスフォーム=レイアウトは動かない)。
+		* `.Transition(UiWidget::kRenderScaleProperty, ...)` を宣言すると滑らかに補間される。
+		* 既定は 1.0 / 1.0(演出なし)。
+		*/
+		void SetHoverScale(const float scale) noexcept { _hoverScale = scale; }
+		void SetPressedScale(const float scale) noexcept { _pressedScale = scale; }
 
 		[[nodiscard]] bool IsHovered() const noexcept { return _hovered; }
 		[[nodiscard]] bool IsPressedVisual() const noexcept { return _pressed; }
@@ -41,18 +53,24 @@ namespace zen::ui
 		void OnNavAccept() override;
 
 	protected:
-		void OnPointerEvent(const UiPointerEvent& event) override;
+		[[nodiscard]] bool OnPointerEvent(const UiPointerEvent& event) override;
 		void PaintContent(UiPaintContext& context) override;
 
 	private:
+		/** 状態(hover/pressed/disabled)に応じた色とスケールを反映する。 */
 		void ApplyStateColor();
+		void ApplyStateScale();
 
 		UiAnimatedValue _backgroundColor{ 4 };
 		UiColor _normalColor{ 0.20f, 0.22f, 0.27f, 0.90f };
 		UiColor _hoveredColor{ 0.30f, 0.34f, 0.42f, 0.95f };
 		UiColor _pressedColor{ 0.14f, 0.15f, 0.18f, 1.00f };
+		UiColor _disabledColor{ 0.16f, 0.17f, 0.19f, 0.55f };
 		UiColor _focusBorderColor{ 1.0f, 1.0f, 1.0f, 0.8f };
+		UiShadowStyle _shadow{};
 		float _cornerRadius{ 6.0f };
+		float _hoverScale{ 1.0f };
+		float _pressedScale{ 1.0f };
 		UiClickGesture* _click{ nullptr };	// 所有は UiWidget::_gestures
 		TDelegate<void()> _onClick{};
 		bool _hovered{ false };

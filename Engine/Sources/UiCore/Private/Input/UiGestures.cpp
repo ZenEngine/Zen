@@ -24,7 +24,7 @@ namespace zen::ui
 
 	//--- UiClickGesture
 
-	void UiClickGesture::OnPointer(UiWidget& owner, const UiPointerEvent& event)
+	bool UiClickGesture::OnPointer(UiWidget& owner, const UiPointerEvent& event)
 	{
 		switch (event.type)
 		{
@@ -32,6 +32,7 @@ namespace zen::ui
 			if (event.button == MouseButton::Left)
 			{
 				_pressed = true;
+				return true;
 			}
 			break;
 		case UiPointerEventType::Up:
@@ -43,11 +44,13 @@ namespace zen::ui
 				{
 					TryFire();
 				}
+				return true;
 			}
 			break;
-		case UiPointerEventType::Move:
+		default:
 			break;
 		}
+		return false;
 	}
 
 	void UiClickGesture::Tick(UiWidget& /*owner*/, const float deltaSeconds)
@@ -72,7 +75,7 @@ namespace zen::ui
 
 	//--- UiLongPressGesture
 
-	void UiLongPressGesture::OnPointer(UiWidget& /*owner*/, const UiPointerEvent& event)
+	bool UiLongPressGesture::OnPointer(UiWidget& /*owner*/, const UiPointerEvent& event)
 	{
 		switch (event.type)
 		{
@@ -83,10 +86,15 @@ namespace zen::ui
 				_fired = false;
 				_heldSeconds = 0.0f;
 				_pressPosition = event.position;
+				return true;
 			}
 			break;
 		case UiPointerEventType::Up:
-			_tracking = false;
+			if (_tracking)
+			{
+				_tracking = false;
+				return true;
+			}
 			break;
 		case UiPointerEventType::Move:
 			// 動きすぎたらキャンセル(ドラッグと区別)。
@@ -95,7 +103,10 @@ namespace zen::ui
 				_tracking = false;
 			}
 			break;
+		default:
+			break;
 		}
+		return false;
 	}
 
 	void UiLongPressGesture::Tick(UiWidget& /*owner*/, const float deltaSeconds)
@@ -119,7 +130,7 @@ namespace zen::ui
 
 	//--- UiRepeatGesture
 
-	void UiRepeatGesture::OnPointer(UiWidget& /*owner*/, const UiPointerEvent& event)
+	bool UiRepeatGesture::OnPointer(UiWidget& /*owner*/, const UiPointerEvent& event)
 	{
 		switch (event.type)
 		{
@@ -130,14 +141,20 @@ namespace zen::ui
 				_heldSeconds = 0.0f;
 				_nextFireAt = initialDelaySeconds;
 				onRepeat.ExecuteIfBound();	// 押下で即1回
+				return true;
 			}
 			break;
 		case UiPointerEventType::Up:
-			_tracking = false;
+			if (_tracking)
+			{
+				_tracking = false;
+				return true;
+			}
 			break;
-		case UiPointerEventType::Move:
+		default:
 			break;
 		}
+		return false;
 	}
 
 	void UiRepeatGesture::Tick(UiWidget& /*owner*/, const float deltaSeconds)
@@ -161,7 +178,7 @@ namespace zen::ui
 
 	//--- UiDragGesture
 
-	void UiDragGesture::OnPointer(UiWidget& /*owner*/, const UiPointerEvent& event)
+	bool UiDragGesture::OnPointer(UiWidget& /*owner*/, const UiPointerEvent& event)
 	{
 		switch (event.type)
 		{
@@ -171,6 +188,7 @@ namespace zen::ui
 				_tracking = true;
 				_dragging = false;
 				_pressPosition = event.position;
+				return true;
 			}
 			break;
 		case UiPointerEventType::Move:
@@ -179,10 +197,12 @@ namespace zen::ui
 			{
 				_dragging = true;
 				onDragStart.ExecuteIfBound(event.position);
+				return true;
 			}
-			else if (_dragging)
+			if (_dragging)
 			{
 				onDragMove.ExecuteIfBound(event.position);
+				return true;
 			}
 			break;
 		case UiPointerEventType::Up:
@@ -190,10 +210,17 @@ namespace zen::ui
 			{
 				onDragEnd.ExecuteIfBound(event.position);
 			}
-			_tracking = false;
-			_dragging = false;
+			if (_tracking || _dragging)
+			{
+				_tracking = false;
+				_dragging = false;
+				return true;
+			}
+			break;
+		default:
 			break;
 		}
+		return false;
 	}
 
 	void UiDragGesture::OnCancel()

@@ -6,6 +6,8 @@
 #include <ZnUiCore/Signals/UiBindingScheduler.h>
 #include <ZnUiCore/Signals/UiBindingScope.h>
 #include <ZnUiCore/UiCoreApi.h>
+#include <ZnUiCore/UiViewportSlotItem.h>
+#include <ZnCore/Containers/Span.h>
 
 #include <cstdint>
 #include <memory>
@@ -21,16 +23,25 @@ namespace zen::ui
 	* UIツリーのルート(1画面ぶんの所有者)。グローバル singleton にはしない
 	* (複数ウィンドウ/エディタ複数ビューで UiRoot は複数になる)。
 	*
-	* - コンテンツのマウント境界スコープと binding スケジューラを所有する。
-	* - SetContent はツリー全体の張り替え(画面遷移用)。ビルド関数はマウントごとに1回だけ
-	*   実行される設計なので、連続フレームでの SetContent はデバッグビルドで assert する
-	*   (「宣言層を毎フレーム再実行している」誤用の検出)。
+	* - コンテンツは**独立したレイヤー**の集まり(下から順に paint、上から順に hit-test)。
+	*   シーン viewport スロット・ゲームUI・デバッグUIは所有者が異なるので、単一スロットを
+	*   奪い合わせない(SetLayer は他レイヤーに触れない)。
+	* - 各レイヤーはマウント境界スコープを持つ。SetLayer はそのレイヤーの全再構築(画面遷移用)で、
+	*   ビルド関数はマウントごとに1回だけ実行される設計。連続フレームでの SetLayer は
+	*   デバッグビルドで assert する(「宣言層を毎フレーム再実行している」誤用の検出)。
 	* - フレーム順序(所有者=UiSystem が呼ぶ): BeginFrame → (ゲームが Set) →
-	*   GetScheduler().Flush() → UpdateLayout() → paint(M3)。
+	*   GetScheduler().Flush() → UpdateLayout() → paint。
 	*/
 	class ZNUICORE_API UiRoot final
 	{
 	public:
+		//--- レイヤー(奥→手前)
+
+		static constexpr uint32_t kSceneLayer{ 0 };	// シーン viewport スロット(合成ルートが張る)
+		static constexpr uint32_t kGameLayer{ 1 };	// ゲームUI(HUD/メニュー)
+		static constexpr uint32_t kDebugLayer{ 2 };	// デバッグ/開発オーバーレイ
+		static constexpr uint32_t kLayerCount{ 3 };
+
 		UiRoot() = default;
 		~UiRoot();
 
@@ -42,10 +53,17 @@ namespace zen::ui
 		void SetFontProvider(IUiFontProvider* provider) noexcept { _fontProvider = provider; }
 		[[nodiscard]] IUiFontProvider* GetFontProvider() const noexcept { return _fontProvider; }
 
-		//--- コンテンツ
+		//--- コンテンツ(レイヤー単位。他レイヤーには影響しない)
 
-		void SetContent(std::unique_ptr<UiWidget> content);
-		[[nodiscard]] UiWidget* GetContent() const noexcept { return _content.get(); }
+		void SetLayer(uint32_t layer, std::unique_ptr<UiWidget> content);
+		[[nodiscard]] UiWidget* GetLayer(uint32_t layer) const noexcept;
+
+		/** 中身のある最前面レイヤー(フォーカスナビの対象)。無ければ nullptr。 */
+		[[nodiscard]] UiWidget* GetTopmostLayer() const noexcept;
+
+		/** 既定レイヤー(kSceneLayer)への設定。単一ツリーで使う場合の従来API。 */
+		void SetContent(std::unique_ptr<UiWidget> content) { SetLayer(kSceneLayer, std::move(content)); }
+		[[nodiscard]] UiWidget* GetContent() const noexcept { return GetLayer(kSceneLayer); }
 
 		//--- フレーム駆動
 
@@ -79,6 +97,16 @@ namespace zen::ui
 		*/
 		bool PaintIfNeeded(UiDrawList& drawList);
 
+		/**
+		* 直近の paint で UiViewportSlot が発行した viewport 合成項目(paint 順)。
+		* 定常(再記録なし)フレームは前回の内容がそのまま残る(drawList の再利用と同じ規約)。
+		* 矩形の真実は UI layout であり、コンポジタ/入力配送はこれを消費する。
+		*/
+		[[nodiscard]] Span<const UiViewportSlotItem> GetViewportSlots() const noexcept
+		{
+			return Span<const UiViewportSlotItem>{ _viewportSlots.GetData(), _viewportSlots.Num() };
+		}
+
 		//--- 再描画要求(paint 統合が消費する)
 
 		void RequestRepaint() noexcept { _repaintRequested = true; }
@@ -92,16 +120,19 @@ namespace zen::ui
 	private:
 		static constexpr uint64_t kNoFrame{ static_cast<uint64_t>(-1) };
 
-		std::unique_ptr<UiWidget> _content;
-		UiBindingScope _contentScope;
+		// レイヤーごとに: コンテンツ + マウント境界スコープ + 誤用検出用の最終 SetLayer フレーム。
+		// スコープは対応コンテンツより後に宣言する(effect が死んでからウィジェットが死ぬ)。
+		std::unique_ptr<UiWidget> _layers[kLayerCount]{};
+		UiBindingScope _layerScopes[kLayerCount]{};
+		uint64_t _lastSetLayerFrame[kLayerCount]{ kNoFrame, kNoFrame, kNoFrame };
 		UiBindingScheduler _scheduler;
 		UiAnimationClock _animationClock;
 		UiInputDispatcher _inputDispatcher{ *this };
 		TArray<UiShow*> _pendingHides;	// 退場フェード中の UiShow(非所有。unmount/再表示で自己解除)
+		TArray<UiViewportSlotItem> _viewportSlots; // 直近 paint の viewport 合成項目(UiViewportSlot が発行)
 		IUiFontProvider* _fontProvider{ nullptr };
 		Vector2f _viewportSize{};
 		uint64_t _frameNumber{ 0 };
-		uint64_t _lastSetContentFrame{ kNoFrame };
 		bool _repaintRequested{ true };
 		bool _viewportDirty{ true };
 	};

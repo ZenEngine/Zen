@@ -53,8 +53,14 @@ namespace zen::ui
 
 		float mainTotal{ 0.0f };
 		float crossMax{ 0.0f };
+		std::size_t presentCount{ 0 };
 		for (const std::unique_ptr<UiWidget>& child : _children)
 		{
+			if (child->GetVisibility() == UiVisibility::Collapsed)
+			{
+				continue;	// Collapsed はレイアウト非占有(spacing も入れない)
+			}
+			++presentCount;
 			const UiMargin& margin{ child->GetLayoutParams().margin };
 			// 主軸は無制限、交差軸は親の制約から margin を引いて渡す。
 			Vector2f childMax{ kUiUnbounded, kUiUnbounded };
@@ -69,9 +75,9 @@ namespace zen::ui
 			const float cross{ childSize[axes.cross] + MarginAlong(margin, axes.cross) };
 			crossMax = crossMax > cross ? crossMax : cross;
 		}
-		if (_children.Num() > 1)
+		if (presentCount > 1)
 		{
-			mainTotal += _spacing * static_cast<float>(_children.Num() - 1);
+			mainTotal += _spacing * static_cast<float>(presentCount - 1);
 		}
 
 		Vector2f desired{};
@@ -87,15 +93,21 @@ namespace zen::ui
 		// 余白(desired 合計との差)を flexGrow の比率で分配する。
 		float contentMain{ 0.0f };
 		float totalGrow{ 0.0f };
+		std::size_t presentCount{ 0 };
 		for (const std::unique_ptr<UiWidget>& child : _children)
 		{
+			if (child->GetVisibility() == UiVisibility::Collapsed)
+			{
+				continue;
+			}
+			++presentCount;
 			const UiLayoutParams& params{ child->GetLayoutParams() };
 			contentMain += child->GetDesiredSize()[axes.main] + MarginAlong(params.margin, axes.main);
 			totalGrow += params.flexGrow;
 		}
-		if (_children.Num() > 1)
+		if (presentCount > 1)
 		{
-			contentMain += _spacing * static_cast<float>(_children.Num() - 1);
+			contentMain += _spacing * static_cast<float>(presentCount - 1);
 		}
 		const float available{ finalRect.size[axes.main] - contentMain };
 		const float leftover{ available > 0.0f ? available : 0.0f };
@@ -103,6 +115,10 @@ namespace zen::ui
 		float cursor{ finalRect.position[axes.main] };
 		for (const std::unique_ptr<UiWidget>& child : _children)
 		{
+			if (child->GetVisibility() == UiVisibility::Collapsed)
+			{
+				continue;
+			}
 			const UiLayoutParams& params{ child->GetLayoutParams() };
 			const UiMargin& margin{ params.margin };
 			const Vector2f desired{ child->GetDesiredSize() };

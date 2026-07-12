@@ -79,11 +79,27 @@ namespace zen
 		}
 	}
 
+	void ImGuiFontProvider::SetContentScale(const float scale)
+	{
+		const float clamped{ scale > 0.1f ? scale : 1.0f };
+		if (_contentScale == clamped)
+		{
+			return;
+		}
+		_contentScale = clamped;
+		// 物理ラスタライズサイズが変わる=過去の整形結果(メトリクス/UV)は全て無効。
+		++_version;
+	}
+
 	void ImGuiFontProvider::Shape(
 		const StringView text, const ui::UiFontDesc& font, const float wrapWidth, ui::UiShapedText& out)
 	{
 		out.Reset();
-		ImFontBaked* const baked{ GetBakedFont(font.size) };
+		// グリフは物理解像度(論理サイズ×scale)でラスタライズし、返す座標は論理単位へ戻す
+		// (レイアウトは論理px・描画時に×scale されるので、テクスチャと画面が 1:1 でボケない)。
+		const float scale{ _contentScale };
+		const float inverseScale{ 1.0f / scale };
+		ImFontBaked* const baked{ GetBakedFont(font.size * scale) };
 		if (baked == nullptr)
 		{
 			return;
@@ -92,19 +108,20 @@ namespace zen
 		ui::UiTextRun& run{ out.runs.Emplace() };
 		run.atlasTexture = kFontAtlasTexture;
 
-		const float lineHeight{ font.size };
+		const float lineHeight{ font.size * scale };	// 物理
 		float currentLineTop{ 0.0f };
 		uint32_t lineFirstGlyph{ 0 };
-		const auto closeLine{ [&](const float top)
+		const auto closeLine{ [&](const float physicalTop)
 		{
 			out.lines.Add(ui::UiLineBox{
-				top, lineHeight, baked->Ascent,
+				physicalTop * inverseScale, lineHeight * inverseScale, baked->Ascent * inverseScale,
 				lineFirstGlyph, static_cast<uint32_t>(run.glyphs.Num()) - lineFirstGlyph });
 			lineFirstGlyph = static_cast<uint32_t>(run.glyphs.Num());
 		} };
 
+		const float physicalWrapWidth{ std::isfinite(wrapWidth) ? wrapWidth * scale : wrapWidth };
 		float lastLineTop{ 0.0f };
-		out.size = WalkGlyphs(text, *baked, lineHeight, wrapWidth, &lastLineTop,
+		const Vector2f physicalSize{ WalkGlyphs(text, *baked, lineHeight, physicalWrapWidth, &lastLineTop,
 			[&](const uint32_t byteOffset, const ImFontGlyph& glyph, const float penX, const float lineTop)
 			{
 				// 行が進んだら前の行を閉じる。
@@ -116,12 +133,15 @@ namespace zen
 				if (glyph.Visible != 0)
 				{
 					run.glyphs.Add(ui::UiGlyphQuad{
-						ui::UiRect{ penX + glyph.X0, lineTop + glyph.Y0, glyph.X1 - glyph.X0, glyph.Y1 - glyph.Y0 },
+						ui::UiRect{
+							(penX + glyph.X0) * inverseScale, (lineTop + glyph.Y0) * inverseScale,
+							(glyph.X1 - glyph.X0) * inverseScale, (glyph.Y1 - glyph.Y0) * inverseScale },
 						ui::UiRect{ glyph.U0, glyph.V0, glyph.U1 - glyph.U0, glyph.V1 - glyph.V0 } });
 					out.clusterIndices.Add(byteOffset);
 				}
-			});
+			}) };
 		closeLine(lastLineTop);
+		out.size = physicalSize * inverseScale;
 	}
 
 	uint32_t ImGuiFontProvider::GetGlyphCacheVersion()
@@ -151,12 +171,14 @@ namespace zen
 
 	Vector2f ImGuiFontProvider::MeasureText(const StringView text, const ui::UiFontDesc& font, const float wrapWidth)
 	{
-		ImFontBaked* const baked{ GetBakedFont(font.size) };
+		const float scale{ _contentScale };
+		ImFontBaked* const baked{ GetBakedFont(font.size * scale) };
 		if (baked == nullptr)
 		{
 			return Vector2f{};
 		}
-		return WalkGlyphs(text, *baked, font.size, wrapWidth, nullptr,
-			[](uint32_t, const ImFontGlyph&, float, float) {});
+		const float physicalWrapWidth{ std::isfinite(wrapWidth) ? wrapWidth * scale : wrapWidth };
+		return WalkGlyphs(text, *baked, font.size * scale, physicalWrapWidth, nullptr,
+			[](uint32_t, const ImFontGlyph&, float, float) {}) * (1.0f / scale);
 	}
 }

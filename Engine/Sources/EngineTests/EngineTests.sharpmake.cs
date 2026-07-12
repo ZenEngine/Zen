@@ -20,6 +20,7 @@ namespace Zen
 
             conf.AddPrivateDependency<EngineProject>(target);
             conf.AddPrivateDependency<EditorRuntimeProject>(target);
+            conf.AddPrivateDependency<AssetProject>(target); // テストが .znasset を書く(SaveAssetFile)
             conf.AddPrivateDependency<ProjectProject>(
                 target,
                 DependencySetting.OnlyBuildOrder);

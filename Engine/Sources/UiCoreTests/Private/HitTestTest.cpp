@@ -38,7 +38,8 @@ namespace
 		root.SetViewportSize(Vector2f{ 200.0f, 200.0f });
 
 		auto below{ Image().PreferredSize(Vector2f{ 100.0f, 100.0f }).Build() };
-		auto decoration{ Image().PreferredSize(Vector2f{ 100.0f, 100.0f }).HitTest(false).Build() };
+		auto decoration{ Image().PreferredSize(Vector2f{ 100.0f, 100.0f })
+			.Visibility(UiVisibility::SelfHitTestInvisible).Build() };
 		UiImage* const belowPtr{ below.get() };
 
 		auto overlay{ Overlay().Children(std::move(below), std::move(decoration)).Build() };
@@ -54,7 +55,7 @@ namespace
 		UiRoot root{};
 		root.SetViewportSize(Vector2f{ 200.0f, 200.0f });
 
-		auto image{ Image().PreferredSize(Vector2f{ 100.0f, 100.0f }).Visible(false).Build() };
+		auto image{ Image().PreferredSize(Vector2f{ 100.0f, 100.0f }).Visibility(UiVisibility::Hidden).Build() };
 		auto overlay{ Overlay().Children(std::move(image)).Build() };
 		UiOverlay* const overlayPtr{ overlay.get() };
 		root.SetContent(std::move(overlay));

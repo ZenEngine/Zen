@@ -26,9 +26,10 @@ namespace zen
 		UiBatchRenderer(const UiBatchRenderer&) = delete;
 		UiBatchRenderer& operator=(const UiBatchRenderer&) = delete;
 
+		/** contentScale = 論理px→物理pxの倍率(DrawList は論理px、framebuffer は物理px)。 */
 		void Render(
 			rhi::CommandContext& commandContext, const ui::UiDrawList& drawList,
-			uint32_t framebufferWidth, uint32_t framebufferHeight);
+			uint32_t framebufferWidth, uint32_t framebufferHeight, float contentScale);
 
 	private:
 		void CreatePipeline();

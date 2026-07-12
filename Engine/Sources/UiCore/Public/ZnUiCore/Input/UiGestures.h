@@ -20,7 +20,8 @@ namespace zen::ui
 	public:
 		virtual ~UiGestureRecognizer() = default;
 
-		virtual void OnPointer(UiWidget& owner, const UiPointerEvent& event) = 0;
+		/** 戻り値 = このイベントに反応したか(バブリング停止の判定材料)。 */
+		virtual bool OnPointer(UiWidget& owner, const UiPointerEvent& event) = 0;
 
 		/** 押下追跡中(pointer capture 中)に毎フレーム呼ばれる。 */
 		virtual void Tick(UiWidget& owner, float deltaSeconds);
@@ -36,7 +37,7 @@ namespace zen::ui
 		TDelegate<void()> onClick{};
 		float multiClickGuardSeconds{ 0.0f };
 
-		void OnPointer(UiWidget& owner, const UiPointerEvent& event) override;
+		bool OnPointer(UiWidget& owner, const UiPointerEvent& event) override;
 		void Tick(UiWidget& owner, float deltaSeconds) override;
 		void OnCancel() override;
 
@@ -58,7 +59,7 @@ namespace zen::ui
 		float thresholdSeconds{ 0.5f };
 		float moveTolerance{ 8.0f };
 
-		void OnPointer(UiWidget& owner, const UiPointerEvent& event) override;
+		bool OnPointer(UiWidget& owner, const UiPointerEvent& event) override;
 		void Tick(UiWidget& owner, float deltaSeconds) override;
 		void OnCancel() override;
 
@@ -77,7 +78,7 @@ namespace zen::ui
 		float initialDelaySeconds{ 0.4f };
 		float intervalSeconds{ 0.1f };
 
-		void OnPointer(UiWidget& owner, const UiPointerEvent& event) override;
+		bool OnPointer(UiWidget& owner, const UiPointerEvent& event) override;
 		void Tick(UiWidget& owner, float deltaSeconds) override;
 		void OnCancel() override;
 
@@ -96,7 +97,7 @@ namespace zen::ui
 		TDelegate<void(Vector2f)> onDragEnd{};
 		float startThreshold{ 4.0f };
 
-		void OnPointer(UiWidget& owner, const UiPointerEvent& event) override;
+		bool OnPointer(UiWidget& owner, const UiPointerEvent& event) override;
 		void OnCancel() override;
 
 		[[nodiscard]] bool IsDragging() const noexcept { return _dragging; }

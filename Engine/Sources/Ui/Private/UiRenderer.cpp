@@ -25,6 +25,7 @@
 #include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <ZnUi/UiApplication.h>
 #include <imgui.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -276,6 +277,12 @@ namespace zen
 		_resourcePool->EndFrame();
 	}
 
+	void UiRenderer::SetViewportDrawItems(Span<const ViewportDrawItem> items)
+	{
+		// リスト順=合成順(先頭が下)。発行側の paint 走査順がそのまま重なり順なので並べ替えない。
+		_viewportDrawItems.assign(items.begin(), items.end());
+	}
+
 	void UiRenderer::RequestScreenshot(StringView fileName)
 	{
 		_screenshotRequested = true;
@@ -415,43 +422,9 @@ namespace zen
 			rhi::PipelineAccess::Undefined,
 			rhi::PipelineAccess::Present) };
 
-		// シーンビューポートをオフスクリーンへ描き、backbuffer へ合成する(UI は scene を所有しない)。
+		// backbuffer を常にクリアする(viewport 群が全面を覆う保証はない。色は ui.clearColor)。
 		RGTextureHandle composedColor{ backBuffer };
-		// 描画対象は registry + id で都度解決する(動的再生成しても stale ポインタにならない)。
-		ViewportContext* viewportContext{ _viewportRegistry != nullptr ? _viewportRegistry->get(_viewportId) : nullptr };
-		if (viewportContext != nullptr && _renderSystem != nullptr)
 		{
-			EnsureCompositePipeline();
-			// オフスクリーンを backbuffer と同寸にする(合成は 1:1 Load + 投影 aspect の整合)。
-			viewportContext->GetViewport().Resize(backBufferDesc.width, backBufferDesc.height);
-			const RGTextureHandle sceneColor{ RenderViewport(renderGraph, *_renderSystem, *viewportContext) };
-
-			struct CompositePassData
-			{
-				RGTextureSRV source{};
-				RGTextureHandle output{};
-			};
-			const CompositePassData& composite{ renderGraph.AddRasterPass<CompositePassData>(
-				u8"Composite",
-				[&](RasterPassBuilder& builder, CompositePassData& passData)
-				{
-					passData.source = builder.Read(renderGraph.CreateSRV(sceneColor));
-					passData.output = builder.UseColorTarget(renderGraph.CreateRTV(backBuffer), rhi::RenderTargetAction::Clear_Store);
-				},
-				[this](const RenderGraphRegistry& registry, const CompositePassData& passData, rhi::CommandContext& commandContext)
-				{
-					// パス定数(b2)。Fullscreen.slang の CompositePassConstants の生成ミラー。
-					generated::targets::windows_dx12::gCompositeConstantsCB constants{};
-					constants.sourceTextureIndex = registry.GetSrvIndex(passData.source);
-					commandContext.SetPipeline(_compositePipeline);
-					UploadPassConstants(*_device, commandContext, constants);
-					commandContext.Draw(3, 1, 0, 0);
-				}) };
-			composedColor = composite.output;
-		}
-		else
-		{
-			// ビューポート未設定: backbuffer をクリアのみ。
 			struct ClearOnlyData
 			{
 				RGTextureHandle output{};
@@ -469,6 +442,63 @@ namespace zen
 			composedColor = cleared.output;
 		}
 
+		// draw item(リスト順=下から手前)ごとに: context 解決 → サイズ追従 → オフスクリーン描画 → item 矩形へ合成。
+		// 矩形の真実は発行側(合成ルート/UI layout)にあり、ここは受け取った矩形へ貼るだけ(UI は scene を所有しない)。
+		if (_viewportRegistry != nullptr && _renderSystem != nullptr)
+		{
+			EnsureCompositePipeline();
+			for (const ViewportDrawItem& item : _viewportDrawItems)
+			{
+				// 描画対象は registry + id で都度解決する(動的再生成しても stale ポインタにならない)。
+				ViewportContext* viewportContext{ _viewportRegistry->get(item.id) };
+				if (viewportContext == nullptr || item.width == 0 || item.height == 0)
+				{
+					continue;
+				}
+				// オフスクリーンを item 矩形の寸法に追従させる(**変化時のみ**=リサイズドラッグ中の
+				// RT 再確保を毎フレームにしない)。サイズが変わったら視点履歴(TAA 等)は無効化する。
+				Viewport& viewport{ viewportContext->GetViewport() };
+				if (viewport.Width() != item.width || viewport.Height() != item.height)
+				{
+					viewport.Resize(item.width, item.height);
+					viewportContext->History().valid = false;
+				}
+				const RGTextureHandle sceneColor{ RenderViewport(renderGraph, *_renderSystem, *viewportContext) };
+
+				struct CompositePassData
+				{
+					RGTextureSRV source{};
+					RGTextureHandle output{};
+				};
+				const CompositePassData& composite{ renderGraph.AddRasterPass<CompositePassData>(
+					u8"Composite",
+					[&](RasterPassBuilder& builder, CompositePassData& passData)
+					{
+						passData.source = builder.Read(renderGraph.CreateSRV(sceneColor));
+						passData.output = builder.UseColorTarget(renderGraph.CreateRTV(composedColor), rhi::RenderTargetAction::Load_Store);
+					},
+					[this, item](const RenderGraphRegistry& registry, const CompositePassData& passData, rhi::CommandContext& commandContext)
+					{
+						// パス定数(b2)。Fullscreen.slang の CompositePassConstants の生成ミラー。
+						generated::targets::windows_dx12::gCompositeConstantsCB constants{};
+						constants.sourceTextureIndex = registry.GetSrvIndex(passData.source);
+						constants.destOriginX = item.x; // SV_Position(backbuffer px)→ source ローカルへの変換原点
+						constants.destOriginY = item.y;
+						commandContext.SetPipeline(_compositePipeline);
+						UploadPassConstants(*_device, commandContext, constants);
+						// fullscreen triangle を item 矩形の viewport/scissor に絞って描く=ソース全面→矩形へ 1:1。
+						commandContext.SetViewport(rhi::Viewport{
+							static_cast<float>(item.x), static_cast<float>(item.y),
+							static_cast<float>(item.width), static_cast<float>(item.height) });
+						commandContext.SetScissorRect(rhi::ScissorRect{
+							item.x, item.y,
+							item.x + static_cast<int32_t>(item.width), item.y + static_cast<int32_t>(item.height) });
+						commandContext.Draw(3, 1, 0, 0);
+					}) };
+				composedColor = composite.output;
+			}
+		}
+
 		// ゲームUI(ZnUiCore の DrawList)を合成結果へ重ねる(ImGui より先=エディタUIが常に最前面)。
 		if (_gameUiDrawList != nullptr && !_gameUiDrawList->IsEmpty() && _imgui != nullptr)
 		{
@@ -484,16 +514,17 @@ namespace zen
 			const ui::UiDrawList* const gameUiDrawList{ _gameUiDrawList };
 			const uint32_t gameUiWidth{ backBufferDesc.width };
 			const uint32_t gameUiHeight{ backBufferDesc.height };
+			const float gameUiScale{ _gameUiContentScale };
 			renderGraph.AddRasterPass<GameUiPassData>(
 				u8"GameUi",
 				[&](RasterPassBuilder& builder, GameUiPassData& passData)
 				{
 					passData.output = builder.UseColorTarget(renderGraph.CreateRTV(composedColor), rhi::RenderTargetAction::Load_Store);
 				},
-				[gameUi, gameUiDrawList, gameUiWidth, gameUiHeight](
+				[gameUi, gameUiDrawList, gameUiWidth, gameUiHeight, gameUiScale](
 					const RenderGraphRegistry& /*registry*/, const GameUiPassData& /*passData*/, rhi::CommandContext& commandContext)
 				{
-					gameUi->Render(commandContext, *gameUiDrawList, gameUiWidth, gameUiHeight);
+					gameUi->Render(commandContext, *gameUiDrawList, gameUiWidth, gameUiHeight, gameUiScale);
 				});
 		}
 

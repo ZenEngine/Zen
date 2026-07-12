@@ -15,7 +15,9 @@ namespace zen
 	* シーンのレイトレース表現(BLAS/TLAS + ヒットシェーディングテーブル)。RenderScene が所有する。
 	*
 	* - BLAS はメッシュ render resource ごとにキャッシュ(サブメッシュ=ジオメトリ範囲)。生成は遅延・
-	*   ビルドは初回参照フレームの RenderGraph パスで行う。
+	*   ビルドは初回参照フレームの RenderGraph パスで行う。参照が消えたエントリ(hot-reload の旧
+	*   インスタンス・全 release)は同フレームの Update 末で破棄する(mark-and-sweep。TLAS は毎フレーム
+	*   再ビルドなので即時破棄で正しく、GPU in-flight 分は RHI の遅延破棄が守る)。
 	* - TLAS は毎フレーム全インスタンスで再ビルド(標準形。静的シーンでもビルドは安価)。
 	* - ヒットシェーディングテーブル: TLAS の InstanceID = そのインスタンスの先頭エントリ index、
 	*   シェーダは InstanceID + GeometryIndex で 1 エントリ(32B)を引く。エントリは頂点/インデックス
@@ -65,16 +67,23 @@ namespace zen
 		[[nodiscard]] uint32_t ShadeTableSrv() const noexcept { return _shadeTableSrv; }
 		[[nodiscard]] uint32_t ShadeTableOffsetBytes() const noexcept { return _shadeTableOffsetBytes; }
 
+		/** キャッシュ中の BLAS 数(統計/テスト用。sweep 後の生存数)。 */
+		[[nodiscard]] size_t BlasCount() const noexcept { return _blasCache.size(); }
+
 	private:
 		struct BlasEntry final
 		{
 			rhi::AccelStructHandle handle{};
 			rhi::BufferHandle vertexBuffer{}; // 世代込みハンドルでリソース再利用(ポインタ再割当)を検出する
+			uint64_t lastUsedFrame{ 0 };      // 最後に参照された Update 回(mark-and-sweep のマーク)
 			bool built{ false };
 		};
 
 		rhi::Device& _device;
+		// mesh render resource → BLAS。キーはポインタだが stale 参照はしない: エントリはこのフレームの
+		// 収集で参照された分だけ生き残り(mark-and-sweep)、ポインタ再割当は頂点バッファ世代で検出する。
 		std::unordered_map<const StaticMeshRenderResource*, BlasEntry> _blasCache{};
+		uint64_t _frameIndex{ 0 }; // Update 回数(sweep のマーク基準)
 		rhi::AccelStructHandle _tlas{};
 		uint32_t _tlasCapacity{ 0 };
 		uint32_t _tlasSrv{ 0xFFFFFFFFu };

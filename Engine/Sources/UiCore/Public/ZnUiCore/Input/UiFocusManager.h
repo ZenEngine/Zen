@@ -2,10 +2,10 @@
 
 #include <ZnUiCore/Input/UiEvents.h>
 #include <ZnUiCore/UiCoreApi.h>
+#include <ZnUiCore/Widgets/UiWidget.h>	// UiWidgetHandle(ハンドル経由の SetFocus)
 
 namespace zen::ui
 {
-	class UiWidget;
 
 	/**
 	* キーボード/ゲームパッドのフォーカスの単一の真実源(UiRoot が1個持つ)。
@@ -18,6 +18,10 @@ namespace zen::ui
 	{
 	public:
 		void SetFocus(UiWidget* widget);
+
+		/** ハンドル経由(遅延 callback 等からの安全な指定。破棄済みなら何もしない)。 */
+		void SetFocus(const UiWidgetHandle handle) { SetFocus(UiWidget::Resolve(handle)); }
+
 		[[nodiscard]] UiWidget* GetFocused() const noexcept { return _focused; }
 
 		/** contentRoot 配下の focusable を対象にナビゲーションを実行する。 */

@@ -11,6 +11,7 @@
 #include "Shaders/ZenUiVS.h"
 #include "Shaders/ZenUiPS.h"
 
+#include <cmath>
 #include <cstring>
 
 namespace zen
@@ -25,13 +26,16 @@ namespace zen
 			uint32_t vertexBufferIndex;
 			uint32_t vertexOffsetBytes;
 			uint32_t textureIndex;
-			uint32_t padding;
+			uint32_t shapeBufferIndex;
+			uint32_t shapeOffsetBytes;
+			uint32_t padding[3];
 		};
 
-		/** 「テクスチャ無し」(頂点カラーのみ)のシェーダ側センチネル。 */
+		/** 「テクスチャ無し」/「SDF形状でない」のシェーダ側センチネル(共通の 0xFFFFFFFF)。 */
 		constexpr uint32_t kNoTextureSentinel{ 0xFFFFFFFFu };
 
-		static_assert(sizeof(ui::UiVertex) == 20, "シェーダの頂点ストライドと一致しない");
+		static_assert(sizeof(ui::UiVertex) == 24, "シェーダの頂点ストライドと一致しない");
+		static_assert(sizeof(ui::UiShapeParams) == 64, "シェーダの形状ストライドと一致しない");
 	}
 
 	UiBatchRenderer::UiBatchRenderer(rhi::Device& device, ImGuiRenderer& imgui)
@@ -92,7 +96,7 @@ namespace zen
 
 	void UiBatchRenderer::Render(
 		rhi::CommandContext& commandContext, const ui::UiDrawList& drawList,
-		const uint32_t framebufferWidth, const uint32_t framebufferHeight)
+		const uint32_t framebufferWidth, const uint32_t framebufferHeight, const float contentScale)
 	{
 		// このパスは ImGui パスより先に GPU 実行される。shaping が要求した新グリフを
 		// atlas テクスチャへ反映してから描く(SRV index の解決もこの後)。
@@ -106,6 +110,8 @@ namespace zen
 			return;
 		}
 
+		const Span<const ui::UiShapeParams> shapes{ drawList.Shapes() };
+
 		const uint64_t vertexBytes{ vertices.size_bytes() };
 		const uint64_t indexBytes{ indices.size_bytes() };
 		const rhi::TransientAllocation vertexMemory{ _device.AllocateTransient(vertexBytes, 4) };
@@ -113,16 +119,31 @@ namespace zen
 		std::memcpy(vertexMemory.cpuAddress, vertices.data(), vertexBytes);
 		std::memcpy(indexMemory.cpuAddress, indices.data(), indexBytes);
 
+		// SDF 形状パラメータ(角丸ボックスの AA/枠線/シャドウ/グロー)。無ければセンチネル。
+		uint32_t shapeBufferIndex{ kNoTextureSentinel };
+		uint32_t shapeOffsetBytes{ 0 };
+		if (!shapes.empty())
+		{
+			const rhi::TransientAllocation shapeMemory{ _device.AllocateTransient(shapes.size_bytes(), 4) };
+			std::memcpy(shapeMemory.cpuAddress, shapes.data(), shapes.size_bytes());
+			shapeBufferIndex = shapeMemory.srvIndex;
+			shapeOffsetBytes = shapeMemory.offsetInBytes;
+		}
+
 		commandContext.SetPipeline(_pipeline);
 		commandContext.SetIndexBuffer(indexMemory.gpuAddress, indexBytes, rhi::IndexFormat::Uint32);
 
+		// DrawList は論理px。射影で contentScale を掛けて物理pxへ(頂点は論理のまま=変換はGPU)。
+		const float scale{ contentScale > 0.1f ? contentScale : 1.0f };
 		ZenUiPushConstants pushConstants{};
-		pushConstants.scale[0] = 2.0f / static_cast<float>(framebufferWidth);
-		pushConstants.scale[1] = -2.0f / static_cast<float>(framebufferHeight);
+		pushConstants.scale[0] = 2.0f * scale / static_cast<float>(framebufferWidth);
+		pushConstants.scale[1] = -2.0f * scale / static_cast<float>(framebufferHeight);
 		pushConstants.translate[0] = -1.0f;
 		pushConstants.translate[1] = 1.0f;
 		pushConstants.vertexBufferIndex = vertexMemory.srvIndex;
 		pushConstants.vertexOffsetBytes = vertexMemory.offsetInBytes;
+		pushConstants.shapeBufferIndex = shapeBufferIndex;
+		pushConstants.shapeOffsetBytes = shapeOffsetBytes;
 
 		for (const ui::UiDrawCommand& command : commands)
 		{
@@ -130,10 +151,11 @@ namespace zen
 			{
 				continue;
 			}
-			const float clipLeft{ command.clipRect.Left() > 0.0f ? command.clipRect.Left() : 0.0f };
-			const float clipTop{ command.clipRect.Top() > 0.0f ? command.clipRect.Top() : 0.0f };
-			const float clipRight{ command.clipRect.Right() };
-			const float clipBottom{ command.clipRect.Bottom() };
+			// シザーは物理px(切り捨て/切り上げでクリップ領域を欠けさせない)。
+			const float clipLeft{ command.clipRect.Left() > 0.0f ? command.clipRect.Left() * scale : 0.0f };
+			const float clipTop{ command.clipRect.Top() > 0.0f ? command.clipRect.Top() * scale : 0.0f };
+			const float clipRight{ command.clipRect.Right() * scale };
+			const float clipBottom{ command.clipRect.Bottom() * scale };
 			if (clipRight <= clipLeft || clipBottom <= clipTop)
 			{
 				continue;
@@ -142,8 +164,8 @@ namespace zen
 				{
 					.left = static_cast<int32_t>(clipLeft),
 					.top = static_cast<int32_t>(clipTop),
-					.right = static_cast<int32_t>(clipRight),
-					.bottom = static_cast<int32_t>(clipBottom)
+					.right = static_cast<int32_t>(std::ceil(clipRight)),
+					.bottom = static_cast<int32_t>(std::ceil(clipBottom))
 				});
 
 			pushConstants.textureIndex = ResolveTexture(command.texture);

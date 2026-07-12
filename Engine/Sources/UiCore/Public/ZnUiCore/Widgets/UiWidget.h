@@ -3,9 +3,11 @@
 #include <ZnCore/Containers/Array.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Delegate/Delegate.h>
+#include <ZnCore/Strings/String.h>
 #include <ZnUiCore/Animation/UiAnimatedValue.h>
 #include <ZnUiCore/Input/UiEvents.h>
 #include <ZnUiCore/Layout/UiLayoutTypes.h>
+#include <ZnUiCore/Paint/UiDrawList.h>	// UiTransform2D(レンダートランスフォーム)
 #include <ZnUiCore/UiCoreApi.h>
 
 #include <memory>
@@ -25,6 +27,53 @@ namespace zen::ui
 	* 再マウント(UiShow の再表示など)ではこの宣言から effect を作り直す。
 	*/
 	using UiBindingDeclaration = TDelegate<void(UiBindingScope&, UiBindingScheduler&)>;
+
+	/**
+	* ウィジェットの可視性(描画/レイアウト占有/ヒットテストの単一の語彙)。
+	* ScrollBox・メニュー・無効ボタン等が独自の bool 解釈を持ち始める前に、ここに一本化する。
+	*
+	* | 値                    | 描画 | レイアウト占有 | 自分ヒット | 子ヒット |
+	* | Visible               |  ○  |      ○       |    ○     |    ○    |
+	* | SelfHitTestInvisible  |  ○  |      ○       |    ×     |    ○    |
+	* | HitTestInvisible      |  ○  |      ○       |    ×     |    ×    |
+	* | Hidden                |  ×  |      ○       |    ×     |    ×    |
+	* | Collapsed             |  ×  |   ×(詰める)  |    ×     |    ×    |
+	*
+	* 既定は SelfHitTestInvisible(ターゲット直撃+同期消費の入力モデルでは、パネルが空き領域の
+	* クリックを飲む事故を防ぐため自分ヒットは opt-in)。塗りのある可視リーフ(Image/Button/
+	* ProgressBar)は ctor で Visible を宣言する。
+	*/
+	enum class UiVisibility : uint8_t
+	{
+		Visible,
+		SelfHitTestInvisible,
+		HitTestInvisible,
+		Hidden,
+		Collapsed,
+	};
+
+	/** semantic 役割(アクセシビリティ/ツール用の薄い土台。実装は後続、置き場だけ先に固定する)。 */
+	enum class UiSemanticRole : uint8_t
+	{
+		None,
+		Panel,
+		Text,
+		Image,
+		Button,
+		CheckBox,
+		Slider,
+		ProgressBar,
+		ScrollArea,
+	};
+
+	class UiWidget;
+
+	/**
+	* 外部参照用の generation 付き弱ハンドル(ゲームスレッド専用)。
+	* 遅延 callback / tooltip / drag payload / エディタ参照など、ウィジェット寿命と独立に
+	* 参照を保持する場面では生ポインタでなくこれを使う。UiWidget::Resolve で解決(死後は nullptr)。
+	*/
+	using UiWidgetHandle = dod::slot_map_key64<UiWidget*>;
 
 	/**
 	* 保持型ウィジェットツリーの基底。
@@ -51,11 +100,17 @@ namespace zen::ui
 		UiWidget(const UiWidget&) = delete;
 		UiWidget& operator=(const UiWidget&) = delete;
 
-		//--- ツリー
+		//--- ツリー / identity
 
 		[[nodiscard]] UiWidget* GetParent() const noexcept { return _parent; }
 		[[nodiscard]] UiRoot* GetRoot() const noexcept { return _root; }
 		[[nodiscard]] bool IsMounted() const noexcept { return _root != nullptr; }
+
+		/** 自分への弱ハンドル(生成時に採番・破棄で無効化)。 */
+		[[nodiscard]] UiWidgetHandle GetHandle() const noexcept { return _handle; }
+
+		/** ハンドル解決。破棄済みなら nullptr(スロット再利用は generation が防ぐ)。 */
+		[[nodiscard]] static UiWidget* Resolve(UiWidgetHandle handle) noexcept;
 
 		/** 子(所有)。paint/hit-test/mount の共通走査に使う。UiShow は表示中のみ返す。 */
 		[[nodiscard]] virtual Span<const std::unique_ptr<UiWidget>> GetChildren() const noexcept { return {}; }
@@ -74,15 +129,47 @@ namespace zen::ui
 		void SetPreferredSize(Vector2f size);
 		[[nodiscard]] Vector2f GetPreferredSize() const noexcept { return _preferredSize; }
 
-		/** 可視性(MVPでは paint / hit-test のみ制御。レイアウトは占有したまま)。 */
-		void SetVisible(bool visible);
-		[[nodiscard]] bool IsVisible() const noexcept { return _visible; }
+		//--- 可視性(表を UiVisibility 参照)
+
+		void SetVisibility(UiVisibility visibility);
+		[[nodiscard]] UiVisibility GetVisibility() const noexcept { return _visibility; }
+
+		/** 描画されるか(Hidden / Collapsed 以外)。 */
+		[[nodiscard]] bool IsPaintVisible() const noexcept
+		{
+			return _visibility != UiVisibility::Hidden && _visibility != UiVisibility::Collapsed;
+		}
+
+		/** 自分がヒット対象か(Visible のみ)。 */
+		[[nodiscard]] bool IsHitTestable() const noexcept { return _visibility == UiVisibility::Visible; }
+
+		/** サブツリーごとヒット透過か(HitTestInvisible / Hidden / Collapsed)。 */
+		[[nodiscard]] bool IsHitTestTransparentSubtree() const noexcept
+		{
+			return _visibility == UiVisibility::HitTestInvisible || !IsPaintVisible();
+		}
+
+		/** 子を自分の矩形でクリップするか(描画・ヒットテスト共通。ScrollBox 等が上書き)。 */
+		[[nodiscard]] virtual bool ClipsChildren() const noexcept { return false; }
+
+		//--- 有効/無効(Visibility と直交)
+
+		/**
+		* 無効ウィジェットは「ヒットで塞ぐ(下へ通さない)が、配送・ジェスチャ・フォーカス・ナビの
+		* 対象にならない」。祖先の無効化は配下全体に効く(IsEnabledInHierarchy)。
+		*/
+		void SetEnabled(bool enabled);
+		[[nodiscard]] bool IsEnabled() const noexcept { return _enabled; }
+		[[nodiscard]] bool IsEnabledInHierarchy() const noexcept;
+
+		//--- semantic(アクセシビリティ/ツール用の置き場。今は解釈しない)
+
+		void SetSemanticRole(const UiSemanticRole role) noexcept { _semanticRole = role; }
+		[[nodiscard]] UiSemanticRole GetSemanticRole() const noexcept { return _semanticRole; }
+		void SetSemanticName(const StringView name) { _semanticName = name; }
+		[[nodiscard]] StringView GetSemanticName() const noexcept { return _semanticName.ToView(); }
 
 		//--- 入力
-
-		/** 自分がヒット対象か(レイアウト専用コンテナは既定 false。可視リーフは ctor で true にする)。 */
-		void SetHitTestVisible(const bool visible) noexcept { _hitTestVisible = visible; }
-		[[nodiscard]] bool IsHitTestVisible() const noexcept { return _hitTestVisible; }
 
 		/** フォーカスナビゲーションの対象か。 */
 		void SetFocusable(const bool focusable) noexcept { _focusable = focusable; }
@@ -91,23 +178,56 @@ namespace zen::ui
 		/** ジェスチャ認識器を取り付ける(所有)。配送されたポインタイベントと時間を受け取る。 */
 		UiGestureRecognizer& AddGesture(std::unique_ptr<UiGestureRecognizer> gesture);
 
-		/** dispatcher から: OnPointerEvent → 取り付け済みジェスチャの順に配送する。 */
-		void RoutePointerEvent(const UiPointerEvent& event);
+		/**
+		* dispatcher から: OnPointerEvent と取り付け済みジェスチャ(全部)へ配送し、
+		* いずれかが反応したか(=バブリング停止)を返す。
+		*/
+		bool DeliverPointerEvent(const UiPointerEvent& event);
 
 		/** dispatcher から: 押下追跡中の時間依存ジェスチャを前進させる。 */
 		void TickGestures(float deltaSeconds);
+
+		/** Wheel イベントに関心があるか(同期消費判定に使う。ScrollBox 等が立てる)。 */
+		void SetWantsWheelInput(const bool wants) noexcept { _wantsWheel = wants; }
+		[[nodiscard]] bool WantsWheelInput() const noexcept { return _wantsWheel; }
 
 		virtual void OnPointerEnter() {}
 		virtual void OnPointerLeave() {}
 		virtual void OnFocusChanged(bool /*focused*/) {}
 		/** ナビの決定(Accept)。ボタンはクリックと同じ動作を発火する。 */
 		virtual void OnNavAccept() {}
+		/** ナビの左右(direction=-1/+1)を自分で消費するか(スライダー等)。false ならフォーカス移動。 */
+		[[nodiscard]] virtual bool OnNavAdjust(int /*direction*/) { return false; }
 
 		//--- アニメーション(時間は保持層=UiAnimationClock が所有する)
 
 		/** property の変更に中断可能遷移を宣言する(SetAnimatedValue 経由の変更がブレンドになる)。 */
 		void SetTransition(UiPropertyId property, float duration, UiEasing easing);
 		[[nodiscard]] const UiTransitionSpec* FindTransition(UiPropertyId property) const noexcept;
+
+		//--- レンダートランスフォーム(レイアウトに影響しない見た目だけの回転/拡縮/移動)
+		//
+		// 全ウィジェット共通のプロパティ。ボタンのバウンス・ポップイン・シェイク等の演出に使う。
+		// レイアウトは変わらない(ヒットテストも変換前の矩形で行う=Slate の Render Transform と同じ規約)。
+
+		static constexpr UiPropertyId kRenderScaleProperty{ 0xFF00 };
+		static constexpr UiPropertyId kRenderAngleProperty{ 0xFF01 };
+		static constexpr UiPropertyId kRenderOffsetProperty{ 0xFF02 };
+
+		void SetRenderScale(Vector2f scale);
+		[[nodiscard]] Vector2f GetRenderScale() const noexcept;
+		void SetRenderAngle(float radians);
+		[[nodiscard]] float GetRenderAngle() const noexcept { return _renderAngle.AsFloat(); }
+		void SetRenderOffset(Vector2f offset);
+		[[nodiscard]] Vector2f GetRenderOffset() const noexcept;
+
+		/** 変換の中心(自分の矩形に対する正規化。既定=中心)。 */
+		void SetRenderPivot(const Vector2f pivot) noexcept { _renderPivot = pivot; }
+		[[nodiscard]] Vector2f GetRenderPivot() const noexcept { return _renderPivot; }
+
+		/** 現在の描画変換(恒等ならスタックに積まれない)。 */
+		[[nodiscard]] UiTransform2D GetRenderTransform() const noexcept;
+		[[nodiscard]] bool HasRenderTransform() const noexcept;
 
 		//--- レイアウト
 
@@ -158,8 +278,11 @@ namespace zen::ui
 		/** サブツリーへ乗算されるグループ不透明度(UiShow のフェード等が上書き)。0以下でスキップ。 */
 		[[nodiscard]] virtual float GetPaintOpacity() const noexcept { return 1.0f; }
 
-		/** 配送されたポインタイベント(target=自分)。ジェスチャより先に呼ばれる。 */
-		virtual void OnPointerEvent(const UiPointerEvent& /*event*/) {}
+		/** 子の描画の後に呼ばれる(スクロールバー等、子の上に重ねる自前描画。クリップ外)。 */
+		virtual void PaintPostChildren(UiPaintContext& /*context*/) {}
+
+		/** 配送されたポインタイベント(target=自分)。戻り値=消費したか(バブリング停止)。 */
+		[[nodiscard]] virtual bool OnPointerEvent(const UiPointerEvent& /*event*/) { return false; }
 
 		/**
 		* 遷移対応の値書き込み(binding の setter はここを通す)。目標が同値なら何もしない。
@@ -181,6 +304,9 @@ namespace zen::ui
 	private:
 		UiWidget* _parent{ nullptr };
 		UiRoot* _root{ nullptr };
+		UiWidgetHandle _handle{};
+		UiSemanticRole _semanticRole{ UiSemanticRole::None };
+		String _semanticName{};
 		UiLayoutParams _layoutParams{};
 		Vector2f _preferredSize{};
 		Vector2f _desiredSize{};
@@ -189,11 +315,17 @@ namespace zen::ui
 		TArray<UiBindingDeclaration> _bindingDeclarations;
 		TArray<UiTransitionSpec> _transitions;
 		TArray<std::unique_ptr<UiGestureRecognizer>> _gestures;
-		bool _visible{ true };
+		// レンダートランスフォーム(遷移可能。既定は恒等でスタックにも積まれない)。
+		UiAnimatedValue _renderScale{ 2 };
+		UiAnimatedValue _renderAngle{ 1 };
+		UiAnimatedValue _renderOffset{ 2 };
+		Vector2f _renderPivot{ 0.5f, 0.5f };
+		UiVisibility _visibility{ UiVisibility::SelfHitTestInvisible };
+		bool _enabled{ true };
+		bool _wantsWheel{ false };
 		bool _hasMeasured{ false };
 		bool _layoutDirty{ true };
 		bool _childLayoutDirty{ false };
-		bool _hitTestVisible{ false };
 		bool _focusable{ false };
 	};
 }

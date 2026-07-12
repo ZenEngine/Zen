@@ -11,7 +11,9 @@ namespace zen
 
 	InputReply UiInputBackend::OnMouseMove(PlatformBaseWindow& /*window*/, const float x, const float y)
 	{
-		_lastMousePosition = Vector2f{ x, y };
+		// OSからは物理px。UIツリーは論理px(DPIスケール除算)で扱う。
+		const float inverseScale{ 1.0f / _uiSystem->GetContentScale() };
+		_lastMousePosition = Vector2f{ x, y } * inverseScale;
 		ui::UiInputDispatcher& dispatcher{ _uiSystem->GetRoot().GetInputDispatcher() };
 		const bool consumed{ dispatcher.QueuePointerEvent(ui::UiPointerEvent{
 			.type = ui::UiPointerEventType::Move, .position = _lastMousePosition }) };
@@ -25,6 +27,16 @@ namespace zen
 			.type = pressed ? ui::UiPointerEventType::Down : ui::UiPointerEventType::Up,
 			.position = _lastMousePosition,
 			.button = button }) };
+		return consumed ? InputReply::Handled() : InputReply::Unhandled();
+	}
+
+	InputReply UiInputBackend::OnMouseWheel(PlatformBaseWindow& /*window*/, const float deltaX, const float deltaY)
+	{
+		ui::UiInputDispatcher& dispatcher{ _uiSystem->GetRoot().GetInputDispatcher() };
+		const bool consumed{ dispatcher.QueuePointerEvent(ui::UiPointerEvent{
+			.type = ui::UiPointerEventType::Wheel,
+			.position = _lastMousePosition,
+			.wheelDelta = Vector2f{ deltaX, deltaY } }) };
 		return consumed ? InputReply::Handled() : InputReply::Unhandled();
 	}
 
