@@ -25,6 +25,7 @@ namespace ZenEditor.App.Plugins
             services.AddSingleton<IModuleContribution, EntityContribution>();
             services.AddSingleton<IModuleContribution, ImportIntoLevelContribution>();
             services.AddSingleton<IModuleContribution, ScenePropertyDirtyContribution>();
+            services.AddSingleton<IModuleContribution, DetailPanelRefreshContribution>(); // document 編集(Undo 含む)→ 詳細パネル反映
             services.AddSingleton<IModuleContribution, SceneSyncContribution>();
             services.AddSingleton<IModuleContribution, SelectionSyncContribution>(); // 選択⇔ランタイム(ピック/アウトライン)
             services.AddSingleton<IModuleContribution, GizmoTransformSyncContribution>(); // ギズモ書き戻し(ランタイム → エディタ)

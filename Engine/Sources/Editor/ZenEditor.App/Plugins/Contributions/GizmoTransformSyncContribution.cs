@@ -4,7 +4,6 @@ using Avalonia.Threading;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
-using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.Ipc;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
@@ -42,25 +41,17 @@ namespace ZenEditor.App.Plugins.Contributions
         private const string TransformTypeName = "TransformComponent";
 
         private readonly ISceneService _scene;
-        private readonly ISelectionService _selection;
         private readonly RuntimeChannel _runtime;
-        private readonly DetailPanelViewModel _detail;
 
         // エンティティごとのドラッグ開始時点の値(Undo の基準)。ドラッグ中だけ入っている。
         private readonly Dictionary<EntityId, StructValue> _dragOrigins = new();
         // 同一ドラッグの Commit 群(runtime は同フレームでまとめて送る)。Background 優先度の flush で 1 バッチ化。
         private readonly List<(EntityId Id, ComponentInstance Transform, StructValue Next)> _pendingCommits = new();
 
-        public GizmoTransformSyncContribution(
-            ISceneService scene,
-            ISelectionService selection,
-            RuntimeChannel runtime,
-            DetailPanelViewModel detail)
+        public GizmoTransformSyncContribution(ISceneService scene, RuntimeChannel runtime)
         {
             _scene = scene;
-            _selection = selection;
             _runtime = runtime;
-            _detail = detail;
         }
 
         public void Contribute() => _runtime.TransformChangedReceived += OnTransformChanged;
@@ -90,8 +81,8 @@ namespace ZenEditor.App.Plugins.Contributions
             if (message.Phase == RuntimeChannel.TransformPhase.Live)
             {
                 // ライブ反映: Undo にも dirty にも乗せず、ランタイムへも送り返さない。
+                // 詳細パネルへの反映は DetailPanelRefreshContribution(ISceneService.Edited watch)が行う。
                 document.ApplyRemoteChange(new SetComponentValuesChange(entity.Id, transform, next));
-                RefreshDetailPanel(entity);
                 return;
             }
 
@@ -144,7 +135,6 @@ namespace ZenEditor.App.Plugins.Contributions
             {
                 document.ApplyLocalChanges(changes, "Transform Entities");
             }
-            RefreshSelectedDetailPanel();
         }
 
         /// <summary>受信したローカル TRS を StructValue へ写す(キーは C++ の ZNPROPERTY 名)。</summary>
@@ -184,23 +174,6 @@ namespace ZenEditor.App.Plugins.Contributions
             foreach (KeyValuePair<string, PropertyValue> field in source.Fields)
             {
                 target.Fields[field.Key] = field.Value.Clone();
-            }
-        }
-
-        // 詳細パネルは EntityDocument.Changed を購読していないので、明示的に作り直す。
-        private void RefreshDetailPanel(Entity entity)
-        {
-            if (_selection.Selection.OfType<Entity>().Any(e => e.Id == entity.Id))
-            {
-                _detail.Refresh();
-            }
-        }
-
-        private void RefreshSelectedDetailPanel()
-        {
-            if (_selection.Selection.OfType<Entity>().Any())
-            {
-                _detail.Refresh();
             }
         }
     }
