@@ -9,8 +9,8 @@ namespace ZenEditor.Reflection.Entities
     /// </summary>
     public sealed class ComponentInstance
     {
-        /// <summary>世界内で安定なコンポーネント ID(採番は LevelDocument)。既定 None。参照等価の代わりに同定/同期に使う。
-        /// set は LevelDocument が採番/adoption 時に使う(編集は document 経由が原則)。</summary>
+        /// <summary>世界内で安定なコンポーネント ID(採番は EntityDocument)。既定 None。参照等価の代わりに同定/同期に使う。
+        /// set は EntityDocument が採番/adoption 時に使う(編集は document 経由が原則)。</summary>
         public ComponentId Id { get; set; }
 
         public ZnClass Type { get; }
@@ -25,6 +25,12 @@ namespace ZenEditor.Reflection.Entities
         /// 判定は生成時(<see cref="EntityFactory"/>)に reflection スキーマの継承チェーンから決まる。
         /// </summary>
         public bool IsTransform { get; }
+
+        /// <summary>
+        /// このコンポーネントを生成した所有者のマーカ(非 null = **派生**。テンプレートから作られたもの)。
+        /// 中身は所有モジュールのもので、ここでは解釈しない。派生は永続化されない(所有者が再構築する)。
+        /// </summary>
+        public object? DerivedFrom { get; set; }
 
         public ComponentInstance(ZnClass type, StructValue values, bool isTransform = false)
         {

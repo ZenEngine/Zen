@@ -1,0 +1,688 @@
+#include <ZnScripting/ScriptHost.h>
+#include <ZnEngine/Components/ScriptComponent.h>
+#include <ZnEngine/Entity/Entity.h>
+#include <ZnEngine/Entity/TransformComponent.h>
+#include <ZnEngine/Entity/World.h>
+#include <ZnEngine/Scripting/ScriptComponentSink.h>
+#include <ZnEngine/Tick/TickScheduler.h>
+#include <ZnAppCore/PlatformBase/WindowEventListener.h>
+#include <ZnCore/Console/Console.h>
+#include <ZnCore/Logging/Log.h>
+#include <ZnCore/Reflection/TypeInfo.h>
+#include <ZnCore/Strings/StringCast.h>
+#include <ZnCore/Windows/WindowsWrapper.h>
+
+#include <ZnCore/Misc/ThirdPartyWarnings.h>
+ZEN_THIRD_PARTY_INCLUDES_START
+#include <nethost.h>
+#include <hostfxr.h>
+#include <coreclr_delegates.h>
+ZEN_THIRD_PARTY_INCLUDES_END
+
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace zen
+{
+	namespace
+	{
+		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogScripting, Info, All);
+
+		/**
+		* C++⇔C# の関数ポインタ表(interop 契約)。**C# 側 ZenManaged/Interop.cs の struct とレイアウト完全一致**
+		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
+		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
+		*/
+		constexpr int32_t kScriptInteropVersion{ 2 };
+
+		/**
+		* 毎フレーム managed へ一括で渡すフレーム文脈(時間+入力スナップショット)。C# 側 FrameContext と
+		* レイアウト完全一致。スクリプトの入力読みは managed 内のこのコピー読み=境界横断ゼロ。
+		* keys の index は zen::Key の値(InputTypes.h。Count < 256 前提)。
+		*/
+		struct ScriptFrameContext final
+		{
+			float deltaSeconds;
+			float totalSeconds;
+			uint64_t frameNumber;
+			float mouseX;
+			float mouseY;
+			float wheelDelta;      // このフレームの累積(update 後にリセット)
+			uint32_t mouseButtons; // bit = MouseButton の値
+			uint8_t keys[32];      // 256bit のキー押下状態
+		};
+		static_assert(sizeof(ScriptFrameContext) == 64);
+
+		struct ScriptNativeApi final
+		{
+			int32_t interopVersion; // kScriptInteropVersion(C# ScriptInterop.Version と一致必須)
+			// level: 0=Info / 1=Warning / 2=Error
+			void (*log)(int32_t level, const char* utf8Message);
+			// rotation は quaternion (x,y,z,w)。TransformComponent が無いエンティティは 0 を返す。
+			int32_t (*getLocalTransform)(uint64_t entityId, float* outPositionXyz, float* outRotationXyzw, float* outScaleXyz);
+			int32_t (*setLocalTransform)(uint64_t entityId, const float* positionXyz, const float* rotationXyzw, const float* scaleXyz);
+			//--- World 操作。destroy/component 削除は WorldObserver が binding/スクリプトを自動追従させる ---
+			uint64_t (*createEntity)(const char* nameUtf8);                              // TransformComponent 付きで生成
+			void (*destroyEntity)(uint64_t entityId);
+			int32_t (*setParent)(uint64_t childId, uint64_t parentId);                   // parent=0 → ルートへ
+			uint64_t (*findEntityByName)(const char* nameUtf8);                          // 0 = 見つからず(深さ優先で最初の一致)
+			int32_t (*addScriptComponent)(uint64_t entityId, const char* typeNameUtf8);  // アンカー追加(observer が managed attach)
+			int32_t (*removeScriptComponent)(uint64_t entityId, const char* typeNameUtf8);
+			int32_t (*addComponentByTypeName)(uint64_t entityId, const char* typeNameUtf8); // native component(reflection 経由)
+		};
+
+		struct ScriptManagedApi final
+		{
+			int32_t interopVersion;
+			void (*update)(const ScriptFrameContext* context);
+			void (*lateUpdate)(float deltaSeconds); // TickGroup::PreRender(描画発行直前)
+			void (*onScriptAttached)(uint64_t entityId, const char* typeNameUtf8, const uint8_t* fields, int32_t fieldsLength);
+			void (*onScriptDetached)(uint64_t entityId, const char* typeNameUtf8);
+			void (*onEntityDestroyed)(uint64_t entityId);
+			int32_t (*isScriptType)(const char* typeNameUtf8);
+			int32_t (*loadGameAssembly)(const char* pathUtf8);
+			int32_t (*writeSchemaJson)(const char* outPathUtf8);
+			void (*setPlayMode)(int32_t playing); // 0=edit(OnUpdate 停止) 1=play。遷移で OnEnable/OnDisable
+			void (*shutdown)();
+		};
+
+		using ScriptBootFn = int32_t (*)(const ScriptNativeApi* nativeApi, ScriptManagedApi* outManagedApi);
+	}
+
+	struct ScriptHost::Impl final
+	{
+		World& world;
+		TickScheduler& tickScheduler;
+		std::function<void(EntityId)> onEntityMutated{};
+		ScriptNativeApi nativeApi{};
+		ScriptManagedApi managed{};
+		TickFunction updateTick{};
+		TickFunction lateUpdateTick{};
+		float totalSeconds{ 0.0f };
+		HMODULE hostfxrModule{ nullptr };
+		hostfxr_handle hostContext{ nullptr };
+		hostfxr_close_fn hostfxrClose{ nullptr };
+		bool running{ false };
+
+		Impl(World& worldRef, TickScheduler& scheduler) : world{ worldRef }, tickScheduler{ scheduler } {}
+	};
+
+	namespace
+	{
+		// native api コールバックは素の C 関数ポインタ(ユーザーデータ引数なし)のため、ホスト単一前提で
+		// プロセス唯一の Impl を指す(Initialize で設定・Shutdown で解除)。
+		ScriptHost::Impl* g_scriptHostImpl{ nullptr };
+
+		/**
+		* スクリプト用の入力状態トラッカー(InputRouter の下流リスナー)。イベントを消費せず状態だけ記録し、
+		* 毎フレームの FrameContext へスナップショットされる。InputRouter に Remove が無いため
+		* **静的寿命**(他の常駐リスナーと同じ規約。ScriptHost 停止中は読む側がいないだけ)。
+		* 注: 先に登録されるため、UI が消費した入力も状態には映る(key-up の取りこぼし=スタック防止を優先)。
+		*/
+		class ScriptInputState final : public IWindowEventListener
+		{
+		public:
+			void OnWindowResized(PlatformBaseWindow&, uint32_t, uint32_t) override {}
+			InputReply OnKey(PlatformBaseWindow&, Key key, bool pressed) override
+			{
+				const auto index{ static_cast<size_t>(key) };
+				if (index < 256)
+				{
+					if (pressed) { _keys[index / 8] |= static_cast<uint8_t>(1u << (index % 8)); }
+					else { _keys[index / 8] &= static_cast<uint8_t>(~(1u << (index % 8))); }
+				}
+				return InputReply::Unhandled();
+			}
+			InputReply OnMouseMove(PlatformBaseWindow&, float x, float y) override
+			{
+				_mouseX = x;
+				_mouseY = y;
+				return InputReply::Unhandled();
+			}
+			InputReply OnMouseButton(PlatformBaseWindow&, MouseButton button, bool pressed) override
+			{
+				const uint32_t bit{ 1u << static_cast<uint32_t>(button) };
+				if (pressed) { _buttons |= bit; } else { _buttons &= ~bit; }
+				return InputReply::Unhandled();
+			}
+			InputReply OnMouseWheel(PlatformBaseWindow&, float, float deltaY) override
+			{
+				_wheelAccum += deltaY;
+				return InputReply::Unhandled();
+			}
+
+			/** FrameContext の入力欄を埋める(wheel はフレーム累積=呼び出し後にリセット)。 */
+			void Snapshot(ScriptFrameContext& context)
+			{
+				context.mouseX = _mouseX;
+				context.mouseY = _mouseY;
+				context.wheelDelta = _wheelAccum;
+				context.mouseButtons = _buttons;
+				std::memcpy(context.keys, _keys, sizeof(_keys));
+				_wheelAccum = 0.0f;
+			}
+
+		private:
+			uint8_t _keys[32]{};
+			float _mouseX{ 0.0f };
+			float _mouseY{ 0.0f };
+			float _wheelAccum{ 0.0f };
+			uint32_t _buttons{ 0 };
+		};
+
+		ScriptInputState g_scriptInputState{};
+
+		void NativeLog(int32_t level, const char* utf8Message)
+		{
+			const StringView message{ reinterpret_cast<const char8_t*>(utf8Message != nullptr ? utf8Message : "") };
+			switch (level)
+			{
+			case 1:  ZEN_LOG(LogScripting, Warning, u8"{Message}", message); break;
+			case 2:  ZEN_LOG(LogScripting, Error, u8"{Message}", message); break;
+			default: ZEN_LOG(LogScripting, Info, u8"{Message}", message); break;
+			}
+		}
+
+		int32_t NativeGetLocalTransform(uint64_t entityId, float* outPosition, float* outRotation, float* outScale)
+		{
+			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			if (impl == nullptr)
+			{
+				return 0;
+			}
+			Entity* entity{ impl->world.GetEntity(EntityId{ entityId }) };
+			TransformComponent* transform{ entity != nullptr ? entity->FindComponentByType<TransformComponent>() : nullptr };
+			if (transform == nullptr)
+			{
+				return 0;
+			}
+			const Vector3f& t{ transform->GetLocalTranslation() };
+			const Quaternion& r{ transform->GetLocalRotation() };
+			const Vector3f& s{ transform->GetLocalScale() };
+			outPosition[0] = t.GetX(); outPosition[1] = t.GetY(); outPosition[2] = t.GetZ();
+			outRotation[0] = r.GetX(); outRotation[1] = r.GetY(); outRotation[2] = r.GetZ(); outRotation[3] = r.GetW();
+			outScale[0] = s.GetX(); outScale[1] = s.GetY(); outScale[2] = s.GetZ();
+			return 1;
+		}
+
+		int32_t NativeSetLocalTransform(uint64_t entityId, const float* position, const float* rotation, const float* scale)
+		{
+			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			if (impl == nullptr)
+			{
+				return 0;
+			}
+			Entity* entity{ impl->world.GetEntity(EntityId{ entityId }) };
+			TransformComponent* transform{ entity != nullptr ? entity->FindComponentByType<TransformComponent>() : nullptr };
+			if (transform == nullptr)
+			{
+				return 0;
+			}
+			transform->SetLocalTransform(
+				Vector3f{ position[0], position[1], position[2] },
+				Quaternion{ rotation[0], rotation[1], rotation[2], rotation[3] },
+				Vector3f{ scale[0], scale[1], scale[2] });
+			if (impl->onEntityMutated)
+			{
+				impl->onEntityMutated(EntityId{ entityId }); // 描画への push(SyncEntity)は合成ルートが結線
+			}
+			return 1;
+		}
+
+		[[nodiscard]] std::string ToUtf8(StringView view)
+		{
+			return std::string{ reinterpret_cast<const char*>(view.GetData()), view.Len() };
+		}
+
+		//--- World 操作(native api)。全てゲームスレッド(managed の Update/ライフサイクル中から呼ばれる)---
+
+		uint64_t NativeCreateEntity(const char* nameUtf8)
+		{
+			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			if (impl == nullptr)
+			{
+				return 0;
+			}
+			const EntityId id{ impl->world.CreateEntity(std::string{ nameUtf8 != nullptr ? nameUtf8 : "" }) };
+			// スクリプト生成のエンティティは transform を既定装備する(Unity の GameObject 同様)。
+			impl->world.GetEntity(id)->AddComponent(new TransformComponent());
+			return static_cast<uint64_t>(id);
+		}
+
+		void NativeDestroyEntity(uint64_t entityId)
+		{
+			if (ScriptHost::Impl* impl{ g_scriptHostImpl })
+			{
+				impl->world.DestroyEntity(EntityId{ entityId }); // WorldObserver が binding/スクリプトを追従させる
+			}
+		}
+
+		int32_t NativeSetParent(uint64_t childId, uint64_t parentId)
+		{
+			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			if (impl == nullptr
+				|| !impl->world.SetParent(EntityId{ childId }, EntityId{ parentId })) // 循環/無効は拒否される
+			{
+				return 0;
+			}
+			if (impl->onEntityMutated)
+			{
+				impl->onEntityMutated(EntityId{ childId }); // world transform が変わる=描画へ push(子孫へ再帰)
+			}
+			return 1;
+		}
+
+		[[nodiscard]] EntityId FindEntityByNameRecursive(World& world, EntityId id, const std::string_view name)
+		{
+			const Entity* entity{ world.GetEntity(id) };
+			if (entity == nullptr)
+			{
+				return EntityId{};
+			}
+			if (entity->GetName() == name)
+			{
+				return id;
+			}
+			for (const EntityId child : entity->GetChildren())
+			{
+				if (const EntityId found{ FindEntityByNameRecursive(world, child, name) }; !(found == EntityId{}))
+				{
+					return found;
+				}
+			}
+			return EntityId{};
+		}
+
+		uint64_t NativeFindEntityByName(const char* nameUtf8)
+		{
+			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			if (impl == nullptr || nameUtf8 == nullptr)
+			{
+				return 0;
+			}
+			const std::string_view name{ nameUtf8 };
+			for (const EntityId root : impl->world.Roots())
+			{
+				if (const EntityId found{ FindEntityByNameRecursive(impl->world, root, name) }; !(found == EntityId{}))
+				{
+					return static_cast<uint64_t>(found);
+				}
+			}
+			return 0;
+		}
+
+		int32_t NativeAddScriptComponent(uint64_t entityId, const char* typeNameUtf8)
+		{
+			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			Entity* entity{ impl != nullptr ? impl->world.GetEntity(EntityId{ entityId }) : nullptr };
+			if (entity == nullptr || typeNameUtf8 == nullptr)
+			{
+				return 0;
+			}
+			auto* anchor{ new ScriptComponent() };
+			anchor->SetScriptType(std::u8string{ reinterpret_cast<const char8_t*>(typeNameUtf8) });
+			entity->AddComponent(anchor); // → WorldObserver(sink)が managed へ attach を通知する
+			return 1;
+		}
+
+		int32_t NativeRemoveScriptComponent(uint64_t entityId, const char* typeNameUtf8)
+		{
+			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			Entity* entity{ impl != nullptr ? impl->world.GetEntity(EntityId{ entityId }) : nullptr };
+			if (entity == nullptr || typeNameUtf8 == nullptr)
+			{
+				return 0;
+			}
+			const std::u8string_view wanted{ reinterpret_cast<const char8_t*>(typeNameUtf8) };
+			ScriptComponent* anchor{ nullptr };
+			entity->ForEachComponent([&](EntityComponent& component)
+				{
+					if (ScriptComponent* script{ Cast<ScriptComponent>(&component) };
+						script != nullptr && std::u8string_view{ script->GetScriptType() } == wanted)
+					{
+						anchor = script;
+					}
+				});
+			if (anchor == nullptr)
+			{
+				return 0;
+			}
+			entity->DestroyComponent(anchor->GetComponentID()); // → WorldObserver が managed へ detach を通知
+			return 1;
+		}
+
+		int32_t NativeAddComponentByTypeName(uint64_t entityId, const char* typeNameUtf8)
+		{
+			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			Entity* entity{ impl != nullptr ? impl->world.GetEntity(EntityId{ entityId }) : nullptr };
+			if (entity == nullptr || typeNameUtf8 == nullptr)
+			{
+				return 0;
+			}
+			const TypeInfo* type{ TypeRegistry::Get().FindByName(reinterpret_cast<const char8_t*>(typeNameUtf8)) };
+			if (type == nullptr || entity->CreateComponent(type) == nullptr)
+			{
+				return 0;
+			}
+			if (impl->onEntityMutated)
+			{
+				impl->onEntityMutated(EntityId{ entityId }); // 描画へ push(SyncEntity。フィールドは既定値)
+			}
+			return 1;
+		}
+
+		//--- コンソールコマンド(play mode)。静的自己登録(Scripting は whole-archive 対象) ---
+
+		zen::ConsoleCommand g_cmdScriptPlay{
+			u8"script.play",
+			u8"C# スクリプトの実行を開始する(play mode)",
+			[](Span<const StringView>)
+			{
+				if (g_scriptHostImpl != nullptr && g_scriptHostImpl->running)
+				{
+					g_scriptHostImpl->managed.setPlayMode(1);
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdScriptStop{
+			u8"script.stop",
+			u8"C# スクリプトの実行を停止する(edit mode。エディタは停止後にレベルを再送して巻き戻す)",
+			[](Span<const StringView>)
+			{
+				if (g_scriptHostImpl != nullptr && g_scriptHostImpl->running)
+				{
+					g_scriptHostImpl->managed.setPlayMode(0);
+				}
+			}
+		};
+
+		/** exe の場所から既定の managed ディレクトリ(<binaries>/managed)を解決する。 */
+		[[nodiscard]] std::filesystem::path DefaultManagedDirectory()
+		{
+			wchar_t exePath[MAX_PATH]{};
+			GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+			// <binaries>/win64/<config>/Zen-*.exe → <binaries>/managed(構成非依存の managed 出力)
+			return std::filesystem::path{ exePath }.parent_path().parent_path().parent_path() / L"managed";
+		}
+
+		/**
+		* World 添付用 sink(ScriptHost への転送だけを行う)。ホストより先に detach される前提。
+		* WorldObserver として World を購読する(ctor/dtor の RAII 登録)ため、SceneSync を経ない
+		* 直接操作(ScriptComponent の AddComponent/DestroyComponent・World::DestroyEntity)でも
+		* managed インスタンスが追従する。
+		*/
+		class ScriptHostSink final : public ScriptComponentSink
+		{
+		public:
+			explicit ScriptHostSink(ScriptHost::Impl& impl) noexcept : _impl{ impl }
+			{
+				_impl.world.AddObserver(*this);
+			}
+
+			~ScriptHostSink() override
+			{
+				_impl.world.RemoveObserver(*this);
+			}
+
+			[[nodiscard]] bool IsScriptType(StringView typeName) const override
+			{
+				return _impl.running && _impl.managed.isScriptType(ToUtf8(typeName).c_str()) != 0;
+			}
+
+			void OnScriptAttached(EntityId entity, StringView typeName, Span<const std::byte> fields) override
+			{
+				if (_impl.running)
+				{
+					_impl.managed.onScriptAttached(static_cast<uint64_t>(entity), ToUtf8(typeName).c_str(),
+						reinterpret_cast<const uint8_t*>(fields.data()), static_cast<int32_t>(fields.size()));
+				}
+			}
+
+			void OnScriptDetached(EntityId entity, StringView typeName) override
+			{
+				if (_impl.running)
+				{
+					_impl.managed.onScriptDetached(static_cast<uint64_t>(entity), ToUtf8(typeName).c_str());
+				}
+			}
+
+			//--- WorldObserver: World の直接操作でも managed 側を追従させる ---
+
+			void OnEntityDestroyed(EntityId id, Entity& /*entity*/) override
+			{
+				if (_impl.running)
+				{
+					_impl.managed.onEntityDestroyed(static_cast<uint64_t>(id));
+				}
+			}
+
+			void OnComponentAdded(EntityId id, Entity& /*entity*/, EntityComponent& component) override
+			{
+				// ScriptComponent アンカーの追加=managed インスタンス生成(フィールドは既定値。
+				// SceneSync 経由なら直後の OnScriptAttached(blob) が upsert で値を運ぶ)。
+				if (const ScriptComponent* script{ Cast<ScriptComponent>(&component) };
+					script != nullptr && _impl.running)
+				{
+					_impl.managed.onScriptAttached(static_cast<uint64_t>(id),
+						reinterpret_cast<const char*>(script->GetScriptType().c_str()), nullptr, 0);
+				}
+			}
+
+			void OnComponentRemoving(EntityId id, Entity& /*entity*/, EntityComponent& component) override
+			{
+				if (const ScriptComponent* script{ Cast<ScriptComponent>(&component) };
+					script != nullptr && _impl.running)
+				{
+					_impl.managed.onScriptDetached(static_cast<uint64_t>(id),
+						reinterpret_cast<const char*>(script->GetScriptType().c_str()));
+				}
+			}
+
+		private:
+			ScriptHost::Impl& _impl;
+		};
+	}
+
+	ScriptHost::ScriptHost(World& world, TickScheduler& tickScheduler)
+		: _impl{ std::make_unique<Impl>(world, tickScheduler) }
+	{
+	}
+
+	ScriptHost::~ScriptHost()
+	{
+		Shutdown();
+	}
+
+	bool ScriptHost::Initialize(const ScriptHostDesc& desc)
+	{
+		ZEN_CHECK(!_impl->running);
+		ZEN_CHECK(g_scriptHostImpl == nullptr); // ホストはプロセスに 1 つ(native api がグローバル経由のため)
+
+		// ---- パス解決(ZenManaged は構成非依存の <binaries>/managed に置かれる)。 ----
+		const std::filesystem::path managedDir{ desc.managedDirectory.empty()
+			? DefaultManagedDirectory()
+			: std::filesystem::path{ desc.managedDirectory } };
+		const std::filesystem::path assemblyPath{ managedDir / L"ZenManaged.dll" };
+		const std::filesystem::path configPath{ managedDir / L"ZenManaged.runtimeconfig.json" };
+		if (!std::filesystem::exists(assemblyPath) || !std::filesystem::exists(configPath))
+		{
+			ZEN_LOG(LogScripting, Warning,
+				u8"ZenManaged.dll が見つかりません(スクリプト無しで続行): {Dir}",
+				StringView{ managedDir.u8string().c_str() });
+			return false;
+		}
+
+		// ---- hostfxr の解決(nethost)とロード。 ----
+		wchar_t hostfxrPath[MAX_PATH]{};
+		size_t hostfxrPathSize{ MAX_PATH };
+		if (get_hostfxr_path(hostfxrPath, &hostfxrPathSize, nullptr) != 0)
+		{
+			ZEN_LOG(LogScripting, Warning, u8".NET ランタイムが見つかりません(hostfxr 解決失敗。スクリプト無しで続行)");
+			return false;
+		}
+		_impl->hostfxrModule = LoadLibraryW(hostfxrPath);
+		if (_impl->hostfxrModule == nullptr)
+		{
+			ZEN_LOG(LogScripting, Warning, u8"hostfxr のロードに失敗しました");
+			return false;
+		}
+		const auto initConfig{ reinterpret_cast<hostfxr_initialize_for_runtime_config_fn>(
+			GetProcAddress(_impl->hostfxrModule, "hostfxr_initialize_for_runtime_config")) };
+		const auto getDelegate{ reinterpret_cast<hostfxr_get_runtime_delegate_fn>(
+			GetProcAddress(_impl->hostfxrModule, "hostfxr_get_runtime_delegate")) };
+		_impl->hostfxrClose = reinterpret_cast<hostfxr_close_fn>(GetProcAddress(_impl->hostfxrModule, "hostfxr_close"));
+		if (initConfig == nullptr || getDelegate == nullptr || _impl->hostfxrClose == nullptr)
+		{
+			ZEN_LOG(LogScripting, Warning, u8"hostfxr のエントリポイント解決に失敗しました");
+			return false;
+		}
+
+		// ---- CoreCLR 初期化(runtimeconfig 駆動)+ load_assembly_and_get_function_pointer。 ----
+		const int32_t initResult{ initConfig(configPath.c_str(), nullptr, &_impl->hostContext) };
+		if (initResult != 0 && initResult != 1) // 0=Success, 1=Success_HostAlreadyInitialized
+		{
+			ZEN_LOG(LogScripting, Warning, u8"CoreCLR の初期化に失敗しました(hr={Result})", initResult);
+			return false;
+		}
+		void* loadAssemblyRaw{ nullptr };
+		if (getDelegate(_impl->hostContext, hdt_load_assembly_and_get_function_pointer, &loadAssemblyRaw) != 0
+			|| loadAssemblyRaw == nullptr)
+		{
+			ZEN_LOG(LogScripting, Warning, u8"CoreCLR delegate の取得に失敗しました");
+			return false;
+		}
+		const auto loadAssembly{ reinterpret_cast<load_assembly_and_get_function_pointer_fn>(loadAssemblyRaw) };
+
+		ScriptBootFn boot{ nullptr };
+		if (loadAssembly(assemblyPath.c_str(), L"ZenManaged.ScriptHost, ZenManaged", L"Boot",
+				UNMANAGEDCALLERSONLY_METHOD, nullptr, reinterpret_cast<void**>(&boot)) != 0
+			|| boot == nullptr)
+		{
+			ZEN_LOG(LogScripting, Warning, u8"ZenManaged.ScriptHost.Boot の解決に失敗しました");
+			return false;
+		}
+
+		// ---- 関数ポインタ表の交換(以後の境界横断はこの表のみ=毎フレームの marshalling ゼロ)。 ----
+		_impl->nativeApi.interopVersion = kScriptInteropVersion;
+		_impl->nativeApi.log = &NativeLog;
+		_impl->nativeApi.getLocalTransform = &NativeGetLocalTransform;
+		_impl->nativeApi.setLocalTransform = &NativeSetLocalTransform;
+		_impl->nativeApi.createEntity = &NativeCreateEntity;
+		_impl->nativeApi.destroyEntity = &NativeDestroyEntity;
+		_impl->nativeApi.setParent = &NativeSetParent;
+		_impl->nativeApi.findEntityByName = &NativeFindEntityByName;
+		_impl->nativeApi.addScriptComponent = &NativeAddScriptComponent;
+		_impl->nativeApi.removeScriptComponent = &NativeRemoveScriptComponent;
+		_impl->nativeApi.addComponentByTypeName = &NativeAddComponentByTypeName;
+		g_scriptHostImpl = _impl.get();
+		if (boot(&_impl->nativeApi, &_impl->managed) != 1
+			|| _impl->managed.interopVersion != kScriptInteropVersion
+			|| _impl->managed.update == nullptr || _impl->managed.shutdown == nullptr)
+		{
+			g_scriptHostImpl = nullptr;
+			ZEN_LOG(LogScripting, Warning,
+				u8"ZenManaged のブートに失敗しました(interop version 不一致=C++/C# のビルドずれの可能性)");
+			return false;
+		}
+		_impl->running = true;
+
+		// ---- ゲームアセンブリ(任意)。失敗してもホストは生かす(組み込み型のみで続行)。 ----
+		if (!desc.gameAssemblyPath.empty())
+		{
+			const std::string gamePath{ reinterpret_cast<const char*>(desc.gameAssemblyPath.c_str()) };
+			if (_impl->managed.loadGameAssembly(gamePath.c_str()) == 0)
+			{
+				ZEN_LOG(LogScripting, Warning, u8"ゲームアセンブリのロードに失敗しました: {Path}",
+					StringView{ desc.gameAssemblyPath.c_str() });
+			}
+		}
+
+		// ---- 毎フレームの境界横断は Update(FrameContext 一括渡し)+LateUpdate の 2 回。
+		//      スクリプトのディスパッチ・入力読み・fixed step は managed 内で完結する。 ----
+		_impl->updateTick.BindLambda([impl = _impl.get()](const TickInfo& info)
+			{
+				impl->totalSeconds += info.deltaSeconds;
+				ScriptFrameContext context{};
+				context.deltaSeconds = info.deltaSeconds;
+				context.totalSeconds = impl->totalSeconds;
+				context.frameNumber = info.frameNumber;
+				g_scriptInputState.Snapshot(context);
+				impl->managed.update(&context);
+			});
+		_impl->updateTick.SetGroup(TickGroup::Update);
+		_impl->updateTick.SetDebugName(u8"Script.Update");
+		_impl->tickScheduler.Register(_impl->updateTick);
+
+		_impl->lateUpdateTick.BindLambda([impl = _impl.get()](const TickInfo& info)
+			{
+				impl->managed.lateUpdate(info.deltaSeconds);
+			});
+		_impl->lateUpdateTick.SetGroup(TickGroup::PreRender);
+		_impl->lateUpdateTick.SetDebugName(u8"Script.LateUpdate");
+		_impl->tickScheduler.Register(_impl->lateUpdateTick);
+
+		ZEN_LOG(LogScripting, Info, u8"C# スクリプティングホストを起動しました: {Assembly}",
+			StringView{ assemblyPath.u8string().c_str() });
+		return true;
+	}
+
+	void ScriptHost::Shutdown()
+	{
+		if (_impl == nullptr || !_impl->running)
+		{
+			return;
+		}
+		_impl->tickScheduler.Unregister(_impl->updateTick);
+		_impl->tickScheduler.Unregister(_impl->lateUpdateTick);
+		_impl->managed.shutdown(); // watcher 停止+全インスタンス detach(CoreCLR 自体は unload 不可=プロセス終了まで常駐)
+		_impl->running = false;
+		g_scriptHostImpl = nullptr;
+		if (_impl->hostContext != nullptr && _impl->hostfxrClose != nullptr)
+		{
+			_impl->hostfxrClose(_impl->hostContext);
+			_impl->hostContext = nullptr;
+		}
+	}
+
+	bool ScriptHost::IsRunning() const noexcept
+	{
+		return _impl != nullptr && _impl->running;
+	}
+
+	std::unique_ptr<ScriptComponentSink> ScriptHost::CreateSink()
+	{
+		return std::make_unique<ScriptHostSink>(*_impl);
+	}
+
+	void ScriptHost::SetEntityMutatedCallback(std::function<void(EntityId)> callback)
+	{
+		_impl->onEntityMutated = std::move(callback);
+	}
+
+	bool ScriptHost::WriteSchemaJson(const char8_t* outPath)
+	{
+		if (!IsRunning() || outPath == nullptr)
+		{
+			return false;
+		}
+		return _impl->managed.writeSchemaJson(reinterpret_cast<const char*>(outPath)) != 0;
+	}
+
+	IWindowEventListener& ScriptHost::InputListener() noexcept
+	{
+		return g_scriptInputState; // 静的寿命(InputRouter に Remove が無い規約に合わせる)
+	}
+
+	void ScriptHost::SetPlayMode(bool playing)
+	{
+		if (IsRunning())
+		{
+			_impl->managed.setPlayMode(playing ? 1 : 0);
+		}
+	}
+}

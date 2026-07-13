@@ -30,7 +30,7 @@ namespace ZenEditor.Tests
             var mount = new ContentMount(new List<PathPair>());
             var db = new ContentDatabase(mount, new ManagedDirectoryEnumerator(), sync: null);
             var sessions = new AssetSessionRegistry();
-            var assets = new AssetManager(new AssetTypeRegistry(), db, mount, db, sessions);
+            var assets = new AssetManager(new AssetSerializer(new AssetTypeRegistry()), db, mount, db, sessions);
             return new(assets, new UndoService(), sessions);
         }
 
@@ -66,7 +66,7 @@ namespace ZenEditor.Tests
         {
             SceneService svc = Make();
             svc.NewEmptyScene("L");
-            LevelDocument doc = svc.ActiveDocument!;
+            EntityDocument doc = svc.ActiveDocument!;
             SceneChangeBatch? last = null;
             svc.Edited += b => last = b;
 
@@ -90,7 +90,7 @@ namespace ZenEditor.Tests
             SceneChangeBatch? forwarded = null;
             ds.Edited += b => forwarded = b;
 
-            LevelDocument doc = svc.ActiveDocument!;
+            EntityDocument doc = svc.ActiveDocument!;
             EntityId id = doc.AllocateEntityId();
             doc.ApplyLocalChange(new CreateEntity(id, EntityId.None, 0, "A"));
 
@@ -104,7 +104,7 @@ namespace ZenEditor.Tests
             var mount = new ContentMount(new List<PathPair>());
             var db = new ContentDatabase(mount, new ManagedDirectoryEnumerator(), sync: null);
             var sessions = new AssetSessionRegistry();
-            var assets = new AssetManager(new AssetTypeRegistry(), db, mount, db, sessions);
+            var assets = new AssetManager(new AssetSerializer(new AssetTypeRegistry()), db, mount, db, sessions);
             var svc = new SceneService(assets, new UndoService(), sessions);
 
             AssetId id = AssetId.New();
@@ -114,7 +114,7 @@ namespace ZenEditor.Tests
             AssetDirtyChanged? evt = null;
             assets.DirtyChanged += e => evt = e;
 
-            LevelDocument doc = svc.ActiveDocument!;
+            EntityDocument doc = svc.ActiveDocument!;
             doc.ApplyLocalChange(new CreateEntity(doc.AllocateEntityId(), EntityId.None, 0, "A"));
 
             Assert.True(assets.IsDirty(id));
@@ -138,7 +138,7 @@ namespace ZenEditor.Tests
             Assert.IsType<BeginLoadLevel>(bridge.Sent[0]);
             Assert.IsType<EndLoadLevel>(bridge.Sent[^1]);
 
-            LevelDocument doc = svc.ActiveDocument!;
+            EntityDocument doc = svc.ActiveDocument!;
             EntityId id = doc.AllocateEntityId();
             doc.ApplyLocalChange(new CreateEntity(id, EntityId.None, 0, "A"));
 

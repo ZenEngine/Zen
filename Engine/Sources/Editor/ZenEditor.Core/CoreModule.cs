@@ -47,6 +47,16 @@ namespace ZenEditor.Core
                     // ReadMeshAssetFile はソースも読めるが、エディタ経路の正は cooked)。
                     RuntimeUsesCookedOutput = true,
                 });
+                registry.RegisterType(new AssetTypeDescriptor
+                {
+                    Type = typeof(UiLayoutAsset),
+                    DisplayName = "UI Layout",
+                    Factory = new UiLayoutFactory(),
+                    // cook = オーサリング JSON → タグ付きバイナリ(Zen-UiLayoutCookHost.dll へ P/Invoke)。
+                    Cooker = new UiLayoutCooker(registry),
+                    // ランタイム(ResUiLayout)は JSON を読まない。cook 出力(パース不要)を登録する。
+                    RuntimeUsesCookedOutput = true,
+                });
                 return registry;
             });
             services.AddSingleton<IAssetImporterRegistry>(_ =>
@@ -54,24 +64,31 @@ namespace ZenEditor.Core
                 var registry = new AssetImporterRegistry();
                 registry.RegisterImporter(new TextureImporter());
                 registry.RegisterImporter(new FbxMeshImporter());
+                registry.RegisterImporter(new UiLayoutImporter());
                 return registry;
             });
             services.AddSingleton<ISourceRootRegistry, SourceRootRegistry>();
-            // 具象を登録し、AssetId 解決だけの IAssetManager は転送。Load/Serialize は具象のみが知る。
-            services.AddSingleton(sp => new AssetManager(
-                sp.GetRequiredService<IAssetTypeRegistry>(),
+            // Asset ⇄ .znasset のシリアライザ。ロード/保存(AssetManager)のほか、create/duplicate
+            // (AssetTools)・import(AssetImportService)・CLI resave が直接使う(キャッシュ不関与の変換)。
+            services.AddSingleton(sp => new AssetSerializer(sp.GetRequiredService<IAssetTypeRegistry>()));
+            services.AddSingleton<IAssetManager>(sp => new AssetManager(
+                sp.GetRequiredService<AssetSerializer>(),
                 sp.GetRequiredService<IAssetRegistry>(),
                 sp.GetRequiredService<IContentMount>(),
                 sp.GetRequiredService<IContentStore>(),
                 sp.GetRequiredService<IAssetSessionRegistry>()));
-            services.AddSingleton<IAssetManager>(sp => sp.GetRequiredService<AssetManager>());
             // 高レベルなアセット操作ファサード(create/duplicate/delete/rename)。低レベルへ委譲のみ。
             services.AddSingleton<IAssetTools, AssetTools>();
+            // 参照グラフ(リファレンスビューア)。開くたびに全ペイロードをタグ走査してスナップショットを作る。
+            services.AddSingleton(sp => new AssetReferenceService(
+                sp.GetRequiredService<IAssetRegistry>(),
+                sp.GetRequiredService<IContentMount>()));
             services.AddSingleton<IAssetImportService>(sp => new AssetImportService(
                 sp.GetRequiredService<IAssetImporterRegistry>(),
                 sp.GetRequiredService<ISourceRootRegistry>(),
                 sp.GetRequiredService<IContentStore>(),
-                sp.GetRequiredService<AssetManager>()));
+                sp.GetRequiredService<AssetSerializer>(),
+                sp.GetRequiredService<IAssetManager>()));
             // ディレクトリ列挙: Windows は高速 Win32、その他は BCL。
             services.AddSingleton<IDirectoryEnumerator>(_ =>
                 OperatingSystem.IsWindows() ? new Win32DirectoryEnumerator() : new ManagedDirectoryEnumerator());

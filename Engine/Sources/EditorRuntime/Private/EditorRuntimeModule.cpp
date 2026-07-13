@@ -5,3 +5,11 @@
 #if defined(ZEN_EDITORRUNTIME_EXPORTS)
 ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()
 #endif
+
+// 静的リンクアンカー + 自己登録 TU の連鎖(詳細は ModuleBoilerplate.h)。
+// EditorRuntime.generated.cpp(リフレクション登録)は代表型 EditorSubsystem の StaticTypeInfo 参照で引き込む。
+#include <ZnCore/Modules/ModuleBoilerplate.h>
+#include <ZnEditorRuntime/EditorSubsystem.h>
+ZEN_MODULE_BOILERPLATE_BEGIN(EditorRuntime)
+	ZEN_PULL_REFLECTED_TYPES(::zen::EditorSubsystem)
+ZEN_MODULE_BOILERPLATE_END()

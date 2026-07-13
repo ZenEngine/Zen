@@ -21,6 +21,9 @@ namespace ZenEditor.Controls
         /// <summary>埋め込み済みか（ViewportView のプレースホルダ制御用）。</summary>
         public bool IsEmbedded => _embeddedWindow != IntPtr.Zero;
 
+        /// <summary>埋め込みプロセスの PID(未起動/終了済みは null)。デバッガアタッチ用。</summary>
+        public int? ProcessId => _process is { HasExited: false } p ? p.Id : null;
+
         public event Action? StateChanged;
 
         /// <summary>埋め込んでいたプロセスが終了したとき（埋め込み前後どちらも）。</summary>

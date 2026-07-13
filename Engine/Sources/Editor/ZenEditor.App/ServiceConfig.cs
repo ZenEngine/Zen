@@ -26,6 +26,11 @@ namespace ZenEditor.App
             // CoreEditorModule の ContentBrowserContribution が "New Asset" を構築するより前に走らせる。
             new ZenEditor.Material.MaterialModule(),
             new ZenEditor.MaterialEditor.Integration.MaterialEditorModule(),
+            // UI レイアウト(UiLayoutAsset)の型登録は Core 側。ここはエディタ(階層+詳細)の開く経路のみ。
+            new ZenEditor.UiLayoutEditor.Integration.UiLayoutEditorModule(),
+            // Prefab: ドメイン(型登録)→ エディタ(開く経路)の順。Core は Prefab を知らない。
+            new ZenEditor.Prefab.Integration.PrefabModule(),
+            new ZenEditor.PrefabEditor.Integration.PrefabEditorModule(),
             new CoreEditorModule(), // 本体の拡張貢献(コマンド/キーマップ/メニュー)
         };
 

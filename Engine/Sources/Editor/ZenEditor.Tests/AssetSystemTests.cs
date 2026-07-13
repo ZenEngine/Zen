@@ -245,8 +245,10 @@ namespace ZenEditor.Tests
             // Import/Reimport(in-memory)テストでは DB を使わないので空のレジストリ/マウントで十分。
             var mount = new ContentMount(new List<PathPair>());
             var db = new ContentDatabase(mount, new ManagedDirectoryEnumerator(), sync: null);
-            var manager = new AssetManager(new AssetTypeRegistry(), db, mount, db, new AssetSessionRegistry());
-            return new AssetImportService(reg, roots, db, manager);
+            var types = new AssetTypeRegistry();
+            var serializer = new AssetSerializer(types);
+            var manager = new AssetManager(serializer, db, mount, db, new AssetSessionRegistry());
+            return new AssetImportService(reg, roots, db, serializer, manager);
         }
 
         private sealed class FakeImporter : AbstractAssetImporter

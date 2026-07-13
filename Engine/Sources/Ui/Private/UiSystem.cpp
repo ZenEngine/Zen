@@ -2,10 +2,16 @@
 #include "UiInputBackend.h"
 
 #include <ZnCore/Console/Console.h>
+#include <ZnCore/Logging/Log.h>
+#include <ZnCore/Misc/Paths.h>
 #include <ZnInput/Gamepad.h>
 #include <ZnUi/UiApplication.h>
+#include <ZnUi/UiLayoutHost.h>
 #include <ZnUi/UiSystem.h>
+#include <ZnFileSystem/FileHandle.h>
+#include <ZnFileSystem/IFileProvider.h>
 #include <ZnUiCore/Dsl/UiBuilders.h>
+#include <ZnUiCore/Serialization/UiLayoutSerializer.h>
 #include <ZnUiCore/Signals/UiSignalThread.h>
 
 #include <cstdio>
@@ -13,6 +19,8 @@
 namespace
 {
 	zen::UiSystem* g_uiSystem{ nullptr };
+	// cooked 資産のロードに使う ResourceManager(EngineLoop が注入。非所有)。
+	zen::ResourceManager* g_uiResources{ nullptr };
 
 	/** ui.demo のモデル(dev content)。ゲーム側 ViewModel の形の実例を兼ねる。 */
 	struct UiDemoModel final
@@ -151,6 +159,73 @@ namespace
 	zen::CVarFloat g_cvarUiScaleOverride{ u8"ui.scaleOverride", 0.0f,
 		u8"UIコンテンツスケールの強制(0=モニタDPI自動)。例: 1.5" };
 
+	// マークアップ(JSON)からの UI ロードとホットリロード(dev 経路)。
+	zen::ConsoleCommand g_cmdUiLoad{ u8"ui.load",
+		u8"UI マークアップ(JSON)を読み込んでゲームUIレイヤーへ載せる。引数: <パス>(Assets 相対も可)",
+		[](zen::Span<const zen::StringView> args)
+		{
+			if (g_uiSystem == nullptr || args.size() < 1)
+			{
+				return;
+			}
+			// 絶対/相対をそのまま試し、無ければ Assets ディレクトリ相対で探す。
+			zen::Path path{ args[0] };
+			if (!zen::IFileProvider::GetPhysicalProvider().FileExists(path))
+			{
+				path = zen::PathOps::Combine(zen::Paths::AssetDirectory(), args[0]);
+			}
+			(void)g_uiSystem->GetLayoutHost().LoadFile(path.ToView());
+		} };
+
+	zen::CVarBool g_cvarUiHotReload{ u8"ui.hotreload", true,
+		u8"UI マークアップ(ui.load したファイル)の変更を監視して自動で再構築する" };
+
+	// cooked 資産(.znasset / ResUiLayout)からの読み込み。**JSON パースは走らない**(シッピングの経路)。
+	zen::ConsoleCommand g_cmdUiLoadAsset{ u8"ui.loadasset",
+		u8"cooked UI レイアウト(.znasset)を読み込んでゲームUIレイヤーへ載せる。引数: <パス>",
+		[](zen::Span<const zen::StringView> args)
+		{
+			if (g_uiSystem == nullptr || args.size() < 1 || g_uiResources == nullptr)
+			{
+				return;
+			}
+			zen::Path path{ args[0] };
+			if (!zen::IFileProvider::GetPhysicalProvider().FileExists(path))
+			{
+				path = zen::PathOps::Combine(zen::Paths::AssetDirectory(), args[0]);
+			}
+			(void)g_uiSystem->GetLayoutHost().LoadAsset(*g_uiResources, path.ToView());
+		} };
+
+	// 現在のゲームUIレイヤーを JSON へ書き出す(DSL で組んだ画面をマークアップの雛形にする)。
+	zen::ConsoleCommand g_cmdUiSave{ u8"ui.save",
+		u8"現在のゲームUIレイヤーを JSON へ保存する。引数: <パス>",
+		[](zen::Span<const zen::StringView> args)
+		{
+			if (g_uiSystem == nullptr || args.size() < 1)
+			{
+				return;
+			}
+			const zen::ui::UiWidget* const content{ g_uiSystem->GetRoot().GetLayer(zen::ui::UiRoot::kGameLayer) };
+			if (content == nullptr)
+			{
+				return;
+			}
+			zen::String error{};
+			const zen::String json{ zen::ui::UiLayoutSerializer::SaveToJson(*content, true, &error) };
+			if (json.IsEmpty())
+			{
+				return;
+			}
+			zen::IFileProvider& files{ zen::IFileProvider::GetPhysicalProvider() };
+			const zen::Path path{ args[0] };
+			if (std::unique_ptr<zen::IFileHandle> handle{ files.OpenWrite(path) })
+			{
+				(void)handle->Write(zen::Span<const std::byte>{
+					reinterpret_cast<const std::byte*>(json.GetData()), json.Len() });
+			}
+		} };
+
 	// 起動引数(--cvars="ui.demo=1")は UiSystem 生成より前に処理されるため、要求を保留して
 	// 生成時に反映する。
 	bool g_demoRequestedBeforeInit{ false };
@@ -245,6 +320,7 @@ namespace zen
 		: _fontProvider{ std::make_unique<ImGuiFontProvider>() }
 		, _inputBackend{ std::make_unique<UiInputBackend>(*this) }
 		, _gamepadNav{ std::make_unique<GamepadNav>() }
+		, _layoutHost{ std::make_unique<UiLayoutHost>(_root, ui::UiRoot::kGameLayer) }
 	{
 		// signal(UiState::Set 等)はゲームスレッド専用。デバッグ検証の基準スレッドをここで固定する。
 		ui::UiSignalThread::SetOwningThreadToCurrent();
@@ -276,8 +352,16 @@ namespace zen
 		if (g_uiSystem == this)
 		{
 			g_uiSystem = nullptr;
+			g_uiResources = nullptr;
 			g_demoModel.reset();
 		}
+	}
+
+	void UiSystem::SetResourceManager(ResourceManager* const resources) noexcept
+	{
+		// cooked 資産の読み込み元。UiSystem 自身はリソースを持たない(コンソールコマンド ui.loadasset と
+		// 将来のゲーム側ロードが使う入口)ので、非所有ポインタを1本置くだけでよい。
+		g_uiResources = resources;
 	}
 
 	void UiSystem::DispatchInput(const float deltaSeconds)
@@ -302,6 +386,13 @@ namespace zen
 		_fontProvider->SetContentScale(scale);
 
 		_root.BeginFrame();
+
+		// マークアップのホットリロード(dev): 変更があればレイヤーを丸ごと再構築する。
+		// BeginFrame の後(=フレーム番号が進んだ後)かつ binding flush の前に置く
+		// ── このフレームの新ツリーがそのまま layout/paint へ流れる。
+		_layoutHost->SetWatchEnabled(g_cvarUiHotReload.Get());
+		_layoutHost->PollHotReload(deltaSeconds);
+
 		_root.SetViewportSize(Vector2f{
 			static_cast<float>(viewportWidth) / scale, static_cast<float>(viewportHeight) / scale });
 		// binding が目標を書く → 遷移が同フレームで dt ぶん進む → レイアウト/描画に反映、の順。

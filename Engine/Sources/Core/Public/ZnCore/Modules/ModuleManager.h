@@ -2,6 +2,7 @@
 
 #include <ZnCore/CoreApi.h>
 #include <ZnCore/Modules/IModule.h>
+#include <ZnCore/Modules/ModuleBoilerplate.h>
 #include <ZnCore/Memory/Memory.h>
 #include <ZnCore/Misc/Api.h>
 #include <ZnCore/Misc/CommandLine.h>
@@ -78,7 +79,10 @@ namespace zen
 //----------------------------------------------------------------------
 #if ZEN_MONOLITHIC && !defined(ZEN_DYNAMIC_MODULE)
 
+// 静的registrarのTUはどこからも参照されないため、ZEN_MODULE_BOILERPLATE のアンカーを同じTUに
+// 埋め、ビルドシステムの /INCLUDE で確実にリンクさせる(詳細は ModuleBoilerplate.h)。
 #define ZEN_IMPLEMENT_MODULE(ImplClass, ModuleName)                                                  \
+	ZEN_MODULE_BOILERPLATE(ModuleName)                                                               \
 	namespace zen_modules                                                                            \
 	{                                                                                                \
 		static ::zen::IModule* ZenCreateModule_##ModuleName() { return new ImplClass(); }            \
@@ -95,7 +99,10 @@ namespace zen
 
 #else // DLLモジュール
 
+// DLL は自オブジェクトを直接リンクするのでアンカー不要だが、同名モジュールが static lib になる
+// 構成(モノリシック)と /INCLUDE の解決を揃えるため、アンカーはどちらの変種でも定義する。
 #define ZEN_IMPLEMENT_MODULE(ImplClass, ModuleName)                                                  \
+	ZEN_MODULE_BOILERPLATE(ModuleName)                                                               \
 	ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()                                                          \
 	extern "C" __declspec(dllexport) ::zen::IModule* InitializeModule(::zen::CommandLine* commandLine) \
 	{                                                                                                \

@@ -20,12 +20,16 @@ namespace ZenEditor.App.Plugins
             services.AddSingleton<IModuleContribution, OutlinerStressContribution>();
             services.AddSingleton<IModuleContribution, DetailsContribution>();
             services.AddSingleton<IModuleContribution, ContentBrowserContribution>();
+            services.AddSingleton<IModuleContribution, ReferenceViewerContribution>(); // 右クリック > Reference Viewer
+
             services.AddSingleton<IModuleContribution, EntityContribution>();
             services.AddSingleton<IModuleContribution, ImportIntoLevelContribution>();
             services.AddSingleton<IModuleContribution, ScenePropertyDirtyContribution>();
             services.AddSingleton<IModuleContribution, SceneSyncContribution>();
             services.AddSingleton<IModuleContribution, SelectionSyncContribution>(); // 選択⇔ランタイム(ピック/アウトライン)
+            services.AddSingleton<IModuleContribution, GizmoTransformSyncContribution>(); // ギズモ書き戻し(ランタイム → エディタ)
             services.AddSingleton<IModuleContribution, RenderGraphDumpContribution>(); // Tools > RenderGraph Dump (HTML)
+            services.AddSingleton<IModuleContribution, ScriptingContribution>(); // Tools > Scripts(New C# Script/Build/IDE + schema ライブ反映)
         }
     }
 }

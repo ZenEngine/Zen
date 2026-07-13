@@ -8,8 +8,10 @@ namespace zen::ui
 	* 進捗/ゲージバー。fill(0..1)はアニメ可能で、`.Transition(UiProgressBar::kFillProperty, ...)`
 	* を宣言すると値の変更が現在値からの中断可能ブレンドになる(HPバーの追従等)。
 	*/
+	ZNCLASS()
 	class ZNUICORE_API UiProgressBar final : public UiWidget
 	{
+		ZEN_REFLECT_BODY()
 	public:
 		static constexpr UiPropertyId kFillProperty{ 1 };
 
@@ -35,8 +37,14 @@ namespace zen::ui
 
 	private:
 		UiAnimatedValue _fill{ 1 };
+
+		ZNPROPERTY()
 		UiColor _fillColor{ 0.35f, 0.75f, 1.0f, 1.0f };
+
+		ZNPROPERTY()
 		UiColor _backgroundColor{ 0.0f, 0.0f, 0.0f, 0.5f };
+
+		ZNPROPERTY()
 		float _cornerRadius{ 4.0f };
 	};
 }

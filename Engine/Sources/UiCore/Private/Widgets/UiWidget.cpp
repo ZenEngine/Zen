@@ -38,6 +38,18 @@ namespace zen::ui
 		return slot != nullptr ? *slot : nullptr;
 	}
 
+	void UiWidget::AddChildFromData(std::unique_ptr<UiWidget> /*child*/)
+	{
+		// 子を取れない型(リーフ)にマークアップが子を書いた=データ側の誤り。
+		ZEN_ASSERT_MSG(false, u8"このウィジェットは子を受け取れない(AcceptsChildren=false)");
+	}
+
+	void UiWidget::OnPropertiesChanged()
+	{
+		InvalidateLayout();
+		InvalidatePaint();
+	}
+
 	void UiWidget::SetEnabled(const bool enabled)
 	{
 		if (_enabled == enabled)

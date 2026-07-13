@@ -23,9 +23,13 @@ namespace ZenEditor.Core
         public const string SavedFolder = "Saved";
         public const string ConfigFolder = "Config";
         public const string IntermediateFolder = "Intermediate";
+        public const string ScriptsFolder = "Scripts";
 
         /// <summary>コンテンツの仮想ルート(固定)。</summary>
         public const string ContentVirtualRoot = "/Game";
+
+        /// <summary>C# スクリプトの仮想ルート(固定)。実体は ProjectDir/Scripts(生 .cs=非 znasset)。</summary>
+        public const string ScriptsVirtualRoot = "/Scripts";
 
         // 起動時に一度構成する状態(未構成の既定: エンジン= exe 直下、プロジェクト= 無し)。
         private static string _engineDir = PathHelper.Normalize(AppContext.BaseDirectory);
@@ -84,6 +88,20 @@ namespace ZenEditor.Core
         public static string ReflectionSchemaFile =>
             PathHelper.Combine(PathHelper.Combine(IntermediateDir, "Reflection"), "schema.json");
 
+        /// <summary>C# スクリプト型スキーマ(ランタイムの ZenManaged が起動時に出力)のパス。
+        /// 無ければスクリプト型なしで起動する(任意ファイル)。Intermediate/Reflection/scripts.schema.json。</summary>
+        public static string ScriptSchemaFile =>
+            PathHelper.Combine(PathHelper.Combine(IntermediateDir, "Reflection"), "scripts.schema.json");
+
+        /// <summary>C# ゲームスクリプト(.cs + csproj)の置き場(ProjectDir/Scripts)。プロジェクト無しは空。</summary>
+        public static string ProjectScriptsDir => HasProject ? PathHelper.Combine(_projectDir, ScriptsFolder) : string.Empty;
+
+        /// <summary>ゲームスクリプトアセンブリの規約パス(ProjectDir/Binaries/Managed/Game.dll)。
+        /// ランタイムの scripts オプション/ZenManaged の schema 出力導出と一致させること。プロジェクト無しは空。</summary>
+        public static string ProjectGameAssemblyFile => HasProject
+            ? PathHelper.Combine(PathHelper.Combine(PathHelper.Combine(_projectDir, "Binaries"), "Managed"), "Game.dll")
+            : string.Empty;
+
         /// <summary>プラグイン探索ルート: エンジン同梱 → プロジェクト固有(あれば)の順。</summary>
         public static IEnumerable<string> PluginSearchDirs
         {
@@ -100,10 +118,16 @@ namespace ZenEditor.Core
         /// <summary>Saved 配下のサブディレクトリ(Cooked / CookDebug 等)のパス。書込み側がディレクトリを作る。</summary>
         public static string SavedSubDir(string name) => PathHelper.Combine(SavedDir, name);
 
-        /// <summary>コンテンツマウントの根(仮想 /Game → プロジェクトの Assets)。プロジェクト無しは空。</summary>
+        /// <summary>コンテンツマウントの根(仮想 /Game → Assets、/Scripts → Scripts)。プロジェクト無しは空。
+        /// /Scripts の実ディレクトリは ScriptingContribution が起動時(初回スキャン前)に掘る
+        /// (ContentDatabase は存在しないルートを scan/watch とも安全にスキップする)。</summary>
         public static IReadOnlyList<PathPair> ContentRoots =>
             HasProject
-                ? new[] { new PathPair { RootPath = ContentVirtualRoot, ContentPath = ProjectContentDir } }
+                ? new[]
+                {
+                    new PathPair { RootPath = ContentVirtualRoot, ContentPath = ProjectContentDir },
+                    new PathPair { RootPath = ScriptsVirtualRoot, ContentPath = ProjectScriptsDir },
+                }
                 : Array.Empty<PathPair>();
     }
 }

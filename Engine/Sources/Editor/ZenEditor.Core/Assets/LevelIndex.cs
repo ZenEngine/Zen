@@ -4,9 +4,9 @@ using ZenEditor.Reflection.Entities;
 namespace ZenEditor.Core.Assets
 {
     /// <summary>
-    /// <see cref="LevelDocument"/> の O(1) 索引。EntityId/ComponentId → 実体 + 親子関係を引く。
+    /// <see cref="EntityDocument"/> の O(1) 索引。EntityId/ComponentId → 実体 + 親子関係を引く。
     /// 3万 Entity 規模でも参照等価のツリー走査を避けて同定・同期できるようにする。
-    /// 索引の維持は LevelDocument(の変更コマンド)が責任を持つ。
+    /// 索引の維持は EntityDocument(の変更コマンド)が責任を持つ。
     /// </summary>
     public sealed class LevelIndex
     {
@@ -32,8 +32,8 @@ namespace ZenEditor.Core.Assets
             _components.Clear();
         }
 
-        /// <summary>LevelAsset 全体から索引を作り直す。</summary>
-        public void Rebuild(LevelAsset world)
+        /// <summary>アセット(レベル / Prefab)全体から索引を作り直す。派生エンティティも索引に入る。</summary>
+        public void Rebuild(EntityAsset world)
         {
             Clear();
             foreach (Entity root in world.Entities)

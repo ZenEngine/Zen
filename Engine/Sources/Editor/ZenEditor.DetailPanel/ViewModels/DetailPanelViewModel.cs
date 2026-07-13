@@ -75,7 +75,7 @@ namespace ZenEditor.DetailPanel.ViewModels
         private readonly IClipboardService? _clipboard;
 
         // エンティティ選択時に「コンポーネント別にグループ化 + Add Component」を出すための依存。
-        // scene = コンポーネント追加/削除を LevelDocument 経由(index/undo/dirty 一括)で行う入口。
+        // scene = コンポーネント追加/削除を EntityDocument 経由(index/undo/dirty 一括)で行う入口。
         // factory = 追加候補の列挙とコンポーネント実体の生成。どちらも主 detail panel でのみ注入される。
         private readonly ISceneService? _scene;
         private readonly EntityFactory? _factory;
@@ -230,6 +230,13 @@ namespace ZenEditor.DetailPanel.ViewModels
         /// ホストが編集中オブジェクトへライブ反映するために購読する。</summary>
         public event Action? ValueChanged;
 
+        /// <summary>
+        /// 行の「元の値」の供給元(<see cref="DetailRowContext.Baseline"/>)。ホストが差し替える。
+        /// 未設定ならスキーマ既定が基準。Prefab インスタンスを編集しているときはテンプレートの値を返す実装が
+        /// 挿さり、変更マーク(太字)と Reset が "Revert to Prefab" になる(基盤は Prefab を知らない)。
+        /// </summary>
+        public Func<IPropertyTarget, Property, PropertyValue?>? Baseline { get; set; }
+
         private DetailRowContext Context() => new()
         {
             Registry = _registry,
@@ -237,6 +244,7 @@ namespace ZenEditor.DetailPanel.ViewModels
             RequestRebuild = RebuildAll,
             Undo = _undo,
             ValueChanged = () => ValueChanged?.Invoke(),
+            Baseline = Baseline,
         };
 
         /// <summary>
@@ -273,7 +281,7 @@ namespace ZenEditor.DetailPanel.ViewModels
         /// </summary>
         private List<DetailRow> BuildComponentGroups(Entity entity)
         {
-            // Add/Remove は LevelDocument(このシーンに属するとき)経由でのみ。編集不能なら見出しに削除を出さない。
+            // Add/Remove は EntityDocument(このシーンに属するとき)経由でのみ。編集不能なら見出しに削除を出さない。
             bool editable = _scene?.ActiveDocument is { } doc && doc.Index.TryGetEntity(entity.Id, out _);
 
             var rows = new List<DetailRow>();
@@ -424,7 +432,7 @@ namespace ZenEditor.DetailPanel.ViewModels
             }
         }
 
-        /// <summary>選択中エンティティへ指定型のコンポーネントを追加する(LevelDocument 経由 = index/undo/dirty 一括)。</summary>
+        /// <summary>選択中エンティティへ指定型のコンポーネントを追加する(EntityDocument 経由 = index/undo/dirty 一括)。</summary>
         [RelayCommand]
         private void AddComponent(string typeName)
         {
@@ -442,7 +450,7 @@ namespace ZenEditor.DetailPanel.ViewModels
             RebuildAll(forceExpandKey: null);
         }
 
-        /// <summary>選択中エンティティからコンポーネントを取り除く(LevelDocument 経由)。</summary>
+        /// <summary>選択中エンティティからコンポーネントを取り除く(EntityDocument 経由)。</summary>
         [RelayCommand]
         private void RemoveComponent(ComponentInstance component)
         {

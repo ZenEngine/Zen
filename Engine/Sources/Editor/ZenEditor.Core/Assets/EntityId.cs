@@ -5,7 +5,7 @@ namespace ZenEditor.Core.Assets
     /// <summary>
     /// エンティティ(<see cref="Entity"/>)の安定 ID。世界(レベル)内で一意・永続(将来)。
     /// 参照等価や配列 index ではなくこれで同定し、Runtime replica と対応付ける。<c>0 = None</c>。
-    /// 採番権は編集モデル(LevelDocument)側。上位ビットは Runtime 発生(Play 中 spawn 等)用に予約する。
+    /// 採番権は編集モデル(EntityDocument)側。上位ビットは Runtime 発生(Play 中 spawn 等)用に予約する。
     /// </summary>
     public readonly record struct EntityId(ulong Value) : IComparable<EntityId>
     {

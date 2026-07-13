@@ -1,0 +1,73 @@
+{
+  "type": "UiOverlay",
+  "children": [
+    {
+      "type": "UiStackPanel",
+      "properties": {
+        "_spacing": 10.0,
+        "_layoutParams": {
+          "margin": { "left": 32.0, "top": 32.0, "right": 32.0, "bottom": 32.0 },
+          "anchors": { "min": { "_x": 0.0, "_y": 0.0 }, "max": { "_x": 0.0, "_y": 0.0 } }
+        }
+      },
+      "children": [
+        {
+          "type": "UiTextBlock",
+          "properties": {
+            "_text": "ホットリロードで差し替え済み",
+            "_font": { "size": 34.0 },
+            "_color": { "r": 0.55, "g": 1.0, "b": 0.75, "a": 1.0 }
+          }
+        },
+        {
+          "type": "UiProgressBar",
+          "properties": {
+            "_preferredSize": { "_x": 340.0, "_y": 20.0 },
+            "_cornerRadius": 8.0,
+            "_fillColor": { "r": 0.95, "g": 0.4, "b": 0.35, "a": 1.0 },
+            "_backgroundColor": { "r": 0.05, "g": 0.05, "b": 0.08, "a": 0.9 }
+          }
+        },
+        {
+          "type": "UiButton",
+          "properties": {
+            "_preferredSize": { "_x": 220.0, "_y": 48.0 },
+            "_cornerRadius": 10.0,
+            "_hoverScale": 1.05,
+            "_pressedScale": 0.97,
+            "_normalColor": { "r": 0.18, "g": 0.30, "b": 0.42, "a": 0.95 },
+            "_shadow": {
+              "size": 14.0,
+              "offset": { "_x": 0.0, "_y": 4.0 },
+              "color": { "r": 0.0, "g": 0.0, "b": 0.0, "a": 0.55 }
+            }
+          },
+          "children": [
+            {
+              "type": "UiTextBlock",
+              "properties": {
+                "_text": "ホットリロード可",
+                "_font": { "size": 20.0 },
+                "_layoutParams": {
+                  "anchors": { "min": { "_x": 0.5, "_y": 0.5 }, "max": { "_x": 0.5, "_y": 0.5 } }
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "UiTextBlock",
+      "properties": {
+        "_text": "ui.load / ui.hotreload",
+        "_font": { "size": 18.0 },
+        "_color": { "r": 0.7, "g": 0.8, "b": 1.0, "a": 1.0 },
+        "_layoutParams": {
+          "margin": { "left": 24.0, "top": 24.0, "right": 24.0, "bottom": 24.0 },
+          "anchors": { "min": { "_x": 1.0, "_y": 1.0 }, "max": { "_x": 1.0, "_y": 1.0 } }
+        }
+      }
+    }
+  ]
+}

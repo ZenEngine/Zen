@@ -1,3 +1,4 @@
+using System.IO;
 
 namespace Zen
 {
@@ -25,6 +26,14 @@ namespace Zen
             // 入力イベント型(InputTypes/InputReply)のみ使用する。RHI/ImGui/Engine へは依存しない
             // (ウィジェットツリー・レイアウト・binding・アニメはヘッドレスでテスト可能に保つ)。
             conf.AddPublicDependency<AppCoreProject>(target);
+            // マークアップ資産(ウィジェットツリー ⇔ JSON)。リフレクション駆動の構造化シリアライズ。
+            conf.AddPrivateDependency<FileSystemProject>(target);
+            conf.AddPrivateDependency<JsonProject>(target);
+
+            // ZenHeaderTool: ZNCLASS/ZNPROPERTY 等のマーカーから <Module>.generated.cpp を再生成する。
+            string headerToolExe = Path.Combine(HostToolsTargetPath, "win64", "Zen-HeaderTool.exe");
+            string sourcesRoot = Path.Combine(Globals.RootDirectory, "Sources");
+            conf.EventPreBuild.Add("\"" + headerToolExe + "\" \"" + sourcesRoot + "\"");
         }
     }
 }

@@ -1,0 +1,38 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:model="clr-namespace:ZenEditor.UiLayoutEditor.Model"
+             x:Class="ZenEditor.UiLayoutEditor.Views.UiLayoutEditorView">
+
+  <Grid ColumnDefinitions="320,4,*" RowDefinitions="Auto,*">
+
+    <!-- ツールバー: 追加(パレット=スキーマ由来のウィジェット型)/削除/保存 -->
+    <StackPanel Grid.Row="0" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="6" Spacing="6">
+      <ComboBox Name="PaletteBox" Width="180" ItemsSource="{Binding Palette}"
+                SelectedIndex="0" ToolTip.Tip="選択ウィジェットの子として追加する型" />
+      <Button Name="AddButton" Content="追加" />
+      <Button Name="DeleteButton" Content="削除" />
+      <Button Name="SaveButton" Content="保存 (Ctrl+S)" />
+      <TextBlock Name="ErrorText" VerticalAlignment="Center" Foreground="#E06C75"
+                 Text="{Binding Error}" />
+    </StackPanel>
+
+    <!-- 階層パネル: ウィジェットツリー -->
+    <TreeView Grid.Row="1" Grid.Column="0" Name="Hierarchy"
+              ItemsSource="{Binding Roots}"
+              SelectedItem="{Binding SelectedNode, Mode=TwoWay}">
+      <TreeView.ItemTemplate>
+        <TreeDataTemplate ItemsSource="{Binding Children}" DataType="model:UiWidgetNode">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <TextBlock Text="{Binding DisplayName}" />
+            <TextBlock Text="{Binding Type.Name}" Opacity="0.5" />
+          </StackPanel>
+        </TreeDataTemplate>
+      </TreeView.ItemTemplate>
+    </TreeView>
+
+    <GridSplitter Grid.Row="1" Grid.Column="1" Background="#20FFFFFF" />
+
+    <!-- 詳細パネル: 選択ウィジェットのプロパティ(reflection schema 駆動) -->
+    <ContentControl Grid.Row="1" Grid.Column="2" Name="DetailHost" />
+  </Grid>
+</UserControl>

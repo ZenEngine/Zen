@@ -1,0 +1,187 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using ZenEditor.Reflection;
+
+namespace ZenEditor.Prefab
+{
+    /// <summary>
+    /// コンポーネント内のフィールドを**葉の粒度**で指すパス(<c>_translation._x</c> / <c>_overrideMaterials[0]</c>)と、
+    /// その diff / 適用。
+    ///
+    /// <para>
+    /// 葉の粒度にするのは、テンプレート側の変更とインスタンス側の上書きが**同じ struct の別成分**だったときに
+    /// 両方を生かすため(フィールドまるごとを上書きとして持つと、片方が黙って消える)。
+    /// </para>
+    ///
+    /// <para>
+    /// diff は **schema-aware**: <see cref="TypeRegistry.GetAllFields"/> を回し、どちらかに欠けている
+    /// フィールドは「スキーマ既定」とみなす。<see cref="StructValue"/> 同士の丸ごと比較はしない
+    /// (フィールド集合や配列長の一致を前提にしてしまい、スキーマが動いた瞬間に静かに壊れる)。
+    /// </para>
+    /// </summary>
+    public static class FieldPath
+    {
+        /// <summary>1 つの上書き(葉のパス + 値 + その型)。</summary>
+        public readonly record struct Override(string Path, PropertyValue Value, ZnTypeRef Type);
+
+        /// <summary>baseline(テンプレート)と current(インスタンスの現状)の差分を葉の単位で列挙する。</summary>
+        public static IEnumerable<Override> Diff(
+            TypeRegistry registry, ZnClass cls, StructValue baseline, StructValue current)
+        {
+            foreach (Property field in registry.GetAllFields(cls))
+            {
+                PropertyValue b = baseline.Field(field.Name) ?? DefaultOf(registry, field);
+                PropertyValue c = current.Field(field.Name) ?? DefaultOf(registry, field);
+                foreach (Override result in DiffValue(registry, field.Name, field.Type, b, c))
+                {
+                    yield return result;
+                }
+            }
+        }
+
+        private static IEnumerable<Override> DiffValue(
+            TypeRegistry registry, string path, ZnTypeRef type, PropertyValue baseline, PropertyValue current)
+        {
+            switch (type.Kind)
+            {
+                case TypeKind.Struct
+                    when registry.Resolve(type) is ZnStruct st
+                         && baseline is StructValue bs && current is StructValue cs:
+                    foreach (Property field in st.Fields)
+                    {
+                        PropertyValue b = bs.Field(field.Name) ?? DefaultOf(registry, field);
+                        PropertyValue c = cs.Field(field.Name) ?? DefaultOf(registry, field);
+                        foreach (Override result in DiffValue(registry, $"{path}.{field.Name}", field.Type, b, c))
+                        {
+                            yield return result;
+                        }
+                    }
+                    break;
+
+                case TypeKind.Array or TypeKind.Set when type.Element is { } element:
+                    // 長さが同じなら要素ごとに降りる(片方だけ違う要素を上書きにできる)。
+                    // 長さが違う = 構造が違うので、配列まるごとを 1 つの上書きにする。
+                    if (baseline is ArrayValue ba && current is ArrayValue ca && ba.Items.Count == ca.Items.Count)
+                    {
+                        for (int i = 0; i < ca.Items.Count; i++)
+                        {
+                            foreach (Override result in DiffValue(
+                                registry, $"{path}[{i}]", element, ba.Items[i], ca.Items[i]))
+                            {
+                                yield return result;
+                            }
+                        }
+                    }
+                    else if (!PropertyValueComparer.Equal(baseline, current))
+                    {
+                        yield return new Override(path, current, type);
+                    }
+                    break;
+
+                default:
+                    if (!PropertyValueComparer.Equal(baseline, current))
+                    {
+                        yield return new Override(path, current, type);
+                    }
+                    break;
+            }
+        }
+
+        /// <summary>上書き(パス + JSON)をコンポーネントの値へ適用する。宛先が解決できなければ false(壊れた上書きは無視)。</summary>
+        public static bool TryApply(
+            TypeRegistry registry, ZnClass cls, StructValue target, string path, string valueJson)
+        {
+            IReadOnlyList<string> tokens = Tokenize(path);
+            if (tokens.Count == 0
+                || registry.GetAllFields(cls).FirstOrDefault(f => f.Name == tokens[0]) is not { } field)
+            {
+                return false;
+            }
+
+            ZnTypeRef type = field.Type;
+            PropertyValue current = target.Field(field.Name) ?? DefaultOf(registry, field);
+            target.Fields[field.Name] = current;
+            Action<PropertyValue> assign = value => target.Fields[field.Name] = value;
+
+            for (int i = 1; i < tokens.Count; i++)
+            {
+                string token = tokens[i];
+                if (token.StartsWith('['))
+                {
+                    if (current is not ArrayValue array
+                        || type.Element is not { } element
+                        || !int.TryParse(token.AsSpan(1, token.Length - 2), out int index)
+                        || index < 0 || index >= array.Items.Count)
+                    {
+                        return false;
+                    }
+                    type = element;
+                    assign = value => array.Items[index] = value;
+                    current = array.Items[index];
+                    continue;
+                }
+
+                if (current is not StructValue structValue
+                    || registry.Resolve(type) is not ZnStruct st
+                    || st.Fields.FirstOrDefault(f => f.Name == token) is not { } member)
+                {
+                    return false;
+                }
+                type = member.Type;
+                PropertyValue child = structValue.Field(token) ?? DefaultOf(registry, member);
+                structValue.Fields[token] = child;
+                assign = value => structValue.Fields[token] = value;
+                current = child;
+            }
+
+            if (PropertyValueJson.Import(valueJson, type, registry) is not { } imported)
+            {
+                return false; // 型が変わった等 —— 上書きを捨てて既定のまま(落とさない)
+            }
+            assign(imported);
+            return true;
+        }
+
+        // "_a.b[2]._c" → ["_a", "b", "[2]", "_c"]
+        private static IReadOnlyList<string> Tokenize(string path)
+        {
+            var tokens = new List<string>();
+            int start = 0;
+            for (int i = 0; i < path.Length; i++)
+            {
+                char c = path[i];
+                if (c == '.')
+                {
+                    Emit(i);
+                    start = i + 1;
+                }
+                else if (c == '[')
+                {
+                    Emit(i);
+                    int close = path.IndexOf(']', i);
+                    if (close < 0)
+                    {
+                        return Array.Empty<string>();
+                    }
+                    tokens.Add(path[i..(close + 1)]);
+                    i = close;
+                    start = close + 1;
+                }
+            }
+            Emit(path.Length);
+            return tokens;
+
+            void Emit(int end)
+            {
+                if (end > start)
+                {
+                    tokens.Add(path[start..end]);
+                }
+            }
+        }
+
+        private static PropertyValue DefaultOf(TypeRegistry registry, Property field) =>
+            field.Default?.Clone() ?? DefaultValues.ForType(registry, field.Type);
+    }
+}

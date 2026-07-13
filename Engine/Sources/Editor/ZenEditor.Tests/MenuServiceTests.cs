@@ -196,6 +196,41 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void AddItem_SameId_OverwritesInsteadOfDuplicating()
+        {
+            var (menus, commands, _) = NewMenus();
+            Cmd(commands, "x", "X");
+
+            // 複数の貢献が同じサブメニュー入口(例: Tools)を宣言しても 1 項目に潰れる。
+            menus.Menu(MenuIds.MainMenu).Section("Tools").AddSubMenu("Tools", "MainMenu/Tools", "Tools", order: 500);
+            menus.Menu(MenuIds.MainMenu).Section("Tools").AddSubMenu("Tools", "MainMenu/Tools", "Tools", order: 500);
+            menus.Menu(MenuIds.MainMenu).Section("Tools").AddSubMenu("Tools", "MainMenu/Tools", "Tools", order: 500);
+            menus.Menu("MainMenu/Tools").Section("S").Add("x");
+
+            var nodes = menus.Build(MenuIds.MainMenu, Ctx());
+
+            Assert.Single(nodes);
+            Assert.Equal("Tools", nodes[0].Label);
+            Assert.Equal("X", nodes[0].Children[0].Label);
+        }
+
+        [Fact]
+        public void AddItem_SameId_KeepsFirstPlacement()
+        {
+            var (menus, commands, _) = NewMenus();
+            Cmd(commands, "a", "A");
+            Cmd(commands, "b", "B");
+            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "a", CommandId = "a", Section = "S1", Order = 0 });
+            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "b", CommandId = "b", Section = "S1", Order = 10 });
+            // 再宣言の Section/Order は無視され、最初の配置(先頭)に留まる。
+            menus.AddItem(MenuIds.MainMenu, new MenuItemEntry { Id = "a", CommandId = "a", Section = "S1", Order = 99 });
+
+            var nodes = menus.Build(MenuIds.MainMenu, Ctx());
+
+            Assert.Equal(new[] { "A", "B" }, nodes.Select(n => n.Label).ToArray());
+        }
+
+        [Fact]
         public void Changed_FiresOnAddItem()
         {
             var (menus, _, _) = NewMenus();

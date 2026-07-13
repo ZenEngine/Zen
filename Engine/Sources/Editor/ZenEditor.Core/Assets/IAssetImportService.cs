@@ -66,17 +66,20 @@ namespace ZenEditor.Core.Assets
         private readonly IAssetImporterRegistry _importers;
         private readonly ISourceRootRegistry _roots;
         private readonly IContentStore _content;
-        private readonly AssetManager _manager;
+        private readonly AssetSerializer _serializer;
+        private readonly IAssetManager _manager; // その場リインポートの事後処理(NotifyExternalOverwrite)に使う
 
         public AssetImportService(
             IAssetImporterRegistry importers,
             ISourceRootRegistry roots,
             IContentStore content,
-            AssetManager manager)
+            AssetSerializer serializer,
+            IAssetManager manager)
         {
             _importers = importers;
             _roots = roots;
             _content = content;
+            _serializer = serializer;
             _manager = manager;
         }
 
@@ -140,7 +143,7 @@ namespace ZenEditor.Core.Assets
                 return null;
             }
             string editorMetadata = JsonSerializer.Serialize(new AssetImportInfo { Source = sourceAbsolutePath });
-            byte[] bytes = _manager.Serialize(outcome.Result.Assets[0], AssetId.New(), editorMetadata);
+            byte[] bytes = _serializer.Write(outcome.Result.Assets[0], AssetId.New(), editorMetadata);
             return _content.TryWriteAsset(targetFolderVirtual, fileName, bytes, out string newVirtual) ? newVirtual : null;
         }
 
@@ -219,15 +222,20 @@ namespace ZenEditor.Core.Assets
             }
 
             // identity(AssetId)と import 情報を保ったまま、その場の .znasset を再生成。
+            Asset reimported = outcome.Result.Assets[0];
             try
             {
-                byte[] bytes = _manager.Serialize(outcome.Result.Assets[0], header.AssetId, header.EditorMetadata);
+                byte[] bytes = _serializer.Write(reimported, header.AssetId, header.EditorMetadata);
                 File.WriteAllBytes(assetRealPath, bytes);
             }
             catch (IOException)
             {
                 return false;
             }
+            // SaveAsync を経ない直書きなので事後処理を通す: ロード済みキャッシュを新インスタンスへ
+            // 差し替え、dirty を解除し、Saved 発火でランタイムのホットリロードへ繋ぐ
+            // (これが無いと、開いているエディタ/ランタイムは古いままになる)。
+            _manager.NotifyExternalOverwrite(header.AssetId, reimported);
             return true;
         }
 

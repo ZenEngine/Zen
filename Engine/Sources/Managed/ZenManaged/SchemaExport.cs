@@ -1,0 +1,321 @@
+using System.Numerics;
+using System.Reflection;
+using System.Text.Json;
+
+namespace ZenManaged;
+
+/// <summary>
+/// スクリプト型の schema JSON エミッタ(エディタ統合用)。C++ の SchemaDump コマンドレットと
+/// **同一の JSON v1 形式**で書く: エディタの ReflectionSchemaLoader がそのまま読めて、スクリプト型が
+/// `EntityComponent` 派生の ZnClass としてマージされる=Add Component 一覧と詳細パネルに自動で出る。
+///
+/// 対応メンバ型:
+///  - スカラー: bool/int/long/float/double/string
+///  - エンジン struct 参照: Vector3(→Vector3f)/Quaternion(→Quaternion)/Color(→LinearColor)。
+///    C++ schema 側の既存 ZnStruct を名前参照する=エディタの既存 struct エディタで描画される
+///  - enum: C# enum(schema へ category:"enum" として同時出力)
+///  - AssetRef(+[AssetType] 必須): kind ResourceRef=エディタのアセットピッカー
+///  - List&lt;T&gt; / T[]: kind Vector(+element)
+///  - ユーザー struct(public フィールドを持つ値型): record として同時出力(再帰)
+/// default は既定構築インスタンスから読む(C# の初期化子がエディタの初期値になる)。
+/// </summary>
+internal static class SchemaExport
+{
+    public static void Write(string outPath, IReadOnlyList<Type> scriptTypes)
+    {
+        string? directory = Path.GetDirectoryName(outPath);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        var sorted = new List<Type>(scriptTypes);
+        sorted.Sort((a, b) => string.CompareOrdinal(a.FullName, b.FullName)); // 決定論的出力
+
+        // スクリプト型が参照する enum / ユーザー struct を収集する(スクリプト型の後に同時出力)。
+        var referenced = new SortedDictionary<string, Type>(StringComparer.Ordinal);
+        foreach (Type type in sorted)
+        {
+            CollectReferencedTypes(type, referenced);
+        }
+
+        using var stream = File.Create(outPath);
+        using var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true });
+
+        writer.WriteStartObject();
+        writer.WriteNumber("schemaVersion", 1);
+        writer.WriteString("generator", "ZenManaged ScriptSchema");
+        writer.WriteStartArray("types");
+        foreach (Type type in sorted)
+        {
+            WriteRecord(writer, type, superName: "EntityComponent");
+        }
+        foreach ((_, Type type) in referenced)
+        {
+            if (type.IsEnum)
+            {
+                WriteEnum(writer, type);
+            }
+            else
+            {
+                WriteRecord(writer, type, superName: null); // ユーザー struct(継承なし=ZnStruct に分類される)
+            }
+        }
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+    }
+
+    // ===== 型の走査 =====
+
+    private static void CollectReferencedTypes(Type type, SortedDictionary<string, Type> into)
+    {
+        foreach ((_, Type memberType, _) in EnumerateMembers(type))
+        {
+            CollectFromMemberType(memberType, into);
+        }
+    }
+
+    private static void CollectFromMemberType(Type type, SortedDictionary<string, Type> into)
+    {
+        Type effective = ElementTypeOf(type) ?? type;
+        if (effective.IsEnum || IsUserStruct(effective))
+        {
+            if (effective.FullName != null && into.TryAdd(effective.FullName, effective) && IsUserStruct(effective))
+            {
+                CollectReferencedTypes(effective, into); // ネスト struct を再帰収集
+            }
+        }
+    }
+
+    /// <summary>schema に出す public メンバ(フィールド+読み書き可能プロパティ)を列挙する。</summary>
+    private static IEnumerable<(string Name, Type Type, object? Default)> EnumerateMembers(Type type)
+    {
+        object? defaults = null;
+        try { defaults = Activator.CreateInstance(type); } catch { /* 既定値なしで出力 */ }
+
+        foreach (FieldInfo field in type.GetFields(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (field.DeclaringType == typeof(ZScript))
+            {
+                continue;
+            }
+            yield return (field.Name, field.FieldType, defaults != null ? field.GetValue(defaults) : null);
+        }
+        foreach (PropertyInfo property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (property.DeclaringType == typeof(ZScript)
+                || property.GetMethod is not { IsPublic: true } || property.SetMethod is not { IsPublic: true })
+            {
+                continue;
+            }
+            yield return (property.Name, property.PropertyType, defaults != null ? property.GetValue(defaults) : null);
+        }
+    }
+
+    // ===== record / enum の出力 =====
+
+    private static void WriteRecord(Utf8JsonWriter writer, Type type, string? superName)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("name", type.FullName);
+        writer.WriteNumber("id", Fnv1a32(type.FullName!));
+        writer.WriteString("category", "record");
+        if (superName != null)
+        {
+            writer.WriteString("super", superName);
+        }
+        writer.WriteBoolean("constructible", true);
+        writer.WriteStartArray("fields");
+        foreach ((string name, Type memberType, object? defaultValue) in EnumerateMembers(type))
+        {
+            WriteField(writer, type, name, memberType, defaultValue);
+        }
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+    }
+
+    private static void WriteEnum(Utf8JsonWriter writer, Type type)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("name", type.FullName);
+        writer.WriteNumber("id", Fnv1a32(type.FullName!));
+        writer.WriteString("category", "enum");
+        writer.WriteString("underlying", "Int32");
+        writer.WriteStartArray("values");
+        foreach (object value in Enum.GetValues(type))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("name", value.ToString());
+            writer.WriteNumber("value", Convert.ToInt64(value));
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+    }
+
+    // ===== フィールドの出力 =====
+
+    private static void WriteField(Utf8JsonWriter writer, Type owner, string name, Type memberType, object? defaultValue)
+    {
+        Type? elementType = ElementTypeOf(memberType);
+        if (elementType != null)
+        {
+            // 配列/List: kind Vector + element 記述(default は出さない=C++ SchemaDump と同じ)。
+            if (DescribeType(owner, name, elementType) is not { } element)
+            {
+                return; // 要素が未対応型なら出さない
+            }
+            writer.WriteStartObject();
+            writer.WriteString("name", name);
+            writer.WriteString("kind", "Vector");
+            writer.WriteStartObject("element");
+            WriteTypeDesc(writer, element);
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+            return;
+        }
+
+        if (DescribeType(owner, name, memberType) is not { } desc)
+        {
+            return; // 未対応型はエディタに出さない(ZTBS 適用側とも対応が取れる)
+        }
+        writer.WriteStartObject();
+        writer.WriteString("name", name);
+        WriteTypeDesc(writer, desc);
+        WriteDefault(writer, desc, memberType, defaultValue);
+        writer.WriteEndObject();
+    }
+
+    /// <summary>型記述(kind + 参照型名/resourceTypeId)。フィールド自身と配列要素の両方がここを通る。</summary>
+    private readonly record struct TypeDesc(string Kind, string? TypeName, uint ResourceTypeId);
+
+    private static TypeDesc? DescribeType(Type owner, string memberName, Type type)
+    {
+        if (type == typeof(bool)) { return new TypeDesc("Bool", null, 0); }
+        if (type == typeof(int)) { return new TypeDesc("Int32", null, 0); }
+        if (type == typeof(long)) { return new TypeDesc("Int64", null, 0); }
+        if (type == typeof(float)) { return new TypeDesc("Float", null, 0); }
+        if (type == typeof(double)) { return new TypeDesc("Double", null, 0); }
+        if (type == typeof(string)) { return new TypeDesc("String", null, 0); }
+        // エンジン struct への名前参照(C++ schema 側の既存 ZnStruct を使う=エディタの既存エディタで描画)。
+        if (type == typeof(Vector3)) { return new TypeDesc("Struct", "Vector3f", 0); }
+        if (type == typeof(Quaternion)) { return new TypeDesc("Struct", "Quaternion", 0); }
+        if (type == typeof(Color)) { return new TypeDesc("Struct", "LinearColor", 0); }
+        if (type == typeof(AssetRef))
+        {
+            // 参照先アセット型は [AssetType] 属性が必須(無いとピッカーの型制約が作れない)。
+            AssetTypeAttribute? attribute = FindMemberAttribute<AssetTypeAttribute>(owner, memberName);
+            return attribute != null ? new TypeDesc("ResourceRef", null, (uint)attribute.Kind) : null;
+        }
+        if (type.IsEnum) { return new TypeDesc("Enum", type.FullName, 0); }
+        if (IsUserStruct(type)) { return new TypeDesc("Struct", type.FullName, 0); }
+        return null;
+    }
+
+    private static void WriteTypeDesc(Utf8JsonWriter writer, in TypeDesc desc)
+    {
+        writer.WriteString("kind", desc.Kind);
+        if (desc.TypeName != null)
+        {
+            writer.WriteString("type", desc.TypeName);
+        }
+        if (desc.ResourceTypeId != 0)
+        {
+            writer.WriteNumber("resourceTypeId", desc.ResourceTypeId);
+        }
+    }
+
+    private static void WriteDefault(Utf8JsonWriter writer, in TypeDesc desc, Type memberType, object? defaultValue)
+    {
+        switch (defaultValue)
+        {
+            case bool b: writer.WriteBoolean("default", b); break;
+            case int i: writer.WriteNumber("default", i); break;
+            case long l: writer.WriteNumber("default", l); break;
+            case float f: writer.WriteNumber("default", f); break;
+            case double d: writer.WriteNumber("default", d); break;
+            case Vector3 v:
+                writer.WriteStartObject("default");
+                writer.WriteNumber("_x", v.X); writer.WriteNumber("_y", v.Y); writer.WriteNumber("_z", v.Z);
+                writer.WriteEndObject();
+                break;
+            case Quaternion q:
+                writer.WriteStartObject("default");
+                writer.WriteNumber("_x", q.X); writer.WriteNumber("_y", q.Y);
+                writer.WriteNumber("_z", q.Z); writer.WriteNumber("_w", q.W);
+                writer.WriteEndObject();
+                break;
+            case Color c:
+                writer.WriteStartObject("default");
+                writer.WriteNumber("_r", c.R); writer.WriteNumber("_g", c.G);
+                writer.WriteNumber("_b", c.B); writer.WriteNumber("_a", c.A);
+                writer.WriteEndObject();
+                break;
+            case Enum e: writer.WriteNumber("default", Convert.ToInt64(e)); break;
+            default:
+                if (desc.Kind == "Struct" && defaultValue != null && IsUserStruct(memberType))
+                {
+                    // ユーザー struct の既定はサブフィールドのオブジェクトで出す(C++ SchemaDump と同形)。
+                    writer.WriteStartObject("default");
+                    foreach (FieldInfo field in memberType.GetFields(BindingFlags.Public | BindingFlags.Instance))
+                    {
+                        switch (field.GetValue(defaultValue))
+                        {
+                            case bool b: writer.WriteBoolean(field.Name, b); break;
+                            case int i: writer.WriteNumber(field.Name, i); break;
+                            case long l: writer.WriteNumber(field.Name, l); break;
+                            case float f: writer.WriteNumber(field.Name, f); break;
+                            case double d: writer.WriteNumber(field.Name, d); break;
+                        }
+                    }
+                    writer.WriteEndObject();
+                }
+                // string/AssetRef/List は default を出さない(空/None が正。C++ SchemaDump と同じ)。
+                break;
+        }
+    }
+
+    // ===== ヘルパ =====
+
+    /// <summary>List&lt;T&gt; / T[] の要素型(どちらでもなければ null)。ApplyFields の変換とも共有。</summary>
+    internal static Type? ElementTypeOf(Type type)
+    {
+        if (type.IsArray)
+        {
+            return type.GetElementType();
+        }
+        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>))
+        {
+            return type.GetGenericArguments()[0];
+        }
+        return null;
+    }
+
+    /// <summary>スクリプト作者定義の値型(組み込み/エンジン参照型を除く、public フィールドを持つ struct)。</summary>
+    internal static bool IsUserStruct(Type type)
+        => type.IsValueType && !type.IsEnum && !type.IsPrimitive
+            && type != typeof(Vector3) && type != typeof(Quaternion) && type != typeof(Color) && type != typeof(AssetRef)
+            && type.Namespace?.StartsWith("System", StringComparison.Ordinal) != true;
+
+    private static TAttribute? FindMemberAttribute<TAttribute>(Type owner, string memberName)
+        where TAttribute : Attribute
+    {
+        FieldInfo? field = owner.GetField(memberName, BindingFlags.Public | BindingFlags.Instance);
+        if (field != null)
+        {
+            return field.GetCustomAttribute<TAttribute>();
+        }
+        PropertyInfo? property = owner.GetProperty(memberName, BindingFlags.Public | BindingFlags.Instance);
+        return property?.GetCustomAttribute<TAttribute>();
+    }
+
+    private static uint Fnv1a32(string text)
+    {
+        uint hash = 2166136261u;
+        foreach (char c in text)
+        {
+            hash = (hash ^ c) * 16777619u;
+        }
+        return hash;
+    }
+}

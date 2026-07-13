@@ -209,6 +209,16 @@ namespace zen
         return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     }
 
+    bool PhysicalFileProviderWindows::RenameFile(const char8_t* from, const char8_t* to)
+    {
+        const TStringCast<wchar_t> fromOsPath{ StrCast<wchar_t>(from) };
+        const TStringCast<wchar_t> toOsPath{ StrCast<wchar_t>(to) };
+        // 既存の to は置き換える。同一ボリューム内は rename=原子的(write-then-rename の安全保存に使える)。
+        // ボリュームを跨ぐ場合はコピーへフォールバックする(その場合の原子性は無い=契約どおり)。
+        return ::MoveFileExW(fromOsPath.Get(), toOsPath.Get(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED) != FALSE;
+    }
+
     IFileProvider& IFileProvider::GetPhysicalProvider()
     {
         static PhysicalFileProviderWindows instance{};

@@ -9,7 +9,12 @@ namespace ZenEditor.Core.Services
     /// 各操作はラベルを持ち、履歴(<see cref="History"/>)として一覧・任意地点へジャンプできる。
     /// (Command/Memento の自前実装。外部コードは流用していない)
     /// </summary>
-    internal sealed class UndoService : IUndoService
+    /// <remarks>
+    /// public なのは、**ドキュメント型エディタが自分専用の履歴を持てる**ようにするため
+    /// (Prefab の窓で Ctrl+Z を押してシーンの編集が巻き戻る、という事故を避ける)。
+    /// 本体のシーン用インスタンスは DI(<see cref="IUndoService"/>)から共有される。
+    /// </remarks>
+    public sealed class UndoService : IUndoService
     {
         private readonly struct Entry
         {

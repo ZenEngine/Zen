@@ -57,9 +57,12 @@ namespace zen::Memory
 
 	using OutOfMemoryHandler = void (*)(const OutOfMemoryInfo& info, void* context) noexcept;
 
+	// 既定整列は素の operator new と同じ契約(__STDCPP_DEFAULT_NEW_ALIGNMENT__=16)。
+	// MSVC x64 の alignof(std::max_align_t) は 8 で、最適化ビルドは new の戻り値に
+	// 16バイト整列を前提とした movaps を出すため、8 では整列違反でクラッシュする。
 	[[nodiscard]] ZNCORE_API void* Allocate(
 		size_t size,
-		size_t alignment = alignof(std::max_align_t),
+		size_t alignment = __STDCPP_DEFAULT_NEW_ALIGNMENT__,
 		Tag tag = Tag::Unknown,
 		std::source_location location = std::source_location::current()) noexcept;
 
@@ -68,7 +71,7 @@ namespace zen::Memory
 	[[nodiscard]] ZNCORE_API void* Reallocate(
 		void* pointer,
 		size_t newSize,
-		size_t alignment = alignof(std::max_align_t),
+		size_t alignment = __STDCPP_DEFAULT_NEW_ALIGNMENT__,
 		Tag tag = Tag::Unknown,
 		std::source_location location = std::source_location::current()) noexcept;
 

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- ランタイム(Zen-Entry)に CoreCLR ホスト経由でロードされる managed コア。
+       出力は構成非依存の <Engine>/binaries/managed(C++ 側 ScriptHost の既定解決先)。
+       EnableDynamicLoading: カスタムホストから load される component として runtimeconfig.json を生成する。 -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <RollForward>LatestMinor</RollForward>
+    <AssemblyName>ZenManaged</AssemblyName>
+    <RootNamespace>ZenManaged</RootNamespace>
+    <OutDir>$(MSBuildThisFileDirectory)..\..\..\binaries\managed\</OutDir>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <DebugType>portable</DebugType>
+  </PropertyGroup>
+
+</Project>

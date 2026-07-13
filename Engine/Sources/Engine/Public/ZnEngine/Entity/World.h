@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/WorldObserver.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 
@@ -41,8 +42,10 @@ namespace zen
 		World() = default;
 		~World()
 		{
-			// 添付の取り外し漏れ=寿命契約違反(添付物が参照する下位資源が既に死んでいる恐れ)。
+			// 添付/購読の外し漏れ=寿命契約違反(添付物・観測者が参照する下位資源が既に死んでいる恐れ)。
+			// World dtor はエンティティを**通知なしで**畳む(観測者は先に解除されている前提)。
 			ZEN_CHECK(_subsystems.empty());
+			ZEN_CHECK(_observers.empty());
 		}
 
 		World(const World&) = delete;
@@ -74,10 +77,33 @@ namespace zen
 		{
 			_subsystems.erase(&T::StaticTypeInfo());
 		}
+
+		/**
+		* 構造変更の観測者を登録する(非所有。破棄前に必ず <see cref="RemoveObserver"/> すること)。
+		* 発火規約は <see cref="WorldObserver"/> を参照。
+		*/
+		void AddObserver(WorldObserver& observer)
+		{
+			_observers.push_back(&observer);
+		}
+
+		/** 観測者を解除する(未登録は no-op)。 */
+		void RemoveObserver(WorldObserver& observer)
+		{
+			std::erase(_observers, &observer);
+		}
+
 		/** ルート(親なし)で Entity を生成し、その安定 ID を返す。 */
 		EntityId CreateEntity()
 		{
 			const EntityId id{ _entities.emplace() };
+			// component 追加/削除の通知(Entity 側の API から発火)のために所属を焼き込む。
+			// slot_map の再配置(move)でも値ごと運ばれるので安定。
+			if (Entity* entity{ GetEntity(id) })
+			{
+				entity->_world = this;
+				entity->_id = id;
+			}
 			_roots.push_back(id);
 			return id;
 		}
@@ -93,7 +119,7 @@ namespace zen
 			return id;
 		}
 
-		/** Entity を破棄する(子孫ごと。親/ルートからも外す)。 */
+		/** Entity を破棄する(子孫ごと。親/ルートからも外す)。観測者へは子が先・親が後の順で通知する。 */
 		void DestroyEntity(EntityId id)
 		{
 			Entity* entity{ GetEntity(id) };
@@ -108,20 +134,44 @@ namespace zen
 			{
 				DestroyEntity(child);
 			}
+			// 破棄の直前に通知する(components はまだ読める)。子の破棄で slot_map が動いた可能性が
+			// あるため、ポインタは引き直す。
+			if (Entity* dying{ GetEntity(id) })
+			{
+				for (WorldObserver* observer : _observers)
+				{
+					observer->OnEntityDestroyed(id, *dying);
+				}
+			}
 			_entities.erase(id);
 		}
 
-		/** child を parent(無効= ルート)の index 位置へ付け替える(index<0 で末尾)。 */
-		void SetParent(EntityId child, EntityId parent, int index = -1)
+		/**
+		* child を parent(無効= ルート)の index 位置へ付け替える(index<0 で末尾)。
+		* 自分自身/自分の子孫への付け替えは拒否して false(循環を許すと DestroyEntity と
+		* 描画同期のサブツリー再帰が無限再帰するため、階層は常にツリーを不変条件とする)。
+		*/
+		bool SetParent(EntityId child, EntityId parent, int index = -1)
 		{
 			Entity* childEntity{ GetEntity(child) };
 			if (childEntity == nullptr || child == parent)
 			{
-				return;
+				return false;
+			}
+			// 循環ガード: parent の祖先チェーンに child がいたら拒否(スクリプトの setParent からも呼ばれる)。
+			for (EntityId ancestor{ parent }; !(ancestor == EntityId{});)
+			{
+				if (ancestor == child)
+				{
+					return false;
+				}
+				const Entity* ancestorEntity{ GetEntity(ancestor) };
+				ancestor = ancestorEntity != nullptr ? ancestorEntity->GetParent() : EntityId{};
 			}
 			DetachFromParent(child, *childEntity);
 			childEntity->_parent = parent;
 			InsertChild(SiblingList(parent), child, index);
+			return true;
 		}
 
 		[[nodiscard]] Entity* GetEntity(EntityId id) { return _entities.get(id); }
@@ -133,7 +183,42 @@ namespace zen
 		[[nodiscard]] EntityRegistry& Entities() { return _entities; }
 		[[nodiscard]] const EntityRegistry& Entities() const { return _entities; }
 
+		/**
+		* entity の**完成**を通知する(component が全て付き、フィールドも適用済み)。組み立てた側が呼ぶ。
+		* World は「いつ完成か」を知らない(CreateEntity 直後は空の器)ので、生成器の責務。
+		*/
+		void NotifyEntityReady(EntityId id)
+		{
+			Entity* entity{ GetEntity(id) };
+			if (entity == nullptr)
+			{
+				return;
+			}
+			for (WorldObserver* observer : _observers)
+			{
+				observer->OnEntityReady(id, *entity);
+			}
+		}
+
 	private:
+		friend class Entity; // component 追加/削除の通知点(Entity の API から発火)
+
+		void NotifyComponentAdded(EntityId id, Entity& entity, EntityComponent& component)
+		{
+			for (WorldObserver* observer : _observers)
+			{
+				observer->OnComponentAdded(id, entity, component);
+			}
+		}
+
+		void NotifyComponentRemoving(EntityId id, Entity& entity, EntityComponent& component)
+		{
+			for (WorldObserver* observer : _observers)
+			{
+				observer->OnComponentRemoving(id, entity, component);
+			}
+		}
+
 		// 親(無効なら _roots)の子リスト。
 		std::vector<EntityId>& SiblingList(EntityId parent)
 		{
@@ -168,6 +253,7 @@ namespace zen
 
 		EntityRegistry _entities{};
 		std::vector<EntityId> _roots{};
+		std::vector<WorldObserver*> _observers{}; // 非所有(購読者が RAII で登録/解除。dtor で残存 check)
 		// 型キー(TypeInfo=単一実体)→ 所有サブシステム(型消去)。順序を持たない=破棄順が要る添付は
 		// 合成ルートが明示 Detach。
 		using ErasedSubsystem = std::unique_ptr<void, void (*)(void*) noexcept>;

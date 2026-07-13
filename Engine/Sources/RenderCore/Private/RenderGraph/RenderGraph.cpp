@@ -109,7 +109,7 @@ namespace zen
 		return physical;
 	}
 
-	rhi::BufferHandle RenderGraphRegistry::ResolveBuffer(uint16_t bufferIndex, uint32_t graphGeneration) const
+	rhi::BufferHandle RenderGraphRegistry::ResolveBuffer(uint16_t bufferIndex, [[maybe_unused]] uint32_t graphGeneration) const
 	{
 		ZEN_EXPECTS(bufferIndex < _renderGraph._buffers.size());
 		// 別フレーム/別グラフのトークンを別グラフで解決していないか(宣言と実使用のグラフ一致)。
@@ -132,15 +132,15 @@ namespace zen
 	uint32_t RenderGraphRegistry::GetSrvIndex(RGBufferReadAccess token) const
 	{
 		// 宣言した access が SRV クラスであること(CopySrc/IndexRead 等を SRV 解決するズレ検出)。
-		constexpr rhi::PipelineAccess srvMask{ rhi::PipelineAccess::SrvCompute
-			| rhi::PipelineAccess::SrvPixel | rhi::PipelineAccess::SrvNonPixel };
+		[[maybe_unused]] constexpr rhi::PipelineAccess srvMask{ rhi::PipelineAccess::SrvCompute
+			| rhi::PipelineAccess::SrvPixel | rhi::PipelineAccess::SrvNonPixel }; // ZEN_ASSERT 専用(Retail では未参照)
 		ZEN_ASSERT((token.access & srvMask) != rhi::PipelineAccess::Undefined);
 		return _renderGraph._device.GetSrvIndex(ResolveBuffer(token.bufferIndex, token.graphGeneration));
 	}
 
 	uint32_t RenderGraphRegistry::GetUavIndex(RGBufferWriteAccess token) const
 	{
-		constexpr rhi::PipelineAccess uavMask{ rhi::PipelineAccess::UavCompute | rhi::PipelineAccess::UavGraphics };
+		[[maybe_unused]] constexpr rhi::PipelineAccess uavMask{ rhi::PipelineAccess::UavCompute | rhi::PipelineAccess::UavGraphics }; // ZEN_ASSERT 専用(Retail では未参照)
 		ZEN_ASSERT((token.access & uavMask) != rhi::PipelineAccess::Undefined);
 		return _renderGraph._device.GetUavIndex(ResolveBuffer(token.bufferIndex, token.graphGeneration));
 	}

@@ -67,7 +67,29 @@ namespace ZenEditor.Extensibility
                 list = new List<MenuItemEntry>();
                 _entries[menuId] = list;
             }
-            list.Add(entry);
+            // 同一メニュー内の同一 Id は同じ項目の再宣言(複数の貢献が同じサブメニュー入口を口にする等)。
+            // 追記ではなく上書きして重複表示させない。配置(Section/Order)は最初の宣言を保持する
+            // (後から来た貢献の自動採番で項目が動かないように)。
+            int existing = list.FindIndex(e => e.Id == entry.Id);
+            if (existing >= 0)
+            {
+                MenuItemEntry first = list[existing];
+                list[existing] = new MenuItemEntry
+                {
+                    Id = entry.Id,
+                    CommandId = entry.CommandId,
+                    SubMenuId = entry.SubMenuId,
+                    Label = entry.Label ?? first.Label,
+                    Icon = entry.Icon ?? first.Icon,
+                    Section = first.Section,
+                    Order = first.Order,
+                    IsVisible = entry.IsVisible ?? first.IsVisible,
+                };
+            }
+            else
+            {
+                list.Add(entry);
+            }
             Changed?.Invoke();
         }
 

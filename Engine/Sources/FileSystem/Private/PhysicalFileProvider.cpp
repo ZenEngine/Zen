@@ -55,6 +55,13 @@ namespace zen
 		return DirectoryExists(utf8.Get());
 	}
 
+	bool IFileProvider::RenameFile(PathView from, PathView to)
+	{
+		const TStringCast<char8_t> fromUtf8{ StrCast<char8_t>(from) };
+		const TStringCast<char8_t> toUtf8{ StrCast<char8_t>(to) };
+		return RenameFile(fromUtf8.Get(), toUtf8.Get());
+	}
+
 	std::unique_ptr<IFileHandle> PhysicalFileProvider::OpenRead(
 		[[maybe_unused]] const char8_t* path)
 	{
@@ -78,6 +85,12 @@ namespace zen
 	}
 
 	bool PhysicalFileProvider::DirectoryExists([[maybe_unused]] const char8_t* path) const
+	{
+		return false;
+	}
+
+	bool PhysicalFileProvider::RenameFile(
+		[[maybe_unused]] const char8_t* from, [[maybe_unused]] const char8_t* to)
 	{
 		return false;
 	}

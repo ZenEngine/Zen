@@ -72,7 +72,7 @@ namespace ZenEditor.App.Plugins.Contributions
             {
                 _scene.NewEmptyScene("Untitled");
             }
-            LevelDocument doc = _scene.ActiveDocument!;
+            EntityDocument doc = _scene.ActiveDocument!;
 
             ComponentInstance? component = typeName is null
                 ? _factory.CreateDefaultComponent()
@@ -91,7 +91,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 entity.ActiveComponent = component;
             }
 
-            // 編集入口は LevelDocument 一本(索引維持・Undo・Changed 通知が一括)。
+            // 編集入口は EntityDocument 一本(索引維持・Undo・Changed 通知が一括)。
             doc.ApplyLocalChange(new CreateEntity(entity, EntityId.None, doc.Asset.Entities.Count));
             _selection.SetSelection(new object[] { entity }, source: this);
         }

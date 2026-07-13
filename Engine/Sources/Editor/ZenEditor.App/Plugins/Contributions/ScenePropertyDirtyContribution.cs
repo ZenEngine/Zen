@@ -10,7 +10,7 @@ namespace ZenEditor.App.Plugins.Contributions
     /// <summary>
     /// detail panel でのプロパティ編集を (1) シーンの未保存(dirty) と (2) ランタイムへの即時反映 に橋渡しする。
     /// プロパティ編集は <see cref="ZenEditor.DetailPanel.PropertyHandle"/> が slot へ書き + memento undo を持ち、
-    /// LevelDocument の変更コマンド(ApplyLocalChange)を経由しない。そのため差分同期(SceneSyncService.OnLocalChanged)にも
+    /// EntityDocument の変更コマンド(ApplyLocalChange)を経由しない。そのため差分同期(SceneSyncService.OnLocalChanged)にも
     /// 乗らず、そのままではライト色などの編集がランタイムに送られない。編集通知(<see cref="DetailPanelViewModel.ValueChanged"/>)を
     /// 拾い、選択中エンティティがアクティブシーンに属していれば document を dirty にし、その全コンポーネントを再送する。
     /// アセットエディタ窓は別の DetailPanelViewModel/SelectionService なので、ここ(主 detail panel + 全体選択)には影響しない。

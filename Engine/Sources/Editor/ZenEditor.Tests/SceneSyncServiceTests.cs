@@ -19,13 +19,13 @@ namespace ZenEditor.Tests
             public void InjectFromRuntime(SceneSyncMessage message) => Received?.Invoke(message);
         }
 
-        private static (LevelDocument doc, UndoService undo) NewDoc()
+        private static (EntityDocument doc, UndoService undo) NewDoc()
         {
             var undo = new UndoService();
-            return (new LevelDocument(new LevelAsset { Name = "L" }, undo), undo);
+            return (new EntityDocument(new LevelAsset { Name = "L" }, undo), undo);
         }
 
-        private static EntityId Create(LevelDocument doc, EntityId parent, int index, string name)
+        private static EntityId Create(EntityDocument doc, EntityId parent, int index, string name)
         {
             EntityId id = doc.AllocateEntityId();
             doc.ApplyLocalChange(new CreateEntity(id, parent, index, name));
@@ -35,7 +35,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Attach_SendsChunkedSnapshot()
         {
-            (LevelDocument doc, _) = NewDoc();
+            (EntityDocument doc, _) = NewDoc();
             EntityId a = Create(doc, EntityId.None, 0, "A");
             Create(doc, a, 0, "Child");
 
@@ -56,7 +56,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void LocalEdit_SendsDiff_WithEditorOrigin()
         {
-            (LevelDocument doc, _) = NewDoc();
+            (EntityDocument doc, _) = NewDoc();
             var bridge = new FakeSceneSyncBridge();
             using var sync = new SceneSyncService(bridge);
             sync.Attach(doc);
@@ -72,7 +72,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void OwnEcho_IsIgnored()
         {
-            (LevelDocument doc, _) = NewDoc();
+            (EntityDocument doc, _) = NewDoc();
             var bridge = new FakeSceneSyncBridge();
             using var sync = new SceneSyncService(bridge) { Mode = SceneSyncMode.Possess };
             sync.Attach(doc);
@@ -89,7 +89,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Possess_AppliesRuntimeSpawn_AndDoesNotEchoBack()
         {
-            (LevelDocument doc, _) = NewDoc();
+            (EntityDocument doc, _) = NewDoc();
             var bridge = new FakeSceneSyncBridge();
             using var sync = new SceneSyncService(bridge) { Mode = SceneSyncMode.Possess };
             sync.Attach(doc);
@@ -107,7 +107,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void EditMode_IgnoresRuntimeChanges()
         {
-            (LevelDocument doc, _) = NewDoc();
+            (EntityDocument doc, _) = NewDoc();
             var bridge = new FakeSceneSyncBridge();
             using var sync = new SceneSyncService(bridge) { Mode = SceneSyncMode.Edit };
             sync.Attach(doc);
@@ -122,7 +122,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void UndoDelete_ReSpawnsEntity_NotDestroyAgain()
         {
-            (LevelDocument doc, UndoService undo) = NewDoc();
+            (EntityDocument doc, UndoService undo) = NewDoc();
             EntityId a = Create(doc, EntityId.None, 0, "A");
             var bridge = new FakeSceneSyncBridge();
             using var sync = new SceneSyncService(bridge);

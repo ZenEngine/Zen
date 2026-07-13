@@ -16,7 +16,7 @@ namespace ZenEditor.MaterialEditor.Integration
         private readonly ICommandRegistry _commands;
         private readonly IMenuService _menus;
         private readonly IUndoService _undo;
-        private readonly AssetManager _assets;
+        private readonly IAssetManager _assets;
         private readonly AssetReferencePropertyEditor _assetEditor;
         private readonly IThumbnailService _thumbnails;
 
@@ -25,7 +25,7 @@ namespace ZenEditor.MaterialEditor.Integration
             ICommandRegistry commands,
             IMenuService menus,
             IUndoService undo,
-            AssetManager assets,
+            IAssetManager assets,
             IAssetRegistry assetRegistry,
             IAssetTypeRegistry assetTypes,
             IThumbnailService thumbnails)

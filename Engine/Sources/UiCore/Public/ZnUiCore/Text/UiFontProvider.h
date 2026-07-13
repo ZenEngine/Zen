@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ZnCore/Containers/Array.h>
+#include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnCore/Strings/String.h>
 #include <ZnUiCore/Geometry/UiGeometry.h>
 
@@ -9,8 +10,12 @@
 namespace zen::ui
 {
 	/** フォント指定。MVPは既定フォント1書体+サイズのみ(family/weight は後続)。 */
+	ZNSTRUCT()
 	struct UiFontDesc final
 	{
+		ZEN_REFLECT_BODY_VALUE()
+
+		ZNPROPERTY()
 		float size{ 16.0f };
 
 		[[nodiscard]] constexpr bool operator==(const UiFontDesc& other) const noexcept = default;

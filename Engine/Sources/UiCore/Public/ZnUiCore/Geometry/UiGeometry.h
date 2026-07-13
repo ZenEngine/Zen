@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ZnCore/Math/Vector2.h>
+#include <ZnCore/Reflection/TypeInfo.h>
 
 #include <cstdint>
 
@@ -9,11 +10,18 @@ namespace zen::ui
 	/**
 	* UIの余白/枠の太さ(論理px)。レイアウトのMargin/Padding、9-sliceの分割幅に使う。
 	*/
+	ZNSTRUCT()
 	struct UiMargin final
 	{
+		ZEN_REFLECT_BODY_VALUE()
+
+		ZNPROPERTY()
 		float left{ 0.0f };
+		ZNPROPERTY()
 		float top{ 0.0f };
+		ZNPROPERTY()
 		float right{ 0.0f };
+		ZNPROPERTY()
 		float bottom{ 0.0f };
 
 		constexpr UiMargin() noexcept = default;
@@ -130,6 +138,7 @@ namespace zen::ui
 	/**
 	* 子要素の軸方向の揃え(パネルが交差軸で解釈する)。Stretch は親の与えた幅/高さいっぱいに広げる。
 	*/
+	ZNENUM()
 	enum class UiAlignment : uint8_t
 	{
 		Start,
@@ -139,6 +148,7 @@ namespace zen::ui
 	};
 
 	/** Canvas系配置の代表アンカー。 */
+	ZNENUM()
 	enum class UiAnchorPreset : uint8_t
 	{
 		TopLeft,
@@ -157,9 +167,14 @@ namespace zen::ui
 	* 正規化アンカー(親矩形に対する 0..1)。min==max なら点アンカー(サイズは子のdesired)、
 	* min!=max なら領域アンカー(子は領域いっぱいに広がる)。
 	*/
+	ZNSTRUCT()
 	struct UiAnchors final
 	{
+		ZEN_REFLECT_BODY_VALUE()
+
+		ZNPROPERTY()
 		Vector2f min{};
+		ZNPROPERTY()
 		Vector2f max{};
 
 		[[nodiscard]] static constexpr UiAnchors FromPreset(const UiAnchorPreset preset) noexcept

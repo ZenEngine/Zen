@@ -10,11 +10,16 @@ namespace zen::ui
 	* AddChild はビルド(マウント前)専用。マウント後の構造変化は UiForEach / UiShow の
 	* 制御フローウィジェット経由のみ、がフレームワークの規則(diff/reconcile は存在しない)。
 	*/
+	ZNCLASS()
 	class ZNUICORE_API UiPanel : public UiWidget
 	{
+		ZEN_REFLECT_BODY()
 	public:
 		/** 子を追加する(ビルド時専用。マウント後は assert)。 */
 		UiWidget& AddChild(std::unique_ptr<UiWidget> child);
+
+		[[nodiscard]] bool AcceptsChildren() const noexcept override { return true; }
+		void AddChildFromData(std::unique_ptr<UiWidget> child) override { AddChild(std::move(child)); }
 
 		[[nodiscard]] Span<const std::unique_ptr<UiWidget>> GetChildren() const noexcept override
 		{

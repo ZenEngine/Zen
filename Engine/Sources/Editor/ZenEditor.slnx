@@ -22,6 +22,9 @@
   <Project Path="ZenEditor.Image/ZenEditor.Image.csproj" />
   <Project Path="ZenEditor.Ipc/ZenEditor.Ipc.csproj" />
   <Project Path="ZenEditor.MaterialEditor/ZenEditor.MaterialEditor.csproj" />
+  <Project Path="ZenEditor.UiLayoutEditor/ZenEditor.UiLayoutEditor.csproj" />
+  <Project Path="ZenEditor.Prefab/ZenEditor.Prefab.csproj" />
+  <Project Path="ZenEditor.PrefabEditor/ZenEditor.PrefabEditor.csproj" />
   <Project Path="ZenEditor.Material/ZenEditor.Material.csproj" />
   <Project Path="ZenEditor.Mathematics/ZenEditor.Mathematics.csproj" />
   <Project Path="ZenEditor.Mvvm/ZenEditor.Mvvm.csproj" />

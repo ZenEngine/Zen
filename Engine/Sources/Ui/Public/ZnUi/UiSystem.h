@@ -9,6 +9,9 @@
 
 namespace zen
 {
+	class ResourceManager;
+	class UiLayoutHost;
+
 	/**
 	* ゲームUIのフレーム駆動(UiRoot の所有者)。
 	*
@@ -59,12 +62,22 @@ namespace zen
 		*/
 		[[nodiscard]] float GetContentScale() const noexcept { return _contentScale; }
 
+		/**
+		* マークアップ(JSON / .znasset)から UI を載せるホスト(ゲームUIレイヤー)。
+		* dev のホットリロードもここが持つ(Update から毎フレーム polled)。
+		*/
+		[[nodiscard]] UiLayoutHost& GetLayoutHost() noexcept { return *_layoutHost; }
+
+		/** cooked 資産(.znasset)のロード元(合成ルートが注入。非所有)。 */
+		void SetResourceManager(ResourceManager* resources) noexcept;
+
 	private:
 		struct GamepadNav;	// ゲームパッド→navアクション変換(実装は cpp。エッジ検出+スティック閾値)
 
 		std::unique_ptr<ui::IUiFontProvider> _fontProvider;
 		std::unique_ptr<class UiInputBackend> _inputBackend;
 		std::unique_ptr<GamepadNav> _gamepadNav;
+		std::unique_ptr<UiLayoutHost> _layoutHost;
 		ui::UiRoot _root;
 		ui::UiDrawList _drawList;
 		float _contentScale{ 1.0f };

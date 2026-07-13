@@ -33,6 +33,8 @@ namespace zen
 		constexpr int32_t MessageTypeConsoleCatalog{ static_cast<int32_t>(EditorRuntimeMessageType::ConsoleCatalog) };
 		constexpr int32_t MessageTypeNotification{ static_cast<int32_t>(EditorRuntimeMessageType::Notification) };
 		constexpr int32_t MessageTypePickResult{ static_cast<int32_t>(EditorRuntimeMessageType::PickResult) };
+		constexpr int32_t MessageTypeTransformChanged{ static_cast<int32_t>(EditorRuntimeMessageType::TransformChanged) };
+		constexpr int32_t MessageTypeEditorCommand{ static_cast<int32_t>(EditorRuntimeMessageType::EditorCommand) };
 		constexpr int32_t MaxFrameBytes{ 16 * 1024 * 1024 };
 		// 送信待ちログの上限。溢れたら古い順に捨てる(バックプレッシャ・接続断や遅延で無制限に溜めない)。
 		constexpr size_t MaxOutboundMessages{ 4096 };
@@ -73,6 +75,21 @@ namespace zen
 			std::byte tmp[4];
 			WriteInt32LE(tmp, value);
 			buffer.insert(buffer.end(), tmp, tmp + sizeof(tmp));
+		}
+
+		// float を IEEE754 の 32bit として little-endian で積む(C# 側 BinaryPrimitives.ReadSingleLittleEndian と対)。
+		void AppendFloatLE(std::vector<std::byte>& buffer, float value)
+		{
+			int32_t bits{ 0 };
+			std::memcpy(&bits, &value, sizeof(bits));
+			AppendInt32LE(buffer, bits);
+		}
+
+		// u64 は下位 32bit → 上位 32bit の順(C# 側 ReadUInt64LittleEndian と対)。
+		void AppendUInt64LE(std::vector<std::byte>& buffer, uint64_t value)
+		{
+			AppendInt32LE(buffer, static_cast<int32_t>(value & 0xFFFFFFFFull));
+			AppendInt32LE(buffer, static_cast<int32_t>((value >> 32) & 0xFFFFFFFFull));
 		}
 
 		// 長さ前置き UTF-8 文字列を積む([i32 len][utf8])。C# 側 TryReadString と一致。
@@ -289,6 +306,60 @@ namespace zen
 
 			EditorRuntimeMessage outgoing{};
 			outgoing.type = MessageTypePickResult;
+			outgoing.payload = std::move(payload);
+			Enqueue(std::move(outgoing));
+		}
+
+		void SendTransformChanged(
+			uint64_t entityId,
+			GizmoTransformPhase phase,
+			const Vector3f& translation,
+			const Quaternion& rotation,
+			const Vector3f& scale)
+		{
+			if (!_connected.load(std::memory_order::relaxed))
+			{
+				return; // 未接続はドロップ(ベストエフォート)。
+			}
+
+			// TransformChanged フレーム本文(C# 側 TryDecodeTransformChanged と一致):
+			//   [u64 entityId(エディタ採番)][u8 phase][f32 tx,ty,tz][f32 qx,qy,qz,qw][f32 sx,sy,sz]
+			// 値は **ローカル TRS**(エディタが持つのは local)。
+			std::vector<std::byte> payload{};
+			AppendUInt64LE(payload, entityId);
+			payload.push_back(static_cast<std::byte>(phase));
+			AppendFloatLE(payload, translation.GetX());
+			AppendFloatLE(payload, translation.GetY());
+			AppendFloatLE(payload, translation.GetZ());
+			AppendFloatLE(payload, rotation.GetX());
+			AppendFloatLE(payload, rotation.GetY());
+			AppendFloatLE(payload, rotation.GetZ());
+			AppendFloatLE(payload, rotation.GetW());
+			AppendFloatLE(payload, scale.GetX());
+			AppendFloatLE(payload, scale.GetY());
+			AppendFloatLE(payload, scale.GetZ());
+
+			EditorRuntimeMessage outgoing{};
+			outgoing.type = MessageTypeTransformChanged;
+			outgoing.payload = std::move(payload);
+			Enqueue(std::move(outgoing));
+		}
+
+		void SendEditorCommand(StringView commandId)
+		{
+			if (!_connected.load(std::memory_order::relaxed) || commandId.Len() == 0)
+			{
+				return; // 未接続はドロップ(ベストエフォート)。
+			}
+
+			// EditorCommand フレーム本文: UTF-8 のコマンド id そのまま(ConsoleCommand と同じ素のUTF-8規約。
+			// C# 側 RuntimeChannel.MessageType.EditorCommand の decode と一致)。
+			std::vector<std::byte> payload{};
+			payload.resize(commandId.Len());
+			std::memcpy(payload.data(), commandId.GetData(), commandId.Len());
+
+			EditorRuntimeMessage outgoing{};
+			outgoing.type = MessageTypeEditorCommand;
 			outgoing.payload = std::move(payload);
 			Enqueue(std::move(outgoing));
 		}
@@ -511,6 +582,27 @@ namespace zen
 		if (_impl != nullptr)
 		{
 			_impl->SendPickResult(entityId, modifiers);
+		}
+	}
+
+	void EditorLinkSubsystem::SendTransformChanged(
+		const uint64_t entityId,
+		const GizmoTransformPhase phase,
+		const Vector3f& translation,
+		const Quaternion& rotation,
+		const Vector3f& scale)
+	{
+		if (_impl != nullptr)
+		{
+			_impl->SendTransformChanged(entityId, phase, translation, rotation, scale);
+		}
+	}
+
+	void EditorLinkSubsystem::SendEditorCommand(StringView commandId)
+	{
+		if (_impl != nullptr)
+		{
+			_impl->SendEditorCommand(commandId);
 		}
 	}
 }

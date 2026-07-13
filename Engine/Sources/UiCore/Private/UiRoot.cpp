@@ -22,10 +22,16 @@ namespace zen::ui
 	void UiRoot::SetLayer(const uint32_t layer, std::unique_ptr<UiWidget> content)
 	{
 		ZEN_ASSERT(layer < kLayerCount);
-		// 誤用検出: SetLayer はそのレイヤーの全再構築(画面遷移)。連続フレームで呼ばれているなら
-		// 宣言層を毎フレーム再実行している(このフレームワークに diff は無い)。
+		// 誤用検出: SetLayer はそのレイヤーの全再構築(画面遷移・ホットリロード・ライブ編集)。
+		// **毎フレーム再構築し続けている**なら宣言層を毎フレーム再実行している(このフレームワークに
+		// diff は無い)。単発〜数フレームの再構築は正当なので、連続回数で判定する。
 		// レイヤーごとに判定するので、別レイヤーの所有者(合成ルートとゲーム)は干渉しない。
-		ZEN_ASSERT(_lastSetLayerFrame[layer] == kNoFrame || _frameNumber > _lastSetLayerFrame[layer] + 1);
+		[[maybe_unused]] constexpr uint32_t kMaxConsecutiveRebuilds{ 4 }; // ZEN_ASSERT 専用(Retail では未参照)
+		const bool consecutive{ _lastSetLayerFrame[layer] != kNoFrame
+			&& _frameNumber <= _lastSetLayerFrame[layer] + 1 };
+		_consecutiveSetLayer[layer] = consecutive ? _consecutiveSetLayer[layer] + 1 : 1;
+		ZEN_ASSERT_MSG(_consecutiveSetLayer[layer] < kMaxConsecutiveRebuilds,
+			u8"SetLayer を毎フレーム呼んでいる(宣言層の再実行はこのフレームワークでは不要)");
 		_lastSetLayerFrame[layer] = _frameNumber;
 
 		if (_layers[layer] != nullptr)

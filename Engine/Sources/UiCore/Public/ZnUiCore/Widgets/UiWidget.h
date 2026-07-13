@@ -43,6 +43,7 @@ namespace zen::ui
 	* クリックを飲む事故を防ぐため自分ヒットは opt-in)。塗りのある可視リーフ(Image/Button/
 	* ProgressBar)は ctor で Visible を宣言する。
 	*/
+	ZNENUM()
 	enum class UiVisibility : uint8_t
 	{
 		Visible,
@@ -53,6 +54,7 @@ namespace zen::ui
 	};
 
 	/** semantic 役割(アクセシビリティ/ツール用の薄い土台。実装は後続、置き場だけ先に固定する)。 */
+	ZNENUM()
 	enum class UiSemanticRole : uint8_t
 	{
 		None,
@@ -90,8 +92,10 @@ namespace zen::ui
 	* - ライフサイクル: Mount / Unmount(境界所有者=UiRoot/UiShow/UiForEach が呼ぶ)。
 	*   Mount で binding 宣言から effect を生成し、OnMounted を呼ぶ。
 	*/
+	ZNCLASS()
 	class ZNUICORE_API UiWidget
 	{
+		ZEN_REFLECT_BODY()
 	public:
 		// ctor/dtor は cpp 定義(unique_ptr<UiGestureRecognizer> メンバの完全型要件)。
 		UiWidget();
@@ -99,6 +103,24 @@ namespace zen::ui
 
 		UiWidget(const UiWidget&) = delete;
 		UiWidget& operator=(const UiWidget&) = delete;
+
+		//--- データ駆動(マークアップ/エディタ)の入口
+
+		/**
+		* 子を受け取れるか(パネル=複数、UiShow/UiScrollBox=単一、リーフ=不可)。
+		* マークアップのローダとエディタはこれを見てツリーを組む(DSL の AddChild/SetChild と同じ経路)。
+		*/
+		[[nodiscard]] virtual bool AcceptsChildren() const noexcept { return false; }
+
+		/** データからの子追加(AcceptsChildren が true の型のみ)。ビルド時(マウント前)専用。 */
+		virtual void AddChildFromData(std::unique_ptr<UiWidget> child);
+
+		/**
+		* リフレクション経由でプロパティを書き換えた後に呼ぶ(ローダ/エディタの適用の最後)。
+		* setter を通らないため、派生は派生キャッシュ(整形結果・状態色など)をここで作り直す。
+		* 既定はレイアウトと描画の無効化。
+		*/
+		virtual void OnPropertiesChanged();
 
 		//--- ツリー / identity
 
@@ -305,10 +327,35 @@ namespace zen::ui
 		UiWidget* _parent{ nullptr };
 		UiRoot* _root{ nullptr };
 		UiWidgetHandle _handle{};
+
+		//--- オーサリング対象(マークアップ/エディタが読み書きする。書き換え後は OnPropertiesChanged)
+
+		ZNPROPERTY()
 		UiSemanticRole _semanticRole{ UiSemanticRole::None };
+
+		ZNPROPERTY()
 		String _semanticName{};
+
+		ZNPROPERTY()
 		UiLayoutParams _layoutParams{};
+
+		ZNPROPERTY()
 		Vector2f _preferredSize{};
+
+		ZNPROPERTY()
+		UiVisibility _visibility{ UiVisibility::SelfHitTestInvisible };
+
+		ZNPROPERTY()
+		bool _enabled{ true };
+
+		ZNPROPERTY()
+		bool _focusable{ false };
+
+		ZNPROPERTY()
+		Vector2f _renderPivot{ 0.5f, 0.5f };
+
+		//--- 実行時状態(オーサリング対象外)
+
 		Vector2f _desiredSize{};
 		UiConstraints _lastMeasureConstraints{};
 		UiRect _arrangedRect{};
@@ -319,13 +366,9 @@ namespace zen::ui
 		UiAnimatedValue _renderScale{ 2 };
 		UiAnimatedValue _renderAngle{ 1 };
 		UiAnimatedValue _renderOffset{ 2 };
-		Vector2f _renderPivot{ 0.5f, 0.5f };
-		UiVisibility _visibility{ UiVisibility::SelfHitTestInvisible };
-		bool _enabled{ true };
 		bool _wantsWheel{ false };
 		bool _hasMeasured{ false };
 		bool _layoutDirty{ true };
 		bool _childLayoutDirty{ false };
-		bool _focusable{ false };
 	};
 }

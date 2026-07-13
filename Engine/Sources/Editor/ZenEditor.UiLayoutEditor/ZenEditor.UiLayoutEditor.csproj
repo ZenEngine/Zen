@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    UI レイアウトエディタ(UMG 相当)。ウィジェットツリーの階層パネルと、選択ウィジェットの詳細パネル。
+    ウィジェットの型・プロパティの真実は C++ の TypeInfo(reflection schema)なので、この層は
+    型を一つも C# で再定義しない ── スキーマから引いた ZnClass と StructValue だけで編集する。
+    保存はオーサリング JSON(C++ UiLayoutSerializer と同形)。cook はアセットパイプライン側。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.0" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <ProjectReference Include="..\ZenEditor.Extensibility\ZenEditor.Extensibility.csproj" />
+    <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
+    <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
+    <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
+    <ProjectReference Include="..\ZenEditor.DetailPanel\ZenEditor.DetailPanel.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -186,3 +186,7 @@ namespace zen
 		return { reinterpret_cast<const LinearColor*>(_raw.data()), _raw.size() / sizeof(LinearColor) };
 	}
 }
+
+// 静的リンクアンカー(ビルドシステムが /INCLUDE で参照する。詳細は ModuleBoilerplate.h)。
+#include <ZnCore/Modules/ModuleBoilerplate.h>
+ZEN_MODULE_BOILERPLATE(Image)

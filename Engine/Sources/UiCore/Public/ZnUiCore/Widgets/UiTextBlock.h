@@ -11,12 +11,21 @@ namespace zen::ui
 	* テキスト表示。計測・整形は IUiFontProvider(UiRoot 経由)に委譲する。
 	* テキスト/フォントサイズの変更はレイアウトを、色の変更は再描画のみを無効化する。
 	*/
+	ZNCLASS()
 	class ZNUICORE_API UiTextBlock final : public UiWidget
 	{
+		ZEN_REFLECT_BODY()
 	public:
 		UiTextBlock()
 		{
 			SetSemanticRole(UiSemanticRole::Text);
+		}
+
+		/** リフレクション経由の書き換え後: 整形キャッシュを捨てて作り直す。 */
+		void OnPropertiesChanged() override
+		{
+			_shapeDirty = true;
+			UiWidget::OnPropertiesChanged();
 		}
 
 		void SetText(StringView text);
@@ -33,8 +42,13 @@ namespace zen::ui
 		void PaintContent(UiPaintContext& context) override;
 
 	private:
+		ZNPROPERTY()
 		String _text;
+
+		ZNPROPERTY()
 		UiFontDesc _font{};
+
+		ZNPROPERTY()
 		UiColor _color{ UiColor::White };
 
 		// shaping キャッシュ(テキスト/フォント/折返し幅/グリフキャッシュ世代が変わった時のみ再整形)。

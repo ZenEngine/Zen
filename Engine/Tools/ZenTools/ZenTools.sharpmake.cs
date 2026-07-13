@@ -32,6 +32,9 @@ namespace Zen
             conf.AddPrivateDependency<MeshCookHostProject>(
                 target,
                 DependencySetting.OnlyBuildOrder);
+            conf.AddPrivateDependency<UiLayoutCookHostProject>(
+                target,
+                DependencySetting.OnlyBuildOrder);
 
             // ShaderBuild / HeaderTool は各自の .sharpmake.cs でビルド(dotnet build)を持つ独立プロジェクト。
             // ここでは build order 依存として繋ぎ、ソリューションに含める(以前は EventPreBuild で直接叩いていた)。

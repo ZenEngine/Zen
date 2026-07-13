@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
@@ -43,6 +44,37 @@ namespace ZenEditor.App
             return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
         }
 
+        /// <summary>
+        /// cook キー: **出力に影響する入力すべて**の内容ハッシュ + cooker スタンプ。
+        ///
+        /// <para>
+        /// 「出力に影響する入力」= 自分のソース + <see cref="IAssetCooker.BakedSources"/>(出力へ**内容が
+        /// 焼き込まれる**他ソース。例: Prefab のネスト)。焼き込みを含めないと、内側 Prefab を編集しても
+        /// 外側のソースは不変なので **cooked が静かに stale になる**。
+        /// </para>
+        ///
+        /// <para>
+        /// 参照(Guid を焼くだけの mesh/material)は含めない —— 参照先が変わっても cooked は正しいまま。
+        /// </para>
+        /// </summary>
+        private static string BuildCookKey(IAssetCooker cooker, string sourcePath)
+        {
+            var parts = new List<string> { HashFileHex(sourcePath) };
+            foreach (string baked in cooker.BakedSources(sourcePath).OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    parts.Add(HashFileHex(baked));
+                }
+                catch (IOException)
+                {
+                    parts.Add("missing"); // 読めない = 次回も一致しない(安全側で再 cook)
+                }
+            }
+            parts.Add(cooker.CacheStamp);
+            return string.Join('-', parts);
+        }
+
         public AssetPathResolver(IAssetRegistry registry, IContentMount mount, IAssetTypeRegistry types, ILogService log)
         {
             _registry = registry;
@@ -70,8 +102,9 @@ namespace ZenEditor.App
                 return true;
             }
 
-            // cook-on-resolve: ソース内容と cooker 実装が不変ならキャッシュした cooked を返す。
-            string cookKey = $"{HashFileHex(sourcePath)}-{descriptor!.Cooker!.CacheStamp}";
+            // cook-on-resolve: 出力に影響する入力(自分のソース + 焼き込みソース)と cooker 実装が
+            // 不変ならキャッシュした cooked を返す。
+            string cookKey = BuildCookKey(descriptor!.Cooker!, sourcePath);
             lock (_gate)
             {
                 if (_cooked.TryGetValue(id, out CookedEntry? cached)
@@ -88,9 +121,8 @@ namespace ZenEditor.App
             string outputPath = Path.GetFullPath(Path.Combine(outDir, id.ToString() + ".znasset"));
             string metaPath = outputPath + ".cookmeta";
 
-            // ディスクキャッシュ: サイドカーのキー(ソースハッシュ+cooker バージョン)が一致すれば再 cook しない
-            // (エディタ再起動を跨いで有効。BC7/Slang の初回 cook は数十秒規模)。依存リストは cooked コンテナの
-            // Imports 宣言から復元する。
+            // ディスクキャッシュ: サイドカーのキーが一致すれば再 cook しない(エディタ再起動を跨いで有効。
+            // BC7/Slang の初回 cook は数十秒規模)。依存リストは cooked コンテナの Imports 宣言から復元する。
             if (File.Exists(outputPath) && File.Exists(metaPath)
                 && string.Equals(File.ReadAllText(metaPath).Trim(), cookKey, StringComparison.OrdinalIgnoreCase)
                 && AssetFile.TryReadHeader(outputPath, out AssetFileHeader cookedHeader))
@@ -108,7 +140,7 @@ namespace ZenEditor.App
             {
                 AssetFilePath = sourcePath,
                 OutputPath = outputPath,
-                Options = descriptor.Cooker.CreateDefaultOptions(),
+                Options = descriptor.Cooker!.CreateDefaultOptions(),
             };
             // cook の進捗/警告は外部ツールの stdout/stderr を Output Log へ流す(Source="Cook")。
             _log.Log(LogLevel.Info, $"Cooking {record.Path}...", "Cook", "Editor");
@@ -121,7 +153,7 @@ namespace ZenEditor.App
                 return false; // 未解決扱い(RegisterAssetPath を送らない。dedupe に汚染されない)
             }
 
-            // ディスクキャッシュ用のサイドカー(キー=ソース SHA-256 + cooker バージョン)。書けなくても cook 自体は成立している。
+            // ディスクキャッシュ用のサイドカー(キー 1 行)。書けなくても cook 自体は成立している。
             try { File.WriteAllText(metaPath, cookKey); } catch (IOException) { }
 
             lock (_gate)

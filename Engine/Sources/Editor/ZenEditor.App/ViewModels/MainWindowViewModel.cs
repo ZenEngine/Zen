@@ -21,6 +21,7 @@ namespace ZenEditor.App.ViewModels
         public ToastHostViewModel Toasts { get; }
 
         private readonly ViewportService _viewport;
+        private readonly PlayModeService _playMode;
         private readonly IUndoService _undo;
         private readonly ISceneService _scene;
         private readonly IAssetManager _assets;
@@ -44,12 +45,14 @@ namespace ZenEditor.App.ViewModels
             HistoryPanelViewModel historyPanelViewModel,
             ViewportViewModel viewportViewModel,
             ViewportService viewportService,
+            PlayModeService playModeService,
             ToastHostViewModel toastHostViewModel,
             IUndoService undoService,
             ISceneService sceneService,
             IAssetManager assetManager)
         {
             _viewport = viewportService;
+            _playMode = playModeService;
             Toasts = toastHostViewModel;
             _undo = undoService;
             _scene = sceneService;
@@ -80,16 +83,17 @@ namespace ZenEditor.App.ViewModels
         [RelayCommand(CanExecute = nameof(CanRedo))]
         private void Redo() => _undo.Redo();
 
-        /// <summary>シェルフの Play: 埋め込みランタイムを起動。</summary>
+        /// <summary>シェルフの Play: スクリプト実行を開始する(ランタイム未起動なら起動してから)。</summary>
         [RelayCommand]
-        private void Play() => _viewport.Start();
+        private void Play() => _ = _playMode.PlayAsync();
 
-        /// <summary>シェルフの Stop: 埋め込みランタイムを停止。</summary>
+        /// <summary>シェルフの Stop: スクリプトを停止しレベルを編集時状態へ巻き戻す。
+        /// ランタイムプロセスは維持する(起動/停止は Viewport メニューの Launch/Stop Runtime)。</summary>
         [RelayCommand]
-        private void Stop() => _viewport.Stop();
+        private void Stop() => _ = _playMode.StopAsync();
 
         /// <summary>シェルフの Save: アクティブなレベルを保存する。
-        /// dirty の真実は LevelDocument。保存は型非依存の <see cref="IAssetManager.SaveAsync"/> へ Level アセットを渡す
+        /// dirty の真実は EntityDocument。保存は型非依存の <see cref="IAssetManager.SaveAsync"/> へ Level アセットを渡す
         /// (LevelAsset.Persisted getter が実体モデルを Capture してシリアライズ)。コンテンツブラウザの保存と同経路。</summary>
         [RelayCommand]
         private void Save()

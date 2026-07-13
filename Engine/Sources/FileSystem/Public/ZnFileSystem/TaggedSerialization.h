@@ -1,5 +1,6 @@
 #pragma once
 #include "Archive.h"
+#include <ZnFileSystem/FileSystemApi.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 
 /**
@@ -30,14 +31,14 @@
 namespace zen
 {
 	/** TypeInfoに従ってオブジェクトをタグ付きで書き出す。 */
-	void SaveTagged(BinaryWriter& writer, const void* object, const TypeInfo& type);
+	ZNFILESYSTEM_API void SaveTagged(BinaryWriter& writer, const void* object, const TypeInfo& type);
 
 	/**
 	* タグ付きデータをオブジェクトへ読み込む。
 	* 未知フィールドはスキップ、欠落フィールドは現在の値のまま。
 	* データ破損(サイズ不整合)の場合のみfalseを返す。
 	*/
-	[[nodiscard]] bool LoadTagged(BinaryReader& reader, void* object, const TypeInfo& type);
+	[[nodiscard]] ZNFILESYSTEM_API bool LoadTagged(BinaryReader& reader, void* object, const TypeInfo& type);
 
 	template<ReflectedStruct T>
 	void SaveTagged(BinaryWriter& writer, const T& object)

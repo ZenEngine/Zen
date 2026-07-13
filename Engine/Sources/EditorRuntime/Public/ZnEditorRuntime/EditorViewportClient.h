@@ -5,6 +5,7 @@
 #include <ZnEngine/ViewportId.h>
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
 #include <memory>
+#include <vector>
 
 namespace zen
 {
@@ -24,6 +25,7 @@ namespace zen
 		void SetViewport(ViewportId id) override { _viewportId = id; }
 		[[nodiscard]] IWindowEventListener* InputListener() override { return this; }
 		[[nodiscard]] bool TryConsumePendingPick(uint32_t& outX, uint32_t& outY, uint8_t& outModifiers) override;
+		[[nodiscard]] PendingEditorCommand TryConsumePendingEditorCommand() override;
 		void SetCameraPose(const Vector3f& position, float yawRadians, float pitchRadians, float fovYRadians) override;
 		[[nodiscard]] bool GetCameraPose(Vector3f& outPosition, float& outYawRadians,
 			float& outPitchRadians, float& outFovYRadians) const override;
@@ -70,6 +72,8 @@ namespace zen
 		uint32_t _pendingPickX{ 0 };
 		uint32_t _pendingPickY{ 0 };
 		uint8_t _pendingPickModifiers{ 0 };
+		// 保留中のエディタコマンド転送(Ctrl+Z/Y。フォーカスがビューポートにある間のエディタ操作を届ける)
+		std::vector<PendingEditorCommand> _pendingEditorCommands{};
 	};
 
 	/** エディタビューポート client を生成する(合成ルート=アプリが呼ぶ)。基底型で返し具象を隠す。 */

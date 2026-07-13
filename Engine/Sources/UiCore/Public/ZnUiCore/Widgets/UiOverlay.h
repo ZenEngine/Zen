@@ -11,8 +11,10 @@ namespace zen::ui
 	* 軸ごとに: 点アンカー(min==max)なら desired サイズ+アンカー点を基準(pivot=anchor値)、
 	* 領域アンカー(min!=max)ならアンカー領域いっぱいに広がる。anchorOffset を最後に加算。
 	*/
+	ZNCLASS()
 	class ZNUICORE_API UiOverlay : public UiPanel
 	{
+		ZEN_REFLECT_BODY()
 	protected:
 		[[nodiscard]] Vector2f MeasureContent(const UiConstraints& constraints) override;
 		void ArrangeContent(const UiRect& finalRect) override;

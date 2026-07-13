@@ -52,6 +52,17 @@ namespace zen
 
 	void EditorPickingSubsystem::BridgePicking(const TickInfo& info)
 	{
+		// ビューポートで押されたエディタ向けショートカット(Ctrl+Z 等)の転送。埋め込みビューポートは
+		// キーボードフォーカスがランタイム側にあり、そのままではエディタに届かないため id で送り返す。
+		// (client と link を両方持つのがここなので同居。ピッキング同様の viewport → エディタ橋渡し)
+		for (auto command{ _viewportClient.TryConsumePendingEditorCommand() };
+			command != IViewportClient::PendingEditorCommand::None;
+			command = _viewportClient.TryConsumePendingEditorCommand())
+		{
+			_link->SendEditorCommand(
+				command == IViewportClient::PendingEditorCommand::Redo ? u8"Undo.Redo" : u8"Undo.Undo");
+		}
+
 		// GPU ピッキングの橋渡し: ビューポートクリック → 要求、完了した結果 → エディタへ送信。
 		uint32_t pickX{ 0 };
 		uint32_t pickY{ 0 };

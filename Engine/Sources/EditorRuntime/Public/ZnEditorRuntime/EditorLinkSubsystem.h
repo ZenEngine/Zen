@@ -2,6 +2,8 @@
 #include <ZnEditorRuntime/EditorRuntimeApi.h>
 #include <ZnEditorRuntime/EditorSubsystem.h>
 
+#include <ZnCore/Math/Quaternion.h>
+#include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Strings/String.h>
 
 #include <cstddef>
@@ -21,6 +23,21 @@ namespace zen
 		Notification = 6,   // ランタイム → エディタの通知(トースト用。GPUキャプチャ完了など。将来スクショ等も)。
 		PickResult = 7,     // ランタイム → エディタのピック結果(ビューポートクリック。entityId + 修飾キー)。
 		SetSelection = 8,   // エディタ → ランタイムの選択セット(アウトライン表示対象の entityId 群)。
+		TransformChanged = 9, // ランタイム → エディタのギズモ書き戻し(entityId + phase + ローカル TRS)。
+		EditorCommand = 10,   // ランタイム → エディタのコマンド転送(payload = UTF-8 のコマンド id。Ctrl+Z 等)。
+	};
+
+	/**
+	* ギズモ操作の段階(TransformChanged の payload 先頭)。C# 側 RuntimeChannel.TransformPhase と一致させる。
+	*
+	* Begin はドラッグ**開始前**の値を運ぶ。エディタはこれをスナップショットとして持ち、Commit のときに
+	* 一度そこへ戻してから確定値を適用する ── そうしないと Undo が「最後の Live 値」までしか戻らない。
+	*/
+	enum class GizmoTransformPhase : uint8_t
+	{
+		Begin = 0,  // ドラッグ開始(ドラッグ直前のローカル TRS)
+		Live = 1,   // ドラッグ中(間引き。Undo に積まない)
+		Commit = 2, // ドラッグ確定(最終ローカル TRS。ここだけ Undo に積む)
 	};
 
 	struct EditorRuntimeMessage
@@ -72,6 +89,27 @@ namespace zen
 		* エディタ側はこれで選択を更新し、SetSelection で選択セットを送り返す(アウトライン表示)。
 		*/
 		void SendPickResult(uint64_t entityId, uint8_t modifiers);
+
+		/**
+		* ギズモで動かした transform をエディタへ書き戻す(TransformChanged フレーム)。ゲームスレッドから呼ぶ。
+		* entityId は **エディタ採番の id**(native EntityId ではない。SceneSyncSubsystem::ToEditorId で変換済み)。
+		* 送るのは **ローカル TRS**(エディタの持ち物は local。ワールドはエディタ側で合成される)。
+		* 未接続/キュー溢れ時はドロップ(ベストエフォート)。
+		*/
+		void SendTransformChanged(
+			uint64_t entityId,
+			GizmoTransformPhase phase,
+			const Vector3f& translation,
+			const Quaternion& rotation,
+			const Vector3f& scale);
+
+		/**
+		* エディタのコマンドを起動要求として転送する(EditorCommand フレーム)。ゲームスレッドから呼ぶ。
+		* commandId はエディタの ICommandRegistry の id(例: "Undo.Undo")。ビューポートにフォーカスが
+		* ある間のグローバルショートカット(Ctrl+Z 等)をエディタへ届けるための経路。
+		* 未接続/キュー溢れ時はドロップ(ベストエフォート)。
+		*/
+		void SendEditorCommand(StringView commandId);
 
 	private:
 		std::unique_ptr<EditorLinkImpl> _impl{};

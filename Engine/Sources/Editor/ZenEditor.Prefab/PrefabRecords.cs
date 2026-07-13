@@ -1,0 +1,108 @@
+using System.Collections.Generic;
+using ZenEditor.Core.Assets;
+
+namespace ZenEditor.Prefab
+{
+    /// <summary>
+    /// ドキュメント(レベル / Prefab)に載る Prefab 拡張ブロブの中身。**マージ結果は入らない** ——
+    /// 「どの Prefab をどこに置き、何を上書きしたか」だけ。これが Prefab 更新を伝播できる唯一の理由。
+    /// ZTBS(<see cref="Core.Serialization.TaggedBinarySerializer"/>)で直列化する。
+    /// </summary>
+    public sealed class PrefabExtensionData
+    {
+        public List<PrefabInstanceRecord> Instances { get; set; } = new();
+    }
+
+    /// <summary>配置された Prefab インスタンス 1 個(参照 + 疎な差分)。</summary>
+    public sealed class PrefabInstanceRecord
+    {
+        /// <summary>配置先ドキュメントが採番する安定 id(上書きの所属先)。</summary>
+        public ulong InstanceId { get; set; }
+
+        /// <summary>参照する Prefab 資産(<see cref="AssetId"/> の 128bit を 2 つの ulong で持つ)。</summary>
+        public ulong PrefabLow { get; set; }
+
+        public ulong PrefabHigh { get; set; }
+
+        // 置き場所(AnchorRef の永続形)。Persisted なら親の EntityId、Target なら prefab 内ノードのパス。
+        public ulong ParentEntityId { get; set; }
+
+        public string ParentTargetPath { get; set; } = string.Empty;
+
+        public int Index { get; set; }
+
+        /// <summary>値の上書き(葉の単位)。</summary>
+        public List<PropertyOverrideRecord> Properties { get; set; } = new();
+
+        /// <summary>インスタンス側で足したコンポーネント。</summary>
+        public List<AddedComponentRecord> AddedComponents { get; set; } = new();
+
+        /// <summary>インスタンス側で消したコンポーネント(テンプレートには在る)。</summary>
+        public List<TargetPathRecord> RemovedComponents { get; set; } = new();
+
+        /// <summary>インスタンス側で足したエンティティ(部分木ごと)。</summary>
+        public List<AddedEntityRecord> AddedEntities { get; set; } = new();
+
+        /// <summary>インスタンス側で消したエンティティ(テンプレートには在る)。</summary>
+        public List<TargetPathRecord> RemovedEntities { get; set; } = new();
+
+        public AssetId Prefab => new(PrefabLow, PrefabHigh);
+
+        public AnchorRef Parent => string.IsNullOrEmpty(ParentTargetPath)
+            ? AnchorRef.ForPersisted(ParentEntityId)
+            : AnchorRef.ForTarget(new TargetRef(ParentTargetPath));
+    }
+
+    /// <summary><see cref="TargetRef"/> の永続形(パス + コンポーネント local id)。</summary>
+    public sealed class TargetPathRecord
+    {
+        public string Path { get; set; } = string.Empty;
+
+        public ulong ComponentLocalId { get; set; }
+
+        public TargetRef ToTarget() => new(Path, ComponentLocalId);
+
+        public static TargetPathRecord From(TargetRef target) =>
+            new() { Path = target.Path, ComponentLocalId = target.ComponentLocalId };
+    }
+
+    /// <summary>
+    /// 1 フィールド(葉)の上書き。値は <see cref="Reflection.PropertyValueJson"/> の JSON。
+    /// 型は宛先フィールドのスキーマから決まるので、値そのものに型情報を持たせない。
+    /// </summary>
+    public sealed class PropertyOverrideRecord
+    {
+        /// <summary>宛先エンティティのパス(<see cref="TargetRef.Path"/>)。</summary>
+        public string Path { get; set; } = string.Empty;
+
+        /// <summary>宛先コンポーネントの prefab-local id。</summary>
+        public ulong ComponentLocalId { get; set; }
+
+        /// <summary>コンポーネント内のフィールドパス(例: <c>_translation._x</c> / <c>_overrideMaterials[0]</c>)。</summary>
+        public string Field { get; set; } = string.Empty;
+
+        public string ValueJson { get; set; } = string.Empty;
+
+        public TargetRef Target => new(Path, ComponentLocalId);
+    }
+
+    /// <summary>インスタンス側で追加されたコンポーネント(宛先エンティティ + コンポーネントの永続形)。</summary>
+    public sealed class AddedComponentRecord
+    {
+        /// <summary>追加先エンティティのパス。</summary>
+        public string Path { get; set; } = string.Empty;
+
+        public ComponentRecord Component { get; set; } = new();
+    }
+
+    /// <summary>インスタンス側で追加されたエンティティ(親 + 部分木)。</summary>
+    public sealed class AddedEntityRecord
+    {
+        /// <summary>親が prefab 内のノードなら、そのパス。空ならインスタンスのルート直下。</summary>
+        public string ParentPath { get; set; } = string.Empty;
+
+        public int Index { get; set; }
+
+        public EntityRecord Entity { get; set; } = new();
+    }
+}

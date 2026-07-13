@@ -15,12 +15,17 @@ namespace zen::ui
 	* - クリック判定は内蔵の UiClickGesture(Down→領域内Up、連打ガード対応)。
 	* - focusable(キーボード/パッドの Accept = クリック)。フォーカス中は枠線を描く。
 	*/
+	ZNCLASS()
 	class ZNUICORE_API UiButton final : public UiOverlay
 	{
+		ZEN_REFLECT_BODY()
 	public:
 		static constexpr UiPropertyId kBackgroundColorProperty{ 1 };
 
 		UiButton();
+
+		/** リフレクション経由の書き換え後: 状態色/スケールを作り直す。 */
+		void OnPropertiesChanged() override;
 
 		/** クリック(ポインタ/ナビ Accept 共通)のコールバック。 */
 		void SetOnClick(TDelegate<void()>&& callback);
@@ -62,14 +67,32 @@ namespace zen::ui
 		void ApplyStateScale();
 
 		UiAnimatedValue _backgroundColor{ 4 };
+
+		ZNPROPERTY()
 		UiColor _normalColor{ 0.20f, 0.22f, 0.27f, 0.90f };
+
+		ZNPROPERTY()
 		UiColor _hoveredColor{ 0.30f, 0.34f, 0.42f, 0.95f };
+
+		ZNPROPERTY()
 		UiColor _pressedColor{ 0.14f, 0.15f, 0.18f, 1.00f };
+
+		ZNPROPERTY()
 		UiColor _disabledColor{ 0.16f, 0.17f, 0.19f, 0.55f };
+
+		ZNPROPERTY()
 		UiColor _focusBorderColor{ 1.0f, 1.0f, 1.0f, 0.8f };
+
+		ZNPROPERTY()
 		UiShadowStyle _shadow{};
+
+		ZNPROPERTY()
 		float _cornerRadius{ 6.0f };
+
+		ZNPROPERTY()
 		float _hoverScale{ 1.0f };
+
+		ZNPROPERTY()
 		float _pressedScale{ 1.0f };
 		UiClickGesture* _click{ nullptr };	// 所有は UiWidget::_gestures
 		TDelegate<void()> _onClick{};

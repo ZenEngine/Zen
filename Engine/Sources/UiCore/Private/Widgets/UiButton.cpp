@@ -20,6 +20,13 @@ namespace zen::ui
 		_click = static_cast<UiClickGesture*>(&AddGesture(std::move(click)));
 	}
 
+	void UiButton::OnPropertiesChanged()
+	{
+		ApplyStateColor();
+		ApplyStateScale();
+		UiOverlay::OnPropertiesChanged();
+	}
+
 	void UiButton::SetOnClick(TDelegate<void()>&& callback)
 	{
 		_onClick = std::move(callback);

@@ -10,12 +10,12 @@ namespace ZenEditor.App.Plugins.Contributions
     internal sealed class AssetEditorsContribution : IModuleContribution
     {
         private readonly IAssetEditorService _editors;
-        private readonly AssetManager _assets;
+        private readonly IAssetManager _assets;
         private readonly IUndoService _undo;
         private readonly ISceneService _scene;
         private readonly IClipboardService _clipboard;
 
-        public AssetEditorsContribution(IAssetEditorService editors, AssetManager assets, IUndoService undo, ISceneService scene, IClipboardService clipboard)
+        public AssetEditorsContribution(IAssetEditorService editors, IAssetManager assets, IUndoService undo, ISceneService scene, IClipboardService clipboard)
         {
             _editors = editors;
             _assets = assets;

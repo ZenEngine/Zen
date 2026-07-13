@@ -40,6 +40,21 @@ namespace ZenEditor.Ipc
             Notification = 6,   // ランタイム → エディタの通知(トースト用。GPUキャプチャ完了など)。
             PickResult = 7,     // ランタイム → エディタのピック結果(ビューポートクリック。entityId + 修飾キー)。
             SetSelection = 8,   // エディタ → ランタイムの選択セット(アウトライン表示対象の entityId 群)。
+            TransformChanged = 9, // ランタイム → エディタのギズモ書き戻し(entityId + phase + ローカル TRS)。
+            EditorCommand = 10,   // ランタイム → エディタのコマンド転送(payload = UTF-8 のコマンド id。Ctrl+Z 等)。
+        }
+
+        /// <summary>
+        /// ギズモ操作の段階(C++ <c>GizmoTransformPhase</c> と一致)。
+        /// <see cref="Begin"/> は**ドラッグ開始前**の値を運ぶ —— 受け手はこれをスナップショットとして持ち、
+        /// <see cref="Commit"/> のときに一度そこへ戻してから確定値を適用する(そうしないと Undo が
+        /// 「最後の Live 値」までしか戻らない)。
+        /// </summary>
+        public enum TransformPhase : byte
+        {
+            Begin = 0,
+            Live = 1,
+            Commit = 2,
         }
 
         /// <summary>
@@ -47,6 +62,17 @@ namespace ZenEditor.Ipc
         /// EntityId(uint64)そのまま(0 = 何もない場所をクリック)。<see cref="Modifiers"/> は bit0=Ctrl, bit1=Shift。
         /// </summary>
         public readonly record struct RuntimePickResult(ulong EntityId, byte Modifiers);
+
+        /// <summary>
+        /// ギズモで動かされた transform(**ローカル TRS**)。<see cref="EntityId"/> はエディタ採番の id
+        /// (ランタイム側が <c>ToEditorId</c> で変換済み)。
+        /// </summary>
+        public readonly record struct RuntimeTransformChanged(
+            ulong EntityId,
+            TransformPhase Phase,
+            float Tx, float Ty, float Tz,
+            float Qx, float Qy, float Qz, float Qw,
+            float Sx, float Sy, float Sz);
 
         /// <summary>
         /// ランタイムから届いた 1 行のログ。<see cref="Verbosity"/> は C++ <c>zen::LogLevel</c>(Trace=0..Fatal=5)
@@ -82,6 +108,16 @@ namespace ZenEditor.Ipc
 
         /// <summary>ランタイムのピック結果を受信したとき(任意スレッド。UI 側でマーシャリングすること)。</summary>
         public event Action<RuntimePickResult>? PickResultReceived;
+
+        /// <summary>ギズモ操作の transform を受信したとき(任意スレッド。UI 側でマーシャリングすること)。</summary>
+        public event Action<RuntimeTransformChanged>? TransformChangedReceived;
+
+        /// <summary>
+        /// ランタイムからコマンド起動要求を受信したとき(任意スレッド。UI 側でマーシャリングすること)。
+        /// 埋め込みビューポートにフォーカスがある間のグローバルショートカット(Ctrl+Z=Undo 等)を届ける経路。
+        /// 引数は ICommandRegistry のコマンド id(例: "Undo.Undo")。
+        /// </summary>
+        public event Action<string>? EditorCommandReceived;
 
         private TcpListener? _listener;
         private NetworkStream? _stream;
@@ -186,7 +222,45 @@ namespace ZenEditor.Ipc
                         PickResultReceived?.Invoke(pick);
                     }
                     break;
+                case MessageType.TransformChanged:
+                    if (TryDecodeTransformChanged(payload, out RuntimeTransformChanged transform))
+                    {
+                        TransformChangedReceived?.Invoke(transform);
+                    }
+                    break;
+                case MessageType.EditorCommand:
+                    // 本文 = UTF-8 のコマンド id そのまま(C++ EditorLink.SendEditorCommand と一致)。
+                    if (payload.Length > 0)
+                    {
+                        EditorCommandReceived?.Invoke(Encoding.UTF8.GetString(payload));
+                    }
+                    break;
             }
+        }
+
+        // ギズモ書き戻し本文: [u64 entityId][u8 phase][f32 x10](C++ EditorLink.SendTransformChanged と一致)。
+        // 壊れたフレームは false(無害化。接続は維持する)。
+        private static bool TryDecodeTransformChanged(byte[] payload, out RuntimeTransformChanged transform)
+        {
+            transform = default;
+            if (payload.Length < 8 + 1 + (10 * 4))
+            {
+                return false;
+            }
+            ulong entityId = BinaryPrimitives.ReadUInt64LittleEndian(payload.AsSpan(0, 8));
+            var phase = (TransformPhase)payload[8];
+
+            Span<float> values = stackalloc float[10];
+            for (int i = 0; i < values.Length; i++)
+            {
+                values[i] = BinaryPrimitives.ReadSingleLittleEndian(payload.AsSpan(9 + (i * 4), 4));
+            }
+            transform = new RuntimeTransformChanged(
+                entityId, phase,
+                values[0], values[1], values[2],
+                values[3], values[4], values[5], values[6],
+                values[7], values[8], values[9]);
+            return true;
         }
 
         // ピック結果本文: [u64 entityId][u8 modifiers](C++ EditorLink.SendPickResult と一致)。

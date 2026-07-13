@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace ZenEditor.Core.Assets
 {
     /// <summary>
-    /// シーン編集の差分コマンド。<see cref="LevelDocument.ApplyLocalChange"/> が適用・Undo 記録・Runtime 送出に使う。
+    /// シーン編集の差分コマンド。<see cref="EntityDocument.ApplyLocalChange"/> が適用・Undo 記録・Runtime 送出に使う。
     /// <see cref="Apply"/> 後に逆変換できるよう、必要な旧状態は初回適用時に自身へ捕捉する(ChangeLog=Undo を兼ねる)。
     /// </summary>
     /// <summary>変更の種別(購読側=Outliner 等が該当ノードだけ更新するために使う)。</summary>
@@ -33,14 +33,14 @@ namespace ZenEditor.Core.Assets
         EntityId Entity { get; }
 
         /// <summary>変更を適用する(redo もこれ)。初回適用で逆変換用の旧状態を捕捉する。</summary>
-        void Apply(LevelDocument doc);
+        void Apply(EntityDocument doc);
 
         /// <summary>直前の <see cref="Apply"/> を打ち消す(undo)。</summary>
-        void Invert(LevelDocument doc);
+        void Invert(EntityDocument doc);
     }
 
     /// <summary>
-    /// 1 回の編集で適用された変更の束(<see cref="LevelDocument.Changed"/> のペイロード)。
+    /// 1 回の編集で適用された変更の束(<see cref="EntityDocument.Changed"/> のペイロード)。
     /// <para><paramref name="Inverted"/>: Undo による逆適用か。SceneSync はこれを見て送信方向を反転する
     /// (例: RemoveComponent の Undo=復活 → Detach ではなく Attach を送る)。型だけで方向を決めると Undo で
     /// 「削除の再送」になりランタイムが復元されない。</para>
@@ -48,6 +48,12 @@ namespace ZenEditor.Core.Assets
     /// ループ防止の主役。<c>true</c>(remote 起点)は送り返さない。<c>false</c>(ローカル=エディタ起点)は転送する。
     /// これにより「remote 適用中に起きた**ローカル発の副作用**」は正しく転送される(グローバル flag だと握り潰される)。</para>
     /// </summary>
+    /// <para><paramref name="FromDerived"/>: **派生ツリーの再構築由来**か(テンプレート更新の伝播)。
+    /// Undo にも dirty にも乗らないが、Outliner とランタイムへは通常どおり流す。購読側は原則区別不要
+    /// (「ユーザー編集ではない」ことを知りたい向き — 例えば toast を出さない — のためのフラグ)。</para>
     public sealed record SceneChangeBatch(
-        IReadOnlyList<ISceneChange> Changes, bool Inverted = false, bool FromRemote = false);
+        IReadOnlyList<ISceneChange> Changes,
+        bool Inverted = false,
+        bool FromRemote = false,
+        bool FromDerived = false);
 }

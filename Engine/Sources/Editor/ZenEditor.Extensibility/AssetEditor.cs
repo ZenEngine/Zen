@@ -23,14 +23,18 @@ namespace ZenEditor.Extensibility
     }
 
     /// <summary>
-    /// 特定の<b>アセット型</b>に対する編集ウィジェットを提供する。型ごとに1つ登録し、
-    /// <see cref="AssetType"/>(CLR 型)で振り分ける(拡張子・後勝ちではない)。
-    /// ウィンドウ生成方法(別ウィンドウ/ドックドキュメント等)は実装側の自由。
+    /// 特定の<b>アセット型</b>(または拡張子)に対する編集ウィジェットを提供する。
+    /// .znasset は <see cref="AssetType"/>(CLR 型)で振り分ける(拡張子・後勝ちではない)。
+    /// ヘッダ型を持たない生ファイル(C# スクリプト等)は <see cref="Extension"/> で振り分ける。
+    /// ウィンドウ生成方法(別ウィンドウ/ドックドキュメント/外部 IDE 等)は実装側の自由。
     /// </summary>
     public interface IAssetEditorProvider
     {
-        /// <summary>このプロバイダが開くアセットの CLR 型。</summary>
-        Type AssetType { get; }
+        /// <summary>このプロバイダが開くアセットの CLR 型。拡張子振り分けのプロバイダは null。</summary>
+        Type? AssetType { get; }
+
+        /// <summary>このプロバイダが開く拡張子(小文字・ドット付き。例 ".cs")。型振り分けのプロバイダは null。</summary>
+        string? Extension => null;
 
         /// <summary>アセットを開く。ウィンドウ生成のみで同期完結する実装は <see cref="Task.CompletedTask"/> を返す。</summary>
         Task OpenAsync(AssetEditorRequest request);
@@ -56,10 +60,20 @@ namespace ZenEditor.Extensibility
     public sealed class AssetEditorService : IAssetEditorService
     {
         private readonly Dictionary<Type, IAssetEditorProvider> _byType = new();
+        private readonly Dictionary<string, IAssetEditorProvider> _byExtension = new(StringComparer.OrdinalIgnoreCase);
         private IAssetEditorProvider? _fallback;
 
-        public void RegisterProvider(IAssetEditorProvider provider) =>
-            _byType[provider.AssetType] = provider;
+        public void RegisterProvider(IAssetEditorProvider provider)
+        {
+            if (provider.AssetType is { } type)
+            {
+                _byType[type] = provider;
+            }
+            if (provider.Extension is { } extension)
+            {
+                _byExtension[extension] = provider;
+            }
+        }
 
         public void RegisterFallback(IAssetEditorProvider provider) => _fallback = provider;
 
@@ -68,8 +82,18 @@ namespace ZenEditor.Extensibility
         public Task OpenAssetAsync(AssetEditorRequest request) =>
             Resolve(request)?.OpenAsync(request) ?? Task.CompletedTask;
 
-        private IAssetEditorProvider? Resolve(AssetEditorRequest request) =>
-            request.AssetType != null && _byType.TryGetValue(request.AssetType, out IAssetEditorProvider? provider)
-                ? provider : _fallback;
+        // 解決順: CLR 型(.znasset のヘッダ型) → 拡張子(型を持たない生ファイル) → フォールバック。
+        private IAssetEditorProvider? Resolve(AssetEditorRequest request)
+        {
+            if (request.AssetType != null && _byType.TryGetValue(request.AssetType, out IAssetEditorProvider? byType))
+            {
+                return byType;
+            }
+            if (!string.IsNullOrEmpty(request.Extension) && _byExtension.TryGetValue(request.Extension, out IAssetEditorProvider? byExtension))
+            {
+                return byExtension;
+            }
+            return _fallback;
+        }
     }
 }

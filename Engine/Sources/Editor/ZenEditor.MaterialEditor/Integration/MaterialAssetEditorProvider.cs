@@ -13,12 +13,12 @@ namespace ZenEditor.MaterialEditor.Integration
 {
     public sealed class MaterialAssetEditorProvider : IAssetEditorProvider
     {
-        private readonly AssetManager _assets;
+        private readonly IAssetManager _assets;
         private readonly IUndoService? _undo;
         private readonly AssetReferencePropertyEditor? _assetEditor;
         private readonly UI.Services.IThumbnailService? _thumbnails;
 
-        public MaterialAssetEditorProvider(AssetManager assets, IUndoService? undo,
+        public MaterialAssetEditorProvider(IAssetManager assets, IUndoService? undo,
             AssetReferencePropertyEditor? assetEditor = null, UI.Services.IThumbnailService? thumbnails = null)
         {
             _assets = assets;

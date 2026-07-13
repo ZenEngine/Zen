@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ZnCore/Math/Vector2.h>
+#include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnUiCore/Paint/UiColor.h>
 
 namespace zen::ui
@@ -18,10 +19,16 @@ namespace zen::ui
 	};
 
 	/** ドロップシャドウ(SDF の距離場から出す。size=0 で無効)。 */
+	ZNSTRUCT()
 	struct UiShadowStyle final
 	{
+		ZEN_REFLECT_BODY_VALUE()
+
+		ZNPROPERTY()
 		float size{ 0.0f };
+		ZNPROPERTY()
 		Vector2f offset{};
+		ZNPROPERTY()
 		UiColor color{ 0.0f, 0.0f, 0.0f, 0.5f };
 	};
 

@@ -432,3 +432,7 @@ namespace zen
         return zen::Span<const MeshPointId>{ _faceVertexPoints.data() + polygon.firstFaceVertex.GetValue(), polygon.faceVertexCount };
     }
 }
+
+// 静的リンクアンカー(ビルドシステムが /INCLUDE で参照する。詳細は ModuleBoilerplate.h)。
+#include <ZnCore/Modules/ModuleBoilerplate.h>
+ZEN_MODULE_BOILERPLATE(Mesh)

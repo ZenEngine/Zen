@@ -3,6 +3,7 @@
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/TransformComponent.h>
+#include <ZnEngine/Entity/WorldTransform.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Components/LightComponent.h>
 #include <ZnEngine/Components/PointLightComponent.h>
@@ -42,25 +43,37 @@ namespace zen
 		, _resources{ resources }
 		, _bridge{ bridge }
 	{
+		_world.AddObserver(*this); // 直接操作(destroy/detach)の自動後始末(解除は dtor=RAII)
 	}
 
 	RenderSceneBinder::~RenderSceneBinder()
 	{
+		_world.RemoveObserver(*this);
 		Reset(); // features より先に破棄される前提(EngineLoop の Shutdown 順)で handle を返しておく
+	}
+
+	void RenderSceneBinder::OnEntityDestroyed(EntityId id, Entity& /*entity*/)
+	{
+		RemoveEntity(id); // 未登録は no-op(SceneSync 経由の破棄でも二重解放にならない=冪等)
+	}
+
+	void RenderSceneBinder::OnComponentRemoving(EntityId /*id*/, Entity& /*entity*/, EntityComponent& component)
+	{
+		// 対象 component の binding だけを解放する(非追跡 component は no-op)。_entities 索引に残る
+		// ComponentID は冪等な ReleaseComponent と次の SyncEntity の diff が吸収する。
+		ReleaseComponent(component.GetComponentID().value);
 	}
 
 	void RenderSceneBinder::SyncEntity(Entity& entity, EntityId id)
 	{
 		const uint64_t entityRaw{ static_cast<uint64_t>(id) };
 
-		// transform は sibling TransformComponent から(無ければ原点/単位回転)。entity 全体で共有して再導出する。
-		TransformComponent* spatial{ entity.FindComponentByType<TransformComponent>() };
-		const Vector3f translation{ spatial != nullptr ? spatial->GetLocalTranslation() : Vector3f{} };
-		const Quaternion rotation{ spatial != nullptr ? spatial->GetLocalRotation() : Quaternion::Identity };
-		const Matrix44f transform{ spatial != nullptr
-			? Matrix44f::FromScaleRotationTranslation(
-				spatial->GetLocalScale(), spatial->GetLocalRotation(), spatial->GetLocalTranslation())
-			: Matrix44f::Identity };
+		// transform は**エンティティ階層のワールド合成**(親チェーンの TRS 合成)。親の移動/回転/スケールが
+		// 子へ伝播するため、本関数は末尾で子孫も再帰同期する(push 粒度=サブツリー)。
+		const WorldTransform world{ ComputeWorldTransform(_world, id) };
+		const Vector3f& translation{ world.translation };
+		const Quaternion& rotation{ world.rotation };
+		const Matrix44f transform{ world.ToMatrix() };
 
 		// 現況 component を upsert し、追跡中の ComponentID を集める。
 		std::vector<uint64_t> present{};
@@ -91,6 +104,17 @@ namespace zen
 		else
 		{
 			_entities[entityRaw] = std::move(present);
+		}
+
+		// 子孫へ伝播する(親の transform 変更が子の world transform を変えるため)。子の binding が
+		// 無ければ各 SyncComponent が改めて upsert するだけ(冪等)。階層はツリー=循環しない。
+		const std::vector<EntityId> children{ entity.GetChildren() }; // 途中の変更に備えてコピー
+		for (const EntityId child : children)
+		{
+			if (Entity* childEntity{ _world.GetEntity(child) })
+			{
+				SyncEntity(*childEntity, child);
+			}
 		}
 	}
 

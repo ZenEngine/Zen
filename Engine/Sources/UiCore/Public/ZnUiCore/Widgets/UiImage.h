@@ -12,8 +12,10 @@ namespace zen::ui
 	* 描画統合層(Ui)が bindless SRV へ解決する。id 0 = テクスチャ無し(単色塗り)。
 	* サイズは SetPreferredSize / アンカーで決める(テクスチャ原寸への自動フィットは持たない)。
 	*/
+	ZNCLASS()
 	class ZNUICORE_API UiImage final : public UiWidget
 	{
+		ZEN_REFLECT_BODY()
 	public:
 		static constexpr uint32_t kNoTexture{ 0 };
 
@@ -53,14 +55,29 @@ namespace zen::ui
 		void PaintContent(UiPaintContext& context) override;
 
 	private:
+		// texture はランタイムの不透明 id(マークアップでは後段でアセット参照に置き換える)。
 		uint32_t _texture{ kNoTexture };
 		Vector2f _textureSize{};
+
+		ZNPROPERTY()
 		UiColor _tint{ UiColor::White };
+
+		ZNPROPERTY()
 		UiMargin _nineSlice{};
+
+		ZNPROPERTY()
 		float _cornerRadius{ 0.0f };
+
+		ZNPROPERTY()
 		UiColor _gradientStart{ UiColor::White };
+
+		ZNPROPERTY()
 		UiColor _gradientEnd{ UiColor::White };
+
+		ZNPROPERTY()
 		bool _gradientVertical{ true };
+
+		ZNPROPERTY()
 		bool _hasGradient{ false };
 	};
 }

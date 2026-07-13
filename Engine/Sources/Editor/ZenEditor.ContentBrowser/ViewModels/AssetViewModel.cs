@@ -177,7 +177,8 @@ namespace ZenEditor.ContentBrowser.ViewModels
             }
             // 型 ID / AssetId は ContentItem が走査時の1回のヘッダ読みから保持済み。ここで再読みも
             // 実パス解決もしない(開く側は AssetId で AssetManager からロードする)。
-            // 型 ID を CLR 型へ逆引きしてエディタを振り分ける(拡張子・後勝ちではない)。
+            // 型 ID を CLR 型へ逆引きしてエディタを振り分ける。ヘッダ型を持たないファイル(.cs 等)は
+            // AssetType=null のまま渡し、サービス側の拡張子振り分けが受ける(ここで特別扱いしない)。
             _assetTypeRegistry.TryGetTypeByWireId(item.TypeId, out Type? assetType);
             return _assetEditorService.OpenAssetAsync(new AssetEditorRequest
             {
@@ -527,9 +528,10 @@ namespace ZenEditor.ContentBrowser.ViewModels
                         return null;
                     }
                     bool isFolder = _contentStore.FolderExists(path);
-                    if (!isFolder && !path.EndsWith(AssetFile.Extension, StringComparison.OrdinalIgnoreCase))
+                    if (!isFolder && !path.EndsWith(AssetFile.Extension, StringComparison.OrdinalIgnoreCase)
+                        && !path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
                     {
-                        continue; // .znasset 以外のファイルは検索結果に出さない
+                        continue; // .znasset と .cs(スクリプト)以外のファイルは検索結果に出さない
                     }
                     uint typeId = 0;
                     AssetId assetId = AssetId.Empty;

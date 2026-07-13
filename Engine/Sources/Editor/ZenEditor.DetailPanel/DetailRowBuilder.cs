@@ -20,6 +20,20 @@ namespace ZenEditor.DetailPanel
 
         /// <summary>いずれかのプロパティ値が編集されたとき(構造の作り直しは伴わない)。ホストのライブ反映用。</summary>
         public Action? ValueChanged { get; init; }
+
+        /// <summary>
+        /// 「元の値」の供給元(トップレベルのフィールド単位)。<c>IsModified</c>(= 変更マーク)と Reset の基準になる。
+        ///
+        /// <para>
+        /// 未注入なら基準は**スキーマ既定**(C++ の初期化子)。Prefab インスタンスを編集しているときは
+        /// **テンプレートの値**を返す実装を挿すことで、行が「上書きされている」ことを示し、Reset が
+        /// "Revert to Prefab" になる(基盤は Prefab を知らないまま)。
+        /// </para>
+        ///
+        /// <para>ネストした struct / 配列要素の基準は、返した値を同じ経路で辿って導出する。
+        /// 複数選択では基準が定まらないので呼ばれない。</para>
+        /// </summary>
+        public Func<IPropertyTarget, Property, PropertyValue?>? Baseline { get; init; }
     }
 
     /// <summary>
@@ -71,13 +85,17 @@ namespace ZenEditor.DetailPanel
                 {
                     handle.Changed += onChanged; // 値編集をホストへライブ通知(子 struct の変更も親へ伝播済み)
                 }
-                catRow.Children.Add(BuildProperty(ctx, handle, depth: depth + 1, parentKey: catRow.Key));
+                // 基準値は単一選択のときだけ意味を持つ(複数選択では「元の値」が定まらない)。
+                PropertyValue? baseline = targets.Count == 1 ? ctx.Baseline?.Invoke(targets[0], p) : null;
+                catRow.Children.Add(BuildProperty(
+                    ctx, handle, depth: depth + 1, parentKey: catRow.Key, baseline: baseline));
             }
 
             return categories;
         }
 
-        private static DetailRow BuildProperty(DetailRowContext ctx, PropertyHandle handle, int depth, string parentKey)
+        private static DetailRow BuildProperty(
+            DetailRowContext ctx, PropertyHandle handle, int depth, string parentKey, PropertyValue? baseline = null)
         {
             TypeKind kind = handle.Desc.Type.Kind;
             bool isArray = kind is TypeKind.Array or TypeKind.Set;
@@ -102,17 +120,22 @@ namespace ZenEditor.DetailPanel
                 Editor = editor,
             };
 
-            // どのプロパティも「既定へ戻す」を持てる。既定値と異なるときだけ Reset を見せる。
+            // どのプロパティも「元の値へ戻す」を持てる。元の値と異なるときだけ Reset を見せる。
+            // 基準は ①ホストが注入した baseline(Prefab のテンプレート値など)→ ②スキーマ既定(C++ の初期化子)
+            // → ③型のゼロ値、の順。②を飛ばすと scale の Reset が (1,1,1) ではなく (0,0,0) になる。
+            PropertyValue origin = baseline
+                ?? handle.Desc.Default?.Clone()
+                ?? DefaultValues.ForType(ctx.Registry, handle.Desc.Type);
+
             if (!handle.ReadOnly)
             {
-                PropertyValue baseline = DefaultValues.ForType(ctx.Registry, handle.Desc.Type);
-                void Recompute() => row.IsModified = !PropertyValueComparer.Equal(handle.Get(), baseline);
+                void Recompute() => row.IsModified = !PropertyValueComparer.Equal(handle.Get(), origin);
                 Recompute();
                 handle.Changed += Recompute;
 
                 row.ResetAction = () =>
                 {
-                    handle.Set(DefaultValues.ForType(ctx.Registry, handle.Desc.Type));
+                    handle.Set(origin.Clone());
                     ctx.RequestRebuild(null);
                 };
             }
@@ -150,7 +173,11 @@ namespace ZenEditor.DetailPanel
                 foreach (PropertyHandle child in handle.Children())
                 {
                     int captured = index++;
-                    DetailRow elementRow = BuildProperty(ctx, child, depth + 1, key);
+                    // 要素の基準は「元の配列の同じ位置」。長さが違えば基準なし(= スキーマ既定へ縮退)。
+                    PropertyValue? elementBaseline = baseline is ArrayValue baseArray && captured < baseArray.Items.Count
+                        ? baseArray.Items[captured]
+                        : null;
+                    DetailRow elementRow = BuildProperty(ctx, child, depth + 1, key, elementBaseline);
                     elementRow.IsArrayElement = true;
                     elementRow.ElementIndex = captured;
                     elementRow.ArrayKey = key;
@@ -176,7 +203,9 @@ namespace ZenEditor.DetailPanel
             {
                 foreach (PropertyHandle child in handle.Children())
                 {
-                    row.Children.Add(BuildProperty(ctx, child, depth + 1, key));
+                    // struct の子の基準は「元の struct の同名フィールド」。
+                    PropertyValue? childBaseline = (baseline as StructValue)?.Field(child.Desc.Name);
+                    row.Children.Add(BuildProperty(ctx, child, depth + 1, key, childBaseline));
                 }
             }
 

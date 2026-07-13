@@ -10,8 +10,10 @@ namespace zen::ui
 	* クリック / ナビ Accept でトグルし、OnChanged(操作起点の変更のみ)を発火する。
 	* SetChecked(binding 用)は通知しない=モデル→UI の一方向反映でループしない。
 	*/
+	ZNCLASS()
 	class ZNUICORE_API UiCheckBox final : public UiWidget
 	{
+		ZEN_REFLECT_BODY()
 	public:
 		UiCheckBox();
 
@@ -39,6 +41,8 @@ namespace zen::ui
 	private:
 		UiCheckBoxStyle _style{};
 		TDelegate<void(bool)> _onChanged{};
+
+		ZNPROPERTY()
 		bool _checked{ false };
 		bool _hovered{ false };
 		bool _focused{ false };

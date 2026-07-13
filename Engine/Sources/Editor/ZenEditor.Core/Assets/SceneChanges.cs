@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
 
 namespace ZenEditor.Core.Assets
@@ -21,13 +23,13 @@ namespace ZenEditor.Core.Assets
         /// <summary>追加したコンポーネント(SceneSync がランタイムへ随伴送信するために公開)。</summary>
         public ComponentInstance Component => _component;
 
-        public void Apply(LevelDocument doc)
+        public void Apply(EntityDocument doc)
         {
             doc.GetEntity(_owner).AddComponent(_component);
             doc.Index.AddComponent(_owner, _component);
         }
 
-        public void Invert(LevelDocument doc)
+        public void Invert(EntityDocument doc)
         {
             doc.GetEntity(_owner).RemoveComponent(_component);
             doc.Index.RemoveComponent(_component.Id);
@@ -55,7 +57,7 @@ namespace ZenEditor.Core.Assets
         /// <summary>取り除いたコンポーネント(SceneSync がランタイムへ Detach 送信するために公開)。</summary>
         public ComponentInstance Component => _component;
 
-        public void Apply(LevelDocument doc)
+        public void Apply(EntityDocument doc)
         {
             Entity entity = doc.GetEntity(_owner);
             if (!_captured)
@@ -67,7 +69,7 @@ namespace ZenEditor.Core.Assets
             doc.Index.RemoveComponent(_component.Id);
         }
 
-        public void Invert(LevelDocument doc)
+        public void Invert(EntityDocument doc)
         {
             Entity entity = doc.GetEntity(_owner);
             int at = System.Math.Clamp(_index, 0, entity.Components.Count);
@@ -77,8 +79,66 @@ namespace ZenEditor.Core.Assets
     }
 
     /// <summary>
+    /// コンポーネントの**値**を丸ごと置き換える変更コマンド。
+    ///
+    /// <para>
+    /// 詳細パネルの編集はこれを通らない(<c>PropertyHandle</c> が <see cref="StructValue"/> を直書きし、
+    /// dirty 化と再送は <c>ScenePropertyDirtyContribution</c> が後付けで行う)。このコマンドが要るのは
+    /// **document 経由で値を変える経路**(テンプレート更新の伝播など)で、これが無いと値だけの変更が
+    /// どの <see cref="ISceneChange"/> にも当たらず**ランタイムへ何も飛ばない**。
+    /// </para>
+    ///
+    /// <para>
+    /// <b>aliasing に注意</b>: <see cref="ComponentInstance.Values"/> は mutable で詳細パネルが直接書き換える。
+    /// 参照を握ると undo/redo の旧値・新値が同じオブジェクトグラフを指して壊れるので、**新値も旧値も deep clone**
+    /// して保持する。<see cref="ComponentInstance.Values"/> は差し替えできない(get-only)ので、適用は代入ではなく
+    /// **中身の置換**(Fields をクリアして複製を投入)で行う。
+    /// </para>
+    /// </summary>
+    public sealed class SetComponentValuesChange : ISceneChange
+    {
+        private readonly EntityId _owner;
+        private readonly ComponentInstance _component;
+        private readonly StructValue _newValues;
+        private StructValue? _oldValues;
+
+        public SetComponentValuesChange(EntityId owner, ComponentInstance component, StructValue newValues)
+        {
+            _owner = owner;
+            _component = component;
+            _newValues = (StructValue)newValues.Clone(); // 呼び出し側が後で書き換えても影響を受けない
+        }
+
+        public string Label => "Set Component Values";
+        public SceneChangeKind Kind => SceneChangeKind.ComponentChanged;
+        public EntityId Entity => _owner;
+
+        /// <summary>値を変えたコンポーネント(SceneSync がランタイムへ再送するために公開)。</summary>
+        public ComponentInstance Component => _component;
+
+        public void Apply(EntityDocument doc)
+        {
+            _oldValues ??= (StructValue)_component.Values.Clone(); // 初回適用で旧状態を捕捉(Invert 用)
+            Replace(_component.Values, _newValues);
+        }
+
+        public void Invert(EntityDocument doc) => Replace(_component.Values, _oldValues!);
+
+        // Values は get-only なので、インスタンスを差し替えず中身を入れ替える
+        // (詳細パネルが握っている StructValue 参照を生かしたまま値だけ変わる)。
+        private static void Replace(StructValue target, StructValue source)
+        {
+            target.Fields.Clear();
+            foreach (KeyValuePair<string, PropertyValue> field in source.Fields)
+            {
+                target.Fields[field.Key] = field.Value.Clone();
+            }
+        }
+    }
+
+    /// <summary>
     /// 事前構築したエンティティ(id・コンポーネント込み)を parent(None=ルート)の index 位置へ挿入する。
-    /// id 採番は呼び出し側(LevelDocument.Allocate*)。redo でも同一参照を使い回すので id/参照は安定。
+    /// id 採番は呼び出し側(EntityDocument.Allocate*)。redo でも同一参照を使い回すので id/参照は安定。
     /// </summary>
     public sealed class CreateEntity : ISceneChange
     {
@@ -103,9 +163,9 @@ namespace ZenEditor.Core.Assets
         public SceneChangeKind Kind => SceneChangeKind.Created;
         public EntityId Entity => _entity.Id;
 
-        public void Apply(LevelDocument doc) => doc.LinkEntity(_entity, _parent, _index);
+        public void Apply(EntityDocument doc) => doc.LinkEntity(_entity, _parent, _index);
 
-        public void Invert(LevelDocument doc) => doc.UnlinkEntity(_entity);
+        public void Invert(EntityDocument doc) => doc.UnlinkEntity(_entity);
     }
 
     /// <summary>エンティティ(と子孫)を削除する。逆変換用に削除前の位置と実体を捕捉する。</summary>
@@ -123,7 +183,7 @@ namespace ZenEditor.Core.Assets
         public SceneChangeKind Kind => SceneChangeKind.Deleted;
         public EntityId Entity => _id;
 
-        public void Apply(LevelDocument doc)
+        public void Apply(EntityDocument doc)
         {
             Entity entity = doc.GetEntity(_id);
             if (!_captured)
@@ -136,7 +196,7 @@ namespace ZenEditor.Core.Assets
             doc.UnlinkEntity(entity);
         }
 
-        public void Invert(LevelDocument doc) => doc.LinkEntity(_entity!, _parent, _index);
+        public void Invert(EntityDocument doc) => doc.LinkEntity(_entity!, _parent, _index);
     }
 
     /// <summary>エンティティ名を変更する。</summary>
@@ -157,7 +217,7 @@ namespace ZenEditor.Core.Assets
         public SceneChangeKind Kind => SceneChangeKind.Renamed;
         public EntityId Entity => _id;
 
-        public void Apply(LevelDocument doc)
+        public void Apply(EntityDocument doc)
         {
             Entity entity = doc.GetEntity(_id);
             if (!_captured)
@@ -169,7 +229,7 @@ namespace ZenEditor.Core.Assets
             entity.Revision++;
         }
 
-        public void Invert(LevelDocument doc)
+        public void Invert(EntityDocument doc)
         {
             Entity entity = doc.GetEntity(_id);
             entity.Name = _oldName;
@@ -198,7 +258,7 @@ namespace ZenEditor.Core.Assets
         public SceneChangeKind Kind => SceneChangeKind.Reparented;
         public EntityId Entity => _id;
 
-        public void Apply(LevelDocument doc)
+        public void Apply(EntityDocument doc)
         {
             if (!_captured)
             {
@@ -211,7 +271,7 @@ namespace ZenEditor.Core.Assets
             entity.Revision++;
         }
 
-        public void Invert(LevelDocument doc)
+        public void Invert(EntityDocument doc)
         {
             Entity entity = doc.GetEntity(_id);
             doc.MoveEntity(entity, _oldParent, _oldIndex);

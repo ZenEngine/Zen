@@ -26,9 +26,10 @@ namespace zen::ui
 	* - コンテンツは**独立したレイヤー**の集まり(下から順に paint、上から順に hit-test)。
 	*   シーン viewport スロット・ゲームUI・デバッグUIは所有者が異なるので、単一スロットを
 	*   奪い合わせない(SetLayer は他レイヤーに触れない)。
-	* - 各レイヤーはマウント境界スコープを持つ。SetLayer はそのレイヤーの全再構築(画面遷移用)で、
-	*   ビルド関数はマウントごとに1回だけ実行される設計。連続フレームでの SetLayer は
-	*   デバッグビルドで assert する(「宣言層を毎フレーム再実行している」誤用の検出)。
+	* - 各レイヤーはマウント境界スコープを持つ。SetLayer はそのレイヤーの全再構築(画面遷移・
+	*   ホットリロード・エディタのライブ編集)で、ビルド関数はマウントごとに1回だけ実行される設計。
+	*   **毎フレーム再構築し続けている**(=宣言層を毎フレーム再実行している誤用)場合のみ assert する
+	*   ── 単発〜数フレームの再構築は正当な経路なので許す。
 	* - フレーム順序(所有者=UiSystem が呼ぶ): BeginFrame → (ゲームが Set) →
 	*   GetScheduler().Flush() → UpdateLayout() → paint。
 	*/
@@ -68,6 +69,9 @@ namespace zen::ui
 		//--- フレーム駆動
 
 		void BeginFrame() noexcept { ++_frameNumber; }
+
+		/** 現在のフレーム番号(SetLayer の誤用検出・診断用)。 */
+		[[nodiscard]] uint64_t GetFrameNumber() const noexcept { return _frameNumber; }
 
 		/** ビューポート(論理px)。変更でレイアウトを無効化する。 */
 		void SetViewportSize(Vector2f size);
@@ -125,6 +129,8 @@ namespace zen::ui
 		std::unique_ptr<UiWidget> _layers[kLayerCount]{};
 		UiBindingScope _layerScopes[kLayerCount]{};
 		uint64_t _lastSetLayerFrame[kLayerCount]{ kNoFrame, kNoFrame, kNoFrame };
+		// 連続フレームでの SetLayer 回数(誤用=毎フレーム再構築の検出。単発のリロードは 1 のまま)。
+		uint32_t _consecutiveSetLayer[kLayerCount]{};
 		UiBindingScheduler _scheduler;
 		UiAnimationClock _animationClock;
 		UiInputDispatcher _inputDispatcher{ *this };

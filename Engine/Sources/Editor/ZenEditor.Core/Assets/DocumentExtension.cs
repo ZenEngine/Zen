@@ -1,0 +1,42 @@
+using System;
+
+namespace ZenEditor.Core.Assets
+{
+    /// <summary>
+    /// ドキュメント(レベル/Prefab)へモジュールが載せる不透明なデータ。Core は <see cref="Kind"/> で
+    /// 索くだけで、<see cref="Data"/> の中身を解釈しない(依存は下向きのみ = Core は Prefab を知らない)。
+    /// </summary>
+    public sealed class DocumentExtensionRecord
+    {
+        /// <summary>拡張の識別子(所有モジュールが決める。例: "prefab")。</summary>
+        public string Kind { get; set; } = string.Empty;
+
+        /// <summary>不透明なペイロード。ZTBS で書けばリファレンスビューアが中の AssetId も拾える。</summary>
+        public byte[] Data { get; set; } = Array.Empty<byte>();
+    }
+
+    /// <summary>
+    /// ドキュメントの拡張(モジュールが所有するデータと、そこから作る**派生エンティティ**)。
+    ///
+    /// <para>規約:</para>
+    /// <list type="bullet">
+    /// <item><see cref="Hydrate"/> は読込時に呼ばれ、自分のブロブから派生エンティティを実体化する
+    /// (生成した Entity/Component には <c>DerivedFrom</c> を必ず立てる)。呼び出しは
+    /// **ID seed の後・索引再構築の前**(seed されていない allocator は永続 ID と衝突する)。</item>
+    /// <item><see cref="Capture"/> は保存の直前(<see cref="IAssetSession.PrepareForSave"/>)に呼ばれ、
+    /// 派生ツリーの現状から自分のブロブを作り直す。**この後に永続化が派生を除外する**ので、ここで
+    /// 退避しそこねた編集は消える。</item>
+    /// </list>
+    /// </summary>
+    public interface IEntityDocumentExtension
+    {
+        /// <summary>この拡張が所有するブロブの識別子。</summary>
+        string Kind { get; }
+
+        /// <summary>ブロブから派生エンティティを実体化する(ブロブが無ければ <paramref name="data"/> は null)。</summary>
+        void Hydrate(EntityDocument document, byte[]? data);
+
+        /// <summary>現在の派生ツリーからブロブを作り直す(null/空を返すとブロブは書かれない)。</summary>
+        byte[]? Capture(EntityDocument document);
+    }
+}

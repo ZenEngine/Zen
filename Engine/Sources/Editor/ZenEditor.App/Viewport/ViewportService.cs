@@ -41,6 +41,9 @@ namespace ZenEditor.App.Viewport
         /// <summary>ランタイム(埋め込みプロセス)が接続中か。</summary>
         public bool IsRunning => _host?.IsEmbedded ?? false;
 
+        /// <summary>埋め込みランタイムの PID(未起動なら null)。VS デバッガアタッチ用。</summary>
+        public int? RuntimeProcessId => _host?.ProcessId;
+
         /// <summary>接続状態が変化したとき。ホストのイベント由来のため非 UI スレッドから届き得る。</summary>
         public event System.Action? StateChanged;
 

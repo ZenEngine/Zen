@@ -25,6 +25,20 @@ namespace ZenEditor.Reflection
 
         public IReadOnlyDictionary<TypeId, ZnType> Types => _types;
 
+        /// <summary>
+        /// 型のオーバーレイを上書き適用する(Id 一致は置換・新規は追加)。C# スクリプト型の**ライブ更新**用
+        /// (ビルド→ランタイム reload→scripts.schema.json 再出力→エディタが watch して呼ぶ)。
+        /// 読み手(Add Component 一覧・詳細パネル)は参照都度 Find/GetAllFields するため、次のクエリから
+        /// 新しい型が見える。**UI スレッドから呼ぶこと**(読み手と同スレッド=ロック不要)。
+        /// </summary>
+        public void ApplyOverlay(IEnumerable<ZnType> types)
+        {
+            foreach (ZnType t in types)
+            {
+                _types[t.Id] = t;
+            }
+        }
+
         public ZnType? Find(TypeId id) => _types.TryGetValue(id, out ZnType? t) ? t : null;
 
         public ZnEnum? FindEnum(TypeId id) => Find(id) as ZnEnum;

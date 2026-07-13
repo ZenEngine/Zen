@@ -7,7 +7,7 @@ namespace zen::ui
 	void UiBindingScheduler::Flush()
 	{
 		// effect が自分の依存を書き戻す feedback loop の検出上限。
-		constexpr std::size_t kMaxProcessed{ 65536 };
+		[[maybe_unused]] constexpr std::size_t kMaxProcessed{ 65536 }; // ZEN_ASSERT 専用(Retail では未参照)
 		std::size_t processed{ 0 };
 
 		// 実行中の Set による再投入はキュー末尾へ伸び、同一 Flush 内で処理される。

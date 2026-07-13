@@ -1,6 +1,8 @@
+using Avalonia.Threading;
 using ZenEditor.App.Viewport;
 using ZenEditor.Core.Modules;
 using ZenEditor.Extensibility;
+using ZenEditor.Ipc;
 
 namespace ZenEditor.App.Plugins.Contributions
 {
@@ -11,21 +13,30 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly IKeymap _keymap;
         private readonly IMenuService _menus;
         private readonly ViewportService _viewport;
+        private readonly RuntimeChannel _channel;
 
         public ViewportContribution(
             ICommandRegistry commands,
             IKeymap keymap,
             IMenuService menus,
-            ViewportService viewport)
+            ViewportService viewport,
+            RuntimeChannel channel)
         {
             _commands = commands;
             _keymap = keymap;
             _menus = menus;
             _viewport = viewport;
+            _channel = channel;
         }
 
         public void Contribute()
         {
+            // ランタイムからのコマンド転送(Ctrl+Z 等)。埋め込みビューポートはキーボードフォーカスが
+            // ランタイム側にあり、そのままではエディタのグローバルショートカットが効かないため、
+            // ランタイムがコマンド id(例: "Undo.Undo")を送り返し、ここでレジストリ経由で起動する。
+            _channel.EditorCommandReceived += commandId =>
+                Dispatcher.UIThread.Post(() => _commands.TryInvoke(commandId, new CommandContext()));
+
             _commands.Register(new CommandDescriptor
             {
                 Id = "Viewport.Launch",

@@ -11,8 +11,10 @@ namespace zen::ui
 	* - 交差軸: UiLayoutParams.crossAlignment(Start/Center/End/Stretch)。
 	* - Spacing は子の間にのみ入る。
 	*/
+	ZNCLASS()
 	class ZNUICORE_API UiStackPanel : public UiPanel
 	{
+		ZEN_REFLECT_BODY()
 	public:
 		void SetDirection(UiStackDirection direction);
 		[[nodiscard]] UiStackDirection GetDirection() const noexcept { return _direction; }
@@ -25,7 +27,10 @@ namespace zen::ui
 		void ArrangeContent(const UiRect& finalRect) override;
 
 	private:
+		ZNPROPERTY()
 		UiStackDirection _direction{ UiStackDirection::Vertical };
+
+		ZNPROPERTY()
 		float _spacing{ 0.0f };
 	};
 }

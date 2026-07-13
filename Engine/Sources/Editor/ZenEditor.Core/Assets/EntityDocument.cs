@@ -1,24 +1,33 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using ZenEditor.Core.Services;
 using ZenEditor.Reflection.Entities;
 
 namespace ZenEditor.Core.Assets
 {
     /// <summary>
-    /// 開いている 1 レベルの編集セッション。authoritative な編集モデル(<see cref="LevelAsset"/>)+
-    /// O(1) 索引(<see cref="LevelIndex"/>)+ 変更世代(<see cref="Revision"/>)を束ね、
-    /// <b>唯一の編集入口</b> <see cref="ApplyLocalChange"/> を提供する。全編集はここを通り、Undo 記録・
-    /// 索引維持・<see cref="Changed"/> 通知(将来は Dirty/Runtime 送出)を一括で行う。
+    /// 開いている 1 ドキュメント(レベル / Prefab)の編集セッション。authoritative な編集モデル
+    /// (<see cref="EntityAsset"/>)+ O(1) 索引(<see cref="LevelIndex"/>)+ 変更世代(<see cref="Revision"/>)
+    /// を束ね、<b>唯一の編集入口</b> <see cref="ApplyLocalChange"/> を提供する。全編集はここを通り、Undo 記録・
+    /// 索引維持・<see cref="Changed"/> 通知を一括で行う。
     ///
     /// EntityId/ComponentId の採番権はこの document。Editor 採番は 1 から単調増加(Runtime レンジ未満)。
+    ///
+    /// <para>
+    /// **拡張(<see cref="IEntityDocumentExtension"/>)の呼び出し順**が肝:
+    /// 読込 = ID seed(永続のみ)→ 拡張の Hydrate(派生を実体化・seed 済み allocator から採番)→ 索引再構築。
+    /// 保存 = <see cref="IAssetSession.PrepareForSave"/> → 拡張の Capture(派生から自分のブロブを作り直す)
+    /// → 直列化(<see cref="LevelPersistence.Capture"/> が派生を除外)。
+    /// </para>
     /// </summary>
-    public sealed class LevelDocument
+    public sealed class EntityDocument
     {
         private readonly IUndoService _undo;
         // 編集セッション(id + asset + 未保存状態)は汎用の AssetSession を合成して持つ。
-        // LevelDocument はその上にレベル編集(索引・変更コマンド)を足す。
-        private readonly AssetSession<LevelAsset> _session;
+        // EntityDocument はその上にツリー編集(索引・変更コマンド)を足す。
+        private readonly AssetSession<EntityAsset> _session;
+        private readonly IReadOnlyList<IEntityDocumentExtension> _extensions;
         private ulong _nextEntityId;
         private ulong _nextComponentId;
 
@@ -27,7 +36,7 @@ namespace ZenEditor.Core.Assets
         /// <summary>この document の編集セッション(保存はこれを <see cref="IAssetManager.SaveAsync"/> へ渡す)。</summary>
         public IAssetSession Session => _session;
 
-        public LevelAsset Asset => _session.Asset;
+        public EntityAsset Asset => _session.Asset;
         public AssetId AssetId => _session.AssetId;
 
         /// <summary>変更世代(編集のたびに +1)。</summary>
@@ -46,22 +55,55 @@ namespace ZenEditor.Core.Assets
             remove => _session.DirtyChanged -= value;
         }
 
-        public LevelDocument(LevelAsset asset, IUndoService undo)
+        public EntityDocument(EntityAsset asset, IUndoService undo,
+            IEnumerable<IEntityDocumentExtension>? extensions = null)
         {
             if (asset == null)
             {
                 throw new ArgumentNullException(nameof(asset));
             }
             _undo = undo ?? throw new ArgumentNullException(nameof(undo));
-            // id の正本は LevelAsset 自身(ロード時に AssetManager が設定)。セッションはそれを導出する。
-            _session = new AssetSession<LevelAsset>(asset);
+            // id の正本は EntityAsset 自身(ロード時に AssetManager が設定)。セッションはそれを導出する。
+            _session = new AssetSession<EntityAsset>(asset);
+            _extensions = extensions?.ToArray() ?? Array.Empty<IEntityDocumentExtension>();
 
+            // ① ID seed は**永続ツリーだけ**を見て行う(この時点で派生は存在しない)。拡張が派生を作る前に
+            //    allocator を永続 ID の上へ押し上げておかないと、派生 ID が永続 ID と衝突する。
             SeedIdsAndAllocators(asset);
+            // ② 拡張が自分のブロブから派生エンティティを実体化する(採番は seed 済みの allocator から)。
+            HydrateExtensions();
+            // ③ 索引は派生も含めて最後に作る(派生が索引に無いと選択もピッキングも壊れる)。
             Index.Rebuild(asset);
+
+            // 保存の直前に拡張へブロブを作らせる(この後の直列化が派生を除外するので、ここが唯一の退避点)。
+            _session.PrepareForSaveHook = CaptureExtensions;
+        }
+
+        private void HydrateExtensions()
+        {
+            foreach (IEntityDocumentExtension extension in _extensions)
+            {
+                byte[]? data = Asset.Extensions
+                    .FirstOrDefault(e => string.Equals(e.Kind, extension.Kind, StringComparison.Ordinal))?.Data;
+                extension.Hydrate(this, data);
+            }
+        }
+
+        private void CaptureExtensions()
+        {
+            foreach (IEntityDocumentExtension extension in _extensions)
+            {
+                byte[]? data = extension.Capture(this);
+                Asset.Extensions.RemoveAll(e => string.Equals(e.Kind, extension.Kind, StringComparison.Ordinal));
+                if (data is { Length: > 0 })
+                {
+                    Asset.Extensions.Add(new DocumentExtensionRecord { Kind = extension.Kind, Data = data });
+                }
+            }
         }
 
         // 既存(永続化未対応の現状/モック)で ID 未割当のものへ採番し、採番カウンタを max+1 へ。
-        private void SeedIdsAndAllocators(LevelAsset world)
+        private void SeedIdsAndAllocators(EntityAsset world)
         {
             foreach (Entity root in world.Entities)
             {
@@ -146,6 +188,54 @@ namespace ZenEditor.Core.Assets
         }
 
         /// <summary>
+        /// 複数の変更を **1 バッチ・1 Undo エントリ**として適用する(Prefab の配置のように、
+        /// 「1 操作 = N 個の変更」になるもの)。Undo は逆順に Invert する。
+        /// 購読側(Outliner / SceneSync)はバッチを受け取れるので無改造で追従する。
+        /// </summary>
+        public void ApplyLocalChanges(IReadOnlyList<ISceneChange> changes, string? label = null)
+        {
+            if (changes == null)
+            {
+                throw new ArgumentNullException(nameof(changes));
+            }
+            if (changes.Count == 0)
+            {
+                return;
+            }
+
+            void ApplyAll()
+            {
+                foreach (ISceneChange change in changes)
+                {
+                    change.Apply(this);
+                }
+            }
+
+            void InvertAll()
+            {
+                for (int i = changes.Count - 1; i >= 0; i--)
+                {
+                    changes[i].Invert(this);
+                }
+            }
+
+            if (_undo.IsRestoring)
+            {
+                ApplyAll();
+                RaiseChanged(changes);
+                return;
+            }
+
+            ApplyAll();
+            _undo.Push(
+                label ?? changes[0].Label,
+                undo: () => { InvertAll(); RaiseChanged(changes, inverted: true); },
+                redo: () => { ApplyAll(); RaiseChanged(changes); });
+            _session.MarkDirty();
+            RaiseChanged(changes);
+        }
+
+        /// <summary>
         /// 未保存にする。構造変更(ApplyLocalChange)は自動で立つが、プロパティ編集など document の
         /// 変更コマンドを経由しない編集(detail panel の slot 書込み + memento undo)から明示的に呼ぶ。
         /// </summary>
@@ -165,10 +255,46 @@ namespace ZenEditor.Core.Assets
             RaiseChanged(change, fromRemote: true); // remote(ランタイム)起点 → SceneSync は送り返さない
         }
 
+        /// <summary>
+        /// **派生変更**を適用する(テンプレート更新の伝播など、拡張が導出した変更)。
+        ///
+        /// <list type="bullet">
+        /// <item><b>Undo に積まない</b>: ユーザーの操作ではない</item>
+        /// <item><b>dirty にしない</b>: 派生ツリーは保存対象ではないので、ドキュメントの保存内容は変わっていない</item>
+        /// <item><b>Changed は出す</b>: Outliner も SceneSync も既存経路のまま追従する(ランタイムへも飛ぶ)</item>
+        /// </list>
+        ///
+        /// <b>1 回の伝播 = 1 バッチ・<see cref="Revision"/> は +1 のみ</b>。呼び出し側は順序を固定して渡すこと
+        /// (削除 → 生成 → reparent/rename → 値変更)。
+        /// </summary>
+        public void ApplyDerivedChanges(IReadOnlyList<ISceneChange> changes)
+        {
+            if (changes == null)
+            {
+                throw new ArgumentNullException(nameof(changes));
+            }
+            if (changes.Count == 0)
+            {
+                return;
+            }
+            foreach (ISceneChange change in changes)
+            {
+                change.Apply(this);
+            }
+            Revision++;
+            Changed?.Invoke(new SceneChangeBatch(changes, Inverted: false, FromRemote: false, FromDerived: true));
+        }
+
         private void RaiseChanged(ISceneChange change, bool inverted = false, bool fromRemote = false)
         {
             Revision++;
             Changed?.Invoke(new SceneChangeBatch(new[] { change }, inverted, fromRemote));
+        }
+
+        private void RaiseChanged(IReadOnlyList<ISceneChange> changes, bool inverted = false)
+        {
+            Revision++;
+            Changed?.Invoke(new SceneChangeBatch(changes, inverted));
         }
 
         // ===== 変更コマンドが使う構造プリミティブ(索引と LevelAsset を atomically に更新) =====

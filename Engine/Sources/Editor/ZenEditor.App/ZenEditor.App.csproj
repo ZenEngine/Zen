@@ -19,6 +19,8 @@
     <PackageReference Include="Avalonia.Controls.ProportionalStackPanel" Version="11.2.0" />
     <PackageReference Include="Dock.Avalonia" Version="11.3.0.17" />
     <PackageReference Include="Dock.Model.Mvvm" Version="11.3.0.17" />
+    <!-- リファレンスビューアのノードグラフ(MaterialEditor と同じ Nodify の Avalonia 移植) -->
+    <PackageReference Include="NodifyAvalonia" Version="6.6.0" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="9.0.0" />
     <!-- セキュリティ: Avalonia.Desktop が推移的に引く Tmds.DBus.Protocol 0.21.2 は
@@ -42,6 +44,9 @@
     <ProjectReference Include="..\ZenEditor.Ipc\ZenEditor.Ipc.csproj" />
     <ProjectReference Include="..\ZenEditor.Material\ZenEditor.Material.csproj" />
     <ProjectReference Include="..\ZenEditor.MaterialEditor\ZenEditor.MaterialEditor.csproj" />
+    <ProjectReference Include="..\ZenEditor.UiLayoutEditor\ZenEditor.UiLayoutEditor.csproj" />
+    <ProjectReference Include="..\ZenEditor.Prefab\ZenEditor.Prefab.csproj" />
+    <ProjectReference Include="..\ZenEditor.PrefabEditor\ZenEditor.PrefabEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.Scripting\ZenEditor.Scripting.csproj" />
   </ItemGroup>
 

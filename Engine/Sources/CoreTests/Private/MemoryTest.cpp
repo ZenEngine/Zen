@@ -59,6 +59,21 @@ namespace
 		EXPECT_EQ(zen::Memory::OutstandingAllocationsSince(before), 0u);
 	}
 
+	TEST(MemoryTest, DefaultAlignmentMatchesOperatorNewContract)
+	{
+		// 素の operator new と同じ契約: 既定整列は __STDCPP_DEFAULT_NEW_ALIGNMENT__(=16)。
+		// MSVC x64 の alignof(std::max_align_t) は 8 しかなく、最適化ビルドは new の戻り値に
+		// 16バイト整列を前提とした SIMD store を出すため、8 だと Profile/Retail だけが落ちる。
+		for (const size_t size : { size_t{ 1 }, size_t{ 8 }, size_t{ 24 }, size_t{ 128 }, size_t{ 137 } })
+		{
+			void* const pointer{ zen::Memory::Allocate(size) };
+			ASSERT_NE(pointer, nullptr);
+			EXPECT_EQ(
+				reinterpret_cast<uintptr_t>(pointer) % __STDCPP_DEFAULT_NEW_ALIGNMENT__, 0u);
+			zen::Memory::Deallocate(pointer);
+		}
+	}
+
 	TEST(MemoryTest, ReallocatePreservesExistingBytes)
 	{
 		void* pointer{ zen::Memory::Allocate(8, 32, zen::Memory::Tag::Containers) };

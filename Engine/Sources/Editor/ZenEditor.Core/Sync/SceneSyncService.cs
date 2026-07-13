@@ -10,8 +10,8 @@ using ZenEditor.Reflection.Entities;
 namespace ZenEditor.Core.Sync
 {
     /// <summary>
-    /// LevelDocument ⇄ Runtime replica の同期境界(Level スケール)。EntityId を越境キーにし、編集を差分コマンドで
-    /// 送り、Runtime 発の変更を <see cref="LevelDocument.ApplyRemoteChange"/> で取り込む。echo は <see cref="ChangeStamp"/>
+    /// EntityDocument ⇄ Runtime replica の同期境界(Level スケール)。EntityId を越境キーにし、編集を差分コマンドで
+    /// 送り、Runtime 発の変更を <see cref="EntityDocument.ApplyRemoteChange"/> で取り込む。echo は <see cref="ChangeStamp"/>
     /// の SessionId / Origin で抑止し、適用方向は <see cref="Mode"/> で切り替える。
     ///
     /// 注意: 実 Runtime(gRPC/C++ 受信側)は未実装。本サービスは fake ループバックでの検証用 + 配線準備。
@@ -24,7 +24,7 @@ namespace ZenEditor.Core.Sync
         private readonly HashSet<AssetId> _sentAssetPaths = new(); // セッション内 dedupe(同じマッピングは再送しない)
         private readonly Guid _sessionId = Guid.NewGuid();
         private ulong _sequence;
-        private LevelDocument? _document;
+        private EntityDocument? _document;
         // ループ防止の主役は per-change の origin(SceneChangeBatch.FromRemote)。これは主役から降格した
         // **再入ガードの最終安全弁**で、remote 適用中に ResyncEntityComponents 等が走らないようにするだけ。
         private bool _applyingRemote;
@@ -55,8 +55,21 @@ namespace ZenEditor.Core.Sync
         /// <summary>このエディタセッションの ID(自分のコマンドの echo 判定に使う)。</summary>
         public Guid SessionId => _sessionId;
 
+        /// <summary>
+        /// 現在のドキュメントのフルスナップショットを再送する(play 停止時の巻き戻し等)。
+        /// ランタイム側は BeginLoad で World を畳んでから再構築するため、スクリプトが動かした
+        /// transform 等も編集時状態(エディタ文書=真実)へ戻る。未 Attach なら no-op。
+        /// </summary>
+        public void ResendSnapshot()
+        {
+            if (_document is { } document)
+            {
+                SendSnapshot(document);
+            }
+        }
+
         /// <summary>ドキュメントを同期対象にし、初期スナップショットを送る。</summary>
-        public void Attach(LevelDocument document)
+        public void Attach(EntityDocument document)
         {
             if (_document != null)
             {
@@ -70,7 +83,7 @@ namespace ZenEditor.Core.Sync
         private ChangeStamp NextStamp(ChangeOrigin origin) => new(_sessionId, ++_sequence, origin);
 
         // ===== スナップショット(Begin..Spawn*..End)。Spawn は親+index を持つので attach は不要 =====
-        public void SendSnapshot(LevelDocument document)
+        public void SendSnapshot(EntityDocument document)
         {
             // フルスナップショットは全状態の再送。asset path の dedupe もリセットし、RegisterAssetPath を
             // 確実に再送する。これをしないと「接続前に開く/ランタイム再起動」で RegisterAssetPath だけ取りこぼされ、
@@ -84,7 +97,7 @@ namespace ZenEditor.Core.Sync
             _bridge.Send(new EndLoadLevel(NextStamp(ChangeOrigin.Editor)));
         }
 
-        private void SendSpawnRecursive(LevelDocument document, Entity entity, EntityId parent)
+        private void SendSpawnRecursive(EntityDocument document, Entity entity, EntityId parent)
         {
             int index = document.SiblingList(parent).IndexOf(entity);
             _bridge.Send(new SpawnEntity(NextStamp(ChangeOrigin.Editor), entity.Id, parent, index, entity.Name));
@@ -333,10 +346,16 @@ namespace ZenEditor.Core.Sync
                             NextStamp(ChangeOrigin.Editor), change.Entity, remove.Component.Type.Name));
                     }
                 }
+                else if (change is SetComponentValuesChange values)
+                {
+                    // 値の置き換え。Attach は型名キーの upsert なので、適用も Undo も
+                    // 「今の値を full payload で送る」だけでよい(方向の反転が要らない状態ベースの変更)。
+                    SendComponent(change.Entity, values.Component);
+                }
             }
         }
 
-        private SceneSyncMessage? TranslateLocal(LevelDocument document, ISceneChange change, bool inverted)
+        private SceneSyncMessage? TranslateLocal(EntityDocument document, ISceneChange change, bool inverted)
         {
             ChangeStamp stamp = NextStamp(ChangeOrigin.Editor);
             switch (change.Kind)

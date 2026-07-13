@@ -7,16 +7,16 @@ using Xunit;
 
 namespace ZenEditor.Tests
 {
-    public class LevelDocumentTests
+    public class EntityDocumentTests
     {
-        private static (LevelDocument doc, UndoService undo) NewDoc()
+        private static (EntityDocument doc, UndoService undo) NewDoc()
         {
             var undo = new UndoService();
-            var doc = new LevelDocument(new LevelAsset { Name = "L" }, undo);
+            var doc = new EntityDocument(new LevelAsset { Name = "L" }, undo);
             return (doc, undo);
         }
 
-        private static EntityId Create(LevelDocument doc, EntityId parent, int index, string name)
+        private static EntityId Create(EntityDocument doc, EntityId parent, int index, string name)
         {
             EntityId id = doc.AllocateEntityId();
             doc.ApplyLocalChange(new CreateEntity(id, parent, index, name));
@@ -26,7 +26,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Create_RegistersInIndexAndTree()
         {
-            (LevelDocument doc, _) = NewDoc();
+            (EntityDocument doc, _) = NewDoc();
             EntityId a = Create(doc, EntityId.None, 0, "A");
 
             Assert.True(doc.Index.TryGetEntity(a, out Entity entity));
@@ -38,7 +38,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Create_Undo_Redo_KeepsSameId()
         {
-            (LevelDocument doc, UndoService undo) = NewDoc();
+            (EntityDocument doc, UndoService undo) = NewDoc();
             EntityId a = Create(doc, EntityId.None, 0, "A");
 
             undo.Undo();
@@ -53,7 +53,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Rename_Undo_RestoresName()
         {
-            (LevelDocument doc, UndoService undo) = NewDoc();
+            (EntityDocument doc, UndoService undo) = NewDoc();
             EntityId a = Create(doc, EntityId.None, 0, "A");
 
             doc.ApplyLocalChange(new RenameEntity(a, "Renamed"));
@@ -66,7 +66,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Reparent_Undo_RestoresPosition()
         {
-            (LevelDocument doc, UndoService undo) = NewDoc();
+            (EntityDocument doc, UndoService undo) = NewDoc();
             EntityId a = Create(doc, EntityId.None, 0, "A");
             EntityId b = Create(doc, EntityId.None, 1, "B");
 
@@ -83,7 +83,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Delete_RemovesSubtree_Undo_RestoresWithChildren()
         {
-            (LevelDocument doc, UndoService undo) = NewDoc();
+            (EntityDocument doc, UndoService undo) = NewDoc();
             EntityId parent = Create(doc, EntityId.None, 0, "P");
             EntityId child = Create(doc, parent, 0, "C");
             Assert.Equal(2, doc.Index.EntityCount);
@@ -102,7 +102,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Edit_MarksDirty_ClearResets()
         {
-            (LevelDocument doc, _) = NewDoc();
+            (EntityDocument doc, _) = NewDoc();
             Assert.False(doc.IsDirty);
 
             bool last = false;
@@ -120,7 +120,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void AddComponent_Indexes_Undo_Removes()
         {
-            (LevelDocument doc, UndoService undo) = NewDoc();
+            (EntityDocument doc, UndoService undo) = NewDoc();
             EntityId e = Create(doc, EntityId.None, 0, "E");
 
             var factory = new EntityFactory(MockSchemaProvider.Build());
@@ -141,7 +141,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Changed_FiresPerApply()
         {
-            (LevelDocument doc, _) = NewDoc();
+            (EntityDocument doc, _) = NewDoc();
             int count = 0;
             doc.Changed += _ => count++;
             Create(doc, EntityId.None, 0, "A");
@@ -156,7 +156,7 @@ namespace ZenEditor.Tests
             var world = new LevelAsset { Name = "L" };
             world.Entities.Add(new Entity("pre") { Id = new EntityId(5) });
 
-            var doc = new LevelDocument(world, undo);
+            var doc = new EntityDocument(world, undo);
 
             Assert.Equal(new EntityId(6), doc.AllocateEntityId());
             Assert.True(doc.Index.TryGetEntity(new EntityId(5), out _)); // 既存 id も索引に
@@ -169,7 +169,7 @@ namespace ZenEditor.Tests
             var world = new LevelAsset { Name = "L" };
             world.Entities.Add(new Entity("noid")); // Id 未割当
 
-            var doc = new LevelDocument(world, undo);
+            var doc = new EntityDocument(world, undo);
 
             Assert.True(world.Entities[0].Id.IsValid); // load 時に採番
             Assert.Equal(1, doc.Index.EntityCount);

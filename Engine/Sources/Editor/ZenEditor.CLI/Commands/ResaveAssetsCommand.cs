@@ -12,7 +12,7 @@ namespace ZenEditor.CLI.Commands
     /// </summary>
     [CliCommand("resave-assets", Description = "Re-serialize assets to the current on-disk format")]
     internal sealed class ResaveAssetsCommand(
-        IContentStore content, IContentMount mount, AssetManager manager) : ICliCommand
+        IContentStore content, IContentMount mount, AssetSerializer serializer) : ICliCommand
     {
         [CliOption("folder", Description = "Virtual folder to resave (default: /)")]
         public string? Folder { get; set; }
@@ -32,14 +32,15 @@ namespace ZenEditor.CLI.Commands
                     continue;
                 }
 
-                Asset? asset = manager.Load(real);
+                Asset? asset = serializer.Read(real);
                 if (asset == null)
                 {
                     failed++;
                     continue;
                 }
 
-                byte[] bytes = manager.Serialize(asset, header.AssetId, header.EditorMetadata);
+                // オフラインの一括再保存なのでエディタキャッシュを経ない(AssetManager 不使用)。
+                byte[] bytes = serializer.Write(asset, header.AssetId, header.EditorMetadata);
                 File.WriteAllBytes(real, bytes);
                 saved++;
             }

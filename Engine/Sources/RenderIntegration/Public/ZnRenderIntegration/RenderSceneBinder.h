@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnRenderIntegration/RenderIntegrationApi.h>
 #include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/WorldObserver.h>     // World の直接操作(destroy/detach)でも binding をリークさせない
 #include <ZnRenderer/RenderScene.h>            // features(handle 型含む)は scene が所有
 #include <ZnCore/Misc/Guid.h>                 // OnAssetPathRegistered(const Guid&)
 #include <ZnCore/Math/Vector3.h>              // ComponentBinding::probePosition(値保持)
@@ -41,8 +42,12 @@ namespace zen
 	*
 	* handle は component に持たせず **side table**(runtime ComponentID → binding)で持つ(component は
 	* reflection 対象の純データのまま)。EntityId → ComponentID 群の索引で diff/解放する。
+	*
+	* さらに <see cref="WorldObserver"/> として World を購読する(ctor/dtor の RAII 登録)。SceneSync を
+	* 経ない直接操作(`World::DestroyEntity` / `Entity::DestroyComponent`)でも binding が自動で解放される
+	* =後始末が呼び出し側のプロトコル頼みにならない。
 	*/
-	class ZNRENDERINTEGRATION_API RenderSceneBinder final
+	class ZNRENDERINTEGRATION_API RenderSceneBinder final : public WorldObserver
 	{
 	public:
 		RenderSceneBinder(World& world, RenderScene& scene, ResourceManager& resources,
@@ -87,6 +92,10 @@ namespace zen
 		* 空 Span = 選択解除のみ。エディタの選択同期(将来の IPC)がここを呼ぶ。
 		*/
 		void SetSelectedEntities(Span<const uint64_t> entityRaws);
+
+		//--- WorldObserver(World の直接操作でも binding をリークさせない自動後始末)---
+		void OnEntityDestroyed(EntityId id, Entity& entity) override;
+		void OnComponentRemoving(EntityId id, Entity& entity, EntityComponent& component) override;
 
 	private:
 		/** 1 component ぶんの描画側 handle(kind で使い分け)。 */

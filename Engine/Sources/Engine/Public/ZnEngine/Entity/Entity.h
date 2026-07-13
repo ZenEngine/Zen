@@ -86,11 +86,13 @@ namespace zen
 		}
 
 	private:
-		friend class World; // _name/_parent/_children は World(階層の真実)が更新する
+		friend class World; // _name/_parent/_children/_world/_id は World(階層と所属の真実)が更新する
 
 		std::string _name;
 		EntityId _parent{};                  // 既定(raw 0)= ルート(親なし)
 		std::vector<EntityId> _children{};
+		World* _world{ nullptr };            // 所属 World(CreateEntity で焼き込み。単体構築は null=通知なし)
+		EntityId _id{};                      // 自分の安定 ID(component 追加/削除の通知に使う)
 
 		InplaceVector<std::unique_ptr<EntityComponent>, 2> _components{}; // 所有(フラット)
 	};

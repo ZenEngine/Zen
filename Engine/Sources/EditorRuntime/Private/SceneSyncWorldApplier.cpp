@@ -3,6 +3,8 @@
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Components/ScriptComponent.h>
+#include <ZnEngine/Scripting/ScriptComponentSink.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
 #include <ZnAsset/TaggedBinaryReader.h>
 #include <ZnCore/Logging/Log.h>
@@ -396,7 +398,11 @@ namespace zen
 			}
 		}
 		_world.SetParent(it->second, nativeParent, index);
-		// transform はローカルのみ(階層合成は未実装)なので binding の更新は不要。
+		// 親が変わると world transform(階層合成)が変わる=サブツリーを再同期する(SyncEntity は子孫へ再帰)。
+		if (Entity* entity{ _world.GetEntity(it->second) })
+		{
+			_renderBinding.SyncEntity(*entity, it->second);
+		}
 	}
 
 	// エディタの ComponentInstance を native コンポーネントとして具現化する。
@@ -418,7 +424,11 @@ namespace zen
 			reinterpret_cast<const char8_t*>(typeName.c_str())) };
 		if (type == nullptr)
 		{
-			return; // 未知のコンポーネント型(ランタイムが古い等)は skip
+			// native reflection に無い型名は C# スクリプト型の可能性(スクリプト型はエディタの schema にだけ
+			// 存在し、ランタイムでは ScriptComponent アンカー+managed インスタンスとして具現化する)。
+			// スクリプトでも無ければ従来どおり skip(ランタイムが古い等に寛容)。
+			TryAttachScriptComponent(it->second, *entity, typeName, blob);
+			return;
 		}
 		// upsert: 同型の既存コンポーネントがあればそこへ再適用する(プロパティ編集の再送で重複させない)。
 		// 無ければ生成。エディタは Spawn 直後と編集のたびに AttachComponent を送るので、両者を吸収する。
@@ -440,6 +450,37 @@ namespace zen
 		_renderBinding.SyncEntity(*entity, it->second);
 	}
 
+	// AttachComponent の script 型経路: 型名が managed スクリプトなら ScriptComponent(アンカー)を upsert し、
+	// managed 側へ通知する(blob=ZTBS はそのまま渡し、復号・適用は managed が行う)。
+	void SceneSyncWorldApplier::TryAttachScriptComponent(
+		EntityId nativeId, Entity& entity, const std::string& typeName, Span<const std::byte> blob)
+	{
+		ScriptComponentSink* sink{ _world.FindWorldSubsystem<ScriptComponentSink>() };
+		const StringView typeNameView{ reinterpret_cast<const char8_t*>(typeName.data()), typeName.size() };
+		if (sink == nullptr || !sink->IsScriptType(typeNameView))
+		{
+			return;
+		}
+		// upsert: 同じ scriptType のアンカーが既にあれば生成しない(プロパティ再送は managed 側が吸収)。
+		const std::u8string_view wanted{ reinterpret_cast<const char8_t*>(typeName.data()), typeName.size() };
+		ScriptComponent* anchor{ nullptr };
+		entity.ForEachComponent([&](EntityComponent& component)
+			{
+				if (ScriptComponent* script{ Cast<ScriptComponent>(&component) };
+					script != nullptr && std::u8string_view{ script->GetScriptType() } == wanted)
+				{
+					anchor = script;
+				}
+			});
+		if (anchor == nullptr)
+		{
+			auto* created{ new ScriptComponent() };
+			created->SetScriptType(std::u8string{ wanted });
+			entity.AddComponent(created); // 所有はエンティティ
+		}
+		sink->OnScriptAttached(nativeId, typeNameView, blob);
+	}
+
 	// エンティティから型一致のコンポーネントを破棄し、描画側の binding も同期で外す。
 	void SceneSyncWorldApplier::DetachComponent(uint64_t id, const std::string& typeName)
 	{
@@ -457,13 +498,45 @@ namespace zen
 			reinterpret_cast<const char8_t*>(typeName.c_str())) };
 		if (type == nullptr)
 		{
-			return; // 未知のコンポーネント型は skip
+			TryDetachScriptComponent(it->second, *entity, typeName); // script 型の detach 経路
+			return;
 		}
 		if (EntityComponent* component{ entity->FindComponentByType(type) })
 		{
 			entity->DestroyComponent(component->GetComponentID());
 		}
 		_renderBinding.SyncEntity(*entity, it->second); // 消えた component の binding を diff で解放
+	}
+
+	// DetachComponent の script 型経路: アンカー(ScriptComponent)を外し、managed インスタンスも外す。
+	void SceneSyncWorldApplier::TryDetachScriptComponent(EntityId nativeId, Entity& entity, const std::string& typeName)
+	{
+		ScriptComponentSink* sink{ _world.FindWorldSubsystem<ScriptComponentSink>() };
+		const StringView typeNameView{ reinterpret_cast<const char8_t*>(typeName.data()), typeName.size() };
+		if (sink == nullptr || !sink->IsScriptType(typeNameView))
+		{
+			return; // スクリプトでもない未知型は従来どおり skip
+		}
+		const std::u8string_view wanted{ reinterpret_cast<const char8_t*>(typeName.data()), typeName.size() };
+		ScriptComponent* anchor{ nullptr };
+		entity.ForEachComponent([&](EntityComponent& component)
+			{
+				if (ScriptComponent* script{ Cast<ScriptComponent>(&component) };
+					script != nullptr && std::u8string_view{ script->GetScriptType() } == wanted)
+				{
+					anchor = script;
+				}
+			});
+		if (anchor != nullptr)
+		{
+			// アンカー破棄 → WorldObserver 経由で managed 側の detach が自動で走る(手動通知しない)。
+			entity.DestroyComponent(anchor->GetComponentID());
+		}
+		else
+		{
+			// アンカー未生成(旧状態/取りこぼし)の保険として直接通知する。
+			sink->OnScriptDetached(nativeId, typeNameView);
+		}
 	}
 
 	void SceneSyncWorldApplier::EraseSubtreeFromMaps(EntityId native)
@@ -477,7 +550,8 @@ namespace zen
 			}
 		}
 
-		_renderBinding.RemoveEntity(native); // 未登録なら no-op(冪等)
+		// 描画 binding / managed スクリプトの後始末はここではしない: 後続の World::DestroyEntity が
+		// WorldObserver(binder / ScriptComponentSink)へ通知する=直接破棄と同じ単一経路。
 
 		const auto editorIt{ _toEditor.find(Raw(native)) };
 		if (editorIt != _toEditor.end())

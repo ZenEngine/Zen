@@ -16,8 +16,10 @@ namespace zen::ui
 	* 表示は不透明度 0→1、非表示は 1→0 の中断可能遷移になり、退場中はマウント・レイアウトを
 	* 維持したまま描画だけ薄くなる(完了時に UiRoot 経由で遅延 unmount)。
 	*/
+	ZNCLASS()
 	class ZNUICORE_API UiShow final : public UiWidget
 	{
+		ZEN_REFLECT_BODY()
 	public:
 		static constexpr UiPropertyId kOpacityProperty{ 1 };
 
@@ -28,6 +30,9 @@ namespace zen::ui
 
 		/** 子を設定する(ビルド時専用)。 */
 		void SetChild(std::unique_ptr<UiWidget> child);
+
+		[[nodiscard]] bool AcceptsChildren() const noexcept override { return true; }
+		void AddChildFromData(std::unique_ptr<UiWidget> child) override { SetChild(std::move(child)); }
 
 		/** 表示状態を切り替える(通常は Show() ビルダーの条件 binding が呼ぶ)。 */
 		void SetShown(bool shown);

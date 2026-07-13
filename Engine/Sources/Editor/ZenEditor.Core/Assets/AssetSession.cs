@@ -20,8 +20,28 @@ namespace ZenEditor.Core.Assets
         /// <summary>未保存編集があるか(このセッションが dirty の真実)。</summary>
         bool IsDirty { get; }
 
+        /// <summary>未保存にする。編集(document の変更コマンド/プロパティ自動 dirty)はここへ集約される。</summary>
+        void MarkDirty();
+
         /// <summary>保存完了を伝える(dirty を解除)。<see cref="IAssetManager.SaveAsync"/> が書き込み後に呼ぶ。</summary>
         void MarkSaved();
+
+        /// <summary>
+        /// **シリアライズの直前**に呼ばれる(<see cref="IAssetManager.SaveAsync"/> の契約)。
+        /// 編集モデルにしか存在しない状態を、アセットの永続フィールドへ退避する最後の機会。
+        /// 例: <see cref="EntityDocument"/> が拡張(<see cref="IEntityDocumentExtension"/>)に
+        /// 派生ツリーからブロブを作らせる —— この後の直列化は派生を除外するので、ここで書かないと消える。
+        /// 既定は no-op。
+        /// </summary>
+        void PrepareForSave()
+        {
+        }
+
+        /// <summary>
+        /// dirty 状態が変わったとき。<see cref="AssetManager"/> がセッション登録時にこれを購読し、
+        /// id 索引(コンテンツブラウザの未保存バッジ用ミラー)を自動で同期する。
+        /// </summary>
+        event Action<bool>? DirtyChanged;
     }
 
     /// <summary>
@@ -44,6 +64,14 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>dirty 状態が変わったとき(未保存マークの同期などに購読する)。</summary>
         public event Action<bool>? DirtyChanged;
+
+        /// <summary>
+        /// シリアライズ直前に走らせる処理(<see cref="IAssetSession.PrepareForSave"/>)。
+        /// 編集モデル側(document)が設定する。null なら何もしない。
+        /// </summary>
+        public Action? PrepareForSaveHook { get; set; }
+
+        void IAssetSession.PrepareForSave() => PrepareForSaveHook?.Invoke();
 
         public AssetSession(TAsset asset, string? editorMetadata = null)
         {

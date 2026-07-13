@@ -11,8 +11,10 @@ namespace zen::ui
 	* (左右はフォーカス移動より優先=OnNavAdjust)。OnValueChanged は操作起点の変更のみ発火。
 	* SetValue(binding 用)は通知しない。
 	*/
+	ZNCLASS()
 	class ZNUICORE_API UiSlider final : public UiWidget
 	{
+		ZEN_REFLECT_BODY()
 	public:
 		UiSlider();
 
@@ -45,7 +47,11 @@ namespace zen::ui
 
 		UiSliderStyle _style{};
 		TDelegate<void(float)> _onValueChanged{};
+
+		ZNPROPERTY()
 		float _value{ 0.5f };
+
+		ZNPROPERTY()
 		float _navStep{ 0.1f };
 		bool _dragging{ false };
 		bool _hovered{ false };

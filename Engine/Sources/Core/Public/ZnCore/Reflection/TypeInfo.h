@@ -682,6 +682,20 @@ namespace zen
 	template<typename TOther> [[nodiscard]] bool IsA() const { return GetTypeInfo().IsChildOf(TOther::StaticTypeInfo()); } \
 	static const ::zen::TypeInfo& StaticTypeInfo();
 
+/**
+* 値型(POD/集成体)の中に書く侵入型リフレクション。ZEN_REFLECT_BODY との違いは **virtual を持たない**こと:
+*   - vptr が入らない(サイズ・レイアウト・trivially copyable が保つ。GPU 構造体や頂点と混ぜられる)
+*   - 集成体初期化・constexpr が壊れない(`UiColor{ 1, 0, 0, 1 }` がそのまま書ける)
+* 動的型(GetTypeInfo)と IsA は持たない ── 値型に多相は要らないため。
+* 継承階層を持つ多相クラスは ZEN_REFLECT_BODY を使うこと。
+*
+* 非侵入(GetExternalTypeInfo)は「その型がリフレクションに依存できない」場合の逃げ道
+* (ZnCore の Vector3f/LinearColor 等)。リフレクションを使えるモジュールの値型はこちらを使う。
+*/
+#define ZEN_REFLECT_BODY_VALUE() \
+	public: \
+	static const ::zen::TypeInfo& StaticTypeInfo();
+
 /** 識別子を文字列化し、UTF-8(char8_t)として扱う。リフレクション名はASCII識別子なのでreinterpretで安全。 */
 #define ZEN_REFLECT_U8(x) reinterpret_cast<const char8_t*>(#x)
 

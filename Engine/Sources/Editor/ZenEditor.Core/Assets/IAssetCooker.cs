@@ -68,6 +68,23 @@ namespace ZenEditor.Core.Assets
         /// </summary>
         string CacheStamp => "1";
 
+        /// <summary>
+        /// **出力へ内容が焼き込まれる**他のソースファイル(絶対パス)。cook キーに内容ハッシュが混ざる。
+        ///
+        /// <para>
+        /// 参照(<see cref="AssetCookResult.Dependencies"/>)との違いが肝: 参照は Guid を焼くだけなので、
+        /// 参照先が変わっても cooked は正しいまま(再 cook 不要)。一方これは**中身を取り込む**ソース ──
+        /// 例: Prefab のネスト(内側 Prefab のエンティティが外側の cooked に展開される)。
+        /// 宣言しないと、内側を編集しても外側のソースが不変なので **cooked が静かに stale になる**。
+        /// </para>
+        ///
+        /// <para>
+        /// cook キーは cook の**前**に計算されるので、ここも cook せずに答える(ソースを読んで参照を辿るだけ)。
+        /// 既定は空(ほとんどの cooker は他ソースを焼き込まない)。
+        /// </para>
+        /// </summary>
+        IReadOnlyList<string> BakedSources(string assetFilePath) => Array.Empty<string>();
+
         object? CreateDefaultOptions();
     }
 
@@ -95,6 +112,13 @@ namespace ZenEditor.Core.Assets
         protected AssetCooker(IAssetTypeRegistry types) => _serializer = new AssetSerializer(types);
 
         public Type AssetType => typeof(TAsset);
+
+        /// <summary>
+        /// <see cref="IAssetCooker.CacheStamp"/> の既定(固定値)。ネイティブツールへ委譲する具象は
+        /// <see cref="EngineTools.ToolStamp"/> を返して override すること。基底で virtual にしているのは、
+        /// インターフェースの既定実装のままだと派生の宣言が interface dispatch に乗らないため。
+        /// </summary>
+        public virtual string CacheStamp => "1";
 
         public virtual object? CreateDefaultOptions() => null;
 

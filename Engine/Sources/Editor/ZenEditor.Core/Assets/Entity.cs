@@ -10,8 +10,8 @@ namespace ZenEditor.Core.Assets
     /// </summary>
     public sealed class Entity
     {
-        /// <summary>世界内で安定なエンティティ ID(採番は LevelDocument)。既定 None。参照等価の代わりに同定/同期に使う。
-        /// set は LevelDocument が採番/adoption 時に使う(編集は document 経由が原則)。</summary>
+        /// <summary>世界内で安定なエンティティ ID(採番は EntityDocument)。既定 None。参照等価の代わりに同定/同期に使う。
+        /// set は EntityDocument が採番/adoption 時に使う(編集は document 経由が原則)。</summary>
         public EntityId Id { get; set; }
 
         /// <summary>このエンティティの変更世代(編集/同期の版管理用。変更ごとに更新)。</summary>
@@ -24,6 +24,17 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>選択時に Details などへ渡す任意ペイロード(レガシ/モック用。例: PropertyDocument)。</summary>
         public object? Payload { get; set; }
+
+        /// <summary>
+        /// このエンティティを生成した所有者のマーカ(非 null = **派生エンティティ**)。Core は中身を解釈しない
+        /// (例: Prefab モジュールが「どのインスタンスのどのノードか」を入れる)。
+        /// <para>
+        /// 規約: **派生エンティティは永続化しない**(<see cref="LevelPersistence.Capture"/> が除外し、所有者が
+        /// <see cref="EntityAsset.Extensions"/> のブロブから再構築する)。マージ済みの結果を保存すると、
+        /// 元テンプレートの更新を伝播する手段が原理的に失われる。
+        /// </para>
+        /// </summary>
+        public object? DerivedFrom { get; set; }
 
         /// <summary>このエンティティが所有するコンポーネント(動的型)。<b>フラット</b>(Unity 同様、コンポーネント間に
         /// 階層は持たない)。transform の親子は <see cref="Children"/>(エンティティ階層)で表す。C++ Entity._components 相当。</summary>

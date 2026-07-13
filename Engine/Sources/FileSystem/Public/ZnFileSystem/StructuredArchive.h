@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnCore/Misc/Guid.h> // ResourceRef(アセット参照)の値
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnCore/Strings/String.h>
 #include <concepts>
@@ -113,6 +114,26 @@ namespace zen
 			case ReflectedKind::Struct:
 				WriteStruct(archive, address, *type.structType);
 				break;
+			case ReflectedKind::Enum:
+				// enum は下層整数として書く(TaggedSerialization と同じ扱い)。
+				WritePrimitive(archive, address, type.structType->GetUnderlyingKind());
+				break;
+			case ReflectedKind::ResourceRef:
+			{
+				// アセット参照は Guid。表現は **{low, high} のオブジェクト**(SceneSync の wire と同形)。
+				// Guid の文字列 parse が C++ に無いため、文字列にしない。
+				// 読み出しは offset0(TResourcePtr の _id は先頭メンバ)から直接。
+				const Guid& id{ *static_cast<const Guid*>(address) };
+				archive.BeginObject();
+				archive.BeginField(u8"low");
+				archive.WriteUInt64(id.low);
+				archive.EndField();
+				archive.BeginField(u8"high");
+				archive.WriteUInt64(id.high);
+				archive.EndField();
+				archive.EndObject();
+				break;
+			}
 			default:
 				WritePrimitive(archive, address, type.kind);
 				break;
@@ -241,6 +262,36 @@ namespace zen
 			case ReflectedKind::Struct:
 				ReadStruct(archive, address, *type.structType);
 				break;
+			case ReflectedKind::Enum:
+				// enum は下層整数として読む(範囲チェックは ReadPrimitive の Ranged 版が行う)。
+				ReadPrimitive(archive, address, type.structType->GetUnderlyingKind());
+				break;
+			case ReflectedKind::ResourceRef:
+			{
+				// {low, high} の Guid。**代入は必ず resourceAssignFn(= TResourcePtr::SetAssetId)経由**
+				// —— 参照ハンドルは所有(参照カウント)を持つので、生 memcpy は解放漏れになる。
+				if (!archive.BeginObject())
+				{
+					break;
+				}
+				Guid id{};
+				if (archive.BeginField(u8"low"))
+				{
+					(void)archive.ReadUInt64(id.low);
+					archive.EndField();
+				}
+				if (archive.BeginField(u8"high"))
+				{
+					(void)archive.ReadUInt64(id.high);
+					archive.EndField();
+				}
+				// 読み側の archive(JsonReader)は object を閉じない(ReadStruct も BeginObject のみ)。
+				if (type.resourceAssignFn != nullptr)
+				{
+					type.resourceAssignFn(address, id);
+				}
+				break;
+			}
 			default:
 				ReadPrimitive(archive, address, type.kind);
 				break;

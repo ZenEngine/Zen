@@ -37,7 +37,8 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly IAssetImportService _importService;
         private readonly IAssetRegistry _registry;
         private readonly IContentStore _content;
-        private readonly AssetManager _manager;
+        private readonly IAssetManager _manager;
+        private readonly AssetSerializer _serializer; // 新規 MaterialAsset の書き出し(キャッシュ不関与)
         private readonly ILogService _log;
 
         public ImportIntoLevelContribution(
@@ -49,7 +50,8 @@ namespace ZenEditor.App.Plugins.Contributions
             IAssetImportService importService,
             IAssetRegistry registry,
             IContentStore content,
-            AssetManager manager,
+            IAssetManager manager,
+            AssetSerializer serializer,
             ILogService log)
         {
             _commands = commands;
@@ -61,6 +63,7 @@ namespace ZenEditor.App.Plugins.Contributions
             _registry = registry;
             _content = content;
             _manager = manager;
+            _serializer = serializer;
             _log = log;
         }
 
@@ -274,7 +277,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 };
                 // AssetId は自前採番(索引の反映を待たずに参照へ使える)。cook はランタイム解決時に走る。
                 AssetId id = AssetId.New();
-                byte[] bytes = _manager.Serialize(asset, id, editorMetadata: null);
+                byte[] bytes = _serializer.Write(asset, id, editorMetadata: null);
                 if (_content.TryWriteAsset(folderVirtual, "M_" + material.Name + AssetFile.Extension, bytes, out _))
                 {
                     materialIds[material.Name] = id;
@@ -378,7 +381,7 @@ namespace ZenEditor.App.Plugins.Contributions
             {
                 _scene.NewEmptyScene(rootName);
             }
-            LevelDocument doc = _scene.ActiveDocument!;
+            EntityDocument doc = _scene.ActiveDocument!;
 
             // ルート(グループ)エンティティ。ノードは全部この子(FBX の global transform を使うので階層は平坦で等価)。
             var root = new Entity

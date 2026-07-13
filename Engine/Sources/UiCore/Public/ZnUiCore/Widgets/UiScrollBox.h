@@ -13,8 +13,10 @@ namespace zen::ui
 	*   バブリングでここに届く。
 	* - スクロールバーは表示のみ(ドラッグ操作は後続)。
 	*/
+	ZNCLASS()
 	class ZNUICORE_API UiScrollBox final : public UiWidget
 	{
+		ZEN_REFLECT_BODY()
 	public:
 		static constexpr UiPropertyId kScrollOffsetProperty{ 1 };
 
@@ -22,6 +24,9 @@ namespace zen::ui
 
 		/** 子を設定する(ビルド時専用)。 */
 		void SetChild(std::unique_ptr<UiWidget> child);
+
+		[[nodiscard]] bool AcceptsChildren() const noexcept override { return true; }
+		void AddChildFromData(std::unique_ptr<UiWidget> child) override { SetChild(std::move(child)); }
 
 		/** 目標オフセット(0..max)。遷移宣言があれば現在値からブレンドする。 */
 		void ScrollTo(float offset);
@@ -51,6 +56,8 @@ namespace zen::ui
 		std::unique_ptr<UiWidget> _child;
 		UiAnimatedValue _scrollOffset{ 1 };
 		float _contentLength{ 0.0f };
+
+		ZNPROPERTY()
 		float _wheelStep{ 60.0f };
 	};
 }

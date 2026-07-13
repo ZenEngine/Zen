@@ -18,6 +18,29 @@ namespace ZenEditor.Reflection.Schema
     {
         public static TypeRegistry LoadFromFile(string path) => LoadFromJson(File.ReadAllText(path));
 
+        /// <summary>
+        /// 主スキーマ(C++ SchemaDump)に**任意のオーバーレイ**(C# スクリプト型スキーマ等)をマージして読む。
+        /// オーバーレイは同一 JSON v1 形式で、型は単純連結(名前重複は想定しない=スクリプト型は
+        /// 完全名 "Game.Rotator" 形式で C++ 型と衝突しない)。無い/壊れているオーバーレイは無視する。
+        /// </summary>
+        public static TypeRegistry LoadFromFileWithOverlay(string path, string? overlayPath)
+        {
+            (string version, List<ZnType> types) = ParseJson(File.ReadAllText(path));
+            if (overlayPath != null && File.Exists(overlayPath))
+            {
+                try
+                {
+                    (_, List<ZnType> overlay) = ParseJson(File.ReadAllText(overlayPath));
+                    types.AddRange(overlay);
+                }
+                catch
+                {
+                    // スクリプトスキーマは任意(壊れていてもエディタは C++ 型だけで起動する)。
+                }
+            }
+            return new TypeRegistry(version, types);
+        }
+
         /// <summary>ファイルが無い/壊れている場合は false を返す(エディタはモックへフォールバックして起動を継続)。</summary>
         public static bool TryLoadFromFile(string path, out TypeRegistry registry)
         {
@@ -38,6 +61,15 @@ namespace ZenEditor.Reflection.Schema
         }
 
         public static TypeRegistry LoadFromJson(string json)
+        {
+            (string version, List<ZnType> types) = ParseJson(json);
+            return new TypeRegistry(version, types);
+        }
+
+        /// <summary>schema JSON から型リストだけを読む(TypeRegistry.ApplyOverlay 用のライブ更新経路)。</summary>
+        public static IReadOnlyList<ZnType> ParseTypes(string json) => ParseJson(json).Types;
+
+        private static (string Version, List<ZnType> Types) ParseJson(string json)
         {
             using JsonDocument doc = JsonDocument.Parse(json);
             JsonElement root = doc.RootElement;
@@ -76,7 +108,7 @@ namespace ZenEditor.Reflection.Schema
                 }
             }
 
-            return new TypeRegistry(version, types);
+            return (version, types);
         }
 
         private static string Category(JsonElement t) =>

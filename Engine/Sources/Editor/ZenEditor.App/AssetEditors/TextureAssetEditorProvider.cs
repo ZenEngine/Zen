@@ -15,11 +15,11 @@ namespace ZenEditor.App.AssetEditors
     /// </summary>
     public sealed class TextureAssetEditorProvider : IAssetEditorProvider
     {
-        private readonly AssetManager _assets;
+        private readonly IAssetManager _assets;
         private readonly IUndoService? _undo;
         private readonly IClipboardService? _clipboard;
 
-        public TextureAssetEditorProvider(AssetManager assets, IUndoService? undo, IClipboardService? clipboard)
+        public TextureAssetEditorProvider(IAssetManager assets, IUndoService? undo, IClipboardService? clipboard)
         {
             _assets = assets;
             _undo = undo;

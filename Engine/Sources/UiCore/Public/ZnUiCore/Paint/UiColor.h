@@ -1,5 +1,7 @@
 #pragma once
 
+#include <ZnCore/Reflection/TypeInfo.h>
+
 #include <cstdint>
 
 namespace zen::ui
@@ -8,11 +10,18 @@ namespace zen::ui
 	* UIの色(リニア空間・float RGBA)。UiCore は RHI に依存しないため独自型で持ち、
 	* 描画統合層(Ui)が頂点カラー等へ変換する。
 	*/
+	ZNSTRUCT()
 	struct UiColor final
 	{
+		ZEN_REFLECT_BODY_VALUE()	// 値型=virtual なし(集成体・constexpr・レイアウトを保つ)
+
+		ZNPROPERTY()
 		float r{ 1.0f };
+		ZNPROPERTY()
 		float g{ 1.0f };
+		ZNPROPERTY()
 		float b{ 1.0f };
+		ZNPROPERTY()
 		float a{ 1.0f };
 
 		constexpr UiColor() noexcept = default;

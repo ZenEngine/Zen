@@ -38,6 +38,8 @@ namespace ZenEditor.DetailPanel
             // C++ reflection スキーマ由来の数学型(フィールドは _x/_y/_z[/_w])。Vector3Editor は
             // 子フィールド数に依存しないので Quaternion(4 成分)にも流用できる(横並びスピナー)。
             RegisterStruct("Vector3f", Vector3Editor);
+            // 同じ理由で 2 成分(UI ウィジェットの preferredSize / renderPivot 等)にも使える。
+            RegisterStruct("Vector2f", Vector3Editor);
             // Quaternion は内部はクォータニオン(_x/_y/_z/_w)のまま、表示・編集は ZXY オイラー角(度)で行う。
             RegisterStruct("Quaternion", QuaternionEditor);
         }

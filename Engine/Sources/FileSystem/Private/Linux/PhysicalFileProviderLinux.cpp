@@ -168,6 +168,13 @@ namespace zen
         return ::stat(ToOsPath(path), &st) == 0 && S_ISDIR(st.st_mode);
     }
 
+    bool PhysicalFileProviderLinux::RenameFile(const char8_t* from, const char8_t* to)
+    {
+        // POSIX rename は既存の to を置き換え、同一ファイルシステム内なら原子的。
+        // ファイルシステムを跨ぐ場合(EXDEV)は失敗を返す(コピーフォールバックはしない)。
+        return ::rename(ToOsPath(from), ToOsPath(to)) == 0;
+    }
+
     IFileProvider& IFileProvider::GetPhysicalProvider()
     {
         static PhysicalFileProviderLinux instance{};

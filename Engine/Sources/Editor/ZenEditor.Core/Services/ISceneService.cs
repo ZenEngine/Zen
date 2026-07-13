@@ -12,7 +12,7 @@ namespace ZenEditor.Core.Services
         LevelAsset? ActiveScene { get; }
 
         /// <summary>現在開いているレベルの編集セッション(authoritative モデル + 索引 + 編集入口)。未オープンなら null。</summary>
-        LevelDocument? ActiveDocument { get; }
+        EntityDocument? ActiveDocument { get; }
 
         /// <summary>アクティブシーンの型付き id。未オープンなら default(IsValid==false)。</summary>
         AssetId<LevelAsset> ActiveSceneId { get; }
@@ -42,20 +42,26 @@ namespace ZenEditor.Core.Services
         private readonly IUndoService _undo;
         private readonly IAssetSessionRegistry _sessions; // 開いているセッションを id で引けるよう登録
         private readonly Reflection.Entities.EntityFactory? _entityFactory; // Level 永続化の Hydrate/Capture(null=省略)
-        private LevelDocument? _document;
+        // ドキュメントに載るモジュール拡張(派生エンティティの所有者)。DI に登録されたものが全部入る。
+        // Core は中身を知らない(Prefab 等は自分のモジュールでここへ登録する)。
+        private readonly IEntityDocumentExtension[] _extensions;
+        private EntityDocument? _document;
 
         public SceneService(IAssetManager assets, IUndoService undo, IAssetSessionRegistry sessions,
-            Reflection.Entities.EntityFactory? entityFactory = null)
+            Reflection.Entities.EntityFactory? entityFactory = null,
+            IEnumerable<IEntityDocumentExtension>? extensions = null)
         {
             _assets = assets;
             _undo = undo;
             _sessions = sessions;
             _entityFactory = entityFactory;
+            _extensions = extensions?.ToArray() ?? Array.Empty<IEntityDocumentExtension>();
         }
 
-        public LevelAsset? ActiveScene => _document?.Asset;
+        // SceneService が開くのは常にレベル(Prefab は別の document を開く)。
+        public LevelAsset? ActiveScene => _document?.Asset as LevelAsset;
 
-        public LevelDocument? ActiveDocument => _document;
+        public EntityDocument? ActiveDocument => _document;
 
         public AssetId<LevelAsset> ActiveSceneId { get; private set; }
 
@@ -72,7 +78,7 @@ namespace ZenEditor.Core.Services
             {
                 asset.BindSchema(_entityFactory.Registry); // 新規レベルも保存時に Capture できるように
             }
-            SetDocument(new LevelDocument(asset, _undo), default);
+            SetDocument(new EntityDocument(asset, _undo, _extensions), default);
         }
 
         public void NotifyContentChanged() => SceneContentChanged?.Invoke();
@@ -94,25 +100,24 @@ namespace ZenEditor.Core.Services
                 LevelPersistence.Hydrate(world, _entityFactory);
             }
 
-            // world は LoadAssetAsync→Register で自身の id を持つ。LevelDocument へ id を渡す必要はない。
-            SetDocument(new LevelDocument(world, _undo), scene);
+            // world は LoadAssetAsync→Register で自身の id を持つ。EntityDocument へ id を渡す必要はない。
+            SetDocument(new EntityDocument(world, _undo, _extensions), scene);
             return true;
         }
 
         // 開いている document を差し替え、編集の Changed を SceneContentChanged へ橋渡しする(Outliner 再取得の起点)。
-        private void SetDocument(LevelDocument document, AssetId<LevelAsset> sceneId)
+        private void SetDocument(EntityDocument document, AssetId<LevelAsset> sceneId)
         {
             if (_document != null)
             {
                 _document.Changed -= OnDocumentChanged;
-                _document.DirtyChanged -= OnDocumentDirtyChanged;
                 _sessions.Unregister(_document.AssetId);
             }
             _document = document;
             _document.Changed += OnDocumentChanged;
-            _document.DirtyChanged += OnDocumentDirtyChanged;
             // このレベルのセッションを id で引けるよう登録する。これで型に依らない「id で保存」
-            // (コンテンツブラウザ等 → IAssetManager.SaveAsync)がシーンにも効く。
+            // (コンテンツブラウザ等 → IAssetManager.SaveAsync)がシーンにも効き、dirty の
+            // id 索引ミラー(ブラウザの未保存バッジ)も AssetManager が登録に応じて自動配線する。
             _sessions.Register(_document.Session);
             ActiveSceneId = sceneId;
             ActiveSceneChanged?.Invoke();
@@ -122,23 +127,6 @@ namespace ZenEditor.Core.Services
         {
             Edited?.Invoke(batch);       // 差分(Outliner の incremental 更新)
             SceneContentChanged?.Invoke(); // 粗い通知(タイトル/ビューポート等)
-        }
-
-        // dirty の真実は LevelDocument。AssetManager の id 索引へミラーする(コンテンツブラウザの未保存マーク用)。
-        private void OnDocumentDirtyChanged(bool dirty)
-        {
-            if (_document is null)
-            {
-                return;
-            }
-            if (dirty)
-            {
-                _assets.MarkDirty(_document.AssetId);
-            }
-            else
-            {
-                _assets.ClearDirty(_document.AssetId);
-            }
         }
     }
 }

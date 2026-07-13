@@ -1,4 +1,5 @@
 #include <ZnEngine/Entity/Entity.h>
+#include <ZnEngine/Entity/World.h> // 構造変更(component 追加/削除)の観測者への通知点
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <new>
 #include <utility>
@@ -34,6 +35,11 @@ namespace zen
 		}
 		component->_id = ComponentID{ g_nextComponentId++ };
 		_components.push_back(std::unique_ptr<EntityComponent>(component)); // フラット(階層なし)
+		// World 所属エンティティなら観測者へ通知する(World 未所属=単体構築のテスト等は無通知)。
+		if (_world != nullptr)
+		{
+			_world->NotifyComponentAdded(_id, *this, *component);
+		}
 	}
 
 	EntityComponent* Entity::FindComponentByType(TSubclassOf<EntityComponent> componentClass)
@@ -60,6 +66,11 @@ namespace zen
 		{
 			if (_components[i]->GetComponentID() == componentID)
 			{
+				// 破棄の直前に通知する(観測者はまだ component を読める。binding/スクリプトの後始末点)。
+				if (_world != nullptr)
+				{
+					_world->NotifyComponentRemoving(_id, *this, *_components[i]);
+				}
 				_components.erase(_components.begin() + static_cast<std::ptrdiff_t>(i));
 				return;
 			}

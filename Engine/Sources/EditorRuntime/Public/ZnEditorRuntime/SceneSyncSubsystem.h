@@ -1,18 +1,21 @@
 #pragma once
+#include <ZnEditorRuntime/EditorLinkSubsystem.h> // GizmoTransformPhase(送信フェーズ)
 #include <ZnEditorRuntime/EditorRuntimeApi.h>
 #include <ZnEditorRuntime/EditorSubsystem.h>
+#include <ZnEngine/Entity/WorldTransform.h>
 #include <ZnEngine/Tick/TickScheduler.h>
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace zen
 {
 	class World;
 	class ResourceManager;
 	class RenderSceneBinder;
-	class EditorLinkSubsystem;
 	class SceneSyncWorldApplier;
+	class TransformComponent;
 
 	/**
 	* エディタ⇔ランタイムのシーン同期サブシステム。エディタからの受信メッセージ
@@ -39,9 +42,16 @@ namespace zen
 		[[nodiscard]] uint64_t ToEditorId(uint64_t nativeRaw) const;
 
 	private:
-		void PumpMessages();       // FrameBegin: 受信メッセージの適用
-		void FollowSelection();    // PreRender: 非ドラッグ時にギズモをターゲット entity へ追従
-		void WriteBackGizmoDrag(); // PostRender: ドラッグ中のギズモ transform を entity へ反映
+		void PumpMessages();                        // FrameBegin: 受信メッセージの適用
+		void FollowSelection();                     // PreRender: 非ドラッグ時にギズモをターゲット entity へ追従
+		void WriteBackGizmoDrag(float deltaSeconds); // PostRender: ギズモ transform を entity へ反映 + エディタへ書き戻し
+
+		void BeginGizmoDrag();  // ドラッグ立ち上がり: 対象セットの捕捉 + Begin 送信
+		void CommitGizmoDrag(); // ドラッグ立ち下がり: 全対象の Commit 送信
+
+		/** 指定 entity のローカル TRS をエディタへ送る(ギズモ操作の Begin/Live/Commit)。 */
+		void SendGizmoTransform(
+			uint64_t nativeRaw, const TransformComponent& transform, GizmoTransformPhase phase) const;
 
 		World& _world;
 		ResourceManager& _resources;
@@ -49,7 +59,22 @@ namespace zen
 		TickScheduler& _tickScheduler;
 		EditorLinkSubsystem* _link{ nullptr }; // Initialize で解決(Required 依存=初期化済み保証)
 		std::unique_ptr<SceneSyncWorldApplier> _applier{};
-		uint64_t _gizmoTargetNative{ 0 }; // ギズモのターゲット entity(native EntityId raw。0 = 非表示)
+		uint64_t _gizmoTargetNative{ 0 };          // ギズモのアンカー entity(native raw。0 = 非表示)
+		std::vector<uint64_t> _selectedNatives{};  // 選択セット全体(native raw。複数選択ドラッグの対象)
+
+		// ドラッグ対象 1 件(選択セットのうち Transform を持ち、選択済み祖先が居ないもの)。
+		// ギズモはアンカー 1 個だが、書き戻しは対象全員に「ギズモ開始姿勢からの相対」を適用する。
+		struct GizmoDragEntry final
+		{
+			uint64_t native{ 0 };
+			WorldTransform relativeToGizmo{}; // ドラッグ開始時の「ギズモ空間でのローカル TRS」
+		};
+		std::vector<GizmoDragEntry> _dragEntries{};
+
+		// ギズモにドラッグ開始/終了の通知 API が無いので、前フレームとの比較で立ち上がり/立ち下がりを見る。
+		bool _wasGizmoDragging{ false };
+		float _liveSendAccumulator{ 0.0f }; // ドラッグ中のライブ送信の間引き(秒)
+
 		TickFunction _pumpTick{};
 		TickFunction _gizmoFollowTick{};
 		TickFunction _gizmoWriteBackTick{};

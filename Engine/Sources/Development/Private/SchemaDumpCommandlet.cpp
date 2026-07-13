@@ -371,3 +371,7 @@ namespace zen
 		ZEN_END_REFLECT(SchemaDumpCommandlet)
 	}
 }
+
+// この TU の静的登録子を消させないリンクアンカー(<Module>Module.cpp が ZEN_PULL_TU で参照)。
+#include <ZnCore/Modules/ModuleBoilerplate.h>
+ZEN_STATIC_REGISTRATION_TU(DevelopmentSchemaDumpCommandlet)

@@ -51,6 +51,7 @@ namespace zen::ui
 	};
 
 	/** Stack系パネルの主軸方向。 */
+	ZNENUM()
 	enum class UiStackDirection : uint8_t
 	{
 		Vertical,
@@ -65,12 +66,20 @@ namespace zen::ui
 	* - anchors / anchorOffset: UiOverlay(アンカー配置)が解釈。
 	* - crossAlignment / flexGrow: UiStackPanel(交差軸の揃え / 主軸の余白分配)が解釈。
 	*/
+	ZNSTRUCT()
 	struct UiLayoutParams final
 	{
+		ZEN_REFLECT_BODY_VALUE()
+
+		ZNPROPERTY()
 		UiMargin margin{};
+		ZNPROPERTY()
 		UiAnchors anchors{};	// 既定 = TopLeft(0,0)
+		ZNPROPERTY()
 		Vector2f anchorOffset{};
+		ZNPROPERTY()
 		UiAlignment crossAlignment{ UiAlignment::Start };
+		ZNPROPERTY()
 		float flexGrow{ 0.0f };
 	};
 }

@@ -18,21 +18,47 @@ namespace ZenEditor.Core.Services
 
         /// <summary>id の開いているセッションを引く。</summary>
         bool TryGet(AssetId id, out IAssetSession session);
+
+        /// <summary>セッションが登録されたとき。<see cref="AssetManager"/> が dirty ミラー配線に使う。</summary>
+        event System.Action<IAssetSession>? SessionRegistered;
+
+        /// <summary>セッションが外れたとき(明示解除のほか、同 id 置き換え時の旧セッションも通知される)。</summary>
+        event System.Action<IAssetSession>? SessionUnregistered;
     }
 
     internal sealed class AssetSessionRegistry : IAssetSessionRegistry
     {
         private readonly Dictionary<AssetId, IAssetSession> _byId = new();
 
+        public event System.Action<IAssetSession>? SessionRegistered;
+
+        public event System.Action<IAssetSession>? SessionUnregistered;
+
         public void Register(IAssetSession session)
         {
-            if (session.AssetId.IsValid)
+            if (!session.AssetId.IsValid)
             {
-                _byId[session.AssetId] = session;
+                return;
             }
+            if (_byId.TryGetValue(session.AssetId, out IAssetSession? existing))
+            {
+                if (ReferenceEquals(existing, session))
+                {
+                    return;
+                }
+                SessionUnregistered?.Invoke(existing); // 同 id 置き換え: 旧セッションの配線を先に外させる
+            }
+            _byId[session.AssetId] = session;
+            SessionRegistered?.Invoke(session);
         }
 
-        public void Unregister(AssetId id) => _byId.Remove(id);
+        public void Unregister(AssetId id)
+        {
+            if (_byId.Remove(id, out IAssetSession? removed))
+            {
+                SessionUnregistered?.Invoke(removed);
+            }
+        }
 
         public bool TryGet(AssetId id, out IAssetSession session) => _byId.TryGetValue(id, out session!);
     }

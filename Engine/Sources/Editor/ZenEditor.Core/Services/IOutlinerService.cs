@@ -71,7 +71,7 @@ namespace ZenEditor.Core.Services
 
         public bool CanReparent(Entity entity, Entity? newParent) => _scene.ActiveDocument != null;
 
-        // 編集はすべて LevelDocument.ApplyLocalChange を通す(索引維持・Undo・Changed 通知が一括で行われる)。
+        // 編集はすべて EntityDocument.ApplyLocalChange を通す(索引維持・Undo・Changed 通知が一括で行われる)。
         public void Reparent(Entity entity, Entity? newParent, int index) =>
             _scene.ActiveDocument?.ApplyLocalChange(
                 new ReparentEntity(entity.Id, newParent?.Id ?? EntityId.None, index));

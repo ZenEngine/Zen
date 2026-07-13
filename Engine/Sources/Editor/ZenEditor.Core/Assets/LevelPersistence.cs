@@ -25,18 +25,28 @@ namespace ZenEditor.Core.Assets
     }
 
     /// <summary>
-    /// <see cref="LevelAsset"/> の Entity/ComponentInstance グラフ ⇄ 永続 DTO(<see cref="EntityRecord"/>)の変換。
+    /// <see cref="EntityAsset"/>(レベル / Prefab)の Entity/ComponentInstance グラフ ⇄ 永続 DTO(<see cref="EntityRecord"/>)の変換。
     /// ComponentInstance は動的型(ZnClass + StructValue)で tagged serializer が直接扱えないため、
     /// 保存は Capture(スキーマ必要)、読込は Hydrate(EntityFactory で型 rebind・未知型は skip)で橋渡しする。
     /// </summary>
     public static class LevelPersistence
     {
-        /// <summary>実体モデル(Entities)を永続 DTO ツリーへ写す。</summary>
-        public static List<EntityRecord> Capture(LevelAsset asset, TypeRegistry schema)
+        /// <summary>
+        /// 実体モデル(Entities)を永続 DTO ツリーへ写す。
+        /// **派生エンティティ/コンポーネント(<c>DerivedFrom != null</c>)は書かない** —— それらは
+        /// テンプレートから再構築されるものなので、マージ結果を焼くと元の更新が伝播しなくなる。
+        /// 退避が要る編集(上書き等)は、所有者が <see cref="IEntityDocumentExtension.Capture"/> で
+        /// **この直前に** 拡張ブロブへ書く(<see cref="IAssetSession.PrepareForSave"/> の順序契約)。
+        /// </summary>
+        public static List<EntityRecord> Capture(EntityAsset asset, TypeRegistry schema)
         {
             var records = new List<EntityRecord>();
             foreach (Entity root in asset.Entities)
             {
+                if (root.DerivedFrom != null)
+                {
+                    continue; // 派生ルート = 部分木ごと所有者の持ち物
+                }
                 records.Add(CaptureEntity(root, schema));
             }
             return records;
@@ -47,6 +57,10 @@ namespace ZenEditor.Core.Assets
             var record = new EntityRecord { Id = entity.Id.Value, Name = entity.Name };
             foreach (ComponentInstance component in entity.Components)
             {
+                if (component.DerivedFrom != null)
+                {
+                    continue;
+                }
                 record.Components.Add(new ComponentRecord
                 {
                     Id = component.Id.Value,
@@ -56,6 +70,10 @@ namespace ZenEditor.Core.Assets
             }
             foreach (Entity child in entity.Children)
             {
+                if (child.DerivedFrom != null)
+                {
+                    continue;
+                }
                 record.Children.Add(CaptureEntity(child, schema));
             }
             return record;
@@ -66,7 +84,7 @@ namespace ZenEditor.Core.Assets
         /// 以後の保存用にスキーマを bind する。既に実体がある/DTO が無い場合は bind のみ。
         /// 未知のコンポーネント型(スキーマずれ)は skip して続行する。
         /// </summary>
-        public static void Hydrate(LevelAsset asset, EntityFactory factory)
+        public static void Hydrate(EntityAsset asset, EntityFactory factory)
         {
             List<EntityRecord>? pending = asset.TakePendingRecords();
             if (pending != null && asset.Entities.Count == 0)

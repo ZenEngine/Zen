@@ -52,9 +52,11 @@ namespace ZenEditor.Core.Assets
         public IReadOnlyList<ContentItem> GetItems(string path)
         {
             var list = _content.EnumerateSubPaths(path).Select(Folder).ToList();
-            // コンテンツブラウザには独自アセット(.znasset)のみ出す。生ソース等は表示しない。
+            // コンテンツブラウザには独自アセット(.znasset)と C# スクリプト(.cs=生ソース、/Scripts マウント)を
+            // 出す。その他の生ファイルは表示しない。
             list.AddRange(_content.EnumerateFiles(path)
-                .Where(f => f.EndsWith(AssetFile.Extension, StringComparison.OrdinalIgnoreCase))
+                .Where(f => f.EndsWith(AssetFile.Extension, StringComparison.OrdinalIgnoreCase)
+                    || f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
                 .Select(Asset));
             return list;
         }

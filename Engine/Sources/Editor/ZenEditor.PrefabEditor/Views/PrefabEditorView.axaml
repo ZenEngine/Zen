@@ -1,0 +1,36 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:ZenEditor.PrefabEditor.ViewModels"
+             x:Class="ZenEditor.PrefabEditor.Views.PrefabEditorView">
+
+  <Grid ColumnDefinitions="320,4,*" RowDefinitions="Auto,*">
+
+    <StackPanel Grid.Row="0" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="6" Spacing="6">
+      <Button Name="AddEntityButton" Content="エンティティ追加" />
+      <ComboBox Name="ComponentBox" Width="200" ItemsSource="{Binding ComponentTypes}" SelectedIndex="0"
+                ToolTip.Tip="選択エンティティへ追加するコンポーネント型" />
+      <Button Name="AddComponentButton" Content="コンポーネント追加" />
+      <Button Name="DeleteButton" Content="削除" />
+      <Button Name="SaveButton" Content="保存 (Ctrl+S)" />
+    </StackPanel>
+
+    <!-- 階層: エンティティ + コンポーネント -->
+    <TreeView Grid.Row="1" Grid.Column="0" Name="Hierarchy"
+              ItemsSource="{Binding Nodes}"
+              SelectedItem="{Binding Selected, Mode=TwoWay}">
+      <TreeView.ItemTemplate>
+        <TreeDataTemplate ItemsSource="{Binding Children}" DataType="vm:PrefabTreeNode">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <TextBlock Text="{Binding Label}" />
+            <TextBlock Text="{Binding TypeLabel}" Opacity="0.5" />
+          </StackPanel>
+        </TreeDataTemplate>
+      </TreeView.ItemTemplate>
+    </TreeView>
+
+    <GridSplitter Grid.Row="1" Grid.Column="1" Background="#20FFFFFF" />
+
+    <!-- 詳細: 選択コンポーネントのプロパティ(reflection schema 駆動) -->
+    <ContentControl Grid.Row="1" Grid.Column="2" Name="DetailHost" />
+  </Grid>
+</UserControl>

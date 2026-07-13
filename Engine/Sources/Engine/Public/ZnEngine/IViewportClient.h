@@ -43,6 +43,22 @@ namespace zen
 		}
 
 		/**
+		* ビューポート内で押されたエディタ向けショートカット。埋め込みビューポートはキーボードフォーカスが
+		* ランタイム側にあり、Ctrl+Z 等がエディタへ届かない — client がここへ積み、ブリッジが毎フレーム
+		* 消費してエディタへ転送する。None が返るまで繰り返し呼ぶ(1 回で 1 件消費)。既定=無し。
+		*/
+		enum class PendingEditorCommand : uint8_t
+		{
+			None,
+			Undo,
+			Redo,
+		};
+		[[nodiscard]] virtual PendingEditorCommand TryConsumePendingEditorCommand()
+		{
+			return PendingEditorCommand::None;
+		}
+
+		/**
 		* 視点を正確な姿勢へ設定する(比較/再現用。内部の yaw/pitch も同期させ、以降のマウス操作が飛ばないようにする)。
 		* yaw/pitch はラジアン。既定 no-op(フライ操作を持たない client 向け)。
 		*/

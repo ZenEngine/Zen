@@ -1,4 +1,5 @@
 ﻿using Sharpmake;
+using System;
 using System.Collections.Generic;
 using System.IO;
 
@@ -217,13 +218,44 @@ namespace Zen
             conf.Defines.Add("ZEN_MEMORY_BACKEND_MIMALLOC=1");
         }
 
-        // 明示的なモジュール登録へ移行するまでは必要。
-        // 静的自己登録(CVar/ConsoleCommand/TypeRegistry)を含むファーストパーティlibだけに適用する。
-        protected static void AddFirstPartyWholeArchive(Configuration conf, params string[] projectNames)
+        /**
+         * <summary>
+         * リンク解決後: UE の UELinkerFixups 相当。バイナリ(EXE/DLL)のリンク行に載る**ファーストパーティ
+         * static lib** ごとに /INCLUDE:ZenModuleAnchor_&lt;Name&gt; を発行し、各モジュールの
+         * ZEN_MODULE_BOILERPLATE(自己登録 TU のアンカー。ZnCore/Modules/ModuleBoilerplate.h)を
+         * リンカに強制解決させる。これで静的自己登録(ZEN_IMPLEMENT_MODULE の registrar /
+         * リフレクション TypeRegistrar / コマンドレット)の TU がモノリシック構成で無言消失しない。
+         * アンカーを持たないモジュールを足すと LNK2001(ZenModuleAnchor_&lt;Name&gt; 未解決)で即座に露見する。
+         * whole-archive と違い、モジュラー(Debug)で中間 DLL に消費された static lib(MeshCook 等)は
+         * その DLL のリンクでアンカーされ(EXE 側では対象外)、二重取り込みも起きない。
+         * </summary>
+         */
+        public override void PostLink()
         {
-            foreach (string name in projectNames)
+            base.PostLink();
+            foreach (Configuration conf in Configurations)
             {
-                conf.AdditionalLinkerOptions.Add("/WHOLEARCHIVE:Zen-" + name);
+                if (conf.Output != Configuration.OutputType.Exe && conf.Output != Configuration.OutputType.Dll)
+                {
+                    continue;
+                }
+                // このバイナリのリンク行に実際に載る lib 名。モジュラー(Debug)では中間 DLL に消費された
+                // static lib は EXE 側に載らない(その DLL 自身のリンクでアンカーされる)。
+                var linkedLibs = new HashSet<string>(conf.DependenciesBuiltTargetsLibraryFiles, StringComparer.OrdinalIgnoreCase);
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (Configuration dependency in conf.ResolvedDependencies)
+                {
+                    // 対象=自作モジュール(Sources 配下の CommonProject 派生)のみ。Thirdparty(Tracy/GoogleTest/
+                    // ImGui 等)はアンカーを持たない。[Export] 系(Slang/NetHost)は Output=None で自然に外れる。
+                    if (dependency.Output == Configuration.OutputType.Lib
+                        && dependency.Project is CommonProject
+                        && dependency.Project.SharpmakeCsPath.IndexOf("Thirdparty", StringComparison.OrdinalIgnoreCase) < 0
+                        && linkedLibs.Contains("Zen-" + dependency.Project.Name + ".lib")
+                        && seen.Add(dependency.Project.Name))
+                    {
+                        conf.AdditionalLinkerOptions.Add("/INCLUDE:ZenModuleAnchor_" + dependency.Project.Name);
+                    }
+                }
             }
         }
 

@@ -8,6 +8,7 @@
 
 namespace zen
 {
+	class Entity;
 	class World;
 	class ResourceManager;
 	class RenderSceneBinder;
@@ -43,6 +44,9 @@ namespace zen
 		void Reparent(uint64_t id, uint64_t parent, int32_t index);
 		void AttachComponent(uint64_t id, const std::string& typeName, Span<const std::byte> blob);
 		void DetachComponent(uint64_t id, const std::string& typeName);
+		// native reflection に無い型名の script 経路(ScriptComponent アンカー upsert + ScriptComponentSink 通知)。
+		void TryAttachScriptComponent(EntityId nativeId, Entity& entity, const std::string& typeName, Span<const std::byte> blob);
+		void TryDetachScriptComponent(EntityId nativeId, Entity& entity, const std::string& typeName);
 
 		void EraseSubtreeFromMaps(EntityId native);
 		[[nodiscard]] static uint64_t Raw(EntityId id);

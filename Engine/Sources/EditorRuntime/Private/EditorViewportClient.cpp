@@ -24,6 +24,24 @@ namespace zen
 
 	InputReply EditorViewportClient::OnKey(PlatformBaseWindow& /*window*/, Key key, bool pressed)
 	{
+		// エディタのグローバルショートカット転送(Ctrl+Z=Undo / Ctrl+Shift+Z・Ctrl+Y=Redo)。
+		// 埋め込みビューポートはキーボードフォーカスがランタイム側にあり、そのままではエディタへ
+		// 届かない(=ギズモ操作直後の Undo が「効かない」)ため、ここで拾ってエディタへ送り返す。
+		if (pressed && _ctrlDown && !_rmbDown)
+		{
+			if (key == Key::Z)
+			{
+				_pendingEditorCommands.push_back(
+					_fast ? PendingEditorCommand::Redo : PendingEditorCommand::Undo); // _fast = Shift 押下
+				return InputReply::Handled();
+			}
+			if (key == Key::Y)
+			{
+				_pendingEditorCommands.push_back(PendingEditorCommand::Redo);
+				return InputReply::Handled();
+			}
+		}
+
 		// ギズモのモード切替(W/E/R)。RMB フライ中はカメラ移動キーとして扱う(押下時のみ・ドラッグ中は無視)。
 		if (pressed && !_rmbDown)
 		{
@@ -209,6 +227,17 @@ namespace zen
 		outPitchRadians = _pitch;
 		outFovYRadians = _camera.fovYRadians;
 		return true;
+	}
+
+	IViewportClient::PendingEditorCommand EditorViewportClient::TryConsumePendingEditorCommand()
+	{
+		if (_pendingEditorCommands.empty())
+		{
+			return PendingEditorCommand::None;
+		}
+		const PendingEditorCommand command{ _pendingEditorCommands.front() };
+		_pendingEditorCommands.erase(_pendingEditorCommands.begin());
+		return command;
 	}
 
 	bool EditorViewportClient::TryConsumePendingPick(uint32_t& outX, uint32_t& outY, uint8_t& outModifiers)

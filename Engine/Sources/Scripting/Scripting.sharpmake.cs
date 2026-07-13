@@ -1,0 +1,35 @@
+using Sharpmake;
+
+namespace Zen
+{
+    // C# スクリプティングホスト。CoreCLR(.NET 10)を in-process で起動し(NetHost=nethost/hostfxr)、
+    // managed 側 ZenManaged.dll と関数ポインタ表を交換する。スクリプトの実行単位は ScriptComponent(Engine)。
+    [Sharpmake.Generate]
+    public class ScriptingProject : CommonProject
+    {
+        public ScriptingProject()
+        {
+            AddTargets(CommonTarget.GetDefaultTargets());
+            Name = "Scripting";
+        }
+
+        protected override string ModuleApiName => "SCRIPTING";
+
+        public override void ConfigureAll(Configuration conf, CommonTarget target)
+        {
+            base.ConfigureAll(conf, target);
+
+            conf.SolutionFolder = "Engine";
+            conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
+
+            conf.AddPublicDependency<CoreProject>(target);
+            conf.AddPrivateDependency<EngineProject>(target);
+        }
+
+        public override void ConfigureWin64(Configuration conf, CommonTarget target)
+        {
+            base.ConfigureWin64(conf, target);
+            conf.AddPrivateDependency<NetHostProject>(target);
+        }
+    }
+}

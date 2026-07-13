@@ -284,7 +284,8 @@ internal sealed class HeaderParser
                 continue;
             }
 
-            if (token.Is("ZEN_REFLECT_BODY"))
+            // 多相クラス用(virtual あり)/ 値型用(virtual なし)のどちらでもよい。
+            if (token.Is("ZEN_REFLECT_BODY") || token.Is("ZEN_REFLECT_BODY_VALUE"))
             {
                 result.HasReflectBody = true;
                 continue;
@@ -324,7 +325,7 @@ internal sealed class HeaderParser
 
         if (!result.HasReflectBody)
         {
-            throw Error(marker, $"'{nameToken.Text}'にZEN_REFLECT_BODY();がありません");
+            throw Error(marker, $"'{nameToken.Text}'にZEN_REFLECT_BODY();(値型は ZEN_REFLECT_BODY_VALUE();)がありません");
         }
 
         return result;

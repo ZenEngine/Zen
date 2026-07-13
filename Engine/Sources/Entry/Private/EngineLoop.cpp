@@ -20,6 +20,8 @@
 #include <string>
 #include <ZnEngine/Assets/EngineResourceTypes.h>
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Scripting/ScriptComponentSink.h>
+#include <ZnScripting/ScriptHost.h>
 #include <ZnRenderCore/DebugDraw.h>
 #include <ZnRenderIntegration/DevContent.h>
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
@@ -298,6 +300,40 @@ namespace zen
 		// dev の既定マテリアル(fallback)を用意(一時的 dev content。GPU 化はブリッジ経由)。
 		CreateDevMaterialContent(*_resourceManager, *_renderSystem, render.Bridge());
 
+		// C# スクリプティングホスト(CoreCLR)。ZenManaged 未ビルド/ランタイム無しなら警告してスクリプト
+		// 無しで続行する(既存の起動を壊さない)。ゲームアセンブリは --scripts=<Game.dll の絶対パス>。
+		_scriptHost = std::make_unique<ScriptHost>(_world, _tickScheduler);
+		{
+			ScriptHostDesc scriptDesc{};
+			if (const std::optional<StringView> scripts{ CommandLine::Get().GetOptionValue(u8"scripts") })
+			{
+				scriptDesc.gameAssemblyPath.assign(scripts->GetData(), scripts->Len());
+			}
+			if (_scriptHost->Initialize(scriptDesc))
+			{
+				// スクリプト用入力スナップショット(状態記録のみ・イベント非消費・静的寿命)。
+				// 既知の限界: ImGui(コンソール等)が入力をキャプチャ中の key-up は届かない(稀にスタック。
+				// 対策する場合は OnFocusChanged/キャプチャ開始で状態クリアを足す)。
+				UiApplication::GetInstance()->AddInputListener(&ScriptHost::InputListener());
+				// SceneSync からの結線口(未知型名→スクリプト routing)を World へ添付。
+				_world.AttachWorldSubsystem<ScriptComponentSink>(_scriptHost->CreateSink());
+				// スクリプトの transform 書き込みを描画へ push(binder の SyncEntity=既存の唯一の更新起点)。
+				_scriptHost->SetEntityMutatedCallback([this](EntityId id)
+					{
+						if (Entity* entity{ _world.GetEntity(id) })
+						{
+							GetWorldRenderAttachment(_world).Binding().SyncEntity(*entity, id);
+						}
+					});
+				// スクリプト型 schema(エディタ統合)は managed 側がゲームアセンブリの(再)ロードごとに
+				// <Project>/Intermediate/Reflection/scripts.schema.json へ自動出力する(エディタが watch)。
+			}
+			else
+			{
+				_scriptHost.reset(); // スクリプト無し運転(sink 未添付=applier は未知型を従来どおり skip)
+			}
+		}
+
 		// World の中身(メッシュ/ライト)は SceneSync(エディタのレベル)から入る。スタンドアロン起動時は
 		// レベル未接続のため何も描かれない(意図どおり。dev 用の仮ライトは廃止=ライトはレベルに置く)。
 
@@ -370,6 +406,8 @@ namespace zen
 		// ゲームUI(ZnUiCore)。ctor が入力リスナーを登録するため、viewport client(_clientList)より
 		// 先に生成する(配信順: ImGui → ゲームUI → カメラ。UIがヒットした入力をカメラへ漏らさない)。
 		_uiSystem = std::make_unique<UiSystem>();
+		// cooked UI レイアウト(.znasset)のロード元。UI は Res* を所有しない(引くだけ)。
+		_uiSystem->SetResourceManager(_resourceManager.get());
 
 		UiApplication::GetInstance()->AddInputListener(&_clientList);
 
@@ -683,6 +721,15 @@ namespace zen
 		{
 			_taskSystem->UnregisterNamedThread(TaskExecutionTarget::GameThread);
 			_taskSystem->Shutdown();
+		}
+
+		// スクリプトを World より先に畳む(managed が entity ハンドルを参照しているため)。
+		// sink(World 添付)→ ホストの順(sink はホストへの転送口なのでホストより先に外す)。
+		if (_scriptHost)
+		{
+			_world.DetachWorldSubsystem<ScriptComponentSink>();
+			_scriptHost->Shutdown();
+			_scriptHost.reset();
 		}
 
 		// デバイスより先にUI側(スワップチェーン・リソースプール)を破棄する。

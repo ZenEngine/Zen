@@ -5,7 +5,7 @@ namespace ZenEditor.Core.Assets
 {
     /// <summary>
     /// エディタ/コンテンツブラウザが起こす<b>高レベルなアセット操作</b>のファサード(UE の IAssetTools 相当)。
-    /// 実装は低レベル(<see cref="IAssetFactory"/> / <see cref="AssetManager"/> / <see cref="IAssetRegistry"/>)へ
+    /// 実装は低レベル(<see cref="IAssetFactory"/> / <see cref="AssetSerializer"/> / <see cref="IContentStore"/>)へ
     /// 委譲するだけで、ロジックは持たない(god-class 化させない)。import パイプライン(インポータ解決・記録・
     /// reimport)は <see cref="IAssetImportService"/> の責務として別に保つ。
     /// </summary>
@@ -36,14 +36,14 @@ namespace ZenEditor.Core.Assets
 
     internal sealed class AssetTools : IAssetTools
     {
-        private readonly AssetManager _manager;
+        private readonly AssetSerializer _serializer; // create/duplicate はシリアライズだけでよい(キャッシュ不関与)
         private readonly IContentStore _content;
         private readonly IContentMount _mount;
         private readonly IAssetTypeRegistry _types; // 型 → ファクトリ/表示名 の解決
 
-        public AssetTools(AssetManager manager, IContentStore content, IContentMount mount, IAssetTypeRegistry types)
+        public AssetTools(AssetSerializer serializer, IContentStore content, IContentMount mount, IAssetTypeRegistry types)
         {
-            _manager = manager;
+            _serializer = serializer;
             _content = content;
             _mount = mount;
             _types = types;
@@ -58,7 +58,7 @@ namespace ZenEditor.Core.Assets
                 return null;
             }
             Asset asset = descriptor.Factory.Create(descriptor.Factory.CreateDefaultOptions());
-            byte[] bytes = _manager.Serialize(asset, AssetId.New(), editorMetadata: null);
+            byte[] bytes = _serializer.Write(asset, AssetId.New(), editorMetadata: null);
             // 既定名は空白なし("New Level" ではなく "NewLevel")。ContentDatabase 側でも禁止文字は最終的に除去される。
             string fileName = "New" + descriptor.DisplayName + AssetFile.Extension;
             return _content.TryWriteAsset(targetFolderVirtual, fileName, bytes, out string newVirtual) ? newVirtual : null;
@@ -75,13 +75,13 @@ namespace ZenEditor.Core.Assets
             {
                 return null;
             }
-            Asset? asset = _manager.Load(real);
+            Asset? asset = _serializer.Read(real);
             if (asset is null)
             {
                 return null;
             }
             // 新 AssetId で焼き直す(props + bulk は元から復元済み)。import 情報は引き継ぐ。
-            byte[] bytes = _manager.Serialize(asset, AssetId.New(), header.EditorMetadata);
+            byte[] bytes = _serializer.Write(asset, AssetId.New(), header.EditorMetadata);
             string fileName = Path.GetFileNameWithoutExtension(real) + " Copy" + AssetFile.Extension;
             return _content.TryWriteAsset(ParentOf(assetVirtualPath), fileName, bytes, out string newVirtual) ? newVirtual : null;
         }

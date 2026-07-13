@@ -35,12 +35,20 @@ namespace ZenEditor.App
             // 実スキーマの読み込み失敗に気付けない。将来は IDialogService でユーザーに通知する想定だが、
             // 今は例外を投げて即座に失敗させる。
             services.AddSingleton<TypeRegistry>(_ =>
-                ReflectionSchemaLoader.TryLoadFromFile(EditorPaths.ReflectionSchemaFile, out TypeRegistry loaded)
-                    ? loaded
-                    : throw new InvalidOperationException(
+            {
+                if (!File.Exists(EditorPaths.ReflectionSchemaFile))
+                {
+                    throw new InvalidOperationException(
                         $"リフレクションスキーマを読み込めませんでした: {EditorPaths.ReflectionSchemaFile}。" +
                         "ランタイムで生成してください: " +
-                        $"Zen-Entry.exe --run=SchemaDump --out=\"{EditorPaths.ReflectionSchemaFile}\""));
+                        $"Zen-Entry.exe --run=SchemaDump --out=\"{EditorPaths.ReflectionSchemaFile}\"");
+                }
+                // C# スクリプト型スキーマ(ランタイム起動時に ZenManaged が出力)は任意のオーバーレイ。
+                // あればマージされ、スクリプト型が EntityComponent 派生の ZnClass として Add Component
+                // 一覧と詳細パネルに出る(無ければ C++ 型のみで起動)。
+                return ReflectionSchemaLoader.LoadFromFileWithOverlay(
+                    EditorPaths.ReflectionSchemaFile, EditorPaths.ScriptSchemaFile);
+            });
             // スキーマからエンティティ/コンポーネントを生成するファクトリ(Entity メニューが使う)。
             services.AddSingleton<EntityFactory>();
             // アウトライナーは Core の SceneOutlinerDataSource(ISceneService 駆動)を使う。
@@ -68,6 +76,7 @@ namespace ZenEditor.App
                 sp.GetRequiredService<Core.Assets.IAssetTypeRegistry>(),
                 sp.GetRequiredService<Core.Services.ILogService>()));
             services.AddSingleton<ViewportService>();
+            services.AddSingleton<PlayModeService>(); // シェルフ ▶/■ のスクリプト play/edit(接続時の edit 落とし含む)
             services.AddSingleton<ViewportViewModel>();
             services.AddSingleton<LogPanelViewModel>();
             services.AddSingleton<HistoryPanelViewModel>();
