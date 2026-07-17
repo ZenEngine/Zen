@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/RenderGraph/HistoryTexture.h>
+#include "../VisBuffer/MeshletCullPass.h"
 #include <ZnRenderCore/DrawPacket.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Math/Matrix44.h>
@@ -9,13 +10,13 @@
 #include <ZnRhi/RhiTypes.h>
 #include <cstdint>
 #include <memory>
-#include <unordered_map>
 
 namespace zen
 {
 	class HzbPass;
 	class RenderGraph;
 	class RenderView;
+	class PsoCache;
 	class ShaderLibrary;
 	struct MeshletShadowContext;
 
@@ -64,7 +65,7 @@ namespace zen
 	class CascadedShadowRenderer final
 	{
 	public:
-		CascadedShadowRenderer(rhi::Device& device, ShaderLibrary& shaders);
+		CascadedShadowRenderer(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);
 		~CascadedShadowRenderer();
 
 		CascadedShadowRenderer(const CascadedShadowRenderer&) = delete;
@@ -86,12 +87,11 @@ namespace zen
 		/**
 		* SDSM の深度リダクション(min/max CS → readback リングへコピー)を積む。G-Buffer の後に呼ぶ。
 		* 結果は MaxFramesInFlight 遅延で以後の AddPasses が分割レンジに使う(sdsm=false なら no-op)。
-		* リソースは view.ViewId() ごとに分離(複数ビューでスロット衝突・二重 import しない)。
 		*/
 		void AddDepthReducePasses(RenderGraph& graph, RGTextureHandle sceneDepth, const RenderView& view);
 
 	private:
-		/** 1 ビューぶんの SDSM リソース(ViewId キーで遅延生成。ビュー数は少数なので破棄は dtor 一括)。 */
+		/** SDSM リソース(初回使用時に遅延生成。パイプライン = 1 viewport 専属なので単一)。 */
 		struct SdsmViewState final
 		{
 			rhi::BufferHandle minMax{};   // GPU 側の結果(uint×2 = minBits/maxBits)
@@ -103,31 +103,60 @@ namespace zen
 			bool rangeValid{ false };
 		};
 
-		[[nodiscard]] SdsmViewState& GetOrCreateSdsmState(uint64_t viewId);
+		[[nodiscard]] SdsmViewState& GetOrCreateSdsmState();
 
-		/** 指定ビューの readback リングから可視深度レンジ(view 距離)を読む。未確定/無効なら false。 */
-		[[nodiscard]] bool TryReadVisibleRange(uint64_t viewId, uint64_t frameIndex, float nearPlane,
+		/** readback リングから可視深度レンジ(view 距離)を読む。未確定/無効なら false。 */
+		[[nodiscard]] bool TryReadVisibleRange(uint64_t frameIndex, float nearPlane,
 			float& outMinDistance, float& outMaxDistance) const;
 
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};         // depth-only(CSM カスケード)
 		ShadowSettings _settings{};
 
-		// ---- SDSM(深度 min/max リダクション + readback リング。per-view)。 ----
+		// ---- SDSM(深度 min/max リダクション + readback リング)。 ----
 		rhi::PipelineHandle _reduceInitPipeline{};
 		rhi::PipelineHandle _reducePipeline{};
-		std::unordered_map<uint64_t, SdsmViewState> _sdsmStates{}; // ViewId → リソース
+		SdsmViewState _sdsmState{}; // 単一(パイプライン = 1 viewport 専属)。バッファは初回使用時に遅延生成
 
 		// ---- メッシュレットシャドウの二相オクルージョン(カスケード別の履歴 HZB + 前フレーム viewProj)。
-		//      key = ViewId * kCascadeCount + cascade。SDSM/テクセルスナップでカスケード行列は毎フレーム
-		//      動くため、前フレームの行列を対で保存してリプロジェクションする。 ----
+		//      SDSM/テクセルスナップでカスケード行列は毎フレーム動くため、前フレームの行列を対で保存して
+		//      リプロジェクションする。 ----
 		struct PrevCascadeState final
 		{
 			Matrix44f prevViewProj{ Matrix44f::Identity };
 			bool valid{ false };
 		};
-		std::unordered_map<uint64_t, HistoryTexture> _shadowHzbHistories{};
-		std::unordered_map<uint64_t, PrevCascadeState> _prevCascadeStates{};
+
+		/** カスケード 1 枚ぶんのメッシュレット GPU 駆動状態(カリング結果+二相オクルージョンの履歴)。 */
+		struct CascadeMeshletState final
+		{
+			MeshletCullOutputs cull{};
+			HistoryTextureHandles hzb{};
+			uint16_t hzbLevels{ 0 };
+			uint32_t hzbDim{ 0 };
+			PrevCascadeState* prevState{ nullptr };
+			bool occlusionActive{ false };
+		};
+
+		/**
+		* カスケードのライト空間カリング(ortho LOD = シャドウテクセル基準・コーン無効)を積む。
+		* meshlet->occlusionEnabled なら前フレームの自カスケード HZB(Max・標準 Z)で二相の相1を張る
+		* (SDSM/スナップで行列は毎フレーム動く = 前フレーム行列を対で保存して再投影)。
+		*/
+		[[nodiscard]] CascadeMeshletState AddCascadeMeshletCull(RenderGraph& graph, const RenderView& mainView,
+			const MeshletShadowContext* meshlet, uint32_t cascade, const ShadowCascade& cascadeData);
+
+		/**
+		* 二相オクルージョンの後段: 今フレームのシャドウ深度から HZB(Max)を履歴 cur へ生成し
+		* (import した cur は**必ず**書く契約)、相1で退避したクラスタを再判定 → 復活分を追記描画する
+		* (render-once)。最後に前フレーム行列を保存する。
+		*/
+		void AddCascadeMeshletPhase2(RenderGraph& graph, const MeshletShadowContext* meshlet,
+			uint32_t cascade, const ShadowCascade& cascadeData, RGTextureHandle shadowDepth,
+			CascadeMeshletState& state);
+		// カスケード別(パイプライン = 1 viewport 専属なので index = cascade)。履歴は初回使用時に遅延生成。
+		std::unique_ptr<HistoryTexture> _shadowHzbHistories[ShadowOutput::kCascadeCount]{};
+		PrevCascadeState _prevCascadeStates[ShadowOutput::kCascadeCount]{};
 		// カスケード毎の HZB 生成(Max 縮小)。SpdPass が atomic バッファを所有し同一グラフ内で
 		// 二重 import できないため、同時使用ぶんの別実体を持つ(RenderPipeline の _phase1HzbPass と同理由)。
 		std::unique_ptr<HzbPass> _cascadeHzbPasses[ShadowOutput::kCascadeCount]{};

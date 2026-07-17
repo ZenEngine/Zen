@@ -276,6 +276,13 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     }
     RWByteAddressBuffer visibleInstances = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleInstancesUav;
     const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, dtid.x);
+    // **空きスロットガード**: 永続 GPU シーンの穴(解放済み)は全ゼロレコード。totalMeshletCount==0 で
+    // 最初に弾く(ゼロ SRV index を meshletData として読む前に = garbage 予約数の防止)。
+    if (instance.totalMeshletCount == 0)
+    {
+        visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0)); // lodCount==0 = 不可視マーカー
+        return;
+    }
     const float3 centerWorld = TransformPoint(instance, instance.boundsCenterRadius.xyz);
     const float radiusWorld = instance.boundsCenterRadius.w * instance.maxScale;
     // frustum 外は常にカリング。occlusion は debug/二相(deferred)ではインスタンス単位で落とさない

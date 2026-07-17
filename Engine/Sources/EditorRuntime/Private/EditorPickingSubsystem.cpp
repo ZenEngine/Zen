@@ -95,15 +95,18 @@ namespace zen
 		uint32_t pickX{ 0 };
 		uint32_t pickY{ 0 };
 		uint8_t pickModifiers{ 0 };
-		if (_viewportClient.TryConsumePendingPick(pickX, pickY, pickModifiers))
+		// パイプラインは担当ビューポート専属(ViewportId で引く。初回描画前は未生成 = 何もしない)。
+		RenderPipeline* const pipeline{
+			_renderSystem.FindViewportPipeline(static_cast<uint64_t>(_viewportClient.Viewport())) };
+		if (_viewportClient.TryConsumePendingPick(pickX, pickY, pickModifiers) && pipeline != nullptr)
 		{
 			_pendingPickModifiers = pickModifiers; // 結果送信時に添える(同時 in-flight は直近優先で十分)
-			_renderSystem.GetRenderPipeline().RequestPick(pickX, pickY);
+			pipeline->RequestPick(pickX, pickY);
 			ZEN_LOG(LogEditorPicking, Info, u8"[Pick] 要求 ({X}, {Y}) mods={Mods}", pickX, pickY, pickModifiers);
 		}
 
 		uint32_t pickingId{ 0 };
-		if (_renderSystem.GetRenderPipeline().TryConsumePick(info.frameNumber, pickingId))
+		if (pipeline != nullptr && pipeline->TryConsumePick(info.frameNumber, pickingId))
 		{
 			// pickingId → native EntityId → エディタ採番 id へ越境変換して返す
 			// (エディタは自分の id 空間でしか Entity を引けない)。0 = 何もない場所(エディタ側で選択解除)。

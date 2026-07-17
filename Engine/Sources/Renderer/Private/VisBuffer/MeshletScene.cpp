@@ -1,0 +1,385 @@
+#include "MeshletScene.h"
+#include <ZnRhi/Rhi.h>
+#include <ZnCore/AssertionMacros.h>
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstring>
+#include <unordered_set>
+
+namespace zen
+{
+	namespace
+	{
+		// 列(基底ベクトル)の長さの最小/最大。最大値が球半径の保守的なワールド換算になる。
+		void ColumnScaleRange(const float model[16], float& outMin, float& outMax)
+		{
+			float lengths[3]{};
+			for (int c = 0; c < 3; ++c)
+			{
+				const float* column{ &model[c * 4] };
+				lengths[c] = std::sqrt(column[0] * column[0] + column[1] * column[1] + column[2] * column[2]);
+			}
+			outMin = (std::min)((std::min)(lengths[0], lengths[1]), lengths[2]);
+			outMax = (std::max)((std::max)(lengths[0], lengths[1]), lengths[2]);
+		}
+
+		[[nodiscard]] uint64_t RawHandle(const MeshHandle handle) noexcept
+		{
+			static_assert(sizeof(MeshHandle) == sizeof(uint64_t));
+			return std::bit_cast<uint64_t>(handle);
+		}
+
+		constexpr uint32_t kInvalidSlot{ 0xFFFFFFFFu };
+
+		// 予約数(capacity 寄与)。DAG(v3)は全クラスタ [0,total) を予約(cut は per-cluster で空きスロットを
+		// 残す)、v2 は従来通り最大 LOD 段のメッシュレット数(1 段選択)。
+		[[nodiscard]] uint32_t ComputeReservation(const StaticMeshRenderResource& mesh)
+		{
+			if (mesh.HasClusterDag())
+			{
+				return mesh.MeshletCount();
+			}
+			uint32_t maxLodMeshlets{ 0 };
+			for (const MeshletLodRange& lod : mesh.MeshletLods())
+			{
+				maxLodMeshlets = (std::max)(maxLodMeshlets, lod.meshletCount);
+			}
+			return maxLodMeshlets;
+		}
+
+		// スロットテーブル要素数。meshlet の counts に埋まる slot が範囲外参照にならないよう
+		// submesh 数ぶん確保する(未結線の余剰 slot は slot0 と同じ内容で埋める)。
+		[[nodiscard]] uint32_t ComputeSlotCount(const MeshInstance& instance)
+		{
+			size_t slotCount{ instance.slotMaterials.size() };
+			for (const SubMesh& subMesh : instance.mesh->SubMeshes())
+			{
+				slotCount = (std::max)(slotCount, static_cast<size_t>(subMesh.materialSlot) + 1);
+			}
+			return static_cast<uint32_t>(slotCount);
+		}
+
+		// 前フレーム transform(並列配列)。初回 acquire(prevValid=false)は現 transform で代用
+		// (= 静止扱い。occlusion は前フレーム空間で判定するため)。
+		[[nodiscard]] MeshletInstancePrevGpu BuildPrevRecord(const MeshInstance& instance)
+		{
+			MeshletInstancePrevGpu prevRecord{};
+			static_assert(sizeof(prevRecord.model) == sizeof(Matrix44f));
+			const Matrix44f& prevTransform{ instance.prevValid ? instance.prevTransform : instance.transform };
+			std::memcpy(prevRecord.model, &prevTransform, sizeof(prevRecord.model));
+			float prevMinScale{ 0.0f };
+			ColumnScaleRange(prevRecord.model, prevMinScale, prevRecord.maxScale);
+			return prevRecord;
+		}
+
+		// インスタンスレコード(128B・凍結契約)の構築。outMoved = bit2(velocity 対象)を立てたか。
+		[[nodiscard]] MeshletInstanceGpu BuildInstanceRecord(rhi::Device& device,
+			const MeshInstance& instance, const uint32_t slotTableOffset, bool& outMoved)
+		{
+			const StaticMeshRenderResource* mesh{ instance.mesh };
+			MeshletInstanceGpu record{};
+			static_assert(sizeof(record.model) == sizeof(Matrix44f));
+			std::memcpy(record.model, &instance.transform, sizeof(record.model));
+
+			// ローカル AABB → 内包球。
+			const Vector3f center{ (mesh->BoundsMin() + mesh->BoundsMax()) * 0.5f };
+			const Vector3f extent{ (mesh->BoundsMax() - mesh->BoundsMin()) * 0.5f };
+			record.boundsCenterRadius[0] = center.GetX();
+			record.boundsCenterRadius[1] = center.GetY();
+			record.boundsCenterRadius[2] = center.GetZ();
+			record.boundsCenterRadius[3] = std::sqrt(
+				extent.GetX() * extent.GetX() + extent.GetY() * extent.GetY() + extent.GetZ() * extent.GetZ());
+
+			float minScale{ 0.0f };
+			float maxScale{ 0.0f };
+			ColumnScaleRange(record.model, minScale, maxScale);
+			record.maxScale = maxScale;
+			// bit0 = 非一様スケール: コーン軸が歪む=カリングが誤爆するので、シェーダ側でコーン判定を省略させる。
+			record.flags = (maxScale > minScale * 1.01f) ? 0x1u : 0x0u;
+			// bit1 = ミラー(負の行列式): 巻き順が画面上で反転する。コーン判定を省略し、ラスタは
+			// インデックス順を入れ替えて CullMode::Back / SW の面積符号判定と整合させる。
+			{
+				const float* c0{ &record.model[0] };
+				const float* c1{ &record.model[4] };
+				const float* c2{ &record.model[8] };
+				const float det{
+					c0[0] * (c1[1] * c2[2] - c1[2] * c2[1])
+					- c0[1] * (c1[0] * c2[2] - c1[2] * c2[0])
+					+ c0[2] * (c1[0] * c2[1] - c1[1] * c2[0]) };
+				if (det < 0.0f)
+				{
+					record.flags |= 0x2u;
+				}
+			}
+			// bit2 = 今フレーム transform が変化(velocity 対象)。レガシー velocity 提出と同一条件。
+			outMoved = instance.prevValid
+				&& std::memcmp(&instance.transform, &instance.prevTransform, sizeof(Matrix44f)) != 0;
+			if (outMoved)
+			{
+				record.flags |= 0x4u;
+			}
+
+			record.vertexBufferSrv = device.GetSrvIndex(mesh->VertexBuffer());
+			record.meshletBufferSrv = device.GetSrvIndex(mesh->MeshletBuffer());
+			record.lodCount = static_cast<uint32_t>(mesh->MeshletLods().size());
+			record.lodsOffsetBytes = mesh->MeshletLodsOffsetBytes();
+			record.verticesOffsetBytes = mesh->MeshletVerticesOffsetBytes();
+			record.trianglesOffsetBytes = mesh->MeshletTrianglesOffsetBytes();
+			// クラスタ LOD DAG(v3)。cullInfoOffset!=0 なら CsMeshletCull が全クラスタを per-cluster cut する。
+			record.cullInfoOffsetBytes = mesh->MeshletCullInfoOffsetBytes();
+			record.totalMeshletCount = mesh->MeshletCount();
+			// GPU ピッキング: メッシュレット経路は ID 再ラスタ(depth EQUAL)が LOD 簡約/変換式差で成立しない
+			// ため、VisBuffer payload → instance → pickingId の直引きで解決する(抽出 CS が読む)。
+			record.pickingId = instance.pickingId;
+			record.slotTableOffset = slotTableOffset;
+			return record;
+		}
+	}
+
+	void MeshletScene::Update(const MeshFeature& meshes)
+	{
+		MeshFeature::MeshletDirtyQueues& queues{ meshes.MeshletDirty() };
+
+		// ---- 解放を先に(スロットが再利用可能になる)。released のハンドルは slot_map から消えている。 ----
+		for (const MeshHandle handle : queues.released)
+		{
+			ReleaseHandleSlot(RawHandle(handle));
+		}
+		queues.released.clear();
+
+		// ---- moved(bit2)の self-refresh: 前回 moved を立てたスロットを再適用する。EndFrame 後は
+		//      transform==prev になっているので自然に消灯し、prev レコードも現行値へ追従する。
+		//      連続で動いているインスタンスは feature の dirty 側にも入っている(dedupe で 1 回)。 ----
+		std::vector<uint32_t> movedSlots{ std::move(_movedSlots) };
+		_movedSlots.clear();
+
+		std::unordered_set<uint64_t> applied{};
+		const auto applyHandle = [&](const MeshHandle handle)
+		{
+			if (!applied.insert(RawHandle(handle)).second)
+			{
+				return; // 同フレーム内の重複通知(SetTransform 複数回等)は 1 回に
+			}
+			const MeshInstance* instance{ meshes.TryGetInstance(handle) };
+			if (instance == nullptr)
+			{
+				return; // dirty 積み後に released(解放側で処理済み)
+			}
+			if (!MeshletPathSupported(*instance))
+			{
+				// 経路から外れた(結線が無効化された等)。スロットがあれば空きへ戻す。
+				ReleaseHandleSlot(RawHandle(handle));
+				return;
+			}
+			ApplyInstance(handle, *instance);
+		};
+
+		for (const MeshHandle handle : queues.dirty)
+		{
+			applyHandle(handle);
+		}
+		queues.dirty.clear();
+		for (const uint32_t slot : movedSlots)
+		{
+			if (slot < _slotMeta.size() && _slotMeta[slot].live)
+			{
+				applyHandle(std::bit_cast<MeshHandle>(_slotMeta[slot].handleRaw));
+			}
+		}
+	}
+
+	void MeshletScene::FlushUploads(RenderGraph& graph)
+	{
+		_instances.Flush(graph);
+		_prevTransforms.Flush(graph);
+		_slots.Flush(graph);
+	}
+
+	void MeshletScene::ApplyInstance(const MeshHandle handle, const MeshInstance& instance)
+	{
+		const uint32_t reservation{ ComputeReservation(*instance.mesh) };
+		const uint32_t slotCount{ ComputeSlotCount(instance) };
+		const uint32_t slot{ ResolveSlot(handle, reservation, slotCount) };
+		const SlotMeta& meta{ _slotMeta[slot] };
+
+		bool moved{ false };
+		const MeshletInstanceGpu record{ BuildInstanceRecord(_device, instance, meta.slotTableOffset, moved) };
+		if (moved)
+		{
+			// 立てたスロットを覚えておき、次の Update で self-refresh して消灯する(EndFrame 後は
+			// transform==prev になる。feature からの追加通知は不要)。
+			_movedSlots.push_back(slot);
+		}
+		WriteSlotTable(meta, instance);
+		_instances.Set(slot, record);
+		_prevTransforms.Set(slot, BuildPrevRecord(instance));
+	}
+
+	void MeshletScene::ReleaseHandleSlot(const uint64_t handleRaw)
+	{
+		const auto it{ _handleToSlot.find(handleRaw) };
+		if (it != _handleToSlot.end())
+		{
+			FreeSlot(it->second);
+			_handleToSlot.erase(it);
+		}
+	}
+
+	uint32_t MeshletScene::ResolveSlot(const MeshHandle handle, const uint32_t reservation, const uint32_t slotCount)
+	{
+		uint32_t slot{ kInvalidSlot };
+		if (const auto it{ _handleToSlot.find(RawHandle(handle)) }; it != _handleToSlot.end())
+		{
+			slot = it->second;
+			SlotMeta& meta{ _slotMeta[slot] };
+			if (meta.live && (meta.reservation != reservation || meta.slotTableCount != slotCount))
+			{
+				// SetMesh でメッシュが変わった等 = 形状 realloc。スロット index 自体は再利用する
+				// (index 安定 = 深度タイ勝者もフレーム間安定)。
+				FreeSlot(slot);
+				_freeSlots.pop_back(); // FreeSlot が積んだ自分自身をすぐ取り直す
+			}
+		}
+		if (slot == kInvalidSlot)
+		{
+			if (!_freeSlots.empty())
+			{
+				slot = _freeSlots.back();
+				_freeSlots.pop_back();
+			}
+			else
+			{
+				slot = static_cast<uint32_t>(_slotMeta.size());
+				_slotMeta.emplace_back();
+			}
+			_handleToSlot[RawHandle(handle)] = slot;
+		}
+		SlotMeta& meta{ _slotMeta[slot] };
+		if (!meta.live)
+		{
+			meta.handleRaw = RawHandle(handle);
+			meta.reservation = reservation;
+			meta.slotTableOffset = AllocateSlotTable(slotCount);
+			meta.slotTableCount = slotCount;
+			meta.live = true;
+			_visibleMeshletCapacity += reservation;
+		}
+		return slot;
+	}
+
+	void MeshletScene::WriteSlotTable(const SlotMeta& meta, const MeshInstance& instance)
+	{
+		// 旧エントリのバケット参照を戻してから新エントリで取り直す(in-place 更新。
+		// 未初期化/解放済み領域は番兵 bucketIndex=0xFFFFFFFF を ReleaseBucket が無視する)。
+		for (uint32_t i = 0; i < meta.slotTableCount; ++i)
+		{
+			const uint32_t tableIndex{ meta.slotTableOffset + i };
+			if (tableIndex < _slots.Count())
+			{
+				ReleaseBucket(_slots.At(tableIndex).bucketIndex);
+			}
+		}
+		for (uint32_t i = 0; i < meta.slotTableCount; ++i)
+		{
+			const MeshMaterialBinding& binding{ i < instance.slotMaterials.size()
+				? instance.slotMaterials[i]
+				: instance.slotMaterials.front() };
+			_slots.Set(meta.slotTableOffset + i, SlotGpu{
+				.paramOffset = binding.paramOffset,
+				.bucketIndex = AcquireBucket(binding.resolvePipeline),
+			});
+		}
+	}
+
+	void MeshletScene::FreeSlot(const uint32_t slot)
+	{
+		SlotMeta& meta{ _slotMeta[slot] };
+		ZEN_CHECK(meta.live);
+		// バケット参照を戻す(スロットテーブルの CPU ミラーから旧 bucketIndex を引く)。
+		for (uint32_t i = 0; i < meta.slotTableCount; ++i)
+		{
+			const uint32_t tableIndex{ meta.slotTableOffset + i };
+			if (tableIndex < _slots.Count())
+			{
+				ReleaseBucket(_slots.At(tableIndex).bucketIndex);
+				// 未使用エントリは bucketIndex を**番兵(0xFFFFFFFF)**にする。ゼロだと「bucket 0 への実参照」と
+				// 区別できず、範囲再利用時の参照巻き戻しが bucket 0 を誤って減算する(ReleaseBucket は範囲外を無視)。
+				_slots.Set(tableIndex, SlotGpu{ .paramOffset = 0, .bucketIndex = 0xFFFFFFFFu });
+			}
+		}
+		_freeSlotTableRanges.push_back(SlotTableRange{ meta.slotTableOffset, meta.slotTableCount });
+		_visibleMeshletCapacity -= meta.reservation;
+		meta.live = false;
+		meta.reservation = 0;
+		meta.slotTableCount = 0;
+		_freeSlots.push_back(slot);
+		// **空きスロットは全ゼロレコード**(totalMeshletCount==0)。CsInstanceCull が最初にガードして
+		// 不可視マーカーを書く = 以降のパスから完全に見えない(garbage SRV を読まない)。
+		_instances.Set(slot, MeshletInstanceGpu{});
+		_prevTransforms.Set(slot, MeshletInstancePrevGpu{});
+	}
+
+	uint32_t MeshletScene::AllocateSlotTable(const uint32_t count)
+	{
+		// first-fit(スロットテーブルは 1〜数エントリの小片。合体はしない=断片は同サイズ再利用で回る)。
+		for (size_t i = 0; i < _freeSlotTableRanges.size(); ++i)
+		{
+			if (_freeSlotTableRanges[i].count >= count)
+			{
+				const uint32_t offset{ _freeSlotTableRanges[i].offset };
+				_freeSlotTableRanges[i].offset += count;
+				_freeSlotTableRanges[i].count -= count;
+				if (_freeSlotTableRanges[i].count == 0)
+				{
+					_freeSlotTableRanges[i] = _freeSlotTableRanges.back();
+					_freeSlotTableRanges.pop_back();
+				}
+				return offset;
+			}
+		}
+		const uint32_t offset{ _slotTableHighWater };
+		_slotTableHighWater += count;
+		return offset;
+	}
+
+	uint32_t MeshletScene::AcquireBucket(const rhi::PipelineHandle pipeline)
+	{
+		// 生存バケットの一致 → 参照追加。
+		for (size_t i = 0; i < _resolveBuckets.size(); ++i)
+		{
+			if (_bucketRefCounts[i] > 0 && _resolveBuckets[i] == pipeline)
+			{
+				++_bucketRefCounts[i];
+				return static_cast<uint32_t>(i);
+			}
+		}
+		// 死にバケット(無効化済み)の index を再利用 → 無ければ追記。
+		for (size_t i = 0; i < _resolveBuckets.size(); ++i)
+		{
+			if (_bucketRefCounts[i] == 0)
+			{
+				_resolveBuckets[i] = pipeline;
+				_bucketRefCounts[i] = 1;
+				return static_cast<uint32_t>(i);
+			}
+		}
+		_resolveBuckets.push_back(pipeline);
+		_bucketRefCounts.push_back(1);
+		return static_cast<uint32_t>(_resolveBuckets.size() - 1);
+	}
+
+	void MeshletScene::ReleaseBucket(const uint32_t index)
+	{
+		if (index >= _bucketRefCounts.size() || _bucketRefCounts[index] == 0)
+		{
+			return; // ゼロ埋めスロットテーブル(bucketIndex=0 で ref 済みでない)の保険
+		}
+		if (--_bucketRefCounts[index] == 0)
+		{
+			// PSO はホットリロードで破棄され得る。dangling を draw しないよう無効化する
+			// (リゾルブパスは無効ハンドルをスキップ。index は後続の新規マテリアルが再利用)。
+			_resolveBuckets[index] = rhi::PipelineHandle{};
+		}
+	}
+}

@@ -3,10 +3,12 @@
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderer/MaterialShaderCache.h>
+#include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRhi/RhiFwd.h>
 #include <memory>
+#include <unordered_map>
 
 namespace zen
 {
@@ -39,8 +41,28 @@ namespace zen
 		[[nodiscard]] MaterialSystem& GetMaterialSystem() noexcept { return _materials; }
 		[[nodiscard]] const MaterialSystem& GetMaterialSystem() const noexcept { return _materials; }
 		[[nodiscard]] MaterialShaderCache& GetMaterialShaderCache() noexcept { return _materialShaders; }
-		[[nodiscard]] RenderPipeline& GetRenderPipeline() noexcept { return _pipeline; }
-		[[nodiscard]] const RenderPipeline& GetRenderPipeline() const noexcept { return _pipeline; }
+		[[nodiscard]] PsoCache& GetPsoCache() noexcept { return _psoCache; }
+
+		/**
+		* viewport 毎の RenderPipeline(O3DE の per-view パイプライン同型)。PSO 実体は PsoCache で
+		* 共有されるため、複製されるのは薄いパスオブジェクトと per-view 永続リソース
+		* (TAA/Hi-Z 履歴・readback リング)だけ。後者がパイプライン所有になることで、
+		* ビューポート閉鎖 = DestroyViewportPipeline で確実に解放される(旧: ViewId map が残存)。
+		* key は ViewportId の raw 値(Renderer を Engine 層に依存させないため素の uint64)。
+		* desc は**初回生成時のみ**使う(生成済みならそのまま返す。構成を変えるには一度 Destroy する)。
+		*/
+		[[nodiscard]] RenderPipeline& GetOrCreateViewportPipeline(
+			uint64_t viewportId, const RenderPipelineDesc& desc = {});
+
+		/** 生成済みならそのパイプライン、未生成なら nullptr(pick 転送など描画外の参照用)。 */
+		[[nodiscard]] RenderPipeline* FindViewportPipeline(uint64_t viewportId) noexcept;
+
+		/**
+		* ビューポート閉鎖時に呼ぶ(per-view 永続リソースを解放する)。未生成なら no-op。
+		* 履歴テクスチャ等の GPU 実体を即時破棄するため、呼び出し側は該当 viewport の in-flight フレームが
+		* 完了していること(WaitIdle か MaxFramesInFlight 経過)を保証すること。
+		*/
+		void DestroyViewportPipeline(uint64_t viewportId);
 
 		/**
 		* dev 用の既定(fallback)マテリアルを登録する(**一時的**: 将来レベル/ワールドのロードに置き換える)。
@@ -60,6 +82,7 @@ namespace zen
 		ShaderLibrary _shaders;
 		MaterialSystem _materials;
 		MaterialShaderCache _materialShaders;
-		RenderPipeline _pipeline;
+		PsoCache _psoCache; // パス PSO の共有キャッシュ(pipeline 群より先に生成・後に破棄)
+		std::unordered_map<uint64_t, std::unique_ptr<RenderPipeline>> _viewportPipelines; // 最後に宣言 = 最初に破棄
 	};
 }

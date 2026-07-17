@@ -3,6 +3,7 @@
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Containers/Span.h>
+#include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Vector3.h>
 #include <cstddef>
 #include <cstdint>
@@ -74,6 +75,16 @@ namespace zen
 		[[nodiscard]] const std::vector<SubMesh>& SubMeshes() const { return _subMeshes; }
 
 		/** ローカル空間 AABB(Create 時に頂点から算出。GI のプローブ配置などワールド範囲の見積もり用)。 */
+		/**
+		* 位置量子化の復元定数(p = bias + s·step。s = 頂点の snorm16 生値)。RT BLAS が量子化頂点を
+		* R16G16B16A16_SNORM で直読みするため、RayTracingScene が TLAS インスタンス変換へ合成する。
+		* step==0 = 量子化なし(generic Create の生 fp32 経路)。
+		*/
+		[[nodiscard]] const Vector3f& PositionBias() const { return _positionBias; }
+		[[nodiscard]] float PositionStep() const { return _positionStep; }
+		/** snorm 生値空間 → メッシュローカルの復元変換(translate(bias)·scale(32767·step))。TLAS 合成用。 */
+		[[nodiscard]] Matrix44f PositionDequantTransform() const;
+
 		[[nodiscard]] const Vector3f& BoundsMin() const { return _boundsMin; }
 		[[nodiscard]] const Vector3f& BoundsMax() const { return _boundsMax; }
 
@@ -105,6 +116,8 @@ namespace zen
 		rhi::BufferHandle _vertexBuffer{};
 		rhi::BufferHandle _indexBuffer{};
 		uint32_t _vertexStride{ 0 };
+		Vector3f _positionBias{ 0.0f, 0.0f, 0.0f };
+		float _positionStep{ 0.0f }; // 0 = 量子化なし(生 fp32)
 		uint32_t _indexSizeInBytes{ 0 };
 		rhi::IndexFormat _indexFormat{ rhi::IndexFormat::Uint16 };
 		std::vector<SubMesh> _subMeshes{};

@@ -1,6 +1,7 @@
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderCore/IRenderFeature.h>
 #include <ZnRenderer/RenderSystem.h>
+#include "VisBuffer/MeshletScene.h"
 
 namespace zen
 {
@@ -9,10 +10,11 @@ namespace zen
 		, _pointLights{ std::make_unique<PointLightFeature>(system.GetDevice()) }
 		, _spotLights{ std::make_unique<SpotLightFeature>(system.GetDevice()) }
 		, _directionalLights{ std::make_unique<DirectionalLightFeature>(system.GetDevice()) }
-		, _skyAtmosphere{ std::make_unique<SkyAtmosphereFeature>(system.GetDevice(), system.GetShaderLibrary()) }
-		, _skyLight{ std::make_unique<SkyLightFeature>(system.GetDevice(), system.GetShaderLibrary()) }
-	, _reflectionProbe{ std::make_unique<ReflectionProbeFeature>(system.GetDevice(), system.GetShaderLibrary()) }
+		, _skyAtmosphere{ std::make_unique<SkyAtmosphereFeature>(system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache()) }
+		, _skyLight{ std::make_unique<SkyLightFeature>(system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache()) }
+	, _reflectionProbe{ std::make_unique<ReflectionProbeFeature>(system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache()) }
 		, _rayTracing{ std::make_unique<RayTracingScene>(system.GetDevice()) }
+		, _meshletScene{ std::make_unique<MeshletScene>(system.GetDevice()) }
 		, _materials{ system.GetMaterialSystem() }
 		, _materialShaders{ system.GetMaterialShaderCache() }
 	{

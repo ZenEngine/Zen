@@ -42,6 +42,10 @@ namespace zen
 		const uint32_t width{ context.GetViewport().Width() };
 		const uint32_t height{ context.GetViewport().Height() };
 
+		// viewport 専属のパイプライン(per-view 永続リソース = TAA/Hi-Z 履歴などの所有者)。
+		// PSO は PsoCache 共有なので初回生成も薄い。閉鎖時は DestroyViewportPipeline で解放する。
+		RenderPipeline& pipeline{ system.GetOrCreateViewportPipeline(static_cast<uint64_t>(context.Id())) };
+
 		// ローカル RenderView を組む(サイズ確定後=初回/リサイズで不正にならない)。
 		RenderView view{};
 		if (const CameraState* camera{ context.Camera() })
@@ -60,7 +64,7 @@ namespace zen
 		const Matrix44f unjitteredInvViewProj{ unjitteredViewProj.InverseFast() };
 		float jitterX{ 0.0f };
 		float jitterY{ 0.0f };
-		if (system.GetRenderPipeline().IsTaaEnabled() && context.Camera() != nullptr && width > 0 && height > 0)
+		if (pipeline.IsTaaEnabled() && context.Camera() != nullptr && width > 0 && height > 0)
 		{
 			const uint32_t phase{ static_cast<uint32_t>(context.FrameCount() % 8) + 1 }; // Halton は index 1 始まり
 			jitterX = (Halton(phase, 2) - 0.5f) * 2.0f / static_cast<float>(width);  // NDC 単位(±0.5px)
@@ -116,6 +120,6 @@ namespace zen
 		view.SetFrameIndex(context.FrameCount());
 
 		// 準備済み view + scene をパイプラインへ(collect/G-Buffer/ライティングは Renderer 側)。
-		return system.GetRenderPipeline().Render(graph, context.Scene(), view);
+		return pipeline.Render(graph, context.Scene(), view);
 	}
 }

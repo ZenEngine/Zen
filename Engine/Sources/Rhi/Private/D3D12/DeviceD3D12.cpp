@@ -1849,7 +1849,9 @@ namespace zen::rhi
 			d.Triangles.Transform3x4 = 0;
 			d.Triangles.IndexFormat = g.indexBuffer.IsValid()
 				? (g.uint16Indices ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT) : DXGI_FORMAT_UNKNOWN;
-			d.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT; // 先頭 12B = float3 position 前提
+			// 量子化頂点は R16G16B16A16_SNORM 直読み(DXR 基本仕様のサポート形式。w は無視)。
+			// 復元(bias+scale)は TLAS インスタンス変換に合成される。従来は float3 position(先頭 12B)。
+			d.Triangles.VertexFormat = g.snorm16Positions ? DXGI_FORMAT_R16G16B16A16_SNORM : DXGI_FORMAT_R32G32B32_FLOAT;
 			d.Triangles.IndexCount = g.indexBuffer.IsValid() ? g.indexCount : 0;
 			d.Triangles.VertexCount = g.vertexCount;
 			d.Triangles.IndexBuffer = g.indexBuffer.IsValid() ? GetGpuAddress(g.indexBuffer, g.indexOffsetBytes) : 0;

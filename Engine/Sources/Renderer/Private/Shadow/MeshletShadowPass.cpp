@@ -1,6 +1,7 @@
 #include "MeshletShadowPass.h"
-#include "../MeshletCullPass.h"
-#include "../MeshletScene.h"
+#include <ZnRenderer/PsoCache.h>
+#include "../VisBuffer/MeshletCullPass.h"
+#include "../VisBuffer/MeshletScene.h"
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/PassConstants.h>
@@ -14,7 +15,7 @@ namespace zen
 		using MeshletShadowRasterConstants = generated::targets::windows_dx12::gMeshletShadowRasterCB;
 	}
 
-	MeshletShadowPass::MeshletShadowPass(rhi::Device& device, ShaderLibrary& shaders)
+	MeshletShadowPass::MeshletShadowPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
 		: _device{ device }
 	{
 		// depth-only(CSM/スポット)。レガシー ShadowDepthPipeline と**同一のラスタ契約**:
@@ -32,7 +33,7 @@ namespace zen
 		desc.numColorTargets = 0;
 		desc.depthFormat = rhi::TextureFormat::D32_Float;
 		desc.debugName = u8"MeshletShadowDepthPipeline";
-		_depthPipeline = device.CreateMeshPipeline(desc);
+		_depthPipeline = psoCache.GetOrCreate(desc);
 
 		// ポイント距離マップ(R16F + D32)。レガシー ShadowDistancePipeline と同契約(バイアス無し)。
 		rhi::MeshPipelineDesc distanceDesc{};
@@ -46,13 +47,11 @@ namespace zen
 		distanceDesc.colorFormats[0] = rhi::TextureFormat::R16_Float;
 		distanceDesc.depthFormat = rhi::TextureFormat::D32_Float;
 		distanceDesc.debugName = u8"MeshletShadowDistancePipeline";
-		_distancePipeline = device.CreateMeshPipeline(distanceDesc);
+		_distancePipeline = psoCache.GetOrCreate(distanceDesc);
 	}
 
 	MeshletShadowPass::~MeshletShadowPass()
 	{
-		if (_distancePipeline.IsValid()) { _device.DestroyPipeline(_distancePipeline); }
-		if (_depthPipeline.IsValid()) { _device.DestroyPipeline(_depthPipeline); }
 	}
 
 	MeshletShadowDraw MeshletShadowPass::Declare(RasterPassBuilder& builder,
@@ -70,22 +69,30 @@ namespace zen
 		return draw;
 	}
 
-	void MeshletShadowPass::ExecuteDepth(const RenderGraphRegistry& registry, const MeshletShadowDraw& draw,
-		rhi::CommandContext& ctx, const Matrix44f& viewProj) const
+	// 共通経路: draw(宣言済みリソース)から定数を充填して DispatchMeshIndirect 1 コマンド。
+	// グループ数(詰め後の生存クラスタ数・2D タイル)はカリングのスキャンが書く。
+	void MeshletShadowPass::Dispatch(const RenderGraphRegistry& registry, const MeshletShadowDraw& draw,
+		rhi::CommandContext& ctx, const rhi::PipelineHandle pipeline,
+		MeshletShadowRasterConstants& constants) const
 	{
 		if (!draw.visibleList.IsValid() || draw.capacity == 0)
 		{
 			return;
 		}
-		MeshletShadowRasterConstants constants{};
-		constants.viewProj = viewProj;
 		constants.visibleListSrv = registry.GetSrvIndex(draw.visibleList);
 		constants.instancesSrv = draw.instancesSrv;
 		constants.visibleMeshletCapacity = draw.capacity;
-		ctx.SetPipeline(_depthPipeline);
+		ctx.SetPipeline(pipeline);
 		UploadPassConstants(_device, ctx, constants);
-		// グループ数(詰め後の生存クラスタ数・2D タイル)はカリングのスキャンが書く。1 コマンド。
 		ctx.DispatchMeshIndirect(registry.GetBuffer(draw.meshDispatchArgs), 0);
+	}
+
+	void MeshletShadowPass::ExecuteDepth(const RenderGraphRegistry& registry, const MeshletShadowDraw& draw,
+		rhi::CommandContext& ctx, const Matrix44f& viewProj) const
+	{
+		MeshletShadowRasterConstants constants{};
+		constants.viewProj = viewProj;
+		Dispatch(registry, draw, ctx, _depthPipeline, constants);
 	}
 
 	void MeshletShadowPass::AddDepthAppendPass(RenderGraph& graph, const MeshletScene& scene,
@@ -112,20 +119,15 @@ namespace zen
 			[this, viewProj](
 				const RenderGraphRegistry& registry, const AppendPassData& data, rhi::CommandContext& ctx)
 			{
-				if (!data.draw.visibleList.IsValid() || data.draw.capacity == 0)
+				if (!data.counters.IsValid())
 				{
 					return;
 				}
 				MeshletShadowRasterConstants constants{};
 				constants.viewProj = viewProj;
-				constants.visibleListSrv = registry.GetSrvIndex(data.draw.visibleList);
-				constants.instancesSrv = data.draw.instancesSrv;
-				constants.visibleMeshletCapacity = data.draw.capacity;
 				constants.countersSrv = registry.GetSrvIndex(data.counters);
 				constants.slotBaseFromCounters = 1u; // slot = counters[byte8] + flatGroup(追記領域を描く)
-				ctx.SetPipeline(_depthPipeline);
-				UploadPassConstants(_device, ctx, constants);
-				ctx.DispatchMeshIndirect(registry.GetBuffer(data.draw.meshDispatchArgs), 0);
+				Dispatch(registry, data.draw, ctx, _depthPipeline, constants);
 			});
 	}
 
@@ -133,19 +135,10 @@ namespace zen
 		rhi::CommandContext& ctx, const Matrix44f& viewProj,
 		const Vector3f& lightPosition, const float invRange) const
 	{
-		if (!draw.visibleList.IsValid() || draw.capacity == 0)
-		{
-			return;
-		}
 		MeshletShadowRasterConstants constants{};
 		constants.viewProj = viewProj;
 		constants.lightPosition = lightPosition;
 		constants.invRange = invRange;
-		constants.visibleListSrv = registry.GetSrvIndex(draw.visibleList);
-		constants.instancesSrv = draw.instancesSrv;
-		constants.visibleMeshletCapacity = draw.capacity;
-		ctx.SetPipeline(_distancePipeline);
-		UploadPassConstants(_device, ctx, constants);
-		ctx.DispatchMeshIndirect(registry.GetBuffer(draw.meshDispatchArgs), 0);
+		Dispatch(registry, draw, ctx, _distancePipeline, constants);
 	}
 }

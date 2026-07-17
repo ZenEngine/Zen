@@ -34,8 +34,8 @@ namespace zen
 	* - ピクセルシェーダで消費するなら SrvPixel(既定)。
 	* - compute のみで読み書きする履歴(雲の再投影等)は SrvCompute を渡すと不要なレイアウト往復を避けられる。
 	*
-	* 所有について: 履歴は視点依存リソースのため、マルチビューポートでは消費側が
-	* `std::unordered_map<ViewportId, HistoryTexture>` 等でビューポートごとに保持すること
+	* 所有について: 履歴は視点依存リソース。viewport 専属の RenderPipeline(とそのパス)がメンバとして
+	* 保持する(パイプライン = 1 viewport 専属。RenderSystem::GetOrCreateViewportPipeline 参照)
 	* (ViewportContext は視点記述子であり GPU リソースを持たない)。
 	*
 	* リサイズ/無効化: Import 時に desc の不一致を検出すると 2 枚とも作り直し、valid=false を返す

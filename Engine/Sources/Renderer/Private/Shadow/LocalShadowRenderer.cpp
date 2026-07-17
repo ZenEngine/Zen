@@ -1,9 +1,10 @@
 #include "LocalShadowRenderer.h"
+#include <ZnRenderer/PsoCache.h>
 #include "MeshletShadowPass.h"
 #include "ShadowCascadeFit.h"
 #include "ShadowDrawSupport.h"
-#include "../MeshletCullPass.h"
-#include "../MeshletScene.h"
+#include "../VisBuffer/MeshletCullPass.h"
+#include "../VisBuffer/MeshletScene.h"
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/SpotLightFeature.h>
@@ -19,7 +20,7 @@ namespace zen
 {
 	namespace localshadowgen = generated::targets::windows_dx12;
 
-	LocalShadowRenderer::LocalShadowRenderer(rhi::Device& device, ShaderLibrary& shaders)
+	LocalShadowRenderer::LocalShadowRenderer(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
 		: _device{ device }
 	{
 		// depth-only PSO(スポット)。カリング無し・パンケーキング・slope-scaled バイアス(標準 Z=正)。
@@ -37,7 +38,7 @@ namespace zen
 		desc.numColorTargets = 0;
 		desc.depthFormat = rhi::TextureFormat::D32_Float;
 		desc.debugName = u8"SpotShadowDepthPipeline";
-		_depthPipeline = device.CreateGraphicsPipeline(desc);
+		_depthPipeline = psoCache.GetOrCreate(desc);
 
 		// ポイントライト距離マップ PSO(R16F 正規化距離 + D32。標準 Z・透視 90°)。
 		rhi::GraphicsPipelineDesc distanceDesc{};
@@ -52,13 +53,11 @@ namespace zen
 		distanceDesc.colorFormats[0] = rhi::TextureFormat::R16_Float;
 		distanceDesc.depthFormat = rhi::TextureFormat::D32_Float;
 		distanceDesc.debugName = u8"ShadowDistancePipeline";
-		_distancePipeline = device.CreateGraphicsPipeline(distanceDesc);
+		_distancePipeline = psoCache.GetOrCreate(distanceDesc);
 	}
 
 	LocalShadowRenderer::~LocalShadowRenderer()
 	{
-		if (_distancePipeline.IsValid()) { _device.DestroyPipeline(_distancePipeline); }
-		if (_depthPipeline.IsValid()) { _device.DestroyPipeline(_depthPipeline); }
 	}
 
 	LocalShadowOutput LocalShadowRenderer::AddPasses(RenderGraph& graph,

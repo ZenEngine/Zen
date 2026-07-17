@@ -10,8 +10,10 @@
 module "ZnShaders.Scene.MeshletGpuScene";
 
 // メッシュレットの上限(cook 側 ZnMeshCook/RenderMesh.h の kMeshletMax* と一致する契約)。
-public static const uint kMeshletMaxVertices = 64;
-public static const uint kMeshletMaxTriangles = 124;
+// 128v/128t(cook 側 RenderMesh.h と一致)。三角形 index は payload の 7bit(0..127)にちょうど収まる。
+// 旧 cook(64v/124t)は上限以下なのでそのまま描ける(counts はヘッダ実値を読む)。
+public static const uint kMeshletMaxVertices = 128;
+public static const uint kMeshletMaxTriangles = 128;
 
 // 可視リストの空きスロットマーカー(meshletIndex 側。instanceIndex 側の形式は凍結契約なので変えない)。
 public static const uint kEmptyMeshlet = 0xFFFFFFFF;
@@ -65,6 +67,7 @@ public struct MeshletInstanceRecord
 // インスタンスフラグ(MeshletScene.cpp が設定)。
 public static const uint kMeshletInstanceFlagNonUniformScale = 0x1; // コーン軸が歪む = コーン判定を省略
 public static const uint kMeshletInstanceFlagMirrored = 0x2;        // 巻き順反転 = コーン省略+ラスタが index 入替
+public static const uint kMeshletInstanceFlagMoved = 0x4;           // 今フレーム transform が変化(velocity 対象)
 
 public MeshletInstanceRecord LoadMeshletInstance(uint instancesSrv, uint index)
 {

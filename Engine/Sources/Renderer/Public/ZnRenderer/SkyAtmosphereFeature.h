@@ -7,6 +7,7 @@
 
 namespace zen
 {
+	class PsoCache;
 	class ShaderLibrary;
 
 	/**
@@ -28,7 +29,7 @@ namespace zen
 		static constexpr uint32_t kSkyViewLutHeight{ 108 };
 		static constexpr uint32_t kAerialPerspectiveResolution{ 32 };
 
-		SkyAtmosphereFeature(rhi::Device& device, ShaderLibrary& shaders);
+		SkyAtmosphereFeature(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);
 		~SkyAtmosphereFeature();
 
 		SkyAtmosphereFeature(const SkyAtmosphereFeature&) = delete;

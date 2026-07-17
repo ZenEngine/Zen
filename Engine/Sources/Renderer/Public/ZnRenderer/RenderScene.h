@@ -17,6 +17,7 @@ namespace zen
 	class IRenderFeature;
 	class MaterialSystem;
 	class MaterialShaderCache;
+	class MeshletScene;
 	class RenderSystem;
 
 	/**
@@ -55,6 +56,12 @@ namespace zen
 		/** シーンのレイトレース表現(BLAS/TLAS + シェーディングテーブル)。非対応デバイスは Update が no-op。 */
 		[[nodiscard]] RayTracingScene& GetRayTracingScene() const noexcept { return *_rayTracing; }
 
+		/**
+		* メッシュレット GPU シーン(VisBuffer 経路のインスタンス/スロットバッファ)。MeshFeature の保持
+		* インスタンスから毎フレーム再構築する**シーン寿命**のデータ(パイプラインは view 共有のため持たない)。
+		*/
+		[[nodiscard]] MeshletScene& GetMeshletScene() const noexcept { return *_meshletScene; }
+
 		/** 共有マテリアルバッファ(RenderSystem 所有・非所有参照)。結線層が scene 経由で内部解決するための口。 */
 		[[nodiscard]] MaterialSystem& GetMaterialSystem() const noexcept { return _materials; }
 
@@ -76,6 +83,7 @@ namespace zen
 		std::unique_ptr<SkyLightFeature> _skyLight;
 		std::unique_ptr<ReflectionProbeFeature> _reflectionProbe;
 		std::unique_ptr<RayTracingScene> _rayTracing;
+		std::unique_ptr<MeshletScene> _meshletScene;
 		std::vector<IRenderFeature*> _features{}; // 非所有ビュー(組み込み mesh + 外部追加)
 		MaterialSystem& _materials;               // 非所有(RenderSystem が所有)
 		MaterialShaderCache& _materialShaders;    // 非所有(RenderSystem が所有)

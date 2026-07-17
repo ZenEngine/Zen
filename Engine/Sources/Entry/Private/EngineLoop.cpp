@@ -613,8 +613,12 @@ namespace zen
 				width = context->GetViewport().Width() / 2;
 				height = context->GetViewport().Height() / 2;
 			}
-			_renderSystem->GetRenderPipeline().RequestPick(width, height);
-			ZEN_LOG(LogEngineLoop, Info, u8"[PickDiag] フレーム {Frame} で中央へピック要求", _frameCount);
+			// ピックはメインビューポート専属パイプラインへ(初回描画前なら未生成 = スキップ)。
+			if (RenderPipeline* pipeline{ _renderSystem->FindViewportPipeline(static_cast<uint64_t>(_mainViewportId)) })
+			{
+				pipeline->RequestPick(width, height);
+				ZEN_LOG(LogEngineLoop, Info, u8"[PickDiag] フレーム {Frame} で中央へピック要求", _frameCount);
+			}
 		}
 
 		// PreRender: 描画発行の直前=CPU 状態が今フレームの描画へ反映される最終点

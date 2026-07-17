@@ -1,30 +1,31 @@
 #include <ZnRenderer/RenderPipeline.h>
-#include "AutoExposurePass.h"
-#include "DebugDrawPass.h"
-#include "DebugViewPass.h"
-#include "HzbPass.h"
-#include "FxaaPass.h"
-#include "GizmoPass.h"
-#include "GridPass.h"
-#include "GBufferPass.h"
+#include <ZnRenderer/PsoCache.h>
+#include "Post/AutoExposurePass.h"
+#include "Debug/DebugDrawPass.h"
+#include "Debug/DebugViewPass.h"
+#include "Common/HzbPass.h"
+#include "Post/FxaaPass.h"
+#include "Editor/GizmoPass.h"
+#include "Editor/GridPass.h"
+#include "GBuffer/GBufferPass.h"
 #include "Shadow/CascadedShadowRenderer.h"
 #include "Shadow/LocalShadowRenderer.h"
 #include "Shadow/MeshletShadowPass.h"
-#include "TaaPass.h"
-#include "BloomPass.h"
-#include "VelocityPass.h"
-#include "HistoryDebugPass.h"
-#include "ClusteredLightCulling.h"
-#include "MeshletCullPass.h"
-#include "MeshletScene.h"
-#include "VisBufferPass.h"
-#include "VisBufferSwRasterPass.h"
-#include "VisBufferResolvePass.h"
-#include "PickingPass.h"
-#include "SelectionOutlinePass.h"
-#include "SSAOPass.h"
-#include "TonemapPass.h"
-#include "VolumetricCloudsPass.h"
+#include "Post/TaaPass.h"
+#include "Post/BloomPass.h"
+#include "Post/VelocityPass.h"
+#include "Debug/HistoryDebugPass.h"
+#include "Lighting/ClusteredLightCulling.h"
+#include "VisBuffer/MeshletCullPass.h"
+#include "VisBuffer/MeshletScene.h"
+#include "VisBuffer/VisBufferPass.h"
+#include "VisBuffer/VisBufferSwRasterPass.h"
+#include "VisBuffer/VisBufferResolvePass.h"
+#include "Editor/PickingPass.h"
+#include "Editor/SelectionOutlinePass.h"
+#include "Lighting/SSAOPass.h"
+#include "Post/TonemapPass.h"
+#include "Sky/VolumetricCloudsPass.h"
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/MaterialSystem.h>
@@ -37,8 +38,8 @@
 #include <ZnRenderer/ReflectionProbeFeature.h>
 #include <ZnRenderer/RayTracingScene.h>
 #include <ZnRenderer/GpuSkyAtmosphere.h>
-#include "ProbeBakePass.h"
-#include "PathTracerPass.h"
+#include "RayTracing/ProbeBakePass.h"
+#include "RayTracing/PathTracerPass.h"
 #include <ZnRenderCore/IRenderFeature.h>
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRenderCore/TransformGizmo.h>
@@ -237,8 +238,10 @@ namespace zen
 	static CVarInt GCVarGiShowProbes(u8"r.GI.ShowProbes", 0,
 		u8"プローブボリュームのデバッグ球: 0=Off 1=On(gi.bakevolume 後。ベイク中も進捗が見える)");
 
-	RenderPipeline::RenderPipeline(rhi::Device& device, ShaderLibrary& shaders)
+	RenderPipeline::RenderPipeline(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache,
+		const RenderPipelineDesc& pipelineDesc)
 		: _device{ device }
+		, _visBufferHzbHistory{ device, u8"VisBufferHzb", rhi::PipelineAccess::SrvCompute }
 	{
 		// フルスクリーンのライティング PSO。深度テスト無し・単一カラー(HDR シーンカラーと同形式)。
 		// ライトバッファはここでは持たない(PointLightFeature / DirectionalLightFeature が所有)。
@@ -253,42 +256,48 @@ namespace zen
 		desc.colorFormats[0] = rhi::TextureFormat::R16G16B16A16_Float;
 		desc.depthFormat = rhi::TextureFormat::Undefined;
 		desc.debugName = u8"DeferredLightingPipeline";
-		_pipeline = device.CreateGraphicsPipeline(desc);
+		_pipeline = psoCache.GetOrCreate(desc);
 
 		// SSAO(XeGTAO)。G-Buffer 深度+法線から AO term を計算し、ライティングの環境光へ乗算する。
-		_ssaoPass = std::make_unique<SSAOPass>(device, shaders);
+		_ssaoPass = std::make_unique<SSAOPass>(device, shaders, psoCache);
 
 		// Clustered Deferred のライトカリング(froxel 構築 + ポイントライトカリングの CS 2 パス)。
-		_clusteredLightCulling = std::make_unique<ClusteredLightCulling>(device, shaders);
+		_clusteredLightCulling = std::make_unique<ClusteredLightCulling>(device, shaders, psoCache);
 
-		// GPU オブジェクトピッキング(ID バッファ + readback。要求のあるフレームだけ実行)。
-		_pickingPass = std::make_unique<PickingPass>(device, shaders);
+		// GPU オブジェクトピッキング(ID バッファ + readback。要求のあるフレームだけ実行)。エディタ専用。
+		if (pipelineDesc.editorOverlays)
+		{
+			_pickingPass = std::make_unique<PickingPass>(device, shaders, psoCache);
+		}
 
-		// VisBuffer(メッシュレット GPU 駆動)経路: GPU シーン + カリング + ラスタ + マテリアルリゾルブ。
-		_meshletScene = std::make_unique<MeshletScene>(device);
-		_meshletCullPass = std::make_unique<MeshletCullPass>(device, shaders);
-		_visBufferPass = std::make_unique<VisBufferPass>(device, shaders);
+		// VisBuffer(メッシュレット GPU 駆動)経路: カリング + ラスタ + マテリアルリゾルブ
+		// (GPU シーン = MeshletScene はシーン寿命なので RenderScene が所有する)。
+		_meshletCullPass = std::make_unique<MeshletCullPass>(device, shaders, psoCache);
+		_visBufferPass = std::make_unique<VisBufferPass>(device, shaders, psoCache);
 		// SW ラスタは Int64Atomics 対応 GPU のみ実体化(未対応なら nullptr = HW 経路のみ)。
 		if (device.SupportsInt64Atomics())
 		{
-			_visBufferSwRasterPass = std::make_unique<VisBufferSwRasterPass>(device, shaders);
+			_visBufferSwRasterPass = std::make_unique<VisBufferSwRasterPass>(device, shaders, psoCache);
 		}
-		_visBufferResolvePass = std::make_unique<VisBufferResolvePass>(device, shaders);
+		_visBufferResolvePass = std::make_unique<VisBufferResolvePass>(device, shaders, psoCache);
 		// DXR プローブボリュームベイク(gi.bakevolume)。空間変化する拡散 GI を焼いてアンビエントへ供給する。
-		_probeBakePass = std::make_unique<ProbeBakePass>(device, shaders);
-		_pathTracerPass = std::make_unique<PathTracerPass>(device, shaders); // DXR 非対応なら内部で無効化
+		_probeBakePass = std::make_unique<ProbeBakePass>(device, shaders, psoCache);
+		_pathTracerPass = std::make_unique<PathTracerPass>(device, shaders, psoCache); // DXR 非対応なら内部で無効化
 
-		// 選択アウトライン(選択メッシュのマスク + エッジ検出合成。r.SelectionOutline)。
-		_selectionOutlinePass = std::make_unique<SelectionOutlinePass>(device, shaders);
+		// 選択アウトライン(選択メッシュのマスク + エッジ検出合成。r.SelectionOutline)。エディタ専用。
+		if (pipelineDesc.editorOverlays)
+		{
+			_selectionOutlinePass = std::make_unique<SelectionOutlinePass>(device, shaders, psoCache);
+		}
 
 		// 自動露出(ヒストグラム + EV100)。トーンマップの露出を GPU 常駐値で毎フレーム更新する。
-		_autoExposurePass = std::make_unique<AutoExposurePass>(device, shaders);
+		_autoExposurePass = std::make_unique<AutoExposurePass>(device, shaders, psoCache);
 
 		// トーンマップ(GT + sRGB OETF)。HDR シーンカラーを最終段で LDR へ変換する。
-		_tonemapPass = std::make_unique<TonemapPass>(device, shaders);
+		_tonemapPass = std::make_unique<TonemapPass>(device, shaders, psoCache);
 
 		// FXAA(Filament 移植)。トーンマップ後の LDR(α = luma)へ掛ける。
-		_fxaaPass = std::make_unique<FxaaPass>(device, shaders);
+		_fxaaPass = std::make_unique<FxaaPass>(device, shaders, psoCache);
 
 		// ライティング参照スフィア(r.DebugLightingSpheres)。HDR シーンカラーへ上書き合成(HUD=常に手前)。
 		{
@@ -303,43 +312,47 @@ namespace zen
 			sphereDesc.colorFormats[0] = rhi::TextureFormat::R16G16B16A16_Float;
 			sphereDesc.depthFormat = rhi::TextureFormat::Undefined;
 			sphereDesc.debugName = u8"DebugLightingSpheresPipeline";
-			_debugLightingSpheresPipeline = device.CreateGraphicsPipeline(sphereDesc);
+			_debugLightingSpheresPipeline = psoCache.GetOrCreate(sphereDesc);
 		}
 
 		// バッファ可視化(r.DebugView)。有効時はトーンマップの代わりに選択バッファを表示する。
-		_debugViewPass = std::make_unique<DebugViewPass>(device, shaders);
-		_hzbPass = std::make_unique<HzbPass>(device, shaders);
+		_debugViewPass = std::make_unique<DebugViewPass>(device, shaders, psoCache);
+		_hzbPass = std::make_unique<HzbPass>(device, shaders, psoCache);
 
 		// CSM(r.Shadow)。太陽のカスケード深度パス群を生成し、ライティングが ShadowOutput を読む。
-		_shadowRenderer = std::make_unique<CascadedShadowRenderer>(device, shaders);
-		_localShadowRenderer = std::make_unique<LocalShadowRenderer>(device, shaders);
-		_meshletShadowPass = std::make_unique<MeshletShadowPass>(device, shaders);
+		_shadowRenderer = std::make_unique<CascadedShadowRenderer>(device, shaders, psoCache);
+		_localShadowRenderer = std::make_unique<LocalShadowRenderer>(device, shaders, psoCache);
+		_meshletShadowPass = std::make_unique<MeshletShadowPass>(device, shaders, psoCache);
 
 		// TAA(r.TAA)。velocity(動的メッシュ)+ resolve(履歴蓄積)。
-		_velocityPass = std::make_unique<VelocityPass>(device, shaders);
-		_taaPass = std::make_unique<TaaPass>(device, shaders);
-		_bloomPass = std::make_unique<BloomPass>(device, shaders);
+		_velocityPass = std::make_unique<VelocityPass>(device, shaders, psoCache);
+		_taaPass = std::make_unique<TaaPass>(device, shaders, psoCache);
+		_bloomPass = std::make_unique<BloomPass>(device, shaders, psoCache);
 
-		// エディタ床グリッド(r.Grid)。フルスクリーンで Y=0 平面へ合成する。
-		_gridPass = std::make_unique<GridPass>(device, shaders);
+		// エディタ床グリッド(r.Grid)。フルスクリーンで Y=0 平面へ合成する。エディタ専用。
+		if (pipelineDesc.editorOverlays)
+		{
+			_gridPass = std::make_unique<GridPass>(device, shaders, psoCache);
+		}
 
 		// デバッグ描画フラッシュ。DebugDrawQueue のライン群を LineList で LDR へ乗せる。
-		_debugDrawPass = std::make_unique<DebugDrawPass>(device, shaders);
+		_debugDrawPass = std::make_unique<DebugDrawPass>(device, shaders, psoCache);
 
-		// トランスフォームギズモ(TransformGizmo のハンドル描画 + インタラクション駆動)。
-		_gizmoPass = std::make_unique<GizmoPass>(device, shaders);
+		// トランスフォームギズモ(TransformGizmo のハンドル描画 + インタラクション駆動)。エディタ専用。
+		if (pipelineDesc.editorOverlays)
+		{
+			_gizmoPass = std::make_unique<GizmoPass>(device, shaders, psoCache);
+		}
 
 		// 履歴バッファ検証(r.HistoryDebug)。テンポラル基盤(HistoryTexture/prevViewProj)の動作確認用。
-		_historyDebugPass = std::make_unique<HistoryDebugPass>(device, shaders);
+		_historyDebugPass = std::make_unique<HistoryDebugPass>(device, shaders, psoCache);
 
 		// ボリューメトリック雲(r.VolumetricClouds)。ノイズは初回フレームに一度だけ焼く。
-		_volumetricCloudsPass = std::make_unique<VolumetricCloudsPass>(device, shaders);
+		_volumetricCloudsPass = std::make_unique<VolumetricCloudsPass>(device, shaders, psoCache);
 	}
 
 	RenderPipeline::~RenderPipeline()
 	{
-		if (_debugLightingSpheresPipeline.IsValid()) { _device.DestroyPipeline(_debugLightingSpheresPipeline); }
-		if (_pipeline.IsValid()) { _device.DestroyPipeline(_pipeline); }
 	}
 
 	void RenderPipeline::AddOcclusionProbeReadback(RenderGraph& graph, const MeshletCullOutputs& cullOutputs)
@@ -406,12 +419,15 @@ namespace zen
 
 	void RenderPipeline::RequestPick(uint32_t x, uint32_t y)
 	{
-		_pickingPass->RequestPick(x, y);
+		if (_pickingPass != nullptr) // editorOverlays 無効のパイプラインは no-op
+		{
+			_pickingPass->RequestPick(x, y);
+		}
 	}
 
 	bool RenderPipeline::TryConsumePick(uint64_t currentFrameIndex, uint32_t& outPickingId)
 	{
-		return _pickingPass->TryConsumeResult(currentFrameIndex, outPickingId);
+		return _pickingPass != nullptr && _pickingPass->TryConsumeResult(currentFrameIndex, outPickingId);
 	}
 
 	bool RenderPipeline::IsTaaEnabled() const
@@ -424,21 +440,71 @@ namespace zen
 		}
 		return GetAaMode() == AaMode::Taa;
 	}
-
-	// Deferred: G-Buffer(MeshFeature が MRT へ書く)→ フルスクリーンのライティングパスで合成する。
-	RGTextureHandle RenderPipeline::Render(RenderGraph& graph, const RenderScene* scene, RenderView& view)
+	/**
+	* Render() のステージ間で受け渡すフレームローカル状態(寿命 = Render() 1 回)。
+	* 各ステージは自分の成果だけを書き、以降のステージが読む。パス私有型(GBufferOutput 等)を
+	* 含むため定義は .cpp に置く(ヘッダは前方宣言のみ)。
+	*/
+	struct RenderPipeline::FrameContext final
 	{
-		const uint32_t width{ view.Width() };
-		const uint32_t height{ view.Height() };
+		RenderGraph& graph;
+		const RenderScene* const scene; // null = 空シーン(クリアのみ)
+		RenderView& view;
+		MeshletScene* const meshletScene; // シーン寿命(RenderScene 所有)。null = scene 無し
+		const uint32_t width;
+		const uint32_t height;
+		const RGTextureHandle viewportColor; // HDR シーンカラー(ライティングの出力先)
 
-		// HDR シーンカラー(リニア)。ライティング/スカイはここへ書き、最終段のトーンマップで LDR 化する。
-		// TODO: R11G11B10_Float(帯域=RGBA8)への切り替えを検証する(α不要か・暗部バンディング・プリエクスポージャ要否)。
-		rhi::TextureDesc colorDesc{};
-		colorDesc.width = width;
-		colorDesc.height = height;
-		colorDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
-		colorDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
-		const RGTextureHandle viewportColor{ graph.CreateTexture(u8"SceneColorHdr", colorDesc) };
+		// CollectDrawLists の成果
+		bool visBufferEnabled{ false };
+		MeshletShadowContext meshletShadowContext{};
+		const MeshletShadowContext* meshletShadow{ nullptr }; // 有効時 = &meshletShadowContext
+		Span<const DrawPacket> gbufferPackets{};
+		Span<const DrawPacket> shadowPackets{};
+		Span<const DrawPacket> velocityPackets{};
+		Span<const DrawPacket> pickingPackets{};
+		Span<const DrawPacket> selectionPackets{};
+
+		// AddShadowPasses の成果
+		ShadowOutput sunShadow{};
+		LocalShadowOutput localShadow{};
+
+		// AddGBufferPasses の成果
+		GBufferOutput gbuffer{};
+		bool gbufferFromVisBuffer{ false };
+		RGTextureHandle visBufferTexture{};  // Meshlet 可視化(r.DebugView 13)用。VisBuffer 経路でだけ有効
+		MeshletCullOutputs meshletCull{};    // 同上(S2H で counters/args/可視リストの実値を画面へ出す)
+		MeshletVelocityDraw meshletVelocityDraw{}; // メッシュレット経路の velocity(capacity 0 = 無効)
+		RGTextureHandle phase1HzbTexture{};  // 二相化の相1 Hi-Z(hzb1)。r.DebugView 12 の検証用
+		uint32_t phase1HzbMips{ 0 };
+
+		// AddSsaoPasses の成果
+		RGTextureHandle ssaoTerm{}; // 無効 = SSAO Off
+
+		// ResolveLightingInputs の成果(ライティング/PT/スカイ/雲/デバッグ球で共有)
+		const PointLightFeature* pointLights{ nullptr };
+		const SpotLightFeature* spotLights{ nullptr };
+		const DirectionalLightFeature* directionalLights{ nullptr };
+		const SkyLightFeature* skyLight{ nullptr };
+		bool skyLightReady{ false };
+		bool probeReady{ false };
+		uint32_t skyOnlyShSrv{ rhi::InvalidBindlessIndex };      // プローブ非依存の純スカイ SH
+		uint32_t skyIrradianceShSrv{ rhi::InvalidBindlessIndex };
+		uint32_t prefilteredEnvSrv{ rhi::InvalidBindlessIndex };
+		uint32_t envBrdfLutSrv{ rhi::InvalidBindlessIndex };
+
+		// AddLightingPass 以降の SceneColor/SceneDepth の現在値(Blackboard の正準キーと同期)
+		RGTextureHandle sceneColor{};
+		RGTextureHandle sceneDepth{};
+		bool pathTracerActive{ false }; // r.PathTracer が実際に走ったフレーム
+	};
+
+	void RenderPipeline::CollectDrawLists(FrameContext& ctx)
+	{
+		RenderGraph& graph{ ctx.graph };
+		const RenderScene* const scene{ ctx.scene };
+		RenderView& view{ ctx.view };
+		MeshletScene* const meshletScene{ ctx.meshletScene };
 
 		// ---- VisBuffer(メッシュレット GPU 駆動)経路の有効判定。有効な view ではメッシュレット対応
 		//      インスタンスが GBuffer リストから抜ける(GPU 駆動側が描く)ため、collect 前に確定させる。
@@ -449,21 +515,24 @@ namespace zen
 		// InstancesSrv 等を record 時に読むため)。visBufferEnabled のフレームだけ(それ以外はレガシー全描き)。
 		if (visBufferEnabled)
 		{
-			_meshletScene->Update(scene->GetMeshFeature());
+			meshletScene->Update(scene->GetMeshFeature());
+			// 永続 GPU シーンの差分コピーを最初に積む(以降のカリング/ラスタ/リゾルブが VRAM 常駐の
+			// 最新レコードを読む)。差分ゼロならパスは積まれない(2 ビュー目以降は自然に no-op)。
+			meshletScene->FlushUploads(graph);
 		}
 		// メッシュレットシャドウ(r.Shadow.Meshlet): 対応インスタンスの影は GPU 駆動(ライト空間カリング +
 		// MS 深度ラスタ)が描く。有効時は MeshFeature の ShadowDepth 提出を同一判定でスキップさせる
 		// (collect 前に確定が必要)。出典: REAC 2025 Capcom p51-66(シャドウのメッシュレット化)。
 		const bool meshletShadowEnabled{ visBufferEnabled && GCVarShadowMeshlet.Get() != 0
-			&& _meshletScene->InstanceCount() > 0 && _meshletScene->VisibleMeshletCapacity() > 0 };
+			&& meshletScene->InstanceCount() > 0 && meshletScene->VisibleMeshletCapacity() > 0 };
 		view.SetMeshletShadowSkip(meshletShadowEnabled);
-		MeshletShadowContext meshletShadowContext{};
-		const MeshletShadowContext* meshletShadow{ nullptr };
+		MeshletShadowContext& meshletShadowContext{ ctx.meshletShadowContext };
+		const MeshletShadowContext*& meshletShadow{ ctx.meshletShadow };
 		if (meshletShadowEnabled)
 		{
 			meshletShadowContext.cullPass = _meshletCullPass.get();
 			meshletShadowContext.shadowPass = _meshletShadowPass.get();
-			meshletShadowContext.scene = _meshletScene.get();
+			meshletShadowContext.scene = meshletScene;
 			meshletShadowContext.lodPixelThreshold = GCVarVisBufferLodError.Get();
 			meshletShadowContext.clusterLodEnabled = GCVarVisBufferClusterLod.Get() != 0;
 			meshletShadowContext.occlusionEnabled = GCVarShadowMeshletOcclusion.Get() != 0;
@@ -483,11 +552,12 @@ namespace zen
 		{
 			drawListMask.Set(DrawListTag::Velocity); // パストレーサ有効時は未消費(収集コストのみ)
 		}
-		if (_pickingPass->HasPendingPick())
+		if (_pickingPass != nullptr && _pickingPass->HasPendingPick())
 		{
 			drawListMask.Set(DrawListTag::Picking);
 		}
-		if (scene != nullptr && GCVarSelectionOutline.Get() != 0 && scene->GetMeshFeature().HasSelection())
+		if (_selectionOutlinePass != nullptr && scene != nullptr && GCVarSelectionOutline.Get() != 0
+			&& scene->GetMeshFeature().HasSelection())
 		{
 			drawListMask.Set(DrawListTag::SelectionMask);
 		}
@@ -514,15 +584,27 @@ namespace zen
 			}
 			return Span<const DrawPacket>{ dst.data(), dst.size() };
 		};
-		const Span<const DrawPacket> gbufferPackets{ copyList(DrawListTag::GBuffer) };
-		const Span<const DrawPacket> shadowPackets{ copyList(DrawListTag::ShadowDepth) };
-		const Span<const DrawPacket> velocityPackets{ copyList(DrawListTag::Velocity) };
-		const Span<const DrawPacket> pickingPackets{ copyList(DrawListTag::Picking) };
-		const Span<const DrawPacket> selectionPackets{ copyList(DrawListTag::SelectionMask) };
+		ctx.gbufferPackets = copyList(DrawListTag::GBuffer);
+		ctx.shadowPackets = copyList(DrawListTag::ShadowDepth);
+		ctx.velocityPackets = copyList(DrawListTag::Velocity);
+		ctx.pickingPackets = copyList(DrawListTag::Picking);
+		ctx.selectionPackets = copyList(DrawListTag::SelectionMask);
+
+		// 成果(以降のステージが読む)。
+		ctx.visBufferEnabled = visBufferEnabled;
+	}
+
+	void RenderPipeline::AddShadowPasses(FrameContext& ctx)
+	{
+		RenderGraph& graph{ ctx.graph };
+		const RenderScene* const scene{ ctx.scene };
+		RenderView& view{ ctx.view };
+		const Span<const DrawPacket> shadowPackets{ ctx.shadowPackets };
+		const MeshletShadowContext* const meshletShadow{ ctx.meshletShadow };
 
 		// ---- CSM: 太陽(先頭 DirectionalLight)のカスケード深度パス群。r.Shadow=0/ライト無しは count=0
 		//      (ライティング側で shadow=1 に落ちる=旧挙動)。packet は ShadowDepth リスト(洗い済み)。 ----
-		ShadowOutput sunShadow{};
+		ShadowOutput& sunShadow{ ctx.sunShadow };
 		if (scene != nullptr && GCVarShadow.Get() != 0)
 		{
 			GpuDirectionalLight sun{};
@@ -538,26 +620,39 @@ namespace zen
 		}
 
 		// ---- ローカルライトシャドウ: スポット=先頭 4 灯 / ポイント=先頭 1 灯(r.Shadow に連動)。 ----
-		LocalShadowOutput localShadow{};
+		LocalShadowOutput& localShadow{ ctx.localShadow };
 		if (scene != nullptr && GCVarShadow.Get() != 0)
 		{
 			localShadow = _localShadowRenderer->AddPasses(graph,
 				&scene->GetSpotLightFeature(), &scene->GetPointLightFeature(),
 				shadowPackets, meshletShadow);
 		}
+	}
+
+	void RenderPipeline::AddGBufferPasses(FrameContext& ctx)
+	{
+		RenderGraph& graph{ ctx.graph };
+		const RenderScene* const scene{ ctx.scene };
+		RenderView& view{ ctx.view };
+		const uint32_t width{ ctx.width };
+		const uint32_t height{ ctx.height };
+		MeshletScene* const meshletScene{ ctx.meshletScene };
+		const bool visBufferEnabled{ ctx.visBufferEnabled };
+		const Span<const DrawPacket> gbufferPackets{ ctx.gbufferPackets };
 
 		// ---- G-Buffer 生成: VisBuffer 経路(カリング → ラスタ → リゾルブ → レガシー残を Load 合成)か、
 		//      従来の直描き。どちらも出力契約は GBufferOutput(下流は無変更)。 ----
-		GBufferOutput gbuffer{};
-		bool gbufferFromVisBuffer{ false };
-		RGTextureHandle visBufferTexture{};  // Meshlet 可視化(r.DebugView 13)用。VisBuffer 経路でだけ有効になる
-		MeshletCullOutputs meshletCull{};    // 同上(S2H で counters/args/可視リストの実値を画面へ出す)
-		RGTextureHandle phase1HzbTexture{};  // 二相化の相1 Hi-Z(hzb1)。r.DebugView 12 でこれを表示して中身を検証する
-		uint32_t phase1HzbMips{ 0 };
+		GBufferOutput& gbuffer{ ctx.gbuffer };
+		bool& gbufferFromVisBuffer{ ctx.gbufferFromVisBuffer };
+		RGTextureHandle& visBufferTexture{ ctx.visBufferTexture };  // Meshlet 可視化(r.DebugView 13)用。VisBuffer 経路でだけ有効になる
+		MeshletCullOutputs& meshletCull{ ctx.meshletCull };    // 同上(S2H で counters/args/可視リストの実値を画面へ出す)
+		MeshletVelocityDraw& meshletVelocityDraw{ ctx.meshletVelocityDraw }; // メッシュレット経路の velocity(MS 再ラスタ)。capacity 0 = 無効
+		RGTextureHandle& phase1HzbTexture{ ctx.phase1HzbTexture };  // 二相化の相1 Hi-Z(hzb1)。r.DebugView 12 でこれを表示して中身を検証する
+		uint32_t& phase1HzbMips{ ctx.phase1HzbMips };
 		if (visBufferEnabled)
 		{
-			// _meshletScene->Update は collect 前(シャドウの meshlet カリング対応)に済んでいる。
-			if (_meshletScene->InstanceCount() > 0)
+			// meshletScene->Update は collect 前(シャドウの meshlet カリング対応)に済んでいる。
+			if (meshletScene->InstanceCount() > 0)
 			{
 				// カリング/LOD 選択は **unjittered** 行列で行う(TAA のサブピクセルジッタを可視判定に
 				// 入れない=境界メッシュレットの出入り・LOD 段のフレーム毎フリップを防ぐ)。
@@ -587,10 +682,9 @@ namespace zen
 				// ラスタ後に必ず書くので、書く前提が立つ(capacity>0)フレームだけ Import する。
 				RGTextureHandle hzbCur{};
 				uint16_t hzbLevels{ 0 };
-				if (_meshletScene->VisibleMeshletCapacity() > 0 && GCVarVisBufferOcclusion.Get() != 0)
+				if (meshletScene->VisibleMeshletCapacity() > 0 && GCVarVisBufferOcclusion.Get() != 0)
 				{
-					HistoryTexture& hzbHistory{ _visBufferHzbHistories.try_emplace(view.ViewId(),
-						_device, u8"VisBufferHzb", rhi::PipelineAccess::SrvCompute).first->second };
+					HistoryTexture& hzbHistory{ _visBufferHzbHistory }; // パイプライン = 1 viewport 専属なので単一
 					const uint32_t hzbW{ HzbPass::HalfDimension(width) };
 					const uint32_t hzbH{ HzbPass::HalfDimension(height) };
 					hzbLevels = HzbPass::ComputeLevelCount(width, height);
@@ -632,15 +726,15 @@ namespace zen
 					if (swRasterAll)
 					{
 						return _visBufferSwRasterPass->AddPass(
-							graph, width, height, *_meshletScene, cull, rasterViewProj);
+							graph, width, height, *meshletScene, cull, rasterViewProj);
 					}
 					// HW ラスタ。hybrid 時はカリングが分類した SW スロット(cull.slotClass)を SW に譲る。
-					VisBufferOutput hw{ _visBufferPass->AddPass(graph, width, height, *_meshletScene, cull,
+					VisBufferOutput hw{ _visBufferPass->AddPass(graph, width, height, *meshletScene, cull,
 						rasterViewProj, hybrid) };
 					if (hybrid)
 					{
 						// SW スロットを SW でラスタし、HW ターゲットへ深度テスト Greater でマージ追記(各クラスタ 1 回描き)。
-						_visBufferSwRasterPass->AddMergePass(graph, width, height, *_meshletScene, cull,
+						_visBufferSwRasterPass->AddMergePass(graph, width, height, *meshletScene, cull,
 							rasterViewProj, hw);
 					}
 					return hw;
@@ -658,7 +752,7 @@ namespace zen
 					// 相1: 前フレーム Hi-Z カリング + occluded を deferred へ退避 → **最終ターゲットへ描く(保持)**。
 					MeshletCullViewParams phase1View{ cullView };
 					phase1View.twoPhaseDeferred = true;
-					cullOutputs = _meshletCullPass->AddPasses(graph, *_meshletScene, phase1View);
+					cullOutputs = _meshletCullPass->AddPasses(graph, *meshletScene, phase1View);
 					visBuffer = rasterize(cullOutputs, view.ViewProj()); // 相1 raster(Clear_Store・保持)
 					// 相1 深度から今フレーム Hi-Z(hzb1)。
 					// 相1 深度の Hi-Z は**履歴 cur へ直接**書く(SPD は毎フレームこの 1 本に統合)。従来は
@@ -676,19 +770,20 @@ namespace zen
 					hzb1View.hzbMipCount = hzbLevels;
 					hzb1View.prevViewProj = unjitteredViewProj; // hzb1 は今フレーム = 現在の unjittered 行列
 					const MeshletDeferredCullOutputs deferredOut{
-						_meshletCullPass->AddDeferredCullPass(graph, *_meshletScene, cullOutputs, hzb1View) };
+						_meshletCullPass->AddDeferredCullPass(graph, *meshletScene, cullOutputs, hzb1View) };
 					// 相2 raster: 復活分だけを同ターゲットへ **追記(Load_Store)** = 各クラスタ 1 回描き。
 					// 密リスト(cullOutputs.visibleList)の追記領域を slotBase=counters[byte8] で描く。
 					if (deferredOut.meshDispatchArgs.IsValid())
 					{
-						_visBufferPass->AddAppendPass(graph, *_meshletScene,
+						_visBufferPass->AddAppendPass(graph, *meshletScene,
 							cullOutputs.visibleList, deferredOut.meshDispatchArgs, cullOutputs.counters,
 							cullOutputs.capacity, visBuffer, view.ViewProj());
+						meshletVelocityDraw.deferredArgs = deferredOut.meshDispatchArgs; // velocity も復活分を描く
 					}
 				}
 				else
 				{
-					cullOutputs = _meshletCullPass->AddPasses(graph, *_meshletScene, cullView);
+					cullOutputs = _meshletCullPass->AddPasses(graph, *meshletScene, cullView);
 					visBuffer = rasterize(cullOutputs, view.ViewProj());
 				}
 
@@ -696,8 +791,17 @@ namespace zen
 				{
 					visBufferTexture = visBuffer.visBuffer;
 					meshletCull = cullOutputs;
+					// velocity(TAA)用: 可視リストを MS 再ラスタして動的インスタンスのモーションを書く。
+					// レガシー velocity は depth EQUAL 前提でメッシュレット深度(DAG cut+MS 変換)と不一致のため
+					// (picking と同じ崩れ方)、meshlet 分はこちらが描く。SW/hybrid ラスタ時は SW 画素の深度が
+					// MS 再ラスタと一致せず部分的に欠ける(既定 OFF のオプトインモードの既知制限)。
+					meshletVelocityDraw.scene = meshletScene;
+					meshletVelocityDraw.visibleList = cullOutputs.visibleList;
+					meshletVelocityDraw.meshDispatchArgs = cullOutputs.meshDispatchArgs;
+					meshletVelocityDraw.counters = cullOutputs.counters;
+					meshletVelocityDraw.capacity = cullOutputs.capacity;
 					gbuffer = _visBufferResolvePass->AddPass(graph, width, height,
-						*_meshletScene, cullOutputs, visBuffer, view.ViewProj(), cullView.cameraPos,
+						*meshletScene, cullOutputs, visBuffer, view.ViewProj(), cullView.cameraPos,
 						scene->GetMaterialSystem().BufferSrvIndex());
 					// レガシー(非メッシュレット)残を同じターゲットへ通常 depth test で追記合成。
 					AddGBufferDrawPass(graph, gbuffer, gbufferPackets);
@@ -720,6 +824,14 @@ namespace zen
 		{
 			gbuffer = AddGBufferPass(graph, width, height, gbufferPackets);
 		}
+	}
+
+	void RenderPipeline::AddEnvironmentMaintenancePasses(FrameContext& ctx)
+	{
+		RenderGraph& graph{ ctx.graph };
+		const RenderScene* const scene{ ctx.scene };
+		RenderView& view{ ctx.view };
+		const GBufferOutput& gbuffer{ ctx.gbuffer };
 
 		// ---- SDSM: 今フレームの深度を min/max リダクションして readback リングへ(結果は
 		//      MaxFramesInFlight 遅延で次回以降のカスケードフィットに使う)。 ----
@@ -744,12 +856,19 @@ namespace zen
 				AddReflectionProbeCapturePasses(graph, scene, capturePosition);
 			}
 		}
+	}
+
+	void RenderPipeline::AddSsaoPasses(FrameContext& ctx)
+	{
+		RenderGraph& graph{ ctx.graph };
+		RenderView& view{ ctx.view };
+		const GBufferOutput& gbuffer{ ctx.gbuffer };
 
 		// ---- SSAO(XeGTAO): 深度+法線から AO term(R8_Uint、255 = 遮蔽なし)を計算する。 ----
 		// r.SSAO.Quality 0 で完全 Off = パス群を積まず ssaoTerm を無効のままにする。ライティングは
 		// ssaoIndex 無効を「遮蔽なし(AO=1.0)」として扱うので追加分岐なしで正しく描ける。
 		// TAA 有効時はノイズ位相を回してフレーム間で異なるサンプルを取らせる(TAA 蓄積で平滑化)。
-		RGTextureHandle ssaoTerm{}; // 無効 = SSAO Off
+		RGTextureHandle& ssaoTerm{ ctx.ssaoTerm }; // 無効 = SSAO Off
 		if (const int ssaoQuality{ GCVarSsaoQuality.Get() }; ssaoQuality > 0)
 		{
 			_ssaoPass->Settings().qualityLevel = std::clamp(ssaoQuality - 1, 0, 3);
@@ -757,6 +876,22 @@ namespace zen
 				(GetAaMode() == AaMode::Taa) ? static_cast<uint32_t>(view.FrameIndex() % 64) : 0u;
 			ssaoTerm = _ssaoPass->AddPasses(graph, view, gbuffer.depth, gbuffer.normal);
 		}
+	}
+
+	void RenderPipeline::AddPickingPasses(FrameContext& ctx)
+	{
+		if (_pickingPass == nullptr)
+		{
+			return; // editorOverlays 無効のパイプライン
+		}
+		RenderGraph& graph{ ctx.graph };
+		RenderView& view{ ctx.view };
+		MeshletScene* const meshletScene{ ctx.meshletScene };
+		const GBufferOutput& gbuffer{ ctx.gbuffer };
+		const Span<const DrawPacket> pickingPackets{ ctx.pickingPackets };
+		const bool gbufferFromVisBuffer{ ctx.gbufferFromVisBuffer };
+		const RGTextureHandle visBufferTexture{ ctx.visBufferTexture };
+		const MeshletCullOutputs& meshletCull{ ctx.meshletCull };
 
 		// ---- GPU ピッキング(オンデマンド): 要求があれば ID パス + 抽出 + readback を積む。 ----
 		// シーン深度に depth EQUAL で描くため G-Buffer の後(可視フラグメントだけ ID が残る)。
@@ -765,15 +900,18 @@ namespace zen
 		_pickingPass->AddPasses(graph, pickingPackets, gbuffer.depth, view,
 			gbufferFromVisBuffer ? visBufferTexture : RGTextureHandle{},
 			gbufferFromVisBuffer ? meshletCull.visibleList : RGBufferHandle{},
-			gbufferFromVisBuffer && _meshletScene != nullptr ? _meshletScene->InstancesSrv() : 0u);
+			gbufferFromVisBuffer && meshletScene != nullptr ? meshletScene->InstancesSrv() : 0u);
+	}
+
+	void RenderPipeline::ResolveLightingInputs(FrameContext& ctx)
+	{
+		const RenderScene* const scene{ ctx.scene };
 
 		// ---- ライティングパス: G-Buffer + 深度を読み、ライトを累積して viewportColor へ書く。 ----
 		// ライトは scene が所有する種別ごとの feature(保持型)の GPU バッファを pull する(scene 無しは件数 0)。
 		const PointLightFeature* pointLights{ scene != nullptr ? &scene->GetPointLightFeature() : nullptr };
 		const SpotLightFeature* spotLights{ scene != nullptr ? &scene->GetSpotLightFeature() : nullptr };
 		const DirectionalLightFeature* directionalLights{ scene != nullptr ? &scene->GetDirectionalLightFeature() : nullptr };
-		const rhi::PipelineHandle lightingPipeline{ _pipeline };
-		const rhi::GpuVirtualAddress viewConstantsVa{ view.ViewConstants() };
 		// スカイライト(IBL)。キャプチャ翌フレームから有効(未キャプチャ/準備前は invalid = シェーダ側で定数環境光へ)。
 		const SkyLightFeature* skyLight{ scene != nullptr ? &scene->GetSkyLightFeature() : nullptr };
 		const bool skyLightReady{ skyLight != nullptr && GCVarSkyLight.Get() != 0 && skyLight->IsReadyForSampling() };
@@ -787,6 +925,28 @@ namespace zen
 			: (skyLightReady ? skyLight->PrefilteredCubemapSrv() : rhi::InvalidBindlessIndex) };
 		const uint32_t envBrdfLutSrv{ (probeReady || skyLightReady) && skyLight != nullptr
 			? skyLight->EnvBrdfLutSrv() : rhi::InvalidBindlessIndex };
+
+		// 成果(ライティング/PT/スカイ/雲/デバッグ球が読む)。
+		ctx.pointLights = pointLights;
+		ctx.spotLights = spotLights;
+		ctx.directionalLights = directionalLights;
+		ctx.skyLight = skyLight;
+		ctx.skyLightReady = skyLightReady;
+		ctx.probeReady = probeReady;
+		ctx.skyOnlyShSrv = skyOnlyShSrv;
+		ctx.skyIrradianceShSrv = skyIrradianceShSrv;
+		ctx.prefilteredEnvSrv = prefilteredEnvSrv;
+		ctx.envBrdfLutSrv = envBrdfLutSrv;
+	}
+
+	void RenderPipeline::UpdateRayTracingAndProbeVolume(FrameContext& ctx)
+	{
+		RenderGraph& graph{ ctx.graph };
+		const RenderScene* const scene{ ctx.scene };
+		const DirectionalLightFeature* const directionalLights{ ctx.directionalLights };
+		const SkyLightFeature* const skyLight{ ctx.skyLight };
+		const bool skyLightReady{ ctx.skyLightReady };
+		const uint32_t skyOnlyShSrv{ ctx.skyOnlyShSrv };
 
 		// ---- レイトレースシーン(BLAS/TLAS)+ 適応プローブボリュームベイク(gi.bakevolume)。 ----
 		// TLAS は毎フレーム再ビルド(標準形)。焼けた SH プールを拡散アンビエントへ供給する
@@ -869,6 +1029,27 @@ namespace zen
 					sunDirection, sunIlluminance);
 			}
 		}
+	}
+
+	void RenderPipeline::AddLightingPass(FrameContext& ctx)
+	{
+		RenderGraph& graph{ ctx.graph };
+		const RenderScene* const scene{ ctx.scene };
+		RenderView& view{ ctx.view };
+		const RGTextureHandle viewportColor{ ctx.viewportColor };
+		const GBufferOutput& gbuffer{ ctx.gbuffer };
+		const RGTextureHandle ssaoTerm{ ctx.ssaoTerm };
+		const ShadowOutput& sunShadow{ ctx.sunShadow };
+		const LocalShadowOutput& localShadow{ ctx.localShadow };
+		const PointLightFeature* const pointLights{ ctx.pointLights };
+		const SpotLightFeature* const spotLights{ ctx.spotLights };
+		const DirectionalLightFeature* const directionalLights{ ctx.directionalLights };
+		const uint32_t skyIrradianceShSrv{ ctx.skyIrradianceShSrv };
+		const uint32_t prefilteredEnvSrv{ ctx.prefilteredEnvSrv };
+		const uint32_t envBrdfLutSrv{ ctx.envBrdfLutSrv };
+		const rhi::PipelineHandle lightingPipeline{ _pipeline };
+		const rhi::GpuVirtualAddress viewConstantsVa{ view.ViewConstants() };
+
 		// ---- Clustered Deferred: froxel を構築しポイントライトをカリング(r.Lighting.Clustered)。
 		//      scene 有り & ポイントライト有り & CVar ON のみ。無効時はライティングがブルートへフォールバック。 ----
 		ClusteredLightGrid clusterGrid{};
@@ -1057,10 +1238,23 @@ namespace zen
 		// ---- Blackboard へ正準リソースを発行。以後、SceneColor の**物理実体を差し替えた**パス
 		//      (スカイ/雲/TAA)は Set し直す。同一リソースへの上書き(参照スフィア等)は再発行不要
 		//      (version-less ハンドル=同一性なので常に最新が読める)。 ----
-		RGTextureHandle sceneColor{ lighting.output };
-		const RGTextureHandle sceneDepth{ gbuffer.depth };
-		graph.Blackboard().Set(kBbSceneColor, sceneColor);
-		graph.Blackboard().Set(kBbSceneDepth, sceneDepth);
+		ctx.sceneColor = lighting.output;
+		ctx.sceneDepth = gbuffer.depth;
+		graph.Blackboard().Set(kBbSceneColor, ctx.sceneColor);
+		graph.Blackboard().Set(kBbSceneDepth, ctx.sceneDepth);
+	}
+
+	void RenderPipeline::AddPathTracerOverride(FrameContext& ctx)
+	{
+		RenderGraph& graph{ ctx.graph };
+		const RenderScene* const scene{ ctx.scene };
+		RenderView& view{ ctx.view };
+		RGTextureHandle& sceneColor{ ctx.sceneColor };
+		const SkyLightFeature* const skyLight{ ctx.skyLight };
+		const bool skyLightReady{ ctx.skyLightReady };
+		const PointLightFeature* const pointLights{ ctx.pointLights };
+		const SpotLightFeature* const spotLights{ ctx.spotLights };
+		const DirectionalLightFeature* const directionalLights{ ctx.directionalLights };
 
 		// ---- リファレンス・パストレーサ(r.PathTracer): シーンカラーをパストレース結果へ差し替える。 ----
 		// 空はミスシェーディング(スカイキューブ)・AA/GI は蓄積が担うため、後続のスカイ/雲/デバッグ球/TAA は
@@ -1087,6 +1281,21 @@ namespace zen
 			graph.Blackboard().Set(kBbSceneColor, sceneColor);
 		}
 
+		ctx.pathTracerActive = pathTracerActive;
+	}
+
+	void RenderPipeline::AddSkyAndCloudPasses(FrameContext& ctx)
+	{
+		RenderGraph& graph{ ctx.graph };
+		const RenderScene* const scene{ ctx.scene };
+		RenderView& view{ ctx.view };
+		RGTextureHandle& sceneColor{ ctx.sceneColor };
+		const RGTextureHandle sceneDepth{ ctx.sceneDepth };
+		const bool pathTracerActive{ ctx.pathTracerActive };
+		const DirectionalLightFeature* const directionalLights{ ctx.directionalLights };
+		const SkyLightFeature* const skyLight{ ctx.skyLight };
+		const bool skyLightReady{ ctx.skyLightReady };
+
 		// ---- スカイ大気散乱: LUT 生成(CS ×4)→ HDR シーンカラーへフルスクリーン合成。未設定ならスキップ。
 		//      入出力は Blackboard(SceneColor/SceneDepth)経由。 ----
 		if (!pathTracerActive && scene != nullptr && scene->GetSkyAtmosphereFeature().IsActive())
@@ -1112,6 +1321,21 @@ namespace zen
 				sceneDepth, sceneColor, cloudDebugMode, cloudAmbientShSrv);
 			graph.Blackboard().Set(kBbSceneColor, sceneColor); // 雲合成出力へ差し替え
 		}
+	}
+
+	void RenderPipeline::AddDebugSpherePasses(FrameContext& ctx)
+	{
+		RenderGraph& graph{ ctx.graph };
+		const RenderScene* const scene{ ctx.scene };
+		RenderView& view{ ctx.view };
+		RGTextureHandle& sceneColor{ ctx.sceneColor };
+		const RGTextureHandle sceneDepth{ ctx.sceneDepth };
+		const bool pathTracerActive{ ctx.pathTracerActive };
+		const bool probeReady{ ctx.probeReady };
+		const bool skyLightReady{ ctx.skyLightReady };
+		const uint32_t skyIrradianceShSrv{ ctx.skyIrradianceShSrv };
+		const uint32_t prefilteredEnvSrv{ ctx.prefilteredEnvSrv };
+		const uint32_t envBrdfLutSrv{ ctx.envBrdfLutSrv };
 
 		// ---- プローブ格子のデバッグ球(r.GI.ShowProbes): 焼かれた SH がそのまま見える。 ----
 		// HDR ラスタなので TAA より前(TAA/Bloom 出力は RTV 無し)。遮蔽は深度 SRV の手動比較。
@@ -1213,6 +1437,17 @@ namespace zen
 				}) };
 			sceneColor = spherePass.output;
 		}
+	}
+
+	void RenderPipeline::AddTemporalPasses(FrameContext& ctx)
+	{
+		RenderGraph& graph{ ctx.graph };
+		RenderView& view{ ctx.view };
+		RGTextureHandle& sceneColor{ ctx.sceneColor };
+		const RGTextureHandle sceneDepth{ ctx.sceneDepth };
+		const bool pathTracerActive{ ctx.pathTracerActive };
+		const Span<const DrawPacket> velocityPackets{ ctx.velocityPackets };
+		MeshletVelocityDraw& meshletVelocityDraw{ ctx.meshletVelocityDraw };
 
 		// ---- TAA(r.TAA): 雲合成後の HDR へ履歴を蓄積(トーンマップ前=線形色で蓄積が正道)。 ----
 		// velocity は動的メッシュのみ描き、静的ピクセルは resolve 内のカメラ再投影がカバーする。
@@ -1220,7 +1455,8 @@ namespace zen
 		// パストレーサ有効時はスキップ(蓄積が AA を担う。IsTaaEnabled も false になりジッタ注入も止まる)。
 		if (!pathTracerActive && GetAaMode() == AaMode::Taa)
 		{
-			const RGTextureHandle velocity{ _velocityPass->AddPass(graph, sceneDepth, velocityPackets, view) };
+			const RGTextureHandle velocity{ _velocityPass->AddPass(graph, sceneDepth, velocityPackets, view,
+				meshletVelocityDraw.capacity > 0 ? &meshletVelocityDraw : nullptr) };
 			sceneColor = _taaPass->AddPass(graph, sceneColor, sceneDepth, velocity, view);
 			graph.Blackboard().Set(kBbSceneColor, sceneColor); // TAA 履歴(蓄積結果)へ差し替え
 		}
@@ -1232,7 +1468,25 @@ namespace zen
 			sceneColor = _bloomPass->AddPass(graph, sceneColor, view);
 			graph.Blackboard().Set(kBbSceneColor, sceneColor); // bloom 合成出力へ差し替え
 		}
+	}
 
+	RGTextureHandle RenderPipeline::TryAddDebugViewPass(FrameContext& ctx)
+	{
+		RenderGraph& graph{ ctx.graph };
+		const RenderScene* const scene{ ctx.scene };
+		RenderView& view{ ctx.view };
+		const uint32_t width{ ctx.width };
+		const uint32_t height{ ctx.height };
+		MeshletScene* const meshletScene{ ctx.meshletScene };
+		const GBufferOutput& gbuffer{ ctx.gbuffer };
+		const RGTextureHandle sceneColor{ ctx.sceneColor };
+		const RGTextureHandle sceneDepth{ ctx.sceneDepth };
+		const RGTextureHandle ssaoTerm{ ctx.ssaoTerm };
+		const uint32_t skyIrradianceShSrv{ ctx.skyIrradianceShSrv };
+		const RGTextureHandle phase1HzbTexture{ ctx.phase1HzbTexture };
+		const uint32_t phase1HzbMips{ ctx.phase1HzbMips };
+		const RGTextureHandle visBufferTexture{ ctx.visBufferTexture };
+		const MeshletCullOutputs& meshletCull{ ctx.meshletCull };
 
 		// ---- バッファ可視化(r.DebugView): 有効時は選択バッファの表示で置き換える。 ----
 		// 寄与しないパス(ライティング/スカイ/トーンマップ等)は RenderGraph の参照カウントで自動カリングされる。
@@ -1288,13 +1542,26 @@ namespace zen
 			inputs.meshletDispatchArgs = meshletCull.meshDispatchArgs;
 			inputs.meshletVisibleList = meshletCull.visibleList;
 			if (GCVarVisBufferOcclusionDebug.Get() != 0) { inputs.meshletOccludedFlags = meshletCull.occludedFlags; }
-			if (_meshletScene != nullptr && _meshletScene->InstanceCount() > 0)
+			if (meshletScene != nullptr && meshletScene->InstanceCount() > 0)
 			{
-				inputs.meshletInstancesSrv = _meshletScene->InstancesSrv();
+				inputs.meshletInstancesSrv = meshletScene->InstancesSrv();
 			}
 			return _debugViewPass->AddPass(graph, inputs, width, height,
 				static_cast<DebugViewMode>(debugViewValue), _tonemapPass->Settings().exposure, nearPlane, view);
 		}
+
+		return RGTextureHandle{}; // r.DebugView 無効 = 通常経路を続行
+	}
+
+	RGTextureHandle RenderPipeline::AddOutputPasses(FrameContext& ctx)
+	{
+		RenderGraph& graph{ ctx.graph };
+		RenderView& view{ ctx.view };
+		const uint32_t width{ ctx.width };
+		const uint32_t height{ ctx.height };
+		const RGTextureHandle sceneColor{ ctx.sceneColor };
+		const RGTextureHandle sceneDepth{ ctx.sceneDepth };
+		const Span<const DrawPacket> selectionPackets{ ctx.selectionPackets };
 
 		// ---- 自動露出(r.AutoExposure): HDR シーンカラーから露出を GPU 上で計測・適応する。 ----
 		// 無効時はパスを積まない(= コストゼロ。トーンマップはマニュアル露出へフォールバック)。
@@ -1316,7 +1583,7 @@ namespace zen
 
 		// ---- エディタ床グリッド(r.Grid): tonemap 後の LDR へ Y=0 平面のグリッドを深度テスト付きで
 		//      合成する。HDR 段だと exposure×トーンマップで線が飽和するため、あえてここで乗せる。 ----
-		if (GCVarGrid.Get() != 0)
+		if (_gridPass != nullptr && GCVarGrid.Get() != 0)
 		{
 			ldrColor = _gridPass->AddPass(graph, ldrColor, sceneDepth, view);
 		}
@@ -1327,18 +1594,21 @@ namespace zen
 
 		// ---- 選択アウトライン(r.SelectionOutline): 選択メッシュの縁取りを LDR へ合成(ギズモの下)。 ----
 		// HasSelection ゲートは mask 構築側(選択なし = SelectionMask リスト未収集 = 空 span で no-op)。
-		if (GCVarSelectionOutline.Get() != 0)
+		if (_selectionOutlinePass != nullptr && GCVarSelectionOutline.Get() != 0)
 		{
 			ldrColor = _selectionOutlinePass->AddPass(graph, ldrColor, selectionPackets, view);
 		}
 
 		// ---- トランスフォームギズモ: Update(ホバー/ドラッグ解決)+ ハンドル描画を LDR の最前面へ。 ----
 		// 表示は選択連動(EngineLoop が選択セット受信時に SetVisible/SetPosition)。r.GizmoTest=1 は強制表示。
-		if (GCVarGizmoTest.Get() != 0)
+		if (_gizmoPass != nullptr)
 		{
-			TransformGizmo::Get().SetVisible(true);
+			if (GCVarGizmoTest.Get() != 0)
+			{
+				TransformGizmo::Get().SetVisible(true);
+			}
+			ldrColor = _gizmoPass->AddPass(graph, ldrColor, view);
 		}
-		ldrColor = _gizmoPass->AddPass(graph, ldrColor, view);
 
 		// ---- 履歴バッファ検証(r.HistoryDebug): LDR へテンポラル蓄積を適用する(基盤の動作確認用)。 ----
 		// mode 1 = 残像(prev が前フレームである証明)、mode 2 = 再投影蓄積(prevViewProj の証明)。
@@ -1349,6 +1619,52 @@ namespace zen
 		}
 
 		return ldrColor;
+	}
+
+	// Deferred: G-Buffer(MeshFeature が MRT へ書く)→ フルスクリーンのライティングパスで合成する。
+	// 実体は上のステージ関数列(積む順に呼ぶ)。ステージ間の受け渡しは FrameContext(上で定義)。
+	RGTextureHandle RenderPipeline::Render(RenderGraph& graph, const RenderScene* scene, RenderView& view)
+	{
+		const uint32_t width{ view.Width() };
+		const uint32_t height{ view.Height() };
+
+		// HDR シーンカラー(リニア)。ライティング/スカイはここへ書き、最終段のトーンマップで LDR 化する。
+		// TODO: R11G11B10_Float(帯域=RGBA8)への切り替えを検証する(α不要か・暗部バンディング・プリエクスポージャ要否)。
+		rhi::TextureDesc colorDesc{};
+		colorDesc.width = width;
+		colorDesc.height = height;
+		colorDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
+		colorDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
+
+		FrameContext ctx{
+			.graph = graph,
+			.scene = scene,
+			.view = view,
+			// メッシュレット GPU シーン(シーン寿命 = RenderScene 所有)。scene 無しの view では使わない。
+			.meshletScene = scene != nullptr ? &scene->GetMeshletScene() : nullptr,
+			.width = width,
+			.height = height,
+			.viewportColor = graph.CreateTexture(u8"SceneColorHdr", colorDesc),
+		};
+
+		CollectDrawLists(ctx);
+		AddShadowPasses(ctx);                 // CSM + ローカルライトシャドウ
+		AddGBufferPasses(ctx);                // VisBuffer 経路 or レガシー直描き
+		AddEnvironmentMaintenancePasses(ctx); // SDSM リダクション / 環境 BRDF LUT / ReflectionProbe キャプチャ
+		AddSsaoPasses(ctx);
+		AddPickingPasses(ctx);
+		ResolveLightingInputs(ctx);           // IBL/ライト参照の解決(パスは積まない)
+		UpdateRayTracingAndProbeVolume(ctx);  // BLAS/TLAS + gi.bakevolume
+		AddLightingPass(ctx);                 // Clustered カリング + Deferred ライティング
+		AddPathTracerOverride(ctx);           // r.PathTracer: シーンカラーを PT 結果へ差し替え
+		AddSkyAndCloudPasses(ctx);
+		AddDebugSpherePasses(ctx);            // GI プローブ球 / ライティング参照球(HDR 段)
+		AddTemporalPasses(ctx);               // TAA + Bloom
+		if (const RGTextureHandle debugView{ TryAddDebugViewPass(ctx) }; debugView.IsValid())
+		{
+			return debugView; // r.DebugView: 選択バッファの可視化で置き換え
+		}
+		return AddOutputPasses(ctx);          // 露出/トーンマップ/FXAA + エディタオーバーレイ
 	}
 
 	// ReflectionProbe のキャプチャ: probePosition から 6 面(90° FoV・128²)のミニパイプライン

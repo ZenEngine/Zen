@@ -14,7 +14,7 @@
 
 #include <ZnCore/Math/Matrix44.h>
 
-#include "MeshVertexPack.h" // C++ 側の頂点パック(PackMeshVertex/EncodeOctNormalSnorm16/FloatToHalf)
+#include "Features/MeshVertexPack.h" // C++ 側の頂点パック(PackMeshVertex/EncodeOctNormalSnorm16/FloatToHalf)
 
 #include <gtest/gtest.h>
 
@@ -322,6 +322,17 @@ void TestDecodeOctNormal(uint3 tid : SV_DispatchThreadID)
 {
     float3 n = DecodeOctNormalSnorm16(gIo[0]);
     gIo[1] = asuint(n.x); gIo[2] = asuint(n.y); gIo[3] = asuint(n.z);
+}
+
+// DequantizeMeshVertexPosition: in [0..2]=s(int3), [3..5]=bias, [6]=step。out [7..9]=position。
+[shader("compute")] [numthreads(1,1,1)]
+void TestDequantizePosition(uint3 tid : SV_DispatchThreadID)
+{
+    int3 s = int3(asint(gIo[0]), asint(gIo[1]), asint(gIo[2]));
+    float3 bias = float3(asfloat(gIo[3]), asfloat(gIo[4]), asfloat(gIo[5]));
+    float step = asfloat(gIo[6]);
+    float3 p = DequantizeMeshVertexPosition(s, bias, step);
+    gIo[7] = asuint(p.x); gIo[8] = asuint(p.y); gIo[9] = asuint(p.z);
 }
 
 // half2 デコード(頂点 UV と同じ f16tof32): in [0]=packed(2×half)。out [1..2]=uv。
@@ -702,6 +713,59 @@ void TestDecodeHalf2(uint3 tid : SV_DispatchThreadID)
 		roundTripUv(0.0f, 1.0f);
 		roundTripUv(0.25f, 0.75f);
 		roundTripUv(3.5f, -1.5f); // タイリング UV(1 超)
+	}
+
+	// 位置量子化の往復: **C++ の ComputeMeshVertexQuantization/PackMeshVertex(encode)とシェーダの
+	// DequantizeMeshVertexPosition(decode)が一致する**ことを検証(16B フォーマットの凍結契約)。
+	// 誤差上限 = 格子 step の半分(丸め)。格子に正確に乗る座標(テスト用クアッドの ±0.5 等)は**厳密一致**
+	// (= 既存の画素 golden テストが量子化で揺れない前提の裏取り)。
+	TEST_F(MeshVertexPackCpuTest, QuantizedPositionRoundTripThroughShaderDecode)
+	{
+		const auto roundTrip{ [&](const float boundsMin[3], const float boundsMax[3],
+			float x, float y, float z, bool expectExact)
+		{
+			const MeshVertexQuantization quant{ ComputeMeshVertexQuantization(boundsMin, boundsMax) };
+			StaticMeshVertex v{};
+			v.position[0] = x;
+			v.position[1] = y;
+			v.position[2] = z;
+			std::byte packed[kPackedMeshVertexStride];
+			PackMeshVertex(v, quant, packed);
+			int16_t s[3];
+			std::memcpy(s, packed, sizeof(s));
+
+			std::vector<uint32_t> io(10, 0);
+			io[0] = I2U(s[0]); io[1] = I2U(s[1]); io[2] = I2U(s[2]);
+			io[3] = F2U(quant.bias[0]); io[4] = F2U(quant.bias[1]); io[5] = F2U(quant.bias[2]);
+			io[6] = F2U(quant.step);
+			EXPECT_TRUE(SlangCpuKernels::Get().Run("TestDequantizePosition", io)) << SlangCpuKernels::Get().Error();
+			const float decoded[3]{ U2F(io[7]), U2F(io[8]), U2F(io[9]) };
+			const float tolerance{ expectExact ? 1e-6f : quant.step * 0.5f + 1e-5f };
+			EXPECT_NEAR(decoded[0], x, tolerance) << "step=" << quant.step;
+			EXPECT_NEAR(decoded[1], y, tolerance) << "step=" << quant.step;
+			EXPECT_NEAR(decoded[2], z, tolerance) << "step=" << quant.step;
+			return quant;
+		} };
+
+		// テスト用クアッドと同じ形状: ±0.5 は 2^-11 格子に正確に乗る(0.5·2048 = 1024)= 厳密一致。
+		const float quadMin[3]{ -0.5f, -0.5f, 0.5f };
+		const float quadMax[3]{ 0.5f, 0.5f, 0.5f };
+		roundTrip(quadMin, quadMax, -0.5f, 0.5f, 0.5f, /*expectExact=*/true);
+		roundTrip(quadMin, quadMax, 0.5f, -0.5f, 0.5f, /*expectExact=*/true);
+
+		// 一般座標: 誤差は step/2 以内(既定 step = 2^-11 ≈ 0.49mm)。
+		const float sceneMin[3]{ -12.3f, -0.7f, -8.9f };
+		const float sceneMax[3]{ 14.1f, 9.2f, 7.7f };
+		const MeshVertexQuantization sceneQuant{
+			roundTrip(sceneMin, sceneMax, 3.14159f, 2.71828f, -1.41421f, /*expectExact=*/false) };
+		EXPECT_EQ(sceneQuant.exponent, kMeshVertexLatticeExponent) << "32m 以内なのに既定格子から落ちた";
+
+		// 巨大メッシュ(>32m)は per-mesh に step が粗くなる(フォールバック)。誤差は粗い step/2 以内。
+		const float hugeMin[3]{ -200.0f, -50.0f, -180.0f };
+		const float hugeMax[3]{ 220.0f, 90.0f, 160.0f };
+		const MeshVertexQuantization hugeQuant{
+			roundTrip(hugeMin, hugeMax, 123.456f, -7.89f, 42.0f, /*expectExact=*/false) };
+		EXPECT_LT(hugeQuant.exponent, kMeshVertexLatticeExponent) << "範囲超過でフォールバックしていない";
 	}
 
 	// VisBuffer リゾルブの透視補正バリセントリック。**near またぎ三角形(w<=0 頂点)でも破綻しない**ことを

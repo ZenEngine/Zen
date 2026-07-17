@@ -1,23 +1,27 @@
-#include "MeshletCullPass.h"
-#include "MeshletScene.h"
-#include "VisBufferPass.h"
-#include "VisBufferSwRasterPass.h"
-#include "VisBufferResolvePass.h"
-#include "HzbPass.h"
+#include "VisBuffer/MeshletCullPass.h"
+#include "VisBuffer/MeshletScene.h"
+#include "VisBuffer/VisBufferPass.h"
+#include "VisBuffer/VisBufferSwRasterPass.h"
+#include "VisBuffer/VisBufferResolvePass.h"
+#include "Common/HzbPass.h"
 #include "Shadow/MeshletShadowPass.h"
+#include "Post/VelocityPass.h"
 #include "Shadow/ShadowCascadeFit.h"
 #include <ZnRenderer/GpuMaterial.h>
 #include <ZnRenderer/MaterialShaderCache.h>
+#include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/Strings/String.h>
+#include <Passes/DeferredLighting.PsDeferredLighting.g.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -102,6 +106,7 @@ namespace zen::test
 				_pool = std::make_unique<RenderGraphResourcePool>(*_device);
 				_shaders = std::make_unique<ShaderLibrary>();
 				_uploads = std::make_unique<GpuUploadManager>(*_device);
+				_psoCache = std::make_unique<PsoCache>(*_device);
 			}
 
 			void TearDown() override
@@ -112,6 +117,7 @@ namespace zen::test
 				}
 				_device->WaitIdle();
 				_materialShaders.reset(); // device 破棄より前に PSO を返す
+				_psoCache.reset();  // 同上(共有パス PSO)
 				_resource.Destroy(*_device);
 				_uploads.reset();
 				for (const String& message : _device->DrainValidationMessages())
@@ -145,6 +151,7 @@ namespace zen::test
 			std::unique_ptr<ShaderLibrary> _shaders{};
 			std::unique_ptr<GpuUploadManager> _uploads{};
 			std::unique_ptr<MaterialShaderCache> _materialShaders{};
+			std::unique_ptr<PsoCache> _psoCache{};
 			StaticMeshRenderResource _resource{};
 		};
 	}
@@ -198,9 +205,9 @@ namespace zen::test
 		redMaterial.baseColor[2] = 0.0f;
 		std::memcpy(_device->GetMappedAddress(materialParams), &redMaterial, sizeof(redMaterial));
 
-		MeshletCullPass cull{ *_device, *_shaders };
-		VisBufferPass visBuffer{ *_device, *_shaders };
-		VisBufferResolvePass resolve{ *_device, *_shaders };
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
+		VisBufferResolvePass resolve{ *_device, *_shaders, *_psoCache };
 		RenderGraph graph{ *_device, *_pool };
 		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
 		ASSERT_EQ(outputs.capacity, 1u);
@@ -342,8 +349,8 @@ namespace zen::test
 		}
 		view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
 
-		MeshletCullPass cull{ *_device, *_shaders };
-		VisBufferPass visBuffer{ *_device, *_shaders };
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
 		RenderGraph graph{ *_device, *_pool };
 		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
 		ASSERT_EQ(outputs.capacity, 2u);
@@ -464,8 +471,8 @@ namespace zen::test
 		}
 		view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
 
-		MeshletCullPass cull{ *_device, *_shaders };
-		VisBufferSwRasterPass swRaster{ *_device, *_shaders };
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferSwRasterPass swRaster{ *_device, *_shaders, *_psoCache };
 		RenderGraph graph{ *_device, *_pool };
 		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
 		ASSERT_EQ(outputs.capacity, 2u);
@@ -555,9 +562,9 @@ namespace zen::test
 		view.lodScale = 0.5f * 64.0f * m[5];
 		view.lodPixelThreshold = 0.0f;
 
-		MeshletCullPass cull{ *_device, *_shaders };
-		VisBufferPass hwRaster{ *_device, *_shaders };
-		VisBufferSwRasterPass swRaster{ *_device, *_shaders };
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass hwRaster{ *_device, *_shaders, *_psoCache };
+		VisBufferSwRasterPass swRaster{ *_device, *_shaders, *_psoCache };
 		RenderGraph graph{ *_device, *_pool };
 		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
 		const VisBufferOutput hwVis{ hwRaster.AddPass(graph, 64, 64, scene, outputs, viewProj) };
@@ -678,9 +685,9 @@ namespace zen::test
 		// = 新規マージ経路を全面的に踏む。
 		view.swPixelThreshold = 1.0e6f;
 
-		MeshletCullPass cull{ *_device, *_shaders };
-		VisBufferPass hwRaster{ *_device, *_shaders };
-		VisBufferSwRasterPass swRaster{ *_device, *_shaders };
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass hwRaster{ *_device, *_shaders, *_psoCache };
+		VisBufferSwRasterPass swRaster{ *_device, *_shaders, *_psoCache };
 		RenderGraph graph{ *_device, *_pool };
 		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
 		// 基準: 純 HW(useHybridClass=false = slotClass を読まず全 HW)。
@@ -797,9 +804,9 @@ namespace zen::test
 		view.lodScale = 0.5f * 64.0f * m[5];
 		view.lodPixelThreshold = 0.0f;
 
-		MeshletCullPass cull{ *_device, *_shaders };
-		VisBufferPass hwRaster{ *_device, *_shaders };
-		VisBufferSwRasterPass swRaster{ *_device, *_shaders };
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass hwRaster{ *_device, *_shaders, *_psoCache };
+		VisBufferSwRasterPass swRaster{ *_device, *_shaders, *_psoCache };
 		RenderGraph graph{ *_device, *_pool };
 		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
 		const VisBufferOutput hwVis{ hwRaster.AddPass(graph, 64, 64, scene, outputs, viewProj) };
@@ -917,9 +924,9 @@ namespace zen::test
 			return v;
 		};
 
-		MeshletCullPass cull{ *_device, *_shaders };
-		VisBufferPass visBuffer{ *_device, *_shaders };
-		HzbPass hzbPass{ *_device, *_shaders };
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
+		HzbPass hzbPass{ *_device, *_shaders, *_psoCache };
 		RenderGraph graph{ *_device, *_pool };
 
 		// cull1(occlusion off)→ ラスタで深度 → Hi-Z 生成 → cull2(occlusion on・その Hi-Z を引く)。
@@ -1025,10 +1032,10 @@ namespace zen::test
 		MeshletScene scene{ *_device };
 		scene.Update(meshes);
 
-		MeshletCullPass cull{ *_device, *_shaders };
-		VisBufferPass visBuffer{ *_device, *_shaders };
-		HzbPass hzbPass{ *_device, *_shaders };
-		HzbPass phase1Hzb{ *_device, *_shaders };
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
+		HzbPass hzbPass{ *_device, *_shaders, *_psoCache };
+		HzbPass phase1Hzb{ *_device, *_shaders, *_psoCache };
 		RenderGraph graph{ *_device, *_pool };
 
 		// prev HZB: オクルーダを occlusion 無しでラスタ → 深度 → HZB(= 前フレームにオクルーダが居た状態)。
@@ -1158,10 +1165,10 @@ namespace zen::test
 			return v;
 		};
 
-		MeshletCullPass cull{ *_device, *_shaders };
-		VisBufferPass raster{ *_device, *_shaders };
-		HzbPass hzbPass{ *_device, *_shaders };
-		HzbPass phase1Hzb{ *_device, *_shaders };
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass raster{ *_device, *_shaders, *_psoCache };
+		HzbPass hzbPass{ *_device, *_shaders, *_psoCache };
+		HzbPass phase1Hzb{ *_device, *_shaders, *_psoCache };
 		RenderGraph graph{ *_device, *_pool };
 
 		// ---- 前フレーム(P0): オクルーダを描いて prev HZB を生成。 ----
@@ -1276,8 +1283,8 @@ namespace zen::test
 		cullView.lodScale = static_cast<float>(kResolution) / (2.0f * kOrthoRadius);
 		cullView.lodPixelThreshold = 0.0f; // LOD0 固定
 
-		MeshletCullPass cull{ *_device, *_shaders };
-		MeshletShadowPass shadowPass{ *_device, *_shaders };
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		MeshletShadowPass shadowPass{ *_device, *_shaders, *_psoCache };
 		RenderGraph graph{ *_device, *_pool };
 
 		const MeshletCullOutputs cullOutputs{ cull.AddPasses(graph, scene, cullView) };
@@ -1387,7 +1394,7 @@ namespace zen::test
 			cullView.lodScale = 0.5f * 64.0f; // fov 60° 相当の換算(このテストでは LOD に影響なし)
 			cullView.lodPixelThreshold = 0.0f;
 
-			MeshletCullPass cull{ *_device, *_shaders };
+			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
 			RenderGraph graph{ *_device, *_pool };
 			const MeshletCullOutputs cullOutputs{ cull.AddPasses(graph, scene, cullView) };
 
@@ -1501,10 +1508,10 @@ namespace zen::test
 			return v;
 		};
 
-		MeshletCullPass cull{ *_device, *_shaders };
-		MeshletShadowPass shadowPass{ *_device, *_shaders };
-		HzbPass prevHzbPass{ *_device, *_shaders };
-		HzbPass curHzbPass{ *_device, *_shaders };
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		MeshletShadowPass shadowPass{ *_device, *_shaders, *_psoCache };
+		HzbPass prevHzbPass{ *_device, *_shaders, *_psoCache };
+		HzbPass curHzbPass{ *_device, *_shaders, *_psoCache };
 		RenderGraph graph{ *_device, *_pool };
 
 		const uint16_t hzbLevels{ HzbPass::ComputeLevelCount(kResolution, kResolution) };
@@ -1630,6 +1637,266 @@ namespace zen::test
 	}
 
 	/**
+	* **velocity の meshlet 対応**: レガシー velocity は depth EQUAL 前提でメッシュレット深度(DAG cut +
+	* MS 変換)と一致しない(picking と同じ崩れ方)。MsMeshletVelocity は可視リストを VisBufferRaster と
+	* 同じ変換式で再ラスタする = EQUAL が成立し、動いたインスタンスの UV 空間モーションが書かれることを
+	* 実 GPU で主張する。さらに**静止フレーム(EndFrame 後)では 0 に戻る**(moved フラグの両側)。
+	*/
+	TEST_F(MeshletVisBufferTest, MeshletVelocityResolvesMovedInstance)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"MeshletVelocityQuad");
+		_uploads->Flush();
+
+		// prev = x-0.1 → cur = 恒等(EndFrame が prev を確定し、SetTransform が今フレームの移動になる)。
+		const Matrix44f prevTransform{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ -0.1f, 0.0f, 0.0f }) };
+		MeshFeature meshes{ *_device };
+		const MeshHandle handle{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, prevTransform) };
+		meshes.EndFrame(); // prevTransform 追従 + prevValid=true
+		meshes.SetTransform(handle, Matrix44f::Identity);
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_GT(scene.VisibleMeshletCapacity(), 0u);
+
+		// 実カメラ相当(既存テストと同じ姿勢)。ジッタ 0・prevViewProj = viewProj(カメラ静止)。
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+
+		MeshletCullViewParams cullView{};
+		BuildMeshletFrustumPlanes(viewProj, cullView.frustumPlanes);
+		cullView.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+		cullView.lodScale = 0.5f * 64.0f;
+		cullView.lodPixelThreshold = 0.0f;
+
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass raster{ *_device, *_shaders, *_psoCache };
+		VelocityPass velocityPass{ *_device, *_shaders, *_psoCache };
+
+		const auto renderVelocity = [&](const MeshletScene& velocityScene, float outVelocity[2])
+		{
+			RenderGraph graph{ *_device, *_pool };
+			const MeshletCullOutputs cullOutputs{ cull.AddPasses(graph, velocityScene, cullView) };
+			ASSERT_GT(cullOutputs.capacity, 0u);
+			const VisBufferOutput visBuffer{ raster.AddPass(graph, 64, 64, velocityScene, cullOutputs, viewProj) };
+
+			// PerView(b1)を実機同様に transient で供給(ジッタ 0 = unjitter は no-op)。
+			using PerViewConstants = generated::targets::windows_dx12::gViewParamsCB;
+			PerViewConstants perView{};
+			perView.viewProj = viewProj;
+			perView.invViewProj = viewProj.InverseFast();
+			perView.cameraWorldPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+			perView.prevViewProj = viewProj;
+			perView.prevInvViewProj = perView.invViewProj;
+			const rhi::TransientAllocation viewConstants{ _device->AllocateTransient(sizeof(PerViewConstants), 256) };
+			std::memcpy(viewConstants.cpuAddress, &perView, sizeof(PerViewConstants));
+			RenderView view{};
+			view.SetDimensions(64, 64);
+			view.SetViewTransforms(worldToView, viewToClip);
+			view.SetViewConstants(viewConstants.gpuAddress);
+
+			MeshletVelocityDraw draw{};
+			draw.scene = &velocityScene;
+			draw.visibleList = cullOutputs.visibleList;
+			draw.meshDispatchArgs = cullOutputs.meshDispatchArgs;
+			draw.counters = cullOutputs.counters;
+			draw.capacity = cullOutputs.capacity;
+			const RGTextureHandle velocity{ velocityPass.AddPass(graph, visBuffer.depth,
+				Span<const DrawPacket>{}, view, &draw) };
+
+			constexpr uint64_t kVelocityBytes{ 64ull * 64 * 4 }; // RG16F = 4B/px、行 256B ぴったり
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = kVelocityBytes,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+				.debugName = u8"MeshletVelocityReadback" }) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"MeshletVelocityReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = kVelocityBytes,
+					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData
+			{
+				RGTextureSRV velocity{};
+			};
+			graph.AddComputePass<CopyData>(u8"MeshletVelocityCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.velocity = builder.Read(graph.CreateSRV(velocity), rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, velocity](const RenderGraphRegistry& registry, const CopyData&, rhi::CommandContext& ctx)
+				{
+					ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(velocity), 0, 0);
+				});
+
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+
+			const auto halfToFloat = [](const uint16_t h) -> float
+			{
+				const uint32_t sign = (h & 0x8000u) << 16;
+				const uint32_t exponent = (h >> 10) & 0x1F;
+				const uint32_t mantissa = h & 0x3FF;
+				uint32_t bits;
+				if (exponent == 0)
+				{
+					bits = sign; // 非正規は 0 扱い(このテストの値域では十分)
+				}
+				else
+				{
+					bits = sign | ((exponent + 112) << 23) | (mantissa << 13);
+				}
+				float value;
+				std::memcpy(&value, &bits, sizeof(value));
+				return value;
+			};
+			const auto* texels{ static_cast<const uint16_t*>(_device->GetMappedAddress(readback)) };
+			const uint32_t center{ (32u * 64 + 32) * 2 };
+			outVelocity[0] = halfToFloat(texels[center + 0]);
+			outVelocity[1] = halfToFloat(texels[center + 1]);
+			// 背景(左上)は常にクリア値 0。
+			EXPECT_EQ(texels[0], 0u);
+			EXPECT_EQ(texels[1], 0u);
+			_device->DestroyBuffer(readback);
+		};
+
+		// ---- 移動フレーム: 期待値はシェーダと同じ式(ジッタ 0)。剛体並進+一定 z なので画面内一様。 ----
+		{
+			float velocity[2]{};
+			renderVelocity(scene, velocity);
+			const Vector4f curClip{ viewProj * Vector4f{ 0.0f, 0.0f, 0.5f, 1.0f } };
+			const Vector4f prevClip{ viewProj * Vector4f{ -0.1f, 0.0f, 0.5f, 1.0f } };
+			const float expectedX{ (curClip.GetX() / curClip.GetW() - prevClip.GetX() / prevClip.GetW()) * 0.5f };
+			const float expectedY{ (curClip.GetY() / curClip.GetW() - prevClip.GetY() / prevClip.GetW()) * -0.5f };
+			EXPECT_NE(velocity[0], 0.0f) << "動いたインスタンスの velocity が書かれていない(EQUAL 不成立?)";
+			EXPECT_NEAR(velocity[0], expectedX, 3.0e-3f);
+			EXPECT_NEAR(velocity[1], expectedY, 3.0e-3f);
+		}
+
+		// ---- 静止フレーム: EndFrame(prev=cur 追従)後は moved フラグが落ち、velocity は 0 に戻る。 ----
+		{
+			meshes.EndFrame();
+			scene.Update(meshes);
+			float velocity[2]{};
+			renderVelocity(scene, velocity);
+			EXPECT_EQ(velocity[0], 0.0f) << "静止インスタンスに velocity が出ている(moved フラグ判定漏れ)";
+			EXPECT_EQ(velocity[1], 0.0f);
+		}
+
+		meshes.ReleaseMesh(handle);
+	}
+
+	/**
+	* **永続 GPU シーンの差分更新**: MeshletScene はフレーム毎全再構築ではなく、Acquire/Release/SetTransform の
+	* 差分だけを DEFAULT ヒープ常駐バッファへ流す。ここでは (1) 解放後の**穴**がシェーダの空きスロット
+	* ガード(totalMeshletCount==0)で確実にカリングされる (2) 解放スロットが次の Acquire で**再利用**され
+	* high water が伸びない (3) capacity(予約数合計)の簿記が増減に追従する、を counters の実 GPU readback
+	* (byte8 = 詰め後の生存クラスタ数)で主張する。穴が誤って描かれると全ゼロレコード(SRV=0)の
+	* garbage 読みになるので、このテストは穴ガードの回帰網でもある。
+	*/
+	TEST_F(MeshletVisBufferTest, MeshletScenePersistsSlotsAcrossChanges)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"PersistentSceneQuad");
+		_uploads->Flush();
+		const uint32_t meshletsPerInstance{ static_cast<uint32_t>(meshData.meshlets.size()) };
+		ASSERT_GT(meshletsPerInstance, 0u);
+
+		MeshFeature meshes{ *_device };
+		MeshletScene scene{ *_device };
+
+		// 既存テストと同じ実カメラ姿勢(全インスタンスがフラスタム内)。
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f viewProj{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f)
+			* cameraToWorld.InverseFast() };
+
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+
+		// 1 回のカリングを回して「詰め後の生存クラスタ数(counters byte8)」を返す。
+		const auto runCullSurvivors = [&]() -> uint32_t
+		{
+			MeshletCullViewParams cullView{};
+			BuildMeshletFrustumPlanes(viewProj, cullView.frustumPlanes);
+			cullView.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+			cullView.coneCullEnabled = false; // 幾何の向きに依存させない(スロット簿記のテストなので)
+			cullView.lodScale = 0.5f * 64.0f;
+			cullView.lodPixelThreshold = 0.0f;
+
+			RenderGraph graph{ *_device, *_pool };
+			scene.Update(meshes); // 差分適用(冪等)
+			const MeshletCullOutputs cullOutputs{ cull.AddPasses(graph, scene, cullView) }; // 内部で FlushUploads
+			if (cullOutputs.capacity == 0)
+			{
+				return 0;
+			}
+
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = 16,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+				.debugName = u8"PersistentSceneReadback" }) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"PersistentSceneReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = 16,
+					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData
+			{
+				RGBufferReadAccess counters{};
+			};
+			graph.AddComputePass<CopyData>(u8"PersistentSceneCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.counters = builder.Read(cullOutputs.counters, rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.counters), 0, 16);
+				});
+
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			uint32_t survivors{ 0 };
+			std::memcpy(&survivors, static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) + 8, 4);
+			_device->DestroyBuffer(readback);
+			return survivors;
+		};
+
+		const auto makeTransform = [](float x)
+		{
+			return Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ 0.5f, 0.5f, 1.0f }, Quaternion::Identity, Vector3f{ x, 0.0f, 0.0f });
+		};
+
+		// ---- (1) A, B を追加 → 2 インスタンスぶん生存。 ----
+		const MeshHandle a{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, makeTransform(-0.6f)) };
+		const MeshHandle b{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, makeTransform(0.0f)) };
+		scene.Update(meshes);
+		EXPECT_EQ(scene.InstanceCount(), 2u);
+		EXPECT_EQ(scene.VisibleMeshletCapacity(), 2u * meshletsPerInstance);
+		EXPECT_EQ(runCullSurvivors(), 2u * meshletsPerInstance);
+
+		// ---- (2) A を解放 → 穴はシェーダガードでカリングされ、capacity も減る。 ----
+		meshes.ReleaseMesh(a);
+		scene.Update(meshes);
+		EXPECT_EQ(scene.InstanceCount(), 2u) << "解放は high water を縮めない(穴になる)";
+		EXPECT_EQ(scene.VisibleMeshletCapacity(), 1u * meshletsPerInstance);
+		EXPECT_EQ(runCullSurvivors(), 1u * meshletsPerInstance) << "穴が描かれている(空きスロットガード漏れ)";
+
+		// ---- (3) C を追加 → A のスロットが再利用され high water が伸びない。 ----
+		const MeshHandle c{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, makeTransform(0.6f)) };
+		scene.Update(meshes);
+		EXPECT_EQ(scene.InstanceCount(), 2u) << "解放スロットが再利用されていない(フリーリスト漏れ)";
+		EXPECT_EQ(scene.VisibleMeshletCapacity(), 2u * meshletsPerInstance);
+		EXPECT_EQ(runCullSurvivors(), 2u * meshletsPerInstance);
+
+		meshes.ReleaseMesh(b);
+		meshes.ReleaseMesh(c);
+	}
+
+	/**
 	* **render-once 二相(Phase B)の deferred cull**。相1 で prev HZB に隠れたクラスタは deferredList へ退避し、
 	* 相2(AddDeferredCullPass)が hzb1(相1 で描かれず = far)で再判定して visibleList2 へ復活させる。
 	* オクルーダが消えた disocclusion で、退避 → 復活が成立することを実 GPU で主張する(各クラスタ 1 回描き)。
@@ -1682,10 +1949,10 @@ namespace zen::test
 		scene.Update(meshes);
 		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
 
-		MeshletCullPass cull{ *_device, *_shaders };
-		VisBufferPass visBuffer{ *_device, *_shaders };
-		HzbPass hzbPass{ *_device, *_shaders };
-		HzbPass phase1Hzb{ *_device, *_shaders };
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
+		HzbPass hzbPass{ *_device, *_shaders, *_psoCache };
+		HzbPass phase1Hzb{ *_device, *_shaders, *_psoCache };
 		RenderGraph graph{ *_device, *_pool };
 
 		// prev HZB: オクルーダを描いて生成(= 前フレームにオクルーダが居た)。
@@ -1779,7 +2046,7 @@ namespace zen::test
 		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
 		ASSERT_EQ(capacity, meshData.meshlets.size()); // DAG は全クラスタを予約
 
-		MeshletCullPass cull{ *_device, *_shaders };
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
 
 		// 閾値 threshold で cull → 可視リスト readback → 非空スロット(cut のクラスタ)数を返す。
 		const auto countCut = [&](const float threshold) -> uint32_t
@@ -1907,9 +2174,9 @@ namespace zen::test
 		redMaterial.baseColor[2] = 0.0f;
 		std::memcpy(_device->GetMappedAddress(materialParams), &redMaterial, sizeof(redMaterial));
 
-		MeshletCullPass cull{ *_device, *_shaders };
-		VisBufferPass visBuffer{ *_device, *_shaders };
-		VisBufferResolvePass resolve{ *_device, *_shaders };
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
+		VisBufferResolvePass resolve{ *_device, *_shaders, *_psoCache };
 		RenderGraph graph{ *_device, *_pool };
 		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
 		const VisBufferOutput vis{ visBuffer.AddPass(graph, 64, 64, scene, outputs, viewProj) };
@@ -1998,9 +2265,9 @@ namespace zen::test
 			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
 			.debugName = u8"StressReadback" }) };
 
-		MeshletCullPass cull{ *_device, *_shaders };
-		VisBufferPass visBuffer{ *_device, *_shaders };
-		VisBufferResolvePass resolve{ *_device, *_shaders };
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
+		VisBufferResolvePass resolve{ *_device, *_shaders, *_psoCache };
 		MeshletScene scene{ *_device };
 		MeshletCullViewParams view{};
 		for (float(&plane)[4] : view.frustumPlanes)
@@ -2087,6 +2354,7 @@ namespace zen::test
 		auto uploads{ std::make_unique<GpuUploadManager>(*device) };
 		auto pool{ std::make_unique<RenderGraphResourcePool>(*device) };
 		auto materialShaders{ std::make_unique<MaterialShaderCache>(*device, shaders) };
+		auto psoCache{ std::make_unique<PsoCache>(*device) };
 
 		RenderMeshData meshData{ MakeQuadMesh() };
 		BuildMeshlets(meshData);
@@ -2103,7 +2371,7 @@ namespace zen::test
 		MeshFeature meshes{ *device };
 		const MeshHandle handle{ meshes.AcquireMesh(resource, { binding }, Matrix44f::Identity) };
 
-		MeshletCullPass cull{ *device, shaders };
+		MeshletCullPass cull{ *device, shaders, *psoCache };
 		MeshletScene scene{ *device };
 		MeshletCullViewParams view{};
 		for (float(&plane)[4] : view.frustumPlanes)
@@ -2293,9 +2561,9 @@ namespace zen::test
 			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
 			.debugName = u8"CookedCullCounts" }) };
 
-		MeshletCullPass cull{ *_device, *_shaders };
-		VisBufferPass visBuffer{ *_device, *_shaders };
-		VisBufferResolvePass resolve{ *_device, *_shaders };
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
+		VisBufferResolvePass resolve{ *_device, *_shaders, *_psoCache };
 		const rhi::BufferHandle materialParams{ _device->CreateBuffer({ .sizeInBytes = sizeof(GpuMaterial),
 			.usage = rhi::BufferUsage::ShaderResource, .memory = rhi::MemoryAccess::Upload,
 			.debugName = u8"CookedMaterial" }) };
@@ -2392,7 +2660,7 @@ namespace zen::test
 			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
 			.debugName = u8"MeshletCullReadback2" }) };
 
-		MeshletCullPass cull{ *_device, *_shaders };
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
 		RenderGraph graph{ *_device, *_pool };
 		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
 

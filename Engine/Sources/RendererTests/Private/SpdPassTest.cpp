@@ -1,4 +1,5 @@
-#include "SpdPass.h"
+#include "Common/SpdPass.h"
+#include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
@@ -32,6 +33,7 @@ namespace zen::test
 				_device->ClearValidationMessages();
 				_pool = std::make_unique<RenderGraphResourcePool>(*_device);
 				_shaders = std::make_unique<ShaderLibrary>();
+				_psoCache = std::make_unique<PsoCache>(*_device);
 			}
 
 			void TearDown() override
@@ -133,7 +135,7 @@ namespace zen::test
 			void RunSpd(rhi::TextureHandle source, uint32_t sourceSize, rhi::TextureHandle chain,
 				uint16_t numLevels, SpdReduction reduction)
 			{
-				SpdPass spd{ *_device, *_shaders };
+				SpdPass spd{ *_device, *_shaders, *_psoCache };
 				RenderGraph graph{ *_device, *_pool };
 				const RGTextureHandle rgSource{ graph.ImportTexture(u8"SpdSource", source,
 					_device->GetTextureDesc(source), rhi::PipelineAccess::SrvCompute, rhi::PipelineAccess::SrvCompute) };
@@ -153,6 +155,7 @@ namespace zen::test
 			std::unique_ptr<rhi::Device> _device{};
 			std::unique_ptr<RenderGraphResourcePool> _pool{};
 			std::unique_ptr<ShaderLibrary> _shaders{};
+			std::unique_ptr<PsoCache> _psoCache{};
 		};
 	}
 

@@ -1,0 +1,158 @@
+#pragma once
+#include <ZnRenderer/GpuSceneArray.h>
+#include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/RendererApi.h>
+#include <ZnRhi/RhiFwd.h>
+#include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Containers/Span.h>
+#include <cstdint>
+#include <unordered_map>
+#include <vector>
+
+namespace zen
+{
+	class RenderGraph;
+
+	/**
+	* メッシュレット GPU 駆動のインスタンスレコード(128B・カリング/ラスタシェーダの raw ロードと 1:1)。
+	* model は Matrix44f のカラムメジャーそのまま(シェーダは列の線形結合で変換する)。
+	* **全ゼロ = 空きスロット**(totalMeshletCount==0 を CsInstanceCull がガードする。永続シーンの穴)。
+	*/
+	struct MeshletInstanceGpu final
+	{
+		float model[16];             // byte 0   : Matrix44f(列 4 本)
+		float boundsCenterRadius[4]; // byte 64  : ローカル球(BoundsMin/Max から)
+		float maxScale;              // byte 80  : 列の最大長(半径のワールド換算)
+		uint32_t cullInfoOffsetBytes;// byte 84  : クラスタ LOD DAG(v3)。0 = DAG 無し(v2 = 従来 LOD 選択)
+		uint32_t totalMeshletCount;  // byte 88  : 全クラスタ数(DAG cut 時に [0,total) を予約)。0 = 空きスロット
+		uint32_t pickingId;          // byte 92  : GPU ピッキング ID(0 = 対象外。VisBuffer payload から直引きする)
+		uint32_t vertexBufferSrv;    // byte 96
+		uint32_t meshletBufferSrv;
+		uint32_t lodCount;
+		uint32_t flags;              // bit0=非一様スケール bit1=ミラー bit2=moved(velocity 対象)
+		uint32_t lodsOffsetBytes;    // byte 112 : meshlet バッファ内の各セクション
+		uint32_t verticesOffsetBytes;
+		uint32_t trianglesOffsetBytes;
+		uint32_t slotTableOffset;    // byte 124 : スロットテーブル(要素 index)。materialSlot を足して引く
+	};
+	static_assert(sizeof(MeshletInstanceGpu) == 128);
+
+	/**
+	* 前フレームの transform(80B・MeshletInstanceGpu と同 index の並列配列)。occlusion カリングは
+	* 「前フレーム HZB × 前フレーム行列 × **前フレーム位置**」で判定する(動体対応。二相オクルージョンの
+	* 原典 [Haar & Aaltonen 2015] "GPU-Driven Rendering Pipelines" の相1と同じ空間の閉じ方)。
+	* 別配列にするのは、MeshletInstanceGpu(128B)が cook 済み resolve DXIL と共有する凍結契約だから。
+	*/
+	struct MeshletInstancePrevGpu final
+	{
+		float model[16];      // byte 0  : 前フレーム Matrix44f(prevValid=false は現 transform で代用)
+		float maxScale{ 0 };  // byte 64 : 前フレーム列の最大長(球半径の換算)
+		float _pad[3]{};
+	};
+	static_assert(sizeof(MeshletInstancePrevGpu) == 80);
+
+	/**
+	* メッシュレット対応インスタンスの**永続 GPU シーン**(DEFAULT ヒープ常駐+差分更新。
+	* Nanite/RE ENGINE の GPU シーンと同型)。旧: 毎フレーム全再構築+Upload ヒープ直読み。
+	*
+	* - スロットは**永続**(フリーリスト再利用)。空きスロットは全ゼロレコード(totalMeshletCount==0)で
+	*   シェーダがガードする。InstanceCount() は穴込みの high water(シェーダの走査上限)。
+	* - 差分は MeshFeature の dirty キュー(Acquire/SetTransform/SetMesh/SetPickingId/Release)を
+	*   Update が消費して CPU ミラーへ適用し、FlushUploads が CopyBuffer パスとして graph へ積む。
+	*   **FlushUploads は読みパス(カリング等)より前に、フレーム 1 回呼ぶこと**(RenderPipeline が呼ぶ)。
+	* - moved フラグ(velocity)の消灯は self-refresh: moved を立てたスロットを覚えておき、次の Update で
+	*   再適用する(EndFrame 後は transform==prev になり自然に消える。feature 側の追加通知は不要)。
+	* - スロット割り当ては到着順で決定的(フリーリスト再利用も含めイベント履歴の関数)= 深度タイの
+	*   勝者が静的シーンでフレーム間安定、の設計を維持する。
+	*/
+	class ZNRENDERER_API MeshletScene final
+	{
+	public:
+		explicit MeshletScene(rhi::Device& device)
+			: _device{ device }
+			, _instances{ device, u8"MeshletSceneInstances" }
+			, _prevTransforms{ device, u8"MeshletScenePrevTransforms" }
+			, _slots{ device, u8"MeshletSceneSlotTable" } {}
+
+		/** MeshFeature の差分キューを消費して CPU ミラーへ適用する(冪等: 2 回目はキュー空)。 */
+		void Update(const MeshFeature& meshes);
+
+		/** ステージ済み差分の GPU コピーを graph へ積む(差分ゼロなら何も積まない)。読みパスより前に。 */
+		void FlushUploads(RenderGraph& graph);
+
+		/** 穴込みの high water(シェーダの走査上限。空きスロットはシェーダ側ガードで空回り)。 */
+		[[nodiscard]] uint32_t InstanceCount() const noexcept { return _instances.Count(); }
+		[[nodiscard]] uint32_t InstancesSrv() const noexcept { return _instances.Srv(); }
+		/** 前フレーム transform 配列(80B/instance)。occlusion カリングの前フレーム空間判定用。 */
+		[[nodiscard]] uint32_t PrevTransformsSrv() const noexcept { return _prevTransforms.Srv(); }
+		/** スロットテーブル(uint2 = {パラメータブロック offset bytes, バケット index})。リゾルブが引く。 */
+		[[nodiscard]] uint32_t SlotsSrv() const noexcept { return _slots.Srv(); }
+
+		/**
+		* リゾルブバケット(ユニークな resolve PSO の集合)。index は永続(スロットテーブルが参照)。
+		* 参照が 0 になったバケットは**無効ハンドル**になり(ホットリロードで PSO が破棄され得るため
+		* dangling を draw しない)、後続の新規マテリアルが index を再利用する。リゾルブパスは
+		* 無効ハンドルをスキップする(既存挙動)。
+		*/
+		[[nodiscard]] Span<const rhi::PipelineHandle> ResolveBuckets() const noexcept
+		{
+			return Span<const rhi::PipelineHandle>{ _resolveBuckets.data(), _resolveBuckets.size() };
+		}
+		/** 可視リスト/args の容量(生存インスタンスの予約数合計。差分で増減)。 */
+		[[nodiscard]] uint32_t VisibleMeshletCapacity() const noexcept { return _visibleMeshletCapacity; }
+
+	private:
+		/** スロットテーブル 1 要素(8B・シェーダの raw ロードと 1:1)。 */
+		struct SlotGpu final
+		{
+			uint32_t paramOffset{ 0 };
+			uint32_t bucketIndex{ 0 };
+		};
+		static_assert(sizeof(SlotGpu) == 8);
+
+		/** 永続スロットの CPU メタデータ(解放・バケット参照の巻き戻しに必要な情報)。 */
+		struct SlotMeta final
+		{
+			uint64_t handleRaw{ 0 };      // 所有ハンドル(moved self-refresh の逆引き)
+			uint32_t reservation{ 0 };    // capacity への寄与
+			uint32_t slotTableOffset{ 0 };
+			uint32_t slotTableCount{ 0 };
+			bool live{ false };
+		};
+
+		struct SlotTableRange final
+		{
+			uint32_t offset;
+			uint32_t count;
+		};
+
+		void ApplyInstance(MeshHandle handle, const MeshInstance& instance);
+		/** handle にスロットがあれば解放して map から外す(released / 経路離脱の共通経路)。 */
+		void ReleaseHandleSlot(uint64_t handleRaw);
+		/** 永続スロットの解決: 新規 alloc / 形状(予約数・slot 数)が変わったら同 index で realloc。 */
+		[[nodiscard]] uint32_t ResolveSlot(MeshHandle handle, uint32_t reservation, uint32_t slotCount);
+		/** スロットテーブルを in-place 更新(旧エントリのバケット参照を戻してから取り直す)。 */
+		void WriteSlotTable(const SlotMeta& meta, const MeshInstance& instance);
+		void FreeSlot(uint32_t slot);
+		[[nodiscard]] uint32_t AllocateSlotTable(uint32_t count);
+		[[nodiscard]] uint32_t AcquireBucket(rhi::PipelineHandle pipeline);
+		void ReleaseBucket(uint32_t index);
+
+		rhi::Device& _device;
+		TGpuSceneArray<MeshletInstanceGpu> _instances;
+		TGpuSceneArray<MeshletInstancePrevGpu> _prevTransforms;
+		TGpuSceneArray<SlotGpu> _slots;
+
+		std::unordered_map<uint64_t, uint32_t> _handleToSlot{}; // MeshHandle(raw) → 永続スロット
+		std::vector<SlotMeta> _slotMeta{};
+		std::vector<uint32_t> _freeSlots{};
+		std::vector<SlotTableRange> _freeSlotTableRanges{}; // first-fit(要素数は小さい前提・合体なし)
+		uint32_t _slotTableHighWater{ 0 };
+
+		std::vector<rhi::PipelineHandle> _resolveBuckets{};
+		std::vector<uint32_t> _bucketRefCounts{};
+
+		std::vector<uint32_t> _movedSlots{}; // moved(bit2)を立てたスロット(次 Update で self-refresh)
+		uint32_t _visibleMeshletCapacity{ 0 };
+	};
+}

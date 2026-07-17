@@ -9,6 +9,7 @@
 namespace zen
 {
 	class RenderGraph;
+	class PsoCache;
 	class ShaderLibrary;
 
 	/**
@@ -30,7 +31,7 @@ namespace zen
 		static constexpr uint32_t kCubemapSize{ 128 };
 		static constexpr uint32_t kPrefilteredMipCount{ 6 };
 
-		ReflectionProbeFeature(rhi::Device& device, ShaderLibrary& shaders);
+		ReflectionProbeFeature(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);
 		~ReflectionProbeFeature();
 
 		ReflectionProbeFeature(const ReflectionProbeFeature&) = delete;

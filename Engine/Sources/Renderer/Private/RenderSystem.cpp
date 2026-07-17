@@ -11,11 +11,34 @@ namespace zen
 		, _shaders{}
 		, _materials{ *_device }
 		, _materialShaders{ *_device, _shaders }
-		, _pipeline{ *_device, _shaders }
+		, _psoCache{ *_device }
 	{
 	}
 
-	RenderSystem::~RenderSystem() = default; // メンバ逆順: サービス群 → device の順で破棄される
+	RenderSystem::~RenderSystem() = default; // メンバ逆順: pipeline 群 → サービス群 → device の順で破棄される
+
+	RenderPipeline& RenderSystem::GetOrCreateViewportPipeline(
+		const uint64_t viewportId, const RenderPipelineDesc& desc)
+	{
+		const auto it{ _viewportPipelines.find(viewportId) };
+		if (it != _viewportPipelines.end())
+		{
+			return *it->second;
+		}
+		return *_viewportPipelines.emplace(viewportId,
+			std::make_unique<RenderPipeline>(*_device, _shaders, _psoCache, desc)).first->second;
+	}
+
+	RenderPipeline* RenderSystem::FindViewportPipeline(const uint64_t viewportId) noexcept
+	{
+		const auto it{ _viewportPipelines.find(viewportId) };
+		return it != _viewportPipelines.end() ? it->second.get() : nullptr;
+	}
+
+	void RenderSystem::DestroyViewportPipeline(const uint64_t viewportId)
+	{
+		_viewportPipelines.erase(viewportId);
+	}
 
 	GpuMaterial RenderSystem::RegisterDevFallbackMaterial(uint32_t albedoSrvIndex)
 	{

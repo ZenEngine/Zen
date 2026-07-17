@@ -1,0 +1,157 @@
+#pragma once
+#include <ZnRenderer/RendererApi.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRhi/RhiFwd.h>
+#include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnCore/Math/Vector3.h>
+#include <cstdint>
+
+namespace zen
+{
+	class RenderGraph;
+	class PsoCache;
+	class ShaderLibrary;
+	class MeshletScene;
+
+	/**
+	* viewProj(clip = M·v・カラムメジャー)からワールド空間フラスタム 6 平面(法線内向き・正規化)を
+	* 抽出する(Gribb-Hartmann)。D3D クリップ(z∈[0,w])前提で reverse-Z 無限遠にも対応
+	* (退化した far 平面は常時可視の平面に落とす)。
+	*/
+	ZNRENDERER_API void BuildMeshletFrustumPlanes(const Matrix44f& viewProj, float outPlanes[6][4]);
+
+	/** 標準 Z(near→0。シャドウのライト空間 viewProj)版。抽出規約以外は上と同じ。 */
+	ZNRENDERER_API void BuildMeshletFrustumPlanesStandardZ(const Matrix44f& viewProj, float outPlanes[6][4]);
+
+	/** world→view(剛体)からカメラのワールド位置を復元する(pos = -Rᵀ·t)。 */
+	[[nodiscard]] ZNRENDERER_API Vector3f CameraPositionFromWorldToView(const Matrix44f& worldToView);
+
+	/**
+	* グループ数を 2D にタイル化して Dispatch する(D3D12 の各次元 65535 上限対策。x = 最大 4096・y = 残り)。
+	* シェーダ側は FlatTiledGroupIndex(ZnShaders.Scene.MeshletGpuScene)でフラット index を復元し、
+	* 端数グループを範囲ガードで空回りさせる。タイル幅はシェーダの kDispatchTileWidth と一致。
+	*/
+	ZNRENDERER_API void DispatchTiled2D(rhi::CommandContext& ctx, uint32_t groupCount);
+
+	/** カリングのビューパラメータ(フラスタム平面はワールド空間・法線内向き)。 */
+	struct MeshletCullViewParams final
+	{
+		float frustumPlanes[6][4]{};
+		Vector3f cameraPos{};
+		float lodScale{ 0.0f };          // 投影誤差換算係数(誤差[world]*lodScale/距離 = px)
+		float lodPixelThreshold{ 0.0f }; // <=0 で常に LOD0
+
+		// GPU オクルージョンカリング(前フレーム Hi-Z)。hzb 無効 or occlusionEnabled=false でスキップ。
+		Matrix44f prevViewProj{ Matrix44f::Identity }; // 前フレーム unjittered viewProj(球を前フレームクリップへ投影)
+		RGTextureHandle hzb{};           // 前フレーム Hi-Z(R32_Float・mip0 は半解像度)。無効 = テストしない
+		uint32_t hzbWidth{ 0 };          // Hi-Z mip0 の幅(= 描画解像度の半分)
+		uint32_t hzbHeight{ 0 };
+		uint32_t hzbMipCount{ 0 };
+		bool occlusionEnabled{ false };  // false = テストをスキップ(初回/リサイズ/CVar off)
+		bool occlusionDebug{ false };    // true = カリングせず occlusion 判定を occludedFlags に記録(可視化用)
+		// この mip で HZB がこの値未満なら occlusion スキップ(粗すぎ = 単一フレーム Hi-Z フィードバックで
+		// 可視物が居着いて消えるのを防ぐ保守化)。既定 32。テストは小さい値で無効化できる。
+		uint32_t occlusionMinHzbTexels{ 32 };
+		// クラスタ LOD DAG cut を使うか(切り分け用)。false = v3 でも従来 LOD 選択(LOD0)へ落ちる。
+		bool clusterLodEnabled{ true };
+		// 二相 render-once(Phase B): true で相1が occluded クラスタを deferredList へ退避(相2 の候補)。
+		bool twoPhaseDeferred{ false };
+		// ハイブリッド SW/HW 分類の閾値(投影半径 px)。>0 でカリングが slotClass(0=HW/1=SW)を書き、
+		// 両ラスタはそれを読むだけ(判定はカリングの1箇所 = FMA 契約差による食い違いを排除)。0=分類なし。
+		float swPixelThreshold{ 0.0f };
+		// シャドウビュー(ライト空間カリング)用。メインビューは既定のまま。
+		// orthoLod: LOD 誤差を距離不変(誤差[world]×lodScale)で評価する。CSM カスケードでは
+		// lodScale = 1/texelWorldSize = 「誤差がシャドウテクセル何個ぶんか」。
+		bool orthoLod{ false };
+		// coneCullEnabled=false: backface cone カリングをしない。シャドウは CullMode::None で片面
+		// キャスター(カーテン等の一枚板)を拾う契約なので、コーンで裏向きクラスタを落とすと影が欠ける。
+		bool coneCullEnabled{ true };
+		// occlusionOrtho=true: HZB 判定を ortho 標準 Z(シャドウカスケード)で行う。hzb には
+		// **Max 縮小**の Hi-Z(タイル最遠 = 最大値)を渡すこと。prevViewProj = 前フレームのカスケード
+		// viewProj(SDSM/スナップで毎フレーム動く=リプロジェクションで吸収)。
+		bool occlusionOrtho{ false };
+	};
+
+	/** カリングの出力(後段 = VisBuffer ラスタが消費)。 */
+	struct MeshletCullOutputs final
+	{
+		// [byte0]=可視インスタンス数 [byte4]=合計スロット数 [byte8]=相1の生存クラスタ数(詰め後。
+		// 相2の追記詰めベース+相2ラスタの slotBase)[byte12]=相2の復活クラスタ数(二相のみ)
+		RGBufferHandle counters{};
+		// uint2 {instanceIndex, meshletIndex} × capacity(meshletIndex = 0xFFFFFFFF = 空きスロット)。
+		// 単相・非 debug では**スロット詰め後の密リスト**(生存分が先頭に連続・順序は予約スロット順を保存)。
+		// 二相/occlusionDebug では疎(予約スロット= index)のまま。形式はどちらも凍結契約と同一。
+		RGBufferHandle visibleList{};
+		RGBufferHandle meshDispatchArgs{}; // D3D12_DISPATCH_MESH_ARGUMENTS 1 個(グループ数 = 詰め後は生存クラスタ数)
+		RGBufferHandle visibleInstances{}; // インスタンス index 直引きテーブル uint4 {lodOffset, lodCount(0=不可視), baseOffset, 0}
+		RGBufferHandle occludedFlags{};    // debug: per-slot occluded フラグ(occlusionDebug 時のみ有効)
+		RGBufferHandle occlusionProbe{};   // debug: per-slot occlusion 判定ダンプ 32B(occlusionDebug 時のみ)
+		// 二相(Phase B render-once): 相1で occluded だったクラスタ(相2 で hzb1 再判定する候補)。
+		// deferred が有効(twoPhaseDeferred)なときだけ確保・書き込み。
+		RGBufferHandle deferredList{};     // uint2 {instanceIndex, meshletIndex} × capacity(相1 で occluded)
+		// ハイブリッド分類(uint/slot: 0=HW, 1=SW)。swPixelThreshold>0 のときだけ確保・書き込み。
+		RGBufferHandle slotClass{};
+		uint32_t capacity{ 0 };
+	};
+
+	/** 二相 render-once の相2(AddDeferredCullPass)の出力。 */
+	struct MeshletDeferredCullOutputs final
+	{
+		// 復活クラスタの疎リスト(スロット = 相1の予約 index。デバッグ/テスト用。ラスタは密リストを使う)。
+		RGBufferHandle revivedList{};
+		// 相2 ラスタ用 dispatch 引数(グループ数 = 復活クラスタ数・2D タイル)。無効 = 相2なし。
+		RGBufferHandle meshDispatchArgs{};
+	};
+
+	/**
+	* メッシュレット GPU カリング(InstanceCull → Scan → VisibleListClear → MeshletCull)。
+	* スロットは **決定的割り当て**(インスタンス順の base + LOD 内 index。アトミック追記なし):
+	* 深度タイの勝者が描画順=スロット順で決まるため、決定性が絵のフレーム安定性に直結する。
+	*
+	* 描画は **1 コマンドの DispatchMeshIndirect**(グループ数 = 合計スロット数)。**1 グループ = 1 スロット**で、
+	* スロット番号はメッシュシェーダの SV_GroupID がそのまま与える(頂点 ID からの逆算は存在しない)。
+	* メッシュレット単位でカリングされたスロットは可視リストが {0, 0xFFFFFFFF} のまま残り、MS が
+	* SetMeshOutputCounts(0, 0) で即終了する。
+	* **空きマーカーを meshletIndex 側に置く**のは、{instanceIndex, meshletIndex} という形式が cook 済み
+	* マテリアルの resolve DXIL(MaterialCooker が焼き込む)と共有する凍結契約だから(変えると再 cook まで
+	* 法線/UV が壊れ、範囲外インスタンス読みで GPU クラッシュする)。
+	* 空シーンは全パススキップ(capacity 0)。
+	*/
+	class ZNRENDERER_API MeshletCullPass final
+	{
+	public:
+		MeshletCullPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);
+		~MeshletCullPass();
+
+		MeshletCullPass(const MeshletCullPass&) = delete;
+		MeshletCullPass& operator=(const MeshletCullPass&) = delete;
+
+		[[nodiscard]] MeshletCullOutputs AddPasses(
+			RenderGraph& graph, const MeshletScene& scene, const MeshletCullViewParams& view);
+
+		/**
+		* 二相 render-once の相2: 相1 の deferredList(occluded だったクラスタ)を hzb1 で再判定し、
+		* 生き残り(= disoccluded)を**相1の密リスト末尾へ追記詰め**([n1, n1+n2)。順序保存=決定的)する。
+		* 相2 ラスタは phase1.visibleList(密)+ 返り値の meshDispatchArgs(グループ数 = 復活数)+
+		* slotBase = counters[byte8] で描く。hzb1View は hzb=hzb1・prevViewProj=現フレーム unjittered・
+		* occlusionEnabled=true を持つこと。
+		*/
+		[[nodiscard]] MeshletDeferredCullOutputs AddDeferredCullPass(
+			RenderGraph& graph, const MeshletScene& scene, const MeshletCullOutputs& phase1,
+			const MeshletCullViewParams& hzb1View);
+
+	private:
+		rhi::Device& _device;
+		rhi::PipelineHandle _visibleListClearPipeline{};
+		rhi::PipelineHandle _instanceCullPipeline{};
+		rhi::PipelineHandle _scanPipeline{};
+		rhi::PipelineHandle _meshletCullPipeline{};
+		rhi::PipelineHandle _deferredCullPipeline{};
+		// スロット詰め(compaction): count(ブロック生存数)/ scan(排他プレフィックス+args 上書き)/
+		// scatter(密リストへ順序保存で詰め)。単相・非 debug のときだけ使う。
+		rhi::PipelineHandle _compactCountPipeline{};
+		rhi::PipelineHandle _compactScanPipeline{};
+		rhi::PipelineHandle _compactScatterPipeline{};
+	};
+}

@@ -30,8 +30,11 @@ namespace zen
 
 	// メッシュレットの上限(GPU 側シェーダのデコードと共有する契約)。
 	// 三角形は meshoptimizer の制約で 4 の倍数であること。ローカル頂点 index は 0..63 = u8 に収まる。
-	inline constexpr uint32_t kMeshletMaxVertices{ 64 };
-	inline constexpr uint32_t kMeshletMaxTriangles{ 124 };
+	// 128v/128t: 三角形 index は VisBuffer payload の 7bit(0..127)にちょうど収まる最大サイズ。
+	// 64v/124t からの引き上げは DAG の深さ/収束と粗 LOD の fill rate を改善する
+	// (Bevy 0.15 実測: 大クラスタ化で DAG 段数が理論値に到達・粗段 fill 20→76%。Capcom も 128t 採用)。
+	inline constexpr uint32_t kMeshletMaxVertices{ 128 };
+	inline constexpr uint32_t kMeshletMaxTriangles{ 128 };
 
 	/** メッシュレット 1 個(32B・GPU セクションへ 1:1 でアップロードする)。bounds はメッシュローカル空間。 */
 	struct StaticMeshMeshlet final
@@ -62,6 +65,29 @@ namespace zen
 	};
 	// GPU セクションへ memcpy 1:1(meshlet バッファの LOD テーブル区画)。
 	static_assert(sizeof(StaticMeshMeshletLod) == 12);
+
+	/**
+	* クラスタ DAG の品質メトリクス(cook 産物から算出。テスト/METIS 要否判定の実測用)。
+	* v3 の DAG は meshletLods が LOD0 単一エントリで、粗クラスタは meshlets 末尾に追記される
+	* (レベル表は持たない)ため、深さではなく **DAG 構造そのもの**で品質を測る:
+	*  - rootClusterCount: 親を持たないクラスタ数。完全収束 = サブメッシュ数(各 1 本の木)。
+	*    大きい = 簡約が早期停滞して鎖が細切れ(Bevy 0.16 が METIS で潰した症状)。
+	*  - dagRatio: 追記された粗クラスタ数 / LOD0 数。半減を繰り返す理想 DAG は ≈1.0(幾何級数和)。
+	*    0 に近い = 粗レベルがほぼ無い(遠景で LOD0 を描く羽目になる)。
+	*  - tinyMeshletCount / coarseFillRate: 微小クラスタと粗クラスタの充填率(細切れの検出)。
+	*/
+	struct MeshletDagMetrics final
+	{
+		uint32_t lod0MeshletCount{ 0 };
+		uint32_t dagMeshletCount{ 0 };   // LOD0 より後に追記された粗クラスタ数
+		uint32_t rootClusterCount{ 0 };  // parentError=∞(親なし)。理想 = サブメッシュ数
+		uint32_t tinyMeshletCount{ 0 };  // 三角形 16 未満のクラスタ数(全体)
+		float dagRatio{ 0.0f };          // dag / lod0(理想 ≈ 1.0)
+		float lod0FillRate{ 0.0f };      // LOD0 の 三角形数/kMeshletMaxTriangles 平均
+		float coarseFillRate{ 0.0f };    // 追記(粗)クラスタの同平均
+	};
+	struct RenderMeshData; // 後方定義(cook 産物コンテナ)
+	[[nodiscard]] MeshletDagMetrics ComputeMeshletDagMetrics(const RenderMeshData& mesh);
 
 	/**
 	* クラスタ LOD DAG のカル専用データ(48B・meshlets[] と同 index の並列配列)。**凍結契約の

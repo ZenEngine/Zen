@@ -41,7 +41,41 @@ namespace ZenEditor.Material.Cook
         //     共有デコード ZnShaders.Scene.MeshVertex 経由で読むようになった(VRAM/帯域 37.5% 削減)。
         // v7: リゾルブ PS にバケット早期棄却(FetchResolveSlotRecord = 最小ロードで担当判定 → 他バケットは
         //     頂点フェッチ前に discard)。タイル分類+NaN quad kill(VS/CS)はエンジン側のみで cook 非依存。
-        public override string CacheStamp => "7";
+        // v8: **エンジン共有シェーダモジュール(Shaders/Private/ZnShaders/**.slang)の内容ハッシュを
+        //     CacheStamp へ合成**。cook が DXIL へ焼き込むモジュール(VisBufferResolve/MeshletGpuScene/
+        //     MeshVertex 等)を変えると自動で全マテリアルが再 cook される = v3〜v7 で繰り返した
+        //     「手動 bump 忘れ → 旧 resolve DXIL とのデータ契約ズレで法線/UV 破綻・GPU クラッシュ」を
+        //     構造的に封じる。手動版号は cook 出力形式そのもの(bulk 構成等)の変更用に残す。
+        public override string CacheStamp => s_cacheStamp.Value;
+
+        private static readonly Lazy<string> s_cacheStamp = new(ComputeCacheStamp);
+
+        private static string ComputeCacheStamp()
+        {
+            const string version = "8";
+            // モジュールルート = Zen-ShaderCompiler が import を解決するのと同じ Shaders/Private 配下。
+            // パスファイル(Passes/)は import 不可能(cook 産物に焼かれない)ので対象外 = 過剰再 cook を防ぐ。
+            string? shaderSourceDirectory = SlangValidator.FindShaderSourceDirectory();
+            string? modulesDirectory = shaderSourceDirectory != null
+                ? Path.Combine(shaderSourceDirectory, "ZnShaders") : null;
+            if (modulesDirectory == null || !Directory.Exists(modulesDirectory))
+            {
+                // シェーダソースが見つからない環境では Compile 自体が失敗する(IsAvailable=false)ため、
+                // ここは版号のみへ縮退してよい(誤った安定キーで stale を生まない: cook が走らない)。
+                return version;
+            }
+            using var sha = SHA256.Create();
+            foreach (string file in Directory.EnumerateFiles(modulesDirectory, "*.slang", SearchOption.AllDirectories)
+                .OrderBy(f => Path.GetRelativePath(modulesDirectory, f), StringComparer.Ordinal))
+            {
+                byte[] pathBytes = Encoding.UTF8.GetBytes(Path.GetRelativePath(modulesDirectory, file).Replace('\\', '/'));
+                sha.TransformBlock(pathBytes, 0, pathBytes.Length, null, 0);
+                byte[] content = File.ReadAllBytes(file);
+                sha.TransformBlock(content, 0, content.Length, null, 0);
+            }
+            sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+            return $"{version}-{Convert.ToHexString(sha.Hash!)[..16]}";
+        }
 
         public MaterialCooker(IAssetTypeRegistry types) : base(types) { }
 

@@ -414,6 +414,12 @@ namespace zen::rhi
 		uint32_t indexCount{ 0 };
 		bool uint16Indices{ false }; // false = 32bit インデックス
 		bool opaque{ true };         // 不透明(any-hit 不要)。アルファテストを撃ちたい場合 false
+		/**
+		* true = 頂点位置を R16G16B16A16_SNORM で読む(量子化頂点の直読み。w=パディングは無視される)。
+		* 復元(bias+scale)は BLAS ではなく TLAS インスタンス変換に合成する(呼び出し側の責務)。
+		* false = 従来の R32G32B32_FLOAT(先頭 12B = float3 position)。
+		*/
+		bool snorm16Positions{ false };
 	};
 
 	struct BlasDesc final

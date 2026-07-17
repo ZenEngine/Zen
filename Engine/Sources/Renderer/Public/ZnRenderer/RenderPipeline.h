@@ -6,7 +6,6 @@
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Math/Vector3.h>
 #include <memory>
-#include <unordered_map>
 
 namespace zen
 {
@@ -15,7 +14,6 @@ namespace zen
 	class DirectionalLightFeature;
 	class HistoryDebugPass;
 	class MeshletCullPass;
-	class MeshletScene;
 	class VisBufferPass;
 	class VisBufferSwRasterPass;
 	class VisBufferResolvePass;
@@ -23,6 +21,7 @@ namespace zen
 	class RenderGraph;
 	class RenderScene;
 	class RenderView;
+	class PsoCache;
 	class ShaderLibrary;
 	class DebugDrawPass;
 	class DebugViewPass;
@@ -47,6 +46,19 @@ namespace zen
 	class VolumetricCloudsPass;
 
 	/**
+	* パイプライン構成(viewport 種別ごとの差分)。既定 = フル(エディタ overlay 込み)。
+	* パス実装に実行時分岐を増やさず、**生成時にパス自体を持たない**ことで差を作る。
+	*/
+	struct RenderPipelineDesc final
+	{
+		/**
+		* エディタ overlay(床グリッド/ギズモ/GPU ピッキング/選択アウトライン)を積むか。
+		* false = ゲーム view(該当パスを生成しない。RequestPick/TryConsumePick は no-op になる)。
+		*/
+		bool editorOverlays{ true };
+	};
+
+	/**
 	* 1 view を描く**パス構成の実行者**(O3DE の RPI RenderPipeline 相当。現状は Deferred 固定:
 	* G-Buffer 3 枚 + フルスクリーンライティング)。永続リソースはライティング PSO(DeferredLighting.slang)のみ。
 	*
@@ -60,7 +72,8 @@ namespace zen
 	class ZNRENDERER_API RenderPipeline final
 	{
 	public:
-		RenderPipeline(rhi::Device& device, ShaderLibrary& shaders);
+		RenderPipeline(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache,
+			const RenderPipelineDesc& desc = {});
 		~RenderPipeline();
 
 		RenderPipeline(const RenderPipeline&) = delete;
@@ -105,6 +118,26 @@ namespace zen
 		[[nodiscard]] bool TryConsumePick(uint64_t currentFrameIndex, uint32_t& outPickingId);
 
 	private:
+		/** Render() のステージ間で受け渡すフレームローカル状態(パス私有型を含むため定義は .cpp)。 */
+		struct FrameContext;
+
+		// ---- Render() のステージ(呼び順に列挙)。各ステージは graph へパスを積み、成果を ctx へ書く。 ----
+		void CollectDrawLists(FrameContext& ctx);            // draw list mask + feature collect + graph 寿命へコピー
+		void AddShadowPasses(FrameContext& ctx);             // CSM + ローカルライトシャドウ
+		void AddGBufferPasses(FrameContext& ctx);            // VisBuffer 経路 or レガシー直描き
+		void AddEnvironmentMaintenancePasses(FrameContext& ctx); // SDSM リダクション / BRDF LUT / probe キャプチャ
+		void AddSsaoPasses(FrameContext& ctx);
+		void AddPickingPasses(FrameContext& ctx);
+		void ResolveLightingInputs(FrameContext& ctx);       // IBL/ライト参照の解決(パスは積まない)
+		void UpdateRayTracingAndProbeVolume(FrameContext& ctx); // BLAS/TLAS + gi.bakevolume
+		void AddLightingPass(FrameContext& ctx);             // Clustered カリング + Deferred ライティング
+		void AddPathTracerOverride(FrameContext& ctx);       // r.PathTracer: シーンカラーを差し替え
+		void AddSkyAndCloudPasses(FrameContext& ctx);
+		void AddDebugSpherePasses(FrameContext& ctx);        // GI プローブ球 / ライティング参照球(HDR 段)
+		void AddTemporalPasses(FrameContext& ctx);           // TAA + Bloom
+		[[nodiscard]] RGTextureHandle TryAddDebugViewPass(FrameContext& ctx); // 無効 = r.DebugView off
+		[[nodiscard]] RGTextureHandle AddOutputPasses(FrameContext& ctx);     // 露出/トーンマップ/FXAA/オーバーレイ
+
 		/**
 		* 大気散乱のパス群(LUT 生成 CS ×4 → フルスクリーン合成)を graph へ積む。
 		* LUT はトランジェント(毎フレーム再生成)。合成は premultiplied alpha ブレンド。
@@ -144,9 +177,9 @@ namespace zen
 		std::unique_ptr<FxaaPass> _fxaaPass;           // FXAA(r.Fxaa で切り替え。トーンマップ後の LDR へ)
 		std::unique_ptr<DebugViewPass> _debugViewPass; // バッファ可視化(r.DebugView で切り替え)
 		std::unique_ptr<HzbPass> _hzbPass;             // 深度ピラミッド(Hi-Z 可視化 + 履歴 Hi-Z 生成。二相時は相1深度から履歴 cur へ 1 本)
-		// VisBuffer オクルージョン用の Hi-Z 履歴(前フレーム Hi-Z を今フレームのカリングが引く)。ViewId ごと。
-		std::unordered_map<uint64_t, HistoryTexture> _visBufferHzbHistories;
-		std::unique_ptr<MeshletScene> _meshletScene;                 // VisBuffer: meshlet GPU シーン(r.VisBuffer)
+		// VisBuffer オクルージョン用の Hi-Z 履歴(前フレーム Hi-Z を今フレームのカリングが引く)。
+		// パイプラインが viewport 専属なので単一(probe 面等の mini view はオクルージョン経路に入らない)。
+		HistoryTexture _visBufferHzbHistory;
 		std::unique_ptr<MeshletCullPass> _meshletCullPass;           // VisBuffer: GPU カリング(LOD 選択込み)
 		std::unique_ptr<VisBufferPass> _visBufferPass;               // VisBuffer: HW ラスタ(R32_UINT + 深度)
 		std::unique_ptr<VisBufferSwRasterPass> _visBufferSwRasterPass; // VisBuffer: SW ラスタ(64bit アトミック。r.VisBuffer.SwRaster + 要 Int64Atomics)

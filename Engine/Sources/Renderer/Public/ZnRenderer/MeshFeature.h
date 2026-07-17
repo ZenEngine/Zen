@@ -145,11 +145,35 @@ namespace zen
 		*/
 		void EndFrame();
 
+		/**
+		* メッシュレット GPU シーン(MeshletScene)への差分通知キュー。feature は「何が変わったか」だけを
+		* 積み、解釈(永続スロット管理・レコード構築)は MeshletScene::Update が消費して行う。
+		* dirty = 追加/transform/mesh/pickingId が変わったハンドル(重複あり得る=消費側が dedupe)。
+		* released = 解放されたハンドル(slot_map からは消えているので TryGet 不可。scene 側の
+		* handle→slot マップで解決する)。mutable なのは、描画パス(const RenderScene 経由)から
+		* 消費するため(RenderScene::GetMeshletScene() と同じ理由)。
+		*/
+		struct MeshletDirtyQueues final
+		{
+			std::vector<MeshHandle> dirty{};
+			std::vector<MeshHandle> released{};
+		};
+		[[nodiscard]] MeshletDirtyQueues& MeshletDirty() const noexcept { return _meshletDirty; }
+
+		/** ハンドル → インスタンス(無効ハンドルは null。MeshletScene の差分適用用)。 */
+		[[nodiscard]] const MeshInstance* TryGetInstance(MeshHandle handle) const noexcept
+		{
+			return _instances.get(handle);
+		}
+
 	private:
+		void MarkMeshletDirty(MeshHandle handle) const { _meshletDirty.dirty.push_back(handle); }
+
 		rhi::Device& _device;
 		TaskSystem* _taskSystem{ nullptr };          // 収集並列化の供給元(非所有。null = 逐次)
 		const MaterialSystem* _materials{ nullptr }; // 共有マテリアルバッファ(非所有。SRV は毎フレーム pull)
 		dod::slot_map<MeshInstance> _instances{};    // 保持型(handle で増分更新)
 		uint32_t _selectedCount{ 0 };                // 選択中インスタンス数(HasSelection の O(1) 判定)
+		mutable MeshletDirtyQueues _meshletDirty{};  // メッシュレット GPU シーンの差分キュー(上記 doc 参照)
 	};
 }

@@ -192,20 +192,62 @@ namespace zen
 			return lock;
 		}
 
+		// グループ間境界(位置一致で複数グループに触れる頂点)を lock に立てる。UV シーム複製の片割れだけが
+		// 別グループに居るケースでも、同位置の**全複製**をロックしないと簡約が片側だけ動かして亀裂になる。
+		void LockGroupBorders(const RenderMeshData& mesh, const std::vector<WorkCluster>& currentLevel,
+			const std::vector<unsigned int>& partition, const std::vector<unsigned int>& positionRemap,
+			std::vector<unsigned char>& lock)
+		{
+			std::vector<uint32_t> canonicalGroup(mesh.vertices.size(), 0xFFFFFFFFu);
+			std::vector<unsigned char> canonicalBorder(mesh.vertices.size(), 0);
+			for (size_t c = 0; c < currentLevel.size(); ++c)
+			{
+				for (const uint32_t vertex : currentLevel[c].indices)
+				{
+					const uint32_t canonical{ positionRemap[vertex] };
+					if (canonicalGroup[canonical] == 0xFFFFFFFFu)
+					{
+						canonicalGroup[canonical] = partition[c];
+					}
+					else if (canonicalGroup[canonical] != partition[c])
+					{
+						canonicalBorder[canonical] = 1; // グループ間で共有(位置一致)= 境界
+					}
+				}
+			}
+			for (size_t c = 0; c < currentLevel.size(); ++c)
+			{
+				for (const uint32_t vertex : currentLevel[c].indices)
+				{
+					if (canonicalBorder[positionRemap[vertex]] != 0)
+					{
+						lock[vertex] = meshopt_SimplifyVertex_Lock; // 亀裂防止に固定(複製も全部)
+					}
+				}
+			}
+		}
+
 		// このレベルのクラスタ群をグループへ分割し、DAG の 1 段を積む(currentLevel を次レベルへ差し替える)。
-		// crossSubmeshLock はサブメッシュ境界ロック(全頂点サイズ or 空)。
+		// crossSubmeshLock はサブメッシュ境界ロック(全頂点サイズ or 空)。positionRemap は UV シーム等の
+		// 重複頂点を同一視する canonical index(呼び出し側がメッシュ毎に 1 回計算)。グルーピングの隣接判定と
+		// 境界ロックの両方に使う: index ベースの隣接だと UV シームで複製された頂点が「共有なし」になり、
+		// 連続サーフェスが DAG 上で分断される(Bevy 0.15/0.16 の教訓 = 位置のみでグルーピング)。
 		void BuildDagLevel(RenderMeshData& mesh, std::vector<WorkCluster>& currentLevel,
 			const uint32_t materialSlot, const std::vector<unsigned char>& crossSubmeshLock,
+			const std::vector<unsigned int>& positionRemap,
 			const float simplifyMaxError, bool& outAnyProgress)
 		{
 			outAnyProgress = false;
 
-			// partitionClusters 入力: 全クラスタの index 列を連結 + per-cluster 数。
+			// partitionClusters 入力: 全クラスタの index 列(位置 remap 済み)を連結 + per-cluster 数。
 			std::vector<unsigned int> clusterIndices;
 			std::vector<unsigned int> clusterIndexCounts(currentLevel.size());
 			for (size_t c = 0; c < currentLevel.size(); ++c)
 			{
-				clusterIndices.insert(clusterIndices.end(), currentLevel[c].indices.begin(), currentLevel[c].indices.end());
+				for (const uint32_t vertex : currentLevel[c].indices)
+				{
+					clusterIndices.push_back(positionRemap[vertex]);
+				}
 				clusterIndexCounts[c] = static_cast<unsigned int>(currentLevel[c].indices.size());
 			}
 			std::vector<unsigned int> partition(currentLevel.size());
@@ -224,23 +266,7 @@ namespace zen
 			{
 				lock.assign(mesh.vertices.size(), 0);
 			}
-			{
-				std::vector<uint32_t> vertexGroup(mesh.vertices.size(), 0xFFFFFFFFu);
-				for (size_t c = 0; c < currentLevel.size(); ++c)
-				{
-					for (const uint32_t vertex : currentLevel[c].indices)
-					{
-						if (vertexGroup[vertex] == 0xFFFFFFFFu)
-						{
-							vertexGroup[vertex] = partition[c];
-						}
-						else if (vertexGroup[vertex] != partition[c])
-						{
-							lock[vertex] = meshopt_SimplifyVertex_Lock; // グループ間で共有 = 亀裂防止に固定
-						}
-					}
-				}
-			}
+			LockGroupBorders(mesh, currentLevel, partition, positionRemap, lock);
 
 			std::vector<WorkCluster> nextLevel;
 			for (uint32_t g = 0; g < groupCount; ++g)
@@ -369,6 +395,10 @@ namespace zen
 		// **Phase 2: サブメッシュ毎に DAG(グループ→簡約→再クラスタ)を積む**。cullInfo の親を backfill。
 		const float simplifyMaxError{ FLT_MAX }; // 目標 index 数で制御(誤差上限なし。粗 LOD は runtime cut が使う)
 		const std::vector<unsigned char> crossSubmeshLock{ BuildCrossSubmeshLock(mesh) };
+		// 位置 remap はメッシュ不変(レベル/サブメッシュ毎の再計算は無駄)なのでここで 1 回。
+		std::vector<unsigned int> positionRemap(mesh.vertices.size());
+		meshopt_generatePositionRemap(positionRemap.data(),
+			PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex));
 		for (size_t s = 0; s < subMeshCount; ++s)
 		{
 			std::vector<WorkCluster> currentLevel{ std::move(submeshLevel0[s]) };
@@ -380,7 +410,7 @@ namespace zen
 				}
 				bool anyProgress{ false };
 				BuildDagLevel(mesh, currentLevel, mesh.subMeshes[s].materialSlot,
-					crossSubmeshLock, simplifyMaxError, anyProgress);
+					crossSubmeshLock, positionRemap, simplifyMaxError, anyProgress);
 				if (!anyProgress)
 				{
 					break;
@@ -388,4 +418,51 @@ namespace zen
 			}
 		}
 	}
+	MeshletDagMetrics ComputeMeshletDagMetrics(const RenderMeshData& mesh)
+	{
+		MeshletDagMetrics metrics{};
+		if (mesh.meshletLods.empty() || mesh.meshlets.empty())
+		{
+			return metrics;
+		}
+		metrics.lod0MeshletCount = mesh.meshletLods.front().meshletCount;
+		metrics.dagMeshletCount = static_cast<uint32_t>(mesh.meshlets.size()) - metrics.lod0MeshletCount;
+		metrics.dagRatio = metrics.lod0MeshletCount > 0
+			? static_cast<float>(metrics.dagMeshletCount) / static_cast<float>(metrics.lod0MeshletCount) : 0.0f;
+
+		float lod0FillSum{ 0.0f };
+		float coarseFillSum{ 0.0f };
+		for (size_t m = 0; m < mesh.meshlets.size(); ++m)
+		{
+			const uint32_t triangleCount{ (mesh.meshlets[m].counts >> 8) & 0xFFu };
+			const float fill{ static_cast<float>(triangleCount) / static_cast<float>(kMeshletMaxTriangles) };
+			if (m < metrics.lod0MeshletCount)
+			{
+				lod0FillSum += fill;
+			}
+			else
+			{
+				coarseFillSum += fill;
+			}
+			if (triangleCount < 16)
+			{
+				++metrics.tinyMeshletCount; // 簡約不全の兆候(Bevy 0.16 が METIS で潰した症状)
+			}
+		}
+		metrics.lod0FillRate = metrics.lod0MeshletCount > 0
+			? lod0FillSum / static_cast<float>(metrics.lod0MeshletCount) : 0.0f;
+		metrics.coarseFillRate = metrics.dagMeshletCount > 0
+			? coarseFillSum / static_cast<float>(metrics.dagMeshletCount) : 0.0f;
+
+		// root = 親を持たない(parentError=∞)クラスタ。完全収束ならサブメッシュ毎に 1 本の木。
+		for (const MeshletCullInfo& info : mesh.meshletCullInfo)
+		{
+			if (info.parentError > 1.0e30f)
+			{
+				++metrics.rootClusterCount;
+			}
+		}
+		return metrics;
+	}
+
 }

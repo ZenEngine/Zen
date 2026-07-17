@@ -11,6 +11,7 @@ namespace zen
 {
 	class PointLightFeature;
 	class RenderGraph;
+	class PsoCache;
 	class ShaderLibrary;
 	class SpotLightFeature;
 	struct MeshletShadowContext;
@@ -48,7 +49,7 @@ namespace zen
 	class LocalShadowRenderer final
 	{
 	public:
-		LocalShadowRenderer(rhi::Device& device, ShaderLibrary& shaders);
+		LocalShadowRenderer(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);
 		~LocalShadowRenderer();
 
 		LocalShadowRenderer(const LocalShadowRenderer&) = delete;

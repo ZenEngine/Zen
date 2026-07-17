@@ -342,4 +342,33 @@ TEST(MeshletCookTest, AssetFileV1ReadsAsLegacy)
 	EXPECT_EQ(loaded.indices, mesh.indices);
 	EXPECT_TRUE(loaded.meshlets.empty());
 	EXPECT_TRUE(loaded.meshletLods.empty());
+
+}
+
+// DAG 品質メトリクス: 128v/128t 化+位置 remap グルーピング(UV シーム同一視)で、密メッシュの DAG が
+// 「収束し(root が少ない)・粗クラスタが十分積まれ・微小クラスタが出ない」ことを実測で主張する
+// (METIS 導入要否の判定軸 = Bevy 0.15/0.16)。起伏付き 64x64 グリッド(8192 三角形・2 サブメッシュ)。
+TEST(MeshletCookTest, DagMetricsShowHealthyConvergenceOnDenseGrid)
+{
+	RenderMeshData mesh{ MakeGridMesh(64, 64, 1.5f) };
+	BuildMeshlets(mesh);
+	ASSERT_FALSE(mesh.meshlets.empty());
+	ASSERT_FALSE(mesh.meshletCullInfo.empty()) << "DAG(cullInfo)が構築されていない";
+
+	const MeshletDagMetrics metrics{ ComputeMeshletDagMetrics(mesh) };
+	std::printf("[dagmetrics] lod0=%u dag=%u (ratio=%.2f) roots=%u tiny=%u lod0Fill=%.2f coarseFill=%.2f\n",
+		metrics.lod0MeshletCount, metrics.dagMeshletCount, metrics.dagRatio,
+		metrics.rootClusterCount, metrics.tinyMeshletCount,
+		metrics.lod0FillRate, metrics.coarseFillRate);
+
+	// 粗クラスタの量: 半減を繰り返す理想 DAG は lod0 と同数程度(幾何級数和 ≈1.0)。半分以上を要求。
+	EXPECT_GT(metrics.dagRatio, 0.5f) << "DAG の粗クラスタが少なすぎる(簡約が早期停滞)";
+	// 収束: 完全収束 = サブメッシュ数(2)の root。細切れ許容でも 8 まで。
+	EXPECT_LE(metrics.rootClusterCount, 8u) << "root クラスタが多い = 簡約の鎖が細切れ(METIS 検討の兆候)";
+	// 微小クラスタ(<16 三角形)は全体の 10% 未満。
+	EXPECT_LT(metrics.tinyMeshletCount, static_cast<uint32_t>(mesh.meshlets.size() / 10 + 1))
+		<< "微小クラスタが多い(グルーピング/簡約の品質問題)";
+	// LOD0 は敷き詰め(グリッドなので ~100%)、粗クラスタも 50% 以上の充填。
+	EXPECT_GT(metrics.lod0FillRate, 0.8f);
+	EXPECT_GT(metrics.coarseFillRate, 0.5f) << "粗クラスタの fill rate が低い(細切れ)";
 }

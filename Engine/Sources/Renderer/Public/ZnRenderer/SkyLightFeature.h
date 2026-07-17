@@ -10,6 +10,7 @@
 namespace zen
 {
 	class RenderGraph;
+	class PsoCache;
 	class ShaderLibrary;
 
 	/**
@@ -37,7 +38,7 @@ namespace zen
 		static constexpr uint32_t kEnvCubemapSize{ 128 };
 		static constexpr uint32_t kPrefilteredMipCount{ 6 };
 
-		SkyLightFeature(rhi::Device& device, ShaderLibrary& shaders);
+		SkyLightFeature(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);
 		~SkyLightFeature();
 
 		SkyLightFeature(const SkyLightFeature&) = delete;

@@ -7,6 +7,11 @@
 #include <ZnCore/Math/Vector3.h>
 #include <cstdint>
 
+namespace zen::generated::targets::windows_dx12
+{
+	struct gMeshletShadowRasterCB; // パス定数の生成ミラー(実体は .cpp が include)
+}
+
 namespace zen
 {
 	class MeshletCullPass;
@@ -15,6 +20,7 @@ namespace zen
 	class RasterPassBuilder;
 	class RenderGraph;
 	class RenderGraphRegistry;
+	class PsoCache;
 	class ShaderLibrary;
 	struct MeshletCullOutputs;
 	struct MeshletDeferredCullOutputs;
@@ -58,7 +64,7 @@ namespace zen
 	class ZNRENDERER_API MeshletShadowPass final
 	{
 	public:
-		MeshletShadowPass(rhi::Device& device, ShaderLibrary& shaders);
+		MeshletShadowPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);
 		~MeshletShadowPass();
 
 		MeshletShadowPass(const MeshletShadowPass&) = delete;
@@ -86,6 +92,11 @@ namespace zen
 			RGTextureHandle shadowMap, const Matrix44f& viewProj) const;
 
 	private:
+		/** 共通経路: draw の SRV/容量を定数へ充填し DispatchMeshIndirect 1 コマンド(無効 draw は no-op)。 */
+		void Dispatch(const RenderGraphRegistry& registry, const MeshletShadowDraw& draw,
+			rhi::CommandContext& ctx, rhi::PipelineHandle pipeline,
+			generated::targets::windows_dx12::gMeshletShadowRasterCB& constants) const;
+
 		rhi::Device& _device;
 		rhi::PipelineHandle _depthPipeline{};    // depth-only(PS 無し。CSM/スポット)
 		rhi::PipelineHandle _distancePipeline{}; // R16F 正規化距離 + D32(ポイント 6 面)

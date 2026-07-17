@@ -205,7 +205,7 @@ namespace zen::test
 				view.SetViewConstants(viewConstants.gpuAddress);
 
 				RenderGraph graph{ system.GetDevice(), pool, nullptr, &taskSystem };
-				const RGTextureHandle color{ system.GetRenderPipeline().Render(graph, &scene, view) };
+				const RGTextureHandle color{ system.GetOrCreateViewportPipeline(1).Render(graph, &scene, view) };
 
 				// 出力画像をフレーム別スロットへ(読み手がいることで最終パスの culling も防ぐ)。
 				const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"FullPipelineReadback", imageReadback,
