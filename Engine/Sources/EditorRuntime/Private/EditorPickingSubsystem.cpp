@@ -1,11 +1,14 @@
 #include <ZnEditorRuntime/EditorPickingSubsystem.h>
 
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Math/Vector3.h>
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
 #include <ZnEditorRuntime/SceneSyncSubsystem.h>
 #include <ZnEngine/IViewportClient.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
+
+#include <cmath>
 
 namespace zen
 {
@@ -61,6 +64,31 @@ namespace zen
 		{
 			_link->SendEditorCommand(
 				command == IViewportClient::PendingEditorCommand::Redo ? u8"Undo.Redo" : u8"Undo.Undo");
+		}
+
+		// 「選択をフレーム」(F キー)。ビューポートにフォーカスがあれば client が OnKey で、Outliner/Details に
+		// フォーカスがあればエディタが camera.frameselected 経由で要求を積む。ここで選択のワールド AABB を求め
+		// (選択+World を持つ SceneSync が計算)、視線を保ったまま注視点へ寄る。
+		if (_viewportClient.TryConsumePendingFrameSelected())
+		{
+			Vector3f center{};
+			float radius{ 0.0f };
+			if (_sceneSync != nullptr && _sceneSync->ComputeSelectionBounds(center, radius))
+			{
+				constexpr float kMinRadius{ 0.5f };       // 点/極小メッシュでもカメラが刺さらないよう下限を設ける
+				constexpr float kFillMargin{ 1.2f };      // 画面いっぱいに詰めすぎない余白
+				const float r{ radius < kMinRadius ? kMinRadius : radius };
+				const float halfFov{ _viewportClient.Camera().fovYRadians * 0.5f };
+				const float sinHalf{ std::sin(halfFov) };
+				const float distance{ (sinHalf > 0.001f ? r / sinHalf : r * 4.0f) * kFillMargin };
+				_viewportClient.FocusOn(center, distance);
+				ZEN_LOG(LogEditorPicking, Info, u8"[Frame] center=({X},{Y},{Z}) r={R} dist={D}",
+					center.GetX(), center.GetY(), center.GetZ(), r, distance);
+			}
+			else
+			{
+				ZEN_LOG(LogEditorPicking, Info, u8"[Frame] 選択が空 — フレーム対象なし");
+			}
 		}
 
 		// GPU ピッキングの橋渡し: ビューポートクリック → 要求、完了した結果 → エディタへ送信。

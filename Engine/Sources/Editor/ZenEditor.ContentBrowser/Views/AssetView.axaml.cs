@@ -84,9 +84,18 @@ namespace ZenEditor.ContentBrowser.Views
             IReadOnlyList<string> files = ExtractFiles(e.Data);
             if (files.Count == 0)
             {
-                // 外部ファイルのドラッグでなければ関与しない。
-                e.DragEffects = DragDropEffects.None;
-                HideOverlay();
+                // 外部ファイルでなければ、アプリ内ペイロード(アウトライナーのエンティティ等)を試す。
+                bool accepted = DataContext is AssetViewModel dropVm && dropVm.CanAcceptDrop(e.Data);
+                e.DragEffects = accepted ? DragDropEffects.Copy : DragDropEffects.None;
+                if (accepted)
+                {
+                    ShowOverlay(true, 1);
+                    e.Handled = true;
+                }
+                else
+                {
+                    HideOverlay();
+                }
                 return;
             }
 
@@ -101,19 +110,40 @@ namespace ZenEditor.ContentBrowser.Views
         private async void OnDrop(object? sender, DragEventArgs e)
         {
             HideOverlay();
-            IReadOnlyList<string> files = ExtractFiles(e.Data);
-            if (files.Count > 0 && DataContext is AssetViewModel vm)
+            if (DataContext is not AssetViewModel vm)
             {
+                return;
+            }
+
+            IReadOnlyList<string> files = ExtractFiles(e.Data);
+            if (files.Count == 0)
+            {
+                // アプリ内ペイロード(アウトライナーのエンティティ → Prefab 化など)。
+                if (!vm.CanAcceptDrop(e.Data))
+                {
+                    return;
+                }
                 e.Handled = true;
-                // バックグラウンドでインポート(Fbx2Asset 起動等で時間がかかっても UI を固めない)。
                 try
                 {
-                    await vm.ImportFilesAsync(files);
+                    await vm.DropAsync(e.Data);
                 }
                 catch (Exception ex)
                 {
-                    System.Diagnostics.Debug.WriteLine($"[ContentBrowser] Import failed: {ex.Message}");
+                    System.Diagnostics.Debug.WriteLine($"[ContentBrowser] Drop failed: {ex.Message}");
                 }
+                return;
+            }
+
+            e.Handled = true;
+            // バックグラウンドでインポート(Fbx2Asset 起動等で時間がかかっても UI を固めない)。
+            try
+            {
+                await vm.ImportFilesAsync(files);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[ContentBrowser] Import failed: {ex.Message}");
             }
         }
 

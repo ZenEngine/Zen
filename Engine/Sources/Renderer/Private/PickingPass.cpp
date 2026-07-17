@@ -58,7 +58,8 @@ namespace zen
 		_pending = PendingPick{ x, y };
 	}
 
-	void PickingPass::AddPasses(RenderGraph& graph, Span<const DrawPacket> packets, RGTextureHandle sceneDepth, RenderView& view)
+	void PickingPass::AddPasses(RenderGraph& graph, Span<const DrawPacket> packets, RGTextureHandle sceneDepth, RenderView& view,
+		const RGTextureHandle visBuffer, const RGBufferHandle meshletVisibleList, const uint32_t meshletInstancesSrv)
 	{
 		if (!_pending.has_value())
 		{
@@ -124,16 +125,25 @@ namespace zen
 		struct ExtractPassData
 		{
 			RGTextureSRV id{};
+			RGTextureSRV visBuffer{};
+			RGBufferReadAccess visibleList{};
 			RGBufferWriteAccess output{};
 		};
+		const bool meshletFallback{ visBuffer.IsValid() && meshletVisibleList.IsValid() };
 		[[maybe_unused]] const ExtractPassData& extractPass{ graph.AddComputePass<ExtractPassData>(
 			u8"PickingExtract",
 			[&](ComputePassBuilder& builder, ExtractPassData& passData)
 			{
 				passData.id = builder.Read(graph.CreateSRV(idPass.id));
+				if (meshletFallback)
+				{
+					// メッシュレット経路: payload → 可視リスト → インスタンス pickingId の直引き入力。
+					passData.visBuffer = builder.Read(graph.CreateSRV(visBuffer));
+					passData.visibleList = builder.Read(meshletVisibleList, rhi::PipelineAccess::SrvCompute);
+				}
 				passData.output = builder.Write(extractBuffer, rhi::PipelineAccess::UavCompute);
 			},
-			[device = &_device, pipeline = _extractPipeline, pickX, pickY](
+			[device = &_device, pipeline = _extractPipeline, pickX, pickY, meshletInstancesSrv](
 				const RenderGraphRegistry& registry, const ExtractPassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadergen::gPickingExtractCB constants{};
@@ -141,6 +151,11 @@ namespace zen
 				constants.outputUavIndex = registry.GetUavIndex(passData.output);
 				constants.pickX = pickX;
 				constants.pickY = pickY;
+				constants.visBufferSrv = passData.visBuffer.IsValid()
+					? registry.GetSrvIndex(passData.visBuffer) : 0xFFFFFFFFu;
+				constants.visibleListSrv = passData.visibleList.IsValid()
+					? registry.GetSrvIndex(passData.visibleList) : 0u;
+				constants.meshletInstancesSrv = meshletInstancesSrv;
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch(1, 1, 1);

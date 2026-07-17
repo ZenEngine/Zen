@@ -57,6 +57,14 @@ namespace zen
 		RemoveEntity(id); // 未登録は no-op(SceneSync 経由の破棄でも二重解放にならない=冪等)
 	}
 
+	void RenderSceneBinder::OnEntityReady(EntityId id, Entity& entity)
+	{
+		// Engine 内で組み立てられた entity(Prefab の実体化など)を描画へ乗せる。
+		// SceneSync は AttachComponent の適用後に自分で SyncEntity を呼ぶので、この通知は二重にならない
+		// (SceneSync の経路は NotifyEntityReady を発火しない)。
+		SyncEntity(entity, id);
+	}
+
 	void RenderSceneBinder::OnComponentRemoving(EntityId /*id*/, Entity& /*entity*/, EntityComponent& component)
 	{
 		// 対象 component の binding だけを解放する(非追跡 component は no-op)。_entities 索引に残る
@@ -430,6 +438,13 @@ namespace zen
 		const bool castShadows{ component.GetCastShadows() };
 		const auto found{ _components.find(componentId) };
 
+		// 物理光量(Directional=lux / Point・Spot=cd)を FP16 の HDR バッファ/スカイ LUT が扱える内部レンジへ
+		// 落とすプリ露出。UE の pre-exposure と同じ狙い(晴天日中 ~10万 lux → 内部 ~1.5)。最終的な明るさは
+		// 自動露出(既定 ON)が決めるので、ここは「桁を FP16 に収める」ための固定係数にすぎない。太陽ディスク・
+		// スカイ・直接光・パストレーサは全てこの GpuLight 値を読むため、ここ 1 箇所で全経路のスケールが整合する。
+		constexpr float kLightPreExposure{ 1.5e-5f };
+		const float intensity{ component.GetIntensity() * kLightPreExposure };
+
 		// kind はクラス型(実型)なので、同一 ComponentID の間は変わらない(upsert は同型再利用)。
 		if (component.GetLightKind() == LightKind::Point)
 		{
@@ -437,7 +452,7 @@ namespace zen
 			record.color[0] = color.GetR();
 			record.color[1] = color.GetG();
 			record.color[2] = color.GetB();
-			record.intensity = component.GetIntensity();
+			record.intensity = intensity;
 			std::memcpy(record.position, &translation, sizeof(record.position));
 			record.radius = Cast<PointLightComponent>(&component)->GetAttenuationRadius();
 
@@ -460,7 +475,7 @@ namespace zen
 			record.color[0] = color.GetR();
 			record.color[1] = color.GetG();
 			record.color[2] = color.GetB();
-			record.intensity = component.GetIntensity();
+			record.intensity = intensity;
 			std::memcpy(record.position, &translation, sizeof(record.position));
 			record.radius = spot->GetAttenuationRadius();
 			// 円錐の進行方向 = 回転 × forward(-Z)(Directional と同じ規約)。
@@ -488,7 +503,7 @@ namespace zen
 			record.color[0] = color.GetR();
 			record.color[1] = color.GetG();
 			record.color[2] = color.GetB();
-			record.intensity = component.GetIntensity();
+			record.intensity = intensity;
 			// 進行方向 = 回転 × forward(-Z)。シェーダは normalize(-direction) を Ldir に使う。
 			const Vector3f direction{ rotation.RotateVector(Vector3f{ 0.0f, 0.0f, -1.0f }) };
 			std::memcpy(record.direction, &direction, sizeof(record.direction));

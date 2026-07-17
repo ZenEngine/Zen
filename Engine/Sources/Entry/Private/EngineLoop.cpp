@@ -5,6 +5,7 @@
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Profiling/Profiler.h>
 #include <ZnCore/Misc/CommandLine.h>
+#include <ZnCore/Misc/Paths.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnUi/UiApplication.h>
 #include <ZnUi/UiRenderer.h>
@@ -139,6 +140,24 @@ namespace zen
 				ZEN_LOG(LogEngineLoop, Info, u8"[camera.get] camera.set {X} {Y} {Z} {Yaw} {Pitch} {Fov}",
 					position.GetX(), position.GetY(), position.GetZ(),
 					yaw * kRadToDeg, pitch * kRadToDeg, fov * kRadToDeg);
+			}
+		};
+
+		// camera.frameselected — 選択エンティティをビューポートに収める(F キー)。エディタのパネル
+		// (Outliner/Details)にフォーカスがあるとき、エディタがこのコマンドを送って要求を積む
+		// (ビューポートにフォーカスがあるときは client が OnKey で直接拾う)。bounds 計算とカメラ移動は
+		// 次フレームの EditorPickingSubsystem が行う(選択と World を持つのはそちら)。
+		zen::ConsoleCommand g_cmdCameraFrameSelected{
+			u8"camera.frameselected",
+			u8"選択エンティティをビューポートに収める(F)",
+			[](Span<const StringView>)
+			{
+				if (g_consoleViewportClient == nullptr)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[camera.frameselected] ビューポート未初期化");
+					return;
+				}
+				g_consoleViewportClient->RequestFrameSelected();
 			}
 		};
 
@@ -299,6 +318,14 @@ namespace zen
 
 		// dev の既定マテリアル(fallback)を用意(一時的 dev content。GPU 化はブリッジ経由)。
 		CreateDevMaterialContent(*_resourceManager, *_renderSystem, render.Bridge());
+
+		// エディタ/CLI から渡された --project=<dir> をプロジェクトルートに採用する。以後
+		// Paths::ProjectSavedDirectory() が {Project}/Saved を指す(RenderGraph ダンプ等の出力先が
+		// エディタと一致する)。無ければ既定(Engine の親)のまま。引用符なし・空白なしパス前提。
+		if (const std::optional<StringView> project{ CommandLine::Get().GetOptionValue(u8"project") })
+		{
+			Paths::SetProjectDirectory(*project);
+		}
 
 		// C# スクリプティングホスト(CoreCLR)。ZenManaged 未ビルド/ランタイム無しなら警告してスクリプト
 		// 無しで続行する(既存の起動を壊さない)。ゲームアセンブリは --scripts=<Game.dll の絶対パス>。

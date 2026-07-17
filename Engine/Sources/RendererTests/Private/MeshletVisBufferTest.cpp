@@ -1,0 +1,2428 @@
+#include "MeshletCullPass.h"
+#include "MeshletScene.h"
+#include "VisBufferPass.h"
+#include "VisBufferSwRasterPass.h"
+#include "VisBufferResolvePass.h"
+#include "HzbPass.h"
+#include "Shadow/MeshletShadowPass.h"
+#include "Shadow/ShadowCascadeFit.h"
+#include <ZnRenderer/GpuMaterial.h>
+#include <ZnRenderer/MaterialShaderCache.h>
+#include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/ShaderLibrary.h>
+#include <ZnRenderer/StaticMeshRenderResource.h>
+#include <ZnRenderCore/GpuUploadManager.h>
+#include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
+#include <ZnMeshCook/RenderMesh.h>
+#include <ZnRhi/Rhi.h>
+#include <ZnCore/Math/Quaternion.h>
+#include <ZnCore/Strings/String.h>
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <memory>
+#include <vector>
+
+// メッシュレット GPU カリング → VisBuffer ラスタを実 GPU で一気通貫実行し、可視リスト/描画引数を
+// リードバックで検証する(ラスタは full validation 下で indirect + count buffer 実行の健全性を確認)。
+namespace zen::test
+{
+	namespace
+	{
+		// カメラ(0,0,-2)から見える XY 平面クアッド(z=0.5)。三角形の幾何法線は -Z(コーンがカメラを向く)。
+		RenderMeshData MakeQuadMesh()
+		{
+			RenderMeshData mesh{};
+			const float positions[4][2]{ { -0.5f, -0.5f }, { 0.5f, -0.5f }, { -0.5f, 0.5f }, { 0.5f, 0.5f } };
+			for (const auto& p : positions)
+			{
+				StaticMeshVertex v{};
+				v.position[0] = p[0];
+				v.position[1] = p[1];
+				v.position[2] = 0.5f;
+				v.normal[2] = -1.0f;
+				mesh.vertices.push_back(v);
+			}
+			mesh.indices = { 0, 2, 1, 1, 2, 3 }; // 幾何法線 -Z のワインディング
+			mesh.subMeshes.push_back(StaticMeshSubMesh{ .firstIndex = 0, .indexCount = 6, .materialSlot = 0 });
+			mesh.boundsMin = Vector3f{ -0.5f, -0.5f, 0.5f };
+			mesh.boundsMax = Vector3f{ 0.5f, 0.5f, 0.5f };
+			return mesh;
+		}
+
+		// 起伏付きグリッド(cells×cells)。XY 平面・法線 -Z(カメラ向き)。起伏で簡約に実誤差が出るので
+		// クラスタ LOD DAG が複数段に育つ(= cut のレベル選択を検証できる)。中心を原点近くに置く。
+		RenderMeshData MakeBumpyGrid(const uint32_t cells)
+		{
+			RenderMeshData mesh{};
+			const float half{ static_cast<float>(cells) * 0.5f };
+			for (uint32_t y = 0; y <= cells; ++y)
+			{
+				for (uint32_t x = 0; x <= cells; ++x)
+				{
+					StaticMeshVertex v{};
+					v.position[0] = (static_cast<float>(x) - half) * 0.1f;
+					v.position[1] = (static_cast<float>(y) - half) * 0.1f;
+					v.position[2] = 0.5f + 0.15f * std::sin(static_cast<float>(x) * 0.6f) * std::cos(static_cast<float>(y) * 0.6f);
+					v.normal[2] = -1.0f;
+					mesh.vertices.push_back(v);
+				}
+			}
+			const auto at{ [&](uint32_t x, uint32_t y) { return y * (cells + 1) + x; } };
+			for (uint32_t y = 0; y < cells; ++y)
+			{
+				for (uint32_t x = 0; x < cells; ++x)
+				{
+					const uint32_t i00{ at(x, y) }, i10{ at(x + 1, y) }, i01{ at(x, y + 1) }, i11{ at(x + 1, y + 1) };
+					mesh.indices.insert(mesh.indices.end(), { i00, i01, i10, i10, i01, i11 });
+				}
+			}
+			mesh.subMeshes.push_back(StaticMeshSubMesh{
+				.firstIndex = 0, .indexCount = static_cast<uint32_t>(mesh.indices.size()), .materialSlot = 0 });
+			mesh.boundsMin = Vector3f{ -half * 0.1f, -half * 0.1f, 0.3f };
+			mesh.boundsMax = Vector3f{ half * 0.1f, half * 0.1f, 0.7f };
+			return mesh;
+		}
+
+		class MeshletVisBufferTest : public ::testing::Test
+		{
+		protected:
+			void SetUp() override
+			{
+				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full });
+				if (!_device)
+				{
+					GTEST_SKIP() << "RHI デバイスを生成できません。";
+				}
+				_device->ClearValidationMessages();
+				_pool = std::make_unique<RenderGraphResourcePool>(*_device);
+				_shaders = std::make_unique<ShaderLibrary>();
+				_uploads = std::make_unique<GpuUploadManager>(*_device);
+			}
+
+			void TearDown() override
+			{
+				if (!_device)
+				{
+					return;
+				}
+				_device->WaitIdle();
+				_materialShaders.reset(); // device 破棄より前に PSO を返す
+				_resource.Destroy(*_device);
+				_uploads.reset();
+				for (const String& message : _device->DrainValidationMessages())
+				{
+					const char* text{ AsChar(message.c_str()) };
+					if (std::strstr(text, "WARNING") != nullptr) { continue; }
+					ADD_FAILURE() << text;
+				}
+			}
+
+			/**
+			* slot0 の結線(既定マテリアル)。本番と同じ供給源(MaterialShaderCache の既定 PSO)から
+			* GBuffer 直描き/VisBuffer リゾルブの両 PSO を引く。
+			*/
+			[[nodiscard]] MeshMaterialBinding MakeDefaultBinding()
+			{
+				if (_materialShaders == nullptr)
+				{
+					_materialShaders = std::make_unique<MaterialShaderCache>(*_device, *_shaders);
+				}
+				MeshMaterialBinding binding{};
+				binding.pipeline = _materialShaders->DefaultPipeline(MaterialVertexPath::Standard);
+				binding.resolvePipeline = _materialShaders->DefaultPipeline(MaterialVertexPath::VisBufferResolve);
+				binding.paramOffset = 0;
+				binding.rtDefaultMaterialLayout = true;
+				return binding;
+			}
+
+			std::unique_ptr<rhi::Device> _device{};
+			std::unique_ptr<RenderGraphResourcePool> _pool{};
+			std::unique_ptr<ShaderLibrary> _shaders{};
+			std::unique_ptr<GpuUploadManager> _uploads{};
+			std::unique_ptr<MaterialShaderCache> _materialShaders{};
+			StaticMeshRenderResource _resource{};
+		};
+	}
+
+	TEST_F(MeshletVisBufferTest, CullListsVisibleMeshletAndRasterExecutes)
+	{
+		// cook(meshlet + LOD)→ GPU リソース → シーン。
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		ASSERT_EQ(meshData.meshlets.size(), 1u);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"VisBufferTestQuad");
+		ASSERT_TRUE(_resource.HasMeshlets());
+		_uploads->Flush();
+
+		// 非恒等行列のカナリア: モデルは +0.8(X)・viewProj は X ミラー+0.8 で相殺=クアッドは中心に戻る。
+		// どちらかの行列規約(カラムメジャー/転置)が壊れると平行移動が消えて中心画素の golden が落ちる。
+		// viewProj の X ミラー(scale -1)は実カメラ(RH ビュー行列は X 反転を含む)と同じスクリーン巻き
+		// 方向にするため(ラスタは back cull=レガシー G-Buffer と同一契約)。
+		const Matrix44f model{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.8f, 0.0f, 0.0f }) };
+		const Matrix44f viewProj{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ -1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.8f, 0.0f, 0.0f }) };
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle handle{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, model) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_EQ(scene.InstanceCount(), 1u);
+		ASSERT_EQ(scene.VisibleMeshletCapacity(), 1u);
+
+		// 全受理フラスタム(法線 0・w 正)+ LOD0 固定(threshold 0)。カメラはクアッドの正面(-Z 側)。
+		MeshletCullViewParams view{};
+		for (float(&plane)[4] : view.frustumPlanes)
+		{
+			plane[3] = 1.0f;
+		}
+		view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+
+		// リードバック先(counters 16B + visibleList 8B(+pad) + drawArgs 16B + visibleInstances 16B)。
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = 80,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"MeshletCullReadback" }) };
+
+		// リゾルブが読む既定マテリアル(paramOffset 0 = 赤)。Upload 常駐の生バッファで供給する。
+		const rhi::BufferHandle materialParams{ _device->CreateBuffer({ .sizeInBytes = sizeof(GpuMaterial),
+			.usage = rhi::BufferUsage::ShaderResource, .memory = rhi::MemoryAccess::Upload,
+			.debugName = u8"ResolveMaterialParams" }) };
+		GpuMaterial redMaterial{};
+		redMaterial.baseColor[0] = 1.0f;
+		redMaterial.baseColor[1] = 0.0f;
+		redMaterial.baseColor[2] = 0.0f;
+		std::memcpy(_device->GetMappedAddress(materialParams), &redMaterial, sizeof(redMaterial));
+
+		MeshletCullPass cull{ *_device, *_shaders };
+		VisBufferPass visBuffer{ *_device, *_shaders };
+		VisBufferResolvePass resolve{ *_device, *_shaders };
+		RenderGraph graph{ *_device, *_pool };
+		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+		ASSERT_EQ(outputs.capacity, 1u);
+		const VisBufferOutput vis{ visBuffer.AddPass(graph, 64, 64, scene, outputs, viewProj) };
+		ASSERT_TRUE(vis.visBuffer.IsValid());
+		const GBufferOutput gbuffer{ resolve.AddPass(graph, 64, 64, scene, outputs, vis,
+			viewProj, view.cameraPos, _device->GetSrvIndex(materialParams)) };
+
+		// G-Buffer baseColor の画素 golden(中心=マテリアル色 / 角=クリア値)。
+		const rhi::BufferHandle pixelReadback{ _device->CreateBuffer({ .sizeInBytes = 64 * 256,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"ResolvePixelReadback" }) };
+		const RGBufferHandle pixelReadbackHandle{ graph.ImportBuffer(u8"ResolvePixelReadback", pixelReadback,
+			rhi::BufferDesc{ .sizeInBytes = 64 * 256, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct PixelCopyPassData
+		{
+			RGTextureSRV baseColor{};
+		};
+		graph.AddComputePass<PixelCopyPassData>(u8"ResolvePixelCopy",
+			[&](ComputePassBuilder& builder, PixelCopyPassData& data)
+			{
+				data.baseColor = builder.Read(graph.CreateSRV(gbuffer.baseColor), rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(pixelReadbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[pixelReadback, texture = gbuffer.baseColor](
+				const RenderGraphRegistry& registry, const PixelCopyPassData&, rhi::CommandContext& ctx)
+			{
+				ctx.CopyTextureToBuffer(pixelReadback, 0, registry.GetTexture(texture), 0, 0);
+			});
+
+		struct ReadbackPassData
+		{
+			RGBufferReadAccess counters{};
+			RGBufferReadAccess visibleList{};
+			RGBufferReadAccess drawArgs{};
+			RGBufferReadAccess visibleInstances{};
+			RGTextureSRV visBuffer{};
+		};
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"CullReadback", readback,
+			rhi::BufferDesc{ .sizeInBytes = 80, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		graph.AddComputePass<ReadbackPassData>(u8"CullReadbackCopy",
+			[&](ComputePassBuilder& builder, ReadbackPassData& data)
+			{
+				data.counters = builder.Read(outputs.counters, rhi::PipelineAccess::CopySrc);
+				data.visibleList = builder.Read(outputs.visibleList, rhi::PipelineAccess::CopySrc);
+				data.drawArgs = builder.Read(outputs.meshDispatchArgs, rhi::PipelineAccess::CopySrc);
+				data.visibleInstances = builder.Read(outputs.visibleInstances, rhi::PipelineAccess::CopySrc);
+				// VisBuffer を消費して(未消費パスの自動カリング回避)ラスタを実行させる。
+				// 画素 golden は後段のマテリアルリゾルブと一緒に足す(ここでは実行+validation クリーンを確認)。
+				data.visBuffer = builder.Read(graph.CreateSRV(vis.visBuffer), rhi::PipelineAccess::SrvCompute);
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback](const RenderGraphRegistry& registry, const ReadbackPassData& data, rhi::CommandContext& ctx)
+			{
+				ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.counters), 0, 16);
+				ctx.CopyBuffer(readback, 16, registry.GetBuffer(data.visibleList), 0, 8);
+				ctx.CopyBuffer(readback, 32, registry.GetBuffer(data.drawArgs), 0, 16);
+				ctx.CopyBuffer(readback, 48, registry.GetBuffer(data.visibleInstances), 0, 16);
+			});
+
+		graph.Compile();
+		const rhi::SyncPoint syncPoint{ graph.Execute() };
+		_device->WaitCpu(syncPoint);
+
+		uint32_t results[20]{};
+		std::memcpy(results, _device->GetMappedAddress(readback), sizeof(results));
+		EXPECT_EQ(results[12], 0u) << "visibleInstances.lodOffset";
+		EXPECT_EQ(results[13], 1u) << "visibleInstances.lodCount";
+		EXPECT_EQ(results[14], 0u) << "visibleInstances.baseOffset";
+		EXPECT_EQ(results[0], 1u) << "可視インスタンス数";
+		EXPECT_EQ(results[1], 1u) << "合計スロット数";
+		EXPECT_EQ(results[4], 0u) << "visibleList.instanceIndex";
+		EXPECT_EQ(results[5], 0u) << "visibleList.meshletIndex(0xFFFFFFFF = 空きスロット)";
+		// 描画は単一コマンドの DispatchMesh: グループ数 = 合計スロット数(1 グループ = 1 メッシュレット)。
+		EXPECT_EQ(results[8], 1u) << "DispatchMesh のグループ数 X(= 合計スロット数)";
+		EXPECT_EQ(results[9], 1u) << "グループ数 Y";
+		EXPECT_EQ(results[10], 1u) << "グループ数 Z";
+
+		// baseColor: B8G8R8A8。中心(32,32) = クアッド内 → 赤 / 角(2,2) = 無効画素 discard → クリア(0)。
+		const uint8_t* pixels{ static_cast<const uint8_t*>(_device->GetMappedAddress(pixelReadback)) };
+		const uint8_t* center{ pixels + 32 * 256 + 32 * 4 };
+		EXPECT_EQ(center[0], 0u) << "B";
+		EXPECT_EQ(center[1], 0u) << "G";
+		EXPECT_EQ(center[2], 255u) << "R(マテリアル baseColor)";
+		const uint8_t* corner{ pixels + 2 * 256 + 2 * 4 };
+		EXPECT_EQ(corner[2], 0u) << "背景はクリア値のまま(discard)";
+
+		meshes.ReleaseMesh(handle);
+		_device->DestroyBuffer(pixelReadback);
+		_device->DestroyBuffer(materialParams);
+		_device->DestroyBuffer(readback);
+	}
+
+	/**
+	* **スロット 1 以降を通す回帰網**(メッシュレットが 2 個以上あるケース)。
+	*
+	* かつてのラスタは「1 スロット = 1 DrawIndirect コマンド」でスロット番号を StartVertexLocation に焼き、
+	* VS が `slot = SV_VertexID / 372` で復元していたが、**SV_VertexID は StartVertexLocation を含まない**ため
+	* 全コマンドがスロット 0 を描いていた(絵は「メッシュレット 1 個」)。当時のテストはインスタンス 1 個
+	* = スロット 0 しか通しておらず、この前提を一度も検証していなかった。
+	*
+	* 現在は 1 グループ = 1 メッシュレットのメッシュシェーダで、スロット番号は SV_GroupID がそのまま与える。
+	* 左右に離した 2 インスタンス(各 1 メッシュレット)を描き、VisBuffer に **スロット 0 と 1 の payload が
+	* 両方現れること**を主張する ── 「メッシュレットが全部出る」ことの最小の証明。
+	*/
+	TEST_F(MeshletVisBufferTest, MeshRasterEmitsEveryVisibleMeshlet)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		ASSERT_EQ(meshData.meshlets.size(), 1u);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"VisBufferSlotQuad");
+		ASSERT_TRUE(_resource.HasMeshlets());
+		_uploads->Flush();
+
+		// viewProj は X ミラーのみ(実カメラと同じ巻き方向 = back cull を通す)。w = 1 の相似変換なので
+		// NDC x = -world x。左右に ±0.6 ずらした 2 枚のクアッドは画面の左半分/右半分に分かれる。
+		const Matrix44f viewProj{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ -1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f::Zero) };
+		const auto translation = [](const float x)
+		{
+			return Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ x, 0.0f, 0.0f });
+		};
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle first{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, translation(-0.6f)) };
+		const MeshHandle second{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, translation(0.6f)) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_EQ(scene.InstanceCount(), 2u);
+		ASSERT_EQ(scene.VisibleMeshletCapacity(), 2u);
+
+		MeshletCullViewParams view{};
+		for (float(&plane)[4] : view.frustumPlanes)
+		{
+			plane[3] = 1.0f; // 全受理
+		}
+		view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+
+		MeshletCullPass cull{ *_device, *_shaders };
+		VisBufferPass visBuffer{ *_device, *_shaders };
+		RenderGraph graph{ *_device, *_pool };
+		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+		ASSERT_EQ(outputs.capacity, 2u);
+		const VisBufferOutput vis{ visBuffer.AddPass(graph, 64, 64, scene, outputs, viewProj) };
+
+		// drawArgs 2 コマンド(32B)+ VisBuffer 画素(64x64 R32_UINT。行ピッチ 256B = ちょうど 64 画素)。
+		const rhi::BufferHandle argsReadback{ _device->CreateBuffer({ .sizeInBytes = 32,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"SlotArgsReadback" }) };
+		const rhi::BufferHandle pixelReadback{ _device->CreateBuffer({ .sizeInBytes = 64 * 256,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"SlotPixelReadback" }) };
+		const RGBufferHandle argsHandle{ graph.ImportBuffer(u8"SlotArgsReadback", argsReadback,
+			rhi::BufferDesc{ .sizeInBytes = 32, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+
+		struct SlotReadbackPassData
+		{
+			RGBufferReadAccess drawArgs{};
+			RGBufferReadAccess counters{};
+			RGTextureSRV visBuffer{};
+		};
+		graph.AddComputePass<SlotReadbackPassData>(u8"SlotReadbackCopy",
+			[&](ComputePassBuilder& builder, SlotReadbackPassData& data)
+			{
+				data.drawArgs = builder.Read(outputs.meshDispatchArgs, rhi::PipelineAccess::CopySrc);
+				data.counters = builder.Read(outputs.counters, rhi::PipelineAccess::CopySrc);
+				data.visBuffer = builder.Read(graph.CreateSRV(vis.visBuffer), rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(argsHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[argsReadback, pixelReadback, texture = vis.visBuffer](
+				const RenderGraphRegistry& registry, const SlotReadbackPassData& data, rhi::CommandContext& ctx)
+			{
+				ctx.CopyBuffer(argsReadback, 0, registry.GetBuffer(data.drawArgs), 0, 16);  // 単一コマンド
+				ctx.CopyBuffer(argsReadback, 16, registry.GetBuffer(data.counters), 0, 16);
+				ctx.CopyTextureToBuffer(pixelReadback, 0, registry.GetTexture(texture), 0, 0);
+			});
+
+		graph.Compile();
+		const rhi::SyncPoint syncPoint{ graph.Execute() };
+		_device->WaitCpu(syncPoint);
+
+		uint32_t args[8]{};
+		std::memcpy(args, _device->GetMappedAddress(argsReadback), sizeof(args));
+		// 単一コマンドの DispatchMesh: グループ数 = 合計スロット数(1 グループ = 1 メッシュレット)。
+		EXPECT_EQ(args[0], 2u) << "DispatchMesh のグループ数 X(= 合計スロット数)";
+		EXPECT_EQ(args[1], 1u) << "グループ数 Y";
+		EXPECT_EQ(args[2], 1u) << "グループ数 Z";
+		EXPECT_EQ(args[4], 2u) << "可視インスタンス数";
+		EXPECT_EQ(args[5], 2u) << "合計スロット数";
+
+		// VisBuffer の payload をスキャンし、**両方のスロットが現れる**ことを主張する。
+		const auto* pixels{ static_cast<const uint32_t*>(_device->GetMappedAddress(pixelReadback)) };
+		bool sawSlot0{ false };
+		bool sawSlot1{ false };
+		for (uint32_t y{ 0 }; y < 64; ++y)
+		{
+			for (uint32_t x{ 0 }; x < 64; ++x)
+			{
+				const uint32_t payload{ pixels[y * 64 + x] };
+				if (payload == 0)
+				{
+					continue; // クリア値 = 幾何なし
+				}
+				const uint32_t slot{ (payload - 1) >> 7 };
+				ASSERT_LT(slot, 2u) << "payload が範囲外のスロットを指している";
+				sawSlot0 = sawSlot0 || (slot == 0);
+				sawSlot1 = sawSlot1 || (slot == 1);
+			}
+		}
+		EXPECT_TRUE(sawSlot0) << "slot0 のメッシュレットが VisBuffer に無い";
+		EXPECT_TRUE(sawSlot1)
+			<< "slot1 のメッシュレットが VisBuffer に無い = 一部のグループしか描いていない"
+			<< "(スロット番号の復元、または DispatchMesh のグループ数が壊れている)";
+
+		meshes.ReleaseMesh(second);
+		meshes.ReleaseMesh(first);
+		_device->DestroyBuffer(pixelReadback);
+		_device->DestroyBuffer(argsReadback);
+	}
+
+	/**
+	* **SW ラスタ(Nanite 型)が全メッシュレットを出す**(HW の MeshRasterEmitsEveryVisibleMeshlet と対の証明)。
+	* 同じ 2 インスタンス(スロット 0/1)を SW ラスタ(64bit アトミック)→ materialize で R32_UINT VisBuffer へ
+	* 展開し、両スロットの payload が現れることを主張する。Int64Atomics 非対応 GPU は SKIP(HW のみの契約)。
+	*/
+	TEST_F(MeshletVisBufferTest, SwRasterEmitsEveryVisibleMeshlet)
+	{
+		if (!_device->SupportsInt64Atomics())
+		{
+			GTEST_SKIP() << "この GPU は 64bit アトミック非対応(SW ラスタは HW のみへフォールバック)。";
+		}
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		ASSERT_EQ(meshData.meshlets.size(), 1u);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"VisBufferSwSlotQuad");
+		ASSERT_TRUE(_resource.HasMeshlets());
+		_uploads->Flush();
+
+		const Matrix44f viewProj{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ -1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f::Zero) };
+		const auto translation = [](const float x)
+		{
+			return Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ x, 0.0f, 0.0f });
+		};
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle first{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, translation(-0.6f)) };
+		const MeshHandle second{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, translation(0.6f)) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_EQ(scene.InstanceCount(), 2u);
+		ASSERT_EQ(scene.VisibleMeshletCapacity(), 2u);
+
+		MeshletCullViewParams view{};
+		for (float(&plane)[4] : view.frustumPlanes)
+		{
+			plane[3] = 1.0f; // 全受理
+		}
+		view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+
+		MeshletCullPass cull{ *_device, *_shaders };
+		VisBufferSwRasterPass swRaster{ *_device, *_shaders };
+		RenderGraph graph{ *_device, *_pool };
+		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+		ASSERT_EQ(outputs.capacity, 2u);
+		const VisBufferOutput vis{ swRaster.AddPass(graph, 64, 64, scene, outputs, viewProj) };
+		ASSERT_TRUE(vis.visBuffer.IsValid());
+
+		const rhi::BufferHandle pixelReadback{ _device->CreateBuffer({ .sizeInBytes = 64 * 256,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"SwSlotPixelReadback" }) };
+		// readback を graph へ import して Write を宣言する(= コピーパスの root。宣言しないと出力なしで
+		// パスごとカリングされ、上流の SW ラスタもろとも実行されない)。
+		const RGBufferHandle pixelHandle{ graph.ImportBuffer(u8"SwSlotPixelReadback", pixelReadback,
+			rhi::BufferDesc{ .sizeInBytes = 64 * 256, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct SwCopyPassData { RGTextureSRV visBuffer{}; };
+		graph.AddComputePass<SwCopyPassData>(u8"SwSlotReadbackCopy",
+			[&](ComputePassBuilder& builder, SwCopyPassData& data)
+			{
+				data.visBuffer = builder.Read(graph.CreateSRV(vis.visBuffer), rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(pixelHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[pixelReadback, texture = vis.visBuffer](
+				const RenderGraphRegistry& registry, const SwCopyPassData&, rhi::CommandContext& ctx)
+			{
+				ctx.CopyTextureToBuffer(pixelReadback, 0, registry.GetTexture(texture), 0, 0);
+			});
+
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+
+		const auto* pixels{ static_cast<const uint32_t*>(_device->GetMappedAddress(pixelReadback)) };
+		bool sawSlot0{ false };
+		bool sawSlot1{ false };
+		for (uint32_t y{ 0 }; y < 64; ++y)
+		{
+			for (uint32_t x{ 0 }; x < 64; ++x)
+			{
+				const uint32_t payload{ pixels[y * 64 + x] };
+				if (payload == 0) { continue; }
+				const uint32_t slot{ (payload - 1) >> 7 };
+				ASSERT_LT(slot, 2u) << "SW payload が範囲外のスロットを指している";
+				sawSlot0 = sawSlot0 || (slot == 0);
+				sawSlot1 = sawSlot1 || (slot == 1);
+			}
+		}
+		EXPECT_TRUE(sawSlot0) << "SW: slot0 のメッシュレットが VisBuffer に無い";
+		EXPECT_TRUE(sawSlot1) << "SW: slot1 のメッシュレットが VisBuffer に無い(SW ラスタが一部しか描いていない)";
+
+		meshes.ReleaseMesh(second);
+		meshes.ReleaseMesh(first);
+		_device->DestroyBuffer(pixelReadback);
+	}
+
+	/**
+	* **SW と HW が同じ絵を出す**(凍結契約の回帰網)。同一シーンを HW(メッシュシェーダ)と SW(64bit アトミック)で
+	* 描き、materialize 後の R32_UINT VisBuffer を比較する。ラスタルールの差で境界 1px はカバレッジが揺れ得るので、
+	* 「両方が被覆した画素では payload が完全一致」+「被覆画素数がほぼ一致」を主張する(slot エンコードは共通)。
+	*/
+	TEST_F(MeshletVisBufferTest, SwRasterMatchesHwRaster)
+	{
+		if (!_device->SupportsInt64Atomics())
+		{
+			GTEST_SKIP() << "この GPU は 64bit アトミック非対応。";
+		}
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"VisBufferSwVsHwQuad");
+		_uploads->Flush();
+
+		// 実運用相当のパースペクティブ(HW テストと同じ規約)。中央に 1 枚のクアッド。
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle handle{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_EQ(scene.InstanceCount(), 1u);
+
+		MeshletCullViewParams view{};
+		BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
+		view.cameraPos = CameraPositionFromWorldToView(worldToView);
+		float m[16];
+		std::memcpy(m, &viewToClip, sizeof(m));
+		view.lodScale = 0.5f * 64.0f * m[5];
+		view.lodPixelThreshold = 0.0f;
+
+		MeshletCullPass cull{ *_device, *_shaders };
+		VisBufferPass hwRaster{ *_device, *_shaders };
+		VisBufferSwRasterPass swRaster{ *_device, *_shaders };
+		RenderGraph graph{ *_device, *_pool };
+		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+		const VisBufferOutput hwVis{ hwRaster.AddPass(graph, 64, 64, scene, outputs, viewProj) };
+		const VisBufferOutput swVis{ swRaster.AddPass(graph, 64, 64, scene, outputs, viewProj) };
+
+		const rhi::BufferHandle hwReadback{ _device->CreateBuffer({ .sizeInBytes = 64 * 256,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"HwVisReadback" }) };
+		const rhi::BufferHandle swReadback{ _device->CreateBuffer({ .sizeInBytes = 64 * 256,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"SwVisReadback" }) };
+		// 両 readback を import + Write 宣言(コピーパスの root。宣言しないとパスごとカリングされ、
+		// 上流の HW/SW ラスタも実行されない)。
+		const auto importReadback = [&](const char8_t* name, rhi::BufferHandle buffer)
+		{
+			return graph.ImportBuffer(name, buffer,
+				rhi::BufferDesc{ .sizeInBytes = 64 * 256, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst);
+		};
+		const RGBufferHandle hwHandle{ importReadback(u8"HwVisReadback", hwReadback) };
+		const RGBufferHandle swHandle{ importReadback(u8"SwVisReadback", swReadback) };
+		struct CmpCopyPassData { RGTextureSRV hw{}; RGTextureSRV sw{}; };
+		graph.AddComputePass<CmpCopyPassData>(u8"SwVsHwReadbackCopy",
+			[&](ComputePassBuilder& builder, CmpCopyPassData& data)
+			{
+				data.hw = builder.Read(graph.CreateSRV(hwVis.visBuffer), rhi::PipelineAccess::CopySrc);
+				data.sw = builder.Read(graph.CreateSRV(swVis.visBuffer), rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(hwHandle, rhi::PipelineAccess::CopyDst);
+				(void)builder.Write(swHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[hwReadback, swReadback, hwTex = hwVis.visBuffer, swTex = swVis.visBuffer](
+				const RenderGraphRegistry& registry, const CmpCopyPassData&, rhi::CommandContext& ctx)
+			{
+				ctx.CopyTextureToBuffer(hwReadback, 0, registry.GetTexture(hwTex), 0, 0);
+				ctx.CopyTextureToBuffer(swReadback, 0, registry.GetTexture(swTex), 0, 0);
+			});
+
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+
+		const auto* hw{ static_cast<const uint32_t*>(_device->GetMappedAddress(hwReadback)) };
+		const auto* sw{ static_cast<const uint32_t*>(_device->GetMappedAddress(swReadback)) };
+		uint32_t hwCovered{ 0 };
+		uint32_t swCovered{ 0 };
+		uint32_t bothCovered{ 0 };
+		uint32_t slotMismatch{ 0 };
+		uint32_t triMismatch{ 0 };
+		for (uint32_t i{ 0 }; i < 64 * 64; ++i)
+		{
+			const bool h{ hw[i] != 0 };
+			const bool s{ sw[i] != 0 };
+			hwCovered += h ? 1u : 0u;
+			swCovered += s ? 1u : 0u;
+			if (h && s)
+			{
+				++bothCovered;
+				const uint32_t hwSlot{ (hw[i] - 1) >> 7 };
+				const uint32_t swSlot{ (sw[i] - 1) >> 7 };
+				if (hwSlot != swSlot) { ++slotMismatch; }
+				else if (hw[i] != sw[i]) { ++triMismatch; }
+			}
+		}
+		ASSERT_GT(hwCovered, 0u) << "HW が 1 画素も描いていない(テスト前提が崩れている)";
+		ASSERT_GT(swCovered, 0u) << "SW が 1 画素も描いていない";
+		// 共被覆画素で **slot(= メッシュレット identity)は完全一致**(凍結契約: 同じ slot エンコードを書く)。
+		EXPECT_EQ(slotMismatch, 0u) << "SW と HW で共被覆画素の slot が食い違う(メッシュレット identity 不一致)";
+		// 三角形インデックスの差は共有エッジの fill 規則差(HW=top-left / SW=両側包含 + payload タイブレーク)。
+		// 同 slot 内の隣接三角形なので depth/マテリアルはほぼ同一。少数のみ許容(共被覆の 5% 以内)。
+		EXPECT_LE(triMismatch * 20u, bothCovered)
+			<< "同 slot 内の三角形差が 5% を超える(tri=" << triMismatch << " both=" << bothCovered << ")";
+		// カバレッジは境界 1px の差を許して ±5% 以内(中身が同じ三角形である証明)。
+		const uint32_t maxCovered{ (std::max)(hwCovered, swCovered) };
+		const uint32_t diff{ maxCovered - (std::min)(hwCovered, swCovered) };
+		EXPECT_LE(diff * 20u, maxCovered) << "SW/HW のカバレッジ差が 5% を超える(hw=" << hwCovered << " sw=" << swCovered << ")";
+
+		meshes.ReleaseMesh(handle);
+		_device->DestroyBuffer(swReadback);
+		_device->DestroyBuffer(hwReadback);
+	}
+
+	/**
+	* **Stage2 ハイブリッド SW/HW ラスタ**(`r.VisBuffer.SwRaster 2`)。閾値でクラスタを HW(大)/ SW(小)へ
+	* 分類し、SW 分を `AddMergePass` で HW ターゲットへ深度テスト Greater でマージ追記する。ここでは閾値を
+	* 巨大にして全クラスタを **SW 側 = 新規マージ経路**へ落とし、結果が純 HW ラスタと一致する(= 各クラスタ
+	* 1 回描き・slot identity 保存・カバレッジ一致)ことを実 GPU で主張する。SW 未書き画素は discard で保持。
+	*/
+	TEST_F(MeshletVisBufferTest, HybridRasterMergesSmallClustersMatchingHw)
+	{
+		if (!_device->SupportsInt64Atomics())
+		{
+			GTEST_SKIP() << "この GPU は 64bit アトミック非対応。";
+		}
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"VisBufferHybridQuad");
+		_uploads->Flush();
+
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle handle{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_EQ(scene.InstanceCount(), 1u);
+
+		MeshletCullViewParams view{};
+		BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
+		view.cameraPos = CameraPositionFromWorldToView(worldToView);
+		float m[16];
+		std::memcpy(m, &viewToClip, sizeof(m));
+		view.lodScale = 0.5f * 64.0f * m[5];
+		view.lodPixelThreshold = 0.0f;
+
+		// 閾値を巨大に = 投影半径 < 閾値なので全クラスタが「小」= SW へ。分類は**カリングが slotClass へ
+		// 1回だけ書く**(両ラスタは読むだけ)。HW は全スキップ(空ターゲット)、SW マージが実際の絵を描く
+		// = 新規マージ経路を全面的に踏む。
+		view.swPixelThreshold = 1.0e6f;
+
+		MeshletCullPass cull{ *_device, *_shaders };
+		VisBufferPass hwRaster{ *_device, *_shaders };
+		VisBufferSwRasterPass swRaster{ *_device, *_shaders };
+		RenderGraph graph{ *_device, *_pool };
+		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+		// 基準: 純 HW(useHybridClass=false = slotClass を読まず全 HW)。
+		const VisBufferOutput hwVis{ hwRaster.AddPass(graph, 64, 64, scene, outputs, viewProj) };
+		// ハイブリッド: HW は slotClass の SW スロットをスキップ → SW マージで追記。
+		const VisBufferOutput hybridVis{ hwRaster.AddPass(graph, 64, 64, scene, outputs, viewProj, true) };
+		swRaster.AddMergePass(graph, 64, 64, scene, outputs, viewProj, hybridVis);
+
+		const rhi::BufferHandle hwReadback{ _device->CreateBuffer({ .sizeInBytes = 64 * 256,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"HwVisReadback" }) };
+		const rhi::BufferHandle hyReadback{ _device->CreateBuffer({ .sizeInBytes = 64 * 256,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"HybridVisReadback" }) };
+		const auto importReadback = [&](const char8_t* name, rhi::BufferHandle buffer)
+		{
+			return graph.ImportBuffer(name, buffer,
+				rhi::BufferDesc{ .sizeInBytes = 64 * 256, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst);
+		};
+		const RGBufferHandle hwHandle{ importReadback(u8"HwVisReadback", hwReadback) };
+		const RGBufferHandle hyHandle{ importReadback(u8"HybridVisReadback", hyReadback) };
+		struct CmpCopyPassData { RGTextureSRV hw{}; RGTextureSRV hy{}; };
+		graph.AddComputePass<CmpCopyPassData>(u8"HybridReadbackCopy",
+			[&](ComputePassBuilder& builder, CmpCopyPassData& data)
+			{
+				data.hw = builder.Read(graph.CreateSRV(hwVis.visBuffer), rhi::PipelineAccess::CopySrc);
+				data.hy = builder.Read(graph.CreateSRV(hybridVis.visBuffer), rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(hwHandle, rhi::PipelineAccess::CopyDst);
+				(void)builder.Write(hyHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[hwReadback, hyReadback, hwTex = hwVis.visBuffer, hyTex = hybridVis.visBuffer](
+				const RenderGraphRegistry& registry, const CmpCopyPassData&, rhi::CommandContext& ctx)
+			{
+				ctx.CopyTextureToBuffer(hwReadback, 0, registry.GetTexture(hwTex), 0, 0);
+				ctx.CopyTextureToBuffer(hyReadback, 0, registry.GetTexture(hyTex), 0, 0);
+			});
+
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+
+		const auto* hw{ static_cast<const uint32_t*>(_device->GetMappedAddress(hwReadback)) };
+		const auto* hy{ static_cast<const uint32_t*>(_device->GetMappedAddress(hyReadback)) };
+		uint32_t hwCovered{ 0 };
+		uint32_t hyCovered{ 0 };
+		uint32_t bothCovered{ 0 };
+		uint32_t slotMismatch{ 0 };
+		for (uint32_t i{ 0 }; i < 64 * 64; ++i)
+		{
+			const bool h{ hw[i] != 0 };
+			const bool y{ hy[i] != 0 };
+			hwCovered += h ? 1u : 0u;
+			hyCovered += y ? 1u : 0u;
+			if (h && y)
+			{
+				++bothCovered;
+				if (((hw[i] - 1) >> 7) != ((hy[i] - 1) >> 7)) { ++slotMismatch; }
+			}
+		}
+		ASSERT_GT(hwCovered, 0u) << "HW 基準が 1 画素も描いていない(テスト前提が崩れている)";
+		ASSERT_GT(hyCovered, 0u) << "ハイブリッドが 1 画素も描いていない(SW マージ経路が機能していない)";
+		// 共被覆画素で slot(メッシュレット identity)は完全一致 = マージが凍結契約の payload を保つ。
+		EXPECT_EQ(slotMismatch, 0u) << "ハイブリッドと HW で共被覆画素の slot が食い違う";
+		// カバレッジは境界 1px 差を許して ±5% 以内(SW/HW の fill 規則差のみ)。
+		const uint32_t maxCovered{ (std::max)(hwCovered, hyCovered) };
+		EXPECT_LE((maxCovered - (std::min)(hwCovered, hyCovered)) * 20u, maxCovered)
+			<< "ハイブリッド/HW のカバレッジ差が 5% 超(hw=" << hwCovered << " hybrid=" << hyCovered << ")";
+
+		meshes.ReleaseMesh(handle);
+		_device->DestroyBuffer(hyReadback);
+		_device->DestroyBuffer(hwReadback);
+	}
+
+	/**
+	* **SW ラスタの near 平面クリップ**。near 平面をまたぐ三角形は HW なら HW クリップで正しく描かれるが、
+	* SW は自前でクリップしないと**丸ごと落ちて穴になる**(実機で「近い面が消える」の正体)。ここでは
+	* クアッドを X 軸まわりに大きく傾け、near 平面手前(カメラ寄り)から可視域へ**またぐ**ように置く。
+	* HW と SW のカバレッジが近い(= SW もまたぎ三角形を切って描く)ことを主張。**修正前は SW≈0**。
+	*/
+	TEST_F(MeshletVisBufferTest, SwRasterClipsTrianglesCrossingNearPlane)
+	{
+		if (!_device->SupportsInt64Atomics())
+		{
+			GTEST_SKIP() << "この GPU は 64bit アトミック非対応。";
+		}
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"VisBufferNearClipQuad");
+		_uploads->Flush();
+
+		// SwRasterMatchesHwRaster と同じ既知の front-facing カメラ。**回転は向きを保つ**のでクアッドを
+		// X 軸で傾けても前面のまま = 巻き方向の再調整不要。傾け + near 近傍へ寄せて near をまたがせる。
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+
+		// near 平面はカメラ(world z=-2, +Z を向く)前方 0.1 = world z≈-1.9。クアッド中心をそこへ寄せ、
+		// X 軸 70°傾け + スケール 2 で y 方向の広がりを深さへ倒し、near をまたぐ深さ範囲を作る。
+		const Matrix44f model{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 2.0f, 2.0f, 2.0f }, Quaternion::FromRotationX(1.22f), Vector3f{ 0.0f, 0.0f, -1.9f }) };
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle handle{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, model) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_EQ(scene.InstanceCount(), 1u);
+
+		// カリングは通す(near またぎでも境界球は視錐台内)。フラスタムは通常どおり。
+		MeshletCullViewParams view{};
+		BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
+		view.cameraPos = CameraPositionFromWorldToView(worldToView);
+		float m[16];
+		std::memcpy(m, &viewToClip, sizeof(m));
+		view.lodScale = 0.5f * 64.0f * m[5];
+		view.lodPixelThreshold = 0.0f;
+
+		MeshletCullPass cull{ *_device, *_shaders };
+		VisBufferPass hwRaster{ *_device, *_shaders };
+		VisBufferSwRasterPass swRaster{ *_device, *_shaders };
+		RenderGraph graph{ *_device, *_pool };
+		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+		const VisBufferOutput hwVis{ hwRaster.AddPass(graph, 64, 64, scene, outputs, viewProj) };
+		const VisBufferOutput swVis{ swRaster.AddPass(graph, 64, 64, scene, outputs, viewProj) };
+
+		const rhi::BufferHandle hwReadback{ _device->CreateBuffer({ .sizeInBytes = 64 * 256,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"HwVisReadback" }) };
+		const rhi::BufferHandle swReadback{ _device->CreateBuffer({ .sizeInBytes = 64 * 256,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"SwVisReadback" }) };
+		const auto importReadback = [&](const char8_t* name, rhi::BufferHandle buffer)
+		{
+			return graph.ImportBuffer(name, buffer,
+				rhi::BufferDesc{ .sizeInBytes = 64 * 256, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst);
+		};
+		const RGBufferHandle hwHandle{ importReadback(u8"HwVisReadback", hwReadback) };
+		const RGBufferHandle swHandle{ importReadback(u8"SwVisReadback", swReadback) };
+		struct CmpCopyPassData { RGTextureSRV hw{}; RGTextureSRV sw{}; };
+		graph.AddComputePass<CmpCopyPassData>(u8"NearClipReadbackCopy",
+			[&](ComputePassBuilder& builder, CmpCopyPassData& data)
+			{
+				data.hw = builder.Read(graph.CreateSRV(hwVis.visBuffer), rhi::PipelineAccess::CopySrc);
+				data.sw = builder.Read(graph.CreateSRV(swVis.visBuffer), rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(hwHandle, rhi::PipelineAccess::CopyDst);
+				(void)builder.Write(swHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[hwReadback, swReadback, hwTex = hwVis.visBuffer, swTex = swVis.visBuffer](
+				const RenderGraphRegistry& registry, const CmpCopyPassData&, rhi::CommandContext& ctx)
+			{
+				ctx.CopyTextureToBuffer(hwReadback, 0, registry.GetTexture(hwTex), 0, 0);
+				ctx.CopyTextureToBuffer(swReadback, 0, registry.GetTexture(swTex), 0, 0);
+			});
+
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+
+		const auto* hw{ static_cast<const uint32_t*>(_device->GetMappedAddress(hwReadback)) };
+		const auto* sw{ static_cast<const uint32_t*>(_device->GetMappedAddress(swReadback)) };
+		uint32_t hwCovered{ 0 };
+		uint32_t swCovered{ 0 };
+		for (uint32_t i{ 0 }; i < 64 * 64; ++i)
+		{
+			hwCovered += (hw[i] != 0) ? 1u : 0u;
+			swCovered += (sw[i] != 0) ? 1u : 0u;
+		}
+		// near またぎのクアッドは画面のかなりの面積を覆う(前提が崩れていないことの確認)。
+		ASSERT_GT(hwCovered, 200u) << "HW 基準の被覆が小さすぎ(near またぎ配置になっていない)";
+		// **本題**: SW は near またぎ三角形を落とさず切って描くので、HW 被覆の過半を必ず埋める。
+		// 修正前(またぎ三角形を丸ごとスキップ)は swCovered≈0 でここで確定的に失敗した。
+		EXPECT_GE(swCovered * 2u, hwCovered)
+			<< "SW が near またぎ三角形を落として穴になっている(hw=" << hwCovered << " sw=" << swCovered << ")";
+
+		meshes.ReleaseMesh(handle);
+		_device->DestroyBuffer(swReadback);
+		_device->DestroyBuffer(hwReadback);
+	}
+
+	/**
+	* **Hi-Z オクルージョンカリング**(Phase A の核心)。手前のオクルーダの後ろのインスタンスが可視集合から
+	* 消えることを実 GPU で主張する。1 グラフ完結: cull1(occlusion off)→ VisBuffer ラスタで深度 →
+	* HzbPass で Hi-Z 生成 → cull2(occlusion on・同じ Hi-Z を引く)。手動テクスチャ用意は不要。
+	*
+	* 符号の罠(reverse-Z + Min reduction)の回帰網。occlusion off の cull1 は 2 インスタンス可視、
+	* occlusion on の cull2 は手前 1 個だけ = 後ろが Hi-Z で隠れて消える。
+	*/
+	TEST_F(MeshletVisBufferTest, HzbOcclusionCullsHiddenInstance)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"VisBufferOcclusionQuad");
+		ASSERT_TRUE(_resource.HasMeshlets());
+		_uploads->Flush();
+
+		// 実カメラ(0,0,-2)が +Z を向く。手前は **画面全体を覆う大きなオクルーダ**(z=0.5・20倍)、
+		// 奥は小さいクアッド(z=4.5・中心)。奥の AABB が触る全テクセルが手前で被覆される = 完全に隠れる。
+		// (オクルーダを画面全域にしないと、奥の AABB が未被覆テクセル(深度0=最遠)を拾って保守的に可視になる。)
+		// この単体クアッドは画面の ~13% を覆い occlusion の「粗い mip 保守化」に掛かるため、テストは
+		// occlusionMinHzbTexels を小さくして保守化を無効化する(実シーンは 1 オブジェクト = 多数の小 meshlet)。
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+		const Matrix44f occluderTransform{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 20.0f, 20.0f, 1.0f }, Quaternion::Identity, Vector3f::Zero) }; // z=0.5・画面全体
+		const Matrix44f behindTransform{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 4.0f }) }; // z=4.5・中心
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle front{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, occluderTransform) };
+		const MeshHandle back{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, behindTransform) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_EQ(scene.InstanceCount(), 2u);
+
+		const auto makeCullView = [&](bool occlusion, RGTextureHandle hzb, uint16_t hzbLevels)
+		{
+			MeshletCullViewParams v{};
+			BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
+			v.cameraPos = CameraPositionFromWorldToView(worldToView);
+			float m[16];
+			std::memcpy(m, &viewToClip, sizeof(m));
+			v.lodScale = 0.5f * 64.0f * m[5];
+			v.lodPixelThreshold = 0.0f; // 常に LOD0(決定性)
+			if (occlusion)
+			{
+				v.prevViewProj = viewProj; // 静止 = 前フレーム行列 = 今フレーム
+				v.hzb = hzb;
+				v.hzbWidth = HzbPass::HalfDimension(64);
+				v.hzbHeight = HzbPass::HalfDimension(64);
+				v.hzbMipCount = hzbLevels;
+				v.occlusionEnabled = true;
+				v.occlusionMinHzbTexels = 4; // 粗い mip 保守化を実質無効化(小さい合成シーンで隠蔽を検証するため)
+			}
+			return v;
+		};
+
+		MeshletCullPass cull{ *_device, *_shaders };
+		VisBufferPass visBuffer{ *_device, *_shaders };
+		HzbPass hzbPass{ *_device, *_shaders };
+		RenderGraph graph{ *_device, *_pool };
+
+		// cull1(occlusion off)→ ラスタで深度 → Hi-Z 生成 → cull2(occlusion on・その Hi-Z を引く)。
+		const MeshletCullOutputs out1{ cull.AddPasses(graph, scene, makeCullView(false, RGTextureHandle{}, 0)) };
+		const VisBufferOutput vis1{ visBuffer.AddPass(graph, 64, 64, scene, out1, viewProj) };
+		const HzbResult hzb{ hzbPass.AddPass(graph, vis1.depth, 64, 64) };
+		const MeshletCullOutputs out2{ cull.AddPasses(graph, scene, makeCullView(true, hzb.texture, hzb.mipLevels)) };
+
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = 32,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"OcclusionReadback" }) };
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"OcclusionReadback", readback,
+			rhi::BufferDesc{ .sizeInBytes = 32, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct OcclusionReadbackData
+		{
+			RGBufferReadAccess counters1{};
+			RGBufferReadAccess counters2{};
+		};
+		graph.AddComputePass<OcclusionReadbackData>(u8"OcclusionReadbackCopy",
+			[&](ComputePassBuilder& builder, OcclusionReadbackData& data)
+			{
+				data.counters1 = builder.Read(out1.counters, rhi::PipelineAccess::CopySrc);
+				data.counters2 = builder.Read(out2.counters, rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback](const RenderGraphRegistry& registry, const OcclusionReadbackData& data, rhi::CommandContext& ctx)
+			{
+				ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.counters1), 0, 16);
+				ctx.CopyBuffer(readback, 16, registry.GetBuffer(data.counters2), 0, 16);
+			});
+
+		graph.Compile();
+		const rhi::SyncPoint syncPoint{ graph.Execute() };
+		_device->WaitCpu(syncPoint);
+
+		uint32_t counters[8]{};
+		std::memcpy(counters, _device->GetMappedAddress(readback), sizeof(counters));
+		// counters[0/1] = cull1(occlusion off): 可視インスタンス数 / 合計スロット数。
+		EXPECT_EQ(counters[0], 2u) << "occlusion off: 手前も奥も可視";
+		EXPECT_EQ(counters[1], 2u) << "occlusion off: 2 メッシュレット";
+		// counters[4/5] = cull2(occlusion on): 奥が Hi-Z で隠れて消える。
+		EXPECT_EQ(counters[4], 1u) << "occlusion on: 手前 1 個だけ可視(奥は隠れて消える)";
+		EXPECT_EQ(counters[5], 1u) << "occlusion on: 1 メッシュレット";
+
+		meshes.ReleaseMesh(back);
+		meshes.ReleaseMesh(front);
+		_device->DestroyBuffer(readback);
+	}
+
+	/**
+	* **二相オクルージョン(Phase B)が disocclusion を同フレームで復活させる**回帰網。
+	* 前フレームにオクルーダが居た(= prev HZB はそれで奥を隠す)が、今フレームでオクルーダが消えた
+	* (disocclusion)状況を作る。**Phase A(単相)は prev HZB のまま奥を消す**(1 フレーム遅延)。
+	* **Phase B(二相)は相1 深度から今フレーム Hi-Z(hzb1)を作り直し、相2 で奥を復活させる**。
+	* 1 グラフ完結: オクルーダのみ描画→prev HZB / Phase A=cull(prev HZB) / Phase B=cull1(prev HZB)→ラスタ→hzb1→cull2(hzb1)。
+	*/
+	TEST_F(MeshletVisBufferTest, TwoPhaseRevealsDisoccludedInstance)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"VisBufferDisocclusionQuad");
+		ASSERT_TRUE(_resource.HasMeshlets());
+		_uploads->Flush();
+
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+		const Matrix44f occluderTransform{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 20.0f, 20.0f, 1.0f }, Quaternion::Identity, Vector3f::Zero) }; // z=0.5・画面全体
+		const Matrix44f behindTransform{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 4.0f }) }; // z=4.5・中心
+
+		// occlusion 判定用ビュー(奥だけを判定)。occlusionMinHzbTexels を下げて粗い mip 保守化を無効化。
+		const auto makeCullView = [&](RGTextureHandle hzb, uint16_t levels)
+		{
+			MeshletCullViewParams v{};
+			BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
+			v.cameraPos = CameraPositionFromWorldToView(worldToView);
+			float m[16];
+			std::memcpy(m, &viewToClip, sizeof(m));
+			v.lodScale = 0.5f * 64.0f * m[5];
+			v.lodPixelThreshold = 0.0f;
+			v.prevViewProj = viewProj; // 静止
+			v.hzb = hzb;
+			v.hzbWidth = HzbPass::HalfDimension(64);
+			v.hzbHeight = HzbPass::HalfDimension(64);
+			v.hzbMipCount = levels;
+			v.occlusionEnabled = true;
+			v.occlusionMinHzbTexels = 4;
+			return v;
+		};
+
+		// 前フレーム相当のオクルーダのみのシーン(prev HZB を作るため)。今フレームはオクルーダが消える。
+		MeshFeature occMeshes{ *_device };
+		const MeshHandle occ{ occMeshes.AcquireMesh(_resource, { MakeDefaultBinding() }, occluderTransform) };
+		MeshletScene occScene{ *_device };
+		occScene.Update(occMeshes);
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle back{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, behindTransform) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+
+		MeshletCullPass cull{ *_device, *_shaders };
+		VisBufferPass visBuffer{ *_device, *_shaders };
+		HzbPass hzbPass{ *_device, *_shaders };
+		HzbPass phase1Hzb{ *_device, *_shaders };
+		RenderGraph graph{ *_device, *_pool };
+
+		// prev HZB: オクルーダを occlusion 無しでラスタ → 深度 → HZB(= 前フレームにオクルーダが居た状態)。
+		MeshletCullViewParams occView{};
+		BuildMeshletFrustumPlanes(viewProj, occView.frustumPlanes);
+		occView.cameraPos = CameraPositionFromWorldToView(worldToView);
+		{
+			float m[16];
+			std::memcpy(m, &viewToClip, sizeof(m));
+			occView.lodScale = 0.5f * 64.0f * m[5];
+		}
+		occView.lodPixelThreshold = 0.0f;
+		const MeshletCullOutputs occCull{ cull.AddPasses(graph, occScene, occView) };
+		const VisBufferOutput occVis{ visBuffer.AddPass(graph, 64, 64, occScene, occCull, viewProj) };
+		const HzbResult prevHzb{ hzbPass.AddPass(graph, occVis.depth, 64, 64) };
+
+		// Phase A(単相): 奥を prev HZB で判定 → 消える(disocclusion 遅延)。
+		const MeshletCullOutputs cullA{ cull.AddPasses(graph, scene, makeCullView(prevHzb.texture, prevHzb.mipLevels)) };
+
+		// Phase B: 相1(prev HZB)→ ラスタ(奥は消えるので空)→ hzb1(全 far)→ 相2(hzb1)→ 奥が復活。
+		const MeshletCullOutputs cull1{ cull.AddPasses(graph, scene, makeCullView(prevHzb.texture, prevHzb.mipLevels)) };
+		const VisBufferOutput vis1{ visBuffer.AddPass(graph, 64, 64, scene, cull1, viewProj) };
+		const HzbResult hzb1{ phase1Hzb.AddPass(graph, vis1.depth, 64, 64) };
+		const MeshletCullOutputs cull2{ cull.AddPasses(graph, scene, makeCullView(hzb1.texture, hzb1.mipLevels)) };
+
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = 32,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"DisocclusionReadback" }) };
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"DisocclusionReadback", readback,
+			rhi::BufferDesc{ .sizeInBytes = 32, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct DisoccData { RGBufferReadAccess a{}; RGBufferReadAccess b{}; };
+		graph.AddComputePass<DisoccData>(u8"DisocclusionReadbackCopy",
+			[&](ComputePassBuilder& builder, DisoccData& data)
+			{
+				data.a = builder.Read(cullA.counters, rhi::PipelineAccess::CopySrc);
+				data.b = builder.Read(cull2.counters, rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback](const RenderGraphRegistry& registry, const DisoccData& data, rhi::CommandContext& ctx)
+			{
+				ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.a), 0, 16);
+				ctx.CopyBuffer(readback, 16, registry.GetBuffer(data.b), 0, 16);
+			});
+
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+
+		uint32_t counters[8]{};
+		std::memcpy(counters, _device->GetMappedAddress(readback), sizeof(counters));
+		// Phase A(単相): prev HZB のオクルーダで奥が隠れたまま = 消える(1 フレーム遅延)。
+		EXPECT_EQ(counters[0], 0u) << "Phase A: disocclusion 遅延で奥が消える(prev HZB のオクルーダのまま)";
+		// Phase B(二相): 相1 で奥は消えるが、hzb1 は空(far)なので相2 で復活 = 同フレームで見える。
+		EXPECT_EQ(counters[4], 1u) << "Phase B: 相2 が hzb1(空)で奥を復活させる(disocclusion を同フレーム解消)";
+
+		meshes.ReleaseMesh(back);
+		occMeshes.ReleaseMesh(occ);
+		_device->DestroyBuffer(readback);
+	}
+
+	/**
+	* **不変条件: オクルージョンカリングは絵(深度)を変えてはならない**。二相 render-once の最終深度が
+	* 「オクルージョン完全 OFF」の深度と**バイト一致**することを、disocclusion シナリオ(前フレームは全面
+	* オクルーダ・今フレームは消滅)+前フレーム別カメラ(reprojection 込み)で実 GPU 主張する。
+	* 二相の経路(退避 → hzb1 → 復活 → **追記詰め**([n1,n1+n2))→ slotBase 付き追記ラスタ)を丸ごと通し、
+	* 相2が実際に働いたこと(counters[byte12] = 復活数 > 0)も主張する(空振りの偽緑を防ぐ)。
+	*/
+	TEST_F(MeshletVisBufferTest, TwoPhaseDepthMatchesNoOcclusion)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"TwoPhaseInvariantQuad");
+		_uploads->Flush();
+
+		// カメラ2つ: 前フレーム P0(横に 0.25 ずらす = prevViewProj が現フレームと異なる)・今フレーム P1。
+		const auto makeViewProj = [](float cameraX)
+		{
+			const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f),
+				Vector3f{ cameraX, 0.0f, -2.0f }) };
+			const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+			const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+			return viewToClip * worldToView;
+		};
+		const Matrix44f viewProj0{ makeViewProj(0.25f) }; // 前フレーム
+		const Matrix44f viewProj1{ makeViewProj(0.0f) };  // 今フレーム
+		const Vector3f cameraPos1{ 0.0f, 0.0f, -2.0f };
+
+		const Matrix44f occluderTransform{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 20.0f, 20.0f, 1.0f }, Quaternion::Identity, Vector3f::Zero) };
+		const Matrix44f behindTransform{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 2.0f, 2.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 4.0f }) };
+
+		// 前フレームのシーン = オクルーダのみ / 今フレームのシーン = 奥クアッドのみ(オクルーダ消滅)。
+		MeshFeature occMeshes{ *_device };
+		const MeshHandle occ{ occMeshes.AcquireMesh(_resource, { MakeDefaultBinding() }, occluderTransform) };
+		MeshletScene occScene{ *_device };
+		occScene.Update(occMeshes);
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle back{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, behindTransform) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
+		ASSERT_GT(capacity, 0u);
+
+		const auto makeView = [&](const Matrix44f& viewProj, RGTextureHandle hzb, uint16_t levels,
+			const Matrix44f& prevViewProj)
+		{
+			MeshletCullViewParams v{};
+			BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
+			v.cameraPos = cameraPos1;
+			const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+			float m[16];
+			std::memcpy(m, &viewToClip, sizeof(m));
+			v.lodScale = 0.5f * 64.0f * m[5];
+			v.lodPixelThreshold = 0.0f;
+			v.prevViewProj = prevViewProj;
+			if (hzb.IsValid())
+			{
+				v.hzb = hzb;
+				v.hzbWidth = HzbPass::HalfDimension(64);
+				v.hzbHeight = HzbPass::HalfDimension(64);
+				v.hzbMipCount = levels;
+				v.occlusionEnabled = true;
+				v.occlusionMinHzbTexels = 4;
+			}
+			return v;
+		};
+
+		MeshletCullPass cull{ *_device, *_shaders };
+		VisBufferPass raster{ *_device, *_shaders };
+		HzbPass hzbPass{ *_device, *_shaders };
+		HzbPass phase1Hzb{ *_device, *_shaders };
+		RenderGraph graph{ *_device, *_pool };
+
+		// ---- 前フレーム(P0): オクルーダを描いて prev HZB を生成。 ----
+		const MeshletCullOutputs occCull{ cull.AddPasses(graph, occScene,
+			makeView(viewProj0, RGTextureHandle{}, 0, viewProj0)) };
+		const VisBufferOutput occVis{ raster.AddPass(graph, 64, 64, occScene, occCull, viewProj0) };
+		const HzbResult prevHzb{ hzbPass.AddPass(graph, occVis.depth, 64, 64) };
+
+		// ---- (a) リファレンス: 今フレーム(P1)・オクルージョン OFF。 ----
+		const MeshletCullOutputs refCull{ cull.AddPasses(graph, scene,
+			makeView(viewProj1, RGTextureHandle{}, 0, viewProj1)) };
+		const VisBufferOutput refVis{ raster.AddPass(graph, 64, 64, scene, refCull, viewProj1) };
+
+		// ---- (b) 二相: 相1(prev HZB × 前フレーム行列)→ hzb1 → 相2(復活+追記詰め)→ 追記ラスタ。 ----
+		MeshletCullViewParams phase1View{ makeView(viewProj1, prevHzb.texture, prevHzb.mipLevels, viewProj0) };
+		phase1View.twoPhaseDeferred = true;
+		const MeshletCullOutputs cull1{ cull.AddPasses(graph, scene, phase1View) };
+		const VisBufferOutput vis1{ raster.AddPass(graph, 64, 64, scene, cull1, viewProj1) };
+		const HzbResult hzb1{ phase1Hzb.AddPass(graph, vis1.depth, 64, 64) };
+		const MeshletCullViewParams hzb1View{ makeView(viewProj1, hzb1.texture, hzb1.mipLevels, viewProj1) };
+		const MeshletDeferredCullOutputs deferredOut{ cull.AddDeferredCullPass(graph, scene, cull1, hzb1View) };
+		ASSERT_TRUE(deferredOut.meshDispatchArgs.IsValid());
+		raster.AddAppendPass(graph, scene, cull1.visibleList, deferredOut.meshDispatchArgs, cull1.counters,
+			capacity, vis1, viewProj1);
+
+		// ---- readback: 深度2枚(64x64 D32 = 行 256B ぴったり)+ counters(16B)。 ----
+		constexpr uint64_t kDepthBytes{ 64ull * 256 };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = kDepthBytes * 2 + 16,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"TwoPhaseInvariantReadback" }) };
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"TwoPhaseInvariantReadback", readback,
+			rhi::BufferDesc{ .sizeInBytes = kDepthBytes * 2 + 16,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct CopyData
+		{
+			RGTextureSRV refDepth{};
+			RGTextureSRV twoPhaseDepth{};
+			RGBufferReadAccess counters{};
+		};
+		graph.AddComputePass<CopyData>(u8"TwoPhaseInvariantCopy",
+			[&](ComputePassBuilder& builder, CopyData& data)
+			{
+				data.refDepth = builder.Read(graph.CreateSRV(refVis.depth), rhi::PipelineAccess::CopySrc);
+				data.twoPhaseDepth = builder.Read(graph.CreateSRV(vis1.depth), rhi::PipelineAccess::CopySrc);
+				data.counters = builder.Read(cull1.counters, rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback, refTex = refVis.depth, twoPhaseTex = vis1.depth](
+				const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+			{
+				ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(refTex), 0, 0);
+				ctx.CopyTextureToBuffer(readback, kDepthBytes, registry.GetTexture(twoPhaseTex), 0, 0);
+				ctx.CopyBuffer(readback, kDepthBytes * 2, registry.GetBuffer(data.counters), 0, 16);
+			});
+
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+
+		const auto* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+		const auto* refDepth{ reinterpret_cast<const float*>(bytes) };
+		uint32_t nonFar{ 0 };
+		for (uint32_t i = 0; i < 64 * 64; ++i)
+		{
+			if (refDepth[i] != 0.0f) { ++nonFar; }
+		}
+		EXPECT_GT(nonFar, 32u) << "リファレンス深度に幾何が無い(テストシーンが不成立 = 空振り)";
+
+		const auto* counters{ reinterpret_cast<const uint32_t*>(bytes + kDepthBytes * 2) };
+		EXPECT_GT(counters[3], 0u) << "相2 の復活数(counters[byte12])が 0 = 二相経路を通っていない(空振り)";
+
+		EXPECT_EQ(0, std::memcmp(bytes, bytes + kDepthBytes, kDepthBytes))
+			<< "二相オクルージョンの最終深度がオクルージョン OFF と不一致(over-cull または二重描画)";
+
+		meshes.ReleaseMesh(back);
+		occMeshes.ReleaseMesh(occ);
+		_device->DestroyBuffer(readback);
+	}
+
+	/**
+	* シャドウ meshlet 化の一気通貫: **ortho ライトビュー(標準 Z)のカリング(orthoLod=テクセル基準 LOD・
+	* コーン無効)→ depth-only メッシュシェーダラスタ**が期待深度を書くことを実 GPU で主張する。
+	* ライト = (0,0,-5) から +Z を見る平行光。クアッド(world z=0.5)までの前方距離 5.5 / far 10 = 深度 0.55。
+	* BuildMeshletFrustumPlanesStandardZ(標準 Z 抽出)が壊れると 1 画素も描かれず落ちる(符号の回帰網)。
+	*/
+	TEST_F(MeshletVisBufferTest, MeshletShadowDepthRastersOrthoLightView)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"MeshletShadowQuad");
+		_uploads->Flush();
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle handle{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_GT(scene.VisibleMeshletCapacity(), 0u);
+
+		// 平行光のライト空間(標準 Z): eye=(0,0,-5) から +Z を見る。ortho 半径 2 / far 10。
+		constexpr float kOrthoRadius{ 2.0f };
+		constexpr float kFarZ{ 10.0f };
+		constexpr uint32_t kResolution{ 64 };
+		const Matrix44f lightViewProj{ MakeOrthoStandardZ(kOrthoRadius, kFarZ)
+			* MakeLightView(Vector3f{ 1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
+				Vector3f{ 0.0f, 0.0f, -1.0f }, Vector3f{ 0.0f, 0.0f, -5.0f }) };
+
+		MeshletCullViewParams cullView{};
+		BuildMeshletFrustumPlanesStandardZ(lightViewProj, cullView.frustumPlanes);
+		cullView.orthoLod = true;
+		cullView.coneCullEnabled = false; // シャドウ = CullMode::None(片面キャスター)と整合
+		// lodScale = 1/texelWorldSize(テクセル = 2*radius/解像度)。
+		cullView.lodScale = static_cast<float>(kResolution) / (2.0f * kOrthoRadius);
+		cullView.lodPixelThreshold = 0.0f; // LOD0 固定
+
+		MeshletCullPass cull{ *_device, *_shaders };
+		MeshletShadowPass shadowPass{ *_device, *_shaders };
+		RenderGraph graph{ *_device, *_pool };
+
+		const MeshletCullOutputs cullOutputs{ cull.AddPasses(graph, scene, cullView) };
+		ASSERT_GT(cullOutputs.capacity, 0u);
+
+		rhi::TextureDesc depthDesc{};
+		depthDesc.width = kResolution;
+		depthDesc.height = kResolution;
+		depthDesc.format = rhi::TextureFormat::D32_Float;
+		depthDesc.usage = rhi::TextureUsage::DepthStencil | rhi::TextureUsage::ShaderResource;
+		depthDesc.clearDepth = 1.0f; // 標準 Z: far=1
+		const RGTextureHandle shadowMap{ graph.CreateTexture(u8"MeshletShadowMap", depthDesc) };
+
+		struct ShadowPassData
+		{
+			RGTextureHandle depth{};
+			MeshletShadowDraw draw{};
+		};
+		graph.AddRasterPass<ShadowPassData>(u8"MeshletShadowCascade",
+			[&](RasterPassBuilder& builder, ShadowPassData& data)
+			{
+				data.depth = builder.UseDepthTarget(graph.CreateDSV(shadowMap),
+					rhi::DepthStencilTargetAction::Clear_Store, 1.0f);
+				data.draw = shadowPass.Declare(builder, scene, cullOutputs);
+			},
+			[&shadowPass, lightViewProj](
+				const RenderGraphRegistry& registry, const ShadowPassData& data, rhi::CommandContext& ctx)
+			{
+				shadowPass.ExecuteDepth(registry, data.draw, ctx, lightViewProj);
+			});
+
+		constexpr uint64_t kDepthBytes{ kResolution * kResolution * 4ull };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = kDepthBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"MeshletShadowReadback" }) };
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"MeshletShadowReadback", readback,
+			rhi::BufferDesc{ .sizeInBytes = kDepthBytes,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct CopyData
+		{
+			RGTextureSRV depth{};
+		};
+		graph.AddComputePass<CopyData>(u8"MeshletShadowCopy",
+			[&](ComputePassBuilder& builder, CopyData& data)
+			{
+				data.depth = builder.Read(graph.CreateSRV(shadowMap), rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback, shadowMap](const RenderGraphRegistry& registry, const CopyData&, rhi::CommandContext& ctx)
+			{
+				ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(shadowMap), 0, 0);
+			});
+
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+
+		const auto* depth{ static_cast<const float*>(_device->GetMappedAddress(readback)) };
+		// 中心画素 = クアッド(前方距離 5.5 / far 10 = 0.55。定数バイアス 32ULP は誤差内)。
+		const float center{ depth[(kResolution / 2) * kResolution + (kResolution / 2)] };
+		EXPECT_NEAR(center, 0.55f, 2.0e-3f) << "ortho ライトビューの深度が期待値と不一致";
+		// 四隅はクアッド外(ortho 半径 2 に対しクアッド ±0.5)= クリア値のまま。
+		EXPECT_EQ(depth[0], 1.0f);
+		uint32_t written{ 0 };
+		for (uint32_t i = 0; i < kResolution * kResolution; ++i)
+		{
+			if (depth[i] < 1.0f) { ++written; }
+		}
+		EXPECT_GT(written, 16u) << "シャドマップに十分な画素が描かれていない(カリング/ラスタのどこかが空振り)";
+
+		meshes.ReleaseMesh(handle);
+		_device->DestroyBuffer(readback);
+	}
+
+	/**
+	* シャドウカリングの不変条件: **coneCullEnabled=false は裏向き(backfacing)クラスタを落とさない**。
+	* ライトをクアッドの裏側(コーン軸 -Z に対し +Z 側)に置くと、コーン有効ならカリングされる配置で、
+	* 無効(シャドウの既定)なら生き残ることを counters[byte8](詰め後の生存クラスタ数)で両側主張する
+	* (片方だけだと「コーンがそもそも効いていない」偽緑を見逃す)。シャドウは CullMode::None で
+	* 片面キャスター(カーテン等の一枚板)を拾う契約なので、コーンで落とすと影が欠ける。
+	*/
+	TEST_F(MeshletVisBufferTest, MeshletShadowCullKeepsBackfacingClusters)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"MeshletShadowConeQuad");
+		_uploads->Flush();
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle handle{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_GT(scene.VisibleMeshletCapacity(), 0u);
+
+		// ライト = (0,0,5) から -Z を見る透視(標準 Z)。クアッド(コーン軸 -Z)の裏側。
+		const Vector3f lightPos{ 0.0f, 0.0f, 5.0f };
+		const Matrix44f lightViewProj{ MakePerspectiveStandardZ(1.0471976f, 0.1f, 20.0f)
+			* MakeLightView(Vector3f{ -1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
+				Vector3f{ 0.0f, 0.0f, 1.0f }, lightPos) };
+
+		const auto runCull = [&](const bool coneCullEnabled) -> uint32_t
+		{
+			MeshletCullViewParams cullView{};
+			BuildMeshletFrustumPlanesStandardZ(lightViewProj, cullView.frustumPlanes);
+			cullView.cameraPos = lightPos;
+			cullView.coneCullEnabled = coneCullEnabled;
+			cullView.lodScale = 0.5f * 64.0f; // fov 60° 相当の換算(このテストでは LOD に影響なし)
+			cullView.lodPixelThreshold = 0.0f;
+
+			MeshletCullPass cull{ *_device, *_shaders };
+			RenderGraph graph{ *_device, *_pool };
+			const MeshletCullOutputs cullOutputs{ cull.AddPasses(graph, scene, cullView) };
+
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = 16,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+				.debugName = u8"MeshletShadowConeReadback" }) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"MeshletShadowConeReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = 16,
+					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData
+			{
+				RGBufferReadAccess counters{};
+			};
+			graph.AddComputePass<CopyData>(u8"MeshletShadowConeCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.counters = builder.Read(cullOutputs.counters, rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.counters), 0, 16);
+				});
+
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			uint32_t survivors{ 0 };
+			std::memcpy(&survivors, static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) + 8, 4);
+			_device->DestroyBuffer(readback);
+			return survivors;
+		};
+
+		EXPECT_EQ(runCull(true), 0u)
+			<< "コーン有効で裏向きクラスタが生き残った(テスト配置がコーンを踏んでいない = 偽緑の疑い)";
+		EXPECT_GE(runCull(false), 1u)
+			<< "コーン無効(シャドウ既定)で裏向きクラスタが落ちた(片面キャスターの影が欠ける)";
+
+		meshes.ReleaseMesh(handle);
+	}
+
+	/**
+	* **不変条件: シャドウの二相オクルージョンは影(深度)を変えてはならない**。ortho 標準 Z のライトビューで
+	* disocclusion シナリオ(前フレーム = 全面オクルーダ・今フレーム = 消滅)+前フレーム別ライト行列
+	* (SDSM/スナップの再投影相当)を組み、二相チェーン(相1 = prev HZB(Max)で退避 → 相1深度から
+	* hzb1(Max)→ 相2復活+追記詰め → slotBase 付き追記ラスタ)の最終深度が「オクルージョン OFF」と
+	* **バイト一致**することを実 GPU で主張する。復活数 counters[byte12] > 0 で空振りの偽緑も防ぐ。
+	* ここが壊れる= 実機では「影がフレーム遅れで欠ける/瞬く」(over-cull)。
+	*/
+	TEST_F(MeshletVisBufferTest, MeshletShadowTwoPhaseDepthMatchesNoOcclusion)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"ShadowTwoPhaseQuad");
+		_uploads->Flush();
+
+		constexpr uint32_t kResolution{ 64 };
+		constexpr float kOrthoRadius{ 2.0f };
+		constexpr float kFarZ{ 10.0f };
+		// ライト行列 2 つ: 前フレーム P0(x+0.25 ずれ = 再投影を実際に踏む)・今フレーム P1。
+		const auto makeLightViewProj = [&](float eyeX)
+		{
+			return MakeOrthoStandardZ(kOrthoRadius, kFarZ)
+				* MakeLightView(Vector3f{ 1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
+					Vector3f{ 0.0f, 0.0f, -1.0f }, Vector3f{ eyeX, 0.0f, -5.0f });
+		};
+		const Matrix44f lightViewProj0{ makeLightViewProj(0.25f) };
+		const Matrix44f lightViewProj1{ makeLightViewProj(0.0f) };
+
+		// 前フレームのシーン = ライト窓全面を覆うオクルーダ / 今フレーム = 奥クアッドのみ(オクルーダ消滅)。
+		const Matrix44f occluderTransform{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 20.0f, 20.0f, 1.0f }, Quaternion::Identity, Vector3f::Zero) };
+		// 奥クアッドは**小さく**: footprint が粗 mip 保守化(occlusionMinHzbTexels)を踏むと「保守的に可視」
+		// で退避されず、二相経路を通らない(scale 2 で実際に踏んだ = counters[byte12]==0)。
+		// scale 0.6 → 球半径 0.42 world → HZB(32²)で mip2〜3 = minTexels 4 を満たし判定が実行される。
+		const Matrix44f behindTransform{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 0.6f, 0.6f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 3.5f } ) };
+
+		MeshFeature occMeshes{ *_device };
+		const MeshHandle occ{ occMeshes.AcquireMesh(_resource, { MakeDefaultBinding() }, occluderTransform) };
+		MeshletScene occScene{ *_device };
+		occScene.Update(occMeshes);
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle back{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, behindTransform) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_GT(scene.VisibleMeshletCapacity(), 0u);
+
+		const auto makeView = [&](const Matrix44f& viewProj, RGTextureHandle hzb, uint16_t levels,
+			const Matrix44f& hzbViewProj, const bool twoPhase)
+		{
+			MeshletCullViewParams v{};
+			BuildMeshletFrustumPlanesStandardZ(viewProj, v.frustumPlanes);
+			v.orthoLod = true;
+			v.coneCullEnabled = false;
+			v.lodScale = static_cast<float>(kResolution) / (2.0f * kOrthoRadius);
+			v.lodPixelThreshold = 0.0f;
+			if (hzb.IsValid())
+			{
+				v.hzb = hzb;
+				v.hzbWidth = HzbPass::HalfDimension(kResolution);
+				v.hzbHeight = HzbPass::HalfDimension(kResolution);
+				v.hzbMipCount = levels;
+				v.occlusionEnabled = true;
+				v.occlusionOrtho = true; // 標準 Z: Max 縮小 HZB・nearest > farthest 判定
+				v.occlusionMinHzbTexels = 4;
+				v.prevViewProj = hzbViewProj;
+				v.twoPhaseDeferred = twoPhase;
+			}
+			return v;
+		};
+
+		MeshletCullPass cull{ *_device, *_shaders };
+		MeshletShadowPass shadowPass{ *_device, *_shaders };
+		HzbPass prevHzbPass{ *_device, *_shaders };
+		HzbPass curHzbPass{ *_device, *_shaders };
+		RenderGraph graph{ *_device, *_pool };
+
+		const uint16_t hzbLevels{ HzbPass::ComputeLevelCount(kResolution, kResolution) };
+		const auto makeShadowMap = [&](const char8_t* name)
+		{
+			rhi::TextureDesc desc{};
+			desc.width = kResolution;
+			desc.height = kResolution;
+			desc.format = rhi::TextureFormat::D32_Float;
+			desc.usage = rhi::TextureUsage::DepthStencil | rhi::TextureUsage::ShaderResource;
+			desc.clearDepth = 1.0f; // 標準 Z: far=1
+			return graph.CreateTexture(name, desc);
+		};
+		const auto makeHzbTexture = [&](const char8_t* name)
+		{
+			rhi::TextureDesc desc{};
+			desc.width = HzbPass::HalfDimension(kResolution);
+			desc.height = HzbPass::HalfDimension(kResolution);
+			desc.format = rhi::TextureFormat::R32_Float;
+			desc.numMipLevels = static_cast<uint8_t>(hzbLevels);
+			desc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
+			return graph.CreateTexture(name, desc);
+		};
+		const auto addShadowRaster = [&](const MeshletScene& rasterScene, const MeshletCullOutputs& cullOut,
+			const Matrix44f& viewProj, RGTextureHandle shadowMap)
+		{
+			struct PassData
+			{
+				MeshletShadowDraw draw{};
+			};
+			graph.AddRasterPass<PassData>(u8"ShadowTwoPhaseRaster",
+				[&](RasterPassBuilder& builder, PassData& data)
+				{
+					(void)builder.UseDepthTarget(graph.CreateDSV(shadowMap),
+						rhi::DepthStencilTargetAction::Clear_Store, 1.0f);
+					data.draw = shadowPass.Declare(builder, rasterScene, cullOut);
+				},
+				[&shadowPass, viewProj](
+					const RenderGraphRegistry& registry, const PassData& data, rhi::CommandContext& ctx)
+				{
+					shadowPass.ExecuteDepth(registry, data.draw, ctx, viewProj);
+				});
+		};
+
+		// ---- 前フレーム(P0): オクルーダを描き、prev HZB(Max 縮小)を生成。 ----
+		const MeshletCullOutputs occCull{ cull.AddPasses(graph, occScene,
+			makeView(lightViewProj0, RGTextureHandle{}, 0, lightViewProj0, false)) };
+		const RGTextureHandle occMap{ makeShadowMap(u8"ShadowTwoPhaseOccMap") };
+		addShadowRaster(occScene, occCull, lightViewProj0, occMap);
+		const RGTextureHandle prevHzb{ makeHzbTexture(u8"ShadowTwoPhasePrevHzb") };
+		prevHzbPass.AddPassInto(graph, occMap, kResolution, kResolution, prevHzb, hzbLevels, SpdReduction::Max);
+
+		// ---- (a) リファレンス: 今フレーム(P1)・オクルージョン OFF。 ----
+		const MeshletCullOutputs refCull{ cull.AddPasses(graph, scene,
+			makeView(lightViewProj1, RGTextureHandle{}, 0, lightViewProj1, false)) };
+		const RGTextureHandle refMap{ makeShadowMap(u8"ShadowTwoPhaseRefMap") };
+		addShadowRaster(scene, refCull, lightViewProj1, refMap);
+
+		// ---- (b) 二相: 相1(prev HZB × P0)→ hzb1(Max)→ 相2復活+追記詰め → 追記ラスタ。 ----
+		const MeshletCullOutputs cull1{ cull.AddPasses(graph, scene,
+			makeView(lightViewProj1, prevHzb, hzbLevels, lightViewProj0, true)) };
+		const RGTextureHandle twoPhaseMap{ makeShadowMap(u8"ShadowTwoPhaseMap") };
+		addShadowRaster(scene, cull1, lightViewProj1, twoPhaseMap);
+		const RGTextureHandle hzb1{ makeHzbTexture(u8"ShadowTwoPhaseHzb1") };
+		curHzbPass.AddPassInto(graph, twoPhaseMap, kResolution, kResolution, hzb1, hzbLevels, SpdReduction::Max);
+		const MeshletCullViewParams hzb1View{ makeView(lightViewProj1, hzb1, hzbLevels, lightViewProj1, false) };
+		const MeshletDeferredCullOutputs deferredOut{ cull.AddDeferredCullPass(graph, scene, cull1, hzb1View) };
+		ASSERT_TRUE(deferredOut.meshDispatchArgs.IsValid());
+		shadowPass.AddDepthAppendPass(graph, scene, cull1, deferredOut, twoPhaseMap, lightViewProj1);
+
+		// ---- readback: 深度 2 枚(64x64 D32 = 行 256B ぴったり)+ counters(16B)。 ----
+		constexpr uint64_t kDepthBytes{ 64ull * 256 };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = kDepthBytes * 2 + 16,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"ShadowTwoPhaseReadback" }) };
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"ShadowTwoPhaseReadback", readback,
+			rhi::BufferDesc{ .sizeInBytes = kDepthBytes * 2 + 16,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct CopyData
+		{
+			RGTextureSRV refDepth{};
+			RGTextureSRV twoPhaseDepth{};
+			RGBufferReadAccess counters{};
+		};
+		graph.AddComputePass<CopyData>(u8"ShadowTwoPhaseCopy",
+			[&](ComputePassBuilder& builder, CopyData& data)
+			{
+				data.refDepth = builder.Read(graph.CreateSRV(refMap), rhi::PipelineAccess::CopySrc);
+				data.twoPhaseDepth = builder.Read(graph.CreateSRV(twoPhaseMap), rhi::PipelineAccess::CopySrc);
+				data.counters = builder.Read(cull1.counters, rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback, refMap, twoPhaseMap](
+				const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+			{
+				ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(refMap), 0, 0);
+				ctx.CopyTextureToBuffer(readback, kDepthBytes, registry.GetTexture(twoPhaseMap), 0, 0);
+				ctx.CopyBuffer(readback, kDepthBytes * 2, registry.GetBuffer(data.counters), 0, 16);
+			});
+
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+
+		const auto* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+		const auto* refDepth{ reinterpret_cast<const float*>(bytes) };
+		uint32_t written{ 0 };
+		for (uint32_t i = 0; i < 64 * 64; ++i)
+		{
+			if (refDepth[i] < 1.0f) { ++written; }
+		}
+		EXPECT_GT(written, 16u) << "リファレンス影に幾何が無い(テストシーンが不成立 = 空振り)";
+
+		const auto* counters{ reinterpret_cast<const uint32_t*>(bytes + kDepthBytes * 2) };
+		EXPECT_GT(counters[3], 0u) << "相2 の復活数(counters[byte12])が 0 = prev HZB が退避させていない(空振り)";
+
+		EXPECT_EQ(0, std::memcmp(bytes, bytes + kDepthBytes, kDepthBytes))
+			<< "シャドウ二相の最終深度がオクルージョン OFF と不一致(影の over-cull または二重描画)";
+
+		meshes.ReleaseMesh(back);
+		occMeshes.ReleaseMesh(occ);
+		_device->DestroyBuffer(readback);
+	}
+
+	/**
+	* **render-once 二相(Phase B)の deferred cull**。相1 で prev HZB に隠れたクラスタは deferredList へ退避し、
+	* 相2(AddDeferredCullPass)が hzb1(相1 で描かれず = far)で再判定して visibleList2 へ復活させる。
+	* オクルーダが消えた disocclusion で、退避 → 復活が成立することを実 GPU で主張する(各クラスタ 1 回描き)。
+	*/
+	TEST_F(MeshletVisBufferTest, RenderOnceDeferredCullRevivesDisoccludedInstance)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"RenderOnceQuad");
+		ASSERT_TRUE(_resource.HasMeshlets());
+		_uploads->Flush();
+
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+		const Matrix44f occluderTransform{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 20.0f, 20.0f, 1.0f }, Quaternion::Identity, Vector3f::Zero) };
+		const Matrix44f behindTransform{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 4.0f }) };
+
+		const auto makeCullView = [&](RGTextureHandle hzb, uint16_t levels)
+		{
+			MeshletCullViewParams v{};
+			BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
+			v.cameraPos = CameraPositionFromWorldToView(worldToView);
+			float m[16];
+			std::memcpy(m, &viewToClip, sizeof(m));
+			v.lodScale = 0.5f * 64.0f * m[5];
+			v.lodPixelThreshold = 0.0f;
+			v.prevViewProj = viewProj;
+			v.hzb = hzb;
+			v.hzbWidth = HzbPass::HalfDimension(64);
+			v.hzbHeight = HzbPass::HalfDimension(64);
+			v.hzbMipCount = levels;
+			v.occlusionEnabled = true;
+			v.occlusionMinHzbTexels = 4;
+			return v;
+		};
+
+		MeshFeature occMeshes{ *_device };
+		const MeshHandle occ{ occMeshes.AcquireMesh(_resource, { MakeDefaultBinding() }, occluderTransform) };
+		MeshletScene occScene{ *_device };
+		occScene.Update(occMeshes);
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle back{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, behindTransform) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
+
+		MeshletCullPass cull{ *_device, *_shaders };
+		VisBufferPass visBuffer{ *_device, *_shaders };
+		HzbPass hzbPass{ *_device, *_shaders };
+		HzbPass phase1Hzb{ *_device, *_shaders };
+		RenderGraph graph{ *_device, *_pool };
+
+		// prev HZB: オクルーダを描いて生成(= 前フレームにオクルーダが居た)。
+		MeshletCullViewParams occView{};
+		BuildMeshletFrustumPlanes(viewProj, occView.frustumPlanes);
+		occView.cameraPos = CameraPositionFromWorldToView(worldToView);
+		{ float m[16]; std::memcpy(m, &viewToClip, sizeof(m)); occView.lodScale = 0.5f * 64.0f * m[5]; }
+		occView.lodPixelThreshold = 0.0f;
+		const MeshletCullOutputs occCull{ cull.AddPasses(graph, occScene, occView) };
+		const VisBufferOutput occVis{ visBuffer.AddPass(graph, 64, 64, occScene, occCull, viewProj) };
+		const HzbResult prevHzb{ hzbPass.AddPass(graph, occVis.depth, 64, 64) };
+
+		// 相1: twoPhaseDeferred カリング(prev HZB)。奥は occluded → deferredList へ退避(visibleList は空)。
+		MeshletCullViewParams phase1View{ makeCullView(prevHzb.texture, prevHzb.mipLevels) };
+		phase1View.twoPhaseDeferred = true;
+		const MeshletCullOutputs cull1{ cull.AddPasses(graph, scene, phase1View) };
+		const VisBufferOutput vis1{ visBuffer.AddPass(graph, 64, 64, scene, cull1, viewProj) }; // 空(奥は退避)→ far
+		const HzbResult hzb1{ phase1Hzb.AddPass(graph, vis1.depth, 64, 64) };
+
+		// 相2: deferred を hzb1(far)で再判定 → 復活 → revivedList(+密リストへ追記詰め)。
+		MeshletCullViewParams hzb1View{ makeCullView(hzb1.texture, hzb1.mipLevels) };
+		const MeshletDeferredCullOutputs deferredOut{ cull.AddDeferredCullPass(graph, scene, cull1, hzb1View) };
+		ASSERT_TRUE(deferredOut.revivedList.IsValid());
+		const RGBufferHandle visibleList2{ deferredOut.revivedList };
+
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = static_cast<uint64_t>(capacity) * 16,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"RenderOnceReadback" }) };
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"RenderOnceReadback", readback,
+			rhi::BufferDesc{ .sizeInBytes = static_cast<uint64_t>(capacity) * 16,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct RoData { RGBufferReadAccess v2{}; RGBufferReadAccess deferred{}; };
+		graph.AddComputePass<RoData>(u8"RenderOnceCopy",
+			[&](ComputePassBuilder& builder, RoData& data)
+			{
+				data.v2 = builder.Read(visibleList2, rhi::PipelineAccess::CopySrc);
+				data.deferred = builder.Read(cull1.deferredList, rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback, capacity](const RenderGraphRegistry& registry, const RoData& data, rhi::CommandContext& ctx)
+			{
+				ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.v2), 0, static_cast<uint64_t>(capacity) * 8);
+				ctx.CopyBuffer(readback, static_cast<uint64_t>(capacity) * 8, registry.GetBuffer(data.deferred), 0, static_cast<uint64_t>(capacity) * 8);
+			});
+
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+
+		const auto* list{ static_cast<const uint32_t*>(_device->GetMappedAddress(readback)) };
+		uint32_t revived{ 0 };
+		uint32_t deferredCount{ 0 };
+		for (uint32_t s = 0; s < capacity; ++s)
+		{
+			if (list[s * 2 + 1] != 0xFFFFFFFFu) { ++revived; }
+			if (list[(capacity + s) * 2 + 1] != 0xFFFFFFFFu) { ++deferredCount; }
+		}
+		EXPECT_EQ(deferredCount, 1u) << "相1 が奥クラスタを deferredList へ退避していない(occlusion か deferred 書き込み)";
+		EXPECT_EQ(revived, 1u) << "相2 の deferred cull が disoccluded な奥クラスタを復活させていない";
+
+		meshes.ReleaseMesh(back);
+		occMeshes.ReleaseMesh(occ);
+		_device->DestroyBuffer(readback);
+	}
+
+	/**
+	* **クラスタ LOD DAG cut**(Stage B の核心)。起伏グリッド(DAG が複数段に育つ)を per-cluster cut で描き、
+	* **誤差閾値を上げると cut のクラスタ数が減る**(= 粗い LOD が選ばれる)ことを実 GPU で主張する。
+	* 可視リストの非空スロット数 = cut のクラスタ数。閾値小(細)> 閾値大(粗)、かつ両方 >0(有効被覆)。
+	*/
+	TEST_F(MeshletVisBufferTest, ClusterDagCutSelectsCoarserLodAtHigherThreshold)
+	{
+		RenderMeshData meshData{ MakeBumpyGrid(48) };
+		BuildMeshlets(meshData);
+		ASSERT_EQ(meshData.meshletCullInfo.size(), meshData.meshlets.size());
+		ASSERT_GT(meshData.meshlets.size(), meshData.meshletLods[0].meshletCount); // DAG の粗レベルがある
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"DagBumpyGrid");
+		ASSERT_TRUE(_resource.HasClusterDag());
+		_uploads->Flush();
+
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle handle{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_EQ(scene.InstanceCount(), 1u);
+		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
+		ASSERT_EQ(capacity, meshData.meshlets.size()); // DAG は全クラスタを予約
+
+		MeshletCullPass cull{ *_device, *_shaders };
+
+		// 閾値 threshold で cull → 可視リスト readback → 非空スロット(cut のクラスタ)数を返す。
+		const auto countCut = [&](const float threshold) -> uint32_t
+		{
+			MeshletCullViewParams view{};
+			BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
+			view.cameraPos = CameraPositionFromWorldToView(worldToView);
+			float m[16];
+			std::memcpy(m, &viewToClip, sizeof(m));
+			view.lodScale = 0.5f * 64.0f * m[5];
+			view.lodPixelThreshold = threshold;
+
+			RenderGraph graph{ *_device, *_pool };
+			const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = static_cast<uint64_t>(capacity) * 8,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"DagCutReadback" }) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"DagCutReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = static_cast<uint64_t>(capacity) * 8,
+					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CutCopyData { RGBufferReadAccess list{}; };
+			graph.AddComputePass<CutCopyData>(u8"DagCutCopy",
+				[&](ComputePassBuilder& builder, CutCopyData& data)
+				{
+					data.list = builder.Read(outputs.visibleList, rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, capacity](const RenderGraphRegistry& registry, const CutCopyData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.list), 0, static_cast<uint64_t>(capacity) * 8);
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+
+			const auto* list{ static_cast<const uint32_t*>(_device->GetMappedAddress(readback)) };
+			uint32_t nonEmpty{ 0 };
+			for (uint32_t s = 0; s < capacity; ++s)
+			{
+				if (list[s * 2 + 1] != 0xFFFFFFFFu) // meshletIndex 側の空きマーカー
+				{
+					++nonEmpty;
+				}
+			}
+			_device->DestroyBuffer(readback);
+			return nonEmpty;
+		};
+
+		const uint32_t fine{ countCut(0.5f) };    // 閾値小 = 細かい LOD
+		const uint32_t coarse{ countCut(30.0f) }; // 閾値大 = 粗い LOD
+		EXPECT_GT(fine, 0u) << "細 LOD の cut が空";
+		EXPECT_GT(coarse, 0u) << "粗 LOD の cut が空(有効被覆でない)";
+		EXPECT_LT(coarse, fine)
+			<< "閾値を上げても cut のクラスタ数が減らない(DAG cut が LOD を選べていない) fine="
+			<< fine << " coarse=" << coarse;
+
+		meshes.ReleaseMesh(handle);
+	}
+
+	TEST_F(MeshletVisBufferTest, SceneCapacityUsesLargestLodRange)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		ASSERT_EQ(meshData.meshlets.size(), 1u);
+		ASSERT_EQ(meshData.meshletLods.size(), 1u);
+
+		const StaticMeshMeshlet source{ meshData.meshlets.front() };
+		meshData.meshlets.push_back(source);
+		meshData.meshlets.push_back(source);
+		meshData.meshletLods = {
+			StaticMeshMeshletLod{ .meshletOffset = 0, .meshletCount = 1, .error = 0.0f },
+			StaticMeshMeshletLod{ .meshletOffset = 1, .meshletCount = 2, .error = 1.0f },
+		};
+
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"VisBufferCapacityLod");
+		ASSERT_TRUE(_resource.HasMeshlets());
+		_uploads->Flush();
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle handle{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+
+		EXPECT_EQ(scene.InstanceCount(), 1u);
+		EXPECT_EQ(scene.VisibleMeshletCapacity(), 2u);
+
+		meshes.ReleaseMesh(handle);
+	}
+
+	TEST_F(MeshletVisBufferTest, PerspectiveViewCullsAndResolvesGolden)
+	{
+		// 実運用と同じ構成: PerspectiveInfiniteReverseRh + 実カメラ view + BuildMeshletFrustumPlanes +
+		// LOD 閾値有効(1px)。カメラ(0,0,-2)が +Z を向き、z=0.5 のクアッドを見る。
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"VisBufferTestQuadPersp");
+		_uploads->Flush();
+
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f /*60°*/, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle handle{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_EQ(scene.InstanceCount(), 1u);
+
+		MeshletCullViewParams view{};
+		BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
+		view.cameraPos = CameraPositionFromWorldToView(worldToView);
+		EXPECT_NEAR(view.cameraPos.GetZ(), -2.0f, 1e-4f);
+		float m[16];
+		std::memcpy(m, &viewToClip, sizeof(m));
+		view.lodScale = 0.5f * 64.0f * m[5];
+		view.lodPixelThreshold = 1.0f;
+
+		const rhi::BufferHandle materialParams{ _device->CreateBuffer({ .sizeInBytes = sizeof(GpuMaterial),
+			.usage = rhi::BufferUsage::ShaderResource, .memory = rhi::MemoryAccess::Upload,
+			.debugName = u8"PerspResolveMaterial" }) };
+		GpuMaterial redMaterial{};
+		redMaterial.baseColor[0] = 1.0f;
+		redMaterial.baseColor[1] = 0.0f;
+		redMaterial.baseColor[2] = 0.0f;
+		std::memcpy(_device->GetMappedAddress(materialParams), &redMaterial, sizeof(redMaterial));
+
+		MeshletCullPass cull{ *_device, *_shaders };
+		VisBufferPass visBuffer{ *_device, *_shaders };
+		VisBufferResolvePass resolve{ *_device, *_shaders };
+		RenderGraph graph{ *_device, *_pool };
+		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+		const VisBufferOutput vis{ visBuffer.AddPass(graph, 64, 64, scene, outputs, viewProj) };
+		const GBufferOutput gbuffer{ resolve.AddPass(graph, 64, 64, scene, outputs, vis,
+			viewProj, view.cameraPos, _device->GetSrvIndex(materialParams)) };
+
+		const rhi::BufferHandle countReadback{ _device->CreateBuffer({ .sizeInBytes = 16,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"PerspCountReadback" }) };
+		const rhi::BufferHandle pixelReadback{ _device->CreateBuffer({ .sizeInBytes = 64 * 256,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"PerspPixelReadback" }) };
+		const RGBufferHandle countHandle{ graph.ImportBuffer(u8"PerspCountReadback", countReadback,
+			rhi::BufferDesc{ .sizeInBytes = 16, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		const RGBufferHandle pixelHandle{ graph.ImportBuffer(u8"PerspPixelReadback", pixelReadback,
+			rhi::BufferDesc{ .sizeInBytes = 64 * 256, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct PerspReadbackPassData
+		{
+			RGBufferReadAccess counters{};
+			RGTextureSRV baseColor{};
+		};
+		graph.AddComputePass<PerspReadbackPassData>(u8"PerspReadbackCopy",
+			[&](ComputePassBuilder& builder, PerspReadbackPassData& data)
+			{
+				data.counters = builder.Read(outputs.counters, rhi::PipelineAccess::CopySrc);
+				data.baseColor = builder.Read(graph.CreateSRV(gbuffer.baseColor), rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(countHandle, rhi::PipelineAccess::CopyDst);
+				(void)builder.Write(pixelHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[countReadback, pixelReadback, texture = gbuffer.baseColor](
+				const RenderGraphRegistry& registry, const PerspReadbackPassData& data, rhi::CommandContext& ctx)
+			{
+				ctx.CopyBuffer(countReadback, 0, registry.GetBuffer(data.counters), 0, 16);
+				ctx.CopyTextureToBuffer(pixelReadback, 0, registry.GetTexture(texture), 0, 0);
+			});
+
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+
+		uint32_t counters[4]{};
+		std::memcpy(counters, _device->GetMappedAddress(countReadback), sizeof(counters));
+		EXPECT_EQ(counters[0], 1u) << "実フラスタムでインスタンス可視";
+		EXPECT_EQ(counters[1], 1u) << "実フラスタムでメッシュレット可視";
+
+		const uint8_t* pixels{ static_cast<const uint8_t*>(_device->GetMappedAddress(pixelReadback)) };
+		const uint8_t* center{ pixels + 32 * 256 + 32 * 4 };
+		EXPECT_EQ(center[2], 255u) << "R(パースペクティブ経由の中心画素)";
+		const uint8_t* corner{ pixels + 2 * 256 + 2 * 4 };
+		EXPECT_EQ(corner[2], 0u) << "背景は discard";
+
+		meshes.ReleaseMesh(handle);
+		_device->DestroyBuffer(pixelReadback);
+		_device->DestroyBuffer(countReadback);
+		_device->DestroyBuffer(materialParams);
+	}
+
+	TEST_F(MeshletVisBufferTest, MultiFrameInFlightIsStable)
+	{
+		// エディタ実機の再現: 毎フレーム MeshletScene::Update + グラフ再構築を、CPU 待ちなし
+		// (フレーム in-flight 重なり・トランジェントプール再利用)で回し、全フレームの中心画素が
+		// 安定して描かれることを検証する(ちらつき=いずれかのフレームで欠ける)。
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"VisBufferStressQuad");
+		_uploads->Flush();
+
+		MeshFeature meshes{ *_device };
+		std::vector<MeshHandle> handles{};
+		for (int i = 0; i < 100; ++i) // 重なった 100 インスタンス(atomic 競合も増やす)
+		{
+			handles.push_back(meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::Identity));
+		}
+
+		const rhi::BufferHandle materialParams{ _device->CreateBuffer({ .sizeInBytes = sizeof(GpuMaterial),
+			.usage = rhi::BufferUsage::ShaderResource, .memory = rhi::MemoryAccess::Upload,
+			.debugName = u8"StressMaterial" }) };
+		GpuMaterial redMaterial{};
+		redMaterial.baseColor[0] = 1.0f;
+		std::memcpy(_device->GetMappedAddress(materialParams), &redMaterial, sizeof(redMaterial));
+
+		constexpr uint32_t kFrames{ 32 };
+		constexpr uint32_t kFrameBytes{ 64 * 256 }; // 64 行 × rowPitch 256B
+		const rhi::BufferHandle pixelReadback{ _device->CreateBuffer({ .sizeInBytes = kFrames * kFrameBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"StressReadback" }) };
+
+		MeshletCullPass cull{ *_device, *_shaders };
+		VisBufferPass visBuffer{ *_device, *_shaders };
+		VisBufferResolvePass resolve{ *_device, *_shaders };
+		MeshletScene scene{ *_device };
+		MeshletCullViewParams view{};
+		for (float(&plane)[4] : view.frustumPlanes)
+		{
+			plane[3] = 1.0f;
+		}
+		view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+
+		rhi::SyncPoint lastSync{};
+		for (uint32_t frame = 0; frame < kFrames; ++frame)
+		{
+			// EngineLoop と同じフレーム進行(リング切替+MaxFramesInFlight 前のフェンス待ち+
+			// トランジェントリセット)。これが無いと in-flight 重なりの実機条件を再現できない。
+			_device->BeginFrame();
+			scene.Update(meshes); // 実機同様: 毎フレーム再構築(GPU in-flight 中の Upload 上書き)
+			RenderGraph graph{ *_device, *_pool };
+			const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+			// X ミラー = 実カメラ(RH)と同じスクリーン巻き方向(back cull で表面が残る向き)。
+			const Matrix44f stressViewProj{ Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ -1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 0.0f }) };
+			const VisBufferOutput vis{ visBuffer.AddPass(graph, 64, 64, scene, outputs, stressViewProj) };
+			const GBufferOutput gbuffer{ resolve.AddPass(graph, 64, 64, scene, outputs, vis,
+				stressViewProj, view.cameraPos, _device->GetSrvIndex(materialParams)) };
+
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"StressReadback", pixelReadback,
+				rhi::BufferDesc{ .sizeInBytes = kFrames * kFrameBytes, .usage = rhi::BufferUsage::CopyDst,
+					.memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct StressCopyPassData
+			{
+				RGTextureSRV baseColor{};
+			};
+			graph.AddComputePass<StressCopyPassData>(u8"StressPixelCopy",
+				[&](ComputePassBuilder& builder, StressCopyPassData& data)
+				{
+					data.baseColor = builder.Read(graph.CreateSRV(gbuffer.baseColor), rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[pixelReadback, texture = gbuffer.baseColor, frame](
+					const RenderGraphRegistry& registry, const StressCopyPassData&, rhi::CommandContext& ctx)
+				{
+					ctx.CopyTextureToBuffer(pixelReadback, frame * kFrameBytes, registry.GetTexture(texture), 0, 0);
+				});
+
+			graph.Compile();
+			lastSync = graph.Execute(); // CPU 待ちなし=フレーム重なりを再現
+			_device->EndFrame();
+		}
+		_device->WaitCpu(lastSync);
+		_device->WaitIdle();
+
+		// 全フレームの中心画素が安定して赤(欠けたフレーム=ちらつきの再現)。
+		const uint8_t* pixels{ static_cast<const uint8_t*>(_device->GetMappedAddress(pixelReadback)) };
+		for (uint32_t frame = 0; frame < kFrames; ++frame)
+		{
+			const uint8_t* center{ pixels + frame * kFrameBytes + 32 * 256 + 32 * 4 };
+			EXPECT_EQ(center[2], 255u) << "frame " << frame << " の中心画素が欠けた(ちらつき再現)";
+		}
+
+		for (const MeshHandle handle : handles)
+		{
+			meshes.ReleaseMesh(handle);
+		}
+		_device->DestroyBuffer(pixelReadback);
+		_device->DestroyBuffer(materialParams);
+	}
+
+	TEST(MeshletVisBufferRace, DynamicSceneUploadIsFrameCoherent)
+	{
+		// 毎フレーム「内容が変わる」シーンのフレーム整合: インスタンスを周期 3 でフラスタム内外へ
+		// 動かし、各フレームのカリング結果がそのフレームの CPU 入力と一致することを検証する。
+		// 単一 Upload バッファへの上書き(GPU in-flight 読み取りとの競合)があると、実行中の旧フレームが
+		// 新フレームのレコードを読んで結果がズレる(=ちらつきの機序)。
+		//
+		// 意図的に validation なしの単独デバイスで走らせる: GPU-based validation はコマンドリスト
+		// 実行を直列化するため CPU/GPU の重なり(レースの窓)自体が開かず、偽陰性になる。
+		std::unique_ptr<rhi::Device> device{ rhi::CreateDevice(
+			rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Disabled }) };
+		if (!device)
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		ShaderLibrary shaders{};
+		auto uploads{ std::make_unique<GpuUploadManager>(*device) };
+		auto pool{ std::make_unique<RenderGraphResourcePool>(*device) };
+		auto materialShaders{ std::make_unique<MaterialShaderCache>(*device, shaders) };
+
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		StaticMeshRenderResource resource{
+			StaticMeshRenderResource::Create(*device, *uploads, meshData, u8"VisBufferDynamicQuad") };
+		uploads->Flush();
+
+		MeshMaterialBinding binding{};
+		binding.pipeline = materialShaders->DefaultPipeline(MaterialVertexPath::Standard);
+		binding.resolvePipeline = materialShaders->DefaultPipeline(MaterialVertexPath::VisBufferResolve);
+		binding.paramOffset = 0;
+		binding.rtDefaultMaterialLayout = true;
+
+		MeshFeature meshes{ *device };
+		const MeshHandle handle{ meshes.AcquireMesh(resource, { binding }, Matrix44f::Identity) };
+
+		MeshletCullPass cull{ *device, shaders };
+		MeshletScene scene{ *device };
+		MeshletCullViewParams view{};
+		for (float(&plane)[4] : view.frustumPlanes)
+		{
+			plane[3] = 1.0f; // 法線ゼロ+d=1 = 常時可視
+		}
+		// 平面 0 だけ実平面(+Z 向き・d=-1): 恒等位置(中心 z=0.5, r≈0.71)は可視、z-10 へ動かすと不可視。
+		view.frustumPlanes[0][0] = 0.0f;
+		view.frustumPlanes[0][1] = 0.0f;
+		view.frustumPlanes[0][2] = 1.0f;
+		view.frustumPlanes[0][3] = -1.0f;
+		view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+
+		constexpr uint32_t kFrames{ 32 };
+		constexpr uint32_t kSlotBytes{ 16 };
+		const rhi::BufferHandle readback{ device->CreateBuffer({ .sizeInBytes = kFrames * kSlotBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"DynamicCullReadback" }) };
+
+		// GPU バラスト: 毎フレーム数十 ms の大容量コピーをカリングの前に積み、GPU 実行が CPU の
+		// 次フレーム更新より確実に遅れる(=in-flight 重なりが実機同様に開く)状況を作る。
+		// これが無いと GPU が即実行を終えてレースの窓が開かず、上書きバグを検出できない。
+		constexpr uint64_t kBallastBytes{ 256ull * 1024 * 1024 };
+		const rhi::BufferHandle ballastSrc{ device->CreateBuffer({ .sizeInBytes = kBallastBytes,
+			.usage = rhi::BufferUsage::CopySrc | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::GpuOnly,
+			.debugName = u8"DynamicBallastSrc" }) };
+		const rhi::BufferHandle ballastDst{ device->CreateBuffer({ .sizeInBytes = kBallastBytes,
+			.usage = rhi::BufferUsage::CopySrc | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::GpuOnly,
+			.debugName = u8"DynamicBallastDst" }) };
+
+		const Matrix44f outsideTransform{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, -10.0f }) };
+
+		rhi::SyncPoint lastSync{};
+		for (uint32_t frame = 0; frame < kFrames; ++frame)
+		{
+			device->BeginFrame();
+			// 周期 3 で可視/不可視を切り替える(周期 2 だと in-flight 深さ 2 と同位相になり、
+			// GPU が 2 フレーム後のデータを読む破れが「同内容」で偽陰性になる)。
+			meshes.SetTransform(handle, (frame % 3 == 0) ? Matrix44f::Identity : outsideTransform);
+			scene.Update(meshes);
+			RenderGraph graph{ *device, *pool };
+
+			// バラスト(カリングより先に実行される)。graph 外の import 依存は不要 = 生のコピーを直接記録。
+			const RGBufferHandle ballastHandle{ graph.ImportBuffer(u8"DynamicBallast", ballastDst,
+				rhi::BufferDesc{ .sizeInBytes = kBallastBytes,
+					.usage = rhi::BufferUsage::CopySrc | rhi::BufferUsage::CopyDst,
+					.memory = rhi::MemoryAccess::GpuOnly },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct BallastPassData
+			{
+			};
+			graph.AddComputePass<BallastPassData>(u8"DynamicBallastCopy",
+				[&](ComputePassBuilder& builder, BallastPassData&)
+				{
+					(void)builder.Write(ballastHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[ballastSrc, ballastDst](const RenderGraphRegistry&, const BallastPassData&, rhi::CommandContext& ctx)
+				{
+					for (int i = 0; i < 24; ++i)
+					{
+						ctx.CopyBuffer(ballastDst, 0, ballastSrc, 0, kBallastBytes);
+					}
+				});
+
+			const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"DynamicCullReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = kFrames * kSlotBytes, .usage = rhi::BufferUsage::CopyDst,
+					.memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct DynamicCopyPassData
+			{
+				RGBufferReadAccess counters{};
+				RGBufferReadAccess drawArgs{};
+			};
+			graph.AddComputePass<DynamicCopyPassData>(u8"DynamicCullCopy",
+				[&](ComputePassBuilder& builder, DynamicCopyPassData& data)
+				{
+					data.counters = builder.Read(outputs.counters, rhi::PipelineAccess::CopySrc);
+					// drawArgs も読んで MeshletCull 本体の culling を防ぐ。
+					data.drawArgs = builder.Read(outputs.meshDispatchArgs, rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, frame](const RenderGraphRegistry& registry, const DynamicCopyPassData& data,
+					rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, frame * kSlotBytes, registry.GetBuffer(data.counters), 0, kSlotBytes);
+				});
+
+			graph.Compile();
+			lastSync = graph.Execute(); // CPU 待ちなし
+			device->EndFrame();
+		}
+		device->WaitCpu(lastSync);
+		device->WaitIdle();
+
+		const auto* counts{ static_cast<const uint32_t*>(device->GetMappedAddress(readback)) };
+		for (uint32_t frame = 0; frame < kFrames; ++frame)
+		{
+			const uint32_t expected{ (frame % 3 == 0) ? 1u : 0u };
+			EXPECT_EQ(counts[frame * 4 + 0], expected) << "frame " << frame << ": 可視インスタンス数が入力と不整合";
+			EXPECT_EQ(counts[frame * 4 + 1], expected) << "frame " << frame << ": 可視メッシュレット数が入力と不整合";
+		}
+
+		meshes.ReleaseMesh(handle);
+		device->DestroyBuffer(readback);
+		device->DestroyBuffer(ballastSrc);
+		device->DestroyBuffer(ballastDst);
+		materialShaders.reset(); // device 破棄より前に PSO を返す
+		resource.Destroy(*device);
+		pool.reset();
+		uploads.reset();
+		device->WaitIdle();
+	}
+
+	TEST_F(MeshletVisBufferTest, CookedSceneCullCountsAreFrameStable)
+	{
+		// エディタ実機の再現(実データ版): cook 済み Sponza 全メッシュ+実フラスタム+LOD 選択有効で
+		// フレームループ(Begin/EndFrame・CPU 待ちなし)を回し、静的入力に対して可視カウントが
+		// 全フレーム同一であることを検証する(揺れ=ちらつきの再現)。
+		const std::filesystem::path candidates[]{
+			L"Samples/Sandbox/Intermediate/Cooked",
+			L"../../../../Samples/Sandbox/Intermediate/Cooked",
+		};
+		std::filesystem::path cookedDir{};
+		std::error_code ec{};
+		for (const std::filesystem::path& candidate : candidates)
+		{
+			if (std::filesystem::exists(candidate, ec))
+			{
+				cookedDir = candidate;
+				break;
+			}
+		}
+		if (cookedDir.empty())
+		{
+			GTEST_SKIP() << "Cooked ディレクトリなし";
+		}
+
+		std::vector<StaticMeshRenderResource> resources{};
+		for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator{ cookedDir })
+		{
+			if (entry.path().extension() != L".znasset")
+			{
+				continue;
+			}
+			RenderMeshData meshData{};
+			if (!ReadMeshAssetFile(entry.path().u8string().c_str(), meshData) || meshData.meshletLods.empty())
+			{
+				continue;
+			}
+			resources.push_back(StaticMeshRenderResource::Create(
+				*_device, *_uploads, meshData, u8"CookedAuditMesh"));
+		}
+		if (resources.empty())
+		{
+			GTEST_SKIP() << "meshlet 付き cooked メッシュなし";
+		}
+		_uploads->Flush();
+
+		MeshFeature meshes{ *_device };
+		const MeshMaterialBinding binding{ MakeDefaultBinding() };
+		std::vector<MeshHandle> handles{};
+		for (StaticMeshRenderResource& resource : resources)
+		{
+			handles.push_back(meshes.AcquireMesh(resource, { binding }, Matrix44f::Identity));
+		}
+
+		// 実カメラ(Sponza の内側あたりから見回す想定の固定視点)+実フラスタム+LOD 有効。
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(0.7f), Vector3f{ 2.0f, 3.0f, -6.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 16.0f / 9.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+
+		MeshletCullViewParams view{};
+		BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
+		view.cameraPos = CameraPositionFromWorldToView(worldToView);
+		float m[16];
+		std::memcpy(m, &viewToClip, sizeof(m));
+		view.lodScale = 0.5f * 1080.0f * m[5];
+		view.lodPixelThreshold = 1.0f; // エディタ既定と同じ(LOD 選択を有効化)
+
+		constexpr uint32_t kFrames{ 32 };
+		const rhi::BufferHandle countReadback{ _device->CreateBuffer({ .sizeInBytes = kFrames * 16,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"CookedCullCounts" }) };
+
+		MeshletCullPass cull{ *_device, *_shaders };
+		VisBufferPass visBuffer{ *_device, *_shaders };
+		VisBufferResolvePass resolve{ *_device, *_shaders };
+		const rhi::BufferHandle materialParams{ _device->CreateBuffer({ .sizeInBytes = sizeof(GpuMaterial),
+			.usage = rhi::BufferUsage::ShaderResource, .memory = rhi::MemoryAccess::Upload,
+			.debugName = u8"CookedMaterial" }) };
+		const GpuMaterial defaultMaterial{};
+		std::memcpy(_device->GetMappedAddress(materialParams), &defaultMaterial, sizeof(defaultMaterial));
+
+		MeshletScene scene{ *_device };
+		rhi::SyncPoint lastSync{};
+		for (uint32_t frame = 0; frame < kFrames; ++frame)
+		{
+			_device->BeginFrame();
+			scene.Update(meshes);
+			RenderGraph graph{ *_device, *_pool };
+			const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+			const VisBufferOutput vis{ visBuffer.AddPass(graph, 256, 144, scene, outputs, viewProj) };
+
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"CookedCullCounts", countReadback,
+				rhi::BufferDesc{ .sizeInBytes = kFrames * 16, .usage = rhi::BufferUsage::CopyDst,
+					.memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CountCopyPassData
+			{
+				RGBufferReadAccess counters{};
+				RGTextureSRV baseColor{};
+			};
+			// baseColor を読んでラスタ/リゾルブを未消費カリングから守りつつ、counters を frame 別へ。
+			const GBufferOutput gbuffer{ resolve.AddPass(graph, 256, 144, scene, outputs, vis,
+				viewProj, view.cameraPos, _device->GetSrvIndex(materialParams)) };
+			graph.AddComputePass<CountCopyPassData>(u8"CookedCountCopy",
+				[&](ComputePassBuilder& builder, CountCopyPassData& data)
+				{
+					data.counters = builder.Read(outputs.counters, rhi::PipelineAccess::CopySrc);
+					data.baseColor = builder.Read(graph.CreateSRV(gbuffer.baseColor), rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[countReadback, frame](
+					const RenderGraphRegistry& registry, const CountCopyPassData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(countReadback, frame * 16, registry.GetBuffer(data.counters), 0, 16);
+				});
+
+			graph.Compile();
+			lastSync = graph.Execute();
+			_device->EndFrame();
+		}
+		_device->WaitCpu(lastSync);
+		_device->WaitIdle();
+
+		const uint32_t* counts{ static_cast<const uint32_t*>(_device->GetMappedAddress(countReadback)) };
+		std::printf("[cooked] frame0: visibleInstances=%u visibleMeshlets=%u\n", counts[0], counts[1]);
+		EXPECT_GT(counts[0], 0u);
+		EXPECT_GT(counts[1], 0u);
+		for (uint32_t frame = 1; frame < kFrames; ++frame)
+		{
+			EXPECT_EQ(counts[frame * 4 + 0], counts[0]) << "frame " << frame << ": 可視インスタンス数が揺れた";
+			EXPECT_EQ(counts[frame * 4 + 1], counts[1]) << "frame " << frame << ": 可視メッシュレット数が揺れた";
+		}
+
+		for (const MeshHandle handle : handles)
+		{
+			meshes.ReleaseMesh(handle);
+		}
+		_device->DestroyBuffer(materialParams);
+		_device->DestroyBuffer(countReadback);
+		for (StaticMeshRenderResource& resource : resources)
+		{
+			resource.Destroy(*_device);
+		}
+	}
+
+	TEST_F(MeshletVisBufferTest, FrustumRejectsInstanceOutsidePlanes)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"VisBufferTestQuad2");
+		_uploads->Flush();
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle handle{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+
+		// 拒否平面 1 枚(法線 +Z・w=-100 → z<100-r で不可視 … クアッドは z=0.5 なので dot+w = -99.5 < -r)。
+		MeshletCullViewParams view{};
+		for (float(&plane)[4] : view.frustumPlanes)
+		{
+			plane[3] = 1.0f;
+		}
+		view.frustumPlanes[0][2] = 1.0f;
+		view.frustumPlanes[0][3] = -100.0f;
+		view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = 16,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"MeshletCullReadback2" }) };
+
+		MeshletCullPass cull{ *_device, *_shaders };
+		RenderGraph graph{ *_device, *_pool };
+		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+
+		struct ReadbackPassData
+		{
+			RGBufferReadAccess counters{};
+		};
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"CullReadback2", readback,
+			rhi::BufferDesc{ .sizeInBytes = 16, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		graph.AddComputePass<ReadbackPassData>(u8"CullReadbackCopy2",
+			[&](ComputePassBuilder& builder, ReadbackPassData& data)
+			{
+				data.counters = builder.Read(outputs.counters, rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback](const RenderGraphRegistry& registry, const ReadbackPassData& data, rhi::CommandContext& ctx)
+			{
+				ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.counters), 0, 16);
+			});
+
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+
+		uint32_t counters[4]{};
+		std::memcpy(counters, _device->GetMappedAddress(readback), sizeof(counters));
+		EXPECT_EQ(counters[0], 0u) << "フラスタム外のインスタンスはカリングされる";
+		EXPECT_EQ(counters[1], 0u);
+
+		meshes.ReleaseMesh(handle);
+		_device->DestroyBuffer(readback);
+	}
+}

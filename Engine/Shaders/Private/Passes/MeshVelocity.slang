@@ -3,6 +3,7 @@
 // 静的ピクセル(velocity=0)は TAA resolve が depth+prevViewProj のカメラ再投影でカバーする。
 // velocity は**ジッタ除去済み**の NDC 差分から出す(ジッタ差がモーションに混入しないように)。
 import ZnShaders.Scene.PerView;
+import ZnShaders.Scene.MeshVertex;
 
 // b0: 専用 push 定数(136B = 34 dword)。G-Buffer packet は再利用しない(専用収集)ため独自レイアウト。
 // C++ MeshFeature::CollectVelocityPackets の生成ミラー(MeshVelocity.*.g.h)と一致。
@@ -28,8 +29,8 @@ VelocityVsOut VsMeshVelocity(uint vertexId : SV_VertexID)
 {
     DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)gVertexBufferIndex;
     ByteAddressBuffer vertices = handle;
-    const uint base = gVertexOffsetBytes + vertexId * 32; // 32B = pos3 + normal3 + uv2
-    const float3 localPosition = asfloat(vertices.Load3(base));
+    const uint base = gVertexOffsetBytes + vertexId * kMeshVertexStrideBytes; // 32B = pos3 + normal3 + uv2
+    const float3 localPosition = LoadMeshVertexPosition(vertices, base);
 
     VelocityVsOut output;
     const float4 worldPos = mul(gModel, float4(localPosition, 1.0));

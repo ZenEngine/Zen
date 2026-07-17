@@ -11,8 +11,10 @@ namespace zen
 	/** トーンマップの設定。exposure はトーンマップ前に乗じる露出(将来は自動露出が毎フレーム書く)。 */
 	struct TonemapSettings final
 	{
-		/** 既定 10 = DirectionalLight 強度 1.0(太陽イルミナンス基準)が日中の見た目になる基準露出。 */
-		float exposure{ 10.0f };
+		// マニュアル露出(自動露出 OFF 時のみ使用。既定は自動=ON)。物理単位化に伴い旧「基準 10」の
+		// チューニングは撤廃。ライトのプリ露出(RenderSceneBinder)で晴天日中がほぼ中間グレーに載るため既定 1.0。
+		// 本経路は自動露出([[AutoExposurePass]])で、これはあくまでフォールバック(シーン毎に調整前提)。
+		float exposure{ 1.0f };
 	};
 
 	/**

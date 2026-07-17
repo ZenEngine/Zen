@@ -80,8 +80,9 @@ namespace zen::rhi
 	{
 		const PipelineSlotD3D12& slot{ _device.GetPipelineSlot(pipeline) };
 		_commandList->SetPipelineState(slot.pipelineState.Get());
-		_currentPipelineIsCompute = slot.isCompute;
-		if (!slot.isCompute)
+		_currentPipelineIsCompute = (slot.kind == PipelineKind::Compute);
+		// メッシュ PSO には IA が無い(トポロジはメッシュシェーダが宣言する)ので、ここで設定してはならない。
+		if (slot.kind == PipelineKind::Graphics)
 		{
 			_commandList->IASetPrimitiveTopology(slot.topology);
 		}
@@ -229,6 +230,17 @@ namespace zen::rhi
 		_commandList->ExecuteIndirect(
 			_device.GetDispatchIndirectSignature(),
 			1,
+			_device.GetBufferSlot(argsBuffer).resource.Get(),
+			argsOffset,
+			nullptr,
+			0);
+	}
+
+	void CommandContextD3D12::DispatchMeshIndirect(BufferHandle argsBuffer, uint64_t argsOffset, uint32_t maxCount)
+	{
+		_commandList->ExecuteIndirect(
+			_device.GetDispatchMeshIndirectSignature(),
+			maxCount,
 			_device.GetBufferSlot(argsBuffer).resource.Get(),
 			argsOffset,
 			nullptr,

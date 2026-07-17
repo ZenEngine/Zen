@@ -147,6 +147,50 @@ namespace zen::test
 		Device().DestroyPipeline(pso);
 	}
 
+	// 64bitアトミック(InterlockedMax64)検証。SWラスタが depth<<32|payload の合成に使う前提機能。
+	// 非対応GPUではスキップ(DXRテストと同型)。上位/下位32bit両方を使う値でmaxし、真の64bitを確認する。
+	TEST_F(RhiTest, ComputeBufferAtomicMax64)
+	{
+		if (!Device().SupportsInt64Atomics())
+		{
+			GTEST_SKIP() << "64bit アトミック非対応の GPU。";
+		}
+		constexpr uint32_t kCount{ 1024 };
+
+		const rhi::BufferHandle buffer{ Device().CreateBuffer({ .sizeInBytes = 16,
+			.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::CopySrc | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::GpuOnly, .debugName = u8"AtomicMax64" }) };
+		const rhi::BufferHandle readback{ Device().CreateBuffer({ .sizeInBytes = 16,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"AtomicMax64Rb" }) };
+		const rhi::BufferHandle zero{ Device().CreateBuffer({ .sizeInBytes = 16,
+			.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = u8"AtomicMax64Zero" }) };
+		std::memset(Device().GetMappedAddress(zero), 0, 16);
+
+		const rhi::PipelineHandle pso{ Device().CreateComputePipeline({ .computeShader = AsBytes(shaders::g_CsAtomicMax64), .debugName = u8"CsAtomicMax64PSO" }) };
+		ComputePush push{}; push.uavIndex = Device().GetUavIndex(buffer); push.width = kCount;
+
+		SubmitAndWait(rhi::CommandQueueType::Graphics, [&](rhi::CommandContext& ctx)
+			{
+				ctx.CopyBuffer(buffer, 0, zero, 0, 16); // 0クリア
+				ctx.Barrier(rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::UavCompute);
+				ctx.SetPipeline(pso);
+				ctx.SetPushConstants(push);
+				ctx.Dispatch((kCount + 63) / 64, 1, 1);
+				ctx.Barrier(rhi::PipelineAccess::UavCompute, rhi::PipelineAccess::CopySrc);
+				ctx.CopyBuffer(readback, 0, buffer, 0, 16);
+			});
+
+		// 各スレッドが ((uint64)tid<<32)|tid を max → 結果は tid 最大値 (kCount-1) が上位/下位両方に。
+		const uint64_t result{ *static_cast<const uint64_t*>(Device().GetMappedAddress(readback)) };
+		const uint32_t expected{ kCount - 1 };
+		EXPECT_EQ(static_cast<uint32_t>(result & 0xFFFFFFFFu), expected) << "下位32bit(payload相当)";
+		EXPECT_EQ(static_cast<uint32_t>(result >> 32), expected) << "上位32bit(depth相当。32bitアトミックなら壊れる)";
+
+		Device().DestroyBuffer(buffer);
+		Device().DestroyBuffer(readback);
+		Device().DestroyBuffer(zero);
+		Device().DestroyPipeline(pso);
+	}
+
 	// 2回ディスパッチをバリアで挟んで累積(マルチディスパッチ + UAVバリア)。
 	TEST_F(RhiTest, ComputeMultiDispatch)
 	{

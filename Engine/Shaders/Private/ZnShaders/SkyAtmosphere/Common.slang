@@ -428,16 +428,20 @@ public float3 GetMultipleScattering(AtmosphereParameters atmosphere, float multi
     return multiScatLut.SampleLevel(gSkyLinearClampSampler, uv, 0).rgb;
 }
 
-// 太陽ディスク。太陽方向を向いていて惑星に遮られていなければ輝度を返す。
-public float3 GetSunLuminance(float3 worldPos, float3 worldDir, float3 sunDirection, float planetRadius)
+// 太陽ディスク。太陽方向を向いていて惑星に遮られていなければ輝度[cd/m²]を返す。
+// 物理: ディスク輝度 = 太陽照度[lux] / ディスク立体角。照度(sunIlluminance)を変えても空・地表と同じ
+// スケールで連動する(パストレーサの sunRadiance = intensity/solidAngle と一致)。sunIlluminance は
+// バインダのプリ露出済み値なので、内部レンジ(FP16)に収まる。
+public float3 GetSunLuminance(float3 worldPos, float3 worldDir, float3 sunDirection, float planetRadius, float3 sunIlluminance)
 {
-    if (dot(worldDir, sunDirection) > cos(0.5 * 0.505 * PI / 180.0))
+    const float cosDiskHalfAngle = cos(0.5 * 0.505 * PI / 180.0); // ディスク半頂角 = 0.5 × 視直径 0.505°
+    if (dot(worldDir, sunDirection) > cosDiskHalfAngle)
     {
         float t = RaySphereIntersectNearest(worldPos, worldDir, float3(0.0, 0.0, 0.0), planetRadius);
         if (t < 0.0) // 惑星と交差しない
         {
-            const float3 sunLuminance = 1000000.0; // 露出前の任意スケール
-            return sunLuminance;
+            const float diskSolidAngle = 2.0 * PI * (1.0 - cosDiskHalfAngle); // Ω = 2π(1-cosθ)
+            return sunIlluminance / max(diskSolidAngle, 1e-6);
         }
     }
     return 0;

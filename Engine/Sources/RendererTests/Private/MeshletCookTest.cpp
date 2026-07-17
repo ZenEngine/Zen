@@ -1,0 +1,345 @@
+#include <gtest/gtest.h>
+
+#include <ZnMeshCook/RenderMesh.h>
+#include <ZnAsset/AssetFile.h>
+#include <ZnFileSystem/Archive.h>
+#include <ZnCore/Misc/Guid.h>
+
+#include <array>
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <set>
+#include <vector>
+
+using namespace zen;
+
+namespace
+{
+	// 平面グリッド(cellsX × cellsZ)。前半セル = slot0 / 後半セル = slot3 の 2 サブメッシュ構成。
+	// LOD 簡約が確実に進む程度に密にする。amplitude>0 で高さに起伏を付ける(平面は簡約誤差が ~0 に
+	// なり LOD 誤差が意味を持たないため、DAG 誤差テストは起伏付きを使う)。
+	RenderMeshData MakeGridMesh(const uint32_t cellsX, const uint32_t cellsZ, const float amplitude = 0.0f)
+	{
+		RenderMeshData mesh{};
+		for (uint32_t z = 0; z <= cellsZ; ++z)
+		{
+			for (uint32_t x = 0; x <= cellsX; ++x)
+			{
+				StaticMeshVertex v{};
+				v.position[0] = static_cast<float>(x);
+				v.position[1] = amplitude * std::sin(static_cast<float>(x) * 0.5f) * std::cos(static_cast<float>(z) * 0.5f);
+				v.position[2] = static_cast<float>(z);
+				v.normal[1] = 1.0f;
+				v.uv[0] = static_cast<float>(x) / static_cast<float>(cellsX);
+				v.uv[1] = static_cast<float>(z) / static_cast<float>(cellsZ);
+				mesh.vertices.push_back(v);
+			}
+		}
+		const auto vertexAt{ [&](uint32_t x, uint32_t z) { return z * (cellsX + 1) + x; } };
+		const uint32_t splitZ{ cellsZ / 2 };
+		std::vector<uint32_t> front{};
+		std::vector<uint32_t> back{};
+		for (uint32_t z = 0; z < cellsZ; ++z)
+		{
+			std::vector<uint32_t>& indices{ z < splitZ ? front : back };
+			for (uint32_t x = 0; x < cellsX; ++x)
+			{
+				const uint32_t i00{ vertexAt(x, z) }, i10{ vertexAt(x + 1, z) };
+				const uint32_t i01{ vertexAt(x, z + 1) }, i11{ vertexAt(x + 1, z + 1) };
+				indices.insert(indices.end(), { i00, i01, i10, i10, i01, i11 });
+			}
+		}
+		mesh.subMeshes.push_back(StaticMeshSubMesh{
+			.firstIndex = 0, .indexCount = static_cast<uint32_t>(front.size()), .materialSlot = 0 });
+		mesh.subMeshes.push_back(StaticMeshSubMesh{
+			.firstIndex = static_cast<uint32_t>(front.size()),
+			.indexCount = static_cast<uint32_t>(back.size()), .materialSlot = 3 });
+		mesh.indices = std::move(front);
+		mesh.indices.insert(mesh.indices.end(), back.begin(), back.end());
+		mesh.boundsMin = Vector3f{ 0.0f, 0.0f, 0.0f };
+		mesh.boundsMax = Vector3f{ static_cast<float>(cellsX), 0.0f, static_cast<float>(cellsZ) };
+		return mesh;
+	}
+
+	[[nodiscard]] uint32_t VertexCountOf(const StaticMeshMeshlet& meshlet) { return meshlet.counts & 0xFF; }
+	[[nodiscard]] uint32_t TriCountOf(const StaticMeshMeshlet& meshlet) { return (meshlet.counts >> 8) & 0xFF; }
+	[[nodiscard]] uint32_t SlotOf(const StaticMeshMeshlet& meshlet) { return meshlet.counts >> 16; }
+
+	// meshlet の三角形をグローバル頂点 index の三つ組へ展開する。
+	[[nodiscard]] std::vector<std::array<uint32_t, 3>> ExpandTriangles(
+		const RenderMeshData& mesh, const StaticMeshMeshlet& meshlet)
+	{
+		std::vector<std::array<uint32_t, 3>> triangles{};
+		for (uint32_t t = 0; t < TriCountOf(meshlet); ++t)
+		{
+			const uint32_t packed{ mesh.meshletTriangles[meshlet.triangleOffset + t] };
+			const uint32_t local[3]{ packed & 0xFF, (packed >> 8) & 0xFF, (packed >> 16) & 0xFF };
+			std::array<uint32_t, 3> triangle{};
+			for (int corner = 0; corner < 3; ++corner)
+			{
+				triangle[corner] = mesh.meshletVertices[meshlet.vertexOffset + local[corner]];
+			}
+			triangles.push_back(triangle);
+		}
+		return triangles;
+	}
+
+	// ワインディング(巡回順)を保ったまま比較できるよう、最小 index が先頭になるまで回転する。
+	[[nodiscard]] std::array<uint32_t, 3> RotateMinFirst(std::array<uint32_t, 3> triangle)
+	{
+		while (triangle[0] != std::min({ triangle[0], triangle[1], triangle[2] }))
+		{
+			triangle = { triangle[1], triangle[2], triangle[0] };
+		}
+		return triangle;
+	}
+}
+
+TEST(MeshletCookTest, CoversAllTrianglesAtLod0)
+{
+	RenderMeshData mesh{ MakeGridMesh(32, 32) };
+	BuildMeshlets(mesh);
+	ASSERT_FALSE(mesh.meshletLods.empty());
+
+	std::multiset<std::array<uint32_t, 3>> expected{};
+	for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3)
+	{
+		expected.insert(RotateMinFirst({ mesh.indices[i], mesh.indices[i + 1], mesh.indices[i + 2] }));
+	}
+	std::multiset<std::array<uint32_t, 3>> actual{};
+	const StaticMeshMeshletLod& lod0{ mesh.meshletLods[0] };
+	EXPECT_EQ(lod0.meshletOffset, 0u);
+	EXPECT_FLOAT_EQ(lod0.error, 0.0f);
+	for (uint32_t m = 0; m < lod0.meshletCount; ++m)
+	{
+		for (const std::array<uint32_t, 3>& triangle : ExpandTriangles(mesh, mesh.meshlets[m]))
+		{
+			actual.insert(RotateMinFirst(triangle));
+		}
+	}
+	// LOD0 は原メッシュの完全分割(欠けも重複もなく、ワインディングも保存)。
+	EXPECT_EQ(expected, actual);
+}
+
+TEST(MeshletCookTest, RespectsMeshletLimits)
+{
+	RenderMeshData mesh{ MakeGridMesh(32, 32) };
+	BuildMeshlets(mesh);
+	ASSERT_FALSE(mesh.meshlets.empty());
+
+	for (const StaticMeshMeshlet& meshlet : mesh.meshlets)
+	{
+		const uint32_t vertexCount{ VertexCountOf(meshlet) };
+		const uint32_t triCount{ TriCountOf(meshlet) };
+		EXPECT_GT(triCount, 0u);
+		EXPECT_LE(vertexCount, kMeshletMaxVertices);
+		EXPECT_LE(triCount, kMeshletMaxTriangles);
+		ASSERT_LE(static_cast<size_t>(meshlet.vertexOffset) + vertexCount, mesh.meshletVertices.size());
+		ASSERT_LE(static_cast<size_t>(meshlet.triangleOffset) + triCount, mesh.meshletTriangles.size());
+		for (uint32_t t = 0; t < triCount; ++t)
+		{
+			const uint32_t packed{ mesh.meshletTriangles[meshlet.triangleOffset + t] };
+			EXPECT_LT(packed & 0xFF, vertexCount);
+			EXPECT_LT((packed >> 8) & 0xFF, vertexCount);
+			EXPECT_LT((packed >> 16) & 0xFF, vertexCount);
+			EXPECT_EQ(packed >> 24, 0u); // 上位 8bit は未使用
+		}
+		for (uint32_t v = 0; v < vertexCount; ++v)
+		{
+			EXPECT_LT(mesh.meshletVertices[meshlet.vertexOffset + v], mesh.vertices.size());
+		}
+	}
+}
+
+TEST(MeshletCookTest, KeepsMaterialSlotPartition)
+{
+	RenderMeshData mesh{ MakeGridMesh(32, 32) };
+	BuildMeshlets(mesh);
+	ASSERT_FALSE(mesh.meshlets.empty());
+
+	// サブメッシュ(slot)ごとの「使ってよい頂点集合」。簡約は index の付け替えのみなので、
+	// どの LOD の meshlet も自分の slot の頂点集合の内側に留まる(meshlet はスロットを跨がない)。
+	std::array<std::set<uint32_t>, 2> allowed{};
+	for (size_t s = 0; s < mesh.subMeshes.size(); ++s)
+	{
+		const StaticMeshSubMesh& subMesh{ mesh.subMeshes[s] };
+		for (uint32_t i = 0; i < subMesh.indexCount; ++i)
+		{
+			allowed[s].insert(mesh.indices[subMesh.firstIndex + i]);
+		}
+	}
+	for (const StaticMeshMeshlet& meshlet : mesh.meshlets)
+	{
+		const uint32_t slot{ SlotOf(meshlet) };
+		ASSERT_TRUE(slot == 0 || slot == 3);
+		const std::set<uint32_t>& vertexSet{ allowed[slot == 0 ? 0 : 1] };
+		for (uint32_t v = 0; v < VertexCountOf(meshlet); ++v)
+		{
+			EXPECT_TRUE(vertexSet.contains(mesh.meshletVertices[meshlet.vertexOffset + v]));
+		}
+	}
+}
+
+TEST(MeshletCookTest, BoundsContainTriangles)
+{
+	RenderMeshData mesh{ MakeGridMesh(24, 24) };
+	BuildMeshlets(mesh);
+	ASSERT_FALSE(mesh.meshlets.empty());
+
+	for (const StaticMeshMeshlet& meshlet : mesh.meshlets)
+	{
+		const float radiusSq{ (meshlet.radius + 1e-3f) * (meshlet.radius + 1e-3f) };
+		for (const std::array<uint32_t, 3>& triangle : ExpandTriangles(mesh, meshlet))
+		{
+			for (const uint32_t vertexIndex : triangle)
+			{
+				const StaticMeshVertex& v{ mesh.vertices[vertexIndex] };
+				const float dx{ v.position[0] - meshlet.center[0] };
+				const float dy{ v.position[1] - meshlet.center[1] };
+				const float dz{ v.position[2] - meshlet.center[2] };
+				EXPECT_LE(dx * dx + dy * dy + dz * dz, radiusSq);
+			}
+		}
+	}
+}
+
+TEST(MeshletCookTest, DagAppendsCoarserClustersAfterLod0)
+{
+	// クラスタ LOD DAG: 先頭に LOD0(全細)を連結 → その後に粗レベルのクラスタを追記する。
+	// meshletLods[0] = LOD0 単一エントリ(Stage A の runtime 互換)。cullInfo は meshlets と同数の並列。
+	RenderMeshData mesh{ MakeGridMesh(64, 64, /*amplitude*/ 2.0f) };
+	BuildMeshlets(mesh);
+	ASSERT_FALSE(mesh.meshlets.empty());
+	ASSERT_EQ(mesh.meshletLods.size(), 1u);              // LOD0 単一エントリ
+	EXPECT_EQ(mesh.meshletLods[0].meshletOffset, 0u);
+	const uint32_t lod0Count{ mesh.meshletLods[0].meshletCount };
+	EXPECT_GT(mesh.meshlets.size(), lod0Count);          // 粗レベルが追記されている(DAG が成立)
+	ASSERT_EQ(mesh.meshletCullInfo.size(), mesh.meshlets.size()); // 並列配列
+
+	// LOD0 クラスタは誤差 0。粗レベルには誤差 > 0 のクラスタがある。
+	for (uint32_t m = 0; m < lod0Count; ++m)
+	{
+		EXPECT_FLOAT_EQ(mesh.meshletCullInfo[m].lodError, 0.0f);
+	}
+	bool anyCoarseError{ false };
+	for (size_t m = lod0Count; m < mesh.meshletCullInfo.size(); ++m)
+	{
+		anyCoarseError = anyCoarseError || (mesh.meshletCullInfo[m].lodError > 0.0f);
+	}
+	EXPECT_TRUE(anyCoarseError) << "起伏付きグリッドなのに粗レベルの誤差が全部 0";
+}
+
+TEST(MeshletCookTest, DagErrorIsMonotonicAndHasRoots)
+{
+	// DAG 単調性: どのクラスタも parentError >= lodError(親は粗い ⇒ 誤差が大きい)。runtime の cut
+	// (self<=T && parent>T)がレベルを一意に選べる前提。少なくとも 1 個は root(parentError=FLT_MAX)。
+	RenderMeshData mesh{ MakeGridMesh(64, 64, /*amplitude*/ 2.0f) };
+	BuildMeshlets(mesh);
+	ASSERT_FALSE(mesh.meshletCullInfo.empty());
+
+	bool anyRoot{ false };
+	for (const MeshletCullInfo& info : mesh.meshletCullInfo)
+	{
+		EXPECT_GE(info.lodError, 0.0f);
+		EXPECT_GE(info.parentError, info.lodError) << "親グループの誤差が子より小さい(単調性違反)";
+		if (info.parentError == FLT_MAX)
+		{
+			anyRoot = true;
+		}
+		else
+		{
+			// **包含球の単調性**: 親グループ球は子の LOD 球を包含する(|parentCenter-lodCenter| + lodRadius
+			// <= parentRadius)。これが破れると投影誤差の単調性(全カメラ位置で proj(parent) >= proj(self))が
+			// 保証されず、runtime cut が複数レベルで同時成立=二重描画が起きうる。
+			const float dx{ info.parentCenter[0] - info.lodCenter[0] };
+			const float dy{ info.parentCenter[1] - info.lodCenter[1] };
+			const float dz{ info.parentCenter[2] - info.lodCenter[2] };
+			const float centerDistance{ std::sqrt(dx * dx + dy * dy + dz * dz) };
+			EXPECT_LE(centerDistance + info.lodRadius, info.parentRadius * 1.001f + 1e-4f)
+				<< "親グループ球が子の LOD 球を包含していない(cut の一意性違反)";
+		}
+		EXPECT_GE(info.lodRadius, 0.0f);
+	}
+	EXPECT_TRUE(anyRoot) << "最粗(root=parentError FLT_MAX)クラスタが 1 個も無い";
+}
+
+TEST(MeshletCookTest, AssetFileV3RoundTripsMeshletsAndCullInfo)
+{
+	RenderMeshData mesh{ MakeGridMesh(16, 16, /*amplitude*/ 2.0f) };
+	BuildMeshlets(mesh);
+	ASSERT_FALSE(mesh.meshlets.empty());
+	ASSERT_EQ(mesh.meshletCullInfo.size(), mesh.meshlets.size());
+
+	const std::filesystem::path file{
+		std::filesystem::temp_directory_path() / L"ZenMeshletCookTest_v3.znasset" };
+	ASSERT_TRUE(WriteMeshAssetFile(
+		file.u8string().c_str(), Guid::Generate(), mesh));
+
+	RenderMeshData loaded{};
+	ASSERT_TRUE(ReadMeshAssetFile(file.u8string().c_str(), loaded));
+	std::filesystem::remove(file);
+
+	ASSERT_EQ(loaded.vertices.size(), mesh.vertices.size());
+	ASSERT_EQ(loaded.indices, mesh.indices);
+	ASSERT_EQ(loaded.meshlets.size(), mesh.meshlets.size());
+	EXPECT_EQ(0, std::memcmp(loaded.meshlets.data(), mesh.meshlets.data(),
+		mesh.meshlets.size() * sizeof(StaticMeshMeshlet)));
+	EXPECT_EQ(loaded.meshletVertices, mesh.meshletVertices);
+	EXPECT_EQ(loaded.meshletTriangles, mesh.meshletTriangles);
+	ASSERT_EQ(loaded.meshletLods.size(), mesh.meshletLods.size());
+	for (size_t i = 0; i < mesh.meshletLods.size(); ++i)
+	{
+		EXPECT_EQ(loaded.meshletLods[i].meshletOffset, mesh.meshletLods[i].meshletOffset);
+		EXPECT_EQ(loaded.meshletLods[i].meshletCount, mesh.meshletLods[i].meshletCount);
+		EXPECT_FLOAT_EQ(loaded.meshletLods[i].error, mesh.meshletLods[i].error);
+	}
+	// v3: DAG カル専用配列も bit 一致でラウンドトリップ。
+	ASSERT_EQ(loaded.meshletCullInfo.size(), mesh.meshletCullInfo.size());
+	EXPECT_EQ(0, std::memcmp(loaded.meshletCullInfo.data(), mesh.meshletCullInfo.data(),
+		mesh.meshletCullInfo.size() * sizeof(MeshletCullInfo)));
+}
+
+TEST(MeshletCookTest, AssetFileV1ReadsAsLegacy)
+{
+	// 旧 writer(schema v1・bulk 2 本)を再現したファイルが meshlet 空で読めること(後方互換)。
+	RenderMeshData mesh{ MakeGridMesh(4, 4) };
+
+	BinaryWriter writer{ 1 };
+	uint32_t vertexCount{ static_cast<uint32_t>(mesh.vertices.size()) };
+	uint32_t indexCount{ static_cast<uint32_t>(mesh.indices.size()) };
+	uint32_t vertexStride{ static_cast<uint32_t>(sizeof(StaticMeshVertex)) };
+	writer(vertexCount, indexCount, vertexStride);
+	float bounds[6]{ 0.0f, 0.0f, 0.0f, 4.0f, 0.0f, 4.0f };
+	for (float& component : bounds)
+	{
+		writer(component);
+	}
+	std::vector<StaticMeshSubMesh> subMeshes{ mesh.subMeshes };
+	writer(subMeshes);
+
+	const Span<const std::byte> bulks[2]{
+		{ reinterpret_cast<const std::byte*>(mesh.vertices.data()), mesh.vertices.size() * sizeof(StaticMeshVertex) },
+		{ reinterpret_cast<const std::byte*>(mesh.indices.data()), mesh.indices.size() * sizeof(uint32_t) },
+	};
+	AssetFileHeader header{};
+	header.assetGuid = Guid::Generate();
+	header.assetTypeId = kStaticMeshAssetTypeId;
+	header.schemaVersion = 1;
+
+	const std::filesystem::path file{
+		std::filesystem::temp_directory_path() / L"ZenMeshletCookTest_v1.znasset" };
+	ASSERT_TRUE(SaveAssetFile(file.u8string().c_str(), header,
+		Span<const std::byte>{ writer.GetData() }, Span<const Span<const std::byte>>{ bulks, 2 }));
+
+	RenderMeshData loaded{};
+	ASSERT_TRUE(ReadMeshAssetFile(file.u8string().c_str(), loaded));
+	std::filesystem::remove(file);
+
+	EXPECT_EQ(loaded.vertices.size(), mesh.vertices.size());
+	EXPECT_EQ(loaded.indices, mesh.indices);
+	EXPECT_TRUE(loaded.meshlets.empty());
+	EXPECT_TRUE(loaded.meshletLods.empty());
+}

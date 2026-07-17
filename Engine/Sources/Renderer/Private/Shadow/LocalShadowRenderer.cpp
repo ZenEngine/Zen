@@ -1,6 +1,9 @@
 #include "LocalShadowRenderer.h"
+#include "MeshletShadowPass.h"
 #include "ShadowCascadeFit.h"
 #include "ShadowDrawSupport.h"
+#include "../MeshletCullPass.h"
+#include "../MeshletScene.h"
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/SpotLightFeature.h>
@@ -59,9 +62,30 @@ namespace zen
 	}
 
 	LocalShadowOutput LocalShadowRenderer::AddPasses(RenderGraph& graph,
-		const SpotLightFeature* spotLights, const PointLightFeature* pointLights, Span<const DrawPacket> packets)
+		const SpotLightFeature* spotLights, const PointLightFeature* pointLights, Span<const DrawPacket> packets,
+		const MeshletShadowContext* meshlet)
 	{
 		LocalShadowOutput output{};
+
+		// メッシュレット GPU 駆動のライト空間カリング(透視・標準 Z)。コーン無効(CullMode::None と整合)・
+		// オクルージョン無し。LOD はライト位置からの距離基準(lodScale = 0.5·解像度·m11)。
+		const auto addMeshletCull = [&](const Matrix44f& viewProj, const Vector3f& lightPos,
+			const float lodScale) -> MeshletCullOutputs
+		{
+			MeshletCullOutputs cull{};
+			if (meshlet != nullptr)
+			{
+				MeshletCullViewParams cullView{};
+				BuildMeshletFrustumPlanesStandardZ(viewProj, cullView.frustumPlanes);
+				cullView.cameraPos = lightPos;
+				cullView.coneCullEnabled = false;
+				cullView.lodScale = lodScale;
+				cullView.lodPixelThreshold = meshlet->lodPixelThreshold;
+				cullView.clusterLodEnabled = meshlet->clusterLodEnabled;
+				cull = meshlet->cullPass->AddPasses(graph, *meshlet->scene, cullView);
+			}
+			return cull;
+		};
 
 		// ---- スポット(GPU バッファ順の先頭 kMaxShadowedSpots 灯。シェーダのライト index と同順)。 ----
 		if (spotLights != nullptr)
@@ -97,6 +121,11 @@ namespace zen
 					MakePerspectiveStandardZ(fov, _settings.spotNearZ, farZ) * MakeLightView(right, up, back, position) };
 				output.spotMatrices[i] = viewProj;
 
+				// LOD 換算(px): 0.5·解像度·m11(m11 = 1/tan(fov/2)。正方形)。
+				const float spotLodScale{
+					0.5f * static_cast<float>(_settings.spotResolution) / std::tan(fov * 0.5f) };
+				const MeshletCullOutputs meshletCull{ addMeshletCull(viewProj, position, spotLodScale) };
+
 				const rhi::GpuVirtualAddress viewConstants{ AllocateShadowViewConstants(_device, viewProj) };
 
 				rhi::TextureDesc depthDesc{};
@@ -111,6 +140,7 @@ namespace zen
 				{
 					RGTextureHandle depth{};
 					Span<const DrawPacket> packets{};
+					MeshletShadowDraw meshletDraw{};
 				};
 				const SpotPassData& pass{ graph.AddRasterPass<SpotPassData>(
 					u8"SpotShadow",
@@ -118,15 +148,24 @@ namespace zen
 					{
 						passData.depth = builder.UseDepthTarget(graph.CreateDSV(shadowMap), rhi::DepthStencilTargetAction::Clear_Store, 1.0f);
 						passData.packets = packets;
+						if (meshlet != nullptr && meshletCull.capacity > 0)
+						{
+							passData.meshletDraw = meshlet->shadowPass->Declare(builder, *meshlet->scene, meshletCull);
+						}
 					},
-					[pipeline = _depthPipeline, viewConstants](
-						const RenderGraphRegistry&, const SpotPassData& passData, rhi::CommandContext& commandContext)
+					[pipeline = _depthPipeline, viewConstants,
+						meshletShadow = meshlet != nullptr ? meshlet->shadowPass : nullptr, viewProj](
+						const RenderGraphRegistry& registry, const SpotPassData& passData, rhi::CommandContext& commandContext)
 					{
 						commandContext.SetPipeline(pipeline);
 						commandContext.SetViewConstants(viewConstants);
 						for (const DrawPacket& packet : passData.packets)
 						{
 							packet.Execute(commandContext);
+						}
+						if (meshletShadow != nullptr)
+						{
+							meshletShadow->ExecuteDepth(registry, passData.meshletDraw, commandContext, viewProj);
 						}
 					}) };
 				output.spotMaps[i] = pass.depth;
@@ -160,11 +199,15 @@ namespace zen
 			constexpr float kHalfPi{ 1.5707963267948966f };
 			const Matrix44f proj{ MakePerspectiveStandardZ(kHalfPi, _settings.pointNearZ, range) };
 
+			// LOD 換算(px): fov=90° → m11=1 → 0.5·解像度。
+			const float pointLodScale{ 0.5f * static_cast<float>(_settings.pointResolution) };
+
 			for (uint32_t face{ 0 }; face < LocalShadowOutput::kPointFaces; ++face)
 			{
 				const FaceBasis& basis{ kFaces[face] };
 				const Vector3f back{ -basis.forward.GetX(), -basis.forward.GetY(), -basis.forward.GetZ() };
 				const Matrix44f viewProj{ proj * MakeLightView(basis.right, basis.up, back, position) };
+				const MeshletCullOutputs meshletCull{ addMeshletCull(viewProj, position, pointLodScale) };
 				const rhi::GpuVirtualAddress viewConstants{ AllocateShadowViewConstants(_device, viewProj) };
 
 				rhi::TextureDesc distanceDesc{};
@@ -187,6 +230,7 @@ namespace zen
 					RGTextureHandle distance{};
 					RGTextureHandle depth{};
 					Span<const DrawPacket> packets{};
+					MeshletShadowDraw meshletDraw{};
 				};
 				const PointPassData& pass{ graph.AddRasterPass<PointPassData>(
 					u8"PointShadowFace",
@@ -197,10 +241,15 @@ namespace zen
 							LinearColor{ 1.0f, 1.0f, 1.0f, 1.0f });
 						passData.depth = builder.UseDepthTarget(graph.CreateDSV(faceDepth), rhi::DepthStencilTargetAction::Clear_DontStore, 1.0f);
 						passData.packets = packets;
+						if (meshlet != nullptr && meshletCull.capacity > 0)
+						{
+							passData.meshletDraw = meshlet->shadowPass->Declare(builder, *meshlet->scene, meshletCull);
+						}
 					},
 					[device = &_device, pipeline = _distancePipeline, viewConstants,
+						meshletShadow = meshlet != nullptr ? meshlet->shadowPass : nullptr, viewProj,
 						lightX = position.GetX(), lightY = position.GetY(), lightZ = position.GetZ(), invRange = 1.0f / range](
-						const RenderGraphRegistry&, const PointPassData& passData, rhi::CommandContext& commandContext)
+						const RenderGraphRegistry& registry, const PointPassData& passData, rhi::CommandContext& commandContext)
 					{
 						localshadowgen::gShadowDistanceCB constants{};
 						constants.lightPosition = Vector3f{ lightX, lightY, lightZ };
@@ -211,6 +260,11 @@ namespace zen
 						for (const DrawPacket& packet : passData.packets)
 						{
 							packet.Execute(commandContext);
+						}
+						if (meshletShadow != nullptr)
+						{
+							meshletShadow->ExecuteDistance(registry, passData.meshletDraw, commandContext, viewProj,
+								Vector3f{ lightX, lightY, lightZ }, invRange);
 						}
 					}) };
 				output.pointMaps[face] = pass.distance;

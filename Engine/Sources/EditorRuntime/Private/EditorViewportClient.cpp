@@ -13,7 +13,8 @@ namespace zen
 		constexpr float kFastSpeed{ 16.0f };
 		constexpr float kPanFactor{ 0.0015f };        // パン量 = dpx * focusDistance * これ
 		constexpr float kDollyDragFactor{ 0.005f };   // Alt+RMB ドラッグの dolly 量 = dpx * focusDistance * これ
-		constexpr float kWheelFactor{ 0.15f };        // ホイール1ノッチの dolly = focusDistance * これ
+		constexpr float kWheelFactor{ 0.15f };        // ホイール1ノッチの前進量 = 基準距離 * これ
+		constexpr float kMinWheelReference{ 1.0f };   // ホイール速度の基準距離の下限(近接/貫通後も動けるように)
 		constexpr float kMinFocusDistance{ 0.05f };
 	}
 
@@ -40,6 +41,14 @@ namespace zen
 				_pendingEditorCommands.push_back(PendingEditorCommand::Redo);
 				return InputReply::Handled();
 			}
+		}
+
+		// F = 選択をフレームに収める(注視点へ寄る)。RMB フライ中は WASD 移動に譲る。実際の bounds 計算と
+		// カメラ移動はブリッジ(EditorPickingSubsystem)が行う — ここでは要求を積むだけ。
+		if (pressed && !_rmbDown && key == Key::F)
+		{
+			_hasPendingFrameSelected = true;
+			return InputReply::Handled();
 		}
 
 		// ギズモのモード切替(W/E/R)。RMB フライ中はカメラ移動キーとして扱う(押下時のみ・ドラッグ中は無視)。
@@ -150,7 +159,15 @@ namespace zen
 
 	InputReply EditorViewportClient::OnMouseWheel(PlatformBaseWindow& /*window*/, float /*deltaX*/, float deltaY)
 	{
-		Dolly(deltaY * _focusDistance * kWheelFactor); // ホイール上=前進(ズームイン)
+		// ホイール = 視線方向への前進。注視点で頭打ちにせず、その先へも貫ける(Dolly と違い移動量を
+		// クランプしない)。速度は「近くを見るほど遅く/遠いほど速い」よう focusDistance に比例させるが、
+		// 近接/貫通後に動けなくならないよう基準距離に下限(kMinWheelReference)を設ける。
+		const float reference{ _focusDistance > kMinWheelReference ? _focusDistance : kMinWheelReference };
+		const float amount{ deltaY * reference * kWheelFactor }; // ホイール上=前進(ズームイン)
+		_camera.position += _camera.Forward() * amount;
+		// オービット/パンのピボット(focusDistance)は前方に維持: 進んだ分だけ詰め、下限でクランプする。
+		const float newFocus{ _focusDistance - amount };
+		_focusDistance = (newFocus < kMinFocusDistance) ? kMinFocusDistance : newFocus;
 		return InputReply::Handled();
 	}
 
@@ -227,6 +244,24 @@ namespace zen
 		outPitchRadians = _pitch;
 		outFovYRadians = _camera.fovYRadians;
 		return true;
+	}
+
+	bool EditorViewportClient::TryConsumePendingFrameSelected()
+	{
+		if (!_hasPendingFrameSelected)
+		{
+			return false;
+		}
+		_hasPendingFrameSelected = false;
+		return true;
+	}
+
+	void EditorViewportClient::FocusOn(const Vector3f& center, float distance)
+	{
+		// 視線方向はそのまま、注視点 center から distance だけ後ろへ下がった位置へ。
+		// focusDistance も更新するので、以降のオービット/パン/ドリーが center を軸に回る。
+		_focusDistance = (distance < kMinFocusDistance) ? kMinFocusDistance : distance;
+		_camera.position = center - _camera.Forward() * _focusDistance;
 	}
 
 	IViewportClient::PendingEditorCommand EditorViewportClient::TryConsumePendingEditorCommand()

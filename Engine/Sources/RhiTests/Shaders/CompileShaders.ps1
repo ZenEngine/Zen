@@ -28,6 +28,7 @@ $entries = @(
     @{ File = 'Compute.slang';  Entry = 'CsWrite2DArray'; Stage = 'compute'; Var = 'g_CsWrite2DArray' },
     @{ File = 'Compute.slang';  Entry = 'CsTextureLoad';  Stage = 'compute'; Var = 'g_CsTextureLoad' },
     @{ File = 'Compute.slang';  Entry = 'CsAtomics';      Stage = 'compute'; Var = 'g_CsAtomics' },
+    @{ File = 'Compute.slang';  Entry = 'CsAtomicMax64';  Stage = 'compute'; Var = 'g_CsAtomicMax64' },
     # Sampling / buffer views
     @{ File = 'Sampling.slang'; Entry = 'VsFullscreen';    Stage = 'vertex'; Var = 'g_VsFullscreen' },
     @{ File = 'Sampling.slang'; Entry = 'PsSample2D';      Stage = 'pixel';  Var = 'g_PsSample2D' },
@@ -37,7 +38,10 @@ $entries = @(
     @{ File = 'Sampling.slang'; Entry = 'PsSampleCube';    Stage = 'pixel';  Var = 'g_PsSampleCube' },
     @{ File = 'Compute.slang';  Entry = 'CsWriteCubeFaces'; Stage = 'compute'; Var = 'g_CsWriteCubeFaces' },
     # RayTracing(インライン RayQuery)
-    @{ File = 'RayTracing.slang'; Entry = 'CsRayQuery';     Stage = 'compute'; Var = 'g_CsRayQuery' }
+    @{ File = 'RayTracing.slang'; Entry = 'CsRayQuery';     Stage = 'compute'; Var = 'g_CsRayQuery' },
+    # メッシュシェーダ(DispatchMesh / DispatchMeshIndirect)
+    @{ File = 'Mesh.slang';       Entry = 'MsTriangle';     Stage = 'mesh';    Var = 'g_MsTriangle' },
+    @{ File = 'Mesh.slang';       Entry = 'PsMeshPayload';  Stage = 'pixel';   Var = 'g_PsMeshPayload' }
 )
 
 $header = "// このファイルはCompileShaders.ps1によって自動生成されています。手で編集しないでください。`r`n#pragma once`r`n#include <cstdint>`r`n`r`nnamespace zen::test::shaders`r`n{`r`n"

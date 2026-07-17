@@ -1,0 +1,70 @@
+{
+"version": 2,
+"passes": [
+  {"id": "P0", "name": "MeshletCullClear", "type": "Compute", "queue": "Graphics", "async": false, "culled": false, "batch": "batch0"},
+  {"id": "P1", "name": "MeshletInstanceCull", "type": "Compute", "queue": "Graphics", "async": false, "culled": false, "batch": "batch0"},
+  {"id": "P2", "name": "MeshletCullWriteArgs", "type": "Compute", "queue": "Graphics", "async": false, "culled": false, "batch": "batch0"},
+  {"id": "P3", "name": "MeshletCull", "type": "Compute", "queue": "Graphics", "async": false, "culled": false, "batch": "batch0"},
+  {"id": "P4", "name": "VisBufferRaster", "type": "Raster", "queue": "Graphics", "async": false, "culled": true},
+  {"id": "P5", "name": "CullReadbackCopy", "type": "Compute", "queue": "Graphics", "async": false, "culled": false, "batch": "batch0"}
+],
+"resources": [
+  {"id": "T0", "name": "VisBuffer", "kind": "texture", "imported": false, "format": "R32_Uint", "width": 64, "height": 64, "mipLevels": 1, "arraySize": 1},
+  {"id": "T1", "name": "VisBufferDepth", "kind": "texture", "imported": false, "format": "D32_Float", "width": 64, "height": 64, "mipLevels": 1, "arraySize": 1},
+  {"id": "B0", "name": "MeshletCounters", "kind": "buffer", "imported": false, "sizeInBytes": 16},
+  {"id": "B1", "name": "MeshletVisibleInstances", "kind": "buffer", "imported": false, "sizeInBytes": 16},
+  {"id": "B2", "name": "MeshletCullDispatchArgs", "kind": "buffer", "imported": false, "sizeInBytes": 12},
+  {"id": "B3", "name": "MeshletVisibleList", "kind": "buffer", "imported": false, "sizeInBytes": 8},
+  {"id": "B4", "name": "MeshletDrawArgs", "kind": "buffer", "imported": false, "sizeInBytes": 16},
+  {"id": "B5", "name": "CullReadback", "kind": "buffer", "imported": true, "sizeInBytes": 80}
+],
+"views": [
+  {"id": "V0", "texture": "T0", "type": "RTV", "baseMip": 0, "mipCount": 1, "baseSlice": 0, "sliceCount": 1},
+  {"id": "V1", "texture": "T1", "type": "DSV", "baseMip": 0, "mipCount": 1, "baseSlice": 0, "sliceCount": 1}
+],
+"edges": [
+  {"from": "P0", "to": "B0", "kind": "write", "version": 1, "access": "UavCompute"},
+  {"from": "P0", "to": "B2", "kind": "write", "version": 1, "access": "UavCompute"},
+  {"from": "P1", "to": "B0", "kind": "write", "version": 2, "access": "UavCompute"},
+  {"from": "P1", "to": "B1", "kind": "write", "version": 1, "access": "UavCompute"},
+  {"from": "B0", "to": "P2", "kind": "read", "version": 2, "access": "SrvCompute"},
+  {"from": "P2", "to": "B2", "kind": "write", "version": 2, "access": "UavCompute"},
+  {"from": "B1", "to": "P3", "kind": "read", "version": 1, "access": "SrvCompute"},
+  {"from": "B2", "to": "P3", "kind": "read", "version": 2, "access": "IndirectArgs"},
+  {"from": "P3", "to": "B0", "kind": "write", "version": 3, "access": "UavCompute"},
+  {"from": "P3", "to": "B3", "kind": "write", "version": 1, "access": "UavCompute"},
+  {"from": "P3", "to": "B4", "kind": "write", "version": 1, "access": "UavCompute"},
+  {"from": "P4", "to": "T0", "kind": "write", "version": 1, "view": "V0", "baseMip": 0, "mipCount": 1, "baseSlice": 0, "sliceCount": 1, "access": "Rtv"},
+  {"from": "P4", "to": "T1", "kind": "write", "version": 1, "view": "V1", "baseMip": 0, "mipCount": 1, "baseSlice": 0, "sliceCount": 1, "access": "DsvWrite"},
+  {"from": "B3", "to": "P4", "kind": "read", "version": 1, "access": "SrvNonPixel"},
+  {"from": "B4", "to": "P4", "kind": "read", "version": 1, "access": "IndirectArgs"},
+  {"from": "B0", "to": "P4", "kind": "read", "version": 3, "access": "IndirectArgs"},
+  {"from": "B0", "to": "P5", "kind": "read", "version": 3, "access": "CopySrc"},
+  {"from": "B3", "to": "P5", "kind": "read", "version": 1, "access": "CopySrc"},
+  {"from": "B4", "to": "P5", "kind": "read", "version": 1, "access": "CopySrc"},
+  {"from": "B1", "to": "P5", "kind": "read", "version": 1, "access": "CopySrc"},
+  {"from": "B2", "to": "P5", "kind": "read", "version": 2, "access": "CopySrc"},
+  {"from": "P5", "to": "B5", "kind": "write", "version": 1, "access": "CopyDst"}
+],
+"barriers": [
+  {"scope": "pass", "pass": "P1", "textures": [], "global": {"before": "UavCompute", "after": "UavCompute"}},
+  {"scope": "pass", "pass": "P2", "textures": [], "global": {"before": "UavCompute", "after": "SrvCompute|UavCompute"}},
+  {"scope": "pass", "pass": "P3", "textures": [], "global": {"before": "SrvCompute|UavCompute", "after": "SrvCompute|CopySrc|IndirectArgs|UavCompute"}},
+  {"scope": "pass", "pass": "P5", "textures": [], "global": {"before": "CopyDst|UavCompute", "after": "SrvNonPixel|CopySrc|IndirectArgs|CopyDst"}}
+],
+"lifetimes": [
+  {"resource": "B0", "firstUsePass": "P0", "lastUsePass": "P5", "transient": true},
+  {"resource": "B1", "firstUsePass": "P1", "lastUsePass": "P5", "transient": true},
+  {"resource": "B2", "firstUsePass": "P0", "lastUsePass": "P5", "transient": true},
+  {"resource": "B3", "firstUsePass": "P3", "lastUsePass": "P5", "transient": true},
+  {"resource": "B4", "firstUsePass": "P3", "lastUsePass": "P5", "transient": true},
+  {"resource": "B5", "firstUsePass": "P5", "lastUsePass": "P5", "transient": false}
+],
+"aliases": [
+],
+"queueSyncs": {
+  "batches": [
+    {"id": "batch0", "queue": "Graphics", "passes": ["P0", "P1", "P2", "P3", "P5"], "waitsOn": []}
+  ]
+}
+}

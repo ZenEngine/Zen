@@ -9,6 +9,9 @@ namespace zen
 	{
 		ZEN_REFLECT_BODY()
 	public:
+		// 既定 100 cd(点光源と同じ光度単位)。intensity は cd(カンデラ=光度)。
+		SpotLightComponent() { _intensity = 100.0f; }
+
 		[[nodiscard]] LightKind GetLightKind() const noexcept override { return LightKind::Spot; }
 
 		void SetAttenuationRadius(float radius) noexcept { _attenuationRadius = radius; }

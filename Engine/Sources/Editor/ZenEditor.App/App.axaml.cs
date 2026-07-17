@@ -128,6 +128,13 @@ namespace ZenEditor.App
                     viewport.ExePath = Viewport.RuntimeLocator.ResolveRuntimeExe(runtimeSettings);
                     // 起動引数(例: --attachPIX)はユーザー設定(Runtime)から。次回起動から有効。
                     string runtimeArguments = runtimeSettings.RuntimeArguments;
+                    // プロジェクトルートをランタイムへ渡す(ランタイムが SetProjectDirectory → 出力が
+                    // {Project}/Saved に揃う。RenderGraph ダンプ/スクショの保存先がエディタと一致)。
+                    // (引用しない: ランタイムの CommandLine は引用符を剥がさない。空白入りパスは非対応)
+                    if (EditorPaths.HasProject)
+                    {
+                        runtimeArguments = $"{runtimeArguments} --project={EditorPaths.ProjectDir}";
+                    }
                     // C# スクリプトプロジェクト(Scripts/*.csproj)があれば --scripts を自動付与する。
                     // Game.dll 未ビルドでもランタイム側が file watch して初回ビルドを拾う。
                     // (パスは引用しない: ランタイムの CommandLine は引用符を剥がさないため。空白入りパスは非対応)

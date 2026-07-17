@@ -552,7 +552,8 @@ namespace zen
 		{
 			g_dumpRenderGraph = false;
 			IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
-			const Path savedDirectory{ Paths::SavedDirectory() };
+			// スクリーンショットと同じく {Project}/Saved 配下へ(--project でエディタと一致)。
+			const Path savedDirectory{ Paths::ProjectSavedDirectory() };
 			files.MakeDirectoryTree(savedDirectory);
 			const Path dumpPath{ PathOps::Combine(savedDirectory, u8"RenderGraphDump.json") };
 			renderGraph.ExportJson(dumpPath.c_str());

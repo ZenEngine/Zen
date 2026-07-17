@@ -41,6 +41,13 @@ namespace zen
 		/** native EntityId raw → エディタ採番 id(未知は 0)。ピック結果の越境変換(picking サブシステムが使う)。 */
 		[[nodiscard]] uint64_t ToEditorId(uint64_t nativeRaw) const;
 
+		/**
+		* 現在の選択セットのワールド空間 AABB を求め、中心と包含球半径を返す(F キーの「選択をフレーム」用)。
+		* メッシュを持つ entity はローカル AABB をワールドへ変換して合成し、持たない(未解決含む)entity は
+		* その位置(ワールド translation)を点として含める。選択が空/対象が解決できない場合は false。
+		*/
+		[[nodiscard]] bool ComputeSelectionBounds(Vector3f& outCenter, float& outRadius) const;
+
 	private:
 		void PumpMessages();                        // FrameBegin: 受信メッセージの適用
 		void FollowSelection();                     // PreRender: 非ドラッグ時にギズモをターゲット entity へ追従

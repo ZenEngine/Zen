@@ -22,6 +22,12 @@ namespace zen
 	struct MeshMaterialBinding final
 	{
 		rhi::PipelineHandle pipeline{};
+		/**
+		* VisBuffer マテリアルリゾルブの PSO(MaterialVertexPath::VisBufferResolve)。
+		* 既定マテリアル=共有の既定リゾルブ / 生成マテリアル=cook 済み resolve PS。
+		* 無効 = このマテリアルは VisBuffer 経路に乗れない(旧 cook 等 → レガシー描画)。
+		*/
+		rhi::PipelineHandle resolvePipeline{};
 		uint32_t paramOffset{ 0 };
 		/**
 		* レイトレースのヒットシェーディング用アルベドテクスチャ(bindless SRV。無効=定数色)。
@@ -51,6 +57,15 @@ namespace zen
 
 	/** MeshFeature 内の 1 インスタンスを指す安定ハンドル(index+version)。取得側(WorldRenderBinding)が保持する。 */
 	using MeshHandle = dod::slot_map_key64<MeshInstance>;
+
+	/**
+	* VisBuffer(メッシュレット GPU 駆動)経路が現状正しく描けるインスタンスか:
+	* meshlet データあり+全サブメッシュの slot 結線が解決済み+**既定マテリアルレイアウト(GpuMaterial 32B)**。
+	* グラフ生成マテリアルはリゾルブがパラメータを誤読するため、resolve permutation(MaterialCooker)が
+	* 入るまでレガシー経路に残す。MeshFeature の GBuffer 提出スキップと MeshletScene の収集は
+	* **必ずこの判定を共有する**(片側だけだと消える/二重描画になる)。
+	*/
+	[[nodiscard]] ZNRENDERER_API bool MeshletPathSupported(const MeshInstance& instance);
 
 	/**
 	* メッシュ描画の FeatureProcessor(O3DE RPI 流)。mesh が参加できる draw list(GBuffer /

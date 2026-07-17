@@ -1,0 +1,391 @@
+#include <ZnMeshCook/RenderMesh.h>
+#include <ZnCore/Misc/ThirdPartyWarnings.h>
+
+ZEN_THIRD_PARTY_INCLUDES_START
+#include <meshoptimizer.h>
+ZEN_THIRD_PARTY_INCLUDES_END
+
+#include <algorithm>
+#include <cfloat>
+#include <cstdint>
+#include <vector>
+
+// クラスタ LOD DAG(Nanite 型)。クラスタ(メッシュレット)をグループ化 → グループ外部境界を固定して
+// 簡約 → 再クラスタ化、を再帰し、各クラスタに「自分のグループの誤差球」と「親グループの誤差球」を
+// 焼く(並列配列 meshletCullInfo。ランタイムが per-cluster に cut を選ぶ)。
+//
+// 出典: [Karis 2021] "A Deep Dive into Nanite Virtualized Geometry"(SIGGRAPH Advances)= DAG 構造・
+// 境界固定簡約・誤差の単調蓄積と cut の原理 / meshoptimizer [Kapoulkine] の partitionClusters/
+// simplifyWithAttributes/computeSphereBounds を構築部品に使用 / CEDEC 2025「中級グラフィックス入門
+// ~メッシュシェーダを用いた効率的なメッシュレット描画~」スライド 87-97 = 同アルゴリズムの解説
+// (グループ化→境界ロック→簡約→再分割、groupError = simplifyError + max(child)、cut 式)。
+//
+// **凍結契約**: StaticMeshMeshlet(32B)・可視リスト・instance レイアウトは変えない。DAG 情報は別配列。
+// **Stage A(cook)は runtime 非変更**: LOD0 クラスタを先頭に連結して meshletLods[0] に載せるので、
+// 現ランタイム(meshletLods で LOD 選択)は従来通り LOD0(最細)を全描画する。cullInfo は Stage B まで休眠。
+namespace zen
+{
+	namespace
+	{
+		constexpr float kConeWeight{ 0.25f };
+		constexpr uint32_t kMaxDagLevels{ 12 };        // 安全上限(幾何級数で通常はもっと早く収束)
+		constexpr size_t kGroupTargetClusters{ 8 };    // 1 グループの目標クラスタ数(partitionClusters)
+		constexpr float kSimplifyTargetRatio{ 0.5f };  // 1 段で三角形を目標半減
+		// 属性(法線+UV)考慮簡約の重み。StaticMeshVertex は position(0) の後に normal+uv が連続 5 float(12)。
+		constexpr float kAttributeWeights[5]{ 0.5f, 0.5f, 0.5f, 0.25f, 0.25f };
+
+		[[nodiscard]] const float* PositionsOf(const RenderMeshData& mesh)
+		{
+			return &mesh.vertices[0].position[0];
+		}
+
+		// DAG 構築中のクラスタ表現(グローバル頂点 index 列 + 発行済みメッシュレット index + 自誤差)。
+		struct WorkCluster final
+		{
+			std::vector<uint32_t> indices; // グローバル頂点 index(3/三角形)
+			uint32_t meshletIndex;         // mesh.meshlets / mesh.meshletCullInfo への index(親の backfill 用)
+			float error;                   // このクラスタの lodError
+		};
+
+		// 1 個の meshopt メッシュレットをフラット配列へ発行し、32B メッシュレット + cullInfo(親は TBD)を積む。
+		// lodCenter/lodRadius = このクラスタの LOD バウンド球(LOD0=自身の球 / 粗レベル=グループ球)。
+		[[nodiscard]] uint32_t EmitMeshlet(RenderMeshData& mesh,
+			const meshopt_Meshlet& local, const unsigned int* localVertices, const unsigned char* localTriangles,
+			const uint32_t materialSlot, const float lodCenter[3], const float lodRadius, const float lodError)
+		{
+			const meshopt_Bounds bounds{ meshopt_computeMeshletBounds(
+				&localVertices[local.vertex_offset], &localTriangles[local.triangle_offset], local.triangle_count,
+				PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex)) };
+
+			StaticMeshMeshlet out{};
+			out.center[0] = bounds.center[0];
+			out.center[1] = bounds.center[1];
+			out.center[2] = bounds.center[2];
+			out.radius = bounds.radius;
+			out.coneAxisCutoff =
+				static_cast<uint32_t>(static_cast<uint8_t>(bounds.cone_axis_s8[0]))
+				| static_cast<uint32_t>(static_cast<uint8_t>(bounds.cone_axis_s8[1])) << 8
+				| static_cast<uint32_t>(static_cast<uint8_t>(bounds.cone_axis_s8[2])) << 16
+				| static_cast<uint32_t>(static_cast<uint8_t>(bounds.cone_cutoff_s8)) << 24;
+			out.vertexOffset = static_cast<uint32_t>(mesh.meshletVertices.size());
+			out.triangleOffset = static_cast<uint32_t>(mesh.meshletTriangles.size());
+			const uint32_t slot{ std::min<uint32_t>(materialSlot, 0xFFFFu) };
+			out.counts = local.vertex_count | local.triangle_count << 8 | slot << 16;
+
+			mesh.meshletVertices.insert(mesh.meshletVertices.end(),
+				localVertices + local.vertex_offset,
+				localVertices + local.vertex_offset + local.vertex_count);
+			for (uint32_t t = 0; t < local.triangle_count; ++t)
+			{
+				const unsigned char* tri{ &localTriangles[local.triangle_offset + static_cast<size_t>(t) * 3] };
+				mesh.meshletTriangles.push_back(
+					static_cast<uint32_t>(tri[0]) | static_cast<uint32_t>(tri[1]) << 8
+					| static_cast<uint32_t>(tri[2]) << 16);
+			}
+
+			const uint32_t meshletIndex{ static_cast<uint32_t>(mesh.meshlets.size()) };
+			mesh.meshlets.push_back(out);
+
+			MeshletCullInfo info{};
+			info.lodCenter[0] = lodCenter[0];
+			info.lodCenter[1] = lodCenter[1];
+			info.lodCenter[2] = lodCenter[2];
+			info.lodRadius = lodRadius;
+			info.lodError = lodError;
+			info.parentError = FLT_MAX; // 親を持たない(= 最粗)クラスタは常に「親は粗すぎる」で cut される
+			mesh.meshletCullInfo.push_back(info);
+			return meshletIndex;
+		}
+
+		// meshopt メッシュレットのグローバル三角形 index 列を取り出す(次レベルのグループ化/簡約の入力)。
+		[[nodiscard]] std::vector<uint32_t> ExtractIndices(
+			const meshopt_Meshlet& local, const unsigned int* localVertices, const unsigned char* localTriangles)
+		{
+			std::vector<uint32_t> out;
+			out.reserve(static_cast<size_t>(local.triangle_count) * 3);
+			for (uint32_t t = 0; t < local.triangle_count; ++t)
+			{
+				for (int c = 0; c < 3; ++c)
+				{
+					const unsigned char localVertex{ localTriangles[local.triangle_offset + static_cast<size_t>(t) * 3 + c] };
+					out.push_back(localVertices[local.vertex_offset + localVertex]);
+				}
+			}
+			return out;
+		}
+
+		// index 列をメッシュレット化して発行し、WorkCluster 群を返す。groupCenter!=nullptr なら lodBounds に
+		// それを使う(粗レベル=グループ共有球)。nullptr は LOD0(各クラスタ自身の球)。
+		[[nodiscard]] std::vector<WorkCluster> BuildAndEmit(RenderMeshData& mesh, const std::vector<uint32_t>& indices,
+			const uint32_t materialSlot, const float* groupCenter, const float groupRadius, const float lodError)
+		{
+			std::vector<WorkCluster> result;
+			if (indices.size() < 3)
+			{
+				return result;
+			}
+			const size_t maxMeshlets{ meshopt_buildMeshletsBound(indices.size(), kMeshletMaxVertices, kMeshletMaxTriangles) };
+			std::vector<meshopt_Meshlet> localMeshlets(maxMeshlets);
+			std::vector<unsigned int> localVertices(maxMeshlets * kMeshletMaxVertices);
+			std::vector<unsigned char> localTriangles(maxMeshlets * kMeshletMaxTriangles * 3);
+
+			const size_t meshletCount{ meshopt_buildMeshlets(
+				localMeshlets.data(), localVertices.data(), localTriangles.data(),
+				indices.data(), indices.size(),
+				PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex),
+				kMeshletMaxVertices, kMeshletMaxTriangles, kConeWeight) };
+
+			for (size_t m = 0; m < meshletCount; ++m)
+			{
+				const meshopt_Meshlet& local{ localMeshlets[m] };
+				float lodCenter[3];
+				float lodRadius;
+				if (groupCenter != nullptr)
+				{
+					lodCenter[0] = groupCenter[0];
+					lodCenter[1] = groupCenter[1];
+					lodCenter[2] = groupCenter[2];
+					lodRadius = groupRadius;
+				}
+				else
+				{
+					const meshopt_Bounds own{ meshopt_computeMeshletBounds(
+						&localVertices[local.vertex_offset], &localTriangles[local.triangle_offset], local.triangle_count,
+						PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex)) };
+					lodCenter[0] = own.center[0];
+					lodCenter[1] = own.center[1];
+					lodCenter[2] = own.center[2];
+					lodRadius = own.radius;
+				}
+				const uint32_t meshletIndex{ EmitMeshlet(mesh, local, localVertices.data(), localTriangles.data(),
+					materialSlot, lodCenter, lodRadius, lodError) };
+				result.push_back(WorkCluster{
+					ExtractIndices(local, localVertices.data(), localTriangles.data()), meshletIndex, lodError });
+			}
+			return result;
+		}
+
+		// サブメッシュ境界で共有される頂点をロック(マテリアル境界に LOD 亀裂を開けない)。単一サブメッシュは空。
+		[[nodiscard]] std::vector<unsigned char> BuildCrossSubmeshLock(const RenderMeshData& mesh)
+		{
+			std::vector<unsigned char> lock;
+			if (mesh.subMeshes.size() <= 1)
+			{
+				return lock;
+			}
+			std::vector<uint32_t> owner(mesh.vertices.size(), 0); // 0=未使用 / それ以外=サブメッシュ番号+1
+			lock.assign(mesh.vertices.size(), 0);
+			for (size_t s = 0; s < mesh.subMeshes.size(); ++s)
+			{
+				const uint32_t claim{ static_cast<uint32_t>(s) + 1 };
+				const StaticMeshSubMesh& subMesh{ mesh.subMeshes[s] };
+				for (uint32_t i = 0; i < subMesh.indexCount; ++i)
+				{
+					const uint32_t vertex{ mesh.indices[subMesh.firstIndex + i] };
+					if (owner[vertex] != 0 && owner[vertex] != claim)
+					{
+						lock[vertex] = meshopt_SimplifyVertex_Lock;
+					}
+					owner[vertex] = claim;
+				}
+			}
+			return lock;
+		}
+
+		// このレベルのクラスタ群をグループへ分割し、DAG の 1 段を積む(currentLevel を次レベルへ差し替える)。
+		// crossSubmeshLock はサブメッシュ境界ロック(全頂点サイズ or 空)。
+		void BuildDagLevel(RenderMeshData& mesh, std::vector<WorkCluster>& currentLevel,
+			const uint32_t materialSlot, const std::vector<unsigned char>& crossSubmeshLock,
+			const float simplifyMaxError, bool& outAnyProgress)
+		{
+			outAnyProgress = false;
+
+			// partitionClusters 入力: 全クラスタの index 列を連結 + per-cluster 数。
+			std::vector<unsigned int> clusterIndices;
+			std::vector<unsigned int> clusterIndexCounts(currentLevel.size());
+			for (size_t c = 0; c < currentLevel.size(); ++c)
+			{
+				clusterIndices.insert(clusterIndices.end(), currentLevel[c].indices.begin(), currentLevel[c].indices.end());
+				clusterIndexCounts[c] = static_cast<unsigned int>(currentLevel[c].indices.size());
+			}
+			std::vector<unsigned int> partition(currentLevel.size());
+			const size_t groupCount{ meshopt_partitionClusters(
+				partition.data(), clusterIndices.data(), clusterIndices.size(),
+				clusterIndexCounts.data(), currentLevel.size(),
+				PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex), kGroupTargetClusters) };
+			if (groupCount >= currentLevel.size())
+			{
+				return; // 全部が単独グループ = これ以上グループ化できない(各クラスタは root)
+			}
+
+			// このレベルの inter-group ロック: 2 つ以上のグループに触れる頂点(= グループ間境界)を固定。
+			std::vector<unsigned char> lock{ crossSubmeshLock };
+			if (lock.empty())
+			{
+				lock.assign(mesh.vertices.size(), 0);
+			}
+			{
+				std::vector<uint32_t> vertexGroup(mesh.vertices.size(), 0xFFFFFFFFu);
+				for (size_t c = 0; c < currentLevel.size(); ++c)
+				{
+					for (const uint32_t vertex : currentLevel[c].indices)
+					{
+						if (vertexGroup[vertex] == 0xFFFFFFFFu)
+						{
+							vertexGroup[vertex] = partition[c];
+						}
+						else if (vertexGroup[vertex] != partition[c])
+						{
+							lock[vertex] = meshopt_SimplifyVertex_Lock; // グループ間で共有 = 亀裂防止に固定
+						}
+					}
+				}
+			}
+
+			std::vector<WorkCluster> nextLevel;
+			for (uint32_t g = 0; g < groupCount; ++g)
+			{
+				// グループの三角形を連結 + 子の最大誤差 + 子メッシュレット index + 子球(グループ球用)。
+				std::vector<uint32_t> groupIndices;
+				float maxChildError{ 0.0f };
+				std::vector<uint32_t> childMeshlets;
+				std::vector<float> childCenters; // center3/child(連続)
+				std::vector<float> childRadii;
+				for (size_t c = 0; c < currentLevel.size(); ++c)
+				{
+					if (partition[c] != g)
+					{
+						continue;
+					}
+					groupIndices.insert(groupIndices.end(), currentLevel[c].indices.begin(), currentLevel[c].indices.end());
+					maxChildError = std::max(maxChildError, currentLevel[c].error);
+					childMeshlets.push_back(currentLevel[c].meshletIndex);
+					// グループ球は子の **LOD 球**(cullInfo)から作る。幾何球(meshlets[].center/radius)だと
+					// 粗レベルで「親球 ⊇ 子 LOD 球」が破れ、投影誤差の単調性(全カメラ位置で
+					// proj(parent) ≥ proj(self))が保証されず、cut が複数レベルで同時成立=二重描画が起きうる。
+					// LOD0 は lod 球 = 自幾何球なので従来と同一。
+					// 出典: [Karis 2021] Nanite の「親バウンドは子バウンドを包含する」不変条件
+					// (meshoptimizer の nanite デモも子 LOD bounds をマージして同不変条件を守る)。
+					const MeshletCullInfo& ci{ mesh.meshletCullInfo[currentLevel[c].meshletIndex] };
+					childCenters.push_back(ci.lodCenter[0]);
+					childCenters.push_back(ci.lodCenter[1]);
+					childCenters.push_back(ci.lodCenter[2]);
+					childRadii.push_back(ci.lodRadius);
+				}
+				if (groupIndices.size() < 12) // 三角形 4 枚未満は簡約しない
+				{
+					continue;
+				}
+
+				const size_t targetIndexCount{ std::max<size_t>(
+					3, static_cast<size_t>(static_cast<float>(groupIndices.size()) * kSimplifyTargetRatio) / 3 * 3) };
+				std::vector<uint32_t> simplified(groupIndices.size());
+				float absoluteError{ 0.0f };
+				const size_t resultCount{ meshopt_simplifyWithAttributes(
+					simplified.data(), groupIndices.data(), groupIndices.size(),
+					PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex),
+					&mesh.vertices[0].normal[0], sizeof(StaticMeshVertex),
+					kAttributeWeights, std::size(kAttributeWeights),
+					lock.data(), targetIndexCount, simplifyMaxError,
+					meshopt_SimplifyErrorAbsolute | meshopt_SimplifyPrune, &absoluteError) };
+				if (resultCount >= groupIndices.size())
+				{
+					continue; // 簡約が進まない = このグループのクラスタは root のまま(親を付けない)
+				}
+				simplified.resize(resultCount);
+
+				// 誤差は単調増加を保証(子の最大 + 今回の簡約誤差)。runtime の cut(parent>child)の前提。
+				const float groupError{ maxChildError + absoluteError };
+				// グループ球 = 子クラスタ球群を包む球(誤差投影用。グループ内の全新クラスタで共有 → 境界一致)。
+				const meshopt_Bounds groupBounds{ meshopt_computeSphereBounds(
+					childCenters.data(), childRadii.size(), 3 * sizeof(float), childRadii.data(), sizeof(float)) };
+				const float groupCenter[3]{ groupBounds.center[0], groupBounds.center[1], groupBounds.center[2] };
+
+				// 簡約結果を再クラスタ化して発行(新クラスタの lodBounds = グループ球・lodError = groupError)。
+				std::vector<WorkCluster> newClusters{ BuildAndEmit(mesh, simplified, materialSlot,
+					groupCenter, groupBounds.radius, groupError) };
+				if (newClusters.empty())
+				{
+					continue; // 簡約が退化してクラスタを生めなかった = 子は root(親を付けない)のまま
+				}
+
+				// DAG リンク: 子クラスタの parent = このグループの球/誤差(coarser クラスタが生成できた時のみ)。
+				for (const uint32_t childMeshlet : childMeshlets)
+				{
+					MeshletCullInfo& info{ mesh.meshletCullInfo[childMeshlet] };
+					info.parentCenter[0] = groupCenter[0];
+					info.parentCenter[1] = groupCenter[1];
+					info.parentCenter[2] = groupCenter[2];
+					info.parentRadius = groupBounds.radius;
+					info.parentError = groupError;
+				}
+				nextLevel.insert(nextLevel.end(),
+					std::make_move_iterator(newClusters.begin()), std::make_move_iterator(newClusters.end()));
+				outAnyProgress = true;
+			}
+			currentLevel = std::move(nextLevel);
+		}
+	}
+
+	void BuildMeshlets(RenderMeshData& mesh)
+	{
+		mesh.meshlets.clear();
+		mesh.meshletVertices.clear();
+		mesh.meshletTriangles.clear();
+		mesh.meshletLods.clear();
+		mesh.meshletCullInfo.clear();
+		if (mesh.vertices.empty() || mesh.indices.empty() || mesh.subMeshes.empty())
+		{
+			return;
+		}
+
+		const size_t subMeshCount{ mesh.subMeshes.size() };
+		std::vector<std::vector<uint32_t>> submeshIndices(subMeshCount);
+		for (size_t s = 0; s < subMeshCount; ++s)
+		{
+			const StaticMeshSubMesh& subMesh{ mesh.subMeshes[s] };
+			submeshIndices[s].assign(
+				mesh.indices.begin() + subMesh.firstIndex,
+				mesh.indices.begin() + subMesh.firstIndex + subMesh.indexCount);
+		}
+
+		// **Phase 1: 全サブメッシュの LOD0 を先頭に連結発行**(現ランタイムが meshletLods[0] で全描画する互換)。
+		std::vector<std::vector<WorkCluster>> submeshLevel0(subMeshCount);
+		for (size_t s = 0; s < subMeshCount; ++s)
+		{
+			submeshLevel0[s] = BuildAndEmit(mesh, submeshIndices[s], mesh.subMeshes[s].materialSlot,
+				nullptr, 0.0f, 0.0f);
+		}
+		if (mesh.meshlets.empty())
+		{
+			return;
+		}
+		// meshletLods は LOD0 単一エントリ(Stage A の runtime 互換。Stage B で cullInfo cut に置換予定)。
+		mesh.meshletLods.push_back(StaticMeshMeshletLod{
+			.meshletOffset = 0,
+			.meshletCount = static_cast<uint32_t>(mesh.meshlets.size()),
+			.error = 0.0f });
+
+		// **Phase 2: サブメッシュ毎に DAG(グループ→簡約→再クラスタ)を積む**。cullInfo の親を backfill。
+		const float simplifyMaxError{ FLT_MAX }; // 目標 index 数で制御(誤差上限なし。粗 LOD は runtime cut が使う)
+		const std::vector<unsigned char> crossSubmeshLock{ BuildCrossSubmeshLock(mesh) };
+		for (size_t s = 0; s < subMeshCount; ++s)
+		{
+			std::vector<WorkCluster> currentLevel{ std::move(submeshLevel0[s]) };
+			for (uint32_t level = 1; level < kMaxDagLevels; ++level)
+			{
+				if (currentLevel.size() <= 1)
+				{
+					break; // グループ化できない = 最粗(root)に到達
+				}
+				bool anyProgress{ false };
+				BuildDagLevel(mesh, currentLevel, mesh.subMeshes[s].materialSlot,
+					crossSubmeshLock, simplifyMaxError, anyProgress);
+				if (!anyProgress)
+				{
+					break;
+				}
+			}
+		}
+	}
+}

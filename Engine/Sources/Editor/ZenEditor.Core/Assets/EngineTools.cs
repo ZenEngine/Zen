@@ -10,7 +10,11 @@ namespace ZenEditor.Core.Assets
     /// 依存 <c>Zen-*.dll</c> もこのディレクトリに同居する。解決順:
     /// 環境変数 <c>ZEN_ENGINE_TOOLS_DIR</c> → <see cref="EditorPaths.EngineDir"/> / プロセス基準から上方向探索。
     /// </summary>
-    internal static class EngineTools
+    /// <remarks>
+    /// public なのは、**モジュールが自分の cooker を所有できる**ようにするため
+    /// (ネイティブ cook host へ P/Invoke する cooker は、この解決器とツールスタンプが要る)。
+    /// </remarks>
+    public static class EngineTools
     {
         /// <summary>binaries/tools の絶対パス(見つからなければ null)。</summary>
         public static string? ToolsDir { get; } = Resolve();

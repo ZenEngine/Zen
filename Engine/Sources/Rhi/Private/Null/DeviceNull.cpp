@@ -147,6 +147,13 @@ namespace zen::rhi
 		return handle;
 	}
 
+	PipelineHandle DeviceNull::CreateMeshPipeline(const MeshPipelineDesc& /*desc*/)
+	{
+		const PipelineHandle handle{ _pipelines.Allocate() };
+		_pipelines.Get(handle).isCompute = false;
+		return handle;
+	}
+
 	PipelineHandle DeviceNull::CreateComputePipeline(const ComputePipelineDesc& /*desc*/)
 	{
 		const PipelineHandle handle{ _pipelines.Allocate() };

@@ -72,6 +72,7 @@ namespace zen
 			m[9] -= jitterY;
 			std::memcpy(&jitteredProj, m, sizeof(m));
 			view.SetViewTransforms(view.WorldToView(), jitteredProj);
+			view.SetJitter(jitterX, jitterY); // GPU カリング側が unjittered を復元するための控え
 		}
 
 		// per-view 定数(viewProj + invViewProj + cameraWorldPos + 前フレーム行列)を upload し
@@ -90,6 +91,7 @@ namespace zen
 		ViewportContext::ViewHistory& history{ context.History() };
 		perView.prevViewProj = history.valid ? history.prevViewProj : unjitteredViewProj;
 		perView.prevInvViewProj = history.valid ? history.prevInvViewProj : unjitteredInvViewProj;
+		view.SetPrevViewProj(perView.prevViewProj); // GPU オクルージョンも前フレーム Hi-Z を前フレーム行列で引く
 		perView.frameIndex = static_cast<uint32_t>(context.FrameCount());
 		const float jitter[2]{ jitterX, jitterY };
 		const float prevJitter[2]{ history.valid ? history.prevJitterX : jitterX,

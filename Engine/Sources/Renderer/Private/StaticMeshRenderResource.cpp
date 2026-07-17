@@ -2,6 +2,7 @@
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRhi/Rhi.h>
+#include "MeshVertexPack.h" // 20B パックフォーマット(位置 fp32 / 法線 oct-snorm16 / UV half)
 #include <algorithm>
 #include <cfloat>
 #include <cstring>
@@ -74,16 +75,77 @@ namespace zen
 		{
 			subMeshes.push_back(SubMesh{ sm.indexCount, sm.firstIndex, 0, sm.materialSlot });
 		}
-		const Span<const std::byte> vertexBytes{
-			reinterpret_cast<const std::byte*>(data.vertices.data()), data.vertices.size() * sizeof(StaticMeshVertex) };
+		// fp32 頂点(32B)を **GPU パックフォーマット(20B)**へ量子化(法線=oct-snorm16 / UV=half、位置は無圧縮)。
+		// 全 vertex-pull シェーダは共有デコード(ZnShaders.Scene.MeshVertex)で読む。位置は offset 0 の fp32 なので
+		// RT BLAS(R32G32B32_FLOAT)も generic Create の AABB 計算も無改修で通る。
+		std::vector<std::byte> packedVertices(data.vertices.size() * kPackedMeshVertexStride);
+		for (size_t i{ 0 }; i < data.vertices.size(); ++i)
+		{
+			PackMeshVertex(data.vertices[i], packedVertices.data() + i * kPackedMeshVertexStride);
+		}
+		const Span<const std::byte> vertexBytes{ packedVertices.data(), packedVertices.size() };
 		const Span<const std::byte> indexBytes{
 			reinterpret_cast<const std::byte*>(data.indices.data()), data.indices.size() * sizeof(uint32_t) };
-		return Create(device, uploads, vertexBytes, static_cast<uint32_t>(sizeof(StaticMeshVertex)),
-			indexBytes, rhi::IndexFormat::Uint32, Span<const SubMesh>{ subMeshes.data(), subMeshes.size() }, debugName);
+		StaticMeshRenderResource mesh{ Create(device, uploads, vertexBytes, kPackedMeshVertexStride,
+			indexBytes, rhi::IndexFormat::Uint32, Span<const SubMesh>{ subMeshes.data(), subMeshes.size() }, debugName) };
+
+		// メッシュレット一式(schema v2)。無ければレガシー描画のまま(HasMeshlets()=false)。
+		// [meshlets][lods][meshletVertices][meshletTriangles] を 1 本の raw バッファへ連結する
+		// (シェーダは各セクションの byte offset からロード=SRV は 1 個で済む)。
+		if (!data.meshlets.empty() && !data.meshletLods.empty())
+		{
+			const size_t meshletBytes{ data.meshlets.size() * sizeof(StaticMeshMeshlet) };
+			const size_t lodBytes{ data.meshletLods.size() * sizeof(StaticMeshMeshletLod) };
+			const size_t vertexIndexBytes{ data.meshletVertices.size() * sizeof(uint32_t) };
+			const size_t triangleBytes{ data.meshletTriangles.size() * sizeof(uint32_t) };
+			// クラスタ LOD DAG のカル専用配列(v3。meshlets と同数の並列。v2 は空 = 0 バイト)。
+			const bool hasCullInfo{ data.meshletCullInfo.size() == data.meshlets.size() };
+			const size_t cullInfoBytes{ hasCullInfo ? data.meshletCullInfo.size() * sizeof(MeshletCullInfo) : 0 };
+
+			mesh._meshletCount = static_cast<uint32_t>(data.meshlets.size());
+			mesh._meshletLodsOffsetBytes = static_cast<uint32_t>(meshletBytes);
+			mesh._meshletVerticesOffsetBytes = static_cast<uint32_t>(meshletBytes + lodBytes);
+			mesh._meshletTrianglesOffsetBytes = static_cast<uint32_t>(meshletBytes + lodBytes + vertexIndexBytes);
+			const size_t cullInfoOffset{ meshletBytes + lodBytes + vertexIndexBytes + triangleBytes };
+			mesh._meshletCullInfoOffsetBytes = hasCullInfo ? static_cast<uint32_t>(cullInfoOffset) : 0u;
+			mesh._meshletLods.reserve(data.meshletLods.size());
+			for (const StaticMeshMeshletLod& lod : data.meshletLods)
+			{
+				mesh._meshletLods.push_back(MeshletLodRange{ lod.meshletOffset, lod.meshletCount, lod.error });
+			}
+
+			rhi::BufferDesc meshletDesc{};
+			meshletDesc.sizeInBytes = meshletBytes + lodBytes + vertexIndexBytes + triangleBytes + cullInfoBytes;
+			meshletDesc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst;
+			meshletDesc.memory = rhi::MemoryAccess::GpuOnly;
+			meshletDesc.debugName = debugName;
+			mesh._meshletBuffer = device.CreateBuffer(meshletDesc);
+			uploads.UploadBuffer(mesh._meshletBuffer, 0, Span<const std::byte>{
+				reinterpret_cast<const std::byte*>(data.meshlets.data()), meshletBytes });
+			uploads.UploadBuffer(mesh._meshletBuffer, meshletBytes, Span<const std::byte>{
+				reinterpret_cast<const std::byte*>(data.meshletLods.data()), lodBytes });
+			uploads.UploadBuffer(mesh._meshletBuffer, meshletBytes + lodBytes, Span<const std::byte>{
+				reinterpret_cast<const std::byte*>(data.meshletVertices.data()), vertexIndexBytes });
+			uploads.UploadBuffer(mesh._meshletBuffer, meshletBytes + lodBytes + vertexIndexBytes, Span<const std::byte>{
+				reinterpret_cast<const std::byte*>(data.meshletTriangles.data()), triangleBytes });
+			if (hasCullInfo)
+			{
+				uploads.UploadBuffer(mesh._meshletBuffer, cullInfoOffset, Span<const std::byte>{
+					reinterpret_cast<const std::byte*>(data.meshletCullInfo.data()), cullInfoBytes });
+			}
+		}
+		return mesh;
 	}
 
 	void StaticMeshRenderResource::Destroy(rhi::Device& device)
 	{
+		if (_meshletBuffer.IsValid())
+		{
+			device.DestroyBuffer(_meshletBuffer);
+			_meshletBuffer = {};
+			_meshletCount = 0;
+			_meshletLods.clear();
+		}
 		if (_indexBuffer.IsValid())
 		{
 			device.DestroyBuffer(_indexBuffer);

@@ -23,6 +23,18 @@ namespace zen
 	};
 
 	/**
+	* LOD 1 段のメッシュレット範囲。cook 側 StaticMeshMeshletLod と同値のミラー
+	* (MeshCook は Renderer の private 依存のため、公開ヘッダには型を漏らさない)。
+	* error はメッシュローカル空間の累積簡約誤差(LOD0=0・段が進むほど単調増加)。
+	*/
+	struct MeshletLodRange final
+	{
+		uint32_t meshletOffset{ 0 };
+		uint32_t meshletCount{ 0 };
+		float error{ 0.0f };
+	};
+
+	/**
 	* メッシュの per-asset render resource(GPU 頂点/インデックスバッファ + サブメッシュ範囲)。
 	* `StaticMeshAsset` が所有する「Resource 層」。頂点は bindless vertex-pulling 用に ShaderResource。
 	* これ自体は識別子を持たず直列化もされない(直列化形は RenderMeshData / .znasset)。
@@ -65,6 +77,30 @@ namespace zen
 		[[nodiscard]] const Vector3f& BoundsMin() const { return _boundsMin; }
 		[[nodiscard]] const Vector3f& BoundsMax() const { return _boundsMax; }
 
+		//------------------------------------------------------------------
+		// メッシュレット(GPU 駆動描画。cook の schema v2 から。無ければレガシー経路)
+		//------------------------------------------------------------------
+
+		/** メッシュレットを持つか(v1 アセット / 生成失敗は false = レガシー描画のまま)。 */
+		[[nodiscard]] bool HasMeshlets() const { return _meshletBuffer.IsValid() && !_meshletLods.empty(); }
+
+		/**
+		* メッシュレット一式を連結した raw バッファ(bindless SRV)。レイアウト(byte offset は下のアクセサ):
+		*   [StaticMeshMeshlet × meshletCount][StaticMeshMeshletLod × lodCount][u32 meshletVertices][u32 meshletTriangles]
+		* シェーダは各セクションの byte offset からロードする(セクション毎のバッファ分割はしない=SRV 1 個で済む)。
+		*/
+		[[nodiscard]] rhi::BufferHandle MeshletBuffer() const { return _meshletBuffer; }
+		[[nodiscard]] uint32_t MeshletCount() const { return _meshletCount; }
+		[[nodiscard]] uint32_t MeshletLodsOffsetBytes() const { return _meshletLodsOffsetBytes; }
+		[[nodiscard]] uint32_t MeshletVerticesOffsetBytes() const { return _meshletVerticesOffsetBytes; }
+		[[nodiscard]] uint32_t MeshletTrianglesOffsetBytes() const { return _meshletTrianglesOffsetBytes; }
+		// クラスタ LOD DAG(schema v3)。cullInfo が無い(v2 cook)= 0 で、runtime は従来の LOD 選択へ落ちる。
+		[[nodiscard]] uint32_t MeshletCullInfoOffsetBytes() const { return _meshletCullInfoOffsetBytes; }
+		[[nodiscard]] bool HasClusterDag() const { return _meshletCullInfoOffsetBytes != 0; }
+
+		/** LOD 範囲テーブル(CPU 複製。GPU シーンのインスタンスレコード構築と容量見積もりに使う)。 */
+		[[nodiscard]] const std::vector<MeshletLodRange>& MeshletLods() const { return _meshletLods; }
+
 	private:
 		rhi::BufferHandle _vertexBuffer{};
 		rhi::BufferHandle _indexBuffer{};
@@ -74,5 +110,13 @@ namespace zen
 		std::vector<SubMesh> _subMeshes{};
 		Vector3f _boundsMin{ Vector3f::Zero };
 		Vector3f _boundsMax{ Vector3f::Zero };
+
+		rhi::BufferHandle _meshletBuffer{};
+		uint32_t _meshletCount{ 0 };
+		uint32_t _meshletLodsOffsetBytes{ 0 };
+		uint32_t _meshletVerticesOffsetBytes{ 0 };
+		uint32_t _meshletTrianglesOffsetBytes{ 0 };
+		uint32_t _meshletCullInfoOffsetBytes{ 0 }; // 0 = DAG 無し(v2 cook)
+		std::vector<MeshletLodRange> _meshletLods{};
 	};
 }

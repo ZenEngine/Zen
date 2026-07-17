@@ -9,7 +9,7 @@
 namespace zen
 {
 	/**
-	* RenderGraph の Blackboard(フレーム寿命の key-value ストア。UE RDG の FRDGBlackboard 相当)。
+	* RenderGraph の Blackboard(フレーム寿命の key-value ストア)。
 	*
 	* パスを跨いで「論理リソースの現在のハンドル」を共有する。version-less ハンドル(Read/Write が
 	* 最新版へ自動束縛)により**同一リソースの版ズレ**は存在しないが、SceneColor のように

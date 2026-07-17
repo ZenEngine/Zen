@@ -142,11 +142,14 @@
                         <StackPanel Grid.Column="1" Margin="12,9" Spacing="4">
                             <TextBlock Text="{Binding Message}" TextWrapping="Wrap"
                                        Foreground="#E4E8EB" FontSize="12" />
-                            <Button Content="{Binding LinkText}" Command="{Binding LinkCommand}"
+                            <!-- リンク文言はファイルパス等の長い文字列になり得るため折り返す。 -->
+                            <Button Command="{Binding LinkCommand}"
                                     IsVisible="{Binding HasLink}" Cursor="Hand"
                                     Padding="0" Background="Transparent" BorderThickness="0"
                                     HorizontalAlignment="Left" FontSize="12"
-                                    Foreground="{Binding Severity, Converter={x:Static views:ToastSeverityBrushConverter.Instance}}" />
+                                    Foreground="{Binding Severity, Converter={x:Static views:ToastSeverityBrushConverter.Instance}}">
+                                <TextBlock Text="{Binding LinkText}" TextWrapping="Wrap" />
+                            </Button>
                         </StackPanel>
                         <!-- 閉じる -->
                         <Button Grid.Column="2" Command="{Binding DismissCommand}"

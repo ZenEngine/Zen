@@ -74,5 +74,21 @@ namespace zen
 			(void)outPosition; (void)outYawRadians; (void)outPitchRadians; (void)outFovYRadians;
 			return false;
 		}
+
+		/**
+		* 「選択をフレームに収める」(F キー)要求を積む。埋め込みビューポートにフォーカスがある間は
+		* client が OnKey で直接積むが、エディタのパネル(Outliner/Details)にフォーカスがある場合は
+		* コンソールコマンド(camera.frameselected)経由でここへ積まれる。既定 no-op。
+		*/
+		virtual void RequestFrameSelected() {}
+
+		/** 保留中の「選択をフレーム」要求を取り出す(1 回で消費)。ブリッジが毎フレーム消費する。既定=無し。 */
+		[[nodiscard]] virtual bool TryConsumePendingFrameSelected() { return false; }
+
+		/**
+		* 視線方向を保ったまま center を注視点にして distance だけ引いた位置へ移動する(選択のフレーム)。
+		* 以降のオービット/ドリーのピボット(focusDistance)も更新する。既定 no-op(フライ操作を持たない client 向け)。
+		*/
+		virtual void FocusOn(const Vector3f& center, float distance) { (void)center; (void)distance; }
 	};
 }

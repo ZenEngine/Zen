@@ -59,6 +59,7 @@ namespace zen::rhi
 		void DestroyBuffer(BufferHandle handle);
 
 		[[nodiscard]] PipelineHandle CreateGraphicsPipeline(const GraphicsPipelineDesc& desc);
+		[[nodiscard]] PipelineHandle CreateMeshPipeline(const MeshPipelineDesc& desc);
 		[[nodiscard]] PipelineHandle CreateComputePipeline(const ComputePipelineDesc& desc);
 		void DestroyPipeline(PipelineHandle handle);
 
@@ -67,6 +68,7 @@ namespace zen::rhi
 		//------------------------------------------------------------------
 
 		[[nodiscard]] bool SupportsRayTracing() const noexcept { return false; }
+		[[nodiscard]] bool SupportsInt64Atomics() const noexcept { return false; }
 		[[nodiscard]] AccelStructHandle CreateBlas(const BlasDesc&) { return {}; }
 		[[nodiscard]] AccelStructHandle CreateTlas(const TlasDesc&) { return {}; }
 		void DestroyAccelStruct(AccelStructHandle) {}

@@ -24,7 +24,25 @@ namespace zen
 		* 列優先表現なので、結果の各列は (*this) で m の対応する列を変換したもの。
 		*/
 		[[nodiscard]] Matrix44f operator*(const Matrix44f& m) const noexcept;
+
+		/** 列ベクトルを変換する: M·v(列優先なので結果 = Σk column[k] * v[k])。同次点/方向の投影に使う。 */
+		[[nodiscard]] Vector4f operator*(const Vector4f& v) const noexcept;
 		[[nodiscard]] Matrix44f InverseFast() const noexcept;
+
+		/**
+		* 列(メモリ上そのまま)。<c>FromScaleRotationTranslation</c> なら列 0..2 が回転、列 3 が平行移動。
+		*/
+		[[nodiscard]] Vector4f GetColumn(int32_t columnIndex) const noexcept;
+
+		/**
+		* 行(各列から 1 成分ずつ集める)。
+		*
+		* **列ベクトル規約**(<c>clip = M · v</c>)なので、変換後の第 i 成分は「第 i 行と v の内積」。
+		* つまりクリップ空間の x'/y'/z'/w' を取り出したいときは**行**を使う
+		* (行ベクトル規約 <c>v · M</c> の文献・コードは同じものを**列**から取るので、そのまま持ち込むと
+		* 転置になる。フラスタム平面抽出で踏みやすい罠)。
+		*/
+		[[nodiscard]] Vector4f GetRow(int32_t rowIndex) const noexcept;
 
 		/** 
 		* 右手系で深度がFarが無限大でReverseDepthとなる透視投影行列を作成します。
@@ -62,6 +80,31 @@ namespace zen
 	inline bool Matrix44f::operator!=(const Matrix44f& m) const noexcept
 	{
 		return !(*this == m);
+	}
+
+	inline Vector4f Matrix44f::GetColumn(const int32_t columnIndex) const noexcept
+	{
+		return Vector4f{ _columns[columnIndex] };
+	}
+
+	inline Vector4f Matrix44f::GetRow(const int32_t rowIndex) const noexcept
+	{
+		// 列優先なので、行は 4 つの列から 1 成分ずつ拾う(転置ではなく成分抽出)。
+		const auto element = [rowIndex](const Simd::Simd4f column) noexcept
+		{
+			switch (rowIndex)
+			{
+			case 0:  return Simd::GetX(column);
+			case 1:  return Simd::GetY(column);
+			case 2:  return Simd::GetZ(column);
+			default: return Simd::GetW(column);
+			}
+		};
+		return Vector4f{
+			element(_columns[0]),
+			element(_columns[1]),
+			element(_columns[2]),
+			element(_columns[3]) };
 	}
 
 	inline Matrix44f Matrix44f::operator*(const Matrix44f& m) const noexcept
@@ -102,6 +145,37 @@ namespace zen
 			transformColumn(m._columns[2]),
 			transformColumn(m._columns[3])
 		};
+	}
+
+	inline Vector4f Matrix44f::operator*(const Vector4f& v) const noexcept
+	{
+		// 列優先: M·v = Σk column[k] * v[k](operator*(Matrix44f) の transformColumn と同一)。
+		const Simd::Simd4f column{ Simd::Set(v.GetX(), v.GetY(), v.GetZ(), v.GetW()) };
+#if defined(ZEN_SIMD_SSE)
+		Simd::Simd4f x{ _mm_shuffle_ps(column, column, _MM_SHUFFLE(0, 0, 0, 0)) };
+		Simd::Simd4f y{ _mm_shuffle_ps(column, column, _MM_SHUFFLE(1, 1, 1, 1)) };
+		Simd::Simd4f z{ _mm_shuffle_ps(column, column, _MM_SHUFFLE(2, 2, 2, 2)) };
+		Simd::Simd4f w{ _mm_shuffle_ps(column, column, _MM_SHUFFLE(3, 3, 3, 3)) };
+		x = _mm_mul_ps(x, _columns[0]);
+		y = _mm_mul_ps(y, _columns[1]);
+		z = _mm_mul_ps(z, _columns[2]);
+		w = _mm_mul_ps(w, _columns[3]);
+		x = _mm_add_ps(x, z);
+		y = _mm_add_ps(y, w);
+		return Vector4f{ _mm_add_ps(x, y) };
+#else
+		const Simd::Simd4f xz{
+			Simd::Add(
+				Simd::Mul(_columns[0], Simd::SplatX(column)),
+				Simd::Mul(_columns[2], Simd::SplatZ(column)))
+		};
+		const Simd::Simd4f yw{
+			Simd::Add(
+				Simd::Mul(_columns[1], Simd::SplatY(column)),
+				Simd::Mul(_columns[3], Simd::SplatW(column)))
+		};
+		return Vector4f{ Simd::Add(xz, yw) };
+#endif
 	}
 
 	namespace details

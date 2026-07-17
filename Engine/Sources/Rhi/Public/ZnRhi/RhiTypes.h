@@ -643,6 +643,32 @@ namespace zen::rhi
 		const char8_t* debugName{ nullptr };
 	};
 
+	/**
+	* メッシュシェーダパイプラインの記述。
+	*
+	* GraphicsPipelineDesc との違いは入口だけ: 頂点ステージの代わりに **メッシュシェーダ**(任意で
+	* アンプリフィケーションシェーダ)が幾何を生成する。**topology を持たない** —— 出力トポロジは
+	* メッシュシェーダ自身が `[outputtopology(...)]` で宣言するため、IA の設定自体が存在しない。
+	*/
+	struct MeshPipelineDesc final
+	{
+		zen::Span<const std::byte> amplificationShader{}; // 任意(空 = MS 直起動)
+		zen::Span<const std::byte> meshShader{};
+		zen::Span<const std::byte> pixelShader{};
+
+		RasterDesc raster{};
+		DepthStencilDesc depthStencil{};
+		RenderTargetBlendDesc blend[MaxColorAttachments]{};
+
+		uint32_t numColorTargets{ 0 };
+		TextureFormat colorFormats[MaxColorAttachments]{};
+		bool colorSrgb[MaxColorAttachments]{};
+		TextureFormat depthFormat{ TextureFormat::Undefined };
+		uint8_t numSamples{ 1 };
+
+		const char8_t* debugName{ nullptr };
+	};
+
 	struct ComputePipelineDesc final
 	{
 		zen::Span<const std::byte> computeShader{};

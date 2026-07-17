@@ -49,6 +49,48 @@ namespace
 		return std::bit_cast<zen::Matrix44f>(values);
 	}
 
+	TEST(Matrix44fTest, GetRowGathersAcrossColumnsAndGetColumnIsMemoryOrder)
+	{
+		// 列優先メモリ: values[column * 4 + row]。
+		const zen::Matrix44f matrix{ MakeMatrix({
+			 0.0f,  1.0f,  2.0f,  3.0f,   // 列 0
+			 4.0f,  5.0f,  6.0f,  7.0f,   // 列 1
+			 8.0f,  9.0f, 10.0f, 11.0f,   // 列 2
+			12.0f, 13.0f, 14.0f, 15.0f }) }; // 列 3
+
+		// 列はメモリ順そのまま。
+		const zen::Vector4f column1{ matrix.GetColumn(1) };
+		EXPECT_FLOAT_EQ(column1.GetX(), 4.0f);
+		EXPECT_FLOAT_EQ(column1.GetW(), 7.0f);
+
+		// 行は各列から 1 成分ずつ集める(row i の第 j 成分 = values[j * 4 + i])。
+		const zen::Vector4f row1{ matrix.GetRow(1) };
+		EXPECT_FLOAT_EQ(row1.GetX(), 1.0f);
+		EXPECT_FLOAT_EQ(row1.GetY(), 5.0f);
+		EXPECT_FLOAT_EQ(row1.GetZ(), 9.0f);
+		EXPECT_FLOAT_EQ(row1.GetW(), 13.0f);
+	}
+
+	TEST(Matrix44fTest, GetRowIsTheClipSpaceComponent)
+	{
+		// 列ベクトル規約(clip = M · v)なので、変換後の第 i 成分は「第 i 行と v の内積」。
+		// フラスタム平面抽出はこれに依存している(行ベクトル規約の実装をそのまま持ち込むと転置になる)。
+		const zen::Matrix44f matrix{ zen::Matrix44f::FromScaleRotationTranslation(
+			zen::Vector3f{ 2.0f, 3.0f, 4.0f },
+			zen::Quaternion::Identity,
+			zen::Vector3f{ 10.0f, 20.0f, 30.0f }) };
+
+		const zen::Vector3f point{ 1.0f, 1.0f, 1.0f };
+		const zen::Vector4f row0{ matrix.GetRow(0) };
+		const float x{
+			row0.GetX() * point.GetX()
+			+ row0.GetY() * point.GetY()
+			+ row0.GetZ() * point.GetZ()
+			+ row0.GetW() };
+
+		EXPECT_FLOAT_EQ(x, 2.0f * 1.0f + 10.0f); // scale.x * p.x + translation.x
+	}
+
 	TEST(Matrix44fTest, IdentityZeroAndFactoriesHaveStableEquality)
 	{
 		EXPECT_EQ(zen::Matrix44f::Identity, zen::Matrix44f::FromRotationX(0.0f));
@@ -185,5 +227,41 @@ namespace
 			hasNonFiniteValue |= !std::isfinite(value);
 		}
 		EXPECT_TRUE(hasNonFiniteValue);
+	}
+
+	// Matrix44f * Vector4f = M·v(列優先の列ベクトル変換)。同次点は平行移動を受け、方向(w=0)は受けない。
+	TEST(Matrix44fTest, MultiplyVectorTransformsAsColumnVector)
+	{
+		const zen::Matrix44f m{ zen::Matrix44f::FromScaleRotationTranslation(
+			zen::Vector3f{ 2.0f, 3.0f, 4.0f },
+			zen::Quaternion::FromEulerZXYEx(0.0f, 0.0f, 0.0f), // 恒等回転
+			zen::Vector3f{ 5.0f, 6.0f, 7.0f }) };
+
+		// 点(w=1): scale してから translation を加える → (2+5, 3+6, 4+7, 1)。
+		const zen::Vector4f point{ m * zen::Vector4f{ 1.0f, 1.0f, 1.0f, 1.0f } };
+		EXPECT_FLOAT_EQ(point.GetX(), 7.0f);
+		EXPECT_FLOAT_EQ(point.GetY(), 9.0f);
+		EXPECT_FLOAT_EQ(point.GetZ(), 11.0f);
+		EXPECT_FLOAT_EQ(point.GetW(), 1.0f);
+
+		// 方向(w=0): 平行移動を受けない → scale のみ。
+		const zen::Vector4f direction{ m * zen::Vector4f{ 1.0f, 1.0f, 1.0f, 0.0f } };
+		EXPECT_FLOAT_EQ(direction.GetX(), 2.0f);
+		EXPECT_FLOAT_EQ(direction.GetY(), 3.0f);
+		EXPECT_FLOAT_EQ(direction.GetZ(), 4.0f);
+		EXPECT_FLOAT_EQ(direction.GetW(), 0.0f);
+
+		// 行列積との整合(結合律): (m * m2) * v == m * (m2 * v)。
+		const zen::Matrix44f m2{ zen::Matrix44f::FromScaleRotationTranslation(
+			zen::Vector3f{ -1.0f, 0.5f, 2.0f },
+			zen::Quaternion::FromEulerZXYEx(0.3f, -0.6f, 0.9f),
+			zen::Vector3f{ 1.0f, -2.0f, 3.0f }) };
+		const zen::Vector4f v{ 0.7f, -1.3f, 2.1f, 1.0f };
+		const zen::Vector4f lhs{ (m * m2) * v };
+		const zen::Vector4f rhs{ m * (m2 * v) };
+		EXPECT_NEAR(lhs.GetX(), rhs.GetX(), 1e-4f);
+		EXPECT_NEAR(lhs.GetY(), rhs.GetY(), 1e-4f);
+		EXPECT_NEAR(lhs.GetZ(), rhs.GetZ(), 1e-4f);
+		EXPECT_NEAR(lhs.GetW(), rhs.GetW(), 1e-4f);
 	}
 }

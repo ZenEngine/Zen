@@ -35,7 +35,7 @@ struct DefaultMaterial : IMaterial
         float3 albedo = params.baseColor.rgb;
         if (params.albedoTextureIndex != 0xFFFFFFFF)
         {
-            albedo *= sampleBindless2D(params.albedoTextureIndex, ctx.uv0).rgb;
+            albedo *= sampleBindless2D(ctx, params.albedoTextureIndex).rgb; // 解析的勾配で SampleGrad
         }
 
         MaterialSurface surface;

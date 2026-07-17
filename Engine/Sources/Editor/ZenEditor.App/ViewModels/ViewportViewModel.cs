@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -17,17 +18,28 @@ namespace ZenEditor.App.ViewModels
         private readonly ViewportService _viewport;
 
         /// <summary>
-        /// 表示モード名。先頭 8 個はインデックス = r.DebugView の CVar 値(C++ DebugViewMode と一致)。
-        /// 末尾の "Path Traced" だけは別系統(r.PathTracer)で、選択時は r.DebugView を 0 に戻す。
+        /// 表示モード = 表示名と r.DebugView の CVar 値の対応(C++ DebugViewMode と一致)。
+        /// DebugView &lt; 0 は特別扱い = Path Traced(別系統 r.PathTracer。選択時は r.DebugView を 0 に戻す)。
+        /// **リスト index と CVar 値は一致しない**(Meshlet/Hi-Z など一部モードは UI に出さないため、
+        /// 各エントリが CVar 値を明示的に持つ)。
         /// </summary>
-        public IReadOnlyList<string> ViewModes { get; } = new[]
+        private static readonly IReadOnlyList<(string Name, int DebugView)> Modes = new (string, int)[]
         {
-            "Lit", "Albedo", "Normal", "Roughness", "Metallic", "Depth", "SSAO", "SceneColorHDR",
-            "Path Traced",
+            ("Lit", 0),
+            ("Albedo", 1),
+            ("Normal", 2),
+            ("Roughness", 3),
+            ("Metallic", 4),
+            ("Depth", 5),
+            ("SSAO", 6),
+            ("SceneColorHDR", 7),
+            // パイプライン帰属: 緑=VisBuffer/メッシュレット 赤=レガシー(=高速経路から落ちた物)暗=背景。
+            ("Pipeline Attribution", 14),
+            ("Path Traced", -1),
         };
 
-        /// <summary>"Path Traced" のインデックス(r.DebugView 系列の直後 = 末尾)。</summary>
-        private const int PathTracedModeIndex = 8;
+        /// <summary>ComboBox に出す表示名(index は <see cref="Modes"/> と一致)。</summary>
+        public IReadOnlyList<string> ViewModes { get; } = Modes.Select(m => m.Name).ToArray();
 
         /// <summary>選択中の表示モード。変更でランタイムへ r.DebugView を送る。</summary>
         [ObservableProperty]
@@ -58,11 +70,12 @@ namespace ZenEditor.App.ViewModels
 
         partial void OnSelectedViewModeIndexChanged(int value)
         {
-            if (value < 0)
+            if (value < 0 || value >= Modes.Count)
             {
                 return;
             }
-            if (value == PathTracedModeIndex)
+            int debugView = Modes[value].DebugView;
+            if (debugView < 0)
             {
                 // パストレーサはバッファ可視化(r.DebugView)と別系統。可視化を解除して有効化する。
                 _viewport.SetDebugViewMode(0);
@@ -71,7 +84,7 @@ namespace ZenEditor.App.ViewModels
             else
             {
                 _viewport.SetPathTracerEnabled(false);
-                _viewport.SetDebugViewMode(value);
+                _viewport.SetDebugViewMode(debugView);
             }
         }
 

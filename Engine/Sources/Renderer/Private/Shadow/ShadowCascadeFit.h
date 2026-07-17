@@ -62,12 +62,12 @@ namespace zen
 		const ShadowCascadeFitSettings& settings, float rangeNear, float rangeFar);
 
 	/** ライトの world→view(列優先・列ベクトル。行 = right/up/back、平行移動 = -dot(axis, eye))。 */
-	[[nodiscard]] Matrix44f MakeLightView(const Vector3f& right, const Vector3f& up, const Vector3f& back,
+	[[nodiscard]] ZNRENDERER_API Matrix44f MakeLightView(const Vector3f& right, const Vector3f& up, const Vector3f& back,
 		const Vector3f& eye);
 
 	/** 透視投影(RH・標準 Z・正方形)。前方(-viewZ)∈[near,far] → z∈[0,1]。スポット/ポイント面用。 */
-	[[nodiscard]] Matrix44f MakePerspectiveStandardZ(float fovYRadians, float nearZ, float farZ);
+	[[nodiscard]] ZNRENDERER_API Matrix44f MakePerspectiveStandardZ(float fovYRadians, float nearZ, float farZ);
 
 	/** 対称 ortho(RH・標準 Z)。view 空間 [-radius,+radius]²、前方(-viewZ)∈[0,farZ] → z∈[0,1]。 */
-	[[nodiscard]] Matrix44f MakeOrthoStandardZ(float radius, float farZ);
+	[[nodiscard]] ZNRENDERER_API Matrix44f MakeOrthoStandardZ(float radius, float farZ);
 }

@@ -49,6 +49,15 @@ namespace zen
 			return Span<const std::byte>{ _pixelShader.data(), _pixelShader.size() };
 		}
 
+		/**
+		* VisBuffer マテリアルリゾルブ用の生成 PS DXIL(VisBufferResolvePixelStage&lt;GeneratedMaterial&gt;)。
+		* 空 = 旧 cook(v2 以前)。その場合このマテリアルのメッシュは VisBuffer 経路に乗らずレガシー描画。
+		*/
+		[[nodiscard]] Span<const std::byte> ResolveShader() const
+		{
+			return Span<const std::byte>{ _resolveShader.data(), _resolveShader.size() };
+		}
+
 		/** 生成ソースのハッシュ(PSO 共有キー)。既定マテリアルは空。 */
 		[[nodiscard]] const std::string& SourceHash() const noexcept { return _sourceHash; }
 
@@ -66,6 +75,7 @@ namespace zen
 
 	private:
 		std::vector<std::byte> _pixelShader{};
+		std::vector<std::byte> _resolveShader{};
 		std::vector<std::byte> _paramBlock{};
 		std::vector<TextureRef> _textures{};
 		std::string _sourceHash{};

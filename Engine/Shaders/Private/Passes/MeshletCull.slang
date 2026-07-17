@@ -1,0 +1,697 @@
+// メッシュレット GPU カリング(VisBuffer 前段)。
+//   1. CsInstanceCull            : 1 スレッド = 1 インスタンス。フラスタム球 + LOD 段選択 → 可視インスタンス
+//   2. CsMeshletCullScan         : 直列プレフィックス和で base スロットと合計スロット数を確定し、
+//                                  **DispatchMesh の引数(グループ数 = 合計スロット数)**を書く
+//   3. CsMeshletVisibleListClear : 可視リストを空きマーカーでクリア
+//   4. CsMeshletCull             : 1 グループ = 1 可視インスタンス。meshlet の球/コーン判定 → 可視リスト
+// 可視リストはマテリアル非依存({instance, meshlet} のみ)。VisBuffer のメッシュシェーダがそのまま消費する
+// (1 グループ = 1 スロット。スロット番号は SV_GroupID)。
+
+// データ契約(インスタンスレコード/メッシュレットヘッダ/可視リスト/前フレーム transform)は
+// 共有モジュールに一元化(HW/SW ラスタと同一定義)。
+import ZnShaders.Scene.MeshletGpuScene;
+// 純粋数学(投影誤差・フラスタム球)は CPU 単体テスト可能にするため別モジュールへ分離
+// (RendererTests が Slang CPU ターゲットで検証)。cbuffer 読みの本体はこれへ委譲する。
+import ZnShaders.Cull.MeshletCullMath;
+
+// パス定数(b2)。C++ は生成ミラー(MeshletCull.CsMeshletCull.g.h)を充填する。全エントリで共有。
+struct MeshletCullConstants
+{
+    float4 frustumPlanes[6]; // ワールド空間。法線は内向き(dot(n, p) + w >= -radius で可視)
+
+    float3 cameraPos;
+    uint instanceCount;
+
+    uint instancesSrv;        // MeshletInstanceGpu 配列(128B)raw SRV
+    uint countersUav;         // raw: [byte0]=可視インスタンス数 [byte4]=可視メッシュレット数
+    uint visibleInstancesUav; // raw: uint4 {instanceIndex, meshletOffset, meshletCount, 0}
+    uint visibleInstancesSrv;
+
+    uint visibleListUav;        // raw: uint2 {instanceIndex, meshletIndex}
+    uint meshDispatchArgsUav;   // raw: uint3 = D3D12_DISPATCH_MESH_ARGUMENTS(グループ数 xyz)
+    uint visibleMeshletCapacity;
+    float lodScale;             // 投影誤差換算係数(誤差[world] * lodScale / 距離 = 誤差[px])
+
+    float lodPixelThreshold; // 投影誤差がこれ以下なら粗い LOD を許す(<=0 で常に LOD0)
+    uint occlusionEnabled;   // 0 = Hi-Z オクルージョンテストをスキップ(初回/リサイズ/CVar off)
+    uint hzbSrv;             // 前フレーム Hi-Z(R32_Float・mip0 半解像度)の SRV
+    uint hzbWidth;           // Hi-Z mip0 の幅(= 描画解像度の半分)
+
+    uint hzbHeight;
+    uint hzbMipCount;
+    uint occludedFlagsUav;   // debug: per-slot occluded フラグ(occlusionDebug 時のみ書く)
+    uint occlusionDebug;     // 1 = カリングせず occlusion 判定だけ記録(見えているのに消える物の可視化)
+
+    uint occlusionProbeUav;  // debug: occlusion 判定の集計 256B(occlusionDebug 時のみ)
+    uint occlusionMinHzbTexels; // この mip で HZB がこの値未満なら occlusion スキップ(粗すぎ = 保守的に可視)
+    uint clusterLodEnabled;  // 1 = クラスタ LOD DAG cut / 0 = LOD0 固定(切り分け用。v3 でも従来 LOD 選択へ)
+    uint deferredListUav;    // 二相 render-once: 相1 が occluded クラスタを退避する先(0 = 退避しない)
+
+    uint deferredListSrv;    // 相2(CsDeferredCull): 退避リスト読み
+    uint visibleList2Uav;    // 相2: hzb1 で復活したクラスタの書き先(相2 ラスタが描く)
+    uint deferredEnabled;    // 二相 render-once の相1 か(UAV index 0 が有効値なので index を sentinel にしない)
+    uint prevInstancesSrv;   // 前フレーム transform 配列(80B/instance)。occlusion は前フレーム空間で判定する
+
+    uint slotClassUav;       // ハイブリッド分類(uint/slot: 0=HW, 1=SW)。カリングが1回だけ判定して書く
+    float swPixelThreshold;  // 投影半径がこれ未満 = SW(<=0 でハイブリッド分類なし)
+    uint countersSrv;        // CsMeshletCull: 合計スロット数([byte4])の読み(スロット中心の総数ガード)
+    uint cullDispatchArgsUav; // CsMeshletCullScan が書く CsMeshletCull 用 dispatch 引数(グループ = スロット/64)
+
+    // スロット詰め(compaction)。cut/カリング通過分だけを密なリストへ詰め、ラスタのグループ数を
+    // 「予約スロット総数(DAG は全クラスタ)」から「実際に描くクラスタ数」へ縮める。
+    uint blockSumsUav;      // uint × ceil(capacity/64): カウントが生存数を書き、スキャンが排他プレフィックスへ変換(in-place)
+    uint compactedListUav;  // uint2 × capacity: 詰めた可視リスト(ラスタ/リゾルブが読む方)
+    uint compactedClassUav; // uint × capacity: 詰めた slotClass(hybrid のみ)
+    uint compactAppendMode; // 1 = 相2 の追記詰め(散布先 += counters[byte8]=相1生存数・counters[8] は保持)
+
+    // シャドウビュー(ライト空間カリング)用。メインビューは orthoLod=0 / coneCullEnabled=1。
+    uint orthoLod;        // 1 = 平行投影の LOD 誤差(誤差[world]×lodScale。距離除算なし。CSM カスケード)
+    uint coneCullEnabled; // 0 = backface cone カリングをしない(シャドウは CullMode::None で片面キャスターを
+                          // 拾う契約なので、コーンで裏向きクラスタを落とすとカーテン等の一枚板の影が欠ける)
+    uint occlusionOrtho;  // 1 = HZB 判定を ortho 標準 Z(シャドウ)で行う: probe は ComputeHzbProbeOrtho・
+                          // HZB は Max 縮小(タイル最遠 = 最大値)・判定 nearest > farthest(透視 reverse-Z の反転)
+    uint _cullPadB;
+
+    float4x4 prevViewProj;   // 前フレーム unjittered viewProj(球を前フレームクリップへ投影)
+};
+ConstantBuffer<MeshletCullConstants> gMeshletCull : register(b2);
+
+// クラスタ LOD DAG のカル専用データ(48B/meshlet の並列配列)。cullInfoOffsetBytes からロード。
+// (カリング専用なので共有モジュールへは出さない。ストライドは kMeshletCullInfoStrideBytes と一致)
+struct ClusterCullInfo
+{
+    float3 lodCenter; float lodRadius; float lodError;
+    float3 parentCenter; float parentRadius; float parentError;
+};
+ClusterCullInfo LoadClusterCullInfo(ByteAddressBuffer meshletData, uint cullInfoOffsetBytes, uint meshletIndex)
+{
+    const uint base = cullInfoOffsetBytes + meshletIndex * kMeshletCullInfoStrideBytes;
+    ClusterCullInfo info;
+    info.lodCenter = asfloat(meshletData.Load3(base + 0));
+    info.lodRadius = asfloat(meshletData.Load(base + 12));
+    info.lodError = asfloat(meshletData.Load(base + 16));
+    info.parentCenter = asfloat(meshletData.Load3(base + 20));
+    info.parentRadius = asfloat(meshletData.Load(base + 32));
+    info.parentError = asfloat(meshletData.Load(base + 36));
+    return info;
+}
+
+// 誤差球の投影スクリーン誤差(px)。CsInstanceCull の LOD 投影式と同じ(距離は球面まで)。
+// 純粋部分は ProjectClusterErrorPx(MeshletCullMath)へ委譲(cbuffer 値と world 変換だけここで解決)。
+float ProjectedClusterError(MeshletInstanceRecord instance, float3 centerLocal, float radiusLocal, float errorLocal)
+{
+    // ortho(シャドウカスケード等)は距離に依存しない(lodScale = 1/texelWorldSize)。
+    if (gMeshletCull.orthoLod != 0)
+    {
+        return ProjectClusterErrorOrthoPx(gMeshletCull.lodScale, errorLocal * instance.maxScale);
+    }
+    const float3 centerWorld = TransformPoint(instance, centerLocal);
+    const float radiusWorld = radiusLocal * instance.maxScale;
+    return ProjectClusterErrorPx(gMeshletCull.cameraPos, gMeshletCull.lodScale,
+        centerWorld, radiusWorld, errorLocal * instance.maxScale);
+}
+
+bool SphereInFrustum(float3 center, float radius)
+{
+    return SphereInFrustumPlanes(gMeshletCull.frustumPlanes, center, radius);
+}
+
+// 前フレームの Hi-Z で球が完全に隠れているか(保守的 = 隠れていると確信できるときだけ true)。
+//
+// reverse-Z(near=1, far=0)。Hi-Z は **Min reduction** → 各テクセル = タイル内の最遠サーフェス(最小深度値)。
+// 画面矩形は球の AABB 8 隅を **mul() だけで**投影して作る(行列の行/列アクセスを使わない = Slang の
+// column-major パッキングでの `matrix[i]` の曖昧さ= カメラ回転依存の矩形ずれ=グレージング角での過剰
+// カリングを避ける)。矩形は球の実フットプリントより僅かに大 = 保守側(取りこぼさない)。
+// occlusion 判定の内部値ダンプ(計装用)。reason: 0=判定実行 1=disabled 2=near跨ぎ 3=隅跨ぎ 4=画面外clamp
+struct HzbProbe
+{
+    float nearestDepth;
+    float farthest;
+    float2 uvMin;
+    float2 uvMax;
+    uint mip;
+    uint reason;
+};
+
+bool IsOccludedByHzb(float3 centerWorld, float radiusWorld, out HzbProbe probe)
+{
+    // テクスチャに触れない全計算(射影・near深度・mip選択・画面外/粗mip判定)は MeshletCullMath の
+    // ComputeHzbProbe / ComputeHzbProbeOrtho(CPU 単体テスト済み)へ委譲。残るのは HZB サンプリングだけ。
+    // ortho(シャドウ)= 標準 Z: HZB は Max 縮小(タイル最遠 = 最大値)・判定は nearest > farthest。
+    const bool ortho = gMeshletCull.occlusionOrtho != 0;
+    const HzbProbeSetup setup = ortho
+        ? ComputeHzbProbeOrtho(gMeshletCull.prevViewProj, centerWorld, radiusWorld,
+            gMeshletCull.occlusionEnabled, gMeshletCull.hzbWidth, gMeshletCull.hzbHeight,
+            gMeshletCull.hzbMipCount, gMeshletCull.occlusionMinHzbTexels)
+        : ComputeHzbProbe(gMeshletCull.prevViewProj, centerWorld, radiusWorld,
+            gMeshletCull.occlusionEnabled, gMeshletCull.hzbWidth, gMeshletCull.hzbHeight,
+            gMeshletCull.hzbMipCount, gMeshletCull.occlusionMinHzbTexels);
+    probe.nearestDepth = setup.nearestDepth;
+    probe.farthest = 0.0;
+    probe.uvMin = setup.uvMin;
+    probe.uvMax = setup.uvMax;
+    probe.mip = setup.mip;
+    probe.reason = setup.reason;
+    if (!setup.proceed)
+    {
+        return false; // 早期リターン(保守的に可視。reason に理由)
+    }
+
+    Texture2D<float4> hzb = (DescriptorHandle<Texture2D<float4>>)gMeshletCull.hzbSrv;
+    if (ortho)
+    {
+        float farthest = 0.0; // 標準 Z: 最遠 = 最大深度値
+        for (int y = setup.texelMin.y; y <= setup.texelMax.y; ++y)
+        {
+            for (int x = setup.texelMin.x; x <= setup.texelMax.x; ++x)
+            {
+                farthest = max(farthest, hzb.Load(int3(x, y, (int)setup.mip)).x);
+            }
+        }
+        probe.farthest = farthest;
+        return setup.nearestDepth > farthest; // 球の最近点(ライト向き)が最遠オクルーダより奥 = 隠れている
+    }
+    float farthest = 1.0; // reverse-Z: 最遠 = 最小深度値
+    for (int y = setup.texelMin.y; y <= setup.texelMax.y; ++y)
+    {
+        for (int x = setup.texelMin.x; x <= setup.texelMax.x; ++x)
+        {
+            farthest = min(farthest, hzb.Load(int3(x, y, (int)setup.mip)).x);
+        }
+    }
+    probe.farthest = farthest;
+
+    return setup.nearestDepth < farthest; // 球の最近点が最遠オクルーダより奥 = 隠れている
+}
+
+// occlusion 判定の集計(occlusionDebug のみ)。固定 256B バッファへアトミック蓄積。
+void AccumulateOcclusionProbe(HzbProbe probe, bool occluded)
+{
+    if (gMeshletCull.occlusionProbeUav == 0)
+    {
+        return;
+    }
+    RWByteAddressBuffer buf = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.occlusionProbeUav;
+    uint dummy;
+    if (probe.reason == 1) { buf.InterlockedAdd(8, 1u, dummy); return; }
+    if (probe.reason == 3) { buf.InterlockedAdd(12, 1u, dummy); return; }
+    if (probe.reason == 4) { buf.InterlockedAdd(16, 1u, dummy); return; }
+    if (probe.reason == 5) { buf.InterlockedAdd(88, 1u, dummy); return; } // coarse-mip skip
+    // reason == 0: 実際に HZB テストを走らせた。
+    buf.InterlockedAdd(4, 1u, dummy);
+    buf.InterlockedMin(24, asuint(probe.farthest), dummy);
+    buf.InterlockedMax(28, asuint(probe.farthest), dummy);
+    buf.InterlockedMin(32, asuint(probe.nearestDepth), dummy);
+    buf.InterlockedMax(36, asuint(probe.nearestDepth), dummy);
+    if (occluded)
+    {
+        buf.InterlockedAdd(0, 1u, dummy);
+        const uint mipClamped = min(probe.mip, 11u);
+        buf.InterlockedAdd(40 + mipClamped * 4, 1u, dummy);
+        uint s;
+        buf.InterlockedAdd(20, 1u, s); // sample counter
+        if (s < 4)
+        {
+            const uint rbase = 96 + s * 32;
+            buf.Store(rbase + 0, probe.reason);
+            buf.Store(rbase + 4, probe.mip);
+            buf.Store(rbase + 8, asuint(probe.nearestDepth));
+            buf.Store(rbase + 12, asuint(probe.farthest));
+            buf.Store(rbase + 16, asuint(probe.uvMin.x));
+            buf.Store(rbase + 20, asuint(probe.uvMin.y));
+            buf.Store(rbase + 24, asuint(probe.uvMax.x));
+            buf.Store(rbase + 28, asuint(probe.uvMax.y));
+        }
+    }
+}
+
+// 可視リストを **空きマーカー {0, kEmptyMeshlet}** でクリアする。スロットは決定的割り当て(下記)なので、
+// メッシュレット単位でカリングされたスロットはこのマーカーのまま残り、ラスタの VS が縮退させる。
+//
+// **マーカーを meshletIndex 側に置く**のが重要: instanceIndex 側の形式を変えると、**cook 済みマテリアルの
+// resolve DXIL(古い規約のまま)がインスタンスをズラして読む**(= 形状は正しいのに法線/UV が壊れ、
+// 範囲外インスタンスで GPU クラッシュ)。リゾルブは payload のある画素 = 非空きスロットしか読まないので、
+// meshletIndex 側のマーカーはリゾルブから見えない = 契約を壊さない。
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsMeshletVisibleListClear(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    // 2D タイル化 dispatch(65535 上限対策)のフラット index。
+    uint3 dtid = uint3(FlatTiledGroupIndex(groupId) * 64 + gtid.x, 0, 0);
+    if (dtid.x >= gMeshletCull.visibleMeshletCapacity)
+    {
+        return;
+    }
+    RWByteAddressBuffer visibleList = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleListUav;
+    visibleList.Store2(dtid.x * 8, uint2(0, kEmptyMeshlet));
+    if (gMeshletCull.deferredEnabled != 0) // 二相 render-once: 退避リストも空きでクリア
+    {
+        RWByteAddressBuffer deferred = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.deferredListUav;
+        deferred.Store2(dtid.x * 8, uint2(0, kEmptyMeshlet));
+    }
+    if (gMeshletCull.occlusionDebug != 0)
+    {
+        RWByteAddressBuffer occludedFlags = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.occludedFlagsUav;
+        occludedFlags.Store(dtid.x * 4, 0u);
+        // occlusion 集計(固定 256B)は先頭スレッドだけが初期化する(カウンタ 0・min は 0xFFFFFFFF)。
+        if (dtid.x == 0 && gMeshletCull.occlusionProbeUav != 0)
+        {
+            RWByteAddressBuffer buf = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.occlusionProbeUav;
+            for (uint i = 0; i < 64; ++i) { buf.Store(i * 4, 0u); } // 256B クリア
+            buf.Store(24, 0xFFFFFFFFu); // minFarthest
+            buf.Store(32, 0xFFFFFFFFu); // minNearest
+        }
+    }
+}
+
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    // 2D タイル化 dispatch(65535 上限対策)のフラット index。
+    uint3 dtid = uint3(FlatTiledGroupIndex(groupId) * 64 + gtid.x, 0, 0);
+    if (dtid.x >= gMeshletCull.instanceCount)
+    {
+        return;
+    }
+    RWByteAddressBuffer visibleInstances = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleInstancesUav;
+    const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, dtid.x);
+    const float3 centerWorld = TransformPoint(instance, instance.boundsCenterRadius.xyz);
+    const float radiusWorld = instance.boundsCenterRadius.w * instance.maxScale;
+    // frustum 外は常にカリング。occlusion は debug/二相(deferred)ではインスタンス単位で落とさない
+    // (下流の meshlet cull で判定/記録/退避する)。二相で落とすと meshlet が deferred に載らず disocclusion 不可。
+    // occlusion は**前フレーム空間**(prev transform × prevViewProj × prev HZB)で判定する(動体対応)。
+    const MeshletPrevTransform prevXf = LoadMeshletPrevTransform(gMeshletCull.prevInstancesSrv, dtid.x);
+    const float3 centerPrevWorld = TransformPointPrev(prevXf, instance.boundsCenterRadius.xyz);
+    const float radiusPrevWorld = instance.boundsCenterRadius.w * prevXf.maxScale;
+    HzbProbe instanceProbe;
+    const bool instanceOccluded = IsOccludedByHzb(centerPrevWorld, radiusPrevWorld, instanceProbe);
+    const bool instanceOcclusionCull = instanceOccluded && gMeshletCull.occlusionDebug == 0 && gMeshletCull.deferredEnabled == 0;
+    if (!SphereInFrustum(centerWorld, radiusWorld) || instanceOcclusionCull)
+    {
+        visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0)); // lodCount==0 = 不可視マーカー(粗い早期棄却)
+        return;
+    }
+
+    // **クラスタ LOD DAG(v3)**: 全クラスタ [0, totalMeshletCount) を予約し、per-cluster cut は
+    // CsMeshletCull が行う(離散 LOD 選択は無し)。cut 外のクラスタは空きスロットのまま残る。
+    uint reserveOffset;
+    uint reserveCount;
+    if (instance.cullInfoOffsetBytes != 0 && gMeshletCull.clusterLodEnabled != 0)
+    {
+        reserveOffset = 0;
+        reserveCount = instance.totalMeshletCount;
+    }
+    else
+    {
+        // v2(DAG 無し): 従来の離散 LOD 選択。粗い側から「投影誤差が閾値以下」の最初の段。
+        ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
+        uint selectedLod = 0;
+        if (gMeshletCull.lodPixelThreshold > 0.0)
+        {
+            // ortho は距離不変(distance=1 で式を共通化)。
+            const float distance = gMeshletCull.orthoLod != 0
+                ? 1.0 : max(length(centerWorld - gMeshletCull.cameraPos) - radiusWorld, 1e-3);
+            for (uint lod = instance.lodCount; lod-- > 1;)
+            {
+                const float errorLocal = asfloat(meshletData.Load(instance.lodsOffsetBytes + lod * kMeshletLodStrideBytes + 8));
+                const float errorPixels = errorLocal * instance.maxScale * gMeshletCull.lodScale / distance;
+                if (errorPixels <= gMeshletCull.lodPixelThreshold)
+                {
+                    selectedLod = lod;
+                    break;
+                }
+            }
+        }
+        const uint2 lodRange = meshletData.Load2(instance.lodsOffsetBytes + selectedLod * kMeshletLodStrideBytes);
+        reserveOffset = lodRange.x;
+        reserveCount = lodRange.y;
+    }
+
+    // インスタンス index 直書きのテーブル(アトミック追記なし)。スロット割り当ての決定性の要:
+    // 追記順(ワープスケジューリング依存=毎フレーム変わる)を持ち込まない。base は Scan が埋める。
+    visibleInstances.Store4(dtid.x * 16, uint4(reserveOffset, reserveCount, 0, 0));
+}
+
+// インスタンス順の直列プレフィックス和(1 スレッド・インスタンス数百程度なら十分安価)。
+// 各可視インスタンスの決定的な base スロットと、合計スロット数(= DrawIndirect count)を確定する。
+// 深度タイ(同一平面の重複ジオメトリ)の勝者が描画順=スロット順で決まるため、スロットの決定性が
+// そのまま絵の決定性になる(アトミック追記だとフレーム毎に勝者が入れ替わり、ちらつく)。
+[numthreads(1, 1, 1)]
+[shader("compute")]
+void CsMeshletCullScan()
+{
+    RWByteAddressBuffer visibleInstances = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleInstancesUav;
+    uint visibleCount = 0;
+    uint totalSlots = 0;
+    for (uint i = 0; i < gMeshletCull.instanceCount; ++i)
+    {
+        // baseOffset は**不可視(lodCount=0)にも書く**(走査中の prefix 値)。base が単調非減少になり、
+        // CsMeshletCull がスロット → インスタンスを二分探索で引ける(count=0 行はどのスロットも所有しない)。
+        visibleInstances.Store(i * 16 + 8, totalSlots);
+        const uint lodCount = visibleInstances.Load(i * 16 + 4);
+        if (lodCount == 0)
+        {
+            continue;
+        }
+        totalSlots += lodCount;
+        ++visibleCount;
+    }
+    RWByteAddressBuffer counters = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.countersUav;
+    // [byte0]=可視インスタンス数 [byte4]=合計スロット数(スロット領域の上限。メッシュレット単位で
+    // カリングされたスロットは可視リストが空きのまま残る)。
+    counters.Store4(0, uint4(visibleCount, totalSlots, 0, 0));
+
+    // CsMeshletCull(スロット中心)の dispatch 引数: グループ数 = ceil(totalSlots/64) の 2D タイル。
+    // 「1 グループ = 1 インスタンス」はインスタンス毎のメッシュレット数格差でワークバランスが崩れる
+    // ため、1 スレッド = 1 スロットの完全均等割りにする。
+    // 出典: REAC 2025 Capcom スライド 23(クラスタカリングをインスタンス16分割の wave 分配にして
+    // 0.543ms → 0.051ms = 10.6 倍。同スライド 48 はさらにリングバッファ型ジョブ分配)。Zen は決定的
+    // スロット割り当てを維持したまま同じ格差是正を得る「1 スレッド = 1 スロット + 二分探索」変種。
+    RWByteAddressBuffer cullArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.cullDispatchArgsUav;
+    const uint cullGroups = (totalSlots + 63) / 64;
+    cullArgs.Store3(0, uint3(min(cullGroups, kDispatchTileWidth),
+        (cullGroups + kDispatchTileWidth - 1) / kDispatchTileWidth, 1));
+
+    // **描画は 1 コマンドの DispatchMeshIndirect**(D3D12_DISPATCH_MESH_ARGUMENTS = グループ数 xyz)。
+    // 1 グループ = 1 スロット(= 可視メッシュレット 1 個)。グループ数は各次元 <64K の制約があるため
+    // 2D にタイル化する(スロット = groupId.y * kDispatchTileWidth + groupId.x。端数グループは
+    // slot >= capacity ガードで空回り)。空きスロットのグループは MS が即終了する。
+    RWByteAddressBuffer dispatchArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.meshDispatchArgsUav;
+    const uint tileX = min(totalSlots, kDispatchTileWidth);
+    const uint tileY = (totalSlots + kDispatchTileWidth - 1) / kDispatchTileWidth;
+    dispatchArgs.Store3(0, uint3(tileX, tileY, 1));
+}
+
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    // 1 グループ = 1 インスタンス(不可視は lodCount==0 で空回り)。dispatch は 2D タイル化
+    // (65535 上限対策)。**1 スレッド = 1 スロット**の完全均等割り(スロット総数は scan が
+    // cullDispatchArgs へ書く=DispatchIndirect)。「1 グループ = 1 インスタンス」はメッシュレット数の
+    // インスタンス間格差でワークバランスが崩れる(RE ENGINE 実測 10 倍差)ため廃止。
+    // スロット = base + LOD 内 index の決定的割り当ては不変(処理の分配が変わるだけで書き先は同じ)。
+    // カリングしたメッシュレットのスロットは書かない(クリア済み args = no-op)。
+    const uint slot = FlatTiledGroupIndex(groupId) * 64 + gtid.x;
+    ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.countersSrv;
+    const uint totalSlots = counters.Load(4);
+    if (slot >= totalSlots)
+    {
+        return; // タイル化の端数スレッド
+    }
+
+    // スロット → 所有インスタンスの二分探索。scan が baseOffset を**不可視行にも**書く(走査 prefix)ので
+    // base は単調非減少。「base <= slot の最後の行」が所有者(count=0 行は次行と同じ base を持ち、
+    // 所有行はその後ろに来るため必ず可視行に着地する)。コスト = log2(instanceCount) 回の 4B ロード。
+    ByteAddressBuffer visibleInstances = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.visibleInstancesSrv;
+    uint lo = 0;
+    uint hi = gMeshletCull.instanceCount;
+    while (lo < hi)
+    {
+        const uint mid = (lo + hi) / 2;
+        if (visibleInstances.Load(mid * 16 + 8) <= slot) { lo = mid + 1; }
+        else { hi = mid; }
+    }
+    const uint instanceIndex = lo - 1; // base[0]=0 <= slot なので lo >= 1
+    const uint4 visible = visibleInstances.Load4(instanceIndex * 16); // {lodOffset, lodCount, baseOffset, 0}
+    const uint m = slot - visible.z;
+    if (visible.y == 0 || m >= visible.y)
+    {
+        return; // 保険(単調 base + slot < totalSlots なら来ないはず)
+    }
+
+    const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, instanceIndex);
+    const MeshletPrevTransform prevXf = LoadMeshletPrevTransform(gMeshletCull.prevInstancesSrv, instanceIndex); // occlusion 用(前フレーム空間)
+    ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
+
+    RWByteAddressBuffer visibleList = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleListUav;
+
+    {
+        const uint meshletIndex = visible.x + m;
+        const float4 boundsLocal = LoadMeshletBoundsLocal(meshletData, meshletIndex);
+        const uint4 header = LoadMeshletHeader(meshletData, meshletIndex); // {coneAxisCutoff, vertexOffset, triangleOffset, counts}
+
+        const float3 centerWorld = TransformPoint(instance, boundsLocal.xyz);
+        const float radiusWorld = boundsLocal.w * instance.maxScale;
+        if (!SphereInFrustum(centerWorld, radiusWorld))
+        {
+            return; // frustum 外は常にカリング(空きマーカーのまま残る)
+        }
+
+        // **クラスタ LOD DAG cut**: 自グループは十分細かい(投影誤差 <= T)が親グループは粗すぎる
+        // (投影誤差 > T)クラスタだけを描く = DAG を貫く 1 本の切り口。境界は共有グループ球で一致 → 亀裂なし。
+        // T=lodPixelThreshold。root(parentError=FLT_MAX)は「親は常に粗すぎる」で自誤差だけで判定される。
+        if (instance.cullInfoOffsetBytes != 0 && gMeshletCull.clusterLodEnabled != 0)
+        {
+            const ClusterCullInfo cull = LoadClusterCullInfo(meshletData, instance.cullInfoOffsetBytes, meshletIndex);
+            const float threshold = max(gMeshletCull.lodPixelThreshold, 0.0);
+            const float selfError = ProjectedClusterError(instance, cull.lodCenter, cull.lodRadius, cull.lodError);
+            const bool parentTooCoarse = (cull.parentError > 1e30) // root = 親無し = 常に粗すぎる
+                || (ProjectedClusterError(instance, cull.parentCenter, cull.parentRadius, cull.parentError) > threshold);
+            if (!(selfError <= threshold && parentTooCoarse))
+            {
+                return; // この LOD レベルは cut の外(別レベルのクラスタが描く)
+            }
+        }
+
+        // occlusion は**前フレーム空間**で判定する(prev transform × prevViewProj × prev HZB)。
+        // 静的シーンでは現 transform と一致するが、動体は前フレーム位置で prev HZB に写っている。
+        const float3 centerPrevWorld = TransformPointPrev(prevXf, boundsLocal.xyz);
+        const float radiusPrevWorld = boundsLocal.w * prevXf.maxScale;
+        HzbProbe probe;
+        const bool occluded = IsOccludedByHzb(centerPrevWorld, radiusPrevWorld, probe);
+        // 単相(deferred 無し・非 debug): occluded は即カリング。二相/debug は下で振り分け(deferred/赤塗り)。
+        if (occluded && gMeshletCull.occlusionDebug == 0 && gMeshletCull.deferredEnabled == 0)
+        {
+            return;
+        }
+
+        // backface cone(meshoptimizer 規約の判定)。s8=127 は「常に可視」、非一様スケール(bit0)は軸が
+        // 歪み、ミラー=負スケール(bit1)は面の向きが反転するので、どちらも省略(保守的に可視)。
+        {
+            const int axisX = (int(header.x << 24)) >> 24;
+            const int axisY = (int(header.x << 16)) >> 24;
+            const int axisZ = (int(header.x << 8)) >> 24;
+            const int cutoff = (int(header.x)) >> 24;
+            if (cutoff < 127 && gMeshletCull.coneCullEnabled != 0
+                && (instance.flags & (kMeshletInstanceFlagNonUniformScale | kMeshletInstanceFlagMirrored)) == 0)
+            {
+                const float3 axisLocal = float3(axisX, axisY, axisZ) / 127.0;
+                const float3 axisWorld = normalize(TransformDirection(instance, axisLocal));
+                const float3 toCenter = centerWorld - gMeshletCull.cameraPos;
+                if (dot(toCenter, axisWorld) >= (float(cutoff) / 127.0) * length(toCenter) + radiusWorld)
+                {
+                    return;
+                }
+            }
+        }
+
+        // 決定的スロット: base + LOD 内 index(Σ選択LODメッシュレット数 ≤ ΣLOD0 = capacity で溢れない)。
+        // 形式は {instanceIndex, meshletIndex} で固定(cook 済み resolve DXIL と共有する契約)。
+        // 二相 render-once: cone を通った occluded は deferredList へ退避(相2 が hzb1 で再判定 = disocclusion)。
+        // それ以外(可視・または debug で occluded を赤描画)は visibleList へ。
+        if (occluded && gMeshletCull.deferredEnabled != 0 && gMeshletCull.occlusionDebug == 0)
+        {
+            RWByteAddressBuffer deferred = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.deferredListUav;
+            deferred.Store2(slot * 8, uint2(instanceIndex, meshletIndex));
+        }
+        else
+        {
+            visibleList.Store2(slot * 8, uint2(instanceIndex, meshletIndex));
+
+            // ハイブリッド分類(SW/HW)は**ここで1回だけ**判定する。HW/SW ラスタが同じ式を別コンパイル単位で
+            // 再計算すると、FMA 契約の差で閾値ちょうどのクラスタが「両方スキップ(穴)/両方描画」になりうる。
+            // 出典: [Karis 2021] Nanite もクラスタカリング段で SW/HW ラスタのビンへ分類する(ラスタ側での
+            // 再判定はしない)。判定箇所を 1 つにするのが二重描画/取りこぼしを構造的に防ぐ要。
+            if (gMeshletCull.swPixelThreshold > 0.0)
+            {
+                const float distance = max(length(centerWorld - gMeshletCull.cameraPos) - radiusWorld, 1e-3);
+                const float projectedRadius = radiusWorld * gMeshletCull.lodScale / distance;
+                RWByteAddressBuffer slotClass = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.slotClassUav;
+                slotClass.Store(slot * 4, projectedRadius < gMeshletCull.swPixelThreshold ? 1u : 0u);
+            }
+        }
+        if (gMeshletCull.occlusionDebug != 0)
+        {
+            // debug: このスロットの occlusion 判定を記録(DebugView 13 が赤で塗る)。
+            RWByteAddressBuffer occludedFlags = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.occludedFlagsUav;
+            occludedFlags.Store(slot * 4, occluded ? 1u : 0u);
+
+            // debug: occlusion 判定の**集計**(固定 256B)。CPU が readback して 1 行ログ。
+            // レイアウト(byte): 0=occludedCount 4=testedCount 8=reason1 12=reason3 16=reason4
+            //   20=sampleCount 24=minFarthest 28=maxFarthest 32=minNearest 36=maxNearest
+            //   40..87=mip histogram[0..11](occluded のみ) 96..=sample record×4(各32B)
+            AccumulateOcclusionProbe(probe, occluded);
+        }
+    }
+}
+
+// 二相 render-once の相2: 相1 の deferredList(相1 で occluded だったクラスタ)を **今フレーム Hi-Z(hzb1)**
+// で再判定し、生き残り(= disoccluded = 今は見える)を visibleList2 へ書く。相2 ラスタが append で描く。
+// 1 スレッド = 1 スロット。hzb1/現フレーム行列は定数(gMeshletCull.hzbSrv/prevViewProj)で与える。
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsDeferredCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    // 2D タイル化 dispatch(65535 上限対策)のフラット index。
+    const uint slot = FlatTiledGroupIndex(groupId) * 64 + gtid.x;
+    if (slot >= gMeshletCull.visibleMeshletCapacity)
+    {
+        return;
+    }
+    RWByteAddressBuffer visibleList2 = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleList2Uav;
+    ByteAddressBuffer deferred = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.deferredListSrv;
+    const uint2 entry = deferred.Load2(slot * 8); // {instanceIndex, meshletIndex}
+    if (entry.y == kEmptyMeshlet)
+    {
+        visibleList2.Store2(slot * 8, uint2(0, kEmptyMeshlet)); // 相1 で退避されなかったスロット
+        return;
+    }
+
+    const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, entry.x);
+    ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
+    const float4 boundsLocal = LoadMeshletBoundsLocal(meshletData, entry.y);
+    const float3 centerWorld = TransformPoint(instance, boundsLocal.xyz);
+    const float radiusWorld = boundsLocal.w * instance.maxScale;
+
+    HzbProbe probe;
+    const bool stillOccluded = IsOccludedByHzb(centerWorld, radiusWorld, probe); // hzb1(定数)で再判定
+    // まだ隠れている = 空き。今フレームで見える(disoccluded)= 復活。
+    // 復活分は**相2 の追記詰め(compactAppendMode)**が相1の密リスト末尾へ載せる(リゾルブ/ラスタは
+    // 密リストだけを読む)ため、ここでの疎リスト merge は不要になった。
+    visibleList2.Store2(slot * 8, stillOccluded ? uint2(0, kEmptyMeshlet) : entry);
+}
+
+// ============================================================================
+// スロット詰め(compaction)3 パス。**決定的 2-pass プレフィックス和**でカリング通過分だけを密な
+// リストへ詰め、ラスタのグループ数を「予約スロット総数(DAG は可視インスタンスの全クラスタ =
+// 実描画の数倍)」から「実際に描くクラスタ数」へ縮める。
+//
+// **アトミック追記は使わない**(追記順=ワープスケジューリング依存で payload 順が毎フレーム変わり、
+// 深度タイの勝者が入れ替わってちらつく — 過去に踏んで決定的スロットへ根治した経緯)。プレフィックス和は
+// **単調写像 = 生存クラスタの相対順序を厳密に保存**するため、詰め後も深度タイの勝者は安定する。
+// 密リストの形式は {instanceIndex, meshletIndex} のまま(cook 済み resolve DXIL と共有する凍結契約)。
+// 二相(deferred)と occlusionDebug は疎 index 前提の合流/フラグがあるため詰めずに従来経路を使う。
+// ============================================================================
+
+// ブロック = 64 スロット(CsMeshletCompactCount / Scatter のグループと 1:1)。
+groupshared uint gCompactFlags[64];
+
+// パス1: ブロック(64 スロット)毎の生存数を数える。候補リスト(疎)の空きマーカーで判定。
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsMeshletCompactCount(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    const uint block = FlatTiledGroupIndex(groupId);
+    if (block * 64 >= gMeshletCull.visibleMeshletCapacity)
+    {
+        return; // タイル化の端数グループ(グループ一様条件なので barrier 前の return が安全)
+    }
+    const uint slot = block * 64 + gtid.x;
+
+    RWByteAddressBuffer candidates = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleListUav;
+    uint flag = 0;
+    if (slot < gMeshletCull.visibleMeshletCapacity)
+    {
+        flag = (candidates.Load2(slot * 8).y != kEmptyMeshlet) ? 1u : 0u;
+    }
+    gCompactFlags[gtid.x] = flag;
+    GroupMemoryBarrierWithGroupSync();
+
+    if (gtid.x == 0)
+    {
+        uint sum = 0;
+        for (uint i = 0; i < 64; ++i)
+        {
+            sum += gCompactFlags[i];
+        }
+        RWByteAddressBuffer blockSums = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.blockSumsUav;
+        blockSums.Store(block * 4, sum);
+    }
+}
+
+// パス2: ブロック生存数の直列排他プレフィックス和(in-place)+ **ラスタ dispatch 引数を生存数で上書き**。
+// 1 スレッド直列(scan と同型)。ブロック数 = ceil(capacity/64) は capacity 2^22 でも 65536 = 許容。
+[numthreads(1, 1, 1)]
+[shader("compute")]
+void CsMeshletCompactScan()
+{
+    RWByteAddressBuffer blockSums = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.blockSumsUav;
+    const uint numBlocks = (gMeshletCull.visibleMeshletCapacity + 63) / 64;
+    uint total = 0;
+    for (uint b = 0; b < numBlocks; ++b)
+    {
+        const uint count = blockSums.Load(b * 4);
+        blockSums.Store(b * 4, total); // 排他プレフィックス(ブロックの詰め先ベース)
+        total += count;
+    }
+    // ラスタ(HW DispatchMesh / SW DispatchIndirect)のグループ数 = 生存クラスタ数(2D タイル化)。
+    // 相1: CsMeshletCullScan が書いた「予約スロット総数」を上書きする。相2(append)は相2専用 args。
+    RWByteAddressBuffer dispatchArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.meshDispatchArgsUav;
+    dispatchArgs.Store3(0, uint3(min(total, kDispatchTileWidth),
+        (total + kDispatchTileWidth - 1) / kDispatchTileWidth, 1));
+    RWByteAddressBuffer counters = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.countersUav;
+    if (gMeshletCull.compactAppendMode != 0)
+    {
+        // 相2(追記詰め): counters[8] は相1の生存数のまま**保持**(散布の追記ベース+相2ラスタの
+        // slotBase として読まれる)。復活数は byte12 へ(デバッグ/readback 用)。
+        counters.Store(12, total);
+    }
+    else
+    {
+        // 相1/単相: counters[byte8] = 生存クラスタ数(相2の追記ベース+デバッグ/readback 用)。
+        counters.Store(8, total);
+    }
+}
+
+// パス3: 散布。詰め先 = ブロックのベース(パス2)+ ブロック内の排他プレフィックス(groupshared)。
+// hybrid 時は slotClass も同じ index で詰める。詰め先はスロット順の単調写像 = 決定的・順序保存。
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsMeshletCompactScatter(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    const uint block = FlatTiledGroupIndex(groupId);
+    if (block * 64 >= gMeshletCull.visibleMeshletCapacity)
+    {
+        return; // タイル化の端数グループ(グループ一様条件)
+    }
+    const uint slot = block * 64 + gtid.x;
+
+    RWByteAddressBuffer candidates = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleListUav;
+    uint2 entry = uint2(0, kEmptyMeshlet);
+    if (slot < gMeshletCull.visibleMeshletCapacity)
+    {
+        entry = candidates.Load2(slot * 8);
+    }
+    gCompactFlags[gtid.x] = (entry.y != kEmptyMeshlet) ? 1u : 0u;
+    GroupMemoryBarrierWithGroupSync();
+
+    if (entry.y == kEmptyMeshlet)
+    {
+        return;
+    }
+    uint localPrefix = 0;
+    for (uint i = 0; i < gtid.x; ++i)
+    {
+        localPrefix += gCompactFlags[i];
+    }
+    RWByteAddressBuffer blockSums = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.blockSumsUav;
+    uint outIndex = blockSums.Load(block * 4) + localPrefix;
+    if (gMeshletCull.compactAppendMode != 0)
+    {
+        // 相2(追記詰め): 相1の密リスト末尾へ載せる(outIndex += 相1生存数)。n1+n2 <= 予約スロット総数
+        // <= capacity(可視/退避は排他・復活⊆退避)なので溢れない。
+        ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.countersSrv;
+        outIndex += counters.Load(8);
+    }
+
+    RWByteAddressBuffer compacted = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.compactedListUav;
+    compacted.Store2(outIndex * 8, entry);
+    if (gMeshletCull.swPixelThreshold > 0.0)
+    {
+        RWByteAddressBuffer slotClass = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.slotClassUav;
+        RWByteAddressBuffer compactedClass = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.compactedClassUav;
+        compactedClass.Store(outIndex * 4, slotClass.Load(slot * 4));
+    }
+}

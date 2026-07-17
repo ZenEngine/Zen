@@ -13,6 +13,7 @@ namespace zen
 	class RenderGraph;
 	class ShaderLibrary;
 	class SpotLightFeature;
+	struct MeshletShadowContext;
 
 	/** ローカルライトシャドウ(スポット/ポイント)の設定。旧: ShadowRenderer 内の散在リテラル。 */
 	struct LocalShadowSettings final
@@ -55,9 +56,10 @@ namespace zen
 
 		[[nodiscard]] LocalShadowSettings& Settings() noexcept { return _settings; }
 
+		/** meshlet != nullptr でメッシュレット GPU 駆動の追記描画(透視 LOD カリング → 同一パス内 dispatch)。 */
 		[[nodiscard]] LocalShadowOutput AddPasses(RenderGraph& graph,
 			const SpotLightFeature* spotLights, const PointLightFeature* pointLights,
-			Span<const DrawPacket> packets);
+			Span<const DrawPacket> packets, const MeshletShadowContext* meshlet = nullptr);
 
 	private:
 		rhi::Device& _device;

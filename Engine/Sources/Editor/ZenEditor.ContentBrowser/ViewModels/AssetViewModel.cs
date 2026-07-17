@@ -87,8 +87,10 @@ namespace ZenEditor.ContentBrowser.ViewModels
             FavoritesStore favorites,
             IContentMount mount,
             IAssetManager assetManager,
-            IThumbnailService thumbnails)
+            IThumbnailService thumbnails,
+            IEnumerable<IContentDropHandler>? dropHandlers = null)
         {
+            _dropHandlers = dropHandlers?.ToArray() ?? Array.Empty<IContentDropHandler>();
             _assetTypeRegistry = assetTypeRegistry;
             _assetImporterRegistry = assetImporterRegistry;
             _contentStore = contentStore;
@@ -627,6 +629,27 @@ namespace ZenEditor.ContentBrowser.ViewModels
 
         /// <summary>現在表示中のフォルダ(仮想パス)。空き領域メニュー(Show in Explorer 等)が参照する。</summary>
         public string CurrentFolder => _currentFolder;
+
+        // アプリ内ドロップ(アウトライナーのエンティティ → Prefab 化など)の受け口。
+        // ContentBrowser は中身を知らない —— ペイロードの解釈は所有モジュールが差す(依存は下向きのみ)。
+        private readonly IContentDropHandler[] _dropHandlers;
+
+        /// <summary>アプリ内ペイロードを受け取れるか(ドラッグ中の可否表示に使う)。</summary>
+        public bool CanAcceptDrop(Avalonia.Input.IDataObject data) =>
+            _dropHandlers.Any(h => h.CanAccept(data));
+
+        /// <summary>アプリ内ペイロードのドロップを処理する(最初に受け取れると答えたハンドラが担当)。</summary>
+        public async System.Threading.Tasks.Task<bool> DropAsync(Avalonia.Input.IDataObject data)
+        {
+            foreach (IContentDropHandler handler in _dropHandlers)
+            {
+                if (handler.CanAccept(data) && await handler.DropAsync(data, _currentFolder))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
 
         public bool CanImportFiles(IReadOnlyList<string> paths)
         {

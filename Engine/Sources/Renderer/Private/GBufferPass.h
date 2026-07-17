@@ -32,4 +32,11 @@ namespace zen
 	*/
 	[[nodiscard]] GBufferOutput AddGBufferPass(
 		RenderGraph& graph, uint32_t width, uint32_t height, Span<const DrawPacket> packets);
+
+	/**
+	* 既存の G-Buffer ターゲットへ GBuffer リストを**追記**する(Load・クリアなし)。
+	* VisBuffer 経路で「リゾルブ済み G-Buffer の上にレガシー(非メッシュレット)描画を合成」するために使う。
+	* packets が空なら no-op。
+	*/
+	void AddGBufferDrawPass(RenderGraph& graph, const GBufferOutput& targets, Span<const DrawPacket> packets);
 }

@@ -18,6 +18,8 @@ namespace zen
 		{
 			switch (path)
 			{
+			case MaterialVertexPath::VisBufferResolve:
+				return VertexEntry{ "Passes.VisBufferResolve", "VsVisBufferResolve" };
 			case MaterialVertexPath::Standard:
 			default:
 				return VertexEntry{ "Passes.MeshGBuffer", "VsMeshGBufferMaterial" };
@@ -30,10 +32,13 @@ namespace zen
 		, _shaders{ shaders }
 	{
 		// 既定マテリアル(固定 PBR)。エンジン組み込みの PS を頂点経路ごとの共有 VS と組む。
-		// (Meshlet 経路の既定 PSO は経路追加時にここへ足す。)
 		_defaultPipelines[static_cast<size_t>(MaterialVertexPath::Standard)] = CreateGBufferPipeline(
 			MaterialVertexPath::Standard,
 			shaders.GetBytecode("Passes.MeshGBuffer", "PsMeshGBufferDefault"), u8"MeshGBufferDefaultPipeline");
+		_defaultPipelines[static_cast<size_t>(MaterialVertexPath::VisBufferResolve)] = CreateGBufferPipeline(
+			MaterialVertexPath::VisBufferResolve,
+			shaders.GetBytecode("Passes.VisBufferResolve", "PsVisBufferResolveDefault"),
+			u8"VisBufferResolveDefaultPipeline");
 	}
 
 	MaterialShaderCache::~MaterialShaderCache()
@@ -89,15 +94,28 @@ namespace zen
 		desc.vertexShader = _shaders.GetBytecode(vertex.package, vertex.entry);
 		desc.pixelShader = psBytecode;
 		desc.topology = rhi::PrimitiveTopology::TriangleList;
-		desc.raster.cullMode = rhi::CullMode::Back;
-		desc.depthStencil.depthTestEnable = true;
-		desc.depthStencil.depthWriteEnable = true;
-		desc.depthStencil.depthCompareOp = rhi::CompareOp::Greater; // reverse-Z
+		if (path == MaterialVertexPath::VisBufferResolve)
+		{
+			// フルスクリーンのマテリアルリゾルブ: 可視性は VisBuffer ラスタで確定済み(深度不使用)。
+			desc.raster.cullMode = rhi::CullMode::None;
+			desc.depthStencil.depthTestEnable = false;
+			desc.depthStencil.depthWriteEnable = false;
+		}
+		else
+		{
+			desc.raster.cullMode = rhi::CullMode::Back;
+			desc.depthStencil.depthTestEnable = true;
+			desc.depthStencil.depthWriteEnable = true;
+			desc.depthStencil.depthCompareOp = rhi::CompareOp::Greater; // reverse-Z
+		}
 		desc.numColorTargets = 3;
 		desc.colorFormats[0] = kGBufferBaseColorFormat;        // baseColor
 		desc.colorFormats[1] = kGBufferNormalFormat;           // 法線(octahedral)
 		desc.colorFormats[2] = kGBufferRoughnessMetallicFormat; // roughness, metallic
-		desc.depthFormat = kGBufferDepthFormat;
+		if (path != MaterialVertexPath::VisBufferResolve)
+		{
+			desc.depthFormat = kGBufferDepthFormat;
+		}
 		desc.debugName = debugName;
 		return _device.CreateGraphicsPipeline(desc);
 	}

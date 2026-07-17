@@ -3,6 +3,7 @@
 // push 定数(b0)は MeshGBuffer の MeshPushConstants と**完全一致**(G-Buffer packet を再利用するため)。
 // 面ごとの viewProj は b1(gViewParams.viewProj)で supply(ShadowDepth と同じ transient 方式)。
 import ZnShaders.Scene.PerView;
+import ZnShaders.Scene.MeshVertex;
 
 cbuffer MeshPushConstants : register(b0)
 {
@@ -32,8 +33,8 @@ ShadowDistanceVsOut VsShadowDistance(uint vertexId : SV_VertexID)
 {
     DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)gVertexBufferIndex;
     ByteAddressBuffer vertices = handle;
-    const uint base = gVertexOffsetBytes + vertexId * 32; // 32B = pos3 + normal3 + uv2
-    const float3 localPosition = asfloat(vertices.Load3(base));
+    const uint base = gVertexOffsetBytes + vertexId * kMeshVertexStrideBytes; // 32B = pos3 + normal3 + uv2
+    const float3 localPosition = LoadMeshVertexPosition(vertices, base);
 
     ShadowDistanceVsOut output;
     const float4 worldPos = mul(gModel, float4(localPosition, 1.0));

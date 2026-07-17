@@ -139,8 +139,8 @@ namespace zen
 
 	bool WriteMeshAssetFile(const char8_t* path, const Guid& assetGuid, const RenderMeshData& mesh)
 	{
-		// meta payload(記述子)。頂点/index 本体は bulk。
-		BinaryWriter writer{ 1 };
+		// meta payload(記述子)。頂点/index/meshlet 本体は bulk。
+		BinaryWriter writer{ 3 };
 		uint32_t vertexCount{ static_cast<uint32_t>(mesh.vertices.size()) };
 		uint32_t indexCount{ static_cast<uint32_t>(mesh.indices.size()) };
 		uint32_t vertexStride{ static_cast<uint32_t>(sizeof(StaticMeshVertex)) };
@@ -154,18 +154,31 @@ namespace zen
 		std::vector<StaticMeshSubMesh> subMeshes{ mesh.subMeshes };
 		writer(subMeshes);
 
+		// v2: meshlet 記述子(LOD 範囲テーブル+各配列の要素数。本体は bulk 2..4)。
+		std::vector<StaticMeshMeshletLod> meshletLods{ mesh.meshletLods };
+		uint32_t meshletCount{ static_cast<uint32_t>(mesh.meshlets.size()) };
+		uint32_t meshletVertexCount{ static_cast<uint32_t>(mesh.meshletVertices.size()) };
+		uint32_t meshletTriangleCount{ static_cast<uint32_t>(mesh.meshletTriangles.size()) };
+		writer(meshletLods, meshletCount, meshletVertexCount, meshletTriangleCount);
+		// v3: クラスタ LOD DAG のカル専用配列(meshlets と同数の並列。本体は bulk 5)。
+		uint32_t meshletCullInfoCount{ static_cast<uint32_t>(mesh.meshletCullInfo.size()) };
+		writer(meshletCullInfoCount);
+
 		const Span<const std::byte> payload{ writer.GetData() };
-		const Span<const std::byte> vertexBulk{
-			reinterpret_cast<const std::byte*>(mesh.vertices.data()), mesh.vertices.size() * sizeof(StaticMeshVertex) };
-		const Span<const std::byte> indexBulk{
-			reinterpret_cast<const std::byte*>(mesh.indices.data()), mesh.indices.size() * sizeof(uint32_t) };
-		const Span<const std::byte> bulks[2]{ vertexBulk, indexBulk };
+		const Span<const std::byte> bulks[6]{
+			{ reinterpret_cast<const std::byte*>(mesh.vertices.data()), mesh.vertices.size() * sizeof(StaticMeshVertex) },
+			{ reinterpret_cast<const std::byte*>(mesh.indices.data()), mesh.indices.size() * sizeof(uint32_t) },
+			{ reinterpret_cast<const std::byte*>(mesh.meshlets.data()), mesh.meshlets.size() * sizeof(StaticMeshMeshlet) },
+			{ reinterpret_cast<const std::byte*>(mesh.meshletVertices.data()), mesh.meshletVertices.size() * sizeof(uint32_t) },
+			{ reinterpret_cast<const std::byte*>(mesh.meshletTriangles.data()), mesh.meshletTriangles.size() * sizeof(uint32_t) },
+			{ reinterpret_cast<const std::byte*>(mesh.meshletCullInfo.data()), mesh.meshletCullInfo.size() * sizeof(MeshletCullInfo) },
+		};
 
 		AssetFileHeader header{};
 		header.assetGuid = assetGuid;
 		header.assetTypeId = kStaticMeshAssetTypeId;
-		header.schemaVersion = 1;
-		return SaveAssetFile(path, header, payload, Span<const Span<const std::byte>>{ bulks, 2 });
+		header.schemaVersion = 3;
+		return SaveAssetFile(path, header, payload, Span<const Span<const std::byte>>{ bulks, 6 });
 	}
 
 	bool ReadMeshAssetFile(const char8_t* path, RenderMeshData& outMesh)
@@ -191,6 +204,19 @@ namespace zen
 			reader(component);
 		}
 		reader(outMesh.subMeshes);
+
+		// v2: meshlet 記述子。v1 は空のまま=レガシー描画へフォールバック(壊れない)。
+		uint32_t meshletCount{ 0 }, meshletVertexCount{ 0 }, meshletTriangleCount{ 0 };
+		uint32_t meshletCullInfoCount{ 0 };
+		outMesh.meshletLods.clear();
+		if (reader.GetVersion() >= 2)
+		{
+			reader(outMesh.meshletLods, meshletCount, meshletVertexCount, meshletTriangleCount);
+		}
+		if (reader.GetVersion() >= 3) // v3: クラスタ LOD DAG のカル専用配列の要素数
+		{
+			reader(meshletCullInfoCount);
+		}
 		if (reader.HasError() || vertexStride != sizeof(StaticMeshVertex))
 		{
 			return false;
@@ -215,6 +241,55 @@ namespace zen
 		std::memcpy(outMesh.vertices.data(), vertexBytes.data(), static_cast<size_t>(vertexCount) * sizeof(StaticMeshVertex));
 		outMesh.indices.resize(indexCount);
 		std::memcpy(outMesh.indices.data(), indexBytes.data(), static_cast<size_t>(indexCount) * sizeof(uint32_t));
+
+		outMesh.meshlets.clear();
+		outMesh.meshletVertices.clear();
+		outMesh.meshletTriangles.clear();
+		outMesh.meshletCullInfo.clear();
+		if (header->schemaVersion >= 2 && meshletCount > 0 && header->bulkChunks.size() >= 5)
+		{
+			std::vector<std::byte> meshletBytes{};
+			std::vector<std::byte> meshletVertexBytes{};
+			std::vector<std::byte> meshletTriangleBytes{};
+			if (!ReadAssetBulkChunk(path, header->bulkChunks[2], meshletBytes)
+				|| !ReadAssetBulkChunk(path, header->bulkChunks[3], meshletVertexBytes)
+				|| !ReadAssetBulkChunk(path, header->bulkChunks[4], meshletTriangleBytes))
+			{
+				return false;
+			}
+			if (meshletBytes.size() < static_cast<size_t>(meshletCount) * sizeof(StaticMeshMeshlet)
+				|| meshletVertexBytes.size() < static_cast<size_t>(meshletVertexCount) * sizeof(uint32_t)
+				|| meshletTriangleBytes.size() < static_cast<size_t>(meshletTriangleCount) * sizeof(uint32_t))
+			{
+				return false;
+			}
+			outMesh.meshlets.resize(meshletCount);
+			std::memcpy(outMesh.meshlets.data(), meshletBytes.data(),
+				static_cast<size_t>(meshletCount) * sizeof(StaticMeshMeshlet));
+			outMesh.meshletVertices.resize(meshletVertexCount);
+			std::memcpy(outMesh.meshletVertices.data(), meshletVertexBytes.data(),
+				static_cast<size_t>(meshletVertexCount) * sizeof(uint32_t));
+			outMesh.meshletTriangles.resize(meshletTriangleCount);
+			std::memcpy(outMesh.meshletTriangles.data(), meshletTriangleBytes.data(),
+				static_cast<size_t>(meshletTriangleCount) * sizeof(uint32_t));
+
+			// v3: クラスタ LOD DAG のカル専用配列(meshlets と同数の並列。無い/旧 cook は空 = DAG 無し)。
+			if (header->schemaVersion >= 3 && meshletCullInfoCount > 0 && header->bulkChunks.size() >= 6)
+			{
+				std::vector<std::byte> cullInfoBytes{};
+				if (!ReadAssetBulkChunk(path, header->bulkChunks[5], cullInfoBytes))
+				{
+					return false;
+				}
+				if (cullInfoBytes.size() < static_cast<size_t>(meshletCullInfoCount) * sizeof(MeshletCullInfo))
+				{
+					return false;
+				}
+				outMesh.meshletCullInfo.resize(meshletCullInfoCount);
+				std::memcpy(outMesh.meshletCullInfo.data(), cullInfoBytes.data(),
+					static_cast<size_t>(meshletCullInfoCount) * sizeof(MeshletCullInfo));
+			}
+		}
 		return true;
 	}
 }

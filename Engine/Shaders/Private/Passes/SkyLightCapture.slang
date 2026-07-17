@@ -242,7 +242,7 @@ void CsPrefilterEnvMap(uint3 threadId : SV_DispatchThreadID)
     output[threadId] = float4(filtered / max(weightSum, 1e-4), 1.0);
 }
 
-// ===== スカイ(SkyView LUT)→ キューブマップ(Procedural SkyLight。UE の Real-Time Capture 相当)=====
+// ===== スカイ(SkyView LUT)→ キューブマップ(Procedural SkyLight)=====
 // 大気散乱が毎フレーム生成する SkyView LUT をキューブ 6 面へ展開する。太陽ディスクは LUT に
 // 含まれない=直接光(DirectionalLight)との二重照明を自然に回避。後段(SH9/プリフィルタ)は共通。
 

@@ -21,6 +21,7 @@
 //   [160..415] 深度モーメント 8×8 octahedral(uint = f16(mean) | f16(mean²)<<16。
 //              距離は clampMax = spacing×2 で正規化。Chebyshev 可視性テスト用)
 import ZnShaders.Shading.DeferredCommon;
+import ZnShaders.Scene.MeshVertex;
 import ZnShaders.Core.Normal; // OctEncode(深度モーメントの方向→テクセル)
 
 // パス定数(b2)。C++ は生成ミラー(gProbeBakeCB)を充填する。
@@ -121,12 +122,15 @@ float3 ShadeHit(RaytracingAccelerationStructure tlas, uint entryIndex, uint prim
     const uint i0 = LoadIndex(indices, a.w, b.x, primitiveIndex * 3 + 0);
     const uint i1 = LoadIndex(indices, a.w, b.x, primitiveIndex * 3 + 1);
     const uint i2 = LoadIndex(indices, a.w, b.x, primitiveIndex * 3 + 2);
-    const float3 p0 = asfloat(vertices.Load3(a.y + i0 * 32));
-    const float3 p1 = asfloat(vertices.Load3(a.y + i1 * 32));
-    const float3 p2 = asfloat(vertices.Load3(a.y + i2 * 32));
-    const float2 uv0 = asfloat(vertices.Load2(a.y + i0 * 32 + 24));
-    const float2 uv1 = asfloat(vertices.Load2(a.y + i1 * 32 + 24));
-    const float2 uv2 = asfloat(vertices.Load2(a.y + i2 * 32 + 24));
+    const MeshVertex v0 = LoadMeshVertex(vertices, a.y + i0 * kMeshVertexStrideBytes);
+    const MeshVertex v1 = LoadMeshVertex(vertices, a.y + i1 * kMeshVertexStrideBytes);
+    const MeshVertex v2 = LoadMeshVertex(vertices, a.y + i2 * kMeshVertexStrideBytes);
+    const float3 p0 = v0.position;
+    const float3 p1 = v1.position;
+    const float3 p2 = v2.position;
+    const float2 uv0 = v0.uv;
+    const float2 uv1 = v1.uv;
+    const float2 uv2 = v2.uv;
 
     const float bu = barycentrics.x;
     const float bv = barycentrics.y;

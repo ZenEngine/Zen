@@ -59,4 +59,35 @@ namespace zen
 
 		return GBufferOutput{ pass.baseColor, pass.normal, pass.rm, pass.depth };
 	}
+
+	void AddGBufferDrawPass(RenderGraph& graph, const GBufferOutput& targets, Span<const DrawPacket> packets)
+	{
+		if (packets.empty())
+		{
+			return; // レガシー残なし(全インスタンスが VisBuffer 経路)
+		}
+		struct GBufferDrawPassData
+		{
+			Span<const DrawPacket> packets{};
+		};
+		graph.AddRasterPass<GBufferDrawPassData>(
+			u8"GBufferLegacy",
+			[&](RasterPassBuilder& builder, GBufferDrawPassData& passData)
+			{
+				// 既存ターゲットへの追記(Load): VisBuffer リゾルブ済みの G-Buffer に、非メッシュレットの
+				// レガシー描画を通常の depth test で上書き合成する。
+				builder.UseColorTarget(graph.CreateRTV(targets.baseColor), rhi::RenderTargetAction::Load_Store);
+				builder.UseColorTarget(graph.CreateRTV(targets.normal), rhi::RenderTargetAction::Load_Store);
+				builder.UseColorTarget(graph.CreateRTV(targets.rm), rhi::RenderTargetAction::Load_Store);
+				builder.UseDepthTarget(graph.CreateDSV(targets.depth), rhi::DepthStencilTargetAction::Load_Store, 0.0f);
+				passData.packets = packets;
+			},
+			[](const RenderGraphRegistry& /*registry*/, const GBufferDrawPassData& passData, rhi::CommandContext& commandContext)
+			{
+				for (const DrawPacket& packet : passData.packets)
+				{
+					packet.Execute(commandContext);
+				}
+			});
+	}
 }

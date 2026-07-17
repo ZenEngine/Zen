@@ -28,6 +28,64 @@ namespace zen
 		void Serialize(Ar& ar) { ar(firstIndex, indexCount, materialSlot); }
 	};
 
+	// メッシュレットの上限(GPU 側シェーダのデコードと共有する契約)。
+	// 三角形は meshoptimizer の制約で 4 の倍数であること。ローカル頂点 index は 0..63 = u8 に収まる。
+	inline constexpr uint32_t kMeshletMaxVertices{ 64 };
+	inline constexpr uint32_t kMeshletMaxTriangles{ 124 };
+
+	/** メッシュレット 1 個(32B・GPU セクションへ 1:1 でアップロードする)。bounds はメッシュローカル空間。 */
+	struct StaticMeshMeshlet final
+	{
+		float center[3];
+		float radius;
+		uint32_t coneAxisCutoff; // s8 axis.x | axis.y<<8 | axis.z<<16 | cutoff<<24(backface cone)
+		uint32_t vertexOffset;   // meshletVertices への要素 offset
+		uint32_t triangleOffset; // meshletTriangles への要素 offset
+		uint32_t counts;         // vertexCount | triCount<<8 | materialSlot<<16
+	};
+	// GPU セクションへ memcpy 1:1(bulk チャンク)。フィールド追加はレイアウト契約の変更=schema 昇版。
+	static_assert(sizeof(StaticMeshMeshlet) == 32);
+
+	/**
+	* LOD 1 段ぶんのメッシュレット範囲(フラット配列 <see cref="RenderMeshData::meshlets"/> 内)。
+	* LOD0 = 原メッシュ(error 0)。error はメッシュローカル空間の累積簡約誤差で、段が進むほど単調増加
+	* (ランタイムがスクリーン空間誤差で LOD を選ぶための量)。
+	*/
+	struct StaticMeshMeshletLod final
+	{
+		uint32_t meshletOffset{ 0 };
+		uint32_t meshletCount{ 0 };
+		float error{ 0.0f };
+
+		template<typename Ar>
+		void Serialize(Ar& ar) { ar(meshletOffset, meshletCount, error); }
+	};
+	// GPU セクションへ memcpy 1:1(meshlet バッファの LOD テーブル区画)。
+	static_assert(sizeof(StaticMeshMeshletLod) == 12);
+
+	/**
+	* クラスタ LOD DAG のカル専用データ(48B・meshlets[] と同 index の並列配列)。**凍結契約の
+	* StaticMeshMeshlet(32B) とは別に持つ**ことで、cook 済み resolve DXIL(32B レイアウトを読む)を
+	* 壊さずに DAG 情報を足せる(resolve/raster はこの配列を読まない)。
+	* - lodCenter/lodRadius/lodError = このクラスタが属するグループの誤差球(グループ内の全クラスタで共有 =
+	*   境界で cut が一致 → 亀裂なし)。lodError はメッシュローカル空間の絶対簡約誤差。
+	* - parentCenter/parentRadius/parentError = 1 段粗いグループ(最粗クラスタは parentError = FLT_MAX)。
+	* ランタイムの cut: 投影誤差(lod) <= 閾値 && 投影誤差(parent) > 閾値 のクラスタを描く。
+	*/
+	struct MeshletCullInfo final
+	{
+		float lodCenter[3]{ 0.0f, 0.0f, 0.0f };
+		float lodRadius{ 0.0f };
+		float lodError{ 0.0f };
+		float parentCenter[3]{ 0.0f, 0.0f, 0.0f };
+		float parentRadius{ 0.0f };
+		float parentError{ 0.0f };
+		float _pad0{ 0.0f };
+		float _pad1{ 0.0f };
+	};
+	// GPU セクションへ memcpy 1:1(meshlet バッファの cull-info 区画)。
+	static_assert(sizeof(MeshletCullInfo) == 48);
+
 	/** ランタイム描画に必要な最小メッシュ(MeshDescriptor を flatten したもの)。 */
 	struct RenderMeshData final
 	{
@@ -36,6 +94,16 @@ namespace zen
 		std::vector<StaticMeshSubMesh> subMeshes;
 		Vector3f boundsMin{ 0.0f, 0.0f, 0.0f };
 		Vector3f boundsMax{ 0.0f, 0.0f, 0.0f };
+
+		// メッシュレット(schema v2。空 = v1 レガシー描画へフォールバック)。全 LOD を単一フラット配列に
+		// 連結し、meshletLods が LOD 毎の範囲を指す。index はどの LOD も同じ vertices を参照する
+		// (簡約は index の付け替えのみ=頂点バッファは 1 本)。
+		std::vector<StaticMeshMeshlet> meshlets;
+		std::vector<uint32_t> meshletVertices;   // meshlet ローカル → vertices の index
+		std::vector<uint32_t> meshletTriangles;  // 1 uint = i0 | i1<<8 | i2<<16(meshlet ローカル 0..63)
+		std::vector<StaticMeshMeshletLod> meshletLods; // 先頭が LOD0。1 段のみ = 簡約が収束しないメッシュ
+		// クラスタ LOD DAG(schema v3)。meshlets[] と同 index の並列カル専用配列(空 = DAG 無し)。
+		std::vector<MeshletCullInfo> meshletCullInfo;
 	};
 
 	/** mesh アセットの型 ID(payload ルート型キー)。 */
@@ -46,6 +114,15 @@ namespace zen
 	* faceVertex を頂点とし(法線/UV の分割を保持)、polygon を fan 三角形化、polygon group を submesh にする。
 	*/
 	[[nodiscard]] RenderMeshData BuildRenderMesh(const MeshDescriptor& mesh);
+
+	/**
+	* メッシュレットと LOD チェーンを生成して <paramref name="mesh"/> に焼き込む(cook 時に呼ぶ)。
+	* - サブメッシュ単位で meshlet 化する(meshlet はマテリアルスロットを跨がない)
+	* - LOD は各段でサブメッシュ index を目標半減まで簡約(meshopt_simplify)し、段ごとに meshlet 化。
+	*   簡約が進まなくなったら打ち切る(小さいメッシュは LOD0 のみ)
+	* 既存の meshlet データは破棄して作り直す。頂点/インデックス/サブメッシュは変更しない。
+	*/
+	void BuildMeshlets(RenderMeshData& mesh);
 
 	/** RenderMeshData を .znasset へ書く(meta=Payload, 頂点/index=Bulk チャンク)。 */
 	[[nodiscard]] bool WriteMeshAssetFile(const char8_t* path, const Guid& assetGuid, const RenderMeshData& mesh);

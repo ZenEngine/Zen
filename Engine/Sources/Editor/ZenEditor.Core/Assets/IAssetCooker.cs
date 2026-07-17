@@ -120,6 +120,13 @@ namespace ZenEditor.Core.Assets
         /// </summary>
         public virtual string CacheStamp => "1";
 
+        /// <summary>
+        /// <see cref="IAssetCooker.BakedSources"/> の既定(空)。中身を焼き込む cooker(Prefab のネスト等)は
+        /// override する。基底で virtual にしているのは CacheStamp と同じ理由(インターフェースの既定実装の
+        /// ままだと派生の宣言が interface dispatch に乗らない)。
+        /// </summary>
+        public virtual IReadOnlyList<string> BakedSources(string assetFilePath) => Array.Empty<string>();
+
         public virtual object? CreateDefaultOptions() => null;
 
         public AssetCookResult Cook(AssetCookContext context)

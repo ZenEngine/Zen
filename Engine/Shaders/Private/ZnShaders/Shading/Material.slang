@@ -13,6 +13,7 @@ module "ZnShaders.Shading.Material";
 // C# MaterialCooker がブロブを構築し、C++ MaterialSystem が offset を割り当てる。
 import ZnShaders.Scene.PerView;
 import ZnShaders.Scene.ZenMaterial;
+import ZnShaders.Scene.MeshVertex;
 import ZnShaders.Core.Normal;
 // インターポラント署名(MeshVsOut)/G-Buffer 出力(GBufferOut)は純型モジュールへ分離し再公開する
 // (別頂点経路の VS が b0 衝突なしで同一署名を生成できるように)。
@@ -33,10 +34,11 @@ public MeshVsOut MeshMaterialVertexStage(uint vertexId)
 {
     DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)gVertexBufferIndex;
     ByteAddressBuffer vertices = handle;
-    const uint base = gVertexOffsetBytes + vertexId * 32;
-    const float3 localPosition = asfloat(vertices.Load3(base));
-    const float3 localNormal = asfloat(vertices.Load3(base + 12));
-    const float2 uv = asfloat(vertices.Load2(base + 24));
+    const uint base = gVertexOffsetBytes + vertexId * kMeshVertexStrideBytes;
+    const MeshVertex v = LoadMeshVertex(vertices, base);
+    const float3 localPosition = v.position;
+    const float3 localNormal = v.normal;
+    const float2 uv = v.uv;
 
     const float4 worldPosition = mul(gModel, float4(localPosition, 1.0));
 
@@ -63,6 +65,12 @@ public GBufferOut MeshMaterialPixelStage<M : IMaterial>(MeshVsOut input)
     ctx.normalWS = normalize(input.normalWS);
     ctx.uv0 = input.uv0;
     ctx.viewDirWS = normalize(gViewParams.cameraWorldPos - input.positionWS);
+    // スクリーン微分: ラスタ経路は真のインターポラントの ddx/ddy(HW quad 微分)= 正確。
+    // VisBuffer リゾルブ側はバリセントリックの解析的微分で同フィールドを充填する(境界汚染なし)。
+    ctx.uv0Ddx = ddx(input.uv0);
+    ctx.uv0Ddy = ddy(input.uv0);
+    ctx.positionDdxWS = ddx(input.positionWS);
+    ctx.positionDdyWS = ddy(input.positionWS);
 
     M material;
     const MaterialSurface surface = material.evalSurface(ctx, params);

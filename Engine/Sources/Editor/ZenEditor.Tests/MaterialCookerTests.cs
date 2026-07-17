@@ -36,19 +36,22 @@ namespace ZenEditor.Tests
             CookedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
 
             Assert.False(string.IsNullOrEmpty(cooked.SourceHash));
-            Assert.Equal(2, header.BulkChunks.Count);
+            Assert.Equal(3, header.BulkChunks.Count); // param / GBuffer PS / VisBuffer リゾルブ PS
 
             // パラメータ/テクスチャ無し → ブロックは生成側の `uint _unused` に対応する 4B。
             byte[] paramBlock = ReadBulk(header, (int)cooked.ParamBlockChunk);
             Assert.Equal(4, paramBlock.Length);
 
-            // 生成 PS は DXIL コンテナ('DXBC')としてコンパイル済み。
-            byte[] dxil = ReadBulk(header, (int)cooked.PixelShaderChunk);
-            Assert.True(dxil.Length > 64);
-            Assert.Equal((byte)'D', dxil[0]);
-            Assert.Equal((byte)'X', dxil[1]);
-            Assert.Equal((byte)'B', dxil[2]);
-            Assert.Equal((byte)'C', dxil[3]);
+            // 生成 PS(G-Buffer 直描き / VisBuffer リゾルブ)はいずれも DXIL コンテナ('DXBC')。
+            foreach (int chunk in new[] { (int)cooked.PixelShaderChunk, (int)cooked.ResolveShaderChunk })
+            {
+                byte[] dxil = ReadBulk(header, chunk);
+                Assert.True(dxil.Length > 64);
+                Assert.Equal((byte)'D', dxil[0]);
+                Assert.Equal((byte)'X', dxil[1]);
+                Assert.Equal((byte)'B', dxil[2]);
+                Assert.Equal((byte)'C', dxil[3]);
+            }
         }
 
         [Fact]

@@ -6,6 +6,8 @@
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
+#include <ZnEngine/Assets/ResStaticMesh.h>
+#include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/World.h>
@@ -13,6 +15,7 @@
 #include <ZnRenderCore/TransformGizmo.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
 
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -73,6 +76,75 @@ namespace zen
 	uint64_t SceneSyncSubsystem::ToEditorId(uint64_t nativeRaw) const
 	{
 		return _applier != nullptr ? _applier->ToEditorId(nativeRaw) : 0;
+	}
+
+	bool SceneSyncSubsystem::ComputeSelectionBounds(Vector3f& outCenter, float& outRadius) const
+	{
+		bool any{ false };
+		Vector3f mn{ 0.0f, 0.0f, 0.0f };
+		Vector3f mx{ 0.0f, 0.0f, 0.0f };
+		// min/max は Windows マクロと衝突する(このユニットに windows.h が波及)ため std:: を使わず素の比較で行う。
+		const auto minf{ [](float a, float b) { return a < b ? a : b; } };
+		const auto maxf{ [](float a, float b) { return a > b ? a : b; } };
+		const auto include{ [&](const Vector3f& p)
+			{
+				if (!any)
+				{
+					mn = p;
+					mx = p;
+					any = true;
+					return;
+				}
+				mn = Vector3f{ minf(mn.GetX(), p.GetX()), minf(mn.GetY(), p.GetY()), minf(mn.GetZ(), p.GetZ()) };
+				mx = Vector3f{ maxf(mx.GetX(), p.GetX()), maxf(mx.GetY(), p.GetY()), maxf(mx.GetZ(), p.GetZ()) };
+			} };
+
+		for (const uint64_t raw : _selectedNatives)
+		{
+			if (raw == 0)
+			{
+				continue;
+			}
+			Entity* entity{ _world.GetEntity(EntityId{ raw }) };
+			if (entity == nullptr)
+			{
+				continue;
+			}
+			const WorldTransform xf{ ComputeWorldTransform(_world, EntityId{ raw }) };
+
+			StaticMeshComponent* meshComponent{ entity->FindComponentByType<StaticMeshComponent>() };
+			const ResStaticMesh* mesh{ (meshComponent != nullptr && meshComponent->Mesh()) ? meshComponent->Mesh().Get() : nullptr };
+			if (mesh != nullptr)
+			{
+				// ローカル AABB の 8 隅をワールドへ変換して合成(WorldTransform の点変換規則: t + R*(S⊙p))。
+				const Vector3f lo{ mesh->BoundsMin() };
+				const Vector3f hi{ mesh->BoundsMax() };
+				for (int corner{ 0 }; corner < 8; ++corner)
+				{
+					const Vector3f local{
+						(corner & 1) ? hi.GetX() : lo.GetX(),
+						(corner & 2) ? hi.GetY() : lo.GetY(),
+						(corner & 4) ? hi.GetZ() : lo.GetZ() };
+					const Vector3f scaled{
+						local.GetX() * xf.scale.GetX(), local.GetY() * xf.scale.GetY(), local.GetZ() * xf.scale.GetZ() };
+					include(xf.translation + xf.rotation.RotateVector(scaled));
+				}
+			}
+			else
+			{
+				include(xf.translation); // メッシュ未解決/非メッシュ entity は位置だけ含める
+			}
+		}
+
+		if (!any)
+		{
+			return false;
+		}
+		outCenter = (mn + mx) * 0.5f;
+		const Vector3f extent{ (mx - mn) * 0.5f };
+		outRadius = std::sqrt(
+			extent.GetX() * extent.GetX() + extent.GetY() * extent.GetY() + extent.GetZ() * extent.GetZ());
+		return true;
 	}
 
 	void SceneSyncSubsystem::PumpMessages()

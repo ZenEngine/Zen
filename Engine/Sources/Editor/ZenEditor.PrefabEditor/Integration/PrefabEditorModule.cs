@@ -15,6 +15,8 @@ namespace ZenEditor.PrefabEditor.Integration
             services.AddSingleton<IModuleContribution, PrefabEditorContribution>();
             // 詳細パネルの「元の値」= テンプレート値(上書きの可視化 + Revert to Prefab)。
             services.AddSingleton<IModuleContribution, PrefabBaselineContribution>();
+            // アウトライナー → コンテンツブラウザへドロップして Prefab 化(ContentBrowser は Entity を知らない)。
+            services.AddSingleton<ZenEditor.ContentBrowser.IContentDropHandler, EntityToPrefabDropHandler>();
         }
     }
 

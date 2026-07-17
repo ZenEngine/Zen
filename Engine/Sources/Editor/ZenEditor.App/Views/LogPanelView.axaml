@@ -65,7 +65,7 @@
             </AutoCompleteBox>
         </Border>
 
-        <!-- ログ本体(複数選択 + Ctrl+C / 右クリックでコピー。コピー処理は code-behind) -->
+        <!-- ログ本体(ドラッグで複数行を範囲選択 + Ctrl+C / 右クリックでコピー。選択とコピー処理は code-behind) -->
         <ListBox x:Name="List" ItemsSource="{Binding Entries}"
                  SelectionMode="Multiple"
                  Background="Transparent" BorderThickness="0"
@@ -100,7 +100,8 @@
                                    Foreground="{Binding Level, Converter={StaticResource LevelBrush}}" />
                         <TextBlock Grid.Column="3" Text="{Binding Category}" Foreground="#8892A0"
                                    TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Category}" />
-                        <!-- 本文はドラッグで部分選択→Ctrl+C でその範囲だけコピーできる(行全体は右クリック/複数選択)。 -->
+                        <!-- 本文は同一行内のドラッグなら部分選択→Ctrl+C でその範囲だけコピーできる。
+                             行境界を越えるドラッグは code-behind が複数行の範囲選択に切り替える。 -->
                         <SelectableTextBlock Grid.Column="4" Text="{Binding Message}" TextWrapping="NoWrap"
                                    Focusable="True"
                                    Foreground="{Binding Level, Converter={StaticResource LevelBrush}}" />

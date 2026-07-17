@@ -82,6 +82,14 @@ namespace zen
 				return false;
 			}
 
+			// v3: VisBuffer リゾルブ用 PS(任意。旧 cook は空のまま=レガシー描画へフォールバック)。
+			uint64_t resolveChunk{ 0 };
+			if (root->TryGetUInt(u8"ResolveShaderChunk", resolveChunk)
+				&& resolveChunk < ctx.header.bulkChunks.size())
+			{
+				(void)ReadAssetBulkChunk(ctx.path, ctx.header.bulkChunks[resolveChunk], _resolveShader);
+			}
+
 			// テクスチャ参照: { Offset(ブロック内 bytes), GuidLow, GuidHigh }。解決・焼き込みはブリッジ層。
 			if (const TaggedValue* textures{ root->Field(u8"Textures") })
 			{

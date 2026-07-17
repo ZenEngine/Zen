@@ -9,11 +9,17 @@
 #include "GBufferPass.h"
 #include "Shadow/CascadedShadowRenderer.h"
 #include "Shadow/LocalShadowRenderer.h"
+#include "Shadow/MeshletShadowPass.h"
 #include "TaaPass.h"
 #include "BloomPass.h"
 #include "VelocityPass.h"
 #include "HistoryDebugPass.h"
 #include "ClusteredLightCulling.h"
+#include "MeshletCullPass.h"
+#include "MeshletScene.h"
+#include "VisBufferPass.h"
+#include "VisBufferSwRasterPass.h"
+#include "VisBufferResolvePass.h"
 #include "PickingPass.h"
 #include "SelectionOutlinePass.h"
 #include "SSAOPass.h"
@@ -21,6 +27,8 @@
 #include "VolumetricCloudsPass.h"
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/ShaderLibrary.h>
+#include <ZnRenderer/MaterialSystem.h>
+#include <ZnCore/Logging/Log.h>
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/SpotLightFeature.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
@@ -65,6 +73,7 @@
 
 namespace zen
 {
+	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogVisBuffer, Info, All);
 	namespace shadergen = generated::targets::windows_dx12;
 
 	// バッファ可視化(DebugViewPass)。エディタの Output Log からも IPC 経由で実行できる。
@@ -73,7 +82,9 @@ namespace zen
 	// リンクされると実体が重複して設定が反映されなくなる(Debug=DLL 化で回避。ModuleApiName 参照)。
 	static CVarInt GCVarDebugView(u8"r.DebugView", 0,
 		u8"バッファ可視化: 0=None 1=Albedo 2=Normal 3=Roughness 4=Metallic 5=Depth 6=SSAO 7=SceneColorHDR "
-		u8"8=RTAlbedo 9=RTNormal 10=RTInstance(レイトレ検証) 11=AmbientSH(gi.bakevolume 前後比較) 12=Hi-Z");
+		u8"8=RTAlbedo 9=RTNormal 10=RTInstance(レイトレ検証) 11=AmbientSH(gi.bakevolume 前後比較) 12=Hi-Z "
+		u8"13=Meshlet(VisBuffer のメッシュレット分割。要 r.VisBuffer 1) "
+		u8"14=PipelineAttribution(経路色分け: 緑=VisBuffer/メッシュレット 赤=レガシー)");
 
 	// エディタ床グリッド。lighting/sky の後・tonemap の前に Y=0 平面へ合成する(GridPass)。
 		// Hi-Z 可視化(r.DebugView 12)で表示するミップレベル。生成レベル数でクランプされる。
@@ -95,6 +106,42 @@ namespace zen
 
 	// CSM(太陽=先頭 DirectionalLight のシャドウ)。0 で旧挙動(シャドウ無し)。
 	static CVarInt GCVarShadow(u8"r.Shadow", 1, u8"太陽のカスケードシャドウ: 0=Off 1=On");
+	static CVarInt GCVarShadowMeshlet(u8"r.Shadow.Meshlet", 1,
+		u8"シャドウのメッシュレット GPU 駆動描画(r.VisBuffer 有効時のみ): 0=レガシー packet 1=meshlet");
+	// 既定 OFF: HZB 生成(4 カスケード × 2048² ソース SPD)が固定 ~0.7ms で、シーンが軽い(数万クラスタ)
+	// うちはカリング利得が固定費を下回る(MeshletPerfBenchmark 実測)。クラスタ数が増えたら実測して ON へ。
+	static CVarInt GCVarShadowMeshletOcclusion(u8"r.Shadow.Meshlet.Occlusion", 0,
+		u8"CSM カスケードの二相オクルージョン(前フレームシャドウ HZB。render-once): 0=Off 1=On");
+
+	// VisBuffer(メッシュレット GPU 駆動)。1 でメッシュレット対応メッシュを
+	// GPU カリング → VisBuffer ラスタ → マテリアルリゾルブ経路で描く(非対応はレガシーのまま合成)。
+	static CVarInt GCVarVisBuffer(u8"r.VisBuffer", 0, u8"メッシュレット GPU 駆動 + VisBuffer: 0=Off 1=On");
+	static CVarFloat GCVarVisBufferLodError(u8"r.VisBuffer.LodPixelError", 1.0f,
+		u8"LOD 選択の許容スクリーン誤差(px)。0 以下で常に LOD0");
+	static CVarInt GCVarVisBufferOcclusion(u8"r.VisBuffer.Occlusion", 1,
+		u8"VisBuffer GPU オクルージョンカリング(前フレーム Hi-Z): 0=Off 1=On");
+	static CVarInt GCVarVisBufferOcclusionDebug(u8"r.VisBuffer.OcclusionDebug", 0,
+		u8"debug: カリングせず occlusion 判定を記録し r.DebugView 13 で赤塗り(見えているのに消える物の可視化): 0=Off 1=On");
+	// 二相オクルージョン(Phase B)= **既定 ON**(本番運用)。単相は移動中の disocclusion が1フレーム
+	// 遅延する原理的限界がある(相2の再判定で同フレーム内に復活させるのが二相)。0 は切り分け用。
+	// 不変条件「オクルージョンカリングは絵を変えない」(二相 == occlusion off のバイト一致)は
+	// RendererTests の TwoPhase* テストが実 GPU で担保する。
+	static CVarInt GCVarVisBufferOcclusionTwoPhase(u8"r.VisBuffer.Occlusion.TwoPhase", 1,
+		u8"VisBuffer 二相オクルージョン(Phase B): 0=単相(Phase A) 1=二相(既定)");
+	// この mip で HZB がこのテクセル数未満なら occlusion スキップ(粗すぎ = 単一フレーム Hi-Z フィードバックで
+	// 可視物が居着いて消える保守化)。大=保守的(occlusion 弱・artifact 無)/小=積極的(強・artifact 危険)。
+	static CVarInt GCVarVisBufferOcclusionMinTexels(u8"r.VisBuffer.Occlusion.MinHzbTexels", 32,
+		u8"occlusion をスキップする粗さ閾値(この mip で HZB がこの値未満なら可視扱い)。大=保守的");
+	// クラスタ LOD DAG cut(Nanite 型・連続 LOD)。0 = LOD0 固定(切り分け用。v3 でも従来の全細描画)。
+	static CVarInt GCVarVisBufferClusterLod(u8"r.VisBuffer.ClusterLod", 1,
+		u8"クラスタ LOD DAG cut: 0=LOD0固定(全細) 1=per-cluster cut(近細/遠粗)");
+	// Nanite 型ソフトウェアラスタ(要 64bit アトミック)。Stage 1 = 全メッシュレット SW(HW バイパス)。
+	// 非対応 GPU では自動的に HW のまま(no-op)。絵は HW と一致する契約(payload/深度不変)。
+	static CVarInt GCVarVisBufferSwRaster(u8"r.VisBuffer.SwRaster", 0,
+		u8"VisBuffer ソフトウェアラスタ(Nanite 型・要 Int64Atomics): 0=Off(HW) 1=全 SW 2=ハイブリッド(小=SW/大=HW)");
+	// ハイブリッド(SwRaster=2)の分類閾値。投影半径がこの px 未満のクラスタを SW、以上を HW が描く。
+	static CVarFloat GCVarVisBufferSwPixelThreshold(u8"r.VisBuffer.SwPixelThreshold", 8.0f,
+		u8"ハイブリッド SW/HW 分類閾値(px)。投影半径がこれ未満のクラスタは SW ラスタ、以上は HW");
 	static CVarInt GCVarBloom(u8"r.Bloom", 1, u8"Bloom(しきい値なしピラミッド): 0=Off 1=On");
 	static CVarFloat GCVarShadowDistance(u8"r.Shadow.Distance", 60.0f, u8"シャドウの最大距離(m)。以遠はフェード");
 	static CVarInt GCVarShadowVisualize(u8"r.Shadow.Visualize", 0,
@@ -217,6 +264,16 @@ namespace zen
 		// GPU オブジェクトピッキング(ID バッファ + readback。要求のあるフレームだけ実行)。
 		_pickingPass = std::make_unique<PickingPass>(device, shaders);
 
+		// VisBuffer(メッシュレット GPU 駆動)経路: GPU シーン + カリング + ラスタ + マテリアルリゾルブ。
+		_meshletScene = std::make_unique<MeshletScene>(device);
+		_meshletCullPass = std::make_unique<MeshletCullPass>(device, shaders);
+		_visBufferPass = std::make_unique<VisBufferPass>(device, shaders);
+		// SW ラスタは Int64Atomics 対応 GPU のみ実体化(未対応なら nullptr = HW 経路のみ)。
+		if (device.SupportsInt64Atomics())
+		{
+			_visBufferSwRasterPass = std::make_unique<VisBufferSwRasterPass>(device, shaders);
+		}
+		_visBufferResolvePass = std::make_unique<VisBufferResolvePass>(device, shaders);
 		// DXR プローブボリュームベイク(gi.bakevolume)。空間変化する拡散 GI を焼いてアンビエントへ供給する。
 		_probeBakePass = std::make_unique<ProbeBakePass>(device, shaders);
 		_pathTracerPass = std::make_unique<PathTracerPass>(device, shaders); // DXR 非対応なら内部で無効化
@@ -256,6 +313,7 @@ namespace zen
 		// CSM(r.Shadow)。太陽のカスケード深度パス群を生成し、ライティングが ShadowOutput を読む。
 		_shadowRenderer = std::make_unique<CascadedShadowRenderer>(device, shaders);
 		_localShadowRenderer = std::make_unique<LocalShadowRenderer>(device, shaders);
+		_meshletShadowPass = std::make_unique<MeshletShadowPass>(device, shaders);
 
 		// TAA(r.TAA)。velocity(動的メッシュ)+ resolve(履歴蓄積)。
 		_velocityPass = std::make_unique<VelocityPass>(device, shaders);
@@ -282,6 +340,68 @@ namespace zen
 	{
 		if (_debugLightingSpheresPipeline.IsValid()) { _device.DestroyPipeline(_debugLightingSpheresPipeline); }
 		if (_pipeline.IsValid()) { _device.DestroyPipeline(_pipeline); }
+	}
+
+	void RenderPipeline::AddOcclusionProbeReadback(RenderGraph& graph, const MeshletCullOutputs& cullOutputs)
+	{
+		if (!cullOutputs.occlusionProbe.IsValid())
+		{
+			return;
+		}
+		constexpr uint32_t kSlots{ 4 };
+		constexpr uint32_t kBytes{ 256 };
+		if (!_occlusionProbeReadback.IsValid())
+		{
+			_occlusionProbeReadback = _device.CreateBuffer({ .sizeInBytes = kSlots * kBytes,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+				.debugName = u8"OcclusionProbeReadback" });
+		}
+		const uint32_t writeSlot{ static_cast<uint32_t>(_occlusionProbeFrame % kSlots) };
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"OcclusionProbeReadback", _occlusionProbeReadback,
+			rhi::BufferDesc{ .sizeInBytes = kSlots * kBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct ProbeCopyData { RGBufferReadAccess probe{}; };
+		const rhi::BufferHandle target{ _occlusionProbeReadback };
+		graph.AddComputePass<ProbeCopyData>(u8"OcclusionProbeCopy",
+			[&](ComputePassBuilder& builder, ProbeCopyData& data)
+			{
+				data.probe = builder.Read(cullOutputs.occlusionProbe, rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[target, writeSlot](const RenderGraphRegistry& registry, const ProbeCopyData& data, rhi::CommandContext& ctx)
+			{
+				ctx.CopyBuffer(target, writeSlot * kBytes, registry.GetBuffer(data.probe), 0, kBytes);
+			});
+
+		if (_occlusionProbeFrame >= kSlots)
+		{
+			const uint32_t readSlot{ static_cast<uint32_t>((_occlusionProbeFrame + 1) % kSlots) };
+			const auto* u{ reinterpret_cast<const uint32_t*>(
+				static_cast<const uint8_t*>(_device.GetMappedAddress(_occlusionProbeReadback)) + readSlot * kBytes) };
+			const auto asF{ [](uint32_t b) { float f; std::memcpy(&f, &b, 4); return f; } };
+			const uint32_t occluded{ u[0] };
+			const uint32_t tested{ u[1] };
+			const float minFar{ u[6] == 0xFFFFFFFFu ? -1.0f : asF(u[6]) };
+			const float maxFar{ asF(u[7]) };
+			const float minNear{ u[8] == 0xFFFFFFFFu ? -1.0f : asF(u[8]) };
+			const float maxNear{ asF(u[9]) };
+			ZEN_LOG(LogVisBuffer, Info,
+				u8"[OcclusionProbe] occluded={Occ}/tested={Tested} skip(near={R1} corner={R3} offscreen={R4} coarse={R5}) far=[{FarMin}..{FarMax}] near=[{NearMin}..{NearMax}]",
+				occluded, tested, u[2], u[3], u[4], u[22], minFar, maxFar, minNear, maxNear);
+			const uint32_t* mh{ u + 10 }; // mip histogram [0..11]
+			ZEN_LOG(LogVisBuffer, Info,
+				u8"[OcclusionProbe] mipHisto 0:{M0} 1:{M1} 2:{M2} 3:{M3} 4:{M4} 5:{M5} 6:{M6} 7:{M7} 8:{M8} 9:{M9} 10:{M10} 11:{M11}",
+				mh[0], mh[1], mh[2], mh[3], mh[4], mh[5], mh[6], mh[7], mh[8], mh[9], mh[10], mh[11]);
+			const uint32_t samples{ (std::min)(u[5], 4u) };
+			for (uint32_t i = 0; i < samples; ++i)
+			{
+				const uint32_t* r{ u + 24 + i * 8 }; // record: reason,mip,near,far,uvMinX,uvMinY,uvMaxX,uvMaxY
+				ZEN_LOG(LogVisBuffer, Info,
+					u8"[OcclusionProbe] sample{Idx}: reason={Reason} mip={Mip} near={Near} far={Far} uv=[{UMinX},{UMinY}..{UMaxX},{UMaxY}]",
+					i, r[0], r[1], asF(r[2]), asF(r[3]), asF(r[4]), asF(r[5]), asF(r[6]), asF(r[7]));
+			}
+		}
+		++_occlusionProbeFrame;
 	}
 
 	void RenderPipeline::RequestPick(uint32_t x, uint32_t y)
@@ -319,6 +439,38 @@ namespace zen
 		colorDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
 		colorDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
 		const RGTextureHandle viewportColor{ graph.CreateTexture(u8"SceneColorHdr", colorDesc) };
+
+		// ---- VisBuffer(メッシュレット GPU 駆動)経路の有効判定。有効な view ではメッシュレット対応
+		//      インスタンスが GBuffer リストから抜ける(GPU 駆動側が描く)ため、collect 前に確定させる。
+		const bool visBufferEnabled{ GCVarVisBuffer.Get() != 0 && scene != nullptr };
+		view.SetMeshletGBufferSkip(visBufferEnabled);
+
+		// メッシュレット GPU シーンは collect/シャドウより先に更新する(シャドウの meshlet カリングが
+		// InstancesSrv 等を record 時に読むため)。visBufferEnabled のフレームだけ(それ以外はレガシー全描き)。
+		if (visBufferEnabled)
+		{
+			_meshletScene->Update(scene->GetMeshFeature());
+		}
+		// メッシュレットシャドウ(r.Shadow.Meshlet): 対応インスタンスの影は GPU 駆動(ライト空間カリング +
+		// MS 深度ラスタ)が描く。有効時は MeshFeature の ShadowDepth 提出を同一判定でスキップさせる
+		// (collect 前に確定が必要)。出典: REAC 2025 Capcom p51-66(シャドウのメッシュレット化)。
+		const bool meshletShadowEnabled{ visBufferEnabled && GCVarShadowMeshlet.Get() != 0
+			&& _meshletScene->InstanceCount() > 0 && _meshletScene->VisibleMeshletCapacity() > 0 };
+		view.SetMeshletShadowSkip(meshletShadowEnabled);
+		MeshletShadowContext meshletShadowContext{};
+		const MeshletShadowContext* meshletShadow{ nullptr };
+		if (meshletShadowEnabled)
+		{
+			meshletShadowContext.cullPass = _meshletCullPass.get();
+			meshletShadowContext.shadowPass = _meshletShadowPass.get();
+			meshletShadowContext.scene = _meshletScene.get();
+			meshletShadowContext.lodPixelThreshold = GCVarVisBufferLodError.Get();
+			meshletShadowContext.clusterLodEnabled = GCVarVisBufferClusterLod.Get() != 0;
+			meshletShadowContext.occlusionEnabled = GCVarShadowMeshletOcclusion.Get() != 0;
+			meshletShadowContext.occlusionMinHzbTexels =
+				static_cast<uint32_t>((std::max)(1, GCVarVisBufferOcclusionMinTexels.Get()));
+			meshletShadow = &meshletShadowContext;
+		}
 
 		// ---- draw list mask: このフレームで必要なリストだけ収集させる(feature は 1 回走査)。 ----
 		DrawListMask drawListMask{};
@@ -381,7 +533,7 @@ namespace zen
 				_shadowRenderer->Settings().sdsm = GCVarShadowSdsm.Get() != 0;
 				sunShadow = _shadowRenderer->AddPasses(graph, view,
 					Vector3f{ sun.direction[0], sun.direction[1], sun.direction[2] },
-					shadowPackets);
+					shadowPackets, meshletShadow);
 			}
 		}
 
@@ -391,11 +543,183 @@ namespace zen
 		{
 			localShadow = _localShadowRenderer->AddPasses(graph,
 				&scene->GetSpotLightFeature(), &scene->GetPointLightFeature(),
-				shadowPackets);
+				shadowPackets, meshletShadow);
 		}
 
-		// ---- G-Buffer パス(GBufferPass.h): MRT 生成+GBuffer リスト実行。メッシュレット分岐はパス側に閉じる。 ----
-		const GBufferOutput gbuffer{ AddGBufferPass(graph, width, height, gbufferPackets) };
+		// ---- G-Buffer 生成: VisBuffer 経路(カリング → ラスタ → リゾルブ → レガシー残を Load 合成)か、
+		//      従来の直描き。どちらも出力契約は GBufferOutput(下流は無変更)。 ----
+		GBufferOutput gbuffer{};
+		bool gbufferFromVisBuffer{ false };
+		RGTextureHandle visBufferTexture{};  // Meshlet 可視化(r.DebugView 13)用。VisBuffer 経路でだけ有効になる
+		MeshletCullOutputs meshletCull{};    // 同上(S2H で counters/args/可視リストの実値を画面へ出す)
+		RGTextureHandle phase1HzbTexture{};  // 二相化の相1 Hi-Z(hzb1)。r.DebugView 12 でこれを表示して中身を検証する
+		uint32_t phase1HzbMips{ 0 };
+		if (visBufferEnabled)
+		{
+			// _meshletScene->Update は collect 前(シャドウの meshlet カリング対応)に済んでいる。
+			if (_meshletScene->InstanceCount() > 0)
+			{
+				// カリング/LOD 選択は **unjittered** 行列で行う(TAA のサブピクセルジッタを可視判定に
+				// 入れない=境界メッシュレットの出入り・LOD 段のフレーム毎フリップを防ぐ)。
+				// ラスタ/リゾルブは従来通りジッタ入り view.ViewProj()(描画・深度復元との整合)。
+				Matrix44f unjitteredClip{ view.ViewToClip() };
+				{
+					float m[16];
+					std::memcpy(m, &unjitteredClip, sizeof(m));
+					m[8] += view.JitterX(); // 注入側(ViewportRenderer)が減算した値を戻す
+					m[9] += view.JitterY();
+					std::memcpy(&unjitteredClip, m, sizeof(m));
+				}
+				const Matrix44f unjitteredViewProj{ unjitteredClip * view.WorldToView() };
+
+				MeshletCullViewParams cullView{};
+				BuildMeshletFrustumPlanes(unjitteredViewProj, cullView.frustumPlanes);
+				cullView.cameraPos = CameraPositionFromWorldToView(view.WorldToView());
+				// 投影誤差換算: 誤差[world] × (0.5·画面高·projScaleY) / 距離 = 誤差[px]。
+				float viewToClip[16];
+				std::memcpy(viewToClip, &unjitteredClip, sizeof(viewToClip));
+				cullView.lodScale = 0.5f * static_cast<float>(height) * viewToClip[5]; // m11(カラムメジャー)
+				cullView.lodPixelThreshold = GCVarVisBufferLodError.Get();
+				cullView.occlusionMinHzbTexels = static_cast<uint32_t>((std::max)(1, GCVarVisBufferOcclusionMinTexels.Get()));
+				cullView.clusterLodEnabled = GCVarVisBufferClusterLod.Get() != 0;
+
+				// GPU オクルージョン用の Hi-Z 履歴(前フレーム Hi-Z を今フレームのカリングで引く)。cur は
+				// ラスタ後に必ず書くので、書く前提が立つ(capacity>0)フレームだけ Import する。
+				RGTextureHandle hzbCur{};
+				uint16_t hzbLevels{ 0 };
+				if (_meshletScene->VisibleMeshletCapacity() > 0 && GCVarVisBufferOcclusion.Get() != 0)
+				{
+					HistoryTexture& hzbHistory{ _visBufferHzbHistories.try_emplace(view.ViewId(),
+						_device, u8"VisBufferHzb", rhi::PipelineAccess::SrvCompute).first->second };
+					const uint32_t hzbW{ HzbPass::HalfDimension(width) };
+					const uint32_t hzbH{ HzbPass::HalfDimension(height) };
+					hzbLevels = HzbPass::ComputeLevelCount(width, height);
+					rhi::TextureDesc hzbDesc{};
+					hzbDesc.width = hzbW;
+					hzbDesc.height = hzbH;
+					hzbDesc.format = rhi::TextureFormat::R32_Float;
+					hzbDesc.numMipLevels = static_cast<uint8_t>(hzbLevels);
+					hzbDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
+					const HistoryTextureHandles hzbHist{ hzbHistory.Import(graph, hzbDesc, view.FrameIndex()) };
+					hzbCur = hzbHist.cur;
+					cullView.prevViewProj = view.PrevViewProj();
+					if (hzbHist.valid) // 初回/リサイズ/カメラカットは prev 未確定 → テストしない
+					{
+						cullView.hzb = hzbHist.prev;
+						cullView.hzbWidth = hzbW;
+						cullView.hzbHeight = hzbH;
+						cullView.hzbMipCount = hzbLevels;
+						cullView.occlusionEnabled = true;
+						cullView.occlusionDebug = GCVarVisBufferOcclusionDebug.Get() != 0; // 赤塗り可視化(カリングしない)
+					}
+				}
+
+				// **二相オクルージョン(Phase B)**: occlusion 有効かつ debug でなく、かつ明示的に有効化時のみ。
+				//   相1: 前フレーム Hi-Z でカリング → ラスタ(depth1 のみ使う)。安定オクルーダが全部入る。
+				//   相2: depth1 から今フレーム Hi-Z を作り、それで再カリング → ラスタ(最終)。
+				// 既定は単相(Phase A)。Phase B は過剰カリングの既知問題があるため CVar の裏に退避。
+				// HW(メッシュシェーダ)か SW(Nanite 型 64bit アトミック)でラスタする。SW は
+				// r.VisBuffer.SwRaster かつ対応 GPU のときだけ(未対応は _visBufferSwRasterPass が nullptr)。
+				//   0=HW / 1=全 SW / 2=ハイブリッド(小クラスタ=SW・大クラスタ=HW を投影半径閾値で分類しマージ)。
+				const int swRasterMode{ _visBufferSwRasterPass != nullptr ? GCVarVisBufferSwRaster.Get() : 0 };
+				const bool swRasterAll{ swRasterMode == 1 };
+				const bool hybrid{ swRasterMode == 2 };
+				// ハイブリッド分類はカリング(CsMeshletCull)が slotClass へ1回だけ書き、両ラスタは読むだけ
+				// (HW/SW で式を再計算すると FMA 契約差で閾値ちょうどのクラスタが食い違う=穴/二重描画)。
+				cullView.swPixelThreshold = hybrid ? GCVarVisBufferSwPixelThreshold.Get() : 0.0f;
+				const auto rasterize = [&](const MeshletCullOutputs& cull, const Matrix44f& rasterViewProj) -> VisBufferOutput
+				{
+					if (swRasterAll)
+					{
+						return _visBufferSwRasterPass->AddPass(
+							graph, width, height, *_meshletScene, cull, rasterViewProj);
+					}
+					// HW ラスタ。hybrid 時はカリングが分類した SW スロット(cull.slotClass)を SW に譲る。
+					VisBufferOutput hw{ _visBufferPass->AddPass(graph, width, height, *_meshletScene, cull,
+						rasterViewProj, hybrid) };
+					if (hybrid)
+					{
+						// SW スロットを SW でラスタし、HW ターゲットへ深度テスト Greater でマージ追記(各クラスタ 1 回描き)。
+						_visBufferSwRasterPass->AddMergePass(graph, width, height, *_meshletScene, cull,
+							rasterViewProj, hw);
+					}
+					return hw;
+				};
+				// **二相 render-once(Phase B)**: 各クラスタ 1 回描き。相1=最終ターゲットへ・相2=落選分だけ追記。
+				// append/merge は経路が複雑なので二相は純 HW(mode 0)のときだけ(SW/hybrid は単相へ落とす)。
+				const bool twoPhase{ cullView.occlusionEnabled && !cullView.occlusionDebug && swRasterMode == 0
+					&& GCVarVisBufferOcclusionTwoPhase.Get() != 0 };
+
+				MeshletCullOutputs cullOutputs{};
+				VisBufferOutput visBuffer{};
+				bool historyHzbWritten{ false }; // 二相 = 相1 深度の Hi-Z を履歴 cur へ書き済み
+				if (twoPhase)
+				{
+					// 相1: 前フレーム Hi-Z カリング + occluded を deferred へ退避 → **最終ターゲットへ描く(保持)**。
+					MeshletCullViewParams phase1View{ cullView };
+					phase1View.twoPhaseDeferred = true;
+					cullOutputs = _meshletCullPass->AddPasses(graph, *_meshletScene, phase1View);
+					visBuffer = rasterize(cullOutputs, view.ViewProj()); // 相1 raster(Clear_Store・保持)
+					// 相1 深度から今フレーム Hi-Z(hzb1)。
+					// 相1 深度の Hi-Z は**履歴 cur へ直接**書く(SPD は毎フレームこの 1 本に統合)。従来は
+					// フレーム末に最終深度からもう 1 本生成していたが、差分は「相2 の復活クラスタとレガシー残が
+					// 次フレームのオクルーダに入らない」だけ = カリングが僅かに保守的(可視側=絵は不変)。
+					_hzbPass->AddPassInto(graph, visBuffer.depth, width, height, hzbCur, hzbLevels);
+					historyHzbWritten = true;
+					phase1HzbTexture = hzbCur;
+					phase1HzbMips = hzbLevels;
+					// 相2: deferred を hzb1 で再判定 → 復活分を相1の密リスト末尾へ**追記詰め**([n1, n1+n2))。
+					MeshletCullViewParams hzb1View{ cullView };
+					hzb1View.hzb = hzbCur;
+					hzb1View.hzbWidth = HzbPass::HalfDimension(width);
+					hzb1View.hzbHeight = HzbPass::HalfDimension(height);
+					hzb1View.hzbMipCount = hzbLevels;
+					hzb1View.prevViewProj = unjitteredViewProj; // hzb1 は今フレーム = 現在の unjittered 行列
+					const MeshletDeferredCullOutputs deferredOut{
+						_meshletCullPass->AddDeferredCullPass(graph, *_meshletScene, cullOutputs, hzb1View) };
+					// 相2 raster: 復活分だけを同ターゲットへ **追記(Load_Store)** = 各クラスタ 1 回描き。
+					// 密リスト(cullOutputs.visibleList)の追記領域を slotBase=counters[byte8] で描く。
+					if (deferredOut.meshDispatchArgs.IsValid())
+					{
+						_visBufferPass->AddAppendPass(graph, *_meshletScene,
+							cullOutputs.visibleList, deferredOut.meshDispatchArgs, cullOutputs.counters,
+							cullOutputs.capacity, visBuffer, view.ViewProj());
+					}
+				}
+				else
+				{
+					cullOutputs = _meshletCullPass->AddPasses(graph, *_meshletScene, cullView);
+					visBuffer = rasterize(cullOutputs, view.ViewProj());
+				}
+
+				if (cullOutputs.capacity > 0)
+				{
+					visBufferTexture = visBuffer.visBuffer;
+					meshletCull = cullOutputs;
+					gbuffer = _visBufferResolvePass->AddPass(graph, width, height,
+						*_meshletScene, cullOutputs, visBuffer, view.ViewProj(), cullView.cameraPos,
+						scene->GetMaterialSystem().BufferSrvIndex());
+					// レガシー(非メッシュレット)残を同じターゲットへ通常 depth test で追記合成。
+					AddGBufferDrawPass(graph, gbuffer, gbufferPackets);
+					// 今フレームの最終深度(メッシュレット + レガシー)から Hi-Z を生成し履歴 cur へ書く。
+					// 次フレームの相1 がこれを prev として引く。オクルーダにレガシーも含める。
+					if (hzbCur.IsValid() && !historyHzbWritten)
+					{
+						_hzbPass->AddPassInto(graph, gbuffer.depth, width, height, hzbCur, hzbLevels);
+					}
+					// occlusion 判定の集計ダンプ(occlusionDebug 時のみ。over-cull の原因特定用)。
+					if (GCVarVisBufferOcclusionDebug.Get() != 0)
+					{
+						AddOcclusionProbeReadback(graph, cullOutputs);
+					}
+					gbufferFromVisBuffer = true;
+				}
+			}
+		}
+		if (!gbufferFromVisBuffer)
+		{
+			gbuffer = AddGBufferPass(graph, width, height, gbufferPackets);
+		}
 
 		// ---- SDSM: 今フレームの深度を min/max リダクションして readback リングへ(結果は
 		//      MaxFramesInFlight 遅延で次回以降のカスケードフィットに使う)。 ----
@@ -436,7 +760,12 @@ namespace zen
 
 		// ---- GPU ピッキング(オンデマンド): 要求があれば ID パス + 抽出 + readback を積む。 ----
 		// シーン深度に depth EQUAL で描くため G-Buffer の後(可視フラグメントだけ ID が残る)。
-		_pickingPass->AddPasses(graph, pickingPackets, gbuffer.depth, view);
+		// VisBuffer 経路ではメッシュレット経路のインスタンスを ID ラスタに提出しない(深度 EQUAL が
+		// DAG 簡約/MS 変換式差で成立しない)ため、payload → pickingId 直引きの入力を渡す。
+		_pickingPass->AddPasses(graph, pickingPackets, gbuffer.depth, view,
+			gbufferFromVisBuffer ? visBufferTexture : RGTextureHandle{},
+			gbufferFromVisBuffer ? meshletCull.visibleList : RGBufferHandle{},
+			gbufferFromVisBuffer && _meshletScene != nullptr ? _meshletScene->InstancesSrv() : 0u);
 
 		// ---- ライティングパス: G-Buffer + 深度を読み、ライトを累積して viewportColor へ書く。 ----
 		// ライトは scene が所有する種別ごとの feature(保持型)の GPU バッファを pull する(scene 無しは件数 0)。
@@ -935,10 +1264,33 @@ namespace zen
 			//(= コストゼロ)。r.Hzb.Mip で表示レベルを選ぶ。
 			if (debugViewValue == static_cast<int32_t>(DebugViewMode::Hzb))
 			{
-				const HzbResult hzb{ _hzbPass->AddPass(graph, sceneDepth, width, height) };
-				inputs.hzb = hzb.texture;
-				inputs.hzbMip = static_cast<uint32_t>(
-					std::clamp(GCVarHzbMip.Get(), 0, static_cast<int32_t>(hzb.mipLevels) - 1));
+				// 二相化が走ったフレームは **相1 Hi-Z(hzb1)そのもの**を表示して中身を検証する
+				// (相2 のオクルージョン入力。ここが garbage なら過剰カリングの直接の証拠)。それ以外は
+				// シーン深度から新規生成(従来どおり)。
+				if (phase1HzbTexture.IsValid())
+				{
+					inputs.hzb = phase1HzbTexture;
+					inputs.hzbMip = static_cast<uint32_t>(
+						std::clamp(GCVarHzbMip.Get(), 0, static_cast<int32_t>(phase1HzbMips) - 1));
+				}
+				else
+				{
+					const HzbResult hzb{ _hzbPass->AddPass(graph, sceneDepth, width, height) };
+					inputs.hzb = hzb.texture;
+					inputs.hzbMip = static_cast<uint32_t>(
+						std::clamp(GCVarHzbMip.Get(), 0, static_cast<int32_t>(hzb.mipLevels) - 1));
+				}
+			}
+			// メッシュレット可視化(13)。r.VisBuffer 0 や「メッシュレット対応インスタンス 0」のときは
+			// 無効ハンドルのまま渡す(シェーダが暗いマゼンタで「経路に入っていない」ことを明示する)。
+			inputs.visBuffer = visBufferTexture;
+			inputs.meshletCounters = meshletCull.counters;
+			inputs.meshletDispatchArgs = meshletCull.meshDispatchArgs;
+			inputs.meshletVisibleList = meshletCull.visibleList;
+			if (GCVarVisBufferOcclusionDebug.Get() != 0) { inputs.meshletOccludedFlags = meshletCull.occludedFlags; }
+			if (_meshletScene != nullptr && _meshletScene->InstanceCount() > 0)
+			{
+				inputs.meshletInstancesSrv = _meshletScene->InstancesSrv();
 			}
 			return _debugViewPass->AddPass(graph, inputs, width, height,
 				static_cast<DebugViewMode>(debugViewValue), _tonemapPass->Settings().exposure, nearPlane, view);
@@ -1386,7 +1738,7 @@ namespace zen
 			});
 
 		// ---- Procedural SkyLight: SkyView LUT からキューブへ展開して IBL(SH9/プリフィルタ)を毎フレーム焼く。
-		//      太陽方向・大気変化に自動追従(UE の Real-Time Capture 相当)。 ----
+		//      太陽方向・大気変化に自動追従。 ----
 		if (skyLight != nullptr)
 		{
 			skyLight->CaptureFromSkyView(graph, skyViewLut,

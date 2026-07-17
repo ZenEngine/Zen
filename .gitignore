@@ -61,4 +61,8 @@ Engine/Thirdparty/openexr/*
 !Engine/Thirdparty/openexr/openexr.sharpmake.cs
 Engine/Thirdparty/JoltPhysics/*
 !Engine/Thirdparty/JoltPhysics/JoltPhysics.sharpmake.cs
+Engine/Thirdparty/meshoptimizer/*
+!Engine/Thirdparty/meshoptimizer/meshoptimizer.sharpmake.cs
+Engine/Thirdparty/xatlas/*
+!Engine/Thirdparty/xatlas/xatlas.sharpmake.cs
 

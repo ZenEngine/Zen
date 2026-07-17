@@ -31,6 +31,38 @@ namespace zen::rhi
 		constexpr uint8_t NumQueues{ static_cast<uint8_t>(CommandQueueType::Count) };
 		constexpr uint64_t TransientChunkSize{ 16 * 1024 * 1024 };
 
+		/**
+		* PSO サブオブジェクトストリームの 1 要素(型タグ + 値。各要素は void* 境界に整列する)。
+		* メッシュシェーダ PSO は CreatePipelineState(ストリーム)経由でしか作れないため、この形が要る。
+		*
+		* C4324(整列指定子でパディングされた)は **D3D12 がそのパディングを要求している**ので局所抑制する。
+		*/
+#pragma warning(push)
+#pragma warning(disable : 4324)
+		template<typename TValue, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE SubobjectType>
+		struct alignas(void*) PipelineStreamSubobject final
+		{
+			D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type{ SubobjectType };
+			TValue value{};
+		};
+
+		/** MS(+ 任意の AS)+ PS の PSO ストリーム。AS 未使用時は空バイトコードのまま置く。 */
+		struct MeshPipelineStream final
+		{
+			PipelineStreamSubobject<ID3D12RootSignature*, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE> rootSignature{};
+			PipelineStreamSubobject<D3D12_SHADER_BYTECODE, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS> amplificationShader{};
+			PipelineStreamSubobject<D3D12_SHADER_BYTECODE, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS> meshShader{};
+			PipelineStreamSubobject<D3D12_SHADER_BYTECODE, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS> pixelShader{};
+			PipelineStreamSubobject<D3D12_BLEND_DESC, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND> blend{};
+			PipelineStreamSubobject<UINT, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK> sampleMask{};
+			PipelineStreamSubobject<D3D12_RASTERIZER_DESC, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER> rasterizer{};
+			PipelineStreamSubobject<D3D12_DEPTH_STENCIL_DESC, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL> depthStencil{};
+			PipelineStreamSubobject<D3D12_RT_FORMAT_ARRAY, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS> rtvFormats{};
+			PipelineStreamSubobject<DXGI_FORMAT, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT> dsvFormat{};
+			PipelineStreamSubobject<DXGI_SAMPLE_DESC, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC> sampleDesc{};
+		};
+#pragma warning(pop)
+
 
 #if ZEN_BUILD_DEBUG
 		/** デバッグレイヤーのメッセージをstderrへ転送する(デバッガなしでも警告が見えるように)。 */
@@ -76,7 +108,11 @@ namespace zen::rhi
 #endif
 		}
 
-		/** 機能フロア: SM6.6 / ResourceBindingTier3 / EnhancedBarriers。満たさないハードウェアはサポートしない。 */
+		/**
+		* 機能フロア: SM6.6 / ResourceBindingTier3 / EnhancedBarriers / **MeshShaderTier1**。
+		* 満たさないハードウェアはサポートしない(caps 分岐を作らず、経路を 1 本に保つための線引き)。
+		* メッシュシェーダは VisBuffer ラスタの唯一の経路なので、任意機能ではなくフロアに入れている。
+		*/
 		[[nodiscard]] bool MeetsFeatureFloor(ID3D12Device* device)
 		{
 			D3D12_FEATURE_DATA_SHADER_MODEL shaderModel{ D3D_SHADER_MODEL_6_6 };
@@ -97,6 +133,13 @@ namespace zen::rhi
 			D3D12_FEATURE_DATA_D3D12_OPTIONS12 options12{};
 			if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, &options12, sizeof(options12)))
 				|| !options12.EnhancedBarriersSupported)
+			{
+				return false;
+			}
+
+			D3D12_FEATURE_DATA_D3D12_OPTIONS7 options7{};
+			if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS7, &options7, sizeof(options7)))
+				|| options7.MeshShaderTier < D3D12_MESH_SHADER_TIER_1)
 			{
 				return false;
 			}
@@ -332,6 +375,23 @@ namespace zen::rhi
 				&& options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1;
 		}
 
+		// SM6.6 の 64bit 整数アトミック(VisBuffer の SW ラスタが InterlockedMax64 を使う前提機能)。
+		// 機能フロアには含めない(非対応 GPU は HW ラスタ経路のみ)。bindless 一本化のため、
+		// descriptor heap 経由アクセスの保証(OPTIONS11)まで揃って初めて対応と判定する。
+		{
+			D3D12_FEATURE_DATA_D3D12_OPTIONS1 options1{};
+			D3D12_FEATURE_DATA_D3D12_OPTIONS9 options9{};
+			D3D12_FEATURE_DATA_D3D12_OPTIONS11 options11{};
+			_supportsInt64Atomics =
+				SUCCEEDED(_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &options1, sizeof(options1)))
+				&& options1.Int64ShaderOps
+				&& SUCCEEDED(_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS9, &options9, sizeof(options9)))
+				&& options9.AtomicInt64OnTypedResourceSupported
+				&& options9.AtomicInt64OnGroupSharedSupported
+				&& SUCCEEDED(_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS11, &options11, sizeof(options11)))
+				&& options11.AtomicInt64OnDescriptorHeapResourceSupported;
+		}
+
 		if (desc.validationLevel != ValidationLevel::Disabled)
 		{
 			EnableBreakOnD3D12Error(_device.Get());
@@ -540,7 +600,9 @@ namespace zen::rhi
 
 		if (!createSignature(D3D12_INDIRECT_ARGUMENT_TYPE_DRAW, sizeof(D3D12_DRAW_ARGUMENTS), _drawIndirectSignature.GetInitAddress())
 			|| !createSignature(D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, sizeof(D3D12_DRAW_INDEXED_ARGUMENTS), _drawIndexedIndirectSignature.GetInitAddress())
-			|| !createSignature(D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, sizeof(D3D12_DISPATCH_ARGUMENTS), _dispatchIndirectSignature.GetInitAddress()))
+			|| !createSignature(D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, sizeof(D3D12_DISPATCH_ARGUMENTS), _dispatchIndirectSignature.GetInitAddress())
+			// メッシュシェーダは機能フロア(MeetsFeatureFloor)なので、このシグネチャは常に作れる。
+			|| !createSignature(D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH, sizeof(D3D12_DISPATCH_MESH_ARGUMENTS), _dispatchMeshIndirectSignature.GetInitAddress()))
 		{
 			return ResultCode::Failure;
 		}
@@ -1600,7 +1662,92 @@ namespace zen::rhi
 		PipelineSlotD3D12& slot{ _pipelines.Get(handle) };
 		slot.pipelineState = std::move(pipelineState);
 		slot.topology = d3d12::ToTopology(desc.topology);
-		slot.isCompute = false;
+		slot.kind = PipelineKind::Graphics;
+		return handle;
+	}
+
+	PipelineHandle DeviceD3D12::CreateMeshPipeline(const MeshPipelineDesc& desc)
+	{
+		// MS/AS を含む PSO は **stream desc でしか作れない**(D3D12_GRAPHICS_PIPELINE_STATE_DESC には
+		// MS/AS のスロットが無い)。ストリームは「型タグ + 値」をポインタ境界に並べただけのものなので、
+		// d3dx12 ヘッダ(同梱版は新しい d3d12.h を要求する)には依存せず自前で組む。
+		MeshPipelineStream stream{};
+		stream.rootSignature.value = _globalRootSignature.Get();
+		stream.amplificationShader.value = { desc.amplificationShader.data(), desc.amplificationShader.size() };
+		stream.meshShader.value = { desc.meshShader.data(), desc.meshShader.size() };
+		stream.pixelShader.value = { desc.pixelShader.data(), desc.pixelShader.size() };
+
+		stream.blend.value.AlphaToCoverageEnable = FALSE;
+		stream.blend.value.IndependentBlendEnable = TRUE;
+		for (uint32_t i{ 0 }; i < MaxColorAttachments; ++i)
+		{
+			const RenderTargetBlendDesc& blend{ desc.blend[i] };
+			stream.blend.value.RenderTarget[i] = D3D12_RENDER_TARGET_BLEND_DESC
+			{
+				.BlendEnable = blend.blendEnable,
+				.LogicOpEnable = FALSE,
+				.SrcBlend = d3d12::ToBlend(blend.srcColor),
+				.DestBlend = d3d12::ToBlend(blend.dstColor),
+				.BlendOp = d3d12::ToBlendOp(blend.colorOp),
+				.SrcBlendAlpha = d3d12::ToBlend(blend.srcAlpha),
+				.DestBlendAlpha = d3d12::ToBlend(blend.dstAlpha),
+				.BlendOpAlpha = d3d12::ToBlendOp(blend.alphaOp),
+				.LogicOp = D3D12_LOGIC_OP_NOOP,
+				.RenderTargetWriteMask = blend.writeMask
+			};
+		}
+		stream.sampleMask.value = UINT_MAX;
+
+		stream.rasterizer.value = D3D12_RASTERIZER_DESC
+		{
+			.FillMode = desc.raster.wireframe ? D3D12_FILL_MODE_WIREFRAME : D3D12_FILL_MODE_SOLID,
+			.CullMode = d3d12::ToCullMode(desc.raster.cullMode),
+			.FrontCounterClockwise = desc.raster.frontCounterClockwise,
+			.DepthBias = desc.raster.depthBias,
+			.DepthBiasClamp = desc.raster.depthBiasClamp,
+			.SlopeScaledDepthBias = desc.raster.slopeScaledDepthBias,
+			.DepthClipEnable = desc.raster.depthClipEnable ? TRUE : FALSE,
+			.MultisampleEnable = desc.numSamples > 1,
+			.AntialiasedLineEnable = FALSE,
+			.ForcedSampleCount = 0,
+			.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF
+		};
+
+		stream.depthStencil.value = D3D12_DEPTH_STENCIL_DESC
+		{
+			.DepthEnable = desc.depthStencil.depthTestEnable,
+			.DepthWriteMask = desc.depthStencil.depthWriteEnable ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO,
+			.DepthFunc = d3d12::ToComparisonFunc(desc.depthStencil.depthCompareOp),
+			.StencilEnable = FALSE
+		};
+
+		stream.rtvFormats.value.NumRenderTargets = desc.numColorTargets;
+		for (uint32_t i{ 0 }; i < desc.numColorTargets; ++i)
+		{
+			stream.rtvFormats.value.RTFormats[i] = d3d12::ToRtvFormat(desc.colorFormats[i], desc.colorSrgb[i]);
+		}
+		stream.dsvFormat.value = (desc.depthFormat != TextureFormat::Undefined)
+			? d3d12::ToDsvFormat(desc.depthFormat)
+			: DXGI_FORMAT_UNKNOWN;
+		stream.sampleDesc.value = DXGI_SAMPLE_DESC{ .Count = desc.numSamples, .Quality = 0 };
+
+		const D3D12_PIPELINE_STATE_STREAM_DESC streamDesc
+		{
+			.SizeInBytes = sizeof(stream),
+			.pPipelineStateSubobjectStream = &stream
+		};
+		TRefCountPtr<ID3D12PipelineState> pipelineState{};
+		if (FAILED(_device->CreatePipelineState(&streamDesc, IID_PPV_ARGS(pipelineState.GetInitAddress()))))
+		{
+			return PipelineHandle{};
+		}
+		const TStringCast<char8_t> utf8DebugName{ StrCast<char8_t>(desc.debugName) };
+		d3d12::SetDebugObjectName(pipelineState.Get(), desc.debugName ? utf8DebugName.Get() : nullptr);
+
+		const PipelineHandle handle{ _pipelines.Allocate() };
+		PipelineSlotD3D12& slot{ _pipelines.Get(handle) };
+		slot.pipelineState = std::move(pipelineState);
+		slot.kind = PipelineKind::Mesh;
 		return handle;
 	}
 
@@ -1626,7 +1773,7 @@ namespace zen::rhi
 		const PipelineHandle handle{ _pipelines.Allocate() };
 		PipelineSlotD3D12& slot{ _pipelines.Get(handle) };
 		slot.pipelineState = std::move(pipelineState);
-		slot.isCompute = true;
+		slot.kind = PipelineKind::Compute;
 		return handle;
 	}
 

@@ -25,6 +25,12 @@ namespace ZenEditor.Prefab
         /// <summary>Prefab が保存されたら捨てる(次のマージで読み直す = 伝播の起点)。</summary>
         public void Invalidate(AssetId id) => _cache.Remove(id);
 
+        /// <summary>
+        /// 作りたてを直接載せる。**作成直後に配置する**経路(エンティティ → Prefab 化のドロップ)で要る ──
+        /// コンテンツの索引(ContentDatabase)は非同期増分なので、書いた直後の id はまだ引けないことがある。
+        /// </summary>
+        public void Prime(AssetId id, PrefabAsset prefab) => _cache[id] = prefab;
+
         public PrefabAsset? Load(AssetId id)
         {
             if (_cache.TryGetValue(id, out PrefabAsset? cached))

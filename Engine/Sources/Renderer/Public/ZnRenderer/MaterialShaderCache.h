@@ -18,8 +18,8 @@ namespace zen
 	*/
 	enum class MaterialVertexPath : uint8_t
 	{
-		Standard = 0, // VsMeshGBufferMaterial(draw 毎 push 定数の頂点 pull)
-		// Meshlet をここに追加予定(可視メッシュレットリスト経由の頂点 pull・b0 は byte72/76 互換)
+		Standard = 0,     // VsMeshGBufferMaterial(draw 毎 push 定数の頂点 pull)
+		VisBufferResolve, // VsVisBufferResolve(フルスクリーン)。PS は VisBufferResolvePixelStage<M> の cook 産
 		Count,
 	};
 

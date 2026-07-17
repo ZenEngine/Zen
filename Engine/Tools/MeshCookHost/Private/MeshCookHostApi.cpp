@@ -14,8 +14,8 @@ extern "C"
 {
 	// StaticMesh の .znasset を読み、クック済みランタイム .znasset を outputPath へ書く。
 	// 戻り値: 0=成功 / 1=引数不正 / 2=入力読込失敗 / 3=空メッシュ / 4=書込失敗。
-	// 現状のクックは検証+正規化(read→write)。将来ここに頂点キャッシュ最適化・量子化・LOD・
-	// メッシュレット生成を足す(入出力フォーマットを保ったまま差し替え可能)。
+	// クック = 検証+正規化+メッシュレット/LOD 生成(schema v2)。本 DLL の再ビルドは
+	// CacheStamp(ツールバイナリ内容ハッシュ)経由で全対象の自動再クックを引き起こす。
 	__declspec(dllexport) int ZenCookStaticMesh(const char* inputPath, const char* outputPath)
 	{
 		if (inputPath == nullptr || outputPath == nullptr)
@@ -34,6 +34,9 @@ extern "C"
 		{
 			return 3;
 		}
+
+		// GPU 駆動描画(meshlet DrawIndirect)用のメッシュレット+LOD チェーンを焼き込む。
+		zen::BuildMeshlets(mesh);
 
 		// アセット identity(GUID)は import 時に確定済み。維持する(取得不可なら新規採番)。
 		zen::Guid guid{ zen::Guid::Generate() };

@@ -54,6 +54,27 @@ namespace ZenEditor.App.Plugins.Contributions
             _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.None, "F5"), CommandId = "Viewport.Launch" });
             _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.Shift, "F5"), CommandId = "Viewport.Stop" });
 
+            // F = 選択をビューポートに収める。埋め込みビューポートはキーボードフォーカスがランタイム側にあり
+            // (=ランタイムが直接 F を拾う)、ここで扱うのは Outliner / 詳細パネルにフォーカスがある場合。
+            // ランタイムへ camera.frameselected を送り、選択の bounds 計算とカメラ移動はランタイムが行う。
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Viewport.FrameSelected",
+                Title = "Frame Selected",
+                Category = "Viewport",
+                Execute = ctx => { _ = _channel.SendConsoleCommandAsync("camera.frameselected"); },
+            });
+            _keymap.Add(new KeyBinding
+            {
+                Chord = new KeyChord(ModKeys.None, "F"),
+                CommandId = "Viewport.FrameSelected",
+                When = ctx =>
+                {
+                    string? panel = ctx.Keys.GetString("focusedPanel");
+                    return panel == "Outliner" || panel == "Details";
+                },
+            });
+
             _menus.Menu("MainMenu/Viewport").Label("Viewport")
                 .Section("Run")
                     .Add("Viewport.Launch")

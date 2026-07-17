@@ -1,6 +1,10 @@
 #include "CascadedShadowRenderer.h"
+#include "MeshletShadowPass.h"
 #include "ShadowCascadeFit.h"
 #include "ShadowDrawSupport.h"
+#include "../HzbPass.h"
+#include "../MeshletCullPass.h"
+#include "../MeshletScene.h"
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
@@ -48,6 +52,13 @@ namespace zen
 		_reduceInitPipeline = makeComputePipeline("CsDepthReduceInit", u8"SdsmReduceInitPipeline");
 		_reducePipeline = makeComputePipeline("CsDepthReduce", u8"SdsmReducePipeline");
 		// バッファは view ごとに遅延生成する(GetOrCreateSdsmState。複数ビューでのスロット衝突防止)。
+
+		// メッシュレットシャドウの二相オクルージョン用 HZB 生成(Max 縮小)。カスケード毎に別実体
+		// (SpdPass の atomic バッファは同一グラフ内で二重 import できない)。
+		for (std::unique_ptr<HzbPass>& hzb : _cascadeHzbPasses)
+		{
+			hzb = std::make_unique<HzbPass>(device, shaders);
+		}
 	}
 
 	CascadedShadowRenderer::~CascadedShadowRenderer()
@@ -207,7 +218,8 @@ namespace zen
 	}
 
 	ShadowOutput CascadedShadowRenderer::AddPasses(RenderGraph& graph, const RenderView& mainView,
-		const Vector3f& lightDirection, Span<const DrawPacket> packets)
+		const Vector3f& lightDirection, Span<const DrawPacket> packets,
+		const MeshletShadowContext* meshlet)
 	{
 		ShadowOutput output{};
 
@@ -278,6 +290,62 @@ namespace zen
 			output.cascades[cascade].viewProj = fit.viewProj[cascade];
 			output.cascades[cascade].texelWorldSize = fit.texelWorldSize[cascade];
 
+			// ---- メッシュレット GPU 駆動: カスケードのライト空間でカリング(ortho LOD = シャドウテクセル
+			//      基準・コーン無効)。ラスタは下の深度パス内で追記する。 ----
+			MeshletCullOutputs meshletCull{};
+			HistoryTextureHandles shadowHzb{};
+			uint16_t shadowHzbLevels{ 0 };
+			uint32_t shadowHzbDim{ 0 };
+			PrevCascadeState* prevState{ nullptr };
+			bool shadowOcclusionActive{ false };
+			if (meshlet != nullptr)
+			{
+				MeshletCullViewParams cullView{};
+				BuildMeshletFrustumPlanesStandardZ(output.cascades[cascade].viewProj, cullView.frustumPlanes);
+				cullView.orthoLod = true; // 平行投影 = 距離不変の LOD 誤差
+				cullView.coneCullEnabled = false; // CullMode::None(片面キャスターを拾う)と整合
+				// 誤差[world] × (1/texelWorldSize) = 誤差[シャドウテクセル]。遠いカスケードほどテクセルが
+				// 大きい = 粗い LOD が選ばれる(シャドウ解像度に意味のある頂点だけ描く)。
+				const float texel{ output.cascades[cascade].texelWorldSize };
+				cullView.lodScale = texel > 0.0f ? 1.0f / texel : 0.0f;
+				cullView.lodPixelThreshold = meshlet->lodPixelThreshold;
+				cullView.clusterLodEnabled = meshlet->clusterLodEnabled;
+
+				// ---- 二相オクルージョン(render-once): 相1 = 前フレームの自カスケード HZB(Max・標準 Z)
+				//      でカリングし occluded は退避。相2(下)= 相1深度の HZB で再判定 → 復活を追記描画。
+				//      SDSM/テクセルスナップで行列は毎フレーム動く = 前フレーム行列を対で保存して再投影。 ----
+				if (meshlet->occlusionEnabled && cascade < ShadowOutput::kCascadeCount)
+				{
+					const uint64_t key{ mainView.ViewId() * ShadowOutput::kCascadeCount + cascade };
+					HistoryTexture& history{ _shadowHzbHistories.try_emplace(key,
+						_device, u8"ShadowCascadeHzb", rhi::PipelineAccess::SrvCompute).first->second };
+					shadowHzbDim = HzbPass::HalfDimension(_settings.resolution);
+					shadowHzbLevels = HzbPass::ComputeLevelCount(_settings.resolution, _settings.resolution);
+					rhi::TextureDesc hzbDesc{};
+					hzbDesc.width = shadowHzbDim;
+					hzbDesc.height = shadowHzbDim;
+					hzbDesc.format = rhi::TextureFormat::R32_Float;
+					hzbDesc.numMipLevels = static_cast<uint8_t>(shadowHzbLevels);
+					hzbDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
+					shadowHzb = history.Import(graph, hzbDesc, mainView.FrameIndex());
+					prevState = &_prevCascadeStates[key];
+					if (shadowHzb.valid && prevState->valid)
+					{
+						cullView.hzb = shadowHzb.prev;
+						cullView.hzbWidth = shadowHzbDim;
+						cullView.hzbHeight = shadowHzbDim;
+						cullView.hzbMipCount = shadowHzbLevels;
+						cullView.occlusionEnabled = true;
+						cullView.occlusionOrtho = true; // 標準 Z: Max 縮小 HZB・nearest > farthest 判定
+						cullView.occlusionMinHzbTexels = meshlet->occlusionMinHzbTexels;
+						cullView.prevViewProj = prevState->prevViewProj;
+						cullView.twoPhaseDeferred = true; // occluded は退避(相2で復活 = 影が欠けない)
+						shadowOcclusionActive = true;
+					}
+				}
+				meshletCull = meshlet->cullPass->AddPasses(graph, *meshlet->scene, cullView);
+			}
+
 			// ---- 深度パス: b1(カスケード viewProj)を確保し、洗い済み packet をパス側 set-once で実行。 ----
 			const rhi::GpuVirtualAddress cascadeViewConstants{
 				AllocateShadowViewConstants(_device, output.cascades[cascade].viewProj) };
@@ -294,6 +362,7 @@ namespace zen
 			{
 				RGTextureHandle depth{};
 				Span<const DrawPacket> packets{};
+				MeshletShadowDraw meshletDraw{};
 			};
 			const ShadowPassData& pass{ graph.AddRasterPass<ShadowPassData>(
 				u8"ShadowCascade",
@@ -301,9 +370,15 @@ namespace zen
 				{
 					passData.depth = builder.UseDepthTarget(graph.CreateDSV(shadowMap), rhi::DepthStencilTargetAction::Clear_Store, 1.0f);
 					passData.packets = packets;
+					if (meshlet != nullptr && meshletCull.capacity > 0)
+					{
+						passData.meshletDraw = meshlet->shadowPass->Declare(builder, *meshlet->scene, meshletCull);
+					}
 				},
-				[pipeline = _pipeline, cascadeViewConstants](
-					const RenderGraphRegistry& /*registry*/, const ShadowPassData& passData, rhi::CommandContext& commandContext)
+				[pipeline = _pipeline, cascadeViewConstants,
+					meshletShadow = meshlet != nullptr ? meshlet->shadowPass : nullptr,
+					cascadeViewProj = output.cascades[cascade].viewProj](
+					const RenderGraphRegistry& registry, const ShadowPassData& passData, rhi::CommandContext& commandContext)
 				{
 					commandContext.SetPipeline(pipeline);                    // depth-only PSO(全 packet 共通)
 					commandContext.SetViewConstants(cascadeViewConstants);   // b1 = このカスケードのライト viewProj
@@ -311,8 +386,47 @@ namespace zen
 					{
 						packet.Execute(commandContext); // pipeline/viewConstants はクリア済み=上の設定が生きる
 					}
+					// メッシュレット GPU 駆動の追記(同一パス内 = Load/Store 往復なし。深度 Less で正しく合成)。
+					if (meshletShadow != nullptr)
+					{
+						meshletShadow->ExecuteDepth(registry, passData.meshletDraw, commandContext, cascadeViewProj);
+					}
 				}) };
 			output.maps[cascade] = pass.depth;
+
+			// ---- 二相オクルージョンの後段: 今フレームのシャドウ深度(packets + meshlet 相1)から
+			//      HZB(Max)を履歴 cur へ生成(import した cur は**必ず**書く契約)。相1で退避した
+			//      クラスタを cur HZB で再判定し、復活分を追記描画する(render-once)。 ----
+			if (shadowHzb.cur.IsValid())
+			{
+				_cascadeHzbPasses[cascade]->AddPassInto(graph, pass.depth,
+					_settings.resolution, _settings.resolution, shadowHzb.cur, shadowHzbLevels,
+					SpdReduction::Max); // 標準 Z: タイル最遠 = 最大値
+				if (shadowOcclusionActive && meshletCull.deferredList.IsValid())
+				{
+					MeshletCullViewParams hzb1View{};
+					hzb1View.hzb = shadowHzb.cur;
+					hzb1View.hzbWidth = shadowHzbDim;
+					hzb1View.hzbHeight = shadowHzbDim;
+					hzb1View.hzbMipCount = shadowHzbLevels;
+					hzb1View.occlusionEnabled = true;
+					hzb1View.occlusionOrtho = true;
+					hzb1View.occlusionMinHzbTexels = meshlet->occlusionMinHzbTexels;
+					hzb1View.prevViewProj = output.cascades[cascade].viewProj; // hzb1 = 今フレーム空間
+					const MeshletDeferredCullOutputs deferredOut{
+						meshlet->cullPass->AddDeferredCullPass(graph, *meshlet->scene, meshletCull, hzb1View) };
+					if (deferredOut.meshDispatchArgs.IsValid())
+					{
+						meshlet->shadowPass->AddDepthAppendPass(graph, *meshlet->scene, meshletCull,
+							deferredOut, pass.depth, output.cascades[cascade].viewProj);
+					}
+				}
+				if (prevState != nullptr)
+				{
+					prevState->prevViewProj = output.cascades[cascade].viewProj;
+					prevState->valid = true;
+				}
+			}
 		}
 
 		output.count = fit.count;

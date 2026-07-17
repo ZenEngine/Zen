@@ -1,5 +1,6 @@
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
+using ZenEditor.Prefab.Cook;
 using ZenEditor.Reflection.Entities;
 
 namespace ZenEditor.Prefab.Integration
@@ -12,16 +13,25 @@ namespace ZenEditor.Prefab.Integration
     {
         private readonly IAssetTypeRegistry _types;
         private readonly EntityFactory? _entities;
+        private readonly IPrefabSource _source;
+        private readonly IAssetRegistry _registry;
+        private readonly IContentMount _mount;
 
         // ctor で保存イベントを購読する(= 伝播の起点)。生成させるためだけに受け取る。
         private readonly PrefabInstanceService _instances;
 
         public PrefabContribution(
             IAssetTypeRegistry types,
+            IPrefabSource source,
+            IAssetRegistry registry,
+            IContentMount mount,
             PrefabInstanceService instances,
             EntityFactory? entities = null)
         {
             _types = types;
+            _source = source;
+            _registry = registry;
+            _mount = mount;
             _instances = instances;
             _entities = entities;
         }
@@ -33,13 +43,15 @@ namespace ZenEditor.Prefab.Integration
                 DisplayName = "Prefab",
                 Factory = new PrefabFactory(_entities), // Factory が非 null → ContentBrowser の "New Asset" に出る
 
-                // cook(ランタイム Spawn 用)は**まだ登録しない**。
-                //
-                // cooked の形式は **C++ のタグ付きバイナリ**(LoadTagged。ResUiLayout と同じシッピング形式)で、
-                // C# はその形式を書けない(C# の TaggedBinarySerializer は ZTBS = エディタ同期用の別形式)。
-                // したがって cook はネイティブの cook host(Zen-UiLayoutCookHost と同型)へ委譲する必要がある。
-                // SceneSync/ZTBS の語彙をランタイムへ持ち込んではいけない(エディタ専用の適用器を
-                // ランタイムへ引き上げる羽目になる)。実装は P3 で入れる。
+                // cook = ネストと上書きを解決したフラットなエンティティ列 → **C++ のタグ付きバイナリ**。
+                // 形式の変換はネイティブ(Zen-PrefabCookHost.dll)。C# はマージ結果を中間 JSON にするだけ
+                // (C# の TaggedBinarySerializer は ZTBS = エディタ同期用の別形式なので、cooked を書けない)。
+                Cooker = _entities != null
+                    ? new PrefabCooker(_types, _source, _entities, _registry, _mount)
+                    : null,
+
+                // ランタイム(ResPrefab)はオーサリング形式を読まない。cook 出力を登録する。
+                RuntimeUsesCookedOutput = true,
             });
     }
 }

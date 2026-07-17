@@ -35,6 +35,9 @@ namespace Zen
                 string binDir = Path.Combine(SlangRootPath, "bin");
                 conf.TargetCopyFiles.Add(Path.Combine(binDir, "slang.dll"));
                 conf.TargetCopyFiles.Add(Path.Combine(binDir, "slang-compiler.dll"));
+                // host-callable(CPU JIT)ターゲットの LLVM バックエンド。RendererTests が純関数を CPU 実行する
+                // (Slang CPU ターゲットで単体テスト)ために必要。シェーダコンパイラ側では未使用だが害はない。
+                conf.TargetCopyFiles.Add(Path.Combine(binDir, "slang-llvm.dll"));
             }
         }
     }

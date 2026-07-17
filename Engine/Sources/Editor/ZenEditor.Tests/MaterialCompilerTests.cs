@@ -224,7 +224,8 @@ namespace ZenEditor.Tests
             SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
 
             Assert.Contains("public uint Albedo;", r.Source);                       // bindless index フィールド
-            Assert.Contains("sampleBindless2D(params.Albedo, ctx.uv0)", r.Source);  // UV 未接続は ctx.uv0
+            // UV 未接続(= 素の ctx.uv0)は解析的勾配版(SampleGrad オーバーロード)へ落ちる。
+            Assert.Contains("sampleBindless2D(ctx, params.Albedo)", r.Source);
             Assert.Contains(".rgb", r.Source);                                       // Float4 → Float3 はスウィズル
             Assert.Single(r.Textures);
             Assert.Equal("Albedo", r.Textures[0].Name);
@@ -244,8 +245,8 @@ namespace ZenEditor.Tests
 
             SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
 
-            // TextureCoordinate も ctx.uv0 を出すので、接続時も同じ引数になる。
-            Assert.Contains("sampleBindless2D(params.Tex, ctx.uv0)", r.Source);
+            // TextureCoordinate も素の ctx.uv0(TexCoordExpr)なので、接続時も解析的勾配版に落ちる。
+            Assert.Contains("sampleBindless2D(ctx, params.Tex)", r.Source);
             Assert.False(r.HasErrors);
         }
 

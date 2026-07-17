@@ -18,6 +18,10 @@ static const uint kDebugViewRtInstance = 10;
 static const uint kDebugViewAmbientSh = 11;
 // Hi-Z(深度ピラミッド)の可視化。hzbMip で表示するレベルを選ぶ(GPU オクルージョンの土台の確認用)。
 static const uint kDebugViewHzb = 12;
+// VisBuffer のメッシュレット分割(要 r.VisBuffer 1)。ラスタが実際に書いた画素だけが色づく。
+static const uint kDebugViewMeshlet = 13;
+// パイプライン帰属: 各画素をどのジオメトリ経路が描いたかで色分け(緑=VisBuffer/メッシュレット 赤=レガシー)。
+static const uint kDebugViewPipelineAttribution = 14;
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gDebugViewConstantsCB)を充填し SetPassConstants で供給する。
 struct DebugViewPassConstants
@@ -42,11 +46,20 @@ struct DebugViewPassConstants
 
     uint hzbIndex;        // Hzb モード: 深度ピラミッド全 mip の SRV(無効=無し)
     uint hzbMip;          // Hzb モード: 表示する mip レベル
-    uint2 debugPad;       // 16B 境界合わせ
+    uint visBufferIndex;  // Meshlet モード: VisBuffer(Texture2D<uint>)の SRV(無効=VisBuffer 経路に入っていない)
+    uint meshletInstancesIndex; // Meshlet モード: MeshletInstanceGpu 配列(128B)の raw SRV
+
+    uint countersIndex;    // Meshlet モード: [0]=可視インスタンス数 [4]=合計スロット数
+    uint drawArgsIndex;    // Meshlet モード: uint4 = D3D12_DRAW_ARGUMENTS
+    uint visibleListIndex; // Meshlet モード: uint2 {instanceIndex, meshletIndex}
+    uint occludedFlagsIndex; // Meshlet モード debug: per-slot occluded フラグ(赤で塗る。無効=なし)
+
+    float4x4 meshletViewProj; // Meshlet モード: ラスタと同じ view-proj(VS の再現に使う)
 };
 ConstantBuffer<DebugViewPassConstants> gDebugViewConstants : register(b2);
 
 import ZnShaders.Core.Color;
+import ZnShaders.Scene.MeshVertex;
 import ZnShaders.Core.Normal;           // OctDecode(G-Buffer 法線)
 import ZnShaders.Core.View;             // CameraRayDirection(RT モードのカメラレイ)
 import ZnShaders.Core.FullscreenTriangle;
@@ -72,6 +85,13 @@ float SampleHzbMip(uint srvIndex, int2 pixel, uint mip)
     Texture2D<float4> texture = (DescriptorHandle<Texture2D<float4>>)srvIndex;
     const int2 texel = pixel >> (mip + 1);
     return texture.Load(int3(texel, int(mip))).x;
+}
+
+// 整数 ID から色相を散らす(隣接 ID を別色にする = 境界が見える)。RtInstance / Meshlet が共用。
+float3 DebugHashColor(uint v)
+{
+    v ^= v >> 16; v *= 0x7FEB352Du; v ^= v >> 15; v *= 0x846CA68Bu; v ^= v >> 16;
+    return float3(float(v & 1023) / 1023.0, float((v >> 10) & 1023) / 1023.0, float((v >> 20) & 1023) / 1023.0);
 }
 
 [shader("pixel")]
@@ -172,6 +192,82 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         }
         break;
     }
+    case kDebugViewMeshlet:
+    {
+        // VisBuffer(R32_UINT)を **リゾルブと同じ規約**で復号する: payload-1 → slot<<7 | triangleIndex。
+        // slot は可視メッシュレット 1 個と 1:1 なので、visibleList を読まずにメッシュレット分割が出る。
+        // 色 = slot のハッシュ、明度 = 三角形 index(メッシュレット内の三角形境界も見える)。
+        if (gDebugViewConstants.visBufferIndex == 0xFFFFFFFF)
+        {
+            color = float3(0.25, 0.0, 0.25); // VisBuffer 経路に入っていない(r.VisBuffer 0 / メッシュレット無し)
+            break;
+        }
+        Texture2D<uint> visBuffer = (DescriptorHandle<Texture2D<uint>>)gDebugViewConstants.visBufferIndex;
+        const uint payload = visBuffer.Load(int3(pixel, 0));
+        if (payload == 0)
+        {
+            color = float3(0.02, 0.02, 0.03); // クリア値 = **ラスタが 1 画素も書いていない**(黒に見える絵の直接の証拠)
+            break;
+        }
+        const uint packed = payload - 1;
+        const uint slot = packed >> 7;
+        const uint triangleIndex = packed & 0x7F;
+        // **色はメッシュレットの同一性(instance, meshlet)から引く**。slot は「今フレームの可視リスト内の
+        // 位置」なのでカメラを動かすと変わる = 色がちらつく。同一性で引けばカメラを動かしても色は不変。
+        // +1 しているのは DebugHashColor(0) が真っ黒になり「描かれていない」と区別できなくなるため。
+        uint tint = slot + 1;
+        if (gDebugViewConstants.visibleListIndex != 0xFFFFFFFF)
+        {
+            ByteAddressBuffer visibleList = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.visibleListIndex;
+            const uint2 visible = visibleList.Load2(slot * 8); // {instanceIndex, meshletIndex}
+            tint = visible.x * 8191u + visible.y + 1u;
+        }
+        color = DebugHashColor(tint) * (0.65 + 0.35 * (float(triangleIndex) / 127.0));
+        // debug(r.VisBuffer.OcclusionDebug): このスロットが「occlusion で消される判定」だったら赤く塗る。
+        // 見えているのに赤い = 過剰カリング(誤って消えるメッシュレット)を目で特定できる。
+        if (gDebugViewConstants.occludedFlagsIndex != 0xFFFFFFFF)
+        {
+            ByteAddressBuffer occludedFlags = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.occludedFlagsIndex;
+            if (occludedFlags.Load(slot * 4) != 0)
+            {
+                color = lerp(color, float3(1.0, 0.0, 0.0), 0.75);
+            }
+        }
+        break;
+    }
+    case kDebugViewPipelineAttribution:
+    {
+        // どのジオメトリ経路が各画素を描いたかで色分け(Anvil の緑/青/赤デバッグビュー相当)。
+        // 緑 = VisBuffer/メッシュレット経路 / 赤 = レガシーラスタ(= 高速経路から落ちた物)/ 暗 = 背景。
+        // 判定: VisBuffer 被覆(payload != 0)= メッシュレット、深度あり & VisBuffer 未被覆 = レガシー。
+        // visBufferIndex が無効(r.VisBuffer 0)なら被覆ゼロ扱い = 深度のある画素は全てレガシー(正しい)。
+        const float depth = SampleFloatTexture(gDebugViewConstants.depthIndex, pixel).x;
+        uint payload = 0;
+        if (gDebugViewConstants.visBufferIndex != 0xFFFFFFFF)
+        {
+            Texture2D<uint> visBuffer = (DescriptorHandle<Texture2D<uint>>)gDebugViewConstants.visBufferIndex;
+            payload = visBuffer.Load(int3(pixel, 0));
+        }
+        if (payload != 0)
+        {
+            color = float3(0.10, 0.80, 0.18); // メッシュレット / VisBuffer 経路
+        }
+        else if (depth > 0.0)
+        {
+            color = float3(0.85, 0.12, 0.10); // レガシーラスタ経路(深度はあるが VisBuffer 未被覆)
+        }
+        else
+        {
+            color = float3(0.02, 0.02, 0.03); // 背景
+        }
+        // 形が読めるよう深度で軽く陰影(帰属の色相は保ち明度だけ変える)。
+        if (depth > 0.0)
+        {
+            const float viewDepth = gDebugViewConstants.nearPlane / depth;
+            color *= 0.55 + 0.45 * saturate(log2(1.0 + viewDepth) / 16.0);
+        }
+        break;
+    }
     default:
         break;
     }
@@ -185,6 +281,111 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         s2h.textColor = float4(1.0, 0.85, 0.2, 1.0);
         s2h_printTxt(s2h, _D, _B, _G, _SPACE);
         s2h_printInt(s2h, int(gDebugViewConstants.mode));
+
+        // Meshlet モードは **GPU が実際に読んだ値**を続けて印字する。「画面は真っ黒なのに args は非ゼロ」
+        // のような食い違いを、CPU 側の readback(数フレーム遅延・別経路)を介さずその場で確定させる。
+        //   VIS <可視インスタンス数> <合計スロット数>       ← カリングの counters
+        //   ARG <DispatchMesh のグループ数> <y>            ← ラスタが読む間接引数(= 合計スロット数)
+        //   LST <slot0 の instanceIndex> <meshletIndex>     ← 可視リスト(meshletIndex = -1 は空きスロット)
+        //   MAT <model 列0.x> <平行移動 xyz>                ← インスタンス変換(全 0 なら頂点が原点へ潰れる)
+        if (gDebugViewConstants.mode == kDebugViewMeshlet && gDebugViewConstants.countersIndex != 0xFFFFFFFF)
+        {
+            ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.countersIndex;
+            ByteAddressBuffer drawArgs = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.drawArgsIndex;
+            ByteAddressBuffer visibleList = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.visibleListIndex;
+            ByteAddressBuffer instances = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.meshletInstancesIndex;
+            const uint2 counts = counters.Load2(0);
+            const uint4 args0 = drawArgs.Load4(0);
+            const uint2 list0 = visibleList.Load2(0); // {instanceIndex, meshletIndex}
+            const uint instanceIndex = list0.x;
+            const float4 column0 = asfloat(instances.Load4(instanceIndex * 128 + 0));
+            const float4 column3 = asfloat(instances.Load4(instanceIndex * 128 + 48));
+
+            s2h_printLF(s2h);
+            s2h_printTxt(s2h, _V, _I, _S, _SPACE);
+            s2h_printInt(s2h, int(counts.x));
+            s2h_printSpace(s2h, 1.0);
+            s2h_printInt(s2h, int(counts.y));
+
+            // 単一コマンドの D3D12_DISPATCH_MESH_ARGUMENTS: {合計スロット数, 1, 1}(グループ数 = メッシュレット数)。
+            s2h_printLF(s2h);
+            s2h_printTxt(s2h, _A, _R, _G, _SPACE);
+            s2h_printInt(s2h, int(args0.x));
+            s2h_printSpace(s2h, 1.0);
+            s2h_printInt(s2h, int(args0.y));
+
+            s2h_printLF(s2h);
+            s2h_printTxt(s2h, _L, _S, _T, _SPACE);
+            s2h_printInt(s2h, int(list0.x));
+            s2h_printSpace(s2h, 1.0);
+            s2h_printInt(s2h, int(list0.y));
+
+            s2h_printLF(s2h);
+            s2h_printTxt(s2h, _M, _A, _T, _SPACE);
+            s2h_printFloat(s2h, column0.x);
+            s2h_printSpace(s2h, 1.0);
+            s2h_printFloat(s2h, column3.x);
+            s2h_printSpace(s2h, 1.0);
+            s2h_printFloat(s2h, column3.y);
+            s2h_printSpace(s2h, 1.0);
+            s2h_printFloat(s2h, column3.z);
+
+            // ---- VS(VisBufferRaster.slang)の頂点フェッチを slot0/三角形0/頂点0 について再現する ----
+            // カリングが一切触らない領域(頂点バッファ SRV・meshletVertices/triangles オフセット)を
+            // ここで初めて読む。ラスタだけが空になる症状は、この区間で座標が壊れていれば説明がつく。
+            const float4 column1 = asfloat(instances.Load4(instanceIndex * 128 + 16));
+            const float4 column2 = asfloat(instances.Load4(instanceIndex * 128 + 32));
+            const uint4 misc0 = instances.Load4(instanceIndex * 128 + 96);  // {vertexSrv, meshletSrv, lodCount, flags}
+            const uint4 misc1 = instances.Load4(instanceIndex * 128 + 112); // {lodsOff, verticesOff, trianglesOff, slotTableOff}
+
+            ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)misc0.y;
+            const uint4 header = meshletData.Load4(list0.y * 32 + 16); // {cone, vertexOffset, triangleOffset, counts}
+            const uint packedTriangle = meshletData.Load(misc1.z + header.z * 4);
+            const uint localVertex = packedTriangle & 0xFF;
+            const uint globalVertex = meshletData.Load(misc1.y + (header.y + localVertex) * 4);
+
+            ByteAddressBuffer meshVertices = (DescriptorHandle<ByteAddressBuffer>)misc0.x;
+            const float3 positionLocal = LoadMeshVertexPosition(meshVertices, globalVertex * kMeshVertexStrideBytes);
+            const float3 positionWorld = column0.xyz * positionLocal.x + column1.xyz * positionLocal.y
+                + column2.xyz * positionLocal.z + column3.xyz;
+            const float4 clip = mul(gDebugViewConstants.meshletViewProj, float4(positionWorld, 1.0));
+
+            s2h_printLF(s2h);
+            s2h_printTxt(s2h, _S, _R, _V, _SPACE);
+            s2h_printInt(s2h, int(misc0.x)); // 頂点バッファの bindless index(カリングは使わない)
+            s2h_printSpace(s2h, 1.0);
+            s2h_printInt(s2h, int(misc0.y));
+            s2h_printSpace(s2h, 1.0);
+            s2h_printInt(s2h, int(globalVertex));
+
+            s2h_printLF(s2h);
+            s2h_printTxt(s2h, _P, _O, _S, _SPACE);
+            s2h_printFloat(s2h, positionWorld.x);
+            s2h_printSpace(s2h, 1.0);
+            s2h_printFloat(s2h, positionWorld.y);
+            s2h_printSpace(s2h, 1.0);
+            s2h_printFloat(s2h, positionWorld.z);
+
+            // 末尾寄りのスロット(100)の可視リスト。0 なら空きスロット(メッシュレット単位でカリング済み)。
+            {
+                const uint2 list100 = visibleList.Load2(100 * 8);
+                s2h_printLF(s2h);
+                s2h_printTxt(s2h, _L, _1, _0, _0, _SPACE);
+                s2h_printInt(s2h, int(list100.x)); // instanceIndex + 1(0 = 空き)
+                s2h_printSpace(s2h, 1.0);
+                s2h_printInt(s2h, int(list100.y)); // meshletIndex
+            }
+
+            s2h_printLF(s2h);
+            s2h_printTxt(s2h, _C, _L, _P, _SPACE);
+            s2h_printFloat(s2h, clip.x);
+            s2h_printSpace(s2h, 1.0);
+            s2h_printFloat(s2h, clip.y);
+            s2h_printSpace(s2h, 1.0);
+            s2h_printFloat(s2h, clip.z);
+            s2h_printSpace(s2h, 1.0);
+            s2h_printFloat(s2h, clip.w);
+        }
         color = color * (1.0 - s2h.dstColor.a) + s2h.dstColor.rgb; // premultiplied 合成
     }
     return float4(color, 1.0);
@@ -204,13 +405,6 @@ uint DebugLoadIndex(ByteAddressBuffer indices, uint offsetBytes, uint indexIs16b
         return ((byteAddress & 2u) != 0) ? (word >> 16) : (word & 0xFFFF);
     }
     return indices.Load(offsetBytes + i * 4);
-}
-
-// エントリ index から色相を散らす(インスタンス/ジオメトリ境界の確認用)。
-float3 DebugHashColor(uint v)
-{
-    v ^= v >> 16; v *= 0x7FEB352Du; v ^= v >> 15; v *= 0x846CA68Bu; v ^= v >> 16;
-    return float3(float(v & 1023) / 1023.0, float((v >> 10) & 1023) / 1023.0, float((v >> 20) & 1023) / 1023.0);
 }
 
 SamplerState gDebugLinearWrap : register(s3);
@@ -265,9 +459,12 @@ float4 PsDebugViewRt(FullscreenVsOut input) : SV_Target0
     const uint i0 = DebugLoadIndex(indices, a.w, b.x, primitiveIndex * 3 + 0);
     const uint i1 = DebugLoadIndex(indices, a.w, b.x, primitiveIndex * 3 + 1);
     const uint i2 = DebugLoadIndex(indices, a.w, b.x, primitiveIndex * 3 + 2);
-    const float3 p0 = asfloat(vertices.Load3(a.y + i0 * 32));
-    const float3 p1 = asfloat(vertices.Load3(a.y + i1 * 32));
-    const float3 p2 = asfloat(vertices.Load3(a.y + i2 * 32));
+    const MeshVertex v0 = LoadMeshVertex(vertices, a.y + i0 * kMeshVertexStrideBytes);
+    const MeshVertex v1 = LoadMeshVertex(vertices, a.y + i1 * kMeshVertexStrideBytes);
+    const MeshVertex v2 = LoadMeshVertex(vertices, a.y + i2 * kMeshVertexStrideBytes);
+    const float3 p0 = v0.position;
+    const float3 p1 = v1.position;
+    const float3 p2 = v2.position;
 
     const float3x3 objectToWorld = (float3x3)query.CommittedObjectToWorld3x4();
     float3 n = mul(objectToWorld, cross(p1 - p0, p2 - p0));
@@ -284,9 +481,9 @@ float4 PsDebugViewRt(FullscreenVsOut input) : SV_Target0
 
     // kDebugViewRtAlbedo: アルベド近似 × 固定方向の簡易陰影(形状確認用)。
     const float2 bary = query.CommittedTriangleBarycentrics();
-    const float2 uv0 = asfloat(vertices.Load2(a.y + i0 * 32 + 24));
-    const float2 uv1 = asfloat(vertices.Load2(a.y + i1 * 32 + 24));
-    const float2 uv2 = asfloat(vertices.Load2(a.y + i2 * 32 + 24));
+    const float2 uv0 = v0.uv;
+    const float2 uv1 = v1.uv;
+    const float2 uv2 = v2.uv;
     const float2 uv = uv0 * (1.0 - bary.x - bary.y) + uv1 * bary.x + uv2 * bary.y;
     float3 albedo = float3(0.5, 0.5, 0.5);
     if (b.y != 0xFFFFFFFF)

@@ -45,11 +45,14 @@ public GpuPointLight LoadPointLight(uint bufferIndex, uint index)
     return l;
 }
 
-// ポイントライトの距離減衰(半径でフェード、逆二乗の代替の簡易 falloff^2)。
+// ポイント/スポットライトの距離減衰。intensity は candela(光度)前提なので物理的な逆二乗 1/d² を返す。
+// radius は影響範囲のソフトカットオフ(= カリング距離)で、Karis/Frostbite 型の窓関数 (1-(d/r)^4)^2 を掛けて
+// 端で滑らかに 0 へ落とす。d→0 の特異点は eps でクランプ。返り値 × intensity[cd] = 照度[lux]。
 public float PointAttenuation(float dist, float radius)
 {
-    const float falloff = saturate(1.0 - dist / max(radius, 1e-4));
-    return falloff * falloff;
+    const float invSquare = 1.0 / max(dist * dist, 1e-4);
+    const float window = saturate(1.0 - pow(dist / max(radius, 1e-4), 4.0));
+    return invSquare * window * window;
 }
 
 // C++ ZnRenderer/GpuLight.h の GpuSpotLight と一致(64B)。

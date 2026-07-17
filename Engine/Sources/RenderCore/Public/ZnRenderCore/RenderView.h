@@ -67,10 +67,35 @@ namespace zen
 		/** 合成 world→clip 行列(GPU の PerView CBV / シェーダ viewProj に供給する値)。 */
 		[[nodiscard]] const Matrix44f& ViewProj() const noexcept { return _worldToClip; }
 
+		//--- 前フレームの unjittered world→clip(テンポラルリプロジェクション用)。GPU オクルージョン
+		//    カリングが前フレームの Hi-Z を引くために、メッシュレット球を前フレームのクリップ空間へ投影する。
+		//    RenderViewport が ViewportContext::History から詰める。初回/カメラカットは現在値と一致(恒等再投影)。
+		void SetPrevViewProj(const Matrix44f& prevViewProj) noexcept { _prevWorldToClip = prevViewProj; }
+		[[nodiscard]] const Matrix44f& PrevViewProj() const noexcept { return _prevWorldToClip; }
+
+		//--- TAA ジッタ(NDC 単位。注入側が viewToClip の列 2 x/y から減算した値)。GPU カリング等が
+		//    ジッタ無しの行列を復元するために保持する(可視判定にサブピクセルジッタを入れない)。既定 0。
+		void SetJitter(float x, float y) noexcept { _jitterX = x; _jitterY = y; }
+		[[nodiscard]] float JitterX() const noexcept { return _jitterX; }
+		[[nodiscard]] float JitterY() const noexcept { return _jitterY; }
+
 		//--- per-view 定数(ViewSrg 相当)。RenderViewport が毎フレーム upload し GpuVirtualAddress をここに置く。
 		//    feature は CollectDrawPackets でこれを読むだけ(GPU upload は feature でなく view 準備側)。
 		void SetViewConstants(rhi::GpuVirtualAddress va) noexcept { _viewConstants = va; }
 		[[nodiscard]] rhi::GpuVirtualAddress ViewConstants() const noexcept { return _viewConstants; }
+
+		//--- メッシュレット(VisBuffer)経路が有効な view か。true のとき MeshFeature はメッシュレット
+		//    対応インスタンスの **GBuffer リスト提出だけをスキップ**する(GPU 駆動経路が描くため。
+		//    ShadowDepth/Velocity/Picking/SelectionMask は従来通り)。per-view なのは、プローブ面など
+		//    VisBuffer を持たない view はレガシー経路で全インスタンスを描く必要があるため。
+		void SetMeshletGBufferSkip(bool skip) noexcept { _meshletGBufferSkip = skip; }
+		[[nodiscard]] bool MeshletGBufferSkip() const noexcept { return _meshletGBufferSkip; }
+
+		//--- メッシュレットシャドウ(GPU 駆動のライト空間カリング+MS 深度ラスタ)が有効な view か。
+		//    true のとき MeshFeature はメッシュレット対応インスタンスの **ShadowDepth リスト提出**を
+		//    スキップする(判定は GBuffer 側と同じ MeshletPathSupported を共有 = 二重描画/欠けを防ぐ)。
+		void SetMeshletShadowSkip(bool skip) noexcept { _meshletShadowSkip = skip; }
+		[[nodiscard]] bool MeshletShadowSkip() const noexcept { return _meshletShadowSkip; }
 
 		//--- view の同一性/時刻(テンポラルリソース用)。RenderViewport が ViewportContext から詰める。
 		//    履歴テクスチャ等の視点依存リソースをパスがビューごとに引くためのキー(ViewportId.raw 等)。0 = 無効。
@@ -113,8 +138,13 @@ namespace zen
 		Matrix44f _worldToView{ Matrix44f::Identity };
 		Matrix44f _viewToClip{ Matrix44f::Identity };
 		Matrix44f _worldToClip{ Matrix44f::Identity };
+		Matrix44f _prevWorldToClip{ Matrix44f::Identity }; // 前フレーム unjittered viewProj(GPU オクルージョン用)
+		float _jitterX{ 0.0f }; // TAA ジッタ(NDC。viewToClip 注入済み値の控え)
+		float _jitterY{ 0.0f };
 		rhi::GpuVirtualAddress _viewConstants{ 0 };
 		uint64_t _viewId{ 0 };
+		bool _meshletGBufferSkip{ false }; // VisBuffer 経路の view のみ true(既定 false = プローブ等はレガシー)
+		bool _meshletShadowSkip{ false };  // メッシュレットシャドウ有効の view のみ true(GPU 駆動側が影を描く)
 		uint64_t _frameIndex{ 0 };
 		// 既定マスクは GBuffer のみ(probe capture 等のミニ view が明示設定なしで従来動作)。
 		DrawListMask _collectMask{ DrawListMask::Bit(DrawListTag::GBuffer) };

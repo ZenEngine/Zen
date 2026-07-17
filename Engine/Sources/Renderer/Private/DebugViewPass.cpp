@@ -56,8 +56,9 @@ namespace zen
 			|| mode == DebugViewMode::RtInstance };
 		const rhi::PipelineHandle pipeline{ (isRtMode && _rtPipeline.IsValid()) ? _rtPipeline : _pipeline };
 
-		// カメラレイ復元(RT モード)。
-		const Matrix44f invViewProj{ view.ViewProj().InverseFast() };
+		// カメラレイ復元(RT モード)。Meshlet モードは VS 再現用に viewProj そのものも要る。
+		const Matrix44f viewProj{ view.ViewProj() };
+		const Matrix44f invViewProj{ viewProj.InverseFast() };
 		float viewToWorldM[16];
 		const Matrix44f viewToWorld{ view.WorldToView().InverseFast() };
 		std::memcpy(viewToWorldM, &viewToWorld, sizeof(viewToWorldM));
@@ -78,7 +79,12 @@ namespace zen
 			RGTextureSRV depth{};
 			RGTextureSRV ssao{};
 			RGTextureSRV sceneColorHdr{};
-			RGTextureSRV hzb{}; // Hzb モードのみ有効(未生成なら無効)
+			RGTextureSRV hzb{};       // Hzb モードのみ有効(未生成なら無効)
+			RGTextureSRV visBuffer{}; // Meshlet モードのみ有効(VisBuffer 経路に入っていなければ無効)
+			RGBufferReadAccess counters{};    // 同上(S2H オーバーレイの実値)
+			RGBufferReadAccess drawArgs{};
+			RGBufferReadAccess visibleList{};
+			RGBufferReadAccess occludedFlags{}; // debug 赤塗り(無効 = debug off)
 			RGTextureHandle output{};
 		};
 		const DebugViewPassData& pass{ graph.AddRasterPass<DebugViewPassData>(
@@ -91,7 +97,8 @@ namespace zen
 				const bool needAlbedo{ mode == DebugViewMode::Albedo };
 				const bool needNormal{ mode == DebugViewMode::Normal || mode == DebugViewMode::AmbientSh };
 				const bool needRm{ mode == DebugViewMode::Roughness || mode == DebugViewMode::Metallic };
-				const bool needDepth{ mode == DebugViewMode::Depth || mode == DebugViewMode::AmbientSh };
+				const bool needDepth{ mode == DebugViewMode::Depth || mode == DebugViewMode::AmbientSh
+					|| mode == DebugViewMode::PipelineAttribution };
 				const bool needSsao{ mode == DebugViewMode::Ssao };
 				const bool needScene{ mode == DebugViewMode::SceneColorHdr };
 				if (needAlbedo) { passData.albedo = builder.Read(graph.CreateSRV(inputs.albedo)); }
@@ -105,12 +112,32 @@ namespace zen
 				{
 					passData.hzb = builder.Read(graph.CreateSRV(inputs.hzb));
 				}
+				// VisBuffer は Meshlet モードでのみ読む。**これを読むことでラスタパスがカリングされずに残る**
+				// (リゾルブ以降は誰も読まないので消える = メッシュレット経路だけを切り出して観測できる)。
+				if (mode == DebugViewMode::Meshlet && inputs.visBuffer.IsValid())
+				{
+					passData.visBuffer = builder.Read(graph.CreateSRV(inputs.visBuffer));
+					// カリング出力そのもの(S2H で画面へ印字)。ラスタが空でも args/可視リストの実値が読める。
+					passData.counters = builder.Read(inputs.meshletCounters, rhi::PipelineAccess::SrvPixel);
+					passData.drawArgs = builder.Read(inputs.meshletDispatchArgs, rhi::PipelineAccess::SrvPixel);
+					passData.visibleList = builder.Read(inputs.meshletVisibleList, rhi::PipelineAccess::SrvPixel);
+					if (inputs.meshletOccludedFlags.IsValid())
+					{
+						passData.occludedFlags = builder.Read(inputs.meshletOccludedFlags, rhi::PipelineAccess::SrvPixel);
+					}
+				}
+				// パイプライン帰属(14)は VisBuffer と深度だけで判定する(メッシュレットのオーバーレイ用バッファは不要)。
+				// VisBuffer を読むことでラスタパスがカリングされずに残る(= 帰属の緑が正しく出る)。
+				if (mode == DebugViewMode::PipelineAttribution && inputs.visBuffer.IsValid())
+				{
+					passData.visBuffer = builder.Read(graph.CreateSRV(inputs.visBuffer));
+				}
 				passData.output = builder.UseColorTarget(graph.CreateRTV(debugColor), rhi::RenderTargetAction::Clear_Store);
 			},
-			[device = &_device, pipeline, mode, exposure, nearPlane, invViewProj, cameraPos,
+			[device = &_device, pipeline, mode, exposure, nearPlane, invViewProj, viewProj, cameraPos,
 				tlasSrv = inputs.tlasSrv, shadeTableSrv = inputs.shadeTableSrv,
 				shadeTableOffset = inputs.shadeTableOffset, ambientShSrv = inputs.ambientShSrv,
-				hzbMip = inputs.hzbMip](
+				hzbMip = inputs.hzbMip, meshletInstancesSrv = inputs.meshletInstancesSrv](
 				const RenderGraphRegistry& registry, const DebugViewPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。DebugView.slang の DebugViewPassConstants の生成ミラー。
@@ -133,6 +160,13 @@ namespace zen
 				constants.ambientShIndex = ambientShSrv;
 				constants.hzbIndex = passData.hzb.IsValid() ? registry.GetSrvIndex(passData.hzb) : 0xFFFFFFFFu;
 				constants.hzbMip = hzbMip;
+				constants.visBufferIndex = passData.visBuffer.IsValid() ? registry.GetSrvIndex(passData.visBuffer) : 0xFFFFFFFFu;
+				constants.meshletInstancesIndex = meshletInstancesSrv;
+				constants.countersIndex = passData.counters.IsValid() ? registry.GetSrvIndex(passData.counters) : 0xFFFFFFFFu;
+				constants.drawArgsIndex = passData.drawArgs.IsValid() ? registry.GetSrvIndex(passData.drawArgs) : 0xFFFFFFFFu;
+				constants.visibleListIndex = passData.visibleList.IsValid() ? registry.GetSrvIndex(passData.visibleList) : 0xFFFFFFFFu;
+				constants.occludedFlagsIndex = passData.occludedFlags.IsValid() ? registry.GetSrvIndex(passData.occludedFlags) : 0xFFFFFFFFu;
+				constants.meshletViewProj = viewProj;
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形

@@ -112,6 +112,12 @@ namespace zen::rhi
 			_commandList->Dispatch(groupCountX, groupCountY, groupCountZ);
 		}
 
+		/** メッシュシェーダの起動(要 Graphics キュー + メッシュ PSO)。1 グループ = 1 メッシュレットが標準的な使い方。 */
+		void DispatchMesh(uint32_t groupCountX, uint32_t groupCountY = 1, uint32_t groupCountZ = 1)
+		{
+			_commandList->DispatchMesh(groupCountX, groupCountY, groupCountZ);
+		}
+
 		//------------------------------------------------------------------
 		// GPU-driven(間接実行)。countBufferが無効ハンドルの場合はmaxCount回実行される。
 		//------------------------------------------------------------------
@@ -119,6 +125,8 @@ namespace zen::rhi
 		void DrawIndirect(BufferHandle argsBuffer, uint64_t argsOffset, uint32_t maxCount, BufferHandle countBuffer = {}, uint64_t countOffset = 0);
 		void DrawIndexedIndirect(BufferHandle argsBuffer, uint64_t argsOffset, uint32_t maxCount, BufferHandle countBuffer = {}, uint64_t countOffset = 0);
 		void DispatchIndirect(BufferHandle argsBuffer, uint64_t argsOffset);
+		/** args = D3D12_DISPATCH_MESH_ARGUMENTS(グループ数 xyz)。GPU がグループ数を書く経路で使う。 */
+		void DispatchMeshIndirect(BufferHandle argsBuffer, uint64_t argsOffset, uint32_t maxCount = 1);
 
 		//------------------------------------------------------------------
 		// レイトレース加速構造のビルド(Graphics/Compute キューで記録可能)

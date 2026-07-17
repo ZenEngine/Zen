@@ -45,8 +45,14 @@ namespace zen
 		* 要求があれば ID パス+抽出+readback コピーを graph へ積む(無ければ何もしない)。
 		* `packets` は Picking リスト(MeshFeature が pickingId 付き push で提出済み。graph フレームメモリ上)。
 		* `sceneDepth` は G-Buffer の深度(EQUAL テスト用)。view の FrameIndex でリングスロットを回す。
+		*
+		* VisBuffer 経路(r.VisBuffer 1)では、メッシュレット経路のインスタンスは ID ラスタに提出されない
+		* (深度 EQUAL が DAG 簡約/MS 変換式差で成立しない)ため、`visBuffer`+`meshletVisibleList`+
+		* `meshletInstancesSrv` を渡すと抽出 CS が payload → instance → pickingId を直引きする
+		* (ID ラスタ非ゼロ=レガシー最前面が優先。無効ハンドルでフォールバック無効)。
 		*/
-		void AddPasses(RenderGraph& graph, Span<const DrawPacket> packets, RGTextureHandle sceneDepth, RenderView& view);
+		void AddPasses(RenderGraph& graph, Span<const DrawPacket> packets, RGTextureHandle sceneDepth, RenderView& view,
+			RGTextureHandle visBuffer = {}, RGBufferHandle meshletVisibleList = {}, uint32_t meshletInstancesSrv = 0);
 
 		/**
 		* 完了したピック結果を取り出す(GPU 完了済み=提出から MaxFramesInFlight 後)。

@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/HistoryTexture.h>
 #include <ZnRenderCore/DrawPacket.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Math/Matrix44.h>
@@ -7,13 +8,16 @@
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <cstdint>
+#include <memory>
 #include <unordered_map>
 
 namespace zen
 {
+	class HzbPass;
 	class RenderGraph;
 	class RenderView;
 	class ShaderLibrary;
+	struct MeshletShadowContext;
 
 	/** CSM の設定(CVar からは r.Shadow / r.Shadow.Distance / r.Shadow.SDSM。他はコード既定)。 */
 	struct ShadowSettings final
@@ -72,9 +76,12 @@ namespace zen
 		* カスケードを計算し、深度パス群(カスケード毎 1 パス)を graph へ積む。
 		* lightDirection = 光の進行方向(正規化不要)。packets = メインビューで収集済みの DrawPacket
 		* (graph 所有メモリ)。パケットが空でもカスケード行列は返す(全面 lit になるだけ)。
+		* meshlet != nullptr でメッシュレット GPU 駆動の追記描画(カスケード毎に ortho LOD カリング →
+		* 同一パス内 DispatchMeshIndirect。レガシー提出は MeshletShadowSkip 側が抜いている前提)。
 		*/
 		[[nodiscard]] ShadowOutput AddPasses(RenderGraph& graph, const RenderView& mainView,
-			const Vector3f& lightDirection, Span<const DrawPacket> packets);
+			const Vector3f& lightDirection, Span<const DrawPacket> packets,
+			const MeshletShadowContext* meshlet = nullptr);
 
 		/**
 		* SDSM の深度リダクション(min/max CS → readback リングへコピー)を積む。G-Buffer の後に呼ぶ。
@@ -110,5 +117,19 @@ namespace zen
 		rhi::PipelineHandle _reduceInitPipeline{};
 		rhi::PipelineHandle _reducePipeline{};
 		std::unordered_map<uint64_t, SdsmViewState> _sdsmStates{}; // ViewId → リソース
+
+		// ---- メッシュレットシャドウの二相オクルージョン(カスケード別の履歴 HZB + 前フレーム viewProj)。
+		//      key = ViewId * kCascadeCount + cascade。SDSM/テクセルスナップでカスケード行列は毎フレーム
+		//      動くため、前フレームの行列を対で保存してリプロジェクションする。 ----
+		struct PrevCascadeState final
+		{
+			Matrix44f prevViewProj{ Matrix44f::Identity };
+			bool valid{ false };
+		};
+		std::unordered_map<uint64_t, HistoryTexture> _shadowHzbHistories{};
+		std::unordered_map<uint64_t, PrevCascadeState> _prevCascadeStates{};
+		// カスケード毎の HZB 生成(Max 縮小)。SpdPass が atomic バッファを所有し同一グラフ内で
+		// 二重 import できないため、同時使用ぶんの別実体を持つ(RenderPipeline の _phase1HzbPass と同理由)。
+		std::unique_ptr<HzbPass> _cascadeHzbPasses[ShadowOutput::kCascadeCount]{};
 	};
 }

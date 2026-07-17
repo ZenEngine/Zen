@@ -5,6 +5,7 @@
 // 将来メッシュレット/GPU-driven 化しても「per-instance の pickingId を同じターゲットへ書く」だけで互換。
 // フル解像度 ID バッファは将来の矩形(マーキー)選択にもそのまま使える。
 import ZnShaders.Scene.PerView;
+import ZnShaders.Scene.MeshVertex;
 
 // push 定数(b0)。MeshPushConstants と同じ 80B だが末尾 2 フィールドを pickingId 用に転用する
 // (専用収集 MeshFeature::CollectPickingPackets が充填する)。
@@ -27,8 +28,8 @@ PickingVsOut VsMeshPicking(uint vertexId : SV_VertexID)
 {
     DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)gVertexBufferIndex;
     ByteAddressBuffer vertices = handle;
-    const uint base = gVertexOffsetBytes + vertexId * 32; // 32B ストライド(pos3 + normal3 + uv2)
-    const float3 localPosition = asfloat(vertices.Load3(base));
+    const uint base = gVertexOffsetBytes + vertexId * kMeshVertexStrideBytes; // 32B ストライド(pos3 + normal3 + uv2)
+    const float3 localPosition = LoadMeshVertexPosition(vertices, base);
 
     PickingVsOut output;
     output.position = mul(gViewParams.viewProj, mul(gModel, float4(localPosition, 1.0)));
@@ -43,6 +44,13 @@ uint PsMeshPicking(PickingVsOut input) : SV_Target0
 
 // ---- 1 texel 抽出 CS。ID ターゲットの (pickX, pickY) を 4B raw バッファへ書く。 ----
 // フル解像度ターゲットの readback(数 MB×リング)を避け、4B だけを CopyBuffer でリングへ送るための橋渡し。
+//
+// **VisBuffer フォールバック**: メッシュレット経路のインスタンスは ID 再ラスタに提出されない
+// (深度 EQUAL が DAG 簡約/MS 変換式差で成立しないため)。その画素は VisBuffer payload →
+// 可視リスト → インスタンスレコードの pickingId を直引きする。優先順位は **ID ラスタが先**:
+// ID != 0 はレガシー面が深度一致で最前面にいる証明。payload はレガシーに隠れたメッシュレットが
+// 残留し得る(VisBuffer はレガシー追記で更新されない)ので後段の判定にのみ使う。
+import ZnShaders.Scene.MeshletGpuScene;
 
 struct PickingExtractConstants
 {
@@ -50,6 +58,11 @@ struct PickingExtractConstants
     uint outputUavIndex; // 4B raw バッファ(RWByteAddressBuffer)の UAV
     uint pickX;
     uint pickY;
+
+    uint visBufferSrv;        // VisBuffer(R32_UINT payload)。0xFFFFFFFF = メッシュレット経路なし
+    uint visibleListSrv;      // 可視リスト {instanceIndex, meshletIndex}(payload の slot が引く方=詰め後)
+    uint meshletInstancesSrv; // MeshletInstanceGpu 配列(pickingId は byte 92)
+    uint _pad0;
 };
 ConstantBuffer<PickingExtractConstants> gPickingExtract : register(b2);
 
@@ -59,7 +72,26 @@ void CsPickingExtract()
 {
     DescriptorHandle<Texture2D<uint>> idHandle = (DescriptorHandle<Texture2D<uint>>)gPickingExtract.idTextureIndex;
     Texture2D<uint> idTexture = idHandle;
-    const uint pickingId = idTexture.Load(int3(int(gPickingExtract.pickX), int(gPickingExtract.pickY), 0));
+    uint pickingId = idTexture.Load(int3(int(gPickingExtract.pickX), int(gPickingExtract.pickY), 0));
+
+    // メッシュレット経路のフォールバック(ID ラスタが 0 のときだけ)。
+    if (pickingId == 0 && gPickingExtract.visBufferSrv != 0xFFFFFFFF)
+    {
+        DescriptorHandle<Texture2D<uint>> visHandle = (DescriptorHandle<Texture2D<uint>>)gPickingExtract.visBufferSrv;
+        Texture2D<uint> visBuffer = visHandle;
+        const uint payload = visBuffer.Load(int3(int(gPickingExtract.pickX), int(gPickingExtract.pickY), 0));
+        if (payload != 0) // 0 = 無効(クリア値)。エンコードは ((slot<<7)|tri)+1
+        {
+            const uint slot = (payload - 1) >> 7;
+            const uint2 visible = LoadVisibleListEntry(gPickingExtract.visibleListSrv, slot);
+            if (visible.y != kEmptyMeshlet)
+            {
+                const MeshletInstanceRecord instance =
+                    LoadMeshletInstance(gPickingExtract.meshletInstancesSrv, visible.x);
+                pickingId = instance.pickingId;
+            }
+        }
+    }
 
     DescriptorHandle<RWByteAddressBuffer> outHandle = (DescriptorHandle<RWByteAddressBuffer>)gPickingExtract.outputUavIndex;
     RWByteAddressBuffer output = outHandle;

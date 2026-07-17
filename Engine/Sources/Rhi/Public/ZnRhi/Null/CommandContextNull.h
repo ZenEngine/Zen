@@ -56,10 +56,12 @@ namespace zen::rhi
 		void Draw(uint32_t, uint32_t = 1, uint32_t = 0, uint32_t = 0) {}
 		void DrawIndexed(uint32_t, uint32_t = 1, uint32_t = 0, int32_t = 0, uint32_t = 0) {}
 		void Dispatch(uint32_t, uint32_t = 1, uint32_t = 1) {}
+		void DispatchMesh(uint32_t, uint32_t = 1, uint32_t = 1) {}
 
 		void DrawIndirect(BufferHandle, uint64_t, uint32_t, BufferHandle = {}, uint64_t = 0) {}
 		void DrawIndexedIndirect(BufferHandle, uint64_t, uint32_t, BufferHandle = {}, uint64_t = 0) {}
 		void DispatchIndirect(BufferHandle, uint64_t) {}
+		void DispatchMeshIndirect(BufferHandle, uint64_t, uint32_t = 1) {}
 
 		// レイトレース加速構造(no-op)
 		void BuildBlas(AccelStructHandle) {}

@@ -66,11 +66,22 @@ namespace zen::rhi
 		void* mappedAddress{ nullptr };
 	};
 
+	/**
+	* PSO の種別。Mesh は graphics ルート(SetGraphicsRoot*)を使うが、**IA が存在しない**ので
+	* SetPipeline で IASetPrimitiveTopology を呼んではならない(トポロジはメッシュシェーダが宣言する)。
+	*/
+	enum class PipelineKind : uint8_t
+	{
+		Graphics = 0,
+		Compute,
+		Mesh,
+	};
+
 	struct PipelineSlotD3D12 final
 	{
 		TRefCountPtr<ID3D12PipelineState> pipelineState{};
-		D3D_PRIMITIVE_TOPOLOGY topology{ D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST };
-		bool isCompute{ false };
+		D3D_PRIMITIVE_TOPOLOGY topology{ D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST }; // Graphics のみ有効
+		PipelineKind kind{ PipelineKind::Graphics };
 	};
 
 	struct HeapSlotD3D12 final
@@ -201,6 +212,8 @@ namespace zen::rhi
 		void DestroyBuffer(BufferHandle handle);
 
 		[[nodiscard]] PipelineHandle CreateGraphicsPipeline(const GraphicsPipelineDesc& desc);
+		/** メッシュシェーダ(+ 任意のアンプリフィケーションシェーダ)の PSO。IA は存在しない。 */
+		[[nodiscard]] PipelineHandle CreateMeshPipeline(const MeshPipelineDesc& desc);
 		[[nodiscard]] PipelineHandle CreateComputePipeline(const ComputePipelineDesc& desc);
 		void DestroyPipeline(PipelineHandle handle);
 
@@ -210,6 +223,14 @@ namespace zen::rhi
 
 		/** インラインレイトレース(RayQuery)が使えるか。false のとき CreateBlas/CreateTlas は無効ハンドルを返す。 */
 		[[nodiscard]] bool SupportsRayTracing() const noexcept { return _supportsRayTracing; }
+
+		/**
+		* シェーダの 64bit 整数アトミック(InterlockedMax64 等)が使えるか。VisBuffer の
+		* ソフトウェアラスタ(depth|payload を 64bit InterlockedMax で合成)の前提機能。
+		* bindless 一本化のため、descriptor heap 経由リソースへの保証(OPTIONS11)まで
+		* 揃って初めて true(typed/groupshared のみの部分対応は false)。
+		*/
+		[[nodiscard]] bool SupportsInt64Atomics() const noexcept { return _supportsInt64Atomics; }
 
 		/**
 		* BLAS を生成する(プレビルド情報でサイズを確定し、結果+スクラッチのバッファを確保する)。
@@ -356,6 +377,7 @@ namespace zen::rhi
 		[[nodiscard]] ID3D12CommandSignature* GetDrawIndirectSignature() const noexcept { return _drawIndirectSignature.Get(); }
 		[[nodiscard]] ID3D12CommandSignature* GetDrawIndexedIndirectSignature() const noexcept { return _drawIndexedIndirectSignature.Get(); }
 		[[nodiscard]] ID3D12CommandSignature* GetDispatchIndirectSignature() const noexcept { return _dispatchIndirectSignature.Get(); }
+		[[nodiscard]] ID3D12CommandSignature* GetDispatchMeshIndirectSignature() const noexcept { return _dispatchMeshIndirectSignature.Get(); }
 
 		/** このデバイスに選択されたGPUプロファイラのバックエンド(DeviceDesc由来)。 */
 		[[nodiscard]] GpuProfilerBackend GetGpuProfilerBackend() const noexcept { return _gpuProfilerBackend; }
@@ -393,7 +415,8 @@ namespace zen::rhi
 		THandlePool<PipelineSlotD3D12, PipelineHandle> _pipelines{};
 		THandlePool<HeapSlotD3D12, HeapHandle> _heaps{};
 		THandlePool<AccelStructSlotD3D12, AccelStructHandle> _accelStructs{};
-		bool _supportsRayTracing{ false }; // DXR Tier 1.1(インライン RayQuery)。Init で判定
+		bool _supportsRayTracing{ false };   // DXR Tier 1.1(インライン RayQuery)。Init で判定
+		bool _supportsInt64Atomics{ false }; // SM6.6 の 64bit 整数アトミック一式(OPTIONS1/9/11)。Init で判定
 
 		BindlessHeapD3D12 _bindlessResources{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, BindlessResourceCapacity };
 		BindlessHeapD3D12 _bindlessSamplers{ D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, BindlessSamplerCapacity };
@@ -404,6 +427,7 @@ namespace zen::rhi
 		TRefCountPtr<ID3D12CommandSignature> _drawIndirectSignature{};
 		TRefCountPtr<ID3D12CommandSignature> _drawIndexedIndirectSignature{};
 		TRefCountPtr<ID3D12CommandSignature> _dispatchIndirectSignature{};
+		TRefCountPtr<ID3D12CommandSignature> _dispatchMeshIndirectSignature{};
 
 		// コンテキストプール(キュータイプごと)。
 		std::vector<std::unique_ptr<CommandContextD3D12>> _allContexts{};

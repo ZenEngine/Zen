@@ -59,6 +59,21 @@ void CsAtomics(uint3 tid : SV_DispatchThreadID)
 	buffer.InterlockedAdd(0, addValue, original);
 }
 
+// 64bitアトミック検証(SWラスタが depth<<32|payload の InterlockedMax64 を使う前提機能)。
+// 各スレッドが ((uint64)tid.x << 32) | tid.x を先頭8バイトへ InterlockedMax64。上位/下位32bit両方を
+// 使うので、真の64bitアトミックでないと結果が壊れる。結果 = ((width-1)<<32)|(width-1) のはず。
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void CsAtomicMax64(uint3 tid : SV_DispatchThreadID)
+{
+	if (tid.x >= width) return;
+	DescriptorHandle<RWByteAddressBuffer> handle = (DescriptorHandle<RWByteAddressBuffer>)uavIndex;
+	RWByteAddressBuffer buffer = handle;
+	uint64_t value = ((uint64_t)tid.x << 32) | (uint64_t)tid.x;
+	uint64_t original;
+	buffer.InterlockedMax64(0, value, original);
+}
+
 // キューブの6面それぞれへ面番号の色(r = (face+1)/8)を書く(TextureCubeビュー検証用)。Dispatch z=6。
 [shader("compute")]
 [numthreads(8, 8, 1)]

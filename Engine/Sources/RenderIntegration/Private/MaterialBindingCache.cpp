@@ -58,6 +58,18 @@ namespace zen
 		binding.paramOffset = _materials.RegisterBlock(Span<const std::byte>{ block.data(), block.size() });
 		// 生成シェーダを持つマテリアルは PSO を hash で共有解決。無し(既定/palette/v1)は DefaultPipeline。
 		binding.pipeline = _shaders.GetOrCreate(material.SourceHash(), material.PixelShader());
+		// VisBuffer リゾルブ PSO: 既定マテリアル=共有既定 / 生成マテリアル=cook 済み resolve PS。
+		// resolve PS を持たない旧 cook は**無効のまま**(既定へフォールバックすると誤評価になるため。
+		// MeshletPathSupported がレガシー経路へ落とす)。
+		if (material.PixelShader().empty())
+		{
+			binding.resolvePipeline = _shaders.DefaultPipeline(MaterialVertexPath::VisBufferResolve);
+		}
+		else if (!material.ResolveShader().empty())
+		{
+			binding.resolvePipeline = _shaders.GetOrCreate(
+				material.SourceHash(), material.ResolveShader(), MaterialVertexPath::VisBufferResolve);
+		}
 		// 既定マテリアル(生成 PS なし)のパラメータブロックは DefaultMaterialParams(=GpuMaterial 32B)
 		// レイアウト。パストレーサのヒットシェーディングがフル PBR を読める(生成シェーダは近似のみ)。
 		binding.rtDefaultMaterialLayout = material.PixelShader().empty();
@@ -80,7 +92,15 @@ namespace zen
 
 	MeshMaterialBinding MaterialBindingCache::Fallback() const
 	{
-		return MeshMaterialBinding{ _shaders.DefaultPipeline(), _materials.GetFallbackParamOffset() };
+		// 位置指定の集成体初期化は使わない: resolvePipeline フィールド追加時に 2 引数目(paramOffset)が
+		// resolvePipeline へ化け、「非ゼロのゴミ PSO ハンドル=IsValid() 真」で VisBuffer 経路に乗る
+		// バグを踏んだ(SetPipeline の HandlePool assert + フォールバック中のインスタンスが
+		// レガシー/メッシュレット両経路から消えて非表示)。名前付き代入で固定する。
+		MeshMaterialBinding binding{};
+		binding.pipeline = _shaders.DefaultPipeline();
+		binding.paramOffset = _materials.GetFallbackParamOffset();
+		// resolvePipeline は無効のまま=フォールバック中はレガシー経路で描く(MeshletPathSupported が弾く)。
+		return binding;
 	}
 
 	bool MaterialBindingCache::Invalidate(const Guid& guid)

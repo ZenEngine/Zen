@@ -514,7 +514,8 @@ namespace zen
 		}
 
 		// GPUキャプチャ開始を RHI から受けてエディタへトースト通知する(rhi::SetGpuCaptureNotifier のフック)。
-		// severity=1(Success)、リンクをクリックすると .wpix が OS 関連付けアプリ(PIX)で開く。
+		// severity=1(Success)、リンク文言は保存先パスそのもの(どこに保存されたかが一目で分かる)。
+		// クリックすると .wpix が OS 関連付けアプリ(PIX)で開く。
 		void ForwardGpuCaptureToEditor(void* context, StringView filePath, uint32_t /*numFrames*/) noexcept
 		{
 			EditorLinkImpl* link{ static_cast<EditorLinkImpl*>(context) };
@@ -522,7 +523,7 @@ namespace zen
 			{
 				return;
 			}
-			link->SendNotification(1, u8"GPUキャプチャを保存しました", u8"開く", filePath);
+			link->SendNotification(1, u8"GPUキャプチャを保存しました", filePath, filePath);
 		}
 	}
 

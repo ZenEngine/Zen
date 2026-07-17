@@ -26,6 +26,8 @@ namespace zen
 		RtInstance, // 10: エントリ index の色分け(インスタンス/ジオメトリ境界)
 		AmbientSh,  // 11: 現在の拡散アンビエント SH(gi.bakeprobe 前後の比較)
 		Hzb,        // 12: 深度ピラミッド(Hi-Z)。GPU オクルージョンカリングの土台の確認用
+		Meshlet,    // 13: VisBuffer のメッシュレット分割(要 r.VisBuffer 1)。ラスタが何を書いたかが直接見える
+		PipelineAttribution, // 14: どのジオメトリ経路が各画素を描いたか(緑=VisBuffer/メッシュレット 赤=レガシー)
 
 		Count
 	};
@@ -41,6 +43,14 @@ namespace zen
 		RGTextureHandle sceneColorHdr{}; // HDR シーンカラー
 		RGTextureHandle hzb{};           // 深度ピラミッド(Hzb モード。無効 = 未生成)
 		uint32_t hzbMip{ 0 };            // Hzb モードで表示する mip レベル
+		RGTextureHandle visBuffer{};     // VisBuffer(R32_UINT。Meshlet モード。無効 = r.VisBuffer 0 か VisBuffer 経路に入らなかった)
+		// Meshlet モードの GPU 側実値オーバーレイ(S2H 印字)。「args は非ゼロなのに 1 画素も出ない」を
+		// CPU 経由の推測ではなく **シェーダが読んだ値そのもの**で切り分けるための入力。
+		RGBufferHandle meshletCounters{};    // [0]=可視インスタンス数 [4]=合計スロット数(= DrawIndirect count)
+		RGBufferHandle meshletDispatchArgs{}; // uint3 = D3D12_DISPATCH_MESH_ARGUMENTS(グループ数 = 合計スロット数)
+		RGBufferHandle meshletVisibleList{}; // uint2 {instanceIndex, meshletIndex}
+		RGBufferHandle meshletOccludedFlags{}; // per-slot occluded フラグ(debug 赤塗り。無効 = debug off)
+		uint32_t meshletInstancesSrv{ 0xFFFFFFFFu }; // MeshletInstanceGpu 配列(128B)。グラフ外 = bindless index 直渡し
 		// ---- グラフ外リソース(bindless index 直渡し) ----
 		uint32_t tlasSrv{ 0xFFFFFFFFu };        // RT モード用(無効 = RT シーン未構築)
 		uint32_t shadeTableSrv{ 0xFFFFFFFFu };

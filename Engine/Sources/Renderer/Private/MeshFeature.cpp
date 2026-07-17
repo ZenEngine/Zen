@@ -136,6 +136,33 @@ namespace zen
 		}
 	}
 
+	bool MeshletPathSupported(const MeshInstance& instance)
+	{
+		if (instance.mesh == nullptr || !instance.mesh->HasMeshlets())
+		{
+			return false;
+		}
+		// マテリアル未結線(未割り当てモデル等)。submesh が 0 個だと下のループが回らず vacuous true に
+		// なるのを防ぐ(MeshletScene 側は slotMaterials.front() を読む前提)。
+		if (instance.slotMaterials.empty())
+		{
+			return false;
+		}
+		for (const SubMesh& subMesh : instance.mesh->SubMeshes())
+		{
+			if (subMesh.materialSlot >= instance.slotMaterials.size())
+			{
+				return false; // 結線未解決(レガシーも描かない)= 経路差を作らない
+			}
+			const MeshMaterialBinding& binding{ instance.slotMaterials[subMesh.materialSlot] };
+			if (!binding.pipeline.IsValid() || !binding.resolvePipeline.IsValid())
+			{
+				return false; // リゾルブ PSO の無いマテリアル(旧 cook 等)はレガシー描画のまま
+			}
+		}
+		return true;
+	}
+
 	void MeshFeature::CollectDrawPackets(RenderView& view)
 	{
 		const bool wantGBuffer{ view.NeedsDrawList(DrawListTag::GBuffer) };
@@ -181,6 +208,17 @@ namespace zen
 				const StaticMeshRenderResource& mesh{ *instance.mesh };
 				const uint32_t vertexBufferSrv{ _device.GetSrvIndex(mesh.VertexBuffer()) };
 				const rhi::GpuVirtualAddress indexBufferVA{ _device.GetGpuAddress(mesh.IndexBuffer()) };
+				// VisBuffer 経路の view では、メッシュレット経路が描けるインスタンスは GPU 駆動側が描く =
+				// GBuffer と Picking の提出をスキップ(shadow/velocity/selection は従来通り)。
+				// Picking もスキップする理由: ID 再ラスタは深度 EQUAL 前提だが、メッシュレット経路の深度は
+				// DAG 簡約ジオメトリ(LOD cut)+ MS の変換式で書かれておりフル解像度の再ラスタと一致しない
+				// (カーテン等の簡約が効く面で全滅)。代わりに抽出 CS が VisBuffer payload → instance →
+				// pickingId を直引きする(PickingPass の meshlet フォールバック)。
+				const bool meshletCapable{ MeshletPathSupported(instance) };
+				const bool gbufferByMeshletPath{ view.MeshletGBufferSkip() && meshletCapable };
+				// メッシュレットシャドウ有効の view では、対応インスタンスの影は GPU 駆動側
+				// (ライト空間カリング + MS 深度ラスタ)が描く = ShadowDepth 提出をスキップ。
+				const bool shadowByMeshletPath{ view.MeshletShadowSkip() && meshletCapable };
 
 				// ---- GBuffer / ShadowDepth: マテリアル結線がサブメッシュ単位なので同一ループで提出。
 				//      ShadowDepth は PSO 無効/b1=0 の「洗い済み」packet(パス先頭で set-once)。
@@ -203,7 +241,7 @@ namespace zen
 						}
 						push.gMaterialParamOffset = binding.paramOffset;
 
-						if (wantGBuffer)
+						if (wantGBuffer && !gbufferByMeshletPath)
 						{
 							DrawPacket packet{ DrawPacket::CreateDrawIndexed(
 								StringId{ u8"MeshGBuffer" }, binding.pipeline,
@@ -215,7 +253,7 @@ namespace zen
 							packet.SetPushConstants(push);
 							sink.Add(DrawListTag::GBuffer, std::move(packet));
 						}
-						if (wantShadow)
+						if (wantShadow && !shadowByMeshletPath)
 						{
 							DrawPacket packet{ DrawPacket::CreateDrawIndexed(
 								StringId{ u8"MeshShadowDepth" }, rhi::PipelineHandle{},
@@ -241,8 +279,8 @@ namespace zen
 					EmitUniformPackets(sink, DrawListTag::Velocity, StringId{ u8"MeshVelocity" }, mesh, indexBufferVA, push);
 				}
 
-				// ---- Picking: pickingId != 0 のみ。
-				if (wantPicking && instance.pickingId != 0)
+				// ---- Picking: pickingId != 0 のみ(メッシュレット経路は VisBuffer payload 直引きへ)。
+				if (wantPicking && instance.pickingId != 0 && !gbufferByMeshletPath)
 				{
 					PickingPushConstants push{};
 					std::memcpy(&push.gModel, &instance.transform, sizeof(push.gModel));

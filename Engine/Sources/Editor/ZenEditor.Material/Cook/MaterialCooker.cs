@@ -27,6 +27,21 @@ namespace ZenEditor.Material.Cook
     {
         // MeshMaterial.slang(テンプレート)へ差し込む PS エントリ。C++ MaterialShaderCache が PSO 化する。
         private const string PixelEntryPoint = "PsMaterial";
+        // VisBuffer マテリアルリゾルブのエントリ(VisBufferResolve テンプレートへ同じ GeneratedMaterial を差し込む)。
+        private const string ResolveEntryPoint = "PsMaterialResolve";
+
+        // 出力形式の版(内容ハッシュ相当)。resolve PS 追加(v3)のような cook 出力の変更時に上げる =
+        // 既存 cooked が全て自動再 cook される。**エンジン側の共有シェーダモジュール(ZenMaterial /
+        // Material / VisBufferResolve)を変えた時も必ず上げる**(cook キーはマテリアル資産ハッシュ+これだけで、
+        // エンジンシェーダのソースを含まない)。
+        // v4: SurfaceContext に解析的スクリーン微分(uv0Ddx/Ddy 等)追加+UV 未接続サンプルを SampleGrad 化。
+        // v5: 透視補正バリセントリックを near またぎ耐性のロバスト版(clip 空間 Cramer)へ置換
+        //     (VisBufferBarycentric モジュール分離)。旧式は w<=0 頂点で法線/UV/深度が破綻していた。
+        // v6: 頂点フォーマットを量子化(20B: 位置 fp32 / 法線 oct-snorm16 / UV half)。resolve が
+        //     共有デコード ZnShaders.Scene.MeshVertex 経由で読むようになった(VRAM/帯域 37.5% 削減)。
+        // v7: リゾルブ PS にバケット早期棄却(FetchResolveSlotRecord = 最小ロードで担当判定 → 他バケットは
+        //     頂点フェッチ前に discard)。タイル分類+NaN quad kill(VS/CS)はエンジン側のみで cook 非依存。
+        public override string CacheStamp => "7";
 
         public MaterialCooker(IAssetTypeRegistry types) : base(types) { }
 
@@ -45,20 +60,28 @@ namespace ZenEditor.Material.Cook
             // 2) パラメータブロック構築(既定値焼き込み)+ テクスチャ参照表。
             byte[] paramBlock = BuildParamBlock(compiled, out List<CookedMaterialTexture> textures);
 
-            // 3) テンプレートへ差し込んだ PS を DXIL へコンパイル。
+            // 3) テンプレートへ差し込んだ PS を DXIL へコンパイル(G-Buffer 直描き + VisBuffer リゾルブの 2 本)。
+            var shaderCompiler = new MaterialPixelShaderCompiler();
             string pixelSource = ComposePixelShaderSource(compiled);
-            byte[]? dxil = new MaterialPixelShaderCompiler().Compile(pixelSource, PixelEntryPoint, out string log);
+            byte[]? dxil = shaderCompiler.Compile(pixelSource, PixelEntryPoint, out string log);
             if (dxil == null)
             {
                 return AssetCookResult.Fail($"Material PS のコンパイルに失敗: {log}");
             }
+            string resolveSource = ComposeResolveShaderSource(compiled);
+            byte[]? resolveDxil = shaderCompiler.Compile(resolveSource, ResolveEntryPoint, out string resolveLog);
+            if (resolveDxil == null)
+            {
+                return AssetCookResult.Fail($"Material resolve PS のコンパイルに失敗: {resolveLog}");
+            }
 
-            // 4) メタデータ(ZTBS)+ bulk(パラメータブロック / DXIL)を znasset へ。
+            // 4) メタデータ(ZTBS)+ bulk(パラメータブロック / DXIL×2)を znasset へ。
             var cooked = new CookedMaterial
             {
                 SourceHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(compiled.Source))),
                 ParamBlockChunk = 0,
                 PixelShaderChunk = 1,
+                ResolveShaderChunk = 2,
                 Textures = textures,
             };
             byte[] payload = new TaggedBinarySerializer().SerializeRuntime(
@@ -72,7 +95,7 @@ namespace ZenEditor.Material.Cook
             {
                 AssetId = src.AssetId,
                 AssetTypeId = src.AssetTypeId,
-                SchemaVersion = 2,
+                SchemaVersion = 3, // v3 = ResolveShaderChunk 追加(VisBuffer マテリアルリゾルブ)
             };
             // 参照テクスチャをコンテナの Imports セクションへ宣言する。ランタイムの汎用ローダが
             // これを見て被参照アセットを自動ロードする(ResourceManager::LoadResource)。
@@ -87,7 +110,8 @@ namespace ZenEditor.Material.Cook
             {
                 Directory.CreateDirectory(directory);
             }
-            File.WriteAllBytes(context.OutputPath, AssetFile.ToBytes(header, payload, new[] { paramBlock, dxil }));
+            File.WriteAllBytes(context.OutputPath,
+                AssetFile.ToBytes(header, payload, new[] { paramBlock, dxil, resolveDxil }));
 
             // 5) cooked が参照するテクスチャを依存として宣言する。cook-on-resolve(SceneSync)がこれを辿って
             //    依存の RegisterAssetPath も送る(ランタイムの Guid→SRV 解決に必要)。
@@ -158,6 +182,24 @@ namespace ZenEditor.Material.Cook
             sb.AppendLine($"GBufferOut {PixelEntryPoint}(MeshVsOut input)");
             sb.AppendLine("{");
             sb.AppendLine($"    return MeshMaterialPixelStage<{compiled.MaterialTypeName}>(input);");
+            sb.AppendLine("}");
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// 同じ生成マテリアルを VisBufferResolve テンプレートへ差し込んだリゾルブ PS ソースを組み立てる
+        /// (VisBuffer をデコードしてインターポラントを復元し、同一の evalSurface で G-Buffer を書く)。
+        /// </summary>
+        private static string ComposeResolveShaderSource(SlangCompileResult compiled)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("import ZnShaders.Shading.VisBufferResolve;");
+            sb.Append(compiled.Source);
+            sb.AppendLine();
+            sb.AppendLine("[shader(\"pixel\")]");
+            sb.AppendLine($"GBufferOut {ResolveEntryPoint}(VisBufferResolveVsOut input)");
+            sb.AppendLine("{");
+            sb.AppendLine($"    return VisBufferResolvePixelStage<{compiled.MaterialTypeName}>(input);");
             sb.AppendLine("}");
             return sb.ToString();
         }

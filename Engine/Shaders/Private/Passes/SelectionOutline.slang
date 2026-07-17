@@ -5,6 +5,7 @@
 // エッジ検出はジオメトリ非依存(マスクさえ書ければよい)ので、将来メッシュレット化しても
 // 「選択インスタンスをマスクへ描く」パスを差し替えるだけで互換。
 import ZnShaders.Scene.PerView;
+import ZnShaders.Scene.MeshVertex;
 import ZnShaders.Core.FullscreenTriangle;
 
 // push 定数(b0)。マスク描画用(MeshFeature::CollectSelectionMaskPackets が充填)。
@@ -27,8 +28,8 @@ MaskVsOut VsSelectionMask(uint vertexId : SV_VertexID)
 {
     DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)gVertexBufferIndex;
     ByteAddressBuffer vertices = handle;
-    const uint base = gVertexOffsetBytes + vertexId * 32; // 32B ストライド(pos3 + normal3 + uv2)
-    const float3 localPosition = asfloat(vertices.Load3(base));
+    const uint base = gVertexOffsetBytes + vertexId * kMeshVertexStrideBytes; // 32B ストライド(pos3 + normal3 + uv2)
+    const float3 localPosition = LoadMeshVertexPosition(vertices, base);
 
     MaskVsOut output;
     output.position = mul(gViewParams.viewProj, mul(gModel, float4(localPosition, 1.0)));

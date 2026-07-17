@@ -46,7 +46,8 @@ namespace zen
 
 		/**
 		* ハンドル状態から表示色を決める。
-		* hover/active = 純白置換、他ハンドルのドラッグ中 = 完全非表示(α0。呼び出し側が emit をスキップ)。
+		* hover/active = 純白置換。他ハンドルのドラッグ中は **消さずに減光して残す**
+		* (掴んでいる軸は白ハイライトで区別が付くので、ギズモ全体の向きが分かる方が操作しやすい)。
 		*/
 		Rgba ResolveColor(const Rgba& base, bool hovered, bool active, bool anotherActive, float fade)
 		{
@@ -58,7 +59,7 @@ namespace zen
 			}
 			else if (anotherActive)
 			{
-				color.a = 0.0f; // ドラッグ中は他ハンドルを描かない(拘束のガイド線だけ残す)
+				color.a *= 0.6f; // ドラッグ中も他ハンドルを表示(減光のみ。以前は α0 で完全に消えていた)
 			}
 			color.a *= fade;
 			return color;

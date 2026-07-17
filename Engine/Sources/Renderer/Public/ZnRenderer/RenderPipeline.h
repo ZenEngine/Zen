@@ -1,10 +1,12 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/HistoryTexture.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Math/Vector3.h>
 #include <memory>
+#include <unordered_map>
 
 namespace zen
 {
@@ -12,6 +14,11 @@ namespace zen
 	class ClusteredLightCulling;
 	class DirectionalLightFeature;
 	class HistoryDebugPass;
+	class MeshletCullPass;
+	class MeshletScene;
+	class VisBufferPass;
+	class VisBufferSwRasterPass;
+	class VisBufferResolvePass;
 	class ReflectionProbeFeature;
 	class RenderGraph;
 	class RenderScene;
@@ -28,6 +35,7 @@ namespace zen
 	class ProbeBakePass;
 	class SelectionOutlinePass;
 	class CascadedShadowRenderer;
+	class MeshletShadowPass;
 	class LocalShadowRenderer;
 	class SkyAtmosphereFeature;
 	class SkyLightFeature;
@@ -113,11 +121,17 @@ namespace zen
 		void AddSkyAtmospherePasses(RenderGraph& graph, const SkyAtmosphereFeature& sky,
 			const DirectionalLightFeature* directionalLights, SkyLightFeature* skyLight, RenderView& view);
 
+		/** occlusion 判定の集計(256B)を readback して 1 行ログする(occlusionDebug 時のみ)。 */
+		void AddOcclusionProbeReadback(RenderGraph& graph, const struct MeshletCullOutputs& cullOutputs);
+
+	private:
+
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
 		rhi::PipelineHandle _debugLightingSpheresPipeline{}; // ライティング参照スフィア(r.DebugLightingSpheres)
 		std::unique_ptr<CascadedShadowRenderer> _shadowRenderer; // CSM+SDSM(r.Shadow / r.Shadow.Distance。太陽=先頭 DirectionalLight)
 		std::unique_ptr<LocalShadowRenderer> _localShadowRenderer; // スポット/ポイントのシャドウ
+		std::unique_ptr<MeshletShadowPass> _meshletShadowPass;     // メッシュレットシャドウラスタ(r.Shadow.Meshlet)
 		std::unique_ptr<VelocityPass> _velocityPass;     // TAA velocity(動的メッシュのみ・depth EQUAL)
 		std::unique_ptr<TaaPass> _taaPass;               // TAA resolve(r.TAA。履歴は ViewId 毎)
 		std::unique_ptr<BloomPass> _bloomPass;           // Bloom(r.Bloom。TAA 後の HDR へ)
@@ -129,7 +143,14 @@ namespace zen
 		std::unique_ptr<TonemapPass> _tonemapPass;
 		std::unique_ptr<FxaaPass> _fxaaPass;           // FXAA(r.Fxaa で切り替え。トーンマップ後の LDR へ)
 		std::unique_ptr<DebugViewPass> _debugViewPass; // バッファ可視化(r.DebugView で切り替え)
-		std::unique_ptr<HzbPass> _hzbPass;             // 深度ピラミッド(Hi-Z 可視化 / 将来の GPU オクルージョン)
+		std::unique_ptr<HzbPass> _hzbPass;             // 深度ピラミッド(Hi-Z 可視化 + 履歴 Hi-Z 生成。二相時は相1深度から履歴 cur へ 1 本)
+		// VisBuffer オクルージョン用の Hi-Z 履歴(前フレーム Hi-Z を今フレームのカリングが引く)。ViewId ごと。
+		std::unordered_map<uint64_t, HistoryTexture> _visBufferHzbHistories;
+		std::unique_ptr<MeshletScene> _meshletScene;                 // VisBuffer: meshlet GPU シーン(r.VisBuffer)
+		std::unique_ptr<MeshletCullPass> _meshletCullPass;           // VisBuffer: GPU カリング(LOD 選択込み)
+		std::unique_ptr<VisBufferPass> _visBufferPass;               // VisBuffer: HW ラスタ(R32_UINT + 深度)
+		std::unique_ptr<VisBufferSwRasterPass> _visBufferSwRasterPass; // VisBuffer: SW ラスタ(64bit アトミック。r.VisBuffer.SwRaster + 要 Int64Atomics)
+		std::unique_ptr<VisBufferResolvePass> _visBufferResolvePass; // VisBuffer: マテリアルリゾルブ(G-Buffer 書き)
 		std::unique_ptr<GridPass> _gridPass;           // エディタ床グリッド(r.Grid で切り替え)
 		std::unique_ptr<DebugDrawPass> _debugDrawPass; // デバッグ描画フラッシュ(DebugDrawQueue のライン群)
 		std::unique_ptr<GizmoPass> _gizmoPass;         // トランスフォームギズモ(表示は TransformGizmo::SetVisible)
@@ -137,5 +158,9 @@ namespace zen
 		std::unique_ptr<VolumetricCloudsPass> _volumetricCloudsPass; // ボリューメトリック雲(r.VolumetricClouds)
 		std::unique_ptr<ProbeBakePass> _probeBakePass; // DXR プローブベイク(gi.bakeprobe。SH をアンビエントへ差し替え)
 		std::unique_ptr<PathTracerPass> _pathTracerPass; // リファレンス・パストレーサ(r.PathTracer。DXR 必須)
+
+		// occlusion 判定集計の readback リング(256B×4スロット。in-flight より深く読む。r.VisBuffer.OcclusionDebug)。
+		rhi::BufferHandle _occlusionProbeReadback{};
+		uint64_t _occlusionProbeFrame{ 0 };
 	};
 }

@@ -289,7 +289,12 @@ namespace ZenEditor.Material.Compiler
                 BinaryExpr b => $"{EmitExpr(b.Left)} {OpString(b.Op)} {EmitExpr(b.Right)}",
                 CallExpr call => $"{call.Function}({string.Join(", ", call.Args.Select(EmitExpr))})",
                 ConvertExpr cv => ConvertCode(EmitExpr(cv.Operand), cv.Operand.Type, cv.Type),
-                TextureSampleExpr tex => $"sampleBindless2D(params.{ResolveTexture(tex)}, {EmitExpr(tex.Uv)})",
+                // UV 未接続(= 素の ctx.uv0)は解析的勾配版(SampleGrad)へ。VisBuffer リゾルブでも三角形境界で
+                // ミップ選択が破綻しない。グラフで加工した UV は従来の暗黙微分版(ラスタでは正確・リゾルブでは
+                // 近似 = ノード微分か SampleLevel 強制が要る既知の残課題。REAC 2025 Capcom スライド 35 の tier 分け)。
+                TextureSampleExpr tex => tex.Uv is TexCoordExpr
+                    ? $"sampleBindless2D(ctx, params.{ResolveTexture(tex)})"
+                    : $"sampleBindless2D(params.{ResolveTexture(tex)}, {EmitExpr(tex.Uv)})",
                 SwizzleExpr sw => $"{EmitExpr(sw.Operand)}.{sw.Mask}",
                 _ => "0.0",
             };

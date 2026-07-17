@@ -58,8 +58,10 @@ namespace ZenEditor.App.Plugins.Contributions
 
         private async Task DumpAndOpenAsync()
         {
-            // ランタイム(C++ Paths::SavedDirectory)は Engine/Saved に書く(プロジェクトの Saved ではない)。
-            string savedDir = Path.Combine(EditorPaths.EngineDir, "Saved");
+            // ランタイムは --project 経由で Paths::ProjectSavedDirectory() = {Project}/Saved へ書く。
+            // エディタの SavedDir もプロジェクトロード時は {Project}/Saved なので一致する
+            // (EditorPaths.EngineDir はエディタ bin = AppContext.BaseDirectory なので保存先には使えない)。
+            string savedDir = EditorPaths.SavedDir;
             string jsonPath = Path.Combine(savedDir, "RenderGraphDump.json");
             DateTime before = File.Exists(jsonPath) ? File.GetLastWriteTimeUtc(jsonPath) : DateTime.MinValue;
 
@@ -91,8 +93,10 @@ namespace ZenEditor.App.Plugins.Contributions
             }
             await Task.Delay(100); // 書き込み完了の猶予
 
-            string viewerExe = Path.Combine(EditorPaths.EngineDir,
-                "Tools", "RenderGraphViewer", "bin", "Release", "net8.0", "RenderGraphViewer.exe");
+            // RenderGraphViewer は Engine/binaries/tools へデプロイされる(csproj の OutputPath。
+            // Sharpmake.Application.exe 等と同じ場所)= **実エンジンルート**基準(SavedDir とは別系統)。
+            string viewerExe = Path.Combine(ResolveEngineDir(),
+                "binaries", "tools", "RenderGraphViewer.exe");
             if (!File.Exists(viewerExe))
             {
                 ShowError($"RenderGraphViewer が見つかりません(要ビルド): {viewerExe}");
@@ -152,6 +156,23 @@ namespace ZenEditor.App.Plugins.Contributions
         private void ShowError(string message)
         {
             _toasts.Show(new Toast { Message = message, Severity = ToastSeverity.Error });
+        }
+
+        /// <summary>
+        /// RenderGraphViewer(Engine/Tools 配下)を見つけるための **実エンジンルート**。
+        /// <see cref="EditorPaths.EngineDir"/> はエディタ bin(AppContext.BaseDirectory)なので使えない。
+        /// ランタイムの <c>RuntimeLocator</c> と同じく「<c>binaries/win64</c> を含む祖先」を上方向探索する。
+        /// </summary>
+        private static string ResolveEngineDir()
+        {
+            for (DirectoryInfo? d = new DirectoryInfo(AppContext.BaseDirectory); d != null; d = d.Parent)
+            {
+                if (Directory.Exists(Path.Combine(d.FullName, "binaries", "win64")))
+                {
+                    return d.FullName;
+                }
+            }
+            return AppContext.BaseDirectory;
         }
     }
 }

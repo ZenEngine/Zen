@@ -16,6 +16,7 @@
 //    SpecularD/V/F + Lambert(DeferredLighting と同一の応答=参照比較が成立する)。
 //  - ロシアンルーレット(3 バウンス以降)+ 任意のファイアフライ・クランプ(radianceClamp>0)。
 import ZnShaders.Scene.PerView;
+import ZnShaders.Scene.MeshVertex;
 import ZnShaders.Core.Math;
 import ZnShaders.Core.View;
 import ZnShaders.Core.Color;
@@ -194,15 +195,18 @@ PtSurface FetchSurface(uint entryIndex, uint primitiveIndex, float2 bary,
     const uint i1 = LoadTriangleIndex(indices, a.w, b.x, primitiveIndex * 3 + 1);
     const uint i2 = LoadTriangleIndex(indices, a.w, b.x, primitiveIndex * 3 + 2);
 
-    const float3 p0 = asfloat(vertices.Load3(a.y + i0 * 32));
-    const float3 p1 = asfloat(vertices.Load3(a.y + i1 * 32));
-    const float3 p2 = asfloat(vertices.Load3(a.y + i2 * 32));
-    const float3 n0 = asfloat(vertices.Load3(a.y + i0 * 32 + 12));
-    const float3 n1 = asfloat(vertices.Load3(a.y + i1 * 32 + 12));
-    const float3 n2 = asfloat(vertices.Load3(a.y + i2 * 32 + 12));
-    const float2 uv0 = asfloat(vertices.Load2(a.y + i0 * 32 + 24));
-    const float2 uv1 = asfloat(vertices.Load2(a.y + i1 * 32 + 24));
-    const float2 uv2 = asfloat(vertices.Load2(a.y + i2 * 32 + 24));
+    const MeshVertex v0 = LoadMeshVertex(vertices, a.y + i0 * kMeshVertexStrideBytes);
+    const MeshVertex v1 = LoadMeshVertex(vertices, a.y + i1 * kMeshVertexStrideBytes);
+    const MeshVertex v2 = LoadMeshVertex(vertices, a.y + i2 * kMeshVertexStrideBytes);
+    const float3 p0 = v0.position;
+    const float3 p1 = v1.position;
+    const float3 p2 = v2.position;
+    const float3 n0 = v0.normal;
+    const float3 n1 = v1.normal;
+    const float3 n2 = v2.normal;
+    const float2 uv0 = v0.uv;
+    const float2 uv1 = v1.uv;
+    const float2 uv2 = v2.uv;
 
     const float w = 1.0 - bary.x - bary.y;
     const float2 uv = uv0 * w + uv1 * bary.x + uv2 * bary.y;

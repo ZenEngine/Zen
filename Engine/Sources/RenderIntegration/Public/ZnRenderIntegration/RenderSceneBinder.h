@@ -97,6 +97,12 @@ namespace zen
 		void OnEntityDestroyed(EntityId id, Entity& entity) override;
 		void OnComponentRemoving(EntityId id, Entity& entity, EntityComponent& component) override;
 
+		/**
+		* entity の**完成**(component が全て付き、値も適用済み)。Engine 内で組み立てた entity
+		* (Prefab の実体化など)を描画へ乗せる。OnComponentAdded ではフィールドがまだ初期値なので使えない。
+		*/
+		void OnEntityReady(EntityId id, Entity& entity) override;
+
 	private:
 		/** 1 component ぶんの描画側 handle(kind で使い分け)。 */
 		struct ComponentBinding final

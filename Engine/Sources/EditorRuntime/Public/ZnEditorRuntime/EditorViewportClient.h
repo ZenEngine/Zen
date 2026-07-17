@@ -29,6 +29,9 @@ namespace zen
 		void SetCameraPose(const Vector3f& position, float yawRadians, float pitchRadians, float fovYRadians) override;
 		[[nodiscard]] bool GetCameraPose(Vector3f& outPosition, float& outYawRadians,
 			float& outPitchRadians, float& outFovYRadians) const override;
+		void RequestFrameSelected() override { _hasPendingFrameSelected = true; }
+		[[nodiscard]] bool TryConsumePendingFrameSelected() override;
+		void FocusOn(const Vector3f& center, float distance) override;
 
 		// IWindowEventListener(入力のみ。リサイズは無視)。戻り値=消費したか(InputReply)。
 		void OnWindowResized(PlatformBaseWindow&, uint32_t, uint32_t) override {}
@@ -72,6 +75,8 @@ namespace zen
 		uint32_t _pendingPickX{ 0 };
 		uint32_t _pendingPickY{ 0 };
 		uint8_t _pendingPickModifiers{ 0 };
+		// 保留中の「選択をフレーム」要求(F キー。ブリッジが bounds を計算してカメラを寄せる)。
+		bool _hasPendingFrameSelected{ false };
 		// 保留中のエディタコマンド転送(Ctrl+Z/Y。フォーカスがビューポートにある間のエディタ操作を届ける)
 		std::vector<PendingEditorCommand> _pendingEditorCommands{};
 	};

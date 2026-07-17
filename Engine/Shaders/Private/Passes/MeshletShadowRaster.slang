@@ -1,0 +1,109 @@
+// メッシュレットシャドウ深度ラスタ(HW メッシュシェーダ)。カリングが出した可視メッシュレットを
+// ライト空間(**標準 Z**・CSM ortho / スポット・ポイント透視)で depth-only 描画する。VisBuffer ラスタと
+// 同じ「1 グループ = 1 スロット・DispatchMeshIndirect 1 コマンド」だが、payload/ハイブリッド分類/
+// slotBase は持たない(シャドウは深度だけ書ければよく、可視リストの中身は使い捨て)。
+//
+// - depth-only(CSM/スポット): PS 無し(パイプラインが PS を持たない)。
+// - 距離マップ(ポイント 6 面): PsMeshletShadowDistance が正規化距離を R16F へ書く
+//   (レガシー ShadowDistance.slang の PS と同じ量 = ライティング側の比較と互換)。
+//
+// 出典: REAC 2025 Capcom スライド 51-66(シャドウのメッシュレット化。SW ラスタ+深度再投影の
+// 二相オクルーダまで込みで 6.7ms→2.3ms)。Zen はまず HW MS の depth-only + ライト空間カリング
+// (ortho LOD = シャドウテクセル基準)から入る(SW 32bit アトミック/二相オクルーダは後続)。
+
+// データ契約(インスタンスレコード/メッシュレットヘッダ/可視リスト)は共有モジュールに一元化。
+import ZnShaders.Scene.MeshletGpuScene;
+import ZnShaders.Scene.MeshVertex;
+
+// パス定数(b2)。C++ は生成ミラー(MeshletShadowRaster.MsMeshletShadowRaster.g.h)を充填する。
+struct MeshletShadowRasterConstants
+{
+    float4x4 viewProj;    // world → ライト clip(標準 Z: near=0)
+
+    float3 lightPosition; // 距離マップ(ポイント面)用。depth-only は未使用
+    float invRange;       // 1 / 減衰半径(距離の正規化)
+
+    uint visibleListSrv;  // raw: uint2 {instanceIndex, meshletIndex}(詰め後の密リスト)
+    uint instancesSrv;    // MeshletInstanceGpu 配列(128B)
+    uint visibleMeshletCapacity; // タイル化 dispatch の端数グループ判定
+    uint countersSrv;     // カリングの counters(byte8 = 相1の生存クラスタ数)。相2 追記の slotBase 用
+
+    uint slotBaseFromCounters; // 1 = slot に counters[byte8] を足す(相2 = 密リストの追記領域 [n1,n1+n2) を描く)
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
+};
+ConstantBuffer<MeshletShadowRasterConstants> gMeshletShadowRaster : register(b2);
+
+// worldPos はポイント距離 PS が使う(かつ Slang の「SV_Position 単独だと out vertices 修飾が落ちる」
+// 既知バグの回避を兼ねる。VisBufferRaster.slang 参照)。
+struct MeshletShadowVertex
+{
+    float4 position : SV_Position;
+    float3 positionWorld : WORLD_POS;
+};
+
+// 1 グループ = 1 スロット(= 可視メッシュレット 1 個)。VisBuffer ラスタと同じスレッド構成。
+[numthreads(128, 1, 1)]
+[outputtopology("triangle")]
+[shader("mesh")]
+void MsMeshletShadowRaster(
+    uint3 groupId : SV_GroupID,
+    uint3 groupThreadId : SV_GroupThreadID,
+    OutputVertices<MeshletShadowVertex, kMeshletMaxVertices> outVertices,
+    OutputIndices<uint3, kMeshletMaxTriangles> outTriangles)
+{
+    // 相2(二相 render-once の復活分)は密リストの追記領域 [n1, n1+n2) を描くため、slot に
+    // counters[byte8](= 相1の生存数 n1)を足す(VisBufferRaster と同じ規約)。
+    uint slotBase = 0;
+    if (gMeshletShadowRaster.slotBaseFromCounters != 0)
+    {
+        ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gMeshletShadowRaster.countersSrv;
+        slotBase = counters.Load(8);
+    }
+    const uint slot = slotBase + FlatTiledGroupIndex(groupId);
+    const uint thread = groupThreadId.x;
+    const bool overflow = (slot >= gMeshletShadowRaster.visibleMeshletCapacity);
+
+    const uint2 visible = LoadVisibleListEntry(gMeshletShadowRaster.visibleListSrv, overflow ? 0 : slot);
+    const bool empty = overflow || (visible.y == kEmptyMeshlet); // カリング済み or 端数グループ
+
+    const MeshletInstanceRecord instance =
+        LoadMeshletInstance(gMeshletShadowRaster.instancesSrv, empty ? 0 : visible.x);
+    ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
+    const uint4 header = LoadMeshletHeader(meshletData, empty ? 0 : visible.y);
+
+    const uint vertexCount = empty ? 0 : MeshletVertexCount(header);
+    const uint triangleCount = empty ? 0 : MeshletTriangleCount(header);
+
+    // SetMeshOutputCounts は 1 グループ 1 回だけ(空きスロットも 0,0 を宣言して通す)。
+    SetMeshOutputCounts(vertexCount, triangleCount);
+
+    if (thread < vertexCount)
+    {
+        const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, thread);
+        ByteAddressBuffer vertices = (DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv;
+        const float3 positionLocal = LoadMeshVertexPosition(vertices, globalVertex * kMeshVertexStrideBytes);
+        const float3 positionWorld = TransformPoint(instance, positionLocal);
+
+        MeshletShadowVertex vertex;
+        vertex.position = mul(gMeshletShadowRaster.viewProj, float4(positionWorld, 1.0));
+        vertex.positionWorld = positionWorld;
+        outVertices[thread] = vertex;
+    }
+
+    if (thread < triangleCount)
+    {
+        // シャドウは CullMode::None(片面キャスターも拾う)なので、ミラーの巻き順補正は不要。
+        outTriangles[thread] = LoadMeshletTriangle(
+            meshletData, instance.trianglesOffsetBytes, header, thread, false);
+    }
+}
+
+// ポイントライト距離マップ(正規化距離 = length/range)。レガシー PsShadowDistance と同一の量を返す
+// (ライティング側の比較サンプリングは経路差を知らない)。
+[shader("pixel")]
+float PsMeshletShadowDistance(MeshletShadowVertex vertex) : SV_Target0
+{
+    return length(vertex.positionWorld - gMeshletShadowRaster.lightPosition) * gMeshletShadowRaster.invRange;
+}

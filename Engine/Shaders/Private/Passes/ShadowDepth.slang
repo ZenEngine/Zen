@@ -6,6 +6,7 @@
 // 深度は**標準 Z(近=0/far=1)**: ortho は深度が線形で reverse-Z の精度優位が無く、
 // バイアス符号を一般的な正の規約に保てる。パンケーキングは PSO 側 depthClipEnable=false で行う。
 import ZnShaders.Scene.PerView;
+import ZnShaders.Scene.MeshVertex;
 
 // b0: MeshGBuffer(ZnShaders.Shading.Material)の MeshPushConstants と同一レイアウト(80B)。
 cbuffer MeshPushConstants : register(b0)
@@ -28,8 +29,8 @@ ShadowVsOut VsShadowDepth(uint vertexId : SV_VertexID)
     // bindless 頂点 pull(32B = pos3 + normal3 + uv2)。位置だけ読む。
     DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)gVertexBufferIndex;
     ByteAddressBuffer vertices = handle;
-    const uint base = gVertexOffsetBytes + vertexId * 32;
-    const float3 localPosition = asfloat(vertices.Load3(base));
+    const uint base = gVertexOffsetBytes + vertexId * kMeshVertexStrideBytes;
+    const float3 localPosition = LoadMeshVertexPosition(vertices, base);
 
     ShadowVsOut output;
     // gViewParams.viewProj = このカスケードのライト viewProj(ShadowPass が transient で供給)。

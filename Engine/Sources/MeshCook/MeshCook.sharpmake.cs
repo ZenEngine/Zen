@@ -27,5 +27,13 @@ namespace Zen
             conf.AddPrivateDependency<FileSystemProject>(target); // Archive(BinaryWriter/Reader)
             conf.AddPrivateDependency<CoreProject>(target);
         }
+
+        public override void ConfigureWin64(Configuration conf, CommonTarget target)
+        {
+            base.ConfigureWin64(conf, target);
+
+            // meshlet 生成と LOD 簡約(BuildMeshlets.cpp)。プレビルド静的 lib(win64 のみ)。
+            conf.AddPrivateDependency<MeshoptimizerProject>(target);
+        }
     }
 }
