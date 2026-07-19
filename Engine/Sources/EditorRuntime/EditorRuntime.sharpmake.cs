@@ -36,6 +36,8 @@ namespace Zen
             conf.AddPrivateDependency<RenderIntegrationProject>(target);
             // SceneSyncWorldApplier がコンポーネント blob の読みに TaggedBinaryReader を使う。
             conf.AddPrivateDependency<AssetProject>(target);
+            // EditorViewportClient のゲームパッドナビ(IGamepadDevice ポーリング)。
+            conf.AddPrivateDependency<InputProject>(target);
         }
     }
 }

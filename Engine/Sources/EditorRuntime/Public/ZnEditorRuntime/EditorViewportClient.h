@@ -9,15 +9,29 @@
 
 namespace zen
 {
+	namespace input
+	{
+		class InputSystem;
+		class InputMappingContext;
+	}
+
 	/**
 	* エディタのフライ/オービット視点。`IViewportClient`(CameraState 所有 + Update)+ `IWindowEventListener`
 	* (Maya: Alt+LMB orbit / Alt+MMB pan / Alt+RMB dolly、UE: RMB look + RMB中 WASD フライ、wheel dolly)。
+	* RMB 不要の単独ナビも持つ: 矢印キー(↑↓=前後/←→=左右ストレイフ/PageUp・Down=上下)と
+	* ゲームパッド(左スティック=前後左右/トリガ=上下/右スティック=視点/LB=高速)。
+	* パッドはデバイスを触らず、BindInput で注入された InputSystem のアクション値を読むだけ
+	* (ポーリングは EngineLoop の 1 箇所。UI フォーカス中は UI 側コンテキストが consume して届かない)。
 	* 担当 ViewportContext は ViewportId で疎結合(render 側が id で対応付け)。dll-export はファクトリ関数で行う。
 	*/
 	class EditorViewportClient final : public IViewportClient, public IWindowEventListener
 	{
 	public:
+		EditorViewportClient();
+		~EditorViewportClient() override; // 登録したマッピングコンテキストを InputSystem から外す
+
 		// IViewportClient
+		void BindInput(input::InputSystem& input) override;
 		void Update(float deltaSeconds) override;
 		[[nodiscard]] CameraState& Camera() override { return _camera; }
 		[[nodiscard]] const CameraState& Camera() const override { return _camera; }
@@ -41,6 +55,7 @@ namespace zen
 		InputReply OnMouseWheel(PlatformBaseWindow& window, float deltaX, float deltaY) override;
 
 	private:
+		void ApplyGamepad(float deltaSeconds, Vector3f& move, bool& fast); // パッド入力を移動/視点へ加算
 		void ApplyRotation();          // _yaw/_pitch → _camera.rotation
 		void Look(float dx, float dy); // その場回転
 		void Orbit(float dx, float dy);
@@ -60,6 +75,16 @@ namespace zen
 		bool _moveUp{ false };
 		bool _moveDown{ false };
 		bool _fast{ false };
+		// 矢印キー移動(RMB 不要の単独ナビ)
+		bool _arrowForward{ false };
+		bool _arrowBack{ false };
+		bool _arrowLeft{ false };
+		bool _arrowRight{ false };
+		bool _pageUp{ false };
+		bool _pageDown{ false };
+		// ゲームパッドナビ(BindInput で結線。アクション値を読むだけ・デバイス非所有)
+		input::InputSystem* _input{ nullptr };
+		std::unique_ptr<input::InputMappingContext> _padContext{};
 		// 修飾/ボタン状態
 		bool _altDown{ false };
 		bool _ctrlDown{ false };      // ピックの修飾(トグル選択)用。キー自体は消費しない

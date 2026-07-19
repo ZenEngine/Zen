@@ -6,6 +6,7 @@
 #include <ZnAppCore/Window.h>
 #include <ZnUi/ImGuiRenderer.h>
 #include "ConsoleWindow.h"
+#include "RenderGraphDebugWindow.h"
 #include "UiBatchRenderer.h"
 #include <ZnRhi/Rhi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
@@ -174,6 +175,13 @@ namespace
 	zen::ConsoleCommand g_cmdDumpRenderGraph{ u8"rendergraph.dump",
 		u8"次フレームのRenderGraph構造を Saved/RenderGraphDump.json へ出力(Tools/RenderGraphViewerで可視化)",
 		[](zen::Span<const zen::StringView>) { g_dumpRenderGraph = true; } };
+
+	// RenderGraph の実機 introspection パネル(パス一覧 + culled 可視化 + リソース + ヒープレイアウト)。
+	// 表示中だけ Compile 後にスナップショットを取る(非表示時はコストゼロ)。
+	bool g_renderGraphDebugOpen{ false };
+	zen::ConsoleCommand g_cmdRenderGraphDebug{ u8"rendergraph.debug",
+		u8"RenderGraph デバッグパネルの表示/非表示(パス/culled/リソース/ヒープレイアウト)",
+		[](zen::Span<const zen::StringView>) { g_renderGraphDebugOpen = !g_renderGraphDebugOpen; } };
 }
 
 namespace zen
@@ -410,6 +418,16 @@ namespace zen
 				g_consoleMode = ConsoleDisplayMode::Closed;
 			}
 		}
+		// RenderGraph デバッグパネル(前フレームの Compile スナップショットを表示。今フレームのグラフは
+		// この時点でまだ構築されていない)。ウィンドウは遅延生成(非表示時はメモリも持たない)。
+		if (g_renderGraphDebugOpen)
+		{
+			if (_renderGraphDebug == nullptr)
+			{
+				_renderGraphDebug = std::make_unique<RenderGraphDebugWindow>();
+			}
+			_renderGraphDebug->Draw(&g_renderGraphDebugOpen);
+		}
 
 		RenderGraph renderGraph{ *_device, *_resourcePool, _profiler.get(), _taskSystem };
 
@@ -499,6 +517,14 @@ namespace zen
 			}
 		}
 
+		// ImGui のフレーム確定+動的フォントテクスチャの生成/更新(単一スレッド=構築時)。
+		// GameUi/ImGui 両パスの記録ラムダは描画のみになる(並列記録ワーカーからの
+		// CreateTexture/Submit はデバイスのスレッディング契約違反=間欠クラッシュの原因だった)。
+		if (_imgui != nullptr)
+		{
+			_imgui->PrepareRender();
+		}
+
 		// ゲームUI(ZnUiCore の DrawList)を合成結果へ重ねる(ImGui より先=エディタUIが常に最前面)。
 		if (_gameUiDrawList != nullptr && !_gameUiDrawList->IsEmpty() && _imgui != nullptr)
 		{
@@ -546,6 +572,12 @@ namespace zen
 			});
 
 		renderGraph.Compile();
+
+		// デバッグパネル表示中はコンパイル結果をスナップショット(次フレームの ImGui 構築が読む)。
+		if (g_renderGraphDebugOpen && _renderGraphDebug != nullptr)
+		{
+			renderGraph.BuildDebugSnapshot(_renderGraphDebug->Snapshot());
+		}
 
 		// グラフ構造のダンプ(コンソール `rendergraph.dump` 要求時のみ。Tools/RenderGraphViewerで可視化)。
 		if (g_dumpRenderGraph)

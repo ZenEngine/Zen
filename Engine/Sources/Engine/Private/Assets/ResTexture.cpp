@@ -1,5 +1,8 @@
 #include <ZnEngine/Assets/ResTexture.h>
-#include <ZnTextureCook/CookedTexture.h>
+#include <ZnTextureCook/TextureProduct.h>
+#include <ZnTextureCook/TextureCook.products.generated.h>
+#include <ZnAsset/AssetFile.h>
+#include <ZnAsset/ProductBlob.h>
 #include <utility>
 
 namespace zen
@@ -19,25 +22,32 @@ namespace zen
 
 	bool ResTexture::Serialize(const ResourceLoadContext& ctx)
 	{
-		// cooked 形式(payload=w/h/mip/format, bulk=BC7/RGBA8 ピクセル)は ZnTextureCook が真実。path 経由で復号する
-		// (guid は ResourceManager がヘッダから設定済み)。ctx.payload は使わない=texture は独自形式で bulk を要すため。
-		CookedTextureData cooked{};
-		if (!ReadCookedTexture(ctx.path, cooked) || cooked.data.empty())
+		// product blob('ZPRB' + TextureProduct)を直読みする(中間構造体なし)。version 不一致(レイアウト
+		// 変更/旧形式)は Open 失敗 = 再 cook 対象。ピクセルは bulk チャンク参照(payload に埋めない)。
+		const std::optional<ProductBlobView> view{ ProductBlobView::Open<TextureProduct>(
+			ctx.payload, ProductTraits<TextureProduct>::kVersion) };
+		if (!view)
 		{
 			return false;
 		}
-		_width = cooked.width;
-		_height = cooked.height;
-		switch (cooked.format)
+		const TextureProduct& product{ view->Root<TextureProduct>() };
+		if (product.pixelChunk >= ctx.header.bulkChunks.size()
+			|| !ReadAssetBulkChunk(ctx.path, ctx.header.bulkChunks[product.pixelChunk], _pixels)
+			|| _pixels.empty())
 		{
-		case CookedTextureFormat::Bc7Unorm: _format = rhi::TextureFormat::Bc7Rgba_Unorm; break;
-		case CookedTextureFormat::Bc1Unorm: _format = rhi::TextureFormat::Bc1Rgba_Unorm; break;
-		case CookedTextureFormat::Bc3Unorm: _format = rhi::TextureFormat::Bc3Rgba_Unorm; break;
-		case CookedTextureFormat::Bc5Unorm: _format = rhi::TextureFormat::Bc5Rg_Unorm; break;
-		default:                            _format = rhi::TextureFormat::R8G8B8A8_Unorm; break;
+			return false;
 		}
-		_srgb = cooked.srgb;
-		_pixels = std::move(cooked.data); // CPU ピクセルは保持する(GPU 化の源泉はブリッジ層が引く)
+		_width = product.width;
+		_height = product.height;
+		_srgb = product.srgb;
+		switch (static_cast<TextureProductFormat>(product.format))
+		{
+		case TextureProductFormat::Bc7Unorm: _format = rhi::TextureFormat::Bc7Rgba_Unorm; break;
+		case TextureProductFormat::Bc1Unorm: _format = rhi::TextureFormat::Bc1Rgba_Unorm; break;
+		case TextureProductFormat::Bc3Unorm: _format = rhi::TextureFormat::Bc3Rgba_Unorm; break;
+		case TextureProductFormat::Bc5Unorm: _format = rhi::TextureFormat::Bc5Rg_Unorm; break;
+		default:                             _format = rhi::TextureFormat::R8G8B8A8_Unorm; break;
+		}
 		return true;
 	}
 }

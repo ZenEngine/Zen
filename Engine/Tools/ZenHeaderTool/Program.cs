@@ -78,6 +78,8 @@ internal static class Program
             }
 
             string generatedPath = Path.Combine(moduleDir, "Private", $"{moduleName}.generated.cpp");
+            string schemaPath = Path.Combine(sourcesRoot, "..", "Intermediate", "Generated", "Schema",
+                $"{moduleName}.schema.json");
             if (reflectedTypes.Count == 0)
             {
                 // リフレクト型が無くなったモジュールの生成物は消す。
@@ -86,22 +88,72 @@ internal static class Program
                     File.Delete(generatedPath);
                     Console.WriteLine($"deleted: {generatedPath}");
                 }
+                if (File.Exists(schemaPath))
+                {
+                    File.Delete(schemaPath);
+                    Console.WriteLine($"deleted: {schemaPath}");
+                }
                 continue;
             }
 
-            string content = CodeGenerator.Generate(moduleDir, reflectedTypes);
+            // product レイアウト(ZNSTRUCT(Product))。計算失敗は他のパースエラーと同じ扱い。
+            Dictionary<string, ProductTypeLayout> productLayouts;
+            try
+            {
+                productLayouts = ProductLayout.ComputeAll(reflectedTypes);
+            }
+            catch (ParseException exception)
+            {
+                Console.Error.WriteLine(exception.Message);
+                hasErrors = true;
+                continue;
+            }
+
+            string content = CodeGenerator.Generate(moduleDir, reflectedTypes, productLayouts);
             totalTypes += reflectedTypes.Count;
 
             // 内容が同じなら書かない(タイムスタンプを変えずリビルドを防ぐ)。
-            if (File.Exists(generatedPath) && File.ReadAllText(generatedPath) == content)
+            if (!File.Exists(generatedPath) || File.ReadAllText(generatedPath) != content)
             {
-                continue;
+                Directory.CreateDirectory(Path.GetDirectoryName(generatedPath)!);
+                File.WriteAllText(generatedPath, content);
+                ++generatedFiles;
+                Console.WriteLine($"generated: {generatedPath} ({reflectedTypes.Count} types)");
             }
 
-            Directory.CreateDirectory(Path.GetDirectoryName(generatedPath)!);
-            File.WriteAllText(generatedPath, content);
-            ++generatedFiles;
-            Console.WriteLine($"generated: {generatedPath} ({reflectedTypes.Count} types)");
+            // <Module>.products.generated.h(ProductTraits。Public 配下=モジュール外からも include 可)。
+            string? productsHeaderPath = FindProductsHeaderPath(moduleDir, moduleName);
+            if (productLayouts.Count > 0)
+            {
+                if (productsHeaderPath == null)
+                {
+                    Console.Error.WriteLine($"error: module '{moduleName}' has product structs but no Public include root.");
+                    hasErrors = true;
+                    continue;
+                }
+                string productsHeader = CodeGenerator.GenerateProductsHeader(moduleDir, reflectedTypes, productLayouts);
+                if (!File.Exists(productsHeaderPath) || File.ReadAllText(productsHeaderPath) != productsHeader)
+                {
+                    File.WriteAllText(productsHeaderPath, productsHeader);
+                    ++generatedFiles;
+                    Console.WriteLine($"generated: {productsHeaderPath} ({productLayouts.Count} products)");
+                }
+            }
+            else if (productsHeaderPath != null && File.Exists(productsHeaderPath))
+            {
+                File.Delete(productsHeaderPath);
+                Console.WriteLine($"deleted: {productsHeaderPath}");
+            }
+
+            // schema.json(言語境界の単一真実源。エディタ側 source generator が消費する)。
+            string schema = SchemaGenerator.Generate(moduleName, sourcesRoot, reflectedTypes, productLayouts);
+            if (!File.Exists(schemaPath) || File.ReadAllText(schemaPath) != schema)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(schemaPath)!);
+                File.WriteAllText(schemaPath, schema);
+                ++generatedFiles;
+                Console.WriteLine($"generated: {schemaPath}");
+            }
         }
 
         if (hasErrors)
@@ -111,6 +163,18 @@ internal static class Program
 
         Console.WriteLine($"ZenHeaderTool: {totalTypes} reflected types, {generatedFiles} files updated.");
         return 0;
+    }
+
+    /** products.generated.h の置き場(Public 配下の公開 include ルート直下)。Public 無しは null。 */
+    private static string? FindProductsHeaderPath(string moduleDir, string moduleName)
+    {
+        string publicDir = Path.Combine(moduleDir, "Public");
+        if (!Directory.Exists(publicDir))
+        {
+            return null;
+        }
+        string includeRoot = Directory.EnumerateDirectories(publicDir).FirstOrDefault() ?? publicDir;
+        return Path.Combine(includeRoot, $"{moduleName}.products.generated.h");
     }
 
     private static IEnumerable<string> EnumerateHeaders(string moduleDir)

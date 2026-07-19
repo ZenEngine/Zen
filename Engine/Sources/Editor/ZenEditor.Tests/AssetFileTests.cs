@@ -31,7 +31,7 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void Roundtrip_ScalarsAndImports()
+        public void Roundtrip_ScalarsAndImportMap()
         {
             var header = new AssetFileHeader
             {
@@ -41,9 +41,9 @@ namespace ZenEditor.Tests
                 InputHash = Hash(1),
                 PayloadHash = Hash(100),
             };
-            header.Imports.Add(new AssetId(1, 2));
-            header.Imports.Add(new AssetId(3, 4));
-            header.SoftReferences.Add(new AssetId(5, 6));
+            header.Imports.Add(new AssetImport(new AssetId(1, 2), 0x77, AssetRefKind.Hard));
+            header.Imports.Add(new AssetImport(new AssetId(3, 4), AssetRefKind.EditorOnly));
+            header.Imports.Add(new AssetImport(new AssetId(5, 6), AssetRefKind.Soft));
 
             AssetFile.Save(_path, header, ReadOnlySpan<byte>.Empty);
 
@@ -51,8 +51,32 @@ namespace ZenEditor.Tests
             Assert.Equal(header.AssetId, read.AssetId);
             Assert.Equal(header.AssetTypeId, read.AssetTypeId);
             Assert.Equal(header.SchemaVersion, read.SchemaVersion);
-            Assert.Equal(new[] { new AssetId(1, 2), new AssetId(3, 4) }, read.Imports.ToArray());
-            Assert.Equal(new[] { new AssetId(5, 6) }, read.SoftReferences.ToArray());
+            Assert.False(read.IsProduct);
+            Assert.Equal(header.Imports, read.Imports); // kind/expectedType 込みで一致
+        }
+
+        [Fact]
+        public void Roundtrip_ExportsRegistryMetaCustomVersions_AndProductFlag()
+        {
+            var header = new AssetFileHeader
+            {
+                AssetId = AssetId.New(),
+                AssetTypeId = 5,
+                SchemaVersion = 0xC0FFEE, // product では ProductVersion スロット
+                IsProduct = true,
+                RegistryMeta = new byte[] { 0x5A, 0x54, 0x46, 0x53, 1, 0 }, // 空 ZTFS
+            };
+            header.Exports.Add(new AssetExport(0, 5, 0, 0, 0, 1234));
+            header.Exports.Add(new AssetExport(1, 9, 0, 2, 1234, 10));
+            header.CustomVersions.Add(new AssetCustomVersion(0xAB, 3));
+
+            AssetFile.Save(_path, header, new byte[] { 1, 2, 3 });
+
+            Assert.True(AssetFile.TryReadHeader(_path, out AssetFileHeader read));
+            Assert.True(read.IsProduct);
+            Assert.Equal(header.Exports, read.Exports);
+            Assert.Equal(header.CustomVersions, read.CustomVersions);
+            Assert.Equal(header.RegistryMeta, read.RegistryMeta);
         }
 
         [Fact]
@@ -127,7 +151,7 @@ namespace ZenEditor.Tests
         public void TryReadHeader_DoesNotDependOnPayloadSize()
         {
             var header = new AssetFileHeader { AssetId = AssetId.New(), AssetTypeId = 9 };
-            header.Imports.Add(new AssetId(7, 8));
+            header.Imports.Add(new AssetImport(new AssetId(7, 8), AssetRefKind.Hard));
 
             // payload が巨大でも header 読みは前方の数百バイトしか触らない。
             byte[] bigPayload = new byte[5 * 1024 * 1024];
@@ -135,7 +159,7 @@ namespace ZenEditor.Tests
 
             Assert.True(AssetFile.TryReadHeader(_path, out AssetFileHeader read));
             Assert.Equal(9u, read.AssetTypeId);
-            Assert.Equal(new[] { new AssetId(7, 8) }, read.Imports.ToArray());
+            Assert.Equal(new AssetId(7, 8), Assert.Single(read.Imports).Id);
         }
 
         [Fact]

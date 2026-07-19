@@ -8,6 +8,7 @@
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
+#include <ZnEngine/Debug/ComponentVisualizer.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/World.h>
@@ -190,6 +191,9 @@ namespace zen
 							raw = _applier->ToNativeRaw(raw);
 						}
 						_renderBinding.SetSelectedEntities(
+							Span<const uint64_t>{ entityRaws.data(), entityRaws.size() });
+						// コンポーネント可視化(viz.Mode=選択中のみ)の選択セットも同じ場所で差し替える。
+						WorldDebugVisualizer::Get().SetSelectedEntities(
 							Span<const uint64_t>{ entityRaws.data(), entityRaws.size() });
 						ZEN_LOG(LogSceneSync, Info, u8"[Selection] エディタから選択セットを受信: {Count} 件", count);
 						_selectedNatives = std::move(entityRaws); // 複数選択ドラッグの対象セット

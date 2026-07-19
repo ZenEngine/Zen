@@ -38,93 +38,46 @@ namespace ZenEditor.Core.Assets
     }
 
     /// <summary>
-    /// 全 .znasset のペイロードを <see cref="AssetReferenceScanner"/> で走査して参照グラフを作る。
-    /// デシリアライズ無し(ヘッダ+ペイロード読み+タグ歩き)なので全走査でも軽い。スナップショット方式
-    /// (開くたび/Refresh で作り直し)にして、増分無効化の複雑さを持たない。
+    /// 参照グラフの読み口(リファレンスビューア用)。実体は <see cref="AssetIndexService"/>(AssetSystemV2 §8)
+    /// — 依存/逆参照は**索引だけ**から作り、payload は開かない(P11。payload を読むのは索引の更新時のみ)。
     /// </summary>
     public sealed class AssetReferenceService
     {
-        private readonly IAssetRegistry _registry;
-        private readonly IContentMount _mount;
+        private readonly AssetIndexService _index;
 
-        public AssetReferenceService(IAssetRegistry registry, IContentMount mount)
+        public AssetReferenceService(AssetIndexService index)
         {
-            _registry = registry;
-            _mount = mount;
+            _index = index;
         }
 
-        /// <summary>
-        /// 参照グラフを構築する。索引の列挙(UI スレッド前提)だけ同期で行い、ファイル走査は背景へ。
-        /// </summary>
+        /// <summary>参照グラフを構築する(索引の差分更新 → Links の転置のみ。全 payload 走査はしない)。</summary>
         public async Task<AssetReferenceSnapshot> BuildSnapshotAsync()
         {
-            // ContentDatabase.Enumerate は UI スレッド前提(非ロック読み)なので、ここで実体化してから背景へ。
-            var targets = new List<(AssetRecord Record, string RealPath)>();
-            var records = new Dictionary<AssetId, AssetRecord>();
-            foreach (AssetRecord record in _registry.Enumerate())
-            {
-                // .cs 等の「id を持たない索引項目」は対象外。
-                if (!record.AssetId.IsValid
-                    || !record.Path.EndsWith(AssetFile.Extension, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-                records[record.AssetId] = record;
-                if (_mount.TryResolve(record.Path, out string real) && !string.IsNullOrEmpty(real))
-                {
-                    targets.Add((record, real));
-                }
-            }
+            IReadOnlyList<AssetIndexService.Entry> entries = await _index.RefreshAsync();
 
-            return await Task.Run(() =>
+            var records = new Dictionary<AssetId, AssetRecord>(entries.Count);
+            var dependencies = new Dictionary<AssetId, IReadOnlyList<AssetId>>(entries.Count);
+            var referencers = new Dictionary<AssetId, List<AssetId>>();
+            foreach (AssetIndexService.Entry entry in entries)
             {
-                var dependencies = new Dictionary<AssetId, IReadOnlyList<AssetId>>(targets.Count);
-                foreach ((AssetRecord record, string real) in targets)
+                records[entry.Id] = new AssetRecord(entry.Path, entry.Id, entry.TypeId);
+                if (entry.Links.Count > 0)
                 {
-                    HashSet<AssetId> found = ScanFile(real);
-                    found.Remove(record.AssetId); // 自己参照(自 id の混入)は依存に数えない
-                    if (found.Count > 0)
-                    {
-                        dependencies[record.AssetId] = found.ToArray();
-                    }
-                }
-
-                // 逆引き(被参照)はここで一度だけ転置する。
-                var referencers = new Dictionary<AssetId, List<AssetId>>();
-                foreach ((AssetId source, IReadOnlyList<AssetId> deps) in dependencies)
-                {
-                    foreach (AssetId target in deps)
+                    dependencies[entry.Id] = entry.Links.ToArray();
+                    foreach (AssetId target in entry.Links)
                     {
                         if (!referencers.TryGetValue(target, out List<AssetId>? list))
                         {
                             referencers[target] = list = new List<AssetId>();
                         }
-                        list.Add(source);
+                        list.Add(entry.Id);
                     }
                 }
-                return new AssetReferenceSnapshot(
-                    records,
-                    dependencies,
-                    referencers.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<AssetId>)kv.Value.ToArray()));
-            });
-        }
-
-        private static HashSet<AssetId> ScanFile(string realPath)
-        {
-            try
-            {
-                if (!AssetFile.TryReadHeader(realPath, out AssetFileHeader header))
-                {
-                    return new HashSet<AssetId>();
-                }
-                byte[] payload = AssetFile.ReadPayload(realPath, header);
-                return AssetReferenceScanner.ScanPayload(payload);
             }
-            catch (Exception)
-            {
-                // 読み取り中の書き込み衝突・削除等。1 ファイル分を欠いてもビューア全体は成立する。
-                return new HashSet<AssetId>();
-            }
+            return new AssetReferenceSnapshot(
+                records,
+                dependencies,
+                referencers.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<AssetId>)kv.Value.ToArray()));
         }
     }
 }

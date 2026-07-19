@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/SkinningFeature.h>
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/SpotLightFeature.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
@@ -39,6 +40,9 @@ namespace zen
 
 		[[nodiscard]] MeshFeature& GetMeshFeature() noexcept { return *_meshFeature; }
 		[[nodiscard]] const MeshFeature& GetMeshFeature() const noexcept { return *_meshFeature; }
+		// const 側も非 const 参照を返す(描画パス=const RenderScene 経由で dispatch を積むため。
+		// GetMeshletScene と同じ理由)。
+		[[nodiscard]] SkinningFeature& GetSkinningFeature() const noexcept { return *_skinning; }
 		[[nodiscard]] PointLightFeature& GetPointLightFeature() noexcept { return *_pointLights; }
 		[[nodiscard]] const PointLightFeature& GetPointLightFeature() const noexcept { return *_pointLights; }
 		[[nodiscard]] SpotLightFeature& GetSpotLightFeature() noexcept { return *_spotLights; }
@@ -76,6 +80,7 @@ namespace zen
 
 	private:
 		std::unique_ptr<MeshFeature> _meshFeature;
+		std::unique_ptr<SkinningFeature> _skinning; // コンピュートスキニング(pre-skinning cache)
 		std::unique_ptr<PointLightFeature> _pointLights;
 		std::unique_ptr<SpotLightFeature> _spotLights;
 		std::unique_ptr<DirectionalLightFeature> _directionalLights;

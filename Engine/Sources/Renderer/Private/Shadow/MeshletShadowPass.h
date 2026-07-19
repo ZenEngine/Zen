@@ -53,6 +53,10 @@ namespace zen
 		RGBufferReadAccess meshDispatchArgs{};
 		uint32_t instancesSrv{ 0 };
 		uint32_t capacity{ 0 };
+		// 真 SDSM(GPU フィット): 有効時、MS は viewProj を CPU 定数でなくこのバッファ
+		// (cascadeFitOffsetBytes ブロックの列 4 本)から読む。無効 = 従来の viewProj 定数。
+		RGBufferReadAccess cascadeFit{};
+		uint32_t cascadeFitOffsetBytes{ 0 };
 	};
 
 	/**
@@ -70,9 +74,14 @@ namespace zen
 		MeshletShadowPass(const MeshletShadowPass&) = delete;
 		MeshletShadowPass& operator=(const MeshletShadowPass&) = delete;
 
-		/** シャドウ raster パスの builder で cull 出力を Read 宣言する。capacity 0 は無効(execute は no-op)。 */
+		/**
+		* シャドウ raster パスの builder で cull 出力を Read 宣言する。capacity 0 は無効(execute は no-op)。
+		* cascadeFit 有効時(真 SDSM)は viewProj をフィットバッファ(cascadeFitOffsetBytes ブロック)から
+		* 読む宣言も併せて行う(ExecuteDepth の viewProj 引数は未使用になる)。
+		*/
 		[[nodiscard]] MeshletShadowDraw Declare(RasterPassBuilder& builder,
-			const MeshletScene& scene, const MeshletCullOutputs& cull) const;
+			const MeshletScene& scene, const MeshletCullOutputs& cull,
+			RGBufferHandle cascadeFit = {}, uint32_t cascadeFitOffsetBytes = 0) const;
 
 		/** depth-only 追記(CSM カスケード/スポット)。パスの深度ターゲットへ DispatchMeshIndirect 1 発。 */
 		void ExecuteDepth(const RenderGraphRegistry& registry, const MeshletShadowDraw& draw,

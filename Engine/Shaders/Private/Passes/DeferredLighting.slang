@@ -32,6 +32,20 @@ struct LightingPassConstants
     uint envBrdfLutIndex;       // split-sum 第 2 項 LUT(RG16F、UV=(NoV, roughness))
     uint prefilteredMipCount;
 
+    // ローカル反射プローブ(GpuReflectionProbe 96B × count の raw バッファ。ready のみ・サイズ降順)。
+    // 影響形状(Sphere/Box)内をペインターズ合成(後勝ち=小プローブ優先)、範囲外はスカイ IBL へフェード。
+    uint reflectionProbeBufferIndex;
+    uint reflectionProbeCount;
+    // クラスタ割り当て(useClusters かつ有効時。無効 = 全プローブをブルート走査)。
+    uint clusterProbeCountIndex;
+    uint clusterProbeIndicesIndex;
+
+    uint maxProbesPerCluster;
+    // SSR term(RGBA16F: rgb=放射輝度, a=信頼度)。反射の**最上層**(プローブ/スカイの上)。無効 = Off。
+    uint ssrReflectionIndex;
+    uint _iblPad1;
+    uint _iblPad2;
+
     // スポットライト(GpuSpotLight 配列 SRV=64B)。ポイントと同型でクラスタ/ブルート走査する。
     uint spotLightBufferIndex;
     uint spotLightCount;
@@ -48,6 +62,14 @@ struct LightingPassConstants
     float shadowNormalBiasScale; // 法線オフセット = texelWorldSize × これ
     float shadowDistance;        // 以遠はシャドウをフェードアウト
     float shadowInvResolution;   // 1/解像度(PCF のテクセル UV)
+
+    // 真 SDSM(GPU フィット): カスケード行列/texel/分割を CPU 定数でなく GPU フィットバッファから読む
+    // (同フレームの CsShadowCascadeFit が書く = CPU 側 shadowMatrices/TexelSizes/Splits は未充填)。
+    // 0xFFFFFFFF = 無効(従来の定数)。レイアウトは ShadowCascadeFit.slang(256B/cascade)。
+    uint shadowFitSrv;
+    uint _shadowPad0;
+    uint _shadowPad1;
+    uint _shadowPad2;
 
     // ---- Clustered Deferred(useClusters=1 でポイントライトを froxel リスト走査。0=全ライトブルート) ----
     uint useClusters;
@@ -148,11 +170,44 @@ float SampleShadowPcf(uint mapIndex, float2 uv, float receiverDepth, float texel
 // 指定カスケードでの遮蔽率(1=lit)。outCoverage = max(|ndc.xy|)(選択・ブレンド判定用)。
 // 法線オフセットバイアス: 受光点をカスケードのテクセルサイズに比例して法線方向へ押し出し、
 // 斜面のシャドウアクネを防ぐ(バイアスがテクセル密度へ自動追従)。
+// 真 SDSM モードか(カスケード行列/texel/分割は GPU フィットバッファが真実)。
+bool UseShadowFit()
+{
+    return gLightingConstants.shadowFitSrv != 0xFFFFFFFFu;
+}
+
+// フィットバッファのカスケード far 分割距離(+68。ShadowCascadeFit.slang のレイアウト)。
+float ShadowCascadeSplit(uint cascade)
+{
+    if (UseShadowFit())
+    {
+        ByteAddressBuffer fit = (DescriptorHandle<ByteAddressBuffer>)gLightingConstants.shadowFitSrv;
+        return asfloat(fit.Load(cascade * 256 + 68));
+    }
+    return gLightingConstants.shadowSplits[cascade];
+}
+
 float SampleCascade(uint cascade, float3 worldPos, float3 N, out float coverage)
 {
-    const float texelWorld = gLightingConstants.shadowTexelSizes[cascade];
-    const float3 biased = worldPos + N * (texelWorld * gLightingConstants.shadowNormalBiasScale);
-    const float4 clip = mul(gLightingConstants.shadowMatrices[cascade], float4(biased, 1.0)); // ortho なので w=1
+    float texelWorld = gLightingConstants.shadowTexelSizes[cascade];
+    float4 clip;
+    if (UseShadowFit())
+    {
+        ByteAddressBuffer fit = (DescriptorHandle<ByteAddressBuffer>)gLightingConstants.shadowFitSrv;
+        const uint base = cascade * 256;
+        texelWorld = asfloat(fit.Load(base + 64));
+        const float3 biasedFit = worldPos + N * (texelWorld * gLightingConstants.shadowNormalBiasScale);
+        const float4 col0 = asfloat(fit.Load4(base + 0));
+        const float4 col1 = asfloat(fit.Load4(base + 16));
+        const float4 col2 = asfloat(fit.Load4(base + 32));
+        const float4 col3 = asfloat(fit.Load4(base + 48));
+        clip = col0 * biasedFit.x + col1 * biasedFit.y + col2 * biasedFit.z + col3;
+    }
+    else
+    {
+        const float3 biased = worldPos + N * (texelWorld * gLightingConstants.shadowNormalBiasScale);
+        clip = mul(gLightingConstants.shadowMatrices[cascade], float4(biased, 1.0)); // ortho なので w=1
+    }
     coverage = max(abs(clip.x), abs(clip.y));
     if (coverage >= 1.0 || clip.z <= 0.0 || clip.z >= 1.0)
     {
@@ -172,7 +227,7 @@ uint SelectShadowCascade(float viewDepth)
     [unroll]
     for (uint cascade = 0; cascade < 4; ++cascade)
     {
-        if (cascade < count && viewDepth <= gLightingConstants.shadowSplits[cascade])
+        if (cascade < count && viewDepth <= ShadowCascadeSplit(cascade))
         {
             return cascade;
         }
@@ -207,8 +262,8 @@ float ComputeSunShadow(float3 worldPos, float3 N, float viewDepth, float2 pixel)
 
     // 分割境界ディザ: スライス末尾 20% の帯で、ブレンド率を閾値に確率昇格。
     {
-        const float splitFar = gLightingConstants.shadowSplits[cascade];
-        const float splitNear = (cascade == 0) ? 0.0 : gLightingConstants.shadowSplits[cascade - 1];
+        const float splitFar = ShadowCascadeSplit(cascade);
+        const float splitNear = (cascade == 0) ? 0.0 : ShadowCascadeSplit(cascade - 1);
         const float blendStart = lerp(splitNear, splitFar, 0.8);
         if (viewDepth > blendStart && cascade + 1 < count)
         {
@@ -368,6 +423,167 @@ FullscreenVsOut VsDeferredLighting(uint id : SV_VertexID)
     return MakeFullscreenTriangleVertex(id);
 }
 
+//----------------------------------------------------------------------
+// ローカル反射プローブ(Sphere/Box 影響形状・ネスト対応)
+//
+// CPU が**影響サイズ降順**に詰めた配列を順に走査し、lerp のペインターズ合成(後勝ち)で累積する。
+// 大→小の順なので「大きい部屋プローブの内側に置いた小プローブが勝つ」ネストが自然に成立する。
+// 重みは境界の内側 transitionDistance 幅で 1→0 のフェード(境界の継ぎ目なし)。
+//----------------------------------------------------------------------
+
+struct ReflectionProbeRecord // GpuReflectionProbe(96B)のミラー。レイアウトは C++ と一致必須
+{
+    float3 position;
+    float invTransition;
+    float3 boxHalfExtents;
+    uint shape;          // 0=Sphere 1=Box(shapeAndMips 下位 8bit)
+    uint mipCount;       // per-probe prefiltered mip 数(解像度可変。shapeAndMips bit8-15)
+    float3 basisRight;
+    float influenceRadius;
+    float3 basisUp;
+    uint prefilteredCubeSrv;
+    float3 basisForward;
+    uint shSrv;
+    float3 captureOffsetWorld; // キャプチャ点 - position(パララックスの視点)
+    float brightness;
+};
+
+ReflectionProbeRecord LoadReflectionProbe(uint bufferIndex, uint probeIndex)
+{
+    ByteAddressBuffer buffer = (DescriptorHandle<ByteAddressBuffer>)bufferIndex;
+    const uint base = probeIndex * 96;
+    ReflectionProbeRecord record;
+    record.position = asfloat(buffer.Load3(base + 0));
+    record.invTransition = asfloat(buffer.Load(base + 12));
+    record.boxHalfExtents = asfloat(buffer.Load3(base + 16));
+    const uint shapeAndMips = buffer.Load(base + 28);
+    record.shape = shapeAndMips & 0xFF;
+    record.mipCount = (shapeAndMips >> 8) & 0xFF;
+    record.basisRight = asfloat(buffer.Load3(base + 32));
+    record.influenceRadius = asfloat(buffer.Load(base + 44));
+    record.basisUp = asfloat(buffer.Load3(base + 48));
+    record.prefilteredCubeSrv = buffer.Load(base + 60);
+    record.basisForward = asfloat(buffer.Load3(base + 64));
+    record.shSrv = buffer.Load(base + 76);
+    record.captureOffsetWorld = asfloat(buffer.Load3(base + 80));
+    record.brightness = asfloat(buffer.Load(base + 92));
+    return record;
+}
+
+// 影響重み(0=範囲外 〜 1=完全内側)。境界から transitionDistance 内側でフェードする。
+float ComputeReflectionProbeWeight(ReflectionProbeRecord probe, float3 worldPos)
+{
+    if (probe.shape == 0)
+    {
+        // Sphere: 半径境界からのフェード。
+        const float distance = length(worldPos - probe.position);
+        return saturate((probe.influenceRadius - distance) * probe.invTransition);
+    }
+    // Box: プローブローカル(basis = 回転の転置)での各軸残距離の最小 = 最も境界に近い軸でフェード。
+    const float3 offset = worldPos - probe.position;
+    const float3 local = abs(float3(
+        dot(probe.basisRight, offset), dot(probe.basisUp, offset), dot(probe.basisForward, offset)));
+    const float3 remain = probe.boxHalfExtents - local;
+    return saturate(min(remain.x, min(remain.y, remain.z)) * probe.invTransition);
+}
+
+/**
+* パララックス補正: キューブマップは**キャプチャ点から見た方向**の記録なので、そのまま反射方向で引くと
+* 映り込みが受光面の位置に追従しない(壁に寄っても映り込みが動かない)。影響形状(Sphere/Box)を
+* プロキシジオメトリとして反射レイ(worldPos + t·R)を内側から交差させ、キャプチャ点(= プローブ位置)
+* から交点への方向でキューブを引く。重み > 0(= 形状の内側)でのみ呼ばれる前提(交差 t は常に正)。
+*/
+float3 ParallaxCorrectReflection(ReflectionProbeRecord probe, float3 worldPos, float3 reflectionDir)
+{
+    if (probe.shape == 0)
+    {
+        // Sphere: |o + t·d| = r の正根(o = キャプチャ点相対の始点、d = 単位方向)。
+        const float3 origin = worldPos - probe.position;
+        const float b = dot(origin, reflectionDir);
+        const float c = dot(origin, origin) - probe.influenceRadius * probe.influenceRadius;
+        const float t = -b + sqrt(max(b * b - c, 0.0));
+        // 方向 = 交点 - キャプチャ点(captureOffset で撮影位置がずれていても視点が一致する)。
+        return origin + reflectionDir * t - probe.captureOffsetWorld; // 正規化不要(キューブ引きは方向のみ)
+    }
+    // Box: プローブローカルへ回し、AABB [-h, +h] からの脱出 t(slab 法の遠側)を取る。
+    // 方向成分 0 は ±inf に発散するが max/min が自然に無視する(IEEE)。
+    const float3 offset = worldPos - probe.position;
+    const float3 localPos = float3(
+        dot(probe.basisRight, offset), dot(probe.basisUp, offset), dot(probe.basisForward, offset));
+    const float3 localDir = float3(
+        dot(probe.basisRight, reflectionDir), dot(probe.basisUp, reflectionDir), dot(probe.basisForward, reflectionDir));
+    const float3 planeA = (probe.boxHalfExtents - localPos) / localDir;
+    const float3 planeB = (-probe.boxHalfExtents - localPos) / localDir;
+    const float3 furthest = max(planeA, planeB);
+    const float t = min(furthest.x, min(furthest.y, furthest.z));
+    const float3 hitLocal = localPos + localDir * t;
+    // ローカル交点をワールドへ戻し、キャプチャ点からの方向にする。
+    return probe.basisRight * hitLocal.x + probe.basisUp * hitLocal.y + probe.basisForward * hitLocal.z
+        - probe.captureOffsetWorld;
+}
+
+/**
+* ローカルプローブ込みのアンビエント(拡散放射照度 + 鏡面プリフィルタ)。スカイを基底レイヤーに、
+* サイズ降順のプローブを重み lerp で上へ重ねる。skySpecularVisibility はスカイ項のみに掛ける
+* (プローブはシーンを焼いているので空可視率で減衰させない)。
+*/
+void EvaluateAmbientIbl(float3 worldPos, float3 N, float3 reflectionDir, float roughness, uint clusterIndex,
+    float4 ssr, float3 skyIrradiance, float3 skySpecular, float skySpecularVisibility,
+    out float3 outIrradiance, out float3 outSpecular)
+{
+    outIrradiance = skyIrradiance;
+    outSpecular = skySpecular * skySpecularVisibility;
+    if (gLightingConstants.reflectionProbeBufferIndex == kInvalidResourceIndex)
+    {
+        // プローブ無しでも SSR は最上層として効く(信頼度 lerp)。
+        outSpecular = lerp(outSpecular, ssr.rgb, ssr.a);
+        return;
+    }
+
+    // クラスタリスト(useClusters 時)か全プローブブルートか。どちらもリスト順 = サイズ降順が保存
+    // されている(カリング CS が配列順 append)ので、ペインターズ合成(後勝ち)がそのまま成立する。
+    const bool clustered = clusterIndex != 0xFFFFFFFFu
+        && gLightingConstants.clusterProbeCountIndex != kInvalidResourceIndex;
+    uint loopCount = gLightingConstants.reflectionProbeCount;
+    if (clustered)
+    {
+        DescriptorHandle<ByteAddressBuffer> cntHandle = (DescriptorHandle<ByteAddressBuffer>)gLightingConstants.clusterProbeCountIndex;
+        ByteAddressBuffer probeCounts = cntHandle;
+        loopCount = min(probeCounts.Load(clusterIndex * 4), gLightingConstants.maxProbesPerCluster);
+    }
+
+    // クラスタリストのハンドルはループ外で 1 回(clustered=false のときは未使用のまま)。
+    ByteAddressBuffer probeIndices = (DescriptorHandle<ByteAddressBuffer>)
+        (clustered ? gLightingConstants.clusterProbeIndicesIndex : gLightingConstants.reflectionProbeBufferIndex);
+    for (uint i = 0; i < loopCount; ++i)
+    {
+        uint probeIndex = i;
+        if (clustered)
+        {
+            probeIndex = probeIndices.Load((clusterIndex * gLightingConstants.maxProbesPerCluster + i) * 4);
+        }
+        const ReflectionProbeRecord probe = LoadReflectionProbe(gLightingConstants.reflectionProbeBufferIndex, probeIndex);
+        const float weight = ComputeReflectionProbeWeight(probe, worldPos);
+        if (weight <= 0.0)
+        {
+            continue;
+        }
+        DescriptorHandle<TextureCube<float4>> cubeHandle = (DescriptorHandle<TextureCube<float4>>)probe.prefilteredCubeSrv;
+        TextureCube<float4> prefiltered = cubeHandle;
+        // パララックス補正した方向 + per-probe の mip 数(解像度可変)で引く。
+        const float3 correctedDir = ParallaxCorrectReflection(probe, worldPos, reflectionDir);
+        const float probeMip = roughness * float(max(probe.mipCount, 1) - 1);
+        const float3 probeSpecular = prefiltered.SampleLevel(gIblLinearClampSampler, correctedDir, probeMip).rgb
+            * probe.brightness;
+        const float3 probeIrradiance = EvaluateIrradianceSh(probe.shSrv, N) * probe.brightness;
+        outSpecular = lerp(outSpecular, probeSpecular, weight);
+        outIrradiance = lerp(outIrradiance, probeIrradiance, weight);
+    }
+
+    // SSR = 反射の最上層(信頼度 lerp)。外れた画素は上で合成したプローブ/スカイが残る = 層構造。
+    outSpecular = lerp(outSpecular, ssr.rgb, ssr.a);
+}
+
 [shader("pixel")]
 float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
 {
@@ -444,26 +660,44 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
     {
         diffuseIrradiance = EvaluateIrradianceSh(gLightingConstants.skyIrradianceShIndex, N);
     }
-    const float3 diffuseIbl = diffuseColor * diffuseIrradiance;
-
-    // ---- スペキュラ IBL(プリフィルタ済みキューブ × EnvBRDF LUT・split-sum)。キューブが無ければ 0。
-    float3 specularIbl = float3(0.0, 0.0, 0.0);
-    if (gLightingConstants.prefilteredEnvIndex != kInvalidResourceIndex
-        && gLightingConstants.envBrdfLutIndex != kInvalidResourceIndex)
+    // ---- スペキュラのスカイ基底(プリフィルタ済みキューブ)。ローカルプローブが上へ重なる。 ----
+    const float3 reflectionDir = reflect(-viewDir, N);
+    const float specularMip = roughness * float(gLightingConstants.prefilteredMipCount - 1);
+    float3 skySpecularRadiance = float3(0.0, 0.0, 0.0);
+    if (gLightingConstants.prefilteredEnvIndex != kInvalidResourceIndex)
     {
         DescriptorHandle<TextureCube<float4>> envHandle = (DescriptorHandle<TextureCube<float4>>)gLightingConstants.prefilteredEnvIndex;
         TextureCube<float4> prefilteredEnv = envHandle;
+        skySpecularRadiance = prefilteredEnv.SampleLevel(gIblLinearClampSampler, reflectionDir, specularMip).rgb;
+    }
+
+    // ---- ローカル反射プローブ合成(サイズ降順のペインターズ = ネスト対応)。拡散はボリューム/スカイの
+    //      結果を基底に、鏡面はスカイ放射輝度を基底に、影響内のプローブが lerp で上書きする。
+    //      空可視率はスカイ項のみに掛ける(プローブはシーンを焼いている=空遮蔽の概念が既に入っている)。 ----
+    float3 ambientIrradiance;
+    float3 ambientSpecularRadiance;
+    const uint ambientClusterIndex = gLightingConstants.useClusters != 0
+        ? ComputeClusterIndex(pixel, depth) : 0xFFFFFFFFu;
+    float4 ssrReflection = float4(0.0, 0.0, 0.0, 0.0);
+    if (gLightingConstants.ssrReflectionIndex != kInvalidResourceIndex)
+    {
+        Texture2D<float4> ssrTex = (DescriptorHandle<Texture2D<float4>>)gLightingConstants.ssrReflectionIndex;
+        ssrReflection = ssrTex.Load(int3(pixel, 0));
+    }
+    EvaluateAmbientIbl(worldPos, N, reflectionDir, roughness, ambientClusterIndex,
+        ssrReflection, diffuseIrradiance, skySpecularRadiance, skyVisibility,
+        ambientIrradiance, ambientSpecularRadiance);
+    const float3 diffuseIbl = diffuseColor * ambientIrradiance;
+
+    // ---- スペキュラ IBL(合成済み放射輝度 × EnvBRDF LUT・split-sum)。LUT が無ければ 0。 ----
+    // 屋内のシーン映り込みの残り(プローブ範囲外)は SSR 導入で解く方針(スカイ項は空可視率で減衰済み)。
+    float3 specularIbl = float3(0.0, 0.0, 0.0);
+    if (gLightingConstants.envBrdfLutIndex != kInvalidResourceIndex)
+    {
         DescriptorHandle<Texture2D<float2>> lutHandle = (DescriptorHandle<Texture2D<float2>>)gLightingConstants.envBrdfLutIndex;
         Texture2D<float2> envBrdfLut = lutHandle;
-
-        const float3 r = reflect(-viewDir, N);
-        const float mip = roughness * float(gLightingConstants.prefilteredMipCount - 1);
-        const float3 prefiltered = prefilteredEnv.SampleLevel(gIblLinearClampSampler, r, mip).rgb;
         const float2 envBrdf = envBrdfLut.SampleLevel(gIblLinearClampSampler, float2(nDotV, roughness), 0);
-        // 空可視率で遮蔽: プリフィルタキューブは空のみ(シーン遮蔽なし)なので、屋内では
-        // グレージング角のフレネルが青被りを作る。プローブの空可視率で物理的に減衰させる。
-        // 屋内のシーン映り込みはフォールバックせず SSR/ローカルプローブ導入で解く(UE と同じ方針)。
-        specularIbl = prefiltered * (f0 * envBrdf.x + envBrdf.y) * skyVisibility;
+        specularIbl = ambientSpecularRadiance * (f0 * envBrdf.x + envBrdf.y);
     }
 
     // AO はディフューズ/スペキュラ両方へ乗算(スペキュラ遮蔽の高品質化=SO 項は将来)。

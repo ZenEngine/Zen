@@ -1,3 +1,4 @@
+using ZenEditor.Core.Serialization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Core.Assets;
 using ZenEditor.Material.Compiler;
@@ -14,9 +15,11 @@ namespace ZenEditor.Material
         // 新インスタンスを再代入するので、PropertyChanged → AssetManager の自動 dirty 購読 →
         // 未保存マーク、が成立する(プレーン auto-property だと dirty にならない)。
         [ObservableProperty]
+        [ZField(1)]
         public partial MaterialGraphDocument Graph { get; set; } = new();
 
         [ObservableProperty]
+        [ZField(2)]
         public partial MaterialCompileArtifact Compiled { get; set; } = new();
 
         public MaterialGraph ToGraph() => Graph.ToGraph();

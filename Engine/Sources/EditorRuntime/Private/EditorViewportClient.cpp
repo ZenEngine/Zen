@@ -1,5 +1,6 @@
 #include <ZnEditorRuntime/EditorViewportClient.h>
 #include <ZnRenderCore/TransformGizmo.h>
+#include <ZnInput/InputSystem.h>
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Math/Quaternion.h>
 
@@ -16,6 +17,76 @@ namespace zen
 		constexpr float kWheelFactor{ 0.15f };        // ホイール1ノッチの前進量 = 基準距離 * これ
 		constexpr float kMinWheelReference{ 1.0f };   // ホイール速度の基準距離の下限(近接/貫通後も動けるように)
 		constexpr float kMinFocusDistance{ 0.05f };
+		constexpr float kPadStickDeadZone{ 0.24f }; // スティックの遊び(DeadZone modifier のカットオフ)
+		constexpr float kPadTriggerDeadZone{ 0.1f };
+		constexpr float kPadLookRate{ 2.5f };       // 右スティック全倒しの視点回転速度(rad/s)
+
+		// エディタカメラのアクション名(BindInput で登録し Update で読む)
+		constexpr const char8_t* kActionPadMoveForward{ u8"editorCamera.padMoveForward" };
+		constexpr const char8_t* kActionPadMoveRight{ u8"editorCamera.padMoveRight" };
+		constexpr const char8_t* kActionPadMoveUp{ u8"editorCamera.padMoveUp" };
+		constexpr const char8_t* kActionPadLookYaw{ u8"editorCamera.padLookYaw" };
+		constexpr const char8_t* kActionPadLookPitch{ u8"editorCamera.padLookPitch" };
+		constexpr const char8_t* kActionPadFast{ u8"editorCamera.padFast" };
+	}
+
+	EditorViewportClient::EditorViewportClient() = default;
+
+	EditorViewportClient::~EditorViewportClient()
+	{
+		if (_input != nullptr && _padContext != nullptr)
+		{
+			_input->RemoveMappingContext(*_padContext);
+		}
+	}
+
+	void EditorViewportClient::BindInput(input::InputSystem& inputSystem)
+	{
+		_input = &inputSystem;
+
+		const auto registerAxisAction{ [&inputSystem](const char8_t* const name)
+		{
+			inputSystem.RegisterAction(input::InputActionDesc{
+				.name = String{ name }, .valueType = input::InputActionValueType::Axis1D });
+		} };
+		registerAxisAction(kActionPadMoveForward);
+		registerAxisAction(kActionPadMoveRight);
+		registerAxisAction(kActionPadMoveUp);
+		registerAxisAction(kActionPadLookYaw);
+		registerAxisAction(kActionPadLookPitch);
+		inputSystem.RegisterAction(input::InputActionDesc{
+			.name = String{ kActionPadFast }, .valueType = input::InputActionValueType::Bool });
+
+		// 左スティック=前後左右、トリガ=上下(RT 上昇 / LT 下降)、右スティック=視点、LB=高速。
+		// スティック上=+1(GameInput 規約)。UI フォーカス中は UiNav コンテキスト(高 priority)が
+		// 同じコントロールを consume するので、ここへは届かない。
+		_padContext = std::make_unique<input::InputMappingContext>(u8"EditorCameraPad");
+		const auto axisBinding{ [](const char8_t* const action, const input::GamepadAxis axis,
+			const float scale, const float deadZone)
+		{
+			input::InputBindingDesc binding{};
+			binding.actionName = String{ action };
+			binding.control = input::ControlId::FromGamepadAxis(axis);
+			binding.valueScale = input::InputActionValue::Axis1D(scale);
+			binding.modifiers.push_back(input::InputModifierDesc{
+				.kind = input::ModifierKind::DeadZone, .parameter0 = deadZone });
+			// 閾値 0 の Down トリガ = 非ゼロ値を常にイベント経路へ乗せる。既定(閾値 0.5)だと弱い入力が
+			// 「値だけ上書き」経路に落ち、同一アクション複数バインド(RT/LT)の加算が壊れる。
+			binding.triggers.push_back(input::InputTriggerDesc{
+				.kind = input::TriggerKind::Down, .actuationThreshold = 0.0f });
+			return binding;
+		} };
+		_padContext->AddBinding(axisBinding(kActionPadMoveForward, input::GamepadAxis::LeftY, 1.0f, kPadStickDeadZone));
+		_padContext->AddBinding(axisBinding(kActionPadMoveRight, input::GamepadAxis::LeftX, 1.0f, kPadStickDeadZone));
+		_padContext->AddBinding(axisBinding(kActionPadMoveUp, input::GamepadAxis::RightTrigger, 1.0f, kPadTriggerDeadZone));
+		_padContext->AddBinding(axisBinding(kActionPadMoveUp, input::GamepadAxis::LeftTrigger, -1.0f, kPadTriggerDeadZone));
+		_padContext->AddBinding(axisBinding(kActionPadLookYaw, input::GamepadAxis::RightX, 1.0f, kPadStickDeadZone));
+		_padContext->AddBinding(axisBinding(kActionPadLookPitch, input::GamepadAxis::RightY, 1.0f, kPadStickDeadZone));
+		input::InputBindingDesc fastBinding{};
+		fastBinding.actionName = String{ kActionPadFast };
+		fastBinding.control = input::ControlId::FromGamepadButton(input::GamepadButton::LeftShoulder);
+		_padContext->AddBinding(fastBinding);
+		inputSystem.AddMappingContext(*_padContext, 0);
 	}
 
 	void EditorViewportClient::ApplyRotation()
@@ -65,6 +136,13 @@ namespace zen
 
 		switch (key)
 		{
+		// 矢印キー/PageUp・Down = RMB 不要の単独ナビ(↑↓=前後、←→=左右、Page=上下。Shift で高速)
+		case Key::UpArrow: _arrowForward = pressed; break;
+		case Key::DownArrow: _arrowBack = pressed; break;
+		case Key::LeftArrow: _arrowLeft = pressed; break;
+		case Key::RightArrow: _arrowRight = pressed; break;
+		case Key::PageUp: _pageUp = pressed; break;
+		case Key::PageDown: _pageDown = pressed; break;
 		case Key::W: _moveForward = pressed; break;
 		case Key::S: _moveBack = pressed; break;
 		case Key::A: _moveLeft = pressed; break;
@@ -206,21 +284,60 @@ namespace zen
 		_focusDistance = newFocus;
 	}
 
-	void EditorViewportClient::Update(float deltaSeconds)
+	void EditorViewportClient::ApplyGamepad(float deltaSeconds, Vector3f& move, bool& fast)
 	{
-		if (!_rmbDown || _altDown) // UE フライ: RMB 押下中(Alt なし)のみ
+		if (_input == nullptr)
 		{
 			return;
 		}
-		Vector3f move{ 0.0f, 0.0f, 0.0f };
-		if (_moveForward) { move += _camera.Forward(); }
-		if (_moveBack) { move -= _camera.Forward(); }
-		if (_moveRight) { move += _camera.Right(); }
-		if (_moveLeft) { move -= _camera.Right(); }
-		if (_moveUp) { move += Vector3f{ 0.0f, 1.0f, 0.0f }; }
-		if (_moveDown) { move -= Vector3f{ 0.0f, 1.0f, 0.0f }; }
 
-		const float speed{ (_fast ? kFastSpeed : kBaseSpeed) * deltaSeconds };
+		// アクション値を読むだけ(デバイス/ポーリングは EngineLoop 側)。アナログのまま加算。
+		move += _camera.Forward() * _input->GetActionValue(kActionPadMoveForward).x;
+		move += _camera.Right() * _input->GetActionValue(kActionPadMoveRight).x;
+		move += Vector3f{ 0.0f, 1.0f, 0.0f } * _input->GetActionValue(kActionPadMoveUp).x;
+		if (_input->GetActionValue(kActionPadFast).AsBool())
+		{
+			fast = true;
+		}
+
+		// 右スティック=視点(レート制。スティック上=見上げ)。
+		const float lookYaw{ _input->GetActionValue(kActionPadLookYaw).x };
+		const float lookPitch{ _input->GetActionValue(kActionPadLookPitch).x };
+		if (lookYaw != 0.0f || lookPitch != 0.0f)
+		{
+			_yaw -= lookYaw * kPadLookRate * deltaSeconds;
+			_pitch += lookPitch * kPadLookRate * deltaSeconds;
+			if (_pitch > kPitchLimit) { _pitch = kPitchLimit; }
+			else if (_pitch < -kPitchLimit) { _pitch = -kPitchLimit; }
+			ApplyRotation();
+		}
+	}
+
+	void EditorViewportClient::Update(float deltaSeconds)
+	{
+		Vector3f move{ 0.0f, 0.0f, 0.0f };
+		if (_rmbDown && !_altDown) // UE フライ: WASD/E/Q は RMB 押下中(Alt なし)のみ
+		{
+			if (_moveForward) { move += _camera.Forward(); }
+			if (_moveBack) { move -= _camera.Forward(); }
+			if (_moveRight) { move += _camera.Right(); }
+			if (_moveLeft) { move -= _camera.Right(); }
+			if (_moveUp) { move += Vector3f{ 0.0f, 1.0f, 0.0f }; }
+			if (_moveDown) { move -= Vector3f{ 0.0f, 1.0f, 0.0f }; }
+		}
+
+		// 矢印キー/PageUp・Down とゲームパッドは RMB 不要の単独ナビ。
+		if (_arrowForward) { move += _camera.Forward(); }
+		if (_arrowBack) { move -= _camera.Forward(); }
+		if (_arrowRight) { move += _camera.Right(); }
+		if (_arrowLeft) { move -= _camera.Right(); }
+		if (_pageUp) { move += Vector3f{ 0.0f, 1.0f, 0.0f }; }
+		if (_pageDown) { move -= Vector3f{ 0.0f, 1.0f, 0.0f }; }
+
+		bool fast{ _fast };
+		ApplyGamepad(deltaSeconds, move, fast);
+
+		const float speed{ (fast ? kFastSpeed : kBaseSpeed) * deltaSeconds };
 		_camera.position += move * speed;
 	}
 

@@ -7,6 +7,11 @@ namespace zen
 {
 	class IWindowEventListener;
 
+	namespace input
+	{
+		class InputSystem;
+	}
+
 	/**
 	* ビューポートの操作主体。CameraState を所有し、入力(InputListener 経由)と
 	* 毎フレームの Update で視点を更新する。担当する ViewportContext は ViewportId で疎結合に紐づく
@@ -30,6 +35,13 @@ namespace zen
 
 		/** 入力を受ける具象は自身の IWindowEventListener を返す(ViewportClientList が fan-out)。既定 nullptr。 */
 		[[nodiscard]] virtual IWindowEventListener* InputListener() { return nullptr; }
+
+		/**
+		* アクション入力(ゲームパッド等)の供給元を結線する。ポーリングは合成ルート(EngineLoop)が
+		* フレームに 1 回だけ行い、client はここで自分のアクション/マッピングコンテキストを登録して
+		* Update で値を読むだけ(デバイスを知らない)。参照は client より長生きする前提。既定 no-op。
+		*/
+		virtual void BindInput(input::InputSystem& input) { (void)input; }
 
 		/**
 		* 保留中のピック要求(カメラ操作/ギズモに使われなかった素の LMB クリック)を取り出す。

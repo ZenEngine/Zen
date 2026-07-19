@@ -64,7 +64,7 @@ namespace zen
 	{
 		// 手続きチェッカー柄の albedo(CPU 生成・ResourceManager 所有)。GPU 化はブリッジ。
 		const std::vector<std::byte> checkerPixels{ MakeCheckerboardRgba8(256, 256) };
-		const TResourcePtr<ResTexture> albedo{ resources.Add<ResTexture>(ResTexture::FromPixels(
+		const TResourcePtr<ResTexture> albedo{ resources.AddProcedural<ResTexture>(ResTexture::FromPixels(
 			256, 256, rhi::TextureFormat::R8G8B8A8_Unorm,
 			Span<const std::byte>{ checkerPixels.data(), checkerPixels.size() }, kDevCheckerTextureGuid)) };
 		const TextureRenderResource* albedoGpu{ albedo ? bridge.ResolveTexture(*albedo) : nullptr };
@@ -73,7 +73,7 @@ namespace zen
 		// レコード合成+MaterialSystem 登録+fallback 宣言+Upload は Renderer 側。所有登録はこちら。
 		const GpuMaterial record{ renderSystem.RegisterDevFallbackMaterial(albedoSrv) };
 		const auto* recordBytes{ reinterpret_cast<const std::byte*>(&record) };
-		(void)resources.Add<ResMaterial>(ResMaterial::FromParamBlock(
+		(void)resources.AddProcedural<ResMaterial>(ResMaterial::FromParamBlock(
 			kDevFallbackMaterialGuid, Span<const std::byte>{ recordBytes, sizeof(record) })); // 所有は ResourceManager
 	}
 }

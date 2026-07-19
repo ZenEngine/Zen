@@ -3,7 +3,7 @@
 // SourceData.Width/Height を ParseTaggedBinary で直読みする(以前は「C++ が tagged を読めない」ため CLI で
 // 橋渡ししていたが、ZnAsset に汎用リーダーができたので根本解決。--width/--height は任意 override として残す)。
 #include <ZnCore/Memory/Memory.h>
-#include <ZnTextureCook/CookedTexture.h>
+#include <ZnTextureCook/TextureProduct.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnAsset/TaggedBinaryReader.h>
 
@@ -98,7 +98,7 @@ namespace
 
 	// ispc_texcomp(BC1/BC3/BC5)。dst は blocksX*blocksY*blockBytes(BC1=8 / BC3・BC5=16)。
 	[[nodiscard]] std::vector<std::byte> EncodeIspc(
-		zen::CookedTextureFormat format, const uint8_t* rgba, uint32_t width, uint32_t height)
+		zen::TextureProductFormat format, const uint8_t* rgba, uint32_t width, uint32_t height)
 	{
 		const uint32_t padW{ (width + 3u) & ~3u };
 		const uint32_t padH{ (height + 3u) & ~3u };
@@ -106,7 +106,7 @@ namespace
 		const uint32_t blocksY{ padH / 4u };
 		const std::vector<uint8_t> padded{ PadRgba(rgba, width, height, padW, padH) };
 
-		const uint32_t blockBytes{ (format == zen::CookedTextureFormat::Bc1Unorm) ? 8u : 16u };
+		const uint32_t blockBytes{ (format == zen::TextureProductFormat::Bc1Unorm) ? 8u : 16u };
 		std::vector<std::byte> blocks(static_cast<size_t>(blocksX) * blocksY * blockBytes);
 
 		rgba_surface surface{};
@@ -114,7 +114,7 @@ namespace
 		surface.height = static_cast<int32_t>(padH);
 
 		std::vector<uint8_t> rg{}; // BC5 用 RG8(16bit/pixel)
-		if (format == zen::CookedTextureFormat::Bc5Unorm)
+		if (format == zen::TextureProductFormat::Bc5Unorm)
 		{
 			rg.resize(static_cast<size_t>(padW) * padH * 2u);
 			for (size_t i{ 0 }, n{ static_cast<size_t>(padW) * padH }; i < n; ++i)
@@ -134,9 +134,9 @@ namespace
 		uint8_t* dst{ reinterpret_cast<uint8_t*>(blocks.data()) };
 		switch (format)
 		{
-		case zen::CookedTextureFormat::Bc1Unorm: CompressBlocksBC1(&surface, dst); break;
-		case zen::CookedTextureFormat::Bc3Unorm: CompressBlocksBC3(&surface, dst); break;
-		case zen::CookedTextureFormat::Bc5Unorm: CompressBlocksBC5(&surface, dst); break;
+		case zen::TextureProductFormat::Bc1Unorm: CompressBlocksBC1(&surface, dst); break;
+		case zen::TextureProductFormat::Bc3Unorm: CompressBlocksBC3(&surface, dst); break;
+		case zen::TextureProductFormat::Bc5Unorm: CompressBlocksBC5(&surface, dst); break;
 		default: break;
 		}
 		return blocks;
@@ -233,44 +233,42 @@ int main(int argc, char** argv)
 		return 4;
 	}
 
-	zen::CookedTextureData cooked{};
-	cooked.width = width;
-	cooked.height = height;
-	cooked.mipCount = 1;
-	cooked.srgb = srgb;
+	zen::TextureProductFormat cookedFormat{ zen::TextureProductFormat::Bc7Unorm };
+	std::vector<std::byte> cookedPixels{};
 	const uint8_t* rgba{ reinterpret_cast<const uint8_t*>(pixels.data()) };
 
 	// フォーマット選択: CLI --format=rgba8 は明示 override(テスト用)。それ以外は --compression で決める:
 	//   normalmap→BC5 / uncompressed→RGBA8 / basecolor・packedmask→BC1(不透明) or BC3(アルファ) / hdr・他→BC7。
 	if (format == "rgba8" || compression == "uncompressed")
 	{
-		cooked.format = zen::CookedTextureFormat::Rgba8Unorm;
-		cooked.data.assign(pixels.begin(), pixels.begin() + static_cast<std::ptrdiff_t>(expected));
+		cookedFormat = zen::TextureProductFormat::Rgba8Unorm;
+		cookedPixels.assign(pixels.begin(), pixels.begin() + static_cast<std::ptrdiff_t>(expected));
 	}
 	else if (compression == "normalmap")
 	{
-		cooked.format = zen::CookedTextureFormat::Bc5Unorm;
-		cooked.data = EncodeIspc(cooked.format, rgba, width, height);
+		cookedFormat = zen::TextureProductFormat::Bc5Unorm;
+		cookedPixels = EncodeIspc(cookedFormat, rgba, width, height);
 	}
 	else if (compression == "hdr")
 	{
-		cooked.format = zen::CookedTextureFormat::Bc7Unorm; // HDR は当面 BC7(float ソース非対応)
-		cooked.data = EncodeBc7(rgba, width, height);
+		cookedFormat = zen::TextureProductFormat::Bc7Unorm; // HDR は当面 BC7(float ソース非対応)
+		cookedPixels = EncodeBc7(rgba, width, height);
 	}
 	else // basecolor / packedmask: RGB(A)。sRGB は srgb 側(basecolor のみ)で決まる。
 	{
-		cooked.format = HasAlpha(rgba, width, height)
-			? zen::CookedTextureFormat::Bc3Unorm : zen::CookedTextureFormat::Bc1Unorm;
-		cooked.data = EncodeIspc(cooked.format, rgba, width, height);
+		cookedFormat = HasAlpha(rgba, width, height)
+			? zen::TextureProductFormat::Bc3Unorm : zen::TextureProductFormat::Bc1Unorm;
+		cookedPixels = EncodeIspc(cookedFormat, rgba, width, height);
 	}
 
-	if (!zen::WriteCookedTexture(AsU8(outPath), header->assetGuid, cooked))
+	if (!zen::WriteTextureProduct(AsU8(outPath), header->assetGuid, width, height, 1, cookedFormat, srgb,
+		zen::Span<const std::byte>{ cookedPixels.data(), cookedPixels.size() }))
 	{
 		std::fprintf(stderr, "texcook: write failed: %s\n", outPath.c_str());
 		return 5;
 	}
 	std::printf("texcook: %s -> %s (%ux%u, cookedFormat=%u srgb=%d, %zu bytes)\n",
 		inPath.c_str(), outPath.c_str(), width, height,
-		static_cast<uint32_t>(cooked.format), srgb ? 1 : 0, cooked.data.size());
+		static_cast<uint32_t>(cookedFormat), srgb ? 1 : 0, cookedPixels.size());
 	return 0;
 }

@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+
 namespace ZenManaged;
 
 /// <summary>
@@ -34,10 +36,97 @@ public readonly struct AssetRef : IEquatable<AssetRef>
 
     public bool IsValid => Low != 0 || High != 0;
 
+    /// <summary>現在のロード状態(C++ ResourceState のミラー。エンジン未接続時は Unknown)。</summary>
+    public unsafe AssetState GetState()
+        => Native.Api.GetAssetState == null ? AssetState.Unknown : (AssetState)Native.Api.GetAssetState(Low, High);
+
+    /// <summary>
+    /// 非同期ロードを依頼し、監視ハンドルを返す(冪等=既にロード済み/依頼済みなら即完了に近い)。
+    /// 完了 = Hard 閉包込みの Ready(「使える」の意味論)。キャンセルは無い(プリロードの形)。
+    /// </summary>
+    public unsafe ZLoadRequest LoadAsync()
+    {
+        if (Native.Api.LoadAsset != null && IsValid)
+        {
+            Native.Api.LoadAsset(Low, High);
+        }
+        return ZLoadRequest.Track(this);
+    }
+
     public bool Equals(AssetRef other) => Low == other.Low && High == other.High;
     public override bool Equals(object? obj) => obj is AssetRef other && Equals(other);
     public override int GetHashCode() => HashCode.Combine(Low, High);
     public override string ToString() => $"AssetRef({High:x16}{Low:x16})";
+}
+
+/// <summary>アセット行の状態(C++ zen::ResourceState と値一致)。</summary>
+public enum AssetState
+{
+    Unknown = 0,
+    Queued = 1,
+    Loading = 2,
+    PayloadReady = 3,        // 自分の decode は完了(依存はまだ)
+    Ready = 4,               // ReadyWithHardDeps(Hard 閉包込みで使える)
+    FailedSelf = 5,
+    FailedDependency = 6,
+}
+
+/// <summary>
+/// <see cref="AssetRef.LoadAsync"/> の監視ハンドル(C++ ResourceLoadRequest の薄いミラー)。
+/// 状態は毎フレーム(Update 冒頭)にポーリングされ、終端で <see cref="OnCompleted"/> が
+/// ゲームスレッド上で 1 回発火する。ハンドル破棄はロードを止めない。
+/// </summary>
+public sealed class ZLoadRequest
+{
+    private static readonly List<ZLoadRequest> Pending = new();
+
+    private readonly AssetRef _asset;
+    private Action? _callback;
+
+    private ZLoadRequest(AssetRef asset) => _asset = asset;
+
+    public AssetRef Asset => _asset;
+    public AssetState State => _asset.GetState();
+    public bool IsComplete => State is AssetState.Ready or AssetState.FailedSelf or AssetState.FailedDependency;
+    public bool HasFailures => State is AssetState.FailedSelf or AssetState.FailedDependency;
+
+    /// <summary>完了時に 1 回呼ばれる(ゲームスレッド)。既に完了していれば即時呼ぶ。設定は 1 つ(上書き)。</summary>
+    public void OnCompleted(Action callback)
+    {
+        if (IsComplete)
+        {
+            callback();
+            return;
+        }
+        _callback = callback;
+    }
+
+    internal static ZLoadRequest Track(AssetRef asset)
+    {
+        var request = new ZLoadRequest(asset);
+        if (!request.IsComplete)
+        {
+            Pending.Add(request);
+        }
+        return request;
+    }
+
+    /// <summary>毎フレームのポーリング(ScriptHost.Update 冒頭が呼ぶ)。終端に達したものを発火して外す。</summary>
+    internal static void PumpPending()
+    {
+        for (int i = Pending.Count - 1; i >= 0; --i)
+        {
+            ZLoadRequest request = Pending[i];
+            if (!request.IsComplete)
+            {
+                continue;
+            }
+            Pending.RemoveAt(i);
+            Action? callback = request._callback;
+            request._callback = null;
+            callback?.Invoke();
+        }
+    }
 }
 
 /// <summary>

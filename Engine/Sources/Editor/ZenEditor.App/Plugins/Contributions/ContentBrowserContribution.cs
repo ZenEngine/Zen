@@ -522,8 +522,12 @@ namespace ZenEditor.App.Plugins.Contributions
                     schemaVersion = header.SchemaVersion,
                     inputHash = HashHex(header.InputHash),
                     payloadHash = HashHex(header.PayloadHash),
-                    imports = header.Imports.Select(g => g.ToString()).ToArray(),
-                    softReferences = header.SoftReferences.Select(g => g.ToString()).ToArray(),
+                    imports = header.Imports
+                        .Where(i => i.Kind != AssetRefKind.Soft)
+                        .Select(i => i.Id.ToString()).ToArray(),
+                    softReferences = header.Imports
+                        .Where(i => i.Kind == AssetRefKind.Soft)
+                        .Select(i => i.Id.ToString()).ToArray(),
                     bulkChunks = header.BulkChunks.Select(c => new
                     {
                         kind = c.Kind.ToString(),

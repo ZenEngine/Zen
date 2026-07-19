@@ -1,4 +1,5 @@
 #include <ZnScripting/ScriptHost.h>
+#include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Components/ScriptComponent.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/TransformComponent.h>
@@ -37,7 +38,7 @@ namespace zen
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
 		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 2 };
+		constexpr int32_t kScriptInteropVersion{ 3 }; // v3: アセット API(loadAsset/getAssetState)追加
 
 		/**
 		* 毎フレーム managed へ一括で渡すフレーム文脈(時間+入力スナップショット)。C# 側 FrameContext と
@@ -73,6 +74,9 @@ namespace zen
 			int32_t (*addScriptComponent)(uint64_t entityId, const char* typeNameUtf8);  // アンカー追加(observer が managed attach)
 			int32_t (*removeScriptComponent)(uint64_t entityId, const char* typeNameUtf8);
 			int32_t (*addComponentByTypeName)(uint64_t entityId, const char* typeNameUtf8); // native component(reflection 経由)
+			//--- アセット(AssetSystemV2 N3e。ResourceManager 未接続=ヘッドレスでは失敗/Unknown)---
+			void (*loadAsset)(uint64_t guidLow, uint64_t guidHigh);        // 非同期ロード依頼(冪等=Prefetch)
+			int32_t (*getAssetState)(uint64_t guidLow, uint64_t guidHigh); // ResourceState(C# ZAssetState と一致)
 		};
 
 		struct ScriptManagedApi final
@@ -97,6 +101,7 @@ namespace zen
 	{
 		World& world;
 		TickScheduler& tickScheduler;
+		ResourceManager* resources{ nullptr }; // 非所有(SetResourceManager 注入。null=アセット API 無効)
 		std::function<void(EntityId)> onEntityMutated{};
 		ScriptNativeApi nativeApi{};
 		ScriptManagedApi managed{};
@@ -236,6 +241,29 @@ namespace zen
 		[[nodiscard]] std::string ToUtf8(StringView view)
 		{
 			return std::string{ reinterpret_cast<const char*>(view.GetData()), view.Len() };
+		}
+
+		//--- アセット(native api)。全てゲームスレッド ---
+
+		void NativeLoadAsset(uint64_t guidLow, uint64_t guidHigh)
+		{
+			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			if (impl == nullptr || impl->resources == nullptr)
+			{
+				return;
+			}
+			const AssetId id{ Guid{ guidLow, guidHigh } };
+			impl->resources->Prefetch(Span<const AssetId>{ &id, 1 }); // 冪等(行ベース)。完了はポーリング観測
+		}
+
+		int32_t NativeGetAssetState(uint64_t guidLow, uint64_t guidHigh)
+		{
+			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			if (impl == nullptr || impl->resources == nullptr)
+			{
+				return 0; // ResourceState::Unknown
+			}
+			return static_cast<int32_t>(impl->resources->GetState(AssetId{ Guid{ guidLow, guidHigh } }));
 		}
 
 		//--- World 操作(native api)。全てゲームスレッド(managed の Update/ライフサイクル中から呼ばれる)---
@@ -579,6 +607,8 @@ namespace zen
 		_impl->nativeApi.addScriptComponent = &NativeAddScriptComponent;
 		_impl->nativeApi.removeScriptComponent = &NativeRemoveScriptComponent;
 		_impl->nativeApi.addComponentByTypeName = &NativeAddComponentByTypeName;
+		_impl->nativeApi.loadAsset = &NativeLoadAsset;
+		_impl->nativeApi.getAssetState = &NativeGetAssetState;
 		g_scriptHostImpl = _impl.get();
 		if (boot(&_impl->nativeApi, &_impl->managed) != 1
 			|| _impl->managed.interopVersion != kScriptInteropVersion
@@ -662,6 +692,11 @@ namespace zen
 	void ScriptHost::SetEntityMutatedCallback(std::function<void(EntityId)> callback)
 	{
 		_impl->onEntityMutated = std::move(callback);
+	}
+
+	void ScriptHost::SetResourceManager(ResourceManager& resources)
+	{
+		_impl->resources = &resources;
 	}
 
 	bool ScriptHost::WriteSchemaJson(const char8_t* outPath)

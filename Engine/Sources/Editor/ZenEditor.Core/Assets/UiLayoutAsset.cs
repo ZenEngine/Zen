@@ -1,3 +1,4 @@
+using ZenEditor.Core.Serialization;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace ZenEditor.Core.Assets
@@ -20,6 +21,7 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>オーサリング形式のマークアップ(JSON)。エディタの階層/詳細パネルはこれを読み書きする。</summary>
         [ObservableProperty]
+        [ZField(1)]
         public partial string Markup { get; set; }
 
         public UiLayoutAsset() => Markup = EmptyMarkup;

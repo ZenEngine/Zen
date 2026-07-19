@@ -20,6 +20,12 @@ namespace zen
 	class UiSystem;
 	class UiWindow;
 
+	namespace input
+	{
+		class InputSystem;
+		class IGamepadDevice;
+	}
+
 	class EngineLoop final
 	{
 	public:
@@ -63,6 +69,10 @@ namespace zen
 		// TaskSystem は全サービスより前に宣言する(C++ の逆順破棄で最後に壊れる=Shutdown() の明示 join が
 		// 漏れた場合でも、worker が参照する renderer/world より TaskSystem が長生きする保険)。
 		std::unique_ptr<TaskSystem> _taskSystem{};
+		// アクション入力ハブ+パッドデバイス(ポーリングはここの 1 箇所)。消費側(UI nav/viewport client)は
+		// アクションを読むだけの非所有参照 — 参照を持つ _uiSystem/_viewportClient より先に宣言(=後に破棄)。
+		std::unique_ptr<input::InputSystem> _inputSystem{};
+		std::unique_ptr<input::IGamepadDevice> _gamepadDevice{};
 		std::unique_ptr<RenderSystem> _renderSystem{}; // レンダラのグローバルサービス(device 所有+シェーダ/マテリアルバッファ/ライティング PSO)
 		std::unique_ptr<ResourceManager> _resourceManager{};      // アセットの所有/解決(EngineLoop が所有・参照を渡す)
 		std::unique_ptr<ScriptHost> _scriptHost{};                // C# スクリプティング(CoreCLR ホスト。起動失敗時は null=スクリプト無し運転)

@@ -68,6 +68,9 @@ public struct MeshletInstanceRecord
 public static const uint kMeshletInstanceFlagNonUniformScale = 0x1; // コーン軸が歪む = コーン判定を省略
 public static const uint kMeshletInstanceFlagMirrored = 0x2;        // 巻き順反転 = コーン省略+ラスタが index 入替
 public static const uint kMeshletInstanceFlagMoved = 0x4;           // 今フレーム transform が変化(velocity 対象)
+// スキン(変形): cooked meshlet 球/cone はバインドポーズ由来で嘘になる。per-meshlet 球判定は
+// インスタンス球(swept・毎フレーム更新)で代用し、cone は省略する。
+public static const uint kMeshletInstanceFlagSkinned = 0x8;
 
 public MeshletInstanceRecord LoadMeshletInstance(uint instancesSrv, uint index)
 {
@@ -120,6 +123,7 @@ public struct MeshletPrevTransform
     public float4 column2;
     public float4 column3;
     public float maxScale;
+    public uint prevVertexBufferSrv; // byte 68: スキンの前フレーム頂点バッファ(0 = 非スキン)
 };
 
 public MeshletPrevTransform LoadMeshletPrevTransform(uint prevInstancesSrv, uint index)
@@ -132,6 +136,7 @@ public MeshletPrevTransform LoadMeshletPrevTransform(uint prevInstancesSrv, uint
     t.column2 = asfloat(prev.Load4(base + 32));
     t.column3 = asfloat(prev.Load4(base + 48));
     t.maxScale = asfloat(prev.Load(base + 64));
+    t.prevVertexBufferSrv = prev.Load(base + 68);
     return t;
 }
 

@@ -7,6 +7,7 @@ using ZenEditor.Core;
 namespace ZenEditor.Tests
 {
     // EditorPaths は static(UE FPaths 相当)。クラス内テストは逐次実行なので Configure の上書きは安全。
+    [Collection("EditorPaths")]
     public class EditorPathsTests
     {
         [Fact]

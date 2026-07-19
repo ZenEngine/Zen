@@ -59,6 +59,32 @@ namespace ZenEditor.Core.Assets
         /// 失敗時 null。マニフェスト無しのソース(非 FBX 等)は Manifest=null で採用結果のみ返す。
         /// </summary>
         System.Threading.Tasks.Task<SceneImportOutcome?> ImportSceneAsync(string targetFolderVirtual, string sourceAbsolutePath);
+
+        /// <summary>
+        /// 対象フォルダの native-opaque アセット(外部ツール出力=C# で round-trip できないもの)を、
+        /// ソースを再インポートして<b>同一 AssetId のまま</b>その場で焼き直す(フォーマット移行用)。
+        /// 「name 2」「name 3」形式の複製も同じノード出力から各自の GUID を保って焼き直す。
+        /// タグ付き payload の既存アセット(C# 系=編集されている可能性)は上書きしない。
+        /// 失敗時 null。
+        /// </summary>
+        System.Threading.Tasks.Task<SceneReimportResult?> ReimportSceneInPlaceAsync(
+            string targetFolderVirtual, string sourceAbsolutePath);
+    }
+
+    /// <summary><see cref="IAssetImportService.ReimportSceneInPlaceAsync"/> の集計。</summary>
+    public sealed class SceneReimportResult
+    {
+        /// <summary>GUID を保って焼き直した既存 native-opaque アセット数。</summary>
+        public int Overwritten { get; set; }
+
+        /// <summary>タグ付き payload(C# 系)につき触らなかった既存アセット数。</summary>
+        public int SkippedMigrated { get; set; }
+
+        /// <summary>既存に対応が無く新規採用した出力数。</summary>
+        public int AdoptedNew { get; set; }
+
+        /// <summary>native-opaque なのに今回のソース出力に対応ノードが無かった既存アセット(仮想パス)。</summary>
+        public System.Collections.Generic.List<string> Unmatched { get; } = new();
     }
 
     public sealed class AssetImportService : IAssetImportService
@@ -66,6 +92,7 @@ namespace ZenEditor.Core.Assets
         private readonly IAssetImporterRegistry _importers;
         private readonly ISourceRootRegistry _roots;
         private readonly IContentStore _content;
+        private readonly IContentMount _mount; // その場焼き直し(ReimportSceneInPlaceAsync)の実パス解決に使う
         private readonly AssetSerializer _serializer;
         private readonly IAssetManager _manager; // その場リインポートの事後処理(NotifyExternalOverwrite)に使う
 
@@ -73,12 +100,14 @@ namespace ZenEditor.Core.Assets
             IAssetImporterRegistry importers,
             ISourceRootRegistry roots,
             IContentStore content,
+            IContentMount mount,
             AssetSerializer serializer,
             IAssetManager manager)
         {
             _importers = importers;
             _roots = roots;
             _content = content;
+            _mount = mount;
             _serializer = serializer;
             _manager = manager;
         }
@@ -200,6 +229,116 @@ namespace ZenEditor.Core.Assets
                 return null;
             }
             return new SceneImportOutcome { Manifest = manifest, AdoptedAssets = adopted };
+        }
+
+        public async System.Threading.Tasks.Task<SceneReimportResult?> ReimportSceneInPlaceAsync(
+            string targetFolderVirtual, string sourceAbsolutePath)
+        {
+            if (!File.Exists(sourceAbsolutePath)
+                || _importers.FindImporter(sourceAbsolutePath) is not IExternalAssetImporter external)
+            {
+                return null;
+            }
+            ExternalImportCommand cmd = external.BuildCommand(new AssetImportContext
+            {
+                SourcePath = sourceAbsolutePath,
+                Options = external.CreateDefaultOptions(),
+            });
+            if (!(await RunExternalAsync(cmd)).Success)
+            {
+                return null;
+            }
+
+            var result = new SceneReimportResult();
+            try
+            {
+                // 出力ノード名(拡張子除く)→ 出力ファイル。
+                var produced = Directory.EnumerateFiles(cmd.OutputDirectory, "*" + AssetFile.Extension)
+                    .ToDictionary(p => Path.GetFileNameWithoutExtension(p), p => p, StringComparer.OrdinalIgnoreCase);
+
+                // 1) 既存フォルダの native-opaque を GUID 保存で焼き直す。
+                //    「name 2」等の複製も同じノード出力から、各自の GUID を保って焼き直す。
+                var existingNames = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string virtualPath in _content.EnumerateFiles(targetFolderVirtual))
+                {
+                    if (!virtualPath.EndsWith(AssetFile.Extension, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    string fileName = virtualPath[(virtualPath.LastIndexOf('/') + 1)..];
+                    existingNames.Add(Path.GetFileNameWithoutExtension(fileName));
+
+                    if (!_mount.TryResolve(virtualPath, out string real) || string.IsNullOrEmpty(real)
+                        || !File.Exists(real) || !AssetFile.TryReadHeader(real, out AssetFileHeader existing))
+                    {
+                        continue;
+                    }
+                    if (AssetFile.PayloadLooksTagged(real, existing))
+                    {
+                        result.SkippedMigrated++; // C# 系(編集されている可能性)は触らない
+                        continue;
+                    }
+                    string nodeName = StripCopySuffix(Path.GetFileNameWithoutExtension(fileName));
+                    if (!produced.TryGetValue(nodeName, out string? producedPath))
+                    {
+                        result.Unmatched.Add(virtualPath);
+                        continue;
+                    }
+                    byte[] bytes = File.ReadAllBytes(producedPath);
+                    PatchAssetGuid(bytes, existing.AssetId);
+                    File.WriteAllBytes(real, bytes);
+                    result.Overwritten++;
+                }
+
+                // 2) 既存に対応が無い新規ノードは通常採用。
+                foreach (System.Collections.Generic.KeyValuePair<string, string> pair in produced)
+                {
+                    if (existingNames.Contains(pair.Key))
+                    {
+                        continue;
+                    }
+                    if (_content.TryWriteAsset(targetFolderVirtual, Path.GetFileName(pair.Value),
+                        File.ReadAllBytes(pair.Value), out _))
+                    {
+                        result.AdoptedNew++;
+                    }
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(cmd.OutputDirectory, recursive: true); } catch (IOException) { }
+            }
+            return result;
+        }
+
+        /// <summary>「name 2」「name 3」形式(重複回避サフィックス)を元ノード名へ戻す。</summary>
+        private static string StripCopySuffix(string name)
+        {
+            int space = name.LastIndexOf(' ');
+            if (space > 0 && space < name.Length - 1)
+            {
+                bool allDigits = true;
+                for (int i = space + 1; i < name.Length; ++i)
+                {
+                    if (!char.IsAsciiDigit(name[i])) { allDigits = false; break; }
+                }
+                if (allDigits)
+                {
+                    return name[..space];
+                }
+            }
+            return name;
+        }
+
+        /// <summary>envelope の assetGuid(offset 16, 16B)だけを書き換える(identity 保存の要)。</summary>
+        private static void PatchAssetGuid(byte[] envelopeBytes, AssetId id)
+        {
+            if (envelopeBytes.Length < 32 || BitConverter.ToUInt32(envelopeBytes, 0) != 0x53414E5Au) // 'ZNAS'
+            {
+                throw new InvalidDataException("Not a ZNAS envelope; cannot patch AssetId.");
+            }
+            BitConverter.TryWriteBytes(envelopeBytes.AsSpan(16, 8), id.Low);
+            BitConverter.TryWriteBytes(envelopeBytes.AsSpan(24, 8), id.High);
         }
 
         public bool ReimportInPlace(string assetRealPath)

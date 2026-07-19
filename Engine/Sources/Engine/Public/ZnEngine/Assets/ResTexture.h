@@ -15,8 +15,8 @@ namespace zen
 	* GPU 実体(テクスチャ+bindless SRV)はここでは作らない — Guid→GPU 実体の対応はブリッジ層
 	* (RenderIntegration の TextureRenderCache)が持つ(Engine は Renderer を知らない)。
 	*
-	* `Serialize` が cooked `.znasset`(texcook 出力の `CookedTextureData`=独自形式)を CPU ピクセルへ
-	* 復号し保持する。手続き生成は `FromPixels`(CPU のみ)。
+	* `Serialize` が cooked `.znasset`(texcook 出力の product blob `TextureProduct`)を直読みして CPU ピクセルへ
+	* 復号し保持する(中間構造体なし=Res 直読み)。手続き生成は `FromPixels`(CPU のみ)。
 	* `kTypeId` は C# `Texture2DAsset [AssetType(0x32584554u)]`='TEX2' と一致。
 	*/
 	class ResTexture final : public Resource
@@ -38,8 +38,27 @@ namespace zen
 
 		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
 
-		/** cooked `.znasset`(`CookedTextureData`)を CPU ピクセルへ復号する(device 非依存)。 */
+		/** cooked `.znasset`(`TextureProduct` blob)を CPU ピクセルへ直読み復号する(device 非依存)。 */
 		ZNENGINE_API bool Serialize(const ResourceLoadContext& ctx) override;
+
+		//--- residency: ピクセルが CPU bulk(GPU upload 後は Evict でき、ChunkRef から再取得できる)。
+		[[nodiscard]] bool SupportsBulkEviction() const override { return true; }
+		void EvictBulk() override
+		{
+			_pixels.clear();
+			_pixels.shrink_to_fit();
+			_bulkEvicted = true;
+		}
+		[[nodiscard]] bool HasBulkResident() const override { return !_bulkEvicted; }
+		void AdoptBulk(Resource& fresh) override
+		{
+			// EnsureCpuBulk が decode した同 id の新インスタンスからピクセルだけ引き取る(メタは不変)。
+			if (fresh.TypeId() == kTypeId)
+			{
+				_pixels = std::move(static_cast<ResTexture&>(fresh)._pixels);
+				_bulkEvicted = false;
+			}
+		}
 
 		[[nodiscard]] uint32_t Width() const noexcept { return _width; }
 		[[nodiscard]] uint32_t Height() const noexcept { return _height; }
@@ -55,6 +74,7 @@ namespace zen
 		uint32_t _height{ 0 };
 		rhi::TextureFormat _format{ rhi::TextureFormat::R8G8B8A8_Unorm };
 		bool _srgb{ false }; // cooked の srgb フラグ(アルベド=true)。SRV を sRGB として読む。
+		bool _bulkEvicted{ false }; // EvictBulk 済み(空テクスチャと区別するため旗で持つ)
 		std::vector<std::byte> _pixels{}; // 復号済み CPU ピクセル(保持。GPU 化はブリッジ層)
 	};
 }

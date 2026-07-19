@@ -70,7 +70,14 @@ struct MeshletCullConstants
                           // 拾う契約なので、コーンで裏向きクラスタを落とすとカーテン等の一枚板の影が欠ける)
     uint occlusionOrtho;  // 1 = HZB 判定を ortho 標準 Z(シャドウ)で行う: probe は ComputeHzbProbeOrtho・
                           // HZB は Max 縮小(タイル最遠 = 最大値)・判定 nearest > farthest(透視 reverse-Z の反転)
+    // 真 SDSM(GPU フィット): カスケードの平面/lodScale を CPU 定数でなく GPU フィットバッファから読む
+    // (行列は同フレームの CsShadowCascadeFit が書く = CPU はまだ知らない)。0xFFFFFFFF = 無効(従来経路)。
+    uint cascadeFitSrv;
+
+    uint cascadeFitOffsetBytes; // このカスケードのブロック先頭(cascade * 256)
     uint _cullPadB;
+    uint _cullPadC;
+    uint _cullPadD;
 
     float4x4 prevViewProj;   // 前フレーム unjittered viewProj(球を前フレームクリップへ投影)
 };
@@ -98,12 +105,29 @@ ClusterCullInfo LoadClusterCullInfo(ByteAddressBuffer meshletData, uint cullInfo
 
 // 誤差球の投影スクリーン誤差(px)。CsInstanceCull の LOD 投影式と同じ(距離は球面まで)。
 // 純粋部分は ProjectClusterErrorPx(MeshletCullMath)へ委譲(cbuffer 値と world 変換だけここで解決)。
+// 真 SDSM モードか(カスケードの平面/lodScale は GPU フィットバッファが真実)。
+bool UseCascadeFit()
+{
+    return gMeshletCull.cascadeFitSrv != 0xFFFFFFFFu;
+}
+
+// フィットバッファの lodScale(+72。= 1/texelWorldSize。ShadowCascadeFit.slang のレイアウト)。
+float ResolveLodScale()
+{
+    if (UseCascadeFit())
+    {
+        ByteAddressBuffer fit = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.cascadeFitSrv;
+        return asfloat(fit.Load(gMeshletCull.cascadeFitOffsetBytes + 72));
+    }
+    return gMeshletCull.lodScale;
+}
+
 float ProjectedClusterError(MeshletInstanceRecord instance, float3 centerLocal, float radiusLocal, float errorLocal)
 {
     // ortho(シャドウカスケード等)は距離に依存しない(lodScale = 1/texelWorldSize)。
     if (gMeshletCull.orthoLod != 0)
     {
-        return ProjectClusterErrorOrthoPx(gMeshletCull.lodScale, errorLocal * instance.maxScale);
+        return ProjectClusterErrorOrthoPx(ResolveLodScale(), errorLocal * instance.maxScale);
     }
     const float3 centerWorld = TransformPoint(instance, centerLocal);
     const float radiusWorld = radiusLocal * instance.maxScale;
@@ -113,6 +137,21 @@ float ProjectedClusterError(MeshletInstanceRecord instance, float3 centerLocal, 
 
 bool SphereInFrustum(float3 center, float radius)
 {
+    if (UseCascadeFit())
+    {
+        // フィットバッファの平面 6 枚(+80。法線内向き・near は {0,0,0,1e30} = 常時通過)。
+        ByteAddressBuffer fit = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.cascadeFitSrv;
+        const uint base = gMeshletCull.cascadeFitOffsetBytes + 80;
+        for (uint i = 0; i < 6; ++i)
+        {
+            const float4 plane = asfloat(fit.Load4(base + i * 16));
+            if (dot(plane.xyz, center) + plane.w < -radius)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
     return SphereInFrustumPlanes(gMeshletCull.frustumPlanes, center, radius);
 }
 
@@ -322,7 +361,7 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             for (uint lod = instance.lodCount; lod-- > 1;)
             {
                 const float errorLocal = asfloat(meshletData.Load(instance.lodsOffsetBytes + lod * kMeshletLodStrideBytes + 8));
-                const float errorPixels = errorLocal * instance.maxScale * gMeshletCull.lodScale / distance;
+                const float errorPixels = errorLocal * instance.maxScale * ResolveLodScale() / distance;
                 if (errorPixels <= gMeshletCull.lodPixelThreshold)
                 {
                     selectedLod = lod;
@@ -436,7 +475,11 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 
     {
         const uint meshletIndex = visible.x + m;
-        const float4 boundsLocal = LoadMeshletBoundsLocal(meshletData, meshletIndex);
+        // スキン(変形)は cooked meshlet 球が嘘 → per-meshlet 判定をインスタンス球(swept・毎フレーム
+        // 更新)で代用する(誤カリングゼロを最優先。将来: 影響ジョイント表で per-meshlet 復活)。
+        const bool skinned = (instance.flags & kMeshletInstanceFlagSkinned) != 0;
+        const float4 boundsLocal = skinned
+            ? instance.boundsCenterRadius : LoadMeshletBoundsLocal(meshletData, meshletIndex);
         const uint4 header = LoadMeshletHeader(meshletData, meshletIndex); // {coneAxisCutoff, vertexOffset, triangleOffset, counts}
 
         const float3 centerWorld = TransformPoint(instance, boundsLocal.xyz);
@@ -482,7 +525,8 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             const int axisZ = (int(header.x << 8)) >> 24;
             const int cutoff = (int(header.x)) >> 24;
             if (cutoff < 127 && gMeshletCull.coneCullEnabled != 0
-                && (instance.flags & (kMeshletInstanceFlagNonUniformScale | kMeshletInstanceFlagMirrored)) == 0)
+                && (instance.flags & (kMeshletInstanceFlagNonUniformScale | kMeshletInstanceFlagMirrored
+                    | kMeshletInstanceFlagSkinned)) == 0)
             {
                 const float3 axisLocal = float3(axisX, axisY, axisZ) / 127.0;
                 const float3 axisWorld = normalize(TransformDirection(instance, axisLocal));

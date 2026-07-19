@@ -42,14 +42,25 @@ namespace ZenEditor.Core.Assets
 
     public enum AssetSectionTag : uint
     {
-        Imports = 1,
-        SoftRefs = 2,
+        // 1 = v1 Imports / 2 = v1 SoftRefs(廃止・tombstone。ImportMap に統合。番号は再利用しない)
         BulkIndex = 3,
         Debug = 4,
         Payload = 5,
 
         /// <summary>エディタ用サムネイル(自己記述 blob)。cook で剥がす。ランタイムは読まない。</summary>
         Thumbnail = 6,
+
+        /// <summary>参照表(AssetSystemV2 §4)。v1 の Imports/SoftRefs を RefKind 付き単一表に統合。</summary>
+        ImportMap = 7,
+
+        /// <summary>パッケージ内オブジェクト表。単一オブジェクト型は 1 行(subId=0)。</summary>
+        ExportMap = 8,
+
+        /// <summary>FieldId タグ付き KV(名前等)。エディタ/依存解析は payload を開かずここで完結する。</summary>
+        RegistryMeta = 9,
+
+        /// <summary>サブシステム別 migration 判定 { systemId, version } × n。</summary>
+        CustomVersions = 10,
     }
 
     public enum AssetCodec : ushort
@@ -81,16 +92,40 @@ namespace ZenEditor.Core.Assets
         public ContentHash Hash { get; init; }
     }
 
+    /// <summary>ImportMap の 1 行(24B)。参照先と、その参照の意味(RefKind)+期待型。</summary>
+    public readonly record struct AssetImport(AssetId Id, uint ExpectedTypeId, AssetRefKind Kind)
+    {
+        public AssetImport(AssetId id, AssetRefKind kind) : this(id, 0, kind) { }
+    }
+
+    /// <summary>ExportMap の 1 行(32B)。パッケージ内オブジェクト。dataOffset/Size は Payload セクション内相対。</summary>
+    public readonly record struct AssetExport(
+        uint SubId, uint TypeId, uint OuterSubId, uint Flags, ulong DataOffset, ulong DataSize);
+
+    /// <summary>CustomVersions の 1 行(8B)。サブシステム別 migration 判定。</summary>
+    public readonly record struct AssetCustomVersion(uint SystemId, uint Version);
+
     /// <summary>アセットファイルのエンベロープ。C++ <c>zen::AssetFileHeader</c> と対。</summary>
     public sealed class AssetFileHeader
     {
         public AssetId AssetId { get; set; }
         public uint AssetTypeId { get; set; }
+
+        /// <summary>source=型の SchemaVersion / product(IsProduct)=ProductVersion(レイアウトハッシュ)。</summary>
         public uint SchemaVersion { get; set; }
+
+        /// <summary>cooked product パッケージなら true(flags の Product ビット)。</summary>
+        public bool IsProduct { get; set; }
+
         public ContentHash InputHash { get; set; }
         public ContentHash PayloadHash { get; set; }
-        public List<AssetId> Imports { get; } = new();
-        public List<AssetId> SoftReferences { get; } = new();
+        public List<AssetImport> Imports { get; } = new();
+        public List<AssetExport> Exports { get; } = new();
+        public List<AssetCustomVersion> CustomVersions { get; } = new();
+
+        /// <summary>RegistryMeta セクション(FieldId タグ付き blob)。名前等、payload を開かないブラウズ情報。</summary>
+        public byte[]? RegistryMeta { get; set; }
+
         public List<BulkChunkRef> BulkChunks { get; } = new();
 
         /// <summary>
@@ -128,14 +163,18 @@ namespace ZenEditor.Core.Assets
         public const string Extension = ".znasset";
 
         private const uint Magic = 0x53414E5Au;   // "ZNAS"
-        private const uint FormatVersion = 1;
+        private const uint FormatVersion = 2;      // ZNAS v2(AssetSystemV2 §4)。v1 は読めない(全量 v2 移行済)
         private const int EnvelopeSize = 112;      // sizeof(PackageHeader)
         private const int SectionEntrySize = 32;   // sizeof(SectionEntry)
         private const int DiskChunkSize = 48;      // sizeof(DiskChunkRef)
         private const int GuidSize = 16;
-        private const int MaxSections = 6;         // Imports / SoftRefs / BulkIndex / Debug / Thumbnail / Payload
+        private const int ImportRowSize = 24;      // { AssetId 16B, expectedTypeId u32, kind u8, pad 3B }
+        private const int ExportRowSize = 32;      // { subId, typeId, outerSubId, flags, dataOffset u64, dataSize u64 }
+        private const int CustomVersionRowSize = 8; // { systemId u32, version u32 }
+        private const int MaxSections = 8;         // ImportMap/ExportMap/RegistryMeta/CustomVersions/BulkIndex/Debug/Thumbnail/Payload
 
         private const uint FlagHasBulk = 1u << 0;
+        private const uint FlagProduct = 1u << 1;  // cooked product コンテナ(schemaVersion スロット=ProductVersion)
 
         public static void Save(string path, AssetFileHeader header, ReadOnlySpan<byte> payload)
         {
@@ -157,7 +196,8 @@ namespace ZenEditor.Core.Assets
         /// <summary>エンベロープ+ディレクトリ+各セクションを順に Stream へ書く。payload は直書き(コピーなし)。</summary>
         public static void Write(Stream stream, AssetFileHeader header, ReadOnlySpan<byte> payload)
         {
-            // 1) 存在するセクションを順序付きで列挙(順序: Imports → SoftRefs → BulkIndex → Debug → Payload)。
+            // 1) 存在するセクションを順序付きで列挙
+            //    (順序: ImportMap → ExportMap → RegistryMeta → CustomVersions → BulkIndex → Debug → Thumbnail → Payload)。
             //    Payload は常に最後・常に存在。サイズだけ確定させ、本体は materialize しない。
             byte[]? debugBytes = string.IsNullOrEmpty(header.EditorMetadata) ? null : Encoding.UTF8.GetBytes(header.EditorMetadata);
 
@@ -166,13 +206,24 @@ namespace ZenEditor.Core.Assets
             int count = 0;
             if (header.Imports.Count > 0)
             {
-                tags[count] = AssetSectionTag.Imports;
-                sizes[count++] = (long)header.Imports.Count * GuidSize;
+                tags[count] = AssetSectionTag.ImportMap;
+                sizes[count++] = (long)header.Imports.Count * ImportRowSize;
             }
-            if (header.SoftReferences.Count > 0)
+            if (header.Exports.Count > 0)
             {
-                tags[count] = AssetSectionTag.SoftRefs;
-                sizes[count++] = (long)header.SoftReferences.Count * GuidSize;
+                tags[count] = AssetSectionTag.ExportMap;
+                sizes[count++] = (long)header.Exports.Count * ExportRowSize;
+            }
+            byte[]? registryMetaBytes = header.RegistryMeta is { Length: > 0 } ? header.RegistryMeta : null;
+            if (registryMetaBytes != null)
+            {
+                tags[count] = AssetSectionTag.RegistryMeta;
+                sizes[count++] = registryMetaBytes.Length;
+            }
+            if (header.CustomVersions.Count > 0)
+            {
+                tags[count] = AssetSectionTag.CustomVersions;
+                sizes[count++] = (long)header.CustomVersions.Count * CustomVersionRowSize;
             }
             if (header.BulkChunks.Count > 0)
             {
@@ -199,9 +250,11 @@ namespace ZenEditor.Core.Assets
             Span<byte> head = stackalloc byte[EnvelopeSize + MaxSections * SectionEntrySize];
             head = head[..headerSize];
 
+            uint flags = (header.BulkChunks.Count > 0 ? FlagHasBulk : 0u)
+                       | (header.IsProduct ? FlagProduct : 0u);
             WriteU32(head, 0, Magic);
             WriteU32(head, 4, FormatVersion);
-            WriteU32(head, 8, header.BulkChunks.Count > 0 ? FlagHasBulk : 0u);
+            WriteU32(head, 8, flags);
             WriteU32(head, 12, (uint)headerSize);
             WriteU64(head, 16, header.AssetId.Low);
             WriteU64(head, 24, header.AssetId.High);
@@ -229,11 +282,19 @@ namespace ZenEditor.Core.Assets
             // 3) セクション本体を直書き。payload はコピーせずそのまま流す。
             if (header.Imports.Count > 0)
             {
-                WriteGuids(stream, header.Imports);
+                WriteImports(stream, header.Imports);
             }
-            if (header.SoftReferences.Count > 0)
+            if (header.Exports.Count > 0)
             {
-                WriteGuids(stream, header.SoftReferences);
+                WriteExports(stream, header.Exports);
+            }
+            if (registryMetaBytes != null)
+            {
+                stream.Write(registryMetaBytes);
+            }
+            if (header.CustomVersions.Count > 0)
+            {
+                WriteCustomVersions(stream, header.CustomVersions);
             }
             if (header.BulkChunks.Count > 0)
             {
@@ -296,6 +357,30 @@ namespace ZenEditor.Core.Assets
         /// <summary>props 無し・単一 bulk(エンコード済み画像など)を埋め込む簡易版。</summary>
         public static byte[] ToBytesWithInlineBulk(AssetFileHeader header, ReadOnlySpan<byte> payload) =>
             ToBytes(header, ReadOnlySpan<byte>.Empty, new[] { payload.ToArray() });
+
+        /// <summary>
+        /// payload がタグ付き('ZTFS'/'ZTBS')= C# で round-trip 可能かを先頭 4B で判定する。
+        /// false = native writer(Fbx2Asset 等)の opaque payload(C# 再保存は payload/bulk を破壊する)。
+        /// </summary>
+        public static bool PayloadLooksTagged(string path, AssetFileHeader header)
+        {
+            if (header.PayloadLength == 0)
+            {
+                return true; // 空 payload は安全に再保存できる(プロパティ既定のアセット)
+            }
+            if (header.PayloadLength < 4)
+            {
+                return false;
+            }
+            Span<byte> magic = stackalloc byte[4];
+            using SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (ReadAt(handle, magic, header.PayloadOffset) != 4)
+            {
+                return false;
+            }
+            uint value = BinaryPrimitives.ReadUInt32LittleEndian(magic);
+            return value is 0x5346545Au or 0x5342545Au; // 'ZTFS' / 'ZTBS'
+        }
 
         /// <summary>Payload セクション(props)を読む。<see cref="TryReadHeader"/> が記録した位置を使う。</summary>
         public static byte[] ReadPayload(string path, AssetFileHeader header)
@@ -363,12 +448,22 @@ namespace ZenEditor.Core.Assets
             if (header.Imports.Count > 0)
             {
                 sectionCount++;
-                bodySize += (long)header.Imports.Count * GuidSize;
+                bodySize += (long)header.Imports.Count * ImportRowSize;
             }
-            if (header.SoftReferences.Count > 0)
+            if (header.Exports.Count > 0)
             {
                 sectionCount++;
-                bodySize += (long)header.SoftReferences.Count * GuidSize;
+                bodySize += (long)header.Exports.Count * ExportRowSize;
+            }
+            if (header.RegistryMeta is { Length: > 0 } meta)
+            {
+                sectionCount++;
+                bodySize += meta.Length;
+            }
+            if (header.CustomVersions.Count > 0)
+            {
+                sectionCount++;
+                bodySize += (long)header.CustomVersions.Count * CustomVersionRowSize;
             }
             if (header.BulkChunks.Count > 0)
             {
@@ -467,11 +562,6 @@ namespace ZenEditor.Core.Assets
                         header.ThumbnailLength = (int)size;
                         continue;
                     }
-                    if (tag != AssetSectionTag.Imports && tag != AssetSectionTag.SoftRefs
-                        && tag != AssetSectionTag.BulkIndex && tag != AssetSectionTag.Debug)
-                    {
-                        continue;
-                    }
 
                     // 本体は基本もう手元のバッファ内。外れた時だけ追加 read。
                     byte[]? bodyRent = null;
@@ -492,12 +582,14 @@ namespace ZenEditor.Core.Assets
                     }
 
                     bool ok = true;
-                    switch (tag)
+                    switch ((uint)tag)
                     {
-                        case AssetSectionTag.Imports: ok = ParseGuids(body, header.Imports); break;
-                        case AssetSectionTag.SoftRefs: ok = ParseGuids(body, header.SoftReferences); break;
-                        case AssetSectionTag.BulkIndex: ok = ParseChunks(body, header.BulkChunks); break;
-                        case AssetSectionTag.Debug: header.EditorMetadata = Encoding.UTF8.GetString(body); break;
+                        case (uint)AssetSectionTag.ImportMap: ok = ParseImports(body, header.Imports); break;
+                        case (uint)AssetSectionTag.ExportMap: ok = ParseExports(body, header.Exports); break;
+                        case (uint)AssetSectionTag.RegistryMeta: header.RegistryMeta = body.ToArray(); break;
+                        case (uint)AssetSectionTag.CustomVersions: ok = ParseCustomVersions(body, header.CustomVersions); break;
+                        case (uint)AssetSectionTag.BulkIndex: ok = ParseChunks(body, header.BulkChunks); break;
+                        case (uint)AssetSectionTag.Debug: header.EditorMetadata = Encoding.UTF8.GetString(body); break;
                     }
                     if (bodyRent != null)
                     {
@@ -532,7 +624,8 @@ namespace ZenEditor.Core.Assets
             return total;
         }
 
-        private static bool TryValidateEnvelope(ReadOnlySpan<byte> head, long fileSize, out int sectionCount, out int headerSize)
+        private static bool TryValidateEnvelope(
+            ReadOnlySpan<byte> head, long fileSize, out int sectionCount, out int headerSize)
         {
             sectionCount = 0;
             headerSize = 0;
@@ -556,6 +649,7 @@ namespace ZenEditor.Core.Assets
 
         private static void ReadScalars(ReadOnlySpan<byte> head, AssetFileHeader header)
         {
+            header.IsProduct = (BinaryPrimitives.ReadUInt32LittleEndian(head.Slice(8, 4)) & FlagProduct) != 0;
             header.AssetId = new AssetId(
                 BinaryPrimitives.ReadUInt64LittleEndian(head.Slice(16, 8)),
                 BinaryPrimitives.ReadUInt64LittleEndian(head.Slice(24, 8)));
@@ -565,18 +659,70 @@ namespace ZenEditor.Core.Assets
             header.PayloadHash = new ContentHash(head.Slice(72, ContentHash.Size));
         }
 
-        private static bool IsKnownTag(AssetSectionTag tag) => tag is
-            AssetSectionTag.Imports or AssetSectionTag.SoftRefs or AssetSectionTag.BulkIndex
-            or AssetSectionTag.Debug or AssetSectionTag.Payload or AssetSectionTag.Thumbnail;
+        private static bool IsKnownTag(AssetSectionTag tag) =>
+            tag is AssetSectionTag.BulkIndex or AssetSectionTag.Debug
+                or AssetSectionTag.Payload or AssetSectionTag.Thumbnail
+                or AssetSectionTag.ImportMap or AssetSectionTag.ExportMap
+                or AssetSectionTag.RegistryMeta or AssetSectionTag.CustomVersions;
 
-        private static bool ParseGuids(ReadOnlySpan<byte> body, List<AssetId> output)
+        private static bool ParseImports(ReadOnlySpan<byte> body, List<AssetImport> output)
         {
-            if (body.Length % GuidSize != 0)
+            if (body.Length % ImportRowSize != 0)
             {
                 return false;
             }
             output.Clear();
-            output.AddRange(MemoryMarshal.Cast<byte, AssetId>(body)); // zero-copy 再解釈(x64/ARM64 は LE)
+            int count = body.Length / ImportRowSize;
+            for (int i = 0; i < count; ++i)
+            {
+                ReadOnlySpan<byte> d = body.Slice(i * ImportRowSize, ImportRowSize);
+                output.Add(new AssetImport(
+                    new AssetId(
+                        BinaryPrimitives.ReadUInt64LittleEndian(d),
+                        BinaryPrimitives.ReadUInt64LittleEndian(d.Slice(8, 8))),
+                    BinaryPrimitives.ReadUInt32LittleEndian(d.Slice(16, 4)),
+                    (AssetRefKind)d[20]));
+            }
+            return true;
+        }
+
+        private static bool ParseExports(ReadOnlySpan<byte> body, List<AssetExport> output)
+        {
+            if (body.Length % ExportRowSize != 0)
+            {
+                return false;
+            }
+            output.Clear();
+            int count = body.Length / ExportRowSize;
+            for (int i = 0; i < count; ++i)
+            {
+                ReadOnlySpan<byte> d = body.Slice(i * ExportRowSize, ExportRowSize);
+                output.Add(new AssetExport(
+                    BinaryPrimitives.ReadUInt32LittleEndian(d),
+                    BinaryPrimitives.ReadUInt32LittleEndian(d.Slice(4, 4)),
+                    BinaryPrimitives.ReadUInt32LittleEndian(d.Slice(8, 4)),
+                    BinaryPrimitives.ReadUInt32LittleEndian(d.Slice(12, 4)),
+                    BinaryPrimitives.ReadUInt64LittleEndian(d.Slice(16, 8)),
+                    BinaryPrimitives.ReadUInt64LittleEndian(d.Slice(24, 8))));
+            }
+            return true;
+        }
+
+        private static bool ParseCustomVersions(ReadOnlySpan<byte> body, List<AssetCustomVersion> output)
+        {
+            if (body.Length % CustomVersionRowSize != 0)
+            {
+                return false;
+            }
+            output.Clear();
+            int count = body.Length / CustomVersionRowSize;
+            for (int i = 0; i < count; ++i)
+            {
+                ReadOnlySpan<byte> d = body.Slice(i * CustomVersionRowSize, CustomVersionRowSize);
+                output.Add(new AssetCustomVersion(
+                    BinaryPrimitives.ReadUInt32LittleEndian(d),
+                    BinaryPrimitives.ReadUInt32LittleEndian(d.Slice(4, 4))));
+            }
             return true;
         }
 
@@ -609,13 +755,42 @@ namespace ZenEditor.Core.Assets
             return true;
         }
 
-        private static void WriteGuids(Stream stream, List<AssetId> guids)
+        private static void WriteImports(Stream stream, List<AssetImport> imports)
         {
-            Span<byte> buffer = stackalloc byte[GuidSize];
-            foreach (AssetId guid in guids)
+            Span<byte> buffer = stackalloc byte[ImportRowSize];
+            foreach (AssetImport import in imports)
             {
-                WriteU64(buffer, 0, guid.Low);
-                WriteU64(buffer, 8, guid.High);
+                buffer.Clear();
+                WriteU64(buffer, 0, import.Id.Low);
+                WriteU64(buffer, 8, import.Id.High);
+                WriteU32(buffer, 16, import.ExpectedTypeId);
+                buffer[20] = (byte)import.Kind;
+                stream.Write(buffer);
+            }
+        }
+
+        private static void WriteExports(Stream stream, List<AssetExport> exports)
+        {
+            Span<byte> buffer = stackalloc byte[ExportRowSize];
+            foreach (AssetExport export in exports)
+            {
+                WriteU32(buffer, 0, export.SubId);
+                WriteU32(buffer, 4, export.TypeId);
+                WriteU32(buffer, 8, export.OuterSubId);
+                WriteU32(buffer, 12, export.Flags);
+                WriteU64(buffer, 16, export.DataOffset);
+                WriteU64(buffer, 24, export.DataSize);
+                stream.Write(buffer);
+            }
+        }
+
+        private static void WriteCustomVersions(Stream stream, List<AssetCustomVersion> versions)
+        {
+            Span<byte> buffer = stackalloc byte[CustomVersionRowSize];
+            foreach (AssetCustomVersion version in versions)
+            {
+                WriteU32(buffer, 0, version.SystemId);
+                WriteU32(buffer, 4, version.Version);
                 stream.Write(buffer);
             }
         }

@@ -5,7 +5,8 @@ namespace Zen.Tools.ZenHeaderTool;
 internal static class CodeGenerator
 {
     /** モジュール1つ分の <Module>.generated.cpp を生成する。 */
-    public static string Generate(string moduleDir, List<ReflectedType> types)
+    public static string Generate(string moduleDir, List<ReflectedType> types,
+        Dictionary<string, ProductTypeLayout>? productLayouts = null)
     {
         // 決定論的な出力(ヘッダパス→型出現順)。
         var ordered = types
@@ -16,6 +17,10 @@ internal static class CodeGenerator
         builder.AppendLine("// このファイルはZenHeaderToolによって自動生成されています。手で編集しないでください。");
         builder.AppendLine("// 再生成: ZenHeaderTool <SourcesRoot>");
         builder.AppendLine("#include <ZnCore/Reflection/TypeInfo.h>");
+        if (ordered.Any(t => t.IsProduct))
+        {
+            builder.AppendLine("#include <cstddef> // offsetof(product レイアウト検証)");
+        }
 
         foreach (string include in ordered.Select(t => MakeInclude(moduleDir, t.HeaderPath)).Distinct())
         {
@@ -24,6 +29,25 @@ internal static class CodeGenerator
 
         foreach (ReflectedType type in ordered)
         {
+            if (type.IsProduct)
+            {
+                // product struct は reflection 登録しない(POD 宣言=レイアウトの単一真実)。代わりに
+                // HeaderTool が計算したレイアウトをコンパイラで検証する(ズレたらビルドが割れる)。
+                if (productLayouts != null && productLayouts.TryGetValue(type.Name, out ProductTypeLayout? layout))
+                {
+                    string qualified = "::" + string.Join("::", type.NamespaceStack.Append(type.Name));
+                    builder.AppendLine();
+                    builder.AppendLine($"static_assert(sizeof({qualified}) == {layout.Size}, \"product layout drift: {type.Name}\");");
+                    builder.AppendLine($"static_assert(alignof({qualified}) == {layout.Align}, \"product layout drift: {type.Name}\");");
+                    foreach (ProductFieldLayout field in layout.Fields)
+                    {
+                        builder.AppendLine(
+                            $"static_assert(offsetof({qualified}, {field.Name}) == {field.Offset}, \"product layout drift: {type.Name}.{field.Name}\");");
+                    }
+                }
+                continue;
+            }
+
             builder.AppendLine();
 
             if (type.Kind == ReflectedTypeKind.Enum)
@@ -75,6 +99,44 @@ internal static class CodeGenerator
             }
         }
 
+        return builder.ToString();
+    }
+
+    /**
+     * `<Module>.products.generated.h`(Public 配下)を生成する。ProductTraits<T> 特殊化
+     * (kVersion=レイアウトハッシュ / kSize)を提供し、ランタイムの View::Open が照合する。
+     * C# ProductWriter(schema.json 経由生成)と同じ値が焼かれる=不一致は Open 失敗 → 再 cook。
+     */
+    public static string GenerateProductsHeader(
+        string moduleDir, List<ReflectedType> types, Dictionary<string, ProductTypeLayout> layouts)
+    {
+        var products = types.Where(t => t.IsProduct)
+            .OrderBy(t => t.Name, StringComparer.Ordinal)
+            .ToList();
+
+        var builder = new StringBuilder(4 * 1024);
+        builder.AppendLine("// このファイルはZenHeaderToolによって自動生成されています。手で編集しないでください。");
+        builder.AppendLine("// 再生成: ZenHeaderTool <SourcesRoot>");
+        builder.AppendLine("#pragma once");
+        builder.AppendLine("#include <ZnAsset/ProductBlob.h>");
+        foreach (string include in products.Select(t => MakeInclude(moduleDir, t.HeaderPath)).Distinct())
+        {
+            builder.AppendLine(include);
+        }
+        builder.AppendLine();
+        builder.AppendLine("namespace zen");
+        builder.AppendLine("{");
+        foreach (ReflectedType type in products)
+        {
+            ProductTypeLayout layout = layouts[type.Name];
+            string qualified = "::" + string.Join("::", type.NamespaceStack.Append(type.Name));
+            builder.AppendLine($"\ttemplate<> struct ProductTraits<{qualified}> final");
+            builder.AppendLine("\t{");
+            builder.AppendLine($"\t\tstatic constexpr uint32_t kVersion{{ 0x{layout.Version:X8}u }};");
+            builder.AppendLine($"\t\tstatic constexpr uint32_t kSize{{ {layout.Size}u }};");
+            builder.AppendLine("\t};");
+        }
+        builder.AppendLine("}");
         return builder.ToString();
     }
 

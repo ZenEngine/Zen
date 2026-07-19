@@ -1,3 +1,4 @@
+using ZenEditor.Core.Serialization;
 using System.ComponentModel;
 
 namespace ZenEditor.Core.Assets
@@ -14,6 +15,7 @@ namespace ZenEditor.Core.Assets
     public sealed class StaticMeshAsset : Asset
     {
         [Browsable(false)]
+        [ZField(1)]
         public string Name { get; set; } = string.Empty;
     }
 }

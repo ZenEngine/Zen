@@ -72,7 +72,15 @@ void MsMeshletVelocity(
         const float3 positionLocal = LoadMeshVertexPosition(vertices, globalVertex * kMeshVertexStrideBytes);
         const float3 positionWorld = TransformPoint(instance, positionLocal);
         const MeshletPrevTransform prevXf = LoadMeshletPrevTransform(gMeshletVelocity.prevInstancesSrv, visible.x);
-        const float3 prevPositionWorld = TransformPointPrev(prevXf, positionLocal);
+        // スキンは前フレームの**スキン済み頂点バッファ**から prev 位置を読む(ヘッダ=格子は cur と
+        // 同一なので同じデコードでよい)。0 = 非スキン(従来: cur 頂点 × prev 行列)。
+        float3 prevPositionLocal = positionLocal;
+        if (prevXf.prevVertexBufferSrv != 0)
+        {
+            ByteAddressBuffer prevVertices = (DescriptorHandle<ByteAddressBuffer>)prevXf.prevVertexBufferSrv;
+            prevPositionLocal = LoadMeshVertexPosition(prevVertices, globalVertex * kMeshVertexStrideBytes);
+        }
+        const float3 prevPositionWorld = TransformPointPrev(prevXf, prevPositionLocal);
 
         MeshletVelocityVertex vertex;
         // ラスタライズはジッタ入り(VisBufferRaster と同じ式 = 深度がビット一致し EQUAL が通る)。

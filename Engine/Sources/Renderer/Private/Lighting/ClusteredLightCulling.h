@@ -21,6 +21,12 @@ namespace zen
 	{
 		RGBufferHandle lightCountBuffer{};   // per-cluster ライト件数(uint/cluster)
 		RGBufferHandle lightIndicesBuffer{}; // per-cluster ライトインデックス(uint、cluster*maxLightsPerCluster ストライド)
+		// ローカル反射プローブのクラスタ割り当て(probesValid のときのみ有効。順序 = プローブ配列順
+		// = サイズ降順を保存 = ライティングのペインターズ合成がそのまま成立)。
+		RGBufferHandle probeCountBuffer{};
+		RGBufferHandle probeIndicesBuffer{};
+		uint32_t maxProbesPerCluster{ 0 };
+		bool probesValid{ false };
 		uint32_t gridX{ 0 };
 		uint32_t gridY{ 0 };
 		uint32_t gridZ{ 0 };

@@ -3,18 +3,22 @@
 #include <ZnFileSystem/IFileProvider.h>
 #include <cstring>
 
-// ZNAS v1。レイアウトは C# `ZenEditor.Core/Assets/AssetFile.cs` と完全一致(little-endian・固定幅)。
+// ZNAS v2。レイアウトは C# `ZenEditor.Core/Assets/AssetFile.cs` と完全一致(little-endian・固定幅)。
 namespace zen
 {
 	namespace
 	{
 		constexpr uint32_t Magic{ 0x53414E5Au }; // "ZNAS"
-		constexpr uint32_t FormatVersion{ 1 };
+		constexpr uint32_t FormatVersion{ 2 }; // v1 は読めない(全量 v2 移行済)
 		constexpr int EnvelopeSize{ 112 };
 		constexpr int SectionEntrySize{ 32 };
 		constexpr int DiskChunkSize{ 48 };
 		constexpr int GuidSize{ 16 };
+		constexpr int ImportRowSize{ 24 };
+		constexpr int ExportRowSize{ 32 };
+		constexpr int CustomVersionRowSize{ 8 };
 		constexpr uint32_t FlagHasBulk{ 1u << 0 };
+		constexpr uint32_t FlagProduct{ 1u << 1 };
 
 		void PutU16(std::byte* p, uint16_t v) { p[0] = std::byte(v & 0xFF); p[1] = std::byte((v >> 8) & 0xFF); }
 		void PutU32(std::byte* p, uint32_t v) { for (int i = 0; i < 4; ++i) { p[i] = std::byte((v >> (8 * i)) & 0xFF); } }
@@ -36,23 +40,29 @@ namespace zen
 		}
 
 		const size_t importCount{ header.imports.size() };
-		const size_t softCount{ header.softReferences.size() };
+		const size_t exportCount{ header.exports.size() };
+		const size_t versionCount{ header.customVersions.size() };
+		const size_t metaBytes{ header.registryMeta.size() };
 		const size_t bulkCount{ bulk.size() };
 		const bool hasBulk{ bulkCount > 0 };
 
-		// 出現するセクション(順序: Imports → SoftRefs → BulkIndex → Payload)。Debug/Thumbnail はランタイム writer では出さない。
+		// 出現するセクション(順序: ImportMap → ExportMap → RegistryMeta → CustomVersions → BulkIndex → Payload)。
+		// Debug/Thumbnail はランタイム writer では出さない。
 		uint32_t sectionCount{ 1 }; // Payload は常に存在
 		if (importCount > 0) { ++sectionCount; }
-		if (softCount > 0) { ++sectionCount; }
+		if (exportCount > 0) { ++sectionCount; }
+		if (metaBytes > 0) { ++sectionCount; }
+		if (versionCount > 0) { ++sectionCount; }
 		if (hasBulk) { ++sectionCount; }
 
 		const uint32_t headerSize{ static_cast<uint32_t>(EnvelopeSize + static_cast<int>(sectionCount) * SectionEntrySize) };
 
 		// payload(props)直後から bulk を連結する。bulkChunks に offset を焼く。
-		const uint64_t importBytes{ static_cast<uint64_t>(importCount) * GuidSize };
-		const uint64_t softBytes{ static_cast<uint64_t>(softCount) * GuidSize };
+		const uint64_t importBytes{ static_cast<uint64_t>(importCount) * ImportRowSize };
+		const uint64_t exportBytes{ static_cast<uint64_t>(exportCount) * ExportRowSize };
+		const uint64_t versionBytes{ static_cast<uint64_t>(versionCount) * CustomVersionRowSize };
 		const uint64_t bulkIndexBytes{ static_cast<uint64_t>(bulkCount) * DiskChunkSize };
-		const uint64_t payloadOffset{ headerSize + importBytes + softBytes + bulkIndexBytes };
+		const uint64_t payloadOffset{ headerSize + importBytes + exportBytes + metaBytes + versionBytes + bulkIndexBytes };
 
 		header.bulkChunks.clear();
 		header.bulkChunks.resize(bulkCount);
@@ -71,9 +81,10 @@ namespace zen
 
 		// エンベロープ + ディレクトリを1バッファに詰める。
 		std::vector<std::byte> head(headerSize, std::byte{ 0 });
+		const uint32_t flags{ (hasBulk ? FlagHasBulk : 0u) | (header.isProduct ? FlagProduct : 0u) };
 		PutU32(head.data() + 0, Magic);
 		PutU32(head.data() + 4, FormatVersion);
-		PutU32(head.data() + 8, hasBulk ? FlagHasBulk : 0u);
+		PutU32(head.data() + 8, flags);
 		PutU32(head.data() + 12, headerSize);
 		std::memcpy(head.data() + 16, &header.assetGuid, GuidSize); // AssetId(Low,High) と同一 16B
 		PutU32(head.data() + 32, header.assetTypeId);
@@ -95,8 +106,10 @@ namespace zen
 
 		int entry{ 0 };
 		uint64_t cursor{ headerSize };
-		if (importCount > 0) { writeEntry(entry++, AssetSectionTag::Imports, cursor, importBytes); cursor += importBytes; }
-		if (softCount > 0) { writeEntry(entry++, AssetSectionTag::SoftRefs, cursor, softBytes); cursor += softBytes; }
+		if (importCount > 0) { writeEntry(entry++, AssetSectionTag::ImportMap, cursor, importBytes); cursor += importBytes; }
+		if (exportCount > 0) { writeEntry(entry++, AssetSectionTag::ExportMap, cursor, exportBytes); cursor += exportBytes; }
+		if (metaBytes > 0) { writeEntry(entry++, AssetSectionTag::RegistryMeta, cursor, metaBytes); cursor += metaBytes; }
+		if (versionCount > 0) { writeEntry(entry++, AssetSectionTag::CustomVersions, cursor, versionBytes); cursor += versionBytes; }
 		if (hasBulk) { writeEntry(entry++, AssetSectionTag::BulkIndex, cursor, bulkIndexBytes); cursor += bulkIndexBytes; }
 		writeEntry(entry++, AssetSectionTag::Payload, cursor, static_cast<uint64_t>(payload.size()));
 
@@ -110,14 +123,50 @@ namespace zen
 			return false;
 		}
 
-		// セクション本体。
-		if (importCount > 0 && !file->Write(zen::Span<const std::byte>{ reinterpret_cast<const std::byte*>(header.imports.data()), importBytes }))
+		// セクション本体。行は明示シリアライズ(構造体の pad をディスクへ漏らさない=決定性)。
+		if (importCount > 0)
+		{
+			std::vector<std::byte> rows(static_cast<size_t>(importBytes), std::byte{ 0 });
+			for (size_t i = 0; i < importCount; ++i)
+			{
+				std::byte* d{ rows.data() + i * ImportRowSize };
+				const AssetImportRow& row{ header.imports[i] };
+				std::memcpy(d, &row.guid, GuidSize);
+				PutU32(d + 16, row.expectedTypeId);
+				d[20] = static_cast<std::byte>(row.kind);
+			}
+			if (!file->Write(zen::Span<const std::byte>{ rows.data(), rows.size() })) { return false; }
+		}
+		if (exportCount > 0)
+		{
+			std::vector<std::byte> rows(static_cast<size_t>(exportBytes), std::byte{ 0 });
+			for (size_t i = 0; i < exportCount; ++i)
+			{
+				std::byte* d{ rows.data() + i * ExportRowSize };
+				const AssetExportRow& row{ header.exports[i] };
+				PutU32(d + 0, row.subId);
+				PutU32(d + 4, row.typeId);
+				PutU32(d + 8, row.outerSubId);
+				PutU32(d + 12, row.flags);
+				PutU64(d + 16, row.dataOffset);
+				PutU64(d + 24, row.dataSize);
+			}
+			if (!file->Write(zen::Span<const std::byte>{ rows.data(), rows.size() })) { return false; }
+		}
+		if (metaBytes > 0 && !file->Write(zen::Span<const std::byte>{ header.registryMeta.data(), metaBytes }))
 		{
 			return false;
 		}
-		if (softCount > 0 && !file->Write(zen::Span<const std::byte>{ reinterpret_cast<const std::byte*>(header.softReferences.data()), softBytes }))
+		if (versionCount > 0)
 		{
-			return false;
+			std::vector<std::byte> rows(static_cast<size_t>(versionBytes), std::byte{ 0 });
+			for (size_t i = 0; i < versionCount; ++i)
+			{
+				std::byte* d{ rows.data() + i * CustomVersionRowSize };
+				PutU32(d + 0, header.customVersions[i].systemId);
+				PutU32(d + 4, header.customVersions[i].version);
+			}
+			if (!file->Write(zen::Span<const std::byte>{ rows.data(), rows.size() })) { return false; }
 		}
 		if (hasBulk)
 		{
@@ -190,6 +239,7 @@ namespace zen
 		}
 
 		AssetFileHeader header{};
+		header.isProduct = (GetU32(envelope + 8) & FlagProduct) != 0;
 		std::memcpy(&header.assetGuid, envelope + 16, GuidSize);
 		header.assetTypeId = GetU32(envelope + 32);
 		header.schemaVersion = GetU32(envelope + 36);
@@ -203,7 +253,7 @@ namespace zen
 		for (uint32_t i = 0; i < sectionCount; ++i)
 		{
 			const std::byte* e{ dir.data() + i * SectionEntrySize };
-			const auto tag{ static_cast<AssetSectionTag>(GetU32(e + 0)) };
+			const uint32_t tag{ GetU32(e + 0) };
 			const uint64_t offset{ GetU64(e + 8) };
 			const uint64_t size{ GetU64(e + 16) };
 			if (offset < headerSize || offset > static_cast<uint64_t>(fileSize) || size > static_cast<uint64_t>(fileSize) - offset)
@@ -211,29 +261,74 @@ namespace zen
 				return std::nullopt;
 			}
 
-			if (tag == AssetSectionTag::Payload)
+			auto readBody = [&](std::vector<std::byte>& out) -> bool
+			{
+				out.resize(static_cast<size_t>(size));
+				return size == 0 || ReadAt(*file, out.data(), out.size(), static_cast<int64_t>(offset));
+			};
+
+			if (tag == static_cast<uint32_t>(AssetSectionTag::Payload))
 			{
 				header.payloadOffset = offset;
 				header.payloadLength = size;
 			}
-			else if (tag == AssetSectionTag::Imports || tag == AssetSectionTag::SoftRefs)
+			else if (tag == static_cast<uint32_t>(AssetSectionTag::ImportMap))
 			{
-				if (size % GuidSize != 0) { return std::nullopt; }
-				std::vector<Guid>& out{ tag == AssetSectionTag::Imports ? header.imports : header.softReferences };
-				out.resize(static_cast<size_t>(size) / GuidSize);
-				if (size > 0 && !ReadAt(*file, reinterpret_cast<std::byte*>(out.data()), static_cast<size_t>(size), static_cast<int64_t>(offset)))
+				if (size % ImportRowSize != 0) { return std::nullopt; }
+				std::vector<std::byte> body{};
+				if (!readBody(body)) { return std::nullopt; }
+				const size_t count{ static_cast<size_t>(size) / ImportRowSize };
+				header.imports.resize(count);
+				for (size_t r = 0; r < count; ++r)
 				{
-					return std::nullopt;
+					const std::byte* d{ body.data() + r * ImportRowSize };
+					AssetImportRow& row{ header.imports[r] };
+					std::memcpy(&row.guid, d, GuidSize);
+					row.expectedTypeId = GetU32(d + 16);
+					row.kind = static_cast<AssetRefKind>(d[20]);
 				}
 			}
-			else if (tag == AssetSectionTag::BulkIndex)
+			else if (tag == static_cast<uint32_t>(AssetSectionTag::ExportMap))
+			{
+				if (size % ExportRowSize != 0) { return std::nullopt; }
+				std::vector<std::byte> body{};
+				if (!readBody(body)) { return std::nullopt; }
+				const size_t count{ static_cast<size_t>(size) / ExportRowSize };
+				header.exports.resize(count);
+				for (size_t r = 0; r < count; ++r)
+				{
+					const std::byte* d{ body.data() + r * ExportRowSize };
+					AssetExportRow& row{ header.exports[r] };
+					row.subId = GetU32(d + 0);
+					row.typeId = GetU32(d + 4);
+					row.outerSubId = GetU32(d + 8);
+					row.flags = GetU32(d + 12);
+					row.dataOffset = GetU64(d + 16);
+					row.dataSize = GetU64(d + 24);
+				}
+			}
+			else if (tag == static_cast<uint32_t>(AssetSectionTag::RegistryMeta))
+			{
+				if (!readBody(header.registryMeta)) { return std::nullopt; }
+			}
+			else if (tag == static_cast<uint32_t>(AssetSectionTag::CustomVersions))
+			{
+				if (size % CustomVersionRowSize != 0) { return std::nullopt; }
+				std::vector<std::byte> body{};
+				if (!readBody(body)) { return std::nullopt; }
+				const size_t count{ static_cast<size_t>(size) / CustomVersionRowSize };
+				header.customVersions.resize(count);
+				for (size_t r = 0; r < count; ++r)
+				{
+					const std::byte* d{ body.data() + r * CustomVersionRowSize };
+					header.customVersions[r] = AssetCustomVersionRow{ GetU32(d + 0), GetU32(d + 4) };
+				}
+			}
+			else if (tag == static_cast<uint32_t>(AssetSectionTag::BulkIndex))
 			{
 				if (size % DiskChunkSize != 0) { return std::nullopt; }
-				std::vector<std::byte> body(static_cast<size_t>(size), std::byte{ 0 });
-				if (size > 0 && !ReadAt(*file, body.data(), body.size(), static_cast<int64_t>(offset)))
-				{
-					return std::nullopt;
-				}
+				std::vector<std::byte> body{};
+				if (!readBody(body)) { return std::nullopt; }
 				const size_t count{ static_cast<size_t>(size) / DiskChunkSize };
 				header.bulkChunks.resize(count);
 				for (size_t c = 0; c < count; ++c)

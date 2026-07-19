@@ -1,0 +1,609 @@
+# Zen アセットシステム v2 設計
+
+作成: 2026-07-17 / 改訂: 2026-07-18(一次資料 2 本を精読して反映)。
+対象: source フォーマット / cooked フォーマット / ビルドパイプライン / ランタイム寿命 / エディタ索引。
+
+参考にした系譜:
+- UAsset+IoStore(UE)、O3DE(3種依存分離)、Bevy Asset V2(後付けの失敗事例と残課題リスト)
+- **[Marcelis 2023]** David Marcelis, "Scaling Tools for Millions of Assets"(Guerrilla/GDC23)—
+  Asset Indexer(400万ファイル・クエリ 16ms・5GB)/ GlobalStore(content-hash KV)/ VFS の三位一体
+- **[Hagen]** Koray Hagen, "The Future of Scene Description"(Santa Monica)— SmSchema 全史:
+  決定性の起源(パッチ=ディスク全量事件)/ document・section・frozen pointer / mmap ゼロデシリアライズ
+  / source≈product 収束 / document store(外部参照解決の裁定)
+
+---
+
+## 0. 北極星と設計原則
+
+**北極星**: 「小型 UAsset 型の source パッケージ + schema 生成 codec + IoStore 型の flattened product」。
+
+原則(全決定はこれに従う):
+
+1. **Identity は GUID が正準、path は副索引** — 現行方針の維持。Bevy の path-canonical の失敗
+   (rename で参照が壊れる)を持ち込まない。
+2. **metadata control plane / immutable data plane の分離** — 「何があるか・何に依存するか」は
+   小さなメタデータとして payload を開かずに読める。重い bulk は不変チャンクとして別置。
+3. **wire に焼かれるものは永続 ID のみ** — 型は TypeId、フィールドは FieldId、参照は AssetId+SubId。
+   言語の型名・プロパティ名・path を wire に入れない(rename 耐性)。
+4. **source は編集可搬性、product は実行速度** — 同じ schema から用途別 codec を生成する。
+   source = タグ付き(未知フィールド保持・migration 可)、product = relocatable blob(reflection 不要)。
+5. **派生物は常に再構築可能** — cooked / index / キャッシュはいつでも捨てて作り直せる。
+   authoritative は source(.znasset)と source control のみ。
+6. **フォーマットは先に固める、インフラは痛みが出てから** — CAS 階層・pack コンテナ・分散 cook は
+   本設計の「枠」だけ確保し、実装はスケールが要求した時。
+7. **決定性は source だけでなく product の第一級要件** — 同一入力からの cook は
+   **バイト同一**であること([Hagen] の教訓: 非決定な cooked はパッチがディスク全量になり、
+   content-hash キャッシュ・差分配信・共有ビルドの全てを不可能にする)。
+   禁止事項: 未初期化パディング / タイムスタンプ / ユーザー名・マシン名 / 絶対パス /
+   イテレーション順の不定(map は必ずキー順)。**検証はテストで凍結**: 同一ソースを 2 回 cook して
+   バイト比較(M0 から CI ゲート化)。
+
+---
+
+## 1. 現状の棚卸し(v1)
+
+### 維持する(正しく選べている)
+
+- ZNAS envelope(magic/GUID/型/schemaVersion/inputHash/payloadHash + SectionDir + bulk 分離)。
+  C++/C# 完全一致レイアウト。`BulkChunkKind::ContentHash` が既に予約済み(CAS への布石)。
+- GUID identity + AssetCatalog(Guid→path 副索引)。
+- ResourceManager の世代管理(Invalidate→retire、zombie 耐性、DetachDependents)。
+- ブリッジキャッシュ(Guid→GPU 実体)と Res* 純 CPU データの分離。
+- cook-on-resolve の「エディタが焼き、ランタイムは cooked を読むだけ」という関係。
+
+### 直す(v2 の対象)
+
+| # | 問題 | 現状の根拠 |
+|---|------|-----------|
+| P1 | payload が **プロパティ名キー**のタグ付き形式 → rename が破壊的変更 | TaggedBinarySerializer(C#)が public property 名を書く |
+| P2 | **依存込みロード完了が無い** — RequestLoad はルート decode で完了し Imports は waiter 無しで後続 | ResourceManager: ルート完了時に imports をキュー投入のみ |
+| P3 | **Imports が Guid の羅列**で意味(hard/soft/streaming/期待型)を持たない | envelope の Imports/SoftRefs = `Guid[]` |
+| P4 | payload 内オブジェクト(Prefab ノード・Material ノード)の**永続 ID 規約が型ごとにバラバラ** | Prefab は TargetRef で解決済みだが一般規約が無い |
+| P5 | **cook 出力が非アトミック**(最終パスへ直接書く)+ 同一 GUID の並行 cook 直列化なし | MaterialCooker 等が OutputPath へ直書き、_gate はキャッシュ辞書のみ保護 |
+| P6 | **BuildCookKey に settings/profile が入らない**(source+BakedSources+CacheStamp のみ) | AssetPathResolver.BuildCookKey |
+| P7 | **process 依存が手動申告**(BakedSources)→ 申告漏れ = 静かな stale | IAssetCooker.BakedSources の契約コメント自身が明記 |
+| P8 | Material の shader 依存が **ZnShaders 全体ハッシュ** → 正しさは保つが過剰再 cook | MaterialCooker(v8 で安全側に修正済み) |
+| P9 | **CPU bulk が GPU upload 後も常駐**(residency 分離なし) | ResTexture がピクセル保持、ResourceManager が正本保持 |
+| P10 | cook-on-resolve に**循環ガードなし** | resolve→cook→依存 resolve の連鎖に in-progress 検出が無い |
+| P11 | Content Browser / 依存解析が **payload を開く**(metadata 索引なし) | Registry はあるが型共通 metadata に非ず |
+
+---
+
+## 2. Identity Plane
+
+```
+AssetId    = Guid(16B)                     … アセット(=パッケージ)の正準 identity。現行維持
+SubId      = uint32                        … パッケージ内オブジェクトの永続 ID。0 = ルート。採番後は不変・再利用禁止
+ObjectRef  = { AssetId, SubId }            … 外部からオブジェクトを指す唯一の形
+ProductKey = { AssetId, PlatformProfile }  … cooked 成果物の identity(1 source → profile 数ぶんの product)
+ChunkId    = ContentHash(32B)              … bulk チャンクの identity。保存場所の解決にのみ使う(参照には使わない)
+```
+
+- **参照は ObjectRef、内容は ChunkId** — 「どれを指すか」(不変 ID)と「中身がどこにあるか」
+  (content hash)を混ぜない。UE が path/package 名で苦しみ、Decima/IoStore が hash 解決へ向かった教訓の合成。
+- SubId は ExportMap(§4)の行 ID。削除された SubId は tombstone として schema に残し再利用しない。
+
+### 参照の意味論(AssetRef)
+
+```
+RefKind : uint8
+  Hard       … ReadyWithDependencies の合流対象。ロード保証あり
+  Soft       … 未ロードでも親は Ready(遅延取得。ゲーム側が明示ロード)
+  Streaming  … residency manager が必要時に要求(texture mip / meshlet page / audio 等の枠)
+  EditorOnly … cook 時に除去(shipping の product には出ない)
+```
+
+v1 の Imports(=事実上 Hard)/ SoftRefs(=Soft)を、この 4 値を持つ単一 **ImportMap** に統合する(§4)。
+
+---
+
+## 3. Schema Plane
+
+**新 DDL 言語は作らない。** 既存の二系統 reflection(C++ HeaderTool / C# reflected Asset 型)を
+「単一真実源」に昇格させ、生成物を増やす。SmSchema の教訓は「型定義の中央化」であり「DDL への全投資」ではない。
+
+```
+真実源: C++ ZNCLASS/ZNPROPERTY(runtime 型)・C# Asset 型(editor 型)
+追加するマーカー:
+  ZNPROPERTY(Field = N)  /  [ZField(N)]   … 永続 FieldId(必須化。未指定はビルドエラー)
+  ZNCLASS(Schema = N)                      … 型の SchemaVersion(現行 schemaVersion を継続)
+
+生成物(HeaderTool / C# source generator を拡張):
+  - Source Codec(read/write。FieldId タグ付き・未知フィールド保持)
+  - Dependency Visitor(AssetRef フィールドの機械列挙 → ImportMap 自動生成)
+  - Migration フック(SchemaVersion N→N+1 の変換関数を型ごとに登録)
+  - (段階導入)Product Writer / Product View(§5)
+```
+
+- FieldId の一意性・tombstone は生成時に検証(重複・再利用はビルドエラー)。
+- 型の同定は現行 TypeId(明示 wire ID)を継続。`std::any::type_name` 型の言語依存名は使わない(Bevy P 課題)。
+
+### migration 筋肉を初日から作る(fixture corpus 規律)
+
+UAsset の本当の優位は機構ではなく「25 年ぶんの migration 実績」。これは待たずに人工的に作る:
+
+- **SchemaVersion を上げるたび、旧版の golden fixture をリポジトリへ永続保管**する
+  (削除禁止。`TestData/SchemaCorpus/<Type>/v<N>.znasset`)。
+- CI は corpus の**全世代 → 最新版への migration + 再保存 + 決定性比較**を常時実行する。
+  「v3 のアセットが v9 のエディタで開けるか」が推測ではなくテスト結果になる。
+- migration フックを書かずに SchemaVersion を上げると corpus テストが落ちる =
+  **migration の書き忘れが構造的に起きない**。unknown-field 保持の実動作もここで検証される。
+
+### 型の三態(XXXAsset / XXXProduct / ResXXX)
+
+1 つのアセット種別は最大 3 表現を持ち、**ミラーではなく cook で繋がる別物**として扱う:
+
+```
+XXXAsset(C# source)──[cook]──> XXXProduct(C++ 宣言 = wire)<──読む── ResXXX(C++ runtime)
+   authoring 形                    実行形レイアウトの定義              View + 寿命/residency
+```
+
+| | XXXAsset(source) | XXXProduct(wire 宣言) | ResXXX(runtime) |
+|---|---|---|---|
+| 言語/真実源 | C#(エディタ閉域) | C++(schema.json の源) | C++ |
+| 中身 | authoring 完全形(グラフ・cook 設定・エディタ専用フィールド・source bulk) | runtime が要る**最小部分集合** | 生成 ProductView + identity + residency + 振る舞い |
+| スキーマ進化 | 自由(FieldId。runtime 非影響) | ProductVersion=宣言ハッシュ(変更=再 cook) | — |
+
+- **Asset⇄Product 間にフィールド対応の契約は無い** — 対応は cooker の変換ロジックのみ。
+  同名フィールドが両側にあっても意味は別(source 寸法 vs profile クランプ後の cooked 寸法等)。
+  ミラー保守ではなくデータフローなので同期義務が発生しない。
+- **source ⊃ product が正常**(エディタの方がデータが大きい)。差分 = エディタ専用データで、
+  境界を渡らない([Hagen] の strip 意味論)。ブラウズは索引/RegistryMeta、source bulk は
+  編集時のみ遅延ロード、source=プロジェクト管理 / product=Intermediate(派生)。
+- **ResXXX は薄いラッパに縮退**: 生成 View + AssetId + bulk residency + 型固有の振る舞いのみ。
+  「ResXXX にシリアライズコードを書いてはならない」を規約とする。C# 側に ResXXX は存在しない。
+- 型ペア(source TypeId → product TypeId)は **cooker が宣言**する。source だけの型
+  (エディタ設定等)も product だけの型(procedural)も許す。
+
+### 言語境界(C++ ランタイム ⇄ C# エディタ)の交換契約
+
+v1 は envelope を C++/C# で**手ミラー**(AssetFile.h ⇄ AssetFile.cs 完全一致)しており、
+v2 の product blob(offset/align 込みレイアウト)まで手ミラーにすると必ず壊れる。
+v2 は「**境界を狭くし、渡るものは単一 schema 成果物から両側生成**」で解く。
+
+**前提の効き方**: 「ランタイムは product しか読まない」(§5)により、言語境界を渡る
+バイナリは 3 種に絞られる:
+
+| 交換面 | 方向 | 契約方法 |
+|---|---|---|
+| envelope(ZNAS v2) | C# 書き ⇄ C++ 読み | 二重実装を許す(小さい・低頻度変更)+ **golden fixture 共有テスト** |
+| source payload | **渡らない**(C# 閉域) | エディタが書きエディタが読む。C++ 側は検証 commandlet の最小 reader のみ(任意) |
+| product payload + bulk | C#(cook)書き → C++ 読み | **手書き禁止。単一 schema 成果物から両側生成** |
+
+**schema 成果物のパイプライン**(既存前例 = shader .g.h+static_assert / scripts.schema.json /
+SchemaDump commandlet の一本化):
+
+```
+C++ ZNCLASS/ZNPROPERTY(runtime 型 = product レイアウトの真実源)
+   │ HeaderTool(拡張)— ビルド時
+   ▼
+<Module>.schema.json   … TypeId / FieldId / enum 値 / product レイアウト
+   │                     (field offset・align・FrozenPtr/RelSpan スロット・セクション構成)
+   ├─→ C++ 生成: ProductView(.generated.h。offset 焼き込み・reflection 不要)
+   └─→ C# 生成(source generator): ProductWriter / enum ミラー / エディタ表示用型情報
+```
+
+- **所有権の規則**: runtime が消費する型(Res*/product)は C++ が真実源。
+  エディタ専用型(source の Asset 型)は C# が真実源で境界を渡らない。
+  C# スクリプト型は現行どおり managed 側が schema 出力(既存フロー維持)。
+- 現行の手ミラー(ZKey enum 等)も schema.json 経由の生成へ順次置換できる(副産物)。
+
+**ドリフトの縦深防御**(生成が壊れた場合):
+1. **ProductVersion = product レイアウト schema のハッシュ** — cook が焼き、`View::Open` が照合。
+   不一致は読まずに再 cook 要求(クラッシュではなく自己修復)。
+2. **golden fixture** — 正準バイト列をリポジトリに置き、C# writer / C++ reader の両テストが
+   同一ファイルを検証(envelope・codec 用)。
+3. 決定性テスト(原則 7)が 1・2 の前提(バイト比較の意味)を保つ。
+
+**ビルド順序と bootstrap(鶏卵の回避)**:
+
+```
+ZenTools(HeaderTool)→ Engine C++(prebuild が schema.json を出力)→ Editor C#(source generator が読む)
+```
+
+- 一方向 DAG で循環しない: HeaderTool は **C++ をコンパイルせずテキスト解析**(成果物非依存)、
+  editor generator は **schema.json ファイルのみ**に依存(エンジン DLL 非依存)、
+  C++ 側は C# にビルド時依存しない(スクリプト schema は実行時 merge)。
+- **schema.json はコミットしない**(派生物原則。順序は Verify.ps1/CI が強制)。
+  schema.json 欠落時の editor ビルドは「先に Engine をビルドせよ」の明示エラー。
+
+**editor⇄runtime のスキーマスキュー対策**(循環ではなくループの芽):
+片側だけ再ビルドすると「runtime が新 ProductVersion を要求 → 旧 editor が旧版を焼く → 再要求」の
+無限ループになり得る。二段で遮断する:
+1. **再 cook 要求に期待 ProductVersion を載せる** — cooker は自 writer の version と照合し、
+   不一致なら**焼かずに**「スキーマ不一致。両方を再ビルド」をエディタ UI へエラー表示。
+2. **IPC Hello でスキーマハッシュ集合を交換** — 接続時に不一致を検出してバナー表示
+   (ループへ入る前に人間へ通知)。
+
+---
+
+## 4. Source Package(ZNAS v2)
+
+envelope とセクション機構は v1 の設計を継承し、セクションを再編する。
+**v1 との互換は持たない**(v1 reader は書かない・既存 .znasset は破棄可)。コンテンツは
+元ソース(FBX/テクスチャ/エディタ再保存)から v2 として再 import する — 現在の規模
+(Sandbox+Sponza)なら数時間で、migration 基盤を書くより安い。
+なお「未知フィールド保持」「CustomVersions」は v1 互換のためではなく
+**v2 以降の前方互換**(将来のスキーマ進化)のための機構であり、初版から入れる。
+
+```
+[エンベロープ]  v1 同等 + formatVersion=2
+[SectionDir]    v1 同等(セクション追加は今後も非破壊)
+[ImportMap]     { AssetId(16B), expectedTypeId(u32), kind(u8=RefKind), pad(3B) } × n
+                … v1 の Imports/SoftRefs を統合・置換
+[ExportMap]     { subId(u32), typeId(u32), outerSubId(u32), flags(u32), dataOffset(u64), dataSize(u64) } × n
+                … パッケージ内オブジェクト表。単一オブジェクト型は 1 行(subId=0)。
+                **設計判断**: UObject 級の任意ネスト/巡回グラフ/export 単位遅延ロードは非目標
+                (複雑な振る舞い付きオブジェクトは C# スクリプト+schema 出力で表現する賭け)。
+                ただし表形式自体は一般形なので、必要になれば per-export 遅延ロードは
+                dataOffset/Size を使って**フォーマット変更なしで後付けできる**(escape hatch)
+[RegistryMeta]  FieldId タグ付き KV … 名前・タグ・型別ブラウズ情報・依存サマリ。
+                **エディタ/依存解析はこのセクションと ImportMap だけで完結する**(payload を開かない)
+[CustomVersions]{ systemId(u32), version(u32) } × n … サブシステム別 migration 判定(UE FCustomVersion 相当)
+[Debug]         FieldId→名前の対応表を含む(診断用。wire の意味には関与しない)
+[Thumbnail]     v1 同等
+[Payload]       FieldId タグ付き codec(下記)。ExportMap の dataOffset が各オブジェクトの開始を指す
+[bulk...]       v1 同等(InlineOffset / ContentHash)
+```
+
+### Payload codec(source)
+
+```
+record  := field*
+field   := [fieldId: varint] [wireType: u8] [payload]
+wireType: Fixed32 | Fixed64 | VarInt | Bytes(len 前置) | Struct(len 前置・入れ子 record)
+          | Array(len 前置・要素 wireType + count) | ObjectRef | LocalRef(subId)
+```
+
+- 未知 fieldId は **skip かつ保持**(古いエディタが新しいアセットを開いても未知フィールドを落とさず再保存)。
+- optional 追加は migration 不要。既定値は省略可。
+- map/set はキー順、field は FieldId 昇順で直列化(**決定性**: 同一入力 → 同一バイト列。
+  payloadHash が意味を持つ前提)。
+- 外部参照は ObjectRef(ImportMap 行を指す index でも可だが、wire は AssetId+SubId の値そのもの
+  とする — セクション再編で index がずれる事故を構造的に排除)。
+- パッケージ内参照は LocalRef(subId)。内部循環は ExportMap の 2 相復元(生成→リンク)で解決。
+  外部 Hard 循環は cook 時にエラー。
+
+---
+
+## 5. Product Package(cooked)
+
+**コンテナは同じ ZNAS envelope を流用**し(IO/セクション機構の二重実装を避ける)、
+`flags` に Product ビット、schemaVersion スロットに **ProductVersion** を入れる。
+
+```
+[ImportMap]     flatten 済み直接依存(EditorOnly 除去済み・Hard/Soft/Streaming のみ)
+[RegistryMeta]  ランタイム診断用の最小情報
+[Payload]       relocatable blob(下記)
+[bulk...]       residency 単位に分割したチャンク:
+                texture mip 群 / meshlet page / DXIL / パラメータブロック …
+                (将来の streaming・CPU bulk 解放の単位。ChunkId=ContentHash 化は枠のみ)
+```
+
+### Payload(product blob)規約 — [Hagen] の frozen pointer 設計を採用
+
+参照の wire 表現(SmSchema の「所有 × 局所性」を Zen 向けに縮約):
+
+```
+FrozenLocal   : RelPtr32{ 相対 offset }          … 同一 blob 内の内部参照(自己完結)
+FrozenImport  : u32{ ImportMap 行 index }        … 外部アセット参照(値の GUID を payload に埋めない)
+RelSpan       : { offset: u32, count: u32 }      … 配列
+StringRef     : { offset: u32, len: u32 }
+ChunkIndex    : u32{ BulkIndex 行 index }        … bulk チャンク参照
+```
+
+- **source と product で参照の符号化を意図的に変える**: source payload は AssetId+SubId の**値**
+  (セクション再編で index がずれる事故を排除=堅牢性優先)、product は ImportMap **index**
+  (blob はアトミック再生成されるので index ずれが構造的に無い=密度と速度優先)。
+- ロード = blob を arena へ 1 回展開(無圧縮なら mmap そのまま)+ base 相対で view を開く。
+  **フィールド単位の reflection decode・ヒープ確保・「unfreeze」パスをしない**(SmSchema の
+  alive/frozen 二状態のうち frozen 読みのみを採る — ポインタ書き換えパスを持たない方が単純で、
+  Zen の view 規約なら不要)。
+- 先頭に validation ヘッダ(ProductVersion / サイズ / 範囲チェック)。`View::Open` が検証して失敗を返す。
+- **セクション = 「割当先・strip・residency」の単位**([Hagen] の section→allocator 対応の一般化):
+  Payload(常駐 CPU)/ bulk 各チャンク(residency 単位: mip 群・meshlet page・DXIL)/
+  Debug(shipping strip)。offset は u32 に制限(1 セクション ≤ 4GB。SmSchema と同じ実用限界)。
+- Texture ピクセル・頂点・meshlet 等の大物は blob に埋めず bulk チャンク参照(現行方針の継続)。
+- migration は product には**存在しない**: ProductVersion 不一致 = 再 cook(source から再生成可能の原則)。
+- 生成: 型ごとに Product Writer(C#/cook 側)と Product View(C++/runtime 側)を schema から生成。
+  現行の手書き SerializeRuntime/DeserializeRuntime を型ごとに段階置換する。
+
+### 機械的 cook を既定にする(source ≈ product 収束・[Hagen])
+
+SmSchema の到達点は「source と runtime data はほぼ同じもので、変換は
+**①フォーマット再符号化 ②ランタイム向け再配置 ③フィールド/セクションの strip** に縮退する」。
+Zen もこれを既定にする: schema から **generic cooker(recode + rearrange + strip)を自動生成**し、
+カスタム cooker は「真に派生するもの」(テクスチャ圧縮・meshlet 化・DXIL・凸包)だけに限定する。
+DataTable・設定・レベル/Prefab 構造など大半の型は generic cooker で済み、cooker の実装数と
+stale リスク(P7)が同時に減る。
+
+---
+
+## 6. Build Plane(cook パイプライン)
+
+### 依存の 3 分類(O3DE 型)
+
+```
+SourceDependency  … 出力に内容が焼き込まれるソース(nested prefab、slang include、…)
+                    → BuildKey に full hash が混ざる。変更 = 再 cook
+JobDependency     … 先に cook が終わっている必要がある他ジョブ(shader → material)
+                    → スケジューリング制約。
+ProductDependency … cooked が実行時にロードする参照(material → texture)
+                    → product の ImportMap へ。変更されても再 cook 不要
+```
+
+### BuildKey(P6/P7/P8 の根治)
+
+```
+BuildKey = Hash(
+    containerFormatVersion,
+    型の SchemaVersion + CustomVersions,
+    builderId + CacheStamp(ツールバイナリ内容ハッシュ),
+    正規化した cook settings(reflection で決定的に直列化),
+    PlatformProfile,
+    source の contentHash,
+    Σ SourceDependency の full hash )
+```
+
+- **依存は自動記録**: cooker はファイルを直接開かず `CookContext.OpenSource(path)` /
+  `OpenDependency(assetId)` 経由で読む。開いた瞬間に SourceDependency として記録され、
+  BuildKey とマニフェストへ自動で入る。`BakedSources()` の手動申告は廃止(P7)。
+- Material の shader 依存は OpenSource が slang include 解決を通ることで**実依存だけ**になる(P8)。
+
+### 実行規律(P5/P10)
+
+1. 同一 AssetId の cook は**ジョブ単位で直列化**(per-GUID ロック)。
+2. 出力は「一時ファイルへ書く → header/hash 検証 → **atomic rename**」。失敗時は旧成果物を維持。
+3. 公開後に cook マニフェスト(BuildKey・依存一覧・**product の ContentHash**・診断)を隣接保存
+   → RegistryMeta/索引の入力。
+4. resolve→cook 連鎖は in-progress セットで循環検出(検出 = エラー、無限再帰させない)。
+
+### 派生キャッシュの枠(BuildKey → ContentHash・[Marcelis])
+
+決定性(原則 7)+ BuildKey が揃うと、cooked は**内容アドレス可能**になる:
+
+```
+manifest: BuildKey → product ContentHash
+cache   : ContentHash → bytes(まずローカルディスク 1 段)
+```
+
+- cook 前に BuildKey でキャッシュ照会 → ヒットなら cook をスキップ(**ブランチ切替の再 cook が消える**)。
+- Guerrilla の GlobalStore(in-memory KV サーバ・"load anything"・共有ビルド・分散ベイク)は
+  この構造の共有段で、**キー設計さえ正しければ後付けできる**。v2 ではローカル 1 段のみ実装し、
+  共有段は非目標(§9)のまま枠だけ確保する。
+- 依存の鮮度判定はファイル stat/ハッシュ再計算ではなく**索引(§8)を引く**
+  ([Marcelis]: ファイルを開く行為自体が 1.2μs+NTFS ロックで、400 万ファイル規模では
+  依存チェックが索引参照になっていることが cook 速度の本体)。M6 までは現行の
+  hash 照合で可・索引導入時に切替。
+
+---
+
+## 7. Runtime Plane(ロード・寿命・residency)
+
+> API 仕様とワークフローの詳細は **`AssetSystemV2_RuntimeAPI.md`**(コンパニオン文書)。
+
+### 状態機械(P2 の根治)
+
+```
+Known → MetadataReady → PayloadReady → ReadyWithHardDeps → (GpuReady)
+                                   ↘ FailedSelf / FailedDependency
+Reloading(hot reload 中。旧世代は参照者が生かす)
+```
+
+- `ResourceLoadRequest` に **LoadPolicy** を追加:
+  `Self`(現行互換)/ `WithHardDependencies`(Hard 閉包の合流。既定へ移行)。
+- 合流は product ImportMap(flatten 済み)を fan-out して join。失敗は FailedDependency として伝播。
+- Soft は合流しない。Streaming は residency manager(将来)の要求駆動。
+
+### CPU residency の分離(P9 の根治)
+
+```
+恒久生存 : identity(Guid)・product ヘッダ・ImportMap・ChunkRef 群(数百 B)
+解放可能 : CPU bulk(ピクセル・頂点)— GPU upload 完了後に Evict 可。
+           再必要時(device loss / 再 upload / CPU 読み)は ChunkRef から再ロード
+GPU 実体 : ブリッジキャッシュ(現行)。retire/遅延破棄も現行
+```
+
+- `TResourcePtr` の意味は不変(identity と世代を掴む)。bulk は Res* 内で
+  「常駐 or ChunkRef のみ」の二状態を持つ。texture/mesh streaming はこの二状態の一般化として実装する。
+
+### Hot reload(現行機構の形式化)
+
+新世代を一時領域に生成 → 検証 → CPU decode → GPU upload → **フレーム境界で世代 swap**
+(binder の単一入口 = 現行 OnAssetPathRegistered)→ 旧世代は GPU fence 後に retire。
+新世代の生成に失敗したら旧世代を維持(atomic publish が前提を与える)。
+
+### 解決権限の一元化(document store の Zen 形・[Hagen])
+
+SmSchema が「外部ポインタを誰が解決するのか(Foo か Bar か)」に答えるため document store
+(解決ポリシーを持つ裁定者)へ至ったのと同じ問いに、Zen はこう答える:
+**ResourceManager が唯一の document store であり、LoadPolicy が解決ポリシーである。**
+個々の Res*/View は外部参照を自力で解決しない(ImportMap の index を持つだけ)。
+hot reload の世代 swap・依存閉包の合流・Evict/再取得は全て ResourceManager のトランザクションとして
+実行される。この一元化により「片方だけ unfreeze された参照」という状態クラスを型的に排除する。
+
+---
+
+## 8. Editor Plane(索引・[Marcelis] の Asset Indexer を実装指針に)
+
+- **Asset Index** = 全アセットの RegistryMeta + ImportMap + cook マニフェストの集約(派生物=再構築可能)。
+- **索引するのは Type / GUID(+SubId)/ Name / Links(参照)だけ**。プロパティ全量は索引しない
+  (Guerrilla も lighting type や compression settings は索引外 — RegistryMeta の型別拡張は
+  ブラウズ表示用の少数に留める)。ファイル表とオブジェクト表の 2 層。
+- Content Browser・依存グラフ・逆参照・検索・validation(dangling 参照検出)は**索引だけ**を読む。
+  payload を開くのは編集時のみ(P11 の根治)。「レベル俯瞰マップをファイルを開かず描く」が到達基準。
+- 更新はエディタの import/save/cook イベント駆動 + **USN Journal による差分検出**
+  (フルスキャンは初回と修復時のみ)。
+- 実装規模の参考値([Marcelis] 実測): 400 万ファイルで クエリ 2.5 分(直読み)→ 16ms(索引)、
+  データ 2TB → 5GB。技法: 文字列プール(dir/name/ext 分離)+ 列ごとのビットパック
+  (拡張子 2 bit・ファイル名 15 bit 等の実測エントロピー幅)+ mmap スナップショット + バッチ/MT。
+  Zen は当面 SQLite で始めてよいが、**スキーマ(2 層+Links)と更新経路(イベント+USN)は
+  最初からこの形**にする — Guerrilla の旧 SQLite が 25 秒で頭打ちになったのは実装でなく
+  「毎回ファイルを見に行く更新経路」が原因のため。
+
+---
+
+## 9. 非目標(明示)
+
+- **共有 KV ストア(GlobalStore 相当)/ VFS** — Guerrilla の三位一体(Indexer+GS+VFS)は
+  400 人×500GB のチーム規模が要求したもの。ソロ開発では**ローカル派生キャッシュ(§6)まで**。
+  決定性 + BuildKey + ContentHash の 3 点が守られている限り、共有段は純増設で後付けできる。
+- **pack/チャンクコンテナ(IoStore 相当)** — 出荷物が存在してから。product が chunk 分割済みなら後付け可能。
+- **独自 DDL(.zschema 言語)** — 既存 reflection の生成強化で同じ場所に着く。
+- **path の canonical 化 / assets-as-entities / stringly-typed** — 採らない(先行事例の失敗)。
+- **分散 cook / per-platform 並列ファーム** — profile 軸だけ設計に入れ、実装は後。
+
+---
+
+## 10. 実装計画(クリーン実装・互換レイヤなし)
+
+**方針**: v1 との互換レイヤ・migration ツールは作らない。新実装を組み、呼び出し側を一括で
+載せ替え、旧コードとフォーマットを削除する。コンテンツは元ソースから v2 として再 import。
+各マイルストーンは Verify.ps1 + エディタ往復(import→保存→cook→ランタイム表示)で検証する。
+
+```
+N0  横断基盤(数日)【完了】
+    AtomicPublisher(temp→検証→rename)/ per-AssetId cook 直列化 / 循環ガード —
+    v2 Build Plane の部品として新規実装し、現行 cook driver へは最小結線で先行投入
+    + **決定性テスト**(同一ソース 2 回 cook → バイト比較。原則 7 の CI ゲート)
+N1  Schema Plane(1〜2 週)【完了】
+    FieldId マーカー(ZNPROPERTY(Field=N)/[ZField(N)]・必須・生成時検証)
+      … C# は必須強制済。C++ 側 Field= は任意(強制は product 型導入の N5 で)
+    + **HeaderTool の schema.json 出力**(TypeId/FieldId/enum/レイアウト。言語境界の単一真実源)
+      … Intermediate/Generated/Schema/<Module>.schema.json(write-if-changed・型名ソートで決定的。
+        レイアウト offset/align は product 導入の N5 で拡張)
+    + C# source generator(schema.json 消費側の骨組み)
+      … ZenEditor.SchemaGen(AdditionalFiles 経由・エンジン DLL 非依存)→ ZenEditor.Generated.Cpp
+        の enum ミラー生成。schema 欠落は ZENSG001「先に Engine をビルドせよ」
+    + 生成 Source Codec(C# writer / C++ reader。**旧 TaggedBinarySerializer の読みは書かない**)
+      … C# FieldTaggedSerializer('ZTFS')+ C++ ParseFieldTagged(ZnAsset/FieldTaggedReader。
+        commandlet/検証用の最小)
+    + Dependency Visitor + golden fixture テスト(C#⇄C++ 往復)
+      … AssetDependencyVisitor(型駆動・[ZField] 面。現状 AssetId=Hard、Soft/Streaming 型は N2)
+        + golden fixture(FieldTaggedGoldenTests.cs ⇄ FieldTaggedReaderTest.cpp 同一バイト列)
+N2  ZNAS v2 envelope【完了】
+    ImportMap(RefKind/expectedType)/ ExportMap / RegistryMeta / CustomVersions。
+    エディタの保存/寄り import を v2 に切替 → **全コンテンツを元ソースから再 import** →
+    v1 reader/writer と旧 .znasset を削除
+      … envelope v2 は C#/C++ 両側実装(golden fixture 369B 共有・Product フラグ・Hard fan-out)。
+        移行実績: resave-assets で C# 系 198 件 v2 化+reimport-scene(GUID 保存 in-place 再 import
+        = ReimportSceneInPlaceAsync。「name N」複製も同一ノード出力から各自の GUID を保存)で
+        Sponza メッシュ 1905 件 v2 化・cooked キャッシュ破棄・native ツール v2 再ビルド。
+        StanfordBunny(ソース欠落・未参照)は削除。**v1 読みは両側から削除済**(v1 は開けない)。
+        payload の ZTBS sniff(AssetSerializer)だけは N5 まで残る。
+        backup=Samples/Sandbox/Assets_backup_znas_v1(エディタ実機確認後に破棄)
+N3  Runtime Plane(API 文書 §6 の内訳)【完了(AssetId 強型スイープを除く)】
+    新 ResourceManager(行状態機械 / Load+LoadPolicy / TryGet / Reload / Evict)
+    → binder / EngineLoop / tests / C# interop を一括載せ替え → 旧 API 削除
+      … N3a/b: 行状態機械+Load/Prefetch/TryGet/LoadSync/AddProcedural/GetState/Reload/
+        AddReadyListener 実装・旧 API 削除・消費側 async 化。
+        N3c: TSoftResourceRef<T>(Resolve=観測のみ/LoadAsync。ImportMap kind=Soft の C++ 実体)。
+        N3d: Resource residency 契約(SupportsBulkEviction/EvictBulk/HasBulkResident/AdoptBulk)+
+        EvictCpuBulk/EnsureCpuBulk(ローダ再 decode → 正本へ AdoptBulk=正本/ピン/GPU 不変)。
+        ResTexture 対応済(ResStaticMesh と bridge の fence 完了点からの Evict 呼び出しは追って)。
+        N3e: interop v3=LoadAsset/GetAssetState + C# AssetRef.LoadAsync()/GetState()+
+        AssetState+ZLoadRequest(Update 冒頭ポーリングで OnCompleted 発火)。
+        残: AssetId 強型スイープ(§7-4。機械的リネームとして別パス)
+N4  Build Plane 完全形【完了(generic cooker は N5 で採用型と同時)】
+    CookContext.OpenSource/OpenDependency 自動依存 / BuildKey 完全形 / cook マニフェスト
+    / generic cooker(recode/rearrange/strip)/ ローカル派生キャッシュ(BuildKey→ContentHash)
+      … AssetCookContext.OpenSource/OpenDependencySource=開いた瞬間に SourceDependency 記録
+        (BakedSources 手動申告は削除・PrefabCooker 移行済)。.cookmanifest(staticKey/実依存+
+        ハッシュ/productSha256/警告)が鮮度の真実(.cookmeta 置換)。BuildKey=静的部
+        (container 版数/SchemaVersion/builderId+CacheStamp/設定/profile/ソース hash)+依存
+        ハッシュ列。Intermediate/DerivedCache に BuildKey→成果物+manifest(ヒットで cook
+        スキップ=ブランチ切替の再 cook 消滅)。generic cooker は採用型が生まれる N5 で。
+        slang include の実依存化(Material)は OpenSource 経由化が要る=残課題
+N5  Product blob(型ごと)【Material/Texture/StaticMesh 完了・生成基盤完了】
+    Material → Texture → StaticMesh → Prefab。手書き SerializeRuntime を生成 View へ置換・削除
+      … 生成基盤: ZNSTRUCT(Product)=POD 宣言がレイアウトの単一真実。HeaderTool が型テキストを
+        読み natural-alignment で offset/size/ProductVersion(FNV)を計算 →
+        ①generated.cpp に offsetof/sizeof static_assert(コンパイラ検証)
+        ②<Module>.products.generated.h に ProductTraits<T>{kVersion,kSize}
+        ③schema.json "products"(C# はこの値をそのまま使う=二重計算なし)。
+        C# generator が <Type>Writer(ZPRB header+root+tail。span/string 対応)を生成。
+        wire: ProductBlobHeader('ZPRB'/version/rootSize/totalSize)+ProductStringRef+
+        ProductSpan<T>(フラット要素のみ v1)。ProductBlobView::Open=検証+固定オフセット直読み。
+        Material 移行済(MaterialProduct+MaterialProductWriter+ResMaterial の ZTBS/v1 読み削除・
+        CacheStamp v9=全マテリアル自動再 cook)。golden fixture 104B 両側共有。
+        Texture 移行済(TextureProduct+native BuildFlatProductBlob。v1/v2 BinaryWriter 分岐削除)。
+        StaticMesh 移行済(MeshProduct+SubMesh/MeshletLod も product 化=GPU 契約が static_assert 保護。
+        native ProductBlobBuilder(span/string 対応)。v1〜v3 分岐削除。Sponza 1905 件 GUID 保存で再 import 済)。
+        残: Prefab の blob 化(TypeInfo 駆動可変構造=generic cooker 設計と同時。Open Question 6)・
+        ZTBS 残面(StructValueTaggedCodec=SceneSync/ComponentRecord・Fbx2Asset material source・
+        AssetSerializer sniff)
+N6  Asset Index(エディタ)+ 標準ツールセット
+    2 層(ファイル/オブジェクト)+ Links・イベント+USN 更新・validation/逆参照/俯瞰マップ。
+    cook の依存鮮度判定を索引参照へ切替(§6)。
+    索引の上に UE 相当の定番ツールを**索引クエリの UI として**安く実装:
+    Reference Viewer(Links の可視化)/ Size Map(索引+manifest の集計)/
+    Asset Audit(validation クエリ)/ アセット diff(source dump の text 比較)
+```
+
+順序の根拠: N0 は即効の安全網(v2 部品の先行実装なので捨てにならない)。
+N1/N2 は「アセット数が少なく壊してよい今」が最安のフォーマット確定。
+N3 は N2 と独立に着手可能(現行 Imports を全 Hard とみなして行グラフを先に組める)。
+N4 以降は独立で、縦切り(物理シーン)制作と並走できる。
+
+## 11. Open Questions
+
+1. FieldId の付番運用 — 手書き必須(明示)か、初回自動採番+ロックファイルか。**推奨: 明示**(diff で見える)。
+2. RegistryMeta の型別拡張をどう生成するか(Asset 型に [RegistryField] を足す想定。
+   [Marcelis] に従い**少数に留める**規律をどう守るか)。
+3. product の profile 命名(`windows-dx12` を流用するか、品質軸を含めるか)。
+4. C++ 側 Source Codec の必要範囲 — ランタイムは product しか読まない設計なら、
+   C++ の v2 source reader は commandlet/検証ツール用の最小でよいか。
+5. ExportMap 導入時、既存 Prefab の TargetRef と SubId の対応付け(変換規則)。
+6. **generic cooker の適用範囲** — recode/rearrange/strip 自動生成をどの型から始めるか。
+   Prefab/レベルは entity 展開が「再配置」に収まるか要検証(収まらなければカスタム維持)。
+7. **決定性テストの深さ** — 2 回 cook のバイト比較(同一マシン)を M0 で。
+   マシン間一致(float 丸め・並列順)まで保証するのはどの型からか
+   (テクスチャ圧縮/DXIL はツールチェーン依存があり、ContentHash キャッシュの共有段を
+   開くまでは同一マシン一致で足りる)。
+8. **product blob の text 表現** — SmSchema は binary/text 両対応を必須にした(diff・triage 用)。
+   Zen は product のダンプツール(blob → JSON 出力の読み取り専用)で足りるか、
+   双方向 text codec まで要るか。**推奨: ダンプのみ**(product は再生成可能なので)。
+```
+
+---
+
+## 付録 A: 実装レシピ — Texture を例に「新しいアセット種別を足す」手順
+
+前提: N1〜N5 の基盤が入った定常状態。人が書くのは 5 ファイル(product 宣言 / ResXXX /
+XXXAsset / Importer / Cooker)で、頭を使うのは Cooker の変換ロジックのみ。
+
+```
+Step 1  C++: product 宣言(TextureProduct.h。ZNCLASS(Product)+ZNPROPERTY(Field=N))
+        → Engine ビルド = HeaderTool が schema.json + TextureProductView.generated.h を出力
+        (最初にやる理由: C# generator がこの schema.json を食う。ビルド順 Tools→Engine→Editor)
+Step 2  C++: ResTexture = 生成 View + residency の薄いラッパ(シリアライズコード禁止)
+        + RegisterEngineResourceTypes に RegisterType<ResTexture>() 1 行
+Step 3  C#: TextureAsset([ZClass]/[ZField]。cook 設定は source にのみ存在)
+        → Editor ビルド = SourceCodec / RegistryMeta 抽出 / TextureProductWriter が生成される
+        + AssetTypeDescriptor 登録(拡張子・作成メニュー)
+Step 4  C#: Importer(PNG/TGA → 正規化ピクセル → TextureAsset 保存。現行 IAssetImporter 契約)
+Step 5  C#: TextureCooker(source→product 型ペア宣言 + 変換ロジック。
+        出力は context.PublishProduct(writer, bulk) — ImportMap/ProductVersion/決定性/atomic は Publish)
+Step 6  消費側結線(bridge)+ 検証 3 点: 決定性テスト(自動対象)/ golden fixture 1 個 /
+        エディタ往復(import→保存→cook→runtime 表示)
+```
+
+書かないもの(フレームワーク/生成側): source codec・ProductWriter/View・ImportMap(依存
+Visitor が型から機械判定)・ProductVersion・BuildKey・atomic publish・per-AssetId 直列化・
+ロード状態機械・依存合流・ホットリロード配管・envelope 読み書き。
+
+v1 対比で消える作業: 手書き SerializeRuntime / BakedSources 手動申告 /
+Invalidate+DetachDependents の呼び分け / C++⇄C# のレイアウト手ミラー。
+
+### 付録 A 補足: 依存を持つ型(Material)の場合
+
+Texture は依存ゼロの最単純ケース。依存がある型でも**レシピに工程は増えない**:
+
+- 実装者がやるのは「参照フィールドの型を選ぶ」だけ(`ZAssetRef<TextureAsset>` = Hard /
+  Soft 型 = Soft)。依存申告コードは存在しない。
+- 列挙 = Dependency Visitor(保存/cook 時に ImportMap を機械生成)。
+  ロード = 行グラフ fan-out(Load は Hard 閉包の合流で完了)。
+  再 cook = 参照(ProductDependency)は不要が正しい挙動・焼き込み(SourceDependency)のみ
+  OpenDependency 自動記録で対象。
+- 多段(レベル→Prefab→Material→Texture)も各段の ImportMap を辿って閉包全体が合流する
+  (行グラフ共有 = 重複ロード/二重カウント無し)。

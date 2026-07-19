@@ -91,6 +91,9 @@ namespace zen::test
 			// Clustered)は既定のまま=エディタ実機相当。フレーム毎に同一の最終画像が出るはずの構成。
 			(void)console.Execute(u8"r.VolumetricClouds 0");
 			(void)console.Execute(u8"r.AutoExposure 0");
+			// SSR もテンポラル(前フレーム最終 HDR+履歴。HistoryTexture は「フレームに 1 回」契約)。
+			// FrameIndex 0 固定の本テストとは噛み合わないので止める(TAA/占有カリングと同理由)。
+			(void)console.Execute(u8"r.SSR 0");
 
 			// 既定マテリアル 1 ブロック(offset 0)を共有バッファへ(bindless index を有効化)。
 			// baseColor はゼロ(=真っ黒でライティング結果が全消え)にしない。
@@ -299,6 +302,7 @@ namespace zen::test
 				resource.Destroy(system.GetDevice());
 			}
 			(void)console.Execute(u8"r.VisBuffer 0");
+			(void)console.Execute(u8"r.SSR 1"); // 既定へ戻す(他テストへ漏らさない)
 
 			system.GetDevice().WaitIdle();
 			for (const String& message : system.GetDevice().DrainValidationMessages())

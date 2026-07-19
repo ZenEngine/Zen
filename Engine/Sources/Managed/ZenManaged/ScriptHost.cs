@@ -97,6 +97,7 @@ public static class ScriptHost
             ZInput.BeginFrame(context);
 
             PumpReload();
+            ZLoadRequest.PumpPending(); // アセットロードの完了発火(edit 中も動く=Inspector 起点のロード)
 
             if (!_playing)
             {

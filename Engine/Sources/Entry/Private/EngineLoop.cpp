@@ -10,6 +10,8 @@
 #include <ZnUi/UiApplication.h>
 #include <ZnUi/UiRenderer.h>
 #include <ZnUi/UiSystem.h>
+#include <ZnInput/InputSystem.h>
+#include <ZnInput/Gamepad.h>
 #include <ZnUiCore/Widgets/UiOverlay.h>      // 既定 UI コンテンツ(viewport スロットの器)
 #include <ZnUiCore/Widgets/UiViewportSlot.h> // シーン viewport の合成先スロット(矩形の真実=UI layout)
 #include <ZnAppCore/Window.h> // PlatformBaseWindow::GetClientSize(UIビューポートサイズ)
@@ -21,11 +23,14 @@
 #include <string>
 #include <ZnEngine/Assets/EngineResourceTypes.h>
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Debug/ComponentVisualizer.h>
 #include <ZnEngine/Scripting/ScriptComponentSink.h>
 #include <ZnScripting/ScriptHost.h>
 #include <ZnRenderCore/DebugDraw.h>
 #include <ZnRenderIntegration/DevContent.h>
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
+#include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
+#include <ZnEngine/Animation/WorldAnimationAttachment.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnEngine/IViewportClient.h>
 #include <ZnCore/Containers/Span.h>
@@ -309,6 +314,9 @@ namespace zen
 		_resourceManager = std::make_unique<ResourceManager>();
 		RegisterEngineResourceTypes(*_resourceManager);
 
+		// コンポーネント可視化(配置ギズモ)の標準セットを登録(明示登録。factory と同じ流儀)。
+		RegisterEngineVisualizers();
+
 		// World へ描画アスペクト一式(scene/bridge/binding)を添付する。内部の寿命順は添付物のメンバ順で
 		// 型として固定。取り外しは Shutdown が device より先に行う(World dtor の残存 check が契約を守る)。
 		WorldRenderAttachment& render{ _world.AttachWorldSubsystem(
@@ -318,6 +326,24 @@ namespace zen
 
 		// dev の既定マテリアル(fallback)を用意(一時的 dev content。GPU 化はブリッジ経由)。
 		CreateDevMaterialContent(*_resourceManager, *_renderSystem, render.Bridge());
+
+		// World へ物理アスペクト(Jolt)を添付する。固定タイムステップは Update 位相
+		// (priority 100 = ゲームロジックの後)。Dynamic の transform 書き戻しは描画へ push する
+		// (SyncEntity = スクリプトの onEntityMutated と同じ唯一の更新起点)。
+		WorldPhysicsAttachment& physics{ _world.AttachWorldSubsystem(
+			std::make_unique<WorldPhysicsAttachment>(_world, &_tickScheduler)) };
+		physics.SetEntityMovedCallback([this](EntityId id)
+			{
+				if (Entity* entity{ _world.GetEntity(id) })
+				{
+					GetWorldRenderAttachment(_world).Binding().SyncEntity(*entity, id);
+				}
+			});
+
+		// World へアニメーションアスペクトを添付する(PreRender 位相でポーズ評価。
+		// 描画への palette/境界の受け渡しは下の UpdateSkinnedFrames が引く)。
+		(void)_world.AttachWorldSubsystem(
+			std::make_unique<WorldAnimationAttachment>(_world, &_tickScheduler, *_resourceManager));
 
 		// エディタ/CLI から渡された --project=<dir> をプロジェクトルートに採用する。以後
 		// Paths::ProjectSavedDirectory() が {Project}/Saved を指す(RenderGraph ダンプ等の出力先が
@@ -330,6 +356,7 @@ namespace zen
 		// C# スクリプティングホスト(CoreCLR)。ZenManaged 未ビルド/ランタイム無しなら警告してスクリプト
 		// 無しで続行する(既存の起動を壊さない)。ゲームアセンブリは --scripts=<Game.dll の絶対パス>。
 		_scriptHost = std::make_unique<ScriptHost>(_world, _tickScheduler);
+		_scriptHost->SetResourceManager(*_resourceManager); // スクリプトのアセット API(AssetRef.Load/GetState)
 		{
 			ScriptHostDesc scriptDesc{};
 			if (const std::optional<StringView> scripts{ CommandLine::Get().GetOptionValue(u8"scripts") })
@@ -435,6 +462,17 @@ namespace zen
 		_uiSystem = std::make_unique<UiSystem>();
 		// cooked UI レイアウト(.znasset)のロード元。UI は Res* を所有しない(引くだけ)。
 		_uiSystem->SetResourceManager(_resourceManager.get());
+
+		// アクション入力ハブ。パッドのポーリングはここの 1 箇所(Tick 冒頭)だけで、消費側は
+		// アクションを読むだけ。調停はマッピングコンテキストの priority+consume(UI フォーカス中は
+		// UiNav が奪い、それ以外はエディタカメラへ流れる)= Unity のアクションマップ切替と同型。
+		_inputSystem = std::make_unique<input::InputSystem>();
+		_gamepadDevice = input::CreateDefaultGamepadDevice();
+		_uiSystem->SetInputSystem(_inputSystem.get());
+		if (_viewportClient)
+		{
+			_viewportClient->BindInput(*_inputSystem);
+		}
 
 		UiApplication::GetInstance()->AddInputListener(&_clientList);
 
@@ -553,12 +591,23 @@ namespace zen
 		// 同フレームの SceneSync/遅延解決が新しい正本を見られる。
 		if (_resourceManager)
 		{
-			_resourceManager->DrainCompletedLoads();
+			_resourceManager->PumpLoads();
 		}
 
 		// FrameBegin: 外部入力の取り込み(エディタ等)。アップロード Flush 前=ここで積んだ GPU 転送は
 		// 同フレームで届く。
 		_tickScheduler.Tick(TickGroup::FrameBegin, tickInfo);
+
+		// アクション入力の評価(パッドポーリング→アクション状態更新)。フレームで 1 回だけ。
+		// UI 配送(nav アクション消費)とカメラ更新(_clientList.Update)より前に置く。
+		if (_inputSystem)
+		{
+			if (_gamepadDevice)
+			{
+				_inputSystem->PollGamepadDevice(*_gamepadDevice);
+			}
+			_inputSystem->Tick(deltaSeconds);
+		}
 
 		// ゲームUIの入力配送(キュー放流+ジェスチャ時間前進)。Update 位相より前=クリック等の
 		// UI状態変化がゲームロジックから同フレームで見える。
@@ -586,6 +635,7 @@ namespace zen
 		{
 			context.SetFrameCount(_frameCount);
 		}
+
 
 		// 自動化: 指定フレームでスクリーンショット発行 / 終了(CI・自動チューニング用)。
 		if (_screenshotFrame != 0 && _frameCount == _screenshotFrame)
@@ -624,6 +674,18 @@ namespace zen
 		// PreRender: 描画発行の直前=CPU 状態が今フレームの描画へ反映される最終点
 		// (ギズモ追従・ピック橋渡し等のエディタ連携はサブシステムがここに登録する)。
 		_tickScheduler.Tick(TickGroup::PreRender, tickInfo);
+
+		// スキンメッシュの今フレーム状態を確定(ping-pong flip+palette+境界の push)。
+		// アニメ評価(PreRender tick)より後・描画(UiApplication::Tick)より前に 1 回。
+		if (WorldRenderAttachment* render{ _world.FindWorldSubsystem<WorldRenderAttachment>() })
+		{
+			render->Binding().UpdateSkinnedFrames(_frameCount,
+				_world.FindWorldSubsystem<WorldAnimationAttachment>());
+		}
+
+		// コンポーネント可視化(viz.Mode / viz.<型>): 登録済み visualizer が DebugDrawQueue へ発行する。
+		// 描画フラッシュ(UiApplication::Tick)より前・one-shot なので毎フレームここで積み直す。
+		WorldDebugVisualizer::Get().VisualizeWorld(_world);
 
 		// ゲームUI: binding flush → layout → (dirty時のみ)paint。PreRender 後=ゲーム/エディタの
 		// UiState::Set が全て済んだ後、描画発行(UiApplication::Tick)の直前に UI 状態を確定する。
@@ -703,7 +765,7 @@ namespace zen
 		// 参照ゼロになった非正本 Resource(CPU データ)の回収。
 		if (_resourceManager)
 		{
-			_resourceManager->DrainDeadResources();
+			_resourceManager->CollectGarbage();
 		}
 
 		if (_renderSystem)
@@ -768,6 +830,11 @@ namespace zen
 		UiApplication::Shutdown();
 		_uiSystem.reset();
 		_mainWindow.reset();
+		// 物理アスペクトを World より先に外す(observer/tick の RAII 解除。剛体は GPU 非依存だが
+		// 描画 SyncEntity へのコールバックが render 添付を参照するため、render より先に畳む)。
+		_world.DetachWorldSubsystem<WorldAnimationAttachment>();
+		_world.DetachWorldSubsystem<WorldPhysicsAttachment>();
+
 		// GPU リソース所有者を device(RenderSystem 内)破棄前に解放する。
 		_viewports.reset();        // ViewportContext 群(scene/deferred 参照を断つ)
 		// 描画アスペクト(binding→bridge→scene の順で死ぬ=添付物のメンバ順)を device より先に外す。

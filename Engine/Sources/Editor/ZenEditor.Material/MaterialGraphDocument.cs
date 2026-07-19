@@ -1,3 +1,4 @@
+using ZenEditor.Core.Serialization;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -13,8 +14,8 @@ namespace ZenEditor.Material
 {
     public sealed class MaterialGraphDocument
     {
-        public List<MaterialNodeRecord> Nodes { get; set; } = new();
-        public List<MaterialConnectionRecord> Connections { get; set; } = new();
+        [ZField(1)] public List<MaterialNodeRecord> Nodes { get; set; } = new();
+        [ZField(2)] public List<MaterialConnectionRecord> Connections { get; set; } = new();
 
         public static MaterialGraphDocument FromGraph(MaterialGraph graph)
         {
@@ -108,11 +109,11 @@ namespace ZenEditor.Material
 
     public sealed class MaterialNodeRecord
     {
-        public string NodeType { get; set; } = string.Empty;
-        public double EditorX { get; set; }
-        public double EditorY { get; set; }
-        public List<float> InputDefaults { get; set; } = new();
-        public List<MaterialNodePropertyRecord> Properties { get; set; } = new();
+        [ZField(1)] public string NodeType { get; set; } = string.Empty;
+        [ZField(2)] public double EditorX { get; set; }
+        [ZField(3)] public double EditorY { get; set; }
+        [ZField(4)] public List<float> InputDefaults { get; set; } = new();
+        [ZField(5)] public List<MaterialNodePropertyRecord> Properties { get; set; } = new();
 
         public static MaterialNodeRecord FromNode(MaterialNode node)
         {
@@ -181,8 +182,8 @@ namespace ZenEditor.Material
 
     public sealed class MaterialNodePropertyRecord
     {
-        public string Name { get; set; } = string.Empty;
-        public string Value { get; set; } = string.Empty;
+        [ZField(1)] public string Name { get; set; } = string.Empty;
+        [ZField(2)] public string Value { get; set; } = string.Empty;
 
         public static bool Supports(Type type)
         {
@@ -299,9 +300,9 @@ namespace ZenEditor.Material
 
     public sealed class MaterialConnectionRecord
     {
-        public int FromNode { get; set; }
-        public int FromPin { get; set; }
-        public int ToNode { get; set; }
-        public int ToPin { get; set; }
+        [ZField(1)] public int FromNode { get; set; }
+        [ZField(2)] public int FromPin { get; set; }
+        [ZField(3)] public int ToNode { get; set; }
+        [ZField(4)] public int ToPin { get; set; }
     }
 }

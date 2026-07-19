@@ -472,5 +472,15 @@ namespace zen::rhi
 		std::deque<DeferredRelease> _deferredReleases{};
 
 		void EnqueueDeferredRelease(DeferredRelease&& entry);
+
+		/**
+		* スレッディング契約の実行時検証: Create/Destroy と view の遅延生成は単一スレッド
+		* (Init を呼んだスレッド)のみ(クラスコメントの契約)。並列コマンド記録中に別スレッドから
+		* 混入すると THandlePool の vector 再配置等で他スレッドが保持する参照を壊す(間欠クラッシュ)
+		* ため、違反した瞬間に**犯人スレッド側で** assert する。
+		* (メンバは既存レイアウトを崩さないよう末尾に置く)
+		*/
+		void AssertResourceOwnerThread() const;
+		uint32_t _resourceOwnerThreadId{ 0 }; // Init で確定
 	};
 }

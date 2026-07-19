@@ -22,29 +22,24 @@ namespace ZenEditor.Prefab.Cook
     /// 宣言すると、ランタイムの汎用ローダが被参照アセットを自動ロードし、ホットリロードの逆引き
     /// (<c>DetachDependents</c>)も効く。cook-on-resolve は <see cref="AssetCookResult.Dependencies"/> を辿って
     /// 依存の <c>RegisterAssetPath</c> を**先に**送る</item>
-    /// <item><b>BakedSources</b>(ネストした Prefab): cooked は**中身を焼き込む**。内側を編集しても自分の
-    /// ソースは不変なので、宣言しないと cook キャッシュが静かに stale になる</item>
+    /// <item><b>焼き込み(ネストした Prefab)</b>: cooked は**中身を焼き込む**。cook 中に
+    /// <see cref="AssetCookContext.OpenDependencySource"/> で自動記録され(手動申告なし)、
+    /// 内側の編集はマニフェストの依存ハッシュ照合で再 cook を誘発する</item>
     /// </list>
     /// </summary>
     public sealed class PrefabCooker : AssetCooker<PrefabAsset>
     {
         private readonly IPrefabSource _source;
         private readonly EntityFactory _entities;
-        private readonly IAssetRegistry _registry;
-        private readonly IContentMount _mount;
 
         public PrefabCooker(
             IAssetTypeRegistry types,
             IPrefabSource source,
-            EntityFactory entities,
-            IAssetRegistry registry,
-            IContentMount mount)
+            EntityFactory entities)
             : base(types)
         {
             _source = source;
             _entities = entities;
-            _registry = registry;
-            _mount = mount;
         }
 
         // 変換はネイティブ側 → DLL の内容ハッシュがそのまま cook キャッシュの無効化キーになる
@@ -52,17 +47,12 @@ namespace ZenEditor.Prefab.Cook
         public override string CacheStamp => EngineTools.ToolStamp("Zen-PrefabCookHost.dll");
 
         /// <summary>
-        /// ネストしている Prefab のソースファイル(推移的)。**中身が cooked へ焼き込まれる**ので、
-        /// これが変われば再 cook が要る(cook キーに内容ハッシュが混ざる)。
+        /// ネストしている Prefab(推移的)を SourceDependency として記録する。**中身が cooked へ
+        /// 焼き込まれる**ため、内側の編集はマニフェスト照合で再 cook になる(AssetSystemV2 §6 自動記録)。
+        /// マージ(PrefabMerger)は IPrefabSource 経由で読むので、記録はこの走査が担う。
         /// </summary>
-        public override IReadOnlyList<string> BakedSources(string assetFilePath)
+        private void RecordNestedPrefabSources(AssetId rootId, AssetCookContext context)
         {
-            if (!AssetFile.TryReadHeader(assetFilePath, out AssetFileHeader header))
-            {
-                return Array.Empty<string>();
-            }
-
-            var files = new List<string>();
             var visited = new HashSet<AssetId>();
 
             void Walk(AssetId id)
@@ -73,16 +63,12 @@ namespace ZenEditor.Prefab.Cook
                 }
                 foreach (PrefabInstanceRecord nested in PrefabLevelExtension.Read(prefab).Instances)
                 {
-                    if (TryResolvePath(nested.Prefab, out string path))
-                    {
-                        files.Add(path);
-                    }
+                    _ = context.OpenDependencySource(nested.Prefab); // 解決+ハッシュ記録(未解決は cook 側が検出)
                     Walk(nested.Prefab);
                 }
             }
 
-            Walk(header.AssetId);
-            return files;
+            Walk(rootId);
         }
 
         public override AssetCookResult Cook(PrefabAsset asset, AssetCookContext context)
@@ -98,6 +84,7 @@ namespace ZenEditor.Prefab.Cook
 
             // 自分自身を 1 インスタンスとして実体化する = ネストも内部の上書きも解決済みのツリーになる。
             _source.Invalidate(source.AssetId);
+            RecordNestedPrefabSources(source.AssetId, context); // 焼き込みソースの自動記録(マニフェスト行き)
             ulong next = 0;
             PrefabMergeResult merged = new PrefabMerger(_source, _entities).Materialize(
                 new PrefabInstanceRecord
@@ -142,10 +129,11 @@ namespace ZenEditor.Prefab.Cook
                     AssetId = source.AssetId,
                     AssetTypeId = source.AssetTypeId,
                     SchemaVersion = (uint)asset.Version,
+                    IsProduct = true,
                 };
-                // ★ 参照アセットをコンテナの Imports へ宣言する。ランタイムの汎用ローダがこれを見て
-                //   被参照アセットを自動ロードし、ホットリロードの逆引き(DetachDependents)も効く。
-                header.Imports.AddRange(dependencies);
+                // ★ 参照アセットをコンテナの ImportMap へ宣言する(cooked=Hard)。ランタイムの汎用ローダが
+                //   これを見て被参照アセットを自動ロードし、ホットリロードの逆引き(DetachDependents)も効く。
+                header.Imports.AddRange(dependencies.Select(d => new AssetImport(d, AssetRefKind.Hard)));
 
                 string? directory = Path.GetDirectoryName(context.OutputPath);
                 if (!string.IsNullOrEmpty(directory))
@@ -172,19 +160,6 @@ namespace ZenEditor.Prefab.Cook
                     // 一時ファイルの後始末失敗は cook の成否に影響させない。
                 }
             }
-        }
-
-        private bool TryResolvePath(AssetId id, out string path)
-        {
-            path = string.Empty;
-            if (!_registry.TryGetAsset(id, out AssetRecord record)
-                || !_mount.TryResolve(record.Path, out string real)
-                || string.IsNullOrEmpty(real))
-            {
-                return false;
-            }
-            path = Path.GetFullPath(real);
-            return true;
         }
 
         private static string DescribeCode(int code) => code switch

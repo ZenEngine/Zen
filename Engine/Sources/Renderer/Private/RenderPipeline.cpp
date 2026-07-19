@@ -24,6 +24,7 @@
 #include "Editor/PickingPass.h"
 #include "Editor/SelectionOutlinePass.h"
 #include "Lighting/SSAOPass.h"
+#include "Lighting/SsrPass.h"
 #include "Post/TonemapPass.h"
 #include "Sky/VolumetricCloudsPass.h"
 #include <ZnRenderer/RenderScene.h>
@@ -105,12 +106,21 @@ namespace zen
 	// 既定 3(High)= 従来の内部 qualityLevel 2 と同じ。
 	static CVarInt GCVarSsaoQuality(u8"r.SSAO.Quality", 3, u8"SSAO: 0=Off 1=Low 2=Medium 3=High 4=Ultra");
 
+	// Stochastic SSR(反射の最上層。外れたらローカルプローブ→スカイへフォールバック)。
+	// チューニング(r.SSR.Stochastic/.Thickness/.MaxRoughness/.MaxSteps)は SsrPass.cpp 側。
+	static CVarInt GCVarSsr(u8"r.SSR", 1, u8"Screen-Space Reflections: 0=Off 1=On");
+
 	// CSM(太陽=先頭 DirectionalLight のシャドウ)。0 で旧挙動(シャドウ無し)。
 	static CVarInt GCVarShadow(u8"r.Shadow", 1, u8"太陽のカスケードシャドウ: 0=Off 1=On");
 	static CVarInt GCVarShadowMeshlet(u8"r.Shadow.Meshlet", 1,
 		u8"シャドウのメッシュレット GPU 駆動描画(r.VisBuffer 有効時のみ): 0=レガシー packet 1=meshlet");
 	// 既定 OFF: HZB 生成(4 カスケード × 2048² ソース SPD)が固定 ~0.7ms で、シーンが軽い(数万クラスタ)
 	// うちはカリング利得が固定費を下回る(MeshletPerfBenchmark 実測)。クラスタ数が増えたら実測して ON へ。
+	// 既定 0 = シャドウは LOD0 固定。SDSM でカスケードの texelWorldSize が急変した瞬間に粗 DAG LOD へ
+	// 落ち、薄布(カーテン)の簡約/prune の穴から光が漏れる事象の切り分け/保守化(>0 で誤差[シャドウ
+	// テクセル]閾値の cut を有効化。信頼できる誤差メトリクス+実測が揃ったら既定を上げる)。
+	static CVarFloat GCVarShadowMeshletLodError(u8"r.Shadow.Meshlet.LodPixelError", 0.0f,
+		u8"シャドウ meshlet の LOD 誤差閾値(シャドウテクセル)。0 = LOD0 固定(最も安全)");
 	static CVarInt GCVarShadowMeshletOcclusion(u8"r.Shadow.Meshlet.Occlusion", 0,
 		u8"CSM カスケードの二相オクルージョン(前フレームシャドウ HZB。render-once): 0=Off 1=On");
 
@@ -149,6 +159,11 @@ namespace zen
 		u8"カスケード可視化(色分けティント 0=赤 1=緑 2=青 3=黄): 0=Off 1=On");
 	static CVarInt GCVarShadowSdsm(u8"r.Shadow.SDSM", 1,
 		u8"SDSM(深度リダクションでカスケードを可視深度へタイトフィット): 0=Off 1=On");
+	// 真 SDSM(遅延ゼロ): 今フレームのシーン深度をその場でリダクション → フィット CS がカスケード行列を
+	// GPU バッファへ書き、カリング/ラスタ/ライティングはバッファを読む(CPU readback 3 フレーム遅延が
+	// 構造的に消える = カーテン通過等のレンジ急変でも同フレーム追従)。r.Shadow.SDSM=1 のときだけ有効。
+	static CVarInt GCVarShadowSdsmGpu(u8"r.Shadow.SDSM.Gpu", 1,
+		u8"真 SDSM(GPU カスケードフィット・遅延ゼロ): 0=CPU readback(3F 遅延+ガード) 1=GPU フィット");
 
 	// ライティング参照スフィア(IBL 応答の可視化)。カメラ前に球を並べ、プローブ(未キャプチャ時はスカイ)の
 	// IBL を Diffuse / Specular で見せる。0=Off / 1=鏡面のみ / 2=Diffuse+Specular / 3=roughness グラデ列。
@@ -260,6 +275,7 @@ namespace zen
 
 		// SSAO(XeGTAO)。G-Buffer 深度+法線から AO term を計算し、ライティングの環境光へ乗算する。
 		_ssaoPass = std::make_unique<SSAOPass>(device, shaders, psoCache);
+		_ssrPass = std::make_unique<SsrPass>(device, shaders, psoCache);
 
 		// Clustered Deferred のライトカリング(froxel 構築 + ポイントライトカリングの CS 2 パス)。
 		_clusteredLightCulling = std::make_unique<ClusteredLightCulling>(device, shaders, psoCache);
@@ -481,17 +497,23 @@ namespace zen
 		// AddSsaoPasses の成果
 		RGTextureHandle ssaoTerm{}; // 無効 = SSAO Off
 
+		// AddSsrPasses の成果
+		RGTextureHandle ssrTerm{};  // 無効 = SSR Off/履歴未確定
+		bool ssrActive{ false };    // AddPasses を呼んだ(フレーム末の色履歴 capture が対で必須)
+
 		// ResolveLightingInputs の成果(ライティング/PT/スカイ/雲/デバッグ球で共有)
 		const PointLightFeature* pointLights{ nullptr };
 		const SpotLightFeature* spotLights{ nullptr };
 		const DirectionalLightFeature* directionalLights{ nullptr };
 		const SkyLightFeature* skyLight{ nullptr };
 		bool skyLightReady{ false };
-		bool probeReady{ false };
+		bool probeReady{ false };                                // ready なローカルプローブが 1 個以上ある
 		uint32_t skyOnlyShSrv{ rhi::InvalidBindlessIndex };      // プローブ非依存の純スカイ SH
 		uint32_t skyIrradianceShSrv{ rhi::InvalidBindlessIndex };
 		uint32_t prefilteredEnvSrv{ rhi::InvalidBindlessIndex };
 		uint32_t envBrdfLutSrv{ rhi::InvalidBindlessIndex };
+		uint32_t reflectionProbeBufferSrv{ rhi::InvalidBindlessIndex }; // GpuReflectionProbe 配列(ready のみ)
+		uint32_t reflectionProbeCount{ 0 };
 
 		// AddLightingPass 以降の SceneColor/SceneDepth の現在値(Blackboard の正準キーと同期)
 		RGTextureHandle sceneColor{};
@@ -519,6 +541,9 @@ namespace zen
 			// 永続 GPU シーンの差分コピーを最初に積む(以降のカリング/ラスタ/リゾルブが VRAM 常駐の
 			// 最新レコードを読む)。差分ゼロならパスは積まれない(2 ビュー目以降は自然に no-op)。
 			meshletScene->FlushUploads(graph);
+			// コンピュートスキニング(全読みパスより前)。フレームで最初のグラフだけが実 dispatch し、
+			// 後続 view/プローブの graph は完成済み SRV を読むだけ(SkinningFeature の契約)。
+			scene->GetSkinningFeature().AddPasses(graph, view.FrameIndex());
 		}
 		// メッシュレットシャドウ(r.Shadow.Meshlet): 対応インスタンスの影は GPU 駆動(ライト空間カリング +
 		// MS 深度ラスタ)が描く。有効時は MeshFeature の ShadowDepth 提出を同一判定でスキップさせる
@@ -533,7 +558,7 @@ namespace zen
 			meshletShadowContext.cullPass = _meshletCullPass.get();
 			meshletShadowContext.shadowPass = _meshletShadowPass.get();
 			meshletShadowContext.scene = meshletScene;
-			meshletShadowContext.lodPixelThreshold = GCVarVisBufferLodError.Get();
+			meshletShadowContext.lodPixelThreshold = GCVarShadowMeshletLodError.Get();
 			meshletShadowContext.clusterLodEnabled = GCVarVisBufferClusterLod.Get() != 0;
 			meshletShadowContext.occlusionEnabled = GCVarShadowMeshletOcclusion.Get() != 0;
 			meshletShadowContext.occlusionMinHzbTexels =
@@ -613,9 +638,14 @@ namespace zen
 			{
 				_shadowRenderer->Settings().distance = GCVarShadowDistance.Get();
 				_shadowRenderer->Settings().sdsm = GCVarShadowSdsm.Get() != 0;
+				// 真 SDSM(r.Shadow.SDSM.Gpu): 今フレームのシーン深度を渡すと GPU フィット(遅延ゼロ)。
+				// AddShadowPasses は G-Buffer の後に呼ばれる(Render のステージ順)前提。
+				const RGTextureHandle gpuFitDepth{
+					(GCVarShadowSdsm.Get() != 0 && GCVarShadowSdsmGpu.Get() != 0)
+						? ctx.gbuffer.depth : RGTextureHandle{} };
 				sunShadow = _shadowRenderer->AddPasses(graph, view,
 					Vector3f{ sun.direction[0], sun.direction[1], sun.direction[2] },
-					shadowPackets, meshletShadow);
+					shadowPackets, meshletShadow, gpuFitDepth);
 			}
 		}
 
@@ -834,8 +864,9 @@ namespace zen
 		const GBufferOutput& gbuffer{ ctx.gbuffer };
 
 		// ---- SDSM: 今フレームの深度を min/max リダクションして readback リングへ(結果は
-		//      MaxFramesInFlight 遅延で次回以降のカスケードフィットに使う)。 ----
-		if (scene != nullptr && GCVarShadow.Get() != 0)
+		//      MaxFramesInFlight 遅延で次回以降のカスケードフィットに使う)。真 SDSM(GPU フィット)が
+		//      走ったフレームは不要(同フレームでリダクション済み。minMax の二重 import も避ける)。 ----
+		if (scene != nullptr && GCVarShadow.Get() != 0 && !ctx.sunShadow.gpuFit)
 		{
 			_shadowRenderer->AddDepthReducePasses(graph, gbuffer.depth, view); // リソースは ViewId ごと(複数ビュー安全)
 		}
@@ -845,15 +876,15 @@ namespace zen
 		{
 			scene->GetSkyLightFeature().AddPasses(graph);
 
-			// ---- ReflectionProbe: ready ラッチ(1 フレーム遅延)+ one-shot キャプチャトリガ。 ----
-			// キャプチャ位置は ReflectionProbeComponent の配置/移動で binder が積む(RequestCapture)。
+			// ---- ReflectionProbe: ready ラッチ + GPU リスト更新 + キャプチャ FIFO(1 フレーム 1 個)。 ----
+			// キャプチャ要求は ReflectionProbeComponent の配置/移動で binder が積む。
 			ReflectionProbeFeature& reflectionProbeFeature{ scene->GetReflectionProbeFeature() };
 			reflectionProbeFeature.UpdateReady();
-			if (reflectionProbeFeature.HasPendingCapture())
+			ReflectionProbeHandle captureHandle{};
+			Vector3f capturePosition{};
+			if (reflectionProbeFeature.TryBeginPendingCapture(captureHandle, capturePosition))
 			{
-				const Vector3f capturePosition{ reflectionProbeFeature.ConsumePendingCapture() };
-				reflectionProbeFeature.SetLastCapturePosition(capturePosition);
-				AddReflectionProbeCapturePasses(graph, scene, capturePosition);
+				AddReflectionProbeCapturePasses(graph, scene, captureHandle, capturePosition);
 			}
 		}
 	}
@@ -876,6 +907,19 @@ namespace zen
 				(GetAaMode() == AaMode::Taa) ? static_cast<uint32_t>(view.FrameIndex() % 64) : 0u;
 			ssaoTerm = _ssaoPass->AddPasses(graph, view, gbuffer.depth, gbuffer.normal);
 		}
+	}
+
+	void RenderPipeline::AddSsrPasses(FrameContext& ctx)
+	{
+		// SSR は前フレームの最終 HDR を色ソースにする(SsrPass 内の履歴)。ミス時はライティング側で
+		// ローカルプローブ→スカイへフォールバックするので、有効化しても絵が破綻しない層構造。
+		if (ctx.scene == nullptr || GCVarSsr.Get() == 0)
+		{
+			return;
+		}
+		const SsrInputs inputs{ ctx.gbuffer.depth, ctx.gbuffer.normal, ctx.gbuffer.rm };
+		ctx.ssrActive = true; // 履歴 import 済み = フレーム末の AddSceneColorCapture が対で必須
+		ctx.ssrTerm = _ssrPass->AddPasses(ctx.graph, ctx.view, inputs, ctx.width, ctx.height);
 	}
 
 	void RenderPipeline::AddPickingPasses(FrameContext& ctx)
@@ -915,14 +959,14 @@ namespace zen
 		// スカイライト(IBL)。キャプチャ翌フレームから有効(未キャプチャ/準備前は invalid = シェーダ側で定数環境光へ)。
 		const SkyLightFeature* skyLight{ scene != nullptr ? &scene->GetSkyLightFeature() : nullptr };
 		const bool skyLightReady{ skyLight != nullptr && GCVarSkyLight.Get() != 0 && skyLight->IsReadyForSampling() };
-		// ReflectionProbe が焼けていればスカイ IBL を**置換**する(MVP: 単一プローブ・ブレンド無し。
-		// EnvBRDF LUT はシーン非依存なので SkyLight のものを共用)。
+		// ローカル反射プローブ(複数・Sphere/Box 影響形状)。スカイを**基底レイヤー**に、ライティング側が
+		// サイズ降順のペインターズ合成(ネスト対応)で上書きする(旧: 単一プローブでスカイ置換、は廃止)。
+		// EnvBRDF LUT はシーン非依存なので SkyLight のものを共用。
 		const ReflectionProbeFeature* reflectionProbe{ scene != nullptr ? &scene->GetReflectionProbeFeature() : nullptr };
-		const bool probeReady{ reflectionProbe != nullptr && reflectionProbe->IsReadyForSampling() };
+		const bool probeReady{ reflectionProbe != nullptr && reflectionProbe->AnyReady() };
 		const uint32_t skyOnlyShSrv{ skyLightReady ? skyLight->IrradianceShSrv() : rhi::InvalidBindlessIndex };
-		uint32_t skyIrradianceShSrv{ probeReady ? reflectionProbe->IrradianceShSrv() : skyOnlyShSrv };
-		const uint32_t prefilteredEnvSrv{ probeReady ? reflectionProbe->PrefilteredCubemapSrv()
-			: (skyLightReady ? skyLight->PrefilteredCubemapSrv() : rhi::InvalidBindlessIndex) };
+		const uint32_t skyIrradianceShSrv{ skyOnlyShSrv };
+		const uint32_t prefilteredEnvSrv{ skyLightReady ? skyLight->PrefilteredCubemapSrv() : rhi::InvalidBindlessIndex };
 		const uint32_t envBrdfLutSrv{ (probeReady || skyLightReady) && skyLight != nullptr
 			? skyLight->EnvBrdfLutSrv() : rhi::InvalidBindlessIndex };
 
@@ -937,6 +981,8 @@ namespace zen
 		ctx.skyIrradianceShSrv = skyIrradianceShSrv;
 		ctx.prefilteredEnvSrv = prefilteredEnvSrv;
 		ctx.envBrdfLutSrv = envBrdfLutSrv;
+		ctx.reflectionProbeBufferSrv = probeReady ? reflectionProbe->ProbeBufferSrv() : rhi::InvalidBindlessIndex;
+		ctx.reflectionProbeCount = probeReady ? reflectionProbe->ProbeCount() : 0;
 	}
 
 	void RenderPipeline::UpdateRayTracingAndProbeVolume(FrameContext& ctx)
@@ -1047,6 +1093,9 @@ namespace zen
 		const uint32_t skyIrradianceShSrv{ ctx.skyIrradianceShSrv };
 		const uint32_t prefilteredEnvSrv{ ctx.prefilteredEnvSrv };
 		const uint32_t envBrdfLutSrv{ ctx.envBrdfLutSrv };
+		const uint32_t reflectionProbeBufferSrv{ ctx.reflectionProbeBufferSrv };
+		const uint32_t reflectionProbeCount{ ctx.reflectionProbeCount };
+		const RGTextureHandle ssrTerm{ ctx.ssrTerm };
 		const rhi::PipelineHandle lightingPipeline{ _pipeline };
 		const rhi::GpuVirtualAddress viewConstantsVa{ view.ViewConstants() };
 
@@ -1080,6 +1129,10 @@ namespace zen
 			RGTextureSRV depth{};
 			RGTextureSRV ssao{};
 			RGTextureSRV shadowMaps[ShadowOutput::kCascadeCount]{};
+			RGBufferReadAccess shadowFit{}; // 真 SDSM: カスケード行列/texel/分割のフィットバッファ(PS 読み)
+			RGBufferReadAccess clusterProbeCount{};   // 反射プローブのクラスタ割り当て(probesValid 時のみ)
+			RGBufferReadAccess clusterProbeIndices{};
+			RGTextureSRV ssr{};                       // SSR term(rgb=放射輝度, a=信頼度。無効 = Off)
 			RGTextureSRV spotShadowMaps[LocalShadowOutput::kMaxShadowedSpots]{};
 			RGTextureSRV pointShadowMaps[LocalShadowOutput::kPointFaces]{};
 			RGTextureHandle output{};
@@ -1109,6 +1162,10 @@ namespace zen
 				{
 					passData.shadowMaps[i] = builder.Read(graph.CreateSRV(sunShadow.maps[i]));
 				}
+				if (sunShadow.fitBuffer.IsValid()) // 真 SDSM: 行列/texel/分割はフィットバッファが真実
+				{
+					passData.shadowFit = builder.Read(sunShadow.fitBuffer, rhi::PipelineAccess::SrvPixel);
+				}
 				for (uint32_t i{ 0 }; i < localShadow.spotCount; ++i)
 				{
 					passData.spotShadowMaps[i] = builder.Read(graph.CreateSRV(localShadow.spotMaps[i]));
@@ -1125,10 +1182,19 @@ namespace zen
 					passData.clusterLightCount = builder.Read(clusterGrid.lightCountBuffer, rhi::PipelineAccess::SrvPixel);
 					passData.clusterLightIndices = builder.Read(clusterGrid.lightIndicesBuffer, rhi::PipelineAccess::SrvPixel);
 				}
+				if (clusterGrid.probesValid)
+				{
+					passData.clusterProbeCount = builder.Read(clusterGrid.probeCountBuffer, rhi::PipelineAccess::SrvPixel);
+					passData.clusterProbeIndices = builder.Read(clusterGrid.probeIndicesBuffer, rhi::PipelineAccess::SrvPixel);
+				}
+				if (ssrTerm.IsValid())
+				{
+					passData.ssr = builder.Read(graph.CreateSRV(ssrTerm), rhi::PipelineAccess::SrvPixel);
+				}
 				passData.output = builder.UseColorTarget(graph.CreateRTV(viewportColor), rhi::RenderTargetAction::Clear_Store);
 			},
 			[device = &_device, lightingPipeline, pointLights, spotLights, directionalLights, viewConstantsVa,
-				skyIrradianceShSrv, prefilteredEnvSrv, envBrdfLutSrv,
+				skyIrradianceShSrv, prefilteredEnvSrv, envBrdfLutSrv, reflectionProbeBufferSrv, reflectionProbeCount,
 				probeIndexGridSrv, probeIndexGridOffset, probeBrickMetaSrv, probeBrickMetaOffset, probePoolSrv,
 				probeGridOrigin, probeCellSize, probeNormalBias, probeGridCountX, probeGridCountY, probeGridCountZ,
 				sunShadow, localShadow, shadowNormalBiasScale, shadowDistance, shadowInvResolution, shadowDebugCascades,
@@ -1152,6 +1218,17 @@ namespace zen
 				constants.prefilteredEnvIndex = prefilteredEnvSrv;
 				constants.envBrdfLutIndex = envBrdfLutSrv;
 				constants.prefilteredMipCount = SkyLightFeature::kPrefilteredMipCount;
+				// ---- ローカル反射プローブ(サイズ降順配列。生成構造体はゼロ初期化 = index 0 が有効値なので
+				//      無効は 0xFFFFFFFF を明示)。 ----
+				constants.reflectionProbeBufferIndex = reflectionProbeBufferSrv;
+				constants.reflectionProbeCount = reflectionProbeCount;
+				constants.clusterProbeCountIndex = passData.clusterProbeCount.IsValid()
+					? registry.GetSrvIndex(passData.clusterProbeCount) : rhi::InvalidBindlessIndex;
+				constants.clusterProbeIndicesIndex = passData.clusterProbeIndices.IsValid()
+					? registry.GetSrvIndex(passData.clusterProbeIndices) : rhi::InvalidBindlessIndex;
+				constants.maxProbesPerCluster = clusterGrid.maxProbesPerCluster;
+				constants.ssrReflectionIndex = passData.ssr.IsValid()
+					? registry.GetSrvIndex(passData.ssr) : rhi::InvalidBindlessIndex;
 				// ---- 適応プローブボリューム GI(無効 index = 未ベイク=空 SH のまま)。 ----
 				constants.probeIndexGridIndex = probeIndexGridSrv;
 				constants.probeIndexGridOffset = probeIndexGridOffset;
@@ -1181,6 +1258,10 @@ namespace zen
 					constants.clusterZFar = clusterGrid.zFar;
 				}
 				// ---- CSM(count==0 は全フィールド 0 のまま=シェーダ側でシャドウ無効)。 ----
+				// 真 SDSM: 有効時 shadowMatrices/TexelSizes/Splits は未充填(シェーダは shadowFitSrv 経由で
+				// フィットバッファを読む)。0xFFFFFFFF = 無効(生成構造体はゼロ初期化 = 0 は有効 index)。
+				constants.shadowFitSrv = passData.shadowFit.IsValid()
+					? registry.GetSrvIndex(passData.shadowFit) : 0xFFFFFFFFu;
 				if (sunShadow.count > 0)
 				{
 					constants.shadowMatrices[0] = sunShadow.cascades[0].viewProj;
@@ -1331,7 +1412,6 @@ namespace zen
 		RGTextureHandle& sceneColor{ ctx.sceneColor };
 		const RGTextureHandle sceneDepth{ ctx.sceneDepth };
 		const bool pathTracerActive{ ctx.pathTracerActive };
-		const bool probeReady{ ctx.probeReady };
 		const bool skyLightReady{ ctx.skyLightReady };
 		const uint32_t skyIrradianceShSrv{ ctx.skyIrradianceShSrv };
 		const uint32_t prefilteredEnvSrv{ ctx.prefilteredEnvSrv };
@@ -1349,8 +1429,9 @@ namespace zen
 		// ※ TAA より前に置くこと: TAA/Bloom の出力はコンピュート出力(RenderTarget 用途なし=RTV 無し)なので
 		//   ここでラスタのカラーターゲットにはできない(後段に置くと BeginRendering の RTV アサートで落ちる)。
 		// IBL(プローブ優先・無ければスカイ)を Diffuse / Specular で可視化する HUD。球ごとに 1 draw。
+		// IBL 参照球はスカイ IBL の応答を可視化する(ローカルプローブは位置依存になったため対象外)。
 		const int32_t lightingSpheresMode{ GCVarDebugLightingSpheres.Get() };
-		if (!pathTracerActive && lightingSpheresMode != 0 && scene != nullptr && (probeReady || skyLightReady))
+		if (!pathTracerActive && lightingSpheresMode != 0 && scene != nullptr && skyLightReady)
 		{
 			// カメラ基底(viewToWorld の列)。translation=col3、右/上=col0/col1、前方=-col2(RH: forward=-Z)。
 			const Matrix44f viewToWorld{ view.WorldToView().InverseFast() };
@@ -1648,10 +1729,13 @@ namespace zen
 		};
 
 		CollectDrawLists(ctx);
-		AddShadowPasses(ctx);                 // CSM + ローカルライトシャドウ
 		AddGBufferPasses(ctx);                // VisBuffer 経路 or レガシー直描き
+		// シャドウは G-Buffer の**後**: 真 SDSM(r.Shadow.SDSM.Gpu)が今フレームのシーン深度を
+		// その場でリダクション→フィットするため(遅延ゼロ)。シャドウ↔G-Buffer 間に依存は無い。
+		AddShadowPasses(ctx);                 // CSM + ローカルライトシャドウ
 		AddEnvironmentMaintenancePasses(ctx); // SDSM リダクション / 環境 BRDF LUT / ReflectionProbe キャプチャ
 		AddSsaoPasses(ctx);
+		AddSsrPasses(ctx);                    // Stochastic SSR(ライティングが反射の最上層として合成)
 		AddPickingPasses(ctx);
 		ResolveLightingInputs(ctx);           // IBL/ライト参照の解決(パスは積まない)
 		UpdateRayTracingAndProbeVolume(ctx);  // BLAS/TLAS + gi.bakevolume
@@ -1660,6 +1744,11 @@ namespace zen
 		AddSkyAndCloudPasses(ctx);
 		AddDebugSpherePasses(ctx);            // GI プローブ球 / ライティング参照球(HDR 段)
 		AddTemporalPasses(ctx);               // TAA + Bloom
+		if (ctx.ssrActive)
+		{
+			// 今フレームの最終 HDR(TAA/Bloom 後)を SSR の色履歴へ(翌フレームの反射ソース)。
+			_ssrPass->AddSceneColorCapture(graph, ctx.sceneColor, width, height);
+		}
 		if (const RGTextureHandle debugView{ TryAddDebugViewPass(ctx) }; debugView.IsValid())
 		{
 			return debugView; // r.DebugView: 選択バッファの可視化で置き換え
@@ -1670,10 +1759,11 @@ namespace zen
 	// ReflectionProbe のキャプチャ: probePosition から 6 面(90° FoV・128²)のミニパイプライン
 	// (G-Buffer + ライティングのみ。SSAO/スカイ合成/雲/ポストは省略)を実行し、面ごとに
 	// プローブのソースキューブへ書き込む(遠平面はスカイキューブで補完)。最後に SH/プリフィルタを焼く。
-	void RenderPipeline::AddReflectionProbeCapturePasses(RenderGraph& graph, const RenderScene* scene, const Vector3f& probePosition)
+	void RenderPipeline::AddReflectionProbeCapturePasses(RenderGraph& graph, const RenderScene* scene,
+		const ReflectionProbeHandle probeHandle, const Vector3f& probePosition)
 	{
 		ReflectionProbeFeature& probe{ scene->GetReflectionProbeFeature() };
-		constexpr uint32_t kFaceSize{ ReflectionProbeFeature::kCubemapSize };
+		const uint32_t kFaceSize{ probe.CubemapSize() }; // r.ReflectionProbe.Resolution(可変)
 
 		RGTextureHandle sourceCube{ probe.BeginCapture(graph) };
 
@@ -1844,6 +1934,10 @@ namespace zen
 					constants.prefilteredEnvIndex = capturePrefilteredSrv;
 					constants.envBrdfLutIndex = captureEnvBrdfSrv;
 					constants.prefilteredMipCount = SkyLightFeature::kPrefilteredMipCount;
+					// キャプチャ内ライティングはローカルプローブ/SSR を見ない(自己参照とスクリーン依存を避ける)。
+					constants.reflectionProbeBufferIndex = rhi::InvalidBindlessIndex;
+					constants.reflectionProbeCount = 0;
+					constants.ssrReflectionIndex = rhi::InvalidBindlessIndex;
 					commandContext.SetPipeline(lightingPipeline);
 					commandContext.SetViewConstants(viewConstantsVa);
 					UploadPassConstants(*device, commandContext, constants);
@@ -1854,7 +1948,7 @@ namespace zen
 			sourceCube = probe.AddFaceCopyPass(graph, face, faceLighting.output, faceGBuffer.depth, skyCubeSrv, sourceCube);
 		}
 
-		probe.FinishCapture(graph, sourceCube);
+		probe.FinishCapture(graph, sourceCube, probeHandle);
 	}
 
 	void RenderPipeline::AddSkyAtmospherePasses(RenderGraph& graph, const SkyAtmosphereFeature& sky,

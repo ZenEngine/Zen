@@ -2,8 +2,10 @@
 // 現状: FBX を読み MeshDescriptor を構築して統計を出力する。
 // 次段: MeshDescriptor を .znasset へシリアライズ(SaveAssetFile)し、StaticMeshCooker が cook する。
 #include "FbxImport.h"
+#include "FbxSkinImport.h"
 #include <ZnMesh/MeshDescriptor.h>
 #include <ZnMeshCook/RenderMesh.h>
+#include <ZnMeshCook/SkinnedMesh.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Memory/Memory.h>
 
@@ -104,6 +106,10 @@ namespace
 		double q[4]{ 0, 0, 0, 1 };
 		double s[3]{ 1, 1, 1 };
 		std::vector<std::string> materials{}; // materialSlot 順のマテリアル名
+		// スキンメッシュ: palette がシーングローバル(m)のバインド配置まで写すため、
+		// エンティティ transform は identity 契約(t/q/s は identity で書く)。
+		bool skinned{ false };
+		std::string skeleton{}; // skinned 時のスケルトン .znasset ファイル名
 	};
 
 	// FBX ライト → マニフェスト(Import Into Level が PointLight/DirectionalLightComponent を生成する)。
@@ -244,9 +250,17 @@ namespace
 		return result;
 	}
 
+	// スキンアセット(骨格 1 本+クリップ群)のマニフェスト記録。
+	struct ManifestSkin
+	{
+		std::string skeletonFile{};
+		std::vector<std::pair<std::string, std::string>> clips{}; // (クリップ名, ファイル名)
+	};
+
 	[[nodiscard]] bool WriteSceneManifest(const std::string& path, const char* sourcePath,
 		double unitScaleFactor, double appliedMetersPerUnit, const std::vector<ManifestNode>& nodes,
-		const std::vector<ManifestMaterial>& materials, const std::vector<ManifestLight>& lights)
+		const std::vector<ManifestMaterial>& materials, const std::vector<ManifestLight>& lights,
+		const ManifestSkin& skin)
 	{
 		std::ofstream file{ path, std::ios::binary };
 		if (!file)
@@ -257,6 +271,18 @@ namespace
 		file << "  \"source\": \"" << EscapeJson(sourcePath != nullptr ? sourcePath : "") << "\",\n";
 		file << "  \"unitScaleFactor\": " << unitScaleFactor << ",\n";
 		file << "  \"appliedMetersPerUnit\": " << appliedMetersPerUnit << ",\n";
+		if (!skin.skeletonFile.empty())
+		{
+			file << "  \"skeleton\": \"" << EscapeJson(skin.skeletonFile) << "\",\n";
+			file << "  \"clips\": [\n";
+			for (size_t i = 0; i < skin.clips.size(); ++i)
+			{
+				file << "    { \"name\": \"" << EscapeJson(skin.clips[i].first) << "\","
+					<< " \"file\": \"" << EscapeJson(skin.clips[i].second) << "\" }"
+					<< (i + 1 < skin.clips.size() ? ",\n" : "\n");
+			}
+			file << "  ],\n";
+		}
 		file << "  \"materials\": [\n";
 		for (size_t i = 0; i < materials.size(); ++i)
 		{
@@ -284,8 +310,12 @@ namespace
 				<< " \"file\": \"" << EscapeJson(n.file) << "\","
 				<< " \"translation\": [" << n.t[0] << ", " << n.t[1] << ", " << n.t[2] << "],"
 				<< " \"rotation\": [" << n.q[0] << ", " << n.q[1] << ", " << n.q[2] << ", " << n.q[3] << "],"
-				<< " \"scale\": [" << n.s[0] << ", " << n.s[1] << ", " << n.s[2] << "],"
-				<< " \"materials\": [";
+				<< " \"scale\": [" << n.s[0] << ", " << n.s[1] << ", " << n.s[2] << "],";
+			if (n.skinned)
+			{
+				file << " \"skinned\": true, \"skeleton\": \"" << EscapeJson(n.skeleton) << "\",";
+			}
+			file << " \"materials\": [";
 			for (size_t slot = 0; slot < n.materials.size(); ++slot)
 			{
 				file << "\"" << EscapeJson(n.materials[slot]) << "\"" << (slot + 1 < n.materials.size() ? ", " : "");
@@ -344,6 +374,12 @@ int main(int argc, char** argv)
 		std::printf("  --unit-scale=<metersPerFbxUnit>  単位変換の係数を指定(省略時は FBX の SystemUnit から自動決定。\n");
 		std::printf("                                   例: cm アセット=0.01、変換なし=1。メタデータが嘘の FBX 向け)\n");
 		return 1;
+	}
+
+	// スキン経路の自己テスト(FBX ファイル不要=シーンをプログラム生成して本番経路を通す)。
+	if (argc >= 3 && std::strcmp(argv[1], "--selftest-skin") == 0)
+	{
+		return zen::RunFbxSkinSelfTest(argv[2]);
 	}
 
 	// FBX 無しで znasset 書き出し/bulk 往復を検証する自己テスト(三角形を出力)。
@@ -486,6 +522,56 @@ int main(int argc, char** argv)
 		std::vector<ManifestNode> manifestNodes{};
 		std::vector<ManifestMaterial> manifestMaterials{};
 		std::unordered_set<std::string> manifestMaterialNames{};
+		ManifestSkin manifestSkin{};
+
+		// ===== スキン(骨格 1 本+クリップ群を先に確定。スキンメッシュノードが参照する)=====
+		zen::FbxSceneSkeleton sceneSkeleton{};
+		const bool hasSkin{ zen::BuildFbxSceneSkeleton(scene, metersPerFbxUnit, sceneSkeleton) };
+		zen::Guid skeletonGuid{};
+		std::vector<zen::AnimClipData> animClips{};
+		if (hasSkin)
+		{
+			skeletonGuid = zen::Guid::Generate();
+			const std::string skeletonPath{ outDir + "/skeleton.znasset" };
+			if (zen::WriteSkeletonAssetFile(reinterpret_cast<const char8_t*>(skeletonPath.c_str()),
+				skeletonGuid, sceneSkeleton.data))
+			{
+				usedNames.insert("skeleton");
+				manifestSkin.skeletonFile = "skeleton.znasset";
+				std::printf("[wrote] %s (joints=%zu)\n", skeletonPath.c_str(), sceneSkeleton.data.joints.size());
+			}
+			else
+			{
+				std::printf("[error] failed to write %s\n", skeletonPath.c_str());
+				result = 3;
+			}
+
+			std::vector<std::string> clipNames{};
+			zen::BakeFbxAnimClips(scene, sceneSkeleton, metersPerFbxUnit, animClips, clipNames);
+			for (size_t clipIndex = 0; clipIndex < animClips.size(); ++clipIndex)
+			{
+				std::string clipName{ SanitizeName(clipNames[clipIndex].c_str(), clipIndex) + "_clip" };
+				if (!usedNames.insert(clipName).second)
+				{
+					clipName += "_" + std::to_string(clipIndex);
+					usedNames.insert(clipName);
+				}
+				const std::string clipPath{ outDir + "/" + clipName + ".znasset" };
+				if (zen::WriteAnimClipAssetFile(reinterpret_cast<const char8_t*>(clipPath.c_str()),
+					zen::Guid::Generate(), animClips[clipIndex]))
+				{
+					manifestSkin.clips.emplace_back(clipNames[clipIndex], clipName + ".znasset");
+					std::printf("[wrote] %s (frames=%u joints=%zu rootMotion=%s)\n", clipPath.c_str(),
+						animClips[clipIndex].frameCount, animClips[clipIndex].jointPathHashes.size(),
+						animClips[clipIndex].rootMotion.empty() ? "no" : "yes");
+				}
+				else
+				{
+					std::printf("[error] failed to write %s\n", clipPath.c_str());
+					result = 3;
+				}
+			}
+		}
 
 		for (size_t nodeIndex = 0; nodeIndex < meshNodes.size(); ++nodeIndex)
 		{
@@ -520,8 +606,33 @@ int main(int argc, char** argv)
 				std::printf("[warn] skip node '%s' (empty/invalid mesh)\n", node->GetName());
 				continue;
 			}
-			const zen::RenderMeshData renderMesh{ zen::BuildRenderMesh(mesh) };
-			if (renderMesh.vertices.empty() || renderMesh.indices.empty())
+
+			// スキンノードはウェイト込み溶接+SkinBinding を焼く(メッシュレットは cook 段で生成=静的と同じ)。
+			zen::FbxNodeSkinData nodeSkin{};
+			const bool nodeSkinned{ hasSkin && zen::ExtractFbxNodeSkin(node, sceneSkeleton, metersPerFbxUnit, nodeSkin) };
+			zen::SkinnedRenderMeshData skinnedMesh{};
+			zen::RenderMeshData staticMesh{};
+			if (nodeSkinned)
+			{
+				skinnedMesh = zen::BuildSkinnedRenderMesh(mesh,
+					zen::Span<const zen::SkinWeight>{ nodeSkin.pointWeights.data(), nodeSkin.pointWeights.size() });
+				skinnedMesh.skeletonGuid = skeletonGuid;
+				skinnedMesh.skinJointPathHashes = std::move(nodeSkin.skinJointPathHashes);
+				skinnedMesh.inverseBind = std::move(nodeSkin.inverseBind);
+				skinnedMesh.jointBounds = std::move(nodeSkin.jointBounds);
+				// 量子化 AABB = バインド+全クリップ sweep+マージン(ランタイムのスキン済みバッファ格子)。
+				zen::FbxNodeSkinData sweepInput{};
+				sweepInput.skinJointToSkeleton = nodeSkin.skinJointToSkeleton;
+				sweepInput.jointBounds = skinnedMesh.jointBounds;
+				zen::SweepSkinnedQuantBounds(sceneSkeleton, animClips, sweepInput, /*margin*/ 0.25f,
+					skinnedMesh.quantBoundsMin, skinnedMesh.quantBoundsMax);
+			}
+			else
+			{
+				staticMesh = zen::BuildRenderMesh(mesh);
+			}
+			const zen::RenderMeshData& geometry{ nodeSkinned ? skinnedMesh.base : staticMesh };
+			if (geometry.vertices.empty() || geometry.indices.empty())
 			{
 				std::printf("[warn] skip node '%s' (no renderable geometry)\n", node->GetName());
 				continue;
@@ -536,25 +647,39 @@ int main(int argc, char** argv)
 				name = std::move(candidate);
 			}
 			const std::string outPath{ outDir + "/" + name + ".znasset" };
-			if (zen::WriteMeshAssetFile(reinterpret_cast<const char8_t*>(outPath.c_str()),
-				zen::Guid::Generate(), renderMesh))
+			const bool wroteAsset{ nodeSkinned
+				? zen::WriteSkinnedMeshAssetFile(reinterpret_cast<const char8_t*>(outPath.c_str()),
+					zen::Guid::Generate(), skinnedMesh)
+				: zen::WriteMeshAssetFile(reinterpret_cast<const char8_t*>(outPath.c_str()),
+					zen::Guid::Generate(), staticMesh) };
+			if (wroteAsset)
 			{
-				std::printf("[wrote] %s (vertices=%zu subMeshes=%zu)\n",
-					outPath.c_str(), renderMesh.vertices.size(), renderMesh.subMeshes.size());
+				std::printf("[wrote] %s (vertices=%zu subMeshes=%zu%s)\n",
+					outPath.c_str(), geometry.vertices.size(), geometry.subMeshes.size(),
+					nodeSkinned ? " skinned" : "");
 				++written;
 
 				// マニフェストへノードを記録する。transform は global(階層を畳んだ配置)。
 				// translation は頂点と同じく m へ変換する(回転/スケールは相対値なのでそのまま)。
+				// スキンノードは identity 契約(palette がバインド配置まで写す)なので既定値のまま。
 				ManifestNode manifestNode{};
 				manifestNode.name = node->GetName() != nullptr ? node->GetName() : name;
 				manifestNode.file = name + ".znasset";
-				const fbxsdk::FbxAMatrix global{ node->EvaluateGlobalTransform() };
-				const fbxsdk::FbxVector4 t{ global.GetT() * metersPerFbxUnit };
-				const fbxsdk::FbxQuaternion q{ global.GetQ() };
-				const fbxsdk::FbxVector4 s{ global.GetS() };
-				manifestNode.t[0] = t[0]; manifestNode.t[1] = t[1]; manifestNode.t[2] = t[2];
-				manifestNode.q[0] = q[0]; manifestNode.q[1] = q[1]; manifestNode.q[2] = q[2]; manifestNode.q[3] = q[3];
-				manifestNode.s[0] = s[0]; manifestNode.s[1] = s[1]; manifestNode.s[2] = s[2];
+				if (nodeSkinned)
+				{
+					manifestNode.skinned = true;
+					manifestNode.skeleton = manifestSkin.skeletonFile;
+				}
+				else
+				{
+					const fbxsdk::FbxAMatrix global{ node->EvaluateGlobalTransform() };
+					const fbxsdk::FbxVector4 t{ global.GetT() * metersPerFbxUnit };
+					const fbxsdk::FbxQuaternion q{ global.GetQ() };
+					const fbxsdk::FbxVector4 s{ global.GetS() };
+					manifestNode.t[0] = t[0]; manifestNode.t[1] = t[1]; manifestNode.t[2] = t[2];
+					manifestNode.q[0] = q[0]; manifestNode.q[1] = q[1]; manifestNode.q[2] = q[2]; manifestNode.q[3] = q[3];
+					manifestNode.s[0] = s[0]; manifestNode.s[1] = s[1]; manifestNode.s[2] = s[2];
+				}
 
 				// materialSlot 順のマテリアル名 = MeshDescriptor の polygon group(取り込み時にスロット順で追加済み)。
 				for (const zen::MeshPolygonGroup& group : mesh.GetPolygonGroups())
@@ -607,7 +732,7 @@ int main(int argc, char** argv)
 		{
 			const double unitScaleFactor{ scene->GetGlobalSettings().GetSystemUnit().GetScaleFactor() };
 			const std::string manifestPath{ outDir + "/scene.json" };
-			if (WriteSceneManifest(manifestPath, argv[1], unitScaleFactor, metersPerFbxUnit, manifestNodes, manifestMaterials, manifestLights))
+			if (WriteSceneManifest(manifestPath, argv[1], unitScaleFactor, metersPerFbxUnit, manifestNodes, manifestMaterials, manifestLights, manifestSkin))
 			{
 				std::printf("[wrote] %s (nodes=%zu materials=%zu lights=%zu)\n",
 					manifestPath.c_str(), manifestNodes.size(), manifestMaterials.size(), manifestLights.size());

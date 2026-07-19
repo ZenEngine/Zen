@@ -58,8 +58,16 @@ namespace zen
 	* 分割 + 安定化フィット。rangeNear/rangeFar は使用する可視深度レンジ(SDSM を使わないなら
 	* near と shadow distance をそのまま渡す)。純関数。
 	*/
+	/**
+	* guardFar > rangeFar のとき**ガードカスケード**: カスケード 0..N-2 を [rangeNear, rangeFar](SDSM の
+	* タイトレンジ)に分割し、最終カスケードだけ [rangeFar, guardFar](全シャドウ距離)を受け持つ。
+	* SDSM の readback は数フレーム遅れるため、可視レンジが急拡大した瞬間(カーテン通過等)の受光面は
+	* タイトレンジの外に出る — 検知では原理的に防げない(急変自体が遅延の内側)。ガードがあれば
+	* 範囲外の受光面も必ず最終カスケードに入る = 「一瞬影が消えて明るい」が構造的に起きない。
+	* guardFar <= rangeFar(SDSM 無効/全レンジ)は従来どおり全段を [rangeNear, rangeFar] に分割。
+	*/
 	[[nodiscard]] ZNRENDERER_API CascadeFitOutput FitCascades(const CascadeFitParams& params,
-		const ShadowCascadeFitSettings& settings, float rangeNear, float rangeFar);
+		const ShadowCascadeFitSettings& settings, float rangeNear, float rangeFar, float guardFar = 0.0f);
 
 	/** ライトの world→view(列優先・列ベクトル。行 = right/up/back、平行移動 = -dot(axis, eye))。 */
 	[[nodiscard]] ZNRENDERER_API Matrix44f MakeLightView(const Vector3f& right, const Vector3f& up, const Vector3f& back,

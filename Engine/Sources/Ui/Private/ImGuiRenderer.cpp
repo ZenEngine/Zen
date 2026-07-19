@@ -243,25 +243,26 @@ namespace zen
 		}
 	}
 
-	void ImGuiRenderer::Render(rhi::CommandContext& commandContext)
+	void ImGuiRenderer::PrepareRender()
 	{
 		ImGui::Render();
+
+		// 動的テクスチャの生成/更新/破棄要求(DynamicFont)をここ=**グラフ構築時(単一スレッド)**で
+		// 処理する。record ラムダ内で行うと並列記録ワーカーからの CreateTexture/Submit になり、
+		// デバイスのスレッディング契約違反(THandlePool 再配置で他スレッドの slot 参照が死ぬ=
+		// 間欠クラッシュ)。platform_io.Textures は drawData->Textures の上位集合なので、
+		// UiBatchRenderer が相乗りする atlas 更新もまとめて反映される。
+		ProcessTextureRequests();
+	}
+
+	void ImGuiRenderer::Render(rhi::CommandContext& commandContext)
+	{
+		// PrepareRender(ImGui::Render + テクスチャ要求処理)済みが前提。ここは記録スレッドで
+		// 走り得るため、デバイス操作はトランジェント確保と描画コマンドのみ。
 		const ImDrawData* drawData{ ImGui::GetDrawData() };
 		if (!drawData)
 		{
 			return;
-		}
-
-		// 動的テクスチャの生成/更新/破棄要求を描画前に処理する(DynamicFont)。
-		if (drawData->Textures != nullptr)
-		{
-			for (ImTextureData* textureData : *drawData->Textures)
-			{
-				if (textureData->Status != ImTextureStatus_OK)
-				{
-					UpdateTexture(textureData);
-				}
-			}
 		}
 
 		if (drawData->CmdListsCount == 0 || drawData->TotalVtxCount == 0

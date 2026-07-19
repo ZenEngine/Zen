@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRenderer/RendererApi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/RenderGraph/HistoryTexture.h>
 #include "../VisBuffer/MeshletCullPass.h"
@@ -18,6 +19,7 @@ namespace zen
 	class RenderView;
 	class PsoCache;
 	class ShaderLibrary;
+	struct CascadeFitParams;
 	struct MeshletShadowContext;
 
 	/** CSM の設定(CVar からは r.Shadow / r.Shadow.Distance / r.Shadow.SDSM。他はコード既定)。 */
@@ -49,6 +51,10 @@ namespace zen
 		float splits[kCascadeCount]{};  // 各カスケードの far 分割距離(ビュー深度)。シェーダの選択に使う
 		float nearPlane{ 0.0f };        // カメラ near(reverse-Z 深度のビュー深度線形化用)
 		uint32_t count{ 0 };
+		// 真 SDSM(GPU フィット)。有効時 cascades/splits の CPU 値は**未充填**(行列/texel/分割の真実は
+		// フィットバッファ。ライティングは shadowFitSrv 経由で読むこと)。
+		bool gpuFit{ false };
+		RGBufferHandle fitBuffer{}; // 256B × kCascadeCount + ヒステリシス状態(ShadowCascadeFit.slang)
 	};
 
 	/**
@@ -62,7 +68,7 @@ namespace zen
 	* - 描画は G-Buffer 用に収集済みの DrawPacket を複製し、PSO(depth-only)と b1(カスケード viewProj)
 	*   だけ差し替えて再実行する(ShadowDepth.slang の push 定数レイアウトが MeshGBuffer と一致している前提)。
 	*/
-	class CascadedShadowRenderer final
+	class ZNRENDERER_API CascadedShadowRenderer final
 	{
 	public:
 		CascadedShadowRenderer(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);
@@ -80,9 +86,17 @@ namespace zen
 		* meshlet != nullptr でメッシュレット GPU 駆動の追記描画(カスケード毎に ortho LOD カリング →
 		* 同一パス内 DispatchMeshIndirect。レガシー提出は MeshletShadowSkip 側が抜いている前提)。
 		*/
+		/**
+		* gpuFitSceneDepth 有効かつ sdsm=true なら**真 SDSM(GPU フィット・遅延ゼロ)**: 今フレームの
+		* シーン深度をその場で min/max リダクション → フィット CS がカスケード行列一式を GPU バッファへ
+		* 書き、カリング/ラスタ/ライティングはバッファから読む(CPU readback なし = レンジ急変に同フレーム
+		* 追従)。呼び出し側はシーン深度確定後(G-Buffer 後)に呼ぶこと。無効ハンドルなら従来の
+		* CPU フィット(readback 3 フレーム遅延+ガードカスケード)。
+		*/
 		[[nodiscard]] ShadowOutput AddPasses(RenderGraph& graph, const RenderView& mainView,
 			const Vector3f& lightDirection, Span<const DrawPacket> packets,
-			const MeshletShadowContext* meshlet = nullptr);
+			const MeshletShadowContext* meshlet = nullptr,
+			RGTextureHandle gpuFitSceneDepth = {});
 
 		/**
 		* SDSM の深度リダクション(min/max CS → readback リングへコピー)を積む。G-Buffer の後に呼ぶ。
@@ -105,6 +119,13 @@ namespace zen
 
 		[[nodiscard]] SdsmViewState& GetOrCreateSdsmState();
 
+		/**
+		* 真 SDSM: シーン深度の min/max リダクション(readback なし)→ フィット CS を積み、import 済みの
+		* フィットバッファを返す。バッファは永続(ヒステリシス状態が +1024 に居座る)。
+		*/
+		[[nodiscard]] RGBufferHandle AddGpuFitPasses(RenderGraph& graph, RGTextureHandle sceneDepth,
+			const RenderView& mainView, const CascadeFitParams& fitParams);
+
 		/** readback リングから可視深度レンジ(view 距離)を読む。未確定/無効なら false。 */
 		[[nodiscard]] bool TryReadVisibleRange(uint64_t frameIndex, float nearPlane,
 			float& outMinDistance, float& outMaxDistance) const;
@@ -117,6 +138,12 @@ namespace zen
 		rhi::PipelineHandle _reduceInitPipeline{};
 		rhi::PipelineHandle _reducePipeline{};
 		SdsmViewState _sdsmState{}; // 単一(パイプライン = 1 viewport 専属)。バッファは初回使用時に遅延生成
+
+		// ---- 真 SDSM(GPU フィット): フィット CS + 永続フィットバッファ(256B×4 + ヒステリシス状態)。
+		//      レガシー packet の b1 root CBV はこのバッファの cascade ブロックを直指しする。 ----
+		rhi::PipelineHandle _fitPipeline{};
+		rhi::BufferHandle _fitBuffer{};                                 // 初回使用時に遅延生成
+		rhi::PipelineAccess _fitBufferAccess{ rhi::PipelineAccess::Undefined }; // import 用の前フレーム最終状態
 
 		// ---- メッシュレットシャドウの二相オクルージョン(カスケード別の履歴 HZB + 前フレーム viewProj)。
 		//      SDSM/テクセルスナップでカスケード行列は毎フレーム動くため、前フレームの行列を対で保存して
@@ -144,7 +171,8 @@ namespace zen
 		* (SDSM/スナップで行列は毎フレーム動く = 前フレーム行列を対で保存して再投影)。
 		*/
 		[[nodiscard]] CascadeMeshletState AddCascadeMeshletCull(RenderGraph& graph, const RenderView& mainView,
-			const MeshletShadowContext* meshlet, uint32_t cascade, const ShadowCascade& cascadeData);
+			const MeshletShadowContext* meshlet, uint32_t cascade, const ShadowCascade& cascadeData,
+			RGBufferHandle fitBuffer);
 
 		/**
 		* 二相オクルージョンの後段: 今フレームのシャドウ深度から HZB(Max)を履歴 cur へ生成し

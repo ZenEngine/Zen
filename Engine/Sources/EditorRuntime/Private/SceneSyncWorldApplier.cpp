@@ -296,7 +296,7 @@ namespace zen
 			if (reader.ok && !path.empty())
 			{
 				const Guid guid{ low, high };
-				_resources.RegisterGuidPath(guid,
+				_resources.RegisterAssetPath(AssetId{ guid },
 					std::u8string{ reinterpret_cast<const char8_t*>(path.data()), path.size() });
 				ZEN_LOG(LogSceneSyncApplier, Info, u8"RegisterAssetPath: {GuidLow}", low);
 				// 型別の無効化・再解決(ホットリロード/後着依存/未解決再試行)は binder の単一入口に集約。

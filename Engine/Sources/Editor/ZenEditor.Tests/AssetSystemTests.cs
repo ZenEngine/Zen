@@ -248,7 +248,7 @@ namespace ZenEditor.Tests
             var types = new AssetTypeRegistry();
             var serializer = new AssetSerializer(types);
             var manager = new AssetManager(serializer, db, mount, db, new AssetSessionRegistry());
-            return new AssetImportService(reg, roots, db, serializer, manager);
+            return new AssetImportService(reg, roots, db, mount, serializer, manager);
         }
 
         private sealed class FakeImporter : AbstractAssetImporter

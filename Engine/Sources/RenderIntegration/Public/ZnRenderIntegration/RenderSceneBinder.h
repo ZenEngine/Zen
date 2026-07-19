@@ -14,6 +14,8 @@ namespace zen
 {
 	class Entity;
 	class EntityComponent;
+	class SkinnedMeshComponent;
+	class WorldAnimationAttachment;
 	class StaticMeshComponent;
 	class LightComponent;
 	class SkyAtmosphereComponent;
@@ -87,6 +89,15 @@ namespace zen
 		[[nodiscard]] uint64_t ResolvePickingId(uint32_t pickingId) const;
 
 		/**
+		* スキンインスタンスの今フレーム状態を確定する(フレームに 1 回・描画より前。EngineLoop が呼ぶ):
+		* SkinningFeature::BeginFrame(ping-pong flip)→ 各 SkinnedMesh binding について
+		*  - animation(null 可)からポーズ palette を引いて SetPalette(無ければ identity=変形なし)
+		*  - swept 境界(前∪現ポーズ)or cook の量子化 AABB(フォールバック)を MeshFeature へ push
+		* アニメ評価(PreRender tick)より後に呼ぶこと。
+		*/
+		void UpdateSkinnedFrames(uint64_t frameIndex, const WorldAnimationAttachment* animation = nullptr);
+
+		/**
 		* 選択セットを差し替える(複数選択)。全メッシュの選択を解除してから、指定エンティティの
 		* メッシュ binding に選択フラグを立てる(選択アウトラインのマスク描画対象になる)。
 		* 空 Span = 選択解除のみ。エディタの選択同期(将来の IPC)がここを呼ぶ。
@@ -110,6 +121,7 @@ namespace zen
 			enum class Kind : uint8_t
 			{
 				StaticMesh,
+				SkinnedMesh,
 				PointLight,
 				SpotLight,
 				DirectionalLight,
@@ -118,10 +130,12 @@ namespace zen
 			};
 
 			Kind kind{ Kind::StaticMesh };
-			MeshHandle mesh{};                          // StaticMesh(無効=raw0 なら未取得)
+			MeshHandle mesh{};                          // StaticMesh / SkinnedMesh(無効=raw0 なら未取得)
+			SkinningHandle skinning{};                  // SkinnedMesh: スキン済み VB×2+palette の所有単位
 			PointLightHandle pointLight{};              // PointLight
 			SpotLightHandle spotLight{};                // SpotLight
 			DirectionalLightHandle directionalLight{};  // DirectionalLight
+			ReflectionProbeHandle reflectionProbe{};    // ReflectionProbe(複数可・feature がスロット保持)
 			Vector3f probePosition{};                   // ReflectionProbe: 直近要求位置(移動検出=再キャプチャ判定用)
 			uint32_t pickingId{ 0 };                    // StaticMesh: GPU ピッキング ID(採番はここ。0 = 未採番)
 			bool unresolvedRefs{ false };               // StaticMesh: mesh/材料の参照に未解決がある(RegisterAssetPath で再試行)
@@ -132,10 +146,12 @@ namespace zen
 		bool SyncComponent(EntityComponent& component,
 			const Matrix44f& transform, const Vector3f& translation, const Quaternion& rotation, uint64_t entityRaw);
 		bool SyncMesh(StaticMeshComponent& component, const Matrix44f& transform, uint64_t entityRaw);
+		bool SyncSkinnedMesh(SkinnedMeshComponent& component, const Matrix44f& transform, uint64_t entityRaw);
 		void SyncLight(LightComponent& component,
 			const Vector3f& translation, const Quaternion& rotation, uint64_t entityRaw);
 		void SyncSkyAtmosphere(SkyAtmosphereComponent& component, const Quaternion& rotation, uint64_t entityRaw);
-		void SyncReflectionProbe(ReflectionProbeComponent& component, const Vector3f& translation, uint64_t entityRaw);
+		void SyncReflectionProbe(ReflectionProbeComponent& component,
+			const Vector3f& translation, const Quaternion& rotation, uint64_t entityRaw);
 
 		/** binding を(あれば)解放して外す。未登録は no-op(冪等)。 */
 		void ReleaseComponent(uint64_t componentId);
@@ -155,8 +171,12 @@ namespace zen
 		/** 全 StaticMesh binding の entity を SyncEntity し直す(結線引き直しの共通経路)。 */
 		void ResyncAllStaticMeshEntities();
 
+		/** 非同期ロードの Ready(Hard 閉包込み)通知。fallback で描き始めた消費側をここで完成させる。 */
+		void OnResourceReady(const Guid& id, uint32_t typeId);
+
 		World& _world;                              // 非所有(EngineLoop が所有)
 		MeshFeature& _meshFeature;                  // 実体は scene が所有(ctor で引き当て)
+		SkinningFeature& _skinningFeature;          // 同上(スキン済み VB×2+palette)
 		PointLightFeature& _pointLights;            // 同上
 		SpotLightFeature& _spotLights;              // 同上
 		DirectionalLightFeature& _directionalLights; // 同上
@@ -164,6 +184,7 @@ namespace zen
 		ReflectionProbeFeature& _reflectionProbe;   // 同上(単一プローブ・キャプチャ要求を積む)
 		ResourceManager& _resources;
 		RenderResourceBridge& _bridge; // Guid→GPU 実体(EngineLoop 所有・非所有参照)
+		uint32_t _resourceReadyToken{ 0 }; // ResourceManager の Ready リスナー(ctor 登録・dtor 解除)
 
 		std::unordered_map<uint64_t, ComponentBinding> _components{};    // runtime ComponentID → binding
 		std::unordered_map<uint64_t, std::vector<uint64_t>> _entities{}; // EntityId raw → ComponentID 群(diff/解放用)

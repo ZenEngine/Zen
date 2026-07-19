@@ -65,6 +65,17 @@ namespace zen
 		}
 	}
 
+	void BuildMeshletShadowFrustumPlanes(const Matrix44f& viewProj, float outPlanes[6][4])
+	{
+		BuildMeshletFrustumPlanesStandardZ(viewProj, outPlanes);
+		// near 平面(index 4)を常時通過へ(法線 0・w 大 = どの球も dot+w >= -r を満たす)。
+		// パンケーキング(ラスタの depth clamp)が near 手前のキャスターを描く契約とカリングを一致させる。
+		outPlanes[4][0] = 0.0f;
+		outPlanes[4][1] = 0.0f;
+		outPlanes[4][2] = 0.0f;
+		outPlanes[4][3] = 1.0e30f;
+	}
+
 	Vector3f CameraPositionFromWorldToView(const Matrix44f& worldToView)
 	{
 		// v_view = R·v_world + t(剛体)より camera = -Rᵀ·t。
@@ -211,6 +222,11 @@ namespace zen
 		base.orthoLod = view.orthoLod ? 1u : 0u;             // シャドウカスケード = 距離不変 LOD
 		base.coneCullEnabled = view.coneCullEnabled ? 1u : 0u; // シャドウ = コーン無効(片面キャスター)
 		base.occlusionOrtho = view.occlusionOrtho ? 1u : 0u;  // シャドウ = ortho 標準 Z の HZB 判定
+		// 真 SDSM(GPU フィット): 平面/lodScale はフィットバッファから読む。SRV index はパス内で確定
+		// (下で Read)。0xFFFFFFFF = 無効(生成構造体はゼロ初期化なので明示必須。0 は有効な index)。
+		const bool cascadeFit{ view.cascadeFit.IsValid() };
+		base.cascadeFitSrv = 0xFFFFFFFFu;
+		base.cascadeFitOffsetBytes = view.cascadeFitOffsetBytes;
 		// GPU オクルージョン(前フレーム Hi-Z)。hzb SRV index はパス内で確定する(下で Read)。
 		const bool occlusion{ view.occlusionEnabled && view.hzb.IsValid() };
 		std::memcpy(&base.prevViewProj, &view.prevViewProj, sizeof(base.prevViewProj));
@@ -229,12 +245,14 @@ namespace zen
 		{
 			RGBufferWriteAccess visibleInstances{};
 			RGTextureSRV hzb{};
+			RGBufferReadAccess cascadeFit{};
 		};
 		graph.AddComputePass<InstanceCullPassData>(u8"MeshletInstanceCull",
 			[&](ComputePassBuilder& builder, InstanceCullPassData& data)
 			{
 				data.visibleInstances = builder.Write(outputs.visibleInstances, rhi::PipelineAccess::UavCompute);
 				if (occlusion) { data.hzb = builder.Read(graph.CreateSRV(view.hzb)); }
+				if (cascadeFit) { data.cascadeFit = builder.Read(view.cascadeFit, rhi::PipelineAccess::SrvCompute); }
 			},
 			[device = &_device, pipeline = _instanceCullPipeline, base](
 				const RenderGraphRegistry& registry, const InstanceCullPassData& data, rhi::CommandContext& ctx)
@@ -242,6 +260,7 @@ namespace zen
 				MeshletCullConstants constants{ base };
 				constants.visibleInstancesUav = registry.GetUavIndex(data.visibleInstances);
 				constants.hzbSrv = data.hzb.IsValid() ? registry.GetSrvIndex(data.hzb) : 0xFFFFFFFFu;
+				if (data.cascadeFit.IsValid()) { constants.cascadeFitSrv = registry.GetSrvIndex(data.cascadeFit); }
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
 				DispatchTiled2D(ctx, (base.instanceCount + 63) / 64);
@@ -336,10 +355,12 @@ namespace zen
 			RGBufferWriteAccess occludedFlags{};
 			RGBufferWriteAccess occlusionProbe{};
 			RGTextureSRV hzb{};
+			RGBufferReadAccess cascadeFit{};
 		};
 		graph.AddComputePass<MeshletCullPassData>(u8"MeshletCull",
 			[&](ComputePassBuilder& builder, MeshletCullPassData& data)
 			{
+				if (cascadeFit) { data.cascadeFit = builder.Read(view.cascadeFit, rhi::PipelineAccess::SrvCompute); }
 				data.visibleInstances = builder.Read(outputs.visibleInstances, rhi::PipelineAccess::SrvCompute);
 				data.counters = builder.Read(outputs.counters, rhi::PipelineAccess::SrvCompute);
 				data.cullDispatchArgs = builder.Read(cullDispatchArgs, rhi::PipelineAccess::IndirectArgs);
@@ -368,6 +389,7 @@ namespace zen
 				constants.hzbSrv = data.hzb.IsValid() ? registry.GetSrvIndex(data.hzb) : 0xFFFFFFFFu;
 				constants.occludedFlagsUav = data.occludedFlags.IsValid() ? registry.GetUavIndex(data.occludedFlags) : 0u;
 				constants.occlusionProbeUav = data.occlusionProbe.IsValid() ? registry.GetUavIndex(data.occlusionProbe) : 0u;
+				if (data.cascadeFit.IsValid()) { constants.cascadeFitSrv = registry.GetSrvIndex(data.cascadeFit); }
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
 				// **1 スレッド = 1 スロット**(グループ数 = ceil(合計スロット数/64)。scan が書く=GPU 決定)。
@@ -509,6 +531,7 @@ namespace zen
 		base.occlusionMinHzbTexels = hzb1View.occlusionMinHzbTexels;
 		base.occlusionEnabled = 1u;
 		base.occlusionOrtho = hzb1View.occlusionOrtho ? 1u : 0u; // シャドウ二相の相2 も ortho 判定
+		base.cascadeFitSrv = 0xFFFFFFFFu; // 相2 は occlusion 判定のみ(平面/LOD 不使用。0 は有効 index なので明示)
 
 		struct DeferredCullData
 		{

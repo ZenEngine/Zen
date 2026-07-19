@@ -9,19 +9,19 @@ namespace ZenEditor.Core.Assets
     /// <summary>エンティティ 1 個の永続形(DTO)。tagged serializer が読み書きできる素の POCO。</summary>
     public sealed class EntityRecord
     {
-        public ulong Id { get; set; }
-        public string Name { get; set; } = string.Empty;
-        public List<ComponentRecord> Components { get; set; } = new();
-        public List<EntityRecord> Children { get; set; } = new();
+        [ZField(1)] public ulong Id { get; set; }
+        [ZField(2)] public string Name { get; set; } = string.Empty;
+        [ZField(3)] public List<ComponentRecord> Components { get; set; } = new();
+        [ZField(4)] public List<EntityRecord> Children { get; set; } = new();
     }
 
     /// <summary>コンポーネント 1 個の永続形。Fields は <see cref="StructValueTaggedCodec"/> の ZTBS
     /// (SceneSync の AttachComponent と同一エンコーダ=フィールド名がランタイム reflection との契約)。</summary>
     public sealed class ComponentRecord
     {
-        public ulong Id { get; set; }
-        public string TypeName { get; set; } = string.Empty;
-        public byte[] Fields { get; set; } = Array.Empty<byte>();
+        [ZField(1)] public ulong Id { get; set; }
+        [ZField(2)] public string TypeName { get; set; } = string.Empty;
+        [ZField(3)] public byte[] Fields { get; set; } = Array.Empty<byte>();
     }
 
     /// <summary>

@@ -39,12 +39,150 @@ namespace ZenEditor.Core.Assets
             Array = 9,
         }
 
-        /// <summary>ZTBS ドキュメント(ペイロード全体)を歩き、見つかった有効な AssetId を集める。壊れたデータは黙って打ち切る。</summary>
+        private const uint FieldTaggedMagic = 0x5346545Au; // 'ZTFS'(FieldTaggedSerializer。v2 source payload)
+
+        /// <summary>
+        /// payload を歩き、見つかった有効な AssetId を集める。magic で新旧を判別する
+        /// ('ZTFS' = FieldTagged v2 / 'ZTBS' = 旧形式。旧 walker は入れ子ブロブ
+        /// (ComponentRecord.Fields 等の ZTBS)用に v2 経路からも再帰で使う)。壊れたデータは黙って打ち切る。
+        /// </summary>
         public static HashSet<AssetId> ScanPayload(ReadOnlySpan<byte> payload)
         {
             var references = new HashSet<AssetId>();
-            ScanDocumentInto(payload.ToArray(), references);
+            byte[] bytes = payload.ToArray();
+            if (bytes.Length >= 4 && BitConverter.ToUInt32(bytes, 0) == FieldTaggedMagic)
+            {
+                ScanFieldTaggedDocumentInto(bytes, references);
+            }
+            else
+            {
+                ScanDocumentInto(bytes, references);
+            }
             return references;
+        }
+
+        // ===== FieldTagged('ZTFS')walker =====
+        // FieldTaggedSerializer.Wire と一致(ビット契約)。全フィールドが長さ前置なのでスキーマ無しで歩ける。
+
+        private enum Wire : byte
+        {
+            Null = 0,
+            Bool = 1,
+            VarIntSigned = 2,
+            VarIntUnsigned = 3,
+            Fixed32 = 4,
+            Fixed64 = 5,
+            String = 6,
+            Struct = 7,
+            Array = 8,
+            Bytes = 9,
+        }
+
+        private static void ScanFieldTaggedDocumentInto(byte[] document, HashSet<AssetId> references)
+        {
+            if (document.Length < 6)
+            {
+                return;
+            }
+            try
+            {
+                using var stream = new MemoryStream(document);
+                using var reader = new BinaryReader(stream, Encoding.UTF8);
+                if (reader.ReadUInt32() != FieldTaggedMagic)
+                {
+                    return;
+                }
+                reader.ReadUInt16(); // version(前方互換: wire 形式が変わったら version++ と同時にここも更新)
+                WalkFieldTaggedRecord(reader, stream.Length, references);
+            }
+            catch (Exception ex) when (ex is IOException or EndOfStreamException or FormatException or OutOfMemoryException)
+            {
+                // 壊れた/途中で切れたペイロードは「参照なし」として扱う。
+            }
+        }
+
+        private static void WalkFieldTaggedRecord(BinaryReader reader, long endPosition, HashSet<AssetId> references)
+        {
+            while (reader.BaseStream.Position < endPosition)
+            {
+                reader.Read7BitEncodedInt(); // fieldId(参照抽出には不要)
+                var wire = (Wire)reader.ReadByte();
+                int length = reader.Read7BitEncodedInt();
+                byte[] valueBytes = reader.ReadBytes(length);
+                if (valueBytes.Length != length)
+                {
+                    throw new EndOfStreamException();
+                }
+                WalkFieldTaggedValue(wire, valueBytes, references);
+            }
+        }
+
+        private static void WalkFieldTaggedValue(Wire wire, byte[] valueBytes, HashSet<AssetId> references)
+        {
+            switch (wire)
+            {
+                case Wire.Bytes:
+                    // AssetId は adapter 経由の 16B 固定(Low, High LE)。それ以外の Bytes は
+                    // 入れ子ドキュメント(ZTBS/ZTFS ブロブ)なら再帰スキャン。
+                    if (valueBytes.Length == 16)
+                    {
+                        var id = new AssetId(BitConverter.ToUInt64(valueBytes, 0), BitConverter.ToUInt64(valueBytes, 8));
+                        if (id.IsValid)
+                        {
+                            references.Add(id);
+                        }
+                    }
+                    else if (valueBytes.Length >= 6)
+                    {
+                        uint magic = BitConverter.ToUInt32(valueBytes, 0);
+                        if (magic == Magic)
+                        {
+                            ScanDocumentInto(valueBytes, references); // ZTBS ブロブ(ComponentRecord.Fields 等)
+                        }
+                        else if (magic == FieldTaggedMagic)
+                        {
+                            ScanFieldTaggedDocumentInto(valueBytes, references);
+                        }
+                    }
+                    return;
+                case Wire.String:
+                {
+                    // Guid 形式の文字列は参照として扱う(Material ノードプロパティ等。旧 walker と同じ許容誤検出)。
+                    string text = Encoding.UTF8.GetString(valueBytes);
+                    if (text.Length == 36 && AssetId.TryParse(text, out AssetId parsed) && parsed.IsValid)
+                    {
+                        references.Add(parsed);
+                    }
+                    return;
+                }
+                case Wire.Struct:
+                {
+                    using var stream = new MemoryStream(valueBytes);
+                    using var reader = new BinaryReader(stream, Encoding.UTF8);
+                    WalkFieldTaggedRecord(reader, valueBytes.Length, references);
+                    return;
+                }
+                case Wire.Array:
+                {
+                    using var stream = new MemoryStream(valueBytes);
+                    using var reader = new BinaryReader(stream, Encoding.UTF8);
+                    int count = reader.Read7BitEncodedInt();
+                    for (int i = 0; i < count; i++)
+                    {
+                        var itemWire = (Wire)reader.ReadByte();
+                        int itemLength = reader.Read7BitEncodedInt();
+                        byte[] itemBytes = reader.ReadBytes(itemLength);
+                        if (itemBytes.Length != itemLength)
+                        {
+                            throw new EndOfStreamException();
+                        }
+                        WalkFieldTaggedValue(itemWire, itemBytes, references);
+                    }
+                    return;
+                }
+                default:
+                    return; // 終端値(数値/bool/null)に参照は無い
+            }
         }
 
         private static void ScanDocumentInto(byte[] document, HashSet<AssetId> references)

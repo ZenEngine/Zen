@@ -56,6 +56,18 @@ namespace zen
 			return false;
 		}
 
+		//--- residency(CPU bulk。対応型のみ override。AssetSystemV2 RuntimeAPI §3)-----------
+		// bulk へのアクセスは Span を毎回引くこと(生ポインタを保持しない)— Evict/再取得で実体が入れ替わる。
+
+		/** CPU bulk の解放(EvictCpuBulk)に対応する型か。 */
+		[[nodiscard]] virtual bool SupportsBulkEviction() const { return false; }
+		/** CPU bulk を解放する(identity/メタは常駐のまま。GPU upload 済みが前提=呼ぶのは bridge)。 */
+		virtual void EvictBulk() {}
+		/** CPU bulk が常駐しているか(Evict 済みなら false)。 */
+		[[nodiscard]] virtual bool HasBulkResident() const { return true; }
+		/** EnsureCpuBulk の適用(ゲームスレッド)。fresh は同型・同 id の decode 済み新インスタンス。 */
+		virtual void AdoptBulk(Resource& fresh) { (void)fresh; }
+
 		[[nodiscard]] const Guid& SourceGuid() const noexcept { return _guid; }
 		void SetSourceGuid(const Guid& guid) noexcept { _guid = guid; }
 

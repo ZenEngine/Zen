@@ -32,6 +32,7 @@
   <Project Path="ZenEditor.Reflection/ZenEditor.Reflection.csproj" />
   <Project Path="ZenEditor.Scripting/ZenEditor.Scripting.csproj" />
   <Project Path="ZenEditor.SceneOutliner/ZenEditor.SceneOutliner.csproj" />
+  <Project Path="ZenEditor.SchemaGen/ZenEditor.SchemaGen.csproj" />
   <Project Path="ZenEditor.Settings/ZenEditor.Settings.csproj" />
   <Project Path="ZenEditor.Tests/ZenEditor.Tests.csproj" />
   <Project Path="ZenEditor.UI/ZenEditor.UI.csproj" />

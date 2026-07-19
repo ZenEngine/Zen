@@ -1,7 +1,10 @@
 #include <ZnEngine/Assets/EngineResourceTypes.h>
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Assets/ResAnimClip.h>
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResPrefab.h>
+#include <ZnEngine/Assets/ResSkeleton.h>
+#include <ZnEngine/Assets/ResSkinnedMesh.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnEngine/Assets/ResTexture.h>
 #include <ZnEngine/Assets/ResUiLayout.h>
@@ -13,6 +16,9 @@ namespace zen
 		resources.RegisterResourceType<ResMaterial>();
 		resources.RegisterResourceType<ResTexture>();
 		resources.RegisterResourceType<ResStaticMesh>();
+		resources.RegisterResourceType<ResSkinnedMesh>();
+		resources.RegisterResourceType<ResSkeleton>();
+		resources.RegisterResourceType<ResAnimClip>();
 		resources.RegisterResourceType<ResUiLayout>();
 		resources.RegisterResourceType<ResPrefab>();
 	}

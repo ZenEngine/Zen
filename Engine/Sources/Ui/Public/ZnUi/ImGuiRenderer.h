@@ -39,15 +39,22 @@ namespace zen
 		void NewFrame(uint32_t framebufferWidth, uint32_t framebufferHeight);
 
 		/**
-		* 構築したUIを描画する。RenderGraphのRasterパス(BeginRendering中)から呼ぶこと。
-		* 内部でImGui::Render()を呼ぶ。
+		* フレームの ImGui を確定する(ImGui::Render())+動的テクスチャ要求(フォント atlas の
+		* 生成/更新/破棄)を全て処理する。**単一スレッド(グラフ構築時)で、Execute より前に呼ぶこと**
+		* — テクスチャ生成/同期アップロードを伴うため、並列記録スレッド(Render)からは行えない
+		* (デバイスのスレッディング契約)。UiBatchRenderer が相乗りする atlas 更新もここで反映される。
+		*/
+		void PrepareRender();
+
+		/**
+		* 構築済みの draw data を描画する。RenderGraphのRasterパス(BeginRendering中)から呼ぶこと。
+		* PrepareRender 済みが前提(こちらは記録スレッド可: トランジェント確保と描画のみ)。
 		*/
 		void Render(rhi::CommandContext& commandContext);
 
 		/**
 		* ImGuiの動的テクスチャ要求(フォントatlasの生成/更新/破棄)を全て処理する。
-		* ゲームUI(UiBatchRenderer)はImGuiパスより先に実行されるため、atlasに相乗りする
-		* テキストを描く前に呼ぶこと(Render 内でも同処理が走る=二重呼びは無害)。
+		* テクスチャ生成/破棄を伴うため単一スレッド(グラフ構築時)専用。通常は PrepareRender 経由。
 		*/
 		void ProcessTextureRequests();
 

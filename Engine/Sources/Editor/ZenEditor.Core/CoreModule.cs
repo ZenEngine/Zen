@@ -49,6 +49,26 @@ namespace ZenEditor.Core
                 });
                 registry.RegisterType(new AssetTypeDescriptor
                 {
+                    Type = typeof(SkinnedMeshAsset),
+                    DisplayName = "Skinned Mesh",
+                    // cook = メッシュレット/LOD 生成(Zen-MeshCookHost.dll の ZenCookSkinnedMesh)。
+                    Cooker = new SkinnedMeshCooker(),
+                    RuntimeUsesCookedOutput = true,
+                });
+                registry.RegisterType(new AssetTypeDescriptor
+                {
+                    Type = typeof(SkeletonAsset),
+                    DisplayName = "Skeleton",
+                    // cook 不要: Fbx2Asset の出力(product blob)がそのままランタイム形式。
+                });
+                registry.RegisterType(new AssetTypeDescriptor
+                {
+                    Type = typeof(AnimClipAsset),
+                    DisplayName = "Anim Clip",
+                    // cook 不要: 同上(固定レートベイク済み。圧縮を入れる段で cooker を足す)。
+                });
+                registry.RegisterType(new AssetTypeDescriptor
+                {
                     Type = typeof(UiLayoutAsset),
                     DisplayName = "UI Layout",
                     Factory = new UiLayoutFactory(),
@@ -79,14 +99,19 @@ namespace ZenEditor.Core
                 sp.GetRequiredService<IAssetSessionRegistry>()));
             // 高レベルなアセット操作ファサード(create/duplicate/delete/rename)。低レベルへ委譲のみ。
             services.AddSingleton<IAssetTools, AssetTools>();
-            // 参照グラフ(リファレンスビューア)。開くたびに全ペイロードをタグ走査してスナップショットを作る。
-            services.AddSingleton(sp => new AssetReferenceService(
+            // Asset Index(AssetSystemV2 §8: Type/GUID/Name/Links のみ・payload は索引更新時だけ開く)。
+            services.AddSingleton(sp => new AssetIndexService(
                 sp.GetRequiredService<IAssetRegistry>(),
-                sp.GetRequiredService<IContentMount>()));
+                sp.GetRequiredService<IContentMount>(),
+                sp.GetRequiredService<IAssetManager>()));
+            // 参照グラフ(リファレンスビューア)= 索引の読み口(全 payload 走査はしない)。
+            services.AddSingleton(sp => new AssetReferenceService(
+                sp.GetRequiredService<AssetIndexService>()));
             services.AddSingleton<IAssetImportService>(sp => new AssetImportService(
                 sp.GetRequiredService<IAssetImporterRegistry>(),
                 sp.GetRequiredService<ISourceRootRegistry>(),
                 sp.GetRequiredService<IContentStore>(),
+                sp.GetRequiredService<IContentMount>(),
                 sp.GetRequiredService<AssetSerializer>(),
                 sp.GetRequiredService<IAssetManager>()));
             // ディレクトリ列挙: Windows は高速 Win32、その他は BCL。

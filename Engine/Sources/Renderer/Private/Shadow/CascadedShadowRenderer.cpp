@@ -16,6 +16,8 @@
 
 // SDSM 深度リダクションのパス定数ミラー。
 #include <Passes/DepthReduce.CsDepthReduce.g.h>
+// 真 SDSM(GPU カスケードフィット)のパス定数ミラー。
+#include <Passes/ShadowCascadeFit.CsShadowCascadeFit.g.h>
 
 namespace zen
 {
@@ -54,6 +56,14 @@ namespace zen
 		_reducePipeline = makeComputePipeline("CsDepthReduce", u8"SdsmReducePipeline");
 		// バッファは初回使用時に遅延生成する(GetOrCreateSdsmState。SDSM off なら作られない)。
 
+		// 真 SDSM(GPU カスケードフィット)。フィットバッファも初回使用時に遅延生成。
+		{
+			rhi::ComputePipelineDesc fitDesc{};
+			fitDesc.computeShader = shaders.GetBytecode("Passes.ShadowCascadeFit", "CsShadowCascadeFit");
+			fitDesc.debugName = u8"ShadowCascadeFitPipeline";
+			_fitPipeline = psoCache.GetOrCreate(fitDesc);
+		}
+
 		// メッシュレットシャドウの二相オクルージョン用 HZB 生成(Max 縮小)。カスケード毎に別実体
 		// (SpdPass の atomic バッファは同一グラフ内で二重 import できない)。
 		for (std::unique_ptr<HzbPass>& hzb : _cascadeHzbPasses)
@@ -64,6 +74,7 @@ namespace zen
 
 	CascadedShadowRenderer::~CascadedShadowRenderer()
 	{
+		if (_fitBuffer.IsValid()) { _device.DestroyBuffer(_fitBuffer); }
 		if (_sdsmState.readback.IsValid()) { _device.DestroyBuffer(_sdsmState.readback); }
 		if (_sdsmState.minMax.IsValid()) { _device.DestroyBuffer(_sdsmState.minMax); }
 	}
@@ -78,7 +89,8 @@ namespace zen
 		SdsmViewState state{};
 		rhi::BufferDesc minMaxDesc{};
 		minMaxDesc.sizeInBytes = 8; // uint×2(minBits/maxBits)
-		minMaxDesc.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::CopySrc;
+		// ShaderResource は真 SDSM(GPU フィット CS が同フレームで直読み)用。CPU 経路は CopySrc のみ使う。
+		minMaxDesc.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::CopySrc | rhi::BufferUsage::ShaderResource;
 		minMaxDesc.memory = rhi::MemoryAccess::GpuOnly;
 		minMaxDesc.debugName = u8"SdsmDepthMinMax";
 		state.minMax = _device.CreateBuffer(minMaxDesc);
@@ -212,9 +224,129 @@ namespace zen
 		return outMinDistance < outMaxDistance;
 	}
 
+	RGBufferHandle CascadedShadowRenderer::AddGpuFitPasses(RenderGraph& graph, const RGTextureHandle sceneDepth,
+		const RenderView& mainView, const CascadeFitParams& fitParams)
+	{
+		// ---- 永続フィットバッファ(初回遅延生成)。ヒステリシス状態(+1024)がフレームを跨いで居座る。 ----
+		const bool bufferCreatedThisFrame{ !_fitBuffer.IsValid() };
+		if (bufferCreatedThisFrame)
+		{
+			rhi::BufferDesc desc{};
+			desc.sizeInBytes = 256ull * ShadowOutput::kCascadeCount + 16; // +16 = ヒステリシス状態
+			// CopySrc はテスト/デバッグの readback 用(1KB なので常時付与のコストは無い)。
+			desc.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopySrc;
+			desc.memory = rhi::MemoryAccess::GpuOnly;
+			desc.debugName = u8"ShadowCascadeFitBuffer";
+			_fitBuffer = _device.CreateBuffer(desc);
+		}
+		// 最終状態 = 消費側の合成読み(カリング CS / MS(NonPixel)/ ライティング / レガシー b1 root CBV)。
+		const rhi::PipelineAccess steadyAccess{ rhi::PipelineAccess::SrvCompute | rhi::PipelineAccess::SrvNonPixel
+			| rhi::PipelineAccess::SrvPixel | rhi::PipelineAccess::CbvGraphics };
+		const RGBufferHandle fit{ graph.ImportBuffer(u8"ShadowCascadeFit", _fitBuffer,
+			_device.GetBufferDesc(_fitBuffer), _fitBufferAccess, steadyAccess) };
+		_fitBufferAccess = steadyAccess;
+
+		// ---- 今フレームのシーン深度を min/max リダクション(readback 無し = 同フレーム消費)。 ----
+		SdsmViewState& state{ GetOrCreateSdsmState() };
+		const RGBufferHandle minMax{ graph.ImportBuffer(u8"SdsmDepthMinMax", state.minMax,
+			_device.GetBufferDesc(state.minMax), rhi::PipelineAccess::Undefined, rhi::PipelineAccess::SrvCompute) };
+
+		struct InitPassData
+		{
+			RGBufferWriteAccess buffer{};
+		};
+		graph.AddComputePass<InitPassData>(u8"SdsmReduceInit",
+			[&](ComputePassBuilder& builder, InitPassData& passData)
+			{
+				passData.buffer = builder.Write(minMax, rhi::PipelineAccess::UavCompute);
+			},
+			[device = &_device, pipeline = _reduceInitPipeline](
+				const RenderGraphRegistry& registry, const InitPassData& passData, rhi::CommandContext& commandContext)
+			{
+				shadowgen::gDepthReduceCB constants{};
+				constants.outputUavIndex = registry.GetUavIndex(passData.buffer);
+				commandContext.SetPipeline(pipeline);
+				UploadPassConstants(*device, commandContext, constants);
+				commandContext.Dispatch(1, 1, 1);
+			});
+
+		struct ReducePassData
+		{
+			RGTextureSRV depth{};
+			RGBufferWriteAccess buffer{};
+		};
+		graph.AddComputePass<ReducePassData>(u8"SdsmReduce",
+			[&](ComputePassBuilder& builder, ReducePassData& passData)
+			{
+				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
+				passData.buffer = builder.ReadWrite(minMax, rhi::PipelineAccess::UavCompute);
+			},
+			[device = &_device, pipeline = _reducePipeline, width = mainView.Width(), height = mainView.Height()](
+				const RenderGraphRegistry& registry, const ReducePassData& passData, rhi::CommandContext& commandContext)
+			{
+				shadowgen::gDepthReduceCB constants{};
+				constants.depthTextureIndex = registry.GetSrvIndex(passData.depth);
+				constants.outputUavIndex = registry.GetUavIndex(passData.buffer);
+				constants.width = width;
+				constants.height = height;
+				commandContext.SetPipeline(pipeline);
+				UploadPassConstants(*device, commandContext, constants);
+				commandContext.Dispatch((width + 15) / 16, (height + 15) / 16, 1);
+			});
+
+		// ---- フィット CS(1 スレッド): 可視レンジ+ヒステリシス+分割+球フィット+スナップを GPU 上で
+		//      完結させ、行列/texel/split/平面をフィットバッファへ書く(CPU 実装の忠実移植)。 ----
+		struct FitPassData
+		{
+			RGBufferReadAccess minMax{};
+			RGBufferWriteAccess fit{};
+		};
+		graph.AddComputePass<FitPassData>(u8"ShadowCascadeGpuFit",
+			[&](ComputePassBuilder& builder, FitPassData& passData)
+			{
+				passData.minMax = builder.Read(minMax, rhi::PipelineAccess::SrvCompute);
+				// ヒステリシス状態(+1024)を読み書きするため ReadWrite。
+				passData.fit = builder.ReadWrite(fit, rhi::PipelineAccess::UavCompute);
+			},
+			[device = &_device, pipeline = _fitPipeline, fitParams, settings = _settings, bufferCreatedThisFrame](
+				const RenderGraphRegistry& registry, const FitPassData& passData, rhi::CommandContext& commandContext)
+			{
+				// ライト方向はシェーダ側で正規化しない契約(CPU 版 FitCascades と同じくここで正規化)。
+				Vector3f lightDir{ fitParams.lightDirection };
+				const float lightLen{ std::sqrt(lightDir.GetX() * lightDir.GetX()
+					+ lightDir.GetY() * lightDir.GetY() + lightDir.GetZ() * lightDir.GetZ()) };
+				if (lightLen > 1e-6f)
+				{
+					lightDir = Vector3f{ lightDir.GetX() / lightLen, lightDir.GetY() / lightLen, lightDir.GetZ() / lightLen };
+				}
+				shadowgen::gCascadeFitCB constants{};
+				constants.cameraPosition = fitParams.cameraPosition;
+				constants.nearPlane = fitParams.nearPlane;
+				constants.cameraForward = fitParams.cameraForward;
+				constants.tanHalfFovX = fitParams.tanHalfFovX;
+				constants.cameraRight = fitParams.cameraRight;
+				constants.tanHalfFovY = fitParams.tanHalfFovY;
+				constants.cameraUp = fitParams.cameraUp;
+				constants.farPlane = settings.distance;
+				constants.lightDirection = lightDir;
+				constants.splitLambda = settings.splitLambda;
+				constants.casterMargin = settings.casterMargin;
+				constants.resolution = static_cast<float>(settings.resolution);
+				constants.minMaxSrv = registry.GetSrvIndex(passData.minMax);
+				constants.fitUav = registry.GetUavIndex(passData.fit);
+				// 生成フレームはバッファ中身が未定義 = ヒステリシス状態を信用させない。
+				constants.resetHistory = bufferCreatedThisFrame ? 1u : 0u;
+				commandContext.SetPipeline(pipeline);
+				UploadPassConstants(*device, commandContext, constants);
+				commandContext.Dispatch(1, 1, 1);
+			});
+
+		return fit;
+	}
+
 	ShadowOutput CascadedShadowRenderer::AddPasses(RenderGraph& graph, const RenderView& mainView,
 		const Vector3f& lightDirection, Span<const DrawPacket> packets,
-		const MeshletShadowContext* meshlet)
+		const MeshletShadowContext* meshlet, const RGTextureHandle gpuFitSceneDepth)
 	{
 		ShadowOutput output{};
 
@@ -228,6 +360,75 @@ namespace zen
 		const float farPlane{ _settings.distance };
 		if (farPlane <= nearPlane)
 		{
+			return output;
+		}
+
+		// ---- 真 SDSM(GPU フィット・遅延ゼロ): 今フレームのシーン深度をその場でリダクション →
+		//      フィット CS が行列一式を GPU バッファへ書く。CPU はカスケード行列を**一切知らない**
+		//      (cascades/splits は未充填のまま。消費側は全員フィットバッファを読む)。 ----
+		const bool gpuFit{ gpuFitSceneDepth.IsValid() && _settings.sdsm };
+		if (gpuFit)
+		{
+			output.gpuFit = true;
+			output.fitBuffer = AddGpuFitPasses(graph, gpuFitSceneDepth, mainView, fitParams);
+			output.nearPlane = nearPlane;
+			output.count = ShadowOutput::kCascadeCount; // フィット CS は常に 4 カスケード書く
+
+			for (uint32_t cascade{ 0 }; cascade < output.count; ++cascade)
+			{
+				CascadeMeshletState meshletState{ AddCascadeMeshletCull(
+					graph, mainView, meshlet, cascade, output.cascades[cascade], output.fitBuffer) };
+
+				rhi::TextureDesc depthDesc{};
+				depthDesc.width = _settings.resolution;
+				depthDesc.height = _settings.resolution;
+				depthDesc.format = rhi::TextureFormat::D32_Float;
+				depthDesc.usage = rhi::TextureUsage::DepthStencil | rhi::TextureUsage::ShaderResource;
+				depthDesc.clearDepth = 1.0f; // 標準 Z: far=1 でクリア
+				const RGTextureHandle shadowMap{ graph.CreateTexture(u8"ShadowCascade", depthDesc) };
+
+				struct GpuFitShadowPassData
+				{
+					RGTextureHandle depth{};
+					Span<const DrawPacket> packets{};
+					MeshletShadowDraw meshletDraw{};
+					RGBufferReadAccess fit{}; // b1 root CBV(レガシー packet)+ MS のフィット読み
+				};
+				const GpuFitShadowPassData& pass{ graph.AddRasterPass<GpuFitShadowPassData>(
+					u8"ShadowCascade",
+					[&](RasterPassBuilder& builder, GpuFitShadowPassData& passData)
+					{
+						passData.depth = builder.UseDepthTarget(graph.CreateDSV(shadowMap),
+							rhi::DepthStencilTargetAction::Clear_Store, 1.0f);
+						passData.packets = packets;
+						// レガシー packet の b1 はフィットバッファの cascade ブロックを直指しする
+						// (VsShadowDepth は viewProj(offset 0)しか読まない)。root CBV 読みのバリア =
+						// CbvGraphics(このために追加した専用アクセス)。
+						passData.fit = builder.Read(output.fitBuffer, rhi::PipelineAccess::CbvGraphics);
+						if (meshlet != nullptr && meshletState.cull.capacity > 0)
+						{
+							passData.meshletDraw = meshlet->shadowPass->Declare(builder, *meshlet->scene,
+								meshletState.cull, output.fitBuffer, cascade * 256u);
+						}
+					},
+					[pipeline = _pipeline, device = &_device, fitBuffer = _fitBuffer, cascade,
+						meshletShadow = meshlet != nullptr ? meshlet->shadowPass : nullptr](
+						const RenderGraphRegistry& registry, const GpuFitShadowPassData& passData, rhi::CommandContext& commandContext)
+					{
+						commandContext.SetPipeline(pipeline);
+						commandContext.SetViewConstants(device->GetGpuAddress(fitBuffer, cascade * 256ull));
+						for (const DrawPacket& packet : passData.packets)
+						{
+							packet.Execute(commandContext);
+						}
+						if (meshletShadow != nullptr)
+						{
+							// viewProj 引数は未使用(MS は cascadeFitSrv からフィット行列を読む)。
+							meshletShadow->ExecuteDepth(registry, passData.meshletDraw, commandContext, Matrix44f::Identity);
+						}
+					}) };
+				output.maps[cascade] = pass.depth;
+			}
 			return output;
 		}
 
@@ -269,7 +470,8 @@ namespace zen
 
 		// ---- 分割 + 安定化フィット(純関数へ委譲。分割スキームとスフィア・フィット/テクセルスナップ)。 ----
 		const ShadowCascadeFitSettings fitSettings{ _settings.resolution, _settings.splitLambda, _settings.casterMargin };
-		const CascadeFitOutput fit{ FitCascades(fitParams, fitSettings, rangeNear, rangeFar) };
+		// SDSM でタイト化しているときはガードカスケード(readback 遅延中の範囲外受光面を最終段が救う)。
+		const CascadeFitOutput fit{ FitCascades(fitParams, fitSettings, rangeNear, rangeFar, farPlane) };
 		if (fit.count == 0)
 		{
 			return output; // フィット不能(不正な入力)
@@ -288,7 +490,7 @@ namespace zen
 			// ---- メッシュレット GPU 駆動: カスケードのライト空間カリング(+二相オクルージョンの相1)。
 			//      ラスタは下の深度パス内で追記し、相2 は AddCascadeMeshletPhase2 が張る。 ----
 			CascadeMeshletState meshletState{
-				AddCascadeMeshletCull(graph, mainView, meshlet, cascade, output.cascades[cascade]) };
+				AddCascadeMeshletCull(graph, mainView, meshlet, cascade, output.cascades[cascade], RGBufferHandle{}) };
 
 			// ---- 深度パス: b1(カスケード viewProj)を確保し、洗い済み packet をパス側 set-once で実行。 ----
 			const rhi::GpuVirtualAddress cascadeViewConstants{
@@ -347,7 +549,7 @@ namespace zen
 
 	CascadedShadowRenderer::CascadeMeshletState CascadedShadowRenderer::AddCascadeMeshletCull(
 		RenderGraph& graph, const RenderView& mainView, const MeshletShadowContext* meshlet,
-		const uint32_t cascade, const ShadowCascade& cascadeData)
+		const uint32_t cascade, const ShadowCascade& cascadeData, const RGBufferHandle fitBuffer)
 	{
 		CascadeMeshletState state{};
 		if (meshlet == nullptr)
@@ -355,19 +557,33 @@ namespace zen
 			return state;
 		}
 		MeshletCullViewParams cullView{};
-		BuildMeshletFrustumPlanesStandardZ(cascadeData.viewProj, cullView.frustumPlanes);
+		if (fitBuffer.IsValid())
+		{
+			// 真 SDSM(GPU フィット): 平面/lodScale は CPU に無い(同フレームのフィット CS が書く)。
+			// カリング CS がフィットバッファの cascade ブロックから読む(near 無効化=パンケーキング整合は
+			// フィット CS 側の平面構築が織り込み済み)。
+			cullView.cascadeFit = fitBuffer;
+			cullView.cascadeFitOffsetBytes = cascade * 256u;
+		}
+		else
+		{
+			// near 平面は無効化(パンケーキング対象のキャスターをカリングで落とさない。落とすと SDSM で
+			// Z レンジが動く高速移動中にカーテン等の影が一瞬消える)。
+			BuildMeshletShadowFrustumPlanes(cascadeData.viewProj, cullView.frustumPlanes);
+			// 誤差[world] × (1/texelWorldSize) = 誤差[シャドウテクセル]。遠いカスケードほどテクセルが
+			// 大きい = 粗い LOD が選ばれる(シャドウ解像度に意味のある頂点だけ描く)。
+			cullView.lodScale = cascadeData.texelWorldSize > 0.0f ? 1.0f / cascadeData.texelWorldSize : 0.0f;
+		}
 		cullView.orthoLod = true; // 平行投影 = 距離不変の LOD 誤差
 		cullView.coneCullEnabled = false; // CullMode::None(片面キャスターを拾う)と整合
-		// 誤差[world] × (1/texelWorldSize) = 誤差[シャドウテクセル]。遠いカスケードほどテクセルが
-		// 大きい = 粗い LOD が選ばれる(シャドウ解像度に意味のある頂点だけ描く)。
-		cullView.lodScale = cascadeData.texelWorldSize > 0.0f ? 1.0f / cascadeData.texelWorldSize : 0.0f;
 		cullView.lodPixelThreshold = meshlet->lodPixelThreshold;
 		cullView.clusterLodEnabled = meshlet->clusterLodEnabled;
 
 		// ---- 二相オクルージョン(render-once)の相1: 前フレームの自カスケード HZB(Max・標準 Z)で
 		//      カリングし occluded は退避(相2 = AddCascadeMeshletPhase2 が復活させる = 影が欠けない)。
-		//      SDSM/テクセルスナップで行列は毎フレーム動く = 前フレーム行列を対で保存して再投影する。 ----
-		if (meshlet->occlusionEnabled && cascade < ShadowOutput::kCascadeCount)
+		//      SDSM/テクセルスナップで行列は毎フレーム動く = 前フレーム行列を対で保存して再投影する。
+		//      GPU フィット時は非対応(前フレーム行列が CPU に無い=再投影を組めない。既定 OFF の機能)。 ----
+		if (meshlet->occlusionEnabled && !fitBuffer.IsValid() && cascade < ShadowOutput::kCascadeCount)
 		{
 			std::unique_ptr<HistoryTexture>& historySlot{ _shadowHzbHistories[cascade] };
 			if (historySlot == nullptr)

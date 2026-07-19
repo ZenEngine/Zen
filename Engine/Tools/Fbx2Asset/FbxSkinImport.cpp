@@ -1,0 +1,970 @@
+// FBX スキン/スケルトン/クリップ抽出。
+//
+// 空間の導出(ここが唯一の真実):
+//   v_file  = control point(FBX 単位・ジオメトリ空間)
+//   v_mesh  = unitScale · geo · v_file           … 焼いた頂点(m・ノードローカル+ピボット補正)
+//   古典スキン式(シーングローバル・FBX 単位):
+//     v(t) = Σ w_j · L_j(t) · L_j(bind)⁻¹ · M(bind) · geo · v_file
+//   ここで L_j = joint グローバル、M(bind) = クラスタの TransformMatrix(メッシュのバインド時グローバル)。
+//   ランタイムは jointModel_j = Meters(L_j(t))(=平行移動のみ m 化)を palette に使う。
+//   頂点には既に geo が焼かれている(v_mesh = U·geo·v_file)ため、
+//     inverseBind_j = Meters(L_j(bind)⁻¹ · M(bind))   ※ geo を含めると二重適用になる
+//   とすれば palette_j · v_mesh = Meters(L(t)·L(bind)⁻¹·M(bind))·U·geo·v_file
+//                                = U · L(t)·L(bind)⁻¹·M(bind)·geo·v_file = Meters(古典式) ✓
+//   = **シーングローバル(m)のバインド配置**に一致する。
+//   → スキンエンティティの transform は identity 契約(scene.json の skinned ノードは identity)。
+#include "FbxSkinImport.h"
+#include "FbxImport.h"
+
+#if ZEN_WITH_FBXSDK
+#include <fbxsdk.h>
+#endif
+
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <unordered_set>
+
+namespace zen
+{
+#if ZEN_WITH_FBXSDK
+	namespace
+	{
+		//--- 素の float quat/vec ヘルパ(ポーズ合成・ヨー分解用。列ベクトル規約: R(QMul(a,b)) = R(a)·R(b))---
+		struct Quat final { float x, y, z, w; };
+		struct Vec3 final { float x, y, z; };
+
+		[[nodiscard]] Quat QMul(const Quat& a, const Quat& b) noexcept
+		{
+			return Quat{
+				a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+				a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+				a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+				a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z };
+		}
+		[[nodiscard]] Quat QConjugate(const Quat& q) noexcept { return Quat{ -q.x, -q.y, -q.z, q.w }; }
+		[[nodiscard]] Quat QNormalize(const Quat& q) noexcept
+		{
+			const float length{ std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w) };
+			if (length < 1e-8f)
+			{
+				return Quat{ 0.0f, 0.0f, 0.0f, 1.0f };
+			}
+			return Quat{ q.x / length, q.y / length, q.z / length, q.w / length };
+		}
+		[[nodiscard]] Vec3 QRotate(const Quat& q, const Vec3& v) noexcept
+		{
+			// v' = v + 2·cross(q.xyz, cross(q.xyz, v) + w·v)
+			const Vec3 u{ q.x, q.y, q.z };
+			const Vec3 c1{ u.y * v.z - u.z * v.y + q.w * v.x,
+				u.z * v.x - u.x * v.z + q.w * v.y,
+				u.x * v.y - u.y * v.x + q.w * v.z };
+			return Vec3{ v.x + 2.0f * (u.y * c1.z - u.z * c1.y),
+				v.y + 2.0f * (u.z * c1.x - u.x * c1.z),
+				v.z + 2.0f * (u.x * c1.y - u.y * c1.x) };
+		}
+
+		[[nodiscard]] Quat ToQuat(const fbxsdk::FbxQuaternion& q) noexcept
+		{
+			return Quat{ static_cast<float>(q[0]), static_cast<float>(q[1]),
+				static_cast<float>(q[2]), static_cast<float>(q[3]) };
+		}
+
+		/**
+		* FbxAMatrix(行ベクトル規約 v' = v·M)→ 列ベクトル規約の row-major 3x4。
+		* out の row i = (M[0][i], M[1][i], M[2][i], M[3][i]·translationScale)。
+		* 平行移動だけ m 化 = Meters(M)(一様 unitScale は線形部と可換)。
+		*/
+		void StoreAffine3x4(const fbxsdk::FbxAMatrix& m, const double translationScale, float* const out12) noexcept
+		{
+			for (int row = 0; row < 3; ++row)
+			{
+				out12[row * 4 + 0] = static_cast<float>(m.Get(0, row));
+				out12[row * 4 + 1] = static_cast<float>(m.Get(1, row));
+				out12[row * 4 + 2] = static_cast<float>(m.Get(2, row));
+				out12[row * 4 + 3] = static_cast<float>(m.Get(3, row) * translationScale);
+			}
+		}
+
+		[[nodiscard]] fbxsdk::FbxAMatrix GeometricOffsetOf(fbxsdk::FbxNode* node)
+		{
+			return fbxsdk::FbxAMatrix{
+				node->GetGeometricTranslation(fbxsdk::FbxNode::eSourcePivot),
+				node->GetGeometricRotation(fbxsdk::FbxNode::eSourcePivot),
+				node->GetGeometricScaling(fbxsdk::FbxNode::eSourcePivot) };
+		}
+
+		/** canonical path("トップ祖先/…/自分"。シーン root は含めない)。 */
+		[[nodiscard]] std::string NodeCanonicalPath(fbxsdk::FbxNode* node)
+		{
+			std::vector<const char*> names{};
+			for (fbxsdk::FbxNode* n{ node }; n != nullptr && n->GetParent() != nullptr; n = n->GetParent())
+			{
+				names.push_back(n->GetName() != nullptr ? n->GetName() : "");
+			}
+			std::string path{};
+			for (size_t i = names.size(); i > 0; --i)
+			{
+				if (!path.empty())
+				{
+					path.push_back('/');
+				}
+				path += names[i - 1];
+			}
+			return path;
+		}
+
+		/** シーン内の全スキンクラスタを列挙して visitor を呼ぶ。 */
+		template<class TVisitor>
+		void ForEachSkinCluster(fbxsdk::FbxScene* scene, TVisitor&& visitor)
+		{
+			const int meshCount{ scene->GetSrcObjectCount<fbxsdk::FbxMesh>() };
+			for (int meshIndex = 0; meshIndex < meshCount; ++meshIndex)
+			{
+				fbxsdk::FbxMesh* mesh{ scene->GetSrcObject<fbxsdk::FbxMesh>(meshIndex) };
+				const int skinCount{ mesh->GetDeformerCount(fbxsdk::FbxDeformer::eSkin) };
+				for (int skinIndex = 0; skinIndex < skinCount; ++skinIndex)
+				{
+					auto* skin{ static_cast<fbxsdk::FbxSkin*>(mesh->GetDeformer(skinIndex, fbxsdk::FbxDeformer::eSkin)) };
+					const int clusterCount{ skin->GetClusterCount() };
+					for (int clusterIndex = 0; clusterIndex < clusterCount; ++clusterIndex)
+					{
+						fbxsdk::FbxCluster* cluster{ skin->GetCluster(clusterIndex) };
+						if (cluster != nullptr && cluster->GetLink() != nullptr)
+						{
+							visitor(mesh, cluster);
+						}
+					}
+				}
+			}
+		}
+
+		/** joint 集合を親→子順(DFS)で並べる。 */
+		void CollectJointsInOrder(fbxsdk::FbxNode* node, const std::unordered_set<fbxsdk::FbxNode*>& jointSet,
+			std::vector<fbxsdk::FbxNode*>& outOrdered)
+		{
+			if (node == nullptr)
+			{
+				return;
+			}
+			if (jointSet.contains(node))
+			{
+				outOrdered.push_back(node);
+			}
+			for (int childIndex = 0; childIndex < node->GetChildCount(); ++childIndex)
+			{
+				CollectJointsInOrder(node->GetChild(childIndex), jointSet, outOrdered);
+			}
+		}
+
+		/** ポーズ合成のグローバル状態(uniform scale 前提)。 */
+		struct PoseGlobals final
+		{
+			std::vector<Vec3> translation;
+			std::vector<Quat> rotation;
+			std::vector<float> scale;
+		};
+
+		/** local TRS(frame-major 配列 or bind)→ グローバル位置(親→子順 1 パス)。 */
+		void ComposePoseGlobals(const SkeletonData& skeleton,
+			const float* rotations4, const float* translations3, const float* scales1, PoseGlobals& globals)
+		{
+			const size_t jointCount{ skeleton.joints.size() };
+			globals.translation.resize(jointCount);
+			globals.rotation.resize(jointCount);
+			globals.scale.resize(jointCount);
+			for (size_t j = 0; j < jointCount; ++j)
+			{
+				Quat localRotation{};
+				Vec3 localTranslation{};
+				float localScale{ 1.0f };
+				if (rotations4 != nullptr)
+				{
+					localRotation = Quat{ rotations4[j * 4 + 0], rotations4[j * 4 + 1],
+						rotations4[j * 4 + 2], rotations4[j * 4 + 3] };
+					localTranslation = Vec3{ translations3[j * 3 + 0], translations3[j * 3 + 1], translations3[j * 3 + 2] };
+					localScale = scales1[j];
+				}
+				else
+				{
+					const SkeletonJointData& joint{ skeleton.joints[j] };
+					localRotation = Quat{ joint.bindRotation.GetX(), joint.bindRotation.GetY(),
+						joint.bindRotation.GetZ(), joint.bindRotation.GetW() };
+					localTranslation = Vec3{ joint.bindTranslation.GetX(), joint.bindTranslation.GetY(), joint.bindTranslation.GetZ() };
+					localScale = (joint.bindScale.GetX() + joint.bindScale.GetY() + joint.bindScale.GetZ()) / 3.0f;
+				}
+
+				const int32_t parent{ skeleton.joints[j].parentIndex };
+				if (parent < 0)
+				{
+					globals.translation[j] = localTranslation;
+					globals.rotation[j] = localRotation;
+					globals.scale[j] = localScale;
+				}
+				else
+				{
+					const Vec3 scaled{ localTranslation.x * globals.scale[parent],
+						localTranslation.y * globals.scale[parent], localTranslation.z * globals.scale[parent] };
+					const Vec3 rotated{ QRotate(globals.rotation[parent], scaled) };
+					globals.translation[j] = Vec3{ globals.translation[parent].x + rotated.x,
+						globals.translation[parent].y + rotated.y, globals.translation[parent].z + rotated.z };
+					globals.rotation[j] = QMul(globals.rotation[parent], localRotation);
+					globals.scale[j] = globals.scale[parent] * localScale;
+				}
+			}
+		}
+	}
+
+	bool BuildFbxSceneSkeleton(fbxsdk::FbxScene* scene, const double metersPerFbxUnit, FbxSceneSkeleton& out)
+	{
+		out = FbxSceneSkeleton{};
+
+		// 1) クラスタ link とその bind グローバルを収集。
+		std::unordered_map<fbxsdk::FbxNode*, fbxsdk::FbxAMatrix> linkBind{};
+		ForEachSkinCluster(scene, [&](fbxsdk::FbxMesh* /*mesh*/, fbxsdk::FbxCluster* cluster)
+		{
+			fbxsdk::FbxAMatrix bind{};
+			cluster->GetTransformLinkMatrix(bind);
+			linkBind.try_emplace(cluster->GetLink(), bind); // 先勝ち(複数メッシュで同 link の bind は一致が前提)
+		});
+		if (linkBind.empty())
+		{
+			return false; // スキンメッシュ無し
+		}
+
+		// 2) link+祖先(シーン root 除く)を joint 集合にし、DFS(親→子順)で並べる。
+		std::unordered_set<fbxsdk::FbxNode*> jointSet{};
+		for (const auto& [link, bind] : linkBind)
+		{
+			for (fbxsdk::FbxNode* n{ link }; n != nullptr && n->GetParent() != nullptr; n = n->GetParent())
+			{
+				jointSet.insert(n);
+			}
+		}
+		std::vector<fbxsdk::FbxNode*> ordered{};
+		CollectJointsInOrder(scene->GetRootNode(), jointSet, ordered);
+
+		// 3) joint テーブル構築(pathHash の重複/衝突は cook エラー)。
+		std::unordered_map<uint64_t, std::string> hashToPath{};
+		for (size_t i = 0; i < ordered.size(); ++i)
+		{
+			fbxsdk::FbxNode* node{ ordered[i] };
+			const std::string path{ NodeCanonicalPath(node) };
+			const uint64_t pathHash{ HashJointPath(
+				std::u8string_view{ reinterpret_cast<const char8_t*>(path.data()), path.size() }) };
+			if (const auto it{ hashToPath.find(pathHash) }; it != hashToPath.end())
+			{
+				std::printf("[error] joint path が重複/衝突しています: '%s' vs '%s'(FBX 内の同名兄弟ノードを改名してください)\n",
+					path.c_str(), it->second.c_str());
+				return false;
+			}
+			hashToPath.emplace(pathHash, path);
+
+			// bind グローバル(クラスタ無し祖先は rest pose で近似)。
+			const auto bindIt{ linkBind.find(node) };
+			const fbxsdk::FbxAMatrix bindGlobal{ bindIt != linkBind.end()
+				? bindIt->second : node->EvaluateGlobalTransform() };
+
+			// 親 = 集合内の最近祖先(祖先は全て集合に入れたので直接の親)。
+			int32_t parentIndex{ -1 };
+			fbxsdk::FbxAMatrix parentBind{};
+			parentBind.SetIdentity();
+			if (fbxsdk::FbxNode* parent{ node->GetParent() }; parent != nullptr && out.nodeToJoint.contains(parent))
+			{
+				parentIndex = out.nodeToJoint.at(parent);
+				const auto parentBindIt{ linkBind.find(parent) };
+				parentBind = parentBindIt != linkBind.end()
+					? parentBindIt->second : parent->EvaluateGlobalTransform();
+			}
+			const fbxsdk::FbxAMatrix bindLocal{ parentBind.Inverse() * bindGlobal };
+
+			SkeletonJointData joint{};
+			joint.pathHash = pathHash;
+			joint.parentIndex = parentIndex;
+			const fbxsdk::FbxVector4 t{ bindLocal.GetT() };
+			joint.bindTranslation = Vector3f{
+				static_cast<float>(t[0] * metersPerFbxUnit),
+				static_cast<float>(t[1] * metersPerFbxUnit),
+				static_cast<float>(t[2] * metersPerFbxUnit) };
+			const fbxsdk::FbxQuaternion q{ bindLocal.GetQ() };
+			joint.bindRotation = Quaternion{ static_cast<float>(q[0]), static_cast<float>(q[1]),
+				static_cast<float>(q[2]), static_cast<float>(q[3]) };
+			const fbxsdk::FbxVector4 s{ bindLocal.GetS() };
+			joint.bindScale = Vector3f{ static_cast<float>(s[0]), static_cast<float>(s[1]), static_cast<float>(s[2]) };
+			joint.name = String{ AsUtf8(node->GetName() != nullptr ? node->GetName() : "") };
+
+			out.nodeToJoint.emplace(node, static_cast<int32_t>(i));
+			out.jointNodes.push_back(node);
+			out.jointPaths.push_back(path);
+			out.data.joints.push_back(std::move(joint));
+		}
+		return true;
+	}
+
+	bool ExtractFbxNodeSkin(fbxsdk::FbxNode* node, const FbxSceneSkeleton& skeleton,
+		const double metersPerFbxUnit, FbxNodeSkinData& out)
+	{
+		out = FbxNodeSkinData{};
+		fbxsdk::FbxMesh* mesh{ node->GetMesh() };
+		if (mesh == nullptr || mesh->GetDeformerCount(fbxsdk::FbxDeformer::eSkin) == 0)
+		{
+			return false;
+		}
+		const int controlPointCount{ mesh->GetControlPointsCount() };
+		if (controlPointCount <= 0)
+		{
+			return false;
+		}
+
+		// control point ごとの (skeleton joint, weight) 蓄積。
+		std::vector<std::vector<std::pair<int32_t, double>>> influences(static_cast<size_t>(controlPointCount));
+		std::unordered_map<int32_t, uint16_t> skeletonToSkin{}; // skeleton joint → skin-local index
+		fbxsdk::FbxAMatrix meshBind{};
+		bool haveMeshBind{ false };
+
+		const int skinCount{ mesh->GetDeformerCount(fbxsdk::FbxDeformer::eSkin) };
+		for (int skinIndex = 0; skinIndex < skinCount; ++skinIndex)
+		{
+			auto* skin{ static_cast<fbxsdk::FbxSkin*>(mesh->GetDeformer(skinIndex, fbxsdk::FbxDeformer::eSkin)) };
+			for (int clusterIndex = 0; clusterIndex < skin->GetClusterCount(); ++clusterIndex)
+			{
+				fbxsdk::FbxCluster* cluster{ skin->GetCluster(clusterIndex) };
+				if (cluster == nullptr || cluster->GetLink() == nullptr)
+				{
+					continue;
+				}
+				const auto jointIt{ skeleton.nodeToJoint.find(cluster->GetLink()) };
+				if (jointIt == skeleton.nodeToJoint.end())
+				{
+					continue; // BuildFbxSceneSkeleton が拾えなかった link(通常起きない)
+				}
+				if (!haveMeshBind)
+				{
+					cluster->GetTransformMatrix(meshBind);
+					haveMeshBind = true;
+				}
+				const int32_t skeletonJoint{ jointIt->second };
+				skeletonToSkin.try_emplace(skeletonJoint, static_cast<uint16_t>(skeletonToSkin.size()));
+
+				const int indexCount{ cluster->GetControlPointIndicesCount() };
+				const int* indices{ cluster->GetControlPointIndices() };
+				const double* weights{ cluster->GetControlPointWeights() };
+				for (int k = 0; k < indexCount; ++k)
+				{
+					const int controlPoint{ indices[k] };
+					if (controlPoint >= 0 && controlPoint < controlPointCount && weights[k] > 0.0)
+					{
+						influences[static_cast<size_t>(controlPoint)].emplace_back(skeletonJoint, weights[k]);
+					}
+				}
+			}
+		}
+		if (skeletonToSkin.empty())
+		{
+			return false;
+		}
+		if (!haveMeshBind)
+		{
+			meshBind = node->EvaluateGlobalTransform();
+		}
+
+		// skin-local テーブル(skin index 順に並べ直す)。
+		out.skinJointToSkeleton.resize(skeletonToSkin.size());
+		for (const auto& [skeletonJoint, skinIndex] : skeletonToSkin)
+		{
+			out.skinJointToSkeleton[skinIndex] = skeletonJoint;
+		}
+		out.skinJointPathHashes.reserve(out.skinJointToSkeleton.size());
+		for (const int32_t skeletonJoint : out.skinJointToSkeleton)
+		{
+			out.skinJointPathHashes.push_back(skeleton.data.joints[static_cast<size_t>(skeletonJoint)].pathHash);
+		}
+
+		// 上位 4 影響選別+Σ=65535 正規化(端数は最大ウェイトへ)。
+		out.pointWeights.resize(static_cast<size_t>(controlPointCount));
+		size_t unweightedCount{ 0 };
+		for (size_t point = 0; point < influences.size(); ++point)
+		{
+			auto& list{ influences[point] };
+			SkinWeight& weight{ out.pointWeights[point] };
+			weight = SkinWeight{};
+			if (list.empty())
+			{
+				++unweightedCount;
+				weight.joints[0] = 0;
+				weight.weights[0] = 65535;
+				continue;
+			}
+			// 同一 joint の重複(複数クラスタ)を合算してから上位 4 を選ぶ。
+			std::sort(list.begin(), list.end(),
+				[](const auto& a, const auto& b) { return a.first < b.first; });
+			std::vector<std::pair<int32_t, double>> merged{};
+			for (const auto& [joint, w] : list)
+			{
+				if (!merged.empty() && merged.back().first == joint) { merged.back().second += w; }
+				else { merged.emplace_back(joint, w); }
+			}
+			std::sort(merged.begin(), merged.end(),
+				[](const auto& a, const auto& b) { return a.second > b.second; });
+			const size_t influenceCount{ merged.size() < 4 ? merged.size() : size_t{ 4 } };
+			double total{ 0.0 };
+			for (size_t i = 0; i < influenceCount; ++i) { total += merged[i].second; }
+			uint32_t assigned{ 0 };
+			for (size_t i = 0; i < influenceCount; ++i)
+			{
+				weight.joints[i] = skeletonToSkin.at(merged[i].first);
+				const uint16_t quantized{ static_cast<uint16_t>(merged[i].second / total * 65535.0 + 0.5) };
+				weight.weights[i] = quantized;
+				assigned += quantized;
+			}
+			// 丸め誤差を最大ウェイト(先頭)に足し引きして Σ=65535 を厳守する。
+			weight.weights[0] = static_cast<uint16_t>(weight.weights[0] + (65535 - static_cast<int32_t>(assigned)));
+		}
+		if (unweightedCount > 0)
+		{
+			std::printf("[warn] '%s': ウェイト未指定の control point %zu 個(skin joint 0 へ全振り)\n",
+				node->GetName(), unweightedCount);
+		}
+
+		// inverse bind = Meters(L_j(bind)⁻¹ · M(bind))(冒頭の導出コメント参照。geo は頂点に焼き込み済み)。
+		const fbxsdk::FbxAMatrix geo{ GeometricOffsetOf(node) };
+		const fbxsdk::FbxAMatrix meshBindWithGeo{ meshBind * geo }; // jointBounds の頂点位置(v_file→バインドグローバル)用
+		out.inverseBind.resize(out.skinJointToSkeleton.size() * 12);
+		out.jointBounds.assign(out.skinJointToSkeleton.size(), 0.0f);
+		const fbxsdk::FbxVector4* controlPoints{ mesh->GetControlPoints() };
+		for (size_t skinIndex = 0; skinIndex < out.skinJointToSkeleton.size(); ++skinIndex)
+		{
+			const int32_t skeletonJoint{ out.skinJointToSkeleton[skinIndex] };
+			fbxsdk::FbxNode* link{ skeleton.jointNodes[static_cast<size_t>(skeletonJoint)] };
+			// bind = スケルトン構築と同じソース(クラスタ TransformLink)。ここでは再取得せず
+			// EvaluateGlobalTransform とズレないよう、クラスタから引けるものはクラスタ優先で再収集する。
+			fbxsdk::FbxAMatrix linkBindGlobal{ link->EvaluateGlobalTransform() };
+			for (int skinIndex2 = 0; skinIndex2 < skinCount; ++skinIndex2)
+			{
+				auto* skin{ static_cast<fbxsdk::FbxSkin*>(mesh->GetDeformer(skinIndex2, fbxsdk::FbxDeformer::eSkin)) };
+				for (int clusterIndex = 0; clusterIndex < skin->GetClusterCount(); ++clusterIndex)
+				{
+					fbxsdk::FbxCluster* cluster{ skin->GetCluster(clusterIndex) };
+					if (cluster != nullptr && cluster->GetLink() == link)
+					{
+						cluster->GetTransformLinkMatrix(linkBindGlobal);
+					}
+				}
+			}
+			StoreAffine3x4(linkBindGlobal.Inverse() * meshBind, metersPerFbxUnit,
+				out.inverseBind.data() + skinIndex * 12);
+
+			// jointBounds = 影響頂点の非加重最大距離(バインドのシーングローバル・m で測る。剛体不変)。
+			const fbxsdk::FbxVector4 jointPos{ linkBindGlobal.GetT() };
+			float maxDistance{ 0.0f };
+			for (size_t point = 0; point < influences.size(); ++point)
+			{
+				bool influenced{ influences[point].empty() && skinIndex == 0 }; // 未指定点は joint0 扱い
+				for (const auto& [joint, w] : influences[point])
+				{
+					influenced = influenced || joint == skeletonJoint;
+				}
+				if (!influenced)
+				{
+					continue;
+				}
+				const fbxsdk::FbxVector4 vertexPos{ meshBindWithGeo.MultT(controlPoints[point]) };
+				const double dx{ vertexPos[0] - jointPos[0] };
+				const double dy{ vertexPos[1] - jointPos[1] };
+				const double dz{ vertexPos[2] - jointPos[2] };
+				const float distance{ static_cast<float>(std::sqrt(dx * dx + dy * dy + dz * dz) * metersPerFbxUnit) };
+				maxDistance = distance > maxDistance ? distance : maxDistance;
+			}
+			out.jointBounds[skinIndex] = maxDistance;
+		}
+		return true;
+	}
+
+	void BakeFbxAnimClips(fbxsdk::FbxScene* scene, const FbxSceneSkeleton& skeleton,
+		const double metersPerFbxUnit, std::vector<AnimClipData>& outClips, std::vector<std::string>& outClipNames)
+	{
+		outClips.clear();
+		outClipNames.clear();
+		constexpr double kBakeRate{ 30.0 };
+		const size_t jointCount{ skeleton.data.joints.size() };
+
+		const int stackCount{ scene->GetSrcObjectCount<fbxsdk::FbxAnimStack>() };
+		for (int stackIndex = 0; stackIndex < stackCount; ++stackIndex)
+		{
+			fbxsdk::FbxAnimStack* stack{ scene->GetSrcObject<fbxsdk::FbxAnimStack>(stackIndex) };
+			scene->SetCurrentAnimationStack(stack);
+			const fbxsdk::FbxTimeSpan span{ stack->GetLocalTimeSpan() };
+			const double startSeconds{ span.GetStart().GetSecondDouble() };
+			const double durationSeconds{ span.GetDuration().GetSecondDouble() };
+			if (durationSeconds <= 0.0)
+			{
+				continue;
+			}
+			const uint32_t frameCount{ static_cast<uint32_t>(std::lround(durationSeconds * kBakeRate)) + 1 };
+
+			AnimClipData clip{};
+			clip.frameRate = static_cast<float>(kBakeRate);
+			clip.frameCount = frameCount;
+			clip.duration = static_cast<float>(frameCount - 1) / clip.frameRate;
+			clip.jointPathHashes.reserve(jointCount);
+			for (const SkeletonJointData& joint : skeleton.data.joints)
+			{
+				clip.jointPathHashes.push_back(joint.pathHash);
+			}
+			clip.rotations.resize(static_cast<size_t>(frameCount) * jointCount * 4);
+			clip.translations.resize(static_cast<size_t>(frameCount) * jointCount * 3);
+			clip.scales.resize(static_cast<size_t>(frameCount) * jointCount);
+
+			bool nonUniformWarned{ false };
+			for (uint32_t frame = 0; frame < frameCount; ++frame)
+			{
+				fbxsdk::FbxTime time{};
+				time.SetSecondDouble(startSeconds + static_cast<double>(frame) / kBakeRate);
+
+				// グローバルを取り、集合内の親との相対で local 化する(joint 間に非 joint ノードが
+				// 挟まる構成でも EvaluateLocalTransform に依存しない=常に整合)。
+				std::vector<fbxsdk::FbxAMatrix> globals(jointCount);
+				for (size_t j = 0; j < jointCount; ++j)
+				{
+					globals[j] = skeleton.jointNodes[j]->EvaluateGlobalTransform(time);
+				}
+				for (size_t j = 0; j < jointCount; ++j)
+				{
+					const int32_t parent{ skeleton.data.joints[j].parentIndex };
+					const fbxsdk::FbxAMatrix local{ parent >= 0
+						? globals[static_cast<size_t>(parent)].Inverse() * globals[j] : globals[j] };
+					const size_t sample{ static_cast<size_t>(frame) * jointCount + j };
+					const fbxsdk::FbxQuaternion q{ local.GetQ() };
+					clip.rotations[sample * 4 + 0] = static_cast<float>(q[0]);
+					clip.rotations[sample * 4 + 1] = static_cast<float>(q[1]);
+					clip.rotations[sample * 4 + 2] = static_cast<float>(q[2]);
+					clip.rotations[sample * 4 + 3] = static_cast<float>(q[3]);
+					const fbxsdk::FbxVector4 t{ local.GetT() };
+					clip.translations[sample * 3 + 0] = static_cast<float>(t[0] * metersPerFbxUnit);
+					clip.translations[sample * 3 + 1] = static_cast<float>(t[1] * metersPerFbxUnit);
+					clip.translations[sample * 3 + 2] = static_cast<float>(t[2] * metersPerFbxUnit);
+					const fbxsdk::FbxVector4 s{ local.GetS() };
+					clip.scales[sample] = static_cast<float>((s[0] + s[1] + s[2]) / 3.0);
+					if (!nonUniformWarned && (std::abs(s[0] - s[1]) > 0.02 * std::abs(s[0])
+						|| std::abs(s[0] - s[2]) > 0.02 * std::abs(s[0])))
+					{
+						std::printf("[warn] clip '%s' joint '%s': 非一様スケールは v1 非対応(uniform 平均へ縮退)\n",
+							stack->GetName(), skeleton.jointPaths[j].c_str());
+						nonUniformWarned = true;
+					}
+				}
+			}
+
+			// ルートモーション in-place 化: 最初の root joint の水平移動+ヨーを rootMotion へ分離。
+			int32_t rootJoint{ -1 };
+			for (size_t j = 0; j < jointCount; ++j)
+			{
+				if (skeleton.data.joints[j].parentIndex < 0) { rootJoint = static_cast<int32_t>(j); break; }
+			}
+			if (rootJoint >= 0)
+			{
+				// 移動量の検出(水平 1cm / ヨー ~0.5° 以上で「ルートモーション有り」)。
+				float maxHorizontal{ 0.0f };
+				float maxYawDeviation{ 0.0f };
+				const size_t sample0{ static_cast<size_t>(rootJoint) };
+				const float baseX{ clip.translations[sample0 * 3 + 0] };
+				const float baseZ{ clip.translations[sample0 * 3 + 2] };
+				for (uint32_t frame = 0; frame < frameCount; ++frame)
+				{
+					const size_t sample{ static_cast<size_t>(frame) * jointCount + static_cast<size_t>(rootJoint) };
+					const float dx{ clip.translations[sample * 3 + 0] - baseX };
+					const float dz{ clip.translations[sample * 3 + 2] - baseZ };
+					const float horizontal{ std::sqrt(dx * dx + dz * dz) };
+					maxHorizontal = horizontal > maxHorizontal ? horizontal : maxHorizontal;
+					const Quat q{ clip.rotations[sample * 4 + 0], clip.rotations[sample * 4 + 1],
+						clip.rotations[sample * 4 + 2], clip.rotations[sample * 4 + 3] };
+					const Quat yaw{ QNormalize(Quat{ 0.0f, q.y, 0.0f, q.w }) };
+					const Quat yaw0{ [&] {
+						const size_t s0{ static_cast<size_t>(rootJoint) };
+						const Quat q0{ clip.rotations[s0 * 4 + 0], clip.rotations[s0 * 4 + 1],
+							clip.rotations[s0 * 4 + 2], clip.rotations[s0 * 4 + 3] };
+						return QNormalize(Quat{ 0.0f, q0.y, 0.0f, q0.w });
+					}() };
+					const Quat deltaYaw{ QMul(QConjugate(yaw0), yaw) };
+					maxYawDeviation = std::abs(deltaYaw.y) > maxYawDeviation ? std::abs(deltaYaw.y) : maxYawDeviation;
+				}
+				if (maxHorizontal > 0.01f || maxYawDeviation > 0.005f)
+				{
+					clip.rootMotion.resize(frameCount);
+					for (uint32_t frame = 0; frame < frameCount; ++frame)
+					{
+						const size_t sample{ static_cast<size_t>(frame) * jointCount + static_cast<size_t>(rootJoint) };
+						Quat q{ clip.rotations[sample * 4 + 0], clip.rotations[sample * 4 + 1],
+							clip.rotations[sample * 4 + 2], clip.rotations[sample * 4 + 3] };
+						const Quat yaw{ QNormalize(Quat{ 0.0f, q.y, 0.0f, q.w }) };
+						const Quat rest{ QMul(QConjugate(yaw), q) }; // q = yaw · rest
+
+						AnimRootMotionKey& key{ clip.rootMotion[frame] };
+						key.translationX = clip.translations[sample * 3 + 0];
+						key.translationY = 0.0f;
+						key.translationZ = clip.translations[sample * 3 + 2];
+						key.rotationX = yaw.x; key.rotationY = yaw.y; key.rotationZ = yaw.z; key.rotationW = yaw.w;
+
+						// ポーズ側からは水平移動+ヨーを除去(in-place)。
+						clip.translations[sample * 3 + 0] = 0.0f;
+						clip.translations[sample * 3 + 2] = 0.0f;
+						clip.rotations[sample * 4 + 0] = rest.x;
+						clip.rotations[sample * 4 + 1] = rest.y;
+						clip.rotations[sample * 4 + 2] = rest.z;
+						clip.rotations[sample * 4 + 3] = rest.w;
+					}
+					const AnimRootMotionKey& first{ clip.rootMotion.front() };
+					const AnimRootMotionKey& last{ clip.rootMotion.back() };
+					const float dx{ last.translationX - first.translationX };
+					const float dz{ last.translationZ - first.translationZ };
+					clip.averageLinearVelocity = clip.duration > 0.0f
+						? std::sqrt(dx * dx + dz * dz) / clip.duration : 0.0f;
+				}
+			}
+
+			outClips.push_back(std::move(clip));
+			outClipNames.emplace_back(stack->GetName() != nullptr ? stack->GetName() : "clip");
+		}
+	}
+
+	void SweepSkinnedQuantBounds(
+		const FbxSceneSkeleton& skeleton, const std::vector<AnimClipData>& clips,
+		const FbxNodeSkinData& skin, const float marginMeters,
+		Vector3f& outBoundsMin, Vector3f& outBoundsMax)
+	{
+		float minX{ FLT_MAX }, minY{ FLT_MAX }, minZ{ FLT_MAX };
+		float maxX{ -FLT_MAX }, maxY{ -FLT_MAX }, maxZ{ -FLT_MAX };
+		PoseGlobals globals{};
+		const size_t jointCount{ skeleton.data.joints.size() };
+
+		const auto expand{ [&](const PoseGlobals& pose)
+		{
+			for (size_t skinIndex = 0; skinIndex < skin.skinJointToSkeleton.size(); ++skinIndex)
+			{
+				const size_t j{ static_cast<size_t>(skin.skinJointToSkeleton[skinIndex]) };
+				const Vec3 p{ pose.translation[j] };
+				const float r{ skin.jointBounds[skinIndex] * (pose.scale[j] > 1.0f ? pose.scale[j] : 1.0f) };
+				minX = p.x - r < minX ? p.x - r : minX;
+				minY = p.y - r < minY ? p.y - r : minY;
+				minZ = p.z - r < minZ ? p.z - r : minZ;
+				maxX = p.x + r > maxX ? p.x + r : maxX;
+				maxY = p.y + r > maxY ? p.y + r : maxY;
+				maxZ = p.z + r > maxZ ? p.z + r : maxZ;
+			}
+		} };
+
+		// バインドポーズ。
+		ComposePoseGlobals(skeleton.data, nullptr, nullptr, nullptr, globals);
+		expand(globals);
+
+		// 全クリップ全フレーム(クリップのトラック = スケルトン全 joint を同順で焼いている前提)。
+		for (const AnimClipData& clip : clips)
+		{
+			if (clip.jointPathHashes.size() != jointCount)
+			{
+				continue;
+			}
+			for (uint32_t frame = 0; frame < clip.frameCount; ++frame)
+			{
+				const size_t sampleBase{ static_cast<size_t>(frame) * jointCount };
+				ComposePoseGlobals(skeleton.data,
+					clip.rotations.data() + sampleBase * 4,
+					clip.translations.data() + sampleBase * 3,
+					clip.scales.data() + sampleBase,
+					globals);
+				expand(globals);
+			}
+		}
+
+		if (minX > maxX) // スキン joint が無い等の縮退
+		{
+			minX = minY = minZ = -1.0f;
+			maxX = maxY = maxZ = 1.0f;
+		}
+		outBoundsMin = Vector3f{ minX - marginMeters, minY - marginMeters, minZ - marginMeters };
+		outBoundsMax = Vector3f{ maxX + marginMeters, maxY + marginMeters, maxZ + marginMeters };
+	}
+	//==================================================================
+	// 自己テスト(--selftest-skin)
+	//==================================================================
+	namespace
+	{
+		/** row-major 3x4 affine の合成 c = a ∘ b(c·v = a·(b·v))。 */
+		void Mul3x4(const float* a, const float* b, float* out)
+		{
+			for (int row = 0; row < 3; ++row)
+			{
+				for (int col = 0; col < 3; ++col)
+				{
+					out[row * 4 + col] = a[row * 4 + 0] * b[0 * 4 + col]
+						+ a[row * 4 + 1] * b[1 * 4 + col]
+						+ a[row * 4 + 2] * b[2 * 4 + col];
+				}
+				out[row * 4 + 3] = a[row * 4 + 0] * b[0 * 4 + 3]
+					+ a[row * 4 + 1] * b[1 * 4 + 3]
+					+ a[row * 4 + 2] * b[2 * 4 + 3]
+					+ a[row * 4 + 3];
+			}
+		}
+		void Apply3x4(const float* m, const float* v3, float* out3)
+		{
+			for (int row = 0; row < 3; ++row)
+			{
+				out3[row] = m[row * 4 + 0] * v3[0] + m[row * 4 + 1] * v3[1] + m[row * 4 + 2] * v3[2] + m[row * 4 + 3];
+			}
+		}
+	}
+
+	int RunFbxSkinSelfTest(const char* outDir)
+	{
+		using namespace fbxsdk;
+		FbxManager* manager{ FbxManager::Create() };
+		FbxScene* scene{ FbxScene::Create(manager, "skinSelfTest") };
+
+		// --- 骨格: pelvis(原点)→ spine(y=1)---
+		FbxNode* pelvis{ FbxNode::Create(scene, "pelvis") };
+		FbxNode* spine{ FbxNode::Create(scene, "spine") };
+		{
+			auto* pelvisAttr{ FbxSkeleton::Create(scene, "pelvisAttr") };
+			pelvisAttr->SetSkeletonType(FbxSkeleton::eRoot);
+			pelvis->SetNodeAttribute(pelvisAttr);
+			auto* spineAttr{ FbxSkeleton::Create(scene, "spineAttr") };
+			spineAttr->SetSkeletonType(FbxSkeleton::eLimbNode);
+			spine->SetNodeAttribute(spineAttr);
+			spine->LclTranslation.Set(FbxDouble3{ 0.0, 1.0, 0.0 });
+			scene->GetRootNode()->AddChild(pelvis);
+			pelvis->AddChild(spine);
+		}
+
+		// --- メッシュ: 高さ 0..2 の四角柱(8 頂点・側面 4 面)。下半分=pelvis、上半分=spine ---
+		FbxNode* body{ FbxNode::Create(scene, "body") };
+		FbxMesh* mesh{ FbxMesh::Create(scene, "bodyMesh") };
+		{
+			const FbxVector4 points[8]{
+				{ -0.2, 0.0, -0.2 }, { 0.2, 0.0, -0.2 }, { 0.2, 0.0, 0.2 }, { -0.2, 0.0, 0.2 },
+				{ -0.2, 2.0, -0.2 }, { 0.2, 2.0, -0.2 }, { 0.2, 2.0, 0.2 }, { -0.2, 2.0, 0.2 } };
+			mesh->InitControlPoints(8);
+			for (int i = 0; i < 8; ++i)
+			{
+				mesh->SetControlPointAt(points[i], i);
+			}
+			const int quads[4][4]{ { 0, 1, 5, 4 }, { 1, 2, 6, 5 }, { 2, 3, 7, 6 }, { 3, 0, 4, 7 } };
+			for (const auto& quad : quads)
+			{
+				mesh->BeginPolygon();
+				for (const int index : quad) { mesh->AddPolygon(index); }
+				mesh->EndPolygon();
+			}
+			body->SetNodeAttribute(mesh);
+			scene->GetRootNode()->AddChild(body);
+		}
+
+		// --- スキン: 下 4 頂点=pelvis 100%、上 4 頂点=spine 100% ---
+		{
+			auto* skin{ FbxSkin::Create(scene, "skin") };
+			auto* clusterPelvis{ FbxCluster::Create(scene, "clusterPelvis") };
+			clusterPelvis->SetLink(pelvis);
+			clusterPelvis->SetLinkMode(FbxCluster::eNormalize);
+			auto* clusterSpine{ FbxCluster::Create(scene, "clusterSpine") };
+			clusterSpine->SetLink(spine);
+			clusterSpine->SetLinkMode(FbxCluster::eNormalize);
+			for (int i = 0; i < 4; ++i)
+			{
+				clusterPelvis->AddControlPointIndex(i, 1.0);
+				clusterSpine->AddControlPointIndex(i + 4, 1.0);
+			}
+			const FbxAMatrix meshBind{ body->EvaluateGlobalTransform() };
+			clusterPelvis->SetTransformMatrix(meshBind);
+			clusterSpine->SetTransformMatrix(meshBind);
+			clusterPelvis->SetTransformLinkMatrix(pelvis->EvaluateGlobalTransform());
+			clusterSpine->SetTransformLinkMatrix(spine->EvaluateGlobalTransform());
+			skin->AddCluster(clusterPelvis);
+			skin->AddCluster(clusterSpine);
+			mesh->AddDeformer(skin);
+		}
+
+		// --- クリップ: 1 秒。pelvis が X へ 1m 移動(ルートモーション)+ spine が X 軸 90° 曲げ ---
+		{
+			auto* stack{ FbxAnimStack::Create(scene, "testclip") };
+			auto* layer{ FbxAnimLayer::Create(scene, "base") };
+			stack->AddMember(layer);
+			FbxTime end{};
+			end.SetSecondDouble(1.0);
+			FbxTimeSpan span{ FBXSDK_TIME_ZERO, end };
+			stack->SetLocalTimeSpan(span);
+
+			const auto addKeys{ [&](FbxPropertyT<FbxDouble3>& property, const char* component,
+				double value0, double value1)
+			{
+				FbxAnimCurve* curve{ property.GetCurve(layer, component, true) };
+				curve->KeyModifyBegin();
+				FbxTime t0{};
+				t0.SetSecondDouble(0.0);
+				const int k0{ curve->KeyAdd(t0) };
+				curve->KeySetValue(k0, static_cast<float>(value0));
+				curve->KeySetInterpolation(k0, FbxAnimCurveDef::eInterpolationLinear);
+				const int k1{ curve->KeyAdd(end) };
+				curve->KeySetValue(k1, static_cast<float>(value1));
+				curve->KeySetInterpolation(k1, FbxAnimCurveDef::eInterpolationLinear);
+				curve->KeyModifyEnd();
+			} };
+			addKeys(pelvis->LclTranslation, FBXSDK_CURVENODE_COMPONENT_X, 0.0, 1.0);
+			addKeys(spine->LclRotation, FBXSDK_CURVENODE_COMPONENT_X, 0.0, 90.0);
+			scene->SetCurrentAnimationStack(stack);
+		}
+
+		// --- 本番と同じ経路 ---
+		int failures{ 0 };
+		const auto check{ [&failures](const bool condition, const char* what)
+		{
+			if (!condition)
+			{
+				std::printf("[selftest-skin][FAIL] %s\n", what);
+				++failures;
+			}
+		} };
+		const double metersPerUnit{ 1.0 }; // 自己テストは m でオーサリング
+
+		FbxSceneSkeleton skeleton{};
+		check(BuildFbxSceneSkeleton(scene, metersPerUnit, skeleton), "BuildFbxSceneSkeleton");
+		check(skeleton.data.joints.size() == 2, "joint 数 = 2");
+		if (skeleton.data.joints.size() == 2)
+		{
+			check(skeleton.data.joints[0].parentIndex == -1 && skeleton.data.joints[1].parentIndex == 0,
+				"親→子順(pelvis→spine)");
+		}
+
+		FbxNodeSkinData nodeSkin{};
+		check(ExtractFbxNodeSkin(body, skeleton, metersPerUnit, nodeSkin), "ExtractFbxNodeSkin");
+		check(nodeSkin.skinJointToSkeleton.size() == 2, "skin joint 数 = 2");
+		for (const SkinWeight& weight : nodeSkin.pointWeights)
+		{
+			uint32_t sum{ 0 };
+			for (int i = 0; i < 4; ++i) { sum += weight.weights[i]; }
+			check(sum == 65535, "ウェイト Σ=65535");
+		}
+
+		std::vector<AnimClipData> clips{};
+		std::vector<std::string> clipNames{};
+		BakeFbxAnimClips(scene, skeleton, metersPerUnit, clips, clipNames);
+		check(clips.size() == 1, "クリップ数 = 1");
+		if (clips.size() == 1)
+		{
+			const AnimClipData& clip{ clips[0] };
+			check(clip.frameCount == 31, "30Hz×1s = 31 フレーム");
+			check(!clip.rootMotion.empty(), "ルートモーション抽出");
+			// in-place 化: ポーズ側 root の水平移動はゼロ。rootMotion 終端 ≈ 1m。
+			bool rootInPlace{ true };
+			for (uint32_t frame = 0; frame < clip.frameCount; ++frame)
+			{
+				const size_t sample{ static_cast<size_t>(frame) * clip.jointPathHashes.size() };
+				rootInPlace = rootInPlace && std::abs(clip.translations[sample * 3 + 0]) < 1e-4f
+					&& std::abs(clip.translations[sample * 3 + 2]) < 1e-4f;
+			}
+			check(rootInPlace, "in-place 化(ポーズ root の水平移動 = 0)");
+			if (!clip.rootMotion.empty())
+			{
+				check(std::abs(clip.rootMotion.back().translationX - 1.0f) < 1e-3f, "rootMotion 終端 X ≈ 1m");
+			}
+		}
+
+		// --- palette(bind) 検証: Meters(L(bind))·invBind が頂点をバインドのシーングローバルへ写す ---
+		{
+			MeshDescriptor descriptor{};
+			FbxMeshImportOptions options{};
+			const FbxAMatrix geo{ GeometricOffsetOf(body) };
+			(void)AppendFbxMeshToMeshDescriptor(*mesh, descriptor, options, &geo);
+			const SkinnedRenderMeshData skinned{ BuildSkinnedRenderMesh(descriptor,
+				Span<const SkinWeight>{ nodeSkin.pointWeights.data(), nodeSkin.pointWeights.size() }) };
+			check(skinned.base.vertices.size() == 8, "溶接後 8 頂点(ボックス角)");
+			check(skinned.weights.size() == skinned.base.vertices.size(), "ウェイト並列");
+
+			for (size_t v = 0; v < skinned.base.vertices.size(); ++v)
+			{
+				const StaticMeshVertex& vertex{ skinned.base.vertices[v] };
+				const SkinWeight& weight{ skinned.weights[v] };
+				// palette = Meters(L(bind)) ∘ invBind をウェイト合成して適用。
+				float blended[3]{ 0.0f, 0.0f, 0.0f };
+				for (int influence = 0; influence < 4; ++influence)
+				{
+					if (weight.weights[influence] == 0) { continue; }
+					const float w{ static_cast<float>(weight.weights[influence]) / 65535.0f };
+					const size_t skinJoint{ weight.joints[influence] };
+					FbxNode* link{ skeleton.jointNodes[static_cast<size_t>(nodeSkin.skinJointToSkeleton[skinJoint])] };
+					float jointModel[12]{};
+					StoreAffine3x4(link->EvaluateGlobalTransform(), metersPerUnit, jointModel);
+					float palette[12]{};
+					Mul3x4(jointModel, nodeSkin.inverseBind.data() + skinJoint * 12, palette);
+					float transformed[3]{};
+					Apply3x4(palette, vertex.position, transformed);
+					for (int c = 0; c < 3; ++c) { blended[c] += w * transformed[c]; }
+				}
+				// バインドポーズでは変形しない(頂点はバインドのシーングローバル = ノードローカル一致の構成)。
+				const bool matches{ std::abs(blended[0] - vertex.position[0]) < 1e-4f
+					&& std::abs(blended[1] - vertex.position[1]) < 1e-4f
+					&& std::abs(blended[2] - vertex.position[2]) < 1e-4f };
+				check(matches, "palette(bind) がバインド配置を再現");
+			}
+
+			// --- 書き出し/読み戻し(3 アセット)---
+			SkinnedRenderMeshData writeMesh{ skinned };
+			writeMesh.skeletonGuid = Guid::Generate();
+			writeMesh.skinJointPathHashes = nodeSkin.skinJointPathHashes;
+			writeMesh.inverseBind = nodeSkin.inverseBind;
+			writeMesh.jointBounds = nodeSkin.jointBounds;
+			SweepSkinnedQuantBounds(skeleton, clips, nodeSkin, 0.25f,
+				writeMesh.quantBoundsMin, writeMesh.quantBoundsMax);
+			check(writeMesh.quantBoundsMax.GetY() >= 2.0f, "量子化 AABB がメッシュ上端を含む");
+
+			const std::string directory{ outDir };
+			const std::string skeletonPath{ directory + "/selftest_skeleton.znasset" };
+			const std::string meshPath{ directory + "/selftest_skinned.znasset" };
+			const std::string clipPath{ directory + "/selftest_clip.znasset" };
+			check(WriteSkeletonAssetFile(reinterpret_cast<const char8_t*>(skeletonPath.c_str()),
+				Guid::Generate(), skeleton.data), "WriteSkeletonAssetFile");
+			check(WriteSkinnedMeshAssetFile(reinterpret_cast<const char8_t*>(meshPath.c_str()),
+				writeMesh.skeletonGuid, writeMesh), "WriteSkinnedMeshAssetFile");
+			if (!clips.empty())
+			{
+				check(WriteAnimClipAssetFile(reinterpret_cast<const char8_t*>(clipPath.c_str()),
+					Guid::Generate(), clips[0]), "WriteAnimClipAssetFile");
+			}
+
+			SkeletonData skeletonBack{};
+			check(ReadSkeletonAssetFile(reinterpret_cast<const char8_t*>(skeletonPath.c_str()), skeletonBack)
+				&& skeletonBack.joints.size() == skeleton.data.joints.size(), "Skeleton 読み戻し");
+			SkinnedRenderMeshData meshBack{};
+			check(ReadSkinnedMeshAssetFile(reinterpret_cast<const char8_t*>(meshPath.c_str()), meshBack)
+				&& meshBack.base.vertices.size() == writeMesh.base.vertices.size()
+				&& meshBack.weights.size() == writeMesh.weights.size()
+				&& meshBack.inverseBind == writeMesh.inverseBind, "SkinnedMesh 読み戻し");
+			AnimClipData clipBack{};
+			check(clips.empty() || (ReadAnimClipAssetFile(reinterpret_cast<const char8_t*>(clipPath.c_str()), clipBack)
+				&& clipBack.frameCount == clips[0].frameCount
+				&& clipBack.rootMotion.size() == clips[0].rootMotion.size()), "AnimClip 読み戻し");
+		}
+
+		manager->Destroy();
+		std::printf("[selftest-skin] %s(failures=%d)\n", failures == 0 ? "PASS" : "FAIL", failures);
+		return failures == 0 ? 0 : 11;
+	}
+#else
+	bool BuildFbxSceneSkeleton(fbxsdk::FbxScene*, double, FbxSceneSkeleton&) { return false; }
+	bool ExtractFbxNodeSkin(fbxsdk::FbxNode*, const FbxSceneSkeleton&, double, FbxNodeSkinData&) { return false; }
+	void BakeFbxAnimClips(fbxsdk::FbxScene*, const FbxSceneSkeleton&, double,
+		std::vector<AnimClipData>& outClips, std::vector<std::string>& outClipNames)
+	{
+		outClips.clear();
+		outClipNames.clear();
+	}
+	void SweepSkinnedQuantBounds(const FbxSceneSkeleton&, const std::vector<AnimClipData>&,
+		const FbxNodeSkinData&, float, Vector3f& outBoundsMin, Vector3f& outBoundsMax)
+	{
+		outBoundsMin = Vector3f{ -1.0f, -1.0f, -1.0f };
+		outBoundsMax = Vector3f{ 1.0f, 1.0f, 1.0f };
+	}
+	int RunFbxSkinSelfTest(const char*) { return 11; }
+#endif
+}

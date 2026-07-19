@@ -1,0 +1,299 @@
+#include <gtest/gtest.h>
+
+#include <ZnMeshCook/SkinnedMesh.h>
+#include <ZnMesh/MeshDescriptor.h>
+#include <ZnMesh/MeshElements.h>
+#include <ZnMesh/MeshTypes.h>
+#include <ZnCore/Misc/Guid.h>
+
+#include <cstring>
+#include <filesystem>
+#include <vector>
+
+using namespace zen;
+
+namespace
+{
+	/** 小さな起伏付きグリッドの SkinnedRenderMeshData(ウェイトは頂点 index パターン)。 */
+	SkinnedRenderMeshData MakeSkinnedGrid(const uint32_t cells)
+	{
+		SkinnedRenderMeshData mesh{};
+		RenderMeshData& base{ mesh.base };
+		for (uint32_t z = 0; z <= cells; ++z)
+		{
+			for (uint32_t x = 0; x <= cells; ++x)
+			{
+				StaticMeshVertex v{};
+				v.position[0] = static_cast<float>(x);
+				v.position[1] = 0.25f * static_cast<float>((x + z) % 3);
+				v.position[2] = static_cast<float>(z);
+				v.normal[1] = 1.0f;
+				v.uv[0] = static_cast<float>(x) / static_cast<float>(cells);
+				v.uv[1] = static_cast<float>(z) / static_cast<float>(cells);
+				base.vertices.push_back(v);
+
+				const uint32_t i{ static_cast<uint32_t>(base.vertices.size() - 1) };
+				SkinWeight w{};
+				w.joints[0] = static_cast<uint16_t>(i % 3);
+				w.joints[1] = static_cast<uint16_t>((i + 1) % 3);
+				w.weights[0] = 40000;
+				w.weights[1] = 25535; // Σ = 65535
+				mesh.weights.push_back(w);
+			}
+		}
+		const auto vertexAt{ [&](uint32_t x, uint32_t z) { return z * (cells + 1) + x; } };
+		for (uint32_t z = 0; z < cells; ++z)
+		{
+			for (uint32_t x = 0; x < cells; ++x)
+			{
+				const uint32_t i00{ vertexAt(x, z) }, i10{ vertexAt(x + 1, z) };
+				const uint32_t i01{ vertexAt(x, z + 1) }, i11{ vertexAt(x + 1, z + 1) };
+				base.indices.insert(base.indices.end(), { i00, i01, i10, i10, i01, i11 });
+			}
+		}
+		base.subMeshes.push_back(StaticMeshSubMesh{
+			.firstIndex = 0, .indexCount = static_cast<uint32_t>(base.indices.size()), .materialSlot = 0 });
+		base.boundsMin = Vector3f{ 0.0f, 0.0f, 0.0f };
+		base.boundsMax = Vector3f{ static_cast<float>(cells), 0.5f, static_cast<float>(cells) };
+
+		mesh.skeletonGuid = Guid::Generate();
+		mesh.skinJointPathHashes = { HashJointPath(u8"root"), HashJointPath(u8"root/a"), HashJointPath(u8"root/a/b") };
+		mesh.inverseBind.resize(mesh.skinJointPathHashes.size() * 12, 0.0f);
+		for (size_t j = 0; j < mesh.skinJointPathHashes.size(); ++j)
+		{
+			// 適当な非自明値(row-major 3x4 の対角+平行移動)。
+			mesh.inverseBind[j * 12 + 0] = 1.0f;
+			mesh.inverseBind[j * 12 + 5] = 1.0f;
+			mesh.inverseBind[j * 12 + 10] = 1.0f;
+			mesh.inverseBind[j * 12 + 3] = static_cast<float>(j) * 0.5f;
+		}
+		mesh.jointBounds = { 1.5f, 2.0f, 0.75f };
+		mesh.quantBoundsMin = Vector3f{ -1.0f, -2.0f, -1.0f };
+		mesh.quantBoundsMax = Vector3f{ static_cast<float>(cells) + 1.0f, 3.0f, static_cast<float>(cells) + 1.0f };
+		return mesh;
+	}
+}
+
+//------------------------------------------------------------------
+// Skeleton roundtrip
+//------------------------------------------------------------------
+TEST(SkinnedMeshCookTest, SkeletonRoundtripPreservesJointsAndNames)
+{
+	SkeletonData skeleton{};
+	{
+		SkeletonJointData root{};
+		root.pathHash = HashJointPath(u8"root");
+		root.parentIndex = -1;
+		root.bindTranslation = Vector3f{ 0.0f, 1.0f, 0.0f };
+		root.name = String{ u8"root" };
+		skeleton.joints.push_back(root);
+
+		SkeletonJointData spine{};
+		spine.pathHash = HashJointPath(u8"root/spine");
+		spine.parentIndex = 0;
+		spine.bindTranslation = Vector3f{ 0.0f, 0.5f, 0.0f };
+		spine.bindRotation = Quaternion{ 0.0f, 0.7071068f, 0.0f, 0.7071068f };
+		spine.name = String{ u8"spine" };
+		skeleton.joints.push_back(spine);
+
+		SkeletonJointData hand{};
+		hand.pathHash = HashJointPath(u8"root/spine/hand_l");
+		hand.parentIndex = 1;
+		hand.bindTranslation = Vector3f{ 0.3f, 0.0f, 0.0f };
+		hand.bindScale = Vector3f{ 2.0f, 2.0f, 2.0f };
+		hand.name = String{ u8"hand_l" };
+		skeleton.joints.push_back(hand);
+	}
+
+	const std::filesystem::path file{
+		std::filesystem::temp_directory_path() / L"ZenSkinnedCookTest_skeleton.znasset" };
+	ASSERT_TRUE(WriteSkeletonAssetFile(file.u8string().c_str(), Guid::Generate(), skeleton));
+
+	SkeletonData loaded{};
+	ASSERT_TRUE(ReadSkeletonAssetFile(file.u8string().c_str(), loaded));
+	std::filesystem::remove(file);
+
+	ASSERT_EQ(loaded.joints.size(), skeleton.joints.size());
+	for (size_t i = 0; i < skeleton.joints.size(); ++i)
+	{
+		const SkeletonJointData& expected{ skeleton.joints[i] };
+		const SkeletonJointData& actual{ loaded.joints[i] };
+		EXPECT_EQ(actual.pathHash, expected.pathHash);
+		EXPECT_EQ(actual.parentIndex, expected.parentIndex);
+		EXPECT_LT(actual.parentIndex, static_cast<int32_t>(i)); // 親→子順の不変量
+		EXPECT_EQ(actual.bindTranslation, expected.bindTranslation);
+		EXPECT_EQ(actual.bindRotation, expected.bindRotation);
+		EXPECT_EQ(actual.bindScale, expected.bindScale);
+		EXPECT_EQ(actual.name, expected.name);
+	}
+}
+
+//------------------------------------------------------------------
+// SkinnedMesh roundtrip(メッシュレット込み)
+//------------------------------------------------------------------
+TEST(SkinnedMeshCookTest, SkinnedMeshRoundtripPreservesGeometryAndBinding)
+{
+	SkinnedRenderMeshData mesh{ MakeSkinnedGrid(12) };
+	BuildMeshlets(mesh.base); // ウェイトは vertices 並列 = meshlet 化で再配置されないことも検証対象
+	ASSERT_FALSE(mesh.base.meshlets.empty());
+	ASSERT_EQ(mesh.weights.size(), mesh.base.vertices.size());
+
+	const std::filesystem::path file{
+		std::filesystem::temp_directory_path() / L"ZenSkinnedCookTest_mesh.znasset" };
+	ASSERT_TRUE(WriteSkinnedMeshAssetFile(file.u8string().c_str(), Guid::Generate(), mesh));
+
+	SkinnedRenderMeshData loaded{};
+	ASSERT_TRUE(ReadSkinnedMeshAssetFile(file.u8string().c_str(), loaded));
+	std::filesystem::remove(file);
+
+	ASSERT_EQ(loaded.base.vertices.size(), mesh.base.vertices.size());
+	EXPECT_EQ(0, std::memcmp(loaded.base.vertices.data(), mesh.base.vertices.data(),
+		mesh.base.vertices.size() * sizeof(StaticMeshVertex)));
+	EXPECT_EQ(loaded.base.indices, mesh.base.indices);
+	ASSERT_EQ(loaded.base.meshlets.size(), mesh.base.meshlets.size());
+	EXPECT_EQ(0, std::memcmp(loaded.base.meshlets.data(), mesh.base.meshlets.data(),
+		mesh.base.meshlets.size() * sizeof(StaticMeshMeshlet)));
+	EXPECT_EQ(loaded.base.meshletVertices, mesh.base.meshletVertices);
+	EXPECT_EQ(loaded.base.meshletTriangles, mesh.base.meshletTriangles);
+
+	ASSERT_EQ(loaded.weights.size(), mesh.weights.size());
+	EXPECT_EQ(0, std::memcmp(loaded.weights.data(), mesh.weights.data(),
+		mesh.weights.size() * sizeof(SkinWeight)));
+
+	EXPECT_EQ(loaded.skeletonGuid, mesh.skeletonGuid);
+	EXPECT_EQ(loaded.skinJointPathHashes, mesh.skinJointPathHashes);
+	EXPECT_EQ(loaded.inverseBind, mesh.inverseBind);
+	EXPECT_EQ(loaded.jointBounds, mesh.jointBounds);
+	EXPECT_EQ(loaded.quantBoundsMin, mesh.quantBoundsMin);
+	EXPECT_EQ(loaded.quantBoundsMax, mesh.quantBoundsMax);
+}
+
+//------------------------------------------------------------------
+// 溶接: 属性同値・ウェイト相違の control point は結合されない
+//------------------------------------------------------------------
+namespace
+{
+	/**
+	* 同一位置に 2 枚の三角形(別 point・同 normal/uv)を持つ MeshDescriptor を作る。
+	* pointWeights の与え方で「ウェイト同値 → 溶接される」「相違 → されない」を切り替えて検証する。
+	*/
+	struct WeldFixture final
+	{
+		MeshDescriptor mesh{};
+		std::vector<MeshPointId> pointsA{};
+		std::vector<MeshPointId> pointsB{};
+
+		WeldFixture()
+		{
+			const Vector3f positions[3]{
+				Vector3f{ 0.0f, 0.0f, 0.0f }, Vector3f{ 1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 0.0f, 1.0f } };
+			for (const Vector3f& p : positions) { pointsA.push_back(mesh.AddPoint(p)); }
+			for (const Vector3f& p : positions) { pointsB.push_back(mesh.AddPoint(p)); } // 同位置・別 point
+
+			(void)mesh.AddPolygon({ pointsA[0], pointsA[1], pointsA[2] });
+			(void)mesh.AddPolygon({ pointsB[0], pointsB[1], pointsB[2] });
+			for (uint32_t i = 0; i < mesh.GetFaceVertexCount(); ++i)
+			{
+				mesh.SetFaceVertexNormal(MeshFaceVertexId{ i }, Vector3f{ 0.0f, 1.0f, 0.0f });
+				mesh.SetFaceVertexTexCoord(MeshFaceVertexId{ i }, 0, MeshTexCoord2f{ 0.25f, 0.75f });
+			}
+		}
+	};
+}
+
+TEST(SkinnedMeshCookTest, WeldingKeepsVerticesWithDifferentWeightsSeparate)
+{
+	WeldFixture fixture{};
+	// point 0..2(三角形A)= joint0 全振り / point 3..5(三角形B)= joint1 全振り。
+	std::vector<SkinWeight> pointWeights(6, SkinWeight{ .joints = { 0, 0, 0, 0 }, .weights = { 65535, 0, 0, 0 } });
+	for (size_t i = 3; i < 6; ++i)
+	{
+		pointWeights[i].joints[0] = 1;
+	}
+
+	const SkinnedRenderMeshData result{ BuildSkinnedRenderMesh(fixture.mesh,
+		Span<const SkinWeight>{ pointWeights.data(), pointWeights.size() }) };
+
+	// 属性は完全同値だがウェイトが異なる → 溶接されず 6 頂点のまま。
+	EXPECT_EQ(result.base.vertices.size(), 6u);
+	ASSERT_EQ(result.weights.size(), result.base.vertices.size());
+}
+
+TEST(SkinnedMeshCookTest, WeldingMergesVerticesWithIdenticalWeights)
+{
+	WeldFixture fixture{};
+	const std::vector<SkinWeight> pointWeights(
+		6, SkinWeight{ .joints = { 2, 0, 0, 0 }, .weights = { 65535, 0, 0, 0 } });
+
+	const SkinnedRenderMeshData result{ BuildSkinnedRenderMesh(fixture.mesh,
+		Span<const SkinWeight>{ pointWeights.data(), pointWeights.size() }) };
+
+	// 属性もウェイトも同値 → 位置ごとに溶接され 3 頂点。
+	EXPECT_EQ(result.base.vertices.size(), 3u);
+	ASSERT_EQ(result.weights.size(), result.base.vertices.size());
+	for (const SkinWeight& w : result.weights)
+	{
+		EXPECT_EQ(w.joints[0], 2);
+		EXPECT_EQ(w.weights[0], 65535);
+	}
+}
+
+//------------------------------------------------------------------
+// AnimClip roundtrip
+//------------------------------------------------------------------
+TEST(SkinnedMeshCookTest, AnimClipRoundtripPreservesTracksAndRootMotion)
+{
+	AnimClipData clip{};
+	clip.frameRate = 30.0f;
+	clip.frameCount = 4;
+	clip.duration = 3.0f / 30.0f;
+	clip.jointPathHashes = { HashJointPath(u8"root"), HashJointPath(u8"root/spine") };
+	const uint32_t samples{ clip.frameCount * static_cast<uint32_t>(clip.jointPathHashes.size()) };
+	for (uint32_t s = 0; s < samples; ++s)
+	{
+		clip.rotations.insert(clip.rotations.end(),
+			{ 0.0f, 0.0f, 0.0f, 1.0f - static_cast<float>(s) * 0.001f });
+		clip.translations.insert(clip.translations.end(),
+			{ static_cast<float>(s), static_cast<float>(s) * 0.5f, -static_cast<float>(s) });
+		clip.scales.push_back(1.0f + static_cast<float>(s) * 0.01f);
+	}
+	for (uint32_t f = 0; f < clip.frameCount; ++f)
+	{
+		AnimRootMotionKey key{};
+		key.translationX = static_cast<float>(f) * 0.1f;
+		key.rotationW = 1.0f;
+		clip.rootMotion.push_back(key);
+	}
+	clip.averageLinearVelocity = 3.0f;
+
+	const std::filesystem::path file{
+		std::filesystem::temp_directory_path() / L"ZenSkinnedCookTest_clip.znasset" };
+	ASSERT_TRUE(WriteAnimClipAssetFile(file.u8string().c_str(), Guid::Generate(), clip));
+
+	AnimClipData loaded{};
+	ASSERT_TRUE(ReadAnimClipAssetFile(file.u8string().c_str(), loaded));
+	std::filesystem::remove(file);
+
+	EXPECT_EQ(loaded.frameRate, clip.frameRate);
+	EXPECT_EQ(loaded.frameCount, clip.frameCount);
+	EXPECT_EQ(loaded.duration, clip.duration);
+	EXPECT_EQ(loaded.jointPathHashes, clip.jointPathHashes);
+	EXPECT_EQ(loaded.rotations, clip.rotations);
+	EXPECT_EQ(loaded.translations, clip.translations);
+	EXPECT_EQ(loaded.scales, clip.scales);
+	ASSERT_EQ(loaded.rootMotion.size(), clip.rootMotion.size());
+	EXPECT_EQ(0, std::memcmp(loaded.rootMotion.data(), clip.rootMotion.data(),
+		clip.rootMotion.size() * sizeof(AnimRootMotionKey)));
+	EXPECT_EQ(loaded.averageLinearVelocity, clip.averageLinearVelocity);
+}
+
+//------------------------------------------------------------------
+// pathHash: 同一 leaf 名でも path が違えば別 ID
+//------------------------------------------------------------------
+TEST(SkinnedMeshCookTest, JointPathHashDistinguishesSameLeafNames)
+{
+	const uint64_t left{ HashJointPath(u8"root/arm_l/hand") };
+	const uint64_t right{ HashJointPath(u8"root/arm_r/hand") };
+	EXPECT_NE(left, right);
+	EXPECT_EQ(left, HashJointPath(u8"root/arm_l/hand")); // 決定性
+}

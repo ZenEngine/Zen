@@ -1,19 +1,19 @@
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnAsset/AssetFile.h>
+#include <ZnCore/Logging/Log.h>
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <optional>
 #include <thread>
-#include <utility>
-#include <vector>
 
 namespace zen
 {
+	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogResourceManager, Info, All);
+
 	/**
-	* 非同期ロードの実行状態(ローダスレッド一式)。ファイル IO はブロッキングのため TaskSystem の
-	* worker には投げない(フレーム内 ParallelFor の worker を占有してしまう)= **専用スレッド 1 本**。
-	* decode(ファイル読み+Serialize)は device 非依存で worker 安全(Resource.h の設計どおり)。
-	* レジストリ(正本/索引)への書き込みはゲームスレッドの DrainCompletedLoads のみ=ロック不要。
+	* ローダスレッド一式。worker は「ファイル読み+decode」だけを行い、行(_rows)には一切触らない。
+	* 状態遷移・正本登録・依存合流は全てゲームスレッドの PumpLoads(mutex は queued/completed/stop のみ守る)。
 	*/
 	struct ResourceManager::AsyncLoadState final
 	{
@@ -22,12 +22,16 @@ namespace zen
 			// 発行時(ゲームスレッド)に確定する入力。以後 worker は読むだけ。
 			Guid guid{};
 			std::u8string path{};
+			uint32_t rowGeneration{ 0 };  // 発行時の行世代(Reload で古くなった結果を捨てる)
 			// decode 出力。worker が書き、completed キュー経由でゲームスレッドが読む(mutex が順序を作る)。
 			std::unique_ptr<Resource> decoded{};
-			std::vector<Guid> imports{};
+			std::vector<Guid> hardImports{};
 			bool failed{ false };
-			// このアイテムを待つリクエスト。発行/適用ともゲームスレッド=ロック不要。
-			std::vector<ResourceLoadRequestPtr> waiters{};
+			std::atomic<bool> started{ false }; // GetState の Queued/Loading 区別(観測用のみ)
+
+			// EnsureCpuBulk: 行状態は変えず、decode 結果を正本へ AdoptBulk する特殊アイテム。
+			bool bulkRefetch{ false };
+			std::vector<ResourceLoadRequestPtr> bulkWaiters{};
 		};
 
 		std::mutex mutex{};               // queued / completed / stop を守る
@@ -36,8 +40,10 @@ namespace zen
 		std::deque<std::shared_ptr<PendingItem>> queued{};
 		std::vector<std::shared_ptr<PendingItem>> completed{};
 		bool stop{ false };
-		// ゲームスレッド専用: 発行済み(未適用)の guid → item。重複 decode 防止+リクエスト共有。
+		// ゲームスレッド専用: 発行済み(未適用)の guid → 最新 item(重複発行防止+GetState 観測)。
 		std::unordered_map<Guid, std::shared_ptr<PendingItem>> inFlight{};
+		// ゲームスレッド専用: bulk 再取得の in-flight(通常ロードと独立に共有する)。
+		std::unordered_map<Guid, std::shared_ptr<PendingItem>> bulkInFlight{};
 		std::thread thread{};
 	};
 
@@ -60,9 +66,10 @@ namespace zen
 						item = std::move(async.queued.front());
 						async.queued.pop_front();
 					}
+					item->started.store(true, std::memory_order_relaxed);
 
-					// decode: ヘッダ→factory→payload→Serialize(同期ロードと同じ手順の worker 版)。
-					// レジストリには触らない(適用はゲームスレッドの DrainCompletedLoads)。
+					// decode: ヘッダ→factory→payload→Serialize。レジストリ/行には触らない
+					// (適用・遷移はゲームスレッドの PumpLoads)。
 					const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(item->path.c_str()) };
 					ResourceFactoryFn factory{ nullptr };
 					if (header)
@@ -83,7 +90,7 @@ namespace zen
 						if (resource->Serialize(loadCtx))
 						{
 							item->decoded = std::move(resource);
-							item->imports = header->imports;
+							item->hardImports = header->HardImportGuids(); // fan-out は Hard 参照のみ
 						}
 					}
 					item->failed = (item->decoded == nullptr);
@@ -112,11 +119,14 @@ namespace zen
 			_async->thread.join();
 		}
 
+		// 未完了リクエストの waiters(shared_ptr)は行ごと破棄される(Wait 不可は Request 側の契約)。
+		_rows.clear();
+
 		// 浮遊(detach 済み)の参照ゼロを先に回収してから畳む。
-		DrainDeadResources();
+		CollectGarbage();
 
 		// owner を外す。以後に参照が残る Resource は zombie となり、最後の Release が CPU 実体を delete する
-		// (World のコンポーネントが本マネージャより長生きする Shutdown 順への耐性)。
+		// (World のコンポーネントが本マネージャより長生きしても安全)。
 		for (Resource* resource : _allLive)
 		{
 			resource->_owner = nullptr;
@@ -129,8 +139,9 @@ namespace zen
 				(void)owned.release();
 			}
 		}
-		// 浮遊で参照ありのものは owner=null 化済み → 最後の Release が delete する(ここでは触らない)。
 	}
+
+	//--- 寿命(v1 検証済み意味論の再実装)---------------------------------------------------
 
 	void ResourceManager::OnZeroRef(const Resource* resource) noexcept
 	{
@@ -142,7 +153,7 @@ namespace zen
 		}
 	}
 
-	void ResourceManager::DrainDeadResources()
+	void ResourceManager::CollectGarbage()
 	{
 		// drain 中の Destroy が新たな Release を誘発しても安全なよう、swap してから回す。
 		std::vector<const Resource*> row{};
@@ -183,18 +194,30 @@ namespace zen
 
 	Resource* ResourceManager::IndexResource(std::unique_ptr<Resource> resource)
 	{
-		const Guid guid{ resource->SourceGuid() }; // 呼び出し側(Load/Add)が有効 Guid を保証する
-		// 同一 Guid の既存正本は detach して差し替える(旧世代は残った参照が生かす=Invalidate と同じ規則)。
-		if (_resources.contains(guid))
-		{
-			(void)Invalidate(guid);
-		}
+		const Guid guid{ resource->SourceGuid() }; // 呼び出し側が有効 Guid を保証する
+		// 同一 Guid の既存正本は detach して差し替える(旧世代は残った参照が生かす=Reload と同じ規則)。
+		(void)DetachCanonical(guid);
 		Resource* raw{ resource.get() };
 		raw->_owner = this;      // 死亡通知先(参照ゼロ → dead row)
-		raw->_canonical = true;  // 正本ピン(Invalidate まで参照ゼロでも生きる)
+		raw->_canonical = true;  // 正本ピン(detach まで参照ゼロでも生きる)
 		_allLive.insert(raw);
 		_resources[guid] = std::move(resource);
 		return raw;
+	}
+
+	void ResourceManager::IndexProcedural(std::unique_ptr<Resource> resource)
+	{
+		const Guid guid{ resource->SourceGuid() };
+		const uint32_t typeId{ resource->TypeId() };
+		(void)IndexResource(std::move(resource));
+		// 行は依存なしの Ready(待っていたリクエスト/リスナーへもここで発火する)。
+		Row& row{ GetOrCreateRow(guid) };
+		++row.generation;
+		row.pendingHardDeps = 0;
+		row.hardDeps.clear();
+		row.typeId = typeId;
+		row.state = ResourceState::PayloadReady;
+		SettleRow(guid, row, ResourceState::ReadyWithHardDeps);
 	}
 
 	void ResourceManager::RegisterImports(const Guid& owner, const std::vector<Guid>& imports)
@@ -236,183 +259,417 @@ namespace zen
 		_imports.erase(it);
 	}
 
-	const Resource* ResourceManager::LoadResource(const char8_t* path)
+	std::pair<bool, uint32_t> ResourceManager::DetachCanonical(const Guid& id)
 	{
-		std::u8string key{ path };
-		// path 索引 → 正本(header 再読なしのキャッシュ命中)。索引にあっても正本が Invalidate 済みなら
-		// 下の再ロードへ落ちる(索引は同じファイルを指す限り有効なので消さない)。
-		if (const auto pathIt{ _pathIndex.find(key) }; pathIt != _pathIndex.end())
-		{
-			if (const auto it{ _resources.find(pathIt->second) }; it != _resources.end())
-			{
-				return it->second.get(); // キャッシュ命中=共有
-			}
-		}
-
-		const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path) };
-		if (!header)
-		{
-			return nullptr;
-		}
-		// identity は header の Guid(cooked が持たない異常系はセッション内の合成 identity で所有)。
-		const Guid guid{ header->assetGuid.IsValid() ? header->assetGuid : Guid::Generate() };
-		// 別 path 経由/Invalidate 後の再解決: Guid でも命中確認(同一アセットの複製 path は正本を共有)。
-		if (const auto it{ _resources.find(guid) }; it != _resources.end())
-		{
-			_pathIndex[std::move(key)] = guid;
-			return it->second.get();
-		}
-		ResourceFactoryFn factory{ nullptr };
-		{
-			const std::scoped_lock lock{ _factoryMutex }; // ローダスレッドの decode と並行し得る
-			if (const auto it{ _factories.find(header->assetTypeId) }; it != _factories.end())
-			{
-				factory = it->second;
-			}
-		}
-		if (factory == nullptr)
-		{
-			return nullptr; // 汎用 Load 未対応の型
-		}
-		std::unique_ptr<Resource> resource{ factory() };
-		if (!resource)
-		{
-			return nullptr;
-		}
-		resource->SetSourceGuid(guid);
-
-		// ⓪ Imports(コンテナ宣言の被参照アセット)を先に自動ロードする。これによりブリッジ層の
-		//    参照解決(material→texture の SRV 焼き込み等)がロード済み正本にヒットする。パス未登録の依存は
-		//    失敗するだけで続行し、後着の RegisterAssetPath 時に参照元ごと再解決される(DetachDependents 経路)。
-		for (const Guid& importGuid : header->imports)
-		{
-			if (importGuid.IsValid() && importGuid != guid)
-			{
-				(void)LoadResourceByGuid(importGuid);
-			}
-		}
-
-		// ① Serialize: cooked payload → CPU データ復元(device 非依存)。payload は小さいメタ(bulk は各 Resource が読む)。
-		std::vector<std::byte> payload{};
-		if (!ReadAssetPayload(path, *header, payload))
-		{
-			return nullptr; // payload 読み失敗(切り詰め/IO エラー)。空 payload で Serialize へ進まない
-		}
-		const ResourceLoadContext loadCtx{ Span<const std::byte>{ payload.data(), payload.size() }, *header, path };
-		if (!resource->Serialize(loadCtx))
-		{
-			return nullptr; // 復号失敗(壊れ/非対応)
-		}
-
-		Resource* raw{ IndexResource(std::move(resource)) };
-		RegisterImports(guid, header->imports); // 逆引き(DetachDependents)は成功ロードにのみ張る
-		_pathIndex[std::move(key)] = guid;
-		return raw;
-	}
-
-	ResourceManager::InvalidateResult ResourceManager::Invalidate(const Guid& guid)
-	{
-		_failedGuidLoads.erase(guid); // 未登録でも negative cache は解除(再試行を許す)
-		const auto it{ _resources.find(guid) };
+		const auto it{ _resources.find(id) };
 		if (it == _resources.end())
 		{
-			return {};
+			return { false, 0 };
 		}
 		Resource* resource{ it->second.release() }; // 所有を手放す(旧世代は残った参照が生かす=detach)
 		_resources.erase(it);
-		RemoveImports(guid); // detach した世代の imports を逆引きから外す(stale dependent 防止)
+		RemoveImports(id); // detach した世代の imports を逆引きから外す(stale dependent 防止)
 		const uint32_t typeId{ resource->TypeId() };
 		resource->_canonical = false;
 		if (resource->RefCount() == 0)
 		{
 			OnZeroRef(resource); // 誰も持っていなければ次の drain で回収
 		}
-		return InvalidateResult{ true, typeId };
+		return { true, typeId };
 	}
 
-	std::vector<ResourceManager::DetachedDependent> ResourceManager::DetachDependents(const Guid& guid)
+	//--- 構成 --------------------------------------------------------------------------------
+
+	void ResourceManager::RegisterAssetPath(const AssetId& assetId, std::u8string absolutePath)
 	{
-		if (!guid.IsValid())
+		const Guid& id{ assetId.value };
+		_catalog.Register(id, std::move(absolutePath)); // 後着優先(エディタが再送した場合は更新)
+		// negative cache 解除(再試行が透過的に成功し得る)。ロード済み/進行中の行は触らない。
+		if (const auto it{ _rows.find(id) }; it != _rows.end()
+			&& (it->second.state == ResourceState::FailedSelf || it->second.state == ResourceState::FailedDependency))
 		{
-			return {};
+			Row& row{ it->second };
+			row.state = ResourceState::Unknown;
+			++row.generation;
+			row.pendingHardDeps = 0;
+			row.hardDeps.clear();
 		}
-		const auto it{ _dependents.find(guid) };
-		if (it == _dependents.end())
+	}
+
+	AssetId ResourceManager::RegisterAssetFile(const char8_t* absolutePath)
+	{
+		const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(absolutePath) };
+		if (!header || !header->assetGuid.IsValid())
 		{
-			return {};
+			return AssetId{};
 		}
-		// Invalidate が逆引き索引を書き換えるため、対象を先にコピーしてから外す。
-		const std::vector<Guid> owners{ it->second.begin(), it->second.end() };
-		std::vector<DetachedDependent> detached{};
-		detached.reserve(owners.size());
-		for (const Guid& owner : owners)
+		RegisterAssetPath(AssetId{ header->assetGuid }, std::u8string{ absolutePath });
+		return AssetId{ header->assetGuid };
+	}
+
+	//--- 行状態機械 --------------------------------------------------------------------------
+
+	ResourceManager::Row& ResourceManager::GetOrCreateRow(const Guid& id)
+	{
+		return _rows.try_emplace(id).first->second;
+	}
+
+	ResourceState ResourceManager::GetState(const AssetId& assetId) const
+	{
+		const Guid& id{ assetId.value };
+		const auto it{ _rows.find(id) };
+		if (it == _rows.end())
 		{
-			if (const InvalidateResult result{ Invalidate(owner) }; result.detached)
+			return ResourceState::Unknown;
+		}
+		if (it->second.state == ResourceState::Queued)
+		{
+			// 観測専用の Queued/Loading 区別(worker が dequeue 済みなら Loading)。
+			if (const auto flight{ _async->inFlight.find(id) }; flight != _async->inFlight.end()
+				&& flight->second->started.load(std::memory_order_relaxed))
 			{
-				detached.push_back(DetachedDependent{ owner, result.typeId });
+				return ResourceState::Loading;
 			}
 		}
-		return detached;
+		return it->second.state;
 	}
 
-	void ResourceManager::RegisterGuidPath(const Guid& guid, std::u8string absolutePath)
+	uint32_t ResourceManager::AddReadyListener(ResourceReadyFn listener)
 	{
-		_catalog.Register(guid, std::move(absolutePath)); // 後着優先(エディタが再送した場合は更新)
-		_failedGuidLoads.erase(guid);                     // パス更新でロード失敗の negative cache を解除
+		const uint32_t token{ _nextListenerToken++ };
+		_readyListeners.emplace_back(token, std::move(listener));
+		return token;
 	}
 
-	ResourceLoadRequestPtr ResourceManager::RequestLoad(Span<const Guid> guids)
+	void ResourceManager::RemoveReadyListener(uint32_t token)
+	{
+		std::erase_if(_readyListeners, [token](const auto& entry) { return entry.first == token; });
+	}
+
+	void ResourceManager::QueueLoad(const Guid& id)
+	{
+		Row& row{ GetOrCreateRow(id) };
+		if (row.state != ResourceState::Unknown)
+		{
+			return;
+		}
+		const std::u8string* path{ _catalog.FindPath(id) };
+		if (path == nullptr)
+		{
+			SettleRow(id, row, ResourceState::FailedSelf); // 索引未登録(RegisterAssetPath 再送で解除)
+			return;
+		}
+		auto item{ std::make_shared<AsyncLoadState::PendingItem>() };
+		item->guid = id;
+		item->path = *path;
+		item->rowGeneration = row.generation;
+		_async->inFlight[id] = item; // Reload の再発行は最新 item で上書き(古い結果は世代で捨てる)
+		{
+			const std::scoped_lock lock{ _async->mutex };
+			_async->queued.push_back(std::move(item));
+		}
+		row.state = ResourceState::Queued;
+		_async->workCv.notify_all();
+	}
+
+	ResourceLoadRequestPtr ResourceManager::Load(Span<const AssetId> ids, LoadPolicy policy)
 	{
 		ResourceLoadRequestPtr request{ new ResourceLoadRequest{ *this } }; // ctor は private(friend)
-		uint32_t pending{ 0 };
-		bool queuedAny{ false };
-		for (const Guid& guid : guids)
+		request->_policy = policy;
+		request->_totalCount = static_cast<uint32_t>(ids.size());
+
+		uint32_t remaining{ 0 };
+		for (const AssetId& assetId : ids)
 		{
-			if (!guid.IsValid())
+			const Guid& id{ assetId.value };
+			if (!id.IsValid())
 			{
-				request->_failures.fetch_add(1, std::memory_order_relaxed);
+				request->_failures.emplace_back(assetId, ResourceState::FailedSelf);
 				continue;
 			}
-			if (const auto it{ _resources.find(guid) }; it != _resources.end())
+			// GetOrCreateRow/QueueLoad は _rows を再ハッシュし得るため、参照は毎周取り直す。
+			(void)GetOrCreateRow(id);
+			if (_rows.find(id)->second.state == ResourceState::Unknown)
+			{
+				QueueLoad(id);
+			}
+			Row& row{ _rows.find(id)->second };
+			switch (row.state)
+			{
+			case ResourceState::ReadyWithHardDeps:
+				SettleWaiter(id, request, true, row.state);
+				break;
+			case ResourceState::PayloadReady:
+				if (policy == LoadPolicy::SelfOnly)
+				{
+					SettleWaiter(id, request, true, row.state);
+				}
+				else
+				{
+					row.waiters.push_back(Row::Waiter{ request });
+					++remaining;
+				}
+				break;
+			case ResourceState::FailedSelf:
+				SettleWaiter(id, request, false, row.state);
+				break;
+			case ResourceState::FailedDependency:
+				// 自分の decode は成功している(正本あり)= SelfOnly は成功として扱う。
+				SettleWaiter(id, request, policy == LoadPolicy::SelfOnly, row.state);
+				break;
+			default: // Queued / Loading
+				row.waiters.push_back(Row::Waiter{ request });
+				++remaining;
+				break;
+			}
+		}
+		// SettleWaiter は _remaining を触らない(未カウント段階)。ここでまとめて確定する。
+		request->_remaining = remaining;
+		return request;
+	}
+
+	void ResourceManager::Prefetch(Span<const AssetId> ids)
+	{
+		for (const AssetId& assetId : ids)
+		{
+			const Guid& id{ assetId.value };
+			if (id.IsValid())
+			{
+				(void)GetOrCreateRow(id);
+				if (_rows.find(id)->second.state == ResourceState::Unknown)
+				{
+					QueueLoad(id);
+				}
+			}
+		}
+	}
+
+	void ResourceManager::SettleWaiter(
+		const Guid& id, const ResourceLoadRequestPtr& request, bool succeeded, ResourceState state)
+	{
+		if (succeeded)
+		{
+			if (const auto it{ _resources.find(id) }; it != _resources.end())
 			{
 				it->second->AddRef();
-				request->_pins.push_back(it->second.get()); // ロード済みは即ピン(終端)
+				request->_pins.push_back(it->second.get()); // ハンドル生存中は結果をピン
+			}
+		}
+		else
+		{
+			request->_failures.emplace_back(AssetId{ id }, state);
+		}
+	}
+
+	void ResourceManager::SettleRow(const Guid& id, Row& row, ResourceState terminal)
+	{
+		row.state = terminal;
+
+		// ① この行の終端を待つリクエストを発火する(SelfOnly の成功は PumpLoads が PayloadReady 時点で処理済み)。
+		std::vector<Row::Waiter> waiters{};
+		waiters.swap(row.waiters);
+		for (const Row::Waiter& waiter : waiters)
+		{
+			const bool succeeded{ terminal == ResourceState::ReadyWithHardDeps
+				|| (terminal == ResourceState::FailedDependency && waiter.request->_policy == LoadPolicy::SelfOnly) };
+			SettleWaiter(id, waiter.request, succeeded, terminal);
+			if (--waiter.request->_remaining == 0 && waiter.request->_callback)
+			{
+				waiter.request->_callback(); // 完了発火(ゲームスレッド)
+				waiter.request->_callback = nullptr;
+			}
+		}
+
+		// ② 親(この行を Hard 依存に持つ行)へ伝播する。
+		std::vector<Row::BackEdge> edges{};
+		edges.swap(row.dependentRows);
+		for (const Row::BackEdge& edge : edges)
+		{
+			const auto parentIt{ _rows.find(edge.parent) };
+			if (parentIt == _rows.end()
+				|| parentIt->second.generation != edge.parentGeneration
+				|| parentIt->second.state != ResourceState::PayloadReady)
+			{
+				continue; // Reload 等で世代が進んだ親には届けない(誤減算防止)
+			}
+			Row& parent{ parentIt->second };
+			if (terminal == ResourceState::ReadyWithHardDeps)
+			{
+				if (--parent.pendingHardDeps == 0)
+				{
+					SettleRow(edge.parent, parent, ResourceState::ReadyWithHardDeps);
+				}
+			}
+			else
+			{
+				SettleRow(edge.parent, parent, ResourceState::FailedDependency); // 失敗は閉包へ伝播
+			}
+		}
+
+		// ③ Ready 昇格をリスナー(binder の再解決トリガ)へ通知する。
+		if (terminal == ResourceState::ReadyWithHardDeps)
+		{
+			for (const auto& [token, listener] : _readyListeners)
+			{
+				listener(AssetId{ id }, row.typeId);
+			}
+		}
+	}
+
+	bool ResourceManager::WouldFormCycle(const Guid& from, const Guid& target) const
+	{
+		// Hard 循環は cook がエラーにする(本体 §4)— これはデータ破損に対するハング防止の検出。
+		// 未解決辺を持つのは PayloadReady の行だけなので、その hardDeps だけを辿れば足りる。
+		std::vector<Guid> stack{ from };
+		std::unordered_set<Guid> visited{};
+		while (!stack.empty())
+		{
+			const Guid current{ stack.back() };
+			stack.pop_back();
+			if (current == target)
+			{
+				return true;
+			}
+			if (!visited.insert(current).second)
+			{
 				continue;
 			}
-			if (const auto inFlightIt{ _async->inFlight.find(guid) }; inFlightIt != _async->inFlight.end())
+			if (const auto it{ _rows.find(current) }; it != _rows.end()
+				&& it->second.state == ResourceState::PayloadReady)
 			{
-				inFlightIt->second->waiters.push_back(request); // in-flight 共有(二重 decode しない)
-				++pending;
+				for (const Guid& dep : it->second.hardDeps)
+				{
+					stack.push_back(dep);
+				}
+			}
+		}
+		return false;
+	}
+
+	void ResourceManager::FanOutHardDeps(const Guid& id, Row& row)
+	{
+		// フェーズ 1: 依存行の準備(GetOrCreateRow/QueueLoad は _rows を再ハッシュし得るため、
+		// 親 row 参照へは触らずローカルに判定を溜める)。
+		const std::vector<Guid> deps{ row.hardDeps };
+		const uint32_t generation{ row.generation };
+		struct EdgePlan final { Guid dep{}; };
+		std::vector<EdgePlan> edges{};
+		bool anyFailed{ false };
+		for (const Guid& dep : deps)
+		{
+			if (!dep.IsValid() || dep == id)
+			{
 				continue;
 			}
-			const std::u8string* path{ _catalog.FindPath(guid) };
-			if (path == nullptr || _failedGuidLoads.contains(guid))
+			(void)GetOrCreateRow(dep);
+			if (_rows.find(dep)->second.state == ResourceState::Unknown)
 			{
-				request->_failures.fetch_add(1, std::memory_order_relaxed); // カタログ未登録/直近失敗
+				QueueLoad(dep);
+			}
+			const ResourceState depState{ _rows.find(dep)->second.state };
+			switch (depState)
+			{
+			case ResourceState::ReadyWithHardDeps:
+				break; // 既に Ready=数えない
+			case ResourceState::FailedSelf:
+			case ResourceState::FailedDependency:
+				anyFailed = true;
+				break;
+			case ResourceState::PayloadReady:
+				if (WouldFormCycle(dep, id))
+				{
+					ZEN_LOG(LogResourceManager, Error,
+						u8"Hard 依存の循環を検出(データ破損): {Low} → {DepLow}", id.low, dep.low);
+					anyFailed = true; // 閉包を FailedDependency へ(ハングさせない)
+					break;
+				}
+				[[fallthrough]];
+			default: // Queued / Loading / PayloadReady(合流待ち)
+				edges.push_back(EdgePlan{ dep });
+				break;
+			}
+		}
+
+		// フェーズ 2: 逆辺を張って counter を確定する(親 row は再取得)。
+		for (const EdgePlan& edge : edges)
+		{
+			_rows.find(edge.dep)->second.dependentRows.push_back(Row::BackEdge{ id, generation });
+		}
+		Row& parent{ _rows.find(id)->second };
+		if (anyFailed)
+		{
+			SettleRow(id, parent, ResourceState::FailedDependency);
+		}
+		else if (edges.empty())
+		{
+			SettleRow(id, parent, ResourceState::ReadyWithHardDeps);
+		}
+		else
+		{
+			parent.pendingHardDeps = static_cast<uint32_t>(edges.size());
+		}
+	}
+
+	void ResourceManager::EvictCpuBulk(const AssetId& assetId)
+	{
+		if (const auto it{ _resources.find(assetId.value) }; it != _resources.end()
+			&& it->second->SupportsBulkEviction())
+		{
+			it->second->EvictBulk();
+		}
+	}
+
+	ResourceLoadRequestPtr ResourceManager::EnsureCpuBulk(Span<const AssetId> ids)
+	{
+		ResourceLoadRequestPtr request{ new ResourceLoadRequest{ *this } };
+		request->_policy = LoadPolicy::SelfOnly;
+		request->_totalCount = static_cast<uint32_t>(ids.size());
+
+		uint32_t remaining{ 0 };
+		for (const AssetId& assetId : ids)
+		{
+			const Guid& id{ assetId.value };
+			const auto it{ _resources.find(id) };
+			if (it == _resources.end())
+			{
+				request->_failures.emplace_back(assetId, GetState(assetId)); // 未ロード(bulk 再取得の対象外)
+				continue;
+			}
+			if (it->second->HasBulkResident())
+			{
+				SettleWaiter(id, request, true, ResourceState::ReadyWithHardDeps); // 常駐済み=即成功
+				continue;
+			}
+			if (const auto flight{ _async->bulkInFlight.find(id) }; flight != _async->bulkInFlight.end())
+			{
+				flight->second->bulkWaiters.push_back(request); // in-flight 共有(二重 decode しない)
+				++remaining;
+				continue;
+			}
+			const std::u8string* path{ _catalog.FindPath(id) };
+			if (path == nullptr)
+			{
+				request->_failures.emplace_back(assetId, ResourceState::FailedSelf);
 				continue;
 			}
 			auto item{ std::make_shared<AsyncLoadState::PendingItem>() };
-			item->guid = guid;
+			item->guid = id;
 			item->path = *path;
-			item->waiters.push_back(request);
-			_async->inFlight.emplace(guid, item);
+			item->bulkRefetch = true;
+			item->bulkWaiters.push_back(request);
+			_async->bulkInFlight.emplace(id, item);
 			{
 				const std::scoped_lock lock{ _async->mutex };
 				_async->queued.push_back(std::move(item));
 			}
-			queuedAny = true;
-			++pending;
-		}
-		// waiters の消費(Drain)は本スレッドの仕事なので、store 前に完了が横入りすることはない。
-		request->_remaining.store(pending, std::memory_order_release);
-		if (queuedAny)
-		{
 			_async->workCv.notify_all();
+			++remaining;
 		}
+		request->_remaining = remaining;
 		return request;
 	}
 
-	void ResourceManager::DrainCompletedLoads()
+	void ResourceManager::PumpLoads()
 	{
 		std::vector<std::shared_ptr<AsyncLoadState::PendingItem>> batch{};
 		{
@@ -421,87 +678,139 @@ namespace zen
 		}
 		for (const std::shared_ptr<AsyncLoadState::PendingItem>& item : batch)
 		{
-			_async->inFlight.erase(item->guid);
-
-			const Resource* canonical{ nullptr };
-			if (!item->failed)
+			if (item->bulkRefetch)
 			{
-				if (const auto it{ _resources.find(item->decoded->SourceGuid()) }; it != _resources.end())
+				// EnsureCpuBulk: 行状態は変えず、正本へ bulk を引き取らせる(正本・ピン・GPU キャッシュ不変)。
+				_async->bulkInFlight.erase(item->guid);
+				const auto canonicalIt{ _resources.find(item->guid) };
+				const bool succeeded{ !item->failed && canonicalIt != _resources.end() };
+				if (succeeded)
 				{
-					canonical = it->second.get(); // 先着正本優先(同期ロードと競合した decode 結果は捨てる)
-					item->decoded.reset();
+					canonicalIt->second->AdoptBulk(*item->decoded);
 				}
-				else
+				for (const ResourceLoadRequestPtr& waiter : item->bulkWaiters)
 				{
-					const Guid guid{ item->decoded->SourceGuid() };
-					canonical = IndexResource(std::move(item->decoded));
-					RegisterImports(guid, item->imports);
-					_pathIndex[item->path] = guid;
-					// imports の後続ロード(waiter なし)。同期 preload と違いフレームをヒッチさせない。
-					for (const Guid& imported : item->imports)
+					SettleWaiter(item->guid, waiter, succeeded,
+						succeeded ? ResourceState::ReadyWithHardDeps : ResourceState::FailedSelf);
+					if (--waiter->_remaining == 0 && waiter->_callback)
 					{
-						if (imported.IsValid() && imported != guid)
-						{
-							QueueInternalLoad(imported);
-						}
+						waiter->_callback();
+						waiter->_callback = nullptr;
 					}
 				}
+				continue;
 			}
-			else
+			// 最新 item だけが inFlight に残っている(Reload の再発行が上書きする)。
+			if (const auto flight{ _async->inFlight.find(item->guid) }; flight != _async->inFlight.end()
+				&& flight->second.get() == item.get())
 			{
-				_failedGuidLoads.insert(item->guid); // RegisterGuidPath 再送/Invalidate で解除
+				_async->inFlight.erase(flight);
 			}
 
-			for (const ResourceLoadRequestPtr& waiter : item->waiters)
+			const auto rowIt{ _rows.find(item->guid) };
+			if (rowIt == _rows.end()
+				|| rowIt->second.generation != item->rowGeneration
+				|| rowIt->second.state != ResourceState::Queued)
 			{
-				if (canonical != nullptr)
+				continue; // Reload/リセットで世代が進んだ古い decode 結果は捨てる(再発行済み)
+			}
+
+			if (item->failed)
+			{
+				SettleRow(item->guid, rowIt->second, ResourceState::FailedSelf);
+				continue;
+			}
+
+			// 正本登録+逆引き(Reload 用)を張る。
+			const Guid guid{ item->decoded->SourceGuid() };
+			Resource* canonical{ IndexResource(std::move(item->decoded)) };
+			RegisterImports(guid, item->hardImports);
+
+			// IndexResource は _rows に触らないが、規約として参照は取り直す。
+			Row& row{ _rows.find(item->guid)->second };
+			row.typeId = canonical->TypeId();
+			row.hardDeps = item->hardImports;
+			row.state = ResourceState::PayloadReady;
+
+			// SelfOnly の waiter はこの時点で終端(成功)。WithHardDeps は合流待ちで残す。
+			std::vector<Row::Waiter> keep{};
+			std::vector<Row::Waiter> settled{};
+			for (Row::Waiter& waiter : row.waiters)
+			{
+				(waiter.request->_policy == LoadPolicy::SelfOnly ? settled : keep).push_back(std::move(waiter));
+			}
+			row.waiters = std::move(keep);
+			for (const Row::Waiter& waiter : settled)
+			{
+				SettleWaiter(item->guid, waiter.request, true, ResourceState::PayloadReady);
+				if (--waiter.request->_remaining == 0 && waiter.request->_callback)
 				{
-					canonical->AddRef();
-					waiter->_pins.push_back(canonical);
-				}
-				else
-				{
-					waiter->_failures.fetch_add(1, std::memory_order_relaxed);
-				}
-				if (waiter->_remaining.fetch_sub(1, std::memory_order_acq_rel) == 1 && waiter->_callback)
-				{
-					waiter->_callback(); // 完了発火(ゲームスレッド)
-					waiter->_callback = nullptr;
+					waiter.request->_callback();
+					waiter.request->_callback = nullptr;
 				}
 			}
-			item->waiters.clear();
+
+			// Hard 閉包の合流(fan-out)。0 依存なら即 Ready。
+			FanOutHardDeps(item->guid, _rows.find(item->guid)->second);
 		}
 	}
 
-	void ResourceManager::QueueInternalLoad(const Guid& guid)
+	std::vector<ResourceManager::ReloadedEntry> ResourceManager::Reload(const AssetId& assetId)
 	{
-		if (!guid.IsValid() || _resources.contains(guid) || _failedGuidLoads.contains(guid)
-			|| _async->inFlight.contains(guid))
+		const Guid& id{ assetId.value };
+		if (!id.IsValid())
 		{
-			return;
+			return {};
 		}
-		const std::u8string* path{ _catalog.FindPath(guid) };
-		if (path == nullptr)
+
+		// ① 対象と、それを import する全ロード済み正本を detach する(逆引きは detach で巻き戻る)。
+		std::vector<ReloadedEntry> entries{};
+		if (const auto [detached, typeId]{ DetachCanonical(id) }; detached)
 		{
-			return; // パス未登録は後着時の DetachDependents 経路に任せる
+			entries.push_back(ReloadedEntry{ assetId, typeId });
 		}
-		auto item{ std::make_shared<AsyncLoadState::PendingItem>() };
-		item->guid = guid;
-		item->path = *path;
-		_async->inFlight.emplace(guid, item);
+		if (const auto it{ _dependents.find(id) }; it != _dependents.end())
 		{
-			const std::scoped_lock lock{ _async->mutex };
-			_async->queued.push_back(std::move(item));
+			// DetachCanonical が逆引き索引を書き換えるため、対象を先にコピーしてから外す。
+			const std::vector<Guid> owners{ it->second.begin(), it->second.end() };
+			for (const Guid& owner : owners)
+			{
+				if (const auto [detached, typeId]{ DetachCanonical(owner) }; detached)
+				{
+					entries.push_back(ReloadedEntry{ AssetId{ owner }, typeId });
+				}
+			}
 		}
-		_async->workCv.notify_all();
+
+		// ② 行をリセットし、新世代の再ロードをキューへ積む(対象自身は未ロードでも再試行を積む=
+		//    negative cache 解除+パス後着の再解決)。待機中リクエスト/親逆辺は行に残り、新世代の
+		//    終端で発火する。世代番号で古い decode 結果・古い逆辺の誤減算を防ぐ。
+		auto resetAndQueue = [this](const Guid& target)
+		{
+			Row& row{ GetOrCreateRow(target) };
+			row.state = ResourceState::Unknown;
+			++row.generation;
+			row.pendingHardDeps = 0;
+			row.hardDeps.clear();
+			QueueLoad(target);
+		};
+		resetAndQueue(id);
+		for (const ReloadedEntry& entry : entries)
+		{
+			if (entry.id.value != id)
+			{
+				resetAndQueue(entry.id.value);
+			}
+		}
+		return entries;
 	}
 
 	void ResourceManager::WaitForRequest(const ResourceLoadRequest& request)
 	{
-		// ゲームスレッド専用: 完了適用(Drain)は本スレッドの仕事のため、ここで自前ポンプする。
+		// ゲームスレッド専用: 状態遷移(Pump)は本スレッドの仕事のため、ここで自前ポンプする。
 		while (!request.IsComplete())
 		{
-			DrainCompletedLoads();
+			PumpLoads();
 			if (request.IsComplete())
 			{
 				return;
@@ -518,30 +827,5 @@ namespace zen
 	void ResourceLoadRequest::Wait()
 	{
 		_owner->WaitForRequest(*this);
-	}
-
-	const Resource* ResourceManager::LoadResourceByGuid(const Guid& guid)
-	{
-		// ① 正本(2段キャッシュの上段)。
-		if (const auto it{ _resources.find(guid) }; it != _resources.end())
-		{
-			return it->second.get();
-		}
-		// ロード失敗の negative cache(毎フレーム収集からの再試行でディスクを叩き続けない)。
-		if (_failedGuidLoads.contains(guid))
-		{
-			return nullptr;
-		}
-		// ② カタログ登録済みパス → 通常ロード(path 索引+正本に載る)。
-		if (const std::u8string* path{ _catalog.FindPath(guid) })
-		{
-			const Resource* resource{ LoadResource(path->c_str()) };
-			if (resource == nullptr)
-			{
-				_failedGuidLoads.insert(guid); // 壊れ/型不一致。RegisterGuidPath の再登録で解除
-			}
-			return resource;
-		}
-		return nullptr;
 	}
 }

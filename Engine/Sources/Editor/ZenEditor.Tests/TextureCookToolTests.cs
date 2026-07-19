@@ -44,8 +44,10 @@ namespace ZenEditor.Tests
             AssetId id = AssetId.New();
             File.WriteAllBytes(_src, new AssetSerializer(types).Write(asset, id, editorMetadata: null));
 
-            // W/H を渡さない(ツールが payload から読む)。format=rgba8 で決定的(bulk = 4*4*4 = 64B)。
-            int exit = RunTool(exe, "--in", _src, "--out", _cooked, "--format", "rgba8");
+            // v2: W/H は C# 側(TextureCooker.BuildCommand)が CLI で渡す契約(source payload は
+            // FieldTagged 化で native から読めない=読ませない)。format=rgba8 で決定的(bulk = 4*4*4 = 64B)。
+            int exit = RunTool(exe, "--in", _src, "--out", _cooked, "--format", "rgba8",
+                "--width", "4", "--height", "4");
             Assert.Equal(0, exit);
             Assert.True(File.Exists(_cooked));
 

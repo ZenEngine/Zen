@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 
 namespace ZenEditor.Core.Assets
 {
@@ -7,6 +9,14 @@ namespace ZenEditor.Core.Assets
     /// クック1回分の入力(path-first・ヘッドレス)。入力は <see cref="AssetFilePath"/>(.znasset)、出力は
     /// <see cref="OutputPath"/>(ドライバが命名/配置を決めて渡す 1 ファイル)。in-proc/外部とも OutputPath へ書く。
     /// 識別子(AssetId)は必要なら header から読む。<see cref="AssetImportContext"/> と対の最小コンテキスト。
+    ///
+    /// <para>
+    /// **依存の自動記録**(AssetSystemV2 §6): 出力へ内容が焼き込まれる他ソースは、cooker が直接
+    /// 開かず <see cref="OpenSource"/> / <see cref="OpenDependencySource"/> を通す。開いた瞬間に
+    /// SourceDependency として記録され、cook マニフェスト(鮮度判定)と BuildKey(派生キャッシュ)へ
+    /// 自動で入る — 手動申告(旧 BakedSources)は存在しない=申告忘れによる silent stale が構造的に起きない。
+    /// 参照(Guid を焼くだけの mesh/material)は記録**しない**(参照先が変わっても cooked は正しいまま)。
+    /// </para>
     /// </summary>
     public sealed class AssetCookContext
     {
@@ -18,6 +28,51 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>クック設定(reflected)。null は既定。</summary>
         public object? Options { get; init; }
+
+        /// <summary>AssetId → ソース .znasset 実パスの解決(ドライバ注入。<see cref="OpenDependencySource"/> 用)。</summary>
+        public Func<AssetId, string?>? DependencyPathResolver { get; init; }
+
+        private readonly List<CookSourceDependency> _sourceDependencies = new();
+
+        /// <summary>cook 中に開かれた(=内容が出力へ影響する)ソース依存。ドライバがマニフェストへ書く。</summary>
+        public IReadOnlyList<CookSourceDependency> SourceDependencies => _sourceDependencies;
+
+        /// <summary>
+        /// 焼き込みソースを読む(読み+SourceDependency 記録)。ネストデータや include 等、
+        /// **中身が出力へ入る**ファイルは必ずここを通すこと。
+        /// </summary>
+        public byte[] OpenSource(string absolutePath)
+        {
+            byte[] bytes = File.ReadAllBytes(absolutePath);
+            RecordDependency(absolutePath);
+            return bytes;
+        }
+
+        /// <summary>
+        /// 焼き込み対象の他アセットのソースパスを解決する(解決+SourceDependency 記録)。
+        /// 読み自体は呼び手のチャネル(serializer/専用 loader)でよい — 記録が目的。
+        /// 未解決(未登録 id)は null(cooker がエラーにするか既定で続行するかを決める)。
+        /// </summary>
+        public string? OpenDependencySource(AssetId id)
+        {
+            string? path = DependencyPathResolver?.Invoke(id);
+            if (!string.IsNullOrEmpty(path) && File.Exists(path))
+            {
+                RecordDependency(path);
+                return path;
+            }
+            return null;
+        }
+
+        private void RecordDependency(string absolutePath)
+        {
+            string full = Path.GetFullPath(absolutePath);
+            if (_sourceDependencies.Any(d => string.Equals(d.Path, full, StringComparison.OrdinalIgnoreCase)))
+            {
+                return;
+            }
+            _sourceDependencies.Add(new CookSourceDependency(full, CookManifest.HashFileHex(full)));
+        }
     }
 
     /// <summary>クック結果は状態のみ(成果物は <see cref="AssetCookContext.OutputPath"/> のファイル)。</summary>
@@ -68,23 +123,6 @@ namespace ZenEditor.Core.Assets
         /// </summary>
         string CacheStamp => "1";
 
-        /// <summary>
-        /// **出力へ内容が焼き込まれる**他のソースファイル(絶対パス)。cook キーに内容ハッシュが混ざる。
-        ///
-        /// <para>
-        /// 参照(<see cref="AssetCookResult.Dependencies"/>)との違いが肝: 参照は Guid を焼くだけなので、
-        /// 参照先が変わっても cooked は正しいまま(再 cook 不要)。一方これは**中身を取り込む**ソース ──
-        /// 例: Prefab のネスト(内側 Prefab のエンティティが外側の cooked に展開される)。
-        /// 宣言しないと、内側を編集しても外側のソースが不変なので **cooked が静かに stale になる**。
-        /// </para>
-        ///
-        /// <para>
-        /// cook キーは cook の**前**に計算されるので、ここも cook せずに答える(ソースを読んで参照を辿るだけ)。
-        /// 既定は空(ほとんどの cooker は他ソースを焼き込まない)。
-        /// </para>
-        /// </summary>
-        IReadOnlyList<string> BakedSources(string assetFilePath) => Array.Empty<string>();
-
         object? CreateDefaultOptions();
     }
 
@@ -119,13 +157,6 @@ namespace ZenEditor.Core.Assets
         /// インターフェースの既定実装のままだと派生の宣言が interface dispatch に乗らないため。
         /// </summary>
         public virtual string CacheStamp => "1";
-
-        /// <summary>
-        /// <see cref="IAssetCooker.BakedSources"/> の既定(空)。中身を焼き込む cooker(Prefab のネスト等)は
-        /// override する。基底で virtual にしているのは CacheStamp と同じ理由(インターフェースの既定実装の
-        /// ままだと派生の宣言が interface dispatch に乗らない)。
-        /// </summary>
-        public virtual IReadOnlyList<string> BakedSources(string assetFilePath) => Array.Empty<string>();
 
         public virtual object? CreateDefaultOptions() => null;
 

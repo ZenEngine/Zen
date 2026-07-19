@@ -1,0 +1,71 @@
+#pragma once
+#include "../Common/HzbPass.h"
+#include <ZnRenderer/RendererApi.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/HistoryTexture.h>
+#include <ZnRhi/RhiFwd.h>
+#include <ZnRhi/RhiTypes.h>
+#include <cstdint>
+
+namespace zen
+{
+	class RenderGraph;
+	class RenderView;
+	class PsoCache;
+	class ShaderLibrary;
+
+	/** SSR の入力(G-Buffer 一式)。 */
+	struct SsrInputs final
+	{
+		RGTextureHandle depth{};
+		RGTextureHandle normal{};
+		RGTextureHandle roughnessMetallic{};
+	};
+
+	/**
+	* Stochastic Screen-Space Reflections。構成と出典は Ssr.slang 冒頭を参照
+	* (VNDF レイ + Hi-Z 走査 + 近傍レイ再利用 + テンポラル蓄積)。
+	*
+	* 出力(rgb=放射輝度, a=信頼度)はライティングが**反射の最上層**として合成する
+	* (信頼度 lerp。外れたらローカルプローブ → スカイへフォールバック)。
+	*
+	* 色ソースは**前フレームの最終 HDR**(1 フレーム遅れの標準トリック): フレーム末に
+	* <see cref="AddSceneColorCapture"/> がシーンカラーを履歴へコピーし、翌フレームの resolve が
+	* 交点の再投影位置で引く。AddPasses が有効な出力を返したフレームは**必ず** capture も呼ぶこと
+	* (履歴 cur の書き込み契約)。
+	*/
+	class ZNRENDERER_API SsrPass final
+	{
+	public:
+		SsrPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);
+
+		SsrPass(const SsrPass&) = delete;
+		SsrPass& operator=(const SsrPass&) = delete;
+
+		/**
+		* SSR 一式(Hi-Z 生成 → trace → resolve → temporal)を積み、SSR term(RGBA16F)を返す。
+		* 前フレーム色が未確定(初回/リサイズ)は無効ハンドル = 呼び出し側はライティングへ渡さない。
+		* 返り値が有効なら同一フレームで AddSceneColorCapture を必ず呼ぶこと。
+		*/
+		[[nodiscard]] RGTextureHandle AddPasses(RenderGraph& graph, const RenderView& view,
+			const SsrInputs& inputs, uint32_t width, uint32_t height);
+
+		/** フレーム末: 最終 HDR シーンカラーを色履歴へコピーする(翌フレームの SSR 色ソース)。 */
+		void AddSceneColorCapture(RenderGraph& graph, RGTextureHandle sceneColor,
+			uint32_t width, uint32_t height);
+
+	private:
+		rhi::Device& _device;
+		rhi::PipelineHandle _tracePipeline{};
+		rhi::PipelineHandle _resolvePipeline{};
+		rhi::PipelineHandle _temporalPipeline{};
+		rhi::PipelineHandle _copyColorPipeline{};
+
+		HzbPass _hzb; // SSR 専用の Hi-Z 生成(SPD atomic は同一グラフ内で共有不可 = 専用実体)
+
+		HistoryTexture _colorHistory;  // 前フレーム最終 HDR(resolve の色ソース)
+		HistoryTexture _ssrHistory;    // SSR テンポラル蓄積
+		HistoryTextureHandles _frameColorHistory{}; // 今グラフの import 結果(AddPasses → capture で共有)
+		bool _colorHistoryImported{ false };
+	};
+}

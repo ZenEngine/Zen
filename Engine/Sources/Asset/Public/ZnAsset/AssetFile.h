@@ -9,16 +9,20 @@
 #include <vector>
 
 /**
-* アセットファイル形式 (ZNAS v1)。
+* アセットファイル形式 (ZNAS v2。AssetSystemV2 §4)。
 *
 * レイアウトは C# 側 `ZenEditor.Core/Assets/AssetFile.cs` と**完全一致**(little-endian・固定幅・暗黙パディングなし):
 *
-*   [エンベロープ 112B] magic 'ZNAS' / formatVersion / flags / headerSize
-*                       / assetGuid(16B=Low,High) / assetTypeId / schemaVersion
+*   [エンベロープ 112B] magic 'ZNAS' / formatVersion=2 / flags(HasBulk/Product) / headerSize
+*                       / assetGuid(16B=Low,High) / assetTypeId / schemaVersion(product では ProductVersion)
 *                       / inputHash(32B) / payloadHash(32B) / sectionCount / reserved
 *   [セクションディレクトリ] sectionCount × 32B { tag / flags / codec / offset / size / rawSize }
-*   [セクション本体] 順序: Imports → SoftRefs → BulkIndex → Debug → Thumbnail → Payload(常に最後)
-*       Imports/SoftRefs : Guid(16B) × n
+*   [セクション本体] 順序: ImportMap → ExportMap → RegistryMeta → CustomVersions
+*                        → BulkIndex → Debug → Thumbnail → Payload(常に最後)
+*       ImportMap        : AssetImportRow(24B) × n … v1 の Imports/SoftRefs を RefKind 付き単一表に統合
+*       ExportMap        : AssetExportRow(32B) × n … パッケージ内オブジェクト表(単一型は 1 行 subId=0)
+*       RegistryMeta     : FieldId タグ付き blob(名前等。payload を開かないブラウズ用)
+*       CustomVersions   : { systemId u32, version u32 } × n
 *       BulkIndex        : DiskChunkRef(48B) × n
 *       Debug            : UTF-8 バイト列(エディタ用メタ)
 *       Payload          : 不透明バイト列(タグ付き等)。headerSize 以降・末尾側
@@ -32,13 +36,55 @@ namespace zen
 	/** セクション種別(C# AssetSectionTag と一致)。 */
 	enum class AssetSectionTag : uint32_t
 	{
-		Imports = 1,
-		SoftRefs = 2,
+		// 1 = v1 Imports / 2 = v1 SoftRefs(廃止・tombstone。番号は再利用しない)
 		BulkIndex = 3,
 		Debug = 4,
 		Payload = 5,
 		Thumbnail = 6,
+		ImportMap = 7,
+		ExportMap = 8,
+		RegistryMeta = 9,
+		CustomVersions = 10,
 	};
+
+	/** 参照の種別(C# AssetRefKind と一致)。 */
+	enum class AssetRefKind : uint8_t
+	{
+		Hard = 0,      // ロード時に閉包へ含める
+		Soft = 1,      // identity のみ保持(自動ロードしない)
+		Streaming = 2, // residency manager 経由(予約)
+		EditorOnly = 3, // cook で strip される
+	};
+
+	/** ImportMap の 1 行(24B)。 */
+	struct AssetImportRow final
+	{
+		Guid guid{};
+		uint32_t expectedTypeId{ 0 };
+		AssetRefKind kind{ AssetRefKind::Hard };
+		uint8_t pad[3]{};
+	};
+	static_assert(sizeof(AssetImportRow) == 24);
+
+	/** ExportMap の 1 行(32B)。dataOffset/Size は Payload セクション内相対。 */
+	struct AssetExportRow final
+	{
+		uint32_t subId{ 0 };
+		uint32_t typeId{ 0 };
+		uint32_t outerSubId{ 0 };
+		uint32_t flags{ 0 };
+		uint64_t dataOffset{ 0 };
+		uint64_t dataSize{ 0 };
+	};
+	static_assert(sizeof(AssetExportRow) == 32);
+
+	/** CustomVersions の 1 行(8B)。 */
+	struct AssetCustomVersionRow final
+	{
+		uint32_t systemId{ 0 };
+		uint32_t version{ 0 };
+	};
+	static_assert(sizeof(AssetCustomVersionRow) == 8);
 
 	/** bulk チャンクの圧縮コーデック(C# AssetCodec と一致)。 */
 	enum class AssetCodec : uint16_t
@@ -79,16 +125,36 @@ namespace zen
 		/** payload のルート型(TypeInfo の TypeId)。 */
 		uint32_t assetTypeId{ 0 };
 
-		/** payload のスキーマバージョン。 */
+		/** payload のスキーマバージョン(product パッケージでは ProductVersion)。 */
 		uint32_t schemaVersion{ 0 };
 
-		std::vector<Guid> imports{};
-		std::vector<Guid> softReferences{};
+		/** cooked product コンテナなら true(flags の Product ビット)。 */
+		bool isProduct{ false };
+
+		std::vector<AssetImportRow> imports{};
+		std::vector<AssetExportRow> exports{};
+		std::vector<AssetCustomVersionRow> customVersions{};
+		std::vector<std::byte> registryMeta{};
 		std::vector<BulkChunkRef> bulkChunks{};
 
 		// 読み込み時のみ設定: Payload セクションのファイル内位置(本体は遅延読み)。
 		uint64_t payloadOffset{ 0 };
 		uint64_t payloadLength{ 0 };
+
+		/** ロード fan-out に使う Hard 参照の Guid 列(ImportMap から抽出)。 */
+		[[nodiscard]] std::vector<Guid> HardImportGuids() const
+		{
+			std::vector<Guid> result{};
+			result.reserve(imports.size());
+			for (const AssetImportRow& row : imports)
+			{
+				if (row.kind == AssetRefKind::Hard)
+				{
+					result.push_back(row.guid);
+				}
+			}
+			return result;
+		}
 	};
 
 	/**

@@ -74,6 +74,8 @@ namespace zen::rhi::d3d12
 		{ DXGI_FORMAT_BC5_UNORM,             DXGI_FORMAT_BC5_UNORM,             DXGI_FORMAT_UNKNOWN,            DXGI_FORMAT_BC5_UNORM },             // Bc5Rg_Unorm
 		{ DXGI_FORMAT_BC6H_SF16,             DXGI_FORMAT_BC6H_SF16,             DXGI_FORMAT_UNKNOWN,            DXGI_FORMAT_BC6H_SF16 },             // Bc6HRgb_Float
 		{ DXGI_FORMAT_BC7_UNORM,             DXGI_FORMAT_BC7_UNORM,             DXGI_FORMAT_UNKNOWN,            DXGI_FORMAT_BC7_UNORM_SRGB },        // Bc7Rgba_Unorm
+		{ DXGI_FORMAT_BC6H_UF16,             DXGI_FORMAT_BC6H_UF16,             DXGI_FORMAT_UNKNOWN,            DXGI_FORMAT_BC6H_UF16 },             // Bc6HRgb_Ufloat
+		{ DXGI_FORMAT_R32G32B32A32_UINT,     DXGI_FORMAT_R32G32B32A32_UINT,     DXGI_FORMAT_R32G32B32A32_UINT,  DXGI_FORMAT_R32G32B32A32_UINT },     // R32G32B32A32_Uint
 	};
 	static_assert(std::size(FormatTable) == static_cast<size_t>(TextureFormat::Count), "TextureFormat table size mismatch");
 
@@ -171,6 +173,11 @@ namespace zen::rhi::d3d12
 		{
 			sync |= D3D12_BARRIER_SYNC_EXECUTE_INDIRECT;
 			d3d12Access |= D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT;
+		}
+		if (has(PipelineAccess::CbvGraphics))
+		{
+			sync |= D3D12_BARRIER_SYNC_ALL_SHADING;
+			d3d12Access |= D3D12_BARRIER_ACCESS_CONSTANT_BUFFER;
 		}
 		if (has(PipelineAccess::Rtv))
 		{

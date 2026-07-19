@@ -79,7 +79,7 @@ namespace zen
 	}
 
 	CascadeFitOutput FitCascades(const CascadeFitParams& params, const ShadowCascadeFitSettings& settings,
-		float rangeNear, float rangeFar)
+		float rangeNear, float rangeFar, float guardFar)
 	{
 		CascadeFitOutput output{};
 
@@ -101,15 +101,23 @@ namespace zen
 		const Vector3f lightBack{ -lightForward.GetX(), -lightForward.GetY(), -lightForward.GetZ() };
 
 		// ---- practical split scheme(log/uniform を splitLambda でブレンド)。 ----
+		// ガードカスケード(ヘッダ doc 参照): guardFar > rangeFar なら最終段を [rangeFar, guardFar] の
+		// ガードにし、タイトな分割は残りの段で行う(SDSM の readback 遅延中の範囲外受光面を救う)。
 		constexpr uint32_t kCount{ CascadeFitOutput::kMaxCascades };
+		const bool useGuard{ guardFar > rangeFar * 1.001f };
+		const uint32_t fittedCount{ useGuard ? kCount - 1 : kCount };
 		float splits[kCount + 1]{};
 		splits[0] = rangeNear;
-		for (uint32_t i{ 1 }; i <= kCount; ++i)
+		for (uint32_t i{ 1 }; i <= fittedCount; ++i)
 		{
-			const float t{ static_cast<float>(i) / static_cast<float>(kCount) };
+			const float t{ static_cast<float>(i) / static_cast<float>(fittedCount) };
 			const float logSplit{ rangeNear * std::pow(rangeFar / rangeNear, t) };
 			const float uniformSplit{ rangeNear + (rangeFar - rangeNear) * t };
 			splits[i] = settings.splitLambda * logSplit + (1.0f - settings.splitLambda) * uniformSplit;
+		}
+		if (useGuard)
+		{
+			splits[kCount] = guardFar; // 最終段 = ガード([rangeFar, 全シャドウ距離])
 		}
 		for (uint32_t i{ 0 }; i < kCount; ++i)
 		{

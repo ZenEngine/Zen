@@ -302,48 +302,8 @@ TEST(MeshletCookTest, AssetFileV3RoundTripsMeshletsAndCullInfo)
 		mesh.meshletCullInfo.size() * sizeof(MeshletCullInfo)));
 }
 
-TEST(MeshletCookTest, AssetFileV1ReadsAsLegacy)
-{
-	// 旧 writer(schema v1・bulk 2 本)を再現したファイルが meshlet 空で読めること(後方互換)。
-	RenderMeshData mesh{ MakeGridMesh(4, 4) };
-
-	BinaryWriter writer{ 1 };
-	uint32_t vertexCount{ static_cast<uint32_t>(mesh.vertices.size()) };
-	uint32_t indexCount{ static_cast<uint32_t>(mesh.indices.size()) };
-	uint32_t vertexStride{ static_cast<uint32_t>(sizeof(StaticMeshVertex)) };
-	writer(vertexCount, indexCount, vertexStride);
-	float bounds[6]{ 0.0f, 0.0f, 0.0f, 4.0f, 0.0f, 4.0f };
-	for (float& component : bounds)
-	{
-		writer(component);
-	}
-	std::vector<StaticMeshSubMesh> subMeshes{ mesh.subMeshes };
-	writer(subMeshes);
-
-	const Span<const std::byte> bulks[2]{
-		{ reinterpret_cast<const std::byte*>(mesh.vertices.data()), mesh.vertices.size() * sizeof(StaticMeshVertex) },
-		{ reinterpret_cast<const std::byte*>(mesh.indices.data()), mesh.indices.size() * sizeof(uint32_t) },
-	};
-	AssetFileHeader header{};
-	header.assetGuid = Guid::Generate();
-	header.assetTypeId = kStaticMeshAssetTypeId;
-	header.schemaVersion = 1;
-
-	const std::filesystem::path file{
-		std::filesystem::temp_directory_path() / L"ZenMeshletCookTest_v1.znasset" };
-	ASSERT_TRUE(SaveAssetFile(file.u8string().c_str(), header,
-		Span<const std::byte>{ writer.GetData() }, Span<const Span<const std::byte>>{ bulks, 2 }));
-
-	RenderMeshData loaded{};
-	ASSERT_TRUE(ReadMeshAssetFile(file.u8string().c_str(), loaded));
-	std::filesystem::remove(file);
-
-	EXPECT_EQ(loaded.vertices.size(), mesh.vertices.size());
-	EXPECT_EQ(loaded.indices, mesh.indices);
-	EXPECT_TRUE(loaded.meshlets.empty());
-	EXPECT_TRUE(loaded.meshletLods.empty());
-
-}
+// (旧 v1 レガシー読みテストは削除: AssetSystemV2 N5 で payload は product blob 一本化。
+//  旧形式は ProductVersion 不一致で Open 失敗 = 元ソースから再 import が正)。
 
 // DAG 品質メトリクス: 128v/128t 化+位置 remap グルーピング(UV シーム同一視)で、密メッシュの DAG が
 // 「収束し(root が少ない)・粗クラスタが十分積まれ・微小クラスタが出ない」ことを実測で主張する

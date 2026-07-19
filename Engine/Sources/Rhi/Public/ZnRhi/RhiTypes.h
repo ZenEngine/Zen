@@ -146,8 +146,10 @@ namespace zen::rhi
 		Bc3Rgba_Unorm, // DXT5
 		Bc4R_Unorm,
 		Bc5Rg_Unorm,
-		Bc6HRgb_Float,
+		Bc6HRgb_Float,  // BC6H SF16(符号付き half)
 		Bc7Rgba_Unorm,
+		Bc6HRgb_Ufloat, // BC6H UF16(符号なし half。ランタイム BC6H 圧縮の出力。末尾追記=既存値保存)
+		R32G32B32A32_Uint, // uint4(BC ブロック中間テクスチャ等。末尾追記=既存値保存)
 
 		Count
 	};
@@ -208,6 +210,10 @@ namespace zen::rhi
 		// Read はシェーダの RayQuery からの参照。
 		AccelStructBuild = 1 << 13,
 		AccelStructRead = 1 << 14,
+
+		// グラフィックスの定数バッファ読み(root CBV)。GPU 生成の定数(SDSM の GPU フィット等)を
+		// b1 等で読むパスの依存宣言用(SRV 扱いだと enhanced barriers のアクセス種別が合わない)。
+		CbvGraphics = 1 << 15,
 	};
 	ZEN_IMPLEMENT_FLAG_OPERATORS(PipelineAccess)
 

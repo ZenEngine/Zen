@@ -89,14 +89,18 @@ namespace zen
 
 	bool UiLayoutHost::LoadAsset(ResourceManager& resources, const PathView path)
 	{
-		const TResourcePtr<ResUiLayout> layout{ resources.Load<ResUiLayout>(path.data()) };
+		// path しか無い供給(起動引数): envelope から identity を読んで登録し、id でロードする
+		// (path はランタイム API の identity ではない=AssetSystemV2)。
+		const AssetId id{ resources.RegisterAssetFile(path.data()) };
+		const TResourcePtr<ResUiLayout> layout{ id.IsValid()
+			? resources.LoadSync<ResUiLayout>(id) : TResourcePtr<ResUiLayout>{} };
 		if (!layout.IsValid())
 		{
 			_lastError = String{ u8"ResUiLayout をロードできない" };
 			ZEN_LOG(LogUiLayout, Error, u8"UI 資産をロードできない: {Path}", path.data());
 			return false;
 		}
-		_watchedPath = Path{};	// cooked 経路の再読込は ResourceManager の Invalidate 側で駆動する
+		_watchedPath = Path{};	// cooked 経路の再読込は ResourceManager の Reload 側で駆動する
 
 		// cooked = ID駆動のタグ付きバイナリ。**JSON パースは走らない**(シッピングの経路)。
 		String error{};

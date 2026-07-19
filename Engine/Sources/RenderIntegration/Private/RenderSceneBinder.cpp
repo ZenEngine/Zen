@@ -5,6 +5,7 @@
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/WorldTransform.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
+#include <ZnEngine/Components/SkinnedMeshComponent.h>
 #include <ZnEngine/Components/LightComponent.h>
 #include <ZnEngine/Components/PointLightComponent.h>
 #include <ZnEngine/Components/SpotLightComponent.h>
@@ -13,7 +14,11 @@
 #include <ZnEngine/Components/ReflectionProbeComponent.h>
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
+#include <ZnEngine/Assets/ResSkinnedMesh.h>
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnMeshCook/SkinnedMesh.h> // SkinnedRenderMeshData(境界の読み)
+#include <ZnRenderer/SkinnedMeshRenderResource.h>
+#include <ZnEngine/Animation/WorldAnimationAttachment.h>
 #include <ZnRenderer/ReflectionProbeFeature.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnCore/Logging/Log.h>
@@ -35,6 +40,7 @@ namespace zen
 		RenderResourceBridge& bridge)
 		: _world{ world }
 		, _meshFeature{ scene.GetMeshFeature() }
+		, _skinningFeature{ scene.GetSkinningFeature() }
 		, _pointLights{ scene.GetPointLightFeature() }
 		, _spotLights{ scene.GetSpotLightFeature() }
 		, _directionalLights{ scene.GetDirectionalLightFeature() }
@@ -44,12 +50,32 @@ namespace zen
 		, _bridge{ bridge }
 	{
 		_world.AddObserver(*this); // 直接操作(destroy/detach)の自動後始末(解除は dtor=RAII)
+		// 非同期ロードの完了(ReadyWithHardDeps 昇格)で消費側を再解決する(fallback → 完成の遷移)。
+		_resourceReadyToken = _resources.AddReadyListener(
+			[this](const AssetId& id, uint32_t typeId) { OnResourceReady(id.value, typeId); });
 	}
 
 	RenderSceneBinder::~RenderSceneBinder()
 	{
+		_resources.RemoveReadyListener(_resourceReadyToken);
 		_world.RemoveObserver(*this);
 		Reset(); // features より先に破棄される前提(EngineLoop の Shutdown 順)で handle を返しておく
+	}
+
+	void RenderSceneBinder::OnResourceReady(const Guid& id, uint32_t typeId)
+	{
+		// Hard 閉包込みの Ready なので、ここで再解決すれば参照(material→texture 等)は必ずヒットする。
+		if (typeId == ResMaterial::kTypeId)
+		{
+			InvalidateMaterial(id);        // reload なら結線を引き直す(初回は結線なし=no-op)
+			RetryUnresolvedMeshes();       // 初回解決待ちのメッシュ slot を完成させる
+		}
+		else if (typeId == ResStaticMesh::kTypeId || typeId == ResSkinnedMesh::kTypeId)
+		{
+			ResyncAllStaticMeshEntities(); // Sync(Skinned)Mesh の staleness 規則が新世代へ差し替える
+			RetryUnresolvedMeshes();
+		}
+		// texture: 参照側 material の Ready が別途届く(hard 依存)のでここでは何もしない。
 	}
 
 	void RenderSceneBinder::OnEntityDestroyed(EntityId id, Entity& /*entity*/)
@@ -162,7 +188,7 @@ namespace zen
 				_skyAtmosphere.ClearParameters();
 				break;
 			case ComponentBinding::Kind::ReflectionProbe:
-				_reflectionProbe.Clear();
+				_reflectionProbe.ReleaseProbe(binding.reflectionProbe);
 				break;
 			}
 		}
@@ -177,7 +203,8 @@ namespace zen
 		std::vector<uint64_t> entityRaws{};
 		for (const auto& [componentId, binding] : _components)
 		{
-			if (binding.kind == ComponentBinding::Kind::StaticMesh && binding.unresolvedRefs
+			if ((binding.kind == ComponentBinding::Kind::StaticMesh
+					|| binding.kind == ComponentBinding::Kind::SkinnedMesh) && binding.unresolvedRefs
 				&& std::find(entityRaws.begin(), entityRaws.end(), binding.entityRaw) == entityRaws.end())
 			{
 				entityRaws.push_back(binding.entityRaw);
@@ -200,6 +227,10 @@ namespace zen
 		{
 			return SyncMesh(*meshComponent, transform, entityRaw);
 		}
+		if (SkinnedMeshComponent* skinnedComponent{ Cast<SkinnedMeshComponent>(&component) })
+		{
+			return SyncSkinnedMesh(*skinnedComponent, transform, entityRaw);
+		}
 		if (LightComponent* light{ Cast<LightComponent>(&component) })
 		{
 			SyncLight(*light, translation, rotation, entityRaw);
@@ -212,7 +243,7 @@ namespace zen
 		}
 		if (ReflectionProbeComponent* reflectionProbe{ Cast<ReflectionProbeComponent>(&component) })
 		{
-			SyncReflectionProbe(*reflectionProbe, translation, entityRaw);
+			SyncReflectionProbe(*reflectionProbe, translation, rotation, entityRaw);
 			return true;
 		}
 		return false; // 描画に関与しない component(TransformComponent 等)は追跡しない
@@ -230,7 +261,7 @@ namespace zen
 		TResourcePtr<ResStaticMesh> mesh{ component.Mesh() };
 		if (mesh.AssetId().IsValid())
 		{
-			TResourcePtr<ResStaticMesh> fresh{ _resources.LoadByGuid<ResStaticMesh>(mesh.AssetId()) };
+			TResourcePtr<ResStaticMesh> fresh{ _resources.TryGet<ResStaticMesh>(AssetId{ mesh.AssetId() }) };
 			if (fresh && fresh.Get() != mesh.Get())
 			{
 				const bool firstResolve{ !mesh.IsValid() };
@@ -241,7 +272,11 @@ namespace zen
 			}
 			else if (!fresh)
 			{
-				unresolved = true; // 未登録/ロード失敗。手持ちがあれば旧世代のまま描き続ける(keep-old)
+				// 未ロード: 非同期ロードを依頼し(行ベースで冪等)、Ready 通知で再同期する。
+				// 手持ちがあれば旧世代のまま描き続ける(keep-old)。
+				const AssetId missing{ mesh.AssetId() };
+				_resources.Prefetch(Span<const AssetId>{ &missing, 1 });
+				unresolved = true;
 			}
 		}
 
@@ -305,20 +340,27 @@ namespace zen
 		for (uint32_t slot{ 0 }; slot < slotCount && slot < overrideCount; ++slot)
 		{
 			TResourcePtr<ResMaterial> material{ overrides[slot] };
-			if (!material && material.AssetId().IsValid())
+			if (material.AssetId().IsValid())
 			{
-				material = _resources.LoadByGuid<ResMaterial>(material.AssetId());
-				if (material)
+				// mesh と同じ staleness 規則: 常に正本を引き、差し替わっていれば書き戻す(reload 追従)。
+				TResourcePtr<ResMaterial> fresh{ _resources.TryGet<ResMaterial>(AssetId{ material.AssetId() }) };
+				if (fresh && fresh.Get() != material.Get())
 				{
+					const bool firstResolve{ !material.IsValid() };
+					material = std::move(fresh);
 					overrides[slot] = material;
 					// slotCount(メッシュの materialSlot 総数)を併記: override は該当 slot の submesh にだけ効く。
 					ZEN_LOG(LogRenderSceneBinder, Info,
-						u8"Material を解決しました: slot={Slot}/{SlotCount} guid={Guid}",
+						u8"Material を{Action}しました: slot={Slot}/{SlotCount} guid={Guid}",
+						firstResolve ? u8"解決" : u8"差し替え(reload)",
 						slot, slotCount, material.AssetId().ToString().GetData());
 				}
-				else
+				else if (!fresh && !material)
 				{
-					unresolved = true; // RegisterAssetPath 到着時に再同期(それまでこの slot は既定)
+					// 未ロード: 非同期ロードを依頼し、Ready 通知で再同期(それまでこの slot は既定)。
+					const AssetId missing{ material.AssetId() };
+					_resources.Prefetch(Span<const AssetId>{ &missing, 1 });
+					unresolved = true;
 					continue;
 				}
 			}
@@ -349,45 +391,196 @@ namespace zen
 		return true;
 	}
 
+	bool RenderSceneBinder::SyncSkinnedMesh(SkinnedMeshComponent& component, const Matrix44f& transform, uint64_t entityRaw)
+	{
+		const uint64_t componentId{ component.GetComponentID().value };
+		bool unresolved{ false };
+
+		// SyncMesh と同じ staleness 規則(常に正本を引く/keep-old/未ロードは Prefetch+再試行)。
+		TResourcePtr<ResSkinnedMesh> mesh{ component.Mesh() };
+		if (mesh.AssetId().IsValid())
+		{
+			TResourcePtr<ResSkinnedMesh> fresh{ _resources.TryGet<ResSkinnedMesh>(AssetId{ mesh.AssetId() }) };
+			if (fresh && fresh.Get() != mesh.Get())
+			{
+				const bool firstResolve{ !mesh.IsValid() };
+				mesh = std::move(fresh);
+				component.SetMesh(mesh);
+				ZEN_LOG(LogRenderSceneBinder, Info, u8"SkinnedMesh を{Action}しました: guid={Guid}",
+					firstResolve ? u8"解決" : u8"差し替え(reload)", mesh.AssetId().ToString().GetData());
+			}
+			else if (!fresh)
+			{
+				const AssetId missing{ mesh.AssetId() };
+				_resources.Prefetch(Span<const AssetId>{ &missing, 1 });
+				unresolved = true;
+			}
+		}
+
+		const auto found{ _components.find(componentId) };
+		if (!mesh && !mesh.AssetId().IsValid())
+		{
+			if (found != _components.end())
+			{
+				ReleaseComponent(componentId);
+			}
+			return false;
+		}
+
+		const SkinnedMeshRenderResource* resourcePtr{ mesh ? _bridge.ResolveSkinnedMesh(*mesh) : nullptr };
+		if (resourcePtr == nullptr)
+		{
+			// 未解決(参照はあるがロード/GPU 化未完)。取得済みの handle は外して再試行を待つ。
+			if (found != _components.end())
+			{
+				_meshFeature.ReleaseMesh(found->second.mesh);
+				_skinningFeature.Release(found->second.skinning);
+			}
+			ComponentBinding& binding{ _components[componentId] };
+			binding.kind = ComponentBinding::Kind::SkinnedMesh;
+			binding.mesh = MeshHandle{};
+			binding.skinning = SkinningHandle{};
+			binding.unresolvedRefs = true;
+			binding.entityRaw = entityRaw;
+			return true;
+		}
+		const SkinnedMeshRenderResource& resource{ *resourcePtr };
+
+		// slot 別マテリアル(SyncMesh と同じ規則: override があれば解決、無ければ fallback)。
+		uint32_t slotCount{ 1 };
+		for (const SubMesh& subMesh : resource.Base().SubMeshes())
+		{
+			slotCount = (subMesh.materialSlot + 1 > slotCount) ? (subMesh.materialSlot + 1) : slotCount;
+		}
+		std::vector<MeshMaterialBinding> slotMaterials(slotCount, _bridge.FallbackMaterial());
+		TArray<TResourcePtr<ResMaterial>>& overrides{ component.OverrideMaterials() };
+		const uint32_t overrideCount{ static_cast<uint32_t>(overrides.Num()) };
+		for (uint32_t slot{ 0 }; slot < slotCount && slot < overrideCount; ++slot)
+		{
+			TResourcePtr<ResMaterial> material{ overrides[slot] };
+			if (material.AssetId().IsValid())
+			{
+				TResourcePtr<ResMaterial> fresh{ _resources.TryGet<ResMaterial>(AssetId{ material.AssetId() }) };
+				if (fresh && fresh.Get() != material.Get())
+				{
+					material = std::move(fresh);
+					overrides[slot] = material;
+				}
+				else if (!fresh && !material)
+				{
+					const AssetId missing{ material.AssetId() };
+					_resources.Prefetch(Span<const AssetId>{ &missing, 1 });
+					unresolved = true;
+					continue;
+				}
+			}
+			if (material)
+			{
+				slotMaterials[slot] = _bridge.ResolveMaterial(material.AssetId(), *material);
+			}
+		}
+
+		ComponentBinding& binding{ _components[componentId] };
+		binding.kind = ComponentBinding::Kind::SkinnedMesh;
+		binding.unresolvedRefs = unresolved;
+		binding.entityRaw = entityRaw;
+		if (binding.mesh == MeshHandle{})
+		{
+			// MeshFeature には base(頂点/メッシュレット)を登録し、スキン済み SRV は毎フレーム
+			// UpdateSkinnedFrames が差し込む(vertexBufferSrv 差し替えの一点接続)。
+			binding.mesh = _meshFeature.AcquireMesh(resource.Base(), std::move(slotMaterials), transform);
+			binding.skinning = _skinningFeature.Acquire(&resource);
+			binding.pickingId = _nextPickingId++;
+			_pickingEntities.emplace(binding.pickingId, entityRaw);
+			_meshFeature.SetPickingId(binding.mesh, binding.pickingId);
+		}
+		else
+		{
+			_meshFeature.SetMesh(binding.mesh, resource.Base(), std::move(slotMaterials));
+			_meshFeature.SetTransform(binding.mesh, transform);
+		}
+		return true;
+	}
+
+	void RenderSceneBinder::UpdateSkinnedFrames(const uint64_t frameIndex, const WorldAnimationAttachment* animation)
+	{
+		_skinningFeature.BeginFrame(frameIndex);
+		std::vector<SkinningPaletteRecord> palette{};
+		for (auto& [componentId, binding] : _components)
+		{
+			if (binding.kind != ComponentBinding::Kind::SkinnedMesh
+				|| binding.skinning == SkinningHandle{} || binding.mesh == MeshHandle{})
+			{
+				continue;
+			}
+			const SkinnedInstance* instance{ _skinningFeature.GetInstance(binding.skinning) };
+			if (instance == nullptr || instance->source == nullptr)
+			{
+				continue;
+			}
+			const SkinnedMeshRenderResource& source{ *instance->source };
+
+			// palette: アニメ評価済みならポーズから(生 float API)。無ければ identity のまま=変形なし。
+			if (animation != nullptr)
+			{
+				palette.resize(source.SkinJointCount());
+				static_assert(sizeof(SkinningPaletteRecord) == 12 * sizeof(float));
+				if (animation->BuildPalette(binding.entityRaw, source.SkinJointPathHashes(),
+					source.InverseBind(), reinterpret_cast<float*>(palette.data())))
+				{
+					_skinningFeature.SetPalette(binding.skinning,
+						Span<const SkinningPaletteRecord>{ palette.data(), palette.size() });
+				}
+			}
+
+			// 境界: swept(前∪現ポーズ)を優先。ポーズ未評価は cook の量子化 AABB(常に保守的)。
+			Vector3f center{};
+			float radius{ 0.0f };
+			const bool haveSwept{ animation != nullptr && animation->BuildSweptBounds(
+				binding.entityRaw, source.SkinJointPathHashes(), source.JointBounds(), center, radius) };
+			if (!haveSwept)
+			{
+				const Vector3f boundsMin{ source.QuantBoundsMin() };
+				const Vector3f boundsMax{ source.QuantBoundsMax() };
+				center = (boundsMin + boundsMax) * 0.5f;
+				const Vector3f extent{ (boundsMax - boundsMin) * 0.5f };
+				radius = std::sqrt(extent.GetX() * extent.GetX()
+					+ extent.GetY() * extent.GetY() + extent.GetZ() * extent.GetZ());
+			}
+			const SkinningFeature::FrameState state{ _skinningFeature.GetFrameState(binding.skinning) };
+			_meshFeature.SetSkinnedFrameState(binding.mesh, state.curSrv, state.prevSrv, center, radius);
+		}
+	}
+
 	void RenderSceneBinder::OnAssetPathRegistered(const Guid& guid)
 	{
-		// 再登録(エディタの保存→再 cook →パス再送)はホットリロード: 正本を detach(型不問)し、
-		// 次の解決が新インスタンスをロードする(旧世代は残った参照が生かし、再バインドで自然死)。
-		const ResourceManager::InvalidateResult invalidated{ _resources.Invalidate(guid) };
-		if (invalidated.detached && invalidated.typeId == ResMaterial::kTypeId)
-		{
-			InvalidateMaterial(guid); // 結線(PSO/パラメータ)を引き直す
-		}
-
-		// 被参照アセット(テクスチャ等)の後着/再 cook: GPU 実体キャッシュを retire し、これを imports で
-		// 参照しているロード済み Resource を detach して再解決させる(結線は SRV をパラメータブロックへ
-		// 焼き込むため、被参照が後から/新しく届いても自動では直らない)。逆引きは header imports 由来の
-		// 型不問(ResourceManager::DetachDependents)なので、型別の後始末はここでルーティングする。
-		(void)_bridge.InvalidateTexture(guid);
-		const std::vector<ResourceManager::DetachedDependent> detachedDependents{ _resources.DetachDependents(guid) };
-		if (!detachedDependents.empty())
+		// 再登録(エディタの保存→再 cook →パス再送)はホットリロード: `Reload` 1 トランザクション
+		// (対象+それを import する全ロード済み Resource を detach し、新世代の再ロードをキューへ積む)。
+		// 旧世代は残った参照が生かし、Ready 通知(OnResourceReady)の再バインドで自然死する。
+		const std::vector<ResourceManager::ReloadedEntry> reloaded{ _resources.Reload(AssetId{ guid }) };
+		if (!reloaded.empty())
 		{
 			ZEN_LOG(LogRenderSceneBinder, Info,
-				u8"被参照後着 {GuidLow}: 依存 Resource {Count} 件を再解決",
-				guid.low, static_cast<uint64_t>(detachedDependents.size()));
-		}
-		bool dependentMeshDetached{ false };
-		for (const ResourceManager::DetachedDependent& dependent : detachedDependents)
-		{
-			if (dependent.typeId == ResMaterial::kTypeId)
-			{
-				InvalidateMaterial(dependent.guid); // 結線(PSO/パラメータ)を引き直す
-			}
-			else if (dependent.typeId == ResStaticMesh::kTypeId)
-			{
-				dependentMeshDetached = true; // 下の再同期にまとめる
-			}
+				u8"Reload {GuidLow}: {Count} 件 detach(新世代を非同期ロード中)",
+				guid.low, static_cast<uint64_t>(reloaded.size()));
 		}
 
-		// メッシュの reload: GPU 実体キャッシュを retire し、参照する StaticMesh を再同期
-		// (SyncMesh の staleness 規則が新世代 CPU データ → 新 GPU 実体へ差し替える)。
-		const bool meshRetired{ _bridge.InvalidateMesh(guid) };
-		if (meshRetired || dependentMeshDetached || (invalidated.detached && invalidated.typeId == ResStaticMesh::kTypeId))
+		// GPU 実体キャッシュの retire と、detach された型別の即時後始末(新結線は Ready 通知で完成する)。
+		(void)_bridge.InvalidateTexture(guid);
+		bool meshDetached{ _bridge.InvalidateMesh(guid) };
+		meshDetached = _bridge.InvalidateSkinnedMesh(guid) || meshDetached;
+		for (const ResourceManager::ReloadedEntry& entry : reloaded)
+		{
+			if (entry.typeId == ResMaterial::kTypeId)
+			{
+				InvalidateMaterial(entry.id.value); // 結線(PSO/パラメータ)を引き直す
+			}
+			else if (entry.typeId == ResStaticMesh::kTypeId || entry.typeId == ResSkinnedMesh::kTypeId)
+			{
+				meshDetached = true; // 下の再同期にまとめる
+			}
+		}
+		if (meshDetached)
 		{
 			ResyncAllStaticMeshEntities();
 		}
@@ -414,7 +607,8 @@ namespace zen
 		std::vector<uint64_t> entityRaws{};
 		for (const auto& [componentId, binding] : _components)
 		{
-			if (binding.kind == ComponentBinding::Kind::StaticMesh
+			if ((binding.kind == ComponentBinding::Kind::StaticMesh
+					|| binding.kind == ComponentBinding::Kind::SkinnedMesh)
 				&& std::find(entityRaws.begin(), entityRaws.end(), binding.entityRaw) == entityRaws.end())
 			{
 				entityRaws.push_back(binding.entityRaw);
@@ -574,24 +768,40 @@ namespace zen
 		binding.entityRaw = entityRaw;
 	}
 
-	void RenderSceneBinder::SyncReflectionProbe(ReflectionProbeComponent& component, const Vector3f& translation, uint64_t entityRaw)
+	void RenderSceneBinder::SyncReflectionProbe(ReflectionProbeComponent& component,
+		const Vector3f& translation, const Quaternion& rotation, uint64_t entityRaw)
 	{
 		const uint64_t componentId{ component.GetComponentID().value };
 		const auto found{ _components.find(componentId) };
 
-		// 配置(新規 binding)or 位置変更でのみ再キャプチャ要求を積む(焼きは高コスト=毎 sync では焼かない)。
-		// 単一プローブ MVP: 複数の ReflectionProbeComponent があれば最後に要求されたものが勝つ。
+		// component + transform → feature の純データ記述(shape は生値。Renderer は Engine の enum を知らない)。
+		ReflectionProbeDesc desc{};
+		desc.position = translation;
+		desc.rotation = rotation;
+		desc.shape = static_cast<uint8_t>(component.GetShape());
+		desc.influenceRadius = component.GetInfluenceRadius();
+		desc.boxHalfExtents = component.GetBoxExtents();
+		desc.transitionDistance = component.GetTransitionDistance();
+		desc.brightness = component.GetBrightness();
+		desc.captureOffset = component.GetCaptureOffset();
+
+		// 再キャプチャは**位置が変わったときだけ**(焼きは高コスト)。形状/範囲/回転の変更は映り込みの
+		// 中身を変えないので Update(影響ブレンド)だけでよい。
 		const bool isNew{ found == _components.end() };
-		const Vector3f previous{ isNew ? Vector3f{} : found->second.probePosition };
-		const Vector3f delta{ translation - previous };
-		const bool moved{ delta.LengthSquared() > 1e-6f };
-		if (isNew || moved)
+		if (isNew)
 		{
-			_reflectionProbe.RequestCapture(translation);
+			ComponentBinding& binding{ _components[componentId] };
+			binding.kind = ComponentBinding::Kind::ReflectionProbe;
+			binding.reflectionProbe = _reflectionProbe.AcquireProbe(desc); // 上限超過は無効ハンドル(以後 no-op)
+			binding.probePosition = translation;
+			binding.entityRaw = entityRaw;
+			return;
 		}
 
-		ComponentBinding& binding{ _components[componentId] }; // 既存 or 新規(upsert)
-		binding.kind = ComponentBinding::Kind::ReflectionProbe;
+		ComponentBinding& binding{ found->second };
+		const Vector3f delta{ translation - binding.probePosition };
+		const bool moved{ delta.LengthSquared() > 1e-6f };
+		_reflectionProbe.UpdateProbe(binding.reflectionProbe, desc, /*requestCapture*/ moved);
 		binding.probePosition = translation;
 		binding.entityRaw = entityRaw;
 	}
@@ -609,6 +819,11 @@ namespace zen
 			_meshFeature.ReleaseMesh(it->second.mesh); // 無効ハンドル(未取得)は no-op(冪等)
 			_pickingEntities.erase(it->second.pickingId); // ピッキング ID の対応も外す(0 は no-op)
 			break;
+		case ComponentBinding::Kind::SkinnedMesh:
+			_meshFeature.ReleaseMesh(it->second.mesh);
+			_skinningFeature.Release(it->second.skinning);
+			_pickingEntities.erase(it->second.pickingId);
+			break;
 		case ComponentBinding::Kind::PointLight:
 			_pointLights.ReleaseLight(it->second.pointLight);
 			break;
@@ -622,7 +837,7 @@ namespace zen
 			_skyAtmosphere.ClearParameters();
 			break;
 		case ComponentBinding::Kind::ReflectionProbe:
-			_reflectionProbe.Clear();
+			_reflectionProbe.ReleaseProbe(it->second.reflectionProbe);
 			break;
 		}
 		_components.erase(it);
@@ -641,6 +856,7 @@ namespace zen
 	void RenderSceneBinder::SetSelectedEntities(Span<const uint64_t> entityRaws)
 	{
 		// 選択セットの差し替え(複数選択)。全解除 → 指定 entity のメッシュ binding へフラグを立てる。
+		// (コンポーネントギズモの選択強調は WorldDebugVisualizer(Engine)側 = ここでは扱わない)
 		_meshFeature.ClearSelection();
 		uint32_t flagged{ 0 };
 		for (const uint64_t raw : entityRaws)
@@ -653,7 +869,11 @@ namespace zen
 			for (const uint64_t componentId : entityIt->second)
 			{
 				const auto it{ _components.find(componentId) };
-				if (it != _components.end() && it->second.kind == ComponentBinding::Kind::StaticMesh)
+				if (it == _components.end())
+				{
+					continue;
+				}
+				if (it->second.kind == ComponentBinding::Kind::StaticMesh)
 				{
 					_meshFeature.SetSelected(it->second.mesh, true);
 					++flagged;

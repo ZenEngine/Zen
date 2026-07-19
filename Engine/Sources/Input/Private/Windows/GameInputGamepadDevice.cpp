@@ -9,6 +9,7 @@
 #endif
 
 #include <ZnCore/Windows/WindowsWrapper.h>
+#include <ZnCore/Logging/Log.h>
 
 #include <GameInput.h>
 
@@ -18,6 +19,8 @@
 
 namespace zen::input
 {
+	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogGamepad, Info, All);
+
 	namespace
 	{
 		namespace gi = GameInput::v3;
@@ -42,8 +45,15 @@ namespace zen::input
 		public:
 			GameInputGamepadDevice()
 			{
-				if (FAILED(gi::GameInputCreate(&_gameInput)))
+				if (const HRESULT hr{ gi::GameInputCreate(&_gameInput) }; FAILED(hr))
 				{
+					// 典型原因: GameInput 再頒布ランタイム(GameInputRedist)未インストール。
+					// inbox の System32\GameInput.dll は v0 実装のみで、SDK が要求する v3 を満たせない
+					//(配布時は GameInputRedist.msi の同梱が必要)。黙って無効化せず必ず警告を残す。
+					ZEN_LOG(LogGamepad, Warning,
+						u8"GameInputCreate に失敗しました(hr={Hr})。ゲームパッドは無効です。"
+						u8"GameInput 再頒布ランタイム(GameInputRedist)がインストールされているか確認してください。",
+						static_cast<uint32_t>(hr));
 					_gameInput = nullptr;
 					return;
 				}

@@ -94,3 +94,30 @@ TEST(ShadowCascadeFit, DegenerateLightYieldsNoCascades)
 	params.lightDirection = Vector3f{ 0.0f, 0.0f, 0.0f };
 	EXPECT_EQ(FitCascades(params, ShadowCascadeFitSettings{}, 0.1f, 60.0f).count, 0u);
 }
+
+// ガードカスケード: SDSM のタイトレンジ + guardFar(全シャドウ距離)で、最終段が [rangeFar, guardFar] を
+// 受け持つこと。SDSM readback の遅延中にレンジ外へ出た受光面(カーテン高速通過の「一瞬影が消える」)を
+// 最終段が必ず拾う構造保証。guardFar 省略(または <= rangeFar)は従来分割と同一。
+TEST(ShadowCascadeFitTest, GuardCascadeCoversFullShadowDistance)
+{
+	// タイトレンジ [0.1, 4](カーテン直前の SDSM 状態)+ 全距離 60。
+	const CascadeFitOutput guarded{ FitCascades(MakeCamera(), ShadowCascadeFitSettings{}, 0.1f, 4.0f, 60.0f) };
+	ASSERT_EQ(guarded.count, CascadeFitOutput::kMaxCascades);
+	// 最終 split = 全距離(= どの可視深度も必ずどこかのカスケードに入る)。
+	EXPECT_FLOAT_EQ(guarded.splits[CascadeFitOutput::kMaxCascades - 1], 60.0f);
+	// 手前の段はタイトレンジ内(ガードに侵食されない)。
+	EXPECT_LE(guarded.splits[CascadeFitOutput::kMaxCascades - 2], 4.0f + 1e-3f);
+	// 分割は単調増加。
+	for (uint32_t i = 1; i < CascadeFitOutput::kMaxCascades; ++i)
+	{
+		EXPECT_GT(guarded.splits[i], guarded.splits[i - 1]);
+	}
+
+	// guardFar <= rangeFar(SDSM 無効相当)は従来分割と一致。
+	const CascadeFitOutput plain{ FitCascades(MakeCamera(), ShadowCascadeFitSettings{}, 0.1f, 60.0f) };
+	const CascadeFitOutput same{ FitCascades(MakeCamera(), ShadowCascadeFitSettings{}, 0.1f, 60.0f, 60.0f) };
+	for (uint32_t i = 0; i < CascadeFitOutput::kMaxCascades; ++i)
+	{
+		EXPECT_FLOAT_EQ(same.splits[i], plain.splits[i]);
+	}
+}

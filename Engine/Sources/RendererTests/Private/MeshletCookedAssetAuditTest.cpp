@@ -66,7 +66,18 @@ namespace zen::test
 				previousError = lod.error;
 				expectedOffset += lod.meshletCount;
 			}
-			EXPECT_EQ(expectedOffset, mesh.meshlets.size()) << name << ": LOD 範囲がフラット配列と不一致";
+			// v2(DAG 無し)は LOD 範囲がフラット配列全域を被覆する。v3(クラスタ DAG)は meshletLods が
+			// LOD0 単一エントリで、粗クラスタは meshlets 末尾に追記される(RenderMesh.h の v3 仕様)ため
+			// 「LOD 範囲 ⊆ 配列」+「cullInfo が全 meshlet と並列」を検証する。
+			if (mesh.meshletCullInfo.empty())
+			{
+				EXPECT_EQ(expectedOffset, mesh.meshlets.size()) << name << ": LOD 範囲がフラット配列と不一致";
+			}
+			else
+			{
+				EXPECT_LE(expectedOffset, mesh.meshlets.size()) << name << ": LOD 範囲が配列を超過";
+				EXPECT_EQ(mesh.meshletCullInfo.size(), mesh.meshlets.size()) << name << ": cullInfo が並列でない";
+			}
 
 			uint32_t maxSlot{ 0 };
 			for (const StaticMeshSubMesh& subMesh : mesh.subMeshes)

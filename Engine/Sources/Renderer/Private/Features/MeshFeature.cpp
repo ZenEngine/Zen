@@ -68,6 +68,21 @@ namespace zen
 		}
 	}
 
+	void MeshFeature::SetSkinnedFrameState(MeshHandle handle, const uint32_t curSrv, const uint32_t prevSrv,
+		const Vector3f& boundsCenterLocal, const float boundsRadiusLocal)
+	{
+		if (MeshInstance* instance{ _instances.get(handle) })
+		{
+			instance->skinnedVertexSrv = curSrv;
+			instance->skinnedPrevVertexSrv = prevSrv;
+			instance->skinnedBounds[0] = boundsCenterLocal.GetX();
+			instance->skinnedBounds[1] = boundsCenterLocal.GetY();
+			instance->skinnedBounds[2] = boundsCenterLocal.GetZ();
+			instance->skinnedBounds[3] = boundsRadiusLocal;
+			MarkMeshletDirty(handle); // SRV は ping-pong で毎フレーム変わる=毎フレーム差分
+		}
+	}
+
 	void MeshFeature::ReleaseMesh(MeshHandle handle)
 	{
 		const MeshInstance* instance{ _instances.get(handle) };

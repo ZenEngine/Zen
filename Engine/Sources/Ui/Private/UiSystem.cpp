@@ -4,7 +4,7 @@
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Misc/Paths.h>
-#include <ZnInput/Gamepad.h>
+#include <ZnInput/InputSystem.h>
 #include <ZnUi/UiApplication.h>
 #include <ZnUi/UiLayoutHost.h>
 #include <ZnUi/UiSystem.h>
@@ -271,48 +271,112 @@ namespace
 
 namespace zen
 {
-	/** ゲームパッド→navアクション変換(エッジ検出+左スティック閾値)。 */
+	/** ゲームパッド→navアクション変換(InputSystem のアクションを読むだけ。デバイス非所有)。 */
 	struct UiSystem::GamepadNav final
 	{
 		static constexpr float kStickThreshold{ 0.6f };
+		static constexpr int32_t kContextPriority{ 100 }; // エディタカメラ(0)より上=フォーカス中は consume で奪う
 
-		std::unique_ptr<input::IGamepadDevice> device{ input::CreateDefaultGamepadDevice() };
-		input::GamepadState previous{};
+		// アクション名(UI ナビ専用)
+		static constexpr const char8_t* kNavUp{ u8"ui.navUp" };
+		static constexpr const char8_t* kNavDown{ u8"ui.navDown" };
+		static constexpr const char8_t* kNavLeft{ u8"ui.navLeft" };
+		static constexpr const char8_t* kNavRight{ u8"ui.navRight" };
+		static constexpr const char8_t* kNavAccept{ u8"ui.navAccept" };
+		static constexpr const char8_t* kNavBack{ u8"ui.navBack" };
+		static constexpr const char8_t* kNavStickY{ u8"ui.navStickY" };
+
+		input::InputSystem* input{ nullptr };
+		input::InputMappingContext context{ u8"UiNav" };
+		bool contextActive{ false };
+		float previousStickY{ 0.0f };
+
+		~GamepadNav()
+		{
+			if (contextActive && input != nullptr)
+			{
+				input->RemoveMappingContext(context);
+			}
+		}
+
+		void Bind(input::InputSystem& system)
+		{
+			input = &system;
+			const auto registerBoolAction{ [&system](const char8_t* const name)
+			{
+				system.RegisterAction(input::InputActionDesc{
+					.name = String{ name }, .valueType = input::InputActionValueType::Bool });
+			} };
+			registerBoolAction(kNavUp);
+			registerBoolAction(kNavDown);
+			registerBoolAction(kNavLeft);
+			registerBoolAction(kNavRight);
+			registerBoolAction(kNavAccept);
+			registerBoolAction(kNavBack);
+			system.RegisterAction(input::InputActionDesc{
+				.name = String{ kNavStickY }, .valueType = input::InputActionValueType::Axis1D });
+
+			// D-Pad/フェイス=押下エッジ(Pressed トリガ)、左スティックY=生値(エッジ検出は Poll 側)。
+			// consumeInput 既定 true = フォーカス中(コンテキスト積載中)は下位のエディタカメラへ届かない。
+			const auto buttonBinding{ [this](const char8_t* const action, const input::GamepadButton button)
+			{
+				input::InputBindingDesc binding{};
+				binding.actionName = String{ action };
+				binding.control = input::ControlId::FromGamepadButton(button);
+				binding.triggers.push_back(input::InputTriggerDesc{ .kind = input::TriggerKind::Pressed });
+				context.AddBinding(binding);
+			} };
+			buttonBinding(kNavUp, input::GamepadButton::DPadUp);
+			buttonBinding(kNavDown, input::GamepadButton::DPadDown);
+			buttonBinding(kNavLeft, input::GamepadButton::DPadLeft);
+			buttonBinding(kNavRight, input::GamepadButton::DPadRight);
+			buttonBinding(kNavAccept, input::GamepadButton::FaceDown);
+			buttonBinding(kNavBack, input::GamepadButton::FaceRight);
+			input::InputBindingDesc stickBinding{};
+			stickBinding.actionName = String{ kNavStickY };
+			stickBinding.control = input::ControlId::FromGamepadAxis(input::GamepadAxis::LeftY);
+			stickBinding.triggers.push_back(input::InputTriggerDesc{
+				.kind = input::TriggerKind::Down, .actuationThreshold = 0.0f }); // 生値を常に読めるように
+			context.AddBinding(stickBinding);
+		}
 
 		void Poll(ui::UiInputDispatcher& dispatcher)
 		{
-			input::GamepadState current{};
-			if (device == nullptr || !device->Poll(0, current) || !current.connected)
+			if (input == nullptr)
 			{
-				previous = input::GamepadState{};
 				return;
 			}
-			// フォーカスが無ければ何もしない(UIがパッドを奪わない。メニューが開いたときに SetFocus される)。
-			if (dispatcher.GetFocusManager().GetFocused() == nullptr)
+			// フォーカスの有無でコンテキストを積み降ろしする(Unity のアクションマップ切替と同型)。
+			// 積載は次フレームの InputSystem::Tick から効く=フォーカス取得フレームは 1 フレーム遅延。
+			const bool focused{ dispatcher.GetFocusManager().GetFocused() != nullptr };
+			if (focused != contextActive)
 			{
-				previous = current;
+				if (focused) { input->AddMappingContext(context, kContextPriority); }
+				else { input->RemoveMappingContext(context); }
+				contextActive = focused;
+				previousStickY = 0.0f;
+			}
+			if (!focused)
+			{
 				return;
 			}
 
-			const auto pressed{ [&](const input::GamepadButton button)
+			const auto triggered{ [this](const char8_t* const action)
 			{
-				const std::size_t index{ static_cast<std::size_t>(button) };
-				return current.buttons[index] && !previous.buttons[index];
+				return input->GetActionEvent(action) == input::InputTriggerEvent::Triggered;
 			} };
-			if (pressed(input::GamepadButton::DPadUp)) { dispatcher.QueueNavAction(ui::UiNavAction::Up); }
-			if (pressed(input::GamepadButton::DPadDown)) { dispatcher.QueueNavAction(ui::UiNavAction::Down); }
-			if (pressed(input::GamepadButton::DPadLeft)) { dispatcher.QueueNavAction(ui::UiNavAction::Left); }
-			if (pressed(input::GamepadButton::DPadRight)) { dispatcher.QueueNavAction(ui::UiNavAction::Right); }
-			if (pressed(input::GamepadButton::FaceDown)) { dispatcher.QueueNavAction(ui::UiNavAction::Accept); }
-			if (pressed(input::GamepadButton::FaceRight)) { dispatcher.QueueNavAction(ui::UiNavAction::Back); }
+			if (triggered(kNavUp)) { dispatcher.QueueNavAction(ui::UiNavAction::Up); }
+			if (triggered(kNavDown)) { dispatcher.QueueNavAction(ui::UiNavAction::Down); }
+			if (triggered(kNavLeft)) { dispatcher.QueueNavAction(ui::UiNavAction::Left); }
+			if (triggered(kNavRight)) { dispatcher.QueueNavAction(ui::UiNavAction::Right); }
+			if (triggered(kNavAccept)) { dispatcher.QueueNavAction(ui::UiNavAction::Accept); }
+			if (triggered(kNavBack)) { dispatcher.QueueNavAction(ui::UiNavAction::Back); }
 
 			// 左スティック: 閾値をまたいだフレームで1回だけ発火(リピートは将来)。
-			const float y{ current.axes[static_cast<std::size_t>(input::GamepadAxis::LeftY)] };
-			const float previousY{ previous.axes[static_cast<std::size_t>(input::GamepadAxis::LeftY)] };
-			if (y <= -kStickThreshold && previousY > -kStickThreshold) { dispatcher.QueueNavAction(ui::UiNavAction::Up); }
-			if (y >= kStickThreshold && previousY < kStickThreshold) { dispatcher.QueueNavAction(ui::UiNavAction::Down); }
-
-			previous = current;
+			const float y{ input->GetActionValue(kNavStickY).x };
+			if (y <= -kStickThreshold && previousStickY > -kStickThreshold) { dispatcher.QueueNavAction(ui::UiNavAction::Up); }
+			if (y >= kStickThreshold && previousStickY < kStickThreshold) { dispatcher.QueueNavAction(ui::UiNavAction::Down); }
+			previousStickY = y;
 		}
 	};
 
@@ -362,6 +426,14 @@ namespace zen
 		// cooked 資産の読み込み元。UiSystem 自身はリソースを持たない(コンソールコマンド ui.loadasset と
 		// 将来のゲーム側ロードが使う入口)ので、非所有ポインタを1本置くだけでよい。
 		g_uiResources = resources;
+	}
+
+	void UiSystem::SetInputSystem(input::InputSystem* const system)
+	{
+		if (system != nullptr)
+		{
+			_gamepadNav->Bind(*system);
+		}
 	}
 
 	void UiSystem::DispatchInput(const float deltaSeconds)

@@ -47,7 +47,7 @@ namespace ZenEditor.Prefab.Integration
                 // 形式の変換はネイティブ(Zen-PrefabCookHost.dll)。C# はマージ結果を中間 JSON にするだけ
                 // (C# の TaggedBinarySerializer は ZTBS = エディタ同期用の別形式なので、cooked を書けない)。
                 Cooker = _entities != null
-                    ? new PrefabCooker(_types, _source, _entities, _registry, _mount)
+                    ? new PrefabCooker(_types, _source, _entities)
                     : null,
 
                 // ランタイム(ResPrefab)はオーサリング形式を読まない。cook 出力を登録する。

@@ -1,0 +1,220 @@
+#include <ZnEngine/Debug/ComponentVisualizer.h>
+#include <ZnEngine/Entity/WorldTransform.h>
+#include <ZnEngine/Components/ReflectionProbeComponent.h>
+#include <ZnEngine/Components/PointLightComponent.h>
+#include <ZnEngine/Components/SpotLightComponent.h>
+#include <ZnEngine/Components/BoxColliderComponent.h>
+#include <ZnEngine/Components/SphereColliderComponent.h>
+#include <ZnEngine/Components/CapsuleColliderComponent.h>
+#include <ZnRenderCore/DebugDraw.h>
+#include <ZnCore/Console/Console.h>
+#include <ZnCore/Math/Quaternion.h>
+#include <cmath>
+#include <memory>
+
+// エンジン標準のコンポーネント可視化(配置ギズモ)。1 型 = 1 クラス + 型別トグル CVar(viz.<名前>)。
+// component のプロパティと world transform だけを読む(描画側の状態には依存しない)契約。
+namespace zen
+{
+	namespace
+	{
+		// ギズモの系統色(選択強調は Emphasize が掛ける。LinearColor は literal 型でないので const)。
+		const LinearColor kProbeColor{ 0.15f, 0.9f, 1.0f, 1.0f };   // シアン
+		const LinearColor kLightColor{ 1.0f, 0.9f, 0.3f, 1.0f };    // 黄
+		const LinearColor kColliderColor{ 0.3f, 1.0f, 0.4f, 1.0f }; // 緑
+
+		// 選択中は明るく(強調)、非選択(viz.Mode 2 の全表示)は落ち着いた色。
+		[[nodiscard]] LinearColor Emphasize(const LinearColor& base, const bool selected)
+		{
+			return selected
+				? LinearColor{ base.GetR(), base.GetG(), base.GetB(), 1.0f }
+				: LinearColor{ base.GetR() * 0.45f, base.GetG() * 0.45f, base.GetB() * 0.45f, 1.0f };
+		}
+
+		//------------------------------------------------------------------
+		// ReflectionProbe: 影響境界(Sphere/Box)+ transition 内枠 + キャプチャ点十字
+		//------------------------------------------------------------------
+		static CVarInt GCVarVizReflectionProbe(u8"viz.ReflectionProbe", 1,
+			u8"反射プローブの影響範囲を表示(viz.Mode でゲート): 0=Off 1=On");
+
+		class ReflectionProbeVisualizer final : public IComponentVisualizer
+		{
+		public:
+			const TypeInfo& TargetType() const override { return ReflectionProbeComponent::StaticTypeInfo(); }
+			bool IsEnabled() const override { return GCVarVizReflectionProbe.Get() != 0; }
+
+			void Visualize(const EntityComponent& component, const WorldTransform& transform,
+				const bool selected) const override
+			{
+				const auto& probe{ static_cast<const ReflectionProbeComponent&>(component) };
+				const LinearColor outer{ Emphasize(kProbeColor, selected) };
+				const LinearColor inner{ outer.GetR() * 0.4f, outer.GetG() * 0.4f, outer.GetB() * 0.4f, 1.0f };
+				const float transition{ probe.GetTransitionDistance() };
+
+				if (probe.GetShape() == ReflectionProbeShape::Sphere)
+				{
+					DebugDraw::Sphere(transform.translation, probe.GetInfluenceRadius(), outer);
+					if (probe.GetInfluenceRadius() - transition > 0.0f)
+					{
+						DebugDraw::Sphere(transform.translation, probe.GetInfluenceRadius() - transition, inner);
+					}
+				}
+				else
+				{
+					const Vector3f& extents{ probe.GetBoxExtents() };
+					DebugDraw::Box(transform.translation, extents, transform.rotation, outer);
+					const Vector3f innerExtents{
+						extents.GetX() - transition, extents.GetY() - transition, extents.GetZ() - transition };
+					if (innerExtents.GetX() > 0.0f && innerExtents.GetY() > 0.0f && innerExtents.GetZ() > 0.0f)
+					{
+						DebugDraw::Box(transform.translation, innerExtents, transform.rotation, inner);
+					}
+				}
+
+				// キャプチャ点(オフセット時のみ小さな十字)。
+				if (probe.GetCaptureOffset().LengthSquared() > 1e-6f)
+				{
+					const Vector3f capture{ transform.translation
+						+ transform.rotation.RotateVector(probe.GetCaptureOffset()) };
+					DebugDraw::Line(capture - Vector3f{ 0.2f, 0.0f, 0.0f }, capture + Vector3f{ 0.2f, 0.0f, 0.0f }, outer);
+					DebugDraw::Line(capture - Vector3f{ 0.0f, 0.2f, 0.0f }, capture + Vector3f{ 0.0f, 0.2f, 0.0f }, outer);
+					DebugDraw::Line(capture - Vector3f{ 0.0f, 0.0f, 0.2f }, capture + Vector3f{ 0.0f, 0.0f, 0.2f }, outer);
+				}
+			}
+		};
+
+		//------------------------------------------------------------------
+		// ライト: ポイント = 減衰半径球 / スポット = 外角コーン + 減衰距離
+		//------------------------------------------------------------------
+		static CVarInt GCVarVizLight(u8"viz.Light", 1,
+			u8"ライトの影響範囲を表示(ポイント=減衰球 / スポット=コーン): 0=Off 1=On");
+
+		class PointLightVisualizer final : public IComponentVisualizer
+		{
+		public:
+			const TypeInfo& TargetType() const override { return PointLightComponent::StaticTypeInfo(); }
+			bool IsEnabled() const override { return GCVarVizLight.Get() != 0; }
+
+			void Visualize(const EntityComponent& component, const WorldTransform& transform,
+				const bool selected) const override
+			{
+				const auto& light{ static_cast<const PointLightComponent&>(component) };
+				DebugDraw::Sphere(transform.translation, light.GetAttenuationRadius(),
+					Emphasize(kLightColor, selected));
+			}
+		};
+
+		class SpotLightVisualizer final : public IComponentVisualizer
+		{
+		public:
+			const TypeInfo& TargetType() const override { return SpotLightComponent::StaticTypeInfo(); }
+			bool IsEnabled() const override { return GCVarVizLight.Get() != 0; }
+
+			void Visualize(const EntityComponent& component, const WorldTransform& transform,
+				const bool selected) const override
+			{
+				const auto& light{ static_cast<const SpotLightComponent&>(component) };
+				const LinearColor color{ Emphasize(kLightColor, selected) };
+				const float range{ light.GetAttenuationRadius() };
+				const float outerRadians{ light.GetOuterConeAngle() * (3.14159265f / 180.0f) };
+
+				// コーン: 先端 = ライト位置、向き = forward(-Z)。底面円 + 稜線 4 本。
+				const Vector3f forward{ transform.rotation.RotateVector(Vector3f{ 0.0f, 0.0f, -1.0f }) };
+				const Vector3f right{ transform.rotation.RotateVector(Vector3f{ 1.0f, 0.0f, 0.0f }) };
+				const Vector3f up{ transform.rotation.RotateVector(Vector3f{ 0.0f, 1.0f, 0.0f }) };
+				const float endRadius{ std::tan(outerRadians) * range };
+				const Vector3f center{ transform.translation + forward * range };
+
+				constexpr uint32_t kSegments{ 24 };
+				Vector3f previous{ center + right * endRadius };
+				for (uint32_t i{ 1 }; i <= kSegments; ++i)
+				{
+					const float angle{ static_cast<float>(i) / kSegments * 6.2831853f };
+					const Vector3f point{ center + right * (std::cos(angle) * endRadius)
+						+ up * (std::sin(angle) * endRadius) };
+					DebugDraw::Line(previous, point, color);
+					previous = point;
+				}
+				DebugDraw::Line(transform.translation, center + right * endRadius, color);
+				DebugDraw::Line(transform.translation, center - right * endRadius, color);
+				DebugDraw::Line(transform.translation, center + up * endRadius, color);
+				DebugDraw::Line(transform.translation, center - up * endRadius, color);
+			}
+		};
+
+		//------------------------------------------------------------------
+		// コライダー: Box / Sphere / Capsule のワイヤ
+		//------------------------------------------------------------------
+		static CVarInt GCVarVizCollider(u8"viz.Collider", 1,
+			u8"物理コライダーの形状を表示: 0=Off 1=On");
+
+		class BoxColliderVisualizer final : public IComponentVisualizer
+		{
+		public:
+			const TypeInfo& TargetType() const override { return BoxColliderComponent::StaticTypeInfo(); }
+			bool IsEnabled() const override { return GCVarVizCollider.Get() != 0; }
+
+			void Visualize(const EntityComponent& component, const WorldTransform& transform,
+				const bool selected) const override
+			{
+				const auto& collider{ static_cast<const BoxColliderComponent&>(component) };
+				DebugDraw::Box(transform.translation, collider.GetHalfExtents(), transform.rotation,
+					Emphasize(kColliderColor, selected));
+			}
+		};
+
+		class SphereColliderVisualizer final : public IComponentVisualizer
+		{
+		public:
+			const TypeInfo& TargetType() const override { return SphereColliderComponent::StaticTypeInfo(); }
+			bool IsEnabled() const override { return GCVarVizCollider.Get() != 0; }
+
+			void Visualize(const EntityComponent& component, const WorldTransform& transform,
+				const bool selected) const override
+			{
+				const auto& collider{ static_cast<const SphereColliderComponent&>(component) };
+				DebugDraw::Sphere(transform.translation, collider.GetRadius(),
+					Emphasize(kColliderColor, selected));
+			}
+		};
+
+		class CapsuleColliderVisualizer final : public IComponentVisualizer
+		{
+		public:
+			const TypeInfo& TargetType() const override { return CapsuleColliderComponent::StaticTypeInfo(); }
+			bool IsEnabled() const override { return GCVarVizCollider.Get() != 0; }
+
+			void Visualize(const EntityComponent& component, const WorldTransform& transform,
+				const bool selected) const override
+			{
+				const auto& collider{ static_cast<const CapsuleColliderComponent&>(component) };
+				const LinearColor color{ Emphasize(kColliderColor, selected) };
+				const float radius{ collider.GetRadius() };
+				const float halfHeight{ collider.GetHalfHeight() };
+				const Vector3f axis{ transform.rotation.RotateVector(Vector3f{ 0.0f, 1.0f, 0.0f }) };
+				const Vector3f top{ transform.translation + axis * halfHeight };
+				const Vector3f bottom{ transform.translation - axis * halfHeight };
+				// 近似: 両端の球 + 側面 4 本(専用のカプセルワイヤは必要になったら DebugDraw へ昇格)。
+				DebugDraw::Sphere(top, radius, color);
+				DebugDraw::Sphere(bottom, radius, color);
+				const Vector3f right{ transform.rotation.RotateVector(Vector3f{ 1.0f, 0.0f, 0.0f }) };
+				const Vector3f forward{ transform.rotation.RotateVector(Vector3f{ 0.0f, 0.0f, 1.0f }) };
+				DebugDraw::Line(top + right * radius, bottom + right * radius, color);
+				DebugDraw::Line(top - right * radius, bottom - right * radius, color);
+				DebugDraw::Line(top + forward * radius, bottom + forward * radius, color);
+				DebugDraw::Line(top - forward * radius, bottom - forward * radius, color);
+			}
+		};
+	}
+
+	void RegisterEngineVisualizers()
+	{
+		WorldDebugVisualizer& registry{ WorldDebugVisualizer::Get() };
+		registry.Register(std::make_unique<ReflectionProbeVisualizer>());
+		registry.Register(std::make_unique<PointLightVisualizer>());
+		registry.Register(std::make_unique<SpotLightVisualizer>());
+		registry.Register(std::make_unique<BoxColliderVisualizer>());
+		registry.Register(std::make_unique<SphereColliderVisualizer>());
+		registry.Register(std::make_unique<CapsuleColliderVisualizer>());
+	}
+}

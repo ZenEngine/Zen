@@ -11,7 +11,7 @@ using ZenEditor.Material.Model.Nodes;
 namespace ZenEditor.Tests
 {
     /// <summary>
-    /// MaterialCooker v2(.material → 生成 PS DXIL + パラメータブロック + メタデータ ZTBS)の検証。
+    /// MaterialCooker v2(.material → 生成 PS DXIL + パラメータブロック + メタデータ product blob)の検証。
     /// cook は本物の Zen-ShaderCompiler を起動して MeshMaterial テンプレート合成をコンパイルするため、
     /// このテストは「生成 Slang がテンプレートと整合してコンパイルできる」ことまで保証する
     /// (要: リポジトリ内の Engine/Binaries/tools/Zen-ShaderCompiler.exe と Engine/Shaders/Private)。
@@ -33,7 +33,7 @@ namespace ZenEditor.Tests
             graph.Connect(color.Outputs[0], graph.Output.BaseColor);
             graph.Connect(rough.Outputs[0], graph.Output.Roughness);
 
-            CookedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
+            ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
 
             Assert.False(string.IsNullOrEmpty(cooked.SourceHash));
             Assert.Equal(3, header.BulkChunks.Count); // param / GBuffer PS / VisBuffer リゾルブ PS
@@ -64,7 +64,7 @@ namespace ZenEditor.Tests
             graph.Add(sample);
             graph.Connect(sample.Outputs[1], graph.Output.BaseColor); // [1] = RGB(Float3)
 
-            CookedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
+            ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
 
             Assert.Single(cooked.Textures);
             Assert.Equal(0u, cooked.Textures[0].Offset); // パラメータ無し → 先頭
@@ -82,10 +82,10 @@ namespace ZenEditor.Tests
         {
             // パラメータノードは値をソースへ焼かない(リフト済み)。値だけの編集は SourceHash 不変 =
             // PSO を共有し再コンパイルしない(AAA のマテリアル/インスタンス分離の前提)。
-            CookedMaterial a = CookGraph(BuildParameterGraph(0.25f), out AssetFileHeader headerA);
+            ParsedMaterial a = CookGraph(BuildParameterGraph(0.25f), out AssetFileHeader headerA);
             byte[] blockA = ReadBulk(headerA, (int)a.ParamBlockChunk);
 
-            CookedMaterial b = CookGraph(BuildParameterGraph(0.75f), out AssetFileHeader headerB);
+            ParsedMaterial b = CookGraph(BuildParameterGraph(0.75f), out AssetFileHeader headerB);
             byte[] blockB = ReadBulk(headerB, (int)b.ParamBlockChunk);
 
             Assert.Equal(a.SourceHash, b.SourceHash);                       // シェーダは同一
@@ -102,7 +102,24 @@ namespace ZenEditor.Tests
             return graph;
         }
 
-        private CookedMaterial CookGraph(MaterialGraph graph, out AssetFileHeader header)
+        // product blob を直読みしたテスト用 DTO(ランタイムの ResMaterial が読む面と同じフィールド)。
+        private sealed class ParsedMaterial
+        {
+            public string SourceHash = string.Empty;
+            public uint ParamBlockChunk;
+            public uint PixelShaderChunk;
+            public uint ResolveShaderChunk;
+            public readonly System.Collections.Generic.List<ParsedTexture> Textures = new();
+        }
+
+        private sealed class ParsedTexture
+        {
+            public uint Offset;
+            public ulong GuidLow;
+            public ulong GuidHigh;
+        }
+
+        private ParsedMaterial CookGraph(MaterialGraph graph, out AssetFileHeader header)
         {
             var asset = new MaterialAsset { Graph = MaterialGraphDocument.FromGraph(graph) };
 
@@ -116,14 +133,44 @@ namespace ZenEditor.Tests
 
             Assert.True(AssetFile.TryReadHeader(_cooked, out header));
             byte[] payload = AssetFile.ReadPayload(_cooked, header);
+            return ParseProductBlob(payload);
+        }
 
-            // payload は ZTBS(magic 'Z','T','B','S')。C++ ParseTaggedBinary と同一形式。
-            Assert.True(payload.Length > 6 && payload[0] == (byte)'Z' && payload[1] == (byte)'T'
-                && payload[2] == (byte)'B' && payload[3] == (byte)'S');
+        /// <summary>
+        /// payload は product blob('ZPRB'。AssetSystemV2 §5)。テストは C++ MaterialProduct のレイアウト
+        /// (root 28B: sourceHash@0 / chunks@8,12,16 / textures span@20、要素 24B: offset@0 / guid@8)を
+        /// 直読みで検証する — レイアウトの契約自体は MaterialProductGoldenTests(golden fixture)が守る。
+        /// </summary>
+        private static ParsedMaterial ParseProductBlob(byte[] payload)
+        {
+            Assert.True(payload.Length > 16 + 28);
+            Assert.Equal(0x42525A50u, BitConverter.ToUInt32(payload, 0)); // 'ZPRB'
+            Assert.Equal(ZenEditor.Generated.Cpp.MaterialProductWriter.ProductVersion, BitConverter.ToUInt32(payload, 4));
+            Assert.Equal((uint)payload.Length, BitConverter.ToUInt32(payload, 12));
 
-            var cooked = new TaggedBinarySerializer().DeserializeRuntime(payload, typeof(CookedMaterial)) as CookedMaterial;
-            Assert.NotNull(cooked);
-            return cooked!;
+            const int root = 16;
+            uint hashOffset = BitConverter.ToUInt32(payload, root + 0);
+            uint hashLength = BitConverter.ToUInt32(payload, root + 4);
+            var cooked = new ParsedMaterial
+            {
+                SourceHash = System.Text.Encoding.UTF8.GetString(payload, (int)hashOffset, (int)hashLength),
+                ParamBlockChunk = BitConverter.ToUInt32(payload, root + 8),
+                PixelShaderChunk = BitConverter.ToUInt32(payload, root + 12),
+                ResolveShaderChunk = BitConverter.ToUInt32(payload, root + 16),
+            };
+            uint texOffset = BitConverter.ToUInt32(payload, root + 20);
+            uint texCount = BitConverter.ToUInt32(payload, root + 24);
+            for (uint i = 0; i < texCount; ++i)
+            {
+                int element = (int)(texOffset + i * 24);
+                cooked.Textures.Add(new ParsedTexture
+                {
+                    Offset = BitConverter.ToUInt32(payload, element),
+                    GuidLow = BitConverter.ToUInt64(payload, element + 8),
+                    GuidHigh = BitConverter.ToUInt64(payload, element + 16),
+                });
+            }
+            return cooked;
         }
 
         private byte[] ReadBulk(AssetFileHeader header, int chunkIndex)

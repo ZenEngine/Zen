@@ -64,9 +64,17 @@ namespace ZenEditor.CLI
             // ヘッドレス composition: データ層モジュール + プラグインの IModule + マウント表。
             var services = new ServiceCollection();
             ModuleManager.RegisterAll(services, DataModules.Create());
+            // マテリアル型/cooker(ヘッドレス可)。resave-assets / cook が 'MATL' を扱えるようにする。
+            ModuleManager.RegisterAll(services, new[] { new ZenEditor.Material.MaterialModule() });
             ModuleManager.RegisterAll(services, PluginLoader.CollectModules(pluginAssemblies));
             services.AddSingleton<IContentMount>(new ContentMount(roots));
             using ServiceProvider provider = services.BuildServiceProvider();
+
+            // 拡張ポイントへの貢献(型登録等)。エディタ App と同じ contract(composition root で一度だけ列挙)。
+            foreach (IModuleContribution contribution in provider.GetServices<IModuleContribution>())
+            {
+                contribution.Contribute();
+            }
 
             // 索引構築。--help / 引数なし では走査しない(大規模プロジェクトで help が重くならないように)。
             bool helpOrEmpty = argv.Count == 0 || argv.Any(a => a is "-h" or "--help" or "-?" or "--version");

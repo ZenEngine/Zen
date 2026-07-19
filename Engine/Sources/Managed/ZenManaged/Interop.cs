@@ -10,7 +10,7 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 2;
+    public const int Version = 3; // v3: アセット API(LoadAsset/GetAssetState)追加
 }
 
 /// <summary>毎フレーム native から一括で渡されるフレーム文脈(時間+入力スナップショット)。C++ 側と一致。</summary>
@@ -42,6 +42,9 @@ internal unsafe struct NativeApiTable
     public delegate* unmanaged<ulong, byte*, int> AddScriptComponent;
     public delegate* unmanaged<ulong, byte*, int> RemoveScriptComponent;
     public delegate* unmanaged<ulong, byte*, int> AddComponentByTypeName;
+    // アセット(AssetSystemV2 N3e)。guid は AssetRef の Low/High。
+    public delegate* unmanaged<ulong, ulong, void> LoadAsset;    // 非同期ロード依頼(冪等)
+    public delegate* unmanaged<ulong, ulong, int> GetAssetState; // AssetState(C++ ResourceState と一致)
 }
 
 [StructLayout(LayoutKind.Sequential)]

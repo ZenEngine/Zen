@@ -30,6 +30,18 @@ namespace Zen
             if (target.Platform == Platform.win64)
             {
                 conf.AddProject<ShaderAssetsProject>(target);
+
+                // cook/import ツール群(Binaries/tools へ配備。Debug 単一構成)。メイン sln に含めることで
+                // 「エンジンのフォーマット変更 → ツール配備漏れ → cook 失敗でアセット非表示」の
+                // 事故を根治する(AssetSystemV2 N5 で実際に発生した罠)。Debug フルビルド=常に最新配備。
+                if (target.Optimization == Optimization.Debug)
+                {
+                    conf.AddProject<Fbx2AssetProject>(target);
+                    conf.AddProject<TextureCookerProject>(target);
+                    conf.AddProject<MeshCookHostProject>(target);
+                    conf.AddProject<PrefabCookHostProject>(target);
+                    conf.AddProject<UiLayoutCookHostProject>(target);
+                }
             }
             conf.AddProject<AssetTestsProject>(target);
             conf.AddProject<CoreTestsProject>(target);
@@ -39,6 +51,7 @@ namespace Zen
             conf.AddProject<IoTestsProject>(target);
             conf.AddProject<JsonTestsProject>(target);
             conf.AddProject<NetTestsProject>(target);
+            conf.AddProject<PhysicsTestsProject>(target);
             conf.AddProject<RenderCoreTestsProject>(target);
             conf.AddProject<RendererTestsProject>(target);
             conf.AddProject<RhiTestsProject>(target);

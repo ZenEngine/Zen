@@ -12,9 +12,12 @@ namespace zen
 	class MeshRenderCache;
 	class RenderScene;
 	class ResMaterial;
+	class ResSkinnedMesh;
 	class ResStaticMesh;
 	class ResTexture;
 	class ResourceManager;
+	class SkinnedMeshRenderCache;
+	class SkinnedMeshRenderResource;
 	class StaticMeshRenderResource;
 	class TextureRenderCache;
 	class TextureRenderResource;
@@ -44,6 +47,9 @@ namespace zen
 		/** メッシュ CPU データ → GPU 実体(Guid キャッシュ)。データ無し/生成失敗は nullptr。 */
 		[[nodiscard]] const StaticMeshRenderResource* ResolveMesh(const ResStaticMesh& mesh);
 
+		/** スキンメッシュ CPU データ → GPU 実体(Guid キャッシュ)。データ無し/生成失敗は nullptr。 */
+		[[nodiscard]] const SkinnedMeshRenderResource* ResolveSkinnedMesh(const ResSkinnedMesh& mesh);
+
 		/** テクスチャ CPU ピクセル → GPU 実体+bindless SRV(Guid キャッシュ)。失敗は nullptr。 */
 		[[nodiscard]] const TextureRenderResource* ResolveTexture(const ResTexture& texture);
 
@@ -55,6 +61,7 @@ namespace zen
 
 		//--- hot-reload(retire へ移すのみ。true = エントリがあった=呼び側が使用箇所を再バインドする)。
 		bool InvalidateMesh(const Guid& guid);
+		bool InvalidateSkinnedMesh(const Guid& guid);
 		bool InvalidateTexture(const Guid& guid);
 		bool InvalidateMaterialBinding(const Guid& guid);
 
@@ -63,6 +70,7 @@ namespace zen
 
 	private:
 		std::unique_ptr<MeshRenderCache> _meshes;
+		std::unique_ptr<SkinnedMeshRenderCache> _skinnedMeshes;
 		std::unique_ptr<TextureRenderCache> _textures;
 		std::unique_ptr<MaterialBindingCache> _materials;
 	};

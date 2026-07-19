@@ -69,13 +69,22 @@ namespace zen
 		// メッシュレット GPU 駆動のライト空間カリング(透視・標準 Z)。コーン無効(CullMode::None と整合)・
 		// オクルージョン無し。LOD はライト位置からの距離基準(lodScale = 0.5·解像度·m11)。
 		const auto addMeshletCull = [&](const Matrix44f& viewProj, const Vector3f& lightPos,
-			const float lodScale) -> MeshletCullOutputs
+			const float lodScale, const bool pancake) -> MeshletCullOutputs
 		{
 			MeshletCullOutputs cull{};
 			if (meshlet != nullptr)
 			{
 				MeshletCullViewParams cullView{};
-				BuildMeshletFrustumPlanesStandardZ(viewProj, cullView.frustumPlanes);
+				// スポットはパンケーキング(depthClipEnable=false)= near 平面を無効化してカリングを
+				// ラスタ契約と一致させる。ポイント距離マップは legacy も depth clip 有効 = 通常フラスタム。
+				if (pancake)
+				{
+					BuildMeshletShadowFrustumPlanes(viewProj, cullView.frustumPlanes);
+				}
+				else
+				{
+					BuildMeshletFrustumPlanesStandardZ(viewProj, cullView.frustumPlanes);
+				}
 				cullView.cameraPos = lightPos;
 				cullView.coneCullEnabled = false;
 				cullView.lodScale = lodScale;
@@ -123,7 +132,7 @@ namespace zen
 				// LOD 換算(px): 0.5·解像度·m11(m11 = 1/tan(fov/2)。正方形)。
 				const float spotLodScale{
 					0.5f * static_cast<float>(_settings.spotResolution) / std::tan(fov * 0.5f) };
-				const MeshletCullOutputs meshletCull{ addMeshletCull(viewProj, position, spotLodScale) };
+				const MeshletCullOutputs meshletCull{ addMeshletCull(viewProj, position, spotLodScale, /*pancake=*/true) };
 
 				const rhi::GpuVirtualAddress viewConstants{ AllocateShadowViewConstants(_device, viewProj) };
 
@@ -206,7 +215,7 @@ namespace zen
 				const FaceBasis& basis{ kFaces[face] };
 				const Vector3f back{ -basis.forward.GetX(), -basis.forward.GetY(), -basis.forward.GetZ() };
 				const Matrix44f viewProj{ proj * MakeLightView(basis.right, basis.up, back, position) };
-				const MeshletCullOutputs meshletCull{ addMeshletCull(viewProj, position, pointLodScale) };
+				const MeshletCullOutputs meshletCull{ addMeshletCull(viewProj, position, pointLodScale, /*pancake=*/false) };
 				const rhi::GpuVirtualAddress viewConstants{ AllocateShadowViewConstants(_device, viewProj) };
 
 				rhi::TextureDesc distanceDesc{};

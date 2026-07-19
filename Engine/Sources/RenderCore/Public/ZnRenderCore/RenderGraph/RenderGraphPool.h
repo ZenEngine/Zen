@@ -64,6 +64,17 @@ namespace zen
 		/** フレーム終わりに呼ぶ。キャッシュのエージングとアクセス履歴の繰り越しを行う。 */
 		void EndFrame();
 
+		//------------------------------------------------------------------
+		// デバッグ・可視化(RenderGraphDebugWindow のヒープレイアウト表示用)
+		//------------------------------------------------------------------
+
+		[[nodiscard]] uint32_t DebugHeapCount() const noexcept { return static_cast<uint32_t>(_heaps.size()); }
+		[[nodiscard]] uint64_t DebugHeapSizeInBytes(uint32_t heapIndex) const noexcept
+		{
+			return heapIndex < _heaps.size()
+				? static_cast<uint64_t>(_heaps[heapIndex].sizeInPages) * PageSizeInBytes : 0;
+		}
+
 	private:
 		static constexpr uint64_t PageSizeInBytes{ 64 * 1024 }; // D3D12のPlacedアライメント単位。
 		static constexpr uint32_t DefaultHeapPages{ 2048 };     // 128MB

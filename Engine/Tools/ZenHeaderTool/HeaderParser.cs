@@ -8,8 +8,8 @@ internal sealed class ParseException : Exception
     }
 }
 
-internal sealed record ReflectedProperty(string Name, List<string> Attributes);
-internal sealed record ReflectedEnumEntry(string Name);
+internal sealed record ReflectedProperty(string Name, List<string> Attributes, int? FieldId, string TypeText);
+internal sealed record ReflectedEnumEntry(string Name, long Value);
 
 internal enum ReflectedTypeKind
 {
@@ -30,6 +30,13 @@ internal sealed class ReflectedType
     /** 最初の基底クラス名(なければ空)。単一継承のみリフレクション対象。 */
     public string BaseName { get; set; } = "";
     public bool HasReflectBody { get; set; }
+
+    /**
+     * ZNSTRUCT(Product) — product blob の wire 宣言(AssetSystemV2 §5)。
+     * 純 POD(宣言 = レイアウトの単一真実)。reflection 登録はされず、レイアウト計算 →
+     * products.generated.h(ProductTraits+static_assert)と schema.json("products")へ出る。
+     */
+    public bool IsProduct { get; set; }
 }
 
 /**
@@ -165,11 +172,17 @@ internal sealed class HeaderParser
 
     private ReflectedType ParseReflectedClass(Token marker, List<string> namespaceStack, ref int braceDepth)
     {
-        // ZNCLASS(...) / ZNSTRUCT(...) — 型属性は現状未定義なので空のみ許可。
+        // ZNCLASS(...) / ZNSTRUCT(...) — 型属性は ZNSTRUCT(Product) のみ(AssetSystemV2 §5)。
         List<string> classAttributes = ParseAttributeList(marker);
-        if (classAttributes.Count > 0)
+        bool isProduct = false;
+        foreach (string attribute in classAttributes)
         {
-            throw Error(marker, $"type marker attribute '{classAttributes[0]}' is not supported.");
+            if (attribute == "Product" && marker.Is("ZNSTRUCT"))
+            {
+                isProduct = true;
+                continue;
+            }
+            throw Error(marker, $"type marker attribute '{attribute}' is not supported.");
         }
 
         Token keyword = Next();
@@ -254,7 +267,12 @@ internal sealed class HeaderParser
             NamespaceStack = new List<string>(namespaceStack),
             Properties = new List<ReflectedProperty>(),
             BaseName = baseName,
+            IsProduct = isProduct,
         };
+        if (isProduct && baseName.Length > 0)
+        {
+            throw Error(marker, $"product struct '{nameToken.Text}' に基底は持てません(純 POD 宣言 = レイアウトの単一真実)");
+        }
 
         // クラス本体。
         while (true)
@@ -296,17 +314,43 @@ internal sealed class HeaderParser
             }
             if (token.Is("ZNPROPERTY"))
             {
-                List<string> attributes = ParseAttributeList(token);
-                foreach (string attribute in attributes)
+                List<string> rawAttributes = ParseAttributeList(token);
+                // key=value 属性(Field = N = 永続 FieldId。AssetSystemV2 §3)と bare フラグ(Transient 等)を
+                // 分離する。Field は wire ID なので C++ 生成コード(ReflectedFieldFlags)には流さない。
+                var attributes = new List<string>();
+                int? fieldId = null;
+                foreach (string attribute in rawAttributes)
                 {
-                    if (!KnownAttributes.Contains(attribute))
+                    int equalsIndex = attribute.IndexOf('=');
+                    if (equalsIndex < 0)
                     {
-                        throw Error(token, $"未知の属性 '{attribute}' です(既知: {string.Join(", ", KnownAttributes)})");
+                        if (!KnownAttributes.Contains(attribute))
+                        {
+                            throw Error(token, $"未知の属性 '{attribute}' です(既知: {string.Join(", ", KnownAttributes)}, Field=N)");
+                        }
+                        attributes.Add(attribute);
+                        continue;
                     }
+
+                    string key = attribute[..equalsIndex];
+                    string value = attribute[(equalsIndex + 1)..];
+                    if (key != "Field")
+                    {
+                        throw Error(token, $"未知の属性 '{key}=' です(値付き属性の既知: Field=N)");
+                    }
+                    if (fieldId != null)
+                    {
+                        throw Error(token, "Field= が重複しています");
+                    }
+                    if (!TryParseInteger(value, out long parsed) || parsed <= 0 || parsed > int.MaxValue)
+                    {
+                        throw Error(token, $"Field= の値 '{value}' が正の整数リテラルではありません");
+                    }
+                    fieldId = (int)parsed;
                 }
 
-                string fieldName = ParseFieldDeclaration(token);
-                result.Properties.Add(new ReflectedProperty(fieldName, attributes));
+                (string fieldName, string typeText) = ParseFieldDeclaration(token);
+                result.Properties.Add(new ReflectedProperty(fieldName, attributes, fieldId, typeText));
                 continue;
             }
             if (token.Is("ZNFUNCTION"))
@@ -323,9 +367,39 @@ internal sealed class HeaderParser
             }
         }
 
-        if (!result.HasReflectBody)
+        if (!result.HasReflectBody && !isProduct)
         {
             throw Error(marker, $"'{nameToken.Text}'にZEN_REFLECT_BODY();(値型は ZEN_REFLECT_BODY_VALUE();)がありません");
+        }
+        if (isProduct)
+        {
+            if (result.HasReflectBody)
+            {
+                throw Error(marker, $"product struct '{nameToken.Text}' に ZEN_REFLECT_BODY は不要です(reflection 対象ではない)");
+            }
+            // product は全フィールドに Field=N 必須(レイアウト契約の識別。tombstone 規約は型内一意性で担保)。
+            foreach (ReflectedProperty property in result.Properties)
+            {
+                if (property.FieldId == null)
+                {
+                    throw Error(marker, $"product struct '{nameToken.Text}.{property.Name}' に Field=N がありません(product は必須)");
+                }
+            }
+        }
+
+        // FieldId の型内一意性(tombstone 規約の機械検証。schema.json = 言語境界契約の前提)。
+        var seenFieldIds = new Dictionary<int, string>();
+        foreach (ReflectedProperty property in result.Properties)
+        {
+            if (property.FieldId is not { } id)
+            {
+                continue;
+            }
+            if (seenFieldIds.TryGetValue(id, out string? existing))
+            {
+                throw Error(marker, $"'{nameToken.Text}' で Field={id} が重複しています({existing} と {property.Name})");
+            }
+            seenFieldIds[id] = property.Name;
         }
 
         return result;
@@ -377,7 +451,10 @@ internal sealed class HeaderParser
             Properties = new List<ReflectedProperty>(),
         };
 
+        // エントリ値も評価する(schema.json = 言語境界契約に数値が要る)。明示値は整数リテラル
+        // (10進 / 0x16進 / 単項マイナス)のみ許可し、式(1 << 4 等)は制限文法どおりエラーにする。
         bool expectEntryName = true;
+        long nextImpliedValue = 0;
         while (true)
         {
             Token token = Next();
@@ -410,12 +487,42 @@ internal sealed class HeaderParser
             }
             if (expectEntryName && token.Kind == TokenKind.Identifier)
             {
-                result.EnumEntries.Add(new ReflectedEnumEntry(token.Text));
+                long value = nextImpliedValue;
+                if (PeekSymbol('='))
+                {
+                    Next(); // '='
+                    bool negative = false;
+                    if (PeekSymbol('-'))
+                    {
+                        Next();
+                        negative = true;
+                    }
+                    Token valueToken = Next();
+                    if (valueToken.Kind != TokenKind.Number || !TryParseInteger(valueToken.Text, out long literal))
+                    {
+                        throw Error(valueToken,
+                            $"enum '{nameToken.Text}::{token.Text}' の値は整数リテラルのみ対応です(式は不可)");
+                    }
+                    value = negative ? -literal : literal;
+                }
+                result.EnumEntries.Add(new ReflectedEnumEntry(token.Text, value));
+                nextImpliedValue = value + 1;
                 expectEntryName = false;
             }
         }
 
         return result;
+    }
+
+    /** 整数リテラル(10進 / 0x16進。C++ サフィックスは u/U/l/L を許容)をパースする。 */
+    private static bool TryParseInteger(string text, out long value)
+    {
+        string trimmed = text.TrimEnd('u', 'U', 'l', 'L');
+        if (trimmed.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            return long.TryParse(trimmed[2..], System.Globalization.NumberStyles.HexNumber, null, out value);
+        }
+        return long.TryParse(trimmed, out value);
     }
 
     /** マーカー識別子の直後から (Attr, Attr, ...) を読む。引数付き属性 Attr(args) は1要素として返す。 */
@@ -467,18 +574,21 @@ internal sealed class HeaderParser
     }
 
     /**
-     * ZNPROPERTY(...)の直後のメンバ宣言からフィールド名を取り出す。
-     * フィールド名 = 初期化子('{' '=' '[')または';'の直前の識別子。
+     * ZNPROPERTY(...)の直後のメンバ宣言からフィールド名と型テキストを取り出す。
+     * フィールド名 = 初期化子('{' '=' '[')または';'の直前の識別子。型テキスト = その前の
+     * トークン連結(例: "uint32_t" / "ProductSpan<MaterialProductTexture>")— product のレイアウト
+     * 計算(ProductLayout)が既知型表と照合する。
      * テンプレート引数内のカンマと区別するため山括弧の深さを追跡し、
      * トップレベルのカンマ(int a, b;)は複数宣言子としてエラーにする。
      */
-    private string ParseFieldDeclaration(Token marker)
+    private (string Name, string TypeText) ParseFieldDeclaration(Token marker)
     {
         string lastIdentifier = "";
         string fieldName = "";
         int braceDepth = 0;
         int parenDepth = 0;
         int angleDepth = 0;
+        var declTokens = new List<string>(); // フィールド名確定までの生トークン(型再構成用)
 
         while (true)
         {
@@ -500,7 +610,7 @@ internal sealed class HeaderParser
                 {
                     throw Error(marker, "ZNPROPERTYの次の宣言からフィールド名が読み取れません");
                 }
-                return fieldName;
+                return (fieldName, BuildTypeText(declTokens, fieldName));
             }
 
             if (token.IsSymbol(',') && atTopLevel)
@@ -516,6 +626,11 @@ internal sealed class HeaderParser
             if (token.IsSymbol('(') && atTopLevel && fieldName.Length == 0)
             {
                 throw Error(token, "ZNPROPERTYは関数・丸括弧初期化には付けられません(初期化は{}を使い、関数型フィールドはリフレクション非対応です)");
+            }
+
+            if (fieldName.Length == 0)
+            {
+                declTokens.Add(token.Text);
             }
 
             if (token.IsSymbol('{')) { ++braceDepth; continue; }
@@ -536,6 +651,14 @@ internal sealed class HeaderParser
                 lastIdentifier = token.Text;
             }
         }
+    }
+
+    /** 宣言トークン列からフィールド名(末尾)を除いた連結 = 型テキスト。 */
+    private static string BuildTypeText(List<string> declTokens, string fieldName)
+    {
+        int nameIndex = declTokens.LastIndexOf(fieldName);
+        IEnumerable<string> typeTokens = nameIndex >= 0 ? declTokens.Take(nameIndex) : declTokens;
+        return string.Concat(typeTokens);
     }
 
     /**

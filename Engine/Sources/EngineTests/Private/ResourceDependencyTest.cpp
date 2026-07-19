@@ -3,6 +3,7 @@
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnAsset/AssetFile.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <filesystem>
 #include <optional>
@@ -10,10 +11,10 @@
 #include <utility>
 #include <vector>
 
-// ResourceManager の解決/寿命/依存逆引きの検証(実 .znasset を temp へ書いてロードする)。
-// - 正本は Guid キー(path は副索引)・Invalidate → 再ロードで新インスタンス
-// - imports 逆引き(DetachDependents): 被参照は未ロードでもよい(パス後着の再解決)、
-//   detach 済み Resource の imports は索引に残らない(stale dependent 防止)
+// ResourceManager v2(行状態機械)の解決/寿命/Reload の検証(実 .znasset を temp へ書いてロードする)。
+// - 正本は Guid キー・Reload → 再ロードで新インスタンス(旧世代は残った参照が生かす)
+// - Reload は対象+import する全ロード済み Resource を 1 トランザクションで detach+再キュー
+// - AddProcedural は合成 Guid 採番+依存なし Ready
 namespace
 {
 	struct TestResA final : zen::Resource
@@ -21,7 +22,7 @@ namespace
 		static constexpr uint32_t kTypeId{ 0x54525341u }; // 'TRSA'
 		static inline int liveCount{ 0 };
 		TestResA() { ++liveCount; }
-		// dtor 定義で暗黙 move が消える(copy にフォールバック)ため、コピーも数える(Add の値運搬経路)。
+		// dtor 定義で暗黙 move が消える(copy にフォールバック)ため、コピーも数える(AddProcedural の値運搬経路)。
 		TestResA(const TestResA& other) : Resource(other) { ++liveCount; }
 		~TestResA() override { --liveCount; }
 		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
@@ -61,7 +62,10 @@ namespace
 			zen::AssetFileHeader header{};
 			header.assetGuid = guid;
 			header.assetTypeId = typeId;
-			header.imports = std::move(imports);
+			for (const zen::Guid& import : imports)
+			{
+				header.imports.push_back(zen::AssetImportRow{ .guid = import, .kind = zen::AssetRefKind::Hard });
+			}
 			const std::byte payload[4]{}; // 中身はテスト型が読まない(Serialize は常に成功)
 			const std::u8string path{ (_dir / name).u8string() };
 			EXPECT_TRUE(zen::SaveAssetFile(path.c_str(), header, zen::Span<const std::byte>{ payload, sizeof(payload) }));
@@ -72,120 +76,126 @@ namespace
 		zen::ResourceManager _manager{};
 	};
 
-	TEST_F(ResourceDependencyTest, GuidKeyedCanonicalSharesAcrossPathAndGuid)
+	TEST_F(ResourceDependencyTest, LoadSyncSharesCanonicalAndChecksType)
 	{
-		const zen::Guid guidA{ 0x11u, 0x1u };
-		const std::u8string path{ WriteAsset("a.znasset", guidA, TestResA::kTypeId) };
-		_manager.RegisterGuidPath(guidA, path);
+		const zen::AssetId guidA{ zen::Guid::Generate() };
+		_manager.RegisterAssetPath(guidA, WriteAsset("a.znasset", guidA.value, TestResA::kTypeId));
 
-		const zen::TResourcePtr<TestResA> byGuid{ _manager.LoadByGuid<TestResA>(guidA) };
-		ASSERT_TRUE(byGuid.IsValid());
-		EXPECT_EQ(byGuid.AssetId(), guidA);
+		const zen::TResourcePtr<TestResA> first{ _manager.LoadSync<TestResA>(guidA) };
+		ASSERT_TRUE(first.IsValid());
+		EXPECT_EQ(_manager.GetState(guidA), zen::ResourceState::ReadyWithHardDeps);
 
-		// path 経由・Guid 経由とも同一正本を共有する(path は副索引)。
-		const zen::TResourcePtr<TestResA> byPath{ _manager.Load<TestResA>(path.c_str()) };
-		EXPECT_EQ(byPath.Get(), byGuid.Get());
-		EXPECT_EQ(_manager.LoadByGuid<TestResA>(guidA).Get(), byGuid.Get());
+		// 正本共有(再ロードしない)+ TryGet は状態観測と分離した純参照。
+		EXPECT_EQ(_manager.LoadSync<TestResA>(guidA).Get(), first.Get());
+		EXPECT_EQ(_manager.TryGet<TestResA>(guidA).Get(), first.Get());
 
-		// 型不一致は空(正本は生きたまま)。
-		EXPECT_FALSE(_manager.LoadByGuid<TestResB>(guidA).IsValid());
-		EXPECT_EQ(TestResA::liveCount, 1);
+		// 型不一致は空(TypeId 照合)。
+		EXPECT_FALSE(_manager.TryGet<TestResB>(guidA).IsValid());
 	}
 
-	TEST_F(ResourceDependencyTest, InvalidateDetachesAndReloadsNewInstance)
+	TEST_F(ResourceDependencyTest, ReloadDetachesAndLoadsNewGeneration)
 	{
-		const zen::Guid guidA{ 0x22u, 0x1u };
-		_manager.RegisterGuidPath(guidA, WriteAsset("a.znasset", guidA, TestResA::kTypeId));
+		const zen::AssetId guidA{ zen::Guid::Generate() };
+		_manager.RegisterAssetPath(guidA, WriteAsset("a.znasset", guidA.value, TestResA::kTypeId));
 
-		zen::TResourcePtr<TestResA> old{ _manager.LoadByGuid<TestResA>(guidA) };
+		zen::TResourcePtr<TestResA> old{ _manager.LoadSync<TestResA>(guidA) };
 		ASSERT_TRUE(old.IsValid());
 
-		EXPECT_TRUE(_manager.Invalidate(guidA).detached);
-		EXPECT_EQ(_manager.Invalidate(guidA).detached, false); // 冪等(2回目は no-op)
+		// Reload = detach(型不問)+新世代の再ロード投入(1 トランザクション)。
+		const auto reloaded{ _manager.Reload(guidA) };
+		ASSERT_EQ(reloaded.size(), 1u);
+		EXPECT_EQ(reloaded[0].id, guidA);
+		EXPECT_EQ(reloaded[0].typeId, TestResA::kTypeId);
 
-		// 再ロード = 新インスタンス。旧世代は参照が生かす。
-		const zen::TResourcePtr<TestResA> fresh{ _manager.LoadByGuid<TestResA>(guidA) };
+		_manager.Load(zen::Span<const zen::AssetId>{ &guidA, 1 })->Wait();
+		const zen::TResourcePtr<TestResA> fresh{ _manager.TryGet<TestResA>(guidA) };
 		ASSERT_TRUE(fresh.IsValid());
-		EXPECT_NE(fresh.Get(), old.Get());
-		EXPECT_EQ(TestResA::liveCount, 2);
+		EXPECT_NE(fresh.Get(), old.Get()); // 新インスタンス(ホットリロード)
 
-		// 旧参照を放す → dead row → drain で回収(正本 fresh は残る)。
+		// 旧世代は参照を放すと dead row → CollectGarbage で回収される。
+		const int liveBefore{ TestResA::liveCount };
 		old = zen::TResourcePtr<TestResA>{};
-		_manager.DrainDeadResources();
-		EXPECT_EQ(TestResA::liveCount, 1);
+		_manager.CollectGarbage();
+		EXPECT_EQ(TestResA::liveCount, liveBefore - 1);
 	}
 
-	TEST_F(ResourceDependencyTest, DetachDependentsResolvesLateArrivingImport)
+	TEST_F(ResourceDependencyTest, ReloadResolvesLateArrivingImport)
 	{
-		// B(material 相当)が A(texture 相当)を imports 宣言。A のパスは未登録のままロードする。
-		const zen::Guid guidA{ 0x33u, 0x1u };
-		const zen::Guid guidB{ 0x33u, 0x2u };
-		const std::u8string pathA{ WriteAsset("a.znasset", guidA, TestResA::kTypeId) };
-		_manager.RegisterGuidPath(guidB, WriteAsset("b.znasset", guidB, TestResB::kTypeId, { guidA }));
+		const zen::AssetId guidA{ zen::Guid::Generate() };
+		const zen::AssetId guidB{ zen::Guid::Generate() };
+		const std::u8string pathA{ WriteAsset("a.znasset", guidA.value, TestResA::kTypeId) };
+		// B は A を import する。A のパスは未登録のまま B をロードする(パス後着のシナリオ)。
+		_manager.RegisterAssetPath(guidB, WriteAsset("b.znasset", guidB.value, TestResB::kTypeId, { guidA.value }));
 
-		const zen::TResourcePtr<TestResB> firstB{ _manager.LoadByGuid<TestResB>(guidB) };
-		ASSERT_TRUE(firstB.IsValid()); // import 未解決でもロード自体は成功(preload は失敗しても続行)
-		EXPECT_FALSE(_manager.LoadByGuid<TestResA>(guidA).IsValid());
+		const auto request{ _manager.Load(zen::Span<const zen::AssetId>{ &guidB, 1 }) };
+		request->Wait();
+		// B 自身は decode 済み(正本あり)だが、Hard 閉包に FailedSelf(A 未登録)がいる。
+		EXPECT_TRUE(request->HasFailures());
+		EXPECT_EQ(_manager.GetState(guidB), zen::ResourceState::FailedDependency);
+		const zen::TResourcePtr<TestResB> firstB{ _manager.TryGet<TestResB>(guidB) };
+		ASSERT_TRUE(firstB.IsValid());
+		EXPECT_FALSE(_manager.TryGet<TestResA>(guidA).IsValid());
 
-		// A のパス後着 → A を import するロード済み B が detach される(A 自体は未ロードでも逆引きが効く)。
-		_manager.RegisterGuidPath(guidA, pathA);
-		const auto detached{ _manager.DetachDependents(guidA) };
+		// A のパス後着 → Reload(A) が「A を import するロード済み B」を detach し、双方を再キューする。
+		_manager.RegisterAssetPath(guidA, pathA);
+		const auto detached{ _manager.Reload(guidA) };
 		ASSERT_EQ(detached.size(), 1u);
-		EXPECT_EQ(detached[0].guid, guidB);
+		EXPECT_EQ(detached[0].id, guidB);
 		EXPECT_EQ(detached[0].typeId, TestResB::kTypeId);
 
-		// 再解決: B の再ロードは新インスタンスで、今度は A の preload も成功している。
-		const zen::TResourcePtr<TestResB> freshB{ _manager.LoadByGuid<TestResB>(guidB) };
+		_manager.Load(zen::Span<const zen::AssetId>{ &guidB, 1 })->Wait();
+		const zen::TResourcePtr<TestResB> freshB{ _manager.TryGet<TestResB>(guidB) };
 		ASSERT_TRUE(freshB.IsValid());
 		EXPECT_NE(freshB.Get(), firstB.Get());
-		EXPECT_TRUE(_manager.LoadByGuid<TestResA>(guidA).IsValid());
+		EXPECT_EQ(_manager.GetState(guidB), zen::ResourceState::ReadyWithHardDeps);
+		EXPECT_TRUE(_manager.TryGet<TestResA>(guidA).IsValid()); // Hard 閉包が fan-out でロード済み
 	}
 
-	TEST_F(ResourceDependencyTest, InvalidateRemovesStaleDependents)
+	TEST_F(ResourceDependencyTest, ReloadOfDetachedTargetLeavesNoStaleDependents)
 	{
-		// detach/reload 時に旧 imports が逆引きから外れないと、無関係の再ロードが誘発される(regression)。
-		const zen::Guid guidA{ 0x44u, 0x1u };
-		const zen::Guid guidB{ 0x44u, 0x2u };
-		_manager.RegisterGuidPath(guidB, WriteAsset("b.znasset", guidB, TestResB::kTypeId, { guidA }));
+		const zen::AssetId guidA{ zen::Guid::Generate() };
+		const zen::AssetId guidB{ zen::Guid::Generate() };
+		_manager.RegisterAssetPath(guidA, WriteAsset("a.znasset", guidA.value, TestResA::kTypeId));
+		_manager.RegisterAssetPath(guidB, WriteAsset("b.znasset", guidB.value, TestResB::kTypeId, { guidA.value }));
 
-		ASSERT_TRUE(_manager.LoadByGuid<TestResB>(guidB).IsValid());
-		EXPECT_TRUE(_manager.Invalidate(guidB).detached);
+		ASSERT_TRUE(_manager.LoadSync<TestResB>(guidB).IsValid());
+		// B を Reload すると旧 B の imports は逆引きから外れる。直後の Reload(A) が返すのは
+		// A 自身+新 B(ロード完了後)の 2 件で、stale(旧 B)が重複して出ない。
+		(void)_manager.Reload(guidB);
+		_manager.Load(zen::Span<const zen::AssetId>{ &guidB, 1 })->Wait();
 
-		// B は detach 済み → A の dependents に stale で残っていないこと。
-		EXPECT_TRUE(_manager.DetachDependents(guidA).empty());
-
-		// 再ロードで逆引きが張り直される。
-		ASSERT_TRUE(_manager.LoadByGuid<TestResB>(guidB).IsValid());
-		const auto detached{ _manager.DetachDependents(guidA) };
-		ASSERT_EQ(detached.size(), 1u);
-		EXPECT_EQ(detached[0].guid, guidB);
+		const auto detached{ _manager.Reload(guidA) };
+		ASSERT_EQ(detached.size(), 2u);
+		const size_t bCount{ static_cast<size_t>(std::count_if(detached.begin(), detached.end(),
+			[&](const auto& entry) { return entry.id == guidB; })) };
+		EXPECT_EQ(bCount, 1u); // 旧 B が二重に出ない
+		EXPECT_EQ(detached[0].id, guidA); // 対象自身が先頭
 	}
 
-	TEST_F(ResourceDependencyTest, ProceduralAddGetsSyntheticIdentity)
+	TEST_F(ResourceDependencyTest, AddProceduralAssignsGuidAndIsReady)
 	{
-		// Guid 未設定の Add は合成 Guid を採番し、正本キー/AssetId/LoadByGuid の identity が揃う。
-		const zen::TResourcePtr<TestResA> added{ _manager.Add<TestResA>(TestResA{}) };
+		// Guid 未設定の AddProcedural は合成 Guid を採番し、正本キー/AssetId/TryGet の identity が揃う。
+		const zen::TResourcePtr<TestResA> added{ _manager.AddProcedural<TestResA>(TestResA{}) };
 		ASSERT_TRUE(added.IsValid());
 		EXPECT_TRUE(added.AssetId().IsValid());
-		EXPECT_EQ(_manager.LoadByGuid<TestResA>(added.AssetId()).Get(), added.Get());
-
-		// 明示 Guid はそのまま(DevContent の固定 Guid fallback 経路)。
-		TestResA fixed{};
-		fixed.SetSourceGuid(zen::Guid{ 0x55u, 0x1u });
-		const zen::TResourcePtr<TestResA> pinned{ _manager.Add<TestResA>(std::move(fixed)) };
-		EXPECT_EQ(pinned.AssetId(), (zen::Guid{ 0x55u, 0x1u }));
+		EXPECT_EQ(_manager.TryGet<TestResA>(zen::AssetId{ added.AssetId() }).Get(), added.Get());
+		EXPECT_EQ(_manager.GetState(zen::AssetId{ added.AssetId() }), zen::ResourceState::ReadyWithHardDeps);
 	}
 
-	TEST_F(ResourceDependencyTest, PayloadReadFailureFailsLoad)
+	TEST_F(ResourceDependencyTest, ManagerShutdownLeavesZombiesToLastRelease)
 	{
-		// payload が読めないファイル(切り詰め)は空 payload で Serialize へ進まず、ロード失敗になる。
-		const zen::Guid guidA{ 0x66u, 0x1u };
-		const std::u8string path{ WriteAsset("a.znasset", guidA, TestResA::kTypeId) };
-		const std::optional<zen::AssetFileHeader> header{ zen::ReadAssetFileHeader(path.c_str()) };
-		ASSERT_TRUE(header.has_value());
-		ASSERT_GT(header->payloadLength, 0u);
-		std::filesystem::resize_file(std::filesystem::path{ path }, header->payloadOffset);
-
-		EXPECT_FALSE(_manager.Load<TestResA>(path.c_str()).IsValid());
+		zen::TResourcePtr<TestResA> pinned{};
+		{
+			zen::ResourceManager local{};
+			local.RegisterResourceType<TestResA>();
+			TestResA fixed{};
+			fixed.SetSourceGuid(zen::Guid::Generate());
+			pinned = local.AddProcedural<TestResA>(std::move(fixed));
+			ASSERT_TRUE(pinned.IsValid());
+		}
+		// マネージャ破棄後も参照が生かす(zombie)。最後の Release が delete する。
+		const int liveBefore{ TestResA::liveCount };
+		pinned = zen::TResourcePtr<TestResA>{};
+		EXPECT_EQ(TestResA::liveCount, liveBefore - 1);
 	}
 }

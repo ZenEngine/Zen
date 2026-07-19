@@ -1,9 +1,9 @@
 #include <ZnMeshCook/RenderMesh.h>
+#include <ZnMeshCook/MeshCook.products.generated.h>
 #include <ZnMesh/MeshDescriptor.h>
 #include <ZnMesh/MeshElements.h>
 #include <ZnMesh/MeshTypes.h>
 #include <ZnAsset/AssetFile.h>
-#include <ZnFileSystem/Archive.h>
 #include <cfloat>
 #include <cstring>
 #include <unordered_map>
@@ -139,32 +139,36 @@ namespace zen
 
 	bool WriteMeshAssetFile(const char8_t* path, const Guid& assetGuid, const RenderMeshData& mesh)
 	{
-		// meta payload(記述子)。頂点/index/meshlet 本体は bulk。
-		BinaryWriter writer{ 3 };
-		uint32_t vertexCount{ static_cast<uint32_t>(mesh.vertices.size()) };
-		uint32_t indexCount{ static_cast<uint32_t>(mesh.indices.size()) };
-		uint32_t vertexStride{ static_cast<uint32_t>(sizeof(StaticMeshVertex)) };
-		writer(vertexCount, indexCount, vertexStride);
-		float bounds[6]{ mesh.boundsMin.GetX(), mesh.boundsMin.GetY(), mesh.boundsMin.GetZ(),
-			mesh.boundsMax.GetX(), mesh.boundsMax.GetY(), mesh.boundsMax.GetZ() };
-		for (float& component : bounds)
+		// meta payload = product blob('ZPRB' + MeshProduct。AssetSystemV2 §5)。頂点/index/meshlet 本体は bulk。
+		ProductBlobBuilder<MeshProduct> builder{};
 		{
-			writer(component);
+			MeshProduct& product{ builder.Root() };
+			product.vertexCount = static_cast<uint32_t>(mesh.vertices.size());
+			product.indexCount = static_cast<uint32_t>(mesh.indices.size());
+			product.vertexStride = static_cast<uint32_t>(sizeof(StaticMeshVertex));
+			product.boundsMinX = mesh.boundsMin.GetX();
+			product.boundsMinY = mesh.boundsMin.GetY();
+			product.boundsMinZ = mesh.boundsMin.GetZ();
+			product.boundsMaxX = mesh.boundsMax.GetX();
+			product.boundsMaxY = mesh.boundsMax.GetY();
+			product.boundsMaxZ = mesh.boundsMax.GetZ();
+			product.subMeshes = builder.Append(
+				Span<const StaticMeshSubMesh>{ mesh.subMeshes.data(), mesh.subMeshes.size() });
+			product.meshletLods = builder.Append(
+				Span<const StaticMeshMeshletLod>{ mesh.meshletLods.data(), mesh.meshletLods.size() });
+			product.meshletCount = static_cast<uint32_t>(mesh.meshlets.size());
+			product.meshletVertexCount = static_cast<uint32_t>(mesh.meshletVertices.size());
+			product.meshletTriangleCount = static_cast<uint32_t>(mesh.meshletTriangles.size());
+			product.meshletCullInfoCount = static_cast<uint32_t>(mesh.meshletCullInfo.size());
+			product.vertexChunk = 0;
+			product.indexChunk = 1;
+			product.meshletChunk = 2;
+			product.meshletVertexChunk = 3;
+			product.meshletTriangleChunk = 4;
+			product.meshletCullInfoChunk = 5;
 		}
-		std::vector<StaticMeshSubMesh> subMeshes{ mesh.subMeshes };
-		writer(subMeshes);
-
-		// v2: meshlet 記述子(LOD 範囲テーブル+各配列の要素数。本体は bulk 2..4)。
-		std::vector<StaticMeshMeshletLod> meshletLods{ mesh.meshletLods };
-		uint32_t meshletCount{ static_cast<uint32_t>(mesh.meshlets.size()) };
-		uint32_t meshletVertexCount{ static_cast<uint32_t>(mesh.meshletVertices.size()) };
-		uint32_t meshletTriangleCount{ static_cast<uint32_t>(mesh.meshletTriangles.size()) };
-		writer(meshletLods, meshletCount, meshletVertexCount, meshletTriangleCount);
-		// v3: クラスタ LOD DAG のカル専用配列(meshlets と同数の並列。本体は bulk 5)。
-		uint32_t meshletCullInfoCount{ static_cast<uint32_t>(mesh.meshletCullInfo.size()) };
-		writer(meshletCullInfoCount);
-
-		const Span<const std::byte> payload{ writer.GetData() };
+		const std::vector<std::byte> payloadBytes{ builder.Finish() };
+		const Span<const std::byte> payload{ payloadBytes.data(), payloadBytes.size() };
 		const Span<const std::byte> bulks[6]{
 			{ reinterpret_cast<const std::byte*>(mesh.vertices.data()), mesh.vertices.size() * sizeof(StaticMeshVertex) },
 			{ reinterpret_cast<const std::byte*>(mesh.indices.data()), mesh.indices.size() * sizeof(uint32_t) },
@@ -177,14 +181,39 @@ namespace zen
 		AssetFileHeader header{};
 		header.assetGuid = assetGuid;
 		header.assetTypeId = kStaticMeshAssetTypeId;
-		header.schemaVersion = 3;
+		header.schemaVersion = ProductTraits<MeshProduct>::kVersion; // version スロット=ProductVersion(診断用)
 		return SaveAssetFile(path, header, payload, Span<const Span<const std::byte>>{ bulks, 6 });
+	}
+
+	namespace
+	{
+		/** bulk チャンクを要素数ぶんの POD 配列へ読む(サイズ検証込み)。 */
+		template<class T>
+		[[nodiscard]] bool ReadBulkArray(const char8_t* path, const AssetFileHeader& header,
+			uint32_t chunkIndex, uint32_t count, std::vector<T>& out)
+		{
+			out.clear();
+			if (count == 0)
+			{
+				return true;
+			}
+			std::vector<std::byte> bytes{};
+			if (chunkIndex >= header.bulkChunks.size()
+				|| !ReadAssetBulkChunk(path, header.bulkChunks[chunkIndex], bytes)
+				|| bytes.size() < static_cast<size_t>(count) * sizeof(T))
+			{
+				return false;
+			}
+			out.resize(count);
+			std::memcpy(out.data(), bytes.data(), static_cast<size_t>(count) * sizeof(T));
+			return true;
+		}
 	}
 
 	bool ReadMeshAssetFile(const char8_t* path, RenderMeshData& outMesh)
 	{
 		std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path) };
-		if (!header || header->assetTypeId != kStaticMeshAssetTypeId || header->bulkChunks.size() < 2)
+		if (!header || header->assetTypeId != kStaticMeshAssetTypeId)
 		{
 			return false;
 		}
@@ -195,100 +224,38 @@ namespace zen
 			return false;
 		}
 
-		BinaryReader reader{ std::move(payload), 0, header->schemaVersion };
-		uint32_t vertexCount{ 0 }, indexCount{ 0 }, vertexStride{ 0 };
-		reader(vertexCount, indexCount, vertexStride);
-		float bounds[6]{};
-		for (float& component : bounds)
-		{
-			reader(component);
-		}
-		reader(outMesh.subMeshes);
-
-		// v2: meshlet 記述子。v1 は空のまま=レガシー描画へフォールバック(壊れない)。
-		uint32_t meshletCount{ 0 }, meshletVertexCount{ 0 }, meshletTriangleCount{ 0 };
-		uint32_t meshletCullInfoCount{ 0 };
-		outMesh.meshletLods.clear();
-		if (reader.GetVersion() >= 2)
-		{
-			reader(outMesh.meshletLods, meshletCount, meshletVertexCount, meshletTriangleCount);
-		}
-		if (reader.GetVersion() >= 3) // v3: クラスタ LOD DAG のカル専用配列の要素数
-		{
-			reader(meshletCullInfoCount);
-		}
-		if (reader.HasError() || vertexStride != sizeof(StaticMeshVertex))
+		// version 不一致(レイアウト変更/旧形式)は Open 失敗 = 元ソース(FBX)からの再 import 対象。
+		const std::optional<ProductBlobView> view{ ProductBlobView::Open<MeshProduct>(
+			Span<const std::byte>{ payload.data(), payload.size() }, ProductTraits<MeshProduct>::kVersion) };
+		if (!view)
 		{
 			return false;
 		}
-		outMesh.boundsMin = Vector3f{ bounds[0], bounds[1], bounds[2] };
-		outMesh.boundsMax = Vector3f{ bounds[3], bounds[4], bounds[5] };
+		const MeshProduct& product{ view->Root<MeshProduct>() };
+		if (product.vertexStride != sizeof(StaticMeshVertex))
+		{
+			return false; // 頂点レイアウト契約が違う
+		}
+		outMesh.boundsMin = Vector3f{ product.boundsMinX, product.boundsMinY, product.boundsMinZ };
+		outMesh.boundsMax = Vector3f{ product.boundsMaxX, product.boundsMaxY, product.boundsMaxZ };
 
-		std::vector<std::byte> vertexBytes{};
-		std::vector<std::byte> indexBytes{};
-		if (!ReadAssetBulkChunk(path, header->bulkChunks[0], vertexBytes)
-			|| !ReadAssetBulkChunk(path, header->bulkChunks[1], indexBytes))
+		const Span<const StaticMeshSubMesh> subMeshes{ view->Resolve(product.subMeshes) };
+		outMesh.subMeshes.assign(subMeshes.begin(), subMeshes.end());
+		const Span<const StaticMeshMeshletLod> meshletLods{ view->Resolve(product.meshletLods) };
+		outMesh.meshletLods.assign(meshletLods.begin(), meshletLods.end());
+
+		if (!ReadBulkArray(path, *header, product.vertexChunk, product.vertexCount, outMesh.vertices)
+			|| !ReadBulkArray(path, *header, product.indexChunk, product.indexCount, outMesh.indices))
 		{
 			return false;
 		}
-		if (vertexBytes.size() < static_cast<size_t>(vertexCount) * sizeof(StaticMeshVertex)
-			|| indexBytes.size() < static_cast<size_t>(indexCount) * sizeof(uint32_t))
+		// meshlet 群(空 = レガシー描画へフォールバック。cull info は DAG 無しなら空)。
+		if (!ReadBulkArray(path, *header, product.meshletChunk, product.meshletCount, outMesh.meshlets)
+			|| !ReadBulkArray(path, *header, product.meshletVertexChunk, product.meshletVertexCount, outMesh.meshletVertices)
+			|| !ReadBulkArray(path, *header, product.meshletTriangleChunk, product.meshletTriangleCount, outMesh.meshletTriangles)
+			|| !ReadBulkArray(path, *header, product.meshletCullInfoChunk, product.meshletCullInfoCount, outMesh.meshletCullInfo))
 		{
 			return false;
-		}
-
-		outMesh.vertices.resize(vertexCount);
-		std::memcpy(outMesh.vertices.data(), vertexBytes.data(), static_cast<size_t>(vertexCount) * sizeof(StaticMeshVertex));
-		outMesh.indices.resize(indexCount);
-		std::memcpy(outMesh.indices.data(), indexBytes.data(), static_cast<size_t>(indexCount) * sizeof(uint32_t));
-
-		outMesh.meshlets.clear();
-		outMesh.meshletVertices.clear();
-		outMesh.meshletTriangles.clear();
-		outMesh.meshletCullInfo.clear();
-		if (header->schemaVersion >= 2 && meshletCount > 0 && header->bulkChunks.size() >= 5)
-		{
-			std::vector<std::byte> meshletBytes{};
-			std::vector<std::byte> meshletVertexBytes{};
-			std::vector<std::byte> meshletTriangleBytes{};
-			if (!ReadAssetBulkChunk(path, header->bulkChunks[2], meshletBytes)
-				|| !ReadAssetBulkChunk(path, header->bulkChunks[3], meshletVertexBytes)
-				|| !ReadAssetBulkChunk(path, header->bulkChunks[4], meshletTriangleBytes))
-			{
-				return false;
-			}
-			if (meshletBytes.size() < static_cast<size_t>(meshletCount) * sizeof(StaticMeshMeshlet)
-				|| meshletVertexBytes.size() < static_cast<size_t>(meshletVertexCount) * sizeof(uint32_t)
-				|| meshletTriangleBytes.size() < static_cast<size_t>(meshletTriangleCount) * sizeof(uint32_t))
-			{
-				return false;
-			}
-			outMesh.meshlets.resize(meshletCount);
-			std::memcpy(outMesh.meshlets.data(), meshletBytes.data(),
-				static_cast<size_t>(meshletCount) * sizeof(StaticMeshMeshlet));
-			outMesh.meshletVertices.resize(meshletVertexCount);
-			std::memcpy(outMesh.meshletVertices.data(), meshletVertexBytes.data(),
-				static_cast<size_t>(meshletVertexCount) * sizeof(uint32_t));
-			outMesh.meshletTriangles.resize(meshletTriangleCount);
-			std::memcpy(outMesh.meshletTriangles.data(), meshletTriangleBytes.data(),
-				static_cast<size_t>(meshletTriangleCount) * sizeof(uint32_t));
-
-			// v3: クラスタ LOD DAG のカル専用配列(meshlets と同数の並列。無い/旧 cook は空 = DAG 無し)。
-			if (header->schemaVersion >= 3 && meshletCullInfoCount > 0 && header->bulkChunks.size() >= 6)
-			{
-				std::vector<std::byte> cullInfoBytes{};
-				if (!ReadAssetBulkChunk(path, header->bulkChunks[5], cullInfoBytes))
-				{
-					return false;
-				}
-				if (cullInfoBytes.size() < static_cast<size_t>(meshletCullInfoCount) * sizeof(MeshletCullInfo))
-				{
-					return false;
-				}
-				outMesh.meshletCullInfo.resize(meshletCullInfoCount);
-				std::memcpy(outMesh.meshletCullInfo.data(), cullInfoBytes.data(),
-					static_cast<size_t>(meshletCullInfoCount) * sizeof(MeshletCullInfo));
-			}
 		}
 		return true;
 	}

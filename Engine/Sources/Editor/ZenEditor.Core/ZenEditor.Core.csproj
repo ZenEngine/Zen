@@ -19,6 +19,14 @@
     <ProjectReference Include="..\ZenEditor.Image\ZenEditor.Image.csproj" />
   </ItemGroup>
 
+  <!-- AssetSystemV2 言語境界: ZenHeaderTool が出す schema.json(ビルド成果物・コミットしない)を
+       source generator が消費して C++ enum ミラー等を生成する。ビルド順は Tools → Engine → Editor。 -->
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.SchemaGen\ZenEditor.SchemaGen.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <AdditionalFiles Include="..\..\..\Intermediate\Generated\Schema\*.schema.json" />
+  </ItemGroup>
+
   <!-- サービス実装を internal にしてもユニットテストから直接 new できるよう公開する。 -->
   <ItemGroup>
     <InternalsVisibleTo Include="ZenEditor.Tests" />

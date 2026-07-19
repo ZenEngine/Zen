@@ -4,6 +4,7 @@
 #include "VisBuffer/VisBufferSwRasterPass.h"
 #include "VisBuffer/VisBufferResolvePass.h"
 #include "Common/HzbPass.h"
+#include "Shadow/CascadedShadowRenderer.h"
 #include "Shadow/MeshletShadowPass.h"
 #include "Post/VelocityPass.h"
 #include "Shadow/ShadowCascadeFit.h"
@@ -14,6 +15,7 @@
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderCore/GpuUploadManager.h>
+#include <ZnRenderCore/PassConstants.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
@@ -22,9 +24,11 @@
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/Strings/String.h>
 #include <Passes/DeferredLighting.PsDeferredLighting.g.h>
+#include <Passes/ShadowCascadeFit.CsShadowCascadeFit.g.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -1437,6 +1441,110 @@ namespace zen::test
 	}
 
 	/**
+	* **パンケーキング整合の回帰網**: ライト near より**手前**にあるキャスターは、レガシー同様
+	* 深度 0 に潰して描かれなければならない(ラスタは depthClipEnable=false)。カリングが標準 Z の
+	* near 平面で球を落とすと影が欠ける — SDSM でカスケード Z レンジが毎フレーム動く高速移動中に
+	* 「カーテンの影が一瞬消えて明るくなる」実バグの最小再現。BuildMeshletShadowFrustumPlanes
+	* (near 無効化)を使うことで、クアッドが ortho near の手前(ライト背後 2m)でも描かれる。
+	*/
+	TEST_F(MeshletVisBufferTest, MeshletShadowPancakesCastersInFrontOfNearPlane)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"MeshletPancakeQuad");
+		_uploads->Flush();
+
+		// クアッド(local z=0.5)を world z=-7 へ = ライト(eye z=-5・+Z 向き)の **near 手前 2m**。
+		const Matrix44f casterTransform{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, -7.5f }) };
+		MeshFeature meshes{ *_device };
+		const MeshHandle handle{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, casterTransform) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_GT(scene.VisibleMeshletCapacity(), 0u);
+
+		constexpr uint32_t kResolution{ 64 };
+		constexpr float kOrthoRadius{ 2.0f };
+		const Matrix44f lightViewProj{ MakeOrthoStandardZ(kOrthoRadius, 10.0f)
+			* MakeLightView(Vector3f{ 1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
+				Vector3f{ 0.0f, 0.0f, -1.0f }, Vector3f{ 0.0f, 0.0f, -5.0f }) };
+
+		MeshletCullViewParams cullView{};
+		BuildMeshletShadowFrustumPlanes(lightViewProj, cullView.frustumPlanes); // near 無効化(パンケーキング整合)
+		cullView.orthoLod = true;
+		cullView.coneCullEnabled = false;
+		cullView.lodScale = static_cast<float>(kResolution) / (2.0f * kOrthoRadius);
+		cullView.lodPixelThreshold = 0.0f;
+
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		MeshletShadowPass shadowPass{ *_device, *_shaders, *_psoCache };
+		RenderGraph graph{ *_device, *_pool };
+		const MeshletCullOutputs cullOutputs{ cull.AddPasses(graph, scene, cullView) };
+		ASSERT_GT(cullOutputs.capacity, 0u);
+
+		rhi::TextureDesc depthDesc{};
+		depthDesc.width = kResolution;
+		depthDesc.height = kResolution;
+		depthDesc.format = rhi::TextureFormat::D32_Float;
+		depthDesc.usage = rhi::TextureUsage::DepthStencil | rhi::TextureUsage::ShaderResource;
+		depthDesc.clearDepth = 1.0f;
+		const RGTextureHandle shadowMap{ graph.CreateTexture(u8"MeshletPancakeMap", depthDesc) };
+
+		struct ShadowPassData
+		{
+			RGTextureHandle depth{};
+			MeshletShadowDraw draw{};
+		};
+		graph.AddRasterPass<ShadowPassData>(u8"MeshletPancakeCascade",
+			[&](RasterPassBuilder& builder, ShadowPassData& data)
+			{
+				data.depth = builder.UseDepthTarget(graph.CreateDSV(shadowMap),
+					rhi::DepthStencilTargetAction::Clear_Store, 1.0f);
+				data.draw = shadowPass.Declare(builder, scene, cullOutputs);
+			},
+			[&shadowPass, lightViewProj](
+				const RenderGraphRegistry& registry, const ShadowPassData& data, rhi::CommandContext& ctx)
+			{
+				shadowPass.ExecuteDepth(registry, data.draw, ctx, lightViewProj);
+			});
+
+		constexpr uint64_t kDepthBytes{ kResolution * kResolution * 4ull };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = kDepthBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"MeshletPancakeReadback" }) };
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"MeshletPancakeReadback", readback,
+			rhi::BufferDesc{ .sizeInBytes = kDepthBytes,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct CopyData
+		{
+			RGTextureSRV depth{};
+		};
+		graph.AddComputePass<CopyData>(u8"MeshletPancakeCopy",
+			[&](ComputePassBuilder& builder, CopyData& data)
+			{
+				data.depth = builder.Read(graph.CreateSRV(shadowMap), rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback, shadowMap](const RenderGraphRegistry& registry, const CopyData&, rhi::CommandContext& ctx)
+			{
+				ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(shadowMap), 0, 0);
+			});
+
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+
+		const auto* depth{ static_cast<const float*>(_device->GetMappedAddress(readback)) };
+		// near 手前のキャスターは **深度 0 に潰されて**描かれる(depth clamp)。カリングで落ちると 1.0 のまま。
+		const float center{ depth[(kResolution / 2) * kResolution + (kResolution / 2)] };
+		EXPECT_EQ(center, 0.0f)
+			<< "near 手前のキャスターがパンケーキングで描かれていない(カリングが落とした = 影が欠ける)";
+
+		meshes.ReleaseMesh(handle);
+		_device->DestroyBuffer(readback);
+	}
+
+	/**
 	* **不変条件: シャドウの二相オクルージョンは影(深度)を変えてはならない**。ortho 標準 Z のライトビューで
 	* disocclusion シナリオ(前フレーム = 全面オクルーダ・今フレーム = 消滅)+前フレーム別ライト行列
 	* (SDSM/スナップの再投影相当)を組み、二相チェーン(相1 = prev HZB(Max)で退避 → 相1深度から
@@ -2692,5 +2800,334 @@ namespace zen::test
 
 		meshes.ReleaseMesh(handle);
 		_device->DestroyBuffer(readback);
+	}
+
+	// 真 SDSM: GPU フィット CS(CsShadowCascadeFit)が CPU 実装(FitCascades)と一致することを実 GPU で
+	// 検証する。合成 min/max 深度を注入してフィットバッファをリードバックし、CPU 側で同じ可視レンジ規則
+	// (reverse-Z 線形化 → ×1.2 量子化 → ガードカスケード)を再現した FitCascades の出力と比較する
+	// (シェーダ移植の等価性はこのテストが凍結。両実装を変えるときは必ず対で)。
+	TEST_F(MeshletVisBufferTest, GpuCascadeFitMatchesCpuFit)
+	{
+		// 入力は ×1.2 量子化の境界から離れた値を選ぶ(log/exp の CPU/GPU 誤差で floor/ceil が割れると
+		// レンジが 1 段ずれて比較にならない。実行時は毎フレーム同一実装が書くので境界問題は無い)。
+		constexpr float kNear{ 0.1f };
+		constexpr float kMinDepth{ 0.02f }; // 可視最遠 = near/minDepth = 5.0
+		constexpr float kMaxDepth{ 0.5f };  // 可視最近 = near/maxDepth = 0.2
+		constexpr float kFarPlane{ 60.0f }; // シャドウ距離(ガードカスケードが立つ)
+
+		CascadeFitParams fitParams{};
+		fitParams.cameraPosition = Vector3f{ 1.0f, 2.0f, -3.0f };
+		fitParams.cameraForward = Vector3f{ 0.0f, 0.0f, 1.0f };
+		fitParams.cameraRight = Vector3f{ 1.0f, 0.0f, 0.0f };
+		fitParams.cameraUp = Vector3f{ 0.0f, 1.0f, 0.0f };
+		fitParams.tanHalfFovX = 0.6f;
+		fitParams.tanHalfFovY = 0.45f;
+		fitParams.nearPlane = kNear;
+		{
+			// GPU 定数は正規化済みライト方向が契約(AddGpuFitPasses と同じ)。CPU 側へも同じ値を渡す。
+			const float x{ 0.3f }, y{ -0.8f }, z{ 0.2f };
+			const float len{ std::sqrt(x * x + y * y + z * z) };
+			fitParams.lightDirection = Vector3f{ x / len, y / len, z / len };
+		}
+		const ShadowCascadeFitSettings settings{ .resolution = 2048, .splitLambda = 0.8f, .casterMargin = 30.0f };
+
+		// ---- CPU リファレンス(シェーダの可視レンジ規則を再現。初回 = ヒステリシス無し)。 ----
+		float visibleMin{ kNear / kMaxDepth };
+		float visibleMax{ kNear / kMinDepth };
+		const float quantStep{ std::log(1.2f) };
+		visibleMin = std::exp(std::floor(std::log(std::fmax(visibleMin, kNear)) / quantStep) * quantStep);
+		visibleMax = std::exp(std::ceil(std::log(std::fmax(visibleMax, visibleMin)) / quantStep) * quantStep);
+		const float rangeNear{ std::fmax(visibleMin, kNear) };
+		const float rangeFar{ std::fmin(std::fmax(visibleMax, rangeNear * 1.5f), kFarPlane) };
+		ASSERT_LT(rangeNear, rangeFar);
+		const CascadeFitOutput cpu{ FitCascades(fitParams, settings, rangeNear, rangeFar, kFarPlane) };
+		ASSERT_EQ(cpu.count, 4u);
+
+		// ---- GPU: 合成 minMax(Upload SRV 直参照)+ フィットバッファでフィット CS を 1 発。 ----
+		const rhi::BufferHandle minMax{ _device->CreateBuffer({ .sizeInBytes = 8,
+			.usage = rhi::BufferUsage::ShaderResource, .memory = rhi::MemoryAccess::Upload,
+			.debugName = u8"FitTestMinMax" }) };
+		{
+			float depths[2]{ kMinDepth, kMaxDepth };
+			std::memcpy(_device->GetMappedAddress(minMax), depths, sizeof(depths));
+		}
+		constexpr uint64_t kFitBytes{ 256ull * 4 + 16 };
+		const rhi::BufferHandle fitBuffer{ _device->CreateBuffer({ .sizeInBytes = kFitBytes,
+			.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopySrc,
+			.memory = rhi::MemoryAccess::GpuOnly, .debugName = u8"FitTestBuffer" }) };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = kFitBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"FitTestReadback" }) };
+
+		rhi::ComputePipelineDesc fitDesc{};
+		fitDesc.computeShader = _shaders->GetBytecode("Passes.ShadowCascadeFit", "CsShadowCascadeFit");
+		fitDesc.debugName = u8"FitTestPipeline";
+		const rhi::PipelineHandle fitPipeline{ _psoCache->GetOrCreate(fitDesc) };
+
+		RenderGraph graph{ *_device, *_pool };
+		const RGBufferHandle rgFit{ graph.ImportBuffer(u8"FitTestBuffer", fitBuffer,
+			_device->GetBufferDesc(fitBuffer), rhi::PipelineAccess::Undefined, rhi::PipelineAccess::CopySrc) };
+		struct FitPassData
+		{
+			RGBufferWriteAccess fit{};
+		};
+		graph.AddComputePass<FitPassData>(u8"FitTestDispatch",
+			[&](ComputePassBuilder& builder, FitPassData& data)
+			{
+				data.fit = builder.Write(rgFit, rhi::PipelineAccess::UavCompute);
+			},
+			[device = _device.get(), fitPipeline, fitParams, settings, minMaxSrv = _device->GetSrvIndex(minMax)](
+				const RenderGraphRegistry& registry, const FitPassData& data, rhi::CommandContext& ctx)
+			{
+				generated::targets::windows_dx12::gCascadeFitCB constants{};
+				constants.cameraPosition = fitParams.cameraPosition;
+				constants.nearPlane = fitParams.nearPlane;
+				constants.cameraForward = fitParams.cameraForward;
+				constants.tanHalfFovX = fitParams.tanHalfFovX;
+				constants.cameraRight = fitParams.cameraRight;
+				constants.tanHalfFovY = fitParams.tanHalfFovY;
+				constants.cameraUp = fitParams.cameraUp;
+				constants.farPlane = kFarPlane;
+				constants.lightDirection = fitParams.lightDirection;
+				constants.splitLambda = settings.splitLambda;
+				constants.casterMargin = settings.casterMargin;
+				constants.resolution = static_cast<float>(settings.resolution);
+				constants.minMaxSrv = minMaxSrv;
+				constants.fitUav = registry.GetUavIndex(data.fit);
+				constants.resetHistory = 1u; // バッファ生成直後 = 状態は未定義
+				ctx.SetPipeline(fitPipeline);
+				UploadPassConstants(*device, ctx, constants);
+				ctx.Dispatch(1, 1, 1);
+			});
+		struct FitCopyPassData
+		{
+			RGBufferReadAccess fit{};
+		};
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"FitTestReadback", readback,
+			rhi::BufferDesc{ .sizeInBytes = kFitBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		graph.AddComputePass<FitCopyPassData>(u8"FitTestCopy",
+			[&](ComputePassBuilder& builder, FitCopyPassData& data)
+			{
+				data.fit = builder.Read(rgFit, rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback](const RenderGraphRegistry& registry, const FitCopyPassData& data, rhi::CommandContext& ctx)
+			{
+				ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.fit), 0, kFitBytes);
+			});
+
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+
+		// ---- 比較(行列 16 要素・texel・split・平面)。log/exp と dot の縮約順で最終ビットは揃わないため
+		//      相対 1% + 絶対 2e-3 の許容(桁が合っていれば移植ミスは検出できる粒度)。 ----
+		const uint8_t* mapped{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+		for (uint32_t cascade{ 0 }; cascade < cpu.count; ++cascade)
+		{
+			const uint8_t* block{ mapped + cascade * 256 };
+			float gpuMatrix[16];
+			std::memcpy(gpuMatrix, block, sizeof(gpuMatrix));
+			float cpuMatrix[16];
+			std::memcpy(cpuMatrix, &cpu.viewProj[cascade], sizeof(cpuMatrix));
+			for (int i{ 0 }; i < 16; ++i)
+			{
+				const float tolerance{ std::fmax(2e-3f, std::fabs(cpuMatrix[i]) * 0.01f) };
+				EXPECT_NEAR(gpuMatrix[i], cpuMatrix[i], tolerance)
+					<< "cascade " << cascade << " viewProj[" << i << "]";
+			}
+			float gpuTexel{}, gpuSplit{}, gpuLodScale{};
+			std::memcpy(&gpuTexel, block + 64, 4);
+			std::memcpy(&gpuSplit, block + 68, 4);
+			std::memcpy(&gpuLodScale, block + 72, 4);
+			EXPECT_NEAR(gpuTexel, cpu.texelWorldSize[cascade], cpu.texelWorldSize[cascade] * 0.01f)
+				<< "cascade " << cascade << " texelWorldSize";
+			EXPECT_NEAR(gpuSplit, cpu.splits[cascade], std::fmax(2e-3f, cpu.splits[cascade] * 0.01f))
+				<< "cascade " << cascade << " split";
+			EXPECT_NEAR(gpuLodScale * gpuTexel, 1.0f, 1e-3f) << "lodScale = 1/texel";
+
+			// 平面: near(index 4)は常時通過(パンケーキング契約)、far(index 5)の法線 = -lightForward。
+			float planes[6][4];
+			std::memcpy(planes, block + 80, sizeof(planes));
+			EXPECT_GT(planes[4][3], 1.0e29f) << "cascade " << cascade << " near 平面は常時通過";
+			EXPECT_NEAR(planes[5][0], -fitParams.lightDirection.GetX(), 1e-4f);
+			EXPECT_NEAR(planes[5][1], -fitParams.lightDirection.GetY(), 1e-4f);
+			EXPECT_NEAR(planes[5][2], -fitParams.lightDirection.GetZ(), 1e-4f);
+		}
+		// ガードカスケード: 最終 split = シャドウ距離(レンジ急変の受光面を必ず受け止める)。
+		float lastSplit{};
+		std::memcpy(&lastSplit, mapped + (cpu.count - 1) * 256 + 68, 4);
+		EXPECT_NEAR(lastSplit, kFarPlane, kFarPlane * 0.01f);
+		// ヒステリシス状態: 初回書き込み(valid=1・生の可視レンジ)。
+		float stateMin{}, stateMax{};
+		uint32_t stateValid{};
+		std::memcpy(&stateMin, mapped + 1024, 4);
+		std::memcpy(&stateMax, mapped + 1028, 4);
+		std::memcpy(&stateValid, mapped + 1032, 4);
+		EXPECT_EQ(stateValid, 1u);
+		EXPECT_NEAR(stateMin, kNear / kMaxDepth, 1e-4f);
+		EXPECT_NEAR(stateMax, kNear / kMinDepth, 1e-3f);
+
+		_device->DestroyBuffer(readback);
+		_device->DestroyBuffer(fitBuffer);
+		_device->DestroyBuffer(minMax);
+	}
+
+	// 真 SDSM の一気通貫: CascadedShadowRenderer::AddPasses(GPU フィットモード)を full validation 下で
+	// 2 フレーム実行する(リダクション → フィット CS → meshlet カリング(フィット読み)→ シャドウ深度
+	// (レガシー b1 = フィットバッファ root CBV・新設 CbvGraphics バリア込み)→ フィットバッファ検証)。
+	// 2 フレーム目は永続バッファの steady-access 再 import 経路を踏む。
+	TEST_F(MeshletVisBufferTest, GpuFitShadowPassesExecuteEndToEnd)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"GpuFitShadowQuad");
+		_uploads->Flush();
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle handle{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+		MeshletScene scene{ *_device };
+
+		MeshletCullPass cullPass{ *_device, *_shaders, *_psoCache };
+		MeshletShadowPass shadowPass{ *_device, *_shaders, *_psoCache };
+		CascadedShadowRenderer shadowRenderer{ *_device, *_shaders, *_psoCache };
+		shadowRenderer.Settings().resolution = 64; // テストは小マップで十分(既定 2048 は readback が重い)
+
+		MeshletShadowContext meshletContext{};
+		meshletContext.cullPass = &cullPass;
+		meshletContext.shadowPass = &shadowPass;
+		meshletContext.scene = &scene;
+		meshletContext.lodPixelThreshold = 0.0f; // LOD0 固定(実機既定と同じ)
+
+		constexpr uint32_t kWidth{ 64 };
+		constexpr uint32_t kHeight{ 64 };
+		constexpr uint64_t kFitBytes{ 256ull * 4 + 16 };
+		const rhi::BufferHandle fitReadback{ _device->CreateBuffer({ .sizeInBytes = kFitBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"GpuFitReadback" }) };
+		constexpr uint32_t kMapBytes{ 64 * 256 }; // 64 行 × rowPitch 256B(D32)
+		const rhi::BufferHandle mapReadback{ _device->CreateBuffer({ .sizeInBytes = 4ull * kMapBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"GpuFitMapReadback" }) };
+
+		rhi::SyncPoint lastSync{};
+		for (uint32_t frame{ 0 }; frame < 2; ++frame)
+		{
+			_device->BeginFrame();
+			scene.Update(meshes);
+			ASSERT_GT(scene.VisibleMeshletCapacity(), 0u);
+
+			RenderView view{};
+			view.SetDimensions(kWidth, kHeight);
+			view.SetViewTransforms(Matrix44f::Identity,
+				Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f));
+			view.SetNearPlane(0.1f);
+			view.SetFrameIndex(frame);
+
+			RenderGraph graph{ *_device, *_pool };
+			scene.FlushUploads(graph);
+
+			// シーン深度(reverse-Z クリアのみ = ジオメトリ無し → フィットは全レンジ)。
+			rhi::TextureDesc sceneDepthDesc{};
+			sceneDepthDesc.width = kWidth;
+			sceneDepthDesc.height = kHeight;
+			sceneDepthDesc.format = rhi::TextureFormat::D32_Float;
+			sceneDepthDesc.usage = rhi::TextureUsage::DepthStencil | rhi::TextureUsage::ShaderResource;
+			sceneDepthDesc.clearDepth = 0.0f;
+			const RGTextureHandle sceneDepth{ graph.CreateTexture(u8"GpuFitSceneDepth", sceneDepthDesc) };
+			struct DepthClearData
+			{
+				RGTextureHandle depth{};
+			};
+			graph.AddRasterPass<DepthClearData>(u8"GpuFitSceneDepthClear",
+				[&](RasterPassBuilder& builder, DepthClearData& data)
+				{
+					data.depth = builder.UseDepthTarget(graph.CreateDSV(sceneDepth),
+						rhi::DepthStencilTargetAction::Clear_Store, 0.0f);
+				},
+				[](const RenderGraphRegistry&, const DepthClearData&, rhi::CommandContext&) {});
+
+			const ShadowOutput output{ shadowRenderer.AddPasses(graph, view,
+				Vector3f{ 0.3f, -0.8f, 0.2f }, Span<const DrawPacket>{}, &meshletContext, sceneDepth) };
+			ASSERT_TRUE(output.gpuFit);
+			ASSERT_EQ(output.count, 4u);
+			ASSERT_TRUE(output.fitBuffer.IsValid());
+
+			// 全カスケードとフィットバッファを readback(読み手が居ることでパス culling も防ぐ)。
+			const RGBufferHandle fitHandle{ graph.ImportBuffer(u8"GpuFitReadback", fitReadback,
+				rhi::BufferDesc{ .sizeInBytes = kFitBytes, .usage = rhi::BufferUsage::CopyDst,
+					.memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			const RGBufferHandle mapHandle{ graph.ImportBuffer(u8"GpuFitMapReadback", mapReadback,
+				rhi::BufferDesc{ .sizeInBytes = 4ull * kMapBytes, .usage = rhi::BufferUsage::CopyDst,
+					.memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct FitEndToEndCopyData
+			{
+				RGBufferReadAccess fit{};
+				RGTextureSRV maps[4]{};
+			};
+			graph.AddComputePass<FitEndToEndCopyData>(u8"GpuFitEndToEndCopy",
+				[&](ComputePassBuilder& builder, FitEndToEndCopyData& data)
+				{
+					data.fit = builder.Read(output.fitBuffer, rhi::PipelineAccess::CopySrc);
+					for (uint32_t i{ 0 }; i < 4; ++i)
+					{
+						data.maps[i] = builder.Read(graph.CreateSRV(output.maps[i]), rhi::PipelineAccess::CopySrc);
+					}
+					// readback への Write 宣言 = このコピーがパス culling されないための root。
+					(void)builder.Write(fitHandle, rhi::PipelineAccess::CopyDst);
+					(void)builder.Write(mapHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[fitReadback, mapReadback, maps = std::array<RGTextureHandle, 4>{
+					output.maps[0], output.maps[1], output.maps[2], output.maps[3] }](
+					const RenderGraphRegistry& registry, const FitEndToEndCopyData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(fitReadback, 0, registry.GetBuffer(data.fit), 0, kFitBytes);
+					for (uint32_t i{ 0 }; i < 4; ++i)
+					{
+						ctx.CopyTextureToBuffer(mapReadback, i * kMapBytes, registry.GetTexture(maps[i]), 0, 0);
+					}
+				});
+
+			graph.Compile();
+			lastSync = graph.Execute();
+			_device->EndFrame();
+		}
+		_device->WaitCpu(lastSync);
+		_device->WaitIdle();
+
+		// フィットバッファ: ジオメトリ無し = 全レンジ [near, distance] を 4 分割(ガード不活性)。
+		// 最終カスケードの split = シャドウ距離。行列対角(スケール 1/radius)が非ゼロ = CS が実書込した証。
+		const uint8_t* fit{ static_cast<const uint8_t*>(_device->GetMappedAddress(fitReadback)) };
+		float lastSplit{};
+		std::memcpy(&lastSplit, fit + 3 * 256 + 68, 4);
+		EXPECT_NEAR(lastSplit, shadowRenderer.Settings().distance, shadowRenderer.Settings().distance * 0.01f);
+		for (uint32_t cascade{ 0 }; cascade < 4; ++cascade)
+		{
+			float m00{};
+			std::memcpy(&m00, fit + cascade * 256, 4);
+			EXPECT_NE(m00, 0.0f) << "cascade " << cascade << " のフィット行列が未書込";
+		}
+		// シャドウマップ: クアッド(唯一のキャスター)がどこかのカスケードに落ちている = 深度 < 1 の
+		// テクセルが存在する(meshlet 経路の描画と b1 = フィット CBV の double-check)。
+		const uint8_t* mapBytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(mapReadback)) };
+		uint32_t written{ 0 };
+		for (uint32_t i{ 0 }; i < 4; ++i)
+		{
+			for (uint32_t y{ 0 }; y < 64; ++y)
+			{
+				const float* row{ reinterpret_cast<const float*>(mapBytes + i * kMapBytes + y * 256) };
+				for (uint32_t x{ 0 }; x < 64; ++x)
+				{
+					written += row[x] < 1.0f ? 1u : 0u;
+				}
+			}
+		}
+		EXPECT_GT(written, 0u) << "キャスターがどのカスケードにも描かれていない(フィット行列 or b1 経路の破れ)";
+
+		meshes.ReleaseMesh(handle);
+		_device->DestroyBuffer(mapReadback);
+		_device->DestroyBuffer(fitReadback);
 	}
 }

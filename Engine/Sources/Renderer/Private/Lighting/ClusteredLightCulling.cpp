@@ -4,6 +4,7 @@
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/SpotLightFeature.h>
+#include <ZnRenderer/ReflectionProbeFeature.h>
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
@@ -54,6 +55,9 @@ namespace zen
 		const uint32_t pointLightCount{ pointLights.LightCount() };
 		const SpotLightFeature& spotLights{ scene.GetSpotLightFeature() };
 		const uint32_t spotLightCount{ spotLights.LightCount() };
+		const ReflectionProbeFeature& reflectionProbes{ scene.GetReflectionProbeFeature() };
+		const uint32_t reflectionProbeCount{ reflectionProbes.ProbeCount() };
+		constexpr uint32_t kMaxProbesPerCluster{ 8 };
 
 		const uint32_t width{ view.Width() };
 		const uint32_t height{ view.Height() };
@@ -77,8 +81,8 @@ namespace zen
 		result.zNear = zNear;
 		result.zFar = zFar;
 
-		// ローカルライト無し / クラスタ無しはブルート経路へ(パスも積まない)。
-		if ((pointLightCount == 0 && spotLightCount == 0) || clusterCount == 0)
+		// ローカルライトもプローブも無し / クラスタ無しはブルート経路へ(パスも積まない)。
+		if ((pointLightCount == 0 && spotLightCount == 0 && reflectionProbeCount == 0) || clusterCount == 0)
 		{
 			return result;
 		}
@@ -97,6 +101,15 @@ namespace zen
 		const RGBufferHandle clusterLightCount{ makeRawBuffer(u8"ClusterLightCount", static_cast<uint64_t>(clusterCount) * 4) };
 		const RGBufferHandle clusterLightIndices{
 			makeRawBuffer(u8"ClusterLightIndices", static_cast<uint64_t>(clusterCount) * maxLights * 4) };
+		// プローブのクラスタリスト(プローブ 0 個ならバッファも作らない=カリング CS も書かない)。
+		RGBufferHandle clusterProbeCount{};
+		RGBufferHandle clusterProbeIndices{};
+		if (reflectionProbeCount > 0)
+		{
+			clusterProbeCount = makeRawBuffer(u8"ClusterProbeCount", static_cast<uint64_t>(clusterCount) * 4);
+			clusterProbeIndices = makeRawBuffer(u8"ClusterProbeIndices",
+				static_cast<uint64_t>(clusterCount) * kMaxProbesPerCluster * 4);
+		}
 
 		// パス定数の共通部(リソースインデックスは execute 時に埋める)。
 		ClusterConstants base{};
@@ -113,6 +126,10 @@ namespace zen
 		base.spotLightCount = spotLightCount;
 		base.zNear = zNear;
 		base.zFar = zFar;
+		base.reflectionProbeBufferIndex = reflectionProbeCount > 0
+			? reflectionProbes.ProbeBufferSrv() : rhi::InvalidBindlessIndex;
+		base.reflectionProbeCount = reflectionProbeCount;
+		base.maxProbesPerCluster = kMaxProbesPerCluster;
 		base.invProj = view.ViewToClip().InverseFast(); // clip→view(タイル隅の逆投影)
 		base.worldToView = view.WorldToView();          // world→view(ライト位置)
 
@@ -142,6 +159,8 @@ namespace zen
 			RGBufferReadAccess aabb{};
 			RGBufferWriteAccess count{};
 			RGBufferWriteAccess indices{};
+			RGBufferWriteAccess probeCount{};
+			RGBufferWriteAccess probeIndices{};
 		};
 		graph.AddComputePass<CullPassData>(u8"ClusterCull",
 			[&](ComputePassBuilder& builder, CullPassData& passData)
@@ -149,6 +168,11 @@ namespace zen
 				passData.aabb = builder.Read(clusterAabb, rhi::PipelineAccess::SrvCompute);
 				passData.count = builder.Write(clusterLightCount, rhi::PipelineAccess::UavCompute);
 				passData.indices = builder.Write(clusterLightIndices, rhi::PipelineAccess::UavCompute);
+				if (reflectionProbeCount > 0)
+				{
+					passData.probeCount = builder.Write(clusterProbeCount, rhi::PipelineAccess::UavCompute);
+					passData.probeIndices = builder.Write(clusterProbeIndices, rhi::PipelineAccess::UavCompute);
+				}
 			},
 			[device = &_device, pipeline = _cullPipeline, base, clusterCount](
 				const RenderGraphRegistry& registry, const CullPassData& passData, rhi::CommandContext& commandContext)
@@ -157,6 +181,11 @@ namespace zen
 				constants.clusterAabbIndex = registry.GetSrvIndex(passData.aabb);
 				constants.clusterLightCountIndex = registry.GetUavIndex(passData.count);
 				constants.clusterLightIndicesIndex = registry.GetUavIndex(passData.indices);
+				if (passData.probeCount.IsValid())
+				{
+					constants.clusterProbeCountIndex = registry.GetUavIndex(passData.probeCount);
+					constants.clusterProbeIndicesIndex = registry.GetUavIndex(passData.probeIndices);
+				}
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch((clusterCount + 63) / 64, 1, 1);
@@ -164,6 +193,13 @@ namespace zen
 
 		result.lightCountBuffer = clusterLightCount;
 		result.lightIndicesBuffer = clusterLightIndices;
+		if (reflectionProbeCount > 0)
+		{
+			result.probeCountBuffer = clusterProbeCount;
+			result.probeIndicesBuffer = clusterProbeIndices;
+			result.maxProbesPerCluster = kMaxProbesPerCluster;
+			result.probesValid = true;
+		}
 		result.valid = true;
 		return result;
 	}

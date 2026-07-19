@@ -12,6 +12,11 @@ namespace zen
 	class ResourceManager;
 	class UiLayoutHost;
 
+	namespace input
+	{
+		class InputSystem;
+	}
+
 	/**
 	* ゲームUIのフレーム駆動(UiRoot の所有者)。
 	*
@@ -70,6 +75,13 @@ namespace zen
 
 		/** cooked 資産(.znasset)のロード元(合成ルートが注入。非所有)。 */
 		void SetResourceManager(ResourceManager* resources) noexcept;
+
+		/**
+		* アクション入力ハブ(合成ルートが注入。非所有・UiSystem より長生きする前提)。
+		* パッドナビは nav アクションを読むだけ(ポーリングは EngineLoop の 1 箇所)。UI がフォーカスを
+		* 持つ間だけ UiNav コンテキストを高 priority で積み、consume で下位(エディタカメラ)から奪う。
+		*/
+		void SetInputSystem(input::InputSystem* system);
 
 	private:
 		struct GamepadNav;	// ゲームパッド→navアクション変換(実装は cpp。エッジ検出+スティック閾値)

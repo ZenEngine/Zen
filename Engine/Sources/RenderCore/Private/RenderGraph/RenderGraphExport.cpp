@@ -1,5 +1,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphDebugSnapshot.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
+#include <algorithm>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Strings/String.h>
 #include <cstdio>
@@ -75,6 +77,9 @@ namespace zen
 				{ rhi::PipelineAccess::DsvWrite, u8"DsvWrite" },
 				{ rhi::PipelineAccess::UavCompute, u8"UavCompute" },
 				{ rhi::PipelineAccess::UavGraphics, u8"UavGraphics" },
+				{ rhi::PipelineAccess::AccelStructBuild, u8"AccelStructBuild" },
+				{ rhi::PipelineAccess::AccelStructRead, u8"AccelStructRead" },
+				{ rhi::PipelineAccess::CbvGraphics, u8"CbvGraphics" },
 			};
 
 			String result{};
@@ -132,7 +137,8 @@ namespace zen
 				u8"R32G32_Uint", u8"R32G32_Float", u8"R32G32B32A32_Float",
 				u8"D16_Unorm", u8"D32_Float", u8"D32_Float_S8_Uint",
 				u8"Bc1Rgba_Unorm", u8"Bc2Rgba_Unorm", u8"Bc3Rgba_Unorm",
-				u8"Bc4R_Unorm", u8"Bc5Rg_Unorm", u8"Bc6HRgb_Float", u8"Bc7Rgba_Unorm",
+				u8"Bc4R_Unorm", u8"Bc5Rg_Unorm", u8"Bc6HRgb_Float", u8"Bc7Rgba_Unorm", u8"Bc6HRgb_Ufloat",
+				u8"R32G32B32A32_Uint",
 			};
 			static_assert(std::size(names) == static_cast<size_t>(rhi::TextureFormat::Count), "TextureFormat name table mismatch");
 			return names[static_cast<size_t>(format)];
@@ -576,5 +582,104 @@ namespace zen
 		}
 		file.write(AsChar(json.data()), static_cast<std::streamsize>(json.size()));
 		return true;
+	}
+
+	// 実機デバッグ UI(RenderGraphDebugWindow)用スナップショット。JSON エクスポートと同じ内部情報を
+	// 表示向けに平坦化・文字列化して out へコピーする(グラフはフレーム寿命 = 次フレームの ImGui 構築時に
+	// 名前ポインタが死んでいるため、String 退避が必須)。
+	void RenderGraph::BuildDebugSnapshot(RenderGraphDebugSnapshot& out) const
+	{
+		ZEN_EXPECTS(_compiled);
+
+		out.passes.clear();
+		out.textures.clear();
+		out.buffers.clear();
+		out.heaps.clear();
+		out.culledPassCount = 0;
+		out.batchCount = static_cast<uint32_t>(_batches.size());
+		out.validationErrors = _validationErrors;
+
+		out.passes.reserve(_passes.size());
+		for (const RenderGraphPass* pass : _passes)
+		{
+			RenderGraphDebugSnapshot::Pass& dst{ out.passes.emplace_back() };
+			dst.name = pass->_name != nullptr ? String{ pass->_name } : String{ u8"<unnamed>" };
+			dst.typeName = String{ PassTypeToString(pass->_type) };
+			dst.asyncCompute = pass->_asyncCompute;
+			dst.culled = pass->_culled;
+			dst.hasSideEffect = pass->_hasSideEffect;
+			dst.batchIndex = pass->_batchIndex;
+			dst.barrierCount = static_cast<uint32_t>(pass->_compiledTextureBarriers.size())
+				+ (pass->_hasGlobalBarrier ? 1u : 0u);
+			if (pass->_culled)
+			{
+				++out.culledPassCount;
+			}
+			dst.accesses.reserve(pass->_textureAccesses.size() + pass->_bufferAccesses.size());
+			for (const RenderGraphPass::TextureAccess& access : pass->_textureAccesses)
+			{
+				RenderGraphDebugSnapshot::Access& a{ dst.accesses.emplace_back() };
+				const char8_t* name{ _textures[access.textureIndex].name };
+				a.resourceName = name != nullptr ? String{ name } : String{ u8"<unnamed>" };
+				a.accessName = AccessToString(access.access);
+				a.write = access.write;
+				a.isBuffer = false;
+			}
+			for (const RenderGraphPass::BufferAccess& access : pass->_bufferAccesses)
+			{
+				RenderGraphDebugSnapshot::Access& a{ dst.accesses.emplace_back() };
+				const char8_t* name{ _buffers[access.bufferIndex].name };
+				a.resourceName = name != nullptr ? String{ name } : String{ u8"<unnamed>" };
+				a.accessName = AccessToString(access.access);
+				a.write = access.write;
+				a.isBuffer = true;
+			}
+		}
+
+		out.textures.reserve(_textures.size());
+		for (const TextureRecord& record : _textures)
+		{
+			RenderGraphDebugSnapshot::Texture& dst{ out.textures.emplace_back() };
+			dst.name = record.name != nullptr ? String{ record.name } : String{ u8"<unnamed>" };
+			dst.formatName = String{ FormatToString(record.desc.format) };
+			dst.width = record.desc.width;
+			dst.height = record.desc.height;
+			dst.mips = record.desc.numMipLevels;
+			dst.imported = record.imported;
+			dst.placed = record.placement.valid;
+			dst.heapIndex = record.placement.heapIndex;
+			dst.offsetInBytes = record.placement.offsetInBytes;
+			dst.sizeInBytes = record.placement.sizeInBytes;
+			dst.firstUsePass = record.state.firstUsePassIndex;
+			dst.lastUsePass = record.state.lastUsePassIndex;
+		}
+
+		out.buffers.reserve(_buffers.size());
+		for (const BufferRecord& record : _buffers)
+		{
+			RenderGraphDebugSnapshot::Buffer& dst{ out.buffers.emplace_back() };
+			dst.name = record.name != nullptr ? String{ record.name } : String{ u8"<unnamed>" };
+			dst.sizeInBytes = record.desc.sizeInBytes;
+			dst.imported = record.imported;
+			dst.firstUsePass = record.state.firstUsePassIndex;
+			dst.lastUsePass = record.state.lastUsePassIndex;
+		}
+
+		out.heaps.resize(_pool.DebugHeapCount());
+		for (uint32_t i{ 0 }; i < out.heaps.size(); ++i)
+		{
+			out.heaps[i].sizeInBytes = _pool.DebugHeapSizeInBytes(i);
+			out.heaps[i].peakUsedBytes = 0;
+		}
+		for (const RenderGraphDebugSnapshot::Texture& texture : out.textures)
+		{
+			if (texture.placed && texture.heapIndex < out.heaps.size())
+			{
+				RenderGraphDebugSnapshot::Heap& heap{ out.heaps[texture.heapIndex] };
+				heap.peakUsedBytes = (std::max)(heap.peakUsedBytes, texture.offsetInBytes + texture.sizeInBytes);
+			}
+		}
+
+		out.valid = true;
 	}
 }

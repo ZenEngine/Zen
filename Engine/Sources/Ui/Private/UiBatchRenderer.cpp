@@ -98,10 +98,9 @@ namespace zen
 		rhi::CommandContext& commandContext, const ui::UiDrawList& drawList,
 		const uint32_t framebufferWidth, const uint32_t framebufferHeight, const float contentScale)
 	{
-		// このパスは ImGui パスより先に GPU 実行される。shaping が要求した新グリフを
-		// atlas テクスチャへ反映してから描く(SRV index の解決もこの後)。
-		_imgui.ProcessTextureRequests();
-
+		// shaping が要求した新グリフの atlas 反映は、グラフ構築時の ImGuiRenderer::PrepareRender が
+		// 一括処理済み(テクスチャ生成は記録スレッド不可=デバイスのスレッディング契約)。
+		// ここでは現在の atlas SRV index を解決して描くだけ。
 		const Span<const ui::UiVertex> vertices{ drawList.Vertices() };
 		const Span<const uint32_t> indices{ drawList.Indices() };
 		const Span<const ui::UiDrawCommand> commands{ drawList.Commands() };

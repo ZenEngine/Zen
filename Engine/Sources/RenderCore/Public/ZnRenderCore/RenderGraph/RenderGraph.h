@@ -203,6 +203,12 @@ namespace zen
 		*/
 		bool ExportJson(const char8_t* filePath) const;
 
+		/**
+		* 実機デバッグ UI 用のスナップショットを充填する(名前はコピー = グラフ破棄後も安全)。
+		* Compile() の後に呼ぶこと。out は clear→再充填(vector 容量は呼び出し間で再利用される)。
+		*/
+		void BuildDebugSnapshot(struct RenderGraphDebugSnapshot& out) const;
+
 	private:
 		friend class ZNRENDERCORE_API RenderGraphBuilder;
 		friend class ZNRENDERCORE_API RasterPassBuilder; // UseColorTarget/UseDepthTarget が _textureViews を参照する
@@ -354,6 +360,14 @@ namespace zen
 		void ComputeLastUses();
 		void BuildBatches();
 		void CompileBarriers();
+		/**
+		* Split Barrier の合法性解決: begin と end の**間にグローバルバリアを発行するパス**があるペアは
+		* 通常バリア(end パスで一括遷移)へ降格する。D3D12 の split ペアは間に同一サブリソースへの
+		* バリアを許さず、グローバルバリアは全リソース対象なので必ず分断される(GBV の
+		* 「End-only barrier is not paired」)。split 化の時点では後続パスのグローバルバリアが未確定の
+		* ため、全パスのコンパイル後にここで解決する。
+		*/
+		void ResolveSplitBarrierConflicts();
 		void CompileEpilogue();
 		void ExecutePass(RenderGraphPass& pass, rhi::CommandContext& commandContext);
 		void MaterializeViews(); // Execute 冒頭(fork 前): 全ビュー/RTV/DSV を単一スレッドで実体化(並列記録の前提)
@@ -379,6 +393,15 @@ namespace zen
 		std::pmr::polymorphic_allocator<> _allocator{ &_memoryResource };
 
 		RenderGraphBlackboard _blackboard{}; // 論理リソースの現在ハンドル共有(フレーム寿命=グラフと同じ)
+
+		/** split 化したバリアのペア記録(ResolveSplitBarrierConflicts の降格判定用。compile 限定寿命)。 */
+		struct PendingSplitBarrier final
+		{
+			uint16_t beginPassIndex{ 0 };
+			uint16_t endPassIndex{ 0 };
+			rhi::TextureBarrier barrier{};
+		};
+		std::pmr::vector<PendingSplitBarrier> _pendingSplitBarriers{ &_memoryResource };
 
 		std::pmr::vector<TextureRecord> _textures{ &_memoryResource };
 		std::pmr::vector<BufferRecord> _buffers{ &_memoryResource };
@@ -421,6 +444,12 @@ namespace zen
 		RGTextureSRV Read(RGTextureSRV srv);
 		/** SRV 読み取り(ステージ明示。SrvNonPixel 等)。 */
 		RGTextureSRV Read(RGTextureSRV srv, rhi::PipelineAccess access);
+		/**
+		* テクスチャ書き込みをアクセス明示で宣言する(CopyDst 等の**非シェーダ書き込み**。
+		* CopyBufferToTexture の転送先 = UAV を作れない BC フォーマット等)。ビューは追跡する
+		* サブリソース範囲の指定にだけ使う(シェーダから参照しなくてよい)。全上書き扱い。
+		*/
+		RGTextureSRV Write(RGTextureSRV srv, rhi::PipelineAccess access);
 		/** buffer 読み取りを宣言し、read アクセストークンを返す(GetSrvIndex/GetBuffer で解決)。 */
 		RGBufferReadAccess Read(RGBufferHandle handle, rhi::PipelineAccess access);
 

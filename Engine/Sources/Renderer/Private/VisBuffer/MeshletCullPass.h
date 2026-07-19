@@ -24,6 +24,15 @@ namespace zen
 	/** 標準 Z(near→0。シャドウのライト空間 viewProj)版。抽出規約以外は上と同じ。 */
 	ZNRENDERER_API void BuildMeshletFrustumPlanesStandardZ(const Matrix44f& viewProj, float outPlanes[6][4]);
 
+	/**
+	* パンケーキングするシャドウ(CSM/スポット = ラスタが depthClipEnable=false)用: 標準 Z 抽出の後、
+	* **near 平面を常時通過に無効化**する。ライト near より手前のキャスターはレガシーが depth clamp で
+	* 深度 0 に潰して描く契約なので、カリングが near で球を落とすと**影が欠ける**(SDSM でカスケードの
+	* Z レンジが毎フレーム動く高速移動中に、カーテン等の影が一瞬消える実バグの原因)。
+	* far 側は落としてよい(受光面より奥のキャスターは遮蔽に寄与しない)。
+	*/
+	ZNRENDERER_API void BuildMeshletShadowFrustumPlanes(const Matrix44f& viewProj, float outPlanes[6][4]);
+
 	/** world→view(剛体)からカメラのワールド位置を復元する(pos = -Rᵀ·t)。 */
 	[[nodiscard]] ZNRENDERER_API Vector3f CameraPositionFromWorldToView(const Matrix44f& worldToView);
 
@@ -71,6 +80,10 @@ namespace zen
 		// **Max 縮小**の Hi-Z(タイル最遠 = 最大値)を渡すこと。prevViewProj = 前フレームのカスケード
 		// viewProj(SDSM/スナップで毎フレーム動く=リプロジェクションで吸収)。
 		bool occlusionOrtho{ false };
+		// 真 SDSM(GPU フィット): 有効時、フラスタム平面と lodScale は上の CPU 値でなく
+		// このバッファ(ShadowCascadeFit.slang レイアウト・cascade*256 ブロック)から GPU が読む。
+		RGBufferHandle cascadeFit{};
+		uint32_t cascadeFitOffsetBytes{ 0 };
 	};
 
 	/** カリングの出力(後段 = VisBuffer ラスタが消費)。 */

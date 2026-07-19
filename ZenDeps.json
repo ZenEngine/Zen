@@ -44,12 +44,12 @@
             }
         },
         {
-            "//": "ZenThirdparty prebuilt bundle (all libs in one archive). Archive ROOT holds per-lib folders (zlib/, libpng/, GoogleTest/, bc7e/, ispc_texcomp/, TomlPlusPlus/, MikkTSpace/, xxHash/, Imath/, openexr/, JoltPhysics/), each with include/ and lib/ (TomlPlusPlus is header-only). Extracts onto Engine/Thirdparty without touching the committed <lib>.sharpmake.cs. Build with ZenThirdparty/BuildThirdparty.bat -Zip; update Url+SHA512 after uploading the new zip.",
+            "//": "ZenThirdparty prebuilt bundle (all libs in one archive). Archive ROOT holds per-lib folders (zlib/, libpng/, GoogleTest/, bc7e/, ispc_texcomp/, TomlPlusPlus/, MikkTSpace/, xxHash/, Imath/, openexr/, JoltPhysics/, meshoptimizer/, xatlas/), each with include/ and lib/ (TomlPlusPlus is header-only). Extracts onto Engine/Thirdparty without touching the committed <lib>.sharpmake.cs. Build with ZenThirdparty/BuildThirdparty.bat -Zip; update Url+SHA512 after uploading the new zip.",
             "Name": "ZenThirdparty",
             "Entries": {
                 "Windows": {
                     "Url": "https://github.com/ZenEngine/ZenThirdparty/releases/download/v0.1.0/ZenThirdparty-win64.zip",
-                    "SHA512": "93870D2395DB7640C006B69BBD45AD39DFBCED92A2DB2E088A9039E1FB89A40CCEF67698D0335C20C9100F711943123D43444FE3D6031F2645EFAE628846FE51",
+                    "SHA512": "284FE2BE303808E89119D535E35ACCF297A24D88E828BD718A20E12EBA3F0B0A908FC65F2641FFAE6D055AA8FAB5F21131B925BFDE642E872EDD0702F1AA7AE4",
                     "ExtractTo": "Engine/Thirdparty"
                 }
             }

@@ -21,6 +21,7 @@ namespace Zen
             conf.AddPrivateDependency<EngineProject>(target);
             conf.AddPrivateDependency<EditorRuntimeProject>(target);
             conf.AddPrivateDependency<AssetProject>(target); // テストが .znasset を書く(SaveAssetFile)
+            conf.AddPrivateDependency<MeshCookProject>(target); // AnimationPoseTest(SkeletonData/AnimClipData の構築)
             conf.AddPrivateDependency<ProjectProject>(
                 target,
                 DependencySetting.OnlyBuildOrder);

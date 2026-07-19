@@ -16,7 +16,8 @@ namespace ZenEditor.Material.Cook
     ///
     /// グラフを <see cref="SlangMaterialCompiler"/> で lower → 生成 Slang を MeshMaterial テンプレートへ
     /// 差し込んだ PS を <c>Zen-ShaderCompiler</c> で DXIL 化し、パラメータブロック(既定値焼き込み)と
-    /// 共に znasset の bulk へ格納する。Payload(ZTBS)は <see cref="CookedMaterial"/> のメタデータのみ。
+    /// 共に znasset の bulk へ格納する。payload は product blob('ZPRB'。C++ <c>MaterialProduct</c> から生成された
+    /// <c>MaterialProductWriter</c>)= メタ(SourceHash/チャンク index/テクスチャ表)のみ。
     ///
     /// パラメータ値はソースに焼かれない(<see cref="SlangMaterialCompiler"/> がリフト済み)ため、
     /// **値の編集は SourceHash を変えず、グラフ構造の編集だけが再コンパイル/新 PSO になる**。
@@ -52,7 +53,9 @@ namespace ZenEditor.Material.Cook
 
         private static string ComputeCacheStamp()
         {
-            const string version = "8";
+            // v9: payload を ZTBS → product blob('ZPRB'。MaterialProduct。AssetSystemV2 N5)へ移行。
+            //     ランタイムは ProductBlobView で読む(ZTBS 読みは削除済み=旧 cooked はこの bump で再 cook)。
+            const string version = "9";
             // モジュールルート = Zen-ShaderCompiler が import を解決するのと同じ Shaders/Private 配下。
             // パスファイル(Passes/)は import 不可能(cook 産物に焼かれない)ので対象外 = 過剰再 cook を防ぐ。
             string? shaderSourceDirectory = SlangValidator.FindShaderSourceDirectory();
@@ -91,8 +94,8 @@ namespace ZenEditor.Material.Cook
                     .ToArray());
             }
 
-            // 2) パラメータブロック構築(既定値焼き込み)+ テクスチャ参照表。
-            byte[] paramBlock = BuildParamBlock(compiled, out List<CookedMaterialTexture> textures);
+            // 2) パラメータブロック構築(既定値焼き込み)+ テクスチャ参照表(product writer の要素型を直接組む)。
+            byte[] paramBlock = BuildParamBlock(compiled, out List<ZenEditor.Generated.Cpp.MaterialProductTextureData> textures);
 
             // 3) テンプレートへ差し込んだ PS を DXIL へコンパイル(G-Buffer 直描き + VisBuffer リゾルブの 2 本)。
             var shaderCompiler = new MaterialPixelShaderCompiler();
@@ -109,17 +112,17 @@ namespace ZenEditor.Material.Cook
                 return AssetCookResult.Fail($"Material resolve PS のコンパイルに失敗: {resolveLog}");
             }
 
-            // 4) メタデータ(ZTBS)+ bulk(パラメータブロック / DXIL×2)を znasset へ。
-            var cooked = new CookedMaterial
+            // 4) メタデータ(product blob。C++ MaterialProduct 宣言から生成された writer)+
+            //    bulk(パラメータブロック / DXIL×2)を znasset へ。
+            var product = new ZenEditor.Generated.Cpp.MaterialProductWriter
             {
                 SourceHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(compiled.Source))),
                 ParamBlockChunk = 0,
                 PixelShaderChunk = 1,
                 ResolveShaderChunk = 2,
-                Textures = textures,
             };
-            byte[] payload = new TaggedBinarySerializer().SerializeRuntime(
-                cooked, new TaggedBinarySerializerOptions { OmitDefaultValues = false });
+            product.Textures.AddRange(textures);
+            byte[] payload = product.Build();
 
             if (!AssetFile.TryReadHeader(context.AssetFilePath, out AssetFileHeader src))
             {
@@ -130,13 +133,14 @@ namespace ZenEditor.Material.Cook
                 AssetId = src.AssetId,
                 AssetTypeId = src.AssetTypeId,
                 SchemaVersion = 3, // v3 = ResolveShaderChunk 追加(VisBuffer マテリアルリゾルブ)
+                IsProduct = true,
             };
-            // 参照テクスチャをコンテナの Imports セクションへ宣言する。ランタイムの汎用ローダが
+            // 参照テクスチャをコンテナの ImportMap へ宣言する(cooked=Hard)。ランタイムの汎用ローダが
             // これを見て被参照アセットを自動ロードする(ResourceManager::LoadResource)。
             header.Imports.AddRange(compiled.Textures
                 .Select(t => t.Texture)
                 .Where(id => id.IsValid)
-                .Select(id => (AssetId)id)
+                .Select(id => new AssetImport((AssetId)id, AssetRefKind.Hard))
                 .Distinct());
 
             string? directory = Path.GetDirectoryName(context.OutputPath);
@@ -165,9 +169,10 @@ namespace ZenEditor.Material.Cook
         /// 生成 GeneratedMaterialParams と同レイアウトのブロックを構築する(宣言順=パラメータ→テクスチャ)。
         /// テクスチャ欄は invalid(0xFFFFFFFF)で焼き、ランタイム(ResMaterial::PostLoad)が SRV へ解決して書き込む。
         /// </summary>
-        private static byte[] BuildParamBlock(SlangCompileResult compiled, out List<CookedMaterialTexture> textures)
+        private static byte[] BuildParamBlock(
+            SlangCompileResult compiled, out List<ZenEditor.Generated.Cpp.MaterialProductTextureData> textures)
         {
-            textures = new List<CookedMaterialTexture>();
+            textures = new List<ZenEditor.Generated.Cpp.MaterialProductTextureData>();
 
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream);
@@ -190,11 +195,10 @@ namespace ZenEditor.Material.Cook
             }
             foreach (MaterialTextureBinding binding in compiled.Textures)
             {
-                textures.Add(new CookedMaterialTexture
+                textures.Add(new ZenEditor.Generated.Cpp.MaterialProductTextureData
                 {
-                    Offset = (uint)stream.Position,
-                    GuidLow = binding.Texture.Low,
-                    GuidHigh = binding.Texture.High,
+                    OffsetInBlock = (uint)stream.Position,
+                    Texture = new ZenEditor.Generated.Cpp.ZProductGuid(binding.Texture.Low, binding.Texture.High),
                 });
                 writer.Write(0xFFFFFFFFu); // invalid = 未解決(定数のみで描く)
             }

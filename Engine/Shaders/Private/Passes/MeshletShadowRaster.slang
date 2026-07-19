@@ -29,11 +29,29 @@ struct MeshletShadowRasterConstants
     uint countersSrv;     // カリングの counters(byte8 = 相1の生存クラスタ数)。相2 追記の slotBase 用
 
     uint slotBaseFromCounters; // 1 = slot に counters[byte8] を足す(相2 = 密リストの追記領域 [n1,n1+n2) を描く)
-    uint _pad0;
-    uint _pad1;
+    // 真 SDSM(GPU フィット): viewProj を CPU 定数でなく GPU フィットバッファから読む(同フレームの
+    // CsShadowCascadeFit が書く)。0xFFFFFFFF = 無効(従来の viewProj 定数)。
+    uint cascadeFitSrv;
+    uint cascadeFitOffsetBytes; // このカスケードのブロック先頭(cascade * 256。viewProj = 列 4 本 @ +0)
     uint _pad2;
 };
 ConstantBuffer<MeshletShadowRasterConstants> gMeshletShadowRaster : register(b2);
+
+// world → ライト clip。フィットモードでは列 4 本(Matrix44f レイアウト)をバッファから読んで合成する。
+float4 TransformToLightClip(float3 positionWorld)
+{
+    if (gMeshletShadowRaster.cascadeFitSrv != 0xFFFFFFFFu)
+    {
+        ByteAddressBuffer fit = (DescriptorHandle<ByteAddressBuffer>)gMeshletShadowRaster.cascadeFitSrv;
+        const uint base = gMeshletShadowRaster.cascadeFitOffsetBytes;
+        const float4 col0 = asfloat(fit.Load4(base + 0));
+        const float4 col1 = asfloat(fit.Load4(base + 16));
+        const float4 col2 = asfloat(fit.Load4(base + 32));
+        const float4 col3 = asfloat(fit.Load4(base + 48));
+        return col0 * positionWorld.x + col1 * positionWorld.y + col2 * positionWorld.z + col3;
+    }
+    return mul(gMeshletShadowRaster.viewProj, float4(positionWorld, 1.0));
+}
 
 // worldPos はポイント距離 PS が使う(かつ Slang の「SV_Position 単独だと out vertices 修飾が落ちる」
 // 既知バグの回避を兼ねる。VisBufferRaster.slang 参照)。
@@ -87,7 +105,7 @@ void MsMeshletShadowRaster(
         const float3 positionWorld = TransformPoint(instance, positionLocal);
 
         MeshletShadowVertex vertex;
-        vertex.position = mul(gMeshletShadowRaster.viewProj, float4(positionWorld, 1.0));
+        vertex.position = TransformToLightClip(positionWorld);
         vertex.positionWorld = positionWorld;
         outVertices[thread] = vertex;
     }

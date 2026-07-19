@@ -55,7 +55,8 @@ namespace zen
 	}
 
 	MeshletShadowDraw MeshletShadowPass::Declare(RasterPassBuilder& builder,
-		const MeshletScene& scene, const MeshletCullOutputs& cull) const
+		const MeshletScene& scene, const MeshletCullOutputs& cull,
+		const RGBufferHandle cascadeFit, const uint32_t cascadeFitOffsetBytes) const
 	{
 		MeshletShadowDraw draw{};
 		if (cull.capacity == 0)
@@ -66,6 +67,11 @@ namespace zen
 		draw.meshDispatchArgs = builder.Read(cull.meshDispatchArgs, rhi::PipelineAccess::IndirectArgs);
 		draw.instancesSrv = scene.InstancesSrv();
 		draw.capacity = cull.capacity;
+		if (cascadeFit.IsValid()) // 真 SDSM: MS が viewProj をフィットバッファから読む
+		{
+			draw.cascadeFit = builder.Read(cascadeFit, rhi::PipelineAccess::SrvNonPixel);
+			draw.cascadeFitOffsetBytes = cascadeFitOffsetBytes;
+		}
 		return draw;
 	}
 
@@ -82,6 +88,11 @@ namespace zen
 		constants.visibleListSrv = registry.GetSrvIndex(draw.visibleList);
 		constants.instancesSrv = draw.instancesSrv;
 		constants.visibleMeshletCapacity = draw.capacity;
+		// 真 SDSM: 有効時のみ SRV index を入れる(0xFFFFFFFF = 無効。生成構造体はゼロ初期化 = 0 は
+		// 有効な index なので、無効値の明示が必須)。
+		constants.cascadeFitSrv = draw.cascadeFit.IsValid()
+			? registry.GetSrvIndex(draw.cascadeFit) : 0xFFFFFFFFu;
+		constants.cascadeFitOffsetBytes = draw.cascadeFitOffsetBytes;
 		ctx.SetPipeline(pipeline);
 		UploadPassConstants(_device, ctx, constants);
 		ctx.DispatchMeshIndirect(registry.GetBuffer(draw.meshDispatchArgs), 0);

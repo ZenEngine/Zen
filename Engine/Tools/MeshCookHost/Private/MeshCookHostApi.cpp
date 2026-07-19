@@ -1,5 +1,6 @@
 // MeshCook を C ABI で公開する cooker DLL。エディタ(StaticMeshCooker.cs)が P/Invoke する。
 #include <ZnMeshCook/RenderMesh.h>
+#include <ZnMeshCook/SkinnedMesh.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Memory/Memory.h>
@@ -46,6 +47,43 @@ extern "C"
 		}
 
 		if (!zen::WriteMeshAssetFile(out8, guid, mesh))
+		{
+			return 4;
+		}
+		return 0;
+	}
+
+	// SkinnedMesh 版(SkinnedMeshCooker.cs が P/Invoke)。戻り値規約は ZenCookStaticMesh と同じ。
+	// ウェイト/SkinBinding は import 済みなので、cook = メッシュレット/LOD 生成のみ
+	// (ウェイトは vertices 並列で meshlet 化により再配置されない)。
+	__declspec(dllexport) int ZenCookSkinnedMesh(const char* inputPath, const char* outputPath)
+	{
+		if (inputPath == nullptr || outputPath == nullptr)
+		{
+			return 1;
+		}
+		const char8_t* in8{ reinterpret_cast<const char8_t*>(inputPath) };
+		const char8_t* out8{ reinterpret_cast<const char8_t*>(outputPath) };
+
+		zen::SkinnedRenderMeshData mesh{};
+		if (!zen::ReadSkinnedMeshAssetFile(in8, mesh))
+		{
+			return 2;
+		}
+		if (mesh.base.vertices.empty() || mesh.base.indices.empty())
+		{
+			return 3;
+		}
+
+		zen::BuildMeshlets(mesh.base);
+
+		zen::Guid guid{ zen::Guid::Generate() };
+		if (const std::optional<zen::AssetFileHeader> header{ zen::ReadAssetFileHeader(in8) })
+		{
+			guid = header->assetGuid;
+		}
+
+		if (!zen::WriteSkinnedMeshAssetFile(out8, guid, mesh))
 		{
 			return 4;
 		}

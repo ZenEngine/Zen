@@ -8,6 +8,7 @@
 namespace zen
 {
 	class IWindowEventListener;
+	class ResourceManager;
 	class ScriptComponentSink;
 	class TickScheduler;
 	class World;
@@ -65,6 +66,12 @@ namespace zen
 
 		/** スクリプト型の schema JSON(エディタ統合用)を書き出す。ホスト未起動は false。 */
 		bool WriteSchemaJson(const char8_t* outPath);
+
+		/**
+		* アセット API(AssetRef.Load/GetState)の接続先を設定する(合成ルートが注入。非所有)。
+		* 未設定のままでも動く(スクリプトのアセット API が失敗/Unknown を返すだけ=ヘッドレステスト)。
+		*/
+		void SetResourceManager(ResourceManager& resources);
 
 		/**
 		* スクリプト用の入力状態トラッカー(InputRouter の下流に登録する。静的寿命=解除不要)。

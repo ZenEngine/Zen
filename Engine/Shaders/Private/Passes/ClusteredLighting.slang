@@ -29,6 +29,17 @@ struct ClusterBuildConstants
     float zNear;                  // クラスタ近距離(= camera near)
     float zFar;                   // クラスタ遠距離(reverse-Z 無限遠のため CVar 指定の有限値)
 
+    // ローカル反射プローブ(GpuReflectionProbe 96B 配列)のクラスタ割り当て。プローブ 0 個なら書かない。
+    uint reflectionProbeBufferIndex;
+    uint reflectionProbeCount;
+    uint clusterProbeCountIndex;   // cull:UAV(uint/cluster)
+    uint clusterProbeIndicesIndex; // cull:UAV(uint、cluster*maxProbesPerCluster ストライド)
+
+    uint maxProbesPerCluster;
+    uint _clusterPad0;
+    uint _clusterPad1;
+    uint _clusterPad2;
+
     float4x4 invProj;             // clip→view(build: タイル隅を view 空間へ逆投影)
     float4x4 worldToView;         // world→view(cull: ライト位置を view 空間へ)
 };
@@ -168,4 +179,43 @@ void CsCullLights(uint3 dtid : SV_DispatchThreadID)
     }
 
     counts.Store(idx * 4, count);
+
+    // ---- ローカル反射プローブ(境界球で保守的にカリング。Box は halfExtents の長さ)。 ----
+    // **配列順(= CPU がサイズ降順に詰めた順)を保存して append する**: ライティングのペインターズ合成
+    // (後勝ち=小プローブ優先)がクラスタリスト経由でも成立する要。
+    if (gCluster.reflectionProbeCount > 0)
+    {
+        DescriptorHandle<ByteAddressBuffer> probeHandle = (DescriptorHandle<ByteAddressBuffer>)gCluster.reflectionProbeBufferIndex;
+        ByteAddressBuffer probes = probeHandle;
+        DescriptorHandle<RWByteAddressBuffer> pcntHandle = (DescriptorHandle<RWByteAddressBuffer>)gCluster.clusterProbeCountIndex;
+        RWByteAddressBuffer probeCounts = pcntHandle;
+        DescriptorHandle<RWByteAddressBuffer> pidxHandle = (DescriptorHandle<RWByteAddressBuffer>)gCluster.clusterProbeIndicesIndex;
+        RWByteAddressBuffer probeIndices = pidxHandle;
+
+        const uint probeListBase = idx * gCluster.maxProbesPerCluster;
+        uint probeCount = 0;
+        for (uint pi = 0; pi < gCluster.reflectionProbeCount && probeCount < gCluster.maxProbesPerCluster; ++pi)
+        {
+            const uint base = pi * 96; // GpuReflectionProbe(96B)
+            const float3 position = asfloat(probes.Load3(base + 0));
+            const uint shape = probes.Load(base + 28) & 0xFF;
+            float boundingRadius;
+            if (shape == 0)
+            {
+                boundingRadius = asfloat(probes.Load(base + 44)); // influenceRadius
+            }
+            else
+            {
+                const float3 halfExtents = asfloat(probes.Load3(base + 16));
+                boundingRadius = length(halfExtents);
+            }
+            const float3 centerView = mul(gCluster.worldToView, float4(position, 1.0)).xyz;
+            if (SphereAabbIntersect(centerView, boundingRadius, mn, mx))
+            {
+                probeIndices.Store((probeListBase + probeCount) * 4, pi);
+                probeCount += 1;
+            }
+        }
+        probeCounts.Store(idx * 4, probeCount);
+    }
 }

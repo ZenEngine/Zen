@@ -1,6 +1,7 @@
 #include <ZnRenderIntegration/RenderResourceBridge.h>
 #include "MaterialBindingCache.h"
 #include "MeshRenderCache.h"
+#include "SkinnedMeshRenderCache.h"
 #include "TextureRenderCache.h"
 #include <ZnRenderer/RenderScene.h>
 
@@ -9,6 +10,7 @@ namespace zen
 	RenderResourceBridge::RenderResourceBridge(ResourceManager& resources, RenderScene& scene,
 		rhi::Device& device, GpuUploadManager& uploads)
 		: _meshes{ std::make_unique<MeshRenderCache>(device, uploads) }
+		, _skinnedMeshes{ std::make_unique<SkinnedMeshRenderCache>(device, uploads) }
 		, _textures{ std::make_unique<TextureRenderCache>(device, uploads) }
 		, _materials{ std::make_unique<MaterialBindingCache>(
 			resources, *_textures, scene.GetMaterialSystem(), scene.GetMaterialShaderCache()) }
@@ -37,9 +39,19 @@ namespace zen
 		return _materials->Fallback();
 	}
 
+	const SkinnedMeshRenderResource* RenderResourceBridge::ResolveSkinnedMesh(const ResSkinnedMesh& mesh)
+	{
+		return _skinnedMeshes->Resolve(mesh);
+	}
+
 	bool RenderResourceBridge::InvalidateMesh(const Guid& guid)
 	{
 		return _meshes->Invalidate(guid);
+	}
+
+	bool RenderResourceBridge::InvalidateSkinnedMesh(const Guid& guid)
+	{
+		return _skinnedMeshes->Invalidate(guid);
 	}
 
 	bool RenderResourceBridge::InvalidateTexture(const Guid& guid)
@@ -55,6 +67,7 @@ namespace zen
 	void RenderResourceBridge::EndFrame()
 	{
 		_meshes->DrainRetired();
+		_skinnedMeshes->DrainRetired();
 		_textures->DrainRetired();
 	}
 }

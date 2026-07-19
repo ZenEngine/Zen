@@ -1,6 +1,8 @@
 #pragma once
+#include <ZnAsset/ProductBlob.h>
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Misc/Guid.h>
+#include <ZnCore/Reflection/TypeInfo.h> // ZNSTRUCT/ZNPROPERTY マーカー(product 宣言)
 #include <cstdint>
 #include <vector>
 
@@ -18,14 +20,17 @@ namespace zen
 	static_assert(sizeof(StaticMeshVertex) == 32);
 
 	/** マテリアルスロット単位の描画範囲。 */
+	ZNSTRUCT(Product)
 	struct StaticMeshSubMesh final
 	{
+		ZNPROPERTY(Field = 1)
 		uint32_t firstIndex{ 0 };
-		uint32_t indexCount{ 0 };
-		uint32_t materialSlot{ 0 };
 
-		template<typename Ar>
-		void Serialize(Ar& ar) { ar(firstIndex, indexCount, materialSlot); }
+		ZNPROPERTY(Field = 2)
+		uint32_t indexCount{ 0 };
+
+		ZNPROPERTY(Field = 3)
+		uint32_t materialSlot{ 0 };
 	};
 
 	// メッシュレットの上限(GPU 側シェーダのデコードと共有する契約)。
@@ -54,14 +59,17 @@ namespace zen
 	* LOD0 = 原メッシュ(error 0)。error はメッシュローカル空間の累積簡約誤差で、段が進むほど単調増加
 	* (ランタイムがスクリーン空間誤差で LOD を選ぶための量)。
 	*/
+	ZNSTRUCT(Product)
 	struct StaticMeshMeshletLod final
 	{
+		ZNPROPERTY(Field = 1)
 		uint32_t meshletOffset{ 0 };
-		uint32_t meshletCount{ 0 };
-		float error{ 0.0f };
 
-		template<typename Ar>
-		void Serialize(Ar& ar) { ar(meshletOffset, meshletCount, error); }
+		ZNPROPERTY(Field = 2)
+		uint32_t meshletCount{ 0 };
+
+		ZNPROPERTY(Field = 3)
+		float error{ 0.0f };
 	};
 	// GPU セクションへ memcpy 1:1(meshlet バッファの LOD テーブル区画)。
 	static_assert(sizeof(StaticMeshMeshletLod) == 12);
@@ -134,6 +142,53 @@ namespace zen
 
 	/** mesh アセットの型 ID(payload ルート型キー)。 */
 	inline constexpr uint32_t kStaticMeshAssetTypeId{ 0x4853544Du }; // 'MTSH'
+
+	/**
+	* メッシュ product の wire 宣言(AssetSystemV2 §5。この POD 宣言 = レイアウトの単一真実)。
+	* 書き手/読み手とも native(WriteMeshAssetFile=ProductBlobBuilder / ReadMeshAssetFile=ProductBlobView)。
+	* 大物(頂点/index/meshlet 配列)は blob に埋めず bulk チャンク参照。
+	* レイアウト変更 = ProductVersion が変わり旧ファイルは Open 失敗 → 元ソース(FBX)から再 import。
+	*/
+	ZNSTRUCT(Product)
+	struct MeshProduct final
+	{
+		ZNPROPERTY(Field = 1)
+		uint32_t vertexCount{ 0 };
+
+		ZNPROPERTY(Field = 2)
+		uint32_t indexCount{ 0 };
+
+		/** sizeof(StaticMeshVertex)。不一致 = 頂点レイアウト契約が違う(読み手が拒否)。 */
+		ZNPROPERTY(Field = 3)
+		uint32_t vertexStride{ 0 };
+
+		ZNPROPERTY(Field = 4)  float boundsMinX{ 0.0f };
+		ZNPROPERTY(Field = 5)  float boundsMinY{ 0.0f };
+		ZNPROPERTY(Field = 6)  float boundsMinZ{ 0.0f };
+		ZNPROPERTY(Field = 7)  float boundsMaxX{ 0.0f };
+		ZNPROPERTY(Field = 8)  float boundsMaxY{ 0.0f };
+		ZNPROPERTY(Field = 9)  float boundsMaxZ{ 0.0f };
+
+		ZNPROPERTY(Field = 10)
+		ProductSpan<StaticMeshSubMesh> subMeshes{};
+
+		/** LOD 範囲テーブル(空 = meshlet 無し=レガシー描画へフォールバック)。 */
+		ZNPROPERTY(Field = 11)
+		ProductSpan<StaticMeshMeshletLod> meshletLods{};
+
+		ZNPROPERTY(Field = 12) uint32_t meshletCount{ 0 };
+		ZNPROPERTY(Field = 13) uint32_t meshletVertexCount{ 0 };
+		ZNPROPERTY(Field = 14) uint32_t meshletTriangleCount{ 0 };
+		ZNPROPERTY(Field = 15) uint32_t meshletCullInfoCount{ 0 };
+
+		//--- bulk チャンク参照(BulkIndex 行番号)---
+		ZNPROPERTY(Field = 16) uint32_t vertexChunk{ 0 };
+		ZNPROPERTY(Field = 17) uint32_t indexChunk{ 0 };
+		ZNPROPERTY(Field = 18) uint32_t meshletChunk{ 0 };
+		ZNPROPERTY(Field = 19) uint32_t meshletVertexChunk{ 0 };
+		ZNPROPERTY(Field = 20) uint32_t meshletTriangleChunk{ 0 };
+		ZNPROPERTY(Field = 21) uint32_t meshletCullInfoChunk{ 0 };
+	};
 
 	/**
 	* MeshDescriptor → 描画用メッシュへ変換する。

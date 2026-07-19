@@ -308,6 +308,13 @@ namespace zen
 		return RGBufferReadAccess{ .bufferIndex = handle.index, .access = access, .graphGeneration = _renderGraph._generation };
 	}
 
+	RGTextureSRV RenderGraphBuilder::Write(RGTextureSRV srv, rhi::PipelineAccess access)
+	{
+		// 非シェーダ書き込み(CopyDst 等)。ビューは追跡範囲の指定にだけ使う(記述子は参照されない)。
+		DeclareTextureAccess(srv.index, access, true, /*overwrite*/ true);
+		return srv;
+	}
+
 	RGTextureUAV RenderGraphBuilder::Write(RGTextureUAV uav)
 	{
 		return Write(uav, DefaultUavAccess());
@@ -664,6 +671,32 @@ namespace zen
 					_buffers[a.bufferIndex].name);
 			}
 		}
+
+		// 出力ゼロ検証: 書き込みもターゲットも SideEffect も無いパスは必ずカリングされ実行されない。
+		// これはほぼ確実に宣言忘れ(readback コピーで Write(importedHandle) を宣言し損ねる等)であり、
+		// **無言でパスが消えて出力が全ゼロになる**ため、デバッグが難しい部類のバグとしてここで捕まえる。
+		// (インポートリソースへの write は宣言時に自動で SideEffect が立つので、ここに来る「出力なし」は
+		// 本当に何も観測されないパスだけ)
+		bool hasAnyOutput{ pass._hasSideEffect || pass._numColorAttachments > 0 || pass._depthAttachment.IsValid() };
+		if (!hasAnyOutput)
+		{
+			for (const RenderGraphPass::TextureAccess& access : accesses)
+			{
+				if (access.write) { hasAnyOutput = true; break; }
+			}
+		}
+		if (!hasAnyOutput)
+		{
+			for (const RenderGraphPass::BufferAccess& access : bufferAccesses)
+			{
+				if (access.write) { hasAnyOutput = true; break; }
+			}
+		}
+		if (!hasAnyOutput)
+		{
+			AddValidationError(u8"パスが出力(Write/ターゲット/SideEffect)を一切宣言していない = 必ずカリングされ実行されない(宣言忘れ?)",
+				pass._name);
+		}
 	}
 
 	//----------------------------------------------------------------------
@@ -678,8 +711,53 @@ namespace zen
 		ComputeLastUses();
 		BuildBatches();
 		CompileBarriers();
+		ResolveSplitBarrierConflicts();
 		CompileEpilogue();
 		_compiled = true;
+	}
+
+	void RenderGraph::ResolveSplitBarrierConflicts()
+	{
+		// D3D12 の split ペアは begin〜end 間に同一サブリソースへの他バリアを許さない。グローバルバリアは
+		// 全リソース対象なので、間のパスが 1 つでもグローバルバリアを発行するならペアは非合法
+		// (GBV: "End-only barrier is not paired with a matching begin-only barrier")。該当ペアは
+		// end パスの通常バリアへ降格する(split はレイテンシ隠蔽の最適化 = 正しさへ倒す)。
+		for (const PendingSplitBarrier& pending : _pendingSplitBarriers)
+		{
+			bool conflict{ false };
+			for (uint16_t passIndex{ static_cast<uint16_t>(pending.beginPassIndex + 1) };
+				passIndex < pending.endPassIndex && !conflict; ++passIndex)
+			{
+				const RenderGraphPass& between{ *_passes[passIndex] };
+				conflict = !between._culled && between._hasGlobalBarrier;
+			}
+			if (!conflict)
+			{
+				continue;
+			}
+
+			const auto removeOne = [](std::pmr::vector<rhi::TextureBarrier>& list, const rhi::TextureBarrier& barrier)
+			{
+				for (auto it{ list.begin() }; it != list.end(); ++it)
+				{
+					// 同一ソースからのコピー同士なのでバイト比較で一意に特定できる。
+					if (std::memcmp(&*it, &barrier, sizeof(barrier)) == 0)
+					{
+						list.erase(it);
+						return true;
+					}
+				}
+				return false;
+			};
+			RenderGraphPass& beginPass{ *_passes[pending.beginPassIndex] };
+			RenderGraphPass& endPass{ *_passes[pending.endPassIndex] };
+			if (removeOne(beginPass._splitBeginTextureBarriers, pending.barrier)
+				&& removeOne(endPass._splitEndTextureBarriers, pending.barrier))
+			{
+				endPass._compiledTextureBarriers.push_back(pending.barrier);
+			}
+		}
+		_pendingSplitBarriers.clear();
 	}
 
 	void RenderGraph::CullPasses()
@@ -901,8 +979,14 @@ namespace zen
 					&& static_cast<uint16_t>(passIndex - record.state.lastTouchPassIndex) > 1)
 				{
 					// 同一バッチ内で1パス以上離れた遷移はSplit Barrierにして、間のパスとバリアを重ねる。
+					// (間にグローバルバリアが挟まると D3D12 はペアを分断する = 後段の
+					// ResolveSplitBarrierConflicts が通常バリアへ降格する。ペアをここで記録)
 					_passes[record.state.lastTouchPassIndex]->_splitBeginTextureBarriers.push_back(barrier);
 					pass._splitEndTextureBarriers.push_back(barrier);
+					_pendingSplitBarriers.push_back(PendingSplitBarrier{
+						.beginPassIndex = record.state.lastTouchPassIndex,
+						.endPassIndex = passIndex,
+						.barrier = barrier });
 				}
 				else
 				{

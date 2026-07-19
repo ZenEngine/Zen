@@ -347,8 +347,17 @@ namespace zen::rhi
 		}
 	}
 
+	void DeviceD3D12::AssertResourceOwnerThread() const
+	{
+		// 契約(クラスコメント): Create/Destroy/view 遅延生成は単一スレッドのみ。並列記録スレッドから
+		// 混入すると THandlePool の再配置で他スレッドの slot 参照が死ぬ(間欠クラッシュ)。
+		ZEN_ASSERT_MSG(_resourceOwnerThreadId == 0 || ::GetCurrentThreadId() == _resourceOwnerThreadId,
+			u8"リソース生成/破棄/ビュー遅延生成がオーナースレッド以外から呼ばれた(スレッディング契約違反)");
+	}
+
 	ResultCode DeviceD3D12::Init(const DeviceDesc& desc)
 	{
+		_resourceOwnerThreadId = ::GetCurrentThreadId();
 		_gpuProfilerBackend = desc.gpuProfilerBackend;
 
 		TRefCountPtr<ID3D12Device> device{};
@@ -815,6 +824,7 @@ namespace zen::rhi
 
 	TextureHandle DeviceD3D12::CreateTexture(const TextureCreateDesc& desc)
 	{
+		AssertResourceOwnerThread();
 		const D3D12_RESOURCE_DESC1 resourceDesc{ ToD3D12TextureDesc(desc) };
 
 		D3D12_CLEAR_VALUE clearValue{};
@@ -846,6 +856,7 @@ namespace zen::rhi
 
 	TextureHandle DeviceD3D12::CreateTexture(const TextureCreateDesc& desc, HeapHandle heap, uint64_t offsetInBytes)
 	{
+		AssertResourceOwnerThread();
 		const D3D12_RESOURCE_DESC1 resourceDesc{ ToD3D12TextureDesc(desc) };
 
 		D3D12_CLEAR_VALUE clearValue{};
@@ -1053,6 +1064,7 @@ namespace zen::rhi
 			break;
 		}
 
+		AssertResourceOwnerThread(); // 遅延生成(キャッシュミス)は記録スレッド不可
 		const uint32_t index{ _bindlessResources.AllocateIndex() };
 		_device->CreateShaderResourceView(slot.resource.Get(), &srvDesc, _bindlessResources.GetCpuHandle(index));
 		slot.srvViews.emplace_back(canonical, index);
@@ -1112,6 +1124,7 @@ namespace zen::rhi
 			break;
 		}
 
+		AssertResourceOwnerThread(); // 遅延生成(キャッシュミス)は記録スレッド不可
 		const uint32_t index{ _bindlessResources.AllocateIndex() };
 		_device->CreateUnorderedAccessView(slot.resource.Get(), nullptr, &uavDesc, _bindlessResources.GetCpuHandle(index));
 		slot.uavViews.emplace_back(canonical, index);
@@ -1148,6 +1161,7 @@ namespace zen::rhi
 		rtvDesc.Texture2DArray = { .MipSlice = mipLevel, .FirstArraySlice = firstSlice,
 			.ArraySize = resolvedCount, .PlaneSlice = 0 };
 
+		AssertResourceOwnerThread(); // 遅延生成(キャッシュミス)は記録スレッド不可
 		const CpuDescriptor descriptor{ _rtvAllocator.Allocate() };
 		_device->CreateRenderTargetView(slot.resource.Get(), &rtvDesc, descriptor.handle);
 		slot.rtvViews.emplace_back(key, descriptor);
@@ -1188,6 +1202,7 @@ namespace zen::rhi
 		};
 		dsvDesc.Texture2DArray = { .MipSlice = mipLevel, .FirstArraySlice = firstSlice, .ArraySize = resolvedCount };
 
+		AssertResourceOwnerThread(); // 遅延生成(キャッシュミス)は記録スレッド不可
 		const CpuDescriptor descriptor{ _dsvAllocator.Allocate() };
 		_device->CreateDepthStencilView(slot.resource.Get(), &dsvDesc, descriptor.handle);
 		cache.emplace_back(key, descriptor);
@@ -1354,6 +1369,7 @@ namespace zen::rhi
 
 	void DeviceD3D12::DestroyTexture(TextureHandle handle)
 	{
+		AssertResourceOwnerThread();
 		TextureSlotD3D12& slot{ _textures.Get(handle) };
 
 		DeferredRelease entry{};
@@ -1450,6 +1466,7 @@ namespace zen::rhi
 
 	BufferHandle DeviceD3D12::CreateBuffer(const BufferDesc& desc)
 	{
+		AssertResourceOwnerThread();
 		D3D12_RESOURCE_FLAGS flags{ D3D12_RESOURCE_FLAG_NONE };
 		if (EnumContainsFlags(desc.usage, BufferUsage::UnorderedAccess))
 		{
@@ -1561,6 +1578,7 @@ namespace zen::rhi
 
 	void DeviceD3D12::DestroyBuffer(BufferHandle handle)
 	{
+		AssertResourceOwnerThread();
 		BufferSlotD3D12& slot{ _buffers.Get(handle) };
 
 		DeferredRelease entry{};

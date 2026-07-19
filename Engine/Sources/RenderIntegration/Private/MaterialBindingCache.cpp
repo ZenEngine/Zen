@@ -40,10 +40,22 @@ namespace zen
 			{
 				continue;
 			}
-			const TResourcePtr<ResTexture> texture{ _resources.LoadByGuid<ResTexture>(ref.guid) };
+			// material の Ready(Hard 閉包込み)後に結線されるため通常はヒットする。ミスは保険で依頼だけ積む。
+			const AssetId textureId{ ref.guid };
+			const TResourcePtr<ResTexture> texture{ _resources.TryGet<ResTexture>(textureId) };
+			if (!texture)
+			{
+				_resources.Prefetch(Span<const AssetId>{ &textureId, 1 });
+			}
 			const TextureRenderResource* resolved{ texture ? _textures.Resolve(*texture) : nullptr };
 			if (resolved == nullptr)
 			{
+				if (texture && !texture->HasBulkResident())
+				{
+					// Evict 済みで GPU キャッシュも無い稀ケース(device loss 等): bulk を非同期再取得する
+					// (W4。完了後の再結線は次の invalidation/reload イベント時=まれな復旧経路なので許容)。
+					(void)_resources.EnsureCpuBulk(Span<const AssetId>{ &textureId, 1 });
+				}
 				// どの参照がどの段で落ちているかの一次情報(エディタの Output Log へ転送される)。
 				ZEN_LOG(LogMaterialBinding, Warning,
 					u8"テクスチャ未解決: material={MatLow}, texture={TexLow}(パス未登録 or ロード失敗。後着パスで再解決予定)",
@@ -52,6 +64,9 @@ namespace zen
 			}
 			const uint32_t srv{ resolved->SrvIndex() };
 			std::memcpy(block.data() + ref.offsetInBlock, &srv, sizeof(srv));
+			// GPU 化済み = CPU ピクセルは不要(upload は staging へ同期 memcpy 済み=fence 待ち不要)。
+			// identity/ヘッダ/ChunkRef は常駐のまま、再必要時は EnsureCpuBulk が ChunkRef から戻す(W4)。
+			_resources.EvictCpuBulk(textureId);
 		}
 
 		MeshMaterialBinding binding{};

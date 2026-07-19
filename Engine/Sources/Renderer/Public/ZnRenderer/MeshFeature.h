@@ -53,6 +53,13 @@ namespace zen
 		// ピッキング/選択はインスタンス単位の永続データ(メッシュレット/GPUScene 化でもレコードごと移行できる)。
 		uint32_t pickingId{ 0 };                           // GPU ピッキング ID(0 = ピック対象外。binder が採番)
 		bool selected{ false };                            // 選択中(アウトラインのマスク描画対象)
+
+		// --- スキンメッシュ(SkinningFeature が毎フレーム SetSkinnedFrameState で供給)---
+		// 0 = 非スキン(mesh の VB を使う)。非 0 ならメッシュレット経路の vertexBufferSrv を
+		// スキン済みバッファ(同一 16B パック形式)へ差し替える。SRV は ping-pong で毎フレーム変わる。
+		uint32_t skinnedVertexSrv{ 0 };
+		uint32_t skinnedPrevVertexSrv{ 0 };     // velocity 用(前フレームのスキン済み VB)
+		float skinnedBounds[4]{};               // ローカル球 {center.xyz, radius}。swept(prev∪cur)前提
 	};
 
 	/** MeshFeature 内の 1 インスタンスを指す安定ハンドル(index+version)。取得側(WorldRenderBinding)が保持する。 */
@@ -105,6 +112,15 @@ namespace zen
 
 		/** 選択状態を設定する(アウトラインのマスク描画対象)。無効ハンドルは no-op。 */
 		void SetSelected(MeshHandle handle, bool selected);
+
+		/**
+		* スキンメッシュの今フレーム状態を設定する(毎フレーム。binder の SyncSkinnedPoses 経由)。
+		* curSrv/prevSrv = SkinningFeature::GetFrameState、boundsLocal = swept 球(前∪現ポーズの
+		* ジョイント AABB 合成。二相オクルージョンが prev transform×現 bounds で引くため)。
+		* SRV が毎フレーム変わるので内部で meshlet dirty を積む。
+		*/
+		void SetSkinnedFrameState(MeshHandle handle, uint32_t curSrv, uint32_t prevSrv,
+			const Vector3f& boundsCenterLocal, float boundsRadiusLocal);
 
 		/** 全インスタンスの選択を解除する(選択セット差し替えの起点)。 */
 		void ClearSelection();

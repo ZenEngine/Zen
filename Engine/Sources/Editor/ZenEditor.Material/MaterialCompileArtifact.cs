@@ -1,3 +1,4 @@
+using ZenEditor.Core.Serialization;
 using System.Collections.Generic;
 using ZenEditor.Core.Assets;
 using ZenEditor.Material.Compiler;
@@ -7,14 +8,14 @@ namespace ZenEditor.Material
 {
     public sealed class MaterialCompileArtifact
     {
-        public string Source { get; set; } = string.Empty;
-        public string MaterialTypeName { get; set; } = string.Empty;
-        public string ParameterTypeName { get; set; } = string.Empty;
-        public bool HasErrors { get; set; }
-        public List<MaterialParameterLayout> Parameters { get; set; } = new();
+        [ZField(1)] public string Source { get; set; } = string.Empty;
+        [ZField(2)] public string MaterialTypeName { get; set; } = string.Empty;
+        [ZField(3)] public string ParameterTypeName { get; set; } = string.Empty;
+        [ZField(4)] public bool HasErrors { get; set; }
+        [ZField(5)] public List<MaterialParameterLayout> Parameters { get; set; } = new();
 
         /// <summary>参照テクスチャの割付。後段の cook が <see cref="MaterialTextureBindingLayout.Texture"/> → SrvIndex を解決する。</summary>
-        public List<MaterialTextureBindingLayout> Textures { get; set; } = new();
+        [ZField(6)] public List<MaterialTextureBindingLayout> Textures { get; set; } = new();
 
         public static MaterialCompileArtifact FromResult(SlangCompileResult result, bool hasErrors)
         {
@@ -57,18 +58,18 @@ namespace ZenEditor.Material
 
     public sealed class MaterialTextureBindingLayout
     {
-        public int Index { get; set; }
-        public string Name { get; set; } = string.Empty;
-        public string Field { get; set; } = string.Empty;
-        public AssetId Texture { get; set; }
+        [ZField(1)] public int Index { get; set; }
+        [ZField(2)] public string Name { get; set; } = string.Empty;
+        [ZField(3)] public string Field { get; set; } = string.Empty;
+        [ZField(4)] public AssetId Texture { get; set; }
     }
 
     public sealed class MaterialParameterLayout
     {
-        public int Index { get; set; }
-        public string Name { get; set; } = string.Empty;
-        public string Field { get; set; } = string.Empty;
-        public MaterialValueType Type { get; set; }
-        public float DefaultValue { get; set; }
+        [ZField(1)] public int Index { get; set; }
+        [ZField(2)] public string Name { get; set; } = string.Empty;
+        [ZField(3)] public string Field { get; set; } = string.Empty;
+        [ZField(4)] public MaterialValueType Type { get; set; }
+        [ZField(5)] public float DefaultValue { get; set; }
     }
 }

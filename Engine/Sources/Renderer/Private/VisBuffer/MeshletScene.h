@@ -47,7 +47,11 @@ namespace zen
 	{
 		float model[16];      // byte 0  : 前フレーム Matrix44f(prevValid=false は現 transform で代用)
 		float maxScale{ 0 };  // byte 64 : 前フレーム列の最大長(球半径の換算)
-		float _pad[3]{};
+		// byte 68: スキンの前フレーム頂点バッファ(0 = 非スキン)。velocity がスキン時の prev 位置を
+		// これで読む(cur とヘッダ=格子は同一)。旧パディング領域への追加=サイズ 80B 不変で
+		// エンジンシェーダ(MeshletGpuScene/MeshletVelocity.slang)再ビルドのみ・cook 資産に影響なし。
+		uint32_t prevVertexBufferSrv{ 0 };
+		float _pad[2]{};
 	};
 	static_assert(sizeof(MeshletInstancePrevGpu) == 80);
 

@@ -7,6 +7,8 @@ namespace zen
 {
 	RenderScene::RenderScene(RenderSystem& system)
 		: _meshFeature{ std::make_unique<MeshFeature>(system.GetDevice()) }
+		, _skinning{ std::make_unique<SkinningFeature>(
+			system.GetDevice(), system.GetUploads(), system.GetShaderLibrary(), system.GetPsoCache()) }
 		, _pointLights{ std::make_unique<PointLightFeature>(system.GetDevice()) }
 		, _spotLights{ std::make_unique<SpotLightFeature>(system.GetDevice()) }
 		, _directionalLights{ std::make_unique<DirectionalLightFeature>(system.GetDevice()) }

@@ -50,6 +50,14 @@ namespace zen
 			{
 				continue;
 			}
+			// スキンは v1 では TLAS から除外(BLAS は build-once 設計でバインドポーズのまま凍る=
+			// 嘘の影/GI を出すより出さない)。v2 = per-instance BLAS + ALLOW_UPDATE refit:
+			// スキン済み VB も同じ SNORM パックなので、ソース VB を skinnedVb[cur] に差し替えて
+			// UpdateAccelStruct するだけ(キーを mesh* → 合成キー(mesh*+SkinningHandle)へ拡張)。
+			if (instance.skinnedVertexSrv != 0)
+			{
+				continue;
+			}
 
 			// BLAS を取得/生成する(リソースポインタ再利用は頂点バッファハンドルの世代で検出して作り直す)。
 			BlasEntry& blasEntry{ _blasCache[mesh] };

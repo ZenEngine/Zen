@@ -524,6 +524,38 @@ namespace zen::test
 			EXPECT_GE(graph.ValidationErrorCount(), 1u);
 		}
 
+		// 出力ゼロパス = 必ずカリングされ実行されない(readback コピーで Write(imported) を宣言し忘れて
+		// 結果が無言で全ゼロになる実バグの検出)。read のみ + SideEffect 無しを宣言時点で警告する。
+		TEST_F(RenderGraphSubresourceTest, PassWithoutAnyOutputIsValidationError)
+		{
+			RenderGraph graph{ Device(), Pool() };
+			const RGBufferHandle buffer{ graph.CreateBuffer(u8"NoOutSrc", UavBufferDesc(u8"NoOutSrc")) };
+			graph.AddComputePass<int>(u8"Producer",
+				[&](ComputePassBuilder& builder, int&)
+				{
+					(void)builder.Write(buffer, rhi::PipelineAccess::UavCompute);
+					builder.SideEffect();
+				}, kNoopExecute);
+			const uint32_t before{ graph.ValidationErrorCount() };
+			EXPECT_EQ(before, 0u);
+			graph.AddComputePass<int>(u8"ReadOnlyNoSideEffect",
+				[&](ComputePassBuilder& builder, int&)
+				{
+					(void)builder.Read(buffer, rhi::PipelineAccess::SrvCompute); // Write/SideEffect 宣言忘れ
+				}, kNoopExecute);
+			EXPECT_GT(graph.ValidationErrorCount(), before);
+
+			// SideEffect を宣言すれば合法(readback コピー等の正しい形)。
+			const uint32_t after{ graph.ValidationErrorCount() };
+			graph.AddComputePass<int>(u8"ReadOnlyWithSideEffect",
+				[&](ComputePassBuilder& builder, int&)
+				{
+					(void)builder.Read(buffer, rhi::PipelineAccess::SrvCompute);
+					builder.SideEffect();
+				}, kNoopExecute);
+			EXPECT_EQ(graph.ValidationErrorCount(), after);
+		}
+
 		//------------------------------------------------------------------
 		// P2c: write intent(Modify / Overwrite)によるカリング
 		//------------------------------------------------------------------

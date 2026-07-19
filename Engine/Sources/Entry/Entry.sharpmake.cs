@@ -27,6 +27,7 @@ namespace Zen
             conf.AddPrivateDependency<RendererProject>(target);
             // EngineLoop が RenderSceneBinder(World⇄RenderScene の結線)を生成・注入する(合成ルート)。
             conf.AddPrivateDependency<RenderIntegrationProject>(target);
+            conf.AddPrivateDependency<PhysicsIntegrationProject>(target);
             // 合成ルートが dev content として mesh 資産をロードする(ReadMeshAssetFile / RenderMeshData)。
             conf.AddPrivateDependency<MeshCookProject>(target);
             // SceneSync の AttachComponent payload(ZTBS)を ParseTaggedBinary で読む。
@@ -36,6 +37,8 @@ namespace Zen
             // 合成ルートが C# スクリプティングホスト(CoreCLR)を生成・World へ sink を添付する。
             conf.AddPrivateDependency<ScriptingProject>(target);
             conf.AddPrivateDependency<UiProject>(target);
+            // アクション入力ハブ(InputSystem)+パッドデバイスの所有・毎フレームポーリング(1 箇所)。
+            conf.AddPrivateDependency<InputProject>(target);
             conf.AddPrivateDependency<FileSystemProject>(target);
             // dev コマンドレット(--run=SchemaDump 等)。reflection 経由でのみ参照されるため whole-archive で
             // 登録 TU の生存を保証する(下の ConfigureWin64 を参照)。Development は常に Lib。

@@ -26,6 +26,7 @@ namespace zen
 	class RenderGraphProfiler;
 	class ImGuiRenderer;
 	class ConsoleWindow;
+	class RenderGraphDebugWindow;
 	class ViewportContext;
 	class RenderSystem;
 	class UiBatchRenderer;
@@ -93,6 +94,7 @@ namespace zen
 		std::unique_ptr<RenderGraphProfiler> _profiler{};
 		std::unique_ptr<ImGuiRenderer> _imgui{};
 		std::unique_ptr<ConsoleWindow> _console{};
+		std::unique_ptr<RenderGraphDebugWindow> _renderGraphDebug{}; // rendergraph.debug の introspection パネル
 		ViewportContextRegistry* _viewportRegistry{ nullptr };   // 描画対象の解決元(所有しない)
 		std::vector<ViewportDrawItem> _viewportDrawItems{};      // このフレームの合成矩形(発行順=合成順。毎フレーム供給)
 		RenderSystem* _renderSystem{ nullptr };   // レンダラのグローバルサービス(所有しない)

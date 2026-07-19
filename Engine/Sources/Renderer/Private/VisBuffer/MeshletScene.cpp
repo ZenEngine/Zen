@@ -70,6 +70,7 @@ namespace zen
 			std::memcpy(prevRecord.model, &prevTransform, sizeof(prevRecord.model));
 			float prevMinScale{ 0.0f };
 			ColumnScaleRange(prevRecord.model, prevMinScale, prevRecord.maxScale);
+			prevRecord.prevVertexBufferSrv = instance.skinnedPrevVertexSrv; // 0 = 非スキン
 			return prevRecord;
 		}
 
@@ -120,7 +121,21 @@ namespace zen
 				record.flags |= 0x4u;
 			}
 
-			record.vertexBufferSrv = device.GetSrvIndex(mesh->VertexBuffer());
+			// bit3 = スキン(変形)。cooked meshlet 球/cone はバインドポーズで焼かれており嘘になるため、
+			// シェーダは per-meshlet 判定を素通し(インスタンス球=毎フレーム更新済みの swept 境界だけで
+			// カリング)+cone 無効。頂点は毎フレーム変わる=常に velocity 対象(bit2)。
+			if (instance.skinnedVertexSrv != 0)
+			{
+				record.flags |= 0x8u | 0x4u;
+				outMoved = true;
+				record.boundsCenterRadius[0] = instance.skinnedBounds[0];
+				record.boundsCenterRadius[1] = instance.skinnedBounds[1];
+				record.boundsCenterRadius[2] = instance.skinnedBounds[2];
+				record.boundsCenterRadius[3] = instance.skinnedBounds[3];
+			}
+
+			record.vertexBufferSrv = instance.skinnedVertexSrv != 0
+				? instance.skinnedVertexSrv : device.GetSrvIndex(mesh->VertexBuffer());
 			record.meshletBufferSrv = device.GetSrvIndex(mesh->MeshletBuffer());
 			record.lodCount = static_cast<uint32_t>(mesh->MeshletLods().size());
 			record.lodsOffsetBytes = mesh->MeshletLodsOffsetBytes();

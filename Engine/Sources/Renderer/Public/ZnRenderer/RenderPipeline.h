@@ -2,6 +2,7 @@
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/RenderGraph/HistoryTexture.h>
+#include <ZnRenderer/ReflectionProbeFeature.h> // ReflectionProbeHandle(キャプチャ対象の指定)
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Math/Vector3.h>
@@ -39,6 +40,8 @@ namespace zen
 	class SkyAtmosphereFeature;
 	class SkyLightFeature;
 	class SSAOPass;
+	class SsrPass;
+	struct SsrInputs;
 	class BloomPass;
 	class TaaPass;
 	class TonemapPass;
@@ -127,6 +130,7 @@ namespace zen
 		void AddGBufferPasses(FrameContext& ctx);            // VisBuffer 経路 or レガシー直描き
 		void AddEnvironmentMaintenancePasses(FrameContext& ctx); // SDSM リダクション / BRDF LUT / probe キャプチャ
 		void AddSsaoPasses(FrameContext& ctx);
+		void AddSsrPasses(FrameContext& ctx);               // Stochastic SSR(r.SSR。反射の最上層)
 		void AddPickingPasses(FrameContext& ctx);
 		void ResolveLightingInputs(FrameContext& ctx);       // IBL/ライト参照の解決(パスは積まない)
 		void UpdateRayTracingAndProbeVolume(FrameContext& ctx); // BLAS/TLAS + gi.bakevolume
@@ -149,7 +153,8 @@ namespace zen
 		* (G-Buffer + ライティング。SSAO/スカイ合成/ポストは省略、遠平面はスカイキューブで補完)を積み、
 		* feature の SH/プリフィルタへ焼く。one-shot(トリガ時のみ)。
 		*/
-		void AddReflectionProbeCapturePasses(RenderGraph& graph, const RenderScene* scene, const Vector3f& probePosition);
+		void AddReflectionProbeCapturePasses(RenderGraph& graph, const RenderScene* scene,
+			ReflectionProbeHandle probeHandle, const Vector3f& probePosition);
 
 		void AddSkyAtmospherePasses(RenderGraph& graph, const SkyAtmosphereFeature& sky,
 			const DirectionalLightFeature* directionalLights, SkyLightFeature* skyLight, RenderView& view);
@@ -169,6 +174,7 @@ namespace zen
 		std::unique_ptr<TaaPass> _taaPass;               // TAA resolve(r.TAA。履歴は ViewId 毎)
 		std::unique_ptr<BloomPass> _bloomPass;           // Bloom(r.Bloom。TAA 後の HDR へ)
 		std::unique_ptr<SSAOPass> _ssaoPass;
+		std::unique_ptr<SsrPass> _ssrPass;               // Stochastic SSR(r.SSR。履歴 2 枚は内部所有)
 		std::unique_ptr<ClusteredLightCulling> _clusteredLightCulling; // Clustered Deferred のライトカリング(r.Lighting.Clustered)
 		std::unique_ptr<PickingPass> _pickingPass;                     // GPU ピッキング(要求フレームのみ実行)
 		std::unique_ptr<SelectionOutlinePass> _selectionOutlinePass;   // 選択アウトライン(r.SelectionOutline)
