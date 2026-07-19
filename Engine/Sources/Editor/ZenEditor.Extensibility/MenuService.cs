@@ -16,6 +16,12 @@ namespace ZenEditor.Extensibility
         /// <summary>指定メニューに項目を追加する（ハンドル <see cref="Menu"/> の下位 API）。</summary>
         void AddItem(string menuId, MenuItemEntry entry);
 
+        /// <summary>
+        /// メニュー項目を「開いた時」に動的生成するプロバイダを登録する(静的 <see cref="AddItem"/> と併用可・
+        /// Build 時に合流)。作成可能型のように**実行時に列挙**する項目に使い、登録=Contribute 順への依存を無くす。
+        /// </summary>
+        void RegisterDynamicMenu(string menuId, System.Func<CommandContext, IEnumerable<MenuItemEntry>> provider);
+
         /// <summary>指定メニューを文脈付きで解決し、描画用ノード列を返す。</summary>
         IReadOnlyList<MenuNode> Build(string menuId, CommandContext context);
 
@@ -31,6 +37,7 @@ namespace ZenEditor.Extensibility
     public sealed class MenuService : IMenuService
     {
         private readonly Dictionary<string, List<MenuItemEntry>> _entries = new();
+        private readonly Dictionary<string, Func<CommandContext, IEnumerable<MenuItemEntry>>> _dynamicProviders = new();
         private readonly Dictionary<string, string?> _labels = new();
         private readonly ICommandRegistry _commands;
         private readonly IKeymap _keymap;
@@ -59,6 +66,12 @@ namespace ZenEditor.Extensibility
         }
 
         public IMenuGroup Menu(string menuId) => new MenuGroup(this, menuId);
+
+        public void RegisterDynamicMenu(string menuId, Func<CommandContext, IEnumerable<MenuItemEntry>> provider)
+        {
+            _dynamicProviders[menuId] = provider;
+            Changed?.Invoke();
+        }
 
         public void AddItem(string menuId, MenuItemEntry entry)
         {
@@ -95,12 +108,16 @@ namespace ZenEditor.Extensibility
 
         public IReadOnlyList<MenuNode> Build(string menuId, CommandContext context)
         {
-            if (!_entries.TryGetValue(menuId, out List<MenuItemEntry>? list) || list.Count == 0)
+            _entries.TryGetValue(menuId, out List<MenuItemEntry>? list);
+            IEnumerable<MenuItemEntry> declared = list ?? Enumerable.Empty<MenuItemEntry>();
+
+            // 動的メニュー: 開いた時点で項目を生成する(New Asset の作成可能型など。登録=Contribute 順に依存しない)。
+            if (_dynamicProviders.TryGetValue(menuId, out Func<CommandContext, IEnumerable<MenuItemEntry>>? provider))
             {
-                return Array.Empty<MenuNode>();
+                declared = declared.Concat(provider(context));
             }
 
-            var visible = list
+            var visible = declared
                 .Where(e => e.IsVisible?.Invoke(context) ?? true)
                 .ToList();
 
@@ -149,6 +166,18 @@ namespace ZenEditor.Extensibility
                 };
             }
 
+            // 動的生成された葉項目はグローバルな commandId を持たず、アクションを直接実行する。
+            if (entry.Execute != null)
+            {
+                return new MenuNode
+                {
+                    Label = entry.Label ?? entry.Id,
+                    Icon = entry.Icon,
+                    IsEnabled = true,
+                    Command = new InlineMenuCommand(entry.Execute, context),
+                };
+            }
+
             // 葉項目はコマンドを参照する。コマンド未登録でもラベルは出す（無効表示）。
             CommandDescriptor? cmd = null;
             if (entry.CommandId != null)
@@ -193,6 +222,25 @@ namespace ZenEditor.Extensibility
             public bool CanExecute(object? parameter) => _canExecute;
 
             public void Execute(object? parameter) => _registry.TryInvoke(_commandId, _context);
+        }
+
+        /// <summary>動的メニュー項目のクリックを、登録済みコマンドを介さず直接アクションで実行するアダプタ。</summary>
+        private sealed class InlineMenuCommand : ICommand
+        {
+            private readonly Action<CommandContext> _execute;
+            private readonly CommandContext _context;
+
+            public InlineMenuCommand(Action<CommandContext> execute, CommandContext context)
+            {
+                _execute = execute;
+                _context = context;
+            }
+
+            public event EventHandler? CanExecuteChanged { add { } remove { } }
+
+            public bool CanExecute(object? parameter) => true;
+
+            public void Execute(object? parameter) => _execute(_context);
         }
     }
 }

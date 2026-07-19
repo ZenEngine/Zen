@@ -1,0 +1,184 @@
+#include <ZnEngine/Entity/ComponentFieldAccess.h>
+#include <ZnEngine/Entity/Entity.h>
+#include <ZnEngine/Entity/EntityComponent.h>
+#include <ZnEngine/Entity/World.h>
+#include <ZnCore/Misc/Guid.h>
+#include <ZnCore/Reflection/TypeInfo.h>
+#include <cstring>
+
+namespace zen
+{
+	namespace
+	{
+		[[nodiscard]] bool IsBlittableReflectedStruct(const TypeInfo& type);
+
+		/**
+		* フィールド/要素の転送サイズ。0 = 汎用転送不可(String/Vector/ResourceRef/非 blittable struct)。
+		* ResourceRef は所有ハンドル(生 memcpy 禁止)のためここでは 0 —— 専用 API が扱う。
+		*/
+		[[nodiscard]] uint32_t GetTransferSize(const ReflectedTypeDesc& desc)
+		{
+			switch (desc.kind)
+			{
+			case ReflectedKind::Enum:
+				return desc.structType != nullptr ? desc.structType->GetSize() : 0;
+			case ReflectedKind::Struct:
+				return desc.structType != nullptr && IsBlittableReflectedStruct(*desc.structType)
+					? desc.structType->GetSize()
+					: 0;
+			case ReflectedKind::String:
+			case ReflectedKind::Vector:
+			case ReflectedKind::ResourceRef:
+			case ReflectedKind::None:
+				return 0;
+			default:
+				return GetReflectedKindSize(desc.kind);
+			}
+		}
+
+		[[nodiscard]] bool IsBlittableReflectedStruct(const TypeInfo& type)
+		{
+			for (const TypeInfo* current{ &type }; current != nullptr; current = current->GetSuper())
+			{
+				for (const ReflectedField& field : current->GetFields())
+				{
+					if (GetTransferSize(field.type) == 0)
+					{
+						return false;
+					}
+				}
+			}
+			return true;
+		}
+
+		/**
+		* 多相一致でコンポーネントを検索する(基底型 ID でも派生インスタンスに届く)。
+		* Entity::FindComponentByType(TSubclassOf) は実型の完全一致仕様(SceneSync の upsert 用)なので使わない。
+		*/
+		[[nodiscard]] EntityComponent* FindComponentPolymorphic(Entity& entity, const TypeInfo& type)
+		{
+			EntityComponent* found{ nullptr };
+			entity.ForEachComponent([&](EntityComponent& component)
+				{
+					if (found == nullptr && component.GetTypeInfo().IsChildOf(type))
+					{
+						found = &component;
+					}
+				});
+			return found;
+		}
+
+		struct ResolvedField final
+		{
+			EntityComponent* component{ nullptr };
+			const ReflectedField* field{ nullptr };
+
+			[[nodiscard]] std::byte* ValuePtr() const noexcept
+			{
+				return reinterpret_cast<std::byte*>(component) + field->offset;
+			}
+		};
+
+		/** entity → 型 → コンポーネント → フィールドの解決(単一継承前提でオフセット直用)。 */
+		[[nodiscard]] ResolvedField ResolveField(
+			World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId)
+		{
+			Entity* entity{ world.GetEntity(entityId) };
+			if (entity == nullptr)
+			{
+				return {};
+			}
+			const TypeInfo* type{ TypeRegistry::Get().FindByTypeId(componentTypeId) };
+			if (type == nullptr || !type->IsChildOf(EntityComponent::StaticTypeInfo()))
+			{
+				return {};
+			}
+			EntityComponent* component{ FindComponentPolymorphic(*entity, *type) };
+			if (component == nullptr)
+			{
+				return {};
+			}
+			const ReflectedField* field{ type->FindFieldInHierarchy(fieldId) };
+			if (field == nullptr)
+			{
+				return {};
+			}
+			return ResolvedField{ component, field };
+		}
+	}
+
+	bool HasComponentByTypeId(World& world, EntityId entityId, uint32_t componentTypeId)
+	{
+		Entity* entity{ world.GetEntity(entityId) };
+		if (entity == nullptr)
+		{
+			return false;
+		}
+		const TypeInfo* type{ TypeRegistry::Get().FindByTypeId(componentTypeId) };
+		if (type == nullptr || !type->IsChildOf(EntityComponent::StaticTypeInfo()))
+		{
+			return false;
+		}
+		return FindComponentPolymorphic(*entity, *type) != nullptr;
+	}
+
+	bool ReadComponentField(
+		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId, void* outValue, uint32_t valueSize)
+	{
+		const ResolvedField resolved{ ResolveField(world, entityId, componentTypeId, fieldId) };
+		if (resolved.component == nullptr || outValue == nullptr)
+		{
+			return false;
+		}
+		const uint32_t size{ GetTransferSize(resolved.field->type) };
+		if (size == 0 || size != valueSize)
+		{
+			return false;
+		}
+		std::memcpy(outValue, resolved.ValuePtr(), size);
+		return true;
+	}
+
+	bool WriteComponentField(
+		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId, const void* value, uint32_t valueSize)
+	{
+		const ResolvedField resolved{ ResolveField(world, entityId, componentTypeId, fieldId) };
+		if (resolved.component == nullptr || value == nullptr)
+		{
+			return false;
+		}
+		const uint32_t size{ GetTransferSize(resolved.field->type) };
+		if (size == 0 || size != valueSize)
+		{
+			return false;
+		}
+		std::memcpy(resolved.ValuePtr(), value, size);
+		return true;
+	}
+
+	bool ReadComponentAssetRef(
+		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId, Guid& outAssetId)
+	{
+		const ResolvedField resolved{ ResolveField(world, entityId, componentTypeId, fieldId) };
+		if (resolved.component == nullptr || resolved.field->type.kind != ReflectedKind::ResourceRef)
+		{
+			return false;
+		}
+		// TResourcePtr は identity の Guid を先頭メンバに置く契約(Resource.h)。読みはそこから 16B。
+		std::memcpy(&outAssetId, resolved.ValuePtr(), sizeof(Guid));
+		return true;
+	}
+
+	bool WriteComponentAssetRef(
+		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId, const Guid& assetId)
+	{
+		const ResolvedField resolved{ ResolveField(world, entityId, componentTypeId, fieldId) };
+		if (resolved.component == nullptr || resolved.field->type.kind != ReflectedKind::ResourceRef
+			|| resolved.field->type.resourceAssignFn == nullptr)
+		{
+			return false;
+		}
+		resolved.field->type.resourceAssignFn(resolved.ValuePtr(), assetId);
+		return true;
+	}
+}

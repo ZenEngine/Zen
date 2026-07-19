@@ -8,6 +8,7 @@ using ZenEditor.Reflection.Entities;
 namespace ZenEditor.PrefabEditor.Integration
 {
     /// <summary>Prefab エディタ(窓)を本体へ組み込むモジュール(DI 構築前)。</summary>
+    [Module(ModuleKind.Editor)]
     public sealed class PrefabEditorModule : IModule
     {
         public void RegisterServices(IServiceCollection services)

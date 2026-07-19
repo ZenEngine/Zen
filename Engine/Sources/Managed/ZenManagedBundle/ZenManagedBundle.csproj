@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- self-contained 配布用のバンドル(publish 専用)。マシンに .NET が無くてもスクリプトが動く形:
+       publish 出力に .NET ランタイム一式(hostfxr/coreclr/BCL)+ZenManaged.dll が入り、
+       C++ 側 ScriptHost が同梱 hostfxr を検出して hostfxr_initialize_for_dotnet_command_line で起動する
+       (自己完結 runtimeconfig は initialize_for_runtime_config で扱えないための公式パターン)。
+       exe 本体は実行しない(ランタイムを束ねるための錨)。実行: Sources/Managed/publish-selfcontained.ps1 -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <RetainVMGarbageCollection>true</RetainVMGarbageCollection>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenManaged\ZenManaged.csproj" />
+  </ItemGroup>
+
+</Project>

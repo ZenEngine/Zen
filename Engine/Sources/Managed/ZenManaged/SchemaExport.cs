@@ -18,56 +18,16 @@ namespace ZenManaged;
 ///  - List&lt;T&gt; / T[]: kind Vector(+element)
 ///  - ユーザー struct(public フィールドを持つ値型): record として同時出力(再帰)
 /// default は既定構築インスタンスから読む(C# の初期化子がエディタの初期値になる)。
+///
+/// **フォールバック専用**: 正規経路は source generator が record を静的コードで書く
+/// (<see cref="ScriptTypeDescriptor.WriteSchemaRecord"/>)。ここは ReflectionScriptSupport が
+/// generator 未適用アセンブリを包むときにだけ使う。ファイル出力の枠組みは <see cref="SchemaWriter"/>。
 /// </summary>
 internal static class SchemaExport
 {
-    public static void Write(string outPath, IReadOnlyList<Type> scriptTypes)
-    {
-        string? directory = Path.GetDirectoryName(outPath);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        var sorted = new List<Type>(scriptTypes);
-        sorted.Sort((a, b) => string.CompareOrdinal(a.FullName, b.FullName)); // 決定論的出力
-
-        // スクリプト型が参照する enum / ユーザー struct を収集する(スクリプト型の後に同時出力)。
-        var referenced = new SortedDictionary<string, Type>(StringComparer.Ordinal);
-        foreach (Type type in sorted)
-        {
-            CollectReferencedTypes(type, referenced);
-        }
-
-        using var stream = File.Create(outPath);
-        using var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true });
-
-        writer.WriteStartObject();
-        writer.WriteNumber("schemaVersion", 1);
-        writer.WriteString("generator", "ZenManaged ScriptSchema");
-        writer.WriteStartArray("types");
-        foreach (Type type in sorted)
-        {
-            WriteRecord(writer, type, superName: "EntityComponent");
-        }
-        foreach ((_, Type type) in referenced)
-        {
-            if (type.IsEnum)
-            {
-                WriteEnum(writer, type);
-            }
-            else
-            {
-                WriteRecord(writer, type, superName: null); // ユーザー struct(継承なし=ZnStruct に分類される)
-            }
-        }
-        writer.WriteEndArray();
-        writer.WriteEndObject();
-    }
-
     // ===== 型の走査 =====
 
-    private static void CollectReferencedTypes(Type type, SortedDictionary<string, Type> into)
+    internal static void CollectReferencedTypes(Type type, SortedDictionary<string, Type> into)
     {
         foreach ((_, Type memberType, _) in EnumerateMembers(type))
         {
@@ -114,7 +74,7 @@ internal static class SchemaExport
 
     // ===== record / enum の出力 =====
 
-    private static void WriteRecord(Utf8JsonWriter writer, Type type, string? superName)
+    internal static void WriteRecord(Utf8JsonWriter writer, Type type, string? superName)
     {
         writer.WriteStartObject();
         writer.WriteString("name", type.FullName);
@@ -134,7 +94,7 @@ internal static class SchemaExport
         writer.WriteEndObject();
     }
 
-    private static void WriteEnum(Utf8JsonWriter writer, Type type)
+    internal static void WriteEnum(Utf8JsonWriter writer, Type type)
     {
         writer.WriteStartObject();
         writer.WriteString("name", type.FullName);

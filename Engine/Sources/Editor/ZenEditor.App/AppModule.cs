@@ -16,6 +16,7 @@ using ZenEditor.Settings;
 namespace ZenEditor.App
 {
     /// <summary>ホスト(App)が提供するサービスと拡張基盤を登録するモジュール。</summary>
+    [Module(ModuleKind.Editor)]
     public sealed class AppModule : IModule
     {
         public void RegisterServices(IServiceCollection services)
@@ -76,6 +77,8 @@ namespace ZenEditor.App
                 sp.GetRequiredService<Core.Assets.IAssetTypeRegistry>(),
                 sp.GetRequiredService<Core.Services.ILogService>()));
             services.AddSingleton<ViewportService>();
+            // ランタイム PID の提供(VS デバッガアタッチ等)を具象非依存の seam として公開する。
+            services.AddSingleton<Core.Services.IRuntimeProcessProvider>(sp => sp.GetRequiredService<ViewportService>());
             services.AddSingleton<PlayModeService>(); // シェルフ ▶/■ のスクリプト play/edit(接続時の edit 落とし含む)
             services.AddSingleton<ViewportViewModel>();
             services.AddSingleton<LogPanelViewModel>();

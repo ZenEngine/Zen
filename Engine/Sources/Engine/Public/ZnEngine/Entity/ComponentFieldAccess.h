@@ -1,0 +1,37 @@
+#pragma once
+#include <ZnEngine/EngineApi.h>
+#include <ZnEngine/Entity/EntityId.h>
+#include <cstdint>
+
+namespace zen
+{
+	class World;
+	struct Guid;
+
+	/**
+	* リフレクション経由の型消去コンポーネントフィールドアクセス。スクリプト境界(C# の生成アクセサ)などの
+	* 「型 ID+フィールド ID+生バイト」しか持てない呼び出し側のための単一の入口。
+	*
+	* - `componentTypeId` = TypeInfo::GetTypeId()(型名の FNV-1a32)。EntityComponent 派生であること。
+	*   検索は多相(派生コンポーネントも一致)で、フィールドは基底を含めて解決する。
+	* - `fieldId` = HashReflectedName(フィールド名)。
+	* - 転送できるのは blittable な値のみ: プリミティブ/enum/(String・Vector・ResourceRef を内包しない)struct。
+	*   `valueSize` はフィールドの実サイズと一致必須(不一致・未対応 kind・不在は false で何もしない)。
+	* - ResourceRef(TResourcePtr)は所有ハンドルのため生 memcpy 書き込みが禁止 —— 専用の
+	*   Read/WriteComponentAssetRef を使う(書き込みは resourceAssignFn 経由。読みは identity の Guid)。
+	* - 書き込み後の描画反映(SyncEntity)は呼び出し側の責務(スクリプト境界は onEntityMutated を発火する)。
+	*/
+	ZNENGINE_API bool HasComponentByTypeId(World& world, EntityId entityId, uint32_t componentTypeId);
+
+	ZNENGINE_API bool ReadComponentField(
+		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId, void* outValue, uint32_t valueSize);
+
+	ZNENGINE_API bool WriteComponentField(
+		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId, const void* value, uint32_t valueSize);
+
+	ZNENGINE_API bool ReadComponentAssetRef(
+		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId, Guid& outAssetId);
+
+	ZNENGINE_API bool WriteComponentAssetRef(
+		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId, const Guid& assetId);
+}

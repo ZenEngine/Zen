@@ -20,6 +20,9 @@
   <ItemGroup>
     <ProjectReference Include="..\ZenEditor.Extensibility\ZenEditor.Extensibility.csproj" />
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <ProjectReference Include="..\ZenEditor.Texture\ZenEditor.Texture.csproj" />
+    <ProjectReference Include="..\ZenEditor.Mesh\ZenEditor.Mesh.csproj" />
+    <ProjectReference Include="..\ZenEditor.UiLayout\ZenEditor.UiLayout.csproj" />
     <ProjectReference Include="..\ZenEditor.Image\ZenEditor.Image.csproj" />
     <ProjectReference Include="..\ZenEditor.App\ZenEditor.App.csproj" />
     <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />

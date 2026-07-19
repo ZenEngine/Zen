@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- UiLayoutAsset の [ObservableProperty] partial(階層/詳細パネル write-through)。 -->
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- UiLayout ドメイン(型 'UILY' + native cook 委譲 + .uilayout importer)。契約だけに依存。 -->
+    <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ZenEditor.Tests" />
+  </ItemGroup>
+
+</Project>

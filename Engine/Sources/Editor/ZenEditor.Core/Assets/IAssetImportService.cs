@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -424,11 +423,7 @@ namespace ZenEditor.Core.Assets
             return new AssetImportOutcome { Result = result, Record = record };
         }
 
-        private static string HashFile(string path)
-        {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            return Convert.ToHexString(SHA256.HashData(stream));
-        }
+        private static string HashFile(string path) => AssetHash.OfFileHex(path);
 
         // ===== import 実行(in-process / 外部 exe)。import の実装詳細なので private に閉じる。 =====
 

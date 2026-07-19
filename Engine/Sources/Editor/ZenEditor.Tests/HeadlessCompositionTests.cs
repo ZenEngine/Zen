@@ -30,5 +30,43 @@ namespace ZenEditor.Tests
             Assert.NotNull(provider.GetRequiredService<IAssetTypeRegistry>());
             Assert.NotNull(provider.GetRequiredService<IAssetImporterRegistry>());
         }
+
+        /// <summary>
+        /// ヘッドレス合成(DataModules のビルトイン型 + ドメインモジュール = CLI の ContentDomainModules と同型)で、
+        /// 貢献を回すと型/importer が載ることを保証。型登録は eager factory → **Contribute 時**へ移行済。
+        /// Texture は独立ドメイン(<c>ZenEditor.Texture.TextureModule</c>)= DataModules には**含まれない**ことも同時に示す。
+        /// </summary>
+        [Fact]
+        public void HeadlessComposition_RunningContributions_RegistersBuiltinAndDomainTypes()
+        {
+            var services = new ServiceCollection();
+            ModuleManager.RegisterAll(services, DataModules.Create());
+            // ドメインモジュール(CLI の CliComposition.ContentDomainModules と同じく明示登録)。
+            ModuleManager.RegisterAll(services, new IModule[]
+            {
+                new ZenEditor.Texture.TextureModule(),
+                new ZenEditor.Mesh.MeshModule(),
+                new ZenEditor.UiLayout.UiLayoutModule(),
+            });
+            services.AddSingleton<IContentMount>(new ContentMount(new List<PathPair>()));
+            using ServiceProvider provider = services.BuildServiceProvider();
+
+            // composition root で貢献を一度だけ回す(App.axaml.cs / CliComposition と同じ契約)。
+            foreach (IModuleContribution contribution in provider.GetServices<IModuleContribution>())
+            {
+                contribution.Contribute();
+            }
+
+            var types = provider.GetRequiredService<IAssetTypeRegistry>();
+            Assert.True(types.TryGetType(typeof(LevelAsset), out _));        // BuiltinAssetTypesModule
+            Assert.True(types.TryGetType(typeof(StaticMeshAsset), out _));   // BuiltinAssetTypesModule
+            Assert.True(types.TryGetType(typeof(SkinnedMeshAsset), out _));  // BuiltinAssetTypesModule
+            Assert.True(types.TryGetType(typeof(UiLayoutAsset), out _));     // BuiltinAssetTypesModule
+            Assert.True(types.TryGetType(typeof(Texture2DAsset), out _));    // TextureModule(独立ドメイン)
+
+            var importers = provider.GetRequiredService<IAssetImporterRegistry>();
+            Assert.NotNull(importers.FindImporter("foo.fbx")); // FbxMeshImporter(builtin)
+            Assert.NotNull(importers.FindImporter("foo.tga")); // TextureImporter(TextureModule)
+        }
     }
 }

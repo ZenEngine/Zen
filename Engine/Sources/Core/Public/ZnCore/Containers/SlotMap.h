@@ -14,6 +14,17 @@
 #include <inttypes.h>
 #define PRIslotkey PRIu64
 
+// ページ確保をプロセス共有アロケータ(zen::Memory=ZnCore 単一実体)へ配線する。既定の _mm_malloc/_mm_free は
+// モジュールごとの静的 CRT ヒープに落ちるため、確保モジュールと破棄モジュールが違うと debug heap assert
+// (release では他モジュールヒープの解放=破損)になる ── 例: DLL 内で CreateEntity した World(slot_map)を
+// EXE 側が破棄する形。operator new/delete の override(ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES)は
+// malloc 系を素通しするので、ここは明示配線が必要。
+#if !defined(SLOT_MAP_ALLOC) && !defined(SLOT_MAP_FREE)
+#include <ZnCore/Memory/Memory.h>
+#define SLOT_MAP_ALLOC(sizeInBytes, alignment) ::zen::Memory::Allocate(sizeInBytes, alignment)
+#define SLOT_MAP_FREE(ptr) ::zen::Memory::Deallocate(ptr)
+#endif
+
 // You could override memory allocator by defining SLOT_MAP_ALLOC/SLOT_MAP_FREE macroses
 #if !defined(SLOT_MAP_ALLOC) || !defined(SLOT_MAP_FREE)
 

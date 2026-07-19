@@ -20,6 +20,8 @@ namespace Zen
 
             conf.AddPrivateDependency<ScriptingProject>(target);
             conf.AddPrivateDependency<EngineProject>(target);
+            // ScriptSpawnPrefabTest が cooked prefab('ZPFB')を BinaryWriter/SaveTagged で書く。
+            conf.AddPrivateDependency<FileSystemProject>(target);
             conf.AddPrivateDependency<GoogleTestProject>(target);
             conf.Options.Add(Sharpmake.Options.Vc.Compiler.JumboBuild.Disable);
         }

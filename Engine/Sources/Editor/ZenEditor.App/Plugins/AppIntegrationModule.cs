@@ -1,0 +1,38 @@
+using Microsoft.Extensions.DependencyInjection;
+using ZenEditor.App.Plugins.Contributions;
+using ZenEditor.Core.Modules;
+using ZenEditor.Extensibility;
+
+namespace ZenEditor.App.Plugins
+{
+    /// <summary>
+    /// ホスト(App)が合成ルートとして所有する貢献(<see cref="IModuleContribution"/>)を登録する。
+    ///
+    /// ここに残すのは「単一の機能パネルに属さない横断的な統合」だけ:
+    ///  - ランタイム⇔エディタの同期グルー(シーン/選択/ギズモ)
+    ///  - シェル・ビューポート・アセットエディタ基盤
+    ///  - 複数サブシステムを束ねるツール(スクリプト統合/RenderGraph ダンプ/参照ビューア)
+    ///
+    /// 個々のドッキングパネル(コンテンツブラウザ/アウトライナー/詳細)の配線は、
+    /// もはや App ではなくそれぞれの機能モジュール(ContentBrowserModule 等)が自前で所有する。
+    /// </summary>
+    [Module(ModuleKind.Editor)]
+    internal sealed class AppIntegrationModule : IModule
+    {
+        public void RegisterServices(IServiceCollection services)
+        {
+            // --- シェル / 基盤 ---
+            services.AddSingleton<IModuleContribution, CoreShellContribution>();
+            services.AddSingleton<IModuleContribution, ViewportContribution>();
+            services.AddSingleton<IModuleContribution, AssetEditorsContribution>();
+
+            // --- ランタイム⇔エディタ 同期グルー(単一機能に属さない) ---
+            services.AddSingleton<IModuleContribution, SceneSyncContribution>();
+            services.AddSingleton<IModuleContribution, SelectionSyncContribution>();      // 選択⇔ランタイム(ピック/アウトライン)
+            services.AddSingleton<IModuleContribution, GizmoTransformSyncContribution>(); // ギズモ書き戻し(ランタイム → エディタ)
+            services.AddSingleton<IModuleContribution, ScenePropertyDirtyContribution>(); // detail → document
+            services.AddSingleton<IModuleContribution, EntityContribution>();
+            services.AddSingleton<IModuleContribution, ImportIntoLevelContribution>();
+        }
+    }
+}

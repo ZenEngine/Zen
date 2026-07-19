@@ -1,0 +1,47 @@
+using System.Collections.Generic;
+using System.Reflection;
+using Microsoft.Extensions.DependencyInjection;
+using ZenEditor.Core.Assets;
+using ZenEditor.Core.Modules;
+
+namespace ZenEditor.CLI
+{
+    /// <summary>
+    /// ヘッドレス CLI の DI 合成(UI 非依存)。エディタ App の <c>ServiceConfig</c> に相当するヘッドレス版:
+    /// データ層 + コンテンツドメイン(型登録/cooker)+ project-scoped プラグイン + マウント表を組み、
+    /// 拡張貢献(<see cref="IModuleContribution.Contribute"/>)を composition root で一度だけ回す。
+    ///
+    /// <para>
+    /// **ドメインは自己登録**: <c>[Module(ModuleKind.Runtime)]</c> を <see cref="ModuleDiscovery"/> で走査する
+    /// (編集者と同じ自己登録・中央リスト無)。CLI の出力に UI モジュール DLL は無いので Runtime だけが載る。
+    /// AOT の <c>zen-cook</c>(未実装)は反射走査せず source-gen 側で同 kind を集める想定(コマンドと同じ道)。
+    /// </para>
+    /// </summary>
+    internal static class CliComposition
+    {
+        public static ServiceProvider Build(
+            IReadOnlyList<PathPair> roots, IReadOnlyList<Assembly> pluginAssemblies)
+        {
+            var services = new ServiceCollection();
+
+            // データ層(cook/import と共有する単一の真実)。
+            ModuleManager.RegisterAll(services, DataModules.Create());
+            // コンテンツドメイン(Material/Texture/Mesh/UiLayout 等)を [Module(Runtime)] 走査で自己登録。
+            ModuleManager.RegisterAll(services, ModuleDiscovery.Discover(ModuleKind.Runtime));
+            // project-scoped で有効化したプラグインの IModule。
+            ModuleManager.RegisterAll(services, PluginLoader.CollectModules(pluginAssemblies));
+
+            services.AddSingleton<IContentMount>(new ContentMount(roots));
+
+            var provider = services.BuildServiceProvider();
+
+            // 拡張ポイントへの貢献(型登録等)。エディタ App と同じ contract(root で一度だけ列挙)。
+            foreach (IModuleContribution contribution in provider.GetServices<IModuleContribution>())
+            {
+                contribution.Contribute();
+            }
+
+            return provider;
+        }
+    }
+}

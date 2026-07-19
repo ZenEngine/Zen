@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Concurrent;
 using System.IO;
-using System.Security.Cryptography;
 
 namespace ZenEditor.Core.Assets
 {
@@ -35,7 +34,7 @@ namespace ZenEditor.Core.Assets
         private static readonly ConcurrentDictionary<(string Path, long WriteTicks), string> _stampCache = new();
 
         /// <summary>
-        /// ツールバイナリの内容ハッシュ(SHA-256 の先頭 16 hex)。cook キャッシュキー用:
+        /// ツールバイナリの内容ハッシュ(xxHash128 = <see cref="AssetHash"/>)。cook キャッシュキー用:
         /// **cooker 実装(ネイティブツール)が変わると自動で全対象が再 cook される**(手動バージョン管理の
         /// 上げ忘れを構造的に排除)。ツール未解決は "missing"(cook 自体が失敗するのでキーの質は不問)。
         /// </summary>
@@ -47,11 +46,7 @@ namespace ZenEditor.Core.Assets
                 return "missing";
             }
             long writeTicks = File.GetLastWriteTimeUtc(path).Ticks;
-            return _stampCache.GetOrAdd((path, writeTicks), static key =>
-            {
-                using var stream = new FileStream(key.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                return Convert.ToHexString(SHA256.HashData(stream))[..16];
-            });
+            return _stampCache.GetOrAdd((path, writeTicks), static key => AssetHash.OfFileHex(key.Path));
         }
 
         private static string? Resolve()

@@ -10,7 +10,7 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 3; // v3: アセット API(LoadAsset/GetAssetState)追加
+    public const int Version = 6; // v6: スクリプトプロファイリング(Tracy ゾーン+stats)追加
 }
 
 /// <summary>毎フレーム native から一括で渡されるフレーム文脈(時間+入力スナップショット)。C++ 側と一致。</summary>
@@ -45,6 +45,20 @@ internal unsafe struct NativeApiTable
     // アセット(AssetSystemV2 N3e)。guid は AssetRef の Low/High。
     public delegate* unmanaged<ulong, ulong, void> LoadAsset;    // 非同期ロード依頼(冪等)
     public delegate* unmanaged<ulong, ulong, int> GetAssetState; // AssetState(C++ ResourceState と一致)
+    // コンポーネントフィールドアクセス(型消去 get/set。呼び出し側は schema から生成した型付きアクセサ。
+    // id は FNV-1a32=C++ TypeInfo::GetTypeId()/HashReflectedName と同一ハッシュ)。
+    public delegate* unmanaged<ulong, uint, int> HasComponent;
+    public delegate* unmanaged<ulong, uint, uint, void*, int, int> ComponentGetField;
+    public delegate* unmanaged<ulong, uint, uint, void*, int, int> ComponentSetField;
+    // ResourceRef(アセット参照)専用(所有ハンドルのため生バイト書き込み禁止=専用経路)。
+    public delegate* unmanaged<ulong, uint, uint, ulong*, ulong*, int> ComponentGetAssetRef;
+    public delegate* unmanaged<ulong, uint, uint, ulong, ulong, int> ComponentSetAssetRef;
+    // cooked Prefab を World へ実体化(戻り値=ルート entity。0=失敗)。pos[3]/rot[4](xyzw)/scale[3]。
+    public delegate* unmanaged<ulong, ulong, ulong, float*, float*, float*, ulong> SpawnPrefab;
+    // プロファイリング(per-script ゾーン)。IsProfilerActive=0 なら managed 側が呼び出し自体を省く。
+    public delegate* unmanaged<int> IsProfilerActive;
+    public delegate* unmanaged<byte*, int, void> ProfileScriptBegin;
+    public delegate* unmanaged<void> ProfileScriptEnd;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -61,6 +75,8 @@ internal unsafe struct ManagedApiTable
     public delegate* unmanaged<byte*, int> WriteSchemaJson;
     public delegate* unmanaged<int, void> SetPlayMode; // 0=edit(OnUpdate 停止) 1=play。遷移で OnEnable/OnDisable
     public delegate* unmanaged<void> Shutdown;
+    public delegate* unmanaged<void> DumpTasks; // 未完了 ZnTask の一覧ログ(コンソール script.tasks)
+    public delegate* unmanaged<void> DumpStats; // スクリプト処理負荷の集計ログ+リセット(script.stats)
 }
 
 /// <summary>native 関数表の保持と、managed から使いやすい形のラッパ。</summary>
@@ -86,6 +102,58 @@ internal static unsafe class Native
 
     internal static string FromUtf8(byte* utf8)
         => utf8 == null ? string.Empty : Marshal.PtrToStringUTF8((nint)utf8) ?? string.Empty;
+
+    /// <summary>エンティティが componentTypeId のコンポーネントを持つか(多相一致)。</summary>
+    internal static bool HasComponent(ulong entityId, uint componentTypeId)
+        => Api.HasComponent(entityId, componentTypeId) != 0;
+
+    /// <summary>
+    /// コンポーネントフィールドの型付き読み(alloc-free)。T のサイズは C++ 側フィールドの実サイズと
+    /// 一致必須(不一致・不在は false)。生成アクセサ(NativeComponents.g.cs)から呼ばれる。
+    /// </summary>
+    internal static bool GetField<T>(ulong entityId, uint componentTypeId, uint fieldId, out T value)
+        where T : unmanaged
+    {
+        T local = default;
+        bool ok = Api.ComponentGetField(entityId, componentTypeId, fieldId, &local, sizeof(T)) != 0;
+        value = local;
+        return ok;
+    }
+
+    /// <summary>コンポーネントフィールドの型付き書き(alloc-free。描画反映は native 側が push)。</summary>
+    internal static bool SetField<T>(ulong entityId, uint componentTypeId, uint fieldId, in T value)
+        where T : unmanaged
+    {
+        fixed (T* p = &value)
+        {
+            return Api.ComponentSetField(entityId, componentTypeId, fieldId, p, sizeof(T)) != 0;
+        }
+    }
+
+    internal static bool GetAssetRef(ulong entityId, uint componentTypeId, uint fieldId, out AssetRef value)
+    {
+        ulong low = 0, high = 0;
+        bool ok = Api.ComponentGetAssetRef(entityId, componentTypeId, fieldId, &low, &high) != 0;
+        value = new AssetRef { Low = low, High = high };
+        return ok;
+    }
+
+    internal static bool SetAssetRef(ulong entityId, uint componentTypeId, uint fieldId, in AssetRef value)
+        => Api.ComponentSetAssetRef(entityId, componentTypeId, fieldId, value.Low, value.High) != 0;
+
+    /// <summary>per-script プロファイルゾーン開始(alloc-free。呼び出し側が IsProfilerActive をキャッシュ済み)。</summary>
+    internal static void ProfileScriptBegin(string name)
+    {
+        int byteCount = Encoding.UTF8.GetByteCount(name);
+        Span<byte> buffer = byteCount <= 256 ? stackalloc byte[byteCount] : new byte[byteCount];
+        Encoding.UTF8.GetBytes(name, buffer);
+        fixed (byte* p = buffer)
+        {
+            Api.ProfileScriptBegin(p, byteCount);
+        }
+    }
+
+    internal static void ProfileScriptEnd() => Api.ProfileScriptEnd();
 
     /// <summary>UTF-8 null 終端の一時バッファで native を呼ぶヘルパ(低頻度 API 用)。</summary>
     internal static TResult WithUtf8<TResult>(string text, Func<nint, TResult> call)

@@ -42,17 +42,23 @@
     <ProjectReference Include="..\ZenEditor.Settings\ZenEditor.Settings.csproj" />
     <ProjectReference Include="..\ZenEditor.ContentBrowser\ZenEditor.ContentBrowser.csproj" />
     <ProjectReference Include="..\ZenEditor.DetailPanel\ZenEditor.DetailPanel.csproj" />
+    <ProjectReference Include="..\ZenEditor.Diagnostics\ZenEditor.Diagnostics.csproj" />
     <ProjectReference Include="..\ZenEditor.SceneOutliner\ZenEditor.SceneOutliner.csproj" />
     <ProjectReference Include="..\ZenEditor.Extensibility\ZenEditor.Extensibility.csproj" />
     <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
     <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
     <ProjectReference Include="..\ZenEditor.Ipc\ZenEditor.Ipc.csproj" />
     <ProjectReference Include="..\ZenEditor.Material\ZenEditor.Material.csproj" />
+    <ProjectReference Include="..\ZenEditor.Texture\ZenEditor.Texture.csproj" />
+    <ProjectReference Include="..\ZenEditor.Mesh\ZenEditor.Mesh.csproj" />
+    <ProjectReference Include="..\ZenEditor.UiLayout\ZenEditor.UiLayout.csproj" />
     <ProjectReference Include="..\ZenEditor.MaterialEditor\ZenEditor.MaterialEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.UiLayoutEditor\ZenEditor.UiLayoutEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.Prefab\ZenEditor.Prefab.csproj" />
     <ProjectReference Include="..\ZenEditor.PrefabEditor\ZenEditor.PrefabEditor.csproj" />
+    <ProjectReference Include="..\ZenEditor.ReferenceViewer\ZenEditor.ReferenceViewer.csproj" />
     <ProjectReference Include="..\ZenEditor.Scripting\ZenEditor.Scripting.csproj" />
+    <ProjectReference Include="..\ZenEditor.ScriptingEditor\ZenEditor.ScriptingEditor.csproj" />
   </ItemGroup>
 
   <!-- 同梱 CPython(setup-python.ps1 で配置)を実行ファイル隣へコピー -->

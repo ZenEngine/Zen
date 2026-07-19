@@ -5,6 +5,7 @@ using ZenEditor.Core.Modules;
 namespace ZenEditor.Prefab.Integration
 {
     /// <summary>Prefab ドメインを本体へ組み込むモジュール(DI 構築前)。</summary>
+    [Module(ModuleKind.Editor)]
     public sealed class PrefabModule : IModule
     {
         public void RegisterServices(IServiceCollection services)

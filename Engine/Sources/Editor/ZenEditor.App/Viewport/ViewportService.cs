@@ -1,6 +1,7 @@
 using System.IO;
 using Avalonia.Threading;
 using ZenEditor.Controls;
+using ZenEditor.Core.Services;
 using ZenEditor.Ipc;
 
 namespace ZenEditor.App.Viewport
@@ -10,7 +11,7 @@ namespace ZenEditor.App.Viewport
     /// 実体の <see cref="NativeAppHost"/> は View が生成し、ViewportViewModel 経由で <see cref="Host"/> に登録される。
     /// メニュー(Viewport → Launch/Stop)からはこのサービス経由で制御する。
     /// </summary>
-    public sealed class ViewportService
+    public sealed class ViewportService : IRuntimeProcessProvider
     {
         private NativeAppHost? _host;
 

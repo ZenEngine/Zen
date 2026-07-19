@@ -23,6 +23,12 @@ namespace ZenEditor.Extensibility
         /// <summary>実行するコマンド。葉項目はこれを指す。サブメニュー項目では null。</summary>
         public string? CommandId { get; init; }
 
+        /// <summary>
+        /// 動的生成された葉項目の直接アクション(グローバルな CommandId を持たない項目用)。
+        /// 設定時は <see cref="CommandId"/> より優先。開いた時に列挙する New Asset 等に使う。
+        /// </summary>
+        public System.Action<CommandContext>? Execute { get; init; }
+
         /// <summary>サブメニューを開く場合の対象メニュー ID。</summary>
         public string? SubMenuId { get; init; }
 

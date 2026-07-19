@@ -11,6 +11,8 @@
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="9.0.0" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageReference Include="Tomlyn" Version="0.17.0" />
+    <!-- content/cache ハッシュの xxHash128(AssetHash)。Microsoft 第一級・AOT 対応(cooker exe と両立)。 -->
+    <PackageReference Include="System.IO.Hashing" Version="9.0.0" />
   </ItemGroup>
 
   <ItemGroup>

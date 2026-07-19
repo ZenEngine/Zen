@@ -1,0 +1,54 @@
+using System;
+using System.Threading;
+using Microsoft.Extensions.DependencyInjection;
+using ZenEditor.Core.Services;
+using ZenEditor.Core.Sync;
+
+namespace ZenEditor.Core.Modules
+{
+    /// <summary>
+    /// アセット系ではない汎用エディタサービス(log/toast/selection/undo/scene/session/sync)。
+    /// アセット基盤(<see cref="ContentModule"/>)とは別概念なので分離する(旧 CoreModule の一部)。UI 非依存。
+    /// </summary>
+    public sealed class EditorServicesModule : IModule
+    {
+        public void RegisterServices(IServiceCollection services)
+        {
+            // アウトライナーは現在シーン(ISceneService)駆動。シーンを開くと内容が反映される。
+            services.AddSingleton<IOutlinerDataSource, SceneOutlinerDataSource>();
+            services.AddSingleton<IUndoService, UndoService>();
+            services.AddSingleton<ILogService>(_ => new LogService());
+            services.AddSingleton<IToastService, ToastService>();
+            services.AddSingleton<ISelectionService, SelectionService>();
+            // 開いている編集セッションの id 索引。型に依らない保存(コンテンツブラウザ等)の窓口。
+            services.AddSingleton<IAssetSessionRegistry, AssetSessionRegistry>();
+            services.AddSingleton<ISceneService, SceneService>();
+
+            // Core owns the sync model/service. ZenEditor.App replaces this with RuntimeSceneSyncBridge.
+            // schema(TypeRegistry)/asset path resolver は上位(App)が登録すれば使われる(無ければコンポーネント
+            // 随伴送信を行わない=エンティティ骨格のみの同期にフォールバック)。
+            services.AddSingleton<ISceneSyncBridge>(_ => new NoopSceneSyncBridge());
+            services.AddSingleton<SceneSyncService>(sp =>
+                new SceneSyncService(
+                    sp.GetRequiredService<ISceneSyncBridge>(),
+                    sp.GetService<ZenEditor.Reflection.TypeRegistry>(),
+                    sp.GetService<ISyncAssetPathResolver>(),
+                    // UI の SynchronizationContext を渡すと cook-on-resolve がバックグラウンド化される
+                    // (レベルオープン時に material/texture の cook で UI が固まらない)。
+                    SynchronizationContext.Current));
+        }
+
+        private sealed class NoopSceneSyncBridge : ISceneSyncBridge
+        {
+            public event Action<SceneSyncMessage>? Received
+            {
+                add { }
+                remove { }
+            }
+
+            public void Send(SceneSyncMessage message)
+            {
+            }
+        }
+    }
+}

@@ -7,6 +7,7 @@ namespace ZenEditor.MaterialEditor.Integration
     /// マテリアルエディタ(UI)のモジュール。本体エディタへの統合(<see cref="MaterialEditorContribution"/>)を行う。
     /// 1モジュール=1コントリビュート。
     /// </summary>
+    [Module(ModuleKind.Editor)]
     public sealed class MaterialEditorModule : IModule
     {
         public void RegisterServices(IServiceCollection services)

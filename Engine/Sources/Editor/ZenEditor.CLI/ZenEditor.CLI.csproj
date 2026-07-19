@@ -18,6 +18,10 @@
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
     <!-- マテリアル型/cooker(ヘッドレス可・UI は MaterialEditor 側)。resave/cook が MATL を扱うのに必要。 -->
     <ProjectReference Include="..\ZenEditor.Material\ZenEditor.Material.csproj" />
+    <!-- コンテンツドメイン(型/cooker/importer)。resave/cook がヘッドレスで各型を扱うのに必要。 -->
+    <ProjectReference Include="..\ZenEditor.Texture\ZenEditor.Texture.csproj" />
+    <ProjectReference Include="..\ZenEditor.Mesh\ZenEditor.Mesh.csproj" />
+    <ProjectReference Include="..\ZenEditor.UiLayout\ZenEditor.UiLayout.csproj" />
     <!-- CLI コマンド SDK(System.CommandLine を transitively に持ち込む)。 -->
     <ProjectReference Include="..\ZenEditor.Cli.Sdk\ZenEditor.Cli.Sdk.csproj" />
     <!-- 組込みコマンドの provider をコンパイル時生成(アナライザ参照)。 -->

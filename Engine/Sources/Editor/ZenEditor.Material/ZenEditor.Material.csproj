@@ -16,6 +16,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <!-- テクスチャノードが参照する Texture2DAsset(ドメイン間参照。Texture は Material を参照しない=非循環)。 -->
+    <ProjectReference Include="..\ZenEditor.Texture\ZenEditor.Texture.csproj" />
     <ProjectReference Include="..\ZenEditor.Mathematics\ZenEditor.Mathematics.csproj" />
   </ItemGroup>
 

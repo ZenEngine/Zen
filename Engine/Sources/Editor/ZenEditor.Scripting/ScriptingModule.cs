@@ -5,6 +5,7 @@ using ZenEditor.Core.Services;
 namespace ZenEditor.Scripting
 {
     /// <summary>Python スクリプトホストを登録するモジュール。</summary>
+    [Module(ModuleKind.Editor)]
     public sealed class ScriptingModule : IModule
     {
         public void RegisterServices(IServiceCollection services)

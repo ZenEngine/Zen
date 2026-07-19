@@ -1,0 +1,48 @@
+using System.Linq;
+using ZenEditor.Core.Assets;
+using ZenEditor.Core.Modules;
+using ZenEditor.Core.Services;
+using ZenEditor.DetailPanel.ViewModels;
+using ZenEditor.Reflection.Entities;
+
+namespace ZenEditor.DetailPanel.Integration
+{
+    /// <summary>
+    /// document の編集を詳細パネルへ反映する(document → detail panel)。
+    /// <c>ScenePropertyDirtyContribution</c>(detail → document)の鏡像。
+    ///
+    /// 詳細パネルは選択時に値スロットを直接表示するだけで <see cref="EntityDocument.Changed"/> を購読しない。
+    /// 「変更した側が Refresh を呼ぶ」規約は抜け漏れが構造的に起きる(ギズモ Undo で 3D は戻るのに
+    /// パネルが古いまま、が実例)ため、編集の単一の真実(<see cref="ISceneService.Edited"/> =
+    /// ApplyLocal/Remote/Derived と Undo/Redo の全経路が通る)をここが一元 watch する。
+    /// 選択中エンティティに触れたバッチだけ作り直す(無関係な編集で入力フォーカスを壊さない)。
+    /// </summary>
+    internal sealed class DetailPanelRefreshContribution : IModuleContribution
+    {
+        private readonly ISceneService _scene;
+        private readonly ISelectionService _selection;
+        private readonly DetailPanelViewModel _detail;
+
+        public DetailPanelRefreshContribution(
+            ISceneService scene, ISelectionService selection, DetailPanelViewModel detail)
+        {
+            _scene = scene;
+            _selection = selection;
+            _detail = detail;
+        }
+
+        public void Contribute() => _scene.Edited += OnEdited;
+
+        private void OnEdited(SceneChangeBatch batch)
+        {
+            foreach (ISceneChange change in batch.Changes)
+            {
+                if (_selection.Selection.OfType<Entity>().Any(e => e.Id == change.Entity))
+                {
+                    _detail.Refresh();
+                    return;
+                }
+            }
+        }
+    }
+}

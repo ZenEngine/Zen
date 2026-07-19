@@ -1,0 +1,107 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:nodify="clr-namespace:Nodify;assembly=Nodify"
+        xmlns:vm="clr-namespace:ZenEditor.ReferenceViewer"
+        x:Class="ZenEditor.ReferenceViewer.ReferenceViewerWindow"
+        x:DataType="vm:ReferenceViewerViewModel"
+        Title="{Binding Title}"
+        Width="1100" Height="700"
+        Background="#15171A">
+    <!-- ノード座標はコンテナの Location に双方向バインド(MaterialEditor と同じ流儀。ドラッグ可)。 -->
+    <Window.Styles>
+        <Style Selector="nodify|ItemContainer">
+            <Setter Property="Location" Value="{Binding Location, Mode=TwoWay}" />
+        </Style>
+    </Window.Styles>
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <!-- NodifyAvalonia 6.x のコントロールテーマ(MaterialEditorView と同じ取り込み方)。 -->
+                <ResourceInclude Source="avares://Nodify/Themes/Generic.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <!-- エディタ本体と揃えたダークパレット(MaterialEditorView の値を踏襲)。 -->
+            <Color x:Key="NodifyEditor.BackgroundColor">#FF15171A</Color>
+            <Color x:Key="NodifyEditor.ForegroundColor">#FFE6E6E6</Color>
+            <Color x:Key="NodifyEditor.SelectionRectangleColor">#66F0A020</Color>
+            <Color x:Key="ItemContainer.BorderColor">#FF4A525A</Color>
+            <Color x:Key="ItemContainer.SelectedColor">#FFF0A020</Color>
+            <Color x:Key="Node.BackgroundColor">#FF2B2F33</Color>
+            <Color x:Key="Node.ContentColor">#FF2B2F33</Color>
+            <Color x:Key="Node.ForegroundColor">#FFE6E6E6</Color>
+            <Color x:Key="Node.HeaderForegroundColor">#FFF2F2F2</Color>
+            <Color x:Key="Node.HeaderColor">#FF3A4148</Color>
+            <Color x:Key="Node.BorderColor">#FF4A525A</Color>
+            <Color x:Key="Connector.ForegroundColor">#FFD0D0D0</Color>
+            <Color x:Key="Connector.BorderColor">#FFC8C8C8</Color>
+            <Color x:Key="NodeInput.BackgroundColor">#FF2B2F33</Color>
+            <Color x:Key="NodeInput.ForegroundColor">#FFE6E6E6</Color>
+            <Color x:Key="NodeInput.BorderColor">#FFC8C8C8</Color>
+            <Color x:Key="NodeOutput.BackgroundColor">#FF2B2F33</Color>
+            <Color x:Key="NodeOutput.ForegroundColor">#FFE6E6E6</Color>
+            <Color x:Key="NodeOutput.BorderColor">#FFC8C8C8</Color>
+            <Color x:Key="Connection.StrokeColor">#FFB0B7BE</Color>
+
+            <!-- 参照エッジ(参照する側 → される側)。読み取り専用なので切断/分割コマンドは付けない。 -->
+            <DataTemplate x:Key="ConnectionTemplate" DataType="vm:ReferenceConnectionViewModel">
+                <nodify:Connection Source="{Binding Output.Anchor}" Target="{Binding Input.Anchor}" />
+            </DataTemplate>
+            <DataTemplate x:Key="PinTemplate" DataType="vm:ReferencePinViewModel">
+                <nodify:NodeInput IsConnected="{Binding IsConnected}" Anchor="{Binding Anchor, Mode=TwoWay}" />
+            </DataTemplate>
+            <DataTemplate x:Key="OutPinTemplate" DataType="vm:ReferencePinViewModel">
+                <nodify:NodeOutput IsConnected="{Binding IsConnected}" Anchor="{Binding Anchor, Mode=TwoWay}" />
+            </DataTemplate>
+        </ResourceDictionary>
+    </Window.Resources>
+
+    <DockPanel>
+        <!-- 上段ツールバー: 深さ / 再走査。 -->
+        <Border DockPanel.Dock="Top" Height="36" Background="#1E2225"
+                BorderBrush="#0F1113" BorderThickness="0,0,0,1">
+            <DockPanel Margin="8,0" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Text="深さ" Foreground="#B0B7BE" VerticalAlignment="Center" />
+                    <ComboBox Width="64" ItemsSource="{Binding DepthChoices}"
+                              SelectedItem="{Binding Depth, Mode=TwoWay}" />
+                    <Button Content="Refresh" Command="{Binding RefreshCommand}" />
+                    <TextBlock Text="ダブルクリックでそのアセットを中心に再表示"
+                               Foreground="#6B7176" FontSize="11" VerticalAlignment="Center" />
+                </StackPanel>
+                <ProgressBar DockPanel.Dock="Right" Width="120" Height="4" IsIndeterminate="True"
+                             IsVisible="{Binding IsLoading}" HorizontalAlignment="Right" />
+            </DockPanel>
+        </Border>
+        <!-- 下段ステータス: 対象パスと参照数。 -->
+        <Border DockPanel.Dock="Bottom" Height="26" Background="#1E2225"
+                BorderBrush="#0F1113" BorderThickness="0,1,0,0">
+            <TextBlock Text="{Binding Status}" Foreground="#B0B7BE" FontSize="11"
+                       Margin="8,0" VerticalAlignment="Center" />
+        </Border>
+
+        <nodify:NodifyEditor x:Name="Editor"
+                             ItemsSource="{Binding Nodes}"
+                             Connections="{Binding Connections}"
+                             ConnectionTemplate="{StaticResource ConnectionTemplate}"
+                             Background="Transparent"
+                             DoubleTapped="OnEditorDoubleTapped">
+            <nodify:NodifyEditor.DataTemplates>
+                <DataTemplate DataType="vm:ReferenceNodeViewModel">
+                    <nodify:Node HeaderBrush="{Binding HeaderBrush}"
+                                 Input="{Binding Input}"
+                                 Output="{Binding Output}"
+                                 InputConnectorTemplate="{StaticResource PinTemplate}"
+                                 OutputConnectorTemplate="{StaticResource OutPinTemplate}"
+                                 ToolTip.Tip="{Binding VirtualPath}">
+                        <nodify:Node.Header>
+                            <StackPanel Margin="2">
+                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
+                                <TextBlock Text="{Binding TypeName}" FontSize="10" Foreground="#B0BEC5" />
+                            </StackPanel>
+                        </nodify:Node.Header>
+                    </nodify:Node>
+                </DataTemplate>
+            </nodify:NodifyEditor.DataTemplates>
+        </nodify:NodifyEditor>
+    </DockPanel>
+</Window>

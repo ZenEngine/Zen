@@ -1,5 +1,4 @@
-using System.Collections;
-using System.Numerics;
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
@@ -28,10 +27,18 @@ public static class ScriptHost
         public required string TypeName { get; init; }
         public ZScript? Instance { get; set; } // null = 型未解決(アセンブリ後着/リロード中)
         public byte[] Fields { get; set; } = [];
+
+        // 処理負荷の集計(script.stats。Stopwatch tick 単位・dump でリセット)。alloc-free の常時計測。
+        public long StatTicks;
+        public long StatMaxTicks;
+        public int StatCalls;
+        public long StatTaskTicks; // ZnTask 継続の再開時間(このスクリプトが owner の分)
     }
 
-    private static readonly Dictionary<string, Type> _builtinTypes = new(StringComparer.Ordinal);
-    private static readonly Dictionary<string, Type> _gameTypes = new(StringComparer.Ordinal);
+    // 型表は ScriptTypeDescriptor(生成コードが正・reflection はフォールバック)。ランタイムパスから
+    // .NET reflection を排除する継ぎ目=NativeAOT/トリミング互換の前提。
+    private static readonly Dictionary<string, ScriptTypeDescriptor> _builtinTypes = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, ScriptTypeDescriptor> _gameTypes = new(StringComparer.Ordinal);
     private static readonly Dictionary<ulong, List<ScriptRecord>> _instances = new();
 
     private static AssemblyLoadContext? _gameContext;
@@ -43,6 +50,10 @@ public static class ScriptHost
     // play mode(edit=OnUpdate/Fixed/Late 停止・attach/プロパティ適用は生きる=Inspector は動く)。
     // 既定は play(スタンドアロン起動)。エディタは接続後 script.stop で edit mode に落とす。
     private static bool _playing = true;
+
+    // per-script の Tracy/PIX ゾーンを張るか(C++ 側のコンパイル時定数。Boot で 1 回取得)。
+    // false のとき境界呼び出し自体を省く=プロファイラ無効ビルドのコストゼロ。
+    private static bool _profileZones;
     private const float FixedDeltaSeconds = 1.0f / 60.0f;
     private const int MaxFixedStepsPerFrame = 4; // 重いフレーム後のスパイラル防止(残りは切り捨て)
     private static float _fixedAccumulator;
@@ -73,8 +84,24 @@ public static class ScriptHost
             table->WriteSchemaJson = &WriteSchemaJsonExport;
             table->SetPlayMode = &SetPlayModeExport;
             table->Shutdown = &ShutdownExport;
+            table->DumpTasks = &DumpTasksExport;
+            table->DumpStats = &DumpStatsExport;
 
-            RegisterTypes(_builtinTypes, typeof(ScriptHost).Assembly);
+            _profileZones = Native.Api.IsProfilerActive != null && Native.Api.IsProfilerActive() != 0;
+            ZnTaskScheduler.ProfileZones = _profileZones;
+            ZnTaskScheduler.ResumeProfiler = static (owner, ticks) =>
+            {
+                if (owner is ScriptRecord record)
+                {
+                    record.StatTaskTicks += ticks;
+                }
+            };
+
+            // 組み込み型は同一コンパイル内の生成コードを直呼び(reflection ゼロ。AOT でもこのまま)。
+            foreach (ScriptTypeDescriptor descriptor in Generated.ScriptRegistration.CreateDescriptors())
+            {
+                _builtinTypes[descriptor.TypeName] = descriptor;
+            }
             Native.LogInfo($"ZenManaged boot ({Environment.Version}, 組み込みスクリプト型 {_builtinTypes.Count} 件)");
             return 1;
         }
@@ -105,12 +132,17 @@ public static class ScriptHost
                 return;
             }
 
+            // ZnTask の継続再開(NextFrame/Delay/WaitUntil)。契約=「次フレーム Update 先頭・
+            // スクリプトディスパッチ前・play 中のみ」。
+            ZnTaskScheduler.Pump(ZnTaskPhase.Update, context->DeltaSeconds);
+
             // 固定ステップ(OnUpdate より先。重いフレームでも最大 N 回=スパイラル防止)。
             _fixedAccumulator += context->DeltaSeconds;
             int steps = 0;
             while (_fixedAccumulator >= FixedDeltaSeconds && steps < MaxFixedStepsPerFrame)
             {
                 _fixedAccumulator -= FixedDeltaSeconds;
+                ZnTaskScheduler.Pump(ZnTaskPhase.FixedStep, FixedDeltaSeconds); // NextFixedStep=各ステップ冒頭
                 DispatchAll(static (script, dt) => script.OnFixedUpdate(dt), FixedDeltaSeconds, "fixed-update");
                 steps++;
             }
@@ -134,6 +166,7 @@ public static class ScriptHost
         {
             if (_playing)
             {
+                ZnTaskScheduler.Pump(ZnTaskPhase.PreRender, deltaSeconds); // NextPreRender=ディスパッチ前
                 DispatchAll(static (script, dt) => script.OnLateUpdate(dt), deltaSeconds, "late-update");
             }
         }
@@ -164,12 +197,25 @@ public static class ScriptHost
                 }
                 try
                 {
+                    ZnTaskScheduler.CurrentOwner = record;
+                    ZnTaskScheduler.CurrentOwnerName = record.TypeName;
                     if (play) { record.Instance.OnEnable(); } else { record.Instance.OnDisable(); }
                 }
                 catch (Exception e)
                 {
                     Native.LogError($"Script {(play ? "enable" : "disable")} threw ({record.TypeName}): {e}");
                 }
+                finally
+                {
+                    ZnTaskScheduler.CurrentOwner = null;
+                    ZnTaskScheduler.CurrentOwnerName = "";
+                }
+            }
+            if (!play)
+            {
+                // 停止中に継続が走らない契約: play→edit で全 ZnTask をキャンセル(finally は走る)。
+                // 巻き戻しの思想(真実はエディタ/blob)とも一貫=停止で走行状態は残さない。
+                ZnTaskScheduler.CancelAll();
             }
             Native.LogInfo(play ? "スクリプト実行を開始しました(play)" : "スクリプト実行を停止しました(edit)");
         }
@@ -234,17 +280,7 @@ public static class ScriptHost
     {
         try
         {
-            // SelfTest 名前空間(ScriptingTests 用の組み込み)はエディタに出さない(attach 自体は可能なまま)。
-            var types = new List<Type>();
-            foreach (Type type in _builtinTypes.Values)
-            {
-                if (type.Namespace?.StartsWith("ZenManaged.SelfTest", StringComparison.Ordinal) != true)
-                {
-                    types.Add(type);
-                }
-            }
-            types.AddRange(_gameTypes.Values);
-            SchemaExport.Write(Native.FromUtf8(path), types);
+            SchemaWriter.Write(Native.FromUtf8(path), CollectEditorVisibleDescriptors());
             return 1;
         }
         catch (Exception e)
@@ -252,6 +288,72 @@ public static class ScriptHost
             Native.LogError($"Script schema export failed: {e}");
             return 0;
         }
+    }
+
+    /// <summary>schema へ出す型(SelfTest=ScriptingTests 用の組み込みは除外。attach 自体は可能なまま)。</summary>
+    private static List<ScriptTypeDescriptor> CollectEditorVisibleDescriptors()
+    {
+        var descriptors = new List<ScriptTypeDescriptor>();
+        foreach (ScriptTypeDescriptor descriptor in _builtinTypes.Values)
+        {
+            if (!descriptor.TypeName.StartsWith("ZenManaged.SelfTest", StringComparison.Ordinal))
+            {
+                descriptors.Add(descriptor);
+            }
+        }
+        descriptors.AddRange(_gameTypes.Values);
+        return descriptors;
+    }
+
+    [UnmanagedCallersOnly]
+    private static void DumpStatsExport()
+    {
+        try
+        {
+            // 型別に集計(record は per-entity。dump は低頻度なので確保 OK)。出力後リセット=区間計測。
+            var byType = new Dictionary<string, (long Ticks, long MaxTicks, int Calls, long TaskTicks, int Instances)>(
+                StringComparer.Ordinal);
+            foreach (List<ScriptRecord> records in _instances.Values)
+            {
+                foreach (ScriptRecord record in records)
+                {
+                    byType.TryGetValue(record.TypeName, out var stat);
+                    stat.Ticks += record.StatTicks;
+                    stat.MaxTicks = Math.Max(stat.MaxTicks, record.StatMaxTicks);
+                    stat.Calls += record.StatCalls;
+                    stat.TaskTicks += record.StatTaskTicks;
+                    stat.Instances++;
+                    byType[record.TypeName] = stat;
+                    record.StatTicks = 0;
+                    record.StatMaxTicks = 0;
+                    record.StatCalls = 0;
+                    record.StatTaskTicks = 0;
+                }
+            }
+            double toMs = 1000.0 / Stopwatch.Frequency;
+            var sorted = new List<KeyValuePair<string, (long Ticks, long MaxTicks, int Calls, long TaskTicks, int Instances)>>(byType);
+            sorted.Sort((a, b) => (b.Value.Ticks + b.Value.TaskTicks).CompareTo(a.Value.Ticks + a.Value.TaskTicks));
+            Native.LogInfo($"script.stats(前回 dump からの累計・{sorted.Count} 型):");
+            foreach ((string typeName, var stat) in sorted)
+            {
+                double totalMs = stat.Ticks * toMs;
+                double avgMs = stat.Calls > 0 ? totalMs / stat.Calls : 0.0;
+                Native.LogInfo(
+                    $"  {typeName} x{stat.Instances}: 呼び出し {stat.Calls}, 合計 {totalMs:F3}ms, "
+                    + $"平均 {avgMs:F4}ms, 最大 {stat.MaxTicks * toMs:F3}ms, ZnTask {stat.TaskTicks * toMs:F3}ms");
+            }
+        }
+        catch (Exception e)
+        {
+            Native.LogError($"Script stats dump failed: {e}");
+        }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void DumpTasksExport()
+    {
+        try { ZnTaskScheduler.DumpTasks(); }
+        catch (Exception e) { Native.LogError($"ZnTask dump failed: {e}"); }
     }
 
     [UnmanagedCallersOnly]
@@ -271,6 +373,7 @@ public static class ScriptHost
             _instances.Clear();
             _gameTypes.Clear();
             _gameAssemblyPath = null;
+            ZnTaskScheduler.CancelAll(); // owner なしの継続も含めて畳む(再初期化に持ち越さない)
             UnloadGameContext(); // 同一プロセスでの再初期化(テスト等)に旧アセンブリ/static 状態を持ち越さない
         }
         catch (Exception e)
@@ -281,20 +384,38 @@ public static class ScriptHost
 
     // ===== 実装(ゲームスレッド) =====
 
-    private static void RegisterTypes(Dictionary<string, Type> into, Assembly assembly)
+    /// <summary>
+    /// ゲームアセンブリのスクリプト型登録。正規=生成コード(well-known 型 1 点だけの reflection 呼び出し。
+    /// AOT プレイヤーはゲームコードを静的リンクするのでこの lookup 自体が直呼びに置き換わる)。
+    /// generator 未適用のアセンブリは reflection スキャンへフォールバック(警告=NativeAOT 非互換)。
+    /// </summary>
+    private static void RegisterGameDescriptors(Assembly assembly)
     {
+        if (assembly.GetType("ZenManaged.Generated.ScriptRegistration") is { } registration
+            && registration.GetMethod("CreateDescriptors", BindingFlags.Public | BindingFlags.Static) is { } factory
+            && factory.Invoke(null, null) is ScriptTypeDescriptor[] descriptors)
+        {
+            foreach (ScriptTypeDescriptor descriptor in descriptors)
+            {
+                _gameTypes[descriptor.TypeName] = descriptor;
+            }
+            return;
+        }
+        Native.LogWarning(
+            "ScriptRegistration(生成コード)が見つかりません。reflection フォールバックで登録します"
+            + "(ZenManaged.SourceGen を Analyzer 参照すると解消・NativeAOT 非互換)");
         foreach (Type type in assembly.GetTypes())
         {
             if (!type.IsAbstract && type.IsPublic && typeof(ZScript).IsAssignableFrom(type) && type.FullName != null)
             {
-                into[type.FullName] = type;
+                _gameTypes[type.FullName] = ReflectionScriptSupport.CreateDescriptor(type);
             }
         }
     }
 
-    private static Type? ResolveType(string typeName)
-        => _gameTypes.TryGetValue(typeName, out Type? game) ? game
-            : _builtinTypes.TryGetValue(typeName, out Type? builtin) ? builtin : null;
+    private static ScriptTypeDescriptor? ResolveDescriptor(string typeName)
+        => _gameTypes.TryGetValue(typeName, out ScriptTypeDescriptor? game) ? game
+            : _builtinTypes.TryGetValue(typeName, out ScriptTypeDescriptor? builtin) ? builtin : null;
 
     private static void Attach(ulong entityId, string typeName, byte[] fields)
     {
@@ -310,9 +431,9 @@ public static class ScriptHost
             if (existing.TypeName == typeName)
             {
                 existing.Fields = fields;
-                if (existing.Instance != null)
+                if (existing.Instance != null && ResolveDescriptor(typeName) is { } descriptor)
                 {
-                    ApplyFields(existing.Instance, fields);
+                    ApplyBlob(descriptor, existing.Instance, fields);
                 }
                 return;
             }
@@ -325,16 +446,18 @@ public static class ScriptHost
 
     private static void TryInstantiate(ScriptRecord record)
     {
-        Type? type = ResolveType(record.TypeName);
-        if (type == null)
+        ScriptTypeDescriptor? descriptor = ResolveDescriptor(record.TypeName);
+        if (descriptor == null)
         {
             return;
         }
         try
         {
-            var instance = (ZScript)Activator.CreateInstance(type)!;
+            ZScript instance = descriptor.Create();
             instance.Entity = new Entity(record.EntityId);
-            ApplyFields(instance, record.Fields);
+            ApplyBlob(descriptor, instance, record.Fields);
+            ZnTaskScheduler.CurrentOwner = record;
+            ZnTaskScheduler.CurrentOwnerName = record.TypeName;
             instance.OnAttach();
             if (_playing)
             {
@@ -347,6 +470,11 @@ public static class ScriptHost
         catch (Exception e)
         {
             Native.LogError($"Script instantiate failed ({record.TypeName}): {e}");
+        }
+        finally
+        {
+            ZnTaskScheduler.CurrentOwner = null;
+            ZnTaskScheduler.CurrentOwnerName = "";
         }
     }
 
@@ -387,6 +515,8 @@ public static class ScriptHost
         {
             if (record.Instance != null)
             {
+                ZnTaskScheduler.CurrentOwner = record;
+                ZnTaskScheduler.CurrentOwnerName = record.TypeName;
                 if (_playing)
                 {
                     record.Instance.OnDisable(); // play 中の取り外しは disable → detach の順(Unity 同等)
@@ -395,10 +525,18 @@ public static class ScriptHost
             }
         }
         catch (Exception e) { Native.LogError($"Script detach threw ({record.TypeName}): {e}"); }
+        finally
+        {
+            ZnTaskScheduler.CurrentOwner = null;
+            ZnTaskScheduler.CurrentOwnerName = "";
+        }
         record.Instance = null;
+        // このスクリプトが待たせている ZnTask を全キャンセル(await 地点へ OCE=finally が走る)。
+        // ホットリロードの ALC unload を妨げる継続参照もここで確実に手放す。
+        ZnTaskScheduler.CancelOwner(record);
     }
 
-    /// <summary>スクリプトが途中で attach/detach しても安全なスナップショット(呼び出し順は登録順)。</summary>
+    /// <summary>スクリプトが途中で attach/detach しても安全なスナップショット(呼び出し順は登録順)。低頻度パス用。</summary>
     private static List<ScriptRecord> SnapshotRecords()
     {
         var snapshot = new List<ScriptRecord>();
@@ -409,20 +547,38 @@ public static class ScriptHost
         return snapshot;
     }
 
+    // DispatchAll 専用の再利用バッファ(毎フレーム×3 位相の List 確保=エンティティ数比例の GC 圧を排除)。
+    // dispatch は入れ子にならない(Update/Fixed/Late は逐次・スクリプトから DispatchAll は届かない)。
+    private static readonly List<ScriptRecord> _dispatchScratch = new();
+
     private static void DispatchAll(Action<ZScript, float> callback, float deltaSeconds, string phaseName)
     {
         if (_instances.Count == 0)
         {
             return;
         }
-        foreach (ScriptRecord record in SnapshotRecords())
+        // スナップショット(dispatch 中の attach/detach に対して安全)を再利用バッファへ。
+        _dispatchScratch.Clear();
+        foreach (List<ScriptRecord> records in _instances.Values)
         {
+            _dispatchScratch.AddRange(records);
+        }
+        for (int i = 0; i < _dispatchScratch.Count; i++)
+        {
+            ScriptRecord record = _dispatchScratch[i];
             if (record.Instance == null)
             {
                 continue;
             }
+            if (_profileZones)
+            {
+                Native.ProfileScriptBegin(record.TypeName);
+            }
+            long startTicks = Stopwatch.GetTimestamp();
             try
             {
+                ZnTaskScheduler.CurrentOwner = record;
+                ZnTaskScheduler.CurrentOwnerName = record.TypeName;
                 callback(record.Instance, deltaSeconds);
             }
             catch (Exception e)
@@ -430,7 +586,24 @@ public static class ScriptHost
                 // 1 スクリプトの例外でフレームを殺さない(スクリプトのバグはログで報告)。
                 Native.LogError($"Script {phaseName} threw ({record.TypeName}): {e}");
             }
+            finally
+            {
+                long elapsed = Stopwatch.GetTimestamp() - startTicks;
+                record.StatTicks += elapsed;
+                record.StatCalls++;
+                if (elapsed > record.StatMaxTicks)
+                {
+                    record.StatMaxTicks = elapsed;
+                }
+                if (_profileZones)
+                {
+                    Native.ProfileScriptEnd();
+                }
+            }
         }
+        ZnTaskScheduler.CurrentOwner = null;
+        ZnTaskScheduler.CurrentOwnerName = "";
+        _dispatchScratch.Clear(); // 参照を掴み続けない(ホットリロード時の ALC unload を妨げない)
     }
 
     /// <summary>取り付け済みインスタンスの検索(Entity.AddScript/GetScript 用。同期的な attach 直後にも使える)。</summary>
@@ -530,7 +703,7 @@ public static class ScriptHost
 
         _gameContext = context;
         _gameTypes.Clear();
-        RegisterTypes(_gameTypes, assembly);
+        RegisterGameDescriptors(assembly);
 
         // 未解決の記録(アセンブリ後着/リロード)を解決する。
         int resolved = 0;
@@ -573,16 +746,7 @@ public static class ScriptHost
         {
             string projectDir = Path.GetFullPath(Path.Combine(managedDir, "..", ".."));
             string schemaPath = Path.Combine(projectDir, "Intermediate", "Reflection", "scripts.schema.json");
-            var types = new List<Type>();
-            foreach (Type type in _builtinTypes.Values)
-            {
-                if (type.Namespace?.StartsWith("ZenManaged.SelfTest", StringComparison.Ordinal) != true)
-                {
-                    types.Add(type);
-                }
-            }
-            types.AddRange(_gameTypes.Values);
-            SchemaExport.Write(schemaPath, types);
+            SchemaWriter.Write(schemaPath, CollectEditorVisibleDescriptors());
         }
         catch (Exception e)
         {
@@ -686,132 +850,14 @@ public static class ScriptHost
         }
     }
 
-    // ===== プロパティ適用(ZTBS blob → public フィールド/プロパティ) =====
+    // ===== プロパティ適用(ZTBS blob → descriptor.Apply) =====
 
-    private static void ApplyFields(ZScript instance, byte[] blob)
+    private static void ApplyBlob(ScriptTypeDescriptor descriptor, ZScript instance, byte[] blob)
     {
         if (blob.Length == 0 || TaggedBinary.Parse(blob) is not { } bag)
         {
             return;
         }
-        Type type = instance.GetType();
-        foreach ((string name, object? value) in bag)
-        {
-            if (value == null)
-            {
-                continue;
-            }
-            try
-            {
-                FieldInfo? field = type.GetField(name, BindingFlags.Public | BindingFlags.Instance);
-                if (field != null)
-                {
-                    if (Convert(value, field.FieldType) is { } converted)
-                    {
-                        field.SetValue(instance, converted);
-                    }
-                    continue;
-                }
-                PropertyInfo? property = type.GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
-                if (property?.SetMethod is { IsPublic: true }
-                    && Convert(value, property.PropertyType) is { } convertedProperty)
-                {
-                    property.SetValue(instance, convertedProperty);
-                }
-            }
-            catch (Exception e)
-            {
-                Native.LogWarning($"Script property apply failed ({type.Name}.{name}): {e.Message}");
-            }
-        }
+        descriptor.Apply(instance, bag);
     }
-
-    /// <summary>
-    /// ZTBS の値 → メンバ型へ変換(不一致/未対応は null=既定のまま)。SchemaExport が出す型面と 1:1:
-    /// スカラー/Vector3・Quaternion・Color(エンジン struct のフィールド名 _x.. で往復)/enum/AssetRef({low,high})/
-    /// List・配列(位置保持=変換不能要素は既定値で埋める)/ユーザー struct(再帰)。
-    /// </summary>
-    private static object? Convert(object value, Type target)
-    {
-        if (target == typeof(float)) { return value switch { float f => f, double d => (float)d, long l => (float)l, _ => null }; }
-        if (target == typeof(double)) { return value switch { double d => d, float f => (double)f, long l => (double)l, _ => null }; }
-        if (target == typeof(int)) { return value is long l ? (int)l : null; }
-        if (target == typeof(long)) { return value is long l ? l : null; }
-        if (target == typeof(bool)) { return value is bool b ? b : null; }
-        if (target == typeof(string)) { return value as string; }
-        if (target.IsEnum) { return value is long l ? Enum.ToObject(target, l) : null; }
-        if (target == typeof(Vector3))
-        {
-            return value is Dictionary<string, object?> bag
-                ? new Vector3(GetFloat(bag, "_x"), GetFloat(bag, "_y"), GetFloat(bag, "_z"))
-                : null;
-        }
-        if (target == typeof(Quaternion))
-        {
-            return value is Dictionary<string, object?> bag
-                ? new Quaternion(GetFloat(bag, "_x"), GetFloat(bag, "_y"), GetFloat(bag, "_z"), GetFloat(bag, "_w"))
-                : null;
-        }
-        if (target == typeof(Color))
-        {
-            return value is Dictionary<string, object?> bag
-                ? new Color(GetFloat(bag, "_r"), GetFloat(bag, "_g"), GetFloat(bag, "_b"), GetFloat(bag, "_a"))
-                : null;
-        }
-        if (target == typeof(AssetRef))
-        {
-            return value is Dictionary<string, object?> bag
-                ? new AssetRef { Low = GetULong(bag, "low"), High = GetULong(bag, "high") }
-                : null;
-        }
-        if (SchemaExport.ElementTypeOf(target) is { } elementType)
-        {
-            if (value is not List<object?> items)
-            {
-                return null;
-            }
-            if (target.IsArray)
-            {
-                var array = Array.CreateInstance(elementType, items.Count);
-                for (int i = 0; i < items.Count; i++)
-                {
-                    array.SetValue(ConvertElement(items[i], elementType), i);
-                }
-                return array;
-            }
-            var list = (IList)Activator.CreateInstance(target)!;
-            foreach (object? item in items)
-            {
-                list.Add(ConvertElement(item, elementType)); // 位置が意味を持つ=変換不能でも既定値で場所を埋める
-            }
-            return list;
-        }
-        if (SchemaExport.IsUserStruct(target) && value is Dictionary<string, object?> structBag)
-        {
-            object boxed = Activator.CreateInstance(target)!;
-            foreach (FieldInfo field in target.GetFields(BindingFlags.Public | BindingFlags.Instance))
-            {
-                if (structBag.TryGetValue(field.Name, out object? fieldValue) && fieldValue != null
-                    && Convert(fieldValue, field.FieldType) is { } converted)
-                {
-                    field.SetValue(boxed, converted);
-                }
-            }
-            return boxed;
-        }
-        return null;
-    }
-
-    private static object? ConvertElement(object? value, Type elementType)
-        => (value != null ? Convert(value, elementType) : null)
-            ?? (elementType.IsValueType ? Activator.CreateInstance(elementType)
-                : elementType == typeof(string) ? string.Empty : null);
-
-    private static float GetFloat(Dictionary<string, object?> bag, string name)
-        => bag.TryGetValue(name, out object? value)
-            ? value switch { float f => f, double d => (float)d, long l => l, _ => 0.0f }
-            : 0.0f;
-
-    private static ulong GetULong(Dictionary<string, object?> bag, string name)
-        => bag.TryGetValue(name, out object? value) && value is ulong u ? u : 0UL;
 }

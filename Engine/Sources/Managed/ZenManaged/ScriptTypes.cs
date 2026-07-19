@@ -11,6 +11,7 @@ public enum AssetKind : uint
     Texture = 0x32584554u,    // ResTexture::kTypeId
     StaticMesh = 0x4853544Du, // ResStaticMesh::kTypeId
     Material = 0x4D41544Cu,   // ResMaterial::kTypeId
+    Prefab = 0x50524642u,     // ResPrefab::kTypeId('PRFB'。ZWorld.SpawnPrefab に渡す)
 }
 
 /// <summary>
@@ -89,6 +90,17 @@ public sealed class ZLoadRequest
     public AssetState State => _asset.GetState();
     public bool IsComplete => State is AssetState.Ready or AssetState.FailedSelf or AssetState.FailedDependency;
     public bool HasFailures => State is AssetState.FailedSelf or AssetState.FailedDependency;
+
+    /// <summary>
+    /// await 対応(`await assetRef.LoadAsync();`)。ZnTask の WaitUntil として登録されるため、
+    /// 発行元スクリプトの寿命キャンセル・play 中のみ再開・ゲームスレッド再開の契約をそのまま受ける。
+    /// 完了はロード成功/失敗の終端(失敗も再開する — 成否は <see cref="HasFailures"/> で判定)。
+    /// </summary>
+    public WaitUntilAwaitable.Awaiter GetAwaiter()
+    {
+        ZLoadRequest request = this;
+        return ZnTask.WaitUntil(() => request.IsComplete).GetAwaiter();
+    }
 
     /// <summary>完了時に 1 回呼ばれる(ゲームスレッド)。既に完了していれば即時呼ぶ。設定は 1 つ(上書き)。</summary>
     public void OnCompleted(Action callback)

@@ -2,20 +2,19 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
 namespace ZenEditor.Core.Assets
 {
-    /// <summary>cook が実際に開いたソース依存 1 件(パス+内容ハッシュ)。</summary>
-    public readonly record struct CookSourceDependency(string Path, string Sha256Hex);
+    /// <summary>cook が実際に開いたソース依存 1 件(パス+内容ハッシュ = <see cref="AssetHash"/>)。</summary>
+    public readonly record struct CookSourceDependency(string Path, string Hash);
 
     /// <summary>
     /// cook マニフェスト(AssetSystemV2 §6 実行規律 3)。cooked の隣に `.cookmanifest` として保存する。
     /// - <b>staticKey</b>: cook 前に確定する入力(コンテナ版数/SchemaVersion/builder+stamp/設定/profile/ソース hash)
     /// - <b>dependencies</b>: cook 中に**実際に開かれた**ソース依存(自動記録。BakedSources の手動申告は廃止)
-    /// - <b>productSha256</b>: 成果物の内容ハッシュ(派生キャッシュのキー逆引き・索引(N6)の入力)
+    /// - <b>productHash</b>: 成果物の内容ハッシュ(派生キャッシュのキー逆引き・索引(N6)の入力)
     /// 鮮度 = staticKey 一致 ∧ 依存の現在ハッシュが記録と一致。
     /// </summary>
     public sealed class CookManifest
@@ -26,25 +25,25 @@ namespace ZenEditor.Core.Assets
         public int Version { get; set; } = FormatVersion;
         public string StaticKey { get; set; } = string.Empty;
         public List<CookDependencyEntry> Dependencies { get; set; } = new();
-        public string ProductSha256 { get; set; } = string.Empty;
+        public string ProductHash { get; set; } = string.Empty;
         public List<string> Warnings { get; set; } = new();
 
         public sealed class CookDependencyEntry
         {
             public string Path { get; set; } = string.Empty;
-            public string Sha256 { get; set; } = string.Empty;
+            public string Hash { get; set; } = string.Empty;
         }
 
         public static CookManifest Create(
             string staticKey, IEnumerable<CookSourceDependency> dependencies,
-            string productSha256, IEnumerable<string> warnings) => new()
+            string productHash, IEnumerable<string> warnings) => new()
         {
             StaticKey = staticKey,
             Dependencies = dependencies
-                .Select(d => new CookDependencyEntry { Path = d.Path, Sha256 = d.Sha256Hex })
+                .Select(d => new CookDependencyEntry { Path = d.Path, Hash = d.Hash })
                 .OrderBy(d => d.Path, StringComparer.OrdinalIgnoreCase)
                 .ToList(),
-            ProductSha256 = productSha256,
+            ProductHash = productHash,
             Warnings = warnings.ToList(),
         };
 
@@ -78,7 +77,7 @@ namespace ZenEditor.Core.Assets
             {
                 try
                 {
-                    if (!string.Equals(HashFileHex(dependency.Path), dependency.Sha256, StringComparison.OrdinalIgnoreCase))
+                    if (!string.Equals(HashFileHex(dependency.Path), dependency.Hash, StringComparison.OrdinalIgnoreCase))
                     {
                         return false;
                     }
@@ -101,16 +100,12 @@ namespace ZenEditor.Core.Assets
             foreach (CookDependencyEntry dependency in dependencies
                 .OrderBy(d => d.Path, StringComparer.OrdinalIgnoreCase))
             {
-                builder.Append('\n').Append(dependency.Path.ToLowerInvariant()).Append(':').Append(dependency.Sha256);
+                builder.Append('\n').Append(dependency.Path.ToLowerInvariant()).Append(':').Append(dependency.Hash);
             }
-            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString())));
+            return AssetHash.OfStringHex(builder.ToString());
         }
 
-        public static string HashFileHex(string path)
-        {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            return Convert.ToHexString(SHA256.HashData(stream));
-        }
+        public static string HashFileHex(string path) => AssetHash.OfFileHex(path);
     }
 
     /// <summary>

@@ -74,6 +74,7 @@ namespace ZenEditor.App
             var parts = new List<string>
             {
                 "container:2", // ZNAS formatVersion(envelope が変わると全 cooked 無効)
+                "hashver:" + AssetHash.Version, // ハッシュアルゴ/表現の版(変わると全キャッシュ無効)
                 "schema:" + sourceSchemaVersion,
                 "builder:" + (cooker.GetType().FullName ?? cooker.GetType().Name),
                 "stamp:" + cooker.CacheStamp,
@@ -190,7 +191,7 @@ namespace ZenEditor.App
             {
                 try
                 {
-                    if (!string.Equals(CookManifest.HashFileHex(dep.Path), dep.Sha256, StringComparison.OrdinalIgnoreCase))
+                    if (!string.Equals(CookManifest.HashFileHex(dep.Path), dep.Hash, StringComparison.OrdinalIgnoreCase))
                     {
                         return false;
                     }
@@ -341,13 +342,13 @@ namespace ZenEditor.App
                         current.Add(new CookManifest.CookDependencyEntry
                         {
                             Path = dep.Path,
-                            Sha256 = CookManifest.HashFileHex(dep.Path),
+                            Hash = CookManifest.HashFileHex(dep.Path),
                         });
                     }
                     catch (IOException)
                     {
                         // 消えた依存 = その組合せのビルドは存在しない → キーには「読めない」印を混ぜて外す
-                        current.Add(new CookManifest.CookDependencyEntry { Path = dep.Path, Sha256 = "missing" });
+                        current.Add(new CookManifest.CookDependencyEntry { Path = dep.Path, Hash = "missing" });
                     }
                 }
             }

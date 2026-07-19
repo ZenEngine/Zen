@@ -7,7 +7,6 @@ using Avalonia.Markup.Xaml;
 using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.App.Input;
 using ZenEditor.App.Plugins;
-using ZenEditor.App.Shell;
 using ZenEditor.App.ViewModels;
 using ZenEditor.App.Viewport;
 using ZenEditor.Settings;
@@ -60,7 +59,7 @@ namespace ZenEditor.App
                 () => (ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow?.Clipboard));
 
             // 3. 外部プラグイン探索（Plugins/ フォルダの IModule）→ 隔離付き RegisterServices。
-            //    本体機能(CoreEditorModule 含む)は上の RegisterModules で登録済み。
+            //    本体機能(AppIntegrationModule + 各機能モジュール)は上の RegisterModules で登録済み。
             var pluginManager = new PluginManager();
             foreach (string pluginsDir in EditorPaths.PluginSearchDirs) // エンジン同梱 + プロジェクト固有
             {

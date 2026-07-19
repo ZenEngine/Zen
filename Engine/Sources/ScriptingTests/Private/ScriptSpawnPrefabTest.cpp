@@ -1,0 +1,105 @@
+#include <gtest/gtest.h>
+
+#include <ZnScripting/ScriptHost.h>
+#include <ZnEngine/Assets/ResPrefab.h>
+#include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Entity/Entity.h>
+#include <ZnEngine/Entity/TransformComponent.h>
+#include <ZnEngine/Entity/World.h>
+#include <ZnEngine/Scripting/ScriptComponentSink.h>
+#include <ZnEngine/Tick/TickScheduler.h>
+#include <ZnFileSystem/Archive.h>
+#include <ZnFileSystem/TaggedSerialization.h>
+
+#include <memory>
+
+// C# の ZWorld.SpawnPrefab を実 CoreCLR 経由で検証する: スクリプトが AssetRef(固定 Guid)で spawn し、
+// C++ 側が World に実体化されたエンティティ(名前+ルート TRS)を観測する。
+// prefab は procedural ResPrefab(cooked 'ZPFB' をテストが書く)として ResourceManager へ登録する。
+namespace zen::test
+{
+	namespace
+	{
+		constexpr char8_t kProbeType[]{ u8"ZenManaged.SelfTest.SpawnPrefabProbeScript" };
+		constexpr Guid kPrefabGuid{ 0xFAB, 0x1 }; // C# SpawnPrefabProbeScript.PrefabRef と一致
+
+		[[nodiscard]] std::vector<std::byte> BuildCookedPrefab()
+		{
+			BinaryWriter writer{ 1 };
+			uint32_t magic{ 0x5A504642u }; // 'ZPFB'
+			uint32_t version{ 1 };
+			uint32_t dependencyCount{ 0 };
+			uint32_t entityCount{ 1 };
+			writer(magic, version, dependencyCount, entityCount);
+			uint64_t localId{ 1 };
+			uint64_t parentLocalId{ 0 };
+			int32_t index{ 0 };
+			String name{ u8"spawned-from-script" };
+			uint32_t componentCount{ 1 };
+			writer(localId, parentLocalId, index, name, componentCount);
+			String transformType{ u8"TransformComponent" };
+			writer(transformType);
+			TransformComponent transform{};
+			SaveTagged(writer, transform);
+			const Span<const std::byte> data{ writer.GetData() };
+			return std::vector<std::byte>{ data.begin(), data.end() };
+		}
+	}
+
+	TEST(ScriptSpawnPrefabTest, ScriptSpawnsCookedPrefabIntoWorld)
+	{
+		World world{};
+		TickScheduler scheduler{};
+		ScriptHost host{ world, scheduler };
+		if (!host.Initialize(ScriptHostDesc{}))
+		{
+			GTEST_SKIP() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
+		}
+
+		ResourceManager resources{};
+		host.SetResourceManager(resources);
+		{
+			ResPrefab prefab{};
+			prefab.SetSourceGuid(kPrefabGuid);
+			const std::vector<std::byte> cooked{ BuildCookedPrefab() };
+			prefab.SetCookedEntities(Span<const std::byte>{ cooked.data(), cooked.size() });
+			(void)resources.AddProcedural<ResPrefab>(std::move(prefab)); // 行は Ready(LoadSync 即時)
+		}
+
+		{
+			const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };
+			const EntityId scriptEntity{ world.CreateEntity("spawner") };
+			sink->OnScriptAttached(scriptEntity, StringView{ kProbeType }, {});
+			scheduler.Tick(TickGroup::Update, TickInfo{ .deltaSeconds = 1.0f / 60.0f, .frameNumber = 1 });
+
+			// spawn されたルートが World に居て、渡した TRS が適用されている。
+			Entity* spawned{ nullptr };
+			for (const EntityId rootId : world.Roots())
+			{
+				Entity* root{ world.GetEntity(rootId) };
+				if (root != nullptr && root->GetName() == "spawned-from-script")
+				{
+					spawned = root;
+				}
+			}
+			ASSERT_NE(spawned, nullptr);
+			EXPECT_FLOAT_EQ(spawned->FindComponentByType<TransformComponent>()->GetLocalTranslation().GetX(), 5.0f);
+
+			// 2 フレーム目は spawn しない(_spawned ガード)。
+			scheduler.Tick(TickGroup::Update, TickInfo{ .deltaSeconds = 1.0f / 60.0f, .frameNumber = 2 });
+			int spawnedCount{ 0 };
+			for (const EntityId rootId : world.Roots())
+			{
+				Entity* root{ world.GetEntity(rootId) };
+				if (root != nullptr && root->GetName() == "spawned-from-script")
+				{
+					++spawnedCount;
+				}
+			}
+			EXPECT_EQ(spawnedCount, 1);
+
+			sink->OnScriptDetached(scriptEntity, StringView{ kProbeType });
+		}
+		host.Shutdown();
+	}
+}

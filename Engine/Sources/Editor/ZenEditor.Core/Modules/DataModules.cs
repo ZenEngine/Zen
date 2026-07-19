@@ -19,7 +19,9 @@ namespace ZenEditor.Core.Modules
     {
         public static IReadOnlyList<IModule> Create() => new IModule[]
         {
-            new CoreModule(),
+            new ContentModule(),        // アセット/コンテンツ基盤(これ以上割らない)
+            new EditorServicesModule(), // log/toast/selection/undo/scene/sync
+            new BuiltinAssetTypesModule(), // ビルトイン型の自己登録(将来は各ドメインへ切り出し可)
         };
     }
 }

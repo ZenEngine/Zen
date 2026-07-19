@@ -14,4 +14,24 @@ public static class ZWorld
     /// <summary>名前で検索する(深さ優先で最初の一致。見つからなければ IsValid=false)。</summary>
     public static unsafe Entity Find(string name)
         => new(Native.WithUtf8(name, p => Native.Api.FindEntityByName((byte*)p)));
+
+    /// <summary>
+    /// cooked Prefab を World へ実体化する(ルート entity を返す。失敗は IsValid=false)。
+    /// ロード済みなら実質即時。未ロードだと同期ロードでヒッチしうるので、頻繁に撃つ prefab は
+    /// 事前に <see cref="AssetRef.LoadAsync"/> で温めておくこと。
+    /// </summary>
+    public static unsafe Entity SpawnPrefab(AssetRef prefab, Entity parent = default)
+        => SpawnPrefab(prefab, parent, System.Numerics.Vector3.Zero, System.Numerics.Quaternion.Identity,
+            System.Numerics.Vector3.One);
+
+    /// <summary>ワールド TRS を指定して cooked Prefab を実体化する。</summary>
+    public static unsafe Entity SpawnPrefab(
+        AssetRef prefab, Entity parent, in System.Numerics.Vector3 position,
+        in System.Numerics.Quaternion rotation, in System.Numerics.Vector3 scale)
+    {
+        float* pos = stackalloc float[3] { position.X, position.Y, position.Z };
+        float* rot = stackalloc float[4] { rotation.X, rotation.Y, rotation.Z, rotation.W };
+        float* scl = stackalloc float[3] { scale.X, scale.Y, scale.Z };
+        return new Entity(Native.Api.SpawnPrefab(prefab.Low, prefab.High, parent.Id, pos, rot, scl));
+    }
 }

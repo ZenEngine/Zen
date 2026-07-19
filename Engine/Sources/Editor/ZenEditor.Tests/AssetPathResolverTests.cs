@@ -246,7 +246,7 @@ namespace ZenEditor.Tests
             Assert.NotNull(manifest);
             Assert.Contains(manifest!.Dependencies, d => string.Equals(
                 d.Path, Path.GetFullPath(nested), StringComparison.OrdinalIgnoreCase));
-            Assert.Equal(CookManifest.HashFileHex(finalPath), manifest.ProductSha256);
+            Assert.Equal(CookManifest.HashFileHex(finalPath), manifest.ProductHash);
         }
 
         [Fact]

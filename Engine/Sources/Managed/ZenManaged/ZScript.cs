@@ -79,6 +79,25 @@ public readonly struct Entity : IEquatable<Entity>
         return Native.WithUtf8(componentTypeName, p => Native.Api.AddComponentByTypeName(id, (byte*)p)) != 0;
     }
 
+    /// <summary>native コンポーネントを持つか(型は多相一致=派生コンポーネントも真)。</summary>
+    public bool HasComponent<T>() where T : struct, INativeComponent<T>
+        => Native.HasComponent(Id, T.TypeId);
+
+    /// <summary>
+    /// native コンポーネントの型付きハンドルを取得する。存在チェックはしない(ハンドルは常に構築でき、
+    /// コンポーネント不在時は各プロパティの get が既定値/set が false になるだけ)。
+    /// 事前確認したいときは <see cref="HasComponent{T}"/>。
+    /// </summary>
+    public T GetComponent<T>() where T : struct, INativeComponent<T>
+        => T.Create(this);
+
+    /// <summary>native コンポーネントを取り付けて型付きハンドルを返す(既に持っていてもハンドルは有効)。</summary>
+    public T AddComponent<T>() where T : struct, INativeComponent<T>
+    {
+        AddComponent(T.TypeName);
+        return T.Create(this);
+    }
+
     public bool Equals(Entity other) => Id == other.Id;
     public override bool Equals(object? obj) => obj is Entity other && Equals(other);
     public override int GetHashCode() => Id.GetHashCode();

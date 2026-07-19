@@ -1,0 +1,91 @@
+using System;
+using System.IO;
+using System.Threading;
+using Microsoft.Extensions.DependencyInjection;
+using ZenEditor.Core.Assets;
+using ZenEditor.Core.Services;
+using ZenEditor.Reflection.Config;
+
+namespace ZenEditor.Core.Modules
+{
+    /// <summary>
+    /// アセット/コンテンツ基盤(bevy_asset / Stride.Core.Assets 相当)。**これ以上は割らない**:
+    /// 型/importer レジストリ・Serializer・Manager・Tools・Index・Import 基盤・ContentDatabase・Mount・Sources。
+    /// ビルトインのアセット**型**は <see cref="BuiltinAssetTypesModule"/> が自己登録し、汎用エディタサービスは
+    /// <see cref="EditorServicesModule"/> が持つ(この 3 つで旧 CoreModule を構成)。UI/Avalonia 非依存。
+    /// </summary>
+    public sealed class ContentModule : IModule
+    {
+        public void RegisterServices(IServiceCollection services)
+        {
+            // PropertyGrid で AssetId / AssetId<T> を Guid 文字列 + アセットピッカーとして扱う型アダプタ。
+            // 基盤(Reflection)は具体型を知らず、Core がここで登録する(依存は下向きのみ)。
+            ConfigReflector.RegisterAdapter(new AssetIdTypeAdapter());
+
+            // アセット型・インポータの中央レジストリ(**空**で公開)。ビルトイン型は BuiltinAssetTypesModule が、
+            // 追加ドメイン(Material 等)は各ドメインモジュールが RegisterType で自己登録する(登録の反転)。
+            services.AddSingleton<IAssetTypeRegistry>(_ => new AssetTypeRegistry());
+            services.AddSingleton<IAssetImporterRegistry>(_ => new AssetImporterRegistry());
+            services.AddSingleton<ISourceRootRegistry, SourceRootRegistry>();
+
+            // Asset ⇄ .znasset のシリアライザ。ロード/保存(AssetManager)のほか、create/duplicate
+            // (AssetTools)・import(AssetImportService)・CLI resave が直接使う(キャッシュ不関与の変換)。
+            services.AddSingleton(sp => new AssetSerializer(sp.GetRequiredService<IAssetTypeRegistry>()));
+            services.AddSingleton<IAssetManager>(sp => new AssetManager(
+                sp.GetRequiredService<AssetSerializer>(),
+                sp.GetRequiredService<IAssetRegistry>(),
+                sp.GetRequiredService<IContentMount>(),
+                sp.GetRequiredService<IContentStore>(),
+                sp.GetRequiredService<IAssetSessionRegistry>()));
+            // 高レベルなアセット操作ファサード(create/duplicate/delete/rename)。低レベルへ委譲のみ。
+            services.AddSingleton<IAssetTools, AssetTools>();
+            // Asset Index(AssetSystemV2 §8: Type/GUID/Name/Links のみ・payload は索引更新時だけ開く)。
+            services.AddSingleton(sp => new AssetIndexService(
+                sp.GetRequiredService<IAssetRegistry>(),
+                sp.GetRequiredService<IContentMount>(),
+                sp.GetRequiredService<IAssetManager>()));
+            // 参照グラフ(リファレンスビューア)= 索引の読み口(全 payload 走査はしない)。
+            services.AddSingleton(sp => new AssetReferenceService(
+                sp.GetRequiredService<AssetIndexService>()));
+            services.AddSingleton<IAssetImportService>(sp => new AssetImportService(
+                sp.GetRequiredService<IAssetImporterRegistry>(),
+                sp.GetRequiredService<ISourceRootRegistry>(),
+                sp.GetRequiredService<IContentStore>(),
+                sp.GetRequiredService<IContentMount>(),
+                sp.GetRequiredService<AssetSerializer>(),
+                sp.GetRequiredService<IAssetManager>()));
+            // ディレクトリ列挙: Windows は高速 Win32、その他は BCL。
+            services.AddSingleton<IDirectoryEnumerator>(_ =>
+                OperatingSystem.IsWindows() ? new Win32DirectoryEnumerator() : new ManagedDirectoryEnumerator());
+            // 高速・非同期・増分のアセットレジストリ(初回スキャンは Tick→ScanAsync で UI を止めない)。
+            services.AddSingleton(sp => new ContentDatabase(
+                sp.GetRequiredService<IContentMount>(),
+                sp.GetRequiredService<IDirectoryEnumerator>(),
+                SynchronizationContext.Current));
+            // アセットメタ索引(read)。同一 ContentDatabase をコンテンツツリー(read+write)= IContentStore としても公開。
+            services.AddSingleton<IAssetRegistry>(sp => sp.GetRequiredService<ContentDatabase>());
+            services.AddSingleton<IContentStore>(sp => sp.GetRequiredService<ContentDatabase>());
+
+            // content source 抽象: 実FS + お気に入り(仮想)を集約。コンテンツブラウザはこれを単一の真実にする。
+            services.AddSingleton<FavoritesStore>(_ =>
+                new FavoritesStore(Path.Combine(EditorPaths.SavedDir, "UserFavorites.json")));
+            services.AddSingleton<FileSystemContentSource>(sp =>
+                new FileSystemContentSource(
+                    sp.GetRequiredService<IContentStore>(),
+                    sp.GetRequiredService<IAssetRegistry>(),
+                    sp.GetRequiredService<IContentMount>()));
+            services.AddSingleton<FavoritesContentSource>(sp =>
+                new FavoritesContentSource(
+                    sp.GetRequiredService<FavoritesStore>(),
+                    sp.GetRequiredService<IContentStore>(),
+                    sp.GetRequiredService<IAssetRegistry>()));
+            services.AddSingleton<ContentSourceRegistry>(sp =>
+            {
+                var r = new ContentSourceRegistry();
+                r.Add(sp.GetRequiredService<FileSystemContentSource>());
+                r.Add(sp.GetRequiredService<FavoritesContentSource>());
+                return r;
+            });
+        }
+    }
+}

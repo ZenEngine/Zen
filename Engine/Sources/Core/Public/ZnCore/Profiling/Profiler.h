@@ -32,6 +32,8 @@ Call ZEN_PROFILE_FRAME_MARK() once at the end of the main loop.
 #if ZEN_PROFILE_ENABLED && defined(ZEN_PROFILE_BACKEND_TRACY)
 
 #include <tracy/Tracy.hpp>
+#include <tracy/TracyC.h>
+#include <cstring>
 
 #define ZEN_PROFILE_ACTIVE 1
 #define ZEN_PROFILE_FRAME_MARK()             FrameMark
@@ -83,3 +85,48 @@ Call ZEN_PROFILE_FRAME_MARK() once at the end of the main loop.
 #define ZEN_PROFILE_MESSAGE(text, size)      ((void)sizeof(text), (void)sizeof(size))
 
 #endif
+
+/*
+実行時文字列の begin/end ゾーン対(RAII スコープを跨げない呼び出し元=managed スクリプト境界等の用)。
+契約: 同一スレッドで Begin/End を厳密に対にする(ネスト可・最大深さ 16)。名前は Begin 時にコピーされる。
+Profiling 無効時は完全 no-op(呼び出し側の分岐は ZEN_PROFILE_ACTIVE で)。
+*/
+namespace zen::Profiler
+{
+#if ZEN_PROFILE_ENABLED && defined(ZEN_PROFILE_BACKEND_TRACY)
+	inline thread_local TracyCZoneCtx t_dynamicZones[16]{};
+	inline thread_local int t_dynamicZoneDepth{ 0 };
+
+	inline void BeginDynamicZone(const char* nameUtf8, size_t nameLength)
+	{
+		if (t_dynamicZoneDepth >= 16)
+		{
+			++t_dynamicZoneDepth; // オーバーフロー分は数だけ合わせる(End で対称に減る)
+			return;
+		}
+		const uint64_t srcloc{ ___tracy_alloc_srcloc_name(
+			__LINE__, __FILE__, strlen(__FILE__), "Script", 6, nameUtf8, nameLength, 0) };
+		t_dynamicZones[t_dynamicZoneDepth++] = ___tracy_emit_zone_begin_alloc(srcloc, 1);
+	}
+
+	inline void EndDynamicZone()
+	{
+		if (t_dynamicZoneDepth <= 0)
+		{
+			return; // 対の崩れは黙って無視(プロファイラのためにクラッシュしない)
+		}
+		--t_dynamicZoneDepth;
+		if (t_dynamicZoneDepth < 16)
+		{
+			___tracy_emit_zone_end(t_dynamicZones[t_dynamicZoneDepth]);
+		}
+	}
+#elif ZEN_PROFILE_ENABLED && defined(ZEN_PROFILE_BACKEND_PIX) && defined(USE_PIX)
+	// PIX の CPU イベントは元々 begin/end 対(ネストは PIX 側が管理)。
+	inline void BeginDynamicZone(const char* nameUtf8, size_t) { PIXBeginEvent(0ull, "%s", nameUtf8); }
+	inline void EndDynamicZone() { PIXEndEvent(); }
+#else
+	inline void BeginDynamicZone(const char*, size_t) {}
+	inline void EndDynamicZone() {}
+#endif
+}

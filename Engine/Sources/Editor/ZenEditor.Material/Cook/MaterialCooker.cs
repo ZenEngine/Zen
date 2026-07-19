@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Serialization;
@@ -67,17 +66,14 @@ namespace ZenEditor.Material.Cook
                 // ここは版号のみへ縮退してよい(誤った安定キーで stale を生まない: cook が走らない)。
                 return version;
             }
-            using var sha = SHA256.Create();
+            var hash = AssetHash.CreateIncremental();
             foreach (string file in Directory.EnumerateFiles(modulesDirectory, "*.slang", SearchOption.AllDirectories)
                 .OrderBy(f => Path.GetRelativePath(modulesDirectory, f), StringComparer.Ordinal))
             {
-                byte[] pathBytes = Encoding.UTF8.GetBytes(Path.GetRelativePath(modulesDirectory, file).Replace('\\', '/'));
-                sha.TransformBlock(pathBytes, 0, pathBytes.Length, null, 0);
-                byte[] content = File.ReadAllBytes(file);
-                sha.TransformBlock(content, 0, content.Length, null, 0);
+                hash.Append(Encoding.UTF8.GetBytes(Path.GetRelativePath(modulesDirectory, file).Replace('\\', '/')));
+                hash.Append(File.ReadAllBytes(file));
             }
-            sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-            return $"{version}-{Convert.ToHexString(sha.Hash!)[..16]}";
+            return $"{version}-{hash.ToHex()}";
         }
 
         public MaterialCooker(IAssetTypeRegistry types) : base(types) { }
@@ -116,7 +112,7 @@ namespace ZenEditor.Material.Cook
             //    bulk(パラメータブロック / DXIL×2)を znasset へ。
             var product = new ZenEditor.Generated.Cpp.MaterialProductWriter
             {
-                SourceHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(compiled.Source))),
+                SourceHash = AssetHash.OfStringHex(compiled.Source),
                 ParamBlockChunk = 0,
                 PixelShaderChunk = 1,
                 ResolveShaderChunk = 2,

@@ -1,7 +1,10 @@
 #include <ZnScripting/ScriptHost.h>
+#include <ZnEngine/Assets/ResPrefab.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Components/ScriptComponent.h>
+#include <ZnEngine/Entity/ComponentFieldAccess.h>
 #include <ZnEngine/Entity/Entity.h>
+#include <ZnEngine/Entity/PrefabInstantiator.h>
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Scripting/ScriptComponentSink.h>
@@ -9,6 +12,7 @@
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Profiling/Profiler.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnCore/Strings/StringCast.h>
 #include <ZnCore/Windows/WindowsWrapper.h>
@@ -25,6 +29,7 @@ ZEN_THIRD_PARTY_INCLUDES_END
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 namespace zen
@@ -38,7 +43,7 @@ namespace zen
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
 		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 3 }; // v3: アセット API(loadAsset/getAssetState)追加
+		constexpr int32_t kScriptInteropVersion{ 6 }; // v6: スクリプトプロファイリング(Tracy ゾーン+stats)追加
 
 		/**
 		* 毎フレーム managed へ一括で渡すフレーム文脈(時間+入力スナップショット)。C# 側 FrameContext と
@@ -77,6 +82,26 @@ namespace zen
 			//--- アセット(AssetSystemV2 N3e。ResourceManager 未接続=ヘッドレスでは失敗/Unknown)---
 			void (*loadAsset)(uint64_t guidLow, uint64_t guidHigh);        // 非同期ロード依頼(冪等=Prefetch)
 			int32_t (*getAssetState)(uint64_t guidLow, uint64_t guidHigh); // ResourceState(C# ZAssetState と一致)
+			//--- コンポーネントフィールドアクセス(reflection 経由の型消去 get/set。C# 側は schema から生成した
+			//    型付きアクセサが呼ぶ。id は FNV-1a32=TypeInfo::GetTypeId()/HashReflectedName)---
+			int32_t (*hasComponent)(uint64_t entityId, uint32_t componentTypeId);
+			int32_t (*componentGetField)(
+				uint64_t entityId, uint32_t componentTypeId, uint32_t fieldId, void* outValue, int32_t valueSize);
+			int32_t (*componentSetField)(
+				uint64_t entityId, uint32_t componentTypeId, uint32_t fieldId, const void* value, int32_t valueSize);
+			// ResourceRef(TResourcePtr)専用(所有ハンドルのため生バイト書き込み禁止=assign フック経由)。
+			int32_t (*componentGetAssetRef)(
+				uint64_t entityId, uint32_t componentTypeId, uint32_t fieldId, uint64_t* outGuidLow, uint64_t* outGuidHigh);
+			int32_t (*componentSetAssetRef)(
+				uint64_t entityId, uint32_t componentTypeId, uint32_t fieldId, uint64_t guidLow, uint64_t guidHigh);
+			//--- Prefab spawn(cooked ZPFB を World へ実体化。戻り値=ルート EntityId、0=失敗)---
+			uint64_t (*spawnPrefab)(uint64_t guidLow, uint64_t guidHigh, uint64_t parentId,
+				const float* positionXyz, const float* rotationXyzw, const float* scaleXyz);
+			//--- プロファイリング(per-script の Tracy/PIX ゾーン。無効ビルドは isProfilerActive=0 で
+			//    managed 側が呼び出し自体を省く)---
+			int32_t (*isProfilerActive)();
+			void (*profileScriptBegin)(const char* nameUtf8, int32_t nameLength);
+			void (*profileScriptEnd)();
 		};
 
 		struct ScriptManagedApi final
@@ -92,6 +117,8 @@ namespace zen
 			int32_t (*writeSchemaJson)(const char* outPathUtf8);
 			void (*setPlayMode)(int32_t playing); // 0=edit(OnUpdate 停止) 1=play。遷移で OnEnable/OnDisable
 			void (*shutdown)();
+			void (*dumpTasks)(); // 未完了 ZnTask の一覧をログする(コンソール script.tasks)
+			void (*dumpStats)(); // スクリプト処理負荷の集計をログして リセット(コンソール script.stats)
 		};
 
 		using ScriptBootFn = int32_t (*)(const ScriptNativeApi* nativeApi, ScriptManagedApi* outManagedApi);
@@ -121,6 +148,21 @@ namespace zen
 		// native api コールバックは素の C 関数ポインタ(ユーザーデータ引数なし)のため、ホスト単一前提で
 		// プロセス唯一の Impl を指す(Initialize で設定・Shutdown で解除)。
 		ScriptHost::Impl* g_scriptHostImpl{ nullptr };
+		std::thread::id g_scriptGameThread{}; // Initialize したスレッド=ゲームスレッド(契約の実行時検証用)
+
+		/**
+		* native api の共通入口: ホスト実体の取得+「全境界呼び出しはゲームスレッド」契約の実行時検証。
+		* managed 側が将来スレッド化(Task/async)しても、誤スレッドの境界越えをここで即検出する。
+		*/
+		[[nodiscard]] ScriptHost::Impl* GetImplOnGameThread()
+		{
+			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			if (impl != nullptr)
+			{
+				ZEN_CHECK(std::this_thread::get_id() == g_scriptGameThread);
+			}
+			return impl;
+		}
 
 		/**
 		* スクリプト用の入力状態トラッカー(InputRouter の下流リスナー)。イベントを消費せず状態だけ記録し、
@@ -194,7 +236,7 @@ namespace zen
 
 		int32_t NativeGetLocalTransform(uint64_t entityId, float* outPosition, float* outRotation, float* outScale)
 		{
-			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
 			if (impl == nullptr)
 			{
 				return 0;
@@ -216,7 +258,7 @@ namespace zen
 
 		int32_t NativeSetLocalTransform(uint64_t entityId, const float* position, const float* rotation, const float* scale)
 		{
-			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
 			if (impl == nullptr)
 			{
 				return 0;
@@ -247,7 +289,7 @@ namespace zen
 
 		void NativeLoadAsset(uint64_t guidLow, uint64_t guidHigh)
 		{
-			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
 			if (impl == nullptr || impl->resources == nullptr)
 			{
 				return;
@@ -258,7 +300,7 @@ namespace zen
 
 		int32_t NativeGetAssetState(uint64_t guidLow, uint64_t guidHigh)
 		{
-			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
 			if (impl == nullptr || impl->resources == nullptr)
 			{
 				return 0; // ResourceState::Unknown
@@ -270,7 +312,7 @@ namespace zen
 
 		uint64_t NativeCreateEntity(const char* nameUtf8)
 		{
-			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
 			if (impl == nullptr)
 			{
 				return 0;
@@ -283,7 +325,7 @@ namespace zen
 
 		void NativeDestroyEntity(uint64_t entityId)
 		{
-			if (ScriptHost::Impl* impl{ g_scriptHostImpl })
+			if (ScriptHost::Impl* impl{ GetImplOnGameThread() })
 			{
 				impl->world.DestroyEntity(EntityId{ entityId }); // WorldObserver が binding/スクリプトを追従させる
 			}
@@ -291,7 +333,7 @@ namespace zen
 
 		int32_t NativeSetParent(uint64_t childId, uint64_t parentId)
 		{
-			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
 			if (impl == nullptr
 				|| !impl->world.SetParent(EntityId{ childId }, EntityId{ parentId })) // 循環/無効は拒否される
 			{
@@ -327,7 +369,7 @@ namespace zen
 
 		uint64_t NativeFindEntityByName(const char* nameUtf8)
 		{
-			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
 			if (impl == nullptr || nameUtf8 == nullptr)
 			{
 				return 0;
@@ -345,7 +387,7 @@ namespace zen
 
 		int32_t NativeAddScriptComponent(uint64_t entityId, const char* typeNameUtf8)
 		{
-			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
 			Entity* entity{ impl != nullptr ? impl->world.GetEntity(EntityId{ entityId }) : nullptr };
 			if (entity == nullptr || typeNameUtf8 == nullptr)
 			{
@@ -359,7 +401,7 @@ namespace zen
 
 		int32_t NativeRemoveScriptComponent(uint64_t entityId, const char* typeNameUtf8)
 		{
-			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
 			Entity* entity{ impl != nullptr ? impl->world.GetEntity(EntityId{ entityId }) : nullptr };
 			if (entity == nullptr || typeNameUtf8 == nullptr)
 			{
@@ -385,7 +427,7 @@ namespace zen
 
 		int32_t NativeAddComponentByTypeName(uint64_t entityId, const char* typeNameUtf8)
 		{
-			ScriptHost::Impl* impl{ g_scriptHostImpl };
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
 			Entity* entity{ impl != nullptr ? impl->world.GetEntity(EntityId{ entityId }) : nullptr };
 			if (entity == nullptr || typeNameUtf8 == nullptr)
 			{
@@ -401,6 +443,130 @@ namespace zen
 				impl->onEntityMutated(EntityId{ entityId }); // 描画へ push(SyncEntity。フィールドは既定値)
 			}
 			return 1;
+		}
+
+		//--- コンポーネントフィールドアクセス(native api)。実体は Engine の ComponentFieldAccess(reflection 解決)---
+
+		int32_t NativeHasComponent(uint64_t entityId, uint32_t componentTypeId)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			return impl != nullptr && HasComponentByTypeId(impl->world, EntityId{ entityId }, componentTypeId) ? 1 : 0;
+		}
+
+		int32_t NativeComponentGetField(
+			uint64_t entityId, uint32_t componentTypeId, uint32_t fieldId, void* outValue, int32_t valueSize)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			return impl != nullptr && valueSize > 0
+					&& ReadComponentField(impl->world, EntityId{ entityId }, componentTypeId, fieldId,
+						outValue, static_cast<uint32_t>(valueSize))
+				? 1
+				: 0;
+		}
+
+		int32_t NativeComponentSetField(
+			uint64_t entityId, uint32_t componentTypeId, uint32_t fieldId, const void* value, int32_t valueSize)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			if (impl == nullptr || valueSize <= 0
+				|| !WriteComponentField(impl->world, EntityId{ entityId }, componentTypeId, fieldId,
+					value, static_cast<uint32_t>(valueSize)))
+			{
+				return 0;
+			}
+			if (impl->onEntityMutated)
+			{
+				impl->onEntityMutated(EntityId{ entityId }); // 描画への push(SyncEntity)は合成ルートが結線
+			}
+			return 1;
+		}
+
+		int32_t NativeComponentGetAssetRef(
+			uint64_t entityId, uint32_t componentTypeId, uint32_t fieldId, uint64_t* outGuidLow, uint64_t* outGuidHigh)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			Guid id{};
+			if (impl == nullptr || outGuidLow == nullptr || outGuidHigh == nullptr
+				|| !ReadComponentAssetRef(impl->world, EntityId{ entityId }, componentTypeId, fieldId, id))
+			{
+				return 0;
+			}
+			*outGuidLow = id.low;
+			*outGuidHigh = id.high;
+			return 1;
+		}
+
+		int32_t NativeComponentSetAssetRef(
+			uint64_t entityId, uint32_t componentTypeId, uint32_t fieldId, uint64_t guidLow, uint64_t guidHigh)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			if (impl == nullptr
+				|| !WriteComponentAssetRef(impl->world, EntityId{ entityId }, componentTypeId, fieldId,
+					Guid{ guidLow, guidHigh }))
+			{
+				return 0;
+			}
+			if (impl->onEntityMutated)
+			{
+				impl->onEntityMutated(EntityId{ entityId });
+			}
+			return 1;
+		}
+
+		//--- Prefab spawn(native api)---
+
+		uint64_t NativeSpawnPrefab(uint64_t guidLow, uint64_t guidHigh, uint64_t parentId,
+			const float* position, const float* rotation, const float* scale)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			if (impl == nullptr || impl->resources == nullptr)
+			{
+				return 0;
+			}
+			// LoadSync はロード済みなら実質即時。未ロードはヒッチしうるので、頻繁な spawn は事前に
+			// AssetRef.LoadAsync(Prefetch)で温めておくのがゲーム側の作法(API 契約としては同期成立)。
+			const AssetId id{ Guid{ guidLow, guidHigh } };
+			const TResourcePtr<ResPrefab> prefab{ impl->resources->LoadSync<ResPrefab>(id) };
+			if (!prefab)
+			{
+				const String guidText{ Guid{ guidLow, guidHigh }.ToString() };
+				ZEN_LOG(LogScripting, Warning, u8"spawnPrefab: prefab のロードに失敗しました({Guid})",
+					StringView{ guidText.c_str() });
+				return 0;
+			}
+			WorldTransform transform{};
+			if (position != nullptr)
+			{
+				transform.translation = Vector3f{ position[0], position[1], position[2] };
+			}
+			if (rotation != nullptr)
+			{
+				transform.rotation = Quaternion{ rotation[0], rotation[1], rotation[2], rotation[3] };
+			}
+			if (scale != nullptr)
+			{
+				transform.scale = Vector3f{ scale[0], scale[1], scale[2] };
+			}
+			const PrefabSpawnResult result{
+				SpawnPrefab(impl->world, *impl->resources, *prefab, EntityId{ parentId }, transform) };
+			return static_cast<uint64_t>(result.root);
+		}
+
+		//--- プロファイリング(native api)。ゾーンは begin/end 対(managed が RAII を跨げないため)---
+
+		int32_t NativeIsProfilerActive()
+		{
+			return ZEN_PROFILE_ACTIVE;
+		}
+
+		void NativeProfileScriptBegin(const char* nameUtf8, int32_t nameLength)
+		{
+			Profiler::BeginDynamicZone(nameUtf8, static_cast<size_t>(nameLength));
+		}
+
+		void NativeProfileScriptEnd()
+		{
+			Profiler::EndDynamicZone();
 		}
 
 		//--- コンソールコマンド(play mode)。静的自己登録(Scripting は whole-archive 対象) ---
@@ -425,6 +591,32 @@ namespace zen
 				if (g_scriptHostImpl != nullptr && g_scriptHostImpl->running)
 				{
 					g_scriptHostImpl->managed.setPlayMode(0);
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdScriptStats{
+			u8"script.stats",
+			u8"スクリプト処理負荷の集計を一覧してリセットする(型別の呼び出し回数/合計/最大 ms)",
+			[](Span<const StringView>)
+			{
+				if (g_scriptHostImpl != nullptr && g_scriptHostImpl->running
+					&& g_scriptHostImpl->managed.dumpStats != nullptr)
+				{
+					g_scriptHostImpl->managed.dumpStats();
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdScriptTasks{
+			u8"script.tasks",
+			u8"未完了の ZnTask を一覧する(発行元スクリプト・待ち理由・経過フレーム)",
+			[](Span<const StringView>)
+			{
+				if (g_scriptHostImpl != nullptr && g_scriptHostImpl->running
+					&& g_scriptHostImpl->managed.dumpTasks != nullptr)
+				{
+					g_scriptHostImpl->managed.dumpTasks();
 				}
 			}
 		};
@@ -537,7 +729,12 @@ namespace zen
 			: std::filesystem::path{ desc.managedDirectory } };
 		const std::filesystem::path assemblyPath{ managedDir / L"ZenManaged.dll" };
 		const std::filesystem::path configPath{ managedDir / L"ZenManaged.runtimeconfig.json" };
-		if (!std::filesystem::exists(assemblyPath) || !std::filesystem::exists(configPath))
+		// self-contained 配布形(publish-selfcontained.ps1 の出力)は hostfxr ごと同梱される。
+		// 同梱 hostfxr があればそれを使い、マシンの共有 .NET には一切依存しない(パッケージ配布の形)。
+		const std::filesystem::path bundledHostfxr{ managedDir / L"hostfxr.dll" };
+		const std::filesystem::path bundleAppPath{ managedDir / L"ZenManagedBundle.dll" };
+		const bool selfContained{ std::filesystem::exists(bundledHostfxr) && std::filesystem::exists(bundleAppPath) };
+		if (!std::filesystem::exists(assemblyPath) || (!selfContained && !std::filesystem::exists(configPath)))
 		{
 			ZEN_LOG(LogScripting, Warning,
 				u8"ZenManaged.dll が見つかりません(スクリプト無しで続行): {Dir}",
@@ -545,15 +742,22 @@ namespace zen
 			return false;
 		}
 
-		// ---- hostfxr の解決(nethost)とロード。 ----
-		wchar_t hostfxrPath[MAX_PATH]{};
-		size_t hostfxrPathSize{ MAX_PATH };
-		if (get_hostfxr_path(hostfxrPath, &hostfxrPathSize, nullptr) != 0)
+		// ---- hostfxr のロード(self-contained=同梱、それ以外=nethost でマシン解決)。 ----
+		if (selfContained)
 		{
-			ZEN_LOG(LogScripting, Warning, u8".NET ランタイムが見つかりません(hostfxr 解決失敗。スクリプト無しで続行)");
-			return false;
+			_impl->hostfxrModule = LoadLibraryW(bundledHostfxr.c_str());
 		}
-		_impl->hostfxrModule = LoadLibraryW(hostfxrPath);
+		else
+		{
+			wchar_t hostfxrPath[MAX_PATH]{};
+			size_t hostfxrPathSize{ MAX_PATH };
+			if (get_hostfxr_path(hostfxrPath, &hostfxrPathSize, nullptr) != 0)
+			{
+				ZEN_LOG(LogScripting, Warning, u8".NET ランタイムが見つかりません(hostfxr 解決失敗。スクリプト無しで続行)");
+				return false;
+			}
+			_impl->hostfxrModule = LoadLibraryW(hostfxrPath);
+		}
 		if (_impl->hostfxrModule == nullptr)
 		{
 			ZEN_LOG(LogScripting, Warning, u8"hostfxr のロードに失敗しました");
@@ -561,21 +765,40 @@ namespace zen
 		}
 		const auto initConfig{ reinterpret_cast<hostfxr_initialize_for_runtime_config_fn>(
 			GetProcAddress(_impl->hostfxrModule, "hostfxr_initialize_for_runtime_config")) };
+		const auto initCommandLine{ reinterpret_cast<hostfxr_initialize_for_dotnet_command_line_fn>(
+			GetProcAddress(_impl->hostfxrModule, "hostfxr_initialize_for_dotnet_command_line")) };
 		const auto getDelegate{ reinterpret_cast<hostfxr_get_runtime_delegate_fn>(
 			GetProcAddress(_impl->hostfxrModule, "hostfxr_get_runtime_delegate")) };
 		_impl->hostfxrClose = reinterpret_cast<hostfxr_close_fn>(GetProcAddress(_impl->hostfxrModule, "hostfxr_close"));
-		if (initConfig == nullptr || getDelegate == nullptr || _impl->hostfxrClose == nullptr)
+		if (initConfig == nullptr || initCommandLine == nullptr || getDelegate == nullptr || _impl->hostfxrClose == nullptr)
 		{
 			ZEN_LOG(LogScripting, Warning, u8"hostfxr のエントリポイント解決に失敗しました");
 			return false;
 		}
 
-		// ---- CoreCLR 初期化(runtimeconfig 駆動)+ load_assembly_and_get_function_pointer。 ----
-		const int32_t initResult{ initConfig(configPath.c_str(), nullptr, &_impl->hostContext) };
+		// ---- CoreCLR 初期化 + load_assembly_and_get_function_pointer。
+		//      self-contained は runtimeconfig 経由で初期化できない(includedFrameworks 非対応)ため、
+		//      同梱アプリ(ZenManagedBundle.dll)を錨に initialize_for_dotnet_command_line を使う公式パターン。
+		//      アプリ本体は実行しない(delegate 取得のみ)。 ----
+		int32_t initResult{ 0 };
+		if (selfContained)
+		{
+			const wchar_t* argv[]{ bundleAppPath.c_str() };
+			initResult = initCommandLine(1, argv, nullptr, &_impl->hostContext);
+		}
+		else
+		{
+			initResult = initConfig(configPath.c_str(), nullptr, &_impl->hostContext);
+		}
 		if (initResult != 0 && initResult != 1) // 0=Success, 1=Success_HostAlreadyInitialized
 		{
 			ZEN_LOG(LogScripting, Warning, u8"CoreCLR の初期化に失敗しました(hr={Result})", initResult);
 			return false;
+		}
+		if (selfContained)
+		{
+			ZEN_LOG(LogScripting, Info, u8"self-contained .NET ランタイムで起動します: {Dir}",
+				StringView{ managedDir.u8string().c_str() });
 		}
 		void* loadAssemblyRaw{ nullptr };
 		if (getDelegate(_impl->hostContext, hdt_load_assembly_and_get_function_pointer, &loadAssemblyRaw) != 0
@@ -609,7 +832,17 @@ namespace zen
 		_impl->nativeApi.addComponentByTypeName = &NativeAddComponentByTypeName;
 		_impl->nativeApi.loadAsset = &NativeLoadAsset;
 		_impl->nativeApi.getAssetState = &NativeGetAssetState;
+		_impl->nativeApi.hasComponent = &NativeHasComponent;
+		_impl->nativeApi.componentGetField = &NativeComponentGetField;
+		_impl->nativeApi.componentSetField = &NativeComponentSetField;
+		_impl->nativeApi.componentGetAssetRef = &NativeComponentGetAssetRef;
+		_impl->nativeApi.componentSetAssetRef = &NativeComponentSetAssetRef;
+		_impl->nativeApi.spawnPrefab = &NativeSpawnPrefab;
+		_impl->nativeApi.isProfilerActive = &NativeIsProfilerActive;
+		_impl->nativeApi.profileScriptBegin = &NativeProfileScriptBegin;
+		_impl->nativeApi.profileScriptEnd = &NativeProfileScriptEnd;
 		g_scriptHostImpl = _impl.get();
+		g_scriptGameThread = std::this_thread::get_id(); // 以後の境界呼び出しはこのスレッド限定(契約)
 		if (boot(&_impl->nativeApi, &_impl->managed) != 1
 			|| _impl->managed.interopVersion != kScriptInteropVersion
 			|| _impl->managed.update == nullptr || _impl->managed.shutdown == nullptr)
