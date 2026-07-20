@@ -155,6 +155,27 @@ namespace ZenEditor.App
                 // 6. シェル ViewModel 構築（ドック/ビューポートを含む）
                 var mainViewModel = _services.GetRequiredService<MainWindowViewModel>();
 
+                // アセットプレビュー(StaticMesh ダブルクリック)は独立ウィンドウで開く(1 枚共有・
+                // 閉じたら作り直し)。サービスはシェルを知らない=composition root で結ぶ。
+                {
+                    var meshPreview = _services.GetRequiredService<Viewport.MeshPreviewService>();
+                    var meshPreviewVm = _services.GetRequiredService<ViewModels.MeshPreviewViewModel>();
+                    Views.MeshPreviewWindow? previewWindow = null;
+                    meshPreview.ActivateTab = () =>
+                    {
+                        if (previewWindow == null)
+                        {
+                            previewWindow = new Views.MeshPreviewWindow { DataContext = meshPreviewVm };
+                            previewWindow.Closed += (_, _) => previewWindow = null;
+                            previewWindow.Show();
+                        }
+                        else
+                        {
+                            previewWindow.Activate();
+                        }
+                    };
+                }
+
                 // 7. 拡張ポイントへの貢献を実行。各貢献は ctor 注入で依存を受け取り、ここで配線する。
                 //    これが composition root における唯一のサービス列挙（locator はここだけ）。
                 foreach (IModuleContribution contribution in _services.GetServices<IModuleContribution>())

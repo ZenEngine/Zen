@@ -22,17 +22,14 @@ namespace zen::test
 	{
 		constexpr char8_t kSelfTestType[]{ u8"ZenManaged.SelfTest.SelfTestScript" };
 
-		// StructValueTaggedCodec(C#)が書く ZTBS document と同一バイト列: { Speed: Single 2.0f }。
-		// [magic 'ZTBS'][ver 2][names=1]["Speed"][fields=1][nameIndex 0][len 5][kind Single][2.0f]
+		// StructValueTaggedCodec(C#)が書く ZTFS v2 document と同一バイト列: { Speed: Single 2.0f }。
+		// [magic 'ZTFS'][ver 2][nameLen 5]["Speed"][wire Fixed32][len 4][2.0f]
 		constexpr uint8_t kSpeedTwoBlob[]{
-			0x5A, 0x54, 0x42, 0x53, // 'ZTBS' (LE u32 0x5342545A)
+			0x5A, 0x54, 0x46, 0x53, // 'ZTFS' (LE u32 0x5346545A)
 			0x02, 0x00,             // version 2
-			0x01,                   // name count
 			0x05, 'S', 'p', 'e', 'e', 'd',
-			0x01,                   // field count
-			0x00,                   // name index
-			0x05,                   // value length
-			0x04,                   // Kind.Single
+			0x04,                   // wire Fixed32
+			0x04,                   // value length
 			0x00, 0x00, 0x00, 0x40, // 2.0f
 		};
 

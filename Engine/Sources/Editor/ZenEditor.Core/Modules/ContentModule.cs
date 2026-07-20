@@ -53,7 +53,8 @@ namespace ZenEditor.Core.Modules
                 sp.GetRequiredService<IContentStore>(),
                 sp.GetRequiredService<IContentMount>(),
                 sp.GetRequiredService<AssetSerializer>(),
-                sp.GetRequiredService<IAssetManager>()));
+                sp.GetRequiredService<IAssetManager>(),
+                sp.GetService<ISceneMeshComposer>())); // Mesh モジュールが提供(ヘッドレス構成では null 可)
             // ディレクトリ列挙: Windows は高速 Win32、その他は BCL。
             services.AddSingleton<IDirectoryEnumerator>(_ =>
                 OperatingSystem.IsWindows() ? new Win32DirectoryEnumerator() : new ManagedDirectoryEnumerator());

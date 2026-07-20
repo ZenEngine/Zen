@@ -155,6 +155,12 @@ internal static class ProductWriterEmitter
                 {
                     builder.AppendLine($"            {Pascal(field.Name)}[i].WriteTo(blob.AsSpan({local} + i * {elemSize}, {elemSize}));");
                 }
+                else if (field.SpanElement == "Guid")
+                {
+                    // Guid 要素 = 16B(Low u64 LE + High u64 LE)。native zen::Guid とレイアウト一致。
+                    builder.AppendLine($"            BinaryPrimitives.WriteUInt64LittleEndian(blob.AsSpan({local} + i * {elemSize}, 8), {Pascal(field.Name)}[i].Low);");
+                    builder.AppendLine($"            BinaryPrimitives.WriteUInt64LittleEndian(blob.AsSpan({local} + i * {elemSize} + 8, 8), {Pascal(field.Name)}[i].High);");
+                }
                 else
                 {
                     builder.AppendLine($"            {PrimitiveWrite(field.SpanElement, $"blob.AsSpan({local} + i * {elemSize}, {elemSize})", $"{Pascal(field.Name)}[i]")};");

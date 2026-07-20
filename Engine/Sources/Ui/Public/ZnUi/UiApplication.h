@@ -12,6 +12,7 @@ namespace zen
 	class InputRouter;
 	class ImGuiInputBackend;
 	class IWindowEventListener;
+	struct WindowCreateInfo;
 
 	class ZNUI_API UiApplication final
 	{
@@ -32,6 +33,9 @@ namespace zen
 
 		void AddWindow(std::shared_ptr<UiWindow> window);
 
+		/** 生成パラメータ(タイトル/サイズ等)を指定して追加する(プレビュー等の追加ウィンドウ用)。 */
+		void AddWindow(std::shared_ptr<UiWindow> window, const WindowCreateInfo& createInfo);
+
 		/** 入力イベントの下流リスナーを登録する(InputRouter のファンアウトに追加。非所有)。 */
 		void AddInputListener(IWindowEventListener* listener);
 
@@ -42,7 +46,8 @@ namespace zen
 	private:
 		static void Create(std::unique_ptr<PlatformBaseApplication> platformApp);
 
-		std::shared_ptr<PlatformBaseWindow> MakeWindow(std::shared_ptr<UiWindow> uiWindow);
+		std::shared_ptr<PlatformBaseWindow> MakeWindow(
+			std::shared_ptr<UiWindow> uiWindow, const WindowCreateInfo& createInfo);
 		void DrawWindows();
 
 

@@ -1,11 +1,14 @@
 #pragma once
 #include <ZnCore/Hal/PlatformInstant.h>
+#include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Strings/String.h>
 #include <ZnEngine/Tick/TickScheduler.h>
 #include <ZnEngine/ViewportClientList.h>
 #include <ZnEngine/ViewportContext.h>   // ViewportContextRegistry = dod::slot_map<ViewportContext>(完全型が要る)
 #include <ZnEngine/ViewportId.h>
+#include <ZnEngine/CameraState.h>       // game camera モードで使う解決済み CameraState(メンバ=完全型が要る)
 #include <ZnEngine/Entity/World.h>
+#include <functional>
 #include <memory>
 #include <cstdint>
 
@@ -19,6 +22,7 @@ namespace zen
 	class ScriptHost;
 	class UiSystem;
 	class UiWindow;
+	class MeshPreviewHost;
 
 	namespace input
 	{
@@ -37,6 +41,25 @@ namespace zen
 		* (例: EditorViewportClient)は合成ルート=アプリ側が生成する。EngineLoop は基底のみ知る。
 		*/
 		void SetViewportClient(std::unique_ptr<IViewportClient> client);
+
+		/**
+		* アセットプレビュー窓(preview.open / OpenMeshPreview)用の viewport client ファクトリを注入する
+		* (PreInit より前)。具象(orbit の EditorViewportClient)は合成ルートが知る — SetViewportClient と
+		* 同じ層分離。未注入なら固定視点(FocusOn は no-op)。
+		*/
+		void SetPreviewViewportClientFactory(std::function<std::unique_ptr<IViewportClient>()> factory);
+
+		//--- アセットプレビュー窓(エディタの型付き要求。合成ルートが SceneSyncSubsystem から配線)---
+
+		/** プレビュー窓を開き meshGuid を表示する(適用は次フレーム Tick 冒頭)。窓生成/再表示後に
+		* Ready コールバック(sessionId, hwnd)が発火する(エディタの埋め込み用)。 */
+		void RequestMeshPreviewOpen(const Guid& meshGuid, uint64_t requestId, uint64_t sessionId);
+
+		/** プレビュー窓を閉じる(非表示。窓/スワップチェーンは保持)。 */
+		void RequestMeshPreviewClose();
+
+		/** 窓の準備完了通知の届け先(合成ルートが EditorLink::SendMeshPreviewReady へ配線)。 */
+		void SetMeshPreviewReadyCallback(std::function<void(uint64_t sessionId, uint64_t hwnd)> callback);
 
 		void PreInit();
 		void Tick();
@@ -86,8 +109,16 @@ namespace zen
 		// マルチワールド/複数 viewport の土台確認 → UiViewport ウィジェット化で置き換え予定)。
 		std::unique_ptr<World> _previewWorld{};
 		ViewportId _previewViewportId{ ViewportId::invalid() };
+		// アセットプレビュー窓(第 2 OS ウィンドウ)は MeshPreviewHost に自己完結(EngineLoop は汎用フックで駆動)。
+		// factory/ready コールバックは PreInit 前に注入されるため一旦ここで受け、PreInit でホストへ引き渡す。
+		std::function<std::unique_ptr<IViewportClient>()> _previewClientFactory{};
+		std::function<void(uint64_t, uint64_t)> _meshPreviewReadyCallback{}; // (sessionId, hwnd)
+		std::unique_ptr<MeshPreviewHost> _meshPreviewHost{};
 		TickScheduler _tickScheduler{};               // フレーム位相スケジューラ(Tick 内のアンカーで駆動)
 		ViewportId _mainViewportId{};
+		// game camera モード(console: camera.game)で、アクティブ CameraComponent を毎フレーム解決して
+		// ここへ書き、メインビューポートをこの CameraState へ向ける(OFF/カメラ無し時は自由カメラへ戻す)。
+		CameraState _gameCamera{};
 		PlatformInstant _lastTickTime{ PlatformInstant::Now() };
 	};
 }

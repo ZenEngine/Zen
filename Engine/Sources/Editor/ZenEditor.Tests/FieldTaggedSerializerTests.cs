@@ -16,25 +16,25 @@ namespace ZenEditor.Tests
 
         private sealed class Inner
         {
-            [ZField(1)] public int Depth { get; set; }
-            [ZField(2)] public string Label { get; set; } = string.Empty;
+            [ZnProperty] public int Depth { get; set; }
+            [ZnProperty] public string Label { get; set; } = string.Empty;
         }
 
         private sealed class AllKinds
         {
-            [ZField(1)] public bool Flag { get; set; }
-            [ZField(2)] public int Signed { get; set; }
-            [ZField(3)] public ulong Unsigned { get; set; }
-            [ZField(4)] public float Single { get; set; }
-            [ZField(5)] public double Double { get; set; }
-            [ZField(6)] public string Text { get; set; } = string.Empty;
-            [ZField(7)] public TestKind Kind { get; set; }
-            [ZField(8)] public Inner Nested { get; set; } = new();
-            [ZField(9)] public List<int> Numbers { get; set; } = new();
-            [ZField(10)] public string[] Names { get; set; } = Array.Empty<string>();
-            [ZField(11)] public AssetId Reference { get; set; } // adapter 経由(外部型)
-            [ZField(12)] public int? MaybeNumber { get; set; }
-            [ZField(13)] public byte[] Blob { get; set; } = Array.Empty<byte>(); // 不透明ブロブ(拡張データ)
+            [ZnProperty] public bool Flag { get; set; }
+            [ZnProperty] public int Signed { get; set; }
+            [ZnProperty] public ulong Unsigned { get; set; }
+            [ZnProperty] public float Single { get; set; }
+            [ZnProperty] public double Double { get; set; }
+            [ZnProperty] public string Text { get; set; } = string.Empty;
+            [ZnProperty] public TestKind Kind { get; set; }
+            [ZnProperty] public Inner Nested { get; set; } = new();
+            [ZnProperty] public List<int> Numbers { get; set; } = new();
+            [ZnProperty] public string[] Names { get; set; } = Array.Empty<string>();
+            [ZnProperty] public AssetId Reference { get; set; } // adapter 経由(外部型)
+            [ZnProperty] public int? MaybeNumber { get; set; }
+            [ZnProperty] public byte[] Blob { get; set; } = Array.Empty<byte>(); // 不透明ブロブ(拡張データ)
         }
 
         [Fact]
@@ -76,43 +76,44 @@ namespace ZenEditor.Tests
             Assert.Equal(new byte[] { 0xDE, 0xAD, 0xBE, 0xEF }, restored.Blob);
         }
 
-        //--- rename 耐性: wire キーは FieldId なのでプロパティ名を変えても読める。 ---
+        //--- v2: wire キーは名前。リネームは wire 破壊(値は未知フィールドとして保持され、既定のまま)。 ---
 
         private sealed class BeforeRename
         {
-            [ZField(1)] public int Health { get; set; }
-            [ZField(2)] public string DisplayName { get; set; } = string.Empty;
+            [ZnProperty] public int Health { get; set; }
+            [ZnProperty] public string DisplayName { get; set; } = string.Empty;
         }
 
         private sealed class AfterRename
         {
-            [ZField(1)] public int HitPoints { get; set; }        // Health → HitPoints
-            [ZField(2)] public string Title { get; set; } = string.Empty; // DisplayName → Title
+            [ZnProperty] public int HitPoints { get; set; }        // Health → HitPoints
+            [ZnProperty] public string Title { get; set; } = string.Empty; // DisplayName → Title
         }
 
         [Fact]
-        public void Rename_DoesNotBreakWire()
+        public void Rename_BreaksWire_ValuesStayDefault()
         {
             var serializer = new FieldTaggedSerializer();
             byte[] bytes = serializer.Serialize(new BeforeRename { Health = 99, DisplayName = "hero" });
 
             AfterRename renamed = serializer.Deserialize<AfterRename>(bytes);
-            Assert.Equal(99, renamed.HitPoints);
-            Assert.Equal("hero", renamed.Title);
+            Assert.Equal(0, renamed.HitPoints);          // 旧名 "Health" は未知フィールド
+            Assert.Equal(string.Empty, renamed.Title);   // 旧名 "DisplayName" も同様
+            Assert.Equal(2, FieldTaggedSerializer.UnknownFieldCount(renamed)); // 保持される(再保存で残る)
         }
 
         //--- 未知フィールド保持: 古いスキーマで読んで再保存しても新フィールドを落とさない。 ---
 
         private sealed class SchemaV1
         {
-            [ZField(1)] public int Kept { get; set; }
+            [ZnProperty] public int Kept { get; set; }
         }
 
         private sealed class SchemaV2
         {
-            [ZField(1)] public int Kept { get; set; }
-            [ZField(2)] public string Added { get; set; } = string.Empty;
-            [ZField(3)] public Inner AddedNested { get; set; } = new();
+            [ZnProperty] public int Kept { get; set; }
+            [ZnProperty] public string Added { get; set; } = string.Empty;
+            [ZnProperty] public Inner AddedNested { get; set; } = new();
         }
 
         [Fact]
@@ -165,33 +166,23 @@ namespace ZenEditor.Tests
             Assert.Equal(6, bytes.Length); // magic(4) + version(2) のみ = フィールドゼロ
         }
 
-        //--- スキーマ検証: [ZField] 必須・重複禁止。 ---
+        //--- スキーマ検証: [ZnProperty] オプトイン(未注釈は載らない)。 ---
 
-        private sealed class MissingField
+        private sealed class OptIn
         {
-            public int NoAttribute { get; set; }
-        }
-
-        private sealed class DuplicateField
-        {
-            [ZField(1)] public int First { get; set; }
-            [ZField(1)] public int Second { get; set; }
+            [ZnProperty] public int Saved { get; set; }
+            public int NotSaved { get; set; } // 注釈なし = wire に載らない
         }
 
         [Fact]
-        public void MissingZField_Throws()
+        public void PropertiesWithoutZnProperty_AreNotSerialized()
         {
             var serializer = new FieldTaggedSerializer();
-            var ex = Assert.Throws<InvalidOperationException>(() => serializer.Serialize(new MissingField()));
-            Assert.Contains("ZField", ex.Message);
-        }
+            byte[] bytes = serializer.Serialize(new OptIn { Saved = 7, NotSaved = 9 });
 
-        [Fact]
-        public void DuplicateFieldId_Throws()
-        {
-            var serializer = new FieldTaggedSerializer();
-            var ex = Assert.Throws<InvalidOperationException>(() => serializer.Serialize(new DuplicateField()));
-            Assert.Contains("重複", ex.Message);
+            OptIn restored = serializer.Deserialize<OptIn>(bytes);
+            Assert.Equal(7, restored.Saved);
+            Assert.Equal(0, restored.NotSaved);
         }
     }
 }

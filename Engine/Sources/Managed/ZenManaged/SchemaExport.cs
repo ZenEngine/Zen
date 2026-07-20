@@ -14,7 +14,7 @@ namespace ZenManaged;
 ///  - エンジン struct 参照: Vector3(→Vector3f)/Quaternion(→Quaternion)/Color(→LinearColor)。
 ///    C++ schema 側の既存 ZnStruct を名前参照する=エディタの既存 struct エディタで描画される
 ///  - enum: C# enum(schema へ category:"enum" として同時出力)
-///  - AssetRef(+[AssetType] 必須): kind ResourceRef=エディタのアセットピッカー
+///  - SoftResourceRef&lt;T&gt;(T=リソース型マーカー): kind ResourceRef+resourceTypeId=エディタのアセットピッカー
 ///  - List&lt;T&gt; / T[]: kind Vector(+element)
 ///  - ユーザー struct(public フィールドを持つ値型): record として同時出力(再帰)
 /// default は既定構築インスタンスから読む(C# の初期化子がエディタの初期値になる)。
@@ -47,9 +47,14 @@ internal static class SchemaExport
         }
     }
 
-    /// <summary>schema に出す public メンバ(フィールド+読み書き可能プロパティ)を列挙する。</summary>
+    /// <summary>
+    /// schema に出す public メンバ(フィールド+読み書き可能プロパティ)を列挙する。
+    /// スクリプト(ZScript 派生)は <see cref="ZnPropertyAttribute"/> の付いたメンバだけ(strict opt-in・
+    /// C++ の ZNPROPERTY 同等)。ユーザー struct は従来どおり全 public(属性不要)。
+    /// </summary>
     private static IEnumerable<(string Name, Type Type, object? Default)> EnumerateMembers(Type type)
     {
+        bool requireAttribute = typeof(ZScript).IsAssignableFrom(type);
         object? defaults = null;
         try { defaults = Activator.CreateInstance(type); } catch { /* 既定値なしで出力 */ }
 
@@ -59,12 +64,20 @@ internal static class SchemaExport
             {
                 continue;
             }
+            if (requireAttribute && field.GetCustomAttribute<ZnPropertyAttribute>() == null)
+            {
+                continue;
+            }
             yield return (field.Name, field.FieldType, defaults != null ? field.GetValue(defaults) : null);
         }
         foreach (PropertyInfo property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {
             if (property.DeclaringType == typeof(ZScript)
                 || property.GetMethod is not { IsPublic: true } || property.SetMethod is not { IsPublic: true })
+            {
+                continue;
+            }
+            if (requireAttribute && property.GetCustomAttribute<ZnPropertyAttribute>() == null)
             {
                 continue;
             }
@@ -161,11 +174,14 @@ internal static class SchemaExport
         if (type == typeof(Vector3)) { return new TypeDesc("Struct", "Vector3f", 0); }
         if (type == typeof(Quaternion)) { return new TypeDesc("Struct", "Quaternion", 0); }
         if (type == typeof(Color)) { return new TypeDesc("Struct", "LinearColor", 0); }
-        if (type == typeof(AssetRef))
+        // 型なし ResourceRef はオーサリング非露出(低レベル専用)。型付き SoftResourceRef<T> は T.Kind が型制約。
+        if (type == typeof(ResourceRef)) { return null; }
+        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(SoftResourceRef<>))
         {
-            // 参照先アセット型は [AssetType] 属性が必須(無いとピッカーの型制約が作れない)。
-            AssetTypeAttribute? attribute = FindMemberAttribute<AssetTypeAttribute>(owner, memberName);
-            return attribute != null ? new TypeDesc("ResourceRef", null, (uint)attribute.Kind) : null;
+            Type marker = type.GetGenericArguments()[0];
+            var kind = (ResourceKind)marker.GetProperty(
+                nameof(IResourceType.Kind), BindingFlags.Public | BindingFlags.Static)!.GetValue(null)!;
+            return new TypeDesc("ResourceRef", null, (uint)kind);
         }
         if (type.IsEnum) { return new TypeDesc("Enum", type.FullName, 0); }
         if (IsUserStruct(type)) { return new TypeDesc("Struct", type.FullName, 0); }
@@ -230,7 +246,7 @@ internal static class SchemaExport
                     }
                     writer.WriteEndObject();
                 }
-                // string/AssetRef/List は default を出さない(空/None が正。C++ SchemaDump と同じ)。
+                // string/ResourceRef/List は default を出さない(空/None が正。C++ SchemaDump と同じ)。
                 break;
         }
     }
@@ -251,23 +267,13 @@ internal static class SchemaExport
         return null;
     }
 
-    /// <summary>スクリプト作者定義の値型(組み込み/エンジン参照型を除く、public フィールドを持つ struct)。</summary>
+    /// <summary>スクリプト作者定義の値型(組み込み/エンジン参照型/アセット参照型を除く、struct)。</summary>
     internal static bool IsUserStruct(Type type)
         => type.IsValueType && !type.IsEnum && !type.IsPrimitive
-            && type != typeof(Vector3) && type != typeof(Quaternion) && type != typeof(Color) && type != typeof(AssetRef)
+            && type != typeof(Vector3) && type != typeof(Quaternion) && type != typeof(Color) && type != typeof(ResourceRef)
+            && !(type.IsGenericType && type.GetGenericTypeDefinition() == typeof(SoftResourceRef<>))
+            && !typeof(IResourceType).IsAssignableFrom(type)
             && type.Namespace?.StartsWith("System", StringComparison.Ordinal) != true;
-
-    private static TAttribute? FindMemberAttribute<TAttribute>(Type owner, string memberName)
-        where TAttribute : Attribute
-    {
-        FieldInfo? field = owner.GetField(memberName, BindingFlags.Public | BindingFlags.Instance);
-        if (field != null)
-        {
-            return field.GetCustomAttribute<TAttribute>();
-        }
-        PropertyInfo? property = owner.GetProperty(memberName, BindingFlags.Public | BindingFlags.Instance);
-        return property?.GetCustomAttribute<TAttribute>();
-    }
 
     private static uint Fnv1a32(string text)
     {

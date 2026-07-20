@@ -126,11 +126,24 @@ public static class TaggedConvert
         return false;
     }
 
-    public static bool TryGetAssetRef(object? value, out AssetRef result)
+    public static bool TryGetResourceRef(object? value, out ResourceRef result)
     {
-        if (value is Dictionary<string, object?> bag)
+        // ZTFS v2: 参照は専用 wire 種別で届き、bag には型付き ResourceRef が載る。
+        if (value is ResourceRef reference)
         {
-            result = new AssetRef { Low = GetBagULong(bag, "low"), High = GetBagULong(bag, "high") };
+            result = reference;
+            return true;
+        }
+        result = default;
+        return false;
+    }
+
+    /// <summary>型付き <see cref="SoftResourceRef{T}"/> 版(wire は型なし版と同一の ResourceRef 16B)。</summary>
+    public static bool TryGetSoftResourceRef<T>(object? value, out SoftResourceRef<T> result) where T : IResourceType
+    {
+        if (value is ResourceRef reference)
+        {
+            result = new SoftResourceRef<T>(reference.Low, reference.High);
             return true;
         }
         result = default;

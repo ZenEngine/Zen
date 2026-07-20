@@ -6,7 +6,7 @@ namespace ZenManaged;
 /// アセット種別(wire 型 ID)。**C++ の Res*::kTypeId のミラー**(ResTexture/ResStaticMesh/ResMaterial)。
 /// C++ 側で kTypeId を追加/変更したらここも合わせること(エディタのアセットピッカーの型制約に使われる)。
 /// </summary>
-public enum AssetKind : uint
+public enum ResourceKind : uint
 {
     Texture = 0x32584554u,    // ResTexture::kTypeId
     StaticMesh = 0x4853544Du, // ResStaticMesh::kTypeId
@@ -15,22 +15,24 @@ public enum AssetKind : uint
 }
 
 /// <summary>
-/// <see cref="AssetRef"/> フィールドの参照先アセット型を指定する(エディタのピッカーがこの型で絞られる)。
-/// 未指定の AssetRef フィールドは schema に出ない(型制約なしのピッカーは未対応)。
+/// スクリプト(<see cref="ZScript"/> 派生)の public フィールド/プロパティを **明示的に**
+/// エディタ露出 + シリアライズ対象にする(C++ の <c>ZNPROPERTY()</c> と同じ opt-in)。
+/// 付いていない public メンバは純ランタイム(engine から見えない=保存もされない)。
+/// 付与できるのは public のインスタンス フィールド、または public get/set プロパティ。
+/// (ユーザー struct のフィールドは従来どおり全 public が対象=属性不要。)
+/// 将来 specifier(Range/Category/Tooltip/Edit=false 等)をここへ足す余地を残す。
 /// </summary>
 [AttributeUsage(AttributeTargets.Field | AttributeTargets.Property)]
-public sealed class AssetTypeAttribute : Attribute
+public sealed class ZnPropertyAttribute : Attribute
 {
-    public AssetKind Kind { get; }
-    public AssetTypeAttribute(AssetKind kind) => Kind = kind;
 }
 
 /// <summary>
-/// アセットへの参照(Guid ハンドル)。エディタの詳細パネルではアセットピッカーになる
-/// (<see cref="AssetTypeAttribute"/> 必須)。スクリプト内では不透明ハンドルで、
-/// 将来のエンジン API(メッシュ差し替え/スポーン等)に渡して使う。
+/// アセットへの参照(Guid ハンドル・**型なし低レベル版**)。オーサリングのフィールドは型付きの
+/// <see cref="SoftResourceRef{T}"/> を使う(ピッカー型制約が型で決まる)。この型なし版は Native / ネイティブ
+/// コンポーネント(生成コード)/ <see cref="ZLoadRequest"/> 等の低レベル経路で使う。
 /// </summary>
-public readonly struct AssetRef : IEquatable<AssetRef>
+public readonly struct ResourceRef : IEquatable<ResourceRef>
 {
     public ulong Low { get; init; }
     public ulong High { get; init; }
@@ -38,8 +40,8 @@ public readonly struct AssetRef : IEquatable<AssetRef>
     public bool IsValid => Low != 0 || High != 0;
 
     /// <summary>現在のロード状態(C++ ResourceState のミラー。エンジン未接続時は Unknown)。</summary>
-    public unsafe AssetState GetState()
-        => Native.Api.GetAssetState == null ? AssetState.Unknown : (AssetState)Native.Api.GetAssetState(Low, High);
+    public unsafe ResourceState GetState()
+        => Native.Api.GetResourceState == null ? ResourceState.Unknown : (ResourceState)Native.Api.GetResourceState(Low, High);
 
     /// <summary>
     /// 非同期ロードを依頼し、監視ハンドルを返す(冪等=既にロード済み/依頼済みなら即完了に近い)。
@@ -54,14 +56,62 @@ public readonly struct AssetRef : IEquatable<AssetRef>
         return ZLoadRequest.Track(this);
     }
 
-    public bool Equals(AssetRef other) => Low == other.Low && High == other.High;
-    public override bool Equals(object? obj) => obj is AssetRef other && Equals(other);
+    public bool Equals(ResourceRef other) => Low == other.Low && High == other.High;
+    public override bool Equals(object? obj) => obj is ResourceRef other && Equals(other);
     public override int GetHashCode() => HashCode.Combine(Low, High);
-    public override string ToString() => $"AssetRef({High:x16}{Low:x16})";
+    public override string ToString() => $"ResourceRef({High:x16}{Low:x16})";
+}
+
+/// <summary>
+/// アセット種別マーカー(型パラメータ専用)。<see cref="SoftResourceRef{T}"/> の T に使い、エディタのピッカー
+/// 型制約(<see cref="ResourceKind"/>)を型レベルで運ぶ。<c>static abstract</c> は <c>INativeComponent&lt;T&gt;</c>
+/// と同じ手法。実装マーカーの名前は <see cref="ResourceKind"/> のメンバと一致させること(生成器がその名前で
+/// ResourceKind を引く。reflection 版は <see cref="Kind"/> を直接読む)。
+/// </summary>
+public interface IResourceType
+{
+    static abstract ResourceKind Kind { get; }
+}
+
+public readonly struct Prefab : IResourceType { public static ResourceKind Kind => ResourceKind.Prefab; }
+public readonly struct Texture : IResourceType { public static ResourceKind Kind => ResourceKind.Texture; }
+public readonly struct StaticMesh : IResourceType { public static ResourceKind Kind => ResourceKind.StaticMesh; }
+public readonly struct Material : IResourceType { public static ResourceKind Kind => ResourceKind.Material; }
+
+/// <summary>
+/// 型付き **soft** アセット参照(遅延ハンドル)。owner の依存閉包に**入らず**、<see cref="LoadAsync"/> で
+/// 明示ロードする(ストリーミング可)。UE の <c>TSoftObjectPtr</c> / Unity Addressables 相当。オーサリングの
+/// フィールドは基本これ(<c>[ZnProperty] public SoftResourceRef&lt;Prefab&gt; Boss;</c>)= ピッカー型が型パラメータで
+/// 決まり、<see cref="ZWorld.SpawnPrefab"/> 等が型で守れる。wire(ZTBS の {low,high})は型なし版と同一。
+/// (常駐前提の hard 参照 <c>HardResourceRef&lt;T&gt;</c> は将来: cook 時に依存閉包へ取り込む経路とセットで追加。)
+/// </summary>
+public readonly struct SoftResourceRef<T> : IEquatable<SoftResourceRef<T>> where T : IResourceType
+{
+    public ulong Low { get; init; }
+    public ulong High { get; init; }
+
+    public SoftResourceRef(ulong low, ulong high)
+    {
+        Low = low;
+        High = high;
+    }
+
+    public bool IsValid => Low != 0 || High != 0;
+
+    /// <summary>型を落とした低レベルハンドル(Native / <see cref="LoadAsync"/> が使う)。</summary>
+    public ResourceRef Untyped => new() { Low = Low, High = High };
+
+    public ResourceState GetState() => Untyped.GetState();
+    public ZLoadRequest LoadAsync() => Untyped.LoadAsync();
+
+    public bool Equals(SoftResourceRef<T> other) => Low == other.Low && High == other.High;
+    public override bool Equals(object? obj) => obj is SoftResourceRef<T> other && Equals(other);
+    public override int GetHashCode() => HashCode.Combine(Low, High);
+    public override string ToString() => $"SoftResourceRef<{typeof(T).Name}>({High:x16}{Low:x16})";
 }
 
 /// <summary>アセット行の状態(C++ zen::ResourceState と値一致)。</summary>
-public enum AssetState
+public enum ResourceState
 {
     Unknown = 0,
     Queued = 1,
@@ -73,7 +123,7 @@ public enum AssetState
 }
 
 /// <summary>
-/// <see cref="AssetRef.LoadAsync"/> の監視ハンドル(C++ ResourceLoadRequest の薄いミラー)。
+/// <see cref="ResourceRef.LoadAsync"/> の監視ハンドル(C++ ResourceLoadRequest の薄いミラー)。
 /// 状態は毎フレーム(Update 冒頭)にポーリングされ、終端で <see cref="OnCompleted"/> が
 /// ゲームスレッド上で 1 回発火する。ハンドル破棄はロードを止めない。
 /// </summary>
@@ -81,15 +131,15 @@ public sealed class ZLoadRequest
 {
     private static readonly List<ZLoadRequest> Pending = new();
 
-    private readonly AssetRef _asset;
+    private readonly ResourceRef _asset;
     private Action? _callback;
 
-    private ZLoadRequest(AssetRef asset) => _asset = asset;
+    private ZLoadRequest(ResourceRef asset) => _asset = asset;
 
-    public AssetRef Asset => _asset;
-    public AssetState State => _asset.GetState();
-    public bool IsComplete => State is AssetState.Ready or AssetState.FailedSelf or AssetState.FailedDependency;
-    public bool HasFailures => State is AssetState.FailedSelf or AssetState.FailedDependency;
+    public ResourceRef Asset => _asset;
+    public ResourceState State => _asset.GetState();
+    public bool IsComplete => State is ResourceState.Ready or ResourceState.FailedSelf or ResourceState.FailedDependency;
+    public bool HasFailures => State is ResourceState.FailedSelf or ResourceState.FailedDependency;
 
     /// <summary>
     /// await 対応(`await assetRef.LoadAsync();`)。ZnTask の WaitUntil として登録されるため、
@@ -113,7 +163,7 @@ public sealed class ZLoadRequest
         _callback = callback;
     }
 
-    internal static ZLoadRequest Track(AssetRef asset)
+    internal static ZLoadRequest Track(ResourceRef asset)
     {
         var request = new ZLoadRequest(asset);
         if (!request.IsComplete)

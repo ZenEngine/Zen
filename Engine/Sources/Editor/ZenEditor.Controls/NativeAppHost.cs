@@ -31,6 +31,7 @@ namespace ZenEditor.Controls
 
         private IntPtr _container;
         private IntPtr _embeddedWindow;
+        private IntPtr _lastRuntimeWindow; // タブ再表示時の再埋め込み用(Process.MainWindowHandle は非表示窓で 0 を返す)
         private Process? _process;
         private DispatcherTimer? _pollTimer;
         // AttachThreadInput で連結したスレッド対(0=未連結)。解除時に同じ対で detach する。
@@ -45,17 +46,38 @@ namespace ZenEditor.Controls
             }
 
             _container = CreateContainer(parent.Handle);
-            TryStart();
+            // タブ再表示(コントロール再生成): 生存中のプロセスがあれば再埋め込みする(再起動しない)。
+            if (_process is { HasExited: false } && _lastRuntimeWindow != IntPtr.Zero && IsWindow(_lastRuntimeWindow))
+            {
+                Embed(_lastRuntimeWindow);
+                ShowWindow(_lastRuntimeWindow, SW_SHOW);
+            }
+            else
+            {
+                TryStart();
+            }
             return new PlatformHandle(_container, "HWND");
         }
 
         protected override void DestroyNativeControlCore(IPlatformHandle control)
         {
-            Stop();
-            if (OperatingSystem.IsWindows() && _container != IntPtr.Zero)
+            if (OperatingSystem.IsWindows())
             {
-                DestroyWindow(_container);
-                _container = IntPtr.Zero;
+                // タブ切替等でコントロールが破棄されてもプロセスは殺さない(kill はドックタブの
+                // ライフサイクルに委ねない — 明示 Stop()/エディタ終了の Job だけが止める)。
+                // 埋め込みだけ解除し、窓は隠して待機させる(再表示で再埋め込み)。
+                DetachInput();
+                if (_embeddedWindow != IntPtr.Zero)
+                {
+                    ShowWindow(_embeddedWindow, SW_HIDE);
+                    _embeddedWindow = IntPtr.Zero;
+                }
+                if (_container != IntPtr.Zero)
+                {
+                    DestroyWindow(_container);
+                    _container = IntPtr.Zero;
+                }
+                Dispatcher.UIThread.Post(() => StateChanged?.Invoke());
             }
             base.DestroyNativeControlCore(control);
         }
@@ -171,6 +193,7 @@ namespace ZenEditor.Controls
             SetWindowLongPtr(hwnd, GWL_STYLE, new IntPtr(style));
 
             _embeddedWindow = hwnd;
+            _lastRuntimeWindow = hwnd;
             SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOSIZE | SWP_NOMOVE);
             ResizeEmbedded();
@@ -288,6 +311,7 @@ namespace ZenEditor.Controls
                 DetachInput();
             }
             _embeddedWindow = IntPtr.Zero;
+            _lastRuntimeWindow = IntPtr.Zero;
 
             if (_process != null)
             {
@@ -425,6 +449,8 @@ namespace ZenEditor.Controls
         private const uint WM_MBUTTONDOWN = 0x0207;
         private const uint GW_CHILD = 5;
         private const int GWL_STYLE = -16;
+        private const int SW_HIDE = 0;
+        private const int SW_SHOW = 5;
         private const long WS_CHILD = 0x40000000L;
         private const long WS_VISIBLE = 0x10000000L;
         private const long WS_POPUP = 0x80000000L;
@@ -483,6 +509,12 @@ namespace ZenEditor.Controls
 
         [DllImport("user32.dll")]
         private static extern IntPtr SetFocus(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr hWnd);
 
         [DllImport("kernel32.dll")]
         private static extern uint GetCurrentThreadId();

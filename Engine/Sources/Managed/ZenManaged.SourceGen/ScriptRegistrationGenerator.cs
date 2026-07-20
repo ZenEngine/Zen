@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
@@ -42,15 +43,16 @@ internal static class Emitter
 
     private enum Kind
     {
-        Bool, Int, Long, Float, Double, String, Vector3, Quaternion, Color, AssetRef, Enum, UserStruct,
+        Bool, Int, Long, Float, Double, String, Vector3, Quaternion, Color, ResourceRef, Enum, UserStruct,
     }
 
     private sealed class TypeRef
     {
         public Kind Kind;
-        public string FullName = "";       // Enum/UserStruct のとき(schema の type 参照名。C# コードは CodeName)
-        public string CodeName = "";       // global:: 付き完全名(Enum/UserStruct)
-        public uint ResourceTypeId;        // AssetRef のとき([AssetType] 由来。0 = 属性なし=schema 非表示)
+        public string FullName = "";           // Enum/UserStruct のとき(schema の type 参照名。C# コードは CodeName)
+        public string CodeName = "";           // global:: 付き完全名(Enum/UserStruct)
+        public uint ResourceTypeId;            // ResourceRef のとき(T.Kind 由来。0 = 型なし=schema 非表示)
+        public string? AssetMarkerCodeName;    // SoftResourceRef<T> のとき: T の global:: 付き名(null = 型なし ResourceRef)
     }
 
     private sealed class Member
@@ -85,6 +87,20 @@ internal static class Emitter
         var enums = new SortedDictionary<string, EnumModel>(StringComparer.Ordinal);
         var referencedByScript = new List<List<string>>();
 
+        // SoftResourceRef<T> の resourceTypeId 解決用: ResourceKind のメンバ名→定数値(マーカー名は ResourceKind と一致させる規約)。
+        var assetKinds = new Dictionary<string, uint>(StringComparer.Ordinal);
+        INamedTypeSymbol? assetKindEnum = compilation.GetTypeByMetadataName("ZenManaged.ResourceKind");
+        if (assetKindEnum != null)
+        {
+            foreach (ISymbol member in assetKindEnum.GetMembers())
+            {
+                if (member is IFieldSymbol { HasConstantValue: true } field)
+                {
+                    assetKinds[field.Name] = System.Convert.ToUInt32(field.ConstantValue);
+                }
+            }
+        }
+
         if (zscript != null)
         {
             var scriptSymbols = new List<INamedTypeSymbol>();
@@ -98,7 +114,7 @@ internal static class Emitter
                     FullName = symbol.ToDisplayString(),
                     CodeName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                 };
-                CollectMembers(symbol, zscript, record.Members, structs, enums, referenced);
+                CollectMembers(symbol, zscript, record.Members, structs, enums, referenced, assetKinds);
                 scripts.Add(record);
                 referencedByScript.Add(referenced);
             }
@@ -139,11 +155,17 @@ internal static class Emitter
         return false;
     }
 
-    /// <summary>public メンバ(フィールド→プロパティの順、派生→基底、ZScript 手前まで)を収集する。</summary>
+    /// <summary>
+    /// メンバ(フィールド→プロパティの順、派生→基底、ZScript 手前まで)を収集する。
+    /// スクリプト(stopBefore != null)は <see cref="ZnPropertyAttribute"/> 付きの public メンバだけ
+    /// (strict opt-in・reflection 版と 1:1)。ユーザー struct(stopBefore == null)は全 public。
+    /// </summary>
     private static void CollectMembers(
         INamedTypeSymbol type, INamedTypeSymbol? stopBefore, List<Member> into,
-        SortedDictionary<string, Record> structs, SortedDictionary<string, EnumModel> enums, List<string> referenced)
+        SortedDictionary<string, Record> structs, SortedDictionary<string, EnumModel> enums, List<string> referenced,
+        Dictionary<string, uint> assetKinds)
     {
+        bool requireAttribute = stopBefore != null;
         var chain = new List<INamedTypeSymbol>();
         for (INamedTypeSymbol? current = type;
             current != null && (stopBefore == null || !SymbolEqualityComparer.Default.Equals(current, stopBefore));
@@ -161,9 +183,10 @@ internal static class Emitter
             foreach (ISymbol member in link.GetMembers())
             {
                 if (member is IFieldSymbol { DeclaredAccessibility: Accessibility.Public, IsStatic: false,
-                        IsConst: false, IsReadOnly: false, IsImplicitlyDeclared: false } field)
+                        IsConst: false, IsReadOnly: false, IsImplicitlyDeclared: false } field
+                    && (!requireAttribute || HasZnProperty(field)))
                 {
-                    AddMember(field.Name, field.Type, field, isProperty: false, into, structs, enums, referenced);
+                    AddMember(field.Name, field.Type, field, isProperty: false, into, structs, enums, referenced, assetKinds);
                 }
             }
         }
@@ -174,20 +197,34 @@ internal static class Emitter
                 if (member is IPropertySymbol { DeclaredAccessibility: Accessibility.Public, IsStatic: false,
                         IsIndexer: false } property
                     && property.GetMethod is { DeclaredAccessibility: Accessibility.Public }
-                    && property.SetMethod is { DeclaredAccessibility: Accessibility.Public })
+                    && property.SetMethod is { DeclaredAccessibility: Accessibility.Public }
+                    && (!requireAttribute || HasZnProperty(property)))
                 {
-                    AddMember(property.Name, property.Type, property, isProperty: true, into, structs, enums, referenced);
+                    AddMember(property.Name, property.Type, property, isProperty: true, into, structs, enums, referenced, assetKinds);
                 }
             }
         }
     }
 
+    private static bool HasZnProperty(ISymbol symbol)
+    {
+        foreach (AttributeData attribute in symbol.GetAttributes())
+        {
+            if (attribute.AttributeClass?.ToDisplayString() == "ZenManaged.ZnPropertyAttribute")
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static void AddMember(
         string name, ITypeSymbol memberType, ISymbol declaring, bool isProperty, List<Member> into,
-        SortedDictionary<string, Record> structs, SortedDictionary<string, EnumModel> enums, List<string> referenced)
+        SortedDictionary<string, Record> structs, SortedDictionary<string, EnumModel> enums, List<string> referenced,
+        Dictionary<string, uint> assetKinds)
     {
         (ITypeSymbol effective, bool isVector, bool isArray) = Unwrap(memberType);
-        TypeRef? typeRef = Classify(effective, declaring, structs, enums, referenced);
+        TypeRef? typeRef = Classify(effective, declaring, structs, enums, referenced, assetKinds);
         if (typeRef == null)
         {
             return; // 未対応型(uint/参照型クラス等)は schema/apply とも出さない(reflection 版と同じ既定維持)
@@ -221,7 +258,8 @@ internal static class Emitter
 
     private static TypeRef? Classify(
         ITypeSymbol type, ISymbol declaring,
-        SortedDictionary<string, Record> structs, SortedDictionary<string, EnumModel> enums, List<string> referenced)
+        SortedDictionary<string, Record> structs, SortedDictionary<string, EnumModel> enums, List<string> referenced,
+        Dictionary<string, uint> assetKinds)
     {
         switch (type.SpecialType)
         {
@@ -232,14 +270,28 @@ internal static class Emitter
             case SpecialType.System_Double: return new TypeRef { Kind = Kind.Double };
             case SpecialType.System_String: return new TypeRef { Kind = Kind.String };
         }
+        // 型付き SoftResourceRef<T>: T.Kind(= ResourceKind のマーカー名)から resourceTypeId を解決。
+        if (type is INamedTypeSymbol { IsGenericType: true } generic
+            && generic.ConstructedFrom.ToDisplayString() == "ZenManaged.SoftResourceRef<T>")
+        {
+            ITypeSymbol marker = generic.TypeArguments[0];
+            assetKinds.TryGetValue(marker.Name, out uint resourceTypeId);
+            return new TypeRef
+            {
+                Kind = Kind.ResourceRef,
+                ResourceTypeId = resourceTypeId,
+                AssetMarkerCodeName = marker.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            };
+        }
         string fullName = type.ToDisplayString();
         switch (fullName)
         {
             case "System.Numerics.Vector3": return new TypeRef { Kind = Kind.Vector3 };
             case "System.Numerics.Quaternion": return new TypeRef { Kind = Kind.Quaternion };
             case "ZenManaged.Color": return new TypeRef { Kind = Kind.Color };
-            case "ZenManaged.AssetRef":
-                return new TypeRef { Kind = Kind.AssetRef, ResourceTypeId = FindAssetTypeId(declaring) };
+            // 型なし ResourceRef: 低レベル専用(schema 非露出=ResourceTypeId 0)。apply は型なしで通す。
+            case "ZenManaged.ResourceRef":
+                return new TypeRef { Kind = Kind.ResourceRef };
         }
         string codeName = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         if (type.TypeKind == TypeKind.Enum && type is INamedTypeSymbol enumType)
@@ -267,7 +319,7 @@ internal static class Emitter
             {
                 var record = new Record { FullName = fullName, CodeName = codeName };
                 structs[fullName] = record; // 先に登録(自己参照/相互参照の無限再帰防止)
-                CollectMembers((INamedTypeSymbol)type, stopBefore: null, record.Members, structs, enums, referenced);
+                CollectMembers((INamedTypeSymbol)type, stopBefore: null, record.Members, structs, enums, referenced, assetKinds);
             }
             referenced.Add(fullName);
             return new TypeRef { Kind = Kind.UserStruct, FullName = fullName, CodeName = codeName };
@@ -277,21 +329,9 @@ internal static class Emitter
 
     private static bool IsUserStruct(ITypeSymbol type)
         => type.TypeKind == TypeKind.Struct && !type.IsRefLikeType
+            && !(type is INamedTypeSymbol { IsGenericType: true } g && g.ConstructedFrom.ToDisplayString() == "ZenManaged.SoftResourceRef<T>")
+            && type.AllInterfaces.All(static i => i.ToDisplayString() != "ZenManaged.IResourceType") // マーカー型を除外
             && type.ContainingNamespace?.ToDisplayString().StartsWith("System", StringComparison.Ordinal) != true;
-
-    private static uint FindAssetTypeId(ISymbol member)
-    {
-        foreach (AttributeData attribute in member.GetAttributes())
-        {
-            if (attribute.AttributeClass?.ToDisplayString() == "ZenManaged.AssetTypeAttribute"
-                && attribute.ConstructorArguments.Length == 1
-                && attribute.ConstructorArguments[0].Value is { } value)
-            {
-                return System.Convert.ToUInt32(value);
-            }
-        }
-        return 0;
-    }
 
     private static long ToInt64(object value) => System.Convert.ToInt64(value);
 
@@ -456,8 +496,15 @@ internal static class Emitter
             case Kind.Color:
                 sb.AppendLine($"        if (bag.TryGetValue(\"{member.Name}\", out object? {v}) && global::ZenManaged.TaggedConvert.TryGetColor({v}, out global::ZenManaged.Color {t})) {{ s.{member.Name} = {t}; }}");
                 break;
-            case Kind.AssetRef:
-                sb.AppendLine($"        if (bag.TryGetValue(\"{member.Name}\", out object? {v}) && global::ZenManaged.TaggedConvert.TryGetAssetRef({v}, out global::ZenManaged.AssetRef {t})) {{ s.{member.Name} = {t}; }}");
+            case Kind.ResourceRef:
+                if (member.Type.AssetMarkerCodeName is { } marker)
+                {
+                    sb.AppendLine($"        if (bag.TryGetValue(\"{member.Name}\", out object? {v}) && global::ZenManaged.TaggedConvert.TryGetSoftResourceRef<{marker}>({v}, out global::ZenManaged.SoftResourceRef<{marker}> {t})) {{ s.{member.Name} = {t}; }}");
+                }
+                else
+                {
+                    sb.AppendLine($"        if (bag.TryGetValue(\"{member.Name}\", out object? {v}) && global::ZenManaged.TaggedConvert.TryGetResourceRef({v}, out global::ZenManaged.ResourceRef {t})) {{ s.{member.Name} = {t}; }}");
+                }
                 break;
             case Kind.Enum:
                 sb.AppendLine($"        if (bag.TryGetValue(\"{member.Name}\", out object? {v}) && global::ZenManaged.TaggedConvert.TryGetLong({v}, out long {t})) {{ s.{member.Name} = ({member.Type.CodeName}){t}; }}");
@@ -479,7 +526,7 @@ internal static class Emitter
         Kind.Vector3 => "global::System.Numerics.Vector3",
         Kind.Quaternion => "global::System.Numerics.Quaternion",
         Kind.Color => "global::ZenManaged.Color",
-        Kind.AssetRef => "global::ZenManaged.AssetRef",
+        Kind.ResourceRef => element.AssetMarkerCodeName is { } m ? $"global::ZenManaged.SoftResourceRef<{m}>" : "global::ZenManaged.ResourceRef",
         Kind.Enum or Kind.UserStruct => element.CodeName,
         _ => "object",
     };
@@ -496,7 +543,9 @@ internal static class Emitter
         Kind.Vector3 => $"global::ZenManaged.TaggedConvert.TryGetVector3({expr}, out global::System.Numerics.Vector3 ev) ? ev : default",
         Kind.Quaternion => $"global::ZenManaged.TaggedConvert.TryGetQuaternion({expr}, out global::System.Numerics.Quaternion ev) ? ev : global::System.Numerics.Quaternion.Identity",
         Kind.Color => $"global::ZenManaged.TaggedConvert.TryGetColor({expr}, out global::ZenManaged.Color ev) ? ev : default",
-        Kind.AssetRef => $"global::ZenManaged.TaggedConvert.TryGetAssetRef({expr}, out global::ZenManaged.AssetRef ev) ? ev : default",
+        Kind.ResourceRef => element.AssetMarkerCodeName is { } m
+            ? $"global::ZenManaged.TaggedConvert.TryGetSoftResourceRef<{m}>({expr}, out global::ZenManaged.SoftResourceRef<{m}> ev) ? ev : default"
+            : $"global::ZenManaged.TaggedConvert.TryGetResourceRef({expr}, out global::ZenManaged.ResourceRef ev) ? ev : default",
         Kind.Enum => $"global::ZenManaged.TaggedConvert.TryGetLong({expr}, out long ev) ? ({element.CodeName})ev : default",
         Kind.UserStruct => $"global::ZenManaged.TaggedConvert.AsBag({expr}) is {{ }} eb ? ReadStruct_{Mangle(element.FullName)}(eb) : new {element.CodeName}()",
         _ => "default!",
@@ -555,7 +604,7 @@ internal static class Emitter
         {
             if (SchemaDesc(element) is not { } elementDesc)
             {
-                return; // 要素が schema 非対応(AssetRef の属性なし等)なら出さない
+                return; // 要素が schema 非対応(ResourceRef の属性なし等)なら出さない
             }
             sb.AppendLine("        writer.WriteStartObject();");
             sb.AppendLine($"        writer.WriteString(\"name\", \"{member.Name}\");");
@@ -588,7 +637,7 @@ internal static class Emitter
         Kind.Vector3 => ("Struct", "Vector3f", 0u),
         Kind.Quaternion => ("Struct", "Quaternion", 0u),
         Kind.Color => ("Struct", "LinearColor", 0u),
-        Kind.AssetRef => type.ResourceTypeId != 0 ? ("ResourceRef", null, type.ResourceTypeId) : null,
+        Kind.ResourceRef => type.ResourceTypeId != 0 ? ("ResourceRef", null, type.ResourceTypeId) : null,
         Kind.Enum => ("Enum", type.FullName, 0u),
         Kind.UserStruct => ("Struct", type.FullName, 0u),
         _ => null,
@@ -654,7 +703,7 @@ internal static class Emitter
                 }
                 sb.AppendLine("        writer.WriteEndObject();");
                 break;
-            // String/AssetRef は default を出さない(空/None が正)。
+            // String/ResourceRef は default を出さない(空/None が正)。
         }
     }
 

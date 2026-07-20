@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using ZenEditor.Core.Serialization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Core.Assets;
 using ZenEditor.Material.Compiler;
@@ -6,6 +7,7 @@ using ZenEditor.Material.Compiler;
 namespace ZenEditor.Material.Model.Nodes
 {
     /// <summary>テクスチャ座標(UV0)。出力のみ(Float2)。<c>ctx.uv0</c> をそのまま出す。</summary>
+    [ZnClass]
     public sealed class TextureCoordinateNode : MaterialNode
     {
         public TextureCoordinateNode() => AddOutput("UV", MaterialValueType.Float2);
@@ -22,6 +24,7 @@ namespace ZenEditor.Material.Model.Nodes
     /// UV 未接続なら <see cref="TextureCoordinateNode"/> 相当(<c>ctx.uv0</c>)を既定に使う。
     /// 出力は基底 Float4 サンプルを共有し、RGB/R/G/B/A はスウィズルで取り出す。
     /// </summary>
+    [ZnClass]
     public sealed partial class TextureSampleNode : MaterialNode
     {
         private readonly NodePin _uv;
@@ -49,11 +52,13 @@ namespace ZenEditor.Material.Model.Nodes
         [ObservableProperty]
         [DisplayName("Texture")]
         [Category("Texture")]
+        [ZnProperty]
         public partial AssetId<Texture2DAsset> Texture { get; set; }
 
         /// <summary>パラメータ名(コンパイラが有効な Slang 識別子へ正規化する)。同名は 1 バインディングへ集約。</summary>
         [DisplayName("Name")]
         [Category("Texture")]
+        [ZnProperty]
         public string ParameterName { get; set; } = "Texture";
 
         public override MaterialExpr Lower(IMaterialLowering lowering)

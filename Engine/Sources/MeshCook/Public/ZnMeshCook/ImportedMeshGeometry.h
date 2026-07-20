@@ -1,0 +1,64 @@
+#pragma once
+#include <ZnMeshCook/SkinnedMesh.h>
+#include <ZnCore/Containers/Span.h>
+#include <cstdint>
+#include <vector>
+
+namespace zen
+{
+	//==================================================================
+	// ImportedMeshGeometry — import 時ジオメトリの versioned バイナリ codec。
+	//
+	// 役割: Fbx2Asset(生成者)⇄ C# importer(最終 .znasset の所有者)間の一時輸送物、
+	// および source .znasset の bulk[0](不透明 blob)としての永続形。
+	// **ZPRB(runtime product)ではない** — source/product の境界を保つため、
+	// ZNSTRUCT(Product)/ProductBlobBuilder は使わず、自前の magic/version/kind で自己検証する。
+	// meshlet は含まない(cook 生成)。skeletonGuid も含まない(C# SkinnedMeshAsset.Skeleton が真実)。
+	//
+	// レイアウト(little-endian・全 POD memcpy):
+	//   [magic u32 'ZMGI'][version u16 = 1][kind u16(1=static / 2=skinned)]
+	//   [vertexStride u32 = sizeof(StaticMeshVertex)][vertexCount u32][indexCount u32][subMeshCount u32]
+	//   [boundsMin f32x3][boundsMax f32x3]
+	//   subMeshes  : StaticMeshSubMesh × subMeshCount(12B)
+	//   vertices   : StaticMeshVertex × vertexCount(32B)
+	//   indices    : u32 × indexCount
+	//   -- kind == skinned のみ --
+	//   [skinJointCount u32][weightStride u32 = sizeof(SkinWeight)]
+	//   [quantBoundsMin f32x3][quantBoundsMax f32x3]
+	//   weights          : SkinWeight × vertexCount(16B)
+	//   jointPathHashes  : u64 × skinJointCount
+	//   inverseBind      : f32 × 12 × skinJointCount
+	//   jointBounds      : f32 × skinJointCount
+	// 読みは magic/version/kind/stride/サイズ整合を全検証(不正 = false・fail-loud)。
+	//==================================================================
+
+	inline constexpr uint32_t kImportedMeshGeometryMagic{ 0x49474D5Au };  // 'ZMGI'(LE で "ZMGI")
+	inline constexpr uint16_t kImportedMeshGeometryVersion{ 1 };
+
+	enum class ImportedMeshKind : uint16_t
+	{
+		Static = 1,
+		Skinned = 2,
+	};
+
+	/** RenderMeshData(meshlet 以外)→ blob。 */
+	[[nodiscard]] std::vector<std::byte> BuildImportedMeshGeometry(const RenderMeshData& mesh);
+
+	/** blob → RenderMeshData(kind=Static 必須。meshlet 系は空のまま)。 */
+	[[nodiscard]] bool ParseImportedMeshGeometry(Span<const std::byte> blob, RenderMeshData& outMesh);
+
+	/**
+	* source .znasset(payload = C# ZTFS。**ここでは読まない**)の bulk[0] から geometry を読む。
+	* assetTypeId が kStaticMeshAssetTypeId であること・blob の kind が Static であることを検証する。
+	*/
+	[[nodiscard]] bool ReadImportedMeshGeometryFromAsset(const char8_t* path, RenderMeshData& outMesh);
+
+	/** SkinnedRenderMeshData(meshlet/skeletonGuid 以外)→ blob。 */
+	[[nodiscard]] std::vector<std::byte> BuildImportedSkinnedMeshGeometry(const SkinnedRenderMeshData& mesh);
+
+	/** blob → SkinnedRenderMeshData(kind=Skinned 必須。skeletonGuid は触らない)。 */
+	[[nodiscard]] bool ParseImportedSkinnedMeshGeometry(Span<const std::byte> blob, SkinnedRenderMeshData& outMesh);
+
+	/** source .znasset の bulk[0] から skinned geometry を読む(typeId = kSkinnedMeshAssetTypeId 検証)。 */
+	[[nodiscard]] bool ReadImportedSkinnedMeshGeometryFromAsset(const char8_t* path, SkinnedRenderMeshData& outMesh);
+}

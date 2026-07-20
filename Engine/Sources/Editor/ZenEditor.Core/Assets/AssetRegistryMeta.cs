@@ -10,7 +10,7 @@ namespace ZenEditor.Core.Assets
     /// </summary>
     public sealed class AssetRegistryMeta
     {
-        [ZField(1)] public string Name { get; set; } = string.Empty;
+        [ZnProperty] public string Name { get; set; } = string.Empty;
 
         /// <summary>アセットから表示名を抽出して blob 化する(Name プロパティ規約)。</summary>
         public static byte[] Build(Asset asset)

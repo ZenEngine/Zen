@@ -5,6 +5,9 @@
 #include <ZnAppCore/Window.h>
 #include <ZnAppCore/Application.h>
 #include <ZnAppCore/Input/InputRouter.h>
+#include <ZnAppCore/PlatformBase/PlatformBaseWindow.h>
+#include <chrono>
+#include <thread>
 #include <utility>
 
 namespace zen
@@ -59,8 +62,13 @@ namespace zen
 
 	void UiApplication::AddWindow(std::shared_ptr<UiWindow> window)
 	{
+		AddWindow(std::move(window), WindowCreateInfo{});
+	}
+
+	void UiApplication::AddWindow(std::shared_ptr<UiWindow> window, const WindowCreateInfo& createInfo)
+	{
 		_windows.emplace_back(window);
-		std::shared_ptr<PlatformBaseWindow> newWindow{ MakeWindow(window) };
+		std::shared_ptr<PlatformBaseWindow> newWindow{ MakeWindow(window, createInfo) };
 		window->Show();
 	}
 
@@ -87,16 +95,13 @@ namespace zen
 		}
 	}
 
-	std::shared_ptr<PlatformBaseWindow> UiApplication::MakeWindow(std::shared_ptr<UiWindow> uiWindow)
+	std::shared_ptr<PlatformBaseWindow> UiApplication::MakeWindow(
+		std::shared_ptr<UiWindow> uiWindow, const WindowCreateInfo& createInfo)
 	{
 		// @TODO Must: DPIスケーリングを考慮する。
 		// PlatformWindow側は物理スケール。UiWindowは論理スケール。DPIスケーリングを考慮して、UiWindowのサイズを物理スケールに変換する。
 		// PlatoformのWindowを作成し、UiWindowと紐づける。
-		const WindowCreateInfo windowCreateInfo
-		{
-		};
-
-		std::shared_ptr<PlatformBaseWindow> platformWindow = _platformApp->MakeWindow(windowCreateInfo);
+		std::shared_ptr<PlatformBaseWindow> platformWindow = _platformApp->MakeWindow(createInfo);
 		uiWindow->SetPlatformWindow(platformWindow);
 
 		// 入力イベントは InputRouter が受ける(ショートカット解決 → ファンアウト)。
@@ -107,7 +112,27 @@ namespace zen
 
 	void UiApplication::DrawWindows()
 	{
-		// @TODO: 複数ウィンドウに対応する。
-		_renderer->DrawWindows(_windows[0].get());
+		// 全ウィンドウを同一フレームブラケット内で描く。非可視の窓はスキップ=隠れた swapchain へ
+		// Wait/描画/Present しない契約。可視性は自プロセスのフラグに加えて OS 実可視
+		// (IsVisibleOnScreen=埋め込み先のエディタがタブ切替で隠した場合も含む)で判定する。
+		_renderer->BeginFrame();
+		uint32_t drawnCount{ 0 };
+		for (const std::shared_ptr<UiWindow>& window : _windows)
+		{
+			const PlatformBaseWindow* platform{ window->GetPlatformWindow() };
+			if (window->IsVisible() && (platform == nullptr || platform->IsVisibleOnScreen()))
+			{
+				_renderer->DrawWindow(window.get());
+				++drawnCount;
+			}
+		}
+		_renderer->EndFrame();
+
+		// 全窓が隠れているとフレームペーシング(メイン窓 swapchain の待ち/Present)も消えるため、
+		// ここで明示的に抑える(バックグラウンド常駐時の CPU/GPU スピン防止)。
+		if (drawnCount == 0)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(16));
+		}
 	}
 }

@@ -50,10 +50,12 @@ internal static class ReflectionScriptSupport
             }
             try
             {
+                // strict opt-in: [ZnProperty] の付いたメンバだけ適用(schema と同じ集合。生成コード版と 1:1)。
                 FieldInfo? field = type.GetField(name, BindingFlags.Public | BindingFlags.Instance);
                 if (field != null)
                 {
-                    if (Convert(value, field.FieldType) is { } converted)
+                    if (field.GetCustomAttribute<ZnPropertyAttribute>() != null
+                        && Convert(value, field.FieldType) is { } converted)
                     {
                         field.SetValue(instance, converted);
                     }
@@ -61,6 +63,7 @@ internal static class ReflectionScriptSupport
                 }
                 PropertyInfo? property = type.GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
                 if (property?.SetMethod is { IsPublic: true }
+                    && property.GetCustomAttribute<ZnPropertyAttribute>() != null
                     && Convert(value, property.PropertyType) is { } convertedProperty)
                 {
                     property.SetValue(instance, convertedProperty);
@@ -75,7 +78,7 @@ internal static class ReflectionScriptSupport
 
     /// <summary>
     /// ZTBS の値 → メンバ型へ変換(不一致/未対応は null=既定のまま)。SchemaExport が出す型面と 1:1:
-    /// スカラー/Vector3・Quaternion・Color(エンジン struct のフィールド名 _x.. で往復)/enum/AssetRef({low,high})/
+    /// スカラー/Vector3・Quaternion・Color(エンジン struct のフィールド名 _x.. で往復)/enum/ResourceRef({low,high})/
     /// List・配列(位置保持=変換不能要素は既定値で埋める)/ユーザー struct(再帰)。
     /// </summary>
     private static object? Convert(object value, Type target)
@@ -90,7 +93,14 @@ internal static class ReflectionScriptSupport
         if (target == typeof(Vector3)) { return TaggedConvert.TryGetVector3(value, out Vector3 v) ? v : null; }
         if (target == typeof(Quaternion)) { return TaggedConvert.TryGetQuaternion(value, out Quaternion q) ? q : null; }
         if (target == typeof(Color)) { return TaggedConvert.TryGetColor(value, out Color c) ? c : null; }
-        if (target == typeof(AssetRef)) { return TaggedConvert.TryGetAssetRef(value, out AssetRef a) ? a : null; }
+        if (target == typeof(ResourceRef)) { return TaggedConvert.TryGetResourceRef(value, out ResourceRef a) ? a : null; }
+        if (target.IsGenericType && target.GetGenericTypeDefinition() == typeof(SoftResourceRef<>))
+        {
+            // 型付き SoftResourceRef<T>: wire は {low,high} で型なし版と同一。public ctor で構築する。
+            return TaggedConvert.TryGetResourceRef(value, out ResourceRef typed)
+                ? Activator.CreateInstance(target, typed.Low, typed.High)
+                : null;
+        }
         if (SchemaExport.ElementTypeOf(target) is { } elementType)
         {
             if (value is not List<object?> items)

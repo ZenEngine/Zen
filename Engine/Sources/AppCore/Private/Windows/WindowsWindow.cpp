@@ -71,6 +71,18 @@ namespace zen
         ::ShowWindow(_windowHandle, SW_SHOW);
     }
 
+    void WindowsWindow::Hide()
+    {
+        ::ShowWindow(_windowHandle, SW_HIDE);
+    }
+
+    bool WindowsWindow::IsVisibleOnScreen() const
+    {
+        // IsWindowVisible は親チェーンの WS_VISIBLE も見る=埋め込み先(エディタのタブ切替等)が
+        // 隠した場合も false。最小化は WS_VISIBLE のままなので true(従来挙動を変えない)。
+        return _windowHandle != nullptr && ::IsWindowVisible(_windowHandle) != FALSE;
+    }
+
     void WindowsWindow::GetClientSize(uint32_t& outWidth, uint32_t& outHeight) const
     {
         RECT clientRect{};

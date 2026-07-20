@@ -15,7 +15,7 @@ namespace zen
 	/**
 	* Serialize(データ復元)に渡す文脈。cooked payload バイト列 + header(bulk 索引/schemaVersion)+ path を持つ。
 	* **device 非依存**(GPU に触れない=将来 worker スレッドで decode 可能)。bulk は `ReadAssetBulkChunk(path, header.bulkChunks[i])`
-	* で読む。tagged payload の型は `ParseTaggedBinary(payload)` で各 Resource が自分の形式で復号する
+	* で読む。payload は各 Resource が自分の形式(product 宣言 / ZTFS)で復号する
 	* (Material=ZTBS tagged / Texture・Mesh=独自 BinaryReader 形式。wire は統一しない=生 payload を各自 decode)。
 	*/
 	struct ResourceLoadContext final

@@ -144,14 +144,14 @@ namespace ZenEditor.Tests
             entity.AddComponent(component);
             asset.Entities.Add(entity);
 
-            byte[] first = new TaggedBinarySerializer().SerializeRuntime(asset);
+            byte[] first = new FieldTaggedSerializer().SerializeRuntime(asset);
 
             // 拡張ゼロなら Extensions は既定(空)のまま = payload に現れず、往復でバイトが変わらない。
-            var loaded = (LevelAsset)new TaggedBinarySerializer().DeserializeRuntime(first, typeof(LevelAsset));
+            var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(first, typeof(LevelAsset));
             LevelPersistence.Hydrate(loaded, factory);
             var doc = new EntityDocument(loaded, new UndoService());
             doc.Session.PrepareForSave();
-            byte[] second = new TaggedBinarySerializer().SerializeRuntime(loaded);
+            byte[] second = new FieldTaggedSerializer().SerializeRuntime(loaded);
 
             Assert.Equal(first, second);
             Assert.Empty(loaded.Extensions);

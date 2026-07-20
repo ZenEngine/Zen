@@ -803,6 +803,12 @@ namespace zen::rhi
 		uint32_t numBackBuffers{ 3 };
 		TextureFormat format{ TextureFormat::B8G8R8A8_Unorm };
 		void* windowHandle{ nullptr };
+		/**
+		* FRAME_LATENCY_WAITABLE を使うか。フレームペーシングのゲートは**プロセスで 1 本**が原則
+		* (複数 swapchain がそれぞれ Wait するとペーシングが直列化する)。メインウィンドウのみ true、
+		* プレビュー等の追加ウィンドウは false(WaitForFrameLatency は no-op になる)。
+		*/
+		bool waitable{ true };
 	};
 
 	struct DeviceDesc final

@@ -38,18 +38,28 @@ namespace zen
 		~UiRenderer() override;
 
 		void CreateViewport(UiWindow& window);
-		void DrawWindows(UiWindow* window);
+
+		/**
+		* フレームブラケット(UE Slate の DrawWindows 相当の外枠)。UiApplication が
+		* 「BeginFrame → 可視ウィンドウごとに DrawWindow → EndFrame」の順で毎フレーム呼ぶ。
+		* ブラケット外での DrawWindow は禁止(終了済みリソースプールでグラフを組む事故になる)。
+		*/
+		void BeginFrame();
+		void DrawWindow(UiWindow* window);
+		void EndFrame();
 
 		/** ViewportId → context の解決元(所有しない)。矩形は持たない=どこへ描くかは draw item が決める。 */
 		void SetViewportRegistry(ViewportContextRegistry* registry) { _viewportRegistry = registry; }
 
 		/**
-		* このフレームに合成する viewport 矩形(draw item)を設定する(コピー保持。リスト順=合成順)。
-		* コンポーザは item ごとにオフスクリーンへ描かせ(`RenderViewport`)、backbuffer の item 矩形へ
-		* 合成して GameUi/ImGui を重ねる。矩形は backbuffer の物理ピクセル空間(ViewportDrawItem 参照)。
-		* シーン(features/カメラ)は ViewportContext 側が持つ(UI は scene を所有しない)。
+		* このフレームに合成する viewport 矩形(draw item)を**ウィンドウごと**に設定する
+		* (コピー保持。リスト順=合成順)。コンポーザは item ごとにオフスクリーンへ描かせ
+		* (`RenderViewport`)、その窓の backbuffer の item 矩形へ合成する。矩形は backbuffer の
+		* 物理ピクセル空間。シーン(features/カメラ)は ViewportContext 側が持つ(UI は scene を
+		* 所有しない)。追加ウィンドウ(プレビュー等)も「全面 1 item を発行する普通の窓」として
+		* 同じ経路を通る(窓ごとの特例パスを作らない)。
 		*/
-		void SetViewportDrawItems(Span<const ViewportDrawItem> items);
+		void SetViewportDrawItems(UiWindow& window, Span<const ViewportDrawItem> items);
 
 		/** レンダラのグローバルサービス(シェーダ/ライティング PSO 等)を与える(所有しない)。上位が起動時に設定。
 		* 合成 PSO のシェーダ取得と、RenderViewport への「どう描くか」の受け渡しに使う。 */
@@ -84,7 +94,7 @@ namespace zen
 		void RequestScreenshot(StringView fileName);
 
 	private:
-		void DrawWindow_RenderThread(rhi::SwapChain* swapChain);
+		void DrawWindow_RenderThread(rhi::SwapChain* swapChain, UiWindow& window);
 		void EnsureCompositePipeline();
 		// backbuffer(Present 状態)を同期コピーで readback し、即 PNG 書き出す(グラフ外・Present 前)。
 		void CaptureScreenshot(rhi::TextureHandle backBuffer);
@@ -96,9 +106,13 @@ namespace zen
 		std::unique_ptr<ConsoleWindow> _console{};
 		std::unique_ptr<RenderGraphDebugWindow> _renderGraphDebug{}; // rendergraph.debug の introspection パネル
 		ViewportContextRegistry* _viewportRegistry{ nullptr };   // 描画対象の解決元(所有しない)
-		std::vector<ViewportDrawItem> _viewportDrawItems{};      // このフレームの合成矩形(発行順=合成順。毎フレーム供給)
+		// このフレームの合成矩形(**ウィンドウごと**・発行順=合成順。毎フレーム供給)
+		std::unordered_map<UiWindow*, std::vector<ViewportDrawItem>> _windowDrawItems{};
 		RenderSystem* _renderSystem{ nullptr };   // レンダラのグローバルサービス(所有しない)
 		TaskSystem* _taskSystem{ nullptr };       // 並列記録の供給元(所有しない)
+		// エディタオーバーレイ(ImGui/console/GameUi/screenshot)を載せる窓。ImGui コンテキストは
+		// プロセスに 1 個という実制約の表現(最初に CreateViewport した窓=メイン)。
+		UiWindow* _overlayWindow{ nullptr };
 		rhi::PipelineHandle _compositePipeline{}; // オフスクリーン→backbuffer の合成 PSO(遅延生成)
 
 		// ゲームUI(ZnUiCore)の発行。DrawList は UiSystem 所有(非所有)、バッチレンダラは遅延生成。

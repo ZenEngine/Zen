@@ -93,7 +93,8 @@ namespace ZenEditor.Core.Assets
         private readonly IContentStore _content;
         private readonly IContentMount _mount; // その場焼き直し(ReimportSceneInPlaceAsync)の実パス解決に使う
         private readonly AssetSerializer _serializer;
-        private readonly IAssetManager _manager; // その場リインポートの事後処理(NotifyExternalOverwrite)に使う
+        private readonly IAssetManager _manager;
+        private readonly ISceneMeshComposer? _meshComposer; // メッシュ最終アセットの組み立て役(Mesh モジュールが提供) // その場リインポートの事後処理(NotifyExternalOverwrite)に使う
 
         public AssetImportService(
             IAssetImporterRegistry importers,
@@ -101,7 +102,8 @@ namespace ZenEditor.Core.Assets
             IContentStore content,
             IContentMount mount,
             AssetSerializer serializer,
-            IAssetManager manager)
+            IAssetManager manager,
+            ISceneMeshComposer? meshComposer = null)
         {
             _importers = importers;
             _roots = roots;
@@ -109,6 +111,7 @@ namespace ZenEditor.Core.Assets
             _mount = mount;
             _serializer = serializer;
             _manager = manager;
+            _meshComposer = meshComposer;
         }
 
         public AssetImportOutcome Import(string sourceAbsolutePath, object? options = null)
@@ -217,17 +220,24 @@ namespace ZenEditor.Core.Assets
                 return null;
             }
 
-            // マニフェストは採用(=一時ディレクトリ削除)前に読む。
             FbxSceneManifest? manifest = FbxSceneManifest.TryLoad(
                 Path.Combine(cmd.OutputDirectory, FbxSceneManifest.FileName));
-
-            var adopted = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            AdoptProducedAssets(cmd.OutputDirectory, targetFolderVirtual, adopted);
-            if (adopted.Count == 0)
+            if (manifest == null)
             {
+                try { Directory.Delete(cmd.OutputDirectory, recursive: true); } catch (IOException) { }
                 return null;
             }
-            return new SceneImportOutcome { Manifest = manifest, AdoptedAssets = adopted };
+
+            // skeleton/clip 等の .znasset のみ採用(メッシュは geometry artifact → C# composer)。
+            // 一時ディレクトリは geometry の読み出しが終わるまで保持する(outcome.Dispose が削除)。
+            var adopted = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            AdoptProducedAssets(cmd.OutputDirectory, targetFolderVirtual, adopted, deleteOutputDirectory: false);
+            return new SceneImportOutcome
+            {
+                Manifest = manifest,
+                AdoptedAssets = adopted,
+                TempDirectory = cmd.OutputDirectory,
+            };
         }
 
         public async System.Threading.Tasks.Task<SceneReimportResult?> ReimportSceneInPlaceAsync(
@@ -251,12 +261,29 @@ namespace ZenEditor.Core.Assets
             var result = new SceneReimportResult();
             try
             {
-                // 出力ノード名(拡張子除く)→ 出力ファイル。
+                FbxSceneManifest? manifest = FbxSceneManifest.TryLoad(
+                    Path.Combine(cmd.OutputDirectory, FbxSceneManifest.FileName));
+
+                // 出力ノード名(拡張子除く)→ 出力ファイル(skeleton/clip 等の native .znasset)。
                 var produced = Directory.EnumerateFiles(cmd.OutputDirectory, "*" + AssetFile.Extension)
                     .ToDictionary(p => Path.GetFileNameWithoutExtension(p), p => p, StringComparer.OrdinalIgnoreCase);
+                // ノード名 → geometry artifact(メッシュは composer で in-place マージ)。
+                var meshNodes = new Dictionary<string, FbxSceneNode>(StringComparer.OrdinalIgnoreCase);
+                foreach (FbxSceneNode node in manifest?.Nodes ?? new List<FbxSceneNode>())
+                {
+                    if (node.Geometry != null)
+                    {
+                        meshNodes.TryAdd(node.Name, node);
+                    }
+                }
+                // geometry 読み出し用の一時ビュー(一時ディレクトリの削除は下の finally が担う)。
+                var artifacts = new SceneImportOutcome
+                {
+                    Manifest = manifest,
+                    AdoptedAssets = new Dictionary<string, string>(),
+                    TempDirectory = cmd.OutputDirectory,
+                };
 
-                // 1) 既存フォルダの native-opaque を GUID 保存で焼き直す。
-                //    「name 2」等の複製も同じノード出力から、各自の GUID を保って焼き直す。
                 var existingNames = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (string virtualPath in _content.EnumerateFiles(targetFolderVirtual))
                 {
@@ -272,12 +299,37 @@ namespace ZenEditor.Core.Assets
                     {
                         continue;
                     }
-                    if (AssetFile.PayloadLooksTagged(real, existing))
+                    string nodeName = StripCopySuffix(Path.GetFileNameWithoutExtension(fileName));
+
+                    // 1) メッシュ(StaticMesh/SkinnedMesh)は composer で in-place マージ
+                    //    (ImportedName で割当保持・geometry 差し替え・同一 AssetId で焼き直し)。
+                    if (existing.AssetTypeId is 0x4853544Du or 0x4E4B534Du) // 'MTSH' / 'MSKN'
                     {
-                        result.SkippedMigrated++; // C# 系(編集されている可能性)は触らない
+                        if (_meshComposer == null || !meshNodes.TryGetValue(nodeName, out FbxSceneNode? node)
+                            || node.Geometry == null || !artifacts.TryReadGeometry(node.Geometry, out byte[] geo))
+                        {
+                            result.Unmatched.Add(virtualPath);
+                            continue;
+                        }
+                        if (_meshComposer.MergeReimport(real, geo, node.Materials))
+                        {
+                            result.Overwritten++;
+                        }
+                        else
+                        {
+                            result.Unmatched.Add(virtualPath); // 旧形式(native source)= 再 import で作り直し対象
+                        }
                         continue;
                     }
-                    string nodeName = StripCopySuffix(Path.GetFileNameWithoutExtension(fileName));
+
+                    // 2) C# 系(編集されている可能性のある tagged payload)は触らない。
+                    if (AssetFile.PayloadLooksTagged(real, existing))
+                    {
+                        result.SkippedMigrated++;
+                        continue;
+                    }
+
+                    // 3) native-opaque(skeleton/clip)は GUID 保存でバイト焼き直し(従来どおり)。
                     if (!produced.TryGetValue(nodeName, out string? producedPath))
                     {
                         result.Unmatched.Add(virtualPath);
@@ -289,7 +341,8 @@ namespace ZenEditor.Core.Assets
                     result.Overwritten++;
                 }
 
-                // 2) 既存に対応が無い新規ノードは通常採用。
+                // 4) 既存に対応が無い新規: native .znasset(skeleton/clip)は採用、新規メッシュノードは
+                //    compose(マテリアル未割当=名前のみ。割当は Import Into Level か手動で)。
                 foreach (System.Collections.Generic.KeyValuePair<string, string> pair in produced)
                 {
                     if (existingNames.Contains(pair.Key))
@@ -298,6 +351,23 @@ namespace ZenEditor.Core.Assets
                     }
                     if (_content.TryWriteAsset(targetFolderVirtual, Path.GetFileName(pair.Value),
                         File.ReadAllBytes(pair.Value), out _))
+                    {
+                        result.AdoptedNew++;
+                    }
+                }
+                foreach (System.Collections.Generic.KeyValuePair<string, FbxSceneNode> pair in meshNodes)
+                {
+                    if (existingNames.Contains(pair.Key) || _meshComposer == null
+                        || pair.Value.Geometry == null
+                        || !artifacts.TryReadGeometry(pair.Value.Geometry, out byte[] geo))
+                    {
+                        continue;
+                    }
+                    var slots = pair.Value.Materials
+                        .Select(name => (name, AssetId.Empty))
+                        .ToList();
+                    if (_meshComposer.ComposeInto(targetFolderVirtual, pair.Key + AssetFile.Extension,
+                        pair.Value.Name, geo, pair.Value.Skinned, AssetId.Empty, slots) != null)
                     {
                         result.AdoptedNew++;
                     }
@@ -569,9 +639,12 @@ namespace ZenEditor.Core.Assets
             }
         }
 
+        // 成果物判定: .znasset(skeleton/clip 等)または scene.json(geometry artifact 構成)。
+        // メッシュは artifact(manifest 記述の一時ファイル)になったため *.znasset 必須をやめた。
         private static bool HasProducedAssets(string outputDirectory) =>
             Directory.Exists(outputDirectory)
-            && Directory.EnumerateFiles(outputDirectory, "*" + AssetFile.Extension).Any();
+            && (Directory.EnumerateFiles(outputDirectory, "*" + AssetFile.Extension).Any()
+                || File.Exists(Path.Combine(outputDirectory, FbxSceneManifest.FileName)));
 
         /// <summary>
         /// 外部インポータの生成物(出力ディレクトリの *.znasset)をすべて対象フォルダへ採用し、
@@ -579,7 +652,7 @@ namespace ZenEditor.Core.Assets
         /// 一時ディレクトリは後始末する(best-effort)。
         /// </summary>
         private string? AdoptProducedAssets(string outputDirectory, string targetFolderVirtual,
-            Dictionary<string, string>? adoptedByFileName = null)
+            Dictionary<string, string>? adoptedByFileName = null, bool deleteOutputDirectory = true)
         {
             string? firstVirtual = null;
             try
@@ -605,7 +678,10 @@ namespace ZenEditor.Core.Assets
             }
             finally
             {
-                try { Directory.Delete(outputDirectory, recursive: true); } catch (IOException) { }
+                if (deleteOutputDirectory)
+                {
+                    try { Directory.Delete(outputDirectory, recursive: true); } catch (IOException) { }
+                }
             }
             return firstVirtual;
         }

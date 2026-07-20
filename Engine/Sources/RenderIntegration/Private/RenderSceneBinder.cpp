@@ -267,8 +267,10 @@ namespace zen
 				const bool firstResolve{ !mesh.IsValid() };
 				mesh = std::move(fresh);
 				component.SetMesh(mesh);
-				ZEN_LOG(LogRenderSceneBinder, Info, u8"StaticMesh を{Action}しました: guid={Guid}",
-					firstResolve ? u8"解決" : u8"差し替え(reload)", mesh.AssetId().ToString().GetData());
+				ZEN_LOG(LogRenderSceneBinder, Info,
+					u8"StaticMesh を{Action}しました: guid={Guid} defaults={DefaultCount}",
+					firstResolve ? u8"解決" : u8"差し替え(reload)", mesh.AssetId().ToString().GetData(),
+					static_cast<uint32_t>(mesh->DefaultMaterials().size()));
 			}
 			else if (!fresh)
 			{
@@ -332,16 +334,17 @@ namespace zen
 			slotCount = (subMesh.materialSlot + 1 > slotCount) ? (subMesh.materialSlot + 1) : slotCount;
 		}
 
-		// per-slot: _overrideMaterials[slot] を attach 時に解決(書き戻し=キャッシュ)。無効 Guid/範囲外/未解決 slot は
-		// 既定(MaterialSystem の fallback を使用時に読む=EngineLoop の登録順序に依存しない)。
+		// per-slot 解決順: コンポーネント上書き(_overrideMaterials[slot])→ メッシュ自身の既定
+		// (ResStaticMesh::DefaultMaterials=ヘッダ MaterialSlots 由来)→ MaterialSystem の fallback。
 		std::vector<MeshMaterialBinding> slotMaterials(slotCount, _bridge.FallbackMaterial());
 		TArray<TResourcePtr<ResMaterial>>& overrides{ component.OverrideMaterials() };
 		const uint32_t overrideCount{ static_cast<uint32_t>(overrides.Num()) };
-		for (uint32_t slot{ 0 }; slot < slotCount && slot < overrideCount; ++slot)
+		const std::vector<AssetId>& defaults{ mesh->DefaultMaterials() };
+		for (uint32_t slot{ 0 }; slot < slotCount; ++slot)
 		{
-			TResourcePtr<ResMaterial> material{ overrides[slot] };
-			if (material.AssetId().IsValid())
+			if (slot < overrideCount && overrides[slot].AssetId().IsValid())
 			{
+				TResourcePtr<ResMaterial> material{ overrides[slot] };
 				// mesh と同じ staleness 規則: 常に正本を引き、差し替わっていれば書き戻す(reload 追従)。
 				TResourcePtr<ResMaterial> fresh{ _resources.TryGet<ResMaterial>(AssetId{ material.AssetId() }) };
 				if (fresh && fresh.Get() != material.Get())
@@ -363,10 +366,33 @@ namespace zen
 					unresolved = true;
 					continue;
 				}
+				if (material)
+				{
+					slotMaterials[slot] = _bridge.ResolveMaterial(material.AssetId(), *material);
+				}
+				continue;
 			}
-			if (material)
+
+			// 上書きなし: メッシュ既定。参照先のロードはヘッダ Hard import の fan-out が先行するのが
+			// 通常だが、未着なら Prefetch + Ready 再同期で拾う(それまでこの slot は fallback)。
+			if (slot < defaults.size() && defaults[slot].IsValid())
 			{
-				slotMaterials[slot] = _bridge.ResolveMaterial(material.AssetId(), *material);
+				TResourcePtr<ResMaterial> material{ _resources.TryGet<ResMaterial>(defaults[slot]) };
+				if (material)
+				{
+					ZEN_LOG(LogRenderSceneBinder, Info,
+						u8"Material を解決しました(メッシュ既定): slot={Slot}/{SlotCount} guid={Guid}",
+						slot, slotCount, defaults[slot].value.ToString().GetData());
+					slotMaterials[slot] = _bridge.ResolveMaterial(material.AssetId(), *material);
+				}
+				else
+				{
+					ZEN_LOG(LogRenderSceneBinder, Debug,
+						u8"メッシュ既定 Material 未ロード(Prefetch): slot={Slot} guid={Guid}",
+						slot, defaults[slot].value.ToString().GetData());
+					_resources.Prefetch(Span<const AssetId>{ &defaults[slot], 1 });
+					unresolved = true;
+				}
 			}
 		}
 
@@ -446,7 +472,7 @@ namespace zen
 		}
 		const SkinnedMeshRenderResource& resource{ *resourcePtr };
 
-		// slot 別マテリアル(SyncMesh と同じ規則: override があれば解決、無ければ fallback)。
+		// slot 別マテリアル(SyncMesh と同じ規則: override → メッシュ既定 → fallback)。
 		uint32_t slotCount{ 1 };
 		for (const SubMesh& subMesh : resource.Base().SubMeshes())
 		{
@@ -455,11 +481,12 @@ namespace zen
 		std::vector<MeshMaterialBinding> slotMaterials(slotCount, _bridge.FallbackMaterial());
 		TArray<TResourcePtr<ResMaterial>>& overrides{ component.OverrideMaterials() };
 		const uint32_t overrideCount{ static_cast<uint32_t>(overrides.Num()) };
-		for (uint32_t slot{ 0 }; slot < slotCount && slot < overrideCount; ++slot)
+		const std::vector<AssetId>& defaults{ mesh->DefaultMaterials() };
+		for (uint32_t slot{ 0 }; slot < slotCount; ++slot)
 		{
-			TResourcePtr<ResMaterial> material{ overrides[slot] };
-			if (material.AssetId().IsValid())
+			if (slot < overrideCount && overrides[slot].AssetId().IsValid())
 			{
+				TResourcePtr<ResMaterial> material{ overrides[slot] };
 				TResourcePtr<ResMaterial> fresh{ _resources.TryGet<ResMaterial>(AssetId{ material.AssetId() }) };
 				if (fresh && fresh.Get() != material.Get())
 				{
@@ -473,10 +500,26 @@ namespace zen
 					unresolved = true;
 					continue;
 				}
+				if (material)
+				{
+					slotMaterials[slot] = _bridge.ResolveMaterial(material.AssetId(), *material);
+				}
+				continue;
 			}
-			if (material)
+
+			// 上書きなし: メッシュ既定(product の defaultMaterials=永続 Materials 順)。
+			if (slot < defaults.size() && defaults[slot].IsValid())
 			{
-				slotMaterials[slot] = _bridge.ResolveMaterial(material.AssetId(), *material);
+				TResourcePtr<ResMaterial> material{ _resources.TryGet<ResMaterial>(defaults[slot]) };
+				if (material)
+				{
+					slotMaterials[slot] = _bridge.ResolveMaterial(material.AssetId(), *material);
+				}
+				else
+				{
+					_resources.Prefetch(Span<const AssetId>{ &defaults[slot], 1 });
+					unresolved = true;
+				}
 			}
 		}
 

@@ -34,11 +34,11 @@ namespace ZenEditor.Core.Assets
     /// </summary>
     public sealed class TextureSourceData
     {
-        [ZField(1)] public int Width { get; set; }
+        [ZnProperty] public int Width { get; set; }
 
-        [ZField(2)] public int Height { get; set; }
+        [ZnProperty] public int Height { get; set; }
 
-        [ZField(3)] public TextureSourceFormat Format { get; set; }
+        [ZnProperty] public TextureSourceFormat Format { get; set; }
 
         /// <summary>正規化ピクセル(RGBA8)。AssetBulkData は payload から自動除外され bulk へ。</summary>
         public AssetBulkData? Pixels { get; set; }
@@ -62,24 +62,24 @@ namespace ZenEditor.Core.Assets
 
         // 識別/パスは編集対象外。
         [Browsable(false)]
-        [ZField(1)]
+        [ZnProperty]
         public string Name { get; set; } = string.Empty;
 
 
         [ObservableProperty]
-        [ZField(2)]
+        [ZnProperty]
         [DisplayName("Mip Gen Settings")]
         [Category("Texture")]
         public partial MipGenSettings MipGen { get; set; }
 
         [ObservableProperty]
-        [ZField(3)]
+        [ZnProperty]
         [DisplayName("Compression")]
         [Category("Compression")]
         public partial TextureCompression Compression { get; set; }
 
         [ObservableProperty]
-        [ZField(4)]
+        [ZnProperty]
         [DisplayName("Compression Quality")]
         [Category("Compression")]
         [Min(0)]
@@ -87,7 +87,7 @@ namespace ZenEditor.Core.Assets
         public partial double CompressionQuality { get; set; }
 
         [ObservableProperty]
-        [ZField(5)]
+        [ZnProperty]
         [DisplayName("Max Texture Size")]
         [Category("Texture")]
         [Description("0 で無制限。2 のべき乗を推奨。")]
@@ -96,7 +96,7 @@ namespace ZenEditor.Core.Assets
         public partial int MaxTextureSize { get; set; }
 
         [Browsable(false)]
-        [ZField(6)]
+        [ZnProperty]
         public TextureSourceData? SourceData { get; set; }
 
         // bulk マーカー。正規化ピクセル(生)をそのまま返す。寸法/形式は payload 側にシリアライズ済み。

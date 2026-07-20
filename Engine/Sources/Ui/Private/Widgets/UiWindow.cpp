@@ -15,7 +15,17 @@ namespace zen
 		{
 			_platformWindow->Show();
 		}
-		UiApplication::GetInstance()->GetRenderer()->CreateViewport(*this);
+		UiApplication::GetInstance()->GetRenderer()->CreateViewport(*this); // 冪等(再 Show で再生成しない)
+		_visible = true;
+	}
+
+	void UiWindow::Hide()
+	{
+		if (_platformWindow)
+		{
+			_platformWindow->Hide();
+		}
+		_visible = false; // 描画ループから外れる(swapchain は保持)
 	}
 }
 

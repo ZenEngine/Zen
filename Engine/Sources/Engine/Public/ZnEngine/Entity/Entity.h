@@ -34,6 +34,10 @@ namespace zen
 		[[nodiscard]] const std::string& GetName() const noexcept { return _name; }
 		void SetName(std::string name) { _name = std::move(name); }
 
+		// 自分の安定 ID(World が CreateEntity 時に焼き込む。単体構築時は無効)。
+		// カメラ解決や world transform 合成など、走査中に id が要るシステム用の読み取り口。
+		[[nodiscard]] EntityId GetId() const noexcept { return _id; }
+
 		// ----- エンティティ階層(transform 親子)。張り替えは World::SetParent / Reparent -----
 		[[nodiscard]] EntityId GetParent() const noexcept { return _parent; }
 		[[nodiscard]] const std::vector<EntityId>& GetChildren() const noexcept { return _children; }

@@ -5,6 +5,7 @@
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Misc/Guid.h>
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
@@ -77,6 +78,14 @@ namespace zen
 	uint64_t SceneSyncSubsystem::ToEditorId(uint64_t nativeRaw) const
 	{
 		return _applier != nullptr ? _applier->ToEditorId(nativeRaw) : 0;
+	}
+
+	void SceneSyncSubsystem::SetMeshPreviewHandlers(
+		std::function<void(uint64_t sessionId, uint64_t requestId, const Guid& meshGuid)> onOpen,
+		std::function<void(uint64_t sessionId)> onClose)
+	{
+		_onOpenMeshPreview = std::move(onOpen);
+		_onCloseMeshPreview = std::move(onClose);
 	}
 
 	bool SceneSyncSubsystem::ComputeSelectionBounds(Vector3f& outCenter, float& outRadius) const
@@ -165,6 +174,26 @@ namespace zen
 					reinterpret_cast<const char8_t*>(message.payload.data()), message.payload.size() };
 				const String result{ ConsoleRegistry::Get().Execute(commandLine) };
 				ZEN_LOG(LogSceneSync, Info, u8"[Console] {Result}", result.GetData());
+			}
+			else if (message.type == static_cast<int32_t>(EditorRuntimeMessageType::OpenMeshPreview))
+			{
+				// [u64 sessionId][u64 requestId][u64 guidLow][u64 guidHigh](LE)。
+				if (_onOpenMeshPreview && message.payload.size() >= 32)
+				{
+					uint64_t values[4]{};
+					std::memcpy(values, message.payload.data(), 32);
+					_onOpenMeshPreview(values[0], values[1], Guid{ values[2], values[3] });
+				}
+			}
+			else if (message.type == static_cast<int32_t>(EditorRuntimeMessageType::CloseMeshPreview))
+			{
+				// [u64 sessionId](LE)。
+				if (_onCloseMeshPreview && message.payload.size() >= 8)
+				{
+					uint64_t sessionId{ 0 };
+					std::memcpy(&sessionId, message.payload.data(), 8);
+					_onCloseMeshPreview(sessionId);
+				}
 			}
 			else if (message.type == static_cast<int32_t>(EditorRuntimeMessageType::SetSelection))
 			{

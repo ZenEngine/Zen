@@ -19,6 +19,8 @@
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/SkyAtmosphereFeature.h> // --devsky(スタンドアロンの空/太陽)
+#include "MeshPreviewHost.h" // アセットプレビュー窓(第 2 OS ウィンドウ)の自己完結ホスト
+#include <ZnAppCore/PlatformBase/WindowEventListener.h>
 #include <cstdlib>
 #include <string>
 #include <ZnEngine/Assets/EngineResourceTypes.h>
@@ -33,6 +35,7 @@
 #include <ZnEngine/Animation/WorldAnimationAttachment.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnEngine/IViewportClient.h>
+#include <ZnEngine/GameCamera.h> // ResolveActiveCamera(アクティブ CameraComponent → CameraState)
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Strings/String.h> // AsChar(camera.set の数値パース)
 #include <charconv>
@@ -56,6 +59,10 @@ namespace zen
 		// ---- カメラ再現コンソールコマンド(比較/A-B 用。参照リファレンスと同じ視点を固定して撮る) ----
 		// 現在の EngineLoop が注入した viewport client。camera.set/get はこれを介して姿勢を読み書きする。
 		IViewportClient* g_consoleViewportClient{ nullptr };
+
+		// ゲームカメラ(アクティブ CameraComponent)⇄ 自由カメラ の切替。console: camera.game。
+		// Tick がこれを見て、メインビューポートの CameraState 供給元を切り替える。
+		bool g_useGameCamera{ false };
 
 		// camera.set.ue の水平FOV→垂直FOV変換に使う、現在ビューポートのアスペクト取得用。
 		ViewportContextRegistry* g_consoleViewportRegistry{ nullptr };
@@ -124,6 +131,18 @@ namespace zen
 				g_consoleViewportClient->SetCameraPose(position, yaw, pitch, fov);
 				ZEN_LOG(LogEngineLoop, Info, u8"[camera.set] pos=({X},{Y},{Z}) yaw={Yaw} pitch={Pitch} fov={Fov}",
 					position.GetX(), position.GetY(), position.GetZ(), yaw * kRadToDeg, pitch * kRadToDeg, fov * kRadToDeg);
+			}
+		};
+
+		// camera.game [0|1] — ゲームカメラ(アクティブ CameraComponent)⇄ 自由カメラ を切替(省略でトグル)。
+		zen::ConsoleCommand g_cmdCameraGame{
+			u8"camera.game",
+			u8"ゲームカメラ(アクティブ CameraComponent)⇄ 自由カメラ を切替。 camera.game [0|1](省略でトグル)",
+			[](Span<const StringView> args)
+			{
+				g_useGameCamera = args.size() >= 1 ? (ParseFloatOr(args[0], 1.0f) != 0.0f) : !g_useGameCamera;
+				ZEN_LOG(LogEngineLoop, Info, u8"[camera.game] {State}",
+					g_useGameCamera ? u8"ON(ゲームカメラ)" : u8"OFF(自由カメラ)");
 			}
 		};
 
@@ -283,12 +302,40 @@ namespace zen
 
 	}
 
+
 	EngineLoop::~EngineLoop() = default;
 
 	void EngineLoop::SetViewportClient(std::unique_ptr<IViewportClient> client)
 	{
 		_viewportClient = std::move(client);
 	}
+
+	void EngineLoop::SetPreviewViewportClientFactory(std::function<std::unique_ptr<IViewportClient>()> factory)
+	{
+		_previewClientFactory = std::move(factory);
+	}
+
+	void EngineLoop::RequestMeshPreviewOpen(const Guid& meshGuid, const uint64_t requestId, const uint64_t sessionId)
+	{
+		if (_meshPreviewHost)
+		{
+			_meshPreviewHost->RequestOpen(meshGuid, requestId, sessionId);
+		}
+	}
+
+	void EngineLoop::RequestMeshPreviewClose()
+	{
+		if (_meshPreviewHost)
+		{
+			_meshPreviewHost->RequestClose();
+		}
+	}
+
+	void EngineLoop::SetMeshPreviewReadyCallback(std::function<void(uint64_t, uint64_t)> callback)
+	{
+		_meshPreviewReadyCallback = std::move(callback);
+	}
+
 
 	void EngineLoop::PreInit()
 	{
@@ -313,6 +360,12 @@ namespace zen
 		// (Res* は純 CPU データ。GPU 実体はブリッジが持つ)。型 factory は合成ルートの明示登録。
 		_resourceManager = std::make_unique<ResourceManager>();
 		RegisterEngineResourceTypes(*_resourceManager);
+
+		// アセットプレビュー窓(第 2 OS ウィンドウ)は自己完結ホストへ。PreInit 前に注入された factory/ready
+		// コールバックをここで引き渡す(以後 EngineLoop は汎用フック=ProcessRequests/UpdateAndDraw/EndFrame で駆動)。
+		_meshPreviewHost = std::make_unique<MeshPreviewHost>(*_renderSystem, *_resourceManager, _viewports);
+		_meshPreviewHost->SetClientFactory(std::move(_previewClientFactory));
+		_meshPreviewHost->SetReadyCallback(std::move(_meshPreviewReadyCallback));
 
 		// コンポーネント可視化(配置ギズモ)の標準セットを登録(明示登録。factory と同じ流儀)。
 		RegisterEngineVisualizers();
@@ -594,6 +647,13 @@ namespace zen
 			_resourceManager->PumpLoads();
 		}
 
+		// アセットプレビュー窓の pending 要求(open/close/mesh)を適用する(コンソール実行中=描画中や
+		// SceneSync ポンプ中に窓を触らないための遅延点)。
+		if (_meshPreviewHost)
+		{
+			_meshPreviewHost->ProcessRequests();
+		}
+
 		// FrameBegin: 外部入力の取り込み(エディタ等)。アップロード Flush 前=ここで積んだ GPU 転送は
 		// 同フレームで届く。
 		_tickScheduler.Tick(TickGroup::FrameBegin, tickInfo);
@@ -629,6 +689,22 @@ namespace zen
 		// Update: ゲーム/カメラ更新の位相。
 		_tickScheduler.Tick(TickGroup::Update, tickInfo);
 
+		// カメラ選択: game camera モードなら、Update 位相の後(=今フレームのゲーム/物理移動を反映してから)
+		// アクティブ CameraComponent を CameraState へ解決し、メインビューポートをそこへ向ける。
+		// OFF / カメラが無ければ自由カメラ(client の CameraState)へ戻す。エンジンは C# を知らない:
+		// C#(Blueprint 相当)はカメラエンティティの transform を動かすだけ、ここはそれを読むだけ。
+		if (ViewportContext* mainContext{ _viewports.get(_mainViewportId) })
+		{
+			if (g_useGameCamera && ResolveActiveCamera(_world, _gameCamera))
+			{
+				mainContext->SetCamera(&_gameCamera);
+			}
+			else if (_viewportClient)
+			{
+				mainContext->SetCamera(&_viewportClient->Camera());
+			}
+		}
+
 		// Engine のフレーム番号を各 ViewportContext へ配る(描画=UiApplication::Tick より前)。
 		// 履歴テクスチャのパリティや per-view 定数の frameIndex がこの値を参照する。
 		for (ViewportContext& context : _viewports)
@@ -636,6 +712,30 @@ namespace zen
 			context.SetFrameCount(_frameCount);
 		}
 
+
+		// 自動化: --exec="cmd1;cmd2" を最初のフレームで実行する(CI/スモーク用の起動時コンソール)。
+		if (_frameCount == 1)
+		{
+			if (const std::optional<StringView> exec{ CommandLine::Get().GetOptionValue(u8"exec") })
+			{
+				const char8_t* execData{ exec->data() };
+				const size_t execSize{ exec->size() };
+				size_t begin{ 0 };
+				while (begin < execSize)
+				{
+					size_t end{ begin };
+					while (end < execSize && execData[end] != u8';')
+					{
+						++end;
+					}
+					if (end > begin)
+					{
+						ConsoleRegistry::Get().Execute(StringView{ execData + begin, end - begin });
+					}
+					begin = end + 1;
+				}
+			}
+		}
 
 		// 自動化: 指定フレームでスクリーンショット発行 / 終了(CI・自動チューニング用)。
 		if (_screenshotFrame != 0 && _frameCount == _screenshotFrame)
@@ -741,9 +841,15 @@ namespace zen
 			const Span<const ViewportDrawItem> itemSpan{ items, itemCount };
 			if (UiRenderer* renderer{ UiApplication::GetInstance()->GetRenderer() })
 			{
-				renderer->SetViewportDrawItems(itemSpan);
+				renderer->SetViewportDrawItems(*_mainWindow, itemSpan); // draw item はウィンドウ単位
 			}
 			_clientList.SetDrawItems(itemSpan);
+		}
+
+		// アセットプレビュー窓: カメラ更新+ロード完了の反映(FocusOn)+全面 1 item の発行(自己完結ホスト)。
+		if (_meshPreviewHost)
+		{
+			_meshPreviewHost->UpdateAndDraw(deltaSeconds);
 		}
 
 		// OSメッセージのポンプと描画処理を実行。
@@ -760,6 +866,10 @@ namespace zen
 		if (WorldRenderAttachment* render{ _world.FindWorldSubsystem<WorldRenderAttachment>() })
 		{
 			render->EndFrame();
+		}
+		if (_meshPreviewHost)
+		{
+			_meshPreviewHost->EndFrame(); // プレビュー World の retire も毎フレーム前進(非表示中も安全)
 		}
 
 		// 参照ゼロになった非正本 Resource(CPU データ)の回収。
@@ -825,6 +935,13 @@ namespace zen
 			_scriptHost.reset();
 		}
 
+		// プレビュー窓: listener(生ポインタ)を UiApplication 破棄前に外す(以後の通知防止。
+		// 窓/PreviewScene の破棄はホスト dtor=下の reset)。
+		if (_meshPreviewHost)
+		{
+			_meshPreviewHost->DetachInput();
+		}
+
 		// デバイスより先にUI側(スワップチェーン・リソースプール)を破棄する。
 		// UiSystem(DrawList 所有)は GameUi パスの供給元なので UiApplication(レンダラ)より後に消す。
 		UiApplication::Shutdown();
@@ -836,6 +953,7 @@ namespace zen
 		_world.DetachWorldSubsystem<WorldPhysicsAttachment>();
 
 		// GPU リソース所有者を device(RenderSystem 内)破棄前に解放する。
+		_meshPreviewHost.reset();  // プレビュー窓(PreviewScene の描画添付を ordered detach)
 		_viewports.reset();        // ViewportContext 群(scene/deferred 参照を断つ)
 		// 描画アスペクト(binding→bridge→scene の順で死ぬ=添付物のメンバ順)を device より先に外す。
 		// 取り外し漏れは World dtor の残存 check が捕まえる(契約のコメント運用への逆戻り防止)。

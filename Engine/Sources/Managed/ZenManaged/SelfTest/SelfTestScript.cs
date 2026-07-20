@@ -8,7 +8,7 @@ namespace ZenManaged.SelfTest;
 /// </summary>
 public sealed class SelfTestScript : ZScript
 {
-    public float Speed = 1.0f;
+    [ZnProperty] public float Speed = 1.0f;
 
     public override void OnUpdate(float deltaSeconds)
     {

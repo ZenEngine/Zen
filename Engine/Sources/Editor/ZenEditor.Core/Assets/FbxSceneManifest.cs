@@ -58,12 +58,29 @@ namespace ZenEditor.Core.Assets
         [JsonPropertyName("metallicTextureRelative")] public string MetallicTextureRelative { get; set; } = string.Empty;
     }
 
+    /// <summary>
+    /// ノードのジオメトリ artifact 記述(一時輸送物)。C# は拡張子でなく**この記述**で扱う —
+    /// codec/version は blob 自身の magic/version と突き合わせて検証する。
+    /// </summary>
+    public sealed class FbxSceneGeometry
+    {
+        /// <summary>出力ディレクトリ相対パス(例 "geometry/0000.bin")。Content Browser には現れない。</summary>
+        [JsonPropertyName("file")] public string File { get; set; } = string.Empty;
+
+        /// <summary>"static" / "skinned"。</summary>
+        [JsonPropertyName("kind")] public string Kind { get; set; } = string.Empty;
+
+        [JsonPropertyName("codec")] public string Codec { get; set; } = string.Empty;
+
+        [JsonPropertyName("version")] public int Version { get; set; }
+    }
+
     public sealed class FbxSceneNode
     {
         [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
 
-        /// <summary>ツールが出力した .znasset のファイル名(採用後の仮想パス解決キー)。</summary>
-        [JsonPropertyName("file")] public string File { get; set; } = string.Empty;
+        /// <summary>ジオメトリ artifact(メッシュノードのみ)。最終 .znasset は C# composer が作る。</summary>
+        [JsonPropertyName("geometry")] public FbxSceneGeometry? Geometry { get; set; }
 
         [JsonPropertyName("translation")] public float[] Translation { get; set; } = { 0, 0, 0 };
 
@@ -74,6 +91,11 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>materialSlot 順のマテリアル名(<see cref="FbxSceneManifest.Materials"/> の Name を引く)。</summary>
         [JsonPropertyName("materials")] public List<string> Materials { get; set; } = new();
+
+        [JsonPropertyName("skinned")] public bool Skinned { get; set; }
+
+        /// <summary>skinned 時のスケルトン .znasset ファイル名(ツール出力名=AdoptedAssets のキー)。</summary>
+        [JsonPropertyName("skeleton")] public string Skeleton { get; set; } = string.Empty;
     }
 
     /// <summary>
@@ -95,12 +117,60 @@ namespace ZenEditor.Core.Assets
     }
 
     /// <summary>
-    /// シーンインポート(FBX → メッシュ群 + マニフェスト)の成果。
-    /// <see cref="AdoptedAssets"/> はツール出力ファイル名 → 採用後の仮想パス。
+    /// シーンインポート(FBX → geometry artifact 群 + skeleton/clip .znasset + マニフェスト)の成果。
+    /// <see cref="AdoptedAssets"/> はツール出力ファイル名 → 採用後の仮想パス(skeleton/clip のみ。
+    /// メッシュは C# composer が組む)。**一時ディレクトリを compose 完了まで保持**するため IDisposable —
+    /// 呼び出し側は geometry を読み終えたら Dispose すること(シーン全体を byte[] で保持しない)。
     /// </summary>
-    public sealed class SceneImportOutcome
+    public sealed class SceneImportOutcome : IDisposable
     {
         public FbxSceneManifest? Manifest { get; init; }
         public required IReadOnlyDictionary<string, string> AdoptedAssets { get; init; }
+
+        /// <summary>ツール出力の一時ディレクトリ(geometry artifact の親)。Dispose で削除。</summary>
+        public required string TempDirectory { get; init; }
+
+        private const uint GeometryMagic = 0x49474D5Au; // 'ZMGI'(ImportedMeshGeometry)
+        private const int GeometryVersion = 1;
+
+        /// <summary>
+        /// geometry artifact を 1 メッシュぶん読む。manifest 記述(codec/version/kind)と
+        /// blob 自身のヘッダを両方検証する(不一致 = false・fail-loud)。
+        /// </summary>
+        public bool TryReadGeometry(FbxSceneGeometry geometry, out byte[] bytes)
+        {
+            bytes = Array.Empty<byte>();
+            if (geometry.Codec != "ImportedMeshGeometry" || geometry.Version != GeometryVersion)
+            {
+                return false;
+            }
+            string path = Path.Combine(TempDirectory, geometry.File);
+            try
+            {
+                bytes = File.ReadAllBytes(path);
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+            if (bytes.Length < 8
+                || BitConverter.ToUInt32(bytes, 0) != GeometryMagic
+                || BitConverter.ToUInt16(bytes, 4) != GeometryVersion)
+            {
+                return false;
+            }
+            ushort kind = BitConverter.ToUInt16(bytes, 6); // 1=static / 2=skinned
+            return geometry.Kind switch
+            {
+                "static" => kind == 1,
+                "skinned" => kind == 2,
+                _ => false,
+            };
+        }
+
+        public void Dispose()
+        {
+            try { Directory.Delete(TempDirectory, recursive: true); } catch (IOException) { }
+        }
     }
 }

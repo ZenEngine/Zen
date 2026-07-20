@@ -9,7 +9,7 @@ namespace zen
 	* `_scriptType` が付いている」という事実だけをエンティティ側に錨として保持し、インスタンスの生成・
 	* Update・破棄は managed 側(ZenManaged の ScriptHost)が行う。結線は ScriptComponentSink
 	* (World 添付)経由で、SceneSync の AttachComponent が未知型名をスクリプト型として routing する。
-	* プロパティの真実は wire の ZTBS blob(managed が適用)であり、本コンポーネントは反映しない。
+	* プロパティの真実は wire の ZTFS v2 blob(managed が適用)であり、本コンポーネントは反映しない。
 	*/
 	ZNCLASS()
 	class ZNENGINE_API ScriptComponent final : public EntityComponent

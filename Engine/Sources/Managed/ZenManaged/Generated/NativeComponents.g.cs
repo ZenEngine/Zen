@@ -35,10 +35,10 @@ public readonly struct AnimationComponent : INativeComponent<AnimationComponent>
     public bool IsValid => Native.HasComponent(Entity.Id, TypeId);
 
     /// <summary>_clip(fieldId=0x934AC758)。不在/型不一致は get=既定値・set=無視。</summary>
-    public AssetRef Clip
+    public ResourceRef Clip
     {
-        get { Native.GetAssetRef(Entity.Id, TypeId, 2471151448u, out AssetRef v); return v; }
-        set => Native.SetAssetRef(Entity.Id, TypeId, 2471151448u, in value);
+        get { Native.GetResourceRef(Entity.Id, TypeId, 2471151448u, out ResourceRef v); return v; }
+        set => Native.SetResourceRef(Entity.Id, TypeId, 2471151448u, in value);
     }
 
     /// <summary>_rate(fieldId=0xC6A25AAC)。不在/型不一致は get=既定値・set=無視。</summary>
@@ -417,10 +417,10 @@ public readonly struct SkinnedMeshComponent : INativeComponent<SkinnedMeshCompon
     // _overrideMaterials(Vector)は未対応のため非公開(String/配列/未知 struct)。
 
     /// <summary>_mesh(fieldId=0x4493DA77)。不在/型不一致は get=既定値・set=無視。</summary>
-    public AssetRef Mesh
+    public ResourceRef Mesh
     {
-        get { Native.GetAssetRef(Entity.Id, TypeId, 1150540407u, out AssetRef v); return v; }
-        set => Native.SetAssetRef(Entity.Id, TypeId, 1150540407u, in value);
+        get { Native.GetResourceRef(Entity.Id, TypeId, 1150540407u, out ResourceRef v); return v; }
+        set => Native.SetResourceRef(Entity.Id, TypeId, 1150540407u, in value);
     }
 }
 
@@ -671,10 +671,10 @@ public readonly struct StaticMeshComponent : INativeComponent<StaticMeshComponen
     // _overrideMaterials(Vector)は未対応のため非公開(String/配列/未知 struct)。
 
     /// <summary>_mesh(fieldId=0x4493DA77)。不在/型不一致は get=既定値・set=無視。</summary>
-    public AssetRef Mesh
+    public ResourceRef Mesh
     {
-        get { Native.GetAssetRef(Entity.Id, TypeId, 1150540407u, out AssetRef v); return v; }
-        set => Native.SetAssetRef(Entity.Id, TypeId, 1150540407u, in value);
+        get { Native.GetResourceRef(Entity.Id, TypeId, 1150540407u, out ResourceRef v); return v; }
+        set => Native.SetResourceRef(Entity.Id, TypeId, 1150540407u, in value);
     }
 }
 

@@ -1,0 +1,24 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
+             x:Class="ZenEditor.App.Views.MeshPreviewView"
+             x:DataType="vm:MeshPreviewViewModel">
+    <Panel Background="#15181A">
+        <!-- ランタイムの第 2 窓(アセットプレビュー)を SetParent 埋め込み。orbit 操作は窓側(ランタイム)。 -->
+        <ui:ExternalHwndHost x:Name="Host" />
+        <StackPanel HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Spacing="6"
+                    IsHitTestVisible="False"
+                    IsVisible="{Binding IsPlaceholderVisible}">
+            <TextBlock Text="MESH PREVIEW"
+                       FontSize="13"
+                       Opacity="0.5"
+                       HorizontalAlignment="Center" />
+            <TextBlock Text="{Binding PlaceholderText}"
+                       Opacity="0.4"
+                       HorizontalAlignment="Center" />
+        </StackPanel>
+    </Panel>
+</UserControl>

@@ -1,11 +1,11 @@
 // texcook: エディタの Texture2DAsset(.znasset)を読み、BC7 圧縮して runtime 用 cooked .znasset を書き出す。
 // 入力の bulk[0](RGBA8 ピクセル)+ guid + W/H を C++ AssetFile で読む。W/H は payload(C# tagged=ZTBS)の
-// SourceData.Width/Height を ParseTaggedBinary で直読みする(以前は「C++ が tagged を読めない」ため CLI で
+// SourceData.Width/Height を ParseFieldTagged で直読みする(以前は「C++ が tagged を読めない」ため CLI で
 // 橋渡ししていたが、ZnAsset に汎用リーダーができたので根本解決。--width/--height は任意 override として残す)。
 #include <ZnCore/Memory/Memory.h>
 #include <ZnTextureCook/TextureProduct.h>
 #include <ZnAsset/AssetFile.h>
-#include <ZnAsset/TaggedBinaryReader.h>
+#include <ZnAsset/FieldTaggedReader.h>
 
 #define CXXOPTS_NO_EXCEPTIONS
 #define CXXOPTS_NO_RTTI
@@ -192,7 +192,7 @@ int main(int argc, char** argv)
 		return 2;
 	}
 
-	// W/H: CLI 指定があれば優先、無ければ payload(tagged=ZTBS)の SourceData.Width/Height を読む。
+	// W/H: CLI 指定があれば優先、無ければ payload(ZTFS v2)の SourceData.Width/Height を読む。
 	uint32_t width{ result.count("width") > 0 ? result["width"].as<uint32_t>() : 0u };
 	uint32_t height{ result.count("height") > 0 ? result["height"].as<uint32_t>() : 0u };
 	if (width == 0u || height == 0u)
@@ -200,10 +200,10 @@ int main(int argc, char** argv)
 		std::vector<std::byte> payload{};
 		if (zen::ReadAssetPayload(AsU8(inPath), *header, payload))
 		{
-			if (const std::optional<zen::TaggedValue> root{ zen::ParseTaggedBinary(
+			if (const std::optional<zen::FieldTaggedValue> root{ zen::ParseFieldTagged(
 					zen::Span<const std::byte>{ payload.data(), payload.size() }) })
 			{
-				if (const zen::TaggedValue* src{ root->Field(u8"SourceData") })
+				if (const zen::FieldTaggedValue* src{ root->Field(u8"SourceData") })
 				{
 					int64_t v{ 0 };
 					if (width == 0u && src->TryGetInt(u8"Width", v)) { width = static_cast<uint32_t>(v); }

@@ -359,7 +359,58 @@ namespace ZenEditor.Core.Assets
             ToBytes(header, ReadOnlySpan<byte>.Empty, new[] { payload.ToArray() });
 
         /// <summary>
-        /// payload がタグ付き('ZTFS'/'ZTBS')= C# で round-trip 可能かを先頭 4B で判定する。
+        /// **ヘッダだけ**差し替えたファイル全体を組み直す(payload/bulk はバイト保存=native opaque でも安全)。
+        /// 用途: import 後の ImportMap/RegistryMeta 追記(例: StaticMesh の slot マテリアル)。
+        /// 呼び出し側は <see cref="TryReadHeader"/> で得た header の Imports/RegistryMeta 等を書き換えて渡す。
+        /// bulk の格納バイト列(コーデック込み)をそのまま運び、オフセットだけ再計算する。
+        /// ContentHash 参照の bulk を持つファイルは非対応(loose ファイル前提)。
+        /// </summary>
+        public static byte[] RebuildWithHeader(string path, AssetFileHeader header)
+        {
+            byte[] payload = ReadPayload(path, header);
+
+            // Thumbnail は遅延読み(TryReadHeader は位置のみ記録)のため、明示的に運ばないと落ちる。
+            if (header.Thumbnail == null && header.ThumbnailLength > 0)
+            {
+                header.Thumbnail = ReadThumbnail(path, header);
+            }
+
+            var storedChunks = new List<(BulkChunkRef Original, byte[] Bytes)>(header.BulkChunks.Count);
+            foreach (BulkChunkRef chunk in header.BulkChunks)
+            {
+                if (chunk.Kind != BulkChunkKind.InlineOffset)
+                {
+                    throw new NotSupportedException(
+                        $"RebuildWithHeader は InlineOffset の bulk のみ対応です: {chunk.Kind}");
+                }
+                storedChunks.Add((chunk, ReadBulkChunk(path, chunk))); // 格納バイト列(デコードしない)
+            }
+
+            // ToBytes(bulk) は Codec/RawSize を上書きするため使わず、同じレイアウトを元 ChunkRef 保存で組む。
+            header.BulkChunks.Clear();
+            for (int i = 0; i < storedChunks.Count; i++)
+            {
+                header.BulkChunks.Add(new BulkChunkRef()); // count 確定(BulkIndex サイズ計算用)
+            }
+            long offset = CalculatePayloadOffset(header) + payload.Length;
+            for (int i = 0; i < storedChunks.Count; i++)
+            {
+                (BulkChunkRef original, byte[] bytes) = storedChunks[i];
+                header.BulkChunks[i] = original with { Offset = (ulong)offset, Size = (ulong)bytes.LongLength };
+                offset += bytes.LongLength;
+            }
+
+            using var stream = new MemoryStream();
+            Write(stream, header, payload);
+            foreach ((_, byte[] bytes) in storedChunks)
+            {
+                stream.Write(bytes, 0, bytes.Length);
+            }
+            return stream.ToArray();
+        }
+
+        /// <summary>
+        /// payload がタグ付き('ZTFS')= C# で round-trip 可能かを先頭 4B で判定する。
         /// false = native writer(Fbx2Asset 等)の opaque payload(C# 再保存は payload/bulk を破壊する)。
         /// </summary>
         public static bool PayloadLooksTagged(string path, AssetFileHeader header)
@@ -379,7 +430,7 @@ namespace ZenEditor.Core.Assets
                 return false;
             }
             uint value = BinaryPrimitives.ReadUInt32LittleEndian(magic);
-            return value is 0x5346545Au or 0x5342545Au; // 'ZTFS' / 'ZTBS'
+            return value == 0x5346545Au; // 'ZTFS'
         }
 
         /// <summary>Payload セクション(props)を読む。<see cref="TryReadHeader"/> が記録した位置を使う。</summary>

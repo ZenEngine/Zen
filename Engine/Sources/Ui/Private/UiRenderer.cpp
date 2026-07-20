@@ -242,6 +242,12 @@ namespace zen
 
 	void UiRenderer::CreateViewport(UiWindow& window)
 	{
+		// 冪等: 再表示(Hide→Show)で二重生成しない(swapchain は窓の寿命で 1 個)。
+		if (_windowToViewport.contains(&window))
+		{
+			return;
+		}
+
 		// UiWindowからSwapChainを作成する。
 		PlatformBaseWindow* platformWindow{ window.GetPlatformWindow() };
 
@@ -255,40 +261,52 @@ namespace zen
 			.height = height,
 			.format = rhi::TextureFormat::B8G8R8A8_Unorm,
 			.windowHandle = platformWindow->GetWindowHandle(),
+			.waitable = window.IsSwapChainWaitable(), // ペーシングゲートはメイン窓 1 本(プレビューは false)
 		};
 
 		_windowToViewport.emplace(&window, _device->CreateSwapChain(swapChainDesc));
 
-		// 最初のウィンドウでImGuiを初期化する。
-		// @TODO: 複数ウィンドウ対応(マルチビューポート)。
+		// 最初のウィンドウがエディタオーバーレイ(ImGui/console/GameUi)を載せる窓になる
+		// (ImGui コンテキストはプロセスに 1 個という実制約。追加ウィンドウは viewport 合成のみ)。
 		if (!_imgui)
 		{
 			_imgui = std::make_unique<ImGuiRenderer>(*_device, platformWindow->GetDpiScale());
+			_overlayWindow = &window;
 		}
 	}
 
-	void UiRenderer::DrawWindows(UiWindow* window)
+	void UiRenderer::BeginFrame()
 	{
 		// MaxFramesInFlight前のフレームのGPU時間を回収する。
 		_profiler->BeginFrame();
+	}
 
+	void UiRenderer::DrawWindow(UiWindow* window)
+	{
 		if (auto iter = _windowToViewport.find(window); iter != _windowToViewport.end())
 		{
-			DrawWindow_RenderThread(iter->second.get());
+			DrawWindow_RenderThread(iter->second.get(), *window);
 
 			// ImGuiが望むカーソル形状をHALウィンドウへ反映する(フレーム構築後に有効)。
-			if (PlatformBaseWindow* platformWindow{ window->GetPlatformWindow() })
+			if (window == _overlayWindow)
 			{
-				platformWindow->SetCursorShape(ToCursorShape(ImGui::GetMouseCursor()));
+				if (PlatformBaseWindow* platformWindow{ window->GetPlatformWindow() })
+				{
+					platformWindow->SetCursorShape(ToCursorShape(ImGui::GetMouseCursor()));
+				}
 			}
 		}
+	}
+
+	void UiRenderer::EndFrame()
+	{
 		_resourcePool->EndFrame();
 	}
 
-	void UiRenderer::SetViewportDrawItems(Span<const ViewportDrawItem> items)
+	void UiRenderer::SetViewportDrawItems(UiWindow& window, Span<const ViewportDrawItem> items)
 	{
 		// リスト順=合成順(先頭が下)。発行側の paint 走査順がそのまま重なり順なので並べ替えない。
-		_viewportDrawItems.assign(items.begin(), items.end());
+		_windowDrawItems[&window].assign(items.begin(), items.end());
 	}
 
 	void UiRenderer::RequestScreenshot(StringView fileName)
@@ -380,12 +398,17 @@ namespace zen
 	}
 
 	void UiRenderer::
-		DrawWindow_RenderThread(rhi::SwapChain* swapChain)
+		DrawWindow_RenderThread(rhi::SwapChain* swapChain, UiWindow& window)
 	{
 		ZEN_PROFILE_ZONE_NAMED("UiRenderer::DrawWindow"); // CPUゾーン(プロファイル有効時のみ)
 
+		// エディタオーバーレイ(ImGui/console/GameUi/screenshot)はオーバーレイ窓のみに載せる。
+		// 追加ウィンドウ(プレビュー等)は viewport 合成だけの同一経路(窓ごとの特例パスを作らない)。
+		const bool overlay{ &window == _overlayWindow && _imgui != nullptr };
+
 		// フレーム生成の先頭で待機可能スワップチェーンのゲートを待つ。
 		// これによりCPUの待ちが「Present内の不定なタイミング」からここへ集約され、ペーシングが均される。
+		// (非 waitable の追加ウィンドウでは no-op=ペーシングゲートはプロセスで 1 本)
 		{
 			ZEN_PROFILE_ZONE_NAMED("WaitFrameLatency");
 			const PlatformInstant waitStart{ PlatformInstant::Now() };
@@ -396,37 +419,40 @@ namespace zen
 		const rhi::TextureHandle backBufferTexture{ swapChain->GetCurrentBackBuffer() };
 		const rhi::TextureDesc& backBufferDesc{ _device->GetTextureDesc(backBufferTexture) };
 
-		// ImGuiのUIを構築する(表示サイズはバックバッファ=物理ピクセル)。
+		if (overlay)
 		{
-			ZEN_PROFILE_ZONE_NAMED("ImGui::NewFrame");
-			_imgui->NewFrame(backBufferDesc.width, backBufferDesc.height);
-		}
-		if (g_cvarStatsFps.Get())
-		{
-			DrawStatsOverlay(*_profiler, backBufferDesc.width, backBufferDesc.height, g_cvarStatsGpu.Get());
-		}
-		if (g_cvarShowDemo.Get())
-		{
-			ImGui::ShowDemoWindow();
-		}
-		if (g_consoleMode != ConsoleDisplayMode::Closed)
-		{
-			bool consoleOpen{ true };
-			_console->Draw(&consoleOpen, g_consoleMode == ConsoleDisplayMode::DrawerTop);
-			if (!consoleOpen)
+			// ImGuiのUIを構築する(表示サイズはバックバッファ=物理ピクセル)。
 			{
-				g_consoleMode = ConsoleDisplayMode::Closed;
+				ZEN_PROFILE_ZONE_NAMED("ImGui::NewFrame");
+				_imgui->NewFrame(backBufferDesc.width, backBufferDesc.height);
 			}
-		}
-		// RenderGraph デバッグパネル(前フレームの Compile スナップショットを表示。今フレームのグラフは
-		// この時点でまだ構築されていない)。ウィンドウは遅延生成(非表示時はメモリも持たない)。
-		if (g_renderGraphDebugOpen)
-		{
-			if (_renderGraphDebug == nullptr)
+			if (g_cvarStatsFps.Get())
 			{
-				_renderGraphDebug = std::make_unique<RenderGraphDebugWindow>();
+				DrawStatsOverlay(*_profiler, backBufferDesc.width, backBufferDesc.height, g_cvarStatsGpu.Get());
 			}
-			_renderGraphDebug->Draw(&g_renderGraphDebugOpen);
+			if (g_cvarShowDemo.Get())
+			{
+				ImGui::ShowDemoWindow();
+			}
+			if (g_consoleMode != ConsoleDisplayMode::Closed)
+			{
+				bool consoleOpen{ true };
+				_console->Draw(&consoleOpen, g_consoleMode == ConsoleDisplayMode::DrawerTop);
+				if (!consoleOpen)
+				{
+					g_consoleMode = ConsoleDisplayMode::Closed;
+				}
+			}
+			// RenderGraph デバッグパネル(前フレームの Compile スナップショットを表示。今フレームのグラフは
+			// この時点でまだ構築されていない)。ウィンドウは遅延生成(非表示時はメモリも持たない)。
+			if (g_renderGraphDebugOpen)
+			{
+				if (_renderGraphDebug == nullptr)
+				{
+					_renderGraphDebug = std::make_unique<RenderGraphDebugWindow>();
+				}
+				_renderGraphDebug->Draw(&g_renderGraphDebugOpen);
+			}
 		}
 
 		RenderGraph renderGraph{ *_device, *_resourcePool, _profiler.get(), _taskSystem };
@@ -465,7 +491,11 @@ namespace zen
 		if (_viewportRegistry != nullptr && _renderSystem != nullptr)
 		{
 			EnsureCompositePipeline();
-			for (const ViewportDrawItem& item : _viewportDrawItems)
+			static const std::vector<ViewportDrawItem> kNoItems{};
+			const auto itemsIter{ _windowDrawItems.find(&window) };
+			const std::vector<ViewportDrawItem>& windowItems{
+				itemsIter != _windowDrawItems.end() ? itemsIter->second : kNoItems };
+			for (const ViewportDrawItem& item : windowItems)
 			{
 				// 描画対象は registry + id で都度解決する(動的再生成しても stale ポインタにならない)。
 				ViewportContext* viewportContext{ _viewportRegistry->get(item.id) };
@@ -520,13 +550,13 @@ namespace zen
 		// ImGui のフレーム確定+動的フォントテクスチャの生成/更新(単一スレッド=構築時)。
 		// GameUi/ImGui 両パスの記録ラムダは描画のみになる(並列記録ワーカーからの
 		// CreateTexture/Submit はデバイスのスレッディング契約違反=間欠クラッシュの原因だった)。
-		if (_imgui != nullptr)
+		if (overlay)
 		{
 			_imgui->PrepareRender();
 		}
 
 		// ゲームUI(ZnUiCore の DrawList)を合成結果へ重ねる(ImGui より先=エディタUIが常に最前面)。
-		if (_gameUiDrawList != nullptr && !_gameUiDrawList->IsEmpty() && _imgui != nullptr)
+		if (overlay && _gameUiDrawList != nullptr && !_gameUiDrawList->IsEmpty() && _imgui != nullptr)
 		{
 			if (_gameUi == nullptr)
 			{
@@ -554,27 +584,31 @@ namespace zen
 				});
 		}
 
-		// ImGuiを最後にバックバッファへ重ねる。
-		struct ImGuiPassData
+		// ImGuiを最後にバックバッファへ重ねる(オーバーレイ窓のみ)。
+		if (overlay)
 		{
-			RGTextureHandle output{};
-		};
-		ImGuiRenderer* imguiRenderer{ _imgui.get() };
-		renderGraph.AddRasterPass<ImGuiPassData>(
-			u8"ImGui",
-			[&](RasterPassBuilder& builder, ImGuiPassData& passData)
+			struct ImGuiPassData
 			{
-				passData.output = builder.UseColorTarget(renderGraph.CreateRTV(composedColor), rhi::RenderTargetAction::Load_Store);
-			},
-			[imguiRenderer](const RenderGraphRegistry& /*registry*/, const ImGuiPassData& /*passData*/, rhi::CommandContext& commandContext)
-			{
-				imguiRenderer->Render(commandContext);
-			});
+				RGTextureHandle output{};
+			};
+			ImGuiRenderer* imguiRenderer{ _imgui.get() };
+			renderGraph.AddRasterPass<ImGuiPassData>(
+				u8"ImGui",
+				[&](RasterPassBuilder& builder, ImGuiPassData& passData)
+				{
+					passData.output = builder.UseColorTarget(renderGraph.CreateRTV(composedColor), rhi::RenderTargetAction::Load_Store);
+				},
+				[imguiRenderer](const RenderGraphRegistry& /*registry*/, const ImGuiPassData& /*passData*/, rhi::CommandContext& commandContext)
+				{
+					imguiRenderer->Render(commandContext);
+				});
+		}
 
 		renderGraph.Compile();
 
 		// デバッグパネル表示中はコンパイル結果をスナップショット(次フレームの ImGui 構築が読む)。
-		if (g_renderGraphDebugOpen && _renderGraphDebug != nullptr)
+		// 対象はオーバーレイ窓のグラフ(追加ウィンドウのグラフで上書きしない)。
+		if (overlay && g_renderGraphDebugOpen && _renderGraphDebug != nullptr)
 		{
 			renderGraph.BuildDebugSnapshot(_renderGraphDebug->Snapshot());
 		}
@@ -595,7 +629,8 @@ namespace zen
 
 		// スクリーンショット要求: グラフ実行後(backbuffer は epilogue で Present 状態)、Present の直前に
 		// 同期コピーで読み戻して PNG 保存する。TakeScreenShot コマンド / --screenshot-frame から要求される。
-		if (_screenshotRequested)
+		// 対象はオーバーレイ窓(=メイン)のみ。
+		if (overlay && _screenshotRequested)
 		{
 			_screenshotRequested = false;
 			CaptureScreenshot(backBufferTexture);

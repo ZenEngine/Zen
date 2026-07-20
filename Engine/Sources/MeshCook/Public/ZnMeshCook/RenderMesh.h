@@ -138,6 +138,9 @@ namespace zen
 		std::vector<StaticMeshMeshletLod> meshletLods; // 先頭が LOD0。1 段のみ = 簡約が収束しないメッシュ
 		// クラスタ LOD DAG(schema v3)。meshlets[] と同 index の並列カル専用配列(空 = DAG 無し)。
 		std::vector<MeshletCullInfo> meshletCullInfo;
+
+		// slot 順の既定マテリアル(cook 引数由来=C# StaticMeshAsset.Materials の永続順。index=materialSlot)。
+		std::vector<Guid> defaultMaterials;
 	};
 
 	/** mesh アセットの型 ID(payload ルート型キー)。 */
@@ -188,6 +191,9 @@ namespace zen
 		ZNPROPERTY(Field = 19) uint32_t meshletVertexChunk{ 0 };
 		ZNPROPERTY(Field = 20) uint32_t meshletTriangleChunk{ 0 };
 		ZNPROPERTY(Field = 21) uint32_t meshletCullInfoChunk{ 0 };
+
+		/** slot 順の既定マテリアル(永続 Materials 順。index = StaticMeshSubMesh.materialSlot)。 */
+		ZNPROPERTY(Field = 22) ProductSpan<Guid> defaultMaterials{};
 	};
 
 	/**

@@ -17,26 +17,25 @@ namespace ZenEditor.Tests
     {
         // C++ 側と同一の定数(FieldTaggedReaderTest.cpp の kGoldenHex と一致させる)。
         private const string GoldenHex =
-            "5A544653010001010101020202F501030302C8030404040000C03F05050800000000000002C00606067A656EE29AA107" +
-            "0910887766554433221100FFEEDDCCBBAA9908080A030201020201030201060907040102010E0A0902DEAD";
+            "5A544653020004426C6F620902DEAD0144050800000000000002C0014604040000C03F04466C6167010101044E6F64650705015802010E074E756D62657273080A03020102020103020106035265660A10887766554433221100FFEEDDCCBBAA99065369676E65640202F501045465787406067A656EE29AA108556E7369676E65640302C803";
 
         private sealed class GoldenFixture
         {
-            [ZField(1)] public bool Flag { get; set; }
-            [ZField(2)] public int Signed { get; set; }
-            [ZField(3)] public uint Unsigned { get; set; }
-            [ZField(4)] public float F { get; set; }
-            [ZField(5)] public double D { get; set; }
-            [ZField(6)] public string Text { get; set; } = string.Empty;
-            [ZField(7)] public AssetId Ref { get; set; }
-            [ZField(8)] public List<int> Numbers { get; set; } = new();
-            [ZField(9)] public Nested? Node { get; set; }
-            [ZField(10)] public byte[] Blob { get; set; } = Array.Empty<byte>();
+            [ZnProperty] public bool Flag { get; set; }
+            [ZnProperty] public int Signed { get; set; }
+            [ZnProperty] public uint Unsigned { get; set; }
+            [ZnProperty] public float F { get; set; }
+            [ZnProperty] public double D { get; set; }
+            [ZnProperty] public string Text { get; set; } = string.Empty;
+            [ZnProperty] public AssetId Ref { get; set; }
+            [ZnProperty] public List<int> Numbers { get; set; } = new();
+            [ZnProperty] public Nested? Node { get; set; }
+            [ZnProperty] public byte[] Blob { get; set; } = Array.Empty<byte>();
         }
 
         private sealed class Nested
         {
-            [ZField(1)] public int X { get; set; }
+            [ZnProperty] public int X { get; set; }
         }
 
         private static GoldenFixture MakeFixture() => new()
@@ -58,7 +57,14 @@ namespace ZenEditor.Tests
         {
             byte[] bytes = new FieldTaggedSerializer().Serialize(MakeFixture(),
                 options: new FieldTaggedSerializerOptions { OmitDefaultValues = false });
-            Assert.Equal(GoldenHex, Convert.ToHexString(bytes));
+            string actual = Convert.ToHexString(bytes);
+            if (actual != GoldenHex)
+            {
+                // 再生成の手掛かり(wire を意図的に変えたときはここから C#/C++ 両 fixture を同時更新)。
+                System.IO.File.WriteAllText(
+                    System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ztfs_golden_actual.txt"), actual);
+            }
+            Assert.Equal(GoldenHex, actual);
         }
 
         [Fact]

@@ -38,6 +38,7 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly IAssetRegistry _registry;
         private readonly IContentStore _content;
         private readonly IAssetManager _manager;
+        private readonly ISceneMeshComposer _meshComposer; // メッシュ最終アセットの組み立て役
         private readonly AssetSerializer _serializer; // 新規 MaterialAsset の書き出し(キャッシュ不関与)
         private readonly ILogService _log;
 
@@ -50,6 +51,7 @@ namespace ZenEditor.App.Plugins.Contributions
             IAssetImportService importService,
             IAssetRegistry registry,
             IContentStore content,
+            ISceneMeshComposer meshComposer,
             IAssetManager manager,
             AssetSerializer serializer,
             ILogService log)
@@ -62,6 +64,7 @@ namespace ZenEditor.App.Plugins.Contributions
             _importService = importService;
             _registry = registry;
             _content = content;
+            _meshComposer = meshComposer;
             _manager = manager;
             _serializer = serializer;
             _log = log;
@@ -126,35 +129,83 @@ namespace ZenEditor.App.Plugins.Contributions
             }
 
             _log.Log(LogLevel.Info, $"Import Into Level: {sourcePath} -> {folderVirtual}", category: "Import");
-            SceneImportOutcome? outcome = await _importService.ImportSceneAsync(folderVirtual, sourcePath);
+            using SceneImportOutcome? outcome = await _importService.ImportSceneAsync(folderVirtual, sourcePath);
             if (outcome is null)
             {
                 _log.Log(LogLevel.Error, $"Import Into Level: import failed for {sourcePath}(インポータ実行または採用に失敗)", category: "Import");
                 return;
             }
 
-            // ツール出力ファイル名 → メッシュ AssetId(GUID は native ツールがヘッダへ焼済み。索引から引く)。
-            var meshIds = new Dictionary<string, AssetId>(StringComparer.OrdinalIgnoreCase);
-            foreach ((string fileName, string virtualPath) in outcome.AdoptedAssets)
-            {
-                if (_registry.TryGetAsset(virtualPath, out AssetRecord record))
-                {
-                    meshIds[fileName] = record.AssetId;
-                }
-            }
-
             FbxSceneManifest? manifest = outcome.Manifest;
             if (manifest is null)
             {
-                return; // 旧ツール等でマニフェストが無い場合はメッシュ採用のみで終了
+                return; // マニフェスト無し = 組み立て不能(ImportSceneAsync 側で弾かれるが防御)
             }
 
-            // ---- 3) テクスチャ解決 → マテリアル復元 → エンティティ生成。 ----
+            // ---- 3) テクスチャ解決 → マテリアル復元 → メッシュ組み立て → エンティティ生成。 ----
+            // 順序が本質: slot 名 → MaterialAsset の対応を知ってからメッシュ(オーサリング型)を組む。
             Dictionary<string, AssetId> materialIds = await CreateMaterialsAsync(manifest, sourcePath, folderVirtual);
+            Dictionary<string, AssetId> meshIds = ComposeMeshAssets(outcome, manifest, materialIds, folderVirtual);
             int entityCount = CreateEntities(manifest, baseName, meshIds, materialIds);
             _log.Log(LogLevel.Info,
                 $"Import Into Level: meshes={meshIds.Count} materials={materialIds.Count} entities={entityCount}",
                 category: "Import");
+        }
+
+        /// <summary>
+        /// メッシュ(オーサリング型)を組み立てる: geometry artifact + slot 名 → MaterialAsset 対応から
+        /// StaticMeshAsset/SkinnedMeshAsset を構築し content へ書く(composer が GUID 採番・
+        /// ImportMap は Visitor 機械生成)。戻り値 = geometry ファイル名 → AssetId(エンティティ生成キー)。
+        /// 1 メッシュずつ読み・組み・解放する(シーン全体を byte[] で保持しない)。
+        /// </summary>
+        private Dictionary<string, AssetId> ComposeMeshAssets(
+            SceneImportOutcome outcome, FbxSceneManifest manifest,
+            Dictionary<string, AssetId> materialIds, string folderVirtual)
+        {
+            var meshIds = new Dictionary<string, AssetId>(StringComparer.OrdinalIgnoreCase);
+            foreach (FbxSceneNode node in manifest.Nodes)
+            {
+                if (node.Geometry == null || meshIds.ContainsKey(node.Geometry.File))
+                {
+                    continue;
+                }
+                if (!outcome.TryReadGeometry(node.Geometry, out byte[] geometry))
+                {
+                    _log.Log(LogLevel.Error,
+                        $"Import Into Level: geometry artifact が読めません: {node.Geometry.File}(codec/version 不一致 or 破損)",
+                        category: "Import");
+                    continue;
+                }
+
+                var slots = new List<(string ImportedName, AssetId Material)>(node.Materials.Count);
+                foreach (string materialName in node.Materials)
+                {
+                    slots.Add((materialName,
+                        materialIds.TryGetValue(materialName, out AssetId materialId) ? materialId : default));
+                }
+
+                // skinned はスケルトン必須(採用済み .znasset を索引から引く)。
+                AssetId skeleton = default;
+                if (node.Skinned
+                    && outcome.AdoptedAssets.TryGetValue(node.Skeleton, out string? skeletonVirtual)
+                    && _registry.TryGetAsset(skeletonVirtual, out AssetRecord skeletonRecord))
+                {
+                    skeleton = skeletonRecord.AssetId;
+                }
+
+                AssetId? id = _meshComposer.ComposeInto(
+                    folderVirtual, node.Name + ".znasset", node.Name, geometry, node.Skinned, skeleton, slots);
+                if (id is { } meshId)
+                {
+                    meshIds[node.Geometry.File] = meshId;
+                }
+                else
+                {
+                    _log.Log(LogLevel.Error,
+                        $"Import Into Level: メッシュ組み立てに失敗: {node.Name}", category: "Import");
+                }
+            }
+            return meshIds;
         }
 
         // ===== マテリアル復元 =====
@@ -400,7 +451,7 @@ namespace ZenEditor.App.Plugins.Contributions
             int childIndex = 0;
             foreach (FbxSceneNode node in manifest.Nodes)
             {
-                if (!meshIds.TryGetValue(node.File, out AssetId meshId))
+                if (node.Geometry == null || !meshIds.TryGetValue(node.Geometry.File, out AssetId meshId))
                 {
                     continue;
                 }
@@ -416,15 +467,10 @@ namespace ZenEditor.App.Plugins.Contributions
                 transform.Values.Fields["_rotation"] = Quat(node.Rotation);
                 transform.Values.Fields["_scale"] = Vec3(node.Scale, 1f);
 
+                // マテリアルは entity へ焼かない: slot 対応はメッシュヘッダ(RegistryMeta.MaterialSlots)が
+                // 真実で、ランタイムはメッシュ既定として自動で貼る。_overrideMaterials は「この entity だけ
+                // 別マテリアル」の差分専用に空けておく(レベル→マテリアルの直接参照も作らない)。
                 meshComponent.Values.Fields["_mesh"] = new ScalarValue(meshId.ToString());
-                var overrides = new ArrayValue();
-                foreach (string materialName in node.Materials)
-                {
-                    // スロット位置は保持する(未解決スロットは空文字 = 既定マテリアル)。
-                    overrides.Items.Add(new ScalarValue(
-                        materialIds.TryGetValue(materialName, out AssetId materialId) ? materialId.ToString() : string.Empty));
-                }
-                meshComponent.Values.Fields["_overrideMaterials"] = overrides;
 
                 var entity = new Entity
                 {

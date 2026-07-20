@@ -103,7 +103,7 @@ namespace ZenEditor.Prefab
             }
             try
             {
-                return (PrefabExtensionData)new TaggedBinarySerializer()
+                return (PrefabExtensionData)new FieldTaggedSerializer()
                     .DeserializeRuntime(data, typeof(PrefabExtensionData));
             }
             catch
@@ -217,7 +217,7 @@ namespace ZenEditor.Prefab
             {
                 data.Instances.Add(CaptureInstance(document, instance));
             }
-            return new TaggedBinarySerializer().SerializeRuntime(data);
+            return new FieldTaggedSerializer().SerializeRuntime(data);
         }
 
         /// <summary>

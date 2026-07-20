@@ -19,8 +19,8 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::MeshProduct> final
 	{
-		static constexpr uint32_t kVersion{ 0x997AD0A7u };
-		static constexpr uint32_t kSize{ 92u };
+		static constexpr uint32_t kVersion{ 0xDA62BAA1u };
+		static constexpr uint32_t kSize{ 100u };
 	};
 	template<> struct ProductTraits<::zen::SkeletonJointProduct> final
 	{
@@ -34,8 +34,8 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::SkinnedMeshProduct> final
 	{
-		static constexpr uint32_t kVersion{ 0xAF7179D8u };
-		static constexpr uint32_t kSize{ 176u };
+		static constexpr uint32_t kVersion{ 0xFF84D024u };
+		static constexpr uint32_t kSize{ 184u };
 	};
 	template<> struct ProductTraits<::zen::StaticMeshMeshletLod> final
 	{

@@ -6,7 +6,7 @@
 #include <ZnEngine/Components/ScriptComponent.h>
 #include <ZnEngine/Scripting/ScriptComponentSink.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
-#include <ZnAsset/TaggedBinaryReader.h>
+#include <ZnAsset/FieldTaggedReader.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Reflection/TypeInfo.h>
@@ -95,28 +95,28 @@ namespace zen
 			}
 		};
 
-		void ApplyTaggedValue(std::byte* dst, const ReflectedTypeDesc& type, const TaggedValue& value);
+		void ApplyTaggedValue(std::byte* dst, const ReflectedTypeDesc& type, const FieldTaggedValue& value);
 
-		// ZTBS(名前キー)のフィールドを reflection(offset)でオブジェクトへ書き込む。型の継承チェーンを辿り、
+		// ZTFS v2(名前キー)のフィールドを reflection(offset)でオブジェクトへ書き込む。型の継承チェーンを辿り、
 		// tagged 側に存在するフィールドだけ適用(欠落=既定のまま・未知=無視。スキーマ進化に強い)。
-		void ApplyTaggedFields(void* object, const TypeInfo& type, const TaggedValue& tagged)
+		void ApplyTaggedFields(void* object, const TypeInfo& type, const FieldTaggedValue& tagged)
 		{
 			for (const TypeInfo* t{ &type }; t != nullptr; t = t->GetSuper())
 			{
 				for (const ReflectedField& field : t->GetFields())
 				{
-					if (const TaggedValue* value{ tagged.Field(field.name) })
+					if (const FieldTaggedValue* value{ tagged.Field(field.name) })
 					{
 						std::byte* dst{ static_cast<std::byte*>(object) + field.offset };
 						if (field.type.kind == ReflectedKind::Vector)
 						{
 							// Array = count と要素列。位置が意味を持つ(index=materialSlot 等)ので長さごと反映し、
 							// Null 要素(エディタの「参照なし」スロット)は既定構築のまま触らない。
-							if (value->Kind() != TaggedKind::Array || field.vectorResizeFn == nullptr)
+							if (value->Wire() != FieldWire::Array || field.vectorResizeFn == nullptr)
 							{
 								continue;
 							}
-							const std::vector<TaggedValue>& items{ value->Items() };
+							const std::vector<FieldTaggedValue>& items{ value->Items() };
 							field.vectorResizeFn(dst, items.size());
 							std::byte* elements{ static_cast<std::byte*>(field.vectorDataFn(dst)) };
 							for (size_t i{ 0 }; i < items.size(); ++i)
@@ -137,7 +137,7 @@ namespace zen
 		}
 
 		// 型記述(ReflectedTypeDesc)に従って値1個を書き込む。**フィールド自身と配列要素の両方がこの1関数を通る**。
-		void ApplyTaggedValue(std::byte* dst, const ReflectedTypeDesc& type, const TaggedValue& value)
+		void ApplyTaggedValue(std::byte* dst, const ReflectedTypeDesc& type, const FieldTaggedValue& value)
 		{
 			switch (type.kind)
 			{
@@ -183,7 +183,7 @@ namespace zen
 			}
 			case ReflectedKind::ResourceRef:
 			{
-				// wire 表現は Object{low,high}(C++ Guid に文字列 parse が無いため)。
+				// wire 表現は AssetRef(16B = Low/High)。
 				// TResourcePtr は所有(参照カウント)ハンドルなので、生 memcpy でなく型付き代入フック
 				// (resourceAssignFn = SetAssetId)を通す(guid 変更時は旧参照を解放して未解決化・
 				// 同一 guid は no-op で解決済みキャッシュを壊さない)。AttachComponent は upsert なので
@@ -191,8 +191,7 @@ namespace zen
 				ZEN_CHECK(type.resourceAssignFn != nullptr);
 				uint64_t low{ 0 };
 				uint64_t high{ 0 };
-				(void)value.TryGetUInt(u8"low", low);
-				(void)value.TryGetUInt(u8"high", high);
+				(void)value.TryGetAssetRef(low, high);
 				type.resourceAssignFn(dst, Guid{ low, high });
 				break;
 			}
@@ -274,7 +273,7 @@ namespace zen
 			}
 			break;
 		}
-		case 7: // AttachComponent: [u64 entityId][string typeName][i32 blobLen][blob=ZTBS full doc]
+		case 7: // AttachComponent: [u64 entityId][string typeName][i32 blobLen][blob=ZTFS v2 full doc]
 		{
 			const uint64_t id{ reader.U64() };
 			std::string typeName{ reader.String() };
@@ -406,7 +405,7 @@ namespace zen
 	}
 
 	// エディタの ComponentInstance を native コンポーネントとして具現化する。
-	// typeName → TypeInfo(reflection) → 生成 → ZTBS payload のフィールドを reflection で書き込む。
+	// typeName → TypeInfo(reflection) → 生成 → ZTFS v2 payload のフィールドを reflection で書き込む。
 	// 未知の型/壊れた payload は無視(スキーマずれに寛容=エディタが新しくても落ちない)。
 	void SceneSyncWorldApplier::AttachComponent(uint64_t id, const std::string& typeName, Span<const std::byte> blob)
 	{
@@ -441,7 +440,7 @@ namespace zen
 		{
 			return;
 		}
-		if (const std::optional<TaggedValue> root{ ParseTaggedBinary(blob) })
+		if (const std::optional<FieldTaggedValue> root{ ParseFieldTagged(blob) })
 		{
 			ApplyTaggedFields(component, *type, *root);
 		}
@@ -451,7 +450,7 @@ namespace zen
 	}
 
 	// AttachComponent の script 型経路: 型名が managed スクリプトなら ScriptComponent(アンカー)を upsert し、
-	// managed 側へ通知する(blob=ZTBS はそのまま渡し、復号・適用は managed が行う)。
+	// managed 側へ通知する(blob=ZTFS v2 はそのまま渡し、復号・適用は managed が行う)。
 	void SceneSyncWorldApplier::TryAttachScriptComponent(
 		EntityId nativeId, Entity& entity, const std::string& typeName, Span<const std::byte> blob)
 	{

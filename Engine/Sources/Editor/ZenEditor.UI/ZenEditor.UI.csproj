@@ -12,6 +12,8 @@
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="11.3.0" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <!-- ノードエディタ共通部品(GridBackground / 状態回収ビヘイビア)。 -->
+    <PackageReference Include="NodifyAvalonia" Version="6.6.0" />
   </ItemGroup>
 
   <ItemGroup>

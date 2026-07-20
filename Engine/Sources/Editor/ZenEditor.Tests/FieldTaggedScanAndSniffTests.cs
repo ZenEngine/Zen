@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using Xunit;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Serialization;
@@ -8,63 +7,74 @@ using ZenEditor.Core.Serialization;
 namespace ZenEditor.Tests
 {
     /// <summary>
-    /// AssetSystemV2 N1b: FieldTagged('ZTFS')payload の参照走査(ZTFS の中に入れ子で残る
-    /// コンポーネント値 ZTBS blob まで再帰することの検証)。
+    /// ZTFS v2 payload の参照走査。参照は wire 種別 AssetRef で型として区別されるため、
+    /// ヒューリスティクス(16B Bytes / Guid 文字列)由来の誤検出クラスが存在しないことも固定する。
     /// </summary>
     public sealed class FieldTaggedScanAndSniffTests
     {
-        //--- ZTFS 参照走査 -------------------------------------------------------------------
-
         private sealed class MaterialLike
         {
-            [ZField(1)] public AssetId Direct { get; set; }                     // adapter 16B
-            [ZField(2)] public List<AssetId> Many { get; set; } = new();        // 配列内 adapter
-            [ZField(3)] public string GuidText { get; set; } = string.Empty;    // Guid 文字列(ノードプロパティ形)
-            [ZField(4)] public NodeLike? Node { get; set; }                     // 入れ子 struct
-            [ZField(5)] public byte[] Fields { get; set; } = Array.Empty<byte>(); // 入れ子 ZTBS ブロブ
-            [ZField(6)] public string PlainText { get; set; } = string.Empty;   // 非参照(誤検出しない)
+            [ZnProperty] public AssetId Direct { get; set; }                       // AssetRef
+            [ZnProperty] public List<AssetId> Many { get; set; } = new();          // 配列内 AssetRef
+            [ZnProperty] public AssetId<TextureLikeAsset> Typed { get; set; }      // 型付き参照も AssetRef
+            [ZnProperty] public NodeLike? Node { get; set; }                       // 入れ子 struct
+            [ZnProperty] public byte[] Fields { get; set; } = Array.Empty<byte>(); // 入れ子 ZTFS ブロブ
+            [ZnProperty] public string GuidText { get; set; } = string.Empty;      // Guid 形式でも文字列は参照でない
+            [ZnProperty] public byte[] Opaque { get; set; } = Array.Empty<byte>(); // 16B でも Bytes は参照でない
+        }
+
+        private sealed class TextureLikeAsset : Asset
+        {
         }
 
         private sealed class NodeLike
         {
-            [ZField(1)] public AssetId Texture { get; set; }
-            [ZField(2)] public int EditorX { get; set; }
+            [ZnProperty] public AssetId Texture { get; set; }
+            [ZnProperty] public int EditorX { get; set; }
         }
 
-        // ZTBS ブロブ側(ComponentRecord.Fields 相当)。旧 serializer で書く。
-        private sealed class LegacyComponentLike
+        private sealed class ComponentLike
         {
-            public AssetId Mesh { get; set; }
+            [ZnProperty] public AssetId Mesh { get; set; }
         }
 
         [Fact]
-        public void ScanPayload_FieldTagged_FindsAllReferenceForms()
+        public void ScanPayload_FindsAssetRefsOnly_NoHeuristics()
         {
             AssetId direct = AssetId.New();
             AssetId inList = AssetId.New();
-            AssetId asText = AssetId.New();
+            AssetId typed = AssetId.New();
             AssetId nested = AssetId.New();
             AssetId inBlob = AssetId.New();
+            AssetId asText = AssetId.New();   // 文字列としてだけ現れる → 検出されない
+            AssetId asOpaque = AssetId.New(); // 16B Bytes としてだけ現れる → 検出されない
 
-            byte[] blob = new TaggedBinarySerializer().SerializeRuntime(new LegacyComponentLike { Mesh = inBlob });
+            var opaque = new byte[16];
+            BitConverter.TryWriteBytes(opaque.AsSpan(0, 8), asOpaque.Low);
+            BitConverter.TryWriteBytes(opaque.AsSpan(8, 8), asOpaque.High);
+
+            byte[] blob = new FieldTaggedSerializer().SerializeRuntime(new ComponentLike { Mesh = inBlob });
             byte[] payload = new FieldTaggedSerializer().SerializeRuntime(new MaterialLike
             {
                 Direct = direct,
                 Many = { inList },
-                GuidText = asText.ToString(),
+                Typed = new AssetId<TextureLikeAsset>(typed),
                 Node = new NodeLike { Texture = nested, EditorX = 5 },
                 Fields = blob,
-                PlainText = "not a reference",
+                GuidText = asText.ToString(),
+                Opaque = opaque,
             });
 
             HashSet<AssetId> found = AssetReferenceScanner.ScanPayload(payload);
 
             Assert.Contains(direct, found);
             Assert.Contains(inList, found);
-            Assert.Contains(asText, found);
+            Assert.Contains(typed, found);
             Assert.Contains(nested, found);
-            Assert.Contains(inBlob, found); // ZTFS の中の ZTBS ブロブまで再帰
-            Assert.Equal(5, found.Count);   // PlainText 等からの誤検出なし
+            Assert.Contains(inBlob, found);      // ZTFS の中の ZTFS ブロブまで再帰
+            Assert.DoesNotContain(asText, found);   // 文字列ヒューリスティクスは存在しない
+            Assert.DoesNotContain(asOpaque, found); // 16B Bytes ヒューリスティクスは存在しない
+            Assert.Equal(5, found.Count);
         }
     }
 }

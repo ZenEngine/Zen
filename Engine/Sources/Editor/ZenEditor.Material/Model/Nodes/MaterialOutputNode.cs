@@ -1,8 +1,10 @@
 using ZenEditor.Material.Compiler;
+using ZenEditor.Core.Serialization;
 
 namespace ZenEditor.Material.Model.Nodes
 {
     /// <summary>Final material surface output node.</summary>
+    [ZnClass]
     public sealed class MaterialOutputNode : MaterialNode
     {
         public MaterialOutputNode()

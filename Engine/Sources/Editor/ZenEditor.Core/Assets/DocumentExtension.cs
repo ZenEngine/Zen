@@ -10,10 +10,10 @@ namespace ZenEditor.Core.Assets
     public sealed class DocumentExtensionRecord
     {
         /// <summary>拡張の識別子(所有モジュールが決める。例: "prefab")。</summary>
-        [ZField(1)] public string Kind { get; set; } = string.Empty;
+        [ZnProperty] public string Kind { get; set; } = string.Empty;
 
         /// <summary>不透明なペイロード。ZTBS で書けばリファレンスビューアが中の AssetId も拾える。</summary>
-        [ZField(2)] public byte[] Data { get; set; } = Array.Empty<byte>();
+        [ZnProperty] public byte[] Data { get; set; } = Array.Empty<byte>();
     }
 
     /// <summary>

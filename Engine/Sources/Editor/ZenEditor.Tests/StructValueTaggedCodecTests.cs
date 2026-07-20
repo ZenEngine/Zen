@@ -7,9 +7,9 @@ using ZenEditor.Reflection;
 namespace ZenEditor.Tests
 {
     /// <summary>
-    /// <see cref="StructValueTaggedCodec"/>(スキーマ駆動 StructValue ⇄ ZTBS)の検証。
-    /// C++ ランタイムが `ParseTaggedBinary` + reflection で読む wire なので、ZTBS ヘッダ(magic/v2)と
-    /// フィールド名キーの往復、ResourceRef の {low,high} 表現、nested struct を確認する。
+    /// <see cref="StructValueTaggedCodec"/>(スキーマ駆動 StructValue ⇄ ZTFS v2)の検証。
+    /// C++ ランタイムが `ParseFieldTagged` + reflection で読む wire なので、ZTFS ヘッダ(magic/v2)と
+    /// フィールド名キーの往復、ResourceRef の AssetRef 表現、nested struct を確認する。
     /// </summary>
     public sealed class StructValueTaggedCodecTests
     {
@@ -49,7 +49,7 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void Encode_ProducesZtbsDocument_AndRoundTrips()
+        public void Encode_ProducesZtfsDocument_AndRoundTrips()
         {
             TypeRegistry schema = BuildSchema();
             ZnClass cls = schema.FindClass("StaticMeshComponent")!;
@@ -66,11 +66,11 @@ namespace ZenEditor.Tests
 
             byte[] payload = StructValueTaggedCodec.Encode(cls, values, schema);
 
-            // C++ ParseTaggedBinary が読む完全な ZTBS document('ZTBS' magic + version 2)。
+            // C++ ParseFieldTagged が読む完全な ZTFS document('ZTFS' magic + version 2)。
             Assert.True(payload.Length > 6);
             Assert.Equal((byte)'Z', payload[0]);
             Assert.Equal((byte)'T', payload[1]);
-            Assert.Equal((byte)'B', payload[2]);
+            Assert.Equal((byte)'F', payload[2]);
             Assert.Equal((byte)'S', payload[3]);
             Assert.Equal(2, payload[4] | (payload[5] << 8));
 
@@ -82,7 +82,7 @@ namespace ZenEditor.Tests
             Assert.Equal(-2.0, ((ScalarValue)t.Field("_y")!).AsDouble(), 5);
             Assert.Equal(3.25, ((ScalarValue)t.Field("_z")!).AsDouble(), 5);
             Assert.Equal(0.75, ((ScalarValue)restored.Field("_intensity")!).AsDouble(), 5);
-            // ResourceRef は wire 上 {low,high} だが、エディタ表現(guid 文字列)へ戻る。
+            // ResourceRef は wire 上 AssetRef(16B)だが、エディタ表現(guid 文字列)へ戻る。
             Assert.Equal(meshId.ToString(), ((ScalarValue)restored.Field("_mesh")!).AsString());
         }
 

@@ -30,7 +30,7 @@ namespace Zen
             conf.AddPrivateDependency<PhysicsIntegrationProject>(target);
             // 合成ルートが dev content として mesh 資産をロードする(ReadMeshAssetFile / RenderMeshData)。
             conf.AddPrivateDependency<MeshCookProject>(target);
-            // SceneSync の AttachComponent payload(ZTBS)を ParseTaggedBinary で読む。
+            // SceneSync の AttachComponent payload(ZTFS v2)を ParseFieldTagged で読む。
             conf.AddPrivateDependency<AssetProject>(target);
             // 合成ルートが EditorViewportClient(具象)を生成する。EngineLoop は IViewportClient 基底のみ依存。
             conf.AddPrivateDependency<EditorRuntimeProject>(target);

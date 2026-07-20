@@ -35,6 +35,7 @@ namespace zen
 		constexpr int32_t MessageTypePickResult{ static_cast<int32_t>(EditorRuntimeMessageType::PickResult) };
 		constexpr int32_t MessageTypeTransformChanged{ static_cast<int32_t>(EditorRuntimeMessageType::TransformChanged) };
 		constexpr int32_t MessageTypeEditorCommand{ static_cast<int32_t>(EditorRuntimeMessageType::EditorCommand) };
+		constexpr int32_t MessageTypeMeshPreviewReady{ static_cast<int32_t>(EditorRuntimeMessageType::MeshPreviewReady) };
 		constexpr int32_t MaxFrameBytes{ 16 * 1024 * 1024 };
 		// 送信待ちログの上限。溢れたら古い順に捨てる(バックプレッシャ・接続断や遅延で無制限に溜めない)。
 		constexpr size_t MaxOutboundMessages{ 4096 };
@@ -345,6 +346,24 @@ namespace zen
 			Enqueue(std::move(outgoing));
 		}
 
+		void SendMeshPreviewReady(uint64_t sessionId, uint64_t hwnd)
+		{
+			if (!_connected.load(std::memory_order::relaxed))
+			{
+				return; // 未接続はドロップ(ベストエフォート)。
+			}
+
+			// MeshPreviewReady フレーム本文: [u64 sessionId][u64 hwnd](C# 側 TryDecodeMeshPreviewReady と一致)。
+			std::vector<std::byte> payload{};
+			AppendUInt64LE(payload, sessionId);
+			AppendUInt64LE(payload, hwnd);
+
+			EditorRuntimeMessage outgoing{};
+			outgoing.type = MessageTypeMeshPreviewReady;
+			outgoing.payload = std::move(payload);
+			Enqueue(std::move(outgoing));
+		}
+
 		void SendEditorCommand(StringView commandId)
 		{
 			if (!_connected.load(std::memory_order::relaxed) || commandId.Len() == 0)
@@ -583,6 +602,14 @@ namespace zen
 		if (_impl != nullptr)
 		{
 			_impl->SendPickResult(entityId, modifiers);
+		}
+	}
+
+	void EditorLinkSubsystem::SendMeshPreviewReady(const uint64_t sessionId, const uint64_t hwnd)
+	{
+		if (_impl != nullptr)
+		{
+			_impl->SendMeshPreviewReady(sessionId, hwnd);
 		}
 	}
 

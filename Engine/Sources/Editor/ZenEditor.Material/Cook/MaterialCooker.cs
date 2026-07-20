@@ -147,18 +147,13 @@ namespace ZenEditor.Material.Cook
             File.WriteAllBytes(context.OutputPath,
                 AssetFile.ToBytes(header, payload, new[] { paramBlock, dxil, resolveDxil }));
 
-            // 5) cooked が参照するテクスチャを依存として宣言する。cook-on-resolve(SceneSync)がこれを辿って
-            //    依存の RegisterAssetPath も送る(ランタイムの Guid→SRV 解決に必要)。
-            IReadOnlyList<AssetId> dependencies = compiled.Textures
-                .Select(t => t.Texture)
-                .Where(id => id.IsValid)
-                .Distinct()
-                .ToArray();
+            // 依存の手動宣言はしない — AssetCookDriver が product の ImportMap(上で書いた Hard 行)から
+            // 導出する。宣言と封筒の二重管理をここで持たないことが不変条件(ズレ防止)。
             IReadOnlyList<string> warnings = compiled.Diagnostics
                 .Where(d => d.Severity == DiagnosticSeverity.Warning)
                 .Select(d => d.Message)
                 .ToArray();
-            return AssetCookResult.Ok(dependencies, warnings.ToArray());
+            return AssetCookResult.Ok(warnings.ToArray());
         }
 
         /// <summary>

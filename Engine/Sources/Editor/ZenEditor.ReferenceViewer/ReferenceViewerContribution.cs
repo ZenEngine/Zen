@@ -7,6 +7,7 @@ using ZenEditor.ContentBrowser.ViewModels;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
 using ZenEditor.Extensibility;
+using ZenEditor.UI.Services;
 
 namespace ZenEditor.ReferenceViewer
 {
@@ -20,17 +21,20 @@ namespace ZenEditor.ReferenceViewer
         private readonly IMenuService _menus;
         private readonly AssetReferenceService _references;
         private readonly IAssetTypeRegistry _types;
+        private readonly IThumbnailService _thumbnails;
 
         public ReferenceViewerContribution(
             ICommandRegistry commands,
             IMenuService menus,
             AssetReferenceService references,
-            IAssetTypeRegistry types)
+            IAssetTypeRegistry types,
+            IThumbnailService thumbnails)
         {
             _commands = commands;
             _menus = menus;
             _references = references;
             _types = types;
+            _thumbnails = thumbnails;
         }
 
         private static Window? Owner =>
@@ -62,7 +66,7 @@ namespace ZenEditor.ReferenceViewer
 
         private void Open(AssetId id)
         {
-            var vm = new ReferenceViewerViewModel(_references, _types);
+            var vm = new ReferenceViewerViewModel(_references, _types, _thumbnails);
             var window = new ReferenceViewerWindow { DataContext = vm };
             window.Show(Owner!);
             _ = vm.SetTargetAsync(id);

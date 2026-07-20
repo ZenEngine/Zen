@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
 
 namespace ZenEditor.Core.Assets
@@ -9,19 +11,94 @@ namespace ZenEditor.Core.Assets
     /// クッカー1個を実行する共通ドライバ(in-proc は直接呼び、external はプロセス起動して待つ)。
     /// CLI の cook コマンドと SceneSync の cook-on-resolve(<c>AssetPathResolver</c>)が共用する。
     /// 出力の命名/配置(<see cref="AssetCookContext.OutputPath"/>)は呼び出し側の責務。
+    ///
+    /// **product 封筒の一元処理**: cooker の責務は payload/bulk のみ。エンベロープの参照情報は
+    /// cook 成功後にドライバが source から機械転写する(ImportMap[EditorOnly 除去]・RegistryMeta)。
+    /// 依存(<see cref="AssetCookResult.Dependencies"/>)も product の ImportMap(Hard)から導出する —
+    /// 「ReferenceViewer が見る依存 = ランタイムが辿る依存」の不変条件をここ 1 箇所で強制する。
     /// </summary>
     public static class AssetCookDriver
     {
+        /// <summary>
+        /// 封筒処理の版。変えると全 cooked product が再 cook される(StaticKey に混ぜる)。
+        /// </summary>
+        public const string EnvelopeVersion = "envelope:2"; // 2 = RegistryMeta/payload が ZTFS v2(名前キー)
+
         /// <param name="log">
         /// 外部ツールの stdout/stderr を1行ずつ受け取る(任意)。エディタの Output Log や CLI コンソールへ流す用途。
         /// in-proc クッカーは出力を持たないので呼ばれない。
         /// </param>
-        public static AssetCookResult Cook(IAssetCooker cooker, AssetCookContext context, Action<string>? log = null) => cooker switch
+        public static AssetCookResult Cook(IAssetCooker cooker, AssetCookContext context, Action<string>? log = null)
         {
-            IInProcessAssetCooker inProc => inProc.Cook(context),
-            IExternalAssetCooker external => RunExternal(external.BuildCommand(context), context.OutputPath, log),
-            _ => AssetCookResult.Fail($"Cooker '{cooker.GetType().Name}' implements neither in-process nor external."),
-        };
+            AssetCookResult result = cooker switch
+            {
+                IInProcessAssetCooker inProc => inProc.Cook(context),
+                IExternalAssetCooker external => RunExternal(external.BuildCommand(context), context.OutputPath, log),
+                _ => AssetCookResult.Fail($"Cooker '{cooker.GetType().Name}' implements neither in-process nor external."),
+            };
+            return result.Success ? PublishEnvelope(context, result, log) : result;
+        }
+
+        /// <summary>
+        /// source → product へ封筒(ImportMap/RegistryMeta)を機械転写し、依存を product から導出する。
+        /// product が ZNAS でない(封筒を持たない出力)場合はそのまま通す。
+        /// </summary>
+        private static AssetCookResult PublishEnvelope(
+            AssetCookContext context, AssetCookResult result, Action<string>? log)
+        {
+            try
+            {
+                if (!AssetFile.TryReadHeader(context.AssetFilePath, out AssetFileHeader source)
+                    || !AssetFile.TryReadHeader(context.OutputPath, out AssetFileHeader product))
+                {
+                    return result;
+                }
+
+                // ImportMap: source の実行時参照(EditorOnly 除去)を product へ合流。cooker が自分で
+                // 書いた行(例: material → 生成時に確定するテクスチャ)が優先で、source 行は不足分だけ足す。
+                bool changed = false;
+                var seen = new HashSet<AssetId>(product.Imports.Select(import => import.Id));
+                foreach (AssetImport import in source.Imports)
+                {
+                    if (import.Kind == AssetRefKind.EditorOnly || !import.Id.IsValid)
+                    {
+                        continue; // EditorOnly は shipping の product に出さない(設計 §2)
+                    }
+                    if (seen.Add(import.Id))
+                    {
+                        product.Imports.Add(import);
+                        changed = true;
+                    }
+                }
+
+                // RegistryMeta(名前・MaterialSlots 等の browse/対応表): cooker が書かなければ source を転写。
+                if (product.RegistryMeta is not { Length: > 0 } && source.RegistryMeta is { Length: > 0 })
+                {
+                    product.RegistryMeta = source.RegistryMeta;
+                    changed = true;
+                }
+
+                if (changed)
+                {
+                    File.WriteAllBytes(context.OutputPath, AssetFile.RebuildWithHeader(context.OutputPath, product));
+                }
+
+                // 依存 = product ImportMap の Hard(導出)∪ cooker の手動宣言(移行期の互換。将来は廃止)。
+                AssetId[] dependencies = product.Imports
+                    .Where(import => import.Kind == AssetRefKind.Hard && import.Id.IsValid)
+                    .Select(import => import.Id)
+                    .Union(result.Dependencies)
+                    .Distinct()
+                    .ToArray();
+                return new AssetCookResult { Warnings = result.Warnings, Dependencies = dependencies };
+            }
+            catch (Exception ex)
+            {
+                // 封筒転写の失敗で cook 自体は殺さない(旧挙動と同じ product は出ている)。ただし黙らせない。
+                log?.Invoke($"[cook] product envelope publish failed for {context.OutputPath}: {ex.Message}");
+                return result;
+            }
+        }
 
         // 外部ツールを起動して焼く。成否は exit code + 出力ファイルの存在で判定する。
         // 黒いコンソール窓を出さない(CreateNoWindow)。stdout/stderr は exit 前から非同期で排出し

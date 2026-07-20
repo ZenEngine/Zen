@@ -119,8 +119,8 @@ namespace ZenEditor.Tests
                 EntityDocument doc, LevelAsset level)
             {
                 doc.Session.PrepareForSave();
-                byte[] bytes = new TaggedBinarySerializer().SerializeRuntime(level);
-                var loaded = (LevelAsset)new TaggedBinarySerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
+                byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(level);
+                var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
                 LevelPersistence.Hydrate(loaded, Factory);
                 PrefabLevelExtension ext = NewExtension();
                 return (new EntityDocument(loaded, new UndoService(), new[] { ext }), loaded, ext);
@@ -261,7 +261,7 @@ namespace ZenEditor.Tests
             outer.Extensions.Add(new DocumentExtensionRecord
             {
                 Kind = PrefabLevelExtension.ExtensionKind,
-                Data = new TaggedBinarySerializer().SerializeRuntime(
+                Data = new FieldTaggedSerializer().SerializeRuntime(
                     new PrefabExtensionData { Instances = { nested } }),
             });
             var outerId = new AssetId(2, 0);
@@ -299,7 +299,7 @@ namespace ZenEditor.Tests
             self.Extensions.Add(new DocumentExtensionRecord
             {
                 Kind = PrefabLevelExtension.ExtensionKind,
-                Data = new TaggedBinarySerializer().SerializeRuntime(new PrefabExtensionData
+                Data = new FieldTaggedSerializer().SerializeRuntime(new PrefabExtensionData
                 {
                     Instances =
                     {

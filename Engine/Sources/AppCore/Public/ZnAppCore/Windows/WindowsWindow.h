@@ -18,6 +18,8 @@ namespace zen
         }
 
         void Show() override;
+        void Hide() override;
+        [[nodiscard]] bool IsVisibleOnScreen() const override;
         void* GetWindowHandle() const noexcept override
         {
             return _windowHandle;

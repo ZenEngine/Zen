@@ -30,6 +30,8 @@ namespace zen
 
 		EngineLoop engineLoop{};
 		engineLoop.SetViewportClient(CreateEditorViewportClient());
+		// アセットプレビュー窓の視点(orbit)。具象は合成ルートが知る=SetViewportClient と同じ層分離。
+		engineLoop.SetPreviewViewportClientFactory([] { return CreateEditorViewportClient(); });
 
 		ModuleManager& moduleManager{ ModuleManager::Get() };
 		if (!moduleManager.LoadModule(u8"Project"))
@@ -53,6 +55,29 @@ namespace zen
 			engineLoop.GetRenderSystem(), renderBinding,
 			engineLoop.GetViewportClient(), engineLoop.GetTickScheduler());
 		(void)editorEngine.InitializeSubsystems();
+
+		// アセットプレビュー窓の型付き要求(エディタ→ランタイム)と準備完了通知(ランタイム→エディタ)を
+		// 配線する(EditorRuntime は窓の実体を知らず、EngineLoop はエディタリンクを知らない=合成ルートが結ぶ)。
+		if (SceneSyncSubsystem* sync{ editorEngine.GetSubsystem<SceneSyncSubsystem>() })
+		{
+			sync->SetMeshPreviewHandlers(
+				[&engineLoop](const uint64_t sessionId, const uint64_t requestId, const Guid& meshGuid)
+				{
+					engineLoop.RequestMeshPreviewOpen(meshGuid, requestId, sessionId);
+				},
+				[&engineLoop](uint64_t)
+				{
+					engineLoop.RequestMeshPreviewClose();
+				});
+		}
+		if (EditorLinkSubsystem* link{ editorEngine.GetSubsystem<EditorLinkSubsystem>() })
+		{
+			engineLoop.SetMeshPreviewReadyCallback(
+				[link](const uint64_t sessionId, const uint64_t hwnd)
+				{
+					link->SendMeshPreviewReady(sessionId, hwnd);
+				});
+		}
 
 		while (!engineLoop.IsExitRequested())
 		{

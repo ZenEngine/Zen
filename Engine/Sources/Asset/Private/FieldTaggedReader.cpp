@@ -5,7 +5,7 @@ namespace zen
 {
 	namespace
 	{
-		// ZTFS を読むバイトカーソル(little-endian・境界チェック・粘着エラー。TaggedBinaryReader と同形)。
+		// ZTFS を読むバイトカーソル(little-endian・境界チェック・粘着エラー)。
 		struct FieldCursor final
 		{
 			const std::byte* p{ nullptr };
@@ -32,6 +32,7 @@ namespace zen
 			uint8_t U8() noexcept { if (!Need(1)) { return 0; } return static_cast<uint8_t>(*p++); }
 			uint16_t U16() noexcept { uint16_t v{}; Bytes(&v, 2); return v; }
 			uint32_t U32() noexcept { uint32_t v{}; Bytes(&v, 4); return v; }
+			uint64_t U64() noexcept { uint64_t v{}; Bytes(&v, 8); return v; }
 			float F32() noexcept { float v{}; Bytes(&v, 4); return v; }
 			double F64() noexcept { double v{}; Bytes(&v, 8); return v; }
 
@@ -82,6 +83,11 @@ namespace zen
 				v._bytes.assign(c.p, c.end);
 				c.p = c.end;
 				break;
+			case FieldWire::AssetRef:
+				if (c.Remaining() != 16) { c.err = true; break; } // 16B 固定(Low u64 + High u64 LE)
+				v._refLow = c.U64();
+				v._refHigh = c.U64();
+				break;
 			case FieldWire::Struct: Record(c, v); break;
 			case FieldWire::Array:
 			{
@@ -105,28 +111,32 @@ namespace zen
 			}
 		}
 
-		// record = field*(終端はカーソル末尾)。未知 wireType の field は length で skip して保持しない
-		// (C# 側と違い再保存しないので skip でよい)。
+		// record = field*(終端はカーソル末尾)。field は名前キー(v2)。未知 wireType の field は
+		// length で skip して保持しない(C# 側と違い再保存しないので skip でよい)。
 		static void Record(FieldCursor& c, FieldTaggedValue& v)
 		{
 			v._wire = FieldWire::Struct;
 			while (!c.err && c.Remaining() > 0)
 			{
-				const uint64_t fieldId{ c.Var() };
+				const uint64_t nameLength{ c.Var() };
+				if (c.err || c.Remaining() < nameLength) { c.err = true; break; }
+				std::u8string name{ reinterpret_cast<const char8_t*>(c.p), static_cast<size_t>(nameLength) };
+				c.p += static_cast<size_t>(nameLength);
+
 				const FieldWire wire{ static_cast<FieldWire>(c.U8()) };
 				const uint64_t length{ c.Var() };
 				if (c.err || c.Remaining() < length) { c.err = true; break; }
 
 				FieldCursor sub{ Span<const std::byte>{ c.p, static_cast<size_t>(length) } };
 				FieldTaggedValue fv{};
-				if (wire <= FieldWire::Bytes)
+				if (wire <= FieldWire::AssetRef)
 				{
 					Value(sub, wire, fv);
 					if (sub.err) { c.err = true; break; }
 				}
-				// 未知 wire(> Bytes)は skip(fv は Null のまま)。全 field が長さ前置な設計の恩恵。
+				// 未知 wire(> AssetRef)は skip(fv は Null のまま)。全 field が長さ前置な設計の恩恵。
 				c.p += static_cast<size_t>(length);
-				v._fields.emplace_back(static_cast<uint32_t>(fieldId), std::move(fv));
+				v._fields.emplace_back(std::move(name), std::move(fv));
 			}
 		}
 	};
@@ -137,7 +147,7 @@ namespace zen
 		const uint32_t magic{ c.U32() };
 		if (c.err || magic != 0x5346545Au) { return std::nullopt; } // 'ZTFS'
 		const uint16_t version{ c.U16() };
-		if (c.err || version != 1u) { return std::nullopt; }
+		if (c.err || version != 2u) { return std::nullopt; }
 
 		FieldTaggedValue root{};
 		FieldTaggedParser::Record(c, root);

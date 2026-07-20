@@ -16,7 +16,7 @@ namespace zen
 	*
 	* SceneSync の AttachComponent は、native TypeRegistry で解決できない型名をここへ問い合わせ、
 	* スクリプト型なら ScriptComponent(データアンカー)を upsert して通知する。
-	* typeName は managed 型の完全名(UTF-8)、fields は ZTBS blob(managed 側が復号・適用する)。
+	* typeName は managed 型の完全名(UTF-8)、fields は ZTFS v2 blob(managed 側が復号・適用する)。
 	*
 	* さらに <see cref="WorldObserver"/> でもある(実装が World を購読=ScriptComponent の直接
 	* AddComponent/DestroyComponent や World::DestroyEntity でも managed インスタンスが追従する)。
@@ -30,7 +30,7 @@ namespace zen
 		/** typeName が managed 側に存在するスクリプト型か(未接続/未ロード時は false)。 */
 		[[nodiscard]] virtual bool IsScriptType(StringView typeName) const = 0;
 
-		/** attach/プロパティ再送(upsert)。fields は ZTBS full document(空も可)。 */
+		/** attach/プロパティ再送(upsert)。fields は ZTFS v2 full document(空も可)。 */
 		virtual void OnScriptAttached(EntityId entity, StringView typeName, Span<const std::byte> fields) = 0;
 
 		/**

@@ -1,227 +1,172 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using ZenEditor.Core.Assets;
 using ZenEditor.Reflection;
-using Kind = ZenEditor.Core.Serialization.TaggedBinaryFormat.Kind;
+using Wire = ZenEditor.Core.Serialization.FieldTaggedSerializer.Wire;
 
 namespace ZenEditor.Core.Serialization
 {
     /// <summary>
-    /// スキーマ駆動の動的値(<see cref="StructValue"/>)⇄ ZTBS の codec(**ComponentInstance 用**の
-    /// <see cref="TaggedBinaryFormat"/> アダプタ)。wire(magic 'ZTBS'/名前テーブル/Kind/varint/zigzag)は
-    /// <see cref="TaggedBinaryFormat"/> が単一真実源で、本クラスは「C++ reflection スキーマ由来の動的フィールドを
-    /// 歩く」入力モデルだけを担当する。C++ 側は同一の汎用リーダー <c>ParseTaggedBinary</c> +
-    /// reflection(<c>ApplyTaggedFields</c>)で読む。
+    /// スキーマ駆動の動的値(<see cref="StructValue"/>)⇄ **ZTFS v2** の codec(ComponentInstance 用)。
+    /// wire(magic 'ZTFS' v2・名前キー・長さ前置)は <see cref="FieldTaggedSerializer"/> と同一のビット契約で、
+    /// 本クラスは「C++ reflection スキーマ由来の動的フィールドを歩く」入力モデルだけを担当する。
+    /// C++ 側は同一の汎用リーダー <c>ParseFieldTagged</c> + reflection(<c>ApplyTaggedFields</c>)で読む。
     ///
     /// 用途: ①SceneSync <c>AttachComponent</c> の fields payload(エディタ→ランタイム) ②Level 永続化の
     /// ComponentRecord.Fields(保存/読込)。**フィールド名がランタイム reflection との契約**。
     ///
     /// 対応 kind: Bool/Int/Float/Double/String/Enum/Struct(再帰)/Array(要素は同じ型記述で再帰)。
-    /// ResourceRef(<see cref="ZnTypeRef.IsResourceRef"/>)は C++ に Guid 文字列 parse が無いため
-    /// **Object{low: UInt, high: UInt}** で書く(単独フィールドの無効 guid はフィールド省略、
-    /// 配列要素の無効 guid は **Null** = スロット位置を保つ)。
+    /// ResourceRef(<see cref="ZnTypeRef.IsResourceRef"/>)は **Wire.AssetRef(16B Low/High LE)** で書く
+    /// (単独フィールドの無効 guid はフィールド省略、配列要素の無効 guid は **Null** = スロット位置を保つ)。
     /// </summary>
     public static class StructValueTaggedCodec
     {
-        /// <summary>コンポーネントの値バッグを ZTBS の完全な document(1 payload)へ直列化する。</summary>
-        public static byte[] Encode(ZnClass type, StructValue values, TypeRegistry registry) =>
-            TaggedBinaryFormat.WriteDocument((bodyWriter, names) =>
-                WriteObject(bodyWriter, registry.GetAllFields(type), values, registry, names));
+        /// <summary>コンポーネントの値バッグを ZTFS v2 の完全な document(1 payload)へ直列化する。</summary>
+        public static byte[] Encode(ZnClass type, StructValue values, TypeRegistry registry)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream, Encoding.UTF8);
+            FieldTaggedSerializer.WriteDocumentHeader(writer);
+            WriteObject(writer, registry.GetAllFields(type), values, registry);
+            writer.Flush();
+            return stream.ToArray();
+        }
 
-        /// <summary>ZTBS document を読み、スキーマに従って target の値バッグへ上書きする(未知フィールドは skip)。</summary>
+        /// <summary>ZTFS v2 document を読み、スキーマに従って target の値バッグへ上書きする(未知フィールドは skip)。</summary>
         public static void Decode(ReadOnlySpan<byte> data, ZnClass type, StructValue target, TypeRegistry registry)
         {
             using var stream = new MemoryStream(data.ToArray());
             using var reader = new BinaryReader(stream, Encoding.UTF8);
-            string[] names = TaggedBinaryFormat.ReadHeader(reader);
-            ReadObject(reader, registry.GetAllFields(type), target, registry, names);
+            FieldTaggedSerializer.ReadDocumentHeader(reader);
+            ReadObject(reader, stream.Length, registry.GetAllFields(type), target, registry);
         }
 
         // ===== 書き込み =====
 
         private static void WriteObject(
-            BinaryWriter writer, IReadOnlyList<Property> fields, StructValue values,
-            TypeRegistry registry, TaggedBinaryFormat.NameTable names)
+            BinaryWriter writer, IReadOnlyList<Property> fields, StructValue values, TypeRegistry registry)
         {
-            var written = new List<(int NameIndex, byte[] Value)>();
+            var written = new List<(string Name, Wire Wire, byte[] Bytes)>();
             foreach (Property field in fields)
             {
                 if (values.Field(field.Name) is not { } value)
                 {
                     continue;
                 }
-                byte[]? bytes = WriteValueToBytes(field, value, registry, names);
-                if (bytes == null)
+                if (EncodeTypedValue(field.Type, value, registry) is not { } encoded)
                 {
                     continue; // 未対応 kind / 無効 guid はフィールドごと省略(欠落=既定のまま)
                 }
-                written.Add((names.Intern(field.Name), bytes));
+                written.Add((field.Name, encoded.Wire, encoded.Bytes));
             }
-            TaggedBinaryFormat.WriteFields(writer, written);
+            // 決定性: FieldTaggedSerializer と同じく名前 ordinal 昇順。
+            foreach ((string name, Wire wire, byte[] bytes) in written.OrderBy(f => f.Name, StringComparer.Ordinal))
+            {
+                FieldTaggedSerializer.WriteField(writer, name, wire, bytes);
+            }
         }
 
-        private static byte[]? WriteValueToBytes(
-            Property field, PropertyValue value, TypeRegistry registry, TaggedBinaryFormat.NameTable names)
+        /// <summary>型記述(ZnTypeRef)に従って値1個を符号化する。配列要素・struct 入れ子もこの1関数で再帰する。</summary>
+        private static (Wire Wire, byte[] Bytes)? EncodeTypedValue(
+            ZnTypeRef type, PropertyValue? value, TypeRegistry registry)
         {
             using var ms = new MemoryStream();
-            using (var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
-            {
-                if (!WriteTypedValue(w, field.Type, value, registry, names))
-                {
-                    return null;
-                }
-            }
-            return ms.ToArray();
-        }
-
-        /// <summary>型記述(ZnTypeRef)に従って値1個を書く。配列要素・struct 入れ子もこの1関数で再帰する。</summary>
-        private static bool WriteTypedValue(
-            BinaryWriter w, ZnTypeRef type, PropertyValue? value, TypeRegistry registry, TaggedBinaryFormat.NameTable names)
-        {
+            using var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
             switch (type.Kind)
             {
                 case TypeKind.Bool:
-                    w.Write((byte)Kind.Bool);
                     w.Write((value as ScalarValue)?.AsBool() ?? false);
-                    return true;
+                    return Finish(Wire.Bool);
                 case TypeKind.Int:
-                    w.Write((byte)Kind.Int);
-                    TaggedBinaryFormat.WriteZigZag(w, (value as ScalarValue)?.AsInt() ?? 0);
-                    return true;
+                    FieldTaggedSerializer.WriteZigZag(w, (value as ScalarValue)?.AsInt() ?? 0);
+                    return Finish(Wire.VarIntSigned);
                 case TypeKind.Float:
-                    w.Write((byte)Kind.Single);
                     w.Write((float)((value as ScalarValue)?.AsDouble() ?? 0));
-                    return true;
+                    return Finish(Wire.Fixed32);
                 case TypeKind.Double:
-                    w.Write((byte)Kind.Double);
                     w.Write((value as ScalarValue)?.AsDouble() ?? 0);
-                    return true;
+                    return Finish(Wire.Fixed64);
                 case TypeKind.String or TypeKind.Name:
-                    // ResourceRef(アセット参照)は guid 文字列でなく {low,high} で書く(C++ が直接 Guid に読める)。
+                    // ResourceRef(アセット参照)は AssetRef で書く(C++ が 16B を直接 Guid に読める)。
                     // 参照であることは型自身(ZnTypeRef.ResourceTypeId)が知っている=配列要素でも同じ分岐を通る。
                     if (type.IsResourceRef)
                     {
                         if (!AssetId.TryParse((value as ScalarValue)?.AsString(), out AssetId id) || !id.IsValid)
                         {
-                            return false; // 参照なし。単独フィールドは省略、配列要素は Null(呼び出し側が書く)
+                            return null; // 参照なし。単独フィールドは省略、配列要素は Null(呼び出し側が書く)
                         }
-                        w.Write((byte)Kind.Object);
-                        TaggedBinaryFormat.WriteFields(w, new[]
-                        {
-                            (names.Intern("low"), ScalarUInt(id.Low)),
-                            (names.Intern("high"), ScalarUInt(id.High)),
-                        });
-                        return true;
+                        w.Write(id.Low);
+                        w.Write(id.High);
+                        return Finish(Wire.AssetRef);
                     }
-                    w.Write((byte)Kind.String);
-                    w.Write((value as ScalarValue)?.AsString() ?? string.Empty);
-                    return true;
+                    w.Write(Encoding.UTF8.GetBytes((value as ScalarValue)?.AsString() ?? string.Empty));
+                    return Finish(Wire.String);
                 case TypeKind.Enum:
-                    w.Write((byte)Kind.Enum);
-                    TaggedBinaryFormat.WriteZigZag(w, (value as EnumValue)?.Underlying ?? 0);
-                    return true;
+                    FieldTaggedSerializer.WriteZigZag(w, (value as EnumValue)?.Underlying ?? 0);
+                    return Finish(Wire.VarIntSigned);
                 case TypeKind.Struct:
                     if (value is not StructValue nested || type.StructId is not { } structId
                         || registry.FindStruct(structId) is not { } structType)
                     {
-                        return false;
+                        return null;
                     }
-                    w.Write((byte)Kind.Object);
-                    WriteObject(w, structType.Fields, nested, registry, names);
-                    return true;
+                    WriteObject(w, structType.Fields, nested, registry);
+                    return Finish(Wire.Struct);
                 case TypeKind.Array when type.Element is { } elementType:
                 {
-                    // Array = varint count + count×値(タグ付き)。要素が書けない場合(無効 guid 等)は Null を
-                    // 書いて**スロット位置を保つ**(index=materialSlot のような位置意味論を壊さない)。
+                    // Array = varint count + count×[wireType u8][length varint][bytes]。要素が書けない場合
+                    // (無効 guid 等)は Null を書いて**スロット位置を保つ**(index=materialSlot の位置意味論)。
                     var array = value as ArrayValue;
                     int count = array?.Items.Count ?? 0;
-                    w.Write((byte)Kind.Array);
                     w.Write7BitEncodedInt(count);
                     for (int i = 0; i < count; i++)
                     {
-                        using var element = new MemoryStream();
-                        using (var ew = new BinaryWriter(element, Encoding.UTF8, leaveOpen: true))
+                        if (EncodeTypedValue(elementType, array!.Items[i], registry) is { } element)
                         {
-                            if (!WriteTypedValue(ew, elementType, array!.Items[i], registry, names))
-                            {
-                                element.SetLength(0);
-                            }
-                        }
-                        if (element.Length > 0)
-                        {
-                            w.Write(element.ToArray());
+                            w.Write((byte)element.Wire);
+                            w.Write7BitEncodedInt(element.Bytes.Length);
+                            w.Write(element.Bytes);
                         }
                         else
                         {
-                            w.Write((byte)Kind.Null);
+                            w.Write((byte)Wire.Null);
+                            w.Write7BitEncodedInt(0);
                         }
                     }
-                    return true;
+                    return Finish(Wire.Array);
                 }
                 default:
-                    return false; // Object 参照等はコンポーネント未使用のため未対応
+                    return null; // Object 参照等はコンポーネント未使用のため未対応
             }
-        }
 
-        /// <summary>スカラ UInt 値(Kind.UInt + varint)の 1 値バイト列(ResourceRef の low/high 用)。</summary>
-        private static byte[] ScalarUInt(ulong value)
-        {
-            using var ms = new MemoryStream();
-            using (var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
+            (Wire, byte[]) Finish(Wire wire)
             {
-                w.Write((byte)Kind.UInt);
-                TaggedBinaryFormat.WriteVarULong(w, value);
+                w.Flush();
+                return (wire, ms.ToArray());
             }
-            return ms.ToArray();
         }
 
         // ===== 読み込み =====
 
         private static void ReadObject(
-            BinaryReader reader, IReadOnlyList<Property> fields, StructValue target,
-            TypeRegistry registry, string[] names)
+            BinaryReader reader, long endPosition, IReadOnlyList<Property> fields, StructValue target,
+            TypeRegistry registry)
         {
-            TaggedBinaryFormat.ReadFields(reader, (nameIndex, valueBytes) =>
+            while (reader.BaseStream.Position < endPosition)
             {
-                string? name = (uint)nameIndex < (uint)names.Length ? names[nameIndex] : null;
-                Property? field = null;
-                if (name != null)
-                {
-                    foreach (Property candidate in fields)
-                    {
-                        if (candidate.Name == name)
-                        {
-                            field = candidate;
-                            break;
-                        }
-                    }
-                }
+                (string name, Wire wire, byte[] valueBytes) = FieldTaggedSerializer.ReadFieldStrict(reader, endPosition);
+                Property? field = fields.FirstOrDefault(candidate => candidate.Name == name);
                 if (field == null)
                 {
-                    return; // 未知フィールドは skip
+                    continue; // 未知フィールドは skip(スキーマの真実は C++ reflection 側)
                 }
-                try
+                if (ReadTypedValue(wire, valueBytes, field.Type, target.Field(field.Name), registry) is { } value)
                 {
-                    using var vms = new MemoryStream(valueBytes);
-                    using var vr = new BinaryReader(vms, Encoding.UTF8);
-                    ReadValue(vr, field, target, registry, names);
+                    target.Fields[field.Name] = value;
                 }
-                catch
-                {
-                    // 型が変わった等で読めないフィールドは既定のまま(スキーマ進化に寛容)。
-                }
-            });
-        }
-
-        private static void ReadValue(
-            BinaryReader r, Property field, StructValue target, TypeRegistry registry, string[] names)
-        {
-            PropertyValue? existing = target.Field(field.Name);
-            if (ReadTypedValue(r, field.Type, existing, registry, names) is { } value)
-            {
-                target.Fields[field.Name] = value;
             }
         }
 
@@ -230,45 +175,53 @@ namespace ZenEditor.Core.Serialization
         /// kind 不一致/未対応は null(呼び出し側が既定のまま維持)。
         /// </summary>
         private static PropertyValue? ReadTypedValue(
-            BinaryReader r, ZnTypeRef type, PropertyValue? existing, TypeRegistry registry, string[] names)
+            Wire wire, byte[] bytes, ZnTypeRef type, PropertyValue? existing, TypeRegistry registry)
         {
-            var kind = (Kind)r.ReadByte();
+            using var ms = new MemoryStream(bytes);
+            using var r = new BinaryReader(ms, Encoding.UTF8);
             switch (type.Kind)
             {
-                case TypeKind.Bool when kind == Kind.Bool:
+                case TypeKind.Bool when wire == Wire.Bool:
                     return new ScalarValue(r.ReadBoolean());
-                case TypeKind.Int when kind is Kind.Int or Kind.Enum:
-                    return new ScalarValue(TaggedBinaryFormat.ReadZigZag(r));
-                case TypeKind.Float when kind == Kind.Single:
+                case TypeKind.Int when wire == Wire.VarIntSigned:
+                    return new ScalarValue(FieldTaggedSerializer.ReadZigZag(r));
+                case TypeKind.Float when wire == Wire.Fixed32:
                     return new ScalarValue((double)r.ReadSingle());
-                case TypeKind.Double when kind == Kind.Double:
+                case TypeKind.Double when wire == Wire.Fixed64:
                     return new ScalarValue(r.ReadDouble());
-                case TypeKind.String or TypeKind.Name when kind == Kind.Object:
-                    // ResourceRef の {low,high} → guid 文字列に戻す(エディタ内表現)。
-                    return new ScalarValue(ReadResourceRef(r, names).ToString());
-                case TypeKind.String or TypeKind.Name when kind == Kind.String:
-                    return new ScalarValue(r.ReadString());
-                case TypeKind.String or TypeKind.Name when kind == Kind.Null:
+                case TypeKind.String or TypeKind.Name when wire == Wire.AssetRef && bytes.Length == 16:
+                    // ResourceRef の 16B → guid 文字列に戻す(エディタ内表現)。
+                    return new ScalarValue(new AssetId(r.ReadUInt64(), r.ReadUInt64()).ToString());
+                case TypeKind.String or TypeKind.Name when wire == Wire.String:
+                    return new ScalarValue(Encoding.UTF8.GetString(bytes));
+                case TypeKind.String or TypeKind.Name when wire == Wire.Null:
                     // 配列要素の「参照なし」スロット(書き込み側が Null で位置を保った)。
                     return new ScalarValue(string.Empty);
-                case TypeKind.Enum when kind is Kind.Enum or Kind.Int:
-                    return new EnumValue(TaggedBinaryFormat.ReadZigZag(r));
-                case TypeKind.Struct when kind == Kind.Object:
+                case TypeKind.Enum when wire == Wire.VarIntSigned:
+                    return new EnumValue(FieldTaggedSerializer.ReadZigZag(r));
+                case TypeKind.Struct when wire == Wire.Struct:
                     if (type.StructId is { } structId && registry.FindStruct(structId) is { } structType)
                     {
                         var nested = existing as StructValue ?? new StructValue();
-                        ReadObject(r, structType.Fields, nested, registry, names);
+                        ReadObject(r, bytes.Length, structType.Fields, nested, registry);
                         return nested;
                     }
                     return null;
-                case TypeKind.Array when kind == Kind.Array && type.Element is { } elementType:
+                case TypeKind.Array when wire == Wire.Array && type.Element is { } elementType:
                 {
                     int count = r.Read7BitEncodedInt();
                     var array = new ArrayValue();
                     for (int i = 0; i < count; i++)
                     {
+                        var itemWire = (Wire)r.ReadByte();
+                        int itemLength = r.Read7BitEncodedInt();
+                        byte[] itemBytes = r.ReadBytes(itemLength);
+                        if (itemBytes.Length != itemLength)
+                        {
+                            throw new InvalidDataException("ストリームが途中で切れています(配列要素)。");
+                        }
                         // 要素は位置が意味を持つ(index=materialSlot 等)ので、読めない要素も既定値で場所を埋める。
-                        array.Items.Add(ReadTypedValue(r, elementType, null, registry, names)
+                        array.Items.Add(ReadTypedValue(itemWire, itemBytes, elementType, null, registry)
                             ?? new ScalarValue(string.Empty));
                     }
                     return array;
@@ -276,25 +229,6 @@ namespace ZenEditor.Core.Serialization
                 default:
                     return null; // kind 不一致は skip(既定のまま)
             }
-        }
-
-        private static AssetId ReadResourceRef(BinaryReader r, string[] names)
-        {
-            ulong low = 0;
-            ulong high = 0;
-            TaggedBinaryFormat.ReadFields(r, (nameIndex, bytes) =>
-            {
-                string? name = (uint)nameIndex < (uint)names.Length ? names[nameIndex] : null;
-                if (name is not ("low" or "high") || bytes.Length == 0 || bytes[0] != (byte)Kind.UInt)
-                {
-                    return;
-                }
-                using var ms = new MemoryStream(bytes, 1, bytes.Length - 1);
-                using var vr = new BinaryReader(ms);
-                ulong value = TaggedBinaryFormat.ReadVarULong(vr);
-                if (name == "low") { low = value; } else { high = value; }
-            });
-            return new AssetId(low, high);
         }
     }
 }

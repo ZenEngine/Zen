@@ -166,6 +166,8 @@ namespace zen
 			product.meshletVertexChunk = 3;
 			product.meshletTriangleChunk = 4;
 			product.meshletCullInfoChunk = 5;
+			product.defaultMaterials = builder.Append(
+				Span<const Guid>{ mesh.defaultMaterials.data(), mesh.defaultMaterials.size() });
 		}
 		const std::vector<std::byte> payloadBytes{ builder.Finish() };
 		const Span<const std::byte> payload{ payloadBytes.data(), payloadBytes.size() };
@@ -243,6 +245,8 @@ namespace zen
 		outMesh.subMeshes.assign(subMeshes.begin(), subMeshes.end());
 		const Span<const StaticMeshMeshletLod> meshletLods{ view->Resolve(product.meshletLods) };
 		outMesh.meshletLods.assign(meshletLods.begin(), meshletLods.end());
+		const Span<const Guid> defaultMaterials{ view->Resolve(product.defaultMaterials) };
+		outMesh.defaultMaterials.assign(defaultMaterials.begin(), defaultMaterials.end());
 
 		if (!ReadBulkArray(path, *header, product.vertexChunk, product.vertexCount, outMesh.vertices)
 			|| !ReadBulkArray(path, *header, product.indexChunk, product.indexCount, outMesh.indices))

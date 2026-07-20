@@ -1,9 +1,11 @@
 #pragma once
 #include <ZnEngine/EngineApi.h>
+#include <ZnEngine/Assets/AssetId.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Math/Vector3.h>
 #include <memory>
+#include <vector>
 
 namespace zen
 {
@@ -43,9 +45,17 @@ namespace zen
 		[[nodiscard]] const Vector3f& BoundsMin() const { return _boundsMin; }
 		[[nodiscard]] const Vector3f& BoundsMax() const { return _boundsMax; }
 
+		/**
+		* slot 順の既定マテリアル(ヘッダ RegistryMeta.MaterialSlots 由来。未指定 slot は無効 id)。
+		* コンポーネント側の上書き(OverrideMaterials)が無い slot に使う。参照先のロード自体は
+		* ヘッダ ImportMap(Hard)の fan-out が担うため、ここは対応表だけ持つ。
+		*/
+		[[nodiscard]] const std::vector<AssetId>& DefaultMaterials() const noexcept { return _defaultMaterials; }
+
 	private:
 		Vector3f _boundsMin{ 0.0f, 0.0f, 0.0f };
 		Vector3f _boundsMax{ 0.0f, 0.0f, 0.0f };
+		std::vector<AssetId> _defaultMaterials{};
 		std::unique_ptr<RenderMeshData> _mesh{}; // 復号済み CPU データ(保持。GPU 化はブリッジ層)
 	};
 }

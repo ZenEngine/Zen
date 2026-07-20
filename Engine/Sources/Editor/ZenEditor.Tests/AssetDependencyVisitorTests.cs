@@ -15,19 +15,19 @@ namespace ZenEditor.Tests
     {
         private sealed class MaterialLike
         {
-            [ZField(1)] public AssetId Albedo { get; set; }
-            [ZField(2)] public List<AssetId> Layers { get; set; } = new();
-            [ZField(3)] public NodeLike? Node { get; set; }
-            [ZField(4)] public List<NodeLike> Nodes { get; set; } = new();
-            [ZField(5)] public string GuidLooking { get; set; } = string.Empty;
-            [ZField(6)] public byte[] Blob { get; set; } = Array.Empty<byte>();
-            [ZField(7)] public AssetId Unset { get; set; } // Empty は数えない
+            [ZnProperty] public AssetId Albedo { get; set; }
+            [ZnProperty] public List<AssetId> Layers { get; set; } = new();
+            [ZnProperty] public NodeLike? Node { get; set; }
+            [ZnProperty] public List<NodeLike> Nodes { get; set; } = new();
+            [ZnProperty] public string GuidLooking { get; set; } = string.Empty;
+            [ZnProperty] public byte[] Blob { get; set; } = Array.Empty<byte>();
+            [ZnProperty] public AssetId Unset { get; set; } // Empty は数えない
         }
 
         private sealed class NodeLike
         {
-            [ZField(1)] public AssetId Texture { get; set; }
-            [ZField(2)] public int X { get; set; }
+            [ZnProperty] public AssetId Texture { get; set; }
+            [ZnProperty] public int X { get; set; }
         }
 
         [Fact]

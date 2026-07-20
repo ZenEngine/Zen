@@ -1,10 +1,12 @@
 using ZenEditor.Material.Compiler;
+using ZenEditor.Core.Serialization;
 
 namespace ZenEditor.Material.Model.Nodes
 {
     // ===== 二項演算(operator)=====
 
     /// <summary>減算 A - B。</summary>
+    [ZnClass]
     public sealed class SubtractNode : MaterialNode, IMathNode
     {
         private readonly NodePin _a, _b;
@@ -27,6 +29,7 @@ namespace ZenEditor.Material.Model.Nodes
     }
 
     /// <summary>除算 A / B(B 既定 1)。</summary>
+    [ZnClass]
     public sealed class DivideNode : MaterialNode, IMathNode
     {
         private readonly NodePin _a, _b;
@@ -49,6 +52,7 @@ namespace ZenEditor.Material.Model.Nodes
     }
 
     /// <summary>1 - X。</summary>
+    [ZnClass]
     public sealed class OneMinusNode : MaterialNode, IMathNode
     {
         private readonly NodePin _x;
@@ -84,11 +88,17 @@ namespace ZenEditor.Material.Model.Nodes
         }
     }
 
+    [ZnClass]
     public sealed class NormalizeNode : UnaryFunctionNode { protected override string Function => "normalize"; public override string Title => "Normalize"; }
+    [ZnClass]
     public sealed class SaturateNode : UnaryFunctionNode { protected override string Function => "saturate"; public override string Title => "Saturate"; }
+    [ZnClass]
     public sealed class AbsNode : UnaryFunctionNode { protected override string Function => "abs"; public override string Title => "Abs"; }
+    [ZnClass]
     public sealed class FracNode : UnaryFunctionNode { protected override string Function => "frac"; public override string Title => "Frac"; }
+    [ZnClass]
     public sealed class SinNode : UnaryFunctionNode { protected override string Function => "sin"; public override string Title => "Sin"; }
+    [ZnClass]
     public sealed class CosNode : UnaryFunctionNode { protected override string Function => "cos"; public override string Title => "Cos"; }
 
     // ===== 二項組み込み関数 =====
@@ -116,11 +126,15 @@ namespace ZenEditor.Material.Model.Nodes
         }
     }
 
+    [ZnClass]
     public sealed class PowerNode : BinaryFunctionNode { public PowerNode() : base(2f) { } protected override string Function => "pow"; public override string Title => "Power"; }
+    [ZnClass]
     public sealed class MinNode : BinaryFunctionNode { protected override string Function => "min"; public override string Title => "Min"; }
+    [ZnClass]
     public sealed class MaxNode : BinaryFunctionNode { protected override string Function => "max"; public override string Title => "Max"; }
 
     /// <summary>内積。結果は常にスカラ(Float1)。</summary>
+    [ZnClass]
     public sealed class DotNode : BinaryFunctionNode
     {
         protected override string Function => "dot";
@@ -131,6 +145,7 @@ namespace ZenEditor.Material.Model.Nodes
     // ===== 3 入力 =====
 
     /// <summary>線形補間 lerp(A, B, Alpha)。</summary>
+    [ZnClass]
     public sealed class LerpNode : MaterialNode, IMathNode
     {
         private readonly NodePin _a, _b, _t;
@@ -151,6 +166,7 @@ namespace ZenEditor.Material.Model.Nodes
     }
 
     /// <summary>クランプ clamp(X, Min, Max)。</summary>
+    [ZnClass]
     public sealed class ClampNode : MaterialNode, IMathNode
     {
         private readonly NodePin _x, _min, _max;

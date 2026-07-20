@@ -80,6 +80,8 @@ namespace ZenEditor.App
             // ランタイム PID の提供(VS デバッガアタッチ等)を具象非依存の seam として公開する。
             services.AddSingleton<Core.Services.IRuntimeProcessProvider>(sp => sp.GetRequiredService<ViewportService>());
             services.AddSingleton<PlayModeService>(); // シェルフ ▶/■ のスクリプト play/edit(接続時の edit 落とし含む)
+            services.AddSingleton<MeshPreviewService>(); // StaticMesh ダブルクリック → 第 2 窓埋め込みビューア
+            services.AddSingleton<MeshPreviewViewModel>();
             services.AddSingleton<ViewportViewModel>();
             services.AddSingleton<LogPanelViewModel>();
             services.AddSingleton<HistoryPanelViewModel>();

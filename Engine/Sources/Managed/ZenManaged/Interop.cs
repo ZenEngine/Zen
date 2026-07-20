@@ -42,17 +42,17 @@ internal unsafe struct NativeApiTable
     public delegate* unmanaged<ulong, byte*, int> AddScriptComponent;
     public delegate* unmanaged<ulong, byte*, int> RemoveScriptComponent;
     public delegate* unmanaged<ulong, byte*, int> AddComponentByTypeName;
-    // アセット(AssetSystemV2 N3e)。guid は AssetRef の Low/High。
+    // アセット(AssetSystemV2 N3e)。guid は ResourceRef の Low/High。
     public delegate* unmanaged<ulong, ulong, void> LoadAsset;    // 非同期ロード依頼(冪等)
-    public delegate* unmanaged<ulong, ulong, int> GetAssetState; // AssetState(C++ ResourceState と一致)
+    public delegate* unmanaged<ulong, ulong, int> GetResourceState; // ResourceState(C++ ResourceState と一致)
     // コンポーネントフィールドアクセス(型消去 get/set。呼び出し側は schema から生成した型付きアクセサ。
     // id は FNV-1a32=C++ TypeInfo::GetTypeId()/HashReflectedName と同一ハッシュ)。
     public delegate* unmanaged<ulong, uint, int> HasComponent;
     public delegate* unmanaged<ulong, uint, uint, void*, int, int> ComponentGetField;
     public delegate* unmanaged<ulong, uint, uint, void*, int, int> ComponentSetField;
     // ResourceRef(アセット参照)専用(所有ハンドルのため生バイト書き込み禁止=専用経路)。
-    public delegate* unmanaged<ulong, uint, uint, ulong*, ulong*, int> ComponentGetAssetRef;
-    public delegate* unmanaged<ulong, uint, uint, ulong, ulong, int> ComponentSetAssetRef;
+    public delegate* unmanaged<ulong, uint, uint, ulong*, ulong*, int> ComponentGetResourceRef;
+    public delegate* unmanaged<ulong, uint, uint, ulong, ulong, int> ComponentSetResourceRef;
     // cooked Prefab を World へ実体化(戻り値=ルート entity。0=失敗)。pos[3]/rot[4](xyzw)/scale[3]。
     public delegate* unmanaged<ulong, ulong, ulong, float*, float*, float*, ulong> SpawnPrefab;
     // プロファイリング(per-script ゾーン)。IsProfilerActive=0 なら managed 側が呼び出し自体を省く。
@@ -130,16 +130,16 @@ internal static unsafe class Native
         }
     }
 
-    internal static bool GetAssetRef(ulong entityId, uint componentTypeId, uint fieldId, out AssetRef value)
+    internal static bool GetResourceRef(ulong entityId, uint componentTypeId, uint fieldId, out ResourceRef value)
     {
         ulong low = 0, high = 0;
-        bool ok = Api.ComponentGetAssetRef(entityId, componentTypeId, fieldId, &low, &high) != 0;
-        value = new AssetRef { Low = low, High = high };
+        bool ok = Api.ComponentGetResourceRef(entityId, componentTypeId, fieldId, &low, &high) != 0;
+        value = new ResourceRef { Low = low, High = high };
         return ok;
     }
 
-    internal static bool SetAssetRef(ulong entityId, uint componentTypeId, uint fieldId, in AssetRef value)
-        => Api.ComponentSetAssetRef(entityId, componentTypeId, fieldId, value.Low, value.High) != 0;
+    internal static bool SetResourceRef(ulong entityId, uint componentTypeId, uint fieldId, in ResourceRef value)
+        => Api.ComponentSetResourceRef(entityId, componentTypeId, fieldId, value.Low, value.High) != 0;
 
     /// <summary>per-script プロファイルゾーン開始(alloc-free。呼び出し側が IsProfilerActive をキャッシュ済み)。</summary>
     internal static void ProfileScriptBegin(string name)

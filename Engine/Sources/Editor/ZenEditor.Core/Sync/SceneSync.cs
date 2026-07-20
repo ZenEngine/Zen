@@ -45,7 +45,7 @@ namespace ZenEditor.Core.Sync
 
     /// <summary>
     /// エンティティへコンポーネントを付ける(Spawn 後/追加時)。<paramref name="Fields"/> は
-    /// <c>StructValueTaggedCodec</c> が書いた ZTBS の完全 document(フィールド名がランタイム reflection との契約)。
+    /// <c>StructValueTaggedCodec</c> が書いた ZTFS v2 の完全 document(フィールド名がランタイム reflection との契約)。
     /// ランタイムは型名 → TypeInfo → 生成 → reflection でフィールドを適用する。
     /// </summary>
     public sealed record AttachComponentMsg(ChangeStamp Stamp, EntityId Id, string ComponentTypeName, byte[] Fields) : SceneSyncMessage(Stamp);

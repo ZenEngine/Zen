@@ -1389,7 +1389,8 @@ namespace zen
 		// ---- ボリューメトリック雲(r.VolumetricClouds): スカイの上へ premultiplied alpha で合成。 ----
 		// 単位系(km/惑星半径)と太陽はスカイと共有する(スカイ非アクティブ時は既定パラメータ)。
 		const int32_t volumetricCloudsMode{ GCVarVolumetricClouds.Get() };
-		if (!pathTracerActive && volumetricCloudsMode != 0)
+		const bool sceneWantsClouds{ scene == nullptr || scene->VolumetricCloudsEnabled() };
+		if (!pathTracerActive && volumetricCloudsMode != 0 && sceneWantsClouds)
 		{
 			const SkyAtmosphereParams defaultSkyParams{};
 			const SkyAtmosphereParams& skyParams{ scene != nullptr

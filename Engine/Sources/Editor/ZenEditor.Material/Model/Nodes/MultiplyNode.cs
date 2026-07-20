@@ -1,8 +1,10 @@
 using ZenEditor.Material.Compiler;
+using ZenEditor.Core.Serialization;
 
 namespace ZenEditor.Material.Model.Nodes
 {
     /// <summary>2 入力の乗算。</summary>
+    [ZnClass]
     public sealed class MultiplyNode : MaterialNode, IMathNode
     {
         private readonly NodePin _a;

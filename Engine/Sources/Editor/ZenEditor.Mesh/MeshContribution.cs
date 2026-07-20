@@ -22,7 +22,7 @@ namespace ZenEditor.Mesh
                 Type = typeof(StaticMeshAsset),
                 DisplayName = "Static Mesh",
                 // cook は Zen-MeshCookHost.dll(C++ MeshCook)へ P/Invoke で委譲。
-                Cooker = new StaticMeshCooker(),
+                Cooker = new StaticMeshCooker(_types),
                 RuntimeUsesCookedOutput = true,
             });
             _types.RegisterType(new AssetTypeDescriptor
@@ -30,7 +30,7 @@ namespace ZenEditor.Mesh
                 Type = typeof(SkinnedMeshAsset),
                 DisplayName = "Skinned Mesh",
                 // cook = メッシュレット/LOD 生成(Zen-MeshCookHost.dll の ZenCookSkinnedMesh)。
-                Cooker = new SkinnedMeshCooker(),
+                Cooker = new SkinnedMeshCooker(_types),
                 RuntimeUsesCookedOutput = true,
             });
             _types.RegisterType(new AssetTypeDescriptor

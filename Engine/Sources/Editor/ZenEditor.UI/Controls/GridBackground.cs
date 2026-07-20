@@ -2,10 +2,11 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
 
-namespace ZenEditor.MaterialEditor.Views
+namespace ZenEditor.UI.Controls
 {
     /// <summary>
-    /// ノードグラフ背景のグリッド。Nodify はグリッド描画を内蔵しない(GridCellSize はスナップ用)ので自前で描く。
+    /// ノードグラフ背景のグリッド(MaterialEditor / ReferenceViewer 共用)。Nodify はグリッド描画を
+    /// 内蔵しない(GridCellSize はスナップ用)ので自前で描く。
     /// エディタの <c>ViewportLocation</c>/<c>ViewportZoom</c> に追従してパン・ズームする。
     /// </summary>
     public sealed class GridBackground : Control

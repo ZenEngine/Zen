@@ -21,7 +21,7 @@ namespace ZenEditor.Core.Assets
         private List<EntityRecord>? _pendingRecords;   // ロード直後の DTO(Hydrate が実体化するまで保持)
 
         /// <summary>表示名(アウトライナーのルート行に出す)。</summary>
-        [ZField(1)] public string Name { get; set; } = string.Empty;
+        [ZnProperty] public string Name { get; set; } = string.Empty;
 
         /// <summary>直下のエンティティ(実体モデル)。get-only=直列化対象外(直列化は <see cref="Persisted"/>)。</summary>
         public List<Entity> Entities { get; } = new();
@@ -32,7 +32,7 @@ namespace ZenEditor.Core.Assets
         /// ロード時 DTO をそのまま返す=劣化なし)、ロード時は setter が DTO を保留し
         /// <see cref="LevelPersistence.Hydrate"/>(SceneService の open 経路)が実体化する。
         /// </summary>
-        [ZField(2)]
+        [ZnProperty]
         public List<EntityRecord> Persisted
         {
             get => _schema != null ? LevelPersistence.Capture(this, _schema) : _pendingRecords ?? new List<EntityRecord>();
@@ -44,7 +44,7 @@ namespace ZenEditor.Core.Assets
         /// 例: Prefab モジュールが「どの Prefab をどこに置き、何を上書きしたか」をここへ書く。
         /// 読み書きは <see cref="IEntityDocumentExtension"/> の実装が行い、呼び出しは <see cref="EntityDocument"/>。
         /// </summary>
-        [ZField(3)] public List<DocumentExtensionRecord> Extensions { get; set; } = new();
+        [ZnProperty] public List<DocumentExtensionRecord> Extensions { get; set; } = new();
 
         /// <summary>保存時の Capture に使うスキーマを bind する(Hydrate が呼ぶ)。</summary>
         public void BindSchema(TypeRegistry schema) => _schema = schema;

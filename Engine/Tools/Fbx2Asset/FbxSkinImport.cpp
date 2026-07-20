@@ -14,6 +14,7 @@
 //   = **シーングローバル(m)のバインド配置**に一致する。
 //   → スキンエンティティの transform は identity 契約(scene.json の skinned ノードは identity)。
 #include "FbxSkinImport.h"
+#include <ZnMeshCook/ImportedMeshGeometry.h>
 #include "FbxImport.h"
 
 #if ZEN_WITH_FBXSDK
@@ -944,6 +945,16 @@ namespace zen
 			check(clips.empty() || (ReadAnimClipAssetFile(reinterpret_cast<const char8_t*>(clipPath.c_str()), clipBack)
 				&& clipBack.frameCount == clips[0].frameCount
 				&& clipBack.rootMotion.size() == clips[0].rootMotion.size()), "AnimClip 読み戻し");
+
+			// --- import artifact(ImportedMeshGeometry blob)の往復(新 import 経路の契約)---
+			const std::vector<std::byte> geoBlob{ BuildImportedSkinnedMeshGeometry(writeMesh) };
+			SkinnedRenderMeshData geoBack{};
+			check(ParseImportedSkinnedMeshGeometry(
+					Span<const std::byte>{ geoBlob.data(), geoBlob.size() }, geoBack)
+				&& geoBack.base.vertices.size() == writeMesh.base.vertices.size()
+				&& geoBack.weights.size() == writeMesh.weights.size()
+				&& geoBack.inverseBind == writeMesh.inverseBind
+				&& !geoBack.skeletonGuid.IsValid(), "ImportedSkinnedMeshGeometry 往復(skeletonGuid は codec 外)");
 		}
 
 		manager->Destroy();

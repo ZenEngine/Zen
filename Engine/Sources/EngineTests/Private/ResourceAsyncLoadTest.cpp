@@ -264,23 +264,6 @@ namespace
 		EXPECT_TRUE(bad->HasFailures());
 	}
 
-	// 一時診断: 実プロジェクトの再 import 済みメッシュを実ランタイム経路で読む(Sponza 非表示の切り分け)。
-	TEST_F(ResourceAsyncLoadTest, DiagLoadRealSponzaMesh)
-	{
-		const char8_t* real{ u8"E:/Zen/Samples/Sandbox/Assets/Sponza/sponza_00.znasset" };
-		if (!std::filesystem::exists(std::filesystem::path{ real }))
-		{
-			GTEST_SKIP() << "Sponza assets not present";
-		}
-		zen::RegisterEngineResourceTypes(_manager);
-		const zen::AssetId id{ _manager.RegisterAssetFile(real) };
-		ASSERT_TRUE(id.IsValid());
-		const zen::TResourcePtr<zen::ResStaticMesh> mesh{ _manager.LoadSync<zen::ResStaticMesh>(id) };
-		ASSERT_TRUE(mesh.IsValid()) << "state=" << static_cast<int>(_manager.GetState(id));
-		// RenderMeshData は前方宣言(MeshCook 非依存のテストなので中身は見ない)。CPU データの実在だけ確認。
-		ASSERT_NE(mesh->MeshData(), nullptr);
-	}
-
 	TEST_F(ResourceAsyncLoadTest, OnCompletedFiresOnGameThreadPump)
 	{
 		const zen::AssetId guidA{ zen::Guid::Generate() };

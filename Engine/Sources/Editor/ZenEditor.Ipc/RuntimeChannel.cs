@@ -42,6 +42,10 @@ namespace ZenEditor.Ipc
             SetSelection = 8,   // エディタ → ランタイムの選択セット(アウトライン表示対象の entityId 群)。
             TransformChanged = 9, // ランタイム → エディタのギズモ書き戻し(entityId + phase + ローカル TRS)。
             EditorCommand = 10,   // ランタイム → エディタのコマンド転送(payload = UTF-8 のコマンド id。Ctrl+Z 等)。
+            // アセットプレビュー窓(C++ EditorRuntimeMessageType と一致。型付き+ID=文字列コマンド不使用)。
+            OpenMeshPreview = 11,  // エディタ → ランタイム: [u64 sessionId][u64 requestId][u64 guidLow][u64 guidHigh]
+            CloseMeshPreview = 12, // エディタ → ランタイム: [u64 sessionId]
+            MeshPreviewReady = 13, // ランタイム → エディタ: [u64 sessionId][u64 hwnd](埋め込み対象の第 2 窓)
         }
 
         /// <summary>
@@ -118,6 +122,9 @@ namespace ZenEditor.Ipc
         /// 引数は ICommandRegistry のコマンド id(例: "Undo.Undo")。
         /// </summary>
         public event Action<string>? EditorCommandReceived;
+
+        /// <summary>アセットプレビュー窓の準備完了(sessionId, hwnd)。埋め込み(SetParent)対象の第 2 窓。</summary>
+        public event Action<ulong, ulong>? MeshPreviewReadyReceived;
 
         private TcpListener? _listener;
         private NetworkStream? _stream;
@@ -233,6 +240,15 @@ namespace ZenEditor.Ipc
                     if (payload.Length > 0)
                     {
                         EditorCommandReceived?.Invoke(Encoding.UTF8.GetString(payload));
+                    }
+                    break;
+                case MessageType.MeshPreviewReady:
+                    // 本文: [u64 sessionId][u64 hwnd](C++ EditorLink.SendMeshPreviewReady と一致)。
+                    if (payload.Length >= 16)
+                    {
+                        MeshPreviewReadyReceived?.Invoke(
+                            BinaryPrimitives.ReadUInt64LittleEndian(payload.AsSpan(0, 8)),
+                            BinaryPrimitives.ReadUInt64LittleEndian(payload.AsSpan(8, 8)));
                     }
                     break;
             }
@@ -413,6 +429,29 @@ namespace ZenEditor.Ipc
         /// 選択セットをランタイムへ送る(選択アウトラインの表示対象)。本文: [i32 count][u64 entityId]…。
         /// 空リスト = 選択解除。未接続なら何もしない。
         /// </summary>
+        /// <summary>
+        /// アセットプレビュー窓を開いてメッシュを表示する。sessionId=接続エポックごとの採番(古い
+        /// <see cref="MeshPreviewReadyReceived"/> を破棄する鍵)、requestId=単調増加(ランタイムが
+        /// 最新以外のロード完了を破棄する鍵)。未接続なら何もしない。
+        /// </summary>
+        public Task SendOpenMeshPreviewAsync(ulong sessionId, ulong requestId, ulong guidLow, ulong guidHigh)
+        {
+            var payload = new byte[32];
+            BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(0, 8), sessionId);
+            BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(8, 8), requestId);
+            BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(16, 8), guidLow);
+            BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(24, 8), guidHigh);
+            return SendAsync(MessageType.OpenMeshPreview, payload);
+        }
+
+        /// <summary>アセットプレビュー窓を閉じる(ランタイム側は非表示=窓/スワップチェーン保持)。</summary>
+        public Task SendCloseMeshPreviewAsync(ulong sessionId)
+        {
+            var payload = new byte[8];
+            BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(0, 8), sessionId);
+            return SendAsync(MessageType.CloseMeshPreview, payload);
+        }
+
         public Task SendSetSelectionAsync(IReadOnlyList<ulong> entityIds)
         {
             var payload = new byte[4 + entityIds.Count * 8];

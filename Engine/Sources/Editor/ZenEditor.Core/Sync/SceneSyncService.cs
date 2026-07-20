@@ -126,7 +126,7 @@ namespace ZenEditor.Core.Sync
             }
         }
 
-        // ===== コンポーネント随伴(Spawn 直後/追加時)。fields は ZTBS(名前キー)でランタイム reflection が適用 =====
+        // ===== コンポーネント随伴(Spawn 直後/追加時)。fields は ZTFS v2(名前キー)でランタイム reflection が適用 =====
         private void SendComponents(Entity entity)
         {
             foreach (ComponentInstance component in entity.Components)
@@ -195,6 +195,13 @@ namespace ZenEditor.Core.Sync
                 SendAssetPathById(id);
             }
         }
+
+        /// <summary>
+        /// 任意アセット(+依存)のパス登録をランタイムへ保証する(メッシュプレビュー等のシーン外要求)。
+        /// 依存優先(deps-first)・dedupe・非同期 cook はシーン同期と同じ既存キューに乗る。
+        /// 非同期 cook の場合、登録の到着は呼び出しより遅れうる(受け側は再試行で拾う契約)。
+        /// </summary>
+        public void EnsureAssetPathRegistered(AssetId id) => SendAssetPathById(id);
 
         private void SendAssetPathById(AssetId id)
         {

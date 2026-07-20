@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
+using ZenEditor.Core.Serialization;
 using ZenEditor.Material.Compiler;
 
 namespace ZenEditor.Material.Model
@@ -18,16 +20,38 @@ namespace ZenEditor.Material.Model
         private readonly List<NodePin> _outputs = new();
 
         // 詳細パネルの編集対象は public 読み書きプロパティ(opt-out)。識別子と編集座標は除外する。
+        // 直列化は [ZnProperty] オプトイン(ZTFS v2)— node は多相 List<MaterialNode> の実体として
+        // そのまま wire に載る(派生は [ZnClass] + 値プロパティへ [ZnProperty] を付けるだけ)。
         [Browsable(false)]
+        [ZnProperty]
         public string Id { get; init; } = Guid.NewGuid().ToString("N");
 
         public abstract string Title { get; }
 
         [Browsable(false)]
+        [ZnProperty]
         public double EditorX { get; set; }
 
         [Browsable(false)]
+        [ZnProperty]
         public double EditorY { get; set; }
+
+        /// <summary>
+        /// 入力ピン既定値の wire 用ビュー(位置指定)。ピンは ctor 生成のため get=射影 / set=位置写像。
+        /// </summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public List<float> InputDefaults
+        {
+            get => _inputs.Select(p => p.DefaultValue).ToList();
+            set
+            {
+                for (int i = 0; i < value.Count && i < _inputs.Count; i++)
+                {
+                    _inputs[i].DefaultValue = value[i];
+                }
+            }
+        }
 
         public IReadOnlyList<NodePin> Inputs => _inputs;
         public IReadOnlyList<NodePin> Outputs => _outputs;

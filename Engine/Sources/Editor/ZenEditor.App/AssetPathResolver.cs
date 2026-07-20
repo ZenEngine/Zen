@@ -37,6 +37,7 @@ namespace ZenEditor.App
             string OutputPath, IReadOnlyList<AssetId> Dependencies, string StaticKey,
             IReadOnlyList<CookManifest.CookDependencyEntry> SourceDeps);
         private readonly Dictionary<AssetId, CookedEntry> _cooked = new();
+        private readonly HashSet<uint> _warnedSourceRegisteredTypes = new(); // §5 違反警告の型ごと dedupe
         private readonly object _gate = new();
 
         // 同一 AssetId の cook 全体を直列化するロック(AssetSystemV2 §6: 並行 resolve が同じ出力へ
@@ -74,6 +75,7 @@ namespace ZenEditor.App
             var parts = new List<string>
             {
                 "container:2", // ZNAS formatVersion(envelope が変わると全 cooked 無効)
+                AssetCookDriver.EnvelopeVersion, // ドライバの封筒転写の版(変わると全 cooked 無効)
                 "hashver:" + AssetHash.Version, // ハッシュアルゴ/表現の版(変わると全キャッシュ無効)
                 "schema:" + sourceSchemaVersion,
                 "builder:" + (cooker.GetType().FullName ?? cooker.GetType().Name),
@@ -128,10 +130,28 @@ namespace ZenEditor.App
             }
             string sourcePath = Path.GetFullPath(realPath);
 
-            // ランタイムがソースを読める型(メッシュ等)はそのまま登録する(従来経路)。
+            // cooker 未整備の型の暫定フォールバック: source をそのまま登録する。
+            // 設計(§5)は「ランタイムは product しか読まない」なので、ここに来る=違反。黙って通さず
+            // 型ごとに 1 回警告する(スパム防止)。依存はヘッダ ImportMap の Hard 参照を返す
+            // (deps-first 登録の契約は cooked 経路と同じに保つ)。
             if (!TryGetRuntimeCookedDescriptor(record.TypeId, out AssetTypeDescriptor? descriptor))
             {
+                if (_warnedSourceRegisteredTypes.Add(record.TypeId))
+                {
+                    _log.Log(LogLevel.Warning,
+                        $"型 id={record.TypeId:X8} は cooker 未整備のため source を直接ランタイムへ登録します" +
+                        $"(設計 §5 違反の暫定経路): {record.Path}", "Cook", "Editor");
+                }
                 absolutePath = sourcePath;
+                if (AssetFile.TryReadHeader(sourcePath, out AssetFileHeader selfHeader)
+                    && selfHeader.Imports.Count > 0)
+                {
+                    dependencies = selfHeader.Imports
+                        .Where(import => import.Kind == AssetRefKind.Hard && import.Id.IsValid)
+                        .Select(import => import.Id)
+                        .Distinct()
+                        .ToArray();
+                }
                 return true;
             }
 

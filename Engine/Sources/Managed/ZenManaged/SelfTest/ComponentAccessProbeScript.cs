@@ -25,7 +25,7 @@ public sealed class ComponentAccessProbeScript : ZScript
         StaticMeshComponent mesh = Entity.GetComponent<StaticMeshComponent>();
         if (mesh.IsValid && !mesh.Mesh.IsValid)
         {
-            mesh.Mesh = new AssetRef { Low = 0xAB, High = 0xCD };
+            mesh.Mesh = new ResourceRef { Low = 0xAB, High = 0xCD };
         }
     }
 }

@@ -15,6 +15,7 @@ namespace ZenEditor.App.Docking
         private readonly object _historyVm;
         private readonly object _viewportVm;
 
+
         public DockFactory(object outlinerVm, object contentBrowserVm, object detailVm, object logVm, object historyVm, object viewportVm)
         {
             _outlinerVm = outlinerVm;

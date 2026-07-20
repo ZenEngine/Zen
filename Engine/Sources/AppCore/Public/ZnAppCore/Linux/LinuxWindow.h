@@ -16,6 +16,7 @@ namespace zen
 		bool InitializeWindow(const WindowCreateInfo& createInfo);
 
 		void Show() override {}
+		void Hide() override {}
 		[[nodiscard]] void* GetWindowHandle() const noexcept override { return nullptr; }
 
 		void GetClientSize(uint32_t& outWidth, uint32_t& outHeight) const override

@@ -45,6 +45,12 @@ namespace zen
 		_skeletonGuid = mesh->skeletonGuid;
 		_boundsMin = mesh->base.boundsMin;
 		_boundsMax = mesh->base.boundsMax;
+		_defaultMaterials.clear();
+		_defaultMaterials.reserve(mesh->base.defaultMaterials.size());
+		for (const Guid& guid : mesh->base.defaultMaterials)
+		{
+			_defaultMaterials.push_back(AssetId{ guid }); // 未割当 slot は無効 id のまま並びを保つ
+		}
 		_mesh = std::move(mesh);
 		return true;
 	}

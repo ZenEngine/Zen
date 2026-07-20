@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using ZenEditor.Core.Serialization;
@@ -6,17 +7,38 @@ using ZenEditor.Core.Serialization;
 namespace ZenEditor.Core.Assets
 {
     /// <summary>
-    /// ランタイム SkinnedMesh アセット(頂点+メッシュレット+SkinBinding)。実体は native .znasset
-    /// (Fbx2Asset が書き、cook は <see cref="SkinnedMeshCooker"/> → Zen-MeshCookHost.dll)。
-    /// C# 側は型キー/識別のみ(StaticMeshAsset と同形)。
+    /// SkinnedMesh のオーサリングアセット(StaticMeshAsset と同形+Skeleton 参照)。
+    /// source = ZTFS payload(このクラス)+ bulk[0] = ImportedMeshGeometry(skinned)blob。
+    /// **Skeleton はここが真実**(以前は native product 内に隠れ ImportMap から見えなかった)—
+    /// Dependency Visitor が Materials/Skeleton から ImportMap を機械生成し、cook が product へ焼く。
     /// </summary>
     // wire ID は native の kSkinnedMeshAssetTypeId('MSKN'。MeshCook/SkinnedMesh.h)と一致させる。
     [AssetType(0x4E4B534Du)]
-    public sealed class SkinnedMeshAsset : Asset
+    public sealed class SkinnedMeshAsset : Asset, IAssetWithSourceBulk
     {
         [Browsable(false)]
-        [ZField(1)]
+        [ZnProperty]
         public string Name { get; set; } = string.Empty;
+
+        /// <summary>参照するアニメ骨格(SkinBinding の結合先)。cook が product の skeletonGuid へ焼く。</summary>
+        [ZnProperty]
+        public AssetId<SkeletonAsset> Skeleton { get; set; }
+
+        /// <summary>永続マテリアル slot(<see cref="StaticMeshAsset.Materials"/> と同じ規則)。</summary>
+        [ZnProperty]
+        public List<StaticMaterialSlot> Materials { get; set; } = new();
+
+        /// <summary>imported slot index → 永続 Materials index(<see cref="StaticMeshAsset.ImportedMaterialSlotMap"/> と同じ規則)。</summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public List<uint> ImportedMaterialSlotMap { get; set; } = new();
+
+        [Browsable(false)]
+        public AssetBulkData? Geometry { get; set; }
+
+        public AssetBulkData? SourceBulk => Geometry;
+
+        public void AttachSourceBulk(AssetBulkData bulk) => Geometry = bulk;
     }
 
     /// <summary>
@@ -28,7 +50,7 @@ namespace ZenEditor.Core.Assets
     public sealed class SkeletonAsset : Asset
     {
         [Browsable(false)]
-        [ZField(1)]
+        [ZnProperty]
         public string Name { get; set; } = string.Empty;
     }
 
@@ -41,43 +63,42 @@ namespace ZenEditor.Core.Assets
     public sealed class AnimClipAsset : Asset
     {
         [Browsable(false)]
-        [ZField(1)]
+        [ZnProperty]
         public string Name { get; set; } = string.Empty;
     }
 
     /// <summary>
-    /// SkinnedMesh の cook(メッシュレット/LOD 生成)を Zen-MeshCookHost.dll へ委譲する
-    /// インプロセスクッカー(<see cref="StaticMeshCooker"/> と同形)。
+    /// SkinnedMesh の cook を Zen-MeshCookHost.dll へ委譲するインプロセスクッカー
+    /// (<see cref="StaticMeshCooker"/> と同形+Skeleton guid を渡す)。
     /// </summary>
-    internal sealed class SkinnedMeshCooker : IInProcessAssetCooker
+    internal sealed class SkinnedMeshCooker : AssetCooker<SkinnedMeshAsset>
     {
-        public Type AssetType => typeof(SkinnedMeshAsset);
+        public SkinnedMeshCooker(IAssetTypeRegistry types) : base(types) { }
 
-        public string CacheStamp => EngineTools.ToolStamp("Zen-MeshCookHost.dll");
+        public override string CacheStamp => EngineTools.ToolStamp("Zen-MeshCookHost.dll");
 
-        public object? CreateDefaultOptions() => null;
-
-        public AssetCookResult Cook(AssetCookContext context)
+        public override AssetCookResult Cook(SkinnedMeshAsset asset, AssetCookContext context)
         {
             if (!NativeMeshCook.IsAvailable(out string? error))
             {
                 return AssetCookResult.Fail(error!);
             }
-
-            int code = NativeSkinnedMeshCook.ZenCookSkinnedMesh(context.AssetFilePath, context.OutputPath);
+            if (!asset.Skeleton.Value.IsValid)
+            {
+                // Skeleton はオーサリングの必須参照(product へ焼く結合先)。無しは cook 不能=fail-loud。
+                return AssetCookResult.Fail(
+                    $"SkinnedMeshAsset '{context.AssetFilePath}' に Skeleton が設定されていません。");
+            }
+            byte[] materials = MeshCookInterop.GuidBytes(asset.Materials);
+            uint[] slotMap = asset.ImportedMaterialSlotMap.ToArray();
+            int code = NativeMeshCook.ZenCookSkinnedMesh(
+                context.AssetFilePath, context.OutputPath,
+                materials, asset.Materials.Count, slotMap, slotMap.Length,
+                MeshCookInterop.GuidBytes(asset.Skeleton.Value));
             return code == 0
                 ? AssetCookResult.Ok()
                 : AssetCookResult.Fail(
-                    $"ZenCookSkinnedMesh('{context.AssetFilePath}') failed (code {code}).");
+                    $"ZenCookSkinnedMesh('{context.AssetFilePath}') failed ({MeshCookInterop.Describe(code)}).");
         }
-    }
-
-    /// <summary>Zen-MeshCookHost.dll のスキンメッシュ cook エントリ(検索パス準備は NativeMeshCook 側)。</summary>
-    internal static class NativeSkinnedMeshCook
-    {
-        [DllImport("Zen-MeshCookHost.dll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern int ZenCookSkinnedMesh(
-            [MarshalAs(UnmanagedType.LPUTF8Str)] string input,
-            [MarshalAs(UnmanagedType.LPUTF8Str)] string output);
     }
 }

@@ -346,6 +346,8 @@ namespace zen
 			product.quantBoundsMaxY = mesh.quantBoundsMax.GetY();
 			product.quantBoundsMaxZ = mesh.quantBoundsMax.GetZ();
 			product.skinWeightChunk = 6;
+			product.defaultMaterials = builder.Append(
+				Span<const Guid>{ mesh.base.defaultMaterials.data(), mesh.base.defaultMaterials.size() });
 			product.meshletInfluenceJointChunk = 0; // v1 = 無し
 		}
 		const std::vector<std::byte> payloadBytes{ builder.Finish() };
@@ -402,6 +404,8 @@ namespace zen
 		base.meshletLods.assign(meshletLods.begin(), meshletLods.end());
 
 		outMesh.skeletonGuid = product.skeletonGuid;
+		const Span<const Guid> defaultMaterials{ view->Resolve(product.defaultMaterials) };
+		outMesh.base.defaultMaterials.assign(defaultMaterials.begin(), defaultMaterials.end());
 		const Span<const uint64_t> pathHashes{ view->Resolve(product.skinJointPathHashes) };
 		outMesh.skinJointPathHashes.assign(pathHashes.begin(), pathHashes.end());
 		const Span<const float> inverseBind{ view->Resolve(product.inverseBind) };

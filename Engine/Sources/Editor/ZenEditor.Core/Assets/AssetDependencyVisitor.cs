@@ -25,7 +25,7 @@ namespace ZenEditor.Core.Assets
     /// 参照フィールドから ImportMap の元データを機械生成する。**手動の依存申告 API は存在しない**
     /// (実装者は参照フィールドの型を選ぶだけ。型 = RefKind の意味 — アノテーションで別指定しない)。
     ///
-    /// 走査面は FieldTaggedSerializer と同じメンバ表([ZField] 必須・bulk 除外)= wire に載る面と一致。
+    /// 走査面は FieldTaggedSerializer と同じメンバ表([ZnProperty] オプトイン・bulk 除外)= wire に載る面と一致。
     /// v1(N1 時点)の型 → RefKind 規則:
     /// - <see cref="AssetId"/>(直接・配列・ネスト内)→ Hard。Soft/Streaming の専用参照型は N2 で導入。
     /// - byte[] ブロブの中は見ない(型情報が無い)。旧 ZTBS 内包ブロブは AssetReferenceScanner が
@@ -64,6 +64,16 @@ namespace ZenEditor.Core.Assets
                 }
                 return;
             }
+            if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(AssetId<>))
+            {
+                // 型付き参照(AssetId<T>)。Value へメンバ走査で降りない(wire でも AssetRef の葉)。
+                var id = (AssetId)(type.GetProperty(nameof(AssetId<Asset>.Value))!.GetValue(value) ?? AssetId.Empty);
+                if (id != AssetId.Empty && seen.Add(id))
+                {
+                    result.Add(new AssetDependency(id, AssetRefKind.Hard));
+                }
+                return;
+            }
 
             // 葉(プリミティブ・文字列・enum・不透明ブロブ)は参照を持たない。
             if (type.IsPrimitive || type.IsEnum || type == typeof(string) || type == typeof(byte[]))
@@ -85,7 +95,9 @@ namespace ZenEditor.Core.Assets
             {
                 return;
             }
-            foreach (FieldTaggedSerializer.Member member in FieldTaggedSerializer.GetMembers(type))
+            // 多相(宣言型 abstract)は wire と同じく実行時型の面を歩く(派生固有の参照を見逃さない)。
+            Type memberSurface = FieldTaggedSerializer.IsPolymorphicBase(type) ? value.GetType() : type;
+            foreach (FieldTaggedSerializer.Member member in FieldTaggedSerializer.GetMembers(memberSurface))
             {
                 VisitValue(member.Get(value), member.Type, result, seen, visiting);
             }

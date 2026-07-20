@@ -108,8 +108,9 @@ public readonly struct Entity : IEquatable<Entity>
 /// スクリプトコンポーネントの基底。エンティティにハンドル(<see cref="Entity"/>)で紐づき、
 /// ライフサイクルは World イベント直結の 3 つだけ(OnAttach / OnUpdate / OnDetach)。
 /// ディスパッチは managed 内の仮想呼び出し(境界横断はフレームで Update 1 回)。
-/// 派生クラスの public フィールド/プロパティ(bool/int/float/double/string)がエディタの
-/// 詳細パネルに出る(schema 出力=<see cref="SchemaExport"/>、値適用=ZTBS blob)。
+/// 派生クラスの <see cref="ZnPropertyAttribute"/> を付けた public フィールド/プロパティが
+/// エディタの詳細パネルに出る(strict opt-in・C++ の ZNPROPERTY 同等。schema 出力=
+/// <see cref="SchemaExport"/>、値適用=ZTBS blob)。付けない public メンバは純ランタイム。
 /// </summary>
 public abstract class ZScript
 {

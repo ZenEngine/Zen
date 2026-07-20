@@ -17,7 +17,7 @@ static_assert(offsetof(::zen::StaticMeshMeshletLod, meshletOffset) == 0, "produc
 static_assert(offsetof(::zen::StaticMeshMeshletLod, meshletCount) == 4, "product layout drift: StaticMeshMeshletLod.meshletCount");
 static_assert(offsetof(::zen::StaticMeshMeshletLod, error) == 8, "product layout drift: StaticMeshMeshletLod.error");
 
-static_assert(sizeof(::zen::MeshProduct) == 92, "product layout drift: MeshProduct");
+static_assert(sizeof(::zen::MeshProduct) == 100, "product layout drift: MeshProduct");
 static_assert(alignof(::zen::MeshProduct) == 4, "product layout drift: MeshProduct");
 static_assert(offsetof(::zen::MeshProduct, vertexCount) == 0, "product layout drift: MeshProduct.vertexCount");
 static_assert(offsetof(::zen::MeshProduct, indexCount) == 4, "product layout drift: MeshProduct.indexCount");
@@ -40,6 +40,7 @@ static_assert(offsetof(::zen::MeshProduct, meshletChunk) == 76, "product layout 
 static_assert(offsetof(::zen::MeshProduct, meshletVertexChunk) == 80, "product layout drift: MeshProduct.meshletVertexChunk");
 static_assert(offsetof(::zen::MeshProduct, meshletTriangleChunk) == 84, "product layout drift: MeshProduct.meshletTriangleChunk");
 static_assert(offsetof(::zen::MeshProduct, meshletCullInfoChunk) == 88, "product layout drift: MeshProduct.meshletCullInfoChunk");
+static_assert(offsetof(::zen::MeshProduct, defaultMaterials) == 92, "product layout drift: MeshProduct.defaultMaterials");
 
 static_assert(sizeof(::zen::SkeletonJointProduct) == 56, "product layout drift: SkeletonJointProduct");
 static_assert(alignof(::zen::SkeletonJointProduct) == 8, "product layout drift: SkeletonJointProduct");
@@ -63,7 +64,7 @@ static_assert(offsetof(::zen::SkeletonProduct, jointCount) == 0, "product layout
 static_assert(offsetof(::zen::SkeletonProduct, joints) == 4, "product layout drift: SkeletonProduct.joints");
 static_assert(offsetof(::zen::SkeletonProduct, jointNames) == 12, "product layout drift: SkeletonProduct.jointNames");
 
-static_assert(sizeof(::zen::SkinnedMeshProduct) == 176, "product layout drift: SkinnedMeshProduct");
+static_assert(sizeof(::zen::SkinnedMeshProduct) == 184, "product layout drift: SkinnedMeshProduct");
 static_assert(alignof(::zen::SkinnedMeshProduct) == 8, "product layout drift: SkinnedMeshProduct");
 static_assert(offsetof(::zen::SkinnedMeshProduct, vertexCount) == 0, "product layout drift: SkinnedMeshProduct.vertexCount");
 static_assert(offsetof(::zen::SkinnedMeshProduct, indexCount) == 4, "product layout drift: SkinnedMeshProduct.indexCount");
@@ -99,6 +100,7 @@ static_assert(offsetof(::zen::SkinnedMeshProduct, quantBoundsMaxY) == 156, "prod
 static_assert(offsetof(::zen::SkinnedMeshProduct, quantBoundsMaxZ) == 160, "product layout drift: SkinnedMeshProduct.quantBoundsMaxZ");
 static_assert(offsetof(::zen::SkinnedMeshProduct, skinWeightChunk) == 164, "product layout drift: SkinnedMeshProduct.skinWeightChunk");
 static_assert(offsetof(::zen::SkinnedMeshProduct, meshletInfluenceJointChunk) == 168, "product layout drift: SkinnedMeshProduct.meshletInfluenceJointChunk");
+static_assert(offsetof(::zen::SkinnedMeshProduct, defaultMaterials) == 172, "product layout drift: SkinnedMeshProduct.defaultMaterials");
 
 static_assert(sizeof(::zen::AnimRootMotionKey) == 28, "product layout drift: AnimRootMotionKey");
 static_assert(alignof(::zen::AnimRootMotionKey) == 4, "product layout drift: AnimRootMotionKey");

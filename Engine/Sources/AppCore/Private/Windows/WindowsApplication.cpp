@@ -343,9 +343,18 @@ namespace zen
         switch (message.message)
         {
         case WM_CLOSE:
-            // @TODO: 複数ウィンドウ対応(最後のウィンドウが閉じたら終了)。
-            _exitRequested = true;
+        {
+            // クローズ要求は該当ウィンドウのリスナーへ通知する。処理された(true)ならウィンドウの所有者が
+            // クローズ手順(キャプチャ解除→描画停止→Hide 等)を担う。未処理は従来どおりアプリ終了要求
+            // (メインウィンドウの挙動は不変)。HAL はここで勝手に Hide/破棄しない。
+            WindowsWindow* window{ FindWindow(message.hWnd) };
+            IWindowEventListener* listener{ window != nullptr ? window->GetEventListener() : nullptr };
+            if (listener == nullptr || !listener->OnCloseRequested(*window))
+            {
+                _exitRequested = true;
+            }
             break;
+        }
         case WM_SIZE:
         {
             // 最小化(サイズ0)は通知しない。スワップチェーンは0サイズにできない。

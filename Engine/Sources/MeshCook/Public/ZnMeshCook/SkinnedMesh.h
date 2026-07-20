@@ -137,6 +137,9 @@ namespace zen
 		* v1 は 0 = 無し。
 		*/
 		ZNPROPERTY(Field = 34) uint32_t meshletInfluenceJointChunk{ 0 };
+
+		/** slot 順の既定マテリアル(永続 Materials 順。index = StaticMeshSubMesh.materialSlot)。 */
+		ZNPROPERTY(Field = 35) ProductSpan<Guid> defaultMaterials{};
 	};
 
 	/** ルートモーション 1 フレーム(28B フラット。キャラ空間の絶対姿勢。デルタは差分で得る)。 */

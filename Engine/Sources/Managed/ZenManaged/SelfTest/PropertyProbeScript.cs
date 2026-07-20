@@ -15,16 +15,16 @@ public struct ProbeNested
 }
 
 /// <summary>
-/// ヘッドレステスト(ScriptingTests)用: 全プロパティ型(Vector3/enum/List/ネスト struct/AssetRef)の
+/// ヘッドレステスト(ScriptingTests)用: 全プロパティ型(Vector3/enum/List/ネスト struct/ResourceRef)の
 /// ZTBS 適用を検証する。適用結果を1つのチェックサムに畳んで transform.X に書く(C++ 側から観測可能)。
 /// </summary>
 public sealed class PropertyProbeScript : ZScript
 {
-    public Vector3 Offset;
-    public ProbeMode Mode = ProbeMode.Off;
-    public List<float> Weights = [];
-    public ProbeNested Nested;
-    [AssetType(AssetKind.Texture)] public AssetRef Texture;
+    [ZnProperty] public Vector3 Offset;
+    [ZnProperty] public ProbeMode Mode = ProbeMode.Off;
+    [ZnProperty] public List<float> Weights = [];
+    [ZnProperty] public ProbeNested Nested;
+    [ZnProperty] public SoftResourceRef<Texture> Texture;
 
     public override void OnUpdate(float deltaSeconds)
     {

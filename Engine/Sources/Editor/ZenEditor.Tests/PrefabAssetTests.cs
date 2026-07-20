@@ -90,8 +90,8 @@ namespace ZenEditor.Tests
 
             // 保存 → 読込(レベルと同じ tagged serializer + Hydrate)。
             doc.Session.PrepareForSave();
-            byte[] bytes = new TaggedBinarySerializer().SerializeRuntime(prefab);
-            var loaded = (PrefabAsset)new TaggedBinarySerializer().DeserializeRuntime(bytes, typeof(PrefabAsset));
+            byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(prefab);
+            var loaded = (PrefabAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(PrefabAsset));
             LevelPersistence.Hydrate(loaded, factory);
             var reopened = new EntityDocument(loaded, new UndoService());
 

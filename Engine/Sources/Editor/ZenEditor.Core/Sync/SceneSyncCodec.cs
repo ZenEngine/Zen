@@ -77,7 +77,7 @@ namespace ZenEditor.Core.Sync
                     WriteStamp(w, m.Stamp);
                     w.Write(m.Id.Value);
                     WriteString(w, m.ComponentTypeName);
-                    w.Write(m.Fields.Length); // [i32 blobLen][blob=ZTBS full doc]
+                    w.Write(m.Fields.Length); // [i32 blobLen][blob=ZTFS v2 full doc]
                     w.Write(m.Fields);
                     break;
                 case RegisterAssetPathMsg m:

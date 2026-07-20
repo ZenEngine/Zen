@@ -26,6 +26,14 @@ namespace zen
         virtual ~PlatformBaseWindow() noexcept = default;
 
         virtual void Show() = 0;
+        /** ウィンドウを非表示にする(破棄しない。再 Show 可能。クローズ手順は所有者が OnCloseRequested で担う)。 */
+        virtual void Hide() = 0;
+
+        /**
+        * OS 上で実際に表示されているか。自プロセスの Show/Hide だけでなく、埋め込み先(エディタ等の
+        * 外部プロセス)がこの窓を隠した場合も false を返す。描画ループが「隠れた窓を描かない」判定に使う。
+        */
+        [[nodiscard]] virtual bool IsVisibleOnScreen() const { return true; }
 		virtual void* GetWindowHandle() const noexcept = 0;
 
         /** クライアント領域のサイズ(物理ピクセル)を取得する。 */

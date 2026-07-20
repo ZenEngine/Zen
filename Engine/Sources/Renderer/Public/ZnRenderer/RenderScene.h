@@ -69,6 +69,13 @@ namespace zen
 		/** 共有マテリアルバッファ(RenderSystem 所有・非所有参照)。結線層が scene 経由で内部解決するための口。 */
 		[[nodiscard]] MaterialSystem& GetMaterialSystem() const noexcept { return _materials; }
 
+		/**
+		* ボリューメトリック雲をこのシーンで描くか(既定 true。global CVar r.VolumetricClouds との AND)。
+		* アセットプレビュー等の軽量シーンが雲をオプトアウトする口。
+		*/
+		void SetVolumetricCloudsEnabled(const bool enabled) noexcept { _volumetricCloudsEnabled = enabled; }
+		[[nodiscard]] bool VolumetricCloudsEnabled() const noexcept { return _volumetricCloudsEnabled; }
+
 		/** マテリアルシェーダの PSO キャッシュ(RenderSystem 所有・非所有参照)。結線層が PSO を解決する口。 */
 		[[nodiscard]] MaterialShaderCache& GetMaterialShaderCache() const noexcept { return _materialShaders; }
 
@@ -79,6 +86,7 @@ namespace zen
 		[[nodiscard]] const std::vector<IRenderFeature*>& Features() const noexcept { return _features; }
 
 	private:
+		bool _volumetricCloudsEnabled{ true };
 		std::unique_ptr<MeshFeature> _meshFeature;
 		std::unique_ptr<SkinningFeature> _skinning; // コンピュートスキニング(pre-skinning cache)
 		std::unique_ptr<PointLightFeature> _pointLights;

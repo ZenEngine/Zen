@@ -3,6 +3,7 @@
              xmlns:nodify="clr-namespace:Nodify;assembly=Nodify"
              xmlns:vm="clr-namespace:ZenEditor.MaterialEditor.ViewModels"
              xmlns:local="clr-namespace:ZenEditor.MaterialEditor.Views"
+             xmlns:uictl="clr-namespace:ZenEditor.UI.Controls;assembly=ZenEditor.UI"
              xmlns:ctrl="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
              xmlns:ae="using:AvaloniaEdit"
              xmlns:beh="using:ZenEditor.MaterialEditor.Behaviors"
@@ -158,7 +159,7 @@
 
         <!-- 中央: グリッド背景 + ノードグラフ(Nodify)。エディタは透明背景にして下のグリッドを透かす。 -->
         <Panel Background="#15171A">
-            <local:GridBackground CellSize="16" MajorEvery="4"
+            <uictl:GridBackground CellSize="16" MajorEvery="4"
                                   LineBrush="#1F2429" MajorLineBrush="#2A3138"
                                   ViewportLocation="{Binding #Editor.ViewportLocation}"
                                   ViewportZoom="{Binding #Editor.ViewportZoom}" />

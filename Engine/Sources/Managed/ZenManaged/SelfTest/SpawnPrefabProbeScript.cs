@@ -7,7 +7,7 @@ namespace ZenManaged.SelfTest;
 /// </summary>
 public sealed class SpawnPrefabProbeScript : ZScript
 {
-    public static readonly AssetRef PrefabRef = new() { Low = 0xFAB, High = 0x1 };
+    public static readonly SoftResourceRef<Prefab> PrefabRef = new() { Low = 0xFAB, High = 0x1 };
 
     private bool _spawned;
 

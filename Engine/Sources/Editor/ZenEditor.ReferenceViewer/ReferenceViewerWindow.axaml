@@ -2,6 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:nodify="clr-namespace:Nodify;assembly=Nodify"
         xmlns:vm="clr-namespace:ZenEditor.ReferenceViewer"
+        xmlns:uictl="clr-namespace:ZenEditor.UI.Controls;assembly=ZenEditor.UI"
         x:Class="ZenEditor.ReferenceViewer.ReferenceViewerWindow"
         x:DataType="vm:ReferenceViewerViewModel"
         Title="{Binding Title}"
@@ -64,6 +65,9 @@
                     <TextBlock Text="深さ" Foreground="#B0B7BE" VerticalAlignment="Center" />
                     <ComboBox Width="64" ItemsSource="{Binding DepthChoices}"
                               SelectedItem="{Binding Depth, Mode=TwoWay}" />
+                    <TextBlock Text="幅" Foreground="#B0B7BE" VerticalAlignment="Center" />
+                    <ComboBox Width="72" ItemsSource="{Binding ColumnLimitChoices}"
+                              SelectedItem="{Binding ColumnLimit, Mode=TwoWay}" />
                     <Button Content="Refresh" Command="{Binding RefreshCommand}" />
                     <TextBlock Text="ダブルクリックでそのアセットを中心に再表示"
                                Foreground="#6B7176" FontSize="11" VerticalAlignment="Center" />
@@ -79,6 +83,12 @@
                        Margin="8,0" VerticalAlignment="Center" />
         </Border>
 
+        <!-- 中央: グリッド背景 + ノードグラフ(MaterialEditor と同じ構成。エディタは透明背景で透かす)。 -->
+        <Panel Background="#15171A">
+            <uictl:GridBackground CellSize="16" MajorEvery="4"
+                                  LineBrush="#1F2429" MajorLineBrush="#2A3138"
+                                  ViewportLocation="{Binding #Editor.ViewportLocation}"
+                                  ViewportZoom="{Binding #Editor.ViewportZoom}" />
         <nodify:NodifyEditor x:Name="Editor"
                              ItemsSource="{Binding Nodes}"
                              Connections="{Binding Connections}"
@@ -99,9 +109,16 @@
                                 <TextBlock Text="{Binding TypeName}" FontSize="10" Foreground="#B0BEC5" />
                             </StackPanel>
                         </nodify:Node.Header>
+                        <!-- サムネイル(ヘッダ Thumbnail のあるアセットのみ。無い型は出さない=高さを取らない)。 -->
+                        <Border Width="64" Height="64" Margin="4" CornerRadius="3" ClipToBounds="True"
+                                Background="#22000000" HorizontalAlignment="Center"
+                                IsVisible="{Binding Thumbnail, Converter={x:Static ObjectConverters.IsNotNull}}">
+                            <Image Source="{Binding Thumbnail}" Stretch="UniformToFill" />
+                        </Border>
                     </nodify:Node>
                 </DataTemplate>
             </nodify:NodifyEditor.DataTemplates>
         </nodify:NodifyEditor>
+        </Panel>
     </DockPanel>
 </Window>

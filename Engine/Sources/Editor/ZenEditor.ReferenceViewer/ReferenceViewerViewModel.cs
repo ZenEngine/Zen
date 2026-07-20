@@ -6,9 +6,12 @@ using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Core.Assets;
+using ZenEditor.UI.Services;
 
 namespace ZenEditor.ReferenceViewer
 {
@@ -33,6 +36,9 @@ namespace ZenEditor.ReferenceViewer
         public bool IsMissing { get; init; }
 
         [ObservableProperty] private Point _location;
+
+        /// <summary>アセットヘッダの Thumbnail(非同期ロード。無い型/未生成は null のまま)。</summary>
+        [ObservableProperty] private Bitmap? _thumbnail;
 
         // 左端子=この asset を参照する側から受ける、右端子=この asset が参照する側へ出す。
         public ReferencePinViewModel[] Input { get; } = { new() };
@@ -84,6 +90,7 @@ namespace ZenEditor.ReferenceViewer
 
         private readonly AssetReferenceService _references;
         private readonly IAssetTypeRegistry _types; // wire 型 ID → 表示名(DisplayName)の逆引き
+        private readonly IThumbnailService _thumbnails;
         private AssetReferenceSnapshot? _snapshot;
         private AssetId _target;
 
@@ -95,18 +102,25 @@ namespace ZenEditor.ReferenceViewer
         [ObservableProperty] private bool _isLoading;
         [ObservableProperty] private int _depth = 1;
 
+        /// <summary>列(深さ 1 段)あたりの最大ノード数。超過分は省略しステータスに件数を出す。</summary>
+        [ObservableProperty] private int _columnLimit = 15;
+
         /// <summary>グラフを組み直したとき(ビューが FitToScreen する)。</summary>
         public event Action? GraphChanged;
 
         public int[] DepthChoices { get; } = { 1, 2, 3 };
+        public int[] ColumnLimitChoices { get; } = { 5, 10, 15, 25, 50, 100 };
 
-        public ReferenceViewerViewModel(AssetReferenceService references, IAssetTypeRegistry types)
+        public ReferenceViewerViewModel(
+            AssetReferenceService references, IAssetTypeRegistry types, IThumbnailService thumbnails)
         {
             _references = references;
             _types = types;
+            _thumbnails = thumbnails;
         }
 
         partial void OnDepthChanged(int value) => Rebuild();
+        partial void OnColumnLimitChanged(int value) => Rebuild();
 
         /// <summary>注目アセットを設定する(スナップショット未取得なら構築)。</summary>
         public Task SetTargetAsync(AssetId id) => SetTargetAsync(id, refreshSnapshot: _snapshot == null);
@@ -149,7 +163,9 @@ namespace ZenEditor.ReferenceViewer
             AssetReferenceSnapshot snapshot = _snapshot;
 
             // BFS で両方向に Depth 段まで集める。先着の深さを採用(循環があっても最短側の列に置く)。
+            // 列ごとに ColumnLimit で幅を制限する(名前順で先頭 N 件。省略分はステータスへ)。
             var levels = new Dictionary<AssetId, int> { [_target] = 0 };
+            int omitted = 0;
             Expand(snapshot.GetDependencies, +1);
             Expand(snapshot.GetReferencers, -1);
 
@@ -163,11 +179,23 @@ namespace ZenEditor.ReferenceViewer
                     {
                         foreach (AssetId linked in next(id))
                         {
-                            if (levels.TryAdd(linked, step * direction))
+                            if (!levels.ContainsKey(linked) && !discovered.Contains(linked))
                             {
                                 discovered.Add(linked);
                             }
                         }
+                    }
+                    if (discovered.Count > ColumnLimit)
+                    {
+                        omitted += discovered.Count - ColumnLimit;
+                        discovered = discovered
+                            .OrderBy(id => TitleOf(snapshot, id), StringComparer.OrdinalIgnoreCase)
+                            .Take(ColumnLimit)
+                            .ToList();
+                    }
+                    foreach (AssetId id in discovered)
+                    {
+                        levels[id] = step * direction;
                     }
                     frontier = discovered;
                 }
@@ -215,8 +243,17 @@ namespace ZenEditor.ReferenceViewer
             Title = $"Reference Viewer - {target.Title}";
             int referencers = levels.Values.Count(v => v < 0);
             int dependencies = levels.Values.Count(v => v > 0);
-            Status = $"{target.VirtualPath}    被参照 {referencers} / 依存 {dependencies}(深さ {Depth})";
+            Status = $"{target.VirtualPath}    被参照 {referencers} / 依存 {dependencies}(深さ {Depth})"
+                + (omitted > 0 ? $"    幅制限 {ColumnLimit} で {omitted} 件省略" : string.Empty);
             GraphChanged?.Invoke();
+
+            foreach (ReferenceNodeViewModel node in Nodes)
+            {
+                if (!node.IsMissing)
+                {
+                    LoadThumbnail(node);
+                }
+            }
         }
 
         private ReferenceNodeViewModel CreateNode(AssetReferenceSnapshot snapshot, AssetId id, int depth)
@@ -242,6 +279,21 @@ namespace ZenEditor.ReferenceViewer
                 VirtualPath = id.ToString(),
                 IsMissing = true,
             };
+        }
+
+        private static string TitleOf(AssetReferenceSnapshot snapshot, AssetId id) =>
+            snapshot.Records.TryGetValue(id, out AssetRecord record)
+                ? Path.GetFileNameWithoutExtension(record.Path)
+                : id.ToString();
+
+        /// <summary>ヘッダ Thumbnail を非同期に読み、届いたら差し込む(グラフ組み直し後は捨てられるだけ)。</summary>
+        private async void LoadThumbnail(ReferenceNodeViewModel node)
+        {
+            Bitmap? bitmap = await _thumbnails.GetAsync(node.Id);
+            if (bitmap != null)
+            {
+                await Dispatcher.UIThread.InvokeAsync(() => node.Thumbnail = bitmap);
+            }
         }
 
         private string TypeNameOf(uint typeId)

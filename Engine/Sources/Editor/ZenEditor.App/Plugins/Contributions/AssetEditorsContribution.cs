@@ -1,4 +1,5 @@
 using ZenEditor.App.AssetEditors;
+using ZenEditor.App.Viewport;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.Core.Modules;
@@ -14,14 +15,16 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly IUndoService _undo;
         private readonly ISceneService _scene;
         private readonly IClipboardService _clipboard;
+        private readonly MeshPreviewService _meshPreview;
 
-        public AssetEditorsContribution(IAssetEditorService editors, IAssetManager assets, IUndoService undo, ISceneService scene, IClipboardService clipboard)
+        public AssetEditorsContribution(IAssetEditorService editors, IAssetManager assets, IUndoService undo, ISceneService scene, IClipboardService clipboard, MeshPreviewService meshPreview)
         {
             _editors = editors;
             _assets = assets;
             _undo = undo;
             _scene = scene;
             _clipboard = clipboard;
+            _meshPreview = meshPreview;
         }
 
         public void Contribute()
@@ -33,6 +36,8 @@ namespace ZenEditor.App.Plugins.Contributions
             _editors.RegisterProvider(new TextureAssetEditorProvider(_assets, _undo, _clipboard));
             // "Level" 型はダブルクリックで編集ウィンドウでなくシーンを開く。
             _editors.RegisterProvider(new LevelEditorProvider(_scene));
+            // "StaticMesh" 型は 3D ビューアタブ(ランタイムの第 2 窓を埋め込み)。
+            _editors.RegisterProvider(new StaticMeshAssetEditorProvider(_meshPreview));
         }
     }
 }

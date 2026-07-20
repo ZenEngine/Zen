@@ -5,40 +5,42 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 /**
-* ZTFS(C# `ZenEditor.Core/Serialization/FieldTaggedSerializer` 出力)の C++ リーダー。
+* ZTFS v2(C# `ZenEditor.Core/Serialization/FieldTaggedSerializer` 出力)の C++ リーダー。
 *
-* AssetSystemV2 §4 の source payload codec。ZTBS(TaggedBinaryReader)の後継で、
-* wire キーが**フィールド名ではなく永続 FieldId**([ZField(N)] / ZNPROPERTY(Field=N))になった。
-* rename 耐性・名前テーブル廃止・FieldId 昇順の決定的直列化が本質的な差分。
+* AssetSystemV2 の source payload codec。wire キーは**プロパティ名(UTF-8 文字列)**で、
+* [ZnProperty] オプトインの宣言だけから機械生成される(番号採番なし)。多相 Struct は
+* 予約フィールド "$type"(schema type name)を先頭に持つ。参照は専用 wire 種別 AssetRef(16B)。
 *
 * ランタイムは product しか読まない設計のため、この reader の用途は
-* commandlet/検証ツール/golden fixture テストの最小に留める(§11 Open Question 4)。
+* ヘッダ RegistryMeta / SceneSync コンポーネント適用 / commandlet / golden fixture テストの最小に留める。
 *
 * フォーマット(little-endian):
-*   [magic u32 'ZTFS'=0x5346545A][version u16=1][record]
-*   record = field*(終端は入力の末尾。FieldId 昇順)
-*   field  = [fieldId: 7bit-varint][wireType: u8][length: 7bit-varint][value bytes(length バイト)]
+*   [magic u32 'ZTFS'=0x5346545A][version u16=2][record]
+*   record = field*(終端は入力の末尾。フィールド名 ordinal 昇順)
+*   field  = [nameLen: 7bit-varint][name: UTF-8][wireType: u8][length: 7bit-varint][value bytes]
 *   value  = { Bool:1B / VarIntSigned:zigzag-varint / VarIntUnsigned:varint / Fixed32:4B / Fixed64:8B /
 *              String:UTF8(長さは field length が兼ねる) / Struct:record 再帰 /
-*              Array:(varint count + count×[wireType u8][length varint][bytes]) / Bytes:不透明ブロブ }
+*              Array:(varint count + count×[wireType u8][length varint][bytes]) / Bytes:不透明ブロブ /
+*              AssetRef:16B(Low u64 + High u64) }
 * 全フィールドが長さ前置なので、未知 wireType でも length で skip できる。
 *
 * アクセサはすべて inline(=DLL 越境しても header だけで解決)。実処理(parse)は ParseFieldTagged のみ export。
 */
 namespace zen
 {
-	/** ZTFS の wire 種別(C# Wire と一致)。 */
+	/** ZTFS v2 の wire 種別(C# Wire と一致)。 */
 	enum class FieldWire : uint8_t
 	{
 		Null = 0, Bool = 1, VarIntSigned = 2, VarIntUnsigned = 3, Fixed32 = 4,
-		Fixed64 = 5, String = 6, Struct = 7, Array = 8, Bytes = 9,
+		Fixed64 = 5, String = 6, Struct = 7, Array = 8, Bytes = 9, AssetRef = 10,
 	};
 
-	/** ZTFS のタグ付き値(木)。Struct は FieldId で、Array は要素で辿る。 */
+	/** ZTFS のタグ付き値(木)。Struct はフィールド名で、Array は要素で辿る。 */
 	class FieldTaggedValue final
 	{
 	public:
@@ -93,59 +95,74 @@ namespace zen
 
 		[[nodiscard]] const std::u8string& AsString() const noexcept { return _string; }
 
-		/** Bytes(adapter 符号化の不透明ブロブ。AssetId は 16B = Low u64 + High u64)。 */
+		/** Bytes(不透明ブロブ)。 */
 		[[nodiscard]] const std::vector<std::byte>& AsBytes() const noexcept { return _bytes; }
 
-		/** Struct のフィールドを FieldId で引く(Struct でない/欠落は nullptr)。 */
-		[[nodiscard]] const FieldTaggedValue* Field(uint32_t fieldId) const noexcept
+		/** AssetRef(16B 参照)。wire が AssetRef のときだけ true を返し low/high を書く。 */
+		[[nodiscard]] bool TryGetAssetRef(uint64_t& outLow, uint64_t& outHigh) const noexcept
+		{
+			if (_wire != FieldWire::AssetRef) { return false; }
+			outLow = _refLow;
+			outHigh = _refHigh;
+			return true;
+		}
+
+		/** Struct のフィールドを名前で引く(Struct でない/欠落は nullptr)。 */
+		[[nodiscard]] const FieldTaggedValue* Field(std::u8string_view name) const noexcept
 		{
 			if (_wire != FieldWire::Struct) { return nullptr; }
 			for (const auto& kv : _fields)
 			{
-				if (kv.first == fieldId) { return &kv.second; }
+				if (kv.first == name) { return &kv.second; }
 			}
 			return nullptr;
+		}
+
+		/** Struct の全フィールド(名前, 値)。reflection 駆動の適用(SceneSync 等)が列挙に使う。 */
+		[[nodiscard]] const std::vector<std::pair<std::u8string, FieldTaggedValue>>& Fields() const noexcept
+		{
+			return _fields;
 		}
 
 		/** Array の要素(Array でなければ空)。 */
 		[[nodiscard]] const std::vector<FieldTaggedValue>& Items() const noexcept { return _items; }
 
-		/** FieldId 指定フィールドを数値/真偽として取り出す簡易版(型不一致/欠落は false)。 */
-		[[nodiscard]] bool TryGetFloat(uint32_t fieldId, float& out) const noexcept
+		/** 名前指定フィールドを数値/真偽として取り出す簡易版(型不一致/欠落は false)。 */
+		[[nodiscard]] bool TryGetFloat(std::u8string_view name, float& out) const noexcept
 		{
-			const FieldTaggedValue* f{ Field(fieldId) };
+			const FieldTaggedValue* f{ Field(name) };
 			if (f == nullptr || !f->IsNumeric()) { return false; }
 			out = f->AsFloat();
 			return true;
 		}
 
-		[[nodiscard]] bool TryGetDouble(uint32_t fieldId, double& out) const noexcept
+		[[nodiscard]] bool TryGetDouble(std::u8string_view name, double& out) const noexcept
 		{
-			const FieldTaggedValue* f{ Field(fieldId) };
+			const FieldTaggedValue* f{ Field(name) };
 			if (f == nullptr || !f->IsNumeric()) { return false; }
 			out = f->AsDouble();
 			return true;
 		}
 
-		[[nodiscard]] bool TryGetInt(uint32_t fieldId, int64_t& out) const noexcept
+		[[nodiscard]] bool TryGetInt(std::u8string_view name, int64_t& out) const noexcept
 		{
-			const FieldTaggedValue* f{ Field(fieldId) };
+			const FieldTaggedValue* f{ Field(name) };
 			if (f == nullptr || !f->IsIntegral()) { return false; }
 			out = f->AsInt();
 			return true;
 		}
 
-		[[nodiscard]] bool TryGetUInt(uint32_t fieldId, uint64_t& out) const noexcept
+		[[nodiscard]] bool TryGetUInt(std::u8string_view name, uint64_t& out) const noexcept
 		{
-			const FieldTaggedValue* f{ Field(fieldId) };
+			const FieldTaggedValue* f{ Field(name) };
 			if (f == nullptr || !f->IsIntegral()) { return false; }
 			out = f->AsUInt();
 			return true;
 		}
 
-		[[nodiscard]] bool TryGetBool(uint32_t fieldId, bool& out) const noexcept
+		[[nodiscard]] bool TryGetBool(std::u8string_view name, bool& out) const noexcept
 		{
-			const FieldTaggedValue* f{ Field(fieldId) };
+			const FieldTaggedValue* f{ Field(name) };
 			if (f == nullptr || f->_wire != FieldWire::Bool) { return false; }
 			out = f->_bool;
 			return true;
@@ -168,12 +185,14 @@ namespace zen
 		uint64_t _uint{ 0 };
 		float _single{ 0.0f };
 		double _double{ 0.0 };
+		uint64_t _refLow{ 0 };                                             // AssetRef
+		uint64_t _refHigh{ 0 };
 		std::u8string _string{};
-		std::vector<std::byte> _bytes{};                              // Bytes(不透明ブロブ)
-		std::vector<std::pair<uint32_t, FieldTaggedValue>> _fields{}; // Struct(FieldId 昇順)
-		std::vector<FieldTaggedValue> _items{};                       // Array
+		std::vector<std::byte> _bytes{};                                   // Bytes(不透明ブロブ)
+		std::vector<std::pair<std::u8string, FieldTaggedValue>> _fields{}; // Struct(名前キー・出現順)
+		std::vector<FieldTaggedValue> _items{};                            // Array
 	};
 
-	/** ZTFS ペイロードを root record(Struct 値)へ parse する。magic/version 不正・破損は nullopt。 */
+	/** ZTFS v2 ペイロードを root record(Struct 値)へ parse する。magic/version 不正・破損は nullopt。 */
 	[[nodiscard]] ZNASSET_API std::optional<FieldTaggedValue> ParseFieldTagged(Span<const std::byte> payload);
 }

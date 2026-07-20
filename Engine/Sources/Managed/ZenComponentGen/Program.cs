@@ -190,7 +190,7 @@ foreach (JsonElement component in components)
             "Bool" => "bool",
             "Enum" => field.GetProperty("type").GetString(),
             "Struct" => StructCs(field.GetProperty("type").GetString()!),
-            "ResourceRef" => "AssetRef",
+            "ResourceRef" => "ResourceRef",
             _ => PrimitiveCs(kind),
         };
         if (valueType is null)
@@ -211,8 +211,8 @@ foreach (JsonElement component in components)
                 sb.AppendLine($"        set {{ byte b = value ? (byte)1 : (byte)0; Native.SetField(Entity.Id, TypeId, {fieldId}u, in b); }}");
                 break;
             case "ResourceRef":
-                sb.AppendLine($"        get {{ Native.GetAssetRef(Entity.Id, TypeId, {fieldId}u, out AssetRef v); return v; }}");
-                sb.AppendLine($"        set => Native.SetAssetRef(Entity.Id, TypeId, {fieldId}u, in value);");
+                sb.AppendLine($"        get {{ Native.GetResourceRef(Entity.Id, TypeId, {fieldId}u, out ResourceRef v); return v; }}");
+                sb.AppendLine($"        set => Native.SetResourceRef(Entity.Id, TypeId, {fieldId}u, in value);");
                 break;
             default:
                 sb.AppendLine($"        get {{ Native.GetField(Entity.Id, TypeId, {fieldId}u, out {valueType} v); return v; }}");

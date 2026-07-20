@@ -41,5 +41,13 @@ namespace zen
 		virtual void OnFocusChanged(PlatformBaseWindow& /*window*/, bool /*focused*/) {}
 		/** DPIスケールが変わった(モニタ間移動など)。 */
 		virtual void OnDpiChanged(PlatformBaseWindow& /*window*/, float /*dpiScale*/) {}
+
+		/**
+		* ウィンドウのクローズ要求(WM_CLOSE)。true=このリスナーが処理した(HAL は何もしない。
+		* 所有者が「入力キャプチャ解除→描画停止→Hide」等のクローズ手順を担う契約)。
+		* false(既定)=未処理としてアプリ終了要求へフォールバック(メインウィンドウの従来挙動)。
+		* HAL が黙って Hide してはならない(隠れた swapchain へ Wait/Present し続ける事故を防ぐ)。
+		*/
+		virtual bool OnCloseRequested(PlatformBaseWindow& /*window*/) { return false; }
 	};
 }

@@ -54,6 +54,7 @@ namespace ZenEditor.MaterialEditor.Views
         public MaterialEditorView()
         {
             InitializeComponent();
+            UI.Controls.NodifyEditorStateRecovery.Attach(this.FindControl<Nodify.NodifyEditor>("Editor")!); // 固着した選択/パン状態の回収
 
             this.FindControl<Button>("CompileButton")!.Click += (_, _) => Recompile();
             this.DataContextChanged += OnDataContextChanged;

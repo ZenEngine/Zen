@@ -37,6 +37,13 @@ namespace zen::rhi
 		}
 
 		// https://developer.nvidia.com/blog/advanced-api-performance-swap-chains/
+		// FRAME_LATENCY_WAITABLE: CPUの待ちをフレーム先頭の一定ゲートに集約してペーシングを均す。
+		// ペーシングゲートはプロセスで 1 本(メインのみ)。追加ウィンドウは非 waitable(SwapChainDesc 参照)。
+		UINT flags{ DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING };
+		if (_desc.waitable)
+		{
+			flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+		}
 		const DXGI_SWAP_CHAIN_DESC1 swapChainDesc1
 		{
 			.Width = _desc.width,
@@ -49,8 +56,7 @@ namespace zen::rhi
 			.Scaling = DXGI_SCALING_NONE,
 			.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
 			.AlphaMode = DXGI_ALPHA_MODE_IGNORE,
-			// FRAME_LATENCY_WAITABLE: CPUの待ちをフレーム先頭の一定ゲートに集約してペーシングを均す。
-			.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING | DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT
+			.Flags = flags
 		};
 
 		TRefCountPtr<IDXGISwapChain1> swapChain1{};
@@ -73,8 +79,12 @@ namespace zen::rhi
 		}
 
 		// 待機可能オブジェクトを取得し、許容フレーム遅延を設定する(低遅延・均等ペーシング)。
-		_swapChain->SetMaximumFrameLatency(_desc.numBackBuffers >= 3 ? 2u : 1u);
-		_frameLatencyWaitable = _swapChain->GetFrameLatencyWaitableObject();
+		// 非 waitable のときは取得しない=WaitForFrameLatency は no-op(既存の null ガード)。
+		if (_desc.waitable)
+		{
+			_swapChain->SetMaximumFrameLatency(_desc.numBackBuffers >= 3 ? 2u : 1u);
+			_frameLatencyWaitable = _swapChain->GetFrameLatencyWaitableObject();
+		}
 
 		// https://github.com/microsoft/DirectX-Graphics-Samples/blob/v10.0.19041.0/Samples/Desktop/D3D12Fullscreen/src/D3D12Fullscreen.cpp#L141-L142
 		// ティアリングサポートが有効になっている場合、ALT + Enter キーの押下は、

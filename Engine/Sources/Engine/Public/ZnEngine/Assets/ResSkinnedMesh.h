@@ -1,9 +1,11 @@
 #pragma once
 #include <ZnEngine/EngineApi.h>
+#include <ZnEngine/Assets/AssetId.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Math/Vector3.h>
 #include <memory>
+#include <vector>
 
 namespace zen
 {
@@ -40,8 +42,12 @@ namespace zen
 		[[nodiscard]] const Vector3f& BoundsMin() const { return _boundsMin; }
 		[[nodiscard]] const Vector3f& BoundsMax() const { return _boundsMax; }
 
+		/** slot 順の既定マテリアル(product 由来=永続 Materials 順。上書きが無い slot に使う)。 */
+		[[nodiscard]] const std::vector<AssetId>& DefaultMaterials() const noexcept { return _defaultMaterials; }
+
 	private:
 		Guid _skeletonGuid{};
+		std::vector<AssetId> _defaultMaterials{};
 		Vector3f _boundsMin{ 0.0f, 0.0f, 0.0f };
 		Vector3f _boundsMax{ 0.0f, 0.0f, 0.0f };
 		std::unique_ptr<SkinnedRenderMeshData> _mesh{};

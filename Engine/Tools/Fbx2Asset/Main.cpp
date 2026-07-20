@@ -4,6 +4,7 @@
 #include "FbxImport.h"
 #include "FbxSkinImport.h"
 #include <ZnMesh/MeshDescriptor.h>
+#include <ZnMeshCook/ImportedMeshGeometry.h>
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnMeshCook/SkinnedMesh.h>
 #include <ZnCore/Misc/Guid.h>
@@ -13,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <chrono>
@@ -100,8 +102,8 @@ namespace
 
 	struct ManifestNode
 	{
-		std::string name{};   // FBX ノード名(エンティティ名に使う)
-		std::string file{};   // 出力した .znasset ファイル名
+		std::string name{};          // FBX ノード名(エンティティ名に使う)
+		std::string geometryFile{};  // geometry artifact(outDir 相対。例 "geometry/0000.bin")。一時輸送物
 		double t[3]{};        // global transform(座標系は FBX のまま、単位は m 変換済み。頂点と同じ系で整合)
 		double q[4]{ 0, 0, 0, 1 };
 		double s[3]{ 1, 1, 1 };
@@ -307,7 +309,10 @@ namespace
 		{
 			const ManifestNode& n{ nodes[i] };
 			file << "    { \"name\": \"" << EscapeJson(n.name) << "\","
-				<< " \"file\": \"" << EscapeJson(n.file) << "\","
+				<< " \"geometry\": { \"file\": \"" << EscapeJson(n.geometryFile) << "\","
+				<< " \"kind\": \"" << (n.skinned ? "skinned" : "static") << "\","
+				<< " \"codec\": \"ImportedMeshGeometry\","
+				<< " \"version\": " << zen::kImportedMeshGeometryVersion << " },"
 				<< " \"translation\": [" << n.t[0] << ", " << n.t[1] << ", " << n.t[2] << "],"
 				<< " \"rotation\": [" << n.q[0] << ", " << n.q[1] << ", " << n.q[2] << ", " << n.q[3] << "],"
 				<< " \"scale\": [" << n.s[0] << ", " << n.s[1] << ", " << n.s[2] << "],";
@@ -646,12 +651,22 @@ int main(int argc, char** argv)
 				do { candidate = name + "_" + std::to_string(suffix++); } while (!usedNames.insert(candidate).second);
 				name = std::move(candidate);
 			}
-			const std::string outPath{ outDir + "/" + name + ".znasset" };
-			const bool wroteAsset{ nodeSkinned
-				? zen::WriteSkinnedMeshAssetFile(reinterpret_cast<const char8_t*>(outPath.c_str()),
-					zen::Guid::Generate(), skinnedMesh)
-				: zen::WriteMeshAssetFile(reinterpret_cast<const char8_t*>(outPath.c_str()),
-					zen::Guid::Generate(), staticMesh) };
+			// geometry artifact(一時輸送物)。最終 .znasset の所有者は C# importer — GUID 採番も C# 側。
+			const std::string geoIndex{ std::to_string(written) };
+			const std::string geoName{ "geometry/"
+				+ std::string(geoIndex.size() < 4 ? 4 - geoIndex.size() : 0, '0') + geoIndex + ".bin" };
+			const std::string outPath{ outDir + "/" + geoName };
+			const std::vector<std::byte> blob{ nodeSkinned
+				? zen::BuildImportedSkinnedMeshGeometry(skinnedMesh)
+				: zen::BuildImportedMeshGeometry(staticMesh) };
+			bool wroteAsset{ false };
+			{
+				std::filesystem::create_directories(outDir + "/geometry");
+				std::ofstream out{ outPath, std::ios::binary };
+				wroteAsset = out.is_open()
+					&& out.write(reinterpret_cast<const char*>(blob.data()),
+						static_cast<std::streamsize>(blob.size())).good();
+			}
 			if (wroteAsset)
 			{
 				std::printf("[wrote] %s (vertices=%zu subMeshes=%zu%s)\n",
@@ -664,7 +679,7 @@ int main(int argc, char** argv)
 				// スキンノードは identity 契約(palette がバインド配置まで写す)なので既定値のまま。
 				ManifestNode manifestNode{};
 				manifestNode.name = node->GetName() != nullptr ? node->GetName() : name;
-				manifestNode.file = name + ".znasset";
+				manifestNode.geometryFile = geoName;
 				if (nodeSkinned)
 				{
 					manifestNode.skinned = true;

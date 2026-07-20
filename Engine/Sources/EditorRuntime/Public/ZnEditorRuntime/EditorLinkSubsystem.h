@@ -25,6 +25,12 @@ namespace zen
 		SetSelection = 8,   // エディタ → ランタイムの選択セット(アウトライン表示対象の entityId 群)。
 		TransformChanged = 9, // ランタイム → エディタのギズモ書き戻し(entityId + phase + ローカル TRS)。
 		EditorCommand = 10,   // ランタイム → エディタのコマンド転送(payload = UTF-8 のコマンド id。Ctrl+Z 等)。
+		//--- アセットプレビュー窓(第 2 OS ウィンドウ)。文字列コマンドではなく型付き+ID で運ぶ:
+		//    sessionId=エディタが接続エポックごとに採番(再起動中の古い Ready を掴まない)、
+		//    requestId=エディタ採番の単調増加(古いロード完了で新しい表示を上書きしない)。
+		OpenMeshPreview = 11,  // エディタ → ランタイム: [u64 sessionId][u64 requestId][u64 guidLow][u64 guidHigh]
+		CloseMeshPreview = 12, // エディタ → ランタイム: [u64 sessionId]
+		MeshPreviewReady = 13, // ランタイム → エディタ: [u64 sessionId][u64 hwnd](埋め込み対象の第 2 窓)
 	};
 
 	/**
@@ -110,6 +116,13 @@ namespace zen
 		* 未接続/キュー溢れ時はドロップ(ベストエフォート)。
 		*/
 		void SendEditorCommand(StringView commandId);
+
+		/**
+		* アセットプレビュー窓の準備完了(MeshPreviewReady フレーム)。ゲームスレッドから呼ぶ。
+		* hwnd は埋め込み対象の第 2 窓のネイティブハンドル。sessionId はエディタの Open 要求のエコー
+		* (エディタ側は自分の現行 sessionId 以外を破棄=ランタイム再起動中の古い窓を掴まない)。
+		*/
+		void SendMeshPreviewReady(uint64_t sessionId, uint64_t hwnd);
 
 	private:
 		std::unique_ptr<EditorLinkImpl> _impl{};

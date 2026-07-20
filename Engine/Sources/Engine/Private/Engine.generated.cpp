@@ -5,6 +5,7 @@
 #include <ZnEngine/Assets/Products/MaterialProduct.h>
 #include <ZnEngine/Components/AnimationComponent.h>
 #include <ZnEngine/Components/BoxColliderComponent.h>
+#include <ZnEngine/Components/CameraComponent.h>
 #include <ZnEngine/Components/CapsuleColliderComponent.h>
 #include <ZnEngine/Components/CharacterControllerComponent.h>
 #include <ZnEngine/Components/ColliderComponent.h>
@@ -55,6 +56,14 @@ ZEN_BEGIN_REFLECT_CLASS(BoxColliderComponent)
 	ZEN_REFLECT_SUPER(ColliderComponent)
 	ZEN_REFLECT_FIELD(_halfExtents)
 ZEN_END_REFLECT(BoxColliderComponent)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(CameraComponent)
+	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_FIELD(_fieldOfView)
+ZEN_END_REFLECT(CameraComponent)
 }
 
 namespace zen

@@ -71,8 +71,8 @@ namespace ZenEditor.Tests
             asset.Entities.Add(root);
 
             // 保存(実経路と同じ tagged serializer)→ 読込。
-            byte[] bytes = new TaggedBinarySerializer().SerializeRuntime(asset);
-            var loaded = (LevelAsset)new TaggedBinarySerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
+            byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(asset);
+            var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
 
             // ロード直後は DTO のみ(実体は Hydrate で構築)。
             Assert.Empty(loaded.Entities);
@@ -89,8 +89,8 @@ namespace ZenEditor.Tests
             Assert.Equal(meshId.ToString(), ((ScalarValue)component.Values.Field("_mesh")!).AsString());
 
             // Hydrate 後は schema が bind 済み=再保存でも Capture が効く(2周目の往復)。
-            byte[] again = new TaggedBinarySerializer().SerializeRuntime(loaded);
-            var second = (LevelAsset)new TaggedBinarySerializer().DeserializeRuntime(again, typeof(LevelAsset));
+            byte[] again = new FieldTaggedSerializer().SerializeRuntime(loaded);
+            var second = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(again, typeof(LevelAsset));
             LevelPersistence.Hydrate(second, factory);
             Assert.Equal(meshId.ToString(),
                 ((ScalarValue)Assert.Single(second.Entities).Components.Single().Values.Field("_mesh")!).AsString());

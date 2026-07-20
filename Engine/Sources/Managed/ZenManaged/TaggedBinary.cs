@@ -3,28 +3,30 @@ using System.Text;
 namespace ZenManaged;
 
 /// <summary>
-/// ZTBS(tagged binary)の読み取り側。エディタの StructValueTaggedCodec / TaggedBinarySerializer と
-/// ビット規約完全一致(magic 'ZTBS'/v2/名前テーブル/7bit varint/zigzag。.NET BinaryWriter プリミティブ)。
+/// ZTFS v2(名前キー・タグ付きバイナリ)の読み取り側。エディタの StructValueTaggedCodec /
+/// FieldTaggedSerializer とビット規約完全一致(magic 'ZTFS'/v2/名前キー/長さ前置/7bit varint/zigzag)。
 /// スクリプトのプロパティ blob(SceneSync AttachComponent の fields)を name→値 の bag に読む。
+/// アセット参照は専用 wire 種別 ResourceRef(16B)で届き、<see cref="ResourceRef"/> として bag に載る。
 /// 読めない値は無視(スキーマ進化に寛容=エディタ側と同じ方針)。
 /// </summary>
 internal static class TaggedBinary
 {
-    private const uint Magic = 0x5342545Au; // 'ZTBS'
+    private const uint Magic = 0x5346545Au; // 'ZTFS'
     private const ushort Version = 2;
 
-    private enum Kind : byte
+    private enum Wire : byte
     {
         Null = 0,
         Bool = 1,
-        Int = 2,
-        UInt = 3,
-        Single = 4,
-        Double = 5,
+        VarIntSigned = 2,
+        VarIntUnsigned = 3,
+        Fixed32 = 4,
+        Fixed64 = 5,
         String = 6,
-        Enum = 7,
-        Object = 8,
-        Array = 9,
+        Struct = 7,
+        Array = 8,
+        Bytes = 9,
+        ResourceRef = 10,
     }
 
     /// <summary>document 全体を name→値 の bag に読む(壊れ/空は null)。</summary>
@@ -42,13 +44,7 @@ internal static class TaggedBinary
             {
                 return null;
             }
-            int nameCount = reader.Read7BitEncodedInt();
-            var names = new string[nameCount];
-            for (int i = 0; i < nameCount; i++)
-            {
-                names[i] = reader.ReadString();
-            }
-            return ReadObject(reader, names);
+            return ReadObject(reader, stream.Length);
         }
         catch
         {
@@ -56,24 +52,23 @@ internal static class TaggedBinary
         }
     }
 
-    private static Dictionary<string, object?> ReadObject(BinaryReader reader, string[] names)
+    private static Dictionary<string, object?> ReadObject(BinaryReader reader, long endPosition)
     {
         var result = new Dictionary<string, object?>(StringComparer.Ordinal);
-        int fieldCount = reader.Read7BitEncodedInt();
-        for (int i = 0; i < fieldCount; i++)
+        while (reader.BaseStream.Position < endPosition)
         {
-            int nameIndex = reader.Read7BitEncodedInt();
+            int nameLength = reader.Read7BitEncodedInt();
+            byte[] nameBytes = reader.ReadBytes(nameLength);
+            var wire = (Wire)reader.ReadByte();
             int length = reader.Read7BitEncodedInt();
             byte[] bytes = reader.ReadBytes(length);
-            if ((uint)nameIndex >= (uint)names.Length)
+            if (nameBytes.Length != nameLength || bytes.Length != length)
             {
-                continue;
+                break; // 途中で切れたら以降は捨てる(bag は読めた分だけ)
             }
             try
             {
-                using var valueStream = new MemoryStream(bytes);
-                using var valueReader = new BinaryReader(valueStream, Encoding.UTF8);
-                result[names[nameIndex]] = ReadValue(valueReader, names);
+                result[Encoding.UTF8.GetString(nameBytes)] = ReadValue(wire, bytes);
             }
             catch
             {
@@ -83,31 +78,42 @@ internal static class TaggedBinary
         return result;
     }
 
-    private static object? ReadValue(BinaryReader reader, string[] names)
+    private static object? ReadValue(Wire wire, byte[] bytes)
     {
-        var kind = (Kind)reader.ReadByte();
-        switch (kind)
+        using var stream = new MemoryStream(bytes);
+        using var reader = new BinaryReader(stream, Encoding.UTF8);
+        switch (wire)
         {
-            case Kind.Null: return null;
-            case Kind.Bool: return reader.ReadBoolean();
-            case Kind.Int:
-            case Kind.Enum: return ReadZigZag(reader);
-            case Kind.UInt: return unchecked((ulong)reader.Read7BitEncodedInt64());
-            case Kind.Single: return reader.ReadSingle();
-            case Kind.Double: return reader.ReadDouble();
-            case Kind.String: return reader.ReadString();
-            case Kind.Object: return ReadObject(reader, names);
-            case Kind.Array:
+            case Wire.Null: return null;
+            case Wire.Bool: return reader.ReadBoolean();
+            case Wire.VarIntSigned: return ReadZigZag(reader);
+            case Wire.VarIntUnsigned: return unchecked((ulong)reader.Read7BitEncodedInt64());
+            case Wire.Fixed32: return reader.ReadSingle();
+            case Wire.Fixed64: return reader.ReadDouble();
+            case Wire.String: return Encoding.UTF8.GetString(bytes);
+            case Wire.ResourceRef:
+                return bytes.Length == 16
+                    ? new ResourceRef { Low = reader.ReadUInt64(), High = reader.ReadUInt64() }
+                    : null;
+            case Wire.Struct: return ReadObject(reader, bytes.Length);
+            case Wire.Array:
             {
                 int count = reader.Read7BitEncodedInt();
                 var items = new List<object?>(count);
                 for (int i = 0; i < count; i++)
                 {
-                    items.Add(ReadValue(reader, names));
+                    var itemWire = (Wire)reader.ReadByte();
+                    int itemLength = reader.Read7BitEncodedInt();
+                    byte[] itemBytes = reader.ReadBytes(itemLength);
+                    if (itemBytes.Length != itemLength)
+                    {
+                        break;
+                    }
+                    items.Add(ReadValue(itemWire, itemBytes));
                 }
                 return items;
             }
-            default: return null;
+            default: return null; // Bytes(不透明)等はスクリプトプロパティに現れない
         }
     }
 
