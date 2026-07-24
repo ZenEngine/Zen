@@ -1,0 +1,182 @@
+# Zen ゲームプレイ・プログラミングモデル(C# = Blueprint / engine = C++)
+
+Unity の 2 大論争(「Update をやめて UniTask」「MonoBehaviour から Pure C#」)は、実は
+**「ゲームロジックを誰が所有するか」という 1 つの問い**に還元できる。本ドキュメントは、Zen が
+その両方の轍を踏まないためのゲームプレイ層の設計を定める。
+
+---
+
+## 0. 根本原則
+
+- **engine = C++ のみ・C#-agnostic。C# = Blueprint 相当のゲームプレイ層。** engine は C# を一切知らず、
+  C# は C++ を消費するだけ(拡張はしない)。
+- **道具を提供する・結合を強制しない。** engine は道具(プリミティブ)を出し、app プログラマが合成する。
+  「ロジックは必ずエンジン結合オブジェクトに置け」と**強制しない**のが肝。
+- **再利用可能なもの → C++ / ゲーム固有の合成 → C#。** CharacterController の教訓(ソルバ=C++、移動モード=C#)
+  と同じ切り分けを全体へ適用する。
+- **IoC の向き**: 「エンジンがコードを所有する」(継承・Update で呼ばれる)を**唯一のモデルにしない**。
+  「自分のコードが所有しエンジンを呼ぶ/待つ」(POCO・async)を一級市民として並置する。
+
+---
+
+## 1. ロジックの 3 分類(問題の形で道具を選ぶ)
+
+app プログラマは、ロジックの性質で道具を選ぶ。**唯一のハンマー(Unity=Update+MonoBehaviour)にしない。**
+
+| 性質 | 道具 | 層 |
+|---|---|---|
+| 連続(1 個の挙動・毎フレーム) | `[Update]` メソッド(Scheduler 登録・薄いアダプタ) | edge |
+| 逐次/時間(遅延・シーケンス・カットシーン) | **async / `ZnTask`**(将来 `OnSimulate` に第一級化) | edge(フロー) |
+| 複雑なゲームルール(戦闘/AI/インベントリ) | **Pure C# ドメイン(POCO・同期)** | **core** |
+
+- 逐次ロジックを `OnUpdate`+状態フラグに寸断しない → **async へ**(Unity の一番の痛みの回避)。
+- **この 3 つで実アプリの gameplay はカバーできる。** AAA でも gameplay は OOP(UE `AActor`/`Tick`)であり、
+  gameplay 全体を ECS で書くのは普通ではない。
+
+### 大量シミュ(数千 entity)= gameplay-C# の道具にしない(YAGNI)
+
+DOTS 型の「System(DOD)経路」を **gameplay-C# の 4 つ目の道具としては作らない**。理由:
+
+- DOD が本当に効くのは狭い(群衆/boids・パーティクル・RTS ユニット・破壊片・弾幕・foliage)。汎用 gameplay ではない。
+- **Zen ではその手のホットパスは既に engine 側(C++/GPU)**: 物理=Jolt / スキニング=GPU compute /
+  meshlet cull=GPU。「C# script で数千体を毎フレームループ」自体がレア。
+- もし将来 **本当に** 必要になったら、DOTS 型 ECS を C# に足すのではなく、**その処理を engine の C++ system
+  (+必要なら GPU)にする**(物理/スキニングと同じ棚)。**gameplay-C# の API は増やさない。**
+- DOTS の教訓は「別世界・all-or-nothing・複雑さ」を継がないこと。統一エンティティモデルを壊してまで
+  gameplay に持ち込む価値はない。
+
+---
+
+## 2. 層構造: core(POCO)⇄ edge(adapter / flow)
+
+### core = 純粋・同期の POCO ドメイン
+ゲームルール/状態遷移/判断。**engine 非依存・`await` しない・決定的・単体テスト可。**
+例: `combat.Resolve(a, b) -> Result` / `inventory.TryAdd(item) -> bool`。
+
+### edge = engine 結合の薄い層
+- **`Component`(アダプタ)**: 入力読み・entity/transform・物理など engine 結合が要る境界**だけ**。
+  MonoBehaviour 相当だが **god-base にしない** — serialization(schema 出力)は `[ZnProperty]` opt-in、
+  毎フレーム処理は `[Update]` opt-in(§6)。「継承すれば不可分に付いてくる塊」を作らない。
+- **`ZnTask` フロー**: 時間で並べる(`await MoveTo(x); domain.OnArrived(); await Delay(2); domain.Next();`)。
+
+### 境界線 = 「`ZnTask` を await するか / entity に触るか」
+- **await する / entity・transform に触る = edge(結合)。**
+- **await しない / engine 型に触らない = core(POCO)。**
+- **合成 > 継承**: `Component` はドメインを**持つ**(has-a)だけで、全ロジック**である**(is-a)にしない。
+- **「POCO」は純度チェックではなく「結合を縁に閉じ込める」こと。** ゲームプレイで結合ゼロは不可能。
+  目標は「コア(ルール)は純、時間/フレーム/IO は縁へ」。backend の clean architecture(domain=同期純・
+  async は application 層)と同型。
+
+> **重要な帰結**: `ZnTask` を await した時点でそのコードは POCO ではない(フレーム/時間=engine 結合)。
+> これは矛盾ではなく、`ZnTask` が **core⇄edge の境界そのもの**だから正しい。domain は await しないので汚れない。
+
+---
+
+## 3. async の設計: プリミティブ(engine 契約)と ライブラリ(同梱・差し替え可)を分ける
+
+Unity は awaitable フックだけ提供し、まともな組み込みを何年も出さず、**コミュニティが UniTask を作らざるを
+得なかった**。教訓は「フックだけにしろ」ではなく **「フック(契約)をクリーンかつ完全に出せ」**。
+
+| | 中身 | 置き場 |
+|---|---|---|
+| **awaitable プリミティブ(契約)** | ① continuation を**指定 tick 位相・ゲームスレッド**で再開 ② **entity/world 寿命に紐づく `CancellationToken`** ③ frame/time 取得 | **engine(ZenManaged コア。C++ tick 位相が裏)。必須・安定** |
+| **エルゴノミクス(ライブラリ)** | `ZnTask` 型 + `Delay/NextFrame/Until/WhenAll`、cancel ヘルパ | **プリミティブの上の C# ライブラリ。first-party 同梱・差し替え可** |
+
+- **プリミティブは engine が持つしかない**(C++ ループ + managed pump + 寿命→cancel の対応が要る)。
+  これが**あらゆる async ライブラリが刺さる port(契約)**。小さく安定。
+- **`ZnTask` はこの契約だけを消費する薄いライブラリ**。UniTask 移植でも自作でも engine 無改造で差し替え可能。
+- **"plugin" = Yes(分離・契約の上・差し替え可)だが、"third-party を探しに行かせる" = No(箱に同梱)。**
+  Unity との差は**探させない**こと。
+- 条件: **ループ統合**(スレッドプール async は禁止=非決定的でゲーム状態が壊れる)、**アロケーションフリー**
+  (`System.Threading.Tasks` の GC スパイク回避)、**寿命 cancel**(`WorldObserver` の destroy で engine が
+  `CancellationSource` を叩く → entity 破棄で await 自動 cancel。"破棄後 await" フットガンを構造的に封じる)。
+- **AOT 副作用**: 契約を clean に保てば、`ZnTask` を AOT-hostile 実装から AOT-friendly 実装へ差し替え可
+  (zen-cook / `ZenManaged.SourceGen` の reflection-free 路線と整合)。
+
+---
+
+## 4. Unity の轍 → Zen の回避
+
+| Unity の過ち | Zen の回避 |
+|---|---|
+| `Update()` を MonoBehaviour ごとに reflection/interop 呼び(数千で overhead) | **C#↔C++ 境界を 1 フレーム 1 回でバッチ**(実装済)+ **[Update] は登録制**(持たない型はディスパッチゼロ) |
+| Script Execution Order(グローバル順序設定) | `TickScheduler` の**明示 tick 位相**を C# へ公開(`[Update(UpdatePhase.X)]`) |
+| ループ統合 async が標準に無く UniTask 後付け | **クリーンな awaitable 契約 + 良い既定 `ZnTask` を箱に**(探させない) |
+| MonoBehaviour god-base にドメインまで押し込む | **`Component` を薄いアダプタに** + **POCO ドメイン + 合成**を既定に + schema/serialization opt-in |
+| スレッドプール async でゲーム状態破壊 | **ループ統合・決定的**(tick 位相再開・ゲームスレッド) |
+| Task のアロケーションで GC スパイク | **アロケーションフリー awaiter** |
+| 破棄後の await フットガン | **entity 寿命に紐づく cancel**(`WorldObserver` 駆動) |
+
+---
+
+## 5. Zen の現状と差分
+
+**既にある(強み)**:
+- `TickScheduler`(4 位相・deterministic な順序)= tick 位相契約の土台。
+- C#↔C++ 境界が **Update 1 回/フレームでバッチ**(Unity の per-object interop を回避済)。
+- `Component`(§6 の宣言的コンポーネントモデル + `Entity.GetComponent<T>()`)。
+- `WorldObserver`(entity destroy イベント)= 寿命 cancel の駆動源。
+- `ZenManaged.SourceGen`(reflection-free 化・NativeAOT 布石)。
+
+**状態(このモデルの実装)**:
+1. ✅ **awaitable プリミティブ(契約)** — 実装済。`ScriptHost` が Update/FixedStep/PreRender の 3 位相で
+   `ZnTaskScheduler.Pump` を駆動、`ZTime.FrameNumber`、detach で `CancelOwner` / play→edit で `CancelAll`。
+2. ✅ **`ZnTask`(first-party ライブラリ)** — 実装済(`ZnTask.cs`。プール式 zero-alloc・version トークン・
+   `NextFrame/NextFixedStep/NextPreRender/Delay/WaitUntil/WhenAll/WhenAny`・`script.tasks` 診断・セルフテスト)。
+3. ✅ **宣言的コンポーネントモデル(§6 フェーズ 1)** — 実装済。`[Component]` + `Component` 基底 +
+   `[Update]` Scheduler 登録。
+4. **POCO ドメイン + 合成をロジックの既定に**(ドキュメント/サンプルで誘導)= engine 作業ゼロ、ただの plain C#。
+5. ❌ **System(DOD)経路は作らない(YAGNI)**。必要になれば engine 側 C++/GPU(§1 参照)。gameplay-C# には足さない。
+
+---
+
+## 6. 宣言的コンポーネントモデル(2026-07 改訂)
+
+**方針改訂**: 従来は「基盤は ①② で完成・新規道具なし」としていたが、オーサリング面を Verse 型の
+「時間軸をコードの上下として書く」体験へ寄せるため、コンポーネントモデルを宣言的に再設計する。
+仮想 `OnUpdate` 中心 → **async ループ(`OnSimulate`)を将来の第一級**とし、毎フレーム処理は明示 opt-in に降格する。
+
+### フェーズ 1(実装済): `[Component]` + `[Update]` Scheduler 登録
+
+```csharp
+[Component]
+public sealed partial class Door : Component
+{
+    [ZnProperty] public float OpenDuration = 0.5f;
+
+    public override void OnAddedToWorld() { }      // 低頻度ライフサイクル=virtual で十分
+    public override void OnRemovedFromWorld() { }
+
+    [Update]                                        // 毎フレームは明示 opt-in(位相指定可)
+    private void Update(in TickContext context) { } // 持たない型はディスパッチコスト完全ゼロ
+}
+```
+
+- **登録 = `[Component]` 明示 opt-in**(継承だけでは登録されない。generator が警告 ZENSG002)。
+- **descriptor(`ComponentDescriptor`)が単一の継ぎ目**: Create/Apply(ZTBS)/schema/Updates を
+  `ZenManaged.SourceGen` が `ComponentRegistration` へ静的に焼く(reflection-free・NativeAOT 布石)。
+- **`[Update(UpdatePhase.Update|FixedStep|PreRender)]`**: managed pump の 3 位相へ登録制ディスパッチ
+  (ScriptHost の位相別 tick リスト)。仮想 OnUpdate は廃止=「全インスタンス無条件毎フレーム呼び」を構造的に排除。
+- private メソッドの `[Update]` は partial クラスへの生成サンクで解決(推奨形)。public/internal は直呼び。
+- ライフサイクル: `OnAddedToWorld` / `OnEnable` / `OnDisable` / `OnRemovedFromWorld`(低頻度=virtual)。
+
+### フェーズ 2〜4(未実装・順序どおり)
+
+2. **Native proxy 統合**: native コンポーネント(Transform 等)を `Component` 派生の遅延生成 class proxy に
+   統一し、`GetComponent<T>` / `GetComponents()` を Native/Managed 同形にする(entity の componentTypeId
+   列挙 interop 追加=interop version bump)。作法: **proxy はフィールドに保持**(毎フレーム Get しない)。
+3. **`OnSimulate(ComponentLifetime)`**: play スコープの async ライフサイクル(Verse の loop 相当)。
+   `ComponentLifetime` は既存 owner-cancel 機構(`CancelOwner`)の明示トークン化。OnEnable/OnDisable を置換予定。
+4. **`[RequiresComponent<T>]`**: descriptor requirements + Add/Remove ポリシー + エディタ UI。
+   entity 生成時 Transform 自動付与のハードコードをここへ回収する。
+
+---
+
+## まとめ(1 行)
+
+> **engine は C++ で「tick 位相 + awaitable 契約 + プリミティブ」を出し、C# は「宣言的 `Component` アダプタ /
+> `ZnTask` フロー(edge)/ Pure C# ドメイン(core)」の 3 つを問題の形で使い分けて合成する。
+> `ZnTask` を await するかどうかが core⇄edge の境界。毎フレーム処理は `[Update]` の明示 opt-in、
+> 逐次ロジックは async(将来 `OnSimulate` で第一級化)。engine が唯一の所有モデルを強制しないことが、
+> Unity の Update/MonoBehaviour 両方の轍を踏まない道。大量シミュは gameplay-C# ではなく engine の
+> C++/GPU system(YAGNI まで作らない)。**
