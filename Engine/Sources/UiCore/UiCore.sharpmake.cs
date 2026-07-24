@@ -22,6 +22,8 @@ namespace Zen
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
 
+            EnableSharedPch(conf);
+
             conf.AddPublicDependency<CoreProject>(target);
             // 入力イベント型(InputTypes/InputReply)のみ使用する。RHI/ImGui/Engine へは依存しない
             // (ウィジェットツリー・レイアウト・binding・アニメはヘッドレスでテスト可能に保つ)。

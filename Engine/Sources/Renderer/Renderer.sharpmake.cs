@@ -22,6 +22,8 @@ namespace Zen
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
 
+            EnableSharedPch(conf);
+
             conf.AddPublicDependency<RenderCoreProject>(target);
             // ShaderLibrary が DXIL を実行時ロードする(生成物の読み込み)。
             conf.AddPrivateDependency<CoreProject>(target);

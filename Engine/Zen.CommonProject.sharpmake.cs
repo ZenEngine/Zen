@@ -43,6 +43,20 @@ namespace Zen
             conf.TargetPath = HostToolsTargetPath;
         }
 
+        // 共有 PCH(ZenPCH.h)を有効化する。ZenPCH.h は Core/Public にあり、Core 依存の全モジュールの
+        // include パス上にあるため <ZenPCH.h> で解決できる。呼び出すモジュールは /Yc 生成用の
+        // Private/ZenPCH.cpp(include 1 行)を持つこと(.pch はモジュール×構成ごとに個別生成)。
+        // ZenPCH.h は Core 全 TU に force-include されるのと同様、有効化した各モジュールの全 TU に効く。
+        protected static void EnableSharedPch(Configuration conf)
+        {
+            conf.PrecompHeader = "ZenPCH.h";
+            conf.PrecompSource = "Private/ZenPCH.cpp";
+            // ZenPCH.h を全 TU に force-include(/FI)する。unity 有効時は Sharpmake が生成する blob が
+            // 既に include するので冗長(pragma once で無害)だが、unity 無効(例: CoreTests は JumboBuild.Disable)
+            // だと実 .cpp が ZenPCH.h を include せず /Yu が C1010 で失敗するため force-include が必須。
+            conf.ForcedIncludes.Add("ZenPCH.h");
+        }
+
         // ZenShaderCompiler 生成の .g.h(C++ ミラー構造体 + レイアウト static_assert)を使うプロジェクト用。
         // include パスを通し、シェーダービルド(ShaderAssets)が先に走るようビルド順依存を張る。
         // 依存は OnlyBuildOrder(リンクなし。ShaderAssets は NMake でスタンプのみ出力)。
@@ -86,6 +100,11 @@ namespace Zen
             conf.Options.Add(Options.XCode.Compiler.RTTI.Disable);
 
             conf.Options.Add(Main.Arguments.DisableUnity ? Options.Vc.Compiler.JumboBuild.Disable : Options.Vc.Compiler.JumboBuild.Enable);
+
+            // .map はリンカが全シンボルを列挙して書き出す解析用成果物(クラッシュのシンボル化・サイズ分析)で、
+            // 通常のビルド/デバッグには不要。既定(Normal)だと毎リンク生成されリンク時間を食うため無効化する。
+            // 必要時はこの行を Full に変えて再生成するか、対象プロジェクトだけ個別に有効化する。
+            conf.Options.Add(Options.Vc.Linker.GenerateMapFile.Disable);
 
             if (DevEnv.VisualStudio.HasFlag(target.DevEnv))
             {

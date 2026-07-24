@@ -23,6 +23,8 @@ namespace Zen
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
 
+            EnableSharedPch(conf);
+
             // Viewport/IViewportClient が RenderGraph/RenderView(RenderCore)と Rhi 型を使う(公開ヘッダに出る)。
             conf.AddPublicDependency<RenderCoreProject>(target);
             // ViewportClientList が IWindowEventListener(AppCore)を公開ヘッダで継承する。

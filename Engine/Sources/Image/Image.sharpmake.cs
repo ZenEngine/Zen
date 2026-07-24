@@ -15,6 +15,8 @@ namespace Zen
         {
             base.ConfigureAll(conf, target);
 
+            EnableSharedPch(conf);
+
             conf.SolutionFolder = "Engine";
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
             conf.SourceFilesBuildExcludeRegex.Add(@"[\\/]Tests[\\/]");
