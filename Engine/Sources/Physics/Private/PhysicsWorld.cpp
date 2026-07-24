@@ -1,7 +1,6 @@
 #include <ZnPhysics/PhysicsWorld.h>
 #include "PhysicsWorldImpl.h"
 #include <ZnCore/Misc/ThirdPartyWarnings.h>
-#include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Logging/Log.h>
 #include <utility>
 

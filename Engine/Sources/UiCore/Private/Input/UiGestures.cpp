@@ -1,7 +1,6 @@
 #include <ZnUiCore/Input/UiGestures.h>
 #include <ZnUiCore/Widgets/UiWidget.h>
 
-#include <cmath>
 
 namespace zen::ui
 {

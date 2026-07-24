@@ -2,7 +2,6 @@
 #include <ZnMeshCook/SkinnedMesh.h>
 #include <cstdint>
 #include <gtest/gtest.h>
-#include <cmath>
 #include <vector>
 
 // アニメーションサンプリング/合成の純関数(AnimSampling)を検証する:

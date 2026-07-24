@@ -8,7 +8,6 @@
 #include <ZnEngine/Entity/WorldTransform.h>
 
 #include <ZnCore/Math/MathUtility.h>
-#include <cmath>
 
 // エンティティ階層の TRS 合成(ComputeWorldTransform)と逆合成(ToLocalTransform)の数学検証。
 namespace

@@ -10,7 +10,6 @@
 #include <ZnCore/Logging/Log.h>
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
 // SH/プリフィルタは SkyLightCapture.slang の CS を共用する(ミラーもそちらの .g.h)。

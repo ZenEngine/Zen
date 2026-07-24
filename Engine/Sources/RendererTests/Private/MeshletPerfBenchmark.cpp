@@ -15,7 +15,6 @@
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Console/Console.h>
-#include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/Strings/String.h>
 #include <ZnCore/Tasks/TaskSystem.h>
 #include "Shadow/ShadowCascadeFit.h"

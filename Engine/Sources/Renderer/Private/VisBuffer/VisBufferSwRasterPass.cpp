@@ -11,7 +11,6 @@
 #include <ZnRhi/Rhi.h>
 #include <Passes/VisBufferSwRaster.CsVisBufferSwRaster.g.h>
 #include <Passes/VisBufferSwMaterialize.PsVisBufferSwMaterialize.g.h>
-#include <algorithm>
 
 namespace zen
 {

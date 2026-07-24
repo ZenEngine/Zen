@@ -2,8 +2,6 @@
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/World.h> // 構造変更(component 追加/削除)の観測者への通知点
 #include <ZnCore/Reflection/TypeInfo.h>
-#include <new>
-#include <utility>
 
 namespace zen
 {

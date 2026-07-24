@@ -8,7 +8,6 @@
 #include <ZnCore/Strings/StringCast.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Logging/Log.h>
-#include <ZnCore/NarrowCast.h>
 #include <climits>
 #include <dxgi1_6.h>
 #include <algorithm>

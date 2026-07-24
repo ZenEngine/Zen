@@ -1,6 +1,5 @@
 #include "MemoryBackend.h"
 
-#include <ZnCore/BuildConfig.h>
 
 #if ZEN_MEMORY_BACKEND_MIMALLOC
 	#include <mimalloc.h>

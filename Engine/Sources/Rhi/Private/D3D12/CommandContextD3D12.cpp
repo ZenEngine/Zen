@@ -5,7 +5,6 @@
 #include "ConvertersD3D12.h"
 #include <ZnCore/Strings/StringCast.h>
 #include <ZnCore/AssertionMacros.h>
-#include <ZnCore/Containers/InplaceVector.h>
 #include <ZnCore/NarrowCast.h>
 #include <ZnCore/Strings/String.h>
 #include <algorithm>

@@ -11,7 +11,6 @@
 #include <Passes/MeshletCull.CsMeshletCull.g.h>
 #include <ZnCore/Logging/Log.h>
 #include <algorithm>
-#include <cmath>
 #include <cstring>
 
 namespace zen

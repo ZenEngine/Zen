@@ -2,7 +2,6 @@
 #include <ZnUiCore/Animation/UiAnimationClock.h>
 #include <ZnUiCore/Widgets/UiWidget.h>
 
-#include <cstring>
 
 namespace zen::ui
 {

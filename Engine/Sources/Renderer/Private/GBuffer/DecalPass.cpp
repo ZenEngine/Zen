@@ -10,7 +10,6 @@
 #include <ZnRhi/Rhi.h>
 
 #include <cmath>
-#include <cstring>
 
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
 #include <Passes/Decal.PsDecal.g.h>

@@ -5,7 +5,6 @@
 #include <ZnCore/Misc/CommandLine.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 
-#include <new>
 
 namespace zen
 {

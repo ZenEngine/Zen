@@ -4,7 +4,6 @@
 
 #include <ZnMeshCook/SkinnedMesh.h>
 #include <ZnMesh/MeshDescriptor.h>
-#include <ZnMesh/MeshElements.h>
 #include <ZnMesh/MeshTypes.h>
 #include <ZnCore/Misc/Guid.h>
 

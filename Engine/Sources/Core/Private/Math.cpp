@@ -2,7 +2,6 @@
 #include <ZnCore/Math/Vector2i.h>
 #include <ZnCore/Math/Vector2.h>
 #include <ZnCore/Math/Vector3.h>
-#include <ZnCore/Math/Vector4.h>
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Transform.h>

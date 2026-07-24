@@ -1,4 +1,3 @@
-#include <ZnInput/Gamepad.h>
 
 #if !ZEN_PLATFORM_WINDOWS
 

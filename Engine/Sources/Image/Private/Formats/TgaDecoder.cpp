@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstring>
 #include <string.h> // for memcpy
-#include <utility>
 #include <vector>
 
 namespace zen

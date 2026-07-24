@@ -7,7 +7,6 @@
 #include <ImfArray.h>
 #include <ImfIO.h>
 
-#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 

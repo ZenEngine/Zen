@@ -8,7 +8,6 @@
 #include <ZnInput/InputTypes.h>
 
 #include <ZnCore/Console/Console.h>
-#include <ZnCore/Logging/Log.h>
 #include <ZnCore/Misc/Paths.h>
 #include <ZnInput/InputSystem.h>
 #include <ZnUi/UiApplication.h>

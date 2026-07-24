@@ -6,7 +6,6 @@
 #include <png.h>
 
 #include <cstring>
-#include <limits>
 
 namespace zen
 {

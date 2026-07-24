@@ -3,8 +3,6 @@
 #include <gtest/gtest.h>
 
 #include <ZnMeshCook/RenderMesh.h>
-#include <ZnAsset/AssetFile.h>
-#include <ZnFileSystem/Archive.h>
 #include <ZnCore/Misc/Guid.h>
 
 #include <array>

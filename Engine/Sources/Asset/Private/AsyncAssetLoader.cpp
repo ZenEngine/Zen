@@ -1,13 +1,11 @@
 #include <ZnIo/IoTypes.h>
 #include <ZnIo/IoRequestHandle.h>
 #include <ZnAsset/AsyncAssetLoader.h>
-#include <ZnCore/Containers/Span.h>
 
 #include <ZnFileSystem/FileHandle.h>
 #include <ZnFileSystem/IFileProvider.h>
 #include <ZnIo/IoService.h>
 
-#include <algorithm>
 #include <condition_variable>
 #include <mutex>
 #include <utility>

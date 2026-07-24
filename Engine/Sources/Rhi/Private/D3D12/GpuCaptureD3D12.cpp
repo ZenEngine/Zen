@@ -17,7 +17,6 @@
 #include <system_error>
 #include <thread>
 #include <ZnCore/Containers/Span.h>
-#include <string>
 
 #if defined(USE_PIX)
 #define WIN32_LEAN_AND_MEAN

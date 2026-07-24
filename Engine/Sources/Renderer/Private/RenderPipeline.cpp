@@ -52,7 +52,6 @@
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderCore/IRenderFeature.h>
 #include <ZnRenderCore/PassConstants.h>
-#include <ZnRenderCore/TransformGizmo.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/DrawPacket.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>

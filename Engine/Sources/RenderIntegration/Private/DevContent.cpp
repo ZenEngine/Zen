@@ -2,7 +2,6 @@
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnRenderIntegration/DevContent.h>
 #include <ZnRenderIntegration/RenderResourceBridge.h>
-#include <ZnRenderer/TextureRenderResource.h>
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResTexture.h>
 #include <ZnEngine/Assets/ResourceManager.h>

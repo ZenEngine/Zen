@@ -15,7 +15,6 @@
 #include "Features/MeshVertexPack.h" // CPU リファレンス(pack/quant はシェーダと 1 バイト契約)
 #include <ZnMeshCook/RenderMesh.h>
 
-#include <cmath>
 #include <cstring>
 #include <memory>
 #include <vector>

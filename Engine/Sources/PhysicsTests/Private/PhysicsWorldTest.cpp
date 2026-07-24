@@ -3,7 +3,6 @@
 #include <ZnPhysics/PhysicsWorld.h>
 #include <cstdint>
 #include <gtest/gtest.h>
-#include <cmath>
 #include <vector>
 
 // PhysicsWorld(Jolt ラッパ)のヘッドレス検証。固定 dt = 1/60。

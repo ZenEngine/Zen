@@ -4,7 +4,6 @@
 
 #include <ZnCore/Console/Console.h>
 
-#include <algorithm>
 #include <vector>
 
 namespace

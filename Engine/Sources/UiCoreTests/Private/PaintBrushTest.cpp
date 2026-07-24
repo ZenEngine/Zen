@@ -12,7 +12,6 @@
 #include <ZnUiCore/UiRoot.h>
 
 #include <ZnCore/Math/MathUtility.h>
-#include <cmath>
 #include <utility>
 
 namespace
