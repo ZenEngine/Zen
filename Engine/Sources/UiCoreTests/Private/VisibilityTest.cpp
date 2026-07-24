@@ -1,9 +1,18 @@
+#include <ZnUiCore/Widgets/UiImage.h>
+#include <ZnUiCore/Widgets/UiStackPanel.h>
+#include <ZnUiCore/Widgets/UiWidget.h>
+#include <ZnUiCore/Geometry/UiGeometry.h>
+#include <ZnUiCore/Widgets/UiOverlay.h>
+#include <ZnUiCore/Widgets/UiButton.h>
+#include <ZnUiCore/Input/UiFocusManager.h>
+#include <ZnUiCore/Input/UiEvents.h>
 #include <gtest/gtest.h>
 
 #include <ZnUiCore/Dsl/UiBuilders.h>
 #include <ZnUiCore/Input/UiHitTest.h>
 #include <ZnUiCore/Paint/UiDrawList.h>
 #include <ZnUiCore/UiRoot.h>
+#include <utility>
 
 namespace
 {

@@ -1,6 +1,8 @@
+#include <cstddef>
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <string_view>
 #include <vector>
 
 #include <ZnCore/Containers/Array.h>

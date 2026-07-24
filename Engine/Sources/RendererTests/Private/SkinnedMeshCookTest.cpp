@@ -1,3 +1,5 @@
+#include <cstdint>
+#include <ZnMeshCook/RenderMesh.h>
 #include <gtest/gtest.h>
 
 #include <ZnMeshCook/SkinnedMesh.h>

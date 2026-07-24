@@ -1,5 +1,9 @@
 #include "SsrPass.h"
 #include "../VisBuffer/MeshletCullPass.h" // CameraPositionFromWorldToView
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/HistoryTexture.h>
+#include "../Common/SpdPass.h"
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/PassConstants.h>
@@ -12,6 +16,7 @@
 
 // パス定数(b2)の生成ミラー。
 #include <Passes/Ssr.CsSsrTrace.g.h>
+#include <cstdint>
 
 namespace zen
 {

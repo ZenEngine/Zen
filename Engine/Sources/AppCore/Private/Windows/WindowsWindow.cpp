@@ -1,5 +1,9 @@
+#include <ZnAppCore/PlatformBase/PlatformBaseWindow.h>
+#include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <ZnAppCore/Windows/WindowsWindow.h>
 #include <ZnCore/Strings/StringCast.h>
+#include <memory>
+#include <cstdint>
 
 namespace zen
 {

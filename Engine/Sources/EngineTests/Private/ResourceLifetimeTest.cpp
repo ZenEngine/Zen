@@ -1,3 +1,5 @@
+#include <cstdint>
+#include <ZnCore/Misc/Guid.h>
 #include <gtest/gtest.h>
 
 #include <ZnEngine/Assets/Resource.h>

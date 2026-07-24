@@ -1,7 +1,12 @@
 #include "UiInputBackend.h"
+#include <ZnAppCore/PlatformBase/WindowEventListener.h>
+#include <ZnAppCore/PlatformBase/InputReply.h>
+#include <ZnUiCore/Input/UiEvents.h>
+#include <ZnAppCore/PlatformBase/InputTypes.h>
 
 #include <ZnUi/UiSystem.h>
 #include <ZnUiCore/Input/UiInputDispatcher.h>
+#include <cstdint>
 
 namespace zen
 {

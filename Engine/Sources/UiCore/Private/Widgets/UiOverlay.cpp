@@ -1,4 +1,10 @@
+#include <ZnCore/Math/Vector2.h>
+#include <ZnUiCore/Layout/UiLayoutTypes.h>
+#include <ZnUiCore/Widgets/UiWidget.h>
+#include <ZnUiCore/Geometry/UiGeometry.h>
 #include <ZnUiCore/Widgets/UiOverlay.h>
+#include <memory>
+#include <cstdint>
 
 namespace zen::ui
 {

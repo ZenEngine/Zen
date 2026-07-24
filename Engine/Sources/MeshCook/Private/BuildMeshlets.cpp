@@ -1,5 +1,8 @@
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnCore/Misc/ThirdPartyWarnings.h>
+#include <cstddef>
+#include <iterator>
+#include <utility>
 
 ZEN_THIRD_PARTY_INCLUDES_START
 #include <meshoptimizer.h>

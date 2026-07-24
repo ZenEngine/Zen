@@ -1,3 +1,5 @@
+#include <cstdint>
+#include <cstdio>
 #include <gtest/gtest.h>
 
 #include <ZnMeshCook/RenderMesh.h>
@@ -12,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <set>
+#include <utility>
 #include <vector>
 
 using namespace zen;

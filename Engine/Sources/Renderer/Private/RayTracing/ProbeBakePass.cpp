@@ -1,4 +1,7 @@
 #include "ProbeBakePass.h"
+#include <ZnCore/Math/Vector3.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/RayTracingScene.h>
 #include <ZnRenderer/ShaderLibrary.h>
@@ -10,11 +13,14 @@
 #include <ZnCore/Math/Matrix44.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
 #include <Passes/ProbeBake.CsProbeVolumeBake.g.h>
 #include <Passes/GiProbeDebug.PsGiProbeDebug.g.h>
+#include <vector>
+#include <utility>
 
 namespace zen
 {

@@ -1,3 +1,4 @@
+#include <ZnCore/BuildConfig.h>
 #include <gtest/gtest.h>
 
 #include <ZnCore/AssertionMacros.h>

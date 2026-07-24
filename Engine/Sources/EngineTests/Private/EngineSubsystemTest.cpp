@@ -1,3 +1,5 @@
+#include <ZnCore/Reflection/TypeInfo.h>
+#include <ZnCore/Strings/String.h>
 #include <ZnEngine/Engine.h>
 #include <ZnEngine/Subsystems/EngineSubsystem.h>
 

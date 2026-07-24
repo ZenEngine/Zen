@@ -1,4 +1,8 @@
-﻿#include <ZnMeshCook/SkinnedMesh.h>
+﻿#include "ZnMeshCook/RenderMesh.h"
+#include <ZnCore/Containers/Span.h>
+#include <ZnAsset/ProductBlob.h>
+#include <ZnAsset/AssetTypeIds.h>
+#include <ZnMeshCook/SkinnedMesh.h>
 #include <ZnMeshCook/MeshCook.products.generated.h>
 #include <ZnMesh/MeshDescriptor.h>
 #include <ZnMesh/MeshElements.h>
@@ -6,10 +10,14 @@
 #include <ZnAsset/AssetFile.h>
 #include <ZnCore/AssertionMacros.h>
 #include <cfloat>
+#include <cstdint>
+#include <cstddef>
 #include <cstring>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace zen

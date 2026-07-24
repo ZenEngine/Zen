@@ -2,9 +2,12 @@
 
 #include "Formats/PngDecoder.h"
 #include "Formats/TgaDecoder.h"
+#include <ZnCore/Containers/Span.h>
 #include <ZnImage/Image2D.h>
 #include <algorithm>
 #include <bit>
+#include <cstddef>
+#include <cstdint>
 
 namespace zen
 {

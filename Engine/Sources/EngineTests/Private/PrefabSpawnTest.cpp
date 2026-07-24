@@ -1,3 +1,7 @@
+#include <ZnCore/Strings/String.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/WorldTransform.h>
 #include <ZnEngine/Assets/ResPrefab.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Components/PointLightComponent.h>
@@ -8,7 +12,10 @@
 #include <ZnEngine/Entity/WorldObserver.h>
 #include <ZnFileSystem/Archive.h>
 #include <ZnFileSystem/TaggedSerialization.h>
+#include <cstdint>
+#include <cstddef>
 #include <gtest/gtest.h>
+#include <vector>
 
 // SpawnPrefab(cooked 'ZPFB' → World 実体化)を検証する: 親子順・コンポーネント値(タグ付きブロブ)・
 // ルート TRS 適用・NotifyEntityReady の発火。cooked はテスト内で cook host と同一レイアウトを書く。

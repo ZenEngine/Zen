@@ -1,12 +1,18 @@
+#include <ZnCore/Misc/EnumBitFlags.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphPass.h>
+#include <ZnCore/AssertionMacros.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphDebugSnapshot.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
 #include <algorithm>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Strings/String.h>
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <ios>
 #include <string>
+#include <utility>
 #include <vector>
 
 /**

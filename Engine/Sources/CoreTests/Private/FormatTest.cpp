@@ -1,3 +1,4 @@
+#include <ZnCore/Containers/String.h>
 #include <gtest/gtest.h>
 
 #include <ZnCore/Strings/Format.h>

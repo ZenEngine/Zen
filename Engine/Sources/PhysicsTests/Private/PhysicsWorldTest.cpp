@@ -1,4 +1,7 @@
+#include <ZnPhysics/PhysicsTypes.h>
+#include <ZnCore/Math/Quaternion.h>
 #include <ZnPhysics/PhysicsWorld.h>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <cmath>
 #include <vector>

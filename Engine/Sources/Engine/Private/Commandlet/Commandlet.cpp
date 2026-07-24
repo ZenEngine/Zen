@@ -1,3 +1,4 @@
+#include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnEngine/Commandlet/Commandlet.h>
 
 namespace zen

@@ -1,3 +1,5 @@
+#include "GBuffer/GBufferPass.h"
+#include "Common/SpdPass.h"
 #include "VisBuffer/MeshletCullPass.h"
 #include "VisBuffer/MeshletScene.h"
 #include "VisBuffer/VisBufferPass.h"
@@ -8,6 +10,10 @@
 #include "Shadow/MeshletShadowPass.h"
 #include "Post/VelocityPass.h"
 #include "Shadow/ShadowCascadeFit.h"
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/DrawPacket.h>
+#include <ZnCore/Math/Vector4.h>
 #include <ZnRenderer/GpuMaterial.h>
 #include <ZnRenderer/MaterialShaderCache.h>
 #include <ZnRenderer/PsoCache.h>
@@ -25,6 +31,8 @@
 #include <ZnCore/Strings/String.h>
 #include <Passes/DeferredLighting.PsDeferredLighting.g.h>
 #include <Passes/ShadowCascadeFit.CsShadowCascadeFit.g.h>
+#include <cmath>
+#include <cstdio>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -33,6 +41,7 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <system_error>
 #include <vector>
 
 // メッシュレット GPU カリング → VisBuffer ラスタを実 GPU で一気通貫実行し、可視リスト/描画引数を

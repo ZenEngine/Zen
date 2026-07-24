@@ -1,6 +1,13 @@
+#include <ZnUiCore/Widgets/UiWidget.h>
+#include <ZnUiCore/Animation/UiEasing.h>
+#include <ZnCore/Math/Vector2.h>
+#include <ZnUiCore/Layout/UiLayoutTypes.h>
+#include <ZnUiCore/Input/UiEvents.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnUiCore/Paint/UiPaintContext.h>
 #include <ZnUiCore/Widgets/UiScrollBox.h>
+#include <memory>
+#include <utility>
 
 namespace zen::ui
 {

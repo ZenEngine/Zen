@@ -1,3 +1,4 @@
+#include <ZnCore/Logging/Log.h>
 #include <ZnProject/ProjectLog.h>
 
 // 予約ログカテゴリの実体定義(宣言は ProjectLog.h)。

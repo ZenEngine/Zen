@@ -1,4 +1,5 @@
 #include <ZnMesh/MeshElements.h>
+#include <cstddef>
 
 namespace zen
 {

@@ -1,7 +1,13 @@
+#include <ZnCore/Containers/Span.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
+#include <cstdint>
+#include <cstddef>
 #include <cstring>
+#include <memory>
+#include <utility>
+#include <vector>
 
 namespace zen
 {

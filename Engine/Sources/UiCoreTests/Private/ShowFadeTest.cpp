@@ -1,7 +1,11 @@
+#include <ZnUiCore/Signals/UiState.h>
+#include <ZnUiCore/Widgets/UiImage.h>
+#include <ZnUiCore/Animation/UiEasing.h>
 #include <gtest/gtest.h>
 
 #include <ZnUiCore/Dsl/UiBuilders.h>
 #include <ZnUiCore/UiRoot.h>
+#include <utility>
 
 namespace
 {

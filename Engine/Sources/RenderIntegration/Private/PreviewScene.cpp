@@ -1,3 +1,4 @@
+#include <ZnRenderer/GpuSkyAtmosphere.h>
 #include <ZnRenderIntegration/PreviewScene.h>
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
 
@@ -6,6 +7,8 @@
 #include <ZnRenderer/SkyLightFeature.h>
 
 #include <ZnCore/AssertionMacros.h>
+#include <memory>
+#include <cstdint>
 
 namespace zen
 {

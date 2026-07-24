@@ -1,3 +1,4 @@
+#include <ZnCore/Windows/WindowsMisc.h>
 #include <ZnCore/Memory/FrameTempAllocator.h>
 
 #include <ZnCore/Hal/PlatformMisc.h>
@@ -6,10 +7,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdio>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <new>
+#include <source_location>
 #include <string_view>
 
 namespace zen

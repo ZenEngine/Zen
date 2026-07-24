@@ -1,4 +1,7 @@
 #include "HistoryDebugPass.h"
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/HistoryTexture.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/PassConstants.h>
@@ -7,6 +10,7 @@
 #include <ZnRhi/Rhi.h>
 // パス定数(b2)の生成ミラー(レイアウトは static_assert 済み)。
 #include <ZnShaders/PostProcess/HistoryDebug.CsHistoryDebug.g.h>
+#include <cstdint>
 
 namespace zen
 {

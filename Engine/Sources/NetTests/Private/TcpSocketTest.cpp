@@ -1,3 +1,5 @@
+#include <ZnNet/NetTypes.h>
+#include <ZnNet/TcpStream.h>
 #include <ZnNet/TcpListener.h>
 
 #include <gtest/gtest.h>

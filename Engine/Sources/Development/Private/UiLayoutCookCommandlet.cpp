@@ -1,3 +1,4 @@
+#include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnEngine/Commandlet/Commandlet.h>
 
 #include <ZnCore/Logging/Log.h>
@@ -9,6 +10,8 @@
 #include <ZnUiCore/Serialization/UiLayoutSerializer.h>
 #include <ZnUiCore/Widgets/UiWidget.h>
 
+#include <cstdint>
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <vector>

@@ -13,6 +13,7 @@
 #include <ZnUiCore/Widgets/UiWidget.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <vector>
 

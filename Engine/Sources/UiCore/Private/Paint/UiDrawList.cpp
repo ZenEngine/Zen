@@ -1,7 +1,12 @@
+#include <ZnCore/Math/Vector2.h>
+#include <ZnUiCore/Geometry/UiGeometry.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnUiCore/Text/UiFontProvider.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnUiCore/Paint/UiDrawList.h>
 
 #include <cmath>
+#include <cstdint>
 
 namespace zen::ui
 {

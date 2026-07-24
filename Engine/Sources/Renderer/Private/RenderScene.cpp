@@ -1,7 +1,18 @@
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderCore/IRenderFeature.h>
 #include <ZnRenderer/RenderSystem.h>
+#include <memory>
 #include "VisBuffer/MeshletScene.h"
+#include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/SkinningFeature.h>
+#include <ZnRenderer/PointLightFeature.h>
+#include <ZnRenderer/SpotLightFeature.h>
+#include <ZnRenderer/DirectionalLightFeature.h>
+#include <ZnRenderer/SkyAtmosphereFeature.h>
+#include <ZnRenderer/SkyLightFeature.h>
+#include <ZnRenderer/ReflectionProbeFeature.h>
+#include <ZnRenderer/DecalFeature.h>
+#include <ZnRenderer/RayTracingScene.h>
 
 namespace zen
 {

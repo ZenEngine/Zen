@@ -1,3 +1,5 @@
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/SkyLightFeature.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
@@ -8,6 +10,8 @@
 #include <Passes/EnvBrdfLut.CsEnvBrdfLut.g.h>
 // 3 エントリは共有の gSkyCapture(b2)を使う=生成ミラーは gSkyCaptureCB(どのエントリの .g.h でも同一)。
 #include <Passes/SkyLightCapture.CsSkyIrradianceSh.g.h>
+#include <cstdint>
+#include <cstddef>
 #include <cstring>
 
 namespace zen

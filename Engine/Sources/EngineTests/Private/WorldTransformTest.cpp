@@ -1,3 +1,6 @@
+#include <ZnEngine/Entity/EntityId.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Math/Quaternion.h>
 #include <gtest/gtest.h>
 
 #include <ZnEngine/Entity/TransformComponent.h>

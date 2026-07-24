@@ -1,4 +1,7 @@
 #include "SelectionOutlinePass.h"
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/DrawPacket.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/PassConstants.h>
@@ -7,6 +10,7 @@
 #include <ZnRhi/Rhi.h>
 // 合成パスのパス定数(b2)の生成ミラー(レイアウトは static_assert 済み)。
 #include <Passes/SelectionOutline.PsSelectionOutline.g.h>
+#include <cstdint>
 #include <cstring>
 
 namespace zen

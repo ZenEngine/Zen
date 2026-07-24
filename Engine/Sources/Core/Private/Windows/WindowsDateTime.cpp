@@ -1,5 +1,6 @@
 #include <ZnCore/DateTime.h>
 #include <ZnCore/Windows/WindowsWrapper.h>
+#include <cstdint>
 
 namespace zen
 {

@@ -1,6 +1,11 @@
 #include "GBufferPass.h"
+#include <ZnCore/Containers/Span.h>
+#include <ZnRenderCore/DrawPacket.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
+#include <cstdint>
 
 namespace zen
 {

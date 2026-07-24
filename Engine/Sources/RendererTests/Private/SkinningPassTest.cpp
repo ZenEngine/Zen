@@ -8,9 +8,12 @@
 #include <ZnMeshCook/SkinnedMesh.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Strings/String.h>
+#include <cstdint>
+#include <cstddef>
 #include <gtest/gtest.h>
 
 #include "Features/MeshVertexPack.h" // CPU リファレンス(pack/quant はシェーダと 1 バイト契約)
+#include <ZnMeshCook/RenderMesh.h>
 
 #include <cmath>
 #include <cstring>

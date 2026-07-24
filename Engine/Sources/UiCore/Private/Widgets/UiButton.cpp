@@ -1,8 +1,19 @@
+#include <ZnUiCore/Widgets/UiWidget.h>
+#include <ZnUiCore/Animation/UiEasing.h>
+#include <ZnCore/Delegate/Delegate.h>
+#include <ZnUiCore/Widgets/UiOverlay.h>
+#include <ZnUiCore/Paint/UiColor.h>
+#include <ZnUiCore/Style/UiStyles.h>
+#include <ZnUiCore/Input/UiEvents.h>
+#include <ZnAppCore/PlatformBase/InputTypes.h>
+#include <ZnUiCore/Geometry/UiGeometry.h>
+#include <ZnUiCore/Paint/UiDrawList.h>
 #include <ZnUiCore/Input/UiGestures.h>
 #include <ZnUiCore/Paint/UiPaintContext.h>
 #include <ZnUiCore/Widgets/UiButton.h>
 
 #include <memory>
+#include <utility>
 
 namespace zen::ui
 {

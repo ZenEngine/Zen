@@ -1,3 +1,4 @@
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderIntegration/ViewportRenderer.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnEngine/CameraState.h>
@@ -10,6 +11,7 @@
 #include <ZnCore/Math/Matrix44.h>
 // PerView.slang の PerView(b1)の生成ミラー(gViewParamsCB)。PerView を import する任意のエントリの .g.h に含まれる。
 #include <Passes/DeferredLighting.PsDeferredLighting.g.h>
+#include <cstdint>
 #include <cstring>
 
 namespace zen

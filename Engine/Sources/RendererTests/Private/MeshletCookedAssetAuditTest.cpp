@@ -1,9 +1,13 @@
 #include <ZnMeshCook/RenderMesh.h>
+#include <algorithm>
+#include <cstddef>
+#include <cstdio>
 #include <gtest/gtest.h>
 
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <system_error>
 
 // cook 済み実アセット(Sandbox の Intermediate/Cooked)の meshlet/LOD 不変条件を監査する。
 // GPU カリング/ラスタは cook データの整合(範囲・ローカル index・LOD 単調性)を前提にしており、

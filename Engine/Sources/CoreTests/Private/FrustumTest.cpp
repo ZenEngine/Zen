@@ -1,3 +1,5 @@
+#include <cstdint>
+#include <ZnCore/Math/BoxSphereBound.h>
 #include <gtest/gtest.h>
 
 #include <ZnCore/Math/Frustum.h>

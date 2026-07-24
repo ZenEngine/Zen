@@ -1,9 +1,13 @@
+#include <ZnRenderer/RenderAssetKey.h>
+#include <ZnCore/Misc/Guid.h>
 #include <ZnRenderer/RenderMeshSystem.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderer/SkinnedMeshRenderResource.h>
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnMeshCook/SkinnedMesh.h>
 #include <ZnRhi/Rhi.h>
+#include <memory>
+#include <cstdint>
 #include <utility>
 
 namespace zen

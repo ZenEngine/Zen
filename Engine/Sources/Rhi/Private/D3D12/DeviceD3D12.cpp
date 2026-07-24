@@ -5,12 +5,26 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnRhi/RhiGpuProfiling.h>
 #include "ConvertersD3D12.h"
+#include <ZnCore/Memory/RefCountPtr.h>
+#include <ZnCore/Misc/EnumBitFlags.h>
+#include <ZnCore/Strings/StringCast.h>
+#include <ZnRhi/D3D12/DescriptorAllocatorD3D12.h>
+#include <ZnCore/Strings/String.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/NarrowCast.h>
+#include <cstdint>
+#include <atomic>
+#include <climits>
+#include <cstddef>
 #include <dxgi1_6.h>
 #include <algorithm>
 #include <cstdio>
+#include <mutex>
+#include <memory>
+#include <utility>
+#include <iterator>
+#include <vector>
 
 #if defined(USE_PIX)
 #include <pix3.h>

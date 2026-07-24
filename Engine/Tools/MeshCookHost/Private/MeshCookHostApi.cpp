@@ -6,8 +6,10 @@
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Memory/Memory.h>
 
+#include <cstdint>
 #include <cstring>
 #include <optional>
+#include <vector>
 
 // 各 EXE/DLL で1回必須(new/delete を zen::Memory 単一共有ヒープへ流す)。
 // 無いと Asset.dll が確保した STL を本 DLL の既定CRTヒープで解放しヒープ不一致クラッシュ。

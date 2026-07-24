@@ -1,6 +1,11 @@
+#include <ZnEngine/Assets/Resource.h>
+#include <ZnAsset/ProductBlob.h>
 #include <ZnEngine/Assets/ResUiLayout.h>
 #include <ZnEngine/Assets/Products/UiLayoutProduct.h>
 #include <ZnEngine/Engine.products.generated.h> // ProductTraits<UiLayoutProduct>
+#include <optional>
+#include <cstdint>
+#include <cstddef>
 
 namespace zen
 {

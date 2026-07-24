@@ -1,4 +1,5 @@
 #include "Common/SpdPass.h"
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>

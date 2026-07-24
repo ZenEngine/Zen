@@ -1,8 +1,16 @@
+#include <ZnUiCore/Widgets/UiWidget.h>
+#include <ZnCore/Delegate/Delegate.h>
+#include <ZnUiCore/Style/UiStyles.h>
+#include <ZnCore/Math/Vector2.h>
+#include <ZnUiCore/Layout/UiLayoutTypes.h>
+#include <ZnUiCore/Geometry/UiGeometry.h>
+#include <ZnUiCore/Paint/UiColor.h>
 #include <ZnUiCore/Input/UiGestures.h>
 #include <ZnUiCore/Paint/UiPaintContext.h>
 #include <ZnUiCore/Widgets/UiCheckBox.h>
 
 #include <memory>
+#include <utility>
 
 namespace zen::ui
 {

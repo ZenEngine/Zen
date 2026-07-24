@@ -1,4 +1,5 @@
 #include "MemoryBackend.h"
+#include <ZnCore/Memory/Memory.h>
 
 #include <ZnCore/BuildConfig.h>
 

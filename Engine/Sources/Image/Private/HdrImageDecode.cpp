@@ -2,8 +2,10 @@
 
 #include "Formats/ExrDecoder.h"
 #include "Formats/HdrDecoder.h"
+#include <ZnCore/Containers/Span.h>
 
 #include <ZnImage/Image2D.h>
+#include <cstddef>
 
 namespace zen
 {

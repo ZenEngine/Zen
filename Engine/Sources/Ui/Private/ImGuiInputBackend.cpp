@@ -1,5 +1,8 @@
+#include <ZnAppCore/PlatformBase/InputReply.h>
+#include <ZnAppCore/PlatformBase/WindowEventListener.h>
 #include <ZnUi/ImGuiInputBackend.h>
 #include <ZnAppCore/PlatformBase/InputTypes.h>
+#include <cstdint>
 #include <imgui.h>
 
 namespace zen

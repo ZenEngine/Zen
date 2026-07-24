@@ -1,8 +1,11 @@
+#include <ZnEngine/Assets/Resource.h>
+#include <ZnRhi/RhiTypes.h>
 #include <ZnEngine/Assets/ResTextureCube.h>
 #include <ZnTextureCook/TextureProduct.h>
 #include <ZnTextureCook/TextureCook.products.generated.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnAsset/ProductBlob.h>
+#include <optional>
 
 namespace zen
 {

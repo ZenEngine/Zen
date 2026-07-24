@@ -1,6 +1,10 @@
+#include <ZnRenderCore/DrawPacket.h>
+#include <ZnRhi/RhiTypes.h>
+#include <ZnRenderCore/DrawList.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnCore/Containers/Span.h>
 
+#include <cstdint>
 #include <gtest/gtest.h>
 
 namespace zen::test

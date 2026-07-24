@@ -1,3 +1,4 @@
+#include <ZnCore/Memory/FrameTempAllocator.h>
 #include <gtest/gtest.h>
 
 #include <ZnCore/Containers/TempString.h>

@@ -1,3 +1,6 @@
+#include <ZnUiCore/Geometry/UiGeometry.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnUiCore/UiViewportSlotItem.h>
 #include <gtest/gtest.h>
 
 #include <ZnUiCore/Paint/UiDrawList.h>

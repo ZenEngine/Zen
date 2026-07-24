@@ -1,3 +1,4 @@
+#include <ZnUiCore/Geometry/UiGeometry.h>
 #include <ZnUiCore/Widgets/UiViewportSlot.h>
 #include <ZnUiCore/Paint/UiPaintContext.h>
 

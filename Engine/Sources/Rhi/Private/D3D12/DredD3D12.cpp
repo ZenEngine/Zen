@@ -6,12 +6,18 @@
 #include <ZnFileSystem/FileHandle.h>
 #include <ZnFileSystem/IFileProvider.h>
 #include "ConvertersD3D12.h"
+#include <ZnCore/Memory/RefCountPtr.h>
+#include <ZnCore/Misc/Path.h>
+#include <ZnCore/Windows/WindowsMisc.h>
 
 #include <Windows.h>
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <ZnCore/Containers/Span.h>
+#include <memory>
+#include <span>
 #include <string>
 
 /**

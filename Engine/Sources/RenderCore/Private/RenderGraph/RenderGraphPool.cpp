@@ -3,6 +3,8 @@
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/NarrowCast.h>
 #include <algorithm>
+#include <cstdint>
+#include <memory>
 
 namespace zen
 {

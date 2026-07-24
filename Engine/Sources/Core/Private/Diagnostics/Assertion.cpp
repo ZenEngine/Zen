@@ -1,3 +1,4 @@
+#include <ZnCore/Windows/WindowsMisc.h>
 #include <ZnCore/AssertionMacros.h>
 
 #include <ZnCore/Hal/PlatformMisc.h>
@@ -8,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <source_location>
 #include <thread>
 
 namespace zen

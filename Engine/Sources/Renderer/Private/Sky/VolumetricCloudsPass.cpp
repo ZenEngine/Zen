@@ -1,4 +1,8 @@
 #include "VolumetricCloudsPass.h"
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/HistoryTexture.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
+#include <ZnRenderer/GpuLight.h>
 #include <ZnRenderer/PsoCache.h>
 #include <algorithm>
 #include <ZnRenderer/ShaderLibrary.h>
@@ -19,6 +23,7 @@
 #include <ZnShaders/VolumetricClouds/NoiseGen.CsCloudNoiseComposite.g.h>
 #include <ZnShaders/VolumetricClouds/CloudRayMarching.PsCloudRayMarching.g.h>
 #include <ZnShaders/VolumetricClouds/CloudTemporalResolve.CsCloudTemporalResolve.g.h>
+#include <cstdint>
 #include <cstring>
 
 namespace zen

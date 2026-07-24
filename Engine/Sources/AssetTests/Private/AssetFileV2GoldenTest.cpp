@@ -1,8 +1,12 @@
 #include <ZnAsset/AssetFile.h>
+#include <cstddef>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <optional>
+#include <system_error>
 #include <vector>
 
 // AssetSystemV2 N2: ZNAS v2 envelope golden fixture(言語境界の交換契約)。

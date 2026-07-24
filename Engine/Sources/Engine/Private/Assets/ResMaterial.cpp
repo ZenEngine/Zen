@@ -1,8 +1,15 @@
+#include <ZnCore/Misc/Guid.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnEngine/Assets/Resource.h>
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/Products/MaterialProduct.h>
 #include <ZnEngine/Engine.products.generated.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnAsset/ProductBlob.h>
+#include <cstddef>
+#include <optional>
+#include <string_view>
+#include <cstdint>
 
 namespace zen
 {

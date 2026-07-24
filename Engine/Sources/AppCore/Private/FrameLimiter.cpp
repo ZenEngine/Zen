@@ -1,6 +1,9 @@
+#include <ZnCore/Windows/WindowsProcess.h>
 #include <ZnAppCore/FrameLimiter.h>
 #include <ZnCore/Hal/PlatformProcess.h>
 #include <ZnCore/AssertionMacros.h>
+#include <cstdint>
+#include <optional>
 
 
 namespace zen

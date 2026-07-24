@@ -1,18 +1,24 @@
+#include <ZnCore/Misc/Path.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnCore/Misc/Paths.h>
 #include <ZnFileSystem/FileHandle.h>
 #include <ZnFileSystem/IFileProvider.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
 #include <ZnRhi/Rhi.h>
+#include <cstdint>
 #include <gtest/gtest.h>
 
 #include <ZnCore/Strings/String.h>
 #include <ZnJson/JsonDocument.h>
 
 #include <cstddef>
+#include <ios>
 #include <memory>
 #include <ostream>
 #include <ZnCore/Containers/Span.h>
+#include <utility>
 #include <vector>
 
 namespace zen

@@ -1,6 +1,10 @@
+#include <ZnCore/Math/Vector3.h>
+#include <ZnPhysics/PhysicsTypes.h>
+#include <ZnCore/Math/Quaternion.h>
 #include <ZnPhysics/PhysicsWorld.h>
 #include <ZnPhysics/PhysicsCharacter.h>
 #include <gtest/gtest.h>
+#include <memory>
 
 // PhysicsCharacter(Jolt CharacterVirtual ラッパ)のヘッドレス検証。固定 dt = 1/60。
 // 速度合成(重力/ジャンプ)はテストが行う = ソルバ契約(与えた速度で collide & slide)の検証。

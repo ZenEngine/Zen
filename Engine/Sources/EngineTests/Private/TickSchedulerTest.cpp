@@ -1,8 +1,10 @@
+#include <ZnCore/BuildConfig.h>
 #include <ZnEngine/Tick/TickScheduler.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Tasks/TaskSystem.h>
 
 #include <atomic>
+#include <cstdint>
 #include <thread>
 
 #include <gtest/gtest.h>

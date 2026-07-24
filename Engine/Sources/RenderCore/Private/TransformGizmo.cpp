@@ -1,6 +1,10 @@
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Math/Quaternion.h>
 #include <ZnRenderCore/TransformGizmo.h>
 #include <ZnCore/Math/MathUtility.h>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 
 namespace zen

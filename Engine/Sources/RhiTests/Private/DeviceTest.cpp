@@ -1,4 +1,6 @@
 #include "RhiTestFixture.h"
+#include <ZnRhi/RhiTypes.h>
+#include <ZnRhi/RhiFwd.h>
 
 namespace zen::test
 {

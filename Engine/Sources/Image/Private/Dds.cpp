@@ -1,8 +1,11 @@
+#include <ZnCore/Containers/Span.h>
 #include <ZnImage/Dds.h>
 
 #include <ZnImage/Image2D.h>
 #include <ZnCore/AssertionMacros.h>
 #include <algorithm>
+#include <cstdint>
+#include <cstddef>
 #include <cstring>
 
 namespace zen

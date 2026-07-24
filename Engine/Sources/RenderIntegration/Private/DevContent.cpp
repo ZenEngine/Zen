@@ -1,3 +1,5 @@
+#include <ZnCore/Misc/Guid.h>
+#include <ZnEngine/Assets/Resource.h>
 #include <ZnRenderIntegration/DevContent.h>
 #include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnRenderer/TextureRenderResource.h>

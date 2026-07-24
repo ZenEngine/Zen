@@ -1,10 +1,15 @@
+#include <ZnMesh/MeshTypes.h>
+#include <ZnMesh/MeshElements.h>
 #include <ZnMesh/MeshDescriptor.h>
 #include <ZnCore/Containers/Span.h>
 
 #include <ZnCore/AssertionMacros.h>
 
 #include <algorithm>
+#include <cstdint>
+#include <cstddef>
 #include <unordered_map>
+#include <vector>
 
 namespace zen
 {

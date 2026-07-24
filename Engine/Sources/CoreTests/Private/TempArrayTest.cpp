@@ -1,3 +1,5 @@
+#include <ZnCore/Memory/FrameTempAllocator.h>
+#include <cstddef>
 #include <gtest/gtest.h>
 
 #include <ZnCore/Containers/TempArray.h>

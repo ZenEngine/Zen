@@ -1,3 +1,4 @@
+#include <ZnEngine/Entity/EntityId.h>
 #include <gtest/gtest.h>
 
 #include <ZnScripting/ScriptHost.h>

@@ -1,3 +1,6 @@
+#include <ZnCore/Containers/Array.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnCore/Windows/WindowsInstant.h>
 #include <ZnCore/Tasks/TaskSystem.h>
 
 #include <ZnCore/AssertionMacros.h>
@@ -8,7 +11,11 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
+#include <cstdint>
 #include <deque>
+#include <memory>
+#include <initializer_list>
 #include <mutex>
 #include <thread>
 #include <type_traits>

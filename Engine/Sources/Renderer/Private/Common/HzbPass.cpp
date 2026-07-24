@@ -1,10 +1,13 @@
 #include "HzbPass.h"
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include "SpdPass.h"
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
 #include <algorithm>
 #include <bit>
+#include <cstdint>
 
 namespace zen
 {

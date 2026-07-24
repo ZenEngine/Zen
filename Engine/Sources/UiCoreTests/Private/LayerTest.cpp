@@ -1,9 +1,15 @@
+#include <ZnUiCore/Geometry/UiGeometry.h>
+#include <ZnUiCore/Widgets/UiImage.h>
+#include <ZnUiCore/Widgets/UiButton.h>
+#include <ZnUiCore/Input/UiEvents.h>
+#include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <gtest/gtest.h>
 
 #include <ZnUiCore/Dsl/UiBuilders.h>
 #include <ZnUiCore/Input/UiInputDispatcher.h>
 #include <ZnUiCore/Paint/UiDrawList.h>
 #include <ZnUiCore/UiRoot.h>
+#include <utility>
 
 namespace
 {

@@ -1,4 +1,6 @@
+#include <ZnCore/Strings/String.h>
 #include <ZnCore/Misc/Guid.h>
+#include <cstdint>
 #include <cstdio>
 #include <random>
 

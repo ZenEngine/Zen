@@ -1,3 +1,4 @@
+#include <ZnCore/AssertionMacros.h>
 #include <ZnUiCore/Signals/UiBindingScheduler.h>
 #include <ZnUiCore/Signals/UiEffect.h>
 

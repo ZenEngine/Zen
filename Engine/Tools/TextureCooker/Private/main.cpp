@@ -9,6 +9,7 @@
 #include <ZnAsset/FieldTaggedReader.h>
 #include <ZnImage/HdrImageDecode.h> // --cube: .hdr/.exr(equirect)のデコード
 #include <ZnImage/Image2D.h>
+#include <utility>
 
 #define CXXOPTS_NO_EXCEPTIONS
 #define CXXOPTS_NO_RTTI

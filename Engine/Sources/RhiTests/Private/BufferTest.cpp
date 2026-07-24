@@ -1,4 +1,7 @@
 #include "RhiTestFixture.h"
+#include <cstdint>
+#include <ZnRhi/RhiTypes.h>
+#include <ZnRhi/RhiFwd.h>
 #include <cstring>
 #include <numeric>
 #include <vector>

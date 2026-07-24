@@ -1,5 +1,9 @@
+#include <ZnNet/NetTypes.h>
+#include <ZnNet/TcpStream.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnNet/TcpListener.h>
 
+#include <cstdint>
 #include <winsock2.h>
 #include <ws2tcpip.h>
 

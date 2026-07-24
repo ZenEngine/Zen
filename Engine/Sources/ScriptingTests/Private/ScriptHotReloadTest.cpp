@@ -1,3 +1,6 @@
+#include <ZnCore/Math/Quaternion.h>
+#include <ZnEngine/Entity/EntityId.h>
+#include <cstdint>
 #include <gtest/gtest.h>
 
 #include <ZnScripting/ScriptHost.h>

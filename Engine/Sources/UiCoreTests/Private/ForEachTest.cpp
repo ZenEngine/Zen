@@ -1,7 +1,13 @@
+#include <ZnUiCore/Widgets/UiForEach.h>
+#include <ZnUiCore/Signals/UiState.h>
+#include <ZnCore/Containers/Array.h>
+#include <cstdint>
 #include <gtest/gtest.h>
 
 #include <ZnUiCore/Dsl/UiBuilders.h>
 #include <ZnUiCore/UiRoot.h>
+#include <memory>
+#include <utility>
 
 namespace
 {

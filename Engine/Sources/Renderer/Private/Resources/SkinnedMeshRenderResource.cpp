@@ -3,6 +3,7 @@
 #include <ZnMeshCook/SkinnedMesh.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
+#include <cstddef>
 
 namespace zen
 {

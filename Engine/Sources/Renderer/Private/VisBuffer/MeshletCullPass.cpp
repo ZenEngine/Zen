@@ -1,6 +1,11 @@
 #include "MeshletCullPass.h"
 #include <ZnRenderer/PsoCache.h>
 #include "MeshletScene.h"
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Math/Vector4.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnCore/Math/Frustum.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
@@ -10,6 +15,7 @@
 #include <ZnCore/Logging/Log.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 
 namespace zen

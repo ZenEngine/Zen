@@ -1,3 +1,6 @@
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnCore/Misc/StringId.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphBlackboard.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>

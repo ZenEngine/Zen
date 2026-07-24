@@ -1,11 +1,19 @@
 #include <gtest/gtest.h>
 
 #include "FakeFontProvider.h"
+#include <ZnUiCore/Widgets/UiStackPanel.h>
+#include <ZnUiCore/Geometry/UiGeometry.h>
+#include <ZnUiCore/Widgets/UiOverlay.h>
+#include <ZnUiCore/Layout/UiLayoutTypes.h>
+#include <ZnUiCore/Signals/UiState.h>
+#include <ZnUiCore/Widgets/UiImage.h>
 
 #include <ZnCore/Memory/Memory.h>
 #include <ZnUiCore/Dsl/UiBuilders.h>
 #include <ZnUiCore/Paint/UiDrawList.h>
 #include <ZnUiCore/UiRoot.h>
+#include <utility>
+#include <memory>
 
 namespace
 {

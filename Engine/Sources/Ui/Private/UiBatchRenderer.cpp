@@ -6,10 +6,13 @@
 #include <ZnUi/ImGuiRenderer.h>
 #include <ZnRhi/Rhi.h>
 
+#include <cstdint>
+#include <cstddef>
 #include <imgui.h>
 
 #include "Shaders/ZenUiVS.h"
 #include "Shaders/ZenUiPS.h"
+#include <ZnUiCore/Paint/UiDrawList.h>
 
 #include <cmath>
 #include <cstring>

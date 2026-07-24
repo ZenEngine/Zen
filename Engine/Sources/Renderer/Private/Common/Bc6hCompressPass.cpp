@@ -1,4 +1,6 @@
 #include "Bc6hCompressPass.h"
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/PassConstants.h>
@@ -9,6 +11,7 @@
 
 // パス定数(b2)の生成ミラー。
 #include <Passes/Bc6hCompress.CsBc6hCompress.g.h>
+#include <cstdint>
 
 namespace zen
 {

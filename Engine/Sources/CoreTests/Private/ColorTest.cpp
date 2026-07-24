@@ -1,4 +1,5 @@
 #include "MathTestHelpers.h"
+#include <ZnCore/CoreTypes.h>
 
 #include <ZnCore/Math/Color.h>
 

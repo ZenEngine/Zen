@@ -9,12 +9,15 @@
 // ソース文字列からロードし、**フラット uint IO バッファ**(struct アラインの曖昧さを排除)経由で入出力を
 // やり取りしつつ 1x1x1 dispatch する。ABI は slang-cpp-types.h の ComputeFunc/RWStructuredBuffer に一致。
 
+#include <cstddef>
 #include <slang.h>
 #include <slang-com-ptr.h>
 
 #include <ZnCore/Math/Matrix44.h>
 
 #include "Features/MeshVertexPack.h" // C++ 側の頂点パック(PackMeshVertex/EncodeOctNormalSnorm16/FloatToHalf)
+#include <ZnCore/Math/Vector4.h>
+#include <ZnMeshCook/RenderMesh.h>
 
 #include <gtest/gtest.h>
 

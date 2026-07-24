@@ -1,7 +1,10 @@
 #include "HdrDecoder.h"
+#include <ZnCore/Containers/Span.h>
 
 #include <ZnImage/Image2D.h>
 
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 
 // Radiance HDR デコード。実装は本 .cpp で 1 回だけ展開する(Image モジュール内の stb 実体はここだけ)。

@@ -1,15 +1,19 @@
 #include <ZnCore/Memory/Memory.h>
 
 #include "MemoryBackend.h"
+#include <ZnCore/Windows/WindowsMisc.h>
 
 #include <ZnCore/Hal/PlatformMisc.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <source_location>
 #include <string_view>
 
 namespace zen::Memory

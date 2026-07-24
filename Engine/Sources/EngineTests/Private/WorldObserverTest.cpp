@@ -1,3 +1,7 @@
+#include <ZnEngine/Entity/WorldObserver.h>
+#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/Entity.h>
+#include <ZnEngine/Entity/EntityComponent.h>
 #include <gtest/gtest.h>
 
 #include <ZnEngine/Entity/TransformComponent.h>

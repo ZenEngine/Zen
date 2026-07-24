@@ -1,4 +1,7 @@
 #include "AutoExposurePass.h"
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderer/RenderViewState.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/PassConstants.h>
@@ -7,6 +10,8 @@
 
 // ZenShaderCompiler 生成のパス定数ミラー(両エントリで共有。レイアウトは .g.h の static_assert が保証)。
 #include <ZnShaders/PostProcess/AutoExposure.CsAutoExposureHistogram.g.h>
+#include <cstdint>
+#include <chrono>
 
 namespace zen
 {

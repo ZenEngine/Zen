@@ -3,11 +3,15 @@
 #include <ZnRhi/D3D12/CommandQueueD3D12.h>
 #include <ZnRhi/D3D12/DeviceD3D12.h>
 #include "ConvertersD3D12.h"
+#include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Strings/StringCast.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Containers/InplaceVector.h>
 #include <ZnCore/NarrowCast.h>
 #include <ZnCore/Strings/String.h>
+#include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <vector>

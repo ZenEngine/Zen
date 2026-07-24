@@ -1,4 +1,9 @@
 #include "DebugDrawPass.h"
+#include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Math/Color.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnCore/Containers/Array.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/DebugDraw.h>

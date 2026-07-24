@@ -1,11 +1,16 @@
 // Zen-MeshCookHost.dll の凸包生成 export(ZenGenerateConvexHulls)のスモークテスト。
 // C# エディタと同じ C ABI を LoadLibrary/GetProcAddress で叩く(P/Invoke 契約の検証を兼ねる)。
+#include <ZnCore/Containers/Span.h>
 #include <ZnMeshCook/ImportedMeshGeometry.h>
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnAsset/AssetTypeIds.h>
+#include <cstdint>
+#include <cstddef>
+#include <cstdlib>
 #include <gtest/gtest.h>
 
+#include <string>
 #include <windows.h>
 #include <filesystem>
 #include <vector>

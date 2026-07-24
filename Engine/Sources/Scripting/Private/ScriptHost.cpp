@@ -1,3 +1,17 @@
+#include <ZnCore/Functional/InplaceFunction.h>
+#include <ZnEngine/Entity/EntityId.h>
+#include <ZnCore/AssertionMacros.h>
+#include <ZnAppCore/PlatformBase/InputReply.h>
+#include <ZnAppCore/PlatformBase/InputTypes.h>
+#include <ZnCore/Strings/String.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Math/Quaternion.h>
+#include <ZnEngine/Assets/AssetId.h>
+#include <ZnEngine/Entity/EntityComponent.h>
+#include <ZnCore/Reflection/Cast.h>
+#include <ZnEngine/Assets/Resource.h>
+#include <ZnEngine/Entity/WorldTransform.h>
+#include <ZnEngine/Entity/WorldClone.h>
 #include <ZnScripting/ScriptHost.h>
 #include <ZnEngine/Assets/ResPrefab.h>
 #include <ZnEngine/Assets/ResourceManager.h>
@@ -18,6 +32,8 @@
 #include <ZnCore/Windows/WindowsWrapper.h>
 
 #include <ZnCore/Misc/ThirdPartyWarnings.h>
+#include <cstddef>
+#include <memory>
 ZEN_THIRD_PARTY_INCLUDES_START
 #include <nethost.h>
 #include <hostfxr.h>

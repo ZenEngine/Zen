@@ -1,10 +1,14 @@
 #include "ZnFileSystem/Windows/PhysicalFileProviderWindows.h"
 #include <ZnCore/Containers/Span.h>
 #include "ZnFileSystem/FileHandle.h"
+#include <ZnFileSystem/IFileProvider.h>
 #include <ZnCore/Strings/StringCast.h>
 #include <ZnCore/Windows/WindowsWrapper.h>
+#include <cstdint>
+#include <cstddef>
 #include <limits>
 #include <algorithm>
+#include <memory>
 
 namespace zen
 {

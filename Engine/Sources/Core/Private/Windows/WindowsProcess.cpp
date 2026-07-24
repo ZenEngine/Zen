@@ -1,7 +1,10 @@
+#include <ZnCore/Duration.h>
+#include <ZnCore/Misc/Path.h>
 #include <ZnCore/Windows/WindowsProcess.h>
 #include <ZnCore/Strings/StringCast.h>
 
 #include <Windows.h>
+#include <cstdint>
 #include <vector>
 
 namespace zen

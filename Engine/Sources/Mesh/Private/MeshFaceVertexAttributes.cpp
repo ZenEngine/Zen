@@ -1,4 +1,8 @@
+#include <ZnMesh/MeshAttributeChannel.h>
+#include <ZnMesh/MeshTypes.h>
+#include <ZnCore/Math/Color.h>
 #include <ZnMesh/MeshElements.h>
+#include <cstddef>
 
 namespace zen
 {

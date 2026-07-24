@@ -2,6 +2,13 @@
 #include <ZnCore/Containers/Span.h>
 #include <ZnFileSystem/FileHandle.h>
 #include <ZnFileSystem/IFileProvider.h>
+#include <cstdint>
+#include <memory>
+#include <cstddef>
+#include <optional>
+#include <vector>
+#include <cstring>
+#include <utility>
 
 namespace zen
 {

@@ -1,3 +1,5 @@
+#include <ZnIo/IoTypes.h>
+#include <ZnIo/IoRequestHandle.h>
 #include <ZnIo/FileIoQueue.h>
 #include <ZnIo/WorkerThreadFileIoBackend.h>
 
@@ -7,7 +9,10 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
+#include <cstddef>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <ZnCore/Containers/Span.h>
 #include <utility>

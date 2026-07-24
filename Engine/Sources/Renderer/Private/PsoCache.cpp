@@ -1,5 +1,8 @@
+#include <ZnCore/Containers/Span.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRhi/Rhi.h>
+#include <cstdint>
+#include <cstddef>
 #include <type_traits>
 
 namespace zen

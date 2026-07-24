@@ -1,3 +1,5 @@
+#include <ZnCore/Strings/String.h>
+#include <cstddef>
 #include <gtest/gtest.h>
 
 #include <ZnCore/Containers/Array.h>
@@ -6,6 +8,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace

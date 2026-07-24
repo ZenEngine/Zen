@@ -1,3 +1,9 @@
+#include <ZnCore/Misc/Guid.h>
+#include <cstddef>
+#include <cstdint>
+#include <ZnCore/Strings/String.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnEngine/Entity/EntityId.h>
 #include <gtest/gtest.h>
 
 #include <ZnScripting/ScriptHost.h>
@@ -12,6 +18,8 @@
 #include <ZnFileSystem/TaggedSerialization.h>
 
 #include <memory>
+#include <vector>
+#include <utility>
 
 // C# の ZWorld.SpawnPrefab を実 CoreCLR 経由で検証する: スクリプトが AssetRef(固定 Guid)で spawn し、
 // C++ 側が World に実体化されたエンティティ(名前+ルート TRS)を観測する。

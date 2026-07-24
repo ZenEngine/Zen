@@ -1,3 +1,4 @@
+#include <ZnCore/Math/Matrix44.h>
 #include <ZnRenderer/RayTracingScene.h>
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/RenderMeshSystem.h>
@@ -7,6 +8,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Strings/String.h>
+#include <cstdint>
 #include <gtest/gtest.h>
 
 #include <cstddef>

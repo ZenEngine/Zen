@@ -1,3 +1,4 @@
+#include <ZnCore/Math/SimdVectorSse.h>
 #include <ZnCore/Math/Vector2i.h>
 #include <ZnCore/Math/Vector2.h>
 #include <ZnCore/Math/Vector3.h>

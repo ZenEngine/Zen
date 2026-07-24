@@ -1,7 +1,14 @@
+#include <ZnFileSystem/Archive.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnFileSystem/FileHandle.h>
 #include <ZnFileSystem/IFileProvider.h>
+#include <cstdint>
+#include <cstddef>
 #include <cstring>
+#include <vector>
+#include <memory>
+#include <optional>
+#include <utility>
 
 // ZNAS v2。レイアウトは C# `ZenEditor.Core/Assets/AssetFile.cs` と完全一致(little-endian・固定幅)。
 namespace zen

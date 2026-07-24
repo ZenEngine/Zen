@@ -1,3 +1,6 @@
+#include <cstddef>
+#include <cstdint>
+#include <ZnCore/Misc/Guid.h>
 #include <gtest/gtest.h>
 
 #include <ZnAsset/ProductBlob.h>
@@ -5,6 +8,7 @@
 #include <ZnEngine/Engine.products.generated.h>
 
 #include <cstring>
+#include <optional>
 #include <vector>
 
 // AssetSystemV2 N5: MaterialProduct blob の golden fixture(言語境界の交換契約)。

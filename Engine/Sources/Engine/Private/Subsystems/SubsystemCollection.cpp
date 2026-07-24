@@ -1,3 +1,4 @@
+#include <ZnCore/Strings/String.h>
 #include <ZnEngine/Subsystems/SubsystemCollection.h>
 #include <ZnCore/Logging/Log.h>
 

@@ -1,8 +1,12 @@
+#include <ZnUiCore/Widgets/UiImage.h>
+#include <ZnUiCore/Widgets/UiOverlay.h>
+#include <ZnUiCore/Widgets/UiWidget.h>
 #include <gtest/gtest.h>
 
 #include <ZnUiCore/Dsl/UiBuilders.h>
 #include <ZnUiCore/Input/UiHitTest.h>
 #include <ZnUiCore/UiRoot.h>
+#include <utility>
 
 namespace
 {

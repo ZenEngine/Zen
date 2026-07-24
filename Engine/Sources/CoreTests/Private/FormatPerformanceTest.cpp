@@ -1,3 +1,4 @@
+#include <ZnCore/Windows/WindowsPlatform.h>
 #include <gtest/gtest.h>
 
 #include <ZnCore/Hal/Platform.h>
@@ -8,6 +9,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdint>
+#include <ratio>
 
 namespace
 {

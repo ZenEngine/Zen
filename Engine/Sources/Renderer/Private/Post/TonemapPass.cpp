@@ -1,4 +1,6 @@
 #include "TonemapPass.h"
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/PassConstants.h>
@@ -8,6 +10,7 @@
 
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
 #include <ZnShaders/PostProcess/Tonemap.PsTonemap.g.h>
+#include <cstdint>
 
 namespace zen
 {

@@ -1,9 +1,15 @@
+#include <ZnCore/Math/Vector2.h>
+#include <ZnUiCore/Layout/UiLayoutTypes.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnUiCore/Paint/UiPaintContext.h>
 #include <ZnUiCore/Text/UiFontProvider.h>
 #include <ZnUiCore/UiRoot.h>
 #include <ZnUiCore/Widgets/UiShow.h>
 #include <ZnUiCore/Widgets/UiWidget.h>
+#include <cstdint>
+#include <memory>
+#include <utility>
+#include <cstddef>
 
 namespace zen::ui
 {

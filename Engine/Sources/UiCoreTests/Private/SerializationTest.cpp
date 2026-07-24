@@ -1,12 +1,24 @@
+#include <cstddef>
 #include <gtest/gtest.h>
 
 #include "FakeFontProvider.h"
+#include <ZnUiCore/Widgets/UiButton.h>
+#include <ZnUiCore/Geometry/UiGeometry.h>
+#include <ZnCore/Strings/String.h>
+#include <ZnUiCore/Widgets/UiStackPanel.h>
+#include <ZnUiCore/Widgets/UiTextBlock.h>
+#include <ZnUiCore/Widgets/UiImage.h>
+#include <ZnCore/Containers/Array.h>
+#include <ZnUiCore/Layout/UiLayoutTypes.h>
 
 #include <ZnCore/Reflection/Cast.h>
 #include <ZnUiCore/Dsl/UiBuilders.h>
 #include <ZnUiCore/Serialization/UiLayoutSerializer.h>
 #include <ZnUiCore/Serialization/UiWidgetFactory.h>
 #include <ZnUiCore/UiRoot.h>
+#include <memory>
+#include <utility>
+#include <vector>
 
 namespace
 {

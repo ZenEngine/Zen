@@ -1,9 +1,13 @@
+#include <ZnMesh/MeshTypes.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnMesh/MeshElements.h>
 #include <ZnMesh/MeshDescriptor.h>
 
 #include <ZnCore/AssertionMacros.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <unordered_map>
 #include <vector>

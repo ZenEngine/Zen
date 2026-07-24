@@ -1,9 +1,12 @@
+#include <ZnEngine/Entity/EntityId.h>
+#include <cstdint>
 #include <gtest/gtest.h>
 
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/WorldClone.h>
+#include <vector>
 
 namespace zen::test
 {

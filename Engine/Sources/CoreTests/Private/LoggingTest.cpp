@@ -1,3 +1,7 @@
+#include <ZnCore/Containers/String.h>
+#include <ZnCore/Strings/Format.h>
+#include <cstddef>
+#include <ZnCore/Containers/StringView.h>
 #include <gtest/gtest.h>
 
 #include <ZnCore/Logging/Log.h>

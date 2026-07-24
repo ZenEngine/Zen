@@ -1,6 +1,14 @@
+#include <ZnPhysics/PhysicsWorld.h>
 #include "PhysicsWorldImpl.h"
+#include <ZnCore/Misc/ThirdPartyWarnings.h>
+#include <ZnPhysics/PhysicsTypes.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Logging/Log.h>
+#include <cstdint>
+#include <utility>
+#include <memory>
 
 ZEN_THIRD_PARTY_INCLUDES_START
 #include <Jolt/RegisterTypes.h>

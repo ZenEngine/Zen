@@ -1,3 +1,4 @@
+#include <ZnCore/Math/Color.h>
 #include <gtest/gtest.h>
 
 #include <ZnImage/HdrImageDecode.h>

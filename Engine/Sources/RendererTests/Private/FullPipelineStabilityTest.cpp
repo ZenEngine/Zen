@@ -1,3 +1,7 @@
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnRenderCore/RenderViewSettings.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/RenderPipeline.h>
@@ -19,12 +23,16 @@
 #include <ZnCore/Strings/String.h>
 #include <ZnCore/Tasks/TaskSystem.h>
 #include <Passes/DeferredLighting.PsDeferredLighting.g.h>
+#include <cstddef>
+#include <cstdio>
 #include <gtest/gtest.h>
 
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 // フル RenderPipeline::Render(全パス同居)をエディタと同じフレームループ(Begin/EndFrame・

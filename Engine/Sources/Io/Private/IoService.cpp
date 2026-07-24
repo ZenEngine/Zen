@@ -1,3 +1,5 @@
+#include <ZnIo/IoRequestHandle.h>
+#include <ZnIo/IoTypes.h>
 #include <ZnIo/IoService.h>
 #include <ZnIo/WorkerThreadFileIoBackend.h>
 

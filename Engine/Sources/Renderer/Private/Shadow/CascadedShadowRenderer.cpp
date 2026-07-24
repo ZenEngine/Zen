@@ -6,18 +6,26 @@
 #include "../Common/HzbPass.h"
 #include "../VisBuffer/MeshletCullPass.h"
 #include "../VisBuffer/MeshletScene.h"
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnRenderCore/DrawPacket.h>
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnRenderCore/RenderGraph/HistoryTexture.h>
+#include "../Common/SpdPass.h"
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRhi/Rhi.h>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 
 // SDSM 深度リダクションのパス定数ミラー。
 #include <Passes/DepthReduce.CsDepthReduce.g.h>
 // 真 SDSM(GPU カスケードフィット)のパス定数ミラー。
 #include <Passes/ShadowCascadeFit.CsShadowCascadeFit.g.h>
+#include <memory>
 
 namespace zen
 {

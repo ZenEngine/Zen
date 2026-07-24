@@ -1,5 +1,10 @@
+#include <ZnInput/Gamepad.h>
+#include <ZnInput/InputTypes.h>
+#include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <ZnInput/InputSystem.h>
 
+#include <cstdint>
+#include <cstddef>
 #include <gtest/gtest.h>
 
 namespace

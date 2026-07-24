@@ -1,3 +1,5 @@
+#include <ZnCore/Reflection/TypeInfo.h>
+#include <ZnCore/Strings/String.h>
 #include <ZnEditorRuntime/EditorEngine.h>
 #include <ZnEditorRuntime/EditorSubsystem.h>
 

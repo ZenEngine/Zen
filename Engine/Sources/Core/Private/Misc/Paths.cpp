@@ -1,7 +1,10 @@
+#include <ZnCore/Misc/Path.h>
+#include <ZnCore/Windows/WindowsProcess.h>
 #include <ZnCore/Misc/Paths.h>
 
 #include <ZnCore/Hal/PlatformProcess.h>
 
+#include <cstddef>
 #include <mutex>
 #include <optional>
 

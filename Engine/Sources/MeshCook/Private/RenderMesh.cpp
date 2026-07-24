@@ -1,3 +1,7 @@
+#include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Misc/Guid.h>
+#include <ZnAsset/ProductBlob.h>
+#include <ZnAsset/AssetTypeIds.h>
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnMeshCook/MeshCook.products.generated.h>
 #include <ZnMesh/MeshDescriptor.h>
@@ -5,7 +9,10 @@
 #include <ZnMesh/MeshTypes.h>
 #include <ZnAsset/AssetFile.h>
 #include <cfloat>
+#include <cstdint>
+#include <cstddef>
 #include <cstring>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 

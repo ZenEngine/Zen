@@ -1,5 +1,9 @@
+#include <ZnCore/Containers/Span.h>
+#include <ZnRenderer/GpuMaterial.h>
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRhi/Rhi.h>
+#include <cstdint>
+#include <cstddef>
 #include <cstring>
 
 namespace zen

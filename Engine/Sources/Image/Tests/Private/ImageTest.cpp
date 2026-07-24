@@ -1,7 +1,10 @@
+#include <ZnCore/Math/Color.h>
 #include <ZnImage/Dds.h>
 #include <ZnImage/Image2D.h>
 #include <ZnImage/ImageUtils.h>
 
+#include <cstddef>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <array>
 #include <cstring>

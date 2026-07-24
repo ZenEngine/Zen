@@ -1,3 +1,4 @@
+#include <ZnEngine/Entity/EntityId.h>
 #include <gtest/gtest.h>
 
 #include <ZnScripting/ScriptHost.h>
@@ -12,6 +13,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 // リッチプロパティ型(Vector3/enum/List/ネスト struct/AssetRef)の ZTFS v2 適用検証。

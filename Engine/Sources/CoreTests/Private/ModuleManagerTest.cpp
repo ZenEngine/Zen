@@ -1,3 +1,4 @@
+#include <ZnCore/Modules/IModule.h>
 #include <gtest/gtest.h>
 
 #include <ZnCore/Modules/ModuleManager.h>

@@ -1,6 +1,11 @@
+#include <ZnEngine/Assets/Resource.h>
+#include <ZnAsset/ProductBlob.h>
 #include <ZnEngine/Assets/ResPrefab.h>
 #include <ZnEngine/Assets/Products/PrefabProduct.h>
 #include <ZnEngine/Engine.products.generated.h> // ProductTraits<PrefabProduct>
+#include <optional>
+#include <cstdint>
+#include <cstddef>
 
 namespace zen
 {

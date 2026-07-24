@@ -21,7 +21,9 @@
 #include <ZnJson/JsonSerializer.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 // 各 EXE/DLL で1回必須(new/delete を zen::Memory 単一共有ヒープへ流す)。

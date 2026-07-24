@@ -1,5 +1,12 @@
+#include <ZnCore/Containers/Span.h>
+#include <ZnEngine/ViewportDrawItem.h>
+#include <ZnEngine/ViewportId.h>
+#include <ZnAppCore/PlatformBase/InputReply.h>
+#include <ZnAppCore/PlatformBase/WindowEventListener.h>
+#include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <ZnEngine/ViewportClientList.h>
 #include <ZnEngine/IViewportClient.h>
+#include <cstddef>
 
 namespace zen
 {

@@ -1,3 +1,4 @@
+#include <functional>
 #include <gtest/gtest.h>
 
 #include <ZnCore/Containers/String.h>
@@ -6,6 +7,7 @@
 
 #include <unordered_map>
 #include <string_view>
+#include <utility>
 
 namespace
 {

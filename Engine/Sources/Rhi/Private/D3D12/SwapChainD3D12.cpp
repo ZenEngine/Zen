@@ -1,6 +1,10 @@
 #include <ZnRhi/D3D12/SwapChainD3D12.h>
 #include <ZnRhi/D3D12/DeviceD3D12.h>
 #include "ConvertersD3D12.h"
+#include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Memory/RefCountPtr.h>
+#include <cstdint>
+#include <ZnCore/AssertionMacros.h>
 #include <d3d12.h>
 
 namespace zen::rhi

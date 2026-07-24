@@ -1,9 +1,11 @@
+#include <ZnCore/Strings/String.h>
 #include <ZnCore/Misc/StringId.h>
 
 #include <ZnCore/AssertionMacros.h>
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <limits>
 #include <mutex>

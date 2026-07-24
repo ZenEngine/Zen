@@ -1,7 +1,9 @@
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
+#include <cstdint>
 #include <mutex>
 #include <ZnCore/Containers/Span.h>
 #include <ZnRhi/Rhi.h>
+#include <vector>
 
 namespace zen
 {

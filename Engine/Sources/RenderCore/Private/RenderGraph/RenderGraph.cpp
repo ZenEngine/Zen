@@ -1,3 +1,9 @@
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphPass.h>
+#include <ZnCore/Math/Color.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
+#include <ZnCore/Misc/EnumBitFlags.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Tasks/TaskSystem.h>
@@ -9,9 +15,13 @@
 #include <ZnCore/Profiling/Profiler.h>
 #include <ZnCore/Strings/String.h>
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <atomic>
 #include <ZnCore/Containers/Span.h>
+#include <memory_resource>
+#include <vector>
+#include <type_traits>
 
 namespace zen
 {

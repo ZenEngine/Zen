@@ -1,3 +1,4 @@
+#include <ZnCore/Strings/String.h>
 #include <ZnCore/Misc/Path.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Misc/Paths.h>
@@ -7,13 +8,18 @@
 #include <ZnFileSystem/IFileProvider.h>
 #include <ZnIo/IoService.h>
 
+#include <exception>
+#include <cstddef>
 #include <gtest/gtest.h>
 
 #include <atomic>
 #include <chrono>
 #include <coroutine>
 #include <cstring>
+#include <memory>
 #include <thread>
+#include <vector>
+#include <utility>
 
 namespace
 {

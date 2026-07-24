@@ -19,7 +19,13 @@
 #include <ZnCore/Strings/String.h>
 #include <ZnCore/Tasks/TaskSystem.h>
 #include "Shadow/ShadowCascadeFit.h"
+#include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <Passes/DeferredLighting.PsDeferredLighting.g.h>
+#include <cstddef>
+#include <cstdio>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -28,6 +34,9 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <system_error>
+#include <utility>
+#include <ratio>
 #include <vector>
 
 // パフォーマンス切り分けベンチマーク(合否なし・数値レポートのみ)。実 cooked シーンで

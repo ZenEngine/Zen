@@ -1,8 +1,14 @@
 ﻿#include "TgaDecoder.h"
 #include "TgaCommon.h"
+#include <ZnCore/Math/Color.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnImage/Image2D.h>
+#include <cstdint>
+#include <cstddef>
+#include <cstring>
 #include <string.h> // for memcpy
 #include <utility>
+#include <vector>
 
 namespace zen
 {

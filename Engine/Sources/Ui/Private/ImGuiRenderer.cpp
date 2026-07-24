@@ -5,10 +5,14 @@
 #include <ZnCore/Misc/Paths.h>
 #include <ZnFileSystem/IFileProvider.h>
 
+#include <cstdint>
+#include <cstddef>
 #include <imgui.h>
 
 #include "Shaders/ImGuiVS.h"
 #include "Shaders/ImGuiPS.h"
+#include <ZnCore/Misc/Path.h>
+#include <ZnCore/Windows/WindowsInstant.h>
 
 #include <cstring>
 

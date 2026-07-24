@@ -1,4 +1,6 @@
 #include <ZnAsset/FieldTaggedReader.h>
+#include <cstddef>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <cstring>
 #include <optional>

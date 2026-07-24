@@ -1,9 +1,15 @@
+#include <ZnCore/Containers/Span.h>
+#include <ZnEngine/Entity/EntityId.h>
 #include <ZnEngine/Debug/ComponentVisualizer.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/WorldTransform.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Reflection/TypeInfo.h>
+#include <memory>
+#include <utility>
+#include <cstdint>
+#include <vector>
 
 namespace zen
 {

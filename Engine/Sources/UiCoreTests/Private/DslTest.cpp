@@ -1,9 +1,13 @@
 #include <gtest/gtest.h>
 
 #include "FakeFontProvider.h"
+#include <ZnUiCore/Signals/UiState.h>
+#include <ZnUiCore/Widgets/UiTextBlock.h>
+#include <ZnUiCore/Geometry/UiGeometry.h>
 
 #include <ZnUiCore/Dsl/UiBuilders.h>
 #include <ZnUiCore/UiRoot.h>
+#include <utility>
 
 namespace
 {

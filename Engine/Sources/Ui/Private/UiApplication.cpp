@@ -1,3 +1,5 @@
+#include <ZnAppCore/Windows/WindowsApplication.h>
+#include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <ZnUi/UiApplication.h>
 #include <ZnUi/Widgets/UiWindow.h>
 #include <ZnUi/UiRenderer.h>
@@ -7,6 +9,8 @@
 #include <ZnAppCore/Input/InputRouter.h>
 #include <ZnAppCore/PlatformBase/PlatformBaseWindow.h>
 #include <chrono>
+#include <memory>
+#include <cstdint>
 #include <thread>
 #include <utility>
 

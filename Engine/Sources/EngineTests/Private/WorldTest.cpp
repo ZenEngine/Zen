@@ -1,3 +1,5 @@
+#include <ZnEngine/Entity/EntityId.h>
+#include <ZnEngine/Entity/EntityComponent.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Components/LightComponent.h>
 #include <ZnCore/Reflection/Cast.h>

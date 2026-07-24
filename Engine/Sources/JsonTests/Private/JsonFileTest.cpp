@@ -1,3 +1,6 @@
+#include <cstdint>
+#include <ZnCore/Strings/String.h>
+#include <ZnFileSystem/Archive.h>
 #include <gtest/gtest.h>
 
 #include <ZnCore/Misc/Path.h>

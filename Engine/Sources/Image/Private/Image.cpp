@@ -1,6 +1,11 @@
+#include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnCore/Math/Color.h>
 #include <ZnImage/Image2D.h>
 
 #include <algorithm>
+#include <cstdint>
+#include <cstddef>
 
 namespace zen
 {

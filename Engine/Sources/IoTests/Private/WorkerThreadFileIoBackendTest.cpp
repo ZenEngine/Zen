@@ -1,3 +1,6 @@
+#include <ZnCore/Misc/Path.h>
+#include <ZnIo/IoTypes.h>
+#include <ZnIo/IoRequestHandle.h>
 #include <ZnIo/WorkerThreadFileIoBackend.h>
 
 #include <ZnCore/Misc/Paths.h>
@@ -10,6 +13,7 @@
 #include <array>
 #include <cstddef>
 #include <ZnCore/Containers/Span.h>
+#include <memory>
 
 namespace
 {

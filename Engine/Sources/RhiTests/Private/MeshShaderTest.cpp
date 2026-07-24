@@ -1,5 +1,12 @@
 #include "RhiTestFixture.h"
 #include "../Shaders/Generated/TestShaders.h"
+#include <cstdint>
+#include <ZnCore/Math/Color.h>
+#include <ZnRhi/RhiTypes.h>
+#include <ZnRhi/RhiFwd.h>
+#include <ZnCore/Containers/Span.h>
+#include <cstddef>
+#include "TestImage.h"
 #include <cstring>
 
 // メッシュシェーダ経路(メッシュ PSO + DispatchMesh / DispatchMeshIndirect)の疎通。

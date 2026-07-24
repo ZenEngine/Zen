@@ -1,4 +1,7 @@
 #include "Lighting/SsrPass.h"
+#include <ZnRenderCore/RenderGraph/HistoryTexture.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/RenderView.h>
@@ -8,6 +11,7 @@
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Strings/String.h>
+#include <cstdint>
 #include <gtest/gtest.h>
 
 #include <cmath>

@@ -1,9 +1,15 @@
+#include <ZnUiCore/Widgets/UiButton.h>
+#include <ZnUiCore/Input/UiEvents.h>
+#include <ZnAppCore/PlatformBase/InputTypes.h>
+#include <ZnCore/Delegate/Delegate.h>
 #include <gtest/gtest.h>
 
 #include <ZnUiCore/Dsl/UiBuilders.h>
 #include <ZnUiCore/Input/UiGestures.h>
 #include <ZnUiCore/Input/UiInputDispatcher.h>
 #include <ZnUiCore/UiRoot.h>
+#include <utility>
+#include <memory>
 
 namespace
 {

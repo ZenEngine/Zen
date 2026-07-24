@@ -1,3 +1,5 @@
+#include <cstdint>
+#include <cstddef>
 #include <gtest/gtest.h>
 
 #include <ZnCore/Misc/StringId.h>

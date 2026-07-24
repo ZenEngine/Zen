@@ -44,6 +44,13 @@
 #include <ZnRenderer/GpuSkyAtmosphere.h>
 #include "RayTracing/ProbeBakePass.h"
 #include "RayTracing/PathTracerPass.h"
+#include <ZnRenderCore/RenderViewSettings.h>
+#include <ZnCore/Misc/StringId.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/DrawList.h>
+#include <ZnRenderer/GpuLight.h>
+#include <ZnRenderCore/RenderGraph/HistoryTexture.h>
+#include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderCore/IRenderFeature.h>
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRenderCore/TransformGizmo.h>
@@ -58,6 +65,9 @@
 #include <algorithm>
 #include <cmath>
 #include <charconv>
+#include <system_error>
+#include <memory>
+#include <cstddef>
 #include <vector>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Quaternion.h>

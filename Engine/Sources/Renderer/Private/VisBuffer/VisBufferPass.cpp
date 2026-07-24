@@ -3,11 +3,15 @@
 #include "MeshletCullPass.h"
 #include "MeshletScene.h"
 #include "../GBuffer/GBufferPass.h" // kGBufferDepthFormat(深度は G-Buffer と同一契約)
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRhi/Rhi.h>
 #include <Passes/VisBufferRaster.MsVisBufferRaster.g.h>
+#include <cstdint>
 
 namespace zen
 {

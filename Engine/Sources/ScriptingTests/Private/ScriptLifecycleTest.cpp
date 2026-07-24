@@ -1,3 +1,6 @@
+#include <ZnEngine/Entity/EntityId.h>
+#include <ZnCore/Math/Vector3.h>
+#include <cstdint>
 #include <gtest/gtest.h>
 
 #include <ZnScripting/ScriptHost.h>

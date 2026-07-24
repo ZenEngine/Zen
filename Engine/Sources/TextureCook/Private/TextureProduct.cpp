@@ -1,7 +1,12 @@
+#include <ZnCore/Misc/Guid.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnAsset/AssetTypeIds.h>
 #include <ZnTextureCook/TextureProduct.h>
 #include <ZnTextureCook/TextureCook.products.generated.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnAsset/ProductBlob.h>
+#include <cstdint>
+#include <cstddef>
 #include <vector>
 
 namespace zen

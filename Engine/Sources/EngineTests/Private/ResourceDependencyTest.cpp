@@ -1,3 +1,8 @@
+#include <ZnEngine/Assets/Resource.h>
+#include <cstdint>
+#include <ZnCore/Misc/Guid.h>
+#include <ZnEngine/Assets/AssetId.h>
+#include <ZnEngine/Assets/ResourceLoadRequest.h>
 #include <gtest/gtest.h>
 
 #include <ZnEngine/Assets/ResourceManager.h>
@@ -8,6 +13,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 

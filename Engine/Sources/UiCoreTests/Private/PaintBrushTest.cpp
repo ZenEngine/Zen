@@ -1,3 +1,9 @@
+#include <ZnUiCore/Widgets/UiImage.h>
+#include <ZnUiCore/Animation/UiEasing.h>
+#include <ZnUiCore/Widgets/UiButton.h>
+#include <ZnUiCore/Geometry/UiGeometry.h>
+#include <ZnUiCore/Widgets/UiScrollBox.h>
+#include <cstddef>
 #include <gtest/gtest.h>
 
 #include <ZnUiCore/Dsl/UiBuilders.h>
@@ -7,6 +13,7 @@
 
 #include <ZnCore/Math/MathUtility.h>
 #include <cmath>
+#include <utility>
 
 namespace
 {

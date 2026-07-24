@@ -1,8 +1,10 @@
 #include "ConsoleWindow.h"
+#include <ZnCore/Strings/String.h>
 
 #include <ZnCore/Console/Console.h>
 #include <imgui.h>
 #include <cstdio>
+#include <vector>
 
 namespace zen
 {

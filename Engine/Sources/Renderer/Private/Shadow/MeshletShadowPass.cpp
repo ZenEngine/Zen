@@ -2,11 +2,15 @@
 #include <ZnRenderer/PsoCache.h>
 #include "../VisBuffer/MeshletCullPass.h"
 #include "../VisBuffer/MeshletScene.h"
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnCore/Math/Vector3.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRhi/Rhi.h>
 #include <Passes/MeshletShadowRaster.MsMeshletShadowRaster.g.h>
+#include <cstdint>
 
 namespace zen
 {

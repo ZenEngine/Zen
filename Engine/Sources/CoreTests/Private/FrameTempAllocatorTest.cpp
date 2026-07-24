@@ -1,3 +1,4 @@
+#include <cstddef>
 #include <gtest/gtest.h>
 
 #include <ZnCore/Memory/FrameTempAllocator.h>

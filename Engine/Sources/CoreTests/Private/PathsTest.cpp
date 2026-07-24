@@ -1,3 +1,5 @@
+#include <ZnCore/Misc/Path.h>
+#include <ZnCore/Windows/WindowsProcess.h>
 #include <gtest/gtest.h>
 
 #include <ZnCore/Misc/Paths.h>

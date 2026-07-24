@@ -1,9 +1,14 @@
+#include <ZnUiCore/Widgets/UiScrollBox.h>
+#include <ZnUiCore/Widgets/UiStackPanel.h>
+#include <ZnUiCore/Input/UiEvents.h>
+#include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <gtest/gtest.h>
 
 #include <ZnUiCore/Dsl/UiBuilders.h>
 #include <ZnUiCore/Input/UiHitTest.h>
 #include <ZnUiCore/Input/UiInputDispatcher.h>
 #include <ZnUiCore/UiRoot.h>
+#include <utility>
 
 namespace
 {

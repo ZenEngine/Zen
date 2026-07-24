@@ -1,3 +1,6 @@
+#include <ZnCore/Math/Vector2.h>
+#include <ZnUiCore/Input/UiEvents.h>
+#include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <ZnUiCore/Input/UiGestures.h>
 #include <ZnUiCore/Widgets/UiWidget.h>
 

@@ -1,4 +1,6 @@
 #include "Common/Bc6hCompressPass.h"
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/PassConstants.h>
@@ -7,6 +9,8 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Strings/String.h>
 #include <Passes/Bc6hCompress.CsBc6hCompress.g.h>
+#include <cstdint>
+#include <algorithm>
 #include <gtest/gtest.h>
 
 #include <cmath>

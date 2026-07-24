@@ -1,6 +1,13 @@
+#include <ZnCore/Strings/String.h>
+#include <ZnUiCore/Paint/UiColor.h>
+#include <ZnCore/Math/Vector2.h>
+#include <ZnUiCore/Layout/UiLayoutTypes.h>
+#include <ZnUiCore/Geometry/UiGeometry.h>
+#include <ZnUiCore/Text/UiFontProvider.h>
 #include <ZnUiCore/Paint/UiPaintContext.h>
 #include <ZnUiCore/UiRoot.h>
 #include <ZnUiCore/Widgets/UiTextBlock.h>
+#include <cstdint>
 
 namespace zen::ui
 {

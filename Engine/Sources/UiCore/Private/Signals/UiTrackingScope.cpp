@@ -1,3 +1,4 @@
+#include <ZnCore/AssertionMacros.h>
 #include <ZnUiCore/Signals/UiTrackingScope.h>
 
 namespace zen::ui

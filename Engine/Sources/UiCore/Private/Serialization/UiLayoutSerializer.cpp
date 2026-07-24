@@ -1,3 +1,6 @@
+#include <ZnCore/Reflection/TypeInfo.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnCore/Strings/String.h>
 #include <ZnFileSystem/Archive.h>
 #include <ZnFileSystem/StructuredArchive.h>
 #include <ZnFileSystem/TaggedSerialization.h>
@@ -5,6 +8,11 @@
 #include <ZnUiCore/Serialization/UiLayoutSerializer.h>
 #include <ZnUiCore/Serialization/UiWidgetFactory.h>
 #include <ZnUiCore/Widgets/UiWidget.h>
+#include <memory>
+#include <cstddef>
+#include <utility>
+#include <cstdint>
+#include <vector>
 
 namespace zen::ui::UiLayoutSerializer
 {

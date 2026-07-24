@@ -1,7 +1,11 @@
+#include <ZnCore/Tasks/ThreadPool.h>
+#include <ZnCore/BuildConfig.h>
 #include <ZnCore/Tasks/TaskSystem.h>
 
 #include <ZnCore/AssertionMacros.h>
 
+#include <cstdint>
+#include <cstddef>
 #include <gtest/gtest.h>
 
 #include <atomic>

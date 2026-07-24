@@ -1,3 +1,4 @@
+#include <ZnCore/CoreApi.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnCore/Math/Vector2.h>
 #include <ZnCore/Math/Vector3.h>

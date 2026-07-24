@@ -2,6 +2,8 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
+#include <string>
+#include <cstdint>
 #include <utility>
 
 namespace zen

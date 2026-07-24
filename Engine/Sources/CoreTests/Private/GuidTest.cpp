@@ -1,3 +1,4 @@
+#include <ZnCore/Strings/String.h>
 #include <gtest/gtest.h>
 
 #include <ZnCore/Misc/Guid.h>

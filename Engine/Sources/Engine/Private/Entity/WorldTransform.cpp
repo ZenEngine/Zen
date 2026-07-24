@@ -1,3 +1,5 @@
+#include <ZnCore/Math/Vector3.h>
+#include <ZnEngine/Entity/EntityId.h>
 #include <ZnEngine/Entity/WorldTransform.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/TransformComponent.h>

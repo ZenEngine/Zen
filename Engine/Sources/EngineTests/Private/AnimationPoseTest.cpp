@@ -1,7 +1,9 @@
 #include <ZnEngine/Animation/AnimSampling.h>
 #include <ZnMeshCook/SkinnedMesh.h>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <cmath>
+#include <vector>
 
 // アニメーションサンプリング/合成の純関数(AnimSampling)を検証する:
 // フレーム時間の正規化(loop/clamp)・remap(pathHash 結合)・nlerp/lerp・親子合成・palette 行列。

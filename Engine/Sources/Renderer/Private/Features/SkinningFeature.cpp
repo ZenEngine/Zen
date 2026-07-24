@@ -7,8 +7,14 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
 #include "MeshVertexPack.h" // ComputeMeshVertexQuantization / WriteMeshVertexHeader(dst ヘッダ確定)
+#include <ZnRenderer/SkinnedMeshRenderResource.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 
 #include <Passes/Skinning.CsSkinning.g.h>
+#include <cstdint>
+#include <cstddef>
+#include <utility>
 
 namespace zen
 {

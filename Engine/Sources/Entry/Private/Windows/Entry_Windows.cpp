@@ -1,10 +1,12 @@
 #include "../Launcher.h"
+#include <ZnCore/Strings/String.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Containers/Array.h>
 #include <ZnCore/Memory/Memory.h>
 #include <ZnCore/Misc/CommandLine.h>
 #include <ZnCore/Strings/StringCast.h>
 #include <Windows.h>
+#include <sal.h>
 #include <shellapi.h>
 
 ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()

@@ -1,3 +1,5 @@
+#include <ZnCore/Windows/WindowsInstant.h>
+#include <ZnCore/Windows/WindowsProcess.h>
 #include <gtest/gtest.h>
 
 #include <ZnCore/Hal/PlatformInstant.h>

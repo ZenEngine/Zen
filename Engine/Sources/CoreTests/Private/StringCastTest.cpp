@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
 #include <ZnCore/Strings/StringCast.h>
+#include <string>
+#include <string_view>
 
 TEST(StringCastTest, Utf8AndWideRoundTrip)
 {

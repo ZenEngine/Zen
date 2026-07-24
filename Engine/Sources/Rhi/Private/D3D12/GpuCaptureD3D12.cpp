@@ -1,3 +1,5 @@
+#include <ZnCore/Strings/String.h>
+#include <ZnCore/Misc/Path.h>
 #include <ZnRhi/GpuCapture.h>
 
 #include <ZnCore/Console/Console.h>
@@ -10,7 +12,9 @@
 #include <atomic>
 #include <charconv>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
+#include <system_error>
 #include <thread>
 #include <ZnCore/Containers/Span.h>
 #include <string>

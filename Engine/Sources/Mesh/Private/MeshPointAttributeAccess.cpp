@@ -1,6 +1,9 @@
+#include <ZnMesh/MeshTypes.h>
 #include <ZnMesh/MeshDescriptor.h>
 
 #include <ZnCore/AssertionMacros.h>
+#include <cstdint>
+#include <cstddef>
 
 namespace zen
 {

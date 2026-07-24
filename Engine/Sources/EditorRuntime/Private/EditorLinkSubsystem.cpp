@@ -1,3 +1,10 @@
+#include <ZnAsset/ProductBlob.h>
+#include <ZnNet/NetTypes.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Math/Quaternion.h>
+#include <ZnCore/Containers/StringView.h>
+#include <ZnCore/Strings/Format.h>
+#include <ZnEditorRuntime/EditorSubsystem.h>
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
 #include <ZnEditorRuntime/EditorLinkMessages.h>              // 型付き IPC ペイロード宣言(単一真実)
 #include <ZnEditorRuntime/EditorRuntime.products.generated.h> // ProductTraits(バージョンハッシュ)
@@ -13,12 +20,16 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
+#include <cstddef>
 #include <cstring>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace zen
 {

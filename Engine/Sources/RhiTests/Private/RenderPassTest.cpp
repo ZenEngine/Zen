@@ -1,5 +1,10 @@
 #include "RhiTestFixture.h"
 #include "../Shaders/Generated/TestShaders.h"
+#include <cstdint>
+#include <ZnCore/Math/Color.h>
+#include <ZnRhi/RhiTypes.h>
+#include <ZnRhi/RhiFwd.h>
+#include "TestImage.h"
 
 namespace zen::test
 {

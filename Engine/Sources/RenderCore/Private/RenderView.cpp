@@ -1,7 +1,14 @@
+#include <ZnCore/Misc/StringId.h>
+#include <ZnRhi/RhiTypes.h>
+#include <ZnRenderCore/DrawList.h>
+#include <ZnCore/Containers/Array.h>
+#include <ZnRenderCore/DrawPacket.h>
+#include <ZnRhi/RhiFwd.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnCore/Containers/Span.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <utility>
 
 namespace zen

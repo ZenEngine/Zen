@@ -4,6 +4,9 @@
 #include <ZnMeshCook/ImportedMeshGeometry.h>
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnCore/Misc/ThirdPartyWarnings.h>
+#include <cstdint>
+#include <utility>
+#include <exception>
 
 ZEN_THIRD_PARTY_INCLUDES_START
 #include <coacd.h>

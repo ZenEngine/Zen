@@ -1,8 +1,14 @@
+#include <ZnUiCore/Widgets/UiButton.h>
+#include <ZnUiCore/Input/UiFocusManager.h>
+#include <ZnUiCore/Input/UiEvents.h>
+#include <ZnAppCore/PlatformBase/InputTypes.h>
+#include <ZnUiCore/Signals/UiState.h>
 #include <gtest/gtest.h>
 
 #include <ZnUiCore/Dsl/UiBuilders.h>
 #include <ZnUiCore/Input/UiInputDispatcher.h>
 #include <ZnUiCore/UiRoot.h>
+#include <utility>
 
 namespace
 {

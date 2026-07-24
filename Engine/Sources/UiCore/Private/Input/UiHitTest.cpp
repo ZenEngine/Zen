@@ -1,5 +1,9 @@
+#include <ZnCore/Math/Vector2.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnUiCore/Input/UiHitTest.h>
 #include <ZnUiCore/Widgets/UiWidget.h>
+#include <memory>
+#include <cstddef>
 
 namespace zen::ui::UiHitTest
 {

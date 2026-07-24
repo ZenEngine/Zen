@@ -2,6 +2,14 @@
 #include <ZnEditorRuntime/EditorViewportClient.h> // CreateEditorViewportClient(具象 orbit)
 
 #include "StaticMeshPreviewController.h"
+#include <ZnAppCore/PlatformBase/InputReply.h>
+#include <ZnAppCore/PlatformBase/InputTypes.h>
+#include <ZnEngine/ViewportId.h>
+#include <ZnCore/Misc/Guid.h>
+#include <ZnRenderer/RenderPipeline.h>
+#include <ZnRenderCore/RenderViewSettings.h>
+#include <ZnEngine/Assets/AssetId.h>
+#include <ZnEngine/Assets/Resource.h>
 
 #include <ZnRenderIntegration/PreviewScene.h>
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
@@ -26,6 +34,10 @@
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnRhi/RhiTypes.h> // rhi::InvalidBindlessIndex
+#include <cstdint>
+#include <memory>
+#include <vector>
+#include <utility>
 
 namespace zen
 {
