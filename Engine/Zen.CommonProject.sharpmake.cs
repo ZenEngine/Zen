@@ -57,6 +57,16 @@ namespace Zen
             conf.ForcedIncludes.Add("ZenPCH.h");
         }
 
+        // テストモジュール用の共有 PCH(ZenTestPCH.h = ZenPCH + gtest)。gtest は 26k 行規模の
+        // テンプレートヘッダで、テストモジュールは unity 無効のため各テスト .cpp が個別展開すると重い。
+        // gtest を多く使うテストモジュール(目安: gtest を include する .cpp が 5 本以上)に適用する。
+        protected static void EnableSharedTestPch(Configuration conf)
+        {
+            conf.PrecompHeader = "ZenTestPCH.h";
+            conf.PrecompSource = "Private/ZenPCH.cpp";
+            conf.ForcedIncludes.Add("ZenTestPCH.h");
+        }
+
         // ZenShaderCompiler 生成の .g.h(C++ ミラー構造体 + レイアウト static_assert)を使うプロジェクト用。
         // include パスを通し、シェーダービルド(ShaderAssets)が先に走るようビルド順依存を張る。
         // 依存は OnlyBuildOrder(リンクなし。ShaderAssets は NMake でスタンプのみ出力)。

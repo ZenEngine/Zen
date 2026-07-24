@@ -16,7 +16,7 @@ namespace Zen
             conf.SolutionFolder = "Tests";
             conf.Output = Configuration.OutputType.Exe;
 
-            EnableSharedPch(conf);
+            EnableSharedTestPch(conf);
 
             conf.AddPrivateDependency<CoreProject>(target);
             conf.AddPrivateDependency<FileSystemProject>(target);

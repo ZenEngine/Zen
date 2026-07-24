@@ -16,7 +16,7 @@ namespace Zen
         {
             base.ConfigureAll(conf, target);
 
-            EnableSharedPch(conf);
+            EnableSharedTestPch(conf);
 
             conf.SolutionFolder = "Tests";
             conf.Output = Configuration.OutputType.Exe;
