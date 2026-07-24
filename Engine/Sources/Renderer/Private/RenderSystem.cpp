@@ -8,6 +8,8 @@ namespace zen
 	RenderSystem::RenderSystem(std::unique_ptr<rhi::Device> device)
 		: _device{ std::move(device) }
 		, _uploads{ *_device }
+		, _renderTextures{ *_device, _uploads }
+		, _renderMeshes{ *_device, _uploads }
 		, _shaders{}
 		, _materials{ *_device }
 		, _materialShaders{ *_device, _shaders }
@@ -38,6 +40,27 @@ namespace zen
 	void RenderSystem::DestroyViewportPipeline(const uint64_t viewportId)
 	{
 		_viewportPipelines.erase(viewportId);
+	}
+
+	RenderViewState& RenderSystem::GetOrCreateViewState(const uint64_t viewportId)
+	{
+		const auto it{ _viewStates.find(viewportId) };
+		if (it != _viewStates.end())
+		{
+			return *it->second;
+		}
+		return *_viewStates.emplace(viewportId, std::make_unique<RenderViewState>(*_device)).first->second;
+	}
+
+	RenderViewState* RenderSystem::FindViewState(const uint64_t viewportId) noexcept
+	{
+		const auto it{ _viewStates.find(viewportId) };
+		return it != _viewStates.end() ? it->second.get() : nullptr;
+	}
+
+	void RenderSystem::DestroyViewState(const uint64_t viewportId)
+	{
+		_viewStates.erase(viewportId);
 	}
 
 	GpuMaterial RenderSystem::RegisterDevFallbackMaterial(uint32_t albedoSrvIndex)

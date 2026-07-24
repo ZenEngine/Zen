@@ -21,10 +21,11 @@ namespace ZenEditor.Core.Assets
             _store = store;
             _content = content;
             _registry = registry;
-            _store.Changed += () => Changed?.Invoke();
+            // お気に入りは仮想フォルダ全体に影響し得る(どの実フォルダとも対応しない)ため範囲不明で通知。
+            _store.Changed += () => Changed?.Invoke(null);
         }
 
-        public event Action? Changed;
+        public event Action<string?>? Changed;
 
         public IReadOnlyList<ContentItem> Roots =>
             new[] { new ContentItem("Favorites", RootPath, ContentItemKind.VirtualFolder) };

@@ -59,31 +59,34 @@ namespace zen
 		histogramDesc.debugName = u8"AutoExposureHistogram";
 		_histogram = device.CreateBuffer(histogramDesc);
 
-		// 露出状態({ exposure, ev100, magic })。magic が一致するまで消費側はマニュアル露出へフォールバック。
-		rhi::BufferDesc exposureDesc{};
-		exposureDesc.sizeInBytes = 12;
-		exposureDesc.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::ShaderResource;
-		exposureDesc.memory = rhi::MemoryAccess::GpuOnly;
-		exposureDesc.debugName = u8"AutoExposureState";
-		_exposureState = device.CreateBuffer(exposureDesc);
-
-		_lastTime = std::chrono::steady_clock::now();
 	}
 
 	AutoExposurePass::~AutoExposurePass()
 	{
-		if (_exposureState.IsValid()) { _device.DestroyBuffer(_exposureState); }
 		if (_histogram.IsValid()) { _device.DestroyBuffer(_histogram); }
 	}
 
 	RGBufferHandle AutoExposurePass::AddPasses(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-		uint32_t width, uint32_t height)
+		uint32_t width, uint32_t height, RenderViewState::AutoExposureState& viewState)
 	{
+		// 露出状態({ exposure, ev100, magic })は view 状態が所有(遅延生成。desc の知識はこのパス)。
+		// magic が一致するまで消費側はマニュアル露出へフォールバック。
+		if (!viewState.exposure.IsValid())
+		{
+			rhi::BufferDesc exposureDesc{};
+			exposureDesc.sizeInBytes = 12;
+			exposureDesc.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::ShaderResource;
+			exposureDesc.memory = rhi::MemoryAccess::GpuOnly;
+			exposureDesc.debugName = u8"AutoExposureState";
+			viewState.exposure = _device.CreateBuffer(exposureDesc);
+			viewState.lastTime = std::chrono::steady_clock::now();
+		}
+
 		// フレーム間隔(適応速度用)。パイプラインは dt を受け取らないためここで計測する。
 		// ブレークポイント等の長い停止で適応が一気に飛ばないよう上限を入れる。
 		const auto now{ std::chrono::steady_clock::now() };
-		float deltaTime{ std::chrono::duration<float>(now - _lastTime).count() };
-		_lastTime = now;
+		float deltaTime{ std::chrono::duration<float>(now - viewState.lastTime).count() };
+		viewState.lastTime = now;
 		if (deltaTime <= 0.0f || deltaTime > 0.25f)
 		{
 			deltaTime = 1.0f / 60.0f;
@@ -93,8 +96,8 @@ namespace zen
 		// 露出状態は最終 SrvPixel(Tonemap が読む)。
 		const RGBufferHandle histogram{ graph.ImportBuffer(u8"AutoExposureHistogram", _histogram,
 			_device.GetBufferDesc(_histogram), rhi::PipelineAccess::Undefined, rhi::PipelineAccess::UavCompute) };
-		const RGBufferHandle exposureState{ graph.ImportBuffer(u8"AutoExposureState", _exposureState,
-			_device.GetBufferDesc(_exposureState), rhi::PipelineAccess::Undefined, rhi::PipelineAccess::SrvPixel) };
+		const RGBufferHandle exposureState{ graph.ImportBuffer(u8"AutoExposureState", viewState.exposure,
+			_device.GetBufferDesc(viewState.exposure), rhi::PipelineAccess::Undefined, rhi::PipelineAccess::SrvPixel) };
 
 		// ---- パス 1: log2 輝度ヒストグラム集計(16x16 タイル、groupshared 経由)。 ----
 		struct HistogramPassData

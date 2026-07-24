@@ -1,0 +1,149 @@
+#pragma once
+#include <ZnEditorRuntime/EditorRuntimeApi.h>
+#include <ZnEditorRuntime/EditorSubsystem.h>
+#include <ZnEngine/Tick/TickScheduler.h>
+#include <ZnEngine/ViewportId.h>
+#include <ZnEngine/Assets/AssetId.h>
+#include <ZnCore/Misc/Guid.h>
+#include <ZnCore/Strings/String.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+namespace zen
+{
+	class EditorLinkSubsystem;
+	class PreviewViewportSession;
+	class RenderSystem;
+	class ResourceManager;
+
+	/** プレビュー要求(エディタの OpenMeshPreview / コンソール preview.* の共通の型付き入口)。 */
+	struct PreviewRequest final
+	{
+		Guid assetGuid{};        // 無効 = 窓を開く/再表示するだけ(アセット差し替えなし)
+		uint64_t requestId{ 0 }; // 単調増加(最新以外のロード完了=FocusOn を破棄する鍵)
+		uint64_t sessionId{ 0 }; // エディタ採番の窓 ID(0 = コンソール/スタンドアロンの既定窓)
+	};
+
+	using PreviewSessionId = uint64_t;
+
+	/**
+	* アセットプレビューのセッション管理サブシステム(**複数窓対応**。UE の各アセットエディタが独立窓を
+	* 持つのと同型)。エディタは 1 メッシュ = 1 窓を sessionId で採番し、各 sessionId に固有の
+	* <see cref="PreviewViewportSession"/>(第 2 OS 窓 + PreviewScene + viewport)が対応する。
+	*
+	* 窓はプール再利用: Close で破棄せず Hide して free リストへ戻し、次の Open が空きを再利用する
+	* (窓数 = 同時表示の最大数で頭打ち。GPU idle 待ちの swapchain 破棄を避ける)。
+	* EngineLoop はプレビューを知らない — 毎フレーム処理は TickScheduler(FrameBegin=要求適用 /
+	* PreRender=カメラ更新+draw item / PostRender=retire)。
+	*/
+	ZNCLASS()
+	class ZNEDITORRUNTIME_API PreviewSessionSubsystem final : public EditorSubsystem
+	{
+		ZEN_REFLECT_BODY()
+	public:
+		PreviewSessionSubsystem(EditorEngine& editor, RenderSystem& renderSystem,
+			ResourceManager& resources, ViewportContextRegistry& viewports, TickScheduler& tickScheduler);
+		~PreviewSessionSubsystem() override;
+
+		void DeclareDependencies(EditorSubsystemDependencyBuilder& builder) const override;
+		void Initialize(EditorSubsystemCollection& collection) override;
+		void Deinitialize() override;
+
+		/**
+		* プレビューを開く(適用は次の FrameBegin)。request.sessionId ごとに固有の窓を割り当て/再利用する。
+		* 窓生成/再表示後に MeshPreviewReady(sessionId, hwnd)をエディタへ送る。
+		*/
+		PreviewSessionId Open(const PreviewRequest& request);
+
+		/** その sessionId の窓を閉じる(Hide してプールへ返す。次の Open が再利用)。 */
+		void Close(PreviewSessionId sessionId);
+
+		/** セッションの実体(未生成は nullptr)。 */
+		[[nodiscard]] PreviewViewportSession* Find(PreviewSessionId sessionId) noexcept;
+
+		//--- コンソール(preview.* / asset.registerfile)の型付き thin 入口。適用は次の FrameBegin。 ---
+		//    sessionId=0 はコンソール/スタンドアロンの既定窓。エディタは各窓の sessionId を渡す。
+		void RequestViewMode(uint64_t sessionId, int32_t viewMode);
+		void RequestEnvironmentEnabled(uint64_t sessionId, bool enabled);
+		void RequestCollisionVisible(uint64_t sessionId, bool visible);
+
+		/**
+		* コリジョン表示オーバーライド(エディタの Generate/Clear 直後=未保存データの即時表示)。
+		* レイアウトは凸包生成 API と同じ(ハル順連結 float3 + ハルごとの点数/インデックス数。
+		* index はハルローカル)。全配列空 = 「コリジョン無し」の表示(Clear 直後)。適用は次の FrameBegin。
+		*/
+		void RequestCollisionOverride(uint64_t sessionId, std::vector<float> pointsXyz,
+			std::vector<uint32_t> hullPointCounts, std::vector<uint32_t> indices,
+			std::vector<uint32_t> hullIndexCounts);
+
+		/** 稼働中インスタンス(プロセスに 1 つ。無ければ null)。SceneSync 等の別サブシステムからの通知用。 */
+		[[nodiscard]] static PreviewSessionSubsystem* GetActive() noexcept;
+
+		/**
+		* アセットのホットリロード通知(保存→再 cook →パス再登録。ResourceManager::Reload は通知元が実施済み)。
+		* プレビューワールドはメイン binder のリロード経路の外にいるため、表示中セッションの
+		* メッシュ参照をここで新世代へ再解決する(旧世代を掴んだままコリジョン等が stale になるのを防ぐ)。
+		*/
+		void NotifyAssetReloaded(const Guid& guid);
+		void RequestEnvironmentAsset(uint64_t sessionId, const Guid& cubeGuid);
+		void RequestOpenMeshFile(StringView absolutePath);   // スタンドアロンデバッグ(session 0)
+		void RequestRegisterAssetFile(StringView absolutePath);
+
+	private:
+		//--- 保留操作(コンソール/IPC はフレーム途中に届く。適用は FrameBegin の ProcessRequests)。 ---
+		enum class OpKind : uint8_t
+		{
+			Open, Close, MeshFile, ViewMode, EnvEnabled, EnvAsset, CollisionVisible, CollisionOverride
+		};
+		struct PendingOp final
+		{
+			OpKind kind{ OpKind::Open };
+			uint64_t sessionId{ 0 };
+			Guid guid{};
+			uint64_t requestId{ 0 };
+			int32_t value{ 0 };
+			String path{}; // MeshFile のみ
+			// CollisionOverride のみ(凸包生成 API と同じレイアウト)。
+			std::vector<float> pointsXyz{};
+			std::vector<uint32_t> hullPointCounts{};
+			std::vector<uint32_t> indices{};
+			std::vector<uint32_t> hullIndexCounts{};
+		};
+
+		void ProcessRequests();                 // FrameBegin: 保留操作の適用(窓の割当/差し替え/設定)
+		void UpdateAndDraw(float deltaSeconds);  // PreRender: 全セッションのカメラ更新+draw item
+		void EndFrame();                         // PostRender: 全セッションの retire 前進
+
+		/** sessionId の窓を確保する(active にあれば再利用 / free があれば再利用 / 無ければ生成)。 */
+		[[nodiscard]] PreviewViewportSession& AcquireSession(uint64_t sessionId);
+		/** sessionId の窓を Hide して free へ返す(active から外す)。 */
+		void ReleaseSession(uint64_t sessionId);
+		/** 既定環境(同梱 cooked TextureCube)を一度だけ登録し、AssetId を返す(無ければ無効)。 */
+		[[nodiscard]] AssetId EnsureDefaultEnvironment();
+
+		RenderSystem& _renderSystem;
+		ResourceManager& _resources;
+		ViewportContextRegistry& _viewports;
+		TickScheduler& _tickScheduler;
+		EditorLinkSubsystem* _link{ nullptr }; // Initialize で解決(Required 依存=初期化済み保証)
+
+		// 窓プール: 所有は _sessionPool、割当は _active(sessionId→窓)、空きは _free。
+		std::vector<std::unique_ptr<PreviewViewportSession>> _sessionPool;
+		std::unordered_map<uint64_t, PreviewViewportSession*> _active;
+		std::vector<PreviewViewportSession*> _free;
+
+		std::vector<PendingOp> _ops{};
+		std::vector<String> _pendingRegisterFiles{};
+		uint64_t _requestCounter{ 0 };            // コンソール(session 0)用の requestId 採番
+		AssetId _defaultEnvironmentCube{};        // 同梱既定環境(一度だけ登録)
+		bool _defaultEnvironmentResolved{ false };
+
+		TickFunction _processTick{};
+		TickFunction _drawTick{};
+		TickFunction _endFrameTick{};
+	};
+}

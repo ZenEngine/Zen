@@ -1,5 +1,6 @@
 #include <ZnRenderer/RayTracingScene.h>
 #include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/RenderMeshSystem.h>
 #include "MeshVertexPack.h" // kPackedMeshVertexHeaderBytes(量子化頂点バッファのヘッダ)
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
@@ -15,18 +16,21 @@ namespace zen
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogRayTracingScene, Info, All);
 	}
 
-	RayTracingScene::RayTracingScene(rhi::Device& device)
+	RayTracingScene::RayTracingScene(rhi::Device& device, RenderMeshSystem& meshSystem)
 		: _device{ device }
+		, _meshSystem{ meshSystem }
 	{
 	}
 
 	RayTracingScene::~RayTracingScene()
 	{
-		for (auto& [mesh, entry] : _blasCache)
-		{
-			if (entry.handle.IsValid()) { _device.DestroyAccelStruct(entry.handle); }
-		}
+		// BLAS は RenderMeshSystem が所有(全シーン共有=シーン破棄では消さない)。TLAS のみ per-scene。
 		if (_tlas.IsValid()) { _device.DestroyAccelStruct(_tlas); }
+	}
+
+	size_t RayTracingScene::BlasCount() const noexcept
+	{
+		return _meshSystem.BlasCount();
 	}
 
 	void RayTracingScene::Update(RenderGraph& graph, const MeshFeature& meshes)
@@ -36,7 +40,8 @@ namespace zen
 		{
 			return;
 		}
-		++_frameIndex;
+		// tick を進める(このシーンの収集で参照する BLAS のマーク値)+ 参照が途絶えた BLAS の回収。
+		const uint64_t blasTick{ _meshSystem.BeginBlasUpdate() };
 
 		// ---- 収集: インスタンス→BLAS(キャッシュ)+ TLAS インスタンス + シェーディングテーブル。 ----
 		std::vector<rhi::TlasInstance> instances{};
@@ -60,12 +65,13 @@ namespace zen
 			}
 
 			// BLAS を取得/生成する(リソースポインタ再利用は頂点バッファハンドルの世代で検出して作り直す)。
-			BlasEntry& blasEntry{ _blasCache[mesh] };
-			blasEntry.lastUsedFrame = _frameIndex; // sweep のマーク(生成失敗エントリも参照中は保持=毎フレーム再生成を試みる)
+			RenderMeshSystem::BlasEntry& blasEntry{ _meshSystem.AccessBlas(*mesh) };
+			blasEntry.lastUsedTick = blasTick; // sweep のマーク(生成失敗エントリも参照中は保持=毎フレーム再生成を試みる)
 			if (blasEntry.handle.IsValid() && !(blasEntry.vertexBuffer == mesh->VertexBuffer()))
 			{
 				_device.DestroyAccelStruct(blasEntry.handle);
-				blasEntry = BlasEntry{};
+				blasEntry = RenderMeshSystem::BlasEntry{};
+				blasEntry.lastUsedTick = blasTick;
 			}
 			if (!blasEntry.handle.IsValid())
 			{
@@ -166,23 +172,8 @@ namespace zen
 			}
 		}
 
-		// ---- sweep: このフレームで参照されなかった BLAS を破棄する。 ----
-		// hot-reload の旧 render resource(再バインドで参照が新実体へ移る)や全インスタンス release で
-		// 参照が消えたエントリはここで回収される(放置すると VRAM リーク)。TLAS は毎フレーム今フレームの
-		// インスタンスだけで再ビルドするため即時破棄で正しく、前フレームの GPU in-flight 参照は RHI の
-		// 遅延破棄(フェンス)が守る。
-		for (auto it{ _blasCache.begin() }; it != _blasCache.end();)
-		{
-			if (it->second.lastUsedFrame != _frameIndex)
-			{
-				if (it->second.handle.IsValid()) { _device.DestroyAccelStruct(it->second.handle); }
-				it = _blasCache.erase(it);
-			}
-			else
-			{
-				++it;
-			}
-		}
+		// 参照が途絶えた BLAS の回収は冒頭の BeginBlasUpdate(所有者=RenderMeshSystem)が行う。
+		// hot-reload の旧実体は Invalidate が即時破棄し、全インスタンス release は tick 猶予後に回収される。
 
 		if (instances.empty())
 		{
@@ -254,10 +245,10 @@ namespace zen
 			});
 
 		// 構成が変わったフレームだけ統計を出す(TLAS 再ビルド自体は毎フレームなのでログしない)。
-		if (instanceCount != _loggedInstanceCount || _blasCache.size() != _loggedBlasCount)
+		if (instanceCount != _loggedInstanceCount || _meshSystem.BlasCount() != _loggedBlasCount)
 		{
 			_loggedInstanceCount = instanceCount;
-			_loggedBlasCount = static_cast<uint32_t>(_blasCache.size());
+			_loggedBlasCount = static_cast<uint32_t>(_meshSystem.BlasCount());
 			ZEN_LOG(LogRayTracingScene, Info,
 				u8"[RT] TLAS instances={Instances} BLAS={Blas} shadeEntries={Entries}(このフレームの新規 BLAS ビルド={Pending})",
 				instanceCount, _loggedBlasCount, static_cast<uint32_t>(shadeEntries.size()),

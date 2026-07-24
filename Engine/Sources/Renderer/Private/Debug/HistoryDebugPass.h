@@ -37,13 +37,12 @@ namespace zen
 		* view は ViewId/FrameIndex/ViewConstants 設定済みであること(mode 2 は b1 の prevViewProj を読む)。
 		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, const RenderView& view,
-			RGTextureHandle sceneColor, RGTextureHandle sceneDepth, int32_t mode);
+			RGTextureHandle sceneColor, RGTextureHandle sceneDepth, int32_t mode, HistoryTexture& viewHistory);
 
 	private:
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
 
 		// 履歴(単一。パイプライン = 1 viewport 専属)。HistoryTexture が物理 2 枚とパリティを管理する。
-		HistoryTexture _history;
 	};
 }

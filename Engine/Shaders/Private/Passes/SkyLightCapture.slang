@@ -1,17 +1,14 @@
 import ZnShaders.Core.Sampling;
+import ZnShaders.Core.Sh; // ShBasis(SH9 基底の正典=読み書き同一順の要)
 import ZnShaders.SkyAtmosphere.Common;
-// スカイライト(IBL)キャプチャ CS 群。equirectangular(パノラマ .hdr/.exr)テクスチャから
-//   1. CsEquirectToCube   : 環境キューブマップ(ソース)を焼く
-//   2. CsSkyIrradianceSh  : ディフューズ放射照度を SH9(L2)へ射影(バッファ 9×float4)
-//   3. CsPrefilterEnvMap  : GGX プリフィルタ済みスペキュラキューブマップ(ミップ=roughness)を焼く
-// いずれもソース/シーン変更時に一度だけ実行する(SkyLightFeature::CaptureFromEquirect)。
+// スカイライト(IBL)キャプチャ CS 群。任意のソースキューブ(Procedural or cooked TextureCube)から
+//   1. CsSkyIrradianceSh  : ディフューズ放射照度を SH9(L2)へ射影(バッファ 9×float4)
+//   2. CsPrefilterEnvMap  : GGX プリフィルタ済みスペキュラキューブマップ(ミップ=roughness)を焼く
+// いずれもソース/シーン変更時に一度だけ実行する(SkyLightFeature::CaptureFromCube / CaptureFromSkyView)。
+// equirect→cube 変換は cook(Zen-TextureCooker --cube = EquirectToCube.cpp)へ移動済み。
 // 消費側: ディフューズ = SH9 評価、スペキュラ = prefiltered.SampleLevel(R, roughness*(mips-1)) ×
 // EnvBRDF LUT(EnvBrdfLut.slang)の split-sum。
 
-
-// GlobalRootSignature の静的サンプラ。equirect の経度は wrap が正しい(s3)。キューブの clamp(s2)は
-// import した Common の gSkyLinearClampSampler(同じ s2)を使う(重複宣言=binding overlap を避ける)。
-SamplerState gCaptureLinearWrap : register(s3);
 
 // キューブフェイス(D3D 順: +X -X +Y -Y +Z -Z)の (face, uv[0,1]) → 方向ベクトル。
 float3 CubeDirection(uint face, float2 uv)
@@ -28,54 +25,21 @@ float3 CubeDirection(uint face, float2 uv)
     }
 }
 
-// 方向 → equirectangular UV(u = 経度 [0,1]、v = 緯度 [0,1]。+Y を上とする)。
-float2 DirectionToEquirectUv(float3 dir)
-{
-    const float u = atan2(dir.z, dir.x) * (0.5 / PI) + 0.5;
-    const float v = acos(clamp(dir.y, -1.0, 1.0)) / PI;
-    return float2(u, v);
-}
-
-//----------------------------------------------------------------------------------------------------------------
-// 1) equirect → 環境キューブマップ(ソース)。Dispatch: (faceSize/8, faceSize/8, 6)
-
 // 全キャプチャパス共有のパス定数(b2)。1 ファイルに複数の b2 CB を置くと explicit binding overlap
-// になるため、SSAO と同じく 1 つの superset に集約する(各エントリは自分が使う field だけ埋める)。
+// になるため、1 つの superset に集約する(各エントリは自分が使う field だけ埋める)。
 struct SkyCapturePassConstants
 {
     SkyAtmosphereConstants atmosphere; // CsSkyViewToCube のみ(先頭固定=C++ が memcpy する)
-    uint equirectSrvIndex;   // CsEquirectToCube 入力(equirect 2D、HDR)
+    uint equirectSrvIndex;   // 予約(旧 CsEquirectToCube。レイアウト安定のため残置)
     uint sourceCubeSrvIndex; // CsSkyIrradianceSh / CsPrefilterEnvMap 入力(環境キューブ)
     uint skyViewLutIndex;    // CsSkyViewToCube 入力(SkyView LUT)
     uint outputUavIndex;     // 全エントリの出力 UAV
-    uint faceSize;           // CsEquirectToCube / CsSkyViewToCube
+    uint faceSize;           // CsSkyViewToCube
     uint mipSize;            // CsPrefilterEnvMap
     float roughness;         // CsPrefilterEnvMap
     uint pad0;               // 16B 境界合わせ
 };
 ConstantBuffer<SkyCapturePassConstants> gSkyCapture : register(b2);
-
-[numthreads(8, 8, 1)]
-[shader("compute")]
-void CsEquirectToCube(uint3 threadId : SV_DispatchThreadID)
-{
-    if (threadId.x >= gSkyCapture.faceSize || threadId.y >= gSkyCapture.faceSize)
-    {
-        return;
-    }
-
-    DescriptorHandle<Texture2D<float4>> equirectHandle = (DescriptorHandle<Texture2D<float4>>)gSkyCapture.equirectSrvIndex;
-    Texture2D<float4> equirect = equirectHandle;
-    DescriptorHandle<RWTexture2DArray<float4>> outputHandle = (DescriptorHandle<RWTexture2DArray<float4>>)gSkyCapture.outputUavIndex;
-    RWTexture2DArray<float4> output = outputHandle;
-
-    const float2 uv = (float2(threadId.xy) + 0.5) / float(gSkyCapture.faceSize);
-    const float3 dir = CubeDirection(threadId.z, uv);
-    // 経度の継ぎ目は wrap サンプラで解決。緯度端(極)は clamp 挙動が欲しいが、v=0/1 近傍は
-    // 全方位が同一点に収束するため wrap の折り返し誤差は視認されない。
-    const float3 radiance = equirect.SampleLevel(gCaptureLinearWrap, DirectionToEquirectUv(dir), 0).rgb;
-    output[threadId] = float4(radiance, 1.0);
-}
 
 //----------------------------------------------------------------------------------------------------------------
 // 2) ディフューズ放射照度の SH9(L2)射影。Dispatch: (1, 1, 1) — 単一グループで縮約する。
@@ -87,20 +51,6 @@ static const uint kShThreads = 64;
 static const uint kShGridSize = 16; // 6 面 × 16×16 = 1536 方向を kShThreads で分担
 
 groupshared float3 gShScratch[kShThreads][9];
-
-void ShBasis(float3 d, out float y[9])
-{
-    // 実数 SH 基底(L0..L2)の定数。d は正規化済み。
-    y[0] = 0.282095;
-    y[1] = 0.488603 * d.y;
-    y[2] = 0.488603 * d.z;
-    y[3] = 0.488603 * d.x;
-    y[4] = 1.092548 * d.x * d.y;
-    y[5] = 1.092548 * d.y * d.z;
-    y[6] = 0.315392 * (3.0 * d.z * d.z - 1.0);
-    y[7] = 1.092548 * d.x * d.z;
-    y[8] = 0.546274 * (d.x * d.x - d.y * d.y);
-}
 
 [numthreads(kShThreads, 1, 1)]
 [shader("compute")]

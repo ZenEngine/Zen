@@ -42,20 +42,13 @@
         <Style Selector="Button.caption.close:pointerover /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="#C42B1C" />
         </Style>
-        <!-- シェルフ(Play/Stop)ボタン -->
-        <Style Selector="Button.shelf">
-            <Setter Property="Width" Value="32" />
-            <Setter Property="Height" Value="26" />
-            <Setter Property="Background" Value="#2A2F34" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="CornerRadius" Value="4" />
-            <Setter Property="Padding" Value="0" />
-            <Setter Property="FontSize" Value="13" />
-            <Setter Property="HorizontalContentAlignment" Value="Center" />
-            <Setter Property="VerticalContentAlignment" Value="Center" />
+        <!-- シェルフボタンのスタイルは ZenDarkTheme.axaml(共有。MeshPreviewWindow も使う)。 -->
+        <!-- Play/Stop 兼用ボタンの色: 編集中=緑(▶)、実行中=赤(■)。グリフは VM の PlayStopGlyph。 -->
+        <Style Selector="Button.playToggle">
+            <Setter Property="Foreground" Value="#6FCF7F" />
         </Style>
-        <Style Selector="Button.shelf:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="#3A4046" />
+        <Style Selector="Button.playToggle.playing">
+            <Setter Property="Foreground" Value="#E5705A" />
         </Style>
         <!-- ランタイム接続状態のドット -->
         <Style Selector="Ellipse.statusDot">
@@ -98,15 +91,13 @@
                             FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
                             ToolTip.Tip="Redo (Ctrl+Y)" Command="{Binding RedoCommand}" />
                 </StackPanel>
-                <!-- 中央: Play / Stop -->
+                <!-- 中央: Play/Stop 兼用の 1 ボタン。実行中(IsPlaying)はグリフ ■・色を停止色に切り替える。 -->
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center"
                             VerticalAlignment="Center" Spacing="4">
-                    <Button Classes="shelf" Content="&#x25B6;" Foreground="#6FCF7F"
-                            ToolTip.Tip="Play (スクリプト実行開始。ランタイム未起動なら起動)"
-                            Command="{Binding PlayCommand}" />
-                    <Button Classes="shelf" Content="&#x25A0;" Foreground="#E5705A"
-                            ToolTip.Tip="Stop (スクリプト停止+レベル巻き戻し)"
-                            Command="{Binding StopCommand}" />
+                    <Button Classes="shelf playToggle" Classes.playing="{Binding IsPlaying}"
+                            Content="{Binding PlayStopGlyph}"
+                            ToolTip.Tip="{Binding PlayStopTooltip}"
+                            Command="{Binding TogglePlayCommand}" />
                 </StackPanel>
                 <!-- 右: ランタイム接続状態 -->
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
@@ -116,6 +107,29 @@
                     <TextBlock Text="{Binding RuntimeStatusText}" FontSize="11"
                                Foreground="#9AA1A7" VerticalAlignment="Center" />
                 </StackPanel>
+            </Grid>
+        </Border>
+        <!-- ステータスバー(下端): 長時間処理(インポート/cook=Slangコンパイル・BC圧縮)の進捗。
+             処理が無いときは非表示(IsBusy=false)。 -->
+        <Border DockPanel.Dock="Bottom" Height="26" Background="#1A1D1F"
+                BorderBrush="#0F1113" BorderThickness="0,1,0,0"
+                IsVisible="{Binding StatusBar.IsBusy}">
+            <Grid ColumnDefinitions="Auto,*,Auto,160" Margin="10,0">
+                <TextBlock Grid.Column="0" Text="{Binding StatusBar.Title}" FontSize="11"
+                           FontWeight="SemiBold" Foreground="#C7CDD2" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="1" Text="{Binding StatusBar.Status}" FontSize="11"
+                           Foreground="#9AA1A7" VerticalAlignment="Center" Margin="10,0"
+                           TextTrimming="CharacterEllipsis" />
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding StatusBar.CountText}" FontSize="11"
+                               Foreground="#9AA1A7" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding StatusBar.ExtraText}" FontSize="11"
+                               Foreground="#6B7278" VerticalAlignment="Center" />
+                </StackPanel>
+                <ProgressBar Grid.Column="3" Height="6" Margin="10,0,0,0" VerticalAlignment="Center"
+                             Minimum="0" Maximum="{Binding StatusBar.Total}"
+                             Value="{Binding StatusBar.Current}"
+                             IsIndeterminate="{Binding StatusBar.IsIndeterminate}" />
             </Grid>
         </Border>
         <idc:DockControl Layout="{Binding Layout}" Factory="{Binding Factory}" />

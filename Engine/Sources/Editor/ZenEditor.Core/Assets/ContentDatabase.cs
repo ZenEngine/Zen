@@ -39,7 +39,7 @@ namespace ZenEditor.Core.Assets
             public readonly Dictionary<AssetId, string> PathByAssetId = new();
         }
 
-        public event Action OnFileLoaded = delegate { };
+        public event Action<string?> OnFileLoaded = delegate { };
 
         private readonly IContentMount _mount;
         private readonly IDirectoryEnumerator _enumerator;
@@ -146,7 +146,7 @@ namespace ZenEditor.Core.Assets
             {
                 _index = built;
                 StartWatchers();
-                OnFileLoaded.Invoke();
+                OnFileLoaded.Invoke(null); // 初回スキャン=範囲不明(全体)。
             });
         }
 
@@ -283,7 +283,7 @@ namespace ZenEditor.Core.Assets
             catch { return false; }
 
             InsertNode(newVirtualPath, name, isFolder: true);
-            OnFileLoaded.Invoke();
+            OnFileLoaded.Invoke(parentVirtualPath); // 親フォルダの列挙が変わった。
             return true;
         }
 
@@ -310,7 +310,7 @@ namespace ZenEditor.Core.Assets
 
             RemoveSubtree(virtualPath);
             RescanFolderInto(newVirtualPath);
-            OnFileLoaded.Invoke();
+            OnFileLoaded.Invoke(parent); // 改名前後とも同じ親フォルダ内。
             return true;
         }
 
@@ -342,7 +342,7 @@ namespace ZenEditor.Core.Assets
 
             RemoveSubtree(virtualPath);                       // 旧パスの索引(AssetId 含む)を除去
             InsertNode(newVirtualPath, fileName, isFolder: false); // 新パスを挿入(AssetId は再読込)
-            OnFileLoaded.Invoke();
+            OnFileLoaded.Invoke(parent); // 改名前後とも同じ親フォルダ内。
             return true;
         }
 
@@ -365,7 +365,7 @@ namespace ZenEditor.Core.Assets
 
             newVirtualPath = Combine(parentVirtualPath, Path.GetFileName(destReal));
             InsertNode(newVirtualPath, Path.GetFileName(destReal), isFolder: false);
-            OnFileLoaded.Invoke();
+            OnFileLoaded.Invoke(parentVirtualPath); // 追加先フォルダの列挙が変わった。
             return true;
         }
 
@@ -392,7 +392,7 @@ namespace ZenEditor.Core.Assets
 
             newVirtualPath = Combine(parentVirtualPath, Path.GetFileName(destReal));
             InsertNode(newVirtualPath, Path.GetFileName(destReal), isFolder: false);
-            OnFileLoaded.Invoke();
+            OnFileLoaded.Invoke(parentVirtualPath); // 書込み先フォルダの列挙が変わった。
             return true;
         }
 
@@ -446,7 +446,7 @@ namespace ZenEditor.Core.Assets
                 return false;
             }
             RemoveSubtree(virtualPath); // 索引から subtree を除去(Watcher の Deleted 再発火は冪等)
-            OnFileLoaded.Invoke();
+            OnFileLoaded.Invoke(ParentOf(virtualPath)); // 親フォルダから 1 つ消えた。
             return true;
         }
 
@@ -565,7 +565,7 @@ namespace ZenEditor.Core.Assets
             {
                 bool isDir = Directory.Exists(realFullPath);
                 InsertNode(vpath, NameOf(vpath), isDir);
-                OnFileLoaded.Invoke();
+                OnFileLoaded.Invoke(ParentOf(vpath)); // 親フォルダに 1 つ増えた。
             }
         }
 
@@ -575,7 +575,7 @@ namespace ZenEditor.Core.Assets
             if (TryRealToVirtual(realFullPath, out string vpath) && _index.IdByPath.ContainsKey(vpath))
             {
                 RemoveSubtree(vpath);
-                OnFileLoaded.Invoke();
+                OnFileLoaded.Invoke(ParentOf(vpath)); // 親フォルダから 1 つ消えた。
             }
         }
 

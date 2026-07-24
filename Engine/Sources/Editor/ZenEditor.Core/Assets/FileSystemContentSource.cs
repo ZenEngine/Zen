@@ -22,9 +22,9 @@ namespace ZenEditor.Core.Assets
             _content.OnFileLoaded += RaiseChanged;
         }
 
-        public event Action? Changed;
+        public event Action<string?>? Changed;
 
-        private void RaiseChanged() => Changed?.Invoke();
+        private void RaiseChanged(string? affectedFolder) => Changed?.Invoke(affectedFolder);
 
         public IReadOnlyList<ContentItem> Roots =>
             _roots.Select(r => Folder(r.RootPath.TrimEnd('/'))).ToList();

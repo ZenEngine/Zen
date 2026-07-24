@@ -4,11 +4,13 @@
 #include <ZnPhysics/PhysicsCharacter.h>
 #include <ZnEngine/Entity/EntityId.h>
 #include <ZnEngine/Entity/WorldObserver.h>
+#include <ZnEngine/Entity/WorldSubsystem.h> // 基底(per-world サブシステム)
 #include <ZnEngine/Tick/TickScheduler.h>
 #include <ZnCore/Reflection/TypeInfo.h> // ZEN_REFLECT_BODY(WorldSubsystem の型キー=TypeInfo)
 
-#include <functional>
+#include <ZnCore/Functional/InplaceFunction.h>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace zen
 {
@@ -25,13 +27,20 @@ namespace zen
 	*  - 固定タイムステップ(accumulator。Update 位相の tick でゲームロジックの後に実行)
 	*  - Dynamic 剛体の transform 書き戻し + 移動通知(描画 SyncEntity への結線は合成ルート)
 	*
-	* 結線条件: エンティティが ColliderComponent 派生を持つこと。RigidBodyComponent が無ければ
-	* Static。結線タイミングは OnEntityReady(Prefab 等の完成通知)。エディタ SceneSync 経路は
-	* NotifyEntityReady を発火しないため、必要なら BindEntity を直接呼ぶ(将来 SceneSync 側で統合)。
-	* MVP 制約: 形状はワールドスケール焼き込みで生成し、以後のスケール変更・collider 値の
-	* live 変更には追従しない(re-bind で反映)。
+	* 結線条件(優先順):
+	*  1. CharacterControllerComponent(剛体系と排他)
+	*  2. ColliderComponent 派生(明示プリミティブ)
+	*  3. StaticMeshComponent(collisionEnabled)= **メッシュ内包コリジョン**。cooked 凸包があれば
+	*     凸包、無ければトライメッシュ(Static 限定)。リソース未ロード時は pending に積み
+	*     Step() 冒頭で再試行する。
+	* RigidBodyComponent が無ければ Static。結線タイミングは OnEntityReady(Prefab 等の完成通知)。
+	* エディタ SceneSync 経路は NotifyEntityReady を発火しないため、必要なら BindEntity を直接呼ぶ
+	* (将来 SceneSync 側で統合)。
+	* MVP 制約: 形状はワールドスケール焼き込み(メッシュ系は ScaledShape)で生成し、以後のスケール
+	* 変更・collider 値の live 変更には追従しない(re-bind で反映)。メッシュ形状の共有キャッシュは
+	* 未実装(エンティティごとに構築。インスタンス数が増えたら Guid キー共有を導入)。
 	*/
-	class ZNPHYSICSINTEGRATION_API WorldPhysicsAttachment final : public WorldObserver
+	class ZNPHYSICSINTEGRATION_API WorldPhysicsAttachment final : public WorldSubsystem, public WorldObserver
 	{
 		ZEN_REFLECT_BODY() // WorldSubsystem の型キー(フィールド登録なし=識別のみ)
 
@@ -72,7 +81,7 @@ namespace zen
 		void Step(float deltaSeconds);
 
 		/** 物理が transform を書いたエンティティの通知(描画 SyncEntity へ結線するのは合成ルート)。 */
-		void SetEntityMovedCallback(std::function<void(EntityId)> callback) { _onEntityMoved = std::move(callback); }
+		void SetEntityMovedCallback(InplaceFunction<void(EntityId)> callback) { _onEntityMoved = std::move(callback); }
 
 		//--- キャラクター(CharacterControllerComponent で結線されたエンティティ)の操作。
 		//    **意図して最小**: 水平の希望速度 + ジャンプ + 接地状態の読み出しだけ。移動モードの
@@ -126,15 +135,23 @@ namespace zen
 		/** 物理のワールド position/rotation を TransformComponent へ書き戻して移動通知する。 */
 		void WriteBackEntityTransform(EntityId id, const Vector3f& position, const Quaternion* rotation);
 
+		/** StaticMesh 内包コリジョンの結線を試みる(リソース未ロードなら pending 登録して false)。 */
+		bool TryBindStaticMesh(Entity& entity, EntityId id);
+
+		/** pending(メッシュ未ロードで結線できなかったエンティティ)の再試行。Step() 冒頭で呼ぶ。 */
+		void RetryPendingMeshBindings();
+
 		World& _world;
 		TickScheduler* _tickScheduler{ nullptr };
 		Settings _settings{};
 		PhysicsWorld _physics;
 		std::unordered_map<uint64_t, BodyBinding> _bindings{};        // EntityId raw → 剛体
 		std::unordered_map<uint64_t, CharacterBinding> _characters{}; // EntityId raw → 仮想キャラクター
+		std::unordered_set<uint64_t> _pendingMeshBindings{};          // メッシュロード待ちの結線
+
 		TickFunction _fixedTick{};
 		float _accumulator{ 0.0f };
-		std::function<void(EntityId)> _onEntityMoved{};
+		InplaceFunction<void(EntityId)> _onEntityMoved{};
 	};
 
 	/** World の物理添付を引く(**添付済みが前提**の文脈用。未添付は check 失敗)。 */

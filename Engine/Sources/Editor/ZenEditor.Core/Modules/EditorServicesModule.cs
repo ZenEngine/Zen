@@ -19,6 +19,7 @@ namespace ZenEditor.Core.Modules
             services.AddSingleton<IUndoService, UndoService>();
             services.AddSingleton<ILogService>(_ => new LogService());
             services.AddSingleton<IToastService, ToastService>();
+            services.AddSingleton<IProgressService, ProgressService>();
             services.AddSingleton<ISelectionService, SelectionService>();
             // 開いている編集セッションの id 索引。型に依らない保存(コンテンツブラウザ等)の窓口。
             services.AddSingleton<IAssetSessionRegistry, AssetSessionRegistry>();
@@ -35,7 +36,9 @@ namespace ZenEditor.Core.Modules
                     sp.GetService<ISyncAssetPathResolver>(),
                     // UI の SynchronizationContext を渡すと cook-on-resolve がバックグラウンド化される
                     // (レベルオープン時に material/texture の cook で UI が固まらない)。
-                    SynchronizationContext.Current));
+                    SynchronizationContext.Current,
+                    // 進捗ハブ(cook = Slang コンパイル/BC 圧縮 の進行をステータスバーへ)。
+                    sp.GetService<IProgressService>()));
         }
 
         private sealed class NoopSceneSyncBridge : ISceneSyncBridge

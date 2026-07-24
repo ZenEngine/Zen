@@ -67,6 +67,41 @@ namespace zen
 			std::memcpy(out.data(), bytes.data(), static_cast<size_t>(count) * sizeof(T));
 			return true;
 		}
+
+		/** bulk チャンクのバイト列を読み、型付き span を開く(RenderMesh.cpp の ReadBulkSpan と同じ)。 */
+		template<class T>
+		[[nodiscard]] bool ReadSkinnedBulkSpan(const char8_t* path, const AssetFileHeader& header,
+			uint32_t chunkIndex, uint32_t count, std::vector<std::byte>& storage, Span<const T>& outSpan)
+		{
+			storage.clear();
+			outSpan = {};
+			if (count == 0)
+			{
+				return true;
+			}
+			if (chunkIndex >= header.bulkChunks.size()
+				|| !ReadAssetBulkChunk(path, header.bulkChunks[chunkIndex], storage)
+				|| storage.size() < static_cast<size_t>(count) * sizeof(T))
+			{
+				return false;
+			}
+			outSpan = Span<const T>{ reinterpret_cast<const T*>(storage.data()), count };
+			return true;
+		}
+	}
+
+	SkinnedRenderMeshView SkinnedRenderMeshData::View() const noexcept
+	{
+		SkinnedRenderMeshView view{};
+		view.base = base.View();
+		view.weights = Span<const SkinWeight>{ weights.data(), weights.size() };
+		view.skeletonGuid = skeletonGuid;
+		view.skinJointPathHashes = Span<const uint64_t>{ skinJointPathHashes.data(), skinJointPathHashes.size() };
+		view.inverseBind = Span<const float>{ inverseBind.data(), inverseBind.size() };
+		view.jointBounds = Span<const float>{ jointBounds.data(), jointBounds.size() };
+		view.quantBoundsMin = quantBoundsMin;
+		view.quantBoundsMax = quantBoundsMax;
+		return view;
 	}
 
 	uint64_t HashJointPath(const std::u8string_view path)
@@ -245,19 +280,27 @@ namespace zen
 
 	bool ReadSkeletonAssetFile(const char8_t* path, SkeletonData& outSkeleton)
 	{
-		outSkeleton = SkeletonData{};
 		std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path) };
-		if (!header || header->assetTypeId != kSkeletonAssetTypeId)
-		{
-			return false;
-		}
 		std::vector<std::byte> payload{};
-		if (!ReadAssetPayload(path, *header, payload))
+		if (!header || !ReadAssetPayload(path, *header, payload))
+		{
+			outSkeleton = SkeletonData{};
+			return false;
+		}
+		return ReadSkeletonAsset(*header, Span<const std::byte>{ payload.data(), payload.size() }, outSkeleton);
+	}
+
+	bool ReadSkeletonAsset(
+		const AssetFileHeader& header, const Span<const std::byte> payload, SkeletonData& outSkeleton)
+	{
+		outSkeleton = SkeletonData{};
+		if (header.assetTypeId != kSkeletonAssetTypeId)
 		{
 			return false;
 		}
+		// Skeleton は全コピー読み(joints/名前を outSkeleton が所有)なので payload の寿命は本関数内で足りる。
 		const std::optional<ProductBlobView> view{ ProductBlobView::Open<SkeletonProduct>(
-			Span<const std::byte>{ payload.data(), payload.size() }, ProductTraits<SkeletonProduct>::kVersion) };
+			payload, ProductTraits<SkeletonProduct>::kVersion) };
 		if (!view)
 		{
 			return false;
@@ -371,66 +414,118 @@ namespace zen
 			Span<const Span<const std::byte>>{ bulks, 7 });
 	}
 
-	bool ReadSkinnedMeshAssetFile(const char8_t* path, SkinnedRenderMeshData& outMesh)
+	namespace
 	{
-		outMesh = SkinnedRenderMeshData{};
+		// 検証と view 構築の一本化(payloadBlob は outMesh が所有済み前提。読み・検証の真実はここ 1 本)。
+		[[nodiscard]] bool OpenSkinnedMeshPayload(
+			const AssetFileHeader& header, const char8_t* path, LoadedSkinnedRenderMesh& outMesh)
+		{
+			const std::optional<ProductBlobView> blob{ ProductBlobView::Open<SkinnedMeshProduct>(
+				Span<const std::byte>{ outMesh.payloadBlob.data(), outMesh.payloadBlob.size() },
+				ProductTraits<SkinnedMeshProduct>::kVersion) };
+			if (!blob)
+			{
+				return false;
+			}
+			const SkinnedMeshProduct& product{ blob->Root<SkinnedMeshProduct>() };
+			if (product.vertexStride != sizeof(StaticMeshVertex))
+			{
+				return false;
+			}
+			SkinnedRenderMeshView& view{ outMesh.view };
+			RenderMeshView& base{ view.base };
+			base.boundsMin = Vector3f{ product.boundsMinX, product.boundsMinY, product.boundsMinZ };
+			base.boundsMax = Vector3f{ product.boundsMaxX, product.boundsMaxY, product.boundsMaxZ };
+			// メタ span は payload blob 内を直接指す(payloadBlob は out が保持=view より長生き)。
+			base.subMeshes = blob->Resolve(product.subMeshes);
+			base.meshletLods = blob->Resolve(product.meshletLods);
+			base.defaultMaterials = blob->Resolve(product.defaultMaterials);
+
+			view.skeletonGuid = product.skeletonGuid;
+			view.skinJointPathHashes = blob->Resolve(product.skinJointPathHashes);
+			view.inverseBind = blob->Resolve(product.inverseBind);
+			view.jointBounds = blob->Resolve(product.jointBounds);
+			if (view.skinJointPathHashes.size() != product.skinJointCount
+				|| view.inverseBind.size() != product.skinJointCount * 12ull
+				|| view.jointBounds.size() != product.skinJointCount)
+			{
+				return false;
+			}
+			view.quantBoundsMin = Vector3f{ product.quantBoundsMinX, product.quantBoundsMinY, product.quantBoundsMinZ };
+			view.quantBoundsMax = Vector3f{ product.quantBoundsMaxX, product.quantBoundsMaxY, product.quantBoundsMaxZ };
+
+			if (!ReadSkinnedBulkSpan(path, header, product.vertexChunk, product.vertexCount, outMesh.bulk[0], base.vertices)
+				|| !ReadSkinnedBulkSpan(path, header, product.indexChunk, product.indexCount, outMesh.bulk[1], base.indices)
+				|| !ReadSkinnedBulkSpan(path, header, product.meshletChunk, product.meshletCount, outMesh.bulk[2], base.meshlets)
+				|| !ReadSkinnedBulkSpan(path, header, product.meshletVertexChunk, product.meshletVertexCount, outMesh.bulk[3], base.meshletVertices)
+				|| !ReadSkinnedBulkSpan(path, header, product.meshletTriangleChunk, product.meshletTriangleCount, outMesh.bulk[4], base.meshletTriangles)
+				|| !ReadSkinnedBulkSpan(path, header, product.meshletCullInfoChunk, product.meshletCullInfoCount, outMesh.bulk[5], base.meshletCullInfo)
+				|| !ReadSkinnedBulkSpan(path, header, product.skinWeightChunk, product.vertexCount, outMesh.bulk[6], view.weights))
+			{
+				return false;
+			}
+			return true;
+		}
+	}
+
+	bool ReadSkinnedMeshAsset(
+		const AssetFileHeader& header, const Span<const std::byte> payload, const char8_t* path,
+		LoadedSkinnedRenderMesh& outMesh)
+	{
+		outMesh = LoadedSkinnedRenderMesh{};
+		if (header.assetTypeId != kSkinnedMeshAssetTypeId)
+		{
+			return false;
+		}
+		// payload は呼び出し側の一時(ResourceManager が Serialize 後に解放)なので所有コピーする。
+		outMesh.payloadBlob.assign(payload.begin(), payload.end());
+		return OpenSkinnedMeshPayload(header, path, outMesh);
+	}
+
+	bool ReadSkinnedMeshAssetFile(const char8_t* path, LoadedSkinnedRenderMesh& outMesh)
+	{
+		outMesh = LoadedSkinnedRenderMesh{};
 		std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path) };
 		if (!header || header->assetTypeId != kSkinnedMeshAssetTypeId)
 		{
 			return false;
 		}
-		std::vector<std::byte> payload{};
-		if (!ReadAssetPayload(path, *header, payload))
+		if (!ReadAssetPayload(path, *header, outMesh.payloadBlob))
 		{
 			return false;
 		}
-		const std::optional<ProductBlobView> view{ ProductBlobView::Open<SkinnedMeshProduct>(
-			Span<const std::byte>{ payload.data(), payload.size() }, ProductTraits<SkinnedMeshProduct>::kVersion) };
-		if (!view)
+		return OpenSkinnedMeshPayload(*header, path, outMesh);
+	}
+
+	bool ReadSkinnedMeshAssetFile(const char8_t* path, SkinnedRenderMeshData& outMesh)
+	{
+		// view 読みの上のコピー実装(読み・検証の真実は 1 本に保つ)。cook/テスト用。
+		outMesh = SkinnedRenderMeshData{};
+		LoadedSkinnedRenderMesh loaded{};
+		if (!ReadSkinnedMeshAssetFile(path, loaded))
 		{
 			return false;
 		}
-		const SkinnedMeshProduct& product{ view->Root<SkinnedMeshProduct>() };
-		if (product.vertexStride != sizeof(StaticMeshVertex))
-		{
-			return false;
-		}
+		const SkinnedRenderMeshView& view{ loaded.view };
 		RenderMeshData& base{ outMesh.base };
-		base.boundsMin = Vector3f{ product.boundsMinX, product.boundsMinY, product.boundsMinZ };
-		base.boundsMax = Vector3f{ product.boundsMaxX, product.boundsMaxY, product.boundsMaxZ };
-		const Span<const StaticMeshSubMesh> subMeshes{ view->Resolve(product.subMeshes) };
-		base.subMeshes.assign(subMeshes.begin(), subMeshes.end());
-		const Span<const StaticMeshMeshletLod> meshletLods{ view->Resolve(product.meshletLods) };
-		base.meshletLods.assign(meshletLods.begin(), meshletLods.end());
-
-		outMesh.skeletonGuid = product.skeletonGuid;
-		const Span<const Guid> defaultMaterials{ view->Resolve(product.defaultMaterials) };
-		outMesh.base.defaultMaterials.assign(defaultMaterials.begin(), defaultMaterials.end());
-		const Span<const uint64_t> pathHashes{ view->Resolve(product.skinJointPathHashes) };
-		outMesh.skinJointPathHashes.assign(pathHashes.begin(), pathHashes.end());
-		const Span<const float> inverseBind{ view->Resolve(product.inverseBind) };
-		outMesh.inverseBind.assign(inverseBind.begin(), inverseBind.end());
-		const Span<const float> jointBounds{ view->Resolve(product.jointBounds) };
-		outMesh.jointBounds.assign(jointBounds.begin(), jointBounds.end());
-		if (outMesh.skinJointPathHashes.size() != product.skinJointCount
-			|| outMesh.inverseBind.size() != product.skinJointCount * 12ull
-			|| outMesh.jointBounds.size() != product.skinJointCount)
-		{
-			return false;
-		}
-		outMesh.quantBoundsMin = Vector3f{ product.quantBoundsMinX, product.quantBoundsMinY, product.quantBoundsMinZ };
-		outMesh.quantBoundsMax = Vector3f{ product.quantBoundsMaxX, product.quantBoundsMaxY, product.quantBoundsMaxZ };
-
-		if (!ReadSkinnedBulkArray(path, *header, product.vertexChunk, product.vertexCount, base.vertices)
-			|| !ReadSkinnedBulkArray(path, *header, product.indexChunk, product.indexCount, base.indices)
-			|| !ReadSkinnedBulkArray(path, *header, product.meshletChunk, product.meshletCount, base.meshlets)
-			|| !ReadSkinnedBulkArray(path, *header, product.meshletVertexChunk, product.meshletVertexCount, base.meshletVertices)
-			|| !ReadSkinnedBulkArray(path, *header, product.meshletTriangleChunk, product.meshletTriangleCount, base.meshletTriangles)
-			|| !ReadSkinnedBulkArray(path, *header, product.meshletCullInfoChunk, product.meshletCullInfoCount, base.meshletCullInfo)
-			|| !ReadSkinnedBulkArray(path, *header, product.skinWeightChunk, product.vertexCount, outMesh.weights))
-		{
-			return false;
-		}
+		base.vertices.assign(view.base.vertices.begin(), view.base.vertices.end());
+		base.indices.assign(view.base.indices.begin(), view.base.indices.end());
+		base.subMeshes.assign(view.base.subMeshes.begin(), view.base.subMeshes.end());
+		base.boundsMin = view.base.boundsMin;
+		base.boundsMax = view.base.boundsMax;
+		base.meshlets.assign(view.base.meshlets.begin(), view.base.meshlets.end());
+		base.meshletVertices.assign(view.base.meshletVertices.begin(), view.base.meshletVertices.end());
+		base.meshletTriangles.assign(view.base.meshletTriangles.begin(), view.base.meshletTriangles.end());
+		base.meshletLods.assign(view.base.meshletLods.begin(), view.base.meshletLods.end());
+		base.meshletCullInfo.assign(view.base.meshletCullInfo.begin(), view.base.meshletCullInfo.end());
+		base.defaultMaterials.assign(view.base.defaultMaterials.begin(), view.base.defaultMaterials.end());
+		outMesh.weights.assign(view.weights.begin(), view.weights.end());
+		outMesh.skeletonGuid = view.skeletonGuid;
+		outMesh.skinJointPathHashes.assign(view.skinJointPathHashes.begin(), view.skinJointPathHashes.end());
+		outMesh.inverseBind.assign(view.inverseBind.begin(), view.inverseBind.end());
+		outMesh.jointBounds.assign(view.jointBounds.begin(), view.jointBounds.end());
+		outMesh.quantBoundsMin = view.quantBoundsMin;
+		outMesh.quantBoundsMax = view.quantBoundsMax;
 		return true;
 	}
 
@@ -480,19 +575,28 @@ namespace zen
 
 	bool ReadAnimClipAssetFile(const char8_t* path, AnimClipData& outClip)
 	{
-		outClip = AnimClipData{};
 		std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path) };
-		if (!header || header->assetTypeId != kAnimClipAssetTypeId)
-		{
-			return false;
-		}
 		std::vector<std::byte> payload{};
-		if (!ReadAssetPayload(path, *header, payload))
+		if (!header || !ReadAssetPayload(path, *header, payload))
+		{
+			outClip = AnimClipData{};
+			return false;
+		}
+		return ReadAnimClipAsset(*header, Span<const std::byte>{ payload.data(), payload.size() }, path, outClip);
+	}
+
+	bool ReadAnimClipAsset(
+		const AssetFileHeader& header, const Span<const std::byte> payload, const char8_t* path,
+		AnimClipData& outClip)
+	{
+		outClip = AnimClipData{};
+		if (header.assetTypeId != kAnimClipAssetTypeId)
 		{
 			return false;
 		}
+		// メタは全コピー読み(outClip が所有)なので payload の寿命は本関数内で足りる。bulk は path から。
 		const std::optional<ProductBlobView> view{ ProductBlobView::Open<AnimClipProduct>(
-			Span<const std::byte>{ payload.data(), payload.size() }, ProductTraits<AnimClipProduct>::kVersion) };
+			payload, ProductTraits<AnimClipProduct>::kVersion) };
 		if (!view)
 		{
 			return false;
@@ -516,9 +620,9 @@ namespace zen
 		outClip.averageLinearVelocity = product.averageLinearVelocity;
 
 		const uint32_t samples{ product.frameCount * product.jointCount };
-		if (!ReadSkinnedBulkArray(path, *header, product.rotationChunk, samples * 4, outClip.rotations)
-			|| !ReadSkinnedBulkArray(path, *header, product.translationChunk, samples * 3, outClip.translations)
-			|| !ReadSkinnedBulkArray(path, *header, product.scaleChunk, samples, outClip.scales))
+		if (!ReadSkinnedBulkArray(path, header, product.rotationChunk, samples * 4, outClip.rotations)
+			|| !ReadSkinnedBulkArray(path, header, product.translationChunk, samples * 3, outClip.translations)
+			|| !ReadSkinnedBulkArray(path, header, product.scaleChunk, samples, outClip.scales))
 		{
 			return false;
 		}

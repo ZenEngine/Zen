@@ -20,6 +20,7 @@ namespace zen
 	class LightComponent;
 	class SkyAtmosphereComponent;
 	class ReflectionProbeComponent;
+	class DecalComponent;
 	class World;
 	class ResourceManager;
 	class RenderResourceBridge;
@@ -127,6 +128,7 @@ namespace zen
 				DirectionalLight,
 				SkyAtmosphere,
 				ReflectionProbe,
+				Decal,
 			};
 
 			Kind kind{ Kind::StaticMesh };
@@ -136,6 +138,7 @@ namespace zen
 			SpotLightHandle spotLight{};                // SpotLight
 			DirectionalLightHandle directionalLight{};  // DirectionalLight
 			ReflectionProbeHandle reflectionProbe{};    // ReflectionProbe(複数可・feature がスロット保持)
+			DecalHandle decal{};                        // Decal(複数可・feature がスロット保持)
 			Vector3f probePosition{};                   // ReflectionProbe: 直近要求位置(移動検出=再キャプチャ判定用)
 			uint32_t pickingId{ 0 };                    // StaticMesh: GPU ピッキング ID(採番はここ。0 = 未採番)
 			bool unresolvedRefs{ false };               // StaticMesh: mesh/材料の参照に未解決がある(RegisterAssetPath で再試行)
@@ -152,6 +155,8 @@ namespace zen
 		void SyncSkyAtmosphere(SkyAtmosphereComponent& component, const Quaternion& rotation, uint64_t entityRaw);
 		void SyncReflectionProbe(ReflectionProbeComponent& component,
 			const Vector3f& translation, const Quaternion& rotation, uint64_t entityRaw);
+		void SyncDecal(DecalComponent& component,
+			const Vector3f& translation, const Quaternion& rotation, uint64_t entityRaw);
 
 		/** binding を(あれば)解放して外す。未登録は no-op(冪等)。 */
 		void ReleaseComponent(uint64_t componentId);
@@ -161,6 +166,26 @@ namespace zen
 		* (attach 時に解決できなかった Guid の再試行。OnAssetPathRegistered から呼ばれる)。
 		*/
 		void RetryUnresolvedMeshes();
+
+		/**
+		* テクスチャ直参照が未解決の **Decal binding だけ**を再同期する(texture Ready 通知用)。
+		* mesh は material の Ready が別途届く設計なので、texture Ready で全 mesh を再同期してはならない
+		* (Sponza 級だと O(テクスチャ数×エンティティ数×子孫) のストームでメインスレッドが固まる)。
+		*/
+		void RetryUnresolvedDecals();
+
+		/**
+		* mesh(guid)の Ready/reload で「その guid を参照する entity だけ」を再同期する。
+		* 全再同期は初期ロードで O(メッシュ数×エンティティ数×子孫) のストームになるため使わない。
+		* 参照判定は component 側の AssetId(未解決 binding も component が guid を保持している)。
+		*/
+		void ResyncEntitiesReferencingMesh(const Guid& id);
+
+		/**
+		* material(guid)の Ready で「未解決 slot を持ち、かつその guid を参照する entity だけ」を再同期する
+		* (参照 = override 列 or 解決済みメッシュの既定列)。reload の引き直しは InvalidateMaterial 側の責務。
+		*/
+		void ResyncUnresolvedReferencingMaterial(const Guid& id);
 
 		/**
 		* マテリアル(Guid)の結線キャッシュを破棄し、全メッシュを再同期する(ホットリロード用)。
@@ -182,6 +207,7 @@ namespace zen
 		DirectionalLightFeature& _directionalLights; // 同上
 		SkyAtmosphereFeature& _skyAtmosphere;       // 同上(単一レコード)
 		ReflectionProbeFeature& _reflectionProbe;   // 同上(単一プローブ・キャプチャ要求を積む)
+		DecalFeature& _decals;                      // 同上(G-Buffer デカール)
 		ResourceManager& _resources;
 		RenderResourceBridge& _bridge; // Guid→GPU 実体(EngineLoop 所有・非所有参照)
 		uint32_t _resourceReadyToken{ 0 }; // ResourceManager の Ready リスナー(ctor 登録・dtor 解除)

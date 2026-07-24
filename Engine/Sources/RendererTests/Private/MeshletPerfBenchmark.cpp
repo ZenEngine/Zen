@@ -89,12 +89,11 @@ namespace zen::test
 			scene.GetMeshFeature().SetTaskSystem(&taskSystem);
 
 			ConsoleRegistry& console{ ConsoleRegistry::Get() };
-			// エディタ実機の既定に寄せる(TAA/雲/自動露出/グリッド ON)。目的は絵の検証ではなく
-			// 実機で報告される「重さ」の再現なので、固定費も全部載せる。
+			// エディタ実機の既定に寄せる(TAA/雲/自動露出 ON。グリッドは view 設定既定で ON)。
+			// 目的は絵の検証ではなく実機で報告される「重さ」の再現なので、固定費も全部載せる。
 			(void)console.Execute(u8"r.AA 1");
 			(void)console.Execute(u8"r.VolumetricClouds 1");
 			(void)console.Execute(u8"r.AutoExposure 1");
-			(void)console.Execute(u8"r.Grid 1");
 
 			GpuMaterial defaultMaterial{};
 			defaultMaterial.baseColor[0] = 0.8f;
@@ -222,7 +221,7 @@ namespace zen::test
 					view.SetViewConstants(viewConstants.gpuAddress);
 
 					RenderGraph graph{ system.GetDevice(), pool, nullptr, &taskSystem };
-					(void)system.GetOrCreateViewportPipeline(1).Render(graph, &scene, view);
+					(void)system.GetOrCreateViewportPipeline(1).Render(graph, &scene, view, system.GetOrCreateViewState(1));
 					graph.Compile();
 					const rhi::SyncPoint sync{ graph.Execute() };
 					const auto t1{ std::chrono::steady_clock::now() };
@@ -283,7 +282,7 @@ namespace zen::test
 				std::memcpy(viewConstants.cpuAddress, &perView, sizeof(PerViewConstants));
 				view.SetViewConstants(viewConstants.gpuAddress);
 				RenderGraph graph{ system.GetDevice(), pool, nullptr, &taskSystem };
-				const RGTextureHandle color{ system.GetOrCreateViewportPipeline(1).Render(graph, &scene, view) };
+				const RGTextureHandle color{ system.GetOrCreateViewportPipeline(1).Render(graph, &scene, view, system.GetOrCreateViewState(1)) };
 				const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"PerfBenchCoverage", readback,
 					rhi::BufferDesc{ .sizeInBytes = frameBytes,
 						.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },

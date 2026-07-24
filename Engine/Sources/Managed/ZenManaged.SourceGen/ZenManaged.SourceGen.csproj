@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- ZScript 派生型の登録/プロパティ適用/schema 出力を静的コード化する Roslyn source generator。
+  <!-- [Component] 型の登録/プロパティ適用/schema 出力/[Update] 登録を静的コード化する Roslyn source generator。
        ランタイムパスから .NET reflection を排除する(NativeAOT/トリミング互換の前提)。
        ZenManaged と Game csproj の両方が Analyzer 参照する(Game 側はビルド済み DLL を
        <Engine>/binaries/managed/analyzers から参照。エディタの csproj テンプレートが自動で付ける)。 -->
@@ -11,6 +11,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <IsRoslynComponent>true</IsRoslynComponent>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <!-- RS2008(リリース追跡ファイル)は社内 generator では運用しない -->
+    <NoWarn>$(NoWarn);RS2008</NoWarn>
     <OutDir>$(MSBuildThisFileDirectory)..\..\..\binaries\managed\analyzers\</OutDir>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>

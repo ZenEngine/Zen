@@ -36,6 +36,35 @@ namespace zen
 	}
 }
 
+namespace zen
+{
+	bool WriteTextureCubeProduct(
+		const char8_t* path, const Guid& assetGuid,
+		uint32_t faceSize, uint32_t mipCount, TextureProductFormat format,
+		Span<const std::byte> pixels)
+	{
+		const std::vector<std::byte> payload{ BuildFlatProductBlob<TextureCubeProduct>(
+			[&](TextureCubeProduct& product)
+			{
+				product.faceSize = faceSize;
+				product.mipCount = mipCount;
+				product.format = static_cast<uint32_t>(format);
+				product.pixelChunk = 0;
+			}) };
+
+		const Span<const std::byte> bulks[1]{ pixels };
+
+		AssetFileHeader header{};
+		header.assetGuid = assetGuid;
+		header.assetTypeId = kTextureCubeAssetTypeId;
+		header.schemaVersion = ProductTraits<TextureCubeProduct>::kVersion;
+		header.isProduct = true;
+		return SaveAssetFile(path, header,
+			Span<const std::byte>{ payload.data(), payload.size() },
+			Span<const Span<const std::byte>>{ bulks, 1 });
+	}
+}
+
 // 静的リンクアンカー(ビルドシステムが /INCLUDE で参照する。詳細は ModuleBoilerplate.h)。
 #include <ZnCore/Modules/ModuleBoilerplate.h>
 ZEN_MODULE_BOILERPLATE(TextureCook)

@@ -17,7 +17,8 @@ namespace zen
 
 	WorldAnimationAttachment::WorldAnimationAttachment(
 		World& world, TickScheduler* tickScheduler, ResourceManager& resources)
-		: _world{ world }
+		: WorldSubsystem{ world }
+		, _world{ world }
 		, _resources{ resources }
 	{
 		_world.AddObserver(*this);

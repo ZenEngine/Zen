@@ -1,16 +1,20 @@
 using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 
 namespace ZenManaged.SourceGen;
 
 /// <summary>
-/// ZScript 派生型(public・非抽象・非ネスト)を検出し、<c>ZenManaged.Generated.ScriptRegistration</c> を生成する:
-///  - CreateDescriptors(): 型ごとの ScriptTypeDescriptor(生成 Create/Apply/schema writer)
+/// [Component] 付き Component 派生型(public・非抽象・非ネスト)を検出し、
+/// <c>ZenManaged.Generated.ComponentRegistration</c> を生成する:
+///  - CreateDescriptors(): 型ごとの ComponentDescriptor(生成 Create/Apply/schema writer/Updates)
 ///  - Apply_*: ZTBS bag → メンバ適用(reflection 版 ReflectionScriptSupport.Convert と同一意味論)
 ///  - WriteRecord_*: schema JSON v1 の record(既定値は new T() から読む)+参照 enum/ユーザー struct
-/// スクリプトが 0 件でも空の登録を生成する(ScriptHost の well-known lookup がフォールバックに落ちない)。
+///  - [Update] メソッドの静的呼び出し(private は partial クラスへのサンク生成で解決)
+/// コンポーネントが 0 件でも空の登録を生成する(ScriptHost の well-known lookup がフォールバックに落ちない)。
 /// 意味論の凍結: 変換規則を変えるときは ReflectionScriptSupport(フォールバック)と両方直すこと。
 /// </summary>
 [Generator]
@@ -23,13 +27,17 @@ public sealed class ScriptRegistrationGenerator : IIncrementalGenerator
         {
             try
             {
-                string source = Emitter.Emit(compilation);
-                productionContext.AddSource("ZenScriptRegistration.g.cs", SourceText.From(source, Encoding.UTF8));
+                (string registration, string? thunks) = Emitter.Emit(compilation, productionContext.ReportDiagnostic);
+                productionContext.AddSource("ZenComponentRegistration.g.cs", SourceText.From(registration, Encoding.UTF8));
+                if (thunks != null)
+                {
+                    productionContext.AddSource("ZenComponentUpdateThunks.g.cs", SourceText.From(thunks, Encoding.UTF8));
+                }
             }
             catch (Exception e)
             {
                 productionContext.ReportDiagnostic(Diagnostic.Create(
-                    new DiagnosticDescriptor("ZENSG001", "Script registration generation failed",
+                    new DiagnosticDescriptor("ZENSG001", "Component registration generation failed",
                         "ZenManaged.SourceGen failed: {0}", "ZenManaged", DiagnosticSeverity.Warning, true),
                     Location.None, e.Message));
             }
@@ -64,11 +72,25 @@ internal static class Emitter
         public bool IsProperty;
     }
 
+    /// <summary>[Update] メソッド 1 個(Direct=生成コードから直接呼べる。false=partial サンク経由)。</summary>
+    private sealed class UpdateModel
+    {
+        public string MethodName = "";
+        public byte Phase;
+        public bool Direct;
+    }
+
     private sealed class Record
     {
         public string FullName = "";
         public string CodeName = "";
+        public string SimpleName = "";      // サンク partial 用(ネスト型は対象外なので単純名で足りる)
+        public string? NamespaceName;       // null = グローバル名前空間
         public List<Member> Members = new();
+        public List<UpdateModel> Updates = new();
+        // [RequireComponent<T>] の T(基底集約済み)。CodeName=完全修飾(typeof/循環検出用)、
+        // SchemaName=schema の "requires" に出す名前(native ラッパー=C++ 型名/managed=FullName)。
+        public List<(string CodeName, string SchemaName)> RequiredComponents = new();
     }
 
     private sealed class EnumModel
@@ -79,9 +101,9 @@ internal static class Emitter
 
     // ===== 走査 =====
 
-    public static string Emit(Compilation compilation)
+    public static (string Registration, string? Thunks) Emit(Compilation compilation, Action<Diagnostic> report)
     {
-        INamedTypeSymbol? zscript = compilation.GetTypeByMetadataName("ZenManaged.ZScript");
+        INamedTypeSymbol? componentBase = compilation.GetTypeByMetadataName("ZenManaged.Component");
         var scripts = new List<Record>();
         var structs = new SortedDictionary<string, Record>(StringComparer.Ordinal);
         var enums = new SortedDictionary<string, EnumModel>(StringComparer.Ordinal);
@@ -101,10 +123,10 @@ internal static class Emitter
             }
         }
 
-        if (zscript != null)
+        if (componentBase != null)
         {
             var scriptSymbols = new List<INamedTypeSymbol>();
-            CollectScriptTypes(compilation.Assembly.GlobalNamespace, zscript, scriptSymbols);
+            CollectComponentTypes(compilation.Assembly.GlobalNamespace, componentBase, scriptSymbols, report);
             scriptSymbols.Sort((a, b) => string.CompareOrdinal(a.ToDisplayString(), b.ToDisplayString()));
             foreach (INamedTypeSymbol symbol in scriptSymbols)
             {
@@ -113,34 +135,269 @@ internal static class Emitter
                 {
                     FullName = symbol.ToDisplayString(),
                     CodeName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                    SimpleName = symbol.Name,
+                    NamespaceName = symbol.ContainingNamespace.IsGlobalNamespace
+                        ? null : symbol.ContainingNamespace.ToDisplayString(),
                 };
-                CollectMembers(symbol, zscript, record.Members, structs, enums, referenced, assetKinds);
+                CollectMembers(symbol, componentBase, record.Members, structs, enums, referenced, assetKinds);
+                CollectUpdates(symbol, componentBase, record, report);
+                CollectRequiredComponents(symbol, componentBase, record);
                 scripts.Add(record);
                 referencedByScript.Add(referenced);
             }
+            // managed 間の [RequireComponent<T>] 循環はコンパイル時エラーにする(C++ 側の HeaderTool 検証と対)。
+            // .NET はアセンブリ循環参照が不可能なため、managed の循環は必ず本コンパイル内に閉じる=ここで全辺が見える。
+            ReportRequireComponentCycles(scripts, scriptSymbols, report);
         }
 
-        return EmitSource(scripts, referencedByScript, structs, enums);
+        return (EmitSource(scripts, referencedByScript, structs, enums), EmitThunks(scripts));
     }
 
-    private static void CollectScriptTypes(INamespaceSymbol ns, INamedTypeSymbol zscript, List<INamedTypeSymbol> into)
+    /**
+     * managed コンポーネント間の要求グラフ(native ラッパー宛の辺は終端=環を閉じ得ない)で
+     * DFS 循環検出し、見つけたら ZENSG006 を出す。宣言は生成に含めたまま(実行時は attach の
+     * upsert で停止する)——ビルドを赤くして直させるのが目的。
+     */
+    private static void ReportRequireComponentCycles(
+        List<Record> scripts, List<INamedTypeSymbol> scriptSymbols, Action<Diagnostic> report)
+    {
+        var indexByCodeName = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < scripts.Count; i++)
+        {
+            indexByCodeName[scripts[i].CodeName] = i;
+        }
+
+        var state = new int[scripts.Count]; // 0=未訪問 1=探索中 2=完了
+        var path = new List<int>();
+
+        bool Visit(int index)
+        {
+            if (state[index] == 2)
+            {
+                return true;
+            }
+            if (state[index] == 1)
+            {
+                int start = path.IndexOf(index);
+                string cycle = string.Join(" → ",
+                    path.Skip(start).Append(index).Select(i => scripts[i].SimpleName));
+                report(Diagnostic.Create(Rules.RequireComponentCycle,
+                    scriptSymbols[index].Locations.FirstOrDefault(), cycle));
+                return false;
+            }
+            state[index] = 1;
+            path.Add(index);
+            foreach ((string codeName, _) in scripts[index].RequiredComponents)
+            {
+                // managed 宛の辺のみ辿る(native ラッパー/未知型は終端)。
+                if (indexByCodeName.TryGetValue(codeName, out int target) && !Visit(target))
+                {
+                    return false;
+                }
+            }
+            path.RemoveAt(path.Count - 1);
+            state[index] = 2;
+            return true;
+        }
+
+        for (int i = 0; i < scripts.Count; i++)
+        {
+            if (!Visit(i))
+            {
+                return; // 最初の循環だけ報告(連鎖報告はノイズ)
+            }
+        }
+    }
+
+    private static void CollectComponentTypes(
+        INamespaceSymbol ns, INamedTypeSymbol componentBase, List<INamedTypeSymbol> into, Action<Diagnostic> report)
     {
         foreach (INamespaceOrTypeSymbol member in ns.GetMembers())
         {
             if (member is INamespaceSymbol nested)
             {
-                CollectScriptTypes(nested, zscript, into);
+                CollectComponentTypes(nested, componentBase, into, report);
             }
-            else if (member is INamedTypeSymbol type
-                && type.TypeKind == TypeKind.Class
-                && !type.IsAbstract
-                && type.DeclaredAccessibility == Accessibility.Public
-                && type.ContainingType == null // ネスト型は identity(FullName の '+')が別規約のため非対応
-                && DerivesFrom(type, zscript))
+            else if (member is INamedTypeSymbol type && type.TypeKind == TypeKind.Class)
             {
-                into.Add(type);
+                bool derives = DerivesFrom(type, componentBase);
+                bool marked = HasAttribute(type, "ZenManaged.ComponentAttribute");
+                // native ラッパー(ZenComponentGen 生成)はスクリプト登録の対象外(backend は registry 側)。
+                if (derives && HasAttribute(type, "ZenManaged.GeneratedNativeComponentAttribute"))
+                {
+                    continue;
+                }
+                bool eligible = !type.IsAbstract
+                    && type.DeclaredAccessibility == Accessibility.Public
+                    && type.ContainingType == null; // ネスト型は identity(FullName の '+')が別規約のため非対応
+                if (derives && marked && eligible)
+                {
+                    into.Add(type);
+                }
+                else if (derives && !marked && eligible)
+                {
+                    report(Diagnostic.Create(Rules.MissingComponentAttribute,
+                        type.Locations.FirstOrDefault(), type.Name));
+                }
+                else if (marked && (!derives || !eligible))
+                {
+                    report(Diagnostic.Create(Rules.InvalidComponentType,
+                        type.Locations.FirstOrDefault(), type.Name,
+                        !derives ? "ZenManaged.Component を継承していません" : "public・非抽象・非ネストが必要です"));
+                }
             }
         }
+    }
+
+    private static bool HasAttribute(ISymbol symbol, string attributeFullName)
+    {
+        foreach (AttributeData attribute in symbol.GetAttributes())
+        {
+            if (attribute.AttributeClass?.ToDisplayString() == attributeFullName)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// [RequireComponent&lt;T&gt;] を基底チェーン(Component の手前まで)から集約する。
+    /// 型引数の完全修飾名を保持し、重複(同じ T の再宣言)は 1 つに畳む。
+    /// </summary>
+    private static void CollectRequiredComponents(
+        INamedTypeSymbol type, INamedTypeSymbol componentBase, Record record)
+    {
+        var seen = new HashSet<string>();
+        for (INamedTypeSymbol? current = type;
+            current != null && !SymbolEqualityComparer.Default.Equals(current, componentBase);
+            current = current.BaseType)
+        {
+            foreach (AttributeData attribute in current.GetAttributes())
+            {
+                INamedTypeSymbol? attributeClass = attribute.AttributeClass;
+                if (attributeClass is not { IsGenericType: true, Name: "RequireComponentAttribute" }
+                    || attributeClass.ContainingNamespace.ToDisplayString() != "ZenManaged"
+                    || attributeClass.TypeArguments.Length != 1)
+                {
+                    continue;
+                }
+                ITypeSymbol target = attributeClass.TypeArguments[0];
+                string codeName = target.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                if (seen.Add(codeName))
+                {
+                    // schema 名: native ラッパーは C++ 型名(=単純名)、managed スクリプトは FullName。
+                    string schemaName = HasAttribute(target, "ZenManaged.GeneratedNativeComponentAttribute")
+                        ? target.Name
+                        : target.ToDisplayString();
+                    record.RequiredComponents.Add((codeName, schemaName));
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// [Update] メソッドの収集(派生→基底の順に Component 手前まで。位相ごとに最大 1 つ=派生が勝つ)。
+    /// アクセス可否で呼び出し形を決める: public/internal は直呼び、private/protected は partial クラスへの
+    /// サンク生成(partial でなければ診断して登録しない)。
+    /// </summary>
+    private static void CollectUpdates(
+        INamedTypeSymbol type, INamedTypeSymbol componentBase, Record record, Action<Diagnostic> report)
+    {
+        var seenPhases = new HashSet<byte>();
+        bool? isPartial = null; // 遅延判定(必要になったときだけ syntax を見る)
+        for (INamedTypeSymbol? current = type;
+            current != null && !SymbolEqualityComparer.Default.Equals(current, componentBase);
+            current = current.BaseType)
+        {
+            foreach (ISymbol member in current.GetMembers())
+            {
+                if (member is not IMethodSymbol method
+                    || method.MethodKind != MethodKind.Ordinary
+                    || !TryGetUpdatePhase(method, out byte phase))
+                {
+                    continue;
+                }
+                if (method.IsStatic || method.IsGenericMethod || !method.ReturnsVoid
+                    || method.Parameters.Length != 1
+                    || method.Parameters[0].Type.ToDisplayString() != "ZenManaged.TickContext"
+                    || method.Parameters[0].RefKind is not (RefKind.None or RefKind.In))
+                {
+                    report(Diagnostic.Create(Rules.InvalidUpdateSignature,
+                        method.Locations.FirstOrDefault(), $"{current.Name}.{method.Name}"));
+                    continue;
+                }
+                if (!seenPhases.Add(phase))
+                {
+                    continue; // 派生側が既に同位相を登録済み(派生が勝つ)。同一クラス内の重複も先勝ち。
+                }
+                bool direct = method.DeclaredAccessibility is
+                    Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal;
+                if (!direct)
+                {
+                    // 基底の private はサンク(派生 partial)からも呼べない=登録不可。
+                    bool callableFromThunk = method.DeclaredAccessibility != Accessibility.Private
+                        || SymbolEqualityComparer.Default.Equals(current, type);
+                    isPartial ??= type.DeclaringSyntaxReferences.Any(static r =>
+                        r.GetSyntax() is ClassDeclarationSyntax declaration
+                        && declaration.Modifiers.Any(SyntaxKind.PartialKeyword));
+                    if (!callableFromThunk || isPartial != true)
+                    {
+                        report(Diagnostic.Create(Rules.InaccessibleUpdateMethod,
+                            method.Locations.FirstOrDefault(), $"{current.Name}.{method.Name}", type.Name));
+                        continue;
+                    }
+                }
+                record.Updates.Add(new UpdateModel { MethodName = method.Name, Phase = phase, Direct = direct });
+            }
+        }
+        record.Updates.Sort((a, b) => a.Phase.CompareTo(b.Phase)); // 決定論的出力
+    }
+
+    private static bool TryGetUpdatePhase(IMethodSymbol method, out byte phase)
+    {
+        phase = 0;
+        foreach (AttributeData attribute in method.GetAttributes())
+        {
+            if (attribute.AttributeClass?.ToDisplayString() != "ZenManaged.UpdateAttribute")
+            {
+                continue;
+            }
+            if (attribute.ConstructorArguments.Length > 0 && attribute.ConstructorArguments[0].Value is { } value)
+            {
+                phase = System.Convert.ToByte(value);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static class Rules
+    {
+        public static readonly DiagnosticDescriptor MissingComponentAttribute = new(
+            "ZENSG002", "Component 派生に [Component] がありません",
+            "{0} は ZenManaged.Component 派生ですが [Component] が無いため登録されません(意図的なら基底クラスは abstract にしてください)",
+            "ZenManaged", DiagnosticSeverity.Warning, true);
+
+        public static readonly DiagnosticDescriptor InvalidComponentType = new(
+            "ZENSG003", "[Component] 型が登録要件を満たしません",
+            "{0} は登録されません: {1}",
+            "ZenManaged", DiagnosticSeverity.Warning, true);
+
+        public static readonly DiagnosticDescriptor RequireComponentCycle = new(
+            "ZENSG006", "[RequireComponent] が循環しています",
+            "RequireComponent の宣言が循環しています: {0}(要求グラフは非循環であること)",
+            "ZenManaged", DiagnosticSeverity.Error, true);
+
+        public static readonly DiagnosticDescriptor InvalidUpdateSignature = new(
+            "ZENSG004", "[Update] のシグネチャが不正です",
+            "{0} は void メソッド名(in TickContext) ではないため登録されません",
+            "ZenManaged", DiagnosticSeverity.Warning, true);
+
+        public static readonly DiagnosticDescriptor InaccessibleUpdateMethod = new(
+            "ZENSG005", "[Update] メソッドへ生成コードから到達できません",
+            "{0} は private/protected です。クラス {1} を partial にする(サンク生成)か、メソッドを internal にしてください",
+            "ZenManaged", DiagnosticSeverity.Warning, true);
     }
 
     private static bool DerivesFrom(INamedTypeSymbol type, INamedTypeSymbol baseType)
@@ -156,7 +413,7 @@ internal static class Emitter
     }
 
     /// <summary>
-    /// メンバ(フィールド→プロパティの順、派生→基底、ZScript 手前まで)を収集する。
+    /// メンバ(フィールド→プロパティの順、派生→基底、Component 手前まで)を収集する。
     /// スクリプト(stopBefore != null)は <see cref="ZnPropertyAttribute"/> 付きの public メンバだけ
     /// (strict opt-in・reflection 版と 1:1)。ユーザー struct(stopBefore == null)は全 public。
     /// </summary>
@@ -364,25 +621,47 @@ internal static class Emitter
     {
         var sb = new StringBuilder(16 * 1024);
         sb.AppendLine("// <auto-generated>");
-        sb.AppendLine("// ZenManaged.SourceGen: ZScript 派生型の登録/プロパティ適用/schema 出力(reflection-free)。");
+        sb.AppendLine("// ZenManaged.SourceGen: [Component] 型の登録/プロパティ適用/schema 出力/Update 登録(reflection-free)。");
         sb.AppendLine("// </auto-generated>");
         sb.AppendLine("#nullable enable");
         sb.AppendLine("namespace ZenManaged.Generated;");
         sb.AppendLine();
-        sb.AppendLine("public static class ScriptRegistration");
+        sb.AppendLine("public static class ComponentRegistration");
         sb.AppendLine("{");
-        sb.AppendLine("    public static global::ZenManaged.ScriptTypeDescriptor[] CreateDescriptors() => new global::ZenManaged.ScriptTypeDescriptor[]");
+        sb.AppendLine("    public static global::ZenManaged.ComponentDescriptor[] CreateDescriptors() => new global::ZenManaged.ComponentDescriptor[]");
         sb.AppendLine("    {");
         for (int i = 0; i < scripts.Count; i++)
         {
             Record script = scripts[i];
-            sb.AppendLine("        new global::ZenManaged.ScriptTypeDescriptor");
+            sb.AppendLine("        new global::ZenManaged.ComponentDescriptor");
             sb.AppendLine("        {");
             sb.AppendLine($"            TypeName = \"{script.FullName}\",");
             sb.AppendLine($"            Create = static () => new {script.CodeName}(),");
-            sb.AppendLine($"            Apply = static (script, bag) => Apply_{i}(({script.CodeName})script, bag),");
+            sb.AppendLine($"            Apply = static (component, bag) => Apply_{i}(({script.CodeName})component, bag),");
             sb.AppendLine($"            WriteSchemaRecord = WriteRecord_{i},");
             sb.AppendLine($"            SchemaReferencedTypes = s_referenced{i},");
+            if (script.Updates.Count > 0)
+            {
+                sb.AppendLine("            Updates = new global::ZenManaged.ComponentUpdate[]");
+                sb.AppendLine("            {");
+                foreach (UpdateModel update in script.Updates)
+                {
+                    string invoke = update.Direct
+                        ? $"static (component, context) => (({script.CodeName})component).{update.MethodName}(context)"
+                        : $"{script.CodeName}.__ZenUpdate_{update.MethodName}";
+                    sb.AppendLine("                new()");
+                    sb.AppendLine("                {");
+                    sb.AppendLine($"                    Phase = (global::ZenManaged.UpdatePhase){update.Phase},");
+                    sb.AppendLine($"                    Invoke = {invoke},");
+                    sb.AppendLine("                },");
+                }
+                sb.AppendLine("            },");
+            }
+            if (script.RequiredComponents.Count > 0)
+            {
+                string types = string.Join(", ", script.RequiredComponents.Select(t => $"typeof({t.CodeName})"));
+                sb.AppendLine($"            RequiredComponents = new global::System.Type[] {{ {types} }},");
+            }
             sb.AppendLine("        },");
         }
         sb.AppendLine("    };");
@@ -424,6 +703,56 @@ internal static class Emitter
         }
 
         sb.AppendLine("}");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// private/protected な [Update] メソッドの呼び出しサンク(ユーザー型の partial 宣言へ生成)。
+    /// file-scoped namespace の登録ファイルとは別ファイルにする(ブロック namespace が必要なため)。
+    /// </summary>
+    private static string? EmitThunks(List<Record> scripts)
+    {
+        if (!scripts.Any(static s => s.Updates.Any(static u => !u.Direct)))
+        {
+            return null;
+        }
+        var sb = new StringBuilder(4 * 1024);
+        sb.AppendLine("// <auto-generated>");
+        sb.AppendLine("// ZenManaged.SourceGen: private [Update] メソッドの呼び出しサンク(partial クラスへ注入)。");
+        sb.AppendLine("// </auto-generated>");
+        sb.AppendLine("#nullable enable");
+        foreach (Record script in scripts)
+        {
+            if (!script.Updates.Any(static u => !u.Direct))
+            {
+                continue;
+            }
+            sb.AppendLine();
+            string indent = "";
+            if (script.NamespaceName != null)
+            {
+                sb.AppendLine($"namespace {script.NamespaceName}");
+                sb.AppendLine("{");
+                indent = "    ";
+            }
+            sb.AppendLine($"{indent}partial class {script.SimpleName}");
+            sb.AppendLine($"{indent}{{");
+            foreach (UpdateModel update in script.Updates)
+            {
+                if (update.Direct)
+                {
+                    continue;
+                }
+                sb.AppendLine($"{indent}    internal static void __ZenUpdate_{update.MethodName}(");
+                sb.AppendLine($"{indent}        global::ZenManaged.Component component, global::ZenManaged.TickContext context)");
+                sb.AppendLine($"{indent}        => (({script.SimpleName})component).{update.MethodName}(context);");
+            }
+            sb.AppendLine($"{indent}}}");
+            if (script.NamespaceName != null)
+            {
+                sb.AppendLine("}");
+            }
+        }
         return sb.ToString();
     }
 
@@ -587,6 +916,16 @@ internal static class Emitter
             sb.AppendLine($"        writer.WriteString(\"super\", \"{superName}\");");
         }
         sb.AppendLine("        writer.WriteBoolean(\"constructible\", true);");
+        if (record.RequiredComponents.Count > 0)
+        {
+            // C++ SchemaDump の "requires" と同じ露出(エディタが Add Component/Create Entity で自動追加)。
+            sb.AppendLine("        writer.WriteStartArray(\"requires\");");
+            foreach ((_, string schemaName) in record.RequiredComponents)
+            {
+                sb.AppendLine($"        writer.WriteStringValue(\"{schemaName}\");");
+            }
+            sb.AppendLine("        writer.WriteEndArray();");
+        }
         sb.AppendLine("        writer.WriteStartArray(\"fields\");");
         foreach (Member member in record.Members)
         {

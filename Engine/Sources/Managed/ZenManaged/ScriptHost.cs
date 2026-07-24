@@ -10,8 +10,10 @@ namespace ZenManaged;
 /// `Boot` で起動され、関数ポインタ表を交換する。以後の毎フレーム境界横断は Update 1 回で、
 /// スクリプトのディスパッチ(仮想呼び出し)はこの内側で完結する。
 ///
-/// - スクリプト型 = <see cref="ZScript"/> 派生の非抽象 public 型。ZenManaged 組み込み型+
-///   Game アセンブリ(collectible ALC)から登録される。identity は型の完全名(FullName)。
+/// - スクリプト型 = <see cref="Component"/> 派生 + <see cref="ComponentAttribute"/> の非抽象 public 型。
+///   ZenManaged 組み込み型+Game アセンブリ(collectible ALC)から登録される。identity は型の完全名(FullName)。
+///   毎フレーム処理は [Update] メソッドの登録制(descriptor.Updates → 位相別 tick リスト)で、
+///   Update を持たない型はディスパッチされない。
 /// - インスタンス表はエンティティハンドル(u64)キー。型未解決の attach は記録だけ残し、
 ///   アセンブリの(再)ロード時に解決を試みる(スクリプトのビルドが後から来ても直る)。
 /// - **ホットリロード**: Game.dll を file watch し、変化したらフレーム境界(Update 冒頭)で
@@ -25,7 +27,7 @@ public static class ScriptHost
     {
         public required ulong EntityId { get; init; }
         public required string TypeName { get; init; }
-        public ZScript? Instance { get; set; } // null = 型未解決(アセンブリ後着/リロード中)
+        public Component? Instance { get; set; } // null = 型未解決(アセンブリ後着/リロード中)
         public byte[] Fields { get; set; } = [];
 
         // 処理負荷の集計(script.stats。Stopwatch tick 単位・dump でリセット)。alloc-free の常時計測。
@@ -35,11 +37,28 @@ public static class ScriptHost
         public long StatTaskTicks; // ZnTask 継続の再開時間(このスクリプトが owner の分)
     }
 
-    // 型表は ScriptTypeDescriptor(生成コードが正・reflection はフォールバック)。ランタイムパスから
+    // 型表は ComponentDescriptor(生成コードが正・reflection はフォールバック)。ランタイムパスから
     // .NET reflection を排除する継ぎ目=NativeAOT/トリミング互換の前提。
-    private static readonly Dictionary<string, ScriptTypeDescriptor> _builtinTypes = new(StringComparer.Ordinal);
-    private static readonly Dictionary<string, ScriptTypeDescriptor> _gameTypes = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, ComponentDescriptor> _builtinTypes = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, ComponentDescriptor> _gameTypes = new(StringComparer.Ordinal);
     private static readonly Dictionary<ulong, List<ScriptRecord>> _instances = new();
+
+    // [Update] の位相別 tick リスト(登録=TryInstantiate 成功時・解除=SafeDetach)。要素の Invoke は
+    // 型ごとの静的デリゲート(game ALC 由来)なので、detach での確実な除去がホットリロードの前提。
+    private struct TickEntry
+    {
+        public ScriptRecord Record;
+        public Action<Component, TickContext> Invoke;
+    }
+
+    private static readonly List<TickEntry>[] _tickLists = [[], [], []]; // UpdatePhase の値順
+    private static readonly List<TickEntry> _tickScratch = new();
+
+    // 二世界 PIE(item 2)の移送状態。play 開始で editor インスタンスを退避(型名+blob)し、
+    // game 側 id で再生成する。stop で game 側を除去し editor 側を退避 blob から復元する。
+    // ScriptRecord.Fields が値の真実なので export 不要=退避 blob からの Attach で往復する。
+    private static readonly Dictionary<ulong, List<(string TypeName, byte[] Fields)>> _editorSnapshot = new();
+    private static readonly HashSet<ulong> _playCloneIds = new();
 
     private static AssemblyLoadContext? _gameContext;
     private static string? _gameAssemblyPath;
@@ -71,6 +90,7 @@ public static class ScriptHost
                 return 0;
             }
             Native.Api = *(NativeApiTable*)nativeApi;
+            NativeComponentBootstrap.RegisterAll(); // 生成ラッパー(native backend)の登録簿を構築
 
             var table = (ManagedApiTable*)managedApiOut;
             table->InteropVersion = ScriptInterop.Version;
@@ -86,6 +106,10 @@ public static class ScriptHost
             table->Shutdown = &ShutdownExport;
             table->DumpTasks = &DumpTasksExport;
             table->DumpStats = &DumpStatsExport;
+            table->DetachEditorInstances = &DetachEditorInstancesExport;
+            table->AttachGameInstances = &AttachGameInstancesExport;
+            table->DetachGameInstances = &DetachGameInstancesExport;
+            table->RestoreEditorInstances = &RestoreEditorInstancesExport;
 
             _profileZones = Native.Api.IsProfilerActive != null && Native.Api.IsProfilerActive() != 0;
             ZnTaskScheduler.ProfileZones = _profileZones;
@@ -98,7 +122,7 @@ public static class ScriptHost
             };
 
             // 組み込み型は同一コンパイル内の生成コードを直呼び(reflection ゼロ。AOT でもこのまま)。
-            foreach (ScriptTypeDescriptor descriptor in Generated.ScriptRegistration.CreateDescriptors())
+            foreach (ComponentDescriptor descriptor in Generated.ComponentRegistration.CreateDescriptors())
             {
                 _builtinTypes[descriptor.TypeName] = descriptor;
             }
@@ -121,7 +145,7 @@ public static class ScriptHost
             ZTime.DeltaSeconds = context->DeltaSeconds;
             ZTime.TotalSeconds = context->TotalSeconds;
             ZTime.FrameNumber = context->FrameNumber;
-            ZInput.BeginFrame(context);
+            Input.BeginFrame(context);
 
             PumpReload();
             ZLoadRequest.PumpPending(); // アセットロードの完了発火(edit 中も動く=Inspector 起点のロード)
@@ -136,14 +160,15 @@ public static class ScriptHost
             // スクリプトディスパッチ前・play 中のみ」。
             ZnTaskScheduler.Pump(ZnTaskPhase.Update, context->DeltaSeconds);
 
-            // 固定ステップ(OnUpdate より先。重いフレームでも最大 N 回=スパイラル防止)。
+            // 固定ステップ(Update 位相より先。重いフレームでも最大 N 回=スパイラル防止)。
             _fixedAccumulator += context->DeltaSeconds;
             int steps = 0;
+            var fixedContext = new TickContext { DeltaSeconds = FixedDeltaSeconds, FrameNumber = context->FrameNumber };
             while (_fixedAccumulator >= FixedDeltaSeconds && steps < MaxFixedStepsPerFrame)
             {
                 _fixedAccumulator -= FixedDeltaSeconds;
                 ZnTaskScheduler.Pump(ZnTaskPhase.FixedStep, FixedDeltaSeconds); // NextFixedStep=各ステップ冒頭
-                DispatchAll(static (script, dt) => script.OnFixedUpdate(dt), FixedDeltaSeconds, "fixed-update");
+                DispatchPhase(UpdatePhase.FixedStep, fixedContext, "fixed-update");
                 steps++;
             }
             if (steps == MaxFixedStepsPerFrame)
@@ -151,7 +176,10 @@ public static class ScriptHost
                 _fixedAccumulator = 0.0f;
             }
 
-            DispatchAll(static (script, dt) => script.OnUpdate(dt), context->DeltaSeconds, "update");
+            DispatchPhase(
+                UpdatePhase.Update,
+                new TickContext { DeltaSeconds = context->DeltaSeconds, FrameNumber = context->FrameNumber },
+                "update");
         }
         catch (Exception e)
         {
@@ -167,7 +195,10 @@ public static class ScriptHost
             if (_playing)
             {
                 ZnTaskScheduler.Pump(ZnTaskPhase.PreRender, deltaSeconds); // NextPreRender=ディスパッチ前
-                DispatchAll(static (script, dt) => script.OnLateUpdate(dt), deltaSeconds, "late-update");
+                DispatchPhase(
+                    UpdatePhase.PreRender,
+                    new TickContext { DeltaSeconds = deltaSeconds, FrameNumber = ZTime.FrameNumber },
+                    "pre-render");
             }
         }
         catch (Exception e)
@@ -253,6 +284,117 @@ public static class ScriptHost
         catch (Exception e) { Native.LogError($"Script entity-destroy failed: {e}"); }
     }
 
+    // ===== 二世界 PIE(item 2): editor world のスクリプトを game world のクローンへ移送する =====
+    // native 側が各段の間で active world を切替える(下記コメントの [world] が各段の解決先):
+    //   EnterPlay: DetachEditor[editor] → (activeWorld=game) → AttachGame[game] → setPlayMode(1)[game]
+    //   ExitPlay : setPlayMode(0)[game] → DetachGame[game] → (activeWorld=editor) → RestoreEditor[editor]
+    // これで各インスタンスの OnAttach/OnDisable 等が「正しい世界」で解決する(値は blob 由来で世界非依存)。
+
+    [UnmanagedCallersOnly]
+    private static unsafe void DetachEditorInstancesExport(ulong* editorIds, int count)
+    {
+        try
+        {
+            // editor インスタンスを退避(型名+blob)してから detach する(active world はまだ editor)。
+            _editorSnapshot.Clear();
+            for (int i = 0; i < count; i++)
+            {
+                ulong editorId = editorIds[i];
+                if (!_instances.TryGetValue(editorId, out List<ScriptRecord>? records) || records.Count == 0)
+                {
+                    continue;
+                }
+                var snapshot = new List<(string, byte[])>(records.Count);
+                foreach (ScriptRecord record in records)
+                {
+                    snapshot.Add((record.TypeName, record.Fields));
+                }
+                _editorSnapshot[editorId] = snapshot;
+                foreach ((string type, _) in snapshot)
+                {
+                    Detach(editorId, type); // OnDisable/OnDetach は editor world へ解決
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            Native.LogError($"DetachEditorInstances failed: {e}");
+        }
+    }
+
+    [UnmanagedCallersOnly]
+    private static unsafe void AttachGameInstancesExport(ulong* editorIds, ulong* gameIds, int count)
+    {
+        try
+        {
+            // 退避 blob を対応 game id で再生成する(active world は既に game=OnAttach/OnEnable は game world へ)。
+            _playCloneIds.Clear();
+            for (int i = 0; i < count; i++)
+            {
+                if (!_editorSnapshot.TryGetValue(editorIds[i], out List<(string TypeName, byte[] Fields)>? snapshot))
+                {
+                    continue;
+                }
+                ulong gameId = gameIds[i];
+                foreach ((string type, byte[] fields) in snapshot)
+                {
+                    Attach(gameId, type, fields); // instance.Entity=gameId → native は game world の複製へ解決
+                }
+                _playCloneIds.Add(gameId);
+            }
+            Native.LogInfo($"二世界 PIE: editor→game へ {_playCloneIds.Count} エンティティのスクリプトを移送しました");
+        }
+        catch (Exception e)
+        {
+            Native.LogError($"AttachGameInstances failed: {e}");
+        }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void DetachGameInstancesExport()
+    {
+        try
+        {
+            // game クローンを破棄する(active world はまだ game=OnDisable/OnDetach は game world へ)。
+            foreach (ulong gameId in _playCloneIds)
+            {
+                if (_instances.TryGetValue(gameId, out List<ScriptRecord>? records))
+                {
+                    foreach (string type in records.ConvertAll(static r => r.TypeName))
+                    {
+                        Detach(gameId, type);
+                    }
+                }
+            }
+            _playCloneIds.Clear();
+        }
+        catch (Exception e)
+        {
+            Native.LogError($"DetachGameInstances failed: {e}");
+        }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void RestoreEditorInstancesExport()
+    {
+        try
+        {
+            // editor を退避 blob から復元する(active world は editor へ戻り済み=編集状態へ巻き戻し)。
+            foreach ((ulong editorId, List<(string TypeName, byte[] Fields)> snapshot) in _editorSnapshot)
+            {
+                foreach ((string type, byte[] fields) in snapshot)
+                {
+                    Attach(editorId, type, fields);
+                }
+            }
+            _editorSnapshot.Clear();
+        }
+        catch (Exception e)
+        {
+            Native.LogError($"RestoreEditorInstances failed: {e}");
+        }
+    }
+
     [UnmanagedCallersOnly]
     private static unsafe int IsScriptTypeExport(byte* typeName)
     {
@@ -291,10 +433,10 @@ public static class ScriptHost
     }
 
     /// <summary>schema へ出す型(SelfTest=ScriptingTests 用の組み込みは除外。attach 自体は可能なまま)。</summary>
-    private static List<ScriptTypeDescriptor> CollectEditorVisibleDescriptors()
+    private static List<ComponentDescriptor> CollectEditorVisibleDescriptors()
     {
-        var descriptors = new List<ScriptTypeDescriptor>();
-        foreach (ScriptTypeDescriptor descriptor in _builtinTypes.Values)
+        var descriptors = new List<ComponentDescriptor>();
+        foreach (ComponentDescriptor descriptor in _builtinTypes.Values)
         {
             if (!descriptor.TypeName.StartsWith("ZenManaged.SelfTest", StringComparison.Ordinal))
             {
@@ -371,6 +513,10 @@ public static class ScriptHost
                 }
             }
             _instances.Clear();
+            foreach (List<TickEntry> list in _tickLists)
+            {
+                list.Clear(); // SafeDetach で空のはずだが、ALC 参照を残さないことを保証する
+            }
             _gameTypes.Clear();
             _gameAssemblyPath = null;
             ZnTaskScheduler.CancelAll(); // owner なしの継続も含めて畳む(再初期化に持ち越さない)
@@ -391,31 +537,32 @@ public static class ScriptHost
     /// </summary>
     private static void RegisterGameDescriptors(Assembly assembly)
     {
-        if (assembly.GetType("ZenManaged.Generated.ScriptRegistration") is { } registration
+        if (assembly.GetType("ZenManaged.Generated.ComponentRegistration") is { } registration
             && registration.GetMethod("CreateDescriptors", BindingFlags.Public | BindingFlags.Static) is { } factory
-            && factory.Invoke(null, null) is ScriptTypeDescriptor[] descriptors)
+            && factory.Invoke(null, null) is ComponentDescriptor[] descriptors)
         {
-            foreach (ScriptTypeDescriptor descriptor in descriptors)
+            foreach (ComponentDescriptor descriptor in descriptors)
             {
                 _gameTypes[descriptor.TypeName] = descriptor;
             }
             return;
         }
         Native.LogWarning(
-            "ScriptRegistration(生成コード)が見つかりません。reflection フォールバックで登録します"
+            "ComponentRegistration(生成コード)が見つかりません。reflection フォールバックで登録します"
             + "(ZenManaged.SourceGen を Analyzer 参照すると解消・NativeAOT 非互換)");
         foreach (Type type in assembly.GetTypes())
         {
-            if (!type.IsAbstract && type.IsPublic && typeof(ZScript).IsAssignableFrom(type) && type.FullName != null)
+            if (!type.IsAbstract && type.IsPublic && typeof(Component).IsAssignableFrom(type)
+                && type.GetCustomAttribute<ComponentAttribute>() != null && type.FullName != null)
             {
                 _gameTypes[type.FullName] = ReflectionScriptSupport.CreateDescriptor(type);
             }
         }
     }
 
-    private static ScriptTypeDescriptor? ResolveDescriptor(string typeName)
-        => _gameTypes.TryGetValue(typeName, out ScriptTypeDescriptor? game) ? game
-            : _builtinTypes.TryGetValue(typeName, out ScriptTypeDescriptor? builtin) ? builtin : null;
+    private static ComponentDescriptor? ResolveDescriptor(string typeName)
+        => _gameTypes.TryGetValue(typeName, out ComponentDescriptor? game) ? game
+            : _builtinTypes.TryGetValue(typeName, out ComponentDescriptor? builtin) ? builtin : null;
 
     private static void Attach(ulong entityId, string typeName, byte[] fields)
     {
@@ -446,26 +593,32 @@ public static class ScriptHost
 
     private static void TryInstantiate(ScriptRecord record)
     {
-        ScriptTypeDescriptor? descriptor = ResolveDescriptor(record.TypeName);
+        ComponentDescriptor? descriptor = ResolveDescriptor(record.TypeName);
         if (descriptor == null)
         {
             return;
         }
         try
         {
-            ZScript instance = descriptor.Create();
+            Component instance = descriptor.Create();
             instance.Entity = new Entity(record.EntityId);
             ApplyBlob(descriptor, instance, record.Fields);
+            // [RequireComponent<T>] の解決(OnAddedToWorld の前=ライフサイクルから見て要求が先に存在する)。
+            ResolveRequiredComponents(instance.Entity, descriptor);
             ZnTaskScheduler.CurrentOwner = record;
             ZnTaskScheduler.CurrentOwnerName = record.TypeName;
-            instance.OnAttach();
+            instance.OnAddedToWorld();
             if (_playing)
             {
                 instance.OnEnable(); // play 中の後付け attach は即 enable(Unity 同等)
             }
-            // OnAttach 成功後に公開する(失敗したインスタンスを OnUpdate へ回さない。
+            // OnAddedToWorld 成功後に公開・tick 登録する(失敗したインスタンスを Update へ回さない。
             // record は残る=blob 保持なので、リロード/再 attach で再試行できる)。
             record.Instance = instance;
+            foreach (ComponentUpdate update in descriptor.Updates)
+            {
+                _tickLists[(int)update.Phase].Add(new TickEntry { Record = record, Invoke = update.Invoke });
+            }
         }
         catch (Exception e)
         {
@@ -475,6 +628,31 @@ public static class ScriptHost
         {
             ZnTaskScheduler.CurrentOwner = null;
             ZnTaskScheduler.CurrentOwnerName = "";
+        }
+    }
+
+    /// <summary>
+    /// [RequireComponent&lt;T&gt;] の不足分を自動追加する(C++ の ZNCLASS(RequireComponent) と同じ意味論)。
+    /// native 型は registry 経由の型名追加(C++ 側でさらに孫依存=Transform 等がカスケード)、
+    /// managed 型はアンカー追加(observer 経由の再入 Attach でそのスクリプトの要求も解決される)。
+    /// </summary>
+    private static unsafe void ResolveRequiredComponents(Entity entity, ComponentDescriptor descriptor)
+    {
+        foreach (Type required in descriptor.RequiredComponents)
+        {
+            if (NativeComponentRegistry.TryGet(required, out NativeComponentRegistry.Entry entry))
+            {
+                if (!Native.HasComponent(entity.Id, entry.TypeId))
+                {
+                    entity.AddComponent(entry.TypeName);
+                }
+                continue;
+            }
+            if (FindInstance(entity.Id, required.FullName!) == null)
+            {
+                ulong id = entity.Id;
+                Native.WithUtf8(required.FullName!, p => Native.Api.AddScriptComponent(id, (byte*)p));
+            }
         }
     }
 
@@ -519,9 +697,9 @@ public static class ScriptHost
                 ZnTaskScheduler.CurrentOwnerName = record.TypeName;
                 if (_playing)
                 {
-                    record.Instance.OnDisable(); // play 中の取り外しは disable → detach の順(Unity 同等)
+                    record.Instance.OnDisable(); // play 中の取り外しは disable → remove の順(Unity 同等)
                 }
-                record.Instance.OnDetach();
+                record.Instance.OnRemovedFromWorld();
             }
         }
         catch (Exception e) { Native.LogError($"Script detach threw ({record.TypeName}): {e}"); }
@@ -530,7 +708,22 @@ public static class ScriptHost
             ZnTaskScheduler.CurrentOwner = null;
             ZnTaskScheduler.CurrentOwnerName = "";
         }
+        if (record.Instance != null)
+        {
+            record.Instance.Detached = true; // ユーザーが握り続ける参照の IsValid を false にする
+        }
         record.Instance = null;
+        // tick 登録を外す(Invoke デリゲートは game ALC 由来=残すとホットリロードの unload を妨げる)。
+        foreach (List<TickEntry> list in _tickLists)
+        {
+            for (int i = list.Count - 1; i >= 0; i--)
+            {
+                if (ReferenceEquals(list[i].Record, record))
+                {
+                    list.RemoveAt(i);
+                }
+            }
+        }
         // このスクリプトが待たせている ZnTask を全キャンセル(await 地点へ OCE=finally が走る)。
         // ホットリロードの ALC unload を妨げる継続参照もここで確実に手放す。
         ZnTaskScheduler.CancelOwner(record);
@@ -547,28 +740,26 @@ public static class ScriptHost
         return snapshot;
     }
 
-    // DispatchAll 専用の再利用バッファ(毎フレーム×3 位相の List 確保=エンティティ数比例の GC 圧を排除)。
-    // dispatch は入れ子にならない(Update/Fixed/Late は逐次・スクリプトから DispatchAll は届かない)。
-    private static readonly List<ScriptRecord> _dispatchScratch = new();
-
-    private static void DispatchAll(Action<ZScript, float> callback, float deltaSeconds, string phaseName)
+    // 位相ディスパッチ(登録された [Update] だけを呼ぶ)。_tickScratch は再利用バッファ
+    // (毎フレーム×3 位相の List 確保=エンティティ数比例の GC 圧を排除)。
+    // dispatch は入れ子にならない(Update/Fixed/PreRender は逐次・スクリプトから DispatchPhase は届かない)。
+    private static void DispatchPhase(UpdatePhase phase, in TickContext context, string phaseName)
     {
-        if (_instances.Count == 0)
+        List<TickEntry> list = _tickLists[(int)phase];
+        if (list.Count == 0)
         {
             return;
         }
         // スナップショット(dispatch 中の attach/detach に対して安全)を再利用バッファへ。
-        _dispatchScratch.Clear();
-        foreach (List<ScriptRecord> records in _instances.Values)
+        _tickScratch.Clear();
+        _tickScratch.AddRange(list);
+        for (int i = 0; i < _tickScratch.Count; i++)
         {
-            _dispatchScratch.AddRange(records);
-        }
-        for (int i = 0; i < _dispatchScratch.Count; i++)
-        {
-            ScriptRecord record = _dispatchScratch[i];
+            TickEntry entry = _tickScratch[i];
+            ScriptRecord record = entry.Record;
             if (record.Instance == null)
             {
-                continue;
+                continue; // dispatch 中に detach された(tick リストからは除去済み)
             }
             if (_profileZones)
             {
@@ -579,7 +770,7 @@ public static class ScriptHost
             {
                 ZnTaskScheduler.CurrentOwner = record;
                 ZnTaskScheduler.CurrentOwnerName = record.TypeName;
-                callback(record.Instance, deltaSeconds);
+                entry.Invoke(record.Instance, context);
             }
             catch (Exception e)
             {
@@ -603,11 +794,26 @@ public static class ScriptHost
         }
         ZnTaskScheduler.CurrentOwner = null;
         ZnTaskScheduler.CurrentOwnerName = "";
-        _dispatchScratch.Clear(); // 参照を掴み続けない(ホットリロード時の ALC unload を妨げない)
+        _tickScratch.Clear(); // 参照を掴み続けない(ホットリロード時の ALC unload を妨げない)
     }
 
     /// <summary>取り付け済みインスタンスの検索(Entity.AddScript/GetScript 用。同期的な attach 直後にも使える)。</summary>
-    internal static ZScript? FindInstance(ulong entityId, string typeName)
+    /// <summary>このエンティティの managed スクリプトインスタンスを収集する(Entity.GetComponents 用)。</summary>
+    internal static void CollectInstances(ulong entityId, List<Component> into)
+    {
+        if (_instances.TryGetValue(entityId, out List<ScriptRecord>? records))
+        {
+            foreach (ScriptRecord record in records)
+            {
+                if (record.Instance != null)
+                {
+                    into.Add(record.Instance);
+                }
+            }
+        }
+    }
+
+    internal static Component? FindInstance(ulong entityId, string typeName)
     {
         if (_instances.TryGetValue(entityId, out List<ScriptRecord>? records))
         {
@@ -667,7 +873,7 @@ public static class ScriptHost
         var context = new AssemblyLoadContext("ZenGame", isCollectible: true);
         // 参照解決の規則(優先順):
         //  1) ZenManaged は**ロード済みの本体**へ束ねる。ホストの分離 ALC にいるため既定解決では見つからず、
-        //     同一インスタンスへ束ねないと ZScript の型 identity が分裂する(cast 不能)。
+        //     同一インスタンスへ束ねないと Component の型 identity が分裂する(cast 不能)。
         //  2) それ以外(NuGet/プロジェクト参照/同フォルダ DLL)は Game.deps.json 駆動の
         //     AssemblyDependencyResolver → 同フォルダ probing の順で、bytes ロード(非ロック)する。
         AssemblyDependencyResolver? resolver = null;
@@ -852,7 +1058,7 @@ public static class ScriptHost
 
     // ===== プロパティ適用(ZTBS blob → descriptor.Apply) =====
 
-    private static void ApplyBlob(ScriptTypeDescriptor descriptor, ZScript instance, byte[] blob)
+    private static void ApplyBlob(ComponentDescriptor descriptor, Component instance, byte[] blob)
     {
         if (blob.Length == 0 || TaggedBinary.Parse(blob) is not { } bag)
         {

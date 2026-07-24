@@ -14,7 +14,12 @@ namespace ZenEditor.Core.Assets
 
         Task ScanAsync();
 
-        event Action OnFileLoaded;
+        /// <summary>
+        /// 内容が変わった(スキャン完了/監視増分/作成・改名・削除)。引数は<b>影響を受けた仮想フォルダ</b>
+        /// (そのフォルダの列挙結果が変わった)。<c>null</c> = 範囲不明(初回スキャン等・全体が変わり得る)。
+        /// 購読側は自分が表示中のフォルダに関係するときだけ取り直せばよい。
+        /// </summary>
+        event Action<string?> OnFileLoaded;
 
         // ===== read(ツリー問い合わせ) =====
         IEnumerable<string> EnumerateSubPaths(string path, System.IO.SearchOption searchOption = SearchOption.TopDirectoryOnly);

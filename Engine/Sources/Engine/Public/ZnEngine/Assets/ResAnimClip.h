@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnAsset/AssetTypeIds.h> // kTypeId の単一真実
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <memory>
@@ -16,7 +17,7 @@ namespace zen
 	{
 	public:
 		/** wire 型 ID('ANIM')。C# `[AssetType(0x4D494E41u)]` と一致。 */
-		static constexpr uint32_t kTypeId{ 0x4D494E41u };
+		static constexpr uint32_t kTypeId{ kAnimClipAssetTypeId };
 
 		ZNENGINE_API ResAnimClip();
 		ZNENGINE_API ~ResAnimClip() override;

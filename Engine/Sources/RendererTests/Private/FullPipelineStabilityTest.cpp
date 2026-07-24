@@ -82,7 +82,7 @@ namespace zen::test
 			// (Shadow/SSAO/Bloom/Clouds/AutoExposure/Grid 全部有効)。パス集合とプール配置を実機と揃える。
 			ConsoleRegistry& console{ ConsoleRegistry::Get() };
 			(void)console.Execute(u8"r.VisBuffer 1");
-			(void)console.Execute(u8"r.Grid 0"); // メッシュ由来の画素だけを数える(グリッド線を混ぜない)
+			// グリッドは view 設定(showGrid)で OFF にする(下の RenderView 構築箇所)。CVar は無い。
 			(void)console.Execute(u8"r.AA 0"); // 0=Off 1=TAA 2=FXAA(r.TAA という CVar は無い)
 			// GPU オクルージョンは temporal(前フレーム Hi-Z 依存)。このテストは FrameIndex を 0 固定で
 			// 同一フレームを繰り返し比較するので、テンポラル前提の履歴と噛み合わない(TAA を切るのと同理由)。
@@ -184,13 +184,22 @@ namespace zen::test
 			{
 				system.GetDevice().BeginFrame();
 				system.GetUploads().RetireCompleted();
-				acquireSome(100); // 非同期ロード相当の漸増(数フレームで全量到着)
+				// 非同期ロード相当の漸増。比較基準フレーム(kBaseline=8)までに**全量到着**させる
+				// (以降のフレームで新ジオメトリが増えると画像が合法的に変わり「安定」を測れない。
+				// 容量成長・バッファ再生成の検証は 0..7 フレームの漸増で踏む)。
+				acquireSome((resources.size() + 7) / 8);
 				system.GetUploads().Flush();
 
 				RenderView view{};
 				view.SetDimensions(kWidth, kHeight);
 				view.SetViewTransforms(worldToView, viewToClip);
 				view.SetViewId(1);
+				{
+					// メッシュ由来の画素だけを数える(グリッド線を混ぜない)。
+					RenderViewSettings viewSettings{};
+					viewSettings.showGrid = false;
+					view.SetSettings(viewSettings);
+				}
 				// frameIndex は 0 固定: シャドウ IGN ディザ/SSAO ノイズは frameIndex でアニメーションする
 				// 設計(TAA で均す前提)なので、非決定の検証では凍結して分離する。
 				view.SetFrameIndex(0);
@@ -208,7 +217,7 @@ namespace zen::test
 				view.SetViewConstants(viewConstants.gpuAddress);
 
 				RenderGraph graph{ system.GetDevice(), pool, nullptr, &taskSystem };
-				const RGTextureHandle color{ system.GetOrCreateViewportPipeline(1).Render(graph, &scene, view) };
+				const RGTextureHandle color{ system.GetOrCreateViewportPipeline(1).Render(graph, &scene, view, system.GetOrCreateViewState(1)) };
 
 				// 出力画像をフレーム別スロットへ(読み手がいることで最終パスの culling も防ぐ)。
 				const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"FullPipelineReadback", imageReadback,

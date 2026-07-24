@@ -110,7 +110,8 @@ namespace ZenEditor.ContentBrowser.ViewModels
         }
 
         // スキャン完了 / お気に入り変更 / 監視増分。展開済みノードだけ追従(遅延ロードはそのまま)。
-        private void OnSourcesChanged()
+        // 影響フォルダ(引数)はツリーでは使わない(展開済みノードの再取得は軽い)。
+        private void OnSourcesChanged(string? affectedFolder)
         {
             foreach (TreeItem root in _treeRootItems)
             {

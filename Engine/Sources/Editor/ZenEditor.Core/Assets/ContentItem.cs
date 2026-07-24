@@ -47,7 +47,10 @@ namespace ZenEditor.Core.Assets
         /// <summary>グリッド用: フォルダ + アセット。</summary>
         IReadOnlyList<ContentItem> GetItems(string path);
 
-        /// <summary>内容が変わったとき(スキャン完了/お気に入り変更/監視増分)。</summary>
-        event Action? Changed;
+        /// <summary>
+        /// 内容が変わったとき(スキャン完了/お気に入り変更/監視増分)。引数は<b>影響を受けた仮想フォルダ</b>
+        /// (その場所の <see cref="GetItems"/> 結果が変わった)。<c>null</c> = 範囲不明(全体が変わり得る)。
+        /// </summary>
+        event Action<string?>? Changed;
     }
 }

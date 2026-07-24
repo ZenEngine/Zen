@@ -28,9 +28,10 @@ namespace zen
 		/**
 		* DebugDrawQueue の現在の線分を graph へ積み、合成後の LDR カラー(入力と同じハンドル)を返す。
 		* キューが空なら ldrColor をそのまま返す(パスを積まない)。sceneDepth は reverse-Z 深度(SRV)。
+		* viewChannel = このビューのシーン識別値(線分の channel==0(全ビュー)または一致だけを描く)。
 		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle ldrColor,
-			RGTextureHandle sceneDepth, RenderView& view);
+			RGTextureHandle sceneDepth, RenderView& view, uint64_t viewChannel);
 
 	private:
 		rhi::Device& _device;

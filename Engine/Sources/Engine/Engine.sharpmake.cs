@@ -33,7 +33,8 @@ namespace Zen
             conf.AddPrivateDependency<MeshCookProject>(target);
             // TextureAsset::Load が cooked テクスチャ(TextureCook)を .cpp で読む。
             conf.AddPrivateDependency<TextureCookProject>(target);
-            conf.AddPrivateDependency<AssetProject>(target);
+            // Asset は Public(Res*.h 公開ヘッダが ZnAsset/AssetTypeIds.h=wire 型 ID の単一真実を include する)。
+            conf.AddPublicDependency<AssetProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);
 
             // ZenHeaderTool: ZNCLASS/ZNPROPERTY 等のマーカーから <Module>.generated.cpp を再生成する。

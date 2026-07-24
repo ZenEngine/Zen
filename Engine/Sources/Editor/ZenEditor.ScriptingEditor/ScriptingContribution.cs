@@ -208,13 +208,15 @@ namespace ZenEditor.ScriptingEditor
 
             namespace Game;
 
-            public sealed class {{name}} : ZScript
+            [Component]
+            public sealed partial class {{name}} : Component
             {
-                public override void OnAttach()
+                public override void OnAddedToWorld()
                 {
                 }
 
-                public override void OnUpdate(float deltaSeconds)
+                [Update]
+                private void Update(in TickContext context)
                 {
                 }
             }

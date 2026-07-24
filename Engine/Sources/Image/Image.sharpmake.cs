@@ -23,6 +23,10 @@ namespace Zen
 
             // PNG デコード(PngDecoder)。libpng はプレビルド静的 lib(zlib は libpng 側から伝播)。
             conf.AddPrivateDependency<LibpngProject>(target);
+            // Radiance HDR デコード(HdrDecoder)。stb_image 単体ヘッダ(実装は HdrDecoder.cpp で 1 回展開)。
+            conf.AddPrivateDependency<StbProject>(target);
+            // EXR デコード(ExrDecoder)。OpenEXR は例外を使うため、例外有効の静的 lib(ImageExr)へ隔離。
+            conf.AddPrivateDependency<ImageExrProject>(target);
         }
     }
 

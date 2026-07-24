@@ -13,10 +13,8 @@ namespace zen
     void FrameRateLimiter::SetRate(const uint32_t maxFps)
     {
         _maxFps = maxFps;
-        if (maxFps > 0)
-        {
-            _frameSeconds = Duration::FromSeconds(1.0 / maxFps);
-        }
+        // 0 = 無制限。フレーム長を 0 に戻さないと、前の設定値で待ち続けて解除できない。
+        _frameSeconds = maxFps > 0 ? Duration::FromSeconds(1.0 / maxFps) : Duration{ 0, 0 };
     }
 
     void FrameRateLimiter::Wait()

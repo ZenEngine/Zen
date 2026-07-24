@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnAppCore/FrameLimiter.h>     // フレームペーシング(r.MaxFPS。メンバ=完全型が要る)
 #include <ZnCore/Hal/PlatformInstant.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Strings/String.h>
@@ -7,7 +8,7 @@
 #include <ZnEngine/ViewportContext.h>   // ViewportContextRegistry = dod::slot_map<ViewportContext>(完全型が要る)
 #include <ZnEngine/ViewportId.h>
 #include <ZnEngine/CameraState.h>       // game camera モードで使う解決済み CameraState(メンバ=完全型が要る)
-#include <ZnEngine/Entity/World.h>
+#include <ZnEngine/Entity/WorldContext.h>
 #include <functional>
 #include <memory>
 #include <cstdint>
@@ -22,7 +23,6 @@ namespace zen
 	class ScriptHost;
 	class UiSystem;
 	class UiWindow;
-	class MeshPreviewHost;
 
 	namespace input
 	{
@@ -42,25 +42,6 @@ namespace zen
 		*/
 		void SetViewportClient(std::unique_ptr<IViewportClient> client);
 
-		/**
-		* アセットプレビュー窓(preview.open / OpenMeshPreview)用の viewport client ファクトリを注入する
-		* (PreInit より前)。具象(orbit の EditorViewportClient)は合成ルートが知る — SetViewportClient と
-		* 同じ層分離。未注入なら固定視点(FocusOn は no-op)。
-		*/
-		void SetPreviewViewportClientFactory(std::function<std::unique_ptr<IViewportClient>()> factory);
-
-		//--- アセットプレビュー窓(エディタの型付き要求。合成ルートが SceneSyncSubsystem から配線)---
-
-		/** プレビュー窓を開き meshGuid を表示する(適用は次フレーム Tick 冒頭)。窓生成/再表示後に
-		* Ready コールバック(sessionId, hwnd)が発火する(エディタの埋め込み用)。 */
-		void RequestMeshPreviewOpen(const Guid& meshGuid, uint64_t requestId, uint64_t sessionId);
-
-		/** プレビュー窓を閉じる(非表示。窓/スワップチェーンは保持)。 */
-		void RequestMeshPreviewClose();
-
-		/** 窓の準備完了通知の届け先(合成ルートが EditorLink::SendMeshPreviewReady へ配線)。 */
-		void SetMeshPreviewReadyCallback(std::function<void(uint64_t sessionId, uint64_t hwnd)> callback);
-
 		void PreInit();
 		void Tick();
 
@@ -69,19 +50,39 @@ namespace zen
 
 		[[nodiscard]] bool IsExitRequested() const;
 
+		//--- 実行モード(PIE)の機構。policy(いつ play するか)は EditorRuntime の PlaySessionSubsystem が持ち、
+		//    Launcher がこの機構へ結線する(UE の UWorld/UEngine の world 機構を UEditorEngine が呼ぶ形)。 ---
+		/** GameWorld を EditorWorld から複製・生成し、per-world サブシステムを立てて実行モードへ切り替える。 */
+		void EnterPlay();
+		/** GameWorld を破棄して編集モードへ戻す(EditorWorld は play 中も無変更)。 */
+		void ExitPlay();
+
 		//--- 合成ルート(Launcher)向けのサービス参照。エディタ連携等の追加機能はこれらを使って
 		//    TickScheduler / サブシステムへ外から結線する(EngineLoop は個別機能を知らない)。
-		//    _tickScheduler/_world 以外は PreInit 後に有効(前に呼ぶと assert)。 ---
+		//    _tickScheduler/World 以外は PreInit 後に有効(前に呼ぶと assert)。 ---
 		[[nodiscard]] TaskSystem& GetTaskSystem();
 		[[nodiscard]] TickScheduler& GetTickScheduler() noexcept { return _tickScheduler; }
-		[[nodiscard]] World& GetWorld() noexcept { return _world; }
+		// World は EditorWorld(authored)/GameWorld(play 中のみ)/ActiveWorld(表示中)を明示的に使い分ける。
+		// 編集系(SceneSync/EditorPicking)は必ず EditorWorld、camera/描画ループは ActiveWorld。
+		[[nodiscard]] World& GetEditorWorld() noexcept { return _worldContext.Editor(); }
+		[[nodiscard]] World* GetGameWorld() noexcept { return _worldContext.Game(); } // 編集中は nullptr
+		[[nodiscard]] World& GetActiveWorld() noexcept { return _worldContext.Active(); }
 		[[nodiscard]] ResourceManager& GetResourceManager();
-		// 描画結線は World の添付から引く: GetWorldRenderAttachment(GetWorld()).Binding()
+		// 描画結線は World の添付から引く: GetWorldRenderAttachment(GetEditorWorld()).Binding()
 		// (ZnRenderIntegration/WorldRenderAttachment.h。「World が描画添付を持つ前提」を呼び出し側に明示する)
 		[[nodiscard]] RenderSystem& GetRenderSystem();
 		[[nodiscard]] IViewportClient& GetViewportClient();
+		// ViewportContext のレジストリ(本クラス所有)。プレビュー等の追加 viewport はサブシステムが
+		// ここへ emplace/erase する(EngineLoop は個別機能を知らない)。
+		[[nodiscard]] ViewportContextRegistry& GetViewports() noexcept { return _viewports; }
 
 	private:
+		// per-world サブシステムの標準セットアップ(EditorWorld/GameWorld 共通=二重管理を避ける)。
+		// Register と Initialize を分けるのは、EditorWorld が両者の間に ScriptComponentSink を
+		// RegisterInstance で挟むため(GameWorld は連続で呼ぶだけ)。
+		void RegisterWorldSubsystems(World& world);   // render→physics→anim を登録(破棄は逆順=render 最後)
+		void InitializeWorldSubsystems(World& world); // Initialize+TaskSystem 注入+physics→描画 push 結線
+
 		uint64_t _frameCount{ 0 };
 		// 自動化(CI/自動チューニング): --screenshot-frame=N [--screenshot-name=X] --exit-frame=M
 		uint64_t _screenshotFrame{ 0 }; // 0 = 無効
@@ -104,21 +105,21 @@ namespace zen
 		std::shared_ptr<UiWindow> _mainWindow{};            // メインウィンドウ(UIビューポートサイズの取得元)
 		ViewportClientList _clientList{};                   // 入力 fan-out + Update 駆動
 		ViewportContextRegistry _viewports{};               // ViewportContext のレジストリ(注入=本クラス所有)
-		World _world{}; // シーン(配置 Entity)。描画アスペクト(scene/bridge/binding)は WorldRenderAttachment として添付
+		// EditorWorld(authored)+ GameWorld(play 中のみ)を束ねる。描画アスペクト(scene/bridge/binding)は
+		// WorldRenderAttachment として各 World へ添付。現段階は GameWorld 未生成=Active は常に EditorWorld。
+		WorldContext _worldContext{};
 		// 開発用(--devpreview): 2 個目の World+描画添付+viewport で小窓合成を実証する(暫定。
 		// マルチワールド/複数 viewport の土台確認 → UiViewport ウィジェット化で置き換え予定)。
 		std::unique_ptr<World> _previewWorld{};
 		ViewportId _previewViewportId{ ViewportId::invalid() };
-		// アセットプレビュー窓(第 2 OS ウィンドウ)は MeshPreviewHost に自己完結(EngineLoop は汎用フックで駆動)。
-		// factory/ready コールバックは PreInit 前に注入されるため一旦ここで受け、PreInit でホストへ引き渡す。
-		std::function<std::unique_ptr<IViewportClient>()> _previewClientFactory{};
-		std::function<void(uint64_t, uint64_t)> _meshPreviewReadyCallback{}; // (sessionId, hwnd)
-		std::unique_ptr<MeshPreviewHost> _meshPreviewHost{};
 		TickScheduler _tickScheduler{};               // フレーム位相スケジューラ(Tick 内のアンカーで駆動)
 		ViewportId _mainViewportId{};
 		// game camera モード(console: camera.game)で、アクティブ CameraComponent を毎フレーム解決して
 		// ここへ書き、メインビューポートをこの CameraState へ向ける(OFF/カメラ無し時は自由カメラへ戻す)。
 		CameraState _gameCamera{};
 		PlatformInstant _lastTickTime{ PlatformInstant::Now() };
+		// フレームペーシングの単一の決定点(r.MaxFPS)。vsync は窓ごとの Present に紐づくため複数
+		// ウィンドウで直列化するが、これはループに 1 つなので窓が増えてもペースが変わらない。
+		FrameRateLimiter _frameLimiter{ 0 };
 	};
 }

@@ -75,6 +75,10 @@ internal static class CodeGenerator
                 // 基底がリフレクト済みでなければTrySetSuperが何もしないだけなので、常に出してよい。
                 builder.AppendLine($"\tZEN_REFLECT_SUPER({type.BaseName})");
             }
+            foreach (string required in type.RequiredComponents)
+            {
+                builder.AppendLine($"\tZEN_REFLECT_REQUIRE({required})");
+            }
             foreach (ReflectedProperty property in type.Properties)
             {
                 if (property.Attributes.Count == 0)
@@ -134,6 +138,7 @@ internal static class CodeGenerator
             builder.AppendLine("\t{");
             builder.AppendLine($"\t\tstatic constexpr uint32_t kVersion{{ 0x{layout.Version:X8}u }};");
             builder.AppendLine($"\t\tstatic constexpr uint32_t kSize{{ {layout.Size}u }};");
+            builder.AppendLine($"\t\tstatic constexpr uint32_t kTypeKey{{ 0x{layout.TypeKey:X8}u }}; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別");
             builder.AppendLine("\t};");
         }
         builder.AppendLine("}");

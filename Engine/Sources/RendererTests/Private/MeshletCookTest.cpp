@@ -272,6 +272,13 @@ TEST(MeshletCookTest, AssetFileV3RoundTripsMeshletsAndCullInfo)
 	BuildMeshlets(mesh);
 	ASSERT_FALSE(mesh.meshlets.empty());
 	ASSERT_EQ(mesh.meshletCullInfo.size(), mesh.meshlets.size());
+	// simple コリジョン凸包(payload 内 span)もラウンドトリップ対象に含める。
+	mesh.collisionHulls = { CollisionHullRange{ 0, 4 }, CollisionHullRange{ 4, 5 } };
+	mesh.collisionHullPoints.resize(9);
+	for (size_t i = 0; i < mesh.collisionHullPoints.size(); ++i)
+	{
+		mesh.collisionHullPoints[i] = CollisionHullPoint{ float(i), float(i) * 2.0f, float(i) * 3.0f };
+	}
 
 	const std::filesystem::path file{
 		std::filesystem::temp_directory_path() / L"ZenMeshletCookTest_v3.znasset" };
@@ -300,6 +307,13 @@ TEST(MeshletCookTest, AssetFileV3RoundTripsMeshletsAndCullInfo)
 	ASSERT_EQ(loaded.meshletCullInfo.size(), mesh.meshletCullInfo.size());
 	EXPECT_EQ(0, std::memcmp(loaded.meshletCullInfo.data(), mesh.meshletCullInfo.data(),
 		mesh.meshletCullInfo.size() * sizeof(MeshletCullInfo)));
+	// simple コリジョン凸包(範囲テーブル+点列)も bit 一致。
+	ASSERT_EQ(loaded.collisionHulls.size(), mesh.collisionHulls.size());
+	EXPECT_EQ(0, std::memcmp(loaded.collisionHulls.data(), mesh.collisionHulls.data(),
+		mesh.collisionHulls.size() * sizeof(CollisionHullRange)));
+	ASSERT_EQ(loaded.collisionHullPoints.size(), mesh.collisionHullPoints.size());
+	EXPECT_EQ(0, std::memcmp(loaded.collisionHullPoints.data(), mesh.collisionHullPoints.data(),
+		mesh.collisionHullPoints.size() * sizeof(CollisionHullPoint)));
 }
 
 // (旧 v1 レガシー読みテストは削除: AssetSystemV2 N5 で payload は product blob 一本化。

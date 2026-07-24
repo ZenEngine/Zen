@@ -29,6 +29,13 @@ internal sealed class ProductTypeLayout
     public required int Size { get; init; }
     public required int Align { get; init; }
     public required uint Version { get; init; }
+
+    /**
+     * 型識別キー = 完全修飾名の FNV-1a(レイアウト非依存。リネームしない限り不変)。
+     * IPC のフレームルーティング等「どの型か」に使う — 互換性は Version が担う(識別と互換の分離)。
+     * 1/2 は Hello/SceneSync の予約キー(EditorLinkMessages.h)。0 は未設定と紛れるため回避。
+     */
+    public required uint TypeKey { get; init; }
 }
 
 internal static class ProductLayout
@@ -109,6 +116,7 @@ internal static class ProductLayout
                 Size = totalSize,
                 Align = maxAlign,
                 Version = ComputeVersion(type, fields, totalSize),
+                TypeKey = ComputeTypeKey(type),
             };
             layouts[type.Name] = layout;
             resolving.Remove(type.Name);
@@ -125,15 +133,17 @@ internal static class ProductLayout
             if (typeText.StartsWith("ProductSpan<", StringComparison.Ordinal) && typeText.EndsWith(">", StringComparison.Ordinal))
             {
                 string element = typeText["ProductSpan<".Length..^1];
-                // 要素は同モジュールの product struct か固定幅 POD。ネスト span/string を持つ要素は v1 非対応
-                // (フラット要素のみ=書き手の直列化が単純な 1 段 tail で済む)。
+                // 要素は同モジュールの product struct か固定幅 POD。ネスト span を持つ要素は非対応
+                // (1 段 tail の維持)。要素内 ProductStringRef は可 — offset は blob 先頭基準なので
+                // 解決は root の string と同じ(C# Writer 生成は未対応=CsWriter root からの使用は
+                // ProductWriterEmitter 側で拒否。C++ 書き・C# 読みの IPC メッセージが使う)。
                 if (byName.TryGetValue(element, out ReflectedType? elementType))
                 {
                     ProductTypeLayout elementLayout = Resolve(elementType);
-                    if (elementLayout.Fields.Any(f => f.SpanElementType != null || f.TypeText == "ProductStringRef"))
+                    if (elementLayout.Fields.Any(f => f.SpanElementType != null))
                     {
                         throw new ParseException(owner.HeaderPath, 0,
-                            $"'{owner.Name}.{property.Name}': span 要素 '{element}' に span/string は持てません(v1 はフラット要素のみ)");
+                            $"'{owner.Name}.{property.Name}': span 要素 '{element}' にネスト span は持てません(1 段 tail のみ)");
                     }
                 }
                 else if (!Primitives.ContainsKey(element))
@@ -155,6 +165,30 @@ internal static class ProductLayout
 
     private static int AlignUp(int value, int align) => (value + align - 1) / align * align;
 
+    private static uint ComputeTypeKey(ReflectedType type)
+    {
+        string fullName = string.Join("::", type.NamespaceStack.Append(type.Name));
+        uint hash = Fnv1a(fullName);
+        if (hash <= 2u)
+        {
+            // 0=未設定 / 1=Hello / 2=SceneSync の予約キーと衝突した場合(天文学的確率)は生成時エラー
+            // =リネームで回避してもらう(黙って別値に化けさせない。単一真実は名前)。
+            throw new ParseException(type.HeaderPath, 0,
+                $"product '{fullName}' の typeKey({hash})が予約値と衝突しました。型名を変更してください");
+        }
+        return hash;
+    }
+
+    private static uint Fnv1a(string text)
+    {
+        uint hash = 2166136261u;
+        foreach (byte b in System.Text.Encoding.UTF8.GetBytes(text))
+        {
+            hash = (hash ^ b) * 16777619u;
+        }
+        return hash;
+    }
+
     private static uint ComputeVersion(ReflectedType type, List<ProductFieldLayout> fields, int size)
     {
         string fullName = string.Join("::", type.NamespaceStack.Append(type.Name));
@@ -167,11 +201,7 @@ internal static class ProductLayout
         text.Append("|size:").Append(size);
 
         // FNV-1a 32bit(決定的・両言語で同値を再現しない=この値をそのまま両方へ焼く)。
-        uint hash = 2166136261u;
-        foreach (byte b in System.Text.Encoding.UTF8.GetBytes(text.ToString()))
-        {
-            hash = (hash ^ b) * 16777619u;
-        }
+        uint hash = Fnv1a(text.ToString());
         return hash == 0 ? 1u : hash; // 0 は「未設定」と紛れるため避ける
     }
 }

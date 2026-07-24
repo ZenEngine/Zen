@@ -51,6 +51,8 @@ namespace zen
         [[nodiscard]] WindowsWindow* FindWindow(HWND hWnd) const;
         /** マウスボタンのWM_*を入力イベントへ変換し、ウィンドウ外でも追えるようキャプチャを管理する。 */
         void HandleMouseButton(WindowsWindow& window, MouseButton button, bool pressed);
+        /** メッセージ処理時点の修飾キー状態を採取する(GetKeyState=同期状態。フォーカス履歴に依存しない)。 */
+        [[nodiscard]] static KeyModifier QueryKeyModifiers();
 
         std::vector<std::shared_ptr<WindowsWindow>> _windows{};
         HINSTANCE _instanceHandle{ nullptr };

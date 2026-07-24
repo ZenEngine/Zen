@@ -258,6 +258,22 @@ namespace zen
 					w.BeginField(u8"super"); w.WriteString(super->GetName()); w.EndField();
 				}
 				w.BeginField(u8"constructible"); w.WriteBool(type.CanConstruct()); w.EndField();
+				// ZNCLASS(RequireComponent = X) の X 型名(直接宣言分。継承は読み手が super で集約)。
+				// エディタ/スクリプト境界が「追加時に不足分を自動追加」を同じ宣言から再現するための露出。
+				if (!type.GetRequiredComponents().empty())
+				{
+					w.BeginField(u8"requires");
+					w.BeginArray();
+					for (const uint32_t requiredTypeId : type.GetRequiredComponents())
+					{
+						if (const TypeInfo* required{ TypeRegistry::Get().FindByTypeId(requiredTypeId) })
+						{
+							w.WriteString(required->GetName());
+						}
+					}
+					w.EndArray();
+					w.EndField();
+				}
 				if (withLayout)
 				{
 					w.BeginField(u8"size"); w.WriteUInt64(type.GetSize()); w.EndField();

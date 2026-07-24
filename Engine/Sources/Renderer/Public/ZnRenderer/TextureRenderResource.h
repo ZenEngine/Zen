@@ -32,6 +32,15 @@ namespace zen
 			rhi::Device& device, GpuUploadManager& uploads, uint32_t width, uint32_t height, rhi::TextureFormat format,
 			Span<const std::byte> pixels, bool srgb = false, const char8_t* debugName = u8"Texture");
 
+		/**
+		* キューブテクスチャ(6-slice 2D array + TextureCube ビュー SRV)を生成する。
+		* pixels は face-major(+X,-X,+Y,-Y,+Z,-Z 外側 × mip 内側 = TextureCubeProduct の bulk 形)の
+		* 密パック。mip/slice ごとのアップロードを uploads へ積む。
+		*/
+		static TextureRenderResource CreateCube(
+			rhi::Device& device, GpuUploadManager& uploads, uint32_t faceSize, uint32_t mipCount,
+			rhi::TextureFormat format, Span<const std::byte> pixels, const char8_t* debugName = u8"TextureCube");
+
 		void Destroy(rhi::Device& device);
 
 		[[nodiscard]] bool IsValid() const { return _texture.IsValid(); }

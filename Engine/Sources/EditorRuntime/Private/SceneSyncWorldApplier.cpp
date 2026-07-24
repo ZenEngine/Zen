@@ -6,6 +6,7 @@
 #include <ZnEngine/Components/ScriptComponent.h>
 #include <ZnEngine/Scripting/ScriptComponentSink.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
+#include <ZnEditorRuntime/PreviewSessionSubsystem.h> // ホットリロードのプレビュー通知
 #include <ZnAsset/FieldTaggedReader.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Misc/Guid.h>
@@ -22,78 +23,6 @@ namespace zen
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogSceneSyncApplier, Info, All);
 
-		// wire の手書きリーダ(C# SceneSyncCodec と一致・little-endian)。範囲外は ok=false で無害化。
-		struct SceneSyncReader
-		{
-			const std::byte* p{};
-			const std::byte* end{};
-			bool ok{ true };
-
-			[[nodiscard]] uint8_t U8()
-			{
-				if (p >= end)
-				{
-					ok = false;
-					return 0;
-				}
-				return static_cast<uint8_t>(*p++);
-			}
-
-			[[nodiscard]] uint32_t U32()
-			{
-				uint32_t value{ 0 };
-				for (int i{ 0 }; i < 4; ++i)
-				{
-					value |= static_cast<uint32_t>(U8()) << (8 * i);
-				}
-				return value;
-			}
-
-			[[nodiscard]] int32_t I32()
-			{
-				return static_cast<int32_t>(U32());
-			}
-
-			[[nodiscard]] uint64_t U64()
-			{
-				uint64_t value{ 0 };
-				for (int i{ 0 }; i < 8; ++i)
-				{
-					value |= static_cast<uint64_t>(U8()) << (8 * i);
-				}
-				return value;
-			}
-
-			void Skip(size_t count)
-			{
-				for (size_t i{ 0 }; i < count && ok; ++i)
-				{
-					(void)U8();
-				}
-			}
-
-			[[nodiscard]] std::string String()
-			{
-				const int32_t length{ I32() };
-				if (!ok || length <= 0)
-				{
-					return {};
-				}
-				if (static_cast<size_t>(end - p) < static_cast<size_t>(length))
-				{
-					ok = false;
-					return {};
-				}
-
-				std::string value;
-				value.resize(static_cast<size_t>(length));
-				for (int32_t i{ 0 }; i < length; ++i)
-				{
-					value[static_cast<size_t>(i)] = static_cast<char>(U8());
-				}
-				return value;
-			}
-		};
 
 		void ApplyTaggedValue(std::byte* dst, const ReflectedTypeDesc& type, const FieldTaggedValue& value);
 
@@ -208,113 +137,21 @@ namespace zen
 	{
 	}
 
-	void SceneSyncWorldApplier::Apply(Span<const std::byte> payload)
+	void SceneSyncWorldApplier::RegisterAssetPath(const Guid& asset, const std::u8string_view absolutePath)
 	{
-		if (payload.empty())
+		if (absolutePath.empty())
 		{
 			return;
 		}
-
-		SceneSyncReader reader{ payload.data(), payload.data() + payload.size() };
-		const uint8_t type{ reader.U8() };
-		reader.Skip(25); // ChangeStamp: 16-byte Guid + u64 sequence + u8 origin.
-
-		switch (type)
+		_resources.RegisterAssetPath(AssetId{ asset }, std::u8string{ absolutePath });
+		ZEN_LOG(LogSceneSyncApplier, Info, u8"RegisterAssetPath: {GuidLow}", asset.low);
+		// 型別の無効化・再解決(ホットリロード/後着依存/未解決再試行)は binder の単一入口に集約。
+		_renderBinding.OnAssetPathRegistered(asset);
+		// プレビューワールドはメイン binder のリロード経路の外にいる(表示中メッシュが旧世代を
+		// 掴んだままコリジョン等が stale になる)ため、表示中セッションへ再解決を通知する。
+		if (PreviewSessionSubsystem* preview{ PreviewSessionSubsystem::GetActive() })
 		{
-		case 1:
-			reader.Skip(16); // AssetId Low/High. Level loading is snapshot-scoped for now.
-			if (reader.ok)
-			{
-				BeginLoad();
-			}
-			break;
-		case 2:
-			EndLoad();
-			break;
-		case 3:
-		{
-			const uint64_t id{ reader.U64() };
-			const uint64_t parent{ reader.U64() };
-			const int32_t index{ reader.I32() };
-			std::string name{ reader.String() };
-			if (reader.ok)
-			{
-				Spawn(id, parent, index, std::move(name));
-			}
-			break;
-		}
-		case 4:
-		{
-			const uint64_t id{ reader.U64() };
-			if (reader.ok)
-			{
-				Destroy(id);
-			}
-			break;
-		}
-		case 5:
-		{
-			const uint64_t id{ reader.U64() };
-			std::string name{ reader.String() };
-			if (reader.ok)
-			{
-				Rename(id, std::move(name));
-			}
-			break;
-		}
-		case 6:
-		{
-			const uint64_t id{ reader.U64() };
-			const uint64_t parent{ reader.U64() };
-			const int32_t index{ reader.I32() };
-			if (reader.ok)
-			{
-				Reparent(id, parent, index);
-			}
-			break;
-		}
-		case 7: // AttachComponent: [u64 entityId][string typeName][i32 blobLen][blob=ZTFS v2 full doc]
-		{
-			const uint64_t id{ reader.U64() };
-			std::string typeName{ reader.String() };
-			const int32_t blobLength{ reader.I32() };
-			if (!reader.ok || blobLength < 0
-				|| static_cast<size_t>(reader.end - reader.p) < static_cast<size_t>(blobLength))
-			{
-				break;
-			}
-			AttachComponent(id, typeName,
-				Span<const std::byte>{ reader.p, static_cast<size_t>(blobLength) });
-			break;
-		}
-		case 8: // RegisterAssetPath: [u64 guidLow][u64 guidHigh][string absolutePathUtf8]
-		{
-			const uint64_t low{ reader.U64() };
-			const uint64_t high{ reader.U64() };
-			std::string path{ reader.String() };
-			if (reader.ok && !path.empty())
-			{
-				const Guid guid{ low, high };
-				_resources.RegisterAssetPath(AssetId{ guid },
-					std::u8string{ reinterpret_cast<const char8_t*>(path.data()), path.size() });
-				ZEN_LOG(LogSceneSyncApplier, Info, u8"RegisterAssetPath: {GuidLow}", low);
-				// 型別の無効化・再解決(ホットリロード/後着依存/未解決再試行)は binder の単一入口に集約。
-				_renderBinding.OnAssetPathRegistered(guid);
-			}
-			break;
-		}
-		case 9: // DetachComponent: [u64 entityId][string typeName]
-		{
-			const uint64_t id{ reader.U64() };
-			std::string typeName{ reader.String() };
-			if (reader.ok)
-			{
-				DetachComponent(id, typeName);
-			}
-			break;
-		}
-		default:
-			break;
+			preview->NotifyAssetReloaded(asset);
 		}
 	}
 
@@ -454,7 +291,7 @@ namespace zen
 	void SceneSyncWorldApplier::TryAttachScriptComponent(
 		EntityId nativeId, Entity& entity, const std::string& typeName, Span<const std::byte> blob)
 	{
-		ScriptComponentSink* sink{ _world.FindWorldSubsystem<ScriptComponentSink>() };
+		ScriptComponentSink* sink{ _world.Subsystems().Get<ScriptComponentSink>() };
 		const StringView typeNameView{ reinterpret_cast<const char8_t*>(typeName.data()), typeName.size() };
 		if (sink == nullptr || !sink->IsScriptType(typeNameView))
 		{
@@ -510,7 +347,7 @@ namespace zen
 	// DetachComponent の script 型経路: アンカー(ScriptComponent)を外し、managed インスタンスも外す。
 	void SceneSyncWorldApplier::TryDetachScriptComponent(EntityId nativeId, Entity& entity, const std::string& typeName)
 	{
-		ScriptComponentSink* sink{ _world.FindWorldSubsystem<ScriptComponentSink>() };
+		ScriptComponentSink* sink{ _world.Subsystems().Get<ScriptComponentSink>() };
 		const StringView typeNameView{ reinterpret_cast<const char8_t*>(typeName.data()), typeName.size() };
 		if (sink == nullptr || !sink->IsScriptType(typeNameView))
 		{

@@ -8,6 +8,7 @@
 #include <ZnRenderer/SkyAtmosphereFeature.h>
 #include <ZnRenderer/SkyLightFeature.h>
 #include <ZnRenderer/ReflectionProbeFeature.h>
+#include <ZnRenderer/DecalFeature.h>
 #include <ZnRenderer/RayTracingScene.h>
 #include <ZnRhi/RhiFwd.h>
 #include <memory>
@@ -57,6 +58,9 @@ namespace zen
 		/** ReflectionProbe(ローカル反射)feature。SkyLight と同じく非所有参照の口。 */
 		[[nodiscard]] ReflectionProbeFeature& GetReflectionProbeFeature() const noexcept { return *_reflectionProbe; }
 
+		/** デカール feature(G-Buffer デカール)。SkyLight と同じく非所有参照の口。 */
+		[[nodiscard]] DecalFeature& GetDecalFeature() const noexcept { return *_decals; }
+
 		/** シーンのレイトレース表現(BLAS/TLAS + シェーディングテーブル)。非対応デバイスは Update が no-op。 */
 		[[nodiscard]] RayTracingScene& GetRayTracingScene() const noexcept { return *_rayTracing; }
 
@@ -95,6 +99,7 @@ namespace zen
 		std::unique_ptr<SkyAtmosphereFeature> _skyAtmosphere;
 		std::unique_ptr<SkyLightFeature> _skyLight;
 		std::unique_ptr<ReflectionProbeFeature> _reflectionProbe;
+		std::unique_ptr<DecalFeature> _decals;
 		std::unique_ptr<RayTracingScene> _rayTracing;
 		std::unique_ptr<MeshletScene> _meshletScene;
 		std::vector<IRenderFeature*> _features{}; // 非所有ビュー(組み込み mesh + 外部追加)

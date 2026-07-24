@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnAsset/AssetTypeIds.h> // kTypeId の単一真実
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnCore/Containers/Span.h>
@@ -21,7 +22,7 @@ namespace zen
 	{
 	public:
 		/** wire 型 ID(.znasset ヘッダ assetTypeId)。'PRFB'。C# の [AssetType(0x50524642)] と一致。 */
-		static constexpr uint32_t kTypeId{ 0x50524642u };
+		static constexpr uint32_t kTypeId{ kPrefabAssetTypeId };
 
 		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
 

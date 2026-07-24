@@ -209,10 +209,11 @@ namespace zen
 	{
 		const Guid guid{ resource->SourceGuid() };
 		const uint32_t typeId{ resource->TypeId() };
-		(void)IndexResource(std::move(resource));
+		Resource* canonical{ IndexResource(std::move(resource)) };
 		// 行は依存なしの Ready(待っていたリクエスト/リスナーへもここで発火する)。
 		Row& row{ GetOrCreateRow(guid) };
 		++row.generation;
+		canonical->SetGeneration(row.generation); // インスタンス世代スタンプ(Guid+世代=実体キー)
 		row.pendingHardDeps = 0;
 		row.hardDeps.clear();
 		row.typeId = typeId;
@@ -728,6 +729,7 @@ namespace zen
 
 			// IndexResource は _rows に触らないが、規約として参照は取り直す。
 			Row& row{ _rows.find(item->guid)->second };
+			canonical->SetGeneration(row.generation); // インスタンス世代スタンプ(Guid+世代=実体キー)
 			row.typeId = canonical->TypeId();
 			row.hardDeps = item->hardImports;
 			row.state = ResourceState::PayloadReady;

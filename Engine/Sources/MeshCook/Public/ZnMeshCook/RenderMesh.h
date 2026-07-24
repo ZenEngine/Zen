@@ -1,8 +1,10 @@
 #pragma once
+#include <ZnAsset/AssetTypeIds.h> // kStaticMeshAssetTypeId 等(単一真実)
 #include <ZnAsset/ProductBlob.h>
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Reflection/TypeInfo.h> // ZNSTRUCT/ZNPROPERTY マーカー(product 宣言)
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -19,7 +21,10 @@ namespace zen
 	};
 	static_assert(sizeof(StaticMeshVertex) == 32);
 
-	/** マテリアルスロット単位の描画範囲。 */
+	/**
+	* マテリアルスロット単位の描画範囲。product 宣言と CPU/GPU ランタイム型の**共用型**
+	* (StaticMeshMeshletLod も同様。改名は kVersion 昇版=全 mesh 再 import になるためしない)。
+	*/
 	ZNSTRUCT(Product)
 	struct StaticMeshSubMesh final
 	{
@@ -31,6 +36,33 @@ namespace zen
 
 		ZNPROPERTY(Field = 3)
 		uint32_t materialSlot{ 0 };
+	};
+
+	/** simple コリジョンの凸包 1 個の点/インデックス範囲(collisionHullPoints / collisionHullIndices 内)。 */
+	ZNSTRUCT(Product)
+	struct CollisionHullRange final
+	{
+		ZNPROPERTY(Field = 1)
+		uint32_t pointOffset{ 0 };
+
+		ZNPROPERTY(Field = 2)
+		uint32_t pointCount{ 0 };
+
+		/** ワイヤ可視化用の三角形リスト範囲(index はハルローカル 0..pointCount-1。物理は点だけを使う)。 */
+		ZNPROPERTY(Field = 3)
+		uint32_t indexOffset{ 0 };
+
+		ZNPROPERTY(Field = 4)
+		uint32_t indexCount{ 0 };
+	};
+
+	/** 凸包の点(メッシュローカル空間)。 */
+	ZNSTRUCT(Product)
+	struct CollisionHullPoint final
+	{
+		ZNPROPERTY(Field = 1) float x{ 0.0f };
+		ZNPROPERTY(Field = 2) float y{ 0.0f };
+		ZNPROPERTY(Field = 3) float z{ 0.0f };
 	};
 
 	// メッシュレットの上限(GPU 側シェーダのデコードと共有する契約)。
@@ -141,10 +173,69 @@ namespace zen
 
 		// slot 順の既定マテリアル(cook 引数由来=C# StaticMeshAsset.Materials の永続順。index=materialSlot)。
 		std::vector<Guid> defaultMaterials;
+
+		// simple コリジョン凸包(cook 引数由来=C# StaticMeshAsset.CollisionHulls。空 = 未生成)。
+		std::vector<CollisionHullRange> collisionHulls;
+		std::vector<CollisionHullPoint> collisionHullPoints;
+		std::vector<uint32_t> collisionHullIndices;
+		uint32_t collisionFlags{ 0 }; // kCollisionFlag*
+
+		// complex コリジョン(位置のみ weld した専用トライメッシュ。cook が UseComplexAsSimple の
+		// ときだけ生成する)。物理/可視化はこれを読む=レンダー頂点 CPU は GPU 化後に evict できる。
+		std::vector<CollisionHullPoint> complexPositions;
+		std::vector<uint32_t> complexIndices;
+
+		/** 全フィールドへの非所有 view(GPU 化・読み専用消費はこちらを渡す)。 */
+		[[nodiscard]] struct RenderMeshView View() const noexcept;
 	};
 
-	/** mesh アセットの型 ID(payload ルート型キー)。 */
-	inline constexpr uint32_t kStaticMeshAssetTypeId{ 0x4853544Du }; // 'MTSH'
+	/**
+	* RenderMeshData と同形の**非所有 view**。ランタイムのロード経路(LoadedRenderMesh)は
+	* cooked バイト列を保持したままこの view を開くだけで、要素コピーをしない。
+	* cook/テスト経路は RenderMeshData::View() で同じ型に落ちる=GPU 化の入口はこの 1 本。
+	*/
+	struct RenderMeshView final
+	{
+		Span<const StaticMeshVertex> vertices{};
+		Span<const uint32_t> indices{};
+		Span<const StaticMeshSubMesh> subMeshes{};
+		Vector3f boundsMin{ 0.0f, 0.0f, 0.0f };
+		Vector3f boundsMax{ 0.0f, 0.0f, 0.0f };
+		Span<const StaticMeshMeshlet> meshlets{};
+		Span<const uint32_t> meshletVertices{};
+		Span<const uint32_t> meshletTriangles{};
+		Span<const StaticMeshMeshletLod> meshletLods{};
+		Span<const MeshletCullInfo> meshletCullInfo{};
+		Span<const Guid> defaultMaterials{};
+		Span<const CollisionHullRange> collisionHulls{};
+		Span<const CollisionHullPoint> collisionHullPoints{};
+		Span<const uint32_t> collisionHullIndices{};
+		uint32_t collisionFlags{ 0 }; // kCollisionFlag*
+		Span<const CollisionHullPoint> complexPositions{};
+		Span<const uint32_t> complexIndices{};
+	};
+
+	/**
+	* ロード済み cooked メッシュ(所有バイト+view)。payload(ZPRB blob)と bulk チャンクの
+	* バイト列を読み込んだまま保持し、view が型付きでそこを指す(unfreeze/要素コピー無し)。
+	* ムーブしても中身のヒープは動かないため view は有効なまま。
+	*/
+	struct LoadedRenderMesh final
+	{
+		std::vector<std::byte> payloadBlob;              // ZPRB(メタ span の実体)
+		// 0..5 = 頂点/index/meshlet 群(レンダー CPU。GPU 化後に evict 可)。
+		// 6..7 = complex コリジョン位置/index(物理・可視化用=evict しない)。
+		std::array<std::vector<std::byte>, 8> bulk{};
+		RenderMeshView view{};
+
+		/**
+		* レンダー CPU bulk(0..5)を解放し view の該当 span を空にする(GPU 常駐後の residency)。
+		* payload(subMeshes/凸包/フラグ)と complex コリジョンは常駐のまま=物理/可視化は動き続ける。
+		*/
+		void EvictRenderBulk() noexcept;
+	};
+
+	// アセット型 ID は ZnAsset/AssetTypeIds.h(単一真実)。kStaticMeshAssetTypeId。
 
 	/**
 	* メッシュ product の wire 宣言(AssetSystemV2 §5。この POD 宣言 = レイアウトの単一真実)。
@@ -194,7 +285,30 @@ namespace zen
 
 		/** slot 順の既定マテリアル(永続 Materials 順。index = StaticMeshSubMesh.materialSlot)。 */
 		ZNPROPERTY(Field = 22) ProductSpan<Guid> defaultMaterials{};
+
+		//--- simple コリジョン(エディタ生成の凸包群。空 = 未生成=トライメッシュ複雑コリジョンのみ)---
+		// ソース(C# StaticMeshAsset.CollisionHulls)が真実で、cook はここへ詰め替えるだけ。
+		// 点数は小さい(ハルあたり ≤256 点)ため bulk ではなく payload 内 span に置く。
+		ZNPROPERTY(Field = 23) ProductSpan<CollisionHullRange> collisionHulls{};
+		ZNPROPERTY(Field = 24) ProductSpan<CollisionHullPoint> collisionHullPoints{};
+		ZNPROPERTY(Field = 25) ProductSpan<uint32_t> collisionHullIndices{}; // ハルローカル三角形リスト(可視化用)
+
+		/** コリジョン設定フラグ(kCollisionFlag*)。 */
+		ZNPROPERTY(Field = 26) uint32_t collisionFlags{ 0 };
+
+		//--- complex コリジョン(UseComplexAsSimple のときだけ cook が生成する専用トライメッシュ。
+		//    位置 weld 済み=レンダー頂点より小さく、レンダー CPU の evict と独立に常駐する)---
+		ZNPROPERTY(Field = 27) uint32_t complexPositionCount{ 0 };
+		ZNPROPERTY(Field = 28) uint32_t complexIndexCount{ 0 };
+		ZNPROPERTY(Field = 29) uint32_t complexPositionChunk{ 0 }; // BulkIndex 行番号(=6)
+		ZNPROPERTY(Field = 30) uint32_t complexIndexChunk{ 0 };    // BulkIndex 行番号(=7)
 	};
+
+	/**
+	* 描画トライメッシュを simple コリジョンとして使う(アセット明示 opt-in。建築・地形向け)。
+	* 既定 OFF = 凸包未生成のメッシュはコリジョン無し(すり抜け。simple しかシミュレーションに使わない意味論)。
+	*/
+	inline constexpr uint32_t kCollisionFlagUseComplexAsSimple{ 1u << 0 };
 
 	/**
 	* MeshDescriptor → 描画用メッシュへ変換する。
@@ -211,9 +325,33 @@ namespace zen
 	*/
 	void BuildMeshlets(RenderMeshData& mesh);
 
+	/**
+	* complex コリジョン(位置 weld 済みトライメッシュ)を頂点/インデックスから生成して焼き込む。
+	* cook が kCollisionFlagUseComplexAsSimple のときだけ呼ぶ(それ以外は空のまま=チャンクも空)。
+	*/
+	void BuildComplexCollision(RenderMeshData& mesh);
+
 	/** RenderMeshData を .znasset へ書く(meta=Payload, 頂点/index=Bulk チャンク)。 */
 	[[nodiscard]] bool WriteMeshAssetFile(const char8_t* path, const Guid& assetGuid, const RenderMeshData& mesh);
 
-	/** .znasset から RenderMeshData を読む(頂点/index は Bulk から)。 */
+	/** .znasset から RenderMeshData を読む(頂点/index は Bulk から)。view 読みの上のコピー(cook/テスト用)。 */
 	[[nodiscard]] bool ReadMeshAssetFile(const char8_t* path, RenderMeshData& outMesh);
+
+	/**
+	* .znasset を**コピー無し**で読む(cook/テスト用の path 直読み)。payload/bulk のバイト列を out が
+	* 所有し、view が型付きでそこを指す。検証(typeId/ProductVersion/stride/サイズ整合)は従来と同一。
+	*/
+	[[nodiscard]] bool ReadMeshAssetFile(const char8_t* path, LoadedRenderMesh& outMesh);
+
+	struct AssetFileHeader;
+
+	/**
+	* 読み込み済みの header+payload から読む(**ランタイム経路**)。ResourceManager が既に読んだ
+	* payload を使い回し、ファイルを再オープンしない(旧経路は同一ファイルの二重読みだった)。
+	* payload は outMesh が所有コピーし view がそこを指す(呼び出し側の payload は返却後に解放可)。
+	* bulk チャンクだけ path から読む。検証は path 版と同一(真実は 1 本)。
+	*/
+	[[nodiscard]] bool ReadMeshAsset(
+		const AssetFileHeader& header, Span<const std::byte> payload, const char8_t* path,
+		LoadedRenderMesh& outMesh);
 }

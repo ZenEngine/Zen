@@ -62,5 +62,11 @@ namespace ZenEditor.Reflection
 
         /// <summary>このクラスで直接宣言されたフィールド(継承分は含まない)。</summary>
         public IReadOnlyList<Property> Fields { get; init; } = Array.Empty<Property>();
+
+        /// <summary>
+        /// 必須コンポーネントの型名(schema "requires"=C++ ZNCLASS(RequireComponent) の直接宣言分。
+        /// 継承分は含まない——読み手が基底チェーンで集約する)。追加時に不足していれば自動追加する。
+        /// </summary>
+        public IReadOnlyList<string> Requires { get; init; } = Array.Empty<string>();
     }
 }

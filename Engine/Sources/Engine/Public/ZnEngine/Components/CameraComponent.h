@@ -11,7 +11,7 @@ namespace zen
 	* viewport へ供給する(生成器は engine 側)。near/far は当面 CameraState の既定
 	* (near=0.1 / far=0=reverse-Z 無限遠)を使うのでここには持たない — 必要になったら足す。
 	*/
-	ZNCLASS()
+	ZNCLASS(RequireComponent = TransformComponent)
 	class ZNENGINE_API CameraComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

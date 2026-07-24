@@ -1,10 +1,11 @@
 using System.Text;
 using System.Text.Json;
 
-// schema.json(C++ リフレクションの SchemaDump 出力)から、native コンポーネントの型付き C# アクセサ
-// (readonly struct+fieldId 定数プロパティ)を生成する。実行時 reflection ゼロ・alloc ゼロ・
-// fake null なし(ハンドル struct)が生成物の契約。型/フィールドの追加は C++ 側が真実で、
-// 再生成すればここに勝手に生えてくる(境界関数は増えない)。
+// schema.json(C++ リフレクションの SchemaDump 出力)から、native コンポーネントの C# ラッパー class を
+// 生成する。C++ の super をそのまま class 継承として写し(統一 Component 契約——native/managed の別は
+// 公開型に出さない)、フィールドは宣言した class にだけ生成する(基底のフィールドは継承で届く)。
+// ラッパーは Entity + TypeId のみの thin class(fake null 無し: 不在時は get=既定値/set=無視)。
+// 型/フィールドの追加は C++ 側が真実で、再生成すればここに勝手に生えてくる(境界関数は増えない)。
 //
 // 使い方: ZenComponentGen --schema <schema.json> --out <NativeComponents.g.cs>
 
@@ -39,8 +40,35 @@ bool DerivesFromEntityComponent(JsonElement type)
     }
 }
 
-// 基底→派生の順でフィールドを平坦化(生成 struct は継承を持たないため全フィールドを直に持つ)。
-List<JsonElement> FlattenFields(JsonElement type)
+// 生成対象になる型か(EntityComponent 派生・record・除外名でない)。
+bool IsGeneratedComponent(string name)
+{
+    return typesByName.TryGetValue(name, out JsonElement type)
+        && type.GetProperty("category").GetString() == "record"
+        && name is not ("EntityComponent" or "ScriptComponent")
+        && DerivesFromEntityComponent(type);
+}
+
+// C# 上の親クラス名(最も近い生成対象の祖先。無ければ統一基底 Component)。
+string ResolveParent(JsonElement type)
+{
+    JsonElement current = type;
+    while (current.TryGetProperty("super", out JsonElement super)
+        && typesByName.TryGetValue(super.GetString()!, out JsonElement superType))
+    {
+        string superName = super.GetString()!;
+        if (IsGeneratedComponent(superName))
+        {
+            return superName;
+        }
+        current = superType;
+    }
+    return "Component";
+}
+
+// この class に生成するフィールド = 自分〜最も近い生成対象祖先(除く)までの宣言フィールド
+// (EntityComponent 等の非生成中間のフィールドも取りこぼさない)。基底→派生順。
+List<JsonElement> DeclaredFields(JsonElement type)
 {
     List<JsonElement> chain = new();
     JsonElement current = type;
@@ -48,6 +76,7 @@ List<JsonElement> FlattenFields(JsonElement type)
     {
         chain.Add(current);
         if (!current.TryGetProperty("super", out JsonElement super)
+            || IsGeneratedComponent(super.GetString()!)
             || !typesByName.TryGetValue(super.GetString()!, out current))
         {
             break;
@@ -81,8 +110,8 @@ static string PropertyName(string fieldName)
     string trimmed = fieldName.TrimStart('_');
     if (trimmed.Length == 0) trimmed = fieldName;
     string name = char.ToUpperInvariant(trimmed[0]) + trimmed[1..];
-    // 生成 struct の固定メンバ(Entity/TypeId/TypeName/IsValid)との衝突は接尾辞で回避する。
-    return name is "Entity" or "TypeId" or "TypeName" or "IsValid" ? name + "Field" : name;
+    // 基底 Component / 生成 class の固定メンバとの衝突は接尾辞で回避する。
+    return name is "Entity" or "TypeId" or "TypeName" or "IsValid" or "Id" ? name + "Field" : name;
 }
 
 static string? EnumUnderlyingCs(string underlying) => underlying switch
@@ -112,16 +141,16 @@ static string? StructCs(string cppType) => cppType switch
 
 List<JsonElement> components = new();
 SortedSet<string> usedEnums = new(StringComparer.Ordinal);
+HashSet<string> parents = new(StringComparer.Ordinal); // 生成対象のうち、子を持つもの(sealed 判定)
 foreach ((string name, JsonElement type) in typesByName.OrderBy(p => p.Key, StringComparer.Ordinal))
 {
-    if (type.GetProperty("category").GetString() != "record"
-        || name is "EntityComponent" or "ScriptComponent"
-        || !DerivesFromEntityComponent(type))
+    if (!IsGeneratedComponent(name))
     {
         continue;
     }
     components.Add(type);
-    foreach (JsonElement field in FlattenFields(type))
+    parents.Add(ResolveParent(type));
+    foreach (JsonElement field in DeclaredFields(type))
     {
         if (field.GetProperty("kind").GetString() == "Enum")
         {
@@ -158,21 +187,40 @@ foreach (JsonElement component in components)
 {
     string name = component.GetProperty("name").GetString()!;
     uint typeId = component.GetProperty("id").GetUInt32();
-    sb.AppendLine();
-    sb.AppendLine($"/// <summary>C++ {name} への型付きハンドル(Entity.GetComponent&lt;{name}&gt;())。</summary>");
-    sb.AppendLine($"public readonly struct {name} : INativeComponent<{name}>");
-    sb.AppendLine("{");
-    sb.AppendLine($"    public static uint TypeId => {typeId}u;");
-    sb.AppendLine($"    public static string TypeName => \"{name}\";");
-    sb.AppendLine($"    public static {name} Create(Entity entity) => new(entity);");
-    sb.AppendLine();
-    sb.AppendLine("    public Entity Entity { get; }");
-    sb.AppendLine($"    public {name}(Entity entity) => Entity = entity;");
-    sb.AppendLine();
-    sb.AppendLine("    /// <summary>エンティティが今この型のコンポーネントを持つか(多相一致)。</summary>");
-    sb.AppendLine("    public bool IsValid => Native.HasComponent(Entity.Id, TypeId);");
+    string parent = ResolveParent(component);
+    bool parentIsGenerated = parent != "Component";
+    bool hasChildren = parents.Contains(name);
+    string sealedModifier = hasChildren ? "" : "sealed ";
+    string newModifier = parentIsGenerated ? "new " : ""; // 親 class の static TypeId/TypeName を隠す
 
-    foreach (JsonElement field in FlattenFields(component))
+    sb.AppendLine();
+    sb.AppendLine($"/// <summary>C++ {name} のラッパー(Entity.GetComponent&lt;{name}&gt;())。C++ の継承をそのまま写す。</summary>");
+    sb.AppendLine("[GeneratedNativeComponent]");
+    sb.AppendLine($"public {sealedModifier}class {name} : {parent}");
+    sb.AppendLine("{");
+    sb.AppendLine($"    public {newModifier}static uint TypeId => {typeId}u;");
+    sb.AppendLine($"    public {newModifier}static string TypeName => \"{name}\";");
+    sb.AppendLine();
+    sb.AppendLine("    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>");
+    sb.AppendLine($"    public {name}(Entity entity) : this(entity, TypeId) {{ }}");
+    sb.AppendLine();
+    string ctorAccess = hasChildren ? "private protected" : "private"; // sealed に protected は出せない(CS0628)
+    if (parentIsGenerated)
+    {
+        sb.AppendLine("    // 派生 class から実型 TypeId を受け取る(GetComponent<派生>() のラッパーが派生の TypeId で読むため)。");
+        sb.AppendLine($"    {ctorAccess} {name}(Entity entity, uint typeId) : base(entity, typeId) {{ }}");
+    }
+    else
+    {
+        sb.AppendLine("    // 派生 class から実型 TypeId を受け取る(統一基底 Component の NativeTypeId に固定)。");
+        sb.AppendLine($"    {ctorAccess} {name}(Entity entity, uint typeId)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        Entity = entity;");
+        sb.AppendLine("        NativeTypeId = typeId;");
+        sb.AppendLine("    }");
+    }
+
+    foreach (JsonElement field in DeclaredFields(component))
     {
         string fieldName = field.GetProperty("name").GetString()!;
         string kind = field.GetProperty("kind").GetString()!;
@@ -204,25 +252,42 @@ foreach (JsonElement component in components)
         sb.AppendLine($"    /// <summary>{fieldName}(fieldId=0x{fieldId:X8})。不在/型不一致は get=既定値・set=無視。</summary>");
         sb.AppendLine($"    public {valueType} {property}");
         sb.AppendLine("    {");
+        // 実型 TypeId(NativeTypeId)で読む——基底 class のアクセサでも、ラッパーが派生として作られていれば
+        // 派生の TypeId が使われる(native 解決はどちらでも多相一致)。
         switch (kind)
         {
             case "Bool":
-                sb.AppendLine($"        get {{ Native.GetField(Entity.Id, TypeId, {fieldId}u, out byte v); return v != 0; }}");
-                sb.AppendLine($"        set {{ byte b = value ? (byte)1 : (byte)0; Native.SetField(Entity.Id, TypeId, {fieldId}u, in b); }}");
+                sb.AppendLine($"        get {{ Native.GetField(Entity.Id, NativeTypeId, {fieldId}u, out byte v); return v != 0; }}");
+                sb.AppendLine($"        set {{ byte b = value ? (byte)1 : (byte)0; Native.SetField(Entity.Id, NativeTypeId, {fieldId}u, in b); }}");
                 break;
             case "ResourceRef":
-                sb.AppendLine($"        get {{ Native.GetResourceRef(Entity.Id, TypeId, {fieldId}u, out ResourceRef v); return v; }}");
-                sb.AppendLine($"        set => Native.SetResourceRef(Entity.Id, TypeId, {fieldId}u, in value);");
+                sb.AppendLine($"        get {{ Native.GetResourceRef(Entity.Id, NativeTypeId, {fieldId}u, out ResourceRef v); return v; }}");
+                sb.AppendLine($"        set => Native.SetResourceRef(Entity.Id, NativeTypeId, {fieldId}u, in value);");
                 break;
             default:
-                sb.AppendLine($"        get {{ Native.GetField(Entity.Id, TypeId, {fieldId}u, out {valueType} v); return v; }}");
-                sb.AppendLine($"        set => Native.SetField(Entity.Id, TypeId, {fieldId}u, in value);");
+                sb.AppendLine($"        get {{ Native.GetField(Entity.Id, NativeTypeId, {fieldId}u, out {valueType} v); return v; }}");
+                sb.AppendLine($"        set => Native.SetField(Entity.Id, NativeTypeId, {fieldId}u, in value);");
                 break;
         }
         sb.AppendLine("    }");
     }
     sb.AppendLine("}");
 }
+
+// backend 分岐(native/managed)の登録簿。ScriptHost.Boot が RegisterAll を 1 回呼ぶ。
+sb.AppendLine();
+sb.AppendLine("/// <summary>生成ラッパーの登録(NativeComponentRegistry へ。ScriptHost.Boot から 1 回)。</summary>");
+sb.AppendLine("internal static class NativeComponentBootstrap");
+sb.AppendLine("{");
+sb.AppendLine("    internal static void RegisterAll()");
+sb.AppendLine("    {");
+foreach (JsonElement component in components)
+{
+    string name = component.GetProperty("name").GetString()!;
+    sb.AppendLine($"        NativeComponentRegistry.Register(typeof({name}), {name}.TypeId, {name}.TypeName, static e => new {name}(e));");
+}
+sb.AppendLine("    }");
+sb.AppendLine("}");
 
 Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath))!);
 File.WriteAllText(outPath, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));

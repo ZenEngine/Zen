@@ -168,99 +168,268 @@ namespace zen
 			product.meshletCullInfoChunk = 5;
 			product.defaultMaterials = builder.Append(
 				Span<const Guid>{ mesh.defaultMaterials.data(), mesh.defaultMaterials.size() });
+			product.collisionHulls = builder.Append(
+				Span<const CollisionHullRange>{ mesh.collisionHulls.data(), mesh.collisionHulls.size() });
+			product.collisionHullPoints = builder.Append(
+				Span<const CollisionHullPoint>{ mesh.collisionHullPoints.data(), mesh.collisionHullPoints.size() });
+			product.collisionHullIndices = builder.Append(
+				Span<const uint32_t>{ mesh.collisionHullIndices.data(), mesh.collisionHullIndices.size() });
+			product.collisionFlags = mesh.collisionFlags;
+			product.complexPositionCount = static_cast<uint32_t>(mesh.complexPositions.size());
+			product.complexIndexCount = static_cast<uint32_t>(mesh.complexIndices.size());
+			product.complexPositionChunk = 6;
+			product.complexIndexChunk = 7;
 		}
 		const std::vector<std::byte> payloadBytes{ builder.Finish() };
 		const Span<const std::byte> payload{ payloadBytes.data(), payloadBytes.size() };
-		const Span<const std::byte> bulks[6]{
+		const Span<const std::byte> bulks[8]{
 			{ reinterpret_cast<const std::byte*>(mesh.vertices.data()), mesh.vertices.size() * sizeof(StaticMeshVertex) },
 			{ reinterpret_cast<const std::byte*>(mesh.indices.data()), mesh.indices.size() * sizeof(uint32_t) },
 			{ reinterpret_cast<const std::byte*>(mesh.meshlets.data()), mesh.meshlets.size() * sizeof(StaticMeshMeshlet) },
 			{ reinterpret_cast<const std::byte*>(mesh.meshletVertices.data()), mesh.meshletVertices.size() * sizeof(uint32_t) },
 			{ reinterpret_cast<const std::byte*>(mesh.meshletTriangles.data()), mesh.meshletTriangles.size() * sizeof(uint32_t) },
 			{ reinterpret_cast<const std::byte*>(mesh.meshletCullInfo.data()), mesh.meshletCullInfo.size() * sizeof(MeshletCullInfo) },
+			{ reinterpret_cast<const std::byte*>(mesh.complexPositions.data()), mesh.complexPositions.size() * sizeof(CollisionHullPoint) },
+			{ reinterpret_cast<const std::byte*>(mesh.complexIndices.data()), mesh.complexIndices.size() * sizeof(uint32_t) },
 		};
 
 		AssetFileHeader header{};
 		header.assetGuid = assetGuid;
 		header.assetTypeId = kStaticMeshAssetTypeId;
 		header.schemaVersion = ProductTraits<MeshProduct>::kVersion; // version スロット=ProductVersion(診断用)
-		return SaveAssetFile(path, header, payload, Span<const Span<const std::byte>>{ bulks, 6 });
+		return SaveAssetFile(path, header, payload, Span<const Span<const std::byte>>{ bulks, 8 });
+	}
+
+	RenderMeshView RenderMeshData::View() const noexcept
+	{
+		RenderMeshView view{};
+		view.vertices = Span<const StaticMeshVertex>{ vertices.data(), vertices.size() };
+		view.indices = Span<const uint32_t>{ indices.data(), indices.size() };
+		view.subMeshes = Span<const StaticMeshSubMesh>{ subMeshes.data(), subMeshes.size() };
+		view.boundsMin = boundsMin;
+		view.boundsMax = boundsMax;
+		view.meshlets = Span<const StaticMeshMeshlet>{ meshlets.data(), meshlets.size() };
+		view.meshletVertices = Span<const uint32_t>{ meshletVertices.data(), meshletVertices.size() };
+		view.meshletTriangles = Span<const uint32_t>{ meshletTriangles.data(), meshletTriangles.size() };
+		view.meshletLods = Span<const StaticMeshMeshletLod>{ meshletLods.data(), meshletLods.size() };
+		view.meshletCullInfo = Span<const MeshletCullInfo>{ meshletCullInfo.data(), meshletCullInfo.size() };
+		view.defaultMaterials = Span<const Guid>{ defaultMaterials.data(), defaultMaterials.size() };
+		view.collisionHulls = Span<const CollisionHullRange>{ collisionHulls.data(), collisionHulls.size() };
+		view.collisionHullPoints =
+			Span<const CollisionHullPoint>{ collisionHullPoints.data(), collisionHullPoints.size() };
+		view.collisionHullIndices = Span<const uint32_t>{ collisionHullIndices.data(), collisionHullIndices.size() };
+		view.collisionFlags = collisionFlags;
+		view.complexPositions = Span<const CollisionHullPoint>{ complexPositions.data(), complexPositions.size() };
+		view.complexIndices = Span<const uint32_t>{ complexIndices.data(), complexIndices.size() };
+		return view;
+	}
+
+	void LoadedRenderMesh::EvictRenderBulk() noexcept
+	{
+		// レンダー CPU(頂点/index/meshlet 群)だけ解放する。payload(subMeshes/凸包/フラグ)と
+		// complex コリジョン(bulk 6..7)は常駐のまま=物理/可視化/再バインドは動き続ける。
+		view.vertices = {};
+		view.indices = {};
+		view.meshlets = {};
+		view.meshletVertices = {};
+		view.meshletTriangles = {};
+		view.meshletCullInfo = {};
+		for (size_t i{ 0 }; i < 6; ++i)
+		{
+			bulk[i].clear();
+			bulk[i].shrink_to_fit();
+		}
+	}
+
+	void BuildComplexCollision(RenderMeshData& mesh)
+	{
+		mesh.complexPositions.clear();
+		mesh.complexIndices.clear();
+		if (mesh.vertices.empty() || mesh.indices.empty())
+		{
+			return;
+		}
+		// 位置だけを weld(ビットパターン一致)して専用トライメッシュへ落とす。法線/UV 分割で
+		// 複製された頂点が 1 点に潰れる=レンダー頂点よりだいぶ小さい(位置 12B・重複なし)。
+		struct PositionKey final
+		{
+			uint32_t x, y, z;
+			bool operator==(const PositionKey&) const noexcept = default;
+		};
+		struct PositionKeyHash final
+		{
+			size_t operator()(const PositionKey& key) const noexcept
+			{
+				return (static_cast<size_t>(key.x) * 0x9E3779B1u) ^ (static_cast<size_t>(key.y) * 0x85EBCA77u)
+					^ (static_cast<size_t>(key.z) * 0xC2B2AE3Du);
+			}
+		};
+		std::unordered_map<PositionKey, uint32_t, PositionKeyHash> weld{};
+		weld.reserve(mesh.vertices.size());
+		std::vector<uint32_t> remap(mesh.vertices.size());
+		for (size_t v{ 0 }; v < mesh.vertices.size(); ++v)
+		{
+			PositionKey key{};
+			std::memcpy(&key, mesh.vertices[v].position, sizeof(key));
+			const auto [it, inserted]{ weld.emplace(key, static_cast<uint32_t>(mesh.complexPositions.size())) };
+			if (inserted)
+			{
+				mesh.complexPositions.push_back(CollisionHullPoint{
+					mesh.vertices[v].position[0], mesh.vertices[v].position[1], mesh.vertices[v].position[2] });
+			}
+			remap[v] = it->second;
+		}
+		mesh.complexIndices.reserve(mesh.indices.size());
+		for (size_t i{ 0 }; i + 2 < mesh.indices.size(); i += 3)
+		{
+			const uint32_t i0{ remap[mesh.indices[i]] };
+			const uint32_t i1{ remap[mesh.indices[i + 1]] };
+			const uint32_t i2{ remap[mesh.indices[i + 2]] };
+			if (i0 == i1 || i1 == i2 || i2 == i0)
+			{
+				continue; // weld で潰れた縮退三角形は物理に不要
+			}
+			mesh.complexIndices.push_back(i0);
+			mesh.complexIndices.push_back(i1);
+			mesh.complexIndices.push_back(i2);
+		}
 	}
 
 	namespace
 	{
-		/** bulk チャンクを要素数ぶんの POD 配列へ読む(サイズ検証込み)。 */
+		/** bulk チャンクのバイト列を読み、要素数ぶんの型付き span を開く(サイズ検証込み・コピー無し)。 */
 		template<class T>
-		[[nodiscard]] bool ReadBulkArray(const char8_t* path, const AssetFileHeader& header,
-			uint32_t chunkIndex, uint32_t count, std::vector<T>& out)
+		[[nodiscard]] bool ReadBulkSpan(const char8_t* path, const AssetFileHeader& header,
+			uint32_t chunkIndex, uint32_t count, std::vector<std::byte>& storage, Span<const T>& outSpan)
 		{
-			out.clear();
+			storage.clear();
+			outSpan = {};
 			if (count == 0)
 			{
 				return true;
 			}
-			std::vector<std::byte> bytes{};
 			if (chunkIndex >= header.bulkChunks.size()
-				|| !ReadAssetBulkChunk(path, header.bulkChunks[chunkIndex], bytes)
-				|| bytes.size() < static_cast<size_t>(count) * sizeof(T))
+				|| !ReadAssetBulkChunk(path, header.bulkChunks[chunkIndex], storage)
+				|| storage.size() < static_cast<size_t>(count) * sizeof(T))
 			{
 				return false;
 			}
-			out.resize(count);
-			std::memcpy(out.data(), bytes.data(), static_cast<size_t>(count) * sizeof(T));
+			outSpan = Span<const T>{ reinterpret_cast<const T*>(storage.data()), count };
 			return true;
 		}
 	}
 
-	bool ReadMeshAssetFile(const char8_t* path, RenderMeshData& outMesh)
+	namespace
 	{
+		// 検証と view 構築の一本化(payloadBlob は outMesh が所有済み前提。読み・検証の真実はここ 1 本)。
+		[[nodiscard]] bool OpenMeshPayload(
+			const AssetFileHeader& header, const char8_t* path, LoadedRenderMesh& outMesh)
+		{
+			// version 不一致(レイアウト変更/旧形式)は Open 失敗 = 元ソース(FBX)からの再 import 対象。
+			const std::optional<ProductBlobView> blob{ ProductBlobView::Open<MeshProduct>(
+				Span<const std::byte>{ outMesh.payloadBlob.data(), outMesh.payloadBlob.size() },
+				ProductTraits<MeshProduct>::kVersion) };
+			if (!blob)
+			{
+				return false;
+			}
+			const MeshProduct& product{ blob->Root<MeshProduct>() };
+			if (product.vertexStride != sizeof(StaticMeshVertex))
+			{
+				return false; // 頂点レイアウト契約が違う
+			}
+			RenderMeshView& view{ outMesh.view };
+			view.boundsMin = Vector3f{ product.boundsMinX, product.boundsMinY, product.boundsMinZ };
+			view.boundsMax = Vector3f{ product.boundsMaxX, product.boundsMaxY, product.boundsMaxZ };
+
+			// メタ span は payload blob 内を直接指す(payloadBlob は out が保持=view より長生き)。
+			view.subMeshes = blob->Resolve(product.subMeshes);
+			view.meshletLods = blob->Resolve(product.meshletLods);
+			view.defaultMaterials = blob->Resolve(product.defaultMaterials);
+			view.collisionHulls = blob->Resolve(product.collisionHulls);
+			view.collisionHullPoints = blob->Resolve(product.collisionHullPoints);
+			view.collisionHullIndices = blob->Resolve(product.collisionHullIndices);
+			view.collisionFlags = product.collisionFlags;
+
+			if (!ReadBulkSpan(path, header, product.vertexChunk, product.vertexCount, outMesh.bulk[0], view.vertices)
+				|| !ReadBulkSpan(path, header, product.indexChunk, product.indexCount, outMesh.bulk[1], view.indices))
+			{
+				return false;
+			}
+			// meshlet 群(空 = レガシー描画へフォールバック。cull info は DAG 無しなら空)。
+			if (!ReadBulkSpan(path, header, product.meshletChunk, product.meshletCount, outMesh.bulk[2], view.meshlets)
+				|| !ReadBulkSpan(path, header, product.meshletVertexChunk, product.meshletVertexCount, outMesh.bulk[3], view.meshletVertices)
+				|| !ReadBulkSpan(path, header, product.meshletTriangleChunk, product.meshletTriangleCount, outMesh.bulk[4], view.meshletTriangles)
+				|| !ReadBulkSpan(path, header, product.meshletCullInfoChunk, product.meshletCullInfoCount, outMesh.bulk[5], view.meshletCullInfo))
+			{
+				return false;
+			}
+			// complex コリジョン(UseComplexAsSimple のときだけ非空。evict 対象外の常駐チャンク)。
+			if (!ReadBulkSpan(path, header, product.complexPositionChunk, product.complexPositionCount, outMesh.bulk[6], view.complexPositions)
+				|| !ReadBulkSpan(path, header, product.complexIndexChunk, product.complexIndexCount, outMesh.bulk[7], view.complexIndices))
+			{
+				return false;
+			}
+			return true;
+		}
+	}
+
+	bool ReadMeshAsset(
+		const AssetFileHeader& header, const Span<const std::byte> payload, const char8_t* path,
+		LoadedRenderMesh& outMesh)
+	{
+		outMesh = LoadedRenderMesh{};
+		if (header.assetTypeId != kStaticMeshAssetTypeId)
+		{
+			return false;
+		}
+		// payload は呼び出し側の一時(ResourceManager が Serialize 後に解放)なので所有コピーする
+		// (view が blob 内を直接指すため。コピー 1 回はファイル再読込より安い)。
+		outMesh.payloadBlob.assign(payload.begin(), payload.end());
+		return OpenMeshPayload(header, path, outMesh);
+	}
+
+	bool ReadMeshAssetFile(const char8_t* path, LoadedRenderMesh& outMesh)
+	{
+		outMesh = LoadedRenderMesh{};
 		std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path) };
 		if (!header || header->assetTypeId != kStaticMeshAssetTypeId)
 		{
 			return false;
 		}
-
-		std::vector<std::byte> payload{};
-		if (!ReadAssetPayload(path, *header, payload))
+		if (!ReadAssetPayload(path, *header, outMesh.payloadBlob))
 		{
 			return false;
 		}
+		return OpenMeshPayload(*header, path, outMesh);
+	}
 
-		// version 不一致(レイアウト変更/旧形式)は Open 失敗 = 元ソース(FBX)からの再 import 対象。
-		const std::optional<ProductBlobView> view{ ProductBlobView::Open<MeshProduct>(
-			Span<const std::byte>{ payload.data(), payload.size() }, ProductTraits<MeshProduct>::kVersion) };
-		if (!view)
+	bool ReadMeshAssetFile(const char8_t* path, RenderMeshData& outMesh)
+	{
+		// view 読みの上のコピー実装(読み・検証の真実は 1 本に保つ)。cook/テスト/選別ツール用。
+		LoadedRenderMesh loaded{};
+		if (!ReadMeshAssetFile(path, loaded))
 		{
 			return false;
 		}
-		const MeshProduct& product{ view->Root<MeshProduct>() };
-		if (product.vertexStride != sizeof(StaticMeshVertex))
-		{
-			return false; // 頂点レイアウト契約が違う
-		}
-		outMesh.boundsMin = Vector3f{ product.boundsMinX, product.boundsMinY, product.boundsMinZ };
-		outMesh.boundsMax = Vector3f{ product.boundsMaxX, product.boundsMaxY, product.boundsMaxZ };
-
-		const Span<const StaticMeshSubMesh> subMeshes{ view->Resolve(product.subMeshes) };
-		outMesh.subMeshes.assign(subMeshes.begin(), subMeshes.end());
-		const Span<const StaticMeshMeshletLod> meshletLods{ view->Resolve(product.meshletLods) };
-		outMesh.meshletLods.assign(meshletLods.begin(), meshletLods.end());
-		const Span<const Guid> defaultMaterials{ view->Resolve(product.defaultMaterials) };
-		outMesh.defaultMaterials.assign(defaultMaterials.begin(), defaultMaterials.end());
-
-		if (!ReadBulkArray(path, *header, product.vertexChunk, product.vertexCount, outMesh.vertices)
-			|| !ReadBulkArray(path, *header, product.indexChunk, product.indexCount, outMesh.indices))
-		{
-			return false;
-		}
-		// meshlet 群(空 = レガシー描画へフォールバック。cull info は DAG 無しなら空)。
-		if (!ReadBulkArray(path, *header, product.meshletChunk, product.meshletCount, outMesh.meshlets)
-			|| !ReadBulkArray(path, *header, product.meshletVertexChunk, product.meshletVertexCount, outMesh.meshletVertices)
-			|| !ReadBulkArray(path, *header, product.meshletTriangleChunk, product.meshletTriangleCount, outMesh.meshletTriangles)
-			|| !ReadBulkArray(path, *header, product.meshletCullInfoChunk, product.meshletCullInfoCount, outMesh.meshletCullInfo))
-		{
-			return false;
-		}
+		const RenderMeshView& view{ loaded.view };
+		outMesh.vertices.assign(view.vertices.begin(), view.vertices.end());
+		outMesh.indices.assign(view.indices.begin(), view.indices.end());
+		outMesh.subMeshes.assign(view.subMeshes.begin(), view.subMeshes.end());
+		outMesh.boundsMin = view.boundsMin;
+		outMesh.boundsMax = view.boundsMax;
+		outMesh.meshlets.assign(view.meshlets.begin(), view.meshlets.end());
+		outMesh.meshletVertices.assign(view.meshletVertices.begin(), view.meshletVertices.end());
+		outMesh.meshletTriangles.assign(view.meshletTriangles.begin(), view.meshletTriangles.end());
+		outMesh.meshletLods.assign(view.meshletLods.begin(), view.meshletLods.end());
+		outMesh.meshletCullInfo.assign(view.meshletCullInfo.begin(), view.meshletCullInfo.end());
+		outMesh.defaultMaterials.assign(view.defaultMaterials.begin(), view.defaultMaterials.end());
+		outMesh.collisionHulls.assign(view.collisionHulls.begin(), view.collisionHulls.end());
+		outMesh.collisionHullPoints.assign(view.collisionHullPoints.begin(), view.collisionHullPoints.end());
+		outMesh.collisionHullIndices.assign(view.collisionHullIndices.begin(), view.collisionHullIndices.end());
+		outMesh.collisionFlags = view.collisionFlags;
+		outMesh.complexPositions.assign(view.complexPositions.begin(), view.complexPositions.end());
+		outMesh.complexIndices.assign(view.complexIndices.begin(), view.complexIndices.end());
 		return true;
 	}
 }

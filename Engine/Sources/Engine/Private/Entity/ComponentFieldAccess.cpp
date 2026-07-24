@@ -122,6 +122,25 @@ namespace zen
 		return FindComponentPolymorphic(*entity, *type) != nullptr;
 	}
 
+	uint32_t GetComponentTypeIds(World& world, EntityId entityId, uint32_t* outTypeIds, uint32_t capacity)
+	{
+		Entity* entity{ world.GetEntity(entityId) };
+		if (entity == nullptr)
+		{
+			return 0;
+		}
+		uint32_t count{ 0 };
+		entity->ForEachComponent([&](EntityComponent& component)
+			{
+				if (outTypeIds != nullptr && count < capacity)
+				{
+					outTypeIds[count] = component.GetTypeInfo().GetTypeId();
+				}
+				++count;
+			});
+		return count;
+	}
+
 	bool ReadComponentField(
 		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId, void* outValue, uint32_t valueSize)
 	{

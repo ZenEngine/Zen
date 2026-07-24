@@ -18,6 +18,7 @@
 import ZnShaders.Scene.PerView;
 import ZnShaders.Scene.MeshVertex;
 import ZnShaders.Core.Math;
+import ZnShaders.Core.Sampling; // SampleGgxVndf / SmithG1 / BuildOrthonormalBasis(正典)
 import ZnShaders.Core.View;
 import ZnShaders.Core.Color;
 import ZnShaders.Shading.Brdf;
@@ -88,16 +89,8 @@ float2 RandFloat2(inout uint state)
 }
 
 // ===== 幾何ユーティリティ =====
-
-// 法線から正規直交基底(branchless)。
-void BuildBasis(float3 n, out float3 t, out float3 b)
-{
-    const float s = (n.z >= 0.0) ? 1.0 : -1.0;
-    const float a = -1.0 / (s + n.z);
-    const float m = n.x * n.y * a;
-    t = float3(1.0 + s * n.x * n.x * a, s * m, -s * n.x);
-    b = float3(m, s + n.y * n.y * a, -n.y);
-}
+// 正規直交基底(BuildOrthonormalBasis)/ GGX VNDF(SampleGgxVndf/SmithG1)は
+// ZnShaders.Core.Sampling(正典)を使う。
 
 // cosine 半球サンプル(接空間 +Z 上)。pdf = cosθ/π。
 float3 SampleCosineHemisphere(float2 u)
@@ -105,30 +98,6 @@ float3 SampleCosineHemisphere(float2 u)
     const float r = sqrt(u.x);
     const float phi = TWO_PI * u.y;
     return float3(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1.0 - u.x)));
-}
-
-// GGX VNDF サンプル(可視法線分布。接空間 +Z 上、v は視線)。返り値はハーフベクトル。
-float3 SampleGgxVndf(float3 v, float alpha, float2 u)
-{
-    const float3 vh = normalize(float3(alpha * v.x, alpha * v.y, v.z));
-    const float lenSq = vh.x * vh.x + vh.y * vh.y;
-    const float3 t1 = (lenSq > 1e-12) ? float3(-vh.y, vh.x, 0.0) * rsqrt(lenSq) : float3(1.0, 0.0, 0.0);
-    const float3 t2 = cross(vh, t1);
-    const float r = sqrt(u.x);
-    const float phi = TWO_PI * u.y;
-    const float p1 = r * cos(phi);
-    float p2 = r * sin(phi);
-    const float s = 0.5 * (1.0 + vh.z);
-    p2 = (1.0 - s) * sqrt(max(0.0, 1.0 - p1 * p1)) + s * p2;
-    const float3 nh = p1 * t1 + p2 * t2 + sqrt(max(0.0, 1.0 - p1 * p1 - p2 * p2)) * vh;
-    return normalize(float3(alpha * nh.x, alpha * nh.y, max(0.0, nh.z)));
-}
-
-// Smith GGX の単方向マスキング G1(VNDF の pdf 用)。
-float SmithG1(float alpha, float nDotV)
-{
-    const float a2 = alpha * alpha;
-    return 2.0 * nDotV / (nDotV + sqrt(a2 + (1.0 - a2) * nDotV * nDotV));
 }
 
 // パワーヒューリスティック(β=2)。
@@ -145,7 +114,7 @@ float3 SampleCone(float3 axis, float cosThetaMax, float2 u)
     const float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
     const float phi = TWO_PI * u.y;
     float3 t, b;
-    BuildBasis(axis, t, b);
+    BuildOrthonormalBasis(axis, t, b);
     return normalize(t * (sinTheta * cos(phi)) + b * (sinTheta * sin(phi)) + axis * cosTheta);
 }
 
@@ -339,7 +308,7 @@ float3 BsdfEval(BsdfContext c, float3 n, float3 v, float3 l)
 float3 SampleBsdf(BsdfContext c, float3 n, float3 v, inout uint rng, out float outPdf)
 {
     float3 t, b;
-    BuildBasis(n, t, b);
+    BuildOrthonormalBasis(n, t, b);
     const float3 vLocal = float3(dot(v, t), dot(v, b), dot(v, n));
 
     float3 lLocal;

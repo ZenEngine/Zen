@@ -6,8 +6,10 @@
 #include <ZnCore/Profiling/Profiler.h>
 #include <ZnCore/Misc/CommandLine.h>
 #include <ZnCore/Misc/Paths.h>
+#include <ZnCore/Math/MathUtility.h> // Math::DegreesToRadians / RadiansToDegrees(正典)
 #include <ZnRhi/Rhi.h>
 #include <ZnUi/UiApplication.h>
+#include <ZnAppCore/PlatformBase/PlatformBaseWindow.h> // WindowCreateInfo(offscreen 指定)
 #include <ZnUi/UiRenderer.h>
 #include <ZnUi/UiSystem.h>
 #include <ZnInput/InputSystem.h>
@@ -19,7 +21,6 @@
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/SkyAtmosphereFeature.h> // --devsky(スタンドアロンの空/太陽)
-#include "MeshPreviewHost.h" // アセットプレビュー窓(第 2 OS ウィンドウ)の自己完結ホスト
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
 #include <cstdlib>
 #include <string>
@@ -29,6 +30,7 @@
 #include <ZnEngine/Scripting/ScriptComponentSink.h>
 #include <ZnScripting/ScriptHost.h>
 #include <ZnRenderCore/DebugDraw.h>
+#include <ZnRenderCore/TransformGizmo.h>
 #include <ZnRenderIntegration/DevContent.h>
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
@@ -36,9 +38,9 @@
 #include <ZnEngine/ViewportContext.h>
 #include <ZnEngine/IViewportClient.h>
 #include <ZnEngine/GameCamera.h> // ResolveActiveCamera(アクティブ CameraComponent → CameraState)
+#include <ZnEngine/Entity/WorldClone.h> // CloneWorld(EditorWorld → GameWorld の深いコピー)
 #include <ZnCore/Containers/Span.h>
-#include <ZnCore/Strings/String.h> // AsChar(camera.set の数値パース)
-#include <charconv>
+#include <ZnCore/Strings/StringParse.h> // ParseFloatOr(camera.set 等のコンソール引数パースの正典)
 #include <cstddef>
 #include <cstring>
 #include <cmath>
@@ -63,38 +65,6 @@ namespace zen
 		// ゲームカメラ(アクティブ CameraComponent)⇄ 自由カメラ の切替。console: camera.game。
 		// Tick がこれを見て、メインビューポートの CameraState 供給元を切り替える。
 		bool g_useGameCamera{ false };
-
-		// camera.set.ue の水平FOV→垂直FOV変換に使う、現在ビューポートのアスペクト取得用。
-		ViewportContextRegistry* g_consoleViewportRegistry{ nullptr };
-		ViewportId g_consoleViewportId{};
-
-		[[nodiscard]] float ConsoleViewportAspect()
-		{
-			if (g_consoleViewportRegistry != nullptr)
-			{
-				if (const ViewportContext* ctx{ g_consoleViewportRegistry->get(g_consoleViewportId) })
-				{
-					const uint32_t w{ ctx->GetViewport().Width() };
-					const uint32_t h{ ctx->GetViewport().Height() };
-					if (w > 0 && h > 0)
-					{
-						return static_cast<float>(w) / static_cast<float>(h);
-					}
-				}
-			}
-			return 16.0f / 9.0f; // フォールバック(未初期化 / サイズ未確定)
-		}
-
-		[[nodiscard]] float ParseFloatOr(StringView text, float fallback)
-		{
-			float value{ fallback };
-			const char* first{ AsChar(text.data()) };
-			const auto result{ std::from_chars(first, first + text.size(), value) };
-			return (result.ec == std::errc{}) ? value : fallback;
-		}
-
-		constexpr float kDegToRad{ 3.14159265358979323846f / 180.0f };
-		constexpr float kRadToDeg{ 180.0f / 3.14159265358979323846f };
 
 		// camera.set x y z [yawDeg pitchDeg] [fovDeg] — 省略した成分は現在値を維持する。
 		zen::ConsoleCommand g_cmdCameraSet{
@@ -121,16 +91,16 @@ namespace zen
 					ParseFloatOr(args[1], position.GetY()), ParseFloatOr(args[2], position.GetZ()) };
 				if (args.size() >= 5)
 				{
-					yaw = ParseFloatOr(args[3], yaw * kRadToDeg) * kDegToRad;
-					pitch = ParseFloatOr(args[4], pitch * kRadToDeg) * kDegToRad;
+					yaw = Math::DegreesToRadians(ParseFloatOr(args[3], Math::RadiansToDegrees(yaw)));
+					pitch = Math::DegreesToRadians(ParseFloatOr(args[4], Math::RadiansToDegrees(pitch)));
 				}
 				if (args.size() >= 6)
 				{
-					fov = ParseFloatOr(args[5], fov * kRadToDeg) * kDegToRad;
+					fov = Math::DegreesToRadians(ParseFloatOr(args[5], Math::RadiansToDegrees(fov)));
 				}
 				g_consoleViewportClient->SetCameraPose(position, yaw, pitch, fov);
 				ZEN_LOG(LogEngineLoop, Info, u8"[camera.set] pos=({X},{Y},{Z}) yaw={Yaw} pitch={Pitch} fov={Fov}",
-					position.GetX(), position.GetY(), position.GetZ(), yaw * kRadToDeg, pitch * kRadToDeg, fov * kRadToDeg);
+					position.GetX(), position.GetY(), position.GetZ(), Math::RadiansToDegrees(yaw), Math::RadiansToDegrees(pitch), Math::RadiansToDegrees(fov));
 			}
 		};
 
@@ -163,7 +133,7 @@ namespace zen
 				}
 				ZEN_LOG(LogEngineLoop, Info, u8"[camera.get] camera.set {X} {Y} {Z} {Yaw} {Pitch} {Fov}",
 					position.GetX(), position.GetY(), position.GetZ(),
-					yaw * kRadToDeg, pitch * kRadToDeg, fov * kRadToDeg);
+					Math::RadiansToDegrees(yaw), Math::RadiansToDegrees(pitch), Math::RadiansToDegrees(fov));
 			}
 		};
 
@@ -185,77 +155,36 @@ namespace zen
 			}
 		};
 
-		// camera.set.ue X Y Z [hFovDeg] — UE の Location(cm・Z-up・左手)と水平FOV(度)を受け、Zen 座標系
-		// (m・Y-up・右手)と垂直FOV へ変換して設定する(UE との A-B 比較用)。回転は現在値を維持する
-		// (向きは手動で合わせる想定)。位置: Zen=(UE.Y, UE.Z, -UE.X)/100、vFov=2*atan(tan(hFov/2)/aspect)。
-		zen::ConsoleCommand g_cmdCameraSetUe{
-			u8"camera.set.ue",
-			u8"UE の位置とFOVで設定(A-B比較用)。 camera.set.ue X Y Z [hFovDeg](UE単位: cm/水平FOV度)",
+		// viewport.grid — メインビューポートの床グリッド表示切替。真実は per-view 設定
+		// (RenderViewSettings.showGrid)のみ。エディタの Viewport メニューがこのコマンドを送る
+		// (コンソールからも直接叩ける)。
+		ViewportContextRegistry* g_consoleViewports{ nullptr };
+		ViewportId g_consoleMainViewportId{};
+		zen::ConsoleCommand g_cmdViewportGrid{
+			u8"viewport.grid",
+			u8"床グリッド表示を切替。 viewport.grid [0|1](省略でトグル)",
 			[](Span<const StringView> args)
 			{
-				if (g_consoleViewportClient == nullptr)
+				ViewportContext* context{ g_consoleViewports != nullptr
+					? g_consoleViewports->get(g_consoleMainViewportId) : nullptr };
+				if (context == nullptr)
 				{
-					ZEN_LOG(LogEngineLoop, Warning, u8"[camera.set.ue] ビューポート未初期化");
+					ZEN_LOG(LogEngineLoop, Warning, u8"[viewport.grid] ビューポート未初期化");
 					return;
 				}
-				if (args.size() < 3)
-				{
-					ZEN_LOG(LogEngineLoop, Warning, u8"[camera.set.ue] 引数不足。 camera.set.ue X Y Z [hFovDeg]");
-					return;
-				}
-				Vector3f curPos{};
-				float yaw{ 0.0f };
-				float pitch{ 0.0f };
-				float fov{ 0.0f };
-				(void)g_consoleViewportClient->GetCameraPose(curPos, yaw, pitch, fov); // 回転/FOV は現在値を維持
-
-				// UE Location(cm, Z-up, 左手) → Zen(m, Y-up, 右手)。
-				const float ueX{ ParseFloatOr(args[0], 0.0f) };
-				const float ueY{ ParseFloatOr(args[1], 0.0f) };
-				const float ueZ{ ParseFloatOr(args[2], 0.0f) };
-				const Vector3f position{ ueY * 0.01f, ueZ * 0.01f, -ueX * 0.01f };
-
-				// UE 水平FOV(度) → Zen 垂直FOV(省略時は現在値のまま)。
-				const float aspect{ ConsoleViewportAspect() };
-				if (args.size() >= 4)
-				{
-					const float hFovDeg{ ParseFloatOr(args[3], 90.0f) };
-					fov = 2.0f * std::atan(std::tan(0.5f * hFovDeg * kDegToRad) / aspect);
-				}
-
-				g_consoleViewportClient->SetCameraPose(position, yaw, pitch, fov);
-				ZEN_LOG(LogEngineLoop, Info,
-					u8"[camera.set.ue] Zen pos=({X},{Y},{Z}) vFov={Fov} (aspect={A})",
-					position.GetX(), position.GetY(), position.GetZ(), fov * kRadToDeg, aspect);
+				const bool show{ args.size() >= 1
+					? (ParseFloatOr(args[0], 1.0f) != 0.0f) : !context->Settings().showGrid };
+				context->Settings().showGrid = show;
+				ZEN_LOG(LogEngineLoop, Info, u8"[viewport.grid] {State}", show ? u8"ON" : u8"OFF");
 			}
 		};
 
-		// camera.get.ue — 現在の視点を UE の Location(cm)と水平FOV(度)へ変換して出力(UE へ貼る用)。
-		zen::ConsoleCommand g_cmdCameraGetUe{
-			u8"camera.get.ue",
-			u8"現在の視点を UE パラメータ(Location cm / 水平FOV度)で出力",
-			[](Span<const StringView>)
-			{
-				Vector3f pos{};
-				float yaw{ 0.0f };
-				float pitch{ 0.0f };
-				float fov{ 0.0f };
-				if (g_consoleViewportClient == nullptr || !g_consoleViewportClient->GetCameraPose(pos, yaw, pitch, fov))
-				{
-					ZEN_LOG(LogEngineLoop, Warning, u8"[camera.get.ue] 視点を取得できません");
-					return;
-				}
-				// Zen(m, Y-up, 右手) → UE(cm, Z-up, 左手): UE=(-Zen.z, Zen.x, Zen.y)*100。
-				const float ueX{ -pos.GetZ() * 100.0f };
-				const float ueY{ pos.GetX() * 100.0f };
-				const float ueZ{ pos.GetY() * 100.0f };
-				const float aspect{ ConsoleViewportAspect() };
-				const float hFovDeg{ 2.0f * std::atan(std::tan(0.5f * fov) * aspect) * kRadToDeg };
-				ZEN_LOG(LogEngineLoop, Info,
-					u8"[camera.get.ue] Location=({X}, {Y}, {Z}) hFov={F}",
-					ueX, ueY, ueZ, hFovDeg);
-			}
-		};
+
+		// フレームレート上限(0=無制限)。**ペーシングの単一の決定点**で、既定の vsync OFF(r.vsync)と対。
+		// vsync は窓ごとの Present に紐づくため、ウィンドウが増えると vblank 待ちが直列化してフレーム
+		// レートが落ちる。ループに 1 つのリミッタなら窓数に依存しない。
+		CVarInt GCVarMaxFps{ u8"r.MaxFPS", 120,
+			u8"フレームレート上限(0=無制限)。ペーシングはこれが担う(r.vsync は既定 OFF)" };
 
 		// デバッグ用: TaskGroup/ParallelFor を fork せず呼び出しスレッドで inline 実行する
 		// (データ競合の切り分け・決定的な再現用。tick 並列/collect 並列/並列記録が一括で単一スレッド化)。
@@ -310,30 +239,85 @@ namespace zen
 		_viewportClient = std::move(client);
 	}
 
-	void EngineLoop::SetPreviewViewportClientFactory(std::function<std::unique_ptr<IViewportClient>()> factory)
+	void EngineLoop::RegisterWorldSubsystems(World& world)
 	{
-		_previewClientFactory = std::move(factory);
+		// 標準 per-world セット。**render を最初に Register**(破棄は登録の逆順=render が最後に死ぬ。
+		// physics/anim/script の書き戻しが参照する binding が生存する)。
+		world.Subsystems().Register<WorldRenderAttachment>(*_renderSystem, *_resourceManager);
+		world.Subsystems().Register<WorldPhysicsAttachment>(&_tickScheduler);
+		world.Subsystems().Register<WorldAnimationAttachment>(&_tickScheduler, *_resourceManager);
 	}
 
-	void EngineLoop::RequestMeshPreviewOpen(const Guid& meshGuid, const uint64_t requestId, const uint64_t sessionId)
+	void EngineLoop::InitializeWorldSubsystems(World& world)
 	{
-		if (_meshPreviewHost)
+		// 依存順に生成・初期化する(手書き detach は撤廃=Deinitialize が逆順)。
+		const bool ok{ world.Subsystems().Initialize() };
+		ZEN_ASSERT_MSG(ok, u8"per-world サブシステムの初期化に失敗(依存欠落/循環)");
+		(void)ok;
+
+		// 生成後の結線(グローバルサービス/コールバックの注入=インスタンスが存在してから)。
+		// DrawPacket 収集の並列化(チャンク分割)に使う TaskSystem を注入する(null なら逐次のまま)。
+		WorldRenderAttachment& render{ world.Subsystems().GetRequired<WorldRenderAttachment>() };
+		render.Scene().GetMeshFeature().SetTaskSystem(_taskSystem.get());
+		// Dynamic 剛体の transform 書き戻しを、この World の描画 binding へ push する
+		// (SyncEntity=唯一の更新起点。worldPtr を値捕捉=EditorWorld/GameWorld どちらでも寿命安全)。
+		World* worldPtr{ &world };
+		world.Subsystems().GetRequired<WorldPhysicsAttachment>().SetEntityMovedCallback(
+			[worldPtr](EntityId id)
+			{
+				if (Entity* entity{ worldPtr->GetEntity(id) })
+				{
+					GetWorldRenderAttachment(*worldPtr).Binding().SyncEntity(*entity, id);
+				}
+			});
+	}
+
+	void EngineLoop::EnterPlay()
+	{
+		if (_worldContext.IsPlaying())
 		{
-			_meshPreviewHost->RequestOpen(meshGuid, requestId, sessionId);
+			return;
 		}
-	}
-
-	void EngineLoop::RequestMeshPreviewClose()
-	{
-		if (_meshPreviewHost)
+		// EditorWorld を複製して GameWorld を作る(play が編集世界を汚さない)。以後 WorldContext.Active() は
+		// GameWorld を返し、Tick の描画/カメラ/skinned は自動でそちらを見る。
+		World& gameWorld{ _worldContext.CreateGameWorld() };
+		const std::vector<EntityIdRemap> remap{ CloneWorld(_worldContext.Editor(), gameWorld) };
+		// EditorWorld と同じ標準セット(sink は挟まない=scripts は下の interop 移送が担う)。
+		// dev の既定マテリアルは EditorWorld PreInit が global ResourceManager(固定 Guid)へ作成済み
+		// なので GameWorld で再作成しない(同一 Guid 二重 AddProcedural を避ける)。
+		RegisterWorldSubsystems(gameWorld);
+		InitializeWorldSubsystems(gameWorld);
+		gameWorld.Subsystems().BeginPlay();
+		// スクリプト(item 2): editor world のインスタンスを複製の game world へ移送する(remap で写像)。
+		// subsystems 起動後に呼ぶ=移送インスタンスの OnAttach が transform 等を正しく読める。
+		if (_scriptHost)
 		{
-			_meshPreviewHost->RequestClose();
+			_scriptHost->EnterPlay(gameWorld, remap);
 		}
+		g_useGameCamera = true; // play はゲームカメラ(アクティブ CameraComponent。無ければ自由カメラへフォールバック)
+		ZEN_LOG(LogEngineLoop, Info, u8"[play] GameWorld を生成して実行モードへ遷移");
 	}
 
-	void EngineLoop::SetMeshPreviewReadyCallback(std::function<void(uint64_t, uint64_t)> callback)
+	void EngineLoop::ExitPlay()
 	{
-		_meshPreviewReadyCallback = std::move(callback);
+		if (!_worldContext.IsPlaying())
+		{
+			return;
+		}
+		// スクリプト(item 2): game world がまだ生きているうちに editor world へ巻き戻す
+		// (game インスタンス破棄 → active world を editor へ戻し editor インスタンスを復元)。
+		if (_scriptHost)
+		{
+			_scriptHost->ExitPlay();
+		}
+		if (World* gameWorld{ _worldContext.Game() })
+		{
+			gameWorld->Subsystems().EndPlay();
+			gameWorld->Subsystems().Deinitialize(); // render/physics/anim を逆順破棄(device より先=ここで安全)
+		}
+		_worldContext.DestroyGameWorld(); // Active は EditorWorld へ戻る
+		g_useGameCamera = false;
+		ZEN_LOG(LogEngineLoop, Info, u8"[stop] GameWorld を破棄して編集モードへ遷移");
 	}
 
 
@@ -361,42 +345,12 @@ namespace zen
 		_resourceManager = std::make_unique<ResourceManager>();
 		RegisterEngineResourceTypes(*_resourceManager);
 
-		// アセットプレビュー窓(第 2 OS ウィンドウ)は自己完結ホストへ。PreInit 前に注入された factory/ready
-		// コールバックをここで引き渡す(以後 EngineLoop は汎用フック=ProcessRequests/UpdateAndDraw/EndFrame で駆動)。
-		_meshPreviewHost = std::make_unique<MeshPreviewHost>(*_renderSystem, *_resourceManager, _viewports);
-		_meshPreviewHost->SetClientFactory(std::move(_previewClientFactory));
-		_meshPreviewHost->SetReadyCallback(std::move(_meshPreviewReadyCallback));
-
 		// コンポーネント可視化(配置ギズモ)の標準セットを登録(明示登録。factory と同じ流儀)。
-		RegisterEngineVisualizers();
+		RegisterEngineVisualizers(*_resourceManager);
 
-		// World へ描画アスペクト一式(scene/bridge/binding)を添付する。内部の寿命順は添付物のメンバ順で
-		// 型として固定。取り外しは Shutdown が device より先に行う(World dtor の残存 check が契約を守る)。
-		WorldRenderAttachment& render{ _world.AttachWorldSubsystem(
-			std::make_unique<WorldRenderAttachment>(_world, *_renderSystem, *_resourceManager)) };
-		// DrawPacket 収集の並列化(チャンク分割)に使う TaskSystem を注入する(null なら逐次のまま)。
-		render.Scene().GetMeshFeature().SetTaskSystem(_taskSystem.get());
-
-		// dev の既定マテリアル(fallback)を用意(一時的 dev content。GPU 化はブリッジ経由)。
-		CreateDevMaterialContent(*_resourceManager, *_renderSystem, render.Bridge());
-
-		// World へ物理アスペクト(Jolt)を添付する。固定タイムステップは Update 位相
-		// (priority 100 = ゲームロジックの後)。Dynamic の transform 書き戻しは描画へ push する
-		// (SyncEntity = スクリプトの onEntityMutated と同じ唯一の更新起点)。
-		WorldPhysicsAttachment& physics{ _world.AttachWorldSubsystem(
-			std::make_unique<WorldPhysicsAttachment>(_world, &_tickScheduler)) };
-		physics.SetEntityMovedCallback([this](EntityId id)
-			{
-				if (Entity* entity{ _world.GetEntity(id) })
-				{
-					GetWorldRenderAttachment(_world).Binding().SyncEntity(*entity, id);
-				}
-			});
-
-		// World へアニメーションアスペクトを添付する(PreRender 位相でポーズ評価。
-		// 描画への palette/境界の受け渡しは下の UpdateSkinnedFrames が引く)。
-		(void)_world.AttachWorldSubsystem(
-			std::make_unique<WorldAnimationAttachment>(_world, &_tickScheduler, *_resourceManager));
+		// World の per-world サブシステム(描画/物理/アニメ)の標準セットを登録する(GameWorld と共通の
+		// ヘルパ=二重管理を避ける)。生成/初期化は下の InitializeWorldSubsystems(sink 登録の後)。
+		RegisterWorldSubsystems(_worldContext.Editor());
 
 		// エディタ/CLI から渡された --project=<dir> をプロジェクトルートに採用する。以後
 		// Paths::ProjectSavedDirectory() が {Project}/Saved を指す(RenderGraph ダンプ等の出力先が
@@ -408,7 +362,7 @@ namespace zen
 
 		// C# スクリプティングホスト(CoreCLR)。ZenManaged 未ビルド/ランタイム無しなら警告してスクリプト
 		// 無しで続行する(既存の起動を壊さない)。ゲームアセンブリは --scripts=<Game.dll の絶対パス>。
-		_scriptHost = std::make_unique<ScriptHost>(_world, _tickScheduler);
+		_scriptHost = std::make_unique<ScriptHost>(_worldContext.Editor(), _tickScheduler);
 		_scriptHost->SetResourceManager(*_resourceManager); // スクリプトのアセット API(AssetRef.Load/GetState)
 		{
 			ScriptHostDesc scriptDesc{};
@@ -422,14 +376,15 @@ namespace zen
 				// 既知の限界: ImGui(コンソール等)が入力をキャプチャ中の key-up は届かない(稀にスタック。
 				// 対策する場合は OnFocusChanged/キャプチャ開始で状態クリアを足す)。
 				UiApplication::GetInstance()->AddInputListener(&ScriptHost::InputListener());
-				// SceneSync からの結線口(未知型名→スクリプト routing)を World へ添付。
-				_world.AttachWorldSubsystem<ScriptComponentSink>(_scriptHost->CreateSink());
+				// SceneSync からの結線口(未知型名→スクリプト routing)を per-world サブシステムとして登録
+				// (生成済みインスタンス=ScriptHost 提供。生成/初期化は下の Subsystems().Initialize() で一括)。
+				_worldContext.Editor().Subsystems().RegisterInstance<ScriptComponentSink>(_scriptHost->CreateSink());
 				// スクリプトの transform 書き込みを描画へ push(binder の SyncEntity=既存の唯一の更新起点)。
 				_scriptHost->SetEntityMutatedCallback([this](EntityId id)
 					{
-						if (Entity* entity{ _world.GetEntity(id) })
+						if (Entity* entity{ _worldContext.Editor().GetEntity(id) })
 						{
-							GetWorldRenderAttachment(_world).Binding().SyncEntity(*entity, id);
+							GetWorldRenderAttachment(_worldContext.Editor()).Binding().SyncEntity(*entity, id);
 						}
 					});
 				// スクリプト型 schema(エディタ統合)は managed 側がゲームアセンブリの(再)ロードごとに
@@ -437,9 +392,18 @@ namespace zen
 			}
 			else
 			{
-				_scriptHost.reset(); // スクリプト無し運転(sink 未添付=applier は未知型を従来どおり skip)
+				_scriptHost.reset(); // スクリプト無し運転(sink 未登録=applier は未知型を従来どおり skip)
 			}
 		}
+
+		// 全 per-world サブシステムを依存順に生成・初期化し、TaskSystem 注入と physics→描画 push を
+		// 結線する(GameWorld と共通のヘルパ)。
+		InitializeWorldSubsystems(_worldContext.Editor());
+
+		WorldRenderAttachment& render{ _worldContext.Editor().Subsystems().GetRequired<WorldRenderAttachment>() };
+		// dev の既定マテリアル(fallback)を用意(一時的 dev content。GPU 化はブリッジ経由。
+		// EditorWorld のみ=global ResourceManager への固定 Guid 登録なので 1 回だけ)。
+		CreateDevMaterialContent(*_resourceManager, *_renderSystem, render.Bridge());
 
 		// World の中身(メッシュ/ライト)は SceneSync(エディタのレベル)から入る。スタンドアロン起動時は
 		// レベル未接続のため何も描かれない(意図どおり。dev 用の仮ライトは廃止=ライトはレベルに置く)。
@@ -487,12 +451,16 @@ namespace zen
 		ViewportContext* context{ _viewports.get(_mainViewportId) };
 		context->SetId(_mainViewportId);
 		context->SetScene(&render.Scene());
+		// パイプライン+view 状態を viewport 生成時に明示生成する(初回フレームから FindViewportPipeline が
+		// 成立=--pick-frame 等の「初回描画前は未生成」問題を消す)。
+		(void)_renderSystem->GetOrCreateViewportPipeline(static_cast<uint64_t>(_mainViewportId));
+		(void)_renderSystem->GetOrCreateViewState(static_cast<uint64_t>(_mainViewportId));
+		g_consoleViewports = &_viewports; // viewport.grid の対象(メインビューポートの per-view 設定)
+		g_consoleMainViewportId = _mainViewportId;
 
 		// 注入された client を id で context に疎結合し、ClientList に載せる。入力は ClientList を1つ登録。
 		// context は client の CameraState を参照する(RenderView は描画時に context が生成)。
 		// hit-test 矩形は毎フレーム draw item(UI layout 由来)で供給する(SetDrawItems)。
-		g_consoleViewportRegistry = &_viewports; // camera.set.ue のアスペクト参照
-		g_consoleViewportId = _mainViewportId;
 		if (_viewportClient)
 		{
 			_viewportClient->SetViewport(_mainViewportId);
@@ -508,7 +476,10 @@ namespace zen
 		// メインウィンドウ(最初のウィンドウで ImGui コンテキストも初期化される)。
 		// @TODO Remove: ウィンドウ生成は本来 Launcher 側。
 		_mainWindow = std::make_shared<UiWindow>();
-		UiApplication::GetInstance()->AddWindow(_mainWindow);
+		// エディタ埋め込み時(--embedded)は画面外に生成し、SetParent 前のトップレベル・フラッシュを防ぐ。
+		WindowCreateInfo mainWindowInfo{};
+		mainWindowInfo.offscreen = CommandLine::Get().HasOption(u8"embedded");
+		UiApplication::GetInstance()->AddWindow(_mainWindow, mainWindowInfo);
 
 		// ゲームUI(ZnUiCore)。ctor が入力リスナーを登録するため、viewport client(_clientList)より
 		// 先に生成する(配信順: ImGui → ゲームUI → カメラ。UIがヒットした入力をカメラへ漏らさない)。
@@ -543,8 +514,11 @@ namespace zen
 		if (CommandLine::Get().HasOption(u8"devpreview"))
 		{
 			_previewWorld = std::make_unique<World>();
-			WorldRenderAttachment& preview{ _previewWorld->AttachWorldSubsystem(
-				std::make_unique<WorldRenderAttachment>(*_previewWorld, *_renderSystem, *_resourceManager)) };
+			_previewWorld->Subsystems().Register<WorldRenderAttachment>(*_renderSystem, *_resourceManager);
+			const bool previewWorldSubsystemsInitialized{ _previewWorld->Subsystems().Initialize() };
+			ZEN_ASSERT_MSG(previewWorldSubsystemsInitialized, u8"プレビュー World サブシステムの初期化に失敗");
+			(void)previewWorldSubsystemsInitialized;
+			WorldRenderAttachment& preview{ _previewWorld->Subsystems().GetRequired<WorldRenderAttachment>() };
 			SkyAtmosphereParams previewSky{};
 			previewSky.sunDirection[0] = 0.696f; // 低い太陽(仰角 ~10°)=夕方寄りの空でメインと色が変わる
 			previewSky.sunDirection[1] = 0.174f;
@@ -619,6 +593,11 @@ namespace zen
 
 	void EngineLoop::Tick()
 	{
+		// フレームペーシングの起点。フレーム末の Wait() がここから 1/MaxFPS 秒の地点まで待つ。
+		const auto maxFps{ GCVarMaxFps.Get() };
+		_frameLimiter.SetRate(maxFps > 0 ? static_cast<uint32_t>(maxFps) : 0u);
+		_frameLimiter.Start();
+
 		if (_renderSystem)
 		{
 			_renderSystem->GetDevice().BeginFrame();
@@ -645,13 +624,6 @@ namespace zen
 		if (_resourceManager)
 		{
 			_resourceManager->PumpLoads();
-		}
-
-		// アセットプレビュー窓の pending 要求(open/close/mesh)を適用する(コンソール実行中=描画中や
-		// SceneSync ポンプ中に窓を触らないための遅延点)。
-		if (_meshPreviewHost)
-		{
-			_meshPreviewHost->ProcessRequests();
 		}
 
 		// FrameBegin: 外部入力の取り込み(エディタ等)。アップロード Flush 前=ここで積んだ GPU 転送は
@@ -695,7 +667,13 @@ namespace zen
 		// C#(Blueprint 相当)はカメラエンティティの transform を動かすだけ、ここはそれを読むだけ。
 		if (ViewportContext* mainContext{ _viewports.get(_mainViewportId) })
 		{
-			if (g_useGameCamera && ResolveActiveCamera(_world, _gameCamera))
+			// メインビューポートを Active World の描画シーンへ追従させる(play=GameWorld / 編集=EditorWorld)。
+			// scene 差し替えは毎フレームのポインタ更新のみ(pipeline/viewstate は viewport ID キーで再利用)。
+			if (WorldRenderAttachment* activeRender{ _worldContext.Active().Subsystems().Get<WorldRenderAttachment>() })
+			{
+				mainContext->SetScene(&activeRender->Scene());
+			}
+			if (g_useGameCamera && ResolveActiveCamera(_worldContext.Active(), _gameCamera))
 			{
 				mainContext->SetCamera(&_gameCamera);
 			}
@@ -777,15 +755,31 @@ namespace zen
 
 		// スキンメッシュの今フレーム状態を確定(ping-pong flip+palette+境界の push)。
 		// アニメ評価(PreRender tick)より後・描画(UiApplication::Tick)より前に 1 回。
-		if (WorldRenderAttachment* render{ _world.FindWorldSubsystem<WorldRenderAttachment>() })
+		if (WorldRenderAttachment* render{ _worldContext.Active().Subsystems().Get<WorldRenderAttachment>() })
 		{
 			render->Binding().UpdateSkinnedFrames(_frameCount,
-				_world.FindWorldSubsystem<WorldAnimationAttachment>());
+				_worldContext.Active().Subsystems().Get<WorldAnimationAttachment>());
 		}
 
 		// コンポーネント可視化(viz.Mode / viz.<型>): 登録済み visualizer が DebugDrawQueue へ発行する。
 		// 描画フラッシュ(UiApplication::Tick)より前・one-shot なので毎フレームここで積み直す。
-		WorldDebugVisualizer::Get().VisualizeWorld(_world);
+		// チャネル=この world のシーン(プレビュー等の他シーンのビューへ線が漏れない)。
+		{
+			WorldRenderAttachment* activeRender{
+				_worldContext.Active().Subsystems().Get<WorldRenderAttachment>() };
+			const DebugDrawChannelScope vizChannel{
+				activeRender != nullptr ? reinterpret_cast<uint64_t>(&activeRender->Scene()) : 0ull };
+			WorldDebugVisualizer::Get().VisualizeWorld(_worldContext.Active());
+		}
+
+		// ギズモの画面一定サイズ/ピック閾値をモニタDPIへ追従させる(ウィンドウを知るのはここ)。
+		if (_mainWindow)
+		{
+			if (PlatformBaseWindow* platformWindow{ _mainWindow->GetPlatformWindow() })
+			{
+				TransformGizmo::Get().SetDpiScale(platformWindow->GetDpiScale());
+			}
+		}
 
 		// ゲームUI: binding flush → layout → (dirty時のみ)paint。PreRender 後=ゲーム/エディタの
 		// UiState::Set が全て済んだ後、描画発行(UiApplication::Tick)の直前に UI 状態を確定する。
@@ -846,12 +840,6 @@ namespace zen
 			_clientList.SetDrawItems(itemSpan);
 		}
 
-		// アセットプレビュー窓: カメラ更新+ロード完了の反映(FocusOn)+全面 1 item の発行(自己完結ホスト)。
-		if (_meshPreviewHost)
-		{
-			_meshPreviewHost->UpdateAndDraw(deltaSeconds);
-		}
-
 		// OSメッセージのポンプと描画処理を実行。
 		UiApplication::GetInstance()->Tick();
 
@@ -863,15 +851,10 @@ namespace zen
 
 		// TAA velocity 用: prevTransform を現 transform へ追従(フレーム末に 1 回・ビュー数非依存)。
 		// ワールドの描画アスペクトのフレーム末処理(prevTransform 追従 + retire 済み旧 GPU 実体の破棄)。
-		if (WorldRenderAttachment* render{ _world.FindWorldSubsystem<WorldRenderAttachment>() })
+		if (WorldRenderAttachment* render{ _worldContext.Active().Subsystems().Get<WorldRenderAttachment>() })
 		{
 			render->EndFrame();
 		}
-		if (_meshPreviewHost)
-		{
-			_meshPreviewHost->EndFrame(); // プレビュー World の retire も毎フレーム前進(非表示中も安全)
-		}
-
 		// 参照ゼロになった非正本 Resource(CPU データ)の回収。
 		if (_resourceManager)
 		{
@@ -882,6 +865,15 @@ namespace zen
 		{
 			_renderSystem->GetDevice().EndFrame();
 		}
+
+		// フレームペーシング(r.MaxFPS)。vsync ではなくここで 1 回だけ待つので、ウィンドウが
+		// 何枚あってもペースは変わらない。フレームマークより前 = 待ち時間もフレーム時間に含める
+		// (stats.FPS が実際の表示レートを示す)。
+		{
+			ZEN_PROFILE_ZONE_NAMED("FrameLimiter");
+			_frameLimiter.Wait();
+		}
+
 		ZEN_PROFILE_FRAME_MARK(); // Engine/RHIのフレーム境界をTracyへ通知する。
 		++_frameCount;
 	}
@@ -918,6 +910,10 @@ namespace zen
 
 	void EngineLoop::Shutdown()
 	{
+		// play 中に stop せず終了した場合は先に GameWorld を畳む(サブシステムが Initialized のまま
+		// World dtor に入ると残存 check に当たるため)。ExitPlay は冪等(非 playing は no-op)。
+		ExitPlay();
+
 		// 最初に worker を静止させる(tick/収集ジョブが renderer/world 参照を持つため、リソース破棄より
 		// 先に全ジョブを join する)。Shutdown は冪等(ThreadPool 側 CAS ガード)なので dtor 経由の再実行も安全。
 		if (_taskSystem)
@@ -926,20 +922,11 @@ namespace zen
 			_taskSystem->Shutdown();
 		}
 
-		// スクリプトを World より先に畳む(managed が entity ハンドルを参照しているため)。
-		// sink(World 添付)→ ホストの順(sink はホストへの転送口なのでホストより先に外す)。
+		// スクリプトの managed 側を先に unload する(managed が entity ハンドル/transform を参照するため。
+		// OnDetach の SyncEntity は render がまだ生きているうちに走る)。sink/host の C++ 破棄は下で行う。
 		if (_scriptHost)
 		{
-			_world.DetachWorldSubsystem<ScriptComponentSink>();
 			_scriptHost->Shutdown();
-			_scriptHost.reset();
-		}
-
-		// プレビュー窓: listener(生ポインタ)を UiApplication 破棄前に外す(以後の通知防止。
-		// 窓/PreviewScene の破棄はホスト dtor=下の reset)。
-		if (_meshPreviewHost)
-		{
-			_meshPreviewHost->DetachInput();
 		}
 
 		// デバイスより先にUI側(スワップチェーン・リソースプール)を破棄する。
@@ -947,20 +934,21 @@ namespace zen
 		UiApplication::Shutdown();
 		_uiSystem.reset();
 		_mainWindow.reset();
-		// 物理アスペクトを World より先に外す(observer/tick の RAII 解除。剛体は GPU 非依存だが
-		// 描画 SyncEntity へのコールバックが render 添付を参照するため、render より先に畳む)。
-		_world.DetachWorldSubsystem<WorldAnimationAttachment>();
-		_world.DetachWorldSubsystem<WorldPhysicsAttachment>();
 
-		// GPU リソース所有者を device(RenderSystem 内)破棄前に解放する。
-		_meshPreviewHost.reset();  // プレビュー窓(PreviewScene の描画添付を ordered detach)
+		// GPU 参照を device(RenderSystem)破棄前に断つ: viewports → プレビュー窓 → editor world の
+		// per-world サブシステム。**Subsystems().Deinitialize() が初期化の逆順(sink→anim→physics→render)で
+		// 破棄=手書き detach 順を撤廃**。sink は _scriptHost の Impl(C++)をまだ参照するので reset より先。
+		g_consoleViewports = nullptr; // dangling 防止(コマンドは以後「未初期化」扱い)
 		_viewports.reset();        // ViewportContext 群(scene/deferred 参照を断つ)
-		// 描画アスペクト(binding→bridge→scene の順で死ぬ=添付物のメンバ順)を device より先に外す。
-		// 取り外し漏れは World dtor の残存 check が捕まえる(契約のコメント運用への逆戻り防止)。
-		_world.DetachWorldSubsystem<WorldRenderAttachment>();
+		_worldContext.Editor().Subsystems().Deinitialize();
+
+		// スクリプトホスト本体(C++ Impl)を破棄する(sink は上の Deinitialize で破棄済み)。
+		_scriptHost.reset();
+
+		// devpreview world(2 個目)も per-world サブシステムを畳んでから破棄する。
 		if (_previewWorld)
 		{
-			_previewWorld->DetachWorldSubsystem<WorldRenderAttachment>();
+			_previewWorld->Subsystems().Deinitialize();
 			_previewWorld.reset();
 		}
 		_resourceManager.reset();  // 所有アセット(CPU データ)を解放(参照が残る分は zombie で遅延)

@@ -45,7 +45,6 @@ namespace zen
 
 	VolumetricCloudsPass::VolumetricCloudsPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
 		: _device{ device }
-		, _history{ device, u8"CloudHistory", rhi::PipelineAccess::SrvPixel }
 	{
 		// ノイズベイク CS ×2(1 ファイル 2 エントリ)。
 		const auto makeComputePipeline = [&](const char* entryPoint, const char8_t* debugName)
@@ -133,7 +132,8 @@ namespace zen
 
 	RGTextureHandle VolumetricCloudsPass::AddPasses(RenderGraph& graph, const SkyAtmosphereParams& skyParams,
 		const DirectionalLightFeature* directionalLights, RenderView& view,
-		RGTextureHandle sceneDepth, RGTextureHandle sceneColor, uint32_t debugMode, uint32_t skyIrradianceShSrv)
+		RGTextureHandle sceneDepth, RGTextureHandle sceneColor, uint32_t debugMode, uint32_t skyIrradianceShSrv,
+		HistoryTexture& viewHistory)
 	{
 		// ベイク翌フレームからサンプル可能(終端 SRV 遷移がグラフ末尾のため。SkyLightFeature と同様)。
 		_readyForSampling = _noiseBaked;
@@ -335,7 +335,7 @@ namespace zen
 		// ---- 2) 時間蓄積: 再投影した履歴とブレンドし、履歴(cur)へ書く。 ----
 		// ジッタが常時アニメーションなので、蓄積がステップの縞とノイズを数フレームで消す
 		// (資料の temporal upscaling の第一段階。1/16 部分更新は次段)。
-		HistoryTexture& history{ _history }; // パイプライン = 1 viewport 専属なので単一
+		HistoryTexture& history{ viewHistory }; // view 状態(ViewportId 対応。RenderViewState)が所有
 		if (debugMode != 0)
 		{
 			history.Invalidate(); // デバッグ表示を履歴に混ぜない(毎フレーム無効化)

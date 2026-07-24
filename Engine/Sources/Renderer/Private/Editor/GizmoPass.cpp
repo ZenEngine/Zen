@@ -1,4 +1,7 @@
 #include "GizmoPass.h"
+#include "ZnCore/Math/Vector3.h"
+#include "ZnRenderCore/RenderGraph/RenderGraphHandle.h"
+#include "ZnRenderCore/RenderGraph/RenderGraphRegistry.h"
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/TransformGizmo.h>
@@ -6,7 +9,9 @@
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnCore/Math/MathUtility.h>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <vector>
 
@@ -19,7 +24,6 @@ namespace zen
 
 	namespace
 	{
-		constexpr float kPi{ 3.14159265358979323846f };
 		constexpr uint32_t kRadialSegments{ 14 };
 
 		// GPU 頂点(32B)。GizmoHandles.slang の Load3/Load(+12)/Load4(+16) と一致させること。
@@ -91,8 +95,8 @@ namespace zen
 			{
 				for (uint32_t i{ 0 }; i < kRadialSegments; ++i)
 				{
-					const float t0{ 2.0f * kPi * static_cast<float>(i) / kRadialSegments };
-					const float t1{ 2.0f * kPi * static_cast<float>(i + 1) / kRadialSegments };
+					const float t0{ 2.0f * Math::Pi * static_cast<float>(i) / kRadialSegments };
+					const float t1{ 2.0f * Math::Pi * static_cast<float>(i + 1) / kRadialSegments };
 					const Vector3f r0{ (basisU * std::cos(t0) + basisV * std::sin(t0)) * radius };
 					const Vector3f r1{ (basisU * std::cos(t1) + basisV * std::sin(t1)) * radius };
 					Quad(from + r0, to + r0, to + r1, from + r1, color, 0.0f); // 無陰影フラット
@@ -105,8 +109,8 @@ namespace zen
 			{
 				for (uint32_t i{ 0 }; i < kRadialSegments; ++i)
 				{
-					const float t0{ 2.0f * kPi * static_cast<float>(i) / kRadialSegments };
-					const float t1{ 2.0f * kPi * static_cast<float>(i + 1) / kRadialSegments };
+					const float t0{ 2.0f * Math::Pi * static_cast<float>(i) / kRadialSegments };
+					const float t1{ 2.0f * Math::Pi * static_cast<float>(i + 1) / kRadialSegments };
 					const Vector3f p0{ base + (basisU * std::cos(t0) + basisV * std::sin(t0)) * radius };
 					const Vector3f p1{ base + (basisU * std::cos(t1) + basisV * std::sin(t1)) * radius };
 					Triangle(p0, p1, apex, color, 0.0f); // 無陰影フラット
@@ -120,8 +124,8 @@ namespace zen
 			{
 				for (uint32_t i{ 0 }; i < segments; ++i)
 				{
-					const float t0{ 2.0f * kPi * static_cast<float>(i) / segments };
-					const float t1{ 2.0f * kPi * static_cast<float>(i + 1) / segments };
+					const float t0{ 2.0f * Math::Pi * static_cast<float>(i) / segments };
+					const float t1{ 2.0f * Math::Pi * static_cast<float>(i + 1) / segments };
 					Triangle(center,
 						center + (basisU * std::cos(t0) + basisV * std::sin(t0)) * radius,
 						center + (basisU * std::cos(t1) + basisV * std::sin(t1)) * radius,
@@ -135,8 +139,8 @@ namespace zen
 			{
 				for (uint32_t i{ 0 }; i < segments; ++i)
 				{
-					const float t0{ 2.0f * kPi * static_cast<float>(i) / segments };
-					const float t1{ 2.0f * kPi * static_cast<float>(i + 1) / segments };
+					const float t0{ 2.0f * Math::Pi * static_cast<float>(i) / segments };
+					const float t1{ 2.0f * Math::Pi * static_cast<float>(i + 1) / segments };
 					const Vector3f d0{ basisU * std::cos(t0) + basisV * std::sin(t0) };
 					const Vector3f d1{ basisU * std::cos(t1) + basisV * std::sin(t1) };
 					Quad(center + d0 * innerRadius, center + d0 * outerRadius,

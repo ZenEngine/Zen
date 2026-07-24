@@ -15,7 +15,7 @@ public enum ResourceKind : uint
 }
 
 /// <summary>
-/// スクリプト(<see cref="ZScript"/> 派生)の public フィールド/プロパティを **明示的に**
+/// スクリプト(<see cref="Component"/> 派生)の public フィールド/プロパティを **明示的に**
 /// エディタ露出 + シリアライズ対象にする(C++ の <c>ZNPROPERTY()</c> と同じ opt-in)。
 /// 付いていない public メンバは純ランタイム(engine から見えない=保存もされない)。
 /// 付与できるのは public のインスタンス フィールド、または public get/set プロパティ。
@@ -82,7 +82,7 @@ public readonly struct Material : IResourceType { public static ResourceKind Kin
 /// 型付き **soft** アセット参照(遅延ハンドル)。owner の依存閉包に**入らず**、<see cref="LoadAsync"/> で
 /// 明示ロードする(ストリーミング可)。UE の <c>TSoftObjectPtr</c> / Unity Addressables 相当。オーサリングの
 /// フィールドは基本これ(<c>[ZnProperty] public SoftResourceRef&lt;Prefab&gt; Boss;</c>)= ピッカー型が型パラメータで
-/// 決まり、<see cref="ZWorld.SpawnPrefab"/> 等が型で守れる。wire(ZTBS の {low,high})は型なし版と同一。
+/// 決まり、<see cref="World.SpawnPrefab"/> 等が型で守れる。wire(ZTBS の {low,high})は型なし版と同一。
 /// (常駐前提の hard 参照 <c>HardResourceRef&lt;T&gt;</c> は将来: cook 時に依存閉包へ取り込む経路とセットで追加。)
 /// </summary>
 public readonly struct SoftResourceRef<T> : IEquatable<SoftResourceRef<T>> where T : IResourceType

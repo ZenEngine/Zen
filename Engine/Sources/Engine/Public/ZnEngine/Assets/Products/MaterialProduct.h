@@ -26,7 +26,9 @@ namespace zen
 		Guid texture{};
 	};
 
-	ZNSTRUCT(Product)
+	// CsWriter: 書き手は C#(MaterialCooker → 生成 MaterialProductWriter)。span 要素
+	// (MaterialProductTexture)は root の参照から自動同梱される。
+	ZNSTRUCT(Product, CsWriter)
 	struct MaterialProduct final
 	{
 		/** 生成ソースのハッシュ(PSO 共有キー。同一グラフ構造 = 同一ハッシュ = PSO 共有)。 */

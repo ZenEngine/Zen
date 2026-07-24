@@ -57,7 +57,7 @@ namespace ZenEditor.SceneOutliner.Integration
         // 合成シーンを構築 → キャッシュ登録 → 開く。build と open→populate の所要を Output Log に出す。
         private async void RunStress(int count)
         {
-            _log.Log(LogLevel.Info, $"building {count:N0} entities…", "Stress", "Outliner");
+            _log.Log(LogLevel.Info, $"building {count:N0} entities…", "LogStress", "Outliner");
 
             var build = Stopwatch.StartNew();
             LevelAsset world = BuildStressScene(count);
@@ -76,7 +76,7 @@ namespace ZenEditor.SceneOutliner.Integration
                 open.Stop();
                 _log.Log(LogLevel.Info,
                     $"{count:N0} entities — build {build.ElapsedMilliseconds}ms, open+populate {open.ElapsedMilliseconds}ms",
-                    "Stress", "Outliner");
+                    "LogStress", "Outliner");
             }, DispatcherPriority.Background);
         }
 

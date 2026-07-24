@@ -52,11 +52,30 @@ public sealed class CppSchemaSourceGenerator : IIncrementalGenerator
                 .Select(static (file, cancellation) => (file.Path, Text: file.GetText(cancellation)?.ToString() ?? string.Empty))
                 .Collect();
 
-        context.RegisterSourceOutput(schemas, static (production, files) => Emit(production, files));
+        // ZenSchemaGenInternal=true のプロジェクトは生成型を internal にする(ZenEditor.Ipc 用。
+        // 複数プロジェクトが同じ schema から生成しても public 型の重複=CS0433 を起こさない)。
+        // ZenSchemaGenMessageInterface=<完全修飾名> のプロジェクトでは、生成 Reader にその
+        // インターフェース(CRTP・static abstract)の実装を付ける = 受信側が型パラメータだけで
+        // 登録できる(ZenEditor.Ipc の IZenIpcMessage)。空なら素の Reader のみ。
+        IncrementalValueProvider<(bool Internal, string MessageInterface)> options =
+            context.AnalyzerConfigOptionsProvider.Select(static (provider, _) =>
+            {
+                bool isInternal = provider.GlobalOptions.TryGetValue(
+                        "build_property.ZenSchemaGenInternal", out string? internalValue)
+                    && string.Equals(internalValue, "true", StringComparison.OrdinalIgnoreCase);
+                provider.GlobalOptions.TryGetValue(
+                    "build_property.ZenSchemaGenMessageInterface", out string? messageInterface);
+                return (isInternal, messageInterface ?? string.Empty);
+            });
+
+        context.RegisterSourceOutput(schemas.Combine(options),
+            static (production, input) => Emit(production, input.Left, input.Right.Internal, input.Right.MessageInterface));
     }
 
-    private static void Emit(SourceProductionContext production, ImmutableArray<(string Path, string Text)> files)
+    private static void Emit(SourceProductionContext production, ImmutableArray<(string Path, string Text)> files,
+        bool internalTypes, string messageInterface)
     {
+        string visibility = internalTypes ? "internal" : "public";
         if (files.IsEmpty)
         {
             production.ReportDiagnostic(Diagnostic.Create(MissingSchema, Location.None));
@@ -83,19 +102,33 @@ public sealed class CppSchemaSourceGenerator : IIncrementalGenerator
         if (modules.Any(static m => m.Products.Count > 0))
         {
             production.AddSource("ProductCommon.g.cs",
-                SourceText.From(ProductWriterEmitter.CommonSource, Encoding.UTF8));
+                SourceText.From(ProductWriterEmitter.CommonSourceFor(visibility), Encoding.UTF8));
         }
 
         // C# 側は名前空間 ZenEditor.Generated.Cpp にフラット展開するため、単純名の衝突を検出する。
         var claimed = new Dictionary<string, string>(StringComparer.Ordinal); // 単純名 → モジュール
         foreach (CppSchemaModule module in modules)
         {
-            if (module.Products.Count > 0)
+            if (module.Products.Any(p => p.CsWriter))
             {
                 try
                 {
                     production.AddSource($"{module.Module}.Products.g.cs",
-                        SourceText.From(ProductWriterEmitter.Generate(module), Encoding.UTF8));
+                        SourceText.From(ProductWriterEmitter.Generate(module, visibility), Encoding.UTF8));
+                }
+                catch (FormatException exception)
+                {
+                    production.ReportDiagnostic(Diagnostic.Create(
+                        InvalidSchema, Location.None, module.Module, exception.Message));
+                }
+            }
+            // Reader(CsReader = 書き手が C++ の blob。IPC のランタイム→エディタ便)。
+            if (module.Products.Any(p => p.CsReader))
+            {
+                try
+                {
+                    production.AddSource($"{module.Module}.Readers.g.cs",
+                        SourceText.From(ProductReaderEmitter.Generate(module, visibility, messageInterface), Encoding.UTF8));
                 }
                 catch (FormatException exception)
                 {
@@ -128,8 +161,8 @@ public sealed class CppSchemaSourceGenerator : IIncrementalGenerator
                 builder.AppendLine($"/// C++ <c>{enumType.Name}</c>({enumType.Header})のミラー。値は C++ 宣言と同一。");
                 builder.AppendLine("/// </summary>");
                 builder.AppendLine(needsLong
-                    ? $"public enum {simpleName} : long"
-                    : $"public enum {simpleName}");
+                    ? $"{visibility} enum {simpleName} : long"
+                    : $"{visibility} enum {simpleName}");
                 builder.AppendLine("{");
                 foreach (CppSchemaEnumEntry entry in enumType.Entries)
                 {

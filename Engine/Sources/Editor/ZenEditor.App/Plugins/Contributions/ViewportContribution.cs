@@ -75,10 +75,21 @@ namespace ZenEditor.App.Plugins.Contributions
                 },
             });
 
+            // 床グリッドの表示切替。真実はランタイム側の per-view 設定(viewport.grid は省略引数でトグル)。
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Viewport.ToggleGrid",
+                Title = "Show Grid",
+                Category = "Viewport",
+                Execute = ctx => { _ = _channel.SendConsoleCommandAsync("viewport.grid"); },
+            });
+
             _menus.Menu("MainMenu/Viewport").Label("Viewport")
                 .Section("Run")
                     .Add("Viewport.Launch")
-                    .Add("Viewport.Stop");
+                    .Add("Viewport.Stop")
+                .Section("Show")
+                    .Add("Viewport.ToggleGrid");
         }
     }
 }

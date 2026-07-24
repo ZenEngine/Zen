@@ -26,6 +26,7 @@ namespace Zen
             conf.AddPrivateDependency<CoreProject>(target);
             conf.AddPrivateDependency<MeshCookProject>(target); // MeshletCookTest(meshlet/LOD 生成の CPU 検証)
             conf.AddPrivateDependency<MeshProject>(target);     // SkinnedMeshCookTest(MeshDescriptor からの溶接検証)
+            conf.AddPrivateDependency<AssetProject>(target);    // ConvexHullGenTest(source .znasset の仮組み)
             conf.AddPrivateDependency<GoogleTestProject>(target);
             // Slang CPU(host-callable)ターゲットで純シェーダ関数を CPU 実行して検証する
             // (VisBufferRasterMathCpuTest)。include + slang.lib + slang*.dll/slang-llvm.dll を持ち込む。

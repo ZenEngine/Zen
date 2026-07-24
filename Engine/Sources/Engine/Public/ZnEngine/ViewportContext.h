@@ -2,6 +2,7 @@
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnEngine/Viewport.h>
 #include <ZnEngine/ViewportId.h>
+#include <ZnRenderCore/RenderViewSettings.h>
 #include <cstdint>
 
 namespace zen
@@ -56,6 +57,14 @@ namespace zen
 		[[nodiscard]] ViewHistory& History() { return _history; }
 		[[nodiscard]] const ViewHistory& History() const { return _history; }
 
+		/**
+		* view 単位の永続的な描画設定(ViewMode/露出)。**ここが所有者**: 結線層(RenderViewport)が
+		* 毎フレーム RenderView へコピーし、パイプラインは読むだけ。エディタ/ツールはこれを書き換える
+		* (グローバル CVar を汚さない)。
+		*/
+		[[nodiscard]] RenderViewSettings& Settings() { return _settings; }
+		[[nodiscard]] const RenderViewSettings& Settings() const { return _settings; }
+
 	private:
 		ViewportId _id{};
 		Viewport _viewport{};
@@ -63,5 +72,6 @@ namespace zen
 		RenderScene* _scene{ nullptr };
 		uint64_t _frameCount{ 0 };
 		ViewHistory _history{};
+		RenderViewSettings _settings{};
 	};
 }

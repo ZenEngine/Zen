@@ -15,6 +15,9 @@ namespace zen
 	{
 		inline constexpr float KindaSmallNumber{ 1e-4f };
 		inline constexpr float Pi{ std::numbers::pi_v<float> };
+		inline constexpr float HalfPi{ Pi * 0.5f };
+		inline constexpr float TwoPi{ Pi * 2.0f };
+		inline constexpr float InvPi{ 1.0f / Pi };
 
 		struct SinCosResult final
 		{

@@ -4,13 +4,12 @@
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/WorldTransform.h>
 
+#include <ZnCore/Math/MathUtility.h>
 #include <cmath>
 
 // エンティティ階層の TRS 合成(ComputeWorldTransform)と逆合成(ToLocalTransform)の数学検証。
 namespace
 {
-	constexpr float kPi{ 3.14159265358979323846f };
-
 	zen::EntityId MakeEntity(zen::World& world, const char* name,
 		const zen::Vector3f& translation,
 		const zen::Quaternion& rotation = zen::Quaternion::Identity,
@@ -44,7 +43,7 @@ namespace
 	{
 		// 親を Y 軸 +90° 回転: 子のローカル +X オフセットはワールドでは -Z 方向へ回る。
 		zen::World world{};
-		const zen::Quaternion yaw90{ zen::Quaternion::FromRotationY(kPi / 2.0f) };
+		const zen::Quaternion yaw90{ zen::Quaternion::FromRotationY(zen::Math::Pi / 2.0f) };
 		const zen::EntityId parent{ MakeEntity(world, "parent", zen::Vector3f{ 0.0f, 0.0f, 0.0f }, yaw90) };
 		const zen::EntityId child{ MakeEntity(world, "child", zen::Vector3f{ 1.0f, 0.0f, 0.0f }) };
 		world.SetParent(child, parent);
@@ -88,10 +87,10 @@ namespace
 	{
 		// world = Compose(parent, local) ⇒ ToLocalTransform(parent, world) == local(往復)。
 		zen::World world{};
-		const zen::Quaternion parentRotation{ zen::Quaternion::FromRotationY(kPi / 3.0f) };
+		const zen::Quaternion parentRotation{ zen::Quaternion::FromRotationY(zen::Math::Pi / 3.0f) };
 		const zen::EntityId parent{ MakeEntity(world, "parent", zen::Vector3f{ 5.0f, -2.0f, 1.0f },
 			parentRotation, zen::Vector3f{ 2.0f, 2.0f, 2.0f }) };
-		const zen::Quaternion localRotation{ zen::Quaternion::FromRotationX(kPi / 5.0f) };
+		const zen::Quaternion localRotation{ zen::Quaternion::FromRotationX(zen::Math::Pi / 5.0f) };
 		const zen::EntityId child{ MakeEntity(world, "child", zen::Vector3f{ 1.0f, 2.0f, 3.0f },
 			localRotation, zen::Vector3f{ 1.5f, 1.0f, 0.5f }) };
 		world.SetParent(child, parent);

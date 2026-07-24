@@ -118,6 +118,12 @@ namespace zen
 		//--- 毎フレーム(消費者: GizmoPass が view 確定後に 1 回呼ぶ)
 		void Update(const GizmoFrameView& view);
 
+		/**
+		* モニタDPI倍率(96dpi=1.0)。画面一定サイズ(kScreenSizePx)とピック閾値の両方に掛かる —
+		* 高DPIでギズモが見た目も当たり判定も縮むのを防ぐ。供給元はウィンドウを知る層(EngineLoop)。
+		*/
+		void SetDpiScale(float scale) noexcept { _dpiScale = scale > 0.1f ? scale : 1.0f; }
+
 		//--- 描画用アクセサ(Update 後に有効)
 		[[nodiscard]] float WorldSize() const noexcept { return _worldSize; }
 		[[nodiscard]] const Vector3f& Axis(uint32_t index) const noexcept { return _axes[index]; }
@@ -146,6 +152,8 @@ namespace zen
 		float _pointerY{ 0.0f };
 		bool _pointerValid{ false };
 		bool _pressPending{ false };
+
+		float _dpiScale{ 1.0f }; // SetDpiScale で供給(既定 1 = 96dpi)
 
 		//--- Update が導出するフレーム状態
 		float _worldSize{ 0.0f };

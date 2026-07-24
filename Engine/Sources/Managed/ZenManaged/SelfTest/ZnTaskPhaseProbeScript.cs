@@ -6,7 +6,8 @@ namespace ZenManaged.SelfTest;
 /// ヘッドレステスト用: 位相再開の検証。NextFixedStep ごとに X+=1、NextPreRender ごとに Z+=1
 /// (固定ステップ数と PreRender 回数が C++ 側の tick 駆動と一致することを観測する)。
 /// </summary>
-public sealed class ZnTaskPhaseProbeScript : ZScript
+[Component]
+public sealed class ZnTaskPhaseProbeScript : Component
 {
     private bool _started;
 
@@ -53,7 +54,8 @@ public sealed class ZnTaskPhaseProbeScript : ZScript
 /// 50 フレーム分のゲームスレッド確保バイト数(GC.GetAllocatedBytesForCurrentThread)を測り、
 /// 0 なら Y=1、非 0 なら Y=-1・X=確保バイト数を刻む(プール化のリグレッション検出)。
 /// </summary>
-public sealed class ZnTaskAllocProbeScript : ZScript
+[Component]
+public sealed class ZnTaskAllocProbeScript : Component
 {
     private bool _started;
 

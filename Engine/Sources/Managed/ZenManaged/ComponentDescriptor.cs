@@ -1,0 +1,188 @@
+using System.Text.Json;
+
+namespace ZenManaged;
+
+/// <summary>[Update] メソッド 1 個の登録記述(位相 + 静的呼び出しデリゲート)。</summary>
+public readonly struct ComponentUpdate
+{
+    public required UpdatePhase Phase { get; init; }
+
+    /// <summary>型ごとの静的デリゲート(生成コード=downcast 直呼び。インスタンスごとに作らない)。</summary>
+    public required Action<Component, TickContext> Invoke { get; init; }
+}
+
+/// <summary>
+/// managed コンポーネント型 1 個の実行時記述(生成コードが正、reflection はフォールバック)。
+///
+/// ランタイムパス(生成/適用/schema 出力/Update 登録)を .NET reflection から切り離すための単一の継ぎ目:
+/// 通常は source generator(ZenManaged.SourceGen)が型ごとの静的コードを
+/// <c>ZenManaged.Generated.ComponentRegistration.CreateDescriptors()</c> として焼き、ScriptHost はそれを
+/// 辞書に載せるだけになる(NativeAOT/トリミング互換)。generator 未適用のアセンブリだけ
+/// <see cref="ReflectionScriptSupport.CreateDescriptor"/> が同じ形へ包む(警告付き)。
+/// </summary>
+public sealed class ComponentDescriptor
+{
+    /// <summary>型の完全名(attach の identity。エディタ schema の型名と一致)。</summary>
+    public required string TypeName { get; init; }
+
+    /// <summary>既定構築(new T())。</summary>
+    public required Func<Component> Create { get; init; }
+
+    /// <summary>
+    /// ZTBS bag(TaggedBinary.Parse の結果)を public フィールド/プロパティへ適用する。
+    /// 変換不能な値は無視(既定のまま)= reflection 版 Convert と同一意味論。
+    /// </summary>
+    public required Action<Component, Dictionary<string, object?>> Apply { get; init; }
+
+    /// <summary>この型の schema record(JSON v1 の 1 オブジェクト)を書く。既定値は new T() から読む。</summary>
+    public required Action<Utf8JsonWriter> WriteSchemaRecord { get; init; }
+
+    /// <summary>
+    /// この型が参照する enum / ユーザー struct の schema record(完全名, writer)。
+    /// SchemaWriter が完全名で重複排除して後置出力する。
+    /// </summary>
+    public required IReadOnlyList<KeyValuePair<string, Action<Utf8JsonWriter>>> SchemaReferencedTypes { get; init; }
+
+    /// <summary>
+    /// [Update] 登録(位相ごとに最大 1 つ・空=毎フレーム処理なし)。ScriptHost がインスタンス生成時に
+    /// tick リストへ登録し、detach で外す(登録制=Update を持たない型のディスパッチコストはゼロ)。
+    /// </summary>
+    public IReadOnlyList<ComponentUpdate> Updates { get; init; } = [];
+
+    /// <summary>
+    /// [RequireComponent&lt;T&gt;] の T 一覧(基底クラスの宣言を含む集約済み)。ScriptHost が
+    /// OnAddedToWorld の**前**に不足分を自動追加する(native 型は registry 経由・managed 型はアンカー経由。
+    /// C++ 側の ZNCLASS(RequireComponent) と同じ意味論)。
+    /// </summary>
+    public IReadOnlyList<Type> RequiredComponents { get; init; } = [];
+}
+
+/// <summary>
+/// ZTBS bag の値 → C# 値の変換ヘルパ(生成コードと reflection フォールバックの共通実装)。
+/// 意味論: 型不一致は「失敗」(呼び出し側が既定値を保つ)。数値の許容は
+/// float←float/double/long、double←double/float/long、int/long←long、enum←long。
+/// </summary>
+public static class TaggedConvert
+{
+    public static bool TryGetFloat(object? value, out float result)
+    {
+        switch (value)
+        {
+            case float f: result = f; return true;
+            case double d: result = (float)d; return true;
+            case long l: result = l; return true;
+            default: result = 0.0f; return false;
+        }
+    }
+
+    public static bool TryGetDouble(object? value, out double result)
+    {
+        switch (value)
+        {
+            case double d: result = d; return true;
+            case float f: result = f; return true;
+            case long l: result = l; return true;
+            default: result = 0.0; return false;
+        }
+    }
+
+    public static bool TryGetInt(object? value, out int result)
+    {
+        if (value is long l) { result = (int)l; return true; }
+        result = 0;
+        return false;
+    }
+
+    public static bool TryGetLong(object? value, out long result)
+    {
+        if (value is long l) { result = l; return true; }
+        result = 0;
+        return false;
+    }
+
+    public static bool TryGetBool(object? value, out bool result)
+    {
+        if (value is bool b) { result = b; return true; }
+        result = false;
+        return false;
+    }
+
+    public static bool TryGetString(object? value, out string result)
+    {
+        if (value is string s) { result = s; return true; }
+        result = string.Empty;
+        return false;
+    }
+
+    public static bool TryGetVector3(object? value, out System.Numerics.Vector3 result)
+    {
+        if (value is Dictionary<string, object?> bag)
+        {
+            result = new System.Numerics.Vector3(GetBagFloat(bag, "_x"), GetBagFloat(bag, "_y"), GetBagFloat(bag, "_z"));
+            return true;
+        }
+        result = default;
+        return false;
+    }
+
+    public static bool TryGetQuaternion(object? value, out System.Numerics.Quaternion result)
+    {
+        if (value is Dictionary<string, object?> bag)
+        {
+            result = new System.Numerics.Quaternion(
+                GetBagFloat(bag, "_x"), GetBagFloat(bag, "_y"), GetBagFloat(bag, "_z"), GetBagFloat(bag, "_w"));
+            return true;
+        }
+        result = System.Numerics.Quaternion.Identity;
+        return false;
+    }
+
+    public static bool TryGetColor(object? value, out Color result)
+    {
+        if (value is Dictionary<string, object?> bag)
+        {
+            result = new Color(GetBagFloat(bag, "_r"), GetBagFloat(bag, "_g"), GetBagFloat(bag, "_b"), GetBagFloat(bag, "_a"));
+            return true;
+        }
+        result = default;
+        return false;
+    }
+
+    public static bool TryGetResourceRef(object? value, out ResourceRef result)
+    {
+        // ZTFS v2: 参照は専用 wire 種別で届き、bag には型付き ResourceRef が載る。
+        if (value is ResourceRef reference)
+        {
+            result = reference;
+            return true;
+        }
+        result = default;
+        return false;
+    }
+
+    /// <summary>型付き <see cref="SoftResourceRef{T}"/> 版(wire は型なし版と同一の ResourceRef 16B)。</summary>
+    public static bool TryGetSoftResourceRef<T>(object? value, out SoftResourceRef<T> result) where T : IResourceType
+    {
+        if (value is ResourceRef reference)
+        {
+            result = new SoftResourceRef<T>(reference.Low, reference.High);
+            return true;
+        }
+        result = default;
+        return false;
+    }
+
+    /// <summary>ネスト値(struct)の bag 取り出し(生成コードの struct 読みで使う)。</summary>
+    public static Dictionary<string, object?>? AsBag(object? value) => value as Dictionary<string, object?>;
+
+    /// <summary>配列/List 値の取り出し(生成コードの要素ループで使う)。</summary>
+    public static List<object?>? AsList(object? value) => value as List<object?>;
+
+    public static float GetBagFloat(Dictionary<string, object?> bag, string name)
+        => bag.TryGetValue(name, out object? value)
+            ? value switch { float f => f, double d => (float)d, long l => l, _ => 0.0f }
+            : 0.0f;
+
+    public static ulong GetBagULong(Dictionary<string, object?> bag, string name)
+        => bag.TryGetValue(name, out object? value) && value is ulong u ? u : 0UL;
+}

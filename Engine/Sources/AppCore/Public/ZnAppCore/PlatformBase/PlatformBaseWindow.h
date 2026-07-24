@@ -15,6 +15,9 @@ namespace zen
         int32_t height{ 720 };
         bool resizable{ true };
         bool maximized{ false };
+        // 画面外に生成する。エディタ埋め込み(--embedded)で、SetParent される前に窓が一瞬
+        // トップレベルとして既定位置に現れる「フラッシュ」を防ぐ(発見は可視でよいので画面外で足りる)。
+        bool offscreen{ false };
         const char8_t* title{ u8"Untitled" };
     };
 

@@ -35,7 +35,7 @@ namespace ZenEditor.Scripting
         private void LogLine(string s)
         {
             Output?.Invoke(s);
-            _log?.Log(LogLevel.Info, s, category: "", source: "Python");
+            _log?.Log(LogLevel.Info, s, category: "LogPython", source: "Python");
         }
 
         /// <summary>stdout/stderr の生テキストを受けて、Output 発火＋行単位でログへ転送する。</summary>
@@ -55,7 +55,7 @@ namespace ZenEditor.Scripting
                     _lineBuffer.Clear();
                     if (line.Length > 0)
                     {
-                        _log.Log(LogLevel.Info, line, category: "", source: "Python");
+                        _log.Log(LogLevel.Info, line, category: "LogPython", source: "Python");
                     }
                 }
                 else

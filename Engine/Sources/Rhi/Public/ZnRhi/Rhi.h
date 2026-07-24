@@ -1,17 +1,20 @@
 #pragma once
-#include "RhiApi.h"
-#include "RhiTypes.h"
-#include "RhiFwd.h"
-#include "GpuCapture.h"
+// Rhi.h は RHI 公開 API のファサード(umbrella)。ここで束ねるサブヘッダは意図的な再エクスポートなので
+// IWYU pragma: export を付け、include-cleaner に「Rhi.h 1 本がこれらの型を提供する」と認識させる
+// (Rhi.h だけを include する利用側で rhi:: 型が "no header providing" 扱いにならないようにする)。
+#include "RhiApi.h"        // IWYU pragma: export
+#include "RhiTypes.h"      // IWYU pragma: export
+#include "RhiFwd.h"        // IWYU pragma: export
+#include "GpuCapture.h"    // IWYU pragma: export
 
 #if defined(ZEN_RHI_D3D12)
-#include "D3D12/DeviceD3D12.h"
-#include "D3D12/CommandContextD3D12.h"
-#include "D3D12/SwapChainD3D12.h"
+#include "D3D12/DeviceD3D12.h"           // IWYU pragma: export
+#include "D3D12/CommandContextD3D12.h"   // IWYU pragma: export
+#include "D3D12/SwapChainD3D12.h"        // IWYU pragma: export
 #elif defined(ZEN_RHI_NULL)
-#include "Null/DeviceNull.h"
-#include "Null/CommandContextNull.h"
-#include "Null/SwapChainNull.h"
+#include "Null/DeviceNull.h"             // IWYU pragma: export
+#include "Null/CommandContextNull.h"     // IWYU pragma: export
+#include "Null/SwapChainNull.h"          // IWYU pragma: export
 #endif
 
 #include <memory>

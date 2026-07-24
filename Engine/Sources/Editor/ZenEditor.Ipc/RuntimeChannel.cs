@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using ZenEditor.Generated.Cpp; // IPC メッセージの生成 Writer/Reader(EditorLinkMessages.h が単一真実)
 
 namespace ZenEditor.Ipc
 {
@@ -25,28 +26,16 @@ namespace ZenEditor.Ipc
     /// エディタ⇔ランタイムの生 TCP チャネル(全二重・長さ前置きフレーム)。gRPC を置き換える最小実装。
     /// エディタが listen、ランタイム(Zen-Entry.exe)が connect。1 接続で双方向に流す。
     /// フレーム: <c>[int32 payloadLen][int32 msgType][payload]</c>(リトルエンディアン)。
-    /// 本文の符号化は将来エンジンの tagged-binary / リフレクション直列化に寄せる(今は Hello=UTF-8 のみ)。
+    /// 本文は ZPRB blob(C++ EditorLinkMessages.h が単一真実。生成 Writer/Reader を使い手書き
+    /// エンコード/デコードはしない)。例外: Hello=素の UTF-8、SceneSync=専用 op ストリーム。
     /// ランタイム未接続でも例外で落ちないよう全てベストエフォート。
     /// </summary>
     public sealed class RuntimeChannel : IAsyncDisposable
     {
-        public enum MessageType
-        {
-            Hello = 1,
-            SceneSync = 2,
-            Log = 3,            // ランタイム → エディタのログ転送(C++ EditorRuntimeMessageType.Log と一致)。
-            ConsoleCommand = 4, // エディタ → ランタイムのコンソールコマンド実行(payload = UTF-8 のコマンド行)。
-            ConsoleCatalog = 5, // ランタイム → エディタのコンソールカタログ(接続時に一度。補完用)。
-            Notification = 6,   // ランタイム → エディタの通知(トースト用。GPUキャプチャ完了など)。
-            PickResult = 7,     // ランタイム → エディタのピック結果(ビューポートクリック。entityId + 修飾キー)。
-            SetSelection = 8,   // エディタ → ランタイムの選択セット(アウトライン表示対象の entityId 群)。
-            TransformChanged = 9, // ランタイム → エディタのギズモ書き戻し(entityId + phase + ローカル TRS)。
-            EditorCommand = 10,   // ランタイム → エディタのコマンド転送(payload = UTF-8 のコマンド id。Ctrl+Z 等)。
-            // アセットプレビュー窓(C++ EditorRuntimeMessageType と一致。型付き+ID=文字列コマンド不使用)。
-            OpenMeshPreview = 11,  // エディタ → ランタイム: [u64 sessionId][u64 requestId][u64 guidLow][u64 guidHigh]
-            CloseMeshPreview = 12, // エディタ → ランタイム: [u64 sessionId]
-            MeshPreviewReady = 13, // ランタイム → エディタ: [u64 sessionId][u64 hwnd](埋め込み対象の第 2 窓)
-        }
+        // メッセージ種別の中央 enum は**廃止**: フレームの type スロットは typeKey(ZNSTRUCT 完全修飾名の
+        // FNV-1a。生成 Writer/Reader の TypeKey 定数=C++ ProductTraits<T>::kTypeKey と同値)。
+        // 中央採番も予約キーも無いので、プラグイン/新モジュールはメッセージ struct を宣言して
+        // ハンドラを足すだけでよい(ハンドシェイク=TCP 接続そのもの)。
 
         /// <summary>
         /// ギズモ操作の段階(C++ <c>GizmoTransformPhase</c> と一致)。
@@ -93,11 +82,6 @@ namespace ZenEditor.Ipc
         /// <summary>ランタイムが接続したとき。</summary>
         public event Action? RuntimeConnected;
 
-        /// <summary>Hello メッセージを受信したとき(本文テキスト)。</summary>
-        public event Action<string>? HelloReceived;
-
-        public event Action<byte[]>? SceneSyncReceived;
-
         /// <summary>ランタイムのログを受信したとき(任意スレッド。UI 側でマーシャリングすること)。</summary>
         public event Action<RuntimeLogMessage>? LogReceived;
 
@@ -125,6 +109,11 @@ namespace ZenEditor.Ipc
 
         /// <summary>アセットプレビュー窓の準備完了(sessionId, hwnd)。埋め込み(SetParent)対象の第 2 窓。</summary>
         public event Action<ulong, ulong>? MeshPreviewReadyReceived;
+
+        public RuntimeChannel()
+        {
+            RegisterBuiltinHandlers();
+        }
 
         private TcpListener? _listener;
         private NetworkStream? _stream;
@@ -182,7 +171,7 @@ namespace ZenEditor.Ipc
                     {
                         await stream.ReadExactlyAsync(payload, ct);
                     }
-                    Dispatch((MessageType)type, payload);
+                    Dispatch(unchecked((uint)type), payload);
                 }
             }
             catch
@@ -195,235 +184,161 @@ namespace ZenEditor.Ipc
             }
         }
 
-        private void Dispatch(MessageType type, byte[] payload)
+        //--- 受信の登録制ディスパッチ(gRPC のサービス登録と同じ形。中央 switch を持たない)---
+
+        private readonly Dictionary<uint, Action<byte[]>> _handlers = new();
+
+        /// <summary>
+        /// メッセージ型 <typeparamref name="T"/> のハンドラを登録する(typeKey は型が知っている)。
+        /// blob の検証付き復号はここで済ませ、ハンドラは正しい入力だけを見る(version 不一致/破損は破棄)。
+        /// プラグインは自分の <c>ZNSTRUCT(Product, CsReader)</c> を宣言してこれを呼ぶだけでよい。
+        /// </summary>
+        public void On<T>(Action<T> handler) where T : IZenIpcMessage<T>
         {
-            switch (type)
+            _handlers[T.TypeKey] = payload =>
             {
-                case MessageType.Hello:
-                    HelloReceived?.Invoke(Encoding.UTF8.GetString(payload));
-                    break;
-                case MessageType.SceneSync:
-                    SceneSyncReceived?.Invoke(payload);
-                    break;
-                case MessageType.Log:
-                    if (TryDecodeLog(payload, out RuntimeLogMessage log))
-                    {
-                        LogReceived?.Invoke(log);
-                    }
-                    break;
-                case MessageType.ConsoleCatalog:
-                    if (TryDecodeConsoleCatalog(payload, out IReadOnlyList<ConsoleCommandInfo> catalog))
-                    {
-                        ConsoleCatalogReceived?.Invoke(catalog);
-                    }
-                    break;
-                case MessageType.Notification:
-                    if (TryDecodeNotification(payload, out RuntimeNotification notification))
-                    {
-                        NotificationReceived?.Invoke(notification);
-                    }
-                    break;
-                case MessageType.PickResult:
-                    if (TryDecodePickResult(payload, out RuntimePickResult pick))
-                    {
-                        PickResultReceived?.Invoke(pick);
-                    }
-                    break;
-                case MessageType.TransformChanged:
-                    if (TryDecodeTransformChanged(payload, out RuntimeTransformChanged transform))
-                    {
-                        TransformChangedReceived?.Invoke(transform);
-                    }
-                    break;
-                case MessageType.EditorCommand:
-                    // 本文 = UTF-8 のコマンド id そのまま(C++ EditorLink.SendEditorCommand と一致)。
-                    if (payload.Length > 0)
-                    {
-                        EditorCommandReceived?.Invoke(Encoding.UTF8.GetString(payload));
-                    }
-                    break;
-                case MessageType.MeshPreviewReady:
-                    // 本文: [u64 sessionId][u64 hwnd](C++ EditorLink.SendMeshPreviewReady と一致)。
-                    if (payload.Length >= 16)
-                    {
-                        MeshPreviewReadyReceived?.Invoke(
-                            BinaryPrimitives.ReadUInt64LittleEndian(payload.AsSpan(0, 8)),
-                            BinaryPrimitives.ReadUInt64LittleEndian(payload.AsSpan(8, 8)));
-                    }
-                    break;
-            }
-        }
-
-        // ギズモ書き戻し本文: [u64 entityId][u8 phase][f32 x10](C++ EditorLink.SendTransformChanged と一致)。
-        // 壊れたフレームは false(無害化。接続は維持する)。
-        private static bool TryDecodeTransformChanged(byte[] payload, out RuntimeTransformChanged transform)
-        {
-            transform = default;
-            if (payload.Length < 8 + 1 + (10 * 4))
-            {
-                return false;
-            }
-            ulong entityId = BinaryPrimitives.ReadUInt64LittleEndian(payload.AsSpan(0, 8));
-            var phase = (TransformPhase)payload[8];
-
-            Span<float> values = stackalloc float[10];
-            for (int i = 0; i < values.Length; i++)
-            {
-                values[i] = BinaryPrimitives.ReadSingleLittleEndian(payload.AsSpan(9 + (i * 4), 4));
-            }
-            transform = new RuntimeTransformChanged(
-                entityId, phase,
-                values[0], values[1], values[2],
-                values[3], values[4], values[5], values[6],
-                values[7], values[8], values[9]);
-            return true;
-        }
-
-        // ピック結果本文: [u64 entityId][u8 modifiers](C++ EditorLink.SendPickResult と一致)。
-        // 壊れたフレームは false(無害化。接続は維持する)。
-        private static bool TryDecodePickResult(byte[] payload, out RuntimePickResult pick)
-        {
-            pick = default;
-            if (payload.Length < 9)
-            {
-                return false;
-            }
-            ulong entityId = BinaryPrimitives.ReadUInt64LittleEndian(payload.AsSpan(0, 8));
-            pick = new RuntimePickResult(entityId, payload[8]);
-            return true;
-        }
-
-        // 通知本文: [u8 severity][message][linkLabel][linkPath](文字列は [i32 len][utf8]。C++ SendNotification と一致)。
-        // 壊れた/範囲外のフレームは false(無害化。接続は維持する)。
-        private static bool TryDecodeNotification(byte[] payload, out RuntimeNotification notification)
-        {
-            notification = default;
-            if (payload.Length < 1)
-            {
-                return false;
-            }
-            int at = 0;
-            byte severity = payload[at];
-            at += 1;
-
-            if (!TryReadString(payload, ref at, out string message) ||
-                !TryReadString(payload, ref at, out string linkLabel) ||
-                !TryReadString(payload, ref at, out string linkPath))
-            {
-                return false;
-            }
-            notification = new RuntimeNotification(severity, message, linkLabel, linkPath);
-            return true;
-        }
-
-        // カタログ本文: [i32 count] + 各要素 [u8 kind][u8 type][name][help][value]
-        //   kind: 0=コマンド, 1=CVar / 文字列は [i32 len][utf8](C++ EditorLink.BuildConsoleCatalogPayload と一致)。
-        // 壊れた/範囲外のフレームは false(無害化。接続は維持する)。
-        private static bool TryDecodeConsoleCatalog(byte[] payload, out IReadOnlyList<ConsoleCommandInfo> commands)
-        {
-            commands = Array.Empty<ConsoleCommandInfo>();
-            int at = 0;
-            if (payload.Length < 4)
-            {
-                return false;
-            }
-            int count = BinaryPrimitives.ReadInt32LittleEndian(payload.AsSpan(at, 4));
-            at += 4;
-            if (count < 0)
-            {
-                return false;
-            }
-
-            var list = new List<ConsoleCommandInfo>(count);
-            for (int i = 0; i < count; i++)
-            {
-                if (at + 2 > payload.Length)
+                if (T.TryRead(payload, out T message))
                 {
-                    return false;
+                    handler(message);
                 }
-                bool isCVar = payload[at] == 1;
-                byte type = payload[at + 1];
-                at += 2;
+            };
+        }
 
-                if (!TryReadString(payload, ref at, out string name) ||
-                    !TryReadString(payload, ref at, out string help) ||
-                    !TryReadString(payload, ref at, out string value))
+        /// <summary>型 <typeparamref name="T"/> のハンドラを外す。</summary>
+        public void Off<T>() where T : IZenIpcMessage<T> => _handlers.Remove(T.TypeKey);
+
+        // 組み込みメッセージ → 既存イベントの橋渡し(コンストラクタで一度だけ登録)。
+        // イベント API は購読側(App)の互換のために残す —— 増えるのはこの登録行だけで、
+        // 受信経路そのものは型ごとの分岐を持たない。
+        private void RegisterBuiltinHandlers()
+        {
+            On<LogMsgReader>(log =>
+                LogReceived?.Invoke(new RuntimeLogMessage(log.Level, log.Category, log.Message)));
+
+            On<ConsoleCatalogMsgReader>(catalog =>
+            {
+                var list = new List<ConsoleCommandInfo>(catalog.Entries.Length);
+                foreach (ConsoleCatalogEntryItem entry in catalog.Entries)
                 {
-                    return false;
+                    list.Add(new ConsoleCommandInfo(
+                        entry.Kind == 1, entry.ValueType, entry.Name, entry.Help, entry.Value));
                 }
-                list.Add(new ConsoleCommandInfo(isCVar, type, name, help, value));
-            }
+                ConsoleCatalogReceived?.Invoke(list);
+            });
 
-            commands = list;
-            return true;
+            On<NotificationMsgReader>(notification =>
+                NotificationReceived?.Invoke(new RuntimeNotification(
+                    notification.Severity, notification.Message,
+                    notification.LinkLabel, notification.LinkPath)));
+
+            On<PickResultMsgReader>(pick =>
+                PickResultReceived?.Invoke(new RuntimePickResult(pick.EntityId, pick.Modifiers)));
+
+            On<TransformChangedMsgReader>(transform =>
+                TransformChangedReceived?.Invoke(new RuntimeTransformChanged(
+                    transform.EntityId, (TransformPhase)transform.Phase,
+                    transform.Tx, transform.Ty, transform.Tz,
+                    transform.Qx, transform.Qy, transform.Qz, transform.Qw,
+                    transform.Sx, transform.Sy, transform.Sz)));
+
+            On<EditorCommandMsgReader>(command =>
+            {
+                if (command.CommandId.Length > 0)
+                {
+                    EditorCommandReceived?.Invoke(command.CommandId);
+                }
+            });
+
+            On<MeshPreviewReadyMsgReader>(ready =>
+                MeshPreviewReadyReceived?.Invoke(ready.SessionId, ready.Hwnd));
         }
 
-        // [i32 len][utf8] を 1 個読み、at を進める。範囲外なら false。
-        private static bool TryReadString(byte[] payload, ref int at, out string value)
+        private void Dispatch(uint typeKey, byte[] payload)
         {
-            value = string.Empty;
-            if (at + 4 > payload.Length)
+            // 受け手がいなければ無視(送り手が新しい = このエディタが知らないメッセージ)。
+            if (_handlers.TryGetValue(typeKey, out Action<byte[]>? handler))
             {
-                return false;
+                handler(payload);
             }
-            int len = BinaryPrimitives.ReadInt32LittleEndian(payload.AsSpan(at, 4));
-            at += 4;
-            if (len < 0 || at + len > payload.Length)
-            {
-                return false;
-            }
-            value = Encoding.UTF8.GetString(payload, at, len);
-            at += len;
-            return true;
         }
 
-        // Log 本文: [u8 verbosity][i32 catLen][cat utf8][i32 msgLen][msg utf8](C++ EditorLink.SendLog と一致)。
-        // 壊れた/範囲外のフレームは false(無害化。接続は維持する)。
-        private static bool TryDecodeLog(byte[] payload, out RuntimeLogMessage message)
+        //--- シーン同期 op(旧 SceneSync ストリームを型付きメッセージへ統合。1 op = 1 フレーム)---
+        // 順序は TCP + ランタイム受信キューが保証する。編集側の ChangeStamp は wire に載せない
+        // (ランタイムは元から読み飛ばしており、エコーバックも無い=エディタ内の帳簿)。
+
+        /// <summary>レベルロード開始(スナップショット先頭)。ランタイムは World を空にする。</summary>
+        public Task SendSceneBeginLoadAsync(ulong levelLow, ulong levelHigh) =>
+            SendAsync(SceneBeginLoadMsgWriter.TypeKey,
+                new SceneBeginLoadMsgWriter { Level = new ZProductGuid(levelLow, levelHigh) }.Build());
+
+        /// <summary>レベルロード終了(スナップショット末尾)。</summary>
+        public Task SendSceneEndLoadAsync() =>
+            SendAsync(SceneEndLoadMsgWriter.TypeKey, new SceneEndLoadMsgWriter().Build());
+
+        /// <summary>エンティティ生成(parentId=0 はルート)。</summary>
+        public Task SendSceneSpawnAsync(ulong entityId, ulong parentId, int index, string name) =>
+            SendAsync(SceneSpawnMsgWriter.TypeKey, new SceneSpawnMsgWriter
+            {
+                EntityId = entityId,
+                ParentId = parentId,
+                Index = index,
+                Name = name,
+            }.Build());
+
+        /// <summary>エンティティ破棄(サブツリーごと)。</summary>
+        public Task SendSceneDestroyAsync(ulong entityId) =>
+            SendAsync(SceneDestroyMsgWriter.TypeKey,
+                new SceneDestroyMsgWriter { EntityId = entityId }.Build());
+
+        /// <summary>エンティティ改名。</summary>
+        public Task SendSceneRenameAsync(ulong entityId, string name) =>
+            SendAsync(SceneRenameMsgWriter.TypeKey,
+                new SceneRenameMsgWriter { EntityId = entityId, Name = name }.Build());
+
+        /// <summary>親付け替え(parentId=0 はルート)。</summary>
+        public Task SendSceneReparentAsync(ulong entityId, ulong parentId, int index) =>
+            SendAsync(SceneReparentMsgWriter.TypeKey, new SceneReparentMsgWriter
+            {
+                EntityId = entityId,
+                ParentId = parentId,
+                Index = index,
+            }.Build());
+
+        /// <summary>コンポーネント付与/更新(upsert)。fields = ZTFS v2 full doc。</summary>
+        public Task SendSceneAttachComponentAsync(ulong entityId, string componentTypeName, byte[] fields)
         {
-            message = default;
-            int at = 0;
-            if (payload.Length < 1 + 4)
+            var writer = new SceneAttachComponentMsgWriter
             {
-                return false;
-            }
-            byte verbosity = payload[at];
-            at += 1;
-
-            int catLen = BinaryPrimitives.ReadInt32LittleEndian(payload.AsSpan(at, 4));
-            at += 4;
-            if (catLen < 0 || at + catLen + 4 > payload.Length)
-            {
-                return false;
-            }
-            string category = Encoding.UTF8.GetString(payload, at, catLen);
-            at += catLen;
-
-            int msgLen = BinaryPrimitives.ReadInt32LittleEndian(payload.AsSpan(at, 4));
-            at += 4;
-            if (msgLen < 0 || at + msgLen > payload.Length)
-            {
-                return false;
-            }
-            string text = Encoding.UTF8.GetString(payload, at, msgLen);
-
-            message = new RuntimeLogMessage(verbosity, category, text);
-            return true;
+                EntityId = entityId,
+                ComponentTypeName = componentTypeName,
+            };
+            writer.Fields.AddRange(fields);
+            return SendAsync(SceneAttachComponentMsgWriter.TypeKey, writer.Build());
         }
 
-        /// <summary>Hello を送る(未接続なら何もしない・ベストエフォート)。</summary>
-        public Task SendHelloAsync(string text) =>
-            SendAsync(MessageType.Hello, Encoding.UTF8.GetBytes(text));
+        /// <summary>コンポーネント除去。</summary>
+        public Task SendSceneDetachComponentAsync(ulong entityId, string componentTypeName) =>
+            SendAsync(SceneDetachComponentMsgWriter.TypeKey, new SceneDetachComponentMsgWriter
+            {
+                EntityId = entityId,
+                ComponentTypeName = componentTypeName,
+            }.Build());
 
-        public Task SendSceneSyncAsync(byte[] payload) =>
-            SendAsync(MessageType.SceneSync, payload);
+        /// <summary>アセットパス登録(Guid → cooked 絶対パス。ホットリロードの再解決も起こす)。</summary>
+        public Task SendSceneRegisterAssetPathAsync(ulong assetLow, ulong assetHigh, string absolutePath) =>
+            SendAsync(SceneRegisterAssetPathMsgWriter.TypeKey, new SceneRegisterAssetPathMsgWriter
+            {
+                Asset = new ZProductGuid(assetLow, assetHigh),
+                AbsolutePath = absolutePath,
+            }.Build());
 
         /// <summary>
         /// ランタイムのコンソールコマンドを実行する(例: "r.DebugView 1")。実行結果はランタイムの
         /// ログ転送(<see cref="LogReceived"/>)経由で Output Log に届く。未接続なら何もしない。
         /// </summary>
         public Task SendConsoleCommandAsync(string commandLine) =>
-            SendAsync(MessageType.ConsoleCommand, Encoding.UTF8.GetBytes(commandLine));
+            SendAsync(ConsoleCommandMsgWriter.TypeKey,
+                new ConsoleCommandMsgWriter { CommandLine = commandLine }.Build());
 
         /// <summary>
         /// 選択セットをランタイムへ送る(選択アウトラインの表示対象)。本文: [i32 count][u64 entityId]…。
@@ -436,34 +351,44 @@ namespace ZenEditor.Ipc
         /// </summary>
         public Task SendOpenMeshPreviewAsync(ulong sessionId, ulong requestId, ulong guidLow, ulong guidHigh)
         {
-            var payload = new byte[32];
-            BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(0, 8), sessionId);
-            BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(8, 8), requestId);
-            BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(16, 8), guidLow);
-            BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(24, 8), guidHigh);
-            return SendAsync(MessageType.OpenMeshPreview, payload);
+            return SendAsync(OpenMeshPreviewMsgWriter.TypeKey, new OpenMeshPreviewMsgWriter
+            {
+                SessionId = sessionId,
+                RequestId = requestId,
+                AssetGuid = new ZProductGuid(guidLow, guidHigh),
+            }.Build());
+        }
+
+        /// <summary>
+        /// コリジョン表示オーバーライドをプレビュー窓へ送る(Generate/Clear 直後の**未保存**データの
+        /// 即時表示。cook を待たない)。全配列空 = 「コリジョン無し」の表示(Clear)。保存→再 cook の
+        /// リロードでランタイム側が破棄し cooked 表示へ戻る。レイアウトは凸包生成 API と同じ
+        /// (ハル順連結 float3 + ハルごとの点数/インデックス数。index はハルローカル)。
+        /// </summary>
+        public Task SendMeshPreviewCollisionAsync(ulong sessionId,
+            float[] pointsXyz, uint[] hullPointCounts, uint[] indices, uint[] hullIndexCounts)
+        {
+            var writer = new MeshPreviewCollisionMsgWriter { SessionId = sessionId };
+            writer.HullPointCounts.AddRange(hullPointCounts);
+            writer.HullIndexCounts.AddRange(hullIndexCounts);
+            writer.PointsXyz.AddRange(pointsXyz);
+            writer.Indices.AddRange(indices);
+            return SendAsync(MeshPreviewCollisionMsgWriter.TypeKey, writer.Build());
         }
 
         /// <summary>アセットプレビュー窓を閉じる(ランタイム側は非表示=窓/スワップチェーン保持)。</summary>
-        public Task SendCloseMeshPreviewAsync(ulong sessionId)
-        {
-            var payload = new byte[8];
-            BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(0, 8), sessionId);
-            return SendAsync(MessageType.CloseMeshPreview, payload);
-        }
+        public Task SendCloseMeshPreviewAsync(ulong sessionId) =>
+            SendAsync(CloseMeshPreviewMsgWriter.TypeKey,
+                new CloseMeshPreviewMsgWriter { SessionId = sessionId }.Build());
 
         public Task SendSetSelectionAsync(IReadOnlyList<ulong> entityIds)
         {
-            var payload = new byte[4 + entityIds.Count * 8];
-            BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(0, 4), entityIds.Count);
-            for (int i = 0; i < entityIds.Count; i++)
-            {
-                BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(4 + i * 8, 8), entityIds[i]);
-            }
-            return SendAsync(MessageType.SetSelection, payload);
+            var writer = new SetSelectionMsgWriter();
+            writer.EntityIds.AddRange(entityIds);
+            return SendAsync(SetSelectionMsgWriter.TypeKey, writer.Build());
         }
 
-        private async Task SendAsync(MessageType type, byte[] payload)
+        private async Task SendAsync(uint typeKey, byte[] payload)
         {
             NetworkStream? stream = _stream;
             if (stream == null)
@@ -473,7 +398,7 @@ namespace ZenEditor.Ipc
 
             var frame = new byte[8 + payload.Length];
             BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(0, 4), payload.Length);
-            BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(4, 4), (int)type);
+            BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(4, 4), unchecked((int)typeKey));
             payload.CopyTo(frame.AsSpan(8));
 
             await _writeLock.WaitAsync();

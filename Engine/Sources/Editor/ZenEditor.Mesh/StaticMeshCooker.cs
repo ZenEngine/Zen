@@ -28,9 +28,31 @@ namespace ZenEditor.Core.Assets
             }
             byte[] materials = MeshCookInterop.GuidBytes(asset.Materials);
             uint[] slotMap = asset.ImportedMaterialSlotMap.ToArray();
+            // simple コリジョン凸包(このアセットのオーサリングデータ)。cook は詰め替えるだけ。
+            float[] hullPoints = asset.CollisionHullPoints.ToArray();
+            uint[] hullCounts = asset.CollisionHullPointCounts.ToArray();
+            uint[] hullIndices = asset.CollisionHullIndices.ToArray();
+            uint[] hullIndexCounts = asset.CollisionHullIndexCounts.ToArray();
+            // 整合性ガード(P/Invoke 境界の契約)。点数の合計が点列と一致しないハルデータは捨てる
+            // (壊れた/旧形式データで native を落とさない)。インデックスが無い旧形式は「index 0 個」扱い。
+            long pointTotal = 0;
+            foreach (uint c in hullCounts) { pointTotal += c; }
+            if (pointTotal * 3 != hullPoints.Length)
+            {
+                hullPoints = System.Array.Empty<float>();
+                hullCounts = System.Array.Empty<uint>();
+            }
+            if (hullIndexCounts.Length != hullCounts.Length)
+            {
+                hullIndices = System.Array.Empty<uint>();
+                hullIndexCounts = new uint[hullCounts.Length]; // 全ハル index 0 個(可視化なし・物理は有効)
+            }
+            uint collisionFlags = asset.CollisionUseComplexAsSimple ? 1u : 0u; // kCollisionFlagUseComplexAsSimple
             int code = NativeMeshCook.ZenCookStaticMesh(
                 context.AssetFilePath, context.OutputPath,
-                materials, asset.Materials.Count, slotMap, slotMap.Length);
+                materials, asset.Materials.Count, slotMap, slotMap.Length,
+                hullPoints, hullCounts, hullIndices, hullIndexCounts, hullCounts.Length,
+                collisionFlags);
             return code == 0
                 ? AssetCookResult.Ok()
                 : AssetCookResult.Fail(
@@ -93,7 +115,33 @@ namespace ZenEditor.Core.Assets
             [MarshalAs(UnmanagedType.LPUTF8Str)] string input,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string output,
             byte[]? materialGuids, int materialCount,
-            uint[]? slotMap, int slotMapCount);
+            uint[]? slotMap, int slotMapCount,
+            float[]? hullPoints, uint[]? hullPointCounts,
+            uint[]? hullIndices, uint[]? hullIndexCounts, int hullCount,
+            uint collisionFlags);
+
+        /// <summary>凸包生成結果(native 所有。ZenFreeConvexHulls で解放)。</summary>
+        [StructLayout(LayoutKind.Sequential)]
+        public struct ZenConvexHullSet
+        {
+            public IntPtr Points;          // float3 × PointCount(ハル順連結)
+            public uint PointCount;
+            public IntPtr HullPointCounts; // uint × HullCount
+            public uint HullCount;
+            public IntPtr Indices;         // 三角形リスト(ハル順連結・ハルローカル index。可視化用)
+            public uint IndexCount;
+            public IntPtr HullIndexCounts; // uint × HullCount
+        }
+
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int ZenGenerateConvexHulls(
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string input,
+            int mode, // 0=SingleHull(即席・既定) 1=CoACD 分解
+            double threshold, int maxHulls, int maxHullVertices, uint seed,
+            out ZenConvexHullSet outSet);
+
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern void ZenFreeConvexHulls(ref ZenConvexHullSet set);
 
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern int ZenCookSkinnedMesh(

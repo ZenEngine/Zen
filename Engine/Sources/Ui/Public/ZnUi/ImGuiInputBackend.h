@@ -19,7 +19,7 @@ namespace zen
 
 		// 入力を ImGui IO へ送り、ImGui が捕捉したい時(WantCaptureMouse/Keyboard)は Handled を返す(下流へ流さない)。
 		InputReply OnMouseMove(PlatformBaseWindow& window, float x, float y) override;
-		InputReply OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed) override;
+		InputReply OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed, KeyModifier modifiers) override;
 		InputReply OnMouseWheel(PlatformBaseWindow& window, float deltaX, float deltaY) override;
 		InputReply OnKey(PlatformBaseWindow& window, Key key, bool pressed) override;
 		InputReply OnChar(PlatformBaseWindow& window, uint32_t codepoint) override;

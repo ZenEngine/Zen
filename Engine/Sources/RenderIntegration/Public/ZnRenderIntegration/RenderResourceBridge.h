@@ -7,38 +7,39 @@
 
 namespace zen
 {
-	class GpuUploadManager;
 	class MaterialBindingCache;
-	class MeshRenderCache;
+	class RenderMeshSystem;
 	class RenderScene;
+	class RenderTextureSystem;
 	class ResMaterial;
 	class ResSkinnedMesh;
 	class ResStaticMesh;
 	class ResTexture;
+	class ResTextureCube;
 	class ResourceManager;
-	class SkinnedMeshRenderCache;
 	class SkinnedMeshRenderResource;
 	class StaticMeshRenderResource;
-	class TextureRenderCache;
-	class TextureRenderResource;
+	class TextureResidency;
 
 	/**
 	* **Guid→GPU 実体のブリッジ**(結線層の中核)。Engine の Res* は純 CPU データで Renderer を知らず、
-	* GPU 化(頂点/インデックスバッファ・テクスチャ+SRV・マテリアル結線)は全てここが担う。
-	* 同じアセットのインスタンスは 1 GPU 実体を共有する。
+	* GPU 化の解決(頂点/インデックスバッファ・テクスチャ+SRV・マテリアル結線)はここが窓口になる。
+	* GPU 実体の所有者は renderer 側のグローバルシステム(RenderMeshSystem / RenderTextureSystem =
+	* RenderSystem 配下・Guid+世代キー・**全シーン共有**)で、per-scene に持つのはマテリアル結線
+	* (per-scene の MaterialSystem へレコードを焼くため)だけ。
 	*
 	* hot-reload: `Invalidate*` はエントリを retire 列へ移すだけ(即破棄しない)。呼び側(binder)が
 	* 同一呼び出し内で使用箇所を再バインドし、旧実体は `EndFrame`(フレーム末)で Destroy される
 	* (GPU 実体の解放はさらに RHI の遅延破棄がフェンスで守る=インフライト安全)。
 	*
-	* 所有は EngineLoop(device より先に破棄)。RenderSceneBinder(コンポーネント同期)と
+	* 所有は WorldRenderAttachment(device より先に破棄)。RenderSceneBinder(コンポーネント同期)と
 	* DevContent(fallback 合成)が消費する。
 	*/
 	class ZNRENDERINTEGRATION_API RenderResourceBridge final
 	{
 	public:
 		RenderResourceBridge(ResourceManager& resources, RenderScene& scene,
-			rhi::Device& device, GpuUploadManager& uploads);
+			RenderTextureSystem& renderTextures, RenderMeshSystem& renderMeshes);
 		~RenderResourceBridge();
 
 		RenderResourceBridge(const RenderResourceBridge&) = delete;
@@ -50,11 +51,21 @@ namespace zen
 		/** スキンメッシュ CPU データ → GPU 実体(Guid キャッシュ)。データ無し/生成失敗は nullptr。 */
 		[[nodiscard]] const SkinnedMeshRenderResource* ResolveSkinnedMesh(const ResSkinnedMesh& mesh);
 
-		/** テクスチャ CPU ピクセル → GPU 実体+bindless SRV(Guid キャッシュ)。失敗は nullptr。 */
-		[[nodiscard]] const TextureRenderResource* ResolveTexture(const ResTexture& texture);
+		/**
+		* テクスチャを GPU 常駐化して bindless SRV を返す(失敗は InvalidBindlessIndex)。
+		* GPU 実体は RenderTextureSystem(RenderSystem 配下・Guid+世代キー)が所有=プロセス 1 個・
+		* 全シーン共有(どのシーンの bridge から呼んでも同じ実体に常駐する)。
+		*/
+		[[nodiscard]] uint32_t ResolveTexture(const ResTexture& texture);
 
-		/** マテリアル → 描画結線 {PSO, パラメータオフセット, RT 近似}(Guid キャッシュ・SRV 焼き込み込み)。 */
-		[[nodiscard]] MeshMaterialBinding ResolveMaterial(const Guid& guid, const ResMaterial& material);
+		/** キューブテクスチャ(環境マップ)版(TextureCube ビュー SRV)。 */
+		[[nodiscard]] uint32_t ResolveTextureCube(const ResTextureCube& texture);
+
+		/**
+		* マテリアル → 描画結線 {PSO, パラメータオフセット, RT 近似}(Guid キャッシュ・SRV 焼き込み込み)。
+		* キーは material.SourceGuid()(他の Resolve* と同じ=Res から引く。ResourceManager が Serialize 前に設定済み)。
+		*/
+		[[nodiscard]] MeshMaterialBinding ResolveMaterial(const ResMaterial& material);
 
 		/** 既定マテリアル結線(未割当/未解決 slot 用)。 */
 		[[nodiscard]] MeshMaterialBinding FallbackMaterial() const;
@@ -62,16 +73,18 @@ namespace zen
 		//--- hot-reload(retire へ移すのみ。true = エントリがあった=呼び側が使用箇所を再バインドする)。
 		bool InvalidateMesh(const Guid& guid);
 		bool InvalidateSkinnedMesh(const Guid& guid);
-		bool InvalidateTexture(const Guid& guid);
 		bool InvalidateMaterialBinding(const Guid& guid);
+		/** 全世代 retire(reload の即時回収。新世代は次の Resolve で常駐する)。 */
+		void InvalidateTexture(const Guid& guid);
 
 		/** retire 済みの旧 GPU 実体を破棄する(フレーム末に 1 回。EngineLoop が呼ぶ)。 */
 		void EndFrame();
 
 	private:
-		std::unique_ptr<MeshRenderCache> _meshes;
-		std::unique_ptr<SkinnedMeshRenderCache> _skinnedMeshes;
-		std::unique_ptr<TextureRenderCache> _textures;
+		ResourceManager& _resources;          // メッシュ解決のキー/データ引き(Res* の identity+view)
+		RenderTextureSystem& _renderTextures; // 非所有(RenderSystem が所有・全シーン共有)
+		RenderMeshSystem& _renderMeshes;      // 非所有(RenderSystem が所有・全シーン共有)
+		std::unique_ptr<TextureResidency> _textures;
 		std::unique_ptr<MaterialBindingCache> _materials;
 	};
 }

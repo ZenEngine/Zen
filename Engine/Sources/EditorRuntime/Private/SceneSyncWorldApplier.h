@@ -1,9 +1,11 @@
 #pragma once
 #include <ZnEngine/Entity/EntityId.h>
 #include <ZnCore/Containers/Span.h>
+#include <ZnCore/Misc/Guid.h>
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace zen
@@ -14,9 +16,10 @@ namespace zen
 	class RenderSceneBinder;
 
 	/**
-	* エディタ発 SceneSync メッセージ(生 TCP・長さ前置きフレームの payload)を World へ適用する受信側。
-	* wire レイアウトは C# SceneSyncCodec と一致(型コード 1..9、little-endian、string=[i32 len][UTF-8])。
-	* EntityId はエディタ採番(越境キー)なので、native EntityId との対応を双方向 map で持つ。
+	* エディタ発シーン同期メッセージ(Scene*Msg。宣言 = EditorLinkMessages.h)を World へ適用する受信側。
+	* デコード(ProductBlobView)は呼び出し側(SceneSyncSubsystem の typeKey ディスパッチ)が行い、
+	* ここは型付き op の適用のみ。EntityId はエディタ採番(越境キー)なので、native EntityId との
+	* 対応を双方向 map で持つ。
 	*
 	* World を変更したら <see cref="RenderSceneBinder"/> へ push する(per-entity 同期)。これが描画側
 	* (保持型 features)の唯一の更新起点(+dev 初期化)で、毎フレームの World 全走査は存在しない。
@@ -26,16 +29,7 @@ namespace zen
 	public:
 		SceneSyncWorldApplier(World& world, ResourceManager& resources, RenderSceneBinder& renderBinding);
 
-		/** 1 メッセージ(payload)を適用する。壊れた/未知のメッセージは無視(寛容)。 */
-		void Apply(Span<const std::byte> payload);
-
-		/** エディタ採番 id → native EntityId raw(未知は 0)。選択セット(SetSelection)の越境変換に使う。 */
-		[[nodiscard]] uint64_t ToNativeRaw(uint64_t editorId) const;
-
-		/** native EntityId raw → エディタ採番 id(未知は 0)。ピック結果(PickResult)の越境変換に使う。 */
-		[[nodiscard]] uint64_t ToEditorId(uint64_t nativeRaw) const;
-
-	private:
+		//--- 型付き op(SceneSyncSubsystem が typeKey で振り分けて呼ぶ)---
 		void BeginLoad();
 		void EndLoad();
 		void Spawn(uint64_t id, uint64_t parent, int32_t index, std::string name);
@@ -44,6 +38,16 @@ namespace zen
 		void Reparent(uint64_t id, uint64_t parent, int32_t index);
 		void AttachComponent(uint64_t id, const std::string& typeName, Span<const std::byte> blob);
 		void DetachComponent(uint64_t id, const std::string& typeName);
+		/** Guid → cooked 絶対パス登録+ホットリロード再解決(binder 単一入口+プレビュー通知)。 */
+		void RegisterAssetPath(const Guid& asset, std::u8string_view absolutePath);
+
+		/** エディタ採番 id → native EntityId raw(未知は 0)。選択セット(SetSelection)の越境変換に使う。 */
+		[[nodiscard]] uint64_t ToNativeRaw(uint64_t editorId) const;
+
+		/** native EntityId raw → エディタ採番 id(未知は 0)。ピック結果(PickResult)の越境変換に使う。 */
+		[[nodiscard]] uint64_t ToEditorId(uint64_t nativeRaw) const;
+
+	private:
 		// native reflection に無い型名の script 経路(ScriptComponent アンカー upsert + ScriptComponentSink 通知)。
 		void TryAttachScriptComponent(EntityId nativeId, Entity& entity, const std::string& typeName, Span<const std::byte> blob);
 		void TryDetachScriptComponent(EntityId nativeId, Entity& entity, const std::string& typeName);

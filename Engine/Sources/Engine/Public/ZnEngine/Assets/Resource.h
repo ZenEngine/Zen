@@ -15,8 +15,8 @@ namespace zen
 	/**
 	* Serialize(データ復元)に渡す文脈。cooked payload バイト列 + header(bulk 索引/schemaVersion)+ path を持つ。
 	* **device 非依存**(GPU に触れない=将来 worker スレッドで decode 可能)。bulk は `ReadAssetBulkChunk(path, header.bulkChunks[i])`
-	* で読む。payload は各 Resource が自分の形式(product 宣言 / ZTFS)で復号する
-	* (Material=ZTBS tagged / Texture・Mesh=独自 BinaryReader 形式。wire は統一しない=生 payload を各自 decode)。
+	* で読む。payload は全型 **ZPRB product blob**(ZNSTRUCT(Product) 宣言=レイアウトの単一真実。
+	* `ProductBlobView::Open` が version 照合 → 不一致は fail-loud=再 cook 対象)。大物は bulk チャンク参照。
 	*/
 	struct ResourceLoadContext final
 	{
@@ -71,6 +71,14 @@ namespace zen
 		[[nodiscard]] const Guid& SourceGuid() const noexcept { return _guid; }
 		void SetSourceGuid(const Guid& guid) noexcept { _guid = guid; }
 
+		/**
+		* インスタンス世代(identity メタデータ)。ResourceManager がロード確定時に Row の世代を
+		* スタンプする。ホットリロードの新インスタンスは新世代=Guid+世代 で「どの実体か」を
+		* 一意に指せる(renderer 側ランタイムシステムのキーが典型消費者)。
+		*/
+		[[nodiscard]] uint32_t Generation() const noexcept { return _generation; }
+		void SetGeneration(uint32_t generation) noexcept { _generation = generation; }
+
 		//--- 侵入参照カウント(TResourcePtr が呼ぶ。const 参照から数えるため const)。
 		void AddRef() const noexcept { _refCount.fetch_add(1, std::memory_order_relaxed); }
 		/** 参照を放す。0 になったら owner の dead row へ(owner 無しは自己 delete)。DLL 越境のため out-of-line。 */
@@ -81,12 +89,13 @@ namespace zen
 		Resource() = default;
 		// 参照カウント/owner はインスタンス固有(移動・コピーで運ばない)。登録済み Resource が移動される
 		// ことはない(unique_ptr 所有)ため、これは Add<T>(T&&)/FromRecord 等の「登録前の値運搬」専用。
-		Resource(const Resource& other) noexcept : _guid{ other._guid } {}
-		Resource(Resource&& other) noexcept : _guid{ other._guid } {}
-		Resource& operator=(const Resource& other) noexcept { _guid = other._guid; return *this; }
-		Resource& operator=(Resource&& other) noexcept { _guid = other._guid; return *this; }
+		Resource(const Resource& other) noexcept : _guid{ other._guid }, _generation{ other._generation } {}
+		Resource(Resource&& other) noexcept : _guid{ other._guid }, _generation{ other._generation } {}
+		Resource& operator=(const Resource& other) noexcept { _guid = other._guid; _generation = other._generation; return *this; }
+		Resource& operator=(Resource&& other) noexcept { _guid = other._guid; _generation = other._generation; return *this; }
 
 		Guid _guid{};
+		uint32_t _generation{ 0 }; // identity メタ(Row.generation のスタンプ。値運搬でコピーされる)
 
 	private:
 		friend class ResourceManager;

@@ -21,7 +21,17 @@
 *   = 再 cook(source から再生成可能の原則)。
 * - offset は u32(1 blob ≤ 4GB)。大物(ピクセル/頂点/DXIL)は blob に埋めず bulk チャンク参照
 *   (ChunkIndex = u32 の BulkIndex 行番号)。
-* - 書き手は C#(schema.json から生成される ProductWriter)。C++ に writer は無い。
+*
+* 書き手と配置の規則(writer-locality):
+* - **product 宣言は writer が住む C++ モジュールに置く**(Texture 系=ZnTextureCook / Mesh 系=ZnMeshCook)。
+*   writer が C#(`ZNSTRUCT(Product, CsWriter)` → schema.json → 生成 ProductWriter)の product は
+*   C++ 読み手モジュール(Engine/Assets/Products/=Material/Prefab/UiLayout)に置く。
+* - span 要素型の命名: product 専用型は `Product` を冠する(SkeletonJointProduct 等)。CPU/GPU ランタイム型と
+*   **宣言を共用**する場合は無接尾辞可(StaticMeshSubMesh 等。改名 = kVersion 昇版 = 全再 cook なので注意)。
+*
+* 「レイアウトバージョン」の同一概念 4 名(全て同じハッシュ値。改名は波及が大きいため対応表で運用):
+*   C++ `ProductTraits<T>::kVersion` = C# 生成 `XxxProductWriter.ProductVersion`
+*   = ZPRB header の `productVersion` 欄 = product 封筒 `AssetFileHeader::schemaVersion`(診断スロット)。
 */
 namespace zen
 {

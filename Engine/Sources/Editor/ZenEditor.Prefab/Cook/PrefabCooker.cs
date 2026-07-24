@@ -123,12 +123,16 @@ namespace ZenEditor.Prefab.Cook
                     return AssetCookResult.Fail($"ZenCookPrefab failed ({DescribeCode(code)}).");
                 }
 
-                byte[] payload = File.ReadAllBytes(binaryPath);
+                // native cook が吐いたタグ付きバイナリを ZPRB(PrefabProduct)で包む(ロード時の version
+                // 照合=fail-loud。他の product と同じ保証)。封筒の SchemaVersion も layout ハッシュへ統一。
+                var product = new ZenEditor.Generated.Cpp.PrefabProductWriter();
+                product.Entities.AddRange(File.ReadAllBytes(binaryPath));
+                byte[] payload = product.Build();
                 var header = new AssetFileHeader
                 {
                     AssetId = source.AssetId,
                     AssetTypeId = source.AssetTypeId,
-                    SchemaVersion = (uint)asset.Version,
+                    SchemaVersion = ZenEditor.Generated.Cpp.PrefabProductWriter.ProductVersion,
                     IsProduct = true,
                 };
                 // ★ 参照アセットをコンテナの ImportMap へ宣言する(cooked=Hard)。ランタイムの汎用ローダが

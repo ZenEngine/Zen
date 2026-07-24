@@ -82,6 +82,17 @@ internal static class SchemaGenerator
                 writer.WriteNumber("size", layout.Size);
                 writer.WriteNumber("align", layout.Align);
                 writer.WriteNumber("version", layout.Version);
+                writer.WriteNumber("typeKey", layout.TypeKey); // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+                if (type.HasCsWriter)
+                {
+                    // C# 生成 writer(<Module>.Products.g.cs)の対象(書き手が C# の product のみ)。
+                    writer.WriteBoolean("csWriter", true);
+                }
+                if (type.HasCsReader)
+                {
+                    // C# 生成 reader の対象(書き手が C++・読み手が C# の blob。IPC のランタイム→エディタ便)。
+                    writer.WriteBoolean("csReader", true);
+                }
                 writer.WriteStartArray("fields");
                 foreach (ProductFieldLayout field in layout.Fields) // 宣言順
                 {

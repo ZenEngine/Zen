@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnAsset/AssetTypeIds.h> // kTypeId の単一真実
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnCore/Containers/Span.h>
@@ -23,7 +24,7 @@ namespace zen
 	{
 	public:
 		/** wire 型 ID(.znasset ヘッダ assetTypeId)。'UILY'。 */
-		static constexpr uint32_t kTypeId{ 0x55494C59u };
+		static constexpr uint32_t kTypeId{ kUiLayoutAssetTypeId };
 
 		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
 

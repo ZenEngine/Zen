@@ -3,6 +3,7 @@
 #include <ZnRenderCore/DrawList.h>
 #include <ZnRenderCore/DrawPacket.h>
 #include <ZnRenderCore/RenderCoreApi.h>
+#include <ZnRenderCore/RenderViewSettings.h>
 
 #include <ZnCore/Containers/Array.h>
 #include <ZnCore/Containers/Span.h>
@@ -107,6 +108,11 @@ namespace zen
 		void SetFrameIndex(uint64_t frameIndex) noexcept { _frameIndex = frameIndex; }
 		[[nodiscard]] uint64_t FrameIndex() const noexcept { return _frameIndex; }
 
+		//--- view 単位の描画設定(ViewMode/露出)。所有者は ViewportContext(Engine)で、結線層が
+		//    毎フレームここへコピーする。パイプラインは読むだけ(描画中の真実はこれ。CVar ではない)。
+		void SetSettings(const RenderViewSettings& settings) noexcept { _settings = settings; }
+		[[nodiscard]] const RenderViewSettings& Settings() const noexcept { return _settings; }
+
 		void SetViewport(const rhi::Viewport& viewport) noexcept;
 		void ClearViewport() noexcept;
 
@@ -146,6 +152,7 @@ namespace zen
 		bool _meshletGBufferSkip{ false }; // VisBuffer 経路の view のみ true(既定 false = プローブ等はレガシー)
 		bool _meshletShadowSkip{ false };  // メッシュレットシャドウ有効の view のみ true(GPU 駆動側が影を描く)
 		uint64_t _frameIndex{ 0 };
+		RenderViewSettings _settings{}; // 既定 = Lit / Auto 露出(probe capture 等のミニ view はこの既定のまま)
 		// 既定マスクは GBuffer のみ(probe capture 等のミニ view が明示設定なしで従来動作)。
 		DrawListMask _collectMask{ DrawListMask::Bit(DrawListTag::GBuffer) };
 		TArray<DrawPacket> _drawLists[kDrawListCount]{};

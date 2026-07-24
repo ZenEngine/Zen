@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnAsset/AssetTypeIds.h> // kTypeId の単一真実
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnCore/Containers/Span.h>
@@ -26,7 +27,7 @@ namespace zen
 	{
 	public:
 		/** wire 型 ID(.znasset ヘッダ assetTypeId)。C# `[AssetType(0x4D41544Cu)]` と一致('MATL')。 */
-		static constexpr uint32_t kTypeId{ 0x4D41544Cu };
+		static constexpr uint32_t kTypeId{ kMaterialAssetTypeId };
 
 		/** パラメータブロック内のテクスチャ参照(ブリッジ層が Guid → bindless SRV に解決して焼き込む)。 */
 		struct TextureRef final

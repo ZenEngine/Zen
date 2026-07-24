@@ -97,7 +97,7 @@ namespace zen
 				const bool needNormal{ mode == DebugViewMode::Normal || mode == DebugViewMode::AmbientSh };
 				const bool needRm{ mode == DebugViewMode::Roughness || mode == DebugViewMode::Metallic };
 				const bool needDepth{ mode == DebugViewMode::Depth || mode == DebugViewMode::AmbientSh
-					|| mode == DebugViewMode::PipelineAttribution };
+					|| mode == DebugViewMode::PipelineAttribution || mode == DebugViewMode::Ssao };
 				const bool needSsao{ mode == DebugViewMode::Ssao };
 				const bool needScene{ mode == DebugViewMode::SceneColorHdr };
 				if (needAlbedo) { passData.albedo = builder.Read(graph.CreateSRV(inputs.albedo)); }

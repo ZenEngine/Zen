@@ -5,6 +5,7 @@
 #include <ZnEngine/Entity/EntityId.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/WorldTransform.h>
+#include <ZnCore/Math/MathUtility.h> // Math::DegreesToRadians(正典)
 
 namespace zen
 {
@@ -19,8 +20,6 @@ namespace zen
 	*/
 	[[nodiscard]] inline bool ResolveActiveCamera(World& world, CameraState& outCamera)
 	{
-		constexpr float kDegToRad{ 3.14159265358979323846f / 180.0f };
-
 		CameraComponent* camera{ nullptr };
 		EntityId cameraId{};
 		for (Entity& entity : world.Entities())
@@ -40,7 +39,7 @@ namespace zen
 		const WorldTransform world_transform{ ComputeWorldTransform(world, cameraId) };
 		outCamera.position = world_transform.translation;
 		outCamera.rotation = world_transform.rotation;
-		outCamera.fovYRadians = camera->GetFieldOfView() * kDegToRad;
+		outCamera.fovYRadians = Math::DegreesToRadians(camera->GetFieldOfView());
 		// near/far は CameraState 既定(reverse-Z 無限遠)を維持する。
 		return true;
 	}

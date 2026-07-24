@@ -1,16 +1,27 @@
 #include <ZnEngine/Assets/ResUiLayout.h>
+#include <ZnEngine/Assets/Products/UiLayoutProduct.h>
+#include <ZnEngine/Engine.products.generated.h> // ProductTraits<UiLayoutProduct>
 
 namespace zen
 {
 	bool ResUiLayout::Serialize(const ResourceLoadContext& ctx)
 	{
-		// payload = cooked マークアップ(タグ付きバイナリ)。ここでは純データとして保持するだけで、
-		// ウィジェットの実体化は Ui 統合層が行う(Engine は UiCore を知らない)。
-		if (ctx.payload.empty())
+		// payload = ZPRB(UiLayoutProduct)。version 不一致は Open 失敗 = 再 cook 対象(fail-loud)。
+		// 中身のマークアップは純データとして保持するだけで、ウィジェットの実体化は Ui 統合層が行う
+		// (Engine は UiCore を知らない)。
+		const std::optional<ProductBlobView> view{ ProductBlobView::Open<UiLayoutProduct>(
+			ctx.payload, ProductTraits<UiLayoutProduct>::kVersion) };
+		if (!view)
 		{
 			return false;
 		}
-		_cooked.assign(ctx.payload.begin(), ctx.payload.end());
+		const Span<const uint8_t> markup{ view->Resolve(view->Root<UiLayoutProduct>().markup) };
+		if (markup.empty())
+		{
+			return false;
+		}
+		const std::byte* first{ reinterpret_cast<const std::byte*>(markup.data()) };
+		_cooked.assign(first, first + markup.size());
 		return true;
 	}
 }

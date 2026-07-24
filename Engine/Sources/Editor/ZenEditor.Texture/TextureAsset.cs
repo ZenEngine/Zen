@@ -48,7 +48,8 @@ namespace ZenEditor.Core.Assets
     /// テクスチャアセット(observable)。詳細パネルで編集 → モデルへ write-through。
     /// 表示メタは C# 標準属性([DisplayName]/[Category]/[Description])+ 独自数値範囲([Min]/[Max])。
     /// 編集対象は public 読み書きプロパティ(opt-out: [Browsable(false)])。
-    /// 派生のため非 sealed(<see cref="Texture2DAsset"/> が継承)。
+    /// 共有オーサリング設定(MipGen/Compression 等)の基底(<see cref="Texture2DAsset"/> /
+    /// <see cref="TextureCubeAsset"/> が継承)。ソースの形(正規化ピクセル/元ファイル bytes)は派生が決める。
     /// </summary>
     public partial class TextureAsset : Asset, IAssetWithSourceBulk, IAssetWithThumbnail
     {
@@ -95,34 +96,11 @@ namespace ZenEditor.Core.Assets
         [Max(8192)]
         public partial int MaxTextureSize { get; set; }
 
-        [Browsable(false)]
-        [ZnProperty]
-        public TextureSourceData? SourceData { get; set; }
+        // ソース bulk とサムネイルの形は派生が決める(2D=正規化ピクセル / cube=元ファイル bytes)。
+        public virtual AssetBulkData? SourceBulk => null;
 
-        // bulk マーカー。正規化ピクセル(生)をそのまま返す。寸法/形式は payload 側にシリアライズ済み。
-        // get-only なので serializer のプロパティ走査からも除外される(bulk は別経路)。
-        public AssetBulkData? SourceBulk => SourceData?.Pixels;
+        public virtual void AttachSourceBulk(AssetBulkData bulk) { }
 
-        // read 時にピクセル bulk を差し戻す。寸法/形式は payload から復元済みなので Pixels だけ繋ぐ。
-        public void AttachSourceBulk(AssetBulkData bulk)
-        {
-            SourceData ??= new TextureSourceData();
-            SourceData.Pixels = bulk;
-        }
-
-        // サムネイル: ソースの正規化ピクセルをアスペクト維持で縮小する。
-        public byte[]? BuildThumbnail()
-        {
-            if (SourceData is not { Width: > 0, Height: > 0, Pixels: { } pixels })
-            {
-                return null;
-            }
-            byte[] rgba = pixels.Load();
-            if (rgba.Length < SourceData.Width * SourceData.Height * 4)
-            {
-                return null;
-            }
-            return ZenEditor.Image.Thumbnail.FromRgba(rgba, SourceData.Width, SourceData.Height);
-        }
+        public virtual byte[]? BuildThumbnail() => null;
     }
 }

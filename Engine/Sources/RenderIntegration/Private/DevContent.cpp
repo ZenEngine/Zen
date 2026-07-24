@@ -67,8 +67,7 @@ namespace zen
 		const TResourcePtr<ResTexture> albedo{ resources.AddProcedural<ResTexture>(ResTexture::FromPixels(
 			256, 256, rhi::TextureFormat::R8G8B8A8_Unorm,
 			Span<const std::byte>{ checkerPixels.data(), checkerPixels.size() }, kDevCheckerTextureGuid)) };
-		const TextureRenderResource* albedoGpu{ albedo ? bridge.ResolveTexture(*albedo) : nullptr };
-		const uint32_t albedoSrv{ albedoGpu != nullptr ? albedoGpu->SrvIndex() : rhi::InvalidBindlessIndex };
+		const uint32_t albedoSrv{ albedo ? bridge.ResolveTexture(*albedo) : rhi::InvalidBindlessIndex };
 
 		// レコード合成+MaterialSystem 登録+fallback 宣言+Upload は Renderer 側。所有登録はこちら。
 		const GpuMaterial record{ renderSystem.RegisterDevFallbackMaterial(albedoSrv) };

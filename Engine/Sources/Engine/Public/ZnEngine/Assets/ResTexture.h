@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnAsset/AssetTypeIds.h> // kTypeId の単一真実
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnRhi/RhiTypes.h>
@@ -11,9 +12,10 @@
 namespace zen
 {
 	/**
-	* テクスチャ資産(Resource 層)。identity(基底 Guid)+ **CPU ピクセル(復号済み)のみ**を持つ。
-	* GPU 実体(テクスチャ+bindless SRV)はここでは作らない — Guid→GPU 実体の対応はブリッジ層
-	* (RenderIntegration の TextureRenderCache)が持つ(Engine は Renderer を知らない)。
+	* テクスチャ資産(Resource 層。**純 CPU データ**)。identity(基底 Guid+世代)+ CPU ピクセル
+	* (復号済み)のみを持ち、GPU 状態は一切持たない — GPU 実体は renderer 側の
+	* RenderTextureSystem が Guid+世代キーで所有する(全シーン共有。RenderIntegration の
+	* TextureResidency が橋渡し)。ヘッドレス/cook では GPU 化が起きないだけ=device 無しで動く。
 	*
 	* `Serialize` が cooked `.znasset`(texcook 出力の product blob `TextureProduct`)を直読みして CPU ピクセルへ
 	* 復号し保持する(中間構造体なし=Res 直読み)。手続き生成は `FromPixels`(CPU のみ)。
@@ -23,7 +25,7 @@ namespace zen
 	{
 	public:
 		/** wire 型 ID(.znasset ヘッダ assetTypeId)。C++ `kTexture2DAssetTypeId`/C# `[AssetType]` と一致('TEX2')。 */
-		static constexpr uint32_t kTypeId{ 0x32584554u };
+		static constexpr uint32_t kTypeId{ kTexture2DAssetTypeId };
 
 		ResTexture() = default;
 		ResTexture(ResTexture&&) noexcept = default;
@@ -75,6 +77,6 @@ namespace zen
 		rhi::TextureFormat _format{ rhi::TextureFormat::R8G8B8A8_Unorm };
 		bool _srgb{ false }; // cooked の srgb フラグ(アルベド=true)。SRV を sRGB として読む。
 		bool _bulkEvicted{ false }; // EvictBulk 済み(空テクスチャと区別するため旗で持つ)
-		std::vector<std::byte> _pixels{}; // 復号済み CPU ピクセル(保持。GPU 化はブリッジ層)
+		std::vector<std::byte> _pixels{}; // 復号済み CPU ピクセル(GPU 常駐後は Evict 可)
 	};
 }

@@ -123,7 +123,7 @@ namespace ZenEditor.Tests
             Assert.Contains("/TestRoot/Sub", reg.EnumerateSubPaths("/TestRoot").ToList());
 
             int loaded = 0;
-            reg.OnFileLoaded += () => loaded++;
+            reg.OnFileLoaded += _ => loaded++;
             reg.ApplyRemoved(Path.Combine(_root, "Sub")); // エクスプローラ削除相当
 
             Assert.DoesNotContain("/TestRoot/Sub", reg.EnumerateSubPaths("/TestRoot").ToList());
@@ -149,7 +149,7 @@ namespace ZenEditor.Tests
             var roots = new List<PathPair> { new() { RootPath = "/TestRoot", ContentPath = _root } };
             var reg = new ContentDatabase(new ContentMount(roots), new ManagedDirectoryEnumerator(), sync: null);
             int loaded = 0;
-            reg.OnFileLoaded += () => loaded++;
+            reg.OnFileLoaded += _ => loaded++;
 
             await reg.ScanAsync();
             await reg.ScanAsync(); // 2 回目は何もしない

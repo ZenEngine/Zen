@@ -13,6 +13,7 @@ namespace zen
 {
 	class GpuUploadManager; // ZnRenderCore/GpuUploadManager.h
 	struct RenderMeshData;  // ZnMeshCook/RenderMesh.h(cooked CPU payload)
+	struct RenderMeshView;  // ZnMeshCook/RenderMesh.h(cooked payload への非所有 view)
 
 	/** サブメッシュ(マテリアルスロット単位の描画範囲)。 */
 	struct SubMesh final
@@ -60,7 +61,11 @@ namespace zen
 			Span<const SubMesh> subMeshes,
 			const char8_t* debugName = u8"StaticMesh");
 
-		/** cooked payload(RenderMeshData)から生成する(StaticMeshVertex=32B, uint32 index)。 */
+		/** cooked payload(view)から生成する(StaticMeshVertex=32B, uint32 index)。GPU 化の正規入口。 */
+		static StaticMeshRenderResource Create(
+			rhi::Device& device, GpuUploadManager& uploads, const RenderMeshView& data, const char8_t* debugName = u8"StaticMesh");
+
+		/** RenderMeshData から生成する(View() へ転送。cook/テスト経路用)。 */
 		static StaticMeshRenderResource Create(
 			rhi::Device& device, GpuUploadManager& uploads, const RenderMeshData& data, const char8_t* debugName = u8"StaticMesh");
 

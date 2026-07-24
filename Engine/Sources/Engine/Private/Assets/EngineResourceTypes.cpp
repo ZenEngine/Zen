@@ -7,6 +7,7 @@
 #include <ZnEngine/Assets/ResSkinnedMesh.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnEngine/Assets/ResTexture.h>
+#include <ZnEngine/Assets/ResTextureCube.h>
 #include <ZnEngine/Assets/ResUiLayout.h>
 
 namespace zen
@@ -15,6 +16,7 @@ namespace zen
 	{
 		resources.RegisterResourceType<ResMaterial>();
 		resources.RegisterResourceType<ResTexture>();
+		resources.RegisterResourceType<ResTextureCube>();
 		resources.RegisterResourceType<ResStaticMesh>();
 		resources.RegisterResourceType<ResSkinnedMesh>();
 		resources.RegisterResourceType<ResSkeleton>();

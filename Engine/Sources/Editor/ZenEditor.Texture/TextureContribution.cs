@@ -27,6 +27,16 @@ namespace ZenEditor.Texture
                 RuntimeUsesCookedOutput = true,
             });
             _importers.RegisterImporter(new TextureImporter());
+
+            // キューブテクスチャ(環境マップ。equirect .hdr/.exr → cook で cube 化)。
+            _types.RegisterType(new AssetTypeDescriptor
+            {
+                Type = typeof(TextureCubeAsset),
+                DisplayName = "Texture Cube",
+                Cooker = new TextureCubeCooker(_types),
+                RuntimeUsesCookedOutput = true, // ランタイム(ResTextureCube)は ZPRB のみ読む
+            });
+            _importers.RegisterImporter(new TextureCubeImporter());
         }
     }
 }

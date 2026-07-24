@@ -3,6 +3,7 @@
 module "ZnShaders.Shading.DeferredCommon";
 import ZnShaders.Shading.Brdf;
 import ZnShaders.Core.Normal; // OctEncode(プローブ深度モーメントの方向→テクセル)
+import ZnShaders.Core.Sh;     // ShBasis(SH9 基底の正典=書き側 ProbeBake/SkyLightCapture と同一順)
 
 // C++ ZnRenderer/GpuLight.h と一致(各 32B)。
 public struct GpuDirectionalLight
@@ -117,15 +118,7 @@ public float3 EvaluateIrradianceShAt(uint bufferIndex, uint byteOffset, float3 n
     ByteAddressBuffer sh = handle;
 
     float y[9];
-    y[0] = 0.282095;
-    y[1] = 0.488603 * n.y;
-    y[2] = 0.488603 * n.z;
-    y[3] = 0.488603 * n.x;
-    y[4] = 1.092548 * n.x * n.y;
-    y[5] = 1.092548 * n.y * n.z;
-    y[6] = 0.315392 * (3.0 * n.z * n.z - 1.0);
-    y[7] = 1.092548 * n.x * n.z;
-    y[8] = 0.546274 * (n.x * n.x - n.y * n.y);
+    ShBasis(n, y);
 
     float3 irradiance = 0.0;
     for (uint i = 0; i < 9; ++i)

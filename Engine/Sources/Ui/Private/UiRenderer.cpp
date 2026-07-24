@@ -128,7 +128,10 @@ namespace
 	zen::CVarBool g_cvarShowDemo{ u8"ui.showImGuiDemo", false, u8"ImGuiデモウィンドウを表示" };
 	zen::CVarBool g_cvarStatsFps{ u8"stats.FPS", true, u8"FPS/解像度/CPU/GPU(壁時計)を表示" };
 	zen::CVarBool g_cvarStatsGpu{ u8"stats.GPU", false, u8"パス別の GPU 時間内訳を表示(合計は stats.FPS 側)" };
-	zen::CVarBool g_cvarVSync{ u8"r.vsync", true, u8"Present時にVSyncを待つ。falseならDXGI_PRESENT_ALLOW_TEARINGを許可" };
+	// 既定 OFF。ウィンドウが複数ある(エディタ+アセットプレビュー等)と、窓ごとの Present が同一スレッドで
+	// 順に vblank 待ちに入り、開いた瞬間にアプリ全体のフレームレートが落ちる。ペーシングは vsync ではなく
+	// フレームリミッタ(r.MaxFPS)が単一の決定として担う。vsync は窓によらず一様に適用する。
+	zen::CVarBool g_cvarVSync{ u8"r.vsync", false, u8"Present時にVSyncを待つ。falseならDXGI_PRESENT_ALLOW_TEARINGを許可(ペーシングは r.MaxFPS)" };
 
 	enum class ConsoleDisplayMode
 	{

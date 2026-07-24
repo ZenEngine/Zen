@@ -1,37 +1,65 @@
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnMeshCook/RenderMesh.h>
+#include "ResMeshCommon.h" // ToDefaultMaterialIds
 #include <utility>
 
 namespace zen
 {
-	// RenderMeshData が完全型になる本 TU で特殊メンバを out-of-line 定義する(unique_ptr<不完全型> 対策)。
+	// LoadedRenderMesh が完全型になる本 TU で特殊メンバを out-of-line 定義する(unique_ptr<不完全型> 対策)。
 	ResStaticMesh::ResStaticMesh() = default;
 	ResStaticMesh::~ResStaticMesh() = default;
 	ResStaticMesh::ResStaticMesh(ResStaticMesh&&) noexcept = default;
 	ResStaticMesh& ResStaticMesh::operator=(ResStaticMesh&&) noexcept = default;
 
+	const RenderMeshView* ResStaticMesh::MeshData() const noexcept
+	{
+		return _mesh ? &_mesh->view : nullptr;
+	}
+
 	bool ResStaticMesh::Serialize(const ResourceLoadContext& ctx)
 	{
-		// cooked mesh(payload+bulk)の復号は ZnMeshCook が真実。path 経由で RenderMeshData へ読む(guid は
-		// ResourceManager がヘッダから設定済み)。ctx.payload は使わない=mesh は独自形式で bulk を要すため。
-		// runtime が読むのは ZPRB(MeshProduct)のみ — 既定マテリアルも product が運ぶ(§5)。
-		auto mesh{ std::make_unique<RenderMeshData>() };
-		if (!ReadMeshAssetFile(ctx.path, *mesh) || mesh->vertices.empty())
+		// cooked mesh(payload+bulk)の復号は ZnMeshCook が真実。ResourceManager が読んだ ctx.payload/
+		// header をそのまま渡す(ファイル再オープン無し)。bulk チャンクだけ path から読む。
+		// guid は ResourceManager がヘッダから設定済み。
+		auto mesh{ std::make_unique<LoadedRenderMesh>() };
+		if (!ReadMeshAsset(ctx.header, ctx.payload, ctx.path, *mesh) || mesh->view.vertices.empty())
 		{
 			return false;
 		}
-		_boundsMin = mesh->boundsMin;
-		_boundsMax = mesh->boundsMax;
+		_boundsMin = mesh->view.boundsMin;
+		_boundsMax = mesh->view.boundsMax;
 
 		// slot 順の既定マテリアル(cook が焼いた永続 Materials 順。index = submesh.materialSlot)。
-		_defaultMaterials.clear();
-		_defaultMaterials.reserve(mesh->defaultMaterials.size());
-		for (const Guid& guid : mesh->defaultMaterials)
-		{
-			_defaultMaterials.push_back(AssetId{ guid }); // 未割当 slot は無効 id のまま並びを保つ
-		}
+		_defaultMaterials = ToDefaultMaterialIds(mesh->view.defaultMaterials);
 
-		_mesh = std::move(mesh); // CPU データは保持する(GPU 化と hot-reload の源泉はブリッジ層が引く)
+		_mesh = std::move(mesh); // cooked バイト列は保持する(GPU 化と hot-reload の源泉はブリッジ層が引く)
+		_bulkEvicted = false;
 		return true;
+	}
+
+	void ResStaticMesh::EvictBulk()
+	{
+		// レンダー CPU(頂点/index/meshlet 群)だけ解放する。payload の識別・subMeshes・凸包・フラグと
+		// complex コリジョンは常駐のまま=物理/可視化/bounds は evict 後も従来どおり動く。
+		if (_mesh)
+		{
+			_mesh->EvictRenderBulk();
+		}
+		_bulkEvicted = true;
+	}
+
+	void ResStaticMesh::AdoptBulk(Resource& fresh)
+	{
+		// EnsureCpuBulk が decode した同 id の新インスタンスから cooked バイト一式を引き取る
+		// (メタ=bounds/マテリアル対応は同一 cook 由来なので不変)。
+		if (fresh.TypeId() == kTypeId)
+		{
+			ResStaticMesh& other{ static_cast<ResStaticMesh&>(fresh) };
+			if (other._mesh)
+			{
+				_mesh = std::move(other._mesh);
+				_bulkEvicted = false;
+			}
+		}
 	}
 }

@@ -1,21 +1,36 @@
 namespace ZenManaged;
 
 /// <summary>
-/// native(C++)コンポーネントへの型付きハンドルの契約。実装は schema(C++ リフレクション)から
-/// コード生成される(Generated/NativeComponents.g.cs)——手書きしない。
+/// native(C++)コンポーネントの生成ラッパー(NativeComponents.g.cs)の登録簿。
+/// 公開 API は全コンポーネントを <see cref="Component"/> として一本化するため、
+/// backend(native/managed)の分岐はこの registry への有無で行う——公開型には漏らさない。
 ///
-/// ハンドル方針(fake null 禁止): 実装は Entity ハンドルと定数 ID だけを持つ readonly struct で、
-/// native オブジェクトとペアの managed ラッパーを作らない。コンポーネント/エンティティが消えていても
-/// ハンドル自体は有効なままで、各プロパティアクセスが false/既定値に落ちるだけ。
+/// ラッパー方針(fake null 禁止の継承): ラッパーは Entity ハンドル+TypeId だけを持つ thin class で、
+/// native オブジェクトの寿命は掴まない。コンポーネントが消えてもラッパーは安全なままで、
+/// 各プロパティアクセスが false/既定値に落ちるだけ。同一性は参照ではなく <see cref="Component.Id"/>
+/// の値等価(GetComponent を 2 回呼ぶと別インスタンスが返る——キャッシュはしない)。
 /// </summary>
-public interface INativeComponent<TSelf> where TSelf : struct, INativeComponent<TSelf>
+internal static class NativeComponentRegistry
 {
-    /// <summary>C++ TypeInfo::GetTypeId()(型名の FNV-1a32)。</summary>
-    static abstract uint TypeId { get; }
+    internal readonly struct Entry
+    {
+        public required uint TypeId { get; init; }
+        public required string TypeName { get; init; }
+        public required Func<Entity, Component> Factory { get; init; }
+    }
 
-    /// <summary>C++ の型名(AddComponent が使う)。</summary>
-    static abstract string TypeName { get; }
+    private static readonly Dictionary<Type, Entry> _byType = new();
+    private static readonly Dictionary<uint, Entry> _byTypeId = new();
 
-    /// <summary>エンティティハンドルからの構築(Entity.GetComponent&lt;T&gt; が呼ぶ)。</summary>
-    static abstract TSelf Create(Entity entity);
+    /// <summary>生成コード(NativeComponents.g.cs の RegisterAll)から呼ばれる。</summary>
+    internal static void Register(Type type, uint typeId, string typeName, Func<Entity, Component> factory)
+    {
+        var entry = new Entry { TypeId = typeId, TypeName = typeName, Factory = factory };
+        _byType[type] = entry;
+        _byTypeId[typeId] = entry;
+    }
+
+    internal static bool TryGet(Type type, out Entry entry) => _byType.TryGetValue(type, out entry);
+
+    internal static bool TryGetByTypeId(uint typeId, out Entry entry) => _byTypeId.TryGetValue(typeId, out entry);
 }

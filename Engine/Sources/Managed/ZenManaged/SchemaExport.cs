@@ -20,7 +20,7 @@ namespace ZenManaged;
 /// default は既定構築インスタンスから読む(C# の初期化子がエディタの初期値になる)。
 ///
 /// **フォールバック専用**: 正規経路は source generator が record を静的コードで書く
-/// (<see cref="ScriptTypeDescriptor.WriteSchemaRecord"/>)。ここは ReflectionScriptSupport が
+/// (<see cref="ComponentDescriptor.WriteSchemaRecord"/>)。ここは ReflectionScriptSupport が
 /// generator 未適用アセンブリを包むときにだけ使う。ファイル出力の枠組みは <see cref="SchemaWriter"/>。
 /// </summary>
 internal static class SchemaExport
@@ -49,18 +49,18 @@ internal static class SchemaExport
 
     /// <summary>
     /// schema に出す public メンバ(フィールド+読み書き可能プロパティ)を列挙する。
-    /// スクリプト(ZScript 派生)は <see cref="ZnPropertyAttribute"/> の付いたメンバだけ(strict opt-in・
+    /// スクリプト(Component 派生)は <see cref="ZnPropertyAttribute"/> の付いたメンバだけ(strict opt-in・
     /// C++ の ZNPROPERTY 同等)。ユーザー struct は従来どおり全 public(属性不要)。
     /// </summary>
     private static IEnumerable<(string Name, Type Type, object? Default)> EnumerateMembers(Type type)
     {
-        bool requireAttribute = typeof(ZScript).IsAssignableFrom(type);
+        bool requireAttribute = typeof(Component).IsAssignableFrom(type);
         object? defaults = null;
         try { defaults = Activator.CreateInstance(type); } catch { /* 既定値なしで出力 */ }
 
         foreach (FieldInfo field in type.GetFields(BindingFlags.Public | BindingFlags.Instance))
         {
-            if (field.DeclaringType == typeof(ZScript))
+            if (field.DeclaringType == typeof(Component))
             {
                 continue;
             }
@@ -72,7 +72,7 @@ internal static class SchemaExport
         }
         foreach (PropertyInfo property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {
-            if (property.DeclaringType == typeof(ZScript)
+            if (property.DeclaringType == typeof(Component)
                 || property.GetMethod is not { IsPublic: true } || property.SetMethod is not { IsPublic: true })
             {
                 continue;
@@ -98,6 +98,7 @@ internal static class SchemaExport
             writer.WriteString("super", superName);
         }
         writer.WriteBoolean("constructible", true);
+        WriteRequires(writer, type);
         writer.WriteStartArray("fields");
         foreach ((string name, Type memberType, object? defaultValue) in EnumerateMembers(type))
         {
@@ -105,6 +106,45 @@ internal static class SchemaExport
         }
         writer.WriteEndArray();
         writer.WriteEndObject();
+    }
+
+    /// <summary>
+    /// [RequireComponent&lt;T&gt;] の schema "requires" 出力(生成コード版と同一意味論: 基底チェーン集約・
+    /// native ラッパーは C++ 型名/managed は FullName)。C++ SchemaDump の "requires" と同じ露出。
+    /// </summary>
+    private static void WriteRequires(Utf8JsonWriter writer, Type type)
+    {
+        List<string>? names = null;
+        var seen = new HashSet<Type>();
+        for (Type? current = type; current != null && current != typeof(Component); current = current.BaseType)
+        {
+            foreach (System.Reflection.CustomAttributeData attribute in current.GetCustomAttributesData())
+            {
+                Type attributeType = attribute.AttributeType;
+                if (!attributeType.IsGenericType
+                    || attributeType.GetGenericTypeDefinition() != typeof(RequireComponentAttribute<>))
+                {
+                    continue;
+                }
+                Type target = attributeType.GetGenericArguments()[0];
+                if (!seen.Add(target))
+                {
+                    continue;
+                }
+                bool isNativeWrapper = target.GetCustomAttributes(typeof(GeneratedNativeComponentAttribute), false).Length > 0;
+                (names ??= new List<string>()).Add(isNativeWrapper ? target.Name : target.FullName!);
+            }
+        }
+        if (names == null)
+        {
+            return;
+        }
+        writer.WriteStartArray("requires");
+        foreach (string name in names)
+        {
+            writer.WriteStringValue(name);
+        }
+        writer.WriteEndArray();
     }
 
     internal static void WriteEnum(Utf8JsonWriter writer, Type type)

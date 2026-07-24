@@ -3,6 +3,7 @@
 #include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
 #include <ZnRenderer/RenderScene.h>
+#include <ZnEngine/Entity/WorldSubsystem.h> // 基底(per-world サブシステム)
 #include <ZnCore/Reflection/TypeInfo.h> // ZEN_REFLECT_BODY(WorldSubsystem の型キー=TypeInfo)
 
 namespace zen
@@ -21,7 +22,7 @@ namespace zen
 	*  - bridge が scene より先に死ぬ = GPU 実体を破棄する時、参照していた instance は binding が返却済み
 	* 全体は device(RenderSystem)より先に Detach すること(World dtor の残存 check が契約を守る)。
 	*/
-	class ZNRENDERINTEGRATION_API WorldRenderAttachment final
+	class ZNRENDERINTEGRATION_API WorldRenderAttachment final : public WorldSubsystem
 	{
 		ZEN_REFLECT_BODY() // WorldSubsystem の型キー(StaticTypeInfo)。フィールドは非公開(識別のみ)
 

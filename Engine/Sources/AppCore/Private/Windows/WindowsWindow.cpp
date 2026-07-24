@@ -39,13 +39,18 @@ namespace zen
 
         const TStringCast<wchar_t> title{ StrCast<wchar_t>(createInfo.title) };
 
+        // 埋め込み時は画面外に生成する(トップレベルで一瞬既定位置に出てから SetParent される
+        // フラッシュを防ぐ)。画面外でも可視なので MainWindowHandle での発見・埋め込みは成立する。
+        const int32_t posX{ createInfo.offscreen ? -32000 : static_cast<int32_t>(CW_USEDEFAULT) };
+        const int32_t posY{ createInfo.offscreen ? -32000 : static_cast<int32_t>(CW_USEDEFAULT) };
+
         const HWND windowHandle{ CreateWindowExW(
             exStyle,
             windowClassName,
             title.Get(),
             style,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
+            posX,
+            posY,
             windowWidth,
             windowHeight,
             nullptr,

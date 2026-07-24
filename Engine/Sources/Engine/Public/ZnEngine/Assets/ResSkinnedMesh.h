@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnAsset/AssetTypeIds.h> // kTypeId の単一真実
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/AssetId.h>
 #include <ZnEngine/Assets/Resource.h>
@@ -9,18 +10,19 @@
 
 namespace zen
 {
-	struct SkinnedRenderMeshData; // ZnMeshCook/SkinnedMesh.h(cooked CPU payload)
+	struct LoadedSkinnedRenderMesh; // ZnMeshCook/SkinnedMesh.h(cooked バイト所有+view)
+	struct SkinnedRenderMeshView;   // ZnMeshCook/SkinnedMesh.h(cooked payload への非所有 view)
 
 	/**
-	* runtime のスキンメッシュ資産(Resource 層)。ResStaticMesh と同形で、CPU データ
-	* (cooked `SkinnedRenderMeshData` = RenderMeshData+SkinBinding)のみを持つ。
-	* GPU 実体(頂点/ウェイトバッファ・スキン済みキャッシュ)はブリッジ層(SkinnedMeshRenderCache)。
+	* runtime のスキンメッシュ資産(Resource 層)。ResStaticMesh と同形で、cooked バイト列
+	* (`LoadedSkinnedRenderMesh` = payload/bulk 所有+型付き view)のみを持つ。
+	* GPU 実体(頂点/ウェイトバッファ・スキン済みキャッシュ)は renderer 側 RenderMeshSystem(全シーン共有)。
 	*/
 	class ResSkinnedMesh final : public Resource
 	{
 	public:
 		/** wire 型 ID('MSKN')。C# `[AssetType(0x4E4B534Du)]` と一致。 */
-		static constexpr uint32_t kTypeId{ 0x4E4B534Du };
+		static constexpr uint32_t kTypeId{ kSkinnedMeshAssetTypeId };
 
 		ZNENGINE_API ResSkinnedMesh();
 		ZNENGINE_API ~ResSkinnedMesh() override;
@@ -33,8 +35,8 @@ namespace zen
 
 		ZNENGINE_API bool Serialize(const ResourceLoadContext& ctx) override;
 
-		/** 復号済み CPU データ(未ロード/失敗は null)。 */
-		[[nodiscard]] const SkinnedRenderMeshData* MeshData() const noexcept { return _mesh.get(); }
+		/** cooked データへの view(未ロード/失敗は null)。 */
+		ZNENGINE_API [[nodiscard]] const SkinnedRenderMeshView* MeshData() const noexcept;
 
 		/** 参照するアニメ骨格(SkinBinding の結合先)。 */
 		[[nodiscard]] const Guid& SkeletonGuid() const noexcept { return _skeletonGuid; }
@@ -50,6 +52,6 @@ namespace zen
 		std::vector<AssetId> _defaultMaterials{};
 		Vector3f _boundsMin{ 0.0f, 0.0f, 0.0f };
 		Vector3f _boundsMax{ 0.0f, 0.0f, 0.0f };
-		std::unique_ptr<SkinnedRenderMeshData> _mesh{};
+		std::unique_ptr<LoadedSkinnedRenderMesh> _mesh{};
 	};
 }

@@ -48,11 +48,13 @@ namespace zen
 		* 返り値が有効なら同一フレームで AddSceneColorCapture を必ず呼ぶこと。
 		*/
 		[[nodiscard]] RGTextureHandle AddPasses(RenderGraph& graph, const RenderView& view,
-			const SsrInputs& inputs, uint32_t width, uint32_t height);
+			const SsrInputs& inputs, uint32_t width, uint32_t height,
+			HistoryTexture& colorHistory, HistoryTexture& ssrHistory);
 
-		/** フレーム末: 最終 HDR シーンカラーを色履歴へコピーする(翌フレームの SSR 色ソース)。 */
+		/** フレーム末: 最終 HDR シーンカラーを色履歴へコピーする(翌フレームの SSR 色ソース)。
+		* colorHistory は同一フレームの AddPasses と同じ実体を渡すこと。 */
 		void AddSceneColorCapture(RenderGraph& graph, RGTextureHandle sceneColor,
-			uint32_t width, uint32_t height);
+			uint32_t width, uint32_t height, HistoryTexture& colorHistory);
 
 	private:
 		rhi::Device& _device;
@@ -63,8 +65,7 @@ namespace zen
 
 		HzbPass _hzb; // SSR 専用の Hi-Z 生成(SPD atomic は同一グラフ内で共有不可 = 専用実体)
 
-		HistoryTexture _colorHistory;  // 前フレーム最終 HDR(resolve の色ソース)
-		HistoryTexture _ssrHistory;    // SSR テンポラル蓄積
+		// 履歴(色/蓄積)は view 状態(RenderViewState)が所有し、AddPasses が参照で受け取る。
 		HistoryTextureHandles _frameColorHistory{}; // 今グラフの import 結果(AddPasses → capture で共有)
 		bool _colorHistoryImported{ false };
 	};

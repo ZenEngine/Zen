@@ -89,19 +89,50 @@ float4 PsGrid(FullscreenVsOut input) : SV_Target0
         discard; // ジオメトリの方が手前 = グリッドは隠れる
     }
 
-    // ---- 格子ライン(細/太)+ 主軸。強い順に上書きする(minor → major → 軸)。 ----
+    // ---- 適応レベル(ズームアウト対応)。 ----
+    // 固定間隔のままだと、引きの視点でセルがピクセル未満に潰れ、AA 正規化が飽和して面全体が
+    // 灰色に塗り潰れる。セルが画面上で細かくなり過ぎたら間隔を段階的に太らせ(細:太の比率を
+    // 1 レベルとする)、隣接レベルへクロスフェードで受け渡す。
+    //   A = 消えていく細線レベル / B = 現行の太線(次の細線)/ C = 現れてくる次の太線。
     const float2 groundXZ = float2(hit.x, hit.z);
-    const float minorLine = GridLine(groundXZ, gGridConstants.minorSpacing, gGridConstants.minorLineWidth);
-    const float majorLine = GridLine(groundXZ, gGridConstants.majorSpacing, gGridConstants.majorLineWidth);
+    const float footprint = max(length(fwidth(groundXZ)), 1e-12); // 1px が地面上で覆うワールド量
+    const float levelRatio = max(gGridConstants.majorSpacing / gGridConstants.minorSpacing, 2.0);
+    const float kFadeStartPx = 40.0; // 細線セルがこの px を切ったらフェード開始(1/levelRatio 倍で完全消灯)
+    const float lod = max(0.0,
+        log(footprint * kFadeStartPx / gGridConstants.minorSpacing) / log(levelRatio));
+    const float levelScale = pow(levelRatio, floor(lod));
+    const float levelFade = frac(lod); // 0 = A が主役、1 = ワンランク上へ完全移行
+    const float spacingA = gGridConstants.minorSpacing * levelScale;
+    const float spacingB = spacingA * levelRatio;
+    const float spacingC = spacingB * levelRatio;
+
+    // ---- 格子ライン(3 レベル)+ 主軸。強い順に上書きする。 ----
+    const float lineA = GridLine(groundXZ, spacingA, gGridConstants.minorLineWidth);
+    const float lineB = GridLine(groundXZ, spacingB, gGridConstants.majorLineWidth);
+    const float lineC = GridLine(groundXZ, spacingC, gGridConstants.majorLineWidth);
     const float axisX = AxisLine(hit.z, gGridConstants.majorLineWidth); // z=0 に沿う線 → ワールド X 軸
     const float axisZ = AxisLine(hit.x, gGridConstants.majorLineWidth); // x=0 に沿う線 → ワールド Z 軸
 
+    // レベル間の受け渡し: A は minor として消灯、B は major→minor へ色移行、C は major として点灯。
+    // フェード完了時(frac が 0 へ巻き戻る瞬間)に B が新しい A、C が新しい B と一致し、見た目が連続する。
     float3 color = gGridConstants.minorColor.rgb;
-    float alpha = minorLine * gGridConstants.minorColor.a;
-    if (majorLine * gGridConstants.majorColor.a > alpha)
+    float alpha = lineA * gGridConstants.minorColor.a * (1.0 - levelFade);
     {
-        color = gGridConstants.majorColor.rgb;
-        alpha = majorLine * gGridConstants.majorColor.a;
+        const float3 colorB = lerp(gGridConstants.majorColor.rgb, gGridConstants.minorColor.rgb, levelFade);
+        const float alphaB = lineB * lerp(gGridConstants.majorColor.a, gGridConstants.minorColor.a, levelFade);
+        if (alphaB > alpha)
+        {
+            color = colorB;
+            alpha = alphaB;
+        }
+    }
+    {
+        const float alphaC = lineC * gGridConstants.majorColor.a * levelFade;
+        if (alphaC > alpha)
+        {
+            color = gGridConstants.majorColor.rgb;
+            alpha = alphaC;
+        }
     }
     if (axisX * gGridConstants.axisColorX.a > alpha)
     {
@@ -116,7 +147,7 @@ float4 PsGrid(FullscreenVsOut input) : SV_Target0
 
     // ---- フェード: 地平線(グレージング角)のみ。 ----
     // カメラ距離ベースのフェードは真下が明るい「スポットライト」状の同心ムラになるため使わない。
-    // 遠方の線の減衰は GridLine/AxisLine 内の fwidth AA(スクリーン密度に応じて自然に薄くなる)が担う。
+    // 遠方の線の密度は適応レベル(上記のクロスフェード)が一定に保つ。
     // ここでは視線と地面のなす角(rayDir.y の絶対値)で地平線際だけをフェードする(画面上下方向の
     // 単調フェード=放射状にならない)。
     const float grazing = abs(rayDir.y); // 0 = 水平(地平線)、1 = 真下

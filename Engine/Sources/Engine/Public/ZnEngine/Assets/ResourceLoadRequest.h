@@ -4,7 +4,7 @@
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnCore/Misc/Guid.h>
 #include <cstdint>
-#include <functional>
+#include <ZnCore/Functional/InplaceFunction.h>
 #include <memory>
 #include <vector>
 
@@ -86,7 +86,7 @@ namespace zen
 		* 完了時に 1 回呼ばれるコールバックを設定する(ゲームスレッドで発火)。
 		* 既に complete なら即時呼ぶ。設定は 1 つまで(上書き)。
 		*/
-		void OnCompleted(std::function<void()> callback)
+		void OnCompleted(InplaceFunction<void()> callback)
 		{
 			if (IsComplete())
 			{
@@ -107,7 +107,7 @@ namespace zen
 		uint32_t _remaining{ 0 };                         // 未終端の件数(0 = complete)。遷移はゲームスレッドのみ
 		std::vector<std::pair<AssetId, ResourceState>> _failures{};
 		std::vector<const Resource*> _pins{};             // 終端成功結果のピン(AddRef 済み。dtor で Release)
-		std::function<void()> _callback{};                // 完了時に 1 回(ゲームスレッド)
+		InplaceFunction<void()> _callback{};              // 完了時に 1 回(ゲームスレッド。固定容量=heap 無し)
 	};
 
 	using ResourceLoadRequestPtr = std::shared_ptr<ResourceLoadRequest>;

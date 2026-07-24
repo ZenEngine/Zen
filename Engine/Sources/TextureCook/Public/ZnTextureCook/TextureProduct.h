@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnAsset/AssetTypeIds.h> // kTexture2DAssetTypeId / kTextureCubeAssetTypeId(単一真実)
 #include <ZnAsset/ProductBlob.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnCore/Misc/Guid.h>
@@ -8,8 +9,7 @@
 
 namespace zen
 {
-	/** テクスチャ product の asset 型 ID(C# Texture2DAsset の [AssetType] と一致させること)。"TEX2"。 */
-	inline constexpr uint32_t kTexture2DAssetTypeId{ 0x32584554u };
+	// asset 型 ID は ZnAsset/AssetTypeIds.h(単一真実)。kTexture2DAssetTypeId / kTextureCubeAssetTypeId。
 
 	/** ピクセル形式(rhi::TextureFormat とは独立=直列化安定コード。product の format 欄の意味)。 */
 	enum class TextureProductFormat : uint32_t
@@ -19,11 +19,13 @@ namespace zen
 		Bc1Unorm = 2, // RGB(+1bit alpha)。既定・不透明色
 		Bc3Unorm = 3, // RGBA。既定・アルファ付き
 		Bc5Unorm = 4, // RG 2ch。法線(Z はシェーダで再構成)
+		Rgba16Float = 5, // HDR 無圧縮(キューブの Compression=Uncompressed)
+		Bc6HUfloat = 6,  // HDR 圧縮(キューブ既定。ispc_texcomp の BC6H UF16)
 	};
 
 	/**
 	* テクスチャ product の wire 宣言(AssetSystemV2 §5。この POD 宣言 = レイアウトの単一真実)。
-	* 書き手は native cooker(WriteTextureProduct=ProductBlobBuilder 相当)、読み手は ResTexture
+	* 書き手は native cooker(WriteTextureProduct=BuildFlatProductBlob。span 無しのフラット product)、読み手は ResTexture
 	* (ProductBlobView::Open 直読み)。ピクセル本体は blob に埋めず bulk チャンク参照。
 	* レイアウト変更 = ProductVersion が変わり旧 cooked は Open 失敗 → 再 cook。
 	*/
@@ -59,5 +61,35 @@ namespace zen
 	[[nodiscard]] bool WriteTextureProduct(
 		const char8_t* path, const Guid& assetGuid,
 		uint32_t width, uint32_t height, uint32_t mipCount, TextureProductFormat format, bool srgb,
+		Span<const std::byte> pixels);
+
+	/**
+	* キューブテクスチャ product の wire 宣言。equirect(.hdr/.exr)ソースを cook が 6 面へ変換した結果。
+	* ピクセル bulk のレイアウト: face-major(+X,-X,+Y,-Y,+Z,-Z)× 各 face の mip 0..mipCount-1 連結
+	* (= D3D12 のサブリソース順 arraySlice 外側・mip 内側と一致。アップロード側がそのまま回せる)。
+	*/
+	ZNSTRUCT(Product)
+	struct TextureCubeProduct final
+	{
+		/** face 1 辺のピクセル数(正方形)。 */
+		ZNPROPERTY(Field = 1)
+		uint32_t faceSize{ 0 };
+
+		ZNPROPERTY(Field = 2)
+		uint32_t mipCount{ 0 };
+
+		/** TextureProductFormat の数値(Rgba16Float 等)。 */
+		ZNPROPERTY(Field = 3)
+		uint32_t format{ 0 };
+
+		/** ピクセル本体(face-major 連結)の bulk チャンク。 */
+		ZNPROPERTY(Field = 4)
+		uint32_t pixelChunk{ 0 };
+	};
+
+	/** キューブテクスチャ product .znasset を書き出す(native cooker 用)。読み手は ResTextureCube。 */
+	[[nodiscard]] bool WriteTextureCubeProduct(
+		const char8_t* path, const Guid& assetGuid,
+		uint32_t faceSize, uint32_t mipCount, TextureProductFormat format,
 		Span<const std::byte> pixels);
 }

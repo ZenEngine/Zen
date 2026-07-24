@@ -29,7 +29,7 @@ namespace zen
 	/**
 	* Y=0 平面へ無限グリッドを解析描画するフルスクリーンパス(エディタ床グリッド)。
 	* シーン深度(reverse-Z)を SRV で読んで深度テストし、HDR シーンカラーへ
-	* プリマルチプライドアルファで合成する(Grid.slang)。ON/OFF は RenderPipeline の CVar r.Grid。
+	* プリマルチプライドアルファで合成する(Grid.slang)。ON/OFF は view 設定(RenderViewSettings.showGrid)。
 	*/
 	class GridPass final
 	{

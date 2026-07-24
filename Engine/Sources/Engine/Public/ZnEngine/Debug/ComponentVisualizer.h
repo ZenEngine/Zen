@@ -70,6 +70,12 @@ namespace zen
 		std::unordered_set<uint64_t> _selected{};
 	};
 
-	/** エンジン標準の visualizer 群(ReflectionProbe / ライト / コライダー)を登録する(起動時に 1 回)。 */
-	ZNENGINE_API void RegisterEngineVisualizers();
+	class ResourceManager;
+
+	/**
+	* エンジン標準の visualizer 群(ReflectionProbe / ライト / コライダー)を登録する(起動時に 1 回)。
+	* resources = コンポーネントの TResourcePtr は id のみ(未解決)のことがあるため、メッシュコリジョン等の
+	* アセット実体を要する可視化はここから解決する(描画 binder と同じ規約)。
+	*/
+	ZNENGINE_API void RegisterEngineVisualizers(ResourceManager& resources);
 }

@@ -20,6 +20,9 @@ namespace ZenEditor.App.ViewModels
         /// <summary>トーストのオーバーレイ(MainWindow 右下に重ねる)。</summary>
         public ToastHostViewModel Toasts { get; }
 
+        /// <summary>ステータスバー(下端。長時間処理の進捗)。</summary>
+        public StatusBarViewModel StatusBar { get; }
+
         private readonly ViewportService _viewport;
         private readonly PlayModeService _playMode;
         private readonly IUndoService _undo;
@@ -37,6 +40,23 @@ namespace ZenEditor.App.ViewModels
 
         partial void OnIsRuntimeConnectedChanged(bool value) => OnPropertyChanged(nameof(RuntimeStatusText));
 
+        /// <summary>実行モードかどうか(PlayModeService の写し)。シェルフの Play/Stop 兼用ボタンの見た目を切り替える。</summary>
+        [ObservableProperty]
+        public partial bool IsPlaying { get; set; }
+
+        /// <summary>兼用ボタンのグリフ: 編集中は ▶(Play)、実行中は ■(Stop)。</summary>
+        public string PlayStopGlyph => IsPlaying ? "■" : "▶";
+
+        public string PlayStopTooltip => IsPlaying
+            ? "Stop (スクリプト停止+編集モードへ戻る)"
+            : "Play (スクリプト実行開始。ランタイム未起動なら起動)";
+
+        partial void OnIsPlayingChanged(bool value)
+        {
+            OnPropertyChanged(nameof(PlayStopGlyph));
+            OnPropertyChanged(nameof(PlayStopTooltip));
+        }
+
         public MainWindowViewModel(
             SceneOutlinerViewModel sceneOutlinerViewModel,
             ContentBrowserViewModel contentBrowserViewModel,
@@ -47,6 +67,7 @@ namespace ZenEditor.App.ViewModels
             ViewportService viewportService,
             PlayModeService playModeService,
             ToastHostViewModel toastHostViewModel,
+            StatusBarViewModel statusBarViewModel,
             IUndoService undoService,
             ISceneService sceneService,
             IAssetManager assetManager)
@@ -54,6 +75,7 @@ namespace ZenEditor.App.ViewModels
             _viewport = viewportService;
             _playMode = playModeService;
             Toasts = toastHostViewModel;
+            StatusBar = statusBarViewModel;
             _undo = undoService;
             _scene = sceneService;
             _assets = assetManager;
@@ -65,6 +87,10 @@ namespace ZenEditor.App.ViewModels
             _viewport.StateChanged += () =>
                 Dispatcher.UIThread.Post(() => IsRuntimeConnected = _viewport.IsRunning);
             IsRuntimeConnected = _viewport.IsRunning;
+            // Play 状態の真実はランタイム(PlayModeService が写しを持つ)。Changed は非 UI スレッドから届き得る。
+            _playMode.Changed += () =>
+                Dispatcher.UIThread.Post(() => IsPlaying = _playMode.IsPlaying);
+            IsPlaying = _playMode.IsPlaying;
             // 具象 DockFactory.CreateLayout() は非 null の IRootDock を返す(IFactory 経由だと nullable 扱い)。
             // 具象ローカルで受けて InitLayout へ渡し、CS8604(null 渡しの可能性)を防ぐ。
             var factory = new DockFactory(sceneOutlinerViewModel, contentBrowserViewModel, detailPanelViewModel, logPanelViewModel, historyPanelViewModel, viewportViewModel);
@@ -83,14 +109,21 @@ namespace ZenEditor.App.ViewModels
         [RelayCommand(CanExecute = nameof(CanRedo))]
         private void Redo() => _undo.Redo();
 
-        /// <summary>シェルフの Play: スクリプト実行を開始する(ランタイム未起動なら起動してから)。</summary>
+        /// <summary>シェルフの Play/Stop 兼用ボタン。編集中は実行開始(ランタイム未起動なら起動してから)、
+        /// 実行中は停止して編集モードへ戻る。ランタイムプロセス自体は維持する
+        /// (起動/停止は Viewport メニューの Launch/Stop Runtime)。</summary>
         [RelayCommand]
-        private void Play() => _ = _playMode.PlayAsync();
-
-        /// <summary>シェルフの Stop: スクリプトを停止しレベルを編集時状態へ巻き戻す。
-        /// ランタイムプロセスは維持する(起動/停止は Viewport メニューの Launch/Stop Runtime)。</summary>
-        [RelayCommand]
-        private void Stop() => _ = _playMode.StopAsync();
+        private void TogglePlay()
+        {
+            if (IsPlaying)
+            {
+                _ = _playMode.StopAsync();
+            }
+            else
+            {
+                _ = _playMode.PlayAsync();
+            }
+        }
 
         /// <summary>シェルフの Save: アクティブなレベルを保存する。
         /// dirty の真実は EntityDocument。保存は型非依存の <see cref="IAssetManager.SaveAsync"/> へ Level アセットを渡す

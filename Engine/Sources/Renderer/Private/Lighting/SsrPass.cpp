@@ -33,8 +33,6 @@ namespace zen
 	SsrPass::SsrPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
 		: _device{ device }
 		, _hzb{ device, shaders, psoCache }
-		, _colorHistory{ device, u8"SsrColorHistory", rhi::PipelineAccess::SrvCompute }
-		, _ssrHistory{ device, u8"SsrHistory", rhi::PipelineAccess::SrvCompute }
 	{
 		const auto makeComputePipeline = [&](const char* entryPoint, const char8_t* debugName)
 		{
@@ -50,7 +48,8 @@ namespace zen
 	}
 
 	RGTextureHandle SsrPass::AddPasses(RenderGraph& graph, const RenderView& view,
-		const SsrInputs& inputs, const uint32_t width, const uint32_t height)
+		const SsrInputs& inputs, const uint32_t width, const uint32_t height,
+		HistoryTexture& colorHistory, HistoryTexture& ssrHistory)
 	{
 		// 色履歴(前フレーム最終 HDR)。cur はフレーム末の AddSceneColorCapture が必ず書く契約。
 		rhi::TextureDesc colorDesc{};
@@ -58,7 +57,7 @@ namespace zen
 		colorDesc.height = height;
 		colorDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
 		colorDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-		_frameColorHistory = _colorHistory.Import(graph, colorDesc, view.FrameIndex());
+		_frameColorHistory = colorHistory.Import(graph, colorDesc, view.FrameIndex());
 		_colorHistoryImported = true;
 
 		if (!_frameColorHistory.valid)
@@ -106,8 +105,8 @@ namespace zen
 		};
 		const RGTextureHandle intersect{ graph.CreateTexture(u8"SsrIntersect", makeTermDesc()) };
 		const RGTextureHandle resolved{ graph.CreateTexture(u8"SsrResolved", makeTermDesc()) };
-		const HistoryTextureHandles ssrHistory{ _ssrHistory.Import(graph, makeTermDesc(), view.FrameIndex()) };
-		base.historyValid = ssrHistory.valid ? 1u : 0u;
+		const HistoryTextureHandles ssrHistoryHandles{ ssrHistory.Import(graph, makeTermDesc(), view.FrameIndex()) };
+		base.historyValid = ssrHistoryHandles.valid ? 1u : 0u;
 
 		const uint32_t groupsX{ (width + 7) / 8 };
 		const uint32_t groupsY{ (height + 7) / 8 };
@@ -192,11 +191,11 @@ namespace zen
 			{
 				data.depth = builder.Read(graph.CreateSRV(inputs.depth));
 				data.resolved = builder.Read(graph.CreateSRV(resolved));
-				if (ssrHistory.valid)
+				if (ssrHistoryHandles.valid)
 				{
-					data.history = builder.Read(graph.CreateSRV(ssrHistory.prev));
+					data.history = builder.Read(graph.CreateSRV(ssrHistoryHandles.prev));
 				}
-				data.output = builder.Write(graph.CreateUAV(ssrHistory.cur));
+				data.output = builder.Write(graph.CreateUAV(ssrHistoryHandles.cur));
 			},
 			[device = &_device, pipeline = _temporalPipeline, base, groupsX, groupsY](
 				const RenderGraphRegistry& registry, const TemporalPassData& data, rhi::CommandContext& ctx)
@@ -211,11 +210,11 @@ namespace zen
 				ctx.Dispatch(groupsX, groupsY, 1);
 			});
 
-		return ssrHistory.cur;
+		return ssrHistoryHandles.cur;
 	}
 
 	void SsrPass::AddSceneColorCapture(RenderGraph& graph, const RGTextureHandle sceneColor,
-		const uint32_t width, const uint32_t height)
+		const uint32_t width, const uint32_t height, HistoryTexture&)
 	{
 		ZEN_EXPECTS(_colorHistoryImported); // AddPasses と同一グラフで対になっている前提
 		_colorHistoryImported = false;

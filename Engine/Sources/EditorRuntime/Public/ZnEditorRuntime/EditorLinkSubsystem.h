@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnEditorRuntime/EditorRuntimeApi.h>
+#include <ZnEditorRuntime/EditorMessageDispatcher.h>
 #include <ZnEditorRuntime/EditorSubsystem.h>
 
 #include <ZnCore/Math/Quaternion.h>
@@ -13,25 +14,9 @@
 
 namespace zen
 {
-	enum class EditorRuntimeMessageType : int32_t
-	{
-		Hello = 1,
-		SceneSync = 2,
-		Log = 3,            // ランタイム → エディタのログ転送(C# RuntimeChannel.MessageType.Log と一致)。
-		ConsoleCommand = 4, // エディタ → ランタイムのコンソールコマンド実行(payload = UTF-8 のコマンド行)。
-		ConsoleCatalog = 5, // ランタイム → エディタのコンソールカタログ(接続時に一度。エディタの補完用)。
-		Notification = 6,   // ランタイム → エディタの通知(トースト用。GPUキャプチャ完了など。将来スクショ等も)。
-		PickResult = 7,     // ランタイム → エディタのピック結果(ビューポートクリック。entityId + 修飾キー)。
-		SetSelection = 8,   // エディタ → ランタイムの選択セット(アウトライン表示対象の entityId 群)。
-		TransformChanged = 9, // ランタイム → エディタのギズモ書き戻し(entityId + phase + ローカル TRS)。
-		EditorCommand = 10,   // ランタイム → エディタのコマンド転送(payload = UTF-8 のコマンド id。Ctrl+Z 等)。
-		//--- アセットプレビュー窓(第 2 OS ウィンドウ)。文字列コマンドではなく型付き+ID で運ぶ:
-		//    sessionId=エディタが接続エポックごとに採番(再起動中の古い Ready を掴まない)、
-		//    requestId=エディタ採番の単調増加(古いロード完了で新しい表示を上書きしない)。
-		OpenMeshPreview = 11,  // エディタ → ランタイム: [u64 sessionId][u64 requestId][u64 guidLow][u64 guidHigh]
-		CloseMeshPreview = 12, // エディタ → ランタイム: [u64 sessionId]
-		MeshPreviewReady = 13, // ランタイム → エディタ: [u64 sessionId][u64 hwnd](埋め込み対象の第 2 窓)
-	};
+	// メッセージ種別の中央 enum は**廃止**: フレームの type スロットは typeKey(ZNSTRUCT 完全修飾名の
+	// FNV-1a = ProductTraits<T>::kTypeKey。宣言 = EditorLinkMessages.h が単一真実)。予約キーも無い
+	// (ハンドシェイク = TCP 接続そのもの)。配送は EditorMessageDispatcher の登録制 = 中央 switch 無し。
 
 	/**
 	* ギズモ操作の段階(TransformChanged の payload 先頭)。C# 側 RuntimeChannel.TransformPhase と一致させる。
@@ -48,7 +33,7 @@ namespace zen
 
 	struct EditorRuntimeMessage
 	{
-		int32_t type{ 0 };
+		uint32_t typeKey{ 0 }; // ProductTraits<T>::kTypeKey(完全修飾名の FNV-1a)
 		std::vector<std::byte> payload{};
 	};
 
@@ -80,6 +65,13 @@ namespace zen
 
 		/** 受信スレッドが積んだメッセージを main thread 側で取り出す。 */
 		[[nodiscard]] bool TryDequeue(EditorRuntimeMessage& outMessage);
+
+		/**
+		* 受信メッセージの登録制ディスパッチャ(typeKey → ハンドラ)。受け手のサブシステムが
+		* Initialize で自分の扱う型を Register<T> し、ポンプ(SceneSyncSubsystem)が Dispatch する。
+		* 中央の switch は存在しない = メッセージ追加は宣言+登録のみで済む。
+		*/
+		[[nodiscard]] EditorMessageDispatcher& Messages() noexcept { return _messages; }
 
 		/**
 		* エディタへトースト通知を1件送る(Notification フレーム)。**任意スレッドから呼べる**。
@@ -126,5 +118,6 @@ namespace zen
 
 	private:
 		std::unique_ptr<EditorLinkImpl> _impl{};
+		EditorMessageDispatcher _messages{}; // 受信の登録制配送表(受け手が Register<T> する)
 	};
 }

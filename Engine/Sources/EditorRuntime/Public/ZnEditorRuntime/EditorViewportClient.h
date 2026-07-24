@@ -51,7 +51,7 @@ namespace zen
 		void OnWindowResized(PlatformBaseWindow&, uint32_t, uint32_t) override {}
 		InputReply OnKey(PlatformBaseWindow& window, Key key, bool pressed) override;
 		InputReply OnMouseMove(PlatformBaseWindow& window, float x, float y) override;
-		InputReply OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed) override;
+		InputReply OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed, KeyModifier modifiers) override;
 		InputReply OnMouseWheel(PlatformBaseWindow& window, float deltaX, float deltaY) override;
 
 	private:
@@ -85,9 +85,10 @@ namespace zen
 		// ゲームパッドナビ(BindInput で結線。アクション値を読むだけ・デバイス非所有)
 		input::InputSystem* _input{ nullptr };
 		std::unique_ptr<input::InputMappingContext> _padContext{};
-		// 修飾/ボタン状態
-		bool _altDown{ false };
-		bool _ctrlDown{ false };      // ピックの修飾(トグル選択)用。キー自体は消費しない
+		// 修飾/ボタン状態。マウス操作の修飾判定は OnMouseButton の modifiers(HAL が OS の同期状態から
+		// 採取)を使う — OnKey の自前追跡はフォーカスを持たない間の遷移を取りこぼすため使わない。
+		bool _ctrlDown{ false };      // Ctrl+Z/Y(エディタコマンド転送)用。キー自体は消費しない
+		bool _dragAlt{ false };       // ドラッグ開始(ボタン押下)時点の Alt。ドラッグ継続中の判定はこれ
 		bool _gizmoDragging{ false }; // 素の LMB をギズモが捕捉中(カメラへ渡さない)
 		bool _lmbDown{ false };
 		bool _mmbDown{ false };
@@ -95,7 +96,12 @@ namespace zen
 		bool _haveLastMouse{ false };
 		float _lastMouseX{ 0.0f };
 		float _lastMouseY{ 0.0f };
-		// 保留中のピック要求(素の LMB クリック。EngineLoop が TryConsumePendingPick で消費)
+		// クリック候補(素の LMB 押下)。ピック確定は release 時・ドラッグ閾値内に留まった場合のみ。
+		bool _clickPending{ false };
+		float _clickStartX{ 0.0f };
+		float _clickStartY{ 0.0f };
+		uint8_t _clickModifiers{ 0 };
+		// 保留中のピック要求(クリック確定分。EngineLoop が TryConsumePendingPick で消費)
 		bool _hasPendingPick{ false };
 		uint32_t _pendingPickX{ 0 };
 		uint32_t _pendingPickY{ 0 };

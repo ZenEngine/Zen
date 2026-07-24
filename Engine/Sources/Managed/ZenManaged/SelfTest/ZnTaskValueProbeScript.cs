@@ -7,7 +7,8 @@ namespace ZenManaged.SelfTest;
 /// ComputeAsync(NextFrame→42)を await して X=42、FromResult(8) を同期 await、
 /// WhenAll(Delay 0.02, Delay 0.05) の完了(遅い方)で Y=42+8=50。
 /// </summary>
-public sealed class ZnTaskValueProbeScript : ZScript
+[Component]
+public sealed class ZnTaskValueProbeScript : Component
 {
     private bool _started;
 

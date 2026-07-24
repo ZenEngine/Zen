@@ -1,4 +1,5 @@
 #include <ZnRenderCore/TransformGizmo.h>
+#include <ZnCore/Math/MathUtility.h>
 #include <cmath>
 #include <cstring>
 
@@ -6,7 +7,8 @@ namespace zen
 {
 	namespace
 	{
-		// ピック閾値(px)。ギズモは画面一定サイズなので px 閾値も一定になる。
+		// ピック閾値(物理px の基準値)。ギズモは画面一定サイズなので px 閾値も一定になる。
+		// 判定時に DPI 倍率を掛ける(見た目のサイズと当たり判定を同じ比率で保つ)。
 		constexpr float kAxisPickPx{ 8.0f };
 		constexpr float kCenterPickPx{ TransformGizmo::kCenterRadius * TransformGizmo::kScreenSizePx + 2.0f };
 		constexpr float kMinFadeForPick{ 0.35f }; // フェードアウト中のハンドルは掴めない
@@ -162,7 +164,7 @@ namespace zen
 		const float distance{ (_position - view.cameraPos).Length() };
 		const float worldPerPixel{ (view.projScaleY > 1.0e-6f && distance > 1.0e-6f)
 			? (2.0f * distance / (view.projScaleY * view.viewportHeight)) : 0.0f };
-		_worldSize = kScreenSizePx * worldPerPixel;
+		_worldSize = kScreenSizePx * _dpiScale * worldPerPixel; // DPI 追従(高DPIで縮まない)
 		if (_worldSize <= 0.0f)
 		{
 			_hover = GizmoHandle::None;
@@ -219,7 +221,7 @@ namespace zen
 		if (_mode == GizmoMode::Rotate)
 		{
 			constexpr uint32_t kRingSamples{ 48 };
-			float bestRingDistance{ kAxisPickPx };
+			float bestRingDistance{ kAxisPickPx * _dpiScale };
 			for (uint32_t i{ 0 }; i < 3; ++i)
 			{
 				if (_planeFade[i] < kMinFadeForPick)
@@ -233,7 +235,7 @@ namespace zen
 				bool prevValid{ false };
 				for (uint32_t s{ 0 }; s <= kRingSamples; ++s)
 				{
-					const float t{ 2.0f * 3.14159265358979323846f * static_cast<float>(s % kRingSamples) / kRingSamples };
+					const float t{ 2.0f * Math::Pi * static_cast<float>(s % kRingSamples) / kRingSamples };
 					const Vector3f p{ _position + (basisU * std::cos(t) + basisV * std::sin(t)) * radius };
 					float sx, sy;
 					const bool valid{ WorldToScreen(view, p, sx, sy) };
@@ -256,7 +258,7 @@ namespace zen
 
 		// 優先度: 軸(最も使う)→ 平面(領域ヒット)→ 中心。ギズモは画面一定サイズなので閾値は px 定数。
 		// ---- 軸: 矢印線分のスクリーン距離(移動/スケール共通)。 ----
-		float bestAxisDistance{ kAxisPickPx };
+		float bestAxisDistance{ kAxisPickPx * _dpiScale };
 		for (uint32_t i{ 0 }; i < 3; ++i)
 		{
 			if (_axisFade[i] < kMinFadeForPick)
@@ -289,7 +291,7 @@ namespace zen
 			{
 				const float dx{ _pointerX - cx };
 				const float dy{ _pointerY - cy };
-				if (std::sqrt(dx * dx + dy * dy) < kCenterPickPx)
+				if (std::sqrt(dx * dx + dy * dy) < kCenterPickPx * _dpiScale)
 				{
 					_hover = GizmoHandle::Screen; // Screen = 一様スケール
 				}
@@ -340,7 +342,7 @@ namespace zen
 		{
 			const float dx{ _pointerX - cx };
 			const float dy{ _pointerY - cy };
-			if (std::sqrt(dx * dx + dy * dy) < kCenterPickPx)
+			if (std::sqrt(dx * dx + dy * dy) < kCenterPickPx * _dpiScale)
 			{
 				_hover = GizmoHandle::Screen;
 			}

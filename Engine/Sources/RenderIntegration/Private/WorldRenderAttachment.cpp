@@ -11,8 +11,10 @@ namespace zen
 	ZEN_END_REFLECT(WorldRenderAttachment)
 
 	WorldRenderAttachment::WorldRenderAttachment(World& world, RenderSystem& renderSystem, ResourceManager& resources)
-		: _scene{ renderSystem }
-		, _bridge{ resources, _scene, renderSystem.GetDevice(), renderSystem.GetUploads() }
+		: WorldSubsystem{ world }
+		, _scene{ renderSystem }
+		, _bridge{ resources, _scene,
+			renderSystem.GetRenderTextureSystem(), renderSystem.GetRenderMeshSystem() }
 		, _binding{ world, _scene, resources, _bridge }
 	{
 	}
@@ -25,7 +27,7 @@ namespace zen
 
 	WorldRenderAttachment& GetWorldRenderAttachment(World& world)
 	{
-		WorldRenderAttachment* attachment{ world.FindWorldSubsystem<WorldRenderAttachment>() };
+		WorldRenderAttachment* attachment{ world.Subsystems().Get<WorldRenderAttachment>() };
 		ZEN_CHECK(attachment != nullptr); // この World は描画添付を持つ前提の文脈で呼ばれている
 		return *attachment;
 	}

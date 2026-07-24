@@ -9,6 +9,8 @@
 #include <ZnEditorRuntime/EditorEngine.h>
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
 #include <ZnEditorRuntime/EditorPickingSubsystem.h>
+#include <ZnEditorRuntime/PlaySessionSubsystem.h>
+#include <ZnEditorRuntime/PreviewSessionSubsystem.h>
 #include <ZnEditorRuntime/SceneSyncSubsystem.h>
 #include <ZnEditorRuntime/EditorViewportClient.h>
 #include <ZnFileSystem/FileLogSink.h>
@@ -30,8 +32,6 @@ namespace zen
 
 		EngineLoop engineLoop{};
 		engineLoop.SetViewportClient(CreateEditorViewportClient());
-		// アセットプレビュー窓の視点(orbit)。具象は合成ルートが知る=SetViewportClient と同じ層分離。
-		engineLoop.SetPreviewViewportClientFactory([] { return CreateEditorViewportClient(); });
 
 		ModuleManager& moduleManager{ ModuleManager::Get() };
 		if (!moduleManager.LoadModule(u8"Project"))
@@ -45,38 +45,32 @@ namespace zen
 		// 依存は ctor 注入(EngineLoop のサービス参照 + TickScheduler)。毎フレーム処理は各サブシステムが
 		// TickFunction を TickScheduler へ登録して駆動される(EngineLoop はエディタを知らない)。
 		// 描画結線(binder)は World の描画添付から引く=「この World は描画添付を持つ前提」の明示。
-		RenderSceneBinder& renderBinding{ GetWorldRenderAttachment(engineLoop.GetWorld()).Binding() };
+		RenderSceneBinder& renderBinding{ GetWorldRenderAttachment(engineLoop.GetEditorWorld()).Binding() };
 		EditorEngine editorEngine{};
 		editorEngine.RegisterSubsystem<EditorLinkSubsystem>();
 		editorEngine.RegisterSubsystem<SceneSyncSubsystem>(
-			engineLoop.GetWorld(), engineLoop.GetResourceManager(),
+			engineLoop.GetEditorWorld(), engineLoop.GetResourceManager(),
 			renderBinding, engineLoop.GetTickScheduler());
 		editorEngine.RegisterSubsystem<EditorPickingSubsystem>(
 			engineLoop.GetRenderSystem(), renderBinding,
 			engineLoop.GetViewportClient(), engineLoop.GetTickScheduler());
+		// アセットプレビュー(第 2 窓+PreviewScene+コントローラ)。要求は SceneSync の受信ポンプが
+		// 型付き(PreviewRequest)で直接配送し、Ready 通知は EditorLink 依存で送る=手配線なし。
+		// SceneSync より後に登録する(FrameBegin 内で「受信ポンプ → 要求適用」の順になる=同フレーム適用)。
+		editorEngine.RegisterSubsystem<PreviewSessionSubsystem>(
+			engineLoop.GetRenderSystem(), engineLoop.GetResourceManager(),
+			engineLoop.GetViewports(), engineLoop.GetTickScheduler());
+		// play/stop(実行/編集モード)の統括(policy)。機構(GameWorld 生成/複製/破棄)は EngineLoop 側。
+		// UE UEditorEngine PIE / O3DE GameEntityContext 相当の locus。
+		editorEngine.RegisterSubsystem<PlaySessionSubsystem>(engineLoop.GetTickScheduler());
 		(void)editorEngine.InitializeSubsystems();
 
-		// アセットプレビュー窓の型付き要求(エディタ→ランタイム)と準備完了通知(ランタイム→エディタ)を
-		// 配線する(EditorRuntime は窓の実体を知らず、EngineLoop はエディタリンクを知らない=合成ルートが結ぶ)。
-		if (SceneSyncSubsystem* sync{ editorEngine.GetSubsystem<SceneSyncSubsystem>() })
+		// play セッションの機構を結線する(EditorRuntime→Entry の逆依存を作らないため合成ルートが結ぶ)。
+		if (PlaySessionSubsystem* play{ editorEngine.GetSubsystem<PlaySessionSubsystem>() })
 		{
-			sync->SetMeshPreviewHandlers(
-				[&engineLoop](const uint64_t sessionId, const uint64_t requestId, const Guid& meshGuid)
-				{
-					engineLoop.RequestMeshPreviewOpen(meshGuid, requestId, sessionId);
-				},
-				[&engineLoop](uint64_t)
-				{
-					engineLoop.RequestMeshPreviewClose();
-				});
-		}
-		if (EditorLinkSubsystem* link{ editorEngine.GetSubsystem<EditorLinkSubsystem>() })
-		{
-			engineLoop.SetMeshPreviewReadyCallback(
-				[link](const uint64_t sessionId, const uint64_t hwnd)
-				{
-					link->SendMeshPreviewReady(sessionId, hwnd);
-				});
+			play->SetPlayHandlers(
+				[&engineLoop] { engineLoop.EnterPlay(); },
+				[&engineLoop] { engineLoop.ExitPlay(); });
 		}
 
 		while (!engineLoop.IsExitRequested())

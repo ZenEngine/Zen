@@ -139,6 +139,21 @@ namespace zen
 					}));
 		}
 
+		/**
+		* 外部で生成済みのインスタンスを型キー TKey で登録する(具象型が別モジュール等で this の factory 経由
+		* 生成できない場合。例: ScriptHost が生成する ScriptComponentSink)。factory は初回 Execute(Initialize)で
+		* move する。TKey は TBase 派生であること。
+		*/
+		template<class TKey>
+		void RegisterInstance(std::unique_ptr<TKey> instance)
+		{
+			ZEN_ASSERT(instance != nullptr);
+			Register(&subsystem_detail::SubsystemType<TBase, TKey>(),
+				Factory::CreateLambda(
+					[captured = std::move(instance)](TOwner&) mutable -> std::unique_ptr<TBase>
+					{ return std::move(captured); }));
+		}
+
 		template<class T>
 		[[nodiscard]] bool IsRegistered() const
 		{
@@ -222,6 +237,29 @@ namespace zen
 			_initializedOrder.clear();
 			DestroyInstances();
 			_initialized = false;
+		}
+
+		/**
+		* play 開始を全サブシステムへ初期化順に通知する(physics/script 等の "実行" 開始)。
+		* TBase が BeginPlay() を持つコレクションでのみ実体化される(EngineSubsystem 等・呼ばなければ未実体化)。
+		* Initialize 済みが前提(未初期化では何もしない)。
+		*/
+		void BeginPlay()
+		{
+			ZEN_ASSERT_MSG(_initialized, u8"BeginPlay は Initialize 後に呼ぶこと");
+			for (const size_t index : _initializedOrder)
+			{
+				_descriptors[index].instance->BeginPlay();
+			}
+		}
+
+		/** play 停止を初期化の逆順に通知する(BeginPlay と対称)。 */
+		void EndPlay()
+		{
+			for (auto it{ _initializedOrder.rbegin() }; it != _initializedOrder.rend(); ++it)
+			{
+				_descriptors[*it].instance->EndPlay();
+			}
 		}
 
 		[[nodiscard]] bool IsInitialized() const noexcept { return _initialized; }

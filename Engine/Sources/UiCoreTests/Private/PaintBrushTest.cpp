@@ -5,6 +5,7 @@
 #include <ZnUiCore/Paint/UiDrawList.h>
 #include <ZnUiCore/UiRoot.h>
 
+#include <ZnCore/Math/MathUtility.h>
 #include <cmath>
 
 namespace
@@ -12,13 +13,11 @@ namespace
 	using namespace zen;
 	using namespace zen::ui;
 
-	constexpr float kPi{ 3.14159265358979323846f };
-
 	TEST(UiTransformTest, PivotRotationAndScale)
 	{
 		// 中心 (10,10) で 90° 回転: (10,0) → (20,10)。
 		const UiTransform2D rotate{ UiTransform2D::FromPivot(
-			Vector2f{ 10.0f, 10.0f }, kPi * 0.5f, Vector2f{ 1.0f, 1.0f }) };
+			Vector2f{ 10.0f, 10.0f }, Math::Pi * 0.5f, Vector2f{ 1.0f, 1.0f }) };
 		const Vector2f rotated{ rotate.Apply(Vector2f{ 10.0f, 0.0f }) };
 		EXPECT_NEAR(rotated.GetX(), 20.0f, 0.001f);
 		EXPECT_NEAR(rotated.GetY(), 10.0f, 0.001f);

@@ -1,61 +1,65 @@
 using System;
-using System.Threading;
 using ZenEditor.Core.Sync;
 using ZenEditor.Ipc;
 
 namespace ZenEditor.App
 {
-    internal sealed class RuntimeSceneSyncBridge : ISceneSyncBridge, IDisposable
+    /// <summary>
+    /// <see cref="ISceneSyncBridge"/> のランタイム実装。編集モデルの <see cref="SceneSyncMessage"/> を
+    /// IPC の型付きシーン同期 op(C++ EditorLinkMessages.h の Scene*Msg。wire 直列化は生成 Writer)
+    /// へ写すだけの薄い層 —— 手書きの wire codec は持たない。
+    ///
+    /// 受信方向は無い(シーン編集の真実はエディタ側で、ランタイムは適用先)ため
+    /// <see cref="Received"/> は発火しない。
+    /// </summary>
+    internal sealed class RuntimeSceneSyncBridge : ISceneSyncBridge
     {
         private readonly RuntimeChannel _channel;
-        private readonly SynchronizationContext? _context;
 
         public RuntimeSceneSyncBridge(RuntimeChannel channel)
         {
             _channel = channel;
-            _context = SynchronizationContext.Current;
-            _channel.SceneSyncReceived += OnSceneSyncReceived;
         }
 
+        // 片方向(エディタ → ランタイム)。インターフェース契約のため宣言だけ持つ。
+#pragma warning disable CS0067
         public event Action<SceneSyncMessage>? Received;
+#pragma warning restore CS0067
 
         public void Send(SceneSyncMessage message)
         {
-            byte[] payload = SceneSyncCodec.Encode(message);
-            _ = _channel.SendSceneSyncAsync(payload);
-        }
-
-        private void OnSceneSyncReceived(byte[] payload)
-        {
-            SceneSyncMessage message;
-            try
+            switch (message)
             {
-                message = SceneSyncCodec.Decode(payload);
+                case BeginLoadLevel m:
+                    _ = _channel.SendSceneBeginLoadAsync(m.Level.Low, m.Level.High);
+                    break;
+                case EndLoadLevel:
+                    _ = _channel.SendSceneEndLoadAsync();
+                    break;
+                case SpawnEntity m:
+                    _ = _channel.SendSceneSpawnAsync(m.Id.Value, m.Parent.Value, m.Index, m.Name);
+                    break;
+                case DestroyEntity m:
+                    _ = _channel.SendSceneDestroyAsync(m.Id.Value);
+                    break;
+                case RenameEntityMsg m:
+                    _ = _channel.SendSceneRenameAsync(m.Id.Value, m.Name);
+                    break;
+                case ReparentEntityMsg m:
+                    _ = _channel.SendSceneReparentAsync(m.Id.Value, m.Parent.Value, m.Index);
+                    break;
+                case AttachComponentMsg m:
+                    _ = _channel.SendSceneAttachComponentAsync(m.Id.Value, m.ComponentTypeName, m.Fields);
+                    break;
+                case DetachComponentMsg m:
+                    _ = _channel.SendSceneDetachComponentAsync(m.Id.Value, m.ComponentTypeName);
+                    break;
+                case RegisterAssetPathMsg m:
+                    _ = _channel.SendSceneRegisterAssetPathAsync(m.Asset.Low, m.Asset.High, m.AbsolutePath);
+                    break;
+                default:
+                    throw new NotSupportedException($"Unknown sync message: {message.GetType().Name}");
             }
-            catch
-            {
-                return;
-            }
-
-            Action<SceneSyncMessage>? handler = Received;
-            if (handler == null)
-            {
-                return;
-            }
-
-            if (_context != null)
-            {
-                _context.Post(_ => handler(message), null);
-            }
-            else
-            {
-                handler(message);
-            }
-        }
-
-        public void Dispose()
-        {
-            _channel.SceneSyncReceived -= OnSceneSyncReceived;
         }
     }
 }

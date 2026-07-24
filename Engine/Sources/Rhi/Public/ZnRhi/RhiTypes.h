@@ -695,6 +695,7 @@ namespace zen::rhi
 	enum class RenderTargetAction : uint8_t
 	{
 		DontLoad_DontStore = 0, // 読み込みも書き込みも行わない。GPUが最適化できるようにするためのオプション。
+		DontLoad_Store,         // 旧内容を読まず(クリアもせず)全上書きして保存する(フルスクリーンコピー等)。
 		Clear_Store,
 		Load_Store,
 		Clear_DontStore,
@@ -706,6 +707,7 @@ namespace zen::rhi
 	enum class DepthStencilTargetAction : uint8_t
 	{
 		DontLoad_DontStore = 0,
+		DontLoad_Store, // 旧深度を読まず(クリアもせず)全上書きして保存する
 		Clear_Store,
 		Load_Store,
 		Clear_DontStore,

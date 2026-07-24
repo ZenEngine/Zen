@@ -25,7 +25,7 @@ namespace zen
 	/** スキンインスタンス(スキン済み VB ×2 ping-pong の所有単位)。 */
 	struct SkinnedInstance final
 	{
-		const SkinnedMeshRenderResource* source{ nullptr }; // 非所有(SkinnedMeshRenderCache が所有)
+		const SkinnedMeshRenderResource* source{ nullptr }; // 非所有(RenderMeshSystem が所有)
 		rhi::BufferHandle skinnedVb[2]{}; // 各: 32B ヘッダ + 頂点数×16B(UAV|SRV)
 		uint32_t vertexCount{ 0 };
 		uint32_t paletteOffset{ 0 };      // _palettes 内の先頭 joint index

@@ -12,6 +12,7 @@
 #include <ZnEngine/Components/DirectionalLightComponent.h>
 #include <ZnEngine/Components/SkyAtmosphereComponent.h>
 #include <ZnEngine/Components/ReflectionProbeComponent.h>
+#include <ZnEngine/Components/DecalComponent.h>
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnEngine/Assets/ResSkinnedMesh.h>
@@ -21,8 +22,11 @@
 #include <ZnEngine/Animation/WorldAnimationAttachment.h>
 #include <ZnRenderer/ReflectionProbeFeature.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
+#include <ZnRenderer/TextureRenderResource.h> // デカール直参照テクスチャの SRV 解決
+#include <ZnEngine/Assets/ResTexture.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Math/Matrix44.h>
+#include <ZnCore/Math/MathUtility.h> // Math::DegreesToRadians(正典)
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Reflection/Cast.h>
@@ -46,6 +50,7 @@ namespace zen
 		, _directionalLights{ scene.GetDirectionalLightFeature() }
 		, _skyAtmosphere{ scene.GetSkyAtmosphereFeature() }
 		, _reflectionProbe{ scene.GetReflectionProbeFeature() }
+		, _decals{ scene.GetDecalFeature() }
 		, _resources{ resources }
 		, _bridge{ bridge }
 	{
@@ -65,17 +70,23 @@ namespace zen
 	void RenderSceneBinder::OnResourceReady(const Guid& id, uint32_t typeId)
 	{
 		// Hard 閉包込みの Ready なので、ここで再解決すれば参照(material→texture 等)は必ずヒットする。
+		// **通知は資産 1 個ごとに届く**ため、ここでの再同期は必ず「その guid を参照する entity」へ絞る
+		// (全再同期は初期ロードで O(資産数×エンティティ数×子孫) のストーム=メインスレッドが固まる)。
 		if (typeId == ResMaterial::kTypeId)
 		{
-			InvalidateMaterial(id);        // reload なら結線を引き直す(初回は結線なし=no-op)
-			RetryUnresolvedMeshes();       // 初回解決待ちのメッシュ slot を完成させる
+			InvalidateMaterial(id);                 // reload なら結線を引き直す(初回は結線なし=no-op)
+			ResyncUnresolvedReferencingMaterial(id); // 初回解決待ちの slot を、参照 entity 限定で完成させる
 		}
 		else if (typeId == ResStaticMesh::kTypeId || typeId == ResSkinnedMesh::kTypeId)
 		{
-			ResyncAllStaticMeshEntities(); // Sync(Skinned)Mesh の staleness 規則が新世代へ差し替える
-			RetryUnresolvedMeshes();
+			ResyncEntitiesReferencingMesh(id); // staleness 規則が新世代へ差し替える(参照 entity 限定)
 		}
-		// texture: 参照側 material の Ready が別途届く(hard 依存)のでここでは何もしない。
+		else if (typeId == ResTexture::kTypeId)
+		{
+			// デカール直参照テクスチャの初回解決待ち**のみ**を再同期する。mesh 側は material の Ready が
+			// 別途届く設計なのでここでは触らない(全 mesh 再同期はテクスチャ枚数ぶんのストームになる)。
+			RetryUnresolvedDecals();
+		}
 	}
 
 	void RenderSceneBinder::OnEntityDestroyed(EntityId id, Entity& /*entity*/)
@@ -190,6 +201,9 @@ namespace zen
 			case ComponentBinding::Kind::ReflectionProbe:
 				_reflectionProbe.ReleaseProbe(binding.reflectionProbe);
 				break;
+			case ComponentBinding::Kind::Decal:
+				_decals.ReleaseDecal(binding.decal);
+				break;
 			}
 		}
 		_components.clear();
@@ -204,7 +218,8 @@ namespace zen
 		for (const auto& [componentId, binding] : _components)
 		{
 			if ((binding.kind == ComponentBinding::Kind::StaticMesh
-					|| binding.kind == ComponentBinding::Kind::SkinnedMesh) && binding.unresolvedRefs
+					|| binding.kind == ComponentBinding::Kind::SkinnedMesh
+					|| binding.kind == ComponentBinding::Kind::Decal) && binding.unresolvedRefs
 				&& std::find(entityRaws.begin(), entityRaws.end(), binding.entityRaw) == entityRaws.end())
 			{
 				entityRaws.push_back(binding.entityRaw);
@@ -216,6 +231,139 @@ namespace zen
 			if (Entity* entity{ _world.GetEntity(id) })
 			{
 				SyncEntity(*entity, id);
+			}
+		}
+	}
+
+	void RenderSceneBinder::RetryUnresolvedDecals()
+	{
+		// Decal binding のみ(texture Ready 通知の再同期対象。mesh をここで再同期してはならない —
+		// ヘッダのコメント参照)。デカール数は少ない前提なので毎 Ready で回してよい。
+		std::vector<uint64_t> entityRaws{};
+		for (const auto& [componentId, binding] : _components)
+		{
+			if (binding.kind == ComponentBinding::Kind::Decal && binding.unresolvedRefs
+				&& std::find(entityRaws.begin(), entityRaws.end(), binding.entityRaw) == entityRaws.end())
+			{
+				entityRaws.push_back(binding.entityRaw);
+			}
+		}
+		for (const uint64_t raw : entityRaws)
+		{
+			const EntityId id{ raw };
+			if (Entity* entity{ _world.GetEntity(id) })
+			{
+				SyncEntity(*entity, id);
+			}
+		}
+	}
+
+	void RenderSceneBinder::ResyncEntitiesReferencingMesh(const Guid& id)
+	{
+		std::vector<uint64_t> entityRaws{};
+		for (const auto& [componentId, binding] : _components)
+		{
+			if ((binding.kind != ComponentBinding::Kind::StaticMesh
+					&& binding.kind != ComponentBinding::Kind::SkinnedMesh)
+				|| std::find(entityRaws.begin(), entityRaws.end(), binding.entityRaw) != entityRaws.end())
+			{
+				continue;
+			}
+			Entity* entity{ _world.GetEntity(EntityId{ binding.entityRaw }) };
+			if (entity == nullptr)
+			{
+				continue;
+			}
+			bool references{ false };
+			entity->ForEachComponent([&](EntityComponent& component)
+			{
+				if (const StaticMeshComponent* staticMesh{ Cast<StaticMeshComponent>(&component) })
+				{
+					references |= staticMesh->Mesh().AssetId() == id;
+				}
+				else if (const SkinnedMeshComponent* skinnedMesh{ Cast<SkinnedMeshComponent>(&component) })
+				{
+					references |= skinnedMesh->Mesh().AssetId() == id;
+				}
+			});
+			if (references)
+			{
+				entityRaws.push_back(binding.entityRaw);
+			}
+		}
+		for (const uint64_t raw : entityRaws)
+		{
+			const EntityId entityId{ raw };
+			if (Entity* entity{ _world.GetEntity(entityId) })
+			{
+				SyncEntity(*entity, entityId);
+			}
+		}
+	}
+
+	void RenderSceneBinder::ResyncUnresolvedReferencingMaterial(const Guid& id)
+	{
+		std::vector<uint64_t> entityRaws{};
+		for (const auto& [componentId, binding] : _components)
+		{
+			if ((binding.kind != ComponentBinding::Kind::StaticMesh
+					&& binding.kind != ComponentBinding::Kind::SkinnedMesh)
+				|| !binding.unresolvedRefs
+				|| std::find(entityRaws.begin(), entityRaws.end(), binding.entityRaw) != entityRaws.end())
+			{
+				continue;
+			}
+			Entity* entity{ _world.GetEntity(EntityId{ binding.entityRaw }) };
+			if (entity == nullptr)
+			{
+				continue;
+			}
+			bool references{ false };
+			entity->ForEachComponent([&](EntityComponent& component)
+			{
+				// override 列(StaticMesh/SkinnedMesh 共通の MeshComponent 基底)。
+				if (const MeshComponent* meshComponent{ Cast<MeshComponent>(&component) })
+				{
+					const TArray<TResourcePtr<ResMaterial>>& overrides{ meshComponent->OverrideMaterials() };
+					for (int32_t i{ 0 }; i < overrides.Num(); ++i)
+					{
+						references |= overrides[i].AssetId() == id;
+					}
+				}
+				// メッシュ既定列(メッシュが解決済みのときだけ判定できる。メッシュ未解決の entity は
+				// mesh の Ready 側=ResyncEntitiesReferencingMesh が拾う)。
+				if (const StaticMeshComponent* staticMesh{ Cast<StaticMeshComponent>(&component) })
+				{
+					if (const ResStaticMesh* mesh{ staticMesh->Mesh().Get() })
+					{
+						for (const AssetId& defaultId : mesh->DefaultMaterials())
+						{
+							references |= defaultId.value == id;
+						}
+					}
+				}
+				else if (const SkinnedMeshComponent* skinnedMesh{ Cast<SkinnedMeshComponent>(&component) })
+				{
+					if (const ResSkinnedMesh* mesh{ skinnedMesh->Mesh().Get() })
+					{
+						for (const AssetId& defaultId : mesh->DefaultMaterials())
+						{
+							references |= defaultId.value == id;
+						}
+					}
+				}
+			});
+			if (references)
+			{
+				entityRaws.push_back(binding.entityRaw);
+			}
+		}
+		for (const uint64_t raw : entityRaws)
+		{
+			const EntityId entityId{ raw };
+			if (Entity* entity{ _world.GetEntity(entityId) })
+			{
+				SyncEntity(*entity, entityId);
 			}
 		}
 	}
@@ -244,6 +392,11 @@ namespace zen
 		if (ReflectionProbeComponent* reflectionProbe{ Cast<ReflectionProbeComponent>(&component) })
 		{
 			SyncReflectionProbe(*reflectionProbe, translation, rotation, entityRaw);
+			return true;
+		}
+		if (DecalComponent* decal{ Cast<DecalComponent>(&component) })
+		{
+			SyncDecal(*decal, translation, rotation, entityRaw);
 			return true;
 		}
 		return false; // 描画に関与しない component(TransformComponent 等)は追跡しない
@@ -368,7 +521,7 @@ namespace zen
 				}
 				if (material)
 				{
-					slotMaterials[slot] = _bridge.ResolveMaterial(material.AssetId(), *material);
+					slotMaterials[slot] = _bridge.ResolveMaterial(*material);
 				}
 				continue;
 			}
@@ -380,10 +533,12 @@ namespace zen
 				TResourcePtr<ResMaterial> material{ _resources.TryGet<ResMaterial>(defaults[slot]) };
 				if (material)
 				{
-					ZEN_LOG(LogRenderSceneBinder, Info,
+					// Debug: この分岐は毎 Sync(transform 移動含む)で通る=Info だとロード時に
+					// O(メッシュ数×slot) 行のログ洪水になる(未ロード側の Prefetch ログと同格でよい)。
+					ZEN_LOG(LogRenderSceneBinder, Debug,
 						u8"Material を解決しました(メッシュ既定): slot={Slot}/{SlotCount} guid={Guid}",
 						slot, slotCount, defaults[slot].value.ToString().GetData());
-					slotMaterials[slot] = _bridge.ResolveMaterial(material.AssetId(), *material);
+					slotMaterials[slot] = _bridge.ResolveMaterial(*material);
 				}
 				else
 				{
@@ -502,7 +657,7 @@ namespace zen
 				}
 				if (material)
 				{
-					slotMaterials[slot] = _bridge.ResolveMaterial(material.AssetId(), *material);
+					slotMaterials[slot] = _bridge.ResolveMaterial(*material);
 				}
 				continue;
 			}
@@ -513,7 +668,7 @@ namespace zen
 				TResourcePtr<ResMaterial> material{ _resources.TryGet<ResMaterial>(defaults[slot]) };
 				if (material)
 				{
-					slotMaterials[slot] = _bridge.ResolveMaterial(material.AssetId(), *material);
+					slotMaterials[slot] = _bridge.ResolveMaterial(*material);
 				}
 				else
 				{
@@ -609,7 +764,8 @@ namespace zen
 		}
 
 		// GPU 実体キャッシュの retire と、detach された型別の即時後始末(新結線は Ready 通知で完成する)。
-		(void)_bridge.InvalidateTexture(guid);
+		// テクスチャは全世代 retire(新世代は Guid+世代キーで次の Resolve が再常駐する。VRAM 即時回収)。
+		_bridge.InvalidateTexture(guid);
 		bool meshDetached{ _bridge.InvalidateMesh(guid) };
 		meshDetached = _bridge.InvalidateSkinnedMesh(guid) || meshDetached;
 		for (const ResourceManager::ReloadedEntry& entry : reloaded)
@@ -718,9 +874,8 @@ namespace zen
 			// 円錐の進行方向 = 回転 × forward(-Z)(Directional と同じ規約)。
 			const Vector3f direction{ rotation.RotateVector(Vector3f{ 0.0f, 0.0f, -1.0f }) };
 			std::memcpy(record.direction, &direction, sizeof(record.direction));
-			constexpr float kDegToRad{ 3.14159265358979323846f / 180.0f };
-			record.cosInner = std::cos(spot->GetInnerConeAngle() * kDegToRad);
-			record.cosOuter = std::cos(spot->GetOuterConeAngle() * kDegToRad);
+			record.cosInner = std::cos(Math::DegreesToRadians(spot->GetInnerConeAngle()));
+			record.cosOuter = std::cos(Math::DegreesToRadians(spot->GetOuterConeAngle()));
 
 			if (found == _components.end())
 			{
@@ -849,6 +1004,79 @@ namespace zen
 		binding.entityRaw = entityRaw;
 	}
 
+	void RenderSceneBinder::SyncDecal(DecalComponent& component,
+		const Vector3f& translation, const Quaternion& rotation, uint64_t entityRaw)
+	{
+		const uint64_t componentId{ component.GetComponentID().value };
+		bool unresolved{ false };
+
+		// テクスチャ直参照 → bindless SRV。staleness 規則は SyncMesh と同じ(正本を引いて component へ
+		// 書き戻し=reload 追従、未ロードは Prefetch + unresolved マーク=Ready 通知で再同期)。
+		// 未解決チャンネルは InvalidBindlessIndex のまま=シェーダがそのチャンネルを書かない。
+		const auto resolveTexture = [&](TResourcePtr<ResTexture> texture, auto&& writeBack) -> uint32_t
+		{
+			if (!texture.AssetId().IsValid())
+			{
+				return rhi::InvalidBindlessIndex; // 参照なし(チャンネル未使用)
+			}
+			TResourcePtr<ResTexture> fresh{ _resources.TryGet<ResTexture>(AssetId{ texture.AssetId() }) };
+			if (fresh && fresh.Get() != texture.Get())
+			{
+				texture = std::move(fresh);
+				writeBack(texture);
+			}
+			else if (!fresh && !texture)
+			{
+				const AssetId missing{ texture.AssetId() };
+				_resources.Prefetch(Span<const AssetId>{ &missing, 1 });
+				unresolved = true;
+				return rhi::InvalidBindlessIndex;
+			}
+			const uint32_t srv{ texture ? _bridge.ResolveTexture(*texture) : rhi::InvalidBindlessIndex };
+			if (srv == rhi::InvalidBindlessIndex)
+			{
+				unresolved = true; // CPU ピクセル未着/GPU 化失敗 → Ready 通知/再登録で再試行
+			}
+			return srv;
+		};
+
+		DecalDesc desc{};
+		desc.position = translation;
+		desc.rotation = rotation;
+		desc.halfExtents = component.GetExtents();
+		desc.opacity = component.GetOpacity();
+		desc.edgeFade = component.GetEdgeFade();
+		desc.angleFadeStartDeg = component.GetAngleFadeStart();
+		desc.angleFadeEndDeg = component.GetAngleFadeEnd();
+		const LinearColor& tint{ component.GetTint() };
+		desc.tint[0] = tint.GetR();
+		desc.tint[1] = tint.GetG();
+		desc.tint[2] = tint.GetB();
+		desc.tint[3] = tint.GetA();
+		desc.sortOrder = component.GetSortOrder();
+		desc.albedoSrv = resolveTexture(component.GetAlbedo(),
+			[&](const TResourcePtr<ResTexture>& texture) { component.SetAlbedo(texture); });
+		desc.normalSrv = resolveTexture(component.GetNormal(),
+			[&](const TResourcePtr<ResTexture>& texture) { component.SetNormal(texture); });
+		desc.ormSrv = resolveTexture(component.GetOrm(),
+			[&](const TResourcePtr<ResTexture>& texture) { component.SetOrm(texture); });
+
+		const auto found{ _components.find(componentId) };
+		if (found == _components.end())
+		{
+			ComponentBinding& binding{ _components[componentId] };
+			binding.kind = ComponentBinding::Kind::Decal;
+			binding.decal = _decals.AcquireDecal(desc);
+			binding.unresolvedRefs = unresolved;
+			binding.entityRaw = entityRaw;
+			return;
+		}
+		ComponentBinding& binding{ found->second };
+		_decals.UpdateDecal(binding.decal, desc);
+		binding.unresolvedRefs = unresolved;
+		binding.entityRaw = entityRaw;
+	}
+
 	void RenderSceneBinder::ReleaseComponent(uint64_t componentId)
 	{
 		const auto it{ _components.find(componentId) };
@@ -881,6 +1109,9 @@ namespace zen
 			break;
 		case ComponentBinding::Kind::ReflectionProbe:
 			_reflectionProbe.ReleaseProbe(it->second.reflectionProbe);
+			break;
+		case ComponentBinding::Kind::Decal:
+			_decals.ReleaseDecal(it->second.decal);
 			break;
 		}
 		_components.erase(it);

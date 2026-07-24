@@ -4,8 +4,22 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- IPC メッセージ型は internal で生成する(Core と同じ schema から生成しても CS0433 を起こさない)。 -->
+    <ZenSchemaGenInternal>true</ZenSchemaGenInternal>
+    <!-- 生成 Reader にこの契約を実装させる = RuntimeChannel.On&lt;T&gt; の型パラメータ登録が成立する。 -->
+    <ZenSchemaGenMessageInterface>ZenEditor.Ipc.IZenIpcMessage</ZenSchemaGenMessageInterface>
   </PropertyGroup>
 
   <!-- 生 TCP の RuntimeChannel のみ。gRPC / ASP.NET / protobuf 依存は撤去済み。 -->
+
+  <!-- IPC プロトコルの言語境界: EditorLinkMessages.h(C++ 単一真実)→ EditorRuntime.schema.json →
+       生成 Writer/Reader(ZenEditor.Generated.Cpp・internal)。手書きエンコード/デコード禁止。 -->
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.SchemaGen\ZenEditor.SchemaGen.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <AdditionalFiles Include="..\..\..\Intermediate\Generated\Schema\EditorRuntime.schema.json" />
+    <CompilerVisibleProperty Include="ZenSchemaGenInternal" />
+    <CompilerVisibleProperty Include="ZenSchemaGenMessageInterface" />
+  </ItemGroup>
 
 </Project>

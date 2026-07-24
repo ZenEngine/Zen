@@ -13,7 +13,7 @@ namespace zen
 	};
 
 	// 具象は DirectionalLightComponent / PointLightComponent。
-	ZNCLASS()
+	ZNCLASS(RequireComponent = TransformComponent)
 	class ZNENGINE_API LightComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

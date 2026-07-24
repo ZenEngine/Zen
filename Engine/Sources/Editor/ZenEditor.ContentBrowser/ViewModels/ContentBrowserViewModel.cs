@@ -76,6 +76,9 @@ namespace ZenEditor.ContentBrowser.ViewModels
             {
                 return;
             }
+            // 検索中はフィルタで対象が隠れ、遷移したか分かりにくい。遷移前に検索を解除してから移動する
+            // (空→空は変更なしで no-op なので、実質「検索中のみ」クリアされる。CreateNewFolder と同じ作法)。
+            SearchText = string.Empty;
             int slash = assetVirtualPath.LastIndexOf('/');
             string folder = slash <= 0 ? RootPath : assetVirtualPath.Substring(0, slash);
             NavigateTo(folder);                       // 階層移動(ツリー/パンくず/グリッド更新)

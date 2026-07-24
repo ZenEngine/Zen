@@ -94,6 +94,18 @@ namespace ZenEditor.PrefabEditor.ViewModels
             {
                 return;
             }
+            // schema の requires(C++ ZNCLASS(RequireComponent))を文書側でも解決する(レベルエディタと同じ)。
+            foreach (ZnClass required in _entities.RequiredComponentClasses(component.Type))
+            {
+                bool satisfied = _entities.DerivesFrom(component.Type, required.Name)
+                    || owner.Components.Any(c => _entities.DerivesFrom(c.Type, required.Name));
+                if (satisfied || _entities.CreateComponent(required.Name) is not { } dependency)
+                {
+                    continue;
+                }
+                dependency.Id = Document.AllocateComponentId();
+                Document.ApplyLocalChange(new AddComponentChange(owner.Id, dependency));
+            }
             component.Id = Document.AllocateComponentId();
             Document.ApplyLocalChange(new AddComponentChange(owner.Id, component));
         }

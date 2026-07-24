@@ -20,7 +20,8 @@ namespace zen
 		return consumed ? InputReply::Handled() : InputReply::Unhandled();
 	}
 
-	InputReply UiInputBackend::OnMouseButton(PlatformBaseWindow& /*window*/, const MouseButton button, const bool pressed)
+	InputReply UiInputBackend::OnMouseButton(PlatformBaseWindow& /*window*/, const MouseButton button, const bool pressed,
+		const KeyModifier /*modifiers*/)
 	{
 		ui::UiInputDispatcher& dispatcher{ _uiSystem->GetRoot().GetInputDispatcher() };
 		const bool consumed{ dispatcher.QueuePointerEvent(ui::UiPointerEvent{

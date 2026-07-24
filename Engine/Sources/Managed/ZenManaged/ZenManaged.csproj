@@ -25,7 +25,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- ZScript 派生型の登録/適用/schema を静的コード化する source generator(reflection-free 化)。
+    <!-- [Component] 型の登録/適用/schema を静的コード化する source generator(reflection-free 化)。
          ScriptHost が ZenManaged.Generated.ScriptRegistration を直呼びするため必須参照。 -->
     <ProjectReference Include="..\ZenManaged.SourceGen\ZenManaged.SourceGen.csproj"
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" />

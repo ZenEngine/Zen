@@ -1,27 +1,25 @@
 using System;
 using System.Threading.Tasks;
-using Avalonia.Threading;
 using ZenEditor.Core.Services;
-using ZenEditor.Core.Sync;
 using ZenEditor.Ipc;
 
 namespace ZenEditor.App.Viewport
 {
     /// <summary>
-    /// スクリプトのプレイモード(play/edit)をエディタ側で司る。入口はシェルフの ▶/■(MainWindowViewModel)。
-    ///  - Play: ランタイム未起動なら起動し、接続確立時に script.play を送る。起動済みなら即送る。
-    ///  - Stop: script.stop の後にレベルをフルスナップショット再送=スクリプトが動かした transform も
-    ///          編集時状態(エディタ文書=真実)へ巻き戻す。ランタイムプロセスは止めない
-    ///          (プロセスの起動/停止は Viewport メニューの Launch/Stop Runtime)。
-    ///  - 接続時: Play 起因の起動でなければ script.stop を送って edit mode から始める
-    ///           (スタンドアロン起動のランタイムは常時 play のまま)。
+    /// 実行モード(Play)/編集モード(Stop)をエディタ側で司る。入口はシェルフの ▶/■(MainWindowViewModel)。
+    /// 二世界 PIE(GameWorld/EditorWorld): Play で EditorWorld を複製した GameWorld を実行し、Stop で破棄する。
+    /// **editor world は play 中に触られない**(実行は複製上)ため、Stop での巻き戻し(スナップショット再送)は不要。
+    ///  - Play: ランタイム未起動なら起動し、接続確立時に `play` を送る。起動済みなら即送る(console `play`
+    ///          → ランタイムの PlaySessionSubsystem → EngineLoop::EnterPlay)。
+    ///  - Stop: `stop`(→ ExitPlay=GameWorld 破棄・編集世界へ戻る)。
+    ///  - 接続時(Play 起因でない): `script.stop` を送って編集モードから始める(standalone は既定 play のため
+    ///          editor world のスクリプトを凍結する。世界切替ではなく素の play-mode 落とし)。
     /// edit 中もスクリプトのアタッチ/プロパティ適用は生きる(Inspector は動く)。止まるのは OnUpdate 系のみ。
     /// </summary>
     public sealed class PlayModeService
     {
         private readonly RuntimeChannel _channel;
         private readonly ViewportService _viewport;
-        private readonly SceneSyncService _sync;
         private readonly IToastService _toasts;
 
         /// <summary>Play 起因でランタイムを起動した印。接続確立時に一度だけ消費する。</summary>
@@ -36,12 +34,10 @@ namespace ZenEditor.App.Viewport
         public PlayModeService(
             RuntimeChannel channel,
             ViewportService viewport,
-            SceneSyncService sync,
             IToastService toasts)
         {
             _channel = channel;
             _viewport = viewport;
-            _sync = sync;
             _toasts = toasts;
             _channel.RuntimeConnected += OnRuntimeConnected;
             _viewport.StateChanged += () =>
@@ -58,8 +54,16 @@ namespace ZenEditor.App.Viewport
         {
             bool play = _playOnConnect;
             _playOnConnect = false;
-            // 接続直後の edit 落としは毎回の定常動作なのでトーストしない。Play 起因の起動は通常どおり通知。
-            _ = SendAsync(play, quiet: !play);
+            if (play)
+            {
+                _ = SendPlayAsync(play: true, quiet: false); // Play 起因の起動 → 接続確立で実行モードへ
+            }
+            else
+            {
+                // 接続時は編集モードから始める(standalone ランタイムは既定 play=editor world のスクリプトが
+                // 走っているため凍結する)。毎回の定常動作なのでトーストしない。
+                _ = SendConsoleQuietAsync("script.stop");
+            }
         }
 
         public async Task PlayAsync()
@@ -67,10 +71,10 @@ namespace ZenEditor.App.Viewport
             if (!_viewport.IsRunning)
             {
                 _playOnConnect = true;
-                _viewport.Start(); // 接続確立時(RuntimeConnected)に script.play が送られる
+                _viewport.Start(); // 接続確立時(RuntimeConnected)に `play` が送られる
                 return;
             }
-            await SendAsync(play: true, quiet: false);
+            await SendPlayAsync(play: true, quiet: false);
         }
 
         public async Task StopAsync()
@@ -80,30 +84,27 @@ namespace ZenEditor.App.Viewport
             {
                 return;
             }
-            await SendAsync(play: false, quiet: false);
+            await SendPlayAsync(play: false, quiet: false);
         }
 
-        private async Task SendAsync(bool play, bool quiet)
+        private async Task SendPlayAsync(bool play, bool quiet)
         {
             try
             {
-                await _channel.SendConsoleCommandAsync(play ? "script.play" : "script.stop");
+                // 二世界 PIE: `play`/`stop` は PlaySessionSubsystem が受け、EngineLoop が GameWorld を
+                // 生成/複製/破棄する(スクリプトも editor→game のクローンへ移送=interop v7)。editor world は
+                // play 中不変なので、Stop 後の巻き戻し(スナップショット再送)は不要。
+                await _channel.SendConsoleCommandAsync(play ? "play" : "stop");
                 if (IsPlaying != play)
                 {
                     IsPlaying = play;
                     Changed?.Invoke();
                 }
-                if (!play)
-                {
-                    // 同じ TCP ストリームで stop → スナップショットの順に届く(ランタイムの FrameBegin
-                    // ポンプが順番に適用)ため、遅延待ちなしで巻き戻せる。
-                    Dispatcher.UIThread.Post(_sync.ResendSnapshot);
-                }
                 if (!quiet)
                 {
                     _toasts.Show(new Toast
                     {
-                        Message = play ? "スクリプト実行を開始しました(Play)" : "スクリプトを停止し、レベルを巻き戻しました(Stop)",
+                        Message = play ? "実行モードに入りました(Play)" : "編集モードに戻りました(Stop)",
                         Severity = ToastSeverity.Info,
                     });
                 }
@@ -118,6 +119,18 @@ namespace ZenEditor.App.Viewport
                         Severity = ToastSeverity.Error,
                     });
                 }
+            }
+        }
+
+        private async Task SendConsoleQuietAsync(string command)
+        {
+            try
+            {
+                await _channel.SendConsoleCommandAsync(command);
+            }
+            catch
+            {
+                // 接続直後の定常操作(edit 落とし)。失敗はトーストせず握り潰す(次の操作で回復する)。
             }
         }
     }

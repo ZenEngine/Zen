@@ -416,4 +416,20 @@
         <Setter Property="Foreground" Value="{StaticResource ZenTextBrush}" />
     </Style>
 
+    <!-- シェルフ(メニューバー直下のアイコンボタン列)。MainWindow / MeshPreviewWindow で共有。 -->
+    <Style Selector="Button.shelf">
+        <Setter Property="Width" Value="32" />
+        <Setter Property="Height" Value="26" />
+        <Setter Property="Background" Value="#2A2F34" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.shelf:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="#3A4046" />
+    </Style>
+
 </Styles>

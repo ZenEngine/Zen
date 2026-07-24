@@ -3,12 +3,15 @@
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <cstddef> // offsetof(product レイアウト検証)
 #include <ZnEngine/Assets/Products/MaterialProduct.h>
+#include <ZnEngine/Assets/Products/PrefabProduct.h>
+#include <ZnEngine/Assets/Products/UiLayoutProduct.h>
 #include <ZnEngine/Components/AnimationComponent.h>
 #include <ZnEngine/Components/BoxColliderComponent.h>
 #include <ZnEngine/Components/CameraComponent.h>
 #include <ZnEngine/Components/CapsuleColliderComponent.h>
 #include <ZnEngine/Components/CharacterControllerComponent.h>
 #include <ZnEngine/Components/ColliderComponent.h>
+#include <ZnEngine/Components/DecalComponent.h>
 #include <ZnEngine/Components/DirectionalLightComponent.h>
 #include <ZnEngine/Components/LightComponent.h>
 #include <ZnEngine/Components/MeshComponent.h>
@@ -23,6 +26,7 @@
 #include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Entity/EntityComponent.h>
 #include <ZnEngine/Entity/TransformComponent.h>
+#include <ZnEngine/Entity/WorldSubsystem.h>
 #include <ZnEngine/Subsystems/EngineSubsystem.h>
 
 static_assert(sizeof(::zen::MaterialProductTexture) == 24, "product layout drift: MaterialProductTexture");
@@ -37,6 +41,14 @@ static_assert(offsetof(::zen::MaterialProduct, paramBlockChunk) == 8, "product l
 static_assert(offsetof(::zen::MaterialProduct, pixelShaderChunk) == 12, "product layout drift: MaterialProduct.pixelShaderChunk");
 static_assert(offsetof(::zen::MaterialProduct, resolveShaderChunk) == 16, "product layout drift: MaterialProduct.resolveShaderChunk");
 static_assert(offsetof(::zen::MaterialProduct, textures) == 20, "product layout drift: MaterialProduct.textures");
+
+static_assert(sizeof(::zen::PrefabProduct) == 8, "product layout drift: PrefabProduct");
+static_assert(alignof(::zen::PrefabProduct) == 4, "product layout drift: PrefabProduct");
+static_assert(offsetof(::zen::PrefabProduct, entities) == 0, "product layout drift: PrefabProduct.entities");
+
+static_assert(sizeof(::zen::UiLayoutProduct) == 8, "product layout drift: UiLayoutProduct");
+static_assert(alignof(::zen::UiLayoutProduct) == 4, "product layout drift: UiLayoutProduct");
+static_assert(offsetof(::zen::UiLayoutProduct, markup) == 0, "product layout drift: UiLayoutProduct.markup");
 
 namespace zen
 {
@@ -62,6 +74,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(CameraComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_FIELD(_fieldOfView)
 ZEN_END_REFLECT(CameraComponent)
 }
@@ -79,6 +92,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(CharacterControllerComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_FIELD(_radius)
 	ZEN_REFLECT_FIELD(_halfHeight)
 	ZEN_REFLECT_FIELD(_maxSlopeDegrees)
@@ -90,7 +104,26 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(ColliderComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_REQUIRE(TransformComponent)
 ZEN_END_REFLECT(ColliderComponent)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(DecalComponent)
+	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_FIELD(_albedo)
+	ZEN_REFLECT_FIELD(_normal)
+	ZEN_REFLECT_FIELD(_orm)
+	ZEN_REFLECT_FIELD(_extents)
+	ZEN_REFLECT_FIELD(_tint)
+	ZEN_REFLECT_FIELD(_opacity)
+	ZEN_REFLECT_FIELD(_edgeFade)
+	ZEN_REFLECT_FIELD(_angleFadeStart)
+	ZEN_REFLECT_FIELD(_angleFadeEnd)
+	ZEN_REFLECT_FIELD(_sortOrder)
+ZEN_END_REFLECT(DecalComponent)
 }
 
 namespace zen
@@ -104,6 +137,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(LightComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_FIELD(_color)
 	ZEN_REFLECT_FIELD(_intensity)
 	ZEN_REFLECT_FIELD(_castShadows)
@@ -114,6 +148,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(MeshComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_FIELD(_overrideMaterials)
 ZEN_END_REFLECT(MeshComponent)
 }
@@ -135,6 +170,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(ReflectionProbeComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_FIELD(_shape)
 	ZEN_REFLECT_FIELD(_influenceRadius)
 	ZEN_REFLECT_FIELD(_boxExtents)
@@ -154,6 +190,7 @@ namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(RigidBodyComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_FIELD(_motionType)
 	ZEN_REFLECT_FIELD(_massKg)
 	ZEN_REFLECT_FIELD(_friction)
@@ -226,6 +263,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(StaticMeshComponent)
 	ZEN_REFLECT_SUPER(MeshComponent)
 	ZEN_REFLECT_FIELD(_mesh)
+	ZEN_REFLECT_FIELD(_collisionEnabled)
 ZEN_END_REFLECT(StaticMeshComponent)
 }
 
@@ -243,6 +281,12 @@ ZEN_BEGIN_REFLECT_CLASS(TransformComponent)
 	ZEN_REFLECT_FIELD(_rotation)
 	ZEN_REFLECT_FIELD(_scale)
 ZEN_END_REFLECT(TransformComponent)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(WorldSubsystem)
+ZEN_END_REFLECT(WorldSubsystem)
 }
 
 namespace zen

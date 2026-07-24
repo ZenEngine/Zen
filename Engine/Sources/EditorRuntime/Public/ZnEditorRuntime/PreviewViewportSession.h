@@ -1,0 +1,94 @@
+#pragma once
+#include <ZnEditorRuntime/EditorRuntimeApi.h>
+#include <ZnEngine/ViewportContext.h> // ViewportContextRegistry / ViewportId
+#include <ZnRenderCore/RenderViewSettings.h>
+#include <ZnCore/Misc/Guid.h>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace zen
+{
+	class RenderSystem;
+	class ResourceManager;
+
+	/**
+	* プレビュー 1 セッションの実体 = {第 2 OS ウィンドウ + PreviewScene + orbit viewport client +
+	* ViewportContext + 環境マップ + アセット別コントローラ} の束(UE の各アセットエディタが
+	* FPreviewScene+client+viewport を所有するのと同じ切り分け)。
+	*
+	* 描画は UiRenderer の per-window 経路に「全面 1 item を発行する普通の窓」として乗る。
+	* 入力は共有 InputRouter を迂回して orbit client へ直結(全面 1 viewport=hit-test 不要)。
+	* view mode / 露出は ViewportContext::Settings()(所有者)へ書く — pipeline へは触らない。
+	* 駆動(ProcessRequests 相当の要求適用/UpdateAndDraw/EndFrame/DetachInput)は
+	* PreviewSessionSubsystem が TickScheduler 経由で行う。
+	*/
+	class ZNEDITORRUNTIME_API PreviewViewportSession final
+	{
+	public:
+		PreviewViewportSession(RenderSystem& renderSystem, ResourceManager& resources,
+			ViewportContextRegistry& viewports);
+		~PreviewViewportSession();
+
+		PreviewViewportSession(const PreviewViewportSession&) = delete;
+		PreviewViewportSession& operator=(const PreviewViewportSession&) = delete;
+
+		/** 窓を開く(未生成なら生成、生成済みなら再表示。CreateViewport は冪等)。 */
+		void EnsureWindowOpen();
+
+		/** 窓を隠す(非可視=描画ループから外れる。窓/スワップチェーンは保持)。 */
+		void Hide();
+
+		/** ×ボタン(WM_CLOSE)要求を消費する(true = 呼び出し側が Hide 等のクローズ手順を行う)。 */
+		[[nodiscard]] bool ConsumeWindowCloseRequest();
+
+		/** 埋め込み対象のネイティブウィンドウハンドル(未生成は 0)。 */
+		[[nodiscard]] uint64_t WindowHandle() const;
+
+		/** StaticMesh を表示する(非同期ロード → Ready フレームで FocusOn。requestId は単調増加)。 */
+		void ShowStaticMesh(const Guid& meshGuid, uint64_t requestId);
+
+		/** この viewport の表示モード(ViewportContext::Settings() へ書く)。 */
+		void SetViewMode(ViewMode mode);
+
+		/** HDR 環境マップの ON/OFF(OFF = 手続きスカイ)。マップ未ロード時は no-op。 */
+		void SetEnvironmentEnabled(bool enabled);
+
+		/** 内包コリジョン(凸包/トライメッシュ)のワイヤ表示(preview.collision)。 */
+		void SetCollisionVisible(bool visible);
+
+		/**
+		* コリジョン表示オーバーライド(エディタの Generate/Clear 直後=未保存データの即時表示)。
+		* 保存→再 cook のリロード(RefreshMesh)で破棄され cooked 表示へ戻る。空 = コリジョン無し表示。
+		*/
+		void SetCollisionOverride(std::vector<float> pointsXyz, std::vector<uint32_t> hullPointCounts,
+			std::vector<uint32_t> indices, std::vector<uint32_t> hullIndexCounts);
+
+		/** 指定アセットを表示中か(再 cook 後のリロード対象判定)。 */
+		[[nodiscard]] bool IsShowingMesh(const Guid& meshGuid) const;
+
+		/** 表示中メッシュを新世代へ再解決する(保存→再 cook 後。カメラは動かさない)。 */
+		void RefreshMesh();
+		[[nodiscard]] bool HasEnvironmentMap() const;
+
+		/**
+		* cooked TextureCube アセット(TextureCubeAsset)を環境ソースにする(ファイル直読みより優先)。
+		* 非同期ロード → Ready フレームで bridge が GPU cube 化し SkyLight へ結線(Update がポーリング)。
+		* パス登録は供給側の責務(エディタの RegisterAssetPath / asset.registerfile)。
+		*/
+		void ShowEnvironmentCube(const Guid& cubeGuid);
+
+		void UpdateAndDraw(float deltaSeconds); // PreRender: カメラ更新+ロード完了反映+draw item 発行
+		void EndFrame();                        // PostRender: プレビュー World の retire 前進
+		void DetachInput();                     // teardown 前段: listener(生ポインタ)を外す
+
+	private:
+		struct State; // 窓/adapter/scene/client/controller の実体(ZnUi 依存をヘッダに漏らさない)
+		void EnsureState();
+
+		RenderSystem& _renderSystem;
+		ResourceManager& _resources;
+		ViewportContextRegistry& _viewports;
+		std::unique_ptr<State> _state;
+	};
+}

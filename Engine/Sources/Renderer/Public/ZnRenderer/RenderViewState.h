@@ -1,0 +1,60 @@
+#pragma once
+#include <ZnRenderer/RendererApi.h>
+#include <ZnRenderCore/RenderGraph/HistoryTexture.h>
+#include <ZnRhi/RhiFwd.h>
+#include <ZnRhi/RhiTypes.h>
+#include <chrono>
+#include <cstdint>
+
+namespace zen
+{
+	/**
+	* view(安定 ViewportId)単位の GPU 常駐状態 = テンポラル履歴と適応状態の所有者。
+	* パイプライン(パス構成)から分離することで:
+	*  - パイプラインの再生成/構成替えで履歴(TAA 蓄積・露出適応など)を失わない
+	*  - パスは stateless に近づく(AddPass が状態参照を受け取り Import/更新するだけ)
+	*
+	* 生成/所有は RenderSystem(GetOrCreateViewState。key = ViewportId raw)。viewport 生成時に
+	* 明示生成し(初回フレームから状態が存在する)、閉鎖時に DestroyViewState で破棄する。
+	* 前フレームの視点行列(previous matrix)は ViewportContext::ViewHistory が持つ(視点の時系列記述で
+	* あって GPU リソースではないため)。カメラカット等の細粒度 invalidation フラグは、
+	* 消費者(呼び出し側)が出来た時に足す — 投機 API は持たない。
+	*/
+	class ZNRENDERER_API RenderViewState final
+	{
+	public:
+		explicit RenderViewState(rhi::Device& device);
+		~RenderViewState();
+
+		RenderViewState(const RenderViewState&) = delete;
+		RenderViewState& operator=(const RenderViewState&) = delete;
+
+		//--- テンポラル履歴(HistoryTexture が物理 2 枚+パリティ+リサイズ時の無効化を管理)。 ---
+		HistoryTexture taaHistory;             // TAA 蓄積(TaaPass)
+		HistoryTexture cloudsHistory;          // 雲の再投影蓄積(VolumetricCloudsPass)
+		HistoryTexture historyDebugHistory;    // 履歴基盤の検証用(HistoryDebugPass。r.HistoryDebug)
+		HistoryTexture ssrColorHistory;        // 前フレーム最終 HDR(SSR resolve の色ソース)
+		HistoryTexture ssrHistory;             // SSR テンポラル蓄積
+		HistoryTexture visBufferHzbHistory;    // 前フレーム Hi-Z(VisBuffer 二相オクルージョン)
+
+		//--- 自動露出の適応状態(GPU 常駐 { exposure, ev100, magic } + CPU 側の適応タイマ)。 ---
+		//    バッファの desc/生成は AutoExposurePass(知識はパス)、所有と寿命はここ。
+		struct AutoExposureState final
+		{
+			rhi::BufferHandle exposure{};
+			std::chrono::steady_clock::time_point lastTime{};
+		};
+		AutoExposureState autoExposure{};
+
+		//--- VisBuffer occlusion 判定集計の readback リング(256B×4。r.VisBuffer.OcclusionDebug)。 ---
+		struct OcclusionProbeState final
+		{
+			rhi::BufferHandle readback{};
+			uint64_t frame{ 0 };
+		};
+		OcclusionProbeState occlusionProbe{};
+
+	private:
+		rhi::Device& _device;
+	};
+}

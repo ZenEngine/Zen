@@ -78,9 +78,13 @@ namespace zen::test
 
 		// C#: light.Intensity += 100(get→加算→set の往復=読みと書きの両方が正しい)。
 		EXPECT_FLOAT_EQ(light->GetIntensity(), baseIntensity + 100.0f);
+		// C#: GetComponent<LightComponent>()(基底型の多相一致)経由で PointLight の基底フィールドへ書けた。
+		EXPECT_FLOAT_EQ(light->GetColor().GetG(), 0.5f);
 		// C#: enum(uint8 基底)と Vector3f struct の書き込み。
 		EXPECT_EQ(probe->GetShape(), ReflectionProbeShape::Box);
 		EXPECT_FLOAT_EQ(probe->GetBoxExtents().GetY(), 8.0f);
+		// C#: BoxExtents.X = GetComponents().Length(native 4: Transform/PointLight/Probe/StaticMesh + script 1)。
+		EXPECT_FLOAT_EQ(probe->GetBoxExtents().GetX(), 5.0f);
 		// C#: AssetRef(ResourceRef 専用経路=SetAssetId 経由)。
 		EXPECT_EQ(mesh->Mesh().AssetId(), (Guid{ 0xAB, 0xCD }));
 
@@ -90,5 +94,23 @@ namespace zen::test
 		EXPECT_EQ(mesh->Mesh().AssetId(), (Guid{ 0xAB, 0xCD }));
 
 		_sink->OnScriptDetached(id, StringView{ kProbeType });
+	}
+
+	TEST_F(ScriptComponentAccessTest, RequireComponentAttributeAutoAddsAcrossBoundary)
+	{
+		// C# [RequireComponent<PointLightComponent>] → native PointLight 自動追加 → C++
+		// ZNCLASS(RequireComponent = TransformComponent) がカスケードして Transform も生える 2 段連鎖。
+		const EntityId id{ _world.CreateEntity("require-probe") };
+		Entity* entity{ _world.GetEntity(id) };
+		ASSERT_EQ(entity->FindComponentByType<TransformComponent>(), nullptr); // 素のエンティティから開始
+
+		_sink->OnScriptAttached(id, StringView{ u8"ZenManaged.SelfTest.RequireComponentProbeScript" }, {});
+
+		PointLightComponent* light{ entity->FindComponentByType<PointLightComponent>() };
+		ASSERT_NE(light, nullptr);
+		EXPECT_FLOAT_EQ(light->GetIntensity(), 777.0f); // OnAddedToWorld 時点で解決済み=書けた
+		EXPECT_NE(entity->FindComponentByType<TransformComponent>(), nullptr);
+
+		_sink->OnScriptDetached(id, StringView{ u8"ZenManaged.SelfTest.RequireComponentProbeScript" });
 	}
 }

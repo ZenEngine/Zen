@@ -1,5 +1,6 @@
 #include <ZnRenderer/RayTracingScene.h>
 #include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/RenderMeshSystem.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
@@ -12,9 +13,9 @@
 #include <cstring>
 #include <memory>
 
-// RayTracingScene の BLAS キャッシュ寿命(mark-and-sweep)を実 GPU で検証する。
-// 参照が消えた mesh render resource(hot-reload の旧実体・全 release)の BLAS が
-// 同フレームの Update で回収され、VRAM リークにならないこと。
+// BLAS キャッシュ寿命を実 GPU で検証する。所有者は RenderMeshSystem(全シーン共有)で、
+// 参照が消えた mesh render resource の BLAS は tick 猶予(kBlasRetireTicks)後の
+// BeginBlasUpdate で回収され、VRAM リークにならないこと(猶予は複数シーンの同時収集対策)。
 namespace zen::test
 {
 	namespace
@@ -55,6 +56,7 @@ namespace zen::test
 			}
 
 			[[nodiscard]] rhi::Device& Device() { return *_device; }
+			[[nodiscard]] GpuUploadManager& Uploads() { return *_uploads; }
 
 			/** 三角形 1 枚のメッシュ render resource(BLAS の最小ジオメトリ)。 */
 			[[nodiscard]] StaticMeshRenderResource CreateTriangleMesh()
@@ -81,6 +83,15 @@ namespace zen::test
 				}
 			}
 
+			/** 参照が消えた BLAS の回収を確定させる(tick 猶予ぶんのフレームを回す)。 */
+			void RunRetireGrace(RayTracingScene& rayTracing, const MeshFeature& meshes)
+			{
+				for (uint64_t i{ 0 }; i < RenderMeshSystem::kBlasRetireTicks; ++i)
+				{
+					RunFrame(rayTracing, meshes);
+				}
+			}
+
 		private:
 			std::unique_ptr<rhi::Device> _device{};
 			std::unique_ptr<RenderGraphResourcePool> _pool{};
@@ -88,11 +99,12 @@ namespace zen::test
 		};
 	}
 
-	// 参照が消えた BLAS は次の Update で回収される(release / hot-reload 差し替え / 全 release)。
+	// 参照が消えた BLAS は tick 猶予後の Update で回収される(release / hot-reload 差し替え / 全 release)。
 	TEST_F(RayTracingSceneTest, SweepsUnreferencedBlas)
 	{
 		MeshFeature meshes{ Device() };
-		RayTracingScene rayTracing{ Device() };
+		RenderMeshSystem meshSystem{ Device(), Uploads() };
+		RayTracingScene rayTracing{ Device(), meshSystem };
 
 		StaticMeshRenderResource meshA{ CreateTriangleMesh() };
 		StaticMeshRenderResource meshB{ CreateTriangleMesh() };
@@ -102,20 +114,22 @@ namespace zen::test
 		EXPECT_TRUE(rayTracing.IsReady());
 		EXPECT_EQ(rayTracing.BlasCount(), 2u);
 
-		// release: B の BLAS が回収される。
+		// release: B の BLAS は tick 猶予後に回収される(直後はまだ生きている=複数シーン対策)。
 		meshes.ReleaseMesh(handleB);
 		RunFrame(rayTracing, meshes);
+		EXPECT_EQ(rayTracing.BlasCount(), 2u);
+		RunRetireGrace(rayTracing, meshes);
 		EXPECT_EQ(rayTracing.BlasCount(), 1u);
 
-		// hot-reload 相当(新実体へ差し替え): 旧実体の BLAS は溜まらず同フレームで回収される。
+		// hot-reload 相当(新実体へ差し替え): 旧実体の BLAS も猶予後に回収され、溜まらない。
 		StaticMeshRenderResource meshA2{ CreateTriangleMesh() };
 		meshes.SetMesh(handleA, meshA2, {});
-		RunFrame(rayTracing, meshes);
+		RunRetireGrace(rayTracing, meshes);
 		EXPECT_EQ(rayTracing.BlasCount(), 1u);
 
 		// 全 release: インスタンス 0 のフレームでも sweep は走り、キャッシュは空になる。
 		meshes.ReleaseMesh(handleA);
-		RunFrame(rayTracing, meshes);
+		RunRetireGrace(rayTracing, meshes);
 		EXPECT_FALSE(rayTracing.IsReady());
 		EXPECT_EQ(rayTracing.BlasCount(), 0u);
 

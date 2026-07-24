@@ -7,7 +7,8 @@ namespace ZenManaged.SelfTest;
 /// シーケンス: NextFrame → X=1 → Delay(0.09s) → X=2 → WaitUntil(X>=100 を外部が設定) → X=3。
 /// 完了/キャンセル時は finally で Y=99(finally が走ること=キャンセル注入の証明)。
 /// </summary>
-public sealed class ZnTaskProbeScript : ZScript
+[Component]
+public sealed class ZnTaskProbeScript : Component
 {
     private bool _started;
 
@@ -62,7 +63,8 @@ public sealed class ZnTaskProbeScript : ZScript
 /// ヘッドレステスト用: 無限ループタスク(毎フレーム X+=1)。detach で自動キャンセルされ、
 /// finally が Y=99 を刻む(寿命バインドの証明)。
 /// </summary>
-public sealed class ZnTaskLoopProbeScript : ZScript
+[Component]
+public sealed class ZnTaskLoopProbeScript : Component
 {
     private bool _started;
 

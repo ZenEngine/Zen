@@ -53,6 +53,57 @@ namespace ZenEditor.Core.Assets
         [ZnProperty]
         public List<uint> ImportedMaterialSlotMap { get; set; } = new();
 
+        // ===== simple コリジョン(凸包)=====
+        // 生成はエディタの明示操作(メッシュプレビューの Generate。CoACD)で、結果はこのソースアセットが
+        // 真実として保持する。cook は product へ詰め替えるだけ(生成しない)。
+
+        /// <summary>
+        /// 描画トライメッシュを simple コリジョンとして使う(建築・地形向けの明示 opt-in)。
+        /// 既定 OFF: 凸包未生成のメッシュは**コリジョン無し**(すり抜け。simple のみがシミュレーション対象)。
+        /// </summary>
+        [DisplayName("Use Complex Collision As Simple")]
+        [Description("描画トライメッシュを当たり判定に使う(Static専用・建築/地形向け)。既定OFF=凸包未生成ならコリジョン無し")]
+        [ZnProperty]
+        public bool CollisionUseComplexAsSimple { get; set; }
+
+        /// <summary>分解の許容凹み(CoACD threshold)。小さいほどハルが増え形状に忠実(生成が遅くなる)。</summary>
+        [DisplayName("Collision Threshold")]
+        [Description("凸包分解の許容凹み(0.01〜1)。小さいほど忠実・ハル数増")]
+        [ZnProperty]
+        public float CollisionThreshold { get; set; } = 0.05f;
+
+        /// <summary>ハル数上限(0 = 無制限)。</summary>
+        [DisplayName("Collision Max Hulls")]
+        [Description("凸包の最大数(0 = 無制限)")]
+        [ZnProperty]
+        public int CollisionMaxHulls { get; set; }
+
+        /// <summary>ハルあたりの頂点上限(物理エンジン上限 256)。</summary>
+        [DisplayName("Collision Hull Vertex Limit")]
+        [Description("ハルあたりの頂点数上限(4〜256)")]
+        [ZnProperty]
+        public int CollisionHullVertexLimit { get; set; } = 64;
+
+        /// <summary>生成済みハルの点列(float3 連結・ハル順)。Generate の出力(手編集しない)。</summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public List<float> CollisionHullPoints { get; set; } = new();
+
+        /// <summary>ハルごとの点数(サイズ = ハル数)。</summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public List<uint> CollisionHullPointCounts { get; set; } = new();
+
+        /// <summary>ワイヤ可視化用の三角形リスト(ハル順連結・ハルローカル index。物理は使わない)。</summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public List<uint> CollisionHullIndices { get; set; } = new();
+
+        /// <summary>ハルごとのインデックス数(サイズ = ハル数)。</summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public List<uint> CollisionHullIndexCounts { get; set; } = new();
+
         // bulk マーカー(ImportedMeshGeometry blob)。C# は不透明に運ぶだけ(TextureAsset と同型)。
         [Browsable(false)]
         public AssetBulkData? Geometry { get; set; }

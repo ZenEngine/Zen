@@ -37,7 +37,7 @@ namespace zen
 		void OnWindowResized(PlatformBaseWindow&, uint32_t, uint32_t) override {}
 		InputReply OnKey(PlatformBaseWindow& window, Key key, bool pressed) override;
 		InputReply OnMouseMove(PlatformBaseWindow& window, float x, float y) override;
-		InputReply OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed) override;
+		InputReply OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed, KeyModifier modifiers) override;
 		InputReply OnMouseWheel(PlatformBaseWindow& window, float deltaX, float deltaY) override;
 
 	private:

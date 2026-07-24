@@ -116,7 +116,8 @@ namespace zen
 		return ImGui::GetIO().WantCaptureMouse ? InputReply::Handled() : InputReply::Unhandled();
 	}
 
-	InputReply ImGuiInputBackend::OnMouseButton(PlatformBaseWindow& /*window*/, MouseButton button, bool pressed)
+	InputReply ImGuiInputBackend::OnMouseButton(PlatformBaseWindow& /*window*/, MouseButton button, bool pressed,
+		KeyModifier /*modifiers*/)
 	{
 		if (!ImGui::GetCurrentContext())
 		{

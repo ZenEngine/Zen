@@ -69,8 +69,8 @@ namespace zen
 		*/
 		[[nodiscard]] RGTextureHandle AddPasses(RenderGraph& graph, const SkyAtmosphereParams& skyParams,
 			const DirectionalLightFeature* directionalLights, RenderView& view,
-			RGTextureHandle sceneDepth, RGTextureHandle sceneColor, uint32_t debugMode = 0,
-			uint32_t skyIrradianceShSrv = 0xFFFFFFFFu);
+			RGTextureHandle sceneDepth, RGTextureHandle sceneColor, uint32_t debugMode,
+			uint32_t skyIrradianceShSrv, HistoryTexture& viewHistory);
 
 	private:
 		rhi::Device& _device;
@@ -88,9 +88,6 @@ namespace zen
 
 		bool _noiseBaked{ false };       // ベイクパスを積んだか
 		bool _readyForSampling{ false }; // ベイク翌フレームから true(終端 SRV 遷移がグラフ末尾のため)
-
-		// 時間蓄積の履歴(視点依存。パイプライン = 1 viewport 専属なので単一)。
-		HistoryTexture _history;
 
 		VolumetricCloudsSettings _settings{};
 	};

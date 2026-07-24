@@ -1,0 +1,24 @@
+#include <ZnRenderer/RenderViewState.h>
+#include <ZnRhi/Rhi.h>
+
+namespace zen
+{
+	// steadyAccess は各パスの消費形態に一致させる(旧: パス内メンバの初期化子と同値)。
+	RenderViewState::RenderViewState(rhi::Device& device)
+		: taaHistory{ device, u8"TaaHistory" }
+		, cloudsHistory{ device, u8"CloudHistory", rhi::PipelineAccess::SrvPixel }
+		, historyDebugHistory{ device, u8"HistoryDebug", rhi::PipelineAccess::SrvPixel }
+		, ssrColorHistory{ device, u8"SsrColorHistory", rhi::PipelineAccess::SrvCompute }
+		, ssrHistory{ device, u8"SsrHistory", rhi::PipelineAccess::SrvCompute }
+		, visBufferHzbHistory{ device, u8"VisBufferHzb", rhi::PipelineAccess::SrvCompute }
+		, _device{ device }
+	{
+	}
+
+	RenderViewState::~RenderViewState()
+	{
+		// 遅延生成バッファの回収(rhi の遅延解放=フェンス完了待ちに乗るためインフライトでも安全)。
+		if (autoExposure.exposure.IsValid()) { _device.DestroyBuffer(autoExposure.exposure); }
+		if (occlusionProbe.readback.IsValid()) { _device.DestroyBuffer(occlusionProbe.readback); }
+	}
+}

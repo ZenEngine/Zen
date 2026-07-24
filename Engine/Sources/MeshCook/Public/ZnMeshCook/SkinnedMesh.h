@@ -18,10 +18,8 @@ namespace zen
 	// 名前単体では左右の枝の同名 joint が衝突する実データがあるため、cook が重複をエラーにする。
 	//==================================================================
 
-	/** アセット型 ID(payload ルート型キー)。 */
-	inline constexpr uint32_t kSkeletonAssetTypeId{ 0x4C454B53u };    // 'SKEL'
-	inline constexpr uint32_t kSkinnedMeshAssetTypeId{ 0x4E4B534Du }; // 'MSKN'
-	inline constexpr uint32_t kAnimClipAssetTypeId{ 0x4D494E41u };    // 'ANIM'
+	// アセット型 ID は ZnAsset/AssetTypeIds.h(単一真実。RenderMesh.h 経由で include 済み)。
+	// kSkeletonAssetTypeId / kSkinnedMeshAssetTypeId / kAnimClipAssetTypeId。
 
 	/**
 	* ジョイント 1 個(product span 要素・56B フラット)。cook が親→子順(parentIndex < 自 index)へ
@@ -215,6 +213,30 @@ namespace zen
 		std::vector<float> jointBounds; // skinJoint ごとの非加重最大距離
 		Vector3f quantBoundsMin{ 0.0f, 0.0f, 0.0f };
 		Vector3f quantBoundsMax{ 0.0f, 0.0f, 0.0f };
+
+		/** 全フィールドへの非所有 view(GPU 化・読み専用消費はこちらを渡す)。 */
+		[[nodiscard]] struct SkinnedRenderMeshView View() const noexcept;
+	};
+
+	/** SkinnedRenderMeshData と同形の非所有 view(RenderMeshView と同じ役割)。 */
+	struct SkinnedRenderMeshView final
+	{
+		RenderMeshView base{};
+		Span<const SkinWeight> weights{};
+		Guid skeletonGuid{};
+		Span<const uint64_t> skinJointPathHashes{};
+		Span<const float> inverseBind{}; // 12 float × skinJoint(row-major 3x4)
+		Span<const float> jointBounds{}; // skinJoint ごとの非加重最大距離
+		Vector3f quantBoundsMin{ 0.0f, 0.0f, 0.0f };
+		Vector3f quantBoundsMax{ 0.0f, 0.0f, 0.0f };
+	};
+
+	/** ロード済み cooked スキンメッシュ(所有バイト+view。LoadedRenderMesh と同形・bulk は 7 本)。 */
+	struct LoadedSkinnedRenderMesh final
+	{
+		std::vector<std::byte> payloadBlob;
+		std::array<std::vector<std::byte>, 7> bulk{};
+		SkinnedRenderMeshView view{};
 	};
 
 	/** アニメクリップ(CPU・frame-major)。 */
@@ -243,14 +265,30 @@ namespace zen
 
 	//--- .znasset 入出力(RenderMesh.h の Write/ReadMeshAssetFile と同じ流儀)---
 
+	struct AssetFileHeader;
+
 	[[nodiscard]] bool WriteSkeletonAssetFile(const char8_t* path, const Guid& assetGuid, const SkeletonData& skeleton);
 	[[nodiscard]] bool ReadSkeletonAssetFile(const char8_t* path, SkeletonData& outSkeleton);
+	/** 読み込み済み header+payload から読む(ランタイム経路=ファイル再オープン無し。bulk 無し=path 不要)。 */
+	[[nodiscard]] bool ReadSkeletonAsset(
+		const AssetFileHeader& header, Span<const std::byte> payload, SkeletonData& outSkeleton);
 
 	[[nodiscard]] bool WriteSkinnedMeshAssetFile(const char8_t* path, const Guid& assetGuid, const SkinnedRenderMeshData& mesh);
 	[[nodiscard]] bool ReadSkinnedMeshAssetFile(const char8_t* path, SkinnedRenderMeshData& outMesh);
 
+	/** コピー無し読み(cook/テスト用の path 直読み)。ReadMeshAssetFile(LoadedRenderMesh&) と同じ契約。 */
+	[[nodiscard]] bool ReadSkinnedMeshAssetFile(const char8_t* path, LoadedSkinnedRenderMesh& outMesh);
+	/** 読み込み済み header+payload から読む(ランタイム経路。ReadMeshAsset と同じ契約=bulk のみ path)。 */
+	[[nodiscard]] bool ReadSkinnedMeshAsset(
+		const AssetFileHeader& header, Span<const std::byte> payload, const char8_t* path,
+		LoadedSkinnedRenderMesh& outMesh);
+
 	[[nodiscard]] bool WriteAnimClipAssetFile(const char8_t* path, const Guid& assetGuid, const AnimClipData& clip);
 	[[nodiscard]] bool ReadAnimClipAssetFile(const char8_t* path, AnimClipData& outClip);
+	/** 読み込み済み header+payload から読む(ランタイム経路。bulk のみ path)。 */
+	[[nodiscard]] bool ReadAnimClipAsset(
+		const AssetFileHeader& header, Span<const std::byte> payload, const char8_t* path,
+		AnimClipData& outClip);
 
 	/** canonical joint path("a/b/c")の FNV-1a 64。cook/インポータ/ランタイムで共有する唯一のハッシュ。 */
 	[[nodiscard]] uint64_t HashJointPath(std::u8string_view path);

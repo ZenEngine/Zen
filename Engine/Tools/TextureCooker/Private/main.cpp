@@ -4,8 +4,11 @@
 // 橋渡ししていたが、ZnAsset に汎用リーダーができたので根本解決。--width/--height は任意 override として残す)。
 #include <ZnCore/Memory/Memory.h>
 #include <ZnTextureCook/TextureProduct.h>
+#include <ZnTextureCook/EquirectToCube.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnAsset/FieldTaggedReader.h>
+#include <ZnImage/HdrImageDecode.h> // --cube: .hdr/.exr(equirect)のデコード
+#include <ZnImage/Image2D.h>
 
 #define CXXOPTS_NO_EXCEPTIONS
 #define CXXOPTS_NO_RTTI
@@ -142,6 +145,74 @@ namespace
 		return blocks;
 	}
 
+	// キューブ(RGBA16F face-major)の全 face×mip を BC6H(UF16)へ圧縮する。ブロック 4x4 なので
+	// 4 未満の mip はクランプ複製で 4x4 へパディングして 1 ブロックにする(BC の mip 規約どおり、
+	// 実寸は 2x2/1x1 のまま=1 ブロックで表現される)。
+	[[nodiscard]] std::vector<std::byte> EncodeCubeBc6H(const zen::CubeBuildResult& cube)
+	{
+		bc6h_enc_settings settings{};
+		GetProfile_bc6h_basic(&settings);
+
+		// 出力サイズ: face ごとに Σ ceil(size/4)^2 × 16B。
+		size_t bytesPerFace{ 0 };
+		for (uint32_t mip{ 0 }; mip < cube.mipCount; ++mip)
+		{
+			const uint32_t mipSize{ cube.faceSize >> mip };
+			const uint32_t blocks{ (mipSize + 3u) / 4u };
+			bytesPerFace += static_cast<size_t>(blocks) * blocks * 16u;
+		}
+		std::vector<std::byte> out(bytesPerFace * 6u);
+
+		size_t srcOffset{ 0 };
+		size_t dstOffset{ 0 };
+		std::vector<uint16_t> padded{};
+		for (uint32_t face{ 0 }; face < 6u; ++face)
+		{
+			for (uint32_t mip{ 0 }; mip < cube.mipCount; ++mip)
+			{
+				const uint32_t mipSize{ cube.faceSize >> mip };
+				const auto* src{ reinterpret_cast<const uint16_t*>(cube.pixels.data() + srcOffset) };
+				const uint32_t padSize{ (mipSize + 3u) & ~3u };
+				rgba_surface surface{};
+				if (padSize != mipSize)
+				{
+					// 端をクランプ複製して 4 の倍数へ(PadRgba と同じ規約。half なので専用に組む)。
+					padded.resize(static_cast<size_t>(padSize) * padSize * 4u);
+					for (uint32_t y{ 0 }; y < padSize; ++y)
+					{
+						const uint32_t sy{ (y < mipSize) ? y : (mipSize - 1u) };
+						for (uint32_t x{ 0 }; x < padSize; ++x)
+						{
+							const uint32_t sx{ (x < mipSize) ? x : (mipSize - 1u) };
+							for (uint32_t c{ 0 }; c < 4u; ++c)
+							{
+								padded[(static_cast<size_t>(y) * padSize + x) * 4u + c] =
+									src[(static_cast<size_t>(sy) * mipSize + sx) * 4u + c];
+							}
+						}
+					}
+					surface.ptr = reinterpret_cast<uint8_t*>(padded.data());
+					surface.width = static_cast<int32_t>(padSize);
+					surface.height = static_cast<int32_t>(padSize);
+					surface.stride = static_cast<int32_t>(padSize * 8u);
+				}
+				else
+				{
+					surface.ptr = const_cast<uint8_t*>(reinterpret_cast<const uint8_t*>(src));
+					surface.width = static_cast<int32_t>(mipSize);
+					surface.height = static_cast<int32_t>(mipSize);
+					surface.stride = static_cast<int32_t>(mipSize * 8u);
+				}
+				CompressBlocksBC6H(&surface, reinterpret_cast<uint8_t*>(out.data() + dstOffset), &settings);
+
+				srcOffset += static_cast<size_t>(mipSize) * mipSize * 8u;
+				const uint32_t blocks{ (mipSize + 3u) / 4u };
+				dstOffset += static_cast<size_t>(blocks) * blocks * 16u;
+			}
+		}
+		return out;
+	}
+
 	// 不透明判定(全ピクセル A==255 なら BC1、そうでなければ BC3)。
 	[[nodiscard]] bool HasAlpha(const uint8_t* rgba, uint32_t width, uint32_t height)
 	{
@@ -169,6 +240,8 @@ int main(int argc, char** argv)
 		("compression", "Semantic compression: basecolor|normalmap|packedmask|hdr|uncompressed.",
 			cxxopts::value<std::string>()->default_value("basecolor"), "name")
 		("mips", "Generate mips (ignored for now).")
+		("cube", "Cube mode: input bulk = original .hdr/.exr file bytes (equirect) -> RGBA16F cube product.")
+		("facesize", "Cube face size (0 = auto: pow2 of height/2).", cxxopts::value<uint32_t>()->default_value("0"), "n")
 		("h,help", "Show this help.");
 
 	const cxxopts::ParseResult result{ options.parse(argc, argv) };
@@ -184,12 +257,64 @@ int main(int argc, char** argv)
 	// 圧縮の意味づけは C#(TextureAsset.Compression)が決めて CLI で渡す。texcook は payload を掘らない。
 	const std::string compression{ result["compression"].as<std::string>() };
 
-	// 入力 .znasset の bulk[0](RGBA8 ピクセル)と guid を読む。
+	// 入力 .znasset の bulk[0](RGBA8 ピクセル、cube モードは元 .hdr/.exr ファイル)と guid を読む。
 	const std::optional<zen::AssetFileHeader> header{ zen::ReadAssetFileHeader(AsU8(inPath)) };
 	if (!header || header->bulkChunks.empty())
 	{
 		std::fprintf(stderr, "texcook: cannot read input or no bulk: %s\n", inPath.c_str());
 		return 2;
+	}
+
+	// ---- cube モード: bulk[0] = 元 .hdr/.exr(equirect)→ デコード → 6 面 RGBA16F+mips の cube product。 ----
+	if (result.count("cube") > 0)
+	{
+		std::vector<std::byte> fileBytes{};
+		if (!zen::ReadAssetBulkChunk(AsU8(inPath), header->bulkChunks[0], fileBytes))
+		{
+			std::fprintf(stderr, "texcook: cannot read source file bulk: %s\n", inPath.c_str());
+			return 3;
+		}
+		zen::Image2D equirect{};
+		if (!zen::DecodeHdrOrExrImage(
+				zen::Span<const std::byte>{ fileBytes.data(), fileBytes.size() }, equirect)
+			|| equirect.GetImageFormat() != zen::RawImageFormat::Rgba32f)
+		{
+			std::fprintf(stderr, "texcook: cannot decode .hdr/.exr source: %s\n", inPath.c_str());
+			return 7;
+		}
+		zen::CubeBuildResult cube{};
+		if (!zen::BuildCubeFromEquirectRgba32f(
+				reinterpret_cast<const float*>(equirect.GetData().data()),
+				static_cast<uint32_t>(equirect.GetWidth()), static_cast<uint32_t>(equirect.GetHeight()),
+				result["facesize"].as<uint32_t>(), /*generateMips*/ true, cube))
+		{
+			std::fprintf(stderr, "texcook: equirect->cube conversion failed: %s\n", inPath.c_str());
+			return 8;
+		}
+
+		// 既定 = BC6H(UF16)。--compression uncompressed で RGBA16F(A は BC6H に載らない=環境マップは不要)。
+		zen::TextureProductFormat cubeFormat{ zen::TextureProductFormat::Bc6HUfloat };
+		std::vector<std::byte> cubePixels{};
+		if (compression == "uncompressed")
+		{
+			cubeFormat = zen::TextureProductFormat::Rgba16Float;
+			cubePixels = std::move(cube.pixels);
+		}
+		else
+		{
+			cubePixels = EncodeCubeBc6H(cube);
+		}
+		if (!zen::WriteTextureCubeProduct(AsU8(outPath), header->assetGuid,
+				cube.faceSize, cube.mipCount, cubeFormat,
+				zen::Span<const std::byte>{ cubePixels.data(), cubePixels.size() }))
+		{
+			std::fprintf(stderr, "texcook: write failed: %s\n", outPath.c_str());
+			return 5;
+		}
+		std::printf("texcook: %s -> %s (cube face=%u mips=%u fmt=%u, %zu bytes, equirect %dx%d)\n",
+			inPath.c_str(), outPath.c_str(), cube.faceSize, cube.mipCount,
+			static_cast<uint32_t>(cubeFormat), cubePixels.size(), equirect.GetWidth(), equirect.GetHeight());
+		return 0;
 	}
 
 	// W/H: CLI 指定があれば優先、無ければ payload(ZTFS v2)の SourceData.Width/Height を読む。

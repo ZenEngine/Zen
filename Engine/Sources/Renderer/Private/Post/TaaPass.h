@@ -36,14 +36,16 @@ namespace zen
 
 		[[nodiscard]] TaaSettings& Settings() noexcept { return _settings; }
 
-		/** resolve を積み、蓄積後のシーンカラー(履歴 cur)を返す。 */
+		/**
+		* resolve を積み、蓄積後のシーンカラー(履歴 cur)を返す。
+		* viewHistory は view(ViewportId)対応の蓄積(RenderViewState::taaHistory)— パスは stateless。
+		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColor,
-			RGTextureHandle sceneDepth, RGTextureHandle velocity, RenderView& view);
+			RGTextureHandle sceneDepth, RGTextureHandle velocity, RenderView& view, HistoryTexture& viewHistory);
 
 	private:
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
 		TaaSettings _settings{};
-		HistoryTexture _history; // 履歴(ping-pong)。パイプライン = 1 viewport 専属なので単一
 	};
 }

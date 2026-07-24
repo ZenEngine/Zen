@@ -8,17 +8,24 @@
 #include <ZnEngine/Components/CapsuleColliderComponent.h>
 #include <ZnEngine/Components/RigidBodyComponent.h>
 #include <ZnEngine/Components/CharacterControllerComponent.h>
+#include <ZnEngine/Components/StaticMeshComponent.h>
+#include <ZnEngine/Assets/ResStaticMesh.h>
+#include <ZnMeshCook/RenderMesh.h>
 #include <ZnCore/Reflection/Cast.h>
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Logging/Log.h>
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace zen
 {
 	// WorldSubsystem の型キー用(フィールド登録なし=識別のみ)。ZenHeaderTool 管轄外(ZNCLASS ではない)ため手書き。
 	ZEN_BEGIN_REFLECT_CLASS(WorldPhysicsAttachment)
 	ZEN_END_REFLECT(WorldPhysicsAttachment)
+
+	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogPhysicsIntegration, Info, All);
 
 	namespace
 	{
@@ -57,7 +64,8 @@ namespace zen
 
 	WorldPhysicsAttachment::WorldPhysicsAttachment(World& world, TickScheduler* tickScheduler,
 		const Settings& settings)
-		: _world{ world }
+		: WorldSubsystem{ world }
+		, _world{ world }
 		, _tickScheduler{ tickScheduler }
 		, _settings{ settings }
 	{
@@ -109,7 +117,9 @@ namespace zen
 		const ColliderComponent* collider{ entity.FindComponentByType<ColliderComponent>() };
 		if (collider == nullptr)
 		{
-			return; // 物理エンティティではない
+			// 明示 collider が無ければメッシュ内包コリジョン(StaticMesh + collisionEnabled)を試す。
+			(void)TryBindStaticMesh(entity, id);
+			return;
 		}
 
 		const WorldTransform world{ ComputeWorldTransform(_world, id) };
@@ -144,9 +154,144 @@ namespace zen
 			BodyBinding{ body, desc.motionType == PhysicsMotionType::Dynamic });
 	}
 
+	bool WorldPhysicsAttachment::TryBindStaticMesh(Entity& entity, EntityId id)
+	{
+		const StaticMeshComponent* meshComponent{ entity.FindComponentByType<StaticMeshComponent>() };
+		if (meshComponent == nullptr || !meshComponent->IsCollisionEnabled()
+			|| !meshComponent->Mesh().AssetId().IsValid())
+		{
+			return false; // メッシュ内包コリジョンの対象ではない
+		}
+
+		const ResStaticMesh* mesh{ meshComponent->Mesh().Get() };
+		const RenderMeshView* view{ mesh != nullptr ? mesh->MeshData() : nullptr };
+		// 「未ロード」判定は view の有無で行う(レンダー頂点は GPU 化後に evict され空になりうるが、
+		// コリジョンデータ=payload の凸包と complex チャンクは常駐のまま読める)。
+		if (view == nullptr)
+		{
+			// 未ロード/未解決(lazy 解決前)。Step() 冒頭で再試行する。
+			_pendingMeshBindings.insert(static_cast<uint64_t>(id));
+			return false;
+		}
+
+		PhysicsMotionType motionType{ PhysicsMotionType::Static };
+		PhysicsBodyDesc desc{};
+		if (const RigidBodyComponent* rigidBody{ entity.FindComponentByType<RigidBodyComponent>() })
+		{
+			switch (rigidBody->GetMotionType())
+			{
+			case PhysicsBodyMotion::Static:    motionType = PhysicsMotionType::Static; break;
+			case PhysicsBodyMotion::Kinematic: motionType = PhysicsMotionType::Kinematic; break;
+			case PhysicsBodyMotion::Dynamic:   motionType = PhysicsMotionType::Dynamic; break;
+			}
+			desc.massKg = rigidBody->GetMassKg();
+			desc.friction = rigidBody->GetFriction();
+			desc.restitution = rigidBody->GetRestitution();
+		}
+		// simple(cooked 凸包)があればそれを使う(動的ボディ可)。無ければ UseComplexAsSimple
+		// (アセット明示 opt-in)のときだけトライメッシュ= Static 限定(Jolt 制約)。
+		// どちらも無い = コリジョン無し(すり抜け。simple しかシミュレーションに使わない意味論)。
+		const bool hasHulls{ !view->collisionHulls.empty() && !view->collisionHullPoints.empty() };
+		const bool useComplex{ !hasHulls
+			&& (view->collisionFlags & kCollisionFlagUseComplexAsSimple) != 0
+			&& !view->complexPositions.empty() && !view->complexIndices.empty() };
+		if (!hasHulls && !useComplex)
+		{
+			return false; // コリジョン未設定(凸包を生成するか Use Complex As Simple を立てる)
+		}
+		if (useComplex && motionType != PhysicsMotionType::Static)
+		{
+			ZEN_LOG(LogPhysicsIntegration, Warning,
+				u8"メッシュ内包コリジョン: トライメッシュ(Use Complex As Simple)は Static 専用です。"
+				u8"Kinematic/Dynamic はメッシュプレビューで凸包を生成してください(entity={Id})",
+				static_cast<uint64_t>(id));
+			return false;
+		}
+
+		const WorldTransform world{ ComputeWorldTransform(_world, id) };
+
+		// desc は非所有ビュー = CreateBody 中に Jolt 側へコピーされるため、一時バッファはスコープ内で足りる。
+		std::vector<Vector3f> positions;
+		std::vector<uint32_t> hullOffsets;
+		if (hasHulls)
+		{
+			positions.reserve(view->collisionHullPoints.size());
+			for (const CollisionHullPoint& point : view->collisionHullPoints)
+			{
+				positions.emplace_back(point.x, point.y, point.z);
+			}
+			// 範囲テーブル → 連結 offset 配列(サイズ hullCount+1。cook が連結順で焼く契約)。
+			hullOffsets.reserve(view->collisionHulls.size() + 1);
+			for (const CollisionHullRange& range : view->collisionHulls)
+			{
+				hullOffsets.push_back(range.pointOffset);
+			}
+			const CollisionHullRange& last{ view->collisionHulls.back() };
+			hullOffsets.push_back(last.pointOffset + last.pointCount);
+
+			desc.shape.type = PhysicsShapeType::ConvexHull;
+			desc.shape.points = positions.data();
+			desc.shape.pointCount = static_cast<uint32_t>(positions.size());
+			if (view->collisionHulls.size() > 1)
+			{
+				desc.shape.hullOffsets = hullOffsets.data();
+				desc.shape.hullCount = static_cast<uint32_t>(view->collisionHulls.size());
+			}
+		}
+		else
+		{
+			// cook が焼いた complex コリジョン専用トライメッシュ(位置 weld 済み。レンダー頂点は
+			// GPU 化後に evict されるため使わない)。
+			positions.reserve(view->complexPositions.size());
+			for (const CollisionHullPoint& point : view->complexPositions)
+			{
+				positions.emplace_back(point.x, point.y, point.z);
+			}
+			desc.shape.type = PhysicsShapeType::Mesh;
+			desc.shape.points = positions.data();
+			desc.shape.pointCount = static_cast<uint32_t>(positions.size());
+			desc.shape.indices = view->complexIndices.data();
+			desc.shape.indexCount = static_cast<uint32_t>(view->complexIndices.size());
+		}
+		desc.shape.scale = Vector3f{ std::fabs(world.scale.GetX()), std::fabs(world.scale.GetY()),
+			std::fabs(world.scale.GetZ()) };
+		desc.motionType = motionType;
+		desc.position = world.translation;
+		desc.rotation = world.rotation;
+
+		const PhysicsBodyId body{ _physics.CreateBody(desc) };
+		if (!body.IsValid())
+		{
+			return false;
+		}
+		_bindings.emplace(static_cast<uint64_t>(id),
+			BodyBinding{ body, desc.motionType == PhysicsMotionType::Dynamic });
+		return true;
+	}
+
+	void WorldPhysicsAttachment::RetryPendingMeshBindings()
+	{
+		if (_pendingMeshBindings.empty())
+		{
+			return;
+		}
+		// BindEntity が再 insert しうるので、いったん引き取ってから回す。
+		std::unordered_set<uint64_t> pending{ std::move(_pendingMeshBindings) };
+		_pendingMeshBindings.clear();
+		for (const uint64_t raw : pending)
+		{
+			const EntityId id{ raw };
+			if (Entity* entity{ _world.GetEntity(id) })
+			{
+				BindEntity(*entity, id);
+			}
+		}
+	}
+
 	void WorldPhysicsAttachment::UnbindEntity(EntityId id)
 	{
 		_characters.erase(static_cast<uint64_t>(id));
+		_pendingMeshBindings.erase(static_cast<uint64_t>(id));
 		const auto it{ _bindings.find(static_cast<uint64_t>(id)) };
 		if (it == _bindings.end())
 		{
@@ -158,6 +303,7 @@ namespace zen
 
 	void WorldPhysicsAttachment::Step(float deltaSeconds)
 	{
+		RetryPendingMeshBindings(); // メッシュロード待ちの結線を再試行(ロード完了で剛体が生える)
 		_accumulator += (std::max)(deltaSeconds, 0.0f);
 		uint32_t steps{ 0 };
 		while (_accumulator >= _settings.fixedDeltaSeconds && steps < _settings.maxStepsPerFrame)
@@ -310,9 +456,10 @@ namespace zen
 	void WorldPhysicsAttachment::OnComponentRemoving(EntityId id, Entity& entity, EntityComponent& component)
 	{
 		(void)entity;
-		// collider/剛体/コントローラが外れた = 物理表現は無効(再結線は次の Ready/明示 Bind で)。
+		// collider/剛体/コントローラ/StaticMesh が外れた = 物理表現は無効(再結線は次の Ready/明示 Bind で)。
 		if (Cast<ColliderComponent>(&component) != nullptr || Cast<RigidBodyComponent>(&component) != nullptr
-			|| Cast<CharacterControllerComponent>(&component) != nullptr)
+			|| Cast<CharacterControllerComponent>(&component) != nullptr
+			|| Cast<StaticMeshComponent>(&component) != nullptr)
 		{
 			UnbindEntity(id);
 		}
@@ -320,7 +467,7 @@ namespace zen
 
 	WorldPhysicsAttachment& GetWorldPhysicsAttachment(World& world)
 	{
-		WorldPhysicsAttachment* attachment{ world.FindWorldSubsystem<WorldPhysicsAttachment>() };
+		WorldPhysicsAttachment* attachment{ world.Subsystems().Get<WorldPhysicsAttachment>() };
 		ZEN_CHECK(attachment != nullptr); // この World は物理添付を持つ前提の文脈で呼ばれている
 		return *attachment;
 	}

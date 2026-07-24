@@ -18,6 +18,8 @@
 // 手前(depth 大)ならタイル全体をスキップできる。
 
 import ZnShaders.Core.Normal;   // OctDecode(G-Buffer 法線)
+import ZnShaders.Core.Math;     // PI(正典)
+import ZnShaders.Core.Sampling; // SampleGgxVndf / SmithG1 / BuildOrthonormalBasis(正典)
 
 // パス定数(b2)。全エントリ共有の superset(SSAO 方式)。C++ は生成ミラーを充填する。
 struct SsrConstants
@@ -65,7 +67,6 @@ ConstantBuffer<SsrConstants> gSsr : register(b2);
 SamplerState gSsrLinearClamp : register(s2);
 
 static const uint kInvalidIndex = 0xFFFFFFFF;
-static const float kPi = 3.14159265;
 
 //----------------------------------------------------------------------
 // 共通ヘルパ
@@ -118,51 +119,21 @@ float InterleavedNoise(float2 pixel, uint offset)
 }
 
 //----------------------------------------------------------------------
-// GGX VNDF サンプリング([Heitz 2018] 可視法線分布)
+// GGX VNDF サンプリング([Heitz 2018])— SampleGgxVndf / SmithG1 / BuildOrthonormalBasis は
+// ZnShaders.Core.Sampling(正典)。ここに残すのは SSR 固有の D(resolve 重みの数値と一体)のみ。
 //----------------------------------------------------------------------
-
-float3 SampleGgxVndf(float3 viewTangent, float alpha, float2 u)
-{
-    const float3 vh = normalize(float3(alpha * viewTangent.x, alpha * viewTangent.y, viewTangent.z));
-    const float lenSq = vh.x * vh.x + vh.y * vh.y;
-    const float3 t1 = lenSq > 0.0 ? float3(-vh.y, vh.x, 0.0) / sqrt(lenSq) : float3(1.0, 0.0, 0.0);
-    const float3 t2 = cross(vh, t1);
-    const float r = sqrt(u.x);
-    const float phi = 2.0 * kPi * u.y;
-    const float p1 = r * cos(phi);
-    float p2 = r * sin(phi);
-    const float s = 0.5 * (1.0 + vh.z);
-    p2 = (1.0 - s) * sqrt(max(0.0, 1.0 - p1 * p1)) + s * p2;
-    const float3 nh = p1 * t1 + p2 * t2 + sqrt(max(0.0, 1.0 - p1 * p1 - p2 * p2)) * vh;
-    return normalize(float3(alpha * nh.x, alpha * nh.y, max(0.0, nh.z)));
-}
 
 float GgxD(float noh, float alpha)
 {
     const float a2 = alpha * alpha;
     const float d = noh * noh * (a2 - 1.0) + 1.0;
-    return a2 / max(kPi * d * d, 1.0e-7);
-}
-
-float GgxG1(float nov, float alpha)
-{
-    const float a2 = alpha * alpha;
-    return 2.0 * nov / max(nov + sqrt(a2 + (1.0 - a2) * nov * nov), 1.0e-7);
+    return a2 / max(PI * d * d, 1.0e-7);
 }
 
 /** VNDF サンプルの L 方向 pdf = D·G1 / (4·NoV)。 */
 float VndfPdf(float noh, float nov, float alpha)
 {
-    return GgxD(noh, alpha) * GgxG1(nov, alpha) / max(4.0 * nov, 1.0e-7);
-}
-
-/** 法線から接空間基底を作る(枝なしの標準形)。 */
-void BuildOrthonormalBasis(float3 n, out float3 t, out float3 b)
-{
-    const float sign_ = n.z >= 0.0 ? 1.0 : -1.0;
-    const float a = -1.0 / (sign_ + n.z);
-    t = float3(1.0 + sign_ * n.x * n.x * a, sign_ * n.x * n.y * a, -sign_ * n.x);
-    b = float3(n.x * n.y * a, sign_ + n.y * n.y * a, -n.y);
+    return GgxD(noh, alpha) * SmithG1(alpha, nov) / max(4.0 * nov, 1.0e-7);
 }
 
 //----------------------------------------------------------------------
@@ -409,7 +380,7 @@ void CsSsrResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     // タップ半径: ラフネスに比例(ミラーは実質自タップのみ)。ノイズで回転しバンディングを散らす。
     const float tapRadius = roughness * 14.0;
-    const float rotation = InterleavedNoise(float2(pixel), (gSsr.frameIndex * 7 + 3) % 64) * 2.0 * kPi;
+    const float rotation = InterleavedNoise(float2(pixel), (gSsr.frameIndex * 7 + 3) % 64) * 2.0 * PI;
     const float cosR = cos(rotation);
     const float sinR = sin(rotation);
 

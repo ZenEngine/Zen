@@ -1,7 +1,6 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
-#include <ZnRenderCore/RenderGraph/HistoryTexture.h>
 #include <ZnRenderer/ReflectionProbeFeature.h> // ReflectionProbeHandle(キャプチャ対象の指定)
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
@@ -22,10 +21,13 @@ namespace zen
 	class RenderGraph;
 	class RenderScene;
 	class RenderView;
+	class RenderViewState;
 	class PsoCache;
 	class ShaderLibrary;
 	class DebugDrawPass;
 	class DebugViewPass;
+	class EnvironmentBackgroundPass;
+	class DecalPass;
 	class FxaaPass;
 	class HzbPass;
 	class GizmoPass;
@@ -59,6 +61,21 @@ namespace zen
 		* false = ゲーム view(該当パスを生成しない。RequestPick/TryConsumePick は no-op になる)。
 		*/
 		bool editorOverlays{ true };
+
+		/**
+		* トランスフォームギズモを積むか(editorOverlays が true のときのみ意味を持つ)。
+		* false = ギズモパスを生成しない。ギズモは **グローバルな TransformGizmo**(メインビューポートの
+		* 選択)を描くため、アセットプレビュー等「編集操作をしない viewport」は false にして漏れを防ぐ。
+		*/
+		bool showGizmo{ true };
+
+		/**
+		* SSR(Stochastic Screen-Space Reflections)を積むか。false = パスを生成しない。
+		* SSR はテンポラル(前フレーム最終 HDR + 履歴)なので、静的なアセットプレビュー等では
+		* 収束アーティファクトだけが目立つ。ミス時はプローブ→スカイへフォールバックする層構造なので
+		* 切っても絵は破綻しない。
+		*/
+		bool enableSsr{ true };
 	};
 
 	/**
@@ -85,9 +102,11 @@ namespace zen
 		/**
 		* view 1 枚ぶんのパス群(G-Buffer → ライティング)を graph へ積み、最終 lit color を返す。
 		* `view` はサイズ・viewProj・per-view 定数(ViewConstants)が設定済みであること。
+		* `state` は view(ViewportId)対応のテンポラル状態(RenderSystem::GetOrCreateViewState)。
 		* `scene` が null なら空のシーンを描く(クリアのみ)。
 		*/
-		[[nodiscard]] RGTextureHandle Render(RenderGraph& graph, const RenderScene* scene, RenderView& view);
+		[[nodiscard]] RGTextureHandle Render(RenderGraph& graph, const RenderScene* scene,
+			RenderView& view, RenderViewState& state);
 
 		[[nodiscard]] rhi::PipelineHandle LightingPipeline() const { return _pipeline; }
 
@@ -128,6 +147,7 @@ namespace zen
 		void CollectDrawLists(FrameContext& ctx);            // draw list mask + feature collect + graph 寿命へコピー
 		void AddShadowPasses(FrameContext& ctx);             // CSM + ローカルライトシャドウ
 		void AddGBufferPasses(FrameContext& ctx);            // VisBuffer 経路 or レガシー直描き
+		void AddDecalPasses(FrameContext& ctx);              // G-Buffer デカール(r.Decal。SSAO/ライティングより前)
 		void AddEnvironmentMaintenancePasses(FrameContext& ctx); // SDSM リダクション / BRDF LUT / probe キャプチャ
 		void AddSsaoPasses(FrameContext& ctx);
 		void AddSsrPasses(FrameContext& ctx);               // Stochastic SSR(r.SSR。反射の最上層)
@@ -160,7 +180,8 @@ namespace zen
 			const DirectionalLightFeature* directionalLights, SkyLightFeature* skyLight, RenderView& view);
 
 		/** occlusion 判定の集計(256B)を readback して 1 行ログする(occlusionDebug 時のみ)。 */
-		void AddOcclusionProbeReadback(RenderGraph& graph, const struct MeshletCullOutputs& cullOutputs);
+		void AddOcclusionProbeReadback(RenderGraph& graph, const struct MeshletCullOutputs& cullOutputs,
+			RenderViewState& state);
 
 	private:
 
@@ -173,6 +194,7 @@ namespace zen
 		std::unique_ptr<VelocityPass> _velocityPass;     // TAA velocity(動的メッシュのみ・depth EQUAL)
 		std::unique_ptr<TaaPass> _taaPass;               // TAA resolve(r.TAA。履歴は ViewId 毎)
 		std::unique_ptr<BloomPass> _bloomPass;           // Bloom(r.Bloom。TAA 後の HDR へ)
+		std::unique_ptr<DecalPass> _decalPass;           // G-Buffer デカール(r.Decal)
 		std::unique_ptr<SSAOPass> _ssaoPass;
 		std::unique_ptr<SsrPass> _ssrPass;               // Stochastic SSR(r.SSR。履歴 2 枚は内部所有)
 		std::unique_ptr<ClusteredLightCulling> _clusteredLightCulling; // Clustered Deferred のライトカリング(r.Lighting.Clustered)
@@ -183,23 +205,19 @@ namespace zen
 		std::unique_ptr<FxaaPass> _fxaaPass;           // FXAA(r.Fxaa で切り替え。トーンマップ後の LDR へ)
 		std::unique_ptr<DebugViewPass> _debugViewPass; // バッファ可視化(r.DebugView で切り替え)
 		std::unique_ptr<HzbPass> _hzbPass;             // 深度ピラミッド(Hi-Z 可視化 + 履歴 Hi-Z 生成。二相時は相1深度から履歴 cur へ 1 本)
-		// VisBuffer オクルージョン用の Hi-Z 履歴(前フレーム Hi-Z を今フレームのカリングが引く)。
-		// パイプラインが viewport 専属なので単一(probe 面等の mini view はオクルージョン経路に入らない)。
-		HistoryTexture _visBufferHzbHistory;
 		std::unique_ptr<MeshletCullPass> _meshletCullPass;           // VisBuffer: GPU カリング(LOD 選択込み)
 		std::unique_ptr<VisBufferPass> _visBufferPass;               // VisBuffer: HW ラスタ(R32_UINT + 深度)
 		std::unique_ptr<VisBufferSwRasterPass> _visBufferSwRasterPass; // VisBuffer: SW ラスタ(64bit アトミック。r.VisBuffer.SwRaster + 要 Int64Atomics)
 		std::unique_ptr<VisBufferResolvePass> _visBufferResolvePass; // VisBuffer: マテリアルリゾルブ(G-Buffer 書き)
-		std::unique_ptr<GridPass> _gridPass;           // エディタ床グリッド(r.Grid で切り替え)
+		// テンポラル履歴(TAA/SSR/Hi-Z/露出適応)は持たない: RenderViewState(RenderSystem 所有・
+		// ViewportId 対応)が所有し、Render() が参照で受け取る。パイプライン再生成で履歴を失わない。
+		std::unique_ptr<GridPass> _gridPass;           // エディタ床グリッド(view 設定 showGrid で切り替え)
 		std::unique_ptr<DebugDrawPass> _debugDrawPass; // デバッグ描画フラッシュ(DebugDrawQueue のライン群)
 		std::unique_ptr<GizmoPass> _gizmoPass;         // トランスフォームギズモ(表示は TransformGizmo::SetVisible)
 		std::unique_ptr<HistoryDebugPass> _historyDebugPass; // 履歴バッファ検証(r.HistoryDebug で切り替え)
 		std::unique_ptr<VolumetricCloudsPass> _volumetricCloudsPass; // ボリューメトリック雲(r.VolumetricClouds)
+		std::unique_ptr<EnvironmentBackgroundPass> _environmentBackgroundPass; // HDR 環境マップ背景(SkyLight の equirect ソース設定時)
 		std::unique_ptr<ProbeBakePass> _probeBakePass; // DXR プローブベイク(gi.bakeprobe。SH をアンビエントへ差し替え)
 		std::unique_ptr<PathTracerPass> _pathTracerPass; // リファレンス・パストレーサ(r.PathTracer。DXR 必須)
-
-		// occlusion 判定集計の readback リング(256B×4スロット。in-flight より深く読む。r.VisBuffer.OcclusionDebug)。
-		rhi::BufferHandle _occlusionProbeReadback{};
-		uint64_t _occlusionProbeFrame{ 0 };
 	};
 }

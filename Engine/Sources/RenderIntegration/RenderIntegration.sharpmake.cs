@@ -29,7 +29,7 @@ namespace Zen
             conf.AddPublicDependency<EngineProject>(target);
             conf.AddPublicDependency<RendererProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);
-            // MeshRenderCache が RenderMeshData(cooked CPU payload)から GPU 実体を生成する(.cpp のみ)。
+            // ブリッジが RenderMeshData(cooked CPU payload)を RenderMeshSystem へ渡して GPU 化する(.cpp のみ)。
             conf.AddPrivateDependency<MeshCookProject>(target);
 
             // シェーダーコンパイラ生成の .g.h(PerView ミラー)を使用する。

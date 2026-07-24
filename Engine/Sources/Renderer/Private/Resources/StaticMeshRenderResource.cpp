@@ -78,7 +78,13 @@ namespace zen
 	StaticMeshRenderResource StaticMeshRenderResource::Create(
 		rhi::Device& device, GpuUploadManager& uploads, const RenderMeshData& data, const char8_t* debugName)
 	{
-		// cooked payload(RenderMeshData)→ GPU リソース。submesh は StaticMeshSubMesh→SubMesh へ変換。
+		return Create(device, uploads, data.View(), debugName);
+	}
+
+	StaticMeshRenderResource StaticMeshRenderResource::Create(
+		rhi::Device& device, GpuUploadManager& uploads, const RenderMeshView& data, const char8_t* debugName)
+	{
+		// cooked payload(view)→ GPU リソース。submesh は StaticMeshSubMesh→SubMesh へ変換。
 		std::vector<SubMesh> subMeshes;
 		subMeshes.reserve(data.subMeshes.size());
 		for (const StaticMeshSubMesh& sm : data.subMeshes)

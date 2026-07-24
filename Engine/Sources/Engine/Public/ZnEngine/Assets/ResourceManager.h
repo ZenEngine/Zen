@@ -8,7 +8,7 @@
 #include <ZnCore/Misc/Guid.h>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
+#include <ZnCore/Functional/InplaceFunction.h>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -133,7 +133,7 @@ namespace zen
 		* 行が ReadyWithHardDeps へ昇格した時に呼ばれるリスナー(ゲームスレッド・PumpLoads 内)。
 		* binder が「fallback で描き始めた消費側の再解決」に使う。戻り値のトークンで解除。
 		*/
-		using ResourceReadyFn = std::function<void(const AssetId& id, uint32_t typeId)>;
+		using ResourceReadyFn = InplaceFunction<void(const AssetId& id, uint32_t typeId)>;
 		[[nodiscard]] ZNENGINE_API uint32_t AddReadyListener(ResourceReadyFn listener);
 		ZNENGINE_API void RemoveReadyListener(uint32_t token);
 

@@ -51,16 +51,10 @@ namespace zen
 		*/
 		[[nodiscard]] bool ComputeSelectionBounds(Vector3f& outCenter, float& outRadius) const;
 
-		/**
-		* アセットプレビュー窓の要求(OpenMeshPreview/CloseMeshPreview フレーム)の届け先を結線する
-		* (合成ルート=Launcher が EngineLoop へ配線。EditorRuntime は窓の実体を知らない)。
-		*/
-		void SetMeshPreviewHandlers(
-			std::function<void(uint64_t sessionId, uint64_t requestId, const Guid& meshGuid)> onOpen,
-			std::function<void(uint64_t sessionId)> onClose);
-
 	private:
-		void PumpMessages();                        // FrameBegin: 受信メッセージの適用
+		void RegisterMessageHandlers();             // Initialize: 自分が扱うメッセージ型を dispatcher へ登録
+		void ApplySelection(Span<const uint64_t> editorIds); // 選択セット適用(アウトライン+ギズモアンカー)
+		void PumpMessages();                        // FrameBegin: 受信キュー drain → 登録ハンドラへ配送
 		void FollowSelection();                     // PreRender: 非ドラッグ時にギズモをターゲット entity へ追従
 		void WriteBackGizmoDrag(float deltaSeconds); // PostRender: ギズモ transform を entity へ反映 + エディタへ書き戻し
 
@@ -79,9 +73,6 @@ namespace zen
 		std::unique_ptr<SceneSyncWorldApplier> _applier{};
 		uint64_t _gizmoTargetNative{ 0 };          // ギズモのアンカー entity(native raw。0 = 非表示)
 		std::vector<uint64_t> _selectedNatives{};  // 選択セット全体(native raw。複数選択ドラッグの対象)
-		// アセットプレビュー要求の届け先(未結線なら受信をドロップ=ヘッドレス/テストでも安全)。
-		std::function<void(uint64_t, uint64_t, const Guid&)> _onOpenMeshPreview{};
-		std::function<void(uint64_t)> _onCloseMeshPreview{};
 
 		// ドラッグ対象 1 件(選択セットのうち Transform を持ち、選択済み祖先が居ないもの)。
 		// ギズモはアンカー 1 個だが、書き戻しは対象全員に「ギズモ開始姿勢からの相対」を適用する。

@@ -59,6 +59,9 @@ internal sealed class CppSchemaModule
                     Size = (int)(long)product["size"]!,
                     Align = (int)(long)product["align"]!,
                     Version = (uint)(long)product["version"]!,
+                    TypeKey = product.TryGetValue("typeKey", out object? typeKey) ? (uint)(long)typeKey! : 0u,
+                    CsWriter = product.TryGetValue("csWriter", out object? csWriter) && csWriter is true,
+                    CsReader = product.TryGetValue("csReader", out object? csReader) && csReader is true,
                 };
                 foreach (Dictionary<string, object?> field in Items(product, "fields"))
                 {
@@ -126,6 +129,9 @@ internal sealed class CppSchemaProduct
     public int Size;
     public int Align;
     public uint Version;                 // レイアウトハッシュ(C++ ProductTraits<T>::kVersion と同値)
+    public uint TypeKey;                 // 型識別キー=完全修飾名の FNV-1a(kTypeKey と同値。IPC ルーティング用)
+    public bool CsWriter;                // ZNSTRUCT(Product, CsWriter) — C# 生成 writer の対象(書き手が C#)
+    public bool CsReader;                // ZNSTRUCT(Product, CsReader) — C# 生成 reader の対象(書き手が C++)
     public List<CppSchemaProductField> Fields = new();
 }
 

@@ -50,18 +50,26 @@ extern "C"
 	// クック済みランタイム .znasset(ZPRB MeshProduct + defaultMaterials + 6 bulk)を outputPath へ書く。
 	// materialGuids = 16B×materialCount(low u64, high u64 LE)。**永続 Materials 順**。
 	// slotMap = imported slot index → 永続 Materials index(u32×slotMapCount)。
+	// hullPoints/hullPointCounts = simple コリジョン凸包(C# StaticMeshAsset.CollisionHulls が真実。
+	// エディタの明示生成で作られた点群をここでは product へ**詰め替えるだけ**。生成はしない)。
+	// hullPoints = float3 × hullPointTotal(ハル順連結)、hullPointCounts = ハルごとの点数 × hullCount。
+	// hullIndices = 三角形リスト(ハル順連結・ハルローカル index。可視化用)、hullIndexCounts = ハルごとの個数。
 	// 戻り値: 0=成功 / 1=引数不正 / 2=入力読込失敗 / 3=空メッシュ / 4=書込失敗 / 6=slotMap 範囲外。
 	// クック = 検証+slot remap+メッシュレット/LOD 生成。本 DLL の再ビルドは
 	// CacheStamp(ツールバイナリ内容ハッシュ)経由で全対象の自動再クックを引き起こす。
 	__declspec(dllexport) int ZenCookStaticMesh(
 		const char* inputPath, const char* outputPath,
 		const uint8_t* materialGuids, int materialCount,
-		const uint32_t* slotMap, int slotMapCount)
+		const uint32_t* slotMap, int slotMapCount,
+		const float* hullPoints, const uint32_t* hullPointCounts,
+		const uint32_t* hullIndices, const uint32_t* hullIndexCounts, int hullCount,
+		uint32_t collisionFlags)
 	{
 		if (inputPath == nullptr || outputPath == nullptr
 			|| (materialCount > 0 && materialGuids == nullptr)
 			|| (slotMapCount > 0 && slotMap == nullptr)
-			|| materialCount < 0 || slotMapCount < 0)
+			|| (hullCount > 0 && (hullPoints == nullptr || hullPointCounts == nullptr))
+			|| materialCount < 0 || slotMapCount < 0 || hullCount < 0)
 		{
 			return 1;
 		}
@@ -82,6 +90,40 @@ extern "C"
 			return 6;
 		}
 		mesh.defaultMaterials = DecodeGuids(materialGuids, materialCount);
+		mesh.collisionFlags = collisionFlags;
+
+		// simple コリジョン凸包の詰め替え(点/インデックスの範囲テーブル + 連結列へ変換)。
+		{
+			uint32_t pointOffset{ 0 };
+			uint32_t indexOffset{ 0 };
+			for (int h = 0; h < hullCount; ++h)
+			{
+				// index は両配列が揃っているときだけ読む(旧形式=index 無しの互換。C# 側もガード済みだが
+				// P/Invoke 境界は防御的に=片側 null で hullIndexCounts[h] を読むと配列外読みで落ちる)。
+				const uint32_t indexCount{
+					(hullIndices != nullptr && hullIndexCounts != nullptr) ? hullIndexCounts[h] : 0 };
+				mesh.collisionHulls.push_back(
+					zen::CollisionHullRange{ pointOffset, hullPointCounts[h], indexOffset, indexCount });
+				for (uint32_t p = 0; p < hullPointCounts[h]; ++p)
+				{
+					const float* xyz{ hullPoints + (static_cast<size_t>(pointOffset) + p) * 3 };
+					mesh.collisionHullPoints.push_back(zen::CollisionHullPoint{ xyz[0], xyz[1], xyz[2] });
+				}
+				for (uint32_t i = 0; i < indexCount; ++i)
+				{
+					mesh.collisionHullIndices.push_back(hullIndices[indexOffset + i]);
+				}
+				pointOffset += hullPointCounts[h];
+				indexOffset += indexCount;
+			}
+		}
+
+		// complex コリジョン(Use Complex As Simple)は専用トライメッシュ(位置 weld 済み)を焼き込む。
+		// ランタイムはこちらを読む=レンダー頂点 CPU は GPU 化後に evict できる。
+		if ((collisionFlags & zen::kCollisionFlagUseComplexAsSimple) != 0)
+		{
+			zen::BuildComplexCollision(mesh);
+		}
 
 		// GPU 駆動描画(meshlet DrawIndirect)用のメッシュレット+LOD チェーンを焼き込む(remap 後)。
 		zen::BuildMeshlets(mesh);

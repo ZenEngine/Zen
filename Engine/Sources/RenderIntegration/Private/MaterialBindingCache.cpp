@@ -1,5 +1,5 @@
 #include "MaterialBindingCache.h"
-#include "TextureRenderCache.h"
+#include "TextureResidency.h"
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResTexture.h>
@@ -13,7 +13,7 @@ namespace zen
 {
 	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogMaterialBinding, Info, All);
 
-	MaterialBindingCache::MaterialBindingCache(ResourceManager& resources, TextureRenderCache& textures,
+	MaterialBindingCache::MaterialBindingCache(ResourceManager& resources, TextureResidency& textures,
 		MaterialSystem& materials, MaterialShaderCache& shaders)
 		: _resources{ resources }
 		, _textures{ textures }
@@ -47,8 +47,8 @@ namespace zen
 			{
 				_resources.Prefetch(Span<const AssetId>{ &textureId, 1 });
 			}
-			const TextureRenderResource* resolved{ texture ? _textures.Resolve(*texture) : nullptr };
-			if (resolved == nullptr)
+			const uint32_t srv{ texture ? _textures.Ensure(*texture) : rhi::InvalidBindlessIndex };
+			if (srv == rhi::InvalidBindlessIndex)
 			{
 				if (texture && !texture->HasBulkResident())
 				{
@@ -62,10 +62,10 @@ namespace zen
 					guid.low, ref.guid.low);
 				continue; // invalid のまま=シェーダが定数色で描く
 			}
-			const uint32_t srv{ resolved->SrvIndex() };
 			std::memcpy(block.data() + ref.offsetInBlock, &srv, sizeof(srv));
 			// GPU 化済み = CPU ピクセルは不要(upload は staging へ同期 memcpy 済み=fence 待ち不要)。
-			// identity/ヘッダ/ChunkRef は常駐のまま、再必要時は EnsureCpuBulk が ChunkRef から戻す(W4)。
+			// GPU 実体はリソース自身が所有し全シーン共有なので、evict は無条件で安全
+			// (再アップロードという概念が無い。identity/ヘッダ/ChunkRef は常駐のまま=EnsureCpuBulk で復元可)。
 			_resources.EvictCpuBulk(textureId);
 		}
 

@@ -6,8 +6,8 @@
 #include <ZnRhi/Rhi.h>
 // パス定数(b2)の生成ミラー(レイアウトは static_assert 済み)。
 #include <Passes/EnvBrdfLut.CsEnvBrdfLut.g.h>
-// 4 エントリは共有の gSkyCapture(b2)を使う=生成ミラーは gSkyCaptureCB(どのエントリの .g.h でも同一)。
-#include <Passes/SkyLightCapture.CsEquirectToCube.g.h>
+// 3 エントリは共有の gSkyCapture(b2)を使う=生成ミラーは gSkyCaptureCB(どのエントリの .g.h でも同一)。
+#include <Passes/SkyLightCapture.CsSkyIrradianceSh.g.h>
 #include <cstring>
 
 namespace zen
@@ -23,7 +23,6 @@ namespace zen
 			return psoCache.GetOrCreate(desc);
 		};
 		_envBrdfPipeline = makeComputePipeline("Passes.EnvBrdfLut", "CsEnvBrdfLut", u8"EnvBrdfLutPipeline");
-		_equirectToCubePipeline = makeComputePipeline("Passes.SkyLightCapture", "CsEquirectToCube", u8"SkyLightEquirectToCubePipeline");
 		_irradianceShPipeline = makeComputePipeline("Passes.SkyLightCapture", "CsSkyIrradianceSh", u8"SkyLightIrradianceShPipeline");
 	_skyViewToCubePipeline = makeComputePipeline("Passes.SkyLightCapture", "CsSkyViewToCube", u8"SkyLightSkyViewToCubePipeline");
 		_prefilterPipeline = makeComputePipeline("Passes.SkyLightCapture", "CsPrefilterEnvMap", u8"SkyLightPrefilterPipeline");
@@ -116,101 +115,89 @@ namespace zen
 			});
 	}
 
-	void SkyLightFeature::CaptureFromEquirect(RenderGraph& graph, uint32_t equirectSrv)
+	void SkyLightFeature::SetCubeSource(const uint32_t cubeSrv) noexcept
+	{
+		_externalCubeSrv = cubeSrv;
+		_cubeCapturePending = cubeSrv != rhi::InvalidBindlessIndex;
+	}
+
+	bool SkyLightFeature::HasCubeSource() const noexcept
+	{
+		return _externalCubeSrv != rhi::InvalidBindlessIndex;
+	}
+
+	void SkyLightFeature::UpdateEnvironmentCapture(RenderGraph& graph)
+	{
+		// pending はソース変更時のみ立つ=通常フレームは no-op。
+		if (_cubeCapturePending)
+		{
+			_cubeCapturePending = false;
+			CaptureFromCube(graph, _externalCubeSrv);
+		}
+	}
+
+	// 外部キューブから SH9+プリフィルタを焼く(CaptureFromEquirect の尾部と同型。equirect→cube 変換なし)。
+	void SkyLightFeature::CaptureFromCube(RenderGraph& graph, const uint32_t cubeSrv)
 	{
 		_captured = true;
 
-		// 永続リソースを import(キャプチャ時のみ graph 管理下でバリアを引く。終了状態は SRV 安定)。
-		const RGTextureHandle sourceCube{ graph.ImportTexture(u8"SkyLightSourceCubemap", _sourceCubemap,
-			_device.GetTextureDesc(_sourceCubemap), rhi::PipelineAccess::Undefined, rhi::PipelineAccess::SrvCompute) };
 		const RGTextureHandle prefiltered{ graph.ImportTexture(u8"SkyLightPrefilteredCubemap", _prefilteredCubemap,
 			_device.GetTextureDesc(_prefilteredCubemap), rhi::PipelineAccess::Undefined, rhi::PipelineAccess::SrvPixel) };
 		const RGBufferHandle shBuffer{ graph.ImportBuffer(u8"SkyLightIrradianceSh", _irradianceSh,
 			_device.GetBufferDesc(_irradianceSh), rhi::PipelineAccess::Undefined, rhi::PipelineAccess::SrvPixel) };
 
-		// ---- 1) equirect → 環境キューブマップ。 ----
-		struct EquirectPassData
-		{
-			RGTextureUAV outputCube{};
-		};
-		(void)graph.AddComputePass<EquirectPassData>(
-			u8"SkyLightEquirectToCube",
-			[&](ComputePassBuilder& builder, EquirectPassData& passData)
-			{
-				// 入力 equirect は graph 管理外の永続テクスチャ(SRV 状態で安定)なのでバリア不要。
-				passData.outputCube = builder.Write(graph.CreateUAV(sourceCube));
-			},
-			[device = &_device, pipeline = _equirectToCubePipeline, equirectSrv](
-				const RenderGraphRegistry& registry, const EquirectPassData& passData, rhi::CommandContext& commandContext)
-			{
-				generated::targets::windows_dx12::gSkyCaptureCB constants{};
-				constants.equirectSrvIndex = equirectSrv;
-				constants.outputUavIndex = registry.GetUavIndex(passData.outputCube);
-				constants.faceSize = kEnvCubemapSize;
-				commandContext.SetPipeline(pipeline);
-				UploadPassConstants(*device, commandContext, constants);
-				commandContext.Dispatch((kEnvCubemapSize + 7) / 8, (kEnvCubemapSize + 7) / 8, 6);
-			});
-
-		// ---- 2) ディフューズ放射照度 SH9(単一グループの縮約)。 ----
 		struct IrradiancePassData
 		{
-			RGTextureSRV sourceCube{};
 			RGBufferWriteAccess outputSh{};
 		};
 		(void)graph.AddComputePass<IrradiancePassData>(
 			u8"SkyLightIrradianceSh",
 			[&](ComputePassBuilder& builder, IrradiancePassData& passData)
 			{
-				passData.sourceCube = builder.Read(graph.CreateSRV(sourceCube));
+				// 入力キューブは graph 管理外の永続テクスチャ(SRV 状態で安定)なのでバリア不要。
 				passData.outputSh = builder.Write(shBuffer, rhi::PipelineAccess::UavCompute);
-				builder.SideEffect(); // 出力はグラフ内で消費されない(永続バッファ)
+				builder.SideEffect();
 			},
-			[device = &_device, pipeline = _irradianceShPipeline, sourceCubeSrv = _sourceCubemapSrv](
+			[device = &_device, pipeline = _irradianceShPipeline, cubeSrv](
 				const RenderGraphRegistry& registry, const IrradiancePassData& passData, rhi::CommandContext& commandContext)
 			{
 				generated::targets::windows_dx12::gSkyCaptureCB constants{};
-				constants.sourceCubeSrvIndex = sourceCubeSrv;
+				constants.sourceCubeSrvIndex = cubeSrv;
 				constants.outputUavIndex = registry.GetUavIndex(passData.outputSh);
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch(1, 1, 1);
 			});
 
-		// ---- 3) GGX プリフィルタ(ミップごとに 1 パス。roughness = mip/(mips-1))。 ----
 		struct PrefilterPassData
 		{
-			RGTextureSRV sourceCube{};
 			RGTextureUAV outputCube{};
 		};
-		// mip ごとに独立した UAV ビューへ書く(サブリソース追跡により mip 間の偽の直列依存が無い)。
 		for (uint32_t mip{ 0 }; mip < kPrefilteredMipCount; ++mip)
 		{
 			(void)graph.AddComputePass<PrefilterPassData>(
 				u8"SkyLightPrefilterEnvMap",
 				[&](ComputePassBuilder& builder, PrefilterPassData& passData)
 				{
-					passData.sourceCube = builder.Read(graph.CreateSRV(sourceCube));
 					passData.outputCube = builder.Write(graph.CreateUAV(prefiltered,
 						RGTextureSubresourceRange::Mip(static_cast<uint16_t>(mip))));
-					builder.SideEffect(); // 出力はグラフ内で消費されない(永続キューブ)
+					builder.SideEffect();
 				},
-				[device = &_device, pipeline = _prefilterPipeline, mip, sourceCubeSrv = _sourceCubemapSrv](
+				[device = &_device, pipeline = _prefilterPipeline, mip, cubeSrv](
 					const RenderGraphRegistry& registry, const PrefilterPassData& passData, rhi::CommandContext& commandContext)
 				{
 					const uint32_t mipSize{ kEnvCubemapSize >> mip };
-					generated::targets::windows_dx12::gSkyCaptureCB constants{};
-					constants.sourceCubeSrvIndex = sourceCubeSrv;
-					constants.outputUavIndex = registry.GetUavIndex(passData.outputCube);
-					constants.mipSize = mipSize;
-					constants.roughness = static_cast<float>(mip) / static_cast<float>(kPrefilteredMipCount - 1);
+					generated::targets::windows_dx12::gSkyCaptureCB prefilterConstants{};
+					prefilterConstants.sourceCubeSrvIndex = cubeSrv;
+					prefilterConstants.outputUavIndex = registry.GetUavIndex(passData.outputCube);
+					prefilterConstants.mipSize = mipSize;
+					prefilterConstants.roughness = static_cast<float>(mip) / static_cast<float>(kPrefilteredMipCount - 1);
 					commandContext.SetPipeline(pipeline);
-					UploadPassConstants(*device, commandContext, constants);
+					UploadPassConstants(*device, commandContext, prefilterConstants);
 					commandContext.Dispatch((mipSize + 7) / 8, (mipSize + 7) / 8, 6);
 				});
 		}
 	}
-
 
 	void SkyLightFeature::CaptureFromSkyView(RenderGraph& graph, RGTextureHandle skyViewLut,
 		Span<const std::byte> atmosphereConstants)

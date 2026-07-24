@@ -18,7 +18,7 @@ namespace zen
 	*
 	* 所有する永続リソース(いずれも一度焼けば SRV 状態で安定。graph はキャプチャ時のみ import):
 	*  - 環境 BRDF LUT(R16G16_Float)      : split-sum 第 2 項。初回フレームに一度だけ焼く(シーン非依存)
-	*  - 環境キューブマップ(RGBA16F ×6)   : equirect(.hdr/.exr)ソースから CaptureFromEquirect で焼く
+	*  - 環境キューブマップ(RGBA16F ×6)   : Procedural(SkyView LUT)から毎フレーム焼く
 	*  - 放射照度 SH9 バッファ(float4×9)  : ディフューズ項。cosine 畳み込み+1/π 込みの係数
 	*  - プリフィルタ済みキューブ(ミップ=roughness): スペキュラ項
 	*
@@ -51,11 +51,20 @@ namespace zen
 		void AddPasses(RenderGraph& graph);
 
 		/**
-		* equirectangular(パノラマ HDR)テクスチャから IBL 一式を焼く:
-		* equirect → 環境キューブ → { 放射照度 SH9, GGX プリフィルタ済みキューブ(全ミップ) }。
-		* ソース変更時に呼ぶ(毎フレームではない)。equirectSrv は SRV 状態で安定な永続テクスチャであること。
+		* cooked TextureCube(ResTextureCube の TextureCube ビュー SRV)を外部ソースとして設定する。
+		* 設定すると次の UpdateEnvironmentCapture で IBL(SH/プリフィルタ)を焼き直し、RenderPipeline は
+		* Procedural(SkyView)キャプチャと大気散乱背景を止めてキューブを背景として直接描く
+		* (EnvironmentBackgroundPass)。rhi::InvalidBindlessIndex でクリア(Procedural スカイへ戻る)。
 		*/
-		void CaptureFromEquirect(RenderGraph& graph, uint32_t equirectSrv);
+		void SetCubeSource(uint32_t cubeSrv) noexcept;
+		[[nodiscard]] bool HasCubeSource() const noexcept;
+		[[nodiscard]] uint32_t CubeSourceSrv() const noexcept { return _externalCubeSrv; }
+
+		/** 外部ソースが未キャプチャなら IBL キャプチャパス群を積む(毎フレーム呼んでよい。通常は no-op)。 */
+		void UpdateEnvironmentCapture(RenderGraph& graph);
+
+		/** SH9+プリフィルタを外部キューブから焼く(equirect→cube 変換なし版)。ソース変更時に呼ぶ。 */
+		void CaptureFromCube(RenderGraph& graph, uint32_t cubeSrv);
 
 		/**
 		* SkyView LUT(大気散乱が毎フレーム生成するトランジェント)からキューブへ展開して IBL 一式を焼く
@@ -82,8 +91,11 @@ namespace zen
 		/** 放射照度 SH9(float4×9、cosine 畳み込み+1/π 込み)raw バッファの bindless SRV。 */
 		[[nodiscard]] uint32_t IrradianceShSrv() const;
 
-		/** ソースキューブ(手続きスカイ/equirect 変換結果、TextureCube)の bindless SRV。ReflectionProbe のスカイ補完用。 */
-		[[nodiscard]] uint32_t SourceCubemapSrv() const noexcept { return _sourceCubemapSrv; }
+		/** ソースキューブ(手続きスカイ/equirect 変換結果/外部キューブ)の bindless SRV。ReflectionProbe のスカイ補完用。 */
+		[[nodiscard]] uint32_t SourceCubemapSrv() const noexcept
+		{
+			return HasCubeSource() ? _externalCubeSrv : static_cast<uint32_t>(_sourceCubemapSrv);
+		}
 
 		/** GGX プリフィルタ済みキューブマップ(TextureCube)の bindless SRV。 */
 		[[nodiscard]] uint32_t PrefilteredCubemapSrv() const;
@@ -92,7 +104,6 @@ namespace zen
 		rhi::Device& _device;
 
 		rhi::PipelineHandle _envBrdfPipeline{};
-		rhi::PipelineHandle _equirectToCubePipeline{};
 		rhi::PipelineHandle _skyViewToCubePipeline{}; // Procedural(SkyView LUT → キューブ)
 		rhi::PipelineHandle _irradianceShPipeline{};
 		rhi::PipelineHandle _prefilterPipeline{};
@@ -109,5 +120,9 @@ namespace zen
 		bool _envBrdfBaked{ false };
 		bool _captured{ false };
 		bool _readyForSampling{ false };
+
+		// 外部ソース(設定時は Procedural キャプチャより優先。所有は設定側=feature は index を預かるだけ)。
+		uint32_t _externalCubeSrv{ rhi::InvalidBindlessIndex };
+		bool _cubeCapturePending{ false };
 	};
 }

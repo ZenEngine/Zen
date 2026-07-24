@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnAsset/AssetTypeIds.h> // kTypeId の単一真実
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <memory>
@@ -16,7 +17,7 @@ namespace zen
 	{
 	public:
 		/** wire 型 ID('SKEL')。C# `[AssetType(0x4C454B53u)]` と一致。 */
-		static constexpr uint32_t kTypeId{ 0x4C454B53u };
+		static constexpr uint32_t kTypeId{ kSkeletonAssetTypeId };
 
 		ZNENGINE_API ResSkeleton();
 		ZNENGINE_API ~ResSkeleton() override;

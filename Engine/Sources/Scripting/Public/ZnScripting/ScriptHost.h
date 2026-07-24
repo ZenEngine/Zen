@@ -1,7 +1,9 @@
 #pragma once
 #include <ZnScripting/ScriptingApi.h>
 #include <ZnEngine/Entity/EntityId.h>
-#include <functional>
+#include <ZnEngine/Entity/WorldClone.h> // EntityIdRemap(二世界 PIE の写像)
+#include <ZnCore/Containers/Span.h>
+#include <ZnCore/Functional/InplaceFunction.h>
 #include <memory>
 #include <string>
 
@@ -53,7 +55,7 @@ namespace zen
 
 		/**
 		* SceneSync からの結線口(World へ添付する ScriptComponentSink 実装)を作る。
-		* 合成ルートが `world.AttachWorldSubsystem<ScriptComponentSink>(...)` に渡す。
+		* 合成ルートが `world.Subsystems().RegisterInstance<ScriptComponentSink>(...)` に渡す。
 		* sink は本ホストへ転送するだけ(ホストより先に detach すること)。
 		*/
 		[[nodiscard]] std::unique_ptr<ScriptComponentSink> CreateSink();
@@ -62,7 +64,7 @@ namespace zen
 		* スクリプトがエンティティ(transform 等)を書き換えた時のフック。合成ルートが描画 push
 		* (RenderSceneBinder::SyncEntity)を結線する(Scripting は Renderer 層を知らない)。
 		*/
-		void SetEntityMutatedCallback(std::function<void(EntityId)> callback);
+		void SetEntityMutatedCallback(InplaceFunction<void(EntityId)> callback);
 
 		/** スクリプト型の schema JSON(エディタ統合用)を書き出す。ホスト未起動は false。 */
 		bool WriteSchemaJson(const char8_t* outPath);
@@ -79,8 +81,22 @@ namespace zen
 		*/
 		[[nodiscard]] static IWindowEventListener& InputListener() noexcept;
 
-		/** play mode の切替(コンソール script.play/stop と同じ)。edit=OnUpdate 停止、遷移で OnEnable/OnDisable。 */
+		/** play mode の切替(コンソール script.stop と同じ素の切替)。edit=OnUpdate 停止、遷移で OnEnable/OnDisable。 */
 		void SetPlayMode(bool playing);
+
+		/**
+		* 二世界 PIE(item 2): 実行モードへ入る。editor world のスクリプトインスタンスを、複製した
+		* gameWorld の対応エンティティ(remap)へ移送する(managed 保持の blob から再生成)。以後 native api は
+		* gameWorld へ解決し(active world 切替)、editor world は編集状態のまま凍結される。play mode も有効化。
+		* remap は CloneWorld の戻り値(src=editor / dst=game)。
+		*/
+		void EnterPlay(World& gameWorld, Span<const EntityIdRemap> remap);
+
+		/**
+		* 二世界 PIE(item 2): 編集モードへ戻る。gameWorld 側のインスタンスを破棄し、editor world の
+		* インスタンスを退避 blob から復元する(active world を editor へ戻す)。EnterPlay と対称・冪等。
+		*/
+		void ExitPlay();
 
 		// 内部実装(定義は cpp)。native api コールバック(素の C 関数)が参照するため型名だけ public。
 		struct Impl;

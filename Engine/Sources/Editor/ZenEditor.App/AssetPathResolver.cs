@@ -140,7 +140,7 @@ namespace ZenEditor.App
                 {
                     _log.Log(LogLevel.Warning,
                         $"型 id={record.TypeId:X8} は cooker 未整備のため source を直接ランタイムへ登録します" +
-                        $"(設計 §5 違反の暫定経路): {record.Path}", "Cook", "Editor");
+                        $"(設計 §5 違反の暫定経路): {record.Path}", "LogCook", "Editor");
                 }
                 absolutePath = sourcePath;
                 if (AssetFile.TryReadHeader(sourcePath, out AssetFileHeader selfHeader)
@@ -175,7 +175,7 @@ namespace ZenEditor.App
             {
                 _log.Log(LogLevel.Error,
                     $"cook-on-resolve cycle detected at {record.Path}({id}). 依存が循環しています。",
-                    "Cook", "Editor");
+                    "LogCook", "Editor");
                 return false;
             }
             try
@@ -269,7 +269,7 @@ namespace ZenEditor.App
                 && restoredHeader.AssetId == id)
             {
                 _log.Log(LogLevel.Info,
-                    $"Derived cache hit for {record.Path} (cook skipped)", "Cook", "Editor");
+                    $"Derived cache hit for {record.Path} (cook skipped)", "LogCook", "Editor");
                 return Adopt(outputPath, restoredHeader, restored, out absolutePath, out dependencies);
             }
 
@@ -288,14 +288,14 @@ namespace ZenEditor.App
                         ? Path.GetFullPath(depReal) : null,
             };
             // cook の進捗/警告は外部ツールの stdout/stderr を Output Log へ流す(Source="Cook")。
-            _log.Log(LogLevel.Info, $"Cooking {record.Path}...", "Cook", "Editor");
+            _log.Log(LogLevel.Info, $"Cooking {record.Path}...", "LogCook", "Editor");
             AssetCookResult result = AssetCookDriver.Cook(
-                descriptor.Cooker!, context, line => _log.Log(LogLevel.Info, line, "Cook", "Editor"));
+                descriptor.Cooker!, context, line => _log.Log(LogLevel.Info, line, "LogCook", "Editor"));
             if (!result.Success)
             {
                 AtomicAssetPublisher.TryDelete(tempPath);
                 _log.Log(LogLevel.Error,
-                    $"cook-on-resolve failed for {record.Path}: {string.Join("; ", result.Errors)}", "Cook", "Editor");
+                    $"cook-on-resolve failed for {record.Path}: {string.Join("; ", result.Errors)}", "LogCook", "Editor");
                 return false; // 未解決扱い(RegisterAssetPath を送らない。dedupe に汚染されない)
             }
 
@@ -306,14 +306,14 @@ namespace ZenEditor.App
                 AtomicAssetPublisher.TryDelete(tempPath);
                 _log.Log(LogLevel.Error,
                     $"cook-on-resolve produced invalid output for {record.Path} (unreadable header or id mismatch)",
-                    "Cook", "Editor");
+                    "LogCook", "Editor");
                 return false;
             }
 
             if (!AtomicAssetPublisher.TryPublish(tempPath, outputPath, out string? publishError))
             {
                 _log.Log(LogLevel.Error,
-                    $"cook-on-resolve publish failed for {record.Path}: {publishError}", "Cook", "Editor");
+                    $"cook-on-resolve publish failed for {record.Path}: {publishError}", "LogCook", "Editor");
                 return false;
             }
 

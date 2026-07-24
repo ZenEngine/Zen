@@ -11,6 +11,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnCore/Math/MathUtility.h>
 #include <cmath>
 
 // ポイントライト距離マップのパス定数ミラー。
@@ -204,8 +205,7 @@ namespace zen
 
 			const Vector3f position{ pointLight.position[0], pointLight.position[1], pointLight.position[2] };
 			const float range{ std::fmax(pointLight.radius, 0.25f) };
-			constexpr float kHalfPi{ 1.5707963267948966f };
-			const Matrix44f proj{ MakePerspectiveStandardZ(kHalfPi, _settings.pointNearZ, range) };
+			const Matrix44f proj{ MakePerspectiveStandardZ(Math::HalfPi, _settings.pointNearZ, range) };
 
 			// LOD 換算(px): fov=90° → m11=1 → 0.5·解像度。
 			const float pointLodScale{ 0.5f * static_cast<float>(_settings.pointResolution) };

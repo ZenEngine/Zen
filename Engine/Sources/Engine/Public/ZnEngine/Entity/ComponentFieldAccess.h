@@ -23,6 +23,14 @@ namespace zen
 	*/
 	ZNENGINE_API bool HasComponentByTypeId(World& world, EntityId entityId, uint32_t componentTypeId);
 
+	/**
+	* エンティティに付いている全コンポーネントの**実型** TypeId を取り付け順で列挙する。
+	* 戻り値=実際の個数(capacity 超過分は書かれないが個数には数える)。スクリプト境界の
+	* GetComponents()(統一 Component 列挙)用。
+	*/
+	ZNENGINE_API uint32_t GetComponentTypeIds(
+		World& world, EntityId entityId, uint32_t* outTypeIds, uint32_t capacity);
+
 	ZNENGINE_API bool ReadComponentField(
 		World& world, EntityId entityId, uint32_t componentTypeId, uint32_t fieldId, void* outValue, uint32_t valueSize);
 

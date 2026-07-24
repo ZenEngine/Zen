@@ -7,6 +7,7 @@
 #include <ZnEngine/Assets/ResSkeleton.h>
 #include <ZnEngine/Entity/EntityId.h>
 #include <ZnEngine/Entity/WorldObserver.h>
+#include <ZnEngine/Entity/WorldSubsystem.h> // 基底(per-world サブシステム)
 #include <ZnEngine/Tick/TickScheduler.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Reflection/TypeInfo.h>
@@ -37,7 +38,7 @@ namespace zen
 	* 制限(v1): ルートモーションの entity transform 適用は未実装(_applyRootMotion は予約)。
 	* ソケット読みは PreRender 評価後の値=Update 位相から読むと前フレーム値。
 	*/
-	class ZNENGINE_API WorldAnimationAttachment final : public WorldObserver
+	class ZNENGINE_API WorldAnimationAttachment final : public WorldSubsystem, public WorldObserver
 	{
 		ZEN_REFLECT_BODY() // WorldSubsystem の型キー
 

@@ -11,6 +11,7 @@ using CommunityToolkit.Mvvm.Input;
 using ZenEditor.ContentBrowser.Services;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
+using ZenEditor.Core.Services;
 using ZenEditor.Extensibility;
 using ZenEditor.Mvvm;
 using ZenEditor.UI.Services;
@@ -50,6 +51,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
         private readonly FavoritesStore _favorites;
         private readonly IContentMount _mount;            // 仮想パス → 実ファイルパス(エクスプローラ表示等)
         private readonly IThumbnailService _thumbnails;   // AssetId → サムネ(アプリ共有・LRU)
+        private readonly ILogService _log;                // 開く失敗等を Output Log へ(Debug 出力は見えない)
 
         internal event CreateFolderHandler CreateFolderHandler = delegate { };
         public event Action<string> FolderNavigated = delegate { };
@@ -88,8 +90,10 @@ namespace ZenEditor.ContentBrowser.ViewModels
             IContentMount mount,
             IAssetManager assetManager,
             IThumbnailService thumbnails,
+            ILogService log,
             IEnumerable<IContentDropHandler>? dropHandlers = null)
         {
+            _log = log;
             _dropHandlers = dropHandlers?.ToArray() ?? Array.Empty<IContentDropHandler>();
             _assetTypeRegistry = assetTypeRegistry;
             _assetImporterRegistry = assetImporterRegistry;
@@ -155,40 +159,82 @@ namespace ZenEditor.ContentBrowser.ViewModels
         private bool PassesTypeFilter(AssetViewItem item) =>
             PassesTypeFilter(_activeTypeFilter, item.IsFolder, item.TypeId);
 
-        // 検索中・編集中でなければ現在地を取り直す(選択はパスで復元)。
-        private void OnSourcesChanged()
+        private bool _refreshQueued;
+
+        // ソース変更通知。<paramref name="changedFolder"/> は影響を受けた仮想フォルダ(null=範囲不明)。
+        // 現在表示中のフォルダに関係しない変更(別フォルダへの大量インポート増分等)は無視し、
+        // 関係する変更のバーストは 1 UI tick に畳んで 1 回だけ取り直す。
+        private void OnSourcesChanged(string? changedFolder)
         {
+            // 検索/フィルタ中・インライン編集中は取り込まない(従来どおり)。
             if (!string.IsNullOrWhiteSpace(_filterText) || _sourceItems.Any(i => i.IsEditing))
             {
                 return;
             }
-            var selectedPaths = SelectedItems.Select(i => i.VirtualPath).ToHashSet(StringComparer.Ordinal);
-            RefreshSourceItems(_currentFolder);
-            foreach (AssetViewItem item in _sourceItems.Where(i => selectedPaths.Contains(i.VirtualPath)))
+            // 範囲が分かっていて現在フォルダ以外なら無視(無関係な全再構築を避ける)。null=範囲不明→取り込む。
+            if (changedFolder != null && !string.Equals(changedFolder, _currentFolder, StringComparison.Ordinal))
             {
-                SelectedItems.Add(item);
+                return;
             }
+            ScheduleRefresh();
         }
 
-        public Task ActivateItemAsync(AssetViewItem item)
+        // 現在フォルダの取り直しを 1 UI tick 分だけ合体させる。Background 優先度で投げることで、
+        // 先行する監視増分(通常優先度の Post)がすべて捌けてから 1 回だけ走る=バーストが 1 回に畳まれる。
+        private void ScheduleRefresh()
+        {
+            if (_refreshQueued)
+            {
+                return;
+            }
+            _refreshQueued = true;
+            Dispatcher.UIThread.Post(
+                () =>
+                {
+                    _refreshQueued = false;
+                    // 畳んでいる間にフィルタ/編集へ移っていたら取り込まない。
+                    if (!string.IsNullOrWhiteSpace(_filterText) || _sourceItems.Any(i => i.IsEditing))
+                    {
+                        return;
+                    }
+                    var selectedPaths = SelectedItems.Select(i => i.VirtualPath).ToHashSet(StringComparer.Ordinal);
+                    RefreshSourceItems(_currentFolder);
+                    foreach (AssetViewItem item in _sourceItems.Where(i => selectedPaths.Contains(i.VirtualPath)))
+                    {
+                        SelectedItems.Add(item);
+                    }
+                },
+                DispatcherPriority.Background);
+        }
+
+        public async Task ActivateItemAsync(AssetViewItem item)
         {
             if (item.IsFolder)
             {
                 FolderNavigated.Invoke(item.VirtualPath);
-                return Task.CompletedTask;
+                return;
             }
             // 型 ID / AssetId は ContentItem が走査時の1回のヘッダ読みから保持済み。ここで再読みも
             // 実パス解決もしない(開く側は AssetId で AssetManager からロードする)。
             // 型 ID を CLR 型へ逆引きしてエディタを振り分ける。ヘッダ型を持たないファイル(.cs 等)は
             // AssetType=null のまま渡し、サービス側の拡張子振り分けが受ける(ここで特別扱いしない)。
             _assetTypeRegistry.TryGetTypeByWireId(item.TypeId, out Type? assetType);
-            return _assetEditorService.OpenAssetAsync(new AssetEditorRequest
+            try
             {
-                VirtualPath = item.VirtualPath,
-                AssetId = item.AssetId,
-                Extension = Path.GetExtension(item.VirtualPath).ToLowerInvariant(),
-                AssetType = assetType,
-            });
+                await _assetEditorService.OpenAssetAsync(new AssetEditorRequest
+                {
+                    VirtualPath = item.VirtualPath,
+                    AssetId = item.AssetId,
+                    Extension = Path.GetExtension(item.VirtualPath).ToLowerInvariant(),
+                    AssetType = assetType,
+                });
+            }
+            catch (Exception e)
+            {
+                // 「ダブルクリックしたのに何も起きない」を黙らせない(Debug 出力はユーザーに見えない)。
+                _log.Log(LogLevel.Error, $"アセットを開けませんでした: {item.VirtualPath} — {e}", "ContentBrowser");
+                throw; // View 側の最終 catch(Debug 出力)へも流す=挙動は従来どおり
+            }
         }
 
         [RelayCommand]
@@ -487,7 +533,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
 
             if (string.IsNullOrWhiteSpace(_filterText))
             {
-                FilteredAssetItems.ReplaceAll(_sourceItems.Where(PassesTypeFilter));
+                FilteredAssetItems.ReplaceAll(SortForDisplay(_sourceItems.Where(PassesTypeFilter)));
                 StatusText = GetAssetCountText();
                 return;
             }
@@ -495,8 +541,8 @@ namespace ZenEditor.ContentBrowser.ViewModels
             // 仮想ロケーション(お気に入り等)は手元の items を名前で絞るだけ。
             if (_sources.IsVirtual(_currentFolder))
             {
-                FilteredAssetItems.ReplaceAll(_sourceItems.Where(
-                    i => PassesTypeFilter(i) && i.DisplayName.Contains(_filterText, StringComparison.OrdinalIgnoreCase)));
+                FilteredAssetItems.ReplaceAll(SortForDisplay(_sourceItems.Where(
+                    i => PassesTypeFilter(i) && i.DisplayName.Contains(_filterText, StringComparison.OrdinalIgnoreCase))));
                 StatusText = GetAssetCountText();
                 return;
             }
@@ -504,6 +550,15 @@ namespace ZenEditor.ContentBrowser.ViewModels
             var cts = new CancellationTokenSource();
             _searchCts = cts;
             _ = RunSearchAsync(_currentFolder, _filterText, cts.Token);
+        }
+
+        // グリッド表示の唯一の並び projection。通常表示・検索結果の両方がここを通す
+        // (フォルダ先頭 → 名前の自然順 → パス)。呼び出し側で1回だけ列挙する。
+        private static List<AssetViewItem> SortForDisplay(IEnumerable<AssetViewItem> items)
+        {
+            var list = items.ToList();
+            list.Sort(AssetDisplayComparer.Instance);
+            return list;
         }
 
         // 現在地以下を索引で高速検索(デバウンス + バックグラウンド + バッチ + キャンセル)。
@@ -553,6 +608,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
                         list.Add(item);
                     }
                 }
+                list.Sort(AssetDisplayComparer.Instance); // 通常表示と同じ並び(背景スレッドで整列)。
                 return list;
             }); // token は渡さない(渡すとキャンセル時に await が TaskCanceledException を投げる)。内部の IsCancellationRequested で打ち切る。
 
@@ -582,7 +638,8 @@ namespace ZenEditor.ContentBrowser.ViewModels
                 StatusText = $"Failed to create {descriptor.DisplayName}.";
                 return null;
             }
-            SelectAfterRefresh(newVirtual);
+            // 作成直後は名前をすぐ変更できるようインライン編集状態にする(New Folder と同じ振る舞い)。
+            SelectAfterRefresh(newVirtual, beginRename: true);
             StatusText = $"Created {descriptor.DisplayName}";
             return newVirtual;
         }
@@ -615,13 +672,18 @@ namespace ZenEditor.ContentBrowser.ViewModels
         public bool CanDuplicateSelected => SelectedItems.Any(i => i is { IsFolder: false, IsPendingCreate: false });
 
         // 一覧を取り直して、指定の仮想パスのアイテムを単一選択する。
-        private void SelectAfterRefresh(string virtualPath)
+        // beginRename=true で選択後にインライン リネームを開始する(新規作成直後の名前入力用)。
+        private void SelectAfterRefresh(string virtualPath, bool beginRename = false)
         {
             RefreshSourceItems(_currentFolder);
             if (_sourceItems.FirstOrDefault(i => i.VirtualPath == virtualPath) is { } item)
             {
                 SelectedItems.Clear();
                 SelectedItems.Add(item);
+                if (beginRename)
+                {
+                    BeginRename(item);
+                }
             }
         }
 

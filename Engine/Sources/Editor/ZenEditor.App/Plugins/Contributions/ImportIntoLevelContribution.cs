@@ -41,6 +41,7 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly ISceneMeshComposer _meshComposer; // メッシュ最終アセットの組み立て役
         private readonly AssetSerializer _serializer; // 新規 MaterialAsset の書き出し(キャッシュ不関与)
         private readonly ILogService _log;
+        private readonly IProgressService _progress; // FBX インポートの進捗(ステータスバー)
 
         public ImportIntoLevelContribution(
             ICommandRegistry commands,
@@ -54,7 +55,8 @@ namespace ZenEditor.App.Plugins.Contributions
             ISceneMeshComposer meshComposer,
             IAssetManager manager,
             AssetSerializer serializer,
-            ILogService log)
+            ILogService log,
+            IProgressService progress)
         {
             _commands = commands;
             _menus = menus;
@@ -68,6 +70,7 @@ namespace ZenEditor.App.Plugins.Contributions
             _manager = manager;
             _serializer = serializer;
             _log = log;
+            _progress = progress;
         }
 
         public void Contribute()
@@ -92,7 +95,7 @@ namespace ZenEditor.App.Plugins.Contributions
             catch (Exception ex)
             {
                 // fire-and-forget(メニューコマンド)なので、ここで握り潰さず必ず痕跡を残す。
-                _log.Log(LogLevel.Error, $"Import Into Level failed: {ex.Message}", category: "Import");
+                _log.Log(LogLevel.Error, $"Import Into Level failed: {ex.Message}", category: "LogImport");
                 System.Diagnostics.Debug.WriteLine($"[ImportIntoLevel] failed: {ex}");
             }
         }
@@ -128,11 +131,16 @@ namespace ZenEditor.App.Plugins.Contributions
                 folderVirtual = contentRoot; // フォルダが作れない場合はコンテンツルート直下へ(致命ではない)
             }
 
-            _log.Log(LogLevel.Info, $"Import Into Level: {sourcePath} -> {folderVirtual}", category: "Import");
+            _log.Log(LogLevel.Info, $"Import Into Level: {sourcePath} -> {folderVirtual}", category: "LogImport");
+
+            // 進捗(ステータスバー)。FBX 展開は native ツール(数秒〜数十秒)なので不確定スピナー、
+            // 以降のマテリアル/メッシュ組み立ては件数付き確定バーで出す。
+            using IProgressHandle op = _progress.Begin($"Import {baseName}");
+            op.Report($"FBX を展開中… ({baseName}.fbx)");
             using SceneImportOutcome? outcome = await _importService.ImportSceneAsync(folderVirtual, sourcePath);
             if (outcome is null)
             {
-                _log.Log(LogLevel.Error, $"Import Into Level: import failed for {sourcePath}(インポータ実行または採用に失敗)", category: "Import");
+                _log.Log(LogLevel.Error, $"Import Into Level: import failed for {sourcePath}(インポータ実行または採用に失敗)", category: "LogImport");
                 return;
             }
 
@@ -144,12 +152,13 @@ namespace ZenEditor.App.Plugins.Contributions
 
             // ---- 3) テクスチャ解決 → マテリアル復元 → メッシュ組み立て → エンティティ生成。 ----
             // 順序が本質: slot 名 → MaterialAsset の対応を知ってからメッシュ(オーサリング型)を組む。
-            Dictionary<string, AssetId> materialIds = await CreateMaterialsAsync(manifest, sourcePath, folderVirtual);
-            Dictionary<string, AssetId> meshIds = ComposeMeshAssets(outcome, manifest, materialIds, folderVirtual);
+            Dictionary<string, AssetId> materialIds = await CreateMaterialsAsync(manifest, sourcePath, folderVirtual, op);
+            Dictionary<string, AssetId> meshIds = ComposeMeshAssets(outcome, manifest, materialIds, folderVirtual, op);
+            op.Report("エンティティを生成中…");
             int entityCount = CreateEntities(manifest, baseName, meshIds, materialIds);
             _log.Log(LogLevel.Info,
                 $"Import Into Level: meshes={meshIds.Count} materials={materialIds.Count} entities={entityCount}",
-                category: "Import");
+                category: "LogImport");
         }
 
         /// <summary>
@@ -160,11 +169,14 @@ namespace ZenEditor.App.Plugins.Contributions
         /// </summary>
         private Dictionary<string, AssetId> ComposeMeshAssets(
             SceneImportOutcome outcome, FbxSceneManifest manifest,
-            Dictionary<string, AssetId> materialIds, string folderVirtual)
+            Dictionary<string, AssetId> materialIds, string folderVirtual, IProgressHandle op)
         {
             var meshIds = new Dictionary<string, AssetId>(StringComparer.OrdinalIgnoreCase);
+            int total = manifest.Nodes.Count;
+            int index = 0;
             foreach (FbxSceneNode node in manifest.Nodes)
             {
+                op.Report("メッシュを組み立て中…", ++index, total);
                 if (node.Geometry == null || meshIds.ContainsKey(node.Geometry.File))
                 {
                     continue;
@@ -173,7 +185,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 {
                     _log.Log(LogLevel.Error,
                         $"Import Into Level: geometry artifact が読めません: {node.Geometry.File}(codec/version 不一致 or 破損)",
-                        category: "Import");
+                        category: "LogImport");
                     continue;
                 }
 
@@ -202,7 +214,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 else
                 {
                     _log.Log(LogLevel.Error,
-                        $"Import Into Level: メッシュ組み立てに失敗: {node.Name}", category: "Import");
+                        $"Import Into Level: メッシュ組み立てに失敗: {node.Name}", category: "LogImport");
                 }
             }
             return meshIds;
@@ -212,7 +224,7 @@ namespace ZenEditor.App.Plugins.Contributions
 
         /// <summary>マニフェストのマテリアル定義から MaterialAsset(.znasset)を生成する。名前 → AssetId を返す。</summary>
         private async Task<Dictionary<string, AssetId>> CreateMaterialsAsync(
-            FbxSceneManifest manifest, string sourcePath, string folderVirtual)
+            FbxSceneManifest manifest, string sourcePath, string folderVirtual, IProgressHandle op)
         {
             string sourceDir = Path.GetDirectoryName(sourcePath) ?? ".";
             uint textureTypeId = AssetTypeKey.Of(typeof(Texture2DAsset));
@@ -228,8 +240,11 @@ namespace ZenEditor.App.Plugins.Contributions
             }
 
             var materialIds = new Dictionary<string, AssetId>(StringComparer.Ordinal);
+            int total = manifest.Materials.Count;
+            int index = 0;
             foreach (FbxSceneMaterial material in manifest.Materials)
             {
+                op.Report("マテリアルを復元中…(テクスチャ取り込み)", ++index, total);
                 if (string.IsNullOrEmpty(material.Name) || materialIds.ContainsKey(material.Name))
                 {
                     continue;
@@ -383,7 +398,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 // 実体無し。FBX と同じフォルダに画像(.tga/.png)を置けば拾える(参照と拡張子が違ってもよい)。
                 _log.Log(LogLevel.Warning,
                     $"Import Into Level: texture not found: {fileName}(FBXフォルダ {sourceDir} に実体がありません。マテリアルは baseColor へフォールバック)",
-                    category: "Import");
+                    category: "LogImport");
                 return default;
             }
 
@@ -391,7 +406,7 @@ namespace ZenEditor.App.Plugins.Contributions
             if (virtualPath is null || !_registry.TryGetAsset(virtualPath, out AssetRecord record))
             {
                 _log.Log(LogLevel.Warning,
-                    $"Import Into Level: texture import failed: {found}", category: "Import");
+                    $"Import Into Level: texture import failed: {found}", category: "LogImport");
                 return default;
             }
             textureByStem[stem] = record.AssetId;

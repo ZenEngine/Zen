@@ -73,7 +73,11 @@ namespace zen
 		*/
 		[[nodiscard]] EntityComponent* FindComponentByType(TSubclassOf<EntityComponent> componentClass);
 
-		/** 既存コンポーネントを追加し所有を引き取る(フラット)。component は new 済みであること。 */
+		/**
+		* 既存コンポーネントを追加し所有を引き取る(フラット)。component は new 済みであること。
+		* 型(基底含む)が ZNCLASS(RequireComponent = X) を宣言していれば、不足分の X を**先に**
+		* 自動追加する(再帰。全追加経路——reflection/CreateComponent/直接 new——の単一合流点)。
+		*/
 		void AddComponent(EntityComponent* component);
 
 		/** このエンティティのコンポーネントを破棄する。 */

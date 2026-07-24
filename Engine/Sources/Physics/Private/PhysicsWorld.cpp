@@ -8,6 +8,10 @@ ZEN_THIRD_PARTY_INCLUDES_START
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
+#include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
@@ -15,6 +19,7 @@ ZEN_THIRD_PARTY_INCLUDES_START
 ZEN_THIRD_PARTY_INCLUDES_END
 
 #include <algorithm>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 
@@ -66,6 +71,83 @@ namespace zen
 			(void)initialized;
 		}
 
+		/** 単一凸包の settings を作る(点は範囲 [first, last))。 */
+		[[nodiscard]] JPH::ShapeSettings::ShapeResult CreateConvexHull(
+			const PhysicsShapeDesc& desc, uint32_t first, uint32_t last)
+		{
+			JPH::Array<JPH::Vec3> points;
+			points.reserve(last - first);
+			for (uint32_t i = first; i < last; ++i)
+			{
+				points.push_back(ToJph(desc.points[i]));
+			}
+			JPH::ConvexHullShapeSettings settings{ points };
+			return settings.Create();
+		}
+
+		/** 凸包(単一 or 複合)を生成する。 */
+		[[nodiscard]] JPH::ShapeSettings::ShapeResult CreateConvexHullSet(const PhysicsShapeDesc& desc)
+		{
+			if (desc.points == nullptr || desc.pointCount < 4)
+			{
+				JPH::ShapeSettings::ShapeResult result;
+				result.SetError("ConvexHull: points が不足(4 点以上必要)");
+				return result;
+			}
+			const uint32_t hullCount{ desc.hullOffsets != nullptr ? desc.hullCount : 1u };
+			if (hullCount <= 1)
+			{
+				return CreateConvexHull(desc, 0, desc.pointCount);
+			}
+			// 複数ハル = 静的複合形状(子はエンティティローカルで既に配置済みの点群なので変換は恒等)。
+			JPH::StaticCompoundShapeSettings compound;
+			for (uint32_t h = 0; h < hullCount; ++h)
+			{
+				JPH::ShapeSettings::ShapeResult hull{
+					CreateConvexHull(desc, desc.hullOffsets[h], desc.hullOffsets[h + 1]) };
+				if (hull.HasError())
+				{
+					return hull;
+				}
+				compound.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), hull.Get());
+			}
+			return compound.Create();
+		}
+
+		/** トライメッシュを生成する。 */
+		[[nodiscard]] JPH::ShapeSettings::ShapeResult CreateTriangleMesh(const PhysicsShapeDesc& desc)
+		{
+			JPH::ShapeSettings::ShapeResult result;
+			if (desc.points == nullptr || desc.indices == nullptr
+				|| desc.indexCount < 3 || desc.indexCount % 3 != 0)
+			{
+				result.SetError("Mesh: 頂点/インデックスが不正(3 の倍数の三角形リスト必要)");
+				return result;
+			}
+			JPH::VertexList vertices;
+			vertices.reserve(desc.pointCount);
+			for (uint32_t i = 0; i < desc.pointCount; ++i)
+			{
+				const Vector3f& p{ desc.points[i] };
+				vertices.push_back(JPH::Float3{ p.GetX(), p.GetY(), p.GetZ() });
+			}
+			JPH::IndexedTriangleList triangles;
+			triangles.reserve(desc.indexCount / 3);
+			for (uint32_t i = 0; i + 2 < desc.indexCount; i += 3)
+			{
+				triangles.push_back(JPH::IndexedTriangle{
+					desc.indices[i], desc.indices[i + 1], desc.indices[i + 2] });
+			}
+			JPH::MeshShapeSettings settings{ std::move(vertices), std::move(triangles) };
+			return settings.Create();
+		}
+
+		[[nodiscard]] bool IsIdentityScale(const Vector3f& scale)
+		{
+			const auto near1{ [](float v) { return std::abs(v - 1.0f) < 1.0e-4f; } };
+			return near1(scale.GetX()) && near1(scale.GetY()) && near1(scale.GetZ());
+		}
+
 		/** 形状を生成する(失敗 = nullptr)。凸半径は最小半辺の半分まで自動で縮める(小箱対策)。 */
 		[[nodiscard]] JPH::RefConst<JPH::Shape> CreateShape(const PhysicsShapeDesc& desc)
 		{
@@ -93,6 +175,12 @@ namespace zen
 				result = settings.Create();
 				break;
 			}
+			case PhysicsShapeType::ConvexHull:
+				result = CreateConvexHullSet(desc);
+				break;
+			case PhysicsShapeType::Mesh:
+				result = CreateTriangleMesh(desc);
+				break;
 			default:
 				return nullptr;
 			}
@@ -101,6 +189,12 @@ namespace zen
 				ZEN_LOG(LogPhysics, Error, u8"形状の生成に失敗: {Error}",
 					reinterpret_cast<const char8_t*>(result.GetError().c_str()));
 				return nullptr;
+			}
+			// ConvexHull/Mesh はワールドスケールを ScaledShape で適用(プリミティブは寸法焼き込み済み)。
+			if ((desc.type == PhysicsShapeType::ConvexHull || desc.type == PhysicsShapeType::Mesh)
+				&& !IsIdentityScale(desc.scale))
+			{
+				return new JPH::ScaledShape{ result.Get(), ToJph(desc.scale) };
 			}
 			return result.Get();
 		}
@@ -119,6 +213,13 @@ namespace zen
 
 	PhysicsBodyId PhysicsWorld::CreateBody(const PhysicsBodyDesc& desc)
 	{
+		// トライメッシュは静的専用(Jolt の MustBeStatic 制約)。動かすものは凸包を使う。
+		if (desc.shape.type == PhysicsShapeType::Mesh && desc.motionType != PhysicsMotionType::Static)
+		{
+			ZEN_LOG(LogPhysics, Warning,
+				u8"Mesh 形状は Static 専用です(Kinematic/Dynamic は ConvexHull を使用)。ボディを生成しません");
+			return PhysicsBodyId{};
+		}
 		const JPH::RefConst<JPH::Shape> shape{ CreateShape(desc.shape) };
 		if (shape == nullptr)
 		{

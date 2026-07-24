@@ -442,6 +442,22 @@ namespace ZenEditor.DetailPanel.ViewModels
             {
                 return;
             }
+            // schema の requires(C++ ZNCLASS(RequireComponent))を文書側でも解決する。
+            // 既存コンポーネント(多相一致)で満たされているものは追加しない。
+            foreach (ZnClass required in _factory.RequiredComponentClasses(component.Type))
+            {
+                bool satisfied = _factory.DerivesFrom(component.Type, required.Name);
+                foreach (ComponentInstance existing in entity.Components)
+                {
+                    satisfied |= _factory.DerivesFrom(existing.Type, required.Name);
+                }
+                if (satisfied || _factory.CreateComponent(required.Name) is not { } dependency)
+                {
+                    continue;
+                }
+                dependency.Id = doc.AllocateComponentId();
+                doc.ApplyLocalChange(new AddComponentChange(entity.Id, dependency));
+            }
             component.Id = doc.AllocateComponentId();
             doc.ApplyLocalChange(new AddComponentChange(entity.Id, component));
             entity.ActiveComponent = component;

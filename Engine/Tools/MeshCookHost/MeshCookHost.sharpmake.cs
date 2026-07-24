@@ -27,6 +27,23 @@ namespace Zen
             // MeshCook が公開依存で Mesh/Asset を持ち込む。Core は Guid/Memory のため。
             conf.AddPrivateDependency<MeshCookProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);
+
+            // 凸包生成(ConvexHullGen.cpp)。CoACD = 分解モード、Jolt = SingleHull 即席モード
+            // (ランタイムと同じハルビルダー=形状が物理と一致)。どちらもエディタ操作用で cook 経路では呼ばない。
+            conf.AddPrivateDependency<CoAcdProject>(target);
+            conf.AddPrivateDependency<JoltPhysicsProject>(target);
+        }
+
+        public override void ConfigureWin64(Configuration conf, CommonTarget target)
+        {
+            base.ConfigureWin64(conf, target);
+
+            // CoACD は例外を投げるため本ツール DLL は例外有効(ImageExr と同じ「例外 ON を
+            // ツール/隔離モジュールに閉じる」方針。ランタイムは無関係)。
+            // _HAS_EXCEPTIONS=0 は ConfigureWin64(base)で足されるため、Remove もここで行う
+            // (ConfigureAll では後段で再付与されて効かない)。0 のままだと catch が機能せず即 terminate。
+            conf.Defines.Remove("_HAS_EXCEPTIONS=0");
+            conf.Options.Add(Sharpmake.Options.Vc.Compiler.Exceptions.Enable);
         }
     }
 }

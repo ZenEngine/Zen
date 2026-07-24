@@ -140,8 +140,9 @@ TEST(ComponentFieldAccessTest, RejectsInvalidInputsDeterministically)
 		HashReflectedName(u8"_doesNotExist"), &value, sizeof(value)));
 	EXPECT_FALSE(ReadComponentField(fixture.world, fixture.id, 0xDEADBEEFu,
 		HashReflectedName(u8"_influenceRadius"), &value, sizeof(value)));
+	// 不在型は false(Transform は RequireComponent の自動追加で存在するため AnimationComponent で見る)。
 	EXPECT_FALSE(HasComponentByTypeId(fixture.world, fixture.id,
-		TypeIdOf(TransformComponent::StaticTypeInfo())));
+		TypeIdOf(AnimationComponent::StaticTypeInfo())));
 	EXPECT_FALSE(HasComponentByTypeId(fixture.world, EntityId{}, typeId));
 
 	// 動的配列(Vector kind)フィールドは汎用転送不可。
@@ -149,4 +150,33 @@ TEST(ComponentFieldAccessTest, RejectsInvalidInputsDeterministically)
 	EXPECT_FALSE(ReadComponentField(fixture.world, fixture.id,
 		TypeIdOf(MeshComponent::StaticTypeInfo()), HashReflectedName(u8"_overrideMaterials"),
 		&value, sizeof(value)));
+}
+
+TEST(ComponentFieldAccessTest, RequireComponentAutoAddsTransform)
+{
+	// ZNCLASS(RequireComponent = TransformComponent) の自動追加: 素のエンティティへライトを足すと
+	// Transform が**先に**生える(基底 LightComponent の宣言が派生 PointLight へ継承される)。
+	FieldAccessWorld fixture{};
+	EXPECT_EQ(fixture.entity->FindComponentByType<TransformComponent>(), nullptr);
+
+	auto* light{ new PointLightComponent() };
+	fixture.entity->AddComponent(light);
+
+	TransformComponent* transform{ fixture.entity->FindComponentByType<TransformComponent>() };
+	ASSERT_NE(transform, nullptr);
+	// 追加順 = 要求 → 依存(観測者が light を同期する時点で sibling Transform が居る契約)。
+	EXPECT_LT(transform->GetComponentID().value, light->GetComponentID().value);
+
+	// 既に持っていれば重複追加しない。
+	auto* probe{ new ReflectionProbeComponent() };
+	fixture.entity->AddComponent(probe);
+	int transformCount{ 0 };
+	fixture.entity->ForEachComponent([&](EntityComponent& component)
+		{
+			if (component.GetTypeInfo().IsChildOf(TransformComponent::StaticTypeInfo()))
+			{
+				++transformCount;
+			}
+		});
+	EXPECT_EQ(transformCount, 1);
 }

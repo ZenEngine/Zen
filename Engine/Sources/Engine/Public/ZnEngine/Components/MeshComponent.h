@@ -6,7 +6,7 @@
 namespace zen
 {
 
-	ZNCLASS()
+	ZNCLASS(RequireComponent = TransformComponent)
 	class ZNENGINE_API MeshComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()

@@ -48,12 +48,17 @@ namespace ZenEditor.Core.Assets
                     return AssetCookResult.Fail($"ZenCookUiLayout failed ({DescribeCode(code)}).");
                 }
 
-                byte[] payload = File.ReadAllBytes(binaryPath);
+                // native cook が吐いたタグ付きバイナリを ZPRB(UiLayoutProduct)で包む(ロード時の version
+                // 照合=fail-loud)。IsProduct も明示する(旧: 欠落=source/product の区別が封筒に無かった)。
+                var product = new ZenEditor.Generated.Cpp.UiLayoutProductWriter();
+                product.Markup.AddRange(File.ReadAllBytes(binaryPath));
+                byte[] payload = product.Build();
                 var header = new AssetFileHeader
                 {
                     AssetId = source.AssetId,
                     AssetTypeId = source.AssetTypeId,
-                    SchemaVersion = (uint)asset.Version,
+                    SchemaVersion = ZenEditor.Generated.Cpp.UiLayoutProductWriter.ProductVersion,
+                    IsProduct = true,
                 };
 
                 string? directory = Path.GetDirectoryName(context.OutputPath);

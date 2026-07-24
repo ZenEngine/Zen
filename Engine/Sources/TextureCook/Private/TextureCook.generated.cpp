@@ -12,3 +12,10 @@ static_assert(offsetof(::zen::TextureProduct, mipCount) == 8, "product layout dr
 static_assert(offsetof(::zen::TextureProduct, format) == 12, "product layout drift: TextureProduct.format");
 static_assert(offsetof(::zen::TextureProduct, srgb) == 16, "product layout drift: TextureProduct.srgb");
 static_assert(offsetof(::zen::TextureProduct, pixelChunk) == 20, "product layout drift: TextureProduct.pixelChunk");
+
+static_assert(sizeof(::zen::TextureCubeProduct) == 16, "product layout drift: TextureCubeProduct");
+static_assert(alignof(::zen::TextureCubeProduct) == 4, "product layout drift: TextureCubeProduct");
+static_assert(offsetof(::zen::TextureCubeProduct, faceSize) == 0, "product layout drift: TextureCubeProduct.faceSize");
+static_assert(offsetof(::zen::TextureCubeProduct, mipCount) == 4, "product layout drift: TextureCubeProduct.mipCount");
+static_assert(offsetof(::zen::TextureCubeProduct, format) == 8, "product layout drift: TextureCubeProduct.format");
+static_assert(offsetof(::zen::TextureCubeProduct, pixelChunk) == 12, "product layout drift: TextureCubeProduct.pixelChunk");

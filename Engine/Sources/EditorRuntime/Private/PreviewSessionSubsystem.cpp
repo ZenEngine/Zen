@@ -1,0 +1,567 @@
+#include <ZnEditorRuntime/PreviewSessionSubsystem.h>
+#include <ZnEditorRuntime/PreviewViewportSession.h>
+#include <ZnEditorRuntime/EditorLinkMessages.h>              // MeshPreviewCollisionMsg(ZPRB 宣言)
+#include <ZnEditorRuntime/EditorLinkSubsystem.h>
+#include <ZnEditorRuntime/EditorRuntime.products.generated.h> // ProductTraits(バージョンハッシュ)
+
+#include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnRenderCore/RenderViewSettings.h>
+
+#include <ZnCore/Console/Console.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnCore/Logging/Log.h>
+#include <ZnCore/Misc/Paths.h> // Path.h(PathOps)込み
+#include <ZnCore/Strings/StringParse.h> // TryParse(コンソール引数パースの正典)
+
+#include <cstring>
+
+namespace zen
+{
+	namespace
+	{
+		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogPreviewSession, Info, All);
+
+		// コンソールコマンド(静的登録)からアクティブなサブシステムへ届けるための橋。
+		// Initialize/Deinitialize で張り替える(プロセスにエディタエンジンは 1 個)。
+		PreviewSessionSubsystem* g_activePreviewSubsystem{ nullptr };
+
+		// 数値パースは正典 TryParse(ZnCore/Strings/StringParse.h)。Guid は hex 2 分割で受ける。
+		[[nodiscard]] bool ParseHexU64(StringView text, uint64_t& outValue)
+		{
+			return TryParse(text, outValue, 16);
+		}
+
+		[[nodiscard]] bool ParseI32(StringView text, int32_t& outValue)
+		{
+			return TryParse(text, outValue);
+		}
+
+		zen::ConsoleCommand g_cmdPreviewOpen{
+			u8"preview.open",
+			u8"アセットプレビュー窓を開く(スタンドアロンデバッグ用。エディタは型付き要求を使う)",
+			[](Span<const StringView>)
+			{
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					(void)g_activePreviewSubsystem->Open(PreviewRequest{});
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdPreviewClose{
+			u8"preview.close",
+			u8"アセットプレビュー窓を閉じる(非表示。窓/スワップチェーンはプールへ返す)",
+			[](Span<const StringView>)
+			{
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					g_activePreviewSubsystem->Close(PreviewSessionId{ 0 }); // コンソール既定窓
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdAssetRegisterFile{
+			u8"asset.registerfile",
+			u8"アセットファイルをヘッダ Guid でパス登録する(スタンドアロンデバッグ用。表示はしない。"
+			u8"パスは空白なしの絶対パス)。 asset.registerfile <absolute-path>",
+			[](Span<const StringView> args)
+			{
+				if (args.size() < 1)
+				{
+					ZEN_LOG(LogPreviewSession, Warning, u8"[asset.registerfile] 引数不足。 asset.registerfile <absolute-path>");
+					return;
+				}
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					g_activePreviewSubsystem->RequestRegisterAssetFile(args[0]);
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdPreviewMeshFile{
+			u8"preview.meshfile",
+			u8"cooked StaticMesh(.znasset)を直接プレビュー表示する(スタンドアロンデバッグ用。"
+			u8"パスは空白なしの絶対パス)。 preview.meshfile <absolute-path>",
+			[](Span<const StringView> args)
+			{
+				if (args.size() < 1)
+				{
+					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.meshfile] 引数不足。 preview.meshfile <absolute-path>");
+					return;
+				}
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					g_activePreviewSubsystem->RequestOpenMeshFile(args[0]);
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdPreviewMesh{
+			u8"preview.mesh",
+			u8"StaticMesh をプレビュー表示する。 preview.mesh <guidLow-hex> <guidHigh-hex>",
+			[](Span<const StringView> args)
+			{
+				uint64_t low{ 0 };
+				uint64_t high{ 0 };
+				if (args.size() < 2 || !ParseHexU64(args[0], low) || !ParseHexU64(args[1], high))
+				{
+					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.mesh] 引数不足。 preview.mesh <guidLow-hex> <guidHigh-hex>");
+					return;
+				}
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					(void)g_activePreviewSubsystem->Open(PreviewRequest{ .assetGuid = Guid{ low, high } });
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdPreviewViewMode{
+			u8"preview.viewmode",
+			u8"プレビュー viewport の表示モード(ViewMode 値: 0=Lit 1=Unlit(未実装) 2=BaseColor "
+			u8"3=WorldNormal 4=Roughness 5=Metallic 6=Wireframe(未実装))。"
+			u8" preview.viewmode <mode> | preview.viewmode <sessionHex> <mode>(エディタ)",
+			[](Span<const StringView> args)
+			{
+				// 1 引数=スタンドアロン(session 0)、2 引数=エディタ(先頭 = 窓 sessionId hex)。
+				uint64_t sessionId{ 0 };
+				int32_t mode{ 0 };
+				const bool ok{ args.size() == 1 ? ParseI32(args[0], mode)
+					: (args.size() >= 2 && ParseHexU64(args[0], sessionId) && ParseI32(args[1], mode)) };
+				if (!ok || mode < 0 || mode > static_cast<int32_t>(ViewMode::Wireframe))
+				{
+					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.viewmode] 引数不正。 preview.viewmode [<sessionHex>] <0-6>");
+					return;
+				}
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					g_activePreviewSubsystem->RequestViewMode(sessionId, mode);
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdPreviewEnvAsset{
+			u8"preview.envasset",
+			u8"cooked TextureCube アセットをプレビューの環境ソースにする(要パス登録)。"
+			u8" preview.envasset <guidLow> <guidHigh> | preview.envasset <sessionHex> <guidLow> <guidHigh>",
+			[](Span<const StringView> args)
+			{
+				uint64_t sessionId{ 0 };
+				uint64_t low{ 0 };
+				uint64_t high{ 0 };
+				const bool ok{ args.size() == 2 ? (ParseHexU64(args[0], low) && ParseHexU64(args[1], high))
+					: (args.size() >= 3 && ParseHexU64(args[0], sessionId)
+						&& ParseHexU64(args[1], low) && ParseHexU64(args[2], high)) };
+				if (!ok)
+				{
+					ZEN_LOG(LogPreviewSession, Warning,
+						u8"[preview.envasset] 引数不足。 preview.envasset [<sessionHex>] <guidLow> <guidHigh>");
+					return;
+				}
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					g_activePreviewSubsystem->RequestEnvironmentAsset(sessionId, Guid{ low, high });
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdPreviewCollision{
+			u8"preview.collision",
+			u8"プレビュー中メッシュの内包コリジョン(凸包/トライメッシュ)をワイヤ表示: 0=Off 1=On。"
+			u8" preview.collision <0|1> | preview.collision <sessionHex> <0|1>(エディタ)",
+			[](Span<const StringView> args)
+			{
+				uint64_t sessionId{ 0 };
+				int32_t visible{ 1 };
+				const bool ok{ args.size() == 1 ? ParseI32(args[0], visible)
+					: (args.size() >= 2 && ParseHexU64(args[0], sessionId) && ParseI32(args[1], visible)) };
+				if (!ok)
+				{
+					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.collision] 引数不正。 preview.collision [<sessionHex>] <0|1>");
+					return;
+				}
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					g_activePreviewSubsystem->RequestCollisionVisible(sessionId, visible != 0);
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdPreviewEnv{
+			u8"preview.env",
+			u8"プレビューの HDR 環境表示(既定 = 同梱 DefaultEnvironment.cooked.znasset): 0=Off(手続きスカイ) 1=On。"
+			u8" preview.env <0|1> | preview.env <sessionHex> <0|1>(エディタ)",
+			[](Span<const StringView> args)
+			{
+				uint64_t sessionId{ 0 };
+				int32_t enabled{ 1 };
+				const bool ok{ args.size() == 1 ? ParseI32(args[0], enabled)
+					: (args.size() >= 2 && ParseHexU64(args[0], sessionId) && ParseI32(args[1], enabled)) };
+				if (!ok)
+				{
+					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.env] 引数不正。 preview.env [<sessionHex>] <0|1>");
+					return;
+				}
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					g_activePreviewSubsystem->RequestEnvironmentEnabled(sessionId, enabled != 0);
+				}
+			}
+		};
+	}
+
+	PreviewSessionSubsystem::PreviewSessionSubsystem(EditorEngine& editor, RenderSystem& renderSystem,
+		ResourceManager& resources, ViewportContextRegistry& viewports, TickScheduler& tickScheduler)
+		: EditorSubsystem{ editor }
+		, _renderSystem{ renderSystem }
+		, _resources{ resources }
+		, _viewports{ viewports }
+		, _tickScheduler{ tickScheduler }
+	{
+	}
+
+	PreviewSessionSubsystem::~PreviewSessionSubsystem() = default;
+
+	void PreviewSessionSubsystem::DeclareDependencies(EditorSubsystemDependencyBuilder& builder) const
+	{
+		builder.Required<EditorLinkSubsystem>(); // MeshPreviewReady の送信先
+	}
+
+	void PreviewSessionSubsystem::Initialize(EditorSubsystemCollection& collection)
+	{
+		_link = &collection.GetRequired<EditorLinkSubsystem>();
+		g_activePreviewSubsystem = this;
+
+		// エディタ発のプレビュー要求は**自分で**受け取る(dispatcher へ登録。中央 switch や
+		// 他サブシステムからの中継は無い = メッセージ追加はこのファイルだけで閉じる)。
+		// 適用は既存の _ops キュー経由(受信はフレーム途中に来るため、実適用は FrameBegin)。
+		EditorMessageDispatcher& messages{ _link->Messages() };
+		messages.Register<OpenMeshPreviewMsg>([this](const OpenMeshPreviewMsg& msg, const ProductBlobView&)
+			{
+				(void)Open(PreviewRequest{
+					.assetGuid = msg.assetGuid, .requestId = msg.requestId, .sessionId = msg.sessionId });
+			});
+		messages.Register<CloseMeshPreviewMsg>([this](const CloseMeshPreviewMsg& msg, const ProductBlobView&)
+			{
+				Close(msg.sessionId);
+			});
+		messages.Register<MeshPreviewCollisionMsg>(
+			[this](const MeshPreviewCollisionMsg& msg, const ProductBlobView& view)
+			{
+				const Span<const float> points{ view.Resolve(msg.pointsXyz) };
+				const Span<const uint32_t> hullPointCounts{ view.Resolve(msg.hullPointCounts) };
+				const Span<const uint32_t> indices{ view.Resolve(msg.indices) };
+				const Span<const uint32_t> hullIndexCounts{ view.Resolve(msg.hullIndexCounts) };
+				RequestCollisionOverride(msg.sessionId,
+					std::vector<float>{ points.begin(), points.end() },
+					std::vector<uint32_t>{ hullPointCounts.begin(), hullPointCounts.end() },
+					std::vector<uint32_t>{ indices.begin(), indices.end() },
+					std::vector<uint32_t>{ hullIndexCounts.begin(), hullIndexCounts.end() });
+			});
+
+		// FrameBegin: 要求適用(コンソールは SceneSync ポンプ中や ImGui 構築中=描画中に実行されるため、
+		// その場で窓の生成/破棄をしない — pending をフレーム冒頭で適用する)。
+		_processTick.BindLambda([this](const TickInfo&) { ProcessRequests(); });
+		_processTick.SetGroup(TickGroup::FrameBegin);
+		_processTick.SetDebugName(u8"Preview.ProcessRequests");
+		_tickScheduler.Register(_processTick);
+
+		// PreRender: カメラ更新+ロード完了反映+全面 1 item の発行(描画=UiApplication::Tick より前)。
+		_drawTick.BindLambda([this](const TickInfo& tick) { UpdateAndDraw(tick.deltaSeconds); });
+		_drawTick.SetGroup(TickGroup::PreRender);
+		_drawTick.SetDebugName(u8"Preview.UpdateAndDraw");
+		_tickScheduler.Register(_drawTick);
+
+		// PostRender: プレビュー World の retire 前進(非表示中も安全)。
+		_endFrameTick.BindLambda([this](const TickInfo&) { EndFrame(); });
+		_endFrameTick.SetGroup(TickGroup::PostRender);
+		_endFrameTick.SetDebugName(u8"Preview.EndFrame");
+		_tickScheduler.Register(_endFrameTick);
+	}
+
+	void PreviewSessionSubsystem::Deinitialize()
+	{
+		if (_link != nullptr)
+		{
+			// 自分の寿命が尽きたら配送表からも外す(dangling ハンドラを残さない)。
+			_link->Messages().Unregister<OpenMeshPreviewMsg>();
+			_link->Messages().Unregister<CloseMeshPreviewMsg>();
+			_link->Messages().Unregister<MeshPreviewCollisionMsg>();
+		}
+		_tickScheduler.Unregister(_endFrameTick);
+		_tickScheduler.Unregister(_drawTick);
+		_tickScheduler.Unregister(_processTick);
+		g_activePreviewSubsystem = nullptr;
+		// UiApplication 破棄前に全窓の listener(生ポインタ)を外す。窓の実体は UiApplication::Shutdown が
+		// 畳み、GPU 実体は rhi の遅延解放(フェンス完了待ち)に乗る。
+		for (const std::unique_ptr<PreviewViewportSession>& session : _sessionPool)
+		{
+			session->DetachInput();
+		}
+		_active.clear();
+		_free.clear();
+		_sessionPool.clear();
+		_link = nullptr;
+	}
+
+	PreviewSessionId PreviewSessionSubsystem::Open(const PreviewRequest& request)
+	{
+		_ops.push_back(PendingOp{ .kind = OpKind::Open, .sessionId = request.sessionId,
+			.guid = request.assetGuid, .requestId = request.requestId });
+		return request.sessionId;
+	}
+
+	void PreviewSessionSubsystem::Close(const PreviewSessionId sessionId)
+	{
+		_ops.push_back(PendingOp{ .kind = OpKind::Close, .sessionId = sessionId });
+	}
+
+	PreviewViewportSession* PreviewSessionSubsystem::Find(const PreviewSessionId sessionId) noexcept
+	{
+		const auto it{ _active.find(sessionId) };
+		return it != _active.end() ? it->second : nullptr;
+	}
+
+	void PreviewSessionSubsystem::RequestViewMode(const uint64_t sessionId, const int32_t viewMode)
+	{
+		_ops.push_back(PendingOp{ .kind = OpKind::ViewMode, .sessionId = sessionId, .value = viewMode });
+	}
+
+	void PreviewSessionSubsystem::RequestEnvironmentEnabled(const uint64_t sessionId, const bool enabled)
+	{
+		_ops.push_back(PendingOp{ .kind = OpKind::EnvEnabled, .sessionId = sessionId, .value = enabled ? 1 : 0 });
+	}
+
+	void PreviewSessionSubsystem::RequestCollisionVisible(const uint64_t sessionId, const bool visible)
+	{
+		_ops.push_back(PendingOp{ .kind = OpKind::CollisionVisible, .sessionId = sessionId, .value = visible ? 1 : 0 });
+	}
+
+	void PreviewSessionSubsystem::RequestCollisionOverride(const uint64_t sessionId,
+		std::vector<float> pointsXyz, std::vector<uint32_t> hullPointCounts,
+		std::vector<uint32_t> indices, std::vector<uint32_t> hullIndexCounts)
+	{
+		_ops.push_back(PendingOp{ .kind = OpKind::CollisionOverride, .sessionId = sessionId,
+			.pointsXyz = std::move(pointsXyz), .hullPointCounts = std::move(hullPointCounts),
+			.indices = std::move(indices), .hullIndexCounts = std::move(hullIndexCounts) });
+	}
+
+	PreviewSessionSubsystem* PreviewSessionSubsystem::GetActive() noexcept
+	{
+		return g_activePreviewSubsystem;
+	}
+
+	void PreviewSessionSubsystem::NotifyAssetReloaded(const Guid& guid)
+	{
+		for (const auto& [sessionId, session] : _active)
+		{
+			if (session->IsShowingMesh(guid))
+			{
+				session->RefreshMesh();
+			}
+		}
+	}
+
+	void PreviewSessionSubsystem::RequestEnvironmentAsset(const uint64_t sessionId, const Guid& cubeGuid)
+	{
+		_ops.push_back(PendingOp{ .kind = OpKind::EnvAsset, .sessionId = sessionId, .guid = cubeGuid });
+	}
+
+	void PreviewSessionSubsystem::RequestOpenMeshFile(const StringView absolutePath)
+	{
+		_ops.push_back(PendingOp{ .kind = OpKind::MeshFile, .path = String{ absolutePath } });
+	}
+
+	void PreviewSessionSubsystem::RequestRegisterAssetFile(const StringView absolutePath)
+	{
+		_pendingRegisterFiles.emplace_back(absolutePath);
+	}
+
+	AssetId PreviewSessionSubsystem::EnsureDefaultEnvironment()
+	{
+		if (!_defaultEnvironmentResolved)
+		{
+			_defaultEnvironmentResolved = true;
+			// 既定環境 = エンジン同梱の cooked TextureCube .znasset(GUID 固定)。無ければ手続きスカイ。
+			const Path cookedPath{ PathOps::Combine(Paths::EngineDirectory(),
+				u8"Content/Preview/DefaultEnvironment.cooked.znasset") };
+			_defaultEnvironmentCube = _resources.RegisterAssetFile(cookedPath.c_str());
+			if (!_defaultEnvironmentCube.IsValid())
+			{
+				ZEN_LOG(LogPreviewSession, Info,
+					u8"既定環境アセットなし({Path})— 手続きスカイを使用します", cookedPath.GetData());
+			}
+		}
+		return _defaultEnvironmentCube;
+	}
+
+	PreviewViewportSession& PreviewSessionSubsystem::AcquireSession(const uint64_t sessionId)
+	{
+		if (const auto it{ _active.find(sessionId) }; it != _active.end())
+		{
+			return *it->second; // 同一 sessionId は既存窓を再利用
+		}
+		PreviewViewportSession* session{ nullptr };
+		if (!_free.empty())
+		{
+			session = _free.back(); // 閉じた窓(hidden)を再利用=窓数を同時最大で頭打ちに
+			_free.pop_back();
+		}
+		else
+		{
+			_sessionPool.push_back(
+				std::make_unique<PreviewViewportSession>(_renderSystem, _resources, _viewports));
+			session = _sessionPool.back().get();
+		}
+		_active.emplace(sessionId, session);
+		return *session;
+	}
+
+	void PreviewSessionSubsystem::ReleaseSession(const uint64_t sessionId)
+	{
+		const auto it{ _active.find(sessionId) };
+		if (it == _active.end())
+		{
+			return;
+		}
+		it->second->Hide();       // 非表示=描画/Present から外れる(窓/swapchain はプールで生存)
+		_free.push_back(it->second);
+		_active.erase(it);
+	}
+
+	void PreviewSessionSubsystem::ProcessRequests()
+	{
+		// asset.registerfile の保留分(スタンドアロンデバッグ: 依存アセットの事前登録)。
+		if (!_pendingRegisterFiles.empty())
+		{
+			for (const String& path : _pendingRegisterFiles)
+			{
+				const AssetId registered{ _resources.RegisterAssetFile(path.c_str()) };
+				if (!registered.IsValid())
+				{
+					ZEN_LOG(LogPreviewSession, Warning, u8"[asset.registerfile] 登録に失敗しました(非 ZNAS/読めない): {Path}",
+						path.GetData());
+				}
+			}
+			_pendingRegisterFiles.clear();
+		}
+
+		// ×ボタン(WM_CLOSE)= スタンドアロン窓のクローズ。埋め込み窓はエディタ側が閉じる(× は無い)。
+		for (const auto& [sessionId, session] : _active)
+		{
+			if (session->ConsumeWindowCloseRequest())
+			{
+				_ops.push_back(PendingOp{ .kind = OpKind::Close, .sessionId = sessionId });
+			}
+		}
+
+		// 保留操作を順に適用する(到着順=エディタの Open→envasset 等の依存順を保つ)。
+		// ここで _ops へ追加されうる(× クローズ)ので index 走査。
+		for (size_t i{ 0 }; i < _ops.size(); ++i)
+		{
+			PendingOp op{ std::move(_ops[i]) };
+			switch (op.kind)
+			{
+			case OpKind::Close:
+			{
+				ReleaseSession(op.sessionId);
+				break;
+			}
+			case OpKind::MeshFile:
+			{
+				// パス直指定(スタンドアロンデバッグ): 登録の裏口で Guid 化して session 0 の Open へ。
+				const AssetId registered{ _resources.RegisterAssetFile(op.path.c_str()) };
+				if (!registered.IsValid())
+				{
+					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.meshfile] 登録に失敗しました(非 ZNAS/読めない)");
+					break;
+				}
+				_ops.push_back(PendingOp{ .kind = OpKind::Open, .sessionId = 0, .guid = registered.value });
+				break;
+			}
+			case OpKind::Open:
+			{
+				PreviewViewportSession& session{ AcquireSession(op.sessionId) };
+				session.EnsureWindowOpen();
+				// 再利用窓は前回の表示状態を持つので既定へ戻す(エディタの新規窓の初期 UI と一致させる)。
+				session.SetViewMode(ViewMode::Lit);
+				session.SetEnvironmentEnabled(true);
+				// 新規/再利用の窓に既定環境を適用(project の envasset op が後続なら上書きされる)。
+				if (const AssetId defaultEnv{ EnsureDefaultEnvironment() }; defaultEnv.IsValid())
+				{
+					session.ShowEnvironmentCube(defaultEnv.value);
+				}
+				if (op.guid.IsValid())
+				{
+					const uint64_t requestId{ op.requestId != 0 ? op.requestId : ++_requestCounter };
+					session.ShowStaticMesh(op.guid, requestId);
+				}
+				// エディタへの準備完了通知(窓の割当/再表示のたび=エディタが再埋め込みできる)。
+				if (_link != nullptr)
+				{
+					_link->SendMeshPreviewReady(op.sessionId, session.WindowHandle());
+				}
+				break;
+			}
+			case OpKind::ViewMode:
+			{
+				if (PreviewViewportSession* session{ Find(op.sessionId) })
+				{
+					session->SetViewMode(static_cast<ViewMode>(op.value));
+				}
+				break;
+			}
+			case OpKind::EnvEnabled:
+			{
+				if (PreviewViewportSession* session{ Find(op.sessionId) })
+				{
+					session->SetEnvironmentEnabled(op.value != 0);
+				}
+				break;
+			}
+			case OpKind::EnvAsset:
+			{
+				if (PreviewViewportSession* session{ Find(op.sessionId) })
+				{
+					session->ShowEnvironmentCube(op.guid);
+				}
+				break;
+			}
+			case OpKind::CollisionVisible:
+			{
+				if (PreviewViewportSession* session{ Find(op.sessionId) })
+				{
+					session->SetCollisionVisible(op.value != 0);
+				}
+				break;
+			}
+			case OpKind::CollisionOverride:
+			{
+				if (PreviewViewportSession* session{ Find(op.sessionId) })
+				{
+					session->SetCollisionOverride(std::move(op.pointsXyz), std::move(op.hullPointCounts),
+						std::move(op.indices), std::move(op.hullIndexCounts));
+				}
+				break;
+			}
+			}
+		}
+		_ops.clear();
+	}
+
+	void PreviewSessionSubsystem::UpdateAndDraw(const float deltaSeconds)
+	{
+		// 全窓(可視のみ内部で描画。hidden はプールで待機)。
+		for (const std::unique_ptr<PreviewViewportSession>& session : _sessionPool)
+		{
+			session->UpdateAndDraw(deltaSeconds);
+		}
+	}
+
+	void PreviewSessionSubsystem::EndFrame()
+	{
+		for (const std::unique_ptr<PreviewViewportSession>& session : _sessionPool)
+		{
+			session->EndFrame();
+		}
+	}
+}

@@ -2,6 +2,7 @@ using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
 using ZenEditor.Extensibility;
+using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
 
 namespace ZenEditor.App.Plugins.Contributions
@@ -86,6 +87,19 @@ namespace ZenEditor.App.Plugins.Contributions
             };
             if (component != null)
             {
+                // schema の requires(C++ ZNCLASS(RequireComponent))を文書側でも解決する
+                // (エディタの真実は EntityDocument——ランタイム World の自動追加だけでは文書に残らない)。
+                // 依存を先に追加=文書の並びも 要求 → 依存 になる。
+                foreach (ZnClass required in _factory.RequiredComponentClasses(component.Type))
+                {
+                    if (_factory.DerivesFrom(component.Type, required.Name)
+                        || _factory.CreateComponent(required.Name) is not { } dependency)
+                    {
+                        continue; // 主コンポーネント自身が満たす(多相一致)/未知型
+                    }
+                    dependency.Id = doc.AllocateComponentId();
+                    entity.AddComponent(dependency);
+                }
                 component.Id = doc.AllocateComponentId();
                 entity.AddComponent(component);
                 entity.ActiveComponent = component;

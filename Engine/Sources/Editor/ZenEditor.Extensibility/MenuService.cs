@@ -175,6 +175,7 @@ namespace ZenEditor.Extensibility
                     Icon = entry.Icon,
                     IsEnabled = true,
                     Command = new InlineMenuCommand(entry.Execute, context),
+                    IsChecked = entry.IsChecked?.Invoke(context),
                 };
             }
 
@@ -197,6 +198,7 @@ namespace ZenEditor.Extensibility
                 Icon = entry.Icon ?? cmd?.Icon,
                 IsEnabled = enabled,
                 Command = command,
+                IsChecked = entry.IsChecked?.Invoke(context),
                 InputGesture = entry.CommandId != null ? _keymap.PrimaryChord(entry.CommandId) : null,
             };
         }

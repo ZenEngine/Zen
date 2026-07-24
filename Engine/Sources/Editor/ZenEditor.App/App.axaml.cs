@@ -74,16 +74,11 @@ namespace ZenEditor.App
             EditorUI.Keymap = _services.GetRequiredService<IKeymap>();
             EditorUI.ContextKeys = _services.GetRequiredService<IContextKeyService>();
 
-            // 5. ランタイム IPC(生 TCP)を開始。ランタイムが接続し Hello を送ると Output Log に出る。
+            // 5. ランタイム IPC(生 TCP)を開始。接続の成立そのものがハンドシェイク(Hello 便は廃止)。
             _channel = _services.GetRequiredService<RuntimeChannel>();
             ILogService log = _services.GetRequiredService<ILogService>();
             _channel.RuntimeConnected += () =>
-                log.Log(LogLevel.Info, "Runtime connected (raw TCP).", "IPC", "Runtime");
-            _channel.HelloReceived += text =>
-            {
-                log.Log(LogLevel.Info, $"Hello from runtime: {text}", "IPC", "Runtime");
-                _ = _channel.SendHelloAsync("hello world from editor");
-            };
+                log.Log(LogLevel.Info, "Runtime connected (raw TCP).", "LogIpc", "Runtime");
             // ランタイムのログを Output Log へマージする(Source="Runtime"・カテゴリ/重大度はランタイム由来)。
             _channel.LogReceived += entry =>
                 log.Log(MapRuntimeVerbosity(entry.Verbosity), entry.Message, entry.Category, "Runtime");
@@ -127,6 +122,9 @@ namespace ZenEditor.App
                     viewport.ExePath = Viewport.RuntimeLocator.ResolveRuntimeExe(runtimeSettings);
                     // 起動引数(例: --attachPIX)はユーザー設定(Runtime)から。次回起動から有効。
                     string runtimeArguments = runtimeSettings.RuntimeArguments;
+                    // 埋め込みビューポート起動の印。ランタイムは窓を画面外に生成し、SetParent される前に
+                    // トップレベルとして一瞬既定位置に現れる「フラッシュ」を防ぐ(発見・埋め込みは可視で成立)。
+                    runtimeArguments = $"{runtimeArguments} --embedded";
                     // プロジェクトルートをランタイムへ渡す(ランタイムが SetProjectDirectory → 出力が
                     // {Project}/Saved に揃う。RenderGraph ダンプ/スクショの保存先がエディタと一致)。
                     // (引用しない: ランタイムの CommandLine は引用符を剥がさない。空白入りパスは非対応)
@@ -146,7 +144,7 @@ namespace ZenEditor.App
                 }
                 catch (Exception ex)
                 {
-                    log.Log(LogLevel.Error, ex.Message, "Runtime", "Editor");
+                    log.Log(LogLevel.Error, ex.Message, "LogRuntime", "Editor");
                 }
             }
 
@@ -155,24 +153,18 @@ namespace ZenEditor.App
                 // 6. シェル ViewModel 構築（ドック/ビューポートを含む）
                 var mainViewModel = _services.GetRequiredService<MainWindowViewModel>();
 
-                // アセットプレビュー(StaticMesh ダブルクリック)は独立ウィンドウで開く(1 枚共有・
-                // 閉じたら作り直し)。サービスはシェルを知らない=composition root で結ぶ。
+                // アセットプレビュー(StaticMesh ダブルクリック)は **メッシュごとに独立ウィンドウ**で開く
+                // (UE 流。同アセット再クリックは前面化)。サービスはシェル(Views)を知らない=ここで結ぶ。
                 {
                     var meshPreview = _services.GetRequiredService<Viewport.MeshPreviewService>();
-                    var meshPreviewVm = _services.GetRequiredService<ViewModels.MeshPreviewViewModel>();
-                    Views.MeshPreviewWindow? previewWindow = null;
-                    meshPreview.ActivateTab = () =>
+                    meshPreview.WindowFactory = sessionId =>
                     {
-                        if (previewWindow == null)
-                        {
-                            previewWindow = new Views.MeshPreviewWindow { DataContext = meshPreviewVm };
-                            previewWindow.Closed += (_, _) => previewWindow = null;
-                            previewWindow.Show();
-                        }
-                        else
-                        {
-                            previewWindow.Activate();
-                        }
+                        var vm = _services.GetRequiredService<ViewModels.MeshPreviewViewModel>();
+                        vm.SessionId = sessionId;
+                        var window = new Views.MeshPreviewWindow { DataContext = vm };
+                        var shell = new Views.MeshPreviewWindowShell(sessionId, window);
+                        window.Show();
+                        return (vm, shell);
                     };
                 }
 
@@ -200,6 +192,11 @@ namespace ZenEditor.App
                 _services.GetRequiredService<IUndoService>().Changed += mainWindow.RebuildMenu;
 
                 desktop.MainWindow = mainWindow;
+                // メインウィンドウ 1 枚のアプリ: メインを閉じたら常に終了する(既定の OnLastWindowClose だと
+                // アセットプレビュー窓が開いている間はメインを閉じてもプロセスが残り、埋め込みランタイム
+                // (kill-on-close Job)も道連れに落ちない=exe が終了しないバグになる)。終了時に残る
+                // プレビュー窓は Avalonia が自動で閉じる。
+                desktop.ShutdownMode = Avalonia.Controls.ShutdownMode.OnMainWindowClose;
                 desktop.Exit += OnExit;
             }
 

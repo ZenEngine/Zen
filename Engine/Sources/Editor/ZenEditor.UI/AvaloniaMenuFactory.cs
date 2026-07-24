@@ -25,6 +25,13 @@ namespace ZenEditor.UI
                     IsEnabled = node.IsEnabled,
                 };
 
+                // チェック可能項目(トグル)。状態の真実はコマンド側=クリックで実行→メニュー再構築で反映。
+                if (node.IsChecked is { } isChecked)
+                {
+                    item.ToggleType = MenuItemToggleType.CheckBox;
+                    item.IsChecked = isChecked;
+                }
+
                 // ショートカット表示（右寄せ）。発火はしない=表示専用。実発火は InputManager に集約。
                 if (node.InputGesture is { } chord)
                 {

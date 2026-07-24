@@ -10,7 +10,7 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 6; // v6: スクリプトプロファイリング(Tracy ゾーン+stats)追加
+    public const int Version = 8; // v8: GetComponentTypeIds(統一 GetComponents 列挙)
 }
 
 /// <summary>毎フレーム native から一括で渡されるフレーム文脈(時間+入力スナップショット)。C++ 側と一致。</summary>
@@ -24,7 +24,7 @@ internal unsafe struct FrameContext
     public float MouseY;
     public float WheelDelta;
     public uint MouseButtons; // bit = MouseButton の値
-    public fixed byte Keys[32]; // 256bit キー状態(index = ZKey の値)
+    public fixed byte Keys[32]; // 256bit キー状態(index = Key の値)
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -59,6 +59,8 @@ internal unsafe struct NativeApiTable
     public delegate* unmanaged<int> IsProfilerActive;
     public delegate* unmanaged<byte*, int, void> ProfileScriptBegin;
     public delegate* unmanaged<void> ProfileScriptEnd;
+    // 統一 GetComponents(): エンティティの全コンポーネントの実型 TypeId を列挙(戻り値=実個数)。
+    public delegate* unmanaged<ulong, uint*, int, int> GetComponentTypeIds;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -77,6 +79,14 @@ internal unsafe struct ManagedApiTable
     public delegate* unmanaged<void> Shutdown;
     public delegate* unmanaged<void> DumpTasks; // 未完了 ZnTask の一覧ログ(コンソール script.tasks)
     public delegate* unmanaged<void> DumpStats; // スクリプト処理負荷の集計ログ+リセット(script.stats)
+    // 二世界 PIE(item 2): editor id → game id の対応表で managed インスタンスを移送する。
+    // ScriptComponent は型名アンカーのみで値を持たず、真実は managed の ScriptRecord.Fields(保持済み blob)。
+    // よって export 不要=退避 blob から game id で再生成する。native 側が各段の間で active world を切替えるため
+    // (editor detach=editor world / game attach=game world)、4 フェーズに分けて世界切替を挟む。
+    public delegate* unmanaged<ulong*, int, void> DetachEditorInstances;     // (editorIds, count) 退避+detach
+    public delegate* unmanaged<ulong*, ulong*, int, void> AttachGameInstances; // (editorIds, gameIds, count)
+    public delegate* unmanaged<void> DetachGameInstances;                    // game クローンを破棄
+    public delegate* unmanaged<void> RestoreEditorInstances;                 // editor を退避 blob から復元
 }
 
 /// <summary>native 関数表の保持と、managed から使いやすい形のラッパ。</summary>
@@ -140,6 +150,15 @@ internal static unsafe class Native
 
     internal static bool SetResourceRef(ulong entityId, uint componentTypeId, uint fieldId, in ResourceRef value)
         => Api.ComponentSetResourceRef(entityId, componentTypeId, fieldId, value.Low, value.High) != 0;
+
+    /// <summary>エンティティの全コンポーネントの実型 TypeId を列挙する(戻り値=実個数。バッファ超過分は書かれない)。</summary>
+    internal static int GetComponentTypeIds(ulong entityId, Span<uint> outTypeIds)
+    {
+        fixed (uint* p = outTypeIds)
+        {
+            return Api.GetComponentTypeIds(entityId, p, outTypeIds.Length);
+        }
+    }
 
     /// <summary>per-script プロファイルゾーン開始(alloc-free。呼び出し側が IsProfilerActive をキャッシュ済み)。</summary>
     internal static void ProfileScriptBegin(string name)

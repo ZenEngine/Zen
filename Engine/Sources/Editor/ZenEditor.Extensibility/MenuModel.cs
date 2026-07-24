@@ -46,6 +46,12 @@ namespace ZenEditor.Extensibility
 
         /// <summary>項目自体の表示可否（配置レベルの絞り込み。コマンドの CanExecute とは別）。</summary>
         public System.Func<CommandContext, bool>? IsVisible { get; init; }
+
+        /// <summary>
+        /// チェック可能項目の現在値(トグルメニュー用)。非 null にすると UI がチェックボックス表示になる。
+        /// 実行(コマンド)側がトグルを行い、メニュー再構築で表示へ反映される(状態の真実はコマンド側)。
+        /// </summary>
+        public System.Func<CommandContext, bool>? IsChecked { get; init; }
     }
 
     /// <summary>ビルド済みメニュー（UI が描画に使う中立表現）。</summary>
@@ -56,6 +62,9 @@ namespace ZenEditor.Extensibility
         public bool IsSeparator { get; init; }
         public bool IsEnabled { get; init; } = true;
         public ICommand? Command { get; init; }
+
+        /// <summary>チェック可能項目の現在値(null = 非チェック項目=通常表示)。</summary>
+        public bool? IsChecked { get; init; }
 
         /// <summary>ショートカット表示（中立 chord）。UI 層が KeyGesture へ変換して右寄せ表示する。</summary>
         public KeyChord? InputGesture { get; init; }

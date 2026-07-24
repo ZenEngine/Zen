@@ -2,6 +2,7 @@
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Entity/EntityId.h>
 #include <ZnEngine/Entity/WorldObserver.h>
+#include <ZnEngine/Entity/WorldSubsystem.h> // 基底(per-world サブシステム)
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Reflection/TypeInfo.h> // ZEN_REFLECT_BODY(WorldSubsystem の型キー)
 #include <ZnCore/Strings/String.h>
@@ -21,7 +22,7 @@ namespace zen
 	* さらに <see cref="WorldObserver"/> でもある(実装が World を購読=ScriptComponent の直接
 	* AddComponent/DestroyComponent や World::DestroyEntity でも managed インスタンスが追従する)。
 	*/
-	class ZNENGINE_API ScriptComponentSink : public WorldObserver
+	class ZNENGINE_API ScriptComponentSink : public WorldSubsystem, public WorldObserver
 	{
 		ZEN_REFLECT_BODY() // WorldSubsystem の型キー(StaticTypeInfo)。ZNCLASS ではないため登録は手書き(cpp)
 	public:
@@ -40,5 +41,9 @@ namespace zen
 		virtual void OnScriptDetached(EntityId entity, StringView typeName) = 0;
 
 		// エンティティ破棄・アンカーの追加/削除は WorldObserver(基底)の通知で追従する。
+
+	protected:
+		// 具象(ScriptHostSink 等)が World& を基底へ渡す(WorldSubsystem 契約)。
+		explicit ScriptComponentSink(World& world) : WorldSubsystem{ world } {}
 	};
 }

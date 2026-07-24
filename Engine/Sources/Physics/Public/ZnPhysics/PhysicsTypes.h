@@ -31,11 +31,15 @@ namespace zen
 		Box = 0,
 		Sphere,
 		Capsule,
+		ConvexHull, // 凸包(複数可=複合形状)。動的ボディ可
+		Mesh,       // トライメッシュ。静的ボディ専用(Jolt 制約)
 	};
 
 	/**
-	* 衝突形状の記述(MVP はプリミティブ3種。凸包/メッシュは cook 経路で後日)。
-	* 寸法はワールドスケール適用済みの値を渡すこと(形状はスケールを持たない)。
+	* 衝突形状の記述。
+	* - プリミティブ3種: 寸法はワールドスケール適用済みの値を渡す(形状はスケールを持たない)。
+	* - ConvexHull/Mesh: 頂点データは**非所有ビュー**(CreateBody 中に Jolt 側へコピーされる。
+	*   呼び出し後の保持は不要)。スケールは `scale` に渡す(内部で ScaledShape 適用)。
 	*/
 	struct PhysicsShapeDesc final
 	{
@@ -43,6 +47,22 @@ namespace zen
 		Vector3f halfExtents{ 0.5f, 0.5f, 0.5f }; // Box: 半辺長
 		float radius{ 0.5f };                     // Sphere/Capsule
 		float halfHeight{ 0.5f };                 // Capsule: 円柱部の半分の高さ(全高 = 2*(halfHeight+radius))
+
+		// ConvexHull: 全ハルを連結した点列 / Mesh: 頂点位置
+		const Vector3f* points{ nullptr };
+		uint32_t pointCount{ 0 };
+
+		// Mesh のみ: 三角形リスト(3 の倍数・points への index)
+		const uint32_t* indices{ nullptr };
+		uint32_t indexCount{ 0 };
+
+		// ConvexHull のみ: ハル i の点範囲 = points[hullOffsets[i] .. hullOffsets[i+1])(要素数 hullCount+1)。
+		// nullptr = 点列全体で単一ハル。2 個以上は静的複合形状に詰める。
+		const uint32_t* hullOffsets{ nullptr };
+		uint32_t hullCount{ 0 };
+
+		// ConvexHull/Mesh のみ: ワールドスケール(非均一可)。プリミティブは従来どおり寸法へ焼き込み。
+		Vector3f scale{ 1.0f, 1.0f, 1.0f };
 	};
 
 	/** 剛体の生成記述。 */

@@ -1,16 +1,12 @@
 #include <ZnRenderCore/DebugDraw.h>
 #include <ZnCore/Math/Matrix44.h>
+#include <ZnCore/Math/MathUtility.h>
 #include <ZnCore/Math/Quaternion.h>
 #include <cmath>
 #include <cstring>
 
 namespace zen
 {
-	namespace
-	{
-		constexpr float kPi{ 3.14159265358979323846f };
-	}
-
 	DebugDrawQueue& DebugDrawQueue::Get() noexcept
 	{
 		static DebugDrawQueue instance{};
@@ -20,7 +16,7 @@ namespace zen
 	void DebugDrawQueue::Line(const Vector3f& a, const Vector3f& b, const LinearColor& color,
 		float duration, bool depthTest)
 	{
-		_segments.Add(DebugLineSegment{ a, b, color, duration, depthTest });
+		_segments.Add(DebugLineSegment{ a, b, color, duration, depthTest, _activeChannel });
 	}
 
 	void DebugDrawQueue::Sphere(const Vector3f& center, float radius, const LinearColor& color,
@@ -31,7 +27,7 @@ namespace zen
 			segments = 4;
 		}
 		// 3 つの大円(XY / YZ / XZ 平面)。各円は segments 本の線分。
-		const float step{ 2.0f * kPi / static_cast<float>(segments) };
+		const float step{ 2.0f * Math::Pi / static_cast<float>(segments) };
 		for (uint32_t i{ 0 }; i < segments; ++i)
 		{
 			const float t0{ static_cast<float>(i) * step };

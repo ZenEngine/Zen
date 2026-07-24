@@ -70,21 +70,28 @@ namespace zen
 	}
 
 	RGTextureHandle DebugDrawPass::AddPass(RenderGraph& graph, RGTextureHandle ldrColor,
-		RGTextureHandle sceneDepth, RenderView& view)
+		RGTextureHandle sceneDepth, RenderView& view, const uint64_t viewChannel)
 	{
 		const TArray<DebugLineSegment>& segments{ DebugDrawQueue::Get().Segments() };
-		if (segments.IsEmpty())
+		// このビューに属する線分だけ数える(channel 0 = 全ビュー共通。シーン固有はチャネル一致のみ)。
+		const auto visible = [viewChannel](const DebugLineSegment& s) noexcept
+		{
+			return s.channel == 0 || s.channel == viewChannel;
+		};
+		uint32_t depthTestedSegs{ 0 };
+		uint32_t totalSegs{ 0 };
+		for (const DebugLineSegment& s : segments)
+		{
+			if (!visible(s)) { continue; }
+			++totalSegs;
+			if (s.depthTest) { ++depthTestedSegs; }
+		}
+		if (totalSegs == 0)
 		{
 			return ldrColor; // 積むものが無ければパス自体を積まない
 		}
 
 		// 深度テスト有り(前半)/無し(後半)で分けて連続配置し、2 draw で出す。
-		uint32_t depthTestedSegs{ 0 };
-		for (const DebugLineSegment& s : segments)
-		{
-			if (s.depthTest) { ++depthTestedSegs; }
-		}
-		const uint32_t totalSegs{ static_cast<uint32_t>(segments.Num()) };
 		const uint32_t totalVerts{ totalSegs * 2 };
 
 		// フレームリングの transient 頂点バッファへ詰める(build 時=execute と同一フレームスロットなので有効)。
@@ -95,6 +102,7 @@ namespace zen
 		uint32_t writeAlways{ depthTestedSegs * 2 }; // [.. totalVerts)
 		for (const DebugLineSegment& s : segments)
 		{
+			if (!visible(s)) { continue; }
 			uint32_t& w{ s.depthTest ? writeDepth : writeAlways };
 			WriteVertex(verts[w++], s.a, s.color);
 			WriteVertex(verts[w++], s.b, s.color);

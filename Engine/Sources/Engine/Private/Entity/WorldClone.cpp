@@ -1,0 +1,77 @@
+#include <ZnEngine/Entity/WorldClone.h>
+
+#include <ZnEngine/Entity/Entity.h>
+#include <ZnEngine/Entity/EntityComponent.h>
+#include <ZnEngine/Entity/World.h>
+#include <ZnFileSystem/Archive.h>            // BinaryWriter / BinaryReader
+#include <ZnFileSystem/TaggedSerialization.h> // SaveTagged / LoadTagged
+#include <ZnCore/Containers/Span.h>
+#include <ZnCore/Reflection/TypeInfo.h>
+
+#include <vector>
+
+namespace zen
+{
+	namespace
+	{
+		void CloneEntityTree(
+			const World& src, World& dst, EntityId srcId, EntityId dstParent, std::vector<EntityIdRemap>& created)
+		{
+			const Entity* srcEntity{ src.GetEntity(srcId) };
+			if (srcEntity == nullptr)
+			{
+				return;
+			}
+
+			const EntityId dstId{ dst.CreateEntity(srcEntity->GetName()) };
+			if (dstParent != EntityId{})
+			{
+				(void)dst.SetParent(dstId, dstParent);
+			}
+			created.push_back(EntityIdRemap{ srcId, dstId });
+
+			if (Entity* dstEntity{ dst.GetEntity(dstId) })
+			{
+				// コンポーネントを型ごとに複製する。値の移送はタグ付きシリアライズ往復に委譲
+				// (全 ReflectedKind / Transient 除外 / ResourceRef の refcount 安全代入 / Vector / ネスト struct)。
+				srcEntity->ForEachComponent(
+					[dstEntity](const EntityComponent& srcComponent)
+					{
+						const TypeInfo& type{ srcComponent.GetTypeInfo() };
+						BinaryWriter writer{};
+						SaveTagged(writer, &srcComponent, type);
+
+						EntityComponent* dstComponent{ dstEntity->CreateComponent(&type) };
+						if (dstComponent != nullptr)
+						{
+							const Span<const std::byte> bytes{ writer.GetData() };
+							BinaryReader reader{
+								std::vector<std::byte>{ bytes.data(), bytes.data() + bytes.size() }, 0, 0 };
+							(void)LoadTagged(reader, dstComponent, type);
+						}
+					});
+			}
+
+			// 子を再帰(親は dstId)。
+			for (const EntityId childId : srcEntity->GetChildren())
+			{
+				CloneEntityTree(src, dst, childId, dstId, created);
+			}
+		}
+	}
+
+	std::vector<EntityIdRemap> CloneWorld(const World& src, World& dst)
+	{
+		std::vector<EntityIdRemap> created{};
+		for (const EntityId rootId : src.Roots())
+		{
+			CloneEntityTree(src, dst, rootId, EntityId{}, created);
+		}
+		// 全エンティティ完成後に Ready を配る(PrefabInstantiator と同じ = binding が全構築後に追従)。
+		for (const EntityIdRemap& remap : created)
+		{
+			dst.NotifyEntityReady(remap.dst);
+		}
+		return created;
+	}
+}

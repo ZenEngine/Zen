@@ -25,6 +25,9 @@ namespace ZenEditor.Controls
         /// <summary>埋め込み済みか(プレースホルダ制御用)。</summary>
         public bool IsEmbedded => _embeddedWindow != IntPtr.Zero;
 
+        /// <summary>コンテナ HWND が生成済みか(=<see cref="AttachWindow"/> が有効。HostCreated と同義の即値照会)。</summary>
+        public bool IsContainerReady => _container != IntPtr.Zero;
+
         /// <summary>コンテナ生成/破棄・埋め込み状態の変化(ビュー側のプレースホルダ更新用)。</summary>
         public event Action? StateChanged;
 
@@ -131,8 +134,11 @@ namespace ZenEditor.Controls
             SetWindowLongPtr(hwnd, GWL_STYLE, new IntPtr(_originalStyle & ~WS_VISIBLE));
             SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(_originalExStyle));
             SetParent(hwnd, _originalParent);
-            SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOSIZE | SWP_NOMOVE);
+            // 位置は画面外へ退避する(生成時の offscreen と同じ規約)。埋め込み中の座標は container 相対
+            // (0,0) なので、SWP_NOMOVE で残すと親を外した瞬間スクリーン左上に置かれ、ランタイム側が
+            // プール再利用で Show() したとき再埋め込みまでの間、左上に一瞬見えてしまう。
+            SetWindowPos(hwnd, IntPtr.Zero, -32000, -32000, 0, 0,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOSIZE);
             Dispatcher.UIThread.Post(() => StateChanged?.Invoke());
         }
 

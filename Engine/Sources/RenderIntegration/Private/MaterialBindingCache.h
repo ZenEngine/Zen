@@ -9,7 +9,7 @@ namespace zen
 	class MaterialShaderCache;
 	class ResMaterial;
 	class ResourceManager;
-	class TextureRenderCache;
+	class TextureResidency;
 
 	/**
 	* マテリアル(Guid)→ 描画結線 {PSO, パラメータオフセット, RT 近似} の解決キャッシュ。
@@ -22,7 +22,7 @@ namespace zen
 	class MaterialBindingCache final
 	{
 	public:
-		MaterialBindingCache(ResourceManager& resources, TextureRenderCache& textures,
+		MaterialBindingCache(ResourceManager& resources, TextureResidency& textures,
 			MaterialSystem& materials, MaterialShaderCache& shaders);
 
 		MaterialBindingCache(const MaterialBindingCache&) = delete;
@@ -43,7 +43,7 @@ namespace zen
 
 	private:
 		ResourceManager& _resources;     // テクスチャ参照 Guid の解決(非所有参照)
-		TextureRenderCache& _textures;   // Guid→GPU テクスチャ(SRV)のブリッジキャッシュ(非所有参照)
+		TextureResidency& _textures;     // テクスチャ GPU 常駐化(実体はリソース自身が所有・非所有参照)
 		MaterialSystem& _materials;      // 共有マテリアルパラメータバッファ(RenderSystem 所有・非所有参照)
 		MaterialShaderCache& _shaders;   // マテリアルシェーダ PSO キャッシュ(RenderSystem 所有・非所有参照)
 		std::unordered_map<Guid, MeshMaterialBinding> _bindings{}; // マテリアル Guid → 結線

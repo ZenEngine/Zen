@@ -26,7 +26,9 @@
   <ItemGroup>
     <ProjectReference Include="..\ZenEditor.SchemaGen\ZenEditor.SchemaGen.csproj"
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
-    <AdditionalFiles Include="..\..\..\Intermediate\Generated\Schema\*.schema.json" />
+    <!-- EditorRuntime.schema.json は IPC メッセージ専用(ZenEditor.Ipc が internal 生成)なので除外。 -->
+    <AdditionalFiles Include="..\..\..\Intermediate\Generated\Schema\*.schema.json"
+                     Exclude="..\..\..\Intermediate\Generated\Schema\EditorRuntime.schema.json" />
   </ItemGroup>
 
   <!-- サービス実装を internal にしてもユニットテストから直接 new できるよう公開する。 -->

@@ -132,9 +132,14 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
     }
     case kDebugViewSsao:
     {
-        // SSAO Off(r.SSAO.Quality 0)のときは AO term が無い=遮蔽なし(白)を表示する。
-        if (gDebugViewConstants.ssaoIndex == 0xFFFFFFFF)
+        // ジオメトリ無し(reverse-Z 深度 0 = 遠平面)は AO=1(白)固定。背景の view 空間深度は
+        // 遠平面で退化し、XeGTAO のサンプル歩幅が巨大化 + テンポラルノイズ回転で AO term が
+        // 毎フレームちらつく。実ライティングは背景に SSAO を掛けない(depth=0 は baseColor 直返し)
+        // ので無害だが、生 term を出すこのデバッグ表示だけがそれを見せてしまう。深度でマスクして消す。
+        const float ssaoDepth = SampleFloatTexture(gDebugViewConstants.depthIndex, pixel).x;
+        if (ssaoDepth <= 0.0 || gDebugViewConstants.ssaoIndex == 0xFFFFFFFF)
         {
+            // SSAO Off(r.SSAO.Quality 0)= AO term 無し=遮蔽なし、も同じく白。
             color = float3(1.0, 1.0, 1.0);
         }
         else

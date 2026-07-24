@@ -5,6 +5,7 @@
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderSystem.h>
+#include <ZnRenderer/RenderViewState.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Math/Matrix44.h>
 // PerView.slang の PerView(b1)の生成ミラー(gViewParamsCB)。PerView を import する任意のエントリの .g.h に含まれる。
@@ -42,9 +43,11 @@ namespace zen
 		const uint32_t width{ context.GetViewport().Width() };
 		const uint32_t height{ context.GetViewport().Height() };
 
-		// viewport 専属のパイプライン(per-view 永続リソース = TAA/Hi-Z 履歴などの所有者)。
-		// PSO は PsoCache 共有なので初回生成も薄い。閉鎖時は DestroyViewportPipeline で解放する。
+		// viewport 専属のパイプライン(パス構成)と view 状態(テンポラル履歴・露出適応の所有者)。
+		// 状態は ViewportId 対応で pipeline と別管理=パイプライン再生成でも履歴を失わない。
+		// PSO は PsoCache 共有なので初回生成も薄い。閉鎖時は DestroyViewportPipeline/DestroyViewState。
 		RenderPipeline& pipeline{ system.GetOrCreateViewportPipeline(static_cast<uint64_t>(context.Id())) };
+		RenderViewState& viewState{ system.GetOrCreateViewState(static_cast<uint64_t>(context.Id())) };
 
 		// ローカル RenderView を組む(サイズ確定後=初回/リサイズで不正にならない)。
 		RenderView view{};
@@ -119,7 +122,11 @@ namespace zen
 		view.SetViewId(static_cast<uint64_t>(context.Id()));
 		view.SetFrameIndex(context.FrameCount());
 
+		// view 単位の描画設定(ViewMode/露出)。真実は ViewportContext(永続)で、ここは毎フレームの
+		// スナップショットコピー。パイプラインは view.Settings() を読むだけ。
+		view.SetSettings(context.Settings());
+
 		// 準備済み view + scene をパイプラインへ(collect/G-Buffer/ライティングは Renderer 側)。
-		return pipeline.Render(graph, context.Scene(), view);
+		return pipeline.Render(graph, context.Scene(), view, viewState);
 	}
 }

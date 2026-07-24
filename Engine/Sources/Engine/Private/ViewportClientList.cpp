@@ -52,7 +52,7 @@ namespace zen
 		return nullptr;
 	}
 
-	InputReply ViewportClientList::OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed)
+	InputReply ViewportClientList::OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed, KeyModifier modifiers)
 	{
 		if (pressed)
 		{
@@ -66,7 +66,7 @@ namespace zen
 			_focused = target->Viewport();
 			++_buttonsDown;
 			IWindowEventListener* listener{ target->InputListener() };
-			return listener != nullptr ? listener->OnMouseButton(window, button, pressed) : InputReply::Unhandled();
+			return listener != nullptr ? listener->OnMouseButton(window, button, pressed, modifiers) : InputReply::Unhandled();
 		}
 
 		// 解放: ドラッグ中の viewport へ配り、全ボタン解放でキャプチャ解除。
@@ -76,7 +76,7 @@ namespace zen
 		{
 			if (IWindowEventListener* listener{ target->InputListener() })
 			{
-				reply = listener->OnMouseButton(window, button, pressed);
+				reply = listener->OnMouseButton(window, button, pressed, modifiers);
 			}
 		}
 		if (_buttonsDown > 0) { --_buttonsDown; }

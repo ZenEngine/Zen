@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Threading;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -80,24 +82,73 @@ namespace ZenEditor.App.ViewModels
             }
         });
 
-        private void OnAdded(LogEntry e) => Dispatcher.UIThread.Post(() =>
+        // ===== MPSC バッチ反映 =====
+        // 生産者(TCP 受信スレッド/エディタ内ログ)は lock-free キューへ積むだけで、UI スレッドへの
+        // Post は「未スケジュール時に 1 回」だけ(コアレス)。旧実装の「1 行 = 1 Post + Entries.RemoveAt(0)」は
+        // ログバースト(数万行)で UI ディスパッチャが圧殺されてエディタごと固まる。
+        private readonly ConcurrentQueue<LogEntry> _pending = new();
+        private int _drainScheduled; // 0/1(Interlocked)
+
+        private void OnAdded(LogEntry e)
         {
-            if (!Passes(e))
+            _pending.Enqueue(e);
+            if (Interlocked.CompareExchange(ref _drainScheduled, 1, 0) == 0)
+            {
+                Dispatcher.UIThread.Post(DrainPending, DispatcherPriority.Background);
+            }
+        }
+
+        private void DrainPending()
+        {
+            Interlocked.Exchange(ref _drainScheduled, 0); // ここ以降の Enqueue は次の Post を立てる
+
+            // まずフィルタ済みの追加分をローカルへ集める(バーストでも UI 反映は 1 パス)。
+            List<LogEntry>? drained = null;
+            while (_pending.TryDequeue(out LogEntry? e))
+            {
+                if (e != null && Passes(e))
+                {
+                    (drained ??= new List<LogEntry>()).Add(e);
+                }
+            }
+            if (drained == null)
             {
                 return;
             }
-            Entries.Add(e);
-            while (Entries.Count > MaxRows)
+
+            if (drained.Count >= MaxRows)
             {
-                Entries.RemoveAt(0);
+                // バーストが上限を超えた: どうせ全部入れ替わるので Clear + 末尾 MaxRows だけを一括反映
+                // (RemoveAt(0) の O(n) シフトを数万回やらない)。
+                Entries.Clear();
+                for (int i = drained.Count - MaxRows; i < drained.Count; ++i)
+                {
+                    Entries.Add(drained[i]);
+                }
             }
+            else
+            {
+                foreach (LogEntry e in drained)
+                {
+                    Entries.Add(e);
+                }
+                while (Entries.Count > MaxRows)
+                {
+                    Entries.RemoveAt(0);
+                }
+            }
+
             if (AutoScroll)
             {
                 ScrollToEndRequested?.Invoke();
             }
-        });
+        }
 
-        private void OnCleared() => Dispatcher.UIThread.Post(Entries.Clear);
+        private void OnCleared() => Dispatcher.UIThread.Post(() =>
+        {
+            while (_pending.TryDequeue(out _)) { } // クリア前に積まれた行は捨てる
+            Entries.Clear();
+        });
 
         partial void OnMinLevelChanged(LogLevelFilter value) => Rebuild();
         partial void OnSearchChanged(string value) => Rebuild();
@@ -126,7 +177,7 @@ namespace ZenEditor.App.ViewModels
             Entries.Clear();
             foreach (LogEntry e in _log.Snapshot())
             {
-                if (Passes(e))
+                if (e != null && Passes(e))
                 {
                     Entries.Add(e);
                 }
@@ -152,7 +203,7 @@ namespace ZenEditor.App.ViewModels
             {
                 return;
             }
-            _log.Log(LogLevel.Info, $"> {command}", "Console", "Editor"); // エコーバック
+            _log.Log(LogLevel.Info, $"> {command}", "LogConsole", "Editor"); // エコーバック
             _ = _channel.SendConsoleCommandAsync(command);
 
             // 履歴へ追加(直前と同一なら重複させない)。

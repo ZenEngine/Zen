@@ -27,6 +27,8 @@ namespace Zen
             conf.AddPublicDependency<EngineProject>(target);
             conf.AddPublicDependency<PhysicsProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);
+            // メッシュ内包コリジョン: cooked 頂点/インデックス(RenderMeshView)を .cpp で読む。
+            conf.AddPrivateDependency<MeshCookProject>(target);
         }
     }
 }

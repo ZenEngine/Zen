@@ -1,8 +1,8 @@
 #pragma once
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderer/RenderViewState.h> // AutoExposureState(適応状態は view 状態が所有)
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
-#include <chrono>
 
 namespace zen
 {
@@ -69,18 +69,17 @@ namespace zen
 		* ハンドルを返す。Tonemap はこれを Read 宣言して読む(= 依存とバリアが自動で繋がる)。
 		*/
 		[[nodiscard]] RGBufferHandle AddPasses(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-			uint32_t width, uint32_t height);
+			uint32_t width, uint32_t height, RenderViewState::AutoExposureState& viewState);
 
 	private:
 		rhi::Device& _device;
 		rhi::PipelineHandle _histogramPipeline{};
 		rhi::PipelineHandle _reducePipeline{};
 
-		// 永続バッファ。ヒストグラムは縮約 CS が読み取り後にゼロクリアして次フレームへ備える。
-		rhi::BufferHandle _histogram{};      // uint × 64
-		rhi::BufferHandle _exposureState{};  // { float exposure, float ev100, uint magic }
+		// ヒストグラム(uint × 64。縮約 CS が読み取り後にゼロクリア=フレームを跨ぐ意味を持たないスクラッチ)。
+		// 露出状態バッファと適応タイマは view 状態(RenderViewState::AutoExposureState)が所有する。
+		rhi::BufferHandle _histogram{};
 
 		AutoExposureSettings _settings{};
-		std::chrono::steady_clock::time_point _lastTime{};
 	};
 }

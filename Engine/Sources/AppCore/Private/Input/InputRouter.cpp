@@ -32,19 +32,19 @@ namespace zen
 		return InputReply::Unhandled();
 	}
 
-	InputReply InputRouter::OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed)
+	InputReply InputRouter::OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed, KeyModifier modifiers)
 	{
 		if (pressed)
 		{
 			++_buttonsDown;
 			if (_mouseCapture != nullptr)
 			{
-				return _mouseCapture->OnMouseButton(window, button, pressed);
+				return _mouseCapture->OnMouseButton(window, button, pressed, modifiers);
 			}
 			// 押下を最初に消費したリスナーをキャプチャ先にする(以後の解放までマウスを独占)。
 			for (IWindowEventListener* listener : _listeners)
 			{
-				if (listener->OnMouseButton(window, button, pressed).IsHandled())
+				if (listener->OnMouseButton(window, button, pressed, modifiers).IsHandled())
 				{
 					_mouseCapture = listener;
 					return InputReply::Handled();
@@ -57,13 +57,13 @@ namespace zen
 		bool handled{ false };
 		if (_mouseCapture != nullptr)
 		{
-			handled = _mouseCapture->OnMouseButton(window, button, pressed).IsHandled();
+			handled = _mouseCapture->OnMouseButton(window, button, pressed, modifiers).IsHandled();
 		}
 		else
 		{
 			for (IWindowEventListener* listener : _listeners)
 			{
-				if (listener->OnMouseButton(window, button, pressed).IsHandled()) { handled = true; break; }
+				if (listener->OnMouseButton(window, button, pressed, modifiers).IsHandled()) { handled = true; break; }
 			}
 		}
 		if (_buttonsDown > 0) { --_buttonsDown; }

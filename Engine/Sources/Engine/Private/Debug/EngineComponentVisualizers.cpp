@@ -1,11 +1,15 @@
 #include <ZnEngine/Debug/ComponentVisualizer.h>
 #include <ZnEngine/Entity/WorldTransform.h>
 #include <ZnEngine/Components/ReflectionProbeComponent.h>
+#include <ZnEngine/Components/DecalComponent.h>
 #include <ZnEngine/Components/PointLightComponent.h>
 #include <ZnEngine/Components/SpotLightComponent.h>
 #include <ZnEngine/Components/BoxColliderComponent.h>
 #include <ZnEngine/Components/SphereColliderComponent.h>
 #include <ZnEngine/Components/CapsuleColliderComponent.h>
+#include <ZnEngine/Components/StaticMeshComponent.h>
+#include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Debug/CollisionDebugDraw.h>
 #include <ZnRenderCore/DebugDraw.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Math/Quaternion.h>
@@ -22,6 +26,7 @@ namespace zen
 		const LinearColor kProbeColor{ 0.15f, 0.9f, 1.0f, 1.0f };   // シアン
 		const LinearColor kLightColor{ 1.0f, 0.9f, 0.3f, 1.0f };    // 黄
 		const LinearColor kColliderColor{ 0.3f, 1.0f, 0.4f, 1.0f }; // 緑
+		const LinearColor kDecalColor{ 1.0f, 0.45f, 0.85f, 1.0f };  // マゼンタ
 
 		// 選択中は明るく(強調)、非選択(viz.Mode 2 の全表示)は落ち着いた色。
 		[[nodiscard]] LinearColor Emphasize(const LinearColor& base, const bool selected)
@@ -80,6 +85,42 @@ namespace zen
 					DebugDraw::Line(capture - Vector3f{ 0.0f, 0.2f, 0.0f }, capture + Vector3f{ 0.0f, 0.2f, 0.0f }, outer);
 					DebugDraw::Line(capture - Vector3f{ 0.0f, 0.0f, 0.2f }, capture + Vector3f{ 0.0f, 0.0f, 0.2f }, outer);
 				}
+			}
+		};
+
+		//------------------------------------------------------------------
+		// Decal: 投影ボックス外枠 + エッジフェード内枠 + 投影方向矢印(ローカル -Z)
+		//------------------------------------------------------------------
+		static CVarInt GCVarVizDecal(u8"viz.Decal", 1,
+			u8"デカールの投影ボックスを表示(viz.Mode でゲート): 0=Off 1=On");
+
+		class DecalVisualizer final : public IComponentVisualizer
+		{
+		public:
+			const TypeInfo& TargetType() const override { return DecalComponent::StaticTypeInfo(); }
+			bool IsEnabled() const override { return GCVarVizDecal.Get() != 0; }
+
+			void Visualize(const EntityComponent& component, const WorldTransform& transform,
+				const bool selected) const override
+			{
+				const auto& decal{ static_cast<const DecalComponent&>(component) };
+				const LinearColor outer{ Emphasize(kDecalColor, selected) };
+				const LinearColor inner{ outer.GetR() * 0.4f, outer.GetG() * 0.4f, outer.GetB() * 0.4f, 1.0f };
+				const Vector3f& extents{ decal.GetExtents() };
+
+				DebugDraw::Box(transform.translation, extents, transform.rotation, outer);
+				const float fade{ decal.GetEdgeFade() };
+				const Vector3f innerExtents{
+					extents.GetX() - fade, extents.GetY() - fade, extents.GetZ() - fade };
+				if (innerExtents.GetX() > 0.0f && innerExtents.GetY() > 0.0f && innerExtents.GetZ() > 0.0f)
+				{
+					DebugDraw::Box(transform.translation, innerExtents, transform.rotation, inner);
+				}
+
+				// 投影方向(ローカル -Z)。ボックス中心 → -Z 面の少し先へ矢印。
+				const Vector3f direction{ transform.rotation.RotateVector(Vector3f{ 0.0f, 0.0f, -1.0f }) };
+				DebugDraw::Arrow(transform.translation,
+					transform.translation + direction * (extents.GetZ() * 1.25f), outer);
 			}
 		};
 
@@ -205,16 +246,58 @@ namespace zen
 				DebugDraw::Line(top - forward * radius, bottom - forward * radius, color);
 			}
 		};
+
+		//------------------------------------------------------------------
+		// StaticMesh 内包コリジョン: cooked 凸包のワイヤ(無ければ complex トライメッシュ/bounds)
+		//------------------------------------------------------------------
+		static CVarInt GCVarVizMeshCollision(u8"viz.MeshCollision", 1,
+			u8"StaticMesh 内包コリジョン(凸包/トライメッシュ)を表示(viz.Mode でゲート): 0=Off 1=On");
+
+		class StaticMeshCollisionVisualizer final : public IComponentVisualizer
+		{
+		public:
+			explicit StaticMeshCollisionVisualizer(ResourceManager& resources) : _resources{ resources } {}
+
+			const TypeInfo& TargetType() const override { return StaticMeshComponent::StaticTypeInfo(); }
+			bool IsEnabled() const override { return GCVarVizMeshCollision.Get() != 0; }
+
+			void Visualize(const EntityComponent& component, const WorldTransform& transform,
+				const bool selected) const override
+			{
+				const auto& meshComponent{ static_cast<const StaticMeshComponent&>(component) };
+				if (!meshComponent.IsCollisionEnabled())
+				{
+					return;
+				}
+				// コンポーネントの TResourcePtr は id のみ(SceneSync/エディタ経路は SetAssetId で張る)で
+				// Get() は常に null。描画 binder と同じく ResourceManager から実体を解決する。
+				const TResourcePtr<ResStaticMesh> mesh{
+					_resources.TryGet<ResStaticMesh>(AssetId{ meshComponent.Mesh().AssetId() }) };
+				if (!mesh)
+				{
+					return;
+				}
+				// complex(トライメッシュ)は描画メッシュと重なるため一段暗く区別する。
+				const LinearColor hull{ Emphasize(kColliderColor, selected) };
+				const LinearColor trimesh{ hull.GetR() * 0.5f, hull.GetG() * 0.5f, hull.GetB() * 0.5f, 1.0f };
+				DrawStaticMeshCollision(*mesh, transform, hull, trimesh);
+			}
+
+		private:
+			ResourceManager& _resources;
+		};
 	}
 
-	void RegisterEngineVisualizers()
+	void RegisterEngineVisualizers(ResourceManager& resources)
 	{
 		WorldDebugVisualizer& registry{ WorldDebugVisualizer::Get() };
 		registry.Register(std::make_unique<ReflectionProbeVisualizer>());
+		registry.Register(std::make_unique<DecalVisualizer>());
 		registry.Register(std::make_unique<PointLightVisualizer>());
 		registry.Register(std::make_unique<SpotLightVisualizer>());
 		registry.Register(std::make_unique<BoxColliderVisualizer>());
 		registry.Register(std::make_unique<SphereColliderVisualizer>());
 		registry.Register(std::make_unique<CapsuleColliderVisualizer>());
+		registry.Register(std::make_unique<StaticMeshCollisionVisualizer>(resources));
 	}
 }

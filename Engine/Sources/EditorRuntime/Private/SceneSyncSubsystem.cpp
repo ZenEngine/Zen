@@ -6,7 +6,10 @@
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Misc/Guid.h>
+#include <ZnEditorRuntime/EditorEngine.h>
+#include <ZnEditorRuntime/EditorLinkMessages.h>              // 型付き IPC ペイロード宣言(単一真実)
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
+#include <ZnEditorRuntime/EditorRuntime.products.generated.h> // ProductTraits(バージョンハッシュ)
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Debug/ComponentVisualizer.h>
@@ -19,6 +22,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace zen
@@ -26,6 +30,12 @@ namespace zen
 	namespace
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogSceneSync, Info, All);
+
+		// blob 内 UTF-8(非所有 view)→ applier が取る std::string。
+		[[nodiscard]] std::string ToStdString(const std::u8string_view text)
+		{
+			return std::string{ reinterpret_cast<const char*>(text.data()), text.size() };
+		}
 	}
 
 	SceneSyncSubsystem::SceneSyncSubsystem(EditorEngine& editor, World& world, ResourceManager& resources,
@@ -49,6 +59,7 @@ namespace zen
 	{
 		_link = &collection.GetRequired<EditorLinkSubsystem>();
 		_applier = std::make_unique<SceneSyncWorldApplier>(_world, _resources, _renderBinding);
+		RegisterMessageHandlers();
 
 		_pumpTick.BindLambda([this](const TickInfo&) { PumpMessages(); });
 		_pumpTick.SetGroup(TickGroup::FrameBegin);
@@ -78,14 +89,6 @@ namespace zen
 	uint64_t SceneSyncSubsystem::ToEditorId(uint64_t nativeRaw) const
 	{
 		return _applier != nullptr ? _applier->ToEditorId(nativeRaw) : 0;
-	}
-
-	void SceneSyncSubsystem::SetMeshPreviewHandlers(
-		std::function<void(uint64_t sessionId, uint64_t requestId, const Guid& meshGuid)> onOpen,
-		std::function<void(uint64_t sessionId)> onClose)
-	{
-		_onOpenMeshPreview = std::move(onOpen);
-		_onCloseMeshPreview = std::move(onClose);
 	}
 
 	bool SceneSyncSubsystem::ComputeSelectionBounds(Vector3f& outCenter, float& outRadius) const
@@ -157,101 +160,127 @@ namespace zen
 		return true;
 	}
 
+	void SceneSyncSubsystem::RegisterMessageHandlers()
+	{
+		// 自分が扱うメッセージ型だけを登録する(中央 switch は無い)。ハンドラは Open 済みの
+		// 型付き root を受け取る = version 不一致/破損は dispatcher 側で弾かれている。
+		EditorMessageDispatcher& messages{ _link->Messages() };
+
+		//--- シーン同期 op(エディタが唯一の書き手。順序は TCP+受信キューが保証)---
+		messages.Register<SceneBeginLoadMsg>([this](const SceneBeginLoadMsg&, const ProductBlobView&)
+			{
+				_applier->BeginLoad(); // level guid は現状スナップショット単位のため未使用
+			});
+		messages.Register<SceneEndLoadMsg>([this](const SceneEndLoadMsg&, const ProductBlobView&)
+			{
+				_applier->EndLoad();
+			});
+		messages.Register<SceneSpawnMsg>([this](const SceneSpawnMsg& msg, const ProductBlobView& view)
+			{
+				_applier->Spawn(msg.entityId, msg.parentId, msg.index, ToStdString(view.Resolve(msg.name)));
+			});
+		messages.Register<SceneDestroyMsg>([this](const SceneDestroyMsg& msg, const ProductBlobView&)
+			{
+				_applier->Destroy(msg.entityId);
+			});
+		messages.Register<SceneRenameMsg>([this](const SceneRenameMsg& msg, const ProductBlobView& view)
+			{
+				_applier->Rename(msg.entityId, ToStdString(view.Resolve(msg.name)));
+			});
+		messages.Register<SceneReparentMsg>([this](const SceneReparentMsg& msg, const ProductBlobView&)
+			{
+				_applier->Reparent(msg.entityId, msg.parentId, msg.index);
+			});
+		messages.Register<SceneAttachComponentMsg>(
+			[this](const SceneAttachComponentMsg& msg, const ProductBlobView& view)
+			{
+				const Span<const uint8_t> fields{ view.Resolve(msg.fields) };
+				_applier->AttachComponent(msg.entityId, ToStdString(view.Resolve(msg.componentTypeName)),
+					Span<const std::byte>{ reinterpret_cast<const std::byte*>(fields.data()), fields.size() });
+			});
+		messages.Register<SceneDetachComponentMsg>(
+			[this](const SceneDetachComponentMsg& msg, const ProductBlobView& view)
+			{
+				_applier->DetachComponent(msg.entityId, ToStdString(view.Resolve(msg.componentTypeName)));
+			});
+		messages.Register<SceneRegisterAssetPathMsg>(
+			[this](const SceneRegisterAssetPathMsg& msg, const ProductBlobView& view)
+			{
+				_applier->RegisterAssetPath(msg.asset, view.Resolve(msg.absolutePath));
+			});
+
+		//--- コンソール実行(結果はログ転送でエディタへ戻る)---
+		messages.Register<ConsoleCommandMsg>(
+			[](const ConsoleCommandMsg& msg, const ProductBlobView& view)
+			{
+				const std::u8string_view commandLine{ view.Resolve(msg.commandLine) };
+				const String result{ ConsoleRegistry::Get().Execute(
+					StringView{ commandLine.data(), commandLine.size() }) };
+				ZEN_LOG(LogSceneSync, Info, u8"[Console] {Result}", result.GetData());
+			});
+
+		//--- 選択セット(アウトライン+ギズモのアンカー)---
+		messages.Register<SetSelectionMsg>([this](const SetSelectionMsg& msg, const ProductBlobView& view)
+			{
+				ApplySelection(view.Resolve(msg.entityIds));
+			});
+	}
+
+	void SceneSyncSubsystem::ApplySelection(const Span<const uint64_t> editorIds)
+	{
+		// wire はエディタ採番 id。World/binder はネイティブ EntityId なので越境変換する
+		// (未知 id = 0 は SetSelectedEntities 側で自然にスキップされる)。
+		std::vector<uint64_t> entityRaws{ editorIds.begin(), editorIds.end() };
+		for (uint64_t& raw : entityRaws)
+		{
+			raw = _applier->ToNativeRaw(raw);
+		}
+		_renderBinding.SetSelectedEntities(Span<const uint64_t>{ entityRaws.data(), entityRaws.size() });
+		// コンポーネント可視化(viz.Mode=選択中のみ)の選択セットも同じ場所で差し替える。
+		WorldDebugVisualizer::Get().SetSelectedEntities(
+			Span<const uint64_t>{ entityRaws.data(), entityRaws.size() });
+		ZEN_LOG(LogSceneSync, Info, u8"[Selection] エディタから選択セットを受信: {Count} 件",
+			static_cast<int32_t>(entityRaws.size()));
+		_selectedNatives = std::move(entityRaws); // 複数選択ドラッグの対象セット
+
+		// ギズモ連動: 末尾(=最後に選択された)から Transform を持つ entity をアンカーにする。
+		_gizmoTargetNative = 0;
+		for (auto it = _selectedNatives.rbegin(); it != _selectedNatives.rend(); ++it)
+		{
+			if (*it == 0)
+			{
+				continue;
+			}
+			Entity* entity{ _world.GetEntity(EntityId{ *it }) };
+			TransformComponent* transform{
+				entity != nullptr ? entity->FindComponentByType<TransformComponent>() : nullptr };
+			if (transform != nullptr)
+			{
+				_gizmoTargetNative = *it;
+				// ギズモは**ワールド空間**で表示する(子エンティティは親の transform が乗る)。
+				const WorldTransform world{ ComputeWorldTransform(_world, EntityId{ *it }) };
+				TransformGizmo::Get().SetPosition(world.translation);
+				TransformGizmo::Get().SetRotation(world.rotation);
+				TransformGizmo::Get().SetScale(world.scale);
+				break;
+			}
+		}
+		TransformGizmo::Get().SetVisible(_gizmoTargetNative != 0);
+	}
+
 	void SceneSyncSubsystem::PumpMessages()
 	{
+		// 受信キューを drain し、登録済みハンドラへ配送するだけ(型ごとの分岐は dispatcher が持つ)。
 		EditorRuntimeMessage message{};
 		while (_link->TryDequeue(message))
 		{
-			if (message.type == static_cast<int32_t>(EditorRuntimeMessageType::SceneSync))
+			const Span<const std::byte> payload{ message.payload.data(), message.payload.size() };
+			if (!_link->Messages().Dispatch(message.typeKey, payload))
 			{
-				_applier->Apply(Span<const std::byte>{ message.payload.data(), message.payload.size() });
-			}
-			else if (message.type == static_cast<int32_t>(EditorRuntimeMessageType::ConsoleCommand))
-			{
-				// エディタ(Output Log の入力欄)からのコンソールコマンド。結果はログ転送で
-				// エディタ側へ戻る(SendLog 経由)。実行はゲームスレッド=ここで安全。
-				const StringView commandLine{
-					reinterpret_cast<const char8_t*>(message.payload.data()), message.payload.size() };
-				const String result{ ConsoleRegistry::Get().Execute(commandLine) };
-				ZEN_LOG(LogSceneSync, Info, u8"[Console] {Result}", result.GetData());
-			}
-			else if (message.type == static_cast<int32_t>(EditorRuntimeMessageType::OpenMeshPreview))
-			{
-				// [u64 sessionId][u64 requestId][u64 guidLow][u64 guidHigh](LE)。
-				if (_onOpenMeshPreview && message.payload.size() >= 32)
-				{
-					uint64_t values[4]{};
-					std::memcpy(values, message.payload.data(), 32);
-					_onOpenMeshPreview(values[0], values[1], Guid{ values[2], values[3] });
-				}
-			}
-			else if (message.type == static_cast<int32_t>(EditorRuntimeMessageType::CloseMeshPreview))
-			{
-				// [u64 sessionId](LE)。
-				if (_onCloseMeshPreview && message.payload.size() >= 8)
-				{
-					uint64_t sessionId{ 0 };
-					std::memcpy(&sessionId, message.payload.data(), 8);
-					_onCloseMeshPreview(sessionId);
-				}
-			}
-			else if (message.type == static_cast<int32_t>(EditorRuntimeMessageType::SetSelection))
-			{
-				// エディタの選択セット([i32 count][u64 entityId]…)。選択アウトラインの表示対象を差し替える。
-				const std::byte* data{ message.payload.data() };
-				const size_t size{ message.payload.size() };
-				if (size >= 4)
-				{
-					int32_t count{ 0 };
-					std::memcpy(&count, data, 4);
-					const size_t expected{ 4 + static_cast<size_t>(count > 0 ? count : 0) * 8 };
-					if (count >= 0 && size >= expected)
-					{
-						std::vector<uint64_t> entityRaws{};
-						entityRaws.resize(static_cast<size_t>(count));
-						if (count > 0)
-						{
-							std::memcpy(entityRaws.data(), data + 4, static_cast<size_t>(count) * 8);
-						}
-						// wire はエディタ採番 id。World/binder はネイティブ EntityId なので越境変換する
-						// (未知 id = 0 は SetSelectedEntities 側で自然にスキップされる)。
-						for (uint64_t& raw : entityRaws)
-						{
-							raw = _applier->ToNativeRaw(raw);
-						}
-						_renderBinding.SetSelectedEntities(
-							Span<const uint64_t>{ entityRaws.data(), entityRaws.size() });
-						// コンポーネント可視化(viz.Mode=選択中のみ)の選択セットも同じ場所で差し替える。
-						WorldDebugVisualizer::Get().SetSelectedEntities(
-							Span<const uint64_t>{ entityRaws.data(), entityRaws.size() });
-						ZEN_LOG(LogSceneSync, Info, u8"[Selection] エディタから選択セットを受信: {Count} 件", count);
-						_selectedNatives = std::move(entityRaws); // 複数選択ドラッグの対象セット
-
-						// ギズモ連動: 末尾(=最後に選択された)から Transform を持つ entity をアンカーにする。
-						_gizmoTargetNative = 0;
-						for (auto it = _selectedNatives.rbegin(); it != _selectedNatives.rend(); ++it)
-						{
-							if (*it == 0)
-							{
-								continue;
-							}
-							Entity* entity{ _world.GetEntity(EntityId{ *it }) };
-							TransformComponent* transform{
-								entity != nullptr ? entity->FindComponentByType<TransformComponent>() : nullptr };
-							if (transform != nullptr)
-							{
-								_gizmoTargetNative = *it;
-								// ギズモは**ワールド空間**で表示する(子エンティティは親の transform が乗る)。
-								const WorldTransform world{ ComputeWorldTransform(_world, EntityId{ *it }) };
-								TransformGizmo::Get().SetPosition(world.translation);
-								TransformGizmo::Get().SetRotation(world.rotation);
-								TransformGizmo::Get().SetScale(world.scale);
-								break;
-							}
-						}
-						TransformGizmo::Get().SetVisible(_gizmoTargetNative != 0);
-					}
-				}
+				// 受け手なし = 送り手が新しい(未実装メッセージ)/ レイアウト不一致 = 破損扱いで破棄。
+				ZEN_LOG(LogSceneSync, Warning,
+					u8"メッセージを破棄しました(typeKey={Key} 未登録またはレイアウト不一致)",
+					static_cast<uint32_t>(message.typeKey));
 			}
 		}
 	}

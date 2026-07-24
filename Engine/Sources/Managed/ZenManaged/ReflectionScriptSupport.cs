@@ -8,19 +8,87 @@ namespace ZenManaged;
 /// <summary>
 /// reflection ベースのスクリプト型サポート(**フォールバック専用**)。正規経路は source generator
 /// (ZenManaged.SourceGen)が焼く静的コードで、ここは generator 未適用のゲームアセンブリを
-/// 同じ <see cref="ScriptTypeDescriptor"/> の形へ包むための互換層。NativeAOT/トリミングでは動かない。
+/// 同じ <see cref="ComponentDescriptor"/> の形へ包むための互換層。NativeAOT/トリミングでは動かない。
 /// 変換意味論(Convert)は生成コードの正であり、両者は 1:1 を保つこと。
 /// </summary>
 internal static class ReflectionScriptSupport
 {
-    public static ScriptTypeDescriptor CreateDescriptor(Type type) => new()
+    public static ComponentDescriptor CreateDescriptor(Type type) => new()
     {
         TypeName = type.FullName!,
-        Create = () => (ZScript)Activator.CreateInstance(type)!,
+        Create = () => (Component)Activator.CreateInstance(type)!,
         Apply = (instance, bag) => ApplyBag(instance, bag),
         WriteSchemaRecord = writer => SchemaExport.WriteRecord(writer, type, superName: "EntityComponent"),
         SchemaReferencedTypes = CollectReferenced(type),
+        Updates = CollectUpdates(type),
+        RequiredComponents = CollectRequiredComponents(type),
     };
+
+    /// <summary>
+    /// [RequireComponent&lt;T&gt;] の収集(生成コード版と同じ意味論: 基底チェーンを集約・重複は 1 つ)。
+    /// generic attribute は AttributeType の型引数から T を取り出す。
+    /// </summary>
+    private static IReadOnlyList<Type> CollectRequiredComponents(Type type)
+    {
+        var required = new List<Type>();
+        var seen = new HashSet<Type>();
+        for (Type? current = type; current != null && current != typeof(Component); current = current.BaseType)
+        {
+            foreach (CustomAttributeData attribute in current.GetCustomAttributesData())
+            {
+                Type attributeType = attribute.AttributeType;
+                if (attributeType.IsGenericType
+                    && attributeType.GetGenericTypeDefinition() == typeof(RequireComponentAttribute<>))
+                {
+                    Type argument = attributeType.GetGenericArguments()[0];
+                    if (seen.Add(argument))
+                    {
+                        required.Add(argument);
+                    }
+                }
+            }
+        }
+        return required;
+    }
+
+    /// <summary>
+    /// [Update] メソッドの収集(生成コード版と同じ制約: void・引数は in TickContext 1 個・位相ごとに 1 つ)。
+    /// 呼び出しは MethodInfo.Invoke(boxing あり)= フォールバック限定の性能で妥協する。
+    /// </summary>
+    private static IReadOnlyList<ComponentUpdate> CollectUpdates(Type type)
+    {
+        var updates = new List<ComponentUpdate>();
+        var seenPhases = new HashSet<UpdatePhase>();
+        foreach (MethodInfo method in type.GetMethods(
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+        {
+            if (method.GetCustomAttribute<UpdateAttribute>() is not { } attribute)
+            {
+                continue;
+            }
+            ParameterInfo[] parameters = method.GetParameters();
+            if (method.ReturnType != typeof(void) || parameters.Length != 1
+                || parameters[0].ParameterType.GetElementType() != typeof(TickContext)
+                    && parameters[0].ParameterType != typeof(TickContext))
+            {
+                Native.LogWarning(
+                    $"[Update] のシグネチャが不正です({type.Name}.{method.Name})。void メソッド名(in TickContext) にしてください");
+                continue;
+            }
+            if (!seenPhases.Add(attribute.Phase))
+            {
+                Native.LogWarning($"[Update] の位相 {attribute.Phase} が重複しています({type.Name}.{method.Name}。無視)");
+                continue;
+            }
+            MethodInfo captured = method;
+            updates.Add(new ComponentUpdate
+            {
+                Phase = attribute.Phase,
+                Invoke = (component, context) => captured.Invoke(component, [context]),
+            });
+        }
+        return updates;
+    }
 
     private static IReadOnlyList<KeyValuePair<string, Action<Utf8JsonWriter>>> CollectReferenced(Type type)
     {
@@ -39,7 +107,7 @@ internal static class ReflectionScriptSupport
 
     // ===== プロパティ適用(ZTBS bag → public フィールド/プロパティ) =====
 
-    private static void ApplyBag(ZScript instance, Dictionary<string, object?> bag)
+    private static void ApplyBag(Component instance, Dictionary<string, object?> bag)
     {
         Type type = instance.GetType();
         foreach ((string name, object? value) in bag)

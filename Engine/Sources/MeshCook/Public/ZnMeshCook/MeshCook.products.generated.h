@@ -11,40 +11,60 @@ namespace zen
 	{
 		static constexpr uint32_t kVersion{ 0x01378266u };
 		static constexpr uint32_t kSize{ 48u };
+		static constexpr uint32_t kTypeKey{ 0xAF6C0BD8u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::AnimRootMotionKey> final
 	{
 		static constexpr uint32_t kVersion{ 0x44110695u };
 		static constexpr uint32_t kSize{ 28u };
+		static constexpr uint32_t kTypeKey{ 0x46516BA8u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::CollisionHullPoint> final
+	{
+		static constexpr uint32_t kVersion{ 0x7E62505Au };
+		static constexpr uint32_t kSize{ 12u };
+		static constexpr uint32_t kTypeKey{ 0xB55B5689u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::CollisionHullRange> final
+	{
+		static constexpr uint32_t kVersion{ 0x557473D9u };
+		static constexpr uint32_t kSize{ 16u };
+		static constexpr uint32_t kTypeKey{ 0xC0BCC1EAu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::MeshProduct> final
 	{
-		static constexpr uint32_t kVersion{ 0xDA62BAA1u };
-		static constexpr uint32_t kSize{ 100u };
+		static constexpr uint32_t kVersion{ 0xC3B4A8E4u };
+		static constexpr uint32_t kSize{ 144u };
+		static constexpr uint32_t kTypeKey{ 0xAC4B5A4Eu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::SkeletonJointProduct> final
 	{
 		static constexpr uint32_t kVersion{ 0x0F5E1A99u };
 		static constexpr uint32_t kSize{ 56u };
+		static constexpr uint32_t kTypeKey{ 0x9820D176u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::SkeletonProduct> final
 	{
 		static constexpr uint32_t kVersion{ 0xD88298CEu };
 		static constexpr uint32_t kSize{ 20u };
+		static constexpr uint32_t kTypeKey{ 0x6A9B557Cu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::SkinnedMeshProduct> final
 	{
 		static constexpr uint32_t kVersion{ 0xFF84D024u };
 		static constexpr uint32_t kSize{ 184u };
+		static constexpr uint32_t kTypeKey{ 0x2E31F6FEu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::StaticMeshMeshletLod> final
 	{
 		static constexpr uint32_t kVersion{ 0x402661C2u };
 		static constexpr uint32_t kSize{ 12u };
+		static constexpr uint32_t kTypeKey{ 0xE4386948u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::StaticMeshSubMesh> final
 	{
 		static constexpr uint32_t kVersion{ 0x08971346u };
 		static constexpr uint32_t kSize{ 12u };
+		static constexpr uint32_t kTypeKey{ 0x9A0B9000u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 }

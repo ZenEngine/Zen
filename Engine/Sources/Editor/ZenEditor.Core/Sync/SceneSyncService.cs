@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Serialization;
+using ZenEditor.Core.Services;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
 
@@ -35,17 +36,26 @@ namespace ZenEditor.Core.Sync
         // 単一チェーンで直列に行い(並列 cook の抑制 + resolver 内キャッシュのスレッド安全)、
         // 送信と dedupe 更新だけを UI スレッドへ戻す。null なら従来どおり同期(テスト/ヘッドレス)。
         private readonly SynchronizationContext? _resolveContext;
+        private readonly IProgressService? _progress;              // cook 進捗(null=テスト/ヘッドレス)
         private readonly HashSet<AssetId> _pendingAssetPaths = new(); // 解決中(二重投入防止。UI スレッドのみ触る)
         private Task _resolveChain = Task.CompletedTask;
         private bool _disposed;
 
+        // cook(Slang コンパイル/BC 圧縮)の進捗集計。UI スレッド(resolveContext)のみ触る。
+        // 単一ハンドルを使い回し、キューが枯れたら終了する(バーが自然に消える)。
+        private IProgressHandle? _cookProgress;
+        private int _cookQueued;
+        private int _cookDone;
+
         public SceneSyncService(ISceneSyncBridge bridge, TypeRegistry? schema = null,
-            ISyncAssetPathResolver? assetPaths = null, SynchronizationContext? resolveContext = null)
+            ISyncAssetPathResolver? assetPaths = null, SynchronizationContext? resolveContext = null,
+            IProgressService? progress = null)
         {
             _bridge = bridge;
             _schema = schema;
             _assetPaths = assetPaths;
             _resolveContext = resolveContext;
+            _progress = progress;
             _bridge.Received += OnReceived;
         }
 
@@ -243,6 +253,7 @@ namespace ZenEditor.Core.Sync
             // 非同期経路: cook-on-resolve を UI から外す。依存もバックグラウンドで再帰的に解決し切ってから、
             // post-order(依存→自分)の一括リストを UI スレッドで順に送る。
             _pendingAssetPaths.Add(id);
+            ReportCookQueued(); // ステータスバー: 「Cooking assets (done/total)」を進める
             ISyncAssetPathResolver resolver = _assetPaths;
             _resolveChain = _resolveChain.ContinueWith(_ =>
             {
@@ -251,6 +262,7 @@ namespace ZenEditor.Core.Sync
                 _resolveContext.Post(state =>
                 {
                     _pendingAssetPaths.Remove(id);
+                    ReportCookDone();
                     if (_disposed)
                     {
                         return;
@@ -264,6 +276,39 @@ namespace ZenEditor.Core.Sync
                     }
                 }, null);
             }, TaskScheduler.Default);
+        }
+
+        // cook キューへ 1 件積まれた(UI スレッド)。実行数(total)を進め、初回はハンドルを開く。
+        private void ReportCookQueued()
+        {
+            if (_progress == null)
+            {
+                return;
+            }
+            _cookQueued++;
+            _cookProgress ??= _progress.Begin("Cooking assets");
+            _cookProgress.Report("マテリアル/テクスチャを cook 中…", _cookDone, _cookQueued);
+        }
+
+        // cook が 1 件完了した(UI スレッド)。キューが枯れたらハンドルを閉じてバーを消す。
+        private void ReportCookDone()
+        {
+            if (_progress == null || _cookProgress == null)
+            {
+                return;
+            }
+            _cookDone++;
+            if (_cookDone >= _cookQueued)
+            {
+                _cookProgress.Dispose();
+                _cookProgress = null;
+                _cookQueued = 0;
+                _cookDone = 0;
+            }
+            else
+            {
+                _cookProgress.Report("マテリアル/テクスチャを cook 中…", _cookDone, _cookQueued);
+            }
         }
 
         /// <summary>

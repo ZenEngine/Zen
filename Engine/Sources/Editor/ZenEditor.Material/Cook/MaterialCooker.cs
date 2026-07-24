@@ -128,7 +128,9 @@ namespace ZenEditor.Material.Cook
             {
                 AssetId = src.AssetId,
                 AssetTypeId = src.AssetTypeId,
-                SchemaVersion = 3, // v3 = ResolveShaderChunk 追加(VisBuffer マテリアルリゾルブ)
+                // native cooker と同じ流儀: 封筒の schemaVersion スロットには product の layout ハッシュを
+                // 書く(旧: 手管理の連番 3。検証の真実は ZPRB 内 productVersion=Open 照合で、ここは診断用)。
+                SchemaVersion = ZenEditor.Generated.Cpp.MaterialProductWriter.ProductVersion,
                 IsProduct = true,
             };
             // 参照テクスチャをコンテナの ImportMap へ宣言する(cooked=Hard)。ランタイムの汎用ローダが

@@ -1,4 +1,5 @@
 #include <ZnEditorRuntime/EditorViewportClient.h>
+#include <ZnAppCore/PlatformBase/PlatformBaseWindow.h>
 #include <ZnRenderCore/TransformGizmo.h>
 #include <ZnInput/InputSystem.h>
 #include <ZnCore/Math/Vector3.h>
@@ -17,6 +18,7 @@ namespace zen
 		constexpr float kWheelFactor{ 0.15f };        // ホイール1ノッチの前進量 = 基準距離 * これ
 		constexpr float kMinWheelReference{ 1.0f };   // ホイール速度の基準距離の下限(近接/貫通後も動けるように)
 		constexpr float kMinFocusDistance{ 0.05f };
+		constexpr float kClickDragThresholdPx{ 4.0f }; // これ(×DPI)を超えて動いたらクリックではなくドラッグ
 		constexpr float kPadStickDeadZone{ 0.24f }; // スティックの遊び(DeadZone modifier のカットオフ)
 		constexpr float kPadTriggerDeadZone{ 0.1f };
 		constexpr float kPadLookRate{ 2.5f };       // 右スティック全倒しの視点回転速度(rad/s)
@@ -151,8 +153,6 @@ namespace zen
 		case Key::Q: _moveDown = pressed; break;
 		case Key::LeftShift:
 		case Key::RightShift: _fast = pressed; break;
-		case Key::LeftAlt:
-		case Key::RightAlt: _altDown = pressed; break;
 		case Key::LeftCtrl:
 		case Key::RightCtrl:
 			_ctrlDown = pressed;              // ピック修飾(トグル選択)用に状態だけ追跡し、
@@ -162,33 +162,14 @@ namespace zen
 		return InputReply::Handled();
 	}
 
-	InputReply EditorViewportClient::OnMouseButton(PlatformBaseWindow& /*window*/, MouseButton button, bool pressed)
+	InputReply EditorViewportClient::OnMouseButton(PlatformBaseWindow& /*window*/, MouseButton button, bool pressed,
+		KeyModifier modifiers)
 	{
-		// 素の LMB はギズモが優先(ホバー中のみ受理)。Alt+LMB(オービット)等のカメラ操作は従来通り。
-		if (button == MouseButton::Left)
-		{
-			if (pressed && !_altDown && !_rmbDown && !_mmbDown)
-			{
-				if (TransformGizmo::Get().BeginPress())
-				{
-					_gizmoDragging = true;
-					return InputReply::Handled(); // カメラのドラッグ状態にしない
-				}
-				// ギズモが取らなかった素のクリック = ピック要求(座標は直近のホバー位置。
-				// HAL はボタンの前に move を届けるので _lastMouseX/Y が最新)。
-				_hasPendingPick = true;
-				_pendingPickX = _lastMouseX > 0.0f ? static_cast<uint32_t>(_lastMouseX) : 0u;
-				_pendingPickY = _lastMouseY > 0.0f ? static_cast<uint32_t>(_lastMouseY) : 0u;
-				_pendingPickModifiers = static_cast<uint8_t>((_ctrlDown ? 0x1 : 0x0) | (_fast ? 0x2 : 0x0));
-			}
-			if (!pressed && _gizmoDragging)
-			{
-				TransformGizmo::Get().EndPress();
-				_gizmoDragging = false;
-				return InputReply::Handled();
-			}
-		}
+		// 修飾はイベント同梱の modifiers を使う(OnKey の自前追跡はビューポートがフォーカスを
+		// 持たない間の Alt 押下を取りこぼし、オービットが「空クリック=選択解除」に化ける)。
+		const bool altDown{ EnumContainsFlags(modifiers, KeyModifier::Alt) };
 
+		// ボタン状態を先に更新する(以降の早期 return で取りこぼさない)。
 		switch (button)
 		{
 		case MouseButton::Left: _lmbDown = pressed; break;
@@ -196,14 +177,67 @@ namespace zen
 		case MouseButton::Right: _rmbDown = pressed; break;
 		default: break;
 		}
+		if (pressed)
+		{
+			// ドラッグ用モディファイアは押下時点で確定(ドラッグ途中に Alt を離しても挙動が化けない)。
+			_dragAlt = altDown;
+		}
+
+		// 素の LMB はギズモが優先(ホバー中のみ受理)。Alt+LMB(オービット)等のカメラ操作は従来通り。
+		if (button == MouseButton::Left)
+		{
+			if (pressed && !altDown && !_rmbDown && !_mmbDown)
+			{
+				if (TransformGizmo::Get().BeginPress())
+				{
+					_gizmoDragging = true;
+					return InputReply::Handled(); // カメラのドラッグ状態にしない
+				}
+				// ギズモが取らなかった素の押下 = クリック候補。ここでは確定せず、release 時に
+				// ドラッグ閾値内に留まっていた場合のみピックにする(ドラッグ操作と原理的に競合させない)。
+				_clickPending = true;
+				_clickStartX = _lastMouseX; // HAL はボタンの前に move を届けるので直近ホバー位置が最新
+				_clickStartY = _lastMouseY;
+				_clickModifiers = static_cast<uint8_t>(
+					(EnumContainsFlags(modifiers, KeyModifier::Ctrl) ? 0x1 : 0x0) |
+					(EnumContainsFlags(modifiers, KeyModifier::Shift) ? 0x2 : 0x0));
+			}
+			else if (pressed)
+			{
+				_clickPending = false; // Alt+LMB(オービット)や複数ボタン押下はクリックではない
+			}
+			if (!pressed)
+			{
+				if (_gizmoDragging)
+				{
+					TransformGizmo::Get().EndPress();
+					_gizmoDragging = false;
+				}
+				else if (_clickPending)
+				{
+					// 閾値内で離された = クリック確定 → ピック要求(座標は押下位置)。
+					_hasPendingPick = true;
+					_pendingPickX = _clickStartX > 0.0f ? static_cast<uint32_t>(_clickStartX) : 0u;
+					_pendingPickY = _clickStartY > 0.0f ? static_cast<uint32_t>(_clickStartY) : 0u;
+					_pendingPickModifiers = _clickModifiers;
+				}
+				_clickPending = false;
+			}
+		}
+		else if (pressed)
+		{
+			_clickPending = false; // LMB 押下中に他ボタン = クリックではない
+		}
+
 		if (!_lmbDown && !_mmbDown && !_rmbDown)
 		{
 			_haveLastMouse = false;
+			_dragAlt = false;
 		}
 		return InputReply::Handled(); // viewport がマウスボタンを消費(ドラッグ捕捉の起点)
 	}
 
-	InputReply EditorViewportClient::OnMouseMove(PlatformBaseWindow& /*window*/, float x, float y)
+	InputReply EditorViewportClient::OnMouseMove(PlatformBaseWindow& window, float x, float y)
 	{
 		// ギズモドラッグ中はポインタだけ更新して消費(カメラを動かさない)。
 		if (_gizmoDragging)
@@ -212,6 +246,18 @@ namespace zen
 			_lastMouseX = x;
 			_lastMouseY = y;
 			return InputReply::Handled();
+		}
+
+		// クリック候補はドラッグ閾値(物理 px・DPI 追従)を超えたら取り消す = ドラッグはピックにしない。
+		if (_clickPending)
+		{
+			const float threshold{ kClickDragThresholdPx * window.GetDpiScale() };
+			const float cx{ x - _clickStartX };
+			const float cy{ y - _clickStartY };
+			if (cx * cx + cy * cy > threshold * threshold)
+			{
+				_clickPending = false;
+			}
 		}
 
 		const bool anyDrag{ _lmbDown || _mmbDown || _rmbDown };
@@ -223,9 +269,9 @@ namespace zen
 		{
 			const float dx{ x - _lastMouseX };
 			const float dy{ y - _lastMouseY };
-			if (_altDown && _lmbDown) { Orbit(dx, dy); }                                  // Maya/UE: Alt+LMB タンブル
-			else if (_altDown && _mmbDown) { Pan(dx, dy); }                               // Maya: Alt+MMB トラック
-			else if (_altDown && _rmbDown) { Dolly(-dx * _focusDistance * kDollyDragFactor); } // Maya: Alt+RMB ドリー
+			if (_dragAlt && _lmbDown) { Orbit(dx, dy); }                                  // Maya/UE: Alt+LMB タンブル
+			else if (_dragAlt && _mmbDown) { Pan(dx, dy); }                               // Maya: Alt+MMB トラック
+			else if (_dragAlt && _rmbDown) { Dolly(-dx * _focusDistance * kDollyDragFactor); } // Maya: Alt+RMB ドリー
 			else if (_rmbDown) { Look(dx, dy); }                                          // UE: RMB で視点回転
 			else if (_mmbDown) { Pan(dx, dy); }                                           // 素の MMB でもパン
 		}
@@ -316,7 +362,7 @@ namespace zen
 	void EditorViewportClient::Update(float deltaSeconds)
 	{
 		Vector3f move{ 0.0f, 0.0f, 0.0f };
-		if (_rmbDown && !_altDown) // UE フライ: WASD/E/Q は RMB 押下中(Alt なし)のみ
+		if (_rmbDown && !_dragAlt) // UE フライ: WASD/E/Q は RMB 押下中(Alt なし)のみ
 		{
 			if (_moveForward) { move += _camera.Forward(); }
 			if (_moveBack) { move -= _camera.Forward(); }

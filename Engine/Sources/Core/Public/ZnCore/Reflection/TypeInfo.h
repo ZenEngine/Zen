@@ -200,6 +200,12 @@ namespace zen
 		[[nodiscard]] const std::vector<ReflectedField>& GetFields() const noexcept { return _fields; }
 		[[nodiscard]] const std::vector<ReflectedFunction>& GetFunctions() const noexcept { return _functions; }
 
+		/**
+		* この型が**直接**宣言した必須コンポーネント(ZNCLASS(RequireComponent = X) の X の typeId)。
+		* 基底の宣言は含まない——収集側(Entity の追加入口)が GetSuper() チェーンを歩いて集約する。
+		*/
+		[[nodiscard]] const std::vector<uint32_t>& GetRequiredComponents() const noexcept { return _requiredComponents; }
+
 		/** この型が enum か。true のとき GetUnderlyingKind()/GetEnumValues() が有効。 */
 		[[nodiscard]] bool IsEnum() const noexcept { return _isEnum; }
 		[[nodiscard]] ReflectedKind GetUnderlyingKind() const noexcept { return _underlyingKind; }
@@ -278,6 +284,7 @@ namespace zen
 		}
 		void SetEnum(ReflectedKind underlyingKind) noexcept { _isEnum = true; _underlyingKind = underlyingKind; }
 		void AddEnumValue(ReflectedEnumValue value) { _enumValues.push_back(value); }
+		void AddRequiredComponent(uint32_t typeId) { _requiredComponents.push_back(typeId); }
 
 	private:
 		const char8_t* _name;
@@ -289,6 +296,7 @@ namespace zen
 		void (*_destructFn)(void*){ nullptr };
 		std::vector<ReflectedField> _fields{};
 		std::vector<ReflectedFunction> _functions{};
+		std::vector<uint32_t> _requiredComponents{}; // ZNCLASS(RequireComponent = X)。直接宣言分のみ
 		bool _isEnum{ false };
 		ReflectedKind _underlyingKind{ ReflectedKind::None };
 		std::vector<ReflectedEnumValue> _enumValues{};
@@ -600,6 +608,16 @@ namespace zen
 			_info.AddEnumValue(ReflectedEnumValue{ name, value });
 		}
 
+		/**
+		* 必須コンポーネントを登録する(ZNCLASS(RequireComponent = X) → ZEN_REFLECT_REQUIRE)。
+		* 名前は typeId(FNV-1a32)へ落として保持——解決(TypeRegistry 引き)は追加時=前方参照/
+		* 別モジュール型でも宣言順に依存しない。
+		*/
+		void AddRequiredComponent(const char8_t* typeName)
+		{
+			_info.AddRequiredComponent(HashReflectedName(typeName));
+		}
+
 		template<typename T>
 		void AddField(const char8_t* name, uint32_t offset, T* typeTag, ReflectedFieldFlags flags = ReflectedFieldFlags::None)
 		{
@@ -654,7 +672,8 @@ namespace zen
 * ZNCLASS()/ZNSTRUCT()を付けた型はツールが走査し、ZNPROPERTY(...)の付いたフィールドと
 * ZNFUNCTION()の付いたメンバ関数の登録コード(<Module>.generated.cpp)を自動生成する。
 * ZNENUM()は enum 用。属性はツールが既知リストと照合する(タイポは生成時エラー)。
-* 現在の属性: Transient(フィールドのみ)
+* 現在の属性: Transient(フィールドのみ)/ RequireComponent = TypeName(ZNCLASS のみ・複数可。
+* コンポーネント追加時に不足していれば自動追加される——基底の宣言は派生へ継承)
 */
 #define ZNCLASS(...)
 #define ZNSTRUCT(...)
@@ -716,6 +735,10 @@ namespace zen
 /** 基底型の登録(単一継承。基底がリフレクト済みの場合のみ有効になる)。 */
 #define ZEN_REFLECT_SUPER(BaseType) \
 			builder.TrySetSuper<BaseType>();
+
+/** 必須コンポーネントの登録(ZNCLASS(RequireComponent = TypeName) から生成される)。 */
+#define ZEN_REFLECT_REQUIRE(TypeName) \
+			builder.AddRequiredComponent(ZEN_REFLECT_U8(TypeName));
 
 #define ZEN_REFLECT_FIELD(FieldName) \
 			builder.AddField(ZEN_REFLECT_U8(FieldName), static_cast<uint32_t>(offsetof(ReflectedType, FieldName)), \

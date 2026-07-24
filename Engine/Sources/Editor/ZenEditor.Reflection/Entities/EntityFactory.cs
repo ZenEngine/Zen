@@ -36,7 +36,38 @@ namespace ZenEditor.Reflection.Entities
         /// </summary>
         public bool IsTransform(ZnClass cls) => DerivesFrom(cls, "TransformComponent");
 
-        private bool DerivesFrom(ZnClass cls, string baseName)
+        /// <summary>
+        /// cls の必須コンポーネント(schema "requires"=C++ ZNCLASS(RequireComponent)。基底チェーン集約+
+        /// 推移閉包)を、依存が先に来る順で返す。グラフの非循環は HeaderTool が生成時に保証済み。
+        /// 呼び出し側は既存コンポーネントで満たされているもの(多相一致)を除いて追加する。
+        /// </summary>
+        public IReadOnlyList<ZnClass> RequiredComponentClasses(ZnClass cls)
+        {
+            var result = new List<ZnClass>();
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            Visit(cls);
+            return result;
+
+            void Visit(ZnClass type)
+            {
+                for (ZnClass? current = type; current != null;
+                     current = current.BaseId is { } baseId ? _registry.FindClass(baseId) : null)
+                {
+                    foreach (string requiredName in current.Requires)
+                    {
+                        if (!visited.Add(requiredName) || _registry.FindClass(requiredName) is not { } required)
+                        {
+                            continue;
+                        }
+                        Visit(required); // 孫依存を先に
+                        result.Add(required);
+                    }
+                }
+            }
+        }
+
+        /// <summary>cls が baseName(またはその派生)か。requires の充足判定(多相一致)にも使う。</summary>
+        public bool DerivesFrom(ZnClass cls, string baseName)
         {
             for (ZnClass? current = cls; current != null;
                  current = current.BaseId is { } baseId ? _registry.FindClass(baseId) : null)

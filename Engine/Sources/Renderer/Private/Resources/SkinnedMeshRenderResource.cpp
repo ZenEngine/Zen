@@ -9,6 +9,12 @@ namespace zen
 	SkinnedMeshRenderResource SkinnedMeshRenderResource::Create(
 		rhi::Device& device, GpuUploadManager& uploads, const SkinnedRenderMeshData& data, const char8_t* debugName)
 	{
+		return Create(device, uploads, data.View(), debugName);
+	}
+
+	SkinnedMeshRenderResource SkinnedMeshRenderResource::Create(
+		rhi::Device& device, GpuUploadManager& uploads, const SkinnedRenderMeshView& data, const char8_t* debugName)
+	{
 		ZEN_EXPECTS(data.weights.size() == data.base.vertices.size());
 		ZEN_EXPECTS(data.inverseBind.size() == data.skinJointPathHashes.size() * 12);
 		ZEN_EXPECTS(data.jointBounds.size() == data.skinJointPathHashes.size());
@@ -25,9 +31,9 @@ namespace zen
 		uploads.UploadBuffer(mesh._weightBuffer, 0, Span<const std::byte>{
 			reinterpret_cast<const std::byte*>(data.weights.data()), weightDesc.sizeInBytes });
 
-		mesh._skinJointPathHashes = data.skinJointPathHashes;
-		mesh._inverseBind = data.inverseBind;
-		mesh._jointBounds = data.jointBounds;
+		mesh._skinJointPathHashes.assign(data.skinJointPathHashes.begin(), data.skinJointPathHashes.end());
+		mesh._inverseBind.assign(data.inverseBind.begin(), data.inverseBind.end());
+		mesh._jointBounds.assign(data.jointBounds.begin(), data.jointBounds.end());
 		mesh._quantBoundsMin = data.quantBoundsMin;
 		mesh._quantBoundsMax = data.quantBoundsMax;
 		return mesh;

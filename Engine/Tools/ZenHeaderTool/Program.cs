@@ -39,6 +39,7 @@ internal static class Program
         bool hasErrors = false;
         int totalTypes = 0;
         int generatedFiles = 0;
+        var allTypes = new List<ReflectedType>(); // 全モジュール横断の検証(RequireComponent グラフ)用
 
         foreach (string moduleDir in Directory.EnumerateDirectories(sourcesRoot))
         {
@@ -111,6 +112,7 @@ internal static class Program
 
             string content = CodeGenerator.Generate(moduleDir, reflectedTypes, productLayouts);
             totalTypes += reflectedTypes.Count;
+            allTypes.AddRange(reflectedTypes);
 
             // 内容が同じなら書かない(タイムスタンプを変えずリビルドを防ぐ)。
             if (!File.Exists(generatedPath) || File.ReadAllText(generatedPath) != content)
@@ -161,8 +163,98 @@ internal static class Program
             return 1;
         }
 
+        // RequireComponent グラフの静的検証(全モジュール横断)。循環・未知型名は生成時エラー
+        // =ランタイムは検証済み DAG を無防備に再帰できる(実行時ガード不要)。
+        if (!ValidateRequireComponents(allTypes))
+        {
+            return 1;
+        }
+
         Console.WriteLine($"ZenHeaderTool: {totalTypes} reflected types, {generatedFiles} files updated.");
         return 0;
+    }
+
+    /**
+     * ZNCLASS(RequireComponent = X) の宣言グラフを検証する。
+     * - X が既知の ZNCLASS 型でなければエラー(タイポ/手書きリフレクション型は要求先にできない)。
+     * - 有効要求(基底チェーンの宣言を含む)を辺とした有向グラフに循環があればエラー(経路を名指し)。
+     */
+    private static bool ValidateRequireComponents(List<ReflectedType> allTypes)
+    {
+        var byName = allTypes.ToDictionary(t => t.Name, t => t);
+
+        // 有効要求 = 自分〜基底チェーン(既知型の範囲)の RequireComponent を集約。
+        List<string> EffectiveRequirements(ReflectedType type)
+        {
+            var result = new List<string>();
+            for (ReflectedType? current = type;
+                current != null;
+                current = byName.GetValueOrDefault(current.BaseName))
+            {
+                result.AddRange(current.RequiredComponents);
+            }
+            return result;
+        }
+
+        bool ok = true;
+        foreach (ReflectedType type in allTypes)
+        {
+            foreach (string required in type.RequiredComponents)
+            {
+                if (!byName.ContainsKey(required))
+                {
+                    Console.Error.WriteLine(
+                        $"{type.HeaderPath}: error: ZNCLASS(RequireComponent = {required}) — '{required}' は既知の ZNCLASS 型ではありません(タイポ?)。");
+                    ok = false;
+                }
+            }
+        }
+        if (!ok)
+        {
+            return false;
+        }
+
+        // DFS で循環検出(0=未訪問 1=探索中 2=完了)。探索中ノードへ戻ったら経路を報告する。
+        var state = new Dictionary<string, int>();
+        var path = new List<string>();
+
+        bool Visit(ReflectedType type)
+        {
+            int mark = state.GetValueOrDefault(type.Name);
+            if (mark == 2)
+            {
+                return true;
+            }
+            if (mark == 1)
+            {
+                int start = path.IndexOf(type.Name);
+                string cycle = string.Join(" → ", path.Skip(start).Append(type.Name));
+                Console.Error.WriteLine(
+                    $"{type.HeaderPath}: error: RequireComponent が循環しています: {cycle}");
+                return false;
+            }
+            state[type.Name] = 1;
+            path.Add(type.Name);
+            foreach (string required in EffectiveRequirements(type))
+            {
+                if (byName.TryGetValue(required, out ReflectedType? target) && !Visit(target))
+                {
+                    return false;
+                }
+            }
+            path.RemoveAt(path.Count - 1);
+            state[type.Name] = 2;
+            return true;
+        }
+
+        foreach (ReflectedType type in allTypes)
+        {
+            if (!Visit(type))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** products.generated.h の置き場(Public 配下の公開 include ルート直下)。Public 無しは null。 */

@@ -26,10 +26,13 @@ namespace ZenEditor.Extensibility
         /// コマンドを参照する項目を足す。<paramref name="id"/> 省略時は commandId を流用。
         /// <paramref name="isVisible"/> を渡すと、その文脈(選択・フォーカス等)でのみ項目を表示する
         /// (コマンドの CanExecute=有効/無効 とは別の、配置レベルの表示可否)。
+        /// <paramref name="isChecked"/> を渡すとチェック可能項目になる(状態の真実はコマンド側=
+        /// 実行がトグルし、メニュー再構築で表示に反映)。
         /// </summary>
         IMenuSection Add(string commandId, int order = IMenuGroup.OrderAuto,
             string? id = null, string? label = null, string? icon = null,
-            System.Func<CommandContext, bool>? isVisible = null);
+            System.Func<CommandContext, bool>? isVisible = null,
+            System.Func<CommandContext, bool>? isChecked = null);
 
         /// <summary>サブメニューを開く項目を足す。<paramref name="isVisible"/> で表示可否を絞れる。</summary>
         IMenuSection AddSubMenu(string entryId, string childMenuId, string label,
@@ -93,7 +96,8 @@ namespace ZenEditor.Extensibility
 
         public IMenuSection Add(string commandId, int order = IMenuGroup.OrderAuto,
             string? id = null, string? label = null, string? icon = null,
-            System.Func<CommandContext, bool>? isVisible = null)
+            System.Func<CommandContext, bool>? isVisible = null,
+            System.Func<CommandContext, bool>? isChecked = null)
         {
             _service.AddItem(_menuId, new MenuItemEntry
             {
@@ -104,6 +108,7 @@ namespace ZenEditor.Extensibility
                 Section = _section,
                 Order = Resolve(order),
                 IsVisible = isVisible,
+                IsChecked = isChecked,
             });
             return this;
         }

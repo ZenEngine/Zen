@@ -12,7 +12,6 @@ namespace zen
 {
 	HistoryDebugPass::HistoryDebugPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
 		: _device{ device }
-		, _history{ device, u8"HistoryDebug", rhi::PipelineAccess::SrvPixel }
 	{
 		rhi::ComputePipelineDesc desc{};
 		desc.computeShader = shaders.GetBytecode("ZnShaders.PostProcess.HistoryDebug", "CsHistoryDebug");
@@ -25,7 +24,7 @@ namespace zen
 	}
 
 	RGTextureHandle HistoryDebugPass::AddPass(RenderGraph& graph, const RenderView& view,
-		RGTextureHandle sceneColor, RGTextureHandle sceneDepth, int32_t mode)
+		RGTextureHandle sceneColor, RGTextureHandle sceneDepth, int32_t mode, HistoryTexture& viewHistory)
 	{
 		const uint32_t width{ view.Width() };
 		const uint32_t height{ view.Height() };
@@ -35,7 +34,7 @@ namespace zen
 		}
 
 		// 履歴(単一。パイプライン = 1 viewport 専属)。Composite がピクセルで読むので steadyAccess=SrvPixel。
-		HistoryTexture& history{ _history };
+		HistoryTexture& history{ viewHistory }; // view 状態(RenderViewState)が所有
 
 		// B8G8R8A8 は typed UAV 不可のため R8G8B8A8_Unorm を使う。リサイズは Import が検出して作り直す。
 		rhi::TextureDesc desc{};

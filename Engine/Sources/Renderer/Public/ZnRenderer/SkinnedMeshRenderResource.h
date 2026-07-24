@@ -4,6 +4,7 @@
 namespace zen
 {
 	struct SkinnedRenderMeshData; // ZnMeshCook/SkinnedMesh.h(cooked CPU payload)
+	struct SkinnedRenderMeshView; // ZnMeshCook/SkinnedMesh.h(cooked payload への非所有 view)
 
 	/**
 	* スキンメッシュの per-asset render resource。ジオメトリ/メッシュレットは
@@ -20,7 +21,12 @@ namespace zen
 		SkinnedMeshRenderResource(const SkinnedMeshRenderResource&) = delete;
 		SkinnedMeshRenderResource& operator=(const SkinnedMeshRenderResource&) = delete;
 
-		/** cooked payload から生成(ソース頂点/メッシュレット+ウェイト raw SRV)。 */
+		/** cooked payload(view)から生成(ソース頂点/メッシュレット+ウェイト raw SRV)。GPU 化の正規入口。 */
+		static SkinnedMeshRenderResource Create(
+			rhi::Device& device, GpuUploadManager& uploads, const SkinnedRenderMeshView& data,
+			const char8_t* debugName = u8"SkinnedMesh");
+
+		/** SkinnedRenderMeshData から生成する(View() へ転送。cook/テスト経路用)。 */
 		static SkinnedMeshRenderResource Create(
 			rhi::Device& device, GpuUploadManager& uploads, const SkinnedRenderMeshData& data,
 			const char8_t* debugName = u8"SkinnedMesh");

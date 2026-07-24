@@ -16,8 +16,7 @@ ConstantBuffer<EnvBrdfLutPassConstants> gEnvBrdfConstants : register(b2);
 
 static const uint kSampleCount = 1024;
 import ZnShaders.Core.Sampling;
-
-static const float PI = 3.1415926535897932384626433832795;
+import ZnShaders.Core.Math; // PI(正典)
 
 
 // GGX(Trowbridge-Reitz)の重点サンプリング。接空間(N = +Z)のハーフベクトルを返す。

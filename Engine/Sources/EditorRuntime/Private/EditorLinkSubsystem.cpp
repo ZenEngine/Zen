@@ -1,4 +1,6 @@
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
+#include <ZnEditorRuntime/EditorLinkMessages.h>              // 型付き IPC ペイロード宣言(単一真実)
+#include <ZnEditorRuntime/EditorRuntime.products.generated.h> // ProductTraits(バージョンハッシュ)
 
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Containers/BoundedSpscQueue.h>
@@ -27,15 +29,7 @@ namespace zen
 		// エディタ(C# RuntimeChannel)の listen ポート。ランタイムが connect する。
 		constexpr uint16_t kEditorLinkPort{ 51234 };
 
-		// C# RuntimeChannel.MessageType と一致させる。
-		constexpr int32_t MessageTypeHello{ static_cast<int32_t>(EditorRuntimeMessageType::Hello) };
-		constexpr int32_t MessageTypeLog{ static_cast<int32_t>(EditorRuntimeMessageType::Log) };
-		constexpr int32_t MessageTypeConsoleCatalog{ static_cast<int32_t>(EditorRuntimeMessageType::ConsoleCatalog) };
-		constexpr int32_t MessageTypeNotification{ static_cast<int32_t>(EditorRuntimeMessageType::Notification) };
-		constexpr int32_t MessageTypePickResult{ static_cast<int32_t>(EditorRuntimeMessageType::PickResult) };
-		constexpr int32_t MessageTypeTransformChanged{ static_cast<int32_t>(EditorRuntimeMessageType::TransformChanged) };
-		constexpr int32_t MessageTypeEditorCommand{ static_cast<int32_t>(EditorRuntimeMessageType::EditorCommand) };
-		constexpr int32_t MessageTypeMeshPreviewReady{ static_cast<int32_t>(EditorRuntimeMessageType::MeshPreviewReady) };
+		// type スロット = typeKey(ProductTraits<T>::kTypeKey。中央 enum は廃止=EditorLinkMessages.h 参照)。
 		constexpr int32_t MaxFrameBytes{ 16 * 1024 * 1024 };
 		// 送信待ちログの上限。溢れたら古い順に捨てる(バックプレッシャ・接続断や遅延で無制限に溜めない)。
 		constexpr size_t MaxOutboundMessages{ 4096 };
@@ -59,11 +53,11 @@ namespace zen
 		}
 
 		// 1 フレーム([len][type][payload])を送る。
-		[[nodiscard]] bool SendFrame(TcpStream& stream, int32_t type, Span<const std::byte> payload)
+		[[nodiscard]] bool SendFrame(TcpStream& stream, uint32_t typeKey, Span<const std::byte> payload)
 		{
 			std::byte header[8];
 			WriteInt32LE(header, static_cast<int32_t>(payload.size()));
-			WriteInt32LE(header + 4, type);
+			WriteInt32LE(header + 4, static_cast<int32_t>(typeKey));
 			if (!stream.WriteExactly(Span<const std::byte>{ header, sizeof(header) }))
 			{
 				return false;
@@ -106,26 +100,31 @@ namespace zen
 			return str != nullptr ? StringView{ str } : StringView{};
 		}
 
-		// コンソールカタログ本文を作る。ConsoleRegistry を列挙し、CVar/コマンドを並べる。
-		// フレーム: [i32 count] を先頭に、各要素 [u8 kind][u8 type][name][help][value]。
-		//   kind: 0=コマンド, 1=CVar / type: CVar は CVarType(0=Int,1=Float,2=Bool,3=String)、コマンドは 0xFF。
-		//   value: CVar は現在値文字列、コマンドは空。Hidden な CVar は除外(コンソール UI に出さない規約)。
+		[[nodiscard]] std::u8string_view AsU8(const StringView view) noexcept
+		{
+			return std::u8string_view{ view.GetData(), view.Len() };
+		}
+
+		// コンソールカタログ本文を作る(ConsoleCatalogMsg。宣言は EditorLinkMessages.h が単一真実)。
+		// Hidden な CVar は除外(コンソール UI に出さない規約)。
+		// 文字列は要素配列より先に tail へ積む(AppendString が返す ref は blob 先頭基準なので、
+		// 後から要素配列を追記しても値は不変)。
 		[[nodiscard]] std::vector<std::byte> BuildConsoleCatalogPayload()
 		{
 			const ConsoleRegistry& registry{ ConsoleRegistry::Get() };
 
-			// count は先頭なので、本体を別バッファに積んでから連結する。
-			std::vector<std::byte> body{};
-			int32_t count{ 0 };
+			ProductBlobBuilder<ConsoleCatalogMsg> builder{};
+			std::vector<ConsoleCatalogEntry> entries{};
 
 			registry.ForEachCommand([&](const ConsoleCommand& command)
 				{
-					body.push_back(static_cast<std::byte>(0));    // kind = command
-					body.push_back(static_cast<std::byte>(0xFF)); // type = 該当なし
-					AppendString(body, AsView(command.GetName()));
-					AppendString(body, AsView(command.GetHelp()));
-					AppendInt32LE(body, 0); // value(空)
-					++count;
+					ConsoleCatalogEntry entry{};
+					entry.kind = 0;
+					entry.valueType = 0xFF; // 該当なし
+					entry.name = builder.AppendString(AsU8(AsView(command.GetName())));
+					entry.help = builder.AppendString(AsU8(AsView(command.GetHelp())));
+					entry.value = ProductStringRef{}; // 空
+					entries.push_back(entry);
 				});
 
 			registry.ForEachCVar([&](const ICVar& cvar)
@@ -134,20 +133,19 @@ namespace zen
 					{
 						return;
 					}
-					body.push_back(static_cast<std::byte>(1)); // kind = cvar
-					body.push_back(static_cast<std::byte>(cvar.GetType()));
-					AppendString(body, AsView(cvar.GetName()));
-					AppendString(body, AsView(cvar.GetHelp()));
+					ConsoleCatalogEntry entry{};
+					entry.kind = 1;
+					entry.valueType = static_cast<uint8_t>(cvar.GetType());
+					entry.name = builder.AppendString(AsU8(AsView(cvar.GetName())));
+					entry.help = builder.AppendString(AsU8(AsView(cvar.GetHelp())));
 					const String value{ cvar.GetValueString() };
-					AppendString(body, value);
-					++count;
+					entry.value = builder.AppendString(AsU8(value));
+					entries.push_back(entry);
 				});
 
-			std::vector<std::byte> payload{};
-			payload.reserve(sizeof(int32_t) + body.size());
-			AppendInt32LE(payload, count);
-			payload.insert(payload.end(), body.begin(), body.end());
-			return payload;
+			builder.Root().entries = builder.Append(
+				Span<const ConsoleCatalogEntry>{ entries.data(), entries.size() });
+			return builder.Finish();
 		}
 
 		// 受信キューの容量(単一プロデューサ=受信スレッド / 単一コンシューマ=main の TryDequeue)。
@@ -175,21 +173,12 @@ namespace zen
 				return false;
 			}
 
-			// ハンドシェイク: ランタイムから Hello を送る(C# 側がエコーで Hello を返す)。
-			const char8_t greeting[]{ u8"hello world from runtime" };
-			const Span<const std::byte> payload{
-				reinterpret_cast<const std::byte*>(greeting), sizeof(greeting) - 1 };
-			if (!SendFrame(_stream, MessageTypeHello, payload))
-			{
-				ZEN_LOG(LogEditorLink, Warning, u8"エディタへ Hello を送信できませんでした。");
-				_stream.Close();
-				return false;
-			}
-
+			// ハンドシェイクは TCP 接続そのもの(旧 Hello メッセージは削除)。最初の送信=カタログが
+			// 送信路の生存確認を兼ねる。
 			// 接続時にサポート中の CVar/コマンド一覧を1回送る(エディタのコンソール補完用)。
 			// static 自己登録は起動時に済んでいるので、この時点で全登録が揃っている。
 			const std::vector<std::byte> catalog{ BuildConsoleCatalogPayload() };
-			if (!SendFrame(_stream, MessageTypeConsoleCatalog,
+			if (!SendFrame(_stream, ProductTraits<ConsoleCatalogMsg>::kTypeKey,
 				Span<const std::byte>{ catalog.data(), catalog.size() }))
 			{
 				ZEN_LOG(LogEditorLink, Warning, u8"エディタへコンソールカタログを送信できませんでした。");
@@ -251,23 +240,17 @@ namespace zen
 				return; // 未接続はドロップ(ベストエフォート)。
 			}
 
-			// Log フレーム本文: [u8 verbosity][i32 catLen][cat utf8][i32 msgLen][msg utf8](C# 側 Dispatch と一致)。
-			const std::u8string_view cat{ category != nullptr ? category : u8"" };
-			const size_t catLen{ cat.size() };
-			std::vector<std::byte> payload(1 + 4 + catLen + 4 + messageLength);
-			size_t at{ 0 };
-			payload[at++] = static_cast<std::byte>(verbosity);
-			WriteInt32LE(payload.data() + at, static_cast<int32_t>(catLen)); at += 4;
-			std::memcpy(payload.data() + at, cat.data(), catLen); at += catLen;
-			WriteInt32LE(payload.data() + at, static_cast<int32_t>(messageLength)); at += 4;
-			if (messageLength > 0)
-			{
-				std::memcpy(payload.data() + at, message, messageLength);
-			}
+			// LogMsg(宣言 = EditorLinkMessages.h)。
+			ProductBlobBuilder<LogMsg> builder{};
+			builder.Root().level = verbosity;
+			builder.Root().category = builder.AppendString(
+				std::u8string_view{ category != nullptr ? category : u8"" });
+			builder.Root().message = builder.AppendString(
+				std::u8string_view{ message != nullptr ? message : u8"", messageLength });
 
 			EditorRuntimeMessage outgoing{};
-			outgoing.type = MessageTypeLog;
-			outgoing.payload = std::move(payload);
+			outgoing.typeKey = ProductTraits<LogMsg>::kTypeKey;
+			outgoing.payload = builder.Finish();
 			Enqueue(std::move(outgoing));
 		}
 
@@ -278,17 +261,16 @@ namespace zen
 				return; // 未接続はドロップ(ベストエフォート)。
 			}
 
-			// Notification フレーム本文: [u8 severity][message][linkLabel][linkPath]
-			// (文字列は [i32 len][utf8]。C# 側 TryDecodeNotification と一致)。
-			std::vector<std::byte> payload{};
-			payload.push_back(static_cast<std::byte>(severity));
-			AppendString(payload, message);
-			AppendString(payload, linkLabel);
-			AppendString(payload, linkPath);
+			// NotificationMsg(宣言 = EditorLinkMessages.h)。
+			ProductBlobBuilder<NotificationMsg> builder{};
+			builder.Root().severity = severity;
+			builder.Root().message = builder.AppendString(AsU8(message));
+			builder.Root().linkLabel = builder.AppendString(AsU8(linkLabel));
+			builder.Root().linkPath = builder.AppendString(AsU8(linkPath));
 
 			EditorRuntimeMessage outgoing{};
-			outgoing.type = MessageTypeNotification;
-			outgoing.payload = std::move(payload);
+			outgoing.typeKey = ProductTraits<NotificationMsg>::kTypeKey;
+			outgoing.payload = builder.Finish();
 			Enqueue(std::move(outgoing));
 		}
 
@@ -299,15 +281,14 @@ namespace zen
 				return; // 未接続はドロップ(ベストエフォート)。
 			}
 
-			// PickResult フレーム本文: [u64 entityId][u8 modifiers](C# 側 TryDecodePickResult と一致)。
-			std::vector<std::byte> payload{};
-			AppendInt32LE(payload, static_cast<int32_t>(entityId & 0xFFFFFFFFull));         // 下位 32bit
-			AppendInt32LE(payload, static_cast<int32_t>((entityId >> 32) & 0xFFFFFFFFull)); // 上位 32bit(LE 合成で u64)
-			payload.push_back(static_cast<std::byte>(modifiers));
+			// PickResultMsg(宣言 = EditorLinkMessages.h)。
+			ProductBlobBuilder<PickResultMsg> builder{};
+			builder.Root().entityId = entityId;
+			builder.Root().modifiers = modifiers;
 
 			EditorRuntimeMessage outgoing{};
-			outgoing.type = MessageTypePickResult;
-			outgoing.payload = std::move(payload);
+			outgoing.typeKey = ProductTraits<PickResultMsg>::kTypeKey;
+			outgoing.payload = builder.Finish();
 			Enqueue(std::move(outgoing));
 		}
 
@@ -323,26 +304,25 @@ namespace zen
 				return; // 未接続はドロップ(ベストエフォート)。
 			}
 
-			// TransformChanged フレーム本文(C# 側 TryDecodeTransformChanged と一致):
-			//   [u64 entityId(エディタ採番)][u8 phase][f32 tx,ty,tz][f32 qx,qy,qz,qw][f32 sx,sy,sz]
-			// 値は **ローカル TRS**(エディタが持つのは local)。
-			std::vector<std::byte> payload{};
-			AppendUInt64LE(payload, entityId);
-			payload.push_back(static_cast<std::byte>(phase));
-			AppendFloatLE(payload, translation.GetX());
-			AppendFloatLE(payload, translation.GetY());
-			AppendFloatLE(payload, translation.GetZ());
-			AppendFloatLE(payload, rotation.GetX());
-			AppendFloatLE(payload, rotation.GetY());
-			AppendFloatLE(payload, rotation.GetZ());
-			AppendFloatLE(payload, rotation.GetW());
-			AppendFloatLE(payload, scale.GetX());
-			AppendFloatLE(payload, scale.GetY());
-			AppendFloatLE(payload, scale.GetZ());
+			// TransformChangedMsg(宣言 = EditorLinkMessages.h)。値は **ローカル TRS**。
+			ProductBlobBuilder<TransformChangedMsg> builder{};
+			TransformChangedMsg& root{ builder.Root() };
+			root.entityId = entityId;
+			root.phase = static_cast<uint8_t>(phase);
+			root.tx = translation.GetX();
+			root.ty = translation.GetY();
+			root.tz = translation.GetZ();
+			root.qx = rotation.GetX();
+			root.qy = rotation.GetY();
+			root.qz = rotation.GetZ();
+			root.qw = rotation.GetW();
+			root.sx = scale.GetX();
+			root.sy = scale.GetY();
+			root.sz = scale.GetZ();
 
 			EditorRuntimeMessage outgoing{};
-			outgoing.type = MessageTypeTransformChanged;
-			outgoing.payload = std::move(payload);
+			outgoing.typeKey = ProductTraits<TransformChangedMsg>::kTypeKey;
+			outgoing.payload = builder.Finish();
 			Enqueue(std::move(outgoing));
 		}
 
@@ -353,14 +333,14 @@ namespace zen
 				return; // 未接続はドロップ(ベストエフォート)。
 			}
 
-			// MeshPreviewReady フレーム本文: [u64 sessionId][u64 hwnd](C# 側 TryDecodeMeshPreviewReady と一致)。
-			std::vector<std::byte> payload{};
-			AppendUInt64LE(payload, sessionId);
-			AppendUInt64LE(payload, hwnd);
+			// MeshPreviewReadyMsg(宣言 = EditorLinkMessages.h)。
+			ProductBlobBuilder<MeshPreviewReadyMsg> builder{};
+			builder.Root().sessionId = sessionId;
+			builder.Root().hwnd = hwnd;
 
 			EditorRuntimeMessage outgoing{};
-			outgoing.type = MessageTypeMeshPreviewReady;
-			outgoing.payload = std::move(payload);
+			outgoing.typeKey = ProductTraits<MeshPreviewReadyMsg>::kTypeKey;
+			outgoing.payload = builder.Finish();
 			Enqueue(std::move(outgoing));
 		}
 
@@ -371,15 +351,13 @@ namespace zen
 				return; // 未接続はドロップ(ベストエフォート)。
 			}
 
-			// EditorCommand フレーム本文: UTF-8 のコマンド id そのまま(ConsoleCommand と同じ素のUTF-8規約。
-			// C# 側 RuntimeChannel.MessageType.EditorCommand の decode と一致)。
-			std::vector<std::byte> payload{};
-			payload.resize(commandId.Len());
-			std::memcpy(payload.data(), commandId.GetData(), commandId.Len());
+			// EditorCommandMsg(宣言 = EditorLinkMessages.h)。
+			ProductBlobBuilder<EditorCommandMsg> builder{};
+			builder.Root().commandId = builder.AppendString(AsU8(commandId));
 
 			EditorRuntimeMessage outgoing{};
-			outgoing.type = MessageTypeEditorCommand;
-			outgoing.payload = std::move(payload);
+			outgoing.typeKey = ProductTraits<EditorCommandMsg>::kTypeKey;
+			outgoing.payload = builder.Finish();
 			Enqueue(std::move(outgoing));
 		}
 
@@ -408,7 +386,7 @@ namespace zen
 					break; // 切断 / Close。
 				}
 				const int32_t length{ ReadInt32LE(header) };
-				const int32_t type{ ReadInt32LE(header + 4) };
+				const uint32_t typeKey{ static_cast<uint32_t>(ReadInt32LE(header + 4)) };
 				if (length < 0 || length > MaxFrameBytes)
 				{
 					ZEN_LOG(LogEditorLink, Error, u8"不正な RuntimeChannel frame length: {Length}",
@@ -422,16 +400,8 @@ namespace zen
 					break;
 				}
 
-				if (type == MessageTypeHello)
-				{
-					const StringView text{
-						reinterpret_cast<const char8_t*>(payload.data()), payload.size() };
-					ZEN_LOG(LogEditorLink, Info, u8"エディタから Hello: {Text}", text);
-					continue;
-				}
-
 				EditorRuntimeMessage message{};
-				message.type = type;
+				message.typeKey = typeKey;
 				message.payload = std::move(payload);
 				if (!_incoming.try_push(std::move(message)))
 				{
@@ -482,7 +452,7 @@ namespace zen
 				_outbound.pop_front();
 				lock.unlock();
 
-				const bool ok{ SendFrame(_stream, outgoing.type,
+				const bool ok{ SendFrame(_stream, outgoing.typeKey,
 					Span<const std::byte>{ outgoing.payload.data(), outgoing.payload.size() }) };
 				if (!ok)
 				{

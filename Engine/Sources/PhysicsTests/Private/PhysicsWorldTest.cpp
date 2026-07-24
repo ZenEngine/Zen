@@ -1,6 +1,7 @@
 #include <ZnPhysics/PhysicsWorld.h>
 #include <gtest/gtest.h>
 #include <cmath>
+#include <vector>
 
 // PhysicsWorld(Jolt ラッパ)のヘッドレス検証。固定 dt = 1/60。
 namespace zen
@@ -110,6 +111,170 @@ namespace zen
 		Quaternion rotation{};
 		EXPECT_FALSE(scene.world.GetBodyTransform(scene.box, position, rotation));
 		scene.world.Step(kFixedDt); // 破棄後もステップが安全
+	}
+
+	namespace
+	{
+		/** 単位立方体(半辺 h)の 8 頂点。 */
+		void AppendBoxPoints(std::vector<Vector3f>& out, float h, const Vector3f& center)
+		{
+			for (int corner = 0; corner < 8; ++corner)
+			{
+				out.push_back(Vector3f{
+					center.GetX() + ((corner & 1) != 0 ? h : -h),
+					center.GetY() + ((corner & 2) != 0 ? h : -h),
+					center.GetZ() + ((corner & 4) != 0 ? h : -h) });
+			}
+		}
+	}
+
+	TEST(PhysicsWorldTest, ConvexHullBodyIsHitByRay)
+	{
+		PhysicsWorld world{};
+		std::vector<Vector3f> points;
+		AppendBoxPoints(points, 1.0f, Vector3f{ 0.0f, 0.0f, 0.0f }); // 立方体の凸包(y: -1..1)
+
+		PhysicsBodyDesc desc{};
+		desc.shape.type = PhysicsShapeType::ConvexHull;
+		desc.shape.points = points.data();
+		desc.shape.pointCount = static_cast<uint32_t>(points.size());
+		desc.motionType = PhysicsMotionType::Static;
+		const PhysicsBodyId hull{ world.CreateBody(desc) };
+		ASSERT_TRUE(hull.IsValid());
+
+		PhysicsRayHit hit{};
+		ASSERT_TRUE(world.CastRay(Vector3f{ 0.0f, 10.0f, 0.0f }, Vector3f{ 0.0f, -1.0f, 0.0f }, 20.0f, hit));
+		EXPECT_EQ(hit.body.value, hull.value);
+		EXPECT_NEAR(hit.position.GetY(), 1.0f, 0.05f); // 上面 y=1(凸半径ぶんの誤差許容)
+	}
+
+	TEST(PhysicsWorldTest, CompoundConvexHullsCoverBothParts)
+	{
+		// 2 ハル(x=-3 と x=+3 の立方体)を 1 ボディに複合 → 両方の上でレイが当たる。
+		PhysicsWorld world{};
+		std::vector<Vector3f> points;
+		AppendBoxPoints(points, 1.0f, Vector3f{ -3.0f, 0.0f, 0.0f });
+		AppendBoxPoints(points, 1.0f, Vector3f{ 3.0f, 0.0f, 0.0f });
+		const uint32_t offsets[]{ 0, 8, 16 };
+
+		PhysicsBodyDesc desc{};
+		desc.shape.type = PhysicsShapeType::ConvexHull;
+		desc.shape.points = points.data();
+		desc.shape.pointCount = 16;
+		desc.shape.hullOffsets = offsets;
+		desc.shape.hullCount = 2;
+		desc.motionType = PhysicsMotionType::Static;
+		const PhysicsBodyId body{ world.CreateBody(desc) };
+		ASSERT_TRUE(body.IsValid());
+
+		PhysicsRayHit hit{};
+		ASSERT_TRUE(world.CastRay(Vector3f{ -3.0f, 10.0f, 0.0f }, Vector3f{ 0.0f, -1.0f, 0.0f }, 20.0f, hit));
+		EXPECT_EQ(hit.body.value, body.value);
+		ASSERT_TRUE(world.CastRay(Vector3f{ 3.0f, 10.0f, 0.0f }, Vector3f{ 0.0f, -1.0f, 0.0f }, 20.0f, hit));
+		EXPECT_EQ(hit.body.value, body.value);
+		// ハル間(x=0)は空 → ミス。
+		EXPECT_FALSE(world.CastRay(Vector3f{ 0.0f, 10.0f, 0.0f }, Vector3f{ 0.0f, -1.0f, 0.0f }, 20.0f, hit));
+	}
+
+	TEST(PhysicsWorldTest, DynamicBoxRestsOnTriangleMeshFloor)
+	{
+		// 2 三角形のクアッド床(y=0)+ 落下する動的箱 → 箱がメッシュ床の上で静止。
+		PhysicsWorld world{};
+		const Vector3f vertices[]{
+			Vector3f{ -10.0f, 0.0f, -10.0f }, Vector3f{ 10.0f, 0.0f, -10.0f },
+			Vector3f{ 10.0f, 0.0f, 10.0f }, Vector3f{ -10.0f, 0.0f, 10.0f } };
+		const uint32_t indices[]{ 0, 2, 1, 0, 3, 2 };
+
+		PhysicsBodyDesc floorDesc{};
+		floorDesc.shape.type = PhysicsShapeType::Mesh;
+		floorDesc.shape.points = vertices;
+		floorDesc.shape.pointCount = 4;
+		floorDesc.shape.indices = indices;
+		floorDesc.shape.indexCount = 6;
+		floorDesc.motionType = PhysicsMotionType::Static;
+		ASSERT_TRUE(world.CreateBody(floorDesc).IsValid());
+
+		PhysicsBodyDesc boxDesc{};
+		boxDesc.shape.halfExtents = Vector3f{ 0.5f, 0.5f, 0.5f };
+		boxDesc.motionType = PhysicsMotionType::Dynamic;
+		boxDesc.position = Vector3f{ 0.0f, 3.0f, 0.0f };
+		const PhysicsBodyId box{ world.CreateBody(boxDesc) };
+		for (int i = 0; i < 240; ++i)
+		{
+			world.Step(kFixedDt);
+		}
+		Vector3f position{};
+		Quaternion rotation{};
+		ASSERT_TRUE(world.GetBodyTransform(box, position, rotation));
+		EXPECT_NEAR(position.GetY(), 0.5f, 0.05f);
+	}
+
+	TEST(PhysicsWorldTest, ScaledMeshRaisesHitPoint)
+	{
+		// scale.y=2 のメッシュ屋根(y=1 の板)→ ヒットは y=2 に上がる(ScaledShape 適用の検証)。
+		PhysicsWorld world{};
+		const Vector3f vertices[]{
+			Vector3f{ -5.0f, 1.0f, -5.0f }, Vector3f{ 5.0f, 1.0f, -5.0f },
+			Vector3f{ 5.0f, 1.0f, 5.0f }, Vector3f{ -5.0f, 1.0f, 5.0f } };
+		const uint32_t indices[]{ 0, 2, 1, 0, 3, 2 };
+		PhysicsBodyDesc desc{};
+		desc.shape.type = PhysicsShapeType::Mesh;
+		desc.shape.points = vertices;
+		desc.shape.pointCount = 4;
+		desc.shape.indices = indices;
+		desc.shape.indexCount = 6;
+		desc.shape.scale = Vector3f{ 1.0f, 2.0f, 1.0f };
+		ASSERT_TRUE(world.CreateBody(desc).IsValid());
+
+		PhysicsRayHit hit{};
+		ASSERT_TRUE(world.CastRay(Vector3f{ 0.0f, 10.0f, 0.0f }, Vector3f{ 0.0f, -1.0f, 0.0f }, 20.0f, hit));
+		EXPECT_NEAR(hit.position.GetY(), 2.0f, 0.01f);
+	}
+
+	TEST(PhysicsWorldTest, DynamicMeshBodyIsRejected)
+	{
+		PhysicsWorld world{};
+		const Vector3f vertices[]{
+			Vector3f{ -1.0f, 0.0f, -1.0f }, Vector3f{ 1.0f, 0.0f, -1.0f }, Vector3f{ 0.0f, 0.0f, 1.0f } };
+		const uint32_t indices[]{ 0, 1, 2 };
+		PhysicsBodyDesc desc{};
+		desc.shape.type = PhysicsShapeType::Mesh;
+		desc.shape.points = vertices;
+		desc.shape.pointCount = 3;
+		desc.shape.indices = indices;
+		desc.shape.indexCount = 3;
+		desc.motionType = PhysicsMotionType::Dynamic;
+		EXPECT_FALSE(world.CreateBody(desc).IsValid());
+		EXPECT_EQ(world.BodyCount(), 0u);
+	}
+
+	TEST(PhysicsWorldTest, DynamicConvexHullFallsAndRests)
+	{
+		// 動的凸包(立方体点群)が箱床の上で静止する(simple コリジョンの動的経路)。
+		PhysicsWorld world{};
+		PhysicsBodyDesc floorDesc{};
+		floorDesc.shape.halfExtents = Vector3f{ 50.0f, 1.0f, 50.0f };
+		floorDesc.position = Vector3f{ 0.0f, -1.0f, 0.0f };
+		(void)world.CreateBody(floorDesc);
+
+		std::vector<Vector3f> points;
+		AppendBoxPoints(points, 0.5f, Vector3f{ 0.0f, 0.0f, 0.0f });
+		PhysicsBodyDesc hullDesc{};
+		hullDesc.shape.type = PhysicsShapeType::ConvexHull;
+		hullDesc.shape.points = points.data();
+		hullDesc.shape.pointCount = static_cast<uint32_t>(points.size());
+		hullDesc.motionType = PhysicsMotionType::Dynamic;
+		hullDesc.position = Vector3f{ 0.0f, 3.0f, 0.0f };
+		const PhysicsBodyId hull{ world.CreateBody(hullDesc) };
+		ASSERT_TRUE(hull.IsValid());
+		for (int i = 0; i < 240; ++i)
+		{
+			world.Step(kFixedDt);
+		}
+		Vector3f position{};
+		Quaternion rotation{};
+		ASSERT_TRUE(world.GetBodyTransform(hull, position, rotation));
+		EXPECT_NEAR(position.GetY(), 0.5f, 0.05f);
 	}
 
 	TEST(PhysicsWorldTest, SphereRollsOffTiltedNothing_SphereRestsOnFloor)

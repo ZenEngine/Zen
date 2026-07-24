@@ -5,8 +5,11 @@
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/World.h>
+#include <ZnEngine/Entity/WorldClone.h> // CloneWorld / EntityIdRemap(二世界 PIE 移送テスト)
 #include <ZnEngine/Scripting/ScriptComponentSink.h>
 #include <ZnEngine/Tick/TickScheduler.h>
+
+#include <vector>
 
 #include <cstddef>
 #include <memory>
@@ -129,6 +132,55 @@ namespace zen::test
 		// 直接 DestroyEntity するだけで WorldObserver(sink)が managed を追従させる(手動通知なし)。
 		_world.DestroyEntity(id);
 		TickUpdate(1.0f); // detach 済み=Update は呼ばれない(残っていれば GetLocalTransform false の空回り)
+	}
+
+	// 二世界 PIE(item 2): EnterPlay で編集世界のスクリプトが複製 game world 側へ移送され、play 中は
+	// game 側の複製エンティティを動かす(編集世界は凍結)。ExitPlay で編集世界のスクリプトが復元される。
+	// ScriptComponent は値を持たず、真実は managed 保持の blob → 退避 blob からの再生成で往復する。
+	TEST_F(ScriptHostTest, EnterPlayMigratesScriptsToClonedGameWorldAndExitRestores)
+	{
+		const EntityId editorId{ CreateTransformEntity() };
+		_sink->OnScriptAttached(editorId, StringView{ kSelfTestType }, {}); // 既定 Speed=1
+
+		TickUpdate(1.0f);
+		EXPECT_FLOAT_EQ(TranslationX(editorId), 1.0f); // 編集世界で 1 tick(baseline)
+
+		// 編集世界を複製 → 実行モードへ(スクリプトを game 側の対応エンティティへ移送)。
+		World gameWorld{};
+		const std::vector<EntityIdRemap> remap{ CloneWorld(_world, gameWorld) };
+		ASSERT_FALSE(remap.empty());
+		EntityId gameId{};
+		for (const EntityIdRemap& pair : remap)
+		{
+			if (pair.src == editorId)
+			{
+				gameId = pair.dst;
+			}
+		}
+		ASSERT_NE(static_cast<uint64_t>(gameId), 0u);
+		const auto gameX{ [&]
+			{
+				return gameWorld.GetEntity(gameId)->FindComponentByType<TransformComponent>()
+					->GetLocalTranslation().GetX();
+			} };
+		EXPECT_FLOAT_EQ(gameX(), 1.0f); // clone は値もコピー(編集世界の 1.0)
+
+		_host->EnterPlay(gameWorld, remap);
+
+		// play 中の tick: 移送スクリプトは game 側を動かし、編集世界は凍結する。
+		TickUpdate(1.0f);
+		EXPECT_FLOAT_EQ(gameX(), 2.0f);                 // game: 1.0 + Speed1*1.0
+		EXPECT_FLOAT_EQ(TranslationX(editorId), 1.0f);  // 編集世界は動かない(インスタンス detach 済み)
+
+		// 編集モードへ戻す: game 側は破棄、編集世界のスクリプトが復元される。
+		_host->ExitPlay();
+		TickUpdate(1.0f);
+		EXPECT_FLOAT_EQ(TranslationX(editorId), 1.0f);  // stop=edit mode → OnUpdate 停止(編集世界は凍結のまま)
+
+		// 復元が実体を伴うことの確認: 再度 play にすると編集世界のスクリプトが動く(detach されたままなら不動)。
+		_host->SetPlayMode(true);
+		TickUpdate(1.0f);
+		EXPECT_FLOAT_EQ(TranslationX(editorId), 2.0f);  // 復元スクリプトが再び動く(1.0 + 1.0)
 	}
 
 	TEST_F(ScriptHostTest, WorldObserverDrivesAnchorAttachAndDetach)

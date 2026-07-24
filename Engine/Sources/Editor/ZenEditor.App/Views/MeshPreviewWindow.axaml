@@ -4,10 +4,73 @@
         xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
         x:Class="ZenEditor.App.Views.MeshPreviewWindow"
         x:DataType="vm:MeshPreviewViewModel"
-        Title="Mesh Preview"
-        Width="1100" Height="700"
+        Title="{Binding AssetTitle, StringFormat='Mesh Preview — {0}', FallbackValue='Mesh Preview'}"
+        Width="1280" Height="720"
         WindowStartupLocation="CenterScreen"
         Background="#15181A">
-    <!-- アセットエディタ流: StaticMesh ダブルクリックで独立ウィンドウとして開く(1 枚共有)。 -->
-    <views:MeshPreviewView />
+    <!-- アセットエディタ流: StaticMesh ダブルクリックで独立ウィンドウとして開く(1 枚共有)。
+         上 = メニューバー(コリジョン生成等のアセット操作)、
+         左 = ビューポート(ランタイム第 2 窓の埋め込み)+ ツールバー、右 = MaterialSlots 詳細(明示 Save)。 -->
+    <DockPanel>
+        <!-- メニューバー: 中身は中央 IMenuService(MeshPreviewMenuContribution)から VM が構築する
+             (コマンドは CommandContext.Source 経由でこの窓の VM へ届く)。 -->
+        <Menu DockPanel.Dock="Top" Background="#1C2023" ItemsSource="{Binding MenuBarItems}" />
+        <!-- シェルフ: MainWindow と同じくメニューバー直下に Save(未保存編集があるときだけ有効+● 表示)。 -->
+        <Border DockPanel.Dock="Top" Height="34" Background="#1E2225"
+                BorderBrush="#0F1113" BorderThickness="0,0,0,1">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Left"
+                        VerticalAlignment="Center" Margin="6,0" Spacing="6">
+                <Button Classes="shelf" Content="&#xE74E;"
+                        FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                        ToolTip.Tip="Save"
+                        IsEnabled="{Binding IsDirty}"
+                        Command="{Binding SaveCommand}" />
+                <TextBlock Text="●" Foreground="#E8A33D" VerticalAlignment="Center"
+                           IsVisible="{Binding IsDirty}" ToolTip.Tip="未保存の編集があります" />
+            </StackPanel>
+        </Border>
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <!-- ビューポート(可変)| ドラッグ可能な仕切り | 詳細パネル(px・可変)。 -->
+            <ColumnDefinition Width="*" MinWidth="320" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="340" MinWidth="240" />
+        </Grid.ColumnDefinitions>
+        <DockPanel Grid.Column="0">
+            <!-- viewport ツールバー: ViewMode のみ(preview.viewmode)。
+                 HDR 環境 / コリジョン表示のトグルはメニューバーの「表示」にある。 -->
+            <Border DockPanel.Dock="Top" Background="#1C2023" Padding="8,4">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock Text="View Mode" VerticalAlignment="Center" Opacity="0.6" FontSize="12" />
+                    <ComboBox MinWidth="150"
+                              ItemsSource="{Binding ViewModes}"
+                              SelectedItem="{Binding SelectedViewMode}" />
+                </StackPanel>
+            </Border>
+            <views:MeshPreviewView />
+        </DockPanel>
+
+        <!-- ドラッグ可能な仕切り(ビューポート ⇔ 詳細パネルの幅を調整)。 -->
+        <GridSplitter Grid.Column="1" Width="5" Background="#0F1113"
+                      ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" />
+
+        <!-- 詳細パネル(MaterialSlots 等)。編集 → ● 表示 → シェルフの Save で反映(明示保存)。 -->
+        <Border Grid.Column="2" Background="#1A1D20">
+            <DockPanel>
+                <Border DockPanel.Dock="Top" Background="#1C2023" Padding="8,6">
+                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding AssetTitle}" FontWeight="SemiBold" />
+                        <TextBlock Text="●" Foreground="#E8A33D" IsVisible="{Binding IsDirty}" />
+                    </StackPanel>
+                </Border>
+                <!-- Collision 状態表示(生成/削除の操作はメニューバーの「コリジョン」から)。 -->
+                <Border DockPanel.Dock="Bottom" Background="#1C2023" Padding="8,6"
+                        BorderBrush="#33000000" BorderThickness="0,1,0,0">
+                    <TextBlock Text="{Binding CollisionStatus}" TextWrapping="Wrap" Foreground="#B8BCC0" />
+                </Border>
+                <ContentControl Content="{Binding DetailsView}" />
+            </DockPanel>
+        </Border>
+    </Grid>
+    </DockPanel>
 </Window>

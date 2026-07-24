@@ -21,6 +21,12 @@ namespace zen
 		LinearColor color{ 1.0f, 1.0f, 1.0f, 1.0f };
 		float secondsRemaining{ 0.0f };
 		bool depthTest{ true };
+		/**
+		* 描画先チャネル(0 = 全ビューで描く)。シーン固有の可視化(コリジョン等)は積む側が
+		* SetActiveChannel(シーン識別値)のスコープ内で積み、flush パスが自ビューのチャネルと
+		* 照合する — プレビューの線がメインビューへ漏れない(per-world LineBatcher 相当)。
+		*/
+		uint64_t channel{ 0 };
 	};
 
 	/**
@@ -57,6 +63,13 @@ namespace zen
 		void Arrow(const Vector3f& from, const Vector3f& to, const LinearColor& color,
 			float duration = 0.0f, bool depthTest = true);
 
+		/**
+		* 以降に積む線分のチャネル(0 = 全ビュー)。シーン固有の発行区間で設定し、抜けたら戻すこと
+		* (RAII は <see cref="DebugDrawChannelScope"/>)。単一スレッド前提。
+		*/
+		void SetActiveChannel(const uint64_t channel) noexcept { _activeChannel = channel; }
+		[[nodiscard]] uint64_t ActiveChannel() const noexcept { return _activeChannel; }
+
 		/** 全消去。 */
 		void Clear() noexcept { _segments.Reset(); }
 
@@ -70,6 +83,24 @@ namespace zen
 		DebugDrawQueue() = default;
 
 		TArray<DebugLineSegment> _segments{};
+		uint64_t _activeChannel{ 0 };
+	};
+
+	/** アクティブチャネルのスコープ設定(シーン固有の可視化発行区間を囲む)。 */
+	class DebugDrawChannelScope final
+	{
+	public:
+		explicit DebugDrawChannelScope(const uint64_t channel) noexcept
+			: _previous{ DebugDrawQueue::Get().ActiveChannel() }
+		{
+			DebugDrawQueue::Get().SetActiveChannel(channel);
+		}
+		~DebugDrawChannelScope() noexcept { DebugDrawQueue::Get().SetActiveChannel(_previous); }
+		DebugDrawChannelScope(const DebugDrawChannelScope&) = delete;
+		DebugDrawChannelScope& operator=(const DebugDrawChannelScope&) = delete;
+
+	private:
+		uint64_t _previous;
 	};
 
 	/** 呼び出し側を短く書くための薄いラッパ(zen::DebugDraw::Line(...) など)。 */

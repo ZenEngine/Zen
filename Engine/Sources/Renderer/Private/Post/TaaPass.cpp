@@ -15,7 +15,6 @@ namespace zen
 
 	TaaPass::TaaPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
 		: _device{ device }
-		, _history{ device, u8"TaaHistory" }
 	{
 		rhi::ComputePipelineDesc desc{};
 		desc.computeShader = shaders.GetBytecode("Passes.TaaResolve", "CsTaaResolve");
@@ -28,7 +27,7 @@ namespace zen
 	}
 
 	RGTextureHandle TaaPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColor,
-		RGTextureHandle sceneDepth, RGTextureHandle velocity, RenderView& view)
+		RGTextureHandle sceneDepth, RGTextureHandle velocity, RenderView& view, HistoryTexture& viewHistory)
 	{
 		const uint32_t width{ view.Width() };
 		const uint32_t height{ view.Height() };
@@ -41,7 +40,7 @@ namespace zen
 		historyDesc.height = height;
 		historyDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
 		historyDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-		HistoryTexture& history{ _history }; // パイプライン = 1 viewport 専属なので単一
+		HistoryTexture& history{ viewHistory }; // view 状態(ViewportId 対応。RenderViewState)が所有
 		const HistoryTextureHandles handles{ history.Import(graph, historyDesc, view.FrameIndex()) };
 
 		struct TaaPassData

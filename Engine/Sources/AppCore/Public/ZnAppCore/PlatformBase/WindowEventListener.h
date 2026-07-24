@@ -29,8 +29,12 @@ namespace zen
 
 		/** マウスがクライアント領域内で移動した(座標は物理ピクセル、クライアント原点)。 */
 		virtual InputReply OnMouseMove(PlatformBaseWindow& /*window*/, float /*x*/, float /*y*/) { return InputReply::Unhandled(); }
-		/** マウスボタンの押下/解放。 */
-		virtual InputReply OnMouseButton(PlatformBaseWindow& /*window*/, MouseButton /*button*/, bool /*pressed*/) { return InputReply::Unhandled(); }
+		/**
+		* マウスボタンの押下/解放。modifiers はイベント時点の修飾キー状態(HAL が OS の同期状態から採取)。
+		* キーイベントの自前追跡はフォーカスを持たない間の遷移を取りこぼすため、修飾判定はこちらを使うこと。
+		*/
+		virtual InputReply OnMouseButton(PlatformBaseWindow& /*window*/, MouseButton /*button*/, bool /*pressed*/,
+			KeyModifier /*modifiers*/) { return InputReply::Unhandled(); }
 		/** マウスホイール(縦・横)。1ノッチ=1.0。 */
 		virtual InputReply OnMouseWheel(PlatformBaseWindow& /*window*/, float /*deltaX*/, float /*deltaY*/) { return InputReply::Unhandled(); }
 		/** キーの押下/解放。 */

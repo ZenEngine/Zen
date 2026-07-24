@@ -136,7 +136,20 @@ namespace ZenEditor.Reflection.Schema
             TypeId? baseId = t.TryGetProperty("super", out JsonElement sup)
                 ? (TypeId)sup.GetString()!
                 : null;
-            return new ZnClass { Id = name, Name = name, BaseId = baseId, Fields = BuildFields(t) };
+            IReadOnlyList<string> requires = Array.Empty<string>();
+            if (t.TryGetProperty("requires", out JsonElement requiresJson))
+            {
+                var list = new List<string>();
+                foreach (JsonElement required in requiresJson.EnumerateArray())
+                {
+                    if (required.GetString() is { Length: > 0 } requiredName)
+                    {
+                        list.Add(requiredName);
+                    }
+                }
+                requires = list;
+            }
+            return new ZnClass { Id = name, Name = name, BaseId = baseId, Fields = BuildFields(t), Requires = requires };
         }
 
         private static ZnStruct BuildStruct(string name, JsonElement t) =>

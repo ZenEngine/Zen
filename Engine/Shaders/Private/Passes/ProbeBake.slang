@@ -23,6 +23,8 @@
 import ZnShaders.Shading.DeferredCommon;
 import ZnShaders.Scene.MeshVertex;
 import ZnShaders.Core.Normal; // OctEncode(深度モーメントの方向→テクセル)
+import ZnShaders.Core.Math;   // PI(正典)
+import ZnShaders.Core.Sh;     // ShBasis(SH9 基底の正典=読み書き同一順の要)
 
 // パス定数(b2)。C++ は生成ミラー(gProbeBakeCB)を充填する。
 struct ProbeBakeConstants
@@ -63,22 +65,7 @@ ConstantBuffer<ProbeBakeConstants> gProbeBake : register(b2);
 SamplerState gBakeLinearWrap : register(s3);
 SamplerState gBakeLinearClamp : register(s2);
 
-static const float kPi = 3.14159265358979;
 static const uint kThreads = 256;
-
-// SH9 基底(DeferredCommon.EvaluateIrradianceSh / SkyLightCapture.ShBasis と同一順)。
-void ShBasis(float3 n, out float y[9])
-{
-    y[0] = 0.282095;
-    y[1] = 0.488603 * n.y;
-    y[2] = 0.488603 * n.z;
-    y[3] = 0.488603 * n.x;
-    y[4] = 1.092548 * n.x * n.y;
-    y[5] = 1.092548 * n.y * n.z;
-    y[6] = 0.315392 * (3.0 * n.z * n.z - 1.0);
-    y[7] = 1.092548 * n.x * n.z;
-    y[8] = 0.546274 * (n.x * n.x - n.y * n.y);
-}
 
 // Fibonacci 球(i/N)。均等分布の決定的な方向列。
 float3 FibonacciSphere(uint i, uint count)
@@ -177,7 +164,7 @@ float3 ShadeHit(RaytracingAccelerationStructure tlas, uint entryIndex, uint prim
             shadowQuery.Proceed();
             if (shadowQuery.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
             {
-                direct = gProbeBake.sunIlluminance * (nDotL / kPi);
+                direct = gProbeBake.sunIlluminance * (nDotL / PI);
             }
         }
     }
@@ -374,7 +361,7 @@ void BakeProbe(float3 gridPosition, float probeSpacing, uint threadIndex, uint o
     }
 
     // モンテカルロ重み(一様球サンプル: 4π/N)を掛けて groupshared へ。
-    const float weight = (4.0 * kPi) / float(totalRays);
+    const float weight = (4.0 * PI) / float(totalRays);
     [unroll]
     for (uint c = 0; c < 9; ++c)
     {

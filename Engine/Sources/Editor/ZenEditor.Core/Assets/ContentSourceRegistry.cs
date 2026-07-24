@@ -12,12 +12,13 @@ namespace ZenEditor.Core.Assets
     {
         private readonly List<IContentSource> _sources = new();
 
-        public event Action? Changed;
+        /// <summary>いずれかの source が変わった。引数=影響フォルダ(null=範囲不明)。<see cref="IContentSource.Changed"/> を透過。</summary>
+        public event Action<string?>? Changed;
 
         public void Add(IContentSource source)
         {
             _sources.Add(source);
-            source.Changed += () => Changed?.Invoke();
+            source.Changed += affectedFolder => Changed?.Invoke(affectedFolder);
         }
 
         public IReadOnlyList<IContentSource> Sources => _sources;

@@ -291,8 +291,21 @@ namespace zen
 
         if (window.GetEventListener())
         {
-            window.GetEventListener()->OnMouseButton(window, button, pressed);
+            window.GetEventListener()->OnMouseButton(window, button, pressed, QueryKeyModifiers());
         }
+    }
+
+    KeyModifier WindowsApplication::QueryKeyModifiers()
+    {
+        // GetKeyState はメッセージ処理中、そのメッセージ時点の同期キーボード状態を返す。
+        // キーイベントの自前追跡と違い、修飾キーが「他ウィンドウにフォーカスがある間」に
+        // 押されていても正しく拾える(埋め込みビューポートは初クリックまでフォーカスを持たない)。
+        KeyModifier modifiers{ KeyModifier::None };
+        if (::GetKeyState(VK_CONTROL) < 0) { modifiers |= KeyModifier::Ctrl; }
+        if (::GetKeyState(VK_SHIFT) < 0) { modifiers |= KeyModifier::Shift; }
+        if (::GetKeyState(VK_MENU) < 0) { modifiers |= KeyModifier::Alt; }
+        if (::GetKeyState(VK_LWIN) < 0 || ::GetKeyState(VK_RWIN) < 0) { modifiers |= KeyModifier::Super; }
+        return modifiers;
     }
 
     void WindowsApplication::EnqueueMessage(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)

@@ -37,6 +37,11 @@ internal sealed class ReflectedType
      * products.generated.h(ProductTraits+static_assert)と schema.json("products")へ出る。
      */
     public bool IsProduct { get; set; }
+    public bool HasCsWriter { get; set; } // ZNSTRUCT(Product, CsWriter) — C# 生成 writer の対象
+    public bool HasCsReader { get; set; } // ZNSTRUCT(Product, CsReader) — C# 生成 reader の対象(C++ が書く blob)
+
+    /** ZNCLASS(RequireComponent = X) の X(複数可)。コンポーネント追加時の自動追加対象。 */
+    public List<string> RequiredComponents { get; } = new();
 }
 
 /**
@@ -172,9 +177,14 @@ internal sealed class HeaderParser
 
     private ReflectedType ParseReflectedClass(Token marker, List<string> namespaceStack, ref int braceDepth)
     {
-        // ZNCLASS(...) / ZNSTRUCT(...) — 型属性は ZNSTRUCT(Product) のみ(AssetSystemV2 §5)。
+        // ZNCLASS(...) / ZNSTRUCT(...) — 型属性は ZNSTRUCT(Product[, CsWriter]) のみ(AssetSystemV2 §5)。
+        // CsWriter = C# 生成 writer(<Module>.Products.g.cs)の生成対象(書き手が C# の product だけに付ける。
+        // 旧: 全 product に writer を生成し MeshCook/TextureCook 分が丸ごとデッドコードだった)。
         List<string> classAttributes = ParseAttributeList(marker);
         bool isProduct = false;
+        bool hasCsWriter = false;
+        bool hasCsReader = false;
+        var requiredComponents = new List<string>();
         foreach (string attribute in classAttributes)
         {
             if (attribute == "Product" && marker.Is("ZNSTRUCT"))
@@ -182,7 +192,42 @@ internal sealed class HeaderParser
                 isProduct = true;
                 continue;
             }
+            if (attribute == "CsWriter" && marker.Is("ZNSTRUCT"))
+            {
+                hasCsWriter = true;
+                continue;
+            }
+            // CsReader = C# 生成 reader の対象(書き手が C++・読み手が C# の blob。IPC のランタイム→エディタ便)。
+            if (attribute == "CsReader" && marker.Is("ZNSTRUCT"))
+            {
+                hasCsReader = true;
+                continue;
+            }
+            // RequireComponent = TypeName(ZNCLASS のみ・複数可)。コンポーネント追加時に
+            // 不足していれば自動追加される(Entity の追加入口が TypeInfo 経由で解決)。
+            if (marker.Is("ZNCLASS") && attribute.StartsWith("RequireComponent=", StringComparison.Ordinal))
+            {
+                string requiredName = attribute["RequireComponent=".Length..];
+                if (requiredName.Length == 0 || !requiredName.All(c => char.IsLetterOrDigit(c) || c == '_'))
+                {
+                    throw Error(marker, $"RequireComponent の値 '{requiredName}' は型名(識別子)ではありません。");
+                }
+                requiredComponents.Add(requiredName);
+                continue;
+            }
             throw Error(marker, $"type marker attribute '{attribute}' is not supported.");
+        }
+        if (hasCsWriter && !isProduct)
+        {
+            throw Error(marker, "CsWriter は ZNSTRUCT(Product, CsWriter) の形でのみ使えます(Product 必須)。");
+        }
+        if (hasCsReader && !isProduct)
+        {
+            throw Error(marker, "CsReader は ZNSTRUCT(Product, CsReader) の形でのみ使えます(Product 必須)。");
+        }
+        if (hasCsReader && hasCsWriter)
+        {
+            throw Error(marker, "CsWriter と CsReader は同時に付けられません(blob の書き手は一方の言語だけ)。");
         }
 
         Token keyword = Next();
@@ -268,7 +313,10 @@ internal sealed class HeaderParser
             Properties = new List<ReflectedProperty>(),
             BaseName = baseName,
             IsProduct = isProduct,
+            HasCsWriter = hasCsWriter,
+            HasCsReader = hasCsReader,
         };
+        result.RequiredComponents.AddRange(requiredComponents);
         if (isProduct && baseName.Length > 0)
         {
             throw Error(marker, $"product struct '{nameToken.Text}' に基底は持てません(純 POD 宣言 = レイアウトの単一真実)");

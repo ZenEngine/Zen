@@ -38,6 +38,8 @@ namespace Zen
             conf.AddPrivateDependency<AssetProject>(target);
             // EditorViewportClient のゲームパッドナビ(IGamepadDevice ポーリング)。
             conf.AddPrivateDependency<InputProject>(target);
+            // PreviewViewportSession が第 2 OS ウィンドウ(UiWindow/UiApplication の per-window 描画経路)を持つ。
+            conf.AddPrivateDependency<UiProject>(target);
         }
     }
 }
