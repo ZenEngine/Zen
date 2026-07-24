@@ -1,18 +1,11 @@
 #include "MeshletScene.h"
-#include <ZnRenderer/MeshFeature.h>
-#include <ZnRenderer/StaticMeshRenderResource.h>
-#include <ZnCore/Math/Matrix44.h>
-#include <ZnCore/Math/Vector3.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
 #include <algorithm>
 #include <bit>
 #include <cmath>
-#include <cstdint>
 #include <cstring>
 #include <unordered_set>
-#include <vector>
-#include <utility>
 
 namespace zen
 {

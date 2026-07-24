@@ -1,6 +1,3 @@
-#include <ZnCore/Math/Matrix44.h>
-#include <ZnRenderer/StaticMeshRenderResource.h>
-#include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Containers/Array.h>
 #include <ZnRenderCore/DrawPacket.h>
 #include <ZnRenderCore/DrawList.h>
@@ -19,7 +16,6 @@
 #include <Passes/SelectionOutline.VsSelectionMask.g.h>
 #include <ZnCore/Profiling/Profiler.h>
 #include <algorithm>
-#include <cstdint>
 #include <cstring>
 #include <utility>
 #include <vector>

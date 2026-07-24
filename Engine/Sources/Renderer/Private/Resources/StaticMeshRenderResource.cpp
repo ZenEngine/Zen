@@ -4,12 +4,8 @@
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRhi/Rhi.h>
 #include "../Features/MeshVertexPack.h" // 16B パックフォーマット(位置=世界格子 snorm16 / 法線 oct-snorm16 / UV half)
-#include <ZnCore/Math/Matrix44.h>
-#include <ZnCore/Containers/Span.h>
 #include <algorithm>
 #include <cfloat>
-#include <cstddef>
-#include <cstdint>
 #include <cstring>
 #include <vector>
 

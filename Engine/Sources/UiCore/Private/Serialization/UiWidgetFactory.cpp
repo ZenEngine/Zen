@@ -1,5 +1,3 @@
-#include <ZnCore/Strings/String.h>
-#include <ZnCore/Containers/Span.h>
 #include <ZnCore/Containers/Array.h>
 #include <ZnUiCore/Serialization/UiWidgetFactory.h>
 #include <ZnUiCore/Widgets/UiButton.h>
@@ -13,7 +11,6 @@
 #include <ZnUiCore/Widgets/UiStackPanel.h>
 #include <ZnUiCore/Widgets/UiTextBlock.h>
 #include <ZnUiCore/Widgets/UiViewportSlot.h>
-#include <memory>
 
 namespace zen::ui::UiWidgetFactory
 {

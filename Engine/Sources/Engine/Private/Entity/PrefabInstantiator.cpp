@@ -1,8 +1,3 @@
-#include <ZnEngine/Assets/ResPrefab.h>
-#include <ZnEngine/Entity/EntityId.h>
-#include <ZnEngine/Entity/WorldTransform.h>
-#include <ZnCore/Containers/Span.h>
-#include <ZnCore/Strings/String.h>
 #include <ZnEngine/Entity/PrefabInstantiator.h>
 
 #include <ZnCore/Logging/Log.h>
@@ -15,10 +10,7 @@
 #include <ZnFileSystem/Archive.h>
 #include <ZnFileSystem/TaggedSerialization.h>
 
-#include <cstdint>
-#include <cstddef>
 #include <unordered_map>
-#include <vector>
 
 namespace zen
 {

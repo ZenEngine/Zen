@@ -1,11 +1,6 @@
 #include <ZnFileSystem/Archive.h>
-#include <ZnCore/Strings/String.h>
-#include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnFileSystem/TaggedSerialization.h>
 #include <ZnCore/Misc/Guid.h> // ResourceRef の identity(所有ハンドルへは resourceAssignFn で代入する)
-#include <cstdint>
-#include <cstddef>
-#include <vector>
 
 /**
 * タグ付きフォーマット:

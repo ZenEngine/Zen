@@ -1,11 +1,7 @@
-#include <ZnCore/Math/Vector2.h>
-#include <ZnUiCore/Input/UiEvents.h>
 #include <ZnUiCore/Input/UiHitTest.h>
 #include <ZnUiCore/Input/UiInputDispatcher.h>
 #include <ZnUiCore/UiRoot.h>
 #include <ZnUiCore/Widgets/UiWidget.h>
-#include <cstdint>
-#include <cstddef>
 
 namespace zen::ui
 {

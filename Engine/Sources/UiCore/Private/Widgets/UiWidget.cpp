@@ -1,20 +1,9 @@
-#include <ZnCore/Containers/SlotMap.h>
-#include <ZnUiCore/Geometry/UiGeometry.h>
-#include <ZnCore/Math/Vector2.h>
-#include <ZnUiCore/Layout/UiLayoutTypes.h>
-#include <ZnUiCore/Input/UiEvents.h>
-#include <ZnUiCore/Animation/UiAnimatedValue.h>
-#include <ZnUiCore/Animation/UiEasing.h>
-#include <ZnUiCore/Paint/UiDrawList.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnUiCore/Animation/UiAnimationClock.h>
 #include <ZnUiCore/Input/UiGestures.h>
 #include <ZnUiCore/Paint/UiPaintContext.h>
 #include <ZnUiCore/UiRoot.h>
 #include <ZnUiCore/Widgets/UiWidget.h>
-#include <memory>
-#include <utility>
-#include <cstddef>
 
 namespace zen::ui
 {

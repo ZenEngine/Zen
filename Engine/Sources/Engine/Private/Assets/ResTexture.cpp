@@ -1,14 +1,8 @@
-#include <ZnRhi/RhiTypes.h>
-#include <ZnCore/Containers/Span.h>
-#include <ZnCore/Misc/Guid.h>
-#include <ZnEngine/Assets/Resource.h>
 #include <ZnEngine/Assets/ResTexture.h>
 #include <ZnTextureCook/TextureProduct.h>
 #include <ZnTextureCook/TextureCook.products.generated.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnAsset/ProductBlob.h>
-#include <cstdint>
-#include <cstddef>
 #include <optional>
 #include <utility>
 

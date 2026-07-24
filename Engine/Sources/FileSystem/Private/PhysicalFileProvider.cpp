@@ -1,10 +1,7 @@
 #include <ZnFileSystem/IFileProvider.h>
-#include <ZnCore/Misc/Path.h>
 #include <ZnFileSystem/PhysicalFileProvider.h>
 #include <ZnFileSystem/FileHandle.h>
 #include <ZnCore/Strings/StringCast.h>
-#include <memory>
-#include <cstddef>
 
 namespace zen
 {

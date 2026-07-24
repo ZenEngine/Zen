@@ -1,11 +1,3 @@
-#include <ZnUiCore/Widgets/UiWidget.h>
-#include <ZnUiCore/Style/UiStyles.h>
-#include <ZnCore/Math/Vector2.h>
-#include <ZnUiCore/Layout/UiLayoutTypes.h>
-#include <ZnUiCore/Geometry/UiGeometry.h>
-#include <ZnUiCore/Input/UiEvents.h>
-#include <ZnAppCore/PlatformBase/InputTypes.h>
-#include <ZnUiCore/Paint/UiColor.h>
 #include <ZnUiCore/Paint/UiPaintContext.h>
 #include <ZnUiCore/Widgets/UiSlider.h>
 

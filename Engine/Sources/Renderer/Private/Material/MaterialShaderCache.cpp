@@ -1,12 +1,9 @@
 #include <ZnRenderer/MaterialShaderCache.h>
 #include "../GBuffer/GBufferPass.h" // G-Buffer MRT フォーマットの単一定義(ターゲットとの不一致防止)
-#include <ZnCore/Containers/Span.h>
 #include <ZnCore/Containers/StringView.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Containers/InlineString.h>
-#include <cstddef>
-#include <string_view>
 #include <utility>
 
 namespace zen

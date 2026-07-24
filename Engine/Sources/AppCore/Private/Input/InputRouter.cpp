@@ -1,10 +1,5 @@
-#include <ZnAppCore/PlatformBase/WindowEventListener.h>
-#include <ZnAppCore/PlatformBase/InputReply.h>
-#include <ZnAppCore/PlatformBase/InputTypes.h>
-#include <ZnCore/Strings/String.h>
 #include <ZnAppCore/Input/InputRouter.h>
 #include <ZnCore/Console/Console.h>
-#include <cstdint>
 
 namespace zen
 {

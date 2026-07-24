@@ -1,7 +1,5 @@
 #include <ZnRhi/RhiFwd.h>
-#include <ZnRenderer/GpuLight.h>
 #include <ZnRenderer/SpotLightFeature.h>
-#include <cstdint>
 
 namespace zen
 {

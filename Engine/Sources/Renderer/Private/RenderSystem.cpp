@@ -1,11 +1,6 @@
-#include <ZnRenderer/RenderPipeline.h>
-#include <ZnRenderer/RenderViewState.h>
-#include <ZnRenderer/GpuMaterial.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRhi/Rhi.h>
 
-#include <memory>
-#include <cstdint>
 #include <utility>
 
 namespace zen

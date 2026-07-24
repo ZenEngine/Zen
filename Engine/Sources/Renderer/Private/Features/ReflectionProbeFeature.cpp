@@ -1,7 +1,5 @@
 #include <ZnRenderer/ReflectionProbeFeature.h>
 #include "../Common/Bc6hCompressPass.h"
-#include <ZnCore/Math/Vector3.h>
-#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
@@ -12,7 +10,6 @@
 #include <ZnCore/Logging/Log.h>
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
 #include <cstring>
 
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
@@ -20,9 +17,6 @@
 #include <Passes/ReflectionProbeCapture.CsProbeFaceCopy.g.h>
 #include <Passes/SkyLightCapture.CsSkyIrradianceSh.g.h>
 #include <Passes/SkyLightCapture.CsPrefilterEnvMap.g.h>
-#include <memory>
-#include <utility>
-#include <vector>
 
 namespace zen
 {

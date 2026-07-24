@@ -1,8 +1,6 @@
 #include <ZnPhysics/PhysicsCharacter.h>
-#include <memory>
 #include "PhysicsWorldImpl.h"
 #include <ZnCore/Misc/ThirdPartyWarnings.h>
-#include <ZnCore/Math/Vector3.h>
 
 ZEN_THIRD_PARTY_INCLUDES_START
 #include <Jolt/Physics/Character/CharacterVirtual.h>

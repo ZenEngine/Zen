@@ -1,4 +1,3 @@
-#include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnEngine/Scripting/ScriptComponentSink.h>
 
 namespace zen

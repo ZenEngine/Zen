@@ -1,4 +1,3 @@
-#include <ZnCore/Misc/Path.h>
 #include <ZnFileSystem/FileLogSink.h>
 
 #include <ZnCore/Logging/Log.h>
@@ -7,7 +6,6 @@
 
 #include <cstddef>
 #include <ZnCore/Containers/Span.h>
-#include <memory>
 
 namespace zen
 {

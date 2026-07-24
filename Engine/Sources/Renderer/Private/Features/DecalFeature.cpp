@@ -1,10 +1,8 @@
-#include <ZnCore/Math/Vector3.h>
 #include <ZnRenderer/DecalFeature.h>
 #include <ZnCore/Math/MathUtility.h> // Math::DegreesToRadians(正典)
 
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
 #include <utility>
 #include <vector>
 

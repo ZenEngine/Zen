@@ -9,7 +9,6 @@
 #include <ZnAppCore/Input/InputRouter.h>
 #include <ZnAppCore/PlatformBase/PlatformBaseWindow.h>
 #include <chrono>
-#include <memory>
 #include <cstdint>
 #include <thread>
 #include <utility>

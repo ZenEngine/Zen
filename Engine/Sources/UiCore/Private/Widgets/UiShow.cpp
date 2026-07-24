@@ -1,13 +1,6 @@
-#include <ZnUiCore/Animation/UiAnimatedValue.h>
-#include <ZnCore/Math/Vector2.h>
-#include <ZnUiCore/Layout/UiLayoutTypes.h>
-#include <ZnUiCore/Geometry/UiGeometry.h>
-#include <ZnUiCore/Signals/UiBindingScope.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnUiCore/UiRoot.h>
 #include <ZnUiCore/Widgets/UiShow.h>
-#include <memory>
-#include <utility>
 
 namespace zen::ui
 {

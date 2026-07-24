@@ -3,17 +3,14 @@
 #include <ZnRhi/D3D12/CommandContextD3D12.h>
 #include <ZnRhi/D3D12/DeviceD3D12.h>
 #include "ConvertersD3D12.h"
-#include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Strings/StringCast.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Containers/InplaceVector.h>
 #include <ZnCore/NarrowCast.h>
 #include <algorithm>
-#include <cstdint>
 #include <cstdio>
 #include <ZnCore/Profiling/Profiler.h>
 #include <utility>
-#include <memory>
 
 namespace zen::rhi
 {

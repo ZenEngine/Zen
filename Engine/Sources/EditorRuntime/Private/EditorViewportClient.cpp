@@ -1,16 +1,10 @@
 #include <ZnInput/InputTypes.h>
-#include <ZnAppCore/PlatformBase/InputReply.h>
-#include <ZnAppCore/PlatformBase/InputTypes.h>
-#include <ZnCore/Misc/EnumBitFlags.h>
-#include <ZnEngine/IViewportClient.h>
 #include <ZnEditorRuntime/EditorViewportClient.h>
 #include <ZnAppCore/PlatformBase/PlatformBaseWindow.h>
 #include <ZnRenderCore/TransformGizmo.h>
 #include <ZnInput/InputSystem.h>
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Math/Quaternion.h>
-#include <memory>
-#include <cstdint>
 
 namespace zen
 {

@@ -1,6 +1,5 @@
 #include "RenderGraphDebugWindow.h"
 #include <ZnCore/Strings/String.h>
-#include <cstdint>
 #include <algorithm>
 #include <imgui.h>
 #include <cstdio>

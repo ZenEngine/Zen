@@ -3,10 +3,7 @@
 #include <ZnCore/Math/MathUtility.h>
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
-#include <cstddef>
 #include <cstring>
-#include <vector>
 
 namespace zen
 {

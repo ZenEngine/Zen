@@ -1,4 +1,3 @@
-#include <ZnRenderer/GpuSkyAtmosphere.h>
 #include <ZnRenderer/SkyAtmosphereFeature.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>

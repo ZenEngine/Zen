@@ -1,9 +1,6 @@
-#include <ZnCore/Containers/Span.h>
 #include <ZnRenderer/TextureRenderResource.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRhi/Rhi.h>
-#include <cstdint>
-#include <cstddef>
 
 namespace zen
 {

@@ -1,15 +1,6 @@
-#include <ZnCore/Containers/Span.h>
-#include <ZnMeshCook/RenderMesh.h>
-#include <ZnAsset/AssetTypeIds.h>
-#include <ZnMeshCook/SkinnedMesh.h>
-#include <ZnCore/Misc/Guid.h>
 #include <ZnMeshCook/ImportedMeshGeometry.h>
 #include <ZnAsset/AssetFile.h>
-#include <cstddef>
-#include <cstdint>
 #include <cstring>
-#include <vector>
-#include <optional>
 
 namespace zen
 {

@@ -1,5 +1,3 @@
-#include <ZnCore/Reflection/TypeInfo.h>
-#include <ZnEngine/Entity/WorldSubsystem.h>
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/MeshFeature.h>

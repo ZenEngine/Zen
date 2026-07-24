@@ -1,19 +1,13 @@
 #include "MaterialBindingCache.h"
 #include "TextureResidency.h"
-#include <ZnRenderer/MeshFeature.h>
-#include <ZnCore/Misc/Guid.h>
-#include <ZnCore/Containers/Span.h>
 #include <ZnEngine/Assets/AssetId.h>
 #include <ZnEngine/Assets/Resource.h>
-#include <ZnRhi/RhiTypes.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResTexture.h>
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderer/MaterialShaderCache.h>
 #include <ZnCore/Logging/Log.h>
-#include <cstddef>
-#include <cstdint>
 #include <cstring>
 #include <vector>
 

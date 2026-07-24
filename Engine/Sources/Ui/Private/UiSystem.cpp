@@ -1,18 +1,11 @@
 #include "ImGuiFontProvider.h"
 #include "UiInputBackend.h"
 #include <ZnUiCore/Signals/UiState.h>
-#include <ZnCore/Strings/String.h>
-#include <ZnCore/Math/Vector2.h>
 #include <ZnUiCore/Style/UiStyles.h>
-#include <ZnUiCore/Geometry/UiGeometry.h>
-#include <ZnUiCore/Animation/UiEasing.h>
-#include <ZnUiCore/Widgets/UiWidget.h>
 #include <ZnUiCore/Widgets/UiProgressBar.h>
 #include <ZnUiCore/Widgets/UiShow.h>
-#include <ZnCore/Containers/Span.h>
 #include <ZnCore/Misc/Path.h>
 #include <ZnInput/InputTypes.h>
-#include <ZnUiCore/Input/UiEvents.h>
 
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
@@ -27,11 +20,7 @@
 #include <ZnUiCore/Serialization/UiLayoutSerializer.h>
 #include <ZnUiCore/Signals/UiSignalThread.h>
 
-#include <cstddef>
-#include <cstdint>
 #include <cstdio>
-#include <memory>
-#include <utility>
 
 namespace
 {

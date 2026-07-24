@@ -1,4 +1,3 @@
-#include <ZnCore/Strings/Format.h>
 #include <ZnCore/Windows/WindowsMisc.h>
 #include <ZnCore/Logging/Log.h>
 
@@ -12,7 +11,6 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdarg>
-#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>

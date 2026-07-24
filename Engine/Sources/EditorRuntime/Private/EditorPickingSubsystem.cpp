@@ -1,5 +1,3 @@
-#include <ZnEditorRuntime/EditorSubsystem.h>
-#include <ZnEngine/Tick/TickScheduler.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnEditorRuntime/EditorPickingSubsystem.h>
 
@@ -12,7 +10,6 @@
 #include <ZnRenderIntegration/RenderSceneBinder.h>
 
 #include <cmath>
-#include <cstdint>
 
 namespace zen
 {

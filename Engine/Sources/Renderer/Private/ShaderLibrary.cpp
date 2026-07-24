@@ -1,14 +1,9 @@
-#include <ZnCore/Misc/Path.h>
-#include <ZnCore/Containers/Span.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnCore/Misc/Paths.h>
 #include <ZnFileSystem/Archive.h>
-#include <cstddef>
 #include <cstring>
-#include <string>
 #include <optional>
 #include <string_view>
-#include <utility>
 
 namespace zen
 {

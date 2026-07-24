@@ -1,7 +1,3 @@
-#include <ZnMesh/MeshTypes.h>
-#include <ZnMesh/MeshElements.h>
-#include <ZnCore/Math/Vector3.h>
-#include <ZnCore/Strings/String.h>
 #include <ZnMesh/MeshDescriptor.h>
 #include <ZnCore/Containers/Span.h>
 
@@ -10,10 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdint>
-#include <cstddef>
-#include <vector>
-#include <initializer_list>
 
 namespace zen
 {

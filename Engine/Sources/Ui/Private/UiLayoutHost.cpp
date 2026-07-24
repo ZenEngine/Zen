@@ -1,5 +1,3 @@
-#include <ZnCore/Misc/Path.h>
-#include <ZnCore/Strings/String.h>
 #include <ZnEngine/Assets/AssetId.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnUi/UiLayoutHost.h>
@@ -14,9 +12,6 @@
 #include <ZnUiCore/Widgets/UiWidget.h>
 
 #include <cstdint>
-#include <memory>
-#include <cstddef>
-#include <utility>
 #include <vector>
 
 namespace zen

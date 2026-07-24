@@ -4,8 +4,6 @@
 #include "MeshletScene.h"
 #include "VisBufferPass.h"  // VisBufferOutput / kVisBufferFormat
 #include "../GBuffer/GBufferPass.h"    // kGBufferDepthFormat
-#include <ZnCore/Math/Matrix44.h>
-#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
@@ -14,7 +12,6 @@
 #include <Passes/VisBufferSwRaster.CsVisBufferSwRaster.g.h>
 #include <Passes/VisBufferSwMaterialize.PsVisBufferSwMaterialize.g.h>
 #include <algorithm>
-#include <cstdint>
 
 namespace zen
 {

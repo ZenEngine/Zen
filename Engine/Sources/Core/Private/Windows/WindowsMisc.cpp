@@ -4,10 +4,8 @@
 #include <Windows.h>
 
 #include <algorithm>
-#include <cstdint>
 #include <cstring>
 #include <limits>
-#include <string_view>
 
 namespace zen
 {

@@ -1,12 +1,8 @@
-#include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <ZnAppCore/PlatformBase/PlatformBaseWindow.h>
 #include <ZnAppCore/Windows/WindowsApplication.h>
 #include <ZnAppCore/Windows/WindowsWindow.h>
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
 
-#include <cstdint>
-#include <memory>
-#include <vector>
 #include <utility>
 #include <windowsx.h> // GET_X_LPARAM / GET_Y_LPARAM
 

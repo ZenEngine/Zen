@@ -1,6 +1,4 @@
 #include "TestImage.h"
-#include <vector>
-#include <cstdint>
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STBI_WRITE_NO_STDIO

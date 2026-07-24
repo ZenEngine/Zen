@@ -46,7 +46,6 @@
 #include "RayTracing/PathTracerPass.h"
 #include <ZnRenderCore/RenderViewSettings.h>
 #include <ZnCore/Misc/StringId.h>
-#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/DrawList.h>
 #include <ZnRenderer/GpuLight.h>
 #include <ZnRenderCore/RenderGraph/HistoryTexture.h>
@@ -66,8 +65,6 @@
 #include <cmath>
 #include <charconv>
 #include <system_error>
-#include <memory>
-#include <cstddef>
 #include <vector>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Quaternion.h>

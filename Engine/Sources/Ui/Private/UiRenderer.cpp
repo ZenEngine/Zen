@@ -8,11 +8,7 @@
 #include "ConsoleWindow.h"
 #include "RenderGraphDebugWindow.h"
 #include "UiBatchRenderer.h"
-#include <ZnCore/Strings/String.h>
-#include <ZnEngine/ViewportDrawItem.h>
-#include <ZnCore/Misc/Path.h>
 #include <ZnCore/Windows/WindowsInstant.h>
-#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnEngine/Viewport.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
@@ -31,13 +27,11 @@
 #include <ZnCore/Profiling/Profiler.h>
 #include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <ZnUi/UiApplication.h>
-#include <cstdint>
 #include <imgui.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
-#include <memory>
 #include <vector>
 // PNG 書き出し(TakeScreenShot)。実装は本 .cpp で 1 回だけ展開する。
 // stb 内部の sprintf が C4996(警告=エラー)に当たるため、サードパーティに限り抑制する。

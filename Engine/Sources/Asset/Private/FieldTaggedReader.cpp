@@ -1,10 +1,5 @@
-#include <ZnCore/Containers/Span.h>
 #include <ZnAsset/FieldTaggedReader.h>
-#include <cstddef>
-#include <cstdint>
 #include <cstring>
-#include <utility>
-#include <optional>
 
 namespace zen
 {

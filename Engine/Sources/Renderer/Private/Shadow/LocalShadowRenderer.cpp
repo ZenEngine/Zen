@@ -5,11 +5,8 @@
 #include "ShadowDrawSupport.h"
 #include "../VisBuffer/MeshletCullPass.h"
 #include "../VisBuffer/MeshletScene.h"
-#include <ZnRenderCore/DrawPacket.h>
-#include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Vector3.h>
 #include <ZnRenderer/GpuLight.h>
-#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/SpotLightFeature.h>
@@ -21,7 +18,6 @@
 
 // ポイントライト距離マップのパス定数ミラー。
 #include <Passes/ShadowDistance.PsShadowDistance.g.h>
-#include <cstdint>
 
 namespace zen
 {

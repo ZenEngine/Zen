@@ -1,8 +1,6 @@
 #include "VelocityPass.h"
 #include <ZnRenderer/PsoCache.h>
 #include "../VisBuffer/MeshletScene.h"
-#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
-#include <ZnRenderCore/DrawPacket.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/RenderView.h>
@@ -10,7 +8,6 @@
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRhi/Rhi.h>
 #include <Passes/MeshletVelocity.MsMeshletVelocity.g.h>
-#include <cstdint>
 
 namespace zen
 {

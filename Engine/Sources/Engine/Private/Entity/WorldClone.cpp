@@ -1,4 +1,3 @@
-#include <ZnEngine/Entity/EntityId.h>
 #include <ZnEngine/Entity/WorldClone.h>
 
 #include <ZnEngine/Entity/Entity.h>
@@ -9,7 +8,6 @@
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 
-#include <cstddef>
 #include <vector>
 
 namespace zen

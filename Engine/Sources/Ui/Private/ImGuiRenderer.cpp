@@ -5,8 +5,6 @@
 #include <ZnCore/Misc/Paths.h>
 #include <ZnFileSystem/IFileProvider.h>
 
-#include <cstdint>
-#include <cstddef>
 #include <imgui.h>
 
 #include "Shaders/ImGuiVS.h"

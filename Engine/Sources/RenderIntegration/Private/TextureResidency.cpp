@@ -1,9 +1,6 @@
 #include "TextureResidency.h"
-#include <ZnEngine/Assets/ResTexture.h>
 #include <ZnRenderer/RenderAssetKey.h>
-#include <ZnEngine/Assets/ResTextureCube.h>
 #include <ZnRenderer/RenderTextureSystem.h>
-#include <cstdint>
 
 namespace zen
 {

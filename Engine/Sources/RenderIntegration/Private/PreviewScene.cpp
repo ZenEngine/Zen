@@ -7,8 +7,6 @@
 #include <ZnRenderer/SkyLightFeature.h>
 
 #include <ZnCore/AssertionMacros.h>
-#include <memory>
-#include <cstdint>
 
 namespace zen
 {

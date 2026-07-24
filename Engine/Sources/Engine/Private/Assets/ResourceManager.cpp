@@ -1,24 +1,11 @@
-#include <ZnCore/Misc/Guid.h>
-#include <ZnEngine/Assets/Resource.h>
-#include <ZnEngine/Assets/ResourceLoadRequest.h>
-#include <ZnEngine/Assets/AssetId.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnCore/Logging/Log.h>
 #include <atomic>
 #include <condition_variable>
-#include <cstdint>
-#include <cstddef>
 #include <deque>
-#include <memory>
-#include <mutex>
 #include <optional>
-#include <string>
 #include <thread>
-#include <vector>
-#include <unordered_map>
-#include <utility>
-#include <unordered_set>
 
 namespace zen
 {

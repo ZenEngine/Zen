@@ -3,13 +3,11 @@
 #include <ZnRenderer/RenderMeshSystem.h>
 #include "MeshVertexPack.h" // kPackedMeshVertexHeaderBytes(量子化頂点バッファのヘッダ)
 #include <ZnCore/Math/Matrix44.h>
-#include <ZnCore/Containers/Span.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Logging/Log.h>
-#include <cstdint>
 #include <cstring>
 #include <vector>
 

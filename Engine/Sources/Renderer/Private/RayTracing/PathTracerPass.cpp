@@ -1,7 +1,4 @@
 #include "PathTracerPass.h"
-#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
-#include <ZnCore/Math/Matrix44.h>
-#include <ZnRenderCore/RenderGraph/HistoryTexture.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
@@ -13,7 +10,6 @@
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
-#include <cstdint>
 #include <cstring>
 
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。

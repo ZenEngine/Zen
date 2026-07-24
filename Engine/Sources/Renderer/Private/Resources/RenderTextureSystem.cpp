@@ -1,9 +1,6 @@
-#include <ZnRenderer/RenderAssetKey.h>
-#include <ZnCore/Misc/Guid.h>
 #include <ZnRenderer/RenderTextureSystem.h>
 #include <ZnRenderer/TextureRenderResource.h>
 #include <ZnRhi/Rhi.h>
-#include <cstdint>
 
 namespace zen
 {

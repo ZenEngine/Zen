@@ -1,7 +1,5 @@
 #include <ZnRhi/RhiFwd.h>
-#include <ZnRenderer/GpuLight.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
-#include <cstdint>
 #include <vector>
 
 namespace zen

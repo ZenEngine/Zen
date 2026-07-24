@@ -1,12 +1,8 @@
-#include <ZnCore/Math/Quaternion.h>
 #include <ZnEngine/Animation/AnimSampling.h>
 #include <ZnMeshCook/SkinnedMesh.h>
 #include <ZnCore/AssertionMacros.h>
 #include <cmath>
-#include <cstdint>
-#include <cstddef>
 #include <unordered_map>
-#include <vector>
 
 namespace zen
 {

@@ -8,11 +8,8 @@
 #include <ImfIO.h>
 
 #include <algorithm>
-#include <cstdint>
-#include <cstddef>
 #include <cstring>
 #include <stdexcept>
-#include <vector>
 
 namespace zen
 {

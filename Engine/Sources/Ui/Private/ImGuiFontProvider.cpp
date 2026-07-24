@@ -1,11 +1,7 @@
 #include "ImGuiFontProvider.h"
-#include <ZnCore/Math/Vector2.h>
-#include <ZnCore/Strings/String.h>
-#include <ZnUiCore/Text/UiFontProvider.h>
 
 #include <ZnCore/AssertionMacros.h>
 
-#include <cstdint>
 #include <imgui.h>
 // ImTextCharFromUtf8(UTF-8デコード)は internal API。shaping はコードポイント単位で歩く必要がある。
 #include <imgui_internal.h>

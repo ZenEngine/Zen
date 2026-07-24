@@ -1,9 +1,6 @@
 #include "ShadowCascadeFit.h"
-#include <ZnCore/Math/Vector3.h>
-#include <ZnCore/Math/Matrix44.h>
 #include <ZnRenderCore/RenderView.h>
 #include <cmath>
-#include <cstdint>
 #include <cstring>
 
 namespace zen

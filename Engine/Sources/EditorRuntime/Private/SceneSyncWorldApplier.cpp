@@ -1,7 +1,4 @@
 #include "SceneSyncWorldApplier.h"
-#include <ZnCore/AssertionMacros.h>
-#include <ZnEngine/Entity/EntityId.h>
-#include <ZnCore/Containers/Span.h>
 #include <ZnCore/Reflection/Cast.h>
 
 #include <ZnEngine/Entity/World.h>
@@ -16,11 +13,8 @@
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 
-#include <cstddef>
-#include <cstdint>
 #include <cstring>
 #include <optional>
-#include <string>
 #include <utility>
 #include <vector>
 

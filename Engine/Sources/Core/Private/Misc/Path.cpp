@@ -1,7 +1,6 @@
 #include <ZnCore/Misc/Path.h>
 
 #include <cctype>
-#include <cstddef>
 #include <vector>
 
 namespace zen::PathOps

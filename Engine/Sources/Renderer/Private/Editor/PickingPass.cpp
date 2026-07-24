@@ -1,6 +1,4 @@
 #include "PickingPass.h"
-#include <ZnRenderCore/DrawPacket.h>
-#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
@@ -11,7 +9,6 @@
 // 抽出 CS のパス定数(b2)の生成ミラー(レイアウトは static_assert 済み)。
 #include <Passes/MeshPicking.CsPickingExtract.g.h>
 #include <algorithm>
-#include <cstdint>
 #include <cstring>
 
 namespace zen

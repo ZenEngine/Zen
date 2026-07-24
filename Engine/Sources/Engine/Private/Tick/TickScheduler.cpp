@@ -4,9 +4,6 @@
 #include <ZnCore/Tasks/TaskSystem.h>
 
 #include <algorithm>
-#include <cstdint>
-#include <vector>
-#include <cstddef>
 #include <string>
 
 namespace zen

@@ -1,5 +1,3 @@
-#include <ZnUiCore/Paint/UiColor.h>
-#include <ZnUiCore/Geometry/UiGeometry.h>
 #include <ZnUiCore/Paint/UiPaintContext.h>
 #include <ZnUiCore/Widgets/UiProgressBar.h>
 

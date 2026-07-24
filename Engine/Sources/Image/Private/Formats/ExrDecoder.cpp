@@ -1,10 +1,8 @@
 #include "ExrDecoder.h"
-#include <ZnCore/Containers/Span.h>
 
 #include <ZnImage/Image2D.h>
 #include <ZnImageExr/ExrDecode.h> // OpenEXR 境界(例外は lib 内で吸収済み)
 
-#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <vector>
