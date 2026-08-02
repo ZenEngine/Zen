@@ -88,31 +88,33 @@ namespace zen
 	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogVisBuffer, Info, All);
 	namespace shadergen = generated::targets::windows_dx12;
 
-	// ViewMode(ユーザー向け・RenderViewSettings)→ バッファ可視化(DebugViewMode)の写像。
+	// ViewMode(per-view の表示モード=RenderViewSettings)→ バッファ可視化(DebugViewMode=
+	// DebugViewPass のシェーダ選択子)の写像。表示の真実は per-view の ViewMode ただ一つ
+	// (旧グローバル CVar r.DebugView は廃止し、可視化値も ViewMode へ統合済み)。
 	// Lit と未実装モード(Unlit/Wireframe)は 0 = 通常経路(専用パスが載るまで Lit として描く)。
 	[[nodiscard]] constexpr int32_t DebugViewValueFromViewMode(const ViewMode mode) noexcept
 	{
 		switch (mode)
 		{
-		case ViewMode::BaseColor:   return static_cast<int32_t>(DebugViewMode::Albedo);
-		case ViewMode::WorldNormal: return static_cast<int32_t>(DebugViewMode::Normal);
-		case ViewMode::Roughness:   return static_cast<int32_t>(DebugViewMode::Roughness);
-		case ViewMode::Metallic:    return static_cast<int32_t>(DebugViewMode::Metallic);
-		default:                    return 0;
+		case ViewMode::BaseColor:           return static_cast<int32_t>(DebugViewMode::Albedo);
+		case ViewMode::WorldNormal:         return static_cast<int32_t>(DebugViewMode::Normal);
+		case ViewMode::Roughness:           return static_cast<int32_t>(DebugViewMode::Roughness);
+		case ViewMode::Metallic:            return static_cast<int32_t>(DebugViewMode::Metallic);
+		case ViewMode::Depth:               return static_cast<int32_t>(DebugViewMode::Depth);
+		case ViewMode::Ssao:                return static_cast<int32_t>(DebugViewMode::Ssao);
+		case ViewMode::SceneColorHdr:       return static_cast<int32_t>(DebugViewMode::SceneColorHdr);
+		case ViewMode::RtAlbedo:            return static_cast<int32_t>(DebugViewMode::RtAlbedo);
+		case ViewMode::RtNormal:            return static_cast<int32_t>(DebugViewMode::RtNormal);
+		case ViewMode::RtInstance:          return static_cast<int32_t>(DebugViewMode::RtInstance);
+		case ViewMode::AmbientSh:           return static_cast<int32_t>(DebugViewMode::AmbientSh);
+		case ViewMode::Hzb:                 return static_cast<int32_t>(DebugViewMode::Hzb);
+		case ViewMode::Meshlet:             return static_cast<int32_t>(DebugViewMode::Meshlet);
+		case ViewMode::PipelineAttribution: return static_cast<int32_t>(DebugViewMode::PipelineAttribution);
+		default:                            return 0;
 		}
 	}
 
-	// バッファ可視化(DebugViewPass)。エディタの Output Log からも IPC 経由で実行できる。
-	// 値はロックフリー読みなので毎フレーム Render() が参照する。
-	// 注意: 静的 CVar は「モジュールに 1 実体」が前提。Renderer が静的 Lib として複数モジュールへ
-	// リンクされると実体が重複して設定が反映されなくなる(Debug=DLL 化で回避。ModuleApiName 参照)。
-	static CVarInt GCVarDebugView(u8"r.DebugView", 0,
-		u8"バッファ可視化: 0=None 1=Albedo 2=Normal 3=Roughness 4=Metallic 5=Depth 6=SSAO 7=SceneColorHDR "
-		u8"8=RTAlbedo 9=RTNormal 10=RTInstance(レイトレ検証) 11=AmbientSH(gi.bakevolume 前後比較) 12=Hi-Z "
-		u8"13=Meshlet(VisBuffer のメッシュレット分割。要 r.VisBuffer 1) "
-		u8"14=PipelineAttribution(経路色分け: 緑=VisBuffer/メッシュレット 赤=レガシー)");
-
-		// Hi-Z 可視化(r.DebugView 12)で表示するミップレベル。生成レベル数でクランプされる。
+		// Hi-Z 可視化(ViewMode::Hzb = viewport.viewmode 14)で表示するミップレベル。生成レベル数でクランプされる。
 		static CVarInt GCVarHzbMip(u8"r.Hzb.Mip", 0, u8"Hi-Z 可視化で表示するミップレベル(0=最詳細)");
 
 	// 自動露出(ヒストグラム + EV100 + 時間適応)。0 でマニュアル露出(Tonemap Settings の exposure)。
@@ -155,7 +157,7 @@ namespace zen
 	static CVarInt GCVarVisBufferOcclusion(u8"r.VisBuffer.Occlusion", 1,
 		u8"VisBuffer GPU オクルージョンカリング(前フレーム Hi-Z): 0=Off 1=On");
 	static CVarInt GCVarVisBufferOcclusionDebug(u8"r.VisBuffer.OcclusionDebug", 0,
-		u8"debug: カリングせず occlusion 判定を記録し r.DebugView 13 で赤塗り(見えているのに消える物の可視化): 0=Off 1=On");
+		u8"debug: カリングせず occlusion 判定を記録し Meshlet 可視化(viewport.viewmode 15)で赤塗り(見えているのに消える物の可視化): 0=Off 1=On");
 	// 二相オクルージョン(Phase B)= **既定 ON**(本番運用)。単相は移動中の disocclusion が1フレーム
 	// 遅延する原理的限界がある(相2の再判定で同フレーム内に復活させるのが二相)。0 は切り分け用。
 	// 不変条件「オクルージョンカリングは絵を変えない」(二相 == occlusion off のバイト一致)は
@@ -275,6 +277,7 @@ namespace zen
 	RenderPipeline::RenderPipeline(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache,
 		const RenderPipelineDesc& pipelineDesc)
 		: _device{ device }
+		, _applyGlobalPathTracer{ pipelineDesc.applyGlobalPathTracer }
 	{
 		// フルスクリーンのライティング PSO。深度テスト無し・単一カラー(HDR シーンカラーと同形式)。
 		// ライトバッファはここでは持たない(PointLightFeature / DirectionalLightFeature が所有)。
@@ -355,7 +358,7 @@ namespace zen
 			_debugLightingSpheresPipeline = psoCache.GetOrCreate(sphereDesc);
 		}
 
-		// バッファ可視化(r.DebugView)。有効時はトーンマップの代わりに選択バッファを表示する。
+		// バッファ可視化(view の ViewMode)。有効時はトーンマップの代わりに選択バッファを表示する。
 		_debugViewPass = std::make_unique<DebugViewPass>(device, shaders, psoCache);
 		_hzbPass = std::make_unique<HzbPass>(device, shaders, psoCache);
 
@@ -480,7 +483,9 @@ namespace zen
 	{
 		// パストレーサ有効時は TAA(とそのジッタ注入)を止める: 蓄積リセットの判定が
 		// unjittered viewProj のビット比較で、ジッタが入ると毎フレームリセットされてしまう。
-		if (GCVarPathTracer.Get() != 0 && _pathTracerPass != nullptr && _pathTracerPass->IsSupported())
+		// PT を適用しない viewport(プレビュー/サムネイル)は TAA も通常判定のまま。
+		if (_applyGlobalPathTracer && GCVarPathTracer.Get() != 0
+			&& _pathTracerPass != nullptr && _pathTracerPass->IsSupported())
 		{
 			return false;
 		}
@@ -508,6 +513,7 @@ namespace zen
 		const MeshletShadowContext* meshletShadow{ nullptr }; // 有効時 = &meshletShadowContext
 		Span<const DrawPacket> gbufferPackets{};
 		Span<const DrawPacket> shadowPackets{};
+		Span<const DrawPacket> shadowDistancePackets{}; // Masked のみ(ポイントライト距離マップ用)
 		Span<const DrawPacket> velocityPackets{};
 		Span<const DrawPacket> pickingPackets{};
 		Span<const DrawPacket> selectionPackets{};
@@ -519,10 +525,10 @@ namespace zen
 		// AddGBufferPasses の成果
 		GBufferOutput gbuffer{};
 		bool gbufferFromVisBuffer{ false };
-		RGTextureHandle visBufferTexture{};  // Meshlet 可視化(r.DebugView 13)用。VisBuffer 経路でだけ有効
+		RGTextureHandle visBufferTexture{};  // Meshlet 可視化(ViewMode::Meshlet)用。VisBuffer 経路でだけ有効
 		MeshletCullOutputs meshletCull{};    // 同上(S2H で counters/args/可視リストの実値を画面へ出す)
 		MeshletVelocityDraw meshletVelocityDraw{}; // メッシュレット経路の velocity(capacity 0 = 無効)
-		RGTextureHandle phase1HzbTexture{};  // 二相化の相1 Hi-Z(hzb1)。r.DebugView 12 の検証用
+		RGTextureHandle phase1HzbTexture{};  // 二相化の相1 Hi-Z(hzb1)。Hi-Z 可視化(ViewMode::Hzb)の検証用
 		uint32_t phase1HzbMips{ 0 };
 
 		// AddSsaoPasses の成果
@@ -603,6 +609,8 @@ namespace zen
 		if (scene != nullptr && GCVarShadow.Get() != 0)
 		{
 			drawListMask.Set(DrawListTag::ShadowDepth);
+			// Masked マテリアル用のポイントライト距離マップ提出(Masked が無ければ空リスト=コストなし)。
+			drawListMask.Set(DrawListTag::ShadowDistance);
 		}
 		if (GetAaMode() == AaMode::Taa)
 		{
@@ -642,6 +650,7 @@ namespace zen
 		};
 		ctx.gbufferPackets = copyList(DrawListTag::GBuffer);
 		ctx.shadowPackets = copyList(DrawListTag::ShadowDepth);
+		ctx.shadowDistancePackets = copyList(DrawListTag::ShadowDistance);
 		ctx.velocityPackets = copyList(DrawListTag::Velocity);
 		ctx.pickingPackets = copyList(DrawListTag::Picking);
 		ctx.selectionPackets = copyList(DrawListTag::SelectionMask);
@@ -686,7 +695,7 @@ namespace zen
 		{
 			localShadow = _localShadowRenderer->AddPasses(graph,
 				&scene->GetSpotLightFeature(), &scene->GetPointLightFeature(),
-				shadowPackets, meshletShadow);
+				shadowPackets, meshletShadow, ctx.shadowDistancePackets);
 		}
 	}
 
@@ -705,10 +714,10 @@ namespace zen
 		//      従来の直描き。どちらも出力契約は GBufferOutput(下流は無変更)。 ----
 		GBufferOutput& gbuffer{ ctx.gbuffer };
 		bool& gbufferFromVisBuffer{ ctx.gbufferFromVisBuffer };
-		RGTextureHandle& visBufferTexture{ ctx.visBufferTexture };  // Meshlet 可視化(r.DebugView 13)用。VisBuffer 経路でだけ有効になる
+		RGTextureHandle& visBufferTexture{ ctx.visBufferTexture };  // Meshlet 可視化(ViewMode::Meshlet)用。VisBuffer 経路でだけ有効になる
 		MeshletCullOutputs& meshletCull{ ctx.meshletCull };    // 同上(S2H で counters/args/可視リストの実値を画面へ出す)
 		MeshletVelocityDraw& meshletVelocityDraw{ ctx.meshletVelocityDraw }; // メッシュレット経路の velocity(MS 再ラスタ)。capacity 0 = 無効
-		RGTextureHandle& phase1HzbTexture{ ctx.phase1HzbTexture };  // 二相化の相1 Hi-Z(hzb1)。r.DebugView 12 でこれを表示して中身を検証する
+		RGTextureHandle& phase1HzbTexture{ ctx.phase1HzbTexture };  // 二相化の相1 Hi-Z(hzb1)。Hi-Z 可視化(ViewMode::Hzb)でこれを表示して中身を検証する
 		uint32_t& phase1HzbMips{ ctx.phase1HzbMips };
 		if (visBufferEnabled)
 		{
@@ -1385,7 +1394,10 @@ namespace zen
 		// 空はミスシェーディング(スカイキューブ)・AA/GI は蓄積が担うため、後続のスカイ/雲/デバッグ球/TAA は
 		// スキップする。ラスタのライティングは消費者を失い graph の参照カウントで淘汰される(深度は
 		// グリッド/ピッキングが読むので生きる)。露出/トーンマップは共通経路=ラスタと直接比較できる。
-		const bool pathTracerActive{ GCVarPathTracer.Get() != 0 && scene != nullptr
+		// r.PathTracer はグローバル CVar のため、適用可否は desc の applyGlobalPathTracer で
+		// viewport ごとに選ぶ(プレビュー/サムネイルは false)。
+		const bool pathTracerActive{ _applyGlobalPathTracer && GCVarPathTracer.Get() != 0
+			&& scene != nullptr
 			&& _pathTracerPass->IsSupported() && scene->GetRayTracingScene().IsReady() };
 		if (pathTracerActive)
 		{
@@ -1626,13 +1638,10 @@ namespace zen
 
 		// ---- バッファ可視化: 有効時は選択バッファの表示で置き換える。 ----
 		// 寄与しないパス(ライティング/スカイ/トーンマップ等)は RenderGraph の参照カウントで自動カリングされる。
-		// 優先順位: r.DebugView(開発者デバッグ・グローバル)非 0 が最優先。0 なら view の ViewMode
-		// (ユーザー向け curated セット。ViewportContext 所有→view へ毎フレームコピー)を写像する。
-		int32_t debugViewValue{ GCVarDebugView.Get() };
-		if (debugViewValue == 0)
-		{
-			debugViewValue = DebugViewValueFromViewMode(view.Settings().viewMode);
-		}
+		// 表示の真実は **per-view** の ViewMode(ViewportContext 所有→view へ毎フレームコピー)ただ一つ。
+		// 旧グローバル CVar r.DebugView は廃止済み(可視化値も ViewMode へ統合)なので、
+		// どの viewport(メイン/プレビュー/サムネイル)も自分の設定にだけ従う。
+		const int32_t debugViewValue{ DebugViewValueFromViewMode(view.Settings().viewMode) };
 		if (debugViewValue > static_cast<int32_t>(DebugViewMode::None) && debugViewValue < static_cast<int32_t>(DebugViewMode::Count))
 		{
 			// 深度線形化用の near は射影行列(PerspectiveInfiniteReverseRh)の列3 z 成分(列優先: 要素14)。
@@ -1692,7 +1701,7 @@ namespace zen
 				static_cast<DebugViewMode>(debugViewValue), _tonemapPass->Settings().exposure, nearPlane, view);
 		}
 
-		return RGTextureHandle{}; // r.DebugView 無効 = 通常経路を続行
+		return RGTextureHandle{}; // 可視化なし = 通常経路を続行
 	}
 
 	RGTextureHandle RenderPipeline::AddOutputPasses(FrameContext& ctx)
@@ -1823,7 +1832,7 @@ namespace zen
 		}
 		if (const RGTextureHandle debugView{ TryAddDebugViewPass(ctx) }; debugView.IsValid())
 		{
-			return debugView; // r.DebugView: 選択バッファの可視化で置き換え
+			return debugView; // バッファ可視化(view の ViewMode): 選択バッファの表示で置き換え
 		}
 		return AddOutputPasses(ctx);          // 露出/トーンマップ/FXAA + エディタオーバーレイ
 	}

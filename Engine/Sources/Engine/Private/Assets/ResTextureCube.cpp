@@ -7,16 +7,16 @@
 
 namespace zen
 {
-	bool ResTextureCube::Serialize(const ResourceLoadContext& ctx)
+	bool ResTextureCube::LoadProduct(ResourceLoadContext& ctx)
 	{
 		// product blob('ZPRB' + TextureCubeProduct)を直読みする。version 不一致 = 再 cook 対象。
-		const std::optional<ProductBlobView> view{ ProductBlobView::Open<TextureCubeProduct>(
-			ctx.payload, ProductTraits<TextureCubeProduct>::kVersion) };
+		const std::optional<ProductView<TextureCubeProduct>> view{
+			ProductView<TextureCubeProduct>::Open(ctx.payload.Bytes()) };
 		if (!view)
 		{
 			return false;
 		}
-		const TextureCubeProduct& product{ view->Root<TextureCubeProduct>() };
+		const TextureCubeProduct& product{ view->Root() };
 		if (product.faceSize == 0 || product.mipCount == 0
 			|| product.pixelChunk >= ctx.header.bulkChunks.size()
 			|| !ReadAssetBulkChunk(ctx.path, ctx.header.bulkChunks[product.pixelChunk], _pixels)

@@ -55,7 +55,7 @@ namespace zen
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
 		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 8 }; // v8: getComponentTypeIds(統一 GetComponents 列挙)
+		constexpr int32_t kScriptInteropVersion{ 10 }; // v10: fixedStep/setFixedStepDriven(固定ステップ一本化)
 
 		/**
 		* 毎フレーム managed へ一括で渡すフレーム文脈(時間+入力スナップショット)。C# 側 FrameContext と
@@ -139,6 +139,13 @@ namespace zen
 			void (*attachGameInstances)(const uint64_t* editorIds, const uint64_t* gameIds, int32_t count);
 			void (*detachGameInstances)();
 			void (*restoreEditorInstances)();
+			// ゲームアセンブリのロード成功回数(0=未ロード)。ホットリロードが「実際に起きた」ことを
+			// C++ 側から観測する唯一の窓(動き続けているだけでは、watcher 不発と区別できない)。
+			int32_t (*getAssemblyGeneration)();
+			// 固定ステップ。ネイティブのシミュレーション位相(物理)が 1 ステップごとに fixedStep を呼び、
+			// setFixedStepDriven(1) で managed 自前のアキュムレータを止める(刻みを 1 本にする)。
+			void (*fixedStep)(float deltaSeconds);
+			void (*setFixedStepDriven)(int32_t driven);
 		};
 
 		using ScriptBootFn = int32_t (*)(const ScriptNativeApi* nativeApi, ScriptManagedApi* outManagedApi);
@@ -834,10 +841,26 @@ namespace zen
 		{
 			initResult = initConfig(configPath.c_str(), nullptr, &_impl->hostContext);
 		}
-		if (initResult != 0 && initResult != 1) // 0=Success, 1=Success_HostAlreadyInitialized
+		// hostfxr の成功コードは 3 つある(hostfxr.h の initialize_for_runtime_config の説明を参照)。
+		//   0 = Success / 1 = Success_HostAlreadyInitialized / 2 = Success_DifferentRuntimeProperties
+		// 2 は「既にランタイムが立っており、要求したプロパティが既存と食い違う」= 初期化としては成功で、
+		// 差分を受け入れるかは呼び出し側の判断。Zen は同一プロセスで 1 つのランタイムしか使わない
+		// (同梱の ZenManaged を同じ設定で立てるだけ)ので、差分は受理して警告に留める。
+		// これを失敗扱いにすると、同一プロセスでホストを立て直す経路(テスト・self-contained 切替)が
+		// 2 回目以降ロードできなくなる。
+		constexpr int32_t kHostSuccess{ 0 };
+		constexpr int32_t kHostAlreadyInitialized{ 1 };
+		constexpr int32_t kHostDifferentRuntimeProperties{ 2 };
+		if (initResult != kHostSuccess && initResult != kHostAlreadyInitialized
+			&& initResult != kHostDifferentRuntimeProperties)
 		{
 			ZEN_LOG(LogScripting, Warning, u8"CoreCLR の初期化に失敗しました(hr={Result})", initResult);
 			return false;
+		}
+		if (initResult == kHostDifferentRuntimeProperties)
+		{
+			ZEN_LOG(LogScripting, Warning,
+				u8"既存の CoreCLR ランタイムとプロパティが異なります(既存の設定で続行します)");
 		}
 		if (selfContained)
 		{
@@ -960,6 +983,36 @@ namespace zen
 	bool ScriptHost::IsRunning() const noexcept
 	{
 		return _impl != nullptr && _impl->running;
+	}
+
+	void ScriptHost::FixedStep(const World& world, float deltaSeconds)
+	{
+		// アクティブでない世界(PIE 中の EditorWorld 等)からの呼び出しは無視する。物理は世界ごとに
+		// 独立して刻むが、スクリプトホストはプロセスに 1 つで、動くのはアクティブな世界の分だけ。
+		if (_impl == nullptr || !_impl->running || _impl->managed.fixedStep == nullptr
+			|| _impl->activeWorld != &world)
+		{
+			return;
+		}
+		_impl->managed.fixedStep(deltaSeconds);
+	}
+
+	void ScriptHost::SetFixedStepExternallyDriven(bool driven)
+	{
+		if (_impl == nullptr || !_impl->running || _impl->managed.setFixedStepDriven == nullptr)
+		{
+			return;
+		}
+		_impl->managed.setFixedStepDriven(driven ? 1 : 0);
+	}
+
+	int32_t ScriptHost::GetAssemblyGeneration() const
+	{
+		if (_impl == nullptr || !_impl->running || _impl->managed.getAssemblyGeneration == nullptr)
+		{
+			return 0;
+		}
+		return _impl->managed.getAssemblyGeneration();
 	}
 
 	std::unique_ptr<ScriptComponentSink> ScriptHost::CreateSink()

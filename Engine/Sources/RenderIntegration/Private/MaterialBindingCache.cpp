@@ -36,14 +36,15 @@ namespace zen
 		// 宣言経由で汎用ローダが済ませている(ResourceManager::LoadResource ⓪)。GPU 化はここで初回解決。
 		const Span<const std::byte> source{ material.ParamBlock() };
 		std::vector<std::byte> block(source.begin(), source.end());
-		for (const ResMaterial::TextureRef& ref : material.Textures())
+		for (const MaterialProductTexture& ref : material.Textures())
 		{
-			if (!ref.guid.IsValid() || ref.offsetInBlock + sizeof(uint32_t) > block.size())
+			// offsetInBlock の範囲は ResMaterial::LoadProduct が全件検証済み(ここは有効性だけ見る)。
+			if (!ref.texture.IsValid())
 			{
 				continue;
 			}
 			// material の Ready(Hard 閉包込み)後に結線されるため通常はヒットする。ミスは保険で依頼だけ積む。
-			const AssetId textureId{ ref.guid };
+			const AssetId textureId{ ref.texture };
 			const TResourcePtr<ResTexture> texture{ _resources.TryGet<ResTexture>(textureId) };
 			if (!texture)
 			{
@@ -61,7 +62,7 @@ namespace zen
 				// どの参照がどの段で落ちているかの一次情報(エディタの Output Log へ転送される)。
 				ZEN_LOG(LogMaterialBinding, Warning,
 					u8"テクスチャ未解決: material={MatLow}, texture={TexLow}(パス未登録 or ロード失敗。後着パスで再解決予定)",
-					guid.low, ref.guid.low);
+					guid.low, ref.texture.low);
 				continue; // invalid のまま=シェーダが定数色で描く
 			}
 			std::memcpy(block.data() + ref.offsetInBlock, &srv, sizeof(srv));
@@ -87,6 +88,21 @@ namespace zen
 			binding.resolvePipeline = _shaders.GetOrCreate(
 				material.SourceHash(), material.ResolveShader(), MaterialVertexPath::VisBufferResolve);
 		}
+		// Masked のシャドウ depth PSO(マスク評価+discard の cook 産 PS)。Opaque / 旧 cook は
+		// shadow PS を持たない = 無効のまま(シャドウはパス側の共通 depth PSO=不透明扱い)。
+		binding.masked = material.BlendMode() == MaterialBlendMode::Masked;
+		if (binding.masked && !material.ShadowPixelShader().empty())
+		{
+			// 生成失敗時は GetOrCreate が DefaultPipeline(ShadowDepth)=無効を返す = 不透明縮退。
+			binding.shadowPipeline = _shaders.GetOrCreate(
+				material.SourceHash(), material.ShadowPixelShader(), MaterialVertexPath::ShadowDepth);
+		}
+		// Masked のポイントライト距離マップ PSO(マスク discard + 正規化距離出力)。
+		if (binding.masked && !material.ShadowDistancePixelShader().empty())
+		{
+			binding.shadowDistancePipeline = _shaders.GetOrCreate(
+				material.SourceHash(), material.ShadowDistancePixelShader(), MaterialVertexPath::ShadowDistance);
+		}
 		// 既定マテリアル(生成 PS なし)のパラメータブロックは DefaultMaterialParams(=GpuMaterial 32B)
 		// レイアウト。パストレーサのヒットシェーディングがフル PBR を読める(生成シェーダは近似のみ)。
 		binding.rtDefaultMaterialLayout = material.PixelShader().empty();
@@ -94,7 +110,7 @@ namespace zen
 		// (インポートのグラフはアルベドサンプルを最初に接続する慣習。生成マテリアルの完全評価は
 		// レイでは実行できないため近似で持つ。参照なし/未解決は invalid=シェーダが定数色で描く)。
 		{
-			const Span<const ResMaterial::TextureRef> textures{ material.Textures() };
+			const Span<const MaterialProductTexture> textures{ material.Textures() };
 			if (!textures.empty() && textures[0].offsetInBlock + sizeof(uint32_t) <= block.size())
 			{
 				std::memcpy(&binding.rtAlbedoTextureSrv, block.data() + textures[0].offsetInBlock, sizeof(uint32_t));

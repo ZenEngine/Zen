@@ -25,7 +25,7 @@ namespace zen
 		ZEN_REFLECT_BODY()
 	public:
 		[[nodiscard]] PhysicsBodyMotion GetMotionType() const noexcept { return _motionType; }
-		void SetMotionType(PhysicsBodyMotion motion) noexcept { _motionType = motion; }
+		void SetMotionType(PhysicsBodyMotion motion) noexcept { _motionType = motion; MarkChanged(); }
 
 		[[nodiscard]] float GetMassKg() const noexcept { return _massKg; }
 		[[nodiscard]] float GetFriction() const noexcept { return _friction; }

@@ -37,8 +37,9 @@ namespace ZenEditor.Tests
             Assert.Contains("Tags", catNames);
 
             // Transform 配下に RelativeLocation(struct)と Mobility(enum)。
+            // ヘッダは Property.Humanize の方針どおり camel 分割しない(DisplayName 明示が無ければ名前のまま)。
             DetailRow transform = cats.First(c => c.Header == "Transform");
-            Assert.Contains(transform.Children, r => r.Header == "Relative Location");
+            Assert.Contains(transform.Children, r => r.Header == "RelativeLocation");
             Assert.Contains(transform.Children, r => r.Header == "Mobility");
         }
 
@@ -49,7 +50,7 @@ namespace ZenEditor.Tests
             var cats = DetailRowBuilder.Build(Ctx(reg), cls, new DocumentTarget(doc));
 
             DetailRow loc = cats.First(c => c.Header == "Transform")
-                .Children.First(r => r.Header == "Relative Location");
+                .Children.First(r => r.Header == "RelativeLocation");
 
             Assert.True(loc.IsExpandable);
             Assert.Equal(new[] { "X", "Y", "Z" }, loc.Children.Select(c => c.Header));
@@ -96,7 +97,7 @@ namespace ZenEditor.Tests
             var cats = DetailRowBuilder.Build(Ctx(reg), cls, new DocumentTarget(doc));
 
             DetailRow bounds = cats.First(c => c.Header == "Rendering")
-                .Children.First(r => r.Header == "Bounds Scale");
+                .Children.First(r => r.Header == "BoundsScale");
             bounds.ResetAction!.Invoke();
 
             Assert.Equal(0, ((ScalarValue)doc.Fields["BoundsScale"]).AsDouble());
@@ -126,13 +127,36 @@ namespace ZenEditor.Tests
             var (reg, cls, doc) = Setup();
             var cats = DetailRowBuilder.Build(Ctx(reg), cls, new DocumentTarget(doc));
             DetailRow bounds = cats.First(c => c.Header == "Rendering")
-                .Children.First(r => r.Header == "Bounds Scale");
+                .Children.First(r => r.Header == "BoundsScale");
 
             Assert.False(bounds.IsModified);          // 既定(0)と一致
             bounds.Handle!.SetDouble(3.0);            // 編集 → Changed → 再計算
             Assert.True(bounds.IsModified);
             bounds.Handle!.SetDouble(0.0);            // 既定へ戻す
             Assert.False(bounds.IsModified);
+        }
+
+        [Fact]
+        public void MultiSelect_IsModified_DetectsChangeInNonFirstTarget()
+        {
+            // 変更マークは「いずれかの対象が基準と異なる」。先頭対象(代表値)だけ見ていると、
+            // 2 番目以降だけが変更されているとき Reset が出ない。
+            TypeRegistry reg = MockSchemaProvider.Build();
+            ZnClass cls = reg.FindClass("StaticMeshComponent")!;
+            StructValue a = DefaultValues.ForClass(reg, cls);           // 既定のまま
+            StructValue b = DefaultValues.ForClass(reg, cls);
+            b.Fields["BoundsScale"] = new ScalarValue(9.0);             // 2 番目だけ変更
+
+            var rows = DetailRowBuilder.Build(Ctx(reg), reg.GetAllFields(cls),
+                new IPropertyTarget[] { new DocumentTarget(a), new DocumentTarget(b) });
+            DetailRow bounds = rows.First(c => c.Header == "Rendering")
+                .Children.First(r => r.Header == "BoundsScale");
+
+            Assert.True(bounds.IsModified);   // 先頭は既定でも「いずれか」が違えば変更扱い
+            Assert.True(bounds.CanReset);
+
+            bounds.ResetAction!();            // Reset は全対象を基準へ戻す
+            Assert.False(bounds.Handle!.HasMultipleValues());
         }
 
         [Fact]
@@ -149,7 +173,7 @@ namespace ZenEditor.Tests
 
             var rows = DetailRowBuilder.Build(Ctx(reg), reg.GetAllFields(cls), new IPropertyTarget[] { new DocumentTarget(a), new DocumentTarget(b) });
             DetailRow bounds = rows.First(c => c.Header == "Rendering")
-                .Children.First(r => r.Header == "Bounds Scale");
+                .Children.First(r => r.Header == "BoundsScale");
             DetailRow cast = rows.First(c => c.Header == "Lighting")
                 .Children.First(r => r.Header == "Cast Shadow");
 
@@ -178,7 +202,7 @@ namespace ZenEditor.Tests
 
             var rows = DetailRowBuilder.Build(Ctx(reg), reg.GetAllFields(cls), new IPropertyTarget[] { new DocumentTarget(a), new DocumentTarget(b) });
             DetailRow loc = rows.First(c => c.Header == "Transform")
-                .Children.First(r => r.Header == "Relative Location");
+                .Children.First(r => r.Header == "RelativeLocation");
 
             var children = loc.Handle!.Children().ToList();
             PropertyHandle x = children.First(h => h.Desc.Name == "X");
@@ -210,7 +234,7 @@ namespace ZenEditor.Tests
             };
             var rows = DetailRowBuilder.Build(ctx, reg.GetAllFields(cls), new IPropertyTarget[] { new DocumentTarget(doc) });
             DetailRow bounds = rows.First(c => c.Header == "Rendering")
-                .Children.First(r => r.Header == "Bounds Scale");
+                .Children.First(r => r.Header == "BoundsScale");
 
             bounds.Handle!.SetDouble(5.0);
             Assert.Equal(5.0, ((ScalarValue)doc.Fields["BoundsScale"]).AsDouble());

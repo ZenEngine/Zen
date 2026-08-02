@@ -21,6 +21,7 @@ namespace ZenEditor.Core.Modules
             {
                 Type = typeof(LevelAsset),
                 DisplayName = "Level",
+                AccentColor = "#C9A13B",
                 Factory = new LevelFactory(),
             });
         }

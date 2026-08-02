@@ -13,12 +13,17 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <thread>
 
 // Game アセンブリ(collectible ALC)のロードとホットリロードの実地検証。
 // Sandbox の Game.dll(dotnet build Samples/Sandbox/Scripts)を temp へコピーして使い、
 // 上書き→file watch→フレーム境界でのリロード→インスタンス再生成、を C++ 側から観測する。
+//
+// 検証の軸は **アセンブリ世代番号**(ScriptHost::GetAssemblyGeneration)であって「動き続けているか」
+// ではない。後者だけだと watcher が一度も発火しなくてもテストが通ってしまう。壊れた DLL を書いても
+// 世代が上がらず現用が動き続けること(トランザクショナルなリロード)まで見る。
 // Game.dll 未ビルド環境では SKIP。
 namespace zen::test
 {
@@ -83,27 +88,58 @@ namespace zen::test
 		uint64_t frame{ 0 };
 		const auto tick{ [&](float dt) { scheduler.Tick(TickGroup::Update, TickInfo{ dt, ++frame }); } };
 
+		// 初回ロードで世代 1。以後、世代が increments したことがリロード成立の証拠になる
+		// (「回り続けている」だけでは watcher 不発と区別できない=検証にならない)。
+		const int32_t initialGeneration{ host.GetAssemblyGeneration() };
+		ASSERT_EQ(initialGeneration, 1);
+
 		// Rotator が回している(=Game.dll のスクリプトが動いている)。
 		const Quaternion before{ RotationOf(world, id) };
 		tick(0.1f);
 		ASSERT_FALSE(NearlyEqual(before, RotationOf(world, id)));
 
-		// 上書き(内容は同じでよい=watch イベントが目的)→ デバウンス後の Update でリロードされる。
+		// 世代が変わるまで tick する(最大 ~5 秒。デバウンス 300ms + ALC unload/load)。
+		const auto pumpUntilGeneration{ [&](int32_t target) {
+			for (int i{ 0 }; i < 100 && host.GetAssemblyGeneration() < target; ++i)
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(50));
+				tick(0.1f);
+			}
+			return host.GetAssemblyGeneration();
+		} };
+
+		// --- 正常なリロード: 上書き(内容は同じでよい=watch イベントが目的)→ 世代が上がる。
 		std::filesystem::copy_file(sourceDll, tempDll, std::filesystem::copy_options::overwrite_existing);
-		bool rotatedAfterReload{ false };
-		for (int i{ 0 }; i < 100; ++i) // 最大 ~5 秒(デバウンス 300ms + ALC unload/load)
+		ASSERT_EQ(pumpUntilGeneration(initialGeneration + 1), initialGeneration + 1)
+			<< "ホットリロードが起きていない(watcher 不発 or ロード失敗)";
+
+		// リロード後、記録から再生成された新インスタンスが動いている。
+		const Quaternion afterReload{ RotationOf(world, id) };
+		tick(0.1f);
+		EXPECT_FALSE(NearlyEqual(afterReload, RotationOf(world, id)));
+
+		// --- 壊れた DLL: リロードは中止され、**現用のスクリプトが動き続ける**(トランザクショナル)。
+		{
+			std::ofstream broken{ tempDll, std::ios::binary | std::ios::trunc };
+			broken << "not a PE image";
+		}
+		const int32_t generationBeforeBroken{ host.GetAssemblyGeneration() };
+		for (int i{ 0 }; i < 20; ++i) // デバウンス+数フレームぶん回す
 		{
 			std::this_thread::sleep_for(std::chrono::milliseconds(50));
-			const Quaternion beforeTick{ RotationOf(world, id) };
 			tick(0.1f);
-			// リロード完了フレームでも(再生成された新インスタンスが)回り続けていることを確認する。
-			rotatedAfterReload = !NearlyEqual(beforeTick, RotationOf(world, id));
-			if (i >= 12 && rotatedAfterReload) // デバウンス経過後に回っていれば成立
-			{
-				break;
-			}
 		}
-		EXPECT_TRUE(rotatedAfterReload); // リロード後もスクリプトが動作している(記録から再生成された)
+		EXPECT_EQ(host.GetAssemblyGeneration(), generationBeforeBroken)
+			<< "壊れた DLL でロードが成立してしまった";
+		const Quaternion afterBroken{ RotationOf(world, id) };
+		tick(0.1f);
+		EXPECT_FALSE(NearlyEqual(afterBroken, RotationOf(world, id)))
+			<< "壊れた DLL で、動作中のスクリプトまで巻き添えで止まった";
+
+		// --- 復旧: 正しい DLL を書き戻せば、次の watch で世代が上がる。
+		std::filesystem::copy_file(sourceDll, tempDll, std::filesystem::copy_options::overwrite_existing);
+		EXPECT_EQ(pumpUntilGeneration(generationBeforeBroken + 1), generationBeforeBroken + 1)
+			<< "壊れた DLL のあと、正しいビルドで復旧できていない";
 
 		host.Shutdown();
 		std::filesystem::remove_all(tempDir);

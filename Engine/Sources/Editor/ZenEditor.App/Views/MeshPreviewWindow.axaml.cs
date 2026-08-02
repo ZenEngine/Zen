@@ -20,21 +20,32 @@ namespace ZenEditor.App.Views
     }
 
     /// <summary>
-    /// <see cref="MeshPreviewWindow"/> を <see cref="IPreviewWindowShell"/> として MeshPreviewService へ渡す薄い殻
-    /// (サービスは Avalonia の Window 型を知らない=依存方向を保つ)。
+    /// <see cref="MeshPreviewWindow"/> を <see cref="ZenEditor.RuntimePreview.IPreviewWindowShell"/> として
+    /// AssetPreviewService へ渡す薄い殻(サービスは Avalonia の Window 型も VM も知らない=依存方向を保つ)。
+    /// VM の後始末(Detach=購読解除)も窓クローズに合わせてここで行う。
     /// </summary>
-    public sealed class MeshPreviewWindowShell : IPreviewWindowShell
+    public sealed class MeshPreviewWindowShell : ZenEditor.RuntimePreview.IPreviewWindowShell
     {
         private readonly MeshPreviewWindow _window;
+        private readonly ViewModels.MeshPreviewViewModel _vm;
 
-        public MeshPreviewWindowShell(ulong sessionId, MeshPreviewWindow window)
+        public MeshPreviewWindowShell(ulong sessionId, MeshPreviewWindow window, ViewModels.MeshPreviewViewModel vm)
         {
             SessionId = sessionId;
             _window = window;
-            _window.Closed += (_, _) => Closed?.Invoke();
+            _vm = vm;
+            _window.Closed += (_, _) =>
+            {
+                _vm.Detach(); // DirtyChanged 購読の解除(VM は窓ごと=リーク防止)
+                Closed?.Invoke();
+            };
         }
 
         public ulong SessionId { get; }
+
+        /// <summary>埋め込み先(View の AttachHost で VM が捕捉済み)。</summary>
+        public ZenEditor.Controls.ExternalHwndHost? Host => _vm.Host;
+
         public event Action? Closed;
         public void Activate() => _window.Activate();
         public void Close() => _window.Close();

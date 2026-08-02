@@ -51,6 +51,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
         private readonly FavoritesStore _favorites;
         private readonly IContentMount _mount;            // 仮想パス → 実ファイルパス(エクスプローラ表示等)
         private readonly IThumbnailService _thumbnails;   // AssetId → サムネ(アプリ共有・LRU)
+        private readonly IThumbnailGenerationService? _thumbnailGeneration; // 未保持タイルの自動生成要求(null = ヘッドレス/テスト)
         private readonly ILogService _log;                // 開く失敗等を Output Log へ(Debug 出力は見えない)
 
         internal event CreateFolderHandler CreateFolderHandler = delegate { };
@@ -91,7 +92,8 @@ namespace ZenEditor.ContentBrowser.ViewModels
             IAssetManager assetManager,
             IThumbnailService thumbnails,
             ILogService log,
-            IEnumerable<IContentDropHandler>? dropHandlers = null)
+            IEnumerable<IContentDropHandler>? dropHandlers = null,
+            IThumbnailGenerationService? thumbnailGeneration = null)
         {
             _log = log;
             _dropHandlers = dropHandlers?.ToArray() ?? Array.Empty<IContentDropHandler>();
@@ -107,19 +109,64 @@ namespace ZenEditor.ContentBrowser.ViewModels
             _favorites = favorites;
             _mount = mount;
             _thumbnails = thumbnails;
+            _thumbnailGeneration = thumbnailGeneration;
 
             SelectedItems.CollectionChanged += (_, _) => StatusText = GetAssetCountText();
             // スキャン完了 / 監視増分・削除 / お気に入り変更で、現在フォルダの一覧を取り直す。
             _sources.Changed += OnSourcesChanged;
             // 未保存編集マーク(*)の同期。truth は AssetManager(編集セッション由来)。表示は item.IsDirty キャッシュ。
             _assetManager.DirtyChanged += OnAssetDirtyChanged;
+            // サムネイル無効化(ランタイム生成の後書き等)→ 該当タイルだけ再取得(全再構築しない)。
+            _thumbnails.Invalidated += OnThumbnailInvalidated;
             StatusText = GetAssetCountText();
 
-            // 型フィルタの選択肢を登録済みアセット型から作る(チェック変更で UpdateView)。
+            RefreshTypeFilters();
+        }
+
+        /// <summary>
+        /// 型フィルタの選択肢を登録済みアセット型から作り直す(チェック状態は TypeId で引き継ぐ)。
+        /// 型登録は各モジュールの Contribute()(= この VM の構築より後)やプラグインで増えるので、
+        /// ctor 一発ではなく popup を開くたびに View から呼んで同期する。
+        /// </summary>
+        public void RefreshTypeFilters()
+        {
+            var selected = TypeFilters.Where(f => f.IsSelected).Select(f => f.TypeId).ToHashSet();
+            TypeFilters.Clear();
             foreach (AssetTypeDescriptor descriptor in _assetTypeRegistry.Types.OrderBy(d => d.DisplayName))
             {
-                TypeFilters.Add(new AssetTypeFilterOption(descriptor.DisplayName, AssetTypeKey.Of(descriptor.Type), UpdateView));
+                uint typeId = AssetTypeKey.Of(descriptor.Type);
+                TypeFilters.Add(new AssetTypeFilterOption(descriptor.DisplayName, typeId, UpdateView)
+                {
+                    IsSelected = selected.Contains(typeId),
+                });
             }
+        }
+
+        // ===== 型カラー(タイル下部バー) =====
+
+        // TypeId → バー色。descriptor.AccentColor 由来。未登録型は(後から登録される可能性があるので)
+        // キャッシュせず中立グレーを返す。
+        private readonly Dictionary<uint, Avalonia.Media.IBrush> _typeBrushCache = new();
+        private static readonly Avalonia.Media.IBrush NeutralTypeBrush =
+            new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Avalonia.Media.Color.Parse("#8A8F98"));
+
+        private Avalonia.Media.IBrush GetTypeBrush(uint typeId)
+        {
+            if (_typeBrushCache.TryGetValue(typeId, out Avalonia.Media.IBrush? cached))
+            {
+                return cached;
+            }
+            if (!_assetTypeRegistry.TryGetTypeByWireId(typeId, out Type? type) || type == null
+                || !_assetTypeRegistry.TryGetType(type, out AssetTypeDescriptor descriptor))
+            {
+                return NeutralTypeBrush;
+            }
+            Avalonia.Media.IBrush brush =
+                descriptor.AccentColor != null && Avalonia.Media.Color.TryParse(descriptor.AccentColor, out Avalonia.Media.Color color)
+                    ? new Avalonia.Media.Immutable.ImmutableSolidColorBrush(color)
+                    : NeutralTypeBrush;
+            _typeBrushCache[typeId] = brush;
+            return brush;
         }
 
         /// <summary>1つでも型が選択されているか(=フィルタ有効)。</summary>
@@ -475,7 +522,12 @@ namespace ZenEditor.ContentBrowser.ViewModels
             foreach (ContentItem item in _sources.GetItems(folderPath))
             {
                 // サムネは可視化時に遅延読み(ThumbnailLoader)。ここでは先読みしない。
-                _sourceItems.Add(new AssetViewItem(item) { ThumbnailLoader = LoadThumbnail, IsDirty = _assetManager.IsDirty(item.AssetId) });
+                _sourceItems.Add(new AssetViewItem(item)
+                {
+                    ThumbnailLoader = LoadThumbnail,
+                    IsDirty = _assetManager.IsDirty(item.AssetId),
+                    TypeColor = item.IsFolder ? null : GetTypeBrush(item.TypeId),
+                });
             }
             UpdateView();
         }
@@ -491,9 +543,20 @@ namespace ZenEditor.ContentBrowser.ViewModels
             _ = _thumbnails.GetAsync(item.AssetId).ContinueWith(
                 task =>
                 {
-                    if (task.Status == TaskStatus.RanToCompletion && task.Result is { } bitmap)
+                    if (task.Status != TaskStatus.RanToCompletion)
+                    {
+                        return;
+                    }
+                    if (task.Result is { } bitmap)
                     {
                         Dispatcher.UIThread.Post(() => item.Thumbnail = bitmap);
+                    }
+                    else if (_thumbnailGeneration is { } gen && gen.CanGenerate(item.TypeId))
+                    {
+                        // サムネイル未保持 → ランタイム描画で自動生成を要求(セッション内 dedupe は
+                        // サービス側)。成功すれば Invalidated → 該当タイルだけ再取得される。
+                        // 要求は UI スレッド限定(SceneSync)なのでマーシャリングする。
+                        Dispatcher.UIThread.Post(() => gen.Request(item.AssetId, item.TypeId));
                     }
                 },
                 TaskScheduler.Default);
@@ -602,7 +665,12 @@ namespace ZenEditor.ContentBrowser.ViewModels
                         isFolder ? ContentItemKind.Folder : ContentItemKind.Asset,
                         isFolder ? null : path,
                         typeId, assetId);
-                    var item = new AssetViewItem(ci) { ThumbnailLoader = LoadThumbnail, IsDirty = _assetManager.IsDirty(ci.AssetId) };
+                    var item = new AssetViewItem(ci)
+                    {
+                        ThumbnailLoader = LoadThumbnail,
+                        IsDirty = _assetManager.IsDirty(ci.AssetId),
+                        TypeColor = isFolder ? null : GetTypeBrush(ci.TypeId),
+                    };
                     if (PassesTypeFilter(item))
                     {
                         list.Add(item);
@@ -705,9 +773,19 @@ namespace ZenEditor.ContentBrowser.ViewModels
         {
             foreach (IContentDropHandler handler in _dropHandlers)
             {
-                if (handler.CanAccept(data) && await handler.DropAsync(data, _currentFolder))
+                try
                 {
-                    return true;
+                    if (handler.CanAccept(data) && await handler.DropAsync(data, _currentFolder))
+                    {
+                        return true;
+                    }
+                }
+                catch (System.Exception e)
+                {
+                    // ドロップは view 層が例外を Debug 出力にしか流さない=リリース起動では完全に不可視。
+                    // 「ドロップしたのに何も起きない」の原因が読めるよう、ここで Output Log へ出す。
+                    _log.Log(LogLevel.Error,
+                        $"ドロップ処理で例外({handler.GetType().Name}): {e}", category: "ContentBrowser");
                 }
             }
             return false;
@@ -870,6 +948,18 @@ namespace ZenEditor.ContentBrowser.ViewModels
         // dirty 変化を該当アイテムの表示キャッシュへ反映する(同一インスタンスを FilteredAssetItems と共有)。
         // フォルダは再構築しない(スクロール/選択保持)。保存で dirty→false になったら中身が変わったので、
         // そのアセットのサムネだけターゲット無効化して再取得する(旧 OverwriteAsync→OnFileLoaded→全再構築の代替)。
+        // サムネ無効化通知 → 該当タイルの再デコード(生成完了の反映。任意スレッドから届く)。
+        private void OnThumbnailInvalidated(AssetId id) => Dispatcher.UIThread.Post(() =>
+        {
+            foreach (AssetViewItem item in _sourceItems)
+            {
+                if (item.AssetId == id)
+                {
+                    LoadThumbnail(item);
+                }
+            }
+        });
+
         private void OnAssetDirtyChanged(AssetDirtyChanged e) => Dispatcher.UIThread.Post(() =>
         {
             foreach (AssetViewItem item in _sourceItems)
@@ -891,6 +981,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
         {
             _sources.Changed -= OnSourcesChanged;
             _assetManager.DirtyChanged -= OnAssetDirtyChanged;
+            _thumbnails.Invalidated -= OnThumbnailInvalidated;
             _searchCts?.Cancel();
             _searchCts?.Dispose();
             _searchCts = null;

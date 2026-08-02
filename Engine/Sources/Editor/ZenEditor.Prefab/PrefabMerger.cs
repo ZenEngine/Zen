@@ -137,6 +137,12 @@ namespace ZenEditor.Prefab
             {
                 localRoots.Add(Hydrate(record, prefix, context));
             }
+            // インスタンスのルートは Type 表示を "Prefab" にする(アウトライナーで一目で分かるように。
+            // 子孫は通常どおりコンポーネント由来の TypeLabel。ネストのルートも自分の再帰で付く)。
+            foreach (Entity root in localRoots)
+            {
+                root.TypeLabel = "Prefab";
+            }
 
             // ② ネスト(prefab の中の prefab)。中身のパスは <この instance の local id>/... と伸びる。
             foreach (PrefabInstanceRecord nested in ReadNested(prefab))

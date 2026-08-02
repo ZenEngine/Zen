@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -35,6 +36,83 @@ namespace ZenEditor.ContentBrowser.Views
             // Handled にするが、handledEventsToo で拾い、アイテム上かどうかは祖先で判定する。
             AddHandler(PointerPressedEvent, OnPointerPressedMaybeClearSelection,
                 RoutingStrategies.Bubble, handledEventsToo: true);
+            // アセットタイルのドラッグ源(アウトライナー/ビューポートへの配置等)。press で候補を記録し、
+            // しきい値を超えて動いたら DoDragDrop を開始する(クリック選択/ダブルクリックを壊さない)。
+            AddHandler(PointerPressedEvent, OnTilePointerPressedMaybeDrag,
+                RoutingStrategies.Bubble, handledEventsToo: true);
+            AddHandler(PointerMovedEvent, OnTilePointerMovedMaybeDrag,
+                RoutingStrategies.Bubble, handledEventsToo: true);
+            AddHandler(PointerReleasedEvent, (_, _) => _dragCandidate = null,
+                RoutingStrategies.Bubble, handledEventsToo: true);
+        }
+
+        // ===== アセットタイルのドラッグ源 =====
+
+        private (AssetViewItem Item, Point Origin)? _dragCandidate;
+        private const double DragThreshold = 6; // px。クリック選択との切り分け
+
+        private void OnTilePointerPressedMaybeDrag(object? sender, PointerPressedEventArgs e)
+        {
+            _dragCandidate = null;
+            if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed || e.Source is not Visual src)
+            {
+                return;
+            }
+            if (src.FindAncestorOfType<ListBoxItem>(includeSelf: true) is not { DataContext: AssetViewItem item }
+                || item.IsFolder || !item.AssetId.IsValid)
+            {
+                return; // フォルダ/未確定アイテムはドラッグしない
+            }
+            _dragCandidate = (item, e.GetPosition(this));
+        }
+
+        private async void OnTilePointerMovedMaybeDrag(object? sender, PointerEventArgs e)
+        {
+            if (_dragCandidate is not { } candidate
+                || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            {
+                return;
+            }
+            Point delta = e.GetPosition(this) - candidate.Origin;
+            if (Math.Abs(delta.X) < DragThreshold && Math.Abs(delta.Y) < DragThreshold)
+            {
+                return;
+            }
+            _dragCandidate = null;
+
+            // 掴んだタイルが選択に含まれるなら選択全体を、含まれないならそのタイルだけを運ぶ。
+            IReadOnlyList<AssetViewItem> items =
+                DataContext is AssetViewModel vm && vm.SelectedItems.Contains(candidate.Item)
+                    ? vm.SelectedItems.Where(i => !i.IsFolder && i.AssetId.IsValid).ToList()
+                    : new[] { candidate.Item };
+            if (items.Count == 0)
+            {
+                return;
+            }
+            string payload =
+                ZenEditor.Core.Services.AssetDragPayload.Encode(items.Select(i => (i.AssetId, i.TypeId)));
+            var data = new DataObject();
+            data.Set(ZenEditor.Core.Services.AssetDragPayload.Format, payload);
+            // ビューポート(ネイティブ埋め込み窓)がドロップオーバーレイを出せるよう、開始/終了を通知する。
+            ZenEditor.Core.Services.AssetDragPayload.NotifyDragStarted(payload);
+            try
+            {
+                DragDropEffects result = await DragDrop.DoDragDrop(e, data, DragDropEffects.Copy);
+                // ドロップが成立したらタイル選択を解除する。配置後の関心は生成されたエンティティ
+                // (シーン選択)へ移っており、ブラウザ側の選択を残すと Delete 等の誤操作先になる。
+                if (result != DragDropEffects.None)
+                {
+                    (DataContext as AssetViewModel)?.ClearSelection();
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[ContentBrowser] Asset drag failed: {ex.Message}");
+            }
+            finally
+            {
+                ZenEditor.Core.Services.AssetDragPayload.NotifyDragEnded();
+            }
         }
 
         private void HookScrollRequest()
@@ -86,7 +164,10 @@ namespace ZenEditor.ContentBrowser.Views
             {
                 // 外部ファイルでなければ、アプリ内ペイロード(アウトライナーのエンティティ等)を試す。
                 bool accepted = DataContext is AssetViewModel dropVm && dropVm.CanAcceptDrop(e.Data);
-                e.DragEffects = accepted ? DragDropEffects.Copy : DragDropEffects.None;
+                // 受理時は e.DragEffects を**上書きしない**(入ってくる値=ドラッグ源の許可集合)。
+                // TreeDataGrid の行ドラッグは Move しか許可しないため、ここで Copy に書き換えると
+                // 許可外エフェクト=OS が × を出してドロップ不能になる。
+                e.DragEffects = accepted ? e.DragEffects : DragDropEffects.None;
                 if (accepted)
                 {
                     ShowOverlay(true, 1);

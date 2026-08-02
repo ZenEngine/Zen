@@ -1,23 +1,48 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="clr-namespace:ZenEditor.PrefabEditor.ViewModels"
-             x:Class="ZenEditor.PrefabEditor.Views.PrefabEditorView">
+             xmlns:c="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             xmlns:dpvm="clr-namespace:ZenEditor.DetailPanel.ViewModels;assembly=ZenEditor.DetailPanel"
+             xmlns:dpv="clr-namespace:ZenEditor.DetailPanel.Views;assembly=ZenEditor.DetailPanel"
+             x:Class="ZenEditor.PrefabEditor.Views.PrefabEditorView"
+             x:DataType="vm:PrefabEditorViewModel">
 
-  <Grid ColumnDefinitions="320,4,*" RowDefinitions="Auto,*">
+  <UserControl.KeyBindings>
+    <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveCommand}" />
+    <KeyBinding Gesture="Ctrl+Z" Command="{Binding UndoEditCommand}" />
+    <KeyBinding Gesture="Ctrl+Y" Command="{Binding RedoEditCommand}" />
+  </UserControl.KeyBindings>
 
-    <StackPanel Grid.Row="0" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="6" Spacing="6">
-      <Button Name="AddEntityButton" Content="エンティティ追加" />
-      <ComboBox Name="ComponentBox" Width="200" ItemsSource="{Binding ComponentTypes}" SelectedIndex="0"
+  <UserControl.DataTemplates>
+    <!-- 選択コンポーネントの詳細(VM が組む DetailPanelViewModel を Content バインドで表示)。 -->
+    <DataTemplate DataType="dpvm:DetailPanelViewModel">
+      <dpv:DetailPanel />
+    </DataTemplate>
+  </UserControl.DataTemplates>
+
+  <Grid ColumnDefinitions="300,4,*,4,360" RowDefinitions="Auto,*">
+
+    <StackPanel Grid.Row="0" Grid.ColumnSpan="5" Orientation="Horizontal" Margin="6" Spacing="6">
+      <Button Content="エンティティ追加" Command="{Binding AddEntityCommand}" />
+      <!-- 初期選択は VM(SelectedComponentType)が持つ。SelectedIndex を併記するとバインドと競合する。 -->
+      <ComboBox Width="200" ItemsSource="{Binding ComponentTypes}"
+                SelectedItem="{Binding SelectedComponentType}"
                 ToolTip.Tip="選択エンティティへ追加するコンポーネント型" />
-      <Button Name="AddComponentButton" Content="コンポーネント追加" />
-      <Button Name="DeleteButton" Content="削除" />
-      <Button Name="SaveButton" Content="保存 (Ctrl+S)" />
+      <Button Content="コンポーネント追加" Command="{Binding AddSelectedComponentCommand}" />
+      <Button Content="削除" Command="{Binding DeleteSelectedCommand}" />
+      <Button Content="保存 (Ctrl+S)" Command="{Binding SaveCommand}" />
     </StackPanel>
 
     <!-- 階層: エンティティ + コンポーネント -->
     <TreeView Grid.Row="1" Grid.Column="0" Name="Hierarchy"
               ItemsSource="{Binding Nodes}"
               SelectedItem="{Binding Selected, Mode=TwoWay}">
+      <TreeView.Styles>
+        <!-- 展開状態は行 VM(PrefabTreeNode.IsExpanded・既定 true=全展開)に束ねる。 -->
+        <Style Selector="TreeViewItem">
+          <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
+        </Style>
+      </TreeView.Styles>
       <TreeView.ItemTemplate>
         <TreeDataTemplate ItemsSource="{Binding Children}" DataType="vm:PrefabTreeNode">
           <StackPanel Orientation="Horizontal" Spacing="6">
@@ -30,7 +55,19 @@
 
     <GridSplitter Grid.Row="1" Grid.Column="1" Background="#20FFFFFF" />
 
-    <!-- 詳細: 選択コンポーネントのプロパティ(reflection schema 駆動) -->
-    <ContentControl Grid.Row="1" Grid.Column="2" Name="DetailHost" />
+    <!-- ビューポート: ランタイムのプレビューセッション(第 2 窓)を埋め込む。
+         cooked Prefab をインスタンス化して表示する(StaticMesh ビューアと同じ経路)。 -->
+    <Panel Grid.Row="1" Grid.Column="2" Background="#15181A">
+      <c:ExternalHwndHost x:Name="ViewportHost" />
+      <TextBlock Text="PREVIEW"
+                 FontSize="13" Opacity="0.4"
+                 HorizontalAlignment="Center" VerticalAlignment="Center"
+                 IsHitTestVisible="False" />
+    </Panel>
+
+    <GridSplitter Grid.Row="1" Grid.Column="3" Background="#20FFFFFF" />
+
+    <!-- 詳細: 選択コンポーネントのプロパティ(reflection schema 駆動。中身は VM の Details が真実) -->
+    <ContentControl Grid.Row="1" Grid.Column="4" Content="{Binding Details}" />
   </Grid>
 </UserControl>

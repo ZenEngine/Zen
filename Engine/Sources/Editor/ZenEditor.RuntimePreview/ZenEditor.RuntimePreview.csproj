@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    ランタイムプレビュー基盤(アセット非依存)。ランタイムの第 2 窓プレビューセッションの
+    エディタ側クライアント: セッション採番・Open/Close IPC・hwnd 埋め込みの順序調停。
+    StaticMesh / Prefab / Material など、どのアセットエディタモジュールからも使える層
+    (App にいた旧 MeshPreviewService の切り出し。アセット固有の窓/VM は各モジュール側)。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <ProjectReference Include="..\ZenEditor.Ipc\ZenEditor.Ipc.csproj" />
+    <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
+</Project>

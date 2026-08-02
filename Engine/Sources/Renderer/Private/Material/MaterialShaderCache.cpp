@@ -22,6 +22,8 @@ namespace zen
 			{
 			case MaterialVertexPath::VisBufferResolve:
 				return VertexEntry{ "Passes.VisBufferResolve", "VsVisBufferResolve" };
+			case MaterialVertexPath::ShadowDepth:    // VS は Standard と共用(b1=ライト viewProj 差し替え規約)
+			case MaterialVertexPath::ShadowDistance: // 同上(面ごとの 90° 透視 viewProj)
 			case MaterialVertexPath::Standard:
 			default:
 				return VertexEntry{ "Passes.MeshGBuffer", "VsMeshGBufferMaterial" };
@@ -96,6 +98,37 @@ namespace zen
 		desc.vertexShader = _shaders.GetBytecode(vertex.package, vertex.entry);
 		desc.pixelShader = psBytecode;
 		desc.topology = rhi::PrimitiveTopology::TriangleList;
+		if (path == MaterialVertexPath::ShadowDepth)
+		{
+			// Masked 用シャドウ depth: 共通シャドウ PSO(CascadedShadowRenderer / LocalShadowRenderer /
+			// MeshletShadowPass)と**ステートを一致**させる(バイアス差 = マスク面だけアクネが出るため)。
+			// 値は全消費側でハードコード共有されている慣習値(32 / 2.5)。
+			desc.raster.cullMode = rhi::CullMode::None;      // 片面ジオメトリのキャスターも拾う
+			desc.raster.depthClipEnable = false;             // パンケーキング
+			desc.raster.depthBias = 32;
+			desc.raster.slopeScaledDepthBias = 2.5f;
+			desc.depthStencil.depthTestEnable = true;
+			desc.depthStencil.depthWriteEnable = true;
+			desc.depthStencil.depthCompareOp = rhi::CompareOp::Less; // 標準 Z(クリア=1)
+			desc.numColorTargets = 0;
+			desc.depthFormat = rhi::TextureFormat::D32_Float;
+			desc.debugName = debugName;
+			return _device.CreateGraphicsPipeline(desc);
+		}
+		if (path == MaterialVertexPath::ShadowDistance)
+		{
+			// Masked 用ポイントライト距離マップ: 共通距離 PSO(LocalShadowRenderer の
+			// ShadowDistancePipeline)とステート一致(バイアス無し・depth clip 有効・R16F+D32)。
+			desc.raster.cullMode = rhi::CullMode::None;
+			desc.depthStencil.depthTestEnable = true;
+			desc.depthStencil.depthWriteEnable = true;
+			desc.depthStencil.depthCompareOp = rhi::CompareOp::Less; // 標準 Z(クリア=1)
+			desc.numColorTargets = 1;
+			desc.colorFormats[0] = rhi::TextureFormat::R16_Float;
+			desc.depthFormat = rhi::TextureFormat::D32_Float;
+			desc.debugName = debugName;
+			return _device.CreateGraphicsPipeline(desc);
+		}
 		if (path == MaterialVertexPath::VisBufferResolve)
 		{
 			// フルスクリーンのマテリアルリゾルブ: 可視性は VisBuffer ラスタで確定済み(深度不使用)。

@@ -41,13 +41,22 @@ namespace ZenEditor.App.AssetEditors
             Height = 560;
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
-            // 左: ピクセルビューア(ソースが無ければ空)。
+            // 左: ピクセルビューア(ソースが無ければ空)。mip プレビューは MipGen 設定に追従。
             var viewer = new TextureViewer();
             byte[]? pixels = source?.Pixels?.Load();
             if (source != null && pixels != null && pixels.Length >= source.Width * source.Height * 4)
             {
-                viewer.SetImage(source.Width, source.Height, pixels);
+                viewer.SetImage(source.Width, source.Height, pixels, texture.MipGen != MipGenSettings.NoMipmaps);
             }
+            System.ComponentModel.PropertyChangedEventHandler onTextureChanged = (_, e) =>
+            {
+                if (e.PropertyName == nameof(TextureAsset.MipGen))
+                {
+                    viewer.SetHasMips(texture.MipGen != MipGenSettings.NoMipmaps);
+                }
+            };
+            texture.PropertyChanged += onTextureChanged;
+            Closed += (_, _) => texture.PropertyChanged -= onTextureChanged;
 
             // 右: プロパティ詳細。
             ConfigSchema schema = ConfigReflector.BuildSchema(typeof(Texture2DAsset));

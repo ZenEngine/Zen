@@ -1,3 +1,4 @@
+using System;
 using System.ComponentModel;
 using ZenEditor.Core.Serialization;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -25,7 +26,7 @@ namespace ZenEditor.Material.Model.Nodes
     /// 出力は基底 Float4 サンプルを共有し、RGB/R/G/B/A はスウィズルで取り出す。
     /// </summary>
     [ZnClass]
-    public sealed partial class TextureSampleNode : MaterialNode
+    public sealed partial class TextureSampleNode : MaterialNode, IParameterNode
     {
         private readonly NodePin _uv;
         private readonly NodePin _rgba;
@@ -55,7 +56,17 @@ namespace ZenEditor.Material.Model.Nodes
         [ZnProperty]
         public partial AssetId<Texture2DAsset> Texture { get; set; }
 
-        /// <summary>パラメータ名(コンパイラが有効な Slang 識別子へ正規化する)。同名は 1 バインディングへ集約。</summary>
+        /// <summary>
+        /// パラメータの永続的な同一性。既定は未採番(<see cref="Guid.Empty"/>)で、
+        /// <see cref="MaterialParameterIds.Normalize"/> がグラフ境界で採番する。
+        /// </summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public Guid ParameterId { get; set; }
+
+        string IParameterNode.ParameterKind => "texture";
+
+        /// <summary>表示名。生成シェーダには現れない。同一 Guid は 1 バインディングへ集約される。</summary>
         [DisplayName("Name")]
         [Category("Texture")]
         [ZnProperty]
@@ -64,7 +75,7 @@ namespace ZenEditor.Material.Model.Nodes
         public override MaterialExpr Lower(IMaterialLowering lowering)
         {
             MaterialExpr uv = lowering.LowerConnectedInput(_uv) ?? new TexCoordExpr { Source = this };
-            return new TextureSampleExpr(ParameterName, Texture.Value, uv) { Source = this };
+            return new TextureSampleExpr(ParameterId, ParameterName, Texture.Value, uv) { Source = this };
         }
 
         // 基底(Float4 サンプル)から各出力ピンをスウィズルで取り出す。RGBA はそのまま共有。

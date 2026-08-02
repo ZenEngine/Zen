@@ -26,6 +26,7 @@ namespace zen
 		Guid assetGuid{};        // 無効 = 窓を開く/再表示するだけ(アセット差し替えなし)
 		uint64_t requestId{ 0 }; // 単調増加(最新以外のロード完了=FocusOn を破棄する鍵)
 		uint64_t sessionId{ 0 }; // エディタ採番の窓 ID(0 = コンソール/スタンドアロンの既定窓)
+		uint32_t assetType{ 0 }; // アセット型 fourCC(0 = StaticMesh 既定・'PRFB' = Prefab)
 	};
 
 	using PreviewSessionId = uint64_t;
@@ -91,13 +92,15 @@ namespace zen
 		void NotifyAssetReloaded(const Guid& guid);
 		void RequestEnvironmentAsset(uint64_t sessionId, const Guid& cubeGuid);
 		void RequestOpenMeshFile(StringView absolutePath);   // スタンドアロンデバッグ(session 0)
+		void RequestOpenPrefabFile(StringView absolutePath); // スタンドアロンデバッグ(session 0・'PRFB' 経路)
 		void RequestRegisterAssetFile(StringView absolutePath);
+		void RequestRegisterAssetDirectory(StringView absoluteDir); // ディレクトリ一括(スタンドアロンデバッグ)
 
 	private:
 		//--- 保留操作(コンソール/IPC はフレーム途中に届く。適用は FrameBegin の ProcessRequests)。 ---
 		enum class OpKind : uint8_t
 		{
-			Open, Close, MeshFile, ViewMode, EnvEnabled, EnvAsset, CollisionVisible, CollisionOverride
+			Open, Close, MeshFile, PrefabFile, ViewMode, EnvEnabled, EnvAsset, CollisionVisible, CollisionOverride
 		};
 		struct PendingOp final
 		{

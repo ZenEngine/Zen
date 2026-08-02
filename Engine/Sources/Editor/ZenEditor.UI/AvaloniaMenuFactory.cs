@@ -50,7 +50,8 @@ namespace ZenEditor.UI
 
                 if (node.Children.Count > 0)
                 {
-                    item.ItemsSource = BuildItems(node.Children);
+                    // サブメニューは項目数が多ければ検索欄つきになる(閾値判定は MenuSearch 側)。
+                    item.ItemsSource = BuildItemsWithSearch(node.Children);
                 }
                 else if (node.Command != null)
                 {
@@ -60,6 +61,20 @@ namespace ZenEditor.UI
                 result.Add(item);
             }
             return result;
+        }
+
+        /// <summary>
+        /// <see cref="BuildItems"/> + 総項目数(サブメニュー含む再帰)が閾値
+        /// (<see cref="MenuSearch.DefaultThreshold"/>)を超えるときだけ先頭に検索欄を自動挿入する。
+        /// 戻り値はそのまま ItemsSource へ渡す(検索中は中身が平坦な一致リストへ入れ替わる)。
+        /// メニューバーの最上段(横並び)には使わない=ルートは <see cref="BuildItems"/> のまま。
+        /// </summary>
+        public static IEnumerable<Control> BuildItemsWithSearch(IReadOnlyList<MenuNode> nodes)
+        {
+            List<Control> items = BuildItems(nodes);
+            return MenuSearch.ShouldOfferSearch(nodes)
+                ? MenuSearchRow.WrapWithSearch(nodes, items)
+                : items;
         }
     }
 }

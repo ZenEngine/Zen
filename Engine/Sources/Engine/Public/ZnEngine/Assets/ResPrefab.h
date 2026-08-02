@@ -26,22 +26,16 @@ namespace zen
 
 		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
 
-		/** cooked payload を取り込む。 */
-		ZNENGINE_API bool Serialize(const ResourceLoadContext& ctx) override;
+		/** cooked product(`PrefabProduct` blob)を開いて保持する(エンティティ列は blob 内 view)。 */
+		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;
 
-		/** cooked エンティティ列(PrefabInstantiator が World へ実体化する)。 */
-		[[nodiscard]] Span<const std::byte> CookedEntities() const noexcept
-		{
-			return Span<const std::byte>{ _cooked.data(), _cooked.size() };
-		}
+		/** cooked エンティティ列(PrefabInstantiator が World へ実体化する。blob 内 view)。 */
+		[[nodiscard]] Span<const std::byte> CookedEntities() const noexcept { return _cooked; }
 
-		/** cook 結果を直接与える(cooker/テスト用)。 */
-		void SetCookedEntities(const Span<const std::byte> cooked)
-		{
-			_cooked.assign(cooked.begin(), cooked.end());
-		}
+		/** cook 結果を直接与える(cooker/テスト用。合成 blob として所有する)。 */
+		ZNENGINE_API void SetCookedEntities(Span<const std::byte> cooked);
 
 	private:
-		std::vector<std::byte> _cooked{};
+		Span<const std::byte> _cooked{}; // product blob 内 view(または SetCookedEntities の合成 blob)
 	};
 }

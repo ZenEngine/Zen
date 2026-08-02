@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using ZenEditor.Material.Model;
+using ZenEditor.Material.Model.Nodes;
 using ZenEditor.Reflection.Config;
 
 namespace ZenEditor.MaterialEditor.ViewModels
@@ -17,6 +18,13 @@ namespace ZenEditor.MaterialEditor.ViewModels
             foreach (PropertyInfo p in ConfigReflector.ConfigProperties(src.GetType()))
             {
                 p.SetValue(clone, p.GetValue(src));
+            }
+            // パラメータの同一性は複製しない — 複製されたノードは「同じパラメータの 2 個目の参照」では
+            // なく別のパラメータなので、新しい Guid を発行する(ParameterId は [Browsable(false)] のため
+            // 上のプロパティ複写では運ばれない。ここで明示的に採番する)。
+            if (clone is IParameterNode parameter)
+            {
+                parameter.ParameterId = Guid.NewGuid();
             }
             for (int i = 0; i < src.Inputs.Count && i < clone.Inputs.Count; i++)
             {

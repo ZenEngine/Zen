@@ -3,6 +3,7 @@ using System.Linq;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Markup.Xaml;
+using Avalonia.VisualTree;
 using ZenEditor.SceneOutliner.ViewModels;
 
 namespace ZenEditor.SceneOutliner.Views
@@ -18,6 +19,57 @@ namespace ZenEditor.SceneOutliner.Views
         {
             InitializeComponent();
             DataContextChanged += OnDataContextChanged;
+            // アセットドロップ(コンテンツブラウザ → アウトライナー = Prefab 等の実体化)。
+            // TreeDataGrid 自身の DragOver は行ドラッグ以外を None にするが Handled は立てないので、
+            // ここ(UserControl 層・バブル後段)でアセットペイロードだけ受理し直す。
+            AddHandler(DragDrop.DragOverEvent, OnAssetDragOver);
+            AddHandler(DragDrop.DropEvent, OnAssetDrop);
+            // 行ダブルクリック = アクティベート。View は行→VM の橋のみ(意味付けは VM/購読側)。
+            AddHandler(Gestures.DoubleTappedEvent, OnRowDoubleTapped);
+        }
+
+        // 行のダブルクリックを VM へ渡す。エクスパンダ(ToggleButton)やリネーム編集欄上は対象外。
+        private void OnRowDoubleTapped(object? sender, TappedEventArgs e)
+        {
+            if (e.Handled || e.Source is not Avalonia.Visual source)
+            {
+                return;
+            }
+            if (source.FindAncestorOfType<Avalonia.Controls.Primitives.ToggleButton>(includeSelf: true) != null
+                || source.FindAncestorOfType<TextBox>(includeSelf: true) != null)
+            {
+                return;
+            }
+            var row = source.FindAncestorOfType<Avalonia.Controls.Primitives.TreeDataGridRow>();
+            _vm?.ActivateItem(row?.Model as AbstractSceneOutlinerTreeItem);
+        }
+
+        // ===== アセットドロップ(コンテンツブラウザ →) =====
+
+        private void OnAssetDragOver(object? sender, DragEventArgs e)
+        {
+            if (!e.Data.Contains(ZenEditor.Core.Services.AssetDragPayload.Format))
+            {
+                return; // 行ドラッグ等は TreeDataGrid 既定の処理に任せる
+            }
+            string? payload = e.Data.Get(ZenEditor.Core.Services.AssetDragPayload.Format) as string;
+            bool ok = _vm?.CanDropAssets(payload) == true;
+            // 受理時は入ってくる値(=ドラッグ源の許可集合)を保つ。上書きすると許可外=×になる。
+            e.DragEffects = ok ? e.DragEffects : DragDropEffects.None;
+            e.Handled = true;
+        }
+
+        private void OnAssetDrop(object? sender, DragEventArgs e)
+        {
+            if (!e.Data.Contains(ZenEditor.Core.Services.AssetDragPayload.Format))
+            {
+                return;
+            }
+            e.Handled = true;
+            string? payload = e.Data.Get(ZenEditor.Core.Services.AssetDragPayload.Format) as string;
+            // ドロップ先の行(エンティティ)を e.Source の祖先から求める。行外=ルートへ。
+            var row = (e.Source as Avalonia.Visual)?.FindAncestorOfType<Avalonia.Controls.Primitives.TreeDataGridRow>();
+            _vm?.DropAssets(payload, row?.Model as AbstractSceneOutlinerTreeItem);
         }
 
         private void OnDataContextChanged(object? sender, System.EventArgs e)

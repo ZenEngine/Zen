@@ -30,7 +30,7 @@
             </StackPanel>
         </Border>
 
-        <!-- コンソール入力: Enter でランタイムのコンソールコマンドを IPC 実行(例: r.DebugView 1)。
+        <!-- コンソール入力: Enter でランタイムのコンソールコマンドを IPC 実行(例: viewport.viewmode 2)。
              候補(Commands)はランタイム接続時に届くカタログ。前方一致で補完する。 -->
         <Border DockPanel.Dock="Bottom" Background="#1E2225" BorderBrush="#0F1113"
                 BorderThickness="0,1,0,0" Padding="6,4">
@@ -41,7 +41,7 @@
                              FilterMode="StartsWith"
                              MinimumPrefixLength="1"
                              MaxDropDownHeight="260"
-                             Watermark="コンソールコマンド (例: r.DebugView 1)"
+                             Watermark="コンソールコマンド (例: viewport.viewmode 2)"
                              FontFamily="Cascadia Mono,Consolas,monospace" FontSize="12">
                 <AutoCompleteBox.KeyBindings>
                     <KeyBinding Gesture="Enter" Command="{Binding SubmitCommandCommand}" />

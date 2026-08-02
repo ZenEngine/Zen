@@ -54,6 +54,23 @@ namespace ZenEditor.DetailPanel
 
         public PropertyValue? Get() => _slots.Length > 0 ? _slots[0].Get() : null;
 
+        /// <summary>
+        /// **いずれかの**対象が基準値と異なるか。行の変更マーク(IsModified)/Reset 表示の判定に使う。
+        /// <see cref="Get"/> は代表値(先頭対象)しか返さないため、複数選択で 2 番目以降だけが
+        /// 変更されているケースは Get 比較では検出できない — こちらを使うこと。
+        /// </summary>
+        public bool AnyDiffersFrom(PropertyValue origin)
+        {
+            foreach (IValueSlot slot in _slots)
+            {
+                if (!PropertyValueComparer.Equal(slot.Get(), origin))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         /// <summary>複数対象で値が一致しない(「複数の値」表示)。最初の相違で早期終了。</summary>
         public bool HasMultipleValues()
         {

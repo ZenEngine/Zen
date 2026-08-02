@@ -4,8 +4,10 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <!-- IPC メッセージ型は internal で生成する(Core と同じ schema から生成しても CS0433 を起こさない)。 -->
-    <ZenSchemaGenInternal>true</ZenSchemaGenInternal>
+    <!-- IPC メッセージ型は **public** で生成する(2026-07-31。機能アセンブリが RuntimeChannel.On<Reader> を
+         直接登録できる=受信の登録制。CS0433 の懸念は Core が EditorRuntime.schema.json を Exclude して
+         いる時点で構造的に消えている — この schema を生成するのは本プロジェクトだけ)。 -->
+    <ZenSchemaGenInternal>false</ZenSchemaGenInternal>
     <!-- 生成 Reader にこの契約を実装させる = RuntimeChannel.On&lt;T&gt; の型パラメータ登録が成立する。 -->
     <ZenSchemaGenMessageInterface>ZenEditor.Ipc.IZenIpcMessage</ZenSchemaGenMessageInterface>
   </PropertyGroup>
@@ -15,6 +17,8 @@
   <!-- IPC プロトコルの言語境界: EditorLinkMessages.h(C++ 単一真実)→ EditorRuntime.schema.json →
        生成 Writer/Reader(ZenEditor.Generated.Cpp・internal)。手書きエンコード/デコード禁止。 -->
   <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.Mathematics\ZenEditor.Mathematics.csproj" />
+    <ProjectReference Include="..\ZenEditor.Primitives\ZenEditor.Primitives.csproj" />
     <ProjectReference Include="..\ZenEditor.SchemaGen\ZenEditor.SchemaGen.csproj"
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <AdditionalFiles Include="..\..\..\Intermediate\Generated\Schema\EditorRuntime.schema.json" />
@@ -22,4 +26,7 @@
     <CompilerVisibleProperty Include="ZenSchemaGenMessageInterface" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
 </Project>

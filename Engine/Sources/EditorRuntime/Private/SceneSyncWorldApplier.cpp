@@ -187,7 +187,7 @@ namespace zen
 				_world.SetParent(nativeId, it->second, index);
 			}
 		}
-		// component は後続の AttachComponent が付けて SyncEntity する(Spawn 時点では描画物なし)。
+		// component は後続の AttachComponent が付けてマークする(Spawn 時点では描画物なし)。
 	}
 
 	void SceneSyncWorldApplier::Destroy(uint64_t id)
@@ -234,12 +234,9 @@ namespace zen
 				nativeParent = parentIt->second;
 			}
 		}
+		// 親が変わると world transform(階層合成)が変わる。World::SetParent が変更リストへ積み、
+		// binder の PreRender flush がサブツリーを再同期する(SyncEntity は子孫へ再帰)。
 		_world.SetParent(it->second, nativeParent, index);
-		// 親が変わると world transform(階層合成)が変わる=サブツリーを再同期する(SyncEntity は子孫へ再帰)。
-		if (Entity* entity{ _world.GetEntity(it->second) })
-		{
-			_renderBinding.SyncEntity(*entity, it->second);
-		}
 	}
 
 	// エディタの ComponentInstance を native コンポーネントとして具現化する。
@@ -282,9 +279,9 @@ namespace zen
 		{
 			ApplyTaggedFields(component, *type, *root);
 		}
-		// World の変更を描画側へ push する(entity 全体を再導出 = TransformComponent の変更が sibling の
-		// mesh/light transform に波及する)。
-		_renderBinding.SyncEntity(*entity, it->second);
+		// reflection 直書き(セッターを通らない)なので明示マークする。描画反映は binder の PreRender flush
+		// (SyncEntity は entity 全体を再導出 = TransformComponent の変更が sibling の mesh/light に波及)。
+		component->MarkChanged();
 	}
 
 	// AttachComponent の script 型経路: 型名が managed スクリプトなら ScriptComponent(アンカー)を upsert し、
@@ -340,9 +337,10 @@ namespace zen
 		}
 		if (EntityComponent* component{ entity->FindComponentByType(type) })
 		{
+			// binding の解放は OnComponentRemoving 観測者(binder)が行い、DestroyComponent 自身が
+			// 変更リストへ積む → flush の SyncEntity diff が索引の残滓を掃除する(明示 Sync 不要)。
 			entity->DestroyComponent(component->GetComponentID());
 		}
-		_renderBinding.SyncEntity(*entity, it->second); // 消えた component の binding を diff で解放
 	}
 
 	// DetachComponent の script 型経路: アンカー(ScriptComponent)を外し、managed インスタンスも外す。

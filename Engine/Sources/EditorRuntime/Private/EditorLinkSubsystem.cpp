@@ -276,92 +276,18 @@ namespace zen
 			Enqueue(std::move(outgoing));
 		}
 
-		void SendPickResult(uint64_t entityId, uint8_t modifiers)
+		void EnqueueOutgoing(const uint32_t typeKey, std::vector<std::byte> payload)
 		{
 			if (!_connected.load(std::memory_order::relaxed))
 			{
 				return; // 未接続はドロップ(ベストエフォート)。
 			}
-
-			// PickResultMsg(宣言 = EditorLinkMessages.h)。
-			ProductBlobBuilder<PickResultMsg> builder{};
-			builder.Root().entityId = entityId;
-			builder.Root().modifiers = modifiers;
-
 			EditorRuntimeMessage outgoing{};
-			outgoing.typeKey = ProductTraits<PickResultMsg>::kTypeKey;
-			outgoing.payload = builder.Finish();
+			outgoing.typeKey = typeKey;
+			outgoing.payload = std::move(payload);
 			Enqueue(std::move(outgoing));
 		}
 
-		void SendTransformChanged(
-			uint64_t entityId,
-			GizmoTransformPhase phase,
-			const Vector3f& translation,
-			const Quaternion& rotation,
-			const Vector3f& scale)
-		{
-			if (!_connected.load(std::memory_order::relaxed))
-			{
-				return; // 未接続はドロップ(ベストエフォート)。
-			}
-
-			// TransformChangedMsg(宣言 = EditorLinkMessages.h)。値は **ローカル TRS**。
-			ProductBlobBuilder<TransformChangedMsg> builder{};
-			TransformChangedMsg& root{ builder.Root() };
-			root.entityId = entityId;
-			root.phase = static_cast<uint8_t>(phase);
-			root.tx = translation.GetX();
-			root.ty = translation.GetY();
-			root.tz = translation.GetZ();
-			root.qx = rotation.GetX();
-			root.qy = rotation.GetY();
-			root.qz = rotation.GetZ();
-			root.qw = rotation.GetW();
-			root.sx = scale.GetX();
-			root.sy = scale.GetY();
-			root.sz = scale.GetZ();
-
-			EditorRuntimeMessage outgoing{};
-			outgoing.typeKey = ProductTraits<TransformChangedMsg>::kTypeKey;
-			outgoing.payload = builder.Finish();
-			Enqueue(std::move(outgoing));
-		}
-
-		void SendMeshPreviewReady(uint64_t sessionId, uint64_t hwnd)
-		{
-			if (!_connected.load(std::memory_order::relaxed))
-			{
-				return; // 未接続はドロップ(ベストエフォート)。
-			}
-
-			// MeshPreviewReadyMsg(宣言 = EditorLinkMessages.h)。
-			ProductBlobBuilder<MeshPreviewReadyMsg> builder{};
-			builder.Root().sessionId = sessionId;
-			builder.Root().hwnd = hwnd;
-
-			EditorRuntimeMessage outgoing{};
-			outgoing.typeKey = ProductTraits<MeshPreviewReadyMsg>::kTypeKey;
-			outgoing.payload = builder.Finish();
-			Enqueue(std::move(outgoing));
-		}
-
-		void SendEditorCommand(StringView commandId)
-		{
-			if (!_connected.load(std::memory_order::relaxed) || commandId.Len() == 0)
-			{
-				return; // 未接続はドロップ(ベストエフォート)。
-			}
-
-			// EditorCommandMsg(宣言 = EditorLinkMessages.h)。
-			ProductBlobBuilder<EditorCommandMsg> builder{};
-			builder.Root().commandId = builder.AppendString(AsU8(commandId));
-
-			EditorRuntimeMessage outgoing{};
-			outgoing.typeKey = ProductTraits<EditorCommandMsg>::kTypeKey;
-			outgoing.payload = builder.Finish();
-			Enqueue(std::move(outgoing));
-		}
 
 	private:
 		// 送信キューへ積む(満杯なら古い順に捨てる)。実送信は WriteLoop。
@@ -561,48 +487,11 @@ namespace zen
 		return _impl != nullptr && _impl->TryDequeue(outMessage);
 	}
 
-	void EditorLinkSubsystem::SendNotification(uint8_t severity, StringView message, StringView linkLabel, StringView linkPath)
+	void EditorLinkSubsystem::EnqueueOutgoing(const uint32_t typeKey, std::vector<std::byte> payload)
 	{
 		if (_impl != nullptr)
 		{
-			_impl->SendNotification(severity, message, linkLabel, linkPath);
-		}
-	}
-
-	void EditorLinkSubsystem::SendPickResult(uint64_t entityId, uint8_t modifiers)
-	{
-		if (_impl != nullptr)
-		{
-			_impl->SendPickResult(entityId, modifiers);
-		}
-	}
-
-	void EditorLinkSubsystem::SendMeshPreviewReady(const uint64_t sessionId, const uint64_t hwnd)
-	{
-		if (_impl != nullptr)
-		{
-			_impl->SendMeshPreviewReady(sessionId, hwnd);
-		}
-	}
-
-	void EditorLinkSubsystem::SendTransformChanged(
-		const uint64_t entityId,
-		const GizmoTransformPhase phase,
-		const Vector3f& translation,
-		const Quaternion& rotation,
-		const Vector3f& scale)
-	{
-		if (_impl != nullptr)
-		{
-			_impl->SendTransformChanged(entityId, phase, translation, rotation, scale);
-		}
-	}
-
-	void EditorLinkSubsystem::SendEditorCommand(StringView commandId)
-	{
-		if (_impl != nullptr)
-		{
-			_impl->SendEditorCommand(commandId);
+			_impl->EnqueueOutgoing(typeKey, std::move(payload));
 		}
 	}
 }

@@ -28,7 +28,7 @@ namespace zen
 
 		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
 
-		ZNENGINE_API bool Serialize(const ResourceLoadContext& ctx) override;
+		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;
 
 		/** 復号済み骨格(未ロード/失敗は null)。joints は親→子順ソート済みが不変量。 */
 		[[nodiscard]] const SkeletonData* Skeleton() const noexcept { return _skeleton.get(); }

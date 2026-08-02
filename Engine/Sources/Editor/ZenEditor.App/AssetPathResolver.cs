@@ -64,7 +64,10 @@ namespace ZenEditor.App
 
         /// <summary>
         /// BuildKey の静的部(AssetSystemV2 §6)= cook の**前**に確定する入力すべて:
-        /// コンテナ版数 / 型 SchemaVersion / builderId+CacheStamp / 正規化 cook 設定 / profile / ソース内容ハッシュ。
+        /// コンテナ版数 / 型 SchemaVersion / builderId+CacheStamp / 正規化 cook 設定 / profile /
+        /// ソース内容ハッシュ / <b>ランタイム product レイアウト版</b>(ProductSchemaStamp=schema.json 群の
+        /// 合成ハッシュ。product フォーマット変更で全 cooked が自動 stale=「新ランタイム×旧 cooked」の
+        /// version 不一致ロード失敗を構造的に防ぐ。全 cooker へ基盤側で一律適用)。
         /// 依存(cook 中に開かれたソース)はマニフェスト側で照合し、完全 BuildKey=
         /// <see cref="CookManifest.ComputeBuildKey"/>(静的部+依存ハッシュ列)が派生キャッシュのキーになる。
         /// 参照(Guid を焼くだけの mesh/material)はどちらにも含めない —— 参照先が変わっても cooked は正しいまま。
@@ -77,6 +80,7 @@ namespace ZenEditor.App
                 "container:2", // ZNAS formatVersion(envelope が変わると全 cooked 無効)
                 AssetCookDriver.EnvelopeVersion, // ドライバの封筒転写の版(変わると全 cooked 無効)
                 "hashver:" + AssetHash.Version, // ハッシュアルゴ/表現の版(変わると全キャッシュ無効)
+                "products:" + ProductSchemaStamp.Current, // product レイアウト版(変わると全 cooked 無効)
                 "schema:" + sourceSchemaVersion,
                 "builder:" + (cooker.GetType().FullName ?? cooker.GetType().Name),
                 "stamp:" + cooker.CacheStamp,

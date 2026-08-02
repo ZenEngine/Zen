@@ -2,6 +2,8 @@
 #include <ZnEditorRuntime/EditorViewportClient.h> // CreateEditorViewportClient(具象 orbit)
 
 #include "StaticMeshPreviewController.h"
+#include "PrefabPreviewController.h"
+#include "MaterialPreviewController.h"
 #include <ZnAppCore/PlatformBase/InputReply.h>
 #include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <ZnRenderer/RenderPipeline.h>
@@ -96,6 +98,8 @@ namespace zen
 		std::unique_ptr<PreviewScene> scene{};
 		std::unique_ptr<IViewportClient> client{};
 		std::unique_ptr<StaticMeshPreviewController> meshController{};
+		std::unique_ptr<PrefabPreviewController> prefabController{};
+		std::unique_ptr<MaterialPreviewController> materialController{};
 		ViewportId viewportId{ ViewportId::invalid() };
 		InputAdapter adapter{};
 		bool environmentEnabled{ true };
@@ -135,6 +139,8 @@ namespace zen
 		_state = std::make_unique<State>();
 		_state->scene = std::make_unique<PreviewScene>(_renderSystem, _resources);
 		_state->meshController = std::make_unique<StaticMeshPreviewController>(*_state->scene, _resources);
+		_state->prefabController = std::make_unique<PrefabPreviewController>(*_state->scene, _resources);
+		_state->materialController = std::make_unique<MaterialPreviewController>(*_state->scene, _resources);
 	}
 
 	void PreviewViewportSession::EnsureWindowOpen()
@@ -164,8 +170,12 @@ namespace zen
 		// グリッドは残しつつギズモは積まない(ギズモはグローバル=メインの選択がプレビューへ漏れる)。
 		// SSR も積まない(テンポラル収束アーティファクトが静的プレビューでは目立つだけ。反射は
 		// プローブ→スカイのフォールバックが担う)。
+		// 表示モードは per-view の ViewMode(preview.viewmode)が唯一の真実 — メインビューポートの
+		// 表示モード変更はここへ波及しない(グローバル系統は存在しない)。
+		// applyGlobalPathTracer=false: r.PathTracer(グローバル)はプレビューへ波及させない。
 		(void)_renderSystem.GetOrCreateViewportPipeline(_state->viewportId.raw,
-			RenderPipelineDesc{ .editorOverlays = true, .showGizmo = false, .enableSsr = false });
+			RenderPipelineDesc{ .editorOverlays = true, .showGizmo = false, .enableSsr = false,
+				.applyGlobalPathTracer = false });
 		(void)_renderSystem.GetOrCreateViewState(_state->viewportId.raw);
 		// プレビューは固定露出(カメラ移動で明るさが揺れない。UE のアセットビューアと同じ方針)。
 		context->Settings().exposure = ExposureSettings{ ExposureMode::Manual, 0.0f };
@@ -208,10 +218,32 @@ namespace zen
 		return reinterpret_cast<uint64_t>(_state->window->GetPlatformWindow()->GetWindowHandle());
 	}
 
+	// Show* は必ず「他型コントローラの片付け → 自型の表示」。窓プールは型を跨いで再利用される
+	// (例: StaticMesh を見ていた窓を Material エディタが掴む)ため、片付けを怠ると前回の
+	// メッシュ/球/Prefab が新しい表示に重なって映る。
+
 	void PreviewViewportSession::ShowStaticMesh(const Guid& meshGuid, const uint64_t requestId)
 	{
 		EnsureState();
+		_state->prefabController->Hide();
+		_state->materialController->Hide();
 		_state->meshController->ShowMesh(meshGuid, requestId);
+	}
+
+	void PreviewViewportSession::ShowPrefab(const Guid& prefabGuid, const uint64_t requestId)
+	{
+		EnsureState();
+		_state->meshController->Hide();
+		_state->materialController->Hide();
+		_state->prefabController->ShowPrefab(prefabGuid, requestId);
+	}
+
+	void PreviewViewportSession::ShowMaterial(const Guid& materialGuid, const uint64_t requestId)
+	{
+		EnsureState();
+		_state->meshController->Hide();
+		_state->prefabController->Hide();
+		_state->materialController->ShowMaterial(materialGuid, requestId);
 	}
 
 	void PreviewViewportSession::SetViewMode(const ViewMode mode)
@@ -259,8 +291,10 @@ namespace zen
 
 	bool PreviewViewportSession::IsShowingMesh(const Guid& meshGuid) const
 	{
-		return _state != nullptr && _state->meshController != nullptr
-			&& _state->meshController->IsShowing(meshGuid);
+		return _state != nullptr
+			&& ((_state->meshController != nullptr && _state->meshController->IsShowing(meshGuid))
+				|| (_state->prefabController != nullptr && _state->prefabController->IsShowing(meshGuid))
+				|| (_state->materialController != nullptr && _state->materialController->IsShowing(meshGuid)));
 	}
 
 	void PreviewViewportSession::RefreshMesh()
@@ -268,6 +302,14 @@ namespace zen
 		if (_state != nullptr && _state->meshController != nullptr)
 		{
 			_state->meshController->Refresh();
+		}
+		if (_state != nullptr && _state->prefabController != nullptr)
+		{
+			_state->prefabController->Refresh();
+		}
+		if (_state != nullptr && _state->materialController != nullptr)
+		{
+			_state->materialController->Refresh();
 		}
 	}
 
@@ -297,6 +339,8 @@ namespace zen
 			_state->client->Update(deltaSeconds);
 		}
 		_state->meshController->Update(_state->client.get());
+		_state->prefabController->Update(_state->client.get());
+		_state->materialController->Update(_state->client.get());
 		if (_state->collisionVisible)
 		{
 			_state->meshController->DrawCollision();
@@ -332,6 +376,10 @@ namespace zen
 				_resources.Prefetch(Span<const AssetId>{ &id, 1 });
 			}
 		}
+		// 変更検出の flush: プレビュー World は EngineLoop(editor/game)の flush 経路の外にいるため、
+		// セッションが自分で消費する。コントローラ更新(セッター/解決マーク)より後・描画発行より前。
+		_state->scene->RenderAttachment().Binding().FlushChangedEntities();
+
 		uint32_t previewWidth{ 0 };
 		uint32_t previewHeight{ 0 };
 		_state->window->GetPlatformWindow()->GetClientSize(previewWidth, previewHeight);

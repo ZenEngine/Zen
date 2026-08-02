@@ -28,7 +28,7 @@ namespace zen
 
 		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
 
-		ZNENGINE_API bool Serialize(const ResourceLoadContext& ctx) override;
+		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;
 
 		/** 復号済みクリップ(未ロード/失敗は null)。 */
 		[[nodiscard]] const AnimClipData* Clip() const noexcept { return _clip.get(); }

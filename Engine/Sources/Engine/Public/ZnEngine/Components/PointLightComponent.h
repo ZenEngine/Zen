@@ -14,7 +14,7 @@ namespace zen
 
 		[[nodiscard]] LightKind GetLightKind() const noexcept override { return LightKind::Point; }
 
-		void SetAttenuationRadius(float radius) noexcept { _attenuationRadius = radius; }
+		void SetAttenuationRadius(float radius) noexcept { _attenuationRadius = radius; MarkChanged(); }
 		[[nodiscard]] float GetAttenuationRadius() const noexcept { return _attenuationRadius; }
 
 	private:

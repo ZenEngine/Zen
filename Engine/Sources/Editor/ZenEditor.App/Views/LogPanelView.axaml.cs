@@ -1,7 +1,5 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
-using System.Text;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Selection;
@@ -204,51 +202,22 @@ namespace ZenEditor.App.Views
         }
 
         // ===== コピー(選択行 / 全行) =====
+        // テキスト整形とクリップボード書き込みは VM(CopyEntries/CopyAll)。View は「どの行が
+        // 選択されているか」(ListBox の選択状態)を渡すだけ。
 
         private void OnListKeyDown(object? sender, KeyEventArgs e)
         {
             if (e.Key == Key.C && e.KeyModifiers.HasFlag(KeyModifiers.Control))
             {
-                CopyEntries(List.SelectedItems?.OfType<LogEntry>());
+                _vm?.CopyEntries(List.SelectedItems?.OfType<LogEntry>());
                 e.Handled = true;
             }
         }
 
         private void OnCopySelectedClick(object? sender, RoutedEventArgs e) =>
-            CopyEntries(List.SelectedItems?.OfType<LogEntry>());
+            _vm?.CopyEntries(List.SelectedItems?.OfType<LogEntry>());
 
         private void OnCopyAllClick(object? sender, RoutedEventArgs e) =>
-            CopyEntries(List.Items.OfType<LogEntry>());
-
-        /// <summary>ログ行をテキスト化してクリップボードへ(選択順ではなく時刻順)。空なら何もしない。</summary>
-        private void CopyEntries(IEnumerable<LogEntry>? entries)
-        {
-            if (entries is null)
-            {
-                return;
-            }
-            var ordered = entries.OrderBy(entry => entry.Time).ToList();
-            if (ordered.Count == 0)
-            {
-                return;
-            }
-
-            var text = new StringBuilder();
-            foreach (LogEntry entry in ordered)
-            {
-                text.Append(entry.Time.ToString("HH:mm:ss.fff"));
-                text.Append(" [").Append(entry.Level).Append(']');
-                if (!string.IsNullOrEmpty(entry.Source))
-                {
-                    text.Append(" [").Append(entry.Source).Append(']');
-                }
-                if (!string.IsNullOrEmpty(entry.Category))
-                {
-                    text.Append(" [").Append(entry.Category).Append(']');
-                }
-                text.Append(' ').AppendLine(entry.Message);
-            }
-            _ = TopLevel.GetTopLevel(this)?.Clipboard?.SetTextAsync(text.ToString());
-        }
+            _vm?.CopyAll();
     }
 }

@@ -36,16 +36,16 @@ namespace zen
 		[[nodiscard]] float GetAngleFadeEnd() const noexcept { return _angleFadeEnd; }
 		[[nodiscard]] int32_t GetSortOrder() const noexcept { return _sortOrder; }
 
-		void SetAlbedo(const TResourcePtr<ResTexture>& texture) { _albedo = texture; }
-		void SetNormal(const TResourcePtr<ResTexture>& texture) { _normal = texture; }
-		void SetOrm(const TResourcePtr<ResTexture>& texture) { _orm = texture; }
-		void SetExtents(const Vector3f& extents) noexcept { _extents = extents; }
-		void SetTint(const LinearColor& tint) noexcept { _tint = tint; }
-		void SetOpacity(float opacity) noexcept { _opacity = opacity; }
-		void SetEdgeFade(float fade) noexcept { _edgeFade = fade; }
-		void SetAngleFadeStart(float degrees) noexcept { _angleFadeStart = degrees; }
-		void SetAngleFadeEnd(float degrees) noexcept { _angleFadeEnd = degrees; }
-		void SetSortOrder(int32_t order) noexcept { _sortOrder = order; }
+		void SetAlbedo(const TResourcePtr<ResTexture>& texture) { _albedo = texture; MarkChanged(); }
+		void SetNormal(const TResourcePtr<ResTexture>& texture) { _normal = texture; MarkChanged(); }
+		void SetOrm(const TResourcePtr<ResTexture>& texture) { _orm = texture; MarkChanged(); }
+		void SetExtents(const Vector3f& extents) noexcept { _extents = extents; MarkChanged(); }
+		void SetTint(const LinearColor& tint) noexcept { _tint = tint; MarkChanged(); }
+		void SetOpacity(float opacity) noexcept { _opacity = opacity; MarkChanged(); }
+		void SetEdgeFade(float fade) noexcept { _edgeFade = fade; MarkChanged(); }
+		void SetAngleFadeStart(float degrees) noexcept { _angleFadeStart = degrees; MarkChanged(); }
+		void SetAngleFadeEnd(float degrees) noexcept { _angleFadeEnd = degrees; MarkChanged(); }
+		void SetSortOrder(int32_t order) noexcept { _sortOrder = order; MarkChanged(); }
 
 	private:
 		// albedo(rgb=色、a=形状マスク)。未設定なら色は書き換えない(normal/ORM 専用デカール)。

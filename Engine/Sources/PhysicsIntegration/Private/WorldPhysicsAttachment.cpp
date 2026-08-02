@@ -308,6 +308,12 @@ namespace zen
 		uint32_t steps{ 0 };
 		while (_accumulator >= _settings.fixedDeltaSeconds && steps < _settings.maxStepsPerFrame)
 		{
+			// ゲームプレイの固定ステップ(スクリプトの FixedStep)を先に走らせる。この 1 ステップで
+			// 加えられた力・速度が、直後の _physics.Step にそのまま乗る = 1:1 の対応が保証される。
+			if (_onPreStep)
+			{
+				_onPreStep(_settings.fixedDeltaSeconds);
+			}
 			_physics.Step(_settings.fixedDeltaSeconds);
 			UpdateCharacters(_settings.fixedDeltaSeconds); // 剛体確定後にキャラクターを解く
 			_accumulator -= _settings.fixedDeltaSeconds;

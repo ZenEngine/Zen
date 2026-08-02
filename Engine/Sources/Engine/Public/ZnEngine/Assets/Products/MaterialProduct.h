@@ -9,11 +9,40 @@ namespace zen
 	/**
 	* マテリアル product の wire 宣言(AssetSystemV2 §5。この POD 宣言 = レイアウトの単一真実)。
 	* 書き手は C#(schema.json から生成される MaterialProductWriter)、読み手は ResMaterial
-	* (ProductBlobView::Open + 固定オフセット直読み)。レイアウト変更 = ProductVersion が変わり
+	* (ProductView::Open + 固定オフセット直読み)。レイアウト変更 = ProductVersion が変わり
 	* 旧 cooked は Open 失敗 → 再 cook(migration は存在しない)。
 	*
 	* 実体データ(パラメータブロック / PS DXIL)は blob に埋めず bulk チャンク参照(u32 の BulkIndex 行番号)。
 	*/
+	/**
+	* スカラ/ベクタパラメータ 1 件の記述。**同一性は parameterId(Guid)**で、name は表示名 =
+	* 名前引き API(script の SetScalar("Roughness", x) 等)のための副索引にすぎない。
+	* オーサリング側でパラメータをリネームしても parameterId は動かないので、マテリアル
+	* インスタンスの override は parameterId でキーすれば修復処理なしにリネームへ耐える。
+	*
+	* offsetInBlock はパラメータブロック(GeneratedMaterialParams と同レイアウト)内の位置で、
+	* インスタンスはここへ上書き値を書く = 親と同じ DXIL/PSO をそのまま共有できる。
+	*/
+	ZNSTRUCT(Product)
+	struct MaterialProductParameter final
+	{
+		/** パラメータの永続的な同一性(オーサリング側ノードの ParameterId)。リネーム不変。 */
+		ZNPROPERTY(Field = 1)
+		Guid parameterId{};
+
+		/** 表示名(同一性ではない。名前引きの副索引・診断表示用)。 */
+		ZNPROPERTY(Field = 2)
+		ProductStringRef name{};
+
+		/** パラメータブロック内のバイトオフセット。 */
+		ZNPROPERTY(Field = 3)
+		uint32_t offsetInBlock{ 0 };
+
+		/** 成分数(float=1 / float2=2 / float3=3 / float4=4)。 */
+		ZNPROPERTY(Field = 4)
+		uint32_t componentCount{ 0 };
+	};
+
 	ZNSTRUCT(Product)
 	struct MaterialProductTexture final
 	{
@@ -24,6 +53,25 @@ namespace zen
 		/** 参照テクスチャの identity(ブリッジ層が SRV へ解決する)。 */
 		ZNPROPERTY(Field = 2)
 		Guid texture{};
+
+		/** テクスチャパラメータの永続的な同一性。リネーム不変(スカラと同じ規約)。 */
+		ZNPROPERTY(Field = 3)
+		Guid parameterId{};
+
+		/** 表示名(同一性ではない。名前引きの副索引・診断表示用)。 */
+		ZNPROPERTY(Field = 4)
+		ProductStringRef name{};
+	};
+
+	/**
+	* ブレンドモード(wire は u8)。Masked は生成 PS に「opacityMask < clip で discard」が
+	* 焼き込まれている(G-Buffer / VisBuffer リゾルブの両エントリ)。ランタイムはこの値で
+	* 「マスク付きか」を知る(シャドウ等、生成 PS を使わない経路の将来対応用)。
+	*/
+	enum class MaterialBlendMode : uint8_t
+	{
+		Opaque = 0,
+		Masked = 1,
 	};
 
 	// CsWriter: 書き手は C#(MaterialCooker → 生成 MaterialProductWriter)。span 要素
@@ -50,5 +98,40 @@ namespace zen
 		/** パラメータブロック内のテクスチャ参照表。 */
 		ZNPROPERTY(Field = 5)
 		ProductSpan<MaterialProductTexture> textures{};
+
+		/**
+		* パラメータ表(Guid → ブロック内位置)。マテリアルインスタンスの override 解決と、
+		* 名前引き API の name → parameterId 解決に使う。並びはパラメータブロックの宣言順。
+		*/
+		ZNPROPERTY(Field = 6)
+		ProductSpan<MaterialProductParameter> parameters{};
+
+		/** ブレンドモード(MaterialBlendMode の u8。0=Opaque / 1=Masked)。旧 cooked は再 cook で供給。 */
+		ZNPROPERTY(Field = 7)
+		uint8_t blendMode{ 0 };
+
+		/**
+		* マスクのしきい値(この cooked の現在値。インスタンス cook では override 反映済み)。
+		* 生成 PS はこの値を**焼き込まず**パラメータブロック経由で読む(表の
+		* "OpacityMaskClipValue" 行 = well-known parameterId)。ここは生成 PS を使わない
+		* 経路(シャドウ等)とツール表示のための複製。
+		*/
+		ZNPROPERTY(Field = 8)
+		float opacityMaskClipValue{ 0.3333f };
+
+		/**
+		* シャドウ深度用 PS(MeshMaterialShadowPixelStage&lt;GeneratedMaterial&gt; = マスク評価+discard のみ)
+		* の bulk チャンク。**Masked のときだけ**存在し、Opaque は 0xFFFFFFFF(範囲外=無し。
+		* Opaque の bulk 構成は従来どおり 3 本のまま)。
+		*/
+		ZNPROPERTY(Field = 9)
+		uint32_t shadowShaderChunk{ 0xFFFFFFFFu };
+
+		/**
+		* ポイントライト距離マップ用 PS(MeshMaterialShadowDistancePixelStage = マスク discard +
+		* 正規化距離出力)の bulk チャンク。**Masked のときだけ**存在し、Opaque は 0xFFFFFFFF。
+		*/
+		ZNPROPERTY(Field = 10)
+		uint32_t shadowDistanceShaderChunk{ 0xFFFFFFFFu };
 	};
 }

@@ -98,13 +98,6 @@ public sealed class CppSchemaSourceGenerator : IIncrementalGenerator
         // 決定性: モジュール名順に処理(AdditionalFiles の列挙順に依存しない)。
         modules.Sort(static (a, b) => string.CompareOrdinal(a.Module, b.Module));
 
-        // product blob 共通型(いずれかのモジュールに products があれば 1 回だけ)。
-        if (modules.Any(static m => m.Products.Count > 0))
-        {
-            production.AddSource("ProductCommon.g.cs",
-                SourceText.From(ProductWriterEmitter.CommonSourceFor(visibility), Encoding.UTF8));
-        }
-
         // C# 側は名前空間 ZenEditor.Generated.Cpp にフラット展開するため、単純名の衝突を検出する。
         var claimed = new Dictionary<string, string>(StringComparer.Ordinal); // 単純名 → モジュール
         foreach (CppSchemaModule module in modules)

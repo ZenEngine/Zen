@@ -371,6 +371,28 @@ namespace zen
 		return ReadAt(*file, outPayload.data(), outPayload.size(), static_cast<int64_t>(header.payloadOffset));
 	}
 
+	bool ReadAssetPayload(const char8_t* path, const AssetFileHeader& header, ProductStorage& outPayload)
+	{
+		// 整列保証つきの所有バッファへ直接読む(vector 経由の中継コピーを挟まない)。
+		outPayload.Reset();
+		if (header.payloadLength == 0)
+		{
+			return true;
+		}
+		std::unique_ptr<IFileHandle> file{ IFileProvider::GetPhysicalProvider().OpenRead(path) };
+		if (!file)
+		{
+			return false;
+		}
+		ProductStorage storage{ ProductStorage::Allocate(static_cast<size_t>(header.payloadLength)) };
+		if (!ReadAt(*file, storage.MutableBytes().data(), storage.Size(), static_cast<int64_t>(header.payloadOffset)))
+		{
+			return false;
+		}
+		outPayload = std::move(storage);
+		return true;
+	}
+
 	bool ReadAssetBulkChunk(const char8_t* path, const BulkChunkRef& chunk, std::vector<std::byte>& outBytes)
 	{
 		outBytes.clear();

@@ -60,6 +60,7 @@ namespace zen
 
 		void BeginGizmoDrag();  // ドラッグ立ち上がり: 対象セットの捕捉 + Begin 送信
 		void CommitGizmoDrag(); // ドラッグ立ち下がり: 全対象の Commit 送信
+		void SyncGizmoState();  // PreRender: 共有状態(mode/space)の双方向 LWW 同期(保留適用+変化検出送信)
 
 		/** 指定 entity のローカル TRS をエディタへ送る(ギズモ操作の Begin/Live/Commit)。 */
 		void SendGizmoTransform(
@@ -86,6 +87,15 @@ namespace zen
 		// ギズモにドラッグ開始/終了の通知 API が無いので、前フレームとの比較で立ち上がり/立ち下がりを見る。
 		bool _wasGizmoDragging{ false };
 		float _liveSendAccumulator{ 0.0f }; // ドラッグ中のライブ送信の間引き(秒)
+
+		// ギズモ共有状態(mode/space)の双方向 LWW 同期。ローカル変更(W/E/R/X・コンソール)は
+		// 「最後に送受した値」との差分で検出して送る。エディタからの適用がドラッグ中に来たら保留し、
+		// ドラッグ終了後に適用する(TransformGizmo は操作中の変更を拒否するため)。
+		uint8_t _lastGizmoMode{ 0 };
+		uint8_t _lastGizmoSpace{ 0 };
+		bool _hasPendingGizmoState{ false };
+		uint8_t _pendingGizmoMode{ 0 };
+		uint8_t _pendingGizmoSpace{ 0 };
 
 		TickFunction _pumpTick{};
 		TickFunction _gizmoFollowTick{};

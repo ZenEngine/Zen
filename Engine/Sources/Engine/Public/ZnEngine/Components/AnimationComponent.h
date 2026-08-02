@@ -19,7 +19,7 @@ namespace zen
 	public:
 
 		[[nodiscard]] const TResourcePtr<ResAnimClip>& Clip() const noexcept { return _clip; }
-		void SetClip(TResourcePtr<ResAnimClip> clip) noexcept { _clip = std::move(clip); } // 解決書き戻し用
+		void SetClip(TResourcePtr<ResAnimClip> clip) noexcept { _clip = std::move(clip); MarkChanged(); } // 解決書き戻し用
 		[[nodiscard]] float Rate() const noexcept { return _rate; }
 		[[nodiscard]] bool Loop() const noexcept { return _loop; }
 		[[nodiscard]] bool Playing() const noexcept { return _playing; }

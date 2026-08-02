@@ -21,6 +21,7 @@ namespace ZenEditor.Texture
             {
                 Type = typeof(Texture2DAsset),
                 DisplayName = "Texture",
+                AccentColor = "#E5484D",
                 // cook は Zen-TextureCooker.exe(C++ texcook)へ委譲。Compression を読んで --compression で渡す。
                 Cooker = new TextureCooker(_types),
                 // ランタイム(ResTexture)はソース(TextureSource payload)を読めない → cook 出力を登録する。
@@ -33,6 +34,7 @@ namespace ZenEditor.Texture
             {
                 Type = typeof(TextureCubeAsset),
                 DisplayName = "Texture Cube",
+                AccentColor = "#E58A2E",
                 Cooker = new TextureCubeCooker(_types),
                 RuntimeUsesCookedOutput = true, // ランタイム(ResTextureCube)は ZPRB のみ読む
             });

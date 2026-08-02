@@ -46,7 +46,7 @@ namespace ZenEditor.Tests
             var scalar = restored.Nodes.OfType<ScalarParameterNode>().Single();
             Assert.Equal("Roughness", scalar.ParameterName);
             Assert.Equal(0.35f, scalar.Value);
-            Assert.Contains("surface.roughness = params.Roughness;", result.Source);
+            Assert.Contains("surface.roughness = params.p0;", result.Source);
             Assert.Single(result.Parameters);
             Assert.Equal("Roughness", result.Parameters[0].Name);
         }
@@ -57,11 +57,17 @@ namespace ZenEditor.Tests
             MaterialGraph graph = CreateParameterizedGraph();
             var asset = new MaterialAsset();
 
-            _ = new MaterialGraphViewModel(graph, validator: null, undo: null, asset: asset);
+            _ = new MaterialGraphViewModel(graph, validator: null, undo: null, asset: asset)
+            {
+                // required(注入漏れをコンパイル時に検出する設計)。テストはサービス無しを明示。
+                AssetEditor = new ZenEditor.DetailPanel.AssetReferencePropertyEditor(null, null, null, null),
+            };
 
             Assert.NotEmpty(asset.Graph.Nodes);
             Assert.Contains("public struct GeneratedMaterial : IMaterial", asset.Compiled.Source);
-            Assert.Contains("surface.roughness = params.Roughness;", asset.Compiled.Source);
+            // フィールド名は宣言順の連番(表示名から独立)。表示名は生成ソースに現れない。
+            Assert.Contains("surface.roughness = params.p0;", asset.Compiled.Source);
+            Assert.DoesNotContain("Roughness", asset.Compiled.Source);
             MaterialParameterLayout parameter = Assert.Single(asset.Compiled.Parameters);
             Assert.Equal("Roughness", parameter.Name);
             Assert.Equal(MaterialValueType.Float1, parameter.Type);
@@ -89,7 +95,7 @@ namespace ZenEditor.Tests
             Assert.Single(loaded.Compiled.Parameters);
 
             SlangCompileResult restored = new SlangMaterialCompiler().Compile(loaded.ToGraph());
-            Assert.Contains("surface.roughness = params.Roughness;", restored.Source);
+            Assert.Contains("surface.roughness = params.p0;", restored.Source);
             Assert.Single(restored.Parameters);
         }
 

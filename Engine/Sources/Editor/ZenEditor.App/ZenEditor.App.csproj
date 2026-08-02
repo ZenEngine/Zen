@@ -53,9 +53,11 @@
     <ProjectReference Include="..\ZenEditor.Mesh\ZenEditor.Mesh.csproj" />
     <ProjectReference Include="..\ZenEditor.UiLayout\ZenEditor.UiLayout.csproj" />
     <ProjectReference Include="..\ZenEditor.MaterialEditor\ZenEditor.MaterialEditor.csproj" />
+    <ProjectReference Include="..\ZenEditor.MaterialInstanceEditor\ZenEditor.MaterialInstanceEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.UiLayoutEditor\ZenEditor.UiLayoutEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.Prefab\ZenEditor.Prefab.csproj" />
     <ProjectReference Include="..\ZenEditor.PrefabEditor\ZenEditor.PrefabEditor.csproj" />
+    <ProjectReference Include="..\ZenEditor.RuntimePreview\ZenEditor.RuntimePreview.csproj" />
     <ProjectReference Include="..\ZenEditor.ReferenceViewer\ZenEditor.ReferenceViewer.csproj" />
     <ProjectReference Include="..\ZenEditor.Scripting\ZenEditor.Scripting.csproj" />
     <ProjectReference Include="..\ZenEditor.ScriptingEditor\ZenEditor.ScriptingEditor.csproj" />
@@ -82,4 +84,7 @@
     <Copy SourceFiles="@(_SamplePluginDll)" DestinationFolder="$(OutDir)Plugins" SkipUnchangedFiles="true" Condition="Exists('%(_SamplePluginDll.Identity)')" />
   </Target>
 
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
 </Project>

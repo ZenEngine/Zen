@@ -1,9 +1,9 @@
 #include <ZnEngine/Assets/ResMaterial.h>
-#include <ZnEngine/Assets/Products/MaterialProduct.h>
 #include <ZnEngine/Engine.products.generated.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnAsset/ProductBlob.h>
 #include <optional>
+#include <utility>
 
 namespace zen
 {
@@ -15,21 +15,26 @@ namespace zen
 		return asset;
 	}
 
-	bool ResMaterial::Serialize(const ResourceLoadContext& ctx)
+	bool ResMaterial::LoadProduct(ResourceLoadContext& ctx)
 	{
 		// product blob('ZPRB' + MaterialProduct。AssetSystemV2 §5)。reflection decode はしない —
-		// 固定オフセット直読み+境界チェック付き Resolve のみ。version 不一致(レイアウト変更/旧 cooked)は
+		// 固定オフセット直読み + 検証付き Resolve のみ。version 不一致(レイアウト変更/旧 cooked)は
 		// Open 失敗 = ロード失敗 → エディタ側の再 cook(CacheStamp bump)が新形式を供給する。
-		const std::optional<ProductBlobView> view{
-			ProductBlobView::Open<MaterialProduct>(ctx.payload, ProductTraits<MaterialProduct>::kVersion) };
+		const std::optional<ProductView<MaterialProduct>> view{
+			ProductView<MaterialProduct>::Open(ctx.payload.Bytes()) };
 		if (!view)
 		{
 			return false;
 		}
-		const MaterialProduct& product{ view->Root<MaterialProduct>() };
+		const MaterialProduct& product{ view->Root() };
 
-		const std::u8string_view sourceHash{ view->Resolve(product.sourceHash) };
-		_sourceHash.assign(reinterpret_cast<const char*>(sourceHash.data()), sourceHash.size());
+		const std::optional<std::u8string_view> sourceHash{ view->TryResolve(product.sourceHash) };
+		const std::optional<Span<const MaterialProductTexture>> textures{ view->TryResolve(product.textures) };
+		const std::optional<Span<const MaterialProductParameter>> parameters{ view->TryResolve(product.parameters) };
+		if (!sourceHash || !textures || !parameters)
+		{
+			return false; // 破損参照は fail-loud(空として続行しない)
+		}
 
 		if (product.paramBlockChunk >= ctx.header.bulkChunks.size()
 			|| product.pixelShaderChunk >= ctx.header.bulkChunks.size())
@@ -45,15 +50,53 @@ namespace zen
 		{
 			(void)ReadAssetBulkChunk(ctx.path, ctx.header.bulkChunks[product.resolveShaderChunk], _resolveShader);
 		}
-
-		// テクスチャ参照表: 解決(Guid → bindless SRV)と焼き込みはブリッジ層。
-		for (const MaterialProductTexture& texture : view->Resolve(product.textures))
+		// シャドウ深度用 PS(Masked のみ。0xFFFFFFFF=無し)。読めなくても致命ではない
+		// (シャドウが不透明扱いへ縮退するだけ)ので resolve と同じく best-effort。
+		if (product.shadowShaderChunk < ctx.header.bulkChunks.size())
 		{
-			if (texture.offsetInBlock + sizeof(uint32_t) <= _paramBlock.size())
+			(void)ReadAssetBulkChunk(ctx.path, ctx.header.bulkChunks[product.shadowShaderChunk], _shadowShader);
+		}
+		if (product.shadowDistanceShaderChunk < ctx.header.bulkChunks.size())
+		{
+			(void)ReadAssetBulkChunk(
+				ctx.path, ctx.header.bulkChunks[product.shadowDistanceShaderChunk], _shadowDistanceShader);
+		}
+
+		// テクスチャ参照表を**ロード時に全件検証**する(以後ブリッジ層は無検査で焼き込める)。
+		// 要素内の name(blob 内 StringRef)も参照なのでここで検証する = Name() は無検査で引ける。
+		// 解決(Guid → bindless SRV)と焼き込みはブリッジ層の仕事。
+		for (const MaterialProductTexture& texture : *textures)
+		{
+			if (texture.offsetInBlock + sizeof(uint32_t) > _paramBlock.size()
+				|| !view->TryResolve(texture.name))
 			{
-				_textures.push_back(TextureRef{ texture.offsetInBlock, texture.texture });
+				return false;
 			}
 		}
+
+		// パラメータ表も同様にロード時全件検証(インスタンスの override 書き込みが無検査で済むように)。
+		for (const MaterialProductParameter& parameter : *parameters)
+		{
+			if (parameter.componentCount == 0 || parameter.componentCount > 4)
+			{
+				return false;
+			}
+			if (parameter.offsetInBlock + parameter.componentCount * sizeof(float) > _paramBlock.size()
+				|| !view->TryResolve(parameter.name))
+			{
+				return false;
+			}
+		}
+
+		// blob を保持してから view を張る(以後 _textures/_parameters/_sourceHash は自分の blob 内を指す)。
+		AdoptProduct(std::move(ctx.payload));
+		_textures = *textures;
+		_parameters = *parameters;
+		_sourceHash = std::string_view{ reinterpret_cast<const char*>(sourceHash->data()), sourceHash->size() };
+		// ブレンドモード(未知値は Opaque へ縮退 = 前方互換ではなく防御。正道は再 cook)。
+		_blendMode = product.blendMode == static_cast<uint8_t>(MaterialBlendMode::Masked)
+			? MaterialBlendMode::Masked : MaterialBlendMode::Opaque;
+		_opacityMaskClipValue = product.opacityMaskClipValue;
 		return true;
 	}
 }

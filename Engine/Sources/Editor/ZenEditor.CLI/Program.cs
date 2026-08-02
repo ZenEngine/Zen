@@ -55,6 +55,10 @@ namespace ZenEditor.CLI
                 EditorPaths.Configure(AppContext.BaseDirectory, string.Empty); // プロジェクト無し
             }
 
+            // シリアライズ層の劣化警告(未知フィールド破棄・未知コンポーネント skip 等)。
+            // resave-assets / cook でのデータ落ちを CLI でも見えるようにする。
+            ZenEditor.Core.Serialization.SerializationDiagnostics.Warn = Console.Error.WriteLine;
+
             // project-scoped でプラグインをロード(.znproj の EnabledPlugins × 探索ディレクトリ)。再起動運用。
             IReadOnlyList<Assembly> pluginAssemblies = project.EnabledPlugins.Count > 0
                 ? PluginLoader.LoadEnabled(project.EnabledPlugins, EditorPaths.PluginSearchDirs)

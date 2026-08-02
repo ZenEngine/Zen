@@ -205,6 +205,14 @@ namespace zen
 		{
 			_device->DestroyPipeline(_compositePipeline);
 		}
+		// 未回収の capture readback を解放(rhi の遅延破棄に乗る)。
+		if (_device != nullptr)
+		{
+			for (const PendingViewportCapture& capture : _pendingCaptures)
+			{
+				_device->DestroyBuffer(capture.readback);
+			}
+		}
 	}
 
 	void UiRenderer::EnsureCompositePipeline()
@@ -318,6 +326,52 @@ namespace zen
 	{
 		_screenshotRequested = true;
 		_screenshotRequestName = String{ fileName };
+	}
+
+	void UiRenderer::RequestViewportCapture(const ViewportId id)
+	{
+		// 同一 id の未消費要求/未回収 capture がある間は上書きしない(readback バッファの多重生成防止)。
+		for (const ViewportId pending : _captureRequests)
+		{
+			if (pending == id)
+			{
+				return;
+			}
+		}
+		for (const PendingViewportCapture& capture : _pendingCaptures)
+		{
+			if (capture.id == id)
+			{
+				return;
+			}
+		}
+		_captureRequests.push_back(id);
+	}
+
+	bool UiRenderer::TryTakeViewportCapture(const ViewportId id, ViewportCaptureResult& out)
+	{
+		for (size_t i = 0; i < _pendingCaptures.size(); ++i)
+		{
+			PendingViewportCapture& capture{ _pendingCaptures[i] };
+			if (!(capture.id == id) || !capture.submitted)
+			{
+				continue;
+			}
+			if (!_device->IsSyncPointReached(capture.sync))
+			{
+				return false; // GPU 未完了(次フレーム以降に再ポーリング)
+			}
+			out.width = capture.width;
+			out.height = capture.height;
+			out.rowPitchInBytes = capture.rowPitch;
+			const auto* mapped{ static_cast<const std::byte*>(_device->GetMappedAddress(capture.readback)) };
+			const size_t bytes{ static_cast<size_t>(capture.rowPitch) * capture.height };
+			out.pixels.assign(mapped, mapped + bytes);
+			_device->DestroyBuffer(capture.readback);
+			_pendingCaptures.erase(_pendingCaptures.begin() + static_cast<ptrdiff_t>(i));
+			return true;
+		}
+		return false;
 	}
 
 	// backbuffer(Present 状態・合成 + UI 済み)を同期コピーで CPU へ読み戻し、即 PNG へ書き出す。
@@ -552,6 +606,64 @@ namespace zen
 			}
 		}
 
+		// ヘッドレス viewport capture(サムネイル生成): 窓合成に依らず armed viewport を描画し、
+		// 出力を readback バッファへコピーする(オーバーレイ窓=毎フレーム確実に描かれる窓へ相乗り)。
+		// copy パスが読み手になるため、パイプラインのパス群は culling されない。
+		size_t firstCaptureThisGraph{ SIZE_MAX };
+		if (overlay && !_captureRequests.empty() && _viewportRegistry != nullptr && _renderSystem != nullptr)
+		{
+			for (const ViewportId captureId : _captureRequests)
+			{
+				ViewportContext* captureContext{ _viewportRegistry->get(captureId) };
+				if (captureContext == nullptr
+					|| captureContext->GetViewport().Width() == 0 || captureContext->GetViewport().Height() == 0)
+				{
+					continue; // 破棄済み/未初期化 = 要求ごと破棄
+				}
+				const uint32_t captureWidth{ captureContext->GetViewport().Width() };
+				const uint32_t captureHeight{ captureContext->GetViewport().Height() };
+				// 出力はパイプラインの最終カラー(TonemapPass の B8G8R8A8_Unorm = 4B/px)。
+				// 行ピッチは CopyTextureToBuffer(GetCopyableFootprints)の 256B 整列。
+				const uint32_t captureRowPitch{ (captureWidth * 4u + 255u) & ~255u };
+				const rhi::BufferHandle captureReadback{ _device->CreateBuffer({
+					.sizeInBytes = static_cast<uint64_t>(captureRowPitch) * captureHeight,
+					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+					.debugName = u8"ViewportCaptureReadback" }) };
+
+				const RGTextureHandle captureColor{
+					RenderViewport(renderGraph, *_renderSystem, *captureContext) };
+				const RGBufferHandle captureBuffer{ renderGraph.ImportBuffer(u8"ViewportCaptureReadback",
+					captureReadback,
+					rhi::BufferDesc{ .sizeInBytes = static_cast<uint64_t>(captureRowPitch) * captureHeight,
+						.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+					rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+				struct CapturePassData
+				{
+					RGTextureSRV color{};
+				};
+				renderGraph.AddComputePass<CapturePassData>(u8"ViewportCapture",
+					[&](ComputePassBuilder& builder, CapturePassData& data)
+					{
+						data.color = builder.Read(renderGraph.CreateSRV(captureColor), rhi::PipelineAccess::CopySrc);
+						(void)builder.Write(captureBuffer, rhi::PipelineAccess::CopyDst);
+					},
+					[captureReadback, captureColor](
+						const RenderGraphRegistry& registry, const CapturePassData&, rhi::CommandContext& ctx)
+					{
+						ctx.CopyTextureToBuffer(captureReadback, 0, registry.GetTexture(captureColor), 0, 0);
+					});
+
+				if (firstCaptureThisGraph == SIZE_MAX)
+				{
+					firstCaptureThisGraph = _pendingCaptures.size();
+				}
+				_pendingCaptures.push_back(PendingViewportCapture{
+					.id = captureId, .readback = captureReadback,
+					.width = captureWidth, .height = captureHeight, .rowPitch = captureRowPitch });
+			}
+			_captureRequests.clear();
+		}
+
 		// ImGui のフレーム確定+動的フォントテクスチャの生成/更新(単一スレッド=構築時)。
 		// GameUi/ImGui 両パスの記録ラムダは描画のみになる(並列記録ワーカーからの
 		// CreateTexture/Submit はデバイスのスレッディング契約違反=間欠クラッシュの原因だった)。
@@ -630,7 +742,17 @@ namespace zen
 			renderGraph.ExportJson(dumpPath.c_str());
 		}
 
-		renderGraph.Execute();
+		const rhi::SyncPoint graphSync{ renderGraph.Execute() };
+
+		// このグラフに乗せた capture へ Execute の SyncPoint を配る(TryTake の fence 完了判定)。
+		if (firstCaptureThisGraph != SIZE_MAX)
+		{
+			for (size_t i = firstCaptureThisGraph; i < _pendingCaptures.size(); ++i)
+			{
+				_pendingCaptures[i].sync = graphSync;
+				_pendingCaptures[i].submitted = true;
+			}
+		}
 
 		// スクリーンショット要求: グラフ実行後(backbuffer は epilogue で Present 状態)、Present の直前に
 		// 同期コピーで読み戻して PNG 保存する。TakeScreenShot コマンド / --screenshot-frame から要求される。

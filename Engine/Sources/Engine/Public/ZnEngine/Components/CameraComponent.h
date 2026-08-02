@@ -18,7 +18,7 @@ namespace zen
 	public:
 		// 垂直画角(度)。CameraState は fovY(ラジアン)なので生成器側で度→ラジアン変換する。
 		[[nodiscard]] float GetFieldOfView() const noexcept { return _fieldOfView; }
-		void SetFieldOfView(float degrees) noexcept { _fieldOfView = degrees; }
+		void SetFieldOfView(float degrees) noexcept { _fieldOfView = degrees; MarkChanged(); }
 
 	private:
 		ZNPROPERTY()

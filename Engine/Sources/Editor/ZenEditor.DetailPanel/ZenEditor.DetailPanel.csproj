@@ -19,4 +19,7 @@
     <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
 </Project>

@@ -60,8 +60,9 @@ namespace zen
 	};
 
 	/**
-	* バッファ可視化(デバッグビュー)のフルスクリーンパス。コンソール変数 `r.DebugView`(RenderPipeline が
-	* 毎フレーム読む)で切り替え、選択バッファを表示用 LDR へ変換して返す。
+	* バッファ可視化(デバッグビュー)のフルスクリーンパス。per-view の表示モード
+	* (RenderViewSettings.viewMode。RenderPipeline が毎フレーム DebugViewMode へ写像する)で切り替え、
+	* 選択バッファを表示用 LDR へ変換して返す。
 	* 可視化中は最終出力へ寄与しないパス(ライティング/スカイ/トーンマップ等)が RenderGraph の
 	* 参照カウントカリングで自動的に消えるため、専用の分岐は不要。
 	*/

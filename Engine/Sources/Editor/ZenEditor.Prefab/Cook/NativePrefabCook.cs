@@ -18,7 +18,6 @@ namespace ZenEditor.Prefab.Cook
             [MarshalAs(UnmanagedType.LPUTF8Str)] string inputJsonPath,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string outputPayloadPath);
 
-        [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool SetDllDirectory(string? path);
 
         /// <summary>DLL が見つかり、依存解決の検索パスを設定済みなら true。</summary>

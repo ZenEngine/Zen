@@ -76,7 +76,7 @@ namespace ZenEditor.Tests
             Assert.Equal(new byte[] { 0xDE, 0xAD, 0xBE, 0xEF }, restored.Blob);
         }
 
-        //--- v2: wire キーは名前。リネームは wire 破壊(値は未知フィールドとして保持され、既定のまま)。 ---
+        //--- v2: wire キーは名前。alias 無しのリネームは wire 破壊(旧名の値は破棄され、既定のまま)。 ---
 
         private sealed class BeforeRename
         {
@@ -97,12 +97,12 @@ namespace ZenEditor.Tests
             byte[] bytes = serializer.Serialize(new BeforeRename { Health = 99, DisplayName = "hero" });
 
             AfterRename renamed = serializer.Deserialize<AfterRename>(bytes);
-            Assert.Equal(0, renamed.HitPoints);          // 旧名 "Health" は未知フィールド
+            Assert.Equal(0, renamed.HitPoints);          // 旧名 "Health" は未知フィールド(破棄)
             Assert.Equal(string.Empty, renamed.Title);   // 旧名 "DisplayName" も同様
-            Assert.Equal(2, FieldTaggedSerializer.UnknownFieldCount(renamed)); // 保持される(再保存で残る)
         }
 
-        //--- 未知フィールド保持: 古いスキーマで読んで再保存しても新フィールドを落とさない。 ---
+        //--- 未知フィールドは即捨て(UE 同方針): 古いスキーマで再保存すると新フィールドは消える。 ---
+        //--- 前方互換を「半端に保持」しない — 移行は alias / LegacyReadOnly / resave の宣言側で行う。 ---
 
         private sealed class SchemaV1
         {
@@ -117,7 +117,7 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void UnknownFields_ArePreservedThroughOldSchemaResave()
+        public void UnknownFields_AreDroppedOnOldSchemaResave()
         {
             var serializer = new FieldTaggedSerializer();
             byte[] v2Bytes = serializer.Serialize(new SchemaV2
@@ -127,19 +127,17 @@ namespace ZenEditor.Tests
                 AddedNested = new Inner { Depth = 9, Label = "deep" },
             });
 
-            // 古いエディタ(V1 スキーマ)で開く: 未知フィールド 2 件は skip かつ保持。
+            // 古いエディタ(V1 スキーマ)で開く: 未知フィールド 2 件は skip(既知は読める)。
             SchemaV1 opened = serializer.Deserialize<SchemaV1>(v2Bytes);
             Assert.Equal(5, opened.Kept);
-            Assert.Equal(2, FieldTaggedSerializer.UnknownFieldCount(opened));
 
-            // V1 のまま編集して再保存 → V2 で開き直すと未来のフィールドが生きている。
+            // V1 のまま編集して再保存 → 未来のフィールドは消える(即捨て。半端な保持はしない)。
             opened.Kept = 6;
             byte[] resaved = serializer.Serialize(opened);
             SchemaV2 reopened = serializer.Deserialize<SchemaV2>(resaved);
             Assert.Equal(6, reopened.Kept);
-            Assert.Equal("future data", reopened.Added);
-            Assert.Equal(9, reopened.AddedNested.Depth);
-            Assert.Equal("deep", reopened.AddedNested.Label);
+            Assert.Equal(string.Empty, reopened.Added);
+            Assert.Equal(0, reopened.AddedNested.Depth);
         }
 
         //--- 決定性(原則 7): 同一値 → 同一バイト列。 ---

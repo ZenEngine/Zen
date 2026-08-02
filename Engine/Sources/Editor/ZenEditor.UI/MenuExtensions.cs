@@ -63,7 +63,8 @@ namespace ZenEditor.UI
                     return;
                 }
 
-                contextMenu.ItemsSource = AvaloniaMenuFactory.BuildItems(nodes);
+                // 項目数が多いメニューには先頭に検索欄が入る(閾値判定は MenuSearch 側)。
+                contextMenu.ItemsSource = AvaloniaMenuFactory.BuildItemsWithSearch(nodes);
             };
 
             control.ContextMenu = contextMenu;

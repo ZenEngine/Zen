@@ -19,6 +19,8 @@
     <ProjectReference Include="..\ZenEditor.Platform.Windows\ZenEditor.Platform.Windows.csproj" />
     <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
     <ProjectReference Include="..\ZenEditor.Image\ZenEditor.Image.csproj" />
+    <ProjectReference Include="..\ZenEditor.Mathematics\ZenEditor.Mathematics.csproj" />
+    <ProjectReference Include="..\ZenEditor.Primitives\ZenEditor.Primitives.csproj" />
   </ItemGroup>
 
   <!-- AssetSystemV2 言語境界: ZenHeaderTool が出す schema.json(ビルド成果物・コミットしない)を
@@ -36,4 +38,7 @@
     <InternalsVisibleTo Include="ZenEditor.Tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
 </Project>

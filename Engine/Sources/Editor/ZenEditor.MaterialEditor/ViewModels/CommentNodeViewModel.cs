@@ -1,3 +1,5 @@
+using System;
+using Avalonia;
 using ZenEditor.Material.Model.Nodes;
 
 namespace ZenEditor.MaterialEditor.ViewModels
@@ -15,5 +17,43 @@ namespace ZenEditor.MaterialEditor.ViewModels
 
         /// <summary>型付きモデル。XAML は <c>Comment.Text</c> 等でモデルへ直接 TwoWay 束縛する。</summary>
         public CommentNode Comment { get; }
+
+        /// <summary>
+        /// コメント枠の自前リサイズ。グリップの向き(anchor=T/B/BR/BL)に応じて幅/高さ/位置を更新する。
+        /// ドラッグ量(dx/dy)はエディタのズーム解除後=グラフ単位なのでそのまま加算できる。
+        /// 処理したら true(未知の anchor は false=ビューはイベントを流す)。
+        /// </summary>
+        public bool ResizeFrom(string? anchor, double dx, double dy)
+        {
+            // サイズ/色などのデータはモデル(observable)が単一の真実。位置(Location)はグラフ構造で VM 側。
+            CommentNode comment = Comment;
+            const double minW = 80, minH = 50;
+            switch (anchor)
+            {
+                case "T":
+                    double newH = Math.Max(minH, comment.Height - dy);
+                    double shiftY = comment.Height - newH; // 縮んだ分だけ上辺を移動
+                    comment.Height = newH;
+                    Location = new Point(Location.X, Location.Y + shiftY);
+                    break;
+                case "B":
+                    comment.Height = Math.Max(minH, comment.Height + dy);
+                    break;
+                case "BR":
+                    comment.Width = Math.Max(minW, comment.Width + dx);
+                    comment.Height = Math.Max(minH, comment.Height + dy);
+                    break;
+                case "BL":
+                    double newW = Math.Max(minW, comment.Width - dx);
+                    double shift = comment.Width - newW; // 実際に縮んだ分だけ左辺を移動
+                    comment.Width = newW;
+                    Location = new Point(Location.X + shift, Location.Y);
+                    comment.Height = Math.Max(minH, comment.Height + dy);
+                    break;
+                default:
+                    return false;
+            }
+            return true;
+        }
     }
 }

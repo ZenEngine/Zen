@@ -26,7 +26,7 @@ namespace zen
 	/**
 	* テクスチャ product の wire 宣言(AssetSystemV2 §5。この POD 宣言 = レイアウトの単一真実)。
 	* 書き手は native cooker(WriteTextureProduct=BuildFlatProductBlob。span 無しのフラット product)、読み手は ResTexture
-	* (ProductBlobView::Open 直読み)。ピクセル本体は blob に埋めず bulk チャンク参照。
+	* (ProductView::Open 直読み)。ピクセル本体は blob に埋めず bulk チャンク参照。
 	* レイアウト変更 = ProductVersion が変わり旧 cooked は Open 失敗 → 再 cook。
 	*/
 	ZNSTRUCT(Product)
@@ -56,7 +56,7 @@ namespace zen
 
 	/**
 	* テクスチャ product .znasset を書き出す(native cooker 用)。メタは product blob('ZPRB')、
-	* ピクセル本体は bulk。ResTexture は ProductBlobView<TextureProduct> で直読みする(中間構造体なし)。
+	* ピクセル本体は bulk。ResTexture は ProductView<TextureProduct> で直読みする(中間構造体なし)。
 	*/
 	[[nodiscard]] bool WriteTextureProduct(
 		const char8_t* path, const Guid& assetGuid,

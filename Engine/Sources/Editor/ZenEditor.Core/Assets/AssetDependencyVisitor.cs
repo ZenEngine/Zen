@@ -99,6 +99,10 @@ namespace ZenEditor.Core.Assets
             Type memberSurface = FieldTaggedSerializer.IsPolymorphicBase(type) ? value.GetType() : type;
             foreach (FieldTaggedSerializer.Member member in FieldTaggedSerializer.GetMembers(memberSurface))
             {
+                if (member.LegacyReadOnly)
+                {
+                    continue; // レガシー受けは書きに出ない=依存面(ImportMap)にも載せない
+                }
                 VisitValue(member.Get(value), member.Type, result, seen, visiting);
             }
             visiting.Remove(value);

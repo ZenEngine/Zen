@@ -1,29 +1,27 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
 using Avalonia.Threading;
+using ZenEditor.App.ViewModels;
 using ZenEditor.Core.Services;
-using ZenEditor.DetailPanel.ViewModels;
-using ZenEditor.DetailPanel.Views;
 using ZenEditor.Extensibility;
-using ZenEditor.Reflection.Config;
 using ZenEditor.Settings;
 
 namespace ZenEditor.App.Views
 {
     /// <summary>
-    /// 設定編集ウィンドウ。左のページ一覧(<see cref="ISettingsUIProvider"/> 実装ごと)で選び、右の Details
-    /// (PropertyGrid)で <see cref="ConfigEditSession"/> を write-through 編集する。observable なら編集が即
-    /// INPC を発火するので、変更を **コアレスして1回**だけ保存する(通知地獄を避ける)。閉じる時に全ページ最終フラッシュ。
+    /// 設定編集ウィンドウ。左のページ一覧で選び、右の Details(PropertyGrid)で編集する。
+    /// 編集セッション/保存コアレス/最終フラッシュは <see cref="SettingsWindowViewModel"/> 側。
+    /// View はウィンドウの単一インスタンス管理と DetailPanel の埋め込みだけを担う。
     /// </summary>
     public partial class SettingsWindow : Window
     {
         private static SettingsWindow? _instance;
 
-        private readonly List<ConfigEditSession> _sessions = new();
-        private readonly List<Action> _detach = new();
+        // ページごとの DetailPanel ビュー。切替時に作り直さず使い回す(スクロール位置等を保つ)。
+        private readonly List<Control> _pageViews = new();
+        private SettingsWindowViewModel? _vm;
 
         public SettingsWindow()
         {
@@ -56,66 +54,11 @@ namespace ZenEditor.App.Views
                     ? WindowStartupLocation.CenterOwner
                     : WindowStartupLocation.CenterScreen,
             };
-
-            var titles = new List<string>();
-            var views = new List<Control>();
-            foreach (Type type in pageTypes)
-            {
-                // ページごとに独立した編集セッション(write-through)を作る。
-                ConfigEditSession session = config.Open(type);
-
-                // 空の選択サービスを渡してデモ表示パスを避け、設定インスタンスを直接編集する。
-                // VM は session 固有の registry と隔離した選択を持つ別インスタンス(共有 singleton ではない)。
-                var vm = new DetailPanelViewModel(undo, session.Schema.Registry, new SelectionService(), clipboard);
-                vm.SetObject(session.Schema.Root, session.Target);
-
-                titles.Add((session.Instance as ISettingsUIProvider)?.SettingsTitle ?? session.Schema.Section);
-                views.Add(new ZenEditor.DetailPanel.Views.DetailPanel { DataContext = vm });
-                window._sessions.Add(session);
-
-                // 変更をコアレスして保存(observable な設定のみ。複数発火を tick で1回に畳む)。
-                bool savePending = false;
-                void OnSettingChanged(object? _, PropertyChangedEventArgs __)
-                {
-                    if (savePending)
-                    {
-                        return;
-                    }
-                    savePending = true;
-                    Dispatcher.UIThread.Post(() => { savePending = false; session.Save(); }, DispatcherPriority.Background);
-                }
-                if (session.Instance is INotifyPropertyChanged inpc)
-                {
-                    inpc.PropertyChanged += OnSettingChanged;
-                    window._detach.Add(() => inpc.PropertyChanged -= OnSettingChanged);
-                }
-            }
-
-            ListBox pageList = window.FindControl<ListBox>("PageList")!;
-            ContentControl detailHost = window.FindControl<ContentControl>("DetailHost")!;
-            TextBlock subtitle = window.FindControl<TextBlock>("Subtitle")!;
-            pageList.ItemsSource = titles;
-            pageList.SelectionChanged += (_, _) =>
-            {
-                int index = pageList.SelectedIndex;
-                if (index >= 0 && index < views.Count)
-                {
-                    detailHost.Content = views[index];
-                    subtitle.Text = window._sessions[index].Schema.Section;
-                }
-            };
-            pageList.SelectedIndex = 0;
+            window.Attach(new SettingsWindowViewModel(pageTypes, config, undo, clipboard));
 
             window.Closed += (_, _) =>
             {
-                foreach (Action detach in window._detach)
-                {
-                    detach();
-                }
-                foreach (ConfigEditSession session in window._sessions)
-                {
-                    session.Save(); // 最終フラッシュ(全ページ)
-                }
+                window._vm?.Close(); // 購読解除 + 最終フラッシュ(全ページ)
                 if (ReferenceEquals(_instance, window))
                 {
                     _instance = null;
@@ -132,6 +75,40 @@ namespace ZenEditor.App.Views
             }
             _instance = window;
             window.Activate();
+        }
+
+        private void Attach(SettingsWindowViewModel vm)
+        {
+            _vm = vm;
+            DataContext = vm;
+
+            // DetailPanel を code-behind で埋め込む(ページごとに1回だけ生成)。
+            foreach (SettingsPageViewModel page in vm.Pages)
+            {
+                _pageViews.Add(new ZenEditor.DetailPanel.Views.DetailPanel { DataContext = page.Detail });
+            }
+            vm.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(SettingsWindowViewModel.SelectedIndex))
+                {
+                    UpdateDetailHost();
+                }
+            };
+            UpdateDetailHost();
+        }
+
+        private void UpdateDetailHost()
+        {
+            if (_vm == null)
+            {
+                return;
+            }
+            int index = _vm.SelectedIndex;
+            ContentControl detailHost = this.FindControl<ContentControl>("DetailHost")!;
+            if (index >= 0 && index < _pageViews.Count)
+            {
+                detailHost.Content = _pageViews[index];
+            }
         }
 
         private void InitializeComponent()

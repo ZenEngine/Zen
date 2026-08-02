@@ -58,6 +58,41 @@ namespace zen
 		{
 			return static_cast<int64_t>(u >> 1) ^ -static_cast<int64_t>(u & 1u);
 		}
+
+		// フィールド名の UTF-8 検証(C# 側 ReadFieldStrict の throwOnInvalidBytes と対称)。
+		// overlong・不正継続バイト・サロゲート・U+10FFFF 超えを拒否する。
+		bool IsValidUtf8(const std::byte* data, size_t size) noexcept
+		{
+			size_t i{ 0 };
+			while (i < size)
+			{
+				const uint8_t b0{ static_cast<uint8_t>(data[i]) };
+				size_t length{};
+				uint32_t code{};
+				if (b0 < 0x80u) { i += 1; continue; }
+				else if ((b0 & 0xE0u) == 0xC0u) { length = 2; code = b0 & 0x1Fu; }
+				else if ((b0 & 0xF0u) == 0xE0u) { length = 3; code = b0 & 0x0Fu; }
+				else if ((b0 & 0xF8u) == 0xF0u) { length = 4; code = b0 & 0x07u; }
+				else { return false; }
+				if (size - i < length) { return false; }
+				for (size_t k = 1; k < length; ++k)
+				{
+					const uint8_t bk{ static_cast<uint8_t>(data[i + k]) };
+					if ((bk & 0xC0u) != 0x80u) { return false; }
+					code = (code << 6) | (bk & 0x3Fu);
+				}
+				if ((length == 2 && code < 0x80u) || (length == 3 && code < 0x800u) || (length == 4 && code < 0x10000u))
+				{
+					return false; // overlong
+				}
+				if (code > 0x10FFFFu || (code >= 0xD800u && code <= 0xDFFFu))
+				{
+					return false; // 範囲外 / サロゲート
+				}
+				i += length;
+			}
+			return true;
+		}
 	}
 
 	// FieldTaggedValue の private を触る parser(ヘッダで friend 宣言済み)。DLL 越境しない(この TU 内のみ)。
@@ -88,6 +123,31 @@ namespace zen
 				v._refLow = c.U64();
 				v._refHigh = c.U64();
 				break;
+			case FieldWire::Float2:
+				if (c.Remaining() != 8) { c.err = true; break; }
+				v._vec[0] = c.F32();
+				v._vec[1] = c.F32();
+				break;
+			case FieldWire::Float3:
+				if (c.Remaining() != 12) { c.err = true; break; }
+				v._vec[0] = c.F32();
+				v._vec[1] = c.F32();
+				v._vec[2] = c.F32();
+				break;
+			case FieldWire::Float4:
+				if (c.Remaining() != 16) { c.err = true; break; }
+				v._vec[0] = c.F32();
+				v._vec[1] = c.F32();
+				v._vec[2] = c.F32();
+				v._vec[3] = c.F32();
+				break;
+			case FieldWire::Color32:
+			case FieldWire::Guid:
+				// 生バイト保持(Color32=4B u8×4 / Guid=16B RFC 4122 big-endian)。サイズはアクセサが検証。
+				if (c.Remaining() != (wire == FieldWire::Color32 ? 4u : 16u)) { c.err = true; break; }
+				v._bytes.assign(c.p, c.end);
+				c.p = c.end;
+				break;
 			case FieldWire::Struct: Record(c, v); break;
 			case FieldWire::Array:
 			{
@@ -113,6 +173,8 @@ namespace zen
 
 		// record = field*(終端はカーソル末尾)。field は名前キー(v2)。未知 wireType の field は
 		// length で skip して保持しない(C# 側と違い再保存しないので skip でよい)。
+		// 厳格読み(C# ReadFieldStrict と対称): 不正 UTF-8 名・同一 record 内の同名重複は破損として弾く
+		// — 同じバイト列で言語により判定が変わる非対称を作らない。
 		static void Record(FieldCursor& c, FieldTaggedValue& v)
 		{
 			v._wire = FieldWire::Struct;
@@ -120,8 +182,14 @@ namespace zen
 			{
 				const uint64_t nameLength{ c.Var() };
 				if (c.err || c.Remaining() < nameLength) { c.err = true; break; }
+				if (!IsValidUtf8(c.p, static_cast<size_t>(nameLength))) { c.err = true; break; }
 				std::u8string name{ reinterpret_cast<const char8_t*>(c.p), static_cast<size_t>(nameLength) };
 				c.p += static_cast<size_t>(nameLength);
+				for (const auto& existing : v._fields)
+				{
+					if (existing.first == name) { c.err = true; break; }
+				}
+				if (c.err) { break; }
 
 				const FieldWire wire{ static_cast<FieldWire>(c.U8()) };
 				const uint64_t length{ c.Var() };
@@ -129,12 +197,12 @@ namespace zen
 
 				FieldCursor sub{ Span<const std::byte>{ c.p, static_cast<size_t>(length) } };
 				FieldTaggedValue fv{};
-				if (wire <= FieldWire::AssetRef)
+				if (wire <= FieldWire::Guid)
 				{
 					Value(sub, wire, fv);
 					if (sub.err) { c.err = true; break; }
 				}
-				// 未知 wire(> AssetRef)は skip(fv は Null のまま)。全 field が長さ前置な設計の恩恵。
+				// 未知 wire(> Guid)は skip(fv は Null のまま)。全 field が長さ前置な設計の恩恵。
 				c.p += static_cast<size_t>(length);
 				v._fields.emplace_back(std::move(name), std::move(fv));
 			}

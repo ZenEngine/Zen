@@ -11,10 +11,11 @@ namespace zen
 	ResAnimClip::ResAnimClip(ResAnimClip&&) noexcept = default;
 	ResAnimClip& ResAnimClip::operator=(ResAnimClip&&) noexcept = default;
 
-	bool ResAnimClip::Serialize(const ResourceLoadContext& ctx)
+	bool ResAnimClip::LoadProduct(ResourceLoadContext& ctx)
 	{
+		// AnimClipData は全要素を所有する変換結果なので blob は保持しない(借用で足りる)。
 		auto clip{ std::make_unique<AnimClipData>() };
-		if (!ReadAnimClipAsset(ctx.header, ctx.payload, ctx.path, *clip) || clip->frameCount == 0)
+		if (!ReadAnimClipAsset(ctx.header, ctx.payload.Bytes(), ctx.path, *clip) || clip->frameCount == 0)
 		{
 			return false;
 		}

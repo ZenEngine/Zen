@@ -13,7 +13,7 @@ namespace ZenEditor.Core.Assets
     /// 出力の命名/配置(<see cref="AssetCookContext.OutputPath"/>)は呼び出し側の責務。
     ///
     /// **product 封筒の一元処理**: cooker の責務は payload/bulk のみ。エンベロープの参照情報は
-    /// cook 成功後にドライバが source から機械転写する(ImportMap[EditorOnly 除去]・RegistryMeta)。
+    /// cook 成功後にドライバが source から機械転写する(ImportMap[EditorOnly と Include 依存を除去]・RegistryMeta)。
     /// 依存(<see cref="AssetCookResult.Dependencies"/>)も product の ImportMap(Hard)から導出する —
     /// 「ReferenceViewer が見る依存 = ランタイムが辿る依存」の不変条件をここ 1 箇所で強制する。
     /// </summary>
@@ -56,6 +56,9 @@ namespace ZenEditor.Core.Assets
 
                 // ImportMap: source の実行時参照(EditorOnly 除去)を product へ合流。cooker が自分で
                 // 書いた行(例: material → 生成時に確定するテクスチャ)が優先で、source 行は不足分だけ足す。
+                // cook = 依存グラフの Reference 軸への射影(AssetSystemV2 §4)。Include 依存(内容を
+                // 焼き込んだソース)はここで落ちる — 中身はもう product の中にあり、ランタイムが
+                // 参照先ファイルをロードする理由が存在しない(例: material instance の親)。
                 bool changed = false;
                 var seen = new HashSet<AssetId>(product.Imports.Select(import => import.Id));
                 foreach (AssetImport import in source.Imports)
@@ -63,6 +66,11 @@ namespace ZenEditor.Core.Assets
                     if (import.Kind == AssetRefKind.EditorOnly || !import.Id.IsValid)
                     {
                         continue; // EditorOnly は shipping の product に出さない(設計 §2)
+                    }
+                    if (context.ConsumedSourceIds.Contains(import.Id))
+                    {
+                        continue; // Include 依存(OpenDependencySource で消費)。Reference でもある場合は
+                                  // cooker が product へ明示宣言済みのはずで、その行は上の seen が保護する。
                     }
                     if (seen.Add(import.Id))
                     {

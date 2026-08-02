@@ -47,6 +47,9 @@ namespace ZenEditor.Core.Modules
             // 参照グラフ(リファレンスビューア)= 索引の読み口(全 payload 走査はしない)。
             services.AddSingleton(sp => new AssetReferenceService(
                 sp.GetRequiredService<AssetIndexService>()));
+            // 削除ガード(被参照が残るアセットの削除前チェック)。UI 非依存の判定のみ(ダイアログは呼び出し側)。
+            services.AddSingleton(sp => new AssetDeleteGuard(
+                sp.GetRequiredService<AssetReferenceService>()));
             services.AddSingleton<IAssetImportService>(sp => new AssetImportService(
                 sp.GetRequiredService<IAssetImporterRegistry>(),
                 sp.GetRequiredService<ISourceRootRegistry>(),

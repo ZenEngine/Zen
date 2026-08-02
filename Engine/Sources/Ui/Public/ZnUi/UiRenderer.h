@@ -93,6 +93,26 @@ namespace zen
 		*/
 		void RequestScreenshot(StringView fileName);
 
+		/** ヘッドレス viewport capture の結果(ピクセルはパイプライン最終出力 B8G8R8A8_Unorm・行は rowPitch 詰め)。 */
+		struct ViewportCaptureResult final
+		{
+			uint32_t width{ 0 };
+			uint32_t height{ 0 };
+			uint32_t rowPitchInBytes{ 0 };
+			std::vector<std::byte> pixels{}; // rowPitch × height
+		};
+
+		/**
+		* **窓の draw item に依らず** viewport を次のフレームで 1 回描画し、出力(トーンマップ後の
+		* シーンカラー)を readback する(サムネイル生成等のヘッドレス用途)。描画はオーバーレイ窓の
+		* グラフに相乗りし、backbuffer へは合成しない。結果は <see cref="TryTakeViewportCapture"/> で
+		* 取り出す(GPU 完了までは false)。同一 id の再要求は前の要求が消費されるまで無視。
+		*/
+		void RequestViewportCapture(ViewportId id);
+
+		/** capture 結果の取り出し(fence 完了で pixels を返し、内部状態を解放する)。 */
+		[[nodiscard]] bool TryTakeViewportCapture(ViewportId id, ViewportCaptureResult& out);
+
 	private:
 		void DrawWindow_RenderThread(rhi::SwapChain* swapChain, UiWindow& window);
 		void EnsureCompositePipeline();
@@ -123,5 +143,20 @@ namespace zen
 		// スクリーンショット(TakeScreenShot): 次フレームの Present 直前に同期コピー→PNG 書き出し。
 		String _screenshotRequestName{};
 		bool _screenshotRequested{ false };
+
+		// ヘッドレス viewport capture(サムネイル生成)。armed → オーバーレイ窓のグラフで描画+copy →
+		// Execute の SyncPoint を控え、TryTake が fence 完了で回収する。
+		struct PendingViewportCapture final
+		{
+			ViewportId id{ ViewportId::invalid() };
+			rhi::BufferHandle readback{};
+			uint32_t width{ 0 };
+			uint32_t height{ 0 };
+			uint32_t rowPitch{ 0 };
+			rhi::SyncPoint sync{};
+			bool submitted{ false }; // Execute 済み(sync 有効)
+		};
+		std::vector<ViewportId> _captureRequests{};
+		std::vector<PendingViewportCapture> _pendingCaptures{};
 	};
 }

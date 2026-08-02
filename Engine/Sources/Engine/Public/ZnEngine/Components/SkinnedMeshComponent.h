@@ -17,7 +17,7 @@ namespace zen
 	public:
 
 		[[nodiscard]] const TResourcePtr<ResSkinnedMesh>& Mesh() const noexcept { return _mesh; }
-		void SetMesh(TResourcePtr<ResSkinnedMesh> mesh) noexcept { _mesh = mesh; }
+		void SetMesh(TResourcePtr<ResSkinnedMesh> mesh) noexcept { _mesh = mesh; MarkChanged(); }
 
 	private:
 		ZNPROPERTY()

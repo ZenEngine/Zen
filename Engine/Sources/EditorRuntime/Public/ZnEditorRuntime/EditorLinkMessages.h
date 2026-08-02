@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnAsset/ProductBlob.h>
+#include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Reflection/TypeInfo.h> // ZNSTRUCT/ZNPROPERTY マーカー
 #include <cstdint>
@@ -10,7 +11,7 @@
 * フレーミング([i32 len][i32 type][payload])は従来どおりで、payload が ZPRB blob になる。
 * この宣言が**両言語のレイアウトの単一真実**: HeaderTool が offset/バージョンハッシュを計算し、
 *  - CsWriter(エディタ → ランタイム便): C# 側に型付き Writer を生成(ZenEditor.Ipc)。C++ は
-*    ProductBlobView + ProductTraits<T> で読む。
+*    ProductView<T> で読む。
 *  - CsReader(ランタイム → エディタ便): C# 側に型付き Reader を生成(ZenEditor.Ipc)。C++ は
 *    ProductBlobBuilder<T> で書く。
 * バージョンハッシュ不一致(片側だけ再ビルド等)は受信側の Open 失敗 = メッセージ破棄+ログで、
@@ -42,13 +43,17 @@ namespace zen
 		ZNPROPERTY(Field = 1) ProductSpan<uint64_t> entityIds{};
 	};
 
-	/** アセットプレビュー窓を開く。sessionId=窓 ID、requestId=単調増加(古いロード完了の破棄鍵)。 */
+	/**
+	* アセットプレビュー窓を開く。sessionId=窓 ID、requestId=単調増加(古いロード完了の破棄鍵)。
+	* assetType はアセット型の fourCC(0 = StaticMesh 既定。'PRFB' = Prefab をインスタンス化して表示)。
+	*/
 	ZNSTRUCT(Product, CsWriter)
 	struct OpenMeshPreviewMsg final
 	{
 		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
 		ZNPROPERTY(Field = 2) uint64_t requestId{ 0 };
 		ZNPROPERTY(Field = 3) Guid assetGuid{};
+		ZNPROPERTY(Field = 4) uint32_t assetType{ 0 };
 	};
 
 	/** アセットプレビュー窓を閉じる(ランタイムは窓をプールへ返す)。 */
@@ -56,6 +61,19 @@ namespace zen
 	struct CloseMeshPreviewMsg final
 	{
 		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
+	};
+
+	/**
+	* アセットのサムネイル描画要求(窓なし PreviewScene で 1 枚描いて readback)。
+	* assetType はアセット型の fourCC('HSTM'=StaticMesh / 'PRFB'=Prefab / 'MATL'=Material)。
+	* 結果は AssetThumbnailReadyMsg(失敗=タイムアウト等は返信なし。エディタ側は要求を上書き可)。
+	*/
+	ZNSTRUCT(Product, CsWriter)
+	struct RenderAssetThumbnailMsg final
+	{
+		ZNPROPERTY(Field = 1) Guid assetGuid{};
+		ZNPROPERTY(Field = 2) uint32_t assetType{ 0 };
+		ZNPROPERTY(Field = 3) uint32_t size{ 256 }; // 正方形出力の辺(px)
 	};
 
 	/**
@@ -151,6 +169,29 @@ namespace zen
 		ZNPROPERTY(Field = 2) ProductStringRef absolutePath{};
 	};
 
+	//--- ギズモ共有状態(双方向 LWW 同期。blob の書き手は一方の言語だけ=方向別 2 メッセージ) ---
+	// mode: 0=Translate 1=Rotate 2=Scale / space: 0=World 1=Local。
+	// 両側がローカルで即時変更でき(エディタ=メニュー/ツールバー、ランタイム=W/E/R/X キー)、
+	// 変更した側が全量を送る。エコーは両側の「最後に送受した値」比較で止まる
+	// (エディタ=ViewportService / ランタイム=SceneSyncSubsystem watcher)。
+	// 永続はエディタ(EditorGeneralConfig)が担い、接続時にエディタが初期状態を送る。
+
+	/** エディタ → ランタイム: ギズモ状態の適用要求。 */
+	ZNSTRUCT(Product, CsWriter)
+	struct SetGizmoStateMsg final
+	{
+		ZNPROPERTY(Field = 1) uint8_t mode{ 0 };
+		ZNPROPERTY(Field = 2) uint8_t space{ 0 };
+	};
+
+	/** ランタイム → エディタ: ギズモ状態のローカル変更通知(W/E/R/X キー・コンソール)。 */
+	ZNSTRUCT(Product, CsReader)
+	struct GizmoStateChangedMsg final
+	{
+		ZNPROPERTY(Field = 1) uint8_t mode{ 0 };
+		ZNPROPERTY(Field = 2) uint8_t space{ 0 };
+	};
+
 	//--- ランタイム → エディタ(C# が読む=CsReader) ---
 
 	/** ログ転送(Output Log)。level = zen::LogLevel(Trace=0..Fatal=5)。 */
@@ -201,22 +242,51 @@ namespace zen
 		ZNPROPERTY(Field = 2) uint8_t modifiers{ 0 };
 	};
 
+	/** 配置プレビュー開始(コンテンツブラウザからのドラッグがビューポートへ入った)。
+	 * ランタイムはゴースト(プレビュー用エンティティ)を生成する。assetType = fourCC('HSTM' 等)。 */
+	ZNSTRUCT(Product, CsWriter)
+	struct PlacementPreviewBeginMsg final
+	{
+		ZNPROPERTY(Field = 1) Guid assetGuid{};
+		ZNPROPERTY(Field = 2) uint32_t assetType{ 0 };
+	};
+
+	/** 配置プレビュー移動(ビューポート正規化 UV [0,1]。原点=左上)。 */
+	ZNSTRUCT(Product, CsWriter)
+	struct PlacementPreviewMoveMsg final
+	{
+		ZNPROPERTY(Field = 1) float u{ 0.0f };
+		ZNPROPERTY(Field = 2) float v{ 0.0f };
+	};
+
+	/** 配置プレビュー終了(ドロップ成立/キャンセル問わず)。ゴーストを破棄する。 */
+	ZNSTRUCT(Product, CsWriter)
+	struct PlacementPreviewEndMsg final
+	{
+		ZNPROPERTY(Field = 1) uint8_t reserved{ 0 }; // 空メッセージ(ZPRB は空 root 不可)
+	};
+
+	/** ランタイム → エディタ: 配置プレビューの現在交点(ワールド translation)。
+	 * valid=0 はレイ不成立(空を向いている等)= ドロップ時は既定位置に落とす。 */
+	ZNSTRUCT(Product, CsReader)
+	struct PlacementPreviewTransformMsg final
+	{
+		ZNPROPERTY(Field = 1) Vector3f translation{ 0.0f, 0.0f, 0.0f };
+		ZNPROPERTY(Field = 2) uint8_t valid{ 0 };
+	};
+
 	/** ギズモ書き戻し(ローカル TRS)。phase = GizmoTransformPhase(Begin=0/Live=1/Commit=2)。 */
 	ZNSTRUCT(Product, CsReader)
 	struct TransformChangedMsg final
 	{
 		ZNPROPERTY(Field = 1)  uint64_t entityId{ 0 };
 		ZNPROPERTY(Field = 2)  uint8_t phase{ 0 };
-		ZNPROPERTY(Field = 3)  float tx{ 0.0f };
-		ZNPROPERTY(Field = 4)  float ty{ 0.0f };
-		ZNPROPERTY(Field = 5)  float tz{ 0.0f };
-		ZNPROPERTY(Field = 6)  float qx{ 0.0f };
-		ZNPROPERTY(Field = 7)  float qy{ 0.0f };
-		ZNPROPERTY(Field = 8)  float qz{ 0.0f };
-		ZNPROPERTY(Field = 9)  float qw{ 1.0f };
-		ZNPROPERTY(Field = 10) float sx{ 1.0f };
-		ZNPROPERTY(Field = 11) float sy{ 1.0f };
-		ZNPROPERTY(Field = 12) float sz{ 1.0f };
+		ZNPROPERTY(Field = 3)  Vector3f translation{ 0.0f, 0.0f, 0.0f };
+		ZNPROPERTY(Field = 4)  float qx{ 0.0f };
+		ZNPROPERTY(Field = 5)  float qy{ 0.0f };
+		ZNPROPERTY(Field = 6)  float qz{ 0.0f };
+		ZNPROPERTY(Field = 7)  float qw{ 1.0f };
+		ZNPROPERTY(Field = 8)  Vector3f scale{ 1.0f, 1.0f, 1.0f };
 	};
 
 	/** ランタイム → エディタのコマンド転送(Ctrl+Z 等のフォーカス外コマンド)。 */
@@ -232,5 +302,18 @@ namespace zen
 	{
 		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
 		ZNPROPERTY(Field = 2) uint64_t hwnd{ 0 };
+	};
+
+	/**
+	* サムネイル描画の結果(RenderAssetThumbnailMsg への返信)。rgba は width×height の RGBA8
+	* (行パディングなし・上から下)。JPEG 化と .znasset(Thumbnail セクション)への保存はエディタの責務。
+	*/
+	ZNSTRUCT(Product, CsReader)
+	struct AssetThumbnailReadyMsg final
+	{
+		ZNPROPERTY(Field = 1) Guid assetGuid{};
+		ZNPROPERTY(Field = 2) uint32_t width{ 0 };
+		ZNPROPERTY(Field = 3) uint32_t height{ 0 };
+		ZNPROPERTY(Field = 4) ProductSpan<uint8_t> rgba{};
 	};
 }

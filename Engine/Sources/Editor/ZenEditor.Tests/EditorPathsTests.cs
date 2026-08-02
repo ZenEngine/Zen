@@ -28,10 +28,13 @@ namespace ZenEditor.Tests
             Assert.Equal(PathHelper.Combine(ndir, "Saved"), EditorPaths.SavedDir);
             Assert.Equal(PathHelper.Combine(ndir, "Config"), EditorPaths.ConfigDir);
 
-            // コンテンツマウント根は /Game → Project/Assets。
-            Assert.Single(EditorPaths.ContentRoots);
+            // コンテンツマウント根は /Game → Project/Assets と /Scripts → Project/Scripts の 2 本
+            // (/Scripts は C# スクリプトの生 .cs=非 znasset。2026-07 追加)。
+            Assert.Equal(2, EditorPaths.ContentRoots.Count);
             Assert.Equal("/Game", EditorPaths.ContentRoots[0].RootPath);
             Assert.Equal(EditorPaths.ProjectContentDir, EditorPaths.ContentRoots[0].ContentPath);
+            Assert.Equal("/Scripts", EditorPaths.ContentRoots[1].RootPath);
+            Assert.Equal(EditorPaths.ProjectScriptsDir, EditorPaths.ContentRoots[1].ContentPath);
 
             Directory.Delete(dir, recursive: true);
         }

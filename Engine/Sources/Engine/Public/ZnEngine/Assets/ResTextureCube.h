@@ -32,7 +32,7 @@ namespace zen
 		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
 
 		/** cooked `.znasset`(`TextureCubeProduct` blob)を CPU ピクセルへ直読みする(device 非依存)。 */
-		ZNENGINE_API bool Serialize(const ResourceLoadContext& ctx) override;
+		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;
 
 		//--- residency(ResTexture と同じ契約)。
 		[[nodiscard]] bool SupportsBulkEviction() const override { return true; }

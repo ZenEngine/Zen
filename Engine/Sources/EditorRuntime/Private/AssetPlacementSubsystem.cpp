@@ -1,0 +1,321 @@
+#include <ZnEditorRuntime/AssetPlacementSubsystem.h>
+
+#include <ZnEditorRuntime/EditorLinkMessages.h>
+#include <ZnEditorRuntime/EditorLinkSubsystem.h>
+
+#include <ZnAsset/AssetTypeIds.h>
+#include <ZnEngine/Assets/ResPrefab.h>
+#include <ZnEngine/Assets/ResStaticMesh.h>
+#include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Components/StaticMeshComponent.h>
+#include <ZnEngine/Entity/Entity.h>
+#include <ZnEngine/Entity/PrefabInstantiator.h>
+#include <ZnEngine/Entity/TransformComponent.h>
+#include <ZnEngine/Entity/World.h>
+#include <ZnEngine/Entity/WorldTransform.h>
+#include <ZnEngine/IViewportClient.h>
+#include <ZnEngine/RenderViewBuilder.h>
+#include <ZnRenderCore/RenderView.h>
+
+#include <ZnCore/Containers/Span.h>
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnCore/Math/Quaternion.h>
+#include <ZnCore/Math/Vector3.h>
+
+#include <cmath>
+#include <cstring>
+
+#include <vector>
+
+namespace zen
+{
+	namespace
+	{
+		// カーソル UV [0,1] → ワールドレイ方向。reverse-Z の近平面(z=1)を逆投影する
+		// (TransformGizmo.cpp / Grid.slang と同じ NaN 回避)。
+		Vector3f RayDirFromUv(const Matrix44f& invViewProj, const Vector3f& cameraPos, float u, float v)
+		{
+			const float ndcX{ u * 2.0f - 1.0f };
+			const float ndcY{ 1.0f - v * 2.0f };
+			float m[16];
+			std::memcpy(m, &invViewProj, sizeof(m));
+			const float hx{ m[0] * ndcX + m[4] * ndcY + m[8] + m[12] };
+			const float hy{ m[1] * ndcX + m[5] * ndcY + m[9] + m[13] };
+			const float hz{ m[2] * ndcX + m[6] * ndcY + m[10] + m[14] };
+			const float hw{ m[3] * ndcX + m[7] * ndcY + m[11] + m[15] };
+			const float invW{ (std::abs(hw) > 1.0e-12f) ? (1.0f / hw) : 0.0f };
+			const Vector3f nearWorld{ hx * invW, hy * invW, hz * invW };
+			const Vector3f dir{ nearWorld - cameraPos };
+			const float length{ dir.Length() };
+			return (length > 1.0e-8f) ? dir * (1.0f / length) : Vector3f{ 0.0f, 0.0f, -1.0f };
+		}
+
+		// レイと接地平面(Y=0)の交差。前方(t>0)のみ true。
+		bool RayGround(const Vector3f& rayOrigin, const Vector3f& rayDir, Vector3f& outHit)
+		{
+			if (std::abs(rayDir.GetY()) < 1.0e-6f)
+			{
+				return false;
+			}
+			const float t{ -rayOrigin.GetY() / rayDir.GetY() };
+			if (t <= 0.0f)
+			{
+				return false;
+			}
+			outHit = rayOrigin + rayDir * t;
+			return true;
+		}
+	}
+
+	AssetPlacementSubsystem::AssetPlacementSubsystem(EditorEngine& editor, World& world,
+		ResourceManager& resources, IViewportClient& client,
+		ViewportContextRegistry& viewports, TickScheduler& tickScheduler) noexcept
+		: EditorSubsystem{ editor }
+		, _world{ world }
+		, _resources{ resources }
+		, _client{ client }
+		, _viewports{ viewports }
+		, _tickScheduler{ tickScheduler }
+	{
+	}
+
+	AssetPlacementSubsystem::~AssetPlacementSubsystem() = default;
+
+	void AssetPlacementSubsystem::DeclareDependencies(EditorSubsystemDependencyBuilder& builder) const
+	{
+		builder.Required<EditorLinkSubsystem>(); // 受信(dispatcher)と交点送信の両方
+	}
+
+	void AssetPlacementSubsystem::Initialize(EditorSubsystemCollection& collection)
+	{
+		_link = &collection.GetRequired<EditorLinkSubsystem>();
+
+		EditorMessageDispatcher& messages{ _link->Messages() };
+		messages.Register<PlacementPreviewBeginMsg>(
+			[this](const PlacementPreviewBeginMsg& msg, const ProductView<PlacementPreviewBeginMsg>&)
+			{
+				BeginPreview(msg.assetGuid, msg.assetType);
+			});
+		messages.Register<PlacementPreviewMoveMsg>(
+			[this](const PlacementPreviewMoveMsg& msg, const ProductView<PlacementPreviewMoveMsg>&)
+			{
+				_u = msg.u;
+				_v = msg.v;
+			});
+		messages.Register<PlacementPreviewEndMsg>(
+			[this](const PlacementPreviewEndMsg&, const ProductView<PlacementPreviewEndMsg>&)
+			{
+				EndPreview();
+			});
+
+		_updateTick.BindLambda([this](const TickInfo&) { UpdatePreview(); });
+		_updateTick.SetGroup(TickGroup::PreRender);
+		_updateTick.SetDebugName(u8"AssetPlacement.Update");
+		_tickScheduler.Register(_updateTick);
+	}
+
+	void AssetPlacementSubsystem::Deinitialize()
+	{
+		_tickScheduler.Unregister(_updateTick);
+		EndPreview();
+		if (_link != nullptr)
+		{
+			EditorMessageDispatcher& messages{ _link->Messages() };
+			messages.Unregister<PlacementPreviewBeginMsg>();
+			messages.Unregister<PlacementPreviewMoveMsg>();
+			messages.Unregister<PlacementPreviewEndMsg>();
+			_link = nullptr;
+		}
+	}
+
+	void AssetPlacementSubsystem::BeginPreview(const Guid& assetGuid, const uint32_t assetType)
+	{
+		if (assetType != kStaticMeshAssetTypeId && assetType != kPrefabAssetTypeId)
+		{
+			return; // 現状は StaticMesh / Prefab のみ(未対応型はゴースト無し。ドロップは既定位置に落ちる)
+		}
+		EndPreview(); // 直前のドラッグの取り残し(End 欠落)を掃除してから始める
+
+		_assetGuid = assetGuid;
+		_assetType = assetType;
+		_meshResolved = false;
+		_prefabSpawned = false;
+		_retryCountdown = 0;
+		_active = true;
+
+		// ゴーストのルートは常に TransformComponent のみ。StaticMesh はここへ直付け、Prefab は
+		// ロード完了後にルートの子として実体化する(追従はルートの SetLocalTransform だけで済む)。
+		_ghost = _world.CreateEntity("placement-preview");
+		Entity* entity{ _world.GetEntity(_ghost) };
+		entity->AddComponent(new TransformComponent());
+		if (assetType == kStaticMeshAssetTypeId)
+		{
+			entity->AddComponent(new StaticMeshComponent());
+			TResourcePtr<ResStaticMesh> meshRef{};
+			meshRef.SetAssetId(assetGuid);
+			entity->FindComponentByType<StaticMeshComponent>()->SetMesh(std::move(meshRef));
+		}
+
+		// 非同期ロード(パス登録はエディタが Begin 前に RegisterAssetPath 済み。後着でも Update が再試行)。
+		const AssetId id{ assetGuid };
+		_resources.Prefetch(Span<const AssetId>{ &id, 1 });
+		_world.NotifyEntityReady(_ghost);
+	}
+
+	void AssetPlacementSubsystem::EndPreview()
+	{
+		if (!(_ghost == EntityId{}))
+		{
+			_world.DestroyEntity(_ghost); // 描画結線は WorldObserver 経由で自動解放
+			_ghost = EntityId{};
+		}
+		_active = false;
+		_meshResolved = false;
+		_prefabSpawned = false;
+		_prefabMeshGuids.clear();
+	}
+
+	void AssetPlacementSubsystem::UpdatePrefabResolve()
+	{
+		// ── 1) ResPrefab のロード完了待ち → ゴーストルート直下へインスタンス化 ──
+		// (PrefabPreviewController と同じ機構。cooked Prefab をそのまま spawn する)
+		if (!_prefabSpawned)
+		{
+			const TResourcePtr<ResPrefab> prefab{ _resources.TryGet<ResPrefab>(AssetId{ _assetGuid }) };
+			if (!prefab)
+			{
+				if (++_retryCountdown >= 30)
+				{
+					_retryCountdown = 0;
+					const AssetId id{ _assetGuid };
+					_resources.Prefetch(Span<const AssetId>{ &id, 1 });
+				}
+				return;
+			}
+			_prefabSpawned = true;
+			_retryCountdown = 0;
+
+			const PrefabSpawnResult result{
+				SpawnPrefab(_world, _resources, *prefab, _ghost, WorldTransform{}) };
+
+			// 参照メッシュのロードを起こす(SpawnPrefab は参照を Guid のまま置くだけ)。
+			_prefabMeshGuids.clear();
+			std::vector<AssetId> meshIds{};
+			for (const EntityId spawnedId : result.entities)
+			{
+				if (Entity* spawned{ _world.GetEntity(spawnedId) })
+				{
+					if (StaticMeshComponent* mesh{ spawned->FindComponentByType<StaticMeshComponent>() };
+						mesh != nullptr && mesh->Mesh().AssetId().IsValid())
+					{
+						_prefabMeshGuids.push_back(mesh->Mesh().AssetId());
+						meshIds.push_back(AssetId{ mesh->Mesh().AssetId() });
+					}
+				}
+			}
+			if (!meshIds.empty())
+			{
+				_resources.Prefetch(Span<const AssetId>{ meshIds.data(), meshIds.size() });
+			}
+			_meshResolved = _prefabMeshGuids.empty(); // メッシュ無し Prefab(ライトのみ等)は即完了
+			// 描画結線は SpawnPrefab のコンポーネント追加が変更リストへ積み済み → binder の PreRender flush
+			// (SyncEntity はサブツリー再帰=子孫ごと結線)。
+			return;
+		}
+
+		// ── 2) 参照メッシュ解決の反映(全件揃うまで周期的に再同期+Prefetch 再試行) ──
+		if (_meshResolved)
+		{
+			return;
+		}
+		bool allResolved{ true };
+		std::vector<AssetId> unresolved{};
+		for (const Guid& meshGuid : _prefabMeshGuids)
+		{
+			if (!_resources.TryGet<ResStaticMesh>(AssetId{ meshGuid }))
+			{
+				allResolved = false;
+				unresolved.push_back(AssetId{ meshGuid });
+			}
+		}
+		// 解決済み分から順に実体を載せる周期再同期(冪等)。マークだけ積み、同期は flush に任せる。
+		_world.AddChangedEntity(_ghost);
+		if (allResolved)
+		{
+			_meshResolved = true;
+		}
+		else if (++_retryCountdown >= 30)
+		{
+			_retryCountdown = 0;
+			_resources.Prefetch(Span<const AssetId>{ unresolved.data(), unresolved.size() });
+		}
+	}
+
+	void AssetPlacementSubsystem::UpdatePreview()
+	{
+		if (!_active)
+		{
+			return;
+		}
+		Entity* entity{ _world.GetEntity(_ghost) };
+		ViewportContext* context{ _viewports.get(_client.Viewport()) };
+		if (entity == nullptr || context == nullptr)
+		{
+			return;
+		}
+
+		if (_assetType == kPrefabAssetTypeId)
+		{
+			UpdatePrefabResolve();
+		}
+		// メッシュ解決の再同期(binder が実体を引き直す)。未解決の間は周期的に Prefetch を再試行
+		// (RegisterAssetPath が非同期 cook で後着する経路。StaticMeshPreviewController と同じ)。
+		else if (!_meshResolved)
+		{
+			if (_resources.TryGet<ResStaticMesh>(AssetId{ _assetGuid }))
+			{
+				_meshResolved = true;
+				// 参照が実体化した=「変更」としてマークし、binder の flush が実体を引き直す。
+				if (StaticMeshComponent* mesh{ entity->FindComponentByType<StaticMeshComponent>() })
+				{
+					mesh->MarkChanged();
+				}
+			}
+			else if (++_retryCountdown >= 30)
+			{
+				_retryCountdown = 0;
+				const AssetId id{ _assetGuid };
+				_resources.Prefetch(Span<const AssetId>{ &id, 1 });
+			}
+		}
+
+		const uint32_t width{ context->GetViewport().Width() };
+		const uint32_t height{ context->GetViewport().Height() };
+		const CameraState* camera{ context->Camera() };
+		if (camera == nullptr || width == 0 || height == 0)
+		{
+			return;
+		}
+
+		// TAA ジッタ前(unjittered)の viewProj でレイ復元。
+		const RenderView view{ BuildRenderView(*camera, width, height) };
+		const Matrix44f invViewProj{ view.ViewProj().InverseFast() };
+		const Vector3f rayDir{ RayDirFromUv(invViewProj, camera->position, _u, _v) };
+
+		Vector3f hit{};
+		const bool valid{ RayGround(camera->position, rayDir, hit) };
+		if (valid)
+		{
+			// セッターが MarkChanged する(本 tick は PreRender=同フレームの flush が描画へ反映する)。
+			entity->FindComponentByType<TransformComponent>()->SetLocalTransform(
+				hit, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
+		}
+		if (_link != nullptr)
+		{
+			PlacementPreviewTransformMsg transform{};
+			transform.translation = hit;
+			transform.valid = valid ? 1 : 0;
+			_link->Send(transform);
+		}
+	}
+}

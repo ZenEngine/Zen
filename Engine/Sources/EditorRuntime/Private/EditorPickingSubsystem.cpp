@@ -63,8 +63,12 @@ namespace zen
 			command != IViewportClient::PendingEditorCommand::None;
 			command = _viewportClient.TryConsumePendingEditorCommand())
 		{
-			_link->SendEditorCommand(
-				command == IViewportClient::PendingEditorCommand::Redo ? u8"Undo.Redo" : u8"Undo.Undo");
+			const char8_t* commandId{
+				command == IViewportClient::PendingEditorCommand::Redo ? u8"Undo.Redo" : u8"Undo.Undo" };
+			_link->Send<EditorCommandMsg>([commandId](ProductBlobBuilder<EditorCommandMsg>& builder)
+				{
+					builder.Root().commandId = builder.AppendString(std::u8string_view{ commandId });
+				});
 		}
 
 		// 「選択をフレーム」(F キー)。ビューポートにフォーカスがあれば client が OnKey で、Outliner/Details に
@@ -115,7 +119,10 @@ namespace zen
 			const uint64_t editorId{ nativeRaw != 0 ? _sceneSync->ToEditorId(nativeRaw) : 0 };
 			ZEN_LOG(LogEditorPicking, Info, u8"[Pick] 結果 pickingId={Id} native={Raw} editor={EditorId}",
 				pickingId, nativeRaw, editorId);
-			_link->SendPickResult(editorId, _pendingPickModifiers);
+			PickResultMsg pick{};
+			pick.entityId = editorId;
+			pick.modifiers = _pendingPickModifiers;
+			_link->Send(pick);
 		}
 	}
 }

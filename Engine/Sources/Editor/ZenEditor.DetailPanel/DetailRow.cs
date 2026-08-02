@@ -13,6 +13,9 @@ namespace ZenEditor.DetailPanel
         ComponentHeader,
         CategoryHeader,
         Property,
+
+        /// <summary>customization(IDetailCustomization)が追加したカスタム行。</summary>
+        Custom,
     }
 
     /// <summary>D&D 並べ替え時の挿入インジケータ位置。</summary>
@@ -96,6 +99,24 @@ namespace ZenEditor.DetailPanel
         public bool IsCategory => Kind == DetailRowKind.CategoryHeader;
         public bool IsProperty => Kind == DetailRowKind.Property;
         public bool IsComponentHeader => Kind == DetailRowKind.ComponentHeader;
+        public bool IsCustom => Kind == DetailRowKind.Custom;
+
+        // ---- カスタム行(DetailRowKind.Custom)専用 ----
+
+        /// <summary>名前列の Control(null なら Header テキストを出す)。</summary>
+        public Control? NameContent { get; init; }
+
+        /// <summary>行全体を占有する Control(非 null なら名前/値の 2 列分割をしない)。</summary>
+        public Control? WholeRowContent { get; init; }
+
+        /// <summary>検索キー(空 = フィルタ中も常に表示)。customization の FilterString 由来。</summary>
+        public string FilterText { get; init; } = string.Empty;
+
+        public bool IsCustomSplit => IsCustom && WholeRowContent == null;
+        public bool IsCustomWhole => IsCustom && WholeRowContent != null;
+
+        /// <summary>検索フィルタが照合する文字列(カスタム行は FilterText、それ以外は表示名)。</summary>
+        public string SearchText => IsCustom ? FilterText : Header;
 
         /// <summary>コンポーネント見出し行が指すコンポーネント実体(Remove コマンドの引数)。見出し以外は null。</summary>
         public ComponentInstance? Component { get; init; }
@@ -106,8 +127,9 @@ namespace ZenEditor.DetailPanel
         /// <summary>コンポーネント見出しに削除ボタンを見せるか。</summary>
         public bool CanRemoveComponent => IsComponentHeader && IsEditableComponent && Component != null;
 
-        /// <summary>値の右クリックメニュー(コピー/ペースト/表示名)を出す行=非展開のプロパティ。</summary>
-        public bool ShowValueMenu => IsProperty && !IsExpandable;
+        /// <summary>値の右クリックメニュー(コピー/ペースト/表示名)を出す行。
+        /// カスタム行はハンドルを結びつけた(BoundTo)ものだけ。</summary>
+        public bool ShowValueMenu => (IsProperty && !IsExpandable) || (IsCustom && Handle != null);
 
         /// <summary>コピー可能か(複数選択で値が割れているときはグレーアウト)。</summary>
         public bool CanCopy => Handle != null && !Handle.HasMultipleValues();

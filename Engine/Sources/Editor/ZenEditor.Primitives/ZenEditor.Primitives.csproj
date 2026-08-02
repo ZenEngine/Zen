@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    エディタ全体の語彙型(依存ゼロの leaf)。ロジックやサービスは置かない —
+    「全 assembly から見えるべき、意味を持つ小さな型」だけを置く(例: AssetId)。
+    枠組み(ドキュメント/サービス)は ZenEditor.Core、数学型は ZenEditor.Mathematics。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+</Project>

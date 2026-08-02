@@ -6,8 +6,8 @@ using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
 using ZenEditor.Extensibility;
 using ZenEditor.UI.Services;
-
 using ZenEditor.DetailPanel;
+
 namespace ZenEditor.MaterialEditor.Integration
 {
     public sealed class MaterialEditorContribution : IModuleContribution
@@ -19,6 +19,8 @@ namespace ZenEditor.MaterialEditor.Integration
         private readonly IAssetManager _assets;
         private readonly AssetReferencePropertyEditor _assetEditor;
         private readonly IThumbnailService _thumbnails;
+        private readonly ZenEditor.RuntimePreview.AssetPreviewService? _preview; // プレビュー基盤(未登録=枠は空)
+        private readonly ILogService? _log; // 埋め込みが外れた理由の可視化(無言スキップ防止)
 
         public MaterialEditorContribution(
             IAssetEditorService editors,
@@ -26,9 +28,10 @@ namespace ZenEditor.MaterialEditor.Integration
             IMenuService menus,
             IUndoService undo,
             IAssetManager assets,
-            IAssetRegistry assetRegistry,
-            IAssetTypeRegistry assetTypes,
-            IThumbnailService thumbnails)
+            AssetReferencePropertyEditor assetEditor,
+            IThumbnailService thumbnails,
+            ZenEditor.RuntimePreview.AssetPreviewService? preview = null,
+            ILogService? log = null)
         {
             _editors = editors;
             _commands = commands;
@@ -36,8 +39,12 @@ namespace ZenEditor.MaterialEditor.Integration
             _undo = undo;
             _assets = assets;
             _thumbnails = thumbnails;
-            // アセット参照ピッカー(索引 IAssetRegistry + 型 IAssetTypeRegistry を直読み)。開くすべての経路へ渡す。
-            _assetEditor = new AssetReferencePropertyEditor(assetRegistry, assetTypes);
+            _preview = preview;
+            _log = log;
+            // アセット参照ピッカー。DetailPanelModule 登録の DI singleton を注入で受け取り(必須)、
+            // 開くすべての経路へ渡す — ここで new すると navigator 等のサービス欠け
+            // (Show in Content Browser が静かに消える)の温床になるので構築しない。
+            _assetEditor = assetEditor;
         }
 
         private static Window? Owner =>
@@ -45,7 +52,8 @@ namespace ZenEditor.MaterialEditor.Integration
 
         public void Contribute()
         {
-            _editors.RegisterProvider(new MaterialAssetEditorProvider(_assets, _undo, _assetEditor, _thumbnails));
+            _editors.RegisterProvider(new MaterialAssetEditorProvider(_assets, _undo, _assetEditor, _thumbnails,
+                _preview, _log));
 
             _commands.Register(new CommandDescriptor
             {

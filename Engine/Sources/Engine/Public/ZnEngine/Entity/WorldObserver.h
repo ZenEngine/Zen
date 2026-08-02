@@ -49,8 +49,9 @@ namespace zen
 		* entity が**完成した**(component が全て付き、フィールドも適用済み)。生成器が明示的に発火する。
 		*
 		* OnComponentAdded ではフィールドがまだ初期値なので、描画側はそこで同期しても正しい値を得られない
-		* (SceneSync は AttachComponent の適用後に自分で SyncEntity を呼んでいる)。Prefab の実体化のように
-		* 「Engine 内で entity を組み立てて描画へ乗せる」経路のために、**完成の通知**を分けて持つ。
+		* (変更検出=MarkChanged 経由の反映は PreRender flush 時点なのでフィールド適用済み)。Prefab の
+		* 実体化のように「Engine 内で entity を組み立てて**同フレーム即時に**描画へ乗せる」経路のために、
+		* **完成の通知**を分けて持つ。
 		* World::CreateEntity 自体は発火しない(組み立て途中を観測させないため)。
 		*/
 		virtual void OnEntityReady(EntityId id, Entity& entity)

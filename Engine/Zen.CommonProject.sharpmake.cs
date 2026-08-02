@@ -60,7 +60,9 @@ namespace Zen
         // グラフィクスモジュール用の共有 PCH(ZenRhiPCH.h = ZenPCH + Rhi ファサード)。
         // Rhi.h は d3d12.h/dxgi 経由で COM/RPC 連鎖(rpc.h)を引き 1 TU あたり約 0.27s かかるため、
         // Rhi.h を引く TU が多いモジュール(Renderer 等)ではこれを PCH に畳むと大きく効く。
-        // RHI を使わないモジュールに使うと無関係な d3d12 を PCH に持ち込むので使わないこと。
+        // ZenRhiPCH.h は Rhi/Public にあり、Rhi に(推移的にでも)依存するモジュールの include パス上
+        // でしか解決できない。RHI を使わないモジュールに使うと無関係な d3d12 を PCH に持ち込むので
+        // 使わないこと(そもそも include が解決しない)。
         protected static void EnableSharedRhiPch(Configuration conf)
         {
             conf.PrecompHeader = "ZenRhiPCH.h";
@@ -71,6 +73,8 @@ namespace Zen
         // テストモジュール用の共有 PCH(ZenTestPCH.h = ZenPCH + gtest)。gtest は 26k 行規模の
         // テンプレートヘッダで、テストモジュールは unity 無効のため各テスト .cpp が個別展開すると重い。
         // gtest を多く使うテストモジュール(目安: gtest を include する .cpp が 5 本以上)に適用する。
+        // ZenTestPCH.h は Testing モジュール(Export・ヘッダのみ)にあるので、呼び出す側は
+        // AddPrivateDependency<TestingProject> を張ること(gtest 本体の依存は別途必要)。
         protected static void EnableSharedTestPch(Configuration conf)
         {
             conf.PrecompHeader = "ZenTestPCH.h";

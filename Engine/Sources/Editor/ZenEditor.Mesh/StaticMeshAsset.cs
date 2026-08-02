@@ -31,7 +31,7 @@ namespace ZenEditor.Core.Assets
     // wire ID は native の kStaticMeshAssetTypeId(MeshCook/RenderMesh.h)と一致させる。
     // source(ZTFS payload)と product(ZPRB payload)は同じ typeId で、payload magic で区別される。
     [AssetType(0x4853544Du)]
-    public sealed class StaticMeshAsset : Asset, IAssetWithSourceBulk
+    public sealed class StaticMeshAsset : Asset
     {
         [Browsable(false)]
         [ZnProperty]
@@ -104,12 +104,10 @@ namespace ZenEditor.Core.Assets
         [ZnProperty]
         public List<uint> CollisionHullIndexCounts { get; set; } = new();
 
-        // bulk マーカー(ImportedMeshGeometry blob)。C# は不透明に運ぶだけ(TextureAsset と同型)。
+        // 宣言的 bulk スロット(ImportedMeshGeometry blob)。C# は不透明に運ぶだけ。
+        // AssetBulkData 型は payload から自動除外され、BulkNames("Geometry")で束縛される。
         [Browsable(false)]
+        [ZnProperty]
         public AssetBulkData? Geometry { get; set; }
-
-        public AssetBulkData? SourceBulk => Geometry;
-
-        public void AttachSourceBulk(AssetBulkData bulk) => Geometry = bulk;
     }
 }

@@ -22,9 +22,10 @@ namespace ZenEditor.DetailPanel.ViewModels
     /// 展開状態と検索で平坦化して <see cref="Rows"/> に出す。
     /// v1 はエンジン未接続なので Mock オブジェクトを直接表示する。
     /// </summary>
-    public partial class DetailPanelViewModel : ObservableObject
+    public partial class DetailPanelViewModel : ObservableObject, IDisposable
     {
         private readonly IPropertyEditorRegistry _editors;
+        private readonly Customization.IDetailCustomizationRegistry? _customizations;
         private readonly IUndoService? _undo;
         private TypeRegistry _registry;
         private List<DetailRow> _root = new();
@@ -32,6 +33,14 @@ namespace ZenEditor.DetailPanel.ViewModels
         // 複数選択対応: 共通フィールドと N 個の編集対象(native / document / schema を抽象化)。
         private IReadOnlyList<Property> _fields = Array.Empty<Property>();
         private List<IPropertyTarget> _targets = new();
+
+        // 選択中の各対象のクラス(customization の解決キー。_targets と同順)。
+        private List<ZnClass> _classes = new();
+
+        // 現在表示中のレイアウト(1 リビルド分。コンポーネント別グループ表示ではコンポーネントごとに 1 つ)。
+        // 次のリビルドで新レイアウトへ交換した後に破棄する = customization が OwnDisposable へ預けた
+        // 購読はリビルドを跨いで残らない。検索の再平坦化(Rebuild)では破棄しない。
+        private List<Customization.DetailLayout> _layouts = new();
 
         public ObservableCollection<DetailRow> Rows { get; } = new();
 
@@ -83,9 +92,10 @@ namespace ZenEditor.DetailPanel.ViewModels
         // 現在エンティティを表示中なら非 null(コンポーネント別グループ表示)。それ以外はフラット表示(_targets)。
         private Entity? _entity;
 
-        public DetailPanelViewModel(IUndoService? undo = null, TypeRegistry? registry = null, ISelectionService? selection = null, IClipboardService? clipboard = null, ISceneService? scene = null, EntityFactory? factory = null, IPropertyEditorRegistry? editors = null)
+        public DetailPanelViewModel(IUndoService? undo = null, TypeRegistry? registry = null, ISelectionService? selection = null, IClipboardService? clipboard = null, ISceneService? scene = null, EntityFactory? factory = null, IPropertyEditorRegistry? editors = null, Customization.IDetailCustomizationRegistry? customizations = null)
         {
             _editors = editors ?? new PropertyEditorRegistry();
+            _customizations = customizations;
             _undo = undo;
             _registry = registry ?? MockSchemaProvider.Build();
             _selection = selection;
@@ -147,6 +157,7 @@ namespace ZenEditor.DetailPanel.ViewModels
             _entity = entity;
             _fields = Array.Empty<Property>();
             _targets = new List<IPropertyTarget>();
+            _classes = new List<ZnClass>();
             ObjectTitle = entity.Name;
             RefreshAddComponentCandidates();
             OnPropertyChanged(nameof(HasEntity));
@@ -161,11 +172,29 @@ namespace ZenEditor.DetailPanel.ViewModels
         public void SetObject(ZnClass cls, IPropertyTarget target) =>
             SetObjects(new[] { (cls, target) });
 
+        /// <summary>
+        /// スキーマクラスに拠らない**動的なフィールド集合**を表示する(Material Instance のパラメータ表など、
+        /// reflection スキーマ由来でないプロパティ集合向け)。型は各 <see cref="Property"/> が運び、
+        /// 値の読み書きは <paramref name="target"/> のスロットが担う。解決キー(クラス)が無いので
+        /// customization は通らない(素の行ビルド)— 見た目・操作(行レイアウト/編集子/Reset)は通常表示と同一。
+        /// </summary>
+        public void SetFields(string title, IReadOnlyList<Property> fields, IPropertyTarget target)
+        {
+            _entity = null;
+            OnPropertyChanged(nameof(HasEntity));
+            _classes = new List<ZnClass>();
+            _targets = new List<IPropertyTarget> { target };
+            _fields = fields;
+            ObjectTitle = title;
+            RebuildAll();
+        }
+
         /// <summary>複数オブジェクトを表示する(共通フィールドのみ。値が割れていれば「複数の値」)。</summary>
         public void SetObjects(IReadOnlyList<(ZnClass Class, IPropertyTarget Target)> targets)
         {
             _entity = null;
             OnPropertyChanged(nameof(HasEntity));
+            // クラスは customization の解決キーとして保持する(フィールドの積集合だけ取って捨てない)。
             var classes = new List<ZnClass>(targets.Count);
             _targets = new List<IPropertyTarget>(targets.Count);
             foreach ((ZnClass cls, IPropertyTarget target) in targets)
@@ -173,6 +202,7 @@ namespace ZenEditor.DetailPanel.ViewModels
                 classes.Add(cls);
                 _targets.Add(target);
             }
+            _classes = classes;
             _fields = targets.Count == 0 ? Array.Empty<Property>() : CommonFields(classes);
             ObjectTitle = targets.Count == 1 ? classes[0].Name :
                 targets.Count == 0 ? string.Empty : $"{targets.Count} objects";
@@ -263,9 +293,13 @@ namespace ZenEditor.DetailPanel.ViewModels
                 known.Add(forceExpandKey);
             }
 
+            // 旧レイアウトは新ツリーへ交換した後に破棄する(customization が預けた購読の解放)。
+            List<Customization.DetailLayout> oldLayouts = _layouts;
+            _layouts = new List<Customization.DetailLayout>();
+
             _root = _entity != null
                 ? BuildComponentGroups(_entity)
-                : DetailRowBuilder.Build(Context(), _fields, _targets);
+                : BuildFlat();
             if (hadTree)
             {
                 ApplyExpanded(_root, expanded, known);
@@ -273,6 +307,46 @@ namespace ZenEditor.DetailPanel.ViewModels
             ApplyWidths(_root);
             WireExpansion(_root);
             Rebuild();
+
+            foreach (Customization.DetailLayout layout in oldLayouts)
+            {
+                layout.Dispose();
+            }
+        }
+
+        /// <summary>フラット表示(非エンティティ)の行構築。customization レジストリがあればレイアウト経由。</summary>
+        private List<DetailRow> BuildFlat()
+        {
+            if (_customizations == null || _classes.Count == 0)
+            {
+                return DetailRowBuilder.Build(Context(), _fields, _targets);
+            }
+            Customization.DetailLayout layout = BuildLayout(Context(), _classes, _fields, _targets);
+            return DetailRowBuilder.Build(Context(), layout);
+        }
+
+        /// <summary>customization を解決・適用してレイアウトを確定する(寿命は次のリビルドまで。_layouts が所有)。</summary>
+        private Customization.DetailLayout BuildLayout(
+            DetailRowContext ctx, IReadOnlyList<ZnClass> classes,
+            IReadOnlyList<Property> fields, IReadOnlyList<IPropertyTarget> targets)
+        {
+            var builder = new Customization.DetailLayoutBuilder(ctx, classes, fields, targets);
+            foreach (Customization.IDetailCustomization customization in _customizations!.Resolve(classes))
+            {
+                // 壊れた customization がパネルごと殺さないよう隔離(contribution と同じ方針)。
+                try
+                {
+                    customization.CustomizeDetails(builder);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine(
+                        $"[DetailCustomization] {customization.GetType().Name} failed: {ex.Message}");
+                }
+            }
+            Customization.DetailLayout layout = builder.Freeze();
+            _layouts.Add(layout);
+            return layout;
         }
 
         /// <summary>
@@ -302,8 +376,14 @@ namespace ZenEditor.DetailPanel.ViewModels
                 };
 
                 var target = new IPropertyTarget[] { new DocumentTarget(comp.Values) };
-                foreach (DetailRow cat in DetailRowBuilder.Build(
-                             Context(), _registry.GetAllFields(comp.Type), target, prefix, depth: 1))
+                IReadOnlyList<Property> fields = _registry.GetAllFields(comp.Type);
+                // 解決対象は常にコンポーネントのクラス(エンティティ型ではない)。UE/Unity の
+                // コンポーネントインスペクタと同じ = コンポーネント単位で customization が効く。
+                List<DetailRow> cats = _customizations != null
+                    ? DetailRowBuilder.Build(
+                        Context(), BuildLayout(Context(), new[] { comp.Type }, fields, target), prefix, depth: 1)
+                    : DetailRowBuilder.Build(Context(), fields, target, prefix, depth: 1);
+                foreach (DetailRow cat in cats)
                 {
                     header.Children.Add(cat);
                 }
@@ -563,8 +643,14 @@ namespace ZenEditor.DetailPanel.ViewModels
 
         private static bool Matches(DetailRow row, string filter)
         {
-            if (row.IsProperty &&
-                row.Header.Contains(filter, StringComparison.OrdinalIgnoreCase))
+            // カスタム行で検索キーが無いものは常に表示(アクション行がフィルタで黙って消えるのを防ぐ。
+            // 単純な Contains だと空文字列は何にもマッチせず消える)。
+            if (row.IsCustom && row.SearchText.Length == 0)
+            {
+                return true;
+            }
+            if ((row.IsProperty || row.IsCustom) &&
+                row.SearchText.Contains(filter, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -630,6 +716,16 @@ namespace ZenEditor.DetailPanel.ViewModels
                 color.Fields["B"] = new ScalarValue(b);
                 color.Fields["A"] = new ScalarValue(a);
             }
+        }
+
+        /// <summary>現在のレイアウト(customization が預けた購読)を解放する。窓を閉じるホストが呼ぶ。</summary>
+        public void Dispose()
+        {
+            foreach (Customization.DetailLayout layout in _layouts)
+            {
+                layout.Dispose();
+            }
+            _layouts.Clear();
         }
     }
 }

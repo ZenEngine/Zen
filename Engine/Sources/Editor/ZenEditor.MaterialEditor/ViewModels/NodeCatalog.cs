@@ -11,11 +11,25 @@ namespace ZenEditor.MaterialEditor.ViewModels
         public NodeCatalogEntry(string displayName, Func<MaterialNode> create)
         {
             DisplayName = displayName;
-            Create = create;
+            Create = () => Identify(create());
         }
 
         public string DisplayName { get; }
         public Func<MaterialNode> Create { get; }
+
+        /// <summary>
+        /// パレットから作られたパラメータノードへ新しい Guid を発行する。ここで採番しておかないと
+        /// 未採番のまま残り、グラフ境界で表示名からの決定的シード(移行用の経路)に落ちてしまう —
+        /// その場合、既定名のまま 2 個追加すると同じ Guid になり 1 パラメータへ潰れる。
+        /// </summary>
+        private static MaterialNode Identify(MaterialNode node)
+        {
+            if (node is IParameterNode parameter)
+            {
+                parameter.ParameterId = Guid.NewGuid();
+            }
+            return node;
+        }
     }
 
     /// <summary>追加可能なノード型の一覧。新ノードを足すときはここに 1 行追加するだけ。</summary>
@@ -28,6 +42,7 @@ namespace ZenEditor.MaterialEditor.ViewModels
             new NodeCatalogEntry("Vector3", () => new Vector3Node()),
             new NodeCatalogEntry("Vector4", () => new Vector4Node()),
             new NodeCatalogEntry("Scalar Parameter", () => new ScalarParameterNode()),
+            new NodeCatalogEntry("Vector Parameter", () => new VectorParameterNode()),
             new NodeCatalogEntry("Texture Coordinate", () => new TextureCoordinateNode()),
             new NodeCatalogEntry("Texture Sample", () => new TextureSampleNode()),
             new NodeCatalogEntry("Add", () => new AddNode()),

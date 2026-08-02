@@ -19,14 +19,14 @@ namespace
 	{
 		static constexpr uint32_t kTypeId{ 0x41535241u }; // 'ASRA'
 		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
-		bool Serialize(const zen::ResourceLoadContext&) override { return true; }
+		bool LoadProduct(zen::ResourceLoadContext&) override { return true; }
 	};
 
 	struct AsyncResB final : zen::Resource
 	{
 		static constexpr uint32_t kTypeId{ 0x41535242u }; // 'ASRB'
 		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
-		bool Serialize(const zen::ResourceLoadContext&) override { return true; }
+		bool LoadProduct(zen::ResourceLoadContext&) override { return true; }
 	};
 
 	class ResourceAsyncLoadTest : public ::testing::Test
@@ -216,9 +216,10 @@ namespace
 		std::vector<std::byte> bulk{};
 		bool evicted{ false };
 		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
-		bool Serialize(const zen::ResourceLoadContext& ctx) override
+		bool LoadProduct(zen::ResourceLoadContext& ctx) override
 		{
-			bulk.assign(ctx.payload.begin(), ctx.payload.end());
+			const zen::Span<const std::byte> bytes{ ctx.payload.Bytes() };
+			bulk.assign(bytes.begin(), bytes.end());
 			evicted = false;
 			return true;
 		}

@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -25,214 +26,84 @@ namespace ZenEditor.Material.Cook
     /// </summary>
     public sealed class MaterialCooker : AssetCooker<MaterialAsset>
     {
-        // MeshMaterial.slang(テンプレート)へ差し込む PS エントリ。C++ MaterialShaderCache が PSO 化する。
-        private const string PixelEntryPoint = "PsMaterial";
-        // VisBuffer マテリアルリゾルブのエントリ(VisBufferResolve テンプレートへ同じ GeneratedMaterial を差し込む)。
-        private const string ResolveEntryPoint = "PsMaterialResolve";
-
-        // 出力形式の版(内容ハッシュ相当)。resolve PS 追加(v3)のような cook 出力の変更時に上げる =
-        // 既存 cooked が全て自動再 cook される。**エンジン側の共有シェーダモジュール(ZenMaterial /
-        // Material / VisBufferResolve)を変えた時も必ず上げる**(cook キーはマテリアル資産ハッシュ+これだけで、
-        // エンジンシェーダのソースを含まない)。
-        // v4: SurfaceContext に解析的スクリーン微分(uv0Ddx/Ddy 等)追加+UV 未接続サンプルを SampleGrad 化。
-        // v5: 透視補正バリセントリックを near またぎ耐性のロバスト版(clip 空間 Cramer)へ置換
-        //     (VisBufferBarycentric モジュール分離)。旧式は w<=0 頂点で法線/UV/深度が破綻していた。
-        // v6: 頂点フォーマットを量子化(20B: 位置 fp32 / 法線 oct-snorm16 / UV half)。resolve が
-        //     共有デコード ZnShaders.Scene.MeshVertex 経由で読むようになった(VRAM/帯域 37.5% 削減)。
-        // v7: リゾルブ PS にバケット早期棄却(FetchResolveSlotRecord = 最小ロードで担当判定 → 他バケットは
-        //     頂点フェッチ前に discard)。タイル分類+NaN quad kill(VS/CS)はエンジン側のみで cook 非依存。
-        // v8: **エンジン共有シェーダモジュール(Shaders/Private/ZnShaders/**.slang)の内容ハッシュを
-        //     CacheStamp へ合成**。cook が DXIL へ焼き込むモジュール(VisBufferResolve/MeshletGpuScene/
-        //     MeshVertex 等)を変えると自動で全マテリアルが再 cook される = v3〜v7 で繰り返した
-        //     「手動 bump 忘れ → 旧 resolve DXIL とのデータ契約ズレで法線/UV 破綻・GPU クラッシュ」を
-        //     構造的に封じる。手動版号は cook 出力形式そのもの(bulk 構成等)の変更用に残す。
+        // CacheStamp = 変換閉包の Tool Manifest ハッシュ(ComputeCacheStamp)。手動版号は無い —
+        // v1〜v12 時代の手動 bump とその上げ忘れ事故(旧 DXIL とのデータ契約ズレで法線/UV 破綻・
+        // GPU クラッシュ等)の履歴と教訓は AssetSystemV2_SerializationReview.md 追記(2026-07-31)を参照。
         public override string CacheStamp => s_cacheStamp.Value;
+
+        /// <summary>インスタンス cooker が自分の版へ合成するための共有スタンプ(親の焼き工程の版)。</summary>
+        internal static string SharedCacheStamp => s_cacheStamp.Value;
 
         private static readonly Lazy<string> s_cacheStamp = new(ComputeCacheStamp);
 
         private static string ComputeCacheStamp()
         {
-            // v9: payload を ZTBS → product blob('ZPRB'。MaterialProduct。AssetSystemV2 N5)へ移行。
-            //     ランタイムは ProductBlobView で読む(ZTBS 読みは削除済み=旧 cooked はこの bump で再 cook)。
-            const string version = "9";
+            // CacheStamp = **変換閉包の Tool Manifest ハッシュ**。native cooker の ToolStamp(バイナリ 1 発)
+            // と同原理 — cook 意味論の変更は必ず閉包内のどれかの成果物バイト列に現れるため手動版号は無い。
+            // 唯一の false hit 源は**閉包の宣言漏れ** — cook が新しいアセンブリ/外部ツール/内容に
+            // 依存したら、下の宣言へ必ず足すこと。
+            //
             // モジュールルート = Zen-ShaderCompiler が import を解決するのと同じ Shaders/Private 配下。
             // パスファイル(Passes/)は import 不可能(cook 産物に焼かれない)ので対象外 = 過剰再 cook を防ぐ。
+            string? compilerPath = SlangValidator.FindShaderCompiler();
             string? shaderSourceDirectory = SlangValidator.FindShaderSourceDirectory();
             string? modulesDirectory = shaderSourceDirectory != null
                 ? Path.Combine(shaderSourceDirectory, "ZnShaders") : null;
-            if (modulesDirectory == null || !Directory.Exists(modulesDirectory))
+            if (compilerPath == null || modulesDirectory == null || !Directory.Exists(modulesDirectory))
             {
-                // シェーダソースが見つからない環境では Compile 自体が失敗する(IsAvailable=false)ため、
-                // ここは版号のみへ縮退してよい(誤った安定キーで stale を生まない: cook が走らない)。
-                return version;
+                // コンパイラ/シェーダソースが見つからない環境では Compile 自体が失敗する(IsAvailable=false)
+                // ため、固定値へ縮退してよい(誤った安定キーで stale を生まない: cook が走らない)。
+                return "unavailable";
             }
-            var hash = AssetHash.CreateIncremental();
+            var content = AssetHash.CreateIncremental();
             foreach (string file in Directory.EnumerateFiles(modulesDirectory, "*.slang", SearchOption.AllDirectories)
                 .OrderBy(f => Path.GetRelativePath(modulesDirectory, f), StringComparer.Ordinal))
             {
-                hash.Append(Encoding.UTF8.GetBytes(Path.GetRelativePath(modulesDirectory, file).Replace('\\', '/')));
-                hash.Append(File.ReadAllBytes(file));
+                content.Append(Encoding.UTF8.GetBytes(Path.GetRelativePath(modulesDirectory, file).Replace('\\', '/')));
+                content.Append(File.ReadAllBytes(file));
             }
-            return $"{version}-{hash.ToHex()}";
+            return ToolManifest.Compute(
+                assemblyAnchors:
+                [
+                    typeof(MaterialCooker),                    // ZenEditor.Material(モデル+lowering+cook)
+                    typeof(AssetSerializer),                   // ZenEditor.Core(ZTFS/生成 ProductWriter/封筒/ドライバ)
+                    typeof(ZenEditor.Mathematics.LinearColor), // 数学ミラー(wire 符号化)
+                    typeof(ZenEditor.Primitives.AssetId),      // 識別子 wire
+                ],
+                toolFiles: [compilerPath],                     // Zen-ShaderCompiler(slang/DXC を内包)
+                content.ToHex());                              // 焼き込むシェーダモジュール内容
         }
 
         public MaterialCooker(IAssetTypeRegistry types) : base(types) { }
 
         public override AssetCookResult Cook(MaterialAsset asset, AssetCookContext context)
         {
-            // 1) グラフ → 生成 Slang(パラメータ/テクスチャのレイアウト込み)。
-            SlangCompileResult compiled = new SlangMaterialCompiler().Compile(asset.ToGraph());
-            if (compiled.HasErrors)
+            // グラフ → 生成 Slang → DXIL×2 + パラメータブロック/表(インスタンスと共有する焼き工程)。
+            if (!MaterialBake.TryBake(asset.ToGraph(), out MaterialBakeResult? bake, out IReadOnlyList<string> errors))
             {
-                return AssetCookResult.Fail(compiled.Diagnostics
-                    .Where(d => d.Severity == DiagnosticSeverity.Error)
-                    .Select(d => $"Material graph: {d.Message}")
-                    .ToArray());
+                return AssetCookResult.Fail(errors.ToArray());
             }
-
-            // 2) パラメータブロック構築(既定値焼き込み)+ テクスチャ参照表(product writer の要素型を直接組む)。
-            byte[] paramBlock = BuildParamBlock(compiled, out List<ZenEditor.Generated.Cpp.MaterialProductTextureData> textures);
-
-            // 3) テンプレートへ差し込んだ PS を DXIL へコンパイル(G-Buffer 直描き + VisBuffer リゾルブの 2 本)。
-            var shaderCompiler = new MaterialPixelShaderCompiler();
-            string pixelSource = ComposePixelShaderSource(compiled);
-            byte[]? dxil = shaderCompiler.Compile(pixelSource, PixelEntryPoint, out string log);
-            if (dxil == null)
-            {
-                return AssetCookResult.Fail($"Material PS のコンパイルに失敗: {log}");
-            }
-            string resolveSource = ComposeResolveShaderSource(compiled);
-            byte[]? resolveDxil = shaderCompiler.Compile(resolveSource, ResolveEntryPoint, out string resolveLog);
-            if (resolveDxil == null)
-            {
-                return AssetCookResult.Fail($"Material resolve PS のコンパイルに失敗: {resolveLog}");
-            }
-
-            // 4) メタデータ(product blob。C++ MaterialProduct 宣言から生成された writer)+
-            //    bulk(パラメータブロック / DXIL×2)を znasset へ。
-            var product = new ZenEditor.Generated.Cpp.MaterialProductWriter
-            {
-                SourceHash = AssetHash.OfStringHex(compiled.Source),
-                ParamBlockChunk = 0,
-                PixelShaderChunk = 1,
-                ResolveShaderChunk = 2,
-            };
-            product.Textures.AddRange(textures);
-            byte[] payload = product.Build();
 
             if (!AssetFile.TryReadHeader(context.AssetFilePath, out AssetFileHeader src))
             {
                 return AssetCookResult.Fail($"Could not read source header '{context.AssetFilePath}'.");
             }
-            var header = new AssetFileHeader
-            {
-                AssetId = src.AssetId,
-                AssetTypeId = src.AssetTypeId,
-                // native cooker と同じ流儀: 封筒の schemaVersion スロットには product の layout ハッシュを
-                // 書く(旧: 手管理の連番 3。検証の真実は ZPRB 内 productVersion=Open 照合で、ここは診断用)。
-                SchemaVersion = ZenEditor.Generated.Cpp.MaterialProductWriter.ProductVersion,
-                IsProduct = true,
-            };
-            // 参照テクスチャをコンテナの ImportMap へ宣言する(cooked=Hard)。ランタイムの汎用ローダが
-            // これを見て被参照アセットを自動ロードする(ResourceManager::LoadResource)。
-            header.Imports.AddRange(compiled.Textures
-                .Select(t => t.Texture)
-                .Where(id => id.IsValid)
-                .Select(id => new AssetImport((AssetId)id, AssetRefKind.Hard))
-                .Distinct());
 
-            string? directory = Path.GetDirectoryName(context.OutputPath);
-            if (!string.IsNullOrEmpty(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-            File.WriteAllBytes(context.OutputPath,
-                AssetFile.ToBytes(header, payload, new[] { paramBlock, dxil, resolveDxil }));
+            MaterialBake.Write(
+                context.OutputPath,
+                src.AssetId,
+                src.AssetTypeId,
+                bake!,
+                bake!.ParamBlock,
+                bake.Textures,
+                bake.Compiled.Textures.Select(t => (AssetId)t.Texture));
 
-            // 依存の手動宣言はしない — AssetCookDriver が product の ImportMap(上で書いた Hard 行)から
+            // 依存の手動宣言はしない — AssetCookDriver が product の ImportMap(Write が書いた Hard 行)から
             // 導出する。宣言と封筒の二重管理をここで持たないことが不変条件(ズレ防止)。
-            IReadOnlyList<string> warnings = compiled.Diagnostics
+            return AssetCookResult.Ok(bake.Compiled.Diagnostics
                 .Where(d => d.Severity == DiagnosticSeverity.Warning)
                 .Select(d => d.Message)
-                .ToArray();
-            return AssetCookResult.Ok(warnings.ToArray());
-        }
-
-        /// <summary>
-        /// 生成 GeneratedMaterialParams と同レイアウトのブロックを構築する(宣言順=パラメータ→テクスチャ)。
-        /// テクスチャ欄は invalid(0xFFFFFFFF)で焼き、ランタイム(ResMaterial::PostLoad)が SRV へ解決して書き込む。
-        /// </summary>
-        private static byte[] BuildParamBlock(
-            SlangCompileResult compiled, out List<ZenEditor.Generated.Cpp.MaterialProductTextureData> textures)
-        {
-            textures = new List<ZenEditor.Generated.Cpp.MaterialProductTextureData>();
-
-            using var stream = new MemoryStream();
-            using var writer = new BinaryWriter(stream);
-            foreach (MaterialParameter parameter in compiled.Parameters)
-            {
-                // 現状パラメータノードはスカラのみ(値は先頭成分。ベクタ型パラメータ導入時に成分値へ拡張する)。
-                int components = parameter.Type switch
-                {
-                    MaterialValueType.Float1 => 1,
-                    MaterialValueType.Float2 => 2,
-                    MaterialValueType.Float3 => 3,
-                    MaterialValueType.Float4 => 4,
-                    _ => 1,
-                };
-                writer.Write(parameter.Value);
-                for (int i = 1; i < components; i++)
-                {
-                    writer.Write(0.0f);
-                }
-            }
-            foreach (MaterialTextureBinding binding in compiled.Textures)
-            {
-                textures.Add(new ZenEditor.Generated.Cpp.MaterialProductTextureData
-                {
-                    OffsetInBlock = (uint)stream.Position,
-                    Texture = new ZenEditor.Generated.Cpp.ZProductGuid(binding.Texture.Low, binding.Texture.High),
-                });
-                writer.Write(0xFFFFFFFFu); // invalid = 未解決(定数のみで描く)
-            }
-            if (stream.Length == 0)
-            {
-                writer.Write(0u); // 生成側の `uint _unused` と対応(空 struct を避ける)
-            }
-            return stream.ToArray();
-        }
-
-        /// <summary>生成マテリアルを MeshMaterial テンプレートへ差し込んだ PS ソースを組み立てる。</summary>
-        private static string ComposePixelShaderSource(SlangCompileResult compiled)
-        {
-            var sb = new StringBuilder();
-            sb.AppendLine("import ZnShaders.Shading.Material;");
-            sb.Append(compiled.Source); // import ZnShaders.Scene.ZenMaterial; + GeneratedMaterialParams + GeneratedMaterial
-            sb.AppendLine();
-            sb.AppendLine("[shader(\"pixel\")]");
-            sb.AppendLine($"GBufferOut {PixelEntryPoint}(MeshVsOut input)");
-            sb.AppendLine("{");
-            sb.AppendLine($"    return MeshMaterialPixelStage<{compiled.MaterialTypeName}>(input);");
-            sb.AppendLine("}");
-            return sb.ToString();
-        }
-
-        /// <summary>
-        /// 同じ生成マテリアルを VisBufferResolve テンプレートへ差し込んだリゾルブ PS ソースを組み立てる
-        /// (VisBuffer をデコードしてインターポラントを復元し、同一の evalSurface で G-Buffer を書く)。
-        /// </summary>
-        private static string ComposeResolveShaderSource(SlangCompileResult compiled)
-        {
-            var sb = new StringBuilder();
-            sb.AppendLine("import ZnShaders.Shading.VisBufferResolve;");
-            sb.Append(compiled.Source);
-            sb.AppendLine();
-            sb.AppendLine("[shader(\"pixel\")]");
-            sb.AppendLine($"GBufferOut {ResolveEntryPoint}(VisBufferResolveVsOut input)");
-            sb.AppendLine("{");
-            sb.AppendLine($"    return VisBufferResolvePixelStage<{compiled.MaterialTypeName}>(input);");
-            sb.AppendLine("}");
-            return sb.ToString();
+                .ToArray());
         }
     }
 }

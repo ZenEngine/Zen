@@ -46,20 +46,8 @@
                         HorizontalContentAlignment="Center"
                         ToolTip.Tip="Filter by asset type">
                     <Button.Flyout>
-                        <Flyout Placement="Bottom">
-                            <StackPanel MinWidth="160" Spacing="2">
-                                <TextBlock Text="Asset Type" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                <ItemsControl ItemsSource="{Binding AssetViewModel.TypeFilters}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate DataType="vm:AssetTypeFilterOption">
-                                            <CheckBox Content="{Binding Name}" IsChecked="{Binding IsSelected, Mode=TwoWay}" />
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                                <Button Content="Clear" HorizontalAlignment="Right" Margin="0,4,0,0"
-                                        Command="{Binding AssetViewModel.ClearTypeFilterCommand}" />
-                            </StackPanel>
-                        </Flyout>
+                        <!-- 内容は Opening でコードビハインドが SearchPalette(チェックモード)を組んで差し込む。 -->
+                        <Flyout Placement="Bottom" Opening="OnFilterFlyoutOpening" />
                     </Button.Flyout>
                 </Button>
                 <TextBox Classes="search" VerticalAlignment="Center" Watermark="Search assets…" Text="{Binding SearchText}" />

@@ -215,6 +215,31 @@
                                     Click="OnResetClick" ToolTip.Tip="Reset to default" />
                         </Grid>
 
+                        <!-- カスタム行(2列): プロパティ行と同じ列定義(NameWidth/ValueWidth/22px)。
+                             同じ幅にしないとスプリッタでカスタム行だけ列がずれる。名前列は
+                             NameContent(Control)優先・無ければ Header テキスト。3列目は空(Reset なし)。 -->
+                        <Grid IsVisible="{Binding IsCustomSplit}" Margin="4,1" MinHeight="24">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="{Binding NameWidth}" />
+                                <ColumnDefinition Width="{Binding ValueWidth}" />
+                                <ColumnDefinition Width="22" />
+                            </Grid.ColumnDefinitions>
+                            <Panel Grid.Column="0" Margin="{Binding IndentMargin}" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Header}" Foreground="#C8CDD2"
+                                           VerticalAlignment="Center"
+                                           IsVisible="{Binding NameContent, Converter={x:Static ObjectConverters.IsNull}}" />
+                                <ContentControl Content="{Binding NameContent}" VerticalAlignment="Center" />
+                            </Panel>
+                            <ContentControl Grid.Column="1" Content="{Binding Editor}"
+                                            Margin="6,0,0,0" HorizontalAlignment="Left"
+                                            VerticalAlignment="Center" />
+                        </Grid>
+
+                        <!-- カスタム行(行全体占有): インデントだけ揃えて 1 Control をそのまま出す。 -->
+                        <ContentControl IsVisible="{Binding IsCustomWhole}" Content="{Binding WholeRowContent}"
+                                        Margin="{Binding IndentMargin}" MinHeight="24"
+                                        VerticalAlignment="Center" />
+
                         <!-- D&D 並べ替えの挿入ライン(行の上/下)。 -->
                         <Border Height="2" VerticalAlignment="Top" Background="#4FA3FF"
                                 IsHitTestVisible="False" IsVisible="{Binding IsDropAbove}" />

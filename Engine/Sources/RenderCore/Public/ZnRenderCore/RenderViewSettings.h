@@ -4,19 +4,34 @@
 namespace zen
 {
 	/**
-	* view の表示モード(ユーザー向けの curated セット)。
-	* 開発者向けのバッファ可視化(Hi-Z/Meshlet/RT 検証等)はここに入れない — それはグローバル CVar
-	* r.DebugView(DebugViewMode)の領分で、非 0 のときは ViewMode より優先される(デバッグが勝つ)。
+	* view の表示モード(表示の真実は **per-view** の RenderViewSettings.viewMode ただ一つ)。
+	* 先頭はユーザー向けの curated セット、Depth 以降は開発者向けのバッファ可視化
+	* (旧グローバル CVar r.DebugView = DebugViewMode をここへ統合した。グローバル系統は廃止済みで、
+	* メインビューポートは viewport.viewmode、プレビュー窓は preview.viewmode がこれを書く)。
 	*/
 	enum class ViewMode : uint8_t
 	{
 		Lit = 0,
-		Unlit,       // 未実装(ライティングバイパスが必要。実装まで Lit として描く)
-		BaseColor,
-		WorldNormal,
-		Roughness,
-		Metallic,
-		Wireframe,   // 未実装(fillmode 切替パスが必要。実装まで Lit として描く)
+		Unlit,       // 1: 未実装(ライティングバイパスが必要。実装まで Lit として描く)
+		BaseColor,   // 2
+		WorldNormal, // 3
+		Roughness,   // 4
+		Metallic,    // 5
+		Wireframe,   // 6: 未実装(fillmode 切替パスが必要。実装まで Lit として描く)
+
+		// ---- ここから開発者向けバッファ可視化(旧 DebugViewMode の統合分) ----
+		Depth,               // 7: 線形化深度
+		Ssao,                // 8: SSAO AO term
+		SceneColorHdr,       // 9: HDR シーンカラー(トーンマップ前)
+		RtAlbedo,            // 10: カメラレイの RayQuery(TLAS/シェーディングテーブル検証)
+		RtNormal,            // 11: レイヒットの幾何法線
+		RtInstance,          // 12: エントリ index の色分け(インスタンス/ジオメトリ境界)
+		AmbientSh,           // 13: 現在の拡散アンビエント SH(gi.bakeprobe 前後の比較)
+		Hzb,                 // 14: 深度ピラミッド(Hi-Z)。GPU オクルージョンカリングの土台の確認用
+		Meshlet,             // 15: VisBuffer のメッシュレット分割(要 r.VisBuffer 1)
+		PipelineAttribution, // 16: 経路色分け(緑=VisBuffer/メッシュレット 赤=レガシー)
+
+		Count
 	};
 
 	enum class ExposureMode : uint8_t

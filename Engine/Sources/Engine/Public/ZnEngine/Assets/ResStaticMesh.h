@@ -39,7 +39,7 @@ namespace zen
 		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
 
 		/** cooked `.znasset` のバイト列を読み view を開く(device 非依存・要素コピー無し)。 */
-		ZNENGINE_API bool Serialize(const ResourceLoadContext& ctx) override;
+		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;
 
 		/** cooked データへの view(未ロード/復号失敗は null)。GPU 化は renderer 側 RenderMeshSystem(ブリッジ経由)が行う。 */
 		ZNENGINE_API [[nodiscard]] const RenderMeshView* MeshData() const noexcept;

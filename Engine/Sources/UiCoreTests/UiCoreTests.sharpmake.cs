@@ -21,6 +21,7 @@ namespace Zen
             conf.AddPrivateDependency<CoreProject>(target);
             conf.AddPrivateDependency<UiCoreProject>(target);
             conf.AddPrivateDependency<GoogleTestProject>(target);
+            conf.AddPrivateDependency<TestingProject>(target); // ZenTestPCH.h
             conf.Options.Add(Sharpmake.Options.Vc.Compiler.JumboBuild.Disable);
         }
     }

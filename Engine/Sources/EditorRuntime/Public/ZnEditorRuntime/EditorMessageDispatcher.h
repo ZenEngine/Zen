@@ -31,13 +31,12 @@ namespace zen
 			_handlers.insert_or_assign(ProductTraits<T>::kTypeKey,
 				Handler{ [handler = std::forward<TFunc>(handler)](const Span<const std::byte> payload)
 				{
-					const std::optional<ProductBlobView> view{
-						ProductBlobView::Open<T>(payload, ProductTraits<T>::kVersion) };
+					const std::optional<ProductView<T>> view{ ProductView<T>::Open(payload) };
 					if (!view)
 					{
-						return false; // version 不一致 / 破損 = 破棄(呼び出し側がログする)
+						return false; // version 不一致 / 未整列 / 破損 = 破棄(呼び出し側がログする)
 					}
-					handler(view->Root<T>(), *view);
+					handler(view->Root(), *view);
 					return true;
 				} });
 		}

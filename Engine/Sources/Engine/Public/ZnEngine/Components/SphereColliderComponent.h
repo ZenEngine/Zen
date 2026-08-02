@@ -10,7 +10,7 @@ namespace zen
 		ZEN_REFLECT_BODY()
 	public:
 		[[nodiscard]] float GetRadius() const noexcept { return _radius; }
-		void SetRadius(float radius) noexcept { _radius = radius; }
+		void SetRadius(float radius) noexcept { _radius = radius; MarkChanged(); }
 
 	private:
 		ZNPROPERTY()

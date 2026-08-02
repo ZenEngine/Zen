@@ -12,7 +12,7 @@
             <StackPanel>
                 <TextBlock Text="Editor Settings" FontSize="16" FontWeight="Bold"
                            Foreground="{DynamicResource ZenTextBrush}" />
-                <TextBlock x:Name="Subtitle" FontSize="11" Margin="0,2,0,0"
+                <TextBlock Text="{Binding Subtitle}" FontSize="11" Margin="0,2,0,0"
                            Foreground="{DynamicResource ZenTextDimBrush}" />
             </StackPanel>
         </Border>
@@ -25,9 +25,17 @@
         </Border>
 
         <!-- 左: 設定ページ一覧(ISettingsUIProvider 実装ごと)。右: 選択ページの PropertyGrid。 -->
-        <ListBox x:Name="PageList" DockPanel.Dock="Left" Width="160"
+        <ListBox DockPanel.Dock="Left" Width="160"
+                 ItemsSource="{Binding Pages}"
+                 SelectedIndex="{Binding SelectedIndex, Mode=TwoWay}"
                  Background="{DynamicResource ZenBgToolbarBrush}"
-                 BorderBrush="{DynamicResource ZenBorderDarkBrush}" BorderThickness="0,0,1,0" />
+                 BorderBrush="{DynamicResource ZenBorderDarkBrush}" BorderThickness="0,0,1,0">
+            <ListBox.ItemTemplate>
+                <DataTemplate>
+                    <TextBlock Text="{Binding Title}" />
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
 
         <!-- DetailPanel を code-behind で埋め込む。 -->
         <ContentControl x:Name="DetailHost" />

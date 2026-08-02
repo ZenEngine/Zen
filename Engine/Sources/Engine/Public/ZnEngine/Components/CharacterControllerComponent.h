@@ -27,6 +27,7 @@ namespace zen
 		{
 			_radius = radius;
 			_halfHeight = halfHeight;
+			MarkChanged();
 		}
 
 	private:

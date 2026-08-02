@@ -5,9 +5,10 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Text;
 using ZenEditor.Core.Assets;
+using ZenEditor.Mathematics;
+using Wire = ZenEditor.Core.Serialization.ZtfsWire;
 
 namespace ZenEditor.Core.Serialization
 {
@@ -28,40 +29,17 @@ namespace ZenEditor.Core.Serialization
     /// - 参照(<see cref="AssetId"/> / <see cref="AssetId{T}"/>)は専用 wire 種別 AssetRef —
     ///   不透明ブロブ(Bytes)と型で区別されるため、スキャナはヒューリスティクス無しで依存を収集できる
     ///
-    /// wire 形式:
-    ///   stream := magic(u32 'ZTFS') version(u16 = 2) record
+    /// wire 形式(ビット契約の単一実装 = <see cref="ZtfsWireFormat"/>。record の並び順だけ本クラスの責務):
     ///   record := field*(フィールド名の ordinal 昇順 = 決定性。"$type" は '$' が英字より小さく自然に先頭)
-    ///   field  := [nameLen: varint][name: UTF-8][wireType: u8][length: varint][value bytes]
-    /// 全フィールドが長さ前置なので、未知フィールドは wireType を解釈せずに保持/skip できる。
-    /// リネームは wire 破壊(読み互換なし・fail-loud)。読みは厳格: 長さ不整合・不正 UTF-8 名・
-    /// 同名重複・未知 "$type" はすべて <see cref="InvalidDataException"/>。
+    /// 全フィールドが長さ前置なので、未知フィールドは wireType を解釈せずに skip できる。
+    /// 未知フィールドは**破棄**(警告付き・再保存で消える)— 保持はしない。移行は宣言で行う:
+    /// リネームは <see cref="ZnPropertyAliasAttribute"/>(プロパティ)/ <see cref="ZnClassAliasAttribute"/>
+    /// ("$type")で読み互換の移行窓を張り、再保存(zen resave-assets)後に属性を外す。
+    /// 読みは厳格: 長さ不整合・不正 UTF-8 名・同名重複・未知 "$type" はすべて <see cref="InvalidDataException"/>。
     /// </summary>
     public sealed class FieldTaggedSerializer
     {
-        private const uint Magic = 0x5346545Au; // 'ZTFS'
-        private const ushort Version = 2;
         private const string TypeFieldName = "$type"; // 多相判別子(C# 識別子は '$' で始められない=衝突しない)
-
-        /// <summary>ZTFS v2 の document ヘッダを書く(StructValueTaggedCodec 等の別入力モデルと共有)。</summary>
-        internal static void WriteDocumentHeader(BinaryWriter writer)
-        {
-            writer.Write(Magic);
-            writer.Write(Version);
-        }
-
-        /// <summary>ZTFS v2 の document ヘッダを検証して読む(magic/version 不一致は InvalidDataException)。</summary>
-        internal static void ReadDocumentHeader(BinaryReader reader)
-        {
-            if (reader.BaseStream.Length < 6 || reader.ReadUInt32() != Magic)
-            {
-                throw new InvalidDataException("Invalid field-tagged stream.");
-            }
-            ushort version = reader.ReadUInt16();
-            if (version != Version)
-            {
-                throw new InvalidDataException($"Unsupported field-tagged version: {version}(v{Version} のみ)");
-            }
-        }
 
         public byte[] Serialize<T>(T value, T? baseline = default, FieldTaggedSerializerOptions? options = null)
             where T : notnull =>
@@ -71,30 +49,14 @@ namespace ZenEditor.Core.Serialization
         public byte[] SerializeRuntime(object value, FieldTaggedSerializerOptions? options = null) =>
             SerializeCore(value, value.GetType(), baseline: null, options);
 
-        public T Deserialize<T>(ReadOnlySpan<byte> bytes, T? target = default)
+        public T Deserialize<T>(ReadOnlySpan<byte> bytes, T? target = default, DeserializeContext context = default)
             where T : notnull =>
-            (T)DeserializeCore(bytes, typeof(T), target);
+            (T)DeserializeCore(bytes, typeof(T), target, context);
 
         /// <summary>型を実行時に指定して復元する(ヘッダの型 ID から逆引きした Type で読みたい時)。</summary>
-        public object DeserializeRuntime(ReadOnlySpan<byte> bytes, Type type, object? target = null) =>
-            DeserializeCore(bytes, type, target);
-
-        // ===== wire type =====
-
-        internal enum Wire : byte
-        {
-            Null = 0,
-            Bool = 1,
-            VarIntSigned = 2,   // zigzag(符号付き整数・enum)
-            VarIntUnsigned = 3,
-            Fixed32 = 4,        // float
-            Fixed64 = 5,        // double
-            String = 6,         // UTF-8(長さは field length が兼ねる)
-            Struct = 7,         // ネスト record(多相なら先頭に "$type")
-            Array = 8,          // [count: varint] { [wireType u8][length varint][bytes] }*
-            Bytes = 9,          // 真に不透明なバイト列(byte[] / adapter 符号化の外部型)。参照はここに置かない
-            AssetRef = 10,      // アセット参照(16B = Low u64 + High u64 LE)。AssetId / AssetId<T>
-        }
+        public object DeserializeRuntime(
+            ReadOnlySpan<byte> bytes, Type type, object? target = null, DeserializeContext context = default) =>
+            DeserializeCore(bytes, type, target, context);
 
         // ===== 外部型 adapter(不透明ブロブ専用) =====
 
@@ -175,7 +137,20 @@ namespace ZenEditor.Core.Serialization
                                 $"{existing.FullName} / {type.FullName}");
                         }
                         set.ByName[name] = type;
-                        set.ByType[type] = name;
+                        set.ByType[type] = name; // 書き込みは常に現行 schema name
+
+                        // schema name リネームの移行窓([ZnClassAlias])。読み専用の別名として登録。
+                        foreach (var alias in type.GetCustomAttributes<ZnClassAliasAttribute>())
+                        {
+                            if (set.ByName.TryGetValue(alias.FormerSchemaName, out Type? aliasOwner)
+                                && aliasOwner != type)
+                            {
+                                throw new InvalidOperationException(
+                                    $"{baseT.FullName} の schema alias '{alias.FormerSchemaName}' が他の型と衝突しています: " +
+                                    $"{aliasOwner.FullName} / {type.FullName}");
+                            }
+                            set.ByName[alias.FormerSchemaName] = type;
+                        }
                     }
                 }
                 return set;
@@ -201,24 +176,11 @@ namespace ZenEditor.Core.Serialization
                     $"{baseType.FullName}: 未知の schema type name '{schemaName}'(該当する [ZnClass] 型がロードされていません)。");
         }
 
-        // ===== 未知フィールドの保持(型を汚さないサイドテーブル) =====
-
-        private sealed class UnknownFieldBag
-        {
-            public readonly List<(string Name, byte Wire, byte[] Bytes)> Fields = new();
-        }
-
-        private static readonly ConditionalWeakTable<object, UnknownFieldBag> UnknownFields = new();
-
-        /// <summary>保持中の未知フィールド数(テスト/診断用)。</summary>
-        public static int UnknownFieldCount(object instance) =>
-            UnknownFields.TryGetValue(instance, out UnknownFieldBag? bag) ? bag.Fields.Count : 0;
-
         // ===== スキーマ(型 → 名前順のメンバ表。[ZnProperty] オプトイン) =====
         // internal: AssetDependencyVisitor が同じメンバ規約(=wire に載る面)で参照を列挙するために共有する。
 
         internal sealed record Member(string Name, Type Type,
-            Func<object, object?> Get, Action<object, object?> Set);
+            Func<object, object?> Get, Action<object, object?> Set, string[] Aliases, bool LegacyReadOnly);
 
         private static readonly ConcurrentDictionary<Type, Member[]> MemberCache = new();
 
@@ -227,13 +189,16 @@ namespace ZenEditor.Core.Serialization
             var members = new List<Member>();
             foreach (PropertyInfo property in t.GetProperties(BindingFlags.Public | BindingFlags.Instance))
             {
-                if (!property.CanRead || !property.CanWrite || IsBulk(property)
-                    || property.GetCustomAttribute<ZnPropertyAttribute>() == null)
+                var znProperty = property.GetCustomAttribute<ZnPropertyAttribute>();
+                if (!property.CanRead || !property.CanWrite || IsBulk(property) || znProperty == null)
                 {
                     continue; // オプトイン: [ZnProperty] の無いプロパティは wire に載らない
                 }
+                string[] aliases = property.GetCustomAttributes<ZnPropertyAliasAttribute>()
+                    .Select(a => a.FormerName).Distinct(StringComparer.Ordinal).ToArray();
                 members.Add(new Member(property.Name, property.PropertyType,
-                    property.GetValue, (obj, v) => property.SetValue(obj, v)));
+                    property.GetValue, (obj, v) => property.SetValue(obj, v), aliases,
+                    znProperty.LegacyReadOnly));
             }
 
             var duplicate = members.GroupBy(m => m.Name, StringComparer.Ordinal).FirstOrDefault(g => g.Count() > 1);
@@ -242,7 +207,44 @@ namespace ZenEditor.Core.Serialization
                 throw new InvalidOperationException(
                     $"{t.FullName} でプロパティ名 '{duplicate.Key}' が重複しています(new 隠蔽等)。wire キーは名前なので一意が必須です。");
             }
+
+            // alias の衝突検証(宣言ミスは初回使用時に fail-loud): 現行名との衝突・複数メンバでの共有を拒否。
+            var names = members.Select(m => m.Name).ToHashSet(StringComparer.Ordinal);
+            var seenAliases = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (Member member in members)
+            {
+                foreach (string alias in member.Aliases)
+                {
+                    if (names.Contains(alias))
+                    {
+                        throw new InvalidOperationException(
+                            $"{t.FullName}.{member.Name} の alias '{alias}' が現行プロパティ名と衝突しています。");
+                    }
+                    if (seenAliases.TryGetValue(alias, out string? owner) && owner != member.Name)
+                    {
+                        throw new InvalidOperationException(
+                            $"{t.FullName} で alias '{alias}' が複数プロパティ({owner} / {member.Name})に貼られています。");
+                    }
+                    seenAliases[alias] = member.Name;
+                }
+            }
             return members.OrderBy(m => m.Name, StringComparer.Ordinal).ToArray(); // 決定性: 常に名前 ordinal 昇順
+        });
+
+        /// <summary>旧 wire 名 → メンバ(alias 読み互換)。alias の無い型は null(辞書を作らない)。</summary>
+        private static readonly ConcurrentDictionary<Type, Dictionary<string, Member>?> AliasCache = new();
+
+        private static Dictionary<string, Member>? GetAliasMap(Type type) => AliasCache.GetOrAdd(type, static t =>
+        {
+            Dictionary<string, Member>? map = null;
+            foreach (Member member in GetMembers(t))
+            {
+                foreach (string alias in member.Aliases)
+                {
+                    (map ??= new Dictionary<string, Member>(StringComparer.Ordinal))[alias] = member;
+                }
+            }
+            return map;
         });
 
         // bulk(AssetBulkData)は常に別経路で保存するので payload からは外す(従来規約)。
@@ -258,14 +260,13 @@ namespace ZenEditor.Core.Serialization
 
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8);
-            writer.Write(Magic);
-            writer.Write(Version);
+            ZtfsWireFormat.WriteDocumentHeader(writer);
 
             // トップレベル多相: root record も同じ規約("$type" を先頭に書き、実行時型で record)。
             if (IsPolymorphicBase(declaredType))
             {
                 Type runtime = value.GetType();
-                WriteField(writer, TypeFieldName, Wire.String,
+                ZtfsWireFormat.WriteField(writer, TypeFieldName, Wire.String,
                     Encoding.UTF8.GetBytes(SchemaNameOf(declaredType, runtime)));
                 WriteRecord(writer, value, baseline?.GetType() == runtime ? baseline : CreateDefault(runtime),
                     runtime, options);
@@ -279,24 +280,17 @@ namespace ZenEditor.Core.Serialization
             return stream.ToArray();
         }
 
-        internal static void WriteField(BinaryWriter writer, string name, Wire wire, byte[] bytes)
-        {
-            byte[] nameBytes = Encoding.UTF8.GetBytes(name);
-            writer.Write7BitEncodedInt(nameBytes.Length);
-            writer.Write(nameBytes);
-            writer.Write((byte)wire);
-            writer.Write7BitEncodedInt(bytes.Length);
-            writer.Write(bytes);
-        }
-
         private static void WriteRecord(
             BinaryWriter writer, object value, object? baseline, Type declaredType,
             FieldTaggedSerializerOptions options)
         {
-            // 既知フィールド + 保持中の未知フィールドを名前でマージして書く(衝突は既知が勝つ)。
             var known = new List<(string Name, byte Wire, byte[] Bytes)>();
             foreach (Member member in GetMembers(declaredType))
             {
+                if (member.LegacyReadOnly)
+                {
+                    continue; // レガシー受け(型変更の移行用)は読み専用 — 書きには出さない
+                }
                 object? current = member.Get(value);
                 object? baseValue = baseline != null ? member.Get(baseline) : CreateDefault(member.Type);
                 if (options.OmitDefaultValues && DeepEquals(current, baseValue, member.Type))
@@ -307,16 +301,9 @@ namespace ZenEditor.Core.Serialization
                 known.Add((member.Name, (byte)wire, bytes));
             }
 
-            IEnumerable<(string Name, byte Wire, byte[] Bytes)> merged = known;
-            if (UnknownFields.TryGetValue(value, out UnknownFieldBag? bag) && bag.Fields.Count > 0)
+            foreach ((string name, byte wire, byte[] bytes) in known.OrderBy(f => f.Name, StringComparer.Ordinal))
             {
-                var knownNames = known.Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
-                merged = known.Concat(bag.Fields.Where(f => !knownNames.Contains(f.Name)));
-            }
-
-            foreach ((string name, byte wire, byte[] bytes) in merged.OrderBy(f => f.Name, StringComparer.Ordinal))
-            {
-                WriteField(writer, name, (Wire)wire, bytes);
+                ZtfsWireFormat.WriteField(writer, name, (Wire)wire, bytes);
             }
         }
 
@@ -337,6 +324,16 @@ namespace ZenEditor.Core.Serialization
                 return (Wire.AssetRef, bytes);
             }
             if (type == typeof(byte[])) { return (Wire.Bytes, (byte[])value); } // 不透明ブロブ(拡張データ等)
+
+            // ===== first-class 数学型 / Guid(専用 wire タグ。adapter 不要・C++ が型として読める)=====
+            if (type == typeof(Guid)) { return (Wire.Guid, ((Guid)value).ToByteArray(bigEndian: true)); } // RFC 4122
+            if (type == typeof(Vector2)) { var v = (Vector2)value; return (Wire.Float2, FloatBytes(v.X, v.Y)); }
+            if (type == typeof(Vector3)) { var v = (Vector3)value; return (Wire.Float3, FloatBytes(v.X, v.Y, v.Z)); }
+            if (type == typeof(Vector4)) { var v = (Vector4)value; return (Wire.Float4, FloatBytes(v.X, v.Y, v.Z, v.W)); }
+            if (type == typeof(Quaternion)) { var v = (Quaternion)value; return (Wire.Float4, FloatBytes(v.X, v.Y, v.Z, v.W)); }
+            if (type == typeof(LinearColor)) { var v = (LinearColor)value; return (Wire.Float4, FloatBytes(v.R, v.G, v.B, v.A)); }
+            if (type == typeof(Color)) { var v = (Color)value; return (Wire.Color32, new[] { v.R, v.G, v.B, v.A }); }
+
             if (Adapters.TryGetValue(type, out IFieldWireAdapter? adapter))
             {
                 return (Wire.Bytes, adapter.Encode(value));
@@ -344,10 +341,10 @@ namespace ZenEditor.Core.Serialization
             if (type == typeof(bool)) { w.Write((bool)value); return Finish(Wire.Bool); }
             if (type.IsEnum || IsSignedIntegral(type))
             {
-                WriteZigZag(w, Convert.ToInt64(value));
+                ZtfsWireFormat.WriteZigZag(w, Convert.ToInt64(value));
                 return Finish(Wire.VarIntSigned);
             }
-            if (IsUnsignedIntegral(type)) { WriteVarULong(w, Convert.ToUInt64(value)); return Finish(Wire.VarIntUnsigned); }
+            if (IsUnsignedIntegral(type)) { ZtfsWireFormat.WriteVarULong(w, Convert.ToUInt64(value)); return Finish(Wire.VarIntUnsigned); }
             if (type == typeof(float)) { w.Write((float)value); return Finish(Wire.Fixed32); }
             if (type == typeof(double)) { w.Write((double)value); return Finish(Wire.Fixed64); }
             if (type == typeof(string)) { w.Write(Encoding.UTF8.GetBytes((string)value)); return Finish(Wire.String); }
@@ -355,13 +352,11 @@ namespace ZenEditor.Core.Serialization
             if (TryGetElementType(type, out Type? elementType) && elementType != null && value is IEnumerable enumerable)
             {
                 object?[] items = enumerable.Cast<object?>().ToArray();
-                w.Write7BitEncodedInt(items.Length);
+                ZtfsWireFormat.WriteArrayCount(w, items.Length);
                 foreach (object? item in items)
                 {
                     (Wire itemWire, byte[] itemBytes) = EncodeValue(item, elementType, options);
-                    w.Write((byte)itemWire);
-                    w.Write7BitEncodedInt(itemBytes.Length);
-                    w.Write(itemBytes);
+                    ZtfsWireFormat.WriteArrayItem(w, itemWire, itemBytes);
                 }
                 return Finish(Wire.Array);
             }
@@ -370,7 +365,7 @@ namespace ZenEditor.Core.Serialization
             if (IsPolymorphicBase(type))
             {
                 Type runtime = value.GetType();
-                WriteField(w, TypeFieldName, Wire.String, Encoding.UTF8.GetBytes(SchemaNameOf(type, runtime)));
+                ZtfsWireFormat.WriteField(w, TypeFieldName, Wire.String, Encoding.UTF8.GetBytes(SchemaNameOf(type, runtime)));
                 WriteRecord(w, value, CreateDefault(runtime), runtime, options);
             }
             else
@@ -388,26 +383,19 @@ namespace ZenEditor.Core.Serialization
 
         // ===== deserialize(厳格・全 fail-loud) =====
 
-        private object DeserializeCore(ReadOnlySpan<byte> bytes, Type type, object? target)
+        private object DeserializeCore(
+            ReadOnlySpan<byte> bytes, Type type, object? target, DeserializeContext context)
         {
             using var stream = new MemoryStream(bytes.ToArray());
             using var reader = new BinaryReader(stream, Encoding.UTF8);
-            if (stream.Length < 6 || reader.ReadUInt32() != Magic)
-            {
-                throw new InvalidDataException("Invalid field-tagged stream.");
-            }
-            ushort version = reader.ReadUInt16();
-            if (version != Version)
-            {
-                throw new InvalidDataException($"Unsupported field-tagged version: {version}(v{Version} のみ)");
-            }
+            ZtfsWireFormat.ReadDocumentHeader(reader);
 
             // トップレベル多相: 先頭の "$type" で実行時型を解決してから読む。
             Type actual = type;
             HashSet<string>? seen = null;
             if (IsPolymorphicBase(type))
             {
-                (string name, Wire wire, byte[] valueBytes) = ReadFieldStrict(reader, stream.Length);
+                (string name, Wire wire, byte[] valueBytes) = ZtfsWireFormat.ReadFieldStrict(reader, stream.Length);
                 if (name != TypeFieldName || wire != Wire.String)
                 {
                     throw new InvalidDataException($"{type.FullName}: 多相判別子 \"$type\" がありません。");
@@ -418,70 +406,45 @@ namespace ZenEditor.Core.Serialization
 
             object instance = (target != null && target.GetType() == actual ? target : CreateDefault(actual))
                 ?? throw new InvalidOperationException($"Could not create {actual.FullName}.");
-            ReadRecordInto(reader, stream.Length, instance, actual, seen);
+            ReadRecordInto(reader, stream.Length, instance, actual, context, seen);
+            (instance as IPostDeserialize)?.OnAfterDeserialize(context);
             return instance;
         }
 
-        /// <summary>1 フィールドを厳格に読む(長さ検証・不正 UTF-8 名拒否)。</summary>
-        internal static (string Name, Wire Wire, byte[] Bytes) ReadFieldStrict(BinaryReader reader, long endPosition)
-        {
-            int nameLength = reader.Read7BitEncodedInt();
-            if (nameLength < 0 || nameLength > endPosition - reader.BaseStream.Position)
-            {
-                throw new InvalidDataException($"フィールド名長が不正です: {nameLength}");
-            }
-            byte[] nameBytes = reader.ReadBytes(nameLength);
-            if (nameBytes.Length != nameLength)
-            {
-                throw new InvalidDataException("ストリームが途中で切れています(フィールド名)。");
-            }
-            string name;
-            try
-            {
-                name = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
-                    .GetString(nameBytes);
-            }
-            catch (DecoderFallbackException e)
-            {
-                throw new InvalidDataException("フィールド名が不正な UTF-8 です。", e);
-            }
-
-            var wire = (Wire)reader.ReadByte();
-            int length = reader.Read7BitEncodedInt();
-            if (length < 0 || length > endPosition - reader.BaseStream.Position)
-            {
-                throw new InvalidDataException($"フィールド '{name}' の値長が不正です: {length}");
-            }
-            byte[] valueBytes = reader.ReadBytes(length);
-            if (valueBytes.Length != length)
-            {
-                throw new InvalidDataException($"ストリームが途中で切れています(フィールド '{name}')。");
-            }
-            return (name, wire, valueBytes);
-        }
-
         private static void ReadRecordInto(
-            BinaryReader reader, long endPosition, object target, Type declaredType, HashSet<string>? seen = null)
+            BinaryReader reader, long endPosition, object target, Type declaredType,
+            DeserializeContext context, HashSet<string>? seen = null)
         {
             Member[] members = GetMembers(declaredType);
             seen ??= new HashSet<string>(StringComparer.Ordinal);
             while (reader.BaseStream.Position < endPosition)
             {
-                (string name, Wire wire, byte[] valueBytes) = ReadFieldStrict(reader, endPosition);
+                (string name, Wire wire, byte[] valueBytes) = ZtfsWireFormat.ReadFieldStrict(reader, endPosition);
                 if (!seen.Add(name))
                 {
                     throw new InvalidDataException($"{declaredType.FullName}: フィールド '{name}' が重複しています。");
                 }
 
                 Member? member = FindMember(members, name);
+                if (member == null && GetAliasMap(declaredType) is { } aliases
+                    && aliases.TryGetValue(name, out Member? aliased))
+                {
+                    member = aliased; // リネーム移行窓([ZnPropertyAlias])。書き込みは常に現行名
+                }
                 if (member == null)
                 {
-                    // 未知フィールドは skip **かつ保持**(再保存で失わない = 前方互換の実体)。
-                    UnknownFields.GetOrCreateValue(target).Fields.Add((name, (byte)wire, valueBytes));
+                    // 未知フィールドは**破棄**(再保存で消える)。移行は保持でなく宣言で行う方針:
+                    // リネーム=[ZnPropertyAlias] / 型変更=LegacyReadOnly+IPostDeserialize / 掃除=resave-assets。
+                    // (旧: ConditionalWeakTable で保持していたが、clone/undo で静かに消える半端な保証だった。)
+                    // 破棄は警告する — 定常的に出るなら削除残骸か alias 漏れ = データが消えるシグナル。
+                    SerializationDiagnostics.WarnOnce(
+                        $"unknown-field:{declaredType.FullName}:{name}",
+                        $"[ZTFS] 未知フィールド {declaredType.Name}.{name} を破棄しました" +
+                        $"(再保存で失われます。リネームなら [ZnPropertyAlias]、残骸なら resave-assets で掃除)。");
                     continue;
                 }
                 // 既知プロパティの型不一致・setter 失敗も fail-loud(catch しない。互換不要方針)。
-                member.Set(target, DecodeValue(wire, valueBytes, member.Type, member.Get(target)));
+                member.Set(target, DecodeValue(wire, valueBytes, member.Type, member.Get(target), context));
             }
         }
 
@@ -500,7 +463,8 @@ namespace ZenEditor.Core.Serialization
             return null;
         }
 
-        private static object? DecodeValue(Wire wire, byte[] bytes, Type declaredType, object? current)
+        private static object? DecodeValue(
+            Wire wire, byte[] bytes, Type declaredType, object? current, DeserializeContext context)
         {
             Type type = Nullable.GetUnderlyingType(declaredType) ?? declaredType;
             using var ms = new MemoryStream(bytes);
@@ -511,20 +475,34 @@ namespace ZenEditor.Core.Serialization
                 case Wire.Bool: return r.ReadBoolean();
                 case Wire.VarIntSigned:
                 {
-                    long value = ReadZigZag(r);
-                    return type.IsEnum ? Enum.ToObject(type, value) : Convert.ChangeType(value, type);
+                    long value = ZtfsWireFormat.ReadZigZag(r);
+                    if (type.IsEnum) { return Enum.ToObject(type, value); }
+                    if (!IsSignedIntegral(type) && !IsUnsignedIntegral(type))
+                    {
+                        throw new InvalidDataException($"{type.FullName} は整数 wire(VarIntSigned)の対象型ではありません。");
+                    }
+                    return ChangeIntegral(value, type);
                 }
-                case Wire.VarIntUnsigned: return Convert.ChangeType(ReadVarULong(r), type);
+                case Wire.VarIntUnsigned:
+                {
+                    ulong value = ZtfsWireFormat.ReadVarULong(r);
+                    if (type.IsEnum) { return Enum.ToObject(type, unchecked((long)value)); }
+                    if (!IsSignedIntegral(type) && !IsUnsignedIntegral(type))
+                    {
+                        throw new InvalidDataException($"{type.FullName} は整数 wire(VarIntUnsigned)の対象型ではありません。");
+                    }
+                    return ChangeIntegral(value, type);
+                }
+                // writer は float=Fixed32 / double=Fixed64 しか出さない。逆組合せは破損=fail-loud
+                // (旧: 暗黙変換で受けていたが、破損を精度落ちで隠すだけの死んだ寛容だった)。
                 case Wire.Fixed32:
-                {
-                    float value = r.ReadSingle();
-                    return type == typeof(double) ? (object)(double)value : value;
-                }
+                    return type == typeof(float)
+                        ? r.ReadSingle()
+                        : throw new InvalidDataException($"{type.FullName} に Fixed32(float)が来ました。");
                 case Wire.Fixed64:
-                {
-                    double value = r.ReadDouble();
-                    return type == typeof(float) ? (object)(float)value : value;
-                }
+                    return type == typeof(double)
+                        ? r.ReadDouble()
+                        : throw new InvalidDataException($"{type.FullName} に Fixed64(double)が来ました。");
                 case Wire.String: return Encoding.UTF8.GetString(bytes);
                 case Wire.AssetRef:
                 {
@@ -539,20 +517,65 @@ namespace ZenEditor.Core.Serialization
                     var id = new AssetId(BitConverter.ToUInt64(bytes, 0), BitConverter.ToUInt64(bytes, 8));
                     return MakeAssetRef(type, id);
                 }
+                case Wire.Guid:
+                {
+                    if (bytes.Length != 16 || type != typeof(Guid))
+                    {
+                        throw new InvalidDataException(
+                            $"Guid wire が不正です(型 {type.FullName} / {bytes.Length} バイト)。");
+                    }
+                    return new Guid(bytes, bigEndian: true);
+                }
+                case Wire.Float2:
+                {
+                    RequireSize(bytes, 8, type, typeof(Vector2));
+                    return new Vector2(F32(bytes, 0), F32(bytes, 4));
+                }
+                case Wire.Float3:
+                {
+                    RequireSize(bytes, 12, type, typeof(Vector3));
+                    return new Vector3(F32(bytes, 0), F32(bytes, 4), F32(bytes, 8));
+                }
+                case Wire.Float4:
+                {
+                    RequireSize(bytes, 16, type, typeof(Vector4), typeof(Quaternion), typeof(LinearColor));
+                    if (type == typeof(Quaternion)) { return new Quaternion(F32(bytes, 0), F32(bytes, 4), F32(bytes, 8), F32(bytes, 12)); }
+                    if (type == typeof(LinearColor)) { return new LinearColor(F32(bytes, 0), F32(bytes, 4), F32(bytes, 8), F32(bytes, 12)); }
+                    return new Vector4(F32(bytes, 0), F32(bytes, 4), F32(bytes, 8), F32(bytes, 12));
+                }
+                case Wire.Color32:
+                {
+                    RequireSize(bytes, 4, type, typeof(Color));
+                    return new Color(bytes[0], bytes[1], bytes[2], bytes[3]);
+                }
                 case Wire.Bytes:
                     if (type == typeof(byte[])) { return bytes; }
+                    // 旧形式の互換読み: first-class 化(Wire.Guid / Wire.Float4)以前のファイルは
+                    // Guid / LinearColor(adapter)を Wire.Bytes で書いている。再保存で新タグに移行する。
+                    if (type == typeof(Guid))
+                    {
+                        if (bytes.Length != 16)
+                        {
+                            throw new InvalidDataException($"Guid は 16 バイト固定です(実際: {bytes.Length})。");
+                        }
+                        return new Guid(bytes, bigEndian: true);
+                    }
+                    if (type == typeof(LinearColor) && bytes.Length == 16)
+                    {
+                        return new LinearColor(F32(bytes, 0), F32(bytes, 4), F32(bytes, 8), F32(bytes, 12));
+                    }
                     return Adapters.TryGetValue(type, out IFieldWireAdapter? adapter)
                         ? adapter.Decode(bytes)
                         : throw new InvalidDataException(
                             $"{type.FullName} の wire adapter が未登録です(RegisterAdapter が必要)。");
-                case Wire.Array: return DecodeArray(r, bytes.Length, type);
+                case Wire.Array: return DecodeArray(r, bytes.Length, type, context);
                 case Wire.Struct:
                 {
                     Type actual = type;
                     HashSet<string>? seen = null;
                     if (IsPolymorphicBase(type))
                     {
-                        (string name, Wire fieldWire, byte[] nameValue) = ReadFieldStrict(r, bytes.Length);
+                        (string name, Wire fieldWire, byte[] nameValue) = ZtfsWireFormat.ReadFieldStrict(r, bytes.Length);
                         if (name != TypeFieldName || fieldWire != Wire.String)
                         {
                             throw new InvalidDataException($"{type.FullName}: 多相判別子 \"$type\" がありません。");
@@ -562,38 +585,26 @@ namespace ZenEditor.Core.Serialization
                     }
                     object target = (current != null && current.GetType() == actual ? current : CreateDefault(actual))
                         ?? throw new InvalidOperationException($"Could not create {actual.FullName}.");
-                    ReadRecordInto(r, bytes.Length, target, actual, seen);
+                    ReadRecordInto(r, bytes.Length, target, actual, context, seen);
+                    (target as IPostDeserialize)?.OnAfterDeserialize(context);
                     return target;
                 }
                 default: throw new InvalidDataException($"Unknown wire type: {wire}");
             }
         }
 
-        private static object DecodeArray(BinaryReader reader, long endPosition, Type declaredType)
+        private static object DecodeArray(
+            BinaryReader reader, long endPosition, Type declaredType, DeserializeContext context)
         {
             TryGetElementType(declaredType, out Type? elementType);
             elementType ??= typeof(object);
-            int count = reader.Read7BitEncodedInt();
-            if (count < 0)
-            {
-                throw new InvalidDataException($"配列長が不正です: {count}");
-            }
+            int count = ZtfsWireFormat.ReadArrayCount(reader);
             var listType = typeof(List<>).MakeGenericType(elementType);
             var list = (IList)Activator.CreateInstance(listType)!;
             for (int i = 0; i < count; i++)
             {
-                var itemWire = (Wire)reader.ReadByte();
-                int itemLength = reader.Read7BitEncodedInt();
-                if (itemLength < 0 || itemLength > endPosition - reader.BaseStream.Position)
-                {
-                    throw new InvalidDataException($"配列要素の値長が不正です: {itemLength}");
-                }
-                byte[] itemBytes = reader.ReadBytes(itemLength);
-                if (itemBytes.Length != itemLength)
-                {
-                    throw new InvalidDataException("ストリームが途中で切れています(配列要素)。");
-                }
-                list.Add(DecodeValue(itemWire, itemBytes, elementType, null));
+                (Wire itemWire, byte[] itemBytes) = ZtfsWireFormat.ReadArrayItem(reader, endPosition);
+                list.Add(DecodeValue(itemWire, itemBytes, elementType, null, context));
             }
             if (declaredType.IsArray)
             {
@@ -636,25 +647,76 @@ namespace ZenEditor.Core.Serialization
             return true;
         }
 
-        // ===== varint / zigzag =====
+        // ===== first-class 数学型ヘルパ =====
 
-        internal static void WriteVarULong(BinaryWriter w, ulong v) => w.Write7BitEncodedInt64(unchecked((long)v));
-        internal static ulong ReadVarULong(BinaryReader r) => unchecked((ulong)r.Read7BitEncodedInt64());
-        internal static void WriteZigZag(BinaryWriter w, long v) => WriteVarULong(w, (ulong)((v << 1) ^ (v >> 63)));
-        internal static long ReadZigZag(BinaryReader r) { ulong u = ReadVarULong(r); return (long)(u >> 1) ^ -(long)(u & 1); }
+        private static byte[] FloatBytes(params float[] values)
+        {
+            var bytes = new byte[values.Length * 4];
+            for (int i = 0; i < values.Length; i++)
+            {
+                BitConverter.TryWriteBytes(bytes.AsSpan(i * 4, 4), values[i]);
+            }
+            return bytes;
+        }
+
+        private static float F32(byte[] bytes, int offset) => BitConverter.ToSingle(bytes, offset);
+
+        private static void RequireSize(byte[] bytes, int size, Type declared, params Type[] allowed)
+        {
+            if (bytes.Length != size)
+            {
+                throw new InvalidDataException($"数学型 wire は {size} バイト固定です(実際: {bytes.Length})。");
+            }
+            if (Array.IndexOf(allowed, declared) < 0)
+            {
+                throw new InvalidDataException(
+                    $"{declared.FullName} はこの wire タグの対象型ではありません({string.Join("/", allowed.Select(t => t.Name))})。");
+            }
+        }
+
+        private static bool IsFirstClassMathType(Type type) =>
+            type == typeof(Vector2) || type == typeof(Vector3) || type == typeof(Vector4)
+            || type == typeof(Quaternion) || type == typeof(LinearColor) || type == typeof(Color);
 
         // ===== 反射ヘルパ =====
+
+        /// <summary>整数 wire → 宣言整数型(範囲外は破損として InvalidDataException。OverflowException を漏らさない)。</summary>
+        private static object ChangeIntegral(object value, Type type)
+        {
+            try
+            {
+                return Convert.ChangeType(value, type);
+            }
+            catch (OverflowException e)
+            {
+                throw new InvalidDataException($"整数値 {value} は {type.FullName} の範囲外です。", e);
+            }
+        }
 
         private static object? CreateDefault(Type type)
         {
             if (type.IsValueType) { return Activator.CreateInstance(type); }
-            try { return Activator.CreateInstance(type); }
-            catch { return null; }
+            try
+            {
+                return Activator.CreateInstance(type);
+            }
+            catch (MissingMethodException)
+            {
+                return null; // 引数なし ctor が無い = baseline を作れない(全フィールド書き込みへフォールバック)
+            }
+            catch (TargetInvocationException e)
+            {
+                // ctor 本体の例外は型のバグ — 握りつぶすと「baseline 不成立で全フィールド書き込み」や
+                // 原因不明の "Could not create" に化ける。原因を保って fail-loud。
+                throw new InvalidOperationException($"{type.FullName} の ctor が例外を投げました。", e.InnerException ?? e);
+            }
         }
 
         private static bool IsSimple(Type type) =>
             type.IsEnum || type == typeof(bool) || type == typeof(string) || type == typeof(float)
             || type == typeof(double) || IsSignedIntegral(type) || IsUnsignedIntegral(type)
+            || type == typeof(Guid)        // 値等値(既定値=Guid.Empty との差分判定に使う)
+            || IsFirstClassMathType(type)  // record struct の値等値
             || IsAssetRef(type)            // 参照は record struct の値等値
             || Adapters.ContainsKey(type); // adapter 型は Equals で比較(record/struct の値等値前提)
 

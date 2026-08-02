@@ -27,6 +27,12 @@ namespace zen
 		/** 表示する StaticMesh を差し替える(非同期ロードを起こす。requestId は呼び出し側の単調増加値)。 */
 		void ShowMesh(const Guid& meshGuid, uint64_t requestId, bool refocus = true);
 
+		/**
+		* FocusOn の余白倍率(AABB を視錐台へ正確フィットさせた距離 × これ)。
+		* 既定 1.2 = プレビュー窓の余白あり。サムネイルは寄り(1.05)を設定する。
+		*/
+		void SetFocusDistanceScale(const float scale) { _focusDistanceScale = scale; }
+
 		/** 指定アセットを表示中か(再 cook 後のリロード対象判定)。 */
 		[[nodiscard]] bool IsShowing(const Guid& meshGuid) const
 		{
@@ -38,6 +44,13 @@ namespace zen
 		* カメラは動かさない(FocusOn しない)。
 		*/
 		void Refresh();
+
+		/**
+		* 表示物を片付ける(メッシュエンティティ破棄+保留ロード/コリジョンオーバーライドの破棄)。
+		* 窓プールの再利用で**別型**のアセット(Material 球/Prefab)を表示する前に呼ぶ
+		* — 前回のメッシュが残って「開いているもの以外」が映るのを防ぐ。
+		*/
+		void Hide();
 
 		/** 毎フレーム(描画発行前): 保留ロードの完了監視 → 再同期+FocusOn(最新 requestId のみ)。 */
 		void Update(IViewportClient* client);
@@ -62,7 +75,9 @@ namespace zen
 		uint64_t _latestRequestId{ 0 };
 		bool _focusPending{ false };     // ロード完了監視中(名前は歴史的経緯。完了時の FocusOn は下のフラグ)
 		bool _refocusOnReady{ true };    // 完了時にカメラをフレーミングするか(Refresh は false)
+		float _focusDistanceScale{ 1.2f }; // FocusOn 距離 = AABB 正確フィット × これ(SetFocusDistanceScale)
 		uint32_t _retryCountdown{ 0 }; // パス登録が後着したときのロード再試行(Prefetch は冪等)
+		uint32_t _loadStallFrames{ 0 }; // ロード未完の連続フレーム数(しきい値で1回だけ警告)
 
 		// コリジョン表示オーバーライド(未保存の生成結果。Refresh=再 cook 反映で破棄)。
 		bool _collisionOverrideActive{ false };

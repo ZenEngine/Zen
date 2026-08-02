@@ -76,6 +76,16 @@ namespace zen
 		* 切っても絵は破綻しない。
 		*/
 		bool enableSsr{ true };
+
+		/**
+		* グローバルなリファレンス・パストレーサ CVar(r.PathTracer)をこの viewport にも適用するか。
+		* r.PathTracer はグローバルスイッチのため、true のままだと有効化時に RT シーンが Ready な
+		* 全 viewport(アセットプレビュー窓/サムネイル)まで PT 化して混線する。
+		* プレビュー/サムネイルは false にする(viewport 単位の opt-out)。
+		* 表示モード(バッファ可視化含む)にこの種の opt-out は無い — per-view の
+		* RenderViewSettings.viewMode が唯一の真実で、そもそもグローバル系統が存在しない。
+		*/
+		bool applyGlobalPathTracer{ true };
 	};
 
 	/**
@@ -159,7 +169,7 @@ namespace zen
 		void AddSkyAndCloudPasses(FrameContext& ctx);
 		void AddDebugSpherePasses(FrameContext& ctx);        // GI プローブ球 / ライティング参照球(HDR 段)
 		void AddTemporalPasses(FrameContext& ctx);           // TAA + Bloom
-		[[nodiscard]] RGTextureHandle TryAddDebugViewPass(FrameContext& ctx); // 無効 = r.DebugView off
+		[[nodiscard]] RGTextureHandle TryAddDebugViewPass(FrameContext& ctx); // 無効 = 可視化なし(view の ViewMode が通常描画)
 		[[nodiscard]] RGTextureHandle AddOutputPasses(FrameContext& ctx);     // 露出/トーンマップ/FXAA/オーバーレイ
 
 		/**
@@ -203,7 +213,7 @@ namespace zen
 		std::unique_ptr<AutoExposurePass> _autoExposurePass; // 自動露出(r.AutoExposure で切り替え)
 		std::unique_ptr<TonemapPass> _tonemapPass;
 		std::unique_ptr<FxaaPass> _fxaaPass;           // FXAA(r.Fxaa で切り替え。トーンマップ後の LDR へ)
-		std::unique_ptr<DebugViewPass> _debugViewPass; // バッファ可視化(r.DebugView で切り替え)
+		std::unique_ptr<DebugViewPass> _debugViewPass; // バッファ可視化(view の ViewMode で切り替え)
 		std::unique_ptr<HzbPass> _hzbPass;             // 深度ピラミッド(Hi-Z 可視化 + 履歴 Hi-Z 生成。二相時は相1深度から履歴 cur へ 1 本)
 		std::unique_ptr<MeshletCullPass> _meshletCullPass;           // VisBuffer: GPU カリング(LOD 選択込み)
 		std::unique_ptr<VisBufferPass> _visBufferPass;               // VisBuffer: HW ラスタ(R32_UINT + 深度)
@@ -219,5 +229,6 @@ namespace zen
 		std::unique_ptr<EnvironmentBackgroundPass> _environmentBackgroundPass; // HDR 環境マップ背景(SkyLight の equirect ソース設定時)
 		std::unique_ptr<ProbeBakePass> _probeBakePass; // DXR プローブベイク(gi.bakeprobe。SH をアンビエントへ差し替え)
 		std::unique_ptr<PathTracerPass> _pathTracerPass; // リファレンス・パストレーサ(r.PathTracer。DXR 必須)
+		bool _applyGlobalPathTracer{ true }; // r.PathTracer(グローバル)をこの viewport にも適用するか(desc 由来)
 	};
 }

@@ -25,7 +25,7 @@ namespace zen
 	*  - component(Collider/RigidBody)⇄ Jolt 剛体の結線(WorldObserver の RAII 購読 =
 	*    DestroyEntity 直呼びでも剛体がリークしない)
 	*  - 固定タイムステップ(accumulator。Update 位相の tick でゲームロジックの後に実行)
-	*  - Dynamic 剛体の transform 書き戻し + 移動通知(描画 SyncEntity への結線は合成ルート)
+	*  - Dynamic 剛体の transform 書き戻し + 移動通知(描画反映はセッターの MarkChanged → binder flush が自動)
 	*
 	* 結線条件(優先順):
 	*  1. CharacterControllerComponent(剛体系と排他)
@@ -80,8 +80,21 @@ namespace zen
 		*/
 		void Step(float deltaSeconds);
 
-		/** 物理が transform を書いたエンティティの通知(描画 SyncEntity へ結線するのは合成ルート)。 */
+		/**
+		* 物理が transform を書いたエンティティの通知(汎用フック。描画反映は SetLocalTransform の
+		* MarkChanged → binder flush が自動で行うため、描画用途の結線は不要になった)。
+		*/
 		void SetEntityMovedCallback(InplaceFunction<void(EntityId)> callback) { _onEntityMoved = std::move(callback); }
+
+		/**
+		* 各固定ステップの**直前**に呼ばれるフック(引数 = その固定ステップの dt)。
+		*
+		* この添付が持つアキュムレータを、シミュレーション位相の唯一の刻みにするための継ぎ目。
+		* ゲームプレイ(スクリプトの FixedStep)をここへ結線すると、「スクリプト 1 回 → 物理 1 ステップ」
+		* が必ず 1:1 で交互になる。それぞれが独立にアキュムレータを持つと、ヒッチのたびに回数と順序が
+		* ズレて、再現の難しい挙動差になる。結線するのは合成ルート(この層は呼び先を知らない)。
+		*/
+		void SetPreStepCallback(InplaceFunction<void(float)> callback) { _onPreStep = std::move(callback); }
 
 		//--- キャラクター(CharacterControllerComponent で結線されたエンティティ)の操作。
 		//    **意図して最小**: 水平の希望速度 + ジャンプ + 接地状態の読み出しだけ。移動モードの
@@ -152,6 +165,7 @@ namespace zen
 		TickFunction _fixedTick{};
 		float _accumulator{ 0.0f };
 		InplaceFunction<void(EntityId)> _onEntityMoved{};
+		InplaceFunction<void(float)> _onPreStep{}; // 各固定ステップ直前(合成ルートがスクリプトへ結線)
 	};
 
 	/** World の物理添付を引く(**添付済みが前提**の文脈用。未添付は check 失敗)。 */

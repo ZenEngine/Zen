@@ -15,5 +15,11 @@ namespace ZenEditor.UI.Services
 
         /// <summary>再インポート等で内容が変わった id をキャッシュから捨てる(次回再デコード)。</summary>
         void Invalidate(AssetId id);
+
+        /// <summary>
+        /// <see cref="Invalidate"/> の通知(任意スレッド。UI 側でマーシャリングすること)。
+        /// 表示側(ContentBrowser のタイル等)はこれを受けて該当 id のサムネを取り直す。
+        /// </summary>
+        event System.Action<AssetId>? Invalidated;
     }
 }

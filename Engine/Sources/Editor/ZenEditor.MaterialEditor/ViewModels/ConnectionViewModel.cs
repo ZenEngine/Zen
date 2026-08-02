@@ -1,11 +1,12 @@
 using System.Windows.Input;
 using Avalonia.Media;
+using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Material.Model;
 
 namespace ZenEditor.MaterialEditor.ViewModels
 {
     /// <summary>接続の VM。線は <c>Output.Anchor → Input.Anchor</c> を結ぶ。</summary>
-    public sealed class ConnectionViewModel
+    public sealed partial class ConnectionViewModel : ObservableObject
     {
         public ConnectionViewModel(ConnectorViewModel output, ConnectorViewModel input, MaterialConnection model,
             ICommand disconnect, ICommand split)
@@ -23,7 +24,8 @@ namespace ZenEditor.MaterialEditor.ViewModels
         /// <summary>接続先(入力ピンのコネクタ)。</summary>
         public ConnectorViewModel Input { get; }
 
-        public MaterialConnection Model { get; private set; }
+        [ObservableProperty]
+        public partial MaterialConnection Model { get; private set; }
 
         /// <summary>削除→Undo で復帰させる際、張り直したモデル接続に貼り替える。</summary>
         public void RebindModel(MaterialConnection model) => Model = model;

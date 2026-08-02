@@ -48,6 +48,18 @@ namespace zen
 		/** StaticMesh を表示する(非同期ロード → Ready フレームで FocusOn。requestId は単調増加)。 */
 		void ShowStaticMesh(const Guid& meshGuid, uint64_t requestId);
 
+		/**
+		* Prefab をインスタンス化して表示する(cooked はネスト焼き込み済み=複数メッシュ)。
+		* 非同期ロード → Ready フレームで spawn → 参照メッシュ解決後に合成 bounds へ FocusOn。
+		*/
+		void ShowPrefab(const Guid& prefabGuid, uint64_t requestId);
+
+		/**
+		* Material をプレビュー球(手続き生成 UV 球)+ OverrideMaterials[0] で表示する
+		* (サムネイル生成と同じ MaterialPreviewController。マテリアルエディタの埋め込みビューポート用)。
+		*/
+		void ShowMaterial(const Guid& materialGuid, uint64_t requestId);
+
 		/** この viewport の表示モード(ViewportContext::Settings() へ書く)。 */
 		void SetViewMode(ViewMode mode);
 

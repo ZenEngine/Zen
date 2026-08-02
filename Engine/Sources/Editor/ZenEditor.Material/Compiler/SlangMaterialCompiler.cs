@@ -1,9 +1,11 @@
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
 using ZenEditor.Core.Assets;
 using ZenEditor.Material.Model;
+using ZenEditor.Mathematics;
 
 namespace ZenEditor.Material.Compiler
 {
@@ -17,13 +19,14 @@ namespace ZenEditor.Material.Compiler
     /// <see cref="Value"/> は**ソースに焼かず**ランタイムがパラメータバッファへ書く現在値。
     /// 同じトポロジなら値が変わっても生成ソースは不変 = シェーダ permutation が増えない。
     /// </summary>
-    public sealed record MaterialParameter(string Name, string Field, MaterialValueType Type, float Value);
+    public sealed record MaterialParameter(
+        Guid Id, string Name, string Field, MaterialValueType Type, Vector4 Value);
 
     /// <summary>
     /// テクスチャバインディング 1 つ(<c>GeneratedMaterialParams</c> の <c>uint &lt;Field&gt;</c> = bindless SRV index)。
     /// <see cref="Texture"/> は参照アセット。ランタイム/cook が id → SrvIndex を解決してデータ側へ書く。
     /// </summary>
-    public sealed record MaterialTextureBinding(string Name, string Field, AssetId Texture);
+    public sealed record MaterialTextureBinding(Guid Id, string Name, string Field, AssetId Texture);
 
     public sealed class SlangCompileResult
     {
@@ -41,6 +44,9 @@ namespace ZenEditor.Material.Compiler
         /// <summary>生成ソースの行番号(1始まり)→ 由来ノード。外部コンパイラ(slangc)の診断をノードへ戻すのに使う。</summary>
         public IReadOnlyDictionary<int, MaterialNode> LineToNode { get; init; } =
             new Dictionary<int, MaterialNode>();
+
+        /// <summary>ブレンドモード(出力ノードのプロパティ)。Masked なら生成 PS に discard が入っている。</summary>
+        public MaterialBlendMode BlendMode { get; init; } = MaterialBlendMode.Opaque;
 
         public bool HasErrors => Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error);
     }
@@ -64,6 +70,11 @@ namespace ZenEditor.Material.Compiler
             _loweredOutputs.Clear();
             _diagnostics.Clear();
 
+            // 未採番のパラメータノードをここでも採番する。集約キーが Guid なので、Guid.Empty のまま
+            // 通すと無関係なパラメータが 1 フィールドへ潰れる — 文書境界を経ずに組まれたグラフ
+            // (コードから直接組むテスト等)に対する安全網。
+            MaterialParameterIds.Normalize(graph.Nodes);
+
             MaterialExpr baseColor = Coerce(LowerInput(graph.Output.BaseColor), MaterialValueType.Float3, graph.Output);
             MaterialExpr roughness = Coerce(LowerInput(graph.Output.Roughness), MaterialValueType.Float1, graph.Output);
             MaterialExpr metallic = Coerce(LowerInput(graph.Output.Metallic), MaterialValueType.Float1, graph.Output);
@@ -76,10 +87,28 @@ namespace ZenEditor.Material.Compiler
                 normal = Coerce(normal, MaterialValueType.Float3, graph.Output);
             }
 
-            string source = Emit(baseColor, roughness, metallic, emissive, alpha, normal);
+            // Masked のときだけマスク式とクリップ値を lower する(Opaque の生成ソースは従来とバイト同一 =
+            // 既存マテリアルの SourceHash/PSO を動かさない)。クリップ値は well-known Guid のスカラ
+            // パラメータとしてブロックに載せる(ソースへ焼かない = 値編集で permutation が増えず、
+            // マテリアルインスタンスの override が既存機構のまま効く)。
+            MaterialExpr? opacityMask = null;
+            MaterialExpr? clipValue = null;
+            if (graph.Output.BlendMode == MaterialBlendMode.Masked)
+            {
+                opacityMask = Coerce(LowerInput(graph.Output.OpacityMask), MaterialValueType.Float1, graph.Output);
+                clipValue = new ParamExpr(
+                    MaterialParameterIds.OpacityMaskClipValueId,
+                    MaterialParameterIds.OpacityMaskClipValueName,
+                    MaterialValueType.Float1,
+                    graph.Output.OpacityMaskClipValue) { Source = graph.Output };
+            }
+
+            string source = Emit(baseColor, roughness, metallic, emissive, alpha, normal, opacityMask, clipValue);
+            ReportDuplicateDisplayNames();
             return new SlangCompileResult
             {
                 Source = source,
+                BlendMode = graph.Output.BlendMode,
                 MaterialTypeName = "GeneratedMaterial",
                 ParameterTypeName = "GeneratedMaterialParams",
                 Diagnostics = new List<MaterialDiagnostic>(_diagnostics),
@@ -126,6 +155,9 @@ namespace ZenEditor.Material.Compiler
         public void Error(MaterialNode? node, string message) =>
             _diagnostics.Add(new MaterialDiagnostic(node, DiagnosticSeverity.Error, message));
 
+        private void Warn(MaterialNode? node, string message) =>
+            _diagnostics.Add(new MaterialDiagnostic(node, DiagnosticSeverity.Warning, message));
+
         private MaterialExpr LowerNode(MaterialNode node)
         {
             if (_lowered.TryGetValue(node, out MaterialExpr? expr))
@@ -160,12 +192,14 @@ namespace ZenEditor.Material.Compiler
 
         // パラメータ(=GeneratedMaterialParams のフィールド)。値はソースに焼かずここへ集める。
         private readonly List<MaterialParameter> _params = new();
-        private readonly Dictionary<string, MaterialParameter> _paramByName = new();
-        private readonly HashSet<string> _usedFields = new();
+        private readonly Dictionary<Guid, MaterialParameter> _paramById = new();
 
-        // テクスチャバインディング(=GeneratedMaterialParams の uint フィールド)。同名は 1 フィールドへ集約。
+        // テクスチャバインディング(=GeneratedMaterialParams の uint フィールド)。同一 Guid は 1 フィールドへ集約。
         private readonly List<MaterialTextureBinding> _textures = new();
-        private readonly Dictionary<string, MaterialTextureBinding> _textureByName = new();
+        private readonly Dictionary<Guid, MaterialTextureBinding> _textureById = new();
+
+        // Guid → 由来ノード(表示名重複の警告をノードへ紐づけるため)。
+        private readonly Dictionary<Guid, MaterialNode?> _paramSource = new();
 
         // body は header の行数が確定してから絶対行へ直す(struct のフィールド数で header 長が変わるため)。
         private readonly Dictionary<int, MaterialNode> _bodyLineToNode = new();
@@ -178,21 +212,35 @@ namespace ZenEditor.Material.Compiler
             MaterialExpr metallicRoot,
             MaterialExpr emissiveRoot,
             MaterialExpr alphaRoot,
-            MaterialExpr? normalRoot)
+            MaterialExpr? normalRoot,
+            MaterialExpr? opacityMaskRoot = null,
+            MaterialExpr? clipValueRoot = null)
         {
             _body = new StringBuilder();
             _symbols.Clear();
             _lineToNode.Clear();
             _bodyLineToNode.Clear();
             _params.Clear();
-            _paramByName.Clear();
+            _paramById.Clear();
             _textures.Clear();
-            _textureByName.Clear();
-            _usedFields.Clear();
+            _textureById.Clear();
+            _paramSource.Clear();
             _counter = 0;
             _bodyLines = 0;
 
             // 先に本体を出す(ここで _params が確定する)。
+            // マスクは先頭で評価して早期 discard する(以降の式のコストを抜けたピクセルで払わない)。
+            if (opacityMaskRoot != null && clipValueRoot != null)
+            {
+                string mask = EmitExpr(opacityMaskRoot);
+                string clip = EmitExpr(clipValueRoot); // ParamExpr → params.pN(インライン)
+                _body.AppendLine($"    if ({mask} < {clip}) discard;  // Masked(アルファテスト)");
+                _bodyLines++;
+                if (opacityMaskRoot.Source != null)
+                {
+                    _bodyLineToNode[_bodyLines] = opacityMaskRoot.Source;
+                }
+            }
             string baseColor = EmitExpr(baseColorRoot);
             string roughness = EmitExpr(roughnessRoot);
             string metallic = EmitExpr(metallicRoot);
@@ -208,6 +256,9 @@ namespace ZenEditor.Material.Compiler
             header.AppendLine();
             header.AppendLine("public struct GeneratedMaterialParams");
             header.AppendLine("{");
+            header.AppendLine("// フィールド名は宣言順の連番(p0.. / t0..)。表示名は意図的にここへ出さない —");
+            header.AppendLine("// リネームで生成ソースが変わると SourceHash が動き PSO 同一性が壊れるため。");
+            header.AppendLine("// 表示名との対応は cook 産物のパラメータ表を参照。");
             if (hasFields)
             {
                 // パラメータ値はシェーダに焼かずデータ側(このフィールド=パラメータバッファ)に置く。
@@ -234,7 +285,7 @@ namespace ZenEditor.Material.Compiler
             header.AppendLine("    typedef GeneratedMaterialParams ParameterType;");
             header.AppendLine();
             header.AppendLine("    public static const bool usesVertexStage = false;");
-            header.AppendLine("    public static const bool usesAlphaTest = false;");
+            header.AppendLine($"    public static const bool usesAlphaTest = {(opacityMaskRoot != null ? "true" : "false")};");
             header.AppendLine();
             header.AppendLine("    public MaterialSurface evalSurface(SurfaceContext ctx, GeneratedMaterialParams params)");
             header.AppendLine("    {");
@@ -313,68 +364,62 @@ namespace ZenEditor.Material.Compiler
             return symbol;
         }
 
-        // 同名パラメータは 1 フィールドへ集約(名前=ユーザーから見た同一性)。フィールド名は一意化する。
+        // 同一 Guid のパラメータは 1 フィールドへ集約(同一性=Guid。表示名ではない)。
+        // フィールド名は**表示名から独立**した宣言順の連番。名前は生成ソースに一切現れないので、
+        // リネームしても生成ソースはバイト単位で不変 = SourceHash 不変 = PSO 同一性が保たれる。
+        // 表示名 ↔ Guid ↔ フィールドの対応は MaterialCompileArtifact.Parameters が持つ。
         private string ResolveParam(ParamExpr p)
         {
-            if (_paramByName.TryGetValue(p.Name, out MaterialParameter? existing))
+            if (_paramById.TryGetValue(p.Id, out MaterialParameter? existing))
             {
                 return existing.Field;
             }
-            string field = MakeUniqueField(p.Name);
-            var param = new MaterialParameter(p.Name, field, p.Type, p.Value);
-            _paramByName[p.Name] = param;
+            string field = $"p{_params.Count}";
+            var param = new MaterialParameter(p.Id, p.Name, field, p.Type, p.Value);
+            _paramById[p.Id] = param;
+            _paramSource[p.Id] = p.Source;
             _params.Add(param);
-            _usedFields.Add(field);
             return field;
         }
 
-        // 同名テクスチャは 1 フィールドへ集約。フィールド名はパラメータと衝突しないよう一意化する。
+        // 同一 Guid のテクスチャは 1 フィールドへ集約。フィールド名は接頭辞が違うのでパラメータと衝突しない。
         private string ResolveTexture(TextureSampleExpr t)
         {
-            if (_textureByName.TryGetValue(t.Name, out MaterialTextureBinding? existing))
+            if (_textureById.TryGetValue(t.Id, out MaterialTextureBinding? existing))
             {
                 return existing.Field;
             }
-            string field = MakeUniqueField(t.Name);
-            var binding = new MaterialTextureBinding(t.Name, field, t.Texture);
-            _textureByName[t.Name] = binding;
+            string field = $"t{_textures.Count}";
+            var binding = new MaterialTextureBinding(t.Id, t.Name, field, t.Texture);
+            _textureById[t.Id] = binding;
+            _paramSource[t.Id] = t.Source;
             _textures.Add(binding);
-            _usedFields.Add(field);
             return field;
         }
 
-        private string MakeUniqueField(string name)
+        /// <summary>
+        /// 表示名の重複を警告する。同一性は Guid なので重複しても生成は破綻しないが、表示名は
+        /// スクリプト API(name → Guid 解決)の副索引でもあるため、重複すると引けなくなる。
+        /// 意図的な共有は「同じ Guid のパラメータノード」で表現する(同名の別ノードではない)。
+        /// </summary>
+        private void ReportDuplicateDisplayNames()
         {
-            string baseName = NormalizeIdentifier(name);
-            string field = baseName;
-            int suffix = 2;
-            while (_usedFields.Contains(field))
+            var seen = new Dictionary<string, MaterialNode?>(StringComparer.Ordinal);
+            foreach ((string name, MaterialNode? source) in
+                _params.Select(p => (p.Name, SourceOf(p.Id)))
+                    .Concat(_textures.Select(t => (t.Name, SourceOf(t.Id)))))
             {
-                field = $"{baseName}_{suffix++}";
+                if (seen.ContainsKey(name))
+                {
+                    Warn(source, $"パラメータの表示名 '{name}' が重複しています。"
+                        + "名前でパラメータを引くスクリプト API から一意に解決できません。");
+                    continue;
+                }
+                seen[name] = source;
             }
-            return field;
         }
 
-        // 任意のパラメータ名 → 有効な Slang 識別子(ASCII 英数字のみ、先頭は非数字)。
-        private static string NormalizeIdentifier(string name)
-        {
-            var sb = new StringBuilder(name.Length);
-            foreach (char c in name)
-            {
-                bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
-                sb.Append(ok ? c : '_');
-            }
-            string s = sb.ToString().Trim('_');
-            if (s.Length == 0)
-            {
-                s = "param";
-            }
-            if (s[0] >= '0' && s[0] <= '9')
-            {
-                s = "_" + s;
-            }
-            return s;
-        }
+        private MaterialNode? SourceOf(Guid id) => _paramSource.TryGetValue(id, out MaterialNode? node) ? node : null;
 
         private static int CountNewlines(StringBuilder sb)
         {

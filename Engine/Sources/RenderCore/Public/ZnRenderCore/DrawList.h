@@ -16,6 +16,10 @@ namespace zen
 		Velocity,      // TAA velocity(動いたインスタンスのみ)
 		Picking,       // GPU ピッキング(pickingId != 0 のみ)
 		SelectionMask, // 選択アウトラインのマスク(selected のみ)
+		// ポイントライト距離マップの Masked 専用リスト。Masked マテリアルのサブメッシュだけを提出し、
+		// packet は距離書き込み+マスク discard の per-material PSO(無効=共通 PSO で不透明縮退)を運ぶ。
+		// 不透明はこのリストに載らない(距離パスは ShadowDepth リストの洗い済み packet で描く)。
+		ShadowDistance,
 		Count
 	};
 	inline constexpr size_t kDrawListCount{ static_cast<size_t>(DrawListTag::Count) };

@@ -1,57 +1,9 @@
-using System;
-using System.Buffers.Binary;
+using ZenEditor.Primitives;
 
 namespace ZenEditor.Core.Assets
 {
-    /// <summary>
-    /// アセットの安定した同一性(128bit)。C++ <c>zen::Guid { uint64 low; uint64 high }</c> と同一レイアウトで、
-    /// .znasset ヘッダにそのまま埋まる。保存・参照・リインポートの出力追跡に使う。
-    /// </summary>
-    public readonly record struct AssetId(ulong Low, ulong High) : IComparable<AssetId>
-    {
-        public static readonly AssetId Empty = default;
-
-        public bool IsValid => Low != 0 || High != 0;
-
-        /// <summary>新しいランダム ID(version 4 Guid)を生成する。</summary>
-        public static AssetId New()
-        {
-            Span<byte> bytes = stackalloc byte[16];
-            Guid.NewGuid().TryWriteBytes(bytes);
-            return FromBytes(bytes);
-        }
-
-        public int CompareTo(AssetId other) =>
-            High != other.High ? High.CompareTo(other.High) : Low.CompareTo(other.Low);
-
-        /// <summary>標準的な Guid 文字列("xxxxxxxx-xxxx-…")。</summary>
-        public override string ToString()
-        {
-            Span<byte> bytes = stackalloc byte[16];
-            BinaryPrimitives.WriteUInt64LittleEndian(bytes, Low);
-            BinaryPrimitives.WriteUInt64LittleEndian(bytes[8..], High);
-            return new Guid(bytes).ToString();
-        }
-
-        public static bool TryParse(string? input, out AssetId result)
-        {
-            if (Guid.TryParse(input, out Guid guid))
-            {
-                Span<byte> bytes = stackalloc byte[16];
-                guid.TryWriteBytes(bytes);
-                result = FromBytes(bytes);
-                return true;
-            }
-            result = default;
-            return false;
-        }
-
-        public static AssetId Parse(string input) =>
-            TryParse(input, out AssetId result) ? result : throw new FormatException($"Invalid AssetId: {input}");
-
-        private static AssetId FromBytes(ReadOnlySpan<byte> bytes) =>
-            new(BinaryPrimitives.ReadUInt64LittleEndian(bytes), BinaryPrimitives.ReadUInt64LittleEndian(bytes[8..]));
-    }
+    // 無印 AssetId は ZenEditor.Primitives へ移動(エディタ全体の語彙型 = 依存ゼロの leaf)。
+    // ここには Asset 型に依存する型付きラッパだけが残る。
 
     /// <summary>
     /// 型付きの <see cref="AssetId"/>。「この id は <typeparamref name="T"/> のアセットを指す」を

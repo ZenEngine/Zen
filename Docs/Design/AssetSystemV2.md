@@ -332,6 +332,47 @@ ProductDependency … cooked が実行時にロードする参照(material → t
                     → product の ImportMap へ。変更されても再 cook 不要
 ```
 
+### 依存の 2 軸(Include / Reference)と「cook = Reference 射影」(決定・2026-08-02)
+
+上の 3 分類のうち Source/Product は、直交する 2 軸として読み直せる(Capcom の
+Include/Reference と同じ区別。UE/Unity は Reference 一本のモデルに後からこの軸を
+補修しており、cook を第一級に持つ設計では初日から分けるのが正しい):
+
+- **Include 軸**: このアセットの cook は、あのアセットの**内容**に依存するか。
+  変わったら再 cook(= SourceDependency)。記録は宣言ではなく**事実**から:
+  cooker が `OpenDependencySource` / `OpenSource` で読んだ瞬間に自動記録される。
+- **Reference 軸**: このアセットの実行は、あのリソースの**存在**に依存するか。
+  ロード時閉包(= ProductDependency = product の ImportMap)。宣言は**型**から:
+  `[ZnProperty]` な `AssetId` / `AssetId<T>` フィールドを Dependency Visitor が拾う。
+
+直交なので 4 象限が全部実在する:
+
+| | Reference あり | Reference なし |
+|---|---|---|
+| **Include あり** | メッシュ→マテリアル(内容を読んで slot remap し、かつランタイム参照) | マテリアルインスタンス→親(内容を焼き込み、ランタイムは見ない) |
+| **Include なし** | マテリアル→テクスチャ(Guid を焼くだけ) | EditorOnly(サムネイル等) |
+
+**cook は依存グラフの Reference 軸への射影である**: source の ImportMap は全エッジの
+完全な記録(参照ビューア・削除ガード・リネーム追跡が見る)、product の ImportMap は
+ランタイムローダへの指示書(Reference エッジのみ)。C/C++ で言えば source は
+`.cpp + #include`、product は `.exe + DLL インポートテーブル` — include したヘッダが
+exe のインポート表に載らないのと同じ理屈で、焼き込んだ親は product に載らない。
+
+実装規則(AssetCookDriver の封筒合流):
+
+1. source ImportMap の product への合流時、**EditorOnly に加えて
+   `ConsumedSourceIds`(cooker が OpenDependencySource で消費した Id)を除外**する。
+   Include 専用エッジが Hard としてランタイム閉包へ漏れる(親 product+その閉包が
+   推移的に常駐する)ことを構造的に防ぐ。
+2. **Include かつ Reference** のエッジ(内容も読み、実体もランタイム参照する)は、
+   cooker が product の ImportMap へ**明示的に書く**。cooker の行は合流より常に優先
+   されるので、差し引きの影響を受けない。内容を読んだ cooker は参照の存在を確実に
+   知っている — 合流はあくまで「cooker が扱わなかった参照の穴埋め」である。
+3. フィールド型による軸の宣言(`BuildRef<T>` 等)は**導入しない**。ユーザー向けの
+   参照概念は `AssetId<T>` の 1 つに保ち、Include 軸は cooker の挙動という事実から
+   導出する。cook 前に静的な Include グラフが要る需要(Build Plane のスケジューリング)
+   が実際に来た時点で再検討する。
+
 ### BuildKey(P6/P7/P8 の根治)
 
 ```
@@ -523,7 +564,17 @@ N5  Product blob(型ごと)【Material/Texture/StaticMesh 完了・生成基盤�
         ③schema.json "products"(C# はこの値をそのまま使う=二重計算なし)。
         C# generator が <Type>Writer(ZPRB header+root+tail。span/string 対応)を生成。
         wire: ProductBlobHeader('ZPRB'/version/rootSize/totalSize)+ProductStringRef+
-        ProductSpan<T>(フラット要素のみ v1)。ProductBlobView::Open=検証+固定オフセット直読み。
+        Vector3f(f32×3 値埋め。**wire 公認 = レイアウト凍結の約束**(SIMD 化・成分順・アライン変更不可)。
+        C# writer は x@0/y@4/z@8 決め打ち・使用モジュールの generated.cpp が sizeof/alignof/トリビアル性を
+        static_assert 固定)+
+        ProductSpan<T>(要素 struct 可・要素内 ProductStringRef 可=offset は blob 先頭基準なので
+        要素は固定幅のまま。span を内包する要素は未対応)。
+        同モジュール product struct の**値埋めネスト**は HeaderTool が再帰解決(Mesh bounds は
+        Vector3f 直埋め済=旧 boundsMinX/Y/Z 散らしは tombstone Field 6..9)。読みは**型付き** ProductView<T>::Open
+        =検証(magic/version/rootSize/totalSize/**整列**)+固定オフセット直読み。参照は
+        TryResolve/ResolveInto が**破損(nullopt)と正当な空を区別**(要素整列・tail 領域内も検証)。
+        payload の所有は ProductStorage(16B 整列・move-only)で、ロード側から Res* へ move する
+        (Res*::LoadProduct が AdoptProduct。**blob を保持して view する**=コピー無し)。
         Material 移行済(MaterialProduct+MaterialProductWriter+ResMaterial の ZTBS/v1 読み削除・
         CacheStamp v9=全マテリアル自動再 cook)。golden fixture 104B 両側共有。
         Texture 移行済(TextureProduct+native BuildFlatProductBlob。v1/v2 BinaryWriter 分岐削除)。
@@ -564,6 +615,28 @@ N4 以降は独立で、縦切り(物理シーン)制作と並走できる。
    Zen は product のダンプツール(blob → JSON 出力の読み取り専用)で足りるか、
    双方向 text codec まで要るか。**推奨: ダンプのみ**(product は再生成可能なので)。
 ```
+
+---
+
+## 12. バージョン管理戦略(決定・2026-07-31)
+
+**決定: ソースアセットはバイナリ(ZNAS)+排他ロック。テキスト+マージは採らない。**
+想定 VCS は [Lore](https://github.com/epicgames/lore)(Epic の中央集権 content-addressed VCS。
+チャンク化バイナリ+スパースワークスペース+スケーラブルロックが設計中心 = Perforce 文化圏の後継)。
+
+- **なぜマージしないか**: シーンのテキストマージは構文的に通っても意味的に安全でない
+  (Unity YAML の実証済み失敗)。コンフリクト解決者がアーティストになる体制では成立しない。
+- **diff はテキスト投影(読み取り専用)で提供** — レビュー・変更確認用に ZTFS を
+  テキストレンダリングするダンプツール(§11-8 と同方針)。マージには使わない。
+- **設計制約(今から守る)**: レベル永続化は**エンティティ/Prefab インスタンス粒度への
+  ファイル分解(UE の One File Per Actor 相当)を妨げない**こと。1 ファイル前提を
+  フォーマットや API に焼き込まない。ロック運用が AAA 規模で成立するかは
+  ロック粒度=ファイル粒度で決まるため、これが本体。
+- **エディタ統合は抽象境界(ISourceControlProvider 相当)を挟む** — Lore は pre-1.0 で
+  API 不安定なため直結しない。編集開始 checkout / ロック所有者バッジ / 保存時 add・edit
+  マークだけ先にインターフェース化し、プロバイダ実装として後付けする。
+- cooked product は履歴に入れない(派生物)。共有するなら DDC 相当の別領域。
+- コード・config(TOML)は従来どおりテキスト+マージ。
 
 ---
 

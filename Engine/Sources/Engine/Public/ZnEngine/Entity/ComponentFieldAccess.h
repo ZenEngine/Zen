@@ -19,7 +19,8 @@ namespace zen
 	*   `valueSize` はフィールドの実サイズと一致必須(不一致・未対応 kind・不在は false で何もしない)。
 	* - ResourceRef(TResourcePtr)は所有ハンドルのため生 memcpy 書き込みが禁止 —— 専用の
 	*   Read/WriteComponentAssetRef を使う(書き込みは resourceAssignFn 経由。読みは identity の Guid)。
-	* - 書き込み後の描画反映(SyncEntity)は呼び出し側の責務(スクリプト境界は onEntityMutated を発火する)。
+	* - 書き込み(Write*)は内部で EntityComponent::MarkChanged を呼ぶ=描画反映は binder の
+	*   PreRender flush(FlushChangedEntities)が自動で行う(呼び出し側の明示 SyncEntity は不要)。
 	*/
 	ZNENGINE_API bool HasComponentByTypeId(World& world, EntityId entityId, uint32_t componentTypeId);
 

@@ -29,6 +29,7 @@ namespace ZenEditor.SceneOutliner.ViewModels
 
         private readonly IOutlinerDataSource _dataSource;
         private readonly ISelectionService? _selection;
+        private readonly IEntityActivationService? _activation;
 
         // 据え置きツリー(UE 流): Entity 1つ = VM ノード1つを使い回す。検索や Reparent で作り直さないので、
         // 展開状態(IsExpanded)はノード自身に乗ったまま保たれる。Populate は「可視集合の増分同期」だけを行う。
@@ -39,14 +40,56 @@ namespace ZenEditor.SceneOutliner.ViewModels
         // 検索のために一時展開したノードの「元の IsExpanded」。フィルタ解除時に戻す(検索後に開きっぱなしを防ぐ)。
         private readonly Dictionary<AbstractSceneOutlinerTreeItem, bool> _revealedExpansion = new();
 
+        // アセットドロップ(コンテンツブラウザ → アウトライナー)の実体化先。アセットの中身は知らず、
+        // 型 ID で扱えるかを聞いて委譲するだけ(Prefab 等の実装は所有モジュールが DI 登録する)。
+        private ISceneAssetSpawner[] _spawners = System.Array.Empty<ISceneAssetSpawner>();
+
+        /// <summary>ドラッグ中のペイロードを受け取れるか(1 件でも実体化できる型があれば可)。</summary>
+        public bool CanDropAssets(string? payload) =>
+            AssetDragPayload.Decode(payload).Any(a => _spawners.Any(s => s.CanSpawn(a.TypeId)));
+
+        /// <summary>
+        /// アセットペイロードを実体化する。<paramref name="target"/> がエンティティ行ならその子として、
+        /// それ以外(空き領域/レベル行)はルート末尾へ。1 件でも成功したら true。
+        /// </summary>
+        public bool DropAssets(string? payload, AbstractSceneOutlinerTreeItem? target)
+        {
+            EntityId parent = (target as EntityTreeItemViewModel)?.Entity.Id ?? EntityId.None;
+            var spawned = new System.Collections.Generic.List<object>();
+            foreach ((AssetId id, uint typeId) in AssetDragPayload.Decode(payload))
+            {
+                foreach (ISceneAssetSpawner spawner in _spawners)
+                {
+                    if (spawner.CanSpawn(typeId)
+                        && spawner.Spawn(id, typeId, parent, index: -1) is { } entity)
+                    {
+                        spawned.Add(entity);
+                        break;
+                    }
+                }
+            }
+            // 生成 → 選択(共通挙動)。source=null で自分の行選択にも反映させる(this だと watcher が無視する)。
+            if (spawned.Count > 0)
+            {
+                _selection?.SetSelection(spawned, source: null);
+            }
+            return spawned.Count > 0;
+        }
+
         /// <summary>検索フィルタ。一致するアイテムとその祖先のみ表示する。</summary>
         [ObservableProperty]
         public partial string SearchText { get; set; } = string.Empty;
 
-        public SceneOutlinerViewModel(IOutlinerDataSource dataSource, ISelectionService? selection = null)
+        public SceneOutlinerViewModel(
+            IOutlinerDataSource dataSource,
+            ISelectionService? selection = null,
+            System.Collections.Generic.IEnumerable<ISceneAssetSpawner>? spawners = null,
+            IEntityActivationService? activation = null)
         {
             _dataSource = dataSource;
             _selection = selection;
+            _activation = activation;
+            _spawners = spawners?.ToArray() ?? System.Array.Empty<ISceneAssetSpawner>();
             if (_selection != null)
             {
                 // モデル層の選択を購読し、外部(ランタイムのピッキング等)からの変更を行へ反映する。
@@ -146,6 +189,11 @@ namespace ZenEditor.SceneOutliner.ViewModels
             if (structural)
             {
                 Populate(); // キャッシュ非クリア → ノード据え置き(展開状態保持)、構造だけ最小差分で同期
+
+                // モデル選択を行へ再適用する。選択サービス(同期)とツリー反映(Post)の順序は保証されない —
+                // D&D 配置のように「生成 → 即選択 publish」だと、publish 時点では新エンティティの行が
+                // まだ無く突き合わせが空振りする。行が揃った今、真実(モデル選択)から引き直す。
+                OnModelSelectionChanged(source: null);
             }
         }
 
@@ -270,6 +318,18 @@ namespace ZenEditor.SceneOutliner.ViewModels
                 {
                     target.Move(cur, i);
                 }
+            }
+        }
+
+        /// <summary>
+        /// 行のアクティベート(ダブルクリック)。Outliner は entity を publish するだけで意味は知らない
+        /// (Prefab インスタンスならエディタを開く等は購読側 contribution が判定する)。
+        /// </summary>
+        public void ActivateItem(AbstractSceneOutlinerTreeItem? item)
+        {
+            if (item is EntityTreeItemViewModel entityItem)
+            {
+                _activation?.Publish(entityItem.Entity);
             }
         }
 

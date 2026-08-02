@@ -3,8 +3,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <new>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 /**
@@ -32,9 +34,100 @@
 * 「レイアウトバージョン」の同一概念 4 名(全て同じハッシュ値。改名は波及が大きいため対応表で運用):
 *   C++ `ProductTraits<T>::kVersion` = C# 生成 `XxxProductWriter.ProductVersion`
 *   = ZPRB header の `productVersion` 欄 = product 封筒 `AssetFileHeader::schemaVersion`(診断スロット)。
+*
+* **寿命と ABI の前提**(`ProductView` が `reinterpret_cast` で直読みするための条件。破ると UB):
+* - blob は `kProductAlignment` 整列の生バイト列であること(`ProductStorage` が型として保証する。
+*   借用 span で開く場合は呼び出し側の責任 — `Open` が実アドレスを検証して落とす)。
+* - product 型(`ZNSTRUCT(Product)`)は **implicit-lifetime な POD**(トリビアル・仮想無し・
+*   ユーザー定義 ctor/dtor 無し)であること。HeaderTool が offsetof/sizeof を static_assert で固定する。
+* - `ProductView` は**非所有**。裏付けとなる `ProductStorage`(または借用元バッファ)より
+*   長生きしてはならない。`ProductStorage` の move はバッファのアドレスを動かさないので、
+*   move しても既に開いた view は無効化されない。
 */
 namespace zen
 {
+	/**
+	* product blob の整列要件。root/tail の直読みが未整列アクセスにならないことの根拠で、
+	* `ProductStorage` の確保整列でもある。product 型の alignof はこれ以下であること(`ProductView` が static_assert)。
+	*/
+	inline constexpr size_t kProductAlignment{ 16 };
+
+	/**
+	* ロード済み product blob の**所有**バイト列(move-only)。整列を型として保証し、
+	* `Res*` がこれを保持することで view が blob 内を直接指せる(コピー無し)。
+	* ロード側(ResourceManager)から `Res*` へ move で所有権が渡る。
+	*/
+	class ProductStorage final
+	{
+	public:
+		ProductStorage() = default;
+		~ProductStorage() { Reset(); }
+
+		ProductStorage(const ProductStorage&) = delete;
+		ProductStorage& operator=(const ProductStorage&) = delete;
+
+		ProductStorage(ProductStorage&& other) noexcept
+			: _data{ std::exchange(other._data, nullptr) }, _size{ std::exchange(other._size, size_t{ 0 }) }
+		{
+		}
+		ProductStorage& operator=(ProductStorage&& other) noexcept
+		{
+			if (this != &other)
+			{
+				Reset();
+				_data = std::exchange(other._data, nullptr);
+				_size = std::exchange(other._size, size_t{ 0 });
+			}
+			return *this;
+		}
+
+		/** 未初期化の領域を確保する(呼び出し側が `MutableBytes` を埋める。ファイル読み用)。 */
+		[[nodiscard]] static ProductStorage Allocate(size_t size)
+		{
+			ProductStorage storage{};
+			if (size != 0)
+			{
+				storage._data = static_cast<std::byte*>(
+					::operator new(size, std::align_val_t{ kProductAlignment }));
+				storage._size = size;
+			}
+			return storage;
+		}
+
+		/** 既存バイト列から複製する(手続き生成/テストの合成 blob 用)。 */
+		[[nodiscard]] static ProductStorage Copy(Span<const std::byte> bytes)
+		{
+			ProductStorage storage{ Allocate(bytes.size()) };
+			if (!bytes.empty())
+			{
+				std::memcpy(storage._data, bytes.data(), bytes.size());
+			}
+			return storage;
+		}
+
+		[[nodiscard]] Span<const std::byte> Bytes() const noexcept
+		{
+			return Span<const std::byte>{ _data, _size };
+		}
+		[[nodiscard]] Span<std::byte> MutableBytes() noexcept { return Span<std::byte>{ _data, _size }; }
+		[[nodiscard]] bool Empty() const noexcept { return _size == 0; }
+		[[nodiscard]] size_t Size() const noexcept { return _size; }
+
+		void Reset() noexcept
+		{
+			if (_data != nullptr)
+			{
+				::operator delete(_data, _size, std::align_val_t{ kProductAlignment });
+				_data = nullptr;
+				_size = 0;
+			}
+		}
+
+	private:
+		std::byte* _data{ nullptr };
+		size_t _size{ 0 };
+	};
+
 	/**
 	* product 型のレイアウト契約(HeaderTool が `<Module>.products.generated.h` に特殊化を生成する)。
 	* kVersion = レイアウトハッシュ(フィールド名/型/オフセットから決定的に導出。C# ProductWriter と一致)。
@@ -161,69 +254,148 @@ namespace zen
 	};
 
 	/**
-	* product blob の読み口。`Open` がヘッダ(magic/version/rootSize/totalSize)を検証し、
-	* 以後は固定オフセット直読み+境界チェック付き Resolve。blob バイト列は呼び出し側が
-	* view より長く生かすこと(view は非所有)。
+	* product blob の**型付き**読み口。`Open` がヘッダ(magic/version/rootSize/totalSize)と
+	* 整列を検証し、以後は固定オフセット直読み+検証付き `TryResolve`。
+	*
+	* 型付きである意味: root 型が view に固定されるため `Open<A>` した blob から `Root<B>()` を
+	* 取り出す誤用が**書けない**(旧 `ProductBlobView` は非型付きで、同サイズの別型なら検証も素通りした)。
+	*
+	* blob バイト列(`ProductStorage` または借用 span)は view より長く生かすこと(view は非所有)。
 	*/
-	class ProductBlobView final
+	template<class TRoot>
+	class ProductView final
 	{
 	public:
-		/** 検証付きで開く。失敗(短い/magic 不一致/version 不一致/サイズ矛盾)は nullopt = 再 cook 対象。 */
-		template<class TRoot>
-		[[nodiscard]] static std::optional<ProductBlobView> Open(
-			Span<const std::byte> blob, uint32_t expectedVersion)
+		// 直読みの前提: product 型の整列要件は blob の確保整列に収まること。
+		static_assert(alignof(TRoot) <= kProductAlignment, "product 型の alignof が kProductAlignment を超えている");
+
+		/**
+		* 検証付きで開く。失敗(短い/未整列/magic 不一致/version 不一致/サイズ矛盾)は nullopt = 再 cook 対象。
+		* 期待 version は `ProductTraits<TRoot>::kVersion` を内部で使う(引数で渡さない = 取り違え不能)。
+		*/
+		[[nodiscard]] static std::optional<ProductView> Open(Span<const std::byte> blob)
 		{
 			if (blob.size() < sizeof(ProductBlobHeader))
+			{
+				return std::nullopt;
+			}
+			// 直読みの前提(整列)。mmap や借用バッファ由来で未整列なら読まずに落とす。
+			if (reinterpret_cast<uintptr_t>(blob.data()) % kProductAlignment != 0)
 			{
 				return std::nullopt;
 			}
 			ProductBlobHeader header{};
 			std::memcpy(&header, blob.data(), sizeof(header));
 			if (header.magic != ProductBlobHeader::kMagic
-				|| header.productVersion != expectedVersion
+				|| header.productVersion != ProductTraits<TRoot>::kVersion
 				|| header.rootSize != sizeof(TRoot)
 				|| header.totalSize != blob.size()
 				|| sizeof(ProductBlobHeader) + header.rootSize > blob.size())
 			{
 				return std::nullopt;
 			}
-			return ProductBlobView{ blob };
+			return ProductView{ blob };
 		}
 
 		/** root struct(POD)。blob 内を指す(コピーしない)。 */
-		template<class TRoot>
-		[[nodiscard]] const TRoot& Root() const
+		[[nodiscard]] const TRoot& Root() const noexcept
 		{
 			return *reinterpret_cast<const TRoot*>(_blob.data() + sizeof(ProductBlobHeader));
 		}
 
-		/** 配列の解決(境界チェック。範囲外は空 Span=データ破損を暴走させない)。 */
+		/** blob 全体(バイト列を持ち回す型=Prefab/UiLayout の中身受け渡し等)。 */
+		[[nodiscard]] Span<const std::byte> Bytes() const noexcept { return _blob; }
+
+		/**
+		* 配列の解決。**破損(nullopt)と正当な空(空 Span)を区別する**。
+		* 検証: 要素整列 / tail 領域内(header・root を指す offset を弾く) / 終端超過。
+		*/
 		template<class T>
-		[[nodiscard]] Span<const T> Resolve(const ProductSpan<T>& span) const
+		[[nodiscard]] std::optional<Span<const T>> TryResolve(const ProductSpan<T>& span) const
 		{
+			if (span.count == 0)
+			{
+				return Span<const T>{}; // 正当な空(offset は未使用)
+			}
 			const uint64_t begin{ span.offset };
 			const uint64_t bytes{ static_cast<uint64_t>(span.count) * sizeof(T) };
-			if (begin + bytes > _blob.size())
+			if (begin < TailBegin() || begin % alignof(T) != 0 || begin + bytes > _blob.size())
 			{
-				return {};
+				return std::nullopt;
 			}
 			return Span<const T>{ reinterpret_cast<const T*>(_blob.data() + begin), span.count };
 		}
 
-		/** 文字列の解決(UTF-8・境界チェック。範囲外は空)。 */
-		[[nodiscard]] std::u8string_view Resolve(const ProductStringRef& text) const
+		/**
+		* 破損を**空として扱う**解決(名前で意図を明示する)。asset ロードでは使わない —
+		* 「破損 = 再 cook 対象」を fail-loud に扱う必要があるため `TryResolve`/`ResolveInto` を使う。
+		* 用途は**取りこぼしてよい入力**(IPC メッセージ等。破損メッセージは 1 件破棄で足りる)。
+		*/
+		template<class T>
+		[[nodiscard]] Span<const T> ResolveOr(const ProductSpan<T>& span) const
 		{
-			const uint64_t begin{ text.offset };
-			if (begin + text.length > _blob.size())
+			return TryResolve(span).value_or(Span<const T>{});
+		}
+		[[nodiscard]] std::u8string_view ResolveOr(const ProductStringRef& text) const
+		{
+			return TryResolve(text).value_or(std::u8string_view{});
+		}
+
+		/** 文字列(UTF-8)の解決。空文字列は正当・範囲外は nullopt。 */
+		[[nodiscard]] std::optional<std::u8string_view> TryResolve(const ProductStringRef& text) const
+		{
+			if (text.length == 0)
 			{
-				return {};
+				return std::u8string_view{};
+			}
+			const uint64_t begin{ text.offset };
+			if (begin < TailBegin() || begin + text.length > _blob.size())
+			{
+				return std::nullopt;
 			}
 			return std::u8string_view{ reinterpret_cast<const char8_t*>(_blob.data() + begin), text.length };
 		}
 
 	private:
-		explicit ProductBlobView(Span<const std::byte> blob) noexcept : _blob{ blob } {}
+		explicit ProductView(Span<const std::byte> blob) noexcept : _blob{ blob } {}
+
+		/** tail(可変長領域)の開始 = header + root。参照はここより手前を指してはならない。 */
+		[[nodiscard]] static constexpr uint64_t TailBegin() noexcept
+		{
+			return sizeof(ProductBlobHeader) + sizeof(TRoot);
+		}
 
 		Span<const std::byte> _blob;
 	};
+
+	/**
+	* `TryResolve` の糖衣。**破損なら false**(読み込み失敗にする)、解決できたら `out` へ入れて true。
+	* 参照が多い型で `if (!ResolveInto(...) || !ResolveInto(...)) { return false; }` と束ねるために使う
+	* (「破損を空として続行しない」= fail-loud の既定を、呼び出し側の書き忘れに依存させない)。
+	*/
+	template<class TRoot, class T>
+	[[nodiscard]] inline bool ResolveInto(
+		const ProductView<TRoot>& view, const ProductSpan<T>& span, Span<const T>& out)
+	{
+		const std::optional<Span<const T>> resolved{ view.TryResolve(span) };
+		if (!resolved)
+		{
+			return false;
+		}
+		out = *resolved;
+		return true;
+	}
+
+	template<class TRoot>
+	[[nodiscard]] inline bool ResolveInto(
+		const ProductView<TRoot>& view, const ProductStringRef& text, std::u8string_view& out)
+	{
+		const std::optional<std::u8string_view> resolved{ view.TryResolve(text) };
+		if (!resolved)
+		{
+			return false;
+		}
+		out = *resolved;
+		return true;
+	}
 }

@@ -22,7 +22,9 @@ namespace ZenEditor.Tests
             var names = schema.Root.Fields.Select(f => f.Name).ToArray();
 
             Assert.Contains("MipGen", names);
-            Assert.Contains("SRGB", names);
+            // sRGB は独立プロパティではなく Compression 種別(BaseColor=sRGB / NormalMap・PackedMask=linear)
+            // から導出する設計(2026-07 変更)。プロパティとして再導入されたら設計の逆行なので明示的に固定する。
+            Assert.DoesNotContain("SRGB", names);
             Assert.DoesNotContain("Name", names); // [Browsable(false)]
 
             Assert.Equal("Mip Gen Settings", Field(schema, "MipGen").EffectiveDisplayName); // [DisplayName]

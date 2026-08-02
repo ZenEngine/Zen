@@ -1,11 +1,13 @@
 #pragma once
 #include <ZnEngine/EngineApi.h>
+#include <ZnAsset/ProductBlob.h> // ProductStorage / ProductView
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Containers/Span.h>
 #include <atomic>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace zen
 {
@@ -13,14 +15,17 @@ namespace zen
 	struct AssetFileHeader;
 
 	/**
-	* Serialize(データ復元)に渡す文脈。cooked payload バイト列 + header(bulk 索引/schemaVersion)+ path を持つ。
+	* `LoadProduct` に渡す文脈。cooked payload の**所有バイト列** + header(bulk 索引/schemaVersion)+ path を持つ。
 	* **device 非依存**(GPU に触れない=将来 worker スレッドで decode 可能)。bulk は `ReadAssetBulkChunk(path, header.bulkChunks[i])`
 	* で読む。payload は全型 **ZPRB product blob**(ZNSTRUCT(Product) 宣言=レイアウトの単一真実。
-	* `ProductBlobView::Open` が version 照合 → 不一致は fail-loud=再 cook 対象)。大物は bulk チャンク参照。
+	* `ProductView<T>::Open` が version 照合 → 不一致は fail-loud=再 cook 対象)。大物は bulk チャンク参照。
+	*
+	* `payload` は**借用ではなく所有**で、`LoadProduct` の実装が `std::move` で奪ってよい
+	* (奪った先が生きている限り view が有効。奪わなければ呼び出し側が解放する)。
 	*/
 	struct ResourceLoadContext final
 	{
-		Span<const std::byte> payload;
+		ProductStorage payload;
 		const AssetFileHeader& header;
 		const char8_t* path;
 	};
@@ -49,8 +54,18 @@ namespace zen
 		/** wire 型 ID(.znasset ヘッダ assetTypeId と一致)。安全 cast/factory 照合に使う。 */
 		[[nodiscard]] virtual uint32_t TypeId() const noexcept = 0;
 
-		/** cooked payload/bulk から自身の CPU データを復元する(既定 false=未対応)。 */
-		virtual bool Serialize(const ResourceLoadContext& ctx)
+		/**
+		* cooked product(payload blob + bulk)から自身を立ち上げる(既定 false=未対応)。
+		*
+		* **契約**(AssetSystemV2 §5。破ると Res が第 3 の表現になる):
+		*   ① `ProductView<T>::Open`(version/整列の照合)
+		*   ② product 内の全参照の**検証**(ここで落とす=以後は無検査 view)
+		*   ③ bulk チャンクの束縛(`ReadAssetBulkChunk`)
+		*   ④ 型固有の軽い正規化(wire enum → ランタイム enum 等)
+		* **wire フィールドを Res のメンバへ 1 対 1 で写す実装は禁止**。blob は `AdoptProduct` で
+		* 保持し、view として公開する(コピーせず、product 型を第 2 の宣言にしない)。
+		*/
+		virtual bool LoadProduct(ResourceLoadContext& ctx)
 		{
 			(void)ctx;
 			return false;
@@ -89,13 +104,32 @@ namespace zen
 		Resource() = default;
 		// 参照カウント/owner はインスタンス固有(移動・コピーで運ばない)。登録済み Resource が移動される
 		// ことはない(unique_ptr 所有)ため、これは Add<T>(T&&)/FromRecord 等の「登録前の値運搬」専用。
+		// product blob は move でのみ運ぶ(コピー元は blob を持たない手続き生成のみ=空)。
 		Resource(const Resource& other) noexcept : _guid{ other._guid }, _generation{ other._generation } {}
-		Resource(Resource&& other) noexcept : _guid{ other._guid }, _generation{ other._generation } {}
+		Resource(Resource&& other) noexcept
+			: _guid{ other._guid }, _generation{ other._generation }, _product{ std::move(other._product) } {}
 		Resource& operator=(const Resource& other) noexcept { _guid = other._guid; _generation = other._generation; return *this; }
-		Resource& operator=(Resource&& other) noexcept { _guid = other._guid; _generation = other._generation; return *this; }
+		Resource& operator=(Resource&& other) noexcept
+		{
+			_guid = other._guid;
+			_generation = other._generation;
+			_product = std::move(other._product);
+			return *this;
+		}
+
+		/**
+		* ロード済み product blob の所有権を引き取る(`LoadProduct` から `std::move(ctx.payload)` で渡す)。
+		* 以後この Res が生きている間、blob 内を指す view/Span は有効(`ProductStorage` の move は
+		* バッファのアドレスを動かさない)。
+		*/
+		void AdoptProduct(ProductStorage&& product) noexcept { _product = std::move(product); }
+
+		/** 保持している product blob(未ロード/手続き生成なら空)。 */
+		[[nodiscard]] Span<const std::byte> ProductBytes() const noexcept { return _product.Bytes(); }
 
 		Guid _guid{};
 		uint32_t _generation{ 0 }; // identity メタ(Row.generation のスタンプ。値運搬でコピーされる)
+		ProductStorage _product{};  // 保持した product blob(view/Span の裏付け。move-only)
 
 	private:
 		friend class ResourceManager;

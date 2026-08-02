@@ -4,9 +4,16 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.Linq;
 using Avalonia;
+using Avalonia.Controls;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Core.Services;
+using ZenEditor.DetailPanel;
+using ZenEditor.DetailPanel.ViewModels;
+using ZenEditor.Extensibility;
+using ZenEditor.MaterialEditor.Integration;
+using ZenEditor.Reflection.Config;
+using ZenEditor.UI;
 using ZenEditor.UI.Services;
 using ZenEditor.Material;
 using ZenEditor.Material.Compiler;
@@ -53,6 +60,14 @@ namespace ZenEditor.MaterialEditor.ViewModels
 
             SelectedNodes.CollectionChanged += OnSelectionChanged;
             Compile();
+
+            // メニューバー(中央 IMenuService から構築)。登録変化(プラグイン後着等)で再構築。
+            _rebuildMenuBar = () => Avalonia.Threading.Dispatcher.UIThread.Post(BuildMenuBar);
+            if (EditorUI.Menus is { } menuService)
+            {
+                menuService.Changed += _rebuildMenuBar;
+            }
+            BuildMenuBar();
         }
 
         public ObservableCollection<MaterialNodeViewModel> Nodes { get; } = new();
@@ -72,28 +87,127 @@ namespace ZenEditor.MaterialEditor.ViewModels
         [ObservableProperty]
         public partial string CompiledSlang { get; set; } = string.Empty;
 
-        // ---- 追加パレット(右クリックメニュー)状態 ----
-        [ObservableProperty]
-        public partial bool IsPaletteOpen { get; set; }
+        /// <summary>次にノード/コメントを生成するグラフ座標(パレットを開いた位置=右クリック位置)。</summary>
+        public Point SpawnLocation { get; private set; }
 
-        [ObservableProperty]
-        public partial Point PaletteLocation { get; set; }
+        // ===== メニューバー(中央レジストリ駆動。View は ItemsSource バインドのみ)=====
 
-        /// <summary>選択ノード(単一選択時)が変わったとき。ホストが DetailPanel へ流す。</summary>
-        public event Action<MaterialNode?>? SelectedNodeChanged;
+        private readonly Action _rebuildMenuBar;
+        private Action? _closeWindow;
+
+        /// <summary>メニューバー項目(IMenuService の Build 結果。null = 本体未設定=非表示)。</summary>
+        [ObservableProperty]
+        public partial IReadOnlyList<Control>? MenuBarItems { get; set; }
+
+        /// <summary>この VM を載せた窓を閉じる操作(ランチャが注入。File &gt; Close が使う)。</summary>
+        public Action? CloseWindow
+        {
+            get => _closeWindow;
+            set
+            {
+                _closeWindow = value;
+                BuildMenuBar(); // Close の活性が変わる
+            }
+        }
+
+        /// <summary>
+        /// メニューを再構築する。有効状態(選択の有無等)は文脈評価なので、
+        /// 対応状態の変化時に呼び直して表示へ反映する(状態の真実はこの VM)。
+        /// </summary>
+        private void BuildMenuBar()
+        {
+            IMenuService? menus = EditorUI.Menus;
+            if (menus == null)
+            {
+                MenuBarItems = null; // 本体未設定(ヘッドレス等)ではメニュー無し。
+                return;
+            }
+            var ctx = new CommandContext
+            {
+                Source = new MaterialEditorCommandContext(this, CloseWindow),
+                Keys = EditorUI.ContextKeys?.Snapshot() ?? ContextSnapshot.Empty,
+            };
+            var top = menus.Build(MaterialEditorMenu.MenuId, ctx)
+                .Where(n => !n.IsSeparator)
+                .ToList();
+            MenuBarItems = top.Count > 0 ? AvaloniaMenuFactory.BuildItems(top) : null;
+        }
+
+        /// <summary>窓クローズ時のクリーンアップ(ランチャが呼ぶ)。購読を外してリークを防ぐ。</summary>
+        public void Detach()
+        {
+            if (EditorUI.Menus is { } menuService)
+            {
+                menuService.Changed -= _rebuildMenuBar;
+            }
+        }
+
+        // ---- 選択ノード → DetailPanel(native 直結 write-through) ----
+        //
+        // モデル(observable)が単一の真実。詳細パネルは NativeTarget 経由でモデルを直接編集(write-through)し、
+        // モデル側の外部変更(インライン編集/グリップ/Undo)は INPC を購読して詳細を再表示する。
+        // 詳細編集起点の INPC は _detailWriteDepth で抑止し、入力中の不要な再構築を防ぐ。
+
+        private MaterialNode? _selectedNode;          // 詳細表示中のノード(INPC 購読解除用)
+        private int _detailWriteDepth;                // 詳細編集起点の書き込み中(外部変更→再表示と区別)
+
+        /// <summary>
+        /// ノードのアセット参照(テクスチャ等)を選ぶピッカー編集子。ランチャ(=composition root の
+        /// DI singleton)が注入する。<c>required</c> なので渡し忘れはコンパイルエラー — 以前の
+        /// 「null なら野良 new」フォールバックは navigator 等のサービス欠け(Show in Content Browser が
+        /// 静かに消える)の温床だったため撤去した。テストは null サービスのインスタンスを明示して渡す。
+        /// </summary>
+        public required AssetReferencePropertyEditor AssetEditor { get; init; }
+
+        /// <summary>
+        /// クリップボード(抽象)。Avalonia の実クリップボードは TopLevel 依存で VM からは辿れないため、
+        /// ビューが遅延解決のアダプタ(AvaloniaClipboard)を注入する。
+        /// </summary>
+        public IClipboardService? Clipboard { get; set; }
+
+        /// <summary>
+        /// 選択ノードの詳細パネル VM。ビューは DataTemplate 経由で表示するだけ。
+        /// **遅延構築**: DetailPanelViewModel は内部で Avalonia コントロール(編集子)を組むため、
+        /// 選択変更で即時構築するとヘッドレスの VM 単体テストがプラットフォーム初期化に触れて死ぬ。
+        /// バインディング(UI)が読んだ時に初めて構築する。
+        /// </summary>
+        public DetailPanelViewModel? NodeDetails
+        {
+            get
+            {
+                if (!_nodeDetailsBuilt)
+                {
+                    _nodeDetailsBuilt = true;
+                    _nodeDetails = BuildNodeDetails(_selectedNode);
+                }
+                return _nodeDetails;
+            }
+        }
+
+        private DetailPanelViewModel? _nodeDetails;
+        private bool _nodeDetailsBuilt;
 
         /// <summary>コメント枠を新規作成したとき。ホストが即インライン編集状態にする。</summary>
         public event Action<CommentNodeViewModel>? CommentCreated;
 
-        public void OpenPaletteAt(Point location)
-        {
-            PaletteLocation = location;
-            IsPaletteOpen = true;
-        }
+        /// <summary>次のノード/コメント生成位置を設定する(ビューが右クリック位置のグラフ座標を渡す)。</summary>
+        public void SetSpawnLocation(Point location) => SpawnLocation = location;
 
-        /// <summary>右クリックパレットからの追加(マウス位置=<see cref="PaletteLocation"/> に置く)。</summary>
+        /// <summary>
+        /// 追加パレット(検索付き)の項目を作る。項目実行で <see cref="AddNodeCommand"/> が
+        /// <see cref="SpawnLocation"/> へノードを生成する。ビューは表示(SearchPalette)だけ担う。
+        /// </summary>
+        public IReadOnlyList<SearchPaletteItem> BuildPaletteItems() => PaletteEntries
+            .Select(entry => new SearchPaletteItem
+            {
+                DisplayName = entry.DisplayName,
+                Execute = () => AddNodeCommand.Execute(entry),
+            })
+            .ToList();
+
+        /// <summary>右クリックパレットからの追加(マウス位置=<see cref="SpawnLocation"/> に置く)。</summary>
         [RelayCommand]
-        private void AddNode(NodeCatalogEntry? entry) => CreateNodeAt(entry, PaletteLocation);
+        private void AddNode(NodeCatalogEntry? entry) => CreateNodeAt(entry, SpawnLocation);
 
         // ツールバー(常時表示パレット)からの追加位置をずらすためのカスケード量。
         private Point _spawnCascade;
@@ -121,7 +235,6 @@ namespace ZenEditor.MaterialEditor.ViewModels
             node.EditorY = location.Y;
             _graph.Add(node);
             MaterialNodeViewModel vm = AddNodeViewModel(node);
-            IsPaletteOpen = false;
 
             // 追加直後に選択 → DetailPanel に出す(Unreal 同様、置いたら即編集できる)。
             SelectedNodes.Clear();
@@ -365,8 +478,8 @@ namespace ZenEditor.MaterialEditor.ViewModels
             }
             else
             {
-                comment.EditorX = PaletteLocation.X;
-                comment.EditorY = PaletteLocation.Y;
+                comment.EditorX = SpawnLocation.X;
+                comment.EditorY = SpawnLocation.Y;
             }
             _graph.Add(comment);
             MaterialNodeViewModel vm = AddNodeViewModel(comment);
@@ -575,7 +688,69 @@ namespace ZenEditor.MaterialEditor.ViewModels
 
         // 6.x の NodifyEditor は DataContext 更新時に SelectionModel 経由で SelectedNodes を操作するため、
         // 一時的に null 要素が混じり得る。null セーフに単一選択のみ通知する。
-        private void OnSelectionChanged(object? sender, NotifyCollectionChangedEventArgs e) =>
-            SelectedNodeChanged?.Invoke(SelectedNodes.Count == 1 ? SelectedNodes[0]?.Model : null);
+        private void OnSelectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        {
+            MaterialNode? node = SelectedNodes.Count == 1 ? SelectedNodes[0]?.Model : null;
+            UpdateNodeDetails(node);
+            BuildMenuBar(); // Edit > Delete の活性が選択で変わる
+        }
+
+        // 選択が変わったら詳細パネル VM を無効化する(実構築は NodeDetails の読取時=遅延)。
+        private void UpdateNodeDetails(MaterialNode? node)
+        {
+            // 直前ノードの INPC 購読を解除。
+            if (_selectedNode != null)
+            {
+                _selectedNode.PropertyChanged -= OnSelectedModelChanged;
+            }
+            _selectedNode = node;
+            // 外部変更(自分の書き込み以外)でのみ詳細を再表示する。
+            if (node != null)
+            {
+                node.PropertyChanged += OnSelectedModelChanged;
+            }
+
+            _nodeDetails = null;
+            _nodeDetailsBuilt = false;
+            OnPropertyChanged(nameof(NodeDetails));
+        }
+
+        // 詳細パネル VM の実構築(単一選択のみ。複数/無選択は null=非表示)。
+        private DetailPanelViewModel? BuildNodeDetails(MaterialNode? node)
+        {
+            if (node == null)
+            {
+                return null;
+            }
+
+            ConfigSchema schema = ConfigReflector.BuildSchema(node.GetType());
+
+            // アセット参照ピッカーは DetailPanel の拡張点(RegisterEditor)から差す。基盤は AssetId を知らない。
+            // ピッカーは required プロパティ(composition root が必ず供給)— フォールバック構築は
+            // 「注入漏れで機能が静かに欠ける」事故になるので存在させない。
+            var editors = new PropertyEditorRegistry();
+            editors.RegisterEditor(AssetEditor.Create);
+
+            var detailVm = new DetailPanelViewModel(
+                _undo,
+                schema.Registry,
+                new SelectionService(),
+                Clipboard,
+                editors: editors);
+
+            // 詳細編集はモデルへ直接書き込む。トップレベル書き込みを深度カウンタで括る。
+            var target = new NativeTarget(node, active => _detailWriteDepth += active ? 1 : -1);
+            detailVm.SetObject(schema.Root, target);
+
+            return detailVm;
+        }
+
+        private void OnSelectedModelChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (_detailWriteDepth == 0)
+            {
+                _nodeDetails?.Refresh(); // インライン編集/グリップ/Undo 等の外部変更を反映(未構築なら何もしない)
+            }
+        }
     }
 }

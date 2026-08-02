@@ -37,6 +37,7 @@ namespace ZenEditor.PrefabEditor.Integration
         private readonly EntityFactory _entities;
         private readonly PrefabSource _source;
         private readonly PrefabLevelExtension _prefabs;
+        private readonly ILogService _log;
 
         public EntityToPrefabDropHandler(
             ISelectionService selection,
@@ -46,7 +47,8 @@ namespace ZenEditor.PrefabEditor.Integration
             IContentStore content,
             EntityFactory entities,
             PrefabSource source,
-            PrefabLevelExtension prefabs)
+            PrefabLevelExtension prefabs,
+            ILogService log)
         {
             _selection = selection;
             _scene = scene;
@@ -56,12 +58,41 @@ namespace ZenEditor.PrefabEditor.Integration
             _entities = entities;
             _source = source;
             _prefabs = prefabs;
+            _log = log;
         }
 
-        public bool CanAccept(IDataObject data) =>
-            data.Contains(TreeDataGridDragFormat)
-            && _scene.ActiveDocument != null
-            && TopMostSelected().Count > 0;
+        // CanAccept は DragOver のたびに呼ばれる。拒否理由は状態が変わった時だけログする(スパム防止)。
+        private string _lastRejectReason = "";
+
+        public bool CanAccept(IDataObject data)
+        {
+            string reason = RejectReason(data);
+            if (reason.Length != 0 && reason != _lastRejectReason)
+            {
+                _log.Log(LogLevel.Info, $"エンティティのドロップを拒否: {reason}", category: "Prefab");
+            }
+            _lastRejectReason = reason;
+            return reason.Length == 0;
+        }
+
+        /// <summary>受け取れない理由(空文字 = 受け取れる)。診断ログと判定を一本化する。</summary>
+        private string RejectReason(IDataObject data)
+        {
+            if (!data.Contains(TreeDataGridDragFormat))
+            {
+                return "ペイロードが TreeDataGrid の行ドラッグではない";
+            }
+            if (_scene.ActiveDocument == null)
+            {
+                return "アクティブなシーンドキュメントがない";
+            }
+            if (TopMostSelected().Count == 0)
+            {
+                int total = _selection.Selection.Count;
+                return $"選択にエンティティがない(選択 {total} 件、Entity 型 0 件)";
+            }
+            return "";
+        }
 
         public Task<bool> DropAsync(IDataObject data, string targetFolder)
         {
@@ -81,9 +112,26 @@ namespace ZenEditor.PrefabEditor.Integration
             {
                 foreach (Entity source in sources)
                 {
-                    if (CreatePrefab(document, source, targetFolder))
+                    // 1 件の失敗で残りを巻き添えにしない。失敗は Output Log へ(このハンドラの上流
+                    // = ドロップ経路は例外を握り潰すので、ここで可視化しないと「何も起きない」になる)。
+                    try
                     {
-                        any = true;
+                        if (CreatePrefab(document, source, targetFolder))
+                        {
+                            any = true;
+                        }
+                        else
+                        {
+                            _log.Log(LogLevel.Warning,
+                                $"Prefab 化に失敗: '{source.Name}' → '{targetFolder}'(書込み先フォルダが実在しない/仮想フォルダの可能性)",
+                                category: "Prefab");
+                        }
+                    }
+                    catch (System.Exception e)
+                    {
+                        _log.Log(LogLevel.Error,
+                            $"Prefab 化で例外: '{source.Name}': {e}",
+                            category: "Prefab");
                     }
                 }
             }

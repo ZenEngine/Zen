@@ -29,6 +29,10 @@ namespace ZenEditor.App
             services.AddSingleton<IAssetEditorService, AssetEditorService>();
             // アセットのサムネイル(AssetId → JPEG デコード + LRU)。ContentBrowser/マテリアルエディタで共有。
             services.AddSingleton<UI.Services.IThumbnailService, UI.Services.ThumbnailService>();
+            // ランタイム描画によるサムネイル生成(StaticMesh/Prefab/Material)。要求口は UI 層の
+            // interface、実体は App(Ipc/SceneSync 所有)側。ContentBrowser の自動要求と右クリック
+            // コマンドが共有する。
+            services.AddSingleton<UI.Services.IThumbnailGenerationService, Services.ThumbnailGenerationService>();
 
             // リフレクションのスキーマ(Details パネル等で共有する単一インスタンス)。
             // C++ ランタイムが --run=SchemaDump で出力した reflection.schema.json を読み込む。
@@ -52,6 +56,11 @@ namespace ZenEditor.App
             });
             // スキーマからエンティティ/コンポーネントを生成するファクトリ(Entity メニューが使う)。
             services.AddSingleton<EntityFactory>();
+
+            // 詳細パネルのクラス単位 customization(IDetailCustomization)。宣言的に RegisterServices で
+            // 入れる(貢献=Contribute だとパネル VM の初回ビルドに間に合わない)。
+            services.AddSingleton<DetailPanel.Customization.IDetailCustomizationRegistration,
+                Details.LightComponentDetailsRegistration>();
             // アウトライナーは Core の SceneOutlinerDataSource(ISceneService 駆動)を使う。
 
             // 設定(TOML)。User 層が書き込み先、Engine/Project 層は読み取り専用の下位層(あれば上書き元)。
@@ -80,7 +89,10 @@ namespace ZenEditor.App
             // ランタイム PID の提供(VS デバッガアタッチ等)を具象非依存の seam として公開する。
             services.AddSingleton<Core.Services.IRuntimeProcessProvider>(sp => sp.GetRequiredService<ViewportService>());
             services.AddSingleton<PlayModeService>(); // シェルフ ▶/■ のスクリプト play/edit(接続時の edit 落とし含む)
-            services.AddSingleton<MeshPreviewService>(); // StaticMesh ダブルクリック → 第 2 窓埋め込みビューア(複数窓)
+            // ランタイムプレビュー基盤(AssetPreviewService)は ZenEditor.RuntimePreview モジュールが自己登録。
+            // App はランタイムプロセスの起動口(IRuntimeHost)だけを提供する(実体 = ViewportService)。
+            services.AddSingleton<ZenEditor.RuntimePreview.IRuntimeHost>(
+                sp => sp.GetRequiredService<ViewportService>());
             services.AddTransient<MeshPreviewViewModel>(); // 窓ごとに 1 インスタンス(合成ルートが SessionId を設定)
             services.AddSingleton<ViewportViewModel>();
             services.AddSingleton<LogPanelViewModel>();

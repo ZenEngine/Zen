@@ -77,6 +77,13 @@ namespace ZenEditor.Prefab
         /// <summary>このドキュメントに配置されている Prefab インスタンス(読み取り専用)。</summary>
         public IReadOnlyList<PrefabInstanceRecord> Instances(EntityDocument document) => State(document).Instances;
 
+        /// <summary>
+        /// インスタンス id → 参照している Prefab の <see cref="AssetId"/>(未登録なら null)。
+        /// アウトライナー等が「インスタンス行から元 Prefab を開く」ときの解決に使う。
+        /// </summary>
+        public AssetId? PrefabFor(EntityDocument document, ulong instanceId) =>
+            State(document).Instances.FirstOrDefault(i => i.InstanceId == instanceId)?.Prefab;
+
         /// <summary>直近のマージで確定した TargetRef → EntityId(再マージで id を引き継ぐために使う)。</summary>
         public IReadOnlyDictionary<TargetRef, EntityId>? EntityIdsFor(EntityDocument document, ulong instanceId) =>
             State(document).EntityIds.TryGetValue(instanceId, out Dictionary<TargetRef, EntityId>? ids) ? ids : null;
@@ -607,8 +614,9 @@ namespace ZenEditor.Prefab
         /// Prefab をドキュメントへ配置する。**1 操作 = 1 Undo エントリ**(インスタンスの登録 + 派生エンティティの生成)。
         /// 派生ツリーは entity 単位の <see cref="CreateEntity"/> として適用するので、SceneSync も Outliner も
         /// 既存経路のまま追従する(子まで正しく Spawn される)。
+        /// 戻り値 = 生成したルートエンティティ(呼び出し側の「生成 → 選択」用)。失敗(読込不可/循環)は null。
         /// </summary>
-        public void Instantiate(EntityDocument document, AssetId prefab, EntityId parent, int index)
+        public Entity? Instantiate(EntityDocument document, AssetId prefab, EntityId parent, int index)
         {
             DocumentState state = State(document);
             var record = new PrefabInstanceRecord
@@ -623,7 +631,7 @@ namespace ZenEditor.Prefab
             PrefabMergeResult result = Merge(document, record, state);
             if (result.Roots.Count == 0)
             {
-                return; // 読み込めない / 循環 —— 何も置かない
+                return null; // 読み込めない / 循環 —— 何も置かない
             }
 
             var changes = new List<ISceneChange> { new RegisterInstanceChange(this, document, record) };
@@ -632,6 +640,7 @@ namespace ZenEditor.Prefab
                 Flatten(root, parent, index, changes);
             }
             document.ApplyLocalChanges(changes, "Instantiate Prefab");
+            return result.Roots[0];
         }
 
         private static ulong NextInstanceId(DocumentState state) =>

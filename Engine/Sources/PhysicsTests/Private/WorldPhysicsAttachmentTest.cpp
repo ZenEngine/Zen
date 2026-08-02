@@ -56,7 +56,7 @@ namespace zen
 				return nullptr;
 			}
 			const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path.c_str()) };
-			std::vector<std::byte> payload;
+			ProductStorage payload{};
 			if (!header || !ReadAssetPayload(path.c_str(), *header, payload))
 			{
 				return nullptr;
@@ -64,8 +64,8 @@ namespace zen
 			auto* resource{ new ResStaticMesh{} };
 			resource->AddRef();
 			resource->SetSourceGuid(guid);
-			const bool loaded{ resource->Serialize(
-				ResourceLoadContext{ Span<const std::byte>{ payload }, *header, path.c_str() }) };
+			ResourceLoadContext loadCtx{ std::move(payload), *header, path.c_str() };
+			const bool loaded{ resource->LoadProduct(loadCtx) };
 			std::filesystem::remove(path);
 			if (!loaded)
 			{

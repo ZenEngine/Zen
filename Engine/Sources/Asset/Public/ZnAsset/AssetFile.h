@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnAsset/AssetApi.h>
+#include <ZnAsset/ProductBlob.h> // ProductStorage(payload の所有バイト列)
 #include <ZnFileSystem/Archive.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Misc/Guid.h>
@@ -18,7 +19,7 @@
 *                       / inputHash(32B) / payloadHash(32B) / sectionCount / reserved
 *   [セクションディレクトリ] sectionCount × 32B { tag / flags / codec / offset / size / rawSize }
 *   [セクション本体] 順序: ImportMap → ExportMap → RegistryMeta → CustomVersions
-*                        → BulkIndex → Debug → Thumbnail → Payload(常に最後)
+*                        → BulkIndex → BulkNames → Debug → Thumbnail → Payload(常に最後)
 *       ImportMap        : AssetImportRow(24B) × n … v1 の Imports/SoftRefs を RefKind 付き単一表に統合
 *       ExportMap        : AssetExportRow(32B) × n … パッケージ内オブジェクト表(単一型は 1 行 subId=0)
 *       RegistryMeta     : FieldId タグ付き blob(名前等。payload を開かないブラウズ用)
@@ -45,6 +46,9 @@ namespace zen
 		ExportMap = 8,
 		RegistryMeta = 9,
 		CustomVersions = 10,
+		// BulkIndex 行の宣言パス名表(C# 編集側のスロット束縛用。[count u32]+count×[len u16][UTF-8])。
+		// native は行番号直参照(product の vertexChunk 等)のままなので読まない=スキップで正しい。
+		BulkNames = 11,
 	};
 
 	/** 参照の種別(C# AssetRefKind と一致)。 */
@@ -174,6 +178,13 @@ namespace zen
 	/** Payload セクション本体を読む(ヘッダの payloadOffset/Length を使う)。 */
 	[[nodiscard]] ZNASSET_API bool ReadAssetPayload(
 		const char8_t* path, const AssetFileHeader& header, std::vector<std::byte>& outPayload);
+
+	/**
+	* Payload セクション本体を **product blob の所有バイト列**として読む(整列保証つき)。
+	* 読み手はこれを保持したまま `ProductView<T>::Open` でき、コピーを挟まない(AssetSystemV2 §5)。
+	*/
+	[[nodiscard]] ZNASSET_API bool ReadAssetPayload(
+		const char8_t* path, const AssetFileHeader& header, ProductStorage& outPayload);
 
 	/** bulk チャンク本体を読む(InlineOffset のみ対応)。 */
 	[[nodiscard]] ZNASSET_API bool ReadAssetBulkChunk(

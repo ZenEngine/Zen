@@ -1,5 +1,5 @@
+using System;
 using System.Linq;
-using Avalonia.Controls;
 using ZenEditor.Extensibility;
 using ZenEditor.MaterialEditor.ViewModels;
 
@@ -7,9 +7,10 @@ namespace ZenEditor.MaterialEditor.Integration
 {
     /// <summary>
     /// マテリアルエディタのメニューコマンドが操作する対象。コマンドは <see cref="CommandContext.Source"/>
-    /// にこれを載せて受け取り、対象ウィンドウのグラフ VM / ウィンドウへアクセスする。
+    /// にこれを載せて受け取り、対象ウィンドウのグラフ VM / クローズ操作へアクセスする。
+    /// (ウィンドウ実体は持たない — コマンド層を Avalonia 非依存に保つ。)
     /// </summary>
-    public sealed record MaterialEditorCommandContext(MaterialGraphViewModel Graph, Window? Window);
+    public sealed record MaterialEditorCommandContext(MaterialGraphViewModel Graph, Action? CloseWindow);
 
     /// <summary>
     /// マテリアルエディタの MenuBar を本体と同じ三層(コマンド / 配置 / 描画)で構築するための登録。
@@ -46,8 +47,8 @@ namespace ZenEditor.MaterialEditor.Integration
                 Id = CloseCommandId,
                 Title = "Close",
                 Category = "Material",
-                CanExecute = ctx => Ctx(ctx)?.Window != null,
-                Execute = ctx => Ctx(ctx)?.Window?.Close(),
+                CanExecute = ctx => Ctx(ctx)?.CloseWindow != null,
+                Execute = ctx => Ctx(ctx)?.CloseWindow?.Invoke(),
             });
             commands.Register(new CommandDescriptor
             {

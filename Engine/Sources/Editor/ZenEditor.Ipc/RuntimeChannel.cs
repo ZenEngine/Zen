@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using ZenEditor.Generated.Cpp; // IPC メッセージの生成 Writer/Reader(EditorLinkMessages.h が単一真実)
+using ZenEditor.Mathematics;
 
 namespace ZenEditor.Ipc
 {
@@ -30,7 +31,7 @@ namespace ZenEditor.Ipc
     /// エンコード/デコードはしない)。例外: Hello=素の UTF-8、SceneSync=専用 op ストリーム。
     /// ランタイム未接続でも例外で落ちないよう全てベストエフォート。
     /// </summary>
-    public sealed class RuntimeChannel : IAsyncDisposable
+    public sealed partial class RuntimeChannel : IAsyncDisposable
     {
         // メッセージ種別の中央 enum は**廃止**: フレームの type スロットは typeKey(ZNSTRUCT 完全修飾名の
         // FNV-1a。生成 Writer/Reader の TypeKey 定数=C++ ProductTraits<T>::kTypeKey と同値)。
@@ -50,29 +51,6 @@ namespace ZenEditor.Ipc
             Commit = 2,
         }
 
-        /// <summary>
-        /// ランタイムのビューポートクリックで確定したピック結果。<see cref="EntityId"/> は SceneSync の
-        /// EntityId(uint64)そのまま(0 = 何もない場所をクリック)。<see cref="Modifiers"/> は bit0=Ctrl, bit1=Shift。
-        /// </summary>
-        public readonly record struct RuntimePickResult(ulong EntityId, byte Modifiers);
-
-        /// <summary>
-        /// ギズモで動かされた transform(**ローカル TRS**)。<see cref="EntityId"/> はエディタ採番の id
-        /// (ランタイム側が <c>ToEditorId</c> で変換済み)。
-        /// </summary>
-        public readonly record struct RuntimeTransformChanged(
-            ulong EntityId,
-            TransformPhase Phase,
-            float Tx, float Ty, float Tz,
-            float Qx, float Qy, float Qz, float Qw,
-            float Sx, float Sy, float Sz);
-
-        /// <summary>
-        /// ランタイムから届いた 1 行のログ。<see cref="Verbosity"/> は C++ <c>zen::LogLevel</c>(Trace=0..Fatal=5)
-        /// の値そのまま。エディタの <c>LogLevel</c> と値が一致するのでそのままキャストできる。
-        /// </summary>
-        public readonly record struct RuntimeLogMessage(byte Verbosity, string Category, string Message);
-
         /// <summary>listen ポート。0 で OS 任せ(テスト用。実際の値は <see cref="BoundPort"/>)。</summary>
         public int Port { get; init; } = 51234;
 
@@ -82,38 +60,8 @@ namespace ZenEditor.Ipc
         /// <summary>ランタイムが接続したとき。</summary>
         public event Action? RuntimeConnected;
 
-        /// <summary>ランタイムのログを受信したとき(任意スレッド。UI 側でマーシャリングすること)。</summary>
-        public event Action<RuntimeLogMessage>? LogReceived;
-
-        /// <summary>
-        /// ランタイムのコンソールカタログを受信したとき(接続直後に一度・任意スレッド)。
-        /// エディタのコンソール入力補完に使う。UI 側でマーシャリングすること。
-        /// </summary>
-        public event Action<IReadOnlyList<ConsoleCommandInfo>>? ConsoleCatalogReceived;
-
-        /// <summary>ランタイムから通知(トースト)を受信したとき(任意スレッド。UI 側でマーシャリングすること)。</summary>
-        public event Action<RuntimeNotification>? NotificationReceived;
-
-        /// <summary>ランタイムのピック結果を受信したとき(任意スレッド。UI 側でマーシャリングすること)。</summary>
-        public event Action<RuntimePickResult>? PickResultReceived;
-
-        /// <summary>ギズモ操作の transform を受信したとき(任意スレッド。UI 側でマーシャリングすること)。</summary>
-        public event Action<RuntimeTransformChanged>? TransformChangedReceived;
-
-        /// <summary>
-        /// ランタイムからコマンド起動要求を受信したとき(任意スレッド。UI 側でマーシャリングすること)。
-        /// 埋め込みビューポートにフォーカスがある間のグローバルショートカット(Ctrl+Z=Undo 等)を届ける経路。
-        /// 引数は ICommandRegistry のコマンド id(例: "Undo.Undo")。
-        /// </summary>
-        public event Action<string>? EditorCommandReceived;
-
-        /// <summary>アセットプレビュー窓の準備完了(sessionId, hwnd)。埋め込み(SetParent)対象の第 2 窓。</summary>
-        public event Action<ulong, ulong>? MeshPreviewReadyReceived;
-
-        public RuntimeChannel()
-        {
-            RegisterBuiltinHandlers();
-        }
+        // 受信は **登録制のみ**(2026-07-31 にイベント翻訳層を全廃)。機能側が生成 Reader(public)で
+        // <see cref="On{T}"/> を直接呼ぶ — C++ 側 Messages().Register<T> と対称。record への詰め替えは無い。
 
         private TcpListener? _listener;
         private NetworkStream? _stream;
@@ -191,7 +139,10 @@ namespace ZenEditor.Ipc
         /// <summary>
         /// メッセージ型 <typeparamref name="T"/> のハンドラを登録する(typeKey は型が知っている)。
         /// blob の検証付き復号はここで済ませ、ハンドラは正しい入力だけを見る(version 不一致/破損は破棄)。
-        /// プラグインは自分の <c>ZNSTRUCT(Product, CsReader)</c> を宣言してこれを呼ぶだけでよい。
+        /// 機能モジュールは自分が受ける <c>ZNSTRUCT(Product, CsReader)</c> の生成 Reader でこれを呼ぶだけでよい
+        /// (C++ 側 <c>Messages().Register&lt;T&gt;</c> と対称)。
+        /// **1 型 1 ハンドラ**(後勝ち)。ハンドラは**ソケット読みスレッド**で呼ばれる — UI を触るなら
+        /// 呼び出し側で Dispatcher へマーシャリングすること。
         /// </summary>
         public void On<T>(Action<T> handler) where T : IZenIpcMessage<T>
         {
@@ -207,52 +158,6 @@ namespace ZenEditor.Ipc
         /// <summary>型 <typeparamref name="T"/> のハンドラを外す。</summary>
         public void Off<T>() where T : IZenIpcMessage<T> => _handlers.Remove(T.TypeKey);
 
-        // 組み込みメッセージ → 既存イベントの橋渡し(コンストラクタで一度だけ登録)。
-        // イベント API は購読側(App)の互換のために残す —— 増えるのはこの登録行だけで、
-        // 受信経路そのものは型ごとの分岐を持たない。
-        private void RegisterBuiltinHandlers()
-        {
-            On<LogMsgReader>(log =>
-                LogReceived?.Invoke(new RuntimeLogMessage(log.Level, log.Category, log.Message)));
-
-            On<ConsoleCatalogMsgReader>(catalog =>
-            {
-                var list = new List<ConsoleCommandInfo>(catalog.Entries.Length);
-                foreach (ConsoleCatalogEntryItem entry in catalog.Entries)
-                {
-                    list.Add(new ConsoleCommandInfo(
-                        entry.Kind == 1, entry.ValueType, entry.Name, entry.Help, entry.Value));
-                }
-                ConsoleCatalogReceived?.Invoke(list);
-            });
-
-            On<NotificationMsgReader>(notification =>
-                NotificationReceived?.Invoke(new RuntimeNotification(
-                    notification.Severity, notification.Message,
-                    notification.LinkLabel, notification.LinkPath)));
-
-            On<PickResultMsgReader>(pick =>
-                PickResultReceived?.Invoke(new RuntimePickResult(pick.EntityId, pick.Modifiers)));
-
-            On<TransformChangedMsgReader>(transform =>
-                TransformChangedReceived?.Invoke(new RuntimeTransformChanged(
-                    transform.EntityId, (TransformPhase)transform.Phase,
-                    transform.Tx, transform.Ty, transform.Tz,
-                    transform.Qx, transform.Qy, transform.Qz, transform.Qw,
-                    transform.Sx, transform.Sy, transform.Sz)));
-
-            On<EditorCommandMsgReader>(command =>
-            {
-                if (command.CommandId.Length > 0)
-                {
-                    EditorCommandReceived?.Invoke(command.CommandId);
-                }
-            });
-
-            On<MeshPreviewReadyMsgReader>(ready =>
-                MeshPreviewReadyReceived?.Invoke(ready.SessionId, ready.Hwnd));
-        }
-
         private void Dispatch(uint typeKey, byte[] payload)
         {
             // 受け手がいなければ無視(送り手が新しい = このエディタが知らないメッセージ)。
@@ -267,9 +172,9 @@ namespace ZenEditor.Ipc
         // (ランタイムは元から読み飛ばしており、エコーバックも無い=エディタ内の帳簿)。
 
         /// <summary>レベルロード開始(スナップショット先頭)。ランタイムは World を空にする。</summary>
-        public Task SendSceneBeginLoadAsync(ulong levelLow, ulong levelHigh) =>
+        public Task SendSceneBeginLoadAsync(AssetId level) =>
             SendAsync(SceneBeginLoadMsgWriter.TypeKey,
-                new SceneBeginLoadMsgWriter { Level = new ZProductGuid(levelLow, levelHigh) }.Build());
+                new SceneBeginLoadMsgWriter { Level = level }.Build());
 
         /// <summary>レベルロード終了(スナップショット末尾)。</summary>
         public Task SendSceneEndLoadAsync() =>
@@ -325,20 +230,28 @@ namespace ZenEditor.Ipc
             }.Build());
 
         /// <summary>アセットパス登録(Guid → cooked 絶対パス。ホットリロードの再解決も起こす)。</summary>
-        public Task SendSceneRegisterAssetPathAsync(ulong assetLow, ulong assetHigh, string absolutePath) =>
+        public Task SendSceneRegisterAssetPathAsync(AssetId asset, string absolutePath) =>
             SendAsync(SceneRegisterAssetPathMsgWriter.TypeKey, new SceneRegisterAssetPathMsgWriter
             {
-                Asset = new ZProductGuid(assetLow, assetHigh),
+                Asset = asset,
                 AbsolutePath = absolutePath,
             }.Build());
 
         /// <summary>
-        /// ランタイムのコンソールコマンドを実行する(例: "r.DebugView 1")。実行結果はランタイムの
+        /// ランタイムのコンソールコマンドを実行する(例: "viewport.viewmode 2")。実行結果はランタイムの
         /// ログ転送(<see cref="LogReceived"/>)経由で Output Log に届く。未接続なら何もしない。
         /// </summary>
         public Task SendConsoleCommandAsync(string commandLine) =>
             SendAsync(ConsoleCommandMsgWriter.TypeKey,
                 new ConsoleCommandMsgWriter { CommandLine = commandLine }.Build());
+
+        /// <summary>
+        /// ギズモ共有状態をランタイムへ送る(双方向 LWW のエディタ → ランタイム便。常に全量)。
+        /// mode: 0=Translate 1=Rotate 2=Scale / space: 0=World 1=Local。未接続なら何もしない。
+        /// </summary>
+        public Task SendGizmoStateAsync(byte mode, byte space) =>
+            SendAsync(SetGizmoStateMsgWriter.TypeKey,
+                new SetGizmoStateMsgWriter { Mode = mode, Space = space }.Build());
 
         /// <summary>
         /// 選択セットをランタイムへ送る(選択アウトラインの表示対象)。本文: [i32 count][u64 entityId]…。
@@ -349,13 +262,48 @@ namespace ZenEditor.Ipc
         /// <see cref="MeshPreviewReadyReceived"/> を破棄する鍵)、requestId=単調増加(ランタイムが
         /// 最新以外のロード完了を破棄する鍵)。未接続なら何もしない。
         /// </summary>
-        public Task SendOpenMeshPreviewAsync(ulong sessionId, ulong requestId, ulong guidLow, ulong guidHigh)
+        /// <param name="assetType">アセット型 fourCC(0 = StaticMesh 既定・'PRFB' = Prefab をインスタンス化)。</param>
+        /// <summary>
+        /// アセットのサムネイル描画を要求する(RenderAssetThumbnail フレーム)。結果は
+        /// <see cref="ThumbnailReadyReceived"/>(失敗=タイムアウト等は返信なし。呼び出し側は再要求可)。
+        /// assetType はアセット型の fourCC('HSTM'/'PRFB'/'MATL')。
+        /// </summary>
+        public Task SendRenderAssetThumbnailAsync(AssetId assetId, uint assetType, uint size = 256)
+        {
+            return SendAsync(RenderAssetThumbnailMsgWriter.TypeKey, new RenderAssetThumbnailMsgWriter
+            {
+                AssetGuid = assetId,
+                AssetType = assetType,
+                Size = size,
+            }.Build());
+        }
+
+        /// <summary>配置プレビュー開始(ドラッグ突入。ランタイムがゴーストを生成)。未接続なら何もしない。</summary>
+        public Task SendPlacementPreviewBeginAsync(AssetId assetId, uint assetType) =>
+            SendAsync(PlacementPreviewBeginMsgWriter.TypeKey, new PlacementPreviewBeginMsgWriter
+            {
+                AssetGuid = assetId,
+                AssetType = assetType,
+            }.Build());
+
+        /// <summary>配置プレビュー移動(ビューポート正規化 UV [0,1]・原点=左上)。</summary>
+        public Task SendPlacementPreviewMoveAsync(float u, float v) =>
+            SendAsync(PlacementPreviewMoveMsgWriter.TypeKey,
+                new PlacementPreviewMoveMsgWriter { U = u, V = v }.Build());
+
+        /// <summary>配置プレビュー終了(ゴースト破棄)。</summary>
+        public Task SendPlacementPreviewEndAsync() =>
+            SendAsync(PlacementPreviewEndMsgWriter.TypeKey, new PlacementPreviewEndMsgWriter().Build());
+
+        public Task SendOpenMeshPreviewAsync(
+            ulong sessionId, ulong requestId, AssetId assetId, uint assetType = 0)
         {
             return SendAsync(OpenMeshPreviewMsgWriter.TypeKey, new OpenMeshPreviewMsgWriter
             {
                 SessionId = sessionId,
                 RequestId = requestId,
-                AssetGuid = new ZProductGuid(guidLow, guidHigh),
+                AssetGuid = assetId,
+                AssetType = assetType,
             }.Build());
         }
 

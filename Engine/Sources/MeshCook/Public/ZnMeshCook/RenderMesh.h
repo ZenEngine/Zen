@@ -222,7 +222,7 @@ namespace zen
 	*/
 	struct LoadedRenderMesh final
 	{
-		std::vector<std::byte> payloadBlob;              // ZPRB(メタ span の実体)
+		ProductStorage payloadBlob;                      // ZPRB(メタ span の実体。所有=view の裏付け)
 		// 0..5 = 頂点/index/meshlet 群(レンダー CPU。GPU 化後に evict 可)。
 		// 6..7 = complex コリジョン位置/index(物理・可視化用=evict しない)。
 		std::array<std::vector<std::byte>, 8> bulk{};
@@ -239,7 +239,7 @@ namespace zen
 
 	/**
 	* メッシュ product の wire 宣言(AssetSystemV2 §5。この POD 宣言 = レイアウトの単一真実)。
-	* 書き手/読み手とも native(WriteMeshAssetFile=ProductBlobBuilder / ReadMeshAssetFile=ProductBlobView)。
+	* 書き手/読み手とも native(WriteMeshAssetFile=ProductBlobBuilder / ReadMeshAssetFile=ProductView)。
 	* 大物(頂点/index/meshlet 配列)は blob に埋めず bulk チャンク参照。
 	* レイアウト変更 = ProductVersion が変わり旧ファイルは Open 失敗 → 元ソース(FBX)から再 import。
 	*/
@@ -256,12 +256,9 @@ namespace zen
 		ZNPROPERTY(Field = 3)
 		uint32_t vertexStride{ 0 };
 
-		ZNPROPERTY(Field = 4)  float boundsMinX{ 0.0f };
-		ZNPROPERTY(Field = 5)  float boundsMinY{ 0.0f };
-		ZNPROPERTY(Field = 6)  float boundsMinZ{ 0.0f };
-		ZNPROPERTY(Field = 7)  float boundsMaxX{ 0.0f };
-		ZNPROPERTY(Field = 8)  float boundsMaxY{ 0.0f };
-		ZNPROPERTY(Field = 9)  float boundsMaxZ{ 0.0f };
+		// Field 6..9 は旧 boundsMin/Max の成分散らし(tombstone)。
+		ZNPROPERTY(Field = 4)  Vector3f boundsMin{};
+		ZNPROPERTY(Field = 5)  Vector3f boundsMax{};
 
 		ZNPROPERTY(Field = 10)
 		ProductSpan<StaticMeshSubMesh> subMeshes{};
@@ -348,10 +345,10 @@ namespace zen
 	/**
 	* 読み込み済みの header+payload から読む(**ランタイム経路**)。ResourceManager が既に読んだ
 	* payload を使い回し、ファイルを再オープンしない(旧経路は同一ファイルの二重読みだった)。
-	* payload は outMesh が所有コピーし view がそこを指す(呼び出し側の payload は返却後に解放可)。
+	* payload は **所有権ごと** outMesh へ move する(コピー無し。view はその blob 内を指す)。
 	* bulk チャンクだけ path から読む。検証は path 版と同一(真実は 1 本)。
 	*/
 	[[nodiscard]] bool ReadMeshAsset(
-		const AssetFileHeader& header, Span<const std::byte> payload, const char8_t* path,
+		const AssetFileHeader& header, ProductStorage&& payload, const char8_t* path,
 		LoadedRenderMesh& outMesh);
 }

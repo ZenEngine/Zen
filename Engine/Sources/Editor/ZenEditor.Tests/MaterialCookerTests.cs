@@ -36,7 +36,9 @@ namespace ZenEditor.Tests
             ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
 
             Assert.False(string.IsNullOrEmpty(cooked.SourceHash));
-            Assert.Equal(3, header.BulkChunks.Count); // param / GBuffer PS / VisBuffer リゾルブ PS
+            Assert.Equal(3, header.BulkChunks.Count); // param / GBuffer PS / VisBuffer リゾルブ PS(Opaque はシャドウ PS 無し)
+            Assert.Equal(0xFFFFFFFFu, cooked.ShadowShaderChunk); // 0xFFFFFFFF = シャドウ PS 不在(Opaque 不変)
+            Assert.Equal(0xFFFFFFFFu, cooked.ShadowDistanceShaderChunk);
 
             // パラメータ/テクスチャ無し → ブロックは生成側の `uint _unused` に対応する 4B。
             byte[] paramBlock = ReadBulk(header, (int)cooked.ParamBlockChunk);
@@ -93,6 +95,75 @@ namespace ZenEditor.Tests
             Assert.Equal(0.75f, BitConverter.ToSingle(blockB, 0), 5);
         }
 
+        [Fact]
+        public void Cook_MaskedGraph_EmitsDiscardAndClipParameter()
+        {
+            // Masked: 生成 PS に discard が入り、クリップ値は well-known Guid のスカラパラメータとして
+            // ブロックに載る(ソースへ焼かない=インスタンス override が既存機構で効く)。
+            // 本テストは実コンパイルまで通す = 「discard 入り evalSurface が G-Buffer/VisBuffer 両テンプレートで
+            // コンパイルできる」ことの保証。
+            var graph = new MaterialGraph();
+            var mask = new ScalarParameterNode { ParameterName = "Mask", Value = 0.8f };
+            graph.Add(mask);
+            graph.Connect(mask.Outputs[0], graph.Output.OpacityMask);
+            graph.Output.BlendMode = MaterialBlendMode.Masked;
+            graph.Output.OpacityMaskClipValue = 0.4f;
+
+            ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
+
+            Assert.Equal(1, cooked.BlendMode);
+            Assert.Equal(0.4f, cooked.OpacityMaskClipValue, 5);
+
+            // ブロック: p0=Mask(0.8) / p1=OpacityMaskClipValue(0.4)。
+            byte[] paramBlock = ReadBulk(header, (int)cooked.ParamBlockChunk);
+            Assert.Equal(8, paramBlock.Length);
+            Assert.Equal(0.8f, BitConverter.ToSingle(paramBlock, 0), 5);
+            Assert.Equal(0.4f, BitConverter.ToSingle(paramBlock, 4), 5);
+
+            // Masked はシャドウ depth 用 PS(4 本目)+ポイントライト距離マップ用 PS(5 本目)が
+            // bulk として焼かれる(いずれも実コンパイル済み DXIL)。
+            Assert.Equal(5, header.BulkChunks.Count);
+            Assert.Equal(3u, cooked.ShadowShaderChunk);
+            Assert.Equal(4u, cooked.ShadowDistanceShaderChunk);
+            foreach (uint chunk in new[] { cooked.ShadowShaderChunk, cooked.ShadowDistanceShaderChunk })
+            {
+                byte[] dxil = ReadBulk(header, (int)chunk);
+                Assert.True(dxil.Length > 64);
+                Assert.Equal((byte)'D', dxil[0]);
+                Assert.Equal((byte)'X', dxil[1]);
+                Assert.Equal((byte)'B', dxil[2]);
+                Assert.Equal((byte)'C', dxil[3]);
+            }
+        }
+
+        [Fact]
+        public void MaskedGraph_GeneratedSource_HasDiscardAndAlphaTestFlag()
+        {
+            var graph = new MaterialGraph();
+            graph.Output.BlendMode = MaterialBlendMode.Masked;
+            var compiled = new ZenEditor.Material.Compiler.SlangMaterialCompiler().Compile(graph);
+
+            Assert.False(compiled.HasErrors);
+            Assert.Equal(MaterialBlendMode.Masked, compiled.BlendMode);
+            Assert.Contains("discard", compiled.Source);
+            Assert.Contains("usesAlphaTest = true", compiled.Source);
+            Assert.Contains(compiled.Parameters,
+                p => p.Id == MaterialParameterIds.OpacityMaskClipValueId
+                    && p.Name == MaterialParameterIds.OpacityMaskClipValueName);
+        }
+
+        [Fact]
+        public void OpaqueGraph_GeneratedSource_IsUnchangedByMaskFeature()
+        {
+            // Opaque の生成ソースにマスク関連が一切現れない = 既存マテリアルの SourceHash/PSO を動かさない。
+            var compiled = new ZenEditor.Material.Compiler.SlangMaterialCompiler().Compile(new MaterialGraph());
+
+            Assert.False(compiled.HasErrors);
+            Assert.DoesNotContain("discard", compiled.Source);
+            Assert.Contains("usesAlphaTest = false", compiled.Source);
+            Assert.DoesNotContain(compiled.Parameters, p => p.Id == MaterialParameterIds.OpacityMaskClipValueId);
+        }
+
         private static MaterialGraph BuildParameterGraph(float metallic)
         {
             var graph = new MaterialGraph();
@@ -109,6 +180,10 @@ namespace ZenEditor.Tests
             public uint ParamBlockChunk;
             public uint PixelShaderChunk;
             public uint ResolveShaderChunk;
+            public uint ShadowShaderChunk;
+            public uint ShadowDistanceShaderChunk;
+            public byte BlendMode;
+            public float OpacityMaskClipValue;
             public readonly System.Collections.Generic.List<ParsedTexture> Textures = new();
         }
 
@@ -138,12 +213,14 @@ namespace ZenEditor.Tests
 
         /// <summary>
         /// payload は product blob('ZPRB'。AssetSystemV2 §5)。テストは C++ MaterialProduct のレイアウト
-        /// (root 28B: sourceHash@0 / chunks@8,12,16 / textures span@20、要素 24B: offset@0 / guid@8)を
+        /// (root 52B: sourceHash@0 / chunks@8,12,16 / textures span@20 / parameters span@28 /
+        /// blendMode@36 / opacityMaskClipValue@40 / shadowShaderChunk@44 / shadowDistanceShaderChunk@48、
+        /// テクスチャ要素 48B: offset@0 / texture guid@8 / parameterId@24 / name@40)を
         /// 直読みで検証する — レイアウトの契約自体は MaterialProductGoldenTests(golden fixture)が守る。
         /// </summary>
         private static ParsedMaterial ParseProductBlob(byte[] payload)
         {
-            Assert.True(payload.Length > 16 + 28);
+            Assert.True(payload.Length > 16 + 36);
             Assert.Equal(0x42525A50u, BitConverter.ToUInt32(payload, 0)); // 'ZPRB'
             Assert.Equal(ZenEditor.Generated.Cpp.MaterialProductWriter.ProductVersion, BitConverter.ToUInt32(payload, 4));
             Assert.Equal((uint)payload.Length, BitConverter.ToUInt32(payload, 12));
@@ -157,12 +234,16 @@ namespace ZenEditor.Tests
                 ParamBlockChunk = BitConverter.ToUInt32(payload, root + 8),
                 PixelShaderChunk = BitConverter.ToUInt32(payload, root + 12),
                 ResolveShaderChunk = BitConverter.ToUInt32(payload, root + 16),
+                BlendMode = payload[root + 36],
+                OpacityMaskClipValue = BitConverter.ToSingle(payload, root + 40),
+                ShadowShaderChunk = BitConverter.ToUInt32(payload, root + 44),
+                ShadowDistanceShaderChunk = BitConverter.ToUInt32(payload, root + 48),
             };
             uint texOffset = BitConverter.ToUInt32(payload, root + 20);
             uint texCount = BitConverter.ToUInt32(payload, root + 24);
             for (uint i = 0; i < texCount; ++i)
             {
-                int element = (int)(texOffset + i * 24);
+                int element = (int)(texOffset + i * 48);
                 cooked.Textures.Add(new ParsedTexture
                 {
                     Offset = BitConverter.ToUInt32(payload, element),

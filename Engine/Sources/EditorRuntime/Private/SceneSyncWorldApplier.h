@@ -17,7 +17,7 @@ namespace zen
 
 	/**
 	* エディタ発シーン同期メッセージ(Scene*Msg。宣言 = EditorLinkMessages.h)を World へ適用する受信側。
-	* デコード(ProductBlobView)は呼び出し側(SceneSyncSubsystem の typeKey ディスパッチ)が行い、
+	* デコード(ProductView)は呼び出し側(SceneSyncSubsystem の typeKey ディスパッチ)が行い、
 	* ここは型付き op の適用のみ。EntityId はエディタ採番(越境キー)なので、native EntityId との
 	* 対応を双方向 map で持つ。
 	*

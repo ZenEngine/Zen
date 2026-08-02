@@ -16,13 +16,13 @@ namespace zen
 		return _mesh ? &_mesh->view : nullptr;
 	}
 
-	bool ResStaticMesh::Serialize(const ResourceLoadContext& ctx)
+	bool ResStaticMesh::LoadProduct(ResourceLoadContext& ctx)
 	{
-		// cooked mesh(payload+bulk)の復号は ZnMeshCook が真実。ResourceManager が読んだ ctx.payload/
-		// header をそのまま渡す(ファイル再オープン無し)。bulk チャンクだけ path から読む。
+		// cooked mesh(payload+bulk)の復号は ZnMeshCook が真実。payload は**所有権ごと**渡す
+		// (コピー無し・ファイル再オープン無し)。bulk チャンクだけ path から読む。
 		// guid は ResourceManager がヘッダから設定済み。
 		auto mesh{ std::make_unique<LoadedRenderMesh>() };
-		if (!ReadMeshAsset(ctx.header, ctx.payload, ctx.path, *mesh) || mesh->view.vertices.empty())
+		if (!ReadMeshAsset(ctx.header, std::move(ctx.payload), ctx.path, *mesh) || mesh->view.vertices.empty())
 		{
 			return false;
 		}

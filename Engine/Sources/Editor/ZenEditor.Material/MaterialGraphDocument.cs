@@ -48,12 +48,18 @@ namespace ZenEditor.Material
                 });
             }
 
-            return Clone(document); // ライブノードを共有しない(文書は独立所有)
+            MaterialGraphDocument saved = Clone(document); // ライブノードを共有しない(文書は独立所有)
+            // 保存側でも採番しておく = wire には必ず Guid が載る(未採番のまま永続化しない)。
+            MaterialParameterIds.Normalize(saved.Nodes);
+            return saved;
         }
 
         public MaterialGraph ToGraph()
         {
             MaterialGraphDocument document = Clone(this); // 文書のノードを共有しない(グラフは独立所有)
+            // Guid 導入前のアセットはここで採番される(種別+表示名からの決定的シード)。
+            // 決定的なので再保存を強制しなくてよい — 何度ロードしても同じ Guid へ収束する。
+            MaterialParameterIds.Normalize(document.Nodes);
             var graph = new MaterialGraph();
             var indexToNode = new Dictionary<int, MaterialNode>();
 
@@ -66,6 +72,8 @@ namespace ZenEditor.Material
                     graph.Output.EditorX = restored.EditorX;
                     graph.Output.EditorY = restored.EditorY;
                     graph.Output.InputDefaults = restored.InputDefaults;
+                    graph.Output.BlendMode = restored.BlendMode;
+                    graph.Output.OpacityMaskClipValue = restored.OpacityMaskClipValue;
                     indexToNode[i] = graph.Output;
                     continue;
                 }

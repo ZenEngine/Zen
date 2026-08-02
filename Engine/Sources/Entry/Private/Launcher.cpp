@@ -6,6 +6,8 @@
 #include <ZnEngine/Commandlet/CommandletHost.h>
 #include <ZnEntry/EngineLoop.h>
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
+#include <ZnEditorRuntime/AssetPlacementSubsystem.h>
+#include <ZnEditorRuntime/AssetThumbnailSubsystem.h>
 #include <ZnEditorRuntime/EditorEngine.h>
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
 #include <ZnEditorRuntime/EditorPickingSubsystem.h>
@@ -54,10 +56,19 @@ namespace zen
 		editorEngine.RegisterSubsystem<EditorPickingSubsystem>(
 			engineLoop.GetRenderSystem(), renderBinding,
 			engineLoop.GetViewportClient(), engineLoop.GetTickScheduler());
+		// コンテンツブラウザからの D&D 中の配置プレビュー(ゴースト表示+接地平面レイ配置)。
+		// 描画反映は変更マーク → binder flush に一本化(binder への直接依存なし)。
+		editorEngine.RegisterSubsystem<AssetPlacementSubsystem>(
+			engineLoop.GetEditorWorld(), engineLoop.GetResourceManager(),
+			engineLoop.GetViewportClient(), engineLoop.GetViewports(), engineLoop.GetTickScheduler());
 		// アセットプレビュー(第 2 窓+PreviewScene+コントローラ)。要求は SceneSync の受信ポンプが
 		// 型付き(PreviewRequest)で直接配送し、Ready 通知は EditorLink 依存で送る=手配線なし。
 		// SceneSync より後に登録する(FrameBegin 内で「受信ポンプ → 要求適用」の順になる=同フレーム適用)。
 		editorEngine.RegisterSubsystem<PreviewSessionSubsystem>(
+			engineLoop.GetRenderSystem(), engineLoop.GetResourceManager(),
+			engineLoop.GetViewports(), engineLoop.GetTickScheduler());
+		// アセットサムネイルの窓なし描画(RenderAssetThumbnailMsg → readback → ReadyMsg)。
+		editorEngine.RegisterSubsystem<AssetThumbnailSubsystem>(
 			engineLoop.GetRenderSystem(), engineLoop.GetResourceManager(),
 			engineLoop.GetViewports(), engineLoop.GetTickScheduler());
 		// play/stop(実行/編集モード)の統括(policy)。機構(GameWorld 生成/複製/破棄)は EngineLoop 側。

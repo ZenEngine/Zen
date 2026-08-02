@@ -13,7 +13,7 @@ namespace ZenEditor.Tests
     public sealed class MaterialProductGoldenTests
     {
         private const string GoldenHex =
-            "505A5242CD4A3B4F1C000000680000002C0000000800000000000000010000000200000038000000020000004341464542414245000000001800000000000000444433332222111188887777666655551C0000000000000001000000000000000200000000000000";
+            "505A524280157BB4340000000D01000044000000080000000000000001000000020000005000000002000000C000000002000000010000000000803E0300000004000000434146454241424500000000180000000000000044443333222211118888777766665555AAAA000000000000BBBB000000000000B0000000060000001C0000000000000001000000000000000200000000000000CCCC000000000000DDDD000000000000B600000006000000416C6265646F4E6F726D616C000000000807060504030201100F0E0D0C0B0A09000100000900000000000000010000001817161514131211201F1E1D1C1B1A1909010000040000000400000003000000526F7567686E65737354696E74";
 
         [Fact]
         public void GeneratedWriter_MatchesGoldenBytes()
@@ -24,16 +24,39 @@ namespace ZenEditor.Tests
                 ParamBlockChunk = 0,
                 PixelShaderChunk = 1,
                 ResolveShaderChunk = 2,
+                ShadowShaderChunk = 3,         // Masked のみ存在(Opaque は 0xFFFFFFFF)
+                ShadowDistanceShaderChunk = 4, // 同上(ポイントライト距離マップ用)
+                BlendMode = 1,                 // Masked
+                OpacityMaskClipValue = 0.25f,
             };
             writer.Textures.Add(new MaterialProductTextureData
             {
                 OffsetInBlock = 24,
-                Texture = new ZProductGuid(0x1111222233334444ul, 0x5555666677778888ul),
+                Texture = new AssetId(0x1111222233334444ul, 0x5555666677778888ul),
+                ParameterId = new AssetId(0xAAAAul, 0xBBBBul),
+                Name = "Albedo",
             });
             writer.Textures.Add(new MaterialProductTextureData
             {
                 OffsetInBlock = 28,
-                Texture = new ZProductGuid(1, 2),
+                Texture = new AssetId(1, 2),
+                ParameterId = new AssetId(0xCCCCul, 0xDDDDul),
+                Name = "Normal",
+            });
+            // パラメータ表({ guid, name, offset, components })。同一性は ParameterId、Name は副索引。
+            writer.Parameters.Add(new MaterialProductParameterData
+            {
+                ParameterId = new AssetId(0x0102030405060708ul, 0x090A0B0C0D0E0F10ul),
+                Name = "Roughness",
+                OffsetInBlock = 0,
+                ComponentCount = 1,
+            });
+            writer.Parameters.Add(new MaterialProductParameterData
+            {
+                ParameterId = new AssetId(0x1112131415161718ul, 0x191A1B1C1D1E1F20ul),
+                Name = "Tint",
+                OffsetInBlock = 4,
+                ComponentCount = 3,
             });
 
             Assert.Equal(GoldenHex, Convert.ToHexString(writer.Build()));

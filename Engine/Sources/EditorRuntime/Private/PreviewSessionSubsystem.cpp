@@ -1,4 +1,5 @@
 #include <ZnEditorRuntime/EditorMessageDispatcher.h>
+#include <ZnAsset/AssetTypeIds.h>
 #include <ZnAsset/ProductBlob.h>
 #include <ZnCore/Misc/Path.h>
 #include <ZnEditorRuntime/PreviewSessionSubsystem.h>
@@ -17,6 +18,7 @@
 #include <ZnCore/Strings/StringParse.h> // TryParse(コンソール引数パースの正典)
 
 #include <cstring>
+#include <filesystem> // asset.registerdir(スタンドアロンデバッグ)のディレクトリ列挙
 
 namespace zen
 {
@@ -99,6 +101,42 @@ namespace zen
 			}
 		};
 
+		zen::ConsoleCommand g_cmdPreviewPrefabFile{
+			u8"preview.prefabfile",
+			u8"cooked Prefab(.znasset)を直接プレビュー表示する(スタンドアロンデバッグ用。参照メッシュ等は "
+			u8"asset.registerfile/asset.registerdir で事前登録。パスは空白なしの絶対パス)。 preview.prefabfile <absolute-path>",
+			[](Span<const StringView> args)
+			{
+				if (args.size() < 1)
+				{
+					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.prefabfile] 引数不足。 preview.prefabfile <absolute-path>");
+					return;
+				}
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					g_activePreviewSubsystem->RequestOpenPrefabFile(args[0]);
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdAssetRegisterDir{
+			u8"asset.registerdir",
+			u8"ディレクトリ内の全 .znasset をヘッダ Guid でパス登録する(スタンドアロンデバッグ用。"
+			u8"パスは空白なしの絶対パス)。 asset.registerdir <absolute-dir>",
+			[](Span<const StringView> args)
+			{
+				if (args.size() < 1)
+				{
+					ZEN_LOG(LogPreviewSession, Warning, u8"[asset.registerdir] 引数不足。 asset.registerdir <absolute-dir>");
+					return;
+				}
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					g_activePreviewSubsystem->RequestRegisterAssetDirectory(args[0]);
+				}
+			}
+		};
+
 		zen::ConsoleCommand g_cmdPreviewMesh{
 			u8"preview.mesh",
 			u8"StaticMesh をプレビュー表示する。 preview.mesh <guidLow-hex> <guidHigh-hex>",
@@ -121,7 +159,9 @@ namespace zen
 		zen::ConsoleCommand g_cmdPreviewViewMode{
 			u8"preview.viewmode",
 			u8"プレビュー viewport の表示モード(ViewMode 値: 0=Lit 1=Unlit(未実装) 2=BaseColor "
-			u8"3=WorldNormal 4=Roughness 5=Metallic 6=Wireframe(未実装))。"
+			u8"3=WorldNormal 4=Roughness 5=Metallic 6=Wireframe(未実装) 7=Depth 8=SSAO "
+			u8"9=SceneColorHDR 10=RTAlbedo 11=RTNormal 12=RTInstance 13=AmbientSH 14=Hi-Z "
+			u8"15=Meshlet 16=PipelineAttribution)。"
 			u8" preview.viewmode <mode> | preview.viewmode <sessionHex> <mode>(エディタ)",
 			[](Span<const StringView> args)
 			{
@@ -130,9 +170,9 @@ namespace zen
 				int32_t mode{ 0 };
 				const bool ok{ args.size() == 1 ? ParseI32(args[0], mode)
 					: (args.size() >= 2 && ParseHexU64(args[0], sessionId) && ParseI32(args[1], mode)) };
-				if (!ok || mode < 0 || mode > static_cast<int32_t>(ViewMode::Wireframe))
+				if (!ok || mode < 0 || mode >= static_cast<int32_t>(ViewMode::Count))
 				{
-					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.viewmode] 引数不正。 preview.viewmode [<sessionHex>] <0-6>");
+					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.viewmode] 引数不正。 preview.viewmode [<sessionHex>] <0-16>");
 					return;
 				}
 				if (g_activePreviewSubsystem != nullptr)
@@ -238,22 +278,22 @@ namespace zen
 		// 他サブシステムからの中継は無い = メッセージ追加はこのファイルだけで閉じる)。
 		// 適用は既存の _ops キュー経由(受信はフレーム途中に来るため、実適用は FrameBegin)。
 		EditorMessageDispatcher& messages{ _link->Messages() };
-		messages.Register<OpenMeshPreviewMsg>([this](const OpenMeshPreviewMsg& msg, const ProductBlobView&)
+		messages.Register<OpenMeshPreviewMsg>([this](const OpenMeshPreviewMsg& msg, const ProductView<OpenMeshPreviewMsg>&)
 			{
-				(void)Open(PreviewRequest{
-					.assetGuid = msg.assetGuid, .requestId = msg.requestId, .sessionId = msg.sessionId });
+				(void)Open(PreviewRequest{ .assetGuid = msg.assetGuid, .requestId = msg.requestId,
+					.sessionId = msg.sessionId, .assetType = msg.assetType });
 			});
-		messages.Register<CloseMeshPreviewMsg>([this](const CloseMeshPreviewMsg& msg, const ProductBlobView&)
+		messages.Register<CloseMeshPreviewMsg>([this](const CloseMeshPreviewMsg& msg, const ProductView<CloseMeshPreviewMsg>&)
 			{
 				Close(msg.sessionId);
 			});
 		messages.Register<MeshPreviewCollisionMsg>(
-			[this](const MeshPreviewCollisionMsg& msg, const ProductBlobView& view)
+			[this](const MeshPreviewCollisionMsg& msg, const ProductView<MeshPreviewCollisionMsg>& view)
 			{
-				const Span<const float> points{ view.Resolve(msg.pointsXyz) };
-				const Span<const uint32_t> hullPointCounts{ view.Resolve(msg.hullPointCounts) };
-				const Span<const uint32_t> indices{ view.Resolve(msg.indices) };
-				const Span<const uint32_t> hullIndexCounts{ view.Resolve(msg.hullIndexCounts) };
+				const Span<const float> points{ view.ResolveOr(msg.pointsXyz) };
+				const Span<const uint32_t> hullPointCounts{ view.ResolveOr(msg.hullPointCounts) };
+				const Span<const uint32_t> indices{ view.ResolveOr(msg.indices) };
+				const Span<const uint32_t> hullIndexCounts{ view.ResolveOr(msg.hullIndexCounts) };
 				RequestCollisionOverride(msg.sessionId,
 					std::vector<float>{ points.begin(), points.end() },
 					std::vector<uint32_t>{ hullPointCounts.begin(), hullPointCounts.end() },
@@ -309,7 +349,8 @@ namespace zen
 	PreviewSessionId PreviewSessionSubsystem::Open(const PreviewRequest& request)
 	{
 		_ops.push_back(PendingOp{ .kind = OpKind::Open, .sessionId = request.sessionId,
-			.guid = request.assetGuid, .requestId = request.requestId });
+			.guid = request.assetGuid, .requestId = request.requestId,
+			.value = static_cast<int32_t>(request.assetType) });
 		return request.sessionId;
 	}
 
@@ -374,9 +415,42 @@ namespace zen
 		_ops.push_back(PendingOp{ .kind = OpKind::MeshFile, .path = String{ absolutePath } });
 	}
 
+	void PreviewSessionSubsystem::RequestOpenPrefabFile(const StringView absolutePath)
+	{
+		_ops.push_back(PendingOp{ .kind = OpKind::PrefabFile, .path = String{ absolutePath } });
+	}
+
 	void PreviewSessionSubsystem::RequestRegisterAssetFile(const StringView absolutePath)
 	{
 		_pendingRegisterFiles.emplace_back(absolutePath);
+	}
+
+	void PreviewSessionSubsystem::RequestRegisterAssetDirectory(const StringView absoluteDir)
+	{
+		// スタンドアロンデバッグ専用の一括登録(cooked ディレクトリ全体を実験台に載せる入口)。
+		// 列挙は std::filesystem(エディタランタイム=開発環境限定。製品ランタイムはこの経路を持たない)。
+		std::error_code listError{};
+		const std::filesystem::path directory{
+			std::u8string_view{ absoluteDir.data(), absoluteDir.size() } };
+		size_t count{ 0 };
+		for (std::filesystem::directory_iterator it{ directory, listError };
+			!listError && it != std::filesystem::directory_iterator{}; it.increment(listError))
+		{
+			if (!it->is_regular_file() || it->path().extension() != ".znasset")
+			{
+				continue;
+			}
+			const std::u8string filePath{ it->path().u8string() };
+			_pendingRegisterFiles.emplace_back(StringView{ filePath.c_str(), filePath.size() });
+			++count;
+		}
+		if (listError)
+		{
+			ZEN_LOG(LogPreviewSession, Warning, u8"[asset.registerdir] ディレクトリを列挙できません: {Path}",
+				absoluteDir);
+			return;
+		}
+		ZEN_LOG(LogPreviewSession, Info, u8"[asset.registerdir] {Count} 件の .znasset を登録キューに積みました", count);
 	}
 
 	AssetId PreviewSessionSubsystem::EnsureDefaultEnvironment()
@@ -481,6 +555,19 @@ namespace zen
 				_ops.push_back(PendingOp{ .kind = OpKind::Open, .sessionId = 0, .guid = registered.value });
 				break;
 			}
+			case OpKind::PrefabFile:
+			{
+				// パス直指定(スタンドアロンデバッグ): 'PRFB' として Open へ = Prefab コントローラへ振り分ける。
+				const AssetId registered{ _resources.RegisterAssetFile(op.path.c_str()) };
+				if (!registered.IsValid())
+				{
+					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.prefabfile] 登録に失敗しました(非 ZNAS/読めない)");
+					break;
+				}
+				_ops.push_back(PendingOp{ .kind = OpKind::Open, .sessionId = 0, .guid = registered.value,
+					.value = static_cast<int32_t>(kPrefabAssetTypeId) });
+				break;
+			}
 			case OpKind::Open:
 			{
 				PreviewViewportSession& session{ AcquireSession(op.sessionId) };
@@ -496,12 +583,30 @@ namespace zen
 				if (op.guid.IsValid())
 				{
 					const uint64_t requestId{ op.requestId != 0 ? op.requestId : ++_requestCounter };
-					session.ShowStaticMesh(op.guid, requestId);
+					// アセット型で表示コントローラを振り分ける(0 = StaticMesh 既定・'PRFB' = Prefab・
+					// 'MATL' = Material(プレビュー球))。
+					if (static_cast<uint32_t>(op.value) == kPrefabAssetTypeId)
+					{
+						session.ShowPrefab(op.guid, requestId);
+					}
+					else if (static_cast<uint32_t>(op.value) == kMaterialAssetTypeId
+						|| static_cast<uint32_t>(op.value) == kMaterialInstanceAssetTypeId)
+					{
+						// 'MATI' の cook 産物は 'MATL'(自己完結)なので表示経路は Material と共通。
+						session.ShowMaterial(op.guid, requestId);
+					}
+					else
+					{
+						session.ShowStaticMesh(op.guid, requestId);
+					}
 				}
 				// エディタへの準備完了通知(窓の割当/再表示のたび=エディタが再埋め込みできる)。
 				if (_link != nullptr)
 				{
-					_link->SendMeshPreviewReady(op.sessionId, session.WindowHandle());
+					MeshPreviewReadyMsg ready{};
+					ready.sessionId = op.sessionId;
+					ready.hwnd = session.WindowHandle();
+					_link->Send(ready);
 				}
 				break;
 			}

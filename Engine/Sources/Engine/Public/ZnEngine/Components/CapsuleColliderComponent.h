@@ -10,10 +10,10 @@ namespace zen
 		ZEN_REFLECT_BODY()
 	public:
 		[[nodiscard]] float GetRadius() const noexcept { return _radius; }
-		void SetRadius(float radius) noexcept { _radius = radius; }
+		void SetRadius(float radius) noexcept { _radius = radius; MarkChanged(); }
 
 		[[nodiscard]] float GetHalfHeight() const noexcept { return _halfHeight; }
-		void SetHalfHeight(float halfHeight) noexcept { _halfHeight = halfHeight; }
+		void SetHalfHeight(float halfHeight) noexcept { _halfHeight = halfHeight; MarkChanged(); }
 
 	private:
 		ZNPROPERTY()

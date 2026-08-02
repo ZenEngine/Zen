@@ -20,6 +20,16 @@ namespace zen
 	{
 		Standard = 0,     // VsMeshGBufferMaterial(draw 毎 push 定数の頂点 pull)
 		VisBufferResolve, // VsVisBufferResolve(フルスクリーン)。PS は VisBufferResolvePixelStage<M> の cook 産
+		// シャドウ depth(Masked 用)。VS は Standard と共用(b1 = ライト viewProj の差し替え規約)、
+		// PS は MeshMaterialShadowPixelStage<M> の cook 産(マスク評価+discard のみ)。
+		// ステートは共通シャドウ PSO(ShadowDepth.slang 消費側)と一致させる:
+		// 標準 Z Less / カリング無し / パンケーキング / 同一 depth バイアス。
+		// **既定 PSO は無い**(Opaque はパス側の共通 depth PSO で描くため。DefaultPipeline は無効を返す)。
+		ShadowDepth,
+		// ポイントライト距離マップ(Masked 用)。VS は Standard と共用、PS は
+		// MeshMaterialShadowDistancePixelStage<M> の cook 産(マスク discard + R16F 正規化距離)。
+		// ステートは共通距離 PSO(ShadowDistancePipeline)と一致。既定 PSO は無い(ShadowDepth と同じ)。
+		ShadowDistance,
 		Count,
 	};
 

@@ -7,6 +7,8 @@
              xmlns:ctrl="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
              xmlns:ae="using:AvaloniaEdit"
              xmlns:beh="using:ZenEditor.MaterialEditor.Behaviors"
+             xmlns:dpvm="clr-namespace:ZenEditor.DetailPanel.ViewModels;assembly=ZenEditor.DetailPanel"
+             xmlns:dpv="clr-namespace:ZenEditor.DetailPanel.Views;assembly=ZenEditor.DetailPanel"
              x:Class="ZenEditor.MaterialEditor.Views.MaterialEditorView"
              x:DataType="vm:MaterialGraphViewModel">
     <!-- NodifyAvalonia 6.x のコントロールテーマ。名前空間/assembly はともに Nodify(フラット)。
@@ -130,25 +132,66 @@
     </UserControl.Resources>
 
     <DockPanel>
-        <!-- 最上段: MenuBar(File / Edit / Add)。本体 IMenuService から構築する(コードビハインド)。 -->
-        <Menu Name="MaterialMenu" DockPanel.Dock="Top" Background="#1B1E20" />
+        <!-- 最上段: MenuBar(File / Edit / Add)。VM が本体 IMenuService から構築する(MenuBarItems)。 -->
+        <Menu DockPanel.Dock="Top" Background="#1B1E20"
+              ItemsSource="{Binding MenuBarItems}"
+              IsVisible="{Binding MenuBarItems, Converter={x:Static ObjectConverters.IsNotNull}}" />
 
         <Border DockPanel.Dock="Top" Height="34" Background="#1E2225"
                 BorderBrush="#0F1113" BorderThickness="0,0,0,1">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Left"
                         VerticalAlignment="Center" Margin="6,0" Spacing="2">
-                <Button Name="CompileButton" Classes="shelf" Content="&#x25B6;" Foreground="#6FCF7F"
-                        ToolTip.Tip="Compile" />
+                <Button Classes="shelf" Content="&#x25B6;" Foreground="#6FCF7F"
+                        ToolTip.Tip="Compile" Command="{Binding CompileCommand}" />
             </StackPanel>
         </Border>
 
-        <!-- 右: Details(選択ノード) + 生成 Slang プレビュー -->
-        <Grid DockPanel.Dock="Right" Width="340" RowDefinitions="*,Auto,2*"
-              Background="#1E2123">
-            <ContentControl Grid.Row="0" Name="DetailHost" />
-            <Border Grid.Row="1" Height="1" Background="#33000000" />
+        <!-- 中央: ノードグラフ(可変)| ドラッグ可能な仕切り | 右: Details + Slang(px・可変)。 -->
+        <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" MinWidth="320" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="340" MinWidth="240" />
+        </Grid.ColumnDefinitions>
+
+        <!-- ドラッグ可能な仕切り(ノードグラフ ⇔ 詳細パネルの幅を調整)。 -->
+        <GridSplitter Grid.Column="1" Width="5" Background="#0F1113"
+                      ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" />
+
+        <!-- 右: マテリアルプレビュー(ランタイム第 2 窓の埋め込み) + Details(選択ノード) + 生成 Slang プレビュー -->
+        <Grid Grid.Column="2" Background="#1E2123">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="220" MinHeight="120" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" MinHeight="120" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="2*" MinHeight="120" />
+            </Grid.RowDefinitions>
+            <!-- プレビュー: ランタイムのプレビューセッション(第 2 窓)を埋め込む。
+                 cooked Material をプレビュー球で表示する(Prefab エディタと同じ経路)。 -->
+            <Panel Grid.Row="0" Background="#15181A">
+                <ctrl:ExternalHwndHost x:Name="PreviewHost" />
+                <TextBlock Text="PREVIEW"
+                           FontSize="13" Opacity="0.4"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           IsHitTestVisible="False" />
+            </Panel>
+            <!-- ドラッグ可能な仕切り(プレビュー ⇔ Details の高さを調整)。 -->
+            <GridSplitter Grid.Row="1" Height="5" Background="#0F1113"
+                          ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" />
+            <!-- 選択ノードの詳細。VM(NodeDetails)を DataTemplate で DetailPanel として表示する。 -->
+            <ContentControl Grid.Row="2" Content="{Binding NodeDetails}">
+                <ContentControl.ContentTemplate>
+                    <DataTemplate DataType="dpvm:DetailPanelViewModel">
+                        <dpv:DetailPanel />
+                    </DataTemplate>
+                </ContentControl.ContentTemplate>
+            </ContentControl>
+            <!-- ドラッグ可能な仕切り(Details ⇔ Slang プレビューの高さを調整)。 -->
+            <GridSplitter Grid.Row="3" Height="5" Background="#0F1113"
+                          ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" />
             <!-- 生成 Slang プレビュー(AvaloniaEdit)。Text/ハイライトは添付プロパティで VM とバインド。 -->
-            <ae:TextEditor Grid.Row="2" IsReadOnly="True"
+            <ae:TextEditor Grid.Row="4" IsReadOnly="True"
                            beh:AvaloniaEditHelper.Text="{Binding CompiledSlang}"
                            beh:AvaloniaEditHelper.SyntaxHighlightingName="C++"
                            ShowLineNumbers="True" WordWrap="False" Margin="6,0,6,6"
@@ -158,7 +201,7 @@
         </Grid>
 
         <!-- 中央: グリッド背景 + ノードグラフ(Nodify)。エディタは透明背景にして下のグリッドを透かす。 -->
-        <Panel Background="#15171A">
+        <Panel Grid.Column="0" Background="#15171A">
             <uictl:GridBackground CellSize="16" MajorEvery="4"
                                   LineBrush="#1F2429" MajorLineBrush="#2A3138"
                                   ViewportLocation="{Binding #Editor.ViewportLocation}"
@@ -273,5 +316,6 @@
                 </nodify:NodifyEditor.KeyBindings>
             </nodify:NodifyEditor>
         </Panel>
+        </Grid>
     </DockPanel>
 </UserControl>

@@ -27,12 +27,20 @@ namespace ZenEditor.UITests
     /// </summary>
     public sealed class MaterialEditorViewTests
     {
+        // AssetEditor は required(注入漏れをコンパイル時に検出する設計)。テストは
+        // 「サービス無し」を明示したピッカーを渡す(候補ゼロ・ボタン無しの素の表示になる)。
+        private static MaterialGraphViewModel NewViewModel(MaterialGraph graph) =>
+            new(graph, validator: null)
+            {
+                AssetEditor = new ZenEditor.DetailPanel.AssetReferencePropertyEditor(null, null, null, null),
+            };
+
         [AvaloniaFact]
         public void MaterialEditorView_HostedInBareWindow_LoadsWithoutError()
         {
             // ランタイムと同じ「素の Window に View を載せる」経路を再現。
             var graph = new MaterialGraph();
-            var vm = new MaterialGraphViewModel(graph, validator: null);
+            var vm = NewViewModel(graph);
 
             var window = new Window
             {
@@ -57,7 +65,7 @@ namespace ZenEditor.UITests
             var c = new ConstantNode { Value = 0.5f };
             graph.Add(c);
             graph.Connect(c.Outputs[0], graph.Output.BaseColor);
-            var vm = new MaterialGraphViewModel(graph, validator: null); // ctor でコンパイル → CompiledSlang 設定
+            var vm = NewViewModel(graph); // ctor でコンパイル → CompiledSlang 設定
 
             var window = new Window
             {
@@ -83,7 +91,7 @@ namespace ZenEditor.UITests
             // 「ノードグラフが全く表示されない」回帰の検出。
             // ItemTemplate が正しく当たっていれば、各ノード VM に ItemContainer が生成される。
             var graph = new MaterialGraph();
-            var vm = new MaterialGraphViewModel(graph, validator: null);
+            var vm = NewViewModel(graph);
             vm.SpawnNodeCommand.Execute(NodeCatalog.Entries.First(e => e.DisplayName == "Constant"));
 
             var window = new Window
@@ -111,7 +119,7 @@ namespace ZenEditor.UITests
         public void ContextMenu_OpensOnGraphBackground_NotOnNode()
         {
             var graph = new MaterialGraph();
-            var vm = new MaterialGraphViewModel(graph, validator: null);
+            var vm = NewViewModel(graph);
             vm.SpawnNodeCommand.Execute(NodeCatalog.Entries.First(e => e.DisplayName == "Constant"));
 
             var view = new MaterialEditorView { DataContext = vm };
@@ -139,7 +147,7 @@ namespace ZenEditor.UITests
             // 回帰: Nodify の DisconnectCommand は接続線コントロール(CircuitConnection)自身を
             // 引数に渡す。VM が ConnectionViewModel 型を要求していると ArgumentException になる。
             var graph = new MaterialGraph();
-            var vm = new MaterialGraphViewModel(graph, validator: null);
+            var vm = NewViewModel(graph);
             vm.SpawnNodeCommand.Execute(NodeCatalog.Entries.First(e => e.DisplayName == "Constant"));
             MaterialNodeViewModel constant = vm.Nodes.Last();
             MaterialNodeViewModel output = vm.Nodes.First(n => n.Model is MaterialOutputNode);
@@ -163,7 +171,7 @@ namespace ZenEditor.UITests
         private static (Window window, NodifyEditor editor, MaterialGraphViewModel vm, MaterialEditorView view) OpenWithTwoNodes()
         {
             var graph = new MaterialGraph();
-            var vm = new MaterialGraphViewModel(graph, validator: null);
+            var vm = NewViewModel(graph);
             vm.SpawnNodeCommand.Execute(NodeCatalog.Entries.First(e => e.DisplayName == "Constant"));
             vm.Nodes.First(n => n.Model is ConstantNode).Location = new Point(80, 200);
             vm.Nodes.First(n => n.Model is MaterialOutputNode).Location = new Point(440, 200);
@@ -277,7 +285,7 @@ namespace ZenEditor.UITests
                 EditorUI.Commands = commands;
                 EditorUI.Menus = menus;
 
-                var vm = new MaterialGraphViewModel(new MaterialGraph(), validator: null);
+                var vm = NewViewModel(new MaterialGraph());
                 var window = new Window { Width = 800, Height = 600, Content = new MaterialEditorView { DataContext = vm } };
                 window.Show();
                 Dispatcher.UIThread.RunJobs();

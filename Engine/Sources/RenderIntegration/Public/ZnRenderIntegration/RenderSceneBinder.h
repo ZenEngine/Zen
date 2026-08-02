@@ -39,9 +39,12 @@ namespace zen
 	* scene 経由で内部解決し、結線層の API を Renderer 内部構造に寄せない。
 	* 既定マテリアルは bridge の fallback(使用時読み=初期化順序に依存しない)。
 	*
-	* 更新は **push(変更駆動)**: World の変更点(SceneSyncWorldApplier / dev 初期化)が
-	* <see cref="SyncEntity"/> を呼ぶ。粒度は per-entity(entity 全体を再導出) — TransformComponent の
-	* 変更が sibling の mesh/light の transform に波及するため、field 単位の dirty 機構なしで正しくなる。
+	* 更新は **mark → flush(変更駆動)**: 変更した側はコンポーネントのセッター(内部で
+	* EntityComponent::MarkChanged)か World::AddChangedEntity で「変更した」とマークするだけでよく、
+	* 本クラスの <see cref="FlushChangedEntities"/>(毎フレーム PreRender・描画発行より前)が World の
+	* 変更リストを引き取って <see cref="SyncEntity"/> する。粒度は per-entity(entity 全体を再導出) —
+	* TransformComponent の変更が sibling の mesh/light の transform に波及するため、field 単位の
+	* dirty 機構なしで正しくなる。親 transform 変更 → 子の追従は SyncEntity のサブツリー再帰が担保する。
 	*
 	* handle は component に持たせず **side table**(runtime ComponentID → binding)で持つ(component は
 	* reflection 対象の純データのまま)。EntityId → ComponentID 群の索引で diff/解放する。
@@ -61,11 +64,12 @@ namespace zen
 		~RenderSceneBinder();
 
 		/**
-		* entity の現況(components)と手持ちの binding を突き合わせ、acquire/update/release する。
-		* component の追加/削除/プロパティ変更(upsert 再適用)後に呼ぶ。**entity 全体を再導出**するので、
-		* TransformComponent だけが変わった場合も mesh/light の transform が追随する。
+		* World の変更リスト(セッターの MarkChanged / 構造変更の AddChangedEntity が積む)を消費して
+		* <see cref="SyncEntity"/> する(毎フレーム PreRender・描画発行より前に 1 回。所有側が呼ぶ)。
+		* リストを引き取った**直後に** change tick を前進させるので、flush 中(binder の解決書き戻し)〜
+		* 以降のマークは次フレームの flush が拾う(取り零しなし)。重複 Entity はここで除く。
 		*/
-		void SyncEntity(Entity& entity, EntityId id);
+		void FlushChangedEntities();
 
 		/** entity 破棄: その全 binding を解放する。未登録 id は no-op(冪等)。 */
 		void RemoveEntity(EntityId id);
@@ -116,6 +120,14 @@ namespace zen
 		void OnEntityReady(EntityId id, Entity& entity) override;
 
 	private:
+		/**
+		* entity の現況(components)と手持ちの binding を突き合わせ、acquire/update/release する。
+		* **entity 全体を再導出**するので、TransformComponent だけが変わった場合も mesh/light の transform が
+		* 追随し、末尾で子孫へ再帰する(親 transform 変更の伝播)。外部からの更新依頼は MarkChanged →
+		* FlushChangedEntities に一本化した(直呼びは binder 内部と WorldObserver 通知のみ)。
+		*/
+		void SyncEntity(Entity& entity, EntityId id);
+
 		/** 1 component ぶんの描画側 handle(kind で使い分け)。 */
 		struct ComponentBinding final
 		{
@@ -212,6 +224,7 @@ namespace zen
 		RenderResourceBridge& _bridge; // Guid→GPU 実体(EngineLoop 所有・非所有参照)
 		uint32_t _resourceReadyToken{ 0 }; // ResourceManager の Ready リスナー(ctor 登録・dtor 解除)
 
+		std::vector<EntityId> _changedFlushScratch{}; // FlushChangedEntities の引き取り先(容量再利用)
 		std::unordered_map<uint64_t, ComponentBinding> _components{};    // runtime ComponentID → binding
 		std::unordered_map<uint64_t, std::vector<uint64_t>> _entities{}; // EntityId raw → ComponentID 群(diff/解放用)
 		std::unordered_map<uint32_t, uint64_t> _pickingEntities{};       // pickingId → EntityId raw(GPU ピッキングの解決)

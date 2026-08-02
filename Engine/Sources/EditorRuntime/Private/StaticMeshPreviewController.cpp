@@ -2,7 +2,6 @@
 
 #include <ZnRenderIntegration/PreviewScene.h>
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
-#include <ZnRenderIntegration/RenderSceneBinder.h>
 
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnEngine/Assets/ResourceManager.h>
@@ -27,6 +26,10 @@ namespace zen
 	namespace
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogMeshPreviewController, Info, All);
+
+		// ロード停滞の警告しきい値(フレーム ≈ 10 秒)。リトライは無言・無限なので、依存が壊れて
+		// 解決しない場合に原因(どの Guid が未解決か)をログへ1回だけ出す(リトライ自体は続ける)。
+		constexpr uint32_t kLoadStallWarnFrames{ 600 };
 	}
 
 	StaticMeshPreviewController::StaticMeshPreviewController(PreviewScene& scene, ResourceManager& resources)
@@ -42,6 +45,7 @@ namespace zen
 		_pendingMeshGuid = meshGuid;
 		_focusPending = true;
 		_refocusOnReady = refocus;
+		_loadStallFrames = 0;
 
 		World& world{ _scene.GetWorld() };
 		// 単一アセットエンティティ(初回生成・以後張り替え)。
@@ -85,15 +89,29 @@ namespace zen
 				const AssetId id{ _pendingMeshGuid };
 				_resources.Prefetch(Span<const AssetId>{ &id, 1 });
 			}
+			// 長時間解決しない = パス未登録 or 本体/Hard 依存(material 等)のロード失敗。
+			// リトライは無言なので、原因調査の起点になる Guid を1回だけ警告する。
+			if (++_loadStallFrames == kLoadStallWarnFrames)
+			{
+				ZEN_LOG(LogMeshPreviewController, Warning,
+					u8"プレビュー: StaticMesh {GuidLow:x}-{GuidHigh:x} が解決しません(パス未登録 or "
+					u8"本体/Hard 依存のロード失敗。version 不一致は再 cook 対象)。リトライは継続します",
+					_pendingMeshGuid.low, _pendingMeshGuid.high);
+			}
 			return;
 		}
 		_focusPending = false;
+		_loadStallFrames = 0;
 
-		// メッシュ解決の再同期(binder が vertexBuffer/bounds を引き直す)。
+		// メッシュ解決=参照が実体化した「変更」としてマークする(セッター経由と同じ規約)。
+		// binder の flush(セッションの UpdateAndDraw 末尾)が vertexBuffer/bounds を引き直す。
 		World& world{ _scene.GetWorld() };
 		if (Entity* entity{ world.GetEntity(_meshEntity) })
 		{
-			_scene.RenderAttachment().Binding().SyncEntity(*entity, _meshEntity);
+			if (StaticMeshComponent* meshComponent{ entity->FindComponentByType<StaticMeshComponent>() })
+			{
+				meshComponent->MarkChanged();
+			}
 		}
 
 		// bounds へフレーミング(orbit カメラの FocusOn。IViewportClient の既定は no-op)。
@@ -109,8 +127,15 @@ namespace zen
 			const float extentX{ boundsMax.GetX() - boundsMin.GetX() };
 			const float extentY{ boundsMax.GetY() - boundsMin.GetY() };
 			const float extentZ{ boundsMax.GetZ() - boundsMin.GetZ() };
-			const float radius{ 0.5f * std::sqrt(extentX * extentX + extentY * extentY + extentZ * extentZ) };
-			const float distance{ (std::max)(radius * 2.2f, 1.0f) }; // 全体が収まる寄り(縮退 bounds は既定距離)
+			// AABB を視錐台へ正確にフィットさせる距離(境界球だと細長い形状で過大=小さく写る)。
+			// カメラは既定姿勢(-Z を見る)なので AABB 軸=ビュー軸。縦横それぞれ half/tan(fovY/2)、
+			// 奥行きは手前半分を足す。アスペクトは 1 とみなす(サムネイルは正方形・横長窓では横に余裕が出るだけ)。
+			// _focusDistanceScale は正確フィットに対する余白倍率。縮退 bounds は既定距離。
+			const float tanHalfFov{ std::tan(client->Camera().fovYRadians * 0.5f) };
+			const float fitHalf{ (std::max)(extentX, extentY) * 0.5f };
+			const float distance{ (fitHalf > 1.0e-4f && tanHalfFov > 1.0e-4f)
+				? _focusDistanceScale * (fitHalf / tanHalfFov + extentZ * 0.5f)
+				: 1.0f };
 			client->FocusOn(center, distance);
 			ZEN_LOG(LogMeshPreviewController, Info,
 				u8"プレビュー: メッシュ Ready → FocusOn(center=({X},{Y},{Z}) distance={Distance})",
@@ -131,6 +156,30 @@ namespace zen
 			// 同じメッシュを再要求=未解決参照へ張り替え → Update のポーリングが新世代を掴む。
 			ShowMesh(_pendingMeshGuid, _latestRequestId + 1, /*refocus*/ false);
 		}
+	}
+
+	void StaticMeshPreviewController::Hide()
+	{
+		// 型跨ぎの窓再利用(mesh → material/prefab)で前回の表示物を残さない片付け。
+		// 保留ロードも打ち切る(_focusPending=false で Update が完了を拾わない。古い Prefetch の
+		// 完了自体は無害=表示エンティティがもう無い)。
+		_pendingMeshGuid = Guid{};
+		_focusPending = false;
+		_collisionOverrideActive = false;
+		_overridePointsXyz.clear();
+		_overrideHullPointCounts.clear();
+		_overrideIndices.clear();
+		_overrideHullIndexCounts.clear();
+		if (_meshEntity == EntityId{})
+		{
+			return;
+		}
+		World& world{ _scene.GetWorld() };
+		if (world.GetEntity(_meshEntity) != nullptr)
+		{
+			world.DestroyEntity(_meshEntity); // WorldObserver 経由で binder が描画側も畳む
+		}
+		_meshEntity = EntityId{};
 	}
 
 	void StaticMeshPreviewController::SetCollisionOverride(std::vector<float> pointsXyz,

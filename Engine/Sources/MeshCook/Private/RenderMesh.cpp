@@ -7,6 +7,7 @@
 #include <cfloat>
 #include <cstring>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace zen
@@ -146,12 +147,8 @@ namespace zen
 			product.vertexCount = static_cast<uint32_t>(mesh.vertices.size());
 			product.indexCount = static_cast<uint32_t>(mesh.indices.size());
 			product.vertexStride = static_cast<uint32_t>(sizeof(StaticMeshVertex));
-			product.boundsMinX = mesh.boundsMin.GetX();
-			product.boundsMinY = mesh.boundsMin.GetY();
-			product.boundsMinZ = mesh.boundsMin.GetZ();
-			product.boundsMaxX = mesh.boundsMax.GetX();
-			product.boundsMaxY = mesh.boundsMax.GetY();
-			product.boundsMaxZ = mesh.boundsMax.GetZ();
+			product.boundsMin = mesh.boundsMin;
+			product.boundsMax = mesh.boundsMax;
 			product.subMeshes = builder.Append(
 				Span<const StaticMeshSubMesh>{ mesh.subMeshes.data(), mesh.subMeshes.size() });
 			product.meshletLods = builder.Append(
@@ -326,29 +323,32 @@ namespace zen
 			const AssetFileHeader& header, const char8_t* path, LoadedRenderMesh& outMesh)
 		{
 			// version 不一致(レイアウト変更/旧形式)は Open 失敗 = 元ソース(FBX)からの再 import 対象。
-			const std::optional<ProductBlobView> blob{ ProductBlobView::Open<MeshProduct>(
-				Span<const std::byte>{ outMesh.payloadBlob.data(), outMesh.payloadBlob.size() },
-				ProductTraits<MeshProduct>::kVersion) };
+			const std::optional<ProductView<MeshProduct>> blob{
+				ProductView<MeshProduct>::Open(outMesh.payloadBlob.Bytes()) };
 			if (!blob)
 			{
 				return false;
 			}
-			const MeshProduct& product{ blob->Root<MeshProduct>() };
+			const MeshProduct& product{ blob->Root() };
 			if (product.vertexStride != sizeof(StaticMeshVertex))
 			{
 				return false; // 頂点レイアウト契約が違う
 			}
 			RenderMeshView& view{ outMesh.view };
-			view.boundsMin = Vector3f{ product.boundsMinX, product.boundsMinY, product.boundsMinZ };
-			view.boundsMax = Vector3f{ product.boundsMaxX, product.boundsMaxY, product.boundsMaxZ };
+			view.boundsMin = product.boundsMin;
+			view.boundsMax = product.boundsMax;
 
 			// メタ span は payload blob 内を直接指す(payloadBlob は out が保持=view より長生き)。
-			view.subMeshes = blob->Resolve(product.subMeshes);
-			view.meshletLods = blob->Resolve(product.meshletLods);
-			view.defaultMaterials = blob->Resolve(product.defaultMaterials);
-			view.collisionHulls = blob->Resolve(product.collisionHulls);
-			view.collisionHullPoints = blob->Resolve(product.collisionHullPoints);
-			view.collisionHullIndices = blob->Resolve(product.collisionHullIndices);
+			// 破損参照は空にせずロード失敗にする(fail-loud)。
+			if (!ResolveInto(*blob, product.subMeshes, view.subMeshes)
+				|| !ResolveInto(*blob, product.meshletLods, view.meshletLods)
+				|| !ResolveInto(*blob, product.defaultMaterials, view.defaultMaterials)
+				|| !ResolveInto(*blob, product.collisionHulls, view.collisionHulls)
+				|| !ResolveInto(*blob, product.collisionHullPoints, view.collisionHullPoints)
+				|| !ResolveInto(*blob, product.collisionHullIndices, view.collisionHullIndices))
+			{
+				return false;
+			}
 			view.collisionFlags = product.collisionFlags;
 
 			if (!ReadBulkSpan(path, header, product.vertexChunk, product.vertexCount, outMesh.bulk[0], view.vertices)
@@ -375,7 +375,7 @@ namespace zen
 	}
 
 	bool ReadMeshAsset(
-		const AssetFileHeader& header, const Span<const std::byte> payload, const char8_t* path,
+		const AssetFileHeader& header, ProductStorage&& payload, const char8_t* path,
 		LoadedRenderMesh& outMesh)
 	{
 		outMesh = LoadedRenderMesh{};
@@ -383,9 +383,8 @@ namespace zen
 		{
 			return false;
 		}
-		// payload は呼び出し側の一時(ResourceManager が Serialize 後に解放)なので所有コピーする
-		// (view が blob 内を直接指すため。コピー 1 回はファイル再読込より安い)。
-		outMesh.payloadBlob.assign(payload.begin(), payload.end());
+		// payload の所有権をそのまま引き取る(コピー無し。view はこの blob 内を直接指す)。
+		outMesh.payloadBlob = std::move(payload);
 		return OpenMeshPayload(header, path, outMesh);
 	}
 

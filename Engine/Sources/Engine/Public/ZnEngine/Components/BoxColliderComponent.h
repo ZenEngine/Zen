@@ -11,7 +11,7 @@ namespace zen
 		ZEN_REFLECT_BODY()
 	public:
 		[[nodiscard]] const Vector3f& GetHalfExtents() const noexcept { return _halfExtents; }
-		void SetHalfExtents(const Vector3f& halfExtents) noexcept { _halfExtents = halfExtents; }
+		void SetHalfExtents(const Vector3f& halfExtents) noexcept { _halfExtents = halfExtents; MarkChanged(); }
 
 	private:
 		ZNPROPERTY()

@@ -141,9 +141,8 @@ namespace ZenEditor.Tests
         [Fact]
         public void UnknownFields_CoexistWithDiscriminator()
         {
-            // Rectangle で書き、Circle 側スキーマ(Radius しか知らない)相当として…はできないので、
-            // 未知フィールドは「新しい派生プロパティ」を旧スキーマが読むケースで検証する:
-            // Rectangle の record に人工の未知フィールドを注入し、往復で保持されることを見る。
+            // "$type" 判別子付き record が安定往復すること(未知フィールドは即捨て方針のため、
+            // ここでは判別子と既知フィールドの共存だけを固定する)。
             var scene = new Scene { Root = new Rectangle { Name = "r", Width = 1, Height = 2 } };
             byte[] bytes = Serializer.Serialize(scene);
             Scene restored = Serializer.Deserialize<Scene>(bytes);

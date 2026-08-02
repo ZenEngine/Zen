@@ -14,4 +14,7 @@
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
 </Project>

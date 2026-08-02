@@ -15,9 +15,9 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly IUndoService _undo;
         private readonly ISceneService _scene;
         private readonly IClipboardService _clipboard;
-        private readonly MeshPreviewService _meshPreview;
+        private readonly ZenEditor.RuntimePreview.AssetPreviewService _meshPreview;
 
-        public AssetEditorsContribution(IAssetEditorService editors, IAssetManager assets, IUndoService undo, ISceneService scene, IClipboardService clipboard, MeshPreviewService meshPreview)
+        public AssetEditorsContribution(IAssetEditorService editors, IAssetManager assets, IUndoService undo, ISceneService scene, IClipboardService clipboard, ZenEditor.RuntimePreview.AssetPreviewService meshPreview)
         {
             _editors = editors;
             _assets = assets;

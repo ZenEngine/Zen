@@ -2,9 +2,12 @@
 #include <ZnEditorRuntime/EditorRuntimeApi.h>
 #include <ZnEditorRuntime/EditorMessageDispatcher.h>
 #include <ZnEditorRuntime/EditorSubsystem.h>
+#include <ZnAsset/ProductBlob.h> // 汎用 Send<TMsg>(ProductBlobBuilder/ProductTraits)
 
+#include <ZnCore/Containers/Span.h>
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Strings/String.h>
 
 #include <cstddef>
@@ -74,47 +77,35 @@ namespace zen
 		[[nodiscard]] EditorMessageDispatcher& Messages() noexcept { return _messages; }
 
 		/**
-		* エディタへトースト通知を1件送る(Notification フレーム)。**任意スレッドから呼べる**。
-		* severity は C# 側 ToastSeverity と一致(0=Info,1=Success,2=Warning,3=Error)。
-		* linkLabel/linkPath が非空なら、エディタ側でクリック可能なリンク(OS 関連付けアプリで開く)になる。
-		* 未接続/キュー溢れ時はドロップ(ベストエフォート)。
+		* 型付きメッセージの汎用送信(受信 Register<T> の対)。**メッセージ固有の Send メソッドは
+		* もう増やさない** — 組み立ては送り手(機能サブシステム)が自分のファイルで行い、
+		* リンクは transport に徹する。root 代入だけのフラットなメッセージ向け。
+		* span/string を持つメッセージは fill 版で builder を受け取って組み立てる。
+		* 未接続/キュー溢れ時はドロップ(ベストエフォート)。任意スレッド可。
 		*/
-		void SendNotification(uint8_t severity, StringView message, StringView linkLabel, StringView linkPath);
+		template<class TMsg>
+		void Send(const TMsg& root)
+		{
+			ProductBlobBuilder<TMsg> builder{};
+			builder.Root() = root;
+			EnqueueOutgoing(ProductTraits<TMsg>::kTypeKey, builder.Finish());
+		}
 
-		/**
-		* ビューポートクリックのピック結果をエディタへ送る(PickResult フレーム)。ゲームスレッドから呼ぶ。
-		* entityId は SceneSync の EntityId(uint64。0 = 何もない場所)。modifiers は bit0=Ctrl, bit1=Shift。
-		* エディタ側はこれで選択を更新し、SetSelection で選択セットを送り返す(アウトライン表示)。
-		*/
-		void SendPickResult(uint64_t entityId, uint8_t modifiers);
+		template<class TMsg, class TFill>
+		void Send(TFill&& fill)
+		{
+			ProductBlobBuilder<TMsg> builder{};
+			fill(builder);
+			EnqueueOutgoing(ProductTraits<TMsg>::kTypeKey, builder.Finish());
+		}
 
-		/**
-		* ギズモで動かした transform をエディタへ書き戻す(TransformChanged フレーム)。ゲームスレッドから呼ぶ。
-		* entityId は **エディタ採番の id**(native EntityId ではない。SceneSyncSubsystem::ToEditorId で変換済み)。
-		* 送るのは **ローカル TRS**(エディタの持ち物は local。ワールドはエディタ側で合成される)。
-		* 未接続/キュー溢れ時はドロップ(ベストエフォート)。
-		*/
-		void SendTransformChanged(
-			uint64_t entityId,
-			GizmoTransformPhase phase,
-			const Vector3f& translation,
-			const Quaternion& rotation,
-			const Vector3f& scale);
+		/** 送信キューへ積む(型消去済み。Send<T> の実体)。 */
+		void EnqueueOutgoing(uint32_t typeKey, std::vector<std::byte> payload);
 
-		/**
-		* エディタのコマンドを起動要求として転送する(EditorCommand フレーム)。ゲームスレッドから呼ぶ。
-		* commandId はエディタの ICommandRegistry の id(例: "Undo.Undo")。ビューポートにフォーカスが
-		* ある間のグローバルショートカット(Ctrl+Z 等)をエディタへ届けるための経路。
-		* 未接続/キュー溢れ時はドロップ(ベストエフォート)。
-		*/
-		void SendEditorCommand(StringView commandId);
+		// メッセージ固有の SendXxx は全廃(2026-07-31)— 送信は Send<TMsg> で送り手の機能サブシステムが
+		// 自分のファイルで組み立てる(宣言 = EditorLinkMessages.h / 受信 = Messages().Register<T> と対称)。
+		// 例外はリンク自身の内部フック(ログ転送・GPU キャプチャ通知)のみ(pimpl 内に閉じる)。
 
-		/**
-		* アセットプレビュー窓の準備完了(MeshPreviewReady フレーム)。ゲームスレッドから呼ぶ。
-		* hwnd は埋め込み対象の第 2 窓のネイティブハンドル。sessionId はエディタの Open 要求のエコー
-		* (エディタ側は自分の現行 sessionId 以外を破棄=ランタイム再起動中の古い窓を掴まない)。
-		*/
-		void SendMeshPreviewReady(uint64_t sessionId, uint64_t hwnd);
 
 	private:
 		std::unique_ptr<EditorLinkImpl> _impl{};

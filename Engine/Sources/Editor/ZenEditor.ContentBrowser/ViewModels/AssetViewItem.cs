@@ -77,6 +77,11 @@ namespace ZenEditor.ContentBrowser.ViewModels
         /// <summary>サムネ読み込みを起動するコールバック(可視化時に1回だけ呼ばれる)。VM が設定する。</summary>
         internal Action<AssetViewItem>? ThumbnailLoader { get; set; }
 
+        /// <summary>タイル下部の型識別バーの色。VM が設定する(null = 非表示。フォルダ等)。</summary>
+        public Avalonia.Media.IBrush? TypeColor { get; internal set; }
+
+        public bool ShowTypeColor => TypeColor != null;
+
         /// <summary>サムネが無いときのフォールバックグリフ。お気に入りは ⭐。</summary>
         public string Glyph => Item.Kind switch
         {

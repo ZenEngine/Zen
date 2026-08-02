@@ -77,15 +77,22 @@ namespace ZenEditor.App
             // 5. ランタイム IPC(生 TCP)を開始。接続の成立そのものがハンドシェイク(Hello 便は廃止)。
             _channel = _services.GetRequiredService<RuntimeChannel>();
             ILogService log = _services.GetRequiredService<ILogService>();
+
+            // シリアライズ層の「静かな劣化」警告(未知フィールド破棄・未知コンポーネント skip 等)を
+            // Output Log へ流す(Core は出力先非依存の静的 sink)。
+            ZenEditor.Core.Serialization.SerializationDiagnostics.Warn =
+                message => log.Log(LogLevel.Warning, message, "Serialization");
             _channel.RuntimeConnected += () =>
                 log.Log(LogLevel.Info, "Runtime connected (raw TCP).", "LogIpc", "Runtime");
             // ランタイムのログを Output Log へマージする(Source="Runtime"・カテゴリ/重大度はランタイム由来)。
-            _channel.LogReceived += entry =>
-                log.Log(MapRuntimeVerbosity(entry.Verbosity), entry.Message, entry.Category, "Runtime");
+            // 受信は登録制(生成 Reader を On<T> へ直接。ハンドラはソケット読みスレッド — ILogService は
+            // スレッドセーフなのでマーシャリング不要)。
+            _channel.On<ZenEditor.Generated.Cpp.LogMsgReader>(entry =>
+                log.Log(MapRuntimeVerbosity(entry.Level), entry.Message, entry.Category, "Runtime"));
             // ランタイムの通知(GPUキャプチャ完了など)をエディタ内トーストで出す。リンクがあれば
             // クリックで OS 関連付けアプリ(例: .wpix→PIX)で開く。将来スクショ等もこの経路を再利用。
             IToastService toasts = _services.GetRequiredService<IToastService>();
-            _channel.NotificationReceived += n =>
+            _channel.On<ZenEditor.Generated.Cpp.NotificationMsgReader>(n =>
             {
                 bool hasLink = !string.IsNullOrEmpty(n.LinkLabel) && !string.IsNullOrEmpty(n.LinkPath);
                 string linkPath = n.LinkPath;
@@ -104,7 +111,7 @@ namespace ZenEditor.App
                         WindowsExplorer.Open(linkPath);
                     }
                 }
-            };
+            });
             _channel.Start();
 
             // 埋め込みランタイム exe を解決する。RuntimeSettings(PerUser)に明示パスがあればそれ、
@@ -115,6 +122,10 @@ namespace ZenEditor.App
                 ViewportService viewport = _services.GetRequiredService<ViewportService>();
                 // ビューポートのツールバー(表示モード等)がランタイムへコンソールコマンドを送るための IPC。
                 viewport.Channel = _channel;
+                // 配置プレビュー(ドラッグ中ゴースト)対象の Guid → cooked パス登録。
+                viewport.RegisterAssetPath = id =>
+                    _services.GetRequiredService<ZenEditor.Core.Sync.SceneSyncService>()
+                        .EnsureAssetPathRegistered(id);
                 try
                 {
                     Config.RuntimeSettings runtimeSettings =
@@ -156,15 +167,16 @@ namespace ZenEditor.App
                 // アセットプレビュー(StaticMesh ダブルクリック)は **メッシュごとに独立ウィンドウ**で開く
                 // (UE 流。同アセット再クリックは前面化)。サービスはシェル(Views)を知らない=ここで結ぶ。
                 {
-                    var meshPreview = _services.GetRequiredService<Viewport.MeshPreviewService>();
-                    meshPreview.WindowFactory = sessionId =>
+                    var assetPreview = _services.GetRequiredService<ZenEditor.RuntimePreview.AssetPreviewService>();
+                    assetPreview.WindowFactory = (sessionId, assetId) =>
                     {
                         var vm = _services.GetRequiredService<ViewModels.MeshPreviewViewModel>();
                         vm.SessionId = sessionId;
                         var window = new Views.MeshPreviewWindow { DataContext = vm };
-                        var shell = new Views.MeshPreviewWindowShell(sessionId, window);
+                        var shell = new Views.MeshPreviewWindowShell(sessionId, window, vm);
+                        vm.ShowAsset(assetId); // 詳細パネル(MaterialSlots)を読み込む
                         window.Show();
-                        return (vm, shell);
+                        return shell;
                     };
                 }
 

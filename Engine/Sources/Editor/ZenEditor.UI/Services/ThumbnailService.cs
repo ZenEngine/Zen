@@ -58,6 +58,8 @@ namespace ZenEditor.UI.Services
             }
         }
 
+        public event Action<AssetId>? Invalidated;
+
         public void Invalidate(AssetId id)
         {
             lock (_gate)
@@ -67,6 +69,7 @@ namespace ZenEditor.UI.Services
                     _lru.Remove(node);
                 }
             }
+            Invalidated?.Invoke(id); // 表示側(タイル)の再取得トリガ(lock 外=再入安全)
         }
 
         // 上限超過分を LRU 末尾(最も古い)から外す。Dispose しない理由はクラスのコメント参照。

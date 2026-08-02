@@ -33,9 +33,18 @@ namespace ZenEditor.Core.Assets
         public Func<AssetId, string?>? DependencyPathResolver { get; init; }
 
         private readonly List<CookSourceDependency> _sourceDependencies = new();
+        private readonly HashSet<AssetId> _consumedSourceIds = new();
 
         /// <summary>cook 中に開かれた(=内容が出力へ影響する)ソース依存。ドライバがマニフェストへ書く。</summary>
         public IReadOnlyList<CookSourceDependency> SourceDependencies => _sourceDependencies;
+
+        /// <summary>
+        /// <see cref="OpenDependencySource"/> で内容を消費したアセット Id。焼き込まれた依存(Include)は
+        /// 定義上ランタイム参照(Reference)ではないので、ドライバは source ImportMap の合流時に
+        /// この集合を product から除外する。ランタイム参照でもある場合は cooker が product の
+        /// ImportMap へ明示的に書く(cooker の行は合流より常に優先される)。
+        /// </summary>
+        public IReadOnlyCollection<AssetId> ConsumedSourceIds => _consumedSourceIds;
 
         /// <summary>
         /// 焼き込みソースを読む(読み+SourceDependency 記録)。ネストデータや include 等、
@@ -59,6 +68,7 @@ namespace ZenEditor.Core.Assets
             if (!string.IsNullOrEmpty(path) && File.Exists(path))
             {
                 RecordDependency(path);
+                _consumedSourceIds.Add(id);
                 return path;
             }
             return null;
@@ -116,10 +126,11 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>
         /// cook 結果に影響する実装のスタンプ。cook-on-resolve のキャッシュキーに混ざり、変わると
-        /// 既存の cooked が全て無効化されて再 cook される。ネイティブツール委譲型は
-        /// <see cref="EngineTools.ToolStamp"/>(ツールバイナリの内容ハッシュ)を返すこと —
-        /// 実装変更で自動無効化され、手動バージョンの上げ忘れが構造的に起きない。
-        /// 純 C# クッカーの既定は固定値(出力へ影響する変更をしたら具象で値を変える)。
+        /// 既存の cooked が全て無効化されて再 cook される。統一公式は「変換を構成する成果物の版」で:
+        /// - ネイティブツール委譲型 = <see cref="EngineTools.ToolStamp"/>(バイナリに全項が閉じる縮退形。
+        ///   実装変更で自動無効化され、手動バージョンの上げ忘れが構造的に起きない)
+        /// - 純 C# = <see cref="ToolManifest.Compute"/>(変換閉包=宣言アセンブリ群+外部ツール+内容の
+        ///   ハッシュ。手動版号なし — 唯一の注意点は閉包の宣言漏れ)
         /// </summary>
         string CacheStamp => "1";
 

@@ -14,13 +14,13 @@ namespace zen
 
 		[[nodiscard]] LightKind GetLightKind() const noexcept override { return LightKind::Spot; }
 
-		void SetAttenuationRadius(float radius) noexcept { _attenuationRadius = radius; }
+		void SetAttenuationRadius(float radius) noexcept { _attenuationRadius = radius; MarkChanged(); }
 		[[nodiscard]] float GetAttenuationRadius() const noexcept { return _attenuationRadius; }
 
-		void SetInnerConeAngle(float degrees) noexcept { _innerConeAngle = degrees; }
+		void SetInnerConeAngle(float degrees) noexcept { _innerConeAngle = degrees; MarkChanged(); }
 		[[nodiscard]] float GetInnerConeAngle() const noexcept { return _innerConeAngle; }
 
-		void SetOuterConeAngle(float degrees) noexcept { _outerConeAngle = degrees; }
+		void SetOuterConeAngle(float degrees) noexcept { _outerConeAngle = degrees; MarkChanged(); }
 		[[nodiscard]] float GetOuterConeAngle() const noexcept { return _outerConeAngle; }
 
 	private:

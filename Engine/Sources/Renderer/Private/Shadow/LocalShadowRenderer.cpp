@@ -65,7 +65,7 @@ namespace zen
 
 	LocalShadowOutput LocalShadowRenderer::AddPasses(RenderGraph& graph,
 		const SpotLightFeature* spotLights, const PointLightFeature* pointLights, Span<const DrawPacket> packets,
-		const MeshletShadowContext* meshlet)
+		const MeshletShadowContext* meshlet, Span<const DrawPacket> maskedDistancePackets)
 	{
 		LocalShadowOutput output{};
 
@@ -170,10 +170,9 @@ namespace zen
 					{
 						commandContext.SetPipeline(pipeline);
 						commandContext.SetViewConstants(viewConstants);
-						for (const DrawPacket& packet : passData.packets)
-						{
-							packet.Execute(commandContext);
-						}
+						// Masked packet は自前 PSO(マスク discard 入り depth)を尊重し、洗い済み packet の
+						// 前に共通 PSO へ復帰させる(CSM と同じ規約)。
+						ExecuteShadowPackets(commandContext, pipeline, passData.packets, ShadowPacketMode::HonorMasked);
 						if (meshletShadow != nullptr)
 						{
 							meshletShadow->ExecuteDepth(registry, passData.meshletDraw, commandContext, viewProj);
@@ -240,6 +239,7 @@ namespace zen
 					RGTextureHandle distance{};
 					RGTextureHandle depth{};
 					Span<const DrawPacket> packets{};
+					Span<const DrawPacket> maskedPackets{}; // ShadowDistance リスト(Masked のみ)
 					MeshletShadowDraw meshletDraw{};
 				};
 				const PointPassData& pass{ graph.AddRasterPass<PointPassData>(
@@ -251,6 +251,7 @@ namespace zen
 							LinearColor{ 1.0f, 1.0f, 1.0f, 1.0f });
 						passData.depth = builder.UseDepthTarget(graph.CreateDSV(faceDepth), rhi::DepthStencilTargetAction::Clear_DontStore, 1.0f);
 						passData.packets = packets;
+						passData.maskedPackets = maskedDistancePackets;
 						if (meshlet != nullptr && meshletCull.capacity > 0)
 						{
 							passData.meshletDraw = meshlet->shadowPass->Declare(builder, *meshlet->scene, meshletCull);
@@ -267,10 +268,12 @@ namespace zen
 						commandContext.SetPipeline(pipeline);
 						commandContext.SetViewConstants(viewConstants);
 						UploadPassConstants(*device, commandContext, constants);
-						for (const DrawPacket& packet : passData.packets)
-						{
-							packet.Execute(commandContext);
-						}
+						// ShadowDepth リストの Masked packet(depth-only PSO)はターゲット構成が合わないので
+						// スキップし、Masked は専用 ShadowDistance リスト(距離出力+マスク discard の
+						// per-material PSO。無効 = 共通 PSO で不透明縮退)で描く。b1/b2 は root CBV =
+						// PSO 差し替えを跨いで保持される。
+						ExecuteShadowPackets(commandContext, pipeline, passData.packets, ShadowPacketMode::SkipMasked);
+						ExecuteShadowPackets(commandContext, pipeline, passData.maskedPackets, ShadowPacketMode::HonorMasked);
 						if (meshletShadow != nullptr)
 						{
 							meshletShadow->ExecuteDistance(registry, passData.meshletDraw, commandContext, viewProj,

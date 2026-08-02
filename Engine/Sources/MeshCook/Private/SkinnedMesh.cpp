@@ -300,19 +300,21 @@ namespace zen
 			return false;
 		}
 		// Skeleton は全コピー読み(joints/名前を outSkeleton が所有)なので payload の寿命は本関数内で足りる。
-		const std::optional<ProductBlobView> view{ ProductBlobView::Open<SkeletonProduct>(
-			payload, ProductTraits<SkeletonProduct>::kVersion) };
+		const std::optional<ProductView<SkeletonProduct>> view{
+			ProductView<SkeletonProduct>::Open(payload) };
 		if (!view)
 		{
 			return false;
 		}
-		const SkeletonProduct& product{ view->Root<SkeletonProduct>() };
-		const Span<const SkeletonJointProduct> joints{ view->Resolve(product.joints) };
-		if (joints.size() != product.jointCount)
+		const SkeletonProduct& product{ view->Root() };
+		Span<const SkeletonJointProduct> joints{};
+		std::u8string_view names{};
+		if (!ResolveInto(*view, product.joints, joints)
+			|| !ResolveInto(*view, product.jointNames, names)
+			|| joints.size() != product.jointCount)
 		{
 			return false;
 		}
-		const std::u8string_view names{ view->Resolve(product.jointNames) };
 
 		outSkeleton.joints.reserve(joints.size());
 		size_t nameBegin{ 0 };
@@ -354,12 +356,8 @@ namespace zen
 			product.vertexCount = static_cast<uint32_t>(base.vertices.size());
 			product.indexCount = static_cast<uint32_t>(base.indices.size());
 			product.vertexStride = static_cast<uint32_t>(sizeof(StaticMeshVertex));
-			product.boundsMinX = base.boundsMin.GetX();
-			product.boundsMinY = base.boundsMin.GetY();
-			product.boundsMinZ = base.boundsMin.GetZ();
-			product.boundsMaxX = base.boundsMax.GetX();
-			product.boundsMaxY = base.boundsMax.GetY();
-			product.boundsMaxZ = base.boundsMax.GetZ();
+			product.boundsMin = base.boundsMin;
+			product.boundsMax = base.boundsMax;
 			product.subMeshes = builder.Append(
 				Span<const StaticMeshSubMesh>{ base.subMeshes.data(), base.subMeshes.size() });
 			product.meshletLods = builder.Append(
@@ -421,31 +419,37 @@ namespace zen
 		[[nodiscard]] bool OpenSkinnedMeshPayload(
 			const AssetFileHeader& header, const char8_t* path, LoadedSkinnedRenderMesh& outMesh)
 		{
-			const std::optional<ProductBlobView> blob{ ProductBlobView::Open<SkinnedMeshProduct>(
-				Span<const std::byte>{ outMesh.payloadBlob.data(), outMesh.payloadBlob.size() },
-				ProductTraits<SkinnedMeshProduct>::kVersion) };
+			const std::optional<ProductView<SkinnedMeshProduct>> blob{
+				ProductView<SkinnedMeshProduct>::Open(outMesh.payloadBlob.Bytes()) };
 			if (!blob)
 			{
 				return false;
 			}
-			const SkinnedMeshProduct& product{ blob->Root<SkinnedMeshProduct>() };
+			const SkinnedMeshProduct& product{ blob->Root() };
 			if (product.vertexStride != sizeof(StaticMeshVertex))
 			{
 				return false;
 			}
 			SkinnedRenderMeshView& view{ outMesh.view };
 			RenderMeshView& base{ view.base };
-			base.boundsMin = Vector3f{ product.boundsMinX, product.boundsMinY, product.boundsMinZ };
-			base.boundsMax = Vector3f{ product.boundsMaxX, product.boundsMaxY, product.boundsMaxZ };
+			base.boundsMin = product.boundsMin;
+			base.boundsMax = product.boundsMax;
 			// メタ span は payload blob 内を直接指す(payloadBlob は out が保持=view より長生き)。
-			base.subMeshes = blob->Resolve(product.subMeshes);
-			base.meshletLods = blob->Resolve(product.meshletLods);
-			base.defaultMaterials = blob->Resolve(product.defaultMaterials);
+			// 破損参照は空にせずロード失敗にする(fail-loud)。
+			if (!ResolveInto(*blob, product.subMeshes, base.subMeshes)
+				|| !ResolveInto(*blob, product.meshletLods, base.meshletLods)
+				|| !ResolveInto(*blob, product.defaultMaterials, base.defaultMaterials))
+			{
+				return false;
+			}
 
 			view.skeletonGuid = product.skeletonGuid;
-			view.skinJointPathHashes = blob->Resolve(product.skinJointPathHashes);
-			view.inverseBind = blob->Resolve(product.inverseBind);
-			view.jointBounds = blob->Resolve(product.jointBounds);
+			if (!ResolveInto(*blob, product.skinJointPathHashes, view.skinJointPathHashes)
+				|| !ResolveInto(*blob, product.inverseBind, view.inverseBind)
+				|| !ResolveInto(*blob, product.jointBounds, view.jointBounds))
+			{
+				return false;
+			}
 			if (view.skinJointPathHashes.size() != product.skinJointCount
 				|| view.inverseBind.size() != product.skinJointCount * 12ull
 				|| view.jointBounds.size() != product.skinJointCount)
@@ -470,7 +474,7 @@ namespace zen
 	}
 
 	bool ReadSkinnedMeshAsset(
-		const AssetFileHeader& header, const Span<const std::byte> payload, const char8_t* path,
+		const AssetFileHeader& header, ProductStorage&& payload, const char8_t* path,
 		LoadedSkinnedRenderMesh& outMesh)
 	{
 		outMesh = LoadedSkinnedRenderMesh{};
@@ -478,8 +482,8 @@ namespace zen
 		{
 			return false;
 		}
-		// payload は呼び出し側の一時(ResourceManager が Serialize 後に解放)なので所有コピーする。
-		outMesh.payloadBlob.assign(payload.begin(), payload.end());
+		// payload の所有権をそのまま引き取る(コピー無し。view はこの blob 内を直接指す)。
+		outMesh.payloadBlob = std::move(payload);
 		return OpenSkinnedMeshPayload(header, path, outMesh);
 	}
 
@@ -596,13 +600,13 @@ namespace zen
 			return false;
 		}
 		// メタは全コピー読み(outClip が所有)なので payload の寿命は本関数内で足りる。bulk は path から。
-		const std::optional<ProductBlobView> view{ ProductBlobView::Open<AnimClipProduct>(
-			payload, ProductTraits<AnimClipProduct>::kVersion) };
+		const std::optional<ProductView<AnimClipProduct>> view{
+			ProductView<AnimClipProduct>::Open(payload) };
 		if (!view)
 		{
 			return false;
 		}
-		const AnimClipProduct& product{ view->Root<AnimClipProduct>() };
+		const AnimClipProduct& product{ view->Root() };
 		if (product.frameCount == 0)
 		{
 			return false;
@@ -610,13 +614,18 @@ namespace zen
 		outClip.frameRate = product.frameRate;
 		outClip.frameCount = product.frameCount;
 		outClip.duration = product.duration;
-		const Span<const uint64_t> pathHashes{ view->Resolve(product.jointPathHashes) };
+		Span<const uint64_t> pathHashes{};
+		Span<const AnimRootMotionKey> rootMotion{};
+		if (!ResolveInto(*view, product.jointPathHashes, pathHashes)
+			|| !ResolveInto(*view, product.rootMotion, rootMotion))
+		{
+			return false;
+		}
 		outClip.jointPathHashes.assign(pathHashes.begin(), pathHashes.end());
 		if (outClip.jointPathHashes.size() != product.jointCount)
 		{
 			return false;
 		}
-		const Span<const AnimRootMotionKey> rootMotion{ view->Resolve(product.rootMotion) };
 		outClip.rootMotion.assign(rootMotion.begin(), rootMotion.end());
 		outClip.averageLinearVelocity = product.averageLinearVelocity;
 

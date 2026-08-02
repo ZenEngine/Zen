@@ -5,13 +5,13 @@ using System.Linq;
 using System.Text;
 using ZenEditor.Core.Assets;
 using ZenEditor.Reflection;
-using Wire = ZenEditor.Core.Serialization.FieldTaggedSerializer.Wire;
+using Wire = ZenEditor.Core.Serialization.ZtfsWire;
 
 namespace ZenEditor.Core.Serialization
 {
     /// <summary>
     /// スキーマ駆動の動的値(<see cref="StructValue"/>)⇄ **ZTFS v2** の codec(ComponentInstance 用)。
-    /// wire(magic 'ZTFS' v2・名前キー・長さ前置)は <see cref="FieldTaggedSerializer"/> と同一のビット契約で、
+    /// wire(magic 'ZTFS' v2・名前キー・長さ前置)は <see cref="ZtfsWireFormat"/>(ビット契約の単一実装)に委譲し、
     /// 本クラスは「C++ reflection スキーマ由来の動的フィールドを歩く」入力モデルだけを担当する。
     /// C++ 側は同一の汎用リーダー <c>ParseFieldTagged</c> + reflection(<c>ApplyTaggedFields</c>)で読む。
     ///
@@ -29,7 +29,7 @@ namespace ZenEditor.Core.Serialization
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8);
-            FieldTaggedSerializer.WriteDocumentHeader(writer);
+            ZtfsWireFormat.WriteDocumentHeader(writer);
             WriteObject(writer, registry.GetAllFields(type), values, registry);
             writer.Flush();
             return stream.ToArray();
@@ -40,7 +40,7 @@ namespace ZenEditor.Core.Serialization
         {
             using var stream = new MemoryStream(data.ToArray());
             using var reader = new BinaryReader(stream, Encoding.UTF8);
-            FieldTaggedSerializer.ReadDocumentHeader(reader);
+            ZtfsWireFormat.ReadDocumentHeader(reader);
             ReadObject(reader, stream.Length, registry.GetAllFields(type), target, registry);
         }
 
@@ -65,7 +65,7 @@ namespace ZenEditor.Core.Serialization
             // 決定性: FieldTaggedSerializer と同じく名前 ordinal 昇順。
             foreach ((string name, Wire wire, byte[] bytes) in written.OrderBy(f => f.Name, StringComparer.Ordinal))
             {
-                FieldTaggedSerializer.WriteField(writer, name, wire, bytes);
+                ZtfsWireFormat.WriteField(writer, name, wire, bytes);
             }
         }
 
@@ -81,7 +81,7 @@ namespace ZenEditor.Core.Serialization
                     w.Write((value as ScalarValue)?.AsBool() ?? false);
                     return Finish(Wire.Bool);
                 case TypeKind.Int:
-                    FieldTaggedSerializer.WriteZigZag(w, (value as ScalarValue)?.AsInt() ?? 0);
+                    ZtfsWireFormat.WriteZigZag(w, (value as ScalarValue)?.AsInt() ?? 0);
                     return Finish(Wire.VarIntSigned);
                 case TypeKind.Float:
                     w.Write((float)((value as ScalarValue)?.AsDouble() ?? 0));
@@ -105,7 +105,7 @@ namespace ZenEditor.Core.Serialization
                     w.Write(Encoding.UTF8.GetBytes((value as ScalarValue)?.AsString() ?? string.Empty));
                     return Finish(Wire.String);
                 case TypeKind.Enum:
-                    FieldTaggedSerializer.WriteZigZag(w, (value as EnumValue)?.Underlying ?? 0);
+                    ZtfsWireFormat.WriteZigZag(w, (value as EnumValue)?.Underlying ?? 0);
                     return Finish(Wire.VarIntSigned);
                 case TypeKind.Struct:
                     if (value is not StructValue nested || type.StructId is not { } structId
@@ -121,19 +121,16 @@ namespace ZenEditor.Core.Serialization
                     // (無効 guid 等)は Null を書いて**スロット位置を保つ**(index=materialSlot の位置意味論)。
                     var array = value as ArrayValue;
                     int count = array?.Items.Count ?? 0;
-                    w.Write7BitEncodedInt(count);
+                    ZtfsWireFormat.WriteArrayCount(w, count);
                     for (int i = 0; i < count; i++)
                     {
                         if (EncodeTypedValue(elementType, array!.Items[i], registry) is { } element)
                         {
-                            w.Write((byte)element.Wire);
-                            w.Write7BitEncodedInt(element.Bytes.Length);
-                            w.Write(element.Bytes);
+                            ZtfsWireFormat.WriteArrayItem(w, element.Wire, element.Bytes);
                         }
                         else
                         {
-                            w.Write((byte)Wire.Null);
-                            w.Write7BitEncodedInt(0);
+                            ZtfsWireFormat.WriteArrayItem(w, Wire.Null, Array.Empty<byte>());
                         }
                     }
                     return Finish(Wire.Array);
@@ -157,7 +154,7 @@ namespace ZenEditor.Core.Serialization
         {
             while (reader.BaseStream.Position < endPosition)
             {
-                (string name, Wire wire, byte[] valueBytes) = FieldTaggedSerializer.ReadFieldStrict(reader, endPosition);
+                (string name, Wire wire, byte[] valueBytes) = ZtfsWireFormat.ReadFieldStrict(reader, endPosition);
                 Property? field = fields.FirstOrDefault(candidate => candidate.Name == name);
                 if (field == null)
                 {
@@ -184,7 +181,7 @@ namespace ZenEditor.Core.Serialization
                 case TypeKind.Bool when wire == Wire.Bool:
                     return new ScalarValue(r.ReadBoolean());
                 case TypeKind.Int when wire == Wire.VarIntSigned:
-                    return new ScalarValue(FieldTaggedSerializer.ReadZigZag(r));
+                    return new ScalarValue(ZtfsWireFormat.ReadZigZag(r));
                 case TypeKind.Float when wire == Wire.Fixed32:
                     return new ScalarValue((double)r.ReadSingle());
                 case TypeKind.Double when wire == Wire.Fixed64:
@@ -198,7 +195,7 @@ namespace ZenEditor.Core.Serialization
                     // 配列要素の「参照なし」スロット(書き込み側が Null で位置を保った)。
                     return new ScalarValue(string.Empty);
                 case TypeKind.Enum when wire == Wire.VarIntSigned:
-                    return new EnumValue(FieldTaggedSerializer.ReadZigZag(r));
+                    return new EnumValue(ZtfsWireFormat.ReadZigZag(r));
                 case TypeKind.Struct when wire == Wire.Struct:
                     if (type.StructId is { } structId && registry.FindStruct(structId) is { } structType)
                     {
@@ -209,17 +206,11 @@ namespace ZenEditor.Core.Serialization
                     return null;
                 case TypeKind.Array when wire == Wire.Array && type.Element is { } elementType:
                 {
-                    int count = r.Read7BitEncodedInt();
+                    int count = ZtfsWireFormat.ReadArrayCount(r);
                     var array = new ArrayValue();
                     for (int i = 0; i < count; i++)
                     {
-                        var itemWire = (Wire)r.ReadByte();
-                        int itemLength = r.Read7BitEncodedInt();
-                        byte[] itemBytes = r.ReadBytes(itemLength);
-                        if (itemBytes.Length != itemLength)
-                        {
-                            throw new InvalidDataException("ストリームが途中で切れています(配列要素)。");
-                        }
+                        (Wire itemWire, byte[] itemBytes) = ZtfsWireFormat.ReadArrayItem(r, bytes.Length);
                         // 要素は位置が意味を持つ(index=materialSlot 等)ので、読めない要素も既定値で場所を埋める。
                         array.Items.Add(ReadTypedValue(itemWire, itemBytes, elementType, null, registry)
                             ?? new ScalarValue(string.Empty));

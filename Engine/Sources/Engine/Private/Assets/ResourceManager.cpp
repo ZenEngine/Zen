@@ -17,6 +17,16 @@ namespace zen
 	*/
 	struct ResourceManager::AsyncLoadState final
 	{
+		/** decode 失敗の分類(即時ログ用。worker が書き、PumpLoads が理由付きで 1 回だけ警告する)。 */
+		enum class LoadFailure : uint8_t
+		{
+			None,
+			HeaderUnreadable, // ファイルが開けない/ZNAS ヘッダが読めない(ファイル無し・破損)
+			NoFactory,        // アセット型の factory 未登録(未知型)
+			PayloadUnreadable,// payload チャンクの読み込み失敗(破損/切り詰め)
+			DecodeFailed,     // LoadProduct 失敗(product version 不一致=旧 cooked を含む)
+		};
+
 		struct PendingItem final
 		{
 			// 発行時(ゲームスレッド)に確定する入力。以後 worker は読むだけ。
@@ -27,6 +37,7 @@ namespace zen
 			std::unique_ptr<Resource> decoded{};
 			std::vector<Guid> hardImports{};
 			bool failed{ false };
+			LoadFailure failure{ LoadFailure::None }; // failed=true の理由(ログ用)
 			std::atomic<bool> started{ false }; // GetState の Queued/Loading 区別(観測用のみ)
 
 			// EnsureCpuBulk: 行状態は変えず、decode 結果を正本へ AdoptBulk する特殊アイテム。
@@ -68,8 +79,9 @@ namespace zen
 					}
 					item->started.store(true, std::memory_order_relaxed);
 
-					// decode: ヘッダ→factory→payload→Serialize。レジストリ/行には触らない
-					// (適用・遷移はゲームスレッドの PumpLoads)。
+					// decode: ヘッダ→factory→payload→LoadProduct。レジストリ/行には触らない
+					// (適用・遷移はゲームスレッドの PumpLoads)。失敗は段階を分類して残す
+					// (PumpLoads が理由付きで即時ログ=「10 秒後の stall 警告まで無言」を作らない)。
 					const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(item->path.c_str()) };
 					ResourceFactoryFn factory{ nullptr };
 					if (header)
@@ -81,16 +93,32 @@ namespace zen
 						}
 					}
 					std::unique_ptr<Resource> resource{ factory != nullptr ? factory() : nullptr };
-					std::vector<std::byte> payload{};
-					if (resource && ReadAssetPayload(item->path.c_str(), *header, payload))
+					ProductStorage payload{};
+					if (!header)
+					{
+						item->failure = AsyncLoadState::LoadFailure::HeaderUnreadable;
+					}
+					else if (!resource)
+					{
+						item->failure = AsyncLoadState::LoadFailure::NoFactory;
+					}
+					else if (!ReadAssetPayload(item->path.c_str(), *header, payload))
+					{
+						item->failure = AsyncLoadState::LoadFailure::PayloadUnreadable;
+					}
+					else
 					{
 						resource->SetSourceGuid(header->assetGuid.IsValid() ? header->assetGuid : item->guid);
-						const ResourceLoadContext loadCtx{
-							Span<const std::byte>{ payload.data(), payload.size() }, *header, item->path.c_str() };
-						if (resource->Serialize(loadCtx))
+						// payload の所有権は ctx ごと LoadProduct へ渡す(実装が move で奪う=view の裏付け)。
+						ResourceLoadContext loadCtx{ std::move(payload), *header, item->path.c_str() };
+						if (resource->LoadProduct(loadCtx))
 						{
 							item->decoded = std::move(resource);
 							item->hardImports = header->HardImportGuids(); // fan-out は Hard 参照のみ
+						}
+						else
+						{
+							item->failure = AsyncLoadState::LoadFailure::DecodeFailed;
 						}
 					}
 					item->failed = (item->decoded == nullptr);
@@ -357,7 +385,12 @@ namespace zen
 		const std::u8string* path{ _catalog.FindPath(id) };
 		if (path == nullptr)
 		{
-			SettleRow(id, row, ResourceState::FailedSelf); // 索引未登録(RegisterAssetPath 再送で解除)
+			// 索引未登録(RegisterAssetPath 再送で解除)。エディタの非同期 cook では登録が後着する
+			// 正常系レースがあるため Warning にはしない(恒久的な未登録は消費側の stall 警告が拾う)。
+			ZEN_LOG(LogResourceManager, Info,
+				u8"リソースのパス未登録: {Low:x}-{High:x}(RegisterAssetPath 後着なら自動回復)",
+				id.low, id.high);
+			SettleRow(id, row, ResourceState::FailedSelf);
 			return;
 		}
 		auto item{ std::make_shared<AsyncLoadState::PendingItem>() };
@@ -464,6 +497,14 @@ namespace zen
 
 	void ResourceManager::SettleRow(const Guid& id, Row& row, ResourceState terminal)
 	{
+		// 依存失敗の伝播も即時可視化する(自分は decode 成功でも Hard 依存が失敗=利用不能)。
+		// SettleRow は終端遷移でのみ呼ばれるため、行世代ごとに 1 回だけ出る(リトライではスパムしない)。
+		if (terminal == ResourceState::FailedDependency && row.state != ResourceState::FailedDependency)
+		{
+			ZEN_LOG(LogResourceManager, Warning,
+				u8"リソースが依存失敗で利用不能: {Low:x}-{High:x}(Hard 依存のロード失敗が伝播。"
+				u8"原因は直前の『ロードに失敗』ログ)", id.low, id.high);
+		}
 		row.state = terminal;
 
 		// ① この行の終端を待つリクエストを発火する(SelfOnly の成功は PumpLoads が PayloadReady 時点で処理済み)。
@@ -718,6 +759,24 @@ namespace zen
 
 			if (item->failed)
 			{
+				// 失敗の即時可視化(理由付き)。FailedSelf 行は再登録(RegisterAssetPath)まで再 decode
+				// されない=このログは登録試行ごとに 1 回だけ出る(Prefetch リトライではスパムしない)。
+				const char8_t* reason{ u8"不明" };
+				switch (item->failure)
+				{
+				case AsyncLoadState::LoadFailure::HeaderUnreadable:
+					reason = u8"ファイルが読めない/ZNAS ではない(ファイル無し・破損)"; break;
+				case AsyncLoadState::LoadFailure::NoFactory:
+					reason = u8"未知のアセット型(factory 未登録)"; break;
+				case AsyncLoadState::LoadFailure::PayloadUnreadable:
+					reason = u8"payload の読み込みに失敗(破損/切り詰め)"; break;
+				case AsyncLoadState::LoadFailure::DecodeFailed:
+					reason = u8"product の decode に失敗(旧 cooked の version 不一致なら再 cook/再 import 対象)"; break;
+				default: break;
+				}
+				ZEN_LOG(LogResourceManager, Warning,
+					u8"リソースのロードに失敗: {Low:x}-{High:x} 理由={Reason} path={Path}",
+					item->guid.low, item->guid.high, reason, StringView{ item->path.c_str() });
 				SettleRow(item->guid, rowIt->second, ResourceState::FailedSelf);
 				continue;
 			}

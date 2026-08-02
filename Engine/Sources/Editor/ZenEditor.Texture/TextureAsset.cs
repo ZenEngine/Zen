@@ -40,7 +40,8 @@ namespace ZenEditor.Core.Assets
 
         [ZnProperty] public TextureSourceFormat Format { get; set; }
 
-        /// <summary>正規化ピクセル(RGBA8)。AssetBulkData は payload から自動除外され bulk へ。</summary>
+        /// <summary>正規化ピクセル(RGBA8)。宣言的 bulk スロット(BulkNames "SourceData.Pixels" で束縛)。</summary>
+        [ZnProperty]
         public AssetBulkData? Pixels { get; set; }
     }
 
@@ -51,7 +52,7 @@ namespace ZenEditor.Core.Assets
     /// 共有オーサリング設定(MipGen/Compression 等)の基底(<see cref="Texture2DAsset"/> /
     /// <see cref="TextureCubeAsset"/> が継承)。ソースの形(正規化ピクセル/元ファイル bytes)は派生が決める。
     /// </summary>
-    public partial class TextureAsset : Asset, IAssetWithSourceBulk, IAssetWithThumbnail
+    public partial class TextureAsset : Asset, IAssetWithThumbnail
     {
         public TextureAsset()
         {
@@ -96,11 +97,7 @@ namespace ZenEditor.Core.Assets
         [Max(8192)]
         public partial int MaxTextureSize { get; set; }
 
-        // ソース bulk とサムネイルの形は派生が決める(2D=正規化ピクセル / cube=元ファイル bytes)。
-        public virtual AssetBulkData? SourceBulk => null;
-
-        public virtual void AttachSourceBulk(AssetBulkData bulk) { }
-
+        // ソース bulk の形は派生の宣言的スロットが決める(2D=SourceData.Pixels / cube=SourceFile)。
         public virtual byte[]? BuildThumbnail() => null;
     }
 }

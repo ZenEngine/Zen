@@ -39,7 +39,7 @@ namespace zen
 		[[nodiscard]] bool GetRenderSunDisk() const noexcept { return _renderSunDisk; }
 		[[nodiscard]] bool GetUseDirectionalLightAsSun() const noexcept { return _useDirectionalLightAsSun; }
 
-		void SetSunIntensity(float intensity) noexcept { _sunIntensity = intensity; }
+		void SetSunIntensity(float intensity) noexcept { _sunIntensity = intensity; MarkChanged(); }
 
 	protected:
 		// 既定値は地球大気(Hillaire 2020 のデモと同じ)。

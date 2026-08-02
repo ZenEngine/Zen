@@ -1,5 +1,7 @@
+using System;
 using ZenEditor.Core.Assets;
 using ZenEditor.Material.Model;
+using ZenEditor.Mathematics;
 
 namespace ZenEditor.Material.Compiler
 {
@@ -34,18 +36,28 @@ namespace ZenEditor.Material.Compiler
     /// </summary>
     public sealed class ParamExpr : MaterialExpr
     {
-        public ParamExpr(string name, MaterialValueType type, float value)
+        public ParamExpr(Guid id, string name, MaterialValueType type, Vector4 value)
         {
+            Id = id;
             Name = name;
             Value = value;
             Type = type;
         }
 
-        /// <summary>ユーザー指定のパラメータ名(コンパイラが有効識別子へ正規化)。</summary>
+        /// <summary>スカラの便宜 ctor(値は X 成分。既存のスカラパラメータ呼び出しを無傷に保つ)。</summary>
+        public ParamExpr(Guid id, string name, MaterialValueType type, float value)
+            : this(id, name, type, new Vector4(value, 0.0f, 0.0f, 0.0f))
+        {
+        }
+
+        /// <summary>パラメータの同一性。集約はこれで行う(表示名ではない)。</summary>
+        public Guid Id { get; }
+
+        /// <summary>表示名(生成ソースには出さず、artifact/cook 産物の副索引としてだけ運ぶ)。</summary>
         public string Name { get; }
 
-        /// <summary>現在値(データ側=パラメータバッファへ書く値。ソースには出ない)。</summary>
-        public float Value { get; }
+        /// <summary>現在値(データ側=パラメータバッファへ書く値。ソースには出ない)。使用成分数は <see cref="MaterialExpr.Type"/> が決める。</summary>
+        public Vector4 Value { get; }
     }
 
     public enum BinaryOp { Add, Subtract, Multiply, Divide }
@@ -111,15 +123,19 @@ namespace ZenEditor.Material.Compiler
     /// </summary>
     public sealed class TextureSampleExpr : MaterialExpr
     {
-        public TextureSampleExpr(string name, AssetId texture, MaterialExpr uv)
+        public TextureSampleExpr(Guid id, string name, AssetId texture, MaterialExpr uv)
         {
+            Id = id;
             Name = name;
             Texture = texture;
             Uv = uv;
             Type = MaterialValueType.Float4;
         }
 
-        /// <summary>ユーザー指定のパラメータ名(コンパイラが有効識別子へ正規化)。</summary>
+        /// <summary>パラメータの同一性。集約はこれで行う(表示名ではない)。</summary>
+        public Guid Id { get; }
+
+        /// <summary>表示名(生成ソースには出さず、artifact/cook 産物の副索引としてだけ運ぶ)。</summary>
         public string Name { get; }
 
         /// <summary>参照テクスチャ(データ側で bindless index へ解決する)。</summary>

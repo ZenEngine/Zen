@@ -86,7 +86,14 @@ namespace zen
 		[[nodiscard]] const Quaternion& Rotation() const noexcept { return _rotation; }
 		void SetScale(const Vector3f& scale) noexcept { _scale = scale; }
 		[[nodiscard]] const Vector3f& Scale() const noexcept { return _scale; }
-		void SetSpace(GizmoSpace space) noexcept { _space = space; }
+		/** 軸空間(World/Local)。ドラッグ中の切り替えは無視する(拘束軸が変わると破綻するため)。 */
+		void SetSpace(GizmoSpace space) noexcept
+		{
+			if (!_dragging)
+			{
+				_space = space;
+			}
+		}
 		[[nodiscard]] GizmoSpace Space() const noexcept { return _space; }
 
 		/** 操作モード(移動/回転/スケール)。ドラッグ中の切り替えは無視する(拘束が壊れるため)。 */

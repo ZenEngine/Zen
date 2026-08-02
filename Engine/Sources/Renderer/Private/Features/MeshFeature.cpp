@@ -197,6 +197,13 @@ namespace zen
 			{
 				return false; // リゾルブ PSO の無いマテリアル(旧 cook 等)はレガシー描画のまま
 			}
+			if (binding.masked)
+			{
+				// Masked はメッシュレット/VisBuffer 経路に乗せない(ラスタ段が可視性+深度をマテリアル
+				// 非依存で書くため、マスクの穴が開かない)。通常ラスタ経路へフォールバックする
+				// (r.VisBuffer 有効時も Masked だけレガシー = Pipeline Attribution で識別可能)。
+				return false;
+			}
 		}
 		return true;
 	}
@@ -205,6 +212,7 @@ namespace zen
 	{
 		const bool wantGBuffer{ view.NeedsDrawList(DrawListTag::GBuffer) };
 		const bool wantShadow{ view.NeedsDrawList(DrawListTag::ShadowDepth) };
+		const bool wantShadowDistance{ view.NeedsDrawList(DrawListTag::ShadowDistance) };
 		const bool wantVelocity{ view.NeedsDrawList(DrawListTag::Velocity) };
 		const bool wantPicking{ view.NeedsDrawList(DrawListTag::Picking) };
 		const bool wantSelection{ view.NeedsDrawList(DrawListTag::SelectionMask) };
@@ -293,14 +301,32 @@ namespace zen
 						}
 						if (wantShadow && !shadowByMeshletPath)
 						{
+							// Masked は per-draw の shadowPipeline(マスク discard 入り depth PSO)を載せる。
+							// 無効(Opaque)は従来の「洗い済み」= パス側 set-once の共通 depth PSO で描く
+							// (Execute 後の共通 PSO への復帰はパス側 ExecuteShadowPackets が行う)。
 							DrawPacket packet{ DrawPacket::CreateDrawIndexed(
-								StringId{ u8"MeshShadowDepth" }, rhi::PipelineHandle{},
+								StringId{ u8"MeshShadowDepth" }, binding.shadowPipeline,
 								indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
 								subMesh.indexCount, 0 /*sortKey*/) };
 							packet.arguments.firstIndex = subMesh.firstIndex;
 							packet.arguments.vertexOffset = subMesh.baseVertex;
 							packet.SetPushConstants(push);
 							sink.Add(DrawListTag::ShadowDepth, std::move(packet));
+
+							// Masked はポイントライト距離マップ用の専用リストへも提出する(距離パスは
+							// ShadowDepth リストの Masked packet をスキップし、こちらの per-material
+							// 距離 PSO(マスク discard + 距離出力)で描く。PSO 無効=共通 PSO で不透明縮退)。
+							if (binding.masked && wantShadowDistance)
+							{
+								DrawPacket distancePacket{ DrawPacket::CreateDrawIndexed(
+									StringId{ u8"MeshShadowDistanceMasked" }, binding.shadowDistancePipeline,
+									indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
+									subMesh.indexCount, 0 /*sortKey*/) };
+								distancePacket.arguments.firstIndex = subMesh.firstIndex;
+								distancePacket.arguments.vertexOffset = subMesh.baseVertex;
+								distancePacket.SetPushConstants(push);
+								sink.Add(DrawListTag::ShadowDistance, std::move(distancePacket));
+							}
 						}
 					}
 				}

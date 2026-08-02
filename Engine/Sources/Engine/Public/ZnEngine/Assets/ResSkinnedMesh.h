@@ -33,7 +33,7 @@ namespace zen
 
 		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
 
-		ZNENGINE_API bool Serialize(const ResourceLoadContext& ctx) override;
+		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;
 
 		/** cooked データへの view(未ロード/失敗は null)。 */
 		ZNENGINE_API [[nodiscard]] const SkinnedRenderMeshView* MeshData() const noexcept;

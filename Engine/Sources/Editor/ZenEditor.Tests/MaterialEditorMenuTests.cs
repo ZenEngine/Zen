@@ -25,6 +25,14 @@ namespace ZenEditor.Tests
         private static CommandContext Ctx(MaterialGraphViewModel graph) =>
             new() { Source = new MaterialEditorCommandContext(graph, null) };
 
+        // AssetEditor は required(注入漏れをコンパイル時に検出する設計)。テストは
+        // 「サービス無し」を明示したピッカーを渡す(候補ゼロの素の表示になる)。
+        private static MaterialGraphViewModel NewVm() =>
+            new(new MaterialGraph(), validator: null)
+            {
+                AssetEditor = new ZenEditor.DetailPanel.AssetReferencePropertyEditor(null, null, null, null),
+            };
+
         [Fact]
         public void Menu_HasFileEditAdd_TopLevel()
         {
@@ -52,7 +60,7 @@ namespace ZenEditor.Tests
         public void AddCommand_SpawnsNode_OnTargetGraph()
         {
             var (_, commands) = Build();
-            var graph = new MaterialGraphViewModel(new MaterialGraph(), validator: null);
+            var graph = NewVm();
             int before = graph.Nodes.Count;
 
             NodeCatalogEntry constant = NodeCatalog.Entries.First(e => e.DisplayName == "Constant");
@@ -67,7 +75,7 @@ namespace ZenEditor.Tests
         public void DeleteCommand_CanExecute_FollowsSelection()
         {
             var (_, commands) = Build();
-            var graph = new MaterialGraphViewModel(new MaterialGraph(), validator: null);
+            var graph = NewVm();
 
             // 何も選択していなければ削除不可。
             Assert.False(commands.CanExecute(MaterialEditorMenu.DeleteCommandId, Ctx(graph)));
@@ -84,7 +92,7 @@ namespace ZenEditor.Tests
         public void CloseCommand_CanExecute_OnlyWithWindow()
         {
             var (_, commands) = Build();
-            var graph = new MaterialGraphViewModel(new MaterialGraph(), validator: null);
+            var graph = NewVm();
 
             // Window が無い文脈では Close 不可(誤って他ウィンドウを閉じない)。
             Assert.False(commands.CanExecute(MaterialEditorMenu.CloseCommandId, Ctx(graph)));

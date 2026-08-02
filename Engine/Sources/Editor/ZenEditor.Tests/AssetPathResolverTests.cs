@@ -308,5 +308,63 @@ namespace ZenEditor.Tests
             Assert.False(innerResult); // 内側の再入は循環として拒否された
             Assert.Equal(1, cooker.CookCount); // 無限再帰していない
         }
+
+        [Fact]
+        public void ProductSchemaStamp_ChangesWithSchemaContent()
+        {
+            // 純関数(ComputeFor)の性質: 無し="none" / 内容変更・ファイル追加で必ず変わる。
+            string schemaDir = Path.Combine(_root, "schema-stamp-unit");
+            Assert.Equal("none", ProductSchemaStamp.ComputeFor(schemaDir)); // ディレクトリ無し
+
+            Directory.CreateDirectory(schemaDir);
+            Assert.Equal("none", ProductSchemaStamp.ComputeFor(schemaDir)); // 空ディレクトリ
+
+            File.WriteAllText(Path.Combine(schemaDir, "Engine.schema.json"), "{ \"v\": 1 }");
+            string first = ProductSchemaStamp.ComputeFor(schemaDir);
+            Assert.NotEqual("none", first);
+
+            File.WriteAllText(Path.Combine(schemaDir, "Engine.schema.json"), "{ \"v\": 2 }");
+            string changed = ProductSchemaStamp.ComputeFor(schemaDir);
+            Assert.NotEqual(first, changed); // 内容変更で変わる
+
+            File.WriteAllText(Path.Combine(schemaDir, "EditorRuntime.schema.json"), "{ \"v\": 1 }");
+            Assert.NotEqual(changed, ProductSchemaStamp.ComputeFor(schemaDir)); // ファイル追加でも変わる
+        }
+
+        [Fact]
+        public void Resolve_RecooksWhenProductLayoutVersionChanges()
+        {
+            // EngineDir(=テスト root)配下に schema.json を置く → ProductSchemaStamp が staticKey に混ざる。
+            // 「ランタイム product レイアウトが変わったら、ソース不変でも cooked が stale になり再 cook される」
+            // = serialize 移行型の「新ランタイム×旧 cooked=version 不一致で何も映らない」クラスの回帰防止。
+            string schemaDir = Path.Combine(_root, "Intermediate", "Generated", "Schema");
+            Directory.CreateDirectory(schemaDir);
+            File.WriteAllText(Path.Combine(schemaDir, "Engine.schema.json"), "{ \"layout\": 1 }");
+            ProductSchemaStamp.ResetForTests();
+            try
+            {
+                var (resolver1, _, cooker1, id, finalPath) = MakeResolver();
+                Assert.True(resolver1.TryResolve(id, out _, out _));
+                Assert.Equal(1, cooker1.CookCount); // 初回 cook
+
+                // 対照: schema 不変なら新しい resolver(メモリキャッシュ無し)でもディスクマニフェストが
+                // 効いて再 cook しない。
+                var (resolver2, _, cooker2, _, _) = MakeResolverReusing(id);
+                Assert.True(resolver2.TryResolve(id, out _, out _));
+                Assert.Equal(0, cooker2.CookCount);
+
+                // product レイアウト版だけ変える(ソース/設定/CacheStamp は不変)→ staticKey が変わり再 cook。
+                File.WriteAllText(Path.Combine(schemaDir, "Engine.schema.json"), "{ \"layout\": 2 }");
+                ProductSchemaStamp.ResetForTests();
+                var (resolver3, _, cooker3, _, _) = MakeResolverReusing(id);
+                Assert.True(resolver3.TryResolve(id, out _, out _));
+                Assert.Equal(1, cooker3.CookCount); // 再 cook された
+                Assert.True(File.Exists(finalPath));
+            }
+            finally
+            {
+                ProductSchemaStamp.ResetForTests(); // 後続テストへ一時 schema のスタンプを残さない
+            }
+        }
     }
 }

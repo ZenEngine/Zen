@@ -27,6 +27,12 @@ namespace ZenEditor.Extensibility
 
         /// <summary>項目が追加/変更されたときに発火（UI 再構築用）。</summary>
         event Action? Changed;
+
+        /// <summary>
+        /// 項目の**状態**(IsChecked / IsVisible が見る外部状態)が変わったことを知らせ、UI 再構築を促す。
+        /// 配置は変わらないがチェック表示だけ更新したい場合に呼ぶ(<see cref="Changed"/> を発火する)。
+        /// </summary>
+        void Invalidate();
     }
 
     /// <summary>
@@ -67,6 +73,8 @@ namespace ZenEditor.Extensibility
 
         public IMenuGroup Menu(string menuId) => new MenuGroup(this, menuId);
 
+        public void Invalidate() => Changed?.Invoke();
+
         public void RegisterDynamicMenu(string menuId, Func<CommandContext, IEnumerable<MenuItemEntry>> provider)
         {
             _dynamicProviders[menuId] = provider;
@@ -97,6 +105,7 @@ namespace ZenEditor.Extensibility
                     Section = first.Section,
                     Order = first.Order,
                     IsVisible = entry.IsVisible ?? first.IsVisible,
+                    IsChecked = entry.IsChecked ?? first.IsChecked,
                 };
             }
             else

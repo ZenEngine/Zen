@@ -16,8 +16,12 @@ namespace ZenEditor.PrefabEditor.Integration
             services.AddSingleton<IModuleContribution, PrefabEditorContribution>();
             // 詳細パネルの「元の値」= テンプレート値(上書きの可視化 + Revert to Prefab)。
             services.AddSingleton<IModuleContribution, PrefabBaselineContribution>();
+            // アウトライナーの Prefab インスタンス行ダブルクリック → Prefab エディタ(Outliner は Prefab を知らない)。
+            services.AddSingleton<IModuleContribution, PrefabInstanceOpenContribution>();
             // アウトライナー → コンテンツブラウザへドロップして Prefab 化(ContentBrowser は Entity を知らない)。
             services.AddSingleton<ZenEditor.ContentBrowser.IContentDropHandler, EntityToPrefabDropHandler>();
+            // 逆方向: コンテンツブラウザの Prefab をアウトライナー/ビューポートへドロップしてインスタンス化。
+            services.AddSingleton<ZenEditor.Core.Services.ISceneAssetSpawner, PrefabSceneSpawner>();
         }
     }
 
@@ -35,18 +39,23 @@ namespace ZenEditor.PrefabEditor.Integration
         private readonly IMenuService _menus;
         private readonly Core.Services.ISceneService _scene;
         private readonly Prefab.PrefabLevelExtension _prefabs;
+        private readonly ZenEditor.RuntimePreview.AssetPreviewService? _preview; // プレビュー基盤(未登録=枠は空)
+        private readonly Core.Services.ILogService? _log; // 埋め込みが外れた理由の可視化(無言スキップ防止)
 
         public PrefabEditorContribution(
             IAssetEditorService editors,
             IAssetManager assets,
             EntityFactory entities,
-            IAssetRegistry assetRegistry,
-            IAssetTypeRegistry assetTypes,
+            AssetReferencePropertyEditor assetEditor,
             ICommandRegistry commands,
             IMenuService menus,
             Core.Services.ISceneService scene,
-            Prefab.PrefabLevelExtension prefabs)
+            Prefab.PrefabLevelExtension prefabs,
+            ZenEditor.RuntimePreview.AssetPreviewService? preview = null,
+            Core.Services.ILogService? log = null)
         {
+            _preview = preview;
+            _log = log;
             _editors = editors;
             _assets = assets;
             _entities = entities;
@@ -54,13 +63,16 @@ namespace ZenEditor.PrefabEditor.Integration
             _menus = menus;
             _scene = scene;
             _prefabs = prefabs;
-            // アセット参照ピッカー(mesh/material 参照を Guid 生文字列で出さない)。
-            _assetEditor = new AssetReferencePropertyEditor(assetRegistry, assetTypes);
+            // アセット参照ピッカー(mesh/material 参照を Guid 生文字列で出さない。サムネ+ナビゲータ付き)。
+            // DetailPanelModule 登録の DI singleton を注入で受け取る(必須)— ここで new すると
+            // サービス欠け(Show in Content Browser が静かに消える等)の温床になるので構築しない。
+            _assetEditor = assetEditor;
         }
 
         public void Contribute()
         {
-            _editors.RegisterProvider(new PrefabAssetEditorProvider(_assets, _entities, _assetEditor));
+            _editors.RegisterProvider(new PrefabAssetEditorProvider(_assets, _entities, _assetEditor, _preview,
+                clipboard: null, log: _log));
             PlaceInLevelCommand.Register(_commands, _menus, _scene, _prefabs);
         }
     }

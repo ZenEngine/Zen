@@ -13,8 +13,13 @@ namespace ZenEditor.Tests
     /// </summary>
     public class MaterialGraphViewModelTests
     {
+        // AssetEditor は required(注入漏れをコンパイル時に検出する設計)。テストは
+        // 「サービス無し」を明示したピッカーを渡す(候補ゼロの素の表示になる)。
         private static MaterialGraphViewModel NewVm() =>
-            new MaterialGraphViewModel(new MaterialGraph(), validator: null);
+            new MaterialGraphViewModel(new MaterialGraph(), validator: null)
+            {
+                AssetEditor = new ZenEditor.DetailPanel.AssetReferencePropertyEditor(null, null, null, null),
+            };
 
         private static NodeCatalogEntry Entry(string name) =>
             NodeCatalog.Entries.First(e => e.DisplayName == name);

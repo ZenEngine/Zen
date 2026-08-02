@@ -61,6 +61,13 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>サブシステム別 migration 判定 { systemId, version } × n。</summary>
         CustomVersions = 10,
+
+        /// <summary>
+        /// BulkIndex 行の名前表([count u32] + count × [len u16][UTF-8 パス])。行番号でなく
+        /// **宣言パス(例 "SourceData.Pixels")**で bulk スロットへ束縛する=スロットの追加/削除/
+        /// リネームに耐える。無名(旧形式)は「宣言スロットが 1 個なら行 0」の互換束縛。
+        /// </summary>
+        BulkNames = 11,
     }
 
     public enum AssetCodec : ushort
@@ -129,6 +136,12 @@ namespace ZenEditor.Core.Assets
         public List<BulkChunkRef> BulkChunks { get; } = new();
 
         /// <summary>
+        /// <see cref="BulkChunks"/> と同数・同順の宣言パス(BulkNames セクション)。
+        /// 空 = 旧形式(無名 bulk)。書き込み時に非空なら数の一致を検証する。
+        /// </summary>
+        public List<string> BulkNames { get; } = new();
+
+        /// <summary>
         /// エディタ専用メタデータ(Debug セクションへ UTF-8 で格納)。インポート元の追跡(再インポート)等に使う。
         /// cook 時には剥がす想定で、ランタイムは読まない。
         /// </summary>
@@ -171,7 +184,7 @@ namespace ZenEditor.Core.Assets
         private const int ImportRowSize = 24;      // { AssetId 16B, expectedTypeId u32, kind u8, pad 3B }
         private const int ExportRowSize = 32;      // { subId, typeId, outerSubId, flags, dataOffset u64, dataSize u64 }
         private const int CustomVersionRowSize = 8; // { systemId u32, version u32 }
-        private const int MaxSections = 8;         // ImportMap/ExportMap/RegistryMeta/CustomVersions/BulkIndex/Debug/Thumbnail/Payload
+        private const int MaxSections = 9;         // ImportMap/ExportMap/RegistryMeta/CustomVersions/BulkIndex/BulkNames/Debug/Thumbnail/Payload
 
         private const uint FlagHasBulk = 1u << 0;
         private const uint FlagProduct = 1u << 1;  // cooked product コンテナ(schemaVersion スロット=ProductVersion)
@@ -197,7 +210,8 @@ namespace ZenEditor.Core.Assets
         public static void Write(Stream stream, AssetFileHeader header, ReadOnlySpan<byte> payload)
         {
             // 1) 存在するセクションを順序付きで列挙
-            //    (順序: ImportMap → ExportMap → RegistryMeta → CustomVersions → BulkIndex → Debug → Thumbnail → Payload)。
+            //    (順序: ImportMap → ExportMap → RegistryMeta → CustomVersions → BulkIndex → BulkNames
+            //     → Debug → Thumbnail → Payload)。
             //    Payload は常に最後・常に存在。サイズだけ確定させ、本体は materialize しない。
             byte[]? debugBytes = string.IsNullOrEmpty(header.EditorMetadata) ? null : Encoding.UTF8.GetBytes(header.EditorMetadata);
 
@@ -229,6 +243,19 @@ namespace ZenEditor.Core.Assets
             {
                 tags[count] = AssetSectionTag.BulkIndex;
                 sizes[count++] = (long)header.BulkChunks.Count * DiskChunkSize;
+            }
+            byte[]? bulkNamesBytes = null;
+            if (header.BulkNames.Count > 0)
+            {
+                if (header.BulkNames.Count != header.BulkChunks.Count)
+                {
+                    throw new ArgumentException(
+                        $"BulkNames({header.BulkNames.Count})と BulkChunks({header.BulkChunks.Count})の数が一致しません。",
+                        nameof(header));
+                }
+                bulkNamesBytes = EncodeBulkNames(header.BulkNames);
+                tags[count] = AssetSectionTag.BulkNames;
+                sizes[count++] = bulkNamesBytes.Length;
             }
             if (debugBytes != null)
             {
@@ -299,6 +326,10 @@ namespace ZenEditor.Core.Assets
             if (header.BulkChunks.Count > 0)
             {
                 WriteChunks(stream, header.BulkChunks);
+            }
+            if (bulkNamesBytes != null)
+            {
+                stream.Write(bulkNamesBytes);
             }
             if (debugBytes != null)
             {
@@ -407,6 +438,42 @@ namespace ZenEditor.Core.Assets
                 stream.Write(bytes, 0, bytes.Length);
             }
             return stream.ToArray();
+        }
+
+        /// <summary>
+        /// Thumbnail セクションだけ差し替えたファイルを組み直して**アトミックに**書き戻す
+        /// (payload/bulk はバイト保存 = native opaque でも安全。envelope の inputHash/payloadHash は
+        /// 不変なので cook の鮮度判定にも影響しない)。ランタイム描画のサムネイル(メッシュ/Prefab/
+        /// マテリアル)を後書きする経路。ContentHash 参照の bulk を持つファイルは非対応(false)。
+        /// </summary>
+        public static bool ReplaceThumbnail(string path, byte[] thumbnail)
+        {
+            if (!TryReadHeader(path, out AssetFileHeader header))
+            {
+                return false;
+            }
+            string temp = path + ".thumb.tmp";
+            try
+            {
+                header.Thumbnail = thumbnail; // 明示指定 = RebuildWithHeader は旧サムネを読まない
+                byte[] bytes = RebuildWithHeader(path, header);
+                File.WriteAllBytes(temp, bytes);
+                File.Move(temp, path, overwrite: true);
+                return true;
+            }
+            catch (NotSupportedException)
+            {
+                return false; // ContentHash bulk(将来の CAS)は loose 書き戻し対象外
+            }
+            finally
+            {
+                // Move 失敗(並行リーダー・別ボリューム等)で .thumb.tmp を孤児にしない。
+                // 成功時は Move 済みで存在しない。掃除自体の失敗は無視(次回上書きされる)。
+                if (File.Exists(temp))
+                {
+                    try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
+            }
         }
 
         /// <summary>
@@ -520,6 +587,11 @@ namespace ZenEditor.Core.Assets
             {
                 sectionCount++;
                 bodySize += (long)header.BulkChunks.Count * DiskChunkSize;
+            }
+            if (header.BulkNames.Count > 0)
+            {
+                sectionCount++;
+                bodySize += BulkNamesSize(header.BulkNames);
             }
             if (!string.IsNullOrEmpty(header.EditorMetadata))
             {
@@ -640,6 +712,7 @@ namespace ZenEditor.Core.Assets
                         case (uint)AssetSectionTag.RegistryMeta: header.RegistryMeta = body.ToArray(); break;
                         case (uint)AssetSectionTag.CustomVersions: ok = ParseCustomVersions(body, header.CustomVersions); break;
                         case (uint)AssetSectionTag.BulkIndex: ok = ParseChunks(body, header.BulkChunks); break;
+                        case (uint)AssetSectionTag.BulkNames: ok = ParseBulkNames(body, header.BulkNames); break;
                         case (uint)AssetSectionTag.Debug: header.EditorMetadata = Encoding.UTF8.GetString(body); break;
                     }
                     if (bodyRent != null)
@@ -711,10 +784,69 @@ namespace ZenEditor.Core.Assets
         }
 
         private static bool IsKnownTag(AssetSectionTag tag) =>
-            tag is AssetSectionTag.BulkIndex or AssetSectionTag.Debug
+            tag is AssetSectionTag.BulkIndex or AssetSectionTag.BulkNames or AssetSectionTag.Debug
                 or AssetSectionTag.Payload or AssetSectionTag.Thumbnail
                 or AssetSectionTag.ImportMap or AssetSectionTag.ExportMap
                 or AssetSectionTag.RegistryMeta or AssetSectionTag.CustomVersions;
+
+        /// <summary>BulkNames セクションのサイズ(<see cref="EncodeBulkNames"/> と同じレイアウト計算)。</summary>
+        private static long BulkNamesSize(IReadOnlyList<string> names)
+        {
+            long size = 4;
+            foreach (string name in names)
+            {
+                size += 2 + Encoding.UTF8.GetByteCount(name);
+            }
+            return size;
+        }
+
+        /// <summary>BulkNames セクションの符号化: [count u32] + count × [len u16][UTF-8]。</summary>
+        private static byte[] EncodeBulkNames(IReadOnlyList<string> names)
+        {
+            using var stream = new MemoryStream();
+            Span<byte> scratch = stackalloc byte[4];
+            BinaryPrimitives.WriteUInt32LittleEndian(scratch, (uint)names.Count);
+            stream.Write(scratch);
+            foreach (string name in names)
+            {
+                byte[] utf8 = Encoding.UTF8.GetBytes(name);
+                if (utf8.Length > ushort.MaxValue)
+                {
+                    throw new ArgumentException($"bulk 名が長すぎます: {name}");
+                }
+                BinaryPrimitives.WriteUInt16LittleEndian(scratch, (ushort)utf8.Length);
+                stream.Write(scratch[..2]);
+                stream.Write(utf8);
+            }
+            return stream.ToArray();
+        }
+
+        private static bool ParseBulkNames(ReadOnlySpan<byte> body, List<string> output)
+        {
+            output.Clear();
+            if (body.Length < 4)
+            {
+                return false;
+            }
+            uint count = BinaryPrimitives.ReadUInt32LittleEndian(body);
+            int at = 4;
+            for (uint i = 0; i < count; ++i)
+            {
+                if (body.Length - at < 2)
+                {
+                    return false;
+                }
+                int length = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(at, 2));
+                at += 2;
+                if (body.Length - at < length)
+                {
+                    return false;
+                }
+                output.Add(Encoding.UTF8.GetString(body.Slice(at, length)));
+                at += length;
+            }
+            return at == body.Length;
+        }
 
         private static bool ParseImports(ReadOnlySpan<byte> body, List<AssetImport> output)
         {

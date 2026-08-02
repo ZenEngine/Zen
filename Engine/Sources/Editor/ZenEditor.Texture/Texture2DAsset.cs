@@ -12,16 +12,7 @@ namespace ZenEditor.Core.Assets
         [ZnProperty]
         public TextureSourceData? SourceData { get; set; }
 
-        // bulk マーカー。正規化ピクセル(生)をそのまま返す。寸法/形式は payload 側にシリアライズ済み。
-        // get-only なので serializer のプロパティ走査からも除外される(bulk は別経路)。
-        public override AssetBulkData? SourceBulk => SourceData?.Pixels;
-
-        // read 時にピクセル bulk を差し戻す。寸法/形式は payload から復元済みなので Pixels だけ繋ぐ。
-        public override void AttachSourceBulk(AssetBulkData bulk)
-        {
-            SourceData ??= new TextureSourceData();
-            SourceData.Pixels = bulk;
-        }
+        // bulk は宣言的スロット "SourceData.Pixels"(AssetBulkMap がネストを辿って束縛する)。
 
         // サムネイル: ソースの正規化ピクセルをアスペクト維持で縮小する。
         public override byte[]? BuildThumbnail()

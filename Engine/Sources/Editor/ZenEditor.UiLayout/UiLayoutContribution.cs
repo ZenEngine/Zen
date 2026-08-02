@@ -21,6 +21,7 @@ namespace ZenEditor.UiLayout
             {
                 Type = typeof(UiLayoutAsset),
                 DisplayName = "UI Layout",
+                AccentColor = "#E6C34A",
                 Factory = new UiLayoutFactory(),
                 // cook = オーサリング JSON → タグ付きバイナリ(Zen-UiLayoutCookHost.dll へ P/Invoke)。
                 Cooker = new UiLayoutCooker(_types),

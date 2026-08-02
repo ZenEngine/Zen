@@ -21,6 +21,8 @@ namespace ZenEditor.Core.Modules
             services.AddSingleton<IToastService, ToastService>();
             services.AddSingleton<IProgressService, ProgressService>();
             services.AddSingleton<ISelectionService, SelectionService>();
+            // アウトライナー行のダブルクリック(アクティベート)配信。意味付けは購読側(PrefabEditor 等)。
+            services.AddSingleton<IEntityActivationService, EntityActivationService>();
             // 開いている編集セッションの id 索引。型に依らない保存(コンテンツブラウザ等)の窓口。
             services.AddSingleton<IAssetSessionRegistry, AssetSessionRegistry>();
             services.AddSingleton<ISceneService, SceneService>();

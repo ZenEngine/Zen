@@ -28,6 +28,23 @@ namespace zen
 		* 無効 = このマテリアルは VisBuffer 経路に乗れない(旧 cook 等 → レガシー描画)。
 		*/
 		rhi::PipelineHandle resolvePipeline{};
+		/**
+		* シャドウ depth の PSO(MaterialVertexPath::ShadowDepth)。**Masked マテリアルのみ有効**で、
+		* ShadowDepth リストの packet にこれを載せる(パス側の共通 depth PSO を per-draw で上書き)。
+		* 無効 = 不透明扱い(従来どおり「洗い済み」packet でパス側 set-once の共通 PSO)。
+		*/
+		rhi::PipelineHandle shadowPipeline{};
+		/**
+		* ポイントライト距離マップの PSO(MaterialVertexPath::ShadowDistance)。Masked のみ有効。
+		* 無効かつ masked=true の距離 packet は共通 PSO で不透明縮退(ExecuteShadowPackets の復帰規約)。
+		*/
+		rhi::PipelineHandle shadowDistancePipeline{};
+		/**
+		* Masked マテリアルか(product の blendMode)。メッシュレット/VisBuffer 経路の除外判定
+		* (MeshletPathSupported)と ShadowDistance リスト提出の判定に使う。PSO の有無と独立
+		* (PSO 生成失敗時も Masked はメッシュレット経路に乗せない=マスク無視の穴あき欠落を防ぐ)。
+		*/
+		bool masked{ false };
 		uint32_t paramOffset{ 0 };
 		/**
 		* レイトレースのヒットシェーディング用アルベドテクスチャ(bindless SRV。無効=定数色)。

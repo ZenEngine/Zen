@@ -108,6 +108,79 @@ namespace
 		EXPECT_FALSE(ParseFieldTagged(Span<const std::byte>{ truncated.data(), truncated.size() }).has_value());
 	}
 
+	// C# 側テスト(ZenEditor.Tests/FieldTaggedMathTypesTests.cs)の GoldenHex と同一。
+	constexpr char kMathGoldenHex[] =
+		"5A54465302000249640F10112233445566778899AABBCCDDEEFF0004526762610E04FF80402003526F740D10000000000"
+		"0000000F404353FF404353F0454696E740D100000803F0000003F0000803E0000803F0256320B080000803F000000C002"
+		"56330C0C0000003F0000C03F000040C00256340D100000803F000000400000404000008040";
+
+	TEST(FieldTaggedReaderTest, MathGoldenFixtureFromCSharpParses)
+	{
+		const std::vector<std::byte> payload{ FromHex(kMathGoldenHex) };
+		const std::optional<FieldTaggedValue> root{ ParseFieldTagged(Span<const std::byte>{ payload.data(), payload.size() }) };
+		ASSERT_TRUE(root.has_value());
+
+		const FieldTaggedValue* v2{ root->Field(u8"V2") };
+		ASSERT_NE(v2, nullptr);
+		float f2[2]{};
+		ASSERT_TRUE(v2->TryGetFloats(f2, 2));
+		EXPECT_FLOAT_EQ(f2[0], 1.0f);
+		EXPECT_FLOAT_EQ(f2[1], -2.0f);
+
+		const FieldTaggedValue* v3{ root->Field(u8"V3") };
+		ASSERT_NE(v3, nullptr);
+		float f3[3]{};
+		ASSERT_TRUE(v3->TryGetFloats(f3, 3));
+		EXPECT_FLOAT_EQ(f3[0], 0.5f);
+		EXPECT_FLOAT_EQ(f3[1], 1.5f);
+		EXPECT_FLOAT_EQ(f3[2], -3.0f);
+		EXPECT_FALSE(v3->TryGetFloats(f2, 2)); // 要素数不一致は false
+
+		const FieldTaggedValue* v4{ root->Field(u8"V4") };
+		ASSERT_NE(v4, nullptr);
+		float f4[4]{};
+		ASSERT_TRUE(v4->TryGetFloats(f4, 4));
+		EXPECT_FLOAT_EQ(f4[0], 1.0f);
+		EXPECT_FLOAT_EQ(f4[3], 4.0f);
+
+		const FieldTaggedValue* rot{ root->Field(u8"Rot") };
+		ASSERT_NE(rot, nullptr);
+		ASSERT_TRUE(rot->TryGetFloats(f4, 4));
+		EXPECT_FLOAT_EQ(f4[2], 0.7071068f);
+		EXPECT_FLOAT_EQ(f4[3], 0.7071068f);
+
+		const FieldTaggedValue* tint{ root->Field(u8"Tint") };
+		ASSERT_NE(tint, nullptr);
+		ASSERT_TRUE(tint->TryGetFloats(f4, 4));
+		EXPECT_FLOAT_EQ(f4[0], 1.0f);
+		EXPECT_FLOAT_EQ(f4[1], 0.5f);
+		EXPECT_FLOAT_EQ(f4[2], 0.25f);
+		EXPECT_FLOAT_EQ(f4[3], 1.0f);
+
+		const FieldTaggedValue* rgba{ root->Field(u8"Rgba") };
+		ASSERT_NE(rgba, nullptr);
+		uint8_t r{}, g{}, b{}, a{};
+		ASSERT_TRUE(rgba->TryGetColor32(r, g, b, a));
+		EXPECT_EQ(r, 255u);
+		EXPECT_EQ(g, 128u);
+		EXPECT_EQ(b, 64u);
+		EXPECT_EQ(a, 32u);
+
+		const FieldTaggedValue* id{ root->Field(u8"Id") };
+		ASSERT_NE(id, nullptr);
+		std::byte guid[16]{};
+		ASSERT_TRUE(id->TryGetGuidBytes(guid));
+		EXPECT_EQ(std::to_integer<uint8_t>(guid[0]), 0x11u);  // RFC 4122 big-endian 先頭
+		EXPECT_EQ(std::to_integer<uint8_t>(guid[15]), 0x00u);
+	}
+
+	TEST(FieldTaggedReaderTest, MathWireSizeMismatchIsCorruption)
+	{
+		// Float3 なのに 8B — サイズ固定 wire の不一致は全体破損として弾く。
+		const std::vector<std::byte> bad{ FromHex("5A544653" "0200" "0158" "0C" "08" "0000803F000000C0") };
+		EXPECT_FALSE(ParseFieldTagged(Span<const std::byte>{ bad.data(), bad.size() }).has_value());
+	}
+
 	TEST(FieldTaggedReaderTest, SkipsUnknownWireTypeByLength)
 	{
 		// [field "A": 未知 wire 200, len 3][field "B": VarIntSigned 5] — 未知は skip して後続が読めること。
@@ -117,5 +190,25 @@ namespace
 		int64_t value{ 0 };
 		EXPECT_TRUE(root->TryGetInt(u8"B", value));
 		EXPECT_EQ(value, 5);
+	}
+
+	// C# ReadFieldStrict と対称の厳格読み(同じバイト列で言語により判定が変わらないこと)。
+
+	TEST(FieldTaggedReaderTest, RejectsDuplicateFieldName)
+	{
+		// [field "A": VarIntSigned 1][field "A": VarIntSigned 2] — 同名重複は破損。
+		const std::vector<std::byte> payload{ FromHex("5A544653" "0200" "0141020102" "0141020104") };
+		EXPECT_FALSE(ParseFieldTagged(Span<const std::byte>{ payload.data(), payload.size() }).has_value());
+	}
+
+	TEST(FieldTaggedReaderTest, RejectsInvalidUtf8FieldName)
+	{
+		// 名前 = 0xFF(不正 UTF-8 先頭バイト)。
+		const std::vector<std::byte> payload{ FromHex("5A544653" "0200" "01FF020102") };
+		EXPECT_FALSE(ParseFieldTagged(Span<const std::byte>{ payload.data(), payload.size() }).has_value());
+
+		// 名前 = 0xC0 0x80(overlong NUL)。
+		const std::vector<std::byte> overlong{ FromHex("5A544653" "0200" "02C080020102") };
+		EXPECT_FALSE(ParseFieldTagged(Span<const std::byte>{ overlong.data(), overlong.size() }).has_value());
 	}
 }

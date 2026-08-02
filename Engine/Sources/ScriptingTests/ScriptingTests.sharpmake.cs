@@ -25,6 +25,7 @@ namespace Zen
             // ScriptSpawnPrefabTest が cooked prefab('ZPFB')を BinaryWriter/SaveTagged で書く。
             conf.AddPrivateDependency<FileSystemProject>(target);
             conf.AddPrivateDependency<GoogleTestProject>(target);
+            conf.AddPrivateDependency<TestingProject>(target); // ZenTestPCH.h
             conf.Options.Add(Sharpmake.Options.Vc.Compiler.JumboBuild.Disable);
         }
     }

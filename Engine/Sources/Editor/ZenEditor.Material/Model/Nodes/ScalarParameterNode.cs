@@ -1,3 +1,4 @@
+using System;
 using System.ComponentModel;
 using ZenEditor.Core.Serialization;
 using ZenEditor.Material.Compiler;
@@ -10,13 +11,24 @@ namespace ZenEditor.Material.Model.Nodes
     /// 不変なので再コンパイル不要(permutation が増えない)。
     /// </summary>
     [ZnClass]
-    public sealed class ScalarParameterNode : MaterialNode
+    public sealed class ScalarParameterNode : MaterialNode, IParameterNode
     {
         public ScalarParameterNode() => AddOutput("Out", MaterialValueType.Float1);
 
         public override string Title => "Scalar Parameter";
 
-        /// <summary>パラメータ名(コンパイラが有効な Slang 識別子へ正規化する)。</summary>
+        /// <summary>
+        /// パラメータの永続的な同一性。既定は未採番(<see cref="Guid.Empty"/>)で、
+        /// <see cref="MaterialParameterIds.Normalize"/> がグラフ境界で採番する。
+        /// 詳細パネルには出さない(= エディタのノード複製時にプロパティ複写の対象からも外れる)。
+        /// </summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public Guid ParameterId { get; set; }
+
+        string IParameterNode.ParameterKind => "scalar";
+
+        /// <summary>表示名。生成シェーダには現れないので、リネームしても再コンパイルは起きない。</summary>
         [DisplayName("Name")]
         [Category("Parameter")]
         [ZnProperty]
@@ -29,6 +41,6 @@ namespace ZenEditor.Material.Model.Nodes
         public float Value { get; set; }
 
         public override MaterialExpr Lower(IMaterialLowering lowering) =>
-            new ParamExpr(ParameterName, MaterialValueType.Float1, Value) { Source = this };
+            new ParamExpr(ParameterId, ParameterName, MaterialValueType.Float1, Value) { Source = this };
     }
 }

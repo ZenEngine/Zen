@@ -168,13 +168,42 @@ namespace ZenEditor.Tests
             SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
 
             Assert.Contains("public struct GeneratedMaterialParams", r.Source);
-            Assert.Contains("public float Roughness;", r.Source);             // フィールドとして宣言
+            Assert.Contains("public float p0;", r.Source);                   // 宣言順の連番フィールド
             Assert.Contains("public struct GeneratedMaterial : IMaterial", r.Source);
-            Assert.Contains("params.Roughness", r.Source);                   // 値でなく参照
+            Assert.Contains("params.p0", r.Source);                          // 値でなく参照
             Assert.DoesNotContain("0.7", r.Source);                          // 値はソースに焼かれない
+            Assert.DoesNotContain("Roughness", r.Source);                    // 表示名もソースに出ない
             Assert.Single(r.Parameters);
-            Assert.Equal("Roughness", r.Parameters[0].Name);
-            Assert.Equal(0.7f, r.Parameters[0].Value);
+            Assert.Equal("Roughness", r.Parameters[0].Name);                 // 表示名は artifact 側が持つ
+            Assert.Equal("p0", r.Parameters[0].Field);
+            Assert.Equal(0.7f, r.Parameters[0].Value.X);
+        }
+
+        [Fact]
+        public void VectorParameter_EmittedAsFloat4Field_WithSwizzleOutputs()
+        {
+            var graph = new MaterialGraph();
+            var p = new VectorParameterNode
+            {
+                ParameterName = "Tint",
+                Value = new ZenEditor.Mathematics.LinearColor(0.1f, 0.2f, 0.3f, 0.4f),
+            };
+            graph.Add(p);
+            graph.Connect(p.Outputs.Single(o => o.Name == "RGB"), graph.Output.BaseColor);
+            graph.Connect(p.Outputs.Single(o => o.Name == "A"), graph.Output.Alpha);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.False(r.HasErrors);
+            Assert.Contains("public float4 p0;", r.Source);   // データ側フィールド(Float4)
+            Assert.Contains("params.p0.rgb", r.Source);       // swizzle で取り出す
+            Assert.Contains("params.p0.a", r.Source);
+            Assert.DoesNotContain("0.1", r.Source);           // 値はソースに焼かれない
+            Assert.DoesNotContain("Tint", r.Source);          // 表示名も出ない
+
+            MaterialParameter param = Assert.Single(r.Parameters); // RGB/A は 1 パラメータへ集約
+            Assert.Equal(MaterialValueType.Float4, param.Type);
+            Assert.Equal(new ZenEditor.Mathematics.Vector4(0.1f, 0.2f, 0.3f, 0.4f), param.Value);
         }
 
         [Fact]
@@ -198,8 +227,32 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public void ScalarParameter_NameNormalizedToValidIdentifier()
+        public void ScalarParameter_SourceInvariantUnderRename()
         {
+            // 表示名だけ違う 2 グラフ → 生成ソースは同一。リネームが SourceHash(=PSO 同一性)へ
+            // 波及しないことがこの層の不変条件。フィールド名は宣言順の連番で表示名から独立している。
+            static SlangCompileResult Build(string name)
+            {
+                var graph = new MaterialGraph();
+                var p = new ScalarParameterNode { ParameterName = name, Value = 0.5f };
+                graph.Add(p);
+                graph.Connect(p.Outputs[0], graph.Output.BaseColor);
+                return new SlangMaterialCompiler().Compile(graph);
+            }
+
+            SlangCompileResult a = Build("Roughness");
+            SlangCompileResult b = Build("SurfaceRoughness");
+
+            Assert.Equal(a.Source, b.Source);
+            Assert.Equal("Roughness", a.Parameters[0].Name);        // 表示名は artifact 側だけが持つ
+            Assert.Equal("SurfaceRoughness", b.Parameters[0].Name);
+            Assert.Equal(a.Parameters[0].Field, b.Parameters[0].Field);
+        }
+
+        [Fact]
+        public void ParameterName_ArbitraryText_NeverReachesSource()
+        {
+            // 識別子として不正な名前でも正規化は不要 — 名前はそもそもソースへ出ない。
             var graph = new MaterialGraph();
             var p = new ScalarParameterNode { ParameterName = "Base Color!", Value = 1f };
             graph.Add(p);
@@ -207,8 +260,10 @@ namespace ZenEditor.Tests
 
             SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
 
-            Assert.Contains("params.Base_Color", r.Source); // 空白・記号は _ へ
+            Assert.Contains("params.p0", r.Source);
+            Assert.DoesNotContain("Base", r.Source);
             Assert.Equal("Base Color!", r.Parameters[0].Name); // 元の名前は保持
+            Assert.False(r.HasErrors);
         }
 
         [Fact]
@@ -223,9 +278,9 @@ namespace ZenEditor.Tests
 
             SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
 
-            Assert.Contains("public uint Albedo;", r.Source);                       // bindless index フィールド
+            Assert.Contains("public uint t0;", r.Source);                           // bindless index フィールド
             // UV 未接続(= 素の ctx.uv0)は解析的勾配版(SampleGrad オーバーロード)へ落ちる。
-            Assert.Contains("sampleBindless2D(ctx, params.Albedo)", r.Source);
+            Assert.Contains("sampleBindless2D(ctx, params.t0)", r.Source);
             Assert.Contains(".rgb", r.Source);                                       // Float4 → Float3 はスウィズル
             Assert.Single(r.Textures);
             Assert.Equal("Albedo", r.Textures[0].Name);
@@ -246,7 +301,7 @@ namespace ZenEditor.Tests
             SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
 
             // TextureCoordinate も素の ctx.uv0(TexCoordExpr)なので、接続時も解析的勾配版に落ちる。
-            Assert.Contains("sampleBindless2D(ctx, params.Tex)", r.Source);
+            Assert.Contains("sampleBindless2D(ctx, params.t0)", r.Source);
             Assert.False(r.HasErrors);
         }
 
@@ -281,8 +336,8 @@ namespace ZenEditor.Tests
 
             SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
 
-            Assert.Contains("public float Rough;", r.Source);
-            Assert.Contains("public uint Tex;", r.Source);
+            Assert.Contains("public float p0;", r.Source);
+            Assert.Contains("public uint t0;", r.Source);
             Assert.DoesNotContain("_unused", r.Source); // フィールドがあるので空 struct 回避は不要
         }
 

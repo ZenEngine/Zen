@@ -25,6 +25,7 @@
 #include <ZnRenderer/TextureRenderResource.h> // デカール直参照テクスチャの SRV 解決
 #include <ZnEngine/Assets/ResTexture.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Profiling/Profiler.h> // FlushChangedEntities の計装(ZEN_PROFILE_ZONE_NAMED)
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/MathUtility.h> // Math::DegreesToRadians(正典)
 #include <ZnCore/Math/Quaternion.h>
@@ -96,9 +97,9 @@ namespace zen
 
 	void RenderSceneBinder::OnEntityReady(EntityId id, Entity& entity)
 	{
-		// Engine 内で組み立てられた entity(Prefab の実体化など)を描画へ乗せる。
-		// SceneSync は AttachComponent の適用後に自分で SyncEntity を呼ぶので、この通知は二重にならない
-		// (SceneSync の経路は NotifyEntityReady を発火しない)。
+		// Engine 内で組み立てられた entity(Prefab の実体化など)を描画へ乗せる(同フレーム即時)。
+		// コンポーネント追加のマーク経由でも flush で同期されるが、Ready は「全構築済み」の確定点なので
+		// ここで直ちに同期する(二重になっても SyncEntity は冪等)。
 		SyncEntity(entity, id);
 	}
 
@@ -107,6 +108,37 @@ namespace zen
 		// 対象 component の binding だけを解放する(非追跡 component は no-op)。_entities 索引に残る
 		// ComponentID は冪等な ReleaseComponent と次の SyncEntity の diff が吸収する。
 		ReleaseComponent(component.GetComponentID().value);
+	}
+
+	void RenderSceneBinder::FlushChangedEntities()
+	{
+		ZEN_PROFILE_ZONE_NAMED("FlushChangedEntities");
+		// 引き取り(swap)→ tick 前進の順。前進を先にすると「引き取り後〜前進まで」のマークが
+		// 旧 tick で dedup され取り零すため、必ずこの順で行う。以後のマーク(flush 中の解決書き戻し=
+		// SetMesh 等や PostRender の書き込み)は新 tick で積まれ、次フレームの flush が拾う。
+		_world.TakeChangedEntities(_changedFlushScratch);
+		_world.AdvanceChangeTick();
+		if (_changedFlushScratch.empty())
+		{
+			return;
+		}
+		// 重複除去(同一 entity の複数コンポーネントが別々にマークした場合など)。順序は SyncEntity が
+		// 冪等かつ per-entity 再導出なので意味を持たない=raw でソートしてよい。
+		std::sort(_changedFlushScratch.begin(), _changedFlushScratch.end(),
+			[](const EntityId a, const EntityId b)
+			{ return static_cast<uint64_t>(a) < static_cast<uint64_t>(b); });
+		_changedFlushScratch.erase(
+			std::unique(_changedFlushScratch.begin(), _changedFlushScratch.end()),
+			_changedFlushScratch.end());
+		for (const EntityId id : _changedFlushScratch)
+		{
+			// 破棄済み entity はスキップ(破棄の後始末は WorldObserver 経由で完了している)。
+			if (Entity* entity{ _world.GetEntity(id) })
+			{
+				SyncEntity(*entity, id);
+			}
+		}
+		_changedFlushScratch.clear();
 	}
 
 	void RenderSceneBinder::SyncEntity(Entity& entity, EntityId id)

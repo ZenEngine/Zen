@@ -28,6 +28,8 @@ namespace ZenEditor.UITests
             }
 
             public void Invalidate(AssetId id) { }
+
+            public event System.Action<AssetId>? Invalidated { add { } remove { } } // テストでは通知不要
         }
 
         [AvaloniaFact]

@@ -20,5 +20,11 @@ namespace ZenEditor.Core.Assets
         public bool RuntimeUsesCookedOutput { get; init; }
 
         public Func<Asset, ObjectThumbnail?>? Thumbnail { get; init; }
+
+        /// <summary>
+        /// コンテンツブラウザのタイル下部に出す型識別カラー("#RRGGBB")。null の型は中立グレーになる。
+        /// 型の見分け(Prefab / Static Mesh 等)を一目で付けるための表示専用メタデータ。
+        /// </summary>
+        public string? AccentColor { get; init; }
     }
 }

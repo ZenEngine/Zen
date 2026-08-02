@@ -16,6 +16,9 @@ namespace ZenEditor.Mesh
             services.AddSingleton<IModuleContribution, MeshContribution>();
             // シーンインポートのメッシュ組み立て役(最終 .znasset の所有者は C#)。
             services.AddSingleton<Core.Assets.ISceneMeshComposer, Core.Assets.MeshSourceComposer>();
+            // コンテンツブラウザの StaticMesh をアウトライナー/ビューポートへドロップして配置
+            // (Transform + StaticMeshComponent のエンティティを生成)。
+            services.AddSingleton<Core.Services.ISceneAssetSpawner, StaticMeshSceneSpawner>();
         }
     }
 }

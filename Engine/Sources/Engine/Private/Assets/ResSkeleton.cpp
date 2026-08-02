@@ -11,11 +11,12 @@ namespace zen
 	ResSkeleton::ResSkeleton(ResSkeleton&&) noexcept = default;
 	ResSkeleton& ResSkeleton::operator=(ResSkeleton&&) noexcept = default;
 
-	bool ResSkeleton::Serialize(const ResourceLoadContext& ctx)
+	bool ResSkeleton::LoadProduct(ResourceLoadContext& ctx)
 	{
-		// ResourceManager が読んだ ctx.payload/header をそのまま渡す(ファイル再オープン無し)。
+		// ResourceManager が読んだ payload/header をそのまま渡す(ファイル再オープン無し)。
+		// SkeletonData は joints/名前を所有する変換結果なので blob は保持しない(借用で足りる)。
 		auto skeleton{ std::make_unique<SkeletonData>() };
-		if (!ReadSkeletonAsset(ctx.header, ctx.payload, *skeleton) || skeleton->joints.empty())
+		if (!ReadSkeletonAsset(ctx.header, ctx.payload.Bytes(), *skeleton) || skeleton->joints.empty())
 		{
 			return false;
 		}

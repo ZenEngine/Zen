@@ -13,14 +13,14 @@ namespace zen
 
 		/** メッシュ参照(Guid + 解決済みポインタ)。描画収集が lazy 解決の結果を書き戻すため可変参照も公開。 */
 		[[nodiscard]] const TResourcePtr<ResStaticMesh>& Mesh() const noexcept { return _mesh; }
-		void SetMesh(TResourcePtr<ResStaticMesh> mesh) noexcept { _mesh = mesh; }
+		void SetMesh(TResourcePtr<ResStaticMesh> mesh) noexcept { _mesh = mesh; MarkChanged(); }
 
 		/**
 		* メッシュ内包コリジョンの有効/無効。有効ならこのメッシュのコリジョン(cooked 凸包、無ければ
 		* トライメッシュ=Static 限定)で剛体が作られる(明示の Collider コンポーネントがあればそちらが勝つ)。
 		*/
 		[[nodiscard]] bool IsCollisionEnabled() const noexcept { return _collisionEnabled; }
-		void SetCollisionEnabled(bool enabled) noexcept { _collisionEnabled = enabled; }
+		void SetCollisionEnabled(bool enabled) noexcept { _collisionEnabled = enabled; MarkChanged(); }
 
 	private:
 		ZNPROPERTY()

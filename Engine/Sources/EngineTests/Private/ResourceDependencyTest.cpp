@@ -31,14 +31,14 @@ namespace
 		TestResA(const TestResA& other) : Resource(other) { ++liveCount; }
 		~TestResA() override { --liveCount; }
 		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
-		bool Serialize(const zen::ResourceLoadContext&) override { return true; }
+		bool LoadProduct(zen::ResourceLoadContext&) override { return true; }
 	};
 
 	struct TestResB final : zen::Resource
 	{
 		static constexpr uint32_t kTypeId{ 0x54525342u }; // 'TRSB'
 		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
-		bool Serialize(const zen::ResourceLoadContext&) override { return true; }
+		bool LoadProduct(zen::ResourceLoadContext&) override { return true; }
 	};
 
 	class ResourceDependencyTest : public ::testing::Test

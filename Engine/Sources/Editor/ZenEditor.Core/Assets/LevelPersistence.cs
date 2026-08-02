@@ -105,16 +105,26 @@ namespace ZenEditor.Core.Assets
                 ComponentInstance? component = factory.CreateComponent(componentRecord.TypeName);
                 if (component == null)
                 {
-                    continue; // 未知型(古い保存/スキーマ変更)は落とさず skip
+                    // 未知型(古い保存/スキーマ変更)は落とさず skip — ただし黙らない。
+                    // このまま**保存すると当該コンポーネントは消える**(Capture は実体モデルから書くため)。
+                    SerializationDiagnostics.WarnOnce(
+                        $"hydrate-unknown:{componentRecord.TypeName}",
+                        $"[LevelPersistence] 未知のコンポーネント型 '{componentRecord.TypeName}' を skip しました" +
+                        $"(エンティティ '{record.Name}'。スキーマずれ/リネーム? このまま保存すると失われます)。");
+                    continue;
                 }
                 component.Id = new ComponentId(componentRecord.Id);
                 try
                 {
                     StructValueTaggedCodec.Decode(componentRecord.Fields, component.Type, component.Values, factory.Registry);
                 }
-                catch
+                catch (Exception exception)
                 {
-                    // 壊れた fields は既定値のまま(コンポーネント自体は残す)。
+                    // 壊れた fields は既定値のまま(コンポーネント自体は残す)— ただし黙らない。
+                    SerializationDiagnostics.WarnOnce(
+                        $"hydrate-corrupt:{componentRecord.TypeName}:{record.Name}",
+                        $"[LevelPersistence] コンポーネント '{componentRecord.TypeName}'(エンティティ '{record.Name}')の " +
+                        $"fields が読めず既定値のままです: {exception.Message}");
                 }
                 entity.AddComponent(component);
             }

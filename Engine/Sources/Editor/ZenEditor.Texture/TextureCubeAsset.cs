@@ -38,11 +38,9 @@ namespace ZenEditor.Core.Assets
         public int FaceSize { get; set; }
 
         // 元ファイル(.hdr/.exr)のバイト列。C# は不透明に運ぶだけ(デコードは cook 側 native)。
+        // 宣言的 bulk スロット(BulkNames "SourceFile" で束縛)。
         [Browsable(false)]
+        [ZnProperty]
         public AssetBulkData? SourceFile { get; set; }
-
-        public override AssetBulkData? SourceBulk => SourceFile;
-
-        public override void AttachSourceBulk(AssetBulkData bulk) => SourceFile = bulk;
     }
 }

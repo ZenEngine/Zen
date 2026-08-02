@@ -20,17 +20,18 @@ namespace zen
 		return asset;
 	}
 
-	bool ResTexture::Serialize(const ResourceLoadContext& ctx)
+	bool ResTexture::LoadProduct(ResourceLoadContext& ctx)
 	{
 		// product blob('ZPRB' + TextureProduct)を直読みする(中間構造体なし)。version 不一致(レイアウト
 		// 変更/旧形式)は Open 失敗 = 再 cook 対象。ピクセルは bulk チャンク参照(payload に埋めない)。
-		const std::optional<ProductBlobView> view{ ProductBlobView::Open<TextureProduct>(
-			ctx.payload, ProductTraits<TextureProduct>::kVersion) };
+		// blob 内 view は持たない(スカラのみ=契約の「型固有の軽い正規化」)ため payload は保持しない。
+		const std::optional<ProductView<TextureProduct>> view{
+			ProductView<TextureProduct>::Open(ctx.payload.Bytes()) };
 		if (!view)
 		{
 			return false;
 		}
-		const TextureProduct& product{ view->Root<TextureProduct>() };
+		const TextureProduct& product{ view->Root() };
 		if (product.pixelChunk >= ctx.header.bulkChunks.size()
 			|| !ReadAssetBulkChunk(ctx.path, ctx.header.bulkChunks[product.pixelChunk], _pixels)
 			|| _pixels.empty())

@@ -179,6 +179,56 @@ namespace zen
 			}
 		};
 
+		// viewport.viewmode — メインビューポートの表示モード。真実は per-view 設定
+		// (RenderViewSettings.viewMode)ただ一つで、プレビュー窓(preview.viewmode)と同じ機構に乗る。
+		// バッファ可視化(旧グローバル CVar r.DebugView)も ViewMode へ統合済み — ここを変えても
+		// 他 viewport(プレビュー窓/サムネイル)には波及しない(エディタのツールバーはこのコマンドを送る)。
+		zen::ConsoleCommand g_cmdViewportViewMode{
+			u8"viewport.viewmode",
+			u8"メインビューポートの表示モード(ViewMode 値: 0=Lit 1=Unlit(未実装) 2=BaseColor "
+			u8"3=WorldNormal 4=Roughness 5=Metallic 6=Wireframe(未実装) 7=Depth 8=SSAO "
+			u8"9=SceneColorHDR 10=RTAlbedo 11=RTNormal 12=RTInstance(レイトレ検証) "
+			u8"13=AmbientSH(gi.bakevolume 前後比較) 14=Hi-Z 15=Meshlet(要 r.VisBuffer 1) "
+			u8"16=PipelineAttribution(経路色分け: 緑=VisBuffer/メッシュレット 赤=レガシー))。"
+			u8" viewport.viewmode <mode>",
+			[](Span<const StringView> args)
+			{
+				ViewportContext* context{ g_consoleViewports != nullptr
+					? g_consoleViewports->get(g_consoleMainViewportId) : nullptr };
+				if (context == nullptr)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[viewport.viewmode] ビューポート未初期化");
+					return;
+				}
+				const int32_t mode{ args.size() >= 1
+					? static_cast<int32_t>(ParseFloatOr(args[0], 0.0f)) : 0 };
+				if (mode < 0 || mode >= static_cast<int32_t>(ViewMode::Count))
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[viewport.viewmode] 引数不正。 viewport.viewmode <0-16>");
+					return;
+				}
+				context->Settings().viewMode = static_cast<ViewMode>(mode);
+				ZEN_LOG(LogEngineLoop, Info, u8"[viewport.viewmode] {Mode}", mode);
+			}
+		};
+
+		// gizmo.space — トランスフォームギズモの軸空間(World/Local)。コンソール用の入り口
+		// (エディタとの同期は GizmoStateMsg の双方向 LWW — ここで変えても watcher が検出して
+		// エディタへ送られる。エディタ UI は ViewportService が同メッセージで送ってくる)。
+		zen::ConsoleCommand g_cmdGizmoSpace{
+			u8"gizmo.space",
+			u8"ギズモ軸空間を切替。 gizmo.space [0|1](0=World 1=Local。省略でトグル)。Scale は常に Local",
+			[](Span<const StringView> args)
+			{
+				TransformGizmo& gizmo{ TransformGizmo::Get() };
+				const bool local{ args.size() >= 1
+					? (ParseFloatOr(args[0], 1.0f) != 0.0f)
+					: gizmo.Space() == GizmoSpace::World };
+				gizmo.SetSpace(local ? GizmoSpace::Local : GizmoSpace::World);
+				ZEN_LOG(LogEngineLoop, Info, u8"[gizmo.space] {State}", local ? u8"Local" : u8"World");
+			}
+		};
+
 
 		// フレームレート上限(0=無制限)。**ペーシングの単一の決定点**で、既定の vsync OFF(r.vsync)と対。
 		// vsync は窓ごとの Present に紐づくため、ウィンドウが増えると vblank 待ちが直列化してフレーム
@@ -259,17 +309,23 @@ namespace zen
 		// DrawPacket 収集の並列化(チャンク分割)に使う TaskSystem を注入する(null なら逐次のまま)。
 		WorldRenderAttachment& render{ world.Subsystems().GetRequired<WorldRenderAttachment>() };
 		render.Scene().GetMeshFeature().SetTaskSystem(_taskSystem.get());
-		// Dynamic 剛体の transform 書き戻しを、この World の描画 binding へ push する
-		// (SyncEntity=唯一の更新起点。worldPtr を値捕捉=EditorWorld/GameWorld どちらでも寿命安全)。
+		// Dynamic 剛体の transform 書き戻しは TransformComponent::SetLocalTransform(MarkChanged 内蔵)を
+		// 通るため、描画への push 結線(旧 SetEntityMovedCallback → SyncEntity)は不要になった。
+		// binder の PreRender flush(Tick 内)が変更リストを消費して同期する。
 		World* worldPtr{ &world };
-		world.Subsystems().GetRequired<WorldPhysicsAttachment>().SetEntityMovedCallback(
-			[worldPtr](EntityId id)
-			{
-				if (Entity* entity{ worldPtr->GetEntity(id) })
-				{
-					GetWorldRenderAttachment(*worldPtr).Binding().SyncEntity(*entity, id);
-				}
-			});
+		WorldPhysicsAttachment& physics{ world.Subsystems().GetRequired<WorldPhysicsAttachment>() };
+		// 固定ステップの刻みを物理のアキュムレータ 1 本に統一する(スクリプト側の自前アキュムレータは止める)。
+		// 各固定ステップは「スクリプトの FixedStep → 物理ステップ」の順で必ず 1:1 に対になる。
+		// ScriptHost はプロセスに 1 つなので、アクティブでない世界(PIE 中の EditorWorld)からの
+		// 呼び出しは ScriptHost::FixedStep が世界を照合して弾く。
+		if (_scriptHost)
+		{
+			ScriptHost* scriptHost{ _scriptHost.get() };
+			physics.SetPreStepCallback(
+				[scriptHost, worldPtr](float fixedDeltaSeconds)
+				{ scriptHost->FixedStep(*worldPtr, fixedDeltaSeconds); });
+			_scriptHost->SetFixedStepExternallyDriven(true);
+		}
 	}
 
 	void EngineLoop::EnterPlay()
@@ -379,14 +435,10 @@ namespace zen
 				// SceneSync からの結線口(未知型名→スクリプト routing)を per-world サブシステムとして登録
 				// (生成済みインスタンス=ScriptHost 提供。生成/初期化は下の Subsystems().Initialize() で一括)。
 				_worldContext.Editor().Subsystems().RegisterInstance<ScriptComponentSink>(_scriptHost->CreateSink());
-				// スクリプトの transform 書き込みを描画へ push(binder の SyncEntity=既存の唯一の更新起点)。
-				_scriptHost->SetEntityMutatedCallback([this](EntityId id)
-					{
-						if (Entity* entity{ _worldContext.Editor().GetEntity(id) })
-						{
-							GetWorldRenderAttachment(_worldContext.Editor()).Binding().SyncEntity(*entity, id);
-						}
-					});
+				// スクリプトのコンポーネント書き込みは全経路(SetLocalTransform=セッター /
+				// ComponentSetField=ComponentFieldAccess / SetParent=World)が MarkChanged 済みなので、
+				// 旧 SetEntityMutatedCallback → SyncEntity の結線は不要(binder の PreRender flush が消費する。
+				// 旧結線は active world に関わらず EditorWorld を引く問題も抱えていた=マーク方式で解消)。
 				// スクリプト型 schema(エディタ統合)は managed 側がゲームアセンブリの(再)ロードごとに
 				// <Project>/Intermediate/Reflection/scripts.schema.json へ自動出力する(エディタが watch)。
 			}
@@ -752,6 +804,22 @@ namespace zen
 		// PreRender: 描画発行の直前=CPU 状態が今フレームの描画へ反映される最終点
 		// (ギズモ追従・ピック橋渡し等のエディタ連携はサブシステムがここに登録する)。
 		_tickScheduler.Tick(TickGroup::PreRender, tickInfo);
+
+		// 変更検出の flush: セッターの MarkChanged / 構造変更が積んだ「変更 Entity リスト」を描画へ反映する
+		// (binder が SyncEntity)。全位相のコンポーネント書き込みより後・描画発行(UiApplication::Tick)より
+		// 前の単一点。editor/game 両 world を flush する(非アクティブ側の binding も新鮮に保つ=play 終了時の
+		// 巻き戻りが即時。プレビュー World は PreviewSessionSubsystem 等の所有側が自前で flush する)。
+		if (WorldRenderAttachment* editorRender{ _worldContext.Editor().Subsystems().Get<WorldRenderAttachment>() })
+		{
+			editorRender->Binding().FlushChangedEntities();
+		}
+		if (World* gameWorld{ _worldContext.Game() })
+		{
+			if (WorldRenderAttachment* gameRender{ gameWorld->Subsystems().Get<WorldRenderAttachment>() })
+			{
+				gameRender->Binding().FlushChangedEntities();
+			}
+		}
 
 		// スキンメッシュの今フレーム状態を確定(ping-pong flip+palette+境界の push)。
 		// アニメ評価(PreRender tick)より後・描画(UiApplication::Tick)より前に 1 回。

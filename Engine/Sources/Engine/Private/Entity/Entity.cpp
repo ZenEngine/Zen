@@ -74,12 +74,19 @@ namespace zen
 		// 依存コンポーネントを同期する時点で sibling(Transform 等)が既に居る)。
 		ResolveRequiredComponents(*this, component->GetTypeInfo());
 		component->_id = ComponentID{ g_nextComponentId++ };
+		// 所属の焼き込み(MarkChanged 用)。Entity 本体は slot_map で move するが、component は unique_ptr の
+		// 実体が動かず、World*/EntityId は値として安定なので dangle しない。
+		component->_world = _world;
+		component->_owner = _id;
 		_components.push_back(std::unique_ptr<EntityComponent>(component)); // フラット(階層なし)
 		// World 所属エンティティなら観測者へ通知する(World 未所属=単体構築のテスト等は無通知)。
 		if (_world != nullptr)
 		{
 			_world->NotifyComponentAdded(_id, *this, *component);
 		}
+		// 追加も「変更」として積む(フィールド適用は同フレーム内=flush(PreRender)までに済む前提。
+		// binder は OnComponentAdded では同期しないので、ここが追加系の描画反映の単一経路になる)。
+		component->MarkChanged();
 	}
 
 	EntityComponent* Entity::FindComponentByType(TSubclassOf<EntityComponent> componentClass)
@@ -112,8 +119,31 @@ namespace zen
 					_world->NotifyComponentRemoving(_id, *this, *_components[i]);
 				}
 				_components.erase(_components.begin() + static_cast<std::ptrdiff_t>(i));
+				// 破棄も「変更」として積む(binding の解放自体は OnComponentRemoving 観測者が行うが、
+				// flush の SyncEntity diff が索引の残滓を掃除する。component はもう無いので World へ直接)。
+				if (_world != nullptr)
+				{
+					_world->AddChangedEntity(_id);
+				}
 				return;
 			}
 		}
+	}
+
+	void EntityComponent::MarkChanged()
+	{
+		// World 未所属(単体構築のテスト等)は no-op。tick が一致する間の再マークは dedup
+		// (同一フレーム内に同じ component が何度書かれても Entity はリストへ 1 回だけ載る)。
+		if (_world == nullptr)
+		{
+			return;
+		}
+		const uint32_t currentTick{ _world->CurrentChangeTick() };
+		if (_changedTick == currentTick)
+		{
+			return;
+		}
+		_changedTick = currentTick;
+		_world->AddChangedEntity(_owner);
 	}
 }

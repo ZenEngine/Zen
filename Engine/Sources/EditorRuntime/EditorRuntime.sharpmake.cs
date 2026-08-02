@@ -40,6 +40,8 @@ namespace Zen
             conf.AddPrivateDependency<InputProject>(target);
             // PreviewViewportSession が第 2 OS ウィンドウ(UiWindow/UiApplication の per-window 描画経路)を持つ。
             conf.AddPrivateDependency<UiProject>(target);
+            // MaterialPreviewController がプレビュー球を手続き生成して .znasset 化する(RenderMeshData/WriteMeshAssetFile)。
+            conf.AddPrivateDependency<MeshCookProject>(target);
         }
     }
 }

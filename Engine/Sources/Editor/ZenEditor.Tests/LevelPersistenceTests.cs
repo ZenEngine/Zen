@@ -13,6 +13,7 @@ namespace ZenEditor.Tests
     /// エンティティ階層・コンポーネント(型名 + ZTBS fields)・_mesh の guid が保存を跨いで残ること、
     /// 未知のコンポーネント型が無害に skip されることを確認する。
     /// </summary>
+    [Collection("SerializationDiagnostics")] // グローバル sink(SerializationDiagnostics.Warn)を触るため直列化
     public sealed class LevelPersistenceTests
     {
         private static TypeRegistry BuildSchema()
@@ -115,9 +116,23 @@ namespace ZenEditor.Tests
                 },
             };
 
-            LevelPersistence.Hydrate(asset, factory);
+            var warnings = new List<string>();
+            SerializationDiagnostics.Reset();
+            SerializationDiagnostics.Warn = warnings.Add;
+            try
+            {
+                LevelPersistence.Hydrate(asset, factory);
+            }
+            finally
+            {
+                SerializationDiagnostics.Warn = null;
+                SerializationDiagnostics.Reset();
+            }
             Entity restored = Assert.Single(asset.Entities);
             Assert.Empty(restored.Components); // 未知型は skip(落とさない)
+
+            // skip は黙らない(束 B: 静かな劣化の可視化)。sink はグローバルなので内容で絞る。
+            Assert.Single(warnings.FindAll(w => w.Contains("NoSuchComponent", System.StringComparison.Ordinal)));
         }
     }
 }

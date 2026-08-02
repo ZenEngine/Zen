@@ -28,7 +28,9 @@ namespace ZenEditor.UITests
             ConfigSchema schema = ConfigReflector.BuildSchema(node.GetType());
 
             var editors = new PropertyEditorRegistry();
-            editors.RegisterEditor(new AssetReferencePropertyEditor(registry: null, types: null).Create); // 未注入でも "None" 表示
+            // サービス null はテストの明示選択(production は composition root の DI singleton が必ず供給)。
+            editors.RegisterEditor(new AssetReferencePropertyEditor(
+                registry: null, types: null, navigator: null, thumbnails: null).Create); // 未注入でも "None" 表示
 
             var vm = new DetailPanelViewModel(undo: null, registry: schema.Registry,
                 selection: new SelectionService(), editors: editors);
@@ -36,9 +38,20 @@ namespace ZenEditor.UITests
 
             DetailRow textureRow = FindRow(vm, "Texture");
             Assert.NotNull(textureRow.Editor);
-            var button = Assert.IsType<Button>(textureRow.Editor); // 生テキストでなくピッカー
-            var label = Assert.IsType<TextBlock>(button.Content);
-            Assert.Equal("None", label.Text);                     // 空参照は "None"(生 GUID でない)
+            // 参照ウィジェット = 左に大サムネ(Border)、右にドロップダウン+小ボタン列。生テキストでない。
+            var root = Assert.IsType<Grid>(textureRow.Editor);
+            var preview = Assert.IsType<Border>(root.Children[0]);
+            var previewPanel = Assert.IsType<Panel>(preview.Child);
+            var glyph = Assert.IsType<TextBlock>(previewPanel.Children[0]);
+            var thumb = Assert.IsType<Avalonia.Controls.Image>(previewPanel.Children[1]);
+            var right = Assert.IsType<StackPanel>(root.Children[1]);
+            var button = Assert.IsType<Button>(right.Children[0]); // ピッカー(ドロップダウン)
+            var value = Assert.IsType<DockPanel>(button.Content);
+            var label = Assert.IsType<TextBlock>(value.Children[1]); // [0]=シェブロン(Dock.Right)
+            Assert.False(thumb.IsVisible);    // 空参照は絵無し
+            Assert.False(glyph.IsVisible);
+            Assert.Equal("None", label.Text); // 空参照は "None"(生 GUID でない)
+            Assert.Single(right.Children);    // navigator 無し(テスト)では小ボタン列は出ない
         }
 
         private static DetailRow FindRow(DetailPanelViewModel vm, string header)

@@ -34,12 +34,12 @@ namespace zen
 		[[nodiscard]] float GetBrightness() const noexcept { return _brightness; }
 		[[nodiscard]] const Vector3f& GetCaptureOffset() const noexcept { return _captureOffset; }
 
-		void SetShape(ReflectionProbeShape shape) noexcept { _shape = shape; }
-		void SetInfluenceRadius(float radius) noexcept { _influenceRadius = radius; }
-		void SetBoxExtents(const Vector3f& extents) noexcept { _boxExtents = extents; }
-		void SetTransitionDistance(float distance) noexcept { _transitionDistance = distance; }
-		void SetBrightness(float brightness) noexcept { _brightness = brightness; }
-		void SetCaptureOffset(const Vector3f& offset) noexcept { _captureOffset = offset; }
+		void SetShape(ReflectionProbeShape shape) noexcept { _shape = shape; MarkChanged(); }
+		void SetInfluenceRadius(float radius) noexcept { _influenceRadius = radius; MarkChanged(); }
+		void SetBoxExtents(const Vector3f& extents) noexcept { _boxExtents = extents; MarkChanged(); }
+		void SetTransitionDistance(float distance) noexcept { _transitionDistance = distance; MarkChanged(); }
+		void SetBrightness(float brightness) noexcept { _brightness = brightness; MarkChanged(); }
+		void SetCaptureOffset(const Vector3f& offset) noexcept { _captureOffset = offset; MarkChanged(); }
 
 	private:
 		ZNPROPERTY()

@@ -27,11 +27,13 @@
   <Project Path="ZenEditor.Prefab/ZenEditor.Prefab.csproj" />
   <Project Path="ZenEditor.PrefabEditor/ZenEditor.PrefabEditor.csproj" />
   <Project Path="ZenEditor.Material/ZenEditor.Material.csproj" />
+  <Project Path="ZenEditor.MaterialInstanceEditor/ZenEditor.MaterialInstanceEditor.csproj" />
   <Project Path="ZenEditor.Mathematics/ZenEditor.Mathematics.csproj" />
   <Project Path="ZenEditor.Mvvm/ZenEditor.Mvvm.csproj" />
   <Project Path="ZenEditor.Platform.Windows/ZenEditor.Platform.Windows.csproj" />
   <Project Path="ZenEditor.ReferenceViewer/ZenEditor.ReferenceViewer.csproj" />
   <Project Path="ZenEditor.Reflection/ZenEditor.Reflection.csproj" />
+  <Project Path="ZenEditor.RuntimePreview/ZenEditor.RuntimePreview.csproj" />
   <Project Path="ZenEditor.Scripting/ZenEditor.Scripting.csproj" />
   <Project Path="ZenEditor.ScriptingEditor/ZenEditor.ScriptingEditor.csproj" />
   <Project Path="ZenEditor.SceneOutliner/ZenEditor.SceneOutliner.csproj" />

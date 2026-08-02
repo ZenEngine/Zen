@@ -172,6 +172,8 @@ namespace zen
 			return false;
 		}
 		std::memcpy(resolved.ValuePtr(), value, size);
+		// セッターを通らない直書きなのでここでマークする(描画反映は binder の PreRender flush)。
+		resolved.component->MarkChanged();
 		return true;
 	}
 
@@ -198,6 +200,8 @@ namespace zen
 			return false;
 		}
 		resolved.field->type.resourceAssignFn(resolved.ValuePtr(), assetId);
+		// セッターを通らない reflection 代入なのでここでマークする(描画反映は binder の PreRender flush)。
+		resolved.component->MarkChanged();
 		return true;
 	}
 }

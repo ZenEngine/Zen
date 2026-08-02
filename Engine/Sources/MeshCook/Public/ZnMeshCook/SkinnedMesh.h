@@ -79,12 +79,9 @@ namespace zen
 		ZNPROPERTY(Field = 1)  uint32_t vertexCount{ 0 };
 		ZNPROPERTY(Field = 2)  uint32_t indexCount{ 0 };
 		ZNPROPERTY(Field = 3)  uint32_t vertexStride{ 0 }; // sizeof(StaticMeshVertex)
-		ZNPROPERTY(Field = 4)  float boundsMinX{ 0.0f };
-		ZNPROPERTY(Field = 5)  float boundsMinY{ 0.0f };
-		ZNPROPERTY(Field = 6)  float boundsMinZ{ 0.0f };
-		ZNPROPERTY(Field = 7)  float boundsMaxX{ 0.0f };
-		ZNPROPERTY(Field = 8)  float boundsMaxY{ 0.0f };
-		ZNPROPERTY(Field = 9)  float boundsMaxZ{ 0.0f };
+		// Field 6..9 は旧 boundsMin/Max の成分散らし(tombstone)。
+		ZNPROPERTY(Field = 4)  Vector3f boundsMin{};
+		ZNPROPERTY(Field = 5)  Vector3f boundsMax{};
 		ZNPROPERTY(Field = 10) ProductSpan<StaticMeshSubMesh> subMeshes{};
 		ZNPROPERTY(Field = 11) ProductSpan<StaticMeshMeshletLod> meshletLods{};
 		ZNPROPERTY(Field = 12) uint32_t meshletCount{ 0 };
@@ -234,7 +231,7 @@ namespace zen
 	/** ロード済み cooked スキンメッシュ(所有バイト+view。LoadedRenderMesh と同形・bulk は 7 本)。 */
 	struct LoadedSkinnedRenderMesh final
 	{
-		std::vector<std::byte> payloadBlob;
+		ProductStorage payloadBlob; // 所有 = view の裏付け
 		std::array<std::vector<std::byte>, 7> bulk{};
 		SkinnedRenderMeshView view{};
 	};
@@ -278,9 +275,9 @@ namespace zen
 
 	/** コピー無し読み(cook/テスト用の path 直読み)。ReadMeshAssetFile(LoadedRenderMesh&) と同じ契約。 */
 	[[nodiscard]] bool ReadSkinnedMeshAssetFile(const char8_t* path, LoadedSkinnedRenderMesh& outMesh);
-	/** 読み込み済み header+payload から読む(ランタイム経路。ReadMeshAsset と同じ契約=bulk のみ path)。 */
+	/** 読み込み済み header+payload から読む(ランタイム経路。payload は所有権ごと move する)。 */
 	[[nodiscard]] bool ReadSkinnedMeshAsset(
-		const AssetFileHeader& header, Span<const std::byte> payload, const char8_t* path,
+		const AssetFileHeader& header, ProductStorage&& payload, const char8_t* path,
 		LoadedSkinnedRenderMesh& outMesh);
 
 	[[nodiscard]] bool WriteAnimClipAssetFile(const char8_t* path, const Guid& assetGuid, const AnimClipData& clip);

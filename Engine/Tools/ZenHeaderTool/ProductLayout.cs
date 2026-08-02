@@ -56,6 +56,9 @@ internal static class ProductLayout
         ["double"] = (8, 8),
         ["Guid"] = (16, 8),            // zen::Guid(u64×2)
         ["ProductStringRef"] = (8, 4), // { offset u32, length u32 }
+        // zen::Vector3f(f32×3)。**wire 公認 = レイアウト凍結の約束**(SIMD 化・成分順変更・アライン変更は
+        // 不可。generated.cpp が sizeof/alignof を static_assert で固定する)。C# writer は x@0/y@4/z@8 決め打ち。
+        ["Vector3f"] = (12, 4),
     };
 
     /** モジュール内の product 型のレイアウトを依存順に解決する(ネスト型は先に確定させる)。 */

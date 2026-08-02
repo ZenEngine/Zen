@@ -57,10 +57,15 @@ namespace zen
 
 		[[nodiscard]] LocalShadowSettings& Settings() noexcept { return _settings; }
 
-		/** meshlet != nullptr でメッシュレット GPU 駆動の追記描画(透視 LOD カリング → 同一パス内 dispatch)。 */
+		/**
+		* meshlet != nullptr でメッシュレット GPU 駆動の追記描画(透視 LOD カリング → 同一パス内 dispatch)。
+		* maskedDistancePackets = ShadowDistance リスト(Masked マテリアルのみ。距離マップパスが
+		* per-material の距離 PSO で描く。ShadowDepth リストの Masked packet は距離パスではスキップ)。
+		*/
 		[[nodiscard]] LocalShadowOutput AddPasses(RenderGraph& graph,
 			const SpotLightFeature* spotLights, const PointLightFeature* pointLights,
-			Span<const DrawPacket> packets, const MeshletShadowContext* meshlet = nullptr);
+			Span<const DrawPacket> packets, const MeshletShadowContext* meshlet = nullptr,
+			Span<const DrawPacket> maskedDistancePackets = {});
 
 	private:
 		rhi::Device& _device;

@@ -31,14 +31,14 @@ namespace ZenEditor.App.Plugins.Contributions
 
         public void Contribute()
         {
-            _runtime.PickResultReceived += OnPickResult;
+            _runtime.On<ZenEditor.Generated.Cpp.PickResultMsgReader>(OnPickResult);
             _selection.Changed += OnSelectionChanged;
             // 再接続時に現在の選択を送り直す(ランタイム再起動でアウトラインが消えたままにならないように)。
             _runtime.RuntimeConnected += OnRuntimeConnected;
         }
 
         // ソケット読みスレッドから届くため UI スレッドへマーシャリングしてから選択/レベルを触る。
-        private void OnPickResult(RuntimeChannel.RuntimePickResult pick) => Dispatcher.UIThread.Post(() =>
+        private void OnPickResult(ZenEditor.Generated.Cpp.PickResultMsgReader pick) => Dispatcher.UIThread.Post(() =>
         {
             bool toggle = (pick.Modifiers & 0x1) != 0; // bit0 = Ctrl(トグル選択)
 

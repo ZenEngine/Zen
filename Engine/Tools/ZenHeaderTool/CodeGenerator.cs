@@ -27,6 +27,21 @@ internal static class CodeGenerator
             builder.AppendLine(include);
         }
 
+        // Vector3f を wire に使う product があるモジュールでは、公認の前提(レイアウト凍結)を
+        // コンパイラで固定する。成分順(x@0/y@4/z@8)は C# writer が決め打ちしており、
+        // ここが割れたら SIMD 化等の変更は wire 公認の約束違反 = 設計判断からやり直すこと。
+        bool usesVector3f = productLayouts != null && productLayouts.Values.Any(
+            l => l.Fields.Any(f => f.TypeText == "Vector3f" || f.SpanElementType == "Vector3f"));
+        if (usesVector3f)
+        {
+            builder.AppendLine("#include <ZnCore/Math/Vector3.h>");
+            builder.AppendLine("#include <type_traits>");
+            builder.AppendLine();
+            builder.AppendLine("static_assert(sizeof(::zen::Vector3f) == 12, \"Vector3f は wire 公認型: レイアウト変更不可\");");
+            builder.AppendLine("static_assert(alignof(::zen::Vector3f) == 4, \"Vector3f は wire 公認型: レイアウト変更不可\");");
+            builder.AppendLine("static_assert(std::is_trivially_copyable_v<::zen::Vector3f>, \"Vector3f は wire 公認型: トリビアル必須\");");
+        }
+
         foreach (ReflectedType type in ordered)
         {
             if (type.IsProduct)

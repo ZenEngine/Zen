@@ -167,62 +167,80 @@ namespace zen
 		EditorMessageDispatcher& messages{ _link->Messages() };
 
 		//--- シーン同期 op(エディタが唯一の書き手。順序は TCP+受信キューが保証)---
-		messages.Register<SceneBeginLoadMsg>([this](const SceneBeginLoadMsg&, const ProductBlobView&)
+		messages.Register<SceneBeginLoadMsg>([this](const SceneBeginLoadMsg&, const ProductView<SceneBeginLoadMsg>&)
 			{
 				_applier->BeginLoad(); // level guid は現状スナップショット単位のため未使用
 			});
-		messages.Register<SceneEndLoadMsg>([this](const SceneEndLoadMsg&, const ProductBlobView&)
+		messages.Register<SceneEndLoadMsg>([this](const SceneEndLoadMsg&, const ProductView<SceneEndLoadMsg>&)
 			{
 				_applier->EndLoad();
 			});
-		messages.Register<SceneSpawnMsg>([this](const SceneSpawnMsg& msg, const ProductBlobView& view)
+		messages.Register<SceneSpawnMsg>([this](const SceneSpawnMsg& msg, const ProductView<SceneSpawnMsg>& view)
 			{
-				_applier->Spawn(msg.entityId, msg.parentId, msg.index, ToStdString(view.Resolve(msg.name)));
+				_applier->Spawn(msg.entityId, msg.parentId, msg.index, ToStdString(view.ResolveOr(msg.name)));
 			});
-		messages.Register<SceneDestroyMsg>([this](const SceneDestroyMsg& msg, const ProductBlobView&)
+		messages.Register<SceneDestroyMsg>([this](const SceneDestroyMsg& msg, const ProductView<SceneDestroyMsg>&)
 			{
 				_applier->Destroy(msg.entityId);
 			});
-		messages.Register<SceneRenameMsg>([this](const SceneRenameMsg& msg, const ProductBlobView& view)
+		messages.Register<SceneRenameMsg>([this](const SceneRenameMsg& msg, const ProductView<SceneRenameMsg>& view)
 			{
-				_applier->Rename(msg.entityId, ToStdString(view.Resolve(msg.name)));
+				_applier->Rename(msg.entityId, ToStdString(view.ResolveOr(msg.name)));
 			});
-		messages.Register<SceneReparentMsg>([this](const SceneReparentMsg& msg, const ProductBlobView&)
+		messages.Register<SceneReparentMsg>([this](const SceneReparentMsg& msg, const ProductView<SceneReparentMsg>&)
 			{
 				_applier->Reparent(msg.entityId, msg.parentId, msg.index);
 			});
 		messages.Register<SceneAttachComponentMsg>(
-			[this](const SceneAttachComponentMsg& msg, const ProductBlobView& view)
+			[this](const SceneAttachComponentMsg& msg, const ProductView<SceneAttachComponentMsg>& view)
 			{
-				const Span<const uint8_t> fields{ view.Resolve(msg.fields) };
-				_applier->AttachComponent(msg.entityId, ToStdString(view.Resolve(msg.componentTypeName)),
+				const Span<const uint8_t> fields{ view.ResolveOr(msg.fields) };
+				_applier->AttachComponent(msg.entityId, ToStdString(view.ResolveOr(msg.componentTypeName)),
 					Span<const std::byte>{ reinterpret_cast<const std::byte*>(fields.data()), fields.size() });
 			});
 		messages.Register<SceneDetachComponentMsg>(
-			[this](const SceneDetachComponentMsg& msg, const ProductBlobView& view)
+			[this](const SceneDetachComponentMsg& msg, const ProductView<SceneDetachComponentMsg>& view)
 			{
-				_applier->DetachComponent(msg.entityId, ToStdString(view.Resolve(msg.componentTypeName)));
+				_applier->DetachComponent(msg.entityId, ToStdString(view.ResolveOr(msg.componentTypeName)));
 			});
 		messages.Register<SceneRegisterAssetPathMsg>(
-			[this](const SceneRegisterAssetPathMsg& msg, const ProductBlobView& view)
+			[this](const SceneRegisterAssetPathMsg& msg, const ProductView<SceneRegisterAssetPathMsg>& view)
 			{
-				_applier->RegisterAssetPath(msg.asset, view.Resolve(msg.absolutePath));
+				_applier->RegisterAssetPath(msg.asset, view.ResolveOr(msg.absolutePath));
 			});
 
 		//--- コンソール実行(結果はログ転送でエディタへ戻る)---
 		messages.Register<ConsoleCommandMsg>(
-			[](const ConsoleCommandMsg& msg, const ProductBlobView& view)
+			[](const ConsoleCommandMsg& msg, const ProductView<ConsoleCommandMsg>& view)
 			{
-				const std::u8string_view commandLine{ view.Resolve(msg.commandLine) };
+				const std::u8string_view commandLine{ view.ResolveOr(msg.commandLine) };
 				const String result{ ConsoleRegistry::Get().Execute(
 					StringView{ commandLine.data(), commandLine.size() }) };
 				ZEN_LOG(LogSceneSync, Info, u8"[Console] {Result}", result.GetData());
 			});
 
 		//--- 選択セット(アウトライン+ギズモのアンカー)---
-		messages.Register<SetSelectionMsg>([this](const SetSelectionMsg& msg, const ProductBlobView& view)
+		messages.Register<SetSelectionMsg>([this](const SetSelectionMsg& msg, const ProductView<SetSelectionMsg>& view)
 			{
-				ApplySelection(view.Resolve(msg.entityIds));
+				ApplySelection(view.ResolveOr(msg.entityIds));
+			});
+
+		//--- ギズモ共有状態(双方向 LWW のエディタ → ランタイム便)---
+		messages.Register<SetGizmoStateMsg>([this](const SetGizmoStateMsg& msg, const ProductView<SetGizmoStateMsg>&)
+			{
+				if (TransformGizmo::Get().IsDragging())
+				{
+					// 操作中は TransformGizmo が変更を拒否する — 保留してドラッグ終了後に適用(SyncGizmoState)。
+					_hasPendingGizmoState = true;
+					_pendingGizmoMode = msg.mode;
+					_pendingGizmoSpace = msg.space;
+					return;
+				}
+				TransformGizmo::Get().SetMode(static_cast<GizmoMode>(msg.mode));
+				TransformGizmo::Get().SetSpace(static_cast<GizmoSpace>(msg.space));
+				// 適用値を「送受済み」として記録=watcher がエコーバックしない。
+				_lastGizmoMode = msg.mode;
+				_lastGizmoSpace = msg.space;
 			});
 	}
 
@@ -285,8 +303,40 @@ namespace zen
 		}
 	}
 
+	void SceneSyncSubsystem::SyncGizmoState()
+	{
+		TransformGizmo& gizmo{ TransformGizmo::Get() };
+
+		// エディタからの保留状態(ドラッグ中に届いた分)をドラッグ終了後に適用する。
+		if (_hasPendingGizmoState && !gizmo.IsDragging())
+		{
+			gizmo.SetMode(static_cast<GizmoMode>(_pendingGizmoMode));
+			gizmo.SetSpace(static_cast<GizmoSpace>(_pendingGizmoSpace));
+			_lastGizmoMode = _pendingGizmoMode;
+			_lastGizmoSpace = _pendingGizmoSpace;
+			_hasPendingGizmoState = false;
+		}
+
+		// ローカル変更(W/E/R/X キー・コンソール gizmo.space)の検出 → エディタへ送信。
+		// エディタから適用した値は上で _last* に記録済みなのでエコーしない。
+		const auto mode{ static_cast<uint8_t>(gizmo.Mode()) };
+		const auto space{ static_cast<uint8_t>(gizmo.Space()) };
+		if (mode != _lastGizmoMode || space != _lastGizmoSpace)
+		{
+			_lastGizmoMode = mode;
+			_lastGizmoSpace = space;
+			GizmoStateChangedMsg state{};
+			state.mode = mode;
+			state.space = space;
+			_link->Send(state);
+		}
+	}
+
 	void SceneSyncSubsystem::FollowSelection()
 	{
+		// 共有状態の同期は選択の有無に関係なく毎フレーム(このティックがギズモ Update の前で最適)。
+		SyncGizmoState();
+
 		// ギズモ⇔選択エンティティの連動(描画=ギズモ Update の前): 非ドラッグ中はエンティティへ追従
 		// (エディタ側の transform 編集にも追随)。対象が消えていたら隠す。
 		if (_gizmoTargetNative == 0)
@@ -364,8 +414,9 @@ namespace zen
 			const WorldTransform world{ CombineTransforms(gizmoWorld, entry.relativeToGizmo) };
 			const WorldTransform parentWorld{ ComputeWorldTransform(_world, entity->GetParent()) };
 			const WorldTransform local{ ToLocalTransform(parentWorld, world) };
+			// SetLocalTransform が MarkChanged する → binder の PreRender flush(次フレーム)が同期する
+			// (本 tick は PostRender=今フレームの描画発行後なので、直呼び時代も反映は次フレームだった)。
 			transform->SetLocalTransform(local.translation, local.rotation, local.scale);
-			_renderBinding.SyncEntity(*entity, EntityId{ entry.native });
 			if (sendLive)
 			{
 				SendGizmoTransform(entry.native, *transform, GizmoTransformPhase::Live);
@@ -464,11 +515,17 @@ namespace zen
 		{
 			return; // エディタ由来でない entity(スクリプト生成等)は書き戻し先が無い
 		}
-		_link->SendTransformChanged(
-			editorId,
-			phase,
-			transform.GetLocalTranslation(),
-			transform.GetLocalRotation(),
-			transform.GetLocalScale());
+		// TransformChangedMsg(宣言 = EditorLinkMessages.h)。値は **ローカル TRS**。
+		const Quaternion rotation{ transform.GetLocalRotation() };
+		TransformChangedMsg msg{};
+		msg.entityId = editorId;
+		msg.phase = static_cast<uint8_t>(phase);
+		msg.translation = transform.GetLocalTranslation();
+		msg.qx = rotation.GetX();
+		msg.qy = rotation.GetY();
+		msg.qz = rotation.GetZ();
+		msg.qw = rotation.GetW();
+		msg.scale = transform.GetLocalScale();
+		_link->Send(msg);
 	}
 }

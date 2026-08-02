@@ -22,14 +22,14 @@ namespace zen
 		// 種別(派生が上書き)。既定は Directional。
 		[[nodiscard]] virtual LightKind GetLightKind() const noexcept { return LightKind::Directional; }
 
-		void SetColor(const LinearColor& color) noexcept { _color = color; }
+		void SetColor(const LinearColor& color) noexcept { _color = color; MarkChanged(); }
 		[[nodiscard]] const LinearColor& GetColor() const noexcept { return _color; }
 
-		void SetIntensity(float intensity) noexcept { _intensity = intensity; }
+		void SetIntensity(float intensity) noexcept { _intensity = intensity; MarkChanged(); }
 		[[nodiscard]] float GetIntensity() const noexcept { return _intensity; }
 
 		// このライトが影を落とすか(オーサリング指定)。false のライトはシャドウ割当から外れる。
-		void SetCastShadows(bool castShadows) noexcept { _castShadows = castShadows; }
+		void SetCastShadows(bool castShadows) noexcept { _castShadows = castShadows; MarkChanged(); }
 		[[nodiscard]] bool GetCastShadows() const noexcept { return _castShadows; }
 
 	protected:

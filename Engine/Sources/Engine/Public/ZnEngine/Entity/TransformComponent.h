@@ -20,6 +20,7 @@ namespace zen
 			_translation = translation;
 			_rotation = rotation;
 			_scale = scale;
+			MarkChanged(); // 描画反映は binder の PreRender flush(子孫への伝播は SyncEntity の再帰が担保)
 		}
 
 		const Vector3f& GetLocalTranslation() const noexcept { return _translation; }

@@ -28,4 +28,7 @@
     <ProjectReference Include="..\ZenEditor.Texture\ZenEditor.Texture.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
 </Project>

@@ -2,11 +2,14 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Linq;
+using System.Text;
 using System.Threading;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Core.Services;
+using ZenEditor.Extensibility;
 using ZenEditor.Ipc;
 
 namespace ZenEditor.App.ViewModels
@@ -22,6 +25,7 @@ namespace ZenEditor.App.ViewModels
 
         private readonly ILogService _log;
         private readonly RuntimeChannel _channel;
+        private readonly IClipboardService _clipboard;
 
         public ObservableCollection<LogEntry> Entries { get; } = new();
 
@@ -62,25 +66,35 @@ namespace ZenEditor.App.ViewModels
         /// <summary>新規追加で(AutoScroll 時に)末尾へスクロールさせるための通知。View が購読する。</summary>
         public event Action? ScrollToEndRequested;
 
-        public LogPanelViewModel(ILogService log, RuntimeChannel channel)
+        public LogPanelViewModel(ILogService log, RuntimeChannel channel, IClipboardService clipboard)
         {
             _log = log;
             _channel = channel;
+            _clipboard = clipboard;
             Rebuild();
             _log.Added += OnAdded;
             _log.Cleared += OnCleared;
-            _channel.ConsoleCatalogReceived += OnConsoleCatalog;
+            _channel.On<ZenEditor.Generated.Cpp.ConsoleCatalogMsgReader>(OnConsoleCatalog);
         }
 
-        // 接続時に届くカタログで補完候補を差し替える(任意スレッド → UI スレッドへマーシャリング)。
-        private void OnConsoleCatalog(IReadOnlyList<ConsoleCommandInfo> commands) => Dispatcher.UIThread.Post(() =>
+        // 接続時に届くカタログで補完候補を差し替える(ソケット読みスレッド → UI スレッドへマーシャリング)。
+        private void OnConsoleCatalog(ZenEditor.Generated.Cpp.ConsoleCatalogMsgReader catalog)
         {
-            Commands.Clear();
-            foreach (ConsoleCommandInfo command in commands)
+            var commands = new List<ConsoleCommandInfo>(catalog.Entries.Length);
+            foreach (ZenEditor.Generated.Cpp.ConsoleCatalogEntryItem entry in catalog.Entries)
             {
-                Commands.Add(command);
+                commands.Add(new ConsoleCommandInfo(
+                    entry.Kind == 1, entry.ValueType, entry.Name, entry.Help, entry.Value));
             }
-        });
+            Dispatcher.UIThread.Post(() =>
+            {
+                Commands.Clear();
+                foreach (ConsoleCommandInfo command in commands)
+                {
+                    Commands.Add(command);
+                }
+            });
+        }
 
         // ===== MPSC バッチ反映 =====
         // 生産者(TCP 受信スレッド/エディタ内ログ)は lock-free キューへ積むだけで、UI スレッドへの
@@ -191,8 +205,44 @@ namespace ZenEditor.App.ViewModels
         [RelayCommand]
         private void Clear() => _log.Clear();
 
+        // ===== コピー(選択行 / 全行) =====
+
+        /// <summary>ログ行をテキスト化してクリップボードへ(選択順ではなく時刻順)。空なら何もしない。</summary>
+        public void CopyEntries(IEnumerable<LogEntry>? entries)
+        {
+            if (entries is null)
+            {
+                return;
+            }
+            var ordered = entries.OrderBy(entry => entry.Time).ToList();
+            if (ordered.Count == 0)
+            {
+                return;
+            }
+
+            var text = new StringBuilder();
+            foreach (LogEntry entry in ordered)
+            {
+                text.Append(entry.Time.ToString("HH:mm:ss.fff"));
+                text.Append(" [").Append(entry.Level).Append(']');
+                if (!string.IsNullOrEmpty(entry.Source))
+                {
+                    text.Append(" [").Append(entry.Source).Append(']');
+                }
+                if (!string.IsNullOrEmpty(entry.Category))
+                {
+                    text.Append(" [").Append(entry.Category).Append(']');
+                }
+                text.Append(' ').AppendLine(entry.Message);
+            }
+            _ = _clipboard.SetTextAsync(text.ToString());
+        }
+
+        /// <summary>表示中(フィルタ後)の全行をコピーする。</summary>
+        public void CopyAll() => CopyEntries(Entries);
+
         /// <summary>
-        /// 入力欄のコマンドをランタイムへ送って実行する(例: "r.DebugView 1")。
+        /// 入力欄のコマンドをランタイムへ送って実行する(例: "viewport.viewmode 2")。
         /// 実行結果はランタイムのログ転送で Output Log に戻ってくる。
         /// </summary>
         [RelayCommand]

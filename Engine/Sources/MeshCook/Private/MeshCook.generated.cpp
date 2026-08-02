@@ -4,6 +4,12 @@
 #include <cstddef> // offsetof(product レイアウト検証)
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnMeshCook/SkinnedMesh.h>
+#include <ZnCore/Math/Vector3.h>
+#include <type_traits>
+
+static_assert(sizeof(::zen::Vector3f) == 12, "Vector3f は wire 公認型: レイアウト変更不可");
+static_assert(alignof(::zen::Vector3f) == 4, "Vector3f は wire 公認型: レイアウト変更不可");
+static_assert(std::is_trivially_copyable_v<::zen::Vector3f>, "Vector3f は wire 公認型: トリビアル必須");
 
 static_assert(sizeof(::zen::StaticMeshSubMesh) == 12, "product layout drift: StaticMeshSubMesh");
 static_assert(alignof(::zen::StaticMeshSubMesh) == 4, "product layout drift: StaticMeshSubMesh");
@@ -35,12 +41,8 @@ static_assert(alignof(::zen::MeshProduct) == 4, "product layout drift: MeshProdu
 static_assert(offsetof(::zen::MeshProduct, vertexCount) == 0, "product layout drift: MeshProduct.vertexCount");
 static_assert(offsetof(::zen::MeshProduct, indexCount) == 4, "product layout drift: MeshProduct.indexCount");
 static_assert(offsetof(::zen::MeshProduct, vertexStride) == 8, "product layout drift: MeshProduct.vertexStride");
-static_assert(offsetof(::zen::MeshProduct, boundsMinX) == 12, "product layout drift: MeshProduct.boundsMinX");
-static_assert(offsetof(::zen::MeshProduct, boundsMinY) == 16, "product layout drift: MeshProduct.boundsMinY");
-static_assert(offsetof(::zen::MeshProduct, boundsMinZ) == 20, "product layout drift: MeshProduct.boundsMinZ");
-static_assert(offsetof(::zen::MeshProduct, boundsMaxX) == 24, "product layout drift: MeshProduct.boundsMaxX");
-static_assert(offsetof(::zen::MeshProduct, boundsMaxY) == 28, "product layout drift: MeshProduct.boundsMaxY");
-static_assert(offsetof(::zen::MeshProduct, boundsMaxZ) == 32, "product layout drift: MeshProduct.boundsMaxZ");
+static_assert(offsetof(::zen::MeshProduct, boundsMin) == 12, "product layout drift: MeshProduct.boundsMin");
+static_assert(offsetof(::zen::MeshProduct, boundsMax) == 24, "product layout drift: MeshProduct.boundsMax");
 static_assert(offsetof(::zen::MeshProduct, subMeshes) == 36, "product layout drift: MeshProduct.subMeshes");
 static_assert(offsetof(::zen::MeshProduct, meshletLods) == 44, "product layout drift: MeshProduct.meshletLods");
 static_assert(offsetof(::zen::MeshProduct, meshletCount) == 52, "product layout drift: MeshProduct.meshletCount");
@@ -90,12 +92,8 @@ static_assert(alignof(::zen::SkinnedMeshProduct) == 8, "product layout drift: Sk
 static_assert(offsetof(::zen::SkinnedMeshProduct, vertexCount) == 0, "product layout drift: SkinnedMeshProduct.vertexCount");
 static_assert(offsetof(::zen::SkinnedMeshProduct, indexCount) == 4, "product layout drift: SkinnedMeshProduct.indexCount");
 static_assert(offsetof(::zen::SkinnedMeshProduct, vertexStride) == 8, "product layout drift: SkinnedMeshProduct.vertexStride");
-static_assert(offsetof(::zen::SkinnedMeshProduct, boundsMinX) == 12, "product layout drift: SkinnedMeshProduct.boundsMinX");
-static_assert(offsetof(::zen::SkinnedMeshProduct, boundsMinY) == 16, "product layout drift: SkinnedMeshProduct.boundsMinY");
-static_assert(offsetof(::zen::SkinnedMeshProduct, boundsMinZ) == 20, "product layout drift: SkinnedMeshProduct.boundsMinZ");
-static_assert(offsetof(::zen::SkinnedMeshProduct, boundsMaxX) == 24, "product layout drift: SkinnedMeshProduct.boundsMaxX");
-static_assert(offsetof(::zen::SkinnedMeshProduct, boundsMaxY) == 28, "product layout drift: SkinnedMeshProduct.boundsMaxY");
-static_assert(offsetof(::zen::SkinnedMeshProduct, boundsMaxZ) == 32, "product layout drift: SkinnedMeshProduct.boundsMaxZ");
+static_assert(offsetof(::zen::SkinnedMeshProduct, boundsMin) == 12, "product layout drift: SkinnedMeshProduct.boundsMin");
+static_assert(offsetof(::zen::SkinnedMeshProduct, boundsMax) == 24, "product layout drift: SkinnedMeshProduct.boundsMax");
 static_assert(offsetof(::zen::SkinnedMeshProduct, subMeshes) == 36, "product layout drift: SkinnedMeshProduct.subMeshes");
 static_assert(offsetof(::zen::SkinnedMeshProduct, meshletLods) == 44, "product layout drift: SkinnedMeshProduct.meshletLods");
 static_assert(offsetof(::zen::SkinnedMeshProduct, meshletCount) == 52, "product layout drift: SkinnedMeshProduct.meshletCount");

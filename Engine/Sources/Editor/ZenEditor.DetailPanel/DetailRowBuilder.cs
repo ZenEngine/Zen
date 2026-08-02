@@ -94,6 +94,67 @@ namespace ZenEditor.DetailPanel
             return categories;
         }
 
+        /// <summary>
+        /// customization 適用済みレイアウト(<see cref="Customization.DetailLayout"/>)から組む。
+        /// カテゴリの Key は<b>内部名</b>・Header は表示名(改名しても展開状態が保たれる)。
+        /// プロパティのハンドルはレイアウトの共有表から引く(customization の GetProperty と同一インスタンス)。
+        /// customization が何も編集していなければ、既存オーバーロードと同一のツリーになる。
+        /// </summary>
+        public static List<DetailRow> Build(
+            DetailRowContext ctx, Customization.DetailLayout layout, string keyPrefix = "", int depth = 0)
+        {
+            var categories = new List<DetailRow>();
+            foreach (Customization.CategorySpec spec in layout.Categories)
+            {
+                var catRow = new DetailRow
+                {
+                    Kind = DetailRowKind.CategoryHeader,
+                    Depth = depth,
+                    Header = spec.DisplayName,
+                    IsExpandable = true,
+                    IsExpanded = spec.InitiallyExpanded,
+                    Key = keyPrefix + "#" + spec.Name, // 内部名(表示名の変更で展開状態を失わない)
+                };
+
+                foreach (Customization.LayoutItem item in spec.Items)
+                {
+                    if (item.Property is { } p)
+                    {
+                        // ハンドルはレイアウトの共有表から(Freeze 済みなので可視プロパティは必ず在る)。
+                        PropertyHandle handle = layout.GetHandle(p.Name)
+                            ?? throw new InvalidOperationException($"layout に '{p.Name}' のハンドルがありません。");
+                        PropertyValue? baseline = layout.Targets.Count == 1
+                            ? ctx.Baseline?.Invoke(layout.Targets[0], p)
+                            : null;
+                        catRow.Children.Add(BuildProperty(
+                            ctx, handle, depth: depth + 1, parentKey: catRow.Key, baseline: baseline));
+                    }
+                    else if (item.Custom is { } custom)
+                    {
+                        catRow.Children.Add(new DetailRow
+                        {
+                            Kind = DetailRowKind.Custom,
+                            Depth = depth + 1,
+                            Header = custom.Header,
+                            // "@custom:" 接頭辞はプロパティ名と衝突しない(展開キーの名前空間分離)。
+                            Key = catRow.Key + "/@custom:" + custom.Key,
+                            NameContent = custom.NameContent,
+                            Editor = custom.ValueContent, // 値列は既存の Editor スロットを流用
+                            WholeRowContent = custom.WholeRowContent,
+                            FilterText = custom.FilterText,
+                            Handle = custom.Handle,
+                        });
+                    }
+                }
+
+                if (catRow.Children.Count > 0)
+                {
+                    categories.Add(catRow);
+                }
+            }
+            return categories;
+        }
+
         private static DetailRow BuildProperty(
             DetailRowContext ctx, PropertyHandle handle, int depth, string parentKey, PropertyValue? baseline = null)
         {
@@ -129,7 +190,9 @@ namespace ZenEditor.DetailPanel
 
             if (!handle.ReadOnly)
             {
-                void Recompute() => row.IsModified = !PropertyValueComparer.Equal(handle.Get(), origin);
+                // 「いずれかの対象が基準と異なる」で判定する。Get()(先頭対象の代表値)との比較だと、
+                // 複数選択で 2 番目以降だけが変更されているとき変更マーク/Reset が出ない。
+                void Recompute() => row.IsModified = handle.AnyDiffersFrom(origin);
                 Recompute();
                 handle.Changed += Recompute;
 

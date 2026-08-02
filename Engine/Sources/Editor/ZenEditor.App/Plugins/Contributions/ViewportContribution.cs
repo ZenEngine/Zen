@@ -1,8 +1,10 @@
 using Avalonia.Threading;
+using ZenEditor.App.Config;
 using ZenEditor.App.Viewport;
 using ZenEditor.Core.Modules;
 using ZenEditor.Extensibility;
 using ZenEditor.Ipc;
+using ZenEditor.Settings;
 
 namespace ZenEditor.App.Plugins.Contributions
 {
@@ -14,19 +16,22 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly IMenuService _menus;
         private readonly ViewportService _viewport;
         private readonly RuntimeChannel _channel;
+        private readonly IConfigService _config;
 
         public ViewportContribution(
             ICommandRegistry commands,
             IKeymap keymap,
             IMenuService menus,
             ViewportService viewport,
-            RuntimeChannel channel)
+            RuntimeChannel channel,
+            IConfigService config)
         {
             _commands = commands;
             _keymap = keymap;
             _menus = menus;
             _viewport = viewport;
             _channel = channel;
+            _config = config;
         }
 
         public void Contribute()
@@ -34,8 +39,14 @@ namespace ZenEditor.App.Plugins.Contributions
             // ランタイムからのコマンド転送(Ctrl+Z 等)。埋め込みビューポートはキーボードフォーカスが
             // ランタイム側にあり、そのままではエディタのグローバルショートカットが効かないため、
             // ランタイムがコマンド id(例: "Undo.Undo")を送り返し、ここでレジストリ経由で起動する。
-            _channel.EditorCommandReceived += commandId =>
-                Dispatcher.UIThread.Post(() => _commands.TryInvoke(commandId, new CommandContext()));
+            _channel.On<ZenEditor.Generated.Cpp.EditorCommandMsgReader>(command =>
+            {
+                string commandId = command.CommandId;
+                if (commandId.Length > 0)
+                {
+                    Dispatcher.UIThread.Post(() => _commands.TryInvoke(commandId, new CommandContext()));
+                }
+            });
 
             _commands.Register(new CommandDescriptor
             {
@@ -75,13 +86,54 @@ namespace ZenEditor.App.Plugins.Contributions
                 },
             });
 
-            // 床グリッドの表示切替。真実はランタイム側の per-view 設定(viewport.grid は省略引数でトグル)。
+            // 床グリッドの表示切替。描画の真実はランタイムの per-view 設定(RenderViewSettings.showGrid)で、
+            // エディタは表示状態の複製(ViewportService.IsGridVisible)を持ち、常に明示値を送る。
+            // 状態は PerUser 設定(EditorGeneralConfig.ShowGrid)へ保存し、次回起動でも復元する。
+            EditorGeneralConfig general = _config.Load<EditorGeneralConfig>();
+            _viewport.InitializeGridVisible(general.ShowGrid);
+            _viewport.GridVisibilityChanged += () =>
+            {
+                EditorGeneralConfig saved = _config.Load<EditorGeneralConfig>();
+                saved.ShowGrid = _viewport.IsGridVisible;
+                _config.Save(saved);
+                _menus.Invalidate(); // メニューのチェック表示を更新(ツールバー側から切り替えた場合)
+            };
+
+            // ギズモ共有状態(GizmoStateMsg の双方向 LWW)。エディタ発の変更はサービスが送信し、
+            // ランタイム発(ビューポート内の W/E/R/X キー)はここで受けて複製へ適用する(再送なし)。
+            // 永続(EditorGeneralConfig.GizmoSpace)はどちら発でも GizmoSpaceChanged 経由で保存される。
+            _viewport.InitializeGizmoLocal(general.GizmoSpace == GizmoSpace.Local);
+            _channel.On<ZenEditor.Generated.Cpp.GizmoStateChangedMsgReader>(state =>
+                Dispatcher.UIThread.Post(() => _viewport.ApplyRemoteGizmoState(state.Mode, state.Space)));
+            _viewport.GizmoSpaceChanged += () =>
+            {
+                EditorGeneralConfig saved = _config.Load<EditorGeneralConfig>();
+                saved.GizmoSpace = _viewport.IsGizmoLocal ? GizmoSpace.Local : GizmoSpace.World;
+                _config.Save(saved);
+                _menus.Invalidate(); // メニューのチェック表示を更新(ツールバー/X キーから切り替えた場合)
+            };
+
+            // ランタイム接続時に現在の表示状態を再適用する(ランタイムは既定値で起動するため、
+            // 変更したまま再起動すると送り直さない限りエディタの表示とずれる)。
+            _channel.RuntimeConnected += () =>
+            {
+                _viewport.PushGridVisible();
+                _viewport.PushGizmoState();
+            };
+
             _commands.Register(new CommandDescriptor
             {
                 Id = "Viewport.ToggleGrid",
                 Title = "Show Grid",
                 Category = "Viewport",
-                Execute = ctx => { _ = _channel.SendConsoleCommandAsync("viewport.grid"); },
+                Execute = ctx => _viewport.ToggleGrid(),
+            });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Viewport.ToggleGizmoSpace",
+                Title = "Local Gizmo (X)", // X はビューポート内キー(ランタイム側で即時反映 → 状態が同期されてくる)
+                Category = "Viewport",
+                Execute = ctx => _viewport.ToggleGizmoSpace(),
             });
 
             _menus.Menu("MainMenu/Viewport").Label("Viewport")
@@ -89,7 +141,8 @@ namespace ZenEditor.App.Plugins.Contributions
                     .Add("Viewport.Launch")
                     .Add("Viewport.Stop")
                 .Section("Show")
-                    .Add("Viewport.ToggleGrid");
+                    .Add("Viewport.ToggleGrid", isChecked: _ => _viewport.IsGridVisible)
+                    .Add("Viewport.ToggleGizmoSpace", isChecked: _ => _viewport.IsGizmoLocal);
         }
     }
 }

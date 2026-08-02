@@ -59,7 +59,18 @@ namespace ZenEditor.Prefab
         [ZnProperty]
         public List<TargetPathRecord> RemovedEntities { get; set; } = new();
 
-        public AssetId Prefab => new(PrefabLow, PrefabHigh);
+        /// <summary>
+        /// 参照する Prefab の AssetRef 形(<see cref="PrefabLow"/>/<see cref="PrefabHigh"/> の鏡)。
+        /// 逆参照索引(<see cref="AssetReferenceScanner"/>)は wire 種別 AssetRef しか参照と見なさないため、
+        /// ここを [ZnProperty] にして拡張ブロブ内でも「レベル → Prefab」参照が索引に載るようにする
+        /// (真実は Low/High のまま。旧ファイルはこのフィールドが無いだけで、再保存時に付く)。
+        /// </summary>
+        [ZnProperty]
+        public AssetId Prefab
+        {
+            get => new(PrefabLow, PrefabHigh);
+            set { PrefabLow = value.Low; PrefabHigh = value.High; }
+        }
 
         public AnchorRef Parent => string.IsNullOrEmpty(ParentTargetPath)
             ? AnchorRef.ForPersisted(ParentEntityId)

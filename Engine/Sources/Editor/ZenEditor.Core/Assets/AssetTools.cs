@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using ZenEditor.Core;
 
@@ -13,6 +14,15 @@ namespace ZenEditor.Core.Assets
     {
         /// <summary>指定型(Asset 派生)の空アセットを登録ファクトリで作り、フォルダ(仮想)へ新規作成する。新パス or null。</summary>
         string? CreateAsset(SubclassOf<Asset> assetType, string targetFolderVirtual);
+
+        /// <summary>
+        /// 初期状態を与えて新規作成する(例: Material Instance の親参照)。<paramref name="configure"/> は
+        /// **最初の書き出しの前**に走る — 作成→ロード→編集→再保存の 2 手に分けると、その間に
+        /// 不完全なアセット(親なしインスタンス等)が索引と cook に見えてしまうため。
+        /// <paramref name="baseName"/> は拡張子なしのファイル名(null = "New" + 表示名)。
+        /// </summary>
+        string? CreateAsset(
+            SubclassOf<Asset> assetType, string targetFolderVirtual, string? baseName, Action<Asset>? configure);
 
         /// <summary>コンパイル時型指定の糖衣。<c>CreateAsset(SubclassOf&lt;Asset&gt;.Of&lt;T&gt;(), folder)</c> と同じ。</summary>
         string? CreateAsset<T>(string targetFolderVirtual) where T : Asset;
@@ -49,7 +59,11 @@ namespace ZenEditor.Core.Assets
             _types = types;
         }
 
-        public string? CreateAsset(SubclassOf<Asset> assetType, string targetFolderVirtual)
+        public string? CreateAsset(SubclassOf<Asset> assetType, string targetFolderVirtual) =>
+            CreateAsset(assetType, targetFolderVirtual, baseName: null, configure: null);
+
+        public string? CreateAsset(
+            SubclassOf<Asset> assetType, string targetFolderVirtual, string? baseName, Action<Asset>? configure)
         {
             if (assetType.Type is null
                 || !_types.TryGetType(assetType.Type, out AssetTypeDescriptor descriptor)
@@ -58,9 +72,10 @@ namespace ZenEditor.Core.Assets
                 return null;
             }
             Asset asset = descriptor.Factory.Create(descriptor.Factory.CreateDefaultOptions());
+            configure?.Invoke(asset); // 最初の書き出し前に初期状態を確定(不完全な中間状態を作らない)
             byte[] bytes = _serializer.Write(asset, AssetId.New(), editorMetadata: null);
             // 既定名は空白なし("New Level" ではなく "NewLevel")。ContentDatabase 側でも禁止文字は最終的に除去される。
-            string fileName = "New" + descriptor.DisplayName + AssetFile.Extension;
+            string fileName = (baseName ?? "New" + descriptor.DisplayName) + AssetFile.Extension;
             return _content.TryWriteAsset(targetFolderVirtual, fileName, bytes, out string newVirtual) ? newVirtual : null;
         }
 

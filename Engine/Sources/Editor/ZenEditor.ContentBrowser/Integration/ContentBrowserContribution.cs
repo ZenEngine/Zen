@@ -31,6 +31,7 @@ namespace ZenEditor.ContentBrowser.Integration
         private readonly IAssetTypeRegistry _typeRegistry;
         private readonly IAssetManager _assetManager;
         private readonly IContentMount _mount;
+        private readonly AssetDeleteGuard _deleteGuard;
 
         public ContentBrowserContribution(
             ICommandRegistry commands,
@@ -40,7 +41,8 @@ namespace ZenEditor.ContentBrowser.Integration
             FavoritesStore favorites,
             IAssetTypeRegistry typeRegistry,
             IAssetManager assetManager,
-            IContentMount mount)
+            IContentMount mount,
+            AssetDeleteGuard deleteGuard)
         {
             _commands = commands;
             _keymap = keymap;
@@ -50,6 +52,7 @@ namespace ZenEditor.ContentBrowser.Integration
             _typeRegistry = typeRegistry;
             _assetManager = assetManager;
             _mount = mount;
+            _deleteGuard = deleteGuard;
         }
 
         private static Window? Owner =>
@@ -129,14 +132,8 @@ namespace ZenEditor.ContentBrowser.Integration
                     DirectoryTreeViewModel t => t.CanDeleteSelected,
                     _ => false,
                 },
-                Execute = ctx =>
-                {
-                    switch (ctx.Source)
-                    {
-                        case AssetViewModel a: a.DeleteSelected(); break;
-                        case DirectoryTreeViewModel t: t.DeleteSelected(); break;
-                    }
-                },
+                // 被参照ガード付き(非同期)。ダイアログ中はモーダルなので fire-and-forget でよい。
+                Execute = ctx => _ = DeleteWithGuardAsync(ctx.Source),
             });
             _commands.Register(new CommandDescriptor
             {
@@ -257,6 +254,89 @@ namespace ZenEditor.ContentBrowser.Integration
                 .Section("Debug")
                     .Add("ContentBrowser.ForceCookDebug", isVisible: c => c.AnyAsset())
                     .Add("ContentBrowser.ShowHeaderJson", isVisible: c => c.AnyAsset());
+        }
+
+        // ===== 削除(被参照ガード) =====
+
+        /// <summary>
+        /// 削除の前に、対象(アセット / フォルダ配下)を<b>参照しているアセットが残っていないか</b>を索引に
+        /// 問い合わせる。参照が残っていれば確認ダイアログ(既定 = キャンセル)を出し、OK のときだけ強行する
+        /// (壊れた参照はリファレンスビューアで Missing として追える)。参照ゼロなら従来どおり即削除。
+        /// 判定はサービス(<see cref="AssetDeleteGuard"/>)、ここはダイアログとの橋のみ。
+        /// </summary>
+        private async Task DeleteWithGuardAsync(object? source)
+        {
+            // 対象の収集: グリッド = アセット + フォルダ / フォルダツリー = フォルダ(中身ごと)。
+            var assetIds = new List<AssetId>();
+            var folders = new List<string>();
+            switch (source)
+            {
+                case AssetViewModel grid:
+                    foreach (object o in grid.GetSelectedItems())
+                    {
+                        if (o is not AssetViewItem { IsPendingCreate: false } item)
+                        {
+                            continue; // 未確定の仮アイテムはディスクに無い(ガード不要)
+                        }
+                        if (item.IsFolder)
+                        {
+                            folders.Add(item.VirtualPath);
+                        }
+                        else if (item.AssetId.IsValid)
+                        {
+                            assetIds.Add(item.AssetId);
+                        }
+                    }
+                    break;
+                case DirectoryTreeViewModel tree:
+                    // ルート(Parent == null)は削除対象にならない(DeletableFolders と同じ規約)。
+                    folders.AddRange(tree.GetSelectedItems().OfType<TreeItem>()
+                        .Where(t => t.Parent != null)
+                        .Select(t => t.Path));
+                    break;
+                default:
+                    return;
+            }
+
+            AssetDeleteGuard.Result check;
+            try
+            {
+                check = await _deleteGuard.CheckAsync(assetIds, folders);
+            }
+            catch (Exception ex)
+            {
+                // 索引が読めない等でガードが失敗しても、削除機能そのものは殺さない(従来挙動へフォールバック)。
+                System.Diagnostics.Debug.WriteLine($"[ContentBrowser] Delete guard failed: {ex}");
+                check = AssetDeleteGuard.Result.None;
+            }
+
+            if (check.HasReferences
+                && !await ConfirmDialog.ShowAsync(
+                    Owner, "Delete Assets", BuildReferencedDeleteMessage(check), okLabel: "Delete"))
+            {
+                return;
+            }
+
+            switch (source)
+            {
+                case AssetViewModel grid: grid.DeleteSelected(); break;
+                case DirectoryTreeViewModel tree: tree.DeleteSelected(); break;
+            }
+        }
+
+        // 「N 件から参照されています + 参照元パスを数件列挙」のダイアログ本文。
+        private static string BuildReferencedDeleteMessage(AssetDeleteGuard.Result check)
+        {
+            const int MaxListed = 5;
+            IEnumerable<string> listed = check.ReferencerPaths.Take(MaxListed).Select(p => "  ・" + p);
+            string list = string.Join("\n", listed);
+            int rest = check.ReferencerPaths.Count - MaxListed;
+            if (rest > 0)
+            {
+                list += $"\n  ・…他 {rest} 件";
+            }
+            return $"このアセットは {check.ReferencerPaths.Count} 件から参照されています:\n{list}\n\n"
+                + "削除すると参照が壊れます。削除しますか?";
         }
 
         // 保存は非同期。コマンド実行は同期なので fire-and-forget し、失敗はログのみ(UI はブロックしない)。

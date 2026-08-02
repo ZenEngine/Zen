@@ -54,6 +54,27 @@ namespace zen
 		[[nodiscard]] bool IsRunning() const noexcept;
 
 		/**
+		* ゲームアセンブリのロード成功回数(0 = 未ロード)。ホットリロードが**実際に起きた**ことを
+		* 観測する窓。「スクリプトが動き続けている」だけでは、watcher が不発でも成立してしまうため、
+		* リロードの成否はこの世代番号で判定すること(壊れた DLL では増えない=現用が維持された証拠)。
+		*/
+		[[nodiscard]] int32_t GetAssemblyGeneration() const;
+
+		/**
+		* 固定ステップを 1 回スクリプトへ通知する(ネイティブのシミュレーション位相=物理が 1 ステップごとに呼ぶ)。
+		* `world` がアクティブでなければ何もしない(PIE 中の EditorWorld からの呼び出しを弾く)。
+		* これを使う側は必ず SetFixedStepExternallyDriven(true) を立てること。刻みが 2 本あると、
+		* ヒッチのたびに「スクリプトの FixedStep 回数」と「物理ステップ回数」が独立にズレる。
+		*/
+		void FixedStep(const World& world, float deltaSeconds);
+
+		/**
+		* 固定ステップの駆動元。true = 上の FixedStep() だけで進む(ネイティブのシミュレーションが刻む)。
+		* false(既定)= スクリプトホスト自前のアキュムレータ(物理を持たない世界・ヘッドレステスト)。
+		*/
+		void SetFixedStepExternallyDriven(bool driven);
+
+		/**
 		* SceneSync からの結線口(World へ添付する ScriptComponentSink 実装)を作る。
 		* 合成ルートが `world.Subsystems().RegisterInstance<ScriptComponentSink>(...)` に渡す。
 		* sink は本ホストへ転送するだけ(ホストより先に detach すること)。
@@ -61,8 +82,9 @@ namespace zen
 		[[nodiscard]] std::unique_ptr<ScriptComponentSink> CreateSink();
 
 		/**
-		* スクリプトがエンティティ(transform 等)を書き換えた時のフック。合成ルートが描画 push
-		* (RenderSceneBinder::SyncEntity)を結線する(Scripting は Renderer 層を知らない)。
+		* スクリプトがエンティティ(transform 等)を書き換えた時の汎用フック(任意)。描画反映は
+		* 各書き込み経路(セッター/ComponentFieldAccess/World::SetParent)の MarkChanged →
+		* RenderSceneBinder の PreRender flush が自動で行うため、描画用途の結線は不要になった。
 		*/
 		void SetEntityMutatedCallback(InplaceFunction<void(EntityId)> callback);
 

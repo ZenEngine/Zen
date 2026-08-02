@@ -41,7 +41,7 @@ namespace zen
 		[[nodiscard]] uint32_t TypeId() const noexcept override { return kTypeId; }
 
 		/** cooked `.znasset`(`TextureProduct` blob)を CPU ピクセルへ直読み復号する(device 非依存)。 */
-		ZNENGINE_API bool Serialize(const ResourceLoadContext& ctx) override;
+		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;
 
 		//--- residency: ピクセルが CPU bulk(GPU upload 後は Evict でき、ChunkRef から再取得できる)。
 		[[nodiscard]] bool SupportsBulkEviction() const override { return true; }

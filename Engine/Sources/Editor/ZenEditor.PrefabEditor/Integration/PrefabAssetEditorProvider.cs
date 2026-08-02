@@ -15,14 +15,23 @@ namespace ZenEditor.PrefabEditor.Integration
     {
         private readonly IAssetManager _assets;
         private readonly EntityFactory _entities;
-        private readonly AssetReferencePropertyEditor? _assetEditor;
+        private readonly AssetReferencePropertyEditor _assetEditor; // 必須(DI singleton。野良 new 禁止)
+        private readonly ZenEditor.RuntimePreview.AssetPreviewService? _preview;
+        private readonly ZenEditor.Extensibility.IClipboardService? _clipboard;
+        private readonly ZenEditor.Core.Services.ILogService? _log;
 
         public PrefabAssetEditorProvider(
-            IAssetManager assets, EntityFactory entities, AssetReferencePropertyEditor? assetEditor = null)
+            IAssetManager assets, EntityFactory entities, AssetReferencePropertyEditor assetEditor,
+            ZenEditor.RuntimePreview.AssetPreviewService? preview = null,
+            ZenEditor.Extensibility.IClipboardService? clipboard = null,
+            ZenEditor.Core.Services.ILogService? log = null)
         {
             _assets = assets;
             _entities = entities;
             _assetEditor = assetEditor;
+            _preview = preview;
+            _clipboard = clipboard;
+            _log = log;
         }
 
         public Type AssetType => typeof(Prefab.PrefabAsset);
@@ -38,7 +47,8 @@ namespace ZenEditor.PrefabEditor.Integration
 
             Window? owner =
                 (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
-            PrefabEditorLauncher.OpenAsset(owner, request.VirtualPath, prefab, _entities, _assets, _assetEditor);
+            PrefabEditorLauncher.OpenAsset(owner, request.VirtualPath, prefab, _entities, _assetEditor, _assets,
+                request.AssetId, _preview, _clipboard, _log);
         }
     }
 }

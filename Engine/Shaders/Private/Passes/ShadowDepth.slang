@@ -1,7 +1,10 @@
 // CSM のシャドウ深度パス(depth-only)。G-Buffer 用に収集した DrawPacket を PSO と
 // per-view 定数(b1 = カスケードのライト viewProj)だけ差し替えて再実行する。
 // そのため push 定数(b0)は MeshGBuffer の MeshPushConstants と**フィールド単位で完全一致**させること
-// (packet の push 定数バイト列をそのまま流用する)。マテリアルは読まない(不透明のみ。アルファテストは将来)。
+// (packet の push 定数バイト列をそのまま流用する)。マテリアルは読まない(不透明用)。
+// Masked マテリアルはこの共通 PSO ではなく、cook 産のマスク discard 入り depth PS
+// (MeshMaterialShadowPixelStage<GeneratedMaterial>)を per-draw PSO として使う(MeshFeature が
+// packet に shadowPipeline を載せ、パス側 ExecuteShadowPackets が共通 PSO への復帰を行う)。
 //
 // 深度は**標準 Z(近=0/far=1)**: ortho は深度が線形で reverse-Z の精度優位が無く、
 // バイアス符号を一般的な正の規約に保てる。パンケーキングは PSO 側 depthClipEnable=false で行う。

@@ -418,10 +418,9 @@ namespace zen
 					{
 						commandContext.SetPipeline(pipeline);
 						commandContext.SetViewConstants(device->GetGpuAddress(fitBuffer, cascade * 256ull));
-						for (const DrawPacket& packet : passData.packets)
-						{
-							packet.Execute(commandContext);
-						}
+						// Masked packet は自前 PSO(マスク discard 入り depth)を尊重し、洗い済み packet の
+						// 前に共通 PSO へ復帰させる。b1 は root CBV = PSO 差し替えを跨いで保持される。
+						ExecuteShadowPackets(commandContext, pipeline, passData.packets, ShadowPacketMode::HonorMasked);
 						if (meshletShadow != nullptr)
 						{
 							// viewProj 引数は未使用(MS は cascadeFitSrv からフィット行列を読む)。
@@ -527,12 +526,11 @@ namespace zen
 					cascadeViewProj = output.cascades[cascade].viewProj](
 					const RenderGraphRegistry& registry, const ShadowPassData& passData, rhi::CommandContext& commandContext)
 				{
-					commandContext.SetPipeline(pipeline);                    // depth-only PSO(全 packet 共通)
+					commandContext.SetPipeline(pipeline);                    // depth-only PSO(洗い済み packet 共通)
 					commandContext.SetViewConstants(cascadeViewConstants);   // b1 = このカスケードのライト viewProj
-					for (const DrawPacket& packet : passData.packets)
-					{
-						packet.Execute(commandContext); // pipeline/viewConstants はクリア済み=上の設定が生きる
-					}
+					// Masked packet は自前 PSO(マスク discard 入り depth)を尊重し、洗い済み packet の
+					// 前に共通 PSO へ復帰させる。
+					ExecuteShadowPackets(commandContext, pipeline, passData.packets, ShadowPacketMode::HonorMasked);
 					// メッシュレット GPU 駆動の追記(同一パス内 = Load/Store 往復なし。深度 Less で正しく合成)。
 					if (meshletShadow != nullptr)
 					{

@@ -31,7 +31,7 @@ namespace ZenEditor.App
             switch (message)
             {
                 case BeginLoadLevel m:
-                    _ = _channel.SendSceneBeginLoadAsync(m.Level.Low, m.Level.High);
+                    _ = _channel.SendSceneBeginLoadAsync(m.Level);
                     break;
                 case EndLoadLevel:
                     _ = _channel.SendSceneEndLoadAsync();
@@ -55,7 +55,7 @@ namespace ZenEditor.App
                     _ = _channel.SendSceneDetachComponentAsync(m.Id.Value, m.ComponentTypeName);
                     break;
                 case RegisterAssetPathMsg m:
-                    _ = _channel.SendSceneRegisterAssetPathAsync(m.Asset.Low, m.Asset.High, m.AbsolutePath);
+                    _ = _channel.SendSceneRegisterAssetPathAsync(m.Asset, m.AbsolutePath);
                     break;
                 default:
                     throw new NotSupportedException($"Unknown sync message: {message.GetType().Name}");

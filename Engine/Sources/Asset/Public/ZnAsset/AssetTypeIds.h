@@ -16,6 +16,10 @@ namespace zen
 	inline constexpr uint32_t kSkeletonAssetTypeId{ 0x4C454B53u };    // on-disk LE bytes "SKEL"
 	inline constexpr uint32_t kAnimClipAssetTypeId{ 0x4D494E41u };    // on-disk LE bytes "ANIM"
 	inline constexpr uint32_t kMaterialAssetTypeId{ 0x4D41544Cu };    // on-disk LE bytes "LTAM"('MATL' の u32)
+	// マテリアルインスタンス。**ソース側だけの型**で、ランタイムがこの ID を読むことはない —
+	// cook 産物は親と同じ 'MATL'(自己完結: 親の DXIL を同梱し sourceHash も親と同一なので PSO は共有される)。
+	// ここに置くのは ID の重複予約を防ぐため(型 ID の単一真実)。
+	inline constexpr uint32_t kMaterialInstanceAssetTypeId{ 0x4D415449u }; // on-disk LE bytes "ITAM"('MATI' の u32)
 	inline constexpr uint32_t kPrefabAssetTypeId{ 0x50524642u };      // on-disk LE bytes "BFRP"('PRFB' の u32)
 	inline constexpr uint32_t kUiLayoutAssetTypeId{ 0x55494C59u };    // on-disk LE bytes "YLIU"('UILY' の u32)
 }

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 
@@ -17,7 +18,9 @@ namespace ZenManaged;
 /// - インスタンス表はエンティティハンドル(u64)キー。型未解決の attach は記録だけ残し、
 ///   アセンブリの(再)ロード時に解決を試みる(スクリプトのビルドが後から来ても直る)。
 /// - **ホットリロード**: Game.dll を file watch し、変化したらフレーム境界(Update 冒頭)で
-///   全ゲームスクリプトを detach → ALC unload → 新アセンブリ load → 記録(fields blob)から再生成。
+///   候補 ALC へ load + 型登録まで検証 → **通ったときだけ** 旧を detach → 旧 ALC unload → 交換 →
+///   記録(fields blob)から再生成。検証で落ちた場合は現用のスクリプトがそのまま動き続ける
+///   (ビルドを1回壊しただけで動作中のスクリプトを巻き添えにしない)。
 ///   プロパティの真実は最後に受信した ZTBS blob(エディタ/レベルが正)なので状態は blob 起点で戻る。
 /// - 全 API はゲームスレッドから呼ばれる(watcher イベントだけ別スレッド=タイムスタンプ書きのみ)。
 /// </summary>
@@ -66,6 +69,16 @@ public static class ScriptHost
     private static long _reloadRequestedAtMs = -1; // watcher スレッドが書く(volatile 相当の単一 long)
     private const long ReloadDebounceMs = 300;     // dotnet build の書き込み完了を待つ
 
+    // ロード成功のたびに増える世代番号。エディタ/テストが「実際にリロードが起きたか」を観測する唯一の手段
+    // (「リロード後も動いている」だけでは、watcher が一度も発火しなくても成立してしまう)。
+    private static int _assemblyGeneration;
+
+    // 旧 ALC の回収確認(フレーム分散)。UnloadGameContext が仕掛け、PumpUnloadCheck が刈る。
+    private static WeakReference? _pendingUnloadCheck;
+    private static int _pendingUnloadPolls;
+    private const int UnloadPollIntervalFrames = 8; // 確認の間隔(フル GC の頻度を抑える)
+    private const int MaxUnloadPolls = 8;           // これを超えても生きていればリーク疑いとして警告
+
     // play mode(edit=OnUpdate/Fixed/Late 停止・attach/プロパティ適用は生きる=Inspector は動く)。
     // 既定は play(スタンドアロン起動)。エディタは接続後 script.stop で edit mode に落とす。
     private static bool _playing = true;
@@ -73,9 +86,13 @@ public static class ScriptHost
     // per-script の Tracy/PIX ゾーンを張るか(C++ 側のコンパイル時定数。Boot で 1 回取得)。
     // false のとき境界呼び出し自体を省く=プロファイラ無効ビルドのコストゼロ。
     private static bool _profileZones;
-    private const float FixedDeltaSeconds = 1.0f / 60.0f;
-    private const int MaxFixedStepsPerFrame = 4; // 重いフレーム後のスパイラル防止(残りは切り捨て)
+    // 固定ステップ。既定はホスト自前のアキュムレータだが、ネイティブのシミュレーション位相(物理)が
+    // 繋がった世界では駆動元をそちらへ移す(SetFixedStepDrivenExport)。刻みが 2 本あると
+    // 「C# の FixedStep 回数」と「物理ステップ回数」がヒッチのたびに独立にズレるため。
+    private const float FixedDeltaSeconds = 1.0f / 60.0f; // 自前駆動時の刻み(外部駆動時は呼び出し側の dt)
+    private const int MaxFixedStepsPerFrame = 4;          // 重いフレーム後のスパイラル防止(残りは切り捨て)
     private static float _fixedAccumulator;
+    private static bool _fixedStepExternallyDriven;
 
     // ===== ブート(C++ から UNMANAGEDCALLERSONLY_METHOD で解決される入口) =====
 
@@ -110,6 +127,9 @@ public static class ScriptHost
             table->AttachGameInstances = &AttachGameInstancesExport;
             table->DetachGameInstances = &DetachGameInstancesExport;
             table->RestoreEditorInstances = &RestoreEditorInstancesExport;
+            table->GetAssemblyGeneration = &GetAssemblyGenerationExport;
+            table->FixedStep = &FixedStepExport;
+            table->SetFixedStepDriven = &SetFixedStepDrivenExport;
 
             _profileZones = Native.Api.IsProfilerActive != null && Native.Api.IsProfilerActive() != 0;
             ZnTaskScheduler.ProfileZones = _profileZones;
@@ -148,6 +168,7 @@ public static class ScriptHost
             Input.BeginFrame(context);
 
             PumpReload();
+            PumpUnloadCheck(); // 旧 ALC の回収確認(リロード直後の数フレームだけ働く)
             ZLoadRequest.PumpPending(); // アセットロードの完了発火(edit 中も動く=Inspector 起点のロード)
 
             if (!_playing)
@@ -160,20 +181,23 @@ public static class ScriptHost
             // スクリプトディスパッチ前・play 中のみ」。
             ZnTaskScheduler.Pump(ZnTaskPhase.Update, context->DeltaSeconds);
 
-            // 固定ステップ(Update 位相より先。重いフレームでも最大 N 回=スパイラル防止)。
-            _fixedAccumulator += context->DeltaSeconds;
-            int steps = 0;
-            var fixedContext = new TickContext { DeltaSeconds = FixedDeltaSeconds, FrameNumber = context->FrameNumber };
-            while (_fixedAccumulator >= FixedDeltaSeconds && steps < MaxFixedStepsPerFrame)
+            // 固定ステップ。ネイティブのシミュレーション位相(物理)が繋がっている世界では、そちらの
+            // アキュムレータ 1 本が刻む(FixedStepExport が 1 ステップずつ呼ばれる)ので、ここでは回さない。
+            // 独自に回すと「C# の FixedStep 回数」と「物理ステップ回数」が独立にズレる。
+            if (!_fixedStepExternallyDriven)
             {
-                _fixedAccumulator -= FixedDeltaSeconds;
-                ZnTaskScheduler.Pump(ZnTaskPhase.FixedStep, FixedDeltaSeconds); // NextFixedStep=各ステップ冒頭
-                DispatchPhase(UpdatePhase.FixedStep, fixedContext, "fixed-update");
-                steps++;
-            }
-            if (steps == MaxFixedStepsPerFrame)
-            {
-                _fixedAccumulator = 0.0f;
+                _fixedAccumulator += context->DeltaSeconds;
+                int steps = 0;
+                while (_fixedAccumulator >= FixedDeltaSeconds && steps < MaxFixedStepsPerFrame)
+                {
+                    _fixedAccumulator -= FixedDeltaSeconds;
+                    RunFixedStep(FixedDeltaSeconds, context->FrameNumber);
+                    steps++;
+                }
+                if (steps == MaxFixedStepsPerFrame)
+                {
+                    _fixedAccumulator = 0.0f; // ヒッチで積み過ぎた残りは捨てる(spiral of death 防止)
+                }
             }
 
             DispatchPhase(
@@ -185,6 +209,46 @@ public static class ScriptHost
         {
             Native.LogError($"Script update failed: {e}");
         }
+    }
+
+    /// <summary>
+    /// 固定ステップを 1 回進める。ネイティブのシミュレーション位相(物理)が 1 ステップごとに呼ぶ入口で、
+    /// <paramref name="deltaSeconds"/> はそのシミュレーションの固定 dt(= 刻み幅の真実はネイティブ側)。
+    /// </summary>
+    [UnmanagedCallersOnly]
+    private static void FixedStepExport(float deltaSeconds)
+    {
+        try
+        {
+            if (_playing)
+            {
+                RunFixedStep(deltaSeconds, ZTime.FrameNumber);
+            }
+        }
+        catch (Exception e)
+        {
+            Native.LogError($"Script fixed step failed: {e}");
+        }
+    }
+
+    /// <summary>
+    /// 固定ステップの駆動元を切り替える。1 = ネイティブのシミュレーション位相が刻む(FixedStepExport)。
+    /// 0 = ホスト自前のアキュムレータ(物理を持たない世界・ヘッドレステスト)。
+    /// </summary>
+    [UnmanagedCallersOnly]
+    private static void SetFixedStepDrivenExport(int driven)
+    {
+        _fixedStepExternallyDriven = driven != 0;
+        _fixedAccumulator = 0.0f; // 駆動元の切替でため込みを持ち越さない
+    }
+
+    private static void RunFixedStep(float deltaSeconds, ulong frameNumber)
+    {
+        ZnTaskScheduler.Pump(ZnTaskPhase.FixedStep, deltaSeconds); // NextFixedStep=各ステップ冒頭
+        DispatchPhase(
+            UpdatePhase.FixedStep,
+            new TickContext { DeltaSeconds = deltaSeconds, FrameNumber = frameNumber },
+            "fixed-update");
     }
 
     [UnmanagedCallersOnly]
@@ -406,6 +470,10 @@ public static class ScriptHost
         catch { return 0; }
     }
 
+    /// <summary>ゲームアセンブリのロード成功回数(0 = 未ロード)。リロードが実際に起きたかの観測点。</summary>
+    [UnmanagedCallersOnly]
+    private static int GetAssemblyGenerationExport() => _assemblyGeneration;
+
     [UnmanagedCallersOnly]
     private static unsafe int LoadGameAssemblyExport(byte* path)
     {
@@ -520,7 +588,7 @@ public static class ScriptHost
             _gameTypes.Clear();
             _gameAssemblyPath = null;
             ZnTaskScheduler.CancelAll(); // owner なしの継続も含めて畳む(再初期化に持ち越さない)
-            UnloadGameContext(); // 同一プロセスでの再初期化(テスト等)に旧アセンブリ/static 状態を持ち越さない
+            UnloadGameContext(synchronous: true); // 同一プロセスでの再初期化(テスト等)に旧アセンブリ/static 状態を持ち越さない
         }
         catch (Exception e)
         {
@@ -534,18 +602,20 @@ public static class ScriptHost
     /// ゲームアセンブリのスクリプト型登録。正規=生成コード(well-known 型 1 点だけの reflection 呼び出し。
     /// AOT プレイヤーはゲームコードを静的リンクするのでこの lookup 自体が直呼びに置き換わる)。
     /// generator 未適用のアセンブリは reflection スキャンへフォールバック(警告=NativeAOT 非互換)。
+    /// 現用状態(_gameTypes)には触らず新しい表を返す = Prepare 段での検証に使える(例外は呼び出し側が捕る)。
     /// </summary>
-    private static void RegisterGameDescriptors(Assembly assembly)
+    private static Dictionary<string, ComponentDescriptor> CollectGameDescriptors(Assembly assembly)
     {
+        var types = new Dictionary<string, ComponentDescriptor>();
         if (assembly.GetType("ZenManaged.Generated.ComponentRegistration") is { } registration
             && registration.GetMethod("CreateDescriptors", BindingFlags.Public | BindingFlags.Static) is { } factory
             && factory.Invoke(null, null) is ComponentDescriptor[] descriptors)
         {
             foreach (ComponentDescriptor descriptor in descriptors)
             {
-                _gameTypes[descriptor.TypeName] = descriptor;
+                types[descriptor.TypeName] = descriptor;
             }
-            return;
+            return types;
         }
         Native.LogWarning(
             "ComponentRegistration(生成コード)が見つかりません。reflection フォールバックで登録します"
@@ -555,9 +625,10 @@ public static class ScriptHost
             if (!type.IsAbstract && type.IsPublic && typeof(Component).IsAssignableFrom(type)
                 && type.GetCustomAttribute<ComponentAttribute>() != null && type.FullName != null)
             {
-                _gameTypes[type.FullName] = ReflectionScriptSupport.CreateDescriptor(type);
+                types[type.FullName] = ReflectionScriptSupport.CreateDescriptor(type);
             }
         }
+        return types;
     }
 
     private static ComponentDescriptor? ResolveDescriptor(string typeName)
@@ -844,7 +915,11 @@ public static class ScriptHost
         Directory.CreateDirectory(directory);
         if (File.Exists(_gameAssemblyPath))
         {
-            if (!LoadGameAssemblyIntoNewContext())
+            if (PrepareGameAssembly() is { } prepared)
+            {
+                CommitPreparedAssembly(prepared);
+            }
+            else
             {
                 Native.LogWarning($"ゲームアセンブリの初回ロードに失敗(次のビルドで再試行します): {_gameAssemblyPath}");
             }
@@ -857,12 +932,53 @@ public static class ScriptHost
         return true;
     }
 
-    private static bool LoadGameAssemblyIntoNewContext()
+    /// <summary>
+    /// 検証まで済んだ「交換候補」のアセンブリ。Prepare が組み立て、Commit が現用と差し替える。
+    /// これを挟むことで、壊れた DLL・依存欠落・生成登録コードの例外は Prepare 段で落ち、
+    /// 現用の ALC とインスタンスに一切触れないまま中止できる(= リロードが原子的になる)。
+    /// </summary>
+    private sealed class PreparedAssembly
     {
+        public required AssemblyLoadContext Context;
+        public required Dictionary<string, ComponentDescriptor> Types;
+    }
+
+    /// <summary>
+    /// 候補 ALC へ新アセンブリをロードし、スクリプト型の登録まで通るか検証する。現用状態は変更しない。
+    /// 失敗時は候補 ALC を unload して null を返す(呼び出し側はそのまま現用を使い続けられる)。
+    /// </summary>
+    private static PreparedAssembly? PrepareGameAssembly()
+    {
+        AssemblyLoadContext? candidate = null;
+        try
+        {
+            candidate = LoadGameAssemblyIntoCandidateContext(out Assembly? assembly);
+            if (candidate == null || assembly == null)
+            {
+                return null;
+            }
+            // 型登録(生成コードの CreateDescriptors 実行 or reflection 走査)は、壊れた DLL /
+            // 依存欠落が最も現れる場所。ここを Commit の前に通すのが検証の要。
+            return new PreparedAssembly { Context = candidate, Types = CollectGameDescriptors(assembly) };
+        }
+        catch (Exception e)
+        {
+            Native.LogError($"新しいゲームアセンブリの検証に失敗しました: {e}");
+            // 候補 ALC は誰にも公開していないので、ここで捨てれば痕跡は残らない。
+            try { candidate?.Unload(); }
+            catch (Exception unloadError) { Native.LogWarning($"候補 ALC の unload に失敗: {unloadError.Message}"); }
+            return null;
+        }
+    }
+
+    /// <summary>候補 ALC を作って新アセンブリをロードする(型登録はまだ行わない)。</summary>
+    private static AssemblyLoadContext? LoadGameAssemblyIntoCandidateContext(out Assembly? loaded)
+    {
+        loaded = null;
         if (_gameAssemblyPath == null || !File.Exists(_gameAssemblyPath))
         {
             Native.LogWarning($"ゲームアセンブリが見つかりません: {_gameAssemblyPath}");
-            return false;
+            return null;
         }
 
         // ファイルをロックしないよう bytes 経由でロードする(dotnet build がその場で上書きできる=リロードの前提)。
@@ -899,19 +1015,49 @@ public static class ScriptHost
             using var stream = new MemoryStream(File.ReadAllBytes(dependencyPath));
             return loadContext.LoadFromStream(stream);
         };
-        Assembly assembly;
         using (var assemblyStream = new MemoryStream(assemblyBytes))
         {
-            assembly = pdbBytes != null
+            loaded = pdbBytes != null
                 ? context.LoadFromStream(assemblyStream, new MemoryStream(pdbBytes))
                 : context.LoadFromStream(assemblyStream);
         }
+        return context;
+    }
 
-        _gameContext = context;
+    /// <summary>
+    /// 検証済みの候補を現用と差し替える。ここから先は失敗しない前提の操作だけを並べる
+    /// (旧インスタンスの detach → 旧 ALC の unload → 交換 → 記録からの再生成)。
+    /// </summary>
+    private static void CommitPreparedAssembly(PreparedAssembly prepared)
+    {
+        if (_gameContext != null)
+        {
+            // 1) 全ゲームスクリプトを detach(記録=fields blob は残す。状態は blob 起点で戻る)。
+            foreach (List<ScriptRecord> records in _instances.Values)
+            {
+                foreach (ScriptRecord record in records)
+                {
+                    if (record.Instance != null && _gameTypes.ContainsKey(record.TypeName))
+                    {
+                        SafeDetach(record);
+                    }
+                }
+            }
+            // 2) 旧 ALC を unload(ゲームスクリプトへの参照は 1 で全て手放している=延命リークさせない)。
+            _gameTypes.Clear();
+            UnloadGameContext();
+        }
+
+        // 3) 交換。以後 ResolveDescriptor は新しい型を返す。
+        _gameContext = prepared.Context;
         _gameTypes.Clear();
-        RegisterGameDescriptors(assembly);
+        foreach (KeyValuePair<string, ComponentDescriptor> entry in prepared.Types)
+        {
+            _gameTypes[entry.Key] = entry.Value;
+        }
+        _assemblyGeneration++;
 
-        // 未解決の記録(アセンブリ後着/リロード)を解決する。
+        // 4) 未解決の記録(アセンブリ後着/リロード)を解決する。
         int resolved = 0;
         foreach (List<ScriptRecord> records in _instances.Values)
         {
@@ -925,9 +1071,8 @@ public static class ScriptHost
             }
         }
         Native.LogInfo($"ゲームアセンブリをロードしました: {Path.GetFileName(_gameAssemblyPath)}"
-            + $"(スクリプト型 {_gameTypes.Count} 件、インスタンス解決 {resolved} 件)");
+            + $"(世代 {_assemblyGeneration}、スクリプト型 {_gameTypes.Count} 件、インスタンス解決 {resolved} 件)");
         WriteEditorSchema(); // (再)ロードのたびに schema を更新=エディタが watch してライブ反映する
-        return true;
     }
 
     /// <summary>
@@ -1003,56 +1148,139 @@ public static class ScriptHost
         }
     }
 
+    /// <summary>
+    /// ホットリロード。**新アセンブリの検証が通ってから**現用を捨てる(トランザクショナル)。
+    /// 壊れた DLL / 依存欠落 / 登録コードの例外では現用のスクリプトが動き続け、次のビルドで再試行できる。
+    /// 逆順(先に unload)にすると、ビルドを1回壊しただけで動いていたスクリプトまで巻き添えで止まる。
+    /// </summary>
     private static void ReloadGameAssembly()
     {
-        // 初回(未ロードで watch だけ張っていた=ビルド後着)は detach/unload をスキップして直接ロードする。
-        if (_gameContext != null)
+        bool reload = _gameContext != null; // false = 初回(watch だけ張っていた=ビルド後着)
+        if (reload)
         {
             Native.LogInfo("スクリプトのホットリロードを開始します…");
-
-            // 1) 全ゲームスクリプトを detach(記録=fields blob は残す。状態は blob 起点で戻る)。
-            foreach (List<ScriptRecord> records in _instances.Values)
-            {
-                foreach (ScriptRecord record in records)
-                {
-                    if (record.Instance != null && _gameTypes.ContainsKey(record.TypeName))
-                    {
-                        SafeDetach(record);
-                    }
-                }
-            }
-
-            // 2) 旧 ALC を unload(ゲームスクリプトへの参照は 1 で全て手放している=延命リークさせない)。
-            _gameTypes.Clear();
-            UnloadGameContext();
         }
 
-        // 3) 新アセンブリをロードし、記録から再生成(TryInstantiate が OnAttach まで行う)。
-        if (LoadGameAssemblyIntoNewContext())
+        // 1) 候補 ALC へロード + 型登録まで検証(現用には触らない)。
+        PreparedAssembly? prepared = PrepareGameAssembly();
+        if (prepared == null)
+        {
+            Native.LogError(reload
+                ? "ホットリロードを中止しました(実行中のスクリプトはそのまま動き続けます)"
+                : "ゲームアセンブリのロードに失敗しました");
+            return;
+        }
+
+        // 2) 検証が通ったのでフレーム境界(Update 冒頭)で交換する。
+        CommitPreparedAssembly(prepared);
+        if (reload)
         {
             Native.LogInfo("スクリプトのホットリロードが完了しました");
         }
     }
 
-    /// <summary>collectible ALC を unload し、延命(参照リーク)を検出ログする。reload と shutdown の共通経路。</summary>
-    private static void UnloadGameContext()
+    /// <summary>
+    /// collectible ALC を unload する。reload と shutdown の共通経路。
+    ///
+    /// <para><paramref name="synchronous"/>=false(リロード)では回収の確認をフレームへ分散する
+    /// (<see cref="PumpUnloadCheck"/>)。ALC の unload は協調的で、Unload() から戻った時点で未完了なのは
+    /// 正常だからで、その場でフル GC を連打しても「リロードフレームが大きく停止する」だけになる。
+    /// shutdown では以後フレームが来ないので同期的に確認する。</para>
+    /// </summary>
+    private static void UnloadGameContext(bool synchronous = false)
     {
         if (_gameContext == null)
         {
             return;
         }
-        var oldContext = new WeakReference(_gameContext);
-        _gameContext.Unload();
-        _gameContext = null;
-        for (int i = 0; oldContext.IsAlive && i < 8; i++)
+        // 直前の確認がまだ終わっていないなら、ここで決着を付けてから引き継ぐ。黙って捨てると
+        // 「短い間隔で 2 回リロード」「リロード直後に shutdown」でリークを取りこぼす。
+        if (_pendingUnloadCheck != null)
         {
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
+            FinishUnloadCheck(_pendingUnloadCheck);
+            _pendingUnloadCheck = null;
         }
-        if (oldContext.IsAlive)
+        WeakReference weak = DetachAndUnloadGameContext();
+        if (synchronous)
         {
-            // どこかが旧アセンブリを掴んでいる(static 参照等)。続行はできるが要調査としてログ。
+            FinishUnloadCheck(weak);
+            return;
+        }
+        _pendingUnloadCheck = weak;
+        _pendingUnloadPolls = 0;
+    }
+
+    /// <summary>
+    /// フレームを跨げない場面(shutdown・次のリロードでの引き継ぎ)で回収確認に決着を付ける。
+    /// GC を 1 回回しただけでは判定できない — ALC のアンロードは協調的で、確定するまでに
+    /// 複数回の収集を要する。ここをケチると「リークしていないのにリーク警告」になる。
+    /// </summary>
+    private static void FinishUnloadCheck(WeakReference weak)
+    {
+        for (int i = 0; weak.IsAlive && i < MaxUnloadPolls; i++)
+        {
+            CollectForUnloadCheck();
+        }
+        ReportUnloadResult(weak);
+    }
+
+    /// <summary>
+    /// ALC 参照を手放して Unload() を呼び、弱参照だけを返す。
+    ///
+    /// <para><c>MethodImplOptions.NoInlining</c> が必須。ALC への強参照(ローカル変数・JIT が積んだ一時値)は
+    /// このメソッドのスタックフレームに載りうるので、**呼び出し元へ戻ってからでないと**回収され得ない。
+    /// unload と生存確認を同じメソッドに書くと、その一時値自身が ALC を延命させて偽の「リーク検出」になる。</para>
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference DetachAndUnloadGameContext()
+    {
+        AssemblyLoadContext context = _gameContext!;
+        _gameContext = null;
+        context.Unload();
+        return new WeakReference(context);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CollectForUnloadCheck()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+    }
+
+    private static void ReportUnloadResult(WeakReference weak)
+    {
+        if (weak.IsAlive)
+        {
+            // どこかが旧アセンブリを掴んでいる(static 参照・未解除イベント・生存スレッド等)。
+            // 続行はできるが、リロードのたびにアセンブリが積み上がるので要調査。
             Native.LogWarning("旧スクリプトアセンブリの unload が完了していません(参照リークの疑い)");
+        }
+    }
+
+    /// <summary>
+    /// 旧 ALC が回収されたかを数フレームおきに確認する(Update 冒頭)。確認できた/諦めた時点で終了。
+    /// 1 フレームあたり GC 1 回に抑え、ホットリロード直後のフレームを不必要に止めない。
+    /// </summary>
+    private static void PumpUnloadCheck()
+    {
+        if (_pendingUnloadCheck == null)
+        {
+            return;
+        }
+        if (++_pendingUnloadPolls % UnloadPollIntervalFrames != 0)
+        {
+            return;
+        }
+        CollectForUnloadCheck();
+        if (!_pendingUnloadCheck.IsAlive)
+        {
+            _pendingUnloadCheck = null;
+            return;
+        }
+        if (_pendingUnloadPolls >= MaxUnloadPolls * UnloadPollIntervalFrames)
+        {
+            ReportUnloadResult(_pendingUnloadCheck);
+            _pendingUnloadCheck = null;
         }
     }
 

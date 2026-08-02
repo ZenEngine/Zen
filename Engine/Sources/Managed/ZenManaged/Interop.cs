@@ -10,7 +10,7 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 8; // v8: GetComponentTypeIds(統一 GetComponents 列挙)
+    public const int Version = 10; // v10: FixedStep/SetFixedStepDriven(固定ステップの駆動元一本化)
 }
 
 /// <summary>毎フレーム native から一括で渡されるフレーム文脈(時間+入力スナップショット)。C++ 側と一致。</summary>
@@ -87,6 +87,15 @@ internal unsafe struct ManagedApiTable
     public delegate* unmanaged<ulong*, ulong*, int, void> AttachGameInstances; // (editorIds, gameIds, count)
     public delegate* unmanaged<void> DetachGameInstances;                    // game クローンを破棄
     public delegate* unmanaged<void> RestoreEditorInstances;                 // editor を退避 blob から復元
+
+    // ロード成功のたびに増える世代番号(0 = 未ロード)。ホットリロードが実際に起きたことを
+    // native / エディタ / テストから観測するための唯一の窓。
+    public delegate* unmanaged<int> GetAssemblyGeneration;
+
+    // 固定ステップ。ネイティブのシミュレーション位相(物理)が 1 ステップごとに FixedStep を呼び、
+    // SetFixedStepDriven(1) でホスト自前のアキュムレータを止める(刻みを 1 本にする)。
+    public delegate* unmanaged<float, void> FixedStep;
+    public delegate* unmanaged<int, void> SetFixedStepDriven;
 }
 
 /// <summary>native 関数表の保持と、managed から使いやすい形のラッパ。</summary>

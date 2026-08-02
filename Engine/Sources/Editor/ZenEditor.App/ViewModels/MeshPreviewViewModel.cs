@@ -21,7 +21,7 @@ using ZenEditor.Reflection.Config;
 
 namespace ZenEditor.App.ViewModels
 {
-    /// <summary>プレビュー viewport の表示モード(ランタイム r.DebugView と同じ値を運ぶ)。</summary>
+    /// <summary>プレビュー viewport の表示モード(ランタイムの per-view ViewMode 値を運ぶ)。</summary>
     public sealed record MeshPreviewViewMode(string Label, int Value)
     {
         public override string ToString() => Label;
@@ -29,7 +29,7 @@ namespace ZenEditor.App.ViewModels
 
     /// <summary>
     /// アセットプレビューウィンドウ **1 枚ぶん**の VM(窓ごとに 1 インスタンス。UE の各アセットエディタ相当)。
-    ///  1. ホスト(<see cref="ExternalHwndHost"/>)を SessionId で <see cref="MeshPreviewService"/> へ登録
+    ///  1. ホスト(<see cref="ExternalHwndHost"/>)を SessionId で AssetPreviewService へ登録
     ///  2. MaterialSlots 詳細パネル: 開いた StaticMeshAsset をロードし DetailPanel(NativeTarget
     ///     write-through)で編集 → **明示 Save**(dirty 表示 → Save 押下 → AssetManager.SaveAsync →
     ///     既存ホットリロードで再 cook されプレビューに反映)

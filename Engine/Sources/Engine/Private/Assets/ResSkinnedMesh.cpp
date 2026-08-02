@@ -17,11 +17,12 @@ namespace zen
 		return _mesh ? &_mesh->view : nullptr;
 	}
 
-	bool ResSkinnedMesh::Serialize(const ResourceLoadContext& ctx)
+	bool ResSkinnedMesh::LoadProduct(ResourceLoadContext& ctx)
 	{
-		// cooked バイト列(ctx.payload=ResourceManager が読了済み)から view を開く(ResStaticMesh と同形)。
+		// cooked バイト列は所有権ごと渡す(コピー無し。ResStaticMesh と同形)。
 		auto mesh{ std::make_unique<LoadedSkinnedRenderMesh>() };
-		if (!ReadSkinnedMeshAsset(ctx.header, ctx.payload, ctx.path, *mesh) || mesh->view.base.vertices.empty())
+		if (!ReadSkinnedMeshAsset(ctx.header, std::move(ctx.payload), ctx.path, *mesh)
+			|| mesh->view.base.vertices.empty())
 		{
 			return false;
 		}

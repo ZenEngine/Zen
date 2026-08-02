@@ -133,6 +133,12 @@ namespace zen
 			case Key::W: TransformGizmo::Get().SetMode(GizmoMode::Translate); break;
 			case Key::E: TransformGizmo::Get().SetMode(GizmoMode::Rotate); break;
 			case Key::R: TransformGizmo::Get().SetMode(GizmoMode::Scale); break;
+			// X = 軸空間(World/Local)トグル。即時反映(ラウンドトリップ無し)。エディタへの同期は
+			// SceneSync の状態 watcher が変化を検出して GizmoStateMsg を送る(双方向 LWW)。
+			case Key::X:
+				TransformGizmo::Get().SetSpace(TransformGizmo::Get().Space() == GizmoSpace::World
+					? GizmoSpace::Local : GizmoSpace::World);
+				break;
 			default: break;
 			}
 		}

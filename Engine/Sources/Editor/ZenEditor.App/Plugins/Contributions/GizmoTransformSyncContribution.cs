@@ -54,13 +54,14 @@ namespace ZenEditor.App.Plugins.Contributions
             _runtime = runtime;
         }
 
-        public void Contribute() => _runtime.TransformChangedReceived += OnTransformChanged;
+        public void Contribute() =>
+            _runtime.On<ZenEditor.Generated.Cpp.TransformChangedMsgReader>(OnTransformChanged);
 
         // ソケット読みスレッドから届くので UI スレッドへマーシャリングしてから document を触る。
-        private void OnTransformChanged(RuntimeChannel.RuntimeTransformChanged message) =>
+        private void OnTransformChanged(ZenEditor.Generated.Cpp.TransformChangedMsgReader message) =>
             Dispatcher.UIThread.Post(() => Apply(message));
 
-        private void Apply(RuntimeChannel.RuntimeTransformChanged message)
+        private void Apply(ZenEditor.Generated.Cpp.TransformChangedMsgReader message)
         {
             if (_scene.ActiveDocument is not { } document
                 || !document.Index.TryGetEntity(new EntityId(message.EntityId), out Entity entity)
@@ -69,7 +70,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 return; // レベル未オープン / 未知 id(スクリプト生成等)/ transform 無しは無視
             }
 
-            if (message.Phase == RuntimeChannel.TransformPhase.Begin)
+            if ((RuntimeChannel.TransformPhase)message.Phase == RuntimeChannel.TransformPhase.Begin)
             {
                 // ドラッグ前の値を控える(適用はしない)。複数選択はエンティティごとに Begin が届く。
                 _dragOrigins[entity.Id] = (StructValue)transform.Values.Clone();
@@ -78,7 +79,7 @@ namespace ZenEditor.App.Plugins.Contributions
 
             StructValue next = BuildValues(transform, message);
 
-            if (message.Phase == RuntimeChannel.TransformPhase.Live)
+            if ((RuntimeChannel.TransformPhase)message.Phase == RuntimeChannel.TransformPhase.Live)
             {
                 // ライブ反映: Undo にも dirty にも乗せず、ランタイムへも送り返さない。
                 // 詳細パネルへの反映は DetailPanelRefreshContribution(ISceneService.Edited watch)が行う。
@@ -139,12 +140,12 @@ namespace ZenEditor.App.Plugins.Contributions
 
         /// <summary>受信したローカル TRS を StructValue へ写す(キーは C++ の ZNPROPERTY 名)。</summary>
         private static StructValue BuildValues(
-            ComponentInstance transform, RuntimeChannel.RuntimeTransformChanged message)
+            ComponentInstance transform, ZenEditor.Generated.Cpp.TransformChangedMsgReader message)
         {
             var values = (StructValue)transform.Values.Clone();
-            values.Fields["_translation"] = Vector3(message.Tx, message.Ty, message.Tz);
+            values.Fields["_translation"] = Vector3(message.Translation.X, message.Translation.Y, message.Translation.Z);
             values.Fields["_rotation"] = Quaternion(message.Qx, message.Qy, message.Qz, message.Qw);
-            values.Fields["_scale"] = Vector3(message.Sx, message.Sy, message.Sz);
+            values.Fields["_scale"] = Vector3(message.Scale.X, message.Scale.Y, message.Scale.Z);
             return values;
         }
 

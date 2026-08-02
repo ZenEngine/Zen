@@ -29,18 +29,32 @@
 #include <ZnEngine/Entity/WorldSubsystem.h>
 #include <ZnEngine/Subsystems/EngineSubsystem.h>
 
-static_assert(sizeof(::zen::MaterialProductTexture) == 24, "product layout drift: MaterialProductTexture");
+static_assert(sizeof(::zen::MaterialProductParameter) == 32, "product layout drift: MaterialProductParameter");
+static_assert(alignof(::zen::MaterialProductParameter) == 8, "product layout drift: MaterialProductParameter");
+static_assert(offsetof(::zen::MaterialProductParameter, parameterId) == 0, "product layout drift: MaterialProductParameter.parameterId");
+static_assert(offsetof(::zen::MaterialProductParameter, name) == 16, "product layout drift: MaterialProductParameter.name");
+static_assert(offsetof(::zen::MaterialProductParameter, offsetInBlock) == 24, "product layout drift: MaterialProductParameter.offsetInBlock");
+static_assert(offsetof(::zen::MaterialProductParameter, componentCount) == 28, "product layout drift: MaterialProductParameter.componentCount");
+
+static_assert(sizeof(::zen::MaterialProductTexture) == 48, "product layout drift: MaterialProductTexture");
 static_assert(alignof(::zen::MaterialProductTexture) == 8, "product layout drift: MaterialProductTexture");
 static_assert(offsetof(::zen::MaterialProductTexture, offsetInBlock) == 0, "product layout drift: MaterialProductTexture.offsetInBlock");
 static_assert(offsetof(::zen::MaterialProductTexture, texture) == 8, "product layout drift: MaterialProductTexture.texture");
+static_assert(offsetof(::zen::MaterialProductTexture, parameterId) == 24, "product layout drift: MaterialProductTexture.parameterId");
+static_assert(offsetof(::zen::MaterialProductTexture, name) == 40, "product layout drift: MaterialProductTexture.name");
 
-static_assert(sizeof(::zen::MaterialProduct) == 28, "product layout drift: MaterialProduct");
+static_assert(sizeof(::zen::MaterialProduct) == 52, "product layout drift: MaterialProduct");
 static_assert(alignof(::zen::MaterialProduct) == 4, "product layout drift: MaterialProduct");
 static_assert(offsetof(::zen::MaterialProduct, sourceHash) == 0, "product layout drift: MaterialProduct.sourceHash");
 static_assert(offsetof(::zen::MaterialProduct, paramBlockChunk) == 8, "product layout drift: MaterialProduct.paramBlockChunk");
 static_assert(offsetof(::zen::MaterialProduct, pixelShaderChunk) == 12, "product layout drift: MaterialProduct.pixelShaderChunk");
 static_assert(offsetof(::zen::MaterialProduct, resolveShaderChunk) == 16, "product layout drift: MaterialProduct.resolveShaderChunk");
 static_assert(offsetof(::zen::MaterialProduct, textures) == 20, "product layout drift: MaterialProduct.textures");
+static_assert(offsetof(::zen::MaterialProduct, parameters) == 28, "product layout drift: MaterialProduct.parameters");
+static_assert(offsetof(::zen::MaterialProduct, blendMode) == 36, "product layout drift: MaterialProduct.blendMode");
+static_assert(offsetof(::zen::MaterialProduct, opacityMaskClipValue) == 40, "product layout drift: MaterialProduct.opacityMaskClipValue");
+static_assert(offsetof(::zen::MaterialProduct, shadowShaderChunk) == 44, "product layout drift: MaterialProduct.shadowShaderChunk");
+static_assert(offsetof(::zen::MaterialProduct, shadowDistanceShaderChunk) == 48, "product layout drift: MaterialProduct.shadowDistanceShaderChunk");
 
 static_assert(sizeof(::zen::PrefabProduct) == 8, "product layout drift: PrefabProduct");
 static_assert(alignof(::zen::PrefabProduct) == 4, "product layout drift: PrefabProduct");

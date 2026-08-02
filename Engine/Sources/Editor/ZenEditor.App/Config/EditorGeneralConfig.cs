@@ -35,7 +35,9 @@ namespace ZenEditor.App.Config
         public partial double FieldOfView { get; set; }
 
         [ObservableProperty]
+        [DisplayName("Show Grid")]
         [Category("Viewport")]
+        [Description("ビューポートの床グリッド表示。Viewport → Show Grid(またはツールバー)の切替がここへ保存される")]
         public partial bool ShowGrid { get; set; }
 
         [ObservableProperty]

@@ -144,6 +144,9 @@ namespace zen
 			DetachFromParent(child, *childEntity);
 			childEntity->_parent = parent;
 			InsertChild(SiblingList(parent), child, index);
+			// 親替えは world transform(階層合成)を変える=変更リストへ積む(コンポーネント書き込みを
+			// 伴わない構造変更なので World が直接積む)。子孫の追従は flush 側の SyncEntity 再帰が担保。
+			AddChangedEntity(child);
 			return true;
 		}
 
@@ -155,6 +158,45 @@ namespace zen
 
 		[[nodiscard]] EntityRegistry& Entities() { return _entities; }
 		[[nodiscard]] const EntityRegistry& Entities() const { return _entities; }
+
+		// ----- 変更検出(change tick 方式)-----
+		// コンポーネントのセッターが MarkChanged で「今フレームの変更 Entity リスト」へ積み、フレーム消費者
+		// (RenderSceneBinder::FlushChangedEntities=PreRender)がリストを引き取って SyncEntity する。
+		// 並列位相(TickScheduler の SetConcurrent)からのコンポーネント書き込みは既存前提どおり禁止
+		// (リストは素の vector=スレッド安全にしない)。
+
+		/** 現在の change tick(1 始まり)。EntityComponent::MarkChanged がこの値でフレーム内 dedup する。 */
+		[[nodiscard]] uint32_t CurrentChangeTick() const noexcept { return _changeTick; }
+
+		/**
+		* change tick を前進させる。消費者(binder の flush)が変更リストを引き取った**直後**に呼ぶ:
+		* flush 中〜以降(PostRender 等)のマークは新しい tick で再び積まれ、次フレームの flush が拾う
+		* (フレーム先頭での前進だと flush 後のマークが dedup に食われて取り零す)。
+		*/
+		void AdvanceChangeTick() noexcept { ++_changeTick; }
+
+		/**
+		* 変更 Entity をリストへ積む。通常は EntityComponent::MarkChanged 経由(tick 比較で dedup 済み)。
+		* コンポーネントを特定できない構造変更(SetParent / DestroyComponent)や外部の明示無効化はここへ直接積む
+		* (dedup は連続重複のみの簡易版。完全な重複除去は flush 側が行い、SyncEntity は冪等)。
+		*/
+		void AddChangedEntity(EntityId id)
+		{
+			if (_changedEntities.empty() || !(_changedEntities.back() == id))
+			{
+				_changedEntities.push_back(id);
+			}
+		}
+
+		/** 今フレームの変更 Entity リスト(読み取り。テスト/診断用)。 */
+		[[nodiscard]] const std::vector<EntityId>& ChangedEntities() const noexcept { return _changedEntities; }
+
+		/** 変更リストを out へ引き取り(swap=容量再利用)、手持ちを空にする(フレーム消費者=binder 用)。 */
+		void TakeChangedEntities(std::vector<EntityId>& out)
+		{
+			out.clear();
+			std::swap(out, _changedEntities);
+		}
 
 		/**
 		* entity の**完成**を通知する(component が全て付き、フィールドも適用済み)。組み立てた側が呼ぶ。
@@ -226,6 +268,8 @@ namespace zen
 
 		EntityRegistry _entities{};
 		std::vector<EntityId> _roots{};
+		uint32_t _changeTick{ 1 };                // 1 始まり(コンポーネント初期値 0 と衝突しない=初回マークが必ず積まれる)
+		std::vector<EntityId> _changedEntities{}; // 今フレームの変更 Entity(消費者が TakeChangedEntities で引き取る)
 		std::vector<WorldObserver*> _observers{}; // 非所有(購読者が RAII で登録/解除。dtor で残存 check)
 		// 型キー(TypeInfo=単一実体)→ 所有サブシステム(型消去)。順序を持たない=破棄順が要る添付は
 		// 合成ルートが明示 Detach。

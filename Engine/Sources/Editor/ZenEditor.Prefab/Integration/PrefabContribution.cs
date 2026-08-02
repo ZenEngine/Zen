@@ -41,6 +41,7 @@ namespace ZenEditor.Prefab.Integration
             {
                 Type = typeof(PrefabAsset),
                 DisplayName = "Prefab",
+                AccentColor = "#4F8FF7",
                 Factory = new PrefabFactory(_entities), // Factory が非 null → ContentBrowser の "New Asset" に出る
 
                 // cook = ネストと上書きを解決したフラットなエンティティ列 → **C++ のタグ付きバイナリ**。

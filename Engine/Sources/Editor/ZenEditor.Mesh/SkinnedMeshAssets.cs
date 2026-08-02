@@ -14,7 +14,7 @@ namespace ZenEditor.Core.Assets
     /// </summary>
     // wire ID は native の kSkinnedMeshAssetTypeId('MSKN'。MeshCook/SkinnedMesh.h)と一致させる。
     [AssetType(0x4E4B534Du)]
-    public sealed class SkinnedMeshAsset : Asset, IAssetWithSourceBulk
+    public sealed class SkinnedMeshAsset : Asset
     {
         [Browsable(false)]
         [ZnProperty]
@@ -33,12 +33,10 @@ namespace ZenEditor.Core.Assets
         [ZnProperty]
         public List<uint> ImportedMaterialSlotMap { get; set; } = new();
 
+        // 宣言的 bulk スロット(BulkNames "Geometry" で束縛)。
         [Browsable(false)]
+        [ZnProperty]
         public AssetBulkData? Geometry { get; set; }
-
-        public AssetBulkData? SourceBulk => Geometry;
-
-        public void AttachSourceBulk(AssetBulkData bulk) => Geometry = bulk;
     }
 
     /// <summary>

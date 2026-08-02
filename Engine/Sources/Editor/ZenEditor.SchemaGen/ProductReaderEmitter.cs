@@ -26,6 +26,8 @@ internal static class ProductReaderEmitter
         builder.AppendLine("using System;");
         builder.AppendLine("using System.Buffers.Binary;");
         builder.AppendLine("using System.Text;");
+        builder.AppendLine("using ZenEditor.Mathematics; // Vector3f は数学型ミラー(wire 公認=レイアウト凍結)なので Vector3 を直接使う");
+        builder.AppendLine("using ZenEditor.Primitives; // zen::Guid(u64×2)はエディタ語彙型 AssetId と同一レイアウトなので直接使う");
         builder.AppendLine();
         builder.AppendLine("namespace ZenEditor.Generated.Cpp;");
 
@@ -230,8 +232,11 @@ internal static class ProductReaderEmitter
         "bool" => $"{span}[{field.Offset}] != 0",
         "uint8_t" => $"{span}[{field.Offset}]",
         "int8_t" => $"unchecked((sbyte){span}[{field.Offset}])",
-        "Guid" => $"new ZProductGuid(BinaryPrimitives.ReadUInt64LittleEndian({span}.Slice({field.Offset}, 8)), "
+        "Guid" => $"new AssetId(BinaryPrimitives.ReadUInt64LittleEndian({span}.Slice({field.Offset}, 8)), "
             + $"BinaryPrimitives.ReadUInt64LittleEndian({span}.Slice({field.Offset + 8}, 8)))",
+        "Vector3f" => $"new Vector3(BinaryPrimitives.ReadSingleLittleEndian({span}.Slice({field.Offset}, 4)), "
+            + $"BinaryPrimitives.ReadSingleLittleEndian({span}.Slice({field.Offset + 4}, 4)), "
+            + $"BinaryPrimitives.ReadSingleLittleEndian({span}.Slice({field.Offset + 8}, 4)))",
         _ => PrimitiveRead(field.Type, $"{span}.Slice({field.Offset}, {field.Size})"),
     };
 
@@ -248,8 +253,11 @@ internal static class ProductReaderEmitter
         "int64_t" => $"BinaryPrimitives.ReadInt64LittleEndian({span})",
         "float" => $"BinaryPrimitives.ReadSingleLittleEndian({span})",
         "double" => $"BinaryPrimitives.ReadDoubleLittleEndian({span})",
-        "Guid" => $"new ZProductGuid(BinaryPrimitives.ReadUInt64LittleEndian({span}.Slice(0, 8)), "
+        "Guid" => $"new AssetId(BinaryPrimitives.ReadUInt64LittleEndian({span}.Slice(0, 8)), "
             + $"BinaryPrimitives.ReadUInt64LittleEndian({span}.Slice(8, 8)))",
+        "Vector3f" => $"new Vector3(BinaryPrimitives.ReadSingleLittleEndian({span}.Slice(0, 4)), "
+            + $"BinaryPrimitives.ReadSingleLittleEndian({span}.Slice(4, 4)), "
+            + $"BinaryPrimitives.ReadSingleLittleEndian({span}.Slice(8, 4)))",
         _ => throw new FormatException($"unsupported product primitive '{cppType}'"),
     };
 
@@ -269,7 +277,8 @@ internal static class ProductReaderEmitter
         "int64_t" => "long",
         "float" => "float",
         "double" => "double",
-        "Guid" => "ZProductGuid",
+        "Guid" => "AssetId",
+        "Vector3f" => "Vector3",
         "ProductStringRef" => "string",
         _ => throw new FormatException($"unsupported product field type '{field.Type}'"),
     };
@@ -290,6 +299,7 @@ internal static class ProductReaderEmitter
             "uint32_t" or "int32_t" or "float" => (4, 4),
             "uint64_t" or "int64_t" or "double" => (8, 8),
             "Guid" => (16, 8),
+            "Vector3f" => (12, 4),
             _ => throw new FormatException($"unsupported span element '{element}'"),
         };
     }

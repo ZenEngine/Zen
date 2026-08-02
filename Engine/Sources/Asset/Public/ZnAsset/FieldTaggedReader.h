@@ -26,18 +26,22 @@
 *   value  = { Bool:1B / VarIntSigned:zigzag-varint / VarIntUnsigned:varint / Fixed32:4B / Fixed64:8B /
 *              String:UTF8(長さは field length が兼ねる) / Struct:record 再帰 /
 *              Array:(varint count + count×[wireType u8][length varint][bytes]) / Bytes:不透明ブロブ /
-*              AssetRef:16B(Low u64 + High u64) }
+*              AssetRef:16B(Low u64 + High u64) /
+*              Float2:8B / Float3:12B / Float4:16B(f32 LE 列。Vector/Quaternion(x,y,z,w)/LinearColor(r,g,b,a)) /
+*              Color32:4B(u8 r,g,b,a) / Guid:16B(RFC 4122 big-endian) }
 * 全フィールドが長さ前置なので、未知 wireType でも length で skip できる。
 *
 * アクセサはすべて inline(=DLL 越境しても header だけで解決)。実処理(parse)は ParseFieldTagged のみ export。
 */
 namespace zen
 {
-	/** ZTFS v2 の wire 種別(C# Wire と一致)。 */
+	/** ZTFS v2 の wire 種別(C# ZtfsWire と一致)。 */
 	enum class FieldWire : uint8_t
 	{
 		Null = 0, Bool = 1, VarIntSigned = 2, VarIntUnsigned = 3, Fixed32 = 4,
 		Fixed64 = 5, String = 6, Struct = 7, Array = 8, Bytes = 9, AssetRef = 10,
+		// first-class 数学型(サイズ固定。不一致は parse エラー)
+		Float2 = 11, Float3 = 12, Float4 = 13, Color32 = 14, Guid = 15,
 	};
 
 	/** ZTFS のタグ付き値(木)。Struct はフィールド名で、Array は要素で辿る。 */
@@ -104,6 +108,37 @@ namespace zen
 			if (_wire != FieldWire::AssetRef) { return false; }
 			outLow = _refLow;
 			outHigh = _refHigh;
+			return true;
+		}
+
+		/** Float2/3/4(f32 列)。wire と要素数が一致するときだけ true を返し out へ書く。 */
+		[[nodiscard]] bool TryGetFloats(float* out, size_t count) const noexcept
+		{
+			const size_t expected{
+				_wire == FieldWire::Float2 ? size_t{ 2 }
+				: _wire == FieldWire::Float3 ? size_t{ 3 }
+				: _wire == FieldWire::Float4 ? size_t{ 4 } : size_t{ 0 } };
+			if (expected == 0 || expected != count) { return false; }
+			for (size_t i = 0; i < count; ++i) { out[i] = _vec[i]; }
+			return true;
+		}
+
+		/** Color32(u8 r,g,b,a)。wire が Color32 のときだけ true。 */
+		[[nodiscard]] bool TryGetColor32(uint8_t& r, uint8_t& g, uint8_t& b, uint8_t& a) const noexcept
+		{
+			if (_wire != FieldWire::Color32 || _bytes.size() != 4) { return false; }
+			r = static_cast<uint8_t>(_bytes[0]);
+			g = static_cast<uint8_t>(_bytes[1]);
+			b = static_cast<uint8_t>(_bytes[2]);
+			a = static_cast<uint8_t>(_bytes[3]);
+			return true;
+		}
+
+		/** Guid(RFC 4122 big-endian の 16B 正準表現)。wire が Guid のときだけ true。 */
+		[[nodiscard]] bool TryGetGuidBytes(std::byte (&out)[16]) const noexcept
+		{
+			if (_wire != FieldWire::Guid || _bytes.size() != 16) { return false; }
+			for (size_t i = 0; i < 16; ++i) { out[i] = _bytes[i]; }
 			return true;
 		}
 
@@ -187,6 +222,7 @@ namespace zen
 		double _double{ 0.0 };
 		uint64_t _refLow{ 0 };                                             // AssetRef
 		uint64_t _refHigh{ 0 };
+		float _vec[4]{ 0.0f, 0.0f, 0.0f, 0.0f };                           // Float2/3/4
 		std::u8string _string{};
 		std::vector<std::byte> _bytes{};                                   // Bytes(不透明ブロブ)
 		std::vector<std::pair<std::u8string, FieldTaggedValue>> _fields{}; // Struct(名前キー・出現順)
