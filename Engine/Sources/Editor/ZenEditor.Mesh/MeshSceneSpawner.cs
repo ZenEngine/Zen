@@ -7,14 +7,16 @@ using ZenEditor.Reflection.Entities;
 namespace ZenEditor.Mesh
 {
     /// <summary>
-    /// StaticMesh アセットのシーンへの実体化(<see cref="ISceneAssetSpawner"/> 実装)。
+    /// メッシュアセット(StaticMesh/SkinnedMesh)のシーンへの実体化(<see cref="ISceneAssetSpawner"/> 実装)。
     /// コンテンツブラウザからアウトライナー/ビューポートへのドロップで、
-    /// TransformComponent + StaticMeshComponent{_mesh} を持つエンティティを 1 つ生成する
-    /// (シーンインポート(ImportIntoLevel)が作るノードと同形)。
+    /// StaticMesh は TransformComponent + StaticMeshComponent{_mesh}、
+    /// SkinnedMesh は TransformComponent + SkinnedMeshComponent{_mesh} + AnimationComponent
+    /// を持つエンティティを 1 つ生成する(シーンインポート(ImportIntoLevel)が作るノードと同形)。
     /// </summary>
-    internal sealed class StaticMeshSceneSpawner : ISceneAssetSpawner
+    internal sealed class MeshSceneSpawner : ISceneAssetSpawner
     {
         private static readonly uint StaticMeshTypeId = AssetTypeKey.Of(typeof(StaticMeshAsset));
+        private static readonly uint SkinnedMeshTypeId = AssetTypeKey.Of(typeof(SkinnedMeshAsset));
 
         private readonly ISceneService _scene;
         private readonly IUndoService _undo;
@@ -22,7 +24,7 @@ namespace ZenEditor.Mesh
         private readonly IAssetRegistry _registry;
         private readonly ILogService _log;
 
-        public StaticMeshSceneSpawner(
+        public MeshSceneSpawner(
             ISceneService scene, IUndoService undo, EntityFactory factory, IAssetRegistry registry, ILogService log)
         {
             _scene = scene;
@@ -32,7 +34,8 @@ namespace ZenEditor.Mesh
             _log = log;
         }
 
-        public bool CanSpawn(uint assetTypeId) => assetTypeId == StaticMeshTypeId;
+        public bool CanSpawn(uint assetTypeId) =>
+            assetTypeId == StaticMeshTypeId || assetTypeId == SkinnedMeshTypeId;
 
         public Entity? Spawn(AssetId asset, uint assetTypeId, EntityId parent, int index, SpawnPlacement? placement = null)
         {
@@ -40,14 +43,25 @@ namespace ZenEditor.Mesh
             {
                 return null;
             }
+            bool skinned = assetTypeId == SkinnedMeshTypeId;
+            string meshTypeName = skinned ? "SkinnedMeshComponent" : "StaticMeshComponent";
             ComponentInstance? transform = _factory.CreateComponent("TransformComponent");
-            ComponentInstance? meshComponent = _factory.CreateComponent("StaticMeshComponent");
+            ComponentInstance? meshComponent = _factory.CreateComponent(meshTypeName);
             if (transform is null || meshComponent is null)
             {
                 _log.Log(LogLevel.Error,
-                    "StaticMesh の配置に失敗: スキーマに TransformComponent/StaticMeshComponent がありません。",
+                    $"メッシュの配置に失敗: スキーマに TransformComponent/{meshTypeName} がありません。",
                     category: "Mesh");
                 return null;
+            }
+            // SkinnedMesh はアニメ再生の入口(AnimationComponent)を併設する。クリップ未設定の間は
+            // バインドポーズ相当で描画される(クリップは DetailPanel で後から割り当てる)。
+            ComponentInstance? animation = skinned ? _factory.CreateComponent("AnimationComponent") : null;
+            if (skinned && animation is null)
+            {
+                _log.Log(LogLevel.Warning,
+                    "スキーマに AnimationComponent がありません: SkinnedMesh をアニメなしで配置します。",
+                    category: "Mesh");
             }
 
             // マテリアルは焼かない: slot 対応はメッシュヘッダが真実で、ランタイムが既定を自動で貼る
@@ -67,13 +81,18 @@ namespace ZenEditor.Mesh
                 Id = document.AllocateEntityId(),
                 Name = _registry.TryGetAsset(asset, out AssetRecord record)
                     ? Path.GetFileNameWithoutExtension(record.Path)
-                    : "StaticMesh",
-                TypeLabel = "StaticMeshComponent",
+                    : (skinned ? "SkinnedMesh" : "StaticMesh"),
+                TypeLabel = meshTypeName,
             };
             transform.Id = document.AllocateComponentId();
             meshComponent.Id = document.AllocateComponentId();
             entity.AddComponent(transform);
             entity.AddComponent(meshComponent);
+            if (animation is not null)
+            {
+                animation.Id = document.AllocateComponentId();
+                entity.AddComponent(animation);
+            }
             entity.ActiveComponent = meshComponent;
 
             // 「負 = 末尾」はこの層で実位置へ直す(文書側の挿入は範囲 clamp のみ=負は先頭になってしまう)。
@@ -83,7 +102,7 @@ namespace ZenEditor.Mesh
                     ? parentEntity.Children.Count
                     : document.Asset.Entities.Count;
             }
-            using (_undo.BeginScope("Place Static Mesh"))
+            using (_undo.BeginScope(skinned ? "Place Skinned Mesh" : "Place Static Mesh"))
             {
                 document.ApplyLocalChange(new CreateEntity(entity, parent, index));
             }

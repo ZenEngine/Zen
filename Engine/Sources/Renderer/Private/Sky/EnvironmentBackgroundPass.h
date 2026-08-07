@@ -34,8 +34,21 @@ namespace zen
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColor,
 			RGTextureHandle sceneDepth, uint32_t cubeSrv, RenderView& view);
 
+		/**
+		* ニュートラルな暗い縦グラデーション背景(スタジオのバックドロップ相当)を積む。
+		* サムネイル/プレビュー(RenderPipelineDesc::environmentBackground = false)用:
+		* 環境は IBL にだけ使い、背景は無地にして被写体のシルエットを立てる。
+		*/
+		[[nodiscard]] RGTextureHandle AddGradientPass(RenderGraph& graph, RGTextureHandle sceneColor,
+			RGTextureHandle sceneDepth, RenderView& view);
+
 	private:
+		[[nodiscard]] RGTextureHandle AddPassInternal(RenderGraph& graph, RGTextureHandle sceneColor,
+			RGTextureHandle sceneDepth, uint32_t cubeSrv, RenderView& view, rhi::PipelineHandle pipeline,
+			const char8_t* passName);
+
 		rhi::Device& _device;
-		rhi::PipelineHandle _pipeline{}; // TextureCube 版(cooked TextureCubeAsset)
+		rhi::PipelineHandle _pipeline{};         // TextureCube 版(cooked TextureCubeAsset)
+		rhi::PipelineHandle _gradientPipeline{}; // 無地グラデーション版(サムネイル/プレビュー)
 	};
 }

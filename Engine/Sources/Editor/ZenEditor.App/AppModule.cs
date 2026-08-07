@@ -93,7 +93,13 @@ namespace ZenEditor.App
             // App はランタイムプロセスの起動口(IRuntimeHost)だけを提供する(実体 = ViewportService)。
             services.AddSingleton<ZenEditor.RuntimePreview.IRuntimeHost>(
                 sp => sp.GetRequiredService<ViewportService>());
+            // シーン(FBX)アセット合成(マテリアル復元+メッシュ組み立て)。Import Into Level と
+            // コンテンツブラウザ FBX インポート(AssetImportService が遅延解決)の共有パイプライン。
+            services.AddSingleton<Core.Assets.ISceneAssetPipeline, SceneAssetPipeline>();
             services.AddTransient<MeshPreviewViewModel>(); // 窓ごとに 1 インスタンス(合成ルートが SessionId を設定)
+            // アニメプレビュー(SKEL/ANIM): 受信 fan-out は 1 登録(singleton)、VM は窓ごと。
+            services.AddSingleton<AnimationPreviewMessages>();
+            services.AddTransient<AnimationPreviewViewModel>();
             services.AddSingleton<ViewportViewModel>();
             services.AddSingleton<LogPanelViewModel>();
             services.AddSingleton<HistoryPanelViewModel>();

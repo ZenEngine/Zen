@@ -24,6 +24,10 @@ namespace Zen
             conf.AddPrivateDependency<EngineProject>(target);
             // ScriptSpawnPrefabTest が cooked prefab('ZPFB')を BinaryWriter/SaveTagged で書く。
             conf.AddPrivateDependency<FileSystemProject>(target);
+            // ScriptAnimEventTest が SkeletonData/AnimClipData(マーカー付き)を構築する。
+            conf.AddPrivateDependency<MeshCookProject>(target);
+            // ScriptCharacterPhysicsTest が WorldPhysicsAttachment(CharacterVirtual)を駆動する。
+            conf.AddPrivateDependency<PhysicsIntegrationProject>(target);
             conf.AddPrivateDependency<GoogleTestProject>(target);
             conf.AddPrivateDependency<TestingProject>(target); // ZenTestPCH.h
             conf.Options.Add(Sharpmake.Options.Vc.Compiler.JumboBuild.Disable);

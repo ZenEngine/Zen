@@ -7,6 +7,8 @@
 #include <ZnMesh/MeshTypes.h>
 #include <ZnCore/Misc/Guid.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <vector>
@@ -170,6 +172,65 @@ TEST(SkinnedMeshCookTest, SkinnedMeshRoundtripPreservesGeometryAndBinding)
 }
 
 //------------------------------------------------------------------
+// 離散 LOD roundtrip(SkinnedMeshLod.md: LOD1.. テーブル+7 bulk/LOD+自動しきい値)
+//------------------------------------------------------------------
+TEST(SkinnedMeshCookTest, SkinnedMeshLodChainRoundtrips)
+{
+	SkinnedRenderMeshData lod0{ MakeSkinnedGrid(12) };
+	std::vector<SkinnedRenderMeshData> lods{};
+	lods.push_back(MakeSkinnedGrid(6));
+	lods.push_back(MakeSkinnedGrid(3));
+	BuildMeshlets(lod0.base);
+	for (SkinnedRenderMeshData& lod : lods)
+	{
+		BuildMeshlets(lod.base);
+	}
+
+	const std::filesystem::path file{
+		std::filesystem::temp_directory_path() / L"ZenSkinnedCookTest_lods.znasset" };
+	ASSERT_TRUE(WriteSkinnedMeshAssetFile(file.u8string().c_str(), Guid::Generate(), lod0,
+		Span<const SkinnedRenderMeshData>{ lods.data(), lods.size() }));
+
+	LoadedSkinnedRenderMesh loaded{};
+	ASSERT_TRUE(ReadSkinnedMeshAssetFile(file.u8string().c_str(), loaded));
+	std::filesystem::remove(file);
+
+	// root(LOD0)は従来どおり。
+	ASSERT_EQ(loaded.view.base.vertices.size(), lod0.base.vertices.size());
+	ASSERT_EQ(loaded.view.weights.size(), lod0.weights.size());
+
+	// LOD1..: 区画・palette・しきい値(自動 0.5^i)が段ごとに復元される。
+	ASSERT_EQ(loaded.lods.size(), lods.size());
+	for (size_t i = 0; i < lods.size(); ++i)
+	{
+		const SkinnedRenderMeshData& expected{ lods[i] };
+		const LoadedSkinnedMeshLod& actual{ loaded.lods[i] };
+		ASSERT_EQ(actual.view.base.vertices.size(), expected.base.vertices.size());
+		EXPECT_EQ(0, std::memcmp(actual.view.base.vertices.data(), expected.base.vertices.data(),
+			expected.base.vertices.size() * sizeof(StaticMeshVertex)));
+		ASSERT_EQ(actual.view.weights.size(), expected.weights.size());
+		EXPECT_EQ(0, std::memcmp(actual.view.weights.data(), expected.weights.data(),
+			expected.weights.size() * sizeof(SkinWeight)));
+		ASSERT_EQ(actual.view.base.indices.size(), expected.base.indices.size());
+		ASSERT_EQ(actual.view.base.subMeshes.size(), expected.base.subMeshes.size());
+		ASSERT_EQ(actual.view.base.meshlets.size(), expected.base.meshlets.size());
+		ASSERT_EQ(actual.view.base.meshletLods.size(), expected.base.meshletLods.size());
+		ASSERT_EQ(actual.view.skinJointPathHashes.size(), expected.skinJointPathHashes.size());
+		EXPECT_TRUE(std::equal(actual.view.skinJointPathHashes.begin(),
+			actual.view.skinJointPathHashes.end(), expected.skinJointPathHashes.begin()));
+		ASSERT_EQ(actual.view.inverseBind.size(), expected.inverseBind.size());
+		EXPECT_TRUE(std::equal(actual.view.inverseBind.begin(), actual.view.inverseBind.end(),
+			expected.inverseBind.begin()));
+		ASSERT_EQ(actual.view.jointBounds.size(), expected.jointBounds.size());
+		EXPECT_FLOAT_EQ(actual.screenSize, std::pow(0.5f, static_cast<float>(i + 1)));
+		// 共通メタ(骨格/量子化 AABB/マテリアル)は root から引き継がれる。
+		EXPECT_EQ(actual.view.skeletonGuid, loaded.view.skeletonGuid);
+		EXPECT_EQ(actual.view.quantBoundsMin, loaded.view.quantBoundsMin);
+		EXPECT_EQ(actual.view.quantBoundsMax, loaded.view.quantBoundsMax);
+	}
+}
+
+//------------------------------------------------------------------
 // 溶接: 属性同値・ウェイト相違の control point は結合されない
 //------------------------------------------------------------------
 namespace
@@ -266,6 +327,8 @@ TEST(SkinnedMeshCookTest, AnimClipRoundtripPreservesTracksAndRootMotion)
 		clip.rootMotion.push_back(key);
 	}
 	clip.averageLinearVelocity = 3.0f;
+	clip.markers = { AnimClipMarker{ .markerHash = HashJointPath(u8"marker/foot_l"), .time = 0.05f },
+		AnimClipMarker{ .markerHash = HashJointPath(u8"marker/foot_r"), .time = 0.08f } };
 
 	const std::filesystem::path file{
 		std::filesystem::temp_directory_path() / L"ZenSkinnedCookTest_clip.znasset" };
@@ -286,6 +349,9 @@ TEST(SkinnedMeshCookTest, AnimClipRoundtripPreservesTracksAndRootMotion)
 	EXPECT_EQ(0, std::memcmp(loaded.rootMotion.data(), clip.rootMotion.data(),
 		clip.rootMotion.size() * sizeof(AnimRootMotionKey)));
 	EXPECT_EQ(loaded.averageLinearVelocity, clip.averageLinearVelocity);
+	ASSERT_EQ(loaded.markers.size(), clip.markers.size()); // ClipMarker(Field 11)の product 往復
+	EXPECT_EQ(0, std::memcmp(loaded.markers.data(), clip.markers.data(),
+		clip.markers.size() * sizeof(AnimClipMarker)));
 }
 
 //------------------------------------------------------------------

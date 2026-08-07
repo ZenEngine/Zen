@@ -329,6 +329,37 @@ namespace ZenEditor.Ipc
             SendAsync(CloseMeshPreviewMsgWriter.TypeKey,
                 new CloseMeshPreviewMsgWriter { SessionId = sessionId }.Build());
 
+        /// <summary>
+        /// アニメプレビューの表示対象(Skeleton/AnimClip の解決済みの組)。clip 無効 = Skeleton ビューア。
+        /// OpenMeshPreview('SKEL'/'ANIM')の後に送る(TCP+ランタイム側 op キューが順序を保証)。
+        /// </summary>
+        public Task SendSetAnimPreviewContextAsync(
+            ulong sessionId, ulong requestId, AssetId skeletonId, AssetId clipId) =>
+            SendAsync(SetAnimPreviewContextMsgWriter.TypeKey, new SetAnimPreviewContextMsgWriter
+            {
+                SessionId = sessionId,
+                RequestId = requestId,
+                SkeletonGuid = skeletonId,
+                ClipGuid = clipId,
+            }.Build());
+
+        /// <summary>
+        /// アニメプレビューの再生状態(宣言的全量)。time は seekSeq を進めたときだけランタイムが適用する
+        /// (スクラブ)— 再生中の時刻の権威はランタイム(AnimPreviewTimeMsg)。
+        /// </summary>
+        public Task SendSetAnimPreviewStateAsync(ulong sessionId, bool playing, bool loop, float rate,
+            float time, uint seekSeq, ulong selectedJointPathHash) =>
+            SendAsync(SetAnimPreviewStateMsgWriter.TypeKey, new SetAnimPreviewStateMsgWriter
+            {
+                SessionId = sessionId,
+                Playing = playing ? (byte)1 : (byte)0,
+                Loop = loop ? (byte)1 : (byte)0,
+                Rate = rate,
+                Time = time,
+                SeekSeq = seekSeq,
+                SelectedJointPathHash = selectedJointPathHash,
+            }.Build());
+
         public Task SendSetSelectionAsync(IReadOnlyList<ulong> entityIds)
         {
             var writer = new SetSelectionMsgWriter();

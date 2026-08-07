@@ -47,7 +47,7 @@ namespace ZenEditor.Tests
             // v2: W/H は C# 側(TextureCooker.BuildCommand)が CLI で渡す契約(source payload は
             // FieldTagged 化で native から読めない=読ませない)。format=rgba8 で決定的(bulk = 4*4*4 = 64B)。
             int exit = RunTool(exe, "--in", _src, "--out", _cooked, "--format", "rgba8",
-                "--width", "4", "--height", "4");
+                "--width", "4", "--height", "4", "--address", "mirror");
             Assert.Equal(0, exit);
             Assert.True(File.Exists(_cooked));
 
@@ -56,6 +56,12 @@ namespace ZenEditor.Tests
             Assert.Equal(0x32584554u, header.AssetTypeId);    // 'TEX2'(kTexture2DAssetTypeId)
             BulkChunkRef chunk = Assert.Single(header.BulkChunks);
             Assert.Equal(64, AssetFile.ReadBulkChunk(_cooked, chunk).Length);
+
+            // product blob('ZPRB' 16B + TextureProduct root)の addressMode(root +24 = payload +40)へ
+            // --address mirror(=2)が透過していること。C++ TextureProduct のレイアウトと一致。
+            byte[] payload = AssetFile.ReadPayload(_cooked, header);
+            Assert.Equal(0x42525A50u, BitConverter.ToUInt32(payload, 0)); // 'ZPRB'
+            Assert.Equal(2, payload[16 + 24]);
         }
 
         private static int RunTool(string exe, params string[] args)

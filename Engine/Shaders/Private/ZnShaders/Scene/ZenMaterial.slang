@@ -1,17 +1,34 @@
 module "ZnShaders.Scene.ZenMaterial";
 
 // bindless サンプル用の静的サンプラ(RhiTests/Shaders/Sampling.slang と同じヒープスロット規約)。
+SamplerState gLinearClamp : register(s2);
 SamplerState gLinearWrap : register(s3);
+SamplerState gLinearMirror : register(s7);
 
-// bindless SRV index を Texture2D として解決し、LinearWrap でサンプルする。
+// パラメータブロックのテクスチャ欄は「bindless SRV index(下位 30bit)+ アドレスモード(上位 2bit。
+// 0=Wrap/1=Clamp/2=Mirror)」のパック(MaterialBindingCache が bind 時に解決して書く)。生成 Slang には
+// モードが現れない = SourceHash/PSO 不変。素の SRV index(既定マテリアル経路等)は上位 bit が 0 なので
+// mode 0=Wrap に復号され従来挙動のまま。未解決(0xFFFFFFFF)は mode 3 + srv 0x3FFFFFFF に復号されるが、
+// 従来の 0xFFFFFFFF 直サンプルと同じ「範囲外 index の未定義サンプル」であり挙動クラスは変わらない
+// (既定マテリアルは呼ぶ前に 0xFFFFFFFF をガード済み。生成マテリアルは従来からガード無し)。
+// サンプラ選択は**サンプル呼び出しごとの分岐**で書く(SamplerState を関数戻り値で動的選択すると
+// DXC が "local resource not guaranteed to map to unique global resource" で拒否するため)。
+
+// bindless SRV index を Texture2D として解決し、パックされたアドレスモードでサンプルする。
 // 生成マテリアルの Texture Sample ノードのうち **UV をグラフで加工したもの**はここへ落ちる
 // (暗黙のスクリーン微分。ラスタ経路では正確・VisBuffer リゾルブでは三角形境界の近似=既知の残課題。
 // 加工 UV の厳密化はノードの解析的微分か SampleLevel 強制が要る — REAC 2025 Capcom スライド 35 と同じ tier 分け)。
 public float4 sampleBindless2D(uint index, float2 uv)
 {
-    DescriptorHandle<Texture2D<float4>> handle = (DescriptorHandle<Texture2D<float4>>)index;
+    uint srv = index & 0x3FFFFFFFu;
+    DescriptorHandle<Texture2D<float4>> handle = (DescriptorHandle<Texture2D<float4>>)srv;
     Texture2D<float4> texture = handle;
-    return texture.Sample(gLinearWrap, uv);
+    switch (index >> 30)
+    {
+    case 1: return texture.Sample(gLinearClamp, uv);
+    case 2: return texture.Sample(gLinearMirror, uv);
+    default: return texture.Sample(gLinearWrap, uv); // 0=Wrap(既定)。3 は未定義 → Wrap へ縮退
+    }
 }
 
 public struct VertexContext
@@ -44,9 +61,15 @@ public struct SurfaceContext
 // VisBuffer リゾルブでも三角形境界でミップ選択が破綻しない。
 public float4 sampleBindless2D(SurfaceContext ctx, uint index)
 {
-    DescriptorHandle<Texture2D<float4>> handle = (DescriptorHandle<Texture2D<float4>>)index;
+    uint srv = index & 0x3FFFFFFFu;
+    DescriptorHandle<Texture2D<float4>> handle = (DescriptorHandle<Texture2D<float4>>)srv;
     Texture2D<float4> texture = handle;
-    return texture.SampleGrad(gLinearWrap, ctx.uv0, ctx.uv0Ddx, ctx.uv0Ddy);
+    switch (index >> 30)
+    {
+    case 1: return texture.SampleGrad(gLinearClamp, ctx.uv0, ctx.uv0Ddx, ctx.uv0Ddy);
+    case 2: return texture.SampleGrad(gLinearMirror, ctx.uv0, ctx.uv0Ddx, ctx.uv0Ddy);
+    default: return texture.SampleGrad(gLinearWrap, ctx.uv0, ctx.uv0Ddx, ctx.uv0Ddy);
+    }
 }
 
 public struct VertexResult

@@ -10,7 +10,7 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 10; // v10: FixedStep/SetFixedStepDriven(固定ステップの駆動元一本化)
+    public const int Version = 15; // v15: CharacterVirtual 操作(CharacterSetMoveVelocity/Jump/GroundState)
 }
 
 /// <summary>毎フレーム native から一括で渡されるフレーム文脈(時間+入力スナップショット)。C++ 側と一致。</summary>
@@ -25,6 +25,24 @@ internal unsafe struct FrameContext
     public float WheelDelta;
     public uint MouseButtons; // bit = MouseButton の値
     public fixed byte Keys[32]; // 256bit キー状態(index = Key の値)
+    // アクション入力(native InputSystem のスナップショット。未接続=count 0)。
+    // ポインタは Update 呼び出しの間だけ有効=Input.BeginFrame が即コピーする。
+    public int ActionCount;
+    public uint Padding0;
+    public ScriptActionState* Actions;
+}
+
+/// <summary>アクション入力 1 件(C++ ScriptHost::ScriptActionState とレイアウト完全一致)。</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct ScriptActionState
+{
+    public uint NameHash; // FNV-1a32(アクション名 UTF-8)
+    public float X;
+    public float Y;
+    public float Z;
+    public byte Event;    // InputActionPhase / C++ InputTriggerEvent の値
+    public byte Active;
+    public ushort Padding;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -61,6 +79,21 @@ internal unsafe struct NativeApiTable
     public delegate* unmanaged<void> ProfileScriptEnd;
     // 統一 GetComponents(): エンティティの全コンポーネントの実型 TypeId を列挙(戻り値=実個数)。
     public delegate* unmanaged<ulong, uint*, int, int> GetComponentTypeIds;
+    // アニメーション再生(Controller 契約=AnimationModel.md §2-3)。handle=世代付き slot_map key の raw
+    // (0=無効)。コマンドはハンドル即返し・適用は native の Gather(PreRender)=遅延適用。
+    // AnimPlay(entity, clipGuidLow, clipGuidHigh, loop, rate, fade, priority, startTime) → handle
+    public delegate* unmanaged<ulong, ulong, ulong, int, float, float, int, float, ulong> AnimPlay;
+    public delegate* unmanaged<ulong, float, void> AnimStop;      // (handle, fadeOutSeconds)
+    public delegate* unmanaged<ulong, float, void> AnimSetRate;   // (handle, rate)
+    // 戻り値=playing。stale ハンドルは 0(out は書かれない)。
+    public delegate* unmanaged<ulong, float*, float*, int*, int> AnimGetStatus;
+    // ClipMarker イベントの pull(直近評価=前フレーム PreRender の AnimEventRecord を SoA で受ける)。
+    // (handle, outMarkerHashes, outClipTimes, outWeights, capacity) → 実個数(超過分は切り捨て)。
+    public delegate* unmanaged<ulong, ulong*, float*, float*, int, int> AnimPollEvents;
+    // キャラクター(CharacterVirtual)。C# が速度を駆動=物理権威(§2-7)。未結線は 0。
+    public delegate* unmanaged<ulong, float, float, float, int> CharacterSetMoveVelocity; // (entity, vx, vy, vz)。Y は無視
+    public delegate* unmanaged<ulong, float, int> CharacterJump;                          // (entity, jumpSpeed)。接地時のみ
+    public delegate* unmanaged<ulong, int*, int> CharacterGetGroundState;                 // (entity, outState)。戻り=結線有無
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -96,6 +129,11 @@ internal unsafe struct ManagedApiTable
     // SetFixedStepDriven(1) でホスト自前のアキュムレータを止める(刻みを 1 本にする)。
     public delegate* unmanaged<float, void> FixedStep;
     public delegate* unmanaged<int, void> SetFixedStepDriven;
+
+    // デバッガ導線。LaunchDebugger=Debugger.Launch(コンソール script.debugger)、
+    // WaitForDebugger=起動直後の attach 待ち(--waitManagedDebugger。ゲームスレッドをブロック)。
+    public delegate* unmanaged<void> LaunchDebugger;
+    public delegate* unmanaged<int, void> WaitForDebugger;
 }
 
 /// <summary>native 関数表の保持と、managed から使いやすい形のラッパ。</summary>

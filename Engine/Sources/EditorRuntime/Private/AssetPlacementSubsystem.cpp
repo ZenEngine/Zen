@@ -5,8 +5,10 @@
 
 #include <ZnAsset/AssetTypeIds.h>
 #include <ZnEngine/Assets/ResPrefab.h>
+#include <ZnEngine/Assets/ResSkinnedMesh.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Components/SkinnedMeshComponent.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/PrefabInstantiator.h>
@@ -130,9 +132,10 @@ namespace zen
 
 	void AssetPlacementSubsystem::BeginPreview(const Guid& assetGuid, const uint32_t assetType)
 	{
-		if (assetType != kStaticMeshAssetTypeId && assetType != kPrefabAssetTypeId)
+		if (assetType != kStaticMeshAssetTypeId && assetType != kSkinnedMeshAssetTypeId
+			&& assetType != kPrefabAssetTypeId)
 		{
-			return; // 現状は StaticMesh / Prefab のみ(未対応型はゴースト無し。ドロップは既定位置に落ちる)
+			return; // 現状は StaticMesh / SkinnedMesh / Prefab のみ(未対応型はゴースト無し。ドロップは既定位置に落ちる)
 		}
 		EndPreview(); // 直前のドラッグの取り残し(End 欠落)を掃除してから始める
 
@@ -140,7 +143,6 @@ namespace zen
 		_assetType = assetType;
 		_meshResolved = false;
 		_prefabSpawned = false;
-		_retryCountdown = 0;
 		_active = true;
 
 		// ゴーストのルートは常に TransformComponent のみ。StaticMesh はここへ直付け、Prefab は
@@ -155,10 +157,19 @@ namespace zen
 			meshRef.SetAssetId(assetGuid);
 			entity->FindComponentByType<StaticMeshComponent>()->SetMesh(std::move(meshRef));
 		}
+		else if (assetType == kSkinnedMeshAssetTypeId)
+		{
+			// ゴーストは AnimationComponent なし=バインドポーズ相当で描画される(それで十分)。
+			entity->AddComponent(new SkinnedMeshComponent());
+			TResourcePtr<ResSkinnedMesh> meshRef{};
+			meshRef.SetAssetId(assetGuid);
+			entity->FindComponentByType<SkinnedMeshComponent>()->SetMesh(std::move(meshRef));
+		}
 
-		// 非同期ロード(パス登録はエディタが Begin 前に RegisterAssetPath 済み。後着でも Update が再試行)。
+		// ルート要求(D&D 開始境界)。mesh/prefab とも本アセットが唯一のルートで、参照先
+		// (material/texture、Prefab 内の mesh)は product の Hard ImportMap を fan-out が自動ロードする。
 		const AssetId id{ assetGuid };
-		_resources.Prefetch(Span<const AssetId>{ &id, 1 });
+		_resources.RequestRoots(Span<const AssetId>{ &id, 1 });
 		_world.NotifyEntityReady(_ghost);
 	}
 
@@ -181,26 +192,22 @@ namespace zen
 		// (PrefabPreviewController と同じ機構。cooked Prefab をそのまま spawn する)
 		if (!_prefabSpawned)
 		{
-			const TResourcePtr<ResPrefab> prefab{ _resources.TryGet<ResPrefab>(AssetId{ _assetGuid }) };
+			// SelfOnly: ゴーストは即応が正義(見た目の完成は binder の fallback→Ready 再同期が吸収)。
+			const TResourcePtr<ResPrefab> prefab{
+				_resources.TryGet<ResPrefab>(AssetId{ _assetGuid }, LoadPolicy::SelfOnly) };
 			if (!prefab)
 			{
-				if (++_retryCountdown >= 30)
-				{
-					_retryCountdown = 0;
-					const AssetId id{ _assetGuid };
-					_resources.Prefetch(Span<const AssetId>{ &id, 1 });
-				}
+				// 再試行は ResourceManager がイベント駆動で行う(登録時の自動再キュー+Ready 連鎖回復)。
 				return;
 			}
 			_prefabSpawned = true;
-			_retryCountdown = 0;
 
 			const PrefabSpawnResult result{
 				SpawnPrefab(_world, _resources, *prefab, _ghost, WorldTransform{}) };
 
-			// 参照メッシュのロードを起こす(SpawnPrefab は参照を Guid のまま置くだけ)。
+			// 参照メッシュの把握のみ(ロードは Prefab product の Hard ImportMap を fan-out が
+			// 自動ロード済み=ルート要求は BeginPreview の 1 回。ここで要求を重ねない)。
 			_prefabMeshGuids.clear();
-			std::vector<AssetId> meshIds{};
 			for (const EntityId spawnedId : result.entities)
 			{
 				if (Entity* spawned{ _world.GetEntity(spawnedId) })
@@ -209,13 +216,8 @@ namespace zen
 						mesh != nullptr && mesh->Mesh().AssetId().IsValid())
 					{
 						_prefabMeshGuids.push_back(mesh->Mesh().AssetId());
-						meshIds.push_back(AssetId{ mesh->Mesh().AssetId() });
 					}
 				}
-			}
-			if (!meshIds.empty())
-			{
-				_resources.Prefetch(Span<const AssetId>{ meshIds.data(), meshIds.size() });
 			}
 			_meshResolved = _prefabMeshGuids.empty(); // メッシュ無し Prefab(ライトのみ等)は即完了
 			// 描画結線は SpawnPrefab のコンポーネント追加が変更リストへ積み済み → binder の PreRender flush
@@ -223,19 +225,19 @@ namespace zen
 			return;
 		}
 
-		// ── 2) 参照メッシュ解決の反映(全件揃うまで周期的に再同期+Prefetch 再試行) ──
+		// ── 2) 参照メッシュ解決の反映(全件揃うまで周期的に再同期。ロードの再試行は
+		// ResourceManager がイベント駆動で行うため、ここは解決を待つだけでよい) ──
 		if (_meshResolved)
 		{
 			return;
 		}
 		bool allResolved{ true };
-		std::vector<AssetId> unresolved{};
 		for (const Guid& meshGuid : _prefabMeshGuids)
 		{
-			if (!_resources.TryGet<ResStaticMesh>(AssetId{ meshGuid }))
+			if (!_resources.TryGet<ResStaticMesh>(AssetId{ meshGuid }, LoadPolicy::SelfOnly))
 			{
 				allResolved = false;
-				unresolved.push_back(AssetId{ meshGuid });
+				break;
 			}
 		}
 		// 解決済み分から順に実体を載せる周期再同期(冪等)。マークだけ積み、同期は flush に任せる。
@@ -243,11 +245,6 @@ namespace zen
 		if (allResolved)
 		{
 			_meshResolved = true;
-		}
-		else if (++_retryCountdown >= 30)
-		{
-			_retryCountdown = 0;
-			_resources.Prefetch(Span<const AssetId>{ unresolved.data(), unresolved.size() });
 		}
 	}
 
@@ -268,24 +265,28 @@ namespace zen
 		{
 			UpdatePrefabResolve();
 		}
-		// メッシュ解決の再同期(binder が実体を引き直す)。未解決の間は周期的に Prefetch を再試行
-		// (RegisterAssetPath が非同期 cook で後着する経路。StaticMeshPreviewController と同じ)。
+		// メッシュ解決の再同期(binder が実体を引き直す)。パス後着・依存失敗の再試行は
+		// ResourceManager がイベント駆動で行うため、ここは解決を待つだけでよい。
 		else if (!_meshResolved)
 		{
-			if (_resources.TryGet<ResStaticMesh>(AssetId{ _assetGuid }))
+			const bool resolved{ (_assetType == kSkinnedMeshAssetTypeId)
+				? static_cast<bool>(_resources.TryGet<ResSkinnedMesh>(AssetId{ _assetGuid }, LoadPolicy::SelfOnly))
+				: static_cast<bool>(_resources.TryGet<ResStaticMesh>(AssetId{ _assetGuid }, LoadPolicy::SelfOnly)) };
+			if (resolved)
 			{
 				_meshResolved = true;
 				// 参照が実体化した=「変更」としてマークし、binder の flush が実体を引き直す。
-				if (StaticMeshComponent* mesh{ entity->FindComponentByType<StaticMeshComponent>() })
+				if (_assetType == kSkinnedMeshAssetTypeId)
+				{
+					if (SkinnedMeshComponent* mesh{ entity->FindComponentByType<SkinnedMeshComponent>() })
+					{
+						mesh->MarkChanged();
+					}
+				}
+				else if (StaticMeshComponent* mesh{ entity->FindComponentByType<StaticMeshComponent>() })
 				{
 					mesh->MarkChanged();
 				}
-			}
-			else if (++_retryCountdown >= 30)
-			{
-				_retryCountdown = 0;
-				const AssetId id{ _assetGuid };
-				_resources.Prefetch(Span<const AssetId>{ &id, 1 });
 			}
 		}
 

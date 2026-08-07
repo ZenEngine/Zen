@@ -7,10 +7,16 @@
 
 namespace zen
 {
+	template<> struct ProductTraits<::zen::AnimClipMarker> final
+	{
+		static constexpr uint32_t kVersion{ 0xFEBAEC51u };
+		static constexpr uint32_t kSize{ 16u };
+		static constexpr uint32_t kTypeKey{ 0x5153DE6Bu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
 	template<> struct ProductTraits<::zen::AnimClipProduct> final
 	{
-		static constexpr uint32_t kVersion{ 0x01378266u };
-		static constexpr uint32_t kSize{ 48u };
+		static constexpr uint32_t kVersion{ 0x0640302Au };
+		static constexpr uint32_t kSize{ 56u };
 		static constexpr uint32_t kTypeKey{ 0xAF6C0BD8u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::AnimRootMotionKey> final
@@ -49,10 +55,16 @@ namespace zen
 		static constexpr uint32_t kSize{ 20u };
 		static constexpr uint32_t kTypeKey{ 0x6A9B557Cu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
+	template<> struct ProductTraits<::zen::SkinnedMeshLodProduct> final
+	{
+		static constexpr uint32_t kVersion{ 0x16168B4Fu };
+		static constexpr uint32_t kSize{ 80u };
+		static constexpr uint32_t kTypeKey{ 0xD793D2D1u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
 	template<> struct ProductTraits<::zen::SkinnedMeshProduct> final
 	{
-		static constexpr uint32_t kVersion{ 0xDBD9BFB2u };
-		static constexpr uint32_t kSize{ 184u };
+		static constexpr uint32_t kVersion{ 0x0EB0E7BEu };
+		static constexpr uint32_t kSize{ 232u };
 		static constexpr uint32_t kTypeKey{ 0x2E31F6FEu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::StaticMeshMeshletLod> final

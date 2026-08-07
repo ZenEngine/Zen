@@ -471,7 +471,7 @@ namespace zen
 				const RenderGraphRegistry&, const ProbeDebugPassData&, rhi::CommandContext& commandContext)
 			{
 				commandContext.SetPipeline(pipeline);
-				commandContext.SetViewConstants(viewConstantsVa); // b1: PerView(viewProj)
+				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: PerView(viewProj)
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Draw(probeCount * 6, 1, 0, 0); // 6 頂点 × プローブ数のビルボード
 			}) };

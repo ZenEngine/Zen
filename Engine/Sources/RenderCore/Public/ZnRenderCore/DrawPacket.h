@@ -3,6 +3,7 @@
 #include <ZnCore/Misc/StringId.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnRenderCore/ShaderConstantSlot.h>
 
 #include <cstdint>
 #include <cstring>
@@ -55,7 +56,7 @@ namespace zen
 
 		// per-draw のルート定数(b0)。Execute で pipeline/viewConstants の後に展開する。
 		uint32_t pushConstantDwords{ 0 };
-		uint8_t pushConstants[rhi::MaxPushConstantDwords * 4]{};
+		uint8_t pushConstants[MaxPushConstantDwords * 4]{};
 
 		/**
 		* 型付きルート定数を設定する。サイズ上限(root 32bit 定数 = `pushConstants` 容量 =
@@ -65,7 +66,7 @@ namespace zen
 		void SetPushConstants(const T& data) noexcept
 		{
 			static_assert(sizeof(T) % 4 == 0, "push 定数は 4 バイト境界である必要がある");
-			static_assert(sizeof(T) <= rhi::MaxPushConstantDwords * 4,
+			static_assert(sizeof(T) <= MaxPushConstantDwords * 4,
 				"push 定数が root 32bit 定数の上限(MaxPushConstantDwords)を超えている");
 			SetPushConstantsRaw(&data, sizeof(T) / 4);
 		}
@@ -152,7 +153,7 @@ namespace zen
 			}
 			if (state.viewConstants != 0)
 			{
-				commandContext.SetViewConstants(state.viewConstants);
+				SetShaderConstants(commandContext, ShaderConstantSlot::View, state.viewConstants);
 			}
 			if (pushConstantDwords != 0)
 			{
@@ -207,8 +208,8 @@ namespace zen
 		// release で no-op な `ZEN_EXPECTS` に頼らず、memcpy を必ずバッファ容量にクランプしてメモリ破壊を防ぐ。
 		void SetPushConstantsRaw(const void* data, uint32_t sizeInDwords) noexcept
 		{
-			ZEN_EXPECTS(sizeInDwords <= rhi::MaxPushConstantDwords);
-			pushConstantDwords = (sizeInDwords < rhi::MaxPushConstantDwords) ? sizeInDwords : rhi::MaxPushConstantDwords;
+			ZEN_EXPECTS(sizeInDwords <= MaxPushConstantDwords);
+			pushConstantDwords = (sizeInDwords < MaxPushConstantDwords) ? sizeInDwords : MaxPushConstantDwords;
 			std::memcpy(pushConstants, data, static_cast<size_t>(pushConstantDwords) * 4);
 		}
 	};

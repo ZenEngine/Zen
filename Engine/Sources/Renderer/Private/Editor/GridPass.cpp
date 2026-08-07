@@ -77,7 +77,7 @@ namespace zen
 				std::memcpy(&constants.axisColorX, settings.axisColorX, sizeof(settings.axisColorX));
 				std::memcpy(&constants.axisColorZ, settings.axisColorZ, sizeof(settings.axisColorZ));
 				commandContext.SetPipeline(pipeline);
-				commandContext.SetViewConstants(viewConstantsVa); // b1: PerView(viewProj/invViewProj/cameraWorldPos)
+				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: PerView(viewProj/invViewProj/cameraWorldPos)
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形
 			}) };

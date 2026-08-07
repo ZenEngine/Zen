@@ -1,3 +1,4 @@
+#include <ZnRenderCore/ShaderConstantSlot.h>
 #include "Common/Bc6hCompressPass.h"
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
@@ -32,7 +33,7 @@ namespace zen::test
 		protected:
 			void SetUp() override
 			{
-				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full });
+				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full, .rootSignature = zen::MakeGlobalRootSignatureDesc() });
 				if (!_device)
 				{
 					GTEST_SKIP() << "RHI デバイスを生成できません。";

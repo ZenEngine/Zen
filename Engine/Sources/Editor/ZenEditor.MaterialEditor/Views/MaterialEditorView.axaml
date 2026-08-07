@@ -4,6 +4,7 @@
              xmlns:vm="clr-namespace:ZenEditor.MaterialEditor.ViewModels"
              xmlns:local="clr-namespace:ZenEditor.MaterialEditor.Views"
              xmlns:uictl="clr-namespace:ZenEditor.UI.Controls;assembly=ZenEditor.UI"
+             xmlns:uish="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
              xmlns:ctrl="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
              xmlns:ae="using:AvaloniaEdit"
              xmlns:beh="using:ZenEditor.MaterialEditor.Behaviors"
@@ -11,6 +12,10 @@
              xmlns:dpv="clr-namespace:ZenEditor.DetailPanel.Views;assembly=ZenEditor.DetailPanel"
              x:Class="ZenEditor.MaterialEditor.Views.MaterialEditorView"
              x:DataType="vm:MaterialGraphViewModel">
+    <UserControl.KeyBindings>
+        <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveCommand}" />
+    </UserControl.KeyBindings>
+
     <!-- NodifyAvalonia 6.x のコントロールテーマ。名前空間/assembly はともに Nodify(フラット)。
          6.x は Controls.xaml も ResourceDictionary(1.0.2 の Styles と違う)なので Resources へ取り込む。 -->
     <UserControl.Styles>
@@ -132,19 +137,20 @@
     </UserControl.Resources>
 
     <DockPanel>
-        <!-- 最上段: MenuBar(File / Edit / Add)。VM が本体 IMenuService から構築する(MenuBarItems)。 -->
-        <Menu DockPanel.Dock="Top" Background="#1B1E20"
-              ItemsSource="{Binding MenuBarItems}"
-              IsVisible="{Binding MenuBarItems, Converter={x:Static ObjectConverters.IsNotNull}}" />
+        <!-- メニューバー(File / Edit / Add)は窓のタイトルバー(EditorTitleBar)側。
+             ランチャが VM の MenuBarItems をクロームへバインドする。 -->
 
-        <Border DockPanel.Dock="Top" Height="34" Background="#1E2225"
-                BorderBrush="#0F1113" BorderThickness="0,0,0,1">
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Left"
-                        VerticalAlignment="Center" Margin="6,0" Spacing="2">
+        <!-- シェルフ: アセットエディタ共通(Save+●+Browse は AssetEditorShelf の固定部)。
+             エディタ固有(Compile)は ShelfContent に足す。 -->
+        <uish:AssetEditorShelf DockPanel.Dock="Top"
+                               IsDirty="{Binding IsDirty}"
+                               SaveCommand="{Binding SaveCommand}"
+                               TargetAsset="{Binding AssetId}">
+            <uish:AssetEditorShelf.ShelfContent>
                 <Button Classes="shelf" Content="&#x25B6;" Foreground="#6FCF7F"
                         ToolTip.Tip="Compile" Command="{Binding CompileCommand}" />
-            </StackPanel>
-        </Border>
+            </uish:AssetEditorShelf.ShelfContent>
+        </uish:AssetEditorShelf>
 
         <!-- 中央: ノードグラフ(可変)| ドラッグ可能な仕切り | 右: Details + Slang(px・可変)。 -->
         <Grid>

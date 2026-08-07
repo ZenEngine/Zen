@@ -1,34 +1,21 @@
-<Window xmlns="https://github.com/avaloniaui"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:views="clr-namespace:ZenEditor.App.Views"
-        xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
-        x:Class="ZenEditor.App.Views.MeshPreviewWindow"
-        x:DataType="vm:MeshPreviewViewModel"
-        Title="{Binding AssetTitle, StringFormat='Mesh Preview — {0}', FallbackValue='Mesh Preview'}"
-        Width="1280" Height="720"
-        WindowStartupLocation="CenterScreen"
-        Background="#15181A">
-    <!-- アセットエディタ流: StaticMesh ダブルクリックで独立ウィンドウとして開く(1 枚共有)。
-         上 = メニューバー(コリジョン生成等のアセット操作)、
-         左 = ビューポート(ランタイム第 2 窓の埋め込み)+ ツールバー、右 = MaterialSlots 詳細(明示 Save)。 -->
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="clr-namespace:ZenEditor.App.Views"
+             xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
+             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             x:Class="ZenEditor.App.Views.MeshPreviewEditorView"
+             x:DataType="vm:MeshPreviewViewModel"
+             Background="#15181A">
+    <!-- アセットエディタ流: StaticMesh ダブルクリックで EditorTabWindow のタブとして開く(1 枚共有)。
+         メニューバー(コリジョン生成等)は VM の MenuBarItems をタブ(EditorTab.MenuItems)経由で
+         タブ窓が表示する。左 = ビューポート(ランタイム第 2 窓の埋め込み)+ ツールバー、
+         右 = MaterialSlots 詳細(明示 Save)。 -->
     <DockPanel>
-        <!-- メニューバー: 中身は中央 IMenuService(MeshPreviewMenuContribution)から VM が構築する
-             (コマンドは CommandContext.Source 経由でこの窓の VM へ届く)。 -->
-        <Menu DockPanel.Dock="Top" Background="#1C2023" ItemsSource="{Binding MenuBarItems}" />
-        <!-- シェルフ: MainWindow と同じくメニューバー直下に Save(未保存編集があるときだけ有効+● 表示)。 -->
-        <Border DockPanel.Dock="Top" Height="34" Background="#1E2225"
-                BorderBrush="#0F1113" BorderThickness="0,0,0,1">
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Left"
-                        VerticalAlignment="Center" Margin="6,0" Spacing="6">
-                <Button Classes="shelf" Content="&#xE74E;"
-                        FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
-                        ToolTip.Tip="Save"
-                        IsEnabled="{Binding IsDirty}"
-                        Command="{Binding SaveCommand}" />
-                <TextBlock Text="●" Foreground="#E8A33D" VerticalAlignment="Center"
-                           IsVisible="{Binding IsDirty}" ToolTip.Tip="未保存の編集があります" />
-            </StackPanel>
-        </Border>
+        <!-- シェルフ: アセットエディタ共通(Save+●+Browse は AssetEditorShelf の固定部)。 -->
+        <ui:AssetEditorShelf DockPanel.Dock="Top"
+                             IsDirty="{Binding IsDirty}"
+                             SaveCommand="{Binding SaveCommand}"
+                             TargetAsset="{Binding AssetId}" />
     <Grid>
         <Grid.ColumnDefinitions>
             <!-- ビューポート(可変)| ドラッグ可能な仕切り | 詳細パネル(px・可変)。 -->
@@ -44,7 +31,8 @@
                     <TextBlock Text="View Mode" VerticalAlignment="Center" Opacity="0.6" FontSize="12" />
                     <ComboBox MinWidth="150"
                               ItemsSource="{Binding ViewModes}"
-                              SelectedItem="{Binding SelectedViewMode}" />
+                              SelectedItem="{Binding SelectedViewMode}"
+                              VerticalAlignment="Center" VerticalContentAlignment="Center" />
                 </StackPanel>
             </Border>
             <views:MeshPreviewView />
@@ -73,4 +61,4 @@
         </Border>
     </Grid>
     </DockPanel>
-</Window>
+</UserControl>

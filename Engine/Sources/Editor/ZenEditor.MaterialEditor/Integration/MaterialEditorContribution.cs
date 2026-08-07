@@ -55,16 +55,8 @@ namespace ZenEditor.MaterialEditor.Integration
             _editors.RegisterProvider(new MaterialAssetEditorProvider(_assets, _undo, _assetEditor, _thumbnails,
                 _preview, _log));
 
-            _commands.Register(new CommandDescriptor
-            {
-                Id = "Window.MaterialEditor",
-                Title = "Material Editor (sample)",
-                Category = "Window",
-                Execute = _ => MaterialEditorLauncher.OpenNew(Owner, _undo, _assetEditor, _thumbnails),
-            });
-            _menus.Menu("MainMenu/Window").Section("Dev")
-                .Add("Window.MaterialEditor");
-
+            // 開発初期の「Material Editor (sample)」メニューは廃止(マテリアルはコンテンツブラウザの
+            // アセットから開く。アセット無しの空グラフを開く経路 = MaterialEditorLauncher.OpenNew は残置)。
             MaterialEditorMenu.Register(_commands, _menus);
         }
     }

@@ -30,6 +30,8 @@ namespace Zen
             conf.AddPrivateDependency<FileSystemProject>(target);
             // MeshFeature が znasset(RenderMeshData)を読み StaticMesh を生成する。
             conf.AddPrivateDependency<MeshCookProject>(target);
+            // EditorIconFeature がアイコン PNG(Engine/Assets/Icons/Editor)を起動時デコードする。
+            conf.AddPrivateDependency<ImageProject>(target);
 
             // シェーダーコンパイラ生成の .g.h(パス定数ミラー)を使用する。
             AddGeneratedShaderHeaders(conf, target);

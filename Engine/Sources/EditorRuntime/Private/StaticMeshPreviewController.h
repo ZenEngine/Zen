@@ -17,7 +17,8 @@ namespace zen
 	*
 	* - 表示差し替えは requestId 付き(最新以外のロード完了は無視=A→B 連打で A が勝たない)
 	* - アセットパス(Guid→cooked パス)の登録は供給側の責務(エディタの RegisterAssetPath /
-	*   スタンドアロンは asset.registerfile)。未登録の間は Prefetch を周期リトライする
+	*   スタンドアロンは asset.registerfile)。後着・失敗の再試行は ResourceManager がイベント駆動で行う
+	*   (Show でルート要求を 1 回発行し、以降は解決を待つだけ)
 	*/
 	class StaticMeshPreviewController final
 	{
@@ -26,6 +27,12 @@ namespace zen
 
 		/** 表示する StaticMesh を差し替える(非同期ロードを起こす。requestId は呼び出し側の単調増加値)。 */
 		void ShowMesh(const Guid& meshGuid, uint64_t requestId, bool refocus = true);
+
+		/**
+		* 表示する SkinnedMesh を差し替える(バインドポーズ表示。AnimationComponent は付けない)。
+		* エンティティの部品(StaticMesh/SkinnedMeshComponent)は型に合わせて作り直される。
+		*/
+		void ShowSkinnedMesh(const Guid& meshGuid, uint64_t requestId, bool refocus = true);
 
 		/**
 		* FocusOn の余白倍率(AABB を視錐台へ正確フィットさせた距離 × これ)。
@@ -68,15 +75,17 @@ namespace zen
 			std::vector<uint32_t> indices, std::vector<uint32_t> hullIndexCounts);
 
 	private:
+		void ShowInternal(const Guid& meshGuid, uint64_t requestId, bool refocus, bool skinned);
+
 		PreviewScene& _scene;
 		ResourceManager& _resources;
 		EntityId _meshEntity{};
+		bool _skinned{ false }; // 現在の表示エンティティが SkinnedMeshComponent か
 		Guid _pendingMeshGuid{};
 		uint64_t _latestRequestId{ 0 };
 		bool _focusPending{ false };     // ロード完了監視中(名前は歴史的経緯。完了時の FocusOn は下のフラグ)
 		bool _refocusOnReady{ true };    // 完了時にカメラをフレーミングするか(Refresh は false)
 		float _focusDistanceScale{ 1.2f }; // FocusOn 距離 = AABB 正確フィット × これ(SetFocusDistanceScale)
-		uint32_t _retryCountdown{ 0 }; // パス登録が後着したときのロード再試行(Prefetch は冪等)
 		uint32_t _loadStallFrames{ 0 }; // ロード未完の連続フレーム数(しきい値で1回だけ警告)
 
 		// コリジョン表示オーバーライド(未保存の生成結果。Refresh=再 cook 反映で破棄)。

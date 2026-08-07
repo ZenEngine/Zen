@@ -137,9 +137,10 @@ namespace
 		EXPECT_TRUE(again->IsComplete());
 		EXPECT_TRUE(again->HasFailures());
 
-		// RegisterAssetPath 再送で解除(再試行が透過的に成功し得る)。
+		// RegisterAssetPath 再送で解除+自動再キュー(消費者の再 Prefetch を待たずに再試行が立ち上がる)。
 		_manager.RegisterAssetPath(guidA, WriteAsset("a.znasset", guidA.value, AsyncResA::kTypeId));
-		EXPECT_EQ(_manager.GetState(guidA), zen::ResourceState::Unknown);
+		const zen::ResourceState retried{ _manager.GetState(guidA) };
+		EXPECT_TRUE(retried == zen::ResourceState::Queued || retried == zen::ResourceState::Loading);
 		const zen::ResourceLoadRequestPtr retry{ _manager.Load(zen::Span<const zen::AssetId>{ &guidA, 1 }) };
 		retry->Wait();
 		EXPECT_FALSE(retry->HasFailures());
@@ -178,7 +179,8 @@ namespace
 			});
 		// 「Material は Ready だが Texture がまだ/失敗」は PayloadReady/FailedDependency として観測できる。
 		EXPECT_EQ(_manager.GetState(guidB), zen::ResourceState::FailedDependency);
-		EXPECT_TRUE(_manager.TryGet<AsyncResB>(guidB).IsValid()); // 自分の decode は成功(正本あり)
+		EXPECT_FALSE(_manager.TryGet<AsyncResB>(guidB).IsValid()); // 既定 TryGet は閉包 Ready をゲート
+		EXPECT_TRUE(_manager.TryGet<AsyncResB>(guidB, zen::LoadPolicy::SelfOnly).IsValid()); // 自分の decode は成功(正本あり)
 	}
 
 	TEST_F(ResourceAsyncLoadTest, SelfOnlyPolicyCompletesWithoutClosure)
@@ -193,7 +195,8 @@ namespace
 		request->Wait();
 		EXPECT_TRUE(request->IsComplete());
 		EXPECT_FALSE(request->HasFailures());
-		EXPECT_TRUE(_manager.TryGet<AsyncResB>(guidB).IsValid());
+		// 閉包は失敗(A 未登録)なので観測も SelfOnly 側(既定 TryGet は空)。
+		EXPECT_TRUE(_manager.TryGet<AsyncResB>(guidB, zen::LoadPolicy::SelfOnly).IsValid());
 	}
 
 	TEST_F(ResourceAsyncLoadTest, DroppingRequestHandleDoesNotCancelLoad)

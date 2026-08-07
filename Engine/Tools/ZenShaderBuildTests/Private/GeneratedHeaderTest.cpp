@@ -90,7 +90,8 @@ namespace
 		{
 			return {};
 		}
-		return root / "Engine" / "Binaries" / "Win64" / "Debug" / "Zen-ShaderBuild.exe";
+		// ツール群の配備先は Engine/binaries/tools(古い win64 配下の残骸を拾わないこと)。
+		return root / "Engine" / "binaries" / "tools" / "Zen-ShaderBuild.exe";
 	}
 
 	[[nodiscard]] std::filesystem::path ZenShaderCompilerPath()
@@ -100,7 +101,7 @@ namespace
 		{
 			return {};
 		}
-		return root / "Engine" / "Binaries" / "Win64" / "Debug" / "Zen-ShaderCompiler.exe";
+		return root / "Engine" / "binaries" / "tools" / "Zen-ShaderCompiler.exe";
 	}
 
 	[[nodiscard]] bool RunZenShaderCompiler(
@@ -429,10 +430,8 @@ TEST(ZenShaderBuildGeneratedHeaderTest, IncludesOnlyHeadersRequiredByGeneratedTy
 	EXPECT_TRUE(Contains(header, "::zen::Matrix44f localToWorld;"));
 	EXPECT_TRUE(Contains(header, "int32_t counter;"));
 	EXPECT_TRUE(Contains(header, "uint32_t enabled;"));
-	EXPECT_TRUE(Contains(header, "static constexpr ::zen::ShaderConstantSlot g_FrameCB_Slot"));
-	EXPECT_TRUE(Contains(header, "::zen::ShaderConstantSlot::Frame"));
-	EXPECT_TRUE(Contains(header, "static constexpr ::zen::ShaderConstantSlot g_ViewCB_Slot"));
-	EXPECT_TRUE(Contains(header, "::zen::ShaderConstantSlot::View"));
+	EXPECT_TRUE(Contains(header, "static constexpr ::zen::ShaderConstantSlot g_FrameCB_Slot = ::zen::ShaderConstantSlot::View;"));
+	EXPECT_TRUE(Contains(header, "static constexpr ::zen::ShaderConstantSlot g_ViewCB_Slot = ::zen::ShaderConstantSlot::Pass;"));
 	EXPECT_TRUE(Contains(header, "static constexpr uint32_t g_DrawCB_bRegister = 3u;"));
 	EXPECT_FALSE(Contains(header, "static constexpr ::zen::ShaderConstantSlot g_DrawCB_Slot"));
 	EXPECT_FALSE(Contains(header, "::zen::ShaderConstantSlot::Draw"));
@@ -461,7 +460,7 @@ TEST(ZenShaderBuildGeneratedHeaderTest, OmitsMathAndStandardHeadersWhenNoGenerat
 	EXPECT_FALSE(Contains(header, "#include <cstdint>"));
 	EXPECT_FALSE(Contains(header, "#include <type_traits>"));
 
-	EXPECT_TRUE(Contains(header, "struct EmptyBindingParams"));
+	EXPECT_TRUE(Contains(header, "struct EmptyBindingmainParams"));
 }
 
 TEST(ZenShaderBuildGeneratedHeaderTest, DoesNotReserveRootConstantSlotForMaterialBuffers)
@@ -498,9 +497,9 @@ TEST(ZenShaderBuildGeneratedHeaderTest, MapsEngineConstantSlotsFromRegistersNotN
 	ASSERT_FALSE(header.empty());
 
 	EXPECT_TRUE(Contains(header, "static constexpr uint32_t g_GlobalCB_bRegister = 1u;"));
-	EXPECT_TRUE(Contains(header, "static constexpr ::zen::ShaderConstantSlot g_GlobalCB_Slot = ::zen::ShaderConstantSlot::Frame;"));
+	EXPECT_TRUE(Contains(header, "static constexpr ::zen::ShaderConstantSlot g_GlobalCB_Slot = ::zen::ShaderConstantSlot::View;"));
 	EXPECT_TRUE(Contains(header, "static constexpr uint32_t g_CameraCB_bRegister = 2u;"));
-	EXPECT_TRUE(Contains(header, "static constexpr ::zen::ShaderConstantSlot g_CameraCB_Slot = ::zen::ShaderConstantSlot::View;"));
+	EXPECT_TRUE(Contains(header, "static constexpr ::zen::ShaderConstantSlot g_CameraCB_Slot = ::zen::ShaderConstantSlot::Pass;"));
 }
 
 TEST(ZenShaderBuildGeneratedHeaderTest, BuildProducesRuntimeShaderBinaryPackage)

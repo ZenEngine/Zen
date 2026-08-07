@@ -57,9 +57,8 @@ namespace zen
 		TickFunction _updateTick{};
 
 		bool _active{ false };
-		bool _meshResolved{ false };            // StaticMesh: メッシュ解決済み / Prefab: 参照メッシュ全件解決済み
+		bool _meshResolved{ false };            // Static/SkinnedMesh: メッシュ解決済み / Prefab: 参照メッシュ全件解決済み
 		bool _prefabSpawned{ false };           // Prefab: ResPrefab ロード完了 → ゴースト配下へ実体化済み
-		int _retryCountdown{ 0 };
 		float _u{ 0.5f };
 		float _v{ 0.5f };
 		uint32_t _assetType{ 0 };

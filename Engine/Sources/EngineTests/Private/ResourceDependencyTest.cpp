@@ -124,7 +124,7 @@ namespace
 		EXPECT_EQ(TestResA::liveCount, liveBefore - 1);
 	}
 
-	TEST_F(ResourceDependencyTest, ReloadResolvesLateArrivingImport)
+	TEST_F(ResourceDependencyTest, LatePathRegistrationHealsDependencyClosure)
 	{
 		const zen::AssetId guidA{ zen::Guid::Generate() };
 		const zen::AssetId guidB{ zen::Guid::Generate() };
@@ -137,18 +137,18 @@ namespace
 		// B 自身は decode 済み(正本あり)だが、Hard 閉包に FailedSelf(A 未登録)がいる。
 		EXPECT_TRUE(request->HasFailures());
 		EXPECT_EQ(_manager.GetState(guidB), zen::ResourceState::FailedDependency);
-		const zen::TResourcePtr<TestResB> firstB{ _manager.TryGet<TestResB>(guidB) };
+		EXPECT_FALSE(_manager.TryGet<TestResB>(guidB).IsValid()); // 既定 TryGet は閉包 Ready をゲート
+		const zen::TResourcePtr<TestResB> firstB{
+			_manager.TryGet<TestResB>(guidB, zen::LoadPolicy::SelfOnly) };
 		ASSERT_TRUE(firstB.IsValid());
-		EXPECT_FALSE(_manager.TryGet<TestResA>(guidA).IsValid());
+		EXPECT_FALSE(_manager.TryGet<TestResA>(guidA, zen::LoadPolicy::SelfOnly).IsValid());
 
-		// A のパス後着 → Reload(A) が「A を import するロード済み B」を detach し、双方を再キューする。
+		// A のパス後着 → 登録だけで自動回復する: RegisterAssetPath が FailedSelf の A を再キューし、
+		// A の Ready 昇格(SettleRow ④)が「A を import して FailedDependency で止まった B」を
+		// 連鎖的に再キューする(手動 Reload も消費者の再 Prefetch も不要)。
 		_manager.RegisterAssetPath(guidA, pathA);
-		const auto detached{ _manager.Reload(guidA) };
-		ASSERT_EQ(detached.size(), 1u);
-		EXPECT_EQ(detached[0].id, guidB);
-		EXPECT_EQ(detached[0].typeId, TestResB::kTypeId);
-
-		_manager.Load(zen::Span<const zen::AssetId>{ &guidB, 1 })->Wait();
+		_manager.Load(zen::Span<const zen::AssetId>{ &guidA, 1 })->Wait(); // A Ready まで(④ はこの中で発火)
+		_manager.Load(zen::Span<const zen::AssetId>{ &guidB, 1 })->Wait(); // 再キュー済み B の合流待ち
 		const zen::TResourcePtr<TestResB> freshB{ _manager.TryGet<TestResB>(guidB) };
 		ASSERT_TRUE(freshB.IsValid());
 		EXPECT_NE(freshB.Get(), firstB.Get());

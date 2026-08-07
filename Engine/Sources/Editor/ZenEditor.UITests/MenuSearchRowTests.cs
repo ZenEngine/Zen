@@ -6,6 +6,7 @@ using System.Windows.Input;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
 using Xunit;
 using ZenEditor.Extensibility;
 using ZenEditor.UI;
@@ -87,6 +88,86 @@ namespace ZenEditor.UITests
             List<Control> subItems = ((IEnumerable<Control>)sub.ItemsSource!).ToList();
 
             Assert.NotNull(SearchBoxOf(subItems));
+        }
+
+        // ===== 閾値の使用箇所ごとの上書き =====
+
+        [AvaloniaFact]
+        public void ThresholdOverride_Zero_InsertsSearchRow_ForSmallList()
+        {
+            // 閾値 0 = 空でなければ常時表示。既定閾値(20)では小さいリストに出ない。
+            Assert.NotNull(SearchBoxOf(AvaloniaMenuFactory.BuildItemsWithSearch(Leaves(3), threshold: 0)));
+            Assert.Null(SearchBoxOf(AvaloniaMenuFactory.BuildItemsWithSearch(Leaves(3))));
+        }
+
+        /// <summary>
+        /// MenuExtensions.SearchThreshold="0" を付けたコントロールのコンテキストメニューは、
+        /// 項目が少なくても検索行が出て、開いた直後に検索欄がフォーカスを取り(GotFocus 転送)、
+        /// 実タイプ入力でフィルタされる(ContentBrowser の右クリックメニュー相当の経路)。
+        /// </summary>
+        [AvaloniaFact]
+        public void ContextMenu_ThresholdOverrideZero_ShowsSearchRow_FocusAndTyping()
+        {
+            IMenuService? prevMenus = EditorUI.Menus;
+            ICommandRegistry? prevCommands = EditorUI.Commands;
+            try
+            {
+                var commands = new CommandRegistry();
+                var menus = new MenuService(commands, new Keymap());
+                for (int i = 0; i < 3; i++)
+                {
+                    string id = $"test.cmd{i}";
+                    commands.Register(new CommandDescriptor
+                    {
+                        Id = id,
+                        Title = $"Cmd {i}",
+                        Execute = _ => { },
+                    });
+                    menus.AddItem("Test.SmallCtx", new MenuItemEntry { Id = id, CommandId = id });
+                }
+                EditorUI.Commands = commands;
+                EditorUI.Menus = menus;
+
+                var target = new Border { Width = 100, Height = 100 };
+                MenuExtensions.SetSearchThreshold(target, 0); // 常時表示に上書き
+                MenuExtensions.SetContextMenuId(target, "Test.SmallCtx");
+                var window = new Window { Width = 400, Height = 300, Content = target };
+                window.Show();
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+                try
+                {
+                    // 実機の右クリックと同じ経路(ContextRequested)。
+                    // 注意: ContextMenu.Open() 直呼びは Opening イベントを発火しない。
+                    target.RaiseEvent(new ContextRequestedEventArgs());
+                    Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+                    Assert.True(target.ContextMenu!.IsOpen);
+                    var source = (System.Collections.ObjectModel.ObservableCollection<Control>)
+                        target.ContextMenu.ItemsSource!;
+                    Assert.Equal(4, source.Count); // 検索行 + 3 項目
+                    TextBox box = SearchBoxOf(source)!;
+                    Assert.True(box.IsFocused); // 開いた直後のフォーカスの取り合いに勝つ
+
+                    window.KeyTextInput("Cmd 1");
+                    Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+                    Assert.Equal("Cmd 1", box.Text);
+                    Assert.Equal(2, source.Count); // 検索行 + 一致 1 件
+                }
+                finally
+                {
+                    // 失敗時も popup/window を残さない(後続テストへのリーク防止)。
+                    target.ContextMenu?.Close();
+                    window.Close();
+                    Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                }
+            }
+            finally
+            {
+                EditorUI.Menus = prevMenus;
+                EditorUI.Commands = prevCommands;
+            }
         }
 
         // ===== 実メニューに載せた経路(フォーカス/タイプ入力)=====

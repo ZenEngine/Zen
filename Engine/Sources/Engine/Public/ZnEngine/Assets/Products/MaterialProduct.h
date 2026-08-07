@@ -61,6 +61,16 @@ namespace zen
 		/** 表示名(同一性ではない。名前引きの副索引・診断表示用)。 */
 		ZNPROPERTY(Field = 4)
 		ProductStringRef name{};
+
+		/**
+		* per-sample のアドレスモード override(0=Inherit/1=Wrap/2=Clamp/3=Mirror)。
+		* Inherit は「テクスチャアセット既定(ResTexture::AddressMode)に従う」。解決はランタイムの
+		* bind 時(MaterialBindingCache)— cook はテクスチャ asset の中身を読まない(Reference 依存の
+		* まま。AssetSystemV2 §6)。実効値はパラメータブロックの SRV index 上位 2bit(30..31)へ
+		* パックされ、生成 Slang/SourceHash は不変 = PSO を動かさない。
+		*/
+		ZNPROPERTY(Field = 5)
+		uint8_t addressOverride{ 0 };
 	};
 
 	/**

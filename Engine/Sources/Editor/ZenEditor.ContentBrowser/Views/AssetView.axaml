@@ -55,7 +55,8 @@
                  ItemWidth="96" ItemHeight="160"
                  DoubleTapped="OnItemDoubleTapped"
                  ui:InputScope.Name="ContentBrowser"
-                 ui:MenuExtensions.ContextMenuId="ContentBrowser.ContextMenu">
+                 ui:MenuExtensions.ContextMenuId="ContentBrowser.ContextMenu"
+                 ui:MenuExtensions.SearchThreshold="0">
             <!-- ▼ A/B 切り替え用 ▼
                  下の ItemsPanel を有効化(コメント解除)すると「非仮想化(WrapPanel=以前の挙動)」になり、
                  大量(5万件等)フォルダで全件実体化して固まる。
@@ -70,9 +71,11 @@
             <ctrl:TileView.ItemTemplate>
                 <DataTemplate DataType="vm:AssetViewItem">
                     <!-- カード: 背景より少し明るい半透明地 + 角丸 + 3px マージン(隣接タイル間で 6px の間隔)。
-                         半透明なので選択/ホバーのハイライト(ListBoxItem)が透けて機能する。 -->
+                         半透明なので選択/ホバーのハイライト(ListBoxItem)が透けて機能する。
+                         ホバーで簡易情報(名前+型 / パス / サイズ+更新日時)。null(作成中の仮アイテム)は出ない。 -->
                     <Border Margin="3" Padding="4" CornerRadius="4"
-                            Background="#22FFFFFF" BorderBrush="#2EFFFFFF" BorderThickness="1">
+                            Background="#22FFFFFF" BorderBrush="#2EFFFFFF" BorderThickness="1"
+                            ToolTip.Tip="{Binding Tooltip}" ToolTip.ShowDelay="600">
                         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Top">
                         <Panel Width="80" Height="80" HorizontalAlignment="Center">
                             <TextBlock Text="{Binding Glyph}" FontSize="60"

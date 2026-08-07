@@ -20,6 +20,9 @@ namespace zen
 		// packet は距離書き込み+マスク discard の per-material PSO(無効=共通 PSO で不透明縮退)を運ぶ。
 		// 不透明はこのリストに載らない(距離パスは ShadowDepth リストの洗い済み packet で描く)。
 		ShadowDistance,
+		// エディタ開発アイコン(ビルボードスプライト)の LDR 合成リスト。EditorIconFeature が提出し、
+		// EditorIconPass(editorOverlays パイプラインのみ)が消費する。sortKey = 奥→手前(アルファ合成順)。
+		EditorIcon,
 		Count
 	};
 	inline constexpr size_t kDrawListCount{ static_cast<size_t>(DrawListTag::Count) };

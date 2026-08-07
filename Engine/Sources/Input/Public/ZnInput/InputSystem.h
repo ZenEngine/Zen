@@ -28,6 +28,9 @@ namespace zen::input
 	{
 		TriggerKind kind{ TriggerKind::Down };
 		float actuationThreshold{ 0.5f };
+
+		/// <summary>Hold=発火までの保持時間 / Tap=有効な離し猶予。他の kind では未使用。</summary>
+		float durationSeconds{ 0.3f };
 	};
 
 	struct InputBindingDesc final
@@ -75,6 +78,18 @@ namespace zen::input
 		int32_t priority{ 0 };
 	};
 
+	/// <summary>
+	/// アクション状態の外部向けスナップショット 1 件(C# スクリプト等へフレームごとに一括で渡す)。
+	/// 名前は FNV-1a32 ハッシュで運ぶ(読む側は自分の名前をハッシュして引く=文字列を境界で渡さない)。
+	/// </summary>
+	struct InputActionSnapshot final
+	{
+		uint32_t nameHash{ 0 };
+		InputActionValue value{};
+		InputTriggerEvent event{ InputTriggerEvent::None };
+		bool active{ false };
+	};
+
 	class ZNINPUT_API InputSystem final
 	{
 	public:
@@ -95,6 +110,12 @@ namespace zen::input
 		[[nodiscard]] InputActionValue GetActionValue(StringView actionName) const;
 		[[nodiscard]] InputTriggerEvent GetActionEvent(StringView actionName) const;
 
+		/// <summary>全アクションの現フレーム状態を書き出す(戻り値=実際に書いた個数)。</summary>
+		[[nodiscard]] int32_t SnapshotActions(InputActionSnapshot* out, int32_t capacity) const;
+
+		/// <summary>アクション名のハッシュ(FNV-1a32・UTF-8 バイト列)。読む側(C# 等)と同一の定義。</summary>
+		[[nodiscard]] static uint32_t HashActionName(StringView name) noexcept;
+
 	private:
 		struct ControlState final
 		{
@@ -105,9 +126,15 @@ namespace zen::input
 		struct RuntimeAction final
 		{
 			InputActionDesc desc{};
+			uint32_t nameHash{ 0 }; // HashActionName(desc.name)。スナップショットの識別子
 			InputActionState state{};
 			bool wasActive{ false };
 			bool consumedThisFrame{ false };
+
+			// 時間系トリガー(Hold/Tap)の状態。プレス 1 回分の経過時間と「もう解決済みか」
+			// (Hold=Triggered 発火済 / Tap=Canceled 済)。複数バインドはアクション単位で共有する。
+			float heldSeconds{ 0.0f };
+			bool pressResolved{ false };
 		};
 
 		[[nodiscard]] RuntimeAction* FindAction(StringView actionName);
@@ -120,7 +147,7 @@ namespace zen::input
 		[[nodiscard]] static InputActionValue ApplyModifier(InputActionValue value, const InputModifierDesc& modifier) noexcept;
 		[[nodiscard]] static bool IsActuated(InputActionValue value, float threshold) noexcept;
 		[[nodiscard]] static InputTriggerEvent EvaluateTrigger(
-			const RuntimeAction& action,
+			RuntimeAction& action,
 			InputActionValue value,
 			zen::Span<const InputTriggerDesc> triggers) noexcept;
 

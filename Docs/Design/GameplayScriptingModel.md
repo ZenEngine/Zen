@@ -123,8 +123,8 @@ Unity は awaitable フックだけ提供し、まともな組み込みを何年
    `ZnTaskScheduler.Pump` を駆動、`ZTime.FrameNumber`、detach で `CancelOwner` / play→edit で `CancelAll`。
 2. ✅ **`ZnTask`(first-party ライブラリ)** — 実装済(`ZnTask.cs`。プール式 zero-alloc・version トークン・
    `NextFrame/NextFixedStep/NextPreRender/Delay/WaitUntil/WhenAll/WhenAny`・`script.tasks` 診断・セルフテスト)。
-3. ✅ **宣言的コンポーネントモデル(§6 フェーズ 1)** — 実装済。`[Component]` + `Component` 基底 +
-   `[Update]` Scheduler 登録。
+3. ✅ **宣言的コンポーネントモデル(§6 フェーズ 1〜4)** — 実装済。`[Component]` + `Component` 基底 +
+   `[Update]` Scheduler 登録 + 統一 GetComponent + `OnSimulate` + `[RequireComponent<T>]`。
 4. **POCO ドメイン + 合成をロジックの既定に**(ドキュメント/サンプルで誘導)= engine 作業ゼロ、ただの plain C#。
 5. ❌ **System(DOD)経路は作らない(YAGNI)**。必要になれば engine 側 C++/GPU(§1 参照)。gameplay-C# には足さない。
 
@@ -160,15 +160,18 @@ public sealed partial class Door : Component
 - private メソッドの `[Update]` は partial クラスへの生成サンクで解決(推奨形)。public/internal は直呼び。
 - ライフサイクル: `OnAddedToWorld` / `OnEnable` / `OnDisable` / `OnRemovedFromWorld`(低頻度=virtual)。
 
-### フェーズ 2〜4(未実装・順序どおり)
+### フェーズ 2〜4(実装済)
 
-2. **Native proxy 統合**: native コンポーネント(Transform 等)を `Component` 派生の遅延生成 class proxy に
-   統一し、`GetComponent<T>` / `GetComponents()` を Native/Managed 同形にする(entity の componentTypeId
-   列挙 interop 追加=interop version bump)。作法: **proxy はフィールドに保持**(毎フレーム Get しない)。
-3. **`OnSimulate(ComponentLifetime)`**: play スコープの async ライフサイクル(Verse の loop 相当)。
-   `ComponentLifetime` は既存 owner-cancel 機構(`CancelOwner`)の明示トークン化。OnEnable/OnDisable を置換予定。
-4. **`[RequiresComponent<T>]`**: descriptor requirements + Add/Remove ポリシー + エディタ UI。
-   entity 生成時 Transform 自動付与のハードコードをここへ回収する。
+2. ✅ **Native proxy 統合** — `Entity.GetComponent<T>` / `AddComponent<T>` / `GetComponents()` が
+   Native/Managed 同形(backend は NativeComponentRegistry 登録有無で分岐・公開型に漏れない)。
+   作法: **proxy はフィールドに保持**(毎フレーム Get しない)。
+3. ✅ **`OnSimulate(ComponentLifetime)`**(2026-08-03)— play スコープの async ライフサイクル(Verse の
+   loop 相当)。play 開始/play 中 attach で起動、`while (life.IsActive)` でループ、play 停止=CancelAll・
+   detach=CancelOwner で待機中の継続はキャンセル(再開されない=破棄後 await を構造的に封じる)。
+   override しない型は起動コストゼロ(型ごとキャッシュ判定。descriptor へ焼く移行は ScriptHost.HasSimulate
+   が単一の差し替え点)。確実な後始末は OnDisable(置換ではなく併存に方針変更)。
+4. ✅ **`[RequireComponent<T>]`** — descriptor.RequiredComponents + attach 時の自動解決
+   (OnAddedToWorld の前。C++ ZNCLASS(RequireComponent) と同じ意味論)。
 
 ---
 

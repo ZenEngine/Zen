@@ -160,9 +160,10 @@ namespace zen
 		materialRef.SetAssetId(materialGuid);
 		meshComponent->OverrideMaterials().Add(std::move(materialRef));
 
-		// 非同期ロード(球+マテリアル。マテリアルの Hard 閉包がテクスチャも連れてくる)。
+		// ルート要求(Material open 境界)。球アセットとプレビュー対象マテリアルは互いに独立した
+		// 2 ルート(球の ImportMap にマテリアルは無い)。テクスチャはマテリアルの Hard 閉包が連れてくる。
 		const AssetId ids[]{ AssetId{ sphereGuid }, AssetId{ materialGuid } };
-		_resources.Prefetch(Span<const AssetId>{ ids, 2 });
+		_resources.RequestRoots(Span<const AssetId>{ ids, 2 });
 		world.NotifyEntityReady(_sphereEntity);
 	}
 
@@ -199,18 +200,16 @@ namespace zen
 		{
 			return;
 		}
-		const TResourcePtr<ResStaticMesh> sphere{ _resources.TryGet<ResStaticMesh>(AssetId{ _sphereGuid }) };
+		// 球は SelfOnly(ジオメトリのみ)。マテリアルは既定 TryGet=Hard 閉包込み Ready を待って初表示する
+		// (テクスチャ未解決のまま結線すると黒が焼き込まれるため)。
+		const TResourcePtr<ResStaticMesh> sphere{
+			_resources.TryGet<ResStaticMesh>(AssetId{ _sphereGuid }, LoadPolicy::SelfOnly) };
 		const TResourcePtr<ResMaterial> material{
 			_resources.TryGet<ResMaterial>(AssetId{ _pendingMaterialGuid }) };
 		if (!sphere || !material)
 		{
-			// パス登録(RegisterAssetPath)が後着する経路(エディタの非同期 cook)。Prefetch は冪等なので周期リトライ。
-			if (++_retryCountdown >= 30)
-			{
-				_retryCountdown = 0;
-				const AssetId ids[]{ AssetId{ _sphereGuid }, AssetId{ _pendingMaterialGuid } };
-				_resources.Prefetch(Span<const AssetId>{ ids, 2 });
-			}
+			// パス登録後着・依存失敗の再試行は ResourceManager がイベント駆動で行う(登録時の
+			// 自動再キュー+Ready 昇格の連鎖回復)。ここは解決を待つだけでよい。
 			return;
 		}
 		_bindPending = false;

@@ -12,6 +12,7 @@ public enum ResourceKind : uint
     StaticMesh = 0x4853544Du, // ResStaticMesh::kTypeId
     Material = 0x4D41544Cu,   // ResMaterial::kTypeId
     Prefab = 0x50524642u,     // ResPrefab::kTypeId('PRFB'。ZWorld.SpawnPrefab に渡す)
+    AnimClip = 0x4D494E41u,   // ResAnimClip::kTypeId('ANIM'。Animation.Play に渡す)
 }
 
 /// <summary>
@@ -77,6 +78,7 @@ public readonly struct Prefab : IResourceType { public static ResourceKind Kind 
 public readonly struct Texture : IResourceType { public static ResourceKind Kind => ResourceKind.Texture; }
 public readonly struct StaticMesh : IResourceType { public static ResourceKind Kind => ResourceKind.StaticMesh; }
 public readonly struct Material : IResourceType { public static ResourceKind Kind => ResourceKind.Material; }
+public readonly struct AnimClip : IResourceType { public static ResourceKind Kind => ResourceKind.AnimClip; }
 
 /// <summary>
 /// 型付き **soft** アセット参照(遅延ハンドル)。owner の依存閉包に**入らず**、<see cref="LoadAsync"/> で

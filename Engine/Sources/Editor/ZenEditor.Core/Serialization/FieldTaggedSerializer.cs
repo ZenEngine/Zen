@@ -247,9 +247,12 @@ namespace ZenEditor.Core.Serialization
             return map;
         });
 
-        // bulk(AssetBulkData)は常に別経路で保存するので payload からは外す(従来規約)。
+        // bulk(AssetBulkData / List<AssetBulkData>)は常に別経路で保存するので payload からは外す(従来規約)。
         private static bool IsBulk(PropertyInfo member) =>
-            typeof(AssetBulkData).IsAssignableFrom(member.PropertyType);
+            typeof(AssetBulkData).IsAssignableFrom(member.PropertyType)
+            || (member.PropertyType.IsGenericType
+                && member.PropertyType.GetGenericTypeDefinition() == typeof(System.Collections.Generic.List<>)
+                && typeof(AssetBulkData).IsAssignableFrom(member.PropertyType.GetGenericArguments()[0]));
 
         // ===== serialize =====
 

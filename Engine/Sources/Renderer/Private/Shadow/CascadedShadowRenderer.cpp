@@ -417,7 +417,7 @@ namespace zen
 						const RenderGraphRegistry& registry, const GpuFitShadowPassData& passData, rhi::CommandContext& commandContext)
 					{
 						commandContext.SetPipeline(pipeline);
-						commandContext.SetViewConstants(device->GetGpuAddress(fitBuffer, cascade * 256ull));
+						SetShaderConstants(commandContext, ShaderConstantSlot::View, device->GetGpuAddress(fitBuffer, cascade * 256ull));
 						// Masked packet は自前 PSO(マスク discard 入り depth)を尊重し、洗い済み packet の
 						// 前に共通 PSO へ復帰させる。b1 は root CBV = PSO 差し替えを跨いで保持される。
 						ExecuteShadowPackets(commandContext, pipeline, passData.packets, ShadowPacketMode::HonorMasked);
@@ -527,7 +527,7 @@ namespace zen
 					const RenderGraphRegistry& registry, const ShadowPassData& passData, rhi::CommandContext& commandContext)
 				{
 					commandContext.SetPipeline(pipeline);                    // depth-only PSO(洗い済み packet 共通)
-					commandContext.SetViewConstants(cascadeViewConstants);   // b1 = このカスケードのライト viewProj
+					SetShaderConstants(commandContext, ShaderConstantSlot::View, cascadeViewConstants);   // b1 = このカスケードのライト viewProj
 					// Masked packet は自前 PSO(マスク discard 入り depth)を尊重し、洗い済み packet の
 					// 前に共通 PSO へ復帰させる。
 					ExecuteShadowPackets(commandContext, pipeline, passData.packets, ShadowPacketMode::HonorMasked);

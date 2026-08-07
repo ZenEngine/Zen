@@ -156,6 +156,8 @@ namespace ZenEditor.Material.Cook
                     Texture = t.Texture,
                     ParameterId = t.ParameterId,
                     Name = t.Name,
+                    // サンプラ override は親の値をそのまま引き継ぐ(インスタンスは参照 Guid の差し替えのみ)。
+                    AddressOverride = t.AddressOverride,
                 })
                 .ToList();
 

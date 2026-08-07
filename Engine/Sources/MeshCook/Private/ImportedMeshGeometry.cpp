@@ -193,4 +193,30 @@ namespace zen
 		if (!ReadGeometryBulk(path, kSkinnedMeshAssetTypeId, blob)) { return false; }
 		return ParseImportedSkinnedMeshGeometry(Span<const std::byte>{ blob.data(), blob.size() }, outMesh);
 	}
+
+	bool ReadImportedSkinnedMeshGeometryLodsFromAsset(
+		const char8_t* path, std::vector<SkinnedRenderMeshData>& outLods)
+	{
+		outLods.clear();
+		const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path) };
+		if (!header || header->assetTypeId != kSkinnedMeshAssetTypeId)
+		{
+			return false;
+		}
+		for (size_t chunkIndex = 1; chunkIndex < header->bulkChunks.size(); ++chunkIndex)
+		{
+			std::vector<std::byte> blob{};
+			if (!ReadAssetBulkChunk(path, header->bulkChunks[chunkIndex], blob))
+			{
+				return false;
+			}
+			SkinnedRenderMeshData lod{};
+			if (!ParseImportedSkinnedMeshGeometry(Span<const std::byte>{ blob.data(), blob.size() }, lod))
+			{
+				return false; // LOD blob 破損 = fail-loud(黙って LOD を落とさない)
+			}
+			outLods.push_back(std::move(lod));
+		}
+		return true;
+	}
 }

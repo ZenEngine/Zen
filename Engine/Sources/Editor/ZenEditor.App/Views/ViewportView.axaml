@@ -14,10 +14,16 @@
                 <TextBlock Text="表示" VerticalAlignment="Center" Foreground="#9AA1A7" FontSize="11" />
                 <ComboBox ItemsSource="{Binding ViewModes}"
                           SelectedIndex="{Binding SelectedViewModeIndex}"
-                          MinWidth="150" FontSize="11" />
-                <CheckBox IsChecked="{Binding IsGridVisible}" Content="グリッド"
-                          FontSize="11" VerticalAlignment="Center"
-                          ToolTip.Tip="床グリッドの表示(viewport.grid。メニュー Viewport → Show Grid と同じ)" />
+                          MinWidth="150" FontSize="11"
+                          VerticalAlignment="Center" VerticalContentAlignment="Center" />
+                <!-- 表示トグルのドロップダウン(チェック式・stay-open)。項目は VM が組む。 -->
+                <Button Content="表示 ▾" FontSize="11" Padding="8,2" VerticalAlignment="Center"
+                        ToolTip.Tip="表示トグル(グリッド等)。メニュー Viewport → Show Grid と状態を共有">
+                    <Button.Flyout>
+                        <!-- 中身は Opening でコードビハインドがチェック式 SearchPalette を組んで差し込む。 -->
+                        <Flyout Placement="Bottom" Opening="OnShowFlyoutOpening" />
+                    </Button.Flyout>
+                </Button>
                 <CheckBox IsChecked="{Binding IsGizmoLocal}" Content="ローカル"
                           FontSize="11" VerticalAlignment="Center"
                           ToolTip.Tip="ギズモ軸空間(gizmo.space)。ON=選択物のローカル軸 / OFF=ワールド軸。ビューポート内 X キーでも切替。Scale は常にローカル" />

@@ -21,12 +21,6 @@ using ZenEditor.Reflection.Config;
 
 namespace ZenEditor.App.ViewModels
 {
-    /// <summary>プレビュー viewport の表示モード(ランタイムの per-view ViewMode 値を運ぶ)。</summary>
-    public sealed record MeshPreviewViewMode(string Label, int Value)
-    {
-        public override string ToString() => Label;
-    }
-
     /// <summary>
     /// アセットプレビューウィンドウ **1 枚ぶん**の VM(窓ごとに 1 インスタンス。UE の各アセットエディタ相当)。
     ///  1. ホスト(<see cref="ExternalHwndHost"/>)を SessionId で AssetPreviewService へ登録
@@ -35,7 +29,7 @@ namespace ZenEditor.App.ViewModels
     ///     既存ホットリロードで再 cook されプレビューに反映)
     ///  3. viewport ツールバー: ViewMode / HDR 環境の切り替え(**この窓の SessionId 付きで** IPC 送信)
     /// </summary>
-    public sealed partial class MeshPreviewViewModel : ObservableObject
+    public sealed partial class MeshPreviewViewModel : ObservableObject, IEditorTabDocument
     {
         private readonly RuntimeChannel _channel;
         private readonly IAssetManager _assets;
@@ -45,6 +39,7 @@ namespace ZenEditor.App.ViewModels
         private readonly IClipboardService _clipboard;
         private readonly IPropertyEditorRegistry _propertyEditors; // アセットピッカー(検索付き)等の共有編集子
         private StaticMeshAsset? _asset;
+        private SkinnedMeshAsset? _skinnedAsset; // SkinnedMesh 表示中は _asset の代わりにこちら
 
         /// <summary>この窓のランタイムセッション ID(合成ルートが窓生成時に設定。IPC の宛先)。</summary>
         public ulong SessionId { get; set; }
@@ -62,6 +57,10 @@ namespace ZenEditor.App.ViewModels
         [ObservableProperty]
         public partial string AssetTitle { get; set; } = string.Empty;
 
+        /// <summary>表示中アセットの id(シェルフの Browse = Show in Content Browser 用)。</summary>
+        [ObservableProperty]
+        public partial AssetId AssetId { get; set; }
+
         /// <summary>未保存編集があるか(Save ボタンの活性と「●」表示)。</summary>
         [ObservableProperty]
         public partial bool IsDirty { get; set; }
@@ -71,24 +70,15 @@ namespace ZenEditor.App.ViewModels
         public partial Control? DetailsView { get; set; }
 
         [ObservableProperty]
-        public partial MeshPreviewViewMode SelectedViewMode { get; set; }
+        public partial ZenEditor.RuntimePreview.PreviewViewMode SelectedViewMode { get; set; }
 
         /// <summary>HDR 環境マップ表示(OFF = devsky)。ランタイム側にマップが無ければ実質 no-op。</summary>
         [ObservableProperty]
         public partial bool EnvironmentEnabled { get; set; } = true;
 
-        /// <summary>
-        /// 値はランタイム ViewMode(RenderViewSettings.h)と一致させること。
-        /// enum には Unlit(1)/Wireframe(6)もあるが未実装のため UI には出さない(実装時に追加)。
-        /// </summary>
-        public IReadOnlyList<MeshPreviewViewMode> ViewModes { get; } = new[]
-        {
-            new MeshPreviewViewMode("Lit", 0),
-            new MeshPreviewViewMode("Base Color", 2),
-            new MeshPreviewViewMode("World Normal", 3),
-            new MeshPreviewViewMode("Roughness", 4),
-            new MeshPreviewViewMode("Metallic", 5),
-        };
+        /// <summary>プレビュー共通の表示モード(定義と値の対応は PreviewViewModes が単一の真実)。</summary>
+        public IReadOnlyList<ZenEditor.RuntimePreview.PreviewViewMode> ViewModes { get; } =
+            ZenEditor.RuntimePreview.PreviewViewModes.Standard;
 
         public MeshPreviewViewModel(RuntimeChannel channel,
             IAssetManager assets, IAssetRegistry registry, IContentMount mount,
@@ -113,6 +103,16 @@ namespace ZenEditor.App.ViewModels
             BuildMenuBar();
         }
 
+        // ===== タブ契約(IEditorTabDocument)。EditorTabWindow.Open(view, vm) が結線する =====
+
+        /// <summary>タブ見出し(AssetTitle 連動。AssetTitle の PropertyChanged で追従される)。</summary>
+        public string TabTitle =>
+            string.IsNullOrEmpty(AssetTitle) ? "Mesh Preview" : $"Mesh — {AssetTitle}";
+
+        System.Collections.IEnumerable? IEditorTabDocument.TabMenuItems => MenuBarItems;
+
+        void IEditorTabDocument.OnTabClosed() => Detach();
+
         // ===== メニューバー(中央レジストリ駆動。View は ItemsSource バインドのみ)=====
 
         private readonly Action _rebuildMenuBar;
@@ -125,31 +125,17 @@ namespace ZenEditor.App.ViewModels
         /// メニューを再構築する。有効状態(生成中)・チェック状態(表示トグル)は文脈評価なので、
         /// 対応プロパティの変化時に呼び直して表示へ反映する(状態の真実はこの VM)。
         /// </summary>
-        private void BuildMenuBar()
-        {
-            IMenuService? menus = EditorUI.Menus;
-            if (menus == null)
-            {
-                MenuBarItems = null; // ヘッドレス等
-                return;
-            }
-            var context = new CommandContext
-            {
-                Source = new MeshPreviewCommandContext(this),
-                Keys = EditorUI.ContextKeys?.Snapshot() ?? ContextSnapshot.Empty,
-            };
-            List<MenuNode> top = menus.Build(MeshPreviewMenuContribution.MenuId, context)
-                .Where(n => !n.IsSeparator) // バー直下に区切りは出さない(MainWindow と同じ)
-                .ToList();
-            MenuBarItems = AvaloniaMenuFactory.BuildItems(top);
-        }
+        private void BuildMenuBar() =>
+            MenuBarItems = TabMenuBar.Build(
+                MeshPreviewMenuContribution.MenuId, new MeshPreviewCommandContext(this));
 
         partial void OnIsGeneratingCollisionChanged(bool value) => BuildMenuBar();
 
         // dirty バッジ同期(SaveAsync 完了で自動解除される。非 UI スレッドから来ることがある)。
         private void OnDirtyChanged(AssetDirtyChanged change) => Dispatcher.UIThread.Post(() =>
         {
-            if (_asset != null && change.Id == _asset.AssetId)
+            if ((_asset != null && change.Id == _asset.AssetId)
+                || (_skinnedAsset != null && change.Id == _skinnedAsset.AssetId))
             {
                 IsDirty = change.IsDirty;
             }
@@ -181,17 +167,17 @@ namespace ZenEditor.App.ViewModels
             };
         }
 
-        partial void OnSelectedViewModeChanged(MeshPreviewViewMode value)
+        partial void OnSelectedViewModeChanged(ZenEditor.RuntimePreview.PreviewViewMode value)
         {
             if (value != null)
             {
-                _ = _channel.SendConsoleCommandAsync($"preview.viewmode {SessionId:x} {value.Value}");
+                _ = ZenEditor.RuntimePreview.PreviewViewModes.SendViewModeAsync(_channel, SessionId, value);
             }
         }
 
         partial void OnEnvironmentEnabledChanged(bool value)
         {
-            _ = _channel.SendConsoleCommandAsync($"preview.env {SessionId:x} {(value ? 1 : 0)}");
+            _ = ZenEditor.RuntimePreview.PreviewViewModes.SendEnvironmentAsync(_channel, SessionId, value);
             BuildMenuBar(); // 表示メニューのチェック状態を反映
         }
 
@@ -296,22 +282,34 @@ namespace ZenEditor.App.ViewModels
             {
                 await _assets.SaveAsync(_asset);
             }
+            else if (_skinnedAsset != null && _skinnedAsset.AssetId.IsValid)
+            {
+                await _assets.SaveAsync(_skinnedAsset);
+            }
         }
 
         private async Task LoadAssetAsync(AssetId assetId)
         {
+            AssetId = assetId; // ロード可否に依らず Browse(コンテンツブラウザ表示)は効かせる
             AssetHandle<StaticMeshAsset> handle =
                 await _assets.LoadAssetAsync(new AssetId<StaticMeshAsset>(assetId));
             if (!_assets.TryGet(handle, out StaticMeshAsset asset))
             {
-                // 旧形式(未 migration)や型不一致。プレビュー表示自体は従来どおり動く。
                 _asset = null;
+                // SkinnedMesh も同じビューアで開く(バインドポーズ表示+Materials/Skeleton の詳細)。
+                if (await TryLoadSkinnedAsync(assetId))
+                {
+                    return;
+                }
+                // 旧形式(未 migration)や型不一致。プレビュー表示自体は従来どおり動く。
+                _skinnedAsset = null;
                 AssetTitle = string.Empty;
                 DetailsView = null;
                 IsDirty = false;
                 return;
             }
 
+            _skinnedAsset = null;
             _asset = asset;
             AssetTitle = _registry.TryGetAsset(assetId, out AssetRecord record)
                 ? Path.GetFileNameWithoutExtension(record.Path)
@@ -336,6 +334,40 @@ namespace ZenEditor.App.ViewModels
             };
             DetailsView = new ZenEditor.DetailPanel.Views.DetailPanel { DataContext = details };
             UpdateCollisionStatus();
+        }
+
+        /// <summary>
+        /// SkinnedMesh アセットとして読み直す(StaticMesh と同じビューアの詳細=Materials/Skeleton 編集)。
+        /// コリジョン系メニューは _asset(StaticMesh)null で自然に無効化される。
+        /// </summary>
+        private async Task<bool> TryLoadSkinnedAsync(AssetId assetId)
+        {
+            AssetHandle<SkinnedMeshAsset> handle =
+                await _assets.LoadAssetAsync(new AssetId<SkinnedMeshAsset>(assetId));
+            if (!_assets.TryGet(handle, out SkinnedMeshAsset skinned))
+            {
+                return false;
+            }
+            _skinnedAsset = skinned;
+            AssetTitle = _registry.TryGetAsset(assetId, out AssetRecord record)
+                ? Path.GetFileNameWithoutExtension(record.Path)
+                : skinned.Name;
+            IsDirty = _assets.IsDirty(assetId);
+
+            ConfigSchema schema = ConfigReflector.BuildSchema(typeof(SkinnedMeshAsset));
+            var details = new DetailPanelViewModel(_undo, schema.Registry, new SelectionService(), _clipboard,
+                editors: _propertyEditors);
+            details.SetObject(schema.Root, new NativeTarget(skinned));
+            details.ValueChanged += () =>
+            {
+                if (_skinnedAsset != null && _skinnedAsset.AssetId.IsValid)
+                {
+                    _assets.MarkDirty(_skinnedAsset.AssetId);
+                }
+            };
+            DetailsView = new ZenEditor.DetailPanel.Views.DetailPanel { DataContext = details };
+            CollisionStatus = "SkinnedMesh(コリジョン編集対象外)";
+            return true;
         }
     }
 }

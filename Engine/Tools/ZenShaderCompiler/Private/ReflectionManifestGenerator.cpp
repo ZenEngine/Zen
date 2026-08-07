@@ -128,11 +128,11 @@ namespace zen::shader_compiler
 			}
 			if (bindingIndex == 1)
 			{
-				return "Frame";
+				return "View";
 			}
 			if (bindingIndex == 2)
 			{
-				return "View";
+				return "Pass";
 			}
 			return nullptr;
 		}

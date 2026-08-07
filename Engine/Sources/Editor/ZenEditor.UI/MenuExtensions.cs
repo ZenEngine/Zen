@@ -15,11 +15,26 @@ namespace ZenEditor.UI
             AvaloniaProperty.RegisterAttached<Control, string?>(
                 "ContextMenuId", typeof(MenuExtensions));
 
+        /// <summary>
+        /// このコントロールのコンテキストメニューにおける検索行の表示閾値
+        /// (総項目数がこの値<b>超過</b>で表示)。既定 = <see cref="MenuSearch.DefaultThreshold"/>。
+        /// <c>ui:MenuExtensions.SearchThreshold="0"</c> で(空でなければ)常時表示。
+        /// </summary>
+        public static readonly AttachedProperty<int> SearchThresholdProperty =
+            AvaloniaProperty.RegisterAttached<Control, int>(
+                "SearchThreshold", typeof(MenuExtensions), MenuSearch.DefaultThreshold);
+
         public static void SetContextMenuId(Control control, string? value) =>
             control.SetValue(ContextMenuIdProperty, value);
 
         public static string? GetContextMenuId(Control control) =>
             control.GetValue(ContextMenuIdProperty);
+
+        public static void SetSearchThreshold(Control control, int value) =>
+            control.SetValue(SearchThresholdProperty, value);
+
+        public static int GetSearchThreshold(Control control) =>
+            control.GetValue(SearchThresholdProperty);
 
         static MenuExtensions()
         {
@@ -63,8 +78,9 @@ namespace ZenEditor.UI
                     return;
                 }
 
-                // 項目数が多いメニューには先頭に検索欄が入る(閾値判定は MenuSearch 側)。
-                contextMenu.ItemsSource = AvaloniaMenuFactory.BuildItemsWithSearch(nodes);
+                // 項目数が閾値超過なら先頭に検索欄が入る(閾値は SearchThreshold で使用箇所ごとに上書き可)。
+                contextMenu.ItemsSource =
+                    AvaloniaMenuFactory.BuildItemsWithSearch(nodes, GetSearchThreshold(control));
             };
 
             control.ContextMenu = contextMenu;

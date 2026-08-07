@@ -55,6 +55,14 @@ namespace ZenEditor.Extensibility
 
         /// <summary>型に対応するエディタ(無ければフォールバック)で開く。</summary>
         Task OpenAssetAsync(AssetEditorRequest request);
+
+        /// <summary>
+        /// 「同じアセットのエディタが既に開いていれば前面化する」フック(App 合成が
+        /// EditorTabWindow.TryActivateExisting を結線)。true = 既存を前面化した。
+        /// <see cref="OpenAssetAsync"/> が provider へ振り分ける**前に**必ず通す —
+        /// アセットエディタは既定で「1 アセット = 1 エディタ」になる(provider 個別実装に依存しない)。
+        /// </summary>
+        Func<AssetId, bool>? ActivateExisting { get; set; }
     }
 
     public sealed class AssetEditorService : IAssetEditorService
@@ -79,8 +87,17 @@ namespace ZenEditor.Extensibility
 
         public bool CanOpen(AssetEditorRequest request) => Resolve(request) != null;
 
-        public Task OpenAssetAsync(AssetEditorRequest request) =>
-            Resolve(request)?.OpenAsync(request) ?? Task.CompletedTask;
+        public Func<AssetId, bool>? ActivateExisting { get; set; }
+
+        public Task OpenAssetAsync(AssetEditorRequest request)
+        {
+            // 集中重複ガード: 既に開いているエディタタブがあれば新規オープンせず前面化(+点滅で誘導)。
+            if (request.AssetId.IsValid && ActivateExisting?.Invoke(request.AssetId) == true)
+            {
+                return Task.CompletedTask;
+            }
+            return Resolve(request)?.OpenAsync(request) ?? Task.CompletedTask;
+        }
 
         // 解決順: CLR 型(.znasset のヘッダ型) → 拡張子(型を持たない生ファイル) → フォールバック。
         private IAssetEditorProvider? Resolve(AssetEditorRequest request)

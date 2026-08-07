@@ -8,6 +8,7 @@
 #include <ZnCore/AssertionMacros.h>
 #include "MeshVertexPack.h" // ComputeMeshVertexQuantization / WriteMeshVertexHeader(dst ヘッダ確定)
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
+#include <algorithm>
 
 #include <Passes/Skinning.CsSkinning.g.h>
 
@@ -59,21 +60,37 @@ namespace zen
 		}
 	}
 
+	namespace
+	{
+		// ソース VB のサイズから頂点数を逆算(32B ヘッダ+16B×N)。
+		[[nodiscard]] uint32_t VertexCountOfBuffer(rhi::Device& device, const rhi::BufferHandle buffer)
+		{
+			const uint64_t vertexBytes{ device.GetBufferDesc(buffer).sizeInBytes };
+			ZEN_EXPECTS(vertexBytes > kPackedMeshVertexHeaderBytes);
+			return static_cast<uint32_t>((vertexBytes - kPackedMeshVertexHeaderBytes) / kPackedMeshVertexStride);
+		}
+	}
+
 	SkinningHandle SkinningFeature::Acquire(const SkinnedMeshRenderResource* source)
 	{
 		ZEN_EXPECTS(source != nullptr && source->IsValid());
 
 		SkinnedInstance instance{};
 		instance.source = source;
-		instance.vertexCount = 0;
-		// 頂点数はソース VB のサイズから逆算(32B ヘッダ+16B×N)。
-		const uint64_t vertexBytes{ _device.GetBufferDesc(source->Base().VertexBuffer()).sizeInBytes };
-		ZEN_EXPECTS(vertexBytes > kPackedMeshVertexHeaderBytes);
-		instance.vertexCount =
-			static_cast<uint32_t>((vertexBytes - kPackedMeshVertexHeaderBytes) / kPackedMeshVertexStride);
+		// バッファ容量 = 全 LOD の最大頂点数(切替でスキン済み VB を再確保しない。SkinnedMeshLod.md)。
+		// 起点 LOD は 0(最詳細)。
+		instance.lodVertexCount = VertexCountOfBuffer(_device, source->Base().VertexBuffer());
+		instance.vertexCount = instance.lodVertexCount;
+		for (uint32_t lod = 1; lod < source->LodCount(); ++lod)
+		{
+			instance.vertexCount = (std::max)(instance.vertexCount,
+				VertexCountOfBuffer(_device, source->LodBase(lod).VertexBuffer()));
+		}
+		instance.lodIndex = 0;
 		instance.jointCount = source->SkinJointCount();
+		instance.paletteCapacity = source->MaxSkinJointCount();
 		instance.paletteOffset = _paletteHighWater;
-		_paletteHighWater += instance.jointCount;
+		_paletteHighWater += instance.paletteCapacity;
 
 		// dst 量子化 = cook の quantBounds(全クリップ sweep 済み)から 1 回だけ確定(以後不変)。
 		const float boundsMin[3]{ source->QuantBoundsMin().GetX(), source->QuantBoundsMin().GetY(), source->QuantBoundsMin().GetZ() };
@@ -109,11 +126,38 @@ namespace zen
 		identity.rows[0] = 1.0f;
 		identity.rows[5] = 1.0f;
 		identity.rows[10] = 1.0f;
-		for (uint32_t joint = 0; joint < stored.jointCount; ++joint)
+		// 区画全体(全 LOD の最大 joint 数)を identity で初期化 — どの LOD へ切り替えても
+		// SetPalette 前の 1 フレームが「変形なし」で破綻しない。
+		for (uint32_t joint = 0; joint < stored.paletteCapacity; ++joint)
 		{
 			_palettes.Set(stored.paletteOffset + joint, identity);
 		}
 		return handle;
+	}
+
+	void SkinningFeature::SetLod(const SkinningHandle handle, const uint32_t lodIndex)
+	{
+		SkinnedInstance* instance{ _instances.get(handle) };
+		if (instance == nullptr || instance->source == nullptr)
+		{
+			return;
+		}
+		const uint32_t clamped{ lodIndex < instance->source->LodCount()
+			? lodIndex : instance->source->LodCount() - 1 };
+		if (clamped == instance->lodIndex)
+		{
+			return;
+		}
+		instance->lodIndex = clamped;
+		instance->jointCount =
+			static_cast<uint32_t>(instance->source->LodSkinJointPathHashes(clamped).size());
+		instance->lodVertexCount =
+			VertexCountOfBuffer(_device, instance->source->LodBase(clamped).VertexBuffer());
+		ZEN_EXPECTS(instance->jointCount <= instance->paletteCapacity);
+		ZEN_EXPECTS(instance->lodVertexCount <= instance->vertexCount);
+		// prev バッファは別 LOD の頂点=velocity が壊れるため、切替フレームは prev=cur(velocity ゼロ)。
+		instance->firstFrame = true;
+		instance->paletteValid = false; // binder が同フレーム内に新 LOD の palette を積み直す契約
 	}
 
 	void SkinningFeature::Release(const SkinningHandle handle)
@@ -187,18 +231,21 @@ namespace zen
 				RGBufferWriteAccess dst{};
 				RGBufferWriteAccess overflow{};
 			};
+			// 現 LOD のソース頂点/ウェイトを読む(dst は共有スキン済み VB。SkinnedMeshLod.md)。
 			skinninggen::gSkinningCB constants{};
-			constants.srcVertexSrv = _device.GetSrvIndex(instance.source->Base().VertexBuffer());
-			constants.weightsSrv = _device.GetSrvIndex(instance.source->WeightBuffer());
+			constants.srcVertexSrv = _device.GetSrvIndex(
+				instance.source->LodBase(instance.lodIndex).VertexBuffer());
+			constants.weightsSrv = _device.GetSrvIndex(
+				instance.source->LodWeightBuffer(instance.lodIndex));
 			constants.paletteSrv = _palettes.Srv();
 			constants.paletteOffset = instance.paletteOffset;
-			constants.vertexCount = instance.vertexCount;
+			constants.vertexCount = instance.lodVertexCount;
 			constants.dstBias = Vector3f{ instance.quantBias[0], instance.quantBias[1], instance.quantBias[2] };
 			constants.dstStep = instance.quantStep;
 
 			rhi::Device* const device{ &_device };
 			const rhi::PipelineHandle pipeline{ _pipeline };
-			const uint32_t vertexCount{ instance.vertexCount };
+			const uint32_t vertexCount{ instance.lodVertexCount };
 			(void)graph.AddComputePass<SkinningPassData>(u8"Skinning",
 				[&](ComputePassBuilder& builder, SkinningPassData& data)
 				{

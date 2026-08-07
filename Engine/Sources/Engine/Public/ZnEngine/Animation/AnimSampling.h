@@ -59,6 +59,13 @@ namespace zen
 	ZNENGINE_API void ComposeModelPose(const SkeletonData& skeleton, AnimPose& pose);
 
 	/**
+	* 2 ポーズの local ブレンド(純関数)。translation/scale=lerp、rotation=nlerp(最短経路+正規化)。
+	* alpha=0 → a / alpha=1 → b。a と b は同 joint 数であること。outPose は a/b と同一でもよい
+	* (in-place 可)。outPose.model はクリアされる(必要なら ComposeModelPose を呼び直す)。
+	*/
+	ZNENGINE_API void BlendPoses(const AnimPose& a, const AnimPose& b, float alpha, AnimPose& outPose);
+
+	/**
 	* model TRS → row-major 3x4 行列(12 float)。palette = これ ∘ inverseBind。
 	*/
 	ZNENGINE_API void ModelTransformToMatrix3x4(const AnimTransform& model, float out12[12]);

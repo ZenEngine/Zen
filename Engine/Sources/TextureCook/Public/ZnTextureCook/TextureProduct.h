@@ -52,6 +52,14 @@ namespace zen
 		/** ピクセル本体(全 mip 連結)の bulk チャンク。 */
 		ZNPROPERTY(Field = 6)
 		uint32_t pixelChunk{ 0 };
+
+		/**
+		* アドレスモード(TextureAddress の数値。0=Wrap/1=Clamp/2=Mirror)。アセット既定値で、
+		* マテリアル側の per-sample override(MaterialProductTexture::addressOverride)が Inherit の
+		* ときにブリッジ層(MaterialBindingCache)がこれを採用する。0=Wrap が従来挙動。
+		*/
+		ZNPROPERTY(Field = 7)
+		uint8_t addressMode{ 0 };
 	};
 
 	/**
@@ -61,7 +69,7 @@ namespace zen
 	[[nodiscard]] bool WriteTextureProduct(
 		const char8_t* path, const Guid& assetGuid,
 		uint32_t width, uint32_t height, uint32_t mipCount, TextureProductFormat format, bool srgb,
-		Span<const std::byte> pixels);
+		uint8_t addressMode, Span<const std::byte> pixels);
 
 	/**
 	* キューブテクスチャ product の wire 宣言。equirect(.hdr/.exr)ソースを cook が 6 面へ変換した結果。

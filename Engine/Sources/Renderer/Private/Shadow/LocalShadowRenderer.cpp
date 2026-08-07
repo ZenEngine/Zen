@@ -169,7 +169,7 @@ namespace zen
 						const RenderGraphRegistry& registry, const SpotPassData& passData, rhi::CommandContext& commandContext)
 					{
 						commandContext.SetPipeline(pipeline);
-						commandContext.SetViewConstants(viewConstants);
+						SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstants);
 						// Masked packet は自前 PSO(マスク discard 入り depth)を尊重し、洗い済み packet の
 						// 前に共通 PSO へ復帰させる(CSM と同じ規約)。
 						ExecuteShadowPackets(commandContext, pipeline, passData.packets, ShadowPacketMode::HonorMasked);
@@ -266,7 +266,7 @@ namespace zen
 						constants.lightPosition = Vector3f{ lightX, lightY, lightZ };
 						constants.invRange = invRange;
 						commandContext.SetPipeline(pipeline);
-						commandContext.SetViewConstants(viewConstants);
+						SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstants);
 						UploadPassConstants(*device, commandContext, constants);
 						// ShadowDepth リストの Masked packet(depth-only PSO)はターゲット構成が合わないので
 						// スキップし、Masked は専用 ShadowDistance リスト(距離出力+マスク discard の

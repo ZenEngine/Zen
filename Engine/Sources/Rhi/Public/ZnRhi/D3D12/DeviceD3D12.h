@@ -372,6 +372,8 @@ namespace zen::rhi
 		[[nodiscard]] AccelStructSlotD3D12& GetAccelStructSlot(AccelStructHandle handle) { return _accelStructs.Get(handle); }
 
 		[[nodiscard]] ID3D12RootSignature* GetGlobalRootSignature() const noexcept { return _globalRootSignature.Get(); }
+		[[nodiscard]] uint32_t GetPushConstantDwords() const noexcept { return _pushConstantDwords; }
+		[[nodiscard]] uint32_t GetRootCbvCount() const noexcept { return _rootCbvCount; }
 		[[nodiscard]] BindlessHeapD3D12& GetBindlessResourceHeap() noexcept { return _bindlessResources; }
 		[[nodiscard]] BindlessHeapD3D12& GetBindlessSamplerHeap() noexcept { return _bindlessSamplers; }
 		[[nodiscard]] ID3D12CommandSignature* GetDrawIndirectSignature() const noexcept { return _drawIndirectSignature.Get(); }
@@ -397,7 +399,7 @@ namespace zen::rhi
 		void ReturnContext(CommandContextD3D12* context);
 
 	private:
-		ResultCode CreateGlobalRootSignature();
+		ResultCode CreateGlobalRootSignature(const GlobalRootSignatureDesc& desc);
 		ResultCode CreateIndirectSignatures();
 		void CreateTextureViews(TextureSlotD3D12& slot);
 		void ProcessDeferredReleases();
@@ -424,6 +426,9 @@ namespace zen::rhi
 		CpuDescriptorAllocatorD3D12 _dsvAllocator{ D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 64 };
 
 		TRefCountPtr<ID3D12RootSignature> _globalRootSignature{};
+		uint32_t _pushConstantDwords{ 0 };  // DeviceDesc::rootSignature由来(実行時検証用)
+		uint32_t _rootCbvCount{ 0 };        // 同上
+
 		TRefCountPtr<ID3D12CommandSignature> _drawIndirectSignature{};
 		TRefCountPtr<ID3D12CommandSignature> _drawIndexedIndirectSignature{};
 		TRefCountPtr<ID3D12CommandSignature> _dispatchIndirectSignature{};

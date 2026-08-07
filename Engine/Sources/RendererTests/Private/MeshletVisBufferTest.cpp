@@ -1,3 +1,4 @@
+#include <ZnRenderCore/ShaderConstantSlot.h>
 #include "GBuffer/GBufferPass.h"
 #include "Common/SpdPass.h"
 #include "VisBuffer/MeshletCullPass.h"
@@ -110,7 +111,7 @@ namespace zen::test
 		protected:
 			void SetUp() override
 			{
-				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full });
+				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full, .rootSignature = zen::MakeGlobalRootSignatureDesc() });
 				if (!_device)
 				{
 					GTEST_SKIP() << "RHI デバイスを生成できません。";
@@ -2462,7 +2463,7 @@ namespace zen::test
 		// 意図的に validation なしの単独デバイスで走らせる: GPU-based validation はコマンドリスト
 		// 実行を直列化するため CPU/GPU の重なり(レースの窓)自体が開かず、偽陰性になる。
 		std::unique_ptr<rhi::Device> device{ rhi::CreateDevice(
-			rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Disabled }) };
+			rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Disabled, .rootSignature = zen::MakeGlobalRootSignatureDesc() }) };
 		if (!device)
 		{
 			GTEST_SKIP() << "RHI デバイスを生成できません。";

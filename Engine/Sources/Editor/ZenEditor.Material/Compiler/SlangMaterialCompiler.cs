@@ -25,8 +25,12 @@ namespace ZenEditor.Material.Compiler
     /// <summary>
     /// テクスチャバインディング 1 つ(<c>GeneratedMaterialParams</c> の <c>uint &lt;Field&gt;</c> = bindless SRV index)。
     /// <see cref="Texture"/> は参照アセット。ランタイム/cook が id → SrvIndex を解決してデータ側へ書く。
+    /// <see cref="SamplerOverride"/> は product のテクスチャ表(addressOverride)へ落ちるデータで、
+    /// 生成ソースには現れない(= SourceHash/PSO 不変)。
     /// </summary>
-    public sealed record MaterialTextureBinding(Guid Id, string Name, string Field, AssetId Texture);
+    public sealed record MaterialTextureBinding(
+        Guid Id, string Name, string Field, AssetId Texture,
+        Model.Nodes.TextureSamplerOverride SamplerOverride = Model.Nodes.TextureSamplerOverride.Inherit);
 
     public sealed class SlangCompileResult
     {
@@ -383,6 +387,8 @@ namespace ZenEditor.Material.Compiler
         }
 
         // 同一 Guid のテクスチャは 1 フィールドへ集約。フィールド名は接頭辞が違うのでパラメータと衝突しない。
+        // SamplerOverride も**最初に解決されたノード勝ち**(集約キー=Guid。後続ノードの override は捨てる —
+        // 同一 Guid は「同じパラメータの複数配置」であり、値が割れたら真実は 1 つに揃えるべきという規約)。
         private string ResolveTexture(TextureSampleExpr t)
         {
             if (_textureById.TryGetValue(t.Id, out MaterialTextureBinding? existing))
@@ -390,7 +396,7 @@ namespace ZenEditor.Material.Compiler
                 return existing.Field;
             }
             string field = $"t{_textures.Count}";
-            var binding = new MaterialTextureBinding(t.Id, t.Name, field, t.Texture);
+            var binding = new MaterialTextureBinding(t.Id, t.Name, field, t.Texture, t.SamplerOverride);
             _textureById[t.Id] = binding;
             _paramSource[t.Id] = t.Source;
             _textures.Add(binding);

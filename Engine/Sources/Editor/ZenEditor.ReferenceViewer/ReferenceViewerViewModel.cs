@@ -83,16 +83,23 @@ namespace ZenEditor.ReferenceViewer
     /// 右=依存(何を参照しているか)を Depth 段まで列レイアウトで表示する。
     /// スナップショットは開いたとき/Refresh で作り直す(編集中の増分追従はしない)。
     /// </summary>
-    public sealed partial class ReferenceViewerViewModel : ObservableObject
+    public sealed partial class ReferenceViewerViewModel : ObservableObject, ZenEditor.Controls.IEditorTabDocument
     {
+        /// <summary>タブ契約: 見出しは Title 連動(閲覧専用なのでメニュー/後始末は既定のまま)。</summary>
+        string ZenEditor.Controls.IEditorTabDocument.TabTitle => Title;
+
         private const double ColumnWidth = 320;
         private const double RowHeight = 96;
 
         private readonly AssetReferenceService _references;
         private readonly IAssetTypeRegistry _types; // wire 型 ID → 表示名(DisplayName)の逆引き
         private readonly IThumbnailService _thumbnails;
+        private readonly ReferenceNavigationHistory _history = new();
         private AssetReferenceSnapshot? _snapshot;
         private AssetId _target;
+
+        /// <summary>現在の中心アセット(タブの重複判定キーが追従する)。変化は Title の PropertyChanged と同時。</summary>
+        public AssetId Target => _target;
 
         public ObservableCollection<ReferenceNodeViewModel> Nodes { get; } = new();
         public ObservableCollection<ReferenceConnectionViewModel> Connections { get; } = new();
@@ -104,6 +111,15 @@ namespace ZenEditor.ReferenceViewer
 
         /// <summary>列(深さ 1 段)あたりの最大ノード数。超過分は省略しステータスに件数を出す。</summary>
         [ObservableProperty] private int _columnLimit = 15;
+
+        // 戻る/進むの可否(ツールバーのボタン活性とコマンドの CanExecute)。
+        [ObservableProperty]
+        [NotifyCanExecuteChangedFor(nameof(GoBackCommand))]
+        private bool _canGoBack;
+
+        [ObservableProperty]
+        [NotifyCanExecuteChangedFor(nameof(GoForwardCommand))]
+        private bool _canGoForward;
 
         /// <summary>グラフを組み直したとき(ビューが FitToScreen する)。</summary>
         public event Action? GraphChanged;
@@ -122,14 +138,67 @@ namespace ZenEditor.ReferenceViewer
         partial void OnDepthChanged(int value) => Rebuild();
         partial void OnColumnLimitChanged(int value) => Rebuild();
 
-        /// <summary>注目アセットを設定する(スナップショット未取得なら構築)。</summary>
-        public Task SetTargetAsync(AssetId id) => SetTargetAsync(id, refreshSnapshot: _snapshot == null);
+        /// <summary>
+        /// 注目アセットを設定する(初期表示/外部からの Open。スナップショット未取得なら構築)。
+        /// 履歴はここを起点にリセットする(初期表示は戻る履歴に積まない)。
+        /// </summary>
+        public Task SetTargetAsync(AssetId id)
+        {
+            if (!id.IsValid)
+            {
+                return Task.CompletedTask;
+            }
+            _history.Reset(id);
+            UpdateHistoryState();
+            return SetTargetAsync(id, refreshSnapshot: _snapshot == null);
+        }
 
-        /// <summary>ノードのダブルクリック: スナップショットは使い回して中心だけ差し替える。</summary>
-        public Task RecenterAsync(AssetId id) => SetTargetAsync(id, refreshSnapshot: false);
+        /// <summary>
+        /// グラフ内の遷移(ノードのダブルクリック等)。現在を戻る履歴へ積み、進む履歴は破棄。
+        /// 現在と同じ id への再遷移は no-op。スナップショットは使い回して中心だけ差し替える。
+        /// </summary>
+        public Task NavigateToAsync(AssetId id)
+        {
+            if (!id.IsValid || !_history.NavigateTo(id))
+            {
+                return Task.CompletedTask;
+            }
+            UpdateHistoryState();
+            return SetTargetAsync(id, refreshSnapshot: false);
+        }
 
         [RelayCommand]
         private Task Refresh() => SetTargetAsync(_target, refreshSnapshot: true);
+
+        /// <summary>戻る: 履歴の移動だけを行い(push しない)、その中心でグラフを組み直す。</summary>
+        [RelayCommand(CanExecute = nameof(CanGoBack))]
+        private Task GoBack()
+        {
+            if (!_history.Back())
+            {
+                return Task.CompletedTask;
+            }
+            UpdateHistoryState();
+            return SetTargetAsync(_history.Current, refreshSnapshot: false);
+        }
+
+        /// <summary>進む: 戻ると対称。履歴の移動だけを行う。</summary>
+        [RelayCommand(CanExecute = nameof(CanGoForward))]
+        private Task GoForward()
+        {
+            if (!_history.Forward())
+            {
+                return Task.CompletedTask;
+            }
+            UpdateHistoryState();
+            return SetTargetAsync(_history.Current, refreshSnapshot: false);
+        }
+
+        private void UpdateHistoryState()
+        {
+            CanGoBack = _history.CanBack;
+            CanGoForward = _history.CanForward;
+        }
 
         private async Task SetTargetAsync(AssetId id, bool refreshSnapshot)
         {

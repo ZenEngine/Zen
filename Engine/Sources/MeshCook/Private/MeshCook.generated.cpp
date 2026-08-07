@@ -87,7 +87,30 @@ static_assert(offsetof(::zen::SkeletonProduct, jointCount) == 0, "product layout
 static_assert(offsetof(::zen::SkeletonProduct, joints) == 4, "product layout drift: SkeletonProduct.joints");
 static_assert(offsetof(::zen::SkeletonProduct, jointNames) == 12, "product layout drift: SkeletonProduct.jointNames");
 
-static_assert(sizeof(::zen::SkinnedMeshProduct) == 184, "product layout drift: SkinnedMeshProduct");
+static_assert(sizeof(::zen::SkinnedMeshLodProduct) == 80, "product layout drift: SkinnedMeshLodProduct");
+static_assert(alignof(::zen::SkinnedMeshLodProduct) == 4, "product layout drift: SkinnedMeshLodProduct");
+static_assert(offsetof(::zen::SkinnedMeshLodProduct, vertexCount) == 0, "product layout drift: SkinnedMeshLodProduct.vertexCount");
+static_assert(offsetof(::zen::SkinnedMeshLodProduct, indexCount) == 4, "product layout drift: SkinnedMeshLodProduct.indexCount");
+static_assert(offsetof(::zen::SkinnedMeshLodProduct, meshletCount) == 8, "product layout drift: SkinnedMeshLodProduct.meshletCount");
+static_assert(offsetof(::zen::SkinnedMeshLodProduct, meshletVertexCount) == 12, "product layout drift: SkinnedMeshLodProduct.meshletVertexCount");
+static_assert(offsetof(::zen::SkinnedMeshLodProduct, meshletTriangleCount) == 16, "product layout drift: SkinnedMeshLodProduct.meshletTriangleCount");
+static_assert(offsetof(::zen::SkinnedMeshLodProduct, meshletCullInfoCount) == 20, "product layout drift: SkinnedMeshLodProduct.meshletCullInfoCount");
+static_assert(offsetof(::zen::SkinnedMeshLodProduct, vertexChunk) == 24, "product layout drift: SkinnedMeshLodProduct.vertexChunk");
+static_assert(offsetof(::zen::SkinnedMeshLodProduct, indexChunk) == 28, "product layout drift: SkinnedMeshLodProduct.indexChunk");
+static_assert(offsetof(::zen::SkinnedMeshLodProduct, meshletChunk) == 32, "product layout drift: SkinnedMeshLodProduct.meshletChunk");
+static_assert(offsetof(::zen::SkinnedMeshLodProduct, meshletVertexChunk) == 36, "product layout drift: SkinnedMeshLodProduct.meshletVertexChunk");
+static_assert(offsetof(::zen::SkinnedMeshLodProduct, meshletTriangleChunk) == 40, "product layout drift: SkinnedMeshLodProduct.meshletTriangleChunk");
+static_assert(offsetof(::zen::SkinnedMeshLodProduct, meshletCullInfoChunk) == 44, "product layout drift: SkinnedMeshLodProduct.meshletCullInfoChunk");
+static_assert(offsetof(::zen::SkinnedMeshLodProduct, skinWeightChunk) == 48, "product layout drift: SkinnedMeshLodProduct.skinWeightChunk");
+static_assert(offsetof(::zen::SkinnedMeshLodProduct, skinJointCount) == 52, "product layout drift: SkinnedMeshLodProduct.skinJointCount");
+static_assert(offsetof(::zen::SkinnedMeshLodProduct, skinJointOffset) == 56, "product layout drift: SkinnedMeshLodProduct.skinJointOffset");
+static_assert(offsetof(::zen::SkinnedMeshLodProduct, subMeshCount) == 60, "product layout drift: SkinnedMeshLodProduct.subMeshCount");
+static_assert(offsetof(::zen::SkinnedMeshLodProduct, subMeshOffset) == 64, "product layout drift: SkinnedMeshLodProduct.subMeshOffset");
+static_assert(offsetof(::zen::SkinnedMeshLodProduct, meshletLodCount) == 68, "product layout drift: SkinnedMeshLodProduct.meshletLodCount");
+static_assert(offsetof(::zen::SkinnedMeshLodProduct, meshletLodOffset) == 72, "product layout drift: SkinnedMeshLodProduct.meshletLodOffset");
+static_assert(offsetof(::zen::SkinnedMeshLodProduct, screenSize) == 76, "product layout drift: SkinnedMeshLodProduct.screenSize");
+
+static_assert(sizeof(::zen::SkinnedMeshProduct) == 232, "product layout drift: SkinnedMeshProduct");
 static_assert(alignof(::zen::SkinnedMeshProduct) == 8, "product layout drift: SkinnedMeshProduct");
 static_assert(offsetof(::zen::SkinnedMeshProduct, vertexCount) == 0, "product layout drift: SkinnedMeshProduct.vertexCount");
 static_assert(offsetof(::zen::SkinnedMeshProduct, indexCount) == 4, "product layout drift: SkinnedMeshProduct.indexCount");
@@ -120,6 +143,12 @@ static_assert(offsetof(::zen::SkinnedMeshProduct, quantBoundsMaxZ) == 160, "prod
 static_assert(offsetof(::zen::SkinnedMeshProduct, skinWeightChunk) == 164, "product layout drift: SkinnedMeshProduct.skinWeightChunk");
 static_assert(offsetof(::zen::SkinnedMeshProduct, meshletInfluenceJointChunk) == 168, "product layout drift: SkinnedMeshProduct.meshletInfluenceJointChunk");
 static_assert(offsetof(::zen::SkinnedMeshProduct, defaultMaterials) == 172, "product layout drift: SkinnedMeshProduct.defaultMaterials");
+static_assert(offsetof(::zen::SkinnedMeshProduct, lods) == 180, "product layout drift: SkinnedMeshProduct.lods");
+static_assert(offsetof(::zen::SkinnedMeshProduct, lodSkinJointPathHashes) == 188, "product layout drift: SkinnedMeshProduct.lodSkinJointPathHashes");
+static_assert(offsetof(::zen::SkinnedMeshProduct, lodInverseBind) == 196, "product layout drift: SkinnedMeshProduct.lodInverseBind");
+static_assert(offsetof(::zen::SkinnedMeshProduct, lodJointBounds) == 204, "product layout drift: SkinnedMeshProduct.lodJointBounds");
+static_assert(offsetof(::zen::SkinnedMeshProduct, lodSubMeshes) == 212, "product layout drift: SkinnedMeshProduct.lodSubMeshes");
+static_assert(offsetof(::zen::SkinnedMeshProduct, lodMeshletLods) == 220, "product layout drift: SkinnedMeshProduct.lodMeshletLods");
 
 static_assert(sizeof(::zen::AnimRootMotionKey) == 28, "product layout drift: AnimRootMotionKey");
 static_assert(alignof(::zen::AnimRootMotionKey) == 4, "product layout drift: AnimRootMotionKey");
@@ -131,7 +160,13 @@ static_assert(offsetof(::zen::AnimRootMotionKey, rotationY) == 16, "product layo
 static_assert(offsetof(::zen::AnimRootMotionKey, rotationZ) == 20, "product layout drift: AnimRootMotionKey.rotationZ");
 static_assert(offsetof(::zen::AnimRootMotionKey, rotationW) == 24, "product layout drift: AnimRootMotionKey.rotationW");
 
-static_assert(sizeof(::zen::AnimClipProduct) == 48, "product layout drift: AnimClipProduct");
+static_assert(sizeof(::zen::AnimClipMarker) == 16, "product layout drift: AnimClipMarker");
+static_assert(alignof(::zen::AnimClipMarker) == 8, "product layout drift: AnimClipMarker");
+static_assert(offsetof(::zen::AnimClipMarker, markerHash) == 0, "product layout drift: AnimClipMarker.markerHash");
+static_assert(offsetof(::zen::AnimClipMarker, time) == 8, "product layout drift: AnimClipMarker.time");
+static_assert(offsetof(::zen::AnimClipMarker, _reserved) == 12, "product layout drift: AnimClipMarker._reserved");
+
+static_assert(sizeof(::zen::AnimClipProduct) == 56, "product layout drift: AnimClipProduct");
 static_assert(alignof(::zen::AnimClipProduct) == 4, "product layout drift: AnimClipProduct");
 static_assert(offsetof(::zen::AnimClipProduct, jointCount) == 0, "product layout drift: AnimClipProduct.jointCount");
 static_assert(offsetof(::zen::AnimClipProduct, frameCount) == 4, "product layout drift: AnimClipProduct.frameCount");
@@ -143,3 +178,4 @@ static_assert(offsetof(::zen::AnimClipProduct, averageLinearVelocity) == 32, "pr
 static_assert(offsetof(::zen::AnimClipProduct, rotationChunk) == 36, "product layout drift: AnimClipProduct.rotationChunk");
 static_assert(offsetof(::zen::AnimClipProduct, translationChunk) == 40, "product layout drift: AnimClipProduct.translationChunk");
 static_assert(offsetof(::zen::AnimClipProduct, scaleChunk) == 44, "product layout drift: AnimClipProduct.scaleChunk");
+static_assert(offsetof(::zen::AnimClipProduct, markers) == 48, "product layout drift: AnimClipProduct.markers");

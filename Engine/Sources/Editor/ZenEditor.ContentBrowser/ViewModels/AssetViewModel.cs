@@ -525,12 +525,62 @@ namespace ZenEditor.ContentBrowser.ViewModels
                 _sourceItems.Add(new AssetViewItem(item)
                 {
                     ThumbnailLoader = LoadThumbnail,
+                    TooltipProvider = BuildTooltip,
                     IsDirty = _assetManager.IsDirty(item.AssetId),
                     TypeColor = item.IsFolder ? null : GetTypeBrush(item.TypeId),
                 });
             }
             UpdateView();
         }
+
+        /// <summary>
+        /// ホバー時の簡易情報。名前+型 / 仮想パス / サイズ+更新日時(実ファイルがあるとき)。
+        /// タイルの可視化時に 1 回だけ呼ばれ item 側でキャッシュされる(全件の先読みはしない)。
+        /// </summary>
+        private string? BuildTooltip(AssetViewItem item)
+        {
+            if (item.IsPendingCreate)
+            {
+                return null;
+            }
+            if (item.IsFolder)
+            {
+                return item.VirtualPath; // フォルダはパスだけ(件数集計等で IO を増やさない)
+            }
+            try
+            {
+                var text = new System.Text.StringBuilder();
+                string typeName = "Unknown";
+                if (_assetTypeRegistry.TryGetTypeByWireId(item.TypeId, out Type? type) && type != null
+                    && _assetTypeRegistry.TryGetType(type, out AssetTypeDescriptor descriptor))
+                {
+                    typeName = descriptor.DisplayName;
+                }
+                text.Append(item.DisplayName).Append(" (").Append(typeName).AppendLine(")");
+                text.Append(item.VirtualPath);
+                if (_mount.TryResolve(item.VirtualPath, out string real) && System.IO.File.Exists(real))
+                {
+                    var info = new System.IO.FileInfo(real);
+                    text.AppendLine();
+                    text.Append(FormatFileSize(info.Length))
+                        .Append(" ・ 更新 ")
+                        .Append(info.LastWriteTime.ToString("yyyy-MM-dd HH:mm"));
+                }
+                return text.ToString();
+            }
+            catch
+            {
+                return item.VirtualPath; // IO 失敗等でもホバーは落とさない
+            }
+        }
+
+        private static string FormatFileSize(long bytes) => bytes switch
+        {
+            >= 1L << 30 => $"{bytes / (double)(1L << 30):F2} GB",
+            >= 1L << 20 => $"{bytes / (double)(1L << 20):F2} MB",
+            >= 1L << 10 => $"{bytes / (double)(1L << 10):F1} KB",
+            _ => $"{bytes} B",
+        };
 
         // アセットのサムネイルを背景で読み、出来たら UI スレッドでアイテムに反映(無ければグリフのまま)。
         private void LoadThumbnail(AssetViewItem item)
@@ -668,6 +718,7 @@ namespace ZenEditor.ContentBrowser.ViewModels
                     var item = new AssetViewItem(ci)
                     {
                         ThumbnailLoader = LoadThumbnail,
+                        TooltipProvider = BuildTooltip,
                         IsDirty = _assetManager.IsDirty(ci.AssetId),
                         TypeColor = isFolder ? null : GetTypeBrush(ci.TypeId),
                     };

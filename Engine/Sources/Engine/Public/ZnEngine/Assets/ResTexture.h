@@ -12,6 +12,18 @@
 namespace zen
 {
 	/**
+	* サンプラのアドレスモード(アセット既定値)。cooked product(TextureProduct::addressMode)の
+	* wire 数値と一致させる(0=Wrap が従来挙動)。マテリアル側の per-sample override が Inherit の
+	* ときにブリッジ層(MaterialBindingCache)がこの値を採用してサンプラを選ぶ。
+	*/
+	enum class TextureAddress : uint8_t
+	{
+		Wrap = 0,
+		Clamp = 1,
+		Mirror = 2,
+	};
+
+	/**
 	* テクスチャ資産(Resource 層。**純 CPU データ**)。identity(基底 Guid+世代)+ CPU ピクセル
 	* (復号済み)のみを持ち、GPU 状態は一切持たない — GPU 実体は renderer 側の
 	* RenderTextureSystem が Guid+世代キーで所有する(全シーン共有。RenderIntegration の
@@ -66,6 +78,7 @@ namespace zen
 		[[nodiscard]] uint32_t Height() const noexcept { return _height; }
 		[[nodiscard]] rhi::TextureFormat Format() const noexcept { return _format; }
 		[[nodiscard]] bool Srgb() const noexcept { return _srgb; }
+		[[nodiscard]] TextureAddress AddressMode() const noexcept { return _addressMode; }
 		[[nodiscard]] Span<const std::byte> Pixels() const noexcept
 		{
 			return Span<const std::byte>{ _pixels.data(), _pixels.size() };
@@ -76,6 +89,7 @@ namespace zen
 		uint32_t _height{ 0 };
 		rhi::TextureFormat _format{ rhi::TextureFormat::R8G8B8A8_Unorm };
 		bool _srgb{ false }; // cooked の srgb フラグ(アルベド=true)。SRV を sRGB として読む。
+		TextureAddress _addressMode{ TextureAddress::Wrap }; // アセット既定のアドレスモード(FromPixels も Wrap)
 		bool _bulkEvicted{ false }; // EvictBulk 済み(空テクスチャと区別するため旗で持つ)
 		std::vector<std::byte> _pixels{}; // 復号済み CPU ピクセル(GPU 常駐後は Evict 可)
 	};

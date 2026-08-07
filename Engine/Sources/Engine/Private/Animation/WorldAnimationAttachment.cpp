@@ -1,4 +1,4 @@
-﻿#include <ZnEngine/Animation/WorldAnimationAttachment.h>
+#include <ZnEngine/Animation/WorldAnimationAttachment.h>
 #include <ZnEngine/Components/SkinnedMeshComponent.h>
 #include <ZnEngine/Components/AnimationComponent.h>
 #include <ZnEngine/Entity/Entity.h>
@@ -25,7 +25,8 @@ namespace zen
 		if (tickScheduler != nullptr)
 		{
 			// PreRender = ゲームプレイ(Update)の結果を同フレームのポーズへ反映し、描画同期
-			// (UpdateSkinnedFrames)より前に評価を終える位相。
+			// (UpdateSkinnedFrames)より前に評価を終える位相。tick 内で Gather→Evaluate→Commit
+			// を直列実行する(位相マップの正本コメント=AnimPlayback.h)。
 			_tick.BindLambda([this](const TickInfo& info) { EvaluatePoses(info.deltaSeconds); });
 			_tick.SetGroup(TickGroup::PreRender);
 			_tick.SetPriority(0);
@@ -55,91 +56,180 @@ namespace zen
 
 	void WorldAnimationAttachment::OnEntityDestroyed(const EntityId id, Entity& /*entity*/)
 	{
-		_states.erase(id.raw);
+		const auto it{ _states.find(id.raw) };
+		if (it != _states.end())
+		{
+			ReleaseAction(it->second); // entity 破棄=該当ハンドル無効化(observer 購読の RAII 流儀)
+			_states.erase(it);
+		}
 	}
 
 	void WorldAnimationAttachment::OnComponentRemoving(const EntityId id, Entity& /*entity*/, EntityComponent& component)
 	{
 		if (Cast<SkinnedMeshComponent>(&component) != nullptr)
 		{
-			_states.erase(id.raw);
+			const auto it{ _states.find(id.raw) };
+			if (it != _states.end())
+			{
+				ReleaseAction(it->second);
+				_states.erase(it);
+			}
 		}
 	}
 
-	AnimActionHandle WorldAnimationAttachment::PlayAction(const EntityId id, TResourcePtr<ResAnimClip> clip,
-		const int32_t priority, const bool loop, const float rate)
+	//--- AnimationController(コマンドはハンドル即返し・適用は Gather)---
+
+	AnimPlaybackHandle WorldAnimationAttachment::Play(const EntityId id, const AnimPlayRequest& request)
 	{
 		const auto it{ _states.find(id.raw) };
-		if (it == _states.end() || !clip.AssetId().IsValid())
+		if (it == _states.end() || !request.clip.AssetId().IsValid())
 		{
-			return AnimActionHandle{};
+			return AnimPlaybackHandle{};
 		}
 		PoseState& state{ it->second };
-		ActionSlot slot{};
-		slot.serial = state.nextSerial++;
-		slot.priority = priority;
-		slot.clip = std::move(clip);
-		slot.rate = rate;
-		slot.loop = loop;
-		state.actions.push_back(std::move(slot));
-		return AnimActionHandle{ .entityRaw = id.raw, .serial = state.actions.back().serial };
+		const bool hasAction{ !(state.action.key == AnimPlaybackKey::invalid()) };
+		if (hasAction && request.priority < state.action.priority)
+		{
+			return AnimPlaybackHandle{}; // 低 priority の Play は無視(§2 決定=最小意味論)
+		}
+		ReleaseAction(state); // 同等以上は置換(旧ハンドルは stale)
+		const AnimPlaybackHandle handle{ _handles.Register(id.raw) };
+		state.action.key = handle.key;
+		state.action.clip = request.clip;
+		state.action.settings = AnimPlaySettings{ .loop = request.loop, .rate = request.rate,
+			.fade = request.fade, .startTime = request.startTime };
+		state.action.priority = request.priority;
+		state.action.started = false;
+		return handle;
 	}
 
-	void WorldAnimationAttachment::StopAction(const AnimActionHandle handle)
+	void WorldAnimationAttachment::Stop(const AnimPlaybackHandle handle, const float fadeOut)
 	{
-		const auto it{ _states.find(handle.entityRaw) };
-		if (it == _states.end())
+		const uint64_t* const entityRaw{ _handles.Resolve(handle) };
+		if (entityRaw == nullptr)
+		{
+			return; // stale
+		}
+		const auto it{ _states.find(*entityRaw) };
+		if (it == _states.end() || !(it->second.action.key == handle.key))
+		{
+			_handles.Unregister(handle); // 台帳と状態の不整合は台帳側を掃除
+			return;
+		}
+		ReleaseAction(it->second);
+		it->second.pendingFade = fadeOut; // 次の Gather が既定クリップ/bind へクロスフェード
+	}
+
+	void WorldAnimationAttachment::SetRate(const AnimPlaybackHandle handle, const float rate)
+	{
+		const uint64_t* const entityRaw{ _handles.Resolve(handle) };
+		if (entityRaw == nullptr)
 		{
 			return;
 		}
-		std::erase_if(it->second.actions,
-			[&](const ActionSlot& slot) { return slot.serial == handle.serial; });
+		const auto it{ _states.find(*entityRaw) };
+		if (it == _states.end() || !(it->second.action.key == handle.key))
+		{
+			return;
+		}
+		PoseState& state{ it->second };
+		state.action.settings.rate = rate;
+		if (state.action.started && state.source == PoseSource::Action)
+		{
+			state.playback.SetRate(rate);
+		}
 	}
 
-	bool WorldAnimationAttachment::IsActionPlaying(const AnimActionHandle handle) const
+	bool WorldAnimationAttachment::IsPlaying(const AnimPlaybackHandle handle) const
 	{
-		const auto it{ _states.find(handle.entityRaw) };
-		if (it == _states.end())
-		{
-			return false;
-		}
-		for (const ActionSlot& slot : it->second.actions)
-		{
-			if (slot.serial == handle.serial)
-			{
-				return true;
-			}
-		}
-		return false;
+		return _handles.IsValid(handle);
 	}
+
+	AnimPlaybackStatus WorldAnimationAttachment::GetStatus(const AnimPlaybackHandle handle) const
+	{
+		AnimPlaybackStatus status{};
+		const uint64_t* const entityRaw{ _handles.Resolve(handle) };
+		if (entityRaw == nullptr)
+		{
+			return status;
+		}
+		const auto it{ _states.find(*entityRaw) };
+		if (it == _states.end() || !(it->second.action.key == handle.key))
+		{
+			return status;
+		}
+		const PoseState& state{ it->second };
+		status.playing = true;
+		status.rate = state.action.settings.rate;
+		const bool applied{ state.action.started && state.source == PoseSource::Action };
+		status.time = applied ? state.playback.Time() : state.action.settings.startTime;
+		status.fading = applied && state.playback.IsFading();
+		return status;
+	}
+
+	Span<const AnimEventRecord> WorldAnimationAttachment::PollEvents(const AnimPlaybackHandle handle) const
+	{
+		const uint64_t* const entityRaw{ _handles.Resolve(handle) };
+		if (entityRaw == nullptr)
+		{
+			return {};
+		}
+		const auto it{ _states.find(*entityRaw) };
+		if (it == _states.end() || !(it->second.action.key == handle.key))
+		{
+			return {};
+		}
+		return it->second.eval.Events();
+	}
+
+	void WorldAnimationAttachment::ReleaseAction(PoseState& state)
+	{
+		if (!(state.action.key == AnimPlaybackKey::invalid()))
+		{
+			_handles.Unregister(AnimPlaybackHandle{ state.action.key });
+		}
+		state.action = ActionState{};
+	}
+
+	//--- 実行位相: Gather → Evaluate(純関数)→ Commit(PreRender tick 内で直列)---
 
 	void WorldAnimationAttachment::EvaluatePoses(const float deltaSeconds)
 	{
+		// §2-4 の 4 段のうち後 3 段(コマンド適用は Play/Stop/SetRate 呼び出し=Update 位相)。
+		// EvaluateAnimation は EvalInput 駆動の純関数なので、Worker 化(計測後=§3-7)は
+		// Gather 出力を配列に貯めて fan-out するだけでよい(境界は既に切れている)。
 		for (auto& [entityRaw, state] : _states)
 		{
-			EvaluateState(entityRaw, state, deltaSeconds);
+			AnimEvalInput input{};
+			if (!GatherState(entityRaw, state, input))
+			{
+				state.poseValid = false;
+				continue;
+			}
+			input.deltaSeconds = deltaSeconds;
+			EvaluateAnimation(input, state.eval);
+			CommitState(state);
 		}
 	}
 
-	void WorldAnimationAttachment::EvaluateState(const uint64_t entityRaw, PoseState& state, const float deltaSeconds)
+	bool WorldAnimationAttachment::GatherState(const uint64_t entityRaw, PoseState& state, AnimEvalInput& outInput)
 	{
-		state.poseValid = false;
 		Entity* const entity{ _world.GetEntity(EntityId{ entityRaw }) };
 		if (entity == nullptr)
 		{
-			return;
+			return false;
 		}
 		SkinnedMeshComponent* const meshComponent{ entity->FindComponentByType<SkinnedMeshComponent>() };
 		if (meshComponent == nullptr || !meshComponent->Mesh())
 		{
-			return; // メッシュ未解決(binder が解決するまでバインドポーズ=identity palette)
+			return false; // メッシュ未解決(binder が解決するまでバインドポーズ=identity palette)
 		}
 
 		// skeleton 解決(mesh 側 Guid から。staleness 規則=常に正本を引く)。
 		const Guid skeletonGuid{ meshComponent->Mesh()->SkeletonGuid() };
 		if (!skeletonGuid.IsValid())
 		{
-			return;
+			return false;
 		}
 		TResourcePtr<ResSkeleton> fresh{ _resources.TryGet<ResSkeleton>(AssetId{ skeletonGuid }) };
 		if (fresh && fresh.Get() != state.skeleton.Get())
@@ -148,48 +238,55 @@ namespace zen
 		}
 		else if (!fresh && !state.skeleton)
 		{
-			const AssetId missing{ skeletonGuid };
-			_resources.Prefetch(Span<const AssetId>{ &missing, 1 });
-			return;
+			// skeleton は skinned mesh product の Hard import=mesh ルートの fan-out がロードする。
+			// ここで要求を重ねない(解決までバインドポーズ)。
+			return false;
 		}
 		const SkeletonData* const skeleton{ state.skeleton->Skeleton() };
 		if (skeleton == nullptr || skeleton->joints.empty())
 		{
-			return;
+			return false;
 		}
 
-		// アクティブなクリップ: priority 最高のアクション(全取り)。無ければ AnimationComponent の既定。
-		const AnimClipData* clipData{ nullptr };
-		float* timeSlot{ nullptr };
-		float rate{ 1.0f };
-		bool loop{ true };
+		// --- コマンド適用+入力源の解決(アクション優先。無ければ AnimationComponent の既定)---
+		const bool hasAction{ !(state.action.key == AnimPlaybackKey::invalid()) };
+		if (hasAction)
 		{
-			ActionSlot* top{ nullptr };
-			for (ActionSlot& slot : state.actions)
+			// アクション clip の解決(解決まで現行再生を維持=遅延適用)。
+			if (state.action.clip.AssetId().IsValid() && !state.action.clip)
 			{
-				if (slot.clip.AssetId().IsValid() && !slot.clip)
+				// ロード要求はしない(アクション clip は C# 側の要求=ScriptHost がルート発行済み)。
+				TResourcePtr<ResAnimClip> freshClip{ _resources.TryGet<ResAnimClip>(AssetId{ state.action.clip.AssetId() }) };
+				if (freshClip)
 				{
-					TResourcePtr<ResAnimClip> freshClip{ _resources.TryGet<ResAnimClip>(AssetId{ slot.clip.AssetId() }) };
-					if (freshClip) { slot.clip = std::move(freshClip); }
-				}
-				if (slot.clip && slot.clip->Clip() != nullptr
-					&& (top == nullptr || slot.priority > top->priority))
-				{
-					top = &slot;
+					state.action.clip = std::move(freshClip);
 				}
 			}
-			if (top != nullptr)
+			if (!state.action.started && state.action.clip && state.action.clip->Clip() != nullptr)
 			{
-				clipData = top->clip->Clip();
-				timeSlot = &top->time;
-				rate = top->rate;
-				loop = top->loop;
+				if (state.source == PoseSource::Default)
+				{
+					state.defaultClipTime = state.playback.Time(); // 既定クリップの時刻を退避(復帰時に再開)
+				}
+				state.playback.Play(state.action.clip->Clip(), state.action.settings);
+				state.boundClip = state.action.clip; // 所有を差し替え(playback の生ポインタの寿命保証)
+				state.source = PoseSource::Action;
+				state.action.started = true;
 			}
-			else if (AnimationComponent* const anim{ entity->FindComponentByType<AnimationComponent>() })
+			// clip 解決待ち(started=false)の間は現行再生(既定クリップ/bind)をそのまま維持する。
+		}
+		else
+		{
+			// アクション無し=既定クリップ(AnimationComponent)。
+			const AnimClipData* clipData{ nullptr };
+			TResourcePtr<ResAnimClip> clip{ nullptr };
+			AnimationComponent* const anim{ entity->FindComponentByType<AnimationComponent>() };
+			if (anim != nullptr)
 			{
-				TResourcePtr<ResAnimClip> clip{ anim->Clip() };
+				clip = anim->Clip();
 				if (clip.AssetId().IsValid() && !clip)
 				{
+					// ロード要求はしない(component の clip 参照は代入境界=applier/Prefab ImportMap がルート発行済み)。
 					TResourcePtr<ResAnimClip> freshClip{ _resources.TryGet<ResAnimClip>(AssetId{ clip.AssetId() }) };
 					if (freshClip)
 					{
@@ -197,56 +294,63 @@ namespace zen
 						// 解決結果を component へ書き戻す(binder の staleness 規則と同じキャッシュ)。
 						anim->SetClip(std::move(freshClip));
 					}
-					else
-					{
-						const AssetId missing{ clip.AssetId() };
-						_resources.Prefetch(Span<const AssetId>{ &missing, 1 });
-					}
 				}
 				if (clip && clip->Clip() != nullptr && anim->Playing())
 				{
 					clipData = clip->Clip();
-					timeSlot = &state.defaultClipTime;
-					rate = anim->Rate();
-					loop = anim->Loop();
 				}
+			}
+			if (clipData != nullptr)
+			{
+				if (state.source != PoseSource::Default || state.playback.Clip() != clipData)
+				{
+					// 既定クリップへ(再)束縛。Stop(fadeOut) の持ち越しがあればクロスフェードで復帰。
+					state.playback.Play(clipData, AnimPlaySettings{ .loop = anim->Loop(), .rate = anim->Rate(),
+						.fade = state.pendingFade, .startTime = state.defaultClipTime });
+					state.boundClip = clip;
+					state.source = PoseSource::Default;
+					state.pendingFade = 0.0f;
+				}
+				else
+				{
+					// 生存中の既定再生: rate/loop は component が正本(毎フレーム反映)。
+					state.playback.SetRate(anim->Rate());
+					state.playback.SetLoop(anim->Loop());
+				}
+			}
+			else if (state.source != PoseSource::None)
+			{
+				state.playback.Stop(state.pendingFade); // クリップ無し=bind ポーズへ(snapshot はコピー済み)
+				state.boundClip = TResourcePtr<ResAnimClip>{ nullptr };
+				state.source = PoseSource::None;
+				state.pendingFade = 0.0f;
 			}
 		}
 
 		// 前フレームの joint 位置を退避(swept bounds 用)。
-		if (state.poseValid || !state.pose.model.empty())
+		if (state.poseValid || !state.eval.pose.model.empty())
 		{
-			state.prevJointPositions.resize(state.pose.model.size());
-			for (size_t j = 0; j < state.pose.model.size(); ++j)
+			state.prevJointPositions.resize(state.eval.pose.model.size());
+			for (size_t j = 0; j < state.eval.pose.model.size(); ++j)
 			{
-				state.prevJointPositions[j] = state.pose.model[j].translation;
+				state.prevJointPositions[j] = state.eval.pose.model[j].translation;
 			}
 		}
 
-		// サンプル(クリップ無し=bind)→ model 合成。
-		if (clipData != nullptr && timeSlot != nullptr)
-		{
-			*timeSlot += deltaSeconds * rate;
-			if (!loop && *timeSlot > clipData->duration)
-			{
-				*timeSlot = clipData->duration; // 終端保持(アクションの自動除去は将来: 完了通知と併せて)
-			}
-			if (state.remapClip != clipData || state.remapSkeleton != skeleton)
-			{
-				state.remap = BuildClipRemap(*clipData, *skeleton);
-				state.remapClip = clipData;
-				state.remapSkeleton = skeleton;
-			}
-			SampleClip(*clipData, *skeleton, state.remap,
-				MakeFrameTime(*clipData, *timeSlot, loop), state.pose);
-		}
-		else
-		{
-			SampleBindPose(*skeleton, state.pose);
-		}
-		ComposeModelPose(*skeleton, state.pose);
+		outInput.skeleton = skeleton;
+		outInput.playback = &state.playback;
+		return true;
+	}
 
-		if (state.pathSkeleton != skeleton)
+	void WorldAnimationAttachment::CommitState(PoseState& state)
+	{
+		// ハンドル状態更新: 既定クリップの再生時刻を退避(アクション割り込み後の復帰で再開する)。
+		if (state.source == PoseSource::Default)
+		{
+			state.defaultClipTime = state.playback.Time();
+		}
+		const SkeletonData* const skeleton{ state.skeleton ? state.skeleton->Skeleton() : nullptr };
+		if (skeleton != nullptr && state.pathSkeleton != skeleton)
 		{
 			state.pathToJoint.clear();
 			for (size_t j = 0; j < skeleton->joints.size(); ++j)
@@ -257,6 +361,8 @@ namespace zen
 		}
 		state.poseValid = true;
 	}
+
+	//--- 描画への受け渡し(binder が pull)---
 
 	const WorldAnimationAttachment::PoseState* WorldAnimationAttachment::FindState(const uint64_t entityRaw) const
 	{
@@ -285,7 +391,7 @@ namespace zen
 				continue;
 			}
 			float model[12]{};
-			ModelTransformToMatrix3x4(state->pose.model[static_cast<size_t>(jointIt->second)], model);
+			ModelTransformToMatrix3x4(state->eval.pose.model[static_cast<size_t>(jointIt->second)], model);
 			MulMatrix3x4(model, inverseBind12.data() + skinJoint * 12, out);
 		}
 		return true;
@@ -319,8 +425,9 @@ namespace zen
 				continue;
 			}
 			const size_t j{ static_cast<size_t>(jointIt->second) };
-			const float r{ jointBounds[skinJoint] * (state->pose.model[j].scale > 1.0f ? state->pose.model[j].scale : 1.0f) };
-			expand(state->pose.model[j].translation, r);
+			const auto& model{ state->eval.pose.model };
+			const float r{ jointBounds[skinJoint] * (model[j].scale > 1.0f ? model[j].scale : 1.0f) };
+			expand(model[j].translation, r);
 			if (j < state->prevJointPositions.size())
 			{
 				expand(state->prevJointPositions[j], r); // swept = 前∪現(二相オクルージョンの保守化)
@@ -348,7 +455,7 @@ namespace zen
 		{
 			return false;
 		}
-		outModel = state->pose.model[static_cast<size_t>(it->second)];
+		outModel = state->eval.pose.model[static_cast<size_t>(it->second)];
 		return true;
 	}
 

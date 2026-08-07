@@ -271,8 +271,9 @@ namespace zen
 				}
 				// コンポーネントの TResourcePtr は id のみ(SceneSync/エディタ経路は SetAssetId で張る)で
 				// Get() は常に null。描画 binder と同じく ResourceManager から実体を解決する。
-				const TResourcePtr<ResStaticMesh> mesh{
-					_resources.TryGet<ResStaticMesh>(AssetId{ meshComponent.Mesh().AssetId() }) };
+				// SelfOnly: コリジョン形状はジオメトリのみ使う(マテリアル閉包の合流を待たない)。
+				const TResourcePtr<ResStaticMesh> mesh{ _resources.TryGet<ResStaticMesh>(
+					AssetId{ meshComponent.Mesh().AssetId() }, LoadPolicy::SelfOnly) };
 				if (!mesh)
 				{
 					return;

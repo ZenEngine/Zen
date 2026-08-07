@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -65,6 +66,39 @@ namespace ZenEditor.DetailPanel.Views
         {
             _draggingSplitter = false;
             e.Pointer.Capture(null);
+        }
+
+        // ===== Add Component(パネル上部のボタン)=====
+
+        /// <summary>
+        /// 「+ コンポーネントを追加」でボタン直下に SearchPalette(検索付き候補・単発実行)を出す。
+        /// 候補は開くたびに VM から取り直す(既に付いている型は VM 側で除外済み = 1 エンティティ 1 型)。
+        /// 選択 → VM の AddComponentCommand → パレットが閉じる。
+        /// </summary>
+        private void OnAddComponentClick(object? sender, RoutedEventArgs e)
+        {
+            if (sender is not Control button || DataContext is not DetailPanelViewModel vm)
+            {
+                return;
+            }
+            var items = new List<SearchPaletteItem>();
+            foreach (string name in vm.AddComponentCandidateNames())
+            {
+                string typeName = name;
+                items.Add(new SearchPaletteItem
+                {
+                    DisplayName = typeName,
+                    Execute = () => vm.AddComponentCommand.Execute(typeName),
+                });
+            }
+            var palette = new SearchPalette(items); // 検索欄は常時表示(既定)
+            var flyout = new Flyout
+            {
+                Content = palette,
+                Placement = PlacementMode.BottomEdgeAlignedLeft,
+            };
+            palette.CloseRequested += () => flyout.Hide();
+            flyout.ShowAt(button);
         }
 
         private void OnAddClick(object? sender, RoutedEventArgs e) => RowOf(sender)?.AddAction?.Invoke();

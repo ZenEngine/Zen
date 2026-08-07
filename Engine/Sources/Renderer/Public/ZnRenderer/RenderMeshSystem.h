@@ -3,6 +3,7 @@
 #include <ZnRenderer/RenderAssetKey.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Containers/Span.h>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -16,6 +17,7 @@ namespace zen
 	class StaticMeshRenderResource;    // ZnRenderer/StaticMeshRenderResource.h
 	struct RenderMeshView;             // ZnMeshCook/RenderMesh.h(cooked payload への非所有 view)
 	struct SkinnedRenderMeshView;      // ZnMeshCook/SkinnedMesh.h
+	struct LoadedSkinnedMeshLod;       // ZnMeshCook/SkinnedMesh.h(離散 LOD 1 段の view+しきい値)
 
 	/**
 	* メッシュ GPU 実体の **renderer 側ランタイム所有者**(プロセスで 1 個。RenderSystem 配下)。
@@ -46,9 +48,10 @@ namespace zen
 		[[nodiscard]] const StaticMeshRenderResource* Resolve(
 			const RenderAssetKey& key, const RenderMeshView& data);
 
-		/** スキンメッシュ版。 */
+		/** スキンメッシュ版。lods = 離散 LOD(LOD1..。空可。SkinnedMeshLod.md)。 */
 		[[nodiscard]] const SkinnedMeshRenderResource* ResolveSkinned(
-			const RenderAssetKey& key, const SkinnedRenderMeshView& data);
+			const RenderAssetKey& key, const SkinnedRenderMeshView& data,
+			Span<const LoadedSkinnedMeshLod> lods = Span<const LoadedSkinnedMeshLod>{});
 
 		/**
 		* 指定 identity の全世代を retire する(reload の即時回収)。対応する BLAS は即時破棄

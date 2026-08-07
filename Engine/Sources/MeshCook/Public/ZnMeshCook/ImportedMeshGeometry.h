@@ -61,4 +61,12 @@ namespace zen
 
 	/** source .znasset の bulk[0] から skinned geometry を読む(typeId = kSkinnedMeshAssetTypeId 検証)。 */
 	[[nodiscard]] bool ReadImportedSkinnedMeshGeometryFromAsset(const char8_t* path, SkinnedRenderMeshData& outMesh);
+
+	/**
+	* source .znasset の bulk[1..] から追加 LOD(LOD1..)の skinned geometry を読む
+	* (SkinnedMeshLod.md。bulk 行は宣言パス ordinal 順で Geometry(LOD0)=行 0、GeometryLod1.. が続く)。
+	* LOD 無し = 空で true。いずれかの blob が壊れていれば false(fail-loud)。
+	*/
+	[[nodiscard]] bool ReadImportedSkinnedMeshGeometryLodsFromAsset(
+		const char8_t* path, std::vector<SkinnedRenderMeshData>& outLods);
 }

@@ -29,6 +29,10 @@ namespace ZenEditor.App.Plugins.Contributions
 
         public void Contribute()
         {
+            // 集中重複ガード: 同じアセットのエディタタブが既にあれば新規オープンせず前面化+点滅。
+            // provider へ振り分ける前に IAssetEditorService が必ず通す = 全アセット型が既定でこの挙動になる。
+            _editors.ActivateExisting = id => ZenEditor.Controls.EditorTabWindow.TryActivateExisting(id);
+
             // 型別エディタが無い型はフォールバック(仮窓)。
             _editors.RegisterFallback(new PlaceholderAssetEditorProvider());
             // "Material" 型のエディタ(provider)は ZenEditor.MaterialEditor が自己登録する。
@@ -38,6 +42,10 @@ namespace ZenEditor.App.Plugins.Contributions
             _editors.RegisterProvider(new LevelEditorProvider(_scene));
             // "StaticMesh" 型は 3D ビューアタブ(ランタイムの第 2 窓を埋め込み)。
             _editors.RegisterProvider(new StaticMeshAssetEditorProvider(_meshPreview));
+            _editors.RegisterProvider(new SkinnedMeshAssetEditorProvider(_meshPreview)); // 同じビューア(バインドポーズ)
+            // "Skeleton"/"AnimClip" 型はアニメプレビュータブ(ボーン表示+joint 階層/タイムライン)。
+            _editors.RegisterProvider(new SkeletonAssetEditorProvider(_meshPreview));
+            _editors.RegisterProvider(new AnimClipAssetEditorProvider(_meshPreview));
         }
     }
 }

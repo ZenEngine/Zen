@@ -18,7 +18,8 @@ namespace zen
 	* - ResPrefab の非同期ロード → Ready フレームで SpawnPrefab(前回のインスタンスは破棄=張り替え)
 	* - Prefab が参照するメッシュも非同期に解決される。各エンティティのメッシュ Ready を個別に
 	*   反映(MarkChanged → binder flush)し、**全部解決 or タイムアウト**の時点で合成 bounds へ FocusOn する
-	* - パス登録が Open より遅れて届く経路(エディタの非同期 cook)は Prefetch の周期リトライで拾う
+	* - パス登録が Open より遅れて届く経路(エディタの非同期 cook)は ResourceManager の
+	*   イベント駆動再試行(登録時の自動再キュー+Ready 連鎖回復)が拾う
 	*/
 	class PrefabPreviewController final
 	{
@@ -63,7 +64,6 @@ namespace zen
 		bool _spawnPending{ false };           // ResPrefab のロード完了待ち
 		bool _refocusOnReady{ true };
 		float _focusDistanceScale{ 1.2f }; // FocusOn 距離 = AABB 正確フィット × これ(SetFocusDistanceScale)
-		uint32_t _retryCountdown{ 0 };         // パス登録後着時のロード再試行(Prefetch は冪等)
 		uint32_t _loadStallFrames{ 0 };        // ロード未完の連続フレーム数(しきい値で1回だけ警告)
 
 		// spawn 後のメッシュ解決待ち(bounds が揃ってから FocusOn する)。

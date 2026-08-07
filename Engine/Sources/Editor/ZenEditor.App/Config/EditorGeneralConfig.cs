@@ -19,6 +19,7 @@ namespace ZenEditor.App.Config
         {
             FieldOfView = 90.0;
             ShowGrid = true;
+            ShowEditorIcons = true;
             ConfirmOnExit = true;
             AutoSaveMinutes = 10;
             Author = string.Empty;
@@ -39,6 +40,12 @@ namespace ZenEditor.App.Config
         [Category("Viewport")]
         [Description("ビューポートの床グリッド表示。Viewport → Show Grid(またはツールバー)の切替がここへ保存される")]
         public partial bool ShowGrid { get; set; }
+
+        [ObservableProperty]
+        [DisplayName("Show Editor Icons")]
+        [Category("Viewport")]
+        [Description("ビューポートの開発アイコン(ライト/プローブ等のビルボード)表示。ツールバー「表示 ▾」の切替がここへ保存される")]
+        public partial bool ShowEditorIcons { get; set; }
 
         [ObservableProperty]
         [Category("Viewport")]

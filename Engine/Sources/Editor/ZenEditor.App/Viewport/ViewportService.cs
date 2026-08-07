@@ -181,6 +181,40 @@ namespace ZenEditor.App.Viewport
         public void InitializeGridVisible(bool visible) => IsGridVisible = visible;
 
         /// <summary>
+        /// エディタ開発アイコン(ライト/プローブ等のビルボード)の表示状態。ランタイム側の真実は
+        /// per-view 設定(RenderViewSettings.showEditorIcons)で、ここはグリッドと同じ UI 用複製。
+        /// ランタイムへは常に明示値(<c>viewport.icons 0|1</c>)を送るため、トグルの取りこぼしでずれない。
+        /// </summary>
+        public bool IsEditorIconsVisible { get; private set; } = true;
+
+        /// <summary>開発アイコン表示が変わったとき(メニュー/ツールバーの表示同期用)。</summary>
+        public event System.Action? EditorIconsVisibilityChanged;
+
+        /// <summary>開発アイコンの表示を設定してランタイムへ送る。未接続でも状態は保持し、接続時に再送する。</summary>
+        public void SetEditorIconsVisible(bool visible)
+        {
+            if (IsEditorIconsVisible == visible)
+            {
+                return;
+            }
+            IsEditorIconsVisible = visible;
+            PushEditorIconsVisible();
+            EditorIconsVisibilityChanged?.Invoke();
+        }
+
+        /// <summary>開発アイコンの表示を反転する(ビューポートの G キー転送/コマンドパレット)。</summary>
+        public void ToggleEditorIcons() => SetEditorIconsVisible(!IsEditorIconsVisible);
+
+        /// <summary>保持している状態をそのままランタイムへ送る(設定の復元と再接続時の再適用)。</summary>
+        public void PushEditorIconsVisible()
+        {
+            _ = Channel?.SendConsoleCommandAsync($"viewport.icons {(IsEditorIconsVisible ? 1 : 0)}");
+        }
+
+        /// <summary>設定(PerUser)から復元した初期値を、イベントを起こさずに入れる。</summary>
+        public void InitializeEditorIconsVisible(bool visible) => IsEditorIconsVisible = visible;
+
+        /// <summary>
         /// ギズモ共有状態(GizmoStateMsg の双方向 LWW 同期)のエディタ側複製。
         /// 両側がローカルで即時変更でき(エディタ=メニュー/ツールバー、ランタイム=W/E/R/X キー)、
         /// 変更した側が全量を送る。ランタイム発の変更は <see cref="ApplyRemoteGizmoState"/> で入る

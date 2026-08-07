@@ -1,11 +1,45 @@
 using System;
 using System.Collections.Generic;
 using CommunityToolkit.Mvvm.ComponentModel;
+using ZenEditor.Core.Assets;
 
 namespace ZenEditor.App.ViewModels
 {
-    /// <summary>表示用に合成済みのピクセルバッファ(BGRA8・左上原点)。View がビットマップ化する。</summary>
-    public sealed record TextureDisplayBuffer(int Width, int Height, byte[] Bgra);
+    /// <summary>
+    /// ビューアへ渡す入力ピクセル(RGBA8・左上原点)。「長さ = W×H×4」という不変条件を
+    /// 生の (int, int, byte[]) 3 つ組で運ばず、構築時に一度だけ検証してから型で保証する。
+    /// </summary>
+    public sealed record TexturePixelSource
+    {
+        public int Width { get; }
+        public int Height { get; }
+        public byte[] Rgba { get; }
+
+        public TexturePixelSource(int width, int height, byte[] rgba)
+        {
+            if (width <= 0 || height <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(width), $"サイズが不正です({width}×{height})。");
+            }
+            ArgumentNullException.ThrowIfNull(rgba);
+            if (rgba.Length < width * height * 4)
+            {
+                throw new ArgumentException(
+                    $"ピクセル長 {rgba.Length} が {width}×{height}×4 に足りません。", nameof(rgba));
+            }
+            Width = width;
+            Height = height;
+            Rgba = rgba;
+        }
+    }
+
+    /// <summary>
+    /// 表示用に合成済みのピクセルバッファ(BGRA8・左上原点)。View がビットマップ化する。
+    /// <paramref name="BaseWidth"/>/<paramref name="BaseHeight"/> は mip0(ソース)の寸法 —
+    /// 下位 mip を選んでも View はこの論理サイズへ引き伸ばして描く(表示サイズ不変・テクセルが粗くなる)。
+    /// </summary>
+    public sealed record TextureDisplayBuffer(
+        int Width, int Height, byte[] Bgra, int BaseWidth, int BaseHeight);
 
     /// <summary>
     /// テクスチャビューアの VM。表示状態(R/G/B/A トグル・mip レベル)と
@@ -46,6 +80,30 @@ namespace ZenEditor.App.ViewModels
         [ObservableProperty]
         public partial bool IsMipSelectionEnabled { get; set; }
 
+        /// <summary>
+        /// アセットの AddressMode(サンプラ準拠表示の準拠先)。タイリング表示の繰り返し方を決める:
+        /// Wrap=Tile / Mirror=FlipXY。Clamp は繰り返しが存在しない(エッジ延長)ためタイリング不可。
+        /// </summary>
+        [ObservableProperty]
+        public partial TextureAddress AddressMode { get; set; } = TextureAddress.Wrap;
+
+        /// <summary>3×3 タイリング表示(シーム/繰り返しの検査用)。AddressMode の繰り返し規則で並べる。</summary>
+        [ObservableProperty]
+        public partial bool TilingEnabled { get; set; }
+
+        /// <summary>Clamp はタイリング概念が無いのでトグルをグレーアウト。</summary>
+        [ObservableProperty]
+        public partial bool IsTilingSupported { get; set; } = true;
+
+        partial void OnAddressModeChanged(TextureAddress value)
+        {
+            IsTilingSupported = value != TextureAddress.Clamp;
+            if (!IsTilingSupported)
+            {
+                TilingEnabled = false;
+            }
+        }
+
         /// <summary>表示用の合成済みバッファ(null = 画像なし)。</summary>
         [ObservableProperty]
         public partial TextureDisplayBuffer? Display { get; set; }
@@ -53,12 +111,12 @@ namespace ZenEditor.App.ViewModels
         [ObservableProperty]
         public partial string StatusText { get; set; } = "(no image)";
 
-        /// <summary>表示する画像を差し替える(RGBA8・左上原点・長さ = w*h*4)。</summary>
-        public void SetImage(int width, int height, byte[] rgba, bool hasMips = true)
+        /// <summary>表示する画像を差し替える(null = 画像なし)。不変条件は <see cref="TexturePixelSource"/> が保証済み。</summary>
+        public void SetSource(TexturePixelSource? source, bool hasMips = true)
         {
-            _sourceWidth = width;
-            _sourceHeight = height;
-            _sourceRgba = rgba;
+            _sourceWidth = source?.Width ?? 0;
+            _sourceHeight = source?.Height ?? 0;
+            _sourceRgba = source?.Rgba;
             _hasMips = hasMips;
             _mipCache.Clear();
             UpdateMipItems();
@@ -168,7 +226,7 @@ namespace ZenEditor.App.ViewModels
             (int width, int height) = MipSize(level);
             byte[] bgra = ComposeDisplay(EnsureMip(level), width, height,
                 RChannelOn, GChannelOn, BChannelOn, AChannelOn);
-            Display = new TextureDisplayBuffer(width, height, bgra);
+            Display = new TextureDisplayBuffer(width, height, bgra, _sourceWidth, _sourceHeight);
             UpdateStatus();
         }
 

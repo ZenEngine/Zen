@@ -91,6 +91,118 @@ namespace zen
 		ZNPROPERTY(Field = 5) ProductSpan<uint32_t> indices{};
 	};
 
+	//--- アニメーションプレビュー(Skeleton 'SKEL' / AnimClip 'ANIM' ビューア)---
+	// 窓の開閉は OpenMeshPreviewMsg/CloseMeshPreviewMsg の既存経路(プール/Ready 通知)に乗せ、
+	// 表示対象と再生状態はここで**宣言的に全量**送る(Play/Pause/Seek の個別コマンドにしない=
+	// 再接続・遅延到着時にエディタが同じメッセージを再送するだけで復元できる)。
+
+	/**
+	* エディタ → ランタイム: アニメプレビューの表示対象。clipGuid 無効 = Skeleton ビューア(bind pose)。
+	* AnimClip product は skeleton 参照を持たない(pathHash 疎結合)ため、skeleton の解決は
+	* エディタの責務(ImportGroupIndex / 明示選択)— wire は解決済みの組を運ぶだけ。
+	*/
+	ZNSTRUCT(Product, CsWriter)
+	struct SetAnimPreviewContextMsg final
+	{
+		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
+		ZNPROPERTY(Field = 2) uint64_t requestId{ 0 };
+		ZNPROPERTY(Field = 3) Guid skeletonGuid{};
+		ZNPROPERTY(Field = 4) Guid clipGuid{};
+	};
+
+	/**
+	* エディタ → ランタイム: アニメプレビューの再生状態(宣言的全量)。
+	* time は seekSeq が前回適用値と異なるときだけ適用(スクラブ)— 再生中の時刻の権威はランタイム
+	* (AnimPreviewTimeMsg)で、エディタの状態送信が再生位置を巻き戻さない。
+	*/
+	ZNSTRUCT(Product, CsWriter)
+	struct SetAnimPreviewStateMsg final
+	{
+		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
+		ZNPROPERTY(Field = 2) uint8_t playing{ 0 };
+		ZNPROPERTY(Field = 3) uint8_t loop{ 1 };
+		ZNPROPERTY(Field = 4) uint16_t _reserved{ 0 }; // 4B 整列(パディング決定性)
+		ZNPROPERTY(Field = 5) float rate{ 1.0f };
+		ZNPROPERTY(Field = 6) float time{ 0.0f };
+		ZNPROPERTY(Field = 7) uint32_t seekSeq{ 0 };   // 単調増加。0 = シーク要求なし
+		ZNPROPERTY(Field = 8) uint64_t selectedJointPathHash{ 0 }; // 0 = 選択なし(ハイライト)
+	};
+
+	/** アニメプレビュー document の joint 1 個(bind local TRS 付きフラット)。 */
+	ZNSTRUCT(Product)
+	struct AnimPreviewJoint final
+	{
+		ZNPROPERTY(Field = 1)  uint64_t pathHash{ 0 };
+		ZNPROPERTY(Field = 2)  int32_t parentIndex{ -1 }; // -1 = ルート
+		ZNPROPERTY(Field = 3)  uint32_t _reserved{ 0 };   // 8B 整列(パディング決定性)
+		ZNPROPERTY(Field = 4)  float translationX{ 0.0f };
+		ZNPROPERTY(Field = 5)  float translationY{ 0.0f };
+		ZNPROPERTY(Field = 6)  float translationZ{ 0.0f };
+		ZNPROPERTY(Field = 7)  float rotationX{ 0.0f };
+		ZNPROPERTY(Field = 8)  float rotationY{ 0.0f };
+		ZNPROPERTY(Field = 9)  float rotationZ{ 0.0f };
+		ZNPROPERTY(Field = 10) float rotationW{ 1.0f };
+		ZNPROPERTY(Field = 11) float scaleX{ 1.0f };
+		ZNPROPERTY(Field = 12) float scaleY{ 1.0f };
+		ZNPROPERTY(Field = 13) float scaleZ{ 1.0f };
+	};
+
+	/** アニメプレビュー document の ClipMarker 1 個(名前はランタイムに無い=hash のみ)。 */
+	ZNSTRUCT(Product)
+	struct AnimPreviewMarker final
+	{
+		ZNPROPERTY(Field = 1) uint64_t markerHash{ 0 };
+		ZNPROPERTY(Field = 2) float time{ 0.0f };      // クリップ秒
+		ZNPROPERTY(Field = 3) uint32_t _reserved{ 0 }; // 8B 整列(パディング決定性)
+	};
+
+	/**
+	* ランタイム → エディタ: アニメプレビューのロード済み document 情報(joint 木・bind TRS・クリップ情報・
+	* 結合診断)。C# 側の Skeleton/AnimClip アセットは Name しか持たないため、UI の表示素材はこれが運ぶ。
+	* trackCount/matchedTrackCount/missingTrackHashes = pathHash 結合の診断(何本結合でき何本欠けたか)。
+	*/
+	ZNSTRUCT(Product, CsReader)
+	struct AnimPreviewDocumentMsg final
+	{
+		ZNPROPERTY(Field = 1)  uint64_t sessionId{ 0 };
+		ZNPROPERTY(Field = 2)  uint64_t requestId{ 0 };
+		ZNPROPERTY(Field = 3)  Guid skeletonGuid{};
+		ZNPROPERTY(Field = 4)  Guid clipGuid{};
+		ZNPROPERTY(Field = 5)  ProductSpan<AnimPreviewJoint> joints{};
+		ZNPROPERTY(Field = 6)  ProductStringRef jointNames{}; // '\n' 連結 UTF-8(joints と同順)
+		ZNPROPERTY(Field = 7)  float duration{ 0.0f };
+		ZNPROPERTY(Field = 8)  float frameRate{ 0.0f };
+		ZNPROPERTY(Field = 9)  uint32_t frameCount{ 0 };
+		ZNPROPERTY(Field = 10) uint32_t trackCount{ 0 };        // クリップのトラック総数
+		ZNPROPERTY(Field = 11) uint32_t matchedTrackCount{ 0 }; // skeleton へ結合できた数
+		ZNPROPERTY(Field = 12) uint8_t hasClip{ 0 };
+		ZNPROPERTY(Field = 13) uint8_t hasRootMotion{ 0 };
+		ZNPROPERTY(Field = 14) uint16_t _reserved{ 0 };         // 8B 整列(パディング決定性)
+		ZNPROPERTY(Field = 15) ProductSpan<uint64_t> missingTrackHashes{}; // 結合できなかったトラック
+		ZNPROPERTY(Field = 16) ProductSpan<AnimPreviewMarker> markers{};   // time 昇順
+	};
+
+	/** ランタイム → エディタ: 再生時刻(権威=ランタイム。前進/末端停止/シーク適用時に送る)。 */
+	ZNSTRUCT(Product, CsReader)
+	struct AnimPreviewTimeMsg final
+	{
+		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
+		ZNPROPERTY(Field = 2) float time{ 0.0f };
+		ZNPROPERTY(Field = 3) uint8_t playing{ 0 };
+	};
+
+	/**
+	* ランタイム → エディタ: ビューポートクリックのボーン選択(CPU レイヒットテスト)。
+	* jointPathHash=0 は空クリック=選択解除。エディタはツリー選択へ反映し、状態全量
+	* (selectedJointPathHash 込み)のエコーバックがランタイムのハイライトを確定する。
+	*/
+	ZNSTRUCT(Product, CsReader)
+	struct AnimPreviewJointPickedMsg final
+	{
+		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
+		ZNPROPERTY(Field = 2) uint64_t jointPathHash{ 0 };
+	};
+
 	//--- シーン同期(エディタ → ランタイム。旧 SceneSync ストリームの op 群を型付きメッセージへ統合)---
 	// 1 op = 1 メッセージ(順序は TCP+受信 SPSC キューが保証)。エディタ側 ChangeStamp は wire に
 	// 載せない(ランタイムは従来から読み飛ばしており、エコーバックも存在しない=編集側の帳簿)。

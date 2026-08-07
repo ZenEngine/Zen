@@ -100,14 +100,7 @@ namespace ZenEditor.App.Viewport
                     IsPlaying = play;
                     Changed?.Invoke();
                 }
-                if (!quiet)
-                {
-                    _toasts.Show(new Toast
-                    {
-                        Message = play ? "実行モードに入りました(Play)" : "編集モードに戻りました(Stop)",
-                        Severity = ToastSeverity.Info,
-                    });
-                }
+                // 成功トーストは出さない(モードはシェルフの ▶/■ の見た目で分かる。失敗だけ通知)。
             }
             catch (Exception ex)
             {

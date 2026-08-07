@@ -11,6 +11,7 @@ namespace zen
 {
 	class RenderSystem;
 	class ResourceManager;
+	struct AnimPreviewDocumentInfo;
 
 	/**
 	* プレビュー 1 セッションの実体 = {第 2 OS ウィンドウ + PreviewScene + orbit viewport client +
@@ -48,6 +49,9 @@ namespace zen
 		/** StaticMesh を表示する(非同期ロード → Ready フレームで FocusOn。requestId は単調増加)。 */
 		void ShowStaticMesh(const Guid& meshGuid, uint64_t requestId);
 
+		/** SkinnedMesh を表示する(バインドポーズ。経路は StaticMesh と同じコントローラ)。 */
+		void ShowSkinnedMesh(const Guid& meshGuid, uint64_t requestId);
+
 		/**
 		* Prefab をインスタンス化して表示する(cooked はネスト焼き込み済み=複数メッシュ)。
 		* 非同期ロード → Ready フレームで spawn → 参照メッシュ解決後に合成 bounds へ FocusOn。
@@ -59,6 +63,25 @@ namespace zen
 		* (サムネイル生成と同じ MaterialPreviewController。マテリアルエディタの埋め込みビューポート用)。
 		*/
 		void ShowMaterial(const Guid& materialGuid, uint64_t requestId);
+
+		/** Skeleton('SKEL')を bind pose のボーン表示で開く。 */
+		void ShowSkeleton(const Guid& skeletonGuid, uint64_t requestId);
+
+		/** AnimClip('ANIM')をボーン再生で開く(skeleton はエディタ解決済みの組で届く)。 */
+		void ShowAnimClip(const Guid& skeletonGuid, const Guid& clipGuid, uint64_t requestId);
+
+		/** アニメプレビューの再生状態(宣言的全量。SetAnimPreviewStateMsg の適用先)。 */
+		void SetAnimPlaybackState(bool playing, bool loop, float rate, float time, uint32_t seekSeq,
+			uint64_t selectedJointPathHash);
+
+		/** ロード完了 document(1 回だけ true。ZPRB 化と送信は subsystem の責務)。 */
+		[[nodiscard]] bool ConsumeAnimDocument(AnimPreviewDocumentInfo& outInfo);
+
+		/** 権威時刻の変化(1 回だけ true)。 */
+		[[nodiscard]] bool ConsumeAnimTimeChanged(float& outTime, bool& outPlaying);
+
+		/** ビューポートクリックのボーン選択結果(1 回だけ true。0 = 空クリック=解除)。 */
+		[[nodiscard]] bool ConsumeAnimJointPicked(uint64_t& outPathHash);
 
 		/** この viewport の表示モード(ViewportContext::Settings() へ書く)。 */
 		void SetViewMode(ViewMode mode);
@@ -97,6 +120,9 @@ namespace zen
 	private:
 		struct State; // 窓/adapter/scene/client/controller の実体(ZnUi 依存をヘッダに漏らさない)
 		void EnsureState();
+
+		/** ビューポートの左クリック(ドラッグでない)→ カメラレイでボーンをピックする。 */
+		void HandleViewportClick(float x, float y);
 
 		RenderSystem& _renderSystem;
 		ResourceManager& _resources;

@@ -1,7 +1,8 @@
-using System.ComponentModel;
+using System;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
+using Avalonia.Media;
 using ZenEditor.Mathematics;
 
 namespace ZenEditor.Controls
@@ -9,6 +10,11 @@ namespace ZenEditor.Controls
     /// <summary>
     /// 円形 HSV をメインに、RGBA(線形 0-1)/ HSV / Hex(sRGB)を連動表示・編集する ColorPicker。
     /// 画面スポイト付き(Windows)。公開値は <see cref="Color"/>(<see cref="LinearColor"/>)。
+    ///
+    /// 状態はすべてコントロール自身の StyledProperty で持つ(再利用コントロールなので DataContext は
+    /// 使わない = 利用側が置いた {Binding} を横取りしない)。真値は線形 RGBA。HSV は sRGB から導出だが
+    /// それ自体も保持する(彩度 0 でも色相が飛ばない)。どれを編集しても他が連動する(再入は
+    /// <see cref="_updating"/> で防止)。
     /// </summary>
     public partial class ColorPicker : UserControl
     {
@@ -17,18 +23,39 @@ namespace ZenEditor.Controls
             AvaloniaProperty.Register<ColorPicker, LinearColor>(
                 nameof(Color), LinearColor.White, defaultBindingMode: Avalonia.Data.BindingMode.TwoWay);
 
-        private readonly ColorPickerViewModel _vm = new();
-        private bool _syncing;
+        // ---- 線形 RGBA(0-1)。表示・編集はこの値。 ----
+        public static readonly StyledProperty<float> RProperty =
+            AvaloniaProperty.Register<ColorPicker, float>(nameof(R), 1f);
+        public static readonly StyledProperty<float> GProperty =
+            AvaloniaProperty.Register<ColorPicker, float>(nameof(G), 1f);
+        public static readonly StyledProperty<float> BProperty =
+            AvaloniaProperty.Register<ColorPicker, float>(nameof(B), 1f);
+        public static readonly StyledProperty<float> AProperty =
+            AvaloniaProperty.Register<ColorPicker, float>(nameof(A), 1f);
+
+        // ---- HSV(H:0-360, S/V:0-1)。 ----
+        public static readonly StyledProperty<double> HueProperty =
+            AvaloniaProperty.Register<ColorPicker, double>(nameof(Hue));
+        public static readonly StyledProperty<double> SatProperty =
+            AvaloniaProperty.Register<ColorPicker, double>(nameof(Sat));
+        public static readonly StyledProperty<double> ValProperty =
+            AvaloniaProperty.Register<ColorPicker, double>(nameof(Val), 1.0);
+
+        // ---- Hex(sRGB)/ スウォッチ(sRGB 表示色)。 ----
+        public static readonly StyledProperty<string> HexProperty =
+            AvaloniaProperty.Register<ColorPicker, string>(nameof(Hex), "#FFFFFF");
+        public static readonly StyledProperty<IBrush> SwatchProperty =
+            AvaloniaProperty.Register<ColorPicker, IBrush>(nameof(Swatch), Brushes.White);
+
+        private bool _updating;
 
         public ColorPicker()
         {
             InitializeComponent();
-            DataContext = _vm;
-            _vm.PropertyChanged += OnViewModelChanged;
             this.FindControl<Button>("EyedropperButton")!.Click += async (_, _) => await PickFromScreenAsync();
 
-            // 初期値を VM へ反映。
-            _vm.SetLinear(Color.R, Color.G, Color.B, Color.A);
+            // 初期値から派生(HSV/Hex/Swatch)を導出。
+            SetLinear(Color.R, Color.G, Color.B, Color.A);
         }
 
         public LinearColor Color
@@ -37,25 +64,102 @@ namespace ZenEditor.Controls
             set => SetValue(ColorProperty, value);
         }
 
+        public float R { get => GetValue(RProperty); set => SetValue(RProperty, value); }
+        public float G { get => GetValue(GProperty); set => SetValue(GProperty, value); }
+        public float B { get => GetValue(BProperty); set => SetValue(BProperty, value); }
+        public float A { get => GetValue(AProperty); set => SetValue(AProperty, value); }
+
+        public double Hue { get => GetValue(HueProperty); set => SetValue(HueProperty, value); }
+        public double Sat { get => GetValue(SatProperty); set => SetValue(SatProperty, value); }
+        public double Val { get => GetValue(ValProperty); set => SetValue(ValProperty, value); }
+
+        public string Hex { get => GetValue(HexProperty); set => SetValue(HexProperty, value); }
+        public IBrush Swatch { get => GetValue(SwatchProperty); set => SetValue(SwatchProperty, value); }
+
         protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
         {
             base.OnPropertyChanged(change);
-            // 外部から Color が変わったら VM へ流す。
-            if (change.Property == ColorProperty && !_syncing)
+            if (_updating)
+            {
+                return; // 連動更新中の再入は無視(値は一括で整合させる)
+            }
+            if (change.Property == ColorProperty)
             {
                 LinearColor c = Color;
-                _vm.SetLinear(c.R, c.G, c.B, c.A);
+                SetLinear(c.R, c.G, c.B, c.A);
+            }
+            else if (change.Property == RProperty || change.Property == GProperty
+                || change.Property == BProperty || change.Property == AProperty)
+            {
+                Edit(() => SyncFromLinear(updateHsv: true));
+            }
+            else if (change.Property == HueProperty || change.Property == SatProperty
+                || change.Property == ValProperty)
+            {
+                Edit(ApplyHsv);
+            }
+            else if (change.Property == HexProperty)
+            {
+                Edit(ApplyHex);
             }
         }
 
-        private void OnViewModelChanged(object? sender, PropertyChangedEventArgs e)
+        /// <summary>線形色を一括設定(外部 Color 変更・スポイト)。派生値をすべて更新する。</summary>
+        private void SetLinear(float r, float g, float b, float a) => Edit(() =>
         {
-            // VM の真値が変わったら公開 Color へ反映(再入防止)。
-            if (e.PropertyName == nameof(ColorPickerViewModel.Color))
+            SetCurrentValue(RProperty, r);
+            SetCurrentValue(GProperty, g);
+            SetCurrentValue(BProperty, b);
+            SetCurrentValue(AProperty, a);
+            SyncFromLinear(updateHsv: true);
+        });
+
+        private void Edit(Action action)
+        {
+            if (_updating)
             {
-                _syncing = true;
-                Color = _vm.Color;
-                _syncing = false;
+                return;
+            }
+            _updating = true;
+            try { action(); }
+            finally { _updating = false; }
+        }
+
+        // 内部書き込みは SetCurrentValue(利用側が張ったバインディングを上書きで壊さない)。
+        private void SyncFromLinear(bool updateHsv)
+        {
+            float sr = ColorMath.LinearToSrgb(R), sg = ColorMath.LinearToSrgb(G), sb = ColorMath.LinearToSrgb(B);
+            if (updateHsv)
+            {
+                (double h, double s, double v) = ColorMath.RgbToHsv(sr, sg, sb);
+                SetCurrentValue(HueProperty, h);
+                SetCurrentValue(SatProperty, s);
+                SetCurrentValue(ValProperty, v);
+            }
+            byte br = ColorMath.ToByte(sr), bg = ColorMath.ToByte(sg), bb = ColorMath.ToByte(sb), ba = ColorMath.ToByte(A);
+            SetCurrentValue(HexProperty, ColorMath.ToHex(br, bg, bb, ba));
+            SetCurrentValue(SwatchProperty, new SolidColorBrush(Avalonia.Media.Color.FromArgb(ba, br, bg, bb)));
+            SetCurrentValue(ColorProperty, new LinearColor(R, G, B, A));
+        }
+
+        private void ApplyHsv()
+        {
+            (double sr, double sg, double sb) = ColorMath.HsvToRgb(Hue, Sat, Val);
+            SetCurrentValue(RProperty, ColorMath.SrgbToLinear((float)sr));
+            SetCurrentValue(GProperty, ColorMath.SrgbToLinear((float)sg));
+            SetCurrentValue(BProperty, ColorMath.SrgbToLinear((float)sb));
+            SyncFromLinear(updateHsv: false);
+        }
+
+        private void ApplyHex()
+        {
+            if (ColorMath.TryParseHex(Hex, out byte r, out byte g, out byte b, out byte a))
+            {
+                SetCurrentValue(RProperty, ColorMath.SrgbToLinear(r / 255f));
+                SetCurrentValue(GProperty, ColorMath.SrgbToLinear(g / 255f));
+                SetCurrentValue(BProperty, ColorMath.SrgbToLinear(b / 255f));
+                SetCurrentValue(AProperty, a / 255f);
+                SyncFromLinear(updateHsv: true);
             }
         }
 
@@ -64,11 +168,11 @@ namespace ZenEditor.Controls
             (byte R, byte G, byte B)? picked = await ScreenColorPicker.PickAsync();
             if (picked is { } c)
             {
-                _vm.SetLinear(
+                SetLinear(
                     ColorMath.SrgbToLinear(c.R / 255f),
                     ColorMath.SrgbToLinear(c.G / 255f),
                     ColorMath.SrgbToLinear(c.B / 255f),
-                    _vm.A);
+                    A);
             }
         }
 

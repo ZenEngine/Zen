@@ -33,6 +33,7 @@
     <ProjectReference Include="..\ZenEditor.Prefab\ZenEditor.Prefab.csproj" />
     <ProjectReference Include="..\ZenEditor.MaterialEditor\ZenEditor.MaterialEditor.csproj" />
     <ProjectReference Include="..\ZenEditor.MaterialInstanceEditor\ZenEditor.MaterialInstanceEditor.csproj" />
+    <ProjectReference Include="..\ZenEditor.ReferenceViewer\ZenEditor.ReferenceViewer.csproj" />
   </ItemGroup>
 
   <ItemGroup>

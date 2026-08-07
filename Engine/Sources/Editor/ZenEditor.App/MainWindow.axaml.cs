@@ -7,6 +7,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.App.Input;
+using ZenEditor.Controls;
 using ZenEditor.Core.Services;
 using ZenEditor.Extensibility;
 using ZenEditor.UI;
@@ -16,22 +17,22 @@ namespace ZenEditor.App
     public partial class MainWindow : Window
     {
         private Menu _mainMenu = null!;
+        private Controls.EditorTabHostPanel _editorTabs = null!;
         private InputManager? _input;
 
         public MainWindow()
         {
             InitializeComponent();
-            _mainMenu = this.FindControl<Menu>("MainMenu")!;
+            // タイトルバー(ドラッグ/最大化/キャプションボタン)は共有 EditorTitleBar が担う。
+            _mainMenu = this.FindControl<EditorTitleBar>("TitleBar")!.Menu;
 
-            // タイトルバー領域でウィンドウをドラッグ移動 / ダブルクリックで最大化。
-            var titleBar = this.FindControl<Grid>("TitleBar")!;
-            titleBar.PointerPressed += OnTitleBarPointerPressed;
-            titleBar.DoubleTapped += OnTitleBarDoubleTapped;
-
-            // 自前キャプションボタン。
-            this.FindControl<Button>("MinimizeButton")!.Click += (_, _) => WindowState = WindowState.Minimized;
-            this.FindControl<Button>("MaximizeButton")!.Click += (_, _) => ToggleMaximize();
-            this.FindControl<Button>("CloseButton")!.Click += (_, _) => Close();
+            // ドッキングされたアセットタブがアクティブな間は、タイトルバーのメニューを
+            // そのタブのメニュー(EditorTab.MenuItems)へ差し替える(Level タブで本体メニューに戻る)。
+            // **同期で**処理すること: タブのドラッグ分離は detach → 新窓 attach を同一イベント内で行うため、
+            // ここを Post にするとタイトルバーが MenuItem 群を握ったまま新窓側が同じインスタンスを
+            // 取り込み、二重親付け(visual parent 例外)でクラッシュする。
+            _editorTabs = this.FindControl<Controls.EditorTabHostPanel>("EditorTabs")!;
+            _editorTabs.ChromeChanged += BuildMenu;
 
             BuildMenu();
             if (EditorUI.Menus != null)
@@ -68,58 +69,17 @@ namespace ZenEditor.App
             FocusManager?.ClearFocus();
         }
 
-        private void ToggleMaximize()
-        {
-            WindowState = WindowState == WindowState.Maximized
-                ? WindowState.Normal
-                : WindowState.Maximized;
-        }
-
-        protected override void OnPropertyChanged(Avalonia.AvaloniaPropertyChangedEventArgs change)
-        {
-            base.OnPropertyChanged(change);
-            if (change.Property == WindowStateProperty &&
-                this.FindControl<Button>("MaximizeButton") is { } maxButton)
-            {
-                // 最大化中は「元に戻す」グリフへ切り替える。
-                maxButton.Content = WindowState == WindowState.Maximized ? "" : "";
-            }
-        }
-
-        private void OnTitleBarPointerPressed(object? sender, PointerPressedEventArgs e)
-        {
-            // メニュー・ボタン上は除外し、タイトル文字や空き領域を掴んだときだけ移動。
-            if (!IsFromMenuOrButton(e.Source) &&
-                e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
-            {
-                BeginMoveDrag(e);
-            }
-        }
-
-        private void OnTitleBarDoubleTapped(object? sender, TappedEventArgs e)
-        {
-            // MenuItem のヘッダーは TextBlock なので、メニュー/ボタン由来は最大化トグルしない。
-            if (!IsFromMenuOrButton(e.Source))
-            {
-                ToggleMaximize();
-            }
-        }
-
-        /// <summary>イベント発生元が Menu / MenuItem / Button の配下かどうか。</summary>
-        private static bool IsFromMenuOrButton(object? source)
-        {
-            for (Visual? v = source as Visual; v != null; v = v.GetVisualParent())
-            {
-                if (v is MenuItem or Menu or Button)
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
         private void BuildMenu()
         {
+            // アセットタブ(Material/Prefab 等)がアクティブ: タイトルバーのメニュー=そのタブのメニュー。
+            // タブ側の項目コントロールをそのまま載せる(タブが別窓へ出て行けば向こうのメニュー行が引き取る)。
+            // メニューを持たないタブでも本体メニューは出さない(Level 以外の文脈で Level 用コマンドを
+            // 見せると誤操作の元。Level タブへ戻れば本体メニューが復帰する)。
+            if (_editorTabs.ActiveTab is { IsPermanent: false } activeTab)
+            {
+                _mainMenu.ItemsSource = activeTab.MenuItems;
+                return;
+            }
             IMenuService? menus = EditorUI.Menus;
             if (menus == null)
             {

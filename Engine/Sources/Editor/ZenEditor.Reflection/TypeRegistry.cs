@@ -37,7 +37,15 @@ namespace ZenEditor.Reflection
             {
                 _types[t.Id] = t;
             }
+            OverlayApplied?.Invoke();
         }
+
+        /// <summary>
+        /// ライブ更新(C# ホットリロードの schema 再出力等)が適用されたとき。
+        /// 表示中のパネルはこれを購読して再構築する — 配置済み ComponentInstance は生成時の
+        /// ZnClass を保持し続けるため、購読なしでは選択し直しても古い定義のまま。
+        /// </summary>
+        public event Action? OverlayApplied;
 
         public ZnType? Find(TypeId id) => _types.TryGetValue(id, out ZnType? t) ? t : null;
 

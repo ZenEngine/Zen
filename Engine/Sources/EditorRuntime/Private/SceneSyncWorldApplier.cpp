@@ -25,11 +25,13 @@ namespace zen
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogSceneSyncApplier, Info, All);
 
 
-		void ApplyTaggedValue(std::byte* dst, const ReflectedTypeDesc& type, const FieldTaggedValue& value);
+		void ApplyTaggedValue(std::byte* dst, const ReflectedTypeDesc& type, const FieldTaggedValue& value,
+			ResourceManager& resources);
 
 		// ZTFS v2(名前キー)のフィールドを reflection(offset)でオブジェクトへ書き込む。型の継承チェーンを辿り、
 		// tagged 側に存在するフィールドだけ適用(欠落=既定のまま・未知=無視。スキーマ進化に強い)。
-		void ApplyTaggedFields(void* object, const TypeInfo& type, const FieldTaggedValue& tagged)
+		void ApplyTaggedFields(void* object, const TypeInfo& type, const FieldTaggedValue& tagged,
+			ResourceManager& resources)
 		{
 			for (const TypeInfo* t{ &type }; t != nullptr; t = t->GetSuper())
 			{
@@ -53,13 +55,13 @@ namespace zen
 							{
 								if (!items[i].IsNull())
 								{
-									ApplyTaggedValue(elements + i * field.elementSize, field.element, items[i]);
+									ApplyTaggedValue(elements + i * field.elementSize, field.element, items[i], resources);
 								}
 							}
 						}
 						else
 						{
-							ApplyTaggedValue(dst, field.type, *value);
+							ApplyTaggedValue(dst, field.type, *value, resources);
 						}
 					}
 				}
@@ -67,7 +69,8 @@ namespace zen
 		}
 
 		// 型記述(ReflectedTypeDesc)に従って値1個を書き込む。**フィールド自身と配列要素の両方がこの1関数を通る**。
-		void ApplyTaggedValue(std::byte* dst, const ReflectedTypeDesc& type, const FieldTaggedValue& value)
+		void ApplyTaggedValue(std::byte* dst, const ReflectedTypeDesc& type, const FieldTaggedValue& value,
+			ResourceManager& resources)
 		{
 			switch (type.kind)
 			{
@@ -107,7 +110,7 @@ namespace zen
 			{
 				if (type.structType != nullptr)
 				{
-					ApplyTaggedFields(dst, *type.structType, value); // Vector3f/Quaternion 等を再帰
+					ApplyTaggedFields(dst, *type.structType, value, resources); // Vector3f/Quaternion 等を再帰
 				}
 				break;
 			}
@@ -122,7 +125,15 @@ namespace zen
 				uint64_t low{ 0 };
 				uint64_t high{ 0 };
 				(void)value.TryGetAssetRef(low, high);
-				type.resourceAssignFn(dst, Guid{ low, high });
+				const Guid ref{ low, high };
+				type.resourceAssignFn(dst, ref);
+				// ライブ World は cook 済み ImportMap を持たない=参照代入がルート要求の境界。
+				// 参照先の Hard 閉包(mesh→material→texture 等)は fan-out が自動ロードする。
+				if (ref.IsValid())
+				{
+					const AssetId rootId{ ref };
+					resources.RequestRoots(Span<const AssetId>{ &rootId, 1 });
+				}
 				break;
 			}
 			default:
@@ -277,7 +288,7 @@ namespace zen
 		}
 		if (const std::optional<FieldTaggedValue> root{ ParseFieldTagged(blob) })
 		{
-			ApplyTaggedFields(component, *type, *root);
+			ApplyTaggedFields(component, *type, *root, _resources);
 		}
 		// reflection 直書き(セッターを通らない)なので明示マークする。描画反映は binder の PreRender flush
 		// (SyncEntity は entity 全体を再導出 = TransformComponent の変更が sibling の mesh/light に波及)。

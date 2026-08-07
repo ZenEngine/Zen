@@ -81,7 +81,7 @@ namespace zen
 				constants.width = width;
 				constants.height = height;
 				commandContext.SetPipeline(pipeline);
-				commandContext.SetViewConstants(viewConstantsVa); // b1: PerView(invViewProj/prevViewProj)
+				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: PerView(invViewProj/prevViewProj)
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch((width + 7) / 8, (height + 7) / 8, 1);
 			});

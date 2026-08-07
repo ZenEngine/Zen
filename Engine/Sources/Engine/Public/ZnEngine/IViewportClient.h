@@ -64,6 +64,7 @@ namespace zen
 			None,
 			Undo,
 			Redo,
+			ToggleEditorIcons, // G キー。表示状態の真実はエディタ側(チェック/永続/明示 push)なので転送する
 		};
 		[[nodiscard]] virtual PendingEditorCommand TryConsumePendingEditorCommand()
 		{

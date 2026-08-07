@@ -324,6 +324,57 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void TextureSample_SamplerOverride_FlowsToBinding_NotIntoSource()
+        {
+            // override はデータ(バインディング)にだけ乗り、生成ソースはバイト同一 = SourceHash/PSO 不変。
+            SlangCompileResult Compile(TextureSamplerOverride over)
+            {
+                var graph = new MaterialGraph();
+                var tex = new TextureSampleNode { ParameterName = "Albedo", SamplerOverride = over };
+                graph.Add(tex);
+                graph.Connect(tex.Outputs.Single(p => p.Name == "RGB"), graph.Output.BaseColor);
+                return new SlangMaterialCompiler().Compile(graph);
+            }
+
+            SlangCompileResult inherit = Compile(TextureSamplerOverride.Inherit);
+            SlangCompileResult clamp = Compile(TextureSamplerOverride.Clamp);
+
+            Assert.Equal(TextureSamplerOverride.Inherit, Assert.Single(inherit.Textures).SamplerOverride);
+            Assert.Equal(TextureSamplerOverride.Clamp, Assert.Single(clamp.Textures).SamplerOverride);
+            Assert.Equal(inherit.Source, clamp.Source); // 生成ソース不変(値はデータ側)
+        }
+
+        [Fact]
+        public void TextureSample_SameGuidAggregation_FirstNodeOverrideWins()
+        {
+            // 同一 Guid は 1 バインディングへ集約 → SamplerOverride は最初に解決されたノード勝ち。
+            var graph = new MaterialGraph();
+            Guid shared = Guid.NewGuid();
+            var first = new TextureSampleNode
+            {
+                ParameterName = "Tex",
+                ParameterId = shared,
+                SamplerOverride = TextureSamplerOverride.Mirror,
+            };
+            var second = new TextureSampleNode
+            {
+                ParameterName = "Tex",
+                ParameterId = shared,
+                SamplerOverride = TextureSamplerOverride.Clamp,
+            };
+            graph.Add(first);
+            graph.Add(second);
+            // BaseColor(先に lower される)へ first、Emissive へ second。
+            graph.Connect(first.Outputs.Single(p => p.Name == "RGB"), graph.Output.BaseColor);
+            graph.Connect(second.Outputs.Single(p => p.Name == "RGB"), graph.Output.Emissive);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            MaterialTextureBinding binding = Assert.Single(r.Textures);
+            Assert.Equal(TextureSamplerOverride.Mirror, binding.SamplerOverride);
+        }
+
+        [Fact]
         public void TextureSample_MixedWithScalarParam_EmitsBothFieldsNoUnused()
         {
             var graph = new MaterialGraph();

@@ -73,10 +73,19 @@ namespace ZenEditor.RuntimePreview
         private ulong _requestCounter;
 
         /// <summary>
-        /// 自前窓の生成(合成ルートが Views を結ぶ)。(sessionId, assetId) → 表示済みシェル。
+        /// 自前窓の生成(合成ルートが Views を結ぶ)。(sessionId, assetId, assetTypeId) → 表示済みシェル。
+        /// assetTypeId は wire の fourCC(0 = StaticMesh 既定)— 合成ルートはこれで View/VM を切り替える
+        /// (Mesh 系 = 編集ビューア / 'SKEL'・'ANIM' = read-only のアニメーションプレビュー等)。
         /// アセット固有の VM/詳細パネルはこの factory の内側で完結する(サービスは知らない)。
         /// </summary>
-        public Func<ulong, AssetId, IPreviewWindowShell>? WindowFactory { get; set; }
+        public Func<ulong, AssetId, uint, IPreviewWindowShell>? WindowFactory { get; set; }
+
+        /// <summary>
+        /// セッションの Open をランタイムへ送信した直後(UI スレッド)。追加のコンテキストを Open の
+        /// **後**に送りたい窓(アニメプレビューの SetAnimPreviewContext 等)がこれを契機にする —
+        /// Open 前に送るとランタイム側で宛先セッション未生成のまま破棄される。
+        /// </summary>
+        public event Action<ulong>? SessionOpenSent;
 
         public AssetPreviewService(RuntimeChannel channel, IRuntimeHost runtime, SceneSyncService sync,
             IAssetRegistry registry, ILogService log)
@@ -136,7 +145,7 @@ namespace ZenEditor.RuntimePreview
             IPreviewWindowShell shell;
             try
             {
-                shell = WindowFactory(sessionId, assetId);
+                shell = WindowFactory(sessionId, assetId, assetTypeId);
             }
             catch (Exception e)
             {
@@ -212,6 +221,7 @@ namespace ZenEditor.RuntimePreview
             }
             session.OpenSent = true;
             SendOpen(session.SessionId, session.Asset, session.AssetType);
+            SessionOpenSent?.Invoke(session.SessionId);
         }
 
         private static void TryAttach(Session session)
@@ -241,7 +251,7 @@ namespace ZenEditor.RuntimePreview
         {
             // cooked パス+依存(メッシュヘッダ ImportMap のマテリアル等)の登録。既存の deps-first/
             // dedupe/非同期 cook キューが再帰的に面倒を見る。登録が Open より遅れて届いても
-            // ランタイム側が再試行(Prefetch リトライ)して拾う。
+            // ランタイム側(ResourceManager)が登録時の自動再キューで拾う。
             _sync.EnsureAssetPathRegistered(assetId);
 
             ulong requestId = ++_requestCounter;

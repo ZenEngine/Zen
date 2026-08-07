@@ -87,13 +87,37 @@ namespace zen
 		[[nodiscard]] ZNENGINE_API ResourceLoadRequestPtr Load(
 			Span<const AssetId> ids, LoadPolicy policy = LoadPolicy::WithHardDependencies);
 
-		/** ハンドル不要の Load(fire-and-forget・行ベースで冪等)。ホットパスの「ミス時に依頼」用。 */
-		ZNENGINE_API void Prefetch(Span<const AssetId> ids);
+		/**
+		* ルート要求(ハンドル不要の fire-and-forget Load・行ベースで冪等)。依存閉包は product header の
+		* Hard ImportMap を fan-out が自動ロードするため、**依存側へ発行してはならない**(ImportMap
+		* 欠落の cook バグを偶然補って隠す)。発行点は利用開始のオーケストレーション境界のみ
+		* (プレビュー open/D&D 開始/ライブ World の参照代入/C# の明示要求)。消費側(binder 等)は
+		* TryGet+fallback+Ready 通知の再バインドに徹する。失敗行の再試行は登録後着の自動再キューと
+		* Ready 昇格の連鎖回復がインフラ側で行う。
+		*/
+		ZNENGINE_API void RequestRoots(Span<const AssetId> ids);
 
-		/** ロード済みなら typed ピンを返す。**ロードは起こさない**(状態観測と分離した純参照)。 */
+		/**
+		* ロード済みなら typed ピンを返す。**ロードは起こさない**(状態観測と分離した純参照)。
+		* policy は `Load` と同じ意味論の観測版:
+		*  - WithHardDependencies(既定): Hard 閉包込みで Ready のときだけ返す。PayloadReady
+		*    (自分は decode 済みだが依存が未合流)の部分状態は**返さない** — 部分状態のまま
+		*    消費(結線/キャッシュ)すると未解決参照が焼き込まれるため。
+		*  - SelfOnly: 正本(payload)があれば返す(FailedDependency でも自分の decode 成功なら返る)。
+		*    ジオメトリ先行表示など、依存を参照しないことが意図の消費側だけが明示して使う。
+		*/
 		template<ResourceType T>
-		[[nodiscard]] TResourcePtr<T> TryGet(const AssetId& id) const
+		[[nodiscard]] TResourcePtr<T> TryGet(
+			const AssetId& id, LoadPolicy policy = LoadPolicy::WithHardDependencies) const
 		{
+			if (policy != LoadPolicy::SelfOnly)
+			{
+				const auto row{ _rows.find(id.value) };
+				if (row == _rows.end() || row->second.state != ResourceState::ReadyWithHardDeps)
+				{
+					return {};
+				}
+			}
 			const auto it{ _resources.find(id.value) };
 			const Resource* r{ it != _resources.end() ? it->second.get() : nullptr };
 			return TResourcePtr<T>{ (r != nullptr && r->TypeId() == T::kTypeId) ? static_cast<const T*>(r) : nullptr };
@@ -211,6 +235,8 @@ namespace zen
 
 		/** 行を取得(無ければ Unknown で作成)。 */
 		[[nodiscard]] ZNENGINE_API Row& GetOrCreateRow(const Guid& id);
+		/** 行を新世代へリセットして再ロードを積む(Reload/パス後着再試行/依存失敗の連鎖回復)。 */
+		ZNENGINE_API void ResetRowAndQueue(const Guid& id);
 		/** id をローダキューへ積む(冪等)。カタログ未登録は即 FailedSelf。 */
 		ZNENGINE_API void QueueLoad(const Guid& id);
 		/** PayloadReady → 依存 fan-out(Hard 閉包の get-or-create+counter 初期化+循環検出)。 */

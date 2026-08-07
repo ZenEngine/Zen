@@ -50,6 +50,9 @@ namespace ZenEditor.Core.Modules
             // 削除ガード(被参照が残るアセットの削除前チェック)。UI 非依存の判定のみ(ダイアログは呼び出し側)。
             services.AddSingleton(sp => new AssetDeleteGuard(
                 sp.GetRequiredService<AssetReferenceService>()));
+            // FBX 由来の Skeleton/AnimClip/SkinnedMesh 関係の editor-only 索引(AnimClip の既定 Skeleton 解決)。
+            services.AddSingleton<IImportGroupIndex>(_ =>
+                new ImportGroupIndex(Path.Combine(EditorPaths.SavedDir, "ImportGroups.json")));
             services.AddSingleton<IAssetImportService>(sp => new AssetImportService(
                 sp.GetRequiredService<IAssetImporterRegistry>(),
                 sp.GetRequiredService<ISourceRootRegistry>(),
@@ -57,7 +60,11 @@ namespace ZenEditor.Core.Modules
                 sp.GetRequiredService<IContentMount>(),
                 sp.GetRequiredService<AssetSerializer>(),
                 sp.GetRequiredService<IAssetManager>(),
-                sp.GetService<ISceneMeshComposer>())); // Mesh モジュールが提供(ヘッドレス構成では null 可)
+                sp.GetService<ISceneMeshComposer>(), // Mesh モジュールが提供(ヘッドレス構成では null 可)
+                sp.GetRequiredService<IImportGroupIndex>(),
+                // シーン合成(App が提供。Material グラフ依存)。pipeline がこのサービスを注入するため
+                // 遅延解決(呼び出し時に引く)で循環を断つ。ヘッドレス構成では null。
+                () => sp.GetService<ISceneAssetPipeline>()));
             // ディレクトリ列挙: Windows は高速 Win32、その他は BCL。
             services.AddSingleton<IDirectoryEnumerator>(_ =>
                 OperatingSystem.IsWindows() ? new Win32DirectoryEnumerator() : new ManagedDirectoryEnumerator());

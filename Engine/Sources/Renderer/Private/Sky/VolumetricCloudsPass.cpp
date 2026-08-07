@@ -329,7 +329,7 @@ namespace zen
 				constants.clouds = clouds;
 				constants.clouds.depthTextureIndex = registry.GetSrvIndex(passData.depth);
 				commandContext.SetPipeline(pipeline);
-				commandContext.SetViewConstants(viewConstantsVa); // b1: PerView(frameIndex ジッタ用)
+				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: PerView(frameIndex ジッタ用)
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形
 			});
@@ -387,7 +387,7 @@ namespace zen
 				constants.height = height;
 				constants.kmPerWorldUnit = km;
 				commandContext.SetPipeline(pipeline);
-				commandContext.SetViewConstants(viewConstantsVa); // b1: PerView(invViewProj/prevViewProj)
+				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: PerView(invViewProj/prevViewProj)
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch((width + 7) / 8, (height + 7) / 8, 1);
 			});

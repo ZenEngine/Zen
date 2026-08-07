@@ -26,6 +26,7 @@ namespace zen
 	class ShaderLibrary;
 	class DebugDrawPass;
 	class DebugViewPass;
+	class EditorIconPass;
 	class EnvironmentBackgroundPass;
 	class DecalPass;
 	class FxaaPass;
@@ -86,6 +87,14 @@ namespace zen
 		* RenderViewSettings.viewMode が唯一の真実で、そもそもグローバル系統が存在しない。
 		*/
 		bool applyGlobalPathTracer{ true };
+
+		/**
+		* 環境(HDR キューブ/大気散乱/雲)を背景として描くか。
+		* false = 背景をニュートラルな暗い縦グラデーション(スタジオのバックドロップ相当)に置き換える。
+		* IBL は SkyLight がキューブ/スカイから焼いたものがそのまま効く=映り込み・質感は落ちない。
+		* サムネイル/アセットプレビューは false にして被写体のシルエットを立てる。
+		*/
+		bool environmentBackground{ true };
 	};
 
 	/**
@@ -222,6 +231,7 @@ namespace zen
 		// テンポラル履歴(TAA/SSR/Hi-Z/露出適応)は持たない: RenderViewState(RenderSystem 所有・
 		// ViewportId 対応)が所有し、Render() が参照で受け取る。パイプライン再生成で履歴を失わない。
 		std::unique_ptr<GridPass> _gridPass;           // エディタ床グリッド(view 設定 showGrid で切り替え)
+		std::unique_ptr<EditorIconPass> _editorIconPass; // エディタ開発アイコン(view 設定 showEditorIcons で切り替え)
 		std::unique_ptr<DebugDrawPass> _debugDrawPass; // デバッグ描画フラッシュ(DebugDrawQueue のライン群)
 		std::unique_ptr<GizmoPass> _gizmoPass;         // トランスフォームギズモ(表示は TransformGizmo::SetVisible)
 		std::unique_ptr<HistoryDebugPass> _historyDebugPass; // 履歴バッファ検証(r.HistoryDebug で切り替え)
@@ -230,5 +240,6 @@ namespace zen
 		std::unique_ptr<ProbeBakePass> _probeBakePass; // DXR プローブベイク(gi.bakeprobe。SH をアンビエントへ差し替え)
 		std::unique_ptr<PathTracerPass> _pathTracerPass; // リファレンス・パストレーサ(r.PathTracer。DXR 必須)
 		bool _applyGlobalPathTracer{ true }; // r.PathTracer(グローバル)をこの viewport にも適用するか(desc 由来)
+		bool _environmentBackground{ true }; // 環境を背景に描くか。false=暗グラデ背景(desc 由来)
 	};
 }

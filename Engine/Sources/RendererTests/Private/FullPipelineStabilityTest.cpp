@@ -1,3 +1,4 @@
+#include <ZnRenderCore/ShaderConstantSlot.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnRenderCore/RenderViewSettings.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
@@ -69,7 +70,7 @@ namespace zen::test
 		// validation なし(エディタ実機と同条件): GPU-based validation はコマンドリスト実行を
 		// 直列化するため、CPU/GPU の重なり由来の不安定はこのレベルでしか観測できない。
 		std::unique_ptr<rhi::Device> device{ rhi::CreateDevice(
-			rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Disabled }) };
+			rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Disabled, .rootSignature = zen::MakeGlobalRootSignatureDesc() }) };
 		if (!device)
 		{
 			GTEST_SKIP() << "RHI デバイスを生成できません。";

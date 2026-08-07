@@ -127,6 +127,53 @@ namespace ZenEditor.Tests
             }
         }
 
+        [AssetType(0x33534254u)] // 'TBS3'
+        private sealed class ListBulkAsset : Asset
+        {
+            [ZnProperty] public AssetBulkData? Geometry { get; set; }
+
+            [ZnProperty] public List<AssetBulkData> GeometryLods { get; set; } = new();
+        }
+
+        [Fact]
+        public void ListSlot_RoundTripsArbitraryCount()
+        {
+            var registry = new FakeTypeRegistry();
+            registry.Add(typeof(ListBulkAsset));
+            var serializer = new AssetSerializer(registry);
+
+            string path = Path.Combine(Path.GetTempPath(), $"zn_bulklist_{Guid.NewGuid():N}.znasset");
+            try
+            {
+                // 12 LOD(2 桁 index 含む)= 0 詰め 3 桁パスで ordinal 順 == 数値順を固定する。
+                var asset = new ListBulkAsset { Geometry = new AssetBulkData(new byte[] { 0 }) };
+                for (byte i = 1; i <= 12; ++i)
+                {
+                    asset.GeometryLods.Add(new AssetBulkData(new byte[] { i }));
+                }
+                File.WriteAllBytes(path, serializer.Write(asset, AssetId.New(), editorMetadata: null));
+
+                Assert.True(AssetFile.TryReadHeader(path, out AssetFileHeader header));
+                Assert.Equal(13, header.BulkChunks.Count);
+                Assert.Equal("Geometry", header.BulkNames[0]); // LOD0 は常に行 0(native の bulk[0] 契約)
+                Assert.Equal("GeometryLods[000]", header.BulkNames[1]);
+                Assert.Equal("GeometryLods[009]", header.BulkNames[10]);
+                Assert.Equal("GeometryLods[011]", header.BulkNames[12]); // 2 桁でも数値順のまま
+
+                var loaded = Assert.IsType<ListBulkAsset>(serializer.Read(path));
+                Assert.Equal(new byte[] { 0 }, loaded.Geometry!.Load());
+                Assert.Equal(12, loaded.GeometryLods.Count);
+                for (byte i = 1; i <= 12; ++i)
+                {
+                    Assert.Equal(new byte[] { i }, loaded.GeometryLods[i - 1].Load());
+                }
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+
         [AssetType(0x32534254u)] // 'TBS2'
         private sealed class RenamedBulkAsset : Asset
         {

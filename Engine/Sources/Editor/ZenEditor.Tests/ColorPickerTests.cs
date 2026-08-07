@@ -41,36 +41,7 @@ namespace ZenEditor.Tests
             Assert.Equal(255, a);
         }
 
-        [Fact]
-        public void Vm_EditLinearR_UpdatesHexAndColor()
-        {
-            var vm = new ColorPickerViewModel(); // 既定は白(線形 1,1,1,1)
-            vm.R = 0f;
-
-            Assert.Equal(0f, vm.Color.R);
-            Assert.Equal("#00FFFF", vm.Hex); // sRGB(0,1,1)
-        }
-
-        [Fact]
-        public void Vm_SetHex_UpdatesLinearRgba()
-        {
-            var vm = new ColorPickerViewModel();
-            vm.Hex = "#000000";
-
-            Assert.Equal(0f, vm.Color.R, 4);
-            Assert.Equal(0f, vm.Color.G, 4);
-            Assert.Equal(0f, vm.Color.B, 4);
-        }
-
-        [Fact]
-        public void Vm_EditHsvHue_KeepsHue_NoJumpAtZeroSat()
-        {
-            var vm = new ColorPickerViewModel();
-            vm.Sat = 0.0; // 彩度0
-            vm.Hue = 200; // 色相を設定
-
-            // 彩度0でも色相は保持される(飛ばない)。
-            Assert.Equal(200, vm.Hue, 1);
-        }
+        // コントロールの連動(R/HSV/Hex/Color の相互更新)は UITests/ColorPickerTests(ヘッドレス
+        // Avalonia)側。ここは純関数(ColorMath)のみ。
     }
 }

@@ -60,6 +60,30 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void AddressMode_RoundTripsThroughZtfs()
+        {
+            // AddressMode(enum)が ZTFS(名前キー+[ZnProperty])で往復すること。既定は Wrap(=0・従来挙動)。
+            var types = new AssetTypeRegistry();
+            types.RegisterType(new AssetTypeDescriptor { Type = typeof(Texture2DAsset), DisplayName = "Texture" });
+            var serializer = new AssetSerializer(types);
+
+            var asset = new Texture2DAsset { AddressMode = TextureAddress.Mirror };
+            string path = Path.Combine(Path.GetTempPath(), "ZenTexAddr_" + Guid.NewGuid().ToString("N") + ".znasset");
+            try
+            {
+                File.WriteAllBytes(path, serializer.Write(asset, AssetId.New(), editorMetadata: null));
+                var restored = Assert.IsType<Texture2DAsset>(serializer.Read(path));
+                Assert.Equal(TextureAddress.Mirror, restored.AddressMode);
+
+                Assert.Equal(TextureAddress.Wrap, new Texture2DAsset().AddressMode); // 既定 = Wrap
+            }
+            finally
+            {
+                try { File.Delete(path); } catch { }
+            }
+        }
+
+        [Fact]
         public void Import_InvalidTga_Fails()
         {
             File.WriteAllBytes(_path, new byte[] { 1, 2, 3 }); // 18B 未満

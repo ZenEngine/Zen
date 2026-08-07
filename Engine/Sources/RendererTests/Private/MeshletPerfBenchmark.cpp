@@ -1,3 +1,4 @@
+#include <ZnRenderCore/ShaderConstantSlot.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/RenderPipeline.h>
@@ -83,7 +84,7 @@ namespace zen::test
 		}
 
 		std::unique_ptr<rhi::Device> device{ rhi::CreateDevice(
-			rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Disabled }) };
+			rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Disabled, .rootSignature = zen::MakeGlobalRootSignatureDesc() }) };
 		if (!device)
 		{
 			GTEST_SKIP() << "RHI デバイスを生成できません。";

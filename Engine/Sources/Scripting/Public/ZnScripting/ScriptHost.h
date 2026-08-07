@@ -18,10 +18,16 @@ namespace zen
 	/** ScriptHost の起動設定。パスは全て UTF-8 絶対パス。 */
 	struct ScriptHostDesc final
 	{
-		/** ZenManaged.dll / runtimeconfig の置き場。空 = exe から既定解決(<binaries>/managed)。 */
+		/** ZenManaged.dll / runtimeconfig の置き場。空 = 既定解決(env ZEN_MANAGED_DIR → <binaries>/managed)。 */
 		std::u8string managedDirectory{};
 		/** ゲームスクリプトアセンブリ(Game.dll)。空 = 未ロード(ZenManaged 組み込み型のみ)。 */
 		std::u8string gameAssemblyPath{};
+		/**
+		* 起動直後に managed デバッガの attach をこの秒数まで待つ(0 = 待たない)。
+		* 起動シーケンス(OnAddedToWorld 等)へブレークポイントを張りたいときの入口
+		* (実行後の attach はコンソール `script.debugger` = Debugger.Launch)。
+		*/
+		int32_t waitForDebuggerSeconds{ 0 };
 	};
 
 	/**
@@ -96,6 +102,30 @@ namespace zen
 		* 未設定のままでも動く(スクリプトのアセット API が失敗/Unknown を返すだけ=ヘッドレステスト)。
 		*/
 		void SetResourceManager(ResourceManager& resources);
+
+		/**
+		* C# へ毎フレーム渡すアクション入力 1 件(managed 側 ScriptActionState とレイアウト完全一致)。
+		* nameHash = FNV-1a32(アクション名 UTF-8)。event は input::InputTriggerEvent の値。
+		*/
+		struct ScriptActionState final
+		{
+			uint32_t nameHash;
+			float x;
+			float y;
+			float z;
+			uint8_t event;
+			uint8_t active;
+			uint16_t padding;
+		};
+
+		/** アクション状態の供給元(合成ルートが InputSystem を橋渡しする)。戻り値=書いた個数。 */
+		using ScriptActionSnapshotFn = int32_t (*)(void* user, ScriptActionState* out, int32_t capacity);
+
+		/**
+		* アクション入力の供給元を設定する(非所有。EngineLoop が InputSystem で結線する)。
+		* 未設定のままでも動く(スクリプトのアクション API が「無し」を返すだけ=ヘッドレステスト)。
+		*/
+		void SetActionSnapshotProvider(ScriptActionSnapshotFn fn, void* user);
 
 		/**
 		* スクリプト用の入力状態トラッカー(InputRouter の下流に登録する。静的寿命=解除不要)。

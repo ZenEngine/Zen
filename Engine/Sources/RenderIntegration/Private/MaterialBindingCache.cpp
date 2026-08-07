@@ -43,13 +43,10 @@ namespace zen
 			{
 				continue;
 			}
-			// material の Ready(Hard 閉包込み)後に結線されるため通常はヒットする。ミスは保険で依頼だけ積む。
+			// material の Ready(Hard 閉包込み)後に結線されるため通常はヒットする。ミス時も要求は
+			// 積まない(テクスチャは material の Hard import=欠落は cook バグとして警告に出す)。
 			const AssetId textureId{ ref.texture };
 			const TResourcePtr<ResTexture> texture{ _resources.TryGet<ResTexture>(textureId) };
-			if (!texture)
-			{
-				_resources.Prefetch(Span<const AssetId>{ &textureId, 1 });
-			}
 			const uint32_t srv{ texture ? _textures.Ensure(*texture) : rhi::InvalidBindlessIndex };
 			if (srv == rhi::InvalidBindlessIndex)
 			{
@@ -65,7 +62,16 @@ namespace zen
 					guid.low, ref.texture.low);
 				continue; // invalid のまま=シェーダが定数色で描く
 			}
-			std::memcpy(block.data() + ref.offsetInBlock, &srv, sizeof(srv));
+			// 実効アドレスモードを SRV index の上位 2bit(30..31。0=Wrap/1=Clamp/2=Mirror)へパックする。
+			// 解決は bind 時のここ = cook はテクスチャ asset を開かない(Reference 依存のまま。AssetSystemV2 §6)。
+			// override(product 行。0=Inherit/1=Wrap/2=Clamp/3=Mirror)が Inherit ならアセット既定
+			// (ResTexture::AddressMode)。モードはデータ bit のみを流れる = 生成ソース/SourceHash/PSO 不変。
+			// invalid SRV は上でスキップ済み = 0xFFFFFFFF はパックされずそのまま(従来挙動)。
+			const uint8_t effectiveMode{ ref.addressOverride != 0
+				? static_cast<uint8_t>(ref.addressOverride - 1)
+				: static_cast<uint8_t>(texture->AddressMode()) };
+			const uint32_t packed{ (srv & 0x3FFFFFFFu) | (static_cast<uint32_t>(effectiveMode) << 30) };
+			std::memcpy(block.data() + ref.offsetInBlock, &packed, sizeof(packed));
 			// GPU 化済み = CPU ピクセルは不要(upload は staging へ同期 memcpy 済み=fence 待ち不要)。
 			// GPU 実体はリソース自身が所有し全シーン共有なので、evict は無条件で安全
 			// (再アップロードという概念が無い。identity/ヘッダ/ChunkRef は常駐のまま=EnsureCpuBulk で復元可)。
@@ -114,6 +120,12 @@ namespace zen
 			if (!textures.empty() && textures[0].offsetInBlock + sizeof(uint32_t) <= block.size())
 			{
 				std::memcpy(&binding.rtAlbedoTextureSrv, block.data() + textures[0].offsetInBlock, sizeof(uint32_t));
+				// RT 経路(RayTracingScene)は**素の SRV index**を消費するので、アドレスモードの
+				// パック bit を剥がす(未解決 0xFFFFFFFF はパックされていない = そのまま invalid)。
+				if (binding.rtAlbedoTextureSrv != rhi::InvalidBindlessIndex)
+				{
+					binding.rtAlbedoTextureSrv &= 0x3FFFFFFFu;
+				}
 			}
 		}
 		// 登録は attach/編集時のみ=その場で反映(件数小。dirty range 化は将来)。Upload が容量拡張で

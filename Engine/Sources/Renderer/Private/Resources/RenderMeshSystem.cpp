@@ -56,7 +56,8 @@ namespace zen
 	}
 
 	const SkinnedMeshRenderResource* RenderMeshSystem::ResolveSkinned(
-		const RenderAssetKey& key, const SkinnedRenderMeshView& data)
+		const RenderAssetKey& key, const SkinnedRenderMeshView& data,
+		const Span<const LoadedSkinnedMeshLod> lods)
 	{
 		if (const auto it{ _skinned.find(key) }; it != _skinned.end())
 		{
@@ -68,6 +69,11 @@ namespace zen
 		{
 			resource->Destroy(_device);
 			return nullptr;
+		}
+		// 離散 LOD(LOD1..)。cooked 順のまま積む(しきい値は cook 済み。SkinnedMeshLod.md)。
+		for (const LoadedSkinnedMeshLod& lod : lods)
+		{
+			resource->AddLod(_device, _uploads, lod.view, lod.screenSize);
 		}
 		return _skinned.emplace(key, std::move(resource)).first->second.get();
 	}

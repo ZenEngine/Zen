@@ -108,6 +108,7 @@ namespace ZenEditor.Tests
             {
                 ParameterName = "Albedo",
                 Texture = new AssetId<Texture2DAsset>(texId),
+                SamplerOverride = TextureSamplerOverride.Clamp,
             };
             graph.Add(tex);
             graph.Connect(tex.Outputs.Single(o => o.Name == "RGB"), graph.Output.BaseColor);
@@ -117,6 +118,7 @@ namespace ZenEditor.Tests
             var restoredTex = restored.Nodes.OfType<TextureSampleNode>().Single();
             Assert.Equal("Albedo", restoredTex.ParameterName);
             Assert.Equal(texId, restoredTex.Texture.Value); // AssetId 参照が往復で保たれる
+            Assert.Equal(TextureSamplerOverride.Clamp, restoredTex.SamplerOverride); // [ZnProperty] enum も往復
 
             SlangCompileResult result = new SlangMaterialCompiler().Compile(restored);
             MaterialTextureBindingLayout binding = Assert.Single(

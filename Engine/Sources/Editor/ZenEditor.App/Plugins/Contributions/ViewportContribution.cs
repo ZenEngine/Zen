@@ -99,6 +99,37 @@ namespace ZenEditor.App.Plugins.Contributions
                 _menus.Invalidate(); // メニューのチェック表示を更新(ツールバー側から切り替えた場合)
             };
 
+            // エディタ開発アイコン(viewport.icons)。グリッドと同じ機構(複製 + PerUser 永続 + 再接続 push)。
+            _viewport.InitializeEditorIconsVisible(general.ShowEditorIcons);
+            _viewport.EditorIconsVisibilityChanged += () =>
+            {
+                EditorGeneralConfig saved = _config.Load<EditorGeneralConfig>();
+                saved.ShowEditorIcons = _viewport.IsEditorIconsVisible;
+                _config.Save(saved);
+                _menus.Invalidate();
+            };
+
+            // 開発アイコン表示のトグル。ビューポート内の G キーはランタイムがコマンド id を送り返す
+            // (Ctrl+Z と同じ転送経路 = 表示状態の真実はエディタ側に保たれる)。Outliner / 詳細パネルに
+            // フォーカスがある場合はエディタのキーマップ G で直接起動する(F と同形)。
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Viewport.ToggleEditorIcons",
+                Title = "Toggle Editor Icons",
+                Category = "Viewport",
+                Execute = _ => _viewport.ToggleEditorIcons(),
+            });
+            _keymap.Add(new KeyBinding
+            {
+                Chord = new KeyChord(ModKeys.None, "G"),
+                CommandId = "Viewport.ToggleEditorIcons",
+                When = ctx =>
+                {
+                    string? panel = ctx.Keys.GetString("focusedPanel");
+                    return panel == "Outliner" || panel == "Details";
+                },
+            });
+
             // ギズモ共有状態(GizmoStateMsg の双方向 LWW)。エディタ発の変更はサービスが送信し、
             // ランタイム発(ビューポート内の W/E/R/X キー)はここで受けて複製へ適用する(再送なし)。
             // 永続(EditorGeneralConfig.GizmoSpace)はどちら発でも GizmoSpaceChanged 経由で保存される。
@@ -118,31 +149,16 @@ namespace ZenEditor.App.Plugins.Contributions
             _channel.RuntimeConnected += () =>
             {
                 _viewport.PushGridVisible();
+                _viewport.PushEditorIconsVisible();
                 _viewport.PushGizmoState();
             };
 
-            _commands.Register(new CommandDescriptor
-            {
-                Id = "Viewport.ToggleGrid",
-                Title = "Show Grid",
-                Category = "Viewport",
-                Execute = ctx => _viewport.ToggleGrid(),
-            });
-            _commands.Register(new CommandDescriptor
-            {
-                Id = "Viewport.ToggleGizmoSpace",
-                Title = "Local Gizmo (X)", // X はビューポート内キー(ランタイム側で即時反映 → 状態が同期されてくる)
-                Category = "Viewport",
-                Execute = ctx => _viewport.ToggleGizmoSpace(),
-            });
-
+            // グリッド/ギズモ軸空間のメニュー項目は廃止(ビューポートツールバーの「表示 ▾」と
+            // ローカルトグルが正・状態の真実は ViewportService のまま)。
             _menus.Menu("MainMenu/Viewport").Label("Viewport")
                 .Section("Run")
                     .Add("Viewport.Launch")
-                    .Add("Viewport.Stop")
-                .Section("Show")
-                    .Add("Viewport.ToggleGrid", isChecked: _ => _viewport.IsGridVisible)
-                    .Add("Viewport.ToggleGizmoSpace", isChecked: _ => _viewport.IsGizmoLocal);
+                    .Add("Viewport.Stop");
         }
     }
 }

@@ -82,7 +82,7 @@ namespace zen
 				constants.blendFactor = settings.blendFactor;
 				constants.clipGamma = settings.clipGamma;
 				commandContext.SetPipeline(pipeline);
-				commandContext.SetViewConstants(viewConstantsVa); // b1: invViewProj/prevViewProj/jitter
+				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: invViewProj/prevViewProj/jitter
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch((width + 7) / 8, (height + 7) / 8, 1);
 			});

@@ -5,6 +5,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ZenEditor.App.Viewport;
 using ZenEditor.Controls;
+using ZenEditor.UI;
 
 namespace ZenEditor.App.ViewModels
 {
@@ -55,6 +56,10 @@ namespace ZenEditor.App.ViewModels
         [ObservableProperty]
         public partial bool IsGridVisible { get; set; }
 
+        /// <summary>エディタ開発アイコン(viewport.icons)の表示。状態の真実は <see cref="ViewportService"/>。</summary>
+        [ObservableProperty]
+        public partial bool IsEditorIconsVisible { get; set; }
+
         /// <summary>ギズモ軸空間(gizmo.space。false=World / true=Local)。状態の真実は <see cref="ViewportService"/>。</summary>
         [ObservableProperty]
         public partial bool IsGizmoLocal { get; set; }
@@ -87,10 +92,37 @@ namespace ZenEditor.App.ViewModels
             IsGridVisible = viewport.IsGridVisible;
             viewport.GridVisibilityChanged += OnGridVisibilityChanged;
 
+            // 開発アイコン(ライト/プローブ等のビルボード)もグリッドと同じ二経路共有。
+            IsEditorIconsVisible = viewport.IsEditorIconsVisible;
+            viewport.EditorIconsVisibilityChanged += OnEditorIconsVisibilityChanged;
+
             // ギズモ軸空間はメニュー / ツールバー / ビューポートの X キーの三経路(すべてサービスへ集約)。
             IsGizmoLocal = viewport.IsGizmoLocal;
             viewport.GizmoSpaceChanged += OnGizmoSpaceChanged;
         }
+
+        /// <summary>
+        /// ツールバー「表示 ▾」ドロップダウン(チェック式)の項目を組む。
+        /// 将来の show flag はここに 1 行足すだけ(描画は View 側の SearchPalette が担う)。
+        /// 状態の真実は各プロパティ(<see cref="IsGridVisible"/> 等)なので、
+        /// メニュー(Viewport → Show Grid)との共有経路(GridVisibilityChanged 購読)もそのまま効く。
+        /// 開くたびに呼ばれる=チェック表示は常に最新。
+        /// </summary>
+        public IReadOnlyList<SearchPaletteItem> BuildShowFlagItems() => new[]
+        {
+            new SearchPaletteItem
+            {
+                DisplayName = "グリッド",
+                GetIsChecked = () => IsGridVisible,
+                SetIsChecked = v => IsGridVisible = v,
+            },
+            new SearchPaletteItem
+            {
+                DisplayName = "アイコン",
+                GetIsChecked = () => IsEditorIconsVisible,
+                SetIsChecked = v => IsEditorIconsVisible = v,
+            },
+        };
 
         /// <summary>PIX の GPU フレームキャプチャ(gpu.capture)。--attachPIX 起動時のみ有効。</summary>
         [RelayCommand]
@@ -120,6 +152,11 @@ namespace ZenEditor.App.ViewModels
 
         private void OnGridVisibilityChanged() =>
             Dispatcher.UIThread.Post(() => IsGridVisible = _viewport.IsGridVisible);
+
+        partial void OnIsEditorIconsVisibleChanged(bool value) => _viewport.SetEditorIconsVisible(value);
+
+        private void OnEditorIconsVisibilityChanged() =>
+            Dispatcher.UIThread.Post(() => IsEditorIconsVisible = _viewport.IsEditorIconsVisible);
 
         partial void OnIsGizmoLocalChanged(bool value) => _viewport.SetGizmoLocal(value);
 

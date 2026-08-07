@@ -134,7 +134,7 @@ namespace zen
 			{
 				const uint32_t depthSrv{ registry.GetSrvIndex(passData.depth) };
 				commandContext.SetPipeline(pipeline);
-				commandContext.SetViewConstants(viewConstantsVa); // b1: PerView(viewProj)
+				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: PerView(viewProj)
 
 				if (depthVerts > 0)
 				{

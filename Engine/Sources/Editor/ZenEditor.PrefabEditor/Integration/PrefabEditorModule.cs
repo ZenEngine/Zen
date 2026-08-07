@@ -14,6 +14,8 @@ namespace ZenEditor.PrefabEditor.Integration
         public void RegisterServices(IServiceCollection services)
         {
             services.AddSingleton<IModuleContribution, PrefabEditorContribution>();
+            // タブのメニューバー(File: 保存/閉じる)。VM が Build して EditorTab.MenuItems へ載せる。
+            services.AddSingleton<IModuleContribution, PrefabEditorMenuContribution>();
             // 詳細パネルの「元の値」= テンプレート値(上書きの可視化 + Revert to Prefab)。
             services.AddSingleton<IModuleContribution, PrefabBaselineContribution>();
             // アウトライナーの Prefab インスタンス行ダブルクリック → Prefab エディタ(Outliner は Prefab を知らない)。
@@ -41,6 +43,7 @@ namespace ZenEditor.PrefabEditor.Integration
         private readonly Prefab.PrefabLevelExtension _prefabs;
         private readonly ZenEditor.RuntimePreview.AssetPreviewService? _preview; // プレビュー基盤(未登録=枠は空)
         private readonly Core.Services.ILogService? _log; // 埋め込みが外れた理由の可視化(無言スキップ防止)
+        private readonly ZenEditor.Ipc.RuntimeChannel? _channel; // ビューポートツールバー(ViewMode)の IPC 宛先
 
         public PrefabEditorContribution(
             IAssetEditorService editors,
@@ -52,10 +55,12 @@ namespace ZenEditor.PrefabEditor.Integration
             Core.Services.ISceneService scene,
             Prefab.PrefabLevelExtension prefabs,
             ZenEditor.RuntimePreview.AssetPreviewService? preview = null,
-            Core.Services.ILogService? log = null)
+            Core.Services.ILogService? log = null,
+            ZenEditor.Ipc.RuntimeChannel? channel = null)
         {
             _preview = preview;
             _log = log;
+            _channel = channel;
             _editors = editors;
             _assets = assets;
             _entities = entities;
@@ -72,7 +77,7 @@ namespace ZenEditor.PrefabEditor.Integration
         public void Contribute()
         {
             _editors.RegisterProvider(new PrefabAssetEditorProvider(_assets, _entities, _assetEditor, _preview,
-                clipboard: null, log: _log));
+                clipboard: null, log: _log, channel: _channel));
             PlaceInLevelCommand.Register(_commands, _menus, _scene, _prefabs);
         }
     }

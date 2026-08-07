@@ -192,13 +192,34 @@ extern "C"
 
 		zen::BuildMeshlets(mesh.base);
 
+		// 離散 LOD(bulk[1..] = GeometryLod1..。SkinnedMeshLod.md)。LOD も同じ remap+meshlet 生成を通す
+		// (slot は LOD0 と同じ imported 空間で焼かれている=同一 slotMap が正)。
+		std::vector<zen::SkinnedRenderMeshData> lods{};
+		if (!zen::ReadImportedSkinnedMeshGeometryLodsFromAsset(in8, lods))
+		{
+			return 2;
+		}
+		for (zen::SkinnedRenderMeshData& lod : lods)
+		{
+			if (lod.base.vertices.empty() || lod.base.indices.empty())
+			{
+				return 3;
+			}
+			if (!RemapMaterialSlots(lod.base, slotMap, slotMapCount))
+			{
+				return 6;
+			}
+			zen::BuildMeshlets(lod.base);
+		}
+
 		zen::Guid guid{ zen::Guid::Generate() };
 		if (const std::optional<zen::AssetFileHeader> header{ zen::ReadAssetFileHeader(in8) })
 		{
 			guid = header->assetGuid;
 		}
 
-		if (!zen::WriteSkinnedMeshAssetFile(out8, guid, mesh))
+		if (!zen::WriteSkinnedMeshAssetFile(out8, guid, mesh,
+			zen::Span<const zen::SkinnedRenderMeshData>{ lods.data(), lods.size() }))
 		{
 			return 4;
 		}

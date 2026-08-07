@@ -313,15 +313,13 @@ namespace zen
 	{
 		const Guid& id{ assetId.value };
 		_catalog.Register(id, std::move(absolutePath)); // 後着優先(エディタが再送した場合は更新)
-		// negative cache 解除(再試行が透過的に成功し得る)。ロード済み/進行中の行は触らない。
+		// negative cache 解除+**自動再キュー**。行があって失敗している=誰かが既に要求して
+		// パス未登録で落ちた、なので登録が届いた時点でインフラ側が再試行する(消費者の周期
+		// Prefetch や binder の関与に依存しない。ロード済み/進行中の行は触らない)。
 		if (const auto it{ _rows.find(id) }; it != _rows.end()
 			&& (it->second.state == ResourceState::FailedSelf || it->second.state == ResourceState::FailedDependency))
 		{
-			Row& row{ it->second };
-			row.state = ResourceState::Unknown;
-			++row.generation;
-			row.pendingHardDeps = 0;
-			row.hardDeps.clear();
+			ResetRowAndQueue(id);
 		}
 	}
 
@@ -462,7 +460,7 @@ namespace zen
 		return request;
 	}
 
-	void ResourceManager::Prefetch(Span<const AssetId> ids)
+	void ResourceManager::RequestRoots(Span<const AssetId> ids)
 	{
 		for (const AssetId& assetId : ids)
 		{
@@ -554,6 +552,23 @@ namespace zen
 			for (const auto& [token, listener] : _readyListeners)
 			{
 				listener(AssetId{ id }, row.typeId);
+			}
+
+			// ④ 依存失敗の連鎖回復: この行を Hard import して FailedDependency で止まっている
+			// 既ロード資産を新世代で再キューする(パス後着の再試行が末端 → 親へ伝播し、閉包全体が
+			// 自然治癒する。Ready 昇格の都度なので、揃っていない親は次の Ready でまた試される)。
+			// 注意: QueueLoad は _rows を再ハッシュし得るため、以降 row 参照には触らない。
+			if (const auto dep{ _dependents.find(id) }; dep != _dependents.end())
+			{
+				const std::vector<Guid> owners{ dep->second.begin(), dep->second.end() };
+				for (const Guid& owner : owners)
+				{
+					if (const auto ownerIt{ _rows.find(owner) }; ownerIt != _rows.end()
+						&& ownerIt->second.state == ResourceState::FailedDependency)
+					{
+						ResetRowAndQueue(owner);
+					}
+				}
 			}
 		}
 	}
@@ -846,24 +861,25 @@ namespace zen
 		// ② 行をリセットし、新世代の再ロードをキューへ積む(対象自身は未ロードでも再試行を積む=
 		//    negative cache 解除+パス後着の再解決)。待機中リクエスト/親逆辺は行に残り、新世代の
 		//    終端で発火する。世代番号で古い decode 結果・古い逆辺の誤減算を防ぐ。
-		auto resetAndQueue = [this](const Guid& target)
-		{
-			Row& row{ GetOrCreateRow(target) };
-			row.state = ResourceState::Unknown;
-			++row.generation;
-			row.pendingHardDeps = 0;
-			row.hardDeps.clear();
-			QueueLoad(target);
-		};
-		resetAndQueue(id);
+		ResetRowAndQueue(id);
 		for (const ReloadedEntry& entry : entries)
 		{
 			if (entry.id.value != id)
 			{
-				resetAndQueue(entry.id.value);
+				ResetRowAndQueue(entry.id.value);
 			}
 		}
 		return entries;
+	}
+
+	void ResourceManager::ResetRowAndQueue(const Guid& id)
+	{
+		Row& row{ GetOrCreateRow(id) };
+		row.state = ResourceState::Unknown;
+		++row.generation;
+		row.pendingHardDeps = 0;
+		row.hardDeps.clear();
+		QueueLoad(id);
 	}
 
 	void ResourceManager::WaitForRequest(const ResourceLoadRequest& request)

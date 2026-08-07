@@ -23,6 +23,16 @@ namespace ZenEditor.Core.Assets
         [JsonPropertyName("nodes")] public List<FbxSceneNode> Nodes { get; set; } = new();
         [JsonPropertyName("lights")] public List<FbxSceneLight> Lights { get; set; } = new();
 
+        /// <summary>
+        /// シーンの骨格 .znasset ファイル名(スキン無しソースは空。AdoptedAssets のキー)。
+        /// クリップと骨格の関係はここが唯一の出どころ — 採用後は ImportGroupIndex が永続化する
+        /// (AnimClip product は pathHash しか持たないため)。
+        /// </summary>
+        [JsonPropertyName("skeleton")] public string Skeleton { get; set; } = string.Empty;
+
+        /// <summary>骨格に付随するアニメクリップ(スキン無しソースは空)。</summary>
+        [JsonPropertyName("clips")] public List<FbxSceneClip> Clips { get; set; } = new();
+
         public const string FileName = "scene.json";
 
         public static FbxSceneManifest? TryLoad(string path)
@@ -40,6 +50,13 @@ namespace ZenEditor.Core.Assets
                 return null;
             }
         }
+    }
+
+    /// <summary>アニメクリップ 1 本(クリップ名+ツール出力 .znasset ファイル名=AdoptedAssets のキー)。</summary>
+    public sealed class FbxSceneClip
+    {
+        [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+        [JsonPropertyName("file")] public string File { get; set; } = string.Empty;
     }
 
     public sealed class FbxSceneMaterial
@@ -81,6 +98,12 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>ジオメトリ artifact(メッシュノードのみ)。最終 .znasset は C# composer が作る。</summary>
         [JsonPropertyName("geometry")] public FbxSceneGeometry? Geometry { get; set; }
+
+        /// <summary>
+        /// 追加 LOD(LOD1..)の geometry artifact(skinned のみ・<see cref="Geometry"/>=LOD0)。
+        /// composer が 1 つの SkinnedMeshAsset の LOD bulk として束ねる(Docs/Design/SkinnedMeshLod.md)。
+        /// </summary>
+        [JsonPropertyName("lods")] public List<FbxSceneGeometry> Lods { get; set; } = new();
 
         [JsonPropertyName("translation")] public float[] Translation { get; set; } = { 0, 0, 0 };
 
@@ -166,6 +189,23 @@ namespace ZenEditor.Core.Assets
                 "skinned" => kind == 2,
                 _ => false,
             };
+        }
+
+        /// <summary>
+        /// ノードの追加 LOD(LOD1..)geometry を読めた分だけ順に返す(個数任意)。
+        /// 読めなかった LOD の警告は呼び出し側の責務 — 戻り値の Count と node.Lods.Count を比べる。
+        /// </summary>
+        public List<byte[]> ReadLodGeometries(FbxSceneNode node)
+        {
+            var lods = new List<byte[]>();
+            foreach (FbxSceneGeometry lod in node.Lods)
+            {
+                if (TryReadGeometry(lod, out byte[] bytes))
+                {
+                    lods.Add(bytes);
+                }
+            }
+            return lods;
         }
 
         public void Dispose()

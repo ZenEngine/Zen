@@ -259,6 +259,9 @@ namespace ZenEditor.Material.Cook
                     Texture = binding.Texture,
                     ParameterId = ToAssetId(binding.Id),
                     Name = binding.Name,
+                    // per-sample のサンプラ override(0=Inherit/1=Wrap/2=Clamp/3=Mirror)。実効値の解決は
+                    // ランタイム bind 時(cook はテクスチャ asset を開かない = Reference 依存のまま)。
+                    AddressOverride = (byte)binding.SamplerOverride,
                 });
                 writer.Write(0xFFFFFFFFu); // invalid = 未解決(定数のみで描く)
             }

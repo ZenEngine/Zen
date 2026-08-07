@@ -3,11 +3,18 @@
              xmlns:ui="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
              x:Class="ZenEditor.SceneOutliner.Views.OutlinerItemCell">
     <!-- アウトライナー「Name」セル。バインドはすべて XAML 側で定義する(VM/コードビハインドに置かない)。 -->
+    <UserControl.Styles>
+        <!-- Prefab インスタンス由来の派生行は名前を水色に(Unity の Prefab 色相当)。 -->
+        <Style Selector="ui|HighlightTextBlock.derived">
+            <Setter Property="Foreground" Value="#6FB6FF" />
+        </Style>
+    </UserControl.Styles>
     <Panel>
         <!-- 通常表示: 検索語ハイライト付き。編集中(IsEditing)は隠す。
              検索語はグリッドの DataContext(VM)の SearchText を祖先バインドで読む。 -->
         <ui:HighlightTextBlock VerticalAlignment="Center"
                                Text="{Binding DisplayName}"
+                               Classes.derived="{Binding IsDerived}"
                                IsVisible="{Binding !IsEditing}"
                                SearchText="{Binding DataContext.SearchText,
                                                     RelativeSource={RelativeSource AncestorType=TreeDataGrid}}" />

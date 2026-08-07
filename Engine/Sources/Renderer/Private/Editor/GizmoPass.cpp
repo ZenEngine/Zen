@@ -447,7 +447,7 @@ namespace zen
 				constants.vertexBufferSrv = vertexSrv;
 				constants.vertexBufferOffset = vertexOffset;
 				commandContext.SetPipeline(pipeline);
-				commandContext.SetViewConstants(viewConstantsVa); // b1: PerView(viewProj/cameraWorldPos)
+				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: PerView(viewProj/cameraWorldPos)
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Draw(vertexCount, 1, 0, 0);
 			}) };

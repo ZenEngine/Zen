@@ -19,6 +19,7 @@ namespace zen
 	class PreviewViewportSession;
 	class RenderSystem;
 	class ResourceManager;
+	struct AnimPreviewDocumentInfo;
 
 	/** プレビュー要求(エディタの OpenMeshPreview / コンソール preview.* の共通の型付き入口)。 */
 	struct PreviewRequest final
@@ -100,7 +101,8 @@ namespace zen
 		//--- 保留操作(コンソール/IPC はフレーム途中に届く。適用は FrameBegin の ProcessRequests)。 ---
 		enum class OpKind : uint8_t
 		{
-			Open, Close, MeshFile, PrefabFile, ViewMode, EnvEnabled, EnvAsset, CollisionVisible, CollisionOverride
+			Open, Close, MeshFile, PrefabFile, ViewMode, EnvEnabled, EnvAsset, CollisionVisible, CollisionOverride,
+			AnimContext, AnimState
 		};
 		struct PendingOp final
 		{
@@ -110,6 +112,14 @@ namespace zen
 			uint64_t requestId{ 0 };
 			int32_t value{ 0 };
 			String path{}; // MeshFile のみ
+			// AnimContext(guid=skeleton / guid2=clip)・AnimState(value=playing, value2=loop,
+			// f0=rate, f1=time, seq=seekSeq, hash=selectedJointPathHash)のみ。
+			Guid guid2{};
+			int32_t value2{ 0 };
+			float f0{ 0.0f };
+			float f1{ 0.0f };
+			uint32_t seq{ 0 };
+			uint64_t hash{ 0 };
 			// CollisionOverride のみ(凸包生成 API と同じレイアウト)。
 			std::vector<float> pointsXyz{};
 			std::vector<uint32_t> hullPointCounts{};
@@ -120,6 +130,9 @@ namespace zen
 		void ProcessRequests();                 // FrameBegin: 保留操作の適用(窓の割当/差し替え/設定)
 		void UpdateAndDraw(float deltaSeconds);  // PreRender: 全セッションのカメラ更新+draw item
 		void EndFrame();                         // PostRender: 全セッションの retire 前進
+
+		/** アニメプレビュー document(joint 木・クリップ情報・結合診断)を ZPRB 化してエディタへ送る。 */
+		void SendAnimDocument(uint64_t sessionId, const AnimPreviewDocumentInfo& info);
 
 		/** sessionId の窓を確保する(active にあれば再利用 / free があれば再利用 / 無ければ生成)。 */
 		[[nodiscard]] PreviewViewportSession& AcquireSession(uint64_t sessionId);

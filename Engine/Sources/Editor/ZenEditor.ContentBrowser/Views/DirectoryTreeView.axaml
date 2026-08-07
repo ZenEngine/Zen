@@ -8,7 +8,8 @@
               SelectedItem="{Binding SelectedItem, Mode=TwoWay}"
               SelectedItems="{Binding SelectedItems}"
               ui:InputScope.Name="ContentBrowser"
-              ui:MenuExtensions.ContextMenuId="ContentBrowser.ContextMenu">
+              ui:MenuExtensions.ContextMenuId="ContentBrowser.ContextMenu"
+              ui:MenuExtensions.SearchThreshold="0">
         <!-- 展開を VM へ伝える(遅延ロードのトリガ)。これが無いと子が読み込まれない。 -->
         <TreeView.Styles>
             <Style Selector="TreeViewItem">

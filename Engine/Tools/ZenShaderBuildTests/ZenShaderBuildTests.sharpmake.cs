@@ -7,7 +7,7 @@ namespace Zen
     {
         public ZenShaderBuildTestsProject()
         {
-            AddTargets(CommonTarget.GetWin64Targets());
+            AddTargets(CommonTarget.GetWin64HostToolTargets());
             Name = "ShaderBuildTests";
         }
 

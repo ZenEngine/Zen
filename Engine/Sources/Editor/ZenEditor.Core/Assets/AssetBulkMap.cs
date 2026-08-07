@@ -13,16 +13,23 @@ namespace ZenEditor.Core.Assets
     ///
     /// - スロット = payload の <c>[ZnProperty]</c> オブジェクトグラフを再帰して見つかる
     ///   AssetBulkData プロパティ。キーは宣言パス(例 <c>"Geometry"</c> / <c>"SourceData.Pixels"</c>)
+    /// - <c>List&lt;AssetBulkData&gt;</c> プロパティは**可変個スロット**: 要素ごとに
+    ///   <c>"GeometryLods[000]"</c> 形式(0 詰め 3 桁 = ordinal 順と数値順が一致)の行になる。
+    ///   個数は任意(離散 LOD 等。SkinnedMeshLod.md)
     /// - ディスクとの束縛は BulkNames セクション(パス名)で行う=スロットの追加/削除に耐える。
-    ///   リネームは <see cref="ZnPropertyAliasAttribute"/> が末端セグメントに効く
+    ///   リネームは <see cref="ZnPropertyAliasAttribute"/> が末端セグメントに効く(リストは対象外)
     /// - 旧形式(無名 bulk)は「宣言スロットが 1 個なら行 0」の互換束縛(再保存で名前付きへ移行)
     ///
-    /// 制約(fail-loud): コレクション要素・多相(abstract 宣言)メンバ配下の bulk は非対応。
+    /// 制約(fail-loud): リスト以外のコレクション要素・多相(abstract 宣言)メンバ配下の bulk は非対応。
     /// </summary>
     public static class AssetBulkMap
     {
-        /// <summary>bulk スロット 1 個(型ごとにキャッシュ)。Intermediates を辿った先の Leaf が実体。</summary>
-        private sealed record Slot(string Path, PropertyInfo[] Intermediates, PropertyInfo Leaf, string[] LeafAliases);
+        /// <summary>
+        /// bulk スロット 1 個(型ごとにキャッシュ)。Intermediates を辿った先の Leaf が実体。
+        /// IsList = Leaf が List&lt;AssetBulkData&gt;(要素ごとに "[NNN]" 行になる可変個スロット)。
+        /// </summary>
+        private sealed record Slot(
+            string Path, PropertyInfo[] Intermediates, PropertyInfo Leaf, string[] LeafAliases, bool IsList);
 
         private static readonly ConcurrentDictionary<Type, Slot[]> SlotCache = new();
 
@@ -33,11 +40,31 @@ namespace ZenEditor.Core.Assets
             foreach (Slot slot in SlotsOf(asset.GetType()))
             {
                 object? owner = ResolveOwner(asset, slot, create: false);
-                if (owner != null && slot.Leaf.GetValue(owner) is AssetBulkData bulk)
+                if (owner == null)
+                {
+                    continue;
+                }
+                if (slot.IsList)
+                {
+                    if (slot.Leaf.GetValue(owner) is System.Collections.IList list)
+                    {
+                        for (int i = 0; i < list.Count; ++i)
+                        {
+                            // null 要素は行を作らない(歯抜けは読み側で null のまま復元される)。
+                            if (list[i] is AssetBulkData element)
+                            {
+                                result.Add(($"{slot.Path}[{i:D3}]", element));
+                            }
+                        }
+                    }
+                }
+                else if (slot.Leaf.GetValue(owner) is AssetBulkData bulk)
                 {
                     result.Add((slot.Path, bulk));
                 }
             }
+            // 決定性+リスト要素の数値順(0 詰め 3 桁なので ordinal = 数値順)。
+            result.Sort(static (a, b) => string.CompareOrdinal(a.Item1, b.Item1));
             return result;
         }
 
@@ -46,6 +73,25 @@ namespace ZenEditor.Core.Assets
         {
             foreach (Slot slot in SlotsOf(asset.GetType()))
             {
+                if (slot.IsList)
+                {
+                    if (!TryParseListIndex(slot, path, out int index))
+                    {
+                        continue;
+                    }
+                    object listOwner = ResolveOwner(asset, slot, create: true)!;
+                    if (slot.Leaf.GetValue(listOwner) is not System.Collections.IList list)
+                    {
+                        list = (System.Collections.IList)Activator.CreateInstance(slot.Leaf.PropertyType)!;
+                        slot.Leaf.SetValue(listOwner, list);
+                    }
+                    while (list.Count <= index)
+                    {
+                        list.Add(null);
+                    }
+                    list[index] = bulk;
+                    return true;
+                }
                 if (!MatchesPath(slot, path))
                 {
                     continue;
@@ -55,6 +101,21 @@ namespace ZenEditor.Core.Assets
                 return true;
             }
             return false;
+        }
+
+        /// <summary>"&lt;slot.Path&gt;[NNN]" を解析する(桁数は任意。負値/非数値は不成立)。</summary>
+        private static bool TryParseListIndex(Slot slot, string path, out int index)
+        {
+            index = 0;
+            if (!path.StartsWith(slot.Path, StringComparison.Ordinal)
+                || path.Length < slot.Path.Length + 3
+                || path[slot.Path.Length] != '[' || path[^1] != ']')
+            {
+                return false;
+            }
+            ReadOnlySpan<char> digits = path.AsSpan(slot.Path.Length + 1, path.Length - slot.Path.Length - 2);
+            return int.TryParse(digits, System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out index) && index >= 0;
         }
 
         /// <summary>旧形式(無名 bulk)の互換束縛: 宣言スロットがちょうど 1 個のときだけ行 0 を差し戻す。</summary>
@@ -98,7 +159,14 @@ namespace ZenEditor.Core.Assets
                     string[] aliases = property.GetCustomAttributes<ZnPropertyAliasAttribute>()
                         .Select(a => a.FormerName).Distinct(StringComparer.Ordinal).ToArray();
                     string path = string.Join('.', chain.Select(p => p.Name).Append(property.Name));
-                    slots.Add(new Slot(path, chain.ToArray(), property, aliases));
+                    slots.Add(new Slot(path, chain.ToArray(), property, aliases, IsList: false));
+                    continue;
+                }
+                if (IsBulkList(property.PropertyType))
+                {
+                    // 可変個スロット(List<AssetBulkData>)。要素パスは "[NNN]"(Collect/TryAttach が担う)。
+                    string path = string.Join('.', chain.Select(p => p.Name).Append(property.Name));
+                    slots.Add(new Slot(path, chain.ToArray(), property, Array.Empty<string>(), IsList: true));
                     continue;
                 }
                 if (!IsRecursable(property.PropertyType))
@@ -115,6 +183,11 @@ namespace ZenEditor.Core.Assets
                 visiting.Remove(property.PropertyType);
             }
         }
+
+        /// <summary>List&lt;AssetBulkData&gt;(またはその派生要素)か=可変個スロット。</summary>
+        private static bool IsBulkList(Type type) =>
+            type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>)
+            && typeof(AssetBulkData).IsAssignableFrom(type.GetGenericArguments()[0]);
 
         /// <summary>ネスト record として bulk を含み得る型だけ再帰する(値/文字列/コレクション/多相は対象外)。</summary>
         private static bool IsRecursable(Type type) =>

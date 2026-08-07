@@ -116,7 +116,7 @@ namespace zen
 				constants.height = height;
 				constants.radianceClamp = settings.radianceClamp;
 				commandContext.SetPipeline(pipeline);
-				commandContext.SetViewConstants(viewConstantsVa); // b1: invViewProj/cameraWorldPos
+				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: invViewProj/cameraWorldPos
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch((width + 7) / 8, (height + 7) / 8, 1);
 			});

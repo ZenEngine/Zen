@@ -1,0 +1,90 @@
+using System;
+using System.Collections.Generic;
+using Avalonia.Controls;
+using Avalonia.Markup.Xaml;
+using Avalonia.Threading;
+using ZenEditor.App.ViewModels;
+using ZenEditor.Controls;
+using ZenEditor.Core.Services;
+using ZenEditor.Extensibility;
+using ZenEditor.Settings;
+
+namespace ZenEditor.App.Views
+{
+    /// <summary>
+    /// 設定編集タブ。左のページ一覧で選び、右の Details(PropertyGrid)で編集する。
+    /// 編集セッション/保存コアレス/最終フラッシュは <see cref="SettingsWindowViewModel"/> 側
+    /// (タブクローズで OnTabClosed → Close)。View は DetailPanel の埋め込みだけを担う。
+    /// 二重オープンはタブの重複判定キーで防ぐ(既存があれば前面化)。
+    /// </summary>
+    public partial class SettingsView : UserControl
+    {
+        private const string TabDedupeKey = "Settings";
+
+        // ページごとの DetailPanel ビュー。切替時に作り直さず使い回す(スクロール位置等を保つ)。
+        private readonly List<Control> _pageViews = new();
+        private SettingsWindowViewModel? _vm;
+
+        public SettingsView()
+        {
+            InitializeComponent();
+        }
+
+        public static void Open(IReadOnlyList<Type> pageTypes, IConfigService config,
+            IUndoService? undo, IClipboardService? clipboard)
+        {
+            // メニュー項目クリック直後はメニューが閉じて元の窓が再アクティブ化されるため、
+            // 次サイクルで開かないと背面に回ってしまう。
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (EditorTabWindow.TryActivateExisting(TabDedupeKey))
+                {
+                    return;
+                }
+                var view = new SettingsView();
+                var vm = new SettingsWindowViewModel(pageTypes, config, undo, clipboard);
+                view.Attach(vm);
+                EditorTabWindow.Open(view, vm, TabDedupeKey);
+            }, DispatcherPriority.Background);
+        }
+
+        private void Attach(SettingsWindowViewModel vm)
+        {
+            _vm = vm;
+            DataContext = vm;
+
+            // DetailPanel を code-behind で埋め込む(ページごとに1回だけ生成)。
+            foreach (SettingsPageViewModel page in vm.Pages)
+            {
+                _pageViews.Add(new ZenEditor.DetailPanel.Views.DetailPanel { DataContext = page.Detail });
+            }
+            vm.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(SettingsWindowViewModel.SelectedIndex))
+                {
+                    UpdateDetailHost();
+                }
+            };
+            UpdateDetailHost();
+        }
+
+        private void UpdateDetailHost()
+        {
+            if (_vm == null)
+            {
+                return;
+            }
+            int index = _vm.SelectedIndex;
+            ContentControl detailHost = this.FindControl<ContentControl>("DetailHost")!;
+            if (index >= 0 && index < _pageViews.Count)
+            {
+                detailHost.Content = _pageViews[index];
+            }
+        }
+
+        private void InitializeComponent()
+        {
+            AvaloniaXamlLoader.Load(this);
+        }
+    }
+}

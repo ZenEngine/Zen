@@ -223,7 +223,48 @@ public abstract class Component
     /// <summary>取り外し/エンティティ破棄/リロード時(edit/play 問わず)。</summary>
     public virtual void OnRemovedFromWorld() { }
 
+    /// <summary>
+    /// play スコープの async ライフサイクル(逐次ロジックの第一級入口)。play 開始
+    /// (または play 中の取り付け)で 1 回起動され、時間軸のロジックをコードの上下として書ける:
+    /// <code>
+    /// public override async ZnTask OnSimulate(ComponentLifetime life)
+    /// {
+    ///     while (life.IsActive)
+    ///     {
+    ///         await ZnTask.Delay(1.0f);
+    ///         Fire();
+    ///     }
+    /// }
+    /// </code>
+    /// play 停止/取り外し/エンティティ破棄で待機中の継続はキャンセルされ**再開されない**
+    /// (「破棄後 await」のフットガンを構造的に封じる)。確実な後始末は <see cref="OnDisable"/> で行う。
+    /// override しない型は起動コストもディスパッチコストもゼロ。毎フレーム処理は従来どおり [Update]。
+    /// </summary>
+    public virtual ZnTask OnSimulate(ComponentLifetime lifetime) => ZnTask.Completed;
+
     protected static void Log(string message) => Native.LogInfo(message);
     protected static void LogWarning(string message) => Native.LogWarning(message);
     protected static void LogError(string message) => Native.LogError(message);
+}
+
+/// <summary>
+/// <see cref="Component.OnSimulate"/> に渡される play スコープの寿命トークン。
+/// ループ条件(<c>while (life.IsActive)</c>)で「この play セッションがまだ生きていて、
+/// 自分がまだ world に付いているか」を読む。キャンセルの実体は ZnTask スケジューラ
+/// (play 停止=全キャンセル / detach=owner キャンセル)で、これは観測用の窓。
+/// </summary>
+public readonly struct ComponentLifetime
+{
+    private readonly Component? _component;
+    private readonly int _session;
+
+    internal ComponentLifetime(Component component, int session)
+    {
+        _component = component;
+        _session = session;
+    }
+
+    /// <summary>この play セッションが実行中で、コンポーネントがまだ world に付いているか。</summary>
+    public bool IsActive =>
+        _component != null && !_component.Detached && ScriptHost.IsPlaySessionActive(_session);
 }

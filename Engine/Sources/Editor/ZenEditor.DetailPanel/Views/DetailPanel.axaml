@@ -52,10 +52,6 @@
         <Style Selector="Button.arraybtn:pointerover /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="#474F57" />
         </Style>
-        <!-- Add Component 候補行のホバー。 -->
-        <Style Selector="Button.additem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="#3A424B" />
-        </Style>
         <!-- 配列要素のドラッグつまみ。 -->
         <Style Selector="TextBlock.draghandle">
             <Setter Property="Foreground" Value="#6A7177" />
@@ -69,49 +65,20 @@
     </UserControl.Styles>
 
     <DockPanel>
+        <!-- Add Component(エンティティ選択時のみ)。詳細パネル上部の幅広ボタン。
+             押すとボタン直下に SearchPalette(検索付き候補・単発実行)を Flyout で出す。
+             候補列挙と追加は VM(AddComponentCandidateNames / AddComponentCommand)、
+             SearchPalette はコード生成コントロールなのでコードビハインドが配線する。 -->
+        <Border DockPanel.Dock="Top" IsVisible="{Binding CanAddComponents}"
+                BorderThickness="0,0,0,1" BorderBrush="#33000000" Padding="8,6">
+            <Button Click="OnAddComponentClick"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                    Background="#3A4650" Foreground="#EEF1F4" FontWeight="SemiBold"
+                    CornerRadius="4" Padding="0,6" Content="+ コンポーネントを追加" />
+        </Border>
+
         <TextBox DockPanel.Dock="Top" Classes="search" Margin="4,3" Watermark="Search"
                  Text="{Binding SearchText}" />
-
-        <!-- Add Component(エンティティ選択時のみ)。押すと検索付きの候補リストをポップアップで出す。
-             開閉は VM の IsAddComponentPopupOpen と双方向。候補選択→追加→VM が閉じる、まで全て宣言的(コードビハインド不使用)。 -->
-        <Border DockPanel.Dock="Bottom" IsVisible="{Binding HasEntity}"
-                BorderThickness="0,1,0,0" BorderBrush="#33000000" Padding="8,6">
-            <Panel>
-                <ToggleButton Name="AddComponentButton"
-                              HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
-                              Background="#3A4650" Foreground="#EEF1F4" FontWeight="SemiBold"
-                              CornerRadius="4" Padding="0,6" Content="Add Component"
-                              IsChecked="{Binding IsAddComponentPopupOpen, Mode=TwoWay}" />
-                <Popup PlacementTarget="{Binding #AddComponentButton}" Placement="Top"
-                       IsLightDismissEnabled="True"
-                       IsOpen="{Binding IsAddComponentPopupOpen, Mode=TwoWay}">
-                    <Border Background="#232A30" BorderBrush="#4D555C" BorderThickness="1"
-                            CornerRadius="4" Padding="4">
-                        <Grid RowDefinitions="Auto,*" Width="240" Height="280">
-                            <TextBox Grid.Row="0" Classes="search" Margin="0,0,0,4"
-                                     Watermark="Search components"
-                                     Text="{Binding AddComponentQuery}" />
-                            <!-- 候補行は Button で VM の AddComponentCommand へ直結。追加後 VM が IsOpen=false にして閉じる。 -->
-                            <ScrollViewer Grid.Row="1">
-                                <ItemsControl ItemsSource="{Binding AddComponentCandidates}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <Button Classes="additem"
-                                                    HorizontalAlignment="Stretch"
-                                                    HorizontalContentAlignment="Left"
-                                                    Padding="6,3" Background="Transparent"
-                                                    BorderThickness="0" Content="{Binding}"
-                                                    Command="{Binding $parent[ItemsControl].DataContext.AddComponentCommand}"
-                                                    CommandParameter="{Binding}" />
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                            </ScrollViewer>
-                        </Grid>
-                    </Border>
-                </Popup>
-            </Panel>
-        </Border>
 
       <Grid>
         <ListBox Name="RowList" ItemsSource="{Binding Rows}" Background="Transparent"

@@ -110,7 +110,7 @@ namespace zen
 				if (!passData.packets.empty())
 				{
 					commandContext.SetPipeline(pipeline);              // 全 packet 共通(set-once)
-					commandContext.SetViewConstants(viewConstantsVa);  // b1: ジッタ入り viewProj + prevViewProj
+					SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa);  // b1: ジッタ入り viewProj + prevViewProj
 					for (const DrawPacket& packet : passData.packets)
 					{
 						packet.Execute(commandContext);
@@ -121,7 +121,7 @@ namespace zen
 				if (passData.meshletVisibleList.IsValid())
 				{
 					commandContext.SetPipeline(meshletPipeline);
-					commandContext.SetViewConstants(viewConstantsVa); // b1(packet 0 件でもここで供給)
+					SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1(packet 0 件でもここで供給)
 					MeshletVelocityConstants constants{};
 					constants.visibleListSrv = registry.GetSrvIndex(passData.meshletVisibleList);
 					constants.instancesSrv = passData.meshletInstancesSrv;

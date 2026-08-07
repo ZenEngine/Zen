@@ -23,7 +23,8 @@ namespace ZenEditor.Core.Assets
 
         public AssetId? ComposeInto(string targetFolderVirtual, string assetFileName, string nodeName,
             byte[] geometryBytes, bool skinned, AssetId skeleton,
-            IReadOnlyList<(string ImportedName, AssetId Material)> slots)
+            IReadOnlyList<(string ImportedName, AssetId Material)> slots,
+            IReadOnlyList<byte[]>? geometryLods = null)
         {
             var materials = slots
                 .Select(slot => new StaticMaterialSlot
@@ -42,7 +43,7 @@ namespace ZenEditor.Core.Assets
                 {
                     return null; // skinned は骨格必須(fail-loud)
                 }
-                asset = new SkinnedMeshAsset
+                var skinnedAsset = new SkinnedMeshAsset
                 {
                     Name = nodeName,
                     Skeleton = new AssetId<SkeletonAsset>(skeleton),
@@ -50,6 +51,8 @@ namespace ZenEditor.Core.Assets
                     ImportedMaterialSlotMap = slotMap,
                     Geometry = new AssetBulkData(geometryBytes),
                 };
+                skinnedAsset.SetGeometryLods(ToBulks(geometryLods)); // 離散 LOD(LOD1..)
+                asset = skinnedAsset;
             }
             else
             {
@@ -67,7 +70,23 @@ namespace ZenEditor.Core.Assets
             return _content.TryWriteAsset(targetFolderVirtual, assetFileName, bytes, out _) ? id : null;
         }
 
-        public bool MergeReimport(string existingRealPath, byte[] geometryBytes, IReadOnlyList<string> importedNames)
+        /// <summary>byte[] 列 → bulk 列(個数任意。LOD1.. の順)。</summary>
+        private static List<AssetBulkData>? ToBulks(IReadOnlyList<byte[]>? geometryLods)
+        {
+            if (geometryLods == null || geometryLods.Count == 0)
+            {
+                return null;
+            }
+            var bulks = new List<AssetBulkData>(geometryLods.Count);
+            foreach (byte[] lod in geometryLods)
+            {
+                bulks.Add(new AssetBulkData(lod));
+            }
+            return bulks;
+        }
+
+        public bool MergeReimport(string existingRealPath, byte[] geometryBytes, IReadOnlyList<string> importedNames,
+            IReadOnlyList<byte[]>? geometryLods = null)
         {
             Asset? loaded = null;
             try
@@ -96,6 +115,8 @@ namespace ZenEditor.Core.Assets
                     (skinnedMesh.Materials, skinnedMesh.ImportedMaterialSlotMap) =
                         MergeSlots(skinnedMesh.Materials, importedNames);
                     skinnedMesh.Geometry = new AssetBulkData(geometryBytes);
+                    // LOD は全量差し替え(ソースの LOD 構成が真実。減った LOD スロットは null に戻る)。
+                    skinnedMesh.SetGeometryLods(ToBulks(geometryLods));
                     existing = skinnedMesh;
                     break;
                 }
@@ -113,7 +134,7 @@ namespace ZenEditor.Core.Assets
                         MergeSlots(new List<StaticMaterialSlot>(), importedNames);
                     if (header.AssetTypeId == 0x4E4B534Du)
                     {
-                        existing = new SkinnedMeshAsset
+                        var migrated = new SkinnedMeshAsset
                         {
                             Name = Path.GetFileNameWithoutExtension(existingRealPath),
                             Materials = slots,
@@ -121,6 +142,8 @@ namespace ZenEditor.Core.Assets
                             Geometry = new AssetBulkData(geometryBytes),
                             // Skeleton は旧 payload(native)から取れない。cook が fail-loud で教える。
                         };
+                        migrated.SetGeometryLods(ToBulks(geometryLods));
+                        existing = migrated;
                     }
                     else
                     {

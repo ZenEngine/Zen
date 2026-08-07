@@ -48,6 +48,37 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public async Task OpenAsset_AlreadyOpen_ActivatesExistingInsteadOfProvider()
+        {
+            // 集中重複ガード: ActivateExisting が true(=既存タブを前面化した)なら provider へ
+            // 振り分けない。false なら通常どおり開く。無効 id はガードを通らない(新規作成等)。
+            var svc = new AssetEditorService();
+            var tex = new RecordingProvider(typeof(Texture2DAsset));
+            svc.RegisterProvider(tex);
+
+            var openIds = new List<AssetId>();
+            svc.ActivateExisting = id => { openIds.Add(id); return true; };
+
+            AssetId id = AssetId.New();
+            var request = new AssetEditorRequest
+            {
+                VirtualPath = "/Assets/x.znasset",
+                AssetType = typeof(Texture2DAsset),
+                AssetId = id,
+            };
+            await svc.OpenAssetAsync(request);
+            Assert.Equal(new[] { id }, openIds);
+            Assert.Equal(0, tex.OpenCount); // 既存前面化 = 新規オープンなし
+
+            svc.ActivateExisting = _ => false; // 開いていない → 通常オープン
+            await svc.OpenAssetAsync(request);
+            Assert.Equal(1, tex.OpenCount);
+
+            await svc.OpenAssetAsync(Req(typeof(Texture2DAsset))); // 無効 id はガード対象外
+            Assert.Equal(2, tex.OpenCount);
+        }
+
+        [Fact]
         public async Task OpenAsset_DispatchesByAssetType()
         {
             var svc = new AssetEditorService();

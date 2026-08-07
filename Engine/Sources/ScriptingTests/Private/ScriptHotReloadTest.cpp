@@ -88,10 +88,12 @@ namespace zen::test
 		uint64_t frame{ 0 };
 		const auto tick{ [&](float dt) { scheduler.Tick(TickGroup::Update, TickInfo{ dt, ++frame }); } };
 
-		// 初回ロードで世代 1。以後、世代が increments したことがリロード成立の証拠になる
+		// 初回ロードで世代 >= 1。以後、世代が increments したことがリロード成立の証拠になる
 		// (「回り続けている」だけでは watcher 不発と区別できない=検証にならない)。
+		// 注: 世代はプロセス累積(CoreCLR は unload 不可=managed 側が生き続ける)なので、
+		// 同一プロセスで先に別テストが Game.dll をロードしていると 1 より大きい(絶対値は見ない)。
 		const int32_t initialGeneration{ host.GetAssemblyGeneration() };
-		ASSERT_EQ(initialGeneration, 1);
+		ASSERT_GE(initialGeneration, 1);
 
 		// Rotator が回している(=Game.dll のスクリプトが動いている)。
 		const Quaternion before{ RotationOf(world, id) };

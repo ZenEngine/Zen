@@ -31,10 +31,14 @@ namespace ZenEditor.Core.Assets
             // ソースの Compression/寸法を読んで CLI で渡す(native は payload を掘らない)。
             var texture = _serializer.Read(context.AssetFilePath) as Texture2DAsset;
             TextureCompression compression = texture?.Compression ?? TextureCompression.BaseColor;
+            // AddressMode も CLI で渡す(native は payload を掘らない契約)。cook キャッシュは
+            // アセット payload のハッシュ + ToolStamp(exe 内容)で無効化される = 値変更/ツール更新の両方で再 cook。
+            TextureAddress address = texture?.AddressMode ?? TextureAddress.Wrap;
             var arguments = new System.Collections.Generic.List<string>
             {
                 "--in", context.AssetFilePath, "--out", context.OutputPath,
                 "--compression", compression.ToString().ToLowerInvariant(),
+                "--address", address.ToString().ToLowerInvariant(),
             };
             if (texture?.SourceData is { Width: > 0, Height: > 0 } source)
             {

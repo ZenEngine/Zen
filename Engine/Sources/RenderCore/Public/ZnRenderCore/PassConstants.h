@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRhi/Rhi.h>
+#include <ZnRenderCore/ShaderConstantSlot.h>
 #include <cstring>
 #include <type_traits>
 
@@ -20,6 +21,6 @@ namespace zen
 		static_assert(std::is_trivially_copyable_v<T>, "pass constants must be trivially copyable");
 		const rhi::TransientAllocation allocation{ device.AllocateTransient(sizeof(T), 256) };
 		std::memcpy(allocation.cpuAddress, &constants, sizeof(T));
-		commandContext.SetPassConstants(allocation.gpuAddress);
+		SetShaderConstants(commandContext, ShaderConstantSlot::Pass, allocation.gpuAddress);
 	}
 }

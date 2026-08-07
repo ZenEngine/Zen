@@ -177,3 +177,142 @@ TEST(InputSystemTest, GamepadStateUpdatesButtonAndAxisControls)
 	EXPECT_EQ(input.GetActionEvent(u8"AimX"), InputTriggerEvent::Started);
 	EXPECT_FLOAT_EQ(input.GetActionValue(u8"AimX").Axis1D(), 0.75f);
 }
+
+TEST(InputSystemTest, HoldTriggerFiresAfterDurationAndCompletes)
+{
+	InputSystem input{};
+	input.RegisterAction(InputActionDesc{ .name = u8"Charge", .valueType = InputActionValueType::Bool });
+
+	InputBindingDesc binding = MakeBinding(u8"Charge", ControlId::FromKey(Key::E));
+	binding.triggers.push_back(InputTriggerDesc{ .kind = TriggerKind::Hold, .durationSeconds = 0.25f });
+
+	InputMappingContext gameplay{ u8"Gameplay" };
+	gameplay.AddBinding(binding);
+	input.AddMappingContext(gameplay, 0);
+
+	input.SetControlValue(ControlId::FromKey(Key::E), InputActionValue::Bool(true));
+	input.Tick(0.1f);
+	EXPECT_EQ(input.GetActionEvent(u8"Charge"), InputTriggerEvent::Started);
+
+	input.Tick(0.1f); // 保持 0.1s
+	EXPECT_EQ(input.GetActionEvent(u8"Charge"), InputTriggerEvent::Ongoing);
+
+	input.Tick(0.1f); // 保持 0.2s
+	EXPECT_EQ(input.GetActionEvent(u8"Charge"), InputTriggerEvent::Ongoing);
+
+	input.Tick(0.1f); // 保持 0.3s >= 0.25s
+	EXPECT_EQ(input.GetActionEvent(u8"Charge"), InputTriggerEvent::Triggered);
+
+	input.Tick(0.1f); // 発火後は Ongoing
+	EXPECT_EQ(input.GetActionEvent(u8"Charge"), InputTriggerEvent::Ongoing);
+
+	input.SetControlValue(ControlId::FromKey(Key::E), InputActionValue::Bool(false));
+	input.Tick(0.1f);
+	EXPECT_EQ(input.GetActionEvent(u8"Charge"), InputTriggerEvent::Completed);
+}
+
+TEST(InputSystemTest, HoldTriggerCancelsOnEarlyRelease)
+{
+	InputSystem input{};
+	input.RegisterAction(InputActionDesc{ .name = u8"Charge", .valueType = InputActionValueType::Bool });
+
+	InputBindingDesc binding = MakeBinding(u8"Charge", ControlId::FromKey(Key::E));
+	binding.triggers.push_back(InputTriggerDesc{ .kind = TriggerKind::Hold, .durationSeconds = 0.5f });
+
+	InputMappingContext gameplay{ u8"Gameplay" };
+	gameplay.AddBinding(binding);
+	input.AddMappingContext(gameplay, 0);
+
+	input.SetControlValue(ControlId::FromKey(Key::E), InputActionValue::Bool(true));
+	input.Tick(0.1f);
+	EXPECT_EQ(input.GetActionEvent(u8"Charge"), InputTriggerEvent::Started);
+
+	input.SetControlValue(ControlId::FromKey(Key::E), InputActionValue::Bool(false));
+	input.Tick(0.1f); // 0.5s 前に離した
+	EXPECT_EQ(input.GetActionEvent(u8"Charge"), InputTriggerEvent::Canceled);
+
+	// 次のプレスでは状態がリセットされている(再び Started から)。
+	input.SetControlValue(ControlId::FromKey(Key::E), InputActionValue::Bool(true));
+	input.Tick(0.1f);
+	EXPECT_EQ(input.GetActionEvent(u8"Charge"), InputTriggerEvent::Started);
+}
+
+TEST(InputSystemTest, TapTriggerFiresOnQuickReleaseAndCancelsOnLongPress)
+{
+	InputSystem input{};
+	input.RegisterAction(InputActionDesc{ .name = u8"Dodge", .valueType = InputActionValueType::Bool });
+
+	InputBindingDesc binding = MakeBinding(u8"Dodge", ControlId::FromKey(Key::Space));
+	binding.triggers.push_back(InputTriggerDesc{ .kind = TriggerKind::Tap, .durationSeconds = 0.2f });
+
+	InputMappingContext gameplay{ u8"Gameplay" };
+	gameplay.AddBinding(binding);
+	input.AddMappingContext(gameplay, 0);
+
+	// 短押し → Triggered。
+	input.SetControlValue(ControlId::FromKey(Key::Space), InputActionValue::Bool(true));
+	input.Tick(0.05f);
+	EXPECT_EQ(input.GetActionEvent(u8"Dodge"), InputTriggerEvent::Started);
+	input.SetControlValue(ControlId::FromKey(Key::Space), InputActionValue::Bool(false));
+	input.Tick(0.05f);
+	EXPECT_EQ(input.GetActionEvent(u8"Dodge"), InputTriggerEvent::Triggered);
+
+	// 長押し → 猶予超過の時点で Canceled、離しても発火しない。
+	input.SetControlValue(ControlId::FromKey(Key::Space), InputActionValue::Bool(true));
+	input.Tick(0.05f);
+	EXPECT_EQ(input.GetActionEvent(u8"Dodge"), InputTriggerEvent::Started);
+	input.Tick(0.15f);
+	EXPECT_EQ(input.GetActionEvent(u8"Dodge"), InputTriggerEvent::Ongoing); // 0.15s <= 0.2s
+	input.Tick(0.15f);
+	EXPECT_EQ(input.GetActionEvent(u8"Dodge"), InputTriggerEvent::Canceled); // 0.3s > 0.2s
+	input.Tick(0.1f);
+	EXPECT_EQ(input.GetActionEvent(u8"Dodge"), InputTriggerEvent::None); // 解決済みプレスは沈黙
+	input.SetControlValue(ControlId::FromKey(Key::Space), InputActionValue::Bool(false));
+	input.Tick(0.1f);
+	EXPECT_EQ(input.GetActionEvent(u8"Dodge"), InputTriggerEvent::None);
+}
+
+TEST(InputSystemTest, RadialDeadZoneRescalesByVectorLength)
+{
+	InputSystem input{};
+	input.RegisterAction(InputActionDesc{ .name = u8"Move", .valueType = InputActionValueType::Axis2D });
+
+	// スティック 2 軸を 1 本のアクションへ(X 軸バインドは素通し、Y 軸バインドは SwizzleYX で Y 成分へ)。
+	InputBindingDesc bindX = MakeBinding(u8"Move", ControlId::FromGamepadAxis(GamepadAxis::LeftX));
+	bindX.triggers.push_back(InputTriggerDesc{ .kind = TriggerKind::Down, .actuationThreshold = 0.0f });
+	InputBindingDesc bindY = MakeBinding(u8"Move", ControlId::FromGamepadAxis(GamepadAxis::LeftY));
+	bindY.modifiers.push_back(InputModifierDesc{ .kind = ModifierKind::SwizzleYX });
+	bindY.triggers.push_back(InputTriggerDesc{ .kind = TriggerKind::Down, .actuationThreshold = 0.0f });
+
+	InputMappingContext gameplay{ u8"Gameplay" };
+	gameplay.AddBinding(bindX);
+	gameplay.AddBinding(bindY);
+	input.AddMappingContext(gameplay, 0);
+
+	input.SetControlValue(ControlId::FromGamepadAxis(GamepadAxis::LeftX), InputActionValue::Axis1D(0.6f));
+	input.SetControlValue(ControlId::FromGamepadAxis(GamepadAxis::LeftY), InputActionValue::Axis1D(0.8f));
+	input.Tick(1.0f / 60.0f);
+	EXPECT_FLOAT_EQ(input.GetActionValue(u8"Move").x, 0.6f);
+	EXPECT_FLOAT_EQ(input.GetActionValue(u8"Move").y, 0.8f);
+
+	// 放射状デッドゾーンは成分でなくベクトル長で判定する(0.6/0.8 のノルム=1.0 は素通し、
+	// 短いベクトルは長さで再スケール)。
+	InputSystem radial{};
+	radial.RegisterAction(InputActionDesc{ .name = u8"Aim", .valueType = InputActionValueType::Axis2D });
+	InputBindingDesc bindAim = MakeBinding(u8"Aim", ControlId::FromGamepadAxis(GamepadAxis::RightX));
+	bindAim.modifiers.push_back(InputModifierDesc{ .kind = ModifierKind::DeadZoneRadial, .parameter0 = 0.25f });
+	bindAim.triggers.push_back(InputTriggerDesc{ .kind = TriggerKind::Down, .actuationThreshold = 0.0f });
+	InputMappingContext aimContext{ u8"Aim" };
+	aimContext.AddBinding(bindAim);
+	radial.AddMappingContext(aimContext, 0);
+
+	// 下限以下 → 0。
+	radial.SetControlValue(ControlId::FromGamepadAxis(GamepadAxis::RightX), InputActionValue::Axis1D(0.2f));
+	radial.Tick(1.0f / 60.0f);
+	EXPECT_FLOAT_EQ(radial.GetActionValue(u8"Aim").x, 0.0f);
+
+	// 下限〜1 は 0〜1 へ再スケール(0.625 → (0.625-0.25)/0.75 = 0.5)。
+	radial.SetControlValue(ControlId::FromGamepadAxis(GamepadAxis::RightX), InputActionValue::Axis1D(0.625f));
+	radial.Tick(1.0f / 60.0f);
+	EXPECT_NEAR(radial.GetActionValue(u8"Aim").x, 0.5f, 1e-4f);
+}

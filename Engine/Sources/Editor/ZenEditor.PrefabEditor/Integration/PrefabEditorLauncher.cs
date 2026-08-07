@@ -1,5 +1,6 @@
 using System.IO;
 using Avalonia.Controls;
+using ZenEditor.Controls;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel;
@@ -17,26 +18,26 @@ namespace ZenEditor.PrefabEditor.Integration
         // この型を見て「インスタンス化して表示」コントローラへ振り分ける。
         private static readonly uint PrefabAssetTypeId = AssetTypeKey.Of(typeof(Prefab.PrefabAsset));
 
-        /// <summary>Prefab エディタ窓を AssetPreviewService へ渡す薄い殻(埋め込み先=ビューポート枠)。</summary>
-        private sealed class WindowShell : ZenEditor.RuntimePreview.IPreviewWindowShell
+        /// <summary>Prefab エディタタブを AssetPreviewService へ渡す薄い殻(埋め込み先=ビューポート枠)。</summary>
+        private sealed class TabShell : ZenEditor.RuntimePreview.IPreviewWindowShell
         {
-            private readonly Window _window;
+            private readonly EditorTab _tab;
 
-            public WindowShell(Window window, ZenEditor.Controls.ExternalHwndHost host)
+            public TabShell(EditorTab tab, ExternalHwndHost host)
             {
-                _window = window;
+                _tab = tab;
                 Host = host;
-                _window.Closed += (_, _) => Closed?.Invoke();
+                _tab.Closed += () => Closed?.Invoke();
             }
 
             public ulong SessionId => 0; // サービス側の採番が真実(シェルは識別に使わない)
-            public ZenEditor.Controls.ExternalHwndHost? Host { get; }
+            public ExternalHwndHost? Host { get; }
             public event System.Action? Closed;
-            public void Activate() => _window.Activate();
-            public void Close() => _window.Close();
+            public void Activate() => _tab.Activate();
+            public void Close() => _tab.Close();
         }
 
-        public static Window OpenAsset(
+        public static EditorTab OpenAsset(
             Window? owner,
             string virtualPath,
             Prefab.PrefabAsset asset,
@@ -46,37 +47,35 @@ namespace ZenEditor.PrefabEditor.Integration
             AssetId assetId = default,
             ZenEditor.RuntimePreview.AssetPreviewService? preview = null,
             IClipboardService? clipboard = null,
-            ZenEditor.Core.Services.ILogService? log = null)
+            ZenEditor.Core.Services.ILogService? log = null,
+            ZenEditor.Ipc.RuntimeChannel? channel = null)
         {
             string title = string.IsNullOrWhiteSpace(virtualPath)
-                ? "Prefab - Zen"
-                : $"Prefab - {Path.GetFileNameWithoutExtension(virtualPath)}";
+                ? "Prefab"
+                : $"Prefab — {Path.GetFileNameWithoutExtension(virtualPath)}";
 
-            var window = new Window
+            // 窓ローカルの Undo(本体シーンの履歴と混ざらない)。詳細パネルの組み立て
+            // (assetEditor/clipboard 含む)は VM の責務(View は Content バインドのみ)。
+            var vm = new PrefabEditorViewModel(
+                asset, entities, new UndoService(), assetEditor, assets, clipboard, channel)
             {
-                Title = title,
-                Width = 1100,
-                Height = 720,
-                WindowStartupLocation = owner != null
-                    ? WindowStartupLocation.CenterOwner
-                    : WindowStartupLocation.CenterScreen,
-                Content = new PrefabEditorView
-                {
-                    // 窓ローカルの Undo(本体シーンの履歴と混ざらない)。詳細パネルの組み立て
-                    // (assetEditor/clipboard 含む)は VM の責務(View は Content バインドのみ)。
-                    DataContext = new PrefabEditorViewModel(
-                        asset, entities, new UndoService(), assetEditor, assets, clipboard),
-                },
+                TabTitle = title,
             };
+            var view = new PrefabEditorView { DataContext = vm };
+            // タブ化契約(IEditorTabDocument)経由で開く。タイトル/メニュー追従・Close 結線・
+            // クローズ時の Detach は汎用側が配線する。
+            // dedupeKey = アセット id(新規=無効 id なら重複可のまま)。二重オープンは通常
+            // AssetEditorService の集中ガードが止めるが、直接オープン経路(アウトライナ等)にも効かせる。
+            EditorTab tab = EditorTabWindow.Open(view, vm, assetId.IsValid ? (object)assetId : null);
 
             // ビューポート: ランタイムのプレビューセッションを埋め込む(cooked Prefab のインスタンス化表示)。
             // サービス未登録(ヘッドレステスト等)や id 無効ならプレースホルダのまま=エディタ機能は生きる。
             // ただし「開いたのに何も出ない」を無言にしない — 外れた理由を Output Log へ出す(log があれば)。
-            if (preview != null && assetId.IsValid
-                && window.Content is PrefabEditorView { ViewportHost: { } host })
+            if (preview != null && assetId.IsValid && view.ViewportHost is { } host)
             {
-                // 窓クローズ → shell.Closed → サービスが Close 送信=ランタイムが窓をプールへ返す。
-                _ = preview.OpenEmbedded(assetId, PrefabAssetTypeId, new WindowShell(window, host));
+                // タブクローズ → shell.Closed → サービスが Close 送信=ランタイムが窓をプールへ返す。
+                // 戻りのセッション ID がこの窓の IPC 宛先(preview.viewmode)。
+                vm.SessionId = preview.OpenEmbedded(assetId, PrefabAssetTypeId, new TabShell(tab, host));
             }
             else if (log != null)
             {
@@ -87,15 +86,7 @@ namespace ZenEditor.PrefabEditor.Integration
                     $"Prefab エディタのビューポート埋め込みを開始できません: {reason}", "AssetPreview");
             }
 
-            if (owner != null)
-            {
-                window.Show(owner);
-            }
-            else
-            {
-                window.Show();
-            }
-            return window;
+            return tab;
         }
     }
 }

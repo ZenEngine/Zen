@@ -46,7 +46,9 @@ namespace ZenEditor.Controls
             {
                 return;
             }
-            int px = (int)size;
+            // 物理ピクセルで生成する(論理サイズだと HiDPI で拡大されて縁が粗くなる)。
+            double scaling = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
+            int px = Math.Max(4, (int)Math.Round(size * scaling));
             if (_bitmap == null || _bitmapSize != px || Math.Abs(_bitmapValue - Value) > 1e-4)
             {
                 _bitmap = BuildWheel(px, Value);
@@ -79,20 +81,23 @@ namespace ZenEditor.Controls
                 for (int x = 0; x < size; x++)
                 {
                     byte* p = row + x * 4;
-                    double dx = x - c, dy = c - y;
-                    double rad = Math.Sqrt(dx * dx + dy * dy) / c;
-                    if (rad > 1.0)
+                    double dx = x + 0.5 - c, dy = c - (y + 0.5); // ピクセル中心でサンプル
+                    double dist = Math.Sqrt(dx * dx + dy * dy);
+                    // 縁は 1px 幅のフェザーで透過させる(2値切りだとジャギーになる)。
+                    double alpha = Math.Clamp(c - dist + 0.5, 0.0, 1.0);
+                    if (alpha <= 0.0)
                     {
                         p[0] = p[1] = p[2] = p[3] = 0; // 円の外は透明
                         continue;
                     }
+                    double rad = Math.Min(dist / c, 1.0);
                     double hue = Math.Atan2(dy, dx) * 180.0 / Math.PI;
                     if (hue < 0) { hue += 360; }
                     (double r, double g, double bl) = ColorMath.HsvToRgb(hue, rad, value);
                     p[0] = ColorMath.ToByte(bl); // B
                     p[1] = ColorMath.ToByte(g);  // G
                     p[2] = ColorMath.ToByte(r);  // R
-                    p[3] = 255;                   // A
+                    p[3] = (byte)Math.Round(alpha * 255.0); // A(縁のみ半透明)
                 }
             }
             return bmp;

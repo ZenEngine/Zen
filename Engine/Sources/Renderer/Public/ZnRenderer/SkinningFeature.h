@@ -26,14 +26,17 @@ namespace zen
 	struct SkinnedInstance final
 	{
 		const SkinnedMeshRenderResource* source{ nullptr }; // 非所有(RenderMeshSystem が所有)
-		rhi::BufferHandle skinnedVb[2]{}; // 各: 32B ヘッダ + 頂点数×16B(UAV|SRV)
-		uint32_t vertexCount{ 0 };
+		rhi::BufferHandle skinnedVb[2]{}; // 各: 32B ヘッダ + 頂点容量×16B(UAV|SRV)
+		uint32_t vertexCount{ 0 };        // バッファ容量(全 LOD の最大頂点数=切替で再確保しない)
+		uint32_t lodVertexCount{ 0 };     // 現 LOD の dispatch 頂点数(≦ vertexCount)
+		uint32_t lodIndex{ 0 };           // 現在の離散 LOD(0 = 最詳細。SetLod で切替)
 		uint32_t paletteOffset{ 0 };      // _palettes 内の先頭 joint index
-		uint32_t jointCount{ 0 };
-		float quantBias[3]{};             // dst ヘッダと同値(再量子化定数。生成時 1 回固定)
+		uint32_t jointCount{ 0 };         // 現 LOD の skin joint 数
+		uint32_t paletteCapacity{ 0 };    // palette 区画の確保数(全 LOD の最大 joint 数)
+		float quantBias[3]{};             // dst ヘッダと同値(再量子化定数。生成時 1 回固定・全 LOD 共通)
 		float quantStep{ 0.0f };
 		uint8_t curIndex{ 0 };            // ping-pong(BeginFrame で flip)
-		bool firstFrame{ true };          // prev 未確定 = prev として cur を提出する
+		bool firstFrame{ true };          // prev 未確定 = prev として cur を提出する(LOD 切替でも立て直す)
 		bool paletteValid{ false };       // SetPalette 済み(未設定はバインドポーズ=identity で埋め済み)
 	};
 	using SkinningHandle = dod::slot_map_key64<SkinnedInstance>;
@@ -69,6 +72,13 @@ namespace zen
 
 		/** palette(row-major 3x4 × jointCount)を設定する(毎フレーム。単位は m・シーングローバル)。 */
 		void SetPalette(SkinningHandle handle, Span<const SkinningPaletteRecord> palette);
+
+		/**
+		* 離散 LOD の切替(SkinnedMeshLod.md)。skin joint 集合と dispatch 頂点数が変わる。
+		* 切替フレームは prev が別 LOD の頂点なので firstFrame に戻す(velocity ゼロ=1 フレームだけ)。
+		* palette は呼び出し側(binder)が同フレーム内に新 LOD の組で SetPalette し直す契約。
+		*/
+		void SetLod(SkinningHandle handle, uint32_t lodIndex);
 
 		/** フレームで最初のグラフだけが実処理(palette Flush+全インスタンス dispatch)。 */
 		void AddPasses(RenderGraph& graph, uint64_t frameIndex);

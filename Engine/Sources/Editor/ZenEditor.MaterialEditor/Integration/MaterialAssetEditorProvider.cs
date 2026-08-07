@@ -45,7 +45,7 @@ namespace ZenEditor.MaterialEditor.Integration
             Window? owner =
                 (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
             MaterialEditorLauncher.OpenAsset(owner, request.VirtualPath, material, _undo, _assetEditor, _thumbnails,
-                request.AssetId, _preview, _log);
+                request.AssetId, _preview, _log, _assets);
         }
     }
 }

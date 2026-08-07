@@ -32,6 +32,7 @@ namespace ZenEditor.ContentBrowser.Integration
         private readonly IAssetManager _assetManager;
         private readonly IContentMount _mount;
         private readonly AssetDeleteGuard _deleteGuard;
+        private readonly IContentBrowserNavigator _navigator;
 
         public ContentBrowserContribution(
             ICommandRegistry commands,
@@ -42,8 +43,10 @@ namespace ZenEditor.ContentBrowser.Integration
             IAssetTypeRegistry typeRegistry,
             IAssetManager assetManager,
             IContentMount mount,
-            AssetDeleteGuard deleteGuard)
+            AssetDeleteGuard deleteGuard,
+            IContentBrowserNavigator navigator)
         {
+            _navigator = navigator;
             _commands = commands;
             _keymap = keymap;
             _menus = menus;
@@ -169,6 +172,23 @@ namespace ZenEditor.ContentBrowser.Integration
                 },
             });
 
+            // 検索結果・お気に入り等「今見ている場所≠所在フォルダ」の文脈から、所在フォルダへ移動して
+            // 選択する(アセット参照行/ReferenceViewer の Reveal と同じ到達点)。
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "ContentBrowser.ShowInContentBrowser",
+                Title = "Show in Content Browser",
+                Category = "Content Browser",
+                CanExecute = ctx => ctx.Selection.OfType<AssetViewItem>().Any(i => !i.IsFolder),
+                Execute = ctx =>
+                {
+                    if (ctx.Selection.OfType<AssetViewItem>().FirstOrDefault(i => !i.IsFolder) is { } item)
+                    {
+                        _navigator.RevealAsset(item.VirtualPath);
+                    }
+                },
+            });
+
             _commands.Register(new CommandDescriptor
             {
                 Id = "ContentBrowser.SelectAll",
@@ -250,6 +270,7 @@ namespace ZenEditor.ContentBrowser.Integration
                     .Add("ContentBrowser.Reimport", isVisible: c => c.AnyAsset())
                     .Add("ContentBrowser.Delete", isVisible: c => c.HasSelection())
                 .Section("Navigate")
+                    .Add("ContentBrowser.ShowInContentBrowser", isVisible: c => c.AnyAsset())
                     .Add("ContentBrowser.ShowInExplorer", isVisible: c => c.HasSelection() || c.InGrid())
                 .Section("Debug")
                     .Add("ContentBrowser.ForceCookDebug", isVisible: c => c.AnyAsset())
@@ -414,7 +435,7 @@ namespace ZenEditor.ContentBrowser.Integration
                 return;
             }
 
-            JsonViewerWindow.Show(Owner, $"Asset Header — {Path.GetFileName(real)}", BuildHeaderJson(real));
+            JsonViewer.Show($"Asset Header — {Path.GetFileName(real)}", BuildHeaderJson(real));
         }
 
         private void ForceCookDebug(CommandContext ctx)
@@ -429,7 +450,7 @@ namespace ZenEditor.ContentBrowser.Integration
                 return;
             }
 
-            JsonViewerWindow.Show(Owner, "Force Cook Debug", BuildForceCookDebugJson(virtualPaths));
+            JsonViewer.Show("Force Cook Debug", BuildForceCookDebugJson(virtualPaths));
         }
 
         private string BuildForceCookDebugJson(IReadOnlyList<string> virtualPaths)

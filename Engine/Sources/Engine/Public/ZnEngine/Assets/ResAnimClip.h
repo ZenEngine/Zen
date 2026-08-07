@@ -30,6 +30,12 @@ namespace zen
 
 		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;
 
+		/**
+		* 手続き生成(cooked ファイルを介さない)。dev content/テスト用 —
+		* ResTexture::FromPixels と同じ流儀(AddProcedural で行を Ready にして使う)。
+		*/
+		ZNENGINE_API [[nodiscard]] static ResAnimClip FromClipData(AnimClipData clip);
+
 		/** 復号済みクリップ(未ロード/失敗は null)。 */
 		[[nodiscard]] const AnimClipData* Clip() const noexcept { return _clip.get(); }
 

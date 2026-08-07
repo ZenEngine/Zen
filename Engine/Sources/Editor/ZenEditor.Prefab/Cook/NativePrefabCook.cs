@@ -18,6 +18,10 @@ namespace ZenEditor.Prefab.Cook
             [MarshalAs(UnmanagedType.LPUTF8Str)] string inputJsonPath,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string outputPayloadPath);
 
+        // kernel32 の DLL 検索パス設定(P/Invoke)。**[DllImport] を外さないこと** — extern 宣言だけ残ると
+        // コンパイルは警告(CS0626)で通るが、呼んだ瞬間に実行時例外になり prefab cook が全滅する
+        // (cook-on-resolve が失敗 → RegisterAssetPath 未送信 → Prefab エディタのビューポートが空になる)。
+        [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool SetDllDirectory(string? path);
 
         /// <summary>DLL が見つかり、依存解決の検索パスを設定済みなら true。</summary>

@@ -52,7 +52,8 @@ namespace zen
 		{
 			return nullptr;
 		}
-		return _renderMeshes.ResolveSkinned(RenderAssetKey{ mesh.SourceGuid(), mesh.Generation() }, *data);
+		return _renderMeshes.ResolveSkinned(
+			RenderAssetKey{ mesh.SourceGuid(), mesh.Generation() }, *data, mesh.Lods());
 	}
 
 	uint32_t RenderResourceBridge::ResolveTexture(const ResTexture& texture)

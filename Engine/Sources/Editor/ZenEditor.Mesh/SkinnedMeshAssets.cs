@@ -33,10 +33,24 @@ namespace ZenEditor.Core.Assets
         [ZnProperty]
         public List<uint> ImportedMaterialSlotMap { get; set; } = new();
 
-        // 宣言的 bulk スロット(BulkNames "Geometry" で束縛)。
+        // 宣言的 bulk スロット(BulkNames "Geometry" で束縛)。LOD0(最詳細)。
         [Browsable(false)]
         [ZnProperty]
         public AssetBulkData? Geometry { get; set; }
+
+        // 離散 LOD チェーン(LOD1..。個数任意。Docs/Design/SkinnedMeshLod.md)。
+        // 可変個 bulk スロット: 要素ごとに "GeometryLods[NNN]"(0 詰め 3 桁)の bulk 行になり、
+        // ordinal 順で Geometry(LOD0)が常に行 0 = native cook の bulk[0] 読みと互換。
+        // 切替しきい値は cook が自動算出(将来ここに上書きを足す)。
+        [Browsable(false)]
+        [ZnProperty]
+        public List<AssetBulkData> GeometryLods { get; set; } = new();
+
+        /// <summary>LOD チェーン(LOD1..)の一括差し替え(null/空 = LOD なし)。</summary>
+        public void SetGeometryLods(IReadOnlyList<AssetBulkData>? lods)
+        {
+            GeometryLods = lods != null ? new List<AssetBulkData>(lods) : new List<AssetBulkData>();
+        }
     }
 
     /// <summary>

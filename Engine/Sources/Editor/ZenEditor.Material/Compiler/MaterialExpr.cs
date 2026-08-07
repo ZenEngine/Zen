@@ -123,12 +123,15 @@ namespace ZenEditor.Material.Compiler
     /// </summary>
     public sealed class TextureSampleExpr : MaterialExpr
     {
-        public TextureSampleExpr(Guid id, string name, AssetId texture, MaterialExpr uv)
+        public TextureSampleExpr(
+            Guid id, string name, AssetId texture, MaterialExpr uv,
+            Model.Nodes.TextureSamplerOverride samplerOverride = Model.Nodes.TextureSamplerOverride.Inherit)
         {
             Id = id;
             Name = name;
             Texture = texture;
             Uv = uv;
+            SamplerOverride = samplerOverride;
             Type = MaterialValueType.Float4;
         }
 
@@ -143,6 +146,12 @@ namespace ZenEditor.Material.Compiler
 
         /// <summary>サンプルする UV(未接続なら <see cref="TexCoordExpr"/>)。</summary>
         public MaterialExpr Uv { get; }
+
+        /// <summary>
+        /// per-sample のサンプラ override(データ側にだけ流れる = 生成ソース/SourceHash 不変)。
+        /// 同一 Guid の集約では**最初のノード勝ち**(<see cref="SlangMaterialCompiler"/>)。
+        /// </summary>
+        public Model.Nodes.TextureSamplerOverride SamplerOverride { get; }
     }
 
     /// <summary>成分抽出(<c>x.rgb</c> / <c>x.a</c> 等)。float4 → float3 は <c>float3(x)</c> では不正なのでスウィズルで出す。</summary>

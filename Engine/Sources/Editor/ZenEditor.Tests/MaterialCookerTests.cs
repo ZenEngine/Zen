@@ -62,7 +62,11 @@ namespace ZenEditor.Tests
             // グラフ: TextureSample → BaseColor。テクスチャはブロック内 uint(bindless SRV 欄)になる。
             var texId = new AssetId(0x1122334455667788UL, 0x99AABBCCDDEEFF00UL);
             var graph = new MaterialGraph();
-            var sample = new TextureSampleNode { Texture = (AssetId<Texture2DAsset>)texId };
+            var sample = new TextureSampleNode
+            {
+                Texture = (AssetId<Texture2DAsset>)texId,
+                SamplerOverride = TextureSamplerOverride.Clamp,
+            };
             graph.Add(sample);
             graph.Connect(sample.Outputs[1], graph.Output.BaseColor); // [1] = RGB(Float3)
 
@@ -72,6 +76,8 @@ namespace ZenEditor.Tests
             Assert.Equal(0u, cooked.Textures[0].Offset); // パラメータ無し → 先頭
             Assert.Equal(texId.Low, cooked.Textures[0].GuidLow);
             Assert.Equal(texId.High, cooked.Textures[0].GuidHigh);
+            // per-sample override(2=Clamp)が product のテクスチャ表へ載る(実効解決はランタイム bind 時)。
+            Assert.Equal((byte)TextureSamplerOverride.Clamp, cooked.Textures[0].AddressOverride);
 
             // ブロックのテクスチャ欄は invalid(0xFFFFFFFF)で焼かれる(解決はランタイム PostLoad)。
             byte[] paramBlock = ReadBulk(header, (int)cooked.ParamBlockChunk);
@@ -192,6 +198,7 @@ namespace ZenEditor.Tests
             public uint Offset;
             public ulong GuidLow;
             public ulong GuidHigh;
+            public byte AddressOverride;
         }
 
         private ParsedMaterial CookGraph(MaterialGraph graph, out AssetFileHeader header)
@@ -215,7 +222,7 @@ namespace ZenEditor.Tests
         /// payload は product blob('ZPRB'。AssetSystemV2 §5)。テストは C++ MaterialProduct のレイアウト
         /// (root 52B: sourceHash@0 / chunks@8,12,16 / textures span@20 / parameters span@28 /
         /// blendMode@36 / opacityMaskClipValue@40 / shadowShaderChunk@44 / shadowDistanceShaderChunk@48、
-        /// テクスチャ要素 48B: offset@0 / texture guid@8 / parameterId@24 / name@40)を
+        /// テクスチャ要素 56B: offset@0 / texture guid@8 / parameterId@24 / name@40 / addressOverride@48)を
         /// 直読みで検証する — レイアウトの契約自体は MaterialProductGoldenTests(golden fixture)が守る。
         /// </summary>
         private static ParsedMaterial ParseProductBlob(byte[] payload)
@@ -243,12 +250,13 @@ namespace ZenEditor.Tests
             uint texCount = BitConverter.ToUInt32(payload, root + 24);
             for (uint i = 0; i < texCount; ++i)
             {
-                int element = (int)(texOffset + i * 48);
+                int element = (int)(texOffset + i * 56);
                 cooked.Textures.Add(new ParsedTexture
                 {
                     Offset = BitConverter.ToUInt32(payload, element),
                     GuidLow = BitConverter.ToUInt64(payload, element + 8),
                     GuidHigh = BitConverter.ToUInt64(payload, element + 16),
+                    AddressOverride = payload[element + 48],
                 });
             }
             return cooked;

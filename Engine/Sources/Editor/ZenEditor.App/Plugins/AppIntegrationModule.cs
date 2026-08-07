@@ -26,6 +26,7 @@ namespace ZenEditor.App.Plugins
             services.AddSingleton<IModuleContribution, ViewportContribution>();
             services.AddSingleton<IModuleContribution, AssetEditorsContribution>();
             services.AddSingleton<IModuleContribution, MeshPreviewMenuContribution>(); // メッシュプレビューのメニューバー
+            services.AddSingleton<IModuleContribution, TextureEditorMenuContribution>(); // テクスチャエディタのメニューバー
             services.AddSingleton<IModuleContribution, ThumbnailGenerationContribution>(); // ランタイム描画サムネ生成
 
             // --- ランタイム⇔エディタ 同期グルー(単一機能に属さない) ---

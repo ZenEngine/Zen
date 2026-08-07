@@ -9,7 +9,7 @@ namespace zen
 	bool WriteTextureProduct(
 		const char8_t* path, const Guid& assetGuid,
 		uint32_t width, uint32_t height, uint32_t mipCount, TextureProductFormat format, bool srgb,
-		Span<const std::byte> pixels)
+		uint8_t addressMode, Span<const std::byte> pixels)
 	{
 		// meta payload = product blob('ZPRB' + TextureProduct。AssetSystemV2 §5)。ピクセル本体は bulk。
 		const std::vector<std::byte> payload{ BuildFlatProductBlob<TextureProduct>(
@@ -21,6 +21,7 @@ namespace zen
 				product.format = static_cast<uint32_t>(format);
 				product.srgb = srgb;
 				product.pixelChunk = 0;
+				product.addressMode = addressMode;
 			}) };
 
 		const Span<const std::byte> bulks[1]{ pixels };

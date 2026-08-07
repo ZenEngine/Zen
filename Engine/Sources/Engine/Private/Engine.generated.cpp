@@ -36,12 +36,13 @@ static_assert(offsetof(::zen::MaterialProductParameter, name) == 16, "product la
 static_assert(offsetof(::zen::MaterialProductParameter, offsetInBlock) == 24, "product layout drift: MaterialProductParameter.offsetInBlock");
 static_assert(offsetof(::zen::MaterialProductParameter, componentCount) == 28, "product layout drift: MaterialProductParameter.componentCount");
 
-static_assert(sizeof(::zen::MaterialProductTexture) == 48, "product layout drift: MaterialProductTexture");
+static_assert(sizeof(::zen::MaterialProductTexture) == 56, "product layout drift: MaterialProductTexture");
 static_assert(alignof(::zen::MaterialProductTexture) == 8, "product layout drift: MaterialProductTexture");
 static_assert(offsetof(::zen::MaterialProductTexture, offsetInBlock) == 0, "product layout drift: MaterialProductTexture.offsetInBlock");
 static_assert(offsetof(::zen::MaterialProductTexture, texture) == 8, "product layout drift: MaterialProductTexture.texture");
 static_assert(offsetof(::zen::MaterialProductTexture, parameterId) == 24, "product layout drift: MaterialProductTexture.parameterId");
 static_assert(offsetof(::zen::MaterialProductTexture, name) == 40, "product layout drift: MaterialProductTexture.name");
+static_assert(offsetof(::zen::MaterialProductTexture, addressOverride) == 48, "product layout drift: MaterialProductTexture.addressOverride");
 
 static_assert(sizeof(::zen::MaterialProduct) == 52, "product layout drift: MaterialProduct");
 static_assert(alignof(::zen::MaterialProduct) == 4, "product layout drift: MaterialProduct");

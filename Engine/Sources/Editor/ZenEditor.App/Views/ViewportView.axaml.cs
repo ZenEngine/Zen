@@ -6,6 +6,8 @@ using Avalonia.Markup.Xaml;
 using Avalonia.Media;
 using ZenEditor.App.ViewModels;
 using ZenEditor.Controls;
+using ZenEditor.Extensibility;
+using ZenEditor.UI;
 
 namespace ZenEditor.App.Views
 {
@@ -46,6 +48,26 @@ namespace ZenEditor.App.Views
                 Core.Services.AssetDragPayload.DragEnded -= OnAssetDragEnded;
                 CloseDropOverlay();
             };
+        }
+
+        /// <summary>
+        /// 「表示 ▾」ドロップダウンを開く直前に、チェック式 SearchPalette を組んで差し込む。
+        /// 項目リストは VM(<see cref="ViewportViewModel.BuildShowFlagItems"/>)側=ここは配線のみ。
+        /// 開くたびに組み直すのでチェック表示は常に最新(メニュー側での切替も反映)。
+        /// </summary>
+        private void OnShowFlyoutOpening(object? sender, System.EventArgs e)
+        {
+            if (DataContext is not ViewportViewModel vm || sender is not Flyout flyout)
+            {
+                return;
+            }
+            var palette = new SearchPalette(vm.BuildShowFlagItems(), new SearchPaletteOptions
+            {
+                // 項目が少ないうちは検索欄なし(20 超で自動表示。ContentBrowser Filter と同パターン)。
+                SearchThreshold = MenuSearch.DefaultThreshold,
+            });
+            palette.CloseRequested += flyout.Hide;
+            flyout.Content = palette;
         }
 
         // ===== ドラッグ中ドロップオーバーレイ(ネイティブ埋め込み窓の airspace 回避)=====

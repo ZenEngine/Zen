@@ -11,6 +11,13 @@ namespace zen
 	ResAnimClip::ResAnimClip(ResAnimClip&&) noexcept = default;
 	ResAnimClip& ResAnimClip::operator=(ResAnimClip&&) noexcept = default;
 
+	ResAnimClip ResAnimClip::FromClipData(AnimClipData clip)
+	{
+		ResAnimClip result{};
+		result._clip = std::make_unique<AnimClipData>(std::move(clip));
+		return result;
+	}
+
 	bool ResAnimClip::LoadProduct(ResourceLoadContext& ctx)
 	{
 		// AnimClipData は全要素を所有する変換結果なので blob は保持しない(借用で足りる)。

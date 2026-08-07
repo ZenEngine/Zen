@@ -19,12 +19,14 @@ namespace ZenEditor.PrefabEditor.Integration
         private readonly ZenEditor.RuntimePreview.AssetPreviewService? _preview;
         private readonly ZenEditor.Extensibility.IClipboardService? _clipboard;
         private readonly ZenEditor.Core.Services.ILogService? _log;
+        private readonly ZenEditor.Ipc.RuntimeChannel? _channel; // ビューポートツールバーの IPC 宛先
 
         public PrefabAssetEditorProvider(
             IAssetManager assets, EntityFactory entities, AssetReferencePropertyEditor assetEditor,
             ZenEditor.RuntimePreview.AssetPreviewService? preview = null,
             ZenEditor.Extensibility.IClipboardService? clipboard = null,
-            ZenEditor.Core.Services.ILogService? log = null)
+            ZenEditor.Core.Services.ILogService? log = null,
+            ZenEditor.Ipc.RuntimeChannel? channel = null)
         {
             _assets = assets;
             _entities = entities;
@@ -32,6 +34,7 @@ namespace ZenEditor.PrefabEditor.Integration
             _preview = preview;
             _clipboard = clipboard;
             _log = log;
+            _channel = channel;
         }
 
         public Type AssetType => typeof(Prefab.PrefabAsset);
@@ -48,7 +51,7 @@ namespace ZenEditor.PrefabEditor.Integration
             Window? owner =
                 (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
             PrefabEditorLauncher.OpenAsset(owner, request.VirtualPath, prefab, _entities, _assetEditor, _assets,
-                request.AssetId, _preview, _clipboard, _log);
+                request.AssetId, _preview, _clipboard, _log, _channel);
         }
     }
 }

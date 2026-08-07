@@ -83,6 +83,13 @@ public static class ScriptHost
     // 既定は play(スタンドアロン起動)。エディタは接続後 script.stop で edit mode に落とす。
     private static bool _playing = true;
 
+    // play セッション世代(play 開始のたびに増える)。ComponentLifetime が「自分の play がまだ
+    // 生きているか」を停止→再開の跨ぎ込みで判定するための番号。
+    private static int _playSession;
+
+    /// <summary>指定世代の play セッションが今も実行中か(ComponentLifetime.IsActive の裏)。</summary>
+    internal static bool IsPlaySessionActive(int session) => _playing && session == _playSession;
+
     // per-script の Tracy/PIX ゾーンを張るか(C++ 側のコンパイル時定数。Boot で 1 回取得)。
     // false のとき境界呼び出し自体を省く=プロファイラ無効ビルドのコストゼロ。
     private static bool _profileZones;
@@ -130,6 +137,8 @@ public static class ScriptHost
             table->GetAssemblyGeneration = &GetAssemblyGenerationExport;
             table->FixedStep = &FixedStepExport;
             table->SetFixedStepDriven = &SetFixedStepDrivenExport;
+            table->LaunchDebugger = &LaunchDebuggerExport;
+            table->WaitForDebugger = &WaitForDebuggerExport;
 
             _profileZones = Native.Api.IsProfilerActive != null && Native.Api.IsProfilerActive() != 0;
             ZnTaskScheduler.ProfileZones = _profileZones;
@@ -271,6 +280,43 @@ public static class ScriptHost
         }
     }
 
+    // OnSimulate を override している型か(型ごとに 1 回だけ reflection で判定してキャッシュ。
+    // 生成 descriptor へ焼く移行はここが単一の判定点=差し替えは 1 箇所)。
+    private static readonly Dictionary<Type, bool> _hasSimulateCache = new();
+
+    private static bool HasSimulate(Component instance)
+    {
+        Type type = instance.GetType();
+        if (!_hasSimulateCache.TryGetValue(type, out bool has))
+        {
+            has = type.GetMethod(nameof(Component.OnSimulate))?.DeclaringType != typeof(Component);
+            _hasSimulateCache[type] = has;
+        }
+        return has;
+    }
+
+    /// <summary>
+    /// play スコープの async ライフサイクル(OnSimulate)を起動する。呼び出し元が ambient owner
+    /// (ZnTaskScheduler.CurrentOwner = record)を設定済みであること — body 内の await はその owner を
+    /// 継承し、detach の CancelOwner / play 停止の CancelAll で自動キャンセルされる。
+    /// </summary>
+    private static void StartSimulate(ScriptRecord record, Component instance)
+    {
+        if (!HasSimulate(instance))
+        {
+            return; // override しない型は起動コストもゼロ
+        }
+        try
+        {
+            _ = instance.OnSimulate(new ComponentLifetime(instance, _playSession));
+        }
+        catch (Exception e)
+        {
+            // 最初の await より前の同期区間で投げた場合はここへ来る(以降は ZnTask 側の失敗経路)。
+            Native.LogError($"OnSimulate threw ({record.TypeName}): {e}");
+        }
+    }
+
     [UnmanagedCallersOnly]
     private static void SetPlayModeExport(int playing)
     {
@@ -283,7 +329,12 @@ public static class ScriptHost
             }
             _playing = play;
             _fixedAccumulator = 0.0f;
-            // 遷移通知: play 開始=OnEnable、停止=OnDisable(インスタンスは生きたまま=Inspector は動き続ける)。
+            if (play)
+            {
+                _playSession++; // 新しい play セッション(前セッションの ComponentLifetime は失効)
+            }
+            // 遷移通知: play 開始=OnEnable+OnSimulate 起動、停止=OnDisable(インスタンスは生きたまま
+            // =Inspector は動き続ける)。
             foreach (ScriptRecord record in SnapshotRecords())
             {
                 if (record.Instance == null)
@@ -294,7 +345,15 @@ public static class ScriptHost
                 {
                     ZnTaskScheduler.CurrentOwner = record;
                     ZnTaskScheduler.CurrentOwnerName = record.TypeName;
-                    if (play) { record.Instance.OnEnable(); } else { record.Instance.OnDisable(); }
+                    if (play)
+                    {
+                        record.Instance.OnEnable();
+                        StartSimulate(record, record.Instance);
+                    }
+                    else
+                    {
+                        record.Instance.OnDisable();
+                    }
                 }
                 catch (Exception e)
                 {
@@ -473,6 +532,57 @@ public static class ScriptHost
     /// <summary>ゲームアセンブリのロード成功回数(0 = 未ロード)。リロードが実際に起きたかの観測点。</summary>
     [UnmanagedCallersOnly]
     private static int GetAssemblyGenerationExport() => _assemblyGeneration;
+
+    [UnmanagedCallersOnly]
+    private static void LaunchDebuggerExport()
+    {
+        try
+        {
+            if (Debugger.IsAttached)
+            {
+                Native.LogInfo("managed デバッガは attach 済みです");
+                return;
+            }
+            Native.LogInfo($"managed デバッガの attach を要求します(PID {Environment.ProcessId}。VS の JIT ダイアログが開きます)…");
+            if (Debugger.Launch())
+            {
+                Native.LogInfo("managed デバッガが attach されました");
+            }
+            else
+            {
+                Native.LogWarning("デバッガの起動が拒否されました(VS からプロセスに手動アタッチ → .NET Core でも可)");
+            }
+        }
+        catch (Exception e)
+        {
+            Native.LogError($"Debugger launch failed: {e.Message}");
+        }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void WaitForDebuggerExport(int timeoutSeconds)
+    {
+        try
+        {
+            if (Debugger.IsAttached)
+            {
+                return;
+            }
+            Native.LogInfo($"managed デバッガの attach を待機します(PID {Environment.ProcessId}、最大 {timeoutSeconds} 秒)…");
+            var elapsed = Stopwatch.StartNew();
+            while (!Debugger.IsAttached && elapsed.Elapsed.TotalSeconds < timeoutSeconds)
+            {
+                Thread.Sleep(100);
+            }
+            Native.LogInfo(Debugger.IsAttached
+                ? "managed デバッガが attach されました(起動を続行します)"
+                : "attach されないまま待機時間を過ぎたので続行します");
+        }
+        catch (Exception e)
+        {
+            Native.LogError($"Debugger wait failed: {e.Message}");
+        }
+    }
 
     [UnmanagedCallersOnly]
     private static unsafe int LoadGameAssemblyExport(byte* path)
@@ -689,6 +799,10 @@ public static class ScriptHost
             foreach (ComponentUpdate update in descriptor.Updates)
             {
                 _tickLists[(int)update.Phase].Add(new TickEntry { Record = record, Invoke = update.Invoke });
+            }
+            if (_playing)
+            {
+                StartSimulate(record, instance); // play 中の後付け attach は即シミュレーション開始
             }
         }
         catch (Exception e)
@@ -1162,6 +1276,7 @@ public static class ScriptHost
         }
 
         // 1) 候補 ALC へロード + 型登録まで検証(現用には触らない)。
+        long startTicks = Stopwatch.GetTimestamp();
         PreparedAssembly? prepared = PrepareGameAssembly();
         if (prepared == null)
         {
@@ -1170,12 +1285,18 @@ public static class ScriptHost
                 : "ゲームアセンブリのロードに失敗しました");
             return;
         }
+        long preparedTicks = Stopwatch.GetTimestamp();
 
         // 2) 検証が通ったのでフレーム境界(Update 冒頭)で交換する。
         CommitPreparedAssembly(prepared);
         if (reload)
         {
-            Native.LogInfo("スクリプトのホットリロードが完了しました");
+            // 内訳ログ: 遅くなったとき「検証(ロード+型登録)か差し替え(detach/再生成)か」を切り分ける窓。
+            double toMs = 1000.0 / Stopwatch.Frequency;
+            double prepareMs = (preparedTicks - startTicks) * toMs;
+            double commitMs = (Stopwatch.GetTimestamp() - preparedTicks) * toMs;
+            Native.LogInfo(
+                $"スクリプトのホットリロードが完了しました(検証 {prepareMs:F1} ms + 差し替え {commitMs:F1} ms)");
         }
     }
 
@@ -1193,6 +1314,9 @@ public static class ScriptHost
         {
             return;
         }
+        // Type をキーに持つキャッシュは旧アセンブリの型を根で掴む=collectible ALC の回収を阻む。
+        // unload 前に必ず空にする(組み込み型ぶんは次の参照で安価に再判定される)。
+        _hasSimulateCache.Clear();
         // 直前の確認がまだ終わっていないなら、ここで決着を付けてから引き継ぐ。黙って捨てると
         // 「短い間隔で 2 回リロード」「リロード直後に shutdown」でリークを取りこぼす。
         if (_pendingUnloadCheck != null)

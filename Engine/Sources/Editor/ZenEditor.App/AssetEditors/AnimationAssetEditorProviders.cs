@@ -1,0 +1,57 @@
+using System;
+using System.Threading.Tasks;
+using ZenEditor.RuntimePreview;
+using ZenEditor.Extensibility;
+using ZenEditor.Core.Assets;
+
+namespace ZenEditor.App.AssetEditors
+{
+    /// <summary>
+    /// Skeleton のダブルクリック → アニメプレビュータブ(bind pose のボーン表示+joint 階層)。
+    /// 型 ID('SKEL')で合成ルートがアニメプレビューシェルへ、ランタイムがボーン表示経路へ振り分ける。
+    /// </summary>
+    public sealed class SkeletonAssetEditorProvider : IAssetEditorProvider
+    {
+        private static readonly uint SkeletonAssetTypeId = AssetTypeKey.Of(typeof(SkeletonAsset));
+
+        private readonly AssetPreviewService _preview;
+
+        public SkeletonAssetEditorProvider(AssetPreviewService preview)
+        {
+            _preview = preview;
+        }
+
+        public Type AssetType => typeof(SkeletonAsset);
+
+        public Task OpenAsync(AssetEditorRequest request)
+        {
+            _preview.Open(request.AssetId, SkeletonAssetTypeId);
+            return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>
+    /// AnimClip のダブルクリック → アニメプレビュータブ(ボーン再生+タイムライン)。
+    /// 表示骨格は VM が ImportGroupIndex(同一 FBX 由来の既定 Skeleton)で解決して
+    /// SetAnimPreviewContext で送る — product は skeleton 参照を持たない(pathHash 疎結合)。
+    /// </summary>
+    public sealed class AnimClipAssetEditorProvider : IAssetEditorProvider
+    {
+        private static readonly uint AnimClipAssetTypeId = AssetTypeKey.Of(typeof(AnimClipAsset));
+
+        private readonly AssetPreviewService _preview;
+
+        public AnimClipAssetEditorProvider(AssetPreviewService preview)
+        {
+            _preview = preview;
+        }
+
+        public Type AssetType => typeof(AnimClipAsset);
+
+        public Task OpenAsync(AssetEditorRequest request)
+        {
+            _preview.Open(request.AssetId, AnimClipAssetTypeId);
+            return Task.CompletedTask;
+        }
+    }
+}

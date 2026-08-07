@@ -126,7 +126,8 @@ namespace ZenEditor.Tests
         {
             var parentTexture = new AssetId(0x1111111111111111UL, 0x2222222222222222UL);
             var overrideTexture = new AssetId(0x3333333333333333UL, 0x4444444444444444UL);
-            AssetId parentId = WriteParent(roughness: 0.25f, tint: 0.5f, texture: parentTexture);
+            AssetId parentId = WriteParent(roughness: 0.25f, tint: 0.5f, texture: parentTexture,
+                samplerOverride: TextureSamplerOverride.Mirror);
 
             var instance = new MaterialInstanceAsset { Parent = parentId };
             instance.TextureOverrides.Add(new MaterialTextureOverride
@@ -140,6 +141,8 @@ namespace ZenEditor.Tests
 
             // 参照先が差し替わり、ImportMap も差し替え後を指す(ランタイムの自動ロード対象)。
             Assert.Equal(overrideTexture.Low, Assert.Single(product.Textures).GuidLow);
+            // サンプラ override は親の値をそのまま引き継ぐ(インスタンスは Guid 差し替えのみ)。3=Mirror。
+            Assert.Equal((byte)TextureSamplerOverride.Mirror, Assert.Single(product.Textures).AddressOverride);
             Assert.Contains(header.Imports, i => i.Id == overrideTexture);
             Assert.DoesNotContain(header.Imports, i => i.Id == parentTexture);
         }
@@ -366,7 +369,8 @@ namespace ZenEditor.Tests
 
         private AssetId WriteParent(
             float roughness, float tint, string roughnessName = "Roughness", AssetId? texture = null,
-            ZenEditor.Mathematics.LinearColor? vector = null)
+            ZenEditor.Mathematics.LinearColor? vector = null,
+            TextureSamplerOverride samplerOverride = TextureSamplerOverride.Inherit)
         {
             var graph = new MaterialGraph();
             var rough = new ScalarParameterNode
@@ -389,6 +393,7 @@ namespace ZenEditor.Tests
                     ParameterId = _textureId,
                     ParameterName = "Albedo",
                     Texture = (AssetId<Texture2DAsset>)textureId,
+                    SamplerOverride = samplerOverride,
                 };
                 graph.Add(sample);
                 graph.Connect(sample.Outputs.Single(o => o.Name == "RGB"), graph.Output.BaseColor);
@@ -442,7 +447,8 @@ namespace ZenEditor.Tests
             return result;
         }
 
-        // product blob 直読み(root 36B / parameters 要素 32B / textures 要素 48B)。
+        // product blob 直読み(root 36B / parameters 要素 32B / textures 要素 56B =
+        // 48B + addressOverride u8 @48 + 7B パディング。ZPRB は C++ POD レイアウトそのまま)。
         private sealed class Product
         {
             public string SourceHash = string.Empty;
@@ -463,6 +469,7 @@ namespace ZenEditor.Tests
         {
             public ulong GuidLow;
             public ulong GuidHigh;
+            public byte AddressOverride;
         }
 
         private static Product ReadProduct(string path, out AssetFileHeader header)
@@ -485,11 +492,12 @@ namespace ZenEditor.Tests
             uint texCount = BitConverter.ToUInt32(payload, root + 24);
             for (uint i = 0; i < texCount; ++i)
             {
-                int element = (int)(texOffset + i * 48);
+                int element = (int)(texOffset + i * 56);
                 product.Textures.Add(new TextureEntry
                 {
                     GuidLow = BitConverter.ToUInt64(payload, element + 8),
                     GuidHigh = BitConverter.ToUInt64(payload, element + 16),
+                    AddressOverride = payload[element + 48],
                 });
             }
 

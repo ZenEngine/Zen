@@ -12,9 +12,23 @@ namespace zen
 	ResSkinnedMesh::ResSkinnedMesh(ResSkinnedMesh&&) noexcept = default;
 	ResSkinnedMesh& ResSkinnedMesh::operator=(ResSkinnedMesh&&) noexcept = default;
 
+	ResSkinnedMesh ResSkinnedMesh::FromSkeletonBinding(const Guid& skeletonGuid)
+	{
+		ResSkinnedMesh result{};
+		result._skeletonGuid = skeletonGuid;
+		return result;
+	}
+
 	const SkinnedRenderMeshView* ResSkinnedMesh::MeshData() const noexcept
 	{
 		return _mesh ? &_mesh->view : nullptr;
+	}
+
+	Span<const LoadedSkinnedMeshLod> ResSkinnedMesh::Lods() const noexcept
+	{
+		return _mesh
+			? Span<const LoadedSkinnedMeshLod>{ _mesh->lods.data(), _mesh->lods.size() }
+			: Span<const LoadedSkinnedMeshLod>{};
 	}
 
 	bool ResSkinnedMesh::LoadProduct(ResourceLoadContext& ctx)

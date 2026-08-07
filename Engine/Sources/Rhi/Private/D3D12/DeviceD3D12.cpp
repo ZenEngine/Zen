@@ -12,6 +12,7 @@
 #include <dxgi1_6.h>
 #include <algorithm>
 #include <cstdio>
+#include <vector>
 
 #if defined(USE_PIX)
 #include <pix3.h>
@@ -159,8 +160,29 @@ namespace zen::rhi
 			}
 		}
 
-		[[nodiscard]] D3D12_STATIC_SAMPLER_DESC MakeStaticSampler(uint32_t shaderRegister, D3D12_FILTER filter, D3D12_TEXTURE_ADDRESS_MODE addressMode)
+		[[nodiscard]] D3D12_STATIC_SAMPLER_DESC MakeStaticSampler(const StaticSamplerDesc& desc)
 		{
+			D3D12_FILTER filter{};
+			switch (desc.filter)
+			{
+			case StaticSamplerFilter::Point:            filter = D3D12_FILTER_MIN_MAG_MIP_POINT; break;
+			case StaticSamplerFilter::Aniso:            filter = D3D12_FILTER_ANISOTROPIC; break;
+			case StaticSamplerFilter::ComparisonLinear: filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT; break;
+			case StaticSamplerFilter::Linear:
+			default:                                    filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR; break;
+			}
+
+			D3D12_TEXTURE_ADDRESS_MODE addressMode{};
+			switch (desc.address)
+			{
+			case StaticSamplerAddress::Wrap:        addressMode = D3D12_TEXTURE_ADDRESS_MODE_WRAP; break;
+			case StaticSamplerAddress::Mirror:      addressMode = D3D12_TEXTURE_ADDRESS_MODE_MIRROR; break;
+			case StaticSamplerAddress::BorderWhite: addressMode = D3D12_TEXTURE_ADDRESS_MODE_BORDER; break;
+			case StaticSamplerAddress::Clamp:
+			default:                                addressMode = D3D12_TEXTURE_ADDRESS_MODE_CLAMP; break;
+			}
+
+			const bool isComparison{ desc.filter == StaticSamplerFilter::ComparisonLinear };
 			return D3D12_STATIC_SAMPLER_DESC
 			{
 				.Filter = filter,
@@ -168,12 +190,13 @@ namespace zen::rhi
 				.AddressV = addressMode,
 				.AddressW = addressMode,
 				.MipLODBias = 0.0f,
-				.MaxAnisotropy = (filter == D3D12_FILTER_ANISOTROPIC) ? 16u : 1u,
-				.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
-				.BorderColor = D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK,
+				.MaxAnisotropy = (desc.filter == StaticSamplerFilter::Aniso) ? 16u : 1u,
+				.ComparisonFunc = isComparison ? D3D12_COMPARISON_FUNC_LESS_EQUAL : D3D12_COMPARISON_FUNC_NEVER,
+				.BorderColor = (desc.address == StaticSamplerAddress::BorderWhite)
+					? D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE : D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK,
 				.MinLOD = 0.0f,
 				.MaxLOD = D3D12_FLOAT32_MAX,
-				.ShaderRegister = shaderRegister,
+				.ShaderRegister = desc.shaderRegister,
 				.RegisterSpace = 0,
 				.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL
 			};
@@ -423,7 +446,7 @@ namespace zen::rhi
 		_rtvAllocator.Init(_device.Get());
 		_dsvAllocator.Init(_device.Get());
 
-		if (const ResultCode result{ CreateGlobalRootSignature() }; result != ResultCode::Success)
+		if (const ResultCode result{ CreateGlobalRootSignature(desc.rootSignature) }; result != ResultCode::Success)
 		{
 			return result;
 		}
@@ -507,70 +530,50 @@ namespace zen::rhi
 		return ResultCode::Success;
 	}
 
-	ResultCode DeviceD3D12::CreateGlobalRootSignature()
+	ResultCode DeviceD3D12::CreateGlobalRootSignature(const GlobalRootSignatureDesc& desc)
 	{
 		// グローバルルートシグネチャ。全PSO共通でこれ1つしか存在しない。
-		// 更新頻度の階層(ZnRenderCore/ShaderConstantSlot.h と対応):
-		// [0] ルート定数 32 DWORD (b0) : per-draw/dispatch 専用
-		// [1] ルートCBV (b1) : per-view 定数(SetViewConstants)
-		// [2] ルートCBV (b2) : per-pass 定数(SetPassConstants)
+		// レイアウトは固定形(構成値はレンダラが注入。正典=ZnRenderCore/ShaderConstantSlot.h):
+		// [0]    ルート定数 × pushConstantDwords (b0) : per-draw/dispatch 専用
+		// [1..N] ルートCBV × rootCbvCount (b1..bN)  : SetRootConstantBuffer(slot)
 		// SRV/UAVはResourceDescriptorHeapで直接インデックスするため、ディスクリプタテーブルは存在しない。
-		D3D12_ROOT_PARAMETER1 rootParams[3]{};
-		rootParams[0] = D3D12_ROOT_PARAMETER1
+		ZEN_EXPECTS(desc.pushConstantDwords > 0);
+		ZEN_EXPECTS(desc.pushConstantDwords + desc.rootCbvCount * 2 <= MaxRootSignatureDwords);
+
+		std::vector<D3D12_ROOT_PARAMETER1> rootParams{};
+		rootParams.reserve(1 + desc.rootCbvCount);
+		rootParams.push_back(D3D12_ROOT_PARAMETER1
 		{
 			.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
-			.Constants = {.ShaderRegister = 0, .RegisterSpace = 0, .Num32BitValues = MaxPushConstantDwords },
+			.Constants = {.ShaderRegister = 0, .RegisterSpace = 0, .Num32BitValues = desc.pushConstantDwords },
 			.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL
-		};
-		rootParams[1] = D3D12_ROOT_PARAMETER1
+		});
+		for (uint32_t i{ 0 }; i < desc.rootCbvCount; ++i)
 		{
-			.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV,
-			.Descriptor = {.ShaderRegister = 1, .RegisterSpace = 0, .Flags = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE },
-			.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL
-		};
-		rootParams[2] = D3D12_ROOT_PARAMETER1
-		{
-			.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV,
-			.Descriptor = {.ShaderRegister = 2, .RegisterSpace = 0, .Flags = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE },
-			.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL
-		};
+			rootParams.push_back(D3D12_ROOT_PARAMETER1
+			{
+				.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV,
+				.Descriptor = {.ShaderRegister = 1 + i, .RegisterSpace = 0, .Flags = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE },
+				.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL
+			});
+		}
 
-		const D3D12_STATIC_SAMPLER_DESC staticSamplers[]
+		std::vector<D3D12_STATIC_SAMPLER_DESC> staticSamplers{};
+		staticSamplers.reserve(desc.staticSamplers.size());
+		for (const StaticSamplerDesc& sampler : desc.staticSamplers)
 		{
-			MakeStaticSampler(0, D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_CLAMP),  // PointClamp
-			MakeStaticSampler(1, D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_WRAP),   // PointWrap
-			MakeStaticSampler(2, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_CLAMP), // LinearClamp
-			MakeStaticSampler(3, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_WRAP),  // LinearWrap
-			MakeStaticSampler(4, D3D12_FILTER_ANISOTROPIC, D3D12_TEXTURE_ADDRESS_MODE_CLAMP),        // AnisoClamp
-			MakeStaticSampler(5, D3D12_FILTER_ANISOTROPIC, D3D12_TEXTURE_ADDRESS_MODE_WRAP),         // AnisoWrap
-			// ShadowCmp(s6): シャドウマップの PCF 用比較サンプラ。標準 Z(近=0)なので LessEqual、
-			// マップ外は白(=遮蔽なし)にフォールバックする border。
-			D3D12_STATIC_SAMPLER_DESC{
-				.Filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT,
-				.AddressU = D3D12_TEXTURE_ADDRESS_MODE_BORDER,
-				.AddressV = D3D12_TEXTURE_ADDRESS_MODE_BORDER,
-				.AddressW = D3D12_TEXTURE_ADDRESS_MODE_BORDER,
-				.MipLODBias = 0.0f,
-				.MaxAnisotropy = 1u,
-				.ComparisonFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL,
-				.BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE,
-				.MinLOD = 0.0f,
-				.MaxLOD = D3D12_FLOAT32_MAX,
-				.ShaderRegister = 6,
-				.RegisterSpace = 0,
-				.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL },
-		};
-		static_assert(std::size(staticSamplers) == static_cast<size_t>(StaticSampler::Count));
+			staticSamplers.push_back(MakeStaticSampler(sampler));
+		}
 
 		const D3D12_VERSIONED_ROOT_SIGNATURE_DESC versionedDesc
 		{
 			.Version = D3D_ROOT_SIGNATURE_VERSION_1_1,
 			.Desc_1_1 =
 			{
-				.NumParameters = static_cast<UINT>(std::size(rootParams)),
-				.pParameters = rootParams,
-				.NumStaticSamplers = static_cast<UINT>(std::size(staticSamplers)),
-				.pStaticSamplers = staticSamplers,
+				.NumParameters = static_cast<UINT>(rootParams.size()),
+				.pParameters = rootParams.data(),
+				.NumStaticSamplers = static_cast<UINT>(staticSamplers.size()),
+				.pStaticSamplers = staticSamplers.data(),
 				.Flags = D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED
 					| D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED
 			}
@@ -588,6 +591,10 @@ namespace zen::rhi
 			return ResultCode::Failure;
 		}
 		d3d12::SetDebugObjectName(_globalRootSignature.Get(), u8"GlobalRootSignature");
+
+		// CommandContextの実行時検証用に構成値を保持する。
+		_pushConstantDwords = desc.pushConstantDwords;
+		_rootCbvCount = desc.rootCbvCount;
 
 		return ResultCode::Success;
 	}

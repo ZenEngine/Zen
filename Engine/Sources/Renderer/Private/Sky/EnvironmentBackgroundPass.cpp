@@ -30,6 +30,11 @@ namespace zen
 		desc.depthFormat = rhi::TextureFormat::Undefined;
 		desc.debugName = u8"EnvironmentBackgroundPipeline";
 		_pipeline = psoCache.GetOrCreate(desc);
+
+		// 無地グラデーション版(PS 差し替えのみ)。
+		desc.pixelShader = shaders.GetBytecode("Passes.EnvironmentBackground", "PsEnvironmentBackgroundGradient");
+		desc.debugName = u8"EnvironmentBackgroundGradientPipeline";
+		_gradientPipeline = psoCache.GetOrCreate(desc);
 	}
 
 	EnvironmentBackgroundPass::~EnvironmentBackgroundPass()
@@ -39,19 +44,34 @@ namespace zen
 	RGTextureHandle EnvironmentBackgroundPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColor,
 		RGTextureHandle sceneDepth, const uint32_t cubeSrv, RenderView& view)
 	{
+		return AddPassInternal(graph, sceneColor, sceneDepth, cubeSrv, view, _pipeline, u8"EnvironmentBackground");
+	}
+
+	RGTextureHandle EnvironmentBackgroundPass::AddGradientPass(RenderGraph& graph, RGTextureHandle sceneColor,
+		RGTextureHandle sceneDepth, RenderView& view)
+	{
+		// グラデーション PS はキューブを読まない(equirectSrvIndex は未使用のまま渡る)。
+		return AddPassInternal(graph, sceneColor, sceneDepth, rhi::InvalidBindlessIndex, view,
+			_gradientPipeline, u8"EnvironmentBackgroundGradient");
+	}
+
+	RGTextureHandle EnvironmentBackgroundPass::AddPassInternal(RenderGraph& graph, RGTextureHandle sceneColor,
+		RGTextureHandle sceneDepth, const uint32_t cubeSrv, RenderView& view, const rhi::PipelineHandle pipeline,
+		const char8_t* passName)
+	{
 		struct EnvBackgroundPassData
 		{
 			RGTextureSRV depth{};
 			RGTextureHandle output{};
 		};
 		const EnvBackgroundPassData& pass{ graph.AddRasterPass<EnvBackgroundPassData>(
-			u8"EnvironmentBackground",
+			passName,
 			[&](RasterPassBuilder& builder, EnvBackgroundPassData& passData)
 			{
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
 				passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
 			},
-			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstants(), cubeSrv](
+			[device = &_device, pipeline, viewConstantsVa = view.ViewConstants(), cubeSrv](
 				const RenderGraphRegistry& registry, const EnvBackgroundPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。EnvironmentBackground.slang の EnvironmentBackgroundPassConstants の生成ミラー。
@@ -60,7 +80,7 @@ namespace zen
 				constants.depthTextureIndex = registry.GetSrvIndex(passData.depth);
 				constants.intensity = 1.0f;
 				commandContext.SetPipeline(pipeline);
-				commandContext.SetViewConstants(viewConstantsVa); // b1: PerView(invViewProj/cameraWorldPos)
+				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: PerView(invViewProj/cameraWorldPos)
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形
 			}) };

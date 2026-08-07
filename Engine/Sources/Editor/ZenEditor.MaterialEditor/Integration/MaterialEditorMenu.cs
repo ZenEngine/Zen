@@ -25,6 +25,7 @@ namespace ZenEditor.MaterialEditor.Integration
         public const string AddMenuId = "MaterialEditor.MainMenu/Add";
 
         public const string CompileCommandId = "MaterialEditor.Compile";
+        public const string SaveCommandId = "MaterialEditor.Save";
         public const string CloseCommandId = "MaterialEditor.Close";
         public const string DeleteCommandId = "MaterialEditor.DeleteSelection";
 
@@ -41,6 +42,14 @@ namespace ZenEditor.MaterialEditor.Integration
                 Category = "Material",
                 CanExecute = ctx => Graph(ctx) != null,
                 Execute = ctx => Graph(ctx)?.CompileCommand.Execute(null),
+            });
+            commands.Register(new CommandDescriptor
+            {
+                Id = SaveCommandId,
+                Title = "Save",
+                Category = "Material",
+                CanExecute = ctx => Graph(ctx)?.AssetId.IsValid ?? false,
+                Execute = ctx => Graph(ctx)?.SaveCommand.Execute(null),
             });
             commands.Register(new CommandDescriptor
             {
@@ -79,6 +88,7 @@ namespace ZenEditor.MaterialEditor.Integration
                 .AddSubMenu("Add", AddMenuId, "Add");
 
             menus.Menu(FileMenuId).Label("File")
+                .Section("File").Add(SaveCommandId)
                 .Section("Build").Add(CompileCommandId)
                 .Section("Close").Add(CloseCommandId);
 

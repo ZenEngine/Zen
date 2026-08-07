@@ -23,10 +23,9 @@ namespace zen::rhi
 	//----------------------------------------------------------------------
 
 	inline constexpr uint32_t MaxColorAttachments = 8;
-	/** ルート定数の最大サイズ(DWORD単位)。全PSOで共通の固定値。
-	* 36 = MeshVelocity の push(gModel+gPrevModel+VB index 等 = 136B)が収まる最小 4 の倍数。
-	* ルートシグネチャ予算(64 DWORD)内: 36 + ルート CBV 2 本(2×2)= 40。 */
-	inline constexpr uint32_t MaxPushConstantDwords = 36;
+	/** ルートシグネチャ全体のハードウェア予算(DWORD単位、D3D12仕様)。
+	* 実際の push 定数予算(何DWORD使うか)はポリシーなので GlobalRootSignatureDesc で注入される。 */
+	inline constexpr uint32_t MaxRootSignatureDwords = 64;
 	/** CPUが先行できる最大フレーム数。トランジェントアロケータのリング数。 */
 	inline constexpr uint32_t MaxFramesInFlight = 3;
 
@@ -813,28 +812,57 @@ namespace zen::rhi
 		bool waitable{ true };
 	};
 
+	//----------------------------------------------------------------------
+	// グローバルルートシグネチャ記述
+	//----------------------------------------------------------------------
+
+	enum class StaticSamplerFilter : uint8_t
+	{
+		Point,
+		Linear,
+		Aniso,             // MaxAnisotropy = 16
+		ComparisonLinear,  // 比較サンプラ(LessEqual固定)。min/mag=Linear, mip=Point
+	};
+
+	enum class StaticSamplerAddress : uint8_t
+	{
+		Clamp,
+		Wrap,
+		Mirror,
+		BorderWhite,  // Border(不透明白)。範囲外を白にフォールバックさせる用途
+	};
+
+	/** ルートシグネチャに焼き込む静的サンプラー1本の記述。 */
+	struct StaticSamplerDesc final
+	{
+		uint32_t shaderRegister{ 0 };  // sN
+		StaticSamplerFilter filter{ StaticSamplerFilter::Linear };
+		StaticSamplerAddress address{ StaticSamplerAddress::Clamp };
+	};
+
+	/**
+	* グローバルルートシグネチャの構成。レイアウトは固定形:
+	*   [0]      : 32bit ルート定数 × pushConstantDwords(b0)
+	*   [1..N]   : ルート CBV × rootCbvCount(b1..bN)
+	* SRV/UAV はディスクリプタテーブルを持たず bindless ヒープ直インデックスのみ。
+	* 何を何DWORD/何本使うかはレンダラのポリシーであり、RHI は記述どおりに生成する機構に徹する。
+	* staticSamplers の参照先は CreateDevice 呼び出し中だけ生きていればよい。
+	*/
+	struct GlobalRootSignatureDesc final
+	{
+		uint32_t pushConstantDwords{ 0 };
+		uint32_t rootCbvCount{ 0 };
+		Span<const StaticSamplerDesc> staticSamplers{};
+	};
+
 	struct DeviceDesc final
 	{
 		ValidationLevel validationLevel{ ValidationLevel::Disabled };
 
 		/** GPUプロファイラのバックエンド。呼び出し側(EngineLoop)が起動引数から決めて渡す。 */
 		GpuProfilerBackend gpuProfilerBackend{ GpuProfilerBackend::None };
-	};
 
-	/**
-	* ルートシグネチャに焼き込まれている静的サンプラー。
-	* シェーダ側ではs0〜s5に対応する。
-	*/
-	enum class StaticSampler : uint8_t
-	{
-		PointClamp = 0,  // s0
-		PointWrap,       // s1
-		LinearClamp,     // s2
-		LinearWrap,      // s3
-		AnisoClamp,      // s4
-		AnisoWrap,       // s5
-		ShadowCmp,       // s6(比較サンプラ LessEqual・境界=白。シャドウマップの PCF 用)
-
-		Count
+		/** グローバルルートシグネチャの構成(必須)。正典はZnRenderCore/ShaderConstantSlot.h。 */
+		GlobalRootSignatureDesc rootSignature{};
 	};
 }

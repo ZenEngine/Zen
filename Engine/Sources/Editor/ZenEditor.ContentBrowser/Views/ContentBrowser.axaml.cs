@@ -3,7 +3,6 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Markup.Xaml;
 using ZenEditor.ContentBrowser.ViewModels;
-using ZenEditor.Extensibility;
 using ZenEditor.UI;
 
 namespace ZenEditor.ContentBrowser.Views
@@ -39,8 +38,7 @@ namespace ZenEditor.ContentBrowser.Views
                 .ToList();
             var palette = new SearchPalette(items, new SearchPaletteOptions
             {
-                // 型が増えて 20 超になったときだけ検索欄が出る(メニュー検索と同じ閾値)。
-                SearchThreshold = MenuSearch.DefaultThreshold,
+                // 検索欄は常時表示(項目が少なくても出す)。
                 FooterActions = new[]
                 {
                     new SearchPaletteAction

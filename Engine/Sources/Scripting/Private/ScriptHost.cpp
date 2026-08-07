@@ -13,6 +13,8 @@
 #include <ZnEngine/Assets/ResPrefab.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Components/ScriptComponent.h>
+#include <ZnEngine/Animation/WorldAnimationAttachment.h>
+#include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
 #include <ZnEngine/Entity/ComponentFieldAccess.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/PrefabInstantiator.h>
@@ -55,7 +57,7 @@ namespace zen
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
 		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 10 }; // v10: fixedStep/setFixedStepDriven(固定ステップ一本化)
+		constexpr int32_t kScriptInteropVersion{ 15 }; // v15: CharacterVirtual 操作(characterSetMoveVelocity/Jump/GroundState)
 
 		/**
 		* 毎フレーム managed へ一括で渡すフレーム文脈(時間+入力スナップショット)。C# 側 FrameContext と
@@ -72,8 +74,13 @@ namespace zen
 			float wheelDelta;      // このフレームの累積(update 後にリセット)
 			uint32_t mouseButtons; // bit = MouseButton の値
 			uint8_t keys[32];      // 256bit のキー押下状態
+			// アクション入力(InputSystem のスナップショット。未接続=count 0)。ポインタは
+			// update 呼び出しの間だけ有効(managed 側は BeginFrame でコピーする契約)。
+			int32_t actionCount;
+			uint32_t padding0;
+			const ScriptHost::ScriptActionState* actions;
 		};
-		static_assert(sizeof(ScriptFrameContext) == 64);
+		static_assert(sizeof(ScriptFrameContext) == 80);
 
 		struct ScriptNativeApi final
 		{
@@ -92,7 +99,7 @@ namespace zen
 			int32_t (*removeScriptComponent)(uint64_t entityId, const char* typeNameUtf8);
 			int32_t (*addComponentByTypeName)(uint64_t entityId, const char* typeNameUtf8); // native component(reflection 経由)
 			//--- アセット(AssetSystemV2 N3e。ResourceManager 未接続=ヘッドレスでは失敗/Unknown)---
-			void (*loadAsset)(uint64_t guidLow, uint64_t guidHigh);        // 非同期ロード依頼(冪等=Prefetch)
+			void (*loadAsset)(uint64_t guidLow, uint64_t guidHigh);        // 非同期ロード依頼(冪等=RequestRoots)
 			int32_t (*getAssetState)(uint64_t guidLow, uint64_t guidHigh); // ResourceState(C# ZAssetState と一致)
 			//--- コンポーネントフィールドアクセス(reflection 経由の型消去 get/set。C# 側は schema から生成した
 			//    型付きアクセサが呼ぶ。id は FNV-1a32=TypeInfo::GetTypeId()/HashReflectedName)---
@@ -116,6 +123,26 @@ namespace zen
 			void (*profileScriptEnd)();
 			//--- 統一 GetComponents(): エンティティの全コンポーネントの実型 TypeId を列挙(戻り値=実個数)---
 			int32_t (*getComponentTypeIds)(uint64_t entityId, uint32_t* outTypeIds, int32_t capacity);
+			//--- アニメーション再生(AnimationModel.md §2-3 Controller 契約。WorldAnimationAttachment へ委譲)---
+			// handle = 世代付き slot_map key の raw(0=無効)。コマンドはハンドル即返し・適用は Gather
+			// (PreRender)=§2-12 の位相どおり。clip は AssetId(guid)で渡し、解決/Prefetch は Gather 側。
+			uint64_t (*animPlay)(uint64_t entityId, uint64_t clipGuidLow, uint64_t clipGuidHigh,
+				int32_t loop, float rate, float fade, int32_t priority, float startTime);
+			void (*animStop)(uint64_t handleRaw, float fadeOutSeconds);
+			void (*animSetRate)(uint64_t handleRaw, float rate);
+			// 戻り値=playing。stale ハンドルは 0(out は既定値のまま触らない)。
+			int32_t (*animGetStatus)(uint64_t handleRaw, float* outTime, float* outRate, int32_t* outFading);
+			// ClipMarker イベントの pull(§3-6 Dispatcher)。直近評価(前フレーム PreRender)の
+			// AnimEventRecord を SoA で書き、実個数を返す(capacity 超過分は切り捨て)。stale=0。
+			// 消費は C# Update 位相=「評価→確定位相で配送」(ギズモ/物理書き戻しと同じ流儀)。
+			int32_t (*animPollEvents)(uint64_t handleRaw,
+				uint64_t* outMarkerHashes, float* outClipTimes, float* outWeights, int32_t capacity);
+			//--- キャラクター(CharacterVirtual。AnimationModel.md §2-7: C# が速度を駆動=物理権威)。
+			//    実体は WorldPhysicsAttachment の最小 API へ 1:1 委譲(移動モード/入力解釈は C# 責務=
+			//    境界は ZnPhysics/PhysicsCharacter.h。ここに新造 API は足さない)。未結線=0。 ---
+			int32_t (*characterSetMoveVelocity)(uint64_t entityId, float vx, float vy, float vz); // Y は無視・次の固定ステップから効く
+			int32_t (*characterJump)(uint64_t entityId, float jumpSpeed); // 接地時のみ次の固定ステップで消費
+			int32_t (*characterGetGroundState)(uint64_t entityId, int32_t* outState); // PhysicsGroundState の値
 		};
 
 		struct ScriptManagedApi final
@@ -146,6 +173,10 @@ namespace zen
 			// setFixedStepDriven(1) で managed 自前のアキュムレータを止める(刻みを 1 本にする)。
 			void (*fixedStep)(float deltaSeconds);
 			void (*setFixedStepDriven)(int32_t driven);
+			// デバッガ導線。launchDebugger=Debugger.Launch(VS の JIT ダイアログ=コンソール script.debugger)、
+			// waitForDebugger=起動直後の attach 待ち(--waitManagedDebugger。ゲームスレッドをブロック)。
+			void (*launchDebugger)();
+			void (*waitForDebugger)(int32_t timeoutSeconds);
 		};
 
 		using ScriptBootFn = int32_t (*)(const ScriptNativeApi* nativeApi, ScriptManagedApi* outManagedApi);
@@ -163,6 +194,10 @@ namespace zen
 		TickFunction updateTick{};
 		TickFunction lateUpdateTick{};
 		float totalSeconds{ 0.0f };
+		// アクション入力の供給元(SetActionSnapshotProvider 注入。null=アクション API 無し)。
+		ScriptHost::ScriptActionSnapshotFn actionSnapshotFn{ nullptr };
+		void* actionSnapshotUser{ nullptr };
+		ScriptHost::ScriptActionState actionBuffer[128]{};
 		HMODULE hostfxrModule{ nullptr };
 		hostfxr_handle hostContext{ nullptr };
 		hostfxr_close_fn hostfxrClose{ nullptr };
@@ -324,7 +359,7 @@ namespace zen
 				return;
 			}
 			const AssetId id{ Guid{ guidLow, guidHigh } };
-			impl->resources->Prefetch(Span<const AssetId>{ &id, 1 }); // 冪等(行ベース)。完了はポーリング観測
+			impl->resources->RequestRoots(Span<const AssetId>{ &id, 1 }); // C# の明示要求=ルート境界。冪等(行ベース)。完了はポーリング観測
 		}
 
 		int32_t NativeGetAssetState(uint64_t guidLow, uint64_t guidHigh)
@@ -592,6 +627,126 @@ namespace zen
 			return static_cast<uint64_t>(result.root);
 		}
 
+		//--- アニメーション再生(native api)。実体は active world の WorldAnimationAttachment ---
+
+		/** active world のアニメーションアスペクト(未添付=null。ヘッドレステストでは登録が無いことがある)。 */
+		[[nodiscard]] WorldAnimationAttachment* GetAnimationAttachment()
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			return impl != nullptr ? impl->activeWorld->Subsystems().Get<WorldAnimationAttachment>() : nullptr;
+		}
+
+		uint64_t NativeAnimPlay(uint64_t entityId, uint64_t clipGuidLow, uint64_t clipGuidHigh,
+			int32_t loop, float rate, float fade, int32_t priority, float startTime)
+		{
+			WorldAnimationAttachment* const animation{ GetAnimationAttachment() };
+			if (animation == nullptr)
+			{
+				return 0;
+			}
+			AnimPlayRequest request{};
+			request.clip = TResourcePtr<ResAnimClip>{ Guid{ clipGuidLow, clipGuidHigh } }; // 未解決参照(Gather が解決)
+			request.loop = loop != 0;
+			request.rate = rate;
+			request.fade = fade;
+			request.priority = priority;
+			request.startTime = startTime;
+			return static_cast<uint64_t>(animation->Play(EntityId{ entityId }, request).key);
+		}
+
+		void NativeAnimStop(uint64_t handleRaw, float fadeOutSeconds)
+		{
+			if (WorldAnimationAttachment* const animation{ GetAnimationAttachment() })
+			{
+				animation->Stop(AnimPlaybackHandle{ AnimPlaybackKey{ handleRaw } }, fadeOutSeconds);
+			}
+		}
+
+		void NativeAnimSetRate(uint64_t handleRaw, float rate)
+		{
+			if (WorldAnimationAttachment* const animation{ GetAnimationAttachment() })
+			{
+				animation->SetRate(AnimPlaybackHandle{ AnimPlaybackKey{ handleRaw } }, rate);
+			}
+		}
+
+		int32_t NativeAnimGetStatus(uint64_t handleRaw, float* outTime, float* outRate, int32_t* outFading)
+		{
+			WorldAnimationAttachment* const animation{ GetAnimationAttachment() };
+			if (animation == nullptr)
+			{
+				return 0;
+			}
+			const AnimPlaybackStatus status{ animation->GetStatus(AnimPlaybackHandle{ AnimPlaybackKey{ handleRaw } }) };
+			if (!status.playing)
+			{
+				return 0;
+			}
+			if (outTime != nullptr) { *outTime = status.time; }
+			if (outRate != nullptr) { *outRate = status.rate; }
+			if (outFading != nullptr) { *outFading = status.fading ? 1 : 0; }
+			return 1;
+		}
+
+		int32_t NativeAnimPollEvents(uint64_t handleRaw,
+			uint64_t* outMarkerHashes, float* outClipTimes, float* outWeights, int32_t capacity)
+		{
+			WorldAnimationAttachment* const animation{ GetAnimationAttachment() };
+			if (animation == nullptr || capacity <= 0
+				|| outMarkerHashes == nullptr || outClipTimes == nullptr || outWeights == nullptr)
+			{
+				return 0;
+			}
+			const Span<const AnimEventRecord> events{
+				animation->PollEvents(AnimPlaybackHandle{ AnimPlaybackKey{ handleRaw } }) };
+			const int32_t count{ static_cast<int32_t>(
+				events.size() < static_cast<size_t>(capacity) ? events.size() : static_cast<size_t>(capacity)) };
+			for (int32_t i = 0; i < count; ++i)
+			{
+				outMarkerHashes[i] = events[static_cast<size_t>(i)].markerHash;
+				outClipTimes[i] = events[static_cast<size_t>(i)].clipTime;
+				outWeights[i] = events[static_cast<size_t>(i)].weight;
+			}
+			return count;
+		}
+
+		//--- キャラクター(native api)。実体は active world の WorldPhysicsAttachment ---
+
+		/** active world の物理アスペクト(未添付=null。ヘッドレステストでは登録が無いことがある)。 */
+		[[nodiscard]] WorldPhysicsAttachment* GetPhysicsAttachment()
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			return impl != nullptr ? impl->activeWorld->Subsystems().Get<WorldPhysicsAttachment>() : nullptr;
+		}
+
+		int32_t NativeCharacterSetMoveVelocity(uint64_t entityId, float vx, float vy, float vz)
+		{
+			WorldPhysicsAttachment* const physics{ GetPhysicsAttachment() };
+			return physics != nullptr
+					&& physics->SetCharacterMoveVelocity(EntityId{ entityId }, Vector3f{ vx, vy, vz })
+				? 1
+				: 0;
+		}
+
+		int32_t NativeCharacterJump(uint64_t entityId, float jumpSpeed)
+		{
+			WorldPhysicsAttachment* const physics{ GetPhysicsAttachment() };
+			return physics != nullptr && physics->RequestCharacterJump(EntityId{ entityId }, jumpSpeed) ? 1 : 0;
+		}
+
+		int32_t NativeCharacterGetGroundState(uint64_t entityId, int32_t* outState)
+		{
+			WorldPhysicsAttachment* const physics{ GetPhysicsAttachment() };
+			PhysicsGroundState state{};
+			if (physics == nullptr || outState == nullptr
+				|| !physics->TryGetCharacterGroundState(EntityId{ entityId }, state))
+			{
+				return 0;
+			}
+			*outState = static_cast<int32_t>(state);
+			return 1;
+		}
+
 		//--- プロファイリング(native api)。ゾーンは begin/end 対(managed が RAII を跨げないため)---
 
 		int32_t NativeIsProfilerActive()
@@ -638,6 +793,19 @@ namespace zen
 			}
 		};
 
+		zen::ConsoleCommand g_cmdScriptDebugger{
+			u8"script.debugger",
+			u8"managed デバッガの attach を要求する(Visual Studio の JIT ダイアログ=Debugger.Launch)",
+			[](Span<const StringView>)
+			{
+				if (g_scriptHostImpl != nullptr && g_scriptHostImpl->running
+					&& g_scriptHostImpl->managed.launchDebugger != nullptr)
+				{
+					g_scriptHostImpl->managed.launchDebugger();
+				}
+			}
+		};
+
 		zen::ConsoleCommand g_cmdScriptTasks{
 			u8"script.tasks",
 			u8"未完了の ZnTask を一覧する(発行元スクリプト・待ち理由・経過フレーム)",
@@ -651,12 +819,22 @@ namespace zen
 			}
 		};
 
-		/** exe の場所から既定の managed ディレクトリ(<binaries>/managed)を解決する。 */
+		/**
+		* 既定の managed ディレクトリ解決。ZEN_MANAGED_DIR 環境変数があればそれを優先する
+		* (開発導線: 実行中プロセスが <binaries>/managed をロックしている間、別ディレクトリへ
+		* ビルドした ZenManaged を指す。ZEN_PIX_ATTACH と同じ env フック流儀)。
+		* 無ければ exe の場所から <binaries>/managed(構成非依存の managed 出力)。
+		*/
 		[[nodiscard]] std::filesystem::path DefaultManagedDirectory()
 		{
+			wchar_t envDir[MAX_PATH]{};
+			if (GetEnvironmentVariableW(L"ZEN_MANAGED_DIR", envDir, MAX_PATH) != 0)
+			{
+				return std::filesystem::path{ envDir };
+			}
 			wchar_t exePath[MAX_PATH]{};
 			GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-			// <binaries>/win64/<config>/Zen-*.exe → <binaries>/managed(構成非依存の managed 出力)
+			// <binaries>/win64/<config>/Zen-*.exe → <binaries>/managed
 			return std::filesystem::path{ exePath }.parent_path().parent_path().parent_path() / L"managed";
 		}
 
@@ -909,6 +1087,14 @@ namespace zen
 		_impl->nativeApi.profileScriptBegin = &NativeProfileScriptBegin;
 		_impl->nativeApi.profileScriptEnd = &NativeProfileScriptEnd;
 		_impl->nativeApi.getComponentTypeIds = &NativeGetComponentTypeIds;
+		_impl->nativeApi.animPlay = &NativeAnimPlay;
+		_impl->nativeApi.animStop = &NativeAnimStop;
+		_impl->nativeApi.animSetRate = &NativeAnimSetRate;
+		_impl->nativeApi.animGetStatus = &NativeAnimGetStatus;
+		_impl->nativeApi.animPollEvents = &NativeAnimPollEvents;
+		_impl->nativeApi.characterSetMoveVelocity = &NativeCharacterSetMoveVelocity;
+		_impl->nativeApi.characterJump = &NativeCharacterJump;
+		_impl->nativeApi.characterGetGroundState = &NativeCharacterGetGroundState;
 		g_scriptHostImpl = _impl.get();
 		g_scriptGameThread = std::this_thread::get_id(); // 以後の境界呼び出しはこのスレッド限定(契約)
 		if (boot(&_impl->nativeApi, &_impl->managed) != 1
@@ -933,6 +1119,13 @@ namespace zen
 			}
 		}
 
+		// ---- 起動シーケンス(OnAddedToWorld 等)へブレークを張るための attach 待ち(--waitManagedDebugger)。
+		//      tick 登録より前=最初のスクリプト実行前に必ず attach の機会がある。 ----
+		if (desc.waitForDebuggerSeconds > 0 && _impl->managed.waitForDebugger != nullptr)
+		{
+			_impl->managed.waitForDebugger(desc.waitForDebuggerSeconds);
+		}
+
 		// ---- 毎フレームの境界横断は Update(FrameContext 一括渡し)+LateUpdate の 2 回。
 		//      スクリプトのディスパッチ・入力読み・fixed step は managed 内で完結する。 ----
 		_impl->updateTick.BindLambda([impl = _impl.get()](const TickInfo& info)
@@ -943,6 +1136,14 @@ namespace zen
 				context.totalSeconds = impl->totalSeconds;
 				context.frameNumber = info.frameNumber;
 				g_scriptInputState.Snapshot(context);
+				if (impl->actionSnapshotFn != nullptr)
+				{
+					context.actionCount = impl->actionSnapshotFn(
+						impl->actionSnapshotUser,
+						impl->actionBuffer,
+						static_cast<int32_t>(std::size(impl->actionBuffer)));
+					context.actions = impl->actionBuffer;
+				}
 				impl->managed.update(&context);
 			});
 		_impl->updateTick.SetGroup(TickGroup::Update);
@@ -957,9 +1158,19 @@ namespace zen
 		_impl->lateUpdateTick.SetDebugName(u8"Script.LateUpdate");
 		_impl->tickScheduler.Register(_impl->lateUpdateTick);
 
-		ZEN_LOG(LogScripting, Info, u8"C# スクリプティングホストを起動しました: {Assembly}",
-			StringView{ assemblyPath.u8string().c_str() });
+		// PID は managed デバッガの attach 先(VS: プロセスにアタッチ → .NET Core デバッグ)。
+		ZEN_LOG(LogScripting, Info, u8"C# スクリプティングホストを起動しました: {Assembly}(attach 先 PID {Pid})",
+			StringView{ assemblyPath.u8string().c_str() }, static_cast<uint32_t>(GetCurrentProcessId()));
 		return true;
+	}
+
+	void ScriptHost::SetActionSnapshotProvider(const ScriptActionSnapshotFn fn, void* user)
+	{
+		if (_impl != nullptr)
+		{
+			_impl->actionSnapshotFn = fn;
+			_impl->actionSnapshotUser = user;
+		}
 	}
 
 	void ScriptHost::Shutdown()

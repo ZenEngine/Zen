@@ -240,6 +240,8 @@ int main(int argc, char** argv)
 		("format", "Low-level override: rgba8(=無圧縮テスト用)。空なら --compression で決める。", cxxopts::value<std::string>()->default_value(""), "fmt")
 		("compression", "Semantic compression: basecolor|normalmap|packedmask|hdr|uncompressed.",
 			cxxopts::value<std::string>()->default_value("basecolor"), "name")
+		("address", "Sampler address mode: wrap|clamp|mirror.",
+			cxxopts::value<std::string>()->default_value("wrap"), "name")
 		("mips", "Generate mips (ignored for now).")
 		("cube", "Cube mode: input bulk = original .hdr/.exr file bytes (equirect) -> RGBA16F cube product.")
 		("facesize", "Cube face size (0 = auto: pow2 of height/2).", cxxopts::value<uint32_t>()->default_value("0"), "n")
@@ -257,6 +259,11 @@ int main(int argc, char** argv)
 	const std::string format{ result["format"].as<std::string>() };
 	// 圧縮の意味づけは C#(TextureAsset.Compression)が決めて CLI で渡す。texcook は payload を掘らない。
 	const std::string compression{ result["compression"].as<std::string>() };
+	// アドレスモードも同様に C#(Texture2DAsset.AddressMode)が CLI で渡す(product の wire 値へ透過)。
+	// 未指定/未知は 0=Wrap(従来挙動)。
+	const std::string address{ result["address"].as<std::string>() };
+	const uint8_t addressMode{ address == "clamp" ? uint8_t{ 1 }
+		: address == "mirror" ? uint8_t{ 2 } : uint8_t{ 0 } };
 
 	// 入力 .znasset の bulk[0](RGBA8 ピクセル、cube モードは元 .hdr/.exr ファイル)と guid を読む。
 	const std::optional<zen::AssetFileHeader> header{ zen::ReadAssetFileHeader(AsU8(inPath)) };
@@ -388,7 +395,7 @@ int main(int argc, char** argv)
 	}
 
 	if (!zen::WriteTextureProduct(AsU8(outPath), header->assetGuid, width, height, 1, cookedFormat, srgb,
-		zen::Span<const std::byte>{ cookedPixels.data(), cookedPixels.size() }))
+		addressMode, zen::Span<const std::byte>{ cookedPixels.data(), cookedPixels.size() }))
 	{
 		std::fprintf(stderr, "texcook: write failed: %s\n", outPath.c_str());
 		return 5;

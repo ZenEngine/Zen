@@ -89,21 +89,27 @@ namespace zen::rhi
 		}
 	}
 
-	void CommandContextD3D12::SetViewConstants(GpuVirtualAddress va)
+	void CommandContextD3D12::SetPushConstants(const void* data, uint32_t sizeInDwords, uint32_t offsetInDwords)
 	{
-		_commandList->SetComputeRootConstantBufferView(1, va);
-		if (_queueType == CommandQueueType::Graphics)
+		ZEN_EXPECTS(offsetInDwords + sizeInDwords <= _device.GetPushConstantDwords());
+		if (_currentPipelineIsCompute)
 		{
-			_commandList->SetGraphicsRootConstantBufferView(1, va);
+			_commandList->SetComputeRoot32BitConstants(0, sizeInDwords, data, offsetInDwords);
+		}
+		else
+		{
+			_commandList->SetGraphicsRoot32BitConstants(0, sizeInDwords, data, offsetInDwords);
 		}
 	}
 
-	void CommandContextD3D12::SetPassConstants(GpuVirtualAddress va)
+	void CommandContextD3D12::SetRootConstantBuffer(uint32_t slot, GpuVirtualAddress va)
 	{
-		_commandList->SetComputeRootConstantBufferView(2, va);
+		ZEN_EXPECTS(slot < _device.GetRootCbvCount());
+		const UINT rootParameterIndex{ 1 + slot };
+		_commandList->SetComputeRootConstantBufferView(rootParameterIndex, va);
 		if (_queueType == CommandQueueType::Graphics)
 		{
-			_commandList->SetGraphicsRootConstantBufferView(2, va);
+			_commandList->SetGraphicsRootConstantBufferView(rootParameterIndex, va);
 		}
 	}
 

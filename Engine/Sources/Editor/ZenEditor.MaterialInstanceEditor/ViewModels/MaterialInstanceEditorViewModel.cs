@@ -18,12 +18,6 @@ using ZenEditor.Reflection;
 
 namespace ZenEditor.MaterialInstanceEditor.ViewModels
 {
-    /// <summary>プレビュー viewport の表示モード(ランタイムの per-view ViewMode 値を運ぶ)。</summary>
-    public sealed record InstancePreviewViewMode(string Label, int Value)
-    {
-        public override string ToString() => Label;
-    }
-
     /// <summary>
     /// Material Instance エディタ窓 **1 枚ぶん**の VM(窓ごとに 1 インスタンス)。
     ///  - 設定 UI は**詳細パネル共通基盤**(<see cref="DetailPanelViewModel"/>)。フィールド表/スロット/
@@ -128,21 +122,15 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
         private bool _detailsBuilt;
 
         [ObservableProperty]
-        public partial InstancePreviewViewMode SelectedViewMode { get; set; }
+        public partial ZenEditor.RuntimePreview.PreviewViewMode SelectedViewMode { get; set; }
 
         /// <summary>HDR 環境マップ表示(OFF = devsky)。ランタイム側にマップが無ければ実質 no-op。</summary>
         [ObservableProperty]
         public partial bool EnvironmentEnabled { get; set; } = true;
 
-        /// <summary>値はランタイム ViewMode(RenderViewSettings.h)と一致させること(StaticMesh ビューアと同一)。</summary>
-        public IReadOnlyList<InstancePreviewViewMode> ViewModes { get; } = new[]
-        {
-            new InstancePreviewViewMode("Lit", 0),
-            new InstancePreviewViewMode("Base Color", 2),
-            new InstancePreviewViewMode("World Normal", 3),
-            new InstancePreviewViewMode("Roughness", 4),
-            new InstancePreviewViewMode("Metallic", 5),
-        };
+        /// <summary>プレビュー共通の表示モード(定義と値の対応は PreviewViewModes が単一の真実)。</summary>
+        public IReadOnlyList<ZenEditor.RuntimePreview.PreviewViewMode> ViewModes { get; } =
+            ZenEditor.RuntimePreview.PreviewViewModes.Standard;
 
         public MaterialInstanceEditorViewModel(
             IAssetManager assets, IAssetRegistry registry, IContentMount mount,
@@ -168,10 +156,14 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
         }
 
         /// <summary>編集対象を結ぶ(Provider がロード済みで渡す)。行を組む。</summary>
+        /// <summary>編集対象アセットの id(共有シェルフ AssetEditorShelf の Browse/保存対象)。</summary>
+        public AssetId AssetId => _assetId;
+
         public void SetAsset(MaterialInstanceAsset asset, AssetId assetId, string virtualPath)
         {
             _asset = asset;
             _assetId = assetId;
+            OnPropertyChanged(nameof(AssetId)); // 共有シェルフの TargetAsset バインドを更新
             AssetTitle = string.IsNullOrWhiteSpace(virtualPath)
                 ? assetId.ToString()
                 : Path.GetFileNameWithoutExtension(virtualPath);
@@ -190,16 +182,21 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
         partial void OnOrphanRowsChanged(IReadOnlyList<OrphanOverrideRowViewModel> value) =>
             OnPropertyChanged(nameof(HasOrphans));
 
-        partial void OnSelectedViewModeChanged(InstancePreviewViewMode value)
+        partial void OnSelectedViewModeChanged(ZenEditor.RuntimePreview.PreviewViewMode value)
         {
-            if (value != null)
+            if (value != null && _channel != null)
             {
-                _ = _channel?.SendConsoleCommandAsync($"preview.viewmode {SessionId:x} {value.Value}");
+                _ = ZenEditor.RuntimePreview.PreviewViewModes.SendViewModeAsync(_channel, SessionId, value);
             }
         }
 
-        partial void OnEnvironmentEnabledChanged(bool value) =>
-            _ = _channel?.SendConsoleCommandAsync($"preview.env {SessionId:x} {(value ? 1 : 0)}");
+        partial void OnEnvironmentEnabledChanged(bool value)
+        {
+            if (_channel != null)
+            {
+                _ = ZenEditor.RuntimePreview.PreviewViewModes.SendEnvironmentAsync(_channel, SessionId, value);
+            }
+        }
 
         /// <summary>明示保存。dirty → Save → 既存ホットリロードで再 cook されプレビューへ反映。</summary>
         [RelayCommand]

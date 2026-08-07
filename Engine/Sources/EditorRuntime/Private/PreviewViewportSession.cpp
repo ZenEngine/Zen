@@ -4,6 +4,7 @@
 #include "StaticMeshPreviewController.h"
 #include "PrefabPreviewController.h"
 #include "MaterialPreviewController.h"
+#include "AnimationPreviewController.h"
 #include <ZnAppCore/PlatformBase/InputReply.h>
 #include <ZnAppCore/PlatformBase/InputTypes.h>
 #include <ZnRenderer/RenderPipeline.h>
@@ -34,6 +35,9 @@
 #include <ZnCore/Logging/Log.h>
 #include <ZnRhi/RhiTypes.h> // rhi::InvalidBindlessIndex
 
+#include <ZnEngine/CameraState.h> // クリック → カメラレイ(ボーンピック)
+#include <cmath>
+
 namespace zen
 {
 	namespace
@@ -51,7 +55,15 @@ namespace zen
 		{
 			IWindowEventListener* clientListener{ nullptr }; // orbit client の listener(非所有)
 			UiRenderer* renderer{ nullptr };                 // swapchain リサイズ追従(非所有)
+			PreviewViewportSession* owner{ nullptr };        // クリックピックの届け先(非所有)
 			bool closeRequested{ false };                    // 所有者(subsystem)が Tick 冒頭で消費
+
+			// クリック判定(左ボタンの押下→ほぼ動かず離す)。orbit の左ドラッグと共存させるため、
+			// 押している間の移動量がしきい値未満のときだけ「クリック」としてピックへ回す。
+			float lastX{ 0.0f };
+			float lastY{ 0.0f };
+			bool leftPressed{ false };
+			float dragDistance{ 0.0f };
 
 			void OnWindowResized(PlatformBaseWindow& window, uint32_t newWidth, uint32_t newHeight) override
 			{
@@ -62,10 +74,32 @@ namespace zen
 			}
 			InputReply OnMouseMove(PlatformBaseWindow& window, float x, float y) override
 			{
+				if (leftPressed)
+				{
+					dragDistance += std::abs(x - lastX) + std::abs(y - lastY);
+				}
+				lastX = x;
+				lastY = y;
 				return clientListener != nullptr ? clientListener->OnMouseMove(window, x, y) : InputReply::Unhandled();
 			}
 			InputReply OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed, KeyModifier modifiers) override
 			{
+				if (button == MouseButton::Left)
+				{
+					if (pressed)
+					{
+						leftPressed = true;
+						dragDistance = 0.0f;
+					}
+					else if (leftPressed)
+					{
+						leftPressed = false;
+						if (dragDistance < 5.0f && owner != nullptr)
+						{
+							owner->HandleViewportClick(lastX, lastY);
+						}
+					}
+				}
 				return clientListener != nullptr ? clientListener->OnMouseButton(window, button, pressed, modifiers) : InputReply::Unhandled();
 			}
 			InputReply OnMouseWheel(PlatformBaseWindow& window, float deltaX, float deltaY) override
@@ -100,6 +134,7 @@ namespace zen
 		std::unique_ptr<StaticMeshPreviewController> meshController{};
 		std::unique_ptr<PrefabPreviewController> prefabController{};
 		std::unique_ptr<MaterialPreviewController> materialController{};
+		std::unique_ptr<AnimationPreviewController> animController{};
 		ViewportId viewportId{ ViewportId::invalid() };
 		InputAdapter adapter{};
 		bool environmentEnabled{ true };
@@ -107,7 +142,6 @@ namespace zen
 		// cooked TextureCube 環境(ファイル直読みより優先)。pending はロード完了までポーリング。
 		Guid pendingEnvironmentCube{};
 		uint32_t environmentCubeSrv{ rhi::InvalidBindlessIndex };
-		uint32_t environmentRetryCountdown{ 0 };
 	};
 
 	PreviewViewportSession::PreviewViewportSession(RenderSystem& renderSystem, ResourceManager& resources,
@@ -141,6 +175,7 @@ namespace zen
 		_state->meshController = std::make_unique<StaticMeshPreviewController>(*_state->scene, _resources);
 		_state->prefabController = std::make_unique<PrefabPreviewController>(*_state->scene, _resources);
 		_state->materialController = std::make_unique<MaterialPreviewController>(*_state->scene, _resources);
+		_state->animController = std::make_unique<AnimationPreviewController>(*_state->scene, _resources);
 	}
 
 	void PreviewViewportSession::EnsureWindowOpen()
@@ -177,14 +212,17 @@ namespace zen
 			RenderPipelineDesc{ .editorOverlays = true, .showGizmo = false, .enableSsr = false,
 				.applyGlobalPathTracer = false });
 		(void)_renderSystem.GetOrCreateViewState(_state->viewportId.raw);
-		// プレビューは固定露出(カメラ移動で明るさが揺れない。UE のアセットビューアと同じ方針)。
+		// プレビューは固定露出(カメラ移動で明るさが揺れない)。
 		context->Settings().exposure = ExposureSettings{ ExposureMode::Manual, 0.0f };
+		// プレビューシーンの照明用ライト等に開発アイコンを出さない(アセットを見る窓なので既定 OFF)。
+		context->Settings().showEditorIcons = false;
 
 		_state->client = CreateEditorViewportClient(); // orbit(具象は同モジュール=factory 注入は不要)
 		_state->client->SetViewport(_state->viewportId);
 		context->SetCamera(&_state->client->Camera());
 		_state->adapter.clientListener = _state->client->InputListener();
 		_state->adapter.renderer = UiApplication::GetInstance()->GetRenderer();
+		_state->adapter.owner = this; // クリックピック(アニメプレビューのボーン選択)の届け先
 		// 入力は共有 InputRouter を迂回して直結(teardown は SetEventListener(nullptr) が先=生ポインタ契約)。
 		_state->window->GetPlatformWindow()->SetEventListener(&_state->adapter);
 		ZEN_LOG(LogPreviewViewport, Info, u8"アセットプレビュー窓を生成しました(viewport={Id})",
@@ -227,7 +265,17 @@ namespace zen
 		EnsureState();
 		_state->prefabController->Hide();
 		_state->materialController->Hide();
+		_state->animController->Hide();
 		_state->meshController->ShowMesh(meshGuid, requestId);
+	}
+
+	void PreviewViewportSession::ShowSkinnedMesh(const Guid& meshGuid, const uint64_t requestId)
+	{
+		EnsureState();
+		_state->prefabController->Hide();
+		_state->materialController->Hide();
+		_state->animController->Hide();
+		_state->meshController->ShowSkinnedMesh(meshGuid, requestId);
 	}
 
 	void PreviewViewportSession::ShowPrefab(const Guid& prefabGuid, const uint64_t requestId)
@@ -235,6 +283,7 @@ namespace zen
 		EnsureState();
 		_state->meshController->Hide();
 		_state->materialController->Hide();
+		_state->animController->Hide();
 		_state->prefabController->ShowPrefab(prefabGuid, requestId);
 	}
 
@@ -243,7 +292,78 @@ namespace zen
 		EnsureState();
 		_state->meshController->Hide();
 		_state->prefabController->Hide();
+		_state->animController->Hide();
 		_state->materialController->ShowMaterial(materialGuid, requestId);
+	}
+
+	void PreviewViewportSession::ShowSkeleton(const Guid& skeletonGuid, const uint64_t requestId)
+	{
+		EnsureState();
+		_state->meshController->Hide();
+		_state->prefabController->Hide();
+		_state->materialController->Hide();
+		_state->animController->ShowSkeleton(skeletonGuid, requestId);
+	}
+
+	void PreviewViewportSession::ShowAnimClip(const Guid& skeletonGuid, const Guid& clipGuid,
+		const uint64_t requestId)
+	{
+		EnsureState();
+		_state->meshController->Hide();
+		_state->prefabController->Hide();
+		_state->materialController->Hide();
+		_state->animController->ShowClip(skeletonGuid, clipGuid, requestId);
+	}
+
+	void PreviewViewportSession::SetAnimPlaybackState(const bool playing, const bool loop, const float rate,
+		const float time, const uint32_t seekSeq, const uint64_t selectedJointPathHash)
+	{
+		EnsureState();
+		_state->animController->SetPlaybackState(playing, loop, rate, time, seekSeq, selectedJointPathHash);
+	}
+
+	bool PreviewViewportSession::ConsumeAnimDocument(AnimPreviewDocumentInfo& outInfo)
+	{
+		return _state != nullptr && _state->animController != nullptr
+			&& _state->animController->ConsumeReadyDocument(outInfo);
+	}
+
+	bool PreviewViewportSession::ConsumeAnimTimeChanged(float& outTime, bool& outPlaying)
+	{
+		return _state != nullptr && _state->animController != nullptr
+			&& _state->animController->ConsumeTimeChanged(outTime, outPlaying);
+	}
+
+	bool PreviewViewportSession::ConsumeAnimJointPicked(uint64_t& outPathHash)
+	{
+		return _state != nullptr && _state->animController != nullptr
+			&& _state->animController->ConsumePickedJoint(outPathHash);
+	}
+
+	void PreviewViewportSession::HandleViewportClick(const float x, const float y)
+	{
+		if (_state == nullptr || _state->client == nullptr || _state->animController == nullptr
+			|| _state->window == nullptr)
+		{
+			return;
+		}
+		uint32_t width{ 0 };
+		uint32_t height{ 0 };
+		_state->window->GetPlatformWindow()->GetClientSize(width, height);
+		if (width == 0 || height == 0)
+		{
+			return;
+		}
+		// クリック位置 → カメラレイ(BuildRenderView と同じ縦 FOV+アスペクトの透視前提)。
+		const CameraState& camera{ _state->client->Camera() };
+		const float ndcX{ x / static_cast<float>(width) * 2.0f - 1.0f };
+		const float ndcY{ 1.0f - y / static_cast<float>(height) * 2.0f };
+		const float tanHalfFov{ std::tan(camera.fovYRadians * 0.5f) };
+		const float aspect{ static_cast<float>(width) / static_cast<float>(height) };
+		const Vector3f direction{ (camera.Forward()
+			+ camera.Right() * (ndcX * tanHalfFov * aspect)
+			+ camera.Up() * (ndcY * tanHalfFov)).NormalizedUnsafe() };
+		_state->animController->PickJoint(camera.position, direction);
 	}
 
 	void PreviewViewportSession::SetViewMode(const ViewMode mode)
@@ -291,10 +411,13 @@ namespace zen
 
 	bool PreviewViewportSession::IsShowingMesh(const Guid& meshGuid) const
 	{
+		// 「メッシュ」の名は歴史的経緯 — 実際は全コントローラの表示コンテキスト(mesh/prefab/material/
+		// skeleton/clip)を横断して問い合わせる(再 cook リロードの対象判定)。
 		return _state != nullptr
 			&& ((_state->meshController != nullptr && _state->meshController->IsShowing(meshGuid))
 				|| (_state->prefabController != nullptr && _state->prefabController->IsShowing(meshGuid))
-				|| (_state->materialController != nullptr && _state->materialController->IsShowing(meshGuid)));
+				|| (_state->materialController != nullptr && _state->materialController->IsShowing(meshGuid))
+				|| (_state->animController != nullptr && _state->animController->IsShowing(meshGuid)));
 	}
 
 	void PreviewViewportSession::RefreshMesh()
@@ -311,6 +434,10 @@ namespace zen
 		{
 			_state->materialController->Refresh();
 		}
+		if (_state != nullptr && _state->animController != nullptr)
+		{
+			_state->animController->Refresh();
+		}
 	}
 
 	bool PreviewViewportSession::HasEnvironmentMap() const
@@ -322,9 +449,8 @@ namespace zen
 	{
 		EnsureState();
 		_state->pendingEnvironmentCube = cubeGuid;
-		_state->environmentRetryCountdown = 0;
 		const AssetId id{ cubeGuid };
-		_resources.Prefetch(Span<const AssetId>{ &id, 1 });
+		_resources.RequestRoots(Span<const AssetId>{ &id, 1 });
 	}
 
 	void PreviewViewportSession::UpdateAndDraw(const float deltaSeconds)
@@ -341,6 +467,7 @@ namespace zen
 		_state->meshController->Update(_state->client.get());
 		_state->prefabController->Update(_state->client.get());
 		_state->materialController->Update(_state->client.get());
+		_state->animController->Update(_state->client.get(), deltaSeconds);
 		if (_state->collisionVisible)
 		{
 			_state->meshController->DrawCollision();
@@ -368,13 +495,8 @@ namespace zen
 						cube->FaceSize(), cube->MipCount());
 				}
 			}
-			else if (++_state->environmentRetryCountdown >= 30)
-			{
-				// パス登録が後着する経路(エディタの非同期 cook)。Prefetch は冪等なので周期リトライ。
-				_state->environmentRetryCountdown = 0;
-				const AssetId id{ _state->pendingEnvironmentCube };
-				_resources.Prefetch(Span<const AssetId>{ &id, 1 });
-			}
+			// 未解決の間は待つだけ(パス登録後着・失敗の再試行は ResourceManager がイベント駆動で行う。
+			// ルート要求は ShowEnvironmentCube が発行済み)。
 		}
 		// 変更検出の flush: プレビュー World は EngineLoop(editor/game)の flush 経路の外にいるため、
 		// セッションが自分で消費する。コントローラ更新(セッター/解決マーク)より後・描画発行より前。

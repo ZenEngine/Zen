@@ -15,6 +15,19 @@ namespace ZenEditor.Core.Assets
         NoMipmaps,
     }
 
+    /// <summary>
+    /// サンプラのアドレスモード(アセット既定値)。数値は cooked product
+    /// (C++ TextureProduct::addressMode / ResTexture::TextureAddress)の wire 値と一致させる。
+    /// マテリアル側の per-sample override(TextureSamplerOverride)が Inherit のときに
+    /// ランタイムの bind 時解決でこの値が採用される。Wrap=0 が従来挙動。
+    /// </summary>
+    public enum TextureAddress
+    {
+        Wrap = 0,
+        Clamp = 1,
+        Mirror = 2,
+    }
+
     /// <summary>テクスチャ圧縮方式。</summary>
     public enum TextureCompression
     {

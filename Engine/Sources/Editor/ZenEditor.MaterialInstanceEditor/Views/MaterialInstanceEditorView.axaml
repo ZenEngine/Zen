@@ -4,6 +4,7 @@
              xmlns:dpvm="clr-namespace:ZenEditor.DetailPanel.ViewModels;assembly=ZenEditor.DetailPanel"
              xmlns:dpv="clr-namespace:ZenEditor.DetailPanel.Views;assembly=ZenEditor.DetailPanel"
              xmlns:c="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
              x:Class="ZenEditor.MaterialInstanceEditor.Views.MaterialInstanceEditorView"
              x:DataType="vm:MaterialInstanceEditorViewModel">
 
@@ -36,19 +37,20 @@
 
   <Grid RowDefinitions="Auto,*">
 
-    <!-- シェルフ: タイトル + dirty ● + Save + AutoApply。 -->
-    <Border Grid.Row="0" Height="34" Background="#1E2225"
-            BorderBrush="#0F1113" BorderThickness="0,0,0,1">
-      <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0" Spacing="8">
-        <TextBlock Text="{Binding AssetTitle}" FontWeight="SemiBold" VerticalAlignment="Center" />
-        <TextBlock Text="●" Foreground="#E8A33D" VerticalAlignment="Center"
-                   IsVisible="{Binding IsDirty}" ToolTip.Tip="未保存の編集があります" />
-        <Button Content="Save (Ctrl+S)" Command="{Binding SaveCommand}"
-                IsEnabled="{Binding IsDirty}" />
-        <CheckBox Content="Auto Apply" IsChecked="{Binding AutoApply}"
-                  ToolTip.Tip="編集を自動保存してプレビューへ即反映する" />
-      </StackPanel>
-    </Border>
+    <!-- シェルフ: アセットエディタ共通(Save+●+Browse は AssetEditorShelf の固定部)。
+         エディタ固有(タイトル表示 / AutoApply)は ShelfContent に足す。 -->
+    <ui:AssetEditorShelf Grid.Row="0"
+                         IsDirty="{Binding IsDirty}"
+                         SaveCommand="{Binding SaveCommand}"
+                         TargetAsset="{Binding AssetId}">
+      <ui:AssetEditorShelf.ShelfContent>
+        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <TextBlock Text="{Binding AssetTitle}" FontWeight="SemiBold" VerticalAlignment="Center" />
+          <CheckBox Content="Auto Apply" IsChecked="{Binding AutoApply}" VerticalAlignment="Center"
+                    ToolTip.Tip="編集を自動保存してプレビューへ即反映する" />
+        </StackPanel>
+      </ui:AssetEditorShelf.ShelfContent>
+    </ui:AssetEditorShelf>
 
     <Grid Grid.Row="1" ColumnDefinitions="360,4,*">
 
@@ -74,7 +76,8 @@
             <TextBlock Text="View Mode" VerticalAlignment="Center" Opacity="0.6" FontSize="12" />
             <ComboBox MinWidth="150"
                       ItemsSource="{Binding ViewModes}"
-                      SelectedItem="{Binding SelectedViewMode}" />
+                      SelectedItem="{Binding SelectedViewMode}"
+                      VerticalAlignment="Center" VerticalContentAlignment="Center" />
             <CheckBox Content="Environment" IsChecked="{Binding EnvironmentEnabled}"
                       ToolTip.Tip="HDR 環境マップ表示(OFF = devsky)" />
           </StackPanel>

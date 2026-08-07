@@ -27,10 +27,12 @@
 #include <ZnEngine/Assets/EngineResourceTypes.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Debug/ComponentVisualizer.h>
+#include <ZnEngine/Debug/EditorIconRegistry.h>
 #include <ZnEngine/Scripting/ScriptComponentSink.h>
 #include <ZnScripting/ScriptHost.h>
 #include <ZnRenderCore/DebugDraw.h>
 #include <ZnRenderCore/TransformGizmo.h>
+#include <ZnRenderCore/ShaderConstantSlot.h>
 #include <ZnRenderIntegration/DevContent.h>
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
@@ -176,6 +178,27 @@ namespace zen
 					? (ParseFloatOr(args[0], 1.0f) != 0.0f) : !context->Settings().showGrid };
 				context->Settings().showGrid = show;
 				ZEN_LOG(LogEngineLoop, Info, u8"[viewport.grid] {State}", show ? u8"ON" : u8"OFF");
+			}
+		};
+
+		// viewport.icons — メインビューポートのエディタ開発アイコン(ライト/プローブ等のビルボード)表示切替。
+		// 真実は per-view 設定(RenderViewSettings.showEditorIcons)のみ。viewport.grid と同じ機構。
+		zen::ConsoleCommand g_cmdViewportIcons{
+			u8"viewport.icons",
+			u8"エディタ開発アイコン表示を切替。 viewport.icons [0|1](省略でトグル)",
+			[](Span<const StringView> args)
+			{
+				ViewportContext* context{ g_consoleViewports != nullptr
+					? g_consoleViewports->get(g_consoleMainViewportId) : nullptr };
+				if (context == nullptr)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[viewport.icons] ビューポート未初期化");
+					return;
+				}
+				const bool show{ args.size() >= 1
+					? (ParseFloatOr(args[0], 1.0f) != 0.0f) : !context->Settings().showEditorIcons };
+				context->Settings().showEditorIcons = show;
+				ZEN_LOG(LogEngineLoop, Info, u8"[viewport.icons] {State}", show ? u8"ON" : u8"OFF");
 			}
 		};
 
@@ -391,7 +414,8 @@ namespace zen
 		_renderSystem = std::make_unique<RenderSystem>(rhi::CreateDevice(rhi::DeviceDesc{
 			.validationLevel = CommandLine::Get().HasOption(u8"gpuvalidation")
 				? rhi::ValidationLevel::Full : rhi::ValidationLevel::Disabled,
-			.gpuProfilerBackend = ResolveGpuProfilerBackend(CommandLine::Get()) }));
+			.gpuProfilerBackend = ResolveGpuProfilerBackend(CommandLine::Get()),
+			.rootSignature = MakeGlobalRootSignatureDesc() }));
 		rhi::Device& device{ _renderSystem->GetDevice() };
 
 		UiApplication::Initialize(std::make_shared<UiRenderer>(&device));
@@ -403,6 +427,9 @@ namespace zen
 
 		// コンポーネント可視化(配置ギズモ)の標準セットを登録(明示登録。factory と同じ流儀)。
 		RegisterEngineVisualizers(*_resourceManager);
+
+		// エディタ開発アイコン(型 → グリフ/色)の標準セットを登録(可視化層と同じ流儀の宣言的登録)。
+		RegisterEngineEditorIcons();
 
 		// World の per-world サブシステム(描画/物理/アニメ)の標準セットを登録する(GameWorld と共通の
 		// ヘルパ=二重管理を避ける)。生成/初期化は下の InitializeWorldSubsystems(sink 登録の後)。
@@ -425,6 +452,15 @@ namespace zen
 			if (const std::optional<StringView> scripts{ CommandLine::Get().GetOptionValue(u8"scripts") })
 			{
 				scriptDesc.gameAssemblyPath.assign(scripts->GetData(), scripts->Len());
+			}
+			// --waitManagedDebugger[=秒]: 起動直後に managed デバッガの attach を待つ
+			// (起動シーケンスへブレークを張る用。値省略は 60 秒)。
+			if (const std::optional<StringView> waitDebugger{
+					CommandLine::Get().GetOptionValue(u8"waitManagedDebugger") })
+			{
+				int32_t seconds{ 60 };
+				(void)TryParse(*waitDebugger, seconds);
+				scriptDesc.waitForDebuggerSeconds = seconds > 0 ? seconds : 60;
 			}
 			if (_scriptHost->Initialize(scriptDesc))
 			{
@@ -548,6 +584,34 @@ namespace zen
 		if (_viewportClient)
 		{
 			_viewportClient->BindInput(*_inputSystem);
+		}
+
+		// C# スクリプトへのアクション入力(FrameContext 経由=毎フレーム 1 回のスナップショット)。
+		// InputSystem::Tick は Update 位相より前に走るため、スクリプトは同フレームの値を見る。
+		if (_scriptHost)
+		{
+			_scriptHost->SetActionSnapshotProvider(
+				[](void* user, ScriptHost::ScriptActionState* out, const int32_t capacity) -> int32_t
+				{
+					const auto* actionInput = static_cast<const input::InputSystem*>(user);
+					input::InputActionSnapshot buffer[128];
+					const int32_t count = actionInput->SnapshotActions(
+						buffer, std::min<int32_t>(capacity, static_cast<int32_t>(std::size(buffer))));
+					for (int32_t index = 0; index < count; ++index)
+					{
+						out[index] = ScriptHost::ScriptActionState{
+							.nameHash = buffer[index].nameHash,
+							.x = buffer[index].value.x,
+							.y = buffer[index].value.y,
+							.z = buffer[index].value.z,
+							.event = static_cast<uint8_t>(buffer[index].event),
+							.active = buffer[index].active ? uint8_t{ 1 } : uint8_t{ 0 },
+							.padding = 0,
+						};
+					}
+					return count;
+				},
+				_inputSystem.get());
 		}
 
 		UiApplication::GetInstance()->AddInputListener(&_clientList);
@@ -821,12 +885,23 @@ namespace zen
 			}
 		}
 
-		// スキンメッシュの今フレーム状態を確定(ping-pong flip+palette+境界の push)。
+		// スキンメッシュの今フレーム状態を確定(ping-pong flip+palette+境界の push+離散 LOD 選択)。
 		// アニメ評価(PreRender tick)より後・描画(UiApplication::Tick)より前に 1 回。
+		// LOD 選択の視点はメインビューポートのカメラ(game camera モード込みで context が指す現物)。
 		if (WorldRenderAttachment* render{ _worldContext.Active().Subsystems().Get<WorldRenderAttachment>() })
 		{
+			RenderSceneBinder::SkinnedLodView lodView{};
+			if (const ViewportContext* mainContext{ _viewports.get(_mainViewportId) })
+			{
+				if (const CameraState* camera{ mainContext->Camera() })
+				{
+					lodView.position = camera->position;
+					lodView.tanHalfFovY = std::tan(camera->fovYRadians * 0.5f);
+					lodView.valid = true;
+				}
+			}
 			render->Binding().UpdateSkinnedFrames(_frameCount,
-				_worldContext.Active().Subsystems().Get<WorldAnimationAttachment>());
+				_worldContext.Active().Subsystems().Get<WorldAnimationAttachment>(), lodView);
 		}
 
 		// コンポーネント可視化(viz.Mode / viz.<型>): 登録済み visualizer が DebugDrawQueue へ発行する。

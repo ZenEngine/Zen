@@ -1,0 +1,27 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="clr-namespace:ZenEditor.UI"
+             x:Class="ZenEditor.UI.AssetEditorShelf">
+    <!-- アセットエディタ共通のシェルフ。左端は固定の Save(未保存時のみ有効+●)と
+         Browse(コンテンツブラウザで表示)。その右の ShelfContent にエディタ固有ボタンが並ぶ。 -->
+    <Border Height="34" Background="#1E2225"
+            BorderBrush="#0F1113" BorderThickness="0,0,0,1">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0" Spacing="2">
+            <Button x:Name="SaveButton" Classes="shelf" Content="&#xE74E;"
+                    FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                    ToolTip.Tip="Save (Ctrl+S)"
+                    IsEnabled="{Binding $parent[ui:AssetEditorShelf].IsDirty}"
+                    Command="{Binding $parent[ui:AssetEditorShelf].SaveCommand}" />
+            <TextBlock Text="●" Foreground="#E8A33D" VerticalAlignment="Center" Margin="0,0,2,0"
+                       IsVisible="{Binding $parent[ui:AssetEditorShelf].IsDirty}"
+                       ToolTip.Tip="未保存の編集があります" />
+            <Button x:Name="BrowseButton" Classes="shelf" Content="&#xE838;"
+                    FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                    ToolTip.Tip="Show in Content Browser" />
+            <Rectangle x:Name="Separator" Width="1" Height="18" Fill="#3A4046" Margin="4,0"
+                       IsVisible="False" />
+            <ContentPresenter VerticalAlignment="Center"
+                              Content="{Binding $parent[ui:AssetEditorShelf].ShelfContent}" />
+        </StackPanel>
+    </Border>
+</UserControl>

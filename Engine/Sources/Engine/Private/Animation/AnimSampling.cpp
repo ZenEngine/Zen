@@ -133,6 +133,22 @@ namespace zen
 		}
 	}
 
+	void BlendPoses(const AnimPose& a, const AnimPose& b, const float alpha, AnimPose& outPose)
+	{
+		ZEN_EXPECTS(a.local.size() == b.local.size());
+		outPose.local.resize(a.local.size()); // in-place(outPose==a/b)ではサイズ不変=再確保なし
+		for (size_t j = 0; j < a.local.size(); ++j)
+		{
+			const AnimTransform& ta{ a.local[j] };
+			const AnimTransform& tb{ b.local[j] };
+			AnimTransform& to{ outPose.local[j] };
+			to.translation = ta.translation + (tb.translation - ta.translation) * alpha;
+			to.rotation = Nlerp(ta.rotation, tb.rotation, alpha); // 正規化込み
+			to.scale = ta.scale + (tb.scale - ta.scale) * alpha;
+		}
+		outPose.model.clear();
+	}
+
 	void ComposeModelPose(const SkeletonData& skeleton, AnimPose& pose)
 	{
 		ZEN_EXPECTS(pose.local.size() == skeleton.joints.size());

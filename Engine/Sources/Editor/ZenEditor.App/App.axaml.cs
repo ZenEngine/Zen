@@ -73,6 +73,20 @@ namespace ZenEditor.App
             EditorUI.Commands = _services.GetRequiredService<ICommandRegistry>();
             EditorUI.Keymap = _services.GetRequiredService<IKeymap>();
             EditorUI.ContextKeys = _services.GetRequiredService<IContextKeyService>();
+            {
+                // アセットエディタ共通シェルフの Browse(Show in Content Browser)。
+                // パスは索引から現在の記録を引き直し、別窓からの依頼なのでメイン窓を前面化する。
+                var assetRegistry = _services.GetRequiredService<IAssetRegistry>();
+                var navigator = _services.GetRequiredService<ZenEditor.Core.Services.IContentBrowserNavigator>();
+                EditorUI.RevealAsset = id =>
+                {
+                    if (assetRegistry.TryGetAsset(id, out AssetRecord record))
+                    {
+                        navigator.RevealAsset(record.Path);
+                        (ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow?.Activate();
+                    }
+                };
+            }
 
             // 5. ランタイム IPC(生 TCP)を開始。接続の成立そのものがハンドシェイク(Hello 便は廃止)。
             _channel = _services.GetRequiredService<RuntimeChannel>();
@@ -164,18 +178,37 @@ namespace ZenEditor.App
                 // 6. シェル ViewModel 構築（ドック/ビューポートを含む）
                 var mainViewModel = _services.GetRequiredService<MainWindowViewModel>();
 
-                // アセットプレビュー(StaticMesh ダブルクリック)は **メッシュごとに独立ウィンドウ**で開く
-                // (UE 流。同アセット再クリックは前面化)。サービスはシェル(Views)を知らない=ここで結ぶ。
+                // アセットプレビュー(StaticMesh ダブルクリック)は **メッシュごとに 1 タブ**で
+                // EditorTabWindow に開く(同アセット再クリックは前面化)。サービスはシェル(Views)を
+                // 知らない=ここで結ぶ。タブタイトル/メニューは VM の変化に追従させる。
                 {
                     var assetPreview = _services.GetRequiredService<ZenEditor.RuntimePreview.AssetPreviewService>();
-                    assetPreview.WindowFactory = (sessionId, assetId) =>
+                    // fourCC(wire の assetType)でシェルを切り替える。Mesh 系(0/'MSKN'等)は
+                    // 編集ビューア(MaterialSlots+Save)、'SKEL'/'ANIM' は read-only の
+                    // アニメーションプレビュー(joint 階層+ボーン表示)。
+                    assetPreview.WindowFactory = (sessionId, assetId, assetTypeId) =>
                     {
+                        if (assetTypeId is 0x4C454B53u or 0x4D494E41u) // 'SKEL' / 'ANIM'
+                        {
+                            var animVm = _services.GetRequiredService<ViewModels.AnimationPreviewViewModel>();
+                            animVm.SessionId = sessionId;
+                            var animView = new Views.AnimationPreviewEditorView { DataContext = animVm };
+                            ZenEditor.Controls.EditorTab animTab = ZenEditor.Controls.EditorTabWindow.Open(
+                                animView, animVm, assetId.IsValid ? (object)assetId : null);
+                            var animShell = new Views.AnimationPreviewWindowShell(sessionId, animTab, animVm);
+                            animVm.ShowAsset(assetId, assetTypeId); // 骨格解決(ANIM は ImportGroupIndex)
+                            return animShell;
+                        }
                         var vm = _services.GetRequiredService<ViewModels.MeshPreviewViewModel>();
                         vm.SessionId = sessionId;
-                        var window = new Views.MeshPreviewWindow { DataContext = vm };
-                        var shell = new Views.MeshPreviewWindowShell(sessionId, window, vm);
+                        var view = new Views.MeshPreviewEditorView { DataContext = vm };
+                        // タブ化契約(IEditorTabDocument)経由で開く。タイトル/メニュー追従・
+                        // クローズ時の Detach は汎用側が配線する。
+                        // dedupeKey = アセット id(集中ガード/直接経路の両方で「1 アセット = 1 タブ」)。
+                        ZenEditor.Controls.EditorTab tab = ZenEditor.Controls.EditorTabWindow.Open(
+                            view, vm, assetId.IsValid ? (object)assetId : null);
+                        var shell = new Views.MeshPreviewWindowShell(sessionId, tab, vm);
                         vm.ShowAsset(assetId); // 詳細パネル(MaterialSlots)を読み込む
-                        window.Show();
                         return shell;
                     };
                 }

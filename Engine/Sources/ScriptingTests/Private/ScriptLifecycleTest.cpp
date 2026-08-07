@@ -109,6 +109,33 @@ namespace zen::test
 		EXPECT_FLOAT_EQ(Position(id).GetX(), 2.0f);
 	}
 
+	TEST_F(ScriptLifecycleTest, OnSimulateRunsCancelsAndRestartsWithPlayMode)
+	{
+		const EntityId id{ CreateTransformEntity("simulate-probe") };
+		_sink->OnScriptAttached(id, StringView{ u8"ZenManaged.SelfTest.SimulateProbeScript" }, {});
+		// attach(play 中)で OnSimulate が同期区間(最初の await まで)を走らせる。
+		EXPECT_FLOAT_EQ(Position(id).GetX(), 1.0f); // 起動 1 回
+		EXPECT_FLOAT_EQ(Position(id).GetY(), 0.0f); // まだループ 0 周
+
+		// NextFrame 再開でループが進む。
+		TickUpdate(1.0f / 60.0f);
+		EXPECT_FLOAT_EQ(Position(id).GetY(), 1.0f);
+		TickUpdate(1.0f / 60.0f);
+		EXPECT_FLOAT_EQ(Position(id).GetY(), 2.0f);
+
+		// play 停止: 待機中の継続はキャンセルされ、以後は進まない(再開もされない)。
+		_host->SetPlayMode(false);
+		TickUpdate(1.0f / 60.0f);
+		TickUpdate(1.0f / 60.0f);
+		EXPECT_FLOAT_EQ(Position(id).GetY(), 2.0f);
+
+		// play 再開: 新しい OnSimulate が起動し(2 回目)、ループが再び進む。
+		_host->SetPlayMode(true);
+		EXPECT_FLOAT_EQ(Position(id).GetX(), 2.0f);
+		TickUpdate(1.0f / 60.0f);
+		EXPECT_FLOAT_EQ(Position(id).GetY(), 3.0f);
+	}
+
 	TEST_F(ScriptLifecycleTest, ScriptCanSpawnEntitiesAndAttachScripts)
 	{
 		const EntityId id{ CreateTransformEntity("world-api-probe") };

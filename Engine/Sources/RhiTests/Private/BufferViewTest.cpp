@@ -30,7 +30,7 @@ namespace zen::test
 					ctx.SetPushConstants(push);
 					if (frameCbv != 0)
 					{
-						ctx.SetViewConstants(frameCbv);
+						ctx.SetRootConstantBuffer(0, frameCbv); // b1
 					}
 					ctx.Draw(3);
 					ctx.EndRendering();
@@ -42,7 +42,7 @@ namespace zen::test
 		}
 	}
 
-	// ルートCBV(b1)経由の定数バッファをPSで読み出す(SetViewConstants)。
+	// ルートCBV(b1 = slot 0)経由の定数バッファをPSで読み出す(SetRootConstantBuffer)。
 	TEST_F(RhiTest, BufferViewConstant)
 	{
 		const float color[4]{ 0.25f, 0.5f, 0.75f, 1.0f };

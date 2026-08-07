@@ -26,13 +26,14 @@ namespace ZenEditor.MaterialEditor.ViewModels
     /// マテリアルグラフの VM。モデル(<see cref="MaterialGraph"/>)と Nodify を橋渡しし、
     /// ノード追加/削除/接続/コンパイルと選択通知(DetailPanel 連携)を担う。
     /// </summary>
-    public sealed partial class MaterialGraphViewModel : ObservableObject
+    public sealed partial class MaterialGraphViewModel : ObservableObject, ZenEditor.Controls.IEditorTabDocument
     {
         private readonly MaterialGraph _graph;
         private readonly SlangValidator? _validator;
         private readonly IUndoService? _undo;
         private readonly MaterialAsset? _asset;
         private readonly IThumbnailService? _thumbnails;
+        private readonly ZenEditor.Core.Assets.IAssetManager? _assets;
         private readonly Dictionary<MaterialNode, MaterialNodeViewModel> _nodeMap = new();
         private ConnectorViewModel? _pendingSource;
 
@@ -41,13 +42,23 @@ namespace ZenEditor.MaterialEditor.ViewModels
             SlangValidator? validator = null,
             IUndoService? undo = null,
             MaterialAsset? asset = null,
-            IThumbnailService? thumbnails = null)
+            IThumbnailService? thumbnails = null,
+            ZenEditor.Core.Assets.IAssetManager? assets = null)
         {
             _graph = graph;
             _validator = validator;
             _undo = undo;
             _asset = asset;
             _thumbnails = thumbnails;
+            _assets = assets;
+
+            // dirty 追従(AssetEditorShelf の ● / Save 活性)。編集 → Compile → CaptureCompileResult →
+            // AssetManager の自動追跡がここへ戻ってくる。購読は Detach で外す。
+            if (_assets != null && _asset is { AssetId.IsValid: true })
+            {
+                IsDirty = _assets.IsDirty(_asset.AssetId);
+                _assets.DirtyChanged += OnAssetDirtyChanged;
+            }
 
             foreach (MaterialNode node in graph.Nodes)
             {
@@ -79,6 +90,35 @@ namespace ZenEditor.MaterialEditor.ViewModels
 
         public MaterialAsset? Asset => _asset;
 
+        // ===== アセットエディタ共通シェルフ(AssetEditorShelf)への接続点 =====
+
+        /// <summary>編集対象アセットの id(新規グラフ=アセット無しなら無効 id。Browse/保存の対象)。</summary>
+        public ZenEditor.Primitives.AssetId AssetId => _asset?.AssetId ?? default;
+
+        /// <summary>未保存編集があるか(シェルフの Save 活性+●。真実は AssetManager の dirty 追跡)。</summary>
+        [ObservableProperty]
+        public partial bool IsDirty { get; set; }
+
+        /// <summary>明示保存。編集のたびに Compile 済み(graph/artifact はアセットへ反映済み)なので保存するだけ。</summary>
+        [RelayCommand]
+        private async System.Threading.Tasks.Task SaveAsync()
+        {
+            if (_assets != null && _asset is { AssetId.IsValid: true })
+            {
+                await _assets.SaveAsync(_asset);
+            }
+        }
+
+        // dirty バッジ同期(SaveAsync 完了で自動解除される。非 UI スレッドから来ることがある)。
+        private void OnAssetDirtyChanged(ZenEditor.Core.Assets.AssetDirtyChanged change) =>
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (_asset != null && change.Id == _asset.AssetId)
+                {
+                    IsDirty = change.IsDirty;
+                }
+            });
+
         public SlangCompileResult? LastCompileResult { get; private set; }
 
         public IReadOnlyList<NodeCatalogEntry> PaletteEntries => NodeCatalog.Entries;
@@ -89,6 +129,18 @@ namespace ZenEditor.MaterialEditor.ViewModels
 
         /// <summary>次にノード/コメントを生成するグラフ座標(パレットを開いた位置=右クリック位置)。</summary>
         public Point SpawnLocation { get; private set; }
+
+        // ===== タブ契約(IEditorTabDocument)。EditorTabWindow.Open(view, vm) が結線する =====
+
+        /// <summary>タブ見出し(ランチャがアセット名から設定)。</summary>
+        [ObservableProperty]
+        public partial string TabTitle { get; set; } = "Material Editor";
+
+        System.Collections.IEnumerable? ZenEditor.Controls.IEditorTabDocument.TabMenuItems => MenuBarItems;
+
+        Action? ZenEditor.Controls.IEditorTabDocument.CloseTab { set => CloseWindow = value; }
+
+        void ZenEditor.Controls.IEditorTabDocument.OnTabClosed() => Detach();
 
         // ===== メニューバー(中央レジストリ駆動。View は ItemsSource バインドのみ)=====
 
@@ -114,24 +166,9 @@ namespace ZenEditor.MaterialEditor.ViewModels
         /// メニューを再構築する。有効状態(選択の有無等)は文脈評価なので、
         /// 対応状態の変化時に呼び直して表示へ反映する(状態の真実はこの VM)。
         /// </summary>
-        private void BuildMenuBar()
-        {
-            IMenuService? menus = EditorUI.Menus;
-            if (menus == null)
-            {
-                MenuBarItems = null; // 本体未設定(ヘッドレス等)ではメニュー無し。
-                return;
-            }
-            var ctx = new CommandContext
-            {
-                Source = new MaterialEditorCommandContext(this, CloseWindow),
-                Keys = EditorUI.ContextKeys?.Snapshot() ?? ContextSnapshot.Empty,
-            };
-            var top = menus.Build(MaterialEditorMenu.MenuId, ctx)
-                .Where(n => !n.IsSeparator)
-                .ToList();
-            MenuBarItems = top.Count > 0 ? AvaloniaMenuFactory.BuildItems(top) : null;
-        }
+        private void BuildMenuBar() =>
+            MenuBarItems = TabMenuBar.Build(
+                MaterialEditorMenu.MenuId, new MaterialEditorCommandContext(this, CloseWindow));
 
         /// <summary>窓クローズ時のクリーンアップ(ランチャが呼ぶ)。購読を外してリークを防ぐ。</summary>
         public void Detach()
@@ -139,6 +176,10 @@ namespace ZenEditor.MaterialEditor.ViewModels
             if (EditorUI.Menus is { } menuService)
             {
                 menuService.Changed -= _rebuildMenuBar;
+            }
+            if (_assets != null)
+            {
+                _assets.DirtyChanged -= OnAssetDirtyChanged;
             }
         }
 

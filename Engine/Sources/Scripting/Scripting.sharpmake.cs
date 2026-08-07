@@ -24,6 +24,8 @@ namespace Zen
 
             conf.AddPublicDependency<CoreProject>(target);
             conf.AddPrivateDependency<EngineProject>(target);
+            // Character interop(characterSetMoveVelocity 等)が WorldPhysicsAttachment へ委譲する。
+            conf.AddPrivateDependency<PhysicsIntegrationProject>(target);
         }
 
         public override void ConfigureWin64(Configuration conf, CommonTarget target)

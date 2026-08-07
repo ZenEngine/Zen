@@ -3,8 +3,10 @@
 #include <ZnRenderIntegration/PreviewScene.h>
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
 
+#include <ZnEngine/Assets/ResSkinnedMesh.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Components/SkinnedMeshComponent.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Debug/CollisionDebugDraw.h>
 #include <ZnEngine/Entity/Entity.h>
@@ -12,6 +14,7 @@
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/WorldTransform.h>
 #include <ZnEngine/IViewportClient.h>
+#include "PreviewCameraFit.h"
 
 #include <ZnRenderCore/DebugDraw.h>
 
@@ -41,6 +44,18 @@ namespace zen
 	void StaticMeshPreviewController::ShowMesh(const Guid& meshGuid, const uint64_t requestId,
 		const bool refocus)
 	{
+		ShowInternal(meshGuid, requestId, refocus, /*skinned*/ false);
+	}
+
+	void StaticMeshPreviewController::ShowSkinnedMesh(const Guid& meshGuid, const uint64_t requestId,
+		const bool refocus)
+	{
+		ShowInternal(meshGuid, requestId, refocus, /*skinned*/ true);
+	}
+
+	void StaticMeshPreviewController::ShowInternal(const Guid& meshGuid, const uint64_t requestId,
+		const bool refocus, const bool skinned)
+	{
 		_latestRequestId = requestId;
 		_pendingMeshGuid = meshGuid;
 		_focusPending = true;
@@ -48,26 +63,48 @@ namespace zen
 		_loadStallFrames = 0;
 
 		World& world{ _scene.GetWorld() };
+		// 型(Static⇄Skinned)が変わったらエンティティごと作り直す(コンポーネント差し替えより単純確実)。
+		if (_meshEntity != EntityId{} && _skinned != skinned)
+		{
+			world.DestroyEntity(_meshEntity);
+			_meshEntity = EntityId{};
+		}
+		_skinned = skinned;
 		// 単一アセットエンティティ(初回生成・以後張り替え)。
 		if (_meshEntity == EntityId{})
 		{
 			_meshEntity = world.CreateEntity("preview-asset");
 			Entity* entity{ world.GetEntity(_meshEntity) };
 			entity->AddComponent(new TransformComponent());
-			entity->AddComponent(new StaticMeshComponent());
+			if (skinned)
+			{
+				// AnimationComponent は付けない=バインドポーズ表示(ビューアの既定)。
+				entity->AddComponent(new SkinnedMeshComponent());
+			}
+			else
+			{
+				entity->AddComponent(new StaticMeshComponent());
+			}
 		}
 		Entity* entity{ world.GetEntity(_meshEntity) };
-		StaticMeshComponent* meshComponent{ entity->FindComponentByType<StaticMeshComponent>() };
-		TResourcePtr<ResStaticMesh> meshRef{};
-		meshRef.SetAssetId(meshGuid);
-		meshComponent->SetMesh(std::move(meshRef));
+		if (skinned)
+		{
+			TResourcePtr<ResSkinnedMesh> meshRef{};
+			meshRef.SetAssetId(meshGuid);
+			entity->FindComponentByType<SkinnedMeshComponent>()->SetMesh(std::move(meshRef));
+		}
+		else
+		{
+			TResourcePtr<ResStaticMesh> meshRef{};
+			meshRef.SetAssetId(meshGuid);
+			entity->FindComponentByType<StaticMeshComponent>()->SetMesh(std::move(meshRef));
+		}
 
-		// 非同期ロードを起こす(完了は Update のポーリングが拾う。パス登録は供給側の責務)。
+		// ルート要求(Mesh open 境界)。material/skeleton は mesh product の Hard ImportMap を
+		// fan-out が自動ロードする。完了は Update のポーリングが拾う。メッシュ未ロード中は
+		// binder が未解決として扱い、Ready 後の再同期で実体が付く。
 		const AssetId id{ meshGuid };
-		_resources.Prefetch(Span<const AssetId>{ &id, 1 });
-
-		// 描画へ通知(初回=Ready、以後=再同期)。メッシュ未ロード中は binder が未解決として扱い、
-		// Ready 後の再同期で実体が付く。
+		_resources.RequestRoots(Span<const AssetId>{ &id, 1 });
 		world.NotifyEntityReady(_meshEntity);
 	}
 
@@ -78,17 +115,32 @@ namespace zen
 			return;
 		}
 		// 最新要求のメッシュだけを監視する(古い要求のロード完了は自然に無視される=単一 pending)。
-		const TResourcePtr<ResStaticMesh> mesh{ _resources.TryGet<ResStaticMesh>(AssetId{ _pendingMeshGuid }) };
-		if (!mesh)
+		// bounds は Static/Skinned で Res 型が違うだけ(FocusOn 計算は共通)。
+		Vector3f boundsMin{};
+		Vector3f boundsMax{};
+		bool resolved{ false };
+		// SelfOnly: bounds(ジオメトリ)だけ要る=マテリアル閉包の合流は待たない(先行表示)。
+		if (_skinned)
 		{
-			// パス登録(RegisterAssetPath)が Open より遅れて届く経路(エディタの非同期 cook)がある。
-			// Prefetch は冪等なので周期的に再試行し、登録が届き次第ロードが立ち上がる。
-			if (++_retryCountdown >= 30)
+			if (const TResourcePtr<ResSkinnedMesh> mesh{
+					_resources.TryGet<ResSkinnedMesh>(AssetId{ _pendingMeshGuid }, LoadPolicy::SelfOnly) })
 			{
-				_retryCountdown = 0;
-				const AssetId id{ _pendingMeshGuid };
-				_resources.Prefetch(Span<const AssetId>{ &id, 1 });
+				resolved = true;
+				boundsMin = mesh->BoundsMin();
+				boundsMax = mesh->BoundsMax();
 			}
+		}
+		else if (const TResourcePtr<ResStaticMesh> mesh{
+					_resources.TryGet<ResStaticMesh>(AssetId{ _pendingMeshGuid }, LoadPolicy::SelfOnly) })
+		{
+			resolved = true;
+			boundsMin = mesh->BoundsMin();
+			boundsMax = mesh->BoundsMax();
+		}
+		if (!resolved)
+		{
+			// パス登録(RegisterAssetPath)後着・依存失敗の再試行は ResourceManager がイベント駆動で行う
+			// (登録時の自動再キュー+Ready 昇格の連鎖回復)。ここは解決を待つだけでよい。
 			// 長時間解決しない = パス未登録 or 本体/Hard 依存(material 等)のロード失敗。
 			// リトライは無言なので、原因調査の起点になる Guid を1回だけ警告する。
 			if (++_loadStallFrames == kLoadStallWarnFrames)
@@ -108,7 +160,14 @@ namespace zen
 		World& world{ _scene.GetWorld() };
 		if (Entity* entity{ world.GetEntity(_meshEntity) })
 		{
-			if (StaticMeshComponent* meshComponent{ entity->FindComponentByType<StaticMeshComponent>() })
+			if (_skinned)
+			{
+				if (SkinnedMeshComponent* meshComponent{ entity->FindComponentByType<SkinnedMeshComponent>() })
+				{
+					meshComponent->MarkChanged();
+				}
+			}
+			else if (StaticMeshComponent* meshComponent{ entity->FindComponentByType<StaticMeshComponent>() })
 			{
 				meshComponent->MarkChanged();
 			}
@@ -118,24 +177,13 @@ namespace zen
 		// Refresh(再 cook 反映)ではカメラを動かさない。
 		if (client != nullptr && _refocusOnReady)
 		{
-			const Vector3f& boundsMin{ mesh->BoundsMin() };
-			const Vector3f& boundsMax{ mesh->BoundsMax() };
 			const Vector3f center{
 				(boundsMin.GetX() + boundsMax.GetX()) * 0.5f,
 				(boundsMin.GetY() + boundsMax.GetY()) * 0.5f,
 				(boundsMin.GetZ() + boundsMax.GetZ()) * 0.5f };
-			const float extentX{ boundsMax.GetX() - boundsMin.GetX() };
-			const float extentY{ boundsMax.GetY() - boundsMin.GetY() };
-			const float extentZ{ boundsMax.GetZ() - boundsMin.GetZ() };
-			// AABB を視錐台へ正確にフィットさせる距離(境界球だと細長い形状で過大=小さく写る)。
-			// カメラは既定姿勢(-Z を見る)なので AABB 軸=ビュー軸。縦横それぞれ half/tan(fovY/2)、
-			// 奥行きは手前半分を足す。アスペクトは 1 とみなす(サムネイルは正方形・横長窓では横に余裕が出るだけ)。
-			// _focusDistanceScale は正確フィットに対する余白倍率。縮退 bounds は既定距離。
-			const float tanHalfFov{ std::tan(client->Camera().fovYRadians * 0.5f) };
-			const float fitHalf{ (std::max)(extentX, extentY) * 0.5f };
-			const float distance{ (fitHalf > 1.0e-4f && tanHalfFov > 1.0e-4f)
-				? _focusDistanceScale * (fitHalf / tanHalfFov + extentZ * 0.5f)
-				: 1.0f };
+			// カメラ姿勢込みの正確フィット(PreviewCameraFit.h。サムネイルの 3/4 ビューでも見切れない)。
+			const float distance{ ComputePreviewFitDistance(
+				client->Camera(), boundsMin, boundsMax, _focusDistanceScale) };
 			client->FocusOn(center, distance);
 			ZEN_LOG(LogMeshPreviewController, Info,
 				u8"プレビュー: メッシュ Ready → FocusOn(center=({X},{Y},{Z}) distance={Distance})",
@@ -153,8 +201,8 @@ namespace zen
 		_overrideHullIndexCounts.clear();
 		if (_pendingMeshGuid.IsValid())
 		{
-			// 同じメッシュを再要求=未解決参照へ張り替え → Update のポーリングが新世代を掴む。
-			ShowMesh(_pendingMeshGuid, _latestRequestId + 1, /*refocus*/ false);
+			// 同じメッシュを再要求=未解決参照へ張り替え → Update のポーリングが新世代を掴む(型は現状維持)。
+			ShowInternal(_pendingMeshGuid, _latestRequestId + 1, /*refocus*/ false, _skinned);
 		}
 	}
 
@@ -195,9 +243,9 @@ namespace zen
 
 	void StaticMeshPreviewController::DrawCollision()
 	{
-		if (_meshEntity == EntityId{})
+		if (_meshEntity == EntityId{} || _skinned)
 		{
-			return;
+			return; // コリジョン表示は StaticMesh のみ(SkinnedMesh の cooked にコリジョンは無い)
 		}
 		World& world{ _scene.GetWorld() };
 
@@ -229,8 +277,8 @@ namespace zen
 		}
 		// コンポーネントの参照は id のみ(ShowMesh が SetAssetId で張る)で Get() は常に null。
 		// 描画と同じく ResourceManager から解決する(未ロード中は何も描かない)。
-		const TResourcePtr<ResStaticMesh> mesh{
-			_resources.TryGet<ResStaticMesh>(AssetId{ meshComponent->Mesh().AssetId() }) };
+		const TResourcePtr<ResStaticMesh> mesh{ _resources.TryGet<ResStaticMesh>(
+			AssetId{ meshComponent->Mesh().AssetId() }, LoadPolicy::SelfOnly) };
 		if (!mesh)
 		{
 			return;

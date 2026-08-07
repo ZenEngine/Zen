@@ -148,7 +148,8 @@ namespace zen::input
 			return InputActionValue{ .x = inX, .y = inY };
 		}
 
-		[[nodiscard]] constexpr bool AsBool(float threshold = 0.5f) const noexcept { return x >= threshold; }
+		// 判定は IsActuated と同じ「閾値より大きい」(>= だと閾値 0 の明示バインドが常時 true になる)。
+		[[nodiscard]] constexpr bool AsBool(float threshold = 0.5f) const noexcept { return x > threshold; }
 		[[nodiscard]] constexpr float Axis1D() const noexcept { return x; }
 	};
 
@@ -167,13 +168,30 @@ namespace zen::input
 		Down,
 		Pressed,
 		Released,
+
+		/// <summary>長押し。押下で Started、規定時間(InputTriggerDesc::durationSeconds)保持で Triggered
+		/// (1 回)、以後 Ongoing。時間前に離すと Canceled、発火後に離すと Completed。</summary>
+		Hold,
+
+		/// <summary>短押し。押下で Started、規定時間**以内**に離すと Triggered。
+		/// 超過した時点で Canceled(以後そのプレスでは発火しない)。</summary>
+		Tap,
 	};
 
 	enum class ModifierKind : uint8_t
 	{
 		None,
 		NegateX,
+
+		/// <summary>軸別デッドゾーン(成分ごとに独立判定)。トリガー等の 1D 向け。</summary>
 		DeadZone,
 		Scale,
+
+		/// <summary>放射状デッドゾーン(ベクトル長で判定+再スケール)。スティックの 2D 入力は
+		/// 軸別だと斜めの感触が壊れるので必ずこちらを使う。parameter0=下限, parameter1=上限(0 なら 1)。</summary>
+		DeadZoneRadial,
+
+		/// <summary>X と Y の入れ替え。1D コントロールを Y 成分へ流す(WASD→Axis2D 合成)ときに使う。</summary>
+		SwizzleYX,
 	};
 }

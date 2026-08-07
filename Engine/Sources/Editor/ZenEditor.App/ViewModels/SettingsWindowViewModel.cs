@@ -36,10 +36,14 @@ namespace ZenEditor.App.ViewModels
     /// 各ページの <see cref="ConfigEditSession"/> を write-through 編集する。observable なら編集が即
     /// INPC を発火するので、変更を **コアレスして1回**だけ保存する(通知地獄を避ける)。閉じる時に全ページ最終フラッシュ。
     /// </summary>
-    public partial class SettingsWindowViewModel : ObservableObject
+    public partial class SettingsWindowViewModel : ObservableObject, ZenEditor.Controls.IEditorTabDocument
     {
         private readonly List<ConfigEditSession> _sessions = new();
         private readonly List<Action> _detach = new();
+
+        // ===== タブ契約(IEditorTabDocument)。クローズで最終フラッシュ =====
+        public string TabTitle => "Editor Settings";
+        void ZenEditor.Controls.IEditorTabDocument.OnTabClosed() => Close();
 
         public IReadOnlyList<SettingsPageViewModel> Pages { get; }
 

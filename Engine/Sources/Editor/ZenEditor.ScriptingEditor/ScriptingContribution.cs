@@ -23,6 +23,8 @@ namespace ZenEditor.ScriptingEditor
     /// C# ゲームスクリプトのエディタ統合(Tools メニュー)。
     ///  - New C# Script…: 名前入力 → Scripts/&lt;Name&gt;.cs をテンプレート生成(csproj/sln は初回自動生成)→ dotnet build
     ///  - Build C# Scripts: dotnet build(実行中のランタイムは Game.dll を watch していて自動ホットリロード)
+    ///  - **自動ビルド**: Scripts/ 配下の .cs / .csproj の保存を watch し、デバウンス後に自動で dotnet build
+    ///    (保存 → ビルド → ランタイムのホットリロード、まで手を触れない)
     ///  - Open C# Scripts in IDE: sln をソリューションコンテキストで開く(VS で編集・ビルド・アタッチデバッグ)
     ///  - .cs ダブルクリック: <see cref="CSharpScriptEditorProvider"/>(拡張子振り分け)が同じ経路で IDE を開く
     /// さらに scripts.schema.json(ランタイムの ZenManaged が(再)ロードごとに出力)を watch し、
@@ -47,6 +49,13 @@ namespace ZenEditor.ScriptingEditor
         private readonly IRuntimeProcessProvider _runtimeProcess; // デバッガアタッチ先(埋め込みランタイム)の PID 取得用
         private FileSystemWatcher? _schemaWatcher;
         private string _lastAppliedSchema = string.Empty; // 同一内容の再出力(ランタイム再起動ごと)でトーストを繰り返さない
+
+        // 自動ビルド(保存 watch)。状態は全て UI スレッドで触る(watcher イベントは Post で入ってくる)。
+        private FileSystemWatcher? _sourceWatcher;
+        private System.Threading.CancellationTokenSource? _autoBuildDebounce;
+        private bool _autoBuildRunning;
+        private bool _autoBuildPending;
+        private static readonly TimeSpan AutoBuildDebounce = TimeSpan.FromMilliseconds(500);
 
         public ScriptingContribution(
             ICommandRegistry commands,
@@ -133,6 +142,93 @@ namespace ZenEditor.ScriptingEditor
                 .Add(NewScriptHereCommandId, isVisible: c => c.InGrid());
 
             StartSchemaWatcher();
+            StartSourceWatcher();
+        }
+
+        // ===== 自動ビルド(保存 → dotnet build → ランタイム側が Game.dll を watch してホットリロード)=====
+
+        private void StartSourceWatcher()
+        {
+            if (!EditorPaths.HasProject)
+            {
+                return;
+            }
+            string scriptsDir = EditorPaths.ProjectScriptsDir;
+            Directory.CreateDirectory(scriptsDir);
+            _sourceWatcher = new FileSystemWatcher(scriptsDir)
+            {
+                IncludeSubdirectories = true,
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size,
+            };
+            _sourceWatcher.Filters.Add("*.cs");
+            _sourceWatcher.Filters.Add("*.csproj");
+            FileSystemEventHandler onChanged = (_, e) =>
+            {
+                // ビルド自身の出力(obj/)で再ビルドをループさせない。
+                if (IsBuildArtifactPath(e.FullPath))
+                {
+                    return;
+                }
+                Dispatcher.UIThread.Post(RequestAutoBuild);
+            };
+            _sourceWatcher.Changed += onChanged;
+            _sourceWatcher.Created += onChanged;
+            _sourceWatcher.Renamed += (_, e) =>
+            {
+                if (!IsBuildArtifactPath(e.FullPath))
+                {
+                    Dispatcher.UIThread.Post(RequestAutoBuild);
+                }
+            };
+            _sourceWatcher.EnableRaisingEvents = true;
+        }
+
+        private static bool IsBuildArtifactPath(string path)
+        {
+            string normalized = path.Replace('/', '\\');
+            return normalized.Contains("\\obj\\", StringComparison.OrdinalIgnoreCase)
+                || normalized.Contains("\\bin\\", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>保存イベントをデバウンスして自動ビルドを予約する(連続保存は最後の 1 回に畳む)。</summary>
+        private void RequestAutoBuild()
+        {
+            _autoBuildDebounce?.Cancel();
+            var debounce = new System.Threading.CancellationTokenSource();
+            _autoBuildDebounce = debounce;
+            _ = AutoBuildAfterDelayAsync(debounce.Token);
+        }
+
+        private async Task AutoBuildAfterDelayAsync(System.Threading.CancellationToken token)
+        {
+            try
+            {
+                await Task.Delay(AutoBuildDebounce, token);
+            }
+            catch (TaskCanceledException)
+            {
+                return; // 新しい保存で置き換えられた
+            }
+            // 実行中なら 1 件だけ積む(ビルド中の保存はビルド完了後にもう 1 回で拾う)。
+            if (_autoBuildRunning)
+            {
+                _autoBuildPending = true;
+                return;
+            }
+            _autoBuildRunning = true;
+            try
+            {
+                do
+                {
+                    _autoBuildPending = false;
+                    await BuildAsync(showSuccessToast: true);
+                }
+                while (_autoBuildPending);
+            }
+            finally
+            {
+                _autoBuildRunning = false;
+            }
         }
 
         /// <summary>コンテンツブラウザの現在フォルダを .cs の作成先(実パス)へ解決する。/Scripts 外は Scripts ルート。</summary>

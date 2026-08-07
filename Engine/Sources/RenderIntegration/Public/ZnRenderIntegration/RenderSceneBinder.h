@@ -24,6 +24,7 @@ namespace zen
 	class World;
 	class ResourceManager;
 	class RenderResourceBridge;
+	struct EditorIconRegistration;
 	struct Matrix44f;
 	struct Vector3f;
 	struct Quaternion;
@@ -98,9 +99,20 @@ namespace zen
 		* SkinningFeature::BeginFrame(ping-pong flip)→ 各 SkinnedMesh binding について
 		*  - animation(null 可)からポーズ palette を引いて SetPalette(無ければ identity=変形なし)
 		*  - swept 境界(前∪現ポーズ)or cook の量子化 AABB(フォールバック)を MeshFeature へ push
+		*  - 離散 LOD の選択(画面被覆率 = 境界球半径 / (距離 × tan(fovY/2))。SkinnedMeshLod.md)
 		* アニメ評価(PreRender tick)より後に呼ぶこと。
 		*/
-		void UpdateSkinnedFrames(uint64_t frameIndex, const WorldAnimationAttachment* animation = nullptr);
+
+		/** スキンメッシュ離散 LOD 選択の視点(invalid = LOD0 固定。r.SkinnedMesh.ForceLod が最優先)。 */
+		struct SkinnedLodView final
+		{
+			Vector3f position{ 0.0f, 0.0f, 0.0f };
+			float tanHalfFovY{ 0.5773503f }; // 60deg 相当
+			bool valid{ false };
+		};
+
+		void UpdateSkinnedFrames(uint64_t frameIndex, const WorldAnimationAttachment* animation = nullptr,
+			const SkinnedLodView& lodView = SkinnedLodView{});
 
 		/**
 		* 選択セットを差し替える(複数選択)。全メッシュの選択を解除してから、指定エンティティの
@@ -141,6 +153,9 @@ namespace zen
 				SkyAtmosphere,
 				ReflectionProbe,
 				Decal,
+				// アイコンのみの component(他の描画結線を持たない。例: CameraComponent)。
+				// アイコン handle 自体は kind 非依存の側面データ(icon/iconPickingId)で全 kind が持てる。
+				EditorIcon,
 			};
 
 			Kind kind{ Kind::StaticMesh };
@@ -151,10 +166,18 @@ namespace zen
 			DirectionalLightHandle directionalLight{};  // DirectionalLight
 			ReflectionProbeHandle reflectionProbe{};    // ReflectionProbe(複数可・feature がスロット保持)
 			DecalHandle decal{};                        // Decal(複数可・feature がスロット保持)
+			// エディタ開発アイコン(kind 非依存の側面データ。EditorIconRegistry に登録のある component 型
+			// だけ有効。iconPickingId はアイコン専用の採番 = メッシュの pickingId とは別)。
+			EditorIconHandle icon{};
+			uint32_t iconPickingId{ 0 };
 			Vector3f probePosition{};                   // ReflectionProbe: 直近要求位置(移動検出=再キャプチャ判定用)
 			uint32_t pickingId{ 0 };                    // StaticMesh: GPU ピッキング ID(採番はここ。0 = 未採番)
 			bool unresolvedRefs{ false };               // StaticMesh: mesh/材料の参照に未解決がある(RegisterAssetPath で再試行)
 			uint64_t entityRaw{ 0 };                    // 所属 entity(RetryUnresolvedMeshes が SyncEntity し直す用)
+			// SkinnedMesh: 離散 LOD(選択は UpdateSkinnedFrames。SkinnedMeshLod.md)。
+			uint32_t skinnedLod{ 0 };
+			// SkinnedMesh: LOD 切替時の SetMesh 用 slot 結線キャッシュ(Sync 時に確定・全 LOD 共有)。
+			std::vector<MeshMaterialBinding> skinnedSlotMaterials{};
 		};
 
 		/** 現況 component 1 個を upsert する。追跡対象なら true(参照なしの mesh 等は false)。 */
@@ -169,6 +192,14 @@ namespace zen
 			const Vector3f& translation, const Quaternion& rotation, uint64_t entityRaw);
 		void SyncDecal(DecalComponent& component,
 			const Vector3f& translation, const Quaternion& rotation, uint64_t entityRaw);
+
+		/**
+		* エディタ開発アイコンの upsert(EditorIconRegistry に登録のある component 型のみ)。
+		* 既存 binding(ライト等)には側面データとして足し、無ければ Kind::EditorIcon の binding を作る。
+		* アイコンの pickingId は対象 entity へ解決される(クリック = entity 選択)。
+		*/
+		void SyncEditorIcon(EntityComponent& component, const EditorIconRegistration& registration,
+			const Vector3f& translation, uint64_t entityRaw, bool trackedByKind);
 
 		/** binding を(あれば)解放して外す。未登録は no-op(冪等)。 */
 		void ReleaseComponent(uint64_t componentId);
@@ -220,6 +251,7 @@ namespace zen
 		SkyAtmosphereFeature& _skyAtmosphere;       // 同上(単一レコード)
 		ReflectionProbeFeature& _reflectionProbe;   // 同上(単一プローブ・キャプチャ要求を積む)
 		DecalFeature& _decals;                      // 同上(G-Buffer デカール)
+		EditorIconFeature& _editorIcons;            // 同上(エディタ開発アイコン)
 		ResourceManager& _resources;
 		RenderResourceBridge& _bridge; // Guid→GPU 実体(EngineLoop 所有・非所有参照)
 		uint32_t _resourceReadyToken{ 0 }; // ResourceManager の Ready リスナー(ctor 登録・dtor 解除)

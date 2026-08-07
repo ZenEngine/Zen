@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading.Tasks;
+using Avalonia.Controls;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Core.Assets;
@@ -10,8 +12,10 @@ using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel;
 using ZenEditor.Extensibility;
 using ZenEditor.DetailPanel.ViewModels;
+using ZenEditor.PrefabEditor.Integration;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
+using ZenEditor.UI;
 
 namespace ZenEditor.PrefabEditor.ViewModels
 {
@@ -22,13 +26,14 @@ namespace ZenEditor.PrefabEditor.ViewModels
     /// 変更通知はレベルと**同一の機構**。Prefab のためだけの編集経路は作らない。
     /// 窓は自分の <see cref="IUndoService"/> を持つ(本体シーンの履歴と混ざらない)。
     /// </summary>
-    public sealed partial class PrefabEditorViewModel : ObservableObject
+    public sealed partial class PrefabEditorViewModel : ObservableObject, ZenEditor.Controls.IEditorTabDocument
     {
         private readonly Prefab.PrefabAsset _asset;
         private readonly EntityFactory _entities;
         private readonly IAssetManager? _assets;
         private readonly AssetReferencePropertyEditor _assetEditor; // 必須(composition root が供給。野良 new 禁止)
         private readonly IClipboardService? _clipboard;
+        private readonly ZenEditor.Ipc.RuntimeChannel? _channel; // ビューポート操作(ViewMode)の IPC 宛先
 
         public PrefabEditorViewModel(
             Prefab.PrefabAsset asset,
@@ -36,24 +41,103 @@ namespace ZenEditor.PrefabEditor.ViewModels
             IUndoService undo,
             AssetReferencePropertyEditor assetEditor,
             IAssetManager? assets = null,
-            IClipboardService? clipboard = null)
+            IClipboardService? clipboard = null,
+            ZenEditor.Ipc.RuntimeChannel? channel = null)
         {
             _asset = asset;
             _entities = entities;
             _assets = assets;
             _assetEditor = assetEditor;
             _clipboard = clipboard;
+            _channel = channel;
+            SelectedViewMode = ViewModes[0]; // ランタイムが Open ごとに Lit へリセットするため必ず先頭
             Undo = undo;
 
             // 永続 DTO → 実体モデル(+ 保存用スキーマの bind)。レベルと同じ経路。
             LevelPersistence.Hydrate(asset, entities);
             Document = new EntityDocument(asset, undo);
             Document.Changed += _ => RebuildTree();
+            Document.DirtyChanged += OnDocumentDirtyChanged; // シェルフの Save 活性/● 表示
 
-            ComponentTypes = entities.ComponentTypeNames();
-            SelectedComponentType = ComponentTypes.FirstOrDefault(); // ComboBox の初期選択(View に持たせない)
             RebuildTree();
             Selected = Nodes.FirstOrDefault();
+
+            // メニューバー(中央 IMenuService から構築)。登録変化(プラグイン後着等)で再構築。
+            _rebuildMenuBar = () => Dispatcher.UIThread.Post(BuildMenuBar);
+            if (EditorUI.Menus is { } menuService)
+            {
+                menuService.Changed += _rebuildMenuBar;
+            }
+            BuildMenuBar();
+        }
+
+        // ===== ビューポート(埋め込みプレビューセッション)=====
+
+        /// <summary>この窓のランタイムセッション ID(Launcher が OpenEmbedded の戻りで設定。IPC の宛先)。</summary>
+        public ulong SessionId { get; set; }
+
+        /// <summary>viewport ツールバーの表示モード(この窓の SessionId 付きで IPC 送信)。</summary>
+        [ObservableProperty]
+        public partial ZenEditor.RuntimePreview.PreviewViewMode SelectedViewMode { get; set; }
+
+        public IReadOnlyList<ZenEditor.RuntimePreview.PreviewViewMode> ViewModes { get; } =
+            ZenEditor.RuntimePreview.PreviewViewModes.Standard;
+
+        partial void OnSelectedViewModeChanged(ZenEditor.RuntimePreview.PreviewViewMode value)
+        {
+            if (value != null && _channel != null)
+            {
+                _ = ZenEditor.RuntimePreview.PreviewViewModes.SendViewModeAsync(_channel, SessionId, value);
+            }
+        }
+
+        // ===== タブ契約(IEditorTabDocument)。EditorTabWindow.Open(view, vm) が結線する =====
+
+        /// <summary>タブ見出し(ランチャがアセット名から設定)。</summary>
+        [ObservableProperty]
+        public partial string TabTitle { get; set; } = "Prefab";
+
+        System.Collections.IEnumerable? ZenEditor.Controls.IEditorTabDocument.TabMenuItems => MenuBarItems;
+
+        Action? ZenEditor.Controls.IEditorTabDocument.CloseTab { set => CloseWindow = value; }
+
+        void ZenEditor.Controls.IEditorTabDocument.OnTabClosed() => Detach();
+
+        // ===== メニューバー(中央レジストリ駆動。MeshPreview と同型で View/タブは表示するだけ)=====
+
+        private readonly Action _rebuildMenuBar;
+
+        /// <summary>メニューバー項目(IMenuService の Build 結果。null = 本体未設定=非表示)。</summary>
+        [ObservableProperty]
+        public partial IReadOnlyList<Control>? MenuBarItems { get; set; }
+
+        private Action? _closeWindow;
+
+        /// <summary>タブを閉じる手段(ランチャが結線)。「閉じる」メニューの実体。</summary>
+        public Action? CloseWindow
+        {
+            get => _closeWindow;
+            set
+            {
+                _closeWindow = value;
+                BuildMenuBar(); // 閉じる可否が変わるので作り直す
+            }
+        }
+
+        private void BuildMenuBar() =>
+            MenuBarItems = TabMenuBar.Build(
+                PrefabEditorMenuContribution.MenuId, new PrefabEditorCommandContext(this, CloseWindow));
+
+        /// <summary>タブクローズ時のクリーンアップ(ランチャが結線)。購読を外してリークを防ぐ。</summary>
+        public void Detach()
+        {
+            _details?.Dispose();
+            _details = null;
+            Document.DirtyChanged -= OnDocumentDirtyChanged;
+            if (EditorUI.Menus is { } menuService)
+            {
+                menuService.Changed -= _rebuildMenuBar;
+            }
         }
 
         public EntityDocument Document { get; }
@@ -62,9 +146,6 @@ namespace ZenEditor.PrefabEditor.ViewModels
 
         public TypeRegistry Registry => _entities.Registry;
 
-        /// <summary>追加できるコンポーネント型(スキーマ由来)。</summary>
-        public IReadOnlyList<string> ComponentTypes { get; }
-
         public ObservableCollection<PrefabTreeNode> Nodes { get; } = new();
 
         [ObservableProperty]
@@ -72,12 +153,18 @@ namespace ZenEditor.PrefabEditor.ViewModels
 
         partial void OnSelectedChanged(PrefabTreeNode? value) => RebuildDetails();
 
-        /// <summary>ComboBox で選択中の追加候補コンポーネント型(<see cref="AddSelectedComponentCommand"/> の対象)。</summary>
+        /// <summary>未保存編集があるか(シェルフの Save 活性と ● 表示。真実は Document)。</summary>
         [ObservableProperty]
-        public partial string? SelectedComponentType { get; set; }
+        public partial bool IsDirty { get; set; }
+
+        /// <summary>編集対象アセットの id(シェルフの Browse = Show in Content Browser 用)。</summary>
+        public AssetId AssetId => _asset.AssetId;
+
+        private void OnDocumentDirtyChanged(bool dirty) => IsDirty = dirty;
 
         /// <summary>
-        /// 選択行の詳細パネル(コンポーネント行のみ非 null)。ビューは Content バインドで表示するだけ。
+        /// 選択行の詳細パネル(エンティティ行=そのエンティティ、コンポーネント行=属するエンティティ)。
+        /// レベルと同じ**エンティティモード**(コンポーネント別グループ + 上部 Add Component)で表示する。
         /// 詳細編集は document を通らないので、値変更は <see cref="MarkDirty"/> で未保存マークだけ立てる
         /// (レベル側の ScenePropertyDirtyContribution と同じ役回り)。
         /// **遅延構築**: DetailPanelViewModel は内部で Avalonia コントロール(編集子)を組むため、
@@ -101,6 +188,8 @@ namespace ZenEditor.PrefabEditor.ViewModels
 
         private void RebuildDetails()
         {
+            // 旧パネルはレジストリ(OverlayApplied)等を購読しているので、捨てる前に必ず Dispose。
+            _details?.Dispose();
             _details = null;
             _detailsBuilt = false;
             OnPropertyChanged(nameof(Details));
@@ -108,7 +197,7 @@ namespace ZenEditor.PrefabEditor.ViewModels
 
         private DetailPanelViewModel? BuildDetails(PrefabTreeNode? node)
         {
-            if (node?.Component is not { } component)
+            if (node?.Entity is not { } entity)
             {
                 return null;
             }
@@ -124,8 +213,14 @@ namespace ZenEditor.PrefabEditor.ViewModels
                 Registry,
                 new SelectionService(), // 窓ローカル(本体の選択と混ざらない)
                 _clipboard,
+                factory: _entities,   // Add Component の候補列挙 + 生成
+                document: Document,   // 追加/削除はこの窓の document 経由(id 採番/undo/dirty 一括)
                 editors: editors);
-            details.SetObject(component.Type, component.Values);
+            if (node.Component is { } component)
+            {
+                entity.ActiveComponent = component; // コンポーネント行選択はそのグループを主役に
+            }
+            details.SetEntity(entity); // レベルと同じ: コンポーネント別グループ + 上部 Add Component
             details.ValueChanged += MarkDirty;
             return details;
         }
@@ -148,43 +243,8 @@ namespace ZenEditor.PrefabEditor.ViewModels
             SelectEntity(entity.Id);
         }
 
-        /// <summary>ComboBox で選択中の型を選択エンティティへ追加する(ツールバーのボタン)。</summary>
-        [RelayCommand]
-        private void AddSelectedComponent()
-        {
-            if (SelectedComponentType is { } type)
-            {
-                AddComponent(type);
-            }
-        }
-
-        /// <summary>選択エンティティへコンポーネントを追加する。</summary>
-        public void AddComponent(string typeName)
-        {
-            if (Selected?.Entity is not { } owner || _entities.CreateComponent(typeName) is not { } component)
-            {
-                return;
-            }
-            // 1 エンティティ 1 型(ランタイムも wire も型名キーの upsert 前提)。同型は拒否する。
-            if (owner.Components.Any(c => c.Type.Name == typeName))
-            {
-                return;
-            }
-            // schema の requires(C++ ZNCLASS(RequireComponent))を文書側でも解決する(レベルエディタと同じ)。
-            foreach (ZnClass required in _entities.RequiredComponentClasses(component.Type))
-            {
-                bool satisfied = _entities.DerivesFrom(component.Type, required.Name)
-                    || owner.Components.Any(c => _entities.DerivesFrom(c.Type, required.Name));
-                if (satisfied || _entities.CreateComponent(required.Name) is not { } dependency)
-                {
-                    continue;
-                }
-                dependency.Id = Document.AllocateComponentId();
-                Document.ApplyLocalChange(new AddComponentChange(owner.Id, dependency));
-            }
-            component.Id = Document.AllocateComponentId();
-            Document.ApplyLocalChange(new AddComponentChange(owner.Id, component));
-        }
+        // コンポーネント追加は詳細パネル(DetailPanelViewModel のエンティティモード)側が担う
+        // — レベルエディタと同じ配置・同じ RequireComponent 解決。
 
         /// <summary>選択行を削除する(コンポーネント行ならコンポーネント、エンティティ行ならエンティティ)。</summary>
         [RelayCommand]
@@ -211,8 +271,14 @@ namespace ZenEditor.PrefabEditor.ViewModels
         public void MarkDirty() => Document.MarkDirty();
 
         [RelayCommand]
-        public Task SaveAsync() =>
-            _assets != null && _asset.AssetId.IsValid ? _assets.SaveAsync(_asset) : Task.CompletedTask;
+        public async Task SaveAsync()
+        {
+            if (_assets != null && _asset.AssetId.IsValid)
+            {
+                await _assets.SaveAsync(_asset);
+                Document.ClearDirty(); // 保存完了 → シェルフの ● を消す
+            }
+        }
 
         // Ctrl+Z/Y(KeyBinding)。Undo プロパティと名前が衝突するため Edit 接尾辞。
         [RelayCommand]

@@ -107,7 +107,7 @@ namespace zen
 					return; // クリアだけで十分(結果 0 = 何もない)
 				}
 				commandContext.SetPipeline(pipeline);             // 全 packet 共通(set-once)
-				commandContext.SetViewConstants(viewConstantsVa); // b1: メインビューの viewProj
+				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: メインビューの viewProj
 				for (const DrawPacket& packet : passData.packets)
 				{
 					packet.Execute(commandContext);

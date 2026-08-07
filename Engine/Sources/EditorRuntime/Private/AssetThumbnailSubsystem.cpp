@@ -58,7 +58,6 @@ namespace zen
 		constexpr uint32_t kCaptureTimeoutFrames{ 300 };
 		constexpr uint32_t kEnvironmentWaitTimeoutFrames{ 300 };   // 既定環境ロード待ちの上限(~5 秒)
 		constexpr uint32_t kEnvironmentSettleFrames{ 2 };          // SetCubeSource → IBL 反映(翌フレーム)+1
-		constexpr uint32_t kEnvironmentPrefetchRetryFrames{ 30 };  // パス登録後着への周期リトライ
 
 		/**
 		* サムネイルのキーライト(スタジオ照明相当)を常設する。カメラは既定姿勢(-Z を見る)のまま
@@ -100,7 +99,6 @@ namespace zen
 		AssetId defaultEnvironmentCube{};
 		uint32_t environmentCubeSrv{ rhi::InvalidBindlessIndex };
 		uint32_t framesSinceEnvironmentApplied{ 0 };
-		uint32_t environmentRetryCountdown{ 0 };
 
 		/** 生きている全シーン(型別ステージ)を列挙する(環境の一括適用用)。 */
 		[[nodiscard]] std::array<PreviewScene*, 3> Scenes() noexcept
@@ -202,12 +200,15 @@ namespace zen
 		// サムネイルはエディタ装飾なし(グリッド/ギズモ/SSR なし)+固定露出+TAA 履歴なしの 1 発描き。
 		// 表示モードは per-view の ViewMode が唯一の真実(既定 Lit のまま)= どの viewport の
 		// 可視化中でもサムネは常に Lit で焼ける。r.PathTracer(グローバル)だけは opt-out する。
+		// environmentBackground=false: 環境は IBL にだけ使い、背景は無地の暗グラデーション
+		// (被写体のシルエットを立てる。ContentBrowser の小さい表示サイズでは写真背景はノイズになる)。
 		(void)_renderSystem.GetOrCreateViewportPipeline(_stage->viewportId.raw,
 			RenderPipelineDesc{ .editorOverlays = false, .showGizmo = false, .enableSsr = false,
-				.applyGlobalPathTracer = false });
+				.applyGlobalPathTracer = false, .environmentBackground = false });
 		(void)_renderSystem.GetOrCreateViewState(_stage->viewportId.raw);
 		context->Settings().exposure = ExposureSettings{ ExposureMode::Manual, 0.0f };
 		context->Settings().showGrid = false;
+		context->Settings().showEditorIcons = false; // サムネにライト等の開発アイコンを焼き込まない
 
 		// 既定環境 = エンジン同梱の cooked TextureCube(プレビュー窓と同じ絵作り)。無ければ手続きスカイ。
 		const Path cookedPath{ PathOps::Combine(Paths::EngineDirectory(),
@@ -215,7 +216,7 @@ namespace zen
 		_stage->defaultEnvironmentCube = _resources.RegisterAssetFile(cookedPath.c_str());
 		if (_stage->defaultEnvironmentCube.IsValid())
 		{
-			_resources.Prefetch(Span<const AssetId>{ &_stage->defaultEnvironmentCube, 1 });
+			_resources.RequestRoots(Span<const AssetId>{ &_stage->defaultEnvironmentCube, 1 });
 		}
 		else
 		{
@@ -225,6 +226,18 @@ namespace zen
 
 		_stage->client = CreateEditorViewportClient();
 		_stage->client->SetViewport(_stage->viewportId);
+		// 3/4 ビュー(やや横+見下ろし)で撮る。正面撮りは奥行き・上面が見えず形状が読めない。
+		// キーライト(yaw -30°/pitch -40°)と同じ側から見下ろすので被写体の可視面が明るく写る。
+		// 位置は各コントローラの FocusOn がこの視線方向に沿って再配置する(姿勢はここで固定)。
+		{
+			Vector3f position{};
+			float yaw{ 0.0f };
+			float pitch{ 0.0f };
+			float fovY{ 0.0f };
+			(void)_stage->client->GetCameraPose(position, yaw, pitch, fovY);
+			_stage->client->SetCameraPose(position,
+				Math::DegreesToRadians(-30.0f), Math::DegreesToRadians(-20.0f), fovY);
+		}
 		context->SetCamera(&_stage->client->Camera());
 	}
 
@@ -343,12 +356,8 @@ namespace zen
 			_resources.TryGet<ResTextureCube>(_stage->defaultEnvironmentCube) };
 		if (!cube)
 		{
-			// パス登録が後着する経路がある。Prefetch は冪等なので周期リトライ(プレビュー窓と同じ)。
-			if (++_stage->environmentRetryCountdown >= kEnvironmentPrefetchRetryFrames)
-			{
-				_stage->environmentRetryCountdown = 0;
-				_resources.Prefetch(Span<const AssetId>{ &_stage->defaultEnvironmentCube, 1 });
-			}
+			// パス登録後着・失敗の再試行は ResourceManager がイベント駆動で行う(登録時の自動再キュー)。
+			// ルート要求は初期化時に発行済み=ここは解決を待つだけでよい。
 			return;
 		}
 		// GPU 実体は全シーン共有(RenderTextureSystem=Guid キー)なので、どのシーンの bridge で

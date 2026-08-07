@@ -36,32 +36,19 @@ namespace zen::rhi
 		void SetPipeline(PipelineHandle pipeline);
 
 		/** ルート定数を設定する。SetPipelineの後に呼ぶこと(バインドポイントが決まるため)。 */
-		void SetPushConstants(const void* data, uint32_t sizeInDwords, uint32_t offsetInDwords = 0)
-		{
-			ZEN_EXPECTS(offsetInDwords + sizeInDwords <= MaxPushConstantDwords);
-			if (_currentPipelineIsCompute)
-			{
-				_commandList->SetComputeRoot32BitConstants(0, sizeInDwords, data, offsetInDwords);
-			}
-			else
-			{
-				_commandList->SetGraphicsRoot32BitConstants(0, sizeInDwords, data, offsetInDwords);
-			}
-		}
+		void SetPushConstants(const void* data, uint32_t sizeInDwords, uint32_t offsetInDwords = 0);
 
 		template<typename T>
 		void SetPushConstants(const T& data)
 		{
 			static_assert(sizeof(T) % 4 == 0, "Push constants must be 4-byte aligned.");
-			static_assert(sizeof(T) <= MaxPushConstantDwords * 4, "Push constants exceed MaxPushConstantDwords.");
+			// 実際の予算はGlobalRootSignatureDesc由来なので実行時検査(non-template版)。ここではハード上限のみ。
+			static_assert(sizeof(T) <= MaxRootSignatureDwords * 4, "Push constants exceed the root signature budget.");
 			SetPushConstants(&data, sizeof(T) / 4);
 		}
 
-		/** view 単位の定数バッファをGPU VAで設定する(ルートCBV b1)。Open中は設定が維持される。 */
-		void SetViewConstants(GpuVirtualAddress va);
-
-		/** パス単位の定数バッファをGPU VAで設定する(ルートCBV b2)。Open中は設定が維持される。 */
-		void SetPassConstants(GpuVirtualAddress va);
+		/** ルートCBV(b1+slot)をGPU VAで設定する。slotの意味付けはZnRenderCore/ShaderConstantSlot.hが正典。Open中は設定が維持される。 */
+		void SetRootConstantBuffer(uint32_t slot, GpuVirtualAddress va);
 
 		void SetIndexBuffer(GpuVirtualAddress va, uint64_t sizeInBytes, IndexFormat format)
 		{

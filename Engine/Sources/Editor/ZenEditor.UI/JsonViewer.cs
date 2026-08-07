@@ -1,39 +1,19 @@
-using System.Threading.Tasks;
+using System.ComponentModel;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using ZenEditor.Controls;
 
 namespace ZenEditor.UI
 {
     /// <summary>
-    /// 読み取り専用のテキスト(JSON 等)を等幅で表示する簡易デバッグウィンドウ。
-    /// コードのみで構成(XAML なし)。コピー用ボタン付き。
+    /// 読み取り専用のテキスト(JSON 等)を等幅で表示する簡易デバッグタブ。
+    /// コードのみで構成(XAML なし)。コピー用ボタン付き。タブなのでドッキング/分離できる。
     /// </summary>
-    public sealed class JsonViewerWindow : Window
+    public static class JsonViewer
     {
-        private readonly string _text;
-
-        public static void Show(Window? owner, string title, string text)
+        public static void Show(string title, string text)
         {
-            var window = new JsonViewerWindow(title, text);
-            if (owner != null)
-            {
-                window.Show(owner);
-            }
-            else
-            {
-                window.Show();
-            }
-        }
-
-        private JsonViewerWindow(string title, string text)
-        {
-            _text = text;
-            Title = title;
-            Width = 640;
-            Height = 520;
-            WindowStartupLocation = WindowStartupLocation.CenterOwner;
-
             var box = new TextBox
             {
                 Text = text,
@@ -46,7 +26,13 @@ namespace ZenEditor.UI
             ScrollViewer.SetVerticalScrollBarVisibility(box, Avalonia.Controls.Primitives.ScrollBarVisibility.Auto);
 
             var copyButton = new Button { Content = "Copy", Margin = new Avalonia.Thickness(8) };
-            copyButton.Click += async (_, _) => await CopyAsync();
+            copyButton.Click += async (_, _) =>
+            {
+                if (TopLevel.GetTopLevel(box)?.Clipboard is { } clipboard)
+                {
+                    await clipboard.SetTextAsync(text);
+                }
+            };
 
             var bottomBar = new StackPanel
             {
@@ -59,15 +45,22 @@ namespace ZenEditor.UI
             var root = new DockPanel();
             root.Children.Add(bottomBar);
             root.Children.Add(box);
-            Content = root;
+
+            EditorTabWindow.Open(root, new TabDocument(title));
         }
 
-        private async Task CopyAsync()
+        /// <summary>タブ契約(タイトルのみ。静的テキスト表示)。</summary>
+        private sealed class TabDocument : IEditorTabDocument
         {
-            if (Clipboard is { } clipboard)
+            public event PropertyChangedEventHandler? PropertyChanged
             {
-                await clipboard.SetTextAsync(_text);
+                add { }
+                remove { }
             }
+
+            public TabDocument(string title) => TabTitle = title;
+
+            public string TabTitle { get; }
         }
     }
 }

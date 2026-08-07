@@ -53,9 +53,52 @@ public static class ZTime
     public static ulong FrameNumber { get; internal set; }
 }
 
+/// <summary>アクション入力の位相(C++ InputTriggerEvent のミラー。値=並び順)。</summary>
+public enum InputActionPhase : byte
+{
+    None,
+    Started,
+    Ongoing,
+    Triggered,
+    Completed,
+    Canceled,
+}
+
+/// <summary>
+/// アクション入力 1 件のフレーム状態。値は Bool/Axis1D/2D/3D をひとつの Vector3 で運ぶ
+/// (native InputSystem の InputActionValue と同じ規約)。
+/// </summary>
+public readonly struct InputActionState
+{
+    public readonly Vector3 Value;
+    public readonly InputActionPhase Phase;
+
+    /// <summary>作動中か(閾値超え。Down 系の「押しっぱなし」判定)。</summary>
+    public readonly bool IsActive;
+
+    internal InputActionState(Vector3 value, InputActionPhase phase, bool isActive)
+    {
+        Value = value;
+        Phase = phase;
+        IsActive = isActive;
+    }
+
+    /// <summary>このフレームで発火したか(Pressed/Released/Hold 完了/Tap 成立)。</summary>
+    public bool IsTriggered => Phase == InputActionPhase.Triggered;
+
+    /// <summary>このフレームで押し始めたか。</summary>
+    public bool IsStarted => Phase == InputActionPhase.Started;
+
+    public float Axis1D => Value.X;
+    public Vector2 Axis2D => new(Value.X, Value.Y);
+    public bool AsBool(float threshold = 0.5f) => Value.X > threshold;
+}
+
 /// <summary>
 /// 入力スナップショット(このフレームの状態)。native は毎フレーム1回だけ状態を運び、
-/// GetKey/GetKeyDown 等は managed 内のコピー読み+前フレーム差分=境界横断ゼロ。
+/// GetKey/GetKeyDown/GetAction 等は managed 内のコピー読み+前フレーム差分=境界横断ゼロ。
+/// 生のキー/マウス API は UI・デバッグ向けの補助で、ゲームロジックは GetAction(アクション名)を使う
+/// (バインドの真実は native InputSystem のマッピングコンテキスト)。
 /// </summary>
 public static class Input
 {
@@ -64,8 +107,50 @@ public static class Input
     private static uint _buttons;
     private static uint _previousButtons;
 
+    // アクション入力(native スナップショットのコピー)。ハッシュ→index はフレームごとに貼り直す。
+    private static ScriptActionState[] _actions = [];
+    private static readonly Dictionary<uint, int> _actionIndex = new();
+    private static readonly Dictionary<string, uint> _actionNameHashCache = new();
+
     public static Vector2 MousePosition { get; private set; }
     public static float WheelDelta { get; private set; }
+
+    /// <summary>
+    /// アクションの現フレーム状態を返す(未登録・供給元未接続は既定値=None/0)。
+    /// 名前は native 側 RegisterAction のアクション名と一致させること。
+    /// </summary>
+    public static InputActionState GetAction(string actionName)
+    {
+        if (!_actionNameHashCache.TryGetValue(actionName, out uint hash))
+        {
+            hash = Fnv1a32(actionName);
+            _actionNameHashCache[actionName] = hash;
+        }
+        if (!_actionIndex.TryGetValue(hash, out int index))
+        {
+            return default;
+        }
+        ref readonly ScriptActionState state = ref _actions[index];
+        return new InputActionState(
+            new Vector3(state.X, state.Y, state.Z),
+            (InputActionPhase)state.Event,
+            state.Active != 0);
+    }
+
+    /// <summary>GetAction(name).IsTriggered の略記(Pressed/Hold/Tap 系の発火判定)。</summary>
+    public static bool GetActionTriggered(string actionName) => GetAction(actionName).IsTriggered;
+
+    // FNV-1a32(UTF-8)。native InputSystem::HashActionName と定義を一致させること。
+    private static uint Fnv1a32(string text)
+    {
+        uint hash = 2166136261;
+        foreach (byte b in System.Text.Encoding.UTF8.GetBytes(text))
+        {
+            hash ^= b;
+            hash *= 16777619;
+        }
+        return hash;
+    }
 
     public static bool GetKey(Key key) => IsSet(_keys, (int)key);
     public static bool GetKeyDown(Key key) => IsSet(_keys, (int)key) && !IsSet(_previousKeys, (int)key);
@@ -92,5 +177,18 @@ public static class Input
         _buttons = context->MouseButtons;
         MousePosition = new Vector2(context->MouseX, context->MouseY);
         WheelDelta = context->WheelDelta;
+
+        // アクション入力: native のバッファは Update の間だけ有効なので即コピーする。
+        int actionCount = context->Actions != null ? context->ActionCount : 0;
+        if (_actions.Length < actionCount)
+        {
+            _actions = new ScriptActionState[actionCount];
+        }
+        _actionIndex.Clear();
+        for (int i = 0; i < actionCount; i++)
+        {
+            _actions[i] = context->Actions[i];
+            _actionIndex[_actions[i].NameHash] = i;
+        }
     }
 }

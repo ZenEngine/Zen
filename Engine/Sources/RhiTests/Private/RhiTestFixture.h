@@ -18,12 +18,33 @@ namespace zen::test
 	* デバイスを生成し(機能フロア未達のハードウェアではテストをSKIP)、
 	* テクスチャのリードバック等のヘルパーを提供する。
 	*/
+	// RhiTests は RenderCore(構成の正典 ShaderConstantSlot.h)に依存しないため、
+	// テスト用の最小ルートシグネチャ構成をここで定義する(シェーダは s0/s2/s3 を使用)。
+	inline constexpr rhi::StaticSamplerDesc TestStaticSamplers[]
+	{
+		{ .shaderRegister = 0, .filter = rhi::StaticSamplerFilter::Point,  .address = rhi::StaticSamplerAddress::Clamp },
+		{ .shaderRegister = 2, .filter = rhi::StaticSamplerFilter::Linear, .address = rhi::StaticSamplerAddress::Clamp },
+		{ .shaderRegister = 3, .filter = rhi::StaticSamplerFilter::Linear, .address = rhi::StaticSamplerAddress::Wrap },
+	};
+
+	[[nodiscard]] inline rhi::GlobalRootSignatureDesc TestRootSignatureDesc()
+	{
+		return rhi::GlobalRootSignatureDesc
+		{
+			.pushConstantDwords = 36,
+			.rootCbvCount = 2,
+			.staticSamplers = TestStaticSamplers
+		};
+	}
+
 	class RhiTest : public ::testing::Test
 	{
 	public:
 		void SetUp() override
 		{
-			_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full });
+			_device = rhi::CreateDevice(rhi::DeviceDesc{
+				.validationLevel = rhi::ValidationLevel::Full,
+				.rootSignature = TestRootSignatureDesc() });
 			if (!_device)
 			{
 				GTEST_SKIP() << "RHIデバイスを生成できません(SM6.6/ResourceBindingTier3/EnhancedBarriers未対応)";

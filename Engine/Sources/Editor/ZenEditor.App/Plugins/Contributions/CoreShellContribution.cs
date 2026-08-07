@@ -84,7 +84,7 @@ namespace ZenEditor.App.Plugins.Contributions
                 Id = "Window.ThemeGallery",
                 Title = "Theme Gallery",
                 Category = "Window",
-                Execute = _ => ThemeGalleryWindow.ShowSingleton(Owner),
+                Execute = _ => ThemeGalleryView.ShowSingleton(),
             });
             _commands.Register(new CommandDescriptor
             {
@@ -98,7 +98,7 @@ namespace ZenEditor.App.Plugins.Contributions
                     var pages = SettingsCatalog.Discover(typeof(CoreShellContribution).Assembly);
                     if (pages.Count > 0)
                     {
-                        SettingsWindow.Open(Owner, pages, _config, _undo, _clipboard);
+                        SettingsView.Open(pages, _config, _undo, _clipboard);
                     }
                 },
             });

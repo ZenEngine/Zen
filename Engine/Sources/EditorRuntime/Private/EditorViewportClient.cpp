@@ -125,6 +125,14 @@ namespace zen
 			return InputReply::Handled();
 		}
 
+		// G = 開発アイコン(ビルボード)の表示トグル。表示状態の真実はエディタ側(チェックボックス+
+		// 永続+明示値 push)なので、ローカルで切り替えずにコマンド転送する(Ctrl+Z と同じ経路)。
+		if (pressed && !_rmbDown && key == Key::G)
+		{
+			_pendingEditorCommands.push_back(PendingEditorCommand::ToggleEditorIcons);
+			return InputReply::Handled();
+		}
+
 		// ギズモのモード切替(W/E/R)。RMB フライ中はカメラ移動キーとして扱う(押下時のみ・ドラッグ中は無視)。
 		if (pressed && !_rmbDown)
 		{

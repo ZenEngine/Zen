@@ -65,6 +65,76 @@ static_assert(offsetof(::zen::MeshPreviewCollisionMsg, hullIndexCounts) == 16, "
 static_assert(offsetof(::zen::MeshPreviewCollisionMsg, pointsXyz) == 24, "product layout drift: MeshPreviewCollisionMsg.pointsXyz");
 static_assert(offsetof(::zen::MeshPreviewCollisionMsg, indices) == 32, "product layout drift: MeshPreviewCollisionMsg.indices");
 
+static_assert(sizeof(::zen::SetAnimPreviewContextMsg) == 48, "product layout drift: SetAnimPreviewContextMsg");
+static_assert(alignof(::zen::SetAnimPreviewContextMsg) == 8, "product layout drift: SetAnimPreviewContextMsg");
+static_assert(offsetof(::zen::SetAnimPreviewContextMsg, sessionId) == 0, "product layout drift: SetAnimPreviewContextMsg.sessionId");
+static_assert(offsetof(::zen::SetAnimPreviewContextMsg, requestId) == 8, "product layout drift: SetAnimPreviewContextMsg.requestId");
+static_assert(offsetof(::zen::SetAnimPreviewContextMsg, skeletonGuid) == 16, "product layout drift: SetAnimPreviewContextMsg.skeletonGuid");
+static_assert(offsetof(::zen::SetAnimPreviewContextMsg, clipGuid) == 32, "product layout drift: SetAnimPreviewContextMsg.clipGuid");
+
+static_assert(sizeof(::zen::SetAnimPreviewStateMsg) == 32, "product layout drift: SetAnimPreviewStateMsg");
+static_assert(alignof(::zen::SetAnimPreviewStateMsg) == 8, "product layout drift: SetAnimPreviewStateMsg");
+static_assert(offsetof(::zen::SetAnimPreviewStateMsg, sessionId) == 0, "product layout drift: SetAnimPreviewStateMsg.sessionId");
+static_assert(offsetof(::zen::SetAnimPreviewStateMsg, playing) == 8, "product layout drift: SetAnimPreviewStateMsg.playing");
+static_assert(offsetof(::zen::SetAnimPreviewStateMsg, loop) == 9, "product layout drift: SetAnimPreviewStateMsg.loop");
+static_assert(offsetof(::zen::SetAnimPreviewStateMsg, _reserved) == 10, "product layout drift: SetAnimPreviewStateMsg._reserved");
+static_assert(offsetof(::zen::SetAnimPreviewStateMsg, rate) == 12, "product layout drift: SetAnimPreviewStateMsg.rate");
+static_assert(offsetof(::zen::SetAnimPreviewStateMsg, time) == 16, "product layout drift: SetAnimPreviewStateMsg.time");
+static_assert(offsetof(::zen::SetAnimPreviewStateMsg, seekSeq) == 20, "product layout drift: SetAnimPreviewStateMsg.seekSeq");
+static_assert(offsetof(::zen::SetAnimPreviewStateMsg, selectedJointPathHash) == 24, "product layout drift: SetAnimPreviewStateMsg.selectedJointPathHash");
+
+static_assert(sizeof(::zen::AnimPreviewJoint) == 56, "product layout drift: AnimPreviewJoint");
+static_assert(alignof(::zen::AnimPreviewJoint) == 8, "product layout drift: AnimPreviewJoint");
+static_assert(offsetof(::zen::AnimPreviewJoint, pathHash) == 0, "product layout drift: AnimPreviewJoint.pathHash");
+static_assert(offsetof(::zen::AnimPreviewJoint, parentIndex) == 8, "product layout drift: AnimPreviewJoint.parentIndex");
+static_assert(offsetof(::zen::AnimPreviewJoint, _reserved) == 12, "product layout drift: AnimPreviewJoint._reserved");
+static_assert(offsetof(::zen::AnimPreviewJoint, translationX) == 16, "product layout drift: AnimPreviewJoint.translationX");
+static_assert(offsetof(::zen::AnimPreviewJoint, translationY) == 20, "product layout drift: AnimPreviewJoint.translationY");
+static_assert(offsetof(::zen::AnimPreviewJoint, translationZ) == 24, "product layout drift: AnimPreviewJoint.translationZ");
+static_assert(offsetof(::zen::AnimPreviewJoint, rotationX) == 28, "product layout drift: AnimPreviewJoint.rotationX");
+static_assert(offsetof(::zen::AnimPreviewJoint, rotationY) == 32, "product layout drift: AnimPreviewJoint.rotationY");
+static_assert(offsetof(::zen::AnimPreviewJoint, rotationZ) == 36, "product layout drift: AnimPreviewJoint.rotationZ");
+static_assert(offsetof(::zen::AnimPreviewJoint, rotationW) == 40, "product layout drift: AnimPreviewJoint.rotationW");
+static_assert(offsetof(::zen::AnimPreviewJoint, scaleX) == 44, "product layout drift: AnimPreviewJoint.scaleX");
+static_assert(offsetof(::zen::AnimPreviewJoint, scaleY) == 48, "product layout drift: AnimPreviewJoint.scaleY");
+static_assert(offsetof(::zen::AnimPreviewJoint, scaleZ) == 52, "product layout drift: AnimPreviewJoint.scaleZ");
+
+static_assert(sizeof(::zen::AnimPreviewMarker) == 16, "product layout drift: AnimPreviewMarker");
+static_assert(alignof(::zen::AnimPreviewMarker) == 8, "product layout drift: AnimPreviewMarker");
+static_assert(offsetof(::zen::AnimPreviewMarker, markerHash) == 0, "product layout drift: AnimPreviewMarker.markerHash");
+static_assert(offsetof(::zen::AnimPreviewMarker, time) == 8, "product layout drift: AnimPreviewMarker.time");
+static_assert(offsetof(::zen::AnimPreviewMarker, _reserved) == 12, "product layout drift: AnimPreviewMarker._reserved");
+
+static_assert(sizeof(::zen::AnimPreviewDocumentMsg) == 104, "product layout drift: AnimPreviewDocumentMsg");
+static_assert(alignof(::zen::AnimPreviewDocumentMsg) == 8, "product layout drift: AnimPreviewDocumentMsg");
+static_assert(offsetof(::zen::AnimPreviewDocumentMsg, sessionId) == 0, "product layout drift: AnimPreviewDocumentMsg.sessionId");
+static_assert(offsetof(::zen::AnimPreviewDocumentMsg, requestId) == 8, "product layout drift: AnimPreviewDocumentMsg.requestId");
+static_assert(offsetof(::zen::AnimPreviewDocumentMsg, skeletonGuid) == 16, "product layout drift: AnimPreviewDocumentMsg.skeletonGuid");
+static_assert(offsetof(::zen::AnimPreviewDocumentMsg, clipGuid) == 32, "product layout drift: AnimPreviewDocumentMsg.clipGuid");
+static_assert(offsetof(::zen::AnimPreviewDocumentMsg, joints) == 48, "product layout drift: AnimPreviewDocumentMsg.joints");
+static_assert(offsetof(::zen::AnimPreviewDocumentMsg, jointNames) == 56, "product layout drift: AnimPreviewDocumentMsg.jointNames");
+static_assert(offsetof(::zen::AnimPreviewDocumentMsg, duration) == 64, "product layout drift: AnimPreviewDocumentMsg.duration");
+static_assert(offsetof(::zen::AnimPreviewDocumentMsg, frameRate) == 68, "product layout drift: AnimPreviewDocumentMsg.frameRate");
+static_assert(offsetof(::zen::AnimPreviewDocumentMsg, frameCount) == 72, "product layout drift: AnimPreviewDocumentMsg.frameCount");
+static_assert(offsetof(::zen::AnimPreviewDocumentMsg, trackCount) == 76, "product layout drift: AnimPreviewDocumentMsg.trackCount");
+static_assert(offsetof(::zen::AnimPreviewDocumentMsg, matchedTrackCount) == 80, "product layout drift: AnimPreviewDocumentMsg.matchedTrackCount");
+static_assert(offsetof(::zen::AnimPreviewDocumentMsg, hasClip) == 84, "product layout drift: AnimPreviewDocumentMsg.hasClip");
+static_assert(offsetof(::zen::AnimPreviewDocumentMsg, hasRootMotion) == 85, "product layout drift: AnimPreviewDocumentMsg.hasRootMotion");
+static_assert(offsetof(::zen::AnimPreviewDocumentMsg, _reserved) == 86, "product layout drift: AnimPreviewDocumentMsg._reserved");
+static_assert(offsetof(::zen::AnimPreviewDocumentMsg, missingTrackHashes) == 88, "product layout drift: AnimPreviewDocumentMsg.missingTrackHashes");
+static_assert(offsetof(::zen::AnimPreviewDocumentMsg, markers) == 96, "product layout drift: AnimPreviewDocumentMsg.markers");
+
+static_assert(sizeof(::zen::AnimPreviewTimeMsg) == 16, "product layout drift: AnimPreviewTimeMsg");
+static_assert(alignof(::zen::AnimPreviewTimeMsg) == 8, "product layout drift: AnimPreviewTimeMsg");
+static_assert(offsetof(::zen::AnimPreviewTimeMsg, sessionId) == 0, "product layout drift: AnimPreviewTimeMsg.sessionId");
+static_assert(offsetof(::zen::AnimPreviewTimeMsg, time) == 8, "product layout drift: AnimPreviewTimeMsg.time");
+static_assert(offsetof(::zen::AnimPreviewTimeMsg, playing) == 12, "product layout drift: AnimPreviewTimeMsg.playing");
+
+static_assert(sizeof(::zen::AnimPreviewJointPickedMsg) == 16, "product layout drift: AnimPreviewJointPickedMsg");
+static_assert(alignof(::zen::AnimPreviewJointPickedMsg) == 8, "product layout drift: AnimPreviewJointPickedMsg");
+static_assert(offsetof(::zen::AnimPreviewJointPickedMsg, sessionId) == 0, "product layout drift: AnimPreviewJointPickedMsg.sessionId");
+static_assert(offsetof(::zen::AnimPreviewJointPickedMsg, jointPathHash) == 8, "product layout drift: AnimPreviewJointPickedMsg.jointPathHash");
+
 static_assert(sizeof(::zen::SceneBeginLoadMsg) == 16, "product layout drift: SceneBeginLoadMsg");
 static_assert(alignof(::zen::SceneBeginLoadMsg) == 8, "product layout drift: SceneBeginLoadMsg");
 static_assert(offsetof(::zen::SceneBeginLoadMsg, level) == 0, "product layout drift: SceneBeginLoadMsg.level");

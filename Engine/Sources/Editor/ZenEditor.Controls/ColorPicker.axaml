@@ -1,8 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ctrl="clr-namespace:ZenEditor.Controls"
-             x:Class="ZenEditor.Controls.ColorPicker"
-             x:DataType="ctrl:ColorPickerViewModel">
+             x:Class="ZenEditor.Controls.ColorPicker">
     <UserControl.Styles>
         <!-- 行: ラベル + 長方形スライダ + 数値。 -->
         <Style Selector="Grid.row">
@@ -31,15 +30,15 @@
         <!-- 左: 円形 HSV + 明度スライダ + スウォッチ -->
         <StackPanel Grid.Column="0" Spacing="8">
             <ctrl:HsvWheel Height="210"
-                           Hue="{Binding Hue, Mode=TwoWay}"
-                           Saturation="{Binding Sat, Mode=TwoWay}"
-                           Value="{Binding Val, Mode=TwoWay}" />
+                           Hue="{Binding $parent[ctrl:ColorPicker].Hue, Mode=TwoWay}"
+                           Saturation="{Binding $parent[ctrl:ColorPicker].Sat, Mode=TwoWay}"
+                           Value="{Binding $parent[ctrl:ColorPicker].Val, Mode=TwoWay}" />
             <Grid Classes="row" ColumnDefinitions="18,*,58">
                 <TextBlock Classes="lbl" Text="V" />
-                <Slider Maximum="1" Value="{Binding Val, Mode=TwoWay}" />
-                <TextBox Classes="num" Text="{Binding Val, Mode=TwoWay, StringFormat={}{0:0.000}}" />
+                <Slider Maximum="1" Value="{Binding $parent[ctrl:ColorPicker].Val, Mode=TwoWay}" />
+                <TextBox Classes="num" Text="{Binding $parent[ctrl:ColorPicker].Val, Mode=TwoWay, StringFormat={}{0:0.000}}" />
             </Grid>
-            <Border Height="30" CornerRadius="4" Background="{Binding Swatch}"
+            <Border Height="30" CornerRadius="4" Background="{Binding $parent[ctrl:ColorPicker].Swatch}"
                     BorderBrush="#555" BorderThickness="1" />
         </StackPanel>
 
@@ -48,46 +47,46 @@
             <TextBlock Text="RGBA (Linear 0–1)" Foreground="#8FB7E0" FontSize="11" Margin="0,0,0,2" />
             <Grid Classes="row" ColumnDefinitions="18,*,58">
                 <TextBlock Classes="lbl" Text="R" />
-                <Slider Maximum="1" Value="{Binding R, Mode=TwoWay}" />
-                <TextBox Classes="num" Text="{Binding R, Mode=TwoWay, StringFormat={}{0:0.000}}" />
+                <Slider Maximum="1" Value="{Binding $parent[ctrl:ColorPicker].R, Mode=TwoWay}" />
+                <TextBox Classes="num" Text="{Binding $parent[ctrl:ColorPicker].R, Mode=TwoWay, StringFormat={}{0:0.000}}" />
             </Grid>
             <Grid Classes="row" ColumnDefinitions="18,*,58">
                 <TextBlock Classes="lbl" Text="G" />
-                <Slider Maximum="1" Value="{Binding G, Mode=TwoWay}" />
-                <TextBox Classes="num" Text="{Binding G, Mode=TwoWay, StringFormat={}{0:0.000}}" />
+                <Slider Maximum="1" Value="{Binding $parent[ctrl:ColorPicker].G, Mode=TwoWay}" />
+                <TextBox Classes="num" Text="{Binding $parent[ctrl:ColorPicker].G, Mode=TwoWay, StringFormat={}{0:0.000}}" />
             </Grid>
             <Grid Classes="row" ColumnDefinitions="18,*,58">
                 <TextBlock Classes="lbl" Text="B" />
-                <Slider Maximum="1" Value="{Binding B, Mode=TwoWay}" />
-                <TextBox Classes="num" Text="{Binding B, Mode=TwoWay, StringFormat={}{0:0.000}}" />
+                <Slider Maximum="1" Value="{Binding $parent[ctrl:ColorPicker].B, Mode=TwoWay}" />
+                <TextBox Classes="num" Text="{Binding $parent[ctrl:ColorPicker].B, Mode=TwoWay, StringFormat={}{0:0.000}}" />
             </Grid>
             <Grid Classes="row" ColumnDefinitions="18,*,58">
                 <TextBlock Classes="lbl" Text="A" />
-                <Slider Maximum="1" Value="{Binding A, Mode=TwoWay}" />
-                <TextBox Classes="num" Text="{Binding A, Mode=TwoWay, StringFormat={}{0:0.000}}" />
+                <Slider Maximum="1" Value="{Binding $parent[ctrl:ColorPicker].A, Mode=TwoWay}" />
+                <TextBox Classes="num" Text="{Binding $parent[ctrl:ColorPicker].A, Mode=TwoWay, StringFormat={}{0:0.000}}" />
             </Grid>
 
             <TextBlock Text="HSV" Foreground="#8FB7E0" FontSize="11" Margin="0,6,0,2" />
             <Grid Classes="row" ColumnDefinitions="18,*,58">
                 <TextBlock Classes="lbl" Text="H" />
-                <Slider Maximum="360" Value="{Binding Hue, Mode=TwoWay}" />
-                <TextBox Classes="num" Text="{Binding Hue, Mode=TwoWay, StringFormat={}{0:0.0}}" />
+                <Slider Maximum="360" Value="{Binding $parent[ctrl:ColorPicker].Hue, Mode=TwoWay}" />
+                <TextBox Classes="num" Text="{Binding $parent[ctrl:ColorPicker].Hue, Mode=TwoWay, StringFormat={}{0:0.0}}" />
             </Grid>
             <Grid Classes="row" ColumnDefinitions="18,*,58">
                 <TextBlock Classes="lbl" Text="S" />
-                <Slider Maximum="1" Value="{Binding Sat, Mode=TwoWay}" />
-                <TextBox Classes="num" Text="{Binding Sat, Mode=TwoWay, StringFormat={}{0:0.000}}" />
+                <Slider Maximum="1" Value="{Binding $parent[ctrl:ColorPicker].Sat, Mode=TwoWay}" />
+                <TextBox Classes="num" Text="{Binding $parent[ctrl:ColorPicker].Sat, Mode=TwoWay, StringFormat={}{0:0.000}}" />
             </Grid>
             <Grid Classes="row" ColumnDefinitions="18,*,58">
                 <TextBlock Classes="lbl" Text="V" />
-                <Slider Maximum="1" Value="{Binding Val, Mode=TwoWay}" />
-                <TextBox Classes="num" Text="{Binding Val, Mode=TwoWay, StringFormat={}{0:0.000}}" />
+                <Slider Maximum="1" Value="{Binding $parent[ctrl:ColorPicker].Val, Mode=TwoWay}" />
+                <TextBox Classes="num" Text="{Binding $parent[ctrl:ColorPicker].Val, Mode=TwoWay, StringFormat={}{0:0.000}}" />
             </Grid>
 
             <Grid ColumnDefinitions="34,*,Auto" Margin="0,8,0,0">
                 <TextBlock Grid.Column="0" Text="Hex" VerticalAlignment="Center"
                            Foreground="#C8C8C8" FontSize="11" />
-                <TextBox Grid.Column="1" Text="{Binding Hex, Mode=TwoWay}"
+                <TextBox Grid.Column="1" Text="{Binding $parent[ctrl:ColorPicker].Hex, Mode=TwoWay}"
                          FontFamily="Cascadia Mono,Consolas,monospace" FontSize="12"
                          Padding="4,2" VerticalContentAlignment="Center" />
                 <Button Grid.Column="2" Name="EyedropperButton" Margin="6,0,0,0"

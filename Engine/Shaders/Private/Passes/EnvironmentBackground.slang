@@ -42,3 +42,23 @@ float4 PsEnvironmentBackgroundCube(FullscreenVsOut input) : SV_Target0
     const float3 radiance = cube.SampleLevel(gEnvBackgroundLinearWrap, dir, 0).rgb;
     return float4(radiance * gEnvBackground.intensity, 1.0);
 }
+
+// ニュートラルな暗い縦グラデーション背景(スタジオのバックドロップ相当)。サムネイル/プレビュー用:
+// 環境写真を背景に描くと被写体と輝度が競合してシルエットが立たないため、背景だけ無地にする。
+// IBL(SH/プリフィルタ)は SkyLight 側でキューブから焼いたものがそのまま効く=質感表現は落ちない。
+[shader("pixel")]
+float4 PsEnvironmentBackgroundGradient(FullscreenVsOut input) : SV_Target0
+{
+    const int2 pixel = int2(input.position.xy);
+    DescriptorHandle<Texture2D<float4>> depthHandle = (DescriptorHandle<Texture2D<float4>>)gEnvBackground.depthTextureIndex;
+    Texture2D<float4> depthTex = depthHandle;
+    if (depthTex.Load(int3(pixel, 0)).x > 0.0)
+    {
+        discard; // ジオメトリあり(reverse-Z)
+    }
+    // 上が明るく下へ沈む(固定露出 EV100 0 でダークグレーに写る HDR 値。被写体より常に暗い)。
+    const float3 top = float3(0.10, 0.10, 0.11);
+    const float3 bottom = float3(0.015, 0.015, 0.018);
+    const float3 color = lerp(top, bottom, saturate(input.uv.y));
+    return float4(color * gEnvBackground.intensity, 1.0);
+}

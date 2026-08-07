@@ -1,0 +1,169 @@
+using System.IO;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Media;
+using ZenEditor.Controls;
+using ZenEditor.Core.Assets;
+using ZenEditor.Core.Services;
+using ZenEditor.DetailPanel.ViewModels;
+using ZenEditor.Extensibility;
+using ZenEditor.Reflection.Config;
+using ZenEditor.UI;
+
+namespace ZenEditor.App.AssetEditors
+{
+    /// <summary>
+    /// Texture2DAsset の編集タブ(<see cref="EditorTabWindow"/> に載る)。左に <see cref="TextureViewer"/>
+    /// (ズーム/パン/チャンネル分離)、右に ConfigReflector のスキーマ + NativeTarget(write-through)の
+    /// Details。コードのみ構成(XAML なし)。dirty は AssetManager が自動追跡(ObservableObject 観測)。
+    /// ここは Ctrl+S 保存だけ担う。
+    /// </summary>
+    public static class TextureAssetEditor
+    {
+        public static void Open(IUndoService? undo, string virtualPath, Texture2DAsset texture, IClipboardService? clipboard,
+            IAssetManager assetManager)
+        {
+            TextureSourceData? source = texture.SourceData;
+            string dimensions = source is { Width: > 0 } ? $" ({source.Width}×{source.Height})" : string.Empty;
+
+            // 左: ピクセルビューア(ソースが無ければ空)。アセット設定への追従は StyledProperty への
+            // Binding(Source = asset)で宣言する — 手動の PropertyChanged 購読/解除は持たない
+            // (INPC 購読はバインディング側で weak = タブ破棄でリークしない)。
+            var viewer = new TextureViewer();
+            viewer.Bind(TextureViewer.HasMipsProperty,
+                new Avalonia.Data.Binding(nameof(TextureAsset.MipGen))
+                {
+                    Source = texture,
+                    Converter = new Avalonia.Data.Converters.FuncValueConverter<MipGenSettings, bool>(
+                        m => m != MipGenSettings.NoMipmaps),
+                });
+            viewer.Bind(TextureViewer.AddressModeProperty,
+                new Avalonia.Data.Binding(nameof(Texture2DAsset.AddressMode)) { Source = texture });
+            byte[]? pixels = source?.Pixels?.Load();
+            if (source != null && pixels != null && pixels.Length >= source.Width * source.Height * 4)
+            {
+                viewer.Source = new ViewModels.TexturePixelSource(source.Width, source.Height, pixels);
+            }
+
+            // 右: プロパティ詳細。
+            ConfigSchema schema = ConfigReflector.BuildSchema(typeof(Texture2DAsset));
+            var vm = new DetailPanelViewModel(undo, schema.Registry, new SelectionService(), clipboard);
+            vm.SetObject(schema.Root, new NativeTarget(texture));
+            var details = new Border
+            {
+                BorderThickness = new Avalonia.Thickness(1, 0, 0, 0),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(64, 64, 64)),
+                Child = new ZenEditor.DetailPanel.Views.DetailPanel { DataContext = vm },
+            };
+
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,340") };
+            Grid.SetColumn(viewer, 0);
+            Grid.SetColumn(details, 1);
+            grid.Children.Add(viewer);
+            grid.Children.Add(details);
+
+            // シェルフ: アセットエディタ共通(Save+●+Browse)。dirty は AssetManager の追跡に追従。
+            var shelf = new AssetEditorShelf
+            {
+                TargetAsset = texture.AssetId,
+                IsDirty = assetManager.IsDirty(texture.AssetId),
+                SaveCommand = new CommunityToolkit.Mvvm.Input.RelayCommand(() =>
+                {
+                    if (texture.AssetId.IsValid)
+                    {
+                        _ = assetManager.SaveAsync(texture);
+                    }
+                }),
+            };
+            System.Action<AssetDirtyChanged> onDirtyChanged = change =>
+            {
+                if (change.Id == texture.AssetId)
+                {
+                    Avalonia.Threading.Dispatcher.UIThread.Post(() => shelf.IsDirty = change.IsDirty);
+                }
+            };
+            assetManager.DirtyChanged += onDirtyChanged;
+
+            DockPanel.SetDock(shelf, Avalonia.Controls.Dock.Top);
+            var root = new DockPanel { Children = { shelf, grid } };
+
+            // dirty は AssetManager が自動で追跡する(ロード時に PropertyChanged を購読)。ここは Ctrl+S 保存のみ。
+            // 保存後 AssetManager が dirty を解除 → コンテンツブラウザの未保存バッジも消える。
+            grid.KeyDown += (_, e) =>
+            {
+                if (e.Key == Key.S && e.KeyModifiers == KeyModifiers.Control && texture.AssetId.IsValid)
+                {
+                    _ = assetManager.SaveAsync(texture);
+                    e.Handled = true;
+                }
+            };
+
+            // タブ化契約(IEditorTabDocument)経由で開く。メニュー追従・Close 結線・後始末は汎用側が配線する。
+            var document = new TabDocument(
+                $"Texture — {Path.GetFileNameWithoutExtension(virtualPath)}{dimensions}",
+                texture, assetManager);
+            EditorTab tab = EditorTabWindow.Open(
+                root, document, texture.AssetId.IsValid ? (object)texture.AssetId : null);
+            tab.Closed += () => assetManager.DirtyChanged -= onDirtyChanged;
+        }
+
+        /// <summary>
+        /// タブ契約の実装(このエディタは VM を持たないコード構成なので専用の小さなドキュメント)。
+        /// メニューバー(File: 保存/閉じる)を中央レジストリから組み、登録変化で作り直す。
+        /// </summary>
+        private sealed class TabDocument : IEditorTabDocument
+        {
+            private readonly Texture2DAsset _texture;
+            private readonly IAssetManager _assets;
+            private readonly System.Action _rebuildMenu;
+            private System.Collections.Generic.IReadOnlyList<Avalonia.Controls.Control>? _menuItems;
+            private System.Action? _close;
+
+            public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+
+            public TabDocument(string title, Texture2DAsset texture, IAssetManager assets)
+            {
+                TabTitle = title;
+                _texture = texture;
+                _assets = assets;
+                _rebuildMenu = () => Avalonia.Threading.Dispatcher.UIThread.Post(BuildMenu);
+                if (EditorUI.Menus is { } menus)
+                {
+                    menus.Changed += _rebuildMenu;
+                }
+                BuildMenu();
+            }
+
+            public string TabTitle { get; }
+
+            public System.Collections.IEnumerable? TabMenuItems => _menuItems;
+
+            public System.Action? CloseTab
+            {
+                set
+                {
+                    _close = value;
+                    BuildMenu(); // 閉じる可否が変わるので作り直す
+                }
+            }
+
+            public void OnTabClosed()
+            {
+                if (EditorUI.Menus is { } menus)
+                {
+                    menus.Changed -= _rebuildMenu;
+                }
+            }
+
+            private void BuildMenu()
+            {
+                _menuItems = TabMenuBar.Build(
+                    Plugins.Contributions.TextureEditorMenuContribution.MenuId,
+                    new Plugins.Contributions.TextureEditorCommandContext(
+                        _texture, _assets, () => _close?.Invoke()));
+                PropertyChanged?.Invoke(this,
+                    new System.ComponentModel.PropertyChangedEventArgs(nameof(TabMenuItems)));
+            }
+        }
+    }
+}

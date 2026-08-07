@@ -11,6 +11,7 @@
 #include <ZnCore/Memory/Memory.h>
 
 #include <fbxsdk.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -18,6 +19,7 @@
 #include <fstream>
 #include <string>
 #include <chrono>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -28,6 +30,7 @@ ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()
 namespace
 {
 	// メッシュを持つノードを収集する(Unity/UE と同じく「ノード=メッシュアセットの単位」)。
+	// LOD の扱いは呼び出し側(CollectMeshLodEntries)が担う — ここは素朴な平坦化のみ。
 	void CollectMeshNodes(fbxsdk::FbxNode* node, std::vector<fbxsdk::FbxNode*>& outNodes)
 	{
 		if (node == nullptr)
@@ -42,6 +45,251 @@ namespace
 		{
 			CollectMeshNodes(node->GetChild(childIndex), outNodes);
 		}
+	}
+
+	// ===== 離散 LOD グルーピング(SkinnedMeshLod.md)=====
+	// FBX の LOD 表現 2 系統を「代表(LOD0)+追加 LOD 列」へ正規化する:
+	//  1. FbxLODGroup ノード(子 = LOD レベル。先頭が最詳細)
+	//  2. 命名規約 <base>(_|.|␣|-)LOD<N>(大文字小文字不問。区切り必須で "BLOD2" 等の誤爆を防ぐ)
+	// 取り込み方針: SkinnedMesh は全 LOD を 1 アセットへ束ねる(cook が per-LOD product 化)。
+	// Static の LOD1+ は捨てる(Static の LOD は meshlet LOD の担当=設計の二重化を避ける)。
+
+	struct MeshLodEntry final
+	{
+		fbxsdk::FbxNode* node{ nullptr };
+		int lodIndex{ 0 };          // 0 = 代表(最詳細)
+		bool fromLodGroup{ false }; // FbxLODGroup 由来(命名規約グルーピングの対象外)
+		std::string displayName{};  // 代表のみ使用: アセット名(LOD サフィックス除去 or LODGroup 名)
+	};
+
+	/**
+	* 「(先頭 or 区切り)LOD<N>」サフィックスを解析する。戻り true のとき
+	* outBase = サフィックス(と直前の区切り)を除いた名前、outIndex = N。base 空は不成立。
+	*/
+	[[nodiscard]] bool TryParseLodSuffix(const char* name, std::string& outBase, int& outIndex)
+	{
+		if (name == nullptr)
+		{
+			return false;
+		}
+		const size_t length = std::strlen(name);
+		size_t digitsBegin = length;
+		while (digitsBegin > 0 && name[digitsBegin - 1] >= '0' && name[digitsBegin - 1] <= '9')
+		{
+			--digitsBegin;
+		}
+		if (digitsBegin == length || digitsBegin < 3)
+		{
+			return false; // 末尾に数字が無い / "LOD" が入る余地が無い
+		}
+		const auto toLower = [](const char c)
+		{
+			return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+		};
+		if (toLower(name[digitsBegin - 3]) != 'l' || toLower(name[digitsBegin - 2]) != 'o'
+			|| toLower(name[digitsBegin - 1]) != 'd')
+		{
+			return false;
+		}
+		size_t baseEnd = digitsBegin - 3;
+		if (baseEnd > 0)
+		{
+			const char before = name[baseEnd - 1];
+			if (before != '_' && before != ' ' && before != '.' && before != '-')
+			{
+				return false;
+			}
+			--baseEnd; // 区切りも base から除く
+		}
+		if (baseEnd == 0)
+		{
+			return false; // 名前全体が "LOD<N>" は base 無し=グルーピング不成立
+		}
+		outBase = std::string(name, baseEnd);
+		outIndex = std::atoi(name + digitsBegin);
+		return true;
+	}
+
+	/** LODGroup を解決しながらメッシュノードを LOD エントリ列へ平坦化する(グループは連続で並ぶ)。 */
+	void CollectMeshLodEntries(fbxsdk::FbxNode* node, std::vector<MeshLodEntry>& outEntries)
+	{
+		if (node == nullptr)
+		{
+			return;
+		}
+		if (const fbxsdk::FbxNodeAttribute* attribute{ node->GetNodeAttribute() };
+			attribute != nullptr && attribute->GetAttributeType() == fbxsdk::FbxNodeAttribute::eLODGroup)
+		{
+			// FbxLODGroup: 子がそのまま LOD レベル。各レベルの先頭メッシュを採用(複数は未対応=警告)。
+			int lodIndex = 0;
+			for (int childIndex = 0; childIndex < node->GetChildCount(); ++childIndex)
+			{
+				std::vector<fbxsdk::FbxNode*> levelMeshes{};
+				CollectMeshNodes(node->GetChild(childIndex), levelMeshes);
+				if (levelMeshes.empty())
+				{
+					continue;
+				}
+				for (size_t extra = 1; extra < levelMeshes.size(); ++extra)
+				{
+					std::printf("[lod] LODGroup '%s' level %d: multiple meshes not supported, skipping '%s'\n",
+						node->GetName(), lodIndex, levelMeshes[extra]->GetName());
+				}
+				MeshLodEntry entry{};
+				entry.node = levelMeshes[0];
+				entry.lodIndex = lodIndex;
+				entry.fromLodGroup = true;
+				if (lodIndex == 0)
+				{
+					// アセット名 = LODGroup 名から "LodGroup" サフィックスを剥がしたもの
+					// (UE エクスポートは "<メッシュ名>_LodGroup" と付ける。剥がして素の名前に)。
+					std::string display{ node->GetName() != nullptr ? node->GetName() : "" };
+					const auto toLower = [](const char c)
+					{
+						return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+					};
+					constexpr const char* kSuffix{ "lodgroup" };
+					constexpr size_t kSuffixLength{ 8 };
+					if (display.size() > kSuffixLength)
+					{
+						bool matches{ true };
+						for (size_t i = 0; i < kSuffixLength; ++i)
+						{
+							if (toLower(display[display.size() - kSuffixLength + i]) != kSuffix[i])
+							{
+								matches = false;
+								break;
+							}
+						}
+						if (matches)
+						{
+							display.resize(display.size() - kSuffixLength);
+							while (!display.empty()
+								&& (display.back() == '_' || display.back() == ' ' || display.back() == '-'
+									|| display.back() == '.'))
+							{
+								display.pop_back();
+							}
+						}
+					}
+					entry.displayName = !display.empty() ? display
+						: (node->GetName() != nullptr ? node->GetName() : "");
+				}
+				outEntries.push_back(std::move(entry));
+				++lodIndex;
+			}
+			return;
+		}
+		if (node->GetMesh() != nullptr)
+		{
+			MeshLodEntry entry{};
+			entry.node = node;
+			entry.displayName = node->GetName() != nullptr ? node->GetName() : "";
+			outEntries.push_back(std::move(entry));
+		}
+		for (int childIndex = 0; childIndex < node->GetChildCount(); ++childIndex)
+		{
+			CollectMeshLodEntries(node->GetChild(childIndex), outEntries);
+		}
+	}
+
+	/**
+	* 命名規約(<base>_LOD<N>)の後付けグルーピング: LODGroup 由来でないエントリを base 名
+	* (大文字小文字不問)で束ね、[代表, LOD1, LOD2, ...] の連続列へ並べ替える。
+	* 代表が見つからない LOD ノードは単独メッシュとして残す(黙って捨てない)。
+	*/
+	[[nodiscard]] std::vector<MeshLodEntry> GroupMeshLodEntries(std::vector<MeshLodEntry> flat)
+	{
+		const auto keyOf = [](const std::string& text)
+		{
+			std::string key{ text };
+			for (char& c : key)
+			{
+				c = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+			}
+			return key;
+		};
+
+		// pass1: 命名規約を解析。LOD>0 は base 別の保留リストへ、LOD0 は displayName を base へ剥がす。
+		enum class Kind : uint8_t { Plain, NamedLod };
+		std::vector<Kind> kinds(flat.size(), Kind::Plain);
+		std::vector<int> namedIndices(flat.size(), 0);
+		std::unordered_map<std::string, std::vector<size_t>> pendingByBase{};
+		for (size_t i = 0; i < flat.size(); ++i)
+		{
+			if (flat[i].fromLodGroup)
+			{
+				continue;
+			}
+			std::string base{};
+			int lodIndex{ 0 };
+			if (!TryParseLodSuffix(flat[i].node->GetName(), base, lodIndex))
+			{
+				continue;
+			}
+			if (lodIndex == 0)
+			{
+				flat[i].displayName = base; // "X_LOD0" → アセット名 "X"
+			}
+			else
+			{
+				kinds[i] = Kind::NamedLod;
+				namedIndices[i] = lodIndex;
+				pendingByBase[keyOf(base)].push_back(i);
+			}
+		}
+
+		// pass2: 元の順序で出力し、代表の直後へ保留 LOD を N 昇順で連結する。
+		std::vector<MeshLodEntry> result{};
+		result.reserve(flat.size());
+		std::vector<bool> consumed(flat.size(), false);
+		for (size_t i = 0; i < flat.size(); ++i)
+		{
+			if (consumed[i] || kinds[i] == Kind::NamedLod)
+			{
+				continue;
+			}
+			consumed[i] = true;
+			const bool namedGroupCandidate{ !flat[i].fromLodGroup && flat[i].lodIndex == 0 };
+			result.push_back(flat[i]);
+			if (!namedGroupCandidate)
+			{
+				continue;
+			}
+			const auto pendingIt = pendingByBase.find(keyOf(flat[i].displayName));
+			if (pendingIt == pendingByBase.end())
+			{
+				continue;
+			}
+			std::vector<size_t> lods{ pendingIt->second };
+			std::sort(lods.begin(), lods.end(),
+				[&](const size_t a, const size_t b) { return namedIndices[a] < namedIndices[b]; });
+			int nextLod = 1;
+			for (const size_t lodEntry : lods)
+			{
+				if (consumed[lodEntry])
+				{
+					continue;
+				}
+				consumed[lodEntry] = true;
+				MeshLodEntry entry{ flat[lodEntry] };
+				entry.lodIndex = nextLod++; // 欠番(LOD1 無しで LOD2 等)は詰める
+				result.push_back(std::move(entry));
+			}
+		}
+		// pass3: 代表が見つからなかった LOD ノード(孤児)は単独メッシュとして残す。
+		for (size_t i = 0; i < flat.size(); ++i)
+		{
+			if (!consumed[i])
+			{
+				std::printf("[lod] no representative for '%s', importing as standalone mesh\n",
+					flat[i].node->GetName());
+				MeshLodEntry entry{ flat[i] };
+				entry.lodIndex = 0;
+				result.push_back(std::move(entry));
+			}
+		}
+		return result;
 	}
 
 	// ライトを持つノードを収集する(Import Into Level 用。メッシュとは別ツリー走査)。
@@ -112,6 +360,9 @@ namespace
 		// エンティティ transform は identity 契約(t/q/s は identity で書く)。
 		bool skinned{ false };
 		std::string skeleton{}; // skinned 時のスケルトン .znasset ファイル名
+
+		/** 追加 LOD(LOD1..)の geometry artifact(skinned のみ。SkinnedMeshLod.md)。 */
+		std::vector<std::string> lodFiles{};
 	};
 
 	// FBX ライト → マニフェスト(Import Into Level が PointLight/DirectionalLightComponent を生成する)。
@@ -312,8 +563,22 @@ namespace
 				<< " \"geometry\": { \"file\": \"" << EscapeJson(n.geometryFile) << "\","
 				<< " \"kind\": \"" << (n.skinned ? "skinned" : "static") << "\","
 				<< " \"codec\": \"ImportedMeshGeometry\","
-				<< " \"version\": " << zen::kImportedMeshGeometryVersion << " },"
-				<< " \"translation\": [" << n.t[0] << ", " << n.t[1] << ", " << n.t[2] << "],"
+				<< " \"version\": " << zen::kImportedMeshGeometryVersion << " },";
+			if (!n.lodFiles.empty())
+			{
+				// 追加 LOD(LOD1..)。geometry と同じ記述形式(C# は同じ検証で読む)。
+				file << " \"lods\": [";
+				for (size_t lod = 0; lod < n.lodFiles.size(); ++lod)
+				{
+					file << "{ \"file\": \"" << EscapeJson(n.lodFiles[lod]) << "\","
+						<< " \"kind\": \"skinned\","
+						<< " \"codec\": \"ImportedMeshGeometry\","
+						<< " \"version\": " << zen::kImportedMeshGeometryVersion << " }"
+						<< (lod + 1 < n.lodFiles.size() ? ", " : "");
+				}
+				file << "],";
+			}
+			file << " \"translation\": [" << n.t[0] << ", " << n.t[1] << ", " << n.t[2] << "],"
 				<< " \"rotation\": [" << n.q[0] << ", " << n.q[1] << ", " << n.q[2] << ", " << n.q[3] << "],"
 				<< " \"scale\": [" << n.s[0] << ", " << n.s[1] << ", " << n.s[2] << "],";
 			if (n.skinned)
@@ -578,15 +843,37 @@ int main(int argc, char** argv)
 			}
 		}
 
-		for (size_t nodeIndex = 0; nodeIndex < meshNodes.size(); ++nodeIndex)
+		// 離散 LOD グルーピング(SkinnedMeshLod.md): LODGroup/命名規約を解決し、
+		// [代表(LOD0), LOD1, LOD2, ...] の連続列にする。skinned は全 LOD を 1 アセットへ束ね、
+		// static の LOD1+ は捨てる(Static の LOD は meshlet LOD の担当)。
+		std::vector<MeshLodEntry> meshEntries{};
+		CollectMeshLodEntries(scene->GetRootNode(), meshEntries);
+		meshEntries = GroupMeshLodEntries(std::move(meshEntries));
+
+		// 直前に書けた代表(LOD0)の状態(後続 LOD エントリの連結先判定)。
+		bool lastRepresentativeWritten{ false };
+		bool lastRepresentativeSkinned{ false };
+
+		for (size_t nodeIndex = 0; nodeIndex < meshEntries.size(); ++nodeIndex)
 		{
-			fbxsdk::FbxNode* node{ meshNodes[nodeIndex] };
+			const MeshLodEntry& lodEntry{ meshEntries[nodeIndex] };
+			fbxsdk::FbxNode* node{ lodEntry.node };
+
+			// LOD1+ は skinned 代表への連結のみ。代表が static/未出力なら重い build 前に捨てる。
+			if (lodEntry.lodIndex > 0 && (!lastRepresentativeWritten || !lastRepresentativeSkinned))
+			{
+				std::printf("[lod] skip LOD%d '%s' (representative is %s)\n", lodEntry.lodIndex,
+					node->GetName(), lastRepresentativeWritten ? "static" : "missing");
+				continue;
+			}
+
 			zen::MeshDescriptor mesh{};
 			// unitScale を最後に適用(頂点を m 化)。法線/接線は線形部+正規化なので一様スケールは無害。
 			const fbxsdk::FbxAMatrix bake{ unitScale * EvaluateGeometricOffset(node) };
 
 			// 診断: 配置(node transform)を持つノードは、ローカル空間資産を原点に置いても元の位置に出ない
 			// (=Import Into Level が要る)。負スケールは巻き順反転で背面カリングに消える可能性。
+			if (lodEntry.lodIndex == 0)
 			{
 				const fbxsdk::FbxAMatrix global{ node->EvaluateGlobalTransform() };
 				const fbxsdk::FbxVector4 t4{ global.GetT() };
@@ -643,7 +930,43 @@ int main(int argc, char** argv)
 				continue;
 			}
 
-			std::string name{ SanitizeName(node->GetName(), nodeIndex) };
+			// 追加 LOD(LOD1..): 代表(直前に push した manifest ノード)へ geometry artifact を連結する。
+			// 名前は要らない(アセットは代表の 1 つ。C# composer が LOD bulk として束ねる)。
+			if (lodEntry.lodIndex > 0)
+			{
+				if (!nodeSkinned)
+				{
+					std::printf("[lod] skip LOD%d '%s' (not skinned; representative is skinned)\n",
+						lodEntry.lodIndex, node->GetName());
+					continue;
+				}
+				const std::string geoIndex{ std::to_string(written) };
+				const std::string geoName{ "geometry/"
+					+ std::string(geoIndex.size() < 4 ? 4 - geoIndex.size() : 0, '0') + geoIndex + ".bin" };
+				const std::string outPath{ outDir + "/" + geoName };
+				const std::vector<std::byte> blob{ zen::BuildImportedSkinnedMeshGeometry(skinnedMesh) };
+				std::filesystem::create_directories(outDir + "/geometry");
+				std::ofstream out{ outPath, std::ios::binary };
+				const bool wroteLod{ out.is_open()
+					&& out.write(reinterpret_cast<const char*>(blob.data()),
+						static_cast<std::streamsize>(blob.size())).good() };
+				if (wroteLod)
+				{
+					++written;
+					manifestNodes.back().lodFiles.push_back(geoName);
+					std::printf("[wrote] %s (LOD%d of '%s', vertices=%zu)\n", outPath.c_str(),
+						lodEntry.lodIndex, manifestNodes.back().name.c_str(), geometry.vertices.size());
+				}
+				else
+				{
+					std::printf("[error] failed to write %s\n", outPath.c_str());
+					result = 3;
+				}
+				continue;
+			}
+
+			std::string name{ SanitizeName(
+				!lodEntry.displayName.empty() ? lodEntry.displayName.c_str() : node->GetName(), nodeIndex) };
 			if (!usedNames.insert(name).second)
 			{
 				size_t suffix{ 1 };
@@ -678,7 +1001,7 @@ int main(int argc, char** argv)
 				// translation は頂点と同じく m へ変換する(回転/スケールは相対値なのでそのまま)。
 				// スキンノードは identity 契約(palette がバインド配置まで写す)なので既定値のまま。
 				ManifestNode manifestNode{};
-				manifestNode.name = node->GetName() != nullptr ? node->GetName() : name;
+				manifestNode.name = !lodEntry.displayName.empty() ? lodEntry.displayName : name;
 				manifestNode.geometryFile = geoName;
 				if (nodeSkinned)
 				{
@@ -724,8 +1047,11 @@ int main(int argc, char** argv)
 				std::printf("[error] failed to write %s\n", outPath.c_str());
 				result = 3;
 			}
+			// 後続の LOD エントリ(LOD1..)の連結先判定(skinned 代表だけが LOD を受け取る)。
+			lastRepresentativeWritten = wroteAsset;
+			lastRepresentativeSkinned = wroteAsset && nodeSkinned;
 		}
-		std::printf("[ok] wrote %zu/%zu mesh assets in %.0f ms\n", written, meshNodes.size(), stageMs());
+		std::printf("[ok] wrote %zu/%zu mesh assets in %.0f ms\n", written, meshEntries.size(), stageMs());
 
 		// FBX ライトを収集する(Import Into Level が PointLight/DirectionalLightComponent を生成)。
 		std::vector<ManifestLight> manifestLights{};

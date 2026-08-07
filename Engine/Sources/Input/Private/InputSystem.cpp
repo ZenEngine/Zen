@@ -47,6 +47,7 @@ namespace zen::input
 
 		RuntimeAction runtimeAction{};
 		runtimeAction.desc = action;
+		runtimeAction.nameHash = HashActionName(action.name.ToView());
 		runtimeAction.state.actionName = action.name;
 		_actions.push_back(runtimeAction);
 	}
@@ -121,7 +122,7 @@ namespace zen::input
 		}
 	}
 
-	void InputSystem::Tick([[maybe_unused]] const float deltaSeconds)
+	void InputSystem::Tick(const float deltaSeconds)
 	{
 		for (const RawInputEvent& event : _queuedEvents)
 		{
@@ -136,6 +137,18 @@ namespace zen::input
 			action.state.value = {};
 			action.state.event = InputTriggerEvent::None;
 			action.state.active = false;
+
+			// 時間系トリガー(Hold/Tap)の経過時間。押しっぱなしなら加算、離れていたらリセット。
+			// (この後のバインド評価が「今フレーム終端までの保持時間」で比較できる)
+			if (action.wasActive)
+			{
+				action.heldSeconds += deltaSeconds;
+			}
+			else
+			{
+				action.heldSeconds = 0.0f;
+				action.pressResolved = false;
+			}
 		}
 
 		std::vector<ControlId> consumedControls{};
@@ -217,6 +230,36 @@ namespace zen::input
 	{
 		const InputActionState* state = FindActionState(actionName);
 		return state != nullptr ? state->event : InputTriggerEvent::None;
+	}
+
+	int32_t InputSystem::SnapshotActions(InputActionSnapshot* out, const int32_t capacity) const
+	{
+		const int32_t count = static_cast<int32_t>(
+			std::min(_actions.size(), static_cast<size_t>(std::max(capacity, 0))));
+		for (int32_t index = 0; index < count; ++index)
+		{
+			const RuntimeAction& action = _actions[static_cast<size_t>(index)];
+			out[index] = InputActionSnapshot{
+				.nameHash = action.nameHash,
+				.value = action.state.value,
+				.event = action.state.event,
+				.active = action.state.active,
+			};
+		}
+		return count;
+	}
+
+	uint32_t InputSystem::HashActionName(const StringView name) noexcept
+	{
+		// FNV-1a32(UTF-8 バイト列)。C#(ZenManaged Input)と定義を一致させること。
+		uint32_t hash = 2166136261u;
+		const char8_t* data = name.GetData();
+		for (size_t index = 0; index < name.Len(); ++index)
+		{
+			hash ^= static_cast<uint8_t>(data[index]);
+			hash *= 16777619u;
+		}
+		return hash;
 	}
 
 	InputSystem::RuntimeAction* InputSystem::FindAction(const StringView actionName)
@@ -304,6 +347,28 @@ namespace zen::input
 			value.y *= modifier.parameter0;
 			value.z *= modifier.parameter0;
 			break;
+		case ModifierKind::DeadZoneRadial:
+		{
+			// ベクトル長で判定し、下限〜上限を 0〜1 へ再スケールする(方向は保存)。
+			// 軸別 DeadZone だと斜め入力で「片軸だけ生き残る」歪みが出るため、スティックはこちら。
+			const float lower = std::max(modifier.parameter0, 0.0f);
+			const float upper = modifier.parameter1 > lower ? modifier.parameter1 : 1.0f;
+			const float length = std::sqrt(value.x * value.x + value.y * value.y + value.z * value.z);
+			if (length <= lower)
+			{
+				value = {};
+				break;
+			}
+			const float rescaled = std::min((length - lower) / (upper - lower), 1.0f);
+			const float factor = rescaled / length;
+			value.x *= factor;
+			value.y *= factor;
+			value.z *= factor;
+			break;
+		}
+		case ModifierKind::SwizzleYX:
+			std::swap(value.x, value.y);
+			break;
 		}
 		return value;
 	}
@@ -314,7 +379,7 @@ namespace zen::input
 	}
 
 	InputTriggerEvent InputSystem::EvaluateTrigger(
-		const RuntimeAction& action,
+		RuntimeAction& action,
 		const InputActionValue value,
 		const zen::Span<const InputTriggerDesc> triggers) noexcept
 	{
@@ -345,6 +410,53 @@ namespace zen::input
 				break;
 			case TriggerKind::Released:
 				if (!activeNow && action.wasActive)
+				{
+					return InputTriggerEvent::Triggered;
+				}
+				break;
+			case TriggerKind::Hold:
+				// 押下=Started → 保持中=Ongoing → durationSeconds 到達で Triggered(1 回)→ 以後 Ongoing。
+				// 到達前に離すと Canceled、発火後に離すと Completed。
+				if (activeNow)
+				{
+					if (!action.wasActive)
+					{
+						return InputTriggerEvent::Started;
+					}
+					if (!action.pressResolved && action.heldSeconds >= trigger.durationSeconds)
+					{
+						action.pressResolved = true;
+						return InputTriggerEvent::Triggered;
+					}
+					return InputTriggerEvent::Ongoing;
+				}
+				if (action.wasActive)
+				{
+					return action.pressResolved ? InputTriggerEvent::Completed : InputTriggerEvent::Canceled;
+				}
+				break;
+			case TriggerKind::Tap:
+				// 押下=Started → durationSeconds 以内に離すと Triggered。超過した時点で Canceled
+				// (以後このプレスでは何も出さない=長押しへの化け防止)。
+				if (activeNow)
+				{
+					if (!action.wasActive)
+					{
+						return InputTriggerEvent::Started;
+					}
+					if (action.pressResolved)
+					{
+						break; // このプレスは Canceled 済み
+					}
+					if (action.heldSeconds > trigger.durationSeconds)
+					{
+						action.pressResolved = true;
+						return InputTriggerEvent::Canceled;
+					}
+					return InputTriggerEvent::Ongoing;
+				}
+				if (action.wasActive && !action.pressResolved
+					&& action.heldSeconds <= trigger.durationSeconds)
 				{
 					return InputTriggerEvent::Triggered;
 				}

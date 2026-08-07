@@ -13,6 +13,7 @@
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/WorldTransform.h>
 #include <ZnEngine/IViewportClient.h>
+#include "PreviewCameraFit.h"
 
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Logging/Log.h>
@@ -51,9 +52,10 @@ namespace zen
 		_focusPending = false; // spawn し直すまでフレーミングは保留
 		_loadStallFrames = 0;
 
-		// 非同期ロードを起こす(完了は Update のポーリングが拾う。パス登録は供給側の責務)。
+		// ルート要求(Prefab open 境界)。参照メッシュ/マテリアルは product の Hard ImportMap を
+		// fan-out が自動ロードする。完了は Update のポーリングが拾う。
 		const AssetId id{ prefabGuid };
-		_resources.Prefetch(Span<const AssetId>{ &id, 1 });
+		_resources.RequestRoots(Span<const AssetId>{ &id, 1 });
 	}
 
 	void PrefabPreviewController::Refresh()
@@ -90,17 +92,13 @@ namespace zen
 		// ── 1) ResPrefab のロード完了待ち → spawn(張り替え) ──
 		if (_spawnPending)
 		{
-			const TResourcePtr<ResPrefab> prefab{ _resources.TryGet<ResPrefab>(AssetId{ _pendingPrefabGuid }) };
+			// SelfOnly: エンティティは先に実体化する(メッシュ/マテリアルは binder が fallback→完成で吸収)。
+			const TResourcePtr<ResPrefab> prefab{
+				_resources.TryGet<ResPrefab>(AssetId{ _pendingPrefabGuid }, LoadPolicy::SelfOnly) };
 			if (!prefab)
 			{
-				// パス登録(RegisterAssetPath)が Open より遅れて届く経路(エディタの非同期 cook)がある。
-				// Prefetch は冪等なので周期的に再試行し、登録が届き次第ロードが立ち上がる。
-				if (++_retryCountdown >= 30)
-				{
-					_retryCountdown = 0;
-					const AssetId id{ _pendingPrefabGuid };
-					_resources.Prefetch(Span<const AssetId>{ &id, 1 });
-				}
+				// パス登録(RegisterAssetPath)後着・依存失敗の再試行は ResourceManager がイベント駆動で
+				// 行う(登録時の自動再キュー+Ready 昇格の連鎖回復)。ここは解決を待つだけでよい。
 				// 長時間解決しない = パス未登録 or 本体/Hard 依存(mesh→material 等)のロード失敗。
 				// リトライは無言なので、原因調査の起点になる Guid を1回だけ警告する。
 				if (++_loadStallFrames == kLoadStallWarnFrames)
@@ -125,23 +123,8 @@ namespace zen
 			{
 				return;
 			}
-			// 参照メッシュのロードを起こす(SpawnPrefab は参照を Guid のまま置くだけ)。
-			std::vector<AssetId> meshIds{};
-			for (const EntityId id : _spawned)
-			{
-				if (Entity* entity{ world.GetEntity(id) })
-				{
-					if (StaticMeshComponent* mesh{ entity->FindComponentByType<StaticMeshComponent>() };
-						mesh != nullptr && mesh->Mesh().AssetId().IsValid())
-					{
-						meshIds.push_back(AssetId{ mesh->Mesh().AssetId() });
-					}
-				}
-			}
-			if (!meshIds.empty())
-			{
-				_resources.Prefetch(Span<const AssetId>{ meshIds.data(), meshIds.size() });
-			}
+			// 参照メッシュ/マテリアルのロードは Prefab product の Hard ImportMap を fan-out が
+			// 自動ロード済み(ルート要求は ShowPrefab の 1 回)。ここで要求を重ねない。
 			_focusPending = true;
 			_focusTimeoutFrames = 0;
 		}
@@ -169,8 +152,8 @@ namespace zen
 			{
 				continue;
 			}
-			const TResourcePtr<ResStaticMesh> mesh{
-				_resources.TryGet<ResStaticMesh>(AssetId{ meshComponent->Mesh().AssetId() }) };
+			const TResourcePtr<ResStaticMesh> mesh{ _resources.TryGet<ResStaticMesh>(
+				AssetId{ meshComponent->Mesh().AssetId() }, LoadPolicy::SelfOnly) };
 			if (!mesh)
 			{
 				allResolved = false;
@@ -244,18 +227,9 @@ namespace zen
 				(boundsMin.GetX() + boundsMax.GetX()) * 0.5f,
 				(boundsMin.GetY() + boundsMax.GetY()) * 0.5f,
 				(boundsMin.GetZ() + boundsMax.GetZ()) * 0.5f };
-			const float extentX{ boundsMax.GetX() - boundsMin.GetX() };
-			const float extentY{ boundsMax.GetY() - boundsMin.GetY() };
-			const float extentZ{ boundsMax.GetZ() - boundsMin.GetZ() };
-			// AABB を視錐台へ正確にフィットさせる距離(境界球だと細長い形状で過大=小さく写る)。
-			// カメラは既定姿勢(-Z を見る)なので AABB 軸=ビュー軸。縦横それぞれ half/tan(fovY/2)、
-			// 奥行きは手前半分を足す。アスペクトは 1 とみなす(サムネイルは正方形・横長窓では横に余裕が出るだけ)。
-			// _focusDistanceScale は正確フィットに対する余白倍率。縮退 bounds は既定距離。
-			const float tanHalfFov{ std::tan(client->Camera().fovYRadians * 0.5f) };
-			const float fitHalf{ (std::max)(extentX, extentY) * 0.5f };
-			const float distance{ (fitHalf > 1.0e-4f && tanHalfFov > 1.0e-4f)
-				? _focusDistanceScale * (fitHalf / tanHalfFov + extentZ * 0.5f)
-				: 1.0f };
+			// カメラ姿勢込みの正確フィット(PreviewCameraFit.h。サムネイルの 3/4 ビューでも見切れない)。
+			const float distance{ ComputePreviewFitDistance(
+				client->Camera(), boundsMin, boundsMax, _focusDistanceScale) };
 			client->FocusOn(center, distance);
 			ZEN_LOG(LogPrefabPreview, Info,
 				u8"プレビュー: Prefab メッシュ解決({Status}) → FocusOn(distance={Distance})",

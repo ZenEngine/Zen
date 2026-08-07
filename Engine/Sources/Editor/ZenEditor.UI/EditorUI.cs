@@ -12,5 +12,11 @@ namespace ZenEditor.UI
         public static ICommandRegistry? Commands { get; set; }
         public static IKeymap? Keymap { get; set; }
         public static IContextKeyService? ContextKeys { get; set; }
+
+        /// <summary>
+        /// アセットをコンテンツブラウザで表示する(AssetEditorShelf の Browse ボタン等)。
+        /// 実装はコンテンツブラウザ側の配線(navigator + メイン窓前面化)。未設定なら機能は出ない。
+        /// </summary>
+        public static System.Action<ZenEditor.Primitives.AssetId>? RevealAsset { get; set; }
     }
 }

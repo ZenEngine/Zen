@@ -1,8 +1,5 @@
 using System;
 using System.IO;
-using Avalonia;
-using Avalonia.Controls;
-using Avalonia.Controls.ApplicationLifetimes;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.Extensibility;
@@ -38,8 +35,7 @@ namespace ZenEditor.App.AssetEditors
                 ? loaded
                 : new Texture2DAsset { Name = Path.GetFileNameWithoutExtension(request.VirtualPath) };
 
-            Window? owner = (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
-            TextureAssetEditorWindow.Show(owner, _undo, request.VirtualPath, texture, _clipboard, _assets);
+            TextureAssetEditor.Open(_undo, request.VirtualPath, texture, _clipboard, _assets);
         }
     }
 }

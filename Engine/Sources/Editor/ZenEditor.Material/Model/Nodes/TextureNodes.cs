@@ -20,6 +20,20 @@ namespace ZenEditor.Material.Model.Nodes
     }
 
     /// <summary>
+    /// per-sample のサンプラアドレスモード override。<see cref="Inherit"/> は「テクスチャアセット既定
+    /// (Texture2DAsset.AddressMode)に従う」。数値は cooked product
+    /// (C++ MaterialProductTexture::addressOverride。0=Inherit/1=Wrap/2=Clamp/3=Mirror)の wire 値と
+    /// 一致させる。解決はランタイムの bind 時(cook はテクスチャ asset を開かない = Reference 依存のまま)。
+    /// </summary>
+    public enum TextureSamplerOverride
+    {
+        Inherit = 0,
+        Wrap = 1,
+        Clamp = 2,
+        Mirror = 3,
+    }
+
+    /// <summary>
     /// bindless テクスチャサンプル。参照(<see cref="Texture"/>)は <c>GeneratedMaterialParams</c> の
     /// <c>uint</c>(bindless SRV index)フィールドへ落ち、値はシェーダに焼かない(ランタイムが解決)。
     /// UV 未接続なら <see cref="TextureCoordinateNode"/> 相当(<c>ctx.uv0</c>)を既定に使う。
@@ -57,6 +71,17 @@ namespace ZenEditor.Material.Model.Nodes
         public partial AssetId<Texture2DAsset> Texture { get; set; }
 
         /// <summary>
+        /// per-sample のサンプラ override。値はデータ(product のテクスチャ表)だけを流れ、
+        /// 生成 Slang には現れない = 変更しても SourceHash/PSO は不変。
+        /// 同一 Guid のサンプルは 1 バインディングへ集約されるため、override は**最初のノード勝ち**。
+        /// </summary>
+        [ObservableProperty]
+        [DisplayName("Sampler Override")]
+        [Category("Texture")]
+        [ZnProperty]
+        public partial TextureSamplerOverride SamplerOverride { get; set; } // 既定 = Inherit(enum 0)
+
+        /// <summary>
         /// パラメータの永続的な同一性。既定は未採番(<see cref="Guid.Empty"/>)で、
         /// <see cref="MaterialParameterIds.Normalize"/> がグラフ境界で採番する。
         /// </summary>
@@ -75,7 +100,7 @@ namespace ZenEditor.Material.Model.Nodes
         public override MaterialExpr Lower(IMaterialLowering lowering)
         {
             MaterialExpr uv = lowering.LowerConnectedInput(_uv) ?? new TexCoordExpr { Source = this };
-            return new TextureSampleExpr(ParameterId, ParameterName, Texture.Value, uv) { Source = this };
+            return new TextureSampleExpr(ParameterId, ParameterName, Texture.Value, uv, SamplerOverride) { Source = this };
         }
 
         // 基底(Float4 サンプル)から各出力ピンをスウィズルで取り出す。RGBA はそのまま共有。

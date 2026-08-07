@@ -11,6 +11,13 @@ namespace zen
 	ResSkeleton::ResSkeleton(ResSkeleton&&) noexcept = default;
 	ResSkeleton& ResSkeleton::operator=(ResSkeleton&&) noexcept = default;
 
+	ResSkeleton ResSkeleton::FromSkeletonData(SkeletonData skeleton)
+	{
+		ResSkeleton result{};
+		result._skeleton = std::make_unique<SkeletonData>(std::move(skeleton));
+		return result;
+	}
+
 	bool ResSkeleton::LoadProduct(ResourceLoadContext& ctx)
 	{
 		// ResourceManager が読んだ payload/header をそのまま渡す(ファイル再オープン無し)。

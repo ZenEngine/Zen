@@ -274,7 +274,8 @@ namespace ZenEditor.UITests
         [AvaloniaFact]
         public void MenuBar_BuildsFromMenuService_WhenConfigured()
         {
-            // 本体 IMenuService を一時的に構成し、View が MenuBar(File/Edit/Add)を描くことを検証。
+            // 本体 IMenuService を一時的に構成し、VM が MenuBarItems(File/Edit/Add)を構築して
+            // 窓クローム(EditorTitleBar)のメニューへバインドで流れることを検証(ランチャと同じ結線)。
             IMenuService? prevMenus = EditorUI.Menus;
             ICommandRegistry? prevCommands = EditorUI.Commands;
             try
@@ -286,7 +287,16 @@ namespace ZenEditor.UITests
                 EditorUI.Menus = menus;
 
                 var vm = NewViewModel(new MaterialGraph());
-                var window = new Window { Width = 800, Height = 600, Content = new MaterialEditorView { DataContext = vm } };
+                var window = new Window
+                {
+                    Width = 800,
+                    Height = 600,
+                    Content = new MaterialEditorView { DataContext = vm },
+                    DataContext = vm,
+                };
+                ZenEditor.Controls.EditorWindowChrome.Attach(window).Bind(
+                    ZenEditor.Controls.EditorTitleBar.MenuItemsSourceProperty,
+                    new Avalonia.Data.Binding(nameof(MaterialGraphViewModel.MenuBarItems)));
                 window.Show();
                 Dispatcher.UIThread.RunJobs();
 

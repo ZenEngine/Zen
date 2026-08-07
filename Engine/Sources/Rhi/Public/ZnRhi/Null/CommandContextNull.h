@@ -36,12 +36,11 @@ namespace zen::rhi
 		void SetPushConstants(const T& data)
 		{
 			static_assert(sizeof(T) % 4 == 0, "Push constants must be 4-byte aligned.");
-			static_assert(sizeof(T) <= MaxPushConstantDwords * 4, "Push constants exceed MaxPushConstantDwords.");
+			static_assert(sizeof(T) <= MaxRootSignatureDwords * 4, "Push constants exceed the root signature budget.");
 			SetPushConstants(&data, sizeof(T) / 4);
 		}
 
-		void SetViewConstants(GpuVirtualAddress) {}
-		void SetPassConstants(GpuVirtualAddress) {}
+		void SetRootConstantBuffer(uint32_t, GpuVirtualAddress) {}
 		void SetIndexBuffer(GpuVirtualAddress, uint64_t, IndexFormat) {}
 		void SetViewport(const Viewport&) {}
 		void SetScissorRect(const ScissorRect&) {}

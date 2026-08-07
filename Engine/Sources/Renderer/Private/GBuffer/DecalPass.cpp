@@ -206,7 +206,7 @@ namespace zen
 				constants.normalCopyIndex = registry.GetSrvIndex(passData.normalCopy);
 				constants.invTargetSize[0] = 1.0f / static_cast<float>(width);
 				constants.invTargetSize[1] = 1.0f / static_cast<float>(height);
-				commandContext.SetViewConstants(viewConstantsVa); // b1: PerView(viewProj/invViewProj)
+				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: PerView(viewProj/invViewProj)
 
 				if (outsideCount > 0)
 				{

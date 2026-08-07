@@ -5,6 +5,7 @@
 #include "Debug/DebugViewPass.h"
 #include "Common/HzbPass.h"
 #include "Post/FxaaPass.h"
+#include "Editor/EditorIconPass.h"
 #include "Editor/GizmoPass.h"
 #include "Editor/GridPass.h"
 #include "GBuffer/GBufferPass.h"
@@ -278,6 +279,7 @@ namespace zen
 		const RenderPipelineDesc& pipelineDesc)
 		: _device{ device }
 		, _applyGlobalPathTracer{ pipelineDesc.applyGlobalPathTracer }
+		, _environmentBackground{ pipelineDesc.environmentBackground }
 	{
 		// フルスクリーンのライティング PSO。深度テスト無し・単一カラー(HDR シーンカラーと同形式)。
 		// ライトバッファはここでは持たない(PointLightFeature / DirectionalLightFeature が所有)。
@@ -376,6 +378,12 @@ namespace zen
 		if (pipelineDesc.editorOverlays)
 		{
 			_gridPass = std::make_unique<GridPass>(device, shaders, psoCache);
+		}
+
+		// エディタ開発アイコン(ライト/プローブ等のビルボード)。エディタ専用(表示は view 設定 showEditorIcons)。
+		if (pipelineDesc.editorOverlays)
+		{
+			_editorIconPass = std::make_unique<EditorIconPass>(device);
 		}
 
 		// デバッグ描画フラッシュ。DebugDrawQueue のライン群を LineList で LDR へ乗せる。
@@ -517,6 +525,7 @@ namespace zen
 		Span<const DrawPacket> velocityPackets{};
 		Span<const DrawPacket> pickingPackets{};
 		Span<const DrawPacket> selectionPackets{};
+		Span<const DrawPacket> editorIconPackets{}; // エディタ開発アイコン(奥→手前ソート済み)
 
 		// AddShadowPasses の成果
 		ShadowOutput sunShadow{};
@@ -621,9 +630,15 @@ namespace zen
 			drawListMask.Set(DrawListTag::Picking);
 		}
 		if (_selectionOutlinePass != nullptr && scene != nullptr && GCVarSelectionOutline.Get() != 0
-			&& scene->GetMeshFeature().HasSelection())
+			&& (scene->GetMeshFeature().HasSelection() || scene->GetEditorIconFeature().HasSelection()))
 		{
 			drawListMask.Set(DrawListTag::SelectionMask);
+		}
+		// エディタ開発アイコン(表示の真実は per-view の showEditorIcons。feature 側も同設定でゲートする
+		// = OFF の view ではアイコンが Picking/SelectionMask にも載らない)。
+		if (_editorIconPass != nullptr && scene != nullptr && view.Settings().showEditorIcons)
+		{
+			drawListMask.Set(DrawListTag::EditorIcon);
 		}
 		view.SetDrawListMask(drawListMask);
 
@@ -636,6 +651,7 @@ namespace zen
 			}
 		}
 		view.SortDrawList(DrawListTag::GBuffer); // 深度/ID 系リストは順序不問(ソート不要)
+		view.SortDrawList(DrawListTag::EditorIcon); // 奥→手前(sortKey = 反転 view 深度。アルファ合成順)
 
 		// 各リストを graph 所有のフレームメモリへコピー(外部寿命に依存しない=暗黙 lifetime を排除)。
 		const auto copyList = [&graph, &view](DrawListTag tag) -> Span<const DrawPacket>
@@ -654,6 +670,7 @@ namespace zen
 		ctx.velocityPackets = copyList(DrawListTag::Velocity);
 		ctx.pickingPackets = copyList(DrawListTag::Picking);
 		ctx.selectionPackets = copyList(DrawListTag::SelectionMask);
+		ctx.editorIconPackets = copyList(DrawListTag::EditorIcon);
 
 		// 成果(以降のステージが読む)。
 		ctx.visBufferEnabled = visBufferEnabled;
@@ -1364,7 +1381,7 @@ namespace zen
 					constants.pointShadowMapIndices[1][1] = registry.GetSrvIndex(passData.pointShadowMaps[5]);
 				}
 				commandContext.SetPipeline(lightingPipeline);
-				commandContext.SetViewConstants(viewConstantsVa); // b1: PerView(invViewProj/cameraWorldPos)
+				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: PerView(invViewProj/cameraWorldPos)
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形
 			}) };
@@ -1432,6 +1449,19 @@ namespace zen
 		const DirectionalLightFeature* const directionalLights{ ctx.directionalLights };
 		const SkyLightFeature* const skyLight{ ctx.skyLight };
 		const bool skyLightReady{ ctx.skyLightReady };
+
+		// ---- スタジオ背景モード(environmentBackground=false。サムネイル/プレビュー): 環境は IBL に
+		//      だけ使い、背景は無地の暗グラデーション。大気散乱・雲も背景装飾なので積まない。 ----
+		if (!pathTracerActive && !_environmentBackground)
+		{
+			if (scene != nullptr && scene->GetSkyLightFeature().HasCubeSource())
+			{
+				scene->GetSkyLightFeature().UpdateEnvironmentCapture(graph); // IBL 焼き直しは従来どおり
+			}
+			sceneColor = _environmentBackgroundPass->AddGradientPass(graph, sceneColor, sceneDepth, view);
+			graph.Blackboard().Set(kBbSceneColor, sceneColor);
+			return;
+		}
 
 		// ---- HDR 環境マップモード(cooked TextureCube): SkyLight に外部キューブが設定されたシーンは
 		//      大気散乱を止め、IBL はソース変更時のみ焼き直し、背景はキューブを直接描く。 ----
@@ -1566,7 +1596,7 @@ namespace zen
 					const RenderGraphRegistry&, const SpheresPassData&, rhi::CommandContext& commandContext)
 				{
 					commandContext.SetPipeline(pipeline);
-					commandContext.SetViewConstants(viewConstantsVa); // b1: PerView(invViewProj/cameraWorldPos)
+					SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: PerView(invViewProj/cameraWorldPos)
 					for (uint32_t i{ 0 }; i < count; ++i)
 					{
 						const DebugSphere& s{ spheres[i] };
@@ -1746,6 +1776,13 @@ namespace zen
 		if (_gridPass != nullptr && view.Settings().showGrid)
 		{
 			ldrColor = _gridPass->AddPass(graph, ldrColor, sceneDepth, view);
+		}
+
+		// ---- エディタ開発アイコン(ライト/プローブ等のビルボード): LDR へ深度テスト付き(PS 手動)で
+		//      合成する。ON/OFF の真実は view 設定(showEditorIcons)= OFF なら未収集で空 span。 ----
+		if (_editorIconPass != nullptr)
+		{
+			ldrColor = _editorIconPass->AddPass(graph, ldrColor, sceneDepth, view, ctx.editorIconPackets);
 		}
 
 		// ---- デバッグ描画(DebugDrawQueue): ライン群を LDR へ乗せる。キューが空なら no-op。 ----
@@ -2019,7 +2056,7 @@ namespace zen
 					constants.reflectionProbeCount = 0;
 					constants.ssrReflectionIndex = rhi::InvalidBindlessIndex;
 					commandContext.SetPipeline(lightingPipeline);
-					commandContext.SetViewConstants(viewConstantsVa);
+					SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa);
 					UploadPassConstants(*device, commandContext, constants);
 					commandContext.Draw(3, 1, 0, 0);
 				}) };

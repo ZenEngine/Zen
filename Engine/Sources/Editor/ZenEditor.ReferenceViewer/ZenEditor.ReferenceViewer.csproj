@@ -18,9 +18,15 @@
     <ProjectReference Include="..\ZenEditor.Extensibility\ZenEditor.Extensibility.csproj" />
     <ProjectReference Include="..\ZenEditor.ContentBrowser\ZenEditor.ContentBrowser.csproj" />
     <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
+    <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- コマンド/履歴ロジックのユニットテスト用(internal な Contribution へアクセス)。 -->
+    <InternalsVisibleTo Include="ZenEditor.Tests" />
   </ItemGroup>
 </Project>

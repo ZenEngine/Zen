@@ -52,6 +52,12 @@ namespace ZenEditor.SceneOutliner.ViewModels
         /// <summary>TreeListView の「Type」列に出す種別ラベル。</summary>
         public virtual string TypeLabel => Children.Count > 0 ? "Folder" : "Entity";
 
+        /// <summary>
+        /// テンプレート由来の派生行か(Prefab インスタンスの中身等)。名前セルの色分けに使う
+        /// (Unity の Prefab 水色相当)。既定 false(レベル行/フォルダ行)。
+        /// </summary>
+        public virtual bool IsDerived => false;
+
         protected AbstractSceneOutlinerTreeItem? _parent = null;
 
         /// <summary>

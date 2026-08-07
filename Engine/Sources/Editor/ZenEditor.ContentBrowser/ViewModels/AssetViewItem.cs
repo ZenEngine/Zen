@@ -77,6 +77,28 @@ namespace ZenEditor.ContentBrowser.ViewModels
         /// <summary>サムネ読み込みを起動するコールバック(可視化時に1回だけ呼ばれる)。VM が設定する。</summary>
         internal Action<AssetViewItem>? ThumbnailLoader { get; set; }
 
+        // ホバー時の簡易情報(型/パス/サイズ等)。タイルのバインド評価時(=可視化時)に 1 回だけ組んで
+        // キャッシュする(仮想化により可視ぶんに限られるので FileInfo 程度のコストは許容)。
+        private string? _tooltip;
+        private bool _tooltipBuilt;
+
+        /// <summary>ホバー時のツールチップ本文(null = 出さない)。中身は VM の TooltipProvider が組む。</summary>
+        public string? Tooltip
+        {
+            get
+            {
+                if (!_tooltipBuilt)
+                {
+                    _tooltipBuilt = true;
+                    _tooltip = TooltipProvider?.Invoke(this);
+                }
+                return _tooltip;
+            }
+        }
+
+        /// <summary>ツールチップ本文を組むコールバック(VM が設定。null を返すと非表示)。</summary>
+        internal Func<AssetViewItem, string?>? TooltipProvider { get; set; }
+
         /// <summary>タイル下部の型識別バーの色。VM が設定する(null = 非表示。フォルダ等)。</summary>
         public Avalonia.Media.IBrush? TypeColor { get; internal set; }
 
@@ -122,6 +144,8 @@ namespace ZenEditor.ContentBrowser.ViewModels
         {
             _displayNameOverride = finalName;
             OnPropertyChanged(nameof(DisplayName));
+            _tooltipBuilt = false; // 名前が変わったのでツールチップは組み直し
+            OnPropertyChanged(nameof(Tooltip));
             EndEditing();
         }
 

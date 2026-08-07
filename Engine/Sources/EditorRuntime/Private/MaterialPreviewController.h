@@ -65,7 +65,6 @@ namespace zen
 		float _focusDistance{ 1.6f }; // FocusOn 距離(SetFocusDistance。球接触フィット=1.0)
 		bool _refocusOnReady{ true }; // 完了時にカメラをフレーミングするか(Refresh は false)
 		uint64_t _latestRequestId{ 0 };
-		uint32_t _retryCountdown{ 0 };
 		bool _bindPending{ false };
 		bool _sphereReady{ false };
 		Guid _sphereGuid{};

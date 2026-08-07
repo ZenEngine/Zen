@@ -7,6 +7,7 @@
 #include <ZnAsset/AssetFile.h>
 #include <ZnCore/AssertionMacros.h>
 #include <cfloat>
+#include <cmath>
 #include <cstring>
 #include <optional>
 #include <string>
@@ -343,7 +344,8 @@ namespace zen
 	// SkinnedMesh
 	//==================================================================
 
-	bool WriteSkinnedMeshAssetFile(const char8_t* path, const Guid& assetGuid, const SkinnedRenderMeshData& mesh)
+	bool WriteSkinnedMeshAssetFile(const char8_t* path, const Guid& assetGuid,
+		const SkinnedRenderMeshData& mesh, const Span<const SkinnedRenderMeshData> additionalLods)
 	{
 		ZEN_EXPECTS(mesh.weights.size() == mesh.base.vertices.size());
 		ZEN_EXPECTS(mesh.inverseBind.size() == mesh.skinJointPathHashes.size() * 12);
@@ -391,18 +393,89 @@ namespace zen
 			product.defaultMaterials = builder.Append(
 				Span<const Guid>{ mesh.base.defaultMaterials.data(), mesh.base.defaultMaterials.size() });
 			product.meshletInfluenceJointChunk = 0; // v1 = 無し
+
+			// 離散 LOD テーブル(LOD1..)。チャンクは LOD0 の 7 本の後ろへ 7 本/LOD。可変長データ
+			// (palette/subMeshes/meshletLods)は連結 span(lod*)へ集約し、エントリは offset/count のみ
+			// (ZPRB の span 要素はネスト span 不可)。screenSize は等比 0.5^i の自動値(LOD1=0.5 ...)。
+			std::vector<SkinnedMeshLodProduct> lodTable{};
+			std::vector<uint64_t> lodPathHashes{};
+			std::vector<float> lodInverseBind{};
+			std::vector<float> lodJointBounds{};
+			std::vector<StaticMeshSubMesh> lodSubMeshes{};
+			std::vector<StaticMeshMeshletLod> lodMeshletLods{};
+			lodTable.reserve(additionalLods.size());
+			for (size_t lodIndex = 0; lodIndex < additionalLods.size(); ++lodIndex)
+			{
+				const SkinnedRenderMeshData& lod{ additionalLods[lodIndex] };
+				ZEN_EXPECTS(lod.weights.size() == lod.base.vertices.size());
+				ZEN_EXPECTS(lod.inverseBind.size() == lod.skinJointPathHashes.size() * 12);
+				ZEN_EXPECTS(lod.jointBounds.size() == lod.skinJointPathHashes.size());
+				SkinnedMeshLodProduct entry{};
+				entry.vertexCount = static_cast<uint32_t>(lod.base.vertices.size());
+				entry.indexCount = static_cast<uint32_t>(lod.base.indices.size());
+				entry.meshletCount = static_cast<uint32_t>(lod.base.meshlets.size());
+				entry.meshletVertexCount = static_cast<uint32_t>(lod.base.meshletVertices.size());
+				entry.meshletTriangleCount = static_cast<uint32_t>(lod.base.meshletTriangles.size());
+				entry.meshletCullInfoCount = static_cast<uint32_t>(lod.base.meshletCullInfo.size());
+				const uint32_t chunkBase{ static_cast<uint32_t>(7 + lodIndex * 7) };
+				entry.vertexChunk = chunkBase + 0;
+				entry.indexChunk = chunkBase + 1;
+				entry.meshletChunk = chunkBase + 2;
+				entry.meshletVertexChunk = chunkBase + 3;
+				entry.meshletTriangleChunk = chunkBase + 4;
+				entry.meshletCullInfoChunk = chunkBase + 5;
+				entry.skinWeightChunk = chunkBase + 6;
+				entry.skinJointCount = static_cast<uint32_t>(lod.skinJointPathHashes.size());
+				entry.skinJointOffset = static_cast<uint32_t>(lodPathHashes.size());
+				entry.subMeshCount = static_cast<uint32_t>(lod.base.subMeshes.size());
+				entry.subMeshOffset = static_cast<uint32_t>(lodSubMeshes.size());
+				entry.meshletLodCount = static_cast<uint32_t>(lod.base.meshletLods.size());
+				entry.meshletLodOffset = static_cast<uint32_t>(lodMeshletLods.size());
+				entry.screenSize = std::pow(0.5f, static_cast<float>(lodIndex + 1));
+				lodTable.push_back(entry);
+
+				lodPathHashes.insert(lodPathHashes.end(),
+					lod.skinJointPathHashes.begin(), lod.skinJointPathHashes.end());
+				lodInverseBind.insert(lodInverseBind.end(), lod.inverseBind.begin(), lod.inverseBind.end());
+				lodJointBounds.insert(lodJointBounds.end(), lod.jointBounds.begin(), lod.jointBounds.end());
+				lodSubMeshes.insert(lodSubMeshes.end(), lod.base.subMeshes.begin(), lod.base.subMeshes.end());
+				lodMeshletLods.insert(lodMeshletLods.end(),
+					lod.base.meshletLods.begin(), lod.base.meshletLods.end());
+			}
+			product.lods = builder.Append(
+				Span<const SkinnedMeshLodProduct>{ lodTable.data(), lodTable.size() });
+			product.lodSkinJointPathHashes = builder.Append(
+				Span<const uint64_t>{ lodPathHashes.data(), lodPathHashes.size() });
+			product.lodInverseBind = builder.Append(
+				Span<const float>{ lodInverseBind.data(), lodInverseBind.size() });
+			product.lodJointBounds = builder.Append(
+				Span<const float>{ lodJointBounds.data(), lodJointBounds.size() });
+			product.lodSubMeshes = builder.Append(
+				Span<const StaticMeshSubMesh>{ lodSubMeshes.data(), lodSubMeshes.size() });
+			product.lodMeshletLods = builder.Append(
+				Span<const StaticMeshMeshletLod>{ lodMeshletLods.data(), lodMeshletLods.size() });
 		}
 		const std::vector<std::byte> payloadBytes{ builder.Finish() };
-		const RenderMeshData& base{ mesh.base };
-		const Span<const std::byte> bulks[7]{
-			{ reinterpret_cast<const std::byte*>(base.vertices.data()), base.vertices.size() * sizeof(StaticMeshVertex) },
-			{ reinterpret_cast<const std::byte*>(base.indices.data()), base.indices.size() * sizeof(uint32_t) },
-			{ reinterpret_cast<const std::byte*>(base.meshlets.data()), base.meshlets.size() * sizeof(StaticMeshMeshlet) },
-			{ reinterpret_cast<const std::byte*>(base.meshletVertices.data()), base.meshletVertices.size() * sizeof(uint32_t) },
-			{ reinterpret_cast<const std::byte*>(base.meshletTriangles.data()), base.meshletTriangles.size() * sizeof(uint32_t) },
-			{ reinterpret_cast<const std::byte*>(base.meshletCullInfo.data()), base.meshletCullInfo.size() * sizeof(MeshletCullInfo) },
-			{ reinterpret_cast<const std::byte*>(mesh.weights.data()), mesh.weights.size() * sizeof(SkinWeight) },
+
+		// bulk 列 = LOD0 の 7 本 + LOD ごとの 7 本(product の chunk 添字と同順)。
+		std::vector<Span<const std::byte>> bulks{};
+		bulks.reserve(7 + additionalLods.size() * 7);
+		const auto appendMeshBulks = [&bulks](const SkinnedRenderMeshData& source)
+		{
+			const RenderMeshData& base{ source.base };
+			bulks.push_back({ reinterpret_cast<const std::byte*>(base.vertices.data()), base.vertices.size() * sizeof(StaticMeshVertex) });
+			bulks.push_back({ reinterpret_cast<const std::byte*>(base.indices.data()), base.indices.size() * sizeof(uint32_t) });
+			bulks.push_back({ reinterpret_cast<const std::byte*>(base.meshlets.data()), base.meshlets.size() * sizeof(StaticMeshMeshlet) });
+			bulks.push_back({ reinterpret_cast<const std::byte*>(base.meshletVertices.data()), base.meshletVertices.size() * sizeof(uint32_t) });
+			bulks.push_back({ reinterpret_cast<const std::byte*>(base.meshletTriangles.data()), base.meshletTriangles.size() * sizeof(uint32_t) });
+			bulks.push_back({ reinterpret_cast<const std::byte*>(base.meshletCullInfo.data()), base.meshletCullInfo.size() * sizeof(MeshletCullInfo) });
+			bulks.push_back({ reinterpret_cast<const std::byte*>(source.weights.data()), source.weights.size() * sizeof(SkinWeight) });
 		};
+		appendMeshBulks(mesh);
+		for (const SkinnedRenderMeshData& lod : additionalLods)
+		{
+			appendMeshBulks(lod);
+		}
 
 		AssetFileHeader header{};
 		header.assetGuid = assetGuid;
@@ -410,7 +483,7 @@ namespace zen
 		header.schemaVersion = ProductTraits<SkinnedMeshProduct>::kVersion;
 		return SaveAssetFile(path, header,
 			Span<const std::byte>{ payloadBytes.data(), payloadBytes.size() },
-			Span<const Span<const std::byte>>{ bulks, 7 });
+			Span<const Span<const std::byte>>{ bulks.data(), bulks.size() });
 	}
 
 	namespace
@@ -468,6 +541,72 @@ namespace zen
 				|| !ReadSkinnedBulkSpan(path, header, product.skinWeightChunk, product.vertexCount, outMesh.bulk[6], view.weights))
 			{
 				return false;
+			}
+
+			// 離散 LOD(LOD1..。SkinnedMeshLod.md)。空 = 従来どおり LOD0 のみ。
+			// 可変長データは root の連結 span を offset/count でスライスする(範囲は fail-loud 検証)。
+			Span<const SkinnedMeshLodProduct> lodTable{};
+			Span<const uint64_t> lodPathHashes{};
+			Span<const float> lodInverseBind{};
+			Span<const float> lodJointBounds{};
+			Span<const StaticMeshSubMesh> lodSubMeshes{};
+			Span<const StaticMeshMeshletLod> lodMeshletLodTable{};
+			if (!ResolveInto(*blob, product.lods, lodTable)
+				|| !ResolveInto(*blob, product.lodSkinJointPathHashes, lodPathHashes)
+				|| !ResolveInto(*blob, product.lodInverseBind, lodInverseBind)
+				|| !ResolveInto(*blob, product.lodJointBounds, lodJointBounds)
+				|| !ResolveInto(*blob, product.lodSubMeshes, lodSubMeshes)
+				|| !ResolveInto(*blob, product.lodMeshletLods, lodMeshletLodTable))
+			{
+				return false;
+			}
+			outMesh.lodBulk.resize(lodTable.size() * 7);
+			outMesh.lods.reserve(lodTable.size());
+			for (size_t lodIndex = 0; lodIndex < lodTable.size(); ++lodIndex)
+			{
+				const SkinnedMeshLodProduct& entry{ lodTable[lodIndex] };
+				LoadedSkinnedMeshLod lod{};
+				lod.screenSize = entry.screenSize;
+				RenderMeshView& lodBase{ lod.view.base };
+				// 全 LOD 共通のメタ(bounds/骨格/量子化 AABB/マテリアル)は root から引き継ぐ。
+				lodBase.boundsMin = base.boundsMin;
+				lodBase.boundsMax = base.boundsMax;
+				lodBase.defaultMaterials = base.defaultMaterials;
+				lod.view.skeletonGuid = view.skeletonGuid;
+				lod.view.quantBoundsMin = view.quantBoundsMin;
+				lod.view.quantBoundsMax = view.quantBoundsMax;
+				// 連結 span のスライス(inverseBind は 12 float/joint)。範囲外 = 破損。
+				if (static_cast<size_t>(entry.skinJointOffset) + entry.skinJointCount > lodPathHashes.size()
+					|| static_cast<size_t>(entry.skinJointOffset) + entry.skinJointCount > lodJointBounds.size()
+					|| (static_cast<size_t>(entry.skinJointOffset) + entry.skinJointCount) * 12ull > lodInverseBind.size()
+					|| static_cast<size_t>(entry.subMeshOffset) + entry.subMeshCount > lodSubMeshes.size()
+					|| static_cast<size_t>(entry.meshletLodOffset) + entry.meshletLodCount > lodMeshletLodTable.size())
+				{
+					return false;
+				}
+				lod.view.skinJointPathHashes = Span<const uint64_t>{
+					lodPathHashes.data() + entry.skinJointOffset, entry.skinJointCount };
+				lod.view.inverseBind = Span<const float>{
+					lodInverseBind.data() + static_cast<size_t>(entry.skinJointOffset) * 12,
+					static_cast<size_t>(entry.skinJointCount) * 12 };
+				lod.view.jointBounds = Span<const float>{
+					lodJointBounds.data() + entry.skinJointOffset, entry.skinJointCount };
+				lodBase.subMeshes = Span<const StaticMeshSubMesh>{
+					lodSubMeshes.data() + entry.subMeshOffset, entry.subMeshCount };
+				lodBase.meshletLods = Span<const StaticMeshMeshletLod>{
+					lodMeshletLodTable.data() + entry.meshletLodOffset, entry.meshletLodCount };
+				std::vector<std::byte>* lodStorage{ outMesh.lodBulk.data() + lodIndex * 7 };
+				if (!ReadSkinnedBulkSpan(path, header, entry.vertexChunk, entry.vertexCount, lodStorage[0], lodBase.vertices)
+					|| !ReadSkinnedBulkSpan(path, header, entry.indexChunk, entry.indexCount, lodStorage[1], lodBase.indices)
+					|| !ReadSkinnedBulkSpan(path, header, entry.meshletChunk, entry.meshletCount, lodStorage[2], lodBase.meshlets)
+					|| !ReadSkinnedBulkSpan(path, header, entry.meshletVertexChunk, entry.meshletVertexCount, lodStorage[3], lodBase.meshletVertices)
+					|| !ReadSkinnedBulkSpan(path, header, entry.meshletTriangleChunk, entry.meshletTriangleCount, lodStorage[4], lodBase.meshletTriangles)
+					|| !ReadSkinnedBulkSpan(path, header, entry.meshletCullInfoChunk, entry.meshletCullInfoCount, lodStorage[5], lodBase.meshletCullInfo)
+					|| !ReadSkinnedBulkSpan(path, header, entry.skinWeightChunk, entry.vertexCount, lodStorage[6], lod.view.weights))
+				{
+					return false;
+				}
+				outMesh.lods.push_back(std::move(lod));
 			}
 			return true;
 		}
@@ -561,6 +700,8 @@ namespace zen
 			product.rotationChunk = 0;
 			product.translationChunk = 1;
 			product.scaleChunk = 2;
+			product.markers = builder.Append(
+				Span<const AnimClipMarker>{ clip.markers.data(), clip.markers.size() });
 		}
 		const std::vector<std::byte> payloadBytes{ builder.Finish() };
 		const Span<const std::byte> bulks[3]{
@@ -616,8 +757,10 @@ namespace zen
 		outClip.duration = product.duration;
 		Span<const uint64_t> pathHashes{};
 		Span<const AnimRootMotionKey> rootMotion{};
+		Span<const AnimClipMarker> markers{};
 		if (!ResolveInto(*view, product.jointPathHashes, pathHashes)
-			|| !ResolveInto(*view, product.rootMotion, rootMotion))
+			|| !ResolveInto(*view, product.rootMotion, rootMotion)
+			|| !ResolveInto(*view, product.markers, markers)) // 旧 blob は field 欠落=空 span
 		{
 			return false;
 		}
@@ -627,6 +770,7 @@ namespace zen
 			return false;
 		}
 		outClip.rootMotion.assign(rootMotion.begin(), rootMotion.end());
+		outClip.markers.assign(markers.begin(), markers.end());
 		outClip.averageLinearVelocity = product.averageLinearVelocity;
 
 		const uint32_t samples{ product.frameCount * product.jointCount };

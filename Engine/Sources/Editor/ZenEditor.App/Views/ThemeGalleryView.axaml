@@ -1,12 +1,9 @@
-<Window xmlns="https://github.com/avaloniaui"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        x:Class="ZenEditor.App.Views.ThemeGalleryWindow"
-        Title="Theme Gallery — Zen Editor"
-        Width="1040" Height="760"
-        MinWidth="640" MinHeight="480"
-        Background="{DynamicResource ZenBgWindowBrush}">
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="ZenEditor.App.Views.ThemeGalleryView"
+             Background="{DynamicResource ZenBgWindowBrush}">
 
-    <Window.Styles>
+    <UserControl.Styles>
         <!-- カード（セクション枠） -->
         <Style Selector="Border.card">
             <Setter Property="Background" Value="{DynamicResource ZenBgPanelBrush}" />
@@ -48,7 +45,7 @@
             <Setter Property="Background" Value="{DynamicResource ZenAccentHoverBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource ZenAccentHoverBrush}" />
         </Style>
-    </Window.Styles>
+    </UserControl.Styles>
 
     <DockPanel>
         <!-- ヘッダ -->
@@ -310,4 +307,4 @@
             </WrapPanel>
         </ScrollViewer>
     </DockPanel>
-</Window>
+</UserControl>

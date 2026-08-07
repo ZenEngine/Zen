@@ -63,8 +63,20 @@ namespace zen
 			command != IViewportClient::PendingEditorCommand::None;
 			command = _viewportClient.TryConsumePendingEditorCommand())
 		{
-			const char8_t* commandId{
-				command == IViewportClient::PendingEditorCommand::Redo ? u8"Undo.Redo" : u8"Undo.Undo" };
+			const char8_t* commandId{ nullptr };
+			switch (command)
+			{
+			case IViewportClient::PendingEditorCommand::Undo: commandId = u8"Undo.Undo"; break;
+			case IViewportClient::PendingEditorCommand::Redo: commandId = u8"Undo.Redo"; break;
+			case IViewportClient::PendingEditorCommand::ToggleEditorIcons:
+				commandId = u8"Viewport.ToggleEditorIcons"; // G キー(表示状態の真実はエディタ側)
+				break;
+			case IViewportClient::PendingEditorCommand::None: break;
+			}
+			if (commandId == nullptr)
+			{
+				continue;
+			}
 			_link->Send<EditorCommandMsg>([commandId](ProductBlobBuilder<EditorCommandMsg>& builder)
 				{
 					builder.Root().commandId = builder.AppendString(std::u8string_view{ commandId });

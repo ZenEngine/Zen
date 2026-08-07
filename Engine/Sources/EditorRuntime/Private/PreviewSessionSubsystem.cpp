@@ -4,6 +4,8 @@
 #include <ZnCore/Misc/Path.h>
 #include <ZnEditorRuntime/PreviewSessionSubsystem.h>
 #include <ZnEditorRuntime/PreviewViewportSession.h>
+#include "AnimationPreviewController.h" // AnimPreviewDocumentInfo(document 返送の素材)
+#include <ZnMeshCook/SkinnedMesh.h>     // SkeletonData / AnimClipData(document の中身)
 #include <ZnEditorRuntime/EditorLinkMessages.h>              // MeshPreviewCollisionMsg(ZPRB 宣言)
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
 #include <ZnEditorRuntime/EditorRuntime.products.generated.h> // ProductTraits(バージョンハッシュ)
@@ -287,6 +289,20 @@ namespace zen
 			{
 				Close(msg.sessionId);
 			});
+		messages.Register<SetAnimPreviewContextMsg>(
+			[this](const SetAnimPreviewContextMsg& msg, const ProductView<SetAnimPreviewContextMsg>&)
+			{
+				_ops.push_back(PendingOp{ .kind = OpKind::AnimContext, .sessionId = msg.sessionId,
+					.guid = msg.skeletonGuid, .requestId = msg.requestId, .guid2 = msg.clipGuid });
+			});
+		messages.Register<SetAnimPreviewStateMsg>(
+			[this](const SetAnimPreviewStateMsg& msg, const ProductView<SetAnimPreviewStateMsg>&)
+			{
+				_ops.push_back(PendingOp{ .kind = OpKind::AnimState, .sessionId = msg.sessionId,
+					.value = msg.playing != 0 ? 1 : 0, .value2 = msg.loop != 0 ? 1 : 0,
+					.f0 = msg.rate, .f1 = msg.time, .seq = msg.seekSeq,
+					.hash = msg.selectedJointPathHash });
+			});
 		messages.Register<MeshPreviewCollisionMsg>(
 			[this](const MeshPreviewCollisionMsg& msg, const ProductView<MeshPreviewCollisionMsg>& view)
 			{
@@ -329,6 +345,8 @@ namespace zen
 			_link->Messages().Unregister<OpenMeshPreviewMsg>();
 			_link->Messages().Unregister<CloseMeshPreviewMsg>();
 			_link->Messages().Unregister<MeshPreviewCollisionMsg>();
+			_link->Messages().Unregister<SetAnimPreviewContextMsg>();
+			_link->Messages().Unregister<SetAnimPreviewStateMsg>();
 		}
 		_tickScheduler.Unregister(_endFrameTick);
 		_tickScheduler.Unregister(_drawTick);
@@ -595,6 +613,19 @@ namespace zen
 						// 'MATI' の cook 産物は 'MATL'(自己完結)なので表示経路は Material と共通。
 						session.ShowMaterial(op.guid, requestId);
 					}
+					else if (static_cast<uint32_t>(op.value) == kSkinnedMeshAssetTypeId)
+					{
+						session.ShowSkinnedMesh(op.guid, requestId);
+					}
+					else if (static_cast<uint32_t>(op.value) == kSkeletonAssetTypeId)
+					{
+						session.ShowSkeleton(op.guid, requestId);
+					}
+					else if (static_cast<uint32_t>(op.value) == kAnimClipAssetTypeId)
+					{
+						// 表示は後続の SetAnimPreviewContextMsg(エディタが skeleton を解決した組)が担う。
+						// ここでは窓の確保と Ready 返信だけ行う(guid 単体では skeleton が分からない)。
+					}
 					else
 					{
 						session.ShowStaticMesh(op.guid, requestId);
@@ -651,6 +682,31 @@ namespace zen
 				}
 				break;
 			}
+			case OpKind::AnimContext:
+			{
+				// Open(窓確保)が先行して届いている前提(TCP+_ops の順序保証)。
+				if (PreviewViewportSession* session{ Find(op.sessionId) })
+				{
+					const uint64_t requestId{ op.requestId != 0 ? op.requestId : ++_requestCounter };
+					if (op.guid2.IsValid())
+					{
+						session->ShowAnimClip(op.guid, op.guid2, requestId);
+					}
+					else
+					{
+						session->ShowSkeleton(op.guid, requestId);
+					}
+				}
+				break;
+			}
+			case OpKind::AnimState:
+			{
+				if (PreviewViewportSession* session{ Find(op.sessionId) })
+				{
+					session->SetAnimPlaybackState(op.value != 0, op.value2 != 0, op.f0, op.f1, op.seq, op.hash);
+				}
+				break;
+			}
 			}
 		}
 		_ops.clear();
@@ -663,6 +719,106 @@ namespace zen
 		{
 			session->UpdateAndDraw(deltaSeconds);
 		}
+
+		// アニメプレビューの返送(document = ロード完了時 1 回 / time = 権威時刻の変化時)。
+		// sessionId が要るので active(sessionId→窓)側を回す。
+		if (_link == nullptr)
+		{
+			return;
+		}
+		for (const auto& [sessionId, session] : _active)
+		{
+			AnimPreviewDocumentInfo info{};
+			if (session->ConsumeAnimDocument(info) && info.skeleton != nullptr)
+			{
+				SendAnimDocument(sessionId, info);
+			}
+			float time{ 0.0f };
+			bool playing{ false };
+			if (session->ConsumeAnimTimeChanged(time, playing))
+			{
+				AnimPreviewTimeMsg timeMsg{};
+				timeMsg.sessionId = sessionId;
+				timeMsg.time = time;
+				timeMsg.playing = playing ? 1 : 0;
+				_link->Send(timeMsg);
+			}
+			uint64_t pickedJoint{ 0 };
+			if (session->ConsumeAnimJointPicked(pickedJoint))
+			{
+				AnimPreviewJointPickedMsg pickedMsg{};
+				pickedMsg.sessionId = sessionId;
+				pickedMsg.jointPathHash = pickedJoint;
+				_link->Send(pickedMsg);
+			}
+		}
+	}
+
+	void PreviewSessionSubsystem::SendAnimDocument(const uint64_t sessionId,
+		const AnimPreviewDocumentInfo& info)
+	{
+		_link->Send<AnimPreviewDocumentMsg>([&](ProductBlobBuilder<AnimPreviewDocumentMsg>& builder)
+			{
+				AnimPreviewDocumentMsg& root{ builder.Root() };
+				root.sessionId = sessionId;
+				root.requestId = info.requestId;
+				root.skeletonGuid = info.skeletonGuid;
+				root.clipGuid = info.clipGuid;
+
+				// joint 木+bind local TRS(joints と同順の '\n' 連結名)。
+				const SkeletonData& skeleton{ *info.skeleton };
+				std::vector<AnimPreviewJoint> joints{};
+				joints.reserve(skeleton.joints.size());
+				std::u8string names{};
+				for (const SkeletonJointData& joint : skeleton.joints)
+				{
+					AnimPreviewJoint out{};
+					out.pathHash = joint.pathHash;
+					out.parentIndex = joint.parentIndex;
+					out.translationX = joint.bindTranslation.GetX();
+					out.translationY = joint.bindTranslation.GetY();
+					out.translationZ = joint.bindTranslation.GetZ();
+					out.rotationX = joint.bindRotation.GetX();
+					out.rotationY = joint.bindRotation.GetY();
+					out.rotationZ = joint.bindRotation.GetZ();
+					out.rotationW = joint.bindRotation.GetW();
+					out.scaleX = joint.bindScale.GetX();
+					out.scaleY = joint.bindScale.GetY();
+					out.scaleZ = joint.bindScale.GetZ();
+					joints.push_back(out);
+					if (!names.empty())
+					{
+						names.push_back(u8'\n');
+					}
+					names.append(joint.name.GetData(), joint.name.ToView().Len());
+				}
+				// 文字列は span より先に tail へ積む(ConsoleCatalog と同じ順序規約)。
+				root.jointNames = builder.AppendString(std::u8string_view{ names });
+				root.joints = builder.Append(Span<const AnimPreviewJoint>{ joints.data(), joints.size() });
+
+				// クリップ情報+結合診断(Skeleton ビューアは全て 0/空)。
+				if (info.clip != nullptr)
+				{
+					const AnimClipData& clip{ *info.clip };
+					root.duration = clip.duration;
+					root.frameRate = clip.frameRate;
+					root.frameCount = clip.frameCount;
+					root.trackCount = static_cast<uint32_t>(clip.jointPathHashes.size());
+					root.matchedTrackCount = static_cast<uint32_t>(
+						clip.jointPathHashes.size() - info.missingTrackHashes.size());
+					root.hasClip = 1;
+					root.hasRootMotion = clip.rootMotion.empty() ? 0 : 1;
+					root.missingTrackHashes = builder.Append(info.missingTrackHashes);
+					std::vector<AnimPreviewMarker> markers{};
+					markers.reserve(clip.markers.size());
+					for (const AnimClipMarker& marker : clip.markers)
+					{
+						markers.push_back(AnimPreviewMarker{ .markerHash = marker.markerHash,
+							.time = marker.time });
+					}
+					root.markers = builder.Append(Span<const AnimPreviewMarker>{ markers.data(), markers.size() });
+				}
+			});
 	}
 
 	void PreviewSessionSubsystem::EndFrame()

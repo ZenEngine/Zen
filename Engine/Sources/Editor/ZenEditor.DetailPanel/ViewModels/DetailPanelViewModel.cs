@@ -89,11 +89,17 @@ namespace ZenEditor.DetailPanel.ViewModels
         private readonly ISceneService? _scene;
         private readonly EntityFactory? _factory;
 
+        // 固定ドキュメント(Prefab エディタ等、シーンサービスに依らない窓ローカルのホストが注入)。
+        // 未指定ならアクティブシーンのドキュメント。
+        private readonly EntityDocument? _document;
+        private EntityDocument? Document => _document ?? _scene?.ActiveDocument;
+
         // 現在エンティティを表示中なら非 null(コンポーネント別グループ表示)。それ以外はフラット表示(_targets)。
         private Entity? _entity;
 
-        public DetailPanelViewModel(IUndoService? undo = null, TypeRegistry? registry = null, ISelectionService? selection = null, IClipboardService? clipboard = null, ISceneService? scene = null, EntityFactory? factory = null, IPropertyEditorRegistry? editors = null, Customization.IDetailCustomizationRegistry? customizations = null)
+        public DetailPanelViewModel(IUndoService? undo = null, TypeRegistry? registry = null, ISelectionService? selection = null, IClipboardService? clipboard = null, ISceneService? scene = null, EntityFactory? factory = null, IPropertyEditorRegistry? editors = null, Customization.IDetailCustomizationRegistry? customizations = null, EntityDocument? document = null)
         {
+            _document = document;
             _editors = editors ?? new PropertyEditorRegistry();
             _customizations = customizations;
             _undo = undo;
@@ -102,6 +108,11 @@ namespace ZenEditor.DetailPanel.ViewModels
             _clipboard = clipboard;
             _scene = scene;
             _factory = factory;
+
+            // スキーマのライブ更新(C# ホットリロード → overlay)で表示を作り直す。配置済みの
+            // ComponentInstance は生成時の ZnClass を持ち続けるため、これが無いと古い定義のまま。
+            // 購読解除は Dispose(短命ホストは破棄時に必ず Dispose すること=しないと VM ごと居残る)。
+            _registry.OverlayApplied += OnRegistryOverlayApplied;
 
             if (_selection != null)
             {
@@ -145,7 +156,7 @@ namespace ZenEditor.DetailPanel.ViewModels
                 };
                 if (doc != null)
                 {
-                    targets.Add((doc.Class, new DocumentTarget(doc.Value)));
+                    targets.Add((LatestClass(doc.Class), new DocumentTarget(doc.Value)));
                 }
             }
             SetObjects(targets);
@@ -159,8 +170,7 @@ namespace ZenEditor.DetailPanel.ViewModels
             _targets = new List<IPropertyTarget>();
             _classes = new List<ZnClass>();
             ObjectTitle = entity.Name;
-            RefreshAddComponentCandidates();
-            OnPropertyChanged(nameof(HasEntity));
+            OnPropertyChanged(nameof(CanAddComponents));
             RebuildAll();
         }
 
@@ -181,7 +191,7 @@ namespace ZenEditor.DetailPanel.ViewModels
         public void SetFields(string title, IReadOnlyList<Property> fields, IPropertyTarget target)
         {
             _entity = null;
-            OnPropertyChanged(nameof(HasEntity));
+            OnPropertyChanged(nameof(CanAddComponents));
             _classes = new List<ZnClass>();
             _targets = new List<IPropertyTarget> { target };
             _fields = fields;
@@ -193,7 +203,7 @@ namespace ZenEditor.DetailPanel.ViewModels
         public void SetObjects(IReadOnlyList<(ZnClass Class, IPropertyTarget Target)> targets)
         {
             _entity = null;
-            OnPropertyChanged(nameof(HasEntity));
+            OnPropertyChanged(nameof(CanAddComponents));
             // クラスは customization の解決キーとして保持する(フィールドの積集合だけ取って捨てない)。
             var classes = new List<ZnClass>(targets.Count);
             _targets = new List<IPropertyTarget>(targets.Count);
@@ -353,10 +363,13 @@ namespace ZenEditor.DetailPanel.ViewModels
         /// エンティティの各コンポーネントを見出し行にし、その配下へコンポーネントのカテゴリ/プロパティを組む
         /// (Unity のインスペクタ相当)。展開キーはコンポーネント別に名前空間化してカテゴリ名の衝突を避ける。
         /// </summary>
+        /// <summary>クラス定義をレジストリの現行版へ引き直す(ライブ更新後の古い参照対策。無ければそのまま)。</summary>
+        private ZnClass LatestClass(ZnClass cls) => _registry.FindClass(cls.Id) ?? cls;
+
         private List<DetailRow> BuildComponentGroups(Entity entity)
         {
             // Add/Remove は EntityDocument(このシーンに属するとき)経由でのみ。編集不能なら見出しに削除を出さない。
-            bool editable = _scene?.ActiveDocument is { } doc && doc.Index.TryGetEntity(entity.Id, out _);
+            bool editable = Document is { } doc && doc.Index.TryGetEntity(entity.Id, out _);
 
             var rows = new List<DetailRow>();
             int index = 0;
@@ -376,12 +389,15 @@ namespace ZenEditor.DetailPanel.ViewModels
                 };
 
                 var target = new IPropertyTarget[] { new DocumentTarget(comp.Values) };
-                IReadOnlyList<Property> fields = _registry.GetAllFields(comp.Type);
+                // ComponentInstance.Type は生成時のクラスを保持し続けるため、表示は常にレジストリの
+                // 現行定義で組む(C# ホットリロードの overlay 後も最新のプロパティが出る)。
+                ZnClass cls = LatestClass(comp.Type);
+                IReadOnlyList<Property> fields = _registry.GetAllFields(cls);
                 // 解決対象は常にコンポーネントのクラス(エンティティ型ではない)。UE/Unity の
                 // コンポーネントインスペクタと同じ = コンポーネント単位で customization が効く。
                 List<DetailRow> cats = _customizations != null
                     ? DetailRowBuilder.Build(
-                        Context(), BuildLayout(Context(), new[] { comp.Type }, fields, target), prefix, depth: 1)
+                        Context(), BuildLayout(Context(), new[] { cls }, fields, target), prefix, depth: 1)
                     : DetailRowBuilder.Build(Context(), fields, target, prefix, depth: 1);
                 foreach (DetailRow cat in cats)
                 {
@@ -477,80 +493,60 @@ namespace ZenEditor.DetailPanel.ViewModels
         /// <summary>値を外部から書き換えた後(ペースト等)に表示を作り直す。</summary>
         public void Refresh() => RebuildAll();
 
-        // ===== Add Component(エンティティ選択時のみ)=====
+        // ===== Add Component(エンティティ選択時のみ。パネル上部のボタン → SearchPalette)=====
 
-        /// <summary>コンポーネント別グループ + Add Component を出す状態か(= 単一エンティティ選択中)。</summary>
-        public bool HasEntity => _entity != null;
+        /// <summary>
+        /// パネル上部の「+ コンポーネントを追加」を出す状態か(= 単一エンティティ選択中で、
+        /// 候補列挙(factory)と編集入口(document)が揃っている)。アセット詳細など
+        /// エンティティ以外の表示ではヘッダごと出ない。
+        /// </summary>
+        public bool CanAddComponents =>
+            _entity is { } entity && _factory != null &&
+            Document is { } doc && doc.Index.TryGetEntity(entity.Id, out _);
 
-        /// <summary>Add Component ポップアップが開いているか(View の Popup.IsOpen と双方向)。</summary>
-        [ObservableProperty]
-        public partial bool IsAddComponentPopupOpen { get; set; }
-
-        /// <summary>Add Component ポップアップの絞り込み文字列。</summary>
-        [ObservableProperty]
-        public partial string AddComponentQuery { get; set; } = string.Empty;
-
-        /// <summary>Add Component ポップアップに出す候補型名(絞り込み反映済み)。</summary>
-        public ObservableCollection<string> AddComponentCandidates { get; } = new();
-
-        partial void OnAddComponentQueryChanged(string value) => RefreshAddComponentCandidates();
-
-        private void RefreshAddComponentCandidates()
+        /// <summary>
+        /// Add Component の候補型名(名前順)。既に付いている型は除外する(1 エンティティ 1 型)。
+        /// 絞り込みは表示側の SearchPalette が担うので、ここは全候補を返すだけ。
+        /// </summary>
+        public IReadOnlyList<string> AddComponentCandidateNames()
         {
-            AddComponentCandidates.Clear();
-            if (_factory == null)
+            if (_factory == null || _entity is not { } entity)
             {
-                return;
+                return Array.Empty<string>();
             }
-            string q = AddComponentQuery?.Trim() ?? string.Empty;
+            var result = new List<string>();
             foreach (string name in _factory.ComponentTypeNames())
             {
-                if (q.Length == 0 || name.Contains(q, StringComparison.OrdinalIgnoreCase))
+                if (!EntityComponentAdder.HasComponentOfType(entity, name))
                 {
-                    AddComponentCandidates.Add(name);
+                    result.Add(name);
                 }
             }
+            return result;
         }
 
-        /// <summary>選択中エンティティへ指定型のコンポーネントを追加する(EntityDocument 経由 = index/undo/dirty 一括)。</summary>
+        /// <summary>
+        /// 選択中エンティティへ指定型のコンポーネントを追加する。実体は
+        /// <see cref="EntityComponentAdder"/>(requires 解決 + 同型拒否 + EntityDocument 経由 =
+        /// index/undo/dirty 一括)で、レベル / Prefab の両ホストが同じ経路を通る。
+        /// </summary>
         [RelayCommand]
         private void AddComponent(string typeName)
         {
-            if (_entity is not { } entity || _factory == null ||
-                _scene?.ActiveDocument is not { } doc ||
-                _factory.CreateComponent(typeName) is not { } component)
+            if (_entity is not { } entity || _factory == null || Document is not { } doc ||
+                EntityComponentAdder.Add(doc, entity, _factory, typeName) is not { } component)
             {
                 return;
             }
-            // schema の requires(C++ ZNCLASS(RequireComponent))を文書側でも解決する。
-            // 既存コンポーネント(多相一致)で満たされているものは追加しない。
-            foreach (ZnClass required in _factory.RequiredComponentClasses(component.Type))
-            {
-                bool satisfied = _factory.DerivesFrom(component.Type, required.Name);
-                foreach (ComponentInstance existing in entity.Components)
-                {
-                    satisfied |= _factory.DerivesFrom(existing.Type, required.Name);
-                }
-                if (satisfied || _factory.CreateComponent(required.Name) is not { } dependency)
-                {
-                    continue;
-                }
-                dependency.Id = doc.AllocateComponentId();
-                doc.ApplyLocalChange(new AddComponentChange(entity.Id, dependency));
-            }
-            component.Id = doc.AllocateComponentId();
-            doc.ApplyLocalChange(new AddComponentChange(entity.Id, component));
             entity.ActiveComponent = component;
-            AddComponentQuery = string.Empty;
-            IsAddComponentPopupOpen = false; // 追加が済んでからポップアップを閉じる(バインドは切れない)
-            RebuildAll(forceExpandKey: null);
+            RebuildAll();
         }
 
         /// <summary>選択中エンティティからコンポーネントを取り除く(EntityDocument 経由)。</summary>
         [RelayCommand]
         private void RemoveComponent(ComponentInstance component)
         {
-            if (_entity is not { } entity || _scene?.ActiveDocument is not { } doc)
+            if (_entity is not { } entity || Document is not { } doc)
             {
                 return;
             }
@@ -719,8 +715,20 @@ namespace ZenEditor.DetailPanel.ViewModels
         }
 
         /// <summary>現在のレイアウト(customization が預けた購読)を解放する。窓を閉じるホストが呼ぶ。</summary>
+        private bool _disposed;
+
+        private void OnRegistryOverlayApplied() => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed)
+            {
+                RebuildAll(); // 行は最新スキーマ(Latest 解決)で組み直される。展開状態は RebuildAll が保持
+            }
+        });
+
         public void Dispose()
         {
+            _disposed = true;
+            _registry.OverlayApplied -= OnRegistryOverlayApplied;
             foreach (Customization.DetailLayout layout in _layouts)
             {
                 layout.Dispose();

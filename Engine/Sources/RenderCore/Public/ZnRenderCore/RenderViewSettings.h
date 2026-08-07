@@ -58,5 +58,10 @@ namespace zen
 		ExposureSettings exposure{};
 		/** エディタ床グリッドの表示(editorOverlays パイプラインのみ有効)。 */
 		bool showGrid{ true };
+		/**
+		* エディタ開発アイコン(ライト/プローブ等のビルボードスプライト)の表示
+		* (editorOverlays パイプラインのみ有効)。プレビュー/サムネイル viewport は false にする。
+		*/
+		bool showEditorIcons{ true };
 	};
 }

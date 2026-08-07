@@ -41,6 +41,9 @@ namespace zen
 		_width = product.width;
 		_height = product.height;
 		_srgb = product.srgb;
+		// 範囲外の wire 値は Wrap へ縮退(前方互換ではなく防御。正道は再 cook — blendMode と同じ流儀)。
+		_addressMode = product.addressMode <= static_cast<uint8_t>(TextureAddress::Mirror)
+			? static_cast<TextureAddress>(product.addressMode) : TextureAddress::Wrap;
 		switch (static_cast<TextureProductFormat>(product.format))
 		{
 		case TextureProductFormat::Bc7Unorm: _format = rhi::TextureFormat::Bc7Rgba_Unorm; break;
