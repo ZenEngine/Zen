@@ -493,6 +493,24 @@ namespace ZenEditor.DetailPanel.ViewModels
         /// <summary>値を外部から書き換えた後(ペースト等)に表示を作り直す。</summary>
         public void Refresh() => RebuildAll();
 
+        /// <summary>
+        /// **値だけ**の外部変更(ギズモドラッグの Live 反映等)を既存の行/編集子へ再読込させる。
+        /// 行ツリーは作り直さない = フォーカス・フライアウト・サムネイル表示を壊さない。
+        /// スロットは毎回 document を名前で辿る(SetComponentValuesChange は StructValue の中身だけ
+        /// 入れ替える)ので、既存ハンドルの読み直しで最新値が取れる。構造変更(コンポーネント増減・
+        /// 削除等)はこれでは追従できない — 呼び分けは DetailPanelRefreshContribution。
+        /// </summary>
+        public void RefreshValues() => NotifyExternalChanged(_root);
+
+        private static void NotifyExternalChanged(IEnumerable<DetailRow> rows)
+        {
+            foreach (DetailRow row in rows)
+            {
+                row.Handle?.NotifyExternalChanged();
+                NotifyExternalChanged(row.Children);
+            }
+        }
+
         // ===== Add Component(エンティティ選択時のみ。パネル上部のボタン → SearchPalette)=====
 
         /// <summary>

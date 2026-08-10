@@ -36,6 +36,7 @@
 #include <ZnRhi/RhiTypes.h> // rhi::InvalidBindlessIndex
 
 #include <ZnEngine/CameraState.h> // クリック → カメラレイ(ボーンピック)
+#include <ZnRenderCore/ViewAxesWidget.h> // 軸ナビ上のクリックをピックへ回さない
 #include <cmath>
 
 namespace zen
@@ -306,12 +307,22 @@ namespace zen
 	}
 
 	void PreviewViewportSession::ShowAnimClip(const Guid& skeletonGuid, const Guid& clipGuid,
-		const uint64_t requestId)
+		const Guid& skinnedMeshGuid, const uint64_t requestId)
 	{
 		EnsureState();
-		_state->meshController->Hide();
 		_state->prefabController->Hide();
 		_state->materialController->Hide();
+		if (skinnedMeshGuid.IsValid())
+		{
+			// 見た目: 同 FBX 由来の SkinnedMesh を重ねる(エンティティ管理は meshController を再利用。
+			// refocus=false — カメラフレーミングは anim コントローラの bind pose fit が担う)。
+			// palette は毎フレーム UpdateAndDraw の UpdateSkinnedFrames が animController から引く。
+			_state->meshController->ShowSkinnedMesh(skinnedMeshGuid, requestId, /*refocus*/ false);
+		}
+		else
+		{
+			_state->meshController->Hide();
+		}
 		_state->animController->ShowClip(skeletonGuid, clipGuid, requestId);
 	}
 
@@ -344,6 +355,11 @@ namespace zen
 	{
 		if (_state == nullptr || _state->client == nullptr || _state->animController == nullptr
 			|| _state->window == nullptr)
+		{
+			return;
+		}
+		// 右上の座標軸ナビ上のクリックはカメラ操作(軸スナップ)— ボーンピックへ回さない。
+		if (GetViewAxesHover(_state->viewportId.raw) != kViewAxesHitNone)
 		{
 			return;
 		}
@@ -498,9 +514,36 @@ namespace zen
 			// 未解決の間は待つだけ(パス登録後着・失敗の再試行は ResourceManager がイベント駆動で行う。
 			// ルート要求は ShowEnvironmentCube が発行済み)。
 		}
+		// メッシュ統計オーバーレイ: 表示中 StaticMesh の TRI/VTX/UV を per-view 設定へ写す
+		// (表示の真実は RenderViewSettings。他型コントローラ表示中/未解決は false=非表示)。
+		if (ViewportContext* context{ _viewports.get(_state->viewportId) })
+		{
+			PreviewMeshStats stats{};
+			const bool show{ _state->meshController->TryGetMeshStats(stats) };
+			RenderViewSettings& settings{ context->Settings() };
+			settings.showMeshStats = show;
+			settings.meshStatsTriangleCount = stats.triangleCount;
+			settings.meshStatsVertexCount = stats.vertexCount;
+			settings.meshStatsUvChannelCount = stats.uvChannelCount;
+		}
+
 		// 変更検出の flush: プレビュー World は EngineLoop(editor/game)の flush 経路の外にいるため、
 		// セッションが自分で消費する。コントローラ更新(セッター/解決マーク)より後・描画発行より前。
 		_state->scene->RenderAttachment().Binding().FlushChangedEntities();
+
+		// スキンフレーム確定(EngineLoop はアクティブ World しか UpdateSkinnedFrames を呼ばない=
+		// プレビューはセッションが呼ぶ)。フレーム番号は ViewportContext の FrameCount =
+		// EngineLoop が全 context へ配るエンジンフレーム番号(SkinningFeature::AddPasses の
+		// dedupe が view.FrameIndex() と同一系列である必要がある — 独自カウンタは使わない)。
+		// palette は animController(ISkinnedPoseSource)から引く: アニメ表示中はサンプル済みポーズ、
+		// それ以外(SkinnedMesh ビューア等)は供給停止 → binder が identity(bind pose)へ戻す。
+		// コントローラ更新(ポーズ確定)より後・描画発行より前。
+		if (const ViewportContext* skinContext{ _viewports.get(_state->viewportId) })
+		{
+			_state->animController->SetDrivenEntity(_state->meshController->ShownEntity());
+			_state->scene->RenderAttachment().Binding().UpdateSkinnedFrames(
+				skinContext->FrameCount(), _state->animController.get());
+		}
 
 		uint32_t previewWidth{ 0 };
 		uint32_t previewHeight{ 0 };

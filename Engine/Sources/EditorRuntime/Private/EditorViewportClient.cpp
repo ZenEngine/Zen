@@ -2,9 +2,12 @@
 #include <ZnEditorRuntime/EditorViewportClient.h>
 #include <ZnAppCore/PlatformBase/PlatformBaseWindow.h>
 #include <ZnRenderCore/TransformGizmo.h>
+#include <ZnRenderCore/ViewAxesWidget.h> // 右上の座標軸ナビ(レイアウト/ヒット/ホバー共有)
 #include <ZnInput/InputSystem.h>
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Math/Quaternion.h>
+#include <ZnCore/Math/MathUtility.h>
+#include <cmath>
 
 namespace zen
 {
@@ -19,7 +22,11 @@ namespace zen
 		constexpr float kWheelFactor{ 0.15f };        // ホイール1ノッチの前進量 = 基準距離 * これ
 		constexpr float kMinWheelReference{ 1.0f };   // ホイール速度の基準距離の下限(近接/貫通後も動けるように)
 		constexpr float kMinFocusDistance{ 0.05f };
+		// ズームアウト上限(100km)。fp32 絶対ワールド座標の精度維持が目的: これ以上引くと
+		// カメラ座標の ULP が cm 級を超え、レイ復元・グリッド位相・深度再投影が壊れ始める。
+		constexpr float kMaxFocusDistance{ 1.0e5f };
 		constexpr float kClickDragThresholdPx{ 4.0f }; // これ(×DPI)を超えて動いたらクリックではなくドラッグ
+		constexpr float kAxisSnapSeconds{ 0.18f };  // 座標軸ナビのクリック → 軸視への補間時間
 		constexpr float kPadStickDeadZone{ 0.24f }; // スティックの遊び(DeadZone modifier のカットオフ)
 		constexpr float kPadTriggerDeadZone{ 0.1f };
 		constexpr float kPadLookRate{ 2.5f };       // 右スティック全倒しの視点回転速度(rad/s)
@@ -41,6 +48,7 @@ namespace zen
 		{
 			_input->RemoveMappingContext(*_padContext);
 		}
+		SetViewAxesHover(_viewportId.raw, kViewAxesHitNone); // 共有ストアへ stale なホバーを残さない
 	}
 
 	void EditorViewportClient::BindInput(input::InputSystem& inputSystem)
@@ -133,11 +141,12 @@ namespace zen
 			return InputReply::Handled();
 		}
 
-		// ギズモのモード切替(W/E/R)。RMB フライ中はカメラ移動キーとして扱う(押下時のみ・ドラッグ中は無視)。
+		// ギズモのモード切替(Q/W/E/R)。RMB フライ中はカメラ移動キーとして扱う(押下時のみ・ドラッグ中は無視)。
 		if (pressed && !_rmbDown)
 		{
 			switch (key)
 			{
+			case Key::Q: TransformGizmo::Get().SetMode(GizmoMode::Select); break;
 			case Key::W: TransformGizmo::Get().SetMode(GizmoMode::Translate); break;
 			case Key::E: TransformGizmo::Get().SetMode(GizmoMode::Rotate); break;
 			case Key::R: TransformGizmo::Get().SetMode(GizmoMode::Scale); break;
@@ -201,9 +210,35 @@ namespace zen
 		// 素の LMB はギズモが優先(ホバー中のみ受理)。Alt+LMB(オービット)等のカメラ操作は従来通り。
 		if (button == MouseButton::Left)
 		{
+			// 右上の座標軸ナビが最優先(最前面に描かれるオーバーレイ。ギズモ/ピックと領域は重ならない)。
+			// クリック=軸スナップ / ドラッグ=オービット。確定は release 時(ドラッグ閾値で判別)。
+			if (pressed && !altDown && !_rmbDown && !_mmbDown && _viewAxesHover != kViewAxesHitNone)
+			{
+				_viewAxesPressed = true;
+				_viewAxesOrbiting = false;
+				_viewAxesPressX = _lastMouseX;
+				_viewAxesPressY = _lastMouseY;
+				_snapActive = false; // 補間中の再操作は中断
+				return InputReply::Handled();
+			}
+			if (!pressed && _viewAxesPressed)
+			{
+				if (!_viewAxesOrbiting && _viewAxesHover >= 0 && _viewAxesHover <= 5)
+				{
+					StartAxisSnap(static_cast<uint8_t>(_viewAxesHover)); // 閾値内で離した=軸クリック
+				}
+				_viewAxesPressed = false;
+				_viewAxesOrbiting = false;
+				_haveLastMouse = false;
+				return InputReply::Handled();
+			}
 			if (pressed && !altDown && !_rmbDown && !_mmbDown)
 			{
-				if (TransformGizmo::Get().BeginPress())
+				// ギズモは担当 view(フォーカスペイン)でのみ掴める。非フォーカスペインへの初回クリックは
+				// 前ペインの stale なホバーで誤捕捉しない(0 = 制限なし=単一 viewport 互換)。
+				TransformGizmo& gizmo{ TransformGizmo::Get() };
+				const bool gizmoOwnsView{ gizmo.ActiveViewId() == 0 || gizmo.ActiveViewId() == _viewportId.raw };
+				if (gizmoOwnsView && gizmo.BeginPress())
 				{
 					_gizmoDragging = true;
 					return InputReply::Handled(); // カメラのドラッグ状態にしない
@@ -263,6 +298,29 @@ namespace zen
 			return InputReply::Handled();
 		}
 
+		// 座標軸ナビの押下中: 閾値を超えたらオービットに確定(以降 release までカメラをタンブル)。
+		if (_viewAxesPressed)
+		{
+			if (!_viewAxesOrbiting)
+			{
+				const float threshold{ kClickDragThresholdPx * window.GetDpiScale() };
+				const float cx{ x - _viewAxesPressX };
+				const float cy{ y - _viewAxesPressY };
+				if (cx * cx + cy * cy > threshold * threshold)
+				{
+					_viewAxesOrbiting = true;
+				}
+			}
+			if (_viewAxesOrbiting && _haveLastMouse)
+			{
+				Orbit(x - _lastMouseX, y - _lastMouseY);
+			}
+			_haveLastMouse = true;
+			_lastMouseX = x;
+			_lastMouseY = y;
+			return InputReply::Handled();
+		}
+
 		// クリック候補はドラッグ閾値(物理 px・DPI 追従)を超えたら取り消す = ドラッグはピックにしない。
 		if (_clickPending)
 		{
@@ -279,12 +337,23 @@ namespace zen
 		if (!anyDrag)
 		{
 			TransformGizmo::Get().SetPointer(x, y); // ホバー判定用(カメラナビ中は据え置き)
+			UpdateViewAxesHover(window, x, y);      // 座標軸ナビのホバー(描画パスの強調と共有)
+		}
+		else
+		{
+			ClearViewAxesHover(); // カメラナビ中はウィジェットの強調を消す
 		}
 		if (anyDrag && _haveLastMouse)
 		{
 			const float dx{ x - _lastMouseX };
 			const float dy{ y - _lastMouseY };
-			if (_dragAlt && _lmbDown) { Orbit(dx, dy); }                                  // Maya/UE: Alt+LMB タンブル
+			if (_axisView != 0)
+			{
+				// 軸固定ビュー(正射影): 回転・ドリーは無し。どのドラッグ操作もパンに割り当てる
+				// (UE の正射影ビューポートと同じ。ズームはホイール)。
+				if ((_dragAlt && _lmbDown) || _mmbDown || _rmbDown) { Pan(dx, dy); }
+			}
+			else if (_dragAlt && _lmbDown) { Orbit(dx, dy); }                             // Maya/UE: Alt+LMB タンブル
 			else if (_dragAlt && _mmbDown) { Pan(dx, dy); }                               // Maya: Alt+MMB トラック
 			else if (_dragAlt && _rmbDown) { Dolly(-dx * _focusDistance * kDollyDragFactor); } // Maya: Alt+RMB ドリー
 			else if (_rmbDown) { Look(dx, dy); }                                          // UE: RMB で視点回転
@@ -301,17 +370,79 @@ namespace zen
 		// ホイール = 視線方向への前進。注視点で頭打ちにせず、その先へも貫ける(Dolly と違い移動量を
 		// クランプしない)。速度は「近くを見るほど遅く/遠いほど速い」よう focusDistance に比例させるが、
 		// 近接/貫通後に動けなくならないよう基準距離に下限(kMinWheelReference)を設ける。
+		_snapActive = false; // ホイール(前進)も軸スナップ補間を中断
+		// 正射影: ホイール = ズーム(画面半高の増減)。前進してもパースが無いので絵が変わらないため。
+		if (_camera.projection == CameraProjection::Orthographic)
+		{
+			constexpr float kOrthoZoomStep{ 0.12f }; // 1 ノッチで約 ±12%
+			constexpr float kMinOrthoHalfHeight{ 0.01f };
+			constexpr float kMaxOrthoHalfHeight{ 1.0e5f };
+			const float scaled{ _camera.orthoHalfHeight * std::exp(-deltaY * kOrthoZoomStep) };
+			_camera.orthoHalfHeight = (scaled < kMinOrthoHalfHeight) ? kMinOrthoHalfHeight
+				: (scaled > kMaxOrthoHalfHeight) ? kMaxOrthoHalfHeight : scaled;
+			return InputReply::Handled();
+		}
 		const float reference{ _focusDistance > kMinWheelReference ? _focusDistance : kMinWheelReference };
-		const float amount{ deltaY * reference * kWheelFactor }; // ホイール上=前進(ズームイン)
+		float amount{ deltaY * reference * kWheelFactor }; // ホイール上=前進(ズームイン)
+		// ズームアウトは上限で頭打ち(移動量も同期して減らす=上限到達後は後退しない)。
+		float newFocus{ _focusDistance - amount };
+		if (newFocus > kMaxFocusDistance)
+		{
+			amount = _focusDistance - kMaxFocusDistance;
+			newFocus = kMaxFocusDistance;
+		}
 		_camera.position += _camera.Forward() * amount;
 		// オービット/パンのピボット(focusDistance)は前方に維持: 進んだ分だけ詰め、下限でクランプする。
-		const float newFocus{ _focusDistance - amount };
 		_focusDistance = (newFocus < kMinFocusDistance) ? kMinFocusDistance : newFocus;
 		return InputReply::Handled();
 	}
 
+	void EditorViewportClient::SetAxisView(const uint8_t axisView)
+	{
+		if (_axisView == axisView)
+		{
+			return;
+		}
+		_axisView = axisView;
+		_snapActive = false;
+		if (axisView == 0)
+		{
+			// 自由透視へ復帰(向きは軸ビューのまま=カメラが飛ばない)。ピッチは操作系の制限内へ戻す。
+			_camera.projection = CameraProjection::Perspective;
+			_pitch = (_pitch > kPitchLimit) ? kPitchLimit : ((_pitch < -kPitchLimit) ? -kPitchLimit : _pitch);
+			ApplyRotation();
+			return;
+		}
+		// 注視点(focusDistance 先)を保ったまま軸向きへ配置し、正射影に切り替える。
+		// 初期ズームは透視の見かけに合わせる(halfHeight = distance × tan(fovY/2))。
+		const Vector3f pivot{ _camera.position + _camera.Forward() * _focusDistance };
+		float yaw{ _yaw };
+		float pitch{ 0.0f };
+		switch (axisView)
+		{
+		case 1: pitch = -(Math::Pi * 0.5f); yaw = 0.0f; break; // Top(+Y から見下ろし)
+		case 2: pitch = +(Math::Pi * 0.5f); yaw = 0.0f; break; // Bottom
+		case 3: yaw = 0.0f; break;                             // Front(+Z から -Z を見る)
+		case 4: yaw = Math::Pi; break;                         // Back
+		case 5: yaw = -(Math::Pi * 0.5f); break;               // Left(-X から +X を見る)
+		case 6: yaw = +(Math::Pi * 0.5f); break;               // Right(+X から -X を見る)
+		default: break;
+		}
+		_yaw = yaw;
+		_pitch = pitch;
+		ApplyRotation();
+		_camera.position = pivot - _camera.Forward() * _focusDistance;
+		_camera.orthoHalfHeight = _focusDistance * std::tan(_camera.fovYRadians * 0.5f);
+		_camera.projection = CameraProjection::Orthographic;
+	}
+
 	void EditorViewportClient::Look(float dx, float dy)
 	{
+		_snapActive = false; // ユーザーのカメラ操作は軸スナップ補間より優先(中断)
+		if (_axisView != 0)
+		{
+			return; // 軸固定ビュー中は回転しない(パン+ズームのみ=DCC の正射影ビュー)
+		}
 		_yaw -= dx * kLookSensitivity;
 		_pitch -= dy * kLookSensitivity;
 		if (_pitch > kPitchLimit) { _pitch = kPitchLimit; }
@@ -328,26 +459,112 @@ namespace zen
 
 	void EditorViewportClient::Pan(float dx, float dy)
 	{
-		const float scale{ _focusDistance * kPanFactor };
+		_snapActive = false;
+		// 正射影は距離でスケールしない(画面半高がそのままワールド/px の係数)。
+		const float scale{ _camera.projection == CameraProjection::Orthographic
+			? _camera.orthoHalfHeight * 2.0f * kPanFactor : _focusDistance * kPanFactor };
 		_camera.position -= _camera.Right() * (dx * scale);
 		_camera.position += _camera.Up() * (dy * scale); // 画面 y は下向き
 	}
 
 	void EditorViewportClient::Dolly(float amount)
 	{
+		_snapActive = false;
 		float newFocus{ _focusDistance - amount };
 		if (newFocus < kMinFocusDistance)
 		{
 			amount = _focusDistance - kMinFocusDistance;
 			newFocus = kMinFocusDistance;
 		}
+		else if (newFocus > kMaxFocusDistance)
+		{
+			amount = _focusDistance - kMaxFocusDistance;
+			newFocus = kMaxFocusDistance;
+		}
 		_camera.position += _camera.Forward() * amount;
 		_focusDistance = newFocus;
 	}
 
+	void EditorViewportClient::UpdateViewAxesHover(PlatformBaseWindow& window, const float x, const float y)
+	{
+		// 軸固定ビュー中は座標軸ナビの操作(クリックスナップ/ドラッグオービット)を受けない
+		// (向きの変更はペインのツールバー=視点コンボが唯一の入口。表示自体はパスが描く)。
+		if (_axisView != 0)
+		{
+			ClearViewAxesHover();
+			return;
+		}
+		// viewport 寸法は ViewportClientList の通知値を優先(分割ペイン対応。座標もローカルで届く)。
+		// 未通知(プレビュー窓の直結経路)は従来どおり窓クライアント全面とみなす。
+		uint32_t width{ _viewportWidth };
+		uint32_t height{ _viewportHeight };
+		if (width == 0 || height == 0)
+		{
+			window.GetClientSize(width, height);
+		}
+		// ワールド軸のビュー空間像 = カメラ回転の逆(共役)× 単位軸(WorldToView 回転部の列と同値)。
+		const Quaternion inverseRotation{ _camera.rotation.Conjugated() };
+		const Vector3f axisView[3]{
+			inverseRotation.RotateVector(Vector3f{ 1.0f, 0.0f, 0.0f }),
+			inverseRotation.RotateVector(Vector3f{ 0.0f, 1.0f, 0.0f }),
+			inverseRotation.RotateVector(Vector3f{ 0.0f, 0.0f, 1.0f }),
+		};
+		const ViewAxesLayout layout{ ComputeViewAxesLayout(axisView,
+			static_cast<float>(width), static_cast<float>(height)) };
+		const int32_t hover{ HitTestViewAxes(layout, x, y) };
+		if (hover != _viewAxesHover)
+		{
+			_viewAxesHover = hover;
+			SetViewAxesHover(_viewportId.raw, hover);
+		}
+	}
+
+	void EditorViewportClient::ClearViewAxesHover()
+	{
+		if (_viewAxesHover != kViewAxesHitNone)
+		{
+			_viewAxesHover = kViewAxesHitNone;
+			SetViewAxesHover(_viewportId.raw, kViewAxesHitNone);
+		}
+	}
+
+	void EditorViewportClient::StartAxisSnap(const uint8_t axis)
+	{
+		// クリックした軸が視点側を向く = カメラ前方はその軸の逆(+X クリック → +X 側から原点方向を見る)。
+		const uint32_t direction{ axis % 3u };
+		const float sign{ axis < 3u ? 1.0f : -1.0f };
+		float targetYaw{ _yaw };
+		float targetPitch{ 0.0f };
+		if (direction == 0u) // ±X: forward = ∓X
+		{
+			targetYaw = sign * (Math::Pi * 0.5f);
+		}
+		else if (direction == 2u) // ±Z: forward = ∓Z
+		{
+			targetYaw = (sign > 0.0f) ? 0.0f : Math::Pi;
+		}
+		else // ±Y: 真上/真下からの俯瞰・仰視(yaw は現状維持=画面の向きが不意に回らない)
+		{
+			targetPitch = -sign * (Math::Pi * 0.5f);
+		}
+		// yaw は最短経路で補間する(±2π の巻き)。
+		const float twoPi{ 2.0f * Math::Pi };
+		float deltaYaw{ std::fmod(targetYaw - _yaw, twoPi) };
+		if (deltaYaw > Math::Pi) { deltaYaw -= twoPi; }
+		else if (deltaYaw < -Math::Pi) { deltaYaw += twoPi; }
+
+		_snapPivot = _camera.position + _camera.Forward() * _focusDistance; // 注視点は維持
+		_snapStartYaw = _yaw;
+		_snapStartPitch = _pitch;
+		_snapTargetYaw = _yaw + deltaYaw;
+		_snapTargetPitch = targetPitch;
+		_snapTime = 0.0f;
+		_snapActive = true;
+	}
+
 	void EditorViewportClient::ApplyGamepad(float deltaSeconds, Vector3f& move, bool& fast)
 	{
-		if (_input == nullptr)
+		if (_input == nullptr || _axisView != 0) // 軸固定ビュー中はパッドナビも無効(回転・移動とも)
 		{
 			return;
 		}
@@ -377,7 +594,7 @@ namespace zen
 	void EditorViewportClient::Update(float deltaSeconds)
 	{
 		Vector3f move{ 0.0f, 0.0f, 0.0f };
-		if (_rmbDown && !_dragAlt) // UE フライ: WASD/E/Q は RMB 押下中(Alt なし)のみ
+		if (_axisView == 0 && _rmbDown && !_dragAlt) // UE フライ: WASD/E/Q は RMB 押下中(Alt なし)のみ
 		{
 			if (_moveForward) { move += _camera.Forward(); }
 			if (_moveBack) { move -= _camera.Forward(); }
@@ -387,19 +604,50 @@ namespace zen
 			if (_moveDown) { move -= Vector3f{ 0.0f, 1.0f, 0.0f }; }
 		}
 
-		// 矢印キー/PageUp・Down とゲームパッドは RMB 不要の単独ナビ。
-		if (_arrowForward) { move += _camera.Forward(); }
-		if (_arrowBack) { move -= _camera.Forward(); }
-		if (_arrowRight) { move += _camera.Right(); }
-		if (_arrowLeft) { move -= _camera.Right(); }
-		if (_pageUp) { move += Vector3f{ 0.0f, 1.0f, 0.0f }; }
-		if (_pageDown) { move -= Vector3f{ 0.0f, 1.0f, 0.0f }; }
+		// 矢印キー/PageUp・Down とゲームパッドは RMB 不要の単独ナビ(軸固定ビュー中は無効)。
+		if (_axisView == 0)
+		{
+			if (_arrowForward) { move += _camera.Forward(); }
+			if (_arrowBack) { move -= _camera.Forward(); }
+			if (_arrowRight) { move += _camera.Right(); }
+			if (_arrowLeft) { move -= _camera.Right(); }
+			if (_pageUp) { move += Vector3f{ 0.0f, 1.0f, 0.0f }; }
+			if (_pageDown) { move -= Vector3f{ 0.0f, 1.0f, 0.0f }; }
+		}
 
 		bool fast{ _fast };
 		ApplyGamepad(deltaSeconds, move, fast);
 
 		const float speed{ (fast ? kFastSpeed : kBaseSpeed) * deltaSeconds };
 		_camera.position += move * speed;
+
+		// 軸スナップ補間(座標軸ナビのクリック)。移動入力が入ったら中断=ユーザー操作優先。
+		if (_snapActive)
+		{
+			if (Vector3f::Dot(move, move) > 0.0f)
+			{
+				_snapActive = false;
+			}
+			else
+			{
+				_snapTime += deltaSeconds;
+				const float t{ _snapTime / kAxisSnapSeconds };
+				if (t >= 1.0f)
+				{
+					_yaw = _snapTargetYaw;
+					_pitch = _snapTargetPitch;
+					_snapActive = false;
+				}
+				else
+				{
+					const float s{ t * t * (3.0f - 2.0f * t) }; // smoothstep
+					_yaw = _snapStartYaw + (_snapTargetYaw - _snapStartYaw) * s;
+					_pitch = _snapStartPitch + (_snapTargetPitch - _snapStartPitch) * s;
+				}
+				ApplyRotation();
+				_camera.position = _snapPivot - _camera.Forward() * _focusDistance; // 注視点を軸に回す
+			}
+		}
 	}
 
 	void EditorViewportClient::SetCameraPose(const Vector3f& position, float yawRadians, float pitchRadians, float fovYRadians)
@@ -438,7 +686,8 @@ namespace zen
 	{
 		// 視線方向はそのまま、注視点 center から distance だけ後ろへ下がった位置へ。
 		// focusDistance も更新するので、以降のオービット/パン/ドリーが center を軸に回る。
-		_focusDistance = (distance < kMinFocusDistance) ? kMinFocusDistance : distance;
+		_focusDistance = (distance < kMinFocusDistance) ? kMinFocusDistance
+			: (distance > kMaxFocusDistance) ? kMaxFocusDistance : distance;
 		_camera.position = center - _camera.Forward() * _focusDistance;
 	}
 

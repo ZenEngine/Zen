@@ -183,7 +183,20 @@ namespace ZenEditor.DetailPanel
                 previewGlyph.IsVisible = resolved;
                 if (resolved && _thumbnails != null)
                 {
-                    _ = _thumbnails.GetAsync(id).ContinueWith(task =>
+                    Task<Bitmap?> pending = _thumbnails.GetAsync(id);
+                    if (pending.IsCompletedSuccessfully)
+                    {
+                        // キャッシュ済みは同期表示。詳細パネルはランタイム編集ストリーム(ギズモドラッグ等)の
+                        // たびに全再構築されるため、非同期経由だと毎 tick グリフ→サムネのフリッカーになる。
+                        if (pending.Result is { } cached)
+                        {
+                            previewThumb.Source = cached;
+                            previewThumb.IsVisible = true;
+                            previewGlyph.IsVisible = false;
+                        }
+                        return;
+                    }
+                    _ = pending.ContinueWith(task =>
                     {
                         if (task.Status == TaskStatus.RanToCompletion && task.Result is { } bitmap)
                         {
@@ -286,7 +299,8 @@ namespace ZenEditor.DetailPanel
                 search.Text = string.Empty;
                 Populate(string.Empty);
             };
-            h.Changed += RefreshLabel; // 外部変更(Undo 等)に追従。
+            h.Changed += RefreshLabel;         // 自編集/Undo に追従
+            h.ExternalChanged += RefreshLabel; // 外部(document 経由)変更に追従。キャッシュ済みなら同期表示
 
             // 右側 = ドロップダウン + その下の小ボタン列(Show in Content Browser 等の行内操作)。
             var right = new StackPanel

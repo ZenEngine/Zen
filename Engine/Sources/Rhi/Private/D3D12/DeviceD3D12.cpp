@@ -312,6 +312,22 @@ namespace zen::rhi
 
 			_chunks[chunkCount] = std::move(chunk);
 			_chunkCount.store(chunkCount + 1, std::memory_order::release); // 公開(以後の acquire 読みで可視)
+
+			// 2 本目以降の成長は「そのフレームの瞬間需要」でリング全周に残り続ける(reset は offset のみ)。
+			// 縮小/分離ポリシー導入の判断材料として、成長イベントと確保合計を記録する(稀・mutex 下)。
+			if (chunkCount > 0)
+			{
+				uint64_t reservedBytes{ 0 };
+				for (uint32_t chunkIndex{ 0 }; chunkIndex <= chunkCount; ++chunkIndex)
+				{
+					reservedBytes += _chunks[chunkIndex]->size;
+				}
+				constexpr uint64_t kMB{ 1024ull * 1024ull };
+				ZEN_LOG(LogRhiMemory, Info,
+					u8"トランジェントチャンク成長: {Count} 本目 ({ChunkMB} MB)。このリングスロットの確保合計 {TotalMB} MB"
+					u8"(reset では解放されない)。",
+					chunkCount + 1, chunkSize / kMB, reservedBytes / kMB);
+			}
 			// ループ先頭へ戻り、新チャンクから CAS で確保する。
 		}
 	}
@@ -320,10 +336,25 @@ namespace zen::rhi
 	{
 		// フレーム境界(単一スレッド)。記録ジョブは全て join 済みが前提。
 		const uint32_t chunkCount{ _chunkCount.load(std::memory_order::relaxed) };
+		uint64_t usedBytes{ 0 };
 		for (uint32_t chunkIndex{ 0 }; chunkIndex < chunkCount; ++chunkIndex)
 		{
+			usedBytes += _chunks[chunkIndex]->offset.load(std::memory_order::relaxed);
 			_chunks[chunkIndex]->offset.store(0, std::memory_order::relaxed);
 		}
+		_highWaterBytes = (std::max)(_highWaterBytes, usedBytes);
+	}
+
+	TransientAllocatorD3D12::Stats TransientAllocatorD3D12::GetStats() const
+	{
+		Stats stats{};
+		stats.chunkCount = _chunkCount.load(std::memory_order::relaxed);
+		for (uint32_t chunkIndex{ 0 }; chunkIndex < stats.chunkCount; ++chunkIndex)
+		{
+			stats.reservedBytes += _chunks[chunkIndex]->size;
+		}
+		stats.highWaterBytes = _highWaterBytes;
+		return stats;
 	}
 
 	void TransientAllocatorD3D12::ReleaseAll()
@@ -652,8 +683,10 @@ namespace zen::rhi
 		_transientAllocators[_frameRingIndex].Reset();
 
 		// このリングスロットに残っているタイムスタンプはMaxFramesInFlight前のフレームのもので、
-		// 上のフェンス待機により読み取り可能になっている。スロットを再利用する前に件数を退避する。
-		_completedTimestampCount = _timestampCounts[_frameRingIndex].load(std::memory_order::relaxed);
+		// 上のフェンス待機により読み取り可能になっている。スロットを再利用する前に件数を退避する
+		// (満杯フレームはカウンタが容量を超えている=実在する範囲へクランプ。ResolveTimestamps と同じ)。
+		_completedTimestampCount = (std::min)(
+			_timestampCounts[_frameRingIndex].load(std::memory_order::relaxed), MaxTimestampsPerFrame);
 		_timestampCounts[_frameRingIndex].store(0, std::memory_order::relaxed);
 
 		ProcessDeferredReleases();
@@ -728,17 +761,34 @@ namespace zen::rhi
 		return _transientAllocators[_frameRingIndex].Allocate(*this, sizeInBytes, alignment);
 	}
 
+	TransientAllocatorD3D12::Stats DeviceD3D12::GetTransientStats() const
+	{
+		TransientAllocatorD3D12::Stats total{};
+		for (const TransientAllocatorD3D12& allocator : _transientAllocators)
+		{
+			const TransientAllocatorD3D12::Stats stats{ allocator.GetStats() };
+			total.reservedBytes += stats.reservedBytes;
+			total.chunkCount += stats.chunkCount;
+			total.highWaterBytes = (std::max)(total.highWaterBytes, stats.highWaterBytes);
+		}
+		return total;
+	}
+
 	uint32_t DeviceD3D12::AllocateTimestamp()
 	{
 		// 並列コマンド記録中に複数スレッドから呼ばれる(パス境界のタイムスタンプ)。
+		// 満杯 = 予算超過(多ビューポートでパス数が膨らんだ等)。計測をスキップするだけで
+		// 描画は続行する(WriteTimestamp/ResolveTimestamps/読み手は無効 index・超過分を無視する)。
 		const uint32_t index{ _timestampCounts[_frameRingIndex].fetch_add(1, std::memory_order::relaxed) };
-		ZEN_EXPECTS(index < MaxTimestampsPerFrame);
-		return index;
+		return index < MaxTimestampsPerFrame ? index : InvalidTimestampIndex;
 	}
 
 	void DeviceD3D12::ResolveTimestamps(CommandContextD3D12& context)
 	{
-		const uint32_t count{ _timestampCounts[_frameRingIndex].load(std::memory_order::relaxed) };
+		// 満杯フレームはカウンタが容量を超えている(AllocateTimestamp は無効 index を返しただけ)。
+		// resolve はヒープに実在する範囲へクランプする。
+		const uint32_t count{ (std::min)(
+			_timestampCounts[_frameRingIndex].load(std::memory_order::relaxed), MaxTimestampsPerFrame) };
 		if (count == 0)
 		{
 			return;

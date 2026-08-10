@@ -64,12 +64,18 @@ namespace zen
 	}
 
 	void SpdPass::AddPass(RenderGraph& graph, RGTextureSRV source, uint32_t sourceWidth, uint32_t sourceHeight,
+		uint32_t outputWidth, uint32_t outputHeight,
 		RGTextureHandle chain, uint16_t baseOutputMip, uint16_t numLevels, SpdReduction reduction)
 	{
 		ZEN_EXPECTS(numLevels >= 1 && numLevels <= kSpdMaxLevels);
+		ZEN_EXPECTS(outputWidth >= 1 && outputHeight >= 1);
+		// 初段の 2x2 写像が列/行を取りこぼさない条件(縮小率 2 以下)。
+		ZEN_EXPECTS(sourceWidth <= outputWidth * 2 && sourceHeight <= outputHeight * 2);
 
-		const uint32_t xTiles{ (sourceWidth + 63u) / 64u };
-		const uint32_t yTiles{ (sourceHeight + 63u) / 64u };
+		// タイルは出力レベル 0 を基準に敷く(1 タイル = 出力 32x32)。ソースが出力の 2 倍未満でも
+		// 出力の全テクセルが書かれる(はみ出したソース読みは端クランプ)。
+		const uint32_t xTiles{ (outputWidth + 31u) / 32u };
+		const uint32_t yTiles{ (outputHeight + 31u) / 32u };
 		const uint32_t numWorkGroups{ xTiles * yTiles };
 
 		const RGBufferHandle atomic{ graph.ImportBuffer(u8"SpdAtomicCounter", _atomic,
@@ -126,7 +132,7 @@ namespace zen
 				passData.scratch = builder.ReadWrite(scratch, rhi::PipelineAccess::UavCompute);
 			},
 			[device = &_device, pipeline = _pipelines[static_cast<uint8_t>(reduction)], numLevels, numWorkGroups,
-				xTiles, yTiles](
+				xTiles, yTiles, sourceWidth, sourceHeight, outputWidth, outputHeight](
 				const RenderGraphRegistry& registry, const SpdPassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadergen::gSpdConstantsCB constants{};
@@ -134,6 +140,12 @@ namespace zen
 				constants.numWorkGroups = numWorkGroups;
 				constants.workGroupOffset[0] = 0;
 				constants.workGroupOffset[1] = 0;
+				// 出力グリッド → ソースの写像スケール(source = output * 2 なら 1 = 従来と同一の 2x2 読み)。
+				constants.sourceScale = Vector2f{
+					static_cast<float>(sourceWidth) / static_cast<float>(outputWidth * 2),
+					static_cast<float>(sourceHeight) / static_cast<float>(outputHeight * 2) };
+				constants.sourceMax[0] = sourceWidth - 1;
+				constants.sourceMax[1] = sourceHeight - 1;
 				constants.sourceIndex = registry.GetSrvIndex(passData.source);
 				constants.atomicIndex = registry.GetUavIndex(passData.atomic);
 				constants.scratchIndex = registry.GetUavIndex(passData.scratch);

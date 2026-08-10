@@ -186,7 +186,7 @@ float3 ShadeHit(RaytracingAccelerationStructure tlas, uint entryIndex, uint prim
             gProbeBake.fallbackPoolIndex,
             gProbeBake.gridOriginWs, gProbeBake.cellSizeWs,
             uint3(gProbeBake.gridCountX, gProbeBake.gridCountY, gProbeBake.gridCountZ),
-            hitPos, n, 0.0, volumeWeight, volumeSkyVisibility);
+            hitPos, n, n, /*normalBiasWs=*/0.0, volumeWeight, volumeSkyVisibility); // バイアス 0 なので viewDir は n 代用で無害
         indirect = lerp(indirect, volumeIndirect, volumeWeight);
     }
 
@@ -229,7 +229,11 @@ float3 VirtualOffsetPosition(RaytracingAccelerationStructure tlas, float3 positi
     }
     if (bestT < 1.0e8)
     {
-        return position + bestDir * (bestT + 0.05); // 面を貫通して外側へ(+5cm)
+        // 面を貫通して外側へ(+5cm)。ただし合計オフセットは半間隔未満にクランプする(DDGI 同様)。
+        // 半間隔を超えるとプローブがトライリニアの自セルの外へ出て、格子位置ベースの補間重みと
+        // 実ベイク位置が幾何的に矛盾する。
+        const float maxOffset = probeSpacing * 0.45;
+        return position + bestDir * min(bestT + 0.05, maxOffset);
     }
     return position;
 }
@@ -245,10 +249,12 @@ groupshared uint gsDepthSum[kDepthTexels];
 groupshared uint gsDepthSqSum[kDepthTexels];
 groupshared uint gsDepthCount[kDepthTexels];
 
-// 方向 → 8×8 octahedral テクセル index。
+// 方向 → 8×8 octahedral テクセル index。OctEncode は既に [0,1] を返す(追加リマップ禁止。
+// 二重に *0.5+0.5 すると uv が [0.5,1]² に潰れ、8×8 のうち 4×4 しか使われなくなる)。
+// サンプル側(DeferredCommon の Chebyshev 可視性)と同じマッピングであること。
 uint DepthTexelIndex(float3 dir)
 {
-    const float2 uv = OctEncode(dir) * 0.5 + 0.5;
+    const float2 uv = OctEncode(dir);
     const uint2 texel = min(uint2(uv * 8.0), uint2(7, 7));
     return texel.x + texel.y * 8;
 }
@@ -342,8 +348,12 @@ void BakeProbe(float3 gridPosition, float probeSpacing, uint threadIndex, uint o
         }
 
         // 深度モーメント集計(Chebyshev 可視性用)。ミスは clampMax(=正規化 1.0)。16.16 固定小数。
+        // 裏面ヒットは距離を 0.2 倍で記録(DDGI 標準)。壁の中方向の平均距離を意図的に引き下げ、
+        // その面の向こう側を Chebyshev が強く遮蔽するようにする(等距離記録だと薄壁でリーク)。
+        const bool momentBackface = (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+            && !query.CommittedTriangleFrontFace();
         const float hitDistance = (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
-            ? query.CommittedRayT() : depthClampMax;
+            ? query.CommittedRayT() * (momentBackface ? 0.2 : 1.0) : depthClampMax;
         const float distNorm = saturate(hitDistance / depthClampMax);
         const uint depthTexel = DepthTexelIndex(dir);
         InterlockedAdd(gsDepthSum[depthTexel], uint(distNorm * 65536.0));

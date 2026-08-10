@@ -211,7 +211,11 @@ PtSurface FetchSurface(uint entryIndex, uint primitiveIndex, float2 bary,
         const float3 lift1 = -min(0.0, dot(pObj - p1, vn1)) * vn1;
         const float3 lift2 = -min(0.0, dot(pObj - p2, vn2)) * vn2;
         const float3 liftObj = lift0 * w + lift1 * bary.x + lift2 * bary.y;
-        s.safeOrigin = s.position + mul(objectToWorld, liftObj) + ng * kRayOffset;
+        // objectToWorld は量子化格子→ワールド(model × 32767·step)。liftObj はデクォンタイズ済みの
+        // メートル空間なので、格子スケールで割ってから掛けないと持ち上げ量が 32767·step 倍(既定 ≈16 倍)
+        // に膨らみ、二次レイの原点が面から浮いて接触影の剥離/薄物のリークになる。
+        const float quantScale = 32767.0 * asfloat(vertices.Load(12)); // 頂点ヘッダの step(TLAS 変換に畳んだ側)
+        s.safeOrigin = s.position + mul(objectToWorld, liftObj / max(quantScale, 1.0e-12)) + ng * kRayOffset;
     }
 
     // マテリアル。
@@ -224,12 +228,15 @@ PtSurface FetchSurface(uint entryIndex, uint primitiveIndex, float2 bary,
         ByteAddressBuffer materials = matHandle;
         const float4 baseColor = asfloat(materials.Load4(b.z));
         const float2 rm = asfloat(materials.Load2(b.z + 16));
-        const uint albedoTexIndex = materials.Load(b.z + 24);
+        const uint albedoTexRef = materials.Load(b.z + 24);
         s.albedo = baseColor.rgb;
         s.roughness = rm.x;
         s.metallic = rm.y;
-        if (albedoTexIndex != kInvalidIndex)
+        if (albedoTexRef != kInvalidIndex)
         {
+            // 上位 2bit はアドレスモード(ZenMaterial.slang と同じ詰め方)。SRV index に混ぜたまま
+            // キャストすると Clamp/Mirror 材質で 0x40000000 ずれた不正 descriptor を読む。
+            const uint albedoTexIndex = albedoTexRef & 0x3FFFFFFFu;
             DescriptorHandle<Texture2D<float4>> texHandle = (DescriptorHandle<Texture2D<float4>>)albedoTexIndex;
             Texture2D<float4> albedoTex = texHandle;
             s.albedo *= albedoTex.SampleLevel(gPtLinearWrap, uv, 0.0).rgb;
@@ -467,7 +474,7 @@ void CsPathTracer(uint3 dispatchThreadId : SV_DispatchThreadID)
     const float2 jitter = RandFloat2(rng);
     const float2 uv = (float2(pixel) + jitter) / float2(gPathTracer.width, gPathTracer.height);
     float3 rayOrigin = gViewParams.cameraWorldPos;
-    float3 rayDir = CameraRayDirection(gViewParams.invViewProj, rayOrigin, uv);
+    float3 rayDir = CameraRayDirection(gViewParams.invViewProj, uv);
 
     // 太陽円錐の定数(NEE と BSDF ミスの両方で使う)。
     const float sunCosThetaMax = cos(kSunAngularRadius);
@@ -546,6 +553,10 @@ void CsPathTracer(uint3 dispatchThreadId : SV_DispatchThreadID)
         if (bsdfPdf <= 1e-8)
         {
             break;
+        }
+        if (dot(surface.geoNormal, l) <= 0.0)
+        {
+            break; // シェーディング法線半球でも幾何面の下へ向かうサンプルは追跡しない(即時自己ヒット/暗化の元)
         }
         const float nDotL = dot(surface.normal, l);
         throughput *= BsdfEval(bsdf, surface.normal, v, l) * (nDotL / bsdfPdf);

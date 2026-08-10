@@ -21,13 +21,32 @@ namespace ZenEditor.App.Views
         public ViewportView()
         {
             InitializeComponent();
+            // ペインレイアウトが触るコントロールは XAML ロード直後に 1 回だけ型付きで解決して保持する
+            // (レイアウト切替のたびの文字列ルックアップをしない)。
+            _mainPaneCell = this.FindControl<Panel>("MainPaneCell");
+            _splitterVertical = this.FindControl<GridSplitter>("SplitterVertical");
+            _splitterHorizontal = this.FindControl<GridSplitter>("SplitterHorizontal");
+            _paneCells = new PaneCell[]
+            {
+                // PaneIndex = ViewportService の sessionId(1..3)。Row/Column = 2x2 の定位置。
+                new(this.FindControl<SceneViewportPaneView>("PaneTopRightView"), 1, 0, 2),
+                new(this.FindControl<SceneViewportPaneView>("PaneBottomLeftView"), 2, 2, 0),
+                new(this.FindControl<SceneViewportPaneView>("PaneBottomRightView"), 3, 2, 2),
+            };
             // ドロップ成立時に Focus() で受け取れるように(既定の UserControl はフォーカス不可)。
             Focusable = true;
             DataContextChanged += (_, _) =>
             {
-                if (DataContext is ViewportViewModel vm)
+                if (_viewModel != null)
                 {
-                    vm.AttachHost(this.FindControl<NativeAppHost>("Host")!);
+                    _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+                }
+                _viewModel = DataContext as ViewportViewModel;
+                if (_viewModel != null)
+                {
+                    _viewModel.AttachHost(this.FindControl<NativeAppHost>("Host")!);
+                    _viewModel.PropertyChanged += OnViewModelPropertyChanged;
+                    UpdatePaneLayout();
                 }
             };
             // アセットドロップ(コンテンツブラウザ → ビューポート = シーンへ実体化)。
@@ -48,6 +67,71 @@ namespace ZenEditor.App.Views
                 Core.Services.AssetDragPayload.DragEnded -= OnAssetDragEnded;
                 CloseDropOverlay();
             };
+        }
+
+        private ViewportViewModel? _viewModel;
+
+        // ペインレイアウトの対象(XAML ロード時に 1 回だけ解決)。
+        private readonly Panel? _mainPaneCell;
+        private readonly GridSplitter? _splitterVertical;
+        private readonly GridSplitter? _splitterHorizontal;
+        private readonly PaneCell[] _paneCells;
+
+        /// <summary>追加ペイン 1 枚のレイアウト情報(PaneIndex = sessionId、Row/Column = 2x2 の定位置)。</summary>
+        private readonly record struct PaneCell(SceneViewportPaneView? View, int PaneIndex, int Row, int Column);
+
+        private void OnViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if ((e.PropertyName == nameof(ViewportViewModel.IsViewportSplit)
+                    || e.PropertyName == nameof(ViewportViewModel.MaximizedPaneIndex)) && _viewModel != null)
+            {
+                UpdatePaneLayout();
+            }
+        }
+
+        /// <summary>
+        /// ペインレイアウトの切替(単面 / 2x2 / 最大化)。メインペインのスパン・追加ペインの位置と
+        /// 可視・スプリッタの可視を切り替えるだけ(埋め込み窓の開閉はサービスが IPC で行う)。
+        /// </summary>
+        private void UpdatePaneLayout()
+        {
+            bool split = _viewModel?.IsViewportSplit ?? false;
+            int maximized = split ? (_viewModel?.MaximizedPaneIndex ?? -1) : -1;
+            bool grid2x2 = split && maximized == -1;
+
+            // メインペイン: 単面/メイン最大化=全面、2x2=左上、追加ペイン最大化=非表示。
+            if (_mainPaneCell != null)
+            {
+                bool mainFull = !split || maximized == 0;
+                Grid.SetRowSpan(_mainPaneCell, mainFull ? 3 : 1);
+                Grid.SetColumnSpan(_mainPaneCell, mainFull ? 3 : 1);
+                _mainPaneCell.IsVisible = !split || maximized <= 0;
+            }
+
+            // スプリッタは 2x2(最大化なし)のときだけ。
+            if (_splitterVertical != null)
+            {
+                _splitterVertical.IsVisible = grid2x2;
+            }
+            if (_splitterHorizontal != null)
+            {
+                _splitterHorizontal.IsVisible = grid2x2;
+            }
+
+            // 追加ペイン: 2x2 の定位置(Row/Column)/ 最大化中は全面(0,0 スパン 3x3)へ移す。
+            foreach (PaneCell cell in _paneCells)
+            {
+                if (cell.View is not { } pane)
+                {
+                    continue;
+                }
+                bool paneMaximized = maximized == cell.PaneIndex;
+                pane.IsVisible = grid2x2 || paneMaximized;
+                Grid.SetRow(pane, paneMaximized ? 0 : cell.Row);
+                Grid.SetColumn(pane, paneMaximized ? 0 : cell.Column);
+                Grid.SetRowSpan(pane, paneMaximized ? 3 : 1);
+                Grid.SetColumnSpan(pane, paneMaximized ? 3 : 1);
+            }
         }
 
         /// <summary>

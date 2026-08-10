@@ -134,6 +134,17 @@ namespace zen
 				record.boundsCenterRadius[3] = instance.skinnedBounds[3];
 			}
 
+			// bit4 = Masked スロットを含む。シャドウビューのカリングが excludeFlagsMask でインスタンスごと
+			// 除外する(depth-only MS はマスクを評価できない。影は CPU 側の対=レガシー提出が描く)。
+			for (const MeshMaterialBinding& binding : instance.slotMaterials)
+			{
+				if (binding.masked)
+				{
+					record.flags |= 0x10u;
+					break;
+				}
+			}
+
 			record.vertexBufferSrv = instance.skinnedVertexSrv != 0
 				? instance.skinnedVertexSrv : device.GetSrvIndex(mesh->VertexBuffer());
 			record.meshletBufferSrv = device.GetSrvIndex(mesh->MeshletBuffer());
@@ -302,7 +313,8 @@ namespace zen
 				: instance.slotMaterials.front() };
 			_slots.Set(meta.slotTableOffset + i, SlotGpu{
 				.paramOffset = binding.paramOffset,
-				.bucketIndex = AcquireBucket(binding.resolvePipeline),
+				.bucketIndex = AcquireBucket(binding.resolvePipeline,
+					binding.masked ? binding.visBufferMaskPipeline : rhi::PipelineHandle{}),
 			});
 		}
 	}
@@ -358,14 +370,17 @@ namespace zen
 		return offset;
 	}
 
-	uint32_t MeshletScene::AcquireBucket(const rhi::PipelineHandle pipeline)
+	uint32_t MeshletScene::AcquireBucket(
+		const rhi::PipelineHandle pipeline, const rhi::PipelineHandle maskedRasterPipeline)
 	{
-		// 生存バケットの一致 → 参照追加。
+		// 生存バケットの一致 → 参照追加。バケット同一性は resolve PSO(= マテリアルソース)で決まり、
+		// masked ラスタ PSO は同じマテリアル由来なので常に一致する(念のため上書きで揃える)。
 		for (size_t i = 0; i < _resolveBuckets.size(); ++i)
 		{
 			if (_bucketRefCounts[i] > 0 && _resolveBuckets[i] == pipeline)
 			{
 				++_bucketRefCounts[i];
+				_maskedRasterBuckets[i] = maskedRasterPipeline;
 				return static_cast<uint32_t>(i);
 			}
 		}
@@ -375,11 +390,13 @@ namespace zen
 			if (_bucketRefCounts[i] == 0)
 			{
 				_resolveBuckets[i] = pipeline;
+				_maskedRasterBuckets[i] = maskedRasterPipeline;
 				_bucketRefCounts[i] = 1;
 				return static_cast<uint32_t>(i);
 			}
 		}
 		_resolveBuckets.push_back(pipeline);
+		_maskedRasterBuckets.push_back(maskedRasterPipeline);
 		_bucketRefCounts.push_back(1);
 		return static_cast<uint32_t>(_resolveBuckets.size() - 1);
 	}
@@ -395,6 +412,7 @@ namespace zen
 			// PSO はホットリロードで破棄され得る。dangling を draw しないよう無効化する
 			// (リゾルブパスは無効ハンドルをスキップ。index は後続の新規マテリアルが再利用)。
 			_resolveBuckets[index] = rhi::PipelineHandle{};
+			_maskedRasterBuckets[index] = rhi::PipelineHandle{};
 		}
 	}
 }

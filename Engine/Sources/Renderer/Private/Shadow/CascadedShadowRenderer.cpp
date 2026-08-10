@@ -575,6 +575,8 @@ namespace zen
 		}
 		cullView.orthoLod = true; // 平行投影 = 距離不変の LOD 誤差
 		cullView.coneCullEnabled = false; // CullMode::None(片面キャスターを拾う)と整合
+		// Masked 入りインスタンスの影はレガシー提出が描く(MeshletShadowPathSupported と対)。
+		cullView.excludeFlagsMask = 0x10u; // kMeshletInstanceFlagHasMasked
 		cullView.lodPixelThreshold = meshlet->lodPixelThreshold;
 		cullView.clusterLodEnabled = meshlet->clusterLodEnabled;
 

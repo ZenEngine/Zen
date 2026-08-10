@@ -36,11 +36,6 @@ namespace zen
 		[[nodiscard]] uint32_t GetSrvIndex(RGBufferReadAccess token) const;
 		[[nodiscard]] uint32_t GetUavIndex(RGBufferWriteAccess token) const;
 
-	private:
-		[[nodiscard]] rhi::BufferHandle ResolveBuffer(uint16_t bufferIndex, uint32_t graphGeneration) const;
-
-	public:
-
 		/**
 		* ビューの bindless ディスクリプタ index を返す(シェーダへルート定数で渡す)。
 		* ビューのサブリソース範囲・色空間はデバイス側でキャッシュされる(GetOrCreate)。
@@ -49,6 +44,8 @@ namespace zen
 		[[nodiscard]] uint32_t GetUavIndex(RGTextureUAV view) const;
 
 	private:
+		[[nodiscard]] rhi::BufferHandle ResolveBuffer(uint16_t bufferIndex, uint32_t graphGeneration) const;
+
 		const RenderGraph& _renderGraph;
 	};
 }

@@ -11,6 +11,33 @@ namespace zen
 		}
 	}
 
+	void ViewportClientList::Remove(IViewportClient* client)
+	{
+		if (client == nullptr)
+		{
+			return;
+		}
+		const ViewportId removedViewport{ client->Viewport() };
+		for (std::size_t i{ 0 }; i < _clients.size(); ++i)
+		{
+			if (_clients[i] == client)
+			{
+				_clients.erase(_clients.begin() + static_cast<std::ptrdiff_t>(i));
+				break;
+			}
+		}
+		// 外した viewport がフォーカス/キャプチャ中なら先頭(メイン)へ戻す(dangling 配送防止)。
+		const ViewportId fallback{ _clients.empty() ? ViewportId{} : _clients.front()->Viewport() };
+		if (_focused == removedViewport)
+		{
+			_focused = fallback;
+		}
+		if (_captured == removedViewport)
+		{
+			_captured = ViewportId{};
+		}
+	}
+
 	void ViewportClientList::SetDrawItems(Span<const ViewportDrawItem> items)
 	{
 		// リスト順=合成順(先頭が下)。並べ替えはしない(hit-test 側が逆順に走査する)。
@@ -52,6 +79,26 @@ namespace zen
 		return nullptr;
 	}
 
+	const ViewportDrawItem* ViewportClientList::FindItem(ViewportId id) const
+	{
+		for (const ViewportDrawItem& item : _drawItems)
+		{
+			if (item.id == id)
+			{
+				return &item;
+			}
+		}
+		return nullptr;
+	}
+
+	void ViewportClientList::NotifyViewportSize(IViewportClient& client) const
+	{
+		if (const ViewportDrawItem* item{ FindItem(client.Viewport()) })
+		{
+			client.SetViewportSize(item->width, item->height);
+		}
+	}
+
 	InputReply ViewportClientList::OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed, KeyModifier modifiers)
 	{
 		if (pressed)
@@ -65,6 +112,7 @@ namespace zen
 			_captured = target->Viewport();
 			_focused = target->Viewport();
 			++_buttonsDown;
+			NotifyViewportSize(*target);
 			IWindowEventListener* listener{ target->InputListener() };
 			return listener != nullptr ? listener->OnMouseButton(window, button, pressed, modifiers) : InputReply::Unhandled();
 		}
@@ -93,8 +141,18 @@ namespace zen
 		{
 			return InputReply::Unhandled();
 		}
+		// client には viewport ローカル座標で配る(ピック/ギズモ/軸ナビは viewport px 前提。
+		// 全面 1 枚(x=y=0)は従来と同値、分割ペインはここで原点が合う)。キャプチャ中の枠外は負値も通す。
+		float localX{ x };
+		float localY{ y };
+		if (const ViewportDrawItem* item{ FindItem(target->Viewport()) })
+		{
+			localX -= static_cast<float>(item->x);
+			localY -= static_cast<float>(item->y);
+		}
+		NotifyViewportSize(*target);
 		IWindowEventListener* listener{ target->InputListener() };
-		return listener != nullptr ? listener->OnMouseMove(window, x, y) : InputReply::Unhandled();
+		return listener != nullptr ? listener->OnMouseMove(window, localX, localY) : InputReply::Unhandled();
 	}
 
 	InputReply ViewportClientList::OnMouseWheel(PlatformBaseWindow& window, float deltaX, float deltaY)

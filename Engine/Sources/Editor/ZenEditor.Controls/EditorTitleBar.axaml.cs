@@ -30,6 +30,8 @@ namespace ZenEditor.Controls
         public Menu Menu => MenuHost;
 
         private Window? _window;
+        private int _menuSuppressionCount;
+        private bool _menuVisibilityBeforeSuppression;
 
         public EditorTitleBar()
         {
@@ -115,7 +117,42 @@ namespace ZenEditor.Controls
             if (_window != null && !IsFromMenuOrButton(e.Source)
                 && e.GetCurrentPoint(_window).Properties.IsLeftButtonPressed)
             {
+                using IDisposable suppression = SuppressMenu();
                 _window.BeginMoveDrag(e);
+            }
+        }
+
+        /// <summary>
+        /// メニューを一時的に隠す。返されたスコープを破棄すると直前の表示状態へ戻る。
+        /// ネスト可能で、最も外側のスコープが終了するまで非表示を維持する。
+        /// </summary>
+        public IDisposable SuppressMenu()
+        {
+            if (_menuSuppressionCount++ == 0)
+            {
+                _menuVisibilityBeforeSuppression = MenuHost.IsVisible;
+                MenuHost.IsVisible = false;
+            }
+            return new MenuSuppression(this);
+        }
+
+        private void ReleaseMenuSuppression()
+        {
+            if (_menuSuppressionCount == 0 || --_menuSuppressionCount != 0)
+            {
+                return;
+            }
+            MenuHost.IsVisible = _menuVisibilityBeforeSuppression;
+        }
+
+        private sealed class MenuSuppression(EditorTitleBar owner) : IDisposable
+        {
+            private EditorTitleBar? _owner = owner;
+
+            public void Dispose()
+            {
+                EditorTitleBar? current = Interlocked.Exchange(ref _owner, null);
+                current?.ReleaseMenuSuppression();
             }
         }
 

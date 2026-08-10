@@ -62,6 +62,7 @@ namespace zen
 			_worldToView = worldToView;
 			_viewToClip = viewToClip;
 			_worldToClip = viewToClip * worldToView;
+			_unjitteredWorldToClip = _worldToClip; // ジッタ注入側が後から明示上書きする(既定 = 同値)
 		}
 		[[nodiscard]] const Matrix44f& WorldToView() const noexcept { return _worldToView; }
 		[[nodiscard]] const Matrix44f& ViewToClip() const noexcept { return _viewToClip; }
@@ -73,6 +74,13 @@ namespace zen
 		//    RenderViewport が ViewportContext::History から詰める。初回/カメラカットは現在値と一致(恒等再投影)。
 		void SetPrevViewProj(const Matrix44f& prevViewProj) noexcept { _prevWorldToClip = prevViewProj; }
 		[[nodiscard]] const Matrix44f& PrevViewProj() const noexcept { return _prevWorldToClip; }
+
+		//--- 現フレームの unjittered world→clip。SetViewTransforms が viewProj と同値へ更新し、
+		//    TAA ジッタ注入側(RenderViewport)が注入後に注入前の値で上書きする。テンポラル再投影
+		//    (TAA フォールバック/SSR/雲)は prevViewProj(unjittered 規約)とこの逆行列を組で使う
+		//    (ジッタ入り invViewProj と混ぜると再投影誤差がジッタ位相で毎フレーム振動する)。
+		void SetUnjitteredViewProj(const Matrix44f& viewProj) noexcept { _unjitteredWorldToClip = viewProj; }
+		[[nodiscard]] const Matrix44f& UnjitteredViewProj() const noexcept { return _unjitteredWorldToClip; }
 
 		//--- TAA ジッタ(NDC 単位。注入側が viewToClip の列 2 x/y から減算した値)。GPU カリング等が
 		//    ジッタ無しの行列を復元するために保持する(可視判定にサブピクセルジッタを入れない)。既定 0。
@@ -145,6 +153,7 @@ namespace zen
 		Matrix44f _viewToClip{ Matrix44f::Identity };
 		Matrix44f _worldToClip{ Matrix44f::Identity };
 		Matrix44f _prevWorldToClip{ Matrix44f::Identity }; // 前フレーム unjittered viewProj(GPU オクルージョン用)
+		Matrix44f _unjitteredWorldToClip{ Matrix44f::Identity }; // 現フレーム unjittered viewProj(テンポラル再投影用)
 		float _jitterX{ 0.0f }; // TAA ジッタ(NDC。viewToClip 注入済み値の控え)
 		float _jitterY{ 0.0f };
 		rhi::GpuVirtualAddress _viewConstants{ 0 };

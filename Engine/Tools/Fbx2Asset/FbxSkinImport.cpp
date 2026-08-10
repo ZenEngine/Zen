@@ -97,11 +97,17 @@ namespace zen
 				node->GetGeometricScaling(fbxsdk::FbxNode::eSourcePivot) };
 		}
 
-		/** canonical path("トップ祖先/…/自分"。シーン root は含めない)。 */
-		[[nodiscard]] std::string NodeCanonicalPath(fbxsdk::FbxNode* node)
+		/**
+		* canonical path("骨格トップ/…/自分")。集合内(=骨格として採用したノード)の連なりだけを
+		* 遡って連結する — 骨格の**上**にある非骨格プレフィックス(メッシュノード/Armature null 等)は
+		* 含めない。これによりメッシュ入り FBX とアニメ専用 FBX(AnimSequence エクスポート)の
+		* エクスポート階層差があっても、同じ骨格なら同じ pathHash になる。
+		*/
+		[[nodiscard]] std::string NodeCanonicalPath(fbxsdk::FbxNode* node,
+			const std::unordered_set<fbxsdk::FbxNode*>& jointSet)
 		{
 			std::vector<const char*> names{};
-			for (fbxsdk::FbxNode* n{ node }; n != nullptr && n->GetParent() != nullptr; n = n->GetParent())
+			for (fbxsdk::FbxNode* n{ node }; n != nullptr && jointSet.contains(n); n = n->GetParent())
 			{
 				names.push_back(n->GetName() != nullptr ? n->GetName() : "");
 			}
@@ -230,18 +236,81 @@ namespace zen
 			cluster->GetTransformLinkMatrix(bind);
 			linkBind.try_emplace(cluster->GetLink(), bind); // 先勝ち(複数メッシュで同 link の bind は一致が前提)
 		});
-		if (linkBind.empty())
+
+		// 2) joint 集合(+祖先。シーン root 除く)を作り、DFS(親→子順)で並べる。
+		// スキンが無い FBX(AnimSequence の単体エクスポート=骨+カーブのみ)は eSkeleton
+		// 属性ノードから構築する(bind = rest pose)。canonical path の規約は同一なので、
+		// 同じ骨格ヒエラルキーならメッシュ FBX 由来の skeleton と pathHash が一致する。
+		std::unordered_set<fbxsdk::FbxNode*> jointSet{};
+		if (!linkBind.empty())
 		{
-			return false; // スキンメッシュ無し
+			for (const auto& [link, bind] : linkBind)
+			{
+				for (fbxsdk::FbxNode* n{ link }; n != nullptr && n->GetParent() != nullptr; n = n->GetParent())
+				{
+					jointSet.insert(n);
+				}
+			}
+		}
+		else
+		{
+			const int nodeCount{ scene->GetSrcObjectCount<fbxsdk::FbxNode>() };
+			for (int nodeIndex = 0; nodeIndex < nodeCount; ++nodeIndex)
+			{
+				fbxsdk::FbxNode* node{ scene->GetSrcObject<fbxsdk::FbxNode>(nodeIndex) };
+				if (node == nullptr || node->GetNodeAttribute() == nullptr
+					|| node->GetNodeAttribute()->GetAttributeType() != fbxsdk::FbxNodeAttribute::eSkeleton)
+				{
+					continue;
+				}
+				for (fbxsdk::FbxNode* n{ node }; n != nullptr && n->GetParent() != nullptr; n = n->GetParent())
+				{
+					jointSet.insert(n);
+				}
+			}
+			if (jointSet.empty())
+			{
+				return false; // スキンも骨格ノードも無い
+			}
+			std::printf("[skin] スキンクラスタ無し → eSkeleton ノード %zu 個から骨格を構築します(アニメ専用 FBX)\n",
+				jointSet.size());
 		}
 
-		// 2) link+祖先(シーン root 除く)を joint 集合にし、DFS(親→子順)で並べる。
-		std::unordered_set<fbxsdk::FbxNode*> jointSet{};
-		for (const auto& [link, bind] : linkBind)
+		// 2.5) 骨格の**上**の非骨格プレフィックス(メッシュノード/Armature null 等)を除外する。
+		// アンカー(クラスタ link or eSkeleton 属性)の最上位より上にあるノードは骨格の一部ではない —
+		// 残すとエクスポート階層(メッシュ入り vs アニメ専用)で canonical path の頭が変わり、
+		// 同じ骨格なのに pathHash が全滅する。除外ノードの transform は root joint の bind local へ
+		// 自然に畳み込まれる(親不在時は bind グローバルをそのまま local とするため)。
+		// アンカー**間**の非アンカー中間ノード(グループ null 等)は残す(親子 transform 連鎖の一部)。
 		{
-			for (fbxsdk::FbxNode* n{ link }; n != nullptr && n->GetParent() != nullptr; n = n->GetParent())
+			const auto isAnchor{ [&](fbxsdk::FbxNode* n)
 			{
-				jointSet.insert(n);
+				return linkBind.contains(n)
+					|| (n->GetNodeAttribute() != nullptr
+						&& n->GetNodeAttribute()->GetAttributeType() == fbxsdk::FbxNodeAttribute::eSkeleton);
+			} };
+			std::unordered_set<fbxsdk::FbxNode*> kept{};
+			for (fbxsdk::FbxNode* node : jointSet)
+			{
+				bool anchored{ isAnchor(node) };
+				for (fbxsdk::FbxNode* n{ node->GetParent() }; !anchored && n != nullptr; n = n->GetParent())
+				{
+					anchored = isAnchor(n); // 祖先にアンカーがあれば骨格内部(中間 null も含めて残す)
+				}
+				if (anchored)
+				{
+					kept.insert(node);
+				}
+			}
+			if (kept.size() != jointSet.size())
+			{
+				std::printf("[skin] 骨格外プレフィックスノード %zu 個を除外(canonical path は骨格トップ起点)\n",
+					jointSet.size() - kept.size());
+				jointSet = std::move(kept);
+			}
+			if (jointSet.empty())
+			{
+				return false;
 			}
 		}
 		std::vector<fbxsdk::FbxNode*> ordered{};
@@ -252,7 +321,7 @@ namespace zen
 		for (size_t i = 0; i < ordered.size(); ++i)
 		{
 			fbxsdk::FbxNode* node{ ordered[i] };
-			const std::string path{ NodeCanonicalPath(node) };
+			const std::string path{ NodeCanonicalPath(node, jointSet) };
 			const uint64_t pathHash{ HashJointPath(
 				std::u8string_view{ reinterpret_cast<const char8_t*>(path.data()), path.size() }) };
 			if (const auto it{ hashToPath.find(pathHash) }; it != hashToPath.end())
@@ -622,6 +691,33 @@ namespace zen
 					const float dz{ last.translationZ - first.translationZ };
 					clip.averageLinearVelocity = clip.duration > 0.0f
 						? std::sqrt(dx * dx + dz * dz) / clip.duration : 0.0f;
+				}
+			}
+
+			// 静止クリップ検出: 全フレームが frame 0 と一致 = ソースにカーブが無い(メッシュのみ
+			// エクスポート等。UE は空の 1 秒テイクを常に書くため、時間軸だけあるクリップができる)。
+			// 「取り込めたのに再生しても動かない」の正体なので、黙って書かず必ず警告する。
+			{
+				const size_t frameStride3{ jointCount * 3 };
+				const size_t frameStride4{ jointCount * 4 };
+				bool isStatic{ true };
+				for (uint32_t frame = 1; frame < frameCount && isStatic; ++frame)
+				{
+					isStatic = std::equal(clip.rotations.begin(), clip.rotations.begin() + frameStride4,
+							clip.rotations.begin() + static_cast<size_t>(frame) * frameStride4)
+						&& std::equal(clip.translations.begin(), clip.translations.begin() + frameStride3,
+							clip.translations.begin() + static_cast<size_t>(frame) * frameStride3)
+						&& std::equal(clip.scales.begin(), clip.scales.begin() + jointCount,
+							clip.scales.begin() + static_cast<size_t>(frame) * jointCount);
+				}
+				if (isStatic)
+				{
+					std::printf("[warn] clip '%s': 全 %u フレームが同一ポーズ(静止)です。"
+						"ソース FBX にアニメーションカーブがありません(メッシュのみのエクスポート?)。"
+						"アニメ付きで再エクスポートしてください\n",
+						stack->GetName() != nullptr ? stack->GetName() : "clip", frameCount);
+					std::fprintf(stderr, "[warn] clip '%s' は静止データ(カーブ無し)\n",
+						stack->GetName() != nullptr ? stack->GetName() : "clip");
 				}
 			}
 

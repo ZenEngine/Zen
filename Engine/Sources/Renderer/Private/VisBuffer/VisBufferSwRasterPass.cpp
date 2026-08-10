@@ -195,7 +195,8 @@ namespace zen
 				data.dispatchArgs = builder.Read(cull.meshDispatchArgs, rhi::PipelineAccess::IndirectArgs);
 			},
 			[device = &_device, pipeline = _rasterPipeline, instancesSrv = scene.InstancesSrv(),
-				width, height, viewProj, capacity = cull.capacity](
+				width, height, viewProj, capacity = cull.capacity,
+				slotsSrv = scene.SlotsSrv(), maskedBucketMask = scene.MaskedBucketMask()](
 				const RenderGraphRegistry& registry, const RasterData& data, rhi::CommandContext& ctx)
 			{
 				SwRasterConstants constants{};
@@ -208,6 +209,9 @@ namespace zen
 				constants.useSlotClass = data.slotClass.IsValid() ? 1u : 0u;
 				constants.slotClassSrv = data.slotClass.IsValid() ? registry.GetSrvIndex(data.slotClass) : 0u;
 				constants.visibleMeshletCapacity = capacity; // 2D タイル化 dispatch の端数ガード
+				// Masked スロットは SW では描かない(HW のマスクラスタが AddMaskedPass で追記する)。
+				constants.slotsSrv = slotsSrv;
+				constants.maskedBucketMask = maskedBucketMask;
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
 				ctx.DispatchIndirect(registry.GetBuffer(data.dispatchArgs), 0);

@@ -109,6 +109,13 @@ namespace zen
 			binding.shadowDistancePipeline = _shaders.GetOrCreate(
 				material.SourceHash(), material.ShadowDistancePixelShader(), MaterialVertexPath::ShadowDistance);
 		}
+		// Masked の VisBuffer マスクラスタ PSO(エンジン MS + cook 産マスク評価 PS のメッシュ PSO)。
+		// 無効(旧 cook)なら MeshletPathSupported が false へ倒れレガシー描画のまま。
+		if (binding.masked && !material.VisBufferMaskPixelShader().empty())
+		{
+			binding.visBufferMaskPipeline = _shaders.GetOrCreate(
+				material.SourceHash(), material.VisBufferMaskPixelShader(), MaterialVertexPath::VisBufferMask);
+		}
 		// 既定マテリアル(生成 PS なし)のパラメータブロックは DefaultMaterialParams(=GpuMaterial 32B)
 		// レイアウト。パストレーサのヒットシェーディングがフル PBR を読める(生成シェーダは近似のみ)。
 		binding.rtDefaultMaterialLayout = material.PixelShader().empty();
@@ -128,9 +135,9 @@ namespace zen
 				}
 			}
 		}
-		// 登録は attach/編集時のみ=その場で反映(件数小。dirty range 化は将来)。Upload が容量拡張で
-		// バッファを再生成しても、描画側(MeshFeature)は SRV を record 時に毎フレーム pull するので安全。
-		_materials.Upload();
+		// 登録は attach/編集時のみ(append-only)。GPU 反映は RenderPipeline がフレーム先頭で積む
+		// MaterialSystem::Flush(追記分だけの CopyBuffer パス)が行う。容量拡張でバッファが再生成
+		// されても、描画側(MeshFeature)は SRV を record 時に毎フレーム pull するので安全。
 		_bindings.emplace(guid, binding);
 		return binding;
 	}

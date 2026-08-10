@@ -422,8 +422,8 @@ float4 PsDebugViewRt(FullscreenVsOut input) : SV_Target0
         return float4(0.25, 0.0, 0.0, 1.0); // RT シーン未構築(非対応/メッシュ 0)
     }
 
-    // カメラレイ(reverse-Z の近平面逆射影で NaN 回避。パス定数の invViewProj/cameraPos を使う)。
-    const float3 dir = CameraRayDirection(gDebugViewConstants.invViewProj, gDebugViewConstants.cameraPos, input.uv);
+    // カメラレイ(無限遠 reverse-Z の depth=0 逆射影 = 純方向。パス定数の invViewProj を使う)。
+    const float3 dir = CameraRayDirection(gDebugViewConstants.invViewProj, input.uv);
 
     DescriptorHandle<RaytracingAccelerationStructure> tlasHandle =
         (DescriptorHandle<RaytracingAccelerationStructure>)gDebugViewConstants.tlasIndex;

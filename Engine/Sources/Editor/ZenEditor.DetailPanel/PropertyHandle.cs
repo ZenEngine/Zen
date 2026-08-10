@@ -50,6 +50,16 @@ namespace ZenEditor.DetailPanel
         /// <summary>値が変わったとき(自分の Set もしくは子の変更)。</summary>
         public event Action? Changed;
 
+        /// <summary>
+        /// 外部(ランタイムのギズモドラッグ等、document 経由)で値が変わったとき。編集子はスロットを
+        /// 読み直して表示だけ更新する。<see cref="Changed"/> とは別系統 — あちらは「ユーザー編集」で
+        /// ランタイムへの再送(ScenePropertyDirtyContribution)まで走るため、外部変更に流用するとエコーする。
+        /// </summary>
+        public event Action? ExternalChanged;
+
+        /// <summary>外部変更を編集子へ通知する(行ツリーは作り直さない)。発火元は DetailPanelViewModel.RefreshValues。</summary>
+        public void NotifyExternalChanged() => ExternalChanged?.Invoke();
+
         public bool ReadOnly => Desc.HasFlag(PropertyFlags.ReadOnly) || Desc.HasFlag(PropertyFlags.EditConst);
 
         public PropertyValue? Get() => _slots.Length > 0 ? _slots[0].Get() : null;

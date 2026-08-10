@@ -33,6 +33,7 @@ namespace ZenEditor.App.ViewModels
         private static readonly IReadOnlyList<(string Name, int ViewMode)> Modes = new (string, int)[]
         {
             ("Lit", 0),
+            ("Wireframe", 6),
             ("Albedo", 2),    // ViewMode.BaseColor
             ("Normal", 3),    // ViewMode.WorldNormal
             ("Roughness", 4),
@@ -63,6 +64,33 @@ namespace ZenEditor.App.ViewModels
         /// <summary>ギズモ軸空間(gizmo.space。false=World / true=Local)。状態の真実は <see cref="ViewportService"/>。</summary>
         [ObservableProperty]
         public partial bool IsGizmoLocal { get; set; }
+
+        // ギズモ操作モード(0=Translate 1=Rotate 2=Scale 3=Select)。状態の真実は ViewportService。
+        // ツールバーのモードボタンのハイライト用(排他=ラジオ的なので個別 bool を計算で出す)。
+        public bool IsGizmoSelect => _viewport.GizmoMode == 3;
+        public bool IsGizmoTranslate => _viewport.GizmoMode == 0;
+        public bool IsGizmoRotate => _viewport.GizmoMode == 1;
+        public bool IsGizmoScale => _viewport.GizmoMode == 2;
+
+        /// <summary>メインビューポートの 4 分割(エディタ側スプリッタレイアウト)。状態の真実は <see cref="ViewportService"/>。</summary>
+        [ObservableProperty]
+        public partial bool IsViewportSplit { get; set; }
+
+        /// <summary>追加ペイン(右上/左下/右下)の VM。分割 OFF でも生成しておく(View の DataContext 固定)。</summary>
+        public SceneViewportPaneViewModel PaneTopRight { get; }
+        public SceneViewportPaneViewModel PaneBottomLeft { get; }
+        public SceneViewportPaneViewModel PaneBottomRight { get; }
+
+        /// <summary>最大化中のペイン(-1=なし、0=メイン、1..3=追加ペイン)。View がレイアウトに使う。</summary>
+        [ObservableProperty]
+        public partial int MaximizedPaneIndex { get; set; } = -1;
+
+        /// <summary>メインペインの最大化ボタン(分割中のみ表示)のグリフ。</summary>
+        public string MainMaximizeGlyph => MaximizedPaneIndex == 0 ? "" : ""; // BackToWindow / FullScreen
+
+        /// <summary>メインペインの最大化トグル。</summary>
+        [RelayCommand]
+        private void ToggleMainMaximize() => _viewport.ToggleMaximizedPane(0);
 
         /// <summary>ランタイム未接続(埋め込みなし)のときに表示するプレースホルダの可視状態。</summary>
         [ObservableProperty]
@@ -99,6 +127,22 @@ namespace ZenEditor.App.ViewModels
             // ギズモ軸空間はメニュー / ツールバー / ビューポートの X キーの三経路(すべてサービスへ集約)。
             IsGizmoLocal = viewport.IsGizmoLocal;
             viewport.GizmoSpaceChanged += OnGizmoSpaceChanged;
+
+            // ギズモ操作モードはツールバー / ビューポートの Q/W/E/R キーの二経路(すべてサービスへ集約)。
+            viewport.GizmoModeChanged += OnGizmoModeChanged;
+
+            // 4 分割(エディタ側スプリッタレイアウト)。追加ペインの窓開閉はサービスが行う。
+            IsViewportSplit = viewport.IsViewportSplit;
+            viewport.ViewportSplitChanged += OnViewportSplitChanged;
+            MaximizedPaneIndex = viewport.MaximizedPane;
+            viewport.MaximizedPaneChanged += () => Dispatcher.UIThread.Post(() =>
+            {
+                MaximizedPaneIndex = _viewport.MaximizedPane;
+                OnPropertyChanged(nameof(MainMaximizeGlyph));
+            });
+            PaneTopRight = new SceneViewportPaneViewModel(viewport, viewport.ScenePanes[0]);
+            PaneBottomLeft = new SceneViewportPaneViewModel(viewport, viewport.ScenePanes[1]);
+            PaneBottomRight = new SceneViewportPaneViewModel(viewport, viewport.ScenePanes[2]);
         }
 
         /// <summary>
@@ -127,6 +171,26 @@ namespace ZenEditor.App.ViewModels
         /// <summary>PIX の GPU フレームキャプチャ(gpu.capture)。--attachPIX 起動時のみ有効。</summary>
         [RelayCommand]
         private void CapturePix() => _viewport.CapturePixFrame();
+
+        /// <summary>ギズモ操作モードのツールバーボタン(CommandParameter = モード値の文字列)。</summary>
+        [RelayCommand]
+        private void SetGizmoMode(string? mode)
+        {
+            if (byte.TryParse(mode, out byte value))
+            {
+                _viewport.SetGizmoMode(value); // 変化時は GizmoModeChanged 経由でハイライトが更新される
+            }
+        }
+
+        private void OnGizmoModeChanged() => Dispatcher.UIThread.Post(NotifyGizmoModeChanged);
+
+        private void NotifyGizmoModeChanged()
+        {
+            OnPropertyChanged(nameof(IsGizmoSelect));
+            OnPropertyChanged(nameof(IsGizmoTranslate));
+            OnPropertyChanged(nameof(IsGizmoRotate));
+            OnPropertyChanged(nameof(IsGizmoScale));
+        }
 
         partial void OnSelectedViewModeIndexChanged(int value)
         {
@@ -157,6 +221,11 @@ namespace ZenEditor.App.ViewModels
 
         private void OnEditorIconsVisibilityChanged() =>
             Dispatcher.UIThread.Post(() => IsEditorIconsVisible = _viewport.IsEditorIconsVisible);
+
+        partial void OnIsViewportSplitChanged(bool value) => _viewport.SetViewportSplit(value);
+
+        private void OnViewportSplitChanged() =>
+            Dispatcher.UIThread.Post(() => IsViewportSplit = _viewport.IsViewportSplit);
 
         partial void OnIsGizmoLocalChanged(bool value) => _viewport.SetGizmoLocal(value);
 

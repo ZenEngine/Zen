@@ -58,6 +58,9 @@ namespace ZenEditor.Controls
         /// <summary>現在このタブを載せているホスト(未表示/クローズ後は null)。</summary>
         public EditorTabHostPanel? Host { get; internal set; }
 
+        /// <summary>Closed 通知済みか。閉じたタブは再利用できない。</summary>
+        public bool IsClosed { get; private set; }
+
         /// <summary>タブが閉じた(X ボタン/ホスト窓クローズ)。購読解除・セッション終了はここで。</summary>
         public event Action? Closed;
 
@@ -70,32 +73,51 @@ namespace ZenEditor.Controls
         /// </summary>
         public async void RequestAttention()
         {
-            if (_attentionRunning)
+            if (_attentionCancellation != null || IsClosed)
             {
                 return;
             }
-            _attentionRunning = true;
+            var cancellation = new CancellationTokenSource();
+            _attentionCancellation = cancellation;
             try
             {
                 for (int i = 0; i < 3; i++)
                 {
                     IsAttention = true;
-                    await System.Threading.Tasks.Task.Delay(170);
+                    await Task.Delay(170, cancellation.Token);
                     IsAttention = false;
-                    await System.Threading.Tasks.Task.Delay(120);
+                    await Task.Delay(120, cancellation.Token);
                 }
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                // Closing a tab cancels the visual cue immediately.
             }
             finally
             {
-                _attentionRunning = false;
+                IsAttention = false;
+                if (ReferenceEquals(_attentionCancellation, cancellation))
+                {
+                    _attentionCancellation = null;
+                }
+                cancellation.Dispose();
             }
         }
 
-        private bool _attentionRunning;
+        private CancellationTokenSource? _attentionCancellation;
 
         /// <summary>タブを閉じる(<see cref="Closed"/> が発火。空になったタブ窓は自動クローズ)。</summary>
         public void Close() => Host?.CloseTab(this);
 
-        internal void RaiseClosed() => Closed?.Invoke();
+        internal void RaiseClosed()
+        {
+            if (IsClosed)
+            {
+                return;
+            }
+            IsClosed = true;
+            _attentionCancellation?.Cancel();
+            Closed?.Invoke();
+        }
     }
 }

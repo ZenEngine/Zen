@@ -2,6 +2,7 @@
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Animation/AnimSampling.h>
 #include <ZnEngine/Animation/AnimPlayback.h>
+#include <ZnEngine/Animation/SkinnedPoseSource.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnEngine/Assets/ResAnimClip.h>
 #include <ZnEngine/Assets/ResSkinnedMesh.h>
@@ -34,7 +35,8 @@ namespace zen
 	* 制限(v1): ルートモーションは記録済み・未消費(§2-7)。
 	* ソケット読みは PreRender 評価後の値=Update 位相から読むと前フレーム値。
 	*/
-	class ZNENGINE_API WorldAnimationAttachment final : public WorldSubsystem, public WorldObserver
+	class ZNENGINE_API WorldAnimationAttachment final
+		: public WorldSubsystem, public WorldObserver, public ISkinnedPoseSource
 	{
 		ZEN_REFLECT_BODY() // WorldSubsystem の型キー
 
@@ -89,7 +91,7 @@ namespace zen
 		*/
 		[[nodiscard]] bool BuildPalette(uint64_t entityRaw,
 			Span<const uint64_t> skinJointPathHashes, Span<const float> inverseBind12,
-			float* out12PerJoint) const;
+			float* out12PerJoint) const override;
 
 		/**
 		* swept 境界(前∪現ポーズの jointPos ± jointBounds の合成球)。二相オクルージョンが
@@ -97,7 +99,7 @@ namespace zen
 		*/
 		[[nodiscard]] bool BuildSweptBounds(uint64_t entityRaw,
 			Span<const uint64_t> skinJointPathHashes, Span<const float> jointBounds,
-			Vector3f& outCenter, float& outRadius) const;
+			Vector3f& outCenter, float& outRadius) const override;
 
 		//--- ソケット(名前指定。model 空間=シーングローバル m。entity transform は identity 契約)---
 		[[nodiscard]] bool TryGetSocketTransform(EntityId id, uint64_t jointPathHash, AnimTransform& outModel) const;

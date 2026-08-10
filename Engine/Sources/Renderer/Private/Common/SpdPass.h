@@ -43,9 +43,14 @@ namespace zen
 		/**
 		* source から chain の [baseOutputMip, baseOutputMip + numLevels) を 1 ディスパッチで生成する。
 		* source は SPD が Texture2DArray として読むため、呼び出し側は Texture2DArray 次元の SRV を渡すこと。
-		* sourceWidth/Height は source のフル解像度(タイル数の算出に使う)。
+		* sourceWidth/Height は source のフル解像度。outputWidth/Height は出力レベル 0
+		* (= chain の mip baseOutputMip)のサイズで、タイル数はこちらから算出する。
+		* source が出力の 2 倍と一致しない場合(Hi-Z の 2 冪化等)、初段のソース読みは
+		* 出力グリッドをソースへスケーリング + 端クランプで写像する(SpdDownsample.slang 参照)。
+		* 制約: sourceWidth <= outputWidth * 2(縮小率は 2 以下。sourceHeight も同様)。
 		*/
 		void AddPass(RenderGraph& graph, RGTextureSRV source, uint32_t sourceWidth, uint32_t sourceHeight,
+			uint32_t outputWidth, uint32_t outputHeight,
 			RGTextureHandle chain, uint16_t baseOutputMip, uint16_t numLevels, SpdReduction reduction);
 
 	private:

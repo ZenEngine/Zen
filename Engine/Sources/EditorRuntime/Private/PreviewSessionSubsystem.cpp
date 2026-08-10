@@ -161,7 +161,7 @@ namespace zen
 		zen::ConsoleCommand g_cmdPreviewViewMode{
 			u8"preview.viewmode",
 			u8"プレビュー viewport の表示モード(ViewMode 値: 0=Lit 1=Unlit(未実装) 2=BaseColor "
-			u8"3=WorldNormal 4=Roughness 5=Metallic 6=Wireframe(未実装) 7=Depth 8=SSAO "
+			u8"3=WorldNormal 4=Roughness 5=Metallic 6=Wireframe 7=Depth 8=SSAO "
 			u8"9=SceneColorHDR 10=RTAlbedo 11=RTNormal 12=RTInstance 13=AmbientSH 14=Hi-Z "
 			u8"15=Meshlet 16=PipelineAttribution)。"
 			u8" preview.viewmode <mode> | preview.viewmode <sessionHex> <mode>(エディタ)",
@@ -293,7 +293,8 @@ namespace zen
 			[this](const SetAnimPreviewContextMsg& msg, const ProductView<SetAnimPreviewContextMsg>&)
 			{
 				_ops.push_back(PendingOp{ .kind = OpKind::AnimContext, .sessionId = msg.sessionId,
-					.guid = msg.skeletonGuid, .requestId = msg.requestId, .guid2 = msg.clipGuid });
+					.guid = msg.skeletonGuid, .requestId = msg.requestId, .guid2 = msg.clipGuid,
+					.guid3 = msg.skinnedMeshGuid });
 			});
 		messages.Register<SetAnimPreviewStateMsg>(
 			[this](const SetAnimPreviewStateMsg& msg, const ProductView<SetAnimPreviewStateMsg>&)
@@ -690,7 +691,7 @@ namespace zen
 					const uint64_t requestId{ op.requestId != 0 ? op.requestId : ++_requestCounter };
 					if (op.guid2.IsValid())
 					{
-						session->ShowAnimClip(op.guid, op.guid2, requestId);
+						session->ShowAnimClip(op.guid, op.guid2, op.guid3, requestId);
 					}
 					else
 					{

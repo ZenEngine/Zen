@@ -119,6 +119,13 @@ namespace ZenEditor.DetailPanel
                     cb.IsThreeState = false; // 一度確定したら通常トグルに戻す
                 }
             };
+            // 外部変更(ギズモ等 document 経由)の再読込。同値なら IsCheckedChanged → Set は no-op。
+            h.ExternalChanged += () =>
+            {
+                bool m = h.HasMultipleValues();
+                cb.IsThreeState = m;
+                cb.IsChecked = m ? null : h.GetBool();
+            };
 
             // Fluent CheckBox はプロパティでは綺麗に縮まないので、レイアウトごと縮小して行高に収める。
             return new LayoutTransformControl
@@ -172,6 +179,19 @@ namespace ZenEditor.DetailPanel
             // 確定時(EditEnded)に「開始前→確定値」の Undo を1件だけ積む。
             sb.EditStarted += () => h.BeginLiveEdit();
             sb.EditEnded += () => h.EndLiveEdit();
+            // 外部変更の再読込。Value 代入は ValueChanged を発火しない(エコーなし)。編集/スクラブ中は触らない。
+            h.ExternalChanged += () =>
+            {
+                if (!sb.IsUserEditing)
+                {
+                    bool m = h.HasMultipleValues();
+                    sb.ValueUnset = m;
+                    if (!m)
+                    {
+                        sb.Value = h.GetDouble();
+                    }
+                }
+            };
             return sb;
         }
 
@@ -200,6 +220,16 @@ namespace ZenEditor.DetailPanel
                 if (edited)
                 {
                     h.SetString(tb.Text ?? string.Empty);
+                }
+            };
+            // 外部変更の再読込。入力中(フォーカス保持)は触らない。プログラム的な Text 代入で
+            // TextChanged → edited=true になるので、確定扱いにならないよう明示的に戻す。
+            h.ExternalChanged += () =>
+            {
+                if (!tb.IsFocused)
+                {
+                    tb.Text = h.HasMultipleValues() ? string.Empty : h.GetString();
+                    edited = false;
                 }
             };
             return tb;
@@ -232,6 +262,16 @@ namespace ZenEditor.DetailPanel
                         h.SetEnum(entries[i].Value);
                     }
                 };
+                // 外部変更の再読込。同値なら SelectionChanged → Set は no-op。選択操作中は触らない。
+                h.ExternalChanged += () =>
+                {
+                    if (!combo.IsDropDownOpen)
+                    {
+                        combo.SelectedIndex = h.HasMultipleValues()
+                            ? -1
+                            : entries.FindIndex(e => e.Value == h.GetEnum());
+                    }
+                };
             }
             return combo;
         }
@@ -257,6 +297,8 @@ namespace ZenEditor.DetailPanel
                 // 狭いので複数値は「—」表記。
                 field.Children.Add(MakeNumber(child, isInt: false, width: 56, multiPlaceholder: "—"));
                 panel.Children.Add(field);
+                // 子は行として存在しない(インライン葉)ので、親への外部変更通知を子ハンドルへ転送する。
+                h.ExternalChanged += child.NotifyExternalChanged;
             }
             return panel;
         }
@@ -332,6 +374,32 @@ namespace ZenEditor.DetailPanel
                 field.Children.Add(box);
                 panel.Children.Add(field);
             }
+
+            // 外部変更(ギズモ回転等)の再読込。オイラー表示は同一回転でも別表現があり得るため、
+            // 表示中の角が同じ回転を指しているなら触らない(ドラッグで巻き上げた角を勝手に正規化しない)。
+            h.ExternalChanged += () =>
+            {
+                foreach (SpinBox box in boxes)
+                {
+                    if (box.IsUserEditing)
+                    {
+                        return;
+                    }
+                }
+                var now = new Mathematics.Quaternion(
+                    (float)cx.GetDouble(), (float)cy.GetDouble(), (float)cz.GetDouble(), (float)cw.GetDouble());
+                Mathematics.Quaternion shown = Mathematics.Quaternion.FromEulerZXYEx(
+                    (float)(boxes[0].Value * D2R), (float)(boxes[1].Value * D2R), (float)(boxes[2].Value * D2R));
+                float dot = now.X * shown.X + now.Y * shown.Y + now.Z * shown.Z + now.W * shown.W;
+                if (Math.Abs(dot) > 0.99999)
+                {
+                    return; // q と -q は同一回転
+                }
+                Mathematics.Vector3 e = now.ToEulerZXYEx();
+                boxes[0].Value = e.X * R2D;
+                boxes[1].Value = e.Y * R2D;
+                boxes[2].Value = e.Z * R2D;
+            };
             return panel;
         }
 
@@ -384,12 +452,33 @@ namespace ZenEditor.DetailPanel
                 sliders.Children.Add(row);
             }
 
+            var flyout = new Flyout { Content = sliders };
+            // 外部変更の再読込(スウォッチ + スライダ)。フライアウトで編集中は触らない。
+            h.ExternalChanged += () =>
+            {
+                if (flyout.IsOpen)
+                {
+                    return;
+                }
+                Refresh();
+                int i = 0;
+                foreach (PropertyHandle child in h.Children())
+                {
+                    if (i < sliders.Children.Count
+                        && ((StackPanel)sliders.Children[i]).Children[1] is Slider s)
+                    {
+                        s.Value = child.GetDouble();
+                    }
+                    i++;
+                }
+            };
+
             var button = new Button
             {
                 Content = swatch,
                 Padding = new Avalonia.Thickness(2),
                 VerticalAlignment = VerticalAlignment.Center,
-                Flyout = new Flyout { Content = sliders },
+                Flyout = flyout,
             };
             return button;
         }
@@ -455,6 +544,17 @@ namespace ZenEditor.DetailPanel
             // 閉じたときに「開始前→確定色」の Undo を1件だけ積む。
             flyout.Opened += (_, _) => h.BeginLiveEdit();
             flyout.Closed += (_, _) => h.EndLiveEdit();
+
+            // 外部変更の再読込。ピッカーで編集中は触らない。picker.Color 代入 → WriteColor は
+            // 同値 Set(no-op)+スウォッチ更新に落ちるのでエコーしない。
+            h.ExternalChanged += () =>
+            {
+                if (!flyout.IsOpen)
+                {
+                    picker.Color = new LinearColor(Read("R", 0), Read("G", 0), Read("B", 0), Read("A", 1));
+                    ((SolidColorBrush)swatch.Background!).Color = ToSrgbColor(picker.Color);
+                }
+            };
 
             return new Button
             {

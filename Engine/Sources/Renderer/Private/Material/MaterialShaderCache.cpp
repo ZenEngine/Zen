@@ -1,5 +1,6 @@
 #include <ZnRenderer/MaterialShaderCache.h>
 #include "../GBuffer/GBufferPass.h" // G-Buffer MRT フォーマットの単一定義(ターゲットとの不一致防止)
+#include "../VisBuffer/VisBufferPass.h" // kVisBufferFormat(マスクラスタのターゲット契約を opaque と共有)
 #include <ZnCore/Containers/StringView.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRhi/Rhi.h>
@@ -91,6 +92,25 @@ namespace zen
 	rhi::PipelineHandle MaterialShaderCache::CreateGBufferPipeline(
 		MaterialVertexPath path, Span<const std::byte> psBytecode, const char8_t* debugName) const
 	{
+		if (path == MaterialVertexPath::VisBufferMask)
+		{
+			// VisBuffer マスクラスタ: **メッシュ PSO**(MS = エンジン共有の masked 変種、PS = cook 産
+			// マスク評価)。ステートは opaque の VisBufferRaster PSO(VisBufferPass)と完全一致させる
+			// (深度契約が割れると masked だけ深度タイの勝敗が変わる)。
+			rhi::MeshPipelineDesc meshDesc{};
+			meshDesc.meshShader = _shaders.GetBytecode("Passes.VisBufferRaster", "MsVisBufferRasterMasked");
+			meshDesc.pixelShader = psBytecode;
+			meshDesc.raster.cullMode = rhi::CullMode::Back;
+			meshDesc.depthStencil.depthTestEnable = true;
+			meshDesc.depthStencil.depthWriteEnable = true;
+			meshDesc.depthStencil.depthCompareOp = rhi::CompareOp::Greater; // reverse-Z
+			meshDesc.numColorTargets = 1;
+			meshDesc.colorFormats[0] = kVisBufferFormat;
+			meshDesc.depthFormat = kGBufferDepthFormat;
+			meshDesc.debugName = debugName;
+			return _device.CreateMeshPipeline(meshDesc);
+		}
+
 		// G-Buffer パス固定のステート(MRT 3 枚 + reverse-Z 深度)。パス/ステートの次元を足すときは
 		// キーと一緒にここをパラメータ化する。
 		const VertexEntry vertex{ VertexEntryOf(path) };

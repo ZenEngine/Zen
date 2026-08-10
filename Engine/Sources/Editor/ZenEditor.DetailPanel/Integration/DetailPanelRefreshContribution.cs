@@ -35,13 +35,30 @@ namespace ZenEditor.DetailPanel.Integration
 
         private void OnEdited(SceneChangeBatch batch)
         {
+            // 値だけの変更(SetComponentValuesChange = ギズモドラッグの Live/Commit 等)は既存行の
+            // 再読込で済ませる(全再構築はフォーカス/サムネイル/フライアウトを壊す)。構造が変わる
+            // 変更(コンポーネント増減・削除・改名等)が1つでも混じっていれば従来どおり作り直す。
+            bool touchesSelection = false;
+            bool structural = false;
             foreach (ISceneChange change in batch.Changes)
             {
                 if (_selection.Selection.OfType<Entity>().Any(e => e.Id == change.Entity))
                 {
-                    _detail.Refresh();
-                    return;
+                    touchesSelection = true;
+                    structural |= change is not SetComponentValuesChange;
                 }
+            }
+            if (!touchesSelection)
+            {
+                return;
+            }
+            if (structural)
+            {
+                _detail.Refresh();
+            }
+            else
+            {
+                _detail.RefreshValues();
             }
         }
     }

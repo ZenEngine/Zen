@@ -696,6 +696,10 @@ namespace ZenEditor.Core.Assets
         /// <summary>
         /// 外部インポータの生成物(出力ディレクトリの *.znasset)をすべて対象フォルダへ採用し、
         /// 最初に採用した仮想パスを返す(0 件なら null)。ファイル名はツールが決めた名前(FBX ノード名等)を使う。
+        /// 対象フォルダに<b>同名の native-opaque アセット</b>(ツール産=C# で編集されない)が既にあれば、
+        /// 「name 2」の重複を作らず<b>既存 AssetId を引き継いでバイト上書き</b>する(再インポートの正道。
+        /// 参照・ImportGroupIndex は同じ GUID のまま生き続ける)。tagged payload(C# 系=編集され得る)は
+        /// 上書きせず従来どおり衝突リネームへ落とす。
         /// 一時ディレクトリは後始末する(best-effort)。
         /// </summary>
         private string? AdoptProducedAssets(string outputDirectory, string targetFolderVirtual,
@@ -705,6 +709,8 @@ namespace ZenEditor.Core.Assets
             string? firstVirtual = null;
             // Skeleton/AnimClip 関係の索引記録に使うため、呼び出し側が要らなくても採用表は常に作る。
             Dictionary<string, string> adopted = adoptedByFileName ?? new(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, (string VirtualPath, string RealPath, AssetFileHeader Header)> overwritable =
+                BuildNativeOverwriteIndex(targetFolderVirtual);
             try
             {
                 foreach (string produced in Directory.EnumerateFiles(outputDirectory, "*" + AssetFile.Extension)
@@ -719,10 +725,31 @@ namespace ZenEditor.Core.Assets
                     {
                         continue;
                     }
-                    if (_content.TryWriteAsset(targetFolderVirtual, Path.GetFileName(produced), bytes, out string virtualPath))
+                    string producedName = Path.GetFileName(produced);
+                    // TryWriteAsset と同じサニタイズ後の名前で既存と突き合わせる(ツール出力の
+                    // 空白等は採用時に除去されるため、既存側のファイル名はサニタイズ済み)。
+                    string stem = Path.GetFileNameWithoutExtension(AssetNaming.SanitizeFileName(producedName));
+                    if (overwritable.TryGetValue(stem, out (string VirtualPath, string RealPath, AssetFileHeader Header) existing)
+                        && AssetFile.TryReadHeader(produced, out AssetFileHeader producedHeader)
+                        && producedHeader.AssetTypeId == existing.Header.AssetTypeId)
+                    {
+                        PatchAssetGuid(bytes, existing.Header.AssetId);
+                        try
+                        {
+                            File.WriteAllBytes(existing.RealPath, bytes);
+                        }
+                        catch (IOException)
+                        {
+                            continue;
+                        }
+                        firstVirtual ??= existing.VirtualPath;
+                        adopted.TryAdd(producedName, existing.VirtualPath);
+                        continue;
+                    }
+                    if (_content.TryWriteAsset(targetFolderVirtual, producedName, bytes, out string virtualPath))
                     {
                         firstVirtual ??= virtualPath;
-                        adopted.TryAdd(Path.GetFileName(produced), virtualPath);
+                        adopted.TryAdd(producedName, virtualPath);
                     }
                 }
                 // マニフェスト(scene.json)は一時ディレクトリと共に消えるため、消える前にここで記録する。
@@ -736,6 +763,36 @@ namespace ZenEditor.Core.Assets
                 }
             }
             return firstVirtual;
+        }
+
+        /// <summary>
+        /// 対象フォルダの native-opaque(ツール産)アセットの「stem → 実体」表。
+        /// tagged payload(C# 系)は編集されている可能性があるため含めない=上書き対象外。
+        /// </summary>
+        private Dictionary<string, (string VirtualPath, string RealPath, AssetFileHeader Header)>
+            BuildNativeOverwriteIndex(string targetFolderVirtual)
+        {
+            var map = new Dictionary<string, (string, string, AssetFileHeader)>(StringComparer.OrdinalIgnoreCase);
+            if (!_content.FolderExists(targetFolderVirtual))
+            {
+                return map;
+            }
+            foreach (string virtualPath in _content.EnumerateFiles(targetFolderVirtual))
+            {
+                if (!virtualPath.EndsWith(AssetFile.Extension, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                string stem = Path.GetFileNameWithoutExtension(virtualPath[(virtualPath.LastIndexOf('/') + 1)..]);
+                if (!_mount.TryResolve(virtualPath, out string real) || string.IsNullOrEmpty(real)
+                    || !File.Exists(real) || !AssetFile.TryReadHeader(real, out AssetFileHeader header)
+                    || AssetFile.PayloadLooksTagged(real, header))
+                {
+                    continue;
+                }
+                map.TryAdd(stem, (virtualPath, real, header));
+            }
+            return map;
         }
 
         /// <summary>

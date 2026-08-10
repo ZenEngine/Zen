@@ -42,6 +42,12 @@ namespace ZenEditor.Material.Cook
         /// <summary>ポイントライト距離マップ用 PS(マスク discard + 正規化距離出力)。Masked のみ非 null。</summary>
         public required byte[]? ShadowDistanceShader { get; init; }
 
+        /// <summary>
+        /// VisBuffer マスクラスタ用 PS(VisBufferMaskPixelStage = マスク評価+discard+payload 出力)。
+        /// Masked のみ非 null。エンジン MS(MsVisBufferRasterMasked)と対のメッシュ PSO になる。
+        /// </summary>
+        public required byte[]? VisBufferMaskShader { get; init; }
+
         /// <summary>生成ソースのハッシュ = PSO 共有キー。インスタンスも親と同じ値になる。</summary>
         public required string SourceHash { get; init; }
     }
@@ -59,6 +65,9 @@ namespace ZenEditor.Material.Cook
 
         // ポイントライト距離マップ用エントリ(Masked のみ。マスク discard + R16F 正規化距離)。
         public const string ShadowDistanceEntryPoint = "PsMaterialShadowDistance";
+
+        // VisBuffer マスクラスタ用エントリ(Masked のみ。VisBufferRasterMask テンプレートへ差し込む)。
+        public const string VisBufferMaskEntryPoint = "PsMaterialVisBufferMask";
 
         // 生成ソース+エントリ → DXIL のメモ。同じ親から作られたインスタンスを複数焼くとき、
         // 生成ソースは全て同一(パラメータ値はソースに焼かれない)なので slangc 起動が 1 回で済む。
@@ -101,6 +110,7 @@ namespace ZenEditor.Material.Cook
             // (Opaque の bulk 構成は 3 本のまま不変)。
             byte[]? shadowDxil = null;
             byte[]? shadowDistanceDxil = null;
+            byte[]? visBufferMaskDxil = null;
             if (compiled.BlendMode == MaterialBlendMode.Masked)
             {
                 shadowDxil = CompileCached(ComposeShadowShaderSource(compiled), ShadowEntryPoint, out string shadowLog);
@@ -116,6 +126,13 @@ namespace ZenEditor.Material.Cook
                     errors = new[] { $"Material shadow distance PS のコンパイルに失敗: {distanceLog}" };
                     return false;
                 }
+                visBufferMaskDxil = CompileCached(
+                    ComposeVisBufferMaskShaderSource(compiled), VisBufferMaskEntryPoint, out string maskLog);
+                if (visBufferMaskDxil == null)
+                {
+                    errors = new[] { $"Material VisBuffer mask PS のコンパイルに失敗: {maskLog}" };
+                    return false;
+                }
             }
 
             result = new MaterialBakeResult
@@ -128,6 +145,7 @@ namespace ZenEditor.Material.Cook
                 ResolveShader = resolveDxil,
                 ShadowShader = shadowDxil,
                 ShadowDistanceShader = shadowDistanceDxil,
+                VisBufferMaskShader = visBufferMaskDxil,
                 SourceHash = AssetHash.OfStringHex(compiled.Source),
             };
             errors = Array.Empty<string>();
@@ -153,6 +171,7 @@ namespace ZenEditor.Material.Cook
                 // シャドウ depth / 距離マップ用 PS(Masked のみ 4・5 本目)。無し = 0xFFFFFFFF(範囲外=不在の既存規約)。
                 ShadowShaderChunk = bake.ShadowShader != null ? 3u : 0xFFFFFFFFu,
                 ShadowDistanceShaderChunk = bake.ShadowDistanceShader != null ? 4u : 0xFFFFFFFFu,
+                VisBufferMaskShaderChunk = bake.VisBufferMaskShader != null ? 5u : 0xFFFFFFFFu,
                 BlendMode = (byte)bake.Compiled.BlendMode,
                 // 真実はパラメータブロック(well-known Guid の "OpacityMaskClipValue" 行。インスタンスの
                 // override 反映済み)。product 欄は生成 PS を使わない経路(シャドウ等)と診断表示用の複製。
@@ -191,6 +210,10 @@ namespace ZenEditor.Material.Cook
             if (bake.ShadowDistanceShader != null)
             {
                 bulk.Add(bake.ShadowDistanceShader); // chunk 4(Masked のみ。shadow と常に対で焼かれる)
+            }
+            if (bake.VisBufferMaskShader != null)
+            {
+                bulk.Add(bake.VisBufferMaskShader); // chunk 5(Masked のみ。VisBuffer マスクラスタ PS)
             }
             File.WriteAllBytes(outputPath, AssetFile.ToBytes(header, payload, bulk.ToArray()));
         }
@@ -358,6 +381,25 @@ namespace ZenEditor.Material.Cook
             sb.AppendLine($"float {ShadowDistanceEntryPoint}(MeshVsOut input) : SV_Target0");
             sb.AppendLine("{");
             sb.AppendLine($"    return MeshMaterialShadowDistancePixelStage<{compiled.MaterialTypeName}>(input);");
+            sb.AppendLine("}");
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// VisBuffer マスクラスタ用 PS ソースを組み立てる(Masked のみ)。エンジン MS
+        /// (MsVisBufferRasterMasked)が出力した UV varying からマスクを評価し、抜け画素を discard、
+        /// 通過画素は payload(R32_UINT)を書く。マスク評価は**ここで 1 回だけ**(リゾルブは評価しない)。
+        /// </summary>
+        private static string ComposeVisBufferMaskShaderSource(SlangCompileResult compiled)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("import ZnShaders.Shading.VisBufferRasterMask;");
+            sb.Append(compiled.Source);
+            sb.AppendLine();
+            sb.AppendLine("[shader(\"pixel\")]");
+            sb.AppendLine($"uint {VisBufferMaskEntryPoint}(VisBufferMaskVertex vertex, VisBufferMaskPrimitive primitive) : SV_Target0");
+            sb.AppendLine("{");
+            sb.AppendLine($"    return VisBufferMaskPixelStage<{compiled.MaterialTypeName}>(vertex, primitive);");
             sb.AppendLine("}");
             return sb.ToString();
         }

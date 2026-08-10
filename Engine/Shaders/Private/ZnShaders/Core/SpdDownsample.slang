@@ -21,8 +21,10 @@
 // 制約・注意:
 //  - テクスチャは ALLOW_UNORDERED_ACCESS かつ typed UAV store 可能なフォーマットであること。
 //  - 4096px 超のソースは 1 パスで全ミップを生成できない(SPD の仕様。その場合は分割する)。
-//  - 非 2 冪サイズの端の範囲外読みは DX12 の OOB 規定で 0 が返る(Avg では端がわずかに暗くなる)。
-//    厳密さが必要になったら FFX の線形サンプラモード相当(clamp サンプラで LoadSource2x2 を実装)に差し替える。
+//  - 初段のソース読みは出力レベル 0 のグリッドをソースへスケーリング + 端クランプで写像する
+//    (SpdSourceBase2x2 参照)。source = output * 2 のときは従来どおりの整数 2x2 読みと一致し、
+//    一致しない(Hi-Z の 2 冪化などでソースが非 2 冪の)場合も範囲外 0 の混入や列/行の
+//    取りこぼしがない(Min / Max 縮小でも保守的 = エッジ複製)。
 //  - FFX 原典は mip6 を globallycoherent UAV で受け渡すが、現行 Slang(2026.5.2)は bindless
 //    (DescriptorHandle)リソースに coherent 修飾を付けられない(付けても黙って落ちることを確認済み)。
 //    このため mip6 の WG 間受け渡しはアトミック演算(キャッシュをバイパスしデバイスコヒーレント保証)で
@@ -41,6 +43,9 @@ struct SpdPassConstants
     uint atomicIndex;     // グローバルアトミックカウンタ(RWByteAddressBuffer、uint 要素数 = スライス数)
     uint scratchIndex;    // mip6 受け渡しスクラッチ(RWByteAddressBuffer、uint 要素数 = スライス数 * 64*64*4)
     uint pad0;            // 16B 境界合わせ(C++ ミラーの sizeof 一致条件)
+
+    float2 sourceScale;   // 出力グリッド → ソースの写像スケール(= sourceSize / (outputSize * 2)。一致時は 1)
+    uint2 sourceMax;      // ソースの最終テクセル(= sourceSize - 1。端クランプ用)
 
     uint4 mipUavIndices[3]; // 出力 mip1..12 の UAV インデックス(4 個ずつパック)
 };
@@ -67,6 +72,30 @@ float4 SpdLoadSourceTexel(uint2 p, uint slice)
 {
     Texture2DArray<float4> src = (DescriptorHandle<Texture2DArray<float4>>)gSpdConstants.sourceIndex;
     return src.Load(int4(p, slice, 0));
+}
+
+// 出力レベル 0 のテクセル(base = テクセル * 2)が被覆するソース 2x2 の起点と 2 つ目の座標。
+// 出力グリッドをソースへスケーリングし(sourceScale。一致時は base そのまま)、端はクランプで
+// エッジ複製する。範囲外読みの 0 が混入しない = Min / Max 縮小でも保守的。縮小率 <= 2 の前提で
+// 隣接テクセルの被覆域が重なる/接するため、ソースの列/行を取りこぼさない。
+void SpdSourceBase2x2(uint2 base, out uint2 p0, out uint2 p1)
+{
+    // (テクセル + 0.5) * 縮小率 = ソース上の中心。中心を挟む 2x2 の起点 = floor(中心 - 0.5)。
+    const float2 center = (float2(base) + 1.0) * gSpdConstants.sourceScale;
+    const int2 srcMax = int2(gSpdConstants.sourceMax);
+    p0 = uint2(clamp(int2(floor(center - 0.5)), int2(0, 0), srcMax));
+    p1 = uint2(min(int2(p0) + int2(1, 1), srcMax));
+}
+
+// 上記写像で 4 テクセルを読む(縮小は呼び出し側の Reduce4)。
+void SpdLoadSource2x2Texels(uint2 base, uint slice, out float4 v0, out float4 v1, out float4 v2, out float4 v3)
+{
+    uint2 p0, p1;
+    SpdSourceBase2x2(base, p0, p1);
+    v0 = SpdLoadSourceTexel(uint2(p0.x, p0.y), slice);
+    v1 = SpdLoadSourceTexel(uint2(p0.x, p1.y), slice);
+    v2 = SpdLoadSourceTexel(uint2(p1.x, p0.y), slice);
+    v3 = SpdLoadSourceTexel(uint2(p1.x, p1.y), slice);
 }
 
 // mip6 スクラッチの要素インデックス(mip6 は最大 64x64、texel あたり RGBA の 4 要素)
@@ -140,9 +169,9 @@ struct SpdAvgClient : ISpdClient
 
     float4 LoadSource2x2(uint2 base, uint slice)
     {
-        return Reduce4(
-            SpdLoadSourceTexel(base + uint2(0, 0), slice), SpdLoadSourceTexel(base + uint2(0, 1), slice),
-            SpdLoadSourceTexel(base + uint2(1, 0), slice), SpdLoadSourceTexel(base + uint2(1, 1), slice));
+        float4 v0, v1, v2, v3;
+        SpdLoadSource2x2Texels(base, slice, v0, v1, v2, v3);
+        return Reduce4(v0, v1, v2, v3);
     }
     float4 LoadMip5(int2 p, uint slice) { return SpdLoadMip5Impl(p, slice); }
     void Store(int2 p, float4 value, uint mip, uint slice) { SpdStoreImpl(p, value, mip, slice); }
@@ -160,9 +189,9 @@ struct SpdMinClient : ISpdClient
 
     float4 LoadSource2x2(uint2 base, uint slice)
     {
-        return Reduce4(
-            SpdLoadSourceTexel(base + uint2(0, 0), slice), SpdLoadSourceTexel(base + uint2(0, 1), slice),
-            SpdLoadSourceTexel(base + uint2(1, 0), slice), SpdLoadSourceTexel(base + uint2(1, 1), slice));
+        float4 v0, v1, v2, v3;
+        SpdLoadSource2x2Texels(base, slice, v0, v1, v2, v3);
+        return Reduce4(v0, v1, v2, v3);
     }
     float4 LoadMip5(int2 p, uint slice) { return SpdLoadMip5Impl(p, slice); }
     void Store(int2 p, float4 value, uint mip, uint slice) { SpdStoreImpl(p, value, mip, slice); }
@@ -180,9 +209,9 @@ struct SpdMaxClient : ISpdClient
 
     float4 LoadSource2x2(uint2 base, uint slice)
     {
-        return Reduce4(
-            SpdLoadSourceTexel(base + uint2(0, 0), slice), SpdLoadSourceTexel(base + uint2(0, 1), slice),
-            SpdLoadSourceTexel(base + uint2(1, 0), slice), SpdLoadSourceTexel(base + uint2(1, 1), slice));
+        float4 v0, v1, v2, v3;
+        SpdLoadSource2x2Texels(base, slice, v0, v1, v2, v3);
+        return Reduce4(v0, v1, v2, v3);
     }
     float4 LoadMip5(int2 p, uint slice) { return SpdLoadMip5Impl(p, slice); }
     void Store(int2 p, float4 value, uint mip, uint slice) { SpdStoreImpl(p, value, mip, slice); }

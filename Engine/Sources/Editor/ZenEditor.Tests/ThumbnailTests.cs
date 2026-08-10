@@ -34,6 +34,39 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void CompositeOverCheckerboard_TransparentBecomesChecker_OpaqueUnchanged()
+        {
+            const int size = 64; // セル = max(4, 64/16) = 4px
+            byte[] rgba = new byte[size * size * 4];
+            // 左半分 = 不透明の赤、右半分 = 完全透明。
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size / 2; x++)
+                {
+                    int i = (y * size + x) * 4;
+                    rgba[i] = 200;
+                    rgba[i + 3] = 255;
+                }
+            }
+
+            Thumbnail.CompositeOverCheckerboard(rgba, size, size);
+
+            Assert.Equal(200, rgba[0]);   // 不透明側は不変
+            Assert.Equal(255, rgba[3]);
+
+            int right = (0 * size + size - 1) * 4; // 透明側はチェッカー色(グレー)で全不透明
+            Assert.Equal(rgba[right], rgba[right + 1]);
+            Assert.Equal(rgba[right], rgba[right + 2]);
+            Assert.True(rgba[right] > 0);
+            Assert.Equal(255, rgba[right + 3]);
+
+            // 隣接セル同士で明暗が異なる(セル幅 4px)。
+            int cellA = (0 * size + size / 2) * 4;
+            int cellB = (0 * size + size / 2 + 4) * 4;
+            Assert.NotEqual(rgba[cellA], rgba[cellB]);
+        }
+
+        [Fact]
         public void FromRgba_DefaultMaxSize_LongestSideIs256()
         {
             // 縦長: 長辺(高さ)が 256、短辺は比率維持。既定 maxSize=256。

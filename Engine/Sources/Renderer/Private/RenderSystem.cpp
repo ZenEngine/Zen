@@ -72,8 +72,8 @@ namespace zen
 		const uint32_t paramOffset{ _materials.Register(record) };
 		// 既定(fallback)マテリアルとして宣言する。上書きマテリアルを持たない slot は結線層
 		// (RenderSceneBinder)がこれで描く(使用時に MaterialSystem から読む)。
+		// GPU 反映は RenderPipeline がフレーム先頭で積む MaterialSystem::Flush が行う。
 		_materials.SetFallbackParamOffset(paramOffset);
-		_materials.Upload();
 		return record;
 	}
 }

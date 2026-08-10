@@ -33,7 +33,12 @@ struct VisBufferSwRasterConstants
     uint visibleMeshletCapacity; // タイル化 dispatch の端数グループ判定(slot >= capacity = 空回り)
 
     float3 cameraPos;       // (予約。分類はカリング側へ移動済み)
-    uint _pad3;
+    uint slotsSrv;          // スロットテーブル(8B {paramOffset, bucketIndex})。masked スキップ用
+
+    uint maskedBucketMask;  // bit b = バケット b は masked(SW では描かない = HW のマスク評価 PS が描く)
+    uint _pad4a;
+    uint _pad4b;
+    uint _pad4c;
 };
 ConstantBuffer<VisBufferSwRasterConstants> gSwRaster : register(b2);
 
@@ -88,6 +93,14 @@ void CsVisBufferSwRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Gr
     const MeshletInstanceRecord instance = LoadMeshletInstance(gSwRaster.instancesSrv, visible.x);
     ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
     const uint4 header = LoadMeshletHeader(meshletData, visible.y);
+
+    // Masked スロットは SW では描かない(マスク評価はラスタ PS の契約 = CS では discard 不可)。
+    // 全 SW モードでも masked だけは HW のバケット毎 dispatch が描く(hybrid はカリングの分類が
+    // 既に HW へ倒しているので二重には来ない)。
+    if (MeshletSlotIsMasked(gSwRaster.slotsSrv, instance, header, gSwRaster.maskedBucketMask))
+    {
+        return;
+    }
     const uint vertexCount = MeshletVertexCount(header);
     const uint triangleCount = MeshletTriangleCount(header);
 

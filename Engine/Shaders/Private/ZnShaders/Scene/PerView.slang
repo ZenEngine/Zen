@@ -8,6 +8,9 @@ public struct PerView
     public float _pad0;
     public float4x4 prevViewProj;     // 前フレーム world→clip(テンポラルリプロジェクション用。初回は現在値)
     public float4x4 prevInvViewProj;  // 前フレーム clip→world
+    public float4x4 invViewProjUnjittered; // 現フレーム unjittered clip→world。prevViewProj(unjittered 規約)
+                                           // への再投影はこちらを使う(ジッタ入り invViewProj と混ぜると
+                                           // 再投影誤差がジッタ位相で毎フレーム振動して履歴がぼける)
     public uint frameIndex;           // Engine フレーム番号の下位 32bit(ノイズ index / テンポラルジッタ用)
     public float _pad1;
     public float2 jitter;             // 現フレームの TAA ジッタ(クリップ空間で viewToClip へ加算済みの値。unjitter 用)

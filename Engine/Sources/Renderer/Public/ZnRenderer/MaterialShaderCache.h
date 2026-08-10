@@ -30,6 +30,11 @@ namespace zen
 		// MeshMaterialShadowDistancePixelStage<M> の cook 産(マスク discard + R16F 正規化距離)。
 		// ステートは共通距離 PSO(ShadowDistancePipeline)と一致。既定 PSO は無い(ShadowDepth と同じ)。
 		ShadowDistance,
+		// VisBuffer マスクラスタ(Masked 用)。**メッシュ PSO**: MS はエンジン共有
+		// (Passes.VisBufferRaster / MsVisBufferRasterMasked)、PS は VisBufferMaskPixelStage<M> の
+		// cook 産(マスク評価+discard+payload 出力)。ステートは opaque の VisBufferRaster PSO と
+		// 一致(R32_UINT + D32 reverse-Z Greater・Back cull)。既定 PSO は無い。
+		VisBufferMask,
 		Count,
 	};
 

@@ -78,5 +78,14 @@ namespace ZenEditor.Material.Model
         /// <see cref="Lower"/> の結果(全出力で共有される基底式)。既定(単一出力)はそのまま返す。
         /// </summary>
         public virtual MaterialExpr LowerOutput(NodePin outputPin, MaterialExpr baseExpr) => baseExpr;
+
+        /// <summary>
+        /// この入力ピンが現在のノード設定で消費されるか。false のピンはエディタがグレーアウト表示する
+        /// (接続自体は許す = 設定を戻せば配線が復活する)。既定は常に true。
+        /// 出力ノードの BlendMode 依存ピン(Opacity Mask 等)が override する。
+        /// 判定に使うプロパティは observable(SetProperty)であること — エディタは
+        /// PropertyChanged で表示を追従させる。
+        /// </summary>
+        public virtual bool IsInputUsable(NodePin pin) => true;
     }
 }

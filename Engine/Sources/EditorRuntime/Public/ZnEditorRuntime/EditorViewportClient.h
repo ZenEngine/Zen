@@ -46,6 +46,18 @@ namespace zen
 		void RequestFrameSelected() override { _hasPendingFrameSelected = true; }
 		[[nodiscard]] bool TryConsumePendingFrameSelected() override;
 		void FocusOn(const Vector3f& center, float distance) override;
+		/** 担当 viewport の矩形サイズ(ViewportClientList が配送時に通知。分割ペインの軸ナビヒット用)。 */
+		void SetViewportSize(uint32_t width, uint32_t height) override
+		{
+			_viewportWidth = width;
+			_viewportHeight = height;
+		}
+
+		/**
+		* 軸固定ビュー(0=自由透視、1..6=Top/Bottom/Front/Back/Left/Right)。軸ビュー中はカメラが
+		* 軸向きの正射影に固定され、回転操作(look/orbit/軸ナビ)は無効=パン+ホイールズームのみ。
+		*/
+		void SetAxisView(uint8_t axisView) override;
 
 		// IWindowEventListener(入力のみ。リサイズは無視)。戻り値=消費したか(InputReply)。
 		void OnWindowResized(PlatformBaseWindow&, uint32_t, uint32_t) override {}
@@ -61,6 +73,10 @@ namespace zen
 		void Orbit(float dx, float dy);
 		void Pan(float dx, float dy);
 		void Dolly(float amount);      // +で前進(ズームイン)。_focusDistance も追従
+		//--- 右上の座標軸ナビ(ViewAxesWidget。レイアウトは描画パスと共有)
+		void UpdateViewAxesHover(PlatformBaseWindow& window, float x, float y); // ホバー計算+共有ストアへ
+		void ClearViewAxesHover();     // カメラナビ開始等でホバー表示を消す
+		void StartAxisSnap(uint8_t axis); // 軸円クリック → その軸視へ補間(注視点は維持)
 
 		CameraState _camera{};
 		ViewportId _viewportId{};
@@ -106,6 +122,25 @@ namespace zen
 		uint32_t _pendingPickX{ 0 };
 		uint32_t _pendingPickY{ 0 };
 		uint8_t _pendingPickModifiers{ 0 };
+		// 担当 viewport の矩形サイズ(0 = 未通知: 窓クライアント全面とみなす。プレビュー窓は直結経路で未通知)。
+		uint32_t _viewportWidth{ 0 };
+		uint32_t _viewportHeight{ 0 };
+		// 軸固定ビュー(0=自由透視、1..6=Top/Bottom/Front/Back/Left/Right)。非 0 の間は回転を受け付けない。
+		uint8_t _axisView{ 0 };
+		// 右上の座標軸ナビ(クリック=軸スナップ / ウィジェット上ドラッグ=オービット)。
+		int32_t _viewAxesHover{ -1 };      // kViewAxesHitNone。共有ストア(描画の強調表示)と同値
+		bool _viewAxesPressed{ false };    // ウィジェット上で LMB 押下中
+		bool _viewAxesOrbiting{ false };   // 押下がドラッグ閾値を超えた=オービット中
+		float _viewAxesPressX{ 0.0f };
+		float _viewAxesPressY{ 0.0f };
+		// 軸スナップ補間(短時間でカメラを軸視へ向ける。ユーザー操作で中断)。
+		bool _snapActive{ false };
+		float _snapTime{ 0.0f };
+		float _snapStartYaw{ 0.0f };
+		float _snapStartPitch{ 0.0f };
+		float _snapTargetYaw{ 0.0f };
+		float _snapTargetPitch{ 0.0f };
+		Vector3f _snapPivot{};
 		// 保留中の「選択をフレーム」要求(F キー。ブリッジが bounds を計算してカメラを寄せる)。
 		bool _hasPendingFrameSelected{ false };
 		// 保留中のエディタコマンド転送(Ctrl+Z/Y。フォーカスがビューポートにある間のエディタ操作を届ける)

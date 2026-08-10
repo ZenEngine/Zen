@@ -126,12 +126,14 @@ namespace ZenEditor.Tests
             Assert.Equal(0.8f, BitConverter.ToSingle(paramBlock, 0), 5);
             Assert.Equal(0.4f, BitConverter.ToSingle(paramBlock, 4), 5);
 
-            // Masked はシャドウ depth 用 PS(4 本目)+ポイントライト距離マップ用 PS(5 本目)が
-            // bulk として焼かれる(いずれも実コンパイル済み DXIL)。
-            Assert.Equal(5, header.BulkChunks.Count);
+            // Masked はシャドウ depth 用 PS(4 本目)+ポイントライト距離マップ用 PS(5 本目)+
+            // VisBuffer マスクラスタ用 PS(6 本目)が bulk として焼かれる(いずれも実コンパイル済み DXIL)。
+            Assert.Equal(6, header.BulkChunks.Count);
             Assert.Equal(3u, cooked.ShadowShaderChunk);
             Assert.Equal(4u, cooked.ShadowDistanceShaderChunk);
-            foreach (uint chunk in new[] { cooked.ShadowShaderChunk, cooked.ShadowDistanceShaderChunk })
+            Assert.Equal(5u, cooked.VisBufferMaskShaderChunk);
+            foreach (uint chunk in new[] {
+                cooked.ShadowShaderChunk, cooked.ShadowDistanceShaderChunk, cooked.VisBufferMaskShaderChunk })
             {
                 byte[] dxil = ReadBulk(header, (int)chunk);
                 Assert.True(dxil.Length > 64);
@@ -143,6 +145,19 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void OutputNode_OpacityMaskPin_UsableOnlyWhenMasked()
+        {
+            // Opacity Mask ピンは Masked のときだけ消費される(エディタのグレーアウト判定)。
+            var output = new MaterialOutputNode();
+            Assert.False(output.IsInputUsable(output.OpacityMask)); // 既定 Opaque
+            Assert.True(output.IsInputUsable(output.BaseColor));
+
+            output.BlendMode = MaterialBlendMode.Masked;
+            Assert.True(output.IsInputUsable(output.OpacityMask));
+            Assert.True(output.IsInputUsable(output.BaseColor));
+        }
+
+        [Fact]
         public void MaskedGraph_GeneratedSource_HasDiscardAndAlphaTestFlag()
         {
             var graph = new MaterialGraph();
@@ -151,7 +166,10 @@ namespace ZenEditor.Tests
 
             Assert.False(compiled.HasErrors);
             Assert.Equal(MaterialBlendMode.Masked, compiled.BlendMode);
-            Assert.Contains("discard", compiled.Source);
+            // discard は生成コードに焼かない(テンプレート側が usesAlphaTest でゲートして行う)。
+            // 代わりに alphaTestPasses(値を返す = MS/CS でも使える)を生成する。
+            Assert.DoesNotContain("discard", compiled.Source);
+            Assert.Contains("alphaTestPasses", compiled.Source);
             Assert.Contains("usesAlphaTest = true", compiled.Source);
             Assert.Contains(compiled.Parameters,
                 p => p.Id == MaterialParameterIds.OpacityMaskClipValueId
@@ -188,6 +206,7 @@ namespace ZenEditor.Tests
             public uint ResolveShaderChunk;
             public uint ShadowShaderChunk;
             public uint ShadowDistanceShaderChunk;
+            public uint VisBufferMaskShaderChunk;
             public byte BlendMode;
             public float OpacityMaskClipValue;
             public readonly System.Collections.Generic.List<ParsedTexture> Textures = new();
@@ -220,8 +239,9 @@ namespace ZenEditor.Tests
 
         /// <summary>
         /// payload は product blob('ZPRB'。AssetSystemV2 §5)。テストは C++ MaterialProduct のレイアウト
-        /// (root 52B: sourceHash@0 / chunks@8,12,16 / textures span@20 / parameters span@28 /
-        /// blendMode@36 / opacityMaskClipValue@40 / shadowShaderChunk@44 / shadowDistanceShaderChunk@48、
+        /// (root 56B: sourceHash@0 / chunks@8,12,16 / textures span@20 / parameters span@28 /
+        /// blendMode@36 / opacityMaskClipValue@40 / shadowShaderChunk@44 / shadowDistanceShaderChunk@48 /
+        /// visBufferMaskShaderChunk@52、
         /// テクスチャ要素 56B: offset@0 / texture guid@8 / parameterId@24 / name@40 / addressOverride@48)を
         /// 直読みで検証する — レイアウトの契約自体は MaterialProductGoldenTests(golden fixture)が守る。
         /// </summary>
@@ -245,6 +265,7 @@ namespace ZenEditor.Tests
                 OpacityMaskClipValue = BitConverter.ToSingle(payload, root + 40),
                 ShadowShaderChunk = BitConverter.ToUInt32(payload, root + 44),
                 ShadowDistanceShaderChunk = BitConverter.ToUInt32(payload, root + 48),
+                VisBufferMaskShaderChunk = BitConverter.ToUInt32(payload, root + 52),
             };
             uint texOffset = BitConverter.ToUInt32(payload, root + 20);
             uint texCount = BitConverter.ToUInt32(payload, root + 24);

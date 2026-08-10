@@ -108,6 +108,8 @@ namespace zen
 		ZNPROPERTY(Field = 2) uint64_t requestId{ 0 };
 		ZNPROPERTY(Field = 3) Guid skeletonGuid{};
 		ZNPROPERTY(Field = 4) Guid clipGuid{};
+		/** プレビューに重ねる SkinnedMesh(ImportGroupIndex の同一 FBX 由来候補)。無効 = ボーンのみ。 */
+		ZNPROPERTY(Field = 5) Guid skinnedMeshGuid{};
 	};
 
 	/**
@@ -282,8 +284,8 @@ namespace zen
 	};
 
 	//--- ギズモ共有状態(双方向 LWW 同期。blob の書き手は一方の言語だけ=方向別 2 メッセージ) ---
-	// mode: 0=Translate 1=Rotate 2=Scale / space: 0=World 1=Local。
-	// 両側がローカルで即時変更でき(エディタ=メニュー/ツールバー、ランタイム=W/E/R/X キー)、
+	// mode: 0=Translate 1=Rotate 2=Scale 3=Select / space: 0=World 1=Local。
+	// 両側がローカルで即時変更でき(エディタ=メニュー/ツールバー、ランタイム=Q/W/E/R/X キー)、
 	// 変更した側が全量を送る。エコーは両側の「最後に送受した値」比較で止まる
 	// (エディタ=ViewportService / ランタイム=SceneSyncSubsystem watcher)。
 	// 永続はエディタ(EditorGeneralConfig)が担い、接続時にエディタが初期状態を送る。
@@ -411,6 +413,54 @@ namespace zen
 	/** プレビュー窓の埋め込み準備完了(第 2 窓の HWND)。 */
 	ZNSTRUCT(Product, CsReader)
 	struct MeshPreviewReadyMsg final
+	{
+		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
+		ZNPROPERTY(Field = 2) uint64_t hwnd{ 0 };
+	};
+
+	//--- シーンビューポートペイン(エディタ側スプリッタ分割の追加ペイン。1 ペイン = 1 埋め込み窓)---
+	// アセットプレビュー窓と同じ「エディタ採番 sessionId+窓プール+Ready で HWND 通知」のパターン。
+	// 表示対象は Active World のシーン(カメラは各ペイン独立)。設定は宣言的全量(再送=復元)。
+
+	/** エディタ → ランタイム: シーンペイン窓を開く(既存 sessionId は再表示)。 */
+	ZNSTRUCT(Product, CsWriter)
+	struct OpenSceneViewportMsg final
+	{
+		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
+	};
+
+	/** エディタ → ランタイム: シーンペイン窓を閉じる(ランタイムは窓をプールへ返す)。 */
+	ZNSTRUCT(Product, CsWriter)
+	struct CloseSceneViewportMsg final
+	{
+		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
+	};
+
+	/**
+	* エディタ → ランタイム: シーンペインの per-view 設定(宣言的全量)。ペインのツールバーが
+	* 変更のたび全量を送る(Ready 後の初期 push も同じメッセージ=復元経路が 1 本)。
+	* viewMode の値域はメインビューポートの viewport.viewmode と同じ(C++ ViewMode)。
+	*/
+	ZNSTRUCT(Product, CsWriter)
+	struct SetSceneViewportSettingsMsg final
+	{
+		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
+		ZNPROPERTY(Field = 2) uint8_t viewMode{ 0 };
+		ZNPROPERTY(Field = 3) uint8_t showGrid{ 1 };
+		ZNPROPERTY(Field = 4) uint8_t showEditorIcons{ 0 };
+		ZNPROPERTY(Field = 5) uint8_t showViewAxes{ 1 };
+		/**
+		* 軸固定ビュー(DCC の正射影ビュー)。0 = 自由透視、1..6 = Top/Bottom/Front/Back/Left/Right。
+		* 非 0 でカメラは軸向きの正射影に固定(回転無効=パン+ズームのみ)。ズーム量はランタイム側の状態。
+		*/
+		ZNPROPERTY(Field = 6) uint8_t axisView{ 0 };
+		ZNPROPERTY(Field = 7) uint8_t _reserved0{ 0 }; // 8B 整列(パディング決定性)
+		ZNPROPERTY(Field = 8) uint16_t _reserved1{ 0 };
+	};
+
+	/** ランタイム → エディタ: シーンペイン窓の埋め込み準備完了(HWND)。 */
+	ZNSTRUCT(Product, CsReader)
+	struct SceneViewportReadyMsg final
 	{
 		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
 		ZNPROPERTY(Field = 2) uint64_t hwnd{ 0 };

@@ -232,18 +232,29 @@ namespace ZenEditor.Material.Compiler
             _counter = 0;
             _bodyLines = 0;
 
-            // 先に本体を出す(ここで _params が確定する)。
-            // マスクは先頭で評価して早期 discard する(以降の式のコストを抜けたピクセルで払わない)。
+            // ---- Masked: alphaTestPasses の本体を**独立スコープ**で先に出す(evalSurface とローカル記号を
+            //      共有しない = 関数を跨いだ参照を作らない)。パラメータ/テクスチャ登録(_params/_textures)は
+            //      共有(パラメータブロックは 1 つ)。discard は生成コードへ焼かない — 消費テンプレート側が
+            //      usesAlphaTest でゲートして行う(VisBuffer マスクラスタ PS / G-Buffer / シャドウが同じ
+            //      alphaTestPasses を使い、リゾルブは呼ばない=可視性はラスタで確定済みの契約)。
+            string? alphaTestBody = null;
+            Dictionary<int, MaterialNode> alphaTestLineToNode = new();
             if (opacityMaskRoot != null && clipValueRoot != null)
             {
                 string mask = EmitExpr(opacityMaskRoot);
                 string clip = EmitExpr(clipValueRoot); // ParamExpr → params.pN(インライン)
-                _body.AppendLine($"    if ({mask} < {clip}) discard;  // Masked(アルファテスト)");
+                _body.AppendLine($"    return !({mask} < {clip});  // Masked(アルファテスト。NaN は不合格側)");
                 _bodyLines++;
                 if (opacityMaskRoot.Source != null)
                 {
                     _bodyLineToNode[_bodyLines] = opacityMaskRoot.Source;
                 }
+                alphaTestBody = _body.ToString();
+                alphaTestLineToNode = new Dictionary<int, MaterialNode>(_bodyLineToNode);
+                _body = new StringBuilder();
+                _symbols.Clear();
+                _bodyLineToNode.Clear();
+                _bodyLines = 0;
             }
             string baseColor = EmitExpr(baseColorRoot);
             string roughness = EmitExpr(roughnessRoot);
@@ -311,12 +322,27 @@ namespace ZenEditor.Material.Compiler
             sb.AppendLine($"    surface.alpha = {alpha};");
             sb.AppendLine("    return surface;");
             sb.AppendLine("    }");
+            int alphaTestStartLines = 0;
+            if (alphaTestBody != null)
+            {
+                sb.AppendLine();
+                // 既定実装(IMaterial)のオーバーライドは Slang の `override` 必須。
+                sb.AppendLine("    public override bool alphaTestPasses(SurfaceContext ctx, GeneratedMaterialParams params)");
+                sb.AppendLine("    {");
+                alphaTestStartLines = CountNewlines(sb); // 本体直前までの行数
+                sb.Append(alphaTestBody);
+                sb.AppendLine("    }");
+            }
             sb.AppendLine("}");
 
             // body 相対行 → 絶対行へ(診断のノード逆引き用)。
             foreach (KeyValuePair<int, MaterialNode> kv in _bodyLineToNode)
             {
                 _lineToNode[headerLines + kv.Key] = kv.Value;
+            }
+            foreach (KeyValuePair<int, MaterialNode> kv in alphaTestLineToNode)
+            {
+                _lineToNode[alphaTestStartLines + kv.Key] = kv.Value;
             }
             return sb.ToString();
         }

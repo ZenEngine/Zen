@@ -7,6 +7,9 @@ namespace ZenEditor.App.Config
 {
     public enum GizmoSpace { World, Local }
 
+    /// <summary>ギズモ操作モード。値はランタイム GizmoMode / GizmoStateMsg の mode バイトと一致。</summary>
+    public enum GizmoMode { Translate, Rotate, Scale, Select }
+
     /// <summary>
     /// エディタの一般設定。public 読み書きプロパティが TOML(ユーザー層)へスパース保存され、
     /// PropertyGrid(Details)で編集できる。observable なので変更を即座に反映(live-apply)できる。
@@ -50,6 +53,17 @@ namespace ZenEditor.App.Config
         [ObservableProperty]
         [Category("Viewport")]
         public partial GizmoSpace GizmoSpace { get; set; }
+
+        [ObservableProperty]
+        [Category("Viewport")]
+        [Description("ギズモ操作モード(選択/移動/回転/スケール)。ツールバー/ビューポート Q/W/E/R の切替がここへ保存される")]
+        public partial GizmoMode GizmoMode { get; set; }
+
+        [ObservableProperty]
+        [DisplayName("Viewport Split (2x2)")]
+        [Category("Viewport")]
+        [Description("メインビューポートの 4 分割(2x2)。ツールバーの切替がここへ保存される")]
+        public partial bool ViewportSplit { get; set; }
 
 
         [ObservableProperty]

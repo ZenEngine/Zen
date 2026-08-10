@@ -67,7 +67,7 @@ namespace zen
 		const Matrix44f unjitteredInvViewProj{ unjitteredViewProj.InverseFast() };
 		float jitterX{ 0.0f };
 		float jitterY{ 0.0f };
-		if (pipeline.IsTaaEnabled() && context.Camera() != nullptr && width > 0 && height > 0)
+		if (pipeline.IsTaaEnabled(context.Settings().viewMode) && context.Camera() != nullptr && width > 0 && height > 0)
 		{
 			const uint32_t phase{ static_cast<uint32_t>(context.FrameCount() % 8) + 1 }; // Halton は index 1 始まり
 			jitterX = (Halton(phase, 2) - 0.5f) * 2.0f / static_cast<float>(width);  // NDC 単位(±0.5px)
@@ -75,10 +75,24 @@ namespace zen
 			Matrix44f jitteredProj{ view.ViewToClip() };
 			float m[16];
 			std::memcpy(m, &jitteredProj, sizeof(m));
-			m[8] -= jitterX;
-			m[9] -= jitterY;
+			if (context.Camera()->projection == CameraProjection::Orthographic)
+			{
+				// 正射影は w'=1 で列 2 は z 係数 — 列 2 に書くと NDC オフセットが深度比例のシアーになる。
+				// 平行移動列(列 3)へ加算すれば ndc.xy += jitter(velocity 側の unjitter `-= jitter*w` は
+				// w'=1 なので透視と同じ式のまま相殺する)。
+				m[12] += jitterX;
+				m[13] += jitterY;
+			}
+			else
+			{
+				// 透視(無限遠 reverse-Z)は w' = -z_view(列 2 の w 行 = -1)。列 2 x/y の減算で
+				// clip.xy += jitter·w' = NDC 定数オフセットになる。
+				m[8] -= jitterX;
+				m[9] -= jitterY;
+			}
 			std::memcpy(&jitteredProj, m, sizeof(m));
 			view.SetViewTransforms(view.WorldToView(), jitteredProj);
+			view.SetUnjitteredViewProj(unjitteredViewProj); // テンポラル再投影(TAA/SSR/雲)用
 			view.SetJitter(jitterX, jitterY); // GPU カリング側が unjittered を復元するための控え
 		}
 
@@ -88,6 +102,8 @@ namespace zen
 		PerViewConstants perView{};
 		perView.viewProj = view.ViewProj();
 		perView.invViewProj = view.ViewProj().InverseFast();
+		perView.invViewProjUnjittered = unjitteredInvViewProj; // prevViewProj(unjittered)との再投影組
+
 		if (const CameraState* camera{ context.Camera() })
 		{
 			std::memcpy(&perView.cameraWorldPos, &camera->position, sizeof(perView.cameraWorldPos));

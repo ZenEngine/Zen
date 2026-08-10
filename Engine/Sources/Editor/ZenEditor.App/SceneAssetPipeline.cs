@@ -22,6 +22,7 @@ namespace ZenEditor.App
         private readonly IAssetImportService _importService; // テクスチャ取り込み(単一ファイル経路)
         private readonly IAssetRegistry _registry;
         private readonly IContentStore _content;
+        private readonly IContentMount _mount; // 再インポート上書き(in-place マージ)の実パス解決
         private readonly IAssetManager _manager;
         private readonly ISceneMeshComposer _meshComposer;
         private readonly AssetSerializer _serializer;
@@ -32,6 +33,7 @@ namespace ZenEditor.App
             IAssetImportService importService,
             IAssetRegistry registry,
             IContentStore content,
+            IContentMount mount,
             IAssetManager manager,
             ISceneMeshComposer meshComposer,
             AssetSerializer serializer,
@@ -41,11 +43,40 @@ namespace ZenEditor.App
             _importService = importService;
             _registry = registry;
             _content = content;
+            _mount = mount;
             _manager = manager;
             _meshComposer = meshComposer;
             _serializer = serializer;
             _importGroups = importGroups;
             _log = log;
+        }
+
+        /// <summary>
+        /// 対象フォルダに同名アセットが既にあれば実体を返す(再インポート上書きの突き合わせ。
+        /// ファイル名は <see cref="AssetNaming.SanitizeFileName"/> 適用後で比較)。
+        /// </summary>
+        private bool TryFindExisting(string folderVirtual, string fileName,
+            out string existingVirtual, out string existingReal)
+        {
+            existingVirtual = string.Empty;
+            existingReal = string.Empty;
+            if (!_content.FolderExists(folderVirtual))
+            {
+                return false;
+            }
+            foreach (string virtualPath in _content.EnumerateFiles(folderVirtual))
+            {
+                string tail = virtualPath[(virtualPath.LastIndexOf('/') + 1)..];
+                if (string.Equals(tail, fileName, StringComparison.OrdinalIgnoreCase)
+                    && _mount.TryResolve(virtualPath, out string real)
+                    && !string.IsNullOrEmpty(real) && File.Exists(real))
+                {
+                    existingVirtual = virtualPath;
+                    existingReal = real;
+                    return true;
+                }
+            }
+            return false;
         }
 
         public async Task<SceneAssetComposeResult> ComposeAsync(
@@ -128,8 +159,26 @@ namespace ZenEditor.App
                     }
                     geometryLods = lods.Count > 0 ? lods : null;
                 }
-                AssetId? id = _meshComposer.ComposeInto(
-                    folderVirtual, node.Name + ".znasset", node.Name, geometry, node.Skinned, skeleton, slots,
+                // 再インポート(同名アセットが既にある)は in-place マージ: AssetId・ユーザーの
+                // マテリアル割当を保持したまま geometry(LOD 込み)を差し替える。「name 2」重複は作らない。
+                AssetId? id = null;
+                string meshFileName = AssetNaming.SanitizeFileName(node.Name + AssetFile.Extension);
+                if (TryFindExisting(folderVirtual, meshFileName, out _, out string existingReal))
+                {
+                    if (_meshComposer.MergeReimport(existingReal, geometry, node.Materials, geometryLods)
+                        && AssetFile.TryReadHeader(existingReal, out AssetFileHeader mergedHeader))
+                    {
+                        id = mergedHeader.AssetId;
+                    }
+                    else
+                    {
+                        _log.Log(LogLevel.Warning,
+                            $"FBX import: 既存メッシュ '{meshFileName}' の in-place マージに失敗。新規採用へフォールバックします",
+                            category: "LogImport");
+                    }
+                }
+                id ??= _meshComposer.ComposeInto(
+                    folderVirtual, meshFileName, node.Name, geometry, node.Skinned, skeleton, slots,
                     geometryLods);
                 if (id is { } meshId)
                 {
@@ -181,6 +230,17 @@ namespace ZenEditor.App
                 progress?.Report("マテリアルを復元中…(テクスチャ取り込み)", ++index, total);
                 if (string.IsNullOrEmpty(material.Name) || materialIds.ContainsKey(material.Name))
                 {
+                    continue;
+                }
+
+                // 再インポート: 同名 M_ アセットが既にあれば再利用する(ユーザー編集済みの可能性が
+                // あるグラフを上書きしない。割当保持は composer の slot マージ側が担う)。
+                string materialFileName = AssetNaming.SanitizeFileName("M_" + material.Name + AssetFile.Extension);
+                if (TryFindExisting(folderVirtual, materialFileName, out _, out string existingMaterialReal)
+                    && AssetFile.TryReadHeader(existingMaterialReal, out AssetFileHeader existingMaterialHeader)
+                    && existingMaterialHeader.AssetId.IsValid)
+                {
+                    materialIds[material.Name] = existingMaterialHeader.AssetId;
                     continue;
                 }
 

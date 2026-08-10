@@ -68,6 +68,7 @@ namespace zen
 		*/
 		RenderGraph(rhi::Device& device, RenderGraphResourcePool& pool, RenderGraphProfiler* profiler = nullptr,
 			TaskSystem* taskSystem = nullptr);
+		~RenderGraph();
 
 		RenderGraph(const RenderGraph&) = delete;
 		RenderGraph& operator=(const RenderGraph&) = delete;
@@ -215,6 +216,17 @@ namespace zen
 		friend class RenderGraphRegistry;
 
 		static constexpr uint16_t InvalidIndex16{ 0xFFFF };
+		static constexpr uint32_t InvalidPoolAllocationId{ 0xFFFFFFFFu };
+
+		enum class Lifecycle : uint8_t
+		{
+			Building,
+			Compiled,
+			Executed,
+		};
+
+		[[nodiscard]] bool IsBuilding() const noexcept { return _lifecycle == Lifecycle::Building; }
+		[[nodiscard]] bool HasBeenCompiled() const noexcept { return _lifecycle != Lifecycle::Building; }
 
 		/** ビュー種別(テクスチャビューのレコードが持つ)。 */
 		enum class RGViewType : uint8_t
@@ -283,7 +295,7 @@ namespace zen
 			rhi::PipelineAccess importedFinalAccess{ rhi::PipelineAccess::Undefined };
 			bool imported{ false };
 			bool acquiredFromPool{ false };
-			uint32_t poolAllocationId{ 0xFFFFFFFFu };
+			uint32_t poolAllocationId{ InvalidPoolAllocationId };
 			ResourceTrackingState state{};
 			PlacementInfo placement{};
 			std::pmr::vector<VersionInfo> versions;
@@ -418,7 +430,7 @@ namespace zen
 		// このグラフインスタンスの世代(構築ごとに採番)。RGBufferAccess トークンに焼き込み、
 		// 別フレーム/別グラフの stale トークンを registry 解決時に検出する。
 		uint32_t _generation{ 0 };
-		bool _compiled{ false };
+		Lifecycle _lifecycle{ Lifecycle::Building };
 	};
 
 	/**
@@ -526,7 +538,7 @@ namespace zen
 		static_assert(std::is_trivially_destructible_v<PassData>, "PassData must be trivially destructible.");
 		static_assert(std::is_trivially_destructible_v<ExecuteFn>, "Execute lambda captures must be trivially destructible.");
 
-		ZEN_EXPECTS(!_compiled);
+		ZEN_EXPECTS(IsBuilding());
 		ZEN_EXPECTS(type != RGPassType::Raster || !asyncCompute); // Rasterは非同期にできない。
 
 		auto* executor{ _allocator.new_object<TRenderGraphLambdaExecutor<PassData, ExecuteFn>>(std::forward<ExecuteFn>(execute)) };

@@ -49,6 +49,11 @@ namespace zen
 		* 深度の範囲は[0, 1]です。
 		*/
 		[[nodiscard]] static Matrix44f PerspectiveInfiniteReverseRh(float fovyRadians, float aspectRatio, float nearPlane);
+		/**
+		* 右手系・ReverseDepth([0,1]・near=1 / far=0)の正射影行列を作成します(有限 far)。
+		* ビュー空間 z ∈ [-near, -far] を深度 [1, 0] へ線形に写します(w=1 のまま=透視除算なし)。
+		*/
+		[[nodiscard]] static Matrix44f OrthographicReverseRh(float halfWidth, float halfHeight, float nearPlane, float farPlane);
 		[[nodiscard]] static Matrix44f FromRotationX(float angleRadians);
 		[[nodiscard]] static Matrix44f FromRotationY(float angleRadians);
 		[[nodiscard]] static Matrix44f FromRotationZ(float angleRadians);
@@ -374,6 +379,19 @@ namespace zen
 			Simd::Set(0.0f, f, 0.0f, 0.0f),
 			Simd::Set(0.0f, 0.0f, 0.0f, -1.0f),
 			Simd::Set(0.0f, 0.0f, nearPlane, 0.0f)
+		};
+	}
+
+	inline Matrix44f Matrix44f::OrthographicReverseRh(float halfWidth, float halfHeight, float nearPlane, float farPlane)
+	{
+		// reverse-Z 線形: z' = (z_view + far) / (far - near)。z_view = -near → 1 / z_view = -far → 0。
+		const float invRange = 1.0f / (farPlane - nearPlane);
+		return Matrix44f
+		{
+			Simd::Set(1.0f / halfWidth, 0.0f, 0.0f, 0.0f),
+			Simd::Set(0.0f, 1.0f / halfHeight, 0.0f, 0.0f),
+			Simd::Set(0.0f, 0.0f, invRange, 0.0f),
+			Simd::Set(0.0f, 0.0f, farPlane * invRange, 1.0f)
 		};
 	}
 

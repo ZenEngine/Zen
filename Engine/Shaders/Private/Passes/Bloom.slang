@@ -25,7 +25,9 @@ SamplerState gBloomLinearClamp : register(s2);
 
 float GetLuminance(float3 color)
 {
-    return dot(color, float3(0.299, 0.587, 0.114));
+    // リニア Rec.709 の測光輝度(Core.Color の Luminance と同係数)。移植元の 0.299/0.587/0.114 は
+    // ガンマ空間 Rec.601 luma で、リニア HDR の Karis 重みに使うと青ハイライトを過大に抑制する。
+    return dot(color, float3(0.2126, 0.7152, 0.0722));
 }
 
 float3 ComputePartialAverage(float3 v0, float3 v1, float3 v2, float3 v3)

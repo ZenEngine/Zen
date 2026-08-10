@@ -73,6 +73,12 @@ public GBufferOut MeshMaterialPixelStage<M : IMaterial>(MeshVsOut input)
     ctx.positionDdyWS = ddy(input.positionWS);
 
     M material;
+    // アルファテストはテンプレート側で discard する(生成マテリアルの evalSurface には焼かれていない)。
+    // Opaque(usesAlphaTest=false)はコンパイル時に消える。
+    if (M.usesAlphaTest && !material.alphaTestPasses(ctx, params))
+    {
+        discard;
+    }
     const MaterialSurface surface = material.evalSurface(ctx, params);
 
     GBufferOut o;
@@ -82,8 +88,8 @@ public GBufferOut MeshMaterialPixelStage<M : IMaterial>(MeshVsOut input)
     return o;
 }
 
-// シャドウ深度用ピクセルステージ(Masked マテリアル)。出力は無く、evalSurface 冒頭に
-// 焼き込まれた「opacityMask < clip → discard」だけが目的(残りの式は DCE で消える)。
+// シャドウ深度用ピクセルステージ(Masked マテリアル)。出力は無く、alphaTestPasses による
+// discard だけが目的(マスク式以外の生成コードはリンクされない)。
 // VS は MeshMaterialVertexStage を共用(b1 = ライト viewProj。ShadowDepth.slang と同じ差し替え規約)。
 // 注意: b1 は GPU フィット時にフィットバッファの 256B ブロックを直指しするため、ここでは
 // gViewParams を **viewProj 以外読まない**(VS の viewProj 読みは offset 0 = 契約内)。
@@ -105,7 +111,10 @@ public void MeshMaterialShadowPixelStage<M : IMaterial>(MeshVsOut input)
     ctx.positionDdyWS = ddy(input.positionWS);
 
     M material;
-    MaterialSurface surface = material.evalSurface(ctx, params); // discard の副作用のみ利用(結果は捨てる)
+    if (M.usesAlphaTest && !material.alphaTestPasses(ctx, params))
+    {
+        discard;
+    }
 }
 
 // ポイントライト距離マップ用パス定数(b2)。Passes/ShadowDistance.slang の
@@ -118,7 +127,7 @@ struct MaterialShadowDistancePassConstants
 };
 ConstantBuffer<MaterialShadowDistancePassConstants> gMaterialShadowDistance : register(b2);
 
-// ポイントライト距離マップ用ピクセルステージ(Masked)。マスク評価(evalSurface 冒頭の discard)後、
+// ポイントライト距離マップ用ピクセルステージ(Masked)。マスク評価(alphaTestPasses → discard)後、
 // PsShadowDistance と同じ正規化距離を返す。VS は MeshMaterialVertexStage 共用(b1 = 面ごとの viewProj)。
 // gViewParams は viewProj 以外読まない規約(シャドウ depth 版と同じ)。
 public float MeshMaterialShadowDistancePixelStage<M : IMaterial>(MeshVsOut input)
@@ -138,7 +147,10 @@ public float MeshMaterialShadowDistancePixelStage<M : IMaterial>(MeshVsOut input
     ctx.positionDdyWS = ddy(input.positionWS);
 
     M material;
-    MaterialSurface surface = material.evalSurface(ctx, params); // discard の副作用のみ利用
+    if (M.usesAlphaTest && !material.alphaTestPasses(ctx, params))
+    {
+        discard;
+    }
 
     return length(input.positionWS - gMaterialShadowDistance.lightPosition) * gMaterialShadowDistance.invRange;
 }

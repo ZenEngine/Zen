@@ -54,7 +54,7 @@ namespace zen
 		// GPU オクルージョンカリング(前フレーム Hi-Z)。hzb 無効 or occlusionEnabled=false でスキップ。
 		Matrix44f prevViewProj{ Matrix44f::Identity }; // 前フレーム unjittered viewProj(球を前フレームクリップへ投影)
 		RGTextureHandle hzb{};           // 前フレーム Hi-Z(R32_Float・mip0 は半解像度)。無効 = テストしない
-		uint32_t hzbWidth{ 0 };          // Hi-Z mip0 の幅(= 描画解像度の半分)
+		uint32_t hzbWidth{ 0 };          // Hi-Z mip0 の幅(= 描画解像度を 2 冪へ切り上げた半分)
 		uint32_t hzbHeight{ 0 };
 		uint32_t hzbMipCount{ 0 };
 		bool occlusionEnabled{ false };  // false = テストをスキップ(初回/リサイズ/CVar off)
@@ -80,6 +80,10 @@ namespace zen
 		// **Max 縮小**の Hi-Z(タイル最遠 = 最大値)を渡すこと。prevViewProj = 前フレームのカスケード
 		// viewProj(SDSM/スナップで毎フレーム動く=リプロジェクションで吸収)。
 		bool occlusionOrtho{ false };
+		// このビットが立つインスタンスを不可視扱いで除外する(instance flags と AND)。シャドウビューは
+		// kMeshletInstanceFlagHasMasked(0x10)を渡し、Masked 入りインスタンスの影をレガシー提出
+		// (MeshletShadowPathSupported が対で判定)へ委ねる。メインビューは 0。
+		uint32_t excludeFlagsMask{ 0 };
 		// 真 SDSM(GPU フィット): 有効時、フラスタム平面と lodScale は上の CPU 値でなく
 		// このバッファ(ShadowCascadeFit.slang レイアウト・cascade*256 ブロック)から GPU が読む。
 		RGBufferHandle cascadeFit{};

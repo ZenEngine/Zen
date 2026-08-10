@@ -22,6 +22,8 @@ namespace Zen
             conf.SolutionPath = @"[solution.SharpmakeCsPath]";
 
             conf.AddProject<ZenToolsProject>(target);
+            // ZenShaderCompiler の生成ヘッダ/パッケージ検証(コンパイラ exe を子プロセス起動する)。
+            conf.AddProject<ZenShaderBuildTestsProject>(target);
         }
     }
 }

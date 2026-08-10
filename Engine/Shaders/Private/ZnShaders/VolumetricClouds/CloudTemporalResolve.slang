@@ -47,10 +47,11 @@ void CsCloudTemporalResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     if (gCloudTemporalConstants.historyValid != 0)
     {
-        // ワールド点の復元: ピクセルの視線方向 × マーチの代表距離。
+        // ワールド点の復元: ピクセルの視線方向 × マーチの代表距離。prevViewProj(unjittered 規約)へ
+        // 再投影するので、レイも unjittered 行列で作る(ジッタ入りと混ぜると再投影誤差が毎フレーム振動)。
         const float2 uv = (float2(pixel) + 0.5)
             / float2(gCloudTemporalConstants.width, gCloudTemporalConstants.height);
-        const float3 dirW = CameraRayDirection(gViewParams.invViewProj, gViewParams.cameraWorldPos, uv);
+        const float3 dirW = CameraRayDirection(gViewParams.invViewProjUnjittered, uv);
 
         DescriptorHandle<Texture2D<float4>> distanceHandle =
             (DescriptorHandle<Texture2D<float4>>)gCloudTemporalConstants.distanceIndex;

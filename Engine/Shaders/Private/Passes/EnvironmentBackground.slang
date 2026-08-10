@@ -36,18 +36,18 @@ float4 PsEnvironmentBackgroundCube(FullscreenVsOut input) : SV_Target0
     {
         discard; // ジオメトリあり(reverse-Z: 0 より大きい = 手前に何か描かれている)
     }
-    const float3 dir = CameraRayDirection(gViewParams.invViewProj, gViewParams.cameraWorldPos, input.uv);
+    const float3 dir = CameraRayDirection(gViewParams.invViewProj, input.uv);
     DescriptorHandle<TextureCube<float4>> cubeHandle = (DescriptorHandle<TextureCube<float4>>)gEnvBackground.equirectSrvIndex;
     TextureCube<float4> cube = cubeHandle;
     const float3 radiance = cube.SampleLevel(gEnvBackgroundLinearWrap, dir, 0).rgb;
     return float4(radiance * gEnvBackground.intensity, 1.0);
 }
 
-// ニュートラルな暗い縦グラデーション背景(スタジオのバックドロップ相当)。サムネイル/プレビュー用:
-// 環境写真を背景に描くと被写体と輝度が競合してシルエットが立たないため、背景だけ無地にする。
+// 落ち着いたグレー2色のチェッカーボード背景。サムネイル/プレビュー用:
+// 環境写真を背景に描くと被写体と輝度が競合してシルエットが立たないため、背景だけ無地パターンにする。
 // IBL(SH/プリフィルタ)は SkyLight 側でキューブから焼いたものがそのまま効く=質感表現は落ちない。
 [shader("pixel")]
-float4 PsEnvironmentBackgroundGradient(FullscreenVsOut input) : SV_Target0
+float4 PsEnvironmentBackgroundChecker(FullscreenVsOut input) : SV_Target0
 {
     const int2 pixel = int2(input.position.xy);
     DescriptorHandle<Texture2D<float4>> depthHandle = (DescriptorHandle<Texture2D<float4>>)gEnvBackground.depthTextureIndex;
@@ -56,9 +56,13 @@ float4 PsEnvironmentBackgroundGradient(FullscreenVsOut input) : SV_Target0
     {
         discard; // ジオメトリあり(reverse-Z)
     }
-    // 上が明るく下へ沈む(固定露出 EV100 0 でダークグレーに写る HDR 値。被写体より常に暗い)。
-    const float3 top = float3(0.10, 0.10, 0.11);
-    const float3 bottom = float3(0.015, 0.015, 0.018);
-    const float3 color = lerp(top, bottom, saturate(input.uv.y));
+    // セルは短辺の 1/16(解像度非依存)。ビューポートサイズ定数は無いので pixel/uv から復元する。
+    const float2 viewportSize = input.position.xy / max(input.uv, 1e-5);
+    const float cellSize = max(min(viewportSize.x, viewportSize.y) / 16.0, 1.0);
+    const int2 cell = int2(input.position.xy / cellSize);
+    // 固定露出 EV100 0 でダークグレー2色に写る HDR 値(低コントラスト。被写体より常に暗い)。
+    const float3 light = float3(0.085, 0.085, 0.092);
+    const float3 dark = float3(0.055, 0.055, 0.060);
+    const float3 color = ((cell.x + cell.y) & 1) == 0 ? light : dark;
     return float4(color * gEnvBackground.intensity, 1.0);
 }

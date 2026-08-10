@@ -17,6 +17,7 @@ namespace zen
 		perView.invViewProj = Matrix44f::Identity;   // 深度/距離パスでは未使用
 		perView.prevViewProj = viewProj;
 		perView.prevInvViewProj = Matrix44f::Identity;
+		perView.invViewProjUnjittered = Matrix44f::Identity; // 深度/距離パスでは未使用
 		const rhi::TransientAllocation allocation{ device.AllocateTransient(sizeof(perView), 256) };
 		std::memcpy(allocation.cpuAddress, &perView, sizeof(perView));
 		return allocation.gpuAddress;

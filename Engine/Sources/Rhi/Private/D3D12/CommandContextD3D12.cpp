@@ -541,6 +541,10 @@ namespace zen::rhi
 	void CommandContextD3D12::WriteTimestamp(uint32_t timestampIndex)
 	{
 		ZEN_EXPECTS(_queueType != CommandQueueType::Copy);
+		if (timestampIndex >= MaxTimestampsPerFrame)
+		{
+			return; // フレーム内予算満杯(InvalidTimestampIndex)= 計測スキップ。ヒープ外へ書かない
+		}
 		_commandList->EndQuery(_device.GetTimestampQueryHeap(), D3D12_QUERY_TYPE_TIMESTAMP, _device.GetTimestampGlobalIndex(timestampIndex));
 	}
 }

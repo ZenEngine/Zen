@@ -74,6 +74,15 @@ namespace zen
 			return Span<const std::byte>{ _shadowDistanceShader.data(), _shadowDistanceShader.size() };
 		}
 
+		/**
+		* VisBuffer マスクラスタ用 PS(マスク評価+discard+payload 出力)DXIL。Masked のみ。
+		* 空 = Opaque または旧 cook(メッシュレット経路に乗せずレガシー描画へフォールバック)。
+		*/
+		[[nodiscard]] Span<const std::byte> VisBufferMaskPixelShader() const
+		{
+			return Span<const std::byte>{ _visBufferMaskShader.data(), _visBufferMaskShader.size() };
+		}
+
 		/** 生成ソースのハッシュ(PSO 共有キー。blob 内 view)。既定マテリアルは空。 */
 		[[nodiscard]] std::string_view SourceHash() const noexcept { return _sourceHash; }
 
@@ -126,6 +135,7 @@ namespace zen
 		std::vector<std::byte> _resolveShader{}; // bulk チャンク
 		std::vector<std::byte> _shadowShader{};         // bulk チャンク(Masked のみ)
 		std::vector<std::byte> _shadowDistanceShader{}; // bulk チャンク(Masked のみ)
+		std::vector<std::byte> _visBufferMaskShader{};  // bulk チャンク(Masked のみ)
 		std::vector<std::byte> _paramBlock{};    // bulk チャンク
 		Span<const MaterialProductTexture> _textures{};     // product blob 内 view(検証済み)
 		Span<const MaterialProductParameter> _parameters{}; // product blob 内 view(検証済み)

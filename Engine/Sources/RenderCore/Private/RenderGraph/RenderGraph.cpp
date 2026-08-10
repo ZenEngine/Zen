@@ -450,6 +450,13 @@ namespace zen
 		_generation = s_generationCounter.fetch_add(1, std::memory_order_relaxed);
 	}
 
+	RenderGraph::~RenderGraph()
+	{
+		// Compile のみ行う経路(テスト/可視化/フレーム中断)でもプールを占有し続けない。
+		// ReleaseTransients は冪等なので、正常に Execute 済みのグラフでも安全に呼べる。
+		ReleaseTransients();
+	}
+
 	namespace
 	{
 		/** バージョン0(初期状態)を全サブリソース範囲で登録する。 */
@@ -467,6 +474,7 @@ namespace zen
 
 	RGTextureHandle RenderGraph::CreateTexture(const char8_t* name, const rhi::TextureDesc& desc)
 	{
+		ZEN_EXPECTS(IsBuilding());
 		const uint16_t index{ ToIndex16(_textures.size()) };
 		TextureRecord& record{ _textures.emplace_back(_allocator) };
 		record.name = name;
@@ -479,6 +487,7 @@ namespace zen
 	RGTextureHandle RenderGraph::ImportTexture(const char8_t* name, rhi::TextureHandle texture, const rhi::TextureDesc& desc,
 		rhi::PipelineAccess currentAccess, rhi::PipelineAccess finalAccess)
 	{
+		ZEN_EXPECTS(IsBuilding());
 		ZEN_EXPECTS(texture.IsValid());
 		const uint16_t index{ ToIndex16(_textures.size()) };
 		TextureRecord& record{ _textures.emplace_back(_allocator) };
@@ -494,6 +503,7 @@ namespace zen
 
 	RGBufferHandle RenderGraph::CreateBuffer(const char8_t* name, const rhi::BufferDesc& desc)
 	{
+		ZEN_EXPECTS(IsBuilding());
 		const uint16_t index{ ToIndex16(_buffers.size()) };
 		BufferRecord& record{ _buffers.emplace_back(_allocator) };
 		record.name = name;
@@ -505,6 +515,7 @@ namespace zen
 	RGBufferHandle RenderGraph::ImportBuffer(const char8_t* name, rhi::BufferHandle buffer, const rhi::BufferDesc& desc,
 		rhi::PipelineAccess currentAccess, rhi::PipelineAccess finalAccess)
 	{
+		ZEN_EXPECTS(IsBuilding());
 		ZEN_EXPECTS(buffer.IsValid());
 		const uint16_t index{ ToIndex16(_buffers.size()) };
 		BufferRecord& record{ _buffers.emplace_back(_allocator) };
@@ -529,6 +540,7 @@ namespace zen
 		const RGTextureSubresourceRange& range, rhi::TextureViewColorSpace colorSpace,
 		rhi::TextureViewDimension dimension)
 	{
+		ZEN_EXPECTS(IsBuilding());
 		ZEN_EXPECTS(texture.index < _textures.size());
 		const TextureRecord& record{ _textures[texture.index] };
 		const uint16_t numMips{ record.desc.numMipLevels };
@@ -710,14 +722,14 @@ namespace zen
 	void RenderGraph::Compile()
 	{
 		ZEN_PROFILE_ZONE_NAMED("RenderGraph::Compile");
-		ZEN_EXPECTS(!_compiled);
+		ZEN_EXPECTS(IsBuilding());
 		CullPasses();
 		ComputeLastUses();
 		BuildBatches();
 		CompileBarriers();
 		ResolveSplitBarrierConflicts();
 		CompileEpilogue();
-		_compiled = true;
+		_lifecycle = Lifecycle::Compiled;
 	}
 
 	void RenderGraph::ResolveSplitBarrierConflicts()
@@ -1244,11 +1256,11 @@ namespace zen
 			{
 				TextureRecord& record{ _textures[access.textureIndex] };
 				if (record.acquiredFromPool
-					&& record.poolAllocationId != 0xFFFFFFFFu
+					&& record.poolAllocationId != InvalidPoolAllocationId
 					&& record.state.lastUsePassIndex == passIndex)
 				{
 					_pool.ReleaseTexture(record.poolAllocationId, record.state.accessUnion);
-					record.poolAllocationId = 0xFFFFFFFFu;
+					record.poolAllocationId = InvalidPoolAllocationId;
 				}
 			}
 		}
@@ -1359,7 +1371,7 @@ namespace zen
 	rhi::SyncPoint RenderGraph::Execute()
 	{
 		ZEN_PROFILE_ZONE_NAMED("RenderGraph::Execute");
-		ZEN_EXPECTS(_compiled);
+		ZEN_EXPECTS(_lifecycle == Lifecycle::Compiled);
 
 		// ---- フェーズ0(単一スレッド): 全ビューをデバイスへ実体化する。 ----
 		// デバイス側の遅延生成(bindless 割当/ディスクリプタ確保)は非スレッドセーフのため、記録の
@@ -1538,6 +1550,7 @@ namespace zen
 		}
 
 		ReleaseTransients();
+		_lifecycle = Lifecycle::Executed;
 		return lastGraphicsSync;
 	}
 
@@ -1708,15 +1721,29 @@ namespace zen
 		{
 			const uint32_t endTimestamp{ _device.AllocateTimestamp() };
 			commandContext.WriteTimestamp(endTimestamp);
-			_profiler->RecordPassRange(pass._name,
-				pass._asyncCompute ? rhi::CommandQueueType::Compute : rhi::CommandQueueType::Graphics,
-				beginTimestamp, endTimestamp);
+			// フレーム内予算満杯(InvalidTimestampIndex)のパスは記録しない(このパスの計測だけ欠ける)。
+			if (beginTimestamp != rhi::InvalidTimestampIndex && endTimestamp != rhi::InvalidTimestampIndex)
+			{
+				_profiler->RecordPassRange(pass._name,
+					pass._asyncCompute ? rhi::CommandQueueType::Compute : rhi::CommandQueueType::Graphics,
+					beginTimestamp, endTimestamp);
+			}
 		}
 	}
 
 	void RenderGraph::ReleaseTransients()
 	{
-		// テクスチャのメモリはCompile中に(最後の使用パスの時点で)解放済み。ここではバッファのみ。
+		// 通常、テクスチャのメモリは Compile 中の最後の使用パスで解放される。
+		// 途中終了にも耐えるよう、残存する割り当てがあればここで回収する。
+		for (TextureRecord& record : _textures)
+		{
+			if (record.acquiredFromPool && record.poolAllocationId != InvalidPoolAllocationId)
+			{
+				_pool.ReleaseTexture(record.poolAllocationId, record.state.accessUnion);
+				record.poolAllocationId = InvalidPoolAllocationId;
+			}
+		}
+
 		for (BufferRecord& record : _buffers)
 		{
 			if (record.acquiredFromPool)

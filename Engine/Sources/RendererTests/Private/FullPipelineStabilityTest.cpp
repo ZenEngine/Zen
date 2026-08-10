@@ -114,7 +114,6 @@ namespace zen::test
 			defaultMaterial.roughness = 0.8f;
 			const uint32_t paramOffset{ scene.GetMaterialSystem().RegisterBlock(Span<const std::byte>{
 				reinterpret_cast<const std::byte*>(&defaultMaterial), sizeof(defaultMaterial) }) };
-			scene.GetMaterialSystem().Upload();
 
 			// 太陽(directional light)。無灯だと未照明=真っ黒で「描けているか」を画素数で判定できない。
 			GpuDirectionalLight sun{};
@@ -219,6 +218,7 @@ namespace zen::test
 				perView.cameraWorldPos = Vector3f{ 2.0f, 3.0f, -6.0f };
 				perView.prevViewProj = perView.viewProj;
 				perView.prevInvViewProj = perView.invViewProj;
+				perView.invViewProjUnjittered = perView.invViewProj;
 				perView.frameIndex = 0; // ノイズアニメーション凍結(上記コメント参照)
 				const rhi::TransientAllocation viewConstants{
 					system.GetDevice().AllocateTransient(sizeof(PerViewConstants), 256) };

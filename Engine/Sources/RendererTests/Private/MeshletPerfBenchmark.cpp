@@ -112,7 +112,6 @@ namespace zen::test
 			defaultMaterial.roughness = 0.8f;
 			const uint32_t paramOffset{ scene.GetMaterialSystem().RegisterBlock(Span<const std::byte>{
 				reinterpret_cast<const std::byte*>(&defaultMaterial), sizeof(defaultMaterial) }) };
-			scene.GetMaterialSystem().Upload();
 
 			GpuDirectionalLight sun{};
 			sun.intensity = 4.0f;
@@ -223,6 +222,8 @@ namespace zen::test
 					perView.cameraWorldPos = eye;
 					perView.prevViewProj = perView.viewProj;
 					perView.prevInvViewProj = perView.invViewProj;
+				perView.invViewProjUnjittered = perView.invViewProj;
+					perView.invViewProjUnjittered = perView.invViewProj;
 					perView.frameIndex = 0;
 					const rhi::TransientAllocation viewConstants{
 						system.GetDevice().AllocateTransient(sizeof(PerViewConstants), 256) };

@@ -134,6 +134,7 @@ namespace ZenEditor.App.Plugins.Contributions
             // ランタイム発(ビューポート内の W/E/R/X キー)はここで受けて複製へ適用する(再送なし)。
             // 永続(EditorGeneralConfig.GizmoSpace)はどちら発でも GizmoSpaceChanged 経由で保存される。
             _viewport.InitializeGizmoLocal(general.GizmoSpace == GizmoSpace.Local);
+            _viewport.InitializeGizmoMode((byte)general.GizmoMode);
             _channel.On<ZenEditor.Generated.Cpp.GizmoStateChangedMsgReader>(state =>
                 Dispatcher.UIThread.Post(() => _viewport.ApplyRemoteGizmoState(state.Mode, state.Space)));
             _viewport.GizmoSpaceChanged += () =>
@@ -143,15 +144,31 @@ namespace ZenEditor.App.Plugins.Contributions
                 _config.Save(saved);
                 _menus.Invalidate(); // メニューのチェック表示を更新(ツールバー/X キーから切り替えた場合)
             };
+            _viewport.GizmoModeChanged += () =>
+            {
+                EditorGeneralConfig saved = _config.Load<EditorGeneralConfig>();
+                saved.GizmoMode = (GizmoMode)_viewport.GizmoMode;
+                _config.Save(saved);
+            };
+
+            // 4 分割(2x2)。状態の真実はエディタ側(復元+明示値 push=viewport.split 0|1)。
+            _viewport.InitializeViewportSplit(general.ViewportSplit);
+            _viewport.ViewportSplitChanged += () =>
+            {
+                EditorGeneralConfig saved = _config.Load<EditorGeneralConfig>();
+                saved.ViewportSplit = _viewport.IsViewportSplit;
+                _config.Save(saved);
+            };
 
             // ランタイム接続時に現在の表示状態を再適用する(ランタイムは既定値で起動するため、
             // 変更したまま再起動すると送り直さない限りエディタの表示とずれる)。
-            _channel.RuntimeConnected += () =>
+            _channel.RuntimeConnected += () => Dispatcher.UIThread.Post(() =>
             {
                 _viewport.PushGridVisible();
                 _viewport.PushEditorIconsVisible();
                 _viewport.PushGizmoState();
-            };
+                _viewport.ReopenScenePanes(); // 分割 ON なら追加ペイン窓を開き直す(設定は Ready 後に全量 push)
+            });
 
             // グリッド/ギズモ軸空間のメニュー項目は廃止(ビューポートツールバーの「表示 ▾」と
             // ローカルトグルが正・状態の真実は ViewportService のまま)。

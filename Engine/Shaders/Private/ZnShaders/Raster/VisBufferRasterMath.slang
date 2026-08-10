@@ -81,8 +81,15 @@ public int ClipTriangleNear(float4 v0, float4 v1, float4 v2, out float4 poly[4])
         }
         if ((di >= 0.0) != (dj >= 0.0)) // 辺が near 平面をまたぐ = 交点を挿入
         {
-            const float tt = di / (di - dj);
-            poly[count] = lerp(src[i], src[j], tt);
+            // 交点は辺の向きに依存しない正準順(可視側→不可視側)で計算する。隣接三角形は同じ辺を
+            // 逆向きに歩くため、向きなりに lerp すると浮動小数の丸めが辺ごとに違い、24.8 スナップ後に
+            // 別サブピクセルへ落ちて共有辺に針穴が開く(水密契約の破れ)。
+            const bool iInside = di >= 0.0;
+            const float4 a = iInside ? src[i] : src[j];
+            const float4 b = iInside ? src[j] : src[i];
+            const float da = iInside ? di : dj;
+            const float db = iInside ? dj : di;
+            poly[count] = lerp(a, b, da / (da - db));
             ++count;
         }
     }

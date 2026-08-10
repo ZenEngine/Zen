@@ -35,7 +35,7 @@ struct MeshletCullConstants
     float lodPixelThreshold; // 投影誤差がこれ以下なら粗い LOD を許す(<=0 で常に LOD0)
     uint occlusionEnabled;   // 0 = Hi-Z オクルージョンテストをスキップ(初回/リサイズ/CVar off)
     uint hzbSrv;             // 前フレーム Hi-Z(R32_Float・mip0 半解像度)の SRV
-    uint hzbWidth;           // Hi-Z mip0 の幅(= 描画解像度の半分)
+    uint hzbWidth;           // Hi-Z mip0 の幅(= 描画解像度を 2 冪へ切り上げた半分)
 
     uint hzbHeight;
     uint hzbMipCount;
@@ -75,9 +75,11 @@ struct MeshletCullConstants
     uint cascadeFitSrv;
 
     uint cascadeFitOffsetBytes; // このカスケードのブロック先頭(cascade * 256)
-    uint _cullPadB;
-    uint _cullPadC;
-    uint _cullPadD;
+    // Masked(アルファテスト)統合:
+    uint excludeFlagsMask;   // このビットが立つインスタンスを不可視扱い(シャドウビューが hasMasked を除外し
+                             // レガシーシャドウ提出に委ねる。メインビューは 0)
+    uint slotsSrv;           // スロットテーブル(8B {paramOffset, bucketIndex})。masked 分類用
+    uint maskedBucketMask;   // bit b = バケット b は masked(SW/hybrid 分類で常に HW へ強制)
 
     float4x4 prevViewProj;   // 前フレーム unjittered viewProj(球を前フレームクリップへ投影)
 };
@@ -322,6 +324,14 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0)); // lodCount==0 = 不可視マーカー
         return;
     }
+    // 除外フラグ(シャドウビューの hasMasked 等)。該当インスタンスはこのビューでは描かない
+    // (レガシー経路が対で描く契約。ラスタステートが吸収していた条件をカリングが先に落とさない、の逆:
+    //  ここは「経路ごと描き手を替える」ための明示除外)。
+    if ((instance.flags & gMeshletCull.excludeFlagsMask) != 0)
+    {
+        visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0));
+        return;
+    }
     const float3 centerWorld = TransformPoint(instance, instance.boundsCenterRadius.xyz);
     const float radiusWorld = instance.boundsCenterRadius.w * instance.maxScale;
     // frustum 外は常にカリング。occlusion は debug/二相(deferred)ではインスタンス単位で落とさない
@@ -559,8 +569,11 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             {
                 const float distance = max(length(centerWorld - gMeshletCull.cameraPos) - radiusWorld, 1e-3);
                 const float projectedRadius = radiusWorld * gMeshletCull.lodScale / distance;
+                // Masked スロットは常に HW(マスク評価はラスタ PS で行う契約。SW/CS では discard 不可)。
+                const bool masked = MeshletSlotIsMasked(
+                    gMeshletCull.slotsSrv, instance, header, gMeshletCull.maskedBucketMask);
                 RWByteAddressBuffer slotClass = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.slotClassUav;
-                slotClass.Store(slot * 4, projectedRadius < gMeshletCull.swPixelThreshold ? 1u : 0u);
+                slotClass.Store(slot * 4, (!masked && projectedRadius < gMeshletCull.swPixelThreshold) ? 1u : 0u);
             }
         }
         if (gMeshletCull.occlusionDebug != 0)
@@ -602,7 +615,12 @@ void CsDeferredCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 
     const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, entry.x);
     ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
-    const float4 boundsLocal = LoadMeshletBoundsLocal(meshletData, entry.y);
+    // 相1(CsMeshletCull)と同じバウンズ契約であること: スキンは cooked meshlet 球が嘘なので
+    // インスタンス球(swept)で代用する。相1 と違う球で再判定すると、変形後ジオメトリを含まない
+    // 球が「まだ隠れている」と誤判定し、disocclusion フレームでスキンメッシュに穴が開く。
+    const bool skinned = (instance.flags & kMeshletInstanceFlagSkinned) != 0;
+    const float4 boundsLocal = skinned
+        ? instance.boundsCenterRadius : LoadMeshletBoundsLocal(meshletData, entry.y);
     const float3 centerWorld = TransformPoint(instance, boundsLocal.xyz);
     const float radiusWorld = boundsLocal.w * instance.maxScale;
 

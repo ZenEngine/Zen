@@ -3,11 +3,14 @@
 #include "Post/AutoExposurePass.h"
 #include "Debug/DebugDrawPass.h"
 #include "Debug/DebugViewPass.h"
+#include "Debug/WireframePass.h"
 #include "Common/HzbPass.h"
 #include "Post/FxaaPass.h"
 #include "Editor/EditorIconPass.h"
 #include "Editor/GizmoPass.h"
 #include "Editor/GridPass.h"
+#include "Editor/ViewAxesPass.h"
+#include "Editor/MeshStatsPass.h"
 #include "GBuffer/GBufferPass.h"
 #include "GBuffer/DecalPass.h"
 #include "Shadow/CascadedShadowRenderer.h"
@@ -222,6 +225,7 @@ namespace zen
 	// (SceneColor はライティング → スカイ → 雲 → TAA と物理実体が移る)。
 	static const StringId kBbSceneColor{ u8"SceneColor" }; // HDR シーンカラー(RGBA16F)
 	static const StringId kBbSceneDepth{ u8"SceneDepth" }; // シーン深度(D32・reverse-Z。G-Buffer 後から有効)
+	static const StringId kBbSkyTransmittanceLut{ u8"SkyTransmittanceLut" }; // 大気透過率 LUT(スカイパス後から有効。雲が太陽色の減衰に使う)
 
 	// 履歴バッファ基盤(HistoryTexture + prevViewProj)の検証パス。Off ならパスも履歴確保も発生しない。
 	static CVarInt GCVarHistoryDebug(u8"r.HistoryDebug", 0,
@@ -362,6 +366,8 @@ namespace zen
 
 		// バッファ可視化(view の ViewMode)。有効時はトーンマップの代わりに選択バッファを表示する。
 		_debugViewPass = std::make_unique<DebugViewPass>(device, shaders, psoCache);
+		// ワイヤフレーム表示(view の ViewMode::Wireframe)。有効時は全パイプラインを置き換える。
+		_wireframePass = std::make_unique<WireframePass>(device, shaders, psoCache);
 		_hzbPass = std::make_unique<HzbPass>(device, shaders, psoCache);
 
 		// CSM(r.Shadow)。太陽のカスケード深度パス群を生成し、ライティングが ShadowOutput を読む。
@@ -384,6 +390,19 @@ namespace zen
 		if (pipelineDesc.editorOverlays)
 		{
 			_editorIconPass = std::make_unique<EditorIconPass>(device);
+		}
+
+		// 右上のワールド座標軸ナビ。エディタ専用(表示は view 設定 showViewAxes)。
+		if (pipelineDesc.editorOverlays)
+		{
+			_viewAxesPass = std::make_unique<ViewAxesPass>(device, shaders, psoCache);
+		}
+
+		// メッシュ統計オーバーレイ(アセットプレビュー窓の TRI/VTX/UV 印字)。エディタ専用
+		// (表示と値は view 設定 showMeshStats + meshStats*)。
+		if (pipelineDesc.editorOverlays)
+		{
+			_meshStatsPass = std::make_unique<MeshStatsPass>(device, shaders, psoCache);
 		}
 
 		// デバッグ描画フラッシュ。DebugDrawQueue のライン群を LineList で LDR へ乗せる。
@@ -499,6 +518,18 @@ namespace zen
 		}
 		return GetAaMode() == AaMode::Taa;
 	}
+
+	bool RenderPipeline::IsTaaEnabled(const ViewMode viewMode) const
+	{
+		// 最終画像が TAA resolve を通らないモードにはジッタを入れない。Wireframe は全パイプライン
+		// 置換、バッファ可視化(DebugView 系)は G-Buffer 等の生値を直接表示するため、平均化されない
+		// ±0.5px のジッタが細線/エッジの毎フレーム振動(じらつき)としてそのまま見える。
+		if (viewMode == ViewMode::Wireframe || DebugViewValueFromViewMode(viewMode) != 0)
+		{
+			return false;
+		}
+		return IsTaaEnabled();
+	}
 	/**
 	* Render() のステージ間で受け渡すフレームローカル状態(寿命 = Render() 1 回)。
 	* 各ステージは自分の成果だけを書き、以降のステージが読む。パス私有型(GBufferOutput 等)を
@@ -525,6 +556,7 @@ namespace zen
 		Span<const DrawPacket> velocityPackets{};
 		Span<const DrawPacket> pickingPackets{};
 		Span<const DrawPacket> selectionPackets{};
+		Span<const DrawPacket> wireframePackets{}; // ViewMode::Wireframe のみ(他モードは空)
 		Span<const DrawPacket> editorIconPackets{}; // エディタ開発アイコン(奥→手前ソート済み)
 
 		// AddShadowPasses の成果
@@ -574,9 +606,20 @@ namespace zen
 		RenderView& view{ ctx.view };
 		MeshletScene* const meshletScene{ ctx.meshletScene };
 
+		// マテリアルパラメータバッファ(DEFAULT ヒープ常駐)の追記分コピーを最初に積む
+		// (以降の G-Buffer/リゾルブ/PT が record 時に SRV を pull して読む)。追記ゼロなら no-op。
+		if (scene != nullptr)
+		{
+			scene->GetMaterialSystem().Flush(graph);
+		}
+
+		// ---- ワイヤフレーム表示(view の ViewMode): 専用リストだけ収集して置き換え描画する
+		//      (Render() が collect 直後に早期 return = 以降のパイプラインは一切積まれない)。 ----
+		const bool wireframeMode{ view.Settings().viewMode == ViewMode::Wireframe };
+
 		// ---- VisBuffer(メッシュレット GPU 駆動)経路の有効判定。有効な view ではメッシュレット対応
 		//      インスタンスが GBuffer リストから抜ける(GPU 駆動側が描く)ため、collect 前に確定させる。
-		const bool visBufferEnabled{ GCVarVisBuffer.Get() != 0 && scene != nullptr };
+		const bool visBufferEnabled{ GCVarVisBuffer.Get() != 0 && scene != nullptr && !wireframeMode };
 		view.SetMeshletGBufferSkip(visBufferEnabled);
 
 		// メッシュレット GPU シーンは collect/シャドウより先に更新する(シャドウの meshlet カリングが
@@ -614,6 +657,45 @@ namespace zen
 
 		// ---- draw list mask: このフレームで必要なリストだけ収集させる(feature は 1 回走査)。 ----
 		DrawListMask drawListMask{};
+		if (wireframeMode)
+		{
+			// ワイヤフレームは専用リスト+選択マスクのみ(GBuffer/シャドウ等は収集しない=コストゼロ)。
+			// 選択アウトラインは置き換え表示にも乗せる(AddReplacementOverlayPasses)。ゲートは通常経路と同一。
+			drawListMask.Set(DrawListTag::Wireframe);
+			if (_selectionOutlinePass != nullptr && scene != nullptr && GCVarSelectionOutline.Get() != 0
+				&& (scene->GetMeshFeature().HasSelection() || scene->GetEditorIconFeature().HasSelection()))
+			{
+				drawListMask.Set(DrawListTag::SelectionMask);
+			}
+			// クリック選択も通常どおり効かせる(ID ラスタはワイヤ側のソリッド深度プリパスに EQUAL)。
+			if (_pickingPass != nullptr && _pickingPass->HasPendingPick())
+			{
+				drawListMask.Set(DrawListTag::Picking);
+			}
+			view.SetDrawListMask(drawListMask);
+			if (scene != nullptr)
+			{
+				for (IRenderFeature* feature : scene->Features())
+				{
+					feature->CollectDrawPackets(view);
+				}
+			}
+			const auto copyWireList = [&graph, &view](DrawListTag tag) -> Span<const DrawPacket>
+			{
+				const Span<const DrawPacket> src{ view.GetDrawList(tag) };
+				const Span<DrawPacket> dst{ graph.AllocateFrameArray<DrawPacket>(src.size()) };
+				if (!src.empty())
+				{
+					std::memcpy(dst.data(), src.data(), src.size() * sizeof(DrawPacket));
+				}
+				return Span<const DrawPacket>{ dst.data(), dst.size() };
+			};
+			ctx.wireframePackets = copyWireList(DrawListTag::Wireframe);
+			ctx.selectionPackets = copyWireList(DrawListTag::SelectionMask);
+			ctx.pickingPackets = copyWireList(DrawListTag::Picking);
+			ctx.visBufferEnabled = false;
+			return;
+		}
 		drawListMask.Set(DrawListTag::GBuffer);
 		if (scene != nullptr && GCVarShadow.Get() != 0)
 		{
@@ -748,8 +830,18 @@ namespace zen
 				{
 					float m[16];
 					std::memcpy(m, &unjitteredClip, sizeof(m));
-					m[8] += view.JitterX(); // 注入側(ViewportRenderer)が減算した値を戻す
-					m[9] += view.JitterY();
+					// 注入側(ViewportRenderer)の逆操作。注入列は投影で異なる:
+					// 透視(m[11]=-1)= 列 2 減算 / 正射影(m[11]=0)= 列 3(平行移動)加算。
+					if (m[11] != 0.0f)
+					{
+						m[8] += view.JitterX();
+						m[9] += view.JitterY();
+					}
+					else
+					{
+						m[12] -= view.JitterX();
+						m[13] -= view.JitterY();
+					}
 					std::memcpy(&unjitteredClip, m, sizeof(m));
 				}
 				const Matrix44f unjitteredViewProj{ unjitteredClip * view.WorldToView() };
@@ -808,16 +900,21 @@ namespace zen
 				// ハイブリッド分類はカリング(CsMeshletCull)が slotClass へ1回だけ書き、両ラスタは読むだけ
 				// (HW/SW で式を再計算すると FMA 契約差で閾値ちょうどのクラスタが食い違う=穴/二重描画)。
 				cullView.swPixelThreshold = hybrid ? GCVarVisBufferSwPixelThreshold.Get() : 0.0f;
+				const uint32_t materialBufferSrv{ scene->GetMaterialSystem().BufferSrvIndex() };
 				const auto rasterize = [&](const MeshletCullOutputs& cull, const Matrix44f& rasterViewProj) -> VisBufferOutput
 				{
 					if (swRasterAll)
 					{
-						return _visBufferSwRasterPass->AddPass(
-							graph, width, height, *meshletScene, cull, rasterViewProj);
+						VisBufferOutput sw{ _visBufferSwRasterPass->AddPass(
+							graph, width, height, *meshletScene, cull, rasterViewProj) };
+						// SW は masked スロットを描かない契約 → HW のマスクラスタ(バケット毎 dispatch)を追記。
+						_visBufferPass->AddMaskedPass(graph, *meshletScene, cull, sw, rasterViewProj, materialBufferSrv);
+						return sw;
 					}
-					// HW ラスタ。hybrid 時はカリングが分類した SW スロット(cull.slotClass)を SW に譲る。
+					// HW ラスタ。hybrid 時はカリングが分類した SW スロット(cull.slotClass)を SW に譲る
+					// (masked バケットは AddPass 内で opaque の後にバケット毎 dispatch される)。
 					VisBufferOutput hw{ _visBufferPass->AddPass(graph, width, height, *meshletScene, cull,
-						rasterViewProj, hybrid) };
+						rasterViewProj, hybrid, materialBufferSrv) };
 					if (hybrid)
 					{
 						// SW スロットを SW でラスタし、HW ターゲットへ深度テスト Greater でマージ追記(各クラスタ 1 回描き)。
@@ -864,7 +961,7 @@ namespace zen
 					{
 						_visBufferPass->AddAppendPass(graph, *meshletScene,
 							cullOutputs.visibleList, deferredOut.meshDispatchArgs, cullOutputs.counters,
-							cullOutputs.capacity, visBuffer, view.ViewProj());
+							cullOutputs.capacity, visBuffer, view.ViewProj(), materialBufferSrv);
 						meshletVelocityDraw.deferredArgs = deferredOut.meshDispatchArgs; // velocity も復活分を描く
 					}
 				}
@@ -1443,6 +1540,17 @@ namespace zen
 		RenderGraph& graph{ ctx.graph };
 		const RenderScene* const scene{ ctx.scene };
 		RenderView& view{ ctx.view };
+		// 正射影ビュー(軸固定 Top/Front 等): 空・雲・環境背景は透視レイ復元(w=0 の方向逆射影)前提
+		// のため積まない = DCC 同様の無地背景。IBL(ライティングへの寄与)は ResolveLightingInputs
+		// 側で解決済みなので陰影には影響しない。判定は viewToClip の w 行(列優先 m[11])。
+		{
+			float viewToClipM[16];
+			std::memcpy(viewToClipM, &view.ViewToClip(), sizeof(viewToClipM));
+			if (viewToClipM[11] == 0.0f)
+			{
+				return;
+			}
+		}
 		RGTextureHandle& sceneColor{ ctx.sceneColor };
 		const RGTextureHandle sceneDepth{ ctx.sceneDepth };
 		const bool pathTracerActive{ ctx.pathTracerActive };
@@ -1451,14 +1559,14 @@ namespace zen
 		const bool skyLightReady{ ctx.skyLightReady };
 
 		// ---- スタジオ背景モード(environmentBackground=false。サムネイル/プレビュー): 環境は IBL に
-		//      だけ使い、背景は無地の暗グラデーション。大気散乱・雲も背景装飾なので積まない。 ----
+		//      だけ使い、背景は無地のチェッカーボード。大気散乱・雲も背景装飾なので積まない。 ----
 		if (!pathTracerActive && !_environmentBackground)
 		{
 			if (scene != nullptr && scene->GetSkyLightFeature().HasCubeSource())
 			{
 				scene->GetSkyLightFeature().UpdateEnvironmentCapture(graph); // IBL 焼き直しは従来どおり
 			}
-			sceneColor = _environmentBackgroundPass->AddGradientPass(graph, sceneColor, sceneDepth, view);
+			sceneColor = _environmentBackgroundPass->AddCheckerPass(graph, sceneColor, sceneDepth, view);
 			graph.Blackboard().Set(kBbSceneColor, sceneColor);
 			return;
 		}
@@ -1495,8 +1603,12 @@ namespace zen
 			const uint32_t cloudDebugMode{ volumetricCloudsMode >= 2 ? static_cast<uint32_t>(volumetricCloudsMode) : 0u };
 			// 雲の環境光色 = 空 SH(プローブでなく純スカイ。雲は空中にあるのでシーンプローブは不適)。
 			const uint32_t cloudAmbientShSrv{ skyLightReady ? skyLight->IrradianceShSrv() : rhi::InvalidBindlessIndex };
+			// 大気透過率 LUT(スカイパスが同一グラフ内で公開。スカイ非アクティブ時は無効 = 透過率 1)。
+			RGTextureHandle skyTransmittanceLut{};
+			(void)graph.Blackboard().TryGet(kBbSkyTransmittanceLut, skyTransmittanceLut);
 			sceneColor = _volumetricCloudsPass->AddPasses(graph, skyParams, directionalLights, view,
-				sceneDepth, sceneColor, cloudDebugMode, cloudAmbientShSrv, ctx.state.cloudsHistory);
+				sceneDepth, sceneColor, cloudDebugMode, cloudAmbientShSrv, skyTransmittanceLut,
+				ctx.state.cloudsHistory);
 			graph.Blackboard().Set(kBbSceneColor, sceneColor); // 雲合成出力へ差し替え
 		}
 	}
@@ -1785,6 +1897,15 @@ namespace zen
 			ldrColor = _editorIconPass->AddPass(graph, ldrColor, sceneDepth, view, ctx.editorIconPackets);
 		}
 
+		// ---- メッシュ統計オーバーレイ: 表示中メッシュの TRI/VTX/UV を S2H で左上へ印字する。 ----
+		// ON/OFF と値の真実は view 設定(showMeshStats + meshStats*)のみ(CVar は持たない)。
+		if (_meshStatsPass != nullptr && view.Settings().showMeshStats)
+		{
+			ldrColor = _meshStatsPass->AddPass(graph, ldrColor,
+				view.Settings().meshStatsTriangleCount, view.Settings().meshStatsVertexCount,
+				view.Settings().meshStatsUvChannelCount);
+		}
+
 		// ---- デバッグ描画(DebugDrawQueue): ライン群を LDR へ乗せる。キューが空なら no-op。 ----
 		// CVar は持たない(積まれた線分の有無がそのままトグル)。深度テストは線分ごとに PS で手動。
 		// チャネル=シーン識別値(scene 固有の線分は自シーンのビューにだけ出る)。
@@ -1805,6 +1926,13 @@ namespace zen
 			ldrColor = _gizmoPass->AddPass(graph, ldrColor, view);
 		}
 
+		// ---- ワールド座標軸ナビ: カメラ回転に追従する ±XYZ の軸表示を右上の最前面へ。 ----
+		// ON/OFF の真実は view 設定(showViewAxes)のみ(CVar は持たない)。
+		if (_viewAxesPass != nullptr && view.Settings().showViewAxes)
+		{
+			ldrColor = _viewAxesPass->AddPass(graph, ldrColor, view);
+		}
+
 		// ---- 履歴バッファ検証(r.HistoryDebug): LDR へテンポラル蓄積を適用する(基盤の動作確認用)。 ----
 		// mode 1 = 残像(prev が前フレームである証明)、mode 2 = 再投影蓄積(prevViewProj の証明)。
 		const int32_t historyDebugMode{ GCVarHistoryDebug.Get() };
@@ -1814,6 +1942,35 @@ namespace zen
 				ctx.state.historyDebugHistory);
 		}
 
+		return ldrColor;
+	}
+
+	RGTextureHandle RenderPipeline::AddReplacementOverlayPasses(FrameContext& ctx, RGTextureHandle ldrColor)
+	{
+		// 置き換え表示(バッファ可視化/ワイヤフレーム)にも選択・操作系のオーバーレイを乗せる
+		// (どのモードでも「選択が見える・ギズモで操作できる・軸ナビで回せる」を保つ)。
+		// 深度を読むオーバーレイ(グリッド/アイコン/デバッグ線)は積まない — 深度 SRV の Read が
+		// 可視化モードの参照カウントカリング(表示に寄与しないパスの自動削除)を壊すため。
+		RenderGraph& graph{ ctx.graph };
+		RenderView& view{ ctx.view };
+		if (_selectionOutlinePass != nullptr && GCVarSelectionOutline.Get() != 0)
+		{
+			ldrColor = _selectionOutlinePass->AddPass(graph, ldrColor, ctx.selectionPackets, view);
+		}
+		if (_gizmoPass != nullptr)
+		{
+			ldrColor = _gizmoPass->AddPass(graph, ldrColor, view);
+		}
+		if (_viewAxesPass != nullptr && view.Settings().showViewAxes)
+		{
+			ldrColor = _viewAxesPass->AddPass(graph, ldrColor, view);
+		}
+		if (_meshStatsPass != nullptr && view.Settings().showMeshStats)
+		{
+			ldrColor = _meshStatsPass->AddPass(graph, ldrColor,
+				view.Settings().meshStatsTriangleCount, view.Settings().meshStatsVertexCount,
+				view.Settings().meshStatsUvChannelCount);
+		}
 		return ldrColor;
 	}
 
@@ -1846,6 +2003,19 @@ namespace zen
 		};
 
 		CollectDrawLists(ctx);
+		// ワイヤフレーム表示(view の ViewMode): 全パイプラインを線描画 1 パスで置き換える
+		// (collect は Wireframe リストのみ済み。以降のステージは積まない=最小コスト)。
+		if (view.Settings().viewMode == ViewMode::Wireframe)
+		{
+			const WireframeOutput wireframe{ _wireframePass->AddPass(graph, ctx.wireframePackets, view) };
+			// クリック選択(GPU ピッキング): ID ラスタはワイヤのソリッド深度プリパスへ depth EQUAL
+			// (同一 VS=同一深度)。メッシュレット直引きは不要(ワイヤ収集は全インスタンス legacy 提出)。
+			if (_pickingPass != nullptr)
+			{
+				_pickingPass->AddPasses(graph, ctx.pickingPackets, wireframe.depth, view);
+			}
+			return AddReplacementOverlayPasses(ctx, wireframe.color);
+		}
 		AddGBufferPasses(ctx);                // VisBuffer 経路 or レガシー直描き
 		AddDecalPasses(ctx);                  // G-Buffer デカール(SSAO/ライティングが読む前に書き換え)
 		// シャドウは G-Buffer の**後**: 真 SDSM(r.Shadow.SDSM.Gpu)が今フレームのシーン深度を
@@ -1869,7 +2039,8 @@ namespace zen
 		}
 		if (const RGTextureHandle debugView{ TryAddDebugViewPass(ctx) }; debugView.IsValid())
 		{
-			return debugView; // バッファ可視化(view の ViewMode): 選択バッファの表示で置き換え
+			// バッファ可視化(view の ViewMode): 選択バッファの表示で置き換え+選択/操作オーバーレイ。
+			return AddReplacementOverlayPasses(ctx, debugView);
 		}
 		return AddOutputPasses(ctx);          // 露出/トーンマップ/FXAA + エディタオーバーレイ
 	}
@@ -1944,6 +2115,7 @@ namespace zen
 			std::memcpy(&perView.cameraWorldPos, &probePosition, sizeof(perView.cameraWorldPos));
 			perView.prevViewProj = perView.viewProj;
 			perView.prevInvViewProj = perView.invViewProj;
+			perView.invViewProjUnjittered = perView.invViewProj; // ジッタなし view は同値
 			perView.frameIndex = 0;
 			const rhi::TransientAllocation viewConstants{ _device.AllocateTransient(sizeof(perView), 256) };
 			std::memcpy(viewConstants.cpuAddress, &perView, sizeof(perView));
@@ -2340,5 +2512,6 @@ namespace zen
 			}) };
 
 		graph.Blackboard().Set(kBbSceneColor, skyPass.output); // スカイ合成出力へ差し替え
+		graph.Blackboard().Set(kBbSkyTransmittanceLut, transmittanceLut); // 雲パスが太陽色の減衰に読む
 	}
 }

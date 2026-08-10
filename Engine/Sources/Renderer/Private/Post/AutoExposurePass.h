@@ -13,14 +13,18 @@ namespace zen
 	/**
 	* 自動露出の設定。定式化は Frostbite(Lagarde & de Rousiers 2014)の EV100:
 	*   EV100 = log2(avgLum * 100 / 12.5),  exposure = 1 / (1.2 * 2^EV100)
+	*
+	* **単位は物理値**(輝度 = cd/m²・EV100 = 実世界の露出値)。シーンカラーはプリ露出
+	* (kLightPreExposure)済みのため、シェーダへは FillConstants が log2(kLightPreExposure) ≈ -16 の
+	* シフトで計測空間へ変換して渡す — ここの値を物理の直感(晴天=EV15 等)のまま書けるようにする。
 	*/
 	struct AutoExposureSettings final
 	{
-		/** 計測レンジの下端(log2 輝度)。これ未満は黒として計測から除外。 */
-		float minLogLuminance{ -12.0f };
+		/** 計測レンジの下端(物理 log2 輝度)。これ未満は黒として計測から除外。-14 ≈ 星明かりの地面。 */
+		float minLogLuminance{ -14.0f };
 
-		/** 計測レンジの幅(EV)。[-12, +8] = 輝度 2^-12 〜 256 をカバー。 */
-		float logLuminanceRange{ 20.0f };
+		/** 計測レンジの幅(EV)。[-14, +18] = 輝度 2^-14 〜 26 万 cd/m²(晴天スペキュラ余裕込み)。 */
+		float logLuminanceRange{ 32.0f };
 
 		/** 明所への適応速度(大きいほど速い)。人間の目は明順応の方が速い。 */
 		float speedUp{ 3.0f };
@@ -40,7 +44,7 @@ namespace zen
 		/** この割合より明るい画素を捨てる(太陽ディスク・直射ハイライト等の外れ値対策)。 */
 		float highPercentile{ 0.95f };
 
-		/** 適応する EV100 の範囲(演出上の下限/上限)。 */
+		/** 適応する EV100 の範囲(物理 EV100・演出上の下限/上限。-6=星明かり 〜 18=快晴の雪原)。 */
 		float minEv100{ -6.0f };
 		float maxEv100{ 18.0f };
 	};

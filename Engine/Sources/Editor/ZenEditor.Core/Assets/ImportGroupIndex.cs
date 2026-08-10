@@ -29,6 +29,15 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>Skeleton に結合された SkinnedMesh 候補(プレビューメッシュの初期候補)。</summary>
         IReadOnlyList<AssetId> GetSkinnedMeshCandidates(AssetId skeleton);
+
+        /// <summary>
+        /// プロジェクト全体で SkinnedMesh 候補を持つ骨格グループが**ちょうど 1 つ**のとき、その先頭
+        /// メッシュを返す。アニメ専用 FBX(骨+カーブのみ)のクリップは自グループにメッシュが無い —
+        /// 曖昧でない場合に限りプレビューの見た目メッシュとして借りる(joint 結合は pathHash なので
+        /// 同一骨格ヒエラルキーなら別 FBX 由来でも一致する)。複数グループある場合は false(誤マッチ防止。
+        /// 将来: 明示選択 UI)。
+        /// </summary>
+        bool TryGetSoleSkinnedMeshCandidate(out AssetId mesh);
     }
 
     /// <summary>ソース 1 本ぶんの記録(JSON 行。AssetId は Guid 文字列で永続化)。</summary>
@@ -119,6 +128,25 @@ namespace ZenEditor.Core.Assets
             _meshesBySkeleton.TryGetValue(skeleton, out List<AssetId>? meshes)
                 ? meshes
                 : Array.Empty<AssetId>();
+
+        public bool TryGetSoleSkinnedMeshCandidate(out AssetId mesh)
+        {
+            mesh = default;
+            foreach (List<AssetId> meshes in _meshesBySkeleton.Values)
+            {
+                if (meshes.Count == 0)
+                {
+                    continue;
+                }
+                if (mesh.IsValid)
+                {
+                    mesh = default;
+                    return false; // 候補持ちグループが複数 = 曖昧(誤マッチ防止)
+                }
+                mesh = meshes[0];
+            }
+            return mesh.IsValid;
+        }
 
         private void Rebuild()
         {

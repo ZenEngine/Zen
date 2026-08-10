@@ -3,6 +3,7 @@
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
 
 #include <ZnEngine/Entity/World.h>
+#include <ZnRenderer/LightUnits.h> // kLightPreExposure(物理光量 → FP16 内部レンジ)
 #include <ZnRenderer/SkyAtmosphereFeature.h>
 #include <ZnRenderer/SkyLightFeature.h>
 
@@ -20,13 +21,16 @@ namespace zen
 		_render = &_world->Subsystems().GetRequired<WorldRenderAttachment>();
 
 		// 標準ステージのライティング(--devsky と同じ昼光。プレビューは「アセットが見える」ことが正義)。
+		// 太陽は物理値(晴天 ≈ 10万 lux)×プリ露出で内部レンジへ(GpuLight/自動露出の EV100 換算と
+		// 同じ空間 = LightUnits.h が単一の真実。生の内部値を直書きしない)。
+		constexpr float kSunIlluminanceLux{ 100000.0f };
 		SkyAtmosphereParams skyParams{};
 		skyParams.sunDirection[0] = 0.473f;
 		skyParams.sunDirection[1] = 0.743f;
 		skyParams.sunDirection[2] = 0.473f;
-		skyParams.sunIlluminance[0] = 10.0f;
-		skyParams.sunIlluminance[1] = 10.0f;
-		skyParams.sunIlluminance[2] = 9.2f;
+		skyParams.sunIlluminance[0] = kSunIlluminanceLux * kLightPreExposure;
+		skyParams.sunIlluminance[1] = kSunIlluminanceLux * kLightPreExposure;
+		skyParams.sunIlluminance[2] = kSunIlluminanceLux * 0.92f * kLightPreExposure;
 		_render->Scene().GetSkyAtmosphereFeature().SetParameters(skyParams);
 
 		// プレビューはアセットを見るための背景=雲は不要(描画コストも削る)。空の散乱だけ残す。

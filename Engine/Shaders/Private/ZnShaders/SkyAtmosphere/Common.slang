@@ -216,20 +216,26 @@ public bool MoveToTopAtmosphere(inout float3 worldPos, float3 worldDir, float at
 public float FromUnitToSubUvs(float u, float resolution) { return (u + 0.5 / resolution) * (resolution / (resolution + 1.0)); }
 public float FromSubUvsToUnit(float u, float resolution) { return (u - 0.5 / resolution) * (resolution / (resolution - 1.0)); }
 
-public void LutTransmittanceParamsToUv(AtmosphereParameters atmosphere, float viewHeight, float viewZenithCosAngle, out float2 uv)
+// 半径だけ渡す版(AtmosphereParameters を持たない外部モジュール = 雲などが透過率 LUT を引くための正典)。
+public void TransmittanceLutUvFromRadii(float bottomRadius, float topRadius, float viewHeight, float viewZenithCosAngle, out float2 uv)
 {
-    float H = sqrt(max(0.0, atmosphere.TopRadius * atmosphere.TopRadius - atmosphere.BottomRadius * atmosphere.BottomRadius));
-    float rho = sqrt(max(0.0, viewHeight * viewHeight - atmosphere.BottomRadius * atmosphere.BottomRadius));
+    float H = sqrt(max(0.0, topRadius * topRadius - bottomRadius * bottomRadius));
+    float rho = sqrt(max(0.0, viewHeight * viewHeight - bottomRadius * bottomRadius));
 
-    float discriminant = viewHeight * viewHeight * (viewZenithCosAngle * viewZenithCosAngle - 1.0) + atmosphere.TopRadius * atmosphere.TopRadius;
+    float discriminant = viewHeight * viewHeight * (viewZenithCosAngle * viewZenithCosAngle - 1.0) + topRadius * topRadius;
     float d = max(0.0, (-viewHeight * viewZenithCosAngle + sqrt(discriminant))); // 大気上端までの距離
 
-    float dMin = atmosphere.TopRadius - viewHeight;
+    float dMin = topRadius - viewHeight;
     float dMax = rho + H;
     float xMu = (d - dMin) / (dMax - dMin);
     float xR = rho / H;
 
     uv = float2(xMu, xR);
+}
+
+public void LutTransmittanceParamsToUv(AtmosphereParameters atmosphere, float viewHeight, float viewZenithCosAngle, out float2 uv)
+{
+    TransmittanceLutUvFromRadii(atmosphere.BottomRadius, atmosphere.TopRadius, viewHeight, viewZenithCosAngle, uv);
 }
 
 public void UvToLutTransmittanceParams(AtmosphereParameters atmosphere, out float viewHeight, out float viewZenithCosAngle, float2 uv)
@@ -429,19 +435,27 @@ public float3 GetMultipleScattering(AtmosphereParameters atmosphere, float multi
 }
 
 // 太陽ディスク。太陽方向を向いていて惑星に遮られていなければ輝度[cd/m²]を返す。
-// 物理: ディスク輝度 = 太陽照度[lux] / ディスク立体角。照度(sunIlluminance)を変えても空・地表と同じ
-// スケールで連動する(パストレーサの sunRadiance = intensity/solidAngle と一致)。sunIlluminance は
+// 物理: ディスク輝度 = 太陽照度[lux] / ディスク立体角 × **視線方向の大気透過率**。
+// 透過率を掛けないとディスクだけ大気外の白さのまま残り、日没時に周囲の空(減衰済み)と
+// 不一致になる。照度(sunIlluminance)を変えても空・地表と同じスケールで連動する
+// (パストレーサの sunRadiance = intensity/solidAngle と一致)。sunIlluminance は
 // バインダのプリ露出済み値なので、内部レンジ(FP16)に収まる。
-public float3 GetSunLuminance(float3 worldPos, float3 worldDir, float3 sunDirection, float planetRadius, float3 sunIlluminance)
+public float3 GetSunLuminance(float3 worldPos, float3 worldDir, float3 sunDirection,
+    AtmosphereParameters atmosphere, float3 sunIlluminance, Texture2D<float4> transmittanceLut)
 {
     const float cosDiskHalfAngle = cos(0.5 * 0.505 * PI / 180.0); // ディスク半頂角 = 0.5 × 視直径 0.505°
     if (dot(worldDir, sunDirection) > cosDiskHalfAngle)
     {
-        float t = RaySphereIntersectNearest(worldPos, worldDir, float3(0.0, 0.0, 0.0), planetRadius);
+        float t = RaySphereIntersectNearest(worldPos, worldDir, float3(0.0, 0.0, 0.0), atmosphere.BottomRadius);
         if (t < 0.0) // 惑星と交差しない
         {
+            const float viewHeight = max(length(worldPos), atmosphere.BottomRadius + 1.0e-4);
+            const float viewZenithCosAngle = dot(worldDir, worldPos / max(length(worldPos), 1.0e-6));
+            float2 uv;
+            LutTransmittanceParamsToUv(atmosphere, viewHeight, viewZenithCosAngle, uv);
+            const float3 transmittance = transmittanceLut.SampleLevel(gSkyLinearClampSampler, uv, 0).rgb;
             const float diskSolidAngle = 2.0 * PI * (1.0 - cosDiskHalfAngle); // Ω = 2π(1-cosθ)
-            return sunIlluminance / max(diskSolidAngle, 1e-6);
+            return transmittance * sunIlluminance / max(diskSolidAngle, 1e-6);
         }
     }
     return 0;

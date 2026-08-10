@@ -145,8 +145,8 @@ float ShadowDitherNoise(float2 pixel)
 
 // 回転拡張 9 タップ PCF。中心(重み 2)+ 軸から 22.5° 回した半径 2 テクセルの 8 方向(重み 1)。
 // 各タップはハードウェアのバイリニア比較(SampleCmp)なので実効フットプリントは約 6×6 テクセル。
-// 軸非整列の回転配置で格子状のバンディングを散らし、最後に二乗して半影の中間調を引き締める
-// (完全 lit / 完全影は不変・境界だけ暗側へ寄る = 接触部が締まって見える)。
+// 軸非整列の回転配置で格子状のバンディングを散らす。返り値は PCF 平均そのもの(= 可視率の
+// 不偏推定)。二乗等の後処理で締めると AO/GI の暗化と重なって半影が沈むため行わない。
 static const float2 kShadowPcfTaps[8] = {
     float2( 1.848,  0.765), float2( 0.765,  1.848), float2(-0.765,  1.848), float2(-1.848,  0.765),
     float2(-1.848, -0.765), float2(-0.765, -1.848), float2( 0.765, -1.848), float2( 1.848, -0.765),
@@ -163,8 +163,7 @@ float SampleShadowPcf(uint mapIndex, float2 uv, float receiverDepth, float texel
     {
         sum += shadowMap.SampleCmpLevelZero(gShadowCmpSampler, uv + kShadowPcfTaps[i] * texelUv, receiverDepth);
     }
-    const float visibility = sum / 10.0;
-    return visibility * visibility;
+    return sum / 10.0;
 }
 
 // 指定カスケードでの遮蔽率(1=lit)。outCoverage = max(|ndc.xy|)(選択・ブレンド判定用)。
@@ -366,7 +365,9 @@ float ComputePointShadow(uint lightIndex, float3 worldPos, float3 lightPos, floa
     DescriptorHandle<Texture2D<float>> handle = (DescriptorHandle<Texture2D<float>>)GetPointShadowMapIndex(face);
     Texture2D<float> distanceMap = handle;
     const float stored = distanceMap.SampleLevel(gIblLinearClampSampler, uv, 0); // 正規化距離(クリア=1=遮蔽なし)
-    const float current = length(d) / max(range, 1e-4);
+    // キャスタ側(LocalShadowRenderer)は range = max(radius, 0.25) で正規化して格納している。
+    // 同じ下限クランプを掛けないと radius < 0.25 のライトで分母がずれ、全面誤シャドウになる。
+    const float current = length(d) / max(range, 0.25);
     return (current - gLightingConstants.pointShadowBias > stored) ? 0.0 : 1.0;
 }
 
@@ -649,7 +650,7 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
             gLightingConstants.probePoolIndex,
             gLightingConstants.probeGridOriginWs, gLightingConstants.probeCellSizeWs,
             uint3(gLightingConstants.probeGridCountX, gLightingConstants.probeGridCountY, gLightingConstants.probeGridCountZ),
-            worldPos, N, gLightingConstants.probeNormalBiasWs, volumeWeight, volumeSkyVisibility);
+            worldPos, N, viewDir, gLightingConstants.probeNormalBiasWs, volumeWeight, volumeSkyVisibility);
         // 境界の半セル/無効プローブでは、空 SH があれば空へ、無ければ 0 へフェード(継ぎ目なし)。
         const float3 outside = hasSkySh ? EvaluateIrradianceSh(gLightingConstants.skyIrradianceShIndex, N) : float3(0.0, 0.0, 0.0);
         diffuseIrradiance = lerp(outside, volumeIrradiance, volumeWeight);

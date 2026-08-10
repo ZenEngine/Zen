@@ -88,6 +88,28 @@ namespace ZenEditor.UITests
             Assert.Contains("B", closed);
             Assert.Null(a.Host);
             Assert.Null(b.Host);
+            Assert.Null(window.ActiveTab);
+            Assert.False(a.IsActive);
+            Assert.False(b.IsActive);
+            Assert.False(a.Content.IsVisible);
+            Assert.False(b.Content.IsVisible);
+            Assert.True(a.IsClosed);
+            Assert.True(b.IsClosed);
+        }
+
+        [AvaloniaFact]
+        public void AddTab_RejectsOwnedAndClosedTabs()
+        {
+            EditorTab tab = NewTab("A");
+            var source = new EditorTabHostPanel();
+            var target = new EditorTabHostPanel();
+
+            source.AddTab(tab);
+            Assert.Throws<InvalidOperationException>(() => target.AddTab(tab));
+
+            source.CloseTab(tab);
+            Assert.True(tab.IsClosed);
+            Assert.Throws<InvalidOperationException>(() => target.AddTab(tab));
         }
 
         [AvaloniaFact]
@@ -214,6 +236,36 @@ namespace ZenEditor.UITests
 
             window.ActivateTab(withMenu);
             Assert.Same(menuItems, window.TitleBarMenu.ItemsSource);
+
+            window.Close();
+        }
+
+        [AvaloniaFact]
+        public void MenuSuppression_IsNestedAndRestoresPreviousVisibility()
+        {
+            var window = new EditorTabWindow();
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+            EditorTitleBar titleBar = window.GetVisualDescendants().OfType<EditorTitleBar>().Single();
+
+            window.TitleBarMenu.IsVisible = true;
+            using (IDisposable outer = titleBar.SuppressMenu())
+            {
+                Assert.False(window.TitleBarMenu.IsVisible);
+                using (titleBar.SuppressMenu())
+                {
+                    Assert.False(window.TitleBarMenu.IsVisible);
+                }
+                Assert.False(window.TitleBarMenu.IsVisible);
+            }
+            Assert.True(window.TitleBarMenu.IsVisible);
+
+            window.TitleBarMenu.IsVisible = false;
+            using (titleBar.SuppressMenu())
+            {
+                Assert.False(window.TitleBarMenu.IsVisible);
+            }
+            Assert.False(window.TitleBarMenu.IsVisible);
 
             window.Close();
         }

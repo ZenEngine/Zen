@@ -247,4 +247,10 @@ namespace zen
 				return true;
 			});
 	}
+
+	uint32_t RenderGraphResourcePool::DebugInUseBufferCount() const noexcept
+	{
+		return static_cast<uint32_t>(std::count_if(_buffers.begin(), _buffers.end(),
+			[](const BufferEntry& entry) { return entry.inUse; }));
+	}
 }

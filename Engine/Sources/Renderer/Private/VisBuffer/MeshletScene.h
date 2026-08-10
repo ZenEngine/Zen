@@ -5,6 +5,7 @@
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Containers/Span.h>
+#include <algorithm>
 #include <cstdint>
 #include <unordered_map>
 #include <vector>
@@ -29,7 +30,7 @@ namespace zen
 		uint32_t vertexBufferSrv;    // byte 96
 		uint32_t meshletBufferSrv;
 		uint32_t lodCount;
-		uint32_t flags;              // bit0=非一様スケール bit1=ミラー bit2=moved(velocity 対象)
+		uint32_t flags;              // bit0=非一様スケール bit1=ミラー bit2=moved bit3=スキン bit4=hasMasked
 		uint32_t lodsOffsetBytes;    // byte 112 : meshlet バッファ内の各セクション
 		uint32_t verticesOffsetBytes;
 		uint32_t trianglesOffsetBytes;
@@ -102,6 +103,34 @@ namespace zen
 		{
 			return Span<const rhi::PipelineHandle>{ _resolveBuckets.data(), _resolveBuckets.size() };
 		}
+
+		/**
+		* バケットと並列の masked ラスタ PSO(エンジン MS + cook 産マスク評価 PS のメッシュ PSO)。
+		* 無効 = opaque バケット。VisBufferPass が有効バケットだけバケット毎 DispatchMeshIndirect する。
+		*/
+		[[nodiscard]] Span<const rhi::PipelineHandle> MaskedRasterBuckets() const noexcept
+		{
+			return Span<const rhi::PipelineHandle>{ _maskedRasterBuckets.data(), _maskedRasterBuckets.size() };
+		}
+
+		/**
+		* bit b = バケット b は masked。opaque ラスタの masked スキップ / SW・hybrid 分類の HW 強制に使う。
+		* バケット >= 32 は表現できない(タイル分類 CS と同じ 32 バケット制約。超過分は opaque 扱いで
+		* solid 描画に縮退 = クラッシュはしないが正しくない。実運用のマテリアルバケット数は一桁)。
+		*/
+		[[nodiscard]] uint32_t MaskedBucketMask() const noexcept
+		{
+			uint32_t mask{ 0 };
+			const size_t count{ (std::min)(_maskedRasterBuckets.size(), size_t{ 32 }) };
+			for (size_t i = 0; i < count; ++i)
+			{
+				if (_bucketRefCounts[i] > 0 && _maskedRasterBuckets[i].IsValid())
+				{
+					mask |= 1u << i;
+				}
+			}
+			return mask;
+		}
 		/** 可視リスト/args の容量(生存インスタンスの予約数合計。差分で増減)。 */
 		[[nodiscard]] uint32_t VisibleMeshletCapacity() const noexcept { return _visibleMeshletCapacity; }
 
@@ -139,7 +168,7 @@ namespace zen
 		void WriteSlotTable(const SlotMeta& meta, const MeshInstance& instance);
 		void FreeSlot(uint32_t slot);
 		[[nodiscard]] uint32_t AllocateSlotTable(uint32_t count);
-		[[nodiscard]] uint32_t AcquireBucket(rhi::PipelineHandle pipeline);
+		[[nodiscard]] uint32_t AcquireBucket(rhi::PipelineHandle pipeline, rhi::PipelineHandle maskedRasterPipeline);
 		void ReleaseBucket(uint32_t index);
 
 		rhi::Device& _device;
@@ -154,6 +183,7 @@ namespace zen
 		uint32_t _slotTableHighWater{ 0 };
 
 		std::vector<rhi::PipelineHandle> _resolveBuckets{};
+		std::vector<rhi::PipelineHandle> _maskedRasterBuckets{}; // 並列配列(無効 = opaque バケット)
 		std::vector<uint32_t> _bucketRefCounts{};
 
 		std::vector<uint32_t> _movedSlots{}; // moved(bit2)を立てたスロット(次 Update で self-refresh)

@@ -140,6 +140,7 @@ namespace ZenEditor.App.ViewModels
 
         private AssetId _skeletonId;
         private AssetId _clipId;
+        private AssetId _skinnedMeshId; // 見た目メッシュ(同一 FBX 由来の候補。無効 = ボーンのみ)
         private uint _seekSeq;
         private bool _suppressStateSend; // document 反映等の内部更新で状態送信をループさせない
 
@@ -374,11 +375,34 @@ namespace ZenEditor.App.ViewModels
                     _skeletonId = default;
                     StatusText = "Skeleton を解決できません(このクリップの由来 FBX を再インポートすると関連付きます)";
                 }
+                // 見た目メッシュ = 骨格に結合された SkinnedMesh 候補の先頭。アニメ専用 FBX(骨+カーブ
+                // のみ)の骨格には候補が無いので、プロジェクトに候補持ちグループが 1 つだけなら借りる
+                // (joint 結合は pathHash=同一骨格ヒエラルキーなら別 FBX 由来でも一致。将来: 明示選択 UI)。
+                // 存在確認は registry(索引から消えた削除済みアセットを送らない)。
+                _skinnedMeshId = default;
+                if (_skeletonId.IsValid)
+                {
+                    foreach (AssetId candidate in _importGroups.GetSkinnedMeshCandidates(_skeletonId))
+                    {
+                        if (candidate.IsValid && _registry.TryGetAsset(candidate, out _))
+                        {
+                            _skinnedMeshId = candidate;
+                            break;
+                        }
+                    }
+                    if (!_skinnedMeshId.IsValid
+                        && _importGroups.TryGetSoleSkinnedMeshCandidate(out AssetId sole)
+                        && _registry.TryGetAsset(sole, out _))
+                    {
+                        _skinnedMeshId = sole;
+                    }
+                }
             }
             else
             {
                 _skeletonId = assetId;
                 _clipId = default;
+                _skinnedMeshId = default;
                 StatusText = string.Empty;
             }
         }
@@ -428,7 +452,13 @@ namespace ZenEditor.App.ViewModels
             // clip product は skeleton 参照を持たない(ImportMap 空)ため依存連鎖でも登録されない。
             // 未登録のままだとランタイムの controller が永遠に解決待ちになる。冪等(dedupe)なので毎回呼ぶ。
             _sync.EnsureAssetPathRegistered(_skeletonId);
-            _ = _channel.SendSetAnimPreviewContextAsync(SessionId, requestId: 1, _skeletonId, _clipId);
+            if (_skinnedMeshId.IsValid)
+            {
+                // 見た目メッシュのパス登録(cook-on-resolve+マテリアル等の依存連鎖は SceneSync が面倒を見る)。
+                _sync.EnsureAssetPathRegistered(_skinnedMeshId);
+            }
+            _ = _channel.SendSetAnimPreviewContextAsync(SessionId, requestId: 1, _skeletonId, _clipId,
+                _skinnedMeshId);
             SendPlaybackState();
         }
 

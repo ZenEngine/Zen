@@ -112,9 +112,10 @@ namespace zen
 			uint64_t requestId{ 0 };
 			int32_t value{ 0 };
 			String path{}; // MeshFile のみ
-			// AnimContext(guid=skeleton / guid2=clip)・AnimState(value=playing, value2=loop,
-			// f0=rate, f1=time, seq=seekSeq, hash=selectedJointPathHash)のみ。
+			// AnimContext(guid=skeleton / guid2=clip / guid3=skinnedMesh)・AnimState(value=playing,
+			// value2=loop, f0=rate, f1=time, seq=seekSeq, hash=selectedJointPathHash)のみ。
 			Guid guid2{};
+			Guid guid3{};
 			int32_t value2{ 0 };
 			float f0{ 0.0f };
 			float f1{ 0.0f };

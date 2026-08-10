@@ -43,6 +43,16 @@ float3 YCoCgToRgb(float3 c)
     return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
 }
 
+// 履歴色を μ±extents の AABB へ「中心方向へ引き戻す」(クリップ)。チャンネル独立の clamp は
+// 箱の角へ張り付いて色相が回るため、色ベクトルの方向を保つこの形が標準(Salvi/Playdead)。
+float3 ClipToAabb(float3 center, float3 extents, float3 color)
+{
+    const float3 delta = color - center;
+    const float3 unit = delta / max(extents, 1e-6);
+    const float maxUnit = max(abs(unit.x), max(abs(unit.y), abs(unit.z)));
+    return maxUnit > 1.0 ? center + delta / maxUnit : color;
+}
+
 // Catmull-Rom 9-tap(バイリニア 9 フェッチに分解した 4×4 フィルタ)。履歴の累積ぼけを防ぐ。
 float3 SampleHistoryCatmullRom(Texture2D<float4> history, float2 uv, float2 texelSize)
 {
@@ -136,7 +146,9 @@ void CsTaaResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
         const float depth = depthTex.Load(int3(pixel, 0)).x;
         if (depth > 0.0)
         {
-            const float3 worldPos = WorldPositionFromUv(gViewParams.invViewProj, uv, depth);
+            // 復元・再投影とも unjittered 行列の組で行う(velocity 経路と同じ規約)。ジッタ入り
+            // invViewProj と混ぜると、再投影誤差がジッタ位相で毎フレーム振動して静止画素がぼける。
+            const float3 worldPos = WorldPositionFromUv(gViewParams.invViewProjUnjittered, uv, depth);
             bool valid;
             const float2 reproj = UvFromWorldPosition(gViewParams.prevViewProj, worldPos, valid); // unjittered
             if (valid)
@@ -173,9 +185,7 @@ void CsTaaResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
     }
     const float3 mu = m1 / 9.0;
     const float3 sigma = sqrt(max(m2 / 9.0 - mu * mu, 0.0));
-    const float3 minC = mu - gTaa.clipGamma * sigma;
-    const float3 maxC = mu + gTaa.clipGamma * sigma;
-    const float3 historyYcc = clamp(RgbToYCoCg(history), minC, maxC);
+    const float3 historyYcc = ClipToAabb(mu, gTaa.clipGamma * sigma, RgbToYCoCg(history));
     history = max(YCoCgToRgb(historyYcc), 0.0);
 
     // ---- 5) 輝度重み付きブレンド(HDR のハイライトフリッカ抑制)。 ----

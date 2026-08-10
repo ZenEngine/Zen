@@ -23,6 +23,9 @@ namespace zen
 		// エディタ開発アイコン(ビルボードスプライト)の LDR 合成リスト。EditorIconFeature が提出し、
 		// EditorIconPass(editorOverlays パイプラインのみ)が消費する。sortKey = 奥→手前(アルファ合成順)。
 		EditorIcon,
+		// ワイヤフレーム表示(ViewMode::Wireframe)。全ジオメトリを一律提出(PSO/b1 はパス側 set-once。
+		// メッシュレット経路の別なく提出=線表示は簡約ジオメトリではなくフル解像度で描く)。
+		Wireframe,
 		Count
 	};
 	inline constexpr size_t kDrawListCount{ static_cast<size_t>(DrawListTag::Count) };

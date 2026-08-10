@@ -64,6 +64,85 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void SetGizmoMode_UpdatesServiceAndNotifies()
+        {
+            // ツールバーのモードボタン(SetGizmoModeCommand)が呼ぶ入口。既定 Translate(0)。
+            var service = new ViewportService();
+            int notified = 0;
+            service.GizmoModeChanged += () => notified++;
+
+            service.SetGizmoMode(3); // Select
+            Assert.Equal(3, service.GizmoMode);
+            service.SetGizmoMode(3); // 同値は無視(イベント・送信なし)
+            Assert.Equal(1, notified);
+            service.SetGizmoMode(1); // Rotate
+            Assert.Equal(1, service.GizmoMode);
+            Assert.Equal(2, notified);
+        }
+
+        [Fact]
+        public void ApplyRemoteGizmoState_UpdatesModeWithoutResend()
+        {
+            // ランタイム発(Q/W/E/R キー)の変更適用。モード変化は通知される(UI 追従用)。
+            var service = new ViewportService();
+            int notified = 0;
+            service.GizmoModeChanged += () => notified++;
+
+            service.ApplyRemoteGizmoState(mode: 2, space: 0);
+            Assert.Equal(2, service.GizmoMode);
+            Assert.Equal(1, notified);
+            service.ApplyRemoteGizmoState(mode: 2, space: 0); // 同値は通知しない
+            Assert.Equal(1, notified);
+        }
+
+        [Fact]
+        public void SetViewportSplit_UpdatesServiceAndNotifies()
+        {
+            // ツールバーの 4 分割トグル(viewport.split)が呼ぶ入口。既定=単面。
+            var service = new ViewportService();
+            int notified = 0;
+            service.ViewportSplitChanged += () => notified++;
+
+            Assert.False(service.IsViewportSplit);
+            service.SetViewportSplit(true);
+            Assert.True(service.IsViewportSplit);
+            service.SetViewportSplit(true); // 同値は無視(イベント・送信なし)
+            Assert.Equal(1, notified);
+            service.ToggleViewportSplit();
+            Assert.False(service.IsViewportSplit);
+            Assert.Equal(2, notified);
+        }
+
+        [Fact]
+        public void MaximizedPane_TogglesAndFollowsSplitState()
+        {
+            // ペイン最大化(このビューを最大化ボタン)の状態機械。分割 OFF 中は無視・分割解除で解除。
+            var service = new ViewportService();
+            int notified = 0;
+            service.MaximizedPaneChanged += () => notified++;
+
+            service.SetMaximizedPane(1); // 分割 OFF 中は無視
+            Assert.Equal(-1, service.MaximizedPane);
+
+            service.SetViewportSplit(true);
+            service.SetMaximizedPane(1);
+            Assert.Equal(1, service.MaximizedPane);
+            Assert.True(service.IsPaneVisible(service.ScenePanes[0]));  // sessionId=1(最大化中)
+            Assert.False(service.IsPaneVisible(service.ScenePanes[1])); // sessionId=2(隠れる=閉じる)
+
+            service.ToggleMaximizedPane(1); // もう一度で 2x2 へ
+            Assert.Equal(-1, service.MaximizedPane);
+            Assert.True(service.IsPaneVisible(service.ScenePanes[1]));
+
+            service.SetMaximizedPane(0);    // メイン最大化=追加ペイン全部隠れる
+            Assert.False(service.IsPaneVisible(service.ScenePanes[0]));
+
+            service.SetViewportSplit(false); // 分割解除で最大化も解除
+            Assert.Equal(-1, service.MaximizedPane);
+            Assert.Equal(4, notified);
+        }
+
+        [Fact]
         public void ShowFlagItems_DoNotContainGizmoSpace()
         {
             // ギズモ軸空間(World/Local)は「表示」の意味ではないのでこのメニューに入れない。

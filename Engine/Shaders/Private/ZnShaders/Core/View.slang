@@ -40,10 +40,13 @@ public float2 UvFromWorldPosition(float4x4 viewProj, float3 worldPos, out bool v
     return NdcToUv(clip.xy / clip.w);
 }
 
-// ピクセル(top-left UV)を通るカメラのワールドレイ方向。reverse-Z の遠平面(depth=0)は
-// w≈0 で NaN になるため、近平面(depth=1)を逆投影した点への方向を使う。
-public float3 CameraRayDirection(float4x4 invViewProj, float3 cameraWorldPos, float2 uv)
+// ピクセル(top-left UV)を通るカメラのワールドレイ方向。無限遠 reverse-Z 射影
+// (PerspectiveInfiniteReverseRh)前提: 遠平面 depth=0 の逆射影は同次 w=0 の「無限遠点」で、
+// その xyz がレイ方向そのもの(平行移動成分は w=0 に掛かるため厳密に消える)。
+// 近平面点との差分(nearWorld - cameraWorldPos)で方向を作ると、カメラが原点から遠いとき
+// 巨大値同士の減算で fp32 の桁落ちが起きて方向が壊れるため、その形は使わない。
+public float3 CameraRayDirection(float4x4 invViewProj, float2 uv)
 {
-    const float3 nearWorld = WorldPositionFromNdc(invViewProj, UvToNdc(uv), 1.0);
-    return normalize(nearWorld - cameraWorldPos);
+    const float4 dirH = mul(invViewProj, float4(UvToNdc(uv), 0.0, 1.0));
+    return normalize(dirH.xyz); // w(≈0)は使わない
 }

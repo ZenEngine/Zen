@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.IO;
 using Avalonia.Threading;
 using ZenEditor.Controls;
@@ -68,8 +69,10 @@ namespace ZenEditor.App.Viewport
             set
             {
                 _channel?.Off<ZenEditor.Generated.Cpp.PlacementPreviewTransformMsgReader>();
+                _channel?.Off<ZenEditor.Generated.Cpp.SceneViewportReadyMsgReader>();
                 _channel = value;
                 _channel?.On<ZenEditor.Generated.Cpp.PlacementPreviewTransformMsgReader>(OnPlacementTransform);
+                _channel?.On<ZenEditor.Generated.Cpp.SceneViewportReadyMsgReader>(OnSceneViewportReady);
             }
         }
 
@@ -214,6 +217,205 @@ namespace ZenEditor.App.Viewport
         /// <summary>設定(PerUser)から復元した初期値を、イベントを起こさずに入れる。</summary>
         public void InitializeEditorIconsVisible(bool visible) => IsEditorIconsVisible = visible;
 
+        // ===== シーンビューポートペイン(UE 型スプリッタ分割: 1 ペイン = 1 埋め込み窓)=====
+        // メインペイン=既存の NativeAppHost(ランタイムのメイン窓)。追加 3 ペインはランタイムが
+        // 生成する第 2 窓(SceneViewportSession)を ExternalHwndHost へ埋め込む(アセットプレビューと同型)。
+        // ペインの per-view 設定の真実はエディタ側(このモデル)で、変更のたび宣言的全量を送る。
+
+        /// <summary>追加ペイン 1 枚のモデル(sessionId 固定・HWND アタッチ状態・per-view 設定)。</summary>
+        public sealed class SceneViewportPane
+        {
+            internal SceneViewportPane(ulong sessionId) => SessionId = sessionId;
+
+            public ulong SessionId { get; }
+            /// <summary>埋め込み先(ペイン View が生成して登録。未登録=非表示レイアウト)。</summary>
+            public ExternalHwndHost? Host { get; internal set; }
+            internal System.IntPtr PendingHwnd { get; set; } = System.IntPtr.Zero;
+            internal bool OpenSent { get; set; }
+            // per-view 設定(変更のたび全量送信=Ready 後の初期 push・再接続復元と同じ経路)。
+            public int ViewModeValue { get; set; }
+            public bool ShowGrid { get; set; } = true;
+            public bool ShowEditorIcons { get; set; }
+            public bool ShowViewAxes { get; set; } = true;
+            /// <summary>軸固定ビュー(0=自由透視、1..6=Top/Bottom/Front/Back/Left/Right=正射影)。</summary>
+            public int AxisView { get; set; }
+        }
+
+        /// <summary>追加ペイン(右上/左下/右下の 3 枚。sessionId=1..3 固定)。</summary>
+        public IReadOnlyList<SceneViewportPane> ScenePanes { get; } = new[]
+        {
+            new SceneViewportPane(1), new SceneViewportPane(2), new SceneViewportPane(3),
+        };
+
+        /// <summary>
+        /// メインビューポートの 4 分割状態(エディタ側スプリッタレイアウト)。ON で追加ペイン窓を
+        /// Open し、OFF で Close する(ランタイム側は窓プール保持=再 ON が速い)。
+        /// </summary>
+        public bool IsViewportSplit { get; private set; }
+
+        /// <summary>4 分割状態が変わったとき(ツールバー/レイアウト/設定保存の同期用)。</summary>
+        public event System.Action? ViewportSplitChanged;
+
+        /// <summary>
+        /// 最大化中のペイン(-1=なし(2x2)、0=メインペイン、1..3=追加ペインの sessionId)。
+        /// 分割 ON のときだけ意味を持つ。最大化中は見えないペインの窓を閉じる(GPU を使わせない)。
+        /// </summary>
+        public int MaximizedPane { get; private set; } = -1;
+
+        /// <summary>最大化ペインが変わったとき(レイアウト/ボタン表示の同期用)。</summary>
+        public event System.Action? MaximizedPaneChanged;
+
+        /// <summary>最大化ペインを設定する(-1=2x2 へ戻す)。分割 OFF 中は無視。</summary>
+        public void SetMaximizedPane(int pane)
+        {
+            if (!IsViewportSplit || MaximizedPane == pane)
+            {
+                return;
+            }
+            MaximizedPane = pane;
+            SyncPaneWindows();
+            MaximizedPaneChanged?.Invoke();
+        }
+
+        /// <summary>最大化のトグル(同じペインをもう一度 = 2x2 へ戻す)。</summary>
+        public void ToggleMaximizedPane(int pane) => SetMaximizedPane(MaximizedPane == pane ? -1 : pane);
+
+        /// <summary>そのペインが現在のレイアウトで見えるか(分割/最大化の合成判定)。</summary>
+        public bool IsPaneVisible(SceneViewportPane pane) =>
+            IsViewportSplit && (MaximizedPane == -1 || MaximizedPane == (int)pane.SessionId);
+
+        /// <summary>4 分割を設定する。ON=追加ペイン窓を開く / OFF=閉じる。未接続でも状態は保持する。</summary>
+        public void SetViewportSplit(bool split)
+        {
+            if (IsViewportSplit == split)
+            {
+                return;
+            }
+            IsViewportSplit = split;
+            if (MaximizedPane != -1)
+            {
+                MaximizedPane = -1; // 分割切替で最大化は解除(次の分割 ON は常に 2x2 から)
+                MaximizedPaneChanged?.Invoke();
+            }
+            SyncPaneWindows();
+            ViewportSplitChanged?.Invoke();
+        }
+
+        /// <summary>
+        /// レイアウト状態(分割/最大化)に合わせてペイン窓の開閉を同期する。
+        /// 見えるペイン=Open(未送信なら送る)/ 見えないペイン=Close(プール保持=再表示が速い)。
+        /// </summary>
+        private void SyncPaneWindows()
+        {
+            foreach (SceneViewportPane pane in ScenePanes)
+            {
+                if (IsPaneVisible(pane))
+                {
+                    TrySendOpenPane(pane);
+                }
+                else if (pane.OpenSent)
+                {
+                    _ = Channel?.SendCloseSceneViewportAsync(pane.SessionId);
+                    pane.OpenSent = false;
+                    pane.PendingHwnd = System.IntPtr.Zero;
+                    if (System.OperatingSystem.IsWindows())
+                    {
+                        pane.Host?.DetachWindow();
+                    }
+                }
+            }
+        }
+
+        /// <summary>4 分割を反転する(ツールバー)。</summary>
+        public void ToggleViewportSplit() => SetViewportSplit(!IsViewportSplit);
+
+        /// <summary>設定(PerUser)から復元した初期値を、イベントを起こさずに入れる(窓は開かない —
+        /// 接続時の <see cref="ReopenScenePanes"/> が開く)。</summary>
+        public void InitializeViewportSplit(bool split) => IsViewportSplit = split;
+
+        /// <summary>
+        /// ランタイム(再)接続時の再適用: 分割 ON ならペイン窓を開き直す(ランタイム再起動で窓は
+        /// 消えているため OpenSent を破棄して再送する)。設定も Ready 後に全量 push される。
+        /// </summary>
+        public void ReopenScenePanes()
+        {
+            if (!IsViewportSplit)
+            {
+                return;
+            }
+            foreach (SceneViewportPane pane in ScenePanes)
+            {
+                pane.OpenSent = false;
+                pane.PendingHwnd = System.IntPtr.Zero;
+                TrySendOpenPane(pane);
+            }
+        }
+
+        /// <summary>
+        /// ペイン View の埋め込みホスト登録(コンテナ生成と Ready の競合は双方から TryAttach で解く
+        /// — アセットプレビューと同じ順序契約)。
+        /// </summary>
+        public void AttachPaneHost(SceneViewportPane pane, ExternalHwndHost host)
+        {
+            pane.Host = host;
+            host.HostCreated += () =>
+            {
+                TrySendOpenPane(pane);
+                TryAttachPane(pane);
+            };
+            if (host.IsContainerReady)
+            {
+                TrySendOpenPane(pane);
+                TryAttachPane(pane);
+            }
+        }
+
+        /// <summary>ペインの per-view 設定を全量でランタイムへ送る(ツールバー変更・Ready 直後)。</summary>
+        public void PushPaneSettings(SceneViewportPane pane)
+        {
+            _ = Channel?.SendSceneViewportSettingsAsync(pane.SessionId,
+                (byte)pane.ViewModeValue, pane.ShowGrid, pane.ShowEditorIcons, pane.ShowViewAxes,
+                (byte)pane.AxisView);
+        }
+
+        private void TrySendOpenPane(SceneViewportPane pane)
+        {
+            if (!IsPaneVisible(pane) || pane.OpenSent || !IsRunning || Channel is not { } channel
+                || pane.Host is not { IsContainerReady: true })
+            {
+                return;
+            }
+            pane.OpenSent = true;
+            _ = channel.SendOpenSceneViewportAsync(pane.SessionId);
+            PushPaneSettings(pane); // Open → Settings の順(ランタイムの op キューが順序を保証)
+        }
+
+        // ソケット読みスレッドから届く → UI スレッドでアタッチ(ExternalHwndHost は UI スレッド専用)。
+        private void OnSceneViewportReady(ZenEditor.Generated.Cpp.SceneViewportReadyMsgReader ready)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                foreach (SceneViewportPane pane in ScenePanes)
+                {
+                    if (pane.SessionId == ready.SessionId)
+                    {
+                        pane.PendingHwnd = new System.IntPtr(unchecked((long)ready.Hwnd));
+                        TryAttachPane(pane);
+                        break;
+                    }
+                }
+            });
+        }
+
+        private static void TryAttachPane(SceneViewportPane pane)
+        {
+            if (System.OperatingSystem.IsWindows() && pane.PendingHwnd != System.IntPtr.Zero
+                && pane.Host is { IsContainerReady: true } host)
+            {
+                host.AttachWindow(pane.PendingHwnd);
+            }
+        }
+
         /// <summary>
         /// ギズモ共有状態(GizmoStateMsg の双方向 LWW 同期)のエディタ側複製。
         /// 両側がローカルで即時変更でき(エディタ=メニュー/ツールバー、ランタイム=W/E/R/X キー)、
@@ -222,11 +424,26 @@ namespace ZenEditor.App.Viewport
         /// </summary>
         public bool IsGizmoLocal { get; private set; }
 
-        /// <summary>ギズモ操作モードの複製(0=Translate 1=Rotate 2=Scale。現状 UI は無し・送信時の全量用)。</summary>
+        /// <summary>ギズモ操作モードの複製(0=Translate 1=Rotate 2=Scale 3=Select)。</summary>
         public byte GizmoMode { get; private set; }
 
         /// <summary>ギズモ軸空間が変わったとき(メニュー/ツールバー/設定保存の同期用。ローカル・リモート両方)。</summary>
         public event System.Action? GizmoSpaceChanged;
+
+        /// <summary>ギズモ操作モードが変わったとき(ツールバー/設定保存の同期用。ローカル・リモート両方)。</summary>
+        public event System.Action? GizmoModeChanged;
+
+        /// <summary>ギズモ操作モードを設定してランタイムへ送る。未接続でも状態は保持し、接続時に再送する。</summary>
+        public void SetGizmoMode(byte mode)
+        {
+            if (GizmoMode == mode)
+            {
+                return;
+            }
+            GizmoMode = mode;
+            PushGizmoState();
+            GizmoModeChanged?.Invoke();
+        }
 
         /// <summary>ギズモ軸空間を設定してランタイムへ送る。未接続でも状態は保持し、接続時に再送する。</summary>
         public void SetGizmoLocal(bool local)
@@ -243,10 +460,14 @@ namespace ZenEditor.App.Viewport
         /// <summary>ギズモ軸空間を反転する(メニュー / ツールバー)。</summary>
         public void ToggleGizmoSpace() => SetGizmoLocal(!IsGizmoLocal);
 
-        /// <summary>ランタイム発の状態変更(W/E/R/X キー等)を複製へ適用する。**再送しない**(エコー抑止)。</summary>
+        /// <summary>ランタイム発の状態変更(Q/W/E/R/X キー等)を複製へ適用する。**再送しない**(エコー抑止)。</summary>
         public void ApplyRemoteGizmoState(byte mode, byte space)
         {
-            GizmoMode = mode;
+            if (GizmoMode != mode)
+            {
+                GizmoMode = mode;
+                GizmoModeChanged?.Invoke(); // 設定保存と UI 追従(送信はしない)
+            }
             bool local = space != 0;
             if (IsGizmoLocal != local)
             {
@@ -263,6 +484,9 @@ namespace ZenEditor.App.Viewport
 
         /// <summary>設定(PerUser)から復元した初期値を、イベントを起こさずに入れる。</summary>
         public void InitializeGizmoLocal(bool local) => IsGizmoLocal = local;
+
+        /// <summary>設定(PerUser)から復元した初期値を、イベントを起こさずに入れる。</summary>
+        public void InitializeGizmoMode(byte mode) => GizmoMode = mode;
 
         public void Start()
         {

@@ -31,10 +31,10 @@ namespace zen
 		desc.debugName = u8"EnvironmentBackgroundPipeline";
 		_pipeline = psoCache.GetOrCreate(desc);
 
-		// 無地グラデーション版(PS 差し替えのみ)。
-		desc.pixelShader = shaders.GetBytecode("Passes.EnvironmentBackground", "PsEnvironmentBackgroundGradient");
-		desc.debugName = u8"EnvironmentBackgroundGradientPipeline";
-		_gradientPipeline = psoCache.GetOrCreate(desc);
+		// 無地チェッカーボード版(PS 差し替えのみ)。
+		desc.pixelShader = shaders.GetBytecode("Passes.EnvironmentBackground", "PsEnvironmentBackgroundChecker");
+		desc.debugName = u8"EnvironmentBackgroundCheckerPipeline";
+		_checkerPipeline = psoCache.GetOrCreate(desc);
 	}
 
 	EnvironmentBackgroundPass::~EnvironmentBackgroundPass()
@@ -47,12 +47,12 @@ namespace zen
 		return AddPassInternal(graph, sceneColor, sceneDepth, cubeSrv, view, _pipeline, u8"EnvironmentBackground");
 	}
 
-	RGTextureHandle EnvironmentBackgroundPass::AddGradientPass(RenderGraph& graph, RGTextureHandle sceneColor,
+	RGTextureHandle EnvironmentBackgroundPass::AddCheckerPass(RenderGraph& graph, RGTextureHandle sceneColor,
 		RGTextureHandle sceneDepth, RenderView& view)
 	{
-		// グラデーション PS はキューブを読まない(equirectSrvIndex は未使用のまま渡る)。
+		// チェッカー PS はキューブを読まない(equirectSrvIndex は未使用のまま渡る)。
 		return AddPassInternal(graph, sceneColor, sceneDepth, rhi::InvalidBindlessIndex, view,
-			_gradientPipeline, u8"EnvironmentBackgroundGradient");
+			_checkerPipeline, u8"EnvironmentBackgroundChecker");
 	}
 
 	RGTextureHandle EnvironmentBackgroundPass::AddPassInternal(RenderGraph& graph, RGTextureHandle sceneColor,

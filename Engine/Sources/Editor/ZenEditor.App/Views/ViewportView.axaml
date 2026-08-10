@@ -2,8 +2,15 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
              xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
+             xmlns:views="clr-namespace:ZenEditor.App.Views"
              x:Class="ZenEditor.App.Views.ViewportView"
              x:DataType="vm:ViewportViewModel">
+    <UserControl.Styles>
+        <!-- ギズモモードボタンのアクティブ表示(排他ハイライト。状態は VM の計算プロパティ)。 -->
+        <Style Selector="Button.shelf.active /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource ZenAccentBrush}" />
+        </Style>
+    </UserControl.Styles>
     <DockPanel>
         <!-- ツールバー: 表示モード(viewport.viewmode = per-view ViewMode。可視化含む単一系統。
              Path Traced のみ別系統 r.PathTracer)。ネイティブ埋め込み窓の上にはオーバーレイできない
@@ -24,31 +31,78 @@
                         <Flyout Placement="Bottom" Opening="OnShowFlyoutOpening" />
                     </Button.Flyout>
                 </Button>
+                <!-- ギズモ操作モード(選択/移動/回転/スケール = ビューポート内 Q/W/E/R と同じ状態を共有)。 -->
+                <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                    <Button Classes="shelf" Classes.active="{Binding IsGizmoSelect}"
+                            Content="&#xE8B3;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                            Command="{Binding SetGizmoModeCommand}" CommandParameter="3"
+                            ToolTip.Tip="選択 (Q)。ギズモを出さずにクリック選択のみ" />
+                    <Button Classes="shelf" Classes.active="{Binding IsGizmoTranslate}"
+                            Content="&#xE759;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                            Command="{Binding SetGizmoModeCommand}" CommandParameter="0"
+                            ToolTip.Tip="移動 (W)" />
+                    <Button Classes="shelf" Classes.active="{Binding IsGizmoRotate}"
+                            Content="&#xE7AD;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                            Command="{Binding SetGizmoModeCommand}" CommandParameter="1"
+                            ToolTip.Tip="回転 (E)" />
+                    <Button Classes="shelf" Classes.active="{Binding IsGizmoScale}"
+                            Content="&#xE740;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                            Command="{Binding SetGizmoModeCommand}" CommandParameter="2"
+                            ToolTip.Tip="スケール (R)。軸は常にローカル" />
+                </StackPanel>
                 <CheckBox IsChecked="{Binding IsGizmoLocal}" Content="ローカル"
                           FontSize="11" VerticalAlignment="Center"
                           ToolTip.Tip="ギズモ軸空間(gizmo.space)。ON=選択物のローカル軸 / OFF=ワールド軸。ビューポート内 X キーでも切替。Scale は常にローカル" />
+                <!-- 4 分割(2x2)。ON=アクセント(ToggleButton の checked スタイル)。 -->
+                <ToggleButton IsChecked="{Binding IsViewportSplit}"
+                              Content="&#xE8A9;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                              Width="32" Height="26" FontSize="13" Padding="0"
+                              HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                              VerticalAlignment="Center"
+                              ToolTip.Tip="ビューポート 4 分割(2x2)。各ペインは独立カメラ(クリックでフォーカス)" />
+                <!-- メインビューの最大化/2x2 へ戻す(分割中のみ)。 -->
+                <Button Classes="shelf" Content="{Binding MainMaximizeGlyph}"
+                        FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                        Command="{Binding ToggleMainMaximizeCommand}" VerticalAlignment="Center"
+                        IsVisible="{Binding IsViewportSplit}"
+                        ToolTip.Tip="メインビューを最大化 / 2x2 へ戻す" />
                 <Button Content="PIX" Command="{Binding CapturePixCommand}"
                         FontSize="11" Padding="8,2" VerticalAlignment="Center"
                         ToolTip.Tip="現在フレームの GPU キャプチャ(gpu.capture。--attachPIX 起動時のみ有効。保存先: Saved/Captures)" />
             </StackPanel>
         </Border>
 
-        <!-- AllowDrop: コンテンツブラウザからのアセットドロップ(Prefab 実体化)を受ける。 -->
-        <Panel Background="#15181A" DragDrop.AllowDrop="True">
-            <ui:NativeAppHost x:Name="Host" />
-            <StackPanel HorizontalAlignment="Center"
-                        VerticalAlignment="Center"
-                        Spacing="6"
-                        IsHitTestVisible="False"
-                        IsVisible="{Binding IsPlaceholderVisible}">
-                <TextBlock Text="VIEWPORT"
-                           FontSize="13"
-                           Opacity="0.5"
-                           HorizontalAlignment="Center" />
-                <TextBlock Text="{Binding PlaceholderText}"
-                           Opacity="0.4"
-                           HorizontalAlignment="Center" />
-            </StackPanel>
-        </Panel>
+        <!-- ペインレイアウト: 単面=メインが全面 / 4 分割=2x2+GridSplitter(スパン/可視は
+             コードビハインドの UpdatePaneLayout が IsViewportSplit に追従して切り替える)。 -->
+        <Grid x:Name="PaneGrid" RowDefinitions="*,Auto,*" ColumnDefinitions="*,Auto,*">
+            <!-- メインペイン(左上)。AllowDrop: コンテンツブラウザからのアセットドロップ(Prefab 実体化)。 -->
+            <Panel x:Name="MainPaneCell" Background="#15181A" DragDrop.AllowDrop="True"
+                   Grid.Row="0" Grid.Column="0" Grid.RowSpan="3" Grid.ColumnSpan="3">
+                <ui:NativeAppHost x:Name="Host" />
+                <StackPanel HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            Spacing="6"
+                            IsHitTestVisible="False"
+                            IsVisible="{Binding IsPlaceholderVisible}">
+                    <TextBlock Text="VIEWPORT"
+                               FontSize="13"
+                               Opacity="0.5"
+                               HorizontalAlignment="Center" />
+                    <TextBlock Text="{Binding PlaceholderText}"
+                               Opacity="0.4"
+                               HorizontalAlignment="Center" />
+                </StackPanel>
+            </Panel>
+            <GridSplitter x:Name="SplitterVertical" Grid.Row="0" Grid.RowSpan="3" Grid.Column="1"
+                          Width="4" Background="#0F1113" ResizeDirection="Columns" IsVisible="False" />
+            <GridSplitter x:Name="SplitterHorizontal" Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="3"
+                          Height="4" Background="#0F1113" ResizeDirection="Rows" IsVisible="False" />
+            <views:SceneViewportPaneView x:Name="PaneTopRightView" Grid.Row="0" Grid.Column="2"
+                                         DataContext="{Binding PaneTopRight}" IsVisible="False" />
+            <views:SceneViewportPaneView x:Name="PaneBottomLeftView" Grid.Row="2" Grid.Column="0"
+                                         DataContext="{Binding PaneBottomLeft}" IsVisible="False" />
+            <views:SceneViewportPaneView x:Name="PaneBottomRightView" Grid.Row="2" Grid.Column="2"
+                                         DataContext="{Binding PaneBottomRight}" IsVisible="False" />
+        </Grid>
     </DockPanel>
 </UserControl>

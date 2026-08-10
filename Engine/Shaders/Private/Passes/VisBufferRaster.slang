@@ -13,6 +13,9 @@
 // データ契約(インスタンスレコード/メッシュレットヘッダ/可視リスト)は共有モジュールに一元化。
 import ZnShaders.Scene.MeshletGpuScene;
 import ZnShaders.Scene.MeshVertex;
+// masked 用 varying 契約(cook 済みマスク評価 PS と共有する凍結契約)。
+import ZnShaders.Shading.VisBufferRasterMask;
+import ZnShaders.Scene.ZenMaterial; // テスト材(TestHalfMaskMaterial)の IMaterial 実装用
 
 // パス定数(b2)。C++ は生成ミラー(VisBufferRaster.MsVisBufferRaster.g.h)を充填する。
 struct VisBufferRasterConstants
@@ -27,6 +30,12 @@ struct VisBufferRasterConstants
     uint slotBaseFromCounters; // 1 = slot に counters[byte8] を足す(相2 = 密リストの追記領域 [n1,n1+n2) を描く)
     uint _pad0;
     uint visibleMeshletCapacity; // タイル化 dispatch の端数グループ判定(slot >= capacity = 空回り)
+
+    // ---- Masked(アルファテスト)統合 ----
+    uint slotsSrv;           // スロットテーブル(8B {paramOffset, bucketIndex})
+    uint materialBufferSrv;  // 共有マテリアルパラメータバッファ(masked PS の params 引き先)
+    uint maskedBucketMask;   // bit b = バケット b は masked(0 = masked 無し。opaque 経路の追加コストもゼロ)
+    uint maskedRasterBucket; // MsVisBufferRasterMasked が描く対象バケット(バケット毎 dispatch)
 };
 ConstantBuffer<VisBufferRasterConstants> gVisBufferRaster : register(b2);
 
@@ -82,8 +91,12 @@ void MsVisBufferRaster(
     // ラスタ側での再計算は FMA 契約の差で SW と食い違う(穴/二重描画)ため禁止。
     const bool skipSmall = gVisBufferRaster.useSlotClass != 0 && !empty
         && MeshletSlotIsSw(gVisBufferRaster.slotClassSrv, slot);
-    const uint vertexCount = (empty || skipSmall) ? 0 : MeshletVertexCount(header);
-    const uint triangleCount = (empty || skipSmall) ? 0 : MeshletTriangleCount(header);
+    // Masked スロットは opaque uber PSO では描かない(MsVisBufferRasterMasked のバケット毎 dispatch が描く)。
+    // maskedBucketMask == 0(masked 無し)なら分岐ごと消えるのでコンテンツが無い限り追加コストは無い。
+    const bool skipMasked = !empty
+        && MeshletSlotIsMasked(gVisBufferRaster.slotsSrv, instance, header, gVisBufferRaster.maskedBucketMask);
+    const uint vertexCount = (empty || skipSmall || skipMasked) ? 0 : MeshletVertexCount(header);
+    const uint triangleCount = (empty || skipSmall || skipMasked) ? 0 : MeshletTriangleCount(header);
 
     // **SetMeshOutputCounts は 1 グループにつき 1 回しか呼べない**(DXC が弾く)ので、空きスロットも
     // 早期 return させず「0 個を出力する」と宣言して通す(以降のループは空回りする)。
@@ -120,4 +133,112 @@ void MsVisBufferRaster(
 uint PsVisBufferRaster(VisBufferVertex vertex, VisBufferPrimitive primitive) : SV_Target0
 {
     return primitive.payload;
+}
+
+// ---- Masked(アルファテスト)経路 ----
+// バケット毎に「この MS + cook 産マスク評価 PS(VisBufferMaskPixelStage<GeneratedMaterial>)」の
+// メッシュ PSO で DispatchMeshIndirect する(args は opaque と同一 = 可視リスト全域。対象バケット以外の
+// スロットは縮退 = リゾルブの bucket-discard と同型)。UV を varying で渡し、パラメータの引き先
+// (paramOffset / materialBufferSrv)は per-primitive 属性で渡す(cook 済み PS はエンジン b2 を読まない)。
+[numthreads(128, 1, 1)]
+[outputtopology("triangle")]
+[shader("mesh")]
+void MsVisBufferRasterMasked(
+    uint3 groupId : SV_GroupID,
+    uint3 groupThreadId : SV_GroupThreadID,
+    OutputVertices<VisBufferMaskVertex, kMeshletMaxVertices> outVertices,
+    OutputIndices<uint3, kMeshletMaxTriangles> outTriangles,
+    OutputPrimitives<VisBufferMaskPrimitive, kMeshletMaxTriangles> outPrimitives)
+{
+    uint slotBase = 0;
+    if (gVisBufferRaster.slotBaseFromCounters != 0)
+    {
+        ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gVisBufferRaster.countersSrv;
+        slotBase = counters.Load(8);
+    }
+    const uint slot = slotBase + FlatTiledGroupIndex(groupId);
+    const uint thread = groupThreadId.x;
+    const bool overflow = (slot >= gVisBufferRaster.visibleMeshletCapacity);
+
+    const uint2 visible = LoadVisibleListEntry(gVisBufferRaster.visibleListSrv, overflow ? 0 : slot);
+    const bool empty = overflow || (visible.y == kEmptyMeshlet);
+
+    const MeshletInstanceRecord instance =
+        LoadMeshletInstance(gVisBufferRaster.instancesSrv, empty ? 0 : visible.x);
+    ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
+    const uint4 header = LoadMeshletHeader(meshletData, empty ? 0 : visible.y);
+
+    // このバケットの masked スロットだけを描く(他バケット/opaque は縮退)。masked は SW/hybrid の
+    // 分類対象外(常に HW)なので slotClass は見ない。
+    const uint2 slotRecord = empty ? uint2(0, 0xFFFFFFFF)
+        : LoadMeshletSlotRecord(gVisBufferRaster.slotsSrv, instance.slotTableOffset, MeshletMaterialSlot(header));
+    const bool mismatch = empty || (slotRecord.y != gVisBufferRaster.maskedRasterBucket);
+    const uint vertexCount = mismatch ? 0 : MeshletVertexCount(header);
+    const uint triangleCount = mismatch ? 0 : MeshletTriangleCount(header);
+
+    SetMeshOutputCounts(vertexCount, triangleCount);
+
+    if (thread < vertexCount)
+    {
+        const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, thread);
+        ByteAddressBuffer vertices = (DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv;
+        const uint vertexBase = globalVertex * kMeshVertexStrideBytes;
+        const float3 positionLocal = LoadMeshVertexPosition(vertices, vertexBase);
+        const float3 positionWorld = TransformPoint(instance, positionLocal);
+
+        VisBufferMaskVertex vertex;
+        vertex.position = mul(gVisBufferRaster.viewProj, float4(positionWorld, 1.0));
+        vertex.uv0 = LoadMeshVertex(vertices, vertexBase).uv;
+        outVertices[thread] = vertex;
+    }
+
+    if (thread < triangleCount)
+    {
+        const bool mirrored = (instance.flags & kMeshletInstanceFlagMirrored) != 0;
+        outTriangles[thread] = LoadMeshletTriangle(
+            meshletData, instance.trianglesOffsetBytes, header, thread, mirrored);
+
+        VisBufferMaskPrimitive primitive;
+        primitive.payload = ((slot << 7) | thread) + 1; // 0 = 無効(opaque と同一の凍結契約)
+        primitive.paramOffsetBytes = slotRecord.x;
+        primitive.materialBufferSrv = gVisBufferRaster.materialBufferSrv;
+        outPrimitives[thread] = primitive;
+    }
+}
+
+// ---- テスト専用(RendererTests)。cook を介さずに masked 経路(バケット毎 dispatch・opaque スキップ・
+//      varying/テンプレート契約)を検証するためのマスク材: uv.x >= 0.5 の画素を落とす。
+//      参照されない限り PSO 化されない(実行時コストなし)。
+struct TestHalfMaskParams
+{
+    uint _unused;
+};
+struct TestHalfMaskMaterial : IMaterial
+{
+    typedef TestHalfMaskParams ParameterType;
+    static const bool usesVertexStage = false;
+    static const bool usesAlphaTest = true;
+
+    override bool alphaTestPasses(SurfaceContext ctx, TestHalfMaskParams params)
+    {
+        return ctx.uv0.x < 0.5;
+    }
+
+    MaterialSurface evalSurface(SurfaceContext ctx, TestHalfMaskParams params)
+    {
+        MaterialSurface surface;
+        surface.baseColor = float3(1.0, 1.0, 1.0);
+        surface.normalWS = ctx.normalWS;
+        surface.roughness = 1.0;
+        surface.metallic = 0.0;
+        surface.emissive = float3(0.0, 0.0, 0.0);
+        surface.alpha = 1.0;
+        return surface;
+    }
+};
+
+[shader("pixel")]
+uint PsVisBufferRasterMaskedTest(VisBufferMaskVertex vertex, VisBufferMaskPrimitive primitive) : SV_Target0
+{
+    return VisBufferMaskPixelStage<TestHalfMaskMaterial>(vertex, primitive);
 }

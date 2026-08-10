@@ -14,6 +14,7 @@
 #include <ZnEditorRuntime/PlaySessionSubsystem.h>
 #include <ZnEditorRuntime/PreviewSessionSubsystem.h>
 #include <ZnEditorRuntime/SceneSyncSubsystem.h>
+#include <ZnEditorRuntime/SceneViewportSubsystem.h>
 #include <ZnEditorRuntime/EditorViewportClient.h>
 #include <ZnFileSystem/FileLogSink.h>
 
@@ -55,7 +56,7 @@ namespace zen
 			renderBinding, engineLoop.GetTickScheduler());
 		editorEngine.RegisterSubsystem<EditorPickingSubsystem>(
 			engineLoop.GetRenderSystem(), renderBinding,
-			engineLoop.GetViewportClient(), engineLoop.GetTickScheduler());
+			engineLoop.GetClientList(), engineLoop.GetTickScheduler());
 		// コンテンツブラウザからの D&D 中の配置プレビュー(ゴースト表示+接地平面レイ配置)。
 		// 描画反映は変更マーク → binder flush に一本化(binder への直接依存なし)。
 		editorEngine.RegisterSubsystem<AssetPlacementSubsystem>(
@@ -67,6 +68,17 @@ namespace zen
 		editorEngine.RegisterSubsystem<PreviewSessionSubsystem>(
 			engineLoop.GetRenderSystem(), engineLoop.GetResourceManager(),
 			engineLoop.GetViewports(), engineLoop.GetTickScheduler());
+		// シーンビューポートペイン(エディタ側スプリッタ分割の追加ペイン=1 ペイン 1 埋め込み窓)。
+		// 表示対象は Active World のシーン(play 切替へ毎フレーム追従する provider を渡す)。
+		editorEngine.RegisterSubsystem<SceneViewportSubsystem>(
+			engineLoop.GetRenderSystem(), engineLoop.GetViewports(), engineLoop.GetClientList(),
+			[&engineLoop]() -> RenderScene*
+			{
+				WorldRenderAttachment* render{
+					engineLoop.GetActiveWorld().Subsystems().Get<WorldRenderAttachment>() };
+				return render != nullptr ? &render->Scene() : nullptr;
+			},
+			engineLoop.GetTickScheduler());
 		// アセットサムネイルの窓なし描画(RenderAssetThumbnailMsg → readback → ReadyMsg)。
 		editorEngine.RegisterSubsystem<AssetThumbnailSubsystem>(
 			engineLoop.GetRenderSystem(), engineLoop.GetResourceManager(),

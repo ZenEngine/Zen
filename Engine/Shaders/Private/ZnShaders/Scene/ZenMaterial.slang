@@ -133,5 +133,13 @@ public interface IMaterial
         return r;
     }
 
+    // アルファテスト判定(true = 描く)。discard は evalSurface に焼かず、消費テンプレート側が
+    // `usesAlphaTest` でゲートして呼ぶ(discard 不可のステージ = メッシュ/コンピュートでも値として
+    // 使えるようにするため)。Masked の生成マテリアルだけが実装を上書きする。
+    bool alphaTestPasses(SurfaceContext ctx, ParameterType params)
+    {
+        return true;
+    }
+
     MaterialSurface evalSurface(SurfaceContext ctx, ParameterType params);
 }

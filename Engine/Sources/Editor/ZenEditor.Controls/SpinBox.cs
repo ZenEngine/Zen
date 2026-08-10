@@ -54,6 +54,9 @@ namespace ZenEditor.Controls
             set { _valueUnset = value; UpdateText(); }
         }
 
+        /// <summary>編集ジェスチャ中(直接編集 or スクラブ)。外部からの値更新はこの間スキップすること。</summary>
+        public bool IsUserEditing => _editing || _scrubbing;
+
         private static readonly Cursor ScrubCursor = new(StandardCursorType.SizeWestEast);
         private static readonly Cursor HiddenCursor = new(StandardCursorType.None);
         private static readonly Cursor EditCursor = new(StandardCursorType.Ibeam);

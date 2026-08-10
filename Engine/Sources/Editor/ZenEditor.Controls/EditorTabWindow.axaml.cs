@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 
 namespace ZenEditor.Controls
 {
@@ -34,7 +35,7 @@ namespace ZenEditor.Controls
         {
             InitializeComponent();
 
-            HostPanel.EmptyAreaPointerPressed += BeginMoveDrag;
+            HostPanel.EmptyAreaPointerPressed += BeginMoveDragWithoutMenu;
             HostPanel.EmptyAreaDoubleTapped += ToggleMaximize;
             HostPanel.Emptied += Close;
             // メニュー差し替えは**同期で**行うこと(タブのドラッグ分離は detach → 新窓 attach を
@@ -54,7 +55,10 @@ namespace ZenEditor.Controls
         protected override void OnClosed(EventArgs e)
         {
             // 窓クローズ=残タブ全クローズ。購読解除/セッション終了は各タブの Closed 側の責務。
+            HostPanel.EmptyAreaPointerPressed -= BeginMoveDragWithoutMenu;
+            HostPanel.EmptyAreaDoubleTapped -= ToggleMaximize;
             HostPanel.Emptied -= Close; // CloseAllTabs で再入クローズしない
+            HostPanel.ChromeChanged -= RefreshChrome;
             HostPanel.CloseAllTabs();
             base.OnClosed(e);
         }
@@ -159,6 +163,50 @@ namespace ZenEditor.Controls
 
         private void ToggleMaximize() =>
             WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+
+        private void BeginMoveDragWithoutMenu(PointerPressedEventArgs e)
+        {
+            using IDisposable suppression = SuppressMenu();
+            BeginMoveDrag(e);
+        }
+
+        internal IDisposable SuppressMenu() => TitleBar.SuppressMenu();
+
+        private int _tabDragChromeSuppressionCount;
+
+        /// <summary>
+        /// タブドラッグ中のクローム抑制。タイトルバー行(タイトル文字・メニュー・キャプションボタン)を
+        /// まるごと隠してタブ列を最上段にし、「窓ではなくタブを掴んでいる」見た目にする。
+        /// スコープ破棄で元に戻る(ネスト可、最も外側の破棄で復帰)。
+        /// </summary>
+        internal IDisposable SuppressChromeForTabDrag()
+        {
+            if (_tabDragChromeSuppressionCount++ == 0)
+            {
+                TitleBar.IsVisible = false;
+            }
+            return new TabDragChromeSuppression(this);
+        }
+
+        private void ReleaseTabDragChromeSuppression()
+        {
+            if (_tabDragChromeSuppressionCount == 0 || --_tabDragChromeSuppressionCount != 0)
+            {
+                return;
+            }
+            TitleBar.IsVisible = true;
+        }
+
+        private sealed class TabDragChromeSuppression(EditorTabWindow owner) : IDisposable
+        {
+            private EditorTabWindow? _owner = owner;
+
+            public void Dispose()
+            {
+                EditorTabWindow? current = Interlocked.Exchange(ref _owner, null);
+                current?.ReleaseTabDragChromeSuppression();
+            }
+        }
 
         // タイトル文字は EditorTitleBar が Window.Title 追従で表示する。メニューはアクティブタブのもの。
         private void RefreshChrome()

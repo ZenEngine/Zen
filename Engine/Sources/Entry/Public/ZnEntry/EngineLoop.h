@@ -75,6 +75,8 @@ namespace zen
 		// ViewportContext のレジストリ(本クラス所有)。プレビュー等の追加 viewport はサブシステムが
 		// ここへ emplace/erase する(EngineLoop は個別機能を知らない)。
 		[[nodiscard]] ViewportContextRegistry& GetViewports() noexcept { return _viewports; }
+		// 入力 fan-out と client 列挙(エディタブリッジが全ペインの pending 要求を消費する用)。
+		[[nodiscard]] ViewportClientList& GetClientList() noexcept { return _clientList; }
 
 	private:
 		// per-world サブシステムの標準セットアップ(EditorWorld/GameWorld 共通=二重管理を避ける)。

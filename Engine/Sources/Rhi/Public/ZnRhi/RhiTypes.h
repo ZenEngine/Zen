@@ -30,6 +30,8 @@ namespace zen::rhi
 	inline constexpr uint32_t MaxFramesInFlight = 3;
 
 	inline constexpr uint32_t InvalidBindlessIndex = 0xFFFFFFFFu;
+	/** GPU タイムスタンプの無効 index(フレーム内予算満杯時に AllocateTimestamp が返す=計測スキップ)。 */
+	inline constexpr uint32_t InvalidTimestampIndex = 0xFFFFFFFFu;
 
 	/** bindless ディスクリプタヒープのスロット番号。シェーダへは push/pass 定数の uint として渡す。 */
 	using DescriptorIndex = uint32_t;

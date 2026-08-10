@@ -21,8 +21,18 @@ namespace zen
 	{
 	public:
 		void Add(IViewportClient* client); // 所有しない
+		/**
+		* client を配送対象から外す(ペイン窓の非表示等)。外した viewport がフォーカス/キャプチャ中なら
+		* 先頭 client(メインビューポート)へフォーカスを戻す(以降のキー入力が休眠ペインへ飛ばない)。
+		*/
+		void Remove(IViewportClient* client);
 		void Update(float deltaSeconds);
 		[[nodiscard]] IViewportClient* FindByViewport(ViewportId id) const;
+		/** 登録済み client の列挙(ブリッジが pending 要求を全 client から消費する用。所有しない)。 */
+		[[nodiscard]] Span<IViewportClient* const> Clients() const
+		{
+			return Span<IViewportClient* const>{ _clients.data(), _clients.size() };
+		}
 
 		/**
 		* このフレームの viewport 矩形(draw item)を与える(コピー保持。リスト順=合成順=下から手前)。
@@ -43,6 +53,10 @@ namespace zen
 	private:
 		// カーソル位置(_lastX,_lastY)の下にある viewport の client を返す(矩形 hit-test)。
 		[[nodiscard]] IViewportClient* HitTest(float x, float y) const;
+		// id に対応する draw item(矩形)。座標のローカル変換とサイズ通知に使う。無ければ nullptr。
+		[[nodiscard]] const ViewportDrawItem* FindItem(ViewportId id) const;
+		// 配送直前の前処理: client へ viewport サイズを通知する(分割ペインのオーバーレイヒット用)。
+		void NotifyViewportSize(IViewportClient& client) const;
 
 		std::vector<IViewportClient*> _clients{};
 		std::vector<ViewportDrawItem> _drawItems{}; // このフレームの矩形(発行順=合成順。hit-test は逆順走査)

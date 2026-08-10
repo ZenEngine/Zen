@@ -19,9 +19,10 @@ namespace ZenEditor.Controls
     {
         // MRU 順(先頭=最後にアクティブ化されたホスト窓のパネル)。新規タブの追加先とドロップ判定に使う。
         private static readonly List<EditorTabHostPanel> _hosts = new();
+        private static readonly ReadOnlyCollection<EditorTabHostPanel> _readOnlyHosts = _hosts.AsReadOnly();
 
         /// <summary>表示中のタブホスト(最後にアクティブ化した順)。</summary>
-        public static IReadOnlyList<EditorTabHostPanel> Hosts => _hosts;
+        public static IReadOnlyList<EditorTabHostPanel> Hosts => _readOnlyHosts;
 
         /// <summary>常設タブのコンテンツ(メインウィンドウのレベルエディタ等)。設定すると先頭タブになる。</summary>
         public static readonly StyledProperty<Control?> PermanentContentProperty =
@@ -89,6 +90,8 @@ namespace ZenEditor.Controls
         private EditorTab? _dragTab;
         private Point _dragPressPos;              // このパネルのローカル座標
         private bool _dragging;
+        private IPointer? _dragPointer;
+        private IDisposable? _dragChromeSuppression; // ドラッグ中はタイトルバー行を隠す(タブを掴んでいる見た目)
         private EditorTabWindow? _dragWindow;     // 窓ごと移動モードの対象(分離した新窓 or 自窓)
         private EditorTabHostPanel? _dropTarget;  // 挿入プレビュー表示中の合流候補
         private bool _permanentTabCreated;
@@ -104,6 +107,7 @@ namespace ZenEditor.Controls
             StripArea.PointerPressed += OnStripPointerPressed;
             StripArea.PointerMoved += OnStripPointerMoved;
             StripArea.PointerReleased += OnStripPointerReleased;
+            StripArea.PointerCaptureLost += OnStripPointerCaptureLost;
             StripArea.DoubleTapped += OnStripDoubleTapped;
         }
 
@@ -146,6 +150,7 @@ namespace ZenEditor.Controls
 
         protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
         {
+            ResetDragState(releasePointerCapture: true);
             base.OnDetachedFromVisualTree(e);
             _hosts.Remove(this);
             if (e.Root is Window window)
@@ -169,6 +174,15 @@ namespace ZenEditor.Controls
         /// <summary>タブを末尾(または index)へ追加する。activate 指定でアクティブ化。</summary>
         public void AddTab(EditorTab tab, int index = -1, bool activate = true)
         {
+            if (tab.IsClosed)
+            {
+                throw new InvalidOperationException("A closed tab cannot be added to a host.");
+            }
+            if (tab.Host != null)
+            {
+                throw new InvalidOperationException(
+                    "A tab must be detached from its current host before it can be added to another host.");
+            }
             tab.Host = this;
             tab.Content.IsVisible = false;
             if (!ContentHost.Children.Contains(tab.Content))
@@ -189,7 +203,11 @@ namespace ZenEditor.Controls
         /// <summary>タブをアクティブにする(コンテンツ表示・メニュー・窓タイトルを切り替え)。</summary>
         public void ActivateTab(EditorTab tab, bool activateWindow = false)
         {
-            if (Tabs.Contains(tab) && ActiveTab != tab)
+            if (!Tabs.Contains(tab))
+            {
+                return;
+            }
+            if (ActiveTab != tab)
             {
                 if (ActiveTab is { } prev)
                 {
@@ -257,13 +275,21 @@ namespace ZenEditor.Controls
         public void CloseAllTabs()
         {
             var remaining = Tabs.ToList();
+            if (ActiveTab is { } active)
+            {
+                active.PropertyChanged -= OnActiveTabPropertyChanged;
+            }
+            ActiveTab = null;
             Tabs.Clear();
             ContentHost.Children.Clear();
             foreach (EditorTab tab in remaining)
             {
+                tab.IsActive = false;
+                tab.Content.IsVisible = false;
                 tab.Host = null;
                 tab.RaiseClosed();
             }
+            RefreshChrome();
         }
 
         // ===== メニュー / タイトル追従 =====
@@ -324,6 +350,7 @@ namespace ZenEditor.Controls
             _dragTab = tab;
             _dragPressPos = e.GetPosition(this);
             _dragging = false;
+            _dragPointer = e.Pointer;
             _dragWindow = null;
             e.Pointer.Capture(StripArea); // タブ分離後もこのパネルでムーブを受け続ける
             e.Handled = true;
@@ -381,28 +408,27 @@ namespace ZenEditor.Controls
                 }
                 DetachTab(tab);
                 torn.Panel.AddTab(tab);
+                // クローム抑制は Show より前に行う(タイトルバーが一瞬見えるチラつきを避ける)。
+                _dragChromeSuppression = torn.SuppressChromeForTabDrag();
                 PixelPoint screen = this.PointToScreen(pos);
                 torn.Position = new PixelPoint(screen.X - GrabOffset.X, screen.Y - GrabOffset.Y);
                 torn.Show();
                 torn.Activate();
                 _dragWindow = torn;
             }
+            _dragChromeSuppression ??= _dragWindow.SuppressChromeForTabDrag();
         }
 
         private void OnStripPointerReleased(object? sender, PointerReleasedEventArgs e)
         {
             EditorTab? tab = _dragTab;
             EditorTabWindow? dragged = _dragWindow;
-            _dragTab = null;
-            _dragWindow = null;
-            _dragging = false;
-            e.Pointer.Capture(null);
-            ClearDropPreview(restoreOpacity: dragged);
+            PixelPoint screen = this.PointToScreen(e.GetPosition(this));
+            ResetDragState(releasePointerCapture: true);
 
             // 窓ごと移動モードで離した: 合流候補のストリップ上なら移設。
             if (tab != null && dragged != null)
             {
-                PixelPoint screen = this.PointToScreen(e.GetPosition(this));
                 if (FindDropTarget(screen, dragged) is { } target)
                 {
                     int index = target.InsertionIndexAtScreen(screen);
@@ -410,6 +436,29 @@ namespace ZenEditor.Controls
                     target.AddTab(tab, index);
                     target.ActivateTab(tab, activateWindow: true);
                 }
+            }
+        }
+
+        private void OnStripPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e) =>
+            ResetDragState(releasePointerCapture: false);
+
+        private void ResetDragState(bool releasePointerCapture)
+        {
+            IPointer? pointer = _dragPointer;
+            EditorTabWindow? dragged = _dragWindow;
+
+            _dragTab = null;
+            _dragWindow = null;
+            _dragPointer = null;
+            _dragging = false;
+
+            ClearDropPreview(restoreOpacity: dragged);
+            _dragChromeSuppression?.Dispose();
+            _dragChromeSuppression = null;
+
+            if (releasePointerCapture)
+            {
+                pointer?.Capture(null);
             }
         }
 

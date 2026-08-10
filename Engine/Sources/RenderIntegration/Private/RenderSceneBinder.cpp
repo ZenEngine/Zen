@@ -20,7 +20,9 @@
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnMeshCook/SkinnedMesh.h> // SkinnedRenderMeshData(境界の読み)
 #include <ZnRenderer/SkinnedMeshRenderResource.h>
+#include <ZnEngine/Animation/SkinnedPoseSource.h>
 #include <ZnEngine/Animation/WorldAnimationAttachment.h>
+#include <ZnRenderer/LightUnits.h> // kLightPreExposure(物理光量 → FP16 内部レンジ)
 #include <ZnRenderer/ReflectionProbeFeature.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderer/TextureRenderResource.h> // デカール直参照テクスチャの SRV 解決
@@ -771,7 +773,20 @@ namespace zen
 		{
 			_meshFeature.SetMesh(binding.mesh, resource.Base(), std::move(slotMaterials));
 			_meshFeature.SetTransform(binding.mesh, transform);
-			_skinningFeature.SetLod(binding.skinning, 0); // 表示(LOD0)とスキニングの整合
+			// メッシュ差し替え(Skinned→Skinned・hot-reload の新世代)は SkinningFeature の source ごと
+			// 作り直す — weight/inverseBind/頂点容量は source 所有で、SetLod だけでは旧メッシュの
+			// スキン定義で新ジオメトリを変形してしまう。Acquire は palette=identity で初期化される。
+			const SkinnedInstance* instance{ _skinningFeature.GetInstance(binding.skinning) };
+			if (instance == nullptr || instance->source != &resource)
+			{
+				_skinningFeature.Release(binding.skinning);
+				binding.skinning = _skinningFeature.Acquire(&resource);
+				binding.skinnedPaletteDriven = false; // 新インスタンス=identity から
+			}
+			else
+			{
+				_skinningFeature.SetLod(binding.skinning, 0); // 表示(LOD0)とスキニングの整合
+			}
 		}
 		return true;
 	}
@@ -784,7 +799,7 @@ namespace zen
 	}
 
 	void RenderSceneBinder::UpdateSkinnedFrames(const uint64_t frameIndex,
-		const WorldAnimationAttachment* animation, const SkinnedLodView& lodView)
+		const ISkinnedPoseSource* animation, const SkinnedLodView& lodView)
 	{
 		_skinningFeature.BeginFrame(frameIndex);
 		std::vector<SkinningPaletteRecord> palette{};
@@ -852,18 +867,32 @@ namespace zen
 			}
 			const uint32_t activeLod{ binding.skinnedLod };
 
-			// palette: アニメ評価済みならポーズから(生 float API)。無ければ identity のまま=変形なし。
+			// palette: アニメ評価済みならポーズから(生 float API)。
 			// joint 集合は**現 LOD の palette**(影響 joint が LOD で異なる)。
-			if (animation != nullptr)
+			// 供給が**止まった**とき(コンポーネント除去/プレビューのコントローラ切替)は identity へ
+			// 明示的に戻す — SetPalette は永続なので、戻さないと最後のアニメポーズで固まったままになる。
 			{
 				const Span<const uint64_t> paletteHashes{ source.LodSkinJointPathHashes(activeLod) };
 				palette.resize(paletteHashes.size());
 				static_assert(sizeof(SkinningPaletteRecord) == 12 * sizeof(float));
-				if (animation->BuildPalette(binding.entityRaw, paletteHashes,
-					source.LodInverseBind(activeLod), reinterpret_cast<float*>(palette.data())))
+				const bool driven{ animation != nullptr && animation->BuildPalette(binding.entityRaw,
+					paletteHashes, source.LodInverseBind(activeLod), reinterpret_cast<float*>(palette.data())) };
+				if (driven)
 				{
 					_skinningFeature.SetPalette(binding.skinning,
 						Span<const SkinningPaletteRecord>{ palette.data(), palette.size() });
+					binding.skinnedPaletteDriven = true;
+				}
+				else if (binding.skinnedPaletteDriven)
+				{
+					for (SkinningPaletteRecord& record : palette)
+					{
+						for (int i = 0; i < 12; ++i) { record.rows[i] = 0.0f; }
+						record.rows[0] = record.rows[5] = record.rows[10] = 1.0f;
+					}
+					_skinningFeature.SetPalette(binding.skinning,
+						Span<const SkinningPaletteRecord>{ palette.data(), palette.size() });
+					binding.skinnedPaletteDriven = false;
 				}
 			}
 
@@ -956,8 +985,8 @@ namespace zen
 		// 物理光量(Directional=lux / Point・Spot=cd)を FP16 の HDR バッファ/スカイ LUT が扱える内部レンジへ
 		// 落とすプリ露出。UE の pre-exposure と同じ狙い(晴天日中 ~10万 lux → 内部 ~1.5)。最終的な明るさは
 		// 自動露出(既定 ON)が決めるので、ここは「桁を FP16 に収める」ための固定係数にすぎない。太陽ディスク・
-		// スカイ・直接光・パストレーサは全てこの GpuLight 値を読むため、ここ 1 箇所で全経路のスケールが整合する。
-		constexpr float kLightPreExposure{ 1.5e-5f };
+		// スカイ・直接光・パストレーサは全てこの GpuLight 値を読むため、係数は LightUnits.h の 1 箇所で
+		// 全経路(自動露出の物理 EV100 換算を含む)と整合する。
 		const float intensity{ component.GetIntensity() * kLightPreExposure };
 
 		// kind はクラス型(実型)なので、同一 ComponentID の間は変わらない(upsert は同型再利用)。
@@ -1067,7 +1096,9 @@ namespace zen
 		std::memcpy(params.sunDirection, &sunDirection, sizeof(params.sunDirection));
 
 		const LinearColor sunColor{ component.GetSunColor() };
-		const float sunIntensity{ component.GetSunIntensity() };
+		// SunIntensity は物理値(lux)。useDirectionalLightAsSun 経路が渡す GpuLight 値
+		// (SyncLight でプリ露出済み)と同じ空間に揃える=ここでもプリ露出を掛ける。
+		const float sunIntensity{ component.GetSunIntensity() * kLightPreExposure };
 		params.sunIlluminance[0] = sunColor.GetR() * sunIntensity;
 		params.sunIlluminance[1] = sunColor.GetG() * sunIntensity;
 		params.sunIlluminance[2] = sunColor.GetB() * sunIntensity;

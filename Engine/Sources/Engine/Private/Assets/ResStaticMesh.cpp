@@ -28,6 +28,10 @@ namespace zen
 		}
 		_boundsMin = mesh->view.boundsMin;
 		_boundsMax = mesh->view.boundsMax;
+		// 統計キャッシュ: レンダー CPU bulk は GPU 化直後に evict され view の span が空になるため、
+		// カウントはここで確定しておく(プレビューのメッシュ統計オーバーレイ等が読む)。
+		_vertexCount = static_cast<uint32_t>(mesh->view.vertices.size());
+		_indexCount = static_cast<uint32_t>(mesh->view.indices.size());
 
 		// slot 順の既定マテリアル(cook が焼いた永続 Materials 順。index = submesh.materialSlot)。
 		_defaultMaterials = ToDefaultMaterialIds(mesh->view.defaultMaterials);

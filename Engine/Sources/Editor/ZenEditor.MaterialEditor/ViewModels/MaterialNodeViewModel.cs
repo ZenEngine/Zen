@@ -19,12 +19,24 @@ namespace ZenEditor.MaterialEditor.ViewModels
 
             foreach (NodePin pin in model.Inputs)
             {
-                Input.Add(new ConnectorViewModel(this, pin));
+                var connector = new ConnectorViewModel(this, pin);
+                connector.RefreshUsability();
+                Input.Add(connector);
             }
             foreach (NodePin pin in model.Outputs)
             {
                 Output.Add(new ConnectorViewModel(this, pin));
             }
+
+            // ノード設定(出力ノードの BlendMode 等)でピンの使用可否が変わる。モデルが単一の真実なので
+            // 詳細パネル/Undo どちら経由の変更でもここで表示へ追従する(VM とモデルは同寿命 = 購読解除不要)。
+            model.PropertyChanged += (_, _) =>
+            {
+                foreach (ConnectorViewModel connector in Input)
+                {
+                    connector.RefreshUsability();
+                }
+            };
         }
 
         public MaterialNode Model { get; }

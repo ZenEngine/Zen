@@ -133,10 +133,18 @@ void SsaoMain(uint2 pixCoord, float sliceCount, float stepsPerSlice)
     DescriptorHandle<RWTexture2D<float>> edgesHandle = (DescriptorHandle<RWTexture2D<float>>)gSsaoConstants.output1Index;
     RWTexture2D<float> outWorkingEdges = edgesHandle;
 
+
+    // 近接クランプ: 実効半径(ワールド)が視距離に対して大きいと、スクリーン空間の探索半径が
+    // 視野の大半を覆って XeGTAO が全遮蔽(AO≈0)へ崩壊する(近接した壁/パネルが真っ黒になる)。
+    // 実効半径を「視距離の 50%」までに制限する — 遠方(viewZ ≥ 2×radius)は従来と完全一致し、
+    // 近接だけ半径が距離に追従して縮む(AO はスケール相対なので見た目も自然)。
+    GtaoConstants consts = gSsaoConstants.gtao;
+    const float pixelViewZ = workingDepth.Load(int3(pixCoord, 0)); // mip0 = view 空間深度(プリフィルタ済み)
+    consts.EffectRadius = min(consts.EffectRadius, pixelViewZ * 0.5);
     XeGTAO_MainPass(pixCoord, sliceCount, stepsPerSlice,
         SpatioTemporalNoise(pixCoord, uint(gSsaoConstants.gtao.NoiseIndex)),
         LoadViewspaceNormal(int2(pixCoord)),
-        gSsaoConstants.gtao, workingDepth, gSsaoPointClampSampler, outWorkingAOTerm, outWorkingEdges);
+        consts, workingDepth, gSsaoPointClampSampler, outWorkingAOTerm, outWorkingEdges);
 }
 
 [numthreads(8, 8, 1)]

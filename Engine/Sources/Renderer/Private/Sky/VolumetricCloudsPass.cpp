@@ -135,7 +135,7 @@ namespace zen
 	RGTextureHandle VolumetricCloudsPass::AddPasses(RenderGraph& graph, const SkyAtmosphereParams& skyParams,
 		const DirectionalLightFeature* directionalLights, RenderView& view,
 		RGTextureHandle sceneDepth, RGTextureHandle sceneColor, uint32_t debugMode, uint32_t skyIrradianceShSrv,
-		HistoryTexture& viewHistory)
+		RGTextureHandle skyTransmittanceLut, HistoryTexture& viewHistory)
 	{
 		// ベイク翌フレームからサンプル可能(終端 SRV 遷移がグラフ末尾のため。SkyLightFeature と同様)。
 		_readyForSampling = _noiseBaked;
@@ -292,6 +292,8 @@ namespace zen
 		clouds.weatherMapIndex = _weatherMapSrv;
 		clouds.debugMode = debugMode;
 		clouds.skyIrradianceShIndex = skyIrradianceShSrv; // 環境光色 = 天頂の空 SH(無効=太陽色フォールバック)
+		clouds.topRadiusKm = skyParams.topRadiusKm;
+		clouds.transmittanceLutIndex = rhi::InvalidBindlessIndex; // 有効なら raymarch パス内で SRV index を充填
 
 		// ---- 1) 雲レイマーチ: 深度を読み、散乱(premult)+ 代表距離を MRT へ書く。 ----
 		const uint32_t width{ view.Width() };
@@ -311,6 +313,7 @@ namespace zen
 		struct CloudRayMarchPassData
 		{
 			RGTextureSRV depth{};
+			RGTextureSRV transmittanceLut{};
 			RGTextureHandle scattering{};
 			RGTextureHandle distance{};
 		};
@@ -319,6 +322,10 @@ namespace zen
 			[&](RasterPassBuilder& builder, CloudRayMarchPassData& passData)
 			{
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
+				if (skyTransmittanceLut.IsValid())
+				{
+					passData.transmittanceLut = builder.Read(graph.CreateSRV(skyTransmittanceLut));
+				}
 				passData.scattering = builder.UseColorTarget(graph.CreateRTV(scattering), rhi::RenderTargetAction::Clear_Store);
 				passData.distance = builder.UseColorTarget(graph.CreateRTV(cloudDistance), rhi::RenderTargetAction::Clear_Store);
 			},
@@ -328,6 +335,10 @@ namespace zen
 				shadergen::gCloudRayMarchingConstantsCB constants{};
 				constants.clouds = clouds;
 				constants.clouds.depthTextureIndex = registry.GetSrvIndex(passData.depth);
+				if (passData.transmittanceLut.IsValid())
+				{
+					constants.clouds.transmittanceLutIndex = registry.GetSrvIndex(passData.transmittanceLut);
+				}
 				commandContext.SetPipeline(pipeline);
 				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: PerView(frameIndex ジッタ用)
 				UploadPassConstants(*device, commandContext, constants);

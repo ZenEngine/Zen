@@ -3,8 +3,11 @@
 #include <ZnEngine/Assets/ResSkeleton.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnEngine/Animation/AnimSampling.h>
+#include <ZnEngine/Animation/SkinnedPoseSource.h>
+#include <ZnEngine/Entity/EntityId.h>
 #include <ZnCore/Misc/Guid.h>
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 namespace zen
@@ -32,8 +35,13 @@ namespace zen
 	* WorldAnimationAttachment は使わない — あちらは SkinnedMeshComponent 経由で skeleton を解決する
 	* (メッシュ無しのボーン再生に合わない)。エディタのシークは絶対時刻操作なので、
 	* EvaluateAnimation(deltaSeconds) でなく SampleClip 直接の方が単純で決定的。
+	*
+	* メッシュ表示(見た目)は ISkinnedPoseSource として供給する: セッションがプレビュー World に
+	* SkinnedMesh エンティティを置き(StaticMeshPreviewController 再利用)、binder の
+	* UpdateSkinnedFrames がここから palette を引く(entityRaw は見ない=プレビュー World の
+	* スキンメッシュは 1 体だけの前提)。
 	*/
-	class AnimationPreviewController final
+	class AnimationPreviewController final : public ISkinnedPoseSource
 	{
 	public:
 		AnimationPreviewController(PreviewScene& scene, ResourceManager& resources);
@@ -42,10 +50,25 @@ namespace zen
 		void ShowSkeleton(const Guid& skeletonGuid, uint64_t requestId);
 
 		/**
-		* クリップ再生表示(ボーンのみ)。skeleton はエディタが解決済み(ImportGroupIndex / 明示選択)—
+		* クリップ再生表示。skeleton/skinnedMesh はエディタが解決済み(ImportGroupIndex / 明示選択)—
 		* AnimClip product は skeleton 参照を持たない(pathHash 疎結合)ため、ここでは解決しない。
+		* skinnedMeshGuid 無効 = ボーンのみ(メッシュエンティティはセッション側が管理)。
 		*/
 		void ShowClip(const Guid& skeletonGuid, const Guid& clipGuid, uint64_t requestId);
+
+		//--- ISkinnedPoseSource(binder の UpdateSkinnedFrames が毎フレーム引く)---
+		// 供給先は SetDrivenEntity で照合(それ以外の entity には false=binder が identity へ)。
+		// 骨格不一致のメッシュ(skinJoint が 1 本でも解決不能)も false — 部分一致で一部の骨だけ
+		// 動く壊れた見た目を出さない(全結合できるメッシュだけ駆動する)。
+		[[nodiscard]] bool BuildPalette(uint64_t entityRaw,
+			Span<const uint64_t> skinJointPathHashes, Span<const float> inverseBind12,
+			float* out12PerJoint) const override;
+		[[nodiscard]] bool BuildSweptBounds(uint64_t entityRaw,
+			Span<const uint64_t> skinJointPathHashes, Span<const float> jointBounds,
+			Vector3f& outCenter, float& outRadius) const override;
+
+		/** ポーズ供給の宛先(プレビュー World のメッシュエンティティ)。無効 = 供給しない。 */
+		void SetDrivenEntity(const EntityId entity) { _drivenEntity = entity; }
 
 		/** 再生状態の宣言的適用(全量)。time は seekSeq が前回適用値と違うときだけ適用(スクラブ)。 */
 		void SetPlaybackState(bool playing, bool loop, float rate, float time, uint32_t seekSeq,
@@ -100,6 +123,8 @@ namespace zen
 		TResourcePtr<ResAnimClip> _clip{ nullptr };
 		std::vector<int32_t> _remap{};          // clip joint → skeleton joint(-1 = 欠け)
 		std::vector<uint64_t> _missingTracks{}; // 診断(document 返送用)
+		std::unordered_map<uint64_t, int32_t> _pathToJoint{}; // palette 構築(skinJoint pathHash → joint)
+		EntityId _drivenEntity{}; // ポーズ供給の宛先(セッションが毎フレーム設定)
 
 		// 再生状態(宣言的適用)。時刻の権威はここ。
 		bool _playing{ false };

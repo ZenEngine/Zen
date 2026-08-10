@@ -86,14 +86,22 @@ float4 PsSkyRayMarching(FullscreenVsOut input) : SV_Target0
         float3 luminance = skyViewLut.SampleLevel(gSkyLinearClampSampler, lutUv, 0).rgb;
         if (renderSunDisk)
         {
-            luminance += GetSunLuminance(worldPos, worldDir, constants.sunDirection, atmosphere.BottomRadius, constants.sunIlluminance);
+            DescriptorHandle<Texture2D<float4>> sunTransmittanceHandle =
+                (DescriptorHandle<Texture2D<float4>>)gSkyRayMarchingConstants.transmittanceLutIndex;
+            Texture2D<float4> sunTransmittanceLut = sunTransmittanceHandle;
+            luminance += GetSunLuminance(worldPos, worldDir, constants.sunDirection, atmosphere,
+                constants.sunIlluminance, sunTransmittanceLut);
         }
         return float4(luminance, 1.0);
     }
 
     if ((gSkyRayMarchingConstants.flags & kSkyFlagFastSky) == 0 && isFar && renderSunDisk)
     {
-        L += GetSunLuminance(worldPos, worldDir, constants.sunDirection, atmosphere.BottomRadius, constants.sunIlluminance);
+        DescriptorHandle<Texture2D<float4>> sunTransmittanceHandle =
+            (DescriptorHandle<Texture2D<float4>>)gSkyRayMarchingConstants.transmittanceLutIndex;
+        Texture2D<float4> sunTransmittanceLut = sunTransmittanceHandle;
+        L += GetSunLuminance(worldPos, worldDir, constants.sunDirection, atmosphere,
+            constants.sunIlluminance, sunTransmittanceLut);
     }
 
     if ((gSkyRayMarchingConstants.flags & kSkyFlagFastAerialPerspective) != 0)

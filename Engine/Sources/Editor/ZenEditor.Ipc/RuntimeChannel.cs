@@ -330,17 +330,50 @@ namespace ZenEditor.Ipc
                 new CloseMeshPreviewMsgWriter { SessionId = sessionId }.Build());
 
         /// <summary>
+        /// シーンビューポートペイン窓を開く(エディタ側スプリッタ分割の追加ペイン。1 ペイン=1 埋め込み窓)。
+        /// 生成/再表示後に SceneViewportReady(sessionId, hwnd)が届く。未接続なら何もしない。
+        /// </summary>
+        public Task SendOpenSceneViewportAsync(ulong sessionId) =>
+            SendAsync(OpenSceneViewportMsgWriter.TypeKey,
+                new OpenSceneViewportMsgWriter { SessionId = sessionId }.Build());
+
+        /// <summary>シーンビューポートペイン窓を閉じる(ランタイム側は非表示=窓/スワップチェーン保持)。</summary>
+        public Task SendCloseSceneViewportAsync(ulong sessionId) =>
+            SendAsync(CloseSceneViewportMsgWriter.TypeKey,
+                new CloseSceneViewportMsgWriter { SessionId = sessionId }.Build());
+
+        /// <summary>
+        /// シーンビューポートペインの per-view 設定(宣言的全量)。変更のたび全量を送る
+        /// (Ready 後の初期 push も同じ経路=再接続復元が 1 本)。viewMode は C++ ViewMode 値。
+        /// axisView: 0=自由透視、1..6=Top/Bottom/Front/Back/Left/Right(正射影・軸固定)。
+        /// </summary>
+        public Task SendSceneViewportSettingsAsync(
+            ulong sessionId, byte viewMode, bool showGrid, bool showEditorIcons, bool showViewAxes,
+            byte axisView) =>
+            SendAsync(SetSceneViewportSettingsMsgWriter.TypeKey, new SetSceneViewportSettingsMsgWriter
+            {
+                SessionId = sessionId,
+                ViewMode = viewMode,
+                ShowGrid = (byte)(showGrid ? 1 : 0),
+                ShowEditorIcons = (byte)(showEditorIcons ? 1 : 0),
+                ShowViewAxes = (byte)(showViewAxes ? 1 : 0),
+                AxisView = axisView,
+            }.Build());
+
+        /// <summary>
         /// アニメプレビューの表示対象(Skeleton/AnimClip の解決済みの組)。clip 無効 = Skeleton ビューア。
         /// OpenMeshPreview('SKEL'/'ANIM')の後に送る(TCP+ランタイム側 op キューが順序を保証)。
         /// </summary>
         public Task SendSetAnimPreviewContextAsync(
-            ulong sessionId, ulong requestId, AssetId skeletonId, AssetId clipId) =>
+            ulong sessionId, ulong requestId, AssetId skeletonId, AssetId clipId,
+            AssetId skinnedMeshId = default) =>
             SendAsync(SetAnimPreviewContextMsgWriter.TypeKey, new SetAnimPreviewContextMsgWriter
             {
                 SessionId = sessionId,
                 RequestId = requestId,
                 SkeletonGuid = skeletonId,
                 ClipGuid = clipId,
+                SkinnedMeshGuid = skinnedMeshId, // 無効 = ボーンのみ(メッシュ重ね表示なし)
             }.Build());
 
         /// <summary>

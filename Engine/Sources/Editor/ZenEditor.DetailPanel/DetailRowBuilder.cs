@@ -195,6 +195,7 @@ namespace ZenEditor.DetailPanel
                 void Recompute() => row.IsModified = handle.AnyDiffersFrom(origin);
                 Recompute();
                 handle.Changed += Recompute;
+                handle.ExternalChanged += Recompute;
 
                 row.ResetAction = () =>
                 {

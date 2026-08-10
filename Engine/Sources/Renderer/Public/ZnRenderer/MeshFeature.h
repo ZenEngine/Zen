@@ -40,6 +40,12 @@ namespace zen
 		*/
 		rhi::PipelineHandle shadowDistancePipeline{};
 		/**
+		* VisBuffer マスクラスタの PSO(MaterialVertexPath::VisBufferMask = エンジン MS + cook 産
+		* マスク評価 PS のメッシュ PSO)。**Masked のみ有効**。無効かつ masked=true は
+		* メッシュレット経路に乗せない(旧 cook → レガシー描画。マスク無視の穴あき欠落を防ぐ)。
+		*/
+		rhi::PipelineHandle visBufferMaskPipeline{};
+		/**
 		* Masked マテリアルか(product の blendMode)。メッシュレット/VisBuffer 経路の除外判定
 		* (MeshletPathSupported)と ShadowDistance リスト提出の判定に使う。PSO の有無と独立
 		* (PSO 生成失敗時も Masked はメッシュレット経路に乗せない=マスク無視の穴あき欠落を防ぐ)。
@@ -90,6 +96,14 @@ namespace zen
 	* **必ずこの判定を共有する**(片側だけだと消える/二重描画になる)。
 	*/
 	[[nodiscard]] ZNRENDERER_API bool MeshletPathSupported(const MeshInstance& instance);
+
+	/**
+	* メッシュレット**シャドウ**経路が描けるインスタンスか = MeshletPathSupported かつ Masked スロット無し。
+	* Masked を含むインスタンスの影は v1 ではインスタンス単位でレガシー経路が描く(メッシュレットシャドウは
+	* depth-only MS でマスクを評価できないため、solid 影の artifact を出さない)。GPU 側の対 =
+	* シャドウビューのカリングが excludeFlagsMask(kMeshletInstanceFlagHasMasked)で同じ集合を除外する。
+	*/
+	[[nodiscard]] ZNRENDERER_API bool MeshletShadowPathSupported(const MeshInstance& instance);
 
 	/**
 	* メッシュ描画の FeatureProcessor(O3DE RPI 流)。mesh が参加できる draw list(GBuffer /

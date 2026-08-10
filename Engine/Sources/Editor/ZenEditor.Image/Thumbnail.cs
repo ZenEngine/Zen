@@ -15,12 +15,41 @@ namespace ZenEditor.Image
         /// <summary>JPEG 品質(0..100)。</summary>
         public const int DefaultQuality = 80;
 
-        /// <summary>RGBA8 ソースから、アスペクト維持で長辺 <paramref name="maxSize"/> の JPEG サムネイルを作る。</summary>
+        // 透明部分の背面に敷くチェッカーボード(落ち着いたグレー2色・sRGB)。
+        private const byte CheckerLight = 0x68;
+        private const byte CheckerDark = 0x54;
+
+        /// <summary>RGBA8 ソースから、アスペクト維持で長辺 <paramref name="maxSize"/> の JPEG サムネイルを作る。
+        /// JPEG はアルファを持てないため、透明部分はチェッカーボード背景へ合成する。</summary>
         public static byte[] FromRgba(byte[] sourceRgba, int sourceWidth, int sourceHeight,
             int maxSize = DefaultMaxSize, int quality = DefaultQuality)
         {
             Resize(sourceRgba, sourceWidth, sourceHeight, maxSize, out int dw, out int dh, out byte[] pixels);
+            CompositeOverCheckerboard(pixels, dw, dh);
             return JpegEncoder.EncodeRgba(pixels, dw, dh, quality);
+        }
+
+        /// <summary>アルファをチェッカーボード背景へ合成する(in-place)。不透明ピクセルは変化しない。</summary>
+        public static void CompositeOverCheckerboard(byte[] rgba, int width, int height)
+        {
+            int cell = Math.Max(4, Math.Max(width, height) / 16);
+            for (int y = 0; y < height; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    int i = (y * width + x) * 4;
+                    int a = rgba[i + 3];
+                    if (a == 255)
+                    {
+                        continue;
+                    }
+                    byte bg = ((x / cell + y / cell) & 1) == 0 ? CheckerLight : CheckerDark;
+                    rgba[i] = (byte)((rgba[i] * a + bg * (255 - a)) / 255);
+                    rgba[i + 1] = (byte)((rgba[i + 1] * a + bg * (255 - a)) / 255);
+                    rgba[i + 2] = (byte)((rgba[i + 2] * a + bg * (255 - a)) / 255);
+                    rgba[i + 3] = 255;
+                }
+            }
         }
 
         // アスペクト維持で長辺を maxSize に収める面積平均ダウンサンプル(拡大はしない)。

@@ -62,6 +62,13 @@ namespace ZenEditor.Material.Model.Nodes
             set => SetProperty(ref _opacityMaskClipValue, value);
         }
 
+        /// <summary>
+        /// Opacity Mask は Masked のときだけ消費される(Opaque ではグレーアウト)。
+        /// 他のピンは BlendMode 非依存。
+        /// </summary>
+        public override bool IsInputUsable(NodePin pin) =>
+            pin != OpacityMask || BlendMode == MaterialBlendMode.Masked;
+
         public override MaterialExpr Lower(IMaterialLowering lowering) => lowering.LowerInput(BaseColor);
     }
 }

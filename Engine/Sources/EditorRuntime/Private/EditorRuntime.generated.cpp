@@ -11,6 +11,7 @@
 #include <ZnEditorRuntime/PlaySessionSubsystem.h>
 #include <ZnEditorRuntime/PreviewSessionSubsystem.h>
 #include <ZnEditorRuntime/SceneSyncSubsystem.h>
+#include <ZnEditorRuntime/SceneViewportSubsystem.h>
 #include <ZnCore/Math/Vector3.h>
 #include <type_traits>
 
@@ -65,12 +66,13 @@ static_assert(offsetof(::zen::MeshPreviewCollisionMsg, hullIndexCounts) == 16, "
 static_assert(offsetof(::zen::MeshPreviewCollisionMsg, pointsXyz) == 24, "product layout drift: MeshPreviewCollisionMsg.pointsXyz");
 static_assert(offsetof(::zen::MeshPreviewCollisionMsg, indices) == 32, "product layout drift: MeshPreviewCollisionMsg.indices");
 
-static_assert(sizeof(::zen::SetAnimPreviewContextMsg) == 48, "product layout drift: SetAnimPreviewContextMsg");
+static_assert(sizeof(::zen::SetAnimPreviewContextMsg) == 64, "product layout drift: SetAnimPreviewContextMsg");
 static_assert(alignof(::zen::SetAnimPreviewContextMsg) == 8, "product layout drift: SetAnimPreviewContextMsg");
 static_assert(offsetof(::zen::SetAnimPreviewContextMsg, sessionId) == 0, "product layout drift: SetAnimPreviewContextMsg.sessionId");
 static_assert(offsetof(::zen::SetAnimPreviewContextMsg, requestId) == 8, "product layout drift: SetAnimPreviewContextMsg.requestId");
 static_assert(offsetof(::zen::SetAnimPreviewContextMsg, skeletonGuid) == 16, "product layout drift: SetAnimPreviewContextMsg.skeletonGuid");
 static_assert(offsetof(::zen::SetAnimPreviewContextMsg, clipGuid) == 32, "product layout drift: SetAnimPreviewContextMsg.clipGuid");
+static_assert(offsetof(::zen::SetAnimPreviewContextMsg, skinnedMeshGuid) == 48, "product layout drift: SetAnimPreviewContextMsg.skinnedMeshGuid");
 
 static_assert(sizeof(::zen::SetAnimPreviewStateMsg) == 32, "product layout drift: SetAnimPreviewStateMsg");
 static_assert(alignof(::zen::SetAnimPreviewStateMsg) == 8, "product layout drift: SetAnimPreviewStateMsg");
@@ -260,6 +262,30 @@ static_assert(alignof(::zen::MeshPreviewReadyMsg) == 8, "product layout drift: M
 static_assert(offsetof(::zen::MeshPreviewReadyMsg, sessionId) == 0, "product layout drift: MeshPreviewReadyMsg.sessionId");
 static_assert(offsetof(::zen::MeshPreviewReadyMsg, hwnd) == 8, "product layout drift: MeshPreviewReadyMsg.hwnd");
 
+static_assert(sizeof(::zen::OpenSceneViewportMsg) == 8, "product layout drift: OpenSceneViewportMsg");
+static_assert(alignof(::zen::OpenSceneViewportMsg) == 8, "product layout drift: OpenSceneViewportMsg");
+static_assert(offsetof(::zen::OpenSceneViewportMsg, sessionId) == 0, "product layout drift: OpenSceneViewportMsg.sessionId");
+
+static_assert(sizeof(::zen::CloseSceneViewportMsg) == 8, "product layout drift: CloseSceneViewportMsg");
+static_assert(alignof(::zen::CloseSceneViewportMsg) == 8, "product layout drift: CloseSceneViewportMsg");
+static_assert(offsetof(::zen::CloseSceneViewportMsg, sessionId) == 0, "product layout drift: CloseSceneViewportMsg.sessionId");
+
+static_assert(sizeof(::zen::SetSceneViewportSettingsMsg) == 16, "product layout drift: SetSceneViewportSettingsMsg");
+static_assert(alignof(::zen::SetSceneViewportSettingsMsg) == 8, "product layout drift: SetSceneViewportSettingsMsg");
+static_assert(offsetof(::zen::SetSceneViewportSettingsMsg, sessionId) == 0, "product layout drift: SetSceneViewportSettingsMsg.sessionId");
+static_assert(offsetof(::zen::SetSceneViewportSettingsMsg, viewMode) == 8, "product layout drift: SetSceneViewportSettingsMsg.viewMode");
+static_assert(offsetof(::zen::SetSceneViewportSettingsMsg, showGrid) == 9, "product layout drift: SetSceneViewportSettingsMsg.showGrid");
+static_assert(offsetof(::zen::SetSceneViewportSettingsMsg, showEditorIcons) == 10, "product layout drift: SetSceneViewportSettingsMsg.showEditorIcons");
+static_assert(offsetof(::zen::SetSceneViewportSettingsMsg, showViewAxes) == 11, "product layout drift: SetSceneViewportSettingsMsg.showViewAxes");
+static_assert(offsetof(::zen::SetSceneViewportSettingsMsg, axisView) == 12, "product layout drift: SetSceneViewportSettingsMsg.axisView");
+static_assert(offsetof(::zen::SetSceneViewportSettingsMsg, _reserved0) == 13, "product layout drift: SetSceneViewportSettingsMsg._reserved0");
+static_assert(offsetof(::zen::SetSceneViewportSettingsMsg, _reserved1) == 14, "product layout drift: SetSceneViewportSettingsMsg._reserved1");
+
+static_assert(sizeof(::zen::SceneViewportReadyMsg) == 16, "product layout drift: SceneViewportReadyMsg");
+static_assert(alignof(::zen::SceneViewportReadyMsg) == 8, "product layout drift: SceneViewportReadyMsg");
+static_assert(offsetof(::zen::SceneViewportReadyMsg, sessionId) == 0, "product layout drift: SceneViewportReadyMsg.sessionId");
+static_assert(offsetof(::zen::SceneViewportReadyMsg, hwnd) == 8, "product layout drift: SceneViewportReadyMsg.hwnd");
+
 static_assert(sizeof(::zen::AssetThumbnailReadyMsg) == 32, "product layout drift: AssetThumbnailReadyMsg");
 static_assert(alignof(::zen::AssetThumbnailReadyMsg) == 8, "product layout drift: AssetThumbnailReadyMsg");
 static_assert(offsetof(::zen::AssetThumbnailReadyMsg, assetGuid) == 0, "product layout drift: AssetThumbnailReadyMsg.assetGuid");
@@ -306,4 +332,11 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(SceneSyncSubsystem)
 	ZEN_REFLECT_SUPER(EditorSubsystem)
 ZEN_END_REFLECT(SceneSyncSubsystem)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(SceneViewportSubsystem)
+	ZEN_REFLECT_SUPER(EditorSubsystem)
+ZEN_END_REFLECT(SceneViewportSubsystem)
 }

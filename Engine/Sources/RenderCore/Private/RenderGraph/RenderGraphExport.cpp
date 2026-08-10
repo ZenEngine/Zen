@@ -153,7 +153,7 @@ namespace zen
 
 	bool RenderGraph::ExportJson(const char8_t* filePath) const
 	{
-		ZEN_EXPECTS(_compiled);
+		ZEN_EXPECTS(HasBeenCompiled());
 
 		String json{};
 		json.reserve(64 * 1024);
@@ -595,7 +595,7 @@ namespace zen
 	// 名前ポインタが死んでいるため、String 退避が必須)。
 	void RenderGraph::BuildDebugSnapshot(RenderGraphDebugSnapshot& out) const
 	{
-		ZEN_EXPECTS(_compiled);
+		ZEN_EXPECTS(HasBeenCompiled());
 
 		out.passes.clear();
 		out.textures.clear();

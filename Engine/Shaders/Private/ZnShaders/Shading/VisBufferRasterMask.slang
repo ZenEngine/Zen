@@ -1,0 +1,62 @@
+// VisBuffer マスクラスタのマテリアルテンプレート。Masked マテリアルのメッシュレットを
+// 「エンジン MS(MsVisBufferRasterMasked)+ cook 産マスク評価 PS」のメッシュ PSO で描くための
+// 共有 varying 契約とピクセルステージを定義する。
+//
+// マスク評価は **ここ(ラスタの PS)で 1 回だけ**行う。リゾルブは discard しない
+// (可視性はラスタで確定済み。二重評価はミップ選択差で「深度だけ残る穴」を作るため禁止)。
+// PS なので HW quad 微分が使える = 生成マテリアルの暗黙微分 Sample / SampleGrad 両版がそのまま通る。
+//
+// 消費者は 2 種:
+//  - エンジン(Passes/VisBufferRaster.slang): MsVisBufferRasterMasked が varying を出力する
+//  - エディタの MaterialCooker: VisBufferMaskPixelStage<GeneratedMaterial> を PS として cook し、
+//    DXIL を .znasset(bulk)へ格納する(VisBufferMaskShaderChunk)
+//
+// **varying 構造体は凍結契約**: エンジン MS(ビルド時再コンパイル)と cook 済み PS(znasset に焼き込み)
+// が署名を共有する。変更はこのモジュール内で完結させること(ZnShaders 配下 = CacheStamp が自動で
+// 全マテリアルを再 cook する)。
+module "ZnShaders.Shading.VisBufferRasterMask";
+
+import ZnShaders.Scene.ZenMaterial;
+
+public struct VisBufferMaskVertex
+{
+    public float4 position : SV_Position;
+    public float2 uv0 : MASK_UV0;
+};
+
+public struct VisBufferMaskPrimitive
+{
+    public nointerpolation uint payload : VIS_PAYLOAD;
+    // マテリアルパラメータの引き先(MS が slot table から解決して渡す。PS はエンジン cbuffer を読まない =
+    // cook 済み DXIL がエンジン側 b2 レイアウトに依存しない)。
+    public nointerpolation uint paramOffsetBytes : MASK_PARAM_OFFSET;
+    public nointerpolation uint materialBufferSrv : MASK_MATERIAL_SRV;
+};
+
+/**
+* マスク評価ピクセルステージ。alphaTestPasses が false の画素を discard し、通過画素は
+* payload(VisBuffer の R32_UINT 契約 = `(slot << 7 | tri) + 1`)をそのまま書く。
+* SurfaceContext は UV 系のみ実値(マスクグラフが position/normal を参照した場合は 0 = 既知の制限)。
+*/
+public uint VisBufferMaskPixelStage<M : IMaterial>(VisBufferMaskVertex vertex, VisBufferMaskPrimitive primitive)
+{
+    ByteAddressBuffer paramsBuffer = (DescriptorHandle<ByteAddressBuffer>)primitive.materialBufferSrv;
+    M.ParameterType params = paramsBuffer.Load<M.ParameterType>(primitive.paramOffsetBytes);
+
+    SurfaceContext ctx;
+    ctx.positionWS = float3(0.0, 0.0, 0.0);
+    ctx.normalWS = float3(0.0, 0.0, 1.0);
+    ctx.uv0 = vertex.uv0;
+    ctx.viewDirWS = float3(0.0, 0.0, 1.0);
+    ctx.uv0Ddx = ddx(vertex.uv0);
+    ctx.uv0Ddy = ddy(vertex.uv0);
+    ctx.positionDdxWS = float3(0.0, 0.0, 0.0);
+    ctx.positionDdyWS = float3(0.0, 0.0, 0.0);
+
+    M material;
+    if (!material.alphaTestPasses(ctx, params))
+    {
+        discard;
+    }
+    return primitive.payload;
+}

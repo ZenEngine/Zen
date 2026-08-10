@@ -27,12 +27,14 @@ namespace zen
 		Local,
 	};
 
-	/** ギズモの操作モード(移動/回転/スケール)。ビューポートの W/E/R で切り替える。 */
+	/** ギズモの操作モード(選択/移動/回転/スケール)。ビューポートの Q/W/E/R で切り替える。
+	* 値は GizmoStateMsg の mode バイトそのもの(既存値は不変=ワイヤ互換で Select を末尾追加)。 */
 	enum class GizmoMode : uint8_t
 	{
 		Translate,
 		Rotate,
 		Scale,
+		Select, // ギズモ非表示・非インタラクション(ハンドルがクリックを奪わない=素の選択のみ)
 	};
 
 	/** Update に渡す view 情報(1 フレームぶん)。GizmoPass が RenderView から組み立てる。 */
@@ -80,6 +82,14 @@ namespace zen
 		//--- ターゲット(Entity 非結合の自前 transform。結合層が置き換える)
 		void SetVisible(bool visible) noexcept { _visible = visible; }
 		[[nodiscard]] bool IsVisible() const noexcept { return _visible; }
+		/**
+		* ギズモを担当する view(ViewportId.raw)。グローバル単一状態のため、複数ペイン(4 分割等)では
+		* **フォーカス中の 1 view だけ**が Update/描画/ピックを行う(全ペインが Update すると視点が毎フレーム
+		* 入れ替わり壊れる)。0 = 制限なし(単一ビューポート構成の既定互換)。EngineLoop が毎フレーム
+		* フォーカス viewport を書く。
+		*/
+		void SetActiveViewId(uint64_t viewId) noexcept { _activeViewId = viewId; }
+		[[nodiscard]] uint64_t ActiveViewId() const noexcept { return _activeViewId; }
 		void SetPosition(const Vector3f& position) noexcept { _position = position; }
 		[[nodiscard]] const Vector3f& Position() const noexcept { return _position; }
 		void SetRotation(const Quaternion& rotation) noexcept { _rotation = rotation; }
@@ -153,6 +163,7 @@ namespace zen
 		GizmoSpace _space{ GizmoSpace::World };
 		GizmoMode _mode{ GizmoMode::Translate };
 		bool _visible{ false };
+		uint64_t _activeViewId{ 0 }; // 担当 view(ViewportId.raw)。0 = 制限なし(単一 viewport 互換)
 
 		//--- 入力状態
 		float _pointerX{ 0.0f };

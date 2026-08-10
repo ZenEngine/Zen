@@ -157,12 +157,14 @@ public float3 SampleProbeVolumeAdaptive(
     uint brickMetaIndex, uint brickMetaOffsetBytes,
     uint poolIndex,
     float3 gridOriginWs, float cellSizeWs, uint3 cellCounts,
-    float3 worldPos, float3 n, float normalBiasWs,
+    float3 worldPos, float3 n, float3 viewDir, float normalBiasWs,
     out float outWeight, out float outSkyVisibility)
 {
     outWeight = 0.0;
     outSkyVisibility = 1.0;
-    const float3 biased = worldPos + n * normalBiasWs;
+    // シェード点バイアスは法線 2 : 視線 8(DDGI 標準)。法線だけだと掠め視線でバイアス点が面上に
+    // 残り、Chebyshev の distNorm ≈ mean のノイズ境界でアクネ状の暗斑が出る。viewDir = 面→カメラ。
+    const float3 biased = worldPos + (n * 0.2 + viewDir * 0.8) * normalBiasWs;
     const float3 local = (biased - gridOriginWs) / cellSizeWs; // セル座標
 
     // 境界フェード: 格子端の半セルで 1→0(外は 0)。
@@ -206,11 +208,8 @@ public float3 SampleProbeVolumeAdaptive(
         const uint3 offset = uint3(corner & 1u, (corner >> 1) & 1u, (corner >> 2) & 1u);
         const uint3 coord = base + offset;
         const float3 w3 = lerp(1.0 - f, f, float3(offset));
-        float w = w3.x * w3.y * w3.z;
-        if (w <= 0.0)
-        {
-            continue;
-        }
+        // トライリニアはゼロで切らず微小フロア(DDGI 同様)。境界の不連続と全滅時のゼロ割れ防止。
+        float w = max(w3.x * w3.y * w3.z, 0.001);
         const uint probeIndex = brickIndex * 64 + coord.x + 4 * (coord.y + 4 * coord.z);
         const uint byteAddress = probeIndex * 416;
         const float validity = asfloat(pool.Load(byteAddress + 144));
@@ -218,6 +217,19 @@ public float3 SampleProbeVolumeAdaptive(
         if (w <= 0.0)
         {
             continue;
+        }
+
+        // 面の裏側にあるプローブを減衰(DDGI のスムーズ裏面重み)。薄壁の反対側のプローブは
+        // validity も Chebyshev も通り得るため、この方向項が薄物リークの主防壁になる。
+        {
+            const uint2 packedOffsetDir = pool.Load2(byteAddress + 152);
+            const float3 probeOffsetDir = float3(
+                f16tof32(packedOffsetDir.x & 0xFFFF), f16tof32(packedOffsetDir.x >> 16), f16tof32(packedOffsetDir.y & 0xFFFF));
+            const float3 probePos = meta.xyz + float3(coord) * meta.w + probeOffsetDir;
+            const float3 toProbe = probePos - worldPos;
+            const float3 probeDir = toProbe / max(length(toProbe), 1.0e-6);
+            const float wrap = (dot(probeDir, n) + 1.0) * 0.5;
+            w *= wrap * wrap + 0.2;
         }
 
         // ---- Chebyshev 可視性(DDGI 型)。プローブの実ベイク位置(virtual offset 込み)から
@@ -233,7 +245,8 @@ public float3 SampleProbeVolumeAdaptive(
             if (dist > 1.0e-4)
             {
                 const float distNorm = saturate(dist / (meta.w * 2.0)); // ベイク側と同じ正規化
-                const float2 octUv = OctEncode(toPoint / dist) * 0.5 + 0.5;
+                // OctEncode は既に [0,1] を返す(ベイク側 DepthTexelIndex と同一マッピング。要同時変更)。
+                const float2 octUv = OctEncode(toPoint / dist);
                 const uint2 texel = min(uint2(octUv * 8.0), uint2(7, 7));
                 const uint packedMoments = pool.Load(byteAddress + 160 + (texel.x + texel.y * 8) * 4);
                 const float mean = f16tof32(packedMoments & 0xFFFF);
@@ -243,13 +256,18 @@ public float3 SampleProbeVolumeAdaptive(
                     const float variance = max(meanSq - mean * mean, 1.0e-4);
                     const float delta = distNorm - mean;
                     const float chebyshev = variance / (variance + delta * delta);
-                    w *= max(chebyshev * chebyshev * chebyshev, 0.0); // ^3 でリークをさらに締める(DDGI 同様)
+                    // ^3 でリークを締めつつ 0.05 でフロア(DDGI 同様)。完全ゼロにすると 8 隅全滅時に
+                    // 分母 0 → 呼び出し側が空 SH へフォールバックし、遮蔽された屋内が逆に明るく漏れる。
+                    w *= max(chebyshev * chebyshev * chebyshev, 0.05);
                 }
             }
         }
-        if (w <= 1.0e-6)
+        // ソフトクラッシュ(DDGI): 低重みは 3 乗で押し潰すが、ゼロには切らない。
+        w = max(w, 1.0e-6);
+        const float crushThreshold = 0.2;
+        if (w < crushThreshold)
         {
-            continue;
+            w *= (w * w) / (crushThreshold * crushThreshold);
         }
 
         irradiance += w * EvaluateIrradianceShAt(poolIndex, byteAddress, n);

@@ -88,9 +88,12 @@ namespace zen
 		ZNPROPERTY()
 		LinearColor _sunColor{ 1.0f, 1.0f, 1.0f, 1.0f };
 
-		/** 太陽光の強度。DirectionalLight 連動時(既定)はライトの強度が使われ、この値は連動オフ時のみ有効。 */
+		/**
+		* 太陽光の強度(物理値 lux。晴天 ≈ 10万)。DirectionalLight 連動時(既定)はライトの強度が
+		* 使われ、この値は連動オフ時のみ有効。内部レンジへのプリ露出は同期側(SyncSkyAtmosphere)が掛ける。
+		*/
 		ZNPROPERTY()
-		float _sunIntensity{ 1.0f };
+		float _sunIntensity{ 100000.0f };
 
 		/** 多重散乱の寄与倍率(0 で単散乱のみ)。 */
 		ZNPROPERTY()

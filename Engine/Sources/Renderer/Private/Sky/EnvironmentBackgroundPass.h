@@ -35,11 +35,11 @@ namespace zen
 			RGTextureHandle sceneDepth, uint32_t cubeSrv, RenderView& view);
 
 		/**
-		* ニュートラルな暗い縦グラデーション背景(スタジオのバックドロップ相当)を積む。
+		* 落ち着いたグレー2色のチェッカーボード背景を積む。
 		* サムネイル/プレビュー(RenderPipelineDesc::environmentBackground = false)用:
-		* 環境は IBL にだけ使い、背景は無地にして被写体のシルエットを立てる。
+		* 環境は IBL にだけ使い、背景は無地パターンにして被写体のシルエットを立てる。
 		*/
-		[[nodiscard]] RGTextureHandle AddGradientPass(RenderGraph& graph, RGTextureHandle sceneColor,
+		[[nodiscard]] RGTextureHandle AddCheckerPass(RenderGraph& graph, RGTextureHandle sceneColor,
 			RGTextureHandle sceneDepth, RenderView& view);
 
 	private:
@@ -49,6 +49,6 @@ namespace zen
 
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};         // TextureCube 版(cooked TextureCubeAsset)
-		rhi::PipelineHandle _gradientPipeline{}; // 無地グラデーション版(サムネイル/プレビュー)
+		rhi::PipelineHandle _checkerPipeline{}; // 無地チェッカーボード版(サムネイル/プレビュー)
 	};
 }

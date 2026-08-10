@@ -114,8 +114,12 @@
 
             <!-- 入出力コネクタのテンプレート(通常ノードと Texture ノードで共有)。 -->
             <DataTemplate x:Key="NodeInputConnectorTemplate" DataType="vm:ConnectorViewModel">
+                <!-- 現在のノード設定(出力ノードの Blend Mode 等)で消費されないピンはグレーアウト
+                     (接続は許す = 設定を戻せば配線が復活する)。 -->
                 <nodify:NodeInput IsConnected="{Binding IsConnected}"
-                                  Anchor="{Binding Anchor, Mode=TwoWay}">
+                                  Anchor="{Binding Anchor, Mode=TwoWay}"
+                                  Opacity="{Binding PinOpacity}"
+                                  ToolTip.Tip="{Binding UnusableHint}">
                     <nodify:NodeInput.Header>
                         <!-- 未接続スカラ入力は固定値の TextBox を表示(ノード接続が無くても値を入れられる)。 -->
                         <StackPanel Orientation="Horizontal" Spacing="4">
@@ -123,6 +127,7 @@
                             <TextBox Width="52" Height="22" Padding="3,0" FontSize="11"
                                      VerticalContentAlignment="Center"
                                      IsVisible="{Binding ShowDefaultEditor}"
+                                     IsEnabled="{Binding IsUsable}"
                                      Text="{Binding DefaultValue, Mode=TwoWay}" />
                         </StackPanel>
                     </nodify:NodeInput.Header>

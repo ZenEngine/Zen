@@ -231,7 +231,14 @@ namespace zen
 	RGTextureHandle GizmoPass::AddPass(RenderGraph& graph, RGTextureHandle ldrColor, RenderView& view)
 	{
 		TransformGizmo& gizmo{ TransformGizmo::Get() };
-		if (!gizmo.IsVisible())
+		// Select モードはハンドルを描かない(インタラクションも BeginPress/Update 側でモードゲート済み)。
+		if (!gizmo.IsVisible() || gizmo.Mode() == GizmoMode::Select)
+		{
+			return ldrColor;
+		}
+		// ギズモはグローバル単一状態 — 複数ペイン(4 分割)ではフォーカス中の view だけが
+		// Update/描画する(全ペインが Update すると視点が毎フレーム入れ替わり壊れる)。0 = 制限なし。
+		if (gizmo.ActiveViewId() != 0 && view.ViewId() != gizmo.ActiveViewId())
 		{
 			return ldrColor;
 		}

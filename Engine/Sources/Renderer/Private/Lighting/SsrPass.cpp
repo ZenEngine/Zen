@@ -71,6 +71,7 @@ namespace zen
 		ssrgen::gSsrCB base{};
 		base.viewProj = view.ViewProj();
 		base.invViewProj = view.ViewProj().InverseFast();
+		base.invViewProjUnjittered = view.UnjitteredViewProj().InverseFast(); // prevViewProj との再投影組
 		base.prevViewProj = view.PrevViewProj();
 		base.cameraPos = CameraPositionFromWorldToView(view.WorldToView());
 		base.nearPlane = view.NearPlane();

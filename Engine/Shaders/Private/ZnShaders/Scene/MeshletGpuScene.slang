@@ -71,6 +71,9 @@ public static const uint kMeshletInstanceFlagMoved = 0x4;           // 今フレ
 // スキン(変形): cooked meshlet 球/cone はバインドポーズ由来で嘘になる。per-meshlet 球判定は
 // インスタンス球(swept・毎フレーム更新)で代用し、cone は省略する。
 public static const uint kMeshletInstanceFlagSkinned = 0x8;
+// Masked スロットを含むインスタンス。シャドウビューのカリングが excludeFlagsMask で除外する
+// (影はレガシー経路が対で描く。メインビューは除外しない = マスクラスタが描く)。
+public static const uint kMeshletInstanceFlagHasMasked = 0x10;
 
 public MeshletInstanceRecord LoadMeshletInstance(uint instancesSrv, uint index)
 {
@@ -160,6 +163,31 @@ public uint4 LoadMeshletHeader(ByteAddressBuffer meshletData, uint meshletIndex)
 // counts フィールドのデコード(vertexCount | triCount<<8 | materialSlot<<16)。
 public uint MeshletVertexCount(uint4 header) { return header.w & 0xFF; }
 public uint MeshletTriangleCount(uint4 header) { return (header.w >> 8) & 0xFF; }
+public uint MeshletMaterialSlot(uint4 header) { return header.w >> 16; }
+
+/**
+* スロットテーブル(8B/要素 {paramOffset, bucketIndex}・C++ MeshletScene::SlotGpu と 1:1)の読み。
+* bucketIndex はリゾルブ/マスクラスタ共用のマテリアルバケット(0xFFFFFFFF = 未使用番兵)。
+*/
+public uint2 LoadMeshletSlotRecord(uint slotsSrv, uint slotTableOffset, uint materialSlot)
+{
+    ByteAddressBuffer slots = (DescriptorHandle<ByteAddressBuffer>)slotsSrv;
+    return slots.Load2((slotTableOffset + materialSlot) * 8);
+}
+
+/**
+* このメッシュレットのマテリアルバケットが masked 集合(bit b = バケット b が masked)に入るか。
+* バケットは 32 未満の契約(タイル分類 CS の 32bit マスクと同じ制約)。
+*/
+public bool MeshletSlotIsMasked(uint slotsSrv, MeshletInstanceRecord instance, uint4 header, uint maskedBucketMask)
+{
+    if (maskedBucketMask == 0)
+    {
+        return false;
+    }
+    const uint bucket = LoadMeshletSlotRecord(slotsSrv, instance.slotTableOffset, MeshletMaterialSlot(header)).y;
+    return bucket < 32 && (maskedBucketMask & (1u << bucket)) != 0;
+}
 
 /** meshlet ローカル三角形(u8 × 3 パック)のデコード。mirrored は巻き順反転の補正(i1↔i2 入替)。 */
 public uint3 LoadMeshletTriangle(

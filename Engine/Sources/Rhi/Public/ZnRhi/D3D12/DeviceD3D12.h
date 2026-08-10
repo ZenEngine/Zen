@@ -34,8 +34,12 @@ namespace zen::rhi
 	inline constexpr uint32_t BindlessResourceCapacity = 64 * 1024;
 	inline constexpr uint32_t BindlessSamplerCapacity = 256;
 
-	/** 1フレームに書けるGPUタイムスタンプの最大数。 */
-	inline constexpr uint32_t MaxTimestampsPerFrame = 512;
+	/**
+	* 1フレームに書けるGPUタイムスタンプの最大数(パス境界 ×2)。複数ビューポート(4 分割+
+	* プレビュー窓等)はフルパイプラインが窓数ぶん走るため余裕を持たせる。満杯時は
+	* AllocateTimestamp が InvalidTimestampIndex を返し計測だけがスキップされる(クラッシュしない)。
+	*/
+	inline constexpr uint32_t MaxTimestampsPerFrame = 2048;
 
 	struct TextureSlotD3D12 final
 	{
@@ -113,6 +117,14 @@ namespace zen::rhi
 	class TransientAllocatorD3D12 final
 	{
 	public:
+		/** 実使用量の統計(縮小/分離ポリシー導入の判断材料。フレーム境界の単一スレッドで読むこと)。 */
+		struct Stats final
+		{
+			uint64_t reservedBytes{ 0 };  // 確保済みチャンク合計(reset では減らない)
+			uint64_t highWaterBytes{ 0 }; // Reset 時点の使用量の過去最大
+			uint32_t chunkCount{ 0 };
+		};
+
 		TransientAllocatorD3D12() = default;
 		TransientAllocatorD3D12(const TransientAllocatorD3D12&) = delete;
 		TransientAllocatorD3D12& operator=(const TransientAllocatorD3D12&) = delete;
@@ -120,6 +132,7 @@ namespace zen::rhi
 		TransientAllocation Allocate(DeviceD3D12& device, uint64_t sizeInBytes, uint64_t alignment);
 		void Reset();
 		void ReleaseAll();
+		[[nodiscard]] Stats GetStats() const;
 
 	private:
 		struct Chunk final
@@ -138,6 +151,7 @@ namespace zen::rhi
 		std::array<std::unique_ptr<Chunk>, kMaxChunks> _chunks{};
 		std::atomic<uint32_t> _chunkCount{ 0 };
 		std::mutex _growthMutex{};
+		uint64_t _highWaterBytes{ 0 }; // Reset(単一スレッド)で更新
 	};
 
 	/**
@@ -294,6 +308,9 @@ namespace zen::rhi
 		* 寿命はこのフレームのGPU完了まで。alignmentはCBVの要求に合わせてデフォルト256。
 		*/
 		[[nodiscard]] TransientAllocation AllocateTransient(uint64_t sizeInBytes, uint64_t alignment = 256);
+
+		/** トランジェントリング全スロットの統計合算(reserved/chunk は合計、high-water は最大)。 */
+		[[nodiscard]] TransientAllocatorD3D12::Stats GetTransientStats() const;
 
 		//------------------------------------------------------------------
 		// コマンド

@@ -37,6 +37,18 @@ namespace zen
 		[[nodiscard]] virtual IWindowEventListener* InputListener() { return nullptr; }
 
 		/**
+		* 担当 viewport の現在矩形サイズ(物理 px)。ViewportClientList が入力配送時に draw item から
+		* 通知する(分割ペイン等、viewport がウィンドウ全面でない場合のオーバーレイヒット判定用)。既定 no-op。
+		*/
+		virtual void SetViewportSize(uint32_t width, uint32_t height) { (void)width; (void)height; }
+
+		/**
+		* 軸固定ビュー(DCC の正射影ビュー)。0 = 自由透視、1..6 = Top/Bottom/Front/Back/Left/Right
+		* (カメラは軸向きの正射影に固定され、回転は無効=パン+ズームのみ)。既定 no-op。
+		*/
+		virtual void SetAxisView(uint8_t axisView) { (void)axisView; }
+
+		/**
 		* アクション入力(ゲームパッド等)の供給元を結線する。ポーリングは合成ルート(EngineLoop)が
 		* フレームに 1 回だけ行い、client はここで自分のアクション/マッピングコンテキストを登録して
 		* Update で値を読むだけ(デバイスを知らない)。参照は client より長生きする前提。既定 no-op。

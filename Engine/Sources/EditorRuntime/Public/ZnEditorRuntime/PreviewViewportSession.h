@@ -67,8 +67,13 @@ namespace zen
 		/** Skeleton('SKEL')を bind pose のボーン表示で開く。 */
 		void ShowSkeleton(const Guid& skeletonGuid, uint64_t requestId);
 
-		/** AnimClip('ANIM')をボーン再生で開く(skeleton はエディタ解決済みの組で届く)。 */
-		void ShowAnimClip(const Guid& skeletonGuid, const Guid& clipGuid, uint64_t requestId);
+		/**
+		* AnimClip('ANIM')をボーン再生で開く(skeleton はエディタ解決済みの組で届く)。
+		* skinnedMeshGuid 有効時は同 FBX 由来の SkinnedMesh を重ねて表示し、anim コントローラの
+		* ポーズで駆動する(無効 = ボーンのみ)。
+		*/
+		void ShowAnimClip(const Guid& skeletonGuid, const Guid& clipGuid, const Guid& skinnedMeshGuid,
+			uint64_t requestId);
 
 		/** アニメプレビューの再生状態(宣言的全量。SetAnimPreviewStateMsg の適用先)。 */
 		void SetAnimPlaybackState(bool playing, bool loop, float rate, float time, uint32_t seekSeq,

@@ -799,6 +799,7 @@ int main(int argc, char** argv)
 		const bool hasSkin{ zen::BuildFbxSceneSkeleton(scene, metersPerFbxUnit, sceneSkeleton) };
 		zen::Guid skeletonGuid{};
 		std::vector<zen::AnimClipData> animClips{};
+		size_t skinAssetsWritten{ 0 }; // skeleton+clip の出力数(メッシュ 0 のアニメ専用 FBX を成功にする)
 		if (hasSkin)
 		{
 			skeletonGuid = zen::Guid::Generate();
@@ -808,6 +809,7 @@ int main(int argc, char** argv)
 			{
 				usedNames.insert("skeleton");
 				manifestSkin.skeletonFile = "skeleton.znasset";
+				++skinAssetsWritten;
 				std::printf("[wrote] %s (joints=%zu)\n", skeletonPath.c_str(), sceneSkeleton.data.joints.size());
 			}
 			else
@@ -831,6 +833,7 @@ int main(int argc, char** argv)
 					zen::Guid::Generate(), animClips[clipIndex]))
 				{
 					manifestSkin.clips.emplace_back(clipNames[clipIndex], clipName + ".znasset");
+					++skinAssetsWritten;
 					std::printf("[wrote] %s (frames=%u joints=%zu rootMotion=%s)\n", clipPath.c_str(),
 						animClips[clipIndex].frameCount, animClips[clipIndex].jointPathHashes.size(),
 						animClips[clipIndex].rootMotion.empty() ? "no" : "yes");
@@ -1069,7 +1072,9 @@ int main(int argc, char** argv)
 		// シーンマニフェスト(scene.json)。エディタの Import Into Level がエンティティ生成・
 		// マテリアル復元に使う。頂点・translation は m へ変換済み(unitScaleFactor は変換に使った
 		// 元 FBX の係数の記録。エディタ側で再適用しないこと)。
-		if (written > 0)
+		// アニメ専用 FBX(メッシュ 0・skeleton/clip のみ)でも manifest は書く —
+		// エディタの ImportGroupIndex(clip→既定 Skeleton)記録は scene.json の skeleton/clips が出どころ。
+		if (written > 0 || skinAssetsWritten > 0)
 		{
 			const double unitScaleFactor{ scene->GetGlobalSettings().GetSystemUnit().GetScaleFactor() };
 			const std::string manifestPath{ outDir + "/scene.json" };
@@ -1083,7 +1088,7 @@ int main(int argc, char** argv)
 				std::printf("[warn] failed to write %s (Import Into Level 情報なしで続行)\n", manifestPath.c_str());
 			}
 		}
-		if (written == 0 && result == 0)
+		if (written == 0 && skinAssetsWritten == 0 && result == 0)
 		{
 			result = 3; // 1つも書けなかったら失敗扱い(空 FBX 等)
 		}

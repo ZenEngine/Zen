@@ -55,6 +55,12 @@ namespace zen
 		[[nodiscard]] const Vector3f& BoundsMin() const { return _boundsMin; }
 		[[nodiscard]] const Vector3f& BoundsMax() const { return _boundsMax; }
 
+		//--- 統計(LoadProduct でキャッシュ。EvictBulk 後=view の span が空でも読める)。
+		[[nodiscard]] uint32_t VertexCount() const noexcept { return _vertexCount; }
+		[[nodiscard]] uint32_t IndexCount() const noexcept { return _indexCount; }
+		/** UV チャネル数。cooked レンダー頂点(StaticMeshVertex)は単一 UV 固定なので現状常に 1。 */
+		[[nodiscard]] uint32_t UvChannelCount() const noexcept { return _mesh != nullptr ? 1u : 0u; }
+
 		/**
 		* slot 順の既定マテリアル(ヘッダ RegistryMeta.MaterialSlots 由来。未指定 slot は無効 id)。
 		* コンポーネント側の上書き(OverrideMaterials)が無い slot に使う。参照先のロード自体は
@@ -65,6 +71,8 @@ namespace zen
 	private:
 		Vector3f _boundsMin{ 0.0f, 0.0f, 0.0f };
 		Vector3f _boundsMax{ 0.0f, 0.0f, 0.0f };
+		uint32_t _vertexCount{ 0 }; // 統計キャッシュ(bulk evict 後も残る。LoadProduct が設定)
+		uint32_t _indexCount{ 0 };
 		bool _bulkEvicted{ false }; // レンダー CPU bulk を EvictBulk 済み(payload/complex は常駐のまま)
 		std::vector<AssetId> _defaultMaterials{};
 		std::unique_ptr<LoadedRenderMesh> _mesh{}; // cooked バイト所有+view(GPU 化はブリッジ層)

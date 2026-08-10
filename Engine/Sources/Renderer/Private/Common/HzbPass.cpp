@@ -25,20 +25,19 @@ namespace zen
 
 	uint16_t HzbPass::ComputeLevelCount(uint32_t depthWidth, uint32_t depthHeight) noexcept
 	{
-		const uint32_t hzbWidth{ (std::max)(1u, HalfDimension(depthWidth)) };
-		const uint32_t hzbHeight{ (std::max)(1u, HalfDimension(depthHeight)) };
-		// SPD の出力レベル数 = min(floor(log2(max(source 辺))), 12)。テクスチャの mip 上限にも収める。
-		const uint16_t spdLevels{ (std::min)(FloorLog2((std::max)(depthWidth, depthHeight)), kHzbMaxLevels) };
-		const uint16_t hzbMaxLevels{ static_cast<uint16_t>(FloorLog2((std::max)(hzbWidth, hzbHeight)) + 1) };
-		return (std::max<uint16_t>)(1, (std::min)(spdLevels, hzbMaxLevels));
+		// Hi-Z は 2 冪サイズ(HalfDimension)なのでフルチェーン = log2(最大辺) + 1。
+		// SPD の 1 ディスパッチ上限(12)にも収める。
+		const uint32_t hzbMax{ (std::max)(HalfDimension(depthWidth), HalfDimension(depthHeight)) };
+		const uint16_t fullChain{ static_cast<uint16_t>(FloorLog2(hzbMax) + 1) };
+		return (std::max<uint16_t>)(1, (std::min)(fullChain, kHzbMaxLevels));
 	}
 
 	HzbResult HzbPass::AddPass(RenderGraph& graph, RGTextureHandle sceneDepth,
 		uint32_t depthWidth, uint32_t depthHeight)
 	{
-		// Hi-Z mip0 = シーン深度の半解像度(SPD 出力レベル 0 = source の 2x2 縮小)。
-		const uint32_t hzbWidth{ (std::max)(1u, HalfDimension(depthWidth)) };
-		const uint32_t hzbHeight{ (std::max)(1u, HalfDimension(depthHeight)) };
+		// Hi-Z mip0 = シーン深度の約半解像度(2 冪。HalfDimension 参照)。
+		const uint32_t hzbWidth{ HalfDimension(depthWidth) };
+		const uint32_t hzbHeight{ HalfDimension(depthHeight) };
 		const uint16_t numLevels{ ComputeLevelCount(depthWidth, depthHeight) };
 
 		rhi::TextureDesc hzbDesc{};
@@ -62,7 +61,9 @@ namespace zen
 		const RGTextureSRV source{ graph.CreateSRV(sceneDepth, RGTextureSubresourceRange::Mip(0),
 			rhi::TextureViewColorSpace::Default, rhi::TextureViewDimension::Texture2DArray) };
 
-		// 既存(永続)テクスチャへ全 mip を書く。呼び出し側が outHzb を numLevels 付きで用意している前提。
-		_spd.AddPass(graph, source, depthWidth, depthHeight, outHzb, /*baseOutputMip*/ 0, numLevels, reduction);
+		// 既存(永続)テクスチャへ全 mip を書く。呼び出し側が outHzb を HalfDimension サイズ +
+		// numLevels 付きで用意している前提。出力サイズ(2 冪)を渡し、SPD がソースを端クランプで写像する。
+		_spd.AddPass(graph, source, depthWidth, depthHeight,
+			HalfDimension(depthWidth), HalfDimension(depthHeight), outHzb, /*baseOutputMip*/ 0, numLevels, reduction);
 	}
 }

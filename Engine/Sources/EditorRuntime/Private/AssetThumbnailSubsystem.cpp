@@ -200,7 +200,7 @@ namespace zen
 		// サムネイルはエディタ装飾なし(グリッド/ギズモ/SSR なし)+固定露出+TAA 履歴なしの 1 発描き。
 		// 表示モードは per-view の ViewMode が唯一の真実(既定 Lit のまま)= どの viewport の
 		// 可視化中でもサムネは常に Lit で焼ける。r.PathTracer(グローバル)だけは opt-out する。
-		// environmentBackground=false: 環境は IBL にだけ使い、背景は無地の暗グラデーション
+		// environmentBackground=false: 環境は IBL にだけ使い、背景は無地のチェッカーボード
 		// (被写体のシルエットを立てる。ContentBrowser の小さい表示サイズでは写真背景はノイズになる)。
 		(void)_renderSystem.GetOrCreateViewportPipeline(_stage->viewportId.raw,
 			RenderPipelineDesc{ .editorOverlays = false, .showGizmo = false, .enableSsr = false,

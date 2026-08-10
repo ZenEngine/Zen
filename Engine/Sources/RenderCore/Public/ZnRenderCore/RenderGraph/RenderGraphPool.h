@@ -74,6 +74,8 @@ namespace zen
 			return heapIndex < _heaps.size()
 				? static_cast<uint64_t>(_heaps[heapIndex].sizeInPages) * PageSizeInBytes : 0;
 		}
+		/** Compile-only 経路を含むプール返却漏れの診断用。 */
+		[[nodiscard]] uint32_t DebugInUseBufferCount() const noexcept;
 
 	private:
 		static constexpr uint64_t PageSizeInBytes{ 64 * 1024 }; // D3D12のPlacedアライメント単位。

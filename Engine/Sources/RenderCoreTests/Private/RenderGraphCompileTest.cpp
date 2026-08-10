@@ -431,4 +431,27 @@ namespace zen::test
 		EXPECT_EQ(handoff->textures[0].before, u8"Rtv");
 		EXPECT_EQ(handoff->textures[0].after, u8"SrvCompute");
 	}
+
+	TEST_F(RenderGraphTest, CompileOnlyGraphReturnsTransientBuffersOnDestruction)
+	{
+		EXPECT_EQ(Pool().DebugInUseBufferCount(), 0u);
+		{
+			RenderGraph graph{ Device(), Pool() };
+			const RGBufferHandle scratch{ graph.CreateBuffer(u8"CompileOnlyScratch", BufferDesc()) };
+
+			graph.AddComputePass<int>(
+				u8"KeepTransientAlive",
+				[&](ComputePassBuilder& builder, int& data)
+				{
+					data = 1;
+					(void)builder.Write(scratch, rhi::PipelineAccess::UavCompute);
+					builder.SideEffect();
+				},
+				[](const RenderGraphRegistry&, const int&, rhi::CommandContext&) {});
+
+			graph.Compile();
+			EXPECT_EQ(Pool().DebugInUseBufferCount(), 1u);
+		}
+		EXPECT_EQ(Pool().DebugInUseBufferCount(), 0u);
+	}
 }

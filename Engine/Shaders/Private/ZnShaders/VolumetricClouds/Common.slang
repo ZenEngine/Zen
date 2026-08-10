@@ -55,8 +55,8 @@ public struct VolumetricCloudsConstants
 
     public uint debugMode;          // 0=通常 2=dimensional profile 3=noise composite 4=density(白黒可視化)
     public uint skyIrradianceShIndex; // 空の放射照度 SH9(raw バッファ SRV)。無効=太陽色フォールバック
-    public uint pad1;
-    public uint pad2;
+    public uint transmittanceLutIndex; // 大気透過率 LUT の SRV(0xFFFFFFFF = 無効 → 透過率 1)
+    public float topRadiusKm;       // 大気上端半径(透過率 LUT のパラメータ化に使う)
 };
 
 // デバッグ可視化モード(r.VolumetricClouds の値)。

@@ -241,6 +241,25 @@ namespace zen
 		_overrideHullIndexCounts = std::move(hullIndexCounts);
 	}
 
+	bool StaticMeshPreviewController::TryGetMeshStats(PreviewMeshStats& outStats) const
+	{
+		// StaticMesh 表示中のみ(SkinnedMesh の cooked は別頂点形式=対象外)。未ロード中は非表示。
+		if (_skinned || _meshEntity == EntityId{} || !_pendingMeshGuid.IsValid())
+		{
+			return false;
+		}
+		const TResourcePtr<ResStaticMesh> mesh{ _resources.TryGet<ResStaticMesh>(
+			AssetId{ _pendingMeshGuid }, LoadPolicy::SelfOnly) };
+		if (!mesh)
+		{
+			return false;
+		}
+		outStats.triangleCount = mesh->IndexCount() / 3; // cooked index は三角形リスト固定
+		outStats.vertexCount = mesh->VertexCount();
+		outStats.uvChannelCount = mesh->UvChannelCount();
+		return true;
+	}
+
 	void StaticMeshPreviewController::DrawCollision()
 	{
 		if (_meshEntity == EntityId{} || _skinned)

@@ -17,7 +17,7 @@ namespace zen
 		WorldNormal, // 3
 		Roughness,   // 4
 		Metallic,    // 5
-		Wireframe,   // 6: 未実装(fillmode 切替パスが必要。実装まで Lit として描く)
+		Wireframe,   // 6: ワイヤフレーム(全ジオメトリを線描画で置き換え。WireframePass)
 
 		// ---- ここから開発者向けバッファ可視化(旧 DebugViewMode の統合分) ----
 		Depth,               // 7: 線形化深度
@@ -63,5 +63,18 @@ namespace zen
 		* (editorOverlays パイプラインのみ有効)。プレビュー/サムネイル viewport は false にする。
 		*/
 		bool showEditorIcons{ true };
+		/**
+		* メッシュ統計オーバーレイ(editorOverlays パイプラインのみ有効)。アセットプレビュー窓が
+		* 表示中メッシュの値を毎フレーム書く(値も per-view のここが真実。MeshStatsPass が S2H 印字)。
+		*/
+		bool showMeshStats{ false };
+		uint32_t meshStatsTriangleCount{ 0 }; // ポリゴン数(三角形)
+		uint32_t meshStatsVertexCount{ 0 };   // 頂点数(cooked レンダー頂点)
+		uint32_t meshStatsUvChannelCount{ 0 }; // UV チャネル数
+		/**
+		* ビューポート右上のワールド座標軸ナビ表示(editorOverlays パイプラインのみ有効)。
+		* サムネイル viewport は false にする。
+		*/
+		bool showViewAxes{ true };
 	};
 }

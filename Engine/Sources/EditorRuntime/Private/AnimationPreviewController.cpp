@@ -64,6 +64,7 @@ namespace zen
 		_clip = TResourcePtr<ResAnimClip>{ nullptr };
 		_remap.clear();
 		_missingTracks.clear();
+		_pathToJoint.clear();
 		_time = 0.0f;
 		_playing = false; // 再生開始はエディタの状態メッセージ(宣言的)が指示する
 		_timeDirty = true;
@@ -105,7 +106,55 @@ namespace zen
 		_clip = TResourcePtr<ResAnimClip>{ nullptr };
 		_remap.clear();
 		_missingTracks.clear();
+		_pathToJoint.clear();
 		_playing = false;
+	}
+
+	bool AnimationPreviewController::BuildPalette(const uint64_t entityRaw,
+		const Span<const uint64_t> skinJointPathHashes, const Span<const float> inverseBind12,
+		float* const out12PerJoint) const
+	{
+		// 宛先照合: セッションが指した表示メッシュのエンティティ以外には供給しない
+		// (「プレビューのスキンメッシュは 1 体」を暗黙契約にしない)。
+		// ポーズ未確定(未表示/ロード中)も false = binder が identity(bind pose)へ戻す。
+		if (_drivenEntity == EntityId{} || entityRaw != _drivenEntity.raw
+			|| !_skeleton || _pose.model.empty()
+			|| inverseBind12.size() != skinJointPathHashes.size() * 12)
+		{
+			return false;
+		}
+		// 互換ゲート: skinJoint が 1 本でも skeleton に結合できなければ駆動しない(全 identity)。
+		// 部分一致で一部の骨だけ動く壊れた見た目を出さない — 別骨格メッシュの誤マッチは
+		// bind pose のまま静止する(安全側)。
+		for (const uint64_t pathHash : skinJointPathHashes)
+		{
+			if (!_pathToJoint.contains(pathHash))
+			{
+				return false;
+			}
+		}
+		for (size_t skinJoint = 0; skinJoint < skinJointPathHashes.size(); ++skinJoint)
+		{
+			float* const out{ out12PerJoint + skinJoint * 12 };
+			const auto jointIt{ _pathToJoint.find(skinJointPathHashes[skinJoint]) };
+			if (jointIt == _pathToJoint.end() || static_cast<size_t>(jointIt->second) >= _pose.model.size())
+			{
+				return false; // 互換ゲート通過後は到達しない(防御)
+			}
+			float model[12]{};
+			ModelTransformToMatrix3x4(_pose.model[static_cast<size_t>(jointIt->second)], model);
+			MulMatrix3x4(model, inverseBind12.data() + skinJoint * 12, out);
+		}
+		return true;
+	}
+
+	bool AnimationPreviewController::BuildSweptBounds(const uint64_t /*entityRaw*/,
+		const Span<const uint64_t> /*skinJointPathHashes*/, const Span<const float> /*jointBounds*/,
+		Vector3f& /*outCenter*/, float& /*outRadius*/) const
+	{
+		// cook の量子化 AABB(全クリップ sweep 済み=常に保守的)へフォールバックさせる。
+		// プレビューにオクルージョン最適化は不要なので swept 境界は作らない。
+		return false;
 	}
 
 	void AnimationPreviewController::Refresh()
@@ -141,6 +190,13 @@ namespace zen
 		}
 		_skeleton = skeleton;
 		_clip = clip;
+
+		// palette 構築用の pathHash → joint 索引(メッシュ表示。skinJoint 集合はメッシュ側が持つ)。
+		_pathToJoint.clear();
+		for (size_t j = 0; j < _skeleton->Skeleton()->joints.size(); ++j)
+		{
+			_pathToJoint.emplace(_skeleton->Skeleton()->joints[j].pathHash, static_cast<int32_t>(j));
+		}
 
 		// remap(pathHash 結合)+診断。欠けトラック = skeleton に対応 joint が無いトラック。
 		_remap.clear();

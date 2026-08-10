@@ -10,6 +10,14 @@ namespace zen
 	class PreviewScene;
 	class ResourceManager;
 
+	/** プレビュー中メッシュの統計(ビューポート左上の S2H オーバーレイ表示用)。 */
+	struct PreviewMeshStats final
+	{
+		uint32_t triangleCount{ 0 };
+		uint32_t vertexCount{ 0 };
+		uint32_t uvChannelCount{ 0 };
+	};
+
 	/**
 	* StaticMesh プレビューのアセット固有コントローラ。汎用 PreviewScene(ステージ)の上に
 	* 「単一メッシュエンティティの張り替え+ロード完了の反映+bounds への FocusOn」だけを載せる。
@@ -46,6 +54,9 @@ namespace zen
 			return _pendingMeshGuid == meshGuid && !(_meshEntity == EntityId{});
 		}
 
+		/** 表示中メッシュのエンティティ(非表示は無効 id)。アニメプレビューのポーズ供給の宛先照合用。 */
+		[[nodiscard]] EntityId ShownEntity() const { return _meshEntity; }
+
 		/**
 		* 表示中メッシュを再解決する(保存→再 cook 後。呼び出し側が ResourceManager::Reload 済み前提)。
 		* カメラは動かさない(FocusOn しない)。
@@ -64,6 +75,12 @@ namespace zen
 
 		/** プレビュー中メッシュの内包コリジョン(凸包/トライメッシュ)をワイヤ描画する(preview.collision)。 */
 		void DrawCollision();
+
+		/**
+		* 表示中 StaticMesh の統計を返す(未解決/非表示/Skinned 表示中は false)。
+		* セッションが毎フレーム per-view 設定(RenderViewSettings)へ写す。
+		*/
+		[[nodiscard]] bool TryGetMeshStats(PreviewMeshStats& outStats) const;
 
 		/**
 		* コリジョン表示オーバーライド(エディタの Generate/Clear 直後=**未保存**データの即時表示)。

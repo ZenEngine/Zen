@@ -60,9 +60,9 @@ FullscreenVsOut VsDebugLightingSpheres(uint id : SV_VertexID)
 [shader("pixel")]
 float4 PsDebugLightingSpheres(FullscreenVsOut input) : SV_Target0
 {
-    // カメラレイ復元(reverse-Z の近平面 depth=1 を逆投影して NaN を回避)。
+    // カメラレイ復元(無限遠 reverse-Z の depth=0 逆射影 = 純方向)。
     const float3 camPos = gViewParams.cameraWorldPos;
-    const float3 rayDir = CameraRayDirection(gViewParams.invViewProj, camPos, input.uv);
+    const float3 rayDir = CameraRayDirection(gViewParams.invViewProj, input.uv);
 
     // レイと球の交差(手前側の解)。
     const float3 center = gDebugLightingSpheres.sphereCenterRadius.xyz;

@@ -66,11 +66,13 @@ namespace zen
 		/**
 		* debugMode: 0=通常 2=dimensional profile 3=noise composite 4=density(白黒可視化)。
 		* skyIrradianceShSrv: 空の放射照度 SH9(raw SRV)。雲の環境光色(天頂の空色)に使う。無効=太陽色フォールバック。
+		* skyTransmittanceLut: 大気透過率 LUT(SkyAtmosphere パスが同一グラフで生成)。太陽色の
+		* 大気減衰(夕焼けの赤)に使う。無効ハンドル = 透過率 1(スカイ非アクティブ時)。
 		*/
 		[[nodiscard]] RGTextureHandle AddPasses(RenderGraph& graph, const SkyAtmosphereParams& skyParams,
 			const DirectionalLightFeature* directionalLights, RenderView& view,
 			RGTextureHandle sceneDepth, RGTextureHandle sceneColor, uint32_t debugMode,
-			uint32_t skyIrradianceShSrv, HistoryTexture& viewHistory);
+			uint32_t skyIrradianceShSrv, RGTextureHandle skyTransmittanceLut, HistoryTexture& viewHistory);
 
 	private:
 		rhi::Device& _device;

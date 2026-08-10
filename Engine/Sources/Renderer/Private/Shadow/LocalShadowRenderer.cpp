@@ -90,6 +90,8 @@ namespace zen
 				}
 				cullView.cameraPos = lightPos;
 				cullView.coneCullEnabled = false;
+				// Masked 入りインスタンスの影はレガシー提出が描く(MeshletShadowPathSupported と対)。
+				cullView.excludeFlagsMask = 0x10u; // kMeshletInstanceFlagHasMasked
 				cullView.lodScale = lodScale;
 				cullView.lodPixelThreshold = meshlet->lodPixelThreshold;
 				cullView.clusterLodEnabled = meshlet->clusterLodEnabled;

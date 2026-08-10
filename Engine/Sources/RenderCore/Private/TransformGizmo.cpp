@@ -136,7 +136,8 @@ namespace zen
 
 	bool TransformGizmo::BeginPress() noexcept
 	{
-		if (!_visible || _hover == GizmoHandle::None)
+		// Select モードはハンドルを一切掴ませない(Update が呼ばれず _hover が stale でも安全側)。
+		if (!_visible || _mode == GizmoMode::Select || _hover == GizmoHandle::None)
 		{
 			return false;
 		}
@@ -153,7 +154,7 @@ namespace zen
 
 	void TransformGizmo::Update(const GizmoFrameView& view)
 	{
-		if (!_visible || view.viewportWidth <= 0.0f || view.viewportHeight <= 0.0f)
+		if (!_visible || _mode == GizmoMode::Select || view.viewportWidth <= 0.0f || view.viewportHeight <= 0.0f)
 		{
 			_hover = GizmoHandle::None;
 			_pressPending = false;

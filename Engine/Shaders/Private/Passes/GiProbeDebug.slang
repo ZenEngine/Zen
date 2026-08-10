@@ -52,7 +52,14 @@ ProbeDebugVsOut VsGiProbeDebug(uint vertexId : SV_VertexID)
     ByteAddressBuffer brickMeta = metaHandle;
     const float4 meta = asfloat(brickMeta.Load4(gGiProbeDebug.brickMetaOffset + brickIndex * 16));
 
-    const float3 center = meta.xyz + float3(coord) * meta.w;
+    // 実ベイク位置 = 格子位置 + virtual offset(+152 の half3)。格子位置のまま描くと、押し出された
+    // プローブの球が壁の中に(有効な SH を示しながら)表示され、リーク調査を誤誘導する。
+    DescriptorHandle<ByteAddressBuffer> poolHandleVs = (DescriptorHandle<ByteAddressBuffer>)gGiProbeDebug.poolIndex;
+    ByteAddressBuffer poolVs = poolHandleVs;
+    const uint2 packedOffset = poolVs.Load2(probeIndex * 416 + 152);
+    const float3 probeOffset = float3(
+        f16tof32(packedOffset.x & 0xFFFF), f16tof32(packedOffset.x >> 16), f16tof32(packedOffset.y & 0xFFFF));
+    const float3 center = meta.xyz + float3(coord) * meta.w + probeOffset;
     const float radius = max(meta.w * gGiProbeDebug.radiusScale, 0.03);
     const float3 worldPos = center
         + (gGiProbeDebug.cameraRightWs * corner.x + gGiProbeDebug.cameraUpWs * corner.y) * radius;

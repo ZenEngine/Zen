@@ -61,6 +61,13 @@ namespace zen
 			(void)ReadAssetBulkChunk(
 				ctx.path, ctx.header.bulkChunks[product.shadowDistanceShaderChunk], _shadowDistanceShader);
 		}
+		// VisBuffer マスクラスタ用 PS(Masked のみ)。無ければ MeshletPathSupported が false へ倒れ
+		// レガシー描画へフォールバックする(旧 cooked の穴あき欠落を防ぐ)。
+		if (product.visBufferMaskShaderChunk < ctx.header.bulkChunks.size())
+		{
+			(void)ReadAssetBulkChunk(
+				ctx.path, ctx.header.bulkChunks[product.visBufferMaskShaderChunk], _visBufferMaskShader);
+		}
 
 		// テクスチャ参照表を**ロード時に全件検証**する(以後ブリッジ層は無検査で焼き込める)。
 		// 要素内の name(blob 内 StringRef)も参照なのでここで検証する = Name() は無検査で引ける。

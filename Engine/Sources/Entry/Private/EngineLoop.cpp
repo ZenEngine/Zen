@@ -21,6 +21,7 @@
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/SkyAtmosphereFeature.h> // --devsky(スタンドアロンの空/太陽)
+#include <ZnRenderer/LightUnits.h>           // kLightPreExposure(--devsky 太陽の物理値 → 内部レンジ)
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
 #include <cstdlib>
 #include <string>
@@ -202,6 +203,27 @@ namespace zen
 			}
 		};
 
+		// viewport.viewaxes — メインビューポートの右上ワールド座標軸ナビ表示切替。
+		// 真実は per-view 設定(RenderViewSettings.showViewAxes)のみ。viewport.grid と同じ機構。
+		zen::ConsoleCommand g_cmdViewportViewAxes{
+			u8"viewport.viewaxes",
+			u8"ワールド座標軸ナビ表示を切替。 viewport.viewaxes [0|1](省略でトグル)",
+			[](Span<const StringView> args)
+			{
+				ViewportContext* context{ g_consoleViewports != nullptr
+					? g_consoleViewports->get(g_consoleMainViewportId) : nullptr };
+				if (context == nullptr)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[viewport.viewaxes] ビューポート未初期化");
+					return;
+				}
+				const bool show{ args.size() >= 1
+					? (ParseFloatOr(args[0], 1.0f) != 0.0f) : !context->Settings().showViewAxes };
+				context->Settings().showViewAxes = show;
+				ZEN_LOG(LogEngineLoop, Info, u8"[viewport.viewaxes] {State}", show ? u8"ON" : u8"OFF");
+			}
+		};
+
 		// viewport.viewmode — メインビューポートの表示モード。真実は per-view 設定
 		// (RenderViewSettings.viewMode)ただ一つで、プレビュー窓(preview.viewmode)と同じ機構に乗る。
 		// バッファ可視化(旧グローバル CVar r.DebugView)も ViewMode へ統合済み — ここを変えても
@@ -209,7 +231,7 @@ namespace zen
 		zen::ConsoleCommand g_cmdViewportViewMode{
 			u8"viewport.viewmode",
 			u8"メインビューポートの表示モード(ViewMode 値: 0=Lit 1=Unlit(未実装) 2=BaseColor "
-			u8"3=WorldNormal 4=Roughness 5=Metallic 6=Wireframe(未実装) 7=Depth 8=SSAO "
+			u8"3=WorldNormal 4=Roughness 5=Metallic 6=Wireframe 7=Depth 8=SSAO "
 			u8"9=SceneColorHDR 10=RTAlbedo 11=RTNormal 12=RTInstance(レイトレ検証) "
 			u8"13=AmbientSH(gi.bakevolume 前後比較) 14=Hi-Z 15=Meshlet(要 r.VisBuffer 1) "
 			u8"16=PipelineAttribution(経路色分け: 緑=VisBuffer/メッシュレット 赤=レガシー))。"
@@ -311,6 +333,7 @@ namespace zen
 	{
 		_viewportClient = std::move(client);
 	}
+
 
 	void EngineLoop::RegisterWorldSubsystems(World& world)
 	{
@@ -500,13 +523,15 @@ namespace zen
 		// 既定パラメータの大気を有効化する(自動チューニング/CI 用。太陽は仰角 ~48°)。
 		if (CommandLine::Get().HasOption(u8"devsky"))
 		{
+			// 太陽は物理値(晴天 ≈ 10万 lux)×プリ露出で内部レンジへ(LightUnits.h が単一の真実)。
+			constexpr float kSunIlluminanceLux{ 100000.0f };
 			SkyAtmosphereParams skyParams{};
 			skyParams.sunDirection[0] = 0.473f;
 			skyParams.sunDirection[1] = 0.743f;
 			skyParams.sunDirection[2] = 0.473f;
-			skyParams.sunIlluminance[0] = 10.0f;
-			skyParams.sunIlluminance[1] = 10.0f;
-			skyParams.sunIlluminance[2] = 9.2f;
+			skyParams.sunIlluminance[0] = kSunIlluminanceLux * kLightPreExposure;
+			skyParams.sunIlluminance[1] = kSunIlluminanceLux * kLightPreExposure;
+			skyParams.sunIlluminance[2] = kSunIlluminanceLux * 0.92f * kLightPreExposure;
 			render.Scene().GetSkyAtmosphereFeature().SetParameters(skyParams);
 		}
 
@@ -658,6 +683,7 @@ namespace zen
 		// UI ツリーのシーンレイヤー = viewport スロット(**矩形の真実は UI layout**)。メイン=全面、
 		// --devpreview=右下の点アンカー小窓。ゲームUI/デバッグは別レイヤーなので、HUD やデモが
 		// 差し替えてもこのレイヤーは残る(レイヤーは所有者ごとに独立)。
+		// ※4 分割はランタイム内スロットではなく「1 ペイン=1 埋め込み窓」(SceneViewportSubsystem)。
 		{
 			auto viewportLayer{ std::make_unique<ui::UiOverlay>() };
 			auto mainSlot{ std::make_unique<ui::UiViewportSlot>() };
@@ -922,6 +948,13 @@ namespace zen
 			{
 				TransformGizmo::Get().SetDpiScale(platformWindow->GetDpiScale());
 			}
+		}
+		// ギズモの担当 view = キーボードフォーカスのペイン(グローバル単一状態のため、分割時は
+		// フォーカスペインだけが Update/描画/ピックする。単面時はメイン=従来と同値)。
+		{
+			const ViewportId focusedViewport{ _clientList.Focus() };
+			TransformGizmo::Get().SetActiveViewId(
+				focusedViewport == ViewportId::invalid() ? 0 : focusedViewport.raw);
 		}
 
 		// ゲームUI: binding flush → layout → (dirty時のみ)paint。PreRender 後=ゲーム/エディタの

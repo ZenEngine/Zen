@@ -2,6 +2,7 @@
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderer/ReflectionProbeFeature.h> // ReflectionProbeHandle(キャプチャ対象の指定)
+#include <ZnRenderCore/RenderViewSettings.h>   // ViewMode(ジッタ注入の要否判定)
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Math/Vector3.h>
@@ -33,6 +34,9 @@ namespace zen
 	class HzbPass;
 	class GizmoPass;
 	class GridPass;
+	class ViewAxesPass;
+	class MeshStatsPass;
+	class WireframePass;
 	class PathTracerPass;
 	class PickingPass;
 	class ProbeBakePass;
@@ -90,7 +94,7 @@ namespace zen
 
 		/**
 		* 環境(HDR キューブ/大気散乱/雲)を背景として描くか。
-		* false = 背景をニュートラルな暗い縦グラデーション(スタジオのバックドロップ相当)に置き換える。
+		* false = 背景を落ち着いたグレー2色のチェッカーボードに置き換える。
 		* IBL は SkyLight がキューブ/スカイから焼いたものがそのまま効く=映り込み・質感は落ちない。
 		* サムネイル/アセットプレビューは false にして被写体のシルエットを立てる。
 		*/
@@ -131,6 +135,13 @@ namespace zen
 
 		/** TAA が有効か(r.TAA)。結線層(ViewportRenderer)がジッタ注入の要否判定に使う。 */
 		[[nodiscard]] bool IsTaaEnabled() const;
+
+		/**
+		* この表示モードの view にジッタを注入すべきか。TAA 有効でも、最終画像が TAA resolve を
+		* 通らないモード(Wireframe = 全パイプライン置換 / バッファ可視化 = G-Buffer 等の生値表示)は
+		* false。平均化されないジッタは細線/エッジの毎フレーム振動としてそのまま見えるため。
+		*/
+		[[nodiscard]] bool IsTaaEnabled(ViewMode viewMode) const;
 
 		/** SSAO(XeGTAO)パス。設定変更は Ssao().Settings() 経由(Renderer/Private/SSAOPass.h)。 */
 		[[nodiscard]] SSAOPass& Ssao() noexcept { return *_ssaoPass; }
@@ -180,6 +191,8 @@ namespace zen
 		void AddTemporalPasses(FrameContext& ctx);           // TAA + Bloom
 		[[nodiscard]] RGTextureHandle TryAddDebugViewPass(FrameContext& ctx); // 無効 = 可視化なし(view の ViewMode が通常描画)
 		[[nodiscard]] RGTextureHandle AddOutputPasses(FrameContext& ctx);     // 露出/トーンマップ/FXAA/オーバーレイ
+		// 置き換え表示(バッファ可視化/ワイヤフレーム)へ選択/操作オーバーレイ(アウトライン/ギズモ/軸ナビ)を合成
+		[[nodiscard]] RGTextureHandle AddReplacementOverlayPasses(FrameContext& ctx, RGTextureHandle ldrColor);
 
 		/**
 		* 大気散乱のパス群(LUT 生成 CS ×4 → フルスクリーン合成)を graph へ積む。
@@ -232,14 +245,17 @@ namespace zen
 		// ViewportId 対応)が所有し、Render() が参照で受け取る。パイプライン再生成で履歴を失わない。
 		std::unique_ptr<GridPass> _gridPass;           // エディタ床グリッド(view 設定 showGrid で切り替え)
 		std::unique_ptr<EditorIconPass> _editorIconPass; // エディタ開発アイコン(view 設定 showEditorIcons で切り替え)
+		std::unique_ptr<MeshStatsPass> _meshStatsPass;  // メッシュ統計オーバーレイ(view 設定 showMeshStats で切り替え)
+		std::unique_ptr<WireframePass> _wireframePass;  // ワイヤフレーム表示(view 設定 ViewMode::Wireframe で置き換え)
 		std::unique_ptr<DebugDrawPass> _debugDrawPass; // デバッグ描画フラッシュ(DebugDrawQueue のライン群)
 		std::unique_ptr<GizmoPass> _gizmoPass;         // トランスフォームギズモ(表示は TransformGizmo::SetVisible)
+		std::unique_ptr<ViewAxesPass> _viewAxesPass;   // 右上のワールド座標軸ナビ(view 設定 showViewAxes で切り替え)
 		std::unique_ptr<HistoryDebugPass> _historyDebugPass; // 履歴バッファ検証(r.HistoryDebug で切り替え)
 		std::unique_ptr<VolumetricCloudsPass> _volumetricCloudsPass; // ボリューメトリック雲(r.VolumetricClouds)
 		std::unique_ptr<EnvironmentBackgroundPass> _environmentBackgroundPass; // HDR 環境マップ背景(SkyLight の equirect ソース設定時)
 		std::unique_ptr<ProbeBakePass> _probeBakePass; // DXR プローブベイク(gi.bakeprobe。SH をアンビエントへ差し替え)
 		std::unique_ptr<PathTracerPass> _pathTracerPass; // リファレンス・パストレーサ(r.PathTracer。DXR 必須)
 		bool _applyGlobalPathTracer{ true }; // r.PathTracer(グローバル)をこの viewport にも適用するか(desc 由来)
-		bool _environmentBackground{ true }; // 環境を背景に描くか。false=暗グラデ背景(desc 由来)
+		bool _environmentBackground{ true }; // 環境を背景に描くか。false=チェッカーボード背景(desc 由来)
 	};
 }

@@ -1,10 +1,13 @@
 #include "AutoExposurePass.h"
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
+#include <ZnRenderer/LightUnits.h> // kLightPreExposure(物理 EV100 → 計測空間シフト)
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
+#include <cmath>
+#include <cstring>
 
 // ZenShaderCompiler 生成のパス定数ミラー(両エントリで共有。レイアウトは .g.h の static_assert が保証)。
 #include <ZnShaders/PostProcess/AutoExposure.CsAutoExposureHistogram.g.h>
@@ -19,12 +22,17 @@ namespace zen
 		constexpr uint32_t kHistogramBins{ 64 };
 
 		// 共有パス定数を設定値から充填する(パスごとにリソースインデックスだけ上書きする)。
+		// 設定は物理単位(cd/m²・EV100)、シェーダが見るシーンカラーはプリ露出済みなので、
+		// 輝度基準の値は log2(kLightPreExposure) ≈ -16 EV のシフトで計測空間へ変換する。
+		// これを忘れると、クランプ/計測レンジが実際より 16 EV 明るい側に張り付き
+		// 屋内〜夜間が常時アンダー(黒潰れ)になる(2026-08-10 修正)。幅(range)はシフト不変。
 		void FillConstants(shadergen::gAutoExposureConstantsCB& constants,
 			const AutoExposureSettings& settings, uint32_t width, uint32_t height, float deltaTime)
 		{
+			const float preExposureEv{ std::log2(kLightPreExposure) };
 			constants.width = width;
 			constants.height = height;
-			constants.minLogLuminance = settings.minLogLuminance;
+			constants.minLogLuminance = settings.minLogLuminance + preExposureEv;
 			constants.inverseLogLuminanceRange = 1.0f / settings.logLuminanceRange;
 			constants.logLuminanceRange = settings.logLuminanceRange;
 			constants.deltaTime = deltaTime;
@@ -33,8 +41,8 @@ namespace zen
 			constants.exposureCompensation = settings.exposureCompensation;
 			constants.lowPercentile = settings.lowPercentile;
 			constants.highPercentile = settings.highPercentile;
-			constants.minEv100 = settings.minEv100;
-			constants.maxEv100 = settings.maxEv100;
+			constants.minEv100 = settings.minEv100 + preExposureEv;
+			constants.maxEv100 = settings.maxEv100 + preExposureEv;
 		}
 	}
 
@@ -51,15 +59,27 @@ namespace zen
 		_histogramPipeline = makeComputePipeline("CsAutoExposureHistogram", u8"AutoExposureHistogramPipeline");
 		_reducePipeline = makeComputePipeline("CsAutoExposureReduce", u8"AutoExposureReducePipeline");
 
-		// ヒストグラム(uint × 64)。縮約 CS が読み取り後にゼロクリアする(初回フレームだけは
-		// 未初期化の可能性があるが、露出側のマーカー未設定 = スナップ動作なので実害はない)。
+		// ヒストグラム(uint × 64)。縮約 CS が読み取り後にゼロクリアする。初回フレームは縮約が
+		// 未初期化ヒープを消費してマーカーごと不正 EV を確定させ得る(placed/NOT_ZEROED だとゴミ)
+		// ので、生成時に一度ゼロクリアしておく。
 		rhi::BufferDesc histogramDesc{};
 		histogramDesc.sizeInBytes = kHistogramBins * sizeof(uint32_t);
-		histogramDesc.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::ShaderResource;
+		histogramDesc.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::ShaderResource
+			| rhi::BufferUsage::CopyDst;
 		histogramDesc.memory = rhi::MemoryAccess::GpuOnly;
 		histogramDesc.debugName = u8"AutoExposureHistogram";
 		_histogram = device.CreateBuffer(histogramDesc);
-
+		{
+			const rhi::BufferHandle staging{ device.CreateBuffer({ .sizeInBytes = histogramDesc.sizeInBytes,
+				.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload,
+				.debugName = u8"AutoExposureHistogramInit" }) };
+			std::memset(device.GetMappedAddress(staging), 0, histogramDesc.sizeInBytes);
+			rhi::CommandContext* context{ device.AcquireContext(rhi::CommandQueueType::Graphics) };
+			context->CopyBuffer(_histogram, 0, staging, 0, histogramDesc.sizeInBytes);
+			rhi::CommandContext* contexts[]{ context };
+			device.WaitCpu(device.GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts));
+			device.DestroyBuffer(staging);
+		}
 	}
 
 	AutoExposurePass::~AutoExposurePass()

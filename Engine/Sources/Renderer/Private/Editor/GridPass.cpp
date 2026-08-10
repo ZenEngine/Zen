@@ -49,6 +49,12 @@ namespace zen
 	RGTextureHandle GridPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColor,
 		RGTextureHandle sceneDepth, RenderView& view)
 	{
+		// 正射影ビュー判定: viewToClip の w 行が -z 結合しない(列優先 m[11] == 0)= 正射影。
+		// シェーダはこのとき per-pixel 原点+平行レイでグリッドを復元する(Top ビュー等)。
+		float viewToClipM[16];
+		std::memcpy(viewToClipM, &view.ViewToClip(), sizeof(viewToClipM));
+		const bool orthographic{ viewToClipM[11] == 0.0f };
+
 		struct GridPassData
 		{
 			RGTextureSRV depth{};
@@ -61,7 +67,8 @@ namespace zen
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
 				passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
 			},
-			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstants(), settings = _settings](
+			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstants(), settings = _settings,
+				orthographic](
 				const RenderGraphRegistry& registry, const GridPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。Grid.slang の GridPassConstants の生成ミラー。
@@ -72,6 +79,7 @@ namespace zen
 				constants.minorLineWidth = settings.minorLineWidth;
 				constants.majorLineWidth = settings.majorLineWidth;
 				constants.horizonFade = settings.horizonFade;
+				constants.orthographic = orthographic ? 1.0f : 0.0f;
 				std::memcpy(&constants.minorColor, settings.minorColor, sizeof(settings.minorColor));
 				std::memcpy(&constants.majorColor, settings.majorColor, sizeof(settings.majorColor));
 				std::memcpy(&constants.axisColorX, settings.axisColorX, sizeof(settings.axisColorX));

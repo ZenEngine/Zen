@@ -34,11 +34,13 @@ namespace zen
 	template<typename Tag>
 	struct TRGBufferAccess final
 	{
-		uint16_t bufferIndex{ 0xFFFF };
+		static constexpr uint16_t InvalidIndex{ 0xFFFF };
+
+		uint16_t bufferIndex{ InvalidIndex };
 		rhi::PipelineAccess access{ rhi::PipelineAccess::Undefined };
 		uint32_t graphGeneration{ 0 }; // 0 = 無効(実グラフの世代は 1 以上)
 
-		[[nodiscard]] constexpr bool IsValid() const noexcept { return bufferIndex != 0xFFFF; }
+		[[nodiscard]] constexpr bool IsValid() const noexcept { return bufferIndex != InvalidIndex; }
 	};
 
 	using RGBufferReadAccess = TRGBufferAccess<struct RGBufferReadTag>;   // Read が返す(GetSrvIndex/GetBuffer)

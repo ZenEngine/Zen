@@ -220,6 +220,11 @@ namespace zen
 		base.lodScale = view.lodScale;
 		base.lodPixelThreshold = view.lodPixelThreshold;
 		base.swPixelThreshold = hybridClassify ? view.swPixelThreshold : 0.0f;
+		// Masked 統合: 除外フラグ(シャドウビュー = hasMasked 除外)と、SW/hybrid 分類の HW 強制用の
+		// スロットテーブル/バケット集合。masked が無ければ mask=0 で全分岐が消える。
+		base.excludeFlagsMask = view.excludeFlagsMask;
+		base.slotsSrv = scene.SlotsSrv();
+		base.maskedBucketMask = scene.MaskedBucketMask();
 		base.orthoLod = view.orthoLod ? 1u : 0u;             // シャドウカスケード = 距離不変 LOD
 		base.coneCullEnabled = view.coneCullEnabled ? 1u : 0u; // シャドウ = コーン無効(片面キャスター)
 		base.occlusionOrtho = view.occlusionOrtho ? 1u : 0u;  // シャドウ = ortho 標準 Z の HZB 判定

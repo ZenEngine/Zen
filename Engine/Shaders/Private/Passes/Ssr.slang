@@ -25,7 +25,8 @@ import ZnShaders.Core.Sampling; // SampleGgxVndf / SmithG1 / BuildOrthonormalBas
 struct SsrConstants
 {
     float4x4 viewProj;      // world → clip(ジッタ入り = 深度と同じ行列)
-    float4x4 invViewProj;   // clip → world
+    float4x4 invViewProj;   // clip → world(ジッタ入り。トレース = 深度バッファと整合する側)
+    float4x4 invViewProjUnjittered; // 現フレーム unjittered clip → world(prevViewProj への再投影用)
     float4x4 prevViewProj;  // 前フレーム(unjittered 規約)
 
     float3 cameraPos;
@@ -33,13 +34,13 @@ struct SsrConstants
 
     uint width;             // 出力解像度(= G-Buffer 解像度)
     uint height;
-    uint hzbWidth;          // Hi-Z mip0 の幅(= 深度の半分)
+    uint hzbWidth;          // Hi-Z mip0 の幅(= 深度を 2 冪へ切り上げた半分。シフトでの mip サイズ計算が厳密)
     uint hzbHeight;
 
     uint depthSrv;          // シーン深度(フル解像度・reverse-Z)
     uint normalSrv;         // G-Buffer 法線(RG16F oct)
     uint rmSrv;             // G-Buffer roughness/metallic
-    uint hzbSrv;            // Hi-Z(R32F・Max 縮小・mip0 = 半解像度)
+    uint hzbSrv;            // Hi-Z(R32F・Max 縮小・mip0 = 約半解像度の 2 冪)
 
     uint hzbMipCount;
     uint intersectUav;      // trace 出力(RGBA16F: hitUV, pdf, 信頼度)
@@ -97,6 +98,18 @@ float3 ReconstructWorld(float2 uv, float depth)
     return world.xyz / world.w;
 }
 
+/**
+* unjittered 空間でのワールド復元。unjittered な prevViewProj へ再投影する経路(resolve の
+* 前フレーム色取得 / temporal の履歴取得)はこちらを使わないと、ジッタ入り invViewProj との
+* 混在でジッタ位相ぶんの誤差が毎フレーム振動して履歴がぼける。
+*/
+float3 ReconstructWorldUnjittered(float2 uv, float depth)
+{
+    const float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    const float4 world = mul(gSsr.invViewProjUnjittered, float4(ndc, depth, 1.0));
+    return world.xyz / world.w;
+}
+
 /** world → (uv, depth)。w <= 0(カメラ背後)は呼び出し側で先にクリップしておくこと。 */
 float3 ProjectToUvDepth(float3 world)
 {
@@ -144,6 +157,16 @@ float LoadHzb(int2 cell, uint mip)
 {
     Texture2D<float> hzb = (DescriptorHandle<Texture2D<float>>)gSsr.hzbSrv;
     return hzb.Load(int3(cell, int(mip)));
+}
+
+/**
+* Hi-Z mip の実寸法。D3D の mip チェーンは各段 floor で縮む(NPOT で /2 と一致しない)ため、
+* exp2 割りの小数寸法を使うとセル境界が実テクセル境界からずれ、右端/下端で mip 範囲外を
+* Load して 0(= Max ピラミッドでは「サーフェスなし」)が返り、レイが実ジオメトリを素通りする。
+*/
+float2 HzbMipCellCount(uint mip)
+{
+    return float2(float(max(gSsr.hzbWidth >> mip, 1u)), float(max(gSsr.hzbHeight >> mip, 1u)));
 }
 
 /** position が属するセル(cellCount 分割)の境界を出る t(DDA)。origin+direction·t のセグメント基準。 */
@@ -204,8 +227,8 @@ bool TraceHiZ(float3 origin, float3 direction, out float2 outHitUv, out float ou
     {
         ++iteration;
         const float3 pos = origin + direction * t;
-        const float2 cellCount = hzbSize / exp2(float(mip));
-        const int2 cell = int2(floor(pos.xy * cellCount));
+        const float2 cellCount = HzbMipCellCount(mip);
+        const int2 cell = clamp(int2(floor(pos.xy * cellCount)), int2(0, 0), int2(cellCount) - 1);
         const float tExit = CellExitT(origin, direction, crossOffset, tMax, pos.xy, cellCount, t);
 
         const float cellClosest = LoadHzb(cell, mip); // セル内の最近サーフェス(Max)
@@ -226,20 +249,29 @@ bool TraceHiZ(float3 origin, float3 direction, out float2 outHitUv, out float ou
             continue;
         }
 
-        // mip0: フル解像度深度で厚み判定(Hi-Z mip0 は半解像度なので最終判定は実深度で)。
-        const int2 pixel = int2(pos.xy * float2(float(gSsr.width), float(gSsr.height)));
+        // mip0: フル解像度テクセル単位の DDA で厚み判定(Hi-Z mip0 は半解像度なので最終判定は実深度)。
+        // 判定はテクセル区間 [pos.z, zAtExitFine] 全体で行う(入口 1 点だけだと、掠めるレイや深度勾配の
+        // 急な面でテクセル内部の交差を取りこぼして穴になる)。区間の粒度を深度サンプルと同じ
+        // 1 テクセルに揃えるのが重要: 半解像度セル区間を入口 1 サンプルと比べると、床すれすれの
+        // レイが「先の区間の深度到達」を「手前のテクセルの床」と誤マッチして自己ヒットする。
+        const float2 fineCellCount = float2(float(gSsr.width), float(gSsr.height));
+        const int2 pixel = clamp(int2(pos.xy * fineCellCount), int2(0, 0), int2(fineCellCount) - 1);
+        const float tExitFine = CellExitT(origin, direction, crossOffset, tMax, pos.xy, fineCellCount, t);
         const float surface = LoadDepth(pixel);
-        const float rayLinear = LinearViewZ(pos.z);
+        const float zAtExitFine = origin.z + direction.z * min(tExitFine, tMax);
         const float surfaceLinear = LinearViewZ(surface);
-        if (surface > 0.0 && rayLinear >= surfaceLinear - 1.0e-4
-            && rayLinear <= surfaceLinear + gSsr.thickness)
+        const float rayNearLinear = LinearViewZ(max(pos.z, zAtExitFine)); // 区間内で最も手前
+        const float rayFarLinear = LinearViewZ(min(pos.z, zAtExitFine)); // 区間内で最も奥
+        if (surface > 0.0 && rayFarLinear >= surfaceLinear - 1.0e-4
+            && rayNearLinear <= surfaceLinear + gSsr.thickness)
         {
             outHitUv = pos.xy;
             outHitT = t;
             return true;
         }
-        // 薄い遮蔽物の背後へ抜けた(または半解像度セルの偽陽性)→ セルを跨いで続行。
-        t = tExit;
+        // 薄い遮蔽物の背後へ抜けた(または半解像度セルの偽陽性)→ 1 テクセル進んで続行
+        // (スキップ可能になれば次の反復で Hi-Z が再び粗くする)。
+        t = tExitFine;
     }
     return false;
 }
@@ -329,6 +361,9 @@ void CsSsrTrace(uint3 dispatchThreadId : SV_DispatchThreadID)
     // 信頼度: 画面端フェード × 背面ヒット棄却(裏から刺さった見た目のスミア防止)。
     const float2 edge = min(hitUv, float2(1.0, 1.0) - hitUv);
     float confidence = saturate(min(edge.x, edge.y) / 0.07);
+    // ラフネス上限はハードカットせずフェード(閾値をまたぐ材質でのポップ防止。信頼度は
+    // EvaluateAmbientIbl の lerp 係数なので、下層のプローブ反射へ滑らかに引き継がれる)。
+    confidence *= 1.0 - smoothstep(gSsr.maxRoughness * 0.8, gSsr.maxRoughness, roughness);
     const int2 hitPixel = int2(hitUv * float2(float(gSsr.width), float(gSsr.height)));
     const float3 hitNormal = LoadNormal(hitPixel);
     if (dot(hitNormal, rayDir) > 0.0)
@@ -336,7 +371,11 @@ void CsSsrTrace(uint3 dispatchThreadId : SV_DispatchThreadID)
         confidence = 0.0;
     }
 
-    output[pixel] = float4(hitUv, pdf, confidence);
+    // pdf は RGBA16F 格納 — VNDF pdf のピーク ≈ 1/(4π α²) は α=1e-3(roughness≈0.032)で
+    // half 最大有限値 65504 を超えて +inf になり、resolve の重み(有限/inf=0)が全タップ 0 →
+    // 低ラフネス帯だけ SSR が黒落ちする。half に収まる値でクランプする(重みの比だけが意味を
+    // 持つので上限クランプは結果をほぼ変えない)。
+    output[pixel] = float4(hitUv, min(pdf, 60000.0), confidence);
 }
 
 //----------------------------------------------------------------------
@@ -411,8 +450,9 @@ void CsSsrResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
         }
 
         // 交点の world を復元し、**このピクセルの** BRDF で重み付け(D_local / pdf_neighbor)。
+        // prevViewProj(unjittered)へ再投影するので unjittered 空間で復元する。
         const float hitDepth = LoadDepth(int2(ray.xy * screenSize));
-        const float3 hitWorld = ReconstructWorld(ray.xy, max(hitDepth, 1.0e-7));
+        const float3 hitWorld = ReconstructWorldUnjittered(ray.xy, max(hitDepth, 1.0e-7));
         const float3 lightDir = normalize(hitWorld - worldPos);
         const float3 halfDir = normalize(lightDir + view);
         const float noh = saturate(dot(normal, halfDir));
@@ -470,9 +510,10 @@ void CsSsrTemporal(uint3 dispatchThreadId : SV_DispatchThreadID)
     }
 
     // サーフェス再投影(反射面自身の動き。映り込み内容の動きまでは追わない = 標準の妥協点)。
+    // prevViewProj(unjittered)と揃えるため unjittered 空間で復元する。
     const float2 screenSize = float2(float(gSsr.width), float(gSsr.height));
     const float2 uv = (float2(pixel) + 0.5) / screenSize;
-    const float3 worldPos = ReconstructWorld(uv, depth);
+    const float3 worldPos = ReconstructWorldUnjittered(uv, depth);
     const float4 prevClip = mul(gSsr.prevViewProj, float4(worldPos, 1.0));
     if (prevClip.w <= 1.0e-4)
     {

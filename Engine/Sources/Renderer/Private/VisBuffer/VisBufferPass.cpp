@@ -15,6 +15,39 @@ namespace zen
 	namespace
 	{
 		using VisBufferRasterConstants = generated::targets::windows_dx12::gVisBufferRasterCB;
+
+		/** masked バケット 1 個ぶんの dispatch 記述(graph フレームメモリで execute へ運ぶ)。 */
+		struct MaskedBucketDispatch final
+		{
+			rhi::PipelineHandle pipeline{};
+			uint32_t bucketIndex{ 0 };
+		};
+
+		/** scene の masked バケット集合を graph フレーム配列へ写す(execute ラムダのキャプチャを小さく保つ)。 */
+		[[nodiscard]] Span<const MaskedBucketDispatch> CollectMaskedBuckets(
+			RenderGraph& graph, const MeshletScene& scene, const uint32_t maskedBucketMask)
+		{
+			if (maskedBucketMask == 0)
+			{
+				return {};
+			}
+			const Span<const rhi::PipelineHandle> pipelines{ scene.MaskedRasterBuckets() };
+			uint32_t count{ 0 };
+			for (uint32_t bucket = 0; bucket < 32; ++bucket)
+			{
+				count += (maskedBucketMask >> bucket) & 1u;
+			}
+			const Span<MaskedBucketDispatch> dispatches{ graph.AllocateFrameArray<MaskedBucketDispatch>(count) };
+			uint32_t written{ 0 };
+			for (uint32_t bucket = 0; bucket < 32; ++bucket)
+			{
+				if ((maskedBucketMask >> bucket) & 1u)
+				{
+					dispatches[written++] = MaskedBucketDispatch{ pipelines[bucket], bucket };
+				}
+			}
+			return Span<const MaskedBucketDispatch>{ dispatches.data(), dispatches.size() };
+		}
 	}
 
 	VisBufferPass::VisBufferPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
@@ -45,7 +78,7 @@ namespace zen
 	VisBufferOutput VisBufferPass::AddPass(
 		RenderGraph& graph, const uint32_t width, const uint32_t height,
 		const MeshletScene& scene, const MeshletCullOutputs& cull, const Matrix44f& viewProj,
-		const bool useHybridClass)
+		const bool useHybridClass, const uint32_t materialBufferSrv)
 	{
 		VisBufferOutput output{};
 
@@ -72,6 +105,9 @@ namespace zen
 			RGBufferReadAccess meshDispatchArgs{};
 		};
 		const bool hybrid{ useHybridClass && cull.slotClass.IsValid() };
+		const uint32_t maskedBucketMask{ scene.MaskedBucketMask() };
+		const Span<const MaskedBucketDispatch> maskedBuckets{
+			CollectMaskedBuckets(graph, scene, maskedBucketMask) };
 		graph.AddRasterPass<VisBufferPassData>(u8"VisBufferRaster",
 			[&](RasterPassBuilder& builder, VisBufferPassData& data)
 			{
@@ -82,7 +118,8 @@ namespace zen
 				data.meshDispatchArgs = builder.Read(cull.meshDispatchArgs, rhi::PipelineAccess::IndirectArgs);
 			},
 			[device = &_device, pipeline = _pipeline, instancesSrv = scene.InstancesSrv(), viewProj,
-				capacity = cull.capacity](
+				capacity = cull.capacity, slotsSrv = scene.SlotsSrv(), maskedBucketMask, maskedBuckets,
+				materialBufferSrv](
 				const RenderGraphRegistry& registry, const VisBufferPassData& data, rhi::CommandContext& ctx)
 			{
 				VisBufferRasterConstants constants{};
@@ -93,10 +130,24 @@ namespace zen
 				constants.useSlotClass = data.slotClass.IsValid() ? 1u : 0u;
 				constants.slotClassSrv = data.slotClass.IsValid() ? registry.GetSrvIndex(data.slotClass) : 0u;
 				constants.visibleMeshletCapacity = capacity; // 2D タイル化 dispatch の端数ガード
+				// Masked スロットは opaque uber PSO では描かない(下のバケット毎 dispatch が描く)。
+				constants.slotsSrv = slotsSrv;
+				constants.maskedBucketMask = maskedBucketMask;
+				constants.materialBufferSrv = materialBufferSrv;
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
 				// **1 コマンド**。グループ数(2D タイル化)はカリングのスキャンが書く。1 グループ = 1 スロット。
 				ctx.DispatchMeshIndirect(registry.GetBuffer(data.meshDispatchArgs), 0);
+
+				// Masked バケット: バケット毎に cook 産マスク評価 PS のメッシュ PSO で同一 args を再 dispatch
+				// (対象バケット以外のスロットは MS が縮退 = リゾルブの bucket-discard と同型)。
+				for (const MaskedBucketDispatch& masked : maskedBuckets)
+				{
+					constants.maskedRasterBucket = masked.bucketIndex;
+					ctx.SetPipeline(masked.pipeline);
+					UploadPassConstants(*device, ctx, constants);
+					ctx.DispatchMeshIndirect(registry.GetBuffer(data.meshDispatchArgs), 0);
+				}
 			});
 
 		return output;
@@ -105,7 +156,8 @@ namespace zen
 	void VisBufferPass::AddAppendPass(
 		RenderGraph& graph, const MeshletScene& scene,
 		const RGBufferHandle compactedList, const RGBufferHandle meshDispatchArgs, const RGBufferHandle counters,
-		const uint32_t capacity, const VisBufferOutput& target, const Matrix44f& viewProj)
+		const uint32_t capacity, const VisBufferOutput& target, const Matrix44f& viewProj,
+		const uint32_t materialBufferSrv)
 	{
 		struct VisBufferAppendData
 		{
@@ -113,6 +165,9 @@ namespace zen
 			RGBufferReadAccess counters{};
 			RGBufferReadAccess meshDispatchArgs{};
 		};
+		const uint32_t maskedBucketMask{ scene.MaskedBucketMask() };
+		const Span<const MaskedBucketDispatch> maskedBuckets{
+			CollectMaskedBuckets(graph, scene, maskedBucketMask) };
 		graph.AddRasterPass<VisBufferAppendData>(u8"VisBufferRasterAppend",
 			[&](RasterPassBuilder& builder, VisBufferAppendData& data)
 			{
@@ -123,7 +178,8 @@ namespace zen
 				data.counters = builder.Read(counters, rhi::PipelineAccess::SrvNonPixel); // byte8 = slotBase(n1)
 				data.meshDispatchArgs = builder.Read(meshDispatchArgs, rhi::PipelineAccess::IndirectArgs);
 			},
-			[device = &_device, pipeline = _pipeline, instancesSrv = scene.InstancesSrv(), viewProj, capacity](
+			[device = &_device, pipeline = _pipeline, instancesSrv = scene.InstancesSrv(), viewProj, capacity,
+				slotsSrv = scene.SlotsSrv(), maskedBucketMask, maskedBuckets, materialBufferSrv](
 				const RenderGraphRegistry& registry, const VisBufferAppendData& data, rhi::CommandContext& ctx)
 			{
 				VisBufferRasterConstants constants{};
@@ -133,9 +189,67 @@ namespace zen
 				constants.countersSrv = registry.GetSrvIndex(data.counters);
 				constants.slotBaseFromCounters = 1u; // slot = counters[byte8] + flatGroup(追記領域を描く)
 				constants.visibleMeshletCapacity = capacity; // 2D タイル化 dispatch の端数ガード
+				constants.slotsSrv = slotsSrv;
+				constants.maskedBucketMask = maskedBucketMask;
+				constants.materialBufferSrv = materialBufferSrv;
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
 				ctx.DispatchMeshIndirect(registry.GetBuffer(data.meshDispatchArgs), 0);
+
+				for (const MaskedBucketDispatch& masked : maskedBuckets)
+				{
+					constants.maskedRasterBucket = masked.bucketIndex;
+					ctx.SetPipeline(masked.pipeline);
+					UploadPassConstants(*device, ctx, constants);
+					ctx.DispatchMeshIndirect(registry.GetBuffer(data.meshDispatchArgs), 0);
+				}
+			});
+	}
+
+	void VisBufferPass::AddMaskedPass(
+		RenderGraph& graph, const MeshletScene& scene, const MeshletCullOutputs& cull,
+		const VisBufferOutput& target, const Matrix44f& viewProj, const uint32_t materialBufferSrv)
+	{
+		const uint32_t maskedBucketMask{ scene.MaskedBucketMask() };
+		if (maskedBucketMask == 0)
+		{
+			return; // masked バケット無し = パス自体を積まない(全 SW モードの通常ケース)
+		}
+		const Span<const MaskedBucketDispatch> maskedBuckets{
+			CollectMaskedBuckets(graph, scene, maskedBucketMask) };
+		struct VisBufferMaskedData
+		{
+			RGBufferReadAccess visibleList{};
+			RGBufferReadAccess meshDispatchArgs{};
+		};
+		graph.AddRasterPass<VisBufferMaskedData>(u8"VisBufferRasterMasked",
+			[&](RasterPassBuilder& builder, VisBufferMaskedData& data)
+			{
+				// SW materialize 済みのターゲットへ追記(Load_Store)。深度テスト(Greater)で正しく合成。
+				builder.UseColorTarget(graph.CreateRTV(target.visBuffer), rhi::RenderTargetAction::Load_Store);
+				builder.UseDepthTarget(graph.CreateDSV(target.depth), rhi::DepthStencilTargetAction::Load_Store, 0.0f);
+				data.visibleList = builder.Read(cull.visibleList, rhi::PipelineAccess::SrvNonPixel);
+				data.meshDispatchArgs = builder.Read(cull.meshDispatchArgs, rhi::PipelineAccess::IndirectArgs);
+			},
+			[device = &_device, instancesSrv = scene.InstancesSrv(), viewProj, capacity = cull.capacity,
+				slotsSrv = scene.SlotsSrv(), maskedBucketMask, maskedBuckets, materialBufferSrv](
+				const RenderGraphRegistry& registry, const VisBufferMaskedData& data, rhi::CommandContext& ctx)
+			{
+				VisBufferRasterConstants constants{};
+				constants.viewProj = viewProj;
+				constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
+				constants.instancesSrv = instancesSrv;
+				constants.visibleMeshletCapacity = capacity;
+				constants.slotsSrv = slotsSrv;
+				constants.maskedBucketMask = maskedBucketMask;
+				constants.materialBufferSrv = materialBufferSrv;
+				for (const MaskedBucketDispatch& masked : maskedBuckets)
+				{
+					constants.maskedRasterBucket = masked.bucketIndex;
+					ctx.SetPipeline(masked.pipeline);
+					UploadPassConstants(*device, ctx, constants);
+					ctx.DispatchMeshIndirect(registry.GetBuffer(data.meshDispatchArgs), 0);
+				}
 			});
 	}
 }

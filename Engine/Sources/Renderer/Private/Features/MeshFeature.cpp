@@ -14,7 +14,9 @@
 // GPU ピッキング / 選択アウトラインの push 定数(いずれも専用収集の 80B)。
 #include <Passes/MeshPicking.VsMeshPicking.g.h>
 #include <Passes/SelectionOutline.VsSelectionMask.g.h>
+#include <Passes/Wireframe.VsWireframe.g.h>
 #include <ZnCore/Profiling/Profiler.h>
+#include <ZnCore/Console/Console.h>
 #include <algorithm>
 #include <cstring>
 #include <utility>
@@ -28,6 +30,11 @@ namespace zen
 		using MeshPushConstants = generated::targets::windows_dx12::MeshPushConstantsCB;
 		static_assert(sizeof(MeshPushConstants) == 80, "push 定数のサイズがシェーダと一致しない");
 		static_assert(sizeof(Matrix44f) == 64, "Matrix44f は 16 float 連続(列優先)である前提");
+
+		// Masked マテリアルを VisBuffer 経路に乗せるか(0 = 従来どおり全レガシー描画。切り分け用)。
+		// MeshletPathSupported 経由で MeshFeature の提出スキップと MeshletScene の収集が同じ値を見る。
+		static CVarInt GCVarVisBufferMasked(
+			u8"r.VisBuffer.Masked", 1, u8"Masked(アルファテスト)マテリアルのメッシュレット/VisBuffer 統合: 0=Off(レガシー描画) 1=On");
 	}
 
 	MeshFeature::MeshFeature(rhi::Device& device)
@@ -197,11 +204,30 @@ namespace zen
 			{
 				return false; // リゾルブ PSO の無いマテリアル(旧 cook 等)はレガシー描画のまま
 			}
+			if (binding.masked
+				&& (GCVarVisBufferMasked.Get() == 0 || !binding.visBufferMaskPipeline.IsValid()))
+			{
+				// Masked はマスクラスタ PSO(cook 産マスク評価 PS + エンジン MS)があるときだけ
+				// メッシュレット経路に乗せる(バケット毎 dispatch がマスク付きで描く)。旧 cook /
+				// CVar off はレガシー描画へフォールバック(マスク無視の穴あき欠落を防ぐ)。
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool MeshletShadowPathSupported(const MeshInstance& instance)
+	{
+		if (!MeshletPathSupported(instance))
+		{
+			return false;
+		}
+		for (const MeshMaterialBinding& binding : instance.slotMaterials)
+		{
 			if (binding.masked)
 			{
-				// Masked はメッシュレット/VisBuffer 経路に乗せない(ラスタ段が可視性+深度をマテリアル
-				// 非依存で書くため、マスクの穴が開かない)。通常ラスタ経路へフォールバックする
-				// (r.VisBuffer 有効時も Masked だけレガシー = Pipeline Attribution で識別可能)。
+				// Masked を含むインスタンスの影はレガシー経路が描く(depth-only MS はマスクを評価できない)。
+				// GPU 側の対 = シャドウビューのカリングが excludeFlagsMask(hasMasked)で同集合を除外。
 				return false;
 			}
 		}
@@ -216,6 +242,7 @@ namespace zen
 		const bool wantVelocity{ view.NeedsDrawList(DrawListTag::Velocity) };
 		const bool wantPicking{ view.NeedsDrawList(DrawListTag::Picking) };
 		const bool wantSelection{ view.NeedsDrawList(DrawListTag::SelectionMask) };
+		const bool wantWireframe{ view.NeedsDrawList(DrawListTag::Wireframe) };
 
 		// per-view 定数(viewProj)は view 準備側(RenderViewport)が upload 済み。ここは収集のみ(GPU upload なし)。
 		const rhi::GpuVirtualAddress viewConstants{ view.ViewConstants() };
@@ -226,6 +253,7 @@ namespace zen
 		using VelocityPushConstants = generated::targets::windows_dx12::VelocityPushConstantsCB;
 		using PickingPushConstants = generated::targets::windows_dx12::PickingPushConstantsCB;
 		using MaskPushConstants = generated::targets::windows_dx12::MaskPushConstantsCB;
+		using WireframePushConstants = generated::targets::windows_dx12::WireframePushConstantsCB;
 
 		// slot_map はページ式でインデックス分割できないため、走査順を固定したポインタ配列を作る
 		// (O(n)・8B×N。チャンク境界=この配列の区間で、順序はページ走査順=逐次収集と同一)。
@@ -264,7 +292,9 @@ namespace zen
 				const bool gbufferByMeshletPath{ view.MeshletGBufferSkip() && meshletCapable };
 				// メッシュレットシャドウ有効の view では、対応インスタンスの影は GPU 駆動側
 				// (ライト空間カリング + MS 深度ラスタ)が描く = ShadowDepth 提出をスキップ。
-				const bool shadowByMeshletPath{ view.MeshletShadowSkip() && meshletCapable };
+				// Masked を含むインスタンスは対象外(depth-only MS でマスク不可 → レガシー影を維持し、
+				// GPU 側はシャドウカリングの excludeFlagsMask が同集合を除外する)。
+				const bool shadowByMeshletPath{ view.MeshletShadowSkip() && MeshletShadowPathSupported(instance) };
 
 				// ---- GBuffer / ShadowDepth: マテリアル結線がサブメッシュ単位なので同一ループで提出。
 				//      ShadowDepth は PSO 無効/b1=0 の「洗い済み」packet(パス先頭で set-once)。
@@ -364,6 +394,17 @@ namespace zen
 					push.gVertexBufferIndex = vertexBufferSrv;
 					push.gVertexOffsetBytes = 0;
 					EmitUniformPackets(sink, DrawListTag::SelectionMask, StringId{ u8"SelectionMask" }, mesh, indexBufferVA, push);
+				}
+
+				// ---- Wireframe(ViewMode::Wireframe): 全インスタンスを一律提出。メッシュレット経路の
+				//      別を問わない(線表示は DAG 簡約ではなくフル解像度ジオメトリで描く)。
+				if (wantWireframe)
+				{
+					WireframePushConstants push{};
+					std::memcpy(&push.gModel, &instance.transform, sizeof(push.gModel));
+					push.gVertexBufferIndex = vertexBufferSrv;
+					push.gVertexOffsetBytes = 0;
+					EmitUniformPackets(sink, DrawListTag::Wireframe, StringId{ u8"MeshWireframe" }, mesh, indexBufferVA, push);
 				}
 			}
 		};

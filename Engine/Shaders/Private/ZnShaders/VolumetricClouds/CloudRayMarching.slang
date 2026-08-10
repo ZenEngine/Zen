@@ -16,6 +16,7 @@
 import ZnShaders.Core.FullscreenTriangle;
 import ZnShaders.Scene.PerView;
 import ZnShaders.Shading.DeferredCommon; // EvaluateIrradianceSh(空色アンビエント)
+import ZnShaders.SkyAtmosphere.Common;   // TransmittanceLutUvFromRadii(太陽方向の大気透過率)
 import ZnShaders.VolumetricClouds.Common;
 
 // パス定数(b2)。
@@ -238,11 +239,27 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
         0.3);
     const float phaseSecondary = HenyeyGreenstein(cosTheta, c.phaseSecondaryG);
 
+    // 太陽方向の大気透過率(雲層への入射点で 1 回サンプル)。雲層厚(数 km)は大気スケール高より
+    // 薄く、太陽天頂角も画面内でほぼ一定なので、レイごとの 1 サンプルで十分。掛けないと低い太陽で
+    // 雲だけ大気圏外の白さのまま残り、減衰済みの空・地表と色が食い違う(夕焼けで雲が赤くならない)。
+    float3 sunTransmittance = 1.0;
+    if (c.transmittanceLutIndex != 0xFFFFFFFF)
+    {
+        const float3 entryKm = origin + dir * tStart;
+        const float entryHeight = max(length(entryKm), c.bottomRadiusKm + 1.0e-3);
+        const float sunZenithCos = dot(c.sunDirection, entryKm / max(length(entryKm), 1.0e-6));
+        float2 transmittanceUv;
+        TransmittanceLutUvFromRadii(c.bottomRadiusKm, c.topRadiusKm, entryHeight, sunZenithCos, transmittanceUv);
+        Texture2D<float4> transmittanceLut = (DescriptorHandle<Texture2D<float4>>)c.transmittanceLutIndex;
+        sunTransmittance = transmittanceLut.SampleLevel(gSkyLinearClampSampler, transmittanceUv, 0).rgb;
+    }
+
     // 環境光の色 = 天頂の空の放射照度(SH)。雲は空の下にあるので上面が受けるのは空色
-    // (晴天なら青み)であって太陽色ではない。SH 未キャプチャ時は従来の太陽色近似へ。
+    // (晴天なら青み)であって太陽色ではない。SH 未キャプチャ時は従来の太陽色近似へ
+    // (フォールバックも透過率で減光する。空の放射照度も日没では同様に落ちるため)。
     const float3 ambientLuminance = (c.skyIrradianceShIndex != 0xFFFFFFFF)
         ? EvaluateIrradianceSh(c.skyIrradianceShIndex, float3(0.0, 1.0, 0.0)) // SH はワールド(Y-up)
-        : c.sunIlluminance * 0.16;
+        : c.sunIlluminance * sunTransmittance * 0.16;
 
     // 蓄積(資料の積分。direct と ambient を別々に貯めて最後に色を掛ける)。
     float directIntensity = 0.0;
@@ -314,7 +331,8 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
     }
 
     // color = direct × sun_color + ambient × ambient_color(資料)。環境光色は天頂の空放射照度(上で解決済み)。
-    const float3 luminance = c.sunIlluminance * directIntensity + ambientLuminance * ambientIntensity;
+    // 太陽色には大気透過率を畳む(夕焼けの赤/減光。空・地表のライティングと同じ扱い)。
+    const float3 luminance = c.sunIlluminance * sunTransmittance * directIntensity + ambientLuminance * ambientIntensity;
     result.scattering = float4(luminance, lightAbsorption);
     result.distanceKm = firstHitT > 0.0 ? firstHitT : tStart;
     return result;

@@ -146,7 +146,8 @@ namespace zen::test
 
 				const RGTextureSRV sourceView{ graph.CreateSRV(rgSource, RGTextureSubresourceRange::Mip(0),
 					rhi::TextureViewColorSpace::Default, rhi::TextureViewDimension::Texture2DArray) };
-				spd.AddPass(graph, sourceView, sourceSize, sourceSize, rgChain, 0, numLevels, reduction);
+				spd.AddPass(graph, sourceView, sourceSize, sourceSize, sourceSize / 2, sourceSize / 2,
+				rgChain, 0, numLevels, reduction);
 
 				graph.Compile();
 				const rhi::SyncPoint syncPoint{ graph.Execute() };

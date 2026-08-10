@@ -31,6 +31,7 @@ namespace ZenEditor.MaterialEditor.ViewModels
             Node = node;
             Pin = pin;
             Title = pin.Name;
+            IsUsable = true; // 出力ピンは常に true(RefreshUsability は入力ピンだけ更新する)
         }
 
         public MaterialNode Owner => Pin.Owner;
@@ -69,6 +70,31 @@ namespace ZenEditor.MaterialEditor.ViewModels
 
         [ObservableProperty]
         public partial bool IsConnected { get; set; }
+
+        /// <summary>
+        /// 現在のノード設定でこのピンが消費されるか(モデル <see cref="MaterialNode.IsInputUsable"/> の写し)。
+        /// false = グレーアウト表示(接続は許す = 設定を戻せば配線が復活する)。
+        /// ノード VM がモデルの PropertyChanged(BlendMode 等)で <see cref="RefreshUsability"/> を呼ぶ。
+        /// </summary>
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(PinOpacity))]
+        [NotifyPropertyChangedFor(nameof(UnusableHint))]
+        public partial bool IsUsable { get; set; }
+
+        /// <summary>グレーアウト用の行不透明度(ビューが NodeInput の Opacity にバインドする)。</summary>
+        public double PinOpacity => IsUsable ? 1.0 : 0.35;
+
+        /// <summary>グレーアウト時のツールチップ(usable なら null = ツールチップ無し)。</summary>
+        public string? UnusableHint => IsUsable ? null : "現在の Blend Mode では使用されません";
+
+        /// <summary>モデルから使用可否を引き直す(初期化とノード設定変更時)。</summary>
+        public void RefreshUsability()
+        {
+            if (IsInput)
+            {
+                IsUsable = Pin.Owner.IsInputUsable(Pin);
+            }
+        }
 
         /// <summary>コネクタのアンカー座標(接続線の端点)。Nodify が設定する。</summary>
         [ObservableProperty]

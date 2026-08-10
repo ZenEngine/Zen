@@ -318,6 +318,114 @@ namespace zen::test
 	}
 
 	/**
+	* Masked(アルファテスト)の VisBuffer 統合: masked スロットは opaque uber PSO では描かれず、
+	* バケット毎の masked dispatch(エンジン MS `MsVisBufferRasterMasked` + マスク評価 PS)が
+	* uv.x >= 0.5 の画素を discard して描く(テスト材 = PsVisBufferRasterMaskedTest。cook 非依存)。
+	* クアッド UV は x = pos.x + 0.5([0,1])。X ミラー viewProj で uv.x=0 側が画面右に写る:
+	* 右半分(uv.x < 0.5)= payload あり / 左半分(uv.x >= 0.5)= discard = payload 0。
+	* 「左半分が 0」は同時に「opaque uber が masked スロットを描いていない」ことの検証でもある
+	* (opaque が描くとマスク無視の payload が入る)。
+	*/
+	TEST_F(MeshletVisBufferTest, MaskedRasterDiscardsMaskedTexels)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		for (StaticMeshVertex& v : meshData.vertices)
+		{
+			v.uv[0] = v.position[0] + 0.5f;
+			v.uv[1] = v.position[1] + 0.5f;
+		}
+		BuildMeshlets(meshData);
+		ASSERT_EQ(meshData.meshlets.size(), 1u);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"VisBufferMaskedQuad");
+		_uploads->Flush();
+
+		const Matrix44f model{ Matrix44f::Identity };
+		// X ミラー(実カメラと同じスクリーン巻き方向 = back cull 契約)。
+		const Matrix44f viewProj{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ -1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 0.0f }) };
+
+		MeshMaterialBinding binding{ MakeDefaultBinding() };
+		binding.masked = true;
+		binding.visBufferMaskPipeline = _materialShaders->GetOrCreate(
+			"visbuffer-masked-test",
+			_shaders->GetBytecode("Passes.VisBufferRaster", "PsVisBufferRasterMaskedTest"),
+			MaterialVertexPath::VisBufferMask);
+		ASSERT_TRUE(binding.visBufferMaskPipeline.IsValid());
+
+		MeshFeature meshes{ *_device };
+		const MeshHandle handle{ meshes.AcquireMesh(_resource, { binding }, model) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_EQ(scene.InstanceCount(), 1u) << "masked でもメッシュレット経路に乗る(gate 緩和)";
+		ASSERT_NE(scene.MaskedBucketMask(), 0u) << "masked バケットが登録される";
+
+		MeshletCullViewParams view{};
+		for (float(&plane)[4] : view.frustumPlanes)
+		{
+			plane[3] = 1.0f;
+		}
+		view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+
+		// マスク PS の params 引き先(テスト材は読まないが Load は走る。ゼロ 16B で十分)。
+		const rhi::BufferHandle materialParams{ _device->CreateBuffer({ .sizeInBytes = 16,
+			.usage = rhi::BufferUsage::ShaderResource, .memory = rhi::MemoryAccess::Upload,
+			.debugName = u8"MaskedTestParams" }) };
+		std::memset(_device->GetMappedAddress(materialParams), 0, 16);
+
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
+		RenderGraph graph{ *_device, *_pool };
+		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+		ASSERT_EQ(outputs.capacity, 1u);
+		const VisBufferOutput vis{ visBuffer.AddPass(graph, 64, 64, scene, outputs, viewProj,
+			false, _device->GetSrvIndex(materialParams)) };
+
+		// VisBuffer(R32_UINT・row pitch 256B)を readback(Write 宣言でコピーパスを root 化)。
+		const rhi::BufferHandle pixelReadback{ _device->CreateBuffer({ .sizeInBytes = 64 * 256,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+			.debugName = u8"MaskedVisReadback" }) };
+		const RGBufferHandle pixelReadbackHandle{ graph.ImportBuffer(u8"MaskedVisReadback", pixelReadback,
+			rhi::BufferDesc{ .sizeInBytes = 64 * 256, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct MaskedCopyPassData
+		{
+			RGTextureSRV vis{};
+		};
+		graph.AddComputePass<MaskedCopyPassData>(u8"MaskedVisCopy",
+			[&](ComputePassBuilder& builder, MaskedCopyPassData& data)
+			{
+				data.vis = builder.Read(graph.CreateSRV(vis.visBuffer), rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(pixelReadbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[pixelReadback, texture = vis.visBuffer](
+				const RenderGraphRegistry& registry, const MaskedCopyPassData&, rhi::CommandContext& ctx)
+			{
+				ctx.CopyTextureToBuffer(pixelReadback, 0, registry.GetTexture(texture), 0, 0);
+			});
+
+		graph.Compile();
+		const rhi::SyncPoint syncPoint{ graph.Execute() };
+		_device->WaitCpu(syncPoint);
+
+		const uint8_t* rows{ static_cast<const uint8_t*>(_device->GetMappedAddress(pixelReadback)) };
+		const auto payloadAt{ [&](const uint32_t x, const uint32_t y)
+		{
+			uint32_t value{};
+			std::memcpy(&value, rows + y * 256 + x * 4, sizeof(value));
+			return value;
+		} };
+		// px40 → ndc 0.25 → pos.x=-0.25 → uv.x=0.25 < 0.5 = 描かれる。
+		EXPECT_NE(payloadAt(40, 32), 0u) << "uv.x < 0.5 側はマスクラスタが描く";
+		// px24 → ndc -0.25 → pos.x=0.25 → uv.x=0.75 >= 0.5 = discard(opaque uber も描いていない)。
+		EXPECT_EQ(payloadAt(24, 32), 0u) << "uv.x >= 0.5 側は discard される";
+		EXPECT_EQ(payloadAt(2, 2), 0u) << "背景はクリア値のまま";
+
+		meshes.ReleaseMesh(handle);
+		_device->DestroyBuffer(pixelReadback);
+		_device->DestroyBuffer(materialParams);
+	}
+
+	/**
 	* **スロット 1 以降を通す回帰網**(メッシュレットが 2 個以上あるケース)。
 	*
 	* かつてのラスタは「1 スロット = 1 DrawIndirect コマンド」でスロット番号を StartVertexLocation に焼き、
@@ -1810,6 +1918,7 @@ namespace zen::test
 			perView.cameraWorldPos = Vector3f{ 0.0f, 0.0f, -2.0f };
 			perView.prevViewProj = viewProj;
 			perView.prevInvViewProj = perView.invViewProj;
+			perView.invViewProjUnjittered = perView.invViewProj;
 			const rhi::TransientAllocation viewConstants{ _device->AllocateTransient(sizeof(PerViewConstants), 256) };
 			std::memcpy(viewConstants.cpuAddress, &perView, sizeof(PerViewConstants));
 			RenderView view{};

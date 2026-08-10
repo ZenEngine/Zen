@@ -74,9 +74,9 @@ namespace zen
 	};
 
 	/**
-	* ブレンドモード(wire は u8)。Masked は生成 PS に「opacityMask < clip で discard」が
-	* 焼き込まれている(G-Buffer / VisBuffer リゾルブの両エントリ)。ランタイムはこの値で
-	* 「マスク付きか」を知る(シャドウ等、生成 PS を使わない経路の将来対応用)。
+	* ブレンドモード(wire は u8)。Masked のマスク評価はテンプレート側(alphaTestPasses)で行う:
+	* G-Buffer/シャドウ PS は discard、VisBuffer 経路はマスクラスタ PS が discard(リゾルブは
+	* 可視性確定済みのため評価しない)。ランタイムはこの値で「マスク付きか」を知る。
 	*/
 	enum class MaterialBlendMode : uint8_t
 	{
@@ -143,5 +143,13 @@ namespace zen
 		*/
 		ZNPROPERTY(Field = 10)
 		uint32_t shadowDistanceShaderChunk{ 0xFFFFFFFFu };
+
+		/**
+		* VisBuffer マスクラスタ用 PS(VisBufferMaskPixelStage&lt;GeneratedMaterial&gt; = マスク評価+
+		* discard + payload 出力)の bulk チャンク。**Masked のときだけ**存在し、Opaque は 0xFFFFFFFF。
+		* エンジン MS(MsVisBufferRasterMasked)と対のメッシュ PSO になる(MaterialShaderCache)。
+		*/
+		ZNPROPERTY(Field = 11)
+		uint32_t visBufferMaskShaderChunk{ 0xFFFFFFFFu };
 	};
 }

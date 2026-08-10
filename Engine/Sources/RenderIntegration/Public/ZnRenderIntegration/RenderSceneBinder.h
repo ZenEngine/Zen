@@ -15,7 +15,7 @@ namespace zen
 	class Entity;
 	class EntityComponent;
 	class SkinnedMeshComponent;
-	class WorldAnimationAttachment;
+	class ISkinnedPoseSource;
 	class StaticMeshComponent;
 	class LightComponent;
 	class SkyAtmosphereComponent;
@@ -111,7 +111,7 @@ namespace zen
 			bool valid{ false };
 		};
 
-		void UpdateSkinnedFrames(uint64_t frameIndex, const WorldAnimationAttachment* animation = nullptr,
+		void UpdateSkinnedFrames(uint64_t frameIndex, const ISkinnedPoseSource* animation = nullptr,
 			const SkinnedLodView& lodView = SkinnedLodView{});
 
 		/**
@@ -176,6 +176,9 @@ namespace zen
 			uint64_t entityRaw{ 0 };                    // 所属 entity(RetryUnresolvedMeshes が SyncEntity し直す用)
 			// SkinnedMesh: 離散 LOD(選択は UpdateSkinnedFrames。SkinnedMeshLod.md)。
 			uint32_t skinnedLod{ 0 };
+			// SkinnedMesh: 前フレームにポーズ供給(BuildPalette=true)で SetPalette したか。
+			// 供給停止の遷移で identity へ明示的に戻すための状態(SetPalette は永続のため)。
+			bool skinnedPaletteDriven{ false };
 			// SkinnedMesh: LOD 切替時の SetMesh 用 slot 結線キャッシュ(Sync 時に確定・全 LOD 共有)。
 			std::vector<MeshMaterialBinding> skinnedSlotMaterials{};
 		};
