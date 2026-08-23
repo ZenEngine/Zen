@@ -225,7 +225,12 @@ namespace ZenEditor.App.Viewport
         /// <summary>追加ペイン 1 枚のモデル(sessionId 固定・HWND アタッチ状態・per-view 設定)。</summary>
         public sealed class SceneViewportPane
         {
-            internal SceneViewportPane(ulong sessionId) => SessionId = sessionId;
+            internal SceneViewportPane(ulong sessionId, int axisView, int viewMode)
+            {
+                SessionId = sessionId;
+                AxisView = axisView;
+                ViewModeValue = viewMode;
+            }
 
             public ulong SessionId { get; }
             /// <summary>埋め込み先(ペイン View が生成して登録。未登録=非表示レイアウト)。</summary>
@@ -241,10 +246,13 @@ namespace ZenEditor.App.Viewport
             public int AxisView { get; set; }
         }
 
-        /// <summary>追加ペイン(右上/左下/右下の 3 枚。sessionId=1..3 固定)。</summary>
+        /// <summary>追加ペイン(右上/左下/右下の 3 枚。sessionId=1..3 固定)。
+        /// 既定は DCC の 4 面配置(右上=Top / 左下=Front / 右下=Right)+ワイヤーフレーム。</summary>
         public IReadOnlyList<SceneViewportPane> ScenePanes { get; } = new[]
         {
-            new SceneViewportPane(1), new SceneViewportPane(2), new SceneViewportPane(3),
+            new SceneViewportPane(1, axisView: 1, viewMode: 6), // 右上=Top
+            new SceneViewportPane(2, axisView: 3, viewMode: 6), // 左下=Front
+            new SceneViewportPane(3, axisView: 6, viewMode: 6), // 右下=Right
         };
 
         /// <summary>

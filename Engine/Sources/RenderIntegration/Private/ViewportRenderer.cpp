@@ -126,6 +126,24 @@ namespace zen
 		std::memcpy(viewConstants.cpuAddress, &perView, sizeof(PerViewConstants));
 		view.SetViewConstants(viewConstants.gpuAddress);
 
+		// TAA 後のオーバーレイ(グリッド/ギズモ/アイコン等)用の unjittered 版。ジッタ入りで描くと蓄積を
+		// 受けない絵が毎フレーム ±0.5px 揺れる。ジッタ無しフレームは同一内容なので upload しない(= 同 VA)。
+		if (jitterX != 0.0f || jitterY != 0.0f)
+		{
+			PerViewConstants perViewUnjittered{ perView };
+			perViewUnjittered.viewProj = unjitteredViewProj;
+			perViewUnjittered.invViewProj = unjitteredInvViewProj;
+			const float zeroJitter[2]{ 0.0f, 0.0f };
+			std::memcpy(&perViewUnjittered.jitter, zeroJitter, sizeof(zeroJitter));
+			const rhi::TransientAllocation unjittered{ device.AllocateTransient(sizeof(PerViewConstants), 256) };
+			std::memcpy(unjittered.cpuAddress, &perViewUnjittered, sizeof(PerViewConstants));
+			view.SetViewConstantsUnjittered(unjittered.gpuAddress);
+		}
+		else
+		{
+			view.SetViewConstantsUnjittered(0);
+		}
+
 		// 今フレームの行列を保存する(次フレームの prev になる)。**unjittered** を保存すること。
 		history.prevViewProj = unjitteredViewProj;
 		history.prevInvViewProj = unjitteredInvViewProj;
@@ -137,6 +155,7 @@ namespace zen
 		// 依存させないため素の uint64 で運ぶ。
 		view.SetViewId(static_cast<uint64_t>(context.Id()));
 		view.SetFrameIndex(context.FrameCount());
+		view.SetTimeSeconds(context.TimeSeconds());
 
 		// view 単位の描画設定(ViewMode/露出)。真実は ViewportContext(永続)で、ここは毎フレームの
 		// スナップショットコピー。パイプラインは view.Settings() を読むだけ。

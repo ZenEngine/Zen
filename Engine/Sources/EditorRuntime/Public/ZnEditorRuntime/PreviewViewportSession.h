@@ -97,6 +97,9 @@ namespace zen
 		/** 内包コリジョン(凸包/トライメッシュ)のワイヤ表示(preview.collision)。 */
 		void SetCollisionVisible(bool visible);
 
+		/** スキンメッシュの離散 LOD 強制(preview.lod): -1 = 自動(画面被覆率) 0.. = 固定。 */
+		void SetSkinnedLod(int32_t lod);
+
 		/**
 		* コリジョン表示オーバーライド(エディタの Generate/Clear 直後=未保存データの即時表示)。
 		* 保存→再 cook のリロード(RefreshMesh)で破棄され cooked 表示へ戻る。空 = コリジョン無し表示。

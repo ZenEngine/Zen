@@ -173,3 +173,34 @@ public HzbProbeSetup ComputeHzbProbeOrtho(float4x4 lightViewProj, float3 centerW
     FinishHzbProbeSetup(s, ndcMin, ndcMax, hzbWidth, hzbHeight, hzbMipCount, occlusionMinHzbTexels);
     return s;
 }
+
+// **正射影メインビュー(reverse-Z)版**の HZB プローブ(エディタの Top/Front 等)。透視版に正射影行列を
+// 渡すと w=1 のため `nearestDepth = z / (1 - radius)` が破綻する(radius>=1 で reason 2、それ未満でも
+// 深度が過大 = 判定が常に偽)ので専用に分ける。判定の向きは透視版と同じ(Min 縮小 HZB・nearest < farthest)。
+// - nearestDepth = AABB 8 隅の最大 z(reverse-Z: 大きい = 近い)。z は線形なので隅で極値を取り保守側。
+//   1 超(near より手前)は 1 へクランプ = 何より近い = 隠れない。
+public HzbProbeSetup ComputeHzbProbeOrthoReverseZ(float4x4 prevViewProj, float3 centerWorld, float radiusWorld,
+    uint occlusionEnabled, uint hzbWidth, uint hzbHeight, uint hzbMipCount, uint occlusionMinHzbTexels)
+{
+    HzbProbeSetup s = MakeEmptyHzbProbeSetup();
+
+    if (occlusionEnabled == 0) { s.reason = 1; return s; }
+
+    float2 ndcMin = float2(1e30, 1e30);
+    float2 ndcMax = float2(-1e30, -1e30);
+    float maxZ = -1e30;
+    [unroll]
+    for (int i = 0; i < 8; ++i)
+    {
+        const float3 corner = centerWorld + radiusWorld * float3(
+            (i & 1) != 0 ? 1.0 : -1.0, (i & 2) != 0 ? 1.0 : -1.0, (i & 4) != 0 ? 1.0 : -1.0);
+        const float4 clip = mul(prevViewProj, float4(corner, 1.0));
+        ndcMin = min(ndcMin, clip.xy);
+        ndcMax = max(ndcMax, clip.xy);
+        maxZ = max(maxZ, clip.z);
+    }
+    s.nearestDepth = min(maxZ, 1.0);
+
+    FinishHzbProbeSetup(s, ndcMin, ndcMax, hzbWidth, hzbHeight, hzbMipCount, occlusionMinHzbTexels);
+    return s;
+}

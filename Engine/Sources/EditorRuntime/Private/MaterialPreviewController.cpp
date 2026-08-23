@@ -64,6 +64,11 @@ namespace zen
 					vertex.normal[2] = nz;
 					vertex.uv[0] = u;
 					vertex.uv[1] = v;
+					// 解析接線 = ∂P/∂u 方向。bitangent = cross(N,T) が ∂P/∂v と一致するので handedness +1。
+					vertex.tangent[0] = -std::sin(phi);
+					vertex.tangent[1] = 0.0f;
+					vertex.tangent[2] = std::cos(phi);
+					vertex.tangent[3] = 1.0f;
 					mesh.vertices.push_back(vertex);
 				}
 			}

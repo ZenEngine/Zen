@@ -819,18 +819,22 @@ namespace zen
 
 			// 境界: swept(前∪現ポーズ)を優先。ポーズ未評価は cook の量子化 AABB(常に保守的)。
 			// LOD 選択にも使うため palette より先に確定する。joint 集合は LOD0(全 LOD で安定)。
-			Vector3f center{};
-			float radius{ 0.0f };
+			Vector3f cookCenter{};
+			float cookRadius{ 0.0f };
+			{
+				const Vector3f boundsMin{ source.QuantBoundsMin() };
+				const Vector3f boundsMax{ source.QuantBoundsMax() };
+				cookCenter = (boundsMin + boundsMax) * 0.5f;
+				cookRadius = ((boundsMax - boundsMin) * 0.5f).Length();
+			}
+			Vector3f center{ cookCenter };
+			float radius{ cookRadius };
 			const bool haveSwept{ animation != nullptr && animation->BuildSweptBounds(
 				binding.entityRaw, source.SkinJointPathHashes(), source.JointBounds(), center, radius) };
 			if (!haveSwept)
 			{
-				const Vector3f boundsMin{ source.QuantBoundsMin() };
-				const Vector3f boundsMax{ source.QuantBoundsMax() };
-				center = (boundsMin + boundsMax) * 0.5f;
-				const Vector3f extent{ (boundsMax - boundsMin) * 0.5f };
-				radius = std::sqrt(extent.GetX() * extent.GetX()
-					+ extent.GetY() * extent.GetY() + extent.GetZ() * extent.GetZ());
+				center = cookCenter;
+				radius = cookRadius;
 			}
 
 			// 離散 LOD の選択(SkinnedMeshLod.md): 画面被覆率 = 半径 / (距離 × tan(fovY/2))。
@@ -842,6 +846,11 @@ namespace zen
 				if (const int32_t force{ GCVarSkinnedForceLod.Get() }; force >= 0)
 				{
 					desiredLod = (std::min)(static_cast<uint32_t>(force), lodCount - 1);
+				}
+				else if (lodView.forceLod >= 0)
+				{
+					// 視点別の強制(プレビュー窓の preview.lod 等)。グローバルデバッグ CVar の次点。
+					desiredLod = (std::min)(static_cast<uint32_t>(lodView.forceLod), lodCount - 1);
 				}
 				else if (lodView.valid)
 				{
@@ -894,6 +903,15 @@ namespace zen
 						Span<const SkinningPaletteRecord>{ palette.data(), palette.size() });
 					binding.skinnedPaletteDriven = false;
 				}
+
+				// dst 量子化窓をポーズ境界へ追従(cook AABB は自 FBX のクリップしか sweep していない —
+				// 別 FBX のクリップ/root 移動で外へ出ると clamp=メッシュが境界面に張り付いて潰れる)。
+				// ただし **palette が駆動されているときだけ**: BuildSweptBounds(LOD0 の joint 集合)が境界を返しても
+				// BuildPalette(現 LOD の joint 集合)が拒否 = identity(bind pose 頂点)なら、ポーズ窓は
+				// bind 位置を包まないので cook AABB(bind+自クリップ sweep 済み)へ戻す。
+				const bool poseWindow{ haveSwept && driven };
+				_skinningFeature.SetFrameBounds(binding.skinning,
+					poseWindow ? center : cookCenter, poseWindow ? radius : cookRadius);
 			}
 
 			const SkinningFeature::FrameState state{ _skinningFeature.GetFrameState(binding.skinning) };

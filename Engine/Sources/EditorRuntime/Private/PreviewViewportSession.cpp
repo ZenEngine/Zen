@@ -140,6 +140,7 @@ namespace zen
 		InputAdapter adapter{};
 		bool environmentEnabled{ true };
 		bool collisionVisible{ false }; // 内包コリジョンのワイヤ表示(preview.collision)
+		int32_t skinnedLod{ -1 };       // スキンメッシュ LOD 強制(preview.lod。-1=自動)
 		// cooked TextureCube 環境(ファイル直読みより優先)。pending はロード完了までポーリング。
 		Guid pendingEnvironmentCube{};
 		uint32_t environmentCubeSrv{ rhi::InvalidBindlessIndex };
@@ -416,6 +417,14 @@ namespace zen
 		}
 	}
 
+	void PreviewViewportSession::SetSkinnedLod(const int32_t lod)
+	{
+		if (_state != nullptr)
+		{
+			_state->skinnedLod = lod;
+		}
+	}
+
 	void PreviewViewportSession::SetCollisionOverride(std::vector<float> pointsXyz,
 		std::vector<uint32_t> hullPointCounts, std::vector<uint32_t> indices,
 		std::vector<uint32_t> hullIndexCounts)
@@ -483,6 +492,9 @@ namespace zen
 		_state->meshController->Update(_state->client.get());
 		_state->prefabController->Update(_state->client.get());
 		_state->materialController->Update(_state->client.get());
+		// ポーズ供給の宛先はボーン描画より前に確定する(anim コントローラの Update が
+		// 「メッシュ実体があるクリップはボーンを描かない」判定に使う)。
+		_state->animController->SetDrivenEntity(_state->meshController->ShownEntity());
 		_state->animController->Update(_state->client.get(), deltaSeconds);
 		if (_state->collisionVisible)
 		{
@@ -540,9 +552,20 @@ namespace zen
 		// コントローラ更新(ポーズ確定)より後・描画発行より前。
 		if (const ViewportContext* skinContext{ _viewports.get(_state->viewportId) })
 		{
-			_state->animController->SetDrivenEntity(_state->meshController->ShownEntity());
+			// LOD 選択の視点はプレビューカメラ(自動=画面被覆率がゲームと同じ挙動になる)。
+			// 強制は preview.lod(窓ごと)が最優先の視点別指定、r.SkinnedMesh.ForceLod は
+			// グローバルデバッグとして binder 側でさらに上書きする。
+			RenderSceneBinder::SkinnedLodView lodView{};
+			if (_state->client != nullptr)
+			{
+				const CameraState& camera{ _state->client->Camera() };
+				lodView.position = camera.position;
+				lodView.tanHalfFovY = std::tan(camera.fovYRadians * 0.5f);
+				lodView.valid = true;
+			}
+			lodView.forceLod = _state->skinnedLod;
 			_state->scene->RenderAttachment().Binding().UpdateSkinnedFrames(
-				skinContext->FrameCount(), _state->animController.get());
+				skinContext->FrameCount(), _state->animController.get(), lodView);
 		}
 
 		uint32_t previewWidth{ 0 };

@@ -231,6 +231,28 @@ namespace zen
 			}
 		};
 
+		zen::ConsoleCommand g_cmdPreviewLod{
+			u8"preview.lod",
+			u8"プレビュー中スキンメッシュの離散 LOD 強制: -1=自動(画面被覆率) 0..=固定。"
+			u8" preview.lod <lod> | preview.lod <sessionHex> <lod>(エディタ)",
+			[](Span<const StringView> args)
+			{
+				uint64_t sessionId{ 0 };
+				int32_t lod{ -1 };
+				const bool ok{ args.size() == 1 ? ParseI32(args[0], lod)
+					: (args.size() >= 2 && ParseHexU64(args[0], sessionId) && ParseI32(args[1], lod)) };
+				if (!ok)
+				{
+					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.lod] 引数不正。 preview.lod [<sessionHex>] <lod|-1>");
+					return;
+				}
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					g_activePreviewSubsystem->RequestSkinnedLod(sessionId, lod);
+				}
+			}
+		};
+
 		zen::ConsoleCommand g_cmdPreviewEnv{
 			u8"preview.env",
 			u8"プレビューの HDR 環境表示(既定 = 同梱 DefaultEnvironment.cooked.znasset): 0=Off(手続きスカイ) 1=On。"
@@ -397,6 +419,11 @@ namespace zen
 	void PreviewSessionSubsystem::RequestCollisionVisible(const uint64_t sessionId, const bool visible)
 	{
 		_ops.push_back(PendingOp{ .kind = OpKind::CollisionVisible, .sessionId = sessionId, .value = visible ? 1 : 0 });
+	}
+
+	void PreviewSessionSubsystem::RequestSkinnedLod(const uint64_t sessionId, const int32_t lod)
+	{
+		_ops.push_back(PendingOp{ .kind = OpKind::SkinnedLod, .sessionId = sessionId, .value = lod });
 	}
 
 	void PreviewSessionSubsystem::RequestCollisionOverride(const uint64_t sessionId,
@@ -671,6 +698,14 @@ namespace zen
 				if (PreviewViewportSession* session{ Find(op.sessionId) })
 				{
 					session->SetCollisionVisible(op.value != 0);
+				}
+				break;
+			}
+			case OpKind::SkinnedLod:
+			{
+				if (PreviewViewportSession* session{ Find(op.sessionId) })
+				{
+					session->SetSkinnedLod(op.value);
 				}
 				break;
 			}

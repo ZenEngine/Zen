@@ -33,7 +33,9 @@ namespace zen
 	//==================================================================
 
 	inline constexpr uint32_t kImportedMeshGeometryMagic{ 0x49474D5Au };  // 'ZMGI'(LE で "ZMGI")
-	inline constexpr uint16_t kImportedMeshGeometryVersion{ 1 };
+	// v2: StaticMeshVertex 32B → 48B(MikkTSpace tangent float4 追加)。v1 は stride 検証でも弾かれる
+	// (fail-loud → 元 FBX から再 import。レイアウト変更の規約どおり)。
+	inline constexpr uint16_t kImportedMeshGeometryVersion{ 2 };
 
 	enum class ImportedMeshKind : uint16_t
 	{

@@ -62,9 +62,10 @@ namespace zen
 
 	namespace
 	{
-		[[nodiscard]] constexpr size_t ListIndex(DrawListTag tag) noexcept
+		[[nodiscard]] size_t ListIndex(DrawListTag tag) noexcept
 		{
-			return static_cast<size_t>(tag);
+			ZEN_EXPECTS(tag.IsValid());
+			return tag.Index();
 		}
 	}
 

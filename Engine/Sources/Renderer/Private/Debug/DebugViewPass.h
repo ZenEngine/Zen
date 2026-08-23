@@ -42,6 +42,7 @@ namespace zen
 		RGTextureHandle depth{};         // 深度(reverse-Z)
 		RGTextureHandle ssao{};          // SSAO AO term(R8_Uint)
 		RGTextureHandle sceneColorHdr{}; // HDR シーンカラー
+		RGBufferHandle autoExposureState{}; // 自動露出状態バッファ(SceneColorHdr / AmbientSh の表示露出。無効 = マニュアル露出)
 		RGTextureHandle hzb{};           // 深度ピラミッド(Hzb モード。無効 = 未生成)
 		uint32_t hzbMip{ 0 };            // Hzb モードで表示する mip レベル
 		RGTextureHandle visBuffer{};     // VisBuffer(R32_UINT。Meshlet モード。無効 = r.VisBuffer 0 か VisBuffer 経路に入らなかった)

@@ -120,12 +120,19 @@
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="4"
                                 VerticalAlignment="Center">
+                        <!-- 記号グリフはフォールバックフォントのメトリクスが大きく、既定 Padding +
+                             固定幅では見切れる — Padding 0 + 中央寄せ + FontSize 明示で収める。 -->
                         <Button Content="{Binding PlayButtonText}" Command="{Binding TogglePlayCommand}"
-                                Width="34" HorizontalContentAlignment="Center" />
-                        <Button Content="⏮" Command="{Binding StepBackCommand}" Width="30"
-                                HorizontalContentAlignment="Center" ToolTip.Tip="1 フレーム戻る" />
-                        <Button Content="⏭" Command="{Binding StepForwardCommand}" Width="30"
-                                HorizontalContentAlignment="Center" ToolTip.Tip="1 フレーム進む" />
+                                Width="34" Height="26" Padding="0" FontSize="13"
+                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
+                        <Button Content="⏮" Command="{Binding StepBackCommand}"
+                                Width="34" Height="26" Padding="0" FontSize="13"
+                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                ToolTip.Tip="1 フレーム戻る" />
+                        <Button Content="⏭" Command="{Binding StepForwardCommand}"
+                                Width="34" Height="26" Padding="0" FontSize="13"
+                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                ToolTip.Tip="1 フレーム進む" />
                         <ToggleButton Content="Loop" IsChecked="{Binding IsLooping}" />
                         <ComboBox ItemsSource="{Binding PlaybackRates}"
                                   SelectedItem="{Binding PlaybackRate}" MinWidth="70"
@@ -134,15 +141,13 @@
                     <TextBlock DockPanel.Dock="Right" Text="{Binding TimeText}"
                                VerticalAlignment="Center" Margin="10,0,0,0" Opacity="0.8"
                                FontFamily="Consolas,Menlo,monospace" FontSize="11" />
-                    <Grid Margin="8,0">
-                        <views:AnimTimelineTicks x:Name="MarkerTicks" Height="6"
-                                                 VerticalAlignment="Bottom" Margin="0,0,0,1"
-                                                 IsHitTestVisible="False" />
-                        <Slider x:Name="TimeSlider" Minimum="0"
-                                Maximum="{Binding Duration}"
-                                Value="{Binding CurrentTime, Mode=OneWay}"
-                                VerticalAlignment="Center" />
-                    </Grid>
+                    <!-- タイムライン: フレーム定規(目盛+番号)+再生ヘッド+ClipMarker tick。
+                         スクラブはフレームスナップ(Scrubbed → VM.Seek)。 -->
+                    <views:AnimTimelineControl x:Name="Timeline" Margin="8,0" Height="34"
+                                               VerticalAlignment="Center"
+                                               Duration="{Binding Duration}"
+                                               FrameRate="{Binding FrameRate}"
+                                               CurrentTime="{Binding CurrentTime}" />
                 </DockPanel>
             </Border>
             <Panel Background="#15181A">

@@ -1,3 +1,5 @@
+﻿using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using Avalonia;
 using Avalonia.Media;
@@ -30,8 +32,10 @@ namespace ZenEditor.MaterialEditor.ViewModels
 
             // ノード設定(出力ノードの BlendMode 等)でピンの使用可否が変わる。モデルが単一の真実なので
             // 詳細パネル/Undo どちら経由の変更でもここで表示へ追従する(VM とモデルは同寿命 = 購読解除不要)。
+            // 動的ピンのノード(Custom の InputsSpec 等)はピン集合そのものが変わるため、先に再同期する。
             model.PropertyChanged += (_, _) =>
             {
+                SyncConnectors();
                 foreach (ConnectorViewModel connector in Input)
                 {
                     connector.RefreshUsability();
@@ -39,20 +43,63 @@ namespace ZenEditor.MaterialEditor.ViewModels
             };
         }
 
+        /// <summary>
+        /// ピン集合が変わった(コネクタ VM を作り直した)とき。グラフ VM が孤児接続の除去・
+        /// 既定値編集コールバックの張り直し・再コンパイルを行う。
+        /// </summary>
+        public event Action<MaterialNodeViewModel>? ConnectorsChanged;
+
+        /// <summary>コネクタ VM をモデルのピン集合へ追従させる(in-place 更新は表示だけ引き直す)。</summary>
+        private void SyncConnectors()
+        {
+            bool changed = SyncList(Input, Model.Inputs);
+            changed |= SyncList(Output, Model.Outputs);
+            if (changed)
+            {
+                ConnectorsChanged?.Invoke(this);
+            }
+        }
+
+        private bool SyncList(ObservableCollection<ConnectorViewModel> connectors, IReadOnlyList<NodePin> pins)
+        {
+            bool same = connectors.Count == pins.Count;
+            if (same)
+            {
+                for (int i = 0; i < pins.Count; i++)
+                {
+                    if (!ReferenceEquals(connectors[i].Pin, pins[i]))
+                    {
+                        same = false;
+                        break;
+                    }
+                }
+            }
+            if (same)
+            {
+                // ピン集合は同一(in-place のリネーム/型変更はあり得る)→ 表示だけ引き直す。
+                foreach (ConnectorViewModel connector in connectors)
+                {
+                    connector.RefreshFromPin();
+                }
+                return false;
+            }
+            connectors.Clear();
+            foreach (NodePin pin in pins)
+            {
+                var connector = new ConnectorViewModel(this, pin);
+                connector.RefreshUsability();
+                connectors.Add(connector);
+            }
+            return true;
+        }
+
         public MaterialNode Model { get; }
 
-        // 最終出力=茶系 / 演算ノード=緑系 / それ以外=テーマ既定のヘッダ色(#3A4148)。
-        private static readonly IBrush OutputHeaderBrush = new SolidColorBrush(Color.Parse("#FF7A4A2A"));
-        private static readonly IBrush MathHeaderBrush = new SolidColorBrush(Color.Parse("#FF2E6E3A"));
-        private static readonly IBrush DefaultHeaderBrush = new SolidColorBrush(Color.Parse("#FF3A4148"));
+        /// <summary>ノード種別(ヘッダ色の単位。モデル型から決まる)。</summary>
+        public NodeCategory Category => NodeCategoryColors.Of(Model);
 
-        /// <summary>ノード上部(ヘッダ)の色。最終出力=茶, 演算ノード=緑で見分けやすくする。</summary>
-        public virtual IBrush HeaderBrush => Model switch
-        {
-            MaterialOutputNode => OutputHeaderBrush,
-            IMathNode => MathHeaderBrush,
-            _ => DefaultHeaderBrush,
-        };
+        /// <summary>ノード上部(ヘッダ)の色。種別ごとに色分けして一目で見分けられるようにする(<see cref="NodeCategoryColors"/>)。</summary>
+        public virtual IBrush HeaderBrush => NodeCategoryColors.HeaderBrush(Model);
 
         [ObservableProperty]
         public partial string Title { get; set; }

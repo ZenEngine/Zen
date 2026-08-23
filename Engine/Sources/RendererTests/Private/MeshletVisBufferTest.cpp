@@ -3064,6 +3064,12 @@ namespace zen::test
 			EXPECT_NEAR(gpuSplit, cpu.splits[cascade], std::fmax(2e-3f, cpu.splits[cascade] * 0.01f))
 				<< "cascade " << cascade << " split";
 			EXPECT_NEAR(gpuLodScale * gpuTexel, 1.0f, 1e-3f) << "lodScale = 1/texel";
+			// +76 = スライス near(cascade 0 = rangeNear、以降は前段の far)。ディザ帯域の基準。
+			float gpuSplitNear{};
+			std::memcpy(&gpuSplitNear, block + 76, 4);
+			const float cpuSplitNear{ cascade == 0 ? cpu.rangeNear : cpu.splits[cascade - 1] };
+			EXPECT_NEAR(gpuSplitNear, cpuSplitNear, std::fmax(2e-3f, cpuSplitNear * 0.01f))
+				<< "cascade " << cascade << " splitNear";
 
 			// 平面: near(index 4)は常時通過(パンケーキング契約)、far(index 5)の法線 = -lightForward。
 			float planes[6][4];

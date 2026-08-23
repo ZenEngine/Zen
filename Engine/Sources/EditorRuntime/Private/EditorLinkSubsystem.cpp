@@ -8,6 +8,7 @@
 #include <ZnCore/Containers/BoundedSpscQueue.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Misc/CommandLine.h>
 #include <ZnCore/Strings/String.h>
 #include <ZnNet/TcpStream.h>
 #include <ZnRhi/GpuCapture.h>
@@ -454,7 +455,12 @@ namespace zen
 	void EditorLinkSubsystem::Initialize([[maybe_unused]] EditorSubsystemCollection& collection)
 	{
 		_impl = std::make_unique<EditorLinkImpl>();
-		(void)_impl->Start(kEditorLinkPort); // 失敗してもランタイムは継続(ベストエフォート)
+		// --noeditorlink: エディタ起動中でも接続しない(スタンドアロン検証用。接続すると
+		// シーン同期/設定が流れ込み、独立した再現・計測にならないため明示的に切れる口を用意)。
+		if (!CommandLine::Get().HasOption(u8"noeditorlink"))
+		{
+			(void)_impl->Start(kEditorLinkPort); // 失敗してもランタイムは継続(ベストエフォート)
+		}
 
 		// 以降のログをエディタへ転送する(Output Log にランタイムのログが出る)。ファイル出力
 		// (FileLogSink = external sink)とは別スロット(structured sink)なので併存する。

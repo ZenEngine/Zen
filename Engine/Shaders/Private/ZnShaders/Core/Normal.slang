@@ -15,6 +15,16 @@ public float2 OctEncode(float3 n)
     return e * 0.5 + 0.5;
 }
 
+// ノーマルマップのサンプル値([0,1] 符号化)→ タンジェント空間の単位法線。
+// **z は必ず xy から再構成する**: 法線テクスチャの cook 既定は BC5(RG 2ch)で B チャンネルは
+// 存在しない(読むと 0 → z=-1 = 面の内側向きに破綻する)。全消費経路がこの関数を通ること
+// (独自に xyz*2-1 で展開しない)。
+public float3 UnpackNormalMap(float2 encodedXY)
+{
+    const float2 nxy = encodedXY * 2.0 - 1.0;
+    return float3(nxy, sqrt(saturate(1.0 - dot(nxy, nxy))));
+}
+
 // OctEncode の逆。2 成分の octahedral 符号 → 正規化した単位法線。
 public float3 OctDecode(float2 f)
 {

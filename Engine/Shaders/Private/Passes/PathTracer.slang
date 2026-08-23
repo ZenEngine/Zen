@@ -146,8 +146,10 @@ uint LoadTriangleIndex(ByteAddressBuffer indices, uint offsetBytes, uint indexIs
 // ヒット点のサーフェス属性を取得する。materialFlags bit0=1 なら共有マテリアルバッファの
 // DefaultMaterialParams(GpuMaterial 32B: baseColor+roughness+metallic+albedoTex)を読み、
 // 0(生成マテリアル等)はテーブルのアルベド近似 + 既定の粗さへフォールバックする。
+// objectToWorld = 方向(共変。ターミネータ補正の持ち上げベクトル)用 /
+// worldToObject = 法線(反変。row-vector 積 = 逆転置で非一様スケールでも正しい)用。
 PtSurface FetchSurface(uint entryIndex, uint primitiveIndex, float2 bary,
-    float3 rayOrigin, float3 rayDir, float hitT, float3x3 objectToWorld)
+    float3 rayOrigin, float3 rayDir, float hitT, float3x3 objectToWorld, float3x3 worldToObject)
 {
     DescriptorHandle<ByteAddressBuffer> tableHandle = (DescriptorHandle<ByteAddressBuffer>)gPathTracer.shadeTableIndex;
     ByteAddressBuffer table = tableHandle;
@@ -183,8 +185,9 @@ PtSurface FetchSurface(uint entryIndex, uint primitiveIndex, float2 bary,
     PtSurface s;
     s.position = rayOrigin + rayDir * hitT;
 
-    // 幾何法線 = 三角形平面(等方スケール前提の回転変換)。両面扱い: レイの入射側へ反転する。
-    const float3 ngRaw = normalize(mul(objectToWorld, cross(p1 - p0, p2 - p0)));
+    // 幾何法線 = 三角形平面。法線は反変 = WorldToObject の row-vector 積(逆転置。非一様スケール
+    // でも歪まない)。両面扱い: レイの入射側へ反転する。
+    const float3 ngRaw = normalize(mul(cross(p1 - p0, p2 - p0), worldToObject));
     const float sideFlip = (dot(ngRaw, rayDir) > 0.0) ? -1.0 : 1.0; // 裏面ヒットなら基準を反転
     const float3 ng = ngRaw * sideFlip;
     s.geoNormal = ng;
@@ -192,7 +195,7 @@ PtSurface FetchSurface(uint entryIndex, uint primitiveIndex, float2 bary,
     // シェーディング法線 = 頂点法線の重心補間(ラスタの G-Buffer と同じスムーズシェーディング。
     // 幾何法線だと低ポリ曲面(カーテン等)が面ごとのフラット陰影=カクカクになる)。
     // 幾何法線と同じ側へ揃える(両面ジオメトリで裏を向いた頂点法線の対策)。
-    float3 ns = normalize(mul(objectToWorld, n0 * w + n1 * bary.x + n2 * bary.y));
+    float3 ns = normalize(mul(n0 * w + n1 * bary.x + n2 * bary.y, worldToObject));
     ns = (dot(ns, ng) < 0.0) ? -ns : ns;
     s.normal = ns;
 
@@ -526,7 +529,8 @@ void CsPathTracer(uint3 dispatchThreadId : SV_DispatchThreadID)
         const uint entryIndex = query.CommittedInstanceID() + query.CommittedGeometryIndex();
         const PtSurface surface = FetchSurface(entryIndex, query.CommittedPrimitiveIndex(),
             query.CommittedTriangleBarycentrics(), rayOrigin, rayDir, query.CommittedRayT(),
-            (float3x3)query.CommittedObjectToWorld3x4());
+            (float3x3)query.CommittedObjectToWorld3x4(),
+            (float3x3)query.CommittedWorldToObject3x4());
         const float3 v = -rayDir;
         const BsdfContext bsdf = MakeBsdfContext(surface);
 

@@ -1,4 +1,4 @@
-using System.Linq;
+﻿using System.Linq;
 using Xunit;
 using ZenEditor.Extensibility;
 using ZenEditor.MaterialEditor.Integration;
@@ -30,7 +30,7 @@ namespace ZenEditor.Tests
         private static MaterialGraphViewModel NewVm() =>
             new(new MaterialGraph(), validator: null)
             {
-                AssetEditor = new ZenEditor.DetailPanel.AssetReferencePropertyEditor(null, null, null, null),
+                AssetEditor = new ZenEditor.DetailPanel.AssetReferencePropertyEditor(null, null, null, null, null, null),
             };
 
         [Fact]

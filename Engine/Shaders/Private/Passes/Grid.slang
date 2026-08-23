@@ -119,9 +119,14 @@ float4 PsGrid(FullscreenVsOut input) : SV_Target0
         discard; // カメラ背後
     }
     const float hitDepth = hitClip.z / hitClip.w;
-    if (hitDepth < sceneDepth)
+    // 同一平面ジオメトリ(Y=0 に敷かれた路面等)との z ファイト対策: グリッドは解析投影・シーンは
+    // ラスタライザと深度の計算経路が違い、厳密比較だと丸め差+TAA ジッタで勝敗が画素ごとに明滅する
+    // (路面上に暗い格子線の破線が走る「長方形ノイズ」)。相対イプシロン+深度勾配(グレージング面
+    // ほど大きい)ぶんだけ「明確に手前」のときしか描かない=引き分けはジオメトリの勝ち。
+    const float depthBias = sceneDepth * 1e-4 + 2.0 * abs(fwidth(sceneDepth));
+    if (hitDepth < sceneDepth + depthBias)
     {
-        discard; // ジオメトリの方が手前 = グリッドは隠れる
+        discard; // ジオメトリの方が手前(または同一平面)= グリッドは隠れる
     }
 
     // ---- 適応レベル(ズームアウト対応)。 ----

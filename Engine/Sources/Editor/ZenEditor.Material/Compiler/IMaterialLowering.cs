@@ -46,5 +46,9 @@ namespace ZenEditor.Material.Compiler
         /// <summary>from を to へブロードキャスト可能か(同型 or スカラ → ベクタ)。</summary>
         public static bool CanBroadcast(MaterialValueType from, MaterialValueType to) =>
             from == to || from == MaterialValueType.Float1;
+
+        /// <summary>式を結果型 <paramref name="to"/> へ揃える(同型ならそのまま、違えば ConvertExpr で包む)。</summary>
+        public static MaterialExpr Broadcast(MaterialExpr expr, MaterialValueType to) =>
+            expr.Type == to ? expr : new ConvertExpr(expr, to);
     }
 }

@@ -53,6 +53,10 @@ namespace zen
 		void SetFrameCount(uint64_t frameCount) { _frameCount = frameCount; }
 		[[nodiscard]] uint64_t FrameCount() const { return _frameCount; }
 
+		/** Engine の経過時間 秒(EngineLoop::Tick が FrameCount と同時に書き込む)。マテリアルの Time ノード用。 */
+		void SetTimeSeconds(float timeSeconds) { _timeSeconds = timeSeconds; }
+		[[nodiscard]] float TimeSeconds() const { return _timeSeconds; }
+
 		/** 前フレーム視点行列(RenderViewport が fill 後に更新する)。カメラカット時は valid=false に戻すこと。 */
 		[[nodiscard]] ViewHistory& History() { return _history; }
 		[[nodiscard]] const ViewHistory& History() const { return _history; }
@@ -71,6 +75,7 @@ namespace zen
 		const CameraState* _camera{ nullptr };
 		RenderScene* _scene{ nullptr };
 		uint64_t _frameCount{ 0 };
+		float _timeSeconds{ 0.0f };
 		ViewHistory _history{};
 		RenderViewSettings _settings{};
 	};

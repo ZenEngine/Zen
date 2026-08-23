@@ -21,6 +21,7 @@ module "ZnShaders.Shading.VisBufferResolve";
 import ZnShaders.Scene.ZenMaterial;
 import ZnShaders.Core.Normal;
 import ZnShaders.Scene.MeshVertex; // 頂点フォーマットの単一デコード(全経路共有)
+import ZnShaders.Scene.MeshletGpuScene; // kMeshletInstanceFlag*(鏡映フラグ)
 // 透視補正バリセントリック(near またぎ耐性・CPU 単体テスト済み)は別モジュールへ分離。
 import ZnShaders.Shading.VisBufferBarycentric;
 __exported import ZnShaders.Shading.MaterialInterpolants;
@@ -42,6 +43,8 @@ cbuffer VisBufferResolveConstants : register(b2)
     // 分類 CS が UAV で書き、タイルクアッド VS が SRV で読んで不要タイルを NaN で殺す。PS は読まない
     // (画素単位の担当判定は FetchResolveSlotRecord の早期棄却が担う)= cook 済み PS 互換。
     uint gTileMaskIndex;
+    float gResolveTime;          // 経過時間 秒(SurfaceContext.time)
+    float3 _pad0;                // 16B 整列
 };
 
 public struct VisBufferResolveVsOut
@@ -138,6 +141,9 @@ struct ResolvedTriangle
     float3 normalWS[3];
     float2 uv[3];
     float4 clip[3];
+    // MikkTSpace 接線(ワールド)。w = handedness(三角形内で一定 = 溶接が handedness 込みで分割する)。
+    // w == 0 = 接線なし(スキンド/UV 無し)。
+    float4 tangentWS[3];
 };
 
 /**
@@ -189,6 +195,16 @@ ResolvedTriangle FetchTriangle(uint payload)
 
     ResolvedTriangle result;
     ByteAddressBuffer vertices = (DescriptorHandle<ByteAddressBuffer>)misc0.x;
+    // 法線変換用の余因子行列(= det·M^-T の 3x3。normalize で det の大きさは消える)。
+    // 位置と同じ 3x3 を法線に使うと非一様スケールで法線が歪む(法線は反変)。列のクロス積 3 本で
+    // 逆行列なしに作れ、せん断を含む合成変換でも正しい。
+    const float3 adjugate0 = cross(column1.xyz, column2.xyz);
+    const float3 adjugate1 = cross(column2.xyz, column0.xyz);
+    const float3 adjugate2 = cross(column0.xyz, column1.xyz);
+    // 鏡映(det<0)インスタンスは bitangent 復元(w·cross(N,T))の向きが行列式の符号ぶん反転する。
+    // handedness へ det 符号を掛けて補正する(ラスタ側の巻き順反転 i1↔i2 と対)。
+    const float handednessSign =
+        ((misc0.w & kMeshletInstanceFlagMirrored) != 0) ? -1.0 : 1.0;
     [unroll]
     for (uint corner = 0; corner < 3; ++corner)
     {
@@ -200,8 +216,13 @@ ResolvedTriangle FetchTriangle(uint payload)
         result.uv[corner] = vertex.uv;
         result.positionWS[corner] = column0.xyz * positionLocal.x + column1.xyz * positionLocal.y
             + column2.xyz * positionLocal.z + column3.xyz;
-        result.normalWS[corner] = column0.xyz * normalLocal.x + column1.xyz * normalLocal.y
-            + column2.xyz * normalLocal.z;
+        // 法線は反変 = 余因子行列(det·M^-T)で変換する(正規化はバリセントリック補間後)。
+        result.normalWS[corner] = adjugate0 * normalLocal.x + adjugate1 * normalLocal.y
+            + adjugate2 * normalLocal.z;
+        // 接線は共変 = 位置と同じ 3x3。w(handedness)は鏡映補正の符号だけ掛ける。
+        result.tangentWS[corner] = float4(
+            column0.xyz * vertex.tangent.x + column1.xyz * vertex.tangent.y + column2.xyz * vertex.tangent.z,
+            vertex.tangent.w * handednessSign);
         result.clip[corner] = mul(gResolveViewProj, float4(result.positionWS[corner], 1.0));
     }
     return result;
@@ -259,6 +280,13 @@ public GBufferOut VisBufferResolvePixelStage<M : IMaterial>(VisBufferResolveVsOu
         + triangle.positionWS[2] * baryDx.z;
     ctx.positionDdyWS = triangle.positionWS[0] * baryDy.x + triangle.positionWS[1] * baryDy.y
         + triangle.positionWS[2] * baryDy.z;
+    ctx.time = gResolveTime;
+    // 接線 xyz はバリセントリック補間(直交化は PerturbNormalFromMap 側)。w(handedness)は三角形内で
+    // 一定なので corner 0 の値を使う(補間すると w==0 契約が量子化誤差で壊れるため補間しない)。
+    ctx.tangentWS = float4(
+        triangle.tangentWS[0].xyz * bary.x + triangle.tangentWS[1].xyz * bary.y
+            + triangle.tangentWS[2].xyz * bary.z,
+        triangle.tangentWS[0].w);
 
     ByteAddressBuffer paramsBuffer = (DescriptorHandle<ByteAddressBuffer>)gMaterialBufferSrv;
     M.ParameterType params = paramsBuffer.Load<M.ParameterType>(slotRecord.x);

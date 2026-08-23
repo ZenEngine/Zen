@@ -1,7 +1,7 @@
 // ワイヤフレーム表示(ViewMode::Wireframe)。全ジオメトリを raster.wireframe の PSO で
 // 専用 LDR ターゲットへ置き換え描画する(ライティング/ポストは走らない)。
-// 頂点フェッチは SelectionMask と同じ bindless raw SRV(32B ストライド)。深度は自前 D32
-// (reverse-Z Greater)= 隠線は奥の面の線に隠される(UE の Lit 系ワイヤと同じ見え方)。
+// 頂点フェッチは SelectionMask と同じ bindless raw SRV(32B ストライド)。線は深度テストなしの
+// 透視型(面に隠れる線も描く=DCC の素のワイヤ表示)。クリック選択は MeshPicking のラインラスタ版。
 import ZnShaders.Scene.PerView;
 import ZnShaders.Scene.MeshVertex;
 
@@ -11,7 +11,7 @@ cbuffer WireframePushConstants : register(b0)
     float4x4 gModel;
     uint gVertexBufferIndex; // bindless 頂点バッファ(raw SRV)
     uint gVertexOffsetBytes;
-    uint gPad0;
+    uint gSelected;          // 1 = 選択中(線色を選択オレンジにする)
     uint gPad1;
 };
 
@@ -36,12 +36,9 @@ WireVsOut VsWireframe(uint vertexId : SV_VertexID)
 [shader("pixel")]
 float4 PsWireframe(WireVsOut input) : SV_Target0
 {
-    return float4(0.35, 0.78, 0.95, 1.0); // 線色(暗背景に映えるシアン系。表示値=sRGB 直書き)
+    // 線色(表示値=sRGB 直書き)。選択中は選択アウトラインと同じオレンジ、非選択は暗背景に映えるシアン系。
+    return gSelected != 0
+        ? float4(1.0, 0.55, 0.1, 1.0)
+        : float4(0.35, 0.78, 0.95, 1.0);
 }
 
-// ソリッド深度プリパス(fill=solid・色出力なし)。隠線除去(線は面の深度に GreaterEqual で
-// テスト=裏側の線が消える)と GPU ピッキング(ID ラスタの depth EQUAL)の土台になる。
-[shader("pixel")]
-void PsWireframeDepth(WireVsOut input)
-{
-}

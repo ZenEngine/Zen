@@ -388,9 +388,9 @@ namespace zen
 		{
 			return;
 		}
-		const bool wantIcons{ view.NeedsDrawList(DrawListTag::EditorIcon) };
-		const bool wantPicking{ view.NeedsDrawList(DrawListTag::Picking) };
-		const bool wantSelection{ view.NeedsDrawList(DrawListTag::SelectionMask) && _selectedCount > 0 };
+		const bool wantIcons{ view.NeedsDrawList(DrawListTags::EditorIcon) };
+		const bool wantPicking{ view.NeedsDrawList(DrawListTags::Picking) };
+		const bool wantSelection{ view.NeedsDrawList(DrawListTags::SelectionMask) && _selectedCount > 0 };
 		if (!wantIcons && !wantPicking && !wantSelection)
 		{
 			return;
@@ -432,7 +432,7 @@ namespace zen
 				DrawPacket packet{ DrawPacket::CreateDraw(
 					StringId{ u8"EditorIcon" }, _colorPipeline, 6, ~static_cast<uint64_t>(depthBits)) };
 				packet.SetPushConstants(push);
-				view.AddDrawPacket(DrawListTag::EditorIcon, std::move(packet));
+				view.AddDrawPacket(DrawListTags::EditorIcon, std::move(packet));
 			}
 			if (wantPicking && icon.pickingId != 0)
 			{
@@ -440,13 +440,13 @@ namespace zen
 				// set-once が生きている(SetPipeline は root CBV を無効化しない)。
 				DrawPacket packet{ DrawPacket::CreateDraw(StringId{ u8"EditorIconPicking" }, _idPipeline, 6) };
 				packet.SetPushConstants(push);
-				view.AddDrawPacket(DrawListTag::Picking, std::move(packet));
+				view.AddDrawPacket(DrawListTags::Picking, std::move(packet));
 			}
 			if (wantSelection && icon.selected)
 			{
 				DrawPacket packet{ DrawPacket::CreateDraw(StringId{ u8"EditorIconMask" }, _maskPipeline, 6) };
 				packet.SetPushConstants(push);
-				view.AddDrawPacket(DrawListTag::SelectionMask, std::move(packet));
+				view.AddDrawPacket(DrawListTags::SelectionMask, std::move(packet));
 			}
 		}
 	}

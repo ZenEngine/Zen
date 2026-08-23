@@ -123,6 +123,7 @@ namespace zen
 		{
 			output.splits[i] = splits[i + 1]; // シェーダのカスケード選択(ビュー深度 vs 分割距離)用
 		}
+		output.rangeNear = splits[0]; // カスケード 0 のスライス下端(ディザ帯域 = スライス末尾 20% の基準)
 
 		const float tanHalfX{ params.tanHalfFovX };
 		const float tanHalfY{ params.tanHalfFovY };

@@ -44,6 +44,7 @@ namespace zen
 		Matrix44f viewProj[kMaxCascades]{};      // world→シャドウ clip(ortho・標準 Z)
 		float texelWorldSize[kMaxCascades]{};    // ワールドテクセルサイズ(法線オフセットバイアス用)
 		float splits[kMaxCascades]{};            // 各カスケードの far 分割距離(ビュー深度)
+		float rangeNear{ 0.0f };                 // カスケード 0 の near 分割(= 使用した可視レンジの下端)
 		uint32_t count{ 0 };                     // 0 = フィット不能(不正な入力)
 	};
 

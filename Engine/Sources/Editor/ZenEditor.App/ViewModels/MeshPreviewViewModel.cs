@@ -191,6 +191,122 @@ namespace ZenEditor.App.ViewModels
             BuildMenuBar(); // 表示メニューのチェック状態を反映
         }
 
+        // ===== SkinnedMesh 離散 LOD(SkinnedMeshLod.md フェーズ E: 強制 LOD+統計表示)=====
+
+        /// <summary>LOD 選択肢(-1 = 自動(画面被覆率)、0.. = 固定)。</summary>
+        public sealed record LodOption(int Lod, string Label)
+        {
+            public override string ToString() => Label;
+        }
+
+        /// <summary>LOD ドロップダウン(Auto + LOD0..N)。LOD チェーンの無いアセットは空=非表示。</summary>
+        [ObservableProperty]
+        public partial IReadOnlyList<LodOption> LodOptions { get; set; } = Array.Empty<LodOption>();
+
+        [ObservableProperty]
+        public partial LodOption? SelectedLod { get; set; }
+
+        /// <summary>LOD チェーン(2 段以上)を持つ SkinnedMesh か(ドロップダウンの表示条件)。</summary>
+        [ObservableProperty]
+        public partial bool HasLods { get; set; }
+
+        /// <summary>「LOD n: 頂点数 / 三角形数」の統計表示(ソースの ImportedMeshGeometry ヘッダから)。</summary>
+        [ObservableProperty]
+        public partial string LodStatus { get; set; } = string.Empty;
+
+        private (int Vertices, int Triangles)[] _lodCounts = Array.Empty<(int, int)>();
+
+        partial void OnSelectedLodChanged(LodOption? value)
+        {
+            if (value != null)
+            {
+                _ = _channel.SendConsoleCommandAsync($"preview.lod {SessionId:x} {value.Lod}");
+                UpdateLodStatus();
+            }
+        }
+
+        /// <summary>
+        /// LOD 選択肢と統計を構築する(SkinnedMesh ロード時)。counts はソース bulk の
+        /// ImportedMeshGeometry ヘッダ(先頭 20B)から。ランタイム側の強制は自動へリセット
+        /// (窓プールの再利用で前アセットの強制 LOD を引き継がない)。
+        /// </summary>
+        private void ApplyLodInfo((int, int)[] counts)
+        {
+            _lodCounts = counts;
+            HasLods = counts.Length > 1;
+            _ = _channel.SendConsoleCommandAsync($"preview.lod {SessionId:x} -1");
+            if (!HasLods)
+            {
+                LodOptions = Array.Empty<LodOption>();
+                SelectedLod = null;
+                UpdateLodStatus();
+                return;
+            }
+            var options = new List<LodOption> { new(-1, "LOD: Auto") };
+            for (int i = 0; i < counts.Length; ++i)
+            {
+                options.Add(new LodOption(i, $"LOD {i}"));
+            }
+            LodOptions = options;
+            SelectedLod = options[0];
+            UpdateLodStatus();
+        }
+
+        private void UpdateLodStatus()
+        {
+            if (_lodCounts.Length == 0)
+            {
+                LodStatus = string.Empty;
+                return;
+            }
+            int lod = SelectedLod?.Lod ?? -1;
+            LodStatus = lod >= 0 && lod < _lodCounts.Length
+                ? $"LOD {lod}: {_lodCounts[lod].Vertices:N0} 頂点 / {_lodCounts[lod].Triangles:N0} 三角形"
+                : _lodCounts.Length > 1
+                    ? $"LOD 0–{_lodCounts.Length - 1}(自動)"
+                    : $"{_lodCounts[0].Vertices:N0} 頂点 / {_lodCounts[0].Triangles:N0} 三角形";
+        }
+
+        /// <summary>
+        /// ImportedMeshGeometry('ZMGI')ヘッダから頂点/三角形数を読む。bulk 全体(LOD ごとに数 MB〜)を
+        /// 統計表示のためだけに常駐させないよう、ここでロードした場合は読み終わりに解放する。
+        /// </summary>
+        private static bool TryReadGeometryCounts(AssetBulkData? bulk, out (int Vertices, int Triangles) counts)
+        {
+            counts = default;
+            if (bulk == null)
+            {
+                return false;
+            }
+            bool wasLoaded = bulk.IsLoaded;
+            byte[] bytes;
+            try
+            {
+                bytes = bulk.Load();
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or NotSupportedException or InvalidOperationException)
+            {
+                // 統計表示のためだけの読み(壊れた/読めない bulk はラベル無しにするだけ。プレビュー自体は開く)。
+                return false;
+            }
+            try
+            {
+                if (bytes.Length < 20 || BitConverter.ToUInt32(bytes, 0) != 0x49474D5Au) // 'ZMGI'
+                {
+                    return false;
+                }
+                counts = ((int)BitConverter.ToUInt32(bytes, 12), (int)BitConverter.ToUInt32(bytes, 16) / 3);
+                return true;
+            }
+            finally
+            {
+                if (!wasLoaded)
+                {
+                    bulk.Unload();
+                }
+            }
+        }
+
         // ===== simple コリジョン(凸包)生成 =====
 
         /// <summary>凸包の状態表示(個数/生成中/エラー)。</summary>
@@ -306,11 +422,13 @@ namespace ZenEditor.App.ViewModels
                 AssetTitle = string.Empty;
                 DetailsView = null;
                 IsDirty = false;
+                ApplyLodInfo(Array.Empty<(int, int)>());
                 return;
             }
 
             _skinnedAsset = null;
             _asset = asset;
+            ApplyLodInfo(Array.Empty<(int, int)>()); // StaticMesh は meshlet LOD(離散 LOD UI 対象外)
             AssetTitle = _registry.TryGetAsset(assetId, out AssetRecord record)
                 ? Path.GetFileNameWithoutExtension(record.Path)
                 : asset.Name;
@@ -367,6 +485,30 @@ namespace ZenEditor.App.ViewModels
             };
             DetailsView = new ZenEditor.DetailPanel.Views.DetailPanel { DataContext = details };
             CollisionStatus = "SkinnedMesh(コリジョン編集対象外)";
+
+            // LOD 統計(bulk ヘッダ読み=ファイル I/O)はバックグラウンドで。
+            AssetBulkData? geometry = skinned.Geometry;
+            List<AssetBulkData> lods = skinned.GeometryLods;
+            (int, int)[] counts = await Task.Run(() =>
+            {
+                var list = new List<(int, int)>();
+                if (TryReadGeometryCounts(geometry, out (int, int) c0))
+                {
+                    list.Add(c0);
+                }
+                foreach (AssetBulkData lod in lods)
+                {
+                    if (TryReadGeometryCounts(lod, out (int, int) c))
+                    {
+                        list.Add(c);
+                    }
+                }
+                return list.ToArray();
+            });
+            if (_skinnedAsset == skinned) // 窓の再利用で別アセットへ切り替わっていたら破棄
+            {
+                ApplyLodInfo(counts);
+            }
             return true;
         }
     }

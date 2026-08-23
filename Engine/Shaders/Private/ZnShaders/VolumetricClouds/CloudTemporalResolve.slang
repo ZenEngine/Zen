@@ -70,32 +70,29 @@ void CsCloudTemporalResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
             Texture2D<float4> history = historyHandle;
             const float4 hist = history.SampleLevel(gCloudHistoryLinearClampSampler, prevUv, 0.0);
 
-            // ---- ゴースト抑制(雲は premultiplied alpha。alpha = 1-透過率 = 雲シルエット)。 ----
-            // 履歴 alpha を「今フレーム alpha の 3x3 空間平均」と比べ、差が大きいほど履歴を捨てる。
-            // 空間平均でレイマーチのピクセル毎ジッタ(ノイズ)を均すため、
-            //   - ノイズは平均で消える → 安定領域では棄却されず時間平滑がそのまま効く(縞が出ない)、
-            //   - 本当のシルエット変化(雲の出入り・手前ジオメトリでの遮蔽・カメラ移動でのズレ)だけが
-            //     局所平均を動かす → その境界でのみ履歴を棄却しゴースト/にじみを防ぐ。
-            // (単ピクセルの alpha 差や近傍 RGB クランプは、ノイズを変化と誤認して平滑まで潰すため不採用。)
-            float avgAlpha = 0.0;
+            // ---- ゴースト抑制: 近傍 min/max クランプ(履歴を今フレームの 3x3 値域へ収める)。 ----
+            // 旧方式(alpha 差の binary 棄却)は、水平線すれすれの雲でマーチ 1 ステップが画面上の
+            // 大きな帯になり、ジッタで帯全体が毎フレーム移動する領域で「差が常に大きい → 棄却 →
+            // 蓄積無効 → 生の帯が走り続ける」となり破綻した(履歴/現在を平均同士で比べても同じ)。
+            // クランプ方式は、ノイズ/帯で近傍の値域が広い場所ほど履歴がそのまま通る = 平滑が最大限
+            // 効いて値域の平均へ収束する。一方、本当のシルエット変化では値域ごと新しい値へ移るので
+            // 履歴が 1 フレームで収まる = ゴーストも防げる(値域が狭い安定領域では履歴とほぼ一致
+            // するためクランプは実質バインドしない)。
+            float4 minC = float4(1e9, 1e9, 1e9, 1e9);
+            float4 maxC = float4(-1e9, -1e9, -1e9, -1e9);
             const int2 maxPixel = int2(int(gCloudTemporalConstants.width) - 1, int(gCloudTemporalConstants.height) - 1);
             [unroll] for (int dy = -1; dy <= 1; ++dy)
             {
                 [unroll] for (int dx = -1; dx <= 1; ++dx)
                 {
                     const int2 np = clamp(int2(pixel) + int2(dx, dy), int2(0, 0), maxPixel);
-                    avgAlpha += current.Load(int3(np, 0)).a;
+                    const float4 cur = current.Load(int3(np, 0));
+                    minC = min(minC, cur);
+                    maxC = max(maxC, cur);
                 }
             }
-            avgAlpha *= (1.0 / 9.0);
-
-            // デッドゾーン付き: 小さな差(残留ノイズ/薄雲のわずかな揺れ)は棄却ゼロ=平滑を全く削らない。
-            // 本当のシルエット変化(出入り・遮蔽・移動)だけがしきい値を超えて棄却に効く。
-            const float alphaDiff = abs(hist.a - avgAlpha);
-            const float rejection = smoothstep(0.12, 0.5, alphaDiff);
-            const float blend = gCloudTemporalConstants.blendFactor * (1.0 - rejection);
-
-            resolved = lerp(resolved, hist, blend);
+            const float4 histClamped = clamp(hist, minC, maxC);
+            resolved = lerp(resolved, histClamped, gCloudTemporalConstants.blendFactor);
         }
     }
 

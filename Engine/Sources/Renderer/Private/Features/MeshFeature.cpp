@@ -3,6 +3,8 @@
 #include <ZnRenderCore/DrawList.h>
 #include <ZnCore/Misc/StringId.h>
 #include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/RendererDrawListTags.h>
+#include "../Translucency/TranslucentSortKey.h"
 #include <ZnCore/Tasks/TaskSystem.h>
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRhi/Rhi.h>
@@ -26,9 +28,9 @@ namespace zen
 {
 	namespace
 	{
-		// MeshMaterial.slang の MeshPushConstants(80B = 20 dword)。手書きミラー禁止。
+		// MeshMaterial.slang の MeshPushConstants(96B = 24 dword)。手書きミラー禁止。
 		using MeshPushConstants = generated::targets::windows_dx12::MeshPushConstantsCB;
-		static_assert(sizeof(MeshPushConstants) == 80, "push 定数のサイズがシェーダと一致しない");
+		static_assert(sizeof(MeshPushConstants) == 96, "push 定数のサイズがシェーダと一致しない");
 		static_assert(sizeof(Matrix44f) == 64, "Matrix44f は 16 float 連続(列優先)である前提");
 
 		// Masked マテリアルを VisBuffer 経路に乗せるか(0 = 従来どおり全レガシー描画。切り分け用)。
@@ -153,11 +155,11 @@ namespace zen
 		// チャンク順に行う=結果の並びは逐次収集と同一)。
 		struct CollectChunk final
 		{
-			TArray<DrawPacket> lists[kDrawListCount]{};
+			TArray<DrawPacket> lists[kDrawListTagCapacity]{};
 
 			void Add(DrawListTag tag, DrawPacket&& packet)
 			{
-				lists[static_cast<size_t>(tag)].Add(std::move(packet));
+				lists[tag.Index()].Add(std::move(packet));
 			}
 		};
 
@@ -165,14 +167,15 @@ namespace zen
 		// PSO/b1 はパス側 set-once 規約のため packet 側は無効/0。
 		template<typename TPush>
 		void EmitUniformPackets(CollectChunk& sink, DrawListTag tag, StringId name,
-			const StaticMeshRenderResource& mesh, rhi::GpuVirtualAddress indexBufferVA, const TPush& push)
+			const StaticMeshRenderResource& mesh, rhi::GpuVirtualAddress indexBufferVA, const TPush& push,
+			uint64_t sortKey = 0)
 		{
 			for (const SubMesh& subMesh : mesh.SubMeshes())
 			{
 				DrawPacket packet{ DrawPacket::CreateDrawIndexed(
 					name, rhi::PipelineHandle{},
 					indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
-					subMesh.indexCount, 0 /*sortKey*/) };
+					subMesh.indexCount, sortKey) };
 				packet.arguments.firstIndex = subMesh.firstIndex;
 				packet.arguments.vertexOffset = subMesh.baseVertex;
 				packet.SetPushConstants(push);
@@ -212,6 +215,14 @@ namespace zen
 				// CVar off はレガシー描画へフォールバック(マスク無視の穴あき欠落を防ぐ)。
 				return false;
 			}
+			if (binding.usesVertexStage)
+			{
+				// WPO はメッシュレット経路に乗せない: ラスタ MS もリゾルブの三角形復元もエンジン共有
+				// コードで頂点を変換しており、evalVertex のオフセットが乗らない(位置がズレたまま
+				// G-Buffer が書かれる)。統合には per-material MS + リゾルブ側の evalVertex 適用が要る
+				// (Masked 統合と同型の後続作業)。それまではレガシー描画へフォールバック。
+				return false;
+			}
 		}
 		return true;
 	}
@@ -236,13 +247,14 @@ namespace zen
 
 	void MeshFeature::CollectDrawPackets(RenderView& view)
 	{
-		const bool wantGBuffer{ view.NeedsDrawList(DrawListTag::GBuffer) };
-		const bool wantShadow{ view.NeedsDrawList(DrawListTag::ShadowDepth) };
-		const bool wantShadowDistance{ view.NeedsDrawList(DrawListTag::ShadowDistance) };
-		const bool wantVelocity{ view.NeedsDrawList(DrawListTag::Velocity) };
-		const bool wantPicking{ view.NeedsDrawList(DrawListTag::Picking) };
-		const bool wantSelection{ view.NeedsDrawList(DrawListTag::SelectionMask) };
-		const bool wantWireframe{ view.NeedsDrawList(DrawListTag::Wireframe) };
+		const bool wantGBuffer{ view.NeedsDrawList(DrawListTags::GBuffer) };
+		const bool wantShadow{ view.NeedsDrawList(DrawListTags::ShadowDepth) };
+		const bool wantShadowDistance{ view.NeedsDrawList(DrawListTags::ShadowDistance) };
+		const bool wantVelocity{ view.NeedsDrawList(DrawListTags::Velocity) };
+		const bool wantPicking{ view.NeedsDrawList(DrawListTags::Picking) };
+		const bool wantSelection{ view.NeedsDrawList(DrawListTags::SelectionMask) };
+		const bool wantWireframe{ view.NeedsDrawList(DrawListTags::Wireframe) };
+		const bool wantTranslucent{ view.NeedsDrawList(DrawListTags::Translucent) };
 
 		// per-view 定数(viewProj)は view 準備側(RenderViewport)が upload 済み。ここは収集のみ(GPU upload なし)。
 		const rhi::GpuVirtualAddress viewConstants{ view.ViewConstants() };
@@ -280,7 +292,11 @@ namespace zen
 			{
 				const MeshInstance& instance{ *instancePtrs[index] };
 				const StaticMeshRenderResource& mesh{ *instance.mesh };
-				const uint32_t vertexBufferSrv{ _device.GetSrvIndex(mesh.VertexBuffer()) };
+				// スキンメッシュはスキン済み VB(SkinningFeature が毎フレーム SetSkinnedFrameState で
+				// 供給する cur SRV)から描く。レイアウトは base と同一(16B パック再量子化)なので
+				// 全パス無改造で差し替わる。0 = 非スキン(base の bind ジオメトリ)。
+				const uint32_t vertexBufferSrv{ instance.skinnedVertexSrv != 0
+					? instance.skinnedVertexSrv : _device.GetSrvIndex(mesh.VertexBuffer()) };
 				const rhi::GpuVirtualAddress indexBufferVA{ _device.GetGpuAddress(mesh.IndexBuffer()) };
 				// VisBuffer 経路の view では、メッシュレット経路が描けるインスタンスは GPU 駆動側が描く =
 				// GBuffer と Picking の提出をスキップ(shadow/velocity/selection は従来通り)。
@@ -296,21 +312,74 @@ namespace zen
 				// GPU 側はシャドウカリングの excludeFlagsMask が同集合を除外する)。
 				const bool shadowByMeshletPath{ view.MeshletShadowSkip() && MeshletShadowPathSupported(instance) };
 
-				// ---- GBuffer / ShadowDepth: マテリアル結線がサブメッシュ単位なので同一ループで提出。
+				// ---- GBuffer / ShadowDepth / Translucent: マテリアル結線がサブメッシュ単位なので同一ループで提出。
 				//      ShadowDepth は PSO 無効/b1=0 の「洗い済み」packet(パス先頭で set-once)。
-				if (wantGBuffer || wantShadow)
+				if (wantGBuffer || wantShadow || wantTranslucent)
 				{
 					MeshPushConstants push{};
 					std::memcpy(&push.gModel, &instance.transform, sizeof(push.gModel));
+					// 鏡映(det<0)インスタンスは三角形の巻き順が反転し、Back cull の PSO では裏返って
+					// 描かれる。winding 反転バリアント(mirroredPipeline)へ差し替える(VisBuffer 経路の
+					// i1↔i2 入替・MeshletScene の bit1 フラグと同じ判定)。det(M^T)=det(M) なので
+					// 列/行の解釈に依存しない。シャドウ系は CullMode::None のため差し替え不要。
+					float m[16];
+					std::memcpy(m, &instance.transform, sizeof(m));
+					const float transformDet{
+						m[0] * (m[5] * m[10] - m[6] * m[9])
+						- m[1] * (m[4] * m[10] - m[6] * m[8])
+						+ m[2] * (m[4] * m[9] - m[5] * m[8]) };
+					const bool mirrored{ transformDet < 0.0f };
 					push.gVertexBufferIndex = vertexBufferSrv;
 					push.gVertexOffsetBytes = 0;
 					push.gMaterialBufferIndex = materialBufferSrv; // 共有パラメータバッファ(offset で Load)
+					push.gTimeSeconds = view.TimeSeconds();        // SurfaceContext.time(GBuffer/シャドウ共用 packet)
 
+					// 半透明ソート深度(v0: メッシュ全体 bounds 中心の view 前方距離。SubMesh は AABB を
+					// 持たないため。cook への per-submesh bounds 追加は後続 = TranslucencyPass.md §5)。
+					float translucentViewDepth{ 0.0f };
+					if (wantTranslucent)
+					{
+						const Vector3f centerLocal{ (mesh.BoundsMin() + mesh.BoundsMax()) * 0.5f };
+						const Vector4f centerWorld{ instance.transform
+							* Vector4f{ centerLocal.GetX(), centerLocal.GetY(), centerLocal.GetZ(), 1.0f } };
+						const Vector4f centerView{ view.WorldToView() * centerWorld };
+						translucentViewDepth = -centerView.GetZ(); // RH: 前方 = -Z
+					}
+
+					uint32_t subMeshIndex{ 0 };
 					for (const SubMesh& subMesh : mesh.SubMeshes())
 					{
+						const uint32_t currentSubMesh{ subMeshIndex++ };
 						// slot→material 結線: PSO(マテリアルシェーダ)とパラメータオフセットを slot から引く。
 						const MeshMaterialBinding binding{ (subMesh.materialSlot < instance.slotMaterials.size())
 							? instance.slotMaterials[subMesh.materialSlot] : MeshMaterialBinding{} };
+						// ---- 半透明サブメッシュ: Translucent リストへ forward PSO で提出し、
+						//      GBuffer/ShadowDepth へは載せない(影も落とさない。TranslucencyPass.md §3/§5)。
+						if (binding.translucent)
+						{
+							if (wantTranslucent && binding.forwardPipeline.IsValid())
+							{
+								push.gMaterialParamOffset = binding.paramOffset;
+								// 安定 ID = インスタンス順×サブメッシュ順(同深度バケットの順序を
+								// フレーム間で固定する。TranslucentSortKey.h)。
+								const uint32_t stableId{
+									static_cast<uint32_t>((index << 8) | (currentSubMesh & 0xFFu)) };
+								const rhi::PipelineHandle forwardPipeline{
+									(mirrored && binding.forwardMirroredPipeline.IsValid())
+										? binding.forwardMirroredPipeline : binding.forwardPipeline };
+								DrawPacket packet{ DrawPacket::CreateDrawIndexed(
+									StringId{ u8"MeshTranslucent" }, forwardPipeline,
+									indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
+									subMesh.indexCount,
+									MakeTranslucentSortKey(translucentViewDepth, stableId)) };
+								packet.state.viewConstants = viewConstants;
+								packet.arguments.firstIndex = subMesh.firstIndex;
+								packet.arguments.vertexOffset = subMesh.baseVertex;
+								packet.SetPushConstants(push);
+								sink.Add(DrawListTags::Translucent, std::move(packet));
+							}
+							continue;
+						}
 						if (!binding.pipeline.IsValid())
 						{
 							continue; // 結線未解決(既定すら無い初期化順)は描かない
@@ -319,15 +388,18 @@ namespace zen
 
 						if (wantGBuffer && !gbufferByMeshletPath)
 						{
+							const rhi::PipelineHandle gbufferPipeline{
+								(mirrored && binding.mirroredPipeline.IsValid())
+									? binding.mirroredPipeline : binding.pipeline };
 							DrawPacket packet{ DrawPacket::CreateDrawIndexed(
-								StringId{ u8"MeshGBuffer" }, binding.pipeline,
+								StringId{ u8"MeshGBuffer" }, gbufferPipeline,
 								indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
 								subMesh.indexCount, subMesh.materialSlot /*sortKey=materialSlot*/) };
 							packet.state.viewConstants = viewConstants;
 							packet.arguments.firstIndex = subMesh.firstIndex;
 							packet.arguments.vertexOffset = subMesh.baseVertex;
 							packet.SetPushConstants(push);
-							sink.Add(DrawListTag::GBuffer, std::move(packet));
+							sink.Add(DrawListTags::GBuffer, std::move(packet));
 						}
 						if (wantShadow && !shadowByMeshletPath)
 						{
@@ -341,12 +413,12 @@ namespace zen
 							packet.arguments.firstIndex = subMesh.firstIndex;
 							packet.arguments.vertexOffset = subMesh.baseVertex;
 							packet.SetPushConstants(push);
-							sink.Add(DrawListTag::ShadowDepth, std::move(packet));
+							sink.Add(DrawListTags::ShadowDepth, std::move(packet));
 
-							// Masked はポイントライト距離マップ用の専用リストへも提出する(距離パスは
-							// ShadowDepth リストの Masked packet をスキップし、こちらの per-material
-							// 距離 PSO(マスク discard + 距離出力)で描く。PSO 無効=共通 PSO で不透明縮退)。
-							if (binding.masked && wantShadowDistance)
+							// Masked / WPO はポイントライト距離マップ用の専用リストへも提出する(距離パスは
+							// ShadowDepth リストの per-material packet をスキップし、こちらの per-material
+							// 距離 PSO(マスク discard / 生成 VS + 距離出力)で描く。PSO 無効=共通 PSO で不透明縮退)。
+							if ((binding.masked || binding.usesVertexStage) && wantShadowDistance)
 							{
 								DrawPacket distancePacket{ DrawPacket::CreateDrawIndexed(
 									StringId{ u8"MeshShadowDistanceMasked" }, binding.shadowDistancePipeline,
@@ -355,7 +427,7 @@ namespace zen
 								distancePacket.arguments.firstIndex = subMesh.firstIndex;
 								distancePacket.arguments.vertexOffset = subMesh.baseVertex;
 								distancePacket.SetPushConstants(push);
-								sink.Add(DrawListTag::ShadowDistance, std::move(distancePacket));
+								sink.Add(DrawListTags::ShadowDistance, std::move(distancePacket));
 							}
 						}
 					}
@@ -372,7 +444,7 @@ namespace zen
 					std::memcpy(&push.gPrevModel, &instance.prevTransform, sizeof(push.gPrevModel));
 					push.gVertexBufferIndex = vertexBufferSrv;
 					push.gVertexOffsetBytes = 0;
-					EmitUniformPackets(sink, DrawListTag::Velocity, StringId{ u8"MeshVelocity" }, mesh, indexBufferVA, push);
+					EmitUniformPackets(sink, DrawListTags::Velocity, StringId{ u8"MeshVelocity" }, mesh, indexBufferVA, push);
 				}
 
 				// ---- Picking: pickingId != 0 のみ(メッシュレット経路は VisBuffer payload 直引きへ)。
@@ -383,7 +455,7 @@ namespace zen
 					push.gVertexBufferIndex = vertexBufferSrv;
 					push.gVertexOffsetBytes = 0;
 					push.gPickingId = instance.pickingId;
-					EmitUniformPackets(sink, DrawListTag::Picking, StringId{ u8"MeshPicking" }, mesh, indexBufferVA, push);
+					EmitUniformPackets(sink, DrawListTags::Picking, StringId{ u8"MeshPicking" }, mesh, indexBufferVA, push);
 				}
 
 				// ---- SelectionMask: selected のみ(複数選択はマスクの合併としてそのまま表現される)。
@@ -393,7 +465,7 @@ namespace zen
 					std::memcpy(&push.gModel, &instance.transform, sizeof(push.gModel));
 					push.gVertexBufferIndex = vertexBufferSrv;
 					push.gVertexOffsetBytes = 0;
-					EmitUniformPackets(sink, DrawListTag::SelectionMask, StringId{ u8"SelectionMask" }, mesh, indexBufferVA, push);
+					EmitUniformPackets(sink, DrawListTags::SelectionMask, StringId{ u8"SelectionMask" }, mesh, indexBufferVA, push);
 				}
 
 				// ---- Wireframe(ViewMode::Wireframe): 全インスタンスを一律提出。メッシュレット経路の
@@ -404,7 +476,12 @@ namespace zen
 					std::memcpy(&push.gModel, &instance.transform, sizeof(push.gModel));
 					push.gVertexBufferIndex = vertexBufferSrv;
 					push.gVertexOffsetBytes = 0;
-					EmitUniformPackets(sink, DrawListTag::Wireframe, StringId{ u8"MeshWireframe" }, mesh, indexBufferVA, push);
+					push.gSelected = instance.selected ? 1u : 0u; // 選択中は線色を選択オレンジに
+					// 透視型(深度テストなし)は描画順=重なり順。選択を sortKey=1 で後段に回し、
+					// オレンジ線が他インスタンスのシアン線に上書きされないようにする(リストは
+					// CollectDrawLists 側で sortKey 昇順ソート)。
+					EmitUniformPackets(sink, DrawListTags::Wireframe, StringId{ u8"MeshWireframe" }, mesh,
+						indexBufferVA, push, instance.selected ? 1u : 0u /*sortKey*/);
 				}
 			}
 		};
@@ -445,9 +522,9 @@ namespace zen
 		}
 
 		// チャンク順に view へ連結(=インスタンス順。逐次収集と同一の決定的な並び)。
-		for (size_t tagIndex{ 0 }; tagIndex < kDrawListCount; ++tagIndex)
+		for (size_t tagIndex{ 0 }; tagIndex < kDrawListTagCapacity; ++tagIndex)
 		{
-			const DrawListTag tag{ static_cast<DrawListTag>(tagIndex) };
+			const DrawListTag tag{ static_cast<uint8_t>(tagIndex) };
 			size_t total{ 0 };
 			for (const CollectChunk& chunk : chunks)
 			{

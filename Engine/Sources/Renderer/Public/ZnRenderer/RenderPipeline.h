@@ -51,6 +51,7 @@ namespace zen
 	struct SsrInputs;
 	class BloomPass;
 	class TaaPass;
+	class TranslucentPass;
 	class TonemapPass;
 	class VelocityPass;
 	class VolumetricCloudsPass;
@@ -187,8 +188,12 @@ namespace zen
 		void AddLightingPass(FrameContext& ctx);             // Clustered カリング + Deferred ライティング
 		void AddPathTracerOverride(FrameContext& ctx);       // r.PathTracer: シーンカラーを差し替え
 		void AddSkyAndCloudPasses(FrameContext& ctx);
+		void AddTranslucentPass(FrameContext& ctx);          // 半透明 forward(スカイ/雲の後・TAA 前)
 		void AddDebugSpherePasses(FrameContext& ctx);        // GI プローブ球 / ライティング参照球(HDR 段)
 		void AddTemporalPasses(FrameContext& ctx);           // TAA + Bloom
+		// 露出の解決: Manual は tonemap の固定露出を設定して無効ハンドル、Auto(r.AutoExposure)は
+		// 自動露出パスを積んで状態バッファを返す。通常出力(Tonemap)とデバッグビュー(SceneColorHdr 等)で共有。
+		[[nodiscard]] RGBufferHandle AddExposurePasses(FrameContext& ctx);
 		[[nodiscard]] RGTextureHandle TryAddDebugViewPass(FrameContext& ctx); // 無効 = 可視化なし(view の ViewMode が通常描画)
 		[[nodiscard]] RGTextureHandle AddOutputPasses(FrameContext& ctx);     // 露出/トーンマップ/FXAA/オーバーレイ
 		// 置き換え表示(バッファ可視化/ワイヤフレーム)へ選択/操作オーバーレイ(アウトライン/ギズモ/軸ナビ)を合成
@@ -223,6 +228,7 @@ namespace zen
 		std::unique_ptr<CascadedShadowRenderer> _shadowRenderer; // CSM+SDSM(r.Shadow / r.Shadow.Distance。太陽=先頭 DirectionalLight)
 		std::unique_ptr<LocalShadowRenderer> _localShadowRenderer; // スポット/ポイントのシャドウ
 		std::unique_ptr<MeshletShadowPass> _meshletShadowPass;     // メッシュレットシャドウラスタ(r.Shadow.Meshlet)
+		std::unique_ptr<TranslucentPass> _translucentPass; // 半透明 forward(Translucent リスト消費。TAA 前)
 		std::unique_ptr<VelocityPass> _velocityPass;     // TAA velocity(動的メッシュのみ・depth EQUAL)
 		std::unique_ptr<TaaPass> _taaPass;               // TAA resolve(r.TAA。履歴は ViewId 毎)
 		std::unique_ptr<BloomPass> _bloomPass;           // Bloom(r.Bloom。TAA 後の HDR へ)

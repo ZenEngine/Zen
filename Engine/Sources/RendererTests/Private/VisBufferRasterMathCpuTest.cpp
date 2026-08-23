@@ -307,6 +307,29 @@ void TestComputeHzbProbeOrtho(uint3 tid : SV_DispatchThreadID)
     gIo[37] = s.mipSize.x; gIo[38] = s.mipSize.y;
 }
 
+// ComputeHzbProbeOrthoReverseZ(正射影メインビュー): 入出力レイアウトは上 2 つと同一。
+[shader("compute")] [numthreads(1,1,1)]
+void TestComputeHzbProbeOrthoReverseZ(uint3 tid : SV_DispatchThreadID)
+{
+    float4x4 m = float4x4(
+        asfloat(gIo[0]),  asfloat(gIo[1]),  asfloat(gIo[2]),  asfloat(gIo[3]),
+        asfloat(gIo[4]),  asfloat(gIo[5]),  asfloat(gIo[6]),  asfloat(gIo[7]),
+        asfloat(gIo[8]),  asfloat(gIo[9]),  asfloat(gIo[10]), asfloat(gIo[11]),
+        asfloat(gIo[12]), asfloat(gIo[13]), asfloat(gIo[14]), asfloat(gIo[15]));
+    float3 center = float3(asfloat(gIo[16]), asfloat(gIo[17]), asfloat(gIo[18]));
+    float radius = asfloat(gIo[19]);
+    HzbProbeSetup s = ComputeHzbProbeOrthoReverseZ(m, center, radius, gIo[20], gIo[21], gIo[22], gIo[23], gIo[24]);
+    gIo[25] = s.proceed ? 1u : 0u;
+    gIo[26] = s.reason;
+    gIo[27] = asuint(s.nearestDepth);
+    gIo[28] = s.mip;
+    gIo[29] = asuint(s.uvMin.x); gIo[30] = asuint(s.uvMin.y);
+    gIo[31] = asuint(s.uvMax.x); gIo[32] = asuint(s.uvMax.y);
+    gIo[33] = asuint(s.texelMin.x); gIo[34] = asuint(s.texelMin.y);
+    gIo[35] = asuint(s.texelMax.x); gIo[36] = asuint(s.texelMax.y);
+    gIo[37] = s.mipSize.x; gIo[38] = s.mipSize.y;
+}
+
 // PerspectiveBarycentrics: in [0..11]=clip0,clip1,clip2(float4×3),[12..13]=ndc。out [14..16]=bary。
 [shader("compute")] [numthreads(1,1,1)]
 void TestPerspectiveBarycentrics(uint3 tid : SV_DispatchThreadID)
@@ -344,6 +367,15 @@ void TestDecodeHalf2(uint3 tid : SV_DispatchThreadID)
 {
     float2 uv = float2(f16tof32(gIo[0] & 0xFFFF), f16tof32(gIo[0] >> 16));
     gIo[1] = asuint(uv.x); gIo[2] = asuint(uv.y);
+}
+
+// DecodeTangentFrame: in [0]=packed(16bit 接線フレーム), [1..3]=デコード済み法線。out [4..7]=tangent xyzw。
+[shader("compute")] [numthreads(1,1,1)]
+void TestDecodeTangentFrame(uint3 tid : SV_DispatchThreadID)
+{
+    float3 n = float3(asfloat(gIo[1]), asfloat(gIo[2]), asfloat(gIo[3]));
+    float4 t = DecodeTangentFrame(gIo[0], n);
+    gIo[4] = asuint(t.x); gIo[5] = asuint(t.y); gIo[6] = asuint(t.z); gIo[7] = asuint(t.w);
 }
 )SLANG";
 
@@ -673,6 +705,72 @@ void TestDecodeHalf2(uint3 tid : SV_DispatchThreadID)
 		}
 	}
 
+	// 正射影メインビュー(reverse-Z)版 HZB プローブ。透視版に正射影行列を渡すと w=1 で near 深度式が
+	// 破綻する(radius>=1 は reason 2、未満でも z/(1-r) が過大)ので専用関数。深度 = 隅の最大 z(近い=大)、
+	// 1 超は 1 へクランプ、near またぎクラス無し、尾部(uv/mip/粗mip)は共通。
+	TEST_F(MeshletCullMathCpuTest, ComputeHzbProbeOrthoReverseZUsesMaxCornerDepth)
+	{
+		// ortho reverse-Z(radius 2・near 0・far 10・eye=(0,0,-5) が +Z を見る)を行優先の論理成分で構築:
+		// ndc.x = x/2, ndc.y = y/2, z' = (far - 視深度)/far = (5 - z)/10。
+		const float rows[16]{
+			0.5f, 0.0f, 0.0f, 0.0f,
+			0.0f, 0.5f, 0.0f, 0.0f,
+			0.0f, 0.0f, -0.1f, 0.5f,
+			0.0f, 0.0f, 0.0f, 1.0f };
+
+		struct Probe { bool proceed; uint32_t reason; float nearestDepth; uint32_t mip; };
+		const auto probe{ [&](float cx, float cy, float cz, float radius,
+			uint32_t hzbDim, uint32_t mipCount, uint32_t minTexels) -> Probe
+		{
+			std::vector<uint32_t> io(39, 0);
+			for (int i = 0; i < 16; ++i) { io[i] = F2U(rows[i]); }
+			io[16] = F2U(cx); io[17] = F2U(cy); io[18] = F2U(cz); io[19] = F2U(radius);
+			io[20] = 1u; io[21] = hzbDim; io[22] = hzbDim; io[23] = mipCount; io[24] = minTexels;
+			EXPECT_TRUE(SlangCpuKernels::Get().Run("TestComputeHzbProbeOrthoReverseZ", io)) << SlangCpuKernels::Get().Error();
+			return Probe{ io[25] != 0, io[26], U2F(io[27]), io[28] };
+		} };
+
+		// 深度式: nearest = 隅の最大 z' = (5 - (cz - radius))/10。
+		{
+			const Probe p{ probe(0.0f, 0.0f, 0.5f, 0.25f, 32, 5, 1) };
+			ASSERT_TRUE(p.proceed);
+			EXPECT_EQ(p.reason, 0u);
+			EXPECT_NEAR(p.nearestDepth, (5.0f - (0.5f - 0.25f)) / 10.0f, 1e-5f) << "ortho reverse-Z の最近点深度が不一致";
+			EXPECT_EQ(p.mip, 1u); // ±0.125ndc = 4px → mip2 → refinement で mip1(透視/標準Z 版と同じ尾部)
+		}
+		// 半径 >= 1 でも near またぎ扱い(reason 2)にならない(透視版に流した場合の破綻の再発防止)。
+		{
+			const Probe p{ probe(0.0f, 0.0f, 0.5f, 1.5f, 32, 5, 1) };
+			ASSERT_TRUE(p.proceed);
+			EXPECT_EQ(p.reason, 0u);
+			EXPECT_NEAR(p.nearestDepth, (5.0f - (0.5f - 1.5f)) / 10.0f, 1e-5f);
+		}
+		// reverse-Z 単調: カメラに近い(z 小)ほど深度値が大きい。
+		{
+			const Probe near{ probe(0.0f, 0.0f, -2.0f, 0.25f, 32, 5, 1) };
+			const Probe far{ probe(0.0f, 0.0f, 3.0f, 0.25f, 32, 5, 1) };
+			ASSERT_TRUE(near.proceed && far.proceed);
+			EXPECT_GT(near.nearestDepth, far.nearestDepth) << "reverse-Z の向きが逆(標準 Z と取り違え)";
+		}
+		// near より手前(z' > 1)は 1 へクランプ(何より近い = nearest < farthest が偽 = 保守的に可視)。
+		{
+			const Probe p{ probe(0.0f, 0.0f, -5.5f, 0.25f, 32, 5, 1) };
+			ASSERT_TRUE(p.proceed);
+			EXPECT_EQ(p.nearestDepth, 1.0f) << "near 手前の深度が 1 にクランプされていない";
+		}
+		// 画面外 = reason 4・粗すぎ mip = reason 5(共通尾部)。
+		{
+			const Probe p{ probe(10.0f, 0.0f, 0.5f, 0.25f, 32, 5, 1) };
+			EXPECT_FALSE(p.proceed);
+			EXPECT_EQ(p.reason, 4u);
+		}
+		{
+			const Probe p{ probe(0.0f, 0.0f, 0.5f, 1.9f, 8, 4, 32) };
+			EXPECT_FALSE(p.proceed);
+			EXPECT_EQ(p.reason, 5u);
+		}
+	}
+
 	// 頂点パックの往復: **C++ の PackMeshVertex(encode)とシェーダの MeshVertex デコードが一致する**ことを
 	// 検証(20B フォーマットの凍結契約 = 片側だけ変えると全経路で法線/UV が壊れる)。位置は fp32 無圧縮なので
 	// 対象外。法線 = oct-snorm16(ほぼ無損失)、UV = half。
@@ -716,6 +814,74 @@ void TestDecodeHalf2(uint3 tid : SV_DispatchThreadID)
 		roundTripUv(0.0f, 1.0f);
 		roundTripUv(0.25f, 0.75f);
 		roundTripUv(3.5f, -1.5f); // タイリング UV(1 超)
+	}
+
+	// 接線フレームの往復: **C++ の EncodeTangentFrame(encode)とシェーダの DecodeTangentFrame(decode)が
+	// 一致する**ことを検証(16B フォーマット v4 の凍結契約 = offset 6 の 2B)。基準基底は両側とも
+	// **oct 量子化後の法線**から作る(BuildNormalBasis)ため、期待値は「量子化法線の接平面へ射影・正規化
+	// した元接線」。角度 15bit の量子化誤差 ≈ 0.006° = dot でほぼ 1。
+	TEST_F(MeshVertexPackCpuTest, TangentFrameRoundTripThroughShaderDecode)
+	{
+		const auto roundTrip{ [&](const float rawNormal[3], const float rawTangent[3], float handedness)
+		{
+			float n[3]{ rawNormal[0], rawNormal[1], rawNormal[2] };
+			const float nLen{ std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) };
+			n[0] /= nLen; n[1] /= nLen; n[2] /= nLen;
+			const float tangent[4]{ rawTangent[0], rawTangent[1], rawTangent[2], handedness };
+
+			int16_t encNormal[2];
+			EncodeOctNormalSnorm16(n, encNormal);
+			const uint16_t packed{ EncodeTangentFrame(encNormal, tangent) };
+			ASSERT_NE(packed & 0x7FFF, 0) << "有効な接線が『接線なし』に潰れた";
+
+			// GPU が持つのはデコード済み(量子化後)の法線。期待接線もそこへ射影する。
+			float nq[3];
+			DecodeOctNormalSnorm16(encNormal, nq);
+			const float dotNT{ nq[0] * tangent[0] + nq[1] * tangent[1] + nq[2] * tangent[2] };
+			float expected[3]{ tangent[0] - nq[0] * dotNT, tangent[1] - nq[1] * dotNT, tangent[2] - nq[2] * dotNT };
+			const float expLen{ std::sqrt(expected[0] * expected[0] + expected[1] * expected[1] + expected[2] * expected[2]) };
+			expected[0] /= expLen; expected[1] /= expLen; expected[2] /= expLen;
+
+			std::vector<uint32_t> io(8, 0);
+			io[0] = packed;
+			io[1] = F2U(nq[0]); io[2] = F2U(nq[1]); io[3] = F2U(nq[2]);
+			ASSERT_TRUE(SlangCpuKernels::Get().Run("TestDecodeTangentFrame", io)) << SlangCpuKernels::Get().Error();
+			const float dx{ U2F(io[4]) }, dy{ U2F(io[5]) }, dz{ U2F(io[6]) }, dw{ U2F(io[7]) };
+
+			EXPECT_NEAR(dx * dx + dy * dy + dz * dz, 1.0f, 1e-3f) << "デコード接線が単位長でない";
+			EXPECT_GT(dx * expected[0] + dy * expected[1] + dz * expected[2], 0.9999f)
+				<< "接線フレームの往復ずれ(C++ encode と shader decode の不一致)";
+			EXPECT_EQ(dw, handedness) << "handedness(w)が往復で変わった";
+		} };
+
+		const float zUp[3]{ 0.0f, 0.0f, 1.0f };
+		const float xAxis[3]{ 1.0f, 0.0f, 0.0f };
+		roundTrip(zUp, xAxis, 1.0f);
+		roundTrip(zUp, xAxis, -1.0f); // handedness ビット(ミラー UV)
+		const float zDown[3]{ 0.0f, 0.0f, -1.0f }; // Duff ONB の sign 分岐(z<0)
+		roundTrip(zDown, xAxis, 1.0f);
+		const float slanted[3]{ -0.3f, 0.7f, -0.6f };
+		const float slantedTangent[3]{ 0.8f, 0.1f, -0.2f }; // 非直交入力(射影で直交化される)
+		roundTrip(slanted, slantedTangent, 1.0f);
+		const float yUp[3]{ 0.0f, 1.0f, 0.0f };
+		const float diag[3]{ 0.707f, 0.0f, 0.707f };
+		roundTrip(yUp, diag, -1.0f);
+
+		// 「接線なし」契約: w == 0 / 法線と平行な接線は encode が 0 を返し、decode は w 0 を返す。
+		{
+			int16_t encNormal[2];
+			EncodeOctNormalSnorm16(zUp, encNormal);
+			const float noTangent[4]{ 1.0f, 0.0f, 0.0f, 0.0f };
+			EXPECT_EQ(EncodeTangentFrame(encNormal, noTangent), 0) << "w==0 が『接線なし』にならない";
+			const float parallel[4]{ 0.0f, 0.0f, 1.0f, 1.0f };
+			EXPECT_EQ(EncodeTangentFrame(encNormal, parallel), 0) << "法線平行の退化が『接線なし』にならない";
+
+			std::vector<uint32_t> io(8, 0);
+			io[0] = 0;
+			io[1] = F2U(0.0f); io[2] = F2U(0.0f); io[3] = F2U(1.0f);
+			ASSERT_TRUE(SlangCpuKernels::Get().Run("TestDecodeTangentFrame", io)) << SlangCpuKernels::Get().Error();
+			EXPECT_EQ(U2F(io[7]), 0.0f) << "packed=0 のデコードが w 0(接線なし)を返さない";
+		}
 	}
 
 	// 位置量子化の往復: **C++ の ComputeMeshVertexQuantization/PackMeshVertex(encode)とシェーダの

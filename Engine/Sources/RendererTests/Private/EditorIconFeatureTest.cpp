@@ -66,9 +66,9 @@ namespace zen::test
 				settings.showEditorIcons = showIcons;
 				view.SetSettings(settings);
 				DrawListMask mask{};
-				mask.Set(DrawListTag::EditorIcon);
-				mask.Set(DrawListTag::Picking);
-				mask.Set(DrawListTag::SelectionMask);
+				mask.Set(DrawListTags::EditorIcon);
+				mask.Set(DrawListTags::Picking);
+				mask.Set(DrawListTags::SelectionMask);
 				view.SetDrawListMask(mask);
 				return view;
 			};
@@ -77,22 +77,22 @@ namespace zen::test
 			{
 				RenderView view{ makeView(true) };
 				icons.CollectDrawPackets(view);
-				EXPECT_EQ(view.GetDrawPacketCount(DrawListTag::EditorIcon), 2u);
-				EXPECT_EQ(view.GetDrawPacketCount(DrawListTag::Picking), 1u);
-				EXPECT_EQ(view.GetDrawPacketCount(DrawListTag::SelectionMask), 1u);
+				EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::EditorIcon), 2u);
+				EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::Picking), 1u);
+				EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::SelectionMask), 1u);
 
 				// Picking/SelectionMask の packet は専用 PSO を運ぶ(パス側 set-once の上書き規約)。
-				EXPECT_TRUE(view.GetDrawList(DrawListTag::Picking)[0].state.pipeline.IsValid());
-				EXPECT_TRUE(view.GetDrawList(DrawListTag::SelectionMask)[0].state.pipeline.IsValid());
+				EXPECT_TRUE(view.GetDrawList(DrawListTags::Picking)[0].state.pipeline.IsValid());
+				EXPECT_TRUE(view.GetDrawList(DrawListTags::SelectionMask)[0].state.pipeline.IsValid());
 			}
 
 			// 表示 OFF(per-view): 3 リストとも提出しない = 非表示アイコンはクリックも奪わない。
 			{
 				RenderView view{ makeView(false) };
 				icons.CollectDrawPackets(view);
-				EXPECT_EQ(view.GetDrawPacketCount(DrawListTag::EditorIcon), 0u);
-				EXPECT_EQ(view.GetDrawPacketCount(DrawListTag::Picking), 0u);
-				EXPECT_EQ(view.GetDrawPacketCount(DrawListTag::SelectionMask), 0u);
+				EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::EditorIcon), 0u);
+				EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::Picking), 0u);
+				EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::SelectionMask), 0u);
 			}
 
 			// 解放は冪等(選択カウントも戻る)。

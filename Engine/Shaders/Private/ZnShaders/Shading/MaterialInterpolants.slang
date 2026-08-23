@@ -15,6 +15,9 @@ public struct MeshVsOut
     public float3 normalWS : NORMAL0;
     public float2 uv0 : TEXCOORD0;
     public float3 positionWS : TEXCOORD1;
+    // MikkTSpace 接線(ワールド)。w = handedness(±1・nointerpolation 相当の定数だが補間しても符号は不変)。
+    // w == 0 = 接線なし(SurfaceContext.tangentWS の契約と同じ)。
+    public float4 tangentWS : TEXCOORD2;
 };
 
 public struct GBufferOut

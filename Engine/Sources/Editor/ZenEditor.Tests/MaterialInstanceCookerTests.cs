@@ -23,19 +23,60 @@ namespace ZenEditor.Tests
     /// </summary>
     public sealed class MaterialInstanceCookerTests : IDisposable
     {
-        private readonly string _parentPath = TempPath("parent");
-        private readonly string _instancePath = TempPath("instance");
-        private readonly string _midPath = TempPath("mid");
-        private readonly string _parentCooked = TempPath("parentcooked");
-        private readonly string _instanceCooked = TempPath("instancecooked");
+        // 専用ディレクトリに隔離(CAS = cooked 隣接の cas/ を汚さない/親子の DXIL 共有を検証できる)。
+        private readonly string _dir = Directory.CreateDirectory(
+            Path.Combine(Path.GetTempPath(), "ZenMatInst_" + Guid.NewGuid().ToString("N"))).FullName;
+        private readonly string _parentPath;
+        private readonly string _instancePath;
+        private readonly string _midPath;
+        private readonly string _parentCooked;
+        private readonly string _instanceCooked;
 
-        private static string TempPath(string tag) =>
-            Path.Combine(Path.GetTempPath(), $"ZenMatInst_{tag}_{Guid.NewGuid():N}.znasset");
+        public MaterialInstanceCookerTests()
+        {
+            _parentPath = Path.Combine(_dir, "parent.znasset");
+            _instancePath = Path.Combine(_dir, "instance.znasset");
+            _midPath = Path.Combine(_dir, "mid.znasset");
+            _parentCooked = Path.Combine(_dir, "parentcooked.znasset");
+            _instanceCooked = Path.Combine(_dir, "instancecooked.znasset");
+        }
 
         private readonly Guid _roughnessId = Guid.NewGuid();
         private readonly Guid _tintId = Guid.NewGuid();
         private readonly Guid _textureId = Guid.NewGuid();
         private readonly Guid _vectorId = Guid.NewGuid();
+
+        [Fact]
+        public void Cook_Instance_SharesParentDxilInCas()
+        {
+            // 大規模対応の核: インスタンスの product は自己完結のまま、DXIL は CAS(内容アドレス)で
+            // 親と**ディスク 1 部を共有**する。インスタンスを何個焼いても cas は 1 バイトも増えない。
+            AssetId parentId = WriteParent(roughness: 0.25f, tint: 0.5f);
+            CookParent(parentId);
+            string casDir = Path.Combine(_dir, AssetCas.DirectoryName);
+            string[] afterParent = Directory.GetFiles(casDir);
+            Assert.NotEmpty(afterParent);
+
+            var instance = new MaterialInstanceAsset { Parent = parentId };
+            instance.ScalarOverrides.Add(new MaterialScalarOverride
+            {
+                ParameterId = _roughnessId,
+                ParameterName = "Roughness",
+                Value = 0.9f,
+            });
+            CookInstance(instance, parentId);
+
+            Assert.Equal(afterParent, Directory.GetFiles(casDir)); // DXIL の追加コピーはゼロ
+            ReadProduct(_parentCooked, out AssetFileHeader parentHeader);
+            ReadProduct(_instanceCooked, out AssetFileHeader instanceHeader);
+            // 両 product の PS チャンク(行 1)は同一 blob(=同一ハッシュ)を参照する。
+            Assert.Equal(BulkChunkKind.ContentHash, parentHeader.BulkChunks[1].Kind);
+            Assert.Equal(
+                AssetCas.FileNameOf(parentHeader.BulkChunks[1].Hash),
+                AssetCas.FileNameOf(instanceHeader.BulkChunks[1].Hash));
+            // paramBlock(行 0)はインラインのまま(インスタンス固有の値が入る)。
+            Assert.Equal(BulkChunkKind.InlineOffset, instanceHeader.BulkChunks[0].Kind);
+        }
 
         [Fact]
         public void Cook_ScalarOverride_ReplacesValueAndKeepsParentSourceHash()
@@ -524,22 +565,13 @@ namespace ZenEditor.Tests
         private static Guid ReadGuid(byte[] payload, int offset) =>
             new(payload.AsSpan(offset, 16));
 
-        private static byte[] ReadBulk(string path, AssetFileHeader header, int chunkIndex)
-        {
-            BulkChunkRef chunk = header.BulkChunks[chunkIndex];
-            using FileStream stream = File.OpenRead(path);
-            stream.Seek((long)chunk.Offset, SeekOrigin.Begin);
-            byte[] bytes = new byte[chunk.Size];
-            Assert.Equal(bytes.Length, stream.Read(bytes, 0, bytes.Length));
-            return bytes;
-        }
+        private static byte[] ReadBulk(string path, AssetFileHeader header, int chunkIndex) =>
+            // インライン/CAS(DXIL は内容アドレス共有ストア)の両方を解決する。
+            AssetFile.ReadBulkChunk(path, header.BulkChunks[chunkIndex]);
 
         public void Dispose()
         {
-            foreach (string path in new[] { _parentPath, _instancePath, _midPath, _parentCooked, _instanceCooked })
-            {
-                try { File.Delete(path); } catch { }
-            }
+            try { Directory.Delete(_dir, recursive: true); } catch { }
         }
     }
 }

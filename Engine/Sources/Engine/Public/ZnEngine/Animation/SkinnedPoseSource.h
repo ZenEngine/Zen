@@ -27,8 +27,9 @@ namespace zen
 			float* out12PerJoint) const = 0;
 
 		/**
-		* swept 境界(前∪現ポーズの jointPos ± jointBounds の合成球)。
-		* false = ポーズ無し(呼び側は cook の量子化 AABB へフォールバック)。
+		* swept 境界(前∪現ポーズの jointPos ± jointBounds の合成球)。呼び側は dst 量子化窓(clamp 境界)にも
+		* 使うので、**返す境界は skinJoint 全頂点の描画位置を包む**こと(結合できない joint = identity 出力が
+		* あるなら false)。false = ポーズ無し/部分一致(呼び側は cook の量子化 AABB へフォールバック)。
 		*/
 		[[nodiscard]] virtual bool BuildSweptBounds(uint64_t entityRaw,
 			Span<const uint64_t> skinJointPathHashes, Span<const float> jointBounds,

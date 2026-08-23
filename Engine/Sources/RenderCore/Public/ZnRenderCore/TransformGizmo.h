@@ -43,9 +43,11 @@ namespace zen
 		Matrix44f viewProj{ Matrix44f::Identity };    // world→clip
 		Matrix44f invViewProj{ Matrix44f::Identity }; // clip→world(マウスレイ復元用)
 		Vector3f cameraPos{};
+		Vector3f cameraForward{ 0.0f, 0.0f, -1.0f }; // 視線(正規化・ワールド)。正射影の視線/レイ方向に使う
 		float viewportWidth{ 0.0f };
 		float viewportHeight{ 0.0f };
-		float projScaleY{ 1.0f }; // viewToClip の m[1][1](= cot(fovY/2))。画面一定サイズ換算用
+		float projScaleY{ 1.0f }; // viewToClip の m[1][1](透視 = cot(fovY/2) / 正射影 = 1/halfHeight)。画面一定サイズ換算用
+		bool orthographic{ false }; // 正射影(w=1): 画面サイズは距離不変・マウスレイは画素ごとの平行レイ
 	};
 
 	/**
@@ -152,9 +154,10 @@ namespace zen
 	private:
 		TransformGizmo() = default;
 
-		void ResolveHover(const GizmoFrameView& view, const Vector3f& rayDir);
-		void BeginDrag(const GizmoFrameView& view, const Vector3f& rayDir);
-		void ApplyDrag(const GizmoFrameView& view, const Vector3f& rayDir);
+		// rayOrigin/rayDir = マウス位置のワールドレイ(透視 = カメラ位置から / 正射影 = 画素ごとの平行レイ)。
+		void ResolveHover(const GizmoFrameView& view, const Vector3f& rayOrigin, const Vector3f& rayDir);
+		void BeginDrag(const GizmoFrameView& view, const Vector3f& rayOrigin, const Vector3f& rayDir);
+		void ApplyDrag(const GizmoFrameView& view, const Vector3f& rayOrigin, const Vector3f& rayDir);
 
 		//--- ターゲット
 		Vector3f _position{};

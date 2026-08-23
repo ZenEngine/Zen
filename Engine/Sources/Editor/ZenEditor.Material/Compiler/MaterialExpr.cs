@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using ZenEditor.Core.Assets;
 using ZenEditor.Material.Model;
 using ZenEditor.Mathematics;
@@ -117,6 +117,44 @@ namespace ZenEditor.Material.Compiler
     }
 
     /// <summary>
+    /// 経過時間 秒(<c>ctx.time</c>)。定数と同様インライン展開する。値の出所は描画経路が充填する
+    /// SurfaceContext(ZenMaterial.slang)で、生成ソースには「時間を読む」事実だけが焼かれる。
+    /// </summary>
+    public sealed class TimeExpr : MaterialExpr
+    {
+        public TimeExpr()
+        {
+            Type = MaterialValueType.Float1;
+        }
+    }
+
+    public enum CompareOp { Greater, GreaterEqual, Less, LessEqual, Equal }
+
+    /// <summary>
+    /// 条件選択 <c>(left OP right) ? whenTrue : whenFalse</c>。比較はスカラ同士(<see cref="Left"/>/<see cref="Right"/> は Float1)、
+    /// 分岐の 2 式は結果型へ揃えてから渡す(ノード側がブロードキャストする)。
+    /// </summary>
+    public sealed class ConditionalExpr : MaterialExpr
+    {
+        public ConditionalExpr(CompareOp op, MaterialExpr left, MaterialExpr right,
+            MaterialExpr whenTrue, MaterialExpr whenFalse, MaterialValueType type)
+        {
+            Op = op;
+            Left = left;
+            Right = right;
+            WhenTrue = whenTrue;
+            WhenFalse = whenFalse;
+            Type = type;
+        }
+
+        public CompareOp Op { get; }
+        public MaterialExpr Left { get; }
+        public MaterialExpr Right { get; }
+        public MaterialExpr WhenTrue { get; }
+        public MaterialExpr WhenFalse { get; }
+    }
+
+    /// <summary>
     /// bindless テクスチャサンプル(結果は常に Float4 RGBA)。テクスチャ参照は
     /// <c>GeneratedMaterialParams</c> の <c>uint</c> フィールド(bindless SRV index)へ落ち、値(<see cref="Texture"/>)は
     /// シェーダに焼かずデータ側へ集める。同名(<see cref="Name"/>)は 1 フィールドへ集約。
@@ -152,6 +190,34 @@ namespace ZenEditor.Material.Compiler
         /// 同一 Guid の集約では**最初のノード勝ち**(<see cref="SlangMaterialCompiler"/>)。
         /// </summary>
         public Model.Nodes.TextureSamplerOverride SamplerOverride { get; }
+    }
+
+    /// <summary>
+    /// ユーザ記述の Slang コード(Custom ノード)。コンパイラが自由関数
+    /// (<c>customN(&lt;params&gt;) { &lt;code&gt; }</c>)として生成ソースへ埋め込み、呼び出しに落とす。
+    /// コードはソースへそのまま焼かれる = 編集すると SourceHash が変わる(定数ノードと同じ扱い)。
+    /// 引数は宣言ピンの並び(<see cref="ParamNames"/> / <see cref="ParamTypes"/> / <see cref="Args"/> は同じ長さ)。
+    /// </summary>
+    public sealed class CustomExpr : MaterialExpr
+    {
+        public CustomExpr(
+            string code,
+            System.Collections.Generic.IReadOnlyList<string> paramNames,
+            System.Collections.Generic.IReadOnlyList<MaterialValueType> paramTypes,
+            System.Collections.Generic.IReadOnlyList<MaterialExpr> args,
+            MaterialValueType type)
+        {
+            Code = code;
+            ParamNames = paramNames;
+            ParamTypes = paramTypes;
+            Args = args;
+            Type = type;
+        }
+
+        public string Code { get; }
+        public System.Collections.Generic.IReadOnlyList<string> ParamNames { get; }
+        public System.Collections.Generic.IReadOnlyList<MaterialValueType> ParamTypes { get; }
+        public System.Collections.Generic.IReadOnlyList<MaterialExpr> Args { get; }
     }
 
     /// <summary>成分抽出(<c>x.rgb</c> / <c>x.a</c> 等)。float4 → float3 は <c>float3(x)</c> では不正なのでスウィズルで出す。</summary>

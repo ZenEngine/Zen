@@ -39,12 +39,18 @@ namespace ZenEditor.Material
                     continue;
                 }
 
+                int fromPin = PinIndex(connection.From.Owner.Outputs, connection.From);
+                int toPin = PinIndex(connection.To.Owner.Inputs, connection.To);
+                if (fromPin < 0 || toPin < 0)
+                {
+                    continue; // ピン集合から外れた孤児接続(動的ピンの縮小)は保存しない
+                }
                 document.Connections.Add(new MaterialConnectionRecord
                 {
                     FromNode = fromNode,
-                    FromPin = PinIndex(connection.From.Owner.Outputs, connection.From),
+                    FromPin = fromPin,
                     ToNode = toNode,
-                    ToPin = PinIndex(connection.To.Owner.Inputs, connection.To),
+                    ToPin = toPin,
                 });
             }
 

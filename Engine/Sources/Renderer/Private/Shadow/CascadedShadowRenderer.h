@@ -49,6 +49,7 @@ namespace zen
 		RGTextureHandle maps[kCascadeCount]{};
 		ShadowCascade cascades[kCascadeCount]{};
 		float splits[kCascadeCount]{};  // 各カスケードの far 分割距離(ビュー深度)。シェーダの選択に使う
+		float rangeNear{ 0.0f };        // カスケード 0 の near 分割(SDSM の可視レンジ下端。ディザ帯域の基準)
 		float nearPlane{ 0.0f };        // カメラ near(reverse-Z 深度のビュー深度線形化用)
 		uint32_t count{ 0 };
 		// 真 SDSM(GPU フィット)。有効時 cascades/splits の CPU 値は**未充填**(行列/texel/分割の真実は

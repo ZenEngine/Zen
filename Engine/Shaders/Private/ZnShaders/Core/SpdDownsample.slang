@@ -21,10 +21,13 @@
 // 制約・注意:
 //  - テクスチャは ALLOW_UNORDERED_ACCESS かつ typed UAV store 可能なフォーマットであること。
 //  - 4096px 超のソースは 1 パスで全ミップを生成できない(SPD の仕様。その場合は分割する)。
-//  - 初段のソース読みは出力レベル 0 のグリッドをソースへスケーリング + 端クランプで写像する
-//    (SpdSourceBase2x2 参照)。source = output * 2 のときは従来どおりの整数 2x2 読みと一致し、
-//    一致しない(Hi-Z の 2 冪化などでソースが非 2 冪の)場合も範囲外 0 の混入や列/行の
-//    取りこぼしがない(Min / Max 縮小でも保守的 = エッジ複製)。
+//  - 初段のソース読みは出力レベル 0 のグリッドをソースへスケーリング + 端クランプで写像する。
+//    source = output * 2 のときは従来どおりの整数 2x2 読みと一致する。一致しない(Hi-Z の 2 冪化などで
+//    ソースが非 2 冪の)場合、Avg は中心基準の 2x2(SpdSourceBase2x2)、Min / Max は出力テクセルの
+//    被覆域と交差する**全ソーステクセル**(SpdSourceCoverage。縮小率 <= 2 なので最大 3x3)を畳む。
+//    被覆域は 1 セルあたり最大 3 列/行に跨るため、2x2 固定読みだと端の列/行を取りこぼして
+//    Hi-Z の不変条件(セル値 = セル内の全深度の min/max)が破れる(SSR の細シルエット素通り /
+//    オクルージョンの過剰カリング)。範囲外 0 の混入もない(端クランプ)。
 //  - FFX 原典は mip6 を globallycoherent UAV で受け渡すが、現行 Slang(2026.5.2)は bindless
 //    (DescriptorHandle)リソースに coherent 修飾を付けられない(付けても黙って落ちることを確認済み)。
 //    このため mip6 の WG 間受け渡しはアトミック演算(キャッシュをバイパスしデバイスコヒーレント保証)で
@@ -74,10 +77,10 @@ float4 SpdLoadSourceTexel(uint2 p, uint slice)
     return src.Load(int4(p, slice, 0));
 }
 
-// 出力レベル 0 のテクセル(base = テクセル * 2)が被覆するソース 2x2 の起点と 2 つ目の座標。
+// 出力レベル 0 のテクセル(base = テクセル * 2)の中心を挟むソース 2x2 の起点と 2 つ目の座標(Avg 用)。
 // 出力グリッドをソースへスケーリングし(sourceScale。一致時は base そのまま)、端はクランプで
-// エッジ複製する。範囲外読みの 0 が混入しない = Min / Max 縮小でも保守的。縮小率 <= 2 の前提で
-// 隣接テクセルの被覆域が重なる/接するため、ソースの列/行を取りこぼさない。
+// エッジ複製する。範囲外読みの 0 が混入しない。非 2 冪ソースでは被覆域(最大 3 テクセル幅)の
+// 端を読まないことがある = 平均としては十分だが min/max の保守性は無い(Min / Max は SpdSourceCoverage)。
 void SpdSourceBase2x2(uint2 base, out uint2 p0, out uint2 p1)
 {
     // (テクセル + 0.5) * 縮小率 = ソース上の中心。中心を挟む 2x2 の起点 = floor(中心 - 0.5)。
@@ -96,6 +99,38 @@ void SpdLoadSource2x2Texels(uint2 base, uint slice, out float4 v0, out float4 v1
     v1 = SpdLoadSourceTexel(uint2(p0.x, p1.y), slice);
     v2 = SpdLoadSourceTexel(uint2(p1.x, p0.y), slice);
     v3 = SpdLoadSourceTexel(uint2(p1.x, p1.y), slice);
+}
+
+// 出力レベル 0 のテクセル(base = テクセル * 2)の被覆域 [base, base+2) * sourceScale と交差する
+// ソーステクセルの閉区間 [lo, hi]。一致時(sourceScale = 1)は base..base+1 の 2x2 と同一。
+// 縮小率 <= 2(SpdPass::AddPass の前提)なので各軸最大 3 テクセル。端はクランプ。
+void SpdSourceCoverage(uint2 base, out int2 lo, out int2 hi)
+{
+    const float2 start = float2(base) * gSpdConstants.sourceScale;
+    const float2 end = (float2(base) + 2.0) * gSpdConstants.sourceScale;
+    const int2 srcMax = int2(gSpdConstants.sourceMax);
+    lo = clamp(int2(floor(start)), int2(0, 0), srcMax);
+    hi = clamp(int2(ceil(end)) - int2(1, 1), lo, srcMax);
+}
+
+// Min / Max 縮小の初段: 被覆域と交差する全ソーステクセルを reduce で畳む(保守的 = 取りこぼしなし)。
+// reduce は min または max。
+float4 SpdReduceSourceCoverage(uint2 base, uint slice, bool useMin)
+{
+    int2 lo, hi;
+    SpdSourceCoverage(base, lo, hi);
+    float4 result = SpdLoadSourceTexel(uint2(lo), slice); // 先頭テクセルで初期化(下のループは先頭を読み直さない)
+    [loop]
+    for (int y = lo.y; y <= hi.y; ++y)
+    {
+        [loop]
+        for (int x = (y == lo.y) ? lo.x + 1 : lo.x; x <= hi.x; ++x)
+        {
+            const float4 v = SpdLoadSourceTexel(uint2(x, y), slice);
+            result = useMin ? min(result, v) : max(result, v);
+        }
+    }
+    return result;
 }
 
 // mip6 スクラッチの要素インデックス(mip6 は最大 64x64、texel あたり RGBA の 4 要素)
@@ -187,12 +222,8 @@ struct SpdMinClient : ISpdClient
 {
     float4 Reduce4(float4 v0, float4 v1, float4 v2, float4 v3) { return min(min(v0, v1), min(v2, v3)); }
 
-    float4 LoadSource2x2(uint2 base, uint slice)
-    {
-        float4 v0, v1, v2, v3;
-        SpdLoadSource2x2Texels(base, slice, v0, v1, v2, v3);
-        return Reduce4(v0, v1, v2, v3);
-    }
+    // 被覆域の全テクセルを畳む(非 2 冪ソースでも保守的。SpdSourceCoverage 参照)。
+    float4 LoadSource2x2(uint2 base, uint slice) { return SpdReduceSourceCoverage(base, slice, true); }
     float4 LoadMip5(int2 p, uint slice) { return SpdLoadMip5Impl(p, slice); }
     void Store(int2 p, float4 value, uint mip, uint slice) { SpdStoreImpl(p, value, mip, slice); }
     float4 LoadIntermediate(uint x, uint y) { return SpdLoadIntermediateImpl(x, y); }
@@ -207,12 +238,8 @@ struct SpdMaxClient : ISpdClient
 {
     float4 Reduce4(float4 v0, float4 v1, float4 v2, float4 v3) { return max(max(v0, v1), max(v2, v3)); }
 
-    float4 LoadSource2x2(uint2 base, uint slice)
-    {
-        float4 v0, v1, v2, v3;
-        SpdLoadSource2x2Texels(base, slice, v0, v1, v2, v3);
-        return Reduce4(v0, v1, v2, v3);
-    }
+    // 被覆域の全テクセルを畳む(非 2 冪ソースでも保守的。SpdSourceCoverage 参照)。
+    float4 LoadSource2x2(uint2 base, uint slice) { return SpdReduceSourceCoverage(base, slice, false); }
     float4 LoadMip5(int2 p, uint slice) { return SpdLoadMip5Impl(p, slice); }
     void Store(int2 p, float4 value, uint mip, uint slice) { SpdStoreImpl(p, value, mip, slice); }
     float4 LoadIntermediate(uint x, uint y) { return SpdLoadIntermediateImpl(x, y); }

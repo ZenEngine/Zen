@@ -35,6 +35,8 @@ namespace zen
 
 	/** world→view(剛体)からカメラのワールド位置を復元する(pos = -Rᵀ·t)。 */
 	[[nodiscard]] ZNRENDERER_API Vector3f CameraPositionFromWorldToView(const Matrix44f& worldToView);
+	/** worldToView(剛体)からカメラの視線方向(ワールド・正規化。右手系 = ビュー -Z)を取り出す。 */
+	[[nodiscard]] ZNRENDERER_API Vector3f CameraForwardFromWorldToView(const Matrix44f& worldToView);
 
 	/**
 	* グループ数を 2D にタイル化して Dispatch する(D3D12 の各次元 65535 上限対策。x = 最大 4096・y = 残り)。
@@ -69,10 +71,13 @@ namespace zen
 		// ハイブリッド SW/HW 分類の閾値(投影半径 px)。>0 でカリングが slotClass(0=HW/1=SW)を書き、
 		// 両ラスタはそれを読むだけ(判定はカリングの1箇所 = FMA 契約差による食い違いを排除)。0=分類なし。
 		float swPixelThreshold{ 0.0f };
-		// シャドウビュー(ライト空間カリング)用。メインビューは既定のまま。
-		// orthoLod: LOD 誤差を距離不変(誤差[world]×lodScale)で評価する。CSM カスケードでは
-		// lodScale = 1/texelWorldSize = 「誤差がシャドウテクセル何個ぶんか」。
+		// 平行投影ビュー(シャドウカスケード / エディタの正射影メインビュー)。透視メインビューは既定のまま。
+		// orthoLod: LOD 誤差・SW/HW 分類・コーンカリングを距離不変(誤差[world]×lodScale・視線=viewForward)で
+		// 評価する。CSM カスケードでは lodScale = 1/texelWorldSize = 「誤差がシャドウテクセル何個ぶんか」、
+		// 正射影メインビューでは 0.5·画面高/halfHeight(= px/world)。occlusionOrtho=false のまま orthoLod=true なら
+		// HZB 判定は reverse-Z 平行投影プローブ(ComputeHzbProbeOrthoReverseZ)を使う。
 		bool orthoLod{ false };
+		Vector3f viewForward{ 0.0f, 0.0f, -1.0f }; // orthoLod 時のコーンカリング視線(正規化・ワールド)
 		// coneCullEnabled=false: backface cone カリングをしない。シャドウは CullMode::None で片面
 		// キャスター(カーテン等の一枚板)を拾う契約なので、コーンで裏向きクラスタを落とすと影が欠ける。
 		bool coneCullEnabled{ true };

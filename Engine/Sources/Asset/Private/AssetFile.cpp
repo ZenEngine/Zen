@@ -396,6 +396,41 @@ namespace zen
 	bool ReadAssetBulkChunk(const char8_t* path, const BulkChunkRef& chunk, std::vector<std::byte>& outBytes)
 	{
 		outBytes.clear();
+		if (chunk.kind == BulkChunkKind::ContentHash)
+		{
+			// CAS 参照: アセットと同ディレクトリの cas/<hash16 hex>.bin(C# AssetCas と同一規約。
+			// ハッシュ欄 32B のうち先頭 16B = xxHash128、残りゼロ。ファイル名は先頭 16B の hex)。
+			// アセットファイルからの相対解決なのでディレクトリごと移動しても成立する(relocatable)。
+			if (chunk.rawSize == 0)
+			{
+				return true;
+			}
+			std::u8string casPath{ path };
+			const size_t slash{ casPath.find_last_of(u8"/\\") };
+			casPath.resize(slash == std::u8string::npos ? 0 : slash + 1);
+			casPath += u8"cas/";
+			static constexpr char8_t kHex[]{ u8"0123456789ABCDEF" };
+			for (int i = 0; i < 16; ++i)
+			{
+				const uint8_t b{ static_cast<uint8_t>(chunk.hash[i]) };
+				casPath += kHex[b >> 4];
+				casPath += kHex[b & 0xF];
+			}
+			casPath += u8".bin";
+
+			std::unique_ptr<IFileHandle> casFile{ IFileProvider::GetPhysicalProvider().OpenRead(casPath.c_str()) };
+			if (!casFile)
+			{
+				return false; // ストア欠落 = fail-loud(ロード失敗 → 再 cook で復旧)
+			}
+			const int64_t casSize{ casFile->Size() };
+			if (casSize < 0 || static_cast<uint64_t>(casSize) != chunk.rawSize)
+			{
+				return false; // 宣言サイズ不一致 = 破損扱い
+			}
+			outBytes.resize(static_cast<size_t>(chunk.rawSize));
+			return ReadAt(*casFile, outBytes.data(), outBytes.size(), 0);
+		}
 		if (chunk.kind != BulkChunkKind::InlineOffset)
 		{
 			return false;

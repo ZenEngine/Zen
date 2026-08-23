@@ -33,6 +33,14 @@
                               ItemsSource="{Binding ViewModes}"
                               SelectedItem="{Binding SelectedViewMode}"
                               VerticalAlignment="Center" VerticalContentAlignment="Center" />
+                    <!-- SkinnedMesh 離散 LOD(チェーンを持つアセットのみ表示): Auto=画面被覆率/固定。 -->
+                    <ComboBox MinWidth="110" IsVisible="{Binding HasLods}"
+                              ItemsSource="{Binding LodOptions}"
+                              SelectedItem="{Binding SelectedLod}"
+                              VerticalAlignment="Center" VerticalContentAlignment="Center"
+                              ToolTip.Tip="スキンメッシュ離散 LOD(Auto=画面被覆率で自動選択)" />
+                    <TextBlock Text="{Binding LodStatus}" VerticalAlignment="Center"
+                               Opacity="0.6" FontSize="12" />
                 </StackPanel>
             </Border>
             <views:MeshPreviewView />

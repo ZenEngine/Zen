@@ -36,15 +36,40 @@ namespace zen
 			return false; // 破損参照は fail-loud(空として続行しない)
 		}
 
+		// ---- モード別ロード契約(TranslucencyPass.md §3)。blendMode を**先に**確定してから
+		//      必須 chunk を検証する: Opaque/Masked = G-Buffer PS 必須、Translucent/Additive =
+		//      forward PS 必須(G-Buffer 系 chunk は不在が正)。未知値は Opaque へ縮退(防御。正道は再 cook)。
+		switch (product.blendMode)
+		{
+		case static_cast<uint8_t>(MaterialBlendMode::Masked):      _blendMode = MaterialBlendMode::Masked; break;
+		case static_cast<uint8_t>(MaterialBlendMode::Translucent): _blendMode = MaterialBlendMode::Translucent; break;
+		case static_cast<uint8_t>(MaterialBlendMode::Additive):    _blendMode = MaterialBlendMode::Additive; break;
+		default:                                                   _blendMode = MaterialBlendMode::Opaque; break;
+		}
+		const bool translucent{ IsTranslucent() };
+
 		if (product.paramBlockChunk >= ctx.header.bulkChunks.size()
-			|| product.pixelShaderChunk >= ctx.header.bulkChunks.size())
+			|| !ReadAssetBulkChunk(ctx.path, ctx.header.bulkChunks[product.paramBlockChunk], _paramBlock))
 		{
 			return false;
 		}
-		if (!ReadAssetBulkChunk(ctx.path, ctx.header.bulkChunks[product.paramBlockChunk], _paramBlock)
-			|| !ReadAssetBulkChunk(ctx.path, ctx.header.bulkChunks[product.pixelShaderChunk], _pixelShader))
+		if (translucent)
 		{
-			return false;
+			// 半透明: forward PS が唯一の必須シェーダ(旧 cooked に Field 13 は無い = ここで
+			// fail-loud になり再 cook が新形式を供給する)。
+			if (product.forwardShaderChunk >= ctx.header.bulkChunks.size()
+				|| !ReadAssetBulkChunk(ctx.path, ctx.header.bulkChunks[product.forwardShaderChunk], _forwardShader))
+			{
+				return false;
+			}
+		}
+		else
+		{
+			if (product.pixelShaderChunk >= ctx.header.bulkChunks.size()
+				|| !ReadAssetBulkChunk(ctx.path, ctx.header.bulkChunks[product.pixelShaderChunk], _pixelShader))
+			{
+				return false;
+			}
 		}
 		if (product.resolveShaderChunk < ctx.header.bulkChunks.size())
 		{
@@ -67,6 +92,11 @@ namespace zen
 		{
 			(void)ReadAssetBulkChunk(
 				ctx.path, ctx.header.bulkChunks[product.visBufferMaskShaderChunk], _visBufferMaskShader);
+		}
+		// 生成 VS(WPO のみ)。空 = 共有 VS(VsMeshGBufferMaterial)= 従来どおり。
+		if (product.vertexShaderChunk < ctx.header.bulkChunks.size())
+		{
+			(void)ReadAssetBulkChunk(ctx.path, ctx.header.bulkChunks[product.vertexShaderChunk], _vertexShader);
 		}
 
 		// テクスチャ参照表を**ロード時に全件検証**する(以後ブリッジ層は無検査で焼き込める)。
@@ -102,10 +132,18 @@ namespace zen
 		_textures = *textures;
 		_parameters = *parameters;
 		_sourceHash = std::string_view{ reinterpret_cast<const char*>(sourceHash->data()), sourceHash->size() };
-		// ブレンドモード(未知値は Opaque へ縮退 = 前方互換ではなく防御。正道は再 cook)。
-		_blendMode = product.blendMode == static_cast<uint8_t>(MaterialBlendMode::Masked)
-			? MaterialBlendMode::Masked : MaterialBlendMode::Opaque;
+		// _blendMode はロード先頭のモード別契約で確定済み(chunk 検証がモードに依存するため)。
 		_opacityMaskClipValue = product.opacityMaskClipValue;
+		// チャンク存在フラグを確定する(バイト列の empty() は EvictBulk 後に偽陽性になるため、
+		// PSO 経路の分岐はロード時に固定したこのフラグを使う。best-effort 読みの失敗 = 不在扱い)。
+		_fromProduct = true;
+		_hasPixelShader = !_pixelShader.empty();
+		_hasResolveShader = !_resolveShader.empty();
+		_hasShadowShader = !_shadowShader.empty();
+		_hasShadowDistanceShader = !_shadowDistanceShader.empty();
+		_hasVisBufferMaskShader = !_visBufferMaskShader.empty();
+		_hasVertexShader = !_vertexShader.empty();
+		_hasForwardShader = !_forwardShader.empty();
 		return true;
 	}
 }

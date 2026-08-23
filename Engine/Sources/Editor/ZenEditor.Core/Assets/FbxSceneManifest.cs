@@ -154,7 +154,8 @@ namespace ZenEditor.Core.Assets
         public required string TempDirectory { get; init; }
 
         private const uint GeometryMagic = 0x49474D5Au; // 'ZMGI'(ImportedMeshGeometry)
-        private const int GeometryVersion = 1;
+        // C++ kImportedMeshGeometryVersion のミラー。v2 = StaticMeshVertex 48B(MikkTSpace tangent 追加)。
+        private const int GeometryVersion = 2;
 
         /// <summary>
         /// geometry artifact を 1 メッシュぶん読む。manifest 記述(codec/version/kind)と

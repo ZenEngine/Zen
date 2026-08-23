@@ -390,6 +390,67 @@ namespace ZenEditor.Core.Assets
             ToBytes(header, ReadOnlySpan<byte>.Empty, new[] { payload.ToArray() });
 
         /// <summary>
+        /// bulk チャンク 1 本の書き込み指定。<see cref="ContentAddressed"/> = true のチャンクはファイルへ
+        /// 連結せず CAS(<see cref="AssetCas"/>)へ置き、行は ContentHash 参照になる(共有・重複排除対象)。
+        /// </summary>
+        public readonly record struct BulkChunkData(byte[] Bytes, bool ContentAddressed);
+
+        /// <summary>
+        /// <see cref="ToBytes(AssetFileHeader, ReadOnlySpan{byte}, IReadOnlyList{byte[]})"/> の CAS 対応版。
+        /// ContentAddressed 指定のチャンクは <paramref name="casDirectory"/>/cas/ へ write-if-absent で置かれ、
+        /// 行は <see cref="BulkChunkKind.ContentHash"/> になる(ファイル内へは連結しない)。インライン指定は従来どおり。
+        /// <paramref name="casDirectory"/> は**このファイルを最終的に置くディレクトリ**を渡すこと
+        /// (読み手はファイルからの相対で cas/ を解決する。atomic publish の temp が同ディレクトリ内なら一致する)。
+        /// </summary>
+        public static byte[] ToBytes(
+            AssetFileHeader header, ReadOnlySpan<byte> payload, IReadOnlyList<BulkChunkData> bulk, string casDirectory)
+        {
+            header.BulkChunks.Clear();
+            for (int i = 0; i < bulk.Count; i++)
+            {
+                header.BulkChunks.Add(new BulkChunkRef()); // count を確定(BulkIndex セクションのサイズ計算用)
+            }
+
+            long offset = CalculatePayloadOffset(header) + payload.Length; // Payload(props)直後からインライン bulk
+            for (int i = 0; i < bulk.Count; i++)
+            {
+                if (bulk[i].ContentAddressed)
+                {
+                    header.BulkChunks[i] = new BulkChunkRef
+                    {
+                        Kind = BulkChunkKind.ContentHash,
+                        Codec = AssetCodec.None,
+                        RawSize = (ulong)bulk[i].Bytes.LongLength,
+                        Hash = AssetCas.Store(casDirectory, bulk[i].Bytes),
+                    };
+                }
+                else
+                {
+                    header.BulkChunks[i] = new BulkChunkRef
+                    {
+                        Kind = BulkChunkKind.InlineOffset,
+                        Codec = AssetCodec.None,
+                        RawSize = (ulong)bulk[i].Bytes.LongLength,
+                        Size = (ulong)bulk[i].Bytes.LongLength,
+                        Offset = (ulong)offset,
+                    };
+                    offset += bulk[i].Bytes.LongLength;
+                }
+            }
+
+            using var stream = new MemoryStream();
+            Write(stream, header, payload);              // envelope..Payload(props)
+            foreach (BulkChunkData chunk in bulk)
+            {
+                if (!chunk.ContentAddressed)
+                {
+                    stream.Write(chunk.Bytes, 0, chunk.Bytes.Length); // インラインだけ末尾へ連結
+                }
+            }
+            return stream.ToArray();
+        }
+
+        /// <summary>
         /// **ヘッダだけ**差し替えたファイル全体を組み直す(payload/bulk はバイト保存=native opaque でも安全)。
         /// 用途: import 後の ImportMap/RegistryMeta 追記(例: StaticMesh の slot マテリアル)。
         /// 呼び出し側は <see cref="TryReadHeader"/> で得た header の Imports/RegistryMeta 等を書き換えて渡す。
@@ -532,8 +593,42 @@ namespace ZenEditor.Core.Assets
             return bytes;
         }
 
+        /// <summary>
+        /// 全 bulk チャンクが現在のディスク状態で解決可能か(ContentHash 参照 = CAS ファイルの存在+サイズ照合)。
+        /// cook-on-resolve の鮮度判定で使う: product 本体が新しくても cas/ が消されていれば stale 扱いにして
+        /// 再 cook させる(write-if-absent なので再 cook が欠けた blob だけを復元する)。
+        /// </summary>
+        public static bool BulkChunksResolvable(string path, AssetFileHeader header)
+        {
+            foreach (BulkChunkRef chunk in header.BulkChunks)
+            {
+                if (chunk.Kind != BulkChunkKind.ContentHash)
+                {
+                    continue; // インラインはファイル本体と同居(TryReadHeader が通っていれば十分)
+                }
+                var info = new FileInfo(AssetCas.ResolvePath(path, chunk.Hash));
+                if (!info.Exists || (ulong)info.Length != chunk.RawSize)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         public static byte[] ReadBulkChunk(string path, BulkChunkRef chunk)
         {
+            if (chunk.Kind == BulkChunkKind.ContentHash)
+            {
+                // CAS 参照: product と同ディレクトリの cas/<hash>.bin(AssetCas 規約。C++ 読み手と同一)。
+                string casPath = AssetCas.ResolvePath(path, chunk.Hash);
+                byte[] casBytes = File.ReadAllBytes(casPath);
+                if ((ulong)casBytes.LongLength != chunk.RawSize)
+                {
+                    throw new InvalidDataException(
+                        $"CAS チャンクのサイズが宣言と一致しません: {casPath}({casBytes.LongLength} != {chunk.RawSize})");
+                }
+                return casBytes;
+            }
             if (chunk.Kind != BulkChunkKind.InlineOffset)
             {
                 throw new NotSupportedException($"Bulk chunk kind is not supported by file-local reader: {chunk.Kind}");

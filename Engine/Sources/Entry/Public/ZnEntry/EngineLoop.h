@@ -86,6 +86,7 @@ namespace zen
 		void InitializeWorldSubsystems(World& world); // Initialize+TaskSystem 注入+physics→描画 push 結線
 
 		uint64_t _frameCount{ 0 };
+		double _timeSeconds{ 0.0 }; // 起動からの経過秒(deltaSeconds の累積。ViewportContext へ float で配る)
 		// 自動化(CI/自動チューニング): --screenshot-frame=N [--screenshot-name=X] --exit-frame=M
 		uint64_t _screenshotFrame{ 0 }; // 0 = 無効
 		uint64_t _exitFrame{ 0 };       // 0 = 無効

@@ -93,6 +93,16 @@ namespace zen
 		void SetViewConstants(rhi::GpuVirtualAddress va) noexcept { _viewConstants = va; }
 		[[nodiscard]] rhi::GpuVirtualAddress ViewConstants() const noexcept { return _viewConstants; }
 
+		//--- **unjittered** の per-view 定数(viewProj/invViewProj がジッタ無し・jitter=0。他は同値)。
+		//    TAA の**後**に LDR へ乗せるオーバーレイ(グリッド/ギズモ/アイコン/デバッグ線/選択アウトライン)は
+		//    テンポラル蓄積を受けないので、ジッタ入り行列で描くと毎フレーム ±0.5px 揺れて見える(正射影の
+		//    軸平行なグリッド線で顕著)。ジッタ注入側が用意する。未設定(0)= ViewConstants と同じ(ジッタ無し view)。
+		void SetViewConstantsUnjittered(rhi::GpuVirtualAddress va) noexcept { _viewConstantsUnjittered = va; }
+		[[nodiscard]] rhi::GpuVirtualAddress ViewConstantsUnjittered() const noexcept
+		{
+			return _viewConstantsUnjittered != 0 ? _viewConstantsUnjittered : _viewConstants;
+		}
+
 		//--- メッシュレット(VisBuffer)経路が有効な view か。true のとき MeshFeature はメッシュレット
 		//    対応インスタンスの **GBuffer リスト提出だけをスキップ**する(GPU 駆動経路が描くため。
 		//    ShadowDepth/Velocity/Picking/SelectionMask は従来通り)。per-view なのは、プローブ面など
@@ -115,6 +125,10 @@ namespace zen
 		/** Engine フレーム番号(履歴テクスチャのパリティ/ノイズ index 用。単調増加)。 */
 		void SetFrameIndex(uint64_t frameIndex) noexcept { _frameIndex = frameIndex; }
 		[[nodiscard]] uint64_t FrameIndex() const noexcept { return _frameIndex; }
+
+		/** Engine 経過時間 秒(マテリアル Time ノード用。ViewportContext::TimeSeconds のコピー)。 */
+		void SetTimeSeconds(float timeSeconds) noexcept { _timeSeconds = timeSeconds; }
+		[[nodiscard]] float TimeSeconds() const noexcept { return _timeSeconds; }
 
 		//--- view 単位の描画設定(ViewMode/露出)。所有者は ViewportContext(Engine)で、結線層が
 		//    毎フレームここへコピーする。パイプラインは読むだけ(描画中の真実はこれ。CVar ではない)。
@@ -157,13 +171,17 @@ namespace zen
 		float _jitterX{ 0.0f }; // TAA ジッタ(NDC。viewToClip 注入済み値の控え)
 		float _jitterY{ 0.0f };
 		rhi::GpuVirtualAddress _viewConstants{ 0 };
+		rhi::GpuVirtualAddress _viewConstantsUnjittered{ 0 }; // 0 = _viewConstants と同じ(ジッタ無し)
 		uint64_t _viewId{ 0 };
 		bool _meshletGBufferSkip{ false }; // VisBuffer 経路の view のみ true(既定 false = プローブ等はレガシー)
 		bool _meshletShadowSkip{ false };  // メッシュレットシャドウ有効の view のみ true(GPU 駆動側が影を描く)
 		uint64_t _frameIndex{ 0 };
+		float _timeSeconds{ 0.0f };
 		RenderViewSettings _settings{}; // 既定 = Lit / Auto 露出(probe capture 等のミニ view はこの既定のまま)
 		// 既定マスクは GBuffer のみ(probe capture 等のミニ view が明示設定なしで従来動作)。
-		DrawListMask _collectMask{ DrawListMask::Bit(DrawListTag::GBuffer) };
-		TArray<DrawPacket> _drawLists[kDrawListCount]{};
+		DrawListMask _collectMask{ DrawListMask::Bit(DrawListTags::GBuffer) };
+		// リストは registry 容量ぶん静的に持つ(タグ数は起動後に増えないが、view 生成時点の
+		// Count に依存しない=順序フリー。空リストのコストは TArray ヘッダのみ)。
+		TArray<DrawPacket> _drawLists[kDrawListTagCapacity]{};
 	};
 }

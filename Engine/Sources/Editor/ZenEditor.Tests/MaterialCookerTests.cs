@@ -18,8 +18,18 @@ namespace ZenEditor.Tests
     /// </summary>
     public sealed class MaterialCookerTests : IDisposable
     {
-        private readonly string _mat = Path.Combine(Path.GetTempPath(), "ZenMatCook_" + Guid.NewGuid().ToString("N") + ".znasset");
-        private readonly string _cooked = Path.Combine(Path.GetTempPath(), "ZenMatCook_" + Guid.NewGuid().ToString("N") + ".cooked");
+        // 専用ディレクトリに隔離する(CAS = cooked 隣接の cas/ を使うため、%TEMP% 直下だと
+        // 並列テストと共有になりファイル数の検証がフレークする+ゴミが残る)。
+        private readonly string _dir = Directory.CreateDirectory(
+            Path.Combine(Path.GetTempPath(), "ZenMatCook_" + Guid.NewGuid().ToString("N"))).FullName;
+        private readonly string _mat;
+        private readonly string _cooked;
+
+        public MaterialCookerTests()
+        {
+            _mat = Path.Combine(_dir, "source.znasset");
+            _cooked = Path.Combine(_dir, "cooked.znasset");
+        }
 
         [Fact]
         public void Cook_ConstantGraph_EmitsShaderAndParamBlock()
@@ -145,6 +155,99 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void Cook_PositionOffsetGraph_EmitsVertexShaderAndDistanceShader()
+        {
+            // WPO(Opaque): 生成 VS(MeshMaterialVertexStage<GeneratedMaterial>)と距離マップ PS が焼かれる
+            // (シャドウ depth PS / VisBuffer マスク PS は Masked 専用のまま無し)。実コンパイルまで通す =
+            // 「evalVertex 入り生成マテリアルが VS テンプレートでコンパイルできる」ことの保証。
+            var graph = new MaterialGraph();
+            var amp = new ScalarParameterNode { ParameterName = "Amp", Value = 0.25f };
+            graph.Add(amp);
+            graph.Connect(amp.Outputs[0], graph.Output.PositionOffset);
+
+            ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
+
+            // bulk: param / PS / resolve + distance PS(3)+ VS(4)= 5 本。
+            Assert.Equal(5, header.BulkChunks.Count);
+            Assert.Equal(0xFFFFFFFFu, cooked.ShadowShaderChunk);        // depth-only は PS 不要(Opaque)
+            Assert.Equal(3u, cooked.ShadowDistanceShaderChunk);
+            Assert.Equal(0xFFFFFFFFu, cooked.VisBufferMaskShaderChunk); // Masked 専用のまま
+            Assert.Equal(4u, cooked.VertexShaderChunk);
+            foreach (uint chunk in new[] { cooked.ShadowDistanceShaderChunk, cooked.VertexShaderChunk })
+            {
+                byte[] dxil = ReadBulk(header, (int)chunk);
+                Assert.True(dxil.Length > 64);
+                Assert.Equal((byte)'D', dxil[0]);
+                Assert.Equal((byte)'X', dxil[1]);
+                Assert.Equal((byte)'B', dxil[2]);
+                Assert.Equal((byte)'C', dxil[3]);
+            }
+        }
+
+        [Fact]
+        public void Cook_CustomAndStaticSwitchGraph_CompilesAllTemplates()
+        {
+            // Custom の自由関数 + Static Switch を含む生成ソースが G-Buffer/VisBuffer リゾルブ両テンプレート
+            // への差し込みで実コンパイルできる(自由関数と import 順の整合の保証)。
+            var graph = new MaterialGraph();
+            var custom = new ZenEditor.Material.Model.Nodes.CustomNode
+            {
+                InputsSpec = "UV:float2",
+                OutputType = MaterialValueType.Float3,
+                Code = "return float3(frac(UV * 8.0), 0.5);",
+            };
+            var sw = new ZenEditor.Material.Model.Nodes.StaticSwitchNode { Value = true };
+            graph.Add(custom);
+            graph.Add(sw);
+            graph.Connect(custom.Outputs[0], sw.Inputs[0]);
+            graph.Connect(sw.Outputs[0], graph.Output.BaseColor);
+
+            ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
+
+            Assert.Equal(3, header.BulkChunks.Count); // Opaque・WPO 無し = 従来どおり 3 本
+            byte[] dxil = ReadBulk(header, (int)cooked.PixelShaderChunk);
+            Assert.True(dxil.Length > 64);
+        }
+
+        [Fact]
+        public void Cook_ShaderChunks_AreContentAddressed_AndRecookAddsNothing()
+        {
+            // DXIL は CAS(cooked 隣接の cas/)へ置かれる: チャンク行は ContentHash 参照で、
+            // param ブロック(chunk 0)だけがインライン。再 cook(同一ソース)は cas に何も足さない
+            // (write-if-absent = インスタンスを何個焼いても同一 DXIL はディスク 1 部)。
+            var graph = new MaterialGraph();
+            var rough = new ScalarParameterNode { ParameterName = "R", Value = 0.5f };
+            graph.Add(rough);
+            graph.Connect(rough.Outputs[0], graph.Output.Roughness);
+
+            CookGraph(graph, out AssetFileHeader header);
+
+            Assert.Equal(BulkChunkKind.InlineOffset, header.BulkChunks[0].Kind); // param ブロック
+            for (int i = 1; i < header.BulkChunks.Count; i++)
+            {
+                Assert.Equal(BulkChunkKind.ContentHash, header.BulkChunks[i].Kind); // DXIL は全て CAS
+            }
+            string casDir = Path.Combine(Path.GetDirectoryName(_cooked)!, AssetCas.DirectoryName);
+            int filesAfterFirst = Directory.GetFiles(casDir).Length;
+            Assert.True(filesAfterFirst > 0);
+
+            // 同一グラフの再 cook(= 同じ切替値のインスタンスを追加で焼くのと同型)。
+            CookGraph(graph, out AssetFileHeader again);
+            Assert.Equal(filesAfterFirst, Directory.GetFiles(casDir).Length); // cas は増えない
+            Assert.True(AssetFile.BulkChunksResolvable(_cooked, again));
+        }
+
+        [Fact]
+        public void Cook_OpaqueWithoutPositionOffset_HasNoVertexShaderChunk()
+        {
+            // WPO 未接続の Opaque は従来どおり 3 本のまま(vertexShaderChunk = 不在)。
+            var graph = new MaterialGraph();
+            ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
+            Assert.Equal(3, header.BulkChunks.Count);
+            Assert.Equal(0xFFFFFFFFu, cooked.VertexShaderChunk);
+        }
+
+        [Fact]
         public void OutputNode_OpacityMaskPin_UsableOnlyWhenMasked()
         {
             // Opacity Mask ピンは Masked のときだけ消費される(エディタのグレーアウト判定)。
@@ -197,6 +300,64 @@ namespace ZenEditor.Tests
             return graph;
         }
 
+        [Fact]
+        public void Cook_TranslucentGraph_EmitsForwardShaderOnly()
+        {
+            // 半透明: forward PS だけが焼かれ、G-Buffer/リゾルブ/シャドウ系 chunk は不在
+            // (モード別ロード契約 = ランタイム ResMaterial は forward を必須検証し pixel を読まない)。
+            var graph = new MaterialGraph();
+            var color = new Vector3Node { X = 1.0f, Y = 0.5f, Z = 0.25f };
+            var opacity = new ConstantNode { Value = 0.5f };
+            graph.Add(color);
+            graph.Add(opacity);
+            graph.Connect(color.Outputs[0], graph.Output.BaseColor);
+            graph.Connect(opacity.Outputs[0], graph.Output.Alpha);
+            graph.Output.BlendMode = MaterialBlendMode.Translucent;
+
+            ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
+
+            Assert.Equal(2, header.BulkChunks.Count); // param / forward PS のみ
+            Assert.Equal(2, cooked.BlendMode);
+            Assert.Equal(0xFFFFFFFFu, cooked.PixelShaderChunk);
+            Assert.Equal(0xFFFFFFFFu, cooked.ResolveShaderChunk);
+            Assert.Equal(0xFFFFFFFFu, cooked.ShadowShaderChunk);
+            Assert.Equal(0xFFFFFFFFu, cooked.ShadowDistanceShaderChunk);
+            Assert.Equal(0xFFFFFFFFu, cooked.VisBufferMaskShaderChunk);
+            Assert.Equal(1u, cooked.ForwardShaderChunk);
+
+            // forward PS は実コンパイル済みの DXIL コンテナ('DXBC')。
+            byte[] dxil = ReadBulk(header, (int)cooked.ForwardShaderChunk);
+            Assert.True(dxil.Length > 64);
+            Assert.Equal((byte)'D', dxil[0]);
+            Assert.Equal((byte)'X', dxil[1]);
+            Assert.Equal((byte)'B', dxil[2]);
+            Assert.Equal((byte)'C', dxil[3]);
+        }
+
+        [Fact]
+        public void Cook_AdditiveGraph_HasDistinctSourceHash()
+        {
+            // 同一グラフの Translucent と Additive は SourceHash が分かれること。
+            // (差は forward エントリの alpha 出力だけ = ソースへモードを焼かないと hash 衝突し、
+            //  ランタイム PSO キャッシュ(hash × path)が PS を取り違える。)
+            static MaterialGraph Build(MaterialBlendMode mode)
+            {
+                var graph = new MaterialGraph();
+                var color = new Vector3Node { X = 0.2f, Y = 0.9f, Z = 0.4f };
+                graph.Add(color);
+                graph.Connect(color.Outputs[0], graph.Output.BaseColor);
+                graph.Output.BlendMode = mode;
+                return graph;
+            }
+
+            ParsedMaterial translucent = CookGraph(Build(MaterialBlendMode.Translucent), out _);
+            ParsedMaterial additive = CookGraph(Build(MaterialBlendMode.Additive), out AssetFileHeader header);
+
+            Assert.Equal(3, additive.BlendMode);
+            Assert.Equal(1u, additive.ForwardShaderChunk);
+            Assert.NotEqual(translucent.SourceHash, additive.SourceHash);
+        }
+
         // product blob を直読みしたテスト用 DTO(ランタイムの ResMaterial が読む面と同じフィールド)。
         private sealed class ParsedMaterial
         {
@@ -207,6 +368,8 @@ namespace ZenEditor.Tests
             public uint ShadowShaderChunk;
             public uint ShadowDistanceShaderChunk;
             public uint VisBufferMaskShaderChunk;
+            public uint VertexShaderChunk;
+            public uint ForwardShaderChunk;
             public byte BlendMode;
             public float OpacityMaskClipValue;
             public readonly System.Collections.Generic.List<ParsedTexture> Textures = new();
@@ -241,7 +404,7 @@ namespace ZenEditor.Tests
         /// payload は product blob('ZPRB'。AssetSystemV2 §5)。テストは C++ MaterialProduct のレイアウト
         /// (root 56B: sourceHash@0 / chunks@8,12,16 / textures span@20 / parameters span@28 /
         /// blendMode@36 / opacityMaskClipValue@40 / shadowShaderChunk@44 / shadowDistanceShaderChunk@48 /
-        /// visBufferMaskShaderChunk@52、
+        /// visBufferMaskShaderChunk@52 / vertexShaderChunk@56、
         /// テクスチャ要素 56B: offset@0 / texture guid@8 / parameterId@24 / name@40 / addressOverride@48)を
         /// 直読みで検証する — レイアウトの契約自体は MaterialProductGoldenTests(golden fixture)が守る。
         /// </summary>
@@ -266,6 +429,8 @@ namespace ZenEditor.Tests
                 ShadowShaderChunk = BitConverter.ToUInt32(payload, root + 44),
                 ShadowDistanceShaderChunk = BitConverter.ToUInt32(payload, root + 48),
                 VisBufferMaskShaderChunk = BitConverter.ToUInt32(payload, root + 52),
+                VertexShaderChunk = BitConverter.ToUInt32(payload, root + 56),
+                ForwardShaderChunk = BitConverter.ToUInt32(payload, root + 60),
             };
             uint texOffset = BitConverter.ToUInt32(payload, root + 20);
             uint texCount = BitConverter.ToUInt32(payload, root + 24);
@@ -286,19 +451,13 @@ namespace ZenEditor.Tests
         private byte[] ReadBulk(AssetFileHeader header, int chunkIndex)
         {
             Assert.InRange(chunkIndex, 0, header.BulkChunks.Count - 1);
-            BulkChunkRef chunk = header.BulkChunks[chunkIndex];
-            using FileStream stream = File.OpenRead(_cooked);
-            stream.Seek((long)chunk.Offset, SeekOrigin.Begin);
-            byte[] bytes = new byte[chunk.Size];
-            int read = stream.Read(bytes, 0, bytes.Length);
-            Assert.Equal(bytes.Length, read);
-            return bytes;
+            // AssetFile.ReadBulkChunk はインライン/CAS(DXIL は内容アドレス共有ストア)の両方を解決する。
+            return AssetFile.ReadBulkChunk(_cooked, header.BulkChunks[chunkIndex]);
         }
 
         public void Dispose()
         {
-            try { File.Delete(_mat); } catch { }
-            try { File.Delete(_cooked); } catch { }
+            try { Directory.Delete(_dir, recursive: true); } catch { }
         }
     }
 }

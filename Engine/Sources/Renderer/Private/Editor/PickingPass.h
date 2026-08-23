@@ -51,9 +51,15 @@ namespace zen
 		* (深度 EQUAL が DAG 簡約/MS 変換式差で成立しない)ため、`visBuffer`+`meshletVisibleList`+
 		* `meshletInstancesSrv` を渡すと抽出 CS が payload → instance → pickingId を直引きする
 		* (ID ラスタ非ゼロ=レガシー最前面が優先。無効ハンドルでフォールバック無効)。
+		*
+		* `wireframeLines` = true(ViewMode::Wireframe): ID をラインラスタ(fillmode=wireframe)+
+		* 自前深度(Greater/書き込み=最前面の線が勝つ)で描き、抽出は近傍探索(ピック許容 px)。
+		* 面は当たらず**線そのもの**に当たる(DCC のワイヤ表示のクリック選択)。sceneDepth は使わない
+		* (無効ハンドル可)。
 		*/
 		void AddPasses(RenderGraph& graph, Span<const DrawPacket> packets, RGTextureHandle sceneDepth, RenderView& view,
-			RGTextureHandle visBuffer = {}, RGBufferHandle meshletVisibleList = {}, uint32_t meshletInstancesSrv = 0);
+			RGTextureHandle visBuffer = {}, RGBufferHandle meshletVisibleList = {}, uint32_t meshletInstancesSrv = 0,
+			bool wireframeLines = false);
 
 		/**
 		* 完了したピック結果を取り出す(GPU 完了済み=提出から MaxFramesInFlight 後)。
@@ -77,6 +83,7 @@ namespace zen
 
 		rhi::Device& _device;
 		rhi::PipelineHandle _idPipeline{};      // VsMeshPicking/PsMeshPicking(R32_Uint + depth EQUAL)
+		rhi::PipelineHandle _idWirePipeline{};  // 同シェーダのラインラスタ版(自前深度 Greater。ワイヤ表示用)
 		rhi::PipelineHandle _extractPipeline{}; // CsPickingExtract(1 texel → 4B バッファ)
 		rhi::BufferHandle _readback{};          // 4B × MaxFramesInFlight のリング(Readback ヒープ)
 		std::optional<PendingPick> _pending{};

@@ -32,6 +32,20 @@ namespace ZenEditor.Tests
             Assert.Equal("SponzaCopy.znasset", AssetNaming.SanitizeFileName("Sponza Copy.znasset"));
         }
 
+        [Fact]
+        public void ForbiddenCharacters_MatchesSanitizeRule()
+        {
+            // 入力フィルタ用の一覧は Sanitize/IsValid の禁止集合と同一であること。
+            foreach (char c in AssetNaming.ForbiddenCharacters)
+            {
+                Assert.False(AssetNaming.IsValid("a" + c + "b"));
+                Assert.Equal("ab", AssetNaming.Sanitize("a" + c + "b"));
+            }
+            Assert.Contains('*', AssetNaming.ForbiddenCharacters);
+            Assert.Contains(' ', AssetNaming.ForbiddenCharacters);
+            Assert.Contains('/', AssetNaming.ForbiddenCharacters);
+        }
+
         [Theory]
         [InlineData("NewLevel", true)]
         [InlineData("New Level", false)]                // 空白

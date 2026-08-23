@@ -41,7 +41,8 @@ namespace zen
 		[[nodiscard]] GBufferOutput AddPass(
 			RenderGraph& graph, uint32_t width, uint32_t height,
 			const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
-			const Matrix44f& viewProj, const Vector3f& cameraPos, uint32_t materialBufferSrv);
+			const Matrix44f& viewProj, const Vector3f& cameraPos, uint32_t materialBufferSrv,
+			float timeSeconds = 0.0f);
 
 	private:
 		rhi::Device& _device;

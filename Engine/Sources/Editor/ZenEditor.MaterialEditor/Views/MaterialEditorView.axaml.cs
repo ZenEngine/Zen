@@ -44,6 +44,7 @@ namespace ZenEditor.MaterialEditor.Views
         {
             InitializeComponent();
             UI.Controls.NodifyEditorStateRecovery.Attach(Editor); // 固着した選択/パン状態の回収
+            UI.Controls.NodifyAnchorRefresh.Attach(Editor); // 再ドック後の接続線アンカーずれの回収
 
             this.DataContextChanged += OnDataContextChanged;
 

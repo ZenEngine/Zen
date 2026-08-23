@@ -78,7 +78,7 @@ namespace zen
 	VisBufferOutput VisBufferPass::AddPass(
 		RenderGraph& graph, const uint32_t width, const uint32_t height,
 		const MeshletScene& scene, const MeshletCullOutputs& cull, const Matrix44f& viewProj,
-		const bool useHybridClass, const uint32_t materialBufferSrv)
+		const bool useHybridClass, const uint32_t materialBufferSrv, const float timeSeconds)
 	{
 		VisBufferOutput output{};
 
@@ -119,11 +119,12 @@ namespace zen
 			},
 			[device = &_device, pipeline = _pipeline, instancesSrv = scene.InstancesSrv(), viewProj,
 				capacity = cull.capacity, slotsSrv = scene.SlotsSrv(), maskedBucketMask, maskedBuckets,
-				materialBufferSrv](
+				materialBufferSrv, timeSeconds](
 				const RenderGraphRegistry& registry, const VisBufferPassData& data, rhi::CommandContext& ctx)
 			{
 				VisBufferRasterConstants constants{};
 				constants.viewProj = viewProj;
+				constants.timeSeconds = timeSeconds;
 				constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
 				constants.instancesSrv = instancesSrv;
 				// ハイブリッド分類はカリングが書いた slotClass を読むだけ(SW スロットをスキップ)。
@@ -157,7 +158,7 @@ namespace zen
 		RenderGraph& graph, const MeshletScene& scene,
 		const RGBufferHandle compactedList, const RGBufferHandle meshDispatchArgs, const RGBufferHandle counters,
 		const uint32_t capacity, const VisBufferOutput& target, const Matrix44f& viewProj,
-		const uint32_t materialBufferSrv)
+		const uint32_t materialBufferSrv, const float timeSeconds)
 	{
 		struct VisBufferAppendData
 		{
@@ -179,11 +180,12 @@ namespace zen
 				data.meshDispatchArgs = builder.Read(meshDispatchArgs, rhi::PipelineAccess::IndirectArgs);
 			},
 			[device = &_device, pipeline = _pipeline, instancesSrv = scene.InstancesSrv(), viewProj, capacity,
-				slotsSrv = scene.SlotsSrv(), maskedBucketMask, maskedBuckets, materialBufferSrv](
+				slotsSrv = scene.SlotsSrv(), maskedBucketMask, maskedBuckets, materialBufferSrv, timeSeconds](
 				const RenderGraphRegistry& registry, const VisBufferAppendData& data, rhi::CommandContext& ctx)
 			{
 				VisBufferRasterConstants constants{};
 				constants.viewProj = viewProj;
+				constants.timeSeconds = timeSeconds;
 				constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
 				constants.instancesSrv = instancesSrv;
 				constants.countersSrv = registry.GetSrvIndex(data.counters);
@@ -208,7 +210,8 @@ namespace zen
 
 	void VisBufferPass::AddMaskedPass(
 		RenderGraph& graph, const MeshletScene& scene, const MeshletCullOutputs& cull,
-		const VisBufferOutput& target, const Matrix44f& viewProj, const uint32_t materialBufferSrv)
+		const VisBufferOutput& target, const Matrix44f& viewProj, const uint32_t materialBufferSrv,
+		const float timeSeconds)
 	{
 		const uint32_t maskedBucketMask{ scene.MaskedBucketMask() };
 		if (maskedBucketMask == 0)
@@ -232,11 +235,12 @@ namespace zen
 				data.meshDispatchArgs = builder.Read(cull.meshDispatchArgs, rhi::PipelineAccess::IndirectArgs);
 			},
 			[device = &_device, instancesSrv = scene.InstancesSrv(), viewProj, capacity = cull.capacity,
-				slotsSrv = scene.SlotsSrv(), maskedBucketMask, maskedBuckets, materialBufferSrv](
+				slotsSrv = scene.SlotsSrv(), maskedBucketMask, maskedBuckets, materialBufferSrv, timeSeconds](
 				const RenderGraphRegistry& registry, const VisBufferMaskedData& data, rhi::CommandContext& ctx)
 			{
 				VisBufferRasterConstants constants{};
 				constants.viewProj = viewProj;
+				constants.timeSeconds = timeSeconds;
 				constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
 				constants.instancesSrv = instancesSrv;
 				constants.visibleMeshletCapacity = capacity;

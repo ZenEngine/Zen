@@ -45,17 +45,32 @@ namespace zen
 			return true;
 		}
 
-		// マウス px → ワールドレイ方向。reverse-Z の近平面(z=1)を逆投影する(Grid.slang と同じ NaN 回避)。
-		Vector3f PointerRayDir(const GizmoFrameView& view, float px, float py)
+		// マウス px → ワールドレイ。reverse-Z の近平面(z=1)を逆投影する(Grid.slang と同じ NaN 回避)。
+		// 透視: 原点 = カメラ位置・方向 = カメラ→近平面点。正射影: 原点 = 近平面点(画素ごとに異なる)・
+		// 方向 = 視線(全画素で平行)。正射影でカメラ位置を原点にすると画面端ほどレイが斜めに走り、
+		// ハンドルの当たりとドラッグ拘束が滑る。
+		void PointerRay(const GizmoFrameView& view, float px, float py, Vector3f& outOrigin, Vector3f& outDir)
 		{
 			const float ndcX{ (px / view.viewportWidth) * 2.0f - 1.0f };
 			const float ndcY{ 1.0f - (py / view.viewportHeight) * 2.0f };
 			const Homogeneous nearH{ MultiplyPoint(view.invViewProj, ndcX, ndcY, 1.0f, 1.0f) };
 			const float invW{ (std::abs(nearH.w) > 1.0e-12f) ? (1.0f / nearH.w) : 0.0f };
 			const Vector3f nearWorld{ nearH.x * invW, nearH.y * invW, nearH.z * invW };
+			if (view.orthographic)
+			{
+				// 正射影の near はカメラ背後へ大きく張り出している(RenderViewBuilder)ため、near 平面点を
+				// そのまま原点にすると視軸方向の巨大な座標で fp32 が量子化される。視軸成分を落として
+				// カメラ平面上の点を原点にする(平行レイなので交差結果は不変)。
+				const Vector3f offset{ nearWorld - view.cameraPos };
+				outOrigin = view.cameraPos + offset
+					- view.cameraForward * Vector3f::Dot(offset, view.cameraForward);
+				outDir = view.cameraForward;
+				return;
+			}
+			outOrigin = view.cameraPos;
 			const Vector3f dir{ nearWorld - view.cameraPos };
 			const float length{ dir.Length() };
-			return (length > 1.0e-8f) ? dir * (1.0f / length) : Vector3f{ 0.0f, 0.0f, -1.0f };
+			outDir = (length > 1.0e-8f) ? dir * (1.0f / length) : view.cameraForward;
 		}
 
 		// 2D の点と線分の距離。
@@ -161,10 +176,13 @@ namespace zen
 			return;
 		}
 
-		// ---- 画面一定サイズ: 距離 d の位置で高さ 1px が占めるワールド量 = 2d / (projScaleY × viewportHeight)。 ----
+		// ---- 画面一定サイズ: 高さ 1px が占めるワールド量。透視 = 距離 d で 2d / (projScaleY × viewportHeight)、
+		// 正射影 = 2 / (projScaleY × viewportHeight)(projScaleY = 1/halfHeight。距離に依らない。距離を掛けると
+		// カメラを平行移動=パンしただけでギズモが伸縮する)。 ----
 		const float distance{ (_position - view.cameraPos).Length() };
-		const float worldPerPixel{ (view.projScaleY > 1.0e-6f && distance > 1.0e-6f)
-			? (2.0f * distance / (view.projScaleY * view.viewportHeight)) : 0.0f };
+		const float depthFactor{ view.orthographic ? 1.0f : distance };
+		const float worldPerPixel{ (view.projScaleY > 1.0e-6f && depthFactor > 1.0e-6f)
+			? (2.0f * depthFactor / (view.projScaleY * view.viewportHeight)) : 0.0f };
 		_worldSize = kScreenSizePx * _dpiScale * worldPerPixel; // DPI 追従(高DPIで縮まない)
 		if (_worldSize <= 0.0f)
 		{
@@ -175,8 +193,9 @@ namespace zen
 
 		// ---- 実効軸(World=単位軸 / Local=ターゲット回転)とフェード。 ----
 		// 視線とほぼ平行な軸(ドラッグ不能)・ほぼ edge-on の平面はフェードアウトして掴めなくする。
-		const Vector3f viewDir{ (distance > 1.0e-6f) ? (_position - view.cameraPos) * (1.0f / distance)
-			: Vector3f{ 0.0f, 0.0f, -1.0f } };
+		// 正射影の視線は位置に依らず一定(cameraForward)。
+		const Vector3f viewDir{ view.orthographic ? view.cameraForward
+			: (distance > 1.0e-6f) ? (_position - view.cameraPos) * (1.0f / distance) : view.cameraForward };
 		// スケールはローカル軸固定(非一様スケールはローカスペースでのみ意味を持つ)。
 		const bool localAxes{ _space == GizmoSpace::Local || _mode == GizmoMode::Scale };
 		for (uint32_t i{ 0 }; i < 3; ++i)
@@ -194,27 +213,28 @@ namespace zen
 			_pressPending = false;
 			return;
 		}
-		const Vector3f rayDir{ PointerRayDir(view, _pointerX, _pointerY) };
+		Vector3f rayOrigin{}, rayDir{};
+		PointerRay(view, _pointerX, _pointerY, rayOrigin, rayDir);
 
 		if (_dragging)
 		{
-			ApplyDrag(view, rayDir);
+			ApplyDrag(view, rayOrigin, rayDir);
 			return;
 		}
 
-		ResolveHover(view, rayDir);
+		ResolveHover(view, rayOrigin, rayDir);
 
 		if (_pressPending)
 		{
 			_pressPending = false;
 			if (_hover != GizmoHandle::None)
 			{
-				BeginDrag(view, rayDir);
+				BeginDrag(view, rayOrigin, rayDir);
 			}
 		}
 	}
 
-	void TransformGizmo::ResolveHover(const GizmoFrameView& view, const Vector3f& rayDir)
+	void TransformGizmo::ResolveHover(const GizmoFrameView& view, const Vector3f& rayOrigin, const Vector3f& rayDir)
 	{
 		_hover = GizmoHandle::None;
 
@@ -312,7 +332,7 @@ namespace zen
 			const Vector3f& axisU{ _axes[(i + 1) % 3] };
 			const Vector3f& axisV{ _axes[(i + 2) % 3] };
 			Vector3f hit{};
-			if (!RayPlane(view.cameraPos, rayDir, _position, normal, hit))
+			if (!RayPlane(rayOrigin, rayDir, _position, normal, hit))
 			{
 				continue;
 			}
@@ -325,7 +345,7 @@ namespace zen
 			{
 				continue;
 			}
-			const float t{ (hit - view.cameraPos).Length() };
+			const float t{ (hit - rayOrigin).Length() };
 			if (t < bestPlaneT)
 			{
 				bestPlaneT = t;
@@ -350,7 +370,7 @@ namespace zen
 		}
 	}
 
-	void TransformGizmo::BeginDrag(const GizmoFrameView& view, const Vector3f& rayDir)
+	void TransformGizmo::BeginDrag(const GizmoFrameView& view, const Vector3f& rayOrigin, const Vector3f& rayDir)
 	{
 		_active = _hover;
 		_dragStartPos = _position;
@@ -367,7 +387,7 @@ namespace zen
 			{
 				// リング: 回転平面(法線=軸)との交点から開始ベクトルを取る。
 				Vector3f hit{};
-				if (!RayPlane(view.cameraPos, rayDir, _position, _dragAxis, hit))
+				if (!RayPlane(rayOrigin, rayDir, _position, _dragAxis, hit))
 				{
 					_active = GizmoHandle::None;
 					return;
@@ -384,7 +404,7 @@ namespace zen
 				break;
 			}
 			// 移動/スケール: 軸ライン上の最近接パラメータ。
-			if (!ClosestParamOnLineToRay(_position, _dragAxis, view.cameraPos, rayDir, _dragStartParam))
+			if (!ClosestParamOnLineToRay(_position, _dragAxis, rayOrigin, rayDir, _dragStartParam))
 			{
 				_active = GizmoHandle::None;
 				return; // 視線とほぼ平行(フェードで通常来ないが保険)
@@ -406,7 +426,7 @@ namespace zen
 		{
 			const uint32_t i{ static_cast<uint32_t>(_active) - static_cast<uint32_t>(GizmoHandle::PlaneYZ) };
 			_dragPlaneNormal = _axes[i];
-			if (!RayPlane(view.cameraPos, rayDir, _position, _dragPlaneNormal, _dragStartHit))
+			if (!RayPlane(rayOrigin, rayDir, _position, _dragPlaneNormal, _dragStartHit))
 			{
 				_active = GizmoHandle::None;
 				return;
@@ -418,8 +438,9 @@ namespace zen
 			// ビュー平面拘束: ギズモ位置を通る、視線に垂直な平面(移動=平面移動 / スケール=一様スケール)。
 			const Vector3f toGizmo{ _position - view.cameraPos };
 			const float length{ toGizmo.Length() };
-			_dragPlaneNormal = (length > 1.0e-6f) ? toGizmo * (1.0f / length) : Vector3f{ 0.0f, 0.0f, -1.0f };
-			if (!RayPlane(view.cameraPos, rayDir, _position, _dragPlaneNormal, _dragStartHit))
+			_dragPlaneNormal = view.orthographic ? view.cameraForward
+				: (length > 1.0e-6f) ? toGizmo * (1.0f / length) : view.cameraForward;
+			if (!RayPlane(rayOrigin, rayDir, _position, _dragPlaneNormal, _dragStartHit))
 			{
 				_active = GizmoHandle::None;
 				return;
@@ -442,7 +463,7 @@ namespace zen
 		_dragging = true;
 	}
 
-	void TransformGizmo::ApplyDrag(const GizmoFrameView& view, const Vector3f& rayDir)
+	void TransformGizmo::ApplyDrag(const GizmoFrameView& /*view*/, const Vector3f& rayOrigin, const Vector3f& rayDir)
 	{
 		switch (_active)
 		{
@@ -454,7 +475,7 @@ namespace zen
 			if (_mode == GizmoMode::Rotate)
 			{
 				Vector3f hit{};
-				if (RayPlane(view.cameraPos, rayDir, _dragStartPos, _dragAxis, hit))
+				if (RayPlane(rayOrigin, rayDir, _dragStartPos, _dragAxis, hit))
 				{
 					const Vector3f offset{ hit - _dragStartPos };
 					const float length{ offset.Length() };
@@ -471,7 +492,7 @@ namespace zen
 				break;
 			}
 			float t{ 0.0f };
-			if (ClosestParamOnLineToRay(_dragStartPos, _dragAxis, view.cameraPos, rayDir, t))
+			if (ClosestParamOnLineToRay(_dragStartPos, _dragAxis, rayOrigin, rayDir, t))
 			{
 				if (_mode == GizmoMode::Scale)
 				{
@@ -495,7 +516,7 @@ namespace zen
 		case GizmoHandle::Screen:
 		{
 			Vector3f hit{};
-			if (RayPlane(view.cameraPos, rayDir, _dragStartPos, _dragPlaneNormal, hit))
+			if (RayPlane(rayOrigin, rayDir, _dragStartPos, _dragPlaneNormal, hit))
 			{
 				if (_mode == GizmoMode::Scale && _active == GizmoHandle::Screen)
 				{

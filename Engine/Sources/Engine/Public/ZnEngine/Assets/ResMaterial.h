@@ -41,6 +41,49 @@ namespace zen
 		/** cooked product(`MaterialProduct` blob + bulk)から立ち上げる(Open → 全参照検証 → bulk 束縛)。 */
 		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;
 
+		// --- residency: DXIL バイト列が CPU bulk(PSO 化後は Evict でき、ChunkRef から再取得できる)。
+		// パラメータブロックは**残す**(数十〜数百 B。binding の再 Resolve = RegisterBlock に常時必要)。
+		// 消費側(MaterialBindingCache)は「チャンクが存在するか」を Has*()(ロード時に確定するフラグ)で
+		// 判定すること — バイト列の empty() は evict 後に偽陽性で「既定マテリアル/不透明縮退」へ倒れる。
+		[[nodiscard]] bool SupportsBulkEviction() const override { return _fromProduct; }
+		void EvictBulk() override
+		{
+			auto drop = [](std::vector<std::byte>& v) { v.clear(); v.shrink_to_fit(); };
+			drop(_pixelShader);
+			drop(_resolveShader);
+			drop(_shadowShader);
+			drop(_shadowDistanceShader);
+			drop(_visBufferMaskShader);
+			drop(_vertexShader);
+			drop(_forwardShader);
+			_bulkEvicted = true;
+		}
+		[[nodiscard]] bool HasBulkResident() const override { return !_bulkEvicted; }
+		void AdoptBulk(Resource& fresh) override
+		{
+			// EnsureCpuBulk が decode した同 id の新インスタンスから DXIL だけ引き取る(メタ/表は不変)。
+			if (fresh.TypeId() == kTypeId)
+			{
+				ResMaterial& other{ static_cast<ResMaterial&>(fresh) };
+				_pixelShader = std::move(other._pixelShader);
+				_resolveShader = std::move(other._resolveShader);
+				_shadowShader = std::move(other._shadowShader);
+				_shadowDistanceShader = std::move(other._shadowDistanceShader);
+				_visBufferMaskShader = std::move(other._visBufferMaskShader);
+				_vertexShader = std::move(other._vertexShader);
+				_forwardShader = std::move(other._forwardShader);
+				_bulkEvicted = false;
+			}
+		}
+
+		// --- チャンクの**存在**(ロード時確定・evict 不変)。PSO 経路の分岐はこちらを使う。
+		[[nodiscard]] bool HasPixelShader() const noexcept { return _hasPixelShader; }
+		[[nodiscard]] bool HasResolveShader() const noexcept { return _hasResolveShader; }
+		[[nodiscard]] bool HasShadowPixelShader() const noexcept { return _hasShadowShader; }
+		[[nodiscard]] bool HasShadowDistancePixelShader() const noexcept { return _hasShadowDistanceShader; }
+		[[nodiscard]] bool HasVisBufferMaskPixelShader() const noexcept { return _hasVisBufferMaskShader; }
+		[[nodiscard]] bool HasForwardPixelShader() const noexcept { return _hasForwardShader; }
+
 		/** 生成 PS の DXIL(空なら既定マテリアルで描く)。 */
 		[[nodiscard]] Span<const std::byte> PixelShader() const
 		{
@@ -81,6 +124,35 @@ namespace zen
 		[[nodiscard]] Span<const std::byte> VisBufferMaskPixelShader() const
 		{
 			return Span<const std::byte>{ _visBufferMaskShader.data(), _visBufferMaskShader.size() };
+		}
+
+		/**
+		* 生成 VS DXIL(MeshMaterialVertexStage&lt;GeneratedMaterial&gt; = WPO 適用の頂点 pull)。
+		* 空 = WPO 無し(共有 VS で描く従来経路)。非空 = G-Buffer/シャドウ depth/距離マップの
+		* per-material PSO がこの VS を使う(頂点オフセットを適用)。
+		*/
+		[[nodiscard]] Span<const std::byte> VertexShader() const
+		{
+			return Span<const std::byte>{ _vertexShader.data(), _vertexShader.size() };
+		}
+
+		/** WPO(頂点ステージ)を持つか(= 生成 VS チャンクの有無。ロード時確定・evict 不変)。 */
+		[[nodiscard]] bool UsesVertexStage() const noexcept { return _hasVertexShader; }
+
+		/**
+		* 半透明 forward 用の生成 PS DXIL(Translucent/Additive のみ。モード別ロード契約で必須検証済み)。
+		* premultiplied 契約: rgb は opacity 乗算済み・Additive は alpha=0(TranslucencyPass.md §3)。
+		* Opaque/Masked は常に空。
+		*/
+		[[nodiscard]] Span<const std::byte> ForwardPixelShader() const
+		{
+			return Span<const std::byte>{ _forwardShader.data(), _forwardShader.size() };
+		}
+
+		/** 半透明(Translucent/Additive)か。true なら G-Buffer 系 PS は不在で forward PS が必須。 */
+		[[nodiscard]] bool IsTranslucent() const noexcept
+		{
+			return _blendMode == MaterialBlendMode::Translucent || _blendMode == MaterialBlendMode::Additive;
 		}
 
 		/** 生成ソースのハッシュ(PSO 共有キー。blob 内 view)。既定マテリアルは空。 */
@@ -136,11 +208,23 @@ namespace zen
 		std::vector<std::byte> _shadowShader{};         // bulk チャンク(Masked のみ)
 		std::vector<std::byte> _shadowDistanceShader{}; // bulk チャンク(Masked のみ)
 		std::vector<std::byte> _visBufferMaskShader{};  // bulk チャンク(Masked のみ)
+		std::vector<std::byte> _vertexShader{};         // bulk チャンク(WPO のみ。生成 VS)
+		std::vector<std::byte> _forwardShader{};        // bulk チャンク(Translucent/Additive のみ)
 		std::vector<std::byte> _paramBlock{};    // bulk チャンク
 		Span<const MaterialProductTexture> _textures{};     // product blob 内 view(検証済み)
 		Span<const MaterialProductParameter> _parameters{}; // product blob 内 view(検証済み)
 		std::string_view _sourceHash{};                     // product blob 内 view
 		MaterialBlendMode _blendMode{ MaterialBlendMode::Opaque };
 		float _opacityMaskClipValue{ 0.3333f };
+		// チャンク存在フラグ(LoadProduct で確定。バイト列の empty() と違い evict で変わらない)。
+		bool _fromProduct{ false }; // FromParamBlock(bulk 無し)は eviction 対象外
+		bool _bulkEvicted{ false };
+		bool _hasPixelShader{ false };
+		bool _hasResolveShader{ false };
+		bool _hasShadowShader{ false };
+		bool _hasShadowDistanceShader{ false };
+		bool _hasVisBufferMaskShader{ false };
+		bool _hasVertexShader{ false };
+		bool _hasForwardShader{ false };
 	};
 }

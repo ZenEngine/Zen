@@ -91,7 +91,8 @@ namespace ZenEditor.UITests
         public void TypedReference_CrossAssemblyType_FiltersToAssignableOnly()
         {
             // MaterialSlot.Material 相当: AssetId<MaterialAsset>(ZenEditor.Material アセンブリの型)。
-            var editor = new AssetReferencePropertyEditor(BuildRegistry(), BuildTypes(), navigator: null, thumbnails: null);
+            var editor = new AssetReferencePropertyEditor(BuildRegistry(), BuildTypes(), navigator: null, thumbnails: null,
+                assetEditors: null, log: null);
             IReadOnlyList<string> names = OpenAndListCandidates(editor, new MaterialSlotHolder(), "Material");
 
             Assert.Contains("M_Wall", names);
@@ -103,7 +104,8 @@ namespace ZenEditor.UITests
         {
             // 型レジストリが空 = FullName を解決できない。任意型へ落とさず候補ゼロ(fail-closed)。
             var editor = new AssetReferencePropertyEditor(
-                BuildRegistry(), new AssetTypeRegistry(), navigator: null, thumbnails: null);
+                BuildRegistry(), new AssetTypeRegistry(), navigator: null, thumbnails: null,
+                assetEditors: null, log: null);
             IReadOnlyList<string> names = OpenAndListCandidates(editor, new MaterialSlotHolder(), "Material");
 
             Assert.Single(names); // "(None)" のみ

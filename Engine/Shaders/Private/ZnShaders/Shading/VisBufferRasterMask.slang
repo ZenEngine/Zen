@@ -31,6 +31,7 @@ public struct VisBufferMaskPrimitive
     // cook 済み DXIL がエンジン側 b2 レイアウトに依存しない)。
     public nointerpolation uint paramOffsetBytes : MASK_PARAM_OFFSET;
     public nointerpolation uint materialBufferSrv : MASK_MATERIAL_SRV;
+    public nointerpolation float timeSeconds : MASK_TIME;   // SurfaceContext.time(MS がパス定数から転写)
 };
 
 /**
@@ -52,6 +53,8 @@ public uint VisBufferMaskPixelStage<M : IMaterial>(VisBufferMaskVertex vertex, V
     ctx.uv0Ddy = ddy(vertex.uv0);
     ctx.positionDdxWS = float3(0.0, 0.0, 0.0);
     ctx.positionDdyWS = float3(0.0, 0.0, 0.0);
+    ctx.time = primitive.timeSeconds;
+    ctx.tangentWS = float4(0.0, 0.0, 0.0, 0.0); // マスク評価に接空間は不要(position/normal と同じ 0 契約)
 
     M material;
     if (!material.alphaTestPasses(ctx, params))

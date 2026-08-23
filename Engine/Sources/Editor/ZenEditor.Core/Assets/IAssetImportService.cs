@@ -305,15 +305,25 @@ namespace ZenEditor.Core.Assets
                     Path.Combine(cmd.OutputDirectory, FbxSceneManifest.FileName));
 
                 // 出力ノード名(拡張子除く)→ 出力ファイル(skeleton/clip 等の native .znasset)。
-                var produced = Directory.EnumerateFiles(cmd.OutputDirectory, "*" + AssetFile.Extension)
-                    .ToDictionary(p => Path.GetFileNameWithoutExtension(p), p => p, StringComparer.OrdinalIgnoreCase);
+                // キーは TryWriteAsset と同じサニタイズ後の名前(AdoptProducedAssets と同規約)—
+                // ツール出力の空白等は採用時に除去されるため、既存側のファイル名はサニタイズ済み。
+                // 生の出力名で突き合わせると同一ノードが unmatched + 「name 2」増殖になる。
+                // サニタイズ後の名前は衝突し得る(ツール側の除去規則が違う旧 exe の出力等)ので、
+                // ToDictionary(重複キーで例外=再インポート全体が落ちる)ではなく先勝ちで登録する。
+                var produced = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string producedFile in Directory.EnumerateFiles(cmd.OutputDirectory, "*" + AssetFile.Extension))
+                {
+                    produced.TryAdd(
+                        Path.GetFileNameWithoutExtension(AssetNaming.SanitizeFileName(Path.GetFileName(producedFile))),
+                        producedFile);
+                }
                 // ノード名 → geometry artifact(メッシュは composer で in-place マージ)。
                 var meshNodes = new Dictionary<string, FbxSceneNode>(StringComparer.OrdinalIgnoreCase);
                 foreach (FbxSceneNode node in manifest?.Nodes ?? new List<FbxSceneNode>())
                 {
                     if (node.Geometry != null)
                     {
-                        meshNodes.TryAdd(node.Name, node);
+                        meshNodes.TryAdd(AssetNaming.Sanitize(node.Name), node);
                     }
                 }
                 // geometry 読み出し用の一時ビュー(一時ディレクトリの削除は下の finally が担う)。
@@ -324,6 +334,9 @@ namespace ZenEditor.Core.Assets
                     TempDirectory = cmd.OutputDirectory,
                 };
 
+                // Skeleton/AnimClip 関係(clip→既定骨格)の索引記録用(AdoptProducedAssets と同じ契約:
+                // キー=ツール出力ファイル名)。エディタ経路だけ記録され CLI 経路で欠ける非対称を作らない。
+                var adopted = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 var existingNames = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (string virtualPath in _content.EnumerateFiles(targetFolderVirtual))
                 {
@@ -383,6 +396,7 @@ namespace ZenEditor.Core.Assets
                     PatchAssetGuid(bytes, existing.AssetId);
                     File.WriteAllBytes(real, bytes);
                     result.Overwritten++;
+                    adopted.TryAdd(Path.GetFileName(producedPath), virtualPath);
                 }
 
                 // 4) 既存に対応が無い新規: native .znasset(skeleton/clip)は採用、新規メッシュノードは
@@ -394,9 +408,10 @@ namespace ZenEditor.Core.Assets
                         continue;
                     }
                     if (_content.TryWriteAsset(targetFolderVirtual, Path.GetFileName(pair.Value),
-                        File.ReadAllBytes(pair.Value), out _))
+                        File.ReadAllBytes(pair.Value), out string adoptedVirtual))
                     {
                         result.AdoptedNew++;
+                        adopted.TryAdd(Path.GetFileName(pair.Value), adoptedVirtual);
                     }
                 }
                 foreach (System.Collections.Generic.KeyValuePair<string, FbxSceneNode> pair in meshNodes)
@@ -419,6 +434,9 @@ namespace ZenEditor.Core.Assets
                         result.AdoptedNew++;
                     }
                 }
+
+                // 索引記録は temp ディレクトリ(scene.json)が消える前に(AdoptProducedAssets と同じ)。
+                TryRecordImportGroup(cmd.OutputDirectory, sourceAbsolutePath, adopted);
             }
             finally
             {

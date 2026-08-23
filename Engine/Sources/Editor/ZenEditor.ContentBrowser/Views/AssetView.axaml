@@ -4,6 +4,7 @@
              xmlns:views="clr-namespace:ZenEditor.ContentBrowser.Views"
              xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
              xmlns:c="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             xmlns:assets="clr-namespace:ZenEditor.Core.Assets;assembly=ZenEditor.Core"
              xmlns:ctrl="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls.TileView"
              x:Class="ZenEditor.ContentBrowser.Views.AssetView">
     <UserControl.Styles>
@@ -112,7 +113,9 @@
                                        MaxLines="2"
                                        TextTrimming="CharacterEllipsis"
                                        IsVisible="{Binding !IsEditing}" />
+                            <!-- OS 等で使えない文字(AssetNaming の禁止集合)は入力時点で弾く。 -->
                             <c:InlineEditTextBox Text="{Binding EditingName, Mode=TwoWay}"
+                                     ForbiddenCharacters="{x:Static assets:AssetNaming.ForbiddenCharacters}"
                                      IsVisible="{Binding IsEditing}"
                                      Classes.error="{Binding HasError}"
                                      TextAlignment="Center"

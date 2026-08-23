@@ -161,7 +161,7 @@ namespace zen::test
 		const float dstMin[3]{ data.quantBoundsMin.GetX(), data.quantBoundsMin.GetY(), data.quantBoundsMin.GetZ() };
 		const float dstMax[3]{ data.quantBoundsMax.GetX(), data.quantBoundsMax.GetY(), data.quantBoundsMax.GetZ() };
 		const MeshVertexQuantization dstQuant{ ComputeMeshVertexQuantization(dstMin, dstMax) };
-		EXPECT_EQ(instance->quantStep, dstQuant.step);
+		EXPECT_EQ(instance->quantStep[instance->curIndex], dstQuant.step);
 
 		// dst ヘッダ(bias/step)が期待どおりか。
 		float headerBias[3]{};
@@ -270,7 +270,7 @@ namespace zen::test
 		} };
 		const int16_t curX{ readVertexX(instance->skinnedVb[instance->curIndex]) };
 		const int16_t prevX{ readVertexX(instance->skinnedVb[instance->curIndex ^ 1]) };
-		const float step{ instance->quantStep };
+		const float step{ instance->quantStep[instance->curIndex] };
 		EXPECT_NEAR(static_cast<float>(curX - prevX) * step, 1.0f, 0.01f); // +1m の差が prev に残る
 
 		feature.Release(handle);

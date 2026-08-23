@@ -102,8 +102,13 @@ void MsMeshletVelocity(
 [shader("pixel")]
 float2 PsMeshletVelocity(MeshletVelocityVertex input) : SV_Target0
 {
+    // 前フレームでカメラ背面(w<=0)は棄却保証の画面外センチネル(理由は MeshVelocity.slang と同一)。
+    if (input.prevClip.w <= 1e-6)
+    {
+        return float2(2.0, 2.0);
+    }
     const float2 curNdc = input.curClip.xy / input.curClip.w;
-    const float2 prevNdc = input.prevClip.xy / max(input.prevClip.w, 1e-6);
+    const float2 prevNdc = input.prevClip.xy / input.prevClip.w;
     // UV 空間の移動量(prevUv = uv - velocity で引けるよう cur - prev)。MeshVelocity.slang と同一。
     return (curNdc - prevNdc) * float2(0.5, -0.5);
 }

@@ -14,11 +14,15 @@ namespace zen
 		if (camera.projection == CameraProjection::Orthographic)
 		{
 			// 正射影(有限 far の reverse-Z)。farPlane=0(無限遠指定)は既定の大きな far で代用する。
+			// near は far と対称に負へ張り出す: 軸固定ビューはカメラを注視点から有限距離に置くため、
+			// near をカメラ平面(正の値)にするとカメラ背後のジオメトリが視線の向きによって丸ごと
+			// クリップされる(反対側のビューでシーンが消える)。平行投影に前後の別は無いので、
+			// カメラ平面の背後も描く(DCC の従ビューと同じ挙動)。
 			constexpr float kDefaultOrthoFar{ 1.0e5f };
 			const float farPlane{ camera.farPlane > 0.0f ? camera.farPlane : kDefaultOrthoFar };
 			const float halfHeight{ camera.orthoHalfHeight > 1.0e-4f ? camera.orthoHalfHeight : 1.0e-4f };
 			viewToClip = Matrix44f::OrthographicReverseRh(
-				halfHeight * aspect, halfHeight, camera.nearPlane, farPlane);
+				halfHeight * aspect, halfHeight, -farPlane, farPlane);
 		}
 		else
 		{

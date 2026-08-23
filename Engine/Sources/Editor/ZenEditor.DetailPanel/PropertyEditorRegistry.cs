@@ -497,10 +497,11 @@ namespace ZenEditor.DetailPanel
 
             var picker = new ColorPicker
             {
-                Width = 360,
+                Width = 440,
                 Margin = new Avalonia.Thickness(8),
                 Color = new LinearColor(Read("R", 0), Read("G", 0), Read("B", 0), Read("A", 1)),
             };
+            picker.OldColor = picker.Color;
 
             var swatch = new Border
             {
@@ -539,30 +540,89 @@ namespace ZenEditor.DetailPanel
                 }
             };
 
-            var flyout = new Flyout { Content = picker };
-            // フライアウト開→閉を1ジェスチャに。開いている間はランタイムへライブ反映(履歴は積まない)、
-            // 閉じたときに「開始前→確定色」の Undo を1件だけ積む。
-            flyout.Opened += (_, _) => h.BeginLiveEdit();
-            flyout.Closed += (_, _) => h.EndLiveEdit();
+            // ピッカーは独立したモードレスウィンドウで開く(開いたままシーンや他プロパティも操作できる)。
+            // 開→閉を1ジェスチャに: 開いている間はランタイムへライブ反映(履歴は積まない)、
+            // 閉じたときに「開始前→確定色」の Undo を1件だけ積む。キャンセルは開始前の色へ戻してから閉じる。
+            Window? window = null;
+
+            void OpenPickerWindow(Control anchor)
+            {
+                if (window != null)
+                {
+                    window.Activate();
+                    return;
+                }
+                // Old/New 比較(とキャンセルの戻し先)の基準は「このウィンドウを開いた時点の色」。
+                picker.OldColor = picker.Color;
+
+                var okButton = new Button { Content = "OK", MinWidth = 72, IsDefault = true };
+                var cancelButton = new Button { Content = "キャンセル", MinWidth = 72, IsCancel = true };
+                var buttons = new StackPanel
+                {
+                    Orientation = Avalonia.Layout.Orientation.Horizontal,
+                    Spacing = 6,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    Margin = new Avalonia.Thickness(8, 0, 8, 8),
+                };
+                buttons.Children.Add(okButton);
+                buttons.Children.Add(cancelButton);
+                var root = new StackPanel();
+                root.Children.Add(picker);
+                root.Children.Add(buttons);
+
+                window = new Window
+                {
+                    Title = "カラーピッカー",
+                    Content = root,
+                    SizeToContent = SizeToContent.WidthAndHeight,
+                    CanResize = false,
+                    ShowInTaskbar = false,
+                    WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                };
+                bool cancelled = false;
+                okButton.Click += (_, _) => window!.Close();
+                cancelButton.Click += (_, _) => { cancelled = true; window!.Close(); };
+                window.Closed += (_, _) =>
+                {
+                    // ピッカー本体は使い回すため、次回開くときに備えてツリーから切り離す。
+                    root.Children.Remove(picker);
+                    if (cancelled)
+                    {
+                        picker.Color = picker.OldColor; // → WriteColor 経由でランタイム側も戻る
+                    }
+                    h.EndLiveEdit();
+                    window = null;
+                };
+                h.BeginLiveEdit();
+                if (TopLevel.GetTopLevel(anchor) is Window owner)
+                {
+                    window.Show(owner);
+                }
+                else
+                {
+                    window.Show();
+                }
+            }
 
             // 外部変更の再読込。ピッカーで編集中は触らない。picker.Color 代入 → WriteColor は
             // 同値 Set(no-op)+スウォッチ更新に落ちるのでエコーしない。
             h.ExternalChanged += () =>
             {
-                if (!flyout.IsOpen)
+                if (window == null)
                 {
                     picker.Color = new LinearColor(Read("R", 0), Read("G", 0), Read("B", 0), Read("A", 1));
                     ((SolidColorBrush)swatch.Background!).Color = ToSrgbColor(picker.Color);
                 }
             };
 
-            return new Button
+            var button = new Button
             {
                 Content = swatch,
                 Padding = new Avalonia.Thickness(2),
                 VerticalAlignment = VerticalAlignment.Center,
-                Flyout = flyout,
             };
+            button.Click += (_, _) => OpenPickerWindow(button);
+            return button;
         }
 
         private static Color ToSrgbColor(LinearColor c) => Color.FromArgb(

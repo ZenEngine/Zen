@@ -1,4 +1,4 @@
-using System.Linq;
+﻿using System.Linq;
 using Avalonia;
 using Xunit;
 using ZenEditor.Material.Model;
@@ -18,7 +18,7 @@ namespace ZenEditor.Tests
         private static MaterialGraphViewModel NewVm() =>
             new MaterialGraphViewModel(new MaterialGraph(), validator: null)
             {
-                AssetEditor = new ZenEditor.DetailPanel.AssetReferencePropertyEditor(null, null, null, null),
+                AssetEditor = new ZenEditor.DetailPanel.AssetReferencePropertyEditor(null, null, null, null, null, null),
             };
 
         private static NodeCatalogEntry Entry(string name) =>
@@ -76,6 +76,52 @@ namespace ZenEditor.Tests
             Assert.Single(vm.Connections);
             Assert.Same(constant.Output[0], vm.Connections[0].Output);
             Assert.Same(output.Input[0], vm.Connections[0].Input);
+        }
+
+        [Fact]
+        public void CustomNode_SpecRename_KeepsConnection_AndRefreshesTitle()
+        {
+            MaterialGraphViewModel vm = NewVm();
+            vm.SpawnNodeCommand.Execute(Entry("Constant"));
+            vm.SpawnNodeCommand.Execute(Entry("Custom"));
+            MaterialNodeViewModel constant = vm.Nodes[^2];
+            MaterialNodeViewModel custom = vm.Nodes[^1];
+
+            vm.StartConnectionCommand.Execute(constant.Output[0]);
+            vm.CreateConnectionCommand.Execute(custom.Input[0]);
+            Assert.Single(vm.Connections);
+
+            // リネーム(同数)= ピン in-place 更新 → 接続もコネクタ VM もそのまま、表示名だけ追従。
+            ((ZenEditor.Material.Model.Nodes.CustomNode)custom.Model).InputsSpec = "Strength:float";
+
+            Assert.Single(vm.Connections);
+            Assert.Same(custom.Input[0], vm.Connections[0].Input);
+            Assert.Equal("Strength", custom.Input[0].Title);
+        }
+
+        [Fact]
+        public void CustomNode_SpecShrink_RemovesOrphanConnection()
+        {
+            MaterialGraphViewModel vm = NewVm();
+            vm.SpawnNodeCommand.Execute(Entry("Constant"));
+            vm.SpawnNodeCommand.Execute(Entry("Custom"));
+            MaterialNodeViewModel constant = vm.Nodes[^2];
+            MaterialNodeViewModel custom = vm.Nodes[^1];
+            var model = (ZenEditor.Material.Model.Nodes.CustomNode)custom.Model;
+
+            model.InputsSpec = "A, B"; // 2 ピンへ拡張(コネクタ VM 再構築)
+            Assert.Equal(2, custom.Input.Count);
+
+            // 2 本目のピンへ接続してからスペックを縮小 → 接続はモデル/VM 両方から消える。
+            vm.StartConnectionCommand.Execute(constant.Output[0]);
+            vm.CreateConnectionCommand.Execute(custom.Input[1]);
+            Assert.Single(vm.Connections);
+
+            model.InputsSpec = "A";
+
+            Assert.Single(custom.Input);
+            Assert.Empty(vm.Connections);
+            Assert.False(constant.Output[0].IsConnected); // 接続フラグも戻る
         }
 
         [Fact]
@@ -284,6 +330,30 @@ namespace ZenEditor.Tests
             vm.DeleteSelectionCommand.Execute(null);
 
             Assert.Contains(output, vm.Nodes); // ルートは消えない
+        }
+    
+
+        [Fact]
+        public void NodeCategory_MapsEachNodeKindToDistinctHeaderColor()
+        {
+            // 種別ごとの振り分けと、種別が違えばヘッダ色も違うこと(見分けるための色分けが潰れない)。
+            Assert.Equal(NodeCategory.Output, NodeCategoryColors.Of(new MaterialOutputNode()));
+            Assert.Equal(NodeCategory.Constant, NodeCategoryColors.Of(new ConstantNode()));
+            Assert.Equal(NodeCategory.Constant, NodeCategoryColors.Of(new Vector3Node()));
+            Assert.Equal(NodeCategory.Parameter, NodeCategoryColors.Of(new ScalarParameterNode()));
+            Assert.Equal(NodeCategory.Parameter, NodeCategoryColors.Of(new VectorParameterNode()));
+            Assert.Equal(NodeCategory.Texture, NodeCategoryColors.Of(new TextureSampleNode())); // IParameterNode よりテクスチャ優先
+            Assert.Equal(NodeCategory.Input, NodeCategoryColors.Of(new TextureCoordinateNode()));
+            Assert.Equal(NodeCategory.Input, NodeCategoryColors.Of(new TimeNode()));
+            Assert.Equal(NodeCategory.Math, NodeCategoryColors.Of(new AddNode()));
+            Assert.Equal(NodeCategory.Math, NodeCategoryColors.Of(new IfNode()));
+            Assert.Equal(NodeCategory.Utility, NodeCategoryColors.Of(new RerouteNode()));
+
+            var brushes = System.Enum.GetValues<NodeCategory>().Select(NodeCategoryColors.HeaderBrush).ToList();
+            Assert.Equal(brushes.Count, brushes.Distinct().Count());
+
+            var vm = new MaterialNodeViewModel(new TimeNode());
+            Assert.Same(NodeCategoryColors.HeaderBrush(NodeCategory.Input), vm.HeaderBrush);
         }
     }
 }

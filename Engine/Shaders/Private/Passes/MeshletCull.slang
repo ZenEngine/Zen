@@ -81,6 +81,12 @@ struct MeshletCullConstants
     uint slotsSrv;           // スロットテーブル(8B {paramOffset, bucketIndex})。masked 分類用
     uint maskedBucketMask;   // bit b = バケット b は masked(SW/hybrid 分類で常に HW へ強制)
 
+    // 平行投影(orthoLod=1)の視線方向(正規化・ワールド)。透視では cameraPos→中心が視線だが、平行投影は
+    // 全クラスタで一定なのでコーンカリングはこれを使う(cameraPos ベースだと画面端で向きが狂い、パンで
+    // クラスタが出入りする)。
+    float3 viewForward;
+    float pad0;
+
     float4x4 prevViewProj;   // 前フレーム unjittered viewProj(球を前フレームクリップへ投影)
 };
 ConstantBuffer<MeshletCullConstants> gMeshletCull : register(b2);
@@ -179,14 +185,20 @@ bool IsOccludedByHzb(float3 centerWorld, float radiusWorld, out HzbProbe probe)
     // テクスチャに触れない全計算(射影・near深度・mip選択・画面外/粗mip判定)は MeshletCullMath の
     // ComputeHzbProbe / ComputeHzbProbeOrtho(CPU 単体テスト済み)へ委譲。残るのは HZB サンプリングだけ。
     // ortho(シャドウ)= 標準 Z: HZB は Max 縮小(タイル最遠 = 最大値)・判定は nearest > farthest。
+    // 正射影メインビュー(orthoLod=1・occlusionOrtho=0)は reverse-Z の平行投影版(w=1 なので透視版の
+    // near 深度式が使えない)。判定の向き・HZB(Min 縮小)は透視と同じ。
     const bool ortho = gMeshletCull.occlusionOrtho != 0;
     const HzbProbeSetup setup = ortho
         ? ComputeHzbProbeOrtho(gMeshletCull.prevViewProj, centerWorld, radiusWorld,
             gMeshletCull.occlusionEnabled, gMeshletCull.hzbWidth, gMeshletCull.hzbHeight,
             gMeshletCull.hzbMipCount, gMeshletCull.occlusionMinHzbTexels)
-        : ComputeHzbProbe(gMeshletCull.prevViewProj, centerWorld, radiusWorld,
-            gMeshletCull.occlusionEnabled, gMeshletCull.hzbWidth, gMeshletCull.hzbHeight,
-            gMeshletCull.hzbMipCount, gMeshletCull.occlusionMinHzbTexels);
+        : (gMeshletCull.orthoLod != 0
+            ? ComputeHzbProbeOrthoReverseZ(gMeshletCull.prevViewProj, centerWorld, radiusWorld,
+                gMeshletCull.occlusionEnabled, gMeshletCull.hzbWidth, gMeshletCull.hzbHeight,
+                gMeshletCull.hzbMipCount, gMeshletCull.occlusionMinHzbTexels)
+            : ComputeHzbProbe(gMeshletCull.prevViewProj, centerWorld, radiusWorld,
+                gMeshletCull.occlusionEnabled, gMeshletCull.hzbWidth, gMeshletCull.hzbHeight,
+                gMeshletCull.hzbMipCount, gMeshletCull.occlusionMinHzbTexels));
     probe.nearestDepth = setup.nearestDepth;
     probe.farthest = 0.0;
     probe.uvMin = setup.uvMin;
@@ -540,10 +552,21 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             {
                 const float3 axisLocal = float3(axisX, axisY, axisZ) / 127.0;
                 const float3 axisWorld = normalize(TransformDirection(instance, axisLocal));
-                const float3 toCenter = centerWorld - gMeshletCull.cameraPos;
-                if (dot(toCenter, axisWorld) >= (float(cutoff) / 127.0) * length(toCenter) + radiusWorld)
+                if (gMeshletCull.orthoLod != 0)
                 {
-                    return;
+                    // 平行投影: 視線は全クラスタで一定(meshoptimizer の ortho 形 dot(view, axis) >= cutoff)。
+                    if (dot(gMeshletCull.viewForward, axisWorld) >= float(cutoff) / 127.0)
+                    {
+                        return;
+                    }
+                }
+                else
+                {
+                    const float3 toCenter = centerWorld - gMeshletCull.cameraPos;
+                    if (dot(toCenter, axisWorld) >= (float(cutoff) / 127.0) * length(toCenter) + radiusWorld)
+                    {
+                        return;
+                    }
                 }
             }
         }
@@ -567,8 +590,11 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             // 再判定はしない)。判定箇所を 1 つにするのが二重描画/取りこぼしを構造的に防ぐ要。
             if (gMeshletCull.swPixelThreshold > 0.0)
             {
-                const float distance = max(length(centerWorld - gMeshletCull.cameraPos) - radiusWorld, 1e-3);
-                const float projectedRadius = radiusWorld * gMeshletCull.lodScale / distance;
+                // 平行投影は距離不変(radius × lodScale)。透視の式を流用すると遠景ほど「小さい」と誤分類され
+                // 巨大クラスタが SW ラスタへ回る(ガードバンドで被覆が歪む+激重)。
+                const float distance = gMeshletCull.orthoLod != 0
+                    ? 1.0 : max(length(centerWorld - gMeshletCull.cameraPos) - radiusWorld, 1e-3);
+                const float projectedRadius = radiusWorld * ResolveLodScale() / distance;
                 // Masked スロットは常に HW(マスク評価はラスタ PS で行う契約。SW/CS では discard 不可)。
                 const bool masked = MeshletSlotIsMasked(
                     gMeshletCull.slotsSrv, instance, header, gMeshletCull.maskedBucketMask);

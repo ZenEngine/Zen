@@ -62,7 +62,7 @@ struct PickingExtractConstants
     uint visBufferSrv;        // VisBuffer(R32_UINT payload)。0xFFFFFFFF = メッシュレット経路なし
     uint visibleListSrv;      // 可視リスト {instanceIndex, meshletIndex}(payload の slot が引く方=詰め後)
     uint meshletInstancesSrv; // MeshletInstanceGpu 配列(pickingId は byte 92)
-    uint _pad0;
+    uint pickRadiusPx;        // 近傍探索半径(px)。0 = 1 texel 厳密(面ピック)。ワイヤ線ピックの許容用
 };
 ConstantBuffer<PickingExtractConstants> gPickingExtract : register(b2);
 
@@ -73,6 +73,32 @@ void CsPickingExtract()
     DescriptorHandle<Texture2D<uint>> idHandle = (DescriptorHandle<Texture2D<uint>>)gPickingExtract.idTextureIndex;
     Texture2D<uint> idTexture = idHandle;
     uint pickingId = idTexture.Load(int3(int(gPickingExtract.pickX), int(gPickingExtract.pickY), 0));
+
+    // ワイヤ線ピック(pickRadiusPx > 0): カーソル texel が 0 なら近傍窓を走査し、クリック点に
+    // 最も近い非ゼロ ID を採る(1px の線を厳密に踏まなくても当たる = DCC のピック許容)。
+    // 範囲外 Load は 0 を返す(D3D 規定)ので端クランプは不要。
+    if (pickingId == 0 && gPickingExtract.pickRadiusPx != 0)
+    {
+        const int radius = int(gPickingExtract.pickRadiusPx);
+        uint bestDistSq = 0xFFFFFFFF;
+        for (int dy = -radius; dy <= radius; ++dy)
+        {
+            for (int dx = -radius; dx <= radius; ++dx)
+            {
+                const uint id = idTexture.Load(
+                    int3(int(gPickingExtract.pickX) + dx, int(gPickingExtract.pickY) + dy, 0));
+                if (id != 0)
+                {
+                    const uint distSq = uint(dx * dx + dy * dy);
+                    if (distSq < bestDistSq)
+                    {
+                        bestDistSq = distSq;
+                        pickingId = id;
+                    }
+                }
+            }
+        }
+    }
 
     // メッシュレット経路のフォールバック(ID ラスタが 0 のときだけ)。
     if (pickingId == 0 && gPickingExtract.visBufferSrv != 0xFFFFFFFF)

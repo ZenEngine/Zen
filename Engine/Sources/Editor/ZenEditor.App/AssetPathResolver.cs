@@ -258,7 +258,8 @@ namespace ZenEditor.App
             CookManifest? manifest = CookManifest.TryLoad(manifestPath);
             if (manifest != null && manifest.StaticKey == staticKey && File.Exists(outputPath)
                 && manifest.DependenciesStillMatch()
-                && AssetFile.TryReadHeader(outputPath, out AssetFileHeader cookedHeader))
+                && AssetFile.TryReadHeader(outputPath, out AssetFileHeader cookedHeader)
+                && AssetFile.BulkChunksResolvable(outputPath, cookedHeader)) // cas/ 欠落は stale(再 cook が復元)
             {
                 return Adopt(outputPath, cookedHeader, manifest, out absolutePath, out dependencies);
             }
@@ -270,7 +271,8 @@ namespace ZenEditor.App
             if (DerivedDataCache.TryRestore(candidateKey, outputPath, out CookManifest? restored)
                 && restored != null
                 && AssetFile.TryReadHeader(outputPath, out AssetFileHeader restoredHeader)
-                && restoredHeader.AssetId == id)
+                && restoredHeader.AssetId == id
+                && AssetFile.BulkChunksResolvable(outputPath, restoredHeader)) // 復元 product の CAS 参照も検証
             {
                 _log.Log(LogLevel.Info,
                     $"Derived cache hit for {record.Path} (cook skipped)", "LogCook", "Editor");

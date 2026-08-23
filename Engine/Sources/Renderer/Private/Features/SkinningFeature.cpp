@@ -6,15 +6,22 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Logging/Log.h>
 #include "MeshVertexPack.h" // ComputeMeshVertexQuantization / WriteMeshVertexHeader(dst ヘッダ確定)
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <algorithm>
+#include <cstring>
 
 #include <Passes/Skinning.CsSkinning.g.h>
 
 namespace zen
 {
 	namespace skinninggen = generated::targets::windows_dx12;
+
+	namespace
+	{
+		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogSkinning, Info, All);
+	}
 
 	SkinningFeature::SkinningFeature(
 		rhi::Device& device, GpuUploadManager& uploads, ShaderLibrary& shaders, PsoCache& psoCache)
@@ -27,13 +34,34 @@ namespace zen
 		desc.debugName = u8"SkinningPipeline";
 		_pipeline = psoCache.GetOrCreate(desc);
 
-		// 量子化範囲超過の診断カウンタ(uint 1 個)。読み戻しは将来(まずはキャプチャで見える形に)。
+		// 量子化範囲超過の診断カウンタ(uint 1 個)。毎フレーム readback リングへ読み戻して
+		// クリアし、BeginFrame の poll が検出時に警告する(黙って clamp しない)。
 		rhi::BufferDesc counterDesc{};
 		counterDesc.sizeInBytes = sizeof(uint32_t);
-		counterDesc.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::ShaderResource;
+		counterDesc.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::ShaderResource
+			| rhi::BufferUsage::CopySrc | rhi::BufferUsage::CopyDst;
 		counterDesc.memory = rhi::MemoryAccess::GpuOnly;
 		counterDesc.debugName = u8"SkinningOverflowCounter";
 		_overflowCounter = _device.CreateBuffer(counterDesc);
+
+		// readback リング(4B × MaxFramesInFlight。スロット = frameIndex % N。PickingPass と同じ規約)。
+		rhi::BufferDesc readbackDesc{};
+		readbackDesc.sizeInBytes = sizeof(uint32_t) * rhi::MaxFramesInFlight;
+		readbackDesc.usage = rhi::BufferUsage::CopyDst;
+		readbackDesc.memory = rhi::MemoryAccess::Readback;
+		readbackDesc.debugName = u8"SkinningOverflowReadback";
+		_overflowReadback = _device.CreateBuffer(readbackDesc);
+
+		// counter クリア用のゼロ定数(FillBuffer が RHI に無いためコピー元で代用)。
+		rhi::BufferDesc zeroDesc{};
+		zeroDesc.sizeInBytes = sizeof(uint32_t);
+		zeroDesc.usage = rhi::BufferUsage::CopySrc | rhi::BufferUsage::CopyDst;
+		zeroDesc.memory = rhi::MemoryAccess::GpuOnly;
+		zeroDesc.debugName = u8"SkinningOverflowZero";
+		_overflowZero = _device.CreateBuffer(zeroDesc);
+		const uint32_t zero{ 0 };
+		_uploads.UploadBuffer(_overflowZero, 0,
+			Span<const std::byte>{ reinterpret_cast<const std::byte*>(&zero), sizeof(zero) });
 	}
 
 	SkinningFeature::~SkinningFeature()
@@ -45,6 +73,14 @@ namespace zen
 		if (_overflowCounter.IsValid())
 		{
 			_device.DestroyBuffer(_overflowCounter);
+		}
+		if (_overflowReadback.IsValid())
+		{
+			_device.DestroyBuffer(_overflowReadback);
+		}
+		if (_overflowZero.IsValid())
+		{
+			_device.DestroyBuffer(_overflowZero);
 		}
 	}
 
@@ -96,10 +132,13 @@ namespace zen
 		const float boundsMin[3]{ source->QuantBoundsMin().GetX(), source->QuantBoundsMin().GetY(), source->QuantBoundsMin().GetZ() };
 		const float boundsMax[3]{ source->QuantBoundsMax().GetX(), source->QuantBoundsMax().GetY(), source->QuantBoundsMax().GetZ() };
 		const MeshVertexQuantization quant{ ComputeMeshVertexQuantization(boundsMin, boundsMax) };
-		instance.quantBias[0] = quant.bias[0];
-		instance.quantBias[1] = quant.bias[1];
-		instance.quantBias[2] = quant.bias[2];
-		instance.quantStep = quant.step;
+		for (int slot = 0; slot < 2; ++slot)
+		{
+			instance.quantBias[slot][0] = quant.bias[0];
+			instance.quantBias[slot][1] = quant.bias[1];
+			instance.quantBias[slot][2] = quant.bias[2];
+			instance.quantStep[slot] = quant.step;
+		}
 
 		std::byte header[kPackedMeshVertexHeaderBytes]{};
 		WriteMeshVertexHeader(header, quant);
@@ -185,6 +224,36 @@ namespace zen
 		instance->paletteValid = true;
 	}
 
+	void SkinningFeature::SetFrameBounds(const SkinningHandle handle,
+		const Vector3f& centerLocal, const float radiusLocal)
+	{
+		SkinnedInstance* instance{ _instances.get(handle) };
+		if (instance == nullptr || !(radiusLocal > 0.0f))
+		{
+			return;
+		}
+		const float boundsMin[3]{ centerLocal.GetX() - radiusLocal, centerLocal.GetY() - radiusLocal,
+			centerLocal.GetZ() - radiusLocal };
+		const float boundsMax[3]{ centerLocal.GetX() + radiusLocal, centerLocal.GetY() + radiusLocal,
+			centerLocal.GetZ() + radiusLocal };
+		const MeshVertexQuantization quant{ ComputeMeshVertexQuantization(boundsMin, boundsMax) };
+		const uint8_t cur{ instance->curIndex };
+		if (instance->quantBias[cur][0] == quant.bias[0] && instance->quantBias[cur][1] == quant.bias[1]
+			&& instance->quantBias[cur][2] == quant.bias[2] && instance->quantStep[cur] == quant.step)
+		{
+			return; // 窓が同一(静止シーン)= ヘッダ再アップロード不要
+		}
+		instance->quantBias[cur][0] = quant.bias[0];
+		instance->quantBias[cur][1] = quant.bias[1];
+		instance->quantBias[cur][2] = quant.bias[2];
+		instance->quantStep[cur] = quant.step;
+		std::byte header[kPackedMeshVertexHeaderBytes]{};
+		WriteMeshVertexHeader(header, quant);
+		// 同一 Graphics キューへの FIFO submit(Flush は描画より前)なので、前フレームの読みと
+		// 競合しない(cur は今フレームの CS が書き直すスロット)。
+		_uploads.UploadBuffer(instance->skinnedVb[cur], 0, Span<const std::byte>{ header, sizeof(header) });
+	}
+
 	void SkinningFeature::BeginFrame(const uint64_t frameIndex)
 	{
 		// フレームに 1 回だけ flip(初回=Acquire 直後は cur を据え置き、prev 未確定のまま)。
@@ -193,6 +262,33 @@ namespace zen
 			return;
 		}
 		_lastBeginFrame = frameIndex;
+
+		// overflow readback の poll(提出から MaxFramesInFlight 経過 = GPU 完了済み。PickingPass と
+		// 同じ根拠)。量子化範囲超過は Skinning.slang が clamp+カウントする — 黙って壊れた見た目に
+		// しないため、ここで検出して警告する(継続中はスパムしないエッジトリガ)。
+		if (const void* mapped{ _device.GetMappedAddress(_overflowReadback) })
+		{
+			for (uint32_t slotIndex = 0; slotIndex < rhi::MaxFramesInFlight; ++slotIndex)
+			{
+				OverflowSlot& slot{ _overflowSlots[slotIndex] };
+				if (!slot.armed || frameIndex < slot.frameIndex + rhi::MaxFramesInFlight)
+				{
+					continue;
+				}
+				slot.armed = false;
+				uint32_t count{ 0 };
+				std::memcpy(&count, static_cast<const uint8_t*>(mapped) + slotIndex * sizeof(uint32_t),
+					sizeof(count));
+				if (count > 0 && _lastOverflowCount == 0)
+				{
+					ZEN_LOG(LogSkinning, Warning,
+						u8"スキニング量子化範囲超過: {Count} 頂点を clamp した(dst 量子化窓がポーズを"
+						u8"包んでいない — SetFrameBounds の境界供給を確認)",
+						static_cast<uint64_t>(count));
+				}
+				_lastOverflowCount = count;
+			}
+		}
 		for (SkinnedInstance& instance : _instances)
 		{
 			if (!instance.firstFrame)
@@ -217,6 +313,27 @@ namespace zen
 			_device.GetBufferDesc(_overflowCounter), rhi::PipelineAccess::Undefined,
 			rhi::PipelineAccess::UavCompute) };
 
+		// overflow counter のクリア(dispatch より前)。GpuOnly バッファは生成時に 0 保証が無いので、
+		// 「dispatch → 読み戻し → クリア」だと初回の読み戻しが未初期化値(偽の警告)になる。
+		// 毎フレーム先にゼロ定数をコピーしておけば初回も含めて読み戻しは今フレームの加算分だけになる。
+		{
+			struct OverflowClearData final
+			{
+				RGBufferWriteAccess dst{};
+			};
+			(void)graph.AddComputePass<OverflowClearData>(u8"SkinningOverflowClear",
+				[&](ComputePassBuilder& builder, OverflowClearData& data)
+				{
+					data.dst = builder.Write(overflow, rhi::PipelineAccess::CopyDst);
+					builder.SideEffect(); // 入力(ゼロ定数)はグラフ外リソース
+				},
+				[zero = _overflowZero](const RenderGraphRegistry& registry, const OverflowClearData& data,
+					rhi::CommandContext& commandContext)
+				{
+					commandContext.CopyBuffer(registry.GetBuffer(data.dst), 0, zero, 0, sizeof(uint32_t));
+				});
+		}
+
 		for (const SkinnedInstance& instance : _instances)
 		{
 			const rhi::BufferHandle target{ instance.skinnedVb[instance.curIndex] };
@@ -240,8 +357,9 @@ namespace zen
 			constants.paletteSrv = _palettes.Srv();
 			constants.paletteOffset = instance.paletteOffset;
 			constants.vertexCount = instance.lodVertexCount;
-			constants.dstBias = Vector3f{ instance.quantBias[0], instance.quantBias[1], instance.quantBias[2] };
-			constants.dstStep = instance.quantStep;
+			constants.dstBias = Vector3f{ instance.quantBias[instance.curIndex][0],
+				instance.quantBias[instance.curIndex][1], instance.quantBias[instance.curIndex][2] };
+			constants.dstStep = instance.quantStep[instance.curIndex];
 
 			rhi::Device* const device{ &_device };
 			const rhi::PipelineHandle pipeline{ _pipeline };
@@ -261,6 +379,33 @@ namespace zen
 					UploadPassConstants(*device, commandContext, constants);
 					commandContext.Dispatch((vertexCount + 63) / 64, 1, 1);
 				});
+		}
+
+		// overflow counter の読み戻し(黙って壊れない: 量子化範囲超過は CPU が検出して警告)。
+		// クリアは dispatch より前(上)で済ませてあるので、ここで読む値は今フレームの dispatch 分だけ。
+		{
+			struct OverflowReadbackData final
+			{
+				RGBufferReadAccess src{};
+			};
+			(void)graph.AddComputePass<OverflowReadbackData>(u8"SkinningOverflowReadback",
+				[&](ComputePassBuilder& builder, OverflowReadbackData& data)
+				{
+					data.src = builder.Read(overflow, rhi::PipelineAccess::CopySrc);
+					builder.SideEffect(); // 出力(readback バッファ)はグラフ外リソース
+				},
+				[readback = _overflowReadback,
+					slotOffset = (frameIndex % rhi::MaxFramesInFlight) * sizeof(uint32_t)](
+					const RenderGraphRegistry& registry, const OverflowReadbackData& data,
+					rhi::CommandContext& commandContext)
+				{
+					commandContext.CopyBuffer(readback, slotOffset,
+						registry.GetBuffer(data.src), 0, sizeof(uint32_t));
+				});
+
+			OverflowSlot& slot{ _overflowSlots[frameIndex % rhi::MaxFramesInFlight] };
+			slot.frameIndex = frameIndex;
+			slot.armed = true;
 		}
 
 		// これ以降 prev(旧 cur)は書き込み済み=次フレームの BeginFrame から flip 対象になる。

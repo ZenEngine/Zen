@@ -102,7 +102,7 @@ namespace zen
 				passData.mask = builder.UseColorTarget(graph.CreateRTV(maskTexture), rhi::RenderTargetAction::Clear_Store);
 				passData.packets = Span<const DrawPacket>{ packets.data(), packets.size() };
 			},
-			[pipeline = _maskPipeline, viewConstantsVa = view.ViewConstants()](
+			[pipeline = _maskPipeline, viewConstantsVa = view.ViewConstantsUnjittered()](
 				const RenderGraphRegistry& /*registry*/, const MaskPassData& passData, rhi::CommandContext& commandContext)
 			{
 				commandContext.SetPipeline(pipeline);             // 全 packet 共通(set-once)

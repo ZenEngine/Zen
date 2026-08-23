@@ -7,7 +7,11 @@
 #include <ZnEngine/Assets/Products/MaterialProduct.h>
 #include <ZnEngine/Engine.products.generated.h>
 
+#include <ZnAsset/AssetFile.h> // ReadAssetBulkChunk(CAS 参照の読み手テスト)
+
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <optional>
 #include <vector>
 
@@ -20,7 +24,7 @@ namespace
 	using namespace zen;
 
 	constexpr char kGoldenHex[] =
-		"505A5242FFFDB494380000001D01000048000000080000000000000001000000020000005000000002000000D000000002000000010000000000803E0300000004000000050000004341464542414245180000000000000044443333222211118888777766665555AAAA000000000000BBBB000000000000C00000000600000001000000000000001C0000000000000001000000000000000200000000000000CCCC000000000000DDDD000000000000C6000000060000000300000000000000416C6265646F4E6F726D616C000000000807060504030201100F0E0D0C0B0A09100100000900000000000000010000001817161514131211201F1E1D1C1B1A1919010000040000000400000003000000526F7567686E65737354696E74";
+		"505A5242E79AE362400000002501000050000000080000000000000001000000020000005800000002000000D800000002000000010000000000803E03000000040000000500000006000000070000004341464542414245180000000000000044443333222211118888777766665555AAAA000000000000BBBB000000000000C80000000600000001000000000000001C0000000000000001000000000000000200000000000000CCCC000000000000DDDD000000000000CE000000060000000300000000000000416C6265646F4E6F726D616C000000000807060504030201100F0E0D0C0B0A09180100000900000000000000010000001817161514131211201F1E1D1C1B1A1921010000040000000400000003000000526F7567686E65737354696E74";
 
 	/** golden hex → 整列保証つき所有 blob(ProductView の前提を満たす唯一の作り方)。 */
 	ProductStorage FromHex(const char* hex)
@@ -67,6 +71,8 @@ namespace
 		EXPECT_EQ(product.shadowShaderChunk, 3u);
 		EXPECT_EQ(product.shadowDistanceShaderChunk, 4u);
 		EXPECT_EQ(product.visBufferMaskShaderChunk, 5u);
+		EXPECT_EQ(product.vertexShaderChunk, 6u); // WPO の生成 VS(fixture では存在扱い)
+		EXPECT_EQ(product.forwardShaderChunk, 7u); // 半透明 forward PS(fixture では存在扱い)
 
 		const std::optional<Span<const MaterialProductTexture>> textures{ view->TryResolve(product.textures) };
 		ASSERT_TRUE(textures.has_value());
@@ -150,6 +156,62 @@ namespace
 			ASSERT_TRUE(view.has_value());
 			EXPECT_FALSE(view->TryResolve(view->Root().textures).has_value());
 		}
+	}
+
+	// CAS(内容アドレス共有ストア)チャンクの読み手。cooked product の DXIL チャンクは
+	// C#(AssetCas)が product 隣接の cas/<先頭16B hex>.bin へ置き、行は ContentHash 参照になる。
+	// このテストは C++ 読み手(ReadAssetBulkChunk)のパス規約(sibling cas/・大文字 hex・
+	// rawSize 照合・欠落は fail-loud)を凍結する。
+	TEST(MaterialProductBlobTest, ContentHashChunkReadsFromSiblingCasStore)
+	{
+		namespace fs = std::filesystem;
+		const fs::path dir{ fs::path{ ::testing::TempDir() } / "ZenAssetCasTest" };
+		fs::create_directories(dir / "cas");
+
+		std::vector<std::byte> blob(300);
+		for (size_t i = 0; i < blob.size(); ++i)
+		{
+			blob[i] = static_cast<std::byte>(i * 7);
+		}
+		BulkChunkRef ref{};
+		ref.kind = BulkChunkKind::ContentHash;
+		ref.rawSize = blob.size();
+		for (int i = 0; i < 16; ++i)
+		{
+			ref.hash[i] = static_cast<std::byte>(i * 3 + 1); // 先頭 16B = xxHash128 相当(規約)
+		}
+
+		// C#(Convert.ToHexString)と同じ**大文字 hex**でファイル名を組む。
+		std::string hex{};
+		constexpr char kHex[]{ "0123456789ABCDEF" };
+		for (int i = 0; i < 16; ++i)
+		{
+			const uint8_t b{ static_cast<uint8_t>(ref.hash[i]) };
+			hex += kHex[b >> 4];
+			hex += kHex[b & 0xF];
+		}
+		{
+			std::ofstream file{ dir / "cas" / (hex + ".bin"), std::ios::binary };
+			file.write(reinterpret_cast<const char*>(blob.data()), static_cast<std::streamsize>(blob.size()));
+		}
+
+		const std::u8string assetPath{ (dir / "dummy.znasset").u8string() }; // 本体は存在しなくてよい(CAS は独立解決)
+		std::vector<std::byte> readBack{};
+		EXPECT_TRUE(ReadAssetBulkChunk(assetPath.c_str(), ref, readBack));
+		EXPECT_EQ(readBack, blob);
+
+		// 宣言サイズ不一致 = 破損扱い(fail-loud)。
+		BulkChunkRef wrongSize{ ref };
+		wrongSize.rawSize = blob.size() + 1;
+		EXPECT_FALSE(ReadAssetBulkChunk(assetPath.c_str(), wrongSize, readBack));
+
+		// ストア欠落 = fail-loud(ロード失敗 → 再 cook が write-if-absent で復元する)。
+		BulkChunkRef missing{ ref };
+		missing.hash[0] = static_cast<std::byte>(0xEE);
+		EXPECT_FALSE(ReadAssetBulkChunk(assetPath.c_str(), missing, readBack));
+
+		std::error_code ec{};
+		fs::remove_all(dir, ec);
 	}
 
 	TEST(MaterialProductBlobTest, ProductStorageMoveKeepsViewValid)

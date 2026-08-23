@@ -132,7 +132,7 @@ void CsSkinning(uint3 dispatchThreadId: SV_DispatchThreadID)
     }
     const int3 s = int3(clamp(sFloat, -32768.0, 32767.0));
     const uint packedXY = (uint(s.x) & 0xFFFF) | (uint(s.y) << 16);
-    const uint packedZ = uint(s.z) & 0xFFFF; // 上位 16bit = パディング 0
+    const uint packedZ = uint(s.z) & 0xFFFF; // 上位 16bit = 接線フレーム 0 =「接線なし」(スキンドは cotangent フォールバック)
     const uint packedNormal = EncodeOctNormal(normalize(skinnedNormal));
 
     dst.Store4(32 + vertexIndex * 16, uint4(packedXY, packedZ, packedNormal, raw.w));

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using ZenEditor.Material.Model;
 using ZenEditor.Material.Model.Nodes;
@@ -44,6 +44,7 @@ namespace ZenEditor.MaterialEditor.ViewModels
             new NodeCatalogEntry("Scalar Parameter", () => new ScalarParameterNode()),
             new NodeCatalogEntry("Vector Parameter", () => new VectorParameterNode()),
             new NodeCatalogEntry("Texture Coordinate", () => new TextureCoordinateNode()),
+            new NodeCatalogEntry("Time", () => new TimeNode()),
             new NodeCatalogEntry("Texture Sample", () => new TextureSampleNode()),
             new NodeCatalogEntry("Add", () => new AddNode()),
             new NodeCatalogEntry("Subtract", () => new SubtractNode()),
@@ -56,6 +57,10 @@ namespace ZenEditor.MaterialEditor.ViewModels
             new NodeCatalogEntry("Clamp", () => new ClampNode()),
             new NodeCatalogEntry("Saturate", () => new SaturateNode()),
             new NodeCatalogEntry("Lerp", () => new LerpNode()),
+            new NodeCatalogEntry("Smoothstep", () => new SmoothstepNode()),
+            new NodeCatalogEntry("If", () => new IfNode()),
+            new NodeCatalogEntry("Static Switch", () => new StaticSwitchNode()),
+            new NodeCatalogEntry("Custom", () => new CustomNode()),
             new NodeCatalogEntry("Dot", () => new DotNode()),
             new NodeCatalogEntry("Normalize", () => new NormalizeNode()),
             new NodeCatalogEntry("Abs", () => new AbsNode()),

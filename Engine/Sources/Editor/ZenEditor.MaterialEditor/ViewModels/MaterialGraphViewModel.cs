@@ -686,8 +686,46 @@ namespace ZenEditor.MaterialEditor.ViewModels
             {
                 input.DefaultValueEdited = Compile;
             }
+            // 動的ピン(Custom の InputsSpec 等)でピン集合が変わったら、接続と表示を追従させる。
+            vm.ConnectorsChanged += OnNodeConnectorsChanged;
             Nodes.Add(vm);
             return vm;
+        }
+
+        /// <summary>
+        /// ノードのピン集合が変わった(コネクタ VM が作り直された)とき: 消えたピンへの接続を除去し、
+        /// 残る接続の VM を新しいコネクタへ張り直し、既定値編集コールバックを再接続して再コンパイルする。
+        /// in-place 更新(リネーム/型変更のみ)はここへ来ない(接続はそのまま生きる)。
+        /// </summary>
+        private void OnNodeConnectorsChanged(MaterialNodeViewModel vm)
+        {
+            // モデル側: ノードのピン集合から外れたピンに残る接続(スペック縮小)を除去。
+            foreach (MaterialConnection connection in _graph.Connections
+                .Where(c => (c.From.Owner == vm.Model && !vm.Model.Outputs.Contains(c.From))
+                    || (c.To.Owner == vm.Model && !vm.Model.Inputs.Contains(c.To)))
+                .ToList())
+            {
+                _graph.Disconnect(connection);
+            }
+            // VM 側: このノードに触れる接続 VM を作り直す(旧コネクタ VM を参照しているため)。
+            foreach (ConnectionViewModel cvm in Connections
+                .Where(c => c.Output.Node == vm || c.Input.Node == vm)
+                .ToList())
+            {
+                Connections.Remove(cvm);
+            }
+            foreach (MaterialConnection connection in _graph.Connections
+                .Where(c => c.From.Owner == vm.Model || c.To.Owner == vm.Model)
+                .ToList())
+            {
+                AddConnectionViewModel(connection);
+            }
+            foreach (ConnectorViewModel input in vm.Input)
+            {
+                input.DefaultValueEdited = Compile;
+            }
+            RefreshConnectedFlags();
+            Compile();
         }
 
         private void AddConnectionViewModel(MaterialConnection connection)
@@ -771,6 +809,8 @@ namespace ZenEditor.MaterialEditor.ViewModels
             // 「注入漏れで機能が静かに欠ける」事故になるので存在させない。
             var editors = new PropertyEditorRegistry();
             editors.RegisterEditor(AssetEditor.Create);
+            // Custom ノードの Code は複数行の Slang コード → 等幅・複数行の専用エディタで編集する。
+            editors.RegisterEditor(CodePropertyEditor.Create);
 
             var detailVm = new DetailPanelViewModel(
                 _undo,

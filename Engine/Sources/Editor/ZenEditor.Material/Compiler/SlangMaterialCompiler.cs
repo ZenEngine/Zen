@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -51,6 +51,12 @@ namespace ZenEditor.Material.Compiler
 
         /// <summary>ブレンドモード(出力ノードのプロパティ)。Masked なら生成 PS に discard が入っている。</summary>
         public MaterialBlendMode BlendMode { get; init; } = MaterialBlendMode.Opaque;
+
+        /// <summary>
+        /// 頂点ステージ(WPO = Position Offset 接続)を持つか。true なら生成ソースに evalVertex が入り、
+        /// cook は専用 VS(MeshMaterialVertexStage&lt;GeneratedMaterial&gt;)を焼く。
+        /// </summary>
+        public bool UsesVertexStage { get; init; }
 
         public bool HasErrors => Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error);
     }
@@ -107,12 +113,30 @@ namespace ZenEditor.Material.Compiler
                     graph.Output.OpacityMaskClipValue) { Source = graph.Output };
             }
 
-            string source = Emit(baseColor, roughness, metallic, emissive, alpha, normal, opacityMask, clipValue);
+            // WPO は「接続時のみ」頂点ステージを出す(未接続の生成ソースは従来とバイト同一 =
+            // 既存マテリアルの SourceHash/PSO を動かさない)。
+            MaterialExpr? positionOffset = LowerConnectedInput(graph.Output.PositionOffset);
+            if (positionOffset != null)
+            {
+                positionOffset = Coerce(positionOffset, MaterialValueType.Float3, graph.Output);
+            }
+
+            string source = Emit(baseColor, roughness, metallic, emissive, alpha, normal, opacityMask, clipValue,
+                positionOffset);
+            // 半透明はモードをソースへ焼き込む: Translucent と Additive の差は forward エントリの
+            // alpha 出力だけでグラフ本体には現れないため、これが無いと同一グラフの両モードが
+            // SourceHash 衝突を起こし、ランタイム PSO キャッシュ(hash × path)が PS を取り違える。
+            // Opaque/Masked のソースは従来とバイト同一 = 既存の SourceHash/PSO を動かさない。
+            if (graph.Output.BlendMode is MaterialBlendMode.Translucent or MaterialBlendMode.Additive)
+            {
+                source += $"// BlendMode: {graph.Output.BlendMode}\n";
+            }
             ReportDuplicateDisplayNames();
             return new SlangCompileResult
             {
                 Source = source,
                 BlendMode = graph.Output.BlendMode,
+                UsesVertexStage = positionOffset != null,
                 MaterialTypeName = "GeneratedMaterial",
                 ParameterTypeName = "GeneratedMaterialParams",
                 Diagnostics = new List<MaterialDiagnostic>(_diagnostics),
@@ -209,6 +233,25 @@ namespace ZenEditor.Material.Compiler
         private readonly Dictionary<int, MaterialNode> _bodyLineToNode = new();
         private int _counter;
         private int _bodyLines;
+        // 頂点スコープ(evalVertex 本体)を emit 中か。Texture Sample の SampleLevel 切替に使う。
+        private bool _vertexScope;
+
+        // Custom ノードの自由関数(登録順に customN と命名し header へ埋め込む)。
+        // 登録は式の emit 順 = DAG 走査順で決定的(同じグラフ → 同じソース)。
+        private readonly List<(CustomExpr Expr, string Name)> _customFunctions = new();
+        private readonly Dictionary<CustomExpr, string> _customNames = new();
+
+        private string ResolveCustom(CustomExpr expr)
+        {
+            if (_customNames.TryGetValue(expr, out string? name))
+            {
+                return name; // 同一ノードは 1 関数(ノード lower のメモ化により式も同一)
+            }
+            name = $"custom{_customFunctions.Count}";
+            _customNames[expr] = name;
+            _customFunctions.Add((expr, name));
+            return name;
+        }
 
         private string Emit(
             MaterialExpr baseColorRoot,
@@ -218,7 +261,8 @@ namespace ZenEditor.Material.Compiler
             MaterialExpr alphaRoot,
             MaterialExpr? normalRoot,
             MaterialExpr? opacityMaskRoot = null,
-            MaterialExpr? clipValueRoot = null)
+            MaterialExpr? clipValueRoot = null,
+            MaterialExpr? positionOffsetRoot = null)
         {
             _body = new StringBuilder();
             _symbols.Clear();
@@ -229,8 +273,38 @@ namespace ZenEditor.Material.Compiler
             _textures.Clear();
             _textureById.Clear();
             _paramSource.Clear();
+            _customFunctions.Clear();
+            _customNames.Clear();
             _counter = 0;
             _bodyLines = 0;
+
+            // ---- WPO: evalVertex の本体を独立スコープで先に出す(alphaTest と同じ流儀。パラメータ/
+            //      テクスチャ登録は共有 = パラメータブロックは 1 つ)。頂点ステージには スクリーン微分が
+            //      無いため、スコープ中の Texture Sample は SampleLevel(mip 0)版で出す(_vertexScope)。
+            string? vertexBody = null;
+            Dictionary<int, MaterialNode> vertexLineToNode = new();
+            if (positionOffsetRoot != null)
+            {
+                _vertexScope = true;
+                string offset = EmitExpr(positionOffsetRoot);
+                _body.AppendLine("    VertexResult vertex;");
+                _bodyLines++;
+                _body.AppendLine($"    vertex.positionOffsetOS = {offset};  // WPO(オブジェクト空間)");
+                _bodyLines++;
+                if (positionOffsetRoot.Source != null)
+                {
+                    _bodyLineToNode[_bodyLines] = positionOffsetRoot.Source;
+                }
+                _body.AppendLine("    return vertex;");
+                _bodyLines++;
+                vertexBody = _body.ToString();
+                vertexLineToNode = new Dictionary<int, MaterialNode>(_bodyLineToNode);
+                _body = new StringBuilder();
+                _symbols.Clear();
+                _bodyLineToNode.Clear();
+                _bodyLines = 0;
+                _vertexScope = false;
+            }
 
             // ---- Masked: alphaTestPasses の本体を**独立スコープ**で先に出す(evalSurface とローカル記号を
             //      共有しない = 関数を跨いだ参照を作らない)。パラメータ/テクスチャ登録(_params/_textures)は
@@ -269,6 +343,36 @@ namespace ZenEditor.Material.Compiler
             header.AppendLine("// Auto-generated material (Slang)");
             header.AppendLine("import ZnShaders.Scene.ZenMaterial;");
             header.AppendLine();
+            // ---- Custom ノードの自由関数(本体の emit 中に登録済み)。コードはユーザ記述のまま
+            //      埋め込む(検証は slangc)。行 → ノードを記録し、slangc 診断を由来ノードへ逆引きする。
+            //      header は最終ソースの先頭部なので、ここでの行番号 = 絶対行番号。
+            foreach ((CustomExpr custom, string functionName) in _customFunctions)
+            {
+                string signature = string.Join(", ", custom.ParamTypes
+                    .Zip(custom.ParamNames, (t, n) => $"{t.SlangType()} {n}"));
+                int signatureLine = CountNewlines(header) + 1;
+                header.AppendLine($"{custom.Type.SlangType()} {functionName}({signature})  // Custom");
+                header.AppendLine("{");
+                if (custom.Source != null)
+                {
+                    _lineToNode[signatureLine] = custom.Source;
+                }
+                // `return` を含まないコードは式とみなして包む(1 行式の書き味を UE Custom に合わせる)。
+                string body = custom.Code.Contains("return", StringComparison.Ordinal)
+                    ? custom.Code
+                    : $"return ({custom.Code.Trim().TrimEnd(';')});";
+                foreach (string line in body.Replace("\r\n", "\n").Split('\n'))
+                {
+                    int bodyLine = CountNewlines(header) + 1;
+                    header.AppendLine($"    {line}");
+                    if (custom.Source != null)
+                    {
+                        _lineToNode[bodyLine] = custom.Source;
+                    }
+                }
+                header.AppendLine("}");
+                header.AppendLine();
+            }
             header.AppendLine("public struct GeneratedMaterialParams");
             header.AppendLine("{");
             header.AppendLine("// フィールド名は宣言順の連番(p0.. / t0..)。表示名は意図的にここへ出さない —");
@@ -299,7 +403,7 @@ namespace ZenEditor.Material.Compiler
             header.AppendLine("{");
             header.AppendLine("    typedef GeneratedMaterialParams ParameterType;");
             header.AppendLine();
-            header.AppendLine("    public static const bool usesVertexStage = false;");
+            header.AppendLine($"    public static const bool usesVertexStage = {(positionOffsetRoot != null ? "true" : "false")};");
             header.AppendLine($"    public static const bool usesAlphaTest = {(opacityMaskRoot != null ? "true" : "false")};");
             header.AppendLine();
             header.AppendLine("    public MaterialSurface evalSurface(SurfaceContext ctx, GeneratedMaterialParams params)");
@@ -333,6 +437,17 @@ namespace ZenEditor.Material.Compiler
                 sb.Append(alphaTestBody);
                 sb.AppendLine("    }");
             }
+            int vertexStartLines = 0;
+            if (vertexBody != null)
+            {
+                sb.AppendLine();
+                // WPO(頂点ステージ)。既定実装(IMaterial)のオーバーライドは `override` 必須。
+                sb.AppendLine("    public override VertexResult evalVertex(VertexContext ctx, GeneratedMaterialParams params)");
+                sb.AppendLine("    {");
+                vertexStartLines = CountNewlines(sb); // 本体直前までの行数
+                sb.Append(vertexBody);
+                sb.AppendLine("    }");
+            }
             sb.AppendLine("}");
 
             // body 相対行 → 絶対行へ(診断のノード逆引き用)。
@@ -343,6 +458,10 @@ namespace ZenEditor.Material.Compiler
             foreach (KeyValuePair<int, MaterialNode> kv in alphaTestLineToNode)
             {
                 _lineToNode[alphaTestStartLines + kv.Key] = kv.Value;
+            }
+            foreach (KeyValuePair<int, MaterialNode> kv in vertexLineToNode)
+            {
+                _lineToNode[vertexStartLines + kv.Key] = kv.Value;
             }
             return sb.ToString();
         }
@@ -363,6 +482,8 @@ namespace ZenEditor.Material.Compiler
                     return $"params.{ResolveParam(p)}";
                 case TexCoordExpr:
                     return "ctx.uv0";
+                case TimeExpr:
+                    return "ctx.time";
             }
 
             string code = expr switch
@@ -373,10 +494,17 @@ namespace ZenEditor.Material.Compiler
                 // UV 未接続(= 素の ctx.uv0)は解析的勾配版(SampleGrad)へ。VisBuffer リゾルブでも三角形境界で
                 // ミップ選択が破綻しない。グラフで加工した UV は従来の暗黙微分版(ラスタでは正確・リゾルブでは
                 // 近似 = ノード微分か SampleLevel 強制が要る既知の残課題。REAC 2025 Capcom スライド 35 の tier 分け)。
-                TextureSampleExpr tex => tex.Uv is TexCoordExpr
-                    ? $"sampleBindless2D(ctx, params.{ResolveTexture(tex)})"
-                    : $"sampleBindless2D(params.{ResolveTexture(tex)}, {EmitExpr(tex.Uv)})",
+                // 頂点スコープ(evalVertex)には スクリーン微分が存在しないため SampleLevel(mip 0)固定版。
+                TextureSampleExpr tex => _vertexScope
+                    ? $"sampleBindless2DLevel0(params.{ResolveTexture(tex)}, {EmitExpr(tex.Uv)})"
+                    : tex.Uv is TexCoordExpr
+                        ? $"sampleBindless2D(ctx, params.{ResolveTexture(tex)})"
+                        : $"sampleBindless2D(params.{ResolveTexture(tex)}, {EmitExpr(tex.Uv)})",
                 SwizzleExpr sw => $"{EmitExpr(sw.Operand)}.{sw.Mask}",
+                // Custom ノード: 自由関数(header へ埋め込み)の呼び出しに落とす。関数は emit 順に登録。
+                CustomExpr cu => $"{ResolveCustom(cu)}({string.Join(", ", cu.Args.Select(EmitExpr))})",
+                ConditionalExpr cond =>
+                    $"({EmitExpr(cond.Left)} {CompareString(cond.Op)} {EmitExpr(cond.Right)}) ? {EmitExpr(cond.WhenTrue)} : {EmitExpr(cond.WhenFalse)}",
                 _ => "0.0",
             };
 
@@ -464,7 +592,18 @@ namespace ZenEditor.Material.Compiler
             return count;
         }
 
-        private static string Literal(float value) => value.ToString("0.0###", CultureInfo.InvariantCulture);
+        // 4 桁固定小数を基本とし(既存生成ソースのバイト互換)、それで値が落ちる場合(1e-5 等)だけ
+        // 往復精度表記へ切り替える(しきい値のような微小定数が 0.0 に潰れて意味が変わるのを防ぐ)。
+        private static string Literal(float value)
+        {
+            string fixedForm = value.ToString("0.0###", CultureInfo.InvariantCulture);
+            if (float.Parse(fixedForm, CultureInfo.InvariantCulture) == value)
+            {
+                return fixedForm;
+            }
+            string exact = value.ToString("R", CultureInfo.InvariantCulture).ToLowerInvariant();
+            return exact.Contains('.') || exact.Contains('e') ? exact : exact + ".0";
+        }
 
         private static string OpString(BinaryOp op) => op switch
         {
@@ -473,6 +612,16 @@ namespace ZenEditor.Material.Compiler
             BinaryOp.Multiply => "*",
             BinaryOp.Divide => "/",
             _ => "+",
+        };
+
+        private static string CompareString(CompareOp op) => op switch
+        {
+            CompareOp.Greater => ">",
+            CompareOp.GreaterEqual => ">=",
+            CompareOp.Less => "<",
+            CompareOp.LessEqual => "<=",
+            CompareOp.Equal => "==",
+            _ => throw new ArgumentOutOfRangeException(nameof(op)),
         };
 
         private static string ConvertCode(string operand, MaterialValueType from, MaterialValueType to) =>

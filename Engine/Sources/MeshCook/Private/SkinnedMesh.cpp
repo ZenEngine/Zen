@@ -18,13 +18,14 @@ namespace zen
 {
 	namespace
 	{
-		/** 溶接キー = 頂点属性 32B + スキンウェイト 16B(48B 連続・パディング無し)。 */
+		/** 溶接キー = 頂点属性 48B + スキンウェイト 16B(64B 連続・パディング無し)。
+		* tangent はスキンドでは未生成(全 0 = 接線なし)= キー的には中立。 */
 		struct SkinnedWeldKey final
 		{
 			StaticMeshVertex vertex;
 			SkinWeight weight;
 		};
-		static_assert(sizeof(SkinnedWeldKey) == 48);
+		static_assert(sizeof(SkinnedWeldKey) == 64);
 
 		struct SkinnedWeldKeyHash final
 		{

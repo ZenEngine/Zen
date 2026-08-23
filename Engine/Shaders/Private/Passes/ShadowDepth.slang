@@ -11,7 +11,7 @@
 import ZnShaders.Scene.PerView;
 import ZnShaders.Scene.MeshVertex;
 
-// b0: MeshGBuffer(ZnShaders.Shading.Material)の MeshPushConstants と同一レイアウト(80B)。
+// b0: MeshGBuffer(ZnShaders.Shading.Material)の MeshPushConstants と同一レイアウト(96B)。
 cbuffer MeshPushConstants : register(b0)
 {
     float4x4 gModel;
@@ -19,6 +19,8 @@ cbuffer MeshPushConstants : register(b0)
     uint gVertexOffsetBytes;
     uint gMaterialBufferIndex; // 未使用(レイアウト一致のため保持)
     uint gMaterialParamOffset; // 未使用(同上)
+    float gTimeSeconds;        // 未使用(同上。Masked 用 cook 産 PS はこれを SurfaceContext.time に読む)
+    float3 _pad0;
 };
 
 struct ShadowVsOut

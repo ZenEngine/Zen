@@ -154,6 +154,9 @@ namespace zen::test
 			}
 			if (resources.empty())
 			{
+				// RegisterBlock 等で積んだコピーを送ってから抜ける(GpuUploadManager dtor は Flush 漏れを
+				// Expects で落とす。cooked メッシュが 1 個も読めない環境=頂点レイアウト昇版直後も踏む)。
+				system.GetUploads().Flush();
 				GTEST_SKIP() << "meshlet 付き cooked メッシュなし";
 			}
 			// エディタ実機の再現: メッシュは非同期ロードで数フレームかけて到着する(容量が成長し、

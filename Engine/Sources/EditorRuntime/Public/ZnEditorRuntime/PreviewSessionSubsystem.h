@@ -72,6 +72,7 @@ namespace zen
 		void RequestViewMode(uint64_t sessionId, int32_t viewMode);
 		void RequestEnvironmentEnabled(uint64_t sessionId, bool enabled);
 		void RequestCollisionVisible(uint64_t sessionId, bool visible);
+		void RequestSkinnedLod(uint64_t sessionId, int32_t lod); // -1 = 自動(画面被覆率)
 
 		/**
 		* コリジョン表示オーバーライド(エディタの Generate/Clear 直後=未保存データの即時表示)。
@@ -102,7 +103,7 @@ namespace zen
 		enum class OpKind : uint8_t
 		{
 			Open, Close, MeshFile, PrefabFile, ViewMode, EnvEnabled, EnvAsset, CollisionVisible, CollisionOverride,
-			AnimContext, AnimState
+			AnimContext, AnimState, SkinnedLod
 		};
 		struct PendingOp final
 		{

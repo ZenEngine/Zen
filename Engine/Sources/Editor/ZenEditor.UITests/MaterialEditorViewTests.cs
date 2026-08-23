@@ -32,7 +32,7 @@ namespace ZenEditor.UITests
         private static MaterialGraphViewModel NewViewModel(MaterialGraph graph) =>
             new(graph, validator: null)
             {
-                AssetEditor = new ZenEditor.DetailPanel.AssetReferencePropertyEditor(null, null, null, null),
+                AssetEditor = new ZenEditor.DetailPanel.AssetReferencePropertyEditor(null, null, null, null, null, null),
             };
 
         [AvaloniaFact]

@@ -15,6 +15,7 @@
 #include <ZnCore/Logging/Log.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <limits>
 
@@ -65,6 +66,8 @@ namespace zen
 		_remap.clear();
 		_missingTracks.clear();
 		_pathToJoint.clear();
+		_driveDiagLogged = 0;
+		_meshDriven = false;
 		_time = 0.0f;
 		_playing = false; // 再生開始はエディタの状態メッセージ(宣言的)が指示する
 		_timeDirty = true;
@@ -107,6 +110,8 @@ namespace zen
 		_remap.clear();
 		_missingTracks.clear();
 		_pathToJoint.clear();
+		_driveDiagLogged = 0;
+		_meshDriven = false;
 		_playing = false;
 	}
 
@@ -114,6 +119,11 @@ namespace zen
 		const Span<const uint64_t> skinJointPathHashes, const Span<const float> inverseBind12,
 		float* const out12PerJoint) const
 	{
+		// 「実際にメッシュを駆動しているか」を Update のボーン表示判定へ渡す(宛先一致の呼び出しだけが更新する)。
+		if (!(_drivenEntity == EntityId{}) && entityRaw == _drivenEntity.raw)
+		{
+			_meshDriven = false;
+		}
 		// 宛先照合: セッションが指した表示メッシュのエンティティ以外には供給しない
 		// (「プレビューのスキンメッシュは 1 体」を暗黙契約にしない)。
 		// ポーズ未確定(未表示/ロード中)も false = binder が identity(bind pose)へ戻す。
@@ -121,17 +131,59 @@ namespace zen
 			|| !_skeleton || _pose.model.empty()
 			|| inverseBind12.size() != skinJointPathHashes.size() * 12)
 		{
+			// 診断(1 回だけ): 宛先とポーズは揃っているのに inverseBind の形が合わない = cook 側の
+			// 契約違反。ロード中/未表示の false は正常系なのでログしない。
+			if ((_driveDiagLogged & kDriveDiagShape) == 0
+				&& !(_drivenEntity == EntityId{}) && entityRaw == _drivenEntity.raw
+				&& _skeleton && !_pose.model.empty())
+			{
+				_driveDiagLogged |= kDriveDiagShape;
+				ZEN_LOG(LogAnimPreviewController, Warning,
+					u8"メッシュ駆動不可: inverseBind サイズ不整合 (skinJoints={Joints} inverseBind={Floats})",
+					static_cast<uint64_t>(skinJointPathHashes.size()),
+					static_cast<uint64_t>(inverseBind12.size()));
+			}
 			return false;
 		}
 		// 互換ゲート: skinJoint が 1 本でも skeleton に結合できなければ駆動しない(全 identity)。
 		// 部分一致で一部の骨だけ動く壊れた見た目を出さない — 別骨格メッシュの誤マッチは
 		// bind pose のまま静止する(安全側)。
-		for (const uint64_t pathHash : skinJointPathHashes)
 		{
-			if (!_pathToJoint.contains(pathHash))
+			size_t missing{ 0 };
+			uint64_t firstMissing{ 0 };
+			for (const uint64_t pathHash : skinJointPathHashes)
 			{
+				if (!_pathToJoint.contains(pathHash))
+				{
+					if (missing == 0)
+					{
+						firstMissing = pathHash;
+					}
+					++missing;
+				}
+			}
+			if (missing > 0)
+			{
+				if ((_driveDiagLogged & kDriveDiagGate) == 0)
+				{
+					_driveDiagLogged |= kDriveDiagGate;
+					ZEN_LOG(LogAnimPreviewController, Warning,
+						u8"メッシュ駆動不可: skinJoint {Missing}/{Total} 本が skeleton に結合できない"
+						u8"(skeleton joints={SkeletonJoints} 最初の欠け pathHash={FirstMissing})"
+						u8" — 骨格不一致のため bind pose のまま",
+						static_cast<uint64_t>(missing), static_cast<uint64_t>(skinJointPathHashes.size()),
+						static_cast<uint64_t>(_pathToJoint.size()), firstMissing);
+				}
 				return false;
 			}
+		}
+		if ((_driveDiagLogged & kDriveDiagDriven) == 0)
+		{
+			_driveDiagLogged |= kDriveDiagDriven;
+			ZEN_LOG(LogAnimPreviewController, Info,
+				u8"メッシュ駆動開始 (skinJoints={Joints} skeleton joints={SkeletonJoints})",
+				static_cast<uint64_t>(skinJointPathHashes.size()),
+				static_cast<uint64_t>(_pathToJoint.size()));
 		}
 		for (size_t skinJoint = 0; skinJoint < skinJointPathHashes.size(); ++skinJoint)
 		{
@@ -145,16 +197,57 @@ namespace zen
 			ModelTransformToMatrix3x4(_pose.model[static_cast<size_t>(jointIt->second)], model);
 			MulMatrix3x4(model, inverseBind12.data() + skinJoint * 12, out);
 		}
+		_meshDriven = true;
 		return true;
 	}
 
-	bool AnimationPreviewController::BuildSweptBounds(const uint64_t /*entityRaw*/,
-		const Span<const uint64_t> /*skinJointPathHashes*/, const Span<const float> /*jointBounds*/,
-		Vector3f& /*outCenter*/, float& /*outRadius*/) const
+	bool AnimationPreviewController::BuildSweptBounds(const uint64_t entityRaw,
+		const Span<const uint64_t> skinJointPathHashes, const Span<const float> jointBounds,
+		Vector3f& outCenter, float& outRadius) const
 	{
-		// cook の量子化 AABB(全クリップ sweep 済み=常に保守的)へフォールバックさせる。
-		// プレビューにオクルージョン最適化は不要なので swept 境界は作らない。
-		return false;
+		// dst 量子化窓の追従(SetFrameBounds)に使う現ポーズ境界。cook の量子化 AABB は自 FBX の
+		// クリップしか sweep していない — プレビューの別 FBX クリップで root が動くと AABB 外で
+		// clamp(メッシュが境界面に張り付く)になるため、ここで実ポーズから境界を返す。
+		// 供給条件は BuildPalette と同一(全結合できるメッシュだけ)— 駆動しないメッシュに
+		// ポーズ由来の窓を張ると identity 出力(bind pose)が窓外に出得る。
+		if (_drivenEntity == EntityId{} || entityRaw != _drivenEntity.raw
+			|| !_skeleton || _pose.model.empty()
+			|| jointBounds.size() != skinJointPathHashes.size())
+		{
+			return false;
+		}
+		float minX{ FLT_MAX };
+		float minY{ FLT_MAX };
+		float minZ{ FLT_MAX };
+		float maxX{ -FLT_MAX };
+		float maxY{ -FLT_MAX };
+		float maxZ{ -FLT_MAX };
+		for (size_t skinJoint = 0; skinJoint < skinJointPathHashes.size(); ++skinJoint)
+		{
+			const auto jointIt{ _pathToJoint.find(skinJointPathHashes[skinJoint]) };
+			if (jointIt == _pathToJoint.end()
+				|| static_cast<size_t>(jointIt->second) >= _pose.model.size())
+			{
+				return false; // BuildPalette の互換ゲートと同じ全結合条件
+			}
+			const auto& model{ _pose.model[static_cast<size_t>(jointIt->second)] };
+			const float r{ jointBounds[skinJoint] * (model.scale > 1.0f ? model.scale : 1.0f) };
+			minX = (std::min)(minX, model.translation.GetX() - r);
+			minY = (std::min)(minY, model.translation.GetY() - r);
+			minZ = (std::min)(minZ, model.translation.GetZ() - r);
+			maxX = (std::max)(maxX, model.translation.GetX() + r);
+			maxY = (std::max)(maxY, model.translation.GetY() + r);
+			maxZ = (std::max)(maxZ, model.translation.GetZ() + r);
+		}
+		if (minX > maxX)
+		{
+			return false;
+		}
+		outCenter = Vector3f{ (minX + maxX) * 0.5f, (minY + maxY) * 0.5f, (minZ + maxZ) * 0.5f };
+		const Vector3f extent{ maxX - outCenter.GetX(), maxY - outCenter.GetY(), maxZ - outCenter.GetZ() };
+		outRadius = std::sqrt(extent.GetX() * extent.GetX()
+			+ extent.GetY() * extent.GetY() + extent.GetZ() * extent.GetZ());
+		return outRadius > 0.0f;
 	}
 
 	void AnimationPreviewController::Refresh()
@@ -344,7 +437,14 @@ namespace zen
 			SampleBindPose(skeleton, _pose);
 		}
 		ComposeModelPose(skeleton, _pose);
-		DrawBones();
+		// AnimClip ビューアでメッシュが**実際に駆動されている**ときはボーンを描かない(メッシュのみの見た目)。
+		// Skeleton ビューアと、メッシュ未指定/未解決/骨格不一致で駆動できないクリップは従来どおりボーン表示
+		//(駆動できないメッシュは bind pose で静止するので、ボーンが無いと「再生されない」ように見える)。
+		// _meshDriven は前フレームの BuildPalette(描画側 UpdateSkinnedFrames)の結果=1 フレーム遅れ。
+		if (!_clipGuid.IsValid() || _drivenEntity == EntityId{} || !_meshDriven)
+		{
+			DrawBones();
+		}
 	}
 
 	namespace

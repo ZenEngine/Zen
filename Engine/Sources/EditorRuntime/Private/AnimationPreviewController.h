@@ -126,6 +126,15 @@ namespace zen
 		std::unordered_map<uint64_t, int32_t> _pathToJoint{}; // palette 構築(skinJoint pathHash → joint)
 		EntityId _drivenEntity{}; // ポーズ供給の宛先(セッションが毎フレーム設定)
 
+		// BuildPalette の 1 回だけ診断ログ(毎フレーム呼ばれるため)。Show/Hide でリセット。
+		static constexpr uint32_t kDriveDiagShape{ 1u << 0 };  // inverseBind 形不整合
+		static constexpr uint32_t kDriveDiagGate{ 1u << 1 };   // 骨格不一致(互換ゲート)
+		static constexpr uint32_t kDriveDiagDriven{ 1u << 2 }; // 駆動開始(成功の確認)
+		mutable uint32_t _driveDiagLogged{ 0 };
+		// 直近の BuildPalette(宛先一致)がメッシュを駆動したか。Update のボーン表示ゲート
+		//(駆動できないメッシュ = bind pose 静止のときはボーンを出す)。Show/Hide でリセット。
+		mutable bool _meshDriven{ false };
+
 		// 再生状態(宣言的適用)。時刻の権威はここ。
 		bool _playing{ false };
 		bool _loop{ true };

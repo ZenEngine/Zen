@@ -17,6 +17,9 @@ namespace ZenEditor.Core.Assets
         private static readonly char[] Forbidden =
             Path.GetInvalidFileNameChars().Concat(new[] { '^', ' ', '/', '?' }).Distinct().ToArray();
 
+        /// <summary>禁止文字の一覧(名前入力欄のタイプ/ペーストを入力時点で弾くフィルタ用)。</summary>
+        public static string ForbiddenCharacters { get; } = new string(Forbidden);
+
         /// <summary>禁止文字を含まず、空でもないか。</summary>
         public static bool IsValid(string name) =>
             !string.IsNullOrWhiteSpace(name) && name.IndexOfAny(Forbidden) < 0;

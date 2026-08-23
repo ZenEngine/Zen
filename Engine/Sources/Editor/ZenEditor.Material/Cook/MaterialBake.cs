@@ -29,9 +29,21 @@ namespace ZenEditor.Material.Cook
         /// <summary>テクスチャ参照表。</summary>
         public required List<ZenEditor.Generated.Cpp.MaterialProductTextureData> Textures { get; init; }
 
-        public required byte[] PixelShader { get; init; }
+        /// <summary>
+        /// G-Buffer 直描き PS。**Opaque/Masked のときだけ**非 null(半透明はモード別ロード契約で
+        /// G-Buffer 系 chunk 自体が不在 = ランタイム ResMaterial は forward だけを必須検証する)。
+        /// </summary>
+        public required byte[]? PixelShader { get; init; }
 
-        public required byte[] ResolveShader { get; init; }
+        /// <summary>VisBuffer リゾルブ PS。Opaque/Masked のときだけ非 null(半透明は VisBuffer 非対象)。</summary>
+        public required byte[]? ResolveShader { get; init; }
+
+        /// <summary>
+        /// 半透明 forward 用 PS(MeshMaterialForwardPixelStage = premultiplied HDR color+alpha)。
+        /// **Translucent/Additive のときだけ**非 null。Additive との差は生成 PS の alpha 出力のみ
+        /// (ソースに焼かれる = SourceHash が分かれ PSO は共有されないが、ステートは同一)。
+        /// </summary>
+        public required byte[]? ForwardShader { get; init; }
 
         /// <summary>
         /// シャドウ depth 用 PS(マスク評価+discard のみ)。**Masked のときだけ**非 null。
@@ -39,8 +51,19 @@ namespace ZenEditor.Material.Cook
         /// </summary>
         public required byte[]? ShadowShader { get; init; }
 
-        /// <summary>ポイントライト距離マップ用 PS(マスク discard + 正規化距離出力)。Masked のみ非 null。</summary>
+        /// <summary>
+        /// ポイントライト距離マップ用 PS(マスク discard + 正規化距離出力)。**Masked または WPO**のとき
+        /// 非 null(WPO は VS が動く=共通 PSO の共有 VS ではオフセットが乗らないため per-material PSO が要る。
+        /// Opaque+WPO でもテンプレートのマスク分岐はコンパイル時に消える)。
+        /// </summary>
         public required byte[]? ShadowDistanceShader { get; init; }
+
+        /// <summary>
+        /// 生成 VS(MeshMaterialVertexStage&lt;GeneratedMaterial&gt; = WPO 適用の頂点 pull)。
+        /// **usesVertexStage(Position Offset 接続)のときだけ**非 null。G-Buffer/シャドウ depth/距離マップの
+        /// per-material PSO が共有する(b1 差し替え規約は共有 VS と同じ = viewProj 以外読まない)。
+        /// </summary>
+        public required byte[]? VertexShader { get; init; }
 
         /// <summary>
         /// VisBuffer マスクラスタ用 PS(VisBufferMaskPixelStage = マスク評価+discard+payload 出力)。
@@ -69,6 +92,12 @@ namespace ZenEditor.Material.Cook
         // VisBuffer マスクラスタ用エントリ(Masked のみ。VisBufferRasterMask テンプレートへ差し込む)。
         public const string VisBufferMaskEntryPoint = "PsMaterialVisBufferMask";
 
+        // 生成 VS のエントリ(usesVertexStage = WPO のみ。MeshMaterialVertexStage<GeneratedMaterial>)。
+        public const string VertexEntryPoint = "VsMaterial";
+
+        // 半透明 forward のエントリ(Translucent/Additive のみ。MeshMaterialForwardPixelStage)。
+        public const string ForwardEntryPoint = "PsMaterialForward";
+
         // 生成ソース+エントリ → DXIL のメモ。同じ親から作られたインスタンスを複数焼くとき、
         // 生成ソースは全て同一(パラメータ値はソースに焼かれない)なので slangc 起動が 1 回で済む。
         private static readonly ConcurrentDictionary<(string Source, string Entry), byte[]> ShaderCache = new();
@@ -94,6 +123,51 @@ namespace ZenEditor.Material.Cook
                 out List<ZenEditor.Generated.Cpp.MaterialProductParameterData> parameters,
                 out List<ZenEditor.Generated.Cpp.MaterialProductTextureData> textures);
 
+            // ---- 半透明(Translucent/Additive): forward PS(+WPO なら生成 VS)だけを焼く。
+            //      G-Buffer/リゾルブ/シャドウ系は不在が正(モード別ロード契約 = TranslucencyPass.md §3。
+            //      半透明は影を落とさず VisBuffer にも乗らない)。
+            bool translucent = compiled.BlendMode is MaterialBlendMode.Translucent or MaterialBlendMode.Additive;
+            byte[]? forwardDxil = null;
+            if (translucent)
+            {
+                bool additive = compiled.BlendMode == MaterialBlendMode.Additive;
+                forwardDxil = CompileCached(
+                    ComposeForwardShaderSource(compiled, additive), ForwardEntryPoint, out string forwardLog);
+                if (forwardDxil == null)
+                {
+                    errors = new[] { $"Material forward PS のコンパイルに失敗: {forwardLog}" };
+                    return false;
+                }
+                byte[]? forwardVertexDxil = null;
+                if (compiled.UsesVertexStage)
+                {
+                    forwardVertexDxil = CompileCached(
+                        ComposeVertexShaderSource(compiled), VertexEntryPoint, out string forwardVsLog);
+                    if (forwardVertexDxil == null)
+                    {
+                        errors = new[] { $"Material VS のコンパイルに失敗: {forwardVsLog}" };
+                        return false;
+                    }
+                }
+                result = new MaterialBakeResult
+                {
+                    Compiled = compiled,
+                    ParamBlock = paramBlock,
+                    Parameters = parameters,
+                    Textures = textures,
+                    PixelShader = null,
+                    ResolveShader = null,
+                    ForwardShader = forwardDxil,
+                    ShadowShader = null,
+                    ShadowDistanceShader = null,
+                    VisBufferMaskShader = null,
+                    VertexShader = forwardVertexDxil,
+                    SourceHash = AssetHash.OfStringHex(compiled.Source),
+                };
+                errors = Array.Empty<string>();
+                return true;
+            }
+
             byte[]? dxil = CompileCached(ComposePixelShaderSource(compiled), PixelEntryPoint, out string log);
             if (dxil == null)
             {
@@ -106,8 +180,8 @@ namespace ZenEditor.Material.Cook
                 errors = new[] { $"Material resolve PS のコンパイルに失敗: {resolveLog}" };
                 return false;
             }
-            // シャドウ depth / ポイントライト距離マップ用 PS は Masked のときだけ焼く
-            // (Opaque の bulk 構成は 3 本のまま不変)。
+            // シャドウ depth / VisBuffer マスクラスタ用 PS は Masked のときだけ焼く
+            // (WPO 無しの Opaque の bulk 構成は 3 本のまま不変)。
             byte[]? shadowDxil = null;
             byte[]? shadowDistanceDxil = null;
             byte[]? visBufferMaskDxil = null;
@@ -119,6 +193,18 @@ namespace ZenEditor.Material.Cook
                     errors = new[] { $"Material shadow PS のコンパイルに失敗: {shadowLog}" };
                     return false;
                 }
+                visBufferMaskDxil = CompileCached(
+                    ComposeVisBufferMaskShaderSource(compiled), VisBufferMaskEntryPoint, out string maskLog);
+                if (visBufferMaskDxil == null)
+                {
+                    errors = new[] { $"Material VisBuffer mask PS のコンパイルに失敗: {maskLog}" };
+                    return false;
+                }
+            }
+            // 距離マップ PS は Masked **または WPO** で焼く(WPO は per-material VS が要る = 共通 PSO では
+            // オフセットが乗らない。Opaque+WPO でもマスク分岐はコンパイル時に消えて距離出力だけ残る)。
+            if (compiled.BlendMode == MaterialBlendMode.Masked || compiled.UsesVertexStage)
+            {
                 shadowDistanceDxil = CompileCached(
                     ComposeShadowDistanceShaderSource(compiled), ShadowDistanceEntryPoint, out string distanceLog);
                 if (shadowDistanceDxil == null)
@@ -126,11 +212,15 @@ namespace ZenEditor.Material.Cook
                     errors = new[] { $"Material shadow distance PS のコンパイルに失敗: {distanceLog}" };
                     return false;
                 }
-                visBufferMaskDxil = CompileCached(
-                    ComposeVisBufferMaskShaderSource(compiled), VisBufferMaskEntryPoint, out string maskLog);
-                if (visBufferMaskDxil == null)
+            }
+            // 生成 VS(WPO のみ)。G-Buffer/シャドウ depth/距離マップの per-material PSO が共有する。
+            byte[]? vertexDxil = null;
+            if (compiled.UsesVertexStage)
+            {
+                vertexDxil = CompileCached(ComposeVertexShaderSource(compiled), VertexEntryPoint, out string vertexLog);
+                if (vertexDxil == null)
                 {
-                    errors = new[] { $"Material VisBuffer mask PS のコンパイルに失敗: {maskLog}" };
+                    errors = new[] { $"Material VS のコンパイルに失敗: {vertexLog}" };
                     return false;
                 }
             }
@@ -143,9 +233,11 @@ namespace ZenEditor.Material.Cook
                 Textures = textures,
                 PixelShader = dxil,
                 ResolveShader = resolveDxil,
+                ForwardShader = null,
                 ShadowShader = shadowDxil,
                 ShadowDistanceShader = shadowDistanceDxil,
                 VisBufferMaskShader = visBufferMaskDxil,
+                VertexShader = vertexDxil,
                 SourceHash = AssetHash.OfStringHex(compiled.Source),
             };
             errors = Array.Empty<string>();
@@ -162,16 +254,28 @@ namespace ZenEditor.Material.Cook
             IEnumerable<ZenEditor.Generated.Cpp.MaterialProductTextureData> textures,
             IEnumerable<AssetId> imports)
         {
+            // 可変チャンクは出現順に詰める(無し = 0xFFFFFFFF(範囲外=不在の既存規約)。Masked は従来どおり
+            // shadow=3 / distance=4 / mask=5。Opaque+WPO は distance=3 / vertex=4 のように前詰めになる。
+            // 半透明は pixel/resolve が不在なので param=0 / (WPO なら vertex=1) / forward が続き番号)。
+            uint nextChunk = 1;
+            uint pixelChunk = bake.PixelShader != null ? nextChunk++ : 0xFFFFFFFFu;
+            uint resolveChunk = bake.ResolveShader != null ? nextChunk++ : 0xFFFFFFFFu;
+            uint shadowChunk = bake.ShadowShader != null ? nextChunk++ : 0xFFFFFFFFu;
+            uint shadowDistanceChunk = bake.ShadowDistanceShader != null ? nextChunk++ : 0xFFFFFFFFu;
+            uint visBufferMaskChunk = bake.VisBufferMaskShader != null ? nextChunk++ : 0xFFFFFFFFu;
+            uint vertexChunk = bake.VertexShader != null ? nextChunk++ : 0xFFFFFFFFu;
+            uint forwardChunk = bake.ForwardShader != null ? nextChunk++ : 0xFFFFFFFFu;
             var product = new ZenEditor.Generated.Cpp.MaterialProductWriter
             {
                 SourceHash = bake.SourceHash,
                 ParamBlockChunk = 0,
-                PixelShaderChunk = 1,
-                ResolveShaderChunk = 2,
-                // シャドウ depth / 距離マップ用 PS(Masked のみ 4・5 本目)。無し = 0xFFFFFFFF(範囲外=不在の既存規約)。
-                ShadowShaderChunk = bake.ShadowShader != null ? 3u : 0xFFFFFFFFu,
-                ShadowDistanceShaderChunk = bake.ShadowDistanceShader != null ? 4u : 0xFFFFFFFFu,
-                VisBufferMaskShaderChunk = bake.VisBufferMaskShader != null ? 5u : 0xFFFFFFFFu,
+                PixelShaderChunk = pixelChunk,
+                ResolveShaderChunk = resolveChunk,
+                ForwardShaderChunk = forwardChunk,
+                ShadowShaderChunk = shadowChunk,
+                ShadowDistanceShaderChunk = shadowDistanceChunk,
+                VisBufferMaskShaderChunk = visBufferMaskChunk,
+                VertexShaderChunk = vertexChunk,
                 BlendMode = (byte)bake.Compiled.BlendMode,
                 // 真実はパラメータブロック(well-known Guid の "OpacityMaskClipValue" 行。インスタンスの
                 // override 反映済み)。product 欄は生成 PS を使わない経路(シャドウ等)と診断表示用の複製。
@@ -202,20 +306,43 @@ namespace ZenEditor.Material.Cook
             {
                 Directory.CreateDirectory(directory);
             }
-            var bulk = new List<byte[]> { paramBlock, bake.PixelShader, bake.ResolveShader };
+            // DXIL チャンクは **CAS(内容アドレス共有ストア)**へ置く: 同一バイト列(親と同じ切替値の
+            // インスタンス群・同一グラフ構造のマテリアル同士)は何個の product から参照されても
+            // ディスク上 1 ファイル = インスタンス数に比例した DXIL 複製が消える。
+            // パラメータブロックだけはインライン(インスタンスごとに固有・数十〜数百 B で共有価値なし)。
+            var bulk = new List<AssetFile.BulkChunkData> { new(paramBlock, ContentAddressed: false) };
+            if (bake.PixelShader != null)
+            {
+                bulk.Add(new(bake.PixelShader, ContentAddressed: true)); // Opaque/Masked のみ(pixelChunk)
+            }
+            if (bake.ResolveShader != null)
+            {
+                bulk.Add(new(bake.ResolveShader, ContentAddressed: true)); // Opaque/Masked のみ(resolveChunk)
+            }
             if (bake.ShadowShader != null)
             {
-                bulk.Add(bake.ShadowShader); // chunk 3(Masked のみ)
+                bulk.Add(new(bake.ShadowShader, ContentAddressed: true)); // Masked のみ(shadowChunk)
             }
             if (bake.ShadowDistanceShader != null)
             {
-                bulk.Add(bake.ShadowDistanceShader); // chunk 4(Masked のみ。shadow と常に対で焼かれる)
+                bulk.Add(new(bake.ShadowDistanceShader, ContentAddressed: true)); // Masked または WPO(shadowDistanceChunk)
             }
             if (bake.VisBufferMaskShader != null)
             {
-                bulk.Add(bake.VisBufferMaskShader); // chunk 5(Masked のみ。VisBuffer マスクラスタ PS)
+                bulk.Add(new(bake.VisBufferMaskShader, ContentAddressed: true)); // Masked のみ(visBufferMaskChunk)
             }
-            File.WriteAllBytes(outputPath, AssetFile.ToBytes(header, payload, bulk.ToArray()));
+            if (bake.VertexShader != null)
+            {
+                bulk.Add(new(bake.VertexShader, ContentAddressed: true)); // WPO のみ(vertexChunk。生成 VS)
+            }
+            if (bake.ForwardShader != null)
+            {
+                bulk.Add(new(bake.ForwardShader, ContentAddressed: true)); // Translucent/Additive のみ(forwardChunk)
+            }
+            // CAS の場所は「最終的にこのファイルが置かれるディレクトリ」= outputPath のディレクトリ
+            // (atomic publish の temp も同ディレクトリ内で rename されるので一致する)。
+            string casDirectory = Path.GetDirectoryName(outputPath) ?? string.Empty;
+            File.WriteAllBytes(outputPath, AssetFile.ToBytes(header, payload, bulk, casDirectory));
         }
 
         /// <summary>
@@ -324,12 +451,78 @@ namespace ZenEditor.Material.Cook
                 log = string.Empty;
                 return cached;
             }
+            // L2 = ディスク永続キャッシュ(Intermediate/DerivedCache/Slang)。キーは
+            // 「コンパイラ/ZnShaders 内容(SharedCacheStamp)+ エントリ + 生成ソース」の内容アドレス。
+            // プロセスを跨いでも(エディタ再起動・親編集での全インスタンス再 cook でも)
+            // 実 slangc 起動は distinct なソースの数だけ = cook コストがインスタンス数に比例しない。
+            string? diskPath = DiskCachePath(source, entryPoint);
+            if (diskPath != null && File.Exists(diskPath))
+            {
+                try
+                {
+                    byte[] fromDisk = File.ReadAllBytes(diskPath);
+                    ShaderCache[(source, entryPoint)] = fromDisk;
+                    log = string.Empty;
+                    return fromDisk;
+                }
+                catch (IOException)
+                {
+                    // 読み失敗は miss 扱い(再コンパイルで自己修復)
+                }
+            }
             byte[]? dxil = new MaterialPixelShaderCompiler().Compile(source, entryPoint, out log);
             if (dxil != null)
             {
                 ShaderCache[(source, entryPoint)] = dxil;
+                if (diskPath != null)
+                {
+                    WriteDiskCache(diskPath, dxil);
+                }
             }
             return dxil;
+        }
+
+        /// <summary>
+        /// ディスクキャッシュのパス(2 文字シャーディング。DerivedDataCache と同じ規約)。
+        /// EditorPaths 未構成(単体テスト等)や SharedCacheStamp 不明はキャッシュ無効(null)。
+        /// </summary>
+        private static string? DiskCachePath(string source, string entryPoint)
+        {
+            // EditorPaths 未構成(ヘッドレス単体テスト等)は相対パスへ漏らさずメモリキャッシュのみにする。
+            if (string.IsNullOrEmpty(ZenEditor.Core.EditorPaths.EngineDir) && !ZenEditor.Core.EditorPaths.HasProject)
+            {
+                return null;
+            }
+            string stamp = MaterialCooker.SharedCacheStamp;
+            if (stamp == "unavailable")
+            {
+                return null; // コンパイラ環境が特定できない = キーが立たない
+            }
+            string key = AssetHash.OfStringHex(stamp + "\n" + entryPoint + "\n" + source);
+            string root = Path.Combine(ZenEditor.Core.EditorPaths.IntermediateDir, "DerivedCache", "Slang");
+            return Path.Combine(root, key[..2], key + ".dxil");
+        }
+
+        private static void WriteDiskCache(string path, byte[] bytes)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                File.WriteAllBytes(temp, bytes);
+                try
+                {
+                    File.Move(temp, path, overwrite: false);
+                }
+                catch (IOException) when (File.Exists(path))
+                {
+                    File.Delete(temp); // 並行書き込みの敗者(内容は同一)
+                }
+            }
+            catch (IOException)
+            {
+                // キャッシュ書き込み失敗は無害(次回また miss するだけ)
+            }
         }
 
         /// <summary>生成マテリアルを MeshMaterial テンプレートへ差し込んだ PS ソースを組み立てる。</summary>
@@ -400,6 +593,45 @@ namespace ZenEditor.Material.Cook
             sb.AppendLine($"uint {VisBufferMaskEntryPoint}(VisBufferMaskVertex vertex, VisBufferMaskPrimitive primitive) : SV_Target0");
             sb.AppendLine("{");
             sb.AppendLine($"    return VisBufferMaskPixelStage<{compiled.MaterialTypeName}>(vertex, primitive);");
+            sb.AppendLine("}");
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// 生成 VS(WPO)ソースを組み立てる。MeshMaterialVertexStage&lt;GeneratedMaterial&gt; が evalVertex の
+        /// オブジェクト空間オフセットを頂点位置へ足す。b1 は viewProj しか読まないので、G-Buffer(カメラ)/
+        /// シャドウ depth(ライト viewProj)/距離マップ(面ごとの viewProj)の全 PSO で共有できる。
+        /// </summary>
+        private static string ComposeVertexShaderSource(SlangCompileResult compiled)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("import ZnShaders.Shading.Material;");
+            sb.Append(compiled.Source);
+            sb.AppendLine();
+            sb.AppendLine("[shader(\"vertex\")]");
+            sb.AppendLine($"MeshVsOut {VertexEntryPoint}(uint vertexId : SV_VertexID)");
+            sb.AppendLine("{");
+            sb.AppendLine($"    return MeshMaterialVertexStage<{compiled.MaterialTypeName}>(vertexId);");
+            sb.AppendLine("}");
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// 半透明 forward 用 PS ソースを組み立てる(Translucent/Additive のみ)。
+        /// MeshMaterialForwardPixelStage は premultiplied(rgb = (baseColor+emissive)×opacity)で
+        /// HDR color+alpha を返す。additive はソースに焼かれる(alpha 0 出力の差だけ。
+        /// ブレンドステートは PSO 側で共通 = TranslucentForward 1 path)。
+        /// </summary>
+        private static string ComposeForwardShaderSource(SlangCompileResult compiled, bool additive)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("import ZnShaders.Shading.Material;");
+            sb.Append(compiled.Source);
+            sb.AppendLine();
+            sb.AppendLine("[shader(\"pixel\")]");
+            sb.AppendLine($"float4 {ForwardEntryPoint}(MeshVsOut input) : SV_Target0");
+            sb.AppendLine("{");
+            sb.AppendLine($"    return MeshMaterialForwardPixelStage<{compiled.MaterialTypeName}>(input, {(additive ? "true" : "false")});");
             sb.AppendLine("}");
             return sb.ToString();
         }

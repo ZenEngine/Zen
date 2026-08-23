@@ -169,22 +169,39 @@ float2 HzbMipCellCount(uint mip)
     return float2(float(max(gSsr.hzbWidth >> mip, 1u)), float(max(gSsr.hzbHeight >> mip, 1u)));
 }
 
-/** position が属するセル(cellCount 分割)の境界を出る t(DDA)。origin+direction·t のセグメント基準。 */
+/**
+* position が属するセル(cellCount 分割)の境界を出る t(DDA)。origin+direction·t のセグメント基準。
+* 返り値には境界を確実に越えるための余白を足す。余白は **越える軸のセル 1 個分の t の 1/1024**
+* (uv 位置で見てセル幅の 1/1024 = 4K 幅でも 2.5e-7 > uv の ulp)で、セル寸法と direction に追従させる。
+* t 空間固定の ε(旧 1e-5)だと direction.xy が小さい(消失点方向・レイ全長が数セルの)レイで
+* 位置が境界を越えられず、同じセルを再評価し続けて maxSteps を使い切る = 偽ミスになっていた。
+*/
 float CellExitT(float3 origin, float3 direction, float2 crossOffset, float tMax,
     float2 position, float2 cellCount, float currentT)
 {
     const float2 cell = floor(position * cellCount);
     const float2 edge = (cell + crossOffset) / cellCount;
     float exitT = tMax;
+    float margin = 0.0;
     if (abs(direction.x) > 1.0e-7)
     {
-        exitT = min(exitT, (edge.x - origin.x) / direction.x);
+        const float tx = (edge.x - origin.x) / direction.x;
+        if (tx < exitT)
+        {
+            exitT = tx;
+            margin = 1.0 / (cellCount.x * abs(direction.x)) * (1.0 / 1024.0);
+        }
     }
     if (abs(direction.y) > 1.0e-7)
     {
-        exitT = min(exitT, (edge.y - origin.y) / direction.y);
+        const float ty = (edge.y - origin.y) / direction.y;
+        if (ty < exitT)
+        {
+            exitT = ty;
+            margin = 1.0 / (cellCount.y * abs(direction.y)) * (1.0 / 1024.0);
+        }
     }
-    return max(exitT, currentT) + 1.0e-5; // 境界を確実に越える
+    return max(exitT, currentT) + margin;
 }
 
 /**

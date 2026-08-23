@@ -245,8 +245,9 @@ namespace zen
 
 		// ---- view 情報を組み立てて gizmo を更新(ホバー/ドラッグ解決はここで起きる)。 ----
 		GizmoFrameView frameView{};
-		frameView.viewProj = view.ViewProj();
-		frameView.invViewProj = view.ViewProj().InverseFast();
+		// 描画(ViewConstantsUnjittered)と同じ unjittered 行列でピック/ドラッグを解く(TAA 後のオーバーレイ)。
+		frameView.viewProj = view.UnjitteredViewProj();
+		frameView.invViewProj = view.UnjitteredViewProj().InverseFast();
 		frameView.viewportWidth = static_cast<float>(view.Width());
 		frameView.viewportHeight = static_cast<float>(view.Height());
 		{
@@ -254,8 +255,11 @@ namespace zen
 			const Matrix44f viewToWorld{ view.WorldToView().InverseFast() };
 			std::memcpy(m, &viewToWorld, sizeof(m));
 			frameView.cameraPos = Vector3f{ m[12], m[13], m[14] };
+			// 視線 = viewToWorld の列 2(ビュー +Z のワールド表現)の反転(右手系)。
+			frameView.cameraForward = Vector3f{ -m[8], -m[9], -m[10] }.NormalizedUnsafe();
 			std::memcpy(m, &view.ViewToClip(), sizeof(m));
-			frameView.projScaleY = m[5]; // 列優先の m[1][1] = cot(fovY/2)
+			frameView.projScaleY = m[5]; // 列優先の m[1][1] = cot(fovY/2)(正射影は 1/halfHeight)
+			frameView.orthographic = m[11] == 0.0f; // w 行が -z と結合しない = 正射影(GridPass と同じ判定)
 		}
 		gizmo.Update(frameView);
 
@@ -275,7 +279,9 @@ namespace zen
 
 		const Vector3f toGizmo{ origin - frameView.cameraPos };
 		const float gizmoDistance{ toGizmo.Length() };
-		const Vector3f viewDir{ (gizmoDistance > 1.0e-6f) ? toGizmo * (1.0f / gizmoDistance) : Vector3f{ 0.0f, 0.0f, -1.0f } };
+		// 正対ハンドル(中心リング/ガイド線の幅方向)の基準視線。正射影は位置に依らず一定。
+		const Vector3f viewDir{ frameView.orthographic ? frameView.cameraForward
+			: (gizmoDistance > 1.0e-6f) ? toGizmo * (1.0f / gizmoDistance) : frameView.cameraForward };
 
 		std::vector<GizmoGpuVertex> vertices{};
 		vertices.reserve(1024);
@@ -412,7 +418,8 @@ namespace zen
 			if (sideLength > 1.0e-4f)
 			{
 				const Vector3f width{ side * (1.0f / sideLength) * (worldPerPixel * 0.75f) };
-				const float halfLength{ gizmoDistance * 4.0f };
+				// 画面を十分に横切る長さ(透視 = 距離比例 / 正射影 = 画面半高 ×8 = 画面 4 枚ぶん)。
+				const float halfLength{ frameView.orthographic ? 8.0f / frameView.projScaleY : gizmoDistance * 4.0f };
 				Rgba color{ kAxisColors[i] };
 				color.a = 0.80f; // ドラッグ中は他ハンドルを消すのでこの線が主役
 				tess.Quad(
@@ -446,7 +453,7 @@ namespace zen
 			{
 				passData.output = builder.UseColorTarget(graph.CreateRTV(ldrColor), rhi::RenderTargetAction::Load_Store);
 			},
-			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstants(),
+			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstantsUnjittered(),
 				vertexSrv, vertexOffset, vertexCount](
 				const RenderGraphRegistry&, const GizmoPassData&, rhi::CommandContext& commandContext)
 			{

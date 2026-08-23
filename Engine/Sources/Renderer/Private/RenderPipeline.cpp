@@ -16,6 +16,8 @@
 #include "Shadow/CascadedShadowRenderer.h"
 #include "Shadow/LocalShadowRenderer.h"
 #include "Shadow/MeshletShadowPass.h"
+#include "Translucency/TranslucentPass.h"
+#include <ZnRenderer/RendererDrawListTags.h>
 #include "Post/TaaPass.h"
 #include "Post/BloomPass.h"
 #include "Post/VelocityPass.h"
@@ -375,6 +377,9 @@ namespace zen
 		_localShadowRenderer = std::make_unique<LocalShadowRenderer>(device, shaders, psoCache);
 		_meshletShadowPass = std::make_unique<MeshletShadowPass>(device, shaders, psoCache);
 
+		// 半透明 forward(スカイ/雲の後・TAA 前)。PSO は packet が運ぶ = パスは実行のみ。
+		_translucentPass = std::make_unique<TranslucentPass>();
+
 		// TAA(r.TAA)。velocity(動的メッシュ)+ resolve(履歴蓄積)。
 		_velocityPass = std::make_unique<VelocityPass>(device, shaders, psoCache);
 		_taaPass = std::make_unique<TaaPass>(device, shaders, psoCache);
@@ -558,6 +563,7 @@ namespace zen
 		Span<const DrawPacket> selectionPackets{};
 		Span<const DrawPacket> wireframePackets{}; // ViewMode::Wireframe のみ(他モードは空)
 		Span<const DrawPacket> editorIconPackets{}; // エディタ開発アイコン(奥→手前ソート済み)
+		Span<const DrawPacket> translucentPackets{}; // 半透明 forward(遠→手前ソート済み)
 
 		// AddShadowPasses の成果
 		ShadowOutput sunShadow{};
@@ -622,6 +628,14 @@ namespace zen
 		const bool visBufferEnabled{ GCVarVisBuffer.Get() != 0 && scene != nullptr && !wireframeMode };
 		view.SetMeshletGBufferSkip(visBufferEnabled);
 
+		// コンピュートスキニング(全読みパスより前)。VisBuffer の有無に依存しない — レガシー経路
+		// (GBuffer/シャドウ/ワイヤフレーム)もスキン済み VB(SetSkinnedFrameState の SRV)を読む。
+		// フレームで最初のグラフだけが実 dispatch し、後続 view/プローブの graph は完成済み SRV を
+		// 読むだけ(SkinningFeature の契約)。
+		if (scene != nullptr)
+		{
+			scene->GetSkinningFeature().AddPasses(graph, view.FrameIndex());
+		}
 		// メッシュレット GPU シーンは collect/シャドウより先に更新する(シャドウの meshlet カリングが
 		// InstancesSrv 等を record 時に読むため)。visBufferEnabled のフレームだけ(それ以外はレガシー全描き)。
 		if (visBufferEnabled)
@@ -630,9 +644,6 @@ namespace zen
 			// 永続 GPU シーンの差分コピーを最初に積む(以降のカリング/ラスタ/リゾルブが VRAM 常駐の
 			// 最新レコードを読む)。差分ゼロならパスは積まれない(2 ビュー目以降は自然に no-op)。
 			meshletScene->FlushUploads(graph);
-			// コンピュートスキニング(全読みパスより前)。フレームで最初のグラフだけが実 dispatch し、
-			// 後続 view/プローブの graph は完成済み SRV を読むだけ(SkinningFeature の契約)。
-			scene->GetSkinningFeature().AddPasses(graph, view.FrameIndex());
 		}
 		// メッシュレットシャドウ(r.Shadow.Meshlet): 対応インスタンスの影は GPU 駆動(ライト空間カリング +
 		// MS 深度ラスタ)が描く。有効時は MeshFeature の ShadowDepth 提出を同一判定でスキップさせる
@@ -661,16 +672,16 @@ namespace zen
 		{
 			// ワイヤフレームは専用リスト+選択マスクのみ(GBuffer/シャドウ等は収集しない=コストゼロ)。
 			// 選択アウトラインは置き換え表示にも乗せる(AddReplacementOverlayPasses)。ゲートは通常経路と同一。
-			drawListMask.Set(DrawListTag::Wireframe);
+			drawListMask.Set(DrawListTags::Wireframe);
 			if (_selectionOutlinePass != nullptr && scene != nullptr && GCVarSelectionOutline.Get() != 0
 				&& (scene->GetMeshFeature().HasSelection() || scene->GetEditorIconFeature().HasSelection()))
 			{
-				drawListMask.Set(DrawListTag::SelectionMask);
+				drawListMask.Set(DrawListTags::SelectionMask);
 			}
-			// クリック選択も通常どおり効かせる(ID ラスタはワイヤ側のソリッド深度プリパスに EQUAL)。
+			// クリック選択も通常どおり効かせる(ワイヤ表示は ID ラインラスタ=線そのものに当てる)。
 			if (_pickingPass != nullptr && _pickingPass->HasPendingPick())
 			{
-				drawListMask.Set(DrawListTag::Picking);
+				drawListMask.Set(DrawListTags::Picking);
 			}
 			view.SetDrawListMask(drawListMask);
 			if (scene != nullptr)
@@ -690,37 +701,40 @@ namespace zen
 				}
 				return Span<const DrawPacket>{ dst.data(), dst.size() };
 			};
-			ctx.wireframePackets = copyWireList(DrawListTag::Wireframe);
-			ctx.selectionPackets = copyWireList(DrawListTag::SelectionMask);
-			ctx.pickingPackets = copyWireList(DrawListTag::Picking);
+			// 透視型(深度テストなし)は描画順=重なり順。選択(sortKey=1)を後段へ=オレンジ線を最前面に。
+			view.SortDrawList(DrawListTags::Wireframe);
+			ctx.wireframePackets = copyWireList(DrawListTags::Wireframe);
+			ctx.selectionPackets = copyWireList(DrawListTags::SelectionMask);
+			ctx.pickingPackets = copyWireList(DrawListTags::Picking);
 			ctx.visBufferEnabled = false;
 			return;
 		}
-		drawListMask.Set(DrawListTag::GBuffer);
+		drawListMask.Set(DrawListTags::GBuffer);
+		drawListMask.Set(DrawListTags::Translucent); // 半透明が無ければ空リスト = コストなし
 		if (scene != nullptr && GCVarShadow.Get() != 0)
 		{
-			drawListMask.Set(DrawListTag::ShadowDepth);
+			drawListMask.Set(DrawListTags::ShadowDepth);
 			// Masked マテリアル用のポイントライト距離マップ提出(Masked が無ければ空リスト=コストなし)。
-			drawListMask.Set(DrawListTag::ShadowDistance);
+			drawListMask.Set(DrawListTags::ShadowDistance);
 		}
 		if (GetAaMode() == AaMode::Taa)
 		{
-			drawListMask.Set(DrawListTag::Velocity); // パストレーサ有効時は未消費(収集コストのみ)
+			drawListMask.Set(DrawListTags::Velocity); // パストレーサ有効時は未消費(収集コストのみ)
 		}
 		if (_pickingPass != nullptr && _pickingPass->HasPendingPick())
 		{
-			drawListMask.Set(DrawListTag::Picking);
+			drawListMask.Set(DrawListTags::Picking);
 		}
 		if (_selectionOutlinePass != nullptr && scene != nullptr && GCVarSelectionOutline.Get() != 0
 			&& (scene->GetMeshFeature().HasSelection() || scene->GetEditorIconFeature().HasSelection()))
 		{
-			drawListMask.Set(DrawListTag::SelectionMask);
+			drawListMask.Set(DrawListTags::SelectionMask);
 		}
 		// エディタ開発アイコン(表示の真実は per-view の showEditorIcons。feature 側も同設定でゲートする
 		// = OFF の view ではアイコンが Picking/SelectionMask にも載らない)。
 		if (_editorIconPass != nullptr && scene != nullptr && view.Settings().showEditorIcons)
 		{
-			drawListMask.Set(DrawListTag::EditorIcon);
+			drawListMask.Set(DrawListTags::EditorIcon);
 		}
 		view.SetDrawListMask(drawListMask);
 
@@ -732,8 +746,9 @@ namespace zen
 				feature->CollectDrawPackets(view);
 			}
 		}
-		view.SortDrawList(DrawListTag::GBuffer); // 深度/ID 系リストは順序不問(ソート不要)
-		view.SortDrawList(DrawListTag::EditorIcon); // 奥→手前(sortKey = 反転 view 深度。アルファ合成順)
+		view.SortDrawList(DrawListTags::GBuffer); // 深度/ID 系リストは順序不問(ソート不要)
+		view.SortDrawList(DrawListTags::EditorIcon); // 奥→手前(sortKey = 反転 view 深度。アルファ合成順)
+		view.SortDrawList(DrawListTags::Translucent); // 遠→手前+安定 ID(MakeTranslucentSortKey)
 
 		// 各リストを graph 所有のフレームメモリへコピー(外部寿命に依存しない=暗黙 lifetime を排除)。
 		const auto copyList = [&graph, &view](DrawListTag tag) -> Span<const DrawPacket>
@@ -746,13 +761,14 @@ namespace zen
 			}
 			return Span<const DrawPacket>{ dst.data(), dst.size() };
 		};
-		ctx.gbufferPackets = copyList(DrawListTag::GBuffer);
-		ctx.shadowPackets = copyList(DrawListTag::ShadowDepth);
-		ctx.shadowDistancePackets = copyList(DrawListTag::ShadowDistance);
-		ctx.velocityPackets = copyList(DrawListTag::Velocity);
-		ctx.pickingPackets = copyList(DrawListTag::Picking);
-		ctx.selectionPackets = copyList(DrawListTag::SelectionMask);
-		ctx.editorIconPackets = copyList(DrawListTag::EditorIcon);
+		ctx.gbufferPackets = copyList(DrawListTags::GBuffer);
+		ctx.shadowPackets = copyList(DrawListTags::ShadowDepth);
+		ctx.shadowDistancePackets = copyList(DrawListTags::ShadowDistance);
+		ctx.velocityPackets = copyList(DrawListTags::Velocity);
+		ctx.pickingPackets = copyList(DrawListTags::Picking);
+		ctx.selectionPackets = copyList(DrawListTags::SelectionMask);
+		ctx.editorIconPackets = copyList(DrawListTags::EditorIcon);
+		ctx.translucentPackets = copyList(DrawListTags::Translucent);
 
 		// 成果(以降のステージが読む)。
 		ctx.visBufferEnabled = visBufferEnabled;
@@ -821,7 +837,10 @@ namespace zen
 		if (visBufferEnabled)
 		{
 			// meshletScene->Update は collect 前(シャドウの meshlet カリング対応)に済んでいる。
-			if (meshletScene->InstanceCount() > 0)
+			// capacity 0(インスタンスは登録済みだが meshlet 予約が未着=ロード過渡)だと
+			// MeshletCullPass::AddPasses が空アウトプット(全ハンドル無効)を返し、無効ハンドルで
+			// rasterize してしまう。その間はレガシー直描き(下の !gbufferFromVisBuffer)へ落とす。
+			if (meshletScene->InstanceCount() > 0 && meshletScene->VisibleMeshletCapacity() > 0)
 			{
 				// カリング/LOD 選択は **unjittered** 行列で行う(TAA のサブピクセルジッタを可視判定に
 				// 入れない=境界メッシュレットの出入り・LOD 段のフレーム毎フリップを防ぐ)。
@@ -850,9 +869,12 @@ namespace zen
 				BuildMeshletFrustumPlanes(unjitteredViewProj, cullView.frustumPlanes);
 				cullView.cameraPos = CameraPositionFromWorldToView(view.WorldToView());
 				// 投影誤差換算: 誤差[world] × (0.5·画面高·projScaleY) / 距離 = 誤差[px]。
+				// 正射影(m[11]=0)は距離不変で 0.5·画面高/halfHeight = px/world がそのまま係数(orthoLod)。
 				float viewToClip[16];
 				std::memcpy(viewToClip, &unjitteredClip, sizeof(viewToClip));
 				cullView.lodScale = 0.5f * static_cast<float>(height) * viewToClip[5]; // m11(カラムメジャー)
+				cullView.orthoLod = viewToClip[11] == 0.0f;
+				cullView.viewForward = CameraForwardFromWorldToView(view.WorldToView());
 				cullView.lodPixelThreshold = GCVarVisBufferLodError.Get();
 				cullView.occlusionMinHzbTexels = static_cast<uint32_t>((std::max)(1, GCVarVisBufferOcclusionMinTexels.Get()));
 				cullView.clusterLodEnabled = GCVarVisBufferClusterLod.Get() != 0;
@@ -908,13 +930,14 @@ namespace zen
 						VisBufferOutput sw{ _visBufferSwRasterPass->AddPass(
 							graph, width, height, *meshletScene, cull, rasterViewProj) };
 						// SW は masked スロットを描かない契約 → HW のマスクラスタ(バケット毎 dispatch)を追記。
-						_visBufferPass->AddMaskedPass(graph, *meshletScene, cull, sw, rasterViewProj, materialBufferSrv);
+						_visBufferPass->AddMaskedPass(graph, *meshletScene, cull, sw, rasterViewProj, materialBufferSrv,
+							view.TimeSeconds());
 						return sw;
 					}
 					// HW ラスタ。hybrid 時はカリングが分類した SW スロット(cull.slotClass)を SW に譲る
 					// (masked バケットは AddPass 内で opaque の後にバケット毎 dispatch される)。
 					VisBufferOutput hw{ _visBufferPass->AddPass(graph, width, height, *meshletScene, cull,
-						rasterViewProj, hybrid, materialBufferSrv) };
+						rasterViewProj, hybrid, materialBufferSrv, view.TimeSeconds()) };
 					if (hybrid)
 					{
 						// SW スロットを SW でラスタし、HW ターゲットへ深度テスト Greater でマージ追記(各クラスタ 1 回描き)。
@@ -961,7 +984,7 @@ namespace zen
 					{
 						_visBufferPass->AddAppendPass(graph, *meshletScene,
 							cullOutputs.visibleList, deferredOut.meshDispatchArgs, cullOutputs.counters,
-							cullOutputs.capacity, visBuffer, view.ViewProj(), materialBufferSrv);
+							cullOutputs.capacity, visBuffer, view.ViewProj(), materialBufferSrv, view.TimeSeconds());
 						meshletVelocityDraw.deferredArgs = deferredOut.meshDispatchArgs; // velocity も復活分を描く
 					}
 				}
@@ -986,7 +1009,7 @@ namespace zen
 					meshletVelocityDraw.capacity = cullOutputs.capacity;
 					gbuffer = _visBufferResolvePass->AddPass(graph, width, height,
 						*meshletScene, cullOutputs, visBuffer, view.ViewProj(), cullView.cameraPos,
-						scene->GetMaterialSystem().BufferSrvIndex());
+						scene->GetMaterialSystem().BufferSrvIndex(), view.TimeSeconds());
 					// レガシー(非メッシュレット)残を同じターゲットへ通常 depth test で追記合成。
 					AddGBufferDrawPass(graph, gbuffer, gbufferPackets);
 					// 今フレームの最終深度(メッシュレット + レガシー)から Hi-Z を生成し履歴 cur へ書く。
@@ -1444,6 +1467,7 @@ namespace zen
 					constants.shadowMapIndices[3] = registry.GetSrvIndex(passData.shadowMaps[3]);
 					constants.shadowSplits = Vector4f{
 						sunShadow.splits[0], sunShadow.splits[1], sunShadow.splits[2], sunShadow.splits[3] };
+					constants.shadowRangeNear = sunShadow.rangeNear;
 					constants.shadowNearPlane = sunShadow.nearPlane;
 					constants.shadowCascadeCount = sunShadow.count;
 					constants.shadowNormalBiasScale = shadowNormalBiasScale;
@@ -1611,6 +1635,18 @@ namespace zen
 				ctx.state.cloudsHistory);
 			graph.Blackboard().Set(kBbSceneColor, sceneColor); // 雲合成出力へ差し替え
 		}
+	}
+
+	void RenderPipeline::AddTranslucentPass(FrameContext& ctx)
+	{
+		// PT 有効時はスキップ(PT が全経路を描く。ラスタの半透明を上乗せすると二重になる)。
+		if (ctx.pathTracerActive || ctx.translucentPackets.empty())
+		{
+			return;
+		}
+		ctx.sceneColor = _translucentPass->AddPass(
+			ctx.graph, ctx.sceneColor, ctx.sceneDepth, ctx.view, ctx.translucentPackets);
+		ctx.graph.Blackboard().Set(kBbSceneColor, ctx.sceneColor);
 	}
 
 	void RenderPipeline::AddDebugSpherePasses(FrameContext& ctx)
@@ -1839,11 +1875,38 @@ namespace zen
 			{
 				inputs.meshletInstancesSrv = meshletScene->InstancesSrv();
 			}
+			// 露出を掛けて表示するモード(HDR シーンカラー / アンビエント SH)は通常描画と同じ露出解決を使う
+			// (自動露出ならヒストグラム+適応パスを積んで状態バッファを読む。他モードでは積まない = コストゼロ)。
+			if (debugViewValue == static_cast<int32_t>(DebugViewMode::SceneColorHdr)
+				|| debugViewValue == static_cast<int32_t>(DebugViewMode::AmbientSh))
+			{
+				inputs.autoExposureState = AddExposurePasses(ctx);
+			}
 			return _debugViewPass->AddPass(graph, inputs, width, height,
 				static_cast<DebugViewMode>(debugViewValue), _tonemapPass->Settings().exposure, nearPlane, view);
 		}
 
 		return RGTextureHandle{}; // 可視化なし = 通常経路を続行
+	}
+
+	RGBufferHandle RenderPipeline::AddExposurePasses(FrameContext& ctx)
+	{
+		// ---- 露出: view の ExposureSettings が真実。Manual は自動露出パスを積まず固定 EV100、
+		//      Auto はグローバル r.AutoExposure が全体スイッチ(無効時はマニュアル露出フォールバック)。 ----
+		const ExposureSettings viewExposure{ ctx.view.Settings().exposure };
+		const bool manualExposure{ viewExposure.mode == ExposureMode::Manual };
+		if (manualExposure)
+		{
+			// EV100 → 線形露出。AutoExposurePass と同じ定式化(exposure = 1 / (1.2 · 2^EV100))。
+			_tonemapPass->Settings().exposure = 1.0f / (1.2f * std::exp2(viewExposure.manualEV100));
+			return RGBufferHandle{};
+		}
+		if (GCVarAutoExposure.Get() == 0)
+		{
+			return RGBufferHandle{};
+		}
+		_autoExposurePass->Settings().exposureCompensation = GCVarExposureCompensation.Get();
+		return _autoExposurePass->AddPasses(ctx.graph, ctx.sceneColor, ctx.width, ctx.height, ctx.state.autoExposure);
 	}
 
 	RGTextureHandle RenderPipeline::AddOutputPasses(FrameContext& ctx)
@@ -1856,22 +1919,8 @@ namespace zen
 		const RGTextureHandle sceneDepth{ ctx.sceneDepth };
 		const Span<const DrawPacket> selectionPackets{ ctx.selectionPackets };
 
-		// ---- 露出: view の ExposureSettings が真実。Manual は自動露出パスを積まず固定 EV100、
-		//      Auto はグローバル r.AutoExposure が全体スイッチ(無効時はマニュアル露出フォールバック)。 ----
-		const ExposureSettings viewExposure{ view.Settings().exposure };
-		const bool manualExposure{ viewExposure.mode == ExposureMode::Manual };
-		if (manualExposure)
-		{
-			// EV100 → 線形露出。AutoExposurePass と同じ定式化(exposure = 1 / (1.2 · 2^EV100))。
-			_tonemapPass->Settings().exposure = 1.0f / (1.2f * std::exp2(viewExposure.manualEV100));
-		}
-		RGBufferHandle autoExposureState{};
-		if (!manualExposure && GCVarAutoExposure.Get() != 0)
-		{
-			_autoExposurePass->Settings().exposureCompensation = GCVarExposureCompensation.Get();
-			autoExposureState = _autoExposurePass->AddPasses(graph, sceneColor, width, height,
-				ctx.state.autoExposure);
-		}
+		// ---- 露出(AddExposurePasses): Manual = 固定 EV100 / Auto = 自動露出パス + 状態バッファ。 ----
+		const RGBufferHandle autoExposureState{ AddExposurePasses(ctx) };
 
 		// ---- トーンマップ(GT + sRGB OETF): HDR → LDR。α に知覚 luma(FXAA 入力)。 ----
 		RGTextureHandle ldrColor{ _tonemapPass->AddPass(graph, sceneColor, width, height, autoExposureState) };
@@ -1987,7 +2036,7 @@ namespace zen
 		rhi::TextureDesc colorDesc{};
 		colorDesc.width = width;
 		colorDesc.height = height;
-		colorDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
+		colorDesc.format = kSceneColorHdrFormat; // 単一定義(半透明 forward PSO とターゲット契約を共有)
 		colorDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
 
 		FrameContext ctx{
@@ -2008,11 +2057,13 @@ namespace zen
 		if (view.Settings().viewMode == ViewMode::Wireframe)
 		{
 			const WireframeOutput wireframe{ _wireframePass->AddPass(graph, ctx.wireframePackets, view) };
-			// クリック選択(GPU ピッキング): ID ラスタはワイヤのソリッド深度プリパスへ depth EQUAL
-			// (同一 VS=同一深度)。メッシュレット直引きは不要(ワイヤ収集は全インスタンス legacy 提出)。
+			// クリック選択(GPU ピッキング): ワイヤ表示は面ではなく**線そのもの**に当てる
+			// (wireframeLines = ID ラインラスタ+自前深度+近傍探索。DCC のワイヤ選択と同じ)。
+			// メッシュレット直引きは不要(ワイヤ収集は全インスタンス legacy 提出)。
 			if (_pickingPass != nullptr)
 			{
-				_pickingPass->AddPasses(graph, ctx.pickingPackets, wireframe.depth, view);
+				_pickingPass->AddPasses(graph, ctx.pickingPackets, RGTextureHandle{}, view,
+					RGTextureHandle{}, RGBufferHandle{}, 0, /*wireframeLines=*/true);
 			}
 			return AddReplacementOverlayPasses(ctx, wireframe.color);
 		}
@@ -2030,6 +2081,7 @@ namespace zen
 		AddLightingPass(ctx);                 // Clustered カリング + Deferred ライティング
 		AddPathTracerOverride(ctx);           // r.PathTracer: シーンカラーを PT 結果へ差し替え
 		AddSkyAndCloudPasses(ctx);
+		AddTranslucentPass(ctx);              // 半透明 forward(スカイ/雲の後・TAA 前。TranslucencyPass.md)
 		AddDebugSpherePasses(ctx);            // GI プローブ球 / ライティング参照球(HDR 段)
 		AddTemporalPasses(ctx);               // TAA + Bloom
 		if (ctx.ssrActive)
@@ -2127,8 +2179,8 @@ namespace zen
 			{
 				feature->CollectDrawPackets(faceView);
 			}
-			faceView.SortDrawList(DrawListTag::GBuffer);
-			const Span<const DrawPacket> collected{ faceView.GetDrawList(DrawListTag::GBuffer) };
+			faceView.SortDrawList(DrawListTags::GBuffer);
+			const Span<const DrawPacket> collected{ faceView.GetDrawList(DrawListTags::GBuffer) };
 			const Span<DrawPacket> packets{ graph.AllocateFrameArray<DrawPacket>(collected.size()) };
 			if (!collected.empty())
 			{

@@ -85,7 +85,7 @@ namespace ZenEditor.MaterialEditor.ViewModels
         public double PinOpacity => IsUsable ? 1.0 : 0.35;
 
         /// <summary>グレーアウト時のツールチップ(usable なら null = ツールチップ無し)。</summary>
-        public string? UnusableHint => IsUsable ? null : "現在の Blend Mode では使用されません";
+        public string? UnusableHint => IsUsable ? null : "現在のノード設定では使用されません";
 
         /// <summary>モデルから使用可否を引き直す(初期化とノード設定変更時)。</summary>
         public void RefreshUsability()
@@ -94,6 +94,18 @@ namespace ZenEditor.MaterialEditor.ViewModels
             {
                 IsUsable = Pin.Owner.IsInputUsable(Pin);
             }
+        }
+
+        /// <summary>
+        /// ピンの表示(名前/型色/既定値エディタ)をモデルから引き直す。動的ピンのノード(Custom)が
+        /// ピンを in-place 更新(リネーム/型変更)したときにノード VM から呼ばれる。
+        /// </summary>
+        public void RefreshFromPin()
+        {
+            Title = Pin.Name;
+            OnPropertyChanged(nameof(TypeBrush));
+            OnPropertyChanged(nameof(ShowDefaultEditor));
+            OnPropertyChanged(nameof(DefaultValue));
         }
 
         /// <summary>コネクタのアンカー座標(接続線の端点)。Nodify が設定する。</summary>

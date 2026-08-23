@@ -1,4 +1,5 @@
 #include "TonemapPass.h"
+#include "Aces2OutputTransform.h"
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
@@ -6,6 +7,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Console/Console.h>
+#include <cstring>
 
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
 #include <ZnShaders/PostProcess/Tonemap.PsTonemap.g.h>
@@ -15,7 +17,7 @@ namespace zen
 	namespace shadergen = generated::targets::windows_dx12;
 
 	// トーンマップ演算子(A/B 用にロックフリー読みで毎フレーム参照)。
-	// 2=ACES 2.0(Daniele Evo トーンスケール。mid-gray 0.18 → 表示 10%)。1=GT(旧既定・フォールバック)。
+	// 2=ACES 2.0(フル出力変換。mid-gray 0.18 → 表示 10%)。1=GT(旧既定・フォールバック)。
 	static CVarInt GCVarTonemap(u8"r.Tonemap", 2,
 		u8"トーンマップ演算子: 1=GT(Uchimura) 2=ACES 2.0");
 
@@ -35,10 +37,31 @@ namespace zen
 		desc.depthFormat = rhi::TextureFormat::Undefined;
 		desc.debugName = u8"TonemapPipeline";
 		_pipeline = psoCache.GetOrCreate(desc);
+
+		// ACES 2.0 パラメータ + 色相表(SDR 100 nits / Rec.709)。不変データなので Upload 常駐のまま
+		// raw SRV で読む(12KB。staging コピー不要)。表の探索は数 ms(Debug ~10ms)で、パイプラインは
+		// viewport ごと(プレビュー窓/サムネイルで生成・破棄を繰り返す)なので CPU 側の表はプロセスで
+		// 一度だけ作って共有する(GPU バッファはデバイス寿命の都合で per-pass)。
+		{
+			static const aces2::Params params{ []
+			{
+				aces2::Params built{}; // ~12KB。静的記憶域へ 1 回だけ(ヒープ無し)
+				aces2::BuildParams(built);
+				return built;
+			}() };
+			rhi::BufferDesc acesDesc{};
+			acesDesc.sizeInBytes = sizeof(aces2::Params);
+			acesDesc.usage = rhi::BufferUsage::ShaderResource;
+			acesDesc.memory = rhi::MemoryAccess::Upload;
+			acesDesc.debugName = u8"Aces2OutputTransformParams";
+			_acesParams = device.CreateBuffer(acesDesc);
+			std::memcpy(device.GetMappedAddress(_acesParams), &params, sizeof(aces2::Params));
+		}
 	}
 
 	TonemapPass::~TonemapPass()
 	{
+		if (_acesParams.IsValid()) { _device.DestroyBuffer(_acesParams); }
 	}
 
 	RGTextureHandle TonemapPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
@@ -71,7 +94,8 @@ namespace zen
 				passData.output = builder.UseColorTarget(graph.CreateRTV(tonemappedColor), rhi::RenderTargetAction::Clear_Store);
 			},
 			[device = &_device, pipeline = _pipeline, exposure = _settings.exposure,
-				tonemapOperator = static_cast<uint32_t>(GCVarTonemap.Get())](
+				tonemapOperator = static_cast<uint32_t>(GCVarTonemap.Get()),
+				acesParamsIndex = _device.GetSrvIndex(_acesParams)](
 				const RenderGraphRegistry& registry, const TonemapPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。Tonemap.slang の TonemapPassConstants の生成ミラー。
@@ -82,6 +106,7 @@ namespace zen
 					? registry.GetSrvIndex(passData.autoExposure)
 					: rhi::InvalidBindlessIndex;
 				constants.tonemapOperator = tonemapOperator;
+				constants.acesParamsIndex = acesParamsIndex;
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形

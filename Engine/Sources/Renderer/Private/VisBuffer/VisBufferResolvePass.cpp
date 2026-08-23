@@ -36,7 +36,8 @@ namespace zen
 	GBufferOutput VisBufferResolvePass::AddPass(
 		RenderGraph& graph, const uint32_t width, const uint32_t height,
 		const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
-		const Matrix44f& viewProj, const Vector3f& cameraPos, const uint32_t materialBufferSrv)
+		const Matrix44f& viewProj, const Vector3f& cameraPos, const uint32_t materialBufferSrv,
+		const float timeSeconds)
 	{
 		GBufferOutput output{};
 		output.depth = visBuffer.depth; // 深度は VisBuffer ラスタが確定済み(reverse-Z 共有契約)
@@ -119,12 +120,13 @@ namespace zen
 			},
 			[device = &_device, buckets = Span<const rhi::PipelineHandle>{ bucketCopy.data(), bucketCopy.size() },
 				width, height, viewProj, cameraPos, tilesX, tilesY,
-				instancesSrv = scene.InstancesSrv(), slotsSrv = scene.SlotsSrv(), materialBufferSrv](
+				instancesSrv = scene.InstancesSrv(), slotsSrv = scene.SlotsSrv(), materialBufferSrv, timeSeconds](
 				const RenderGraphRegistry& registry, const ResolvePassData& data, rhi::CommandContext& ctx)
 			{
 				VisBufferResolveConstants constants{};
 				constants.gResolveViewProj = viewProj;
 				constants.gResolveCameraPos = cameraPos;
+				constants.gResolveTime = timeSeconds;
 				constants.gVisBufferSrv = registry.GetSrvIndex(data.visBuffer);
 				constants.gVisibleListSrv = registry.GetSrvIndex(data.visibleList);
 				constants.gResolveInstancesSrv = instancesSrv;

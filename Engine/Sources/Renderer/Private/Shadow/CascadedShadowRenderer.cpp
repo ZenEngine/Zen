@@ -477,6 +477,7 @@ namespace zen
 			return output; // フィット不能(不正な入力)
 		}
 		output.nearPlane = nearPlane;
+		output.rangeNear = fit.rangeNear;
 		for (uint32_t i{ 0 }; i < fit.count; ++i)
 		{
 			output.splits[i] = fit.splits[i]; // シェーダのカスケード選択(ビュー深度 vs 分割距離)用

@@ -12,14 +12,19 @@ namespace zen
 {
 	class MeshDescriptor;
 
-	/** 描画用頂点(インターリーブ, 32B)。bindless vertex-pulling で読む。 */
+	/**
+	* 描画用頂点(インターリーブ, 48B)。bindless vertex-pulling で読む。
+	* tangent = MikkTSpace 接線(xyz)+ handedness(w = ±1)。w == 0 は「接線なし」
+	* (UV 無しメッシュ/スキンドの cook 産物)で、シェーダは cotangent frame へフォールバックする。
+	*/
 	struct StaticMeshVertex final
 	{
 		float position[3];
 		float normal[3];
 		float uv[2];
+		float tangent[4];
 	};
-	static_assert(sizeof(StaticMeshVertex) == 32);
+	static_assert(sizeof(StaticMeshVertex) == 48);
 
 	/**
 	* マテリアルスロット単位の描画範囲。product 宣言と CPU/GPU ランタイム型の**共用型**

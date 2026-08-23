@@ -301,6 +301,9 @@ namespace zen
 	RGBufferReadAccess RenderGraphBuilder::Read(RGBufferHandle handle, rhi::PipelineAccess access)
 	{
 		ValidateAccess(access);
+		// 無効/範囲外ハンドルはここで即死させる(黙って通すとゴミの BufferRecord を読む未定義動作になり、
+		// 無関係なパス構成の変化で症状が出入りする迷宮バグ化する)。
+		ZEN_EXPECTS(handle.index < _renderGraph._buffers.size());
 		auto& record{ _renderGraph._buffers[handle.index] };
 		const uint16_t version{ ToIndex16(record.versions.size() - 1) }; // 常に最新へ束縛
 
@@ -354,6 +357,7 @@ namespace zen
 	RGBufferWriteAccess RenderGraphBuilder::WriteBufferInternal(RGBufferHandle handle, rhi::PipelineAccess access, bool overwrite)
 	{
 		ValidateAccess(access);
+		ZEN_EXPECTS(handle.index < _renderGraph._buffers.size()); // Read と同じ無効ハンドル防波堤
 		auto& record{ _renderGraph._buffers[handle.index] };
 
 		// Read-Modify-Write: 直前バージョンの生産者をカリングから保護する。バッファはサブリソースを持たない

@@ -77,11 +77,17 @@ namespace zen
 	* ブレンドモード(wire は u8)。Masked のマスク評価はテンプレート側(alphaTestPasses)で行う:
 	* G-Buffer/シャドウ PS は discard、VisBuffer 経路はマスクラスタ PS が discard(リゾルブは
 	* 可視性確定済みのため評価しない)。ランタイムはこの値で「マスク付きか」を知る。
+	*
+	* Translucent/Additive は半透明 forward 経路(TranslucencyPass.md): G-Buffer には描かず、
+	* cook は forwardShaderChunk(Field 13)だけを焼く。両者の PSO 差は無い(premultiplied 統一 =
+	* PS が rgb に opacity を乗算済みで出力し、Additive は alpha に 0 を出すだけ)。
 	*/
 	enum class MaterialBlendMode : uint8_t
 	{
 		Opaque = 0,
 		Masked = 1,
+		Translucent = 2,
+		Additive = 3,
 	};
 
 	// CsWriter: 書き手は C#(MaterialCooker → 生成 MaterialProductWriter)。span 要素
@@ -151,5 +157,23 @@ namespace zen
 		*/
 		ZNPROPERTY(Field = 11)
 		uint32_t visBufferMaskShaderChunk{ 0xFFFFFFFFu };
+
+		/**
+		* 生成 VS(MeshMaterialVertexStage&lt;GeneratedMaterial&gt; = WPO 適用の頂点 pull)の bulk チャンク。
+		* **usesVertexStage(Position Offset 接続)のときだけ**存在し、無しは 0xFFFFFFFF。
+		* G-Buffer / シャドウ depth / 距離マップの per-material PSO が共有する(b1 = viewProj 差し替え規約は
+		* 共有 VS と同じ)。存在 = 「このマテリアルは WPO を持つ」の判定にも使う(ResMaterial)。
+		*/
+		ZNPROPERTY(Field = 12)
+		uint32_t vertexShaderChunk{ 0xFFFFFFFFu };
+
+		/**
+		* 半透明 forward 用 PS(MeshMaterialForwardPixelStage&lt;GeneratedMaterial&gt; = HDR color+alpha 出力。
+		* premultiplied 契約: rgb は opacity 乗算済み・Additive は alpha=0)の bulk チャンク。
+		* **Translucent/Additive のときだけ**存在し(モード別ロード契約: このモードでは
+		* pixelShaderChunk 側が不在)、Opaque/Masked は 0xFFFFFFFF。
+		*/
+		ZNPROPERTY(Field = 13)
+		uint32_t forwardShaderChunk{ 0xFFFFFFFFu };
 	};
 }

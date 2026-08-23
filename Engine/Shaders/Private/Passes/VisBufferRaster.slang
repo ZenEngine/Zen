@@ -36,6 +36,8 @@ struct VisBufferRasterConstants
     uint materialBufferSrv;  // 共有マテリアルパラメータバッファ(masked PS の params 引き先)
     uint maskedBucketMask;   // bit b = バケット b は masked(0 = masked 無し。opaque 経路の追加コストもゼロ)
     uint maskedRasterBucket; // MsVisBufferRasterMasked が描く対象バケット(バケット毎 dispatch)
+    float timeSeconds;       // 経過時間 秒(masked PS の SurfaceContext.time へ primitive 経由で転写)
+    float3 _pad1;            // 16B 整列
 };
 ConstantBuffer<VisBufferRasterConstants> gVisBufferRaster : register(b2);
 
@@ -202,6 +204,7 @@ void MsVisBufferRasterMasked(
         primitive.payload = ((slot << 7) | thread) + 1; // 0 = 無効(opaque と同一の凍結契約)
         primitive.paramOffsetBytes = slotRecord.x;
         primitive.materialBufferSrv = gVisBufferRaster.materialBufferSrv;
+        primitive.timeSeconds = gVisBufferRaster.timeSeconds;
         outPrimitives[thread] = primitive;
     }
 }

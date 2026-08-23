@@ -33,7 +33,7 @@ struct DebugViewPassConstants
     uint depthIndex;      // 深度(R32_Float, reverse-Z)の SRV
     uint ssaoIndex;       // SSAO AO term(R8_Uint, 255=遮蔽なし)の SRV
     uint sceneColorIndex; // HDR シーンカラー(RGBA16F)の SRV
-    float exposure;       // SceneColorHdr / AmbientSh 表示用の露出
+    float exposure;       // SceneColorHdr / AmbientSh 表示用の露出(マニュアル値。自動露出バッファがあればそちらが優先)
     float nearPlane;      // reverse-Z 線形化用の near(ワールド単位)
     uint tlasIndex;       // RT モード: シーン TLAS(無効=RT シーン未構築)
     uint shadeTableIndex; // RT モード: ヒットシェーディングテーブル(raw SRV)
@@ -55,6 +55,13 @@ struct DebugViewPassConstants
     uint occludedFlagsIndex; // Meshlet モード debug: per-slot occluded フラグ(赤で塗る。無効=なし)
 
     float4x4 meshletViewProj; // Meshlet モード: ラスタと同じ view-proj(VS の再現に使う)
+
+    // SceneColorHdr / AmbientSh モード: 自動露出状態バッファ(AutoExposure.slang。Tonemap と同じ読み方)の
+    // raw SRV。無効(0xFFFFFFFF)= マニュアル露出(exposure)。通常描画と同じ明るさで可視化するため。
+    uint exposureBufferIndex;
+    uint pad0;            // 16B 境界合わせ(C++ ミラーの sizeof 一致条件)
+    uint pad1;
+    uint pad2;
 };
 ConstantBuffer<DebugViewPassConstants> gDebugViewConstants : register(b2);
 
@@ -65,6 +72,13 @@ import ZnShaders.Core.View;             // CameraRayDirection(RT モードのカ
 import ZnShaders.Core.FullscreenTriangle;
 import ZnShaders.Debug.S2h;             // シェーダ内デバッグ印字(左上のモード表示)
 import ZnShaders.Shading.DeferredCommon; // EvaluateIrradianceSh(AmbientSh モード)
+import ZnShaders.PostProcess.ExposureState; // ResolveExposure(Tonemap と同じ自動露出の解決)
+
+// 表示用露出(自動露出バッファが有効かつ初期化済みならその値、それ以外はマニュアル値。Tonemap と同じ規則)。
+float DebugViewExposure()
+{
+    return ResolveExposure(gDebugViewConstants.exposureBufferIndex, gDebugViewConstants.exposure);
+}
 
 [shader("vertex")]
 FullscreenVsOut VsDebugView(uint id : SV_VertexID)
@@ -152,7 +166,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
     }
     case kDebugViewSceneColorHdr:
         // トーンマップ無しの生 HDR(露出のみ)。1.0 超のクリップ領域がそのまま白で見える。
-        color = LinearToSrgb(saturate(SampleFloatTexture(gDebugViewConstants.sceneColorIndex, pixel).rgb * gDebugViewConstants.exposure));
+        color = LinearToSrgb(saturate(SampleFloatTexture(gDebugViewConstants.sceneColorIndex, pixel).rgb * DebugViewExposure()));
         break;
     case kDebugViewAmbientSh:
     {
@@ -171,7 +185,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         {
             const float3 n = OctDecode(SampleFloatTexture(gDebugViewConstants.normalIndex, pixel).xy);
             const float3 irradiance = EvaluateIrradianceSh(gDebugViewConstants.ambientShIndex, n);
-            color = LinearToSrgb(saturate(irradiance * gDebugViewConstants.exposure));
+            color = LinearToSrgb(saturate(irradiance * DebugViewExposure()));
         }
         break;
     }
@@ -471,8 +485,10 @@ float4 PsDebugViewRt(FullscreenVsOut input) : SV_Target0
     const float3 p1 = v1.position;
     const float3 p2 = v2.position;
 
-    const float3x3 objectToWorld = (float3x3)query.CommittedObjectToWorld3x4();
-    float3 n = mul(objectToWorld, cross(p1 - p0, p2 - p0));
+    // 法線は反変 = WorldToObject(逆行列)の row-vector 積(= 逆転置)。ObjectToWorld 直変換だと
+    // 非一様スケールで歪む。DXR が両行列を提供しているのはこのため。
+    const float3x3 worldToObject = (float3x3)query.CommittedWorldToObject3x4();
+    float3 n = mul(cross(p1 - p0, p2 - p0), worldToObject);
     n = normalize(n + float3(1e-12, 0.0, 0.0));
     if (dot(n, dir) > 0.0)
     {

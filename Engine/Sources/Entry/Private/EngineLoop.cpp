@@ -759,6 +759,7 @@ namespace zen
 		// フレーム時刻は先頭で 1 回だけ計測し、全位相が同一の dt/frameNumber を共有する。
 		const float deltaSeconds{ static_cast<float>(_lastTickTime.ElapsedAsSeconds()) };
 		_lastTickTime = PlatformInstant::Now();
+		_timeSeconds += deltaSeconds;
 		const TickInfo tickInfo{ .deltaSeconds = deltaSeconds, .frameNumber = _frameCount };
 
 		// 非同期ロード完了の適用(ローダスレッドの decode 済み Resource を正本へ登録)。FrameBegin より前=
@@ -790,13 +791,6 @@ namespace zen
 			_uiSystem->DispatchInput(deltaSeconds);
 		}
 
-		// フレーム中に積まれたバッチ転送(メッシュ VB/IB 等)を描画前に 1 回だけ submit する
-		// (同一 Graphics キューの FIFO 順序が描画前の完了を保証する)。
-		if (_renderSystem)
-		{
-			_renderSystem->GetUploads().Flush();
-		}
-
 		// client(CameraState)を更新する。RenderView は描画時に ViewportContext がサイズ確定後に生成する。
 		_clientList.Update(deltaSeconds);
 
@@ -825,11 +819,12 @@ namespace zen
 			}
 		}
 
-		// Engine のフレーム番号を各 ViewportContext へ配る(描画=UiApplication::Tick より前)。
-		// 履歴テクスチャのパリティや per-view 定数の frameIndex がこの値を参照する。
+		// Engine のフレーム番号/経過時間を各 ViewportContext へ配る(描画=UiApplication::Tick より前)。
+		// 履歴テクスチャのパリティや per-view 定数の frameIndex、マテリアルの Time ノードがこの値を参照する。
 		for (ViewportContext& context : _viewports)
 		{
 			context.SetFrameCount(_frameCount);
+			context.SetTimeSeconds(static_cast<float>(_timeSeconds));
 		}
 
 
@@ -928,6 +923,16 @@ namespace zen
 			}
 			render->Binding().UpdateSkinnedFrames(_frameCount,
 				_worldContext.Active().Subsystems().Get<WorldAnimationAttachment>(), lodView);
+		}
+
+		// フレーム中に積まれたバッチ転送(メッシュ VB/IB・スキン済み VB ヘッダ等)を描画発行の直前に
+		// 1 回だけ submit する(同一 Graphics キューの FIFO 順序が描画前の完了を保証する)。
+		// 位置は **UpdateSkinnedFrames / FlushChangedEntities / PreRender より後**: それらが積む転送
+		// (SetFrameBounds の dst 量子化ヘッダ、Acquire の VB ヘッダ)を今フレームの描画が読むため。
+		// Update より前に置くと 1 フレーム遅れて着地し、CS の書き込み(新窓)とヘッダ(旧窓)が食い違う。
+		if (_renderSystem)
+		{
+			_renderSystem->GetUploads().Flush();
 		}
 
 		// コンポーネント可視化(viz.Mode / viz.<型>): 登録済み visualizer が DebugDrawQueue へ発行する。

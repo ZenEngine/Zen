@@ -35,6 +35,7 @@ namespace ZenEditor.ReferenceViewer
         {
             InitializeComponent();
             ZenEditor.UI.Controls.NodifyEditorStateRecovery.Attach(Editor); // 固着した選択/パン状態の回収
+            ZenEditor.UI.Controls.NodifyAnchorRefresh.Attach(Editor); // 再ドック後の接続線アンカーずれの回収
             DataContextChanged += (_, _) =>
             {
                 if (DataContext is ReferenceViewerViewModel vm)

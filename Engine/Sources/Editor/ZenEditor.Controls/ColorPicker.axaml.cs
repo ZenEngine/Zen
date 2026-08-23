@@ -46,6 +46,14 @@ namespace ZenEditor.Controls
             AvaloniaProperty.Register<ColorPicker, string>(nameof(Hex), "#FFFFFF");
         public static readonly StyledProperty<IBrush> SwatchProperty =
             AvaloniaProperty.Register<ColorPicker, IBrush>(nameof(Swatch), Brushes.White);
+        public static readonly StyledProperty<Avalonia.Media.Color> SwatchColorProperty =
+            AvaloniaProperty.Register<ColorPicker, Avalonia.Media.Color>(nameof(SwatchColor), Colors.White);
+
+        // ---- 編集前の色(Old/New 比較用)。ホストが編集開始時に設定する。 ----
+        public static readonly StyledProperty<LinearColor> OldColorProperty =
+            AvaloniaProperty.Register<ColorPicker, LinearColor>(nameof(OldColor), LinearColor.White);
+        public static readonly StyledProperty<Avalonia.Media.Color> OldSwatchColorProperty =
+            AvaloniaProperty.Register<ColorPicker, Avalonia.Media.Color>(nameof(OldSwatchColor), Colors.White);
 
         private bool _updating;
 
@@ -53,6 +61,13 @@ namespace ZenEditor.Controls
         {
             InitializeComponent();
             this.FindControl<Button>("EyedropperButton")!.Click += async (_, _) => await PickFromScreenAsync();
+            // Old スウォッチをクリックで編集前の色へ戻す。
+            this.FindControl<ColorSwatch>("OldSwatchControl")!.PointerPressed += (_, e) =>
+            {
+                LinearColor c = OldColor;
+                SetLinear(c.R, c.G, c.B, c.A);
+                e.Handled = true;
+            };
 
             // 初期値から派生(HSV/Hex/Swatch)を導出。
             SetLinear(Color.R, Color.G, Color.B, Color.A);
@@ -75,10 +90,21 @@ namespace ZenEditor.Controls
 
         public string Hex { get => GetValue(HexProperty); set => SetValue(HexProperty, value); }
         public IBrush Swatch { get => GetValue(SwatchProperty); set => SetValue(SwatchProperty, value); }
+        public Avalonia.Media.Color SwatchColor { get => GetValue(SwatchColorProperty); set => SetValue(SwatchColorProperty, value); }
+
+        /// <summary>編集前の色。Old スウォッチに表示され、クリックでこの色へ戻る。</summary>
+        public LinearColor OldColor { get => GetValue(OldColorProperty); set => SetValue(OldColorProperty, value); }
+        public Avalonia.Media.Color OldSwatchColor { get => GetValue(OldSwatchColorProperty); set => SetValue(OldSwatchColorProperty, value); }
 
         protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
         {
             base.OnPropertyChanged(change);
+            if (change.Property == OldColorProperty)
+            {
+                LinearColor o = OldColor;
+                SetCurrentValue(OldSwatchColorProperty, ToSwatchColor(o.R, o.G, o.B, o.A));
+                return;
+            }
             if (_updating)
             {
                 return; // 連動更新中の再入は無視(値は一括で整合させる)
@@ -139,7 +165,69 @@ namespace ZenEditor.Controls
             byte br = ColorMath.ToByte(sr), bg = ColorMath.ToByte(sg), bb = ColorMath.ToByte(sb), ba = ColorMath.ToByte(A);
             SetCurrentValue(HexProperty, ColorMath.ToHex(br, bg, bb, ba));
             SetCurrentValue(SwatchProperty, new SolidColorBrush(Avalonia.Media.Color.FromArgb(ba, br, bg, bb)));
+            SetCurrentValue(SwatchColorProperty, Avalonia.Media.Color.FromArgb(ba, br, bg, bb));
             SetCurrentValue(ColorProperty, new LinearColor(R, G, B, A));
+            UpdateTrackGradients();
+        }
+
+        private static Avalonia.Media.Color ToSwatchColor(float r, float g, float b, float a) =>
+            Avalonia.Media.Color.FromArgb(
+                ColorMath.ToByte(a),
+                ColorMath.ToByte(ColorMath.LinearToSrgb(r)),
+                ColorMath.ToByte(ColorMath.LinearToSrgb(g)),
+                ColorMath.ToByte(ColorMath.LinearToSrgb(b)));
+
+        /// <summary>
+        /// 各帯スライダの背景を「その軸を 0→最大 に動かしたとき得られる色」で塗り直す。
+        /// 線形チャンネルの帯はガンマで曲がるので、2 点でなく複数点をサンプルして敷く。
+        /// </summary>
+        private void UpdateTrackGradients()
+        {
+            Avalonia.Media.Color srgb = SwatchColor;
+            float r = R, g = G, b = B;
+            double h = Hue, s = Sat, v = Val;
+
+            SetTrack("RBar", t => ToSwatchColor((float)t, g, b, 1f));
+            SetTrack("GBar", t => ToSwatchColor(r, (float)t, b, 1f));
+            SetTrack("BBar", t => ToSwatchColor(r, g, (float)t, 1f));
+            SetTrack("ABar", t => Avalonia.Media.Color.FromArgb((byte)Math.Round(t * 255.0), srgb.R, srgb.G, srgb.B));
+            SetTrack("HBar", t => HsvColor(t * 360.0, 1.0, 1.0));
+            SetTrack("SBar", t => HsvColor(h, t, v));
+            SetTrack("VBar", t => HsvColor(h, s, t));
+            SetTrack("WheelSBar", t => HsvColor(h, t, v), vertical: true);
+            SetTrack("WheelVBar", t => HsvColor(h, s, t), vertical: true);
+        }
+
+        private static Avalonia.Media.Color HsvColor(double h, double s, double v)
+        {
+            (double sr, double sg, double sb) = ColorMath.HsvToRgb(h, s, v);
+            return Avalonia.Media.Color.FromRgb(ColorMath.ToByte(sr), ColorMath.ToByte(sg), ColorMath.ToByte(sb));
+        }
+
+        private void SetTrack(string name, Func<double, Avalonia.Media.Color> sample, bool vertical = false)
+        {
+            if (this.FindControl<ColorGradientSlider>(name) is not { } bar)
+            {
+                return;
+            }
+            const int stops = 12;
+            var gradient = new GradientStops();
+            for (int i = 0; i <= stops; i++)
+            {
+                double t = i / (double)stops;
+                gradient.Add(new GradientStop(sample(t), t));
+            }
+            bar.TrackBrush = new LinearGradientBrush
+            {
+                GradientStops = gradient,
+                // 縦帯は下=0 / 上=最大(つまみの向きと揃える)。
+                StartPoint = vertical
+                    ? new RelativePoint(0.5, 1, RelativeUnit.Relative)
+                    : new RelativePoint(0, 0.5, RelativeUnit.Relative),
+                EndPoint = vertical
+                    ? new RelativePoint(0.5, 0, RelativeUnit.Relative)
+                    : new RelativePoint(1, 0.5, RelativeUnit.Relative),
+            };
         }
 
         private void ApplyHsv()

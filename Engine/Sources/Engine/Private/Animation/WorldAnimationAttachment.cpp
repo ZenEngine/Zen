@@ -422,7 +422,11 @@ namespace zen
 			const auto jointIt{ state->pathToJoint.find(skinJointPathHashes[skinJoint]) };
 			if (jointIt == state->pathToJoint.end())
 			{
-				continue;
+				// スケルトンに無い joint は BuildPalette が identity(= bind 位置の頂点)にする。その頂点は
+				// ポーズ由来の境界に入らない(bind 位置は cook AABB 側)ので、部分一致メッシュは cook の
+				// 量子化 AABB(bind+自クリップ sweep 済み=保守的)へフォールバックさせる。ポーズ境界を返すと
+				// binder がそれを dst 量子化窓にし、identity 頂点が窓外 = clamp(窓面へ張り付き)になる。
+				return false;
 			}
 			const size_t j{ static_cast<size_t>(jointIt->second) };
 			const auto& model{ state->eval.pose.model };

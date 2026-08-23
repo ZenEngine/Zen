@@ -101,8 +101,17 @@ bool GetCloudLayerRange(VolumetricCloudsConstants c, float3 origin, float3 dir, 
     if (height < shellBottom)
     {
         // 雲層の下(通常ケース)。地面に遮られるレイは雲なし。
-        const float2 iGround = RaySphere(origin, dir, c.bottomRadiusKm);
-        if (iGround.x > 0.0)
+        // 注意: この判定を RaySphere(origin, dir, bottomRadiusKm) で行ってはならない。
+        // 惑星半径スケールでは判別式が |origin|^2 - R^2(4e7 同士の減算)を含み、fp32 の
+        // 桁落ちノイズが判別式(水平線付近で ≈0)と同桁になり、hit/miss が画素ごとに反転して
+        // 水平線帯に恒久的なドット格子(蓄積不能な明滅ノイズ)を作る。
+        // 代わりに高度ベースの地平線角テストを使う: 高度 h の地平線方向余弦は
+        // cosHorizon = -sqrt(h(2R+h)) / (R+h)。h(~数m)は小さく安定で、画素間で滑らか。
+        const float altitude = max(height - c.bottomRadiusKm, 0.0);
+        const float cosHorizon = -sqrt(altitude * (2.0 * c.bottomRadiusKm + altitude))
+            / (c.bottomRadiusKm + altitude);
+        const float upDot = dot(origin, dir) / max(height, 0.0001);
+        if (upDot < cosHorizon)
         {
             return false;
         }

@@ -7,8 +7,13 @@
 // CacheStamp はモジュール内容ハッシュを含む(v8)ため、このファイルの変更で自動的に全マテリアルが
 // 再 cook される(手動 bump は不要)。
 //
-// v3(位置量子化・16B): 頂点 = position 3×16bit(0..6)+pad16(6..8)/ normal oct-snorm16×2(8..12)/
-// uv half2(12..16)。**位置は世界格子の量子化**:
+// v4(接線追加・16B 不変): 頂点 = position 3×16bit(0..6)+ **tangent frame uint16(6..8)** /
+// normal oct-snorm16×2(8..12)/ uv half2(12..16)。
+//   - tangent frame = MikkTSpace 接線を「量子化法線周りの回転角 15bit(1..32767 = [0,2π))+
+//     handedness 1bit(bit15)」で符号化(C++ EncodeTangentFrame と対称)。**0 = 接線なし**
+//     (UV 無し cook/スキニング出力)で、マテリアルは cotangent frame へフォールバックする。
+//   - 基準基底はデコード済み法線から BuildNormalBasis で作る(CPU/GPU で同一の決定的 ONB)。
+// **位置は世界格子の量子化**:
 //   - 格子 step = 2^-11(≈0.49mm)既定の**ワールド共有格子**。同一 step のメッシュ同士は同じ格子に
 //     乗る = メッシュ内(LOD/クラスタ境界含む)は構造的に亀裂ゼロ、隣接メッシュの完全一致シームも
 //     保たれる(CEDEC 2025 の「共有グリッド必須」)。32m 超のメッシュだけ per-mesh に step を粗くする。
@@ -29,6 +34,9 @@ public struct MeshVertex
     public float3 position;
     public float3 normal;
     public float2 uv;
+    // MikkTSpace 接線(xyz)+ handedness(w = ±1。bitangent = w · cross(normal, tangent))。
+    // w == 0 = 接線なし(cotangent frame フォールバック)。
+    public float4 tangent;
 };
 
 // 成分ごとの符号(0 も +1 扱い)。八面体エンコードの折り返しに使う。
@@ -81,14 +89,50 @@ public float3 LoadMeshVertexPosition(ByteAddressBuffer vertices, uint offsetByte
     return LoadPositionQuantized(vertices, offsetBytes);
 }
 
-// 全属性(リゾルブ/レガシー材/RT シェーディング)。位置=格子量子化、法線=oct-snorm16、UV=half。
+// **純関数(CPU 単体テスト対象)**: 法線から決定的な接平面基底を作る(C++ BuildNormalBasis と同値)。
+// [Duff et al. 2017] "Building an Orthonormal Basis, Revisited" の branchless ONB。
+public void BuildNormalBasis(float3 n, out float3 b1, out float3 b2)
+{
+    const float sign = n.z >= 0.0 ? 1.0 : -1.0;
+    const float a = -1.0 / (sign + n.z);
+    const float b = n.x * n.y * a;
+    b1 = float3(1.0 + sign * n.x * n.x * a, sign * b, -sign * n.x);
+    b2 = float3(b, sign + n.y * n.y * a, -n.y);
+}
+
+// **純関数(CPU 単体テスト対象)**: 接線フレーム 16bit(offset 6 の pad)→ 接線 xyz + handedness w。
+// C++ EncodeTangentFrame と対称: 下位 15bit q ∈ [1,32767] が法線周りの回転角 [0,2π)、bit15 = handedness。
+// q == 0 は「接線なし」= w 0 を返す(消費側は cotangent frame へフォールバック)。
+public float4 DecodeTangentFrame(uint packedTangent, float3 normal)
+{
+    const uint q = packedTangent & 0x7FFFu;
+    if (q == 0)
+    {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    const float angle = (float(q) - 1.0) * (6.28318530717958647692 / 32766.0);
+    float3 b1, b2;
+    BuildNormalBasis(normal, b1, b2);
+    const float3 tangent = b1 * cos(angle) + b2 * sin(angle);
+    const float sign = (packedTangent & 0x8000u) != 0 ? -1.0 : 1.0;
+    return float4(tangent, sign);
+}
+
+// 全属性(リゾルブ/レガシー材/RT シェーディング)。位置=格子量子化、法線=oct-snorm16、UV=half、
+// 接線=法線周り回転角(16B を Load4 一発で読む)。
 public MeshVertex LoadMeshVertex(ByteAddressBuffer vertices, uint offsetBytes)
 {
     MeshVertex v;
-    v.position = LoadPositionQuantized(vertices, offsetBytes);
-    const uint attributeBase = kMeshVertexHeaderBytes + offsetBytes;
-    v.normal = DecodeOctNormalSnorm16(vertices.Load(attributeBase + 8));
-    const uint packedUv = vertices.Load(attributeBase + 12);
-    v.uv = float2(f16tof32(packedUv & 0xFFFF), f16tof32(packedUv >> 16));
+    const float3 bias = asfloat(vertices.Load3(0));
+    const float step = asfloat(vertices.Load(12));
+    const uint4 words = vertices.Load4(kMeshVertexHeaderBytes + offsetBytes);
+    const int3 s = int3(
+        int(words.x << 16) >> 16,   // x = word0 下位 16bit(符号拡張)
+        asint(words.x) >> 16,       // y = word0 上位 16bit
+        int(words.y << 16) >> 16);  // z = word1 下位 16bit(上位は接線フレーム)
+    v.position = DequantizeMeshVertexPosition(s, bias, step);
+    v.normal = DecodeOctNormalSnorm16(words.z);
+    v.uv = float2(f16tof32(words.w & 0xFFFF), f16tof32(words.w >> 16));
+    v.tangent = DecodeTangentFrame(words.y >> 16, v.normal);
     return v;
 }

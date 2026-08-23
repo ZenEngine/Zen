@@ -31,6 +31,51 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void ContentAddressedBulk_RoundtripsViaCas_AndDeduplicates()
+        {
+            // CAS チャンク: バイト列はファイルへ連結されず sibling の cas/ へ置かれ、行は ContentHash 参照。
+            // 同一バイト列は何個の product から参照されても cas 上 1 ファイル(重複排除)。
+            string directory = Path.Combine(Path.GetTempPath(), "ZenCas_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                byte[] inline = { 1, 2, 3, 4 };
+                byte[] shared = Enumerable.Range(0, 300).Select(i => (byte)(i * 7)).ToArray();
+
+                var headerA = new AssetFileHeader { AssetId = AssetId.New(), AssetTypeId = 1, IsProduct = true };
+                string pathA = Path.Combine(directory, "a.znasset");
+                File.WriteAllBytes(pathA, AssetFile.ToBytes(headerA, ReadOnlySpan<byte>.Empty,
+                    new[] { new AssetFile.BulkChunkData(inline, ContentAddressed: false),
+                            new AssetFile.BulkChunkData(shared, ContentAddressed: true) }, directory));
+
+                Assert.True(AssetFile.TryReadHeader(pathA, out AssetFileHeader readA));
+                Assert.Equal(BulkChunkKind.InlineOffset, readA.BulkChunks[0].Kind);
+                Assert.Equal(BulkChunkKind.ContentHash, readA.BulkChunks[1].Kind);
+                Assert.Equal(inline, AssetFile.ReadBulkChunk(pathA, readA.BulkChunks[0]));
+                Assert.Equal(shared, AssetFile.ReadBulkChunk(pathA, readA.BulkChunks[1]));
+                Assert.True(AssetFile.BulkChunksResolvable(pathA, readA));
+
+                // 2 個目の product が同じバイト列を参照しても cas ファイルは増えない。
+                var headerB = new AssetFileHeader { AssetId = AssetId.New(), AssetTypeId = 1, IsProduct = true };
+                string pathB = Path.Combine(directory, "b.znasset");
+                File.WriteAllBytes(pathB, AssetFile.ToBytes(headerB, ReadOnlySpan<byte>.Empty,
+                    new[] { new AssetFile.BulkChunkData(shared, ContentAddressed: true) }, directory));
+                Assert.True(AssetFile.TryReadHeader(pathB, out AssetFileHeader readB));
+                Assert.Equal(shared, AssetFile.ReadBulkChunk(pathB, readB.BulkChunks[0]));
+                Assert.Single(Directory.GetFiles(Path.Combine(directory, AssetCas.DirectoryName)));
+
+                // cas を消すと解決不能 = 鮮度判定が stale 側へ倒す(再 cook が write-if-absent で復元する)。
+                Directory.Delete(Path.Combine(directory, AssetCas.DirectoryName), recursive: true);
+                Assert.False(AssetFile.BulkChunksResolvable(pathA, readA));
+                Assert.ThrowsAny<IOException>(() => AssetFile.ReadBulkChunk(pathA, readA.BulkChunks[1]));
+            }
+            finally
+            {
+                try { Directory.Delete(directory, recursive: true); } catch { }
+            }
+        }
+
+        [Fact]
         public void Roundtrip_ScalarsAndImportMap()
         {
             var header = new AssetFileHeader

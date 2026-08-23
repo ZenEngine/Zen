@@ -46,10 +46,37 @@ namespace ZenEditor.Material.Model
             get => _inputs.Select(p => p.DefaultValue).ToList();
             set
             {
+                // 動的ピンのノード(Custom)は wire の適用順によって「defaults → ピン再構築」の順に
+                // なり得るため、再構築後に ReapplyInputDefaults で引き直せるよう保持しておく。
+                _savedInputDefaults = value;
                 for (int i = 0; i < value.Count && i < _inputs.Count; i++)
                 {
                     _inputs[i].DefaultValue = value[i];
                 }
+            }
+        }
+
+        private List<float>? _savedInputDefaults;
+
+        /// <summary>直近に wire から適用された既定値をピンへ引き直す(動的ピンの再構築後に呼ぶ)。</summary>
+        protected void ReapplyInputDefaults()
+        {
+            if (_savedInputDefaults == null)
+            {
+                return;
+            }
+            for (int i = 0; i < _savedInputDefaults.Count && i < _inputs.Count; i++)
+            {
+                _inputs[i].DefaultValue = _savedInputDefaults[i];
+            }
+        }
+
+        /// <summary>末尾の入力ピンを外す(動的ピンの縮小用)。外れたピンへの既存接続の除去はグラフ/VM の責務。</summary>
+        protected void RemoveInputsFrom(int index)
+        {
+            if (index >= 0 && index < _inputs.Count)
+            {
+                _inputs.RemoveRange(index, _inputs.Count - index);
             }
         }
 

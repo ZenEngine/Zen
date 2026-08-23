@@ -1,5 +1,7 @@
 module "ZnShaders.Scene.ZenMaterial";
 
+import ZnShaders.Core.Normal; // UnpackNormalMap(BC5 対応の z 再構成を 1 箇所に集約)
+
 // bindless サンプル用の静的サンプラ(RhiTests/Shaders/Sampling.slang と同じヒープスロット規約)。
 SamplerState gLinearClamp : register(s2);
 SamplerState gLinearWrap : register(s3);
@@ -39,6 +41,21 @@ public struct VertexContext
     public float time;
 };
 
+// **頂点ステージ用のサンプル**(SampleLevel 固定 mip)。VS には スクリーン微分が存在しないため、
+// 生成マテリアルの evalVertex 内の Texture Sample ノードは全てここへ落ちる(mip 0 固定)。
+public float4 sampleBindless2DLevel0(uint index, float2 uv)
+{
+    uint srv = index & 0x3FFFFFFFu;
+    DescriptorHandle<Texture2D<float4>> handle = (DescriptorHandle<Texture2D<float4>>)srv;
+    Texture2D<float4> texture = handle;
+    switch (index >> 30)
+    {
+    case 1: return texture.SampleLevel(gLinearClamp, uv, 0.0);
+    case 2: return texture.SampleLevel(gLinearMirror, uv, 0.0);
+    default: return texture.SampleLevel(gLinearWrap, uv, 0.0);
+    }
+}
+
 public struct SurfaceContext
 {
     public float3 positionWS;
@@ -54,6 +71,15 @@ public struct SurfaceContext
     public float2 uv0Ddy;
     public float3 positionDdxWS;
     public float3 positionDdyWS;
+    // 経過時間 秒(Time ノード)。ラスタ/シャドウ経路は push 定数(MeshPushConstants.gTimeSeconds)、
+    // VisBuffer 経路はパス定数(ラスタ MS → primitive / リゾルブ cbuffer)から充填する。
+    // シャドウの b1 は GPU フィット時にフィットバッファ直指し(viewProj 以外読めない)なので per-view には置かない。
+    public float time;
+    // MikkTSpace 接線(ワールド空間・補間済み)。w = handedness(±1。bitangent = w · cross(N, T))。
+    // **w == 0 = 接線なし**(UV 無しメッシュ/スキンド/接線を持たない充填元)で、PerturbNormalFromMap は
+    // スクリーン微分の cotangent frame へフォールバックする。充填はラスタ VS インターポラント/
+    // VisBuffer リゾルブのバリセントリック補間(頂点フォーマットの MikkTSpace 接線が源)。
+    public float4 tangentWS;
 };
 
 // **解析的勾配で SampleGrad する版**(UV = 素の ctx.uv0)。生成マテリアルの Texture Sample ノードは
@@ -87,18 +113,34 @@ public struct MaterialSurface
     public float alpha;
 };
 
-// スクリーン微分から接空間基底(cotangent frame)を作り、ノーマルマップの法線をワールドへ変換する。
-// 頂点フォーマットにタンジェントが無い(pos/normal/uv の 32B)ため、微分から導出する(Mikkelsen 流。
-// 出典: [Schüler 2007/2013] "Normal Mapping without Precomputed Tangents" の cotangent frame)。
+// ノーマルマップの法線をタンジェント空間からワールドへ変換する。
+// **主経路 = 頂点の MikkTSpace 接線**(ctx.tangentWS。w = handedness)。ベイカー(Substance 等)と同一の
+// 接空間 = synced workflow で、ベイク済みノーマルマップの補正成分が正しく打ち消される。
+// **フォールバック = cotangent frame**(接線なし: UV 無しメッシュ/スキンド)。スクリーン微分から導出する
+// (出典: [Schüler 2007/2013] "Normal Mapping without Precomputed Tangents")。
 // 微分は **ctx の解析的スクリーン微分**を使う(暗黙 ddx/ddy だと VisBuffer リゾルブの三角形境界で
 // 隣三角形の復元値が混ざり接空間が壊れる。ラスタ経路は充填側が ddx/ddy を入れる=従来と同値)。
 // encodedNormalTS は**テクスチャ符号化([0,1])**のタンジェント空間法線(サンプル値をそのまま渡す)。
 public float3 PerturbNormalFromMap(SurfaceContext ctx, float3 encodedNormalTS)
 {
     // Z はサンプルの B ではなく XY から再構成する(BC5=RG 2ch のノーマルにも対応。単位半球 +Z 前提)。
-    const float2 nxy = encodedNormalTS.xy * 2.0 - 1.0;
-    const float3 normalTS = float3(nxy, sqrt(saturate(1.0 - dot(nxy, nxy))));
+    const float3 normalTS = UnpackNormalMap(encodedNormalTS.xy);
     const float3 n = normalize(ctx.normalWS);
+
+    if (ctx.tangentWS.w != 0.0)
+    {
+        // MikkTSpace 頂点接線: 補間後に法線と直交化(Gram-Schmidt)し、bitangent は handedness から再構成
+        // (MikkTSpace の規約 = B は保存せず sign · cross(N, T) で作る。ベイカーと同じ復元式)。
+        float3 tangent = ctx.tangentWS.xyz - n * dot(n, ctx.tangentWS.xyz);
+        const float tangentLenSq = dot(tangent, tangent);
+        if (tangentLenSq > 1e-16)
+        {
+            tangent *= rsqrt(tangentLenSq);
+            const float3 bitangent = ctx.tangentWS.w * cross(n, tangent);
+            return normalize(tangent * normalTS.x + bitangent * normalTS.y + n * normalTS.z);
+        }
+    }
+
     const float3 dp1 = ctx.positionDdxWS;
     const float3 dp2 = ctx.positionDdyWS;
     const float2 duv1 = ctx.uv0Ddx;

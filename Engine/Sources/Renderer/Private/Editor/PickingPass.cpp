@@ -34,6 +34,15 @@ namespace zen
 		desc.debugName = u8"MeshPickingPipeline";
 		_idPipeline = psoCache.GetOrCreate(desc);
 
+		// ワイヤ表示用のラインラスタ版(ViewMode::Wireframe)。ID を線として描き、自前深度に
+		// Greater/書き込み(reverse-Z)= ピクセル単位で最前面の線が勝つ。面は ID を書かない=
+		// 線そのものに当てる(DCC のワイヤ表示のクリック選択)。
+		desc.raster.wireframe = true;
+		desc.depthStencil.depthWriteEnable = true;
+		desc.depthStencil.depthCompareOp = rhi::CompareOp::Greater;
+		desc.debugName = u8"MeshPickingWirePipeline";
+		_idWirePipeline = psoCache.GetOrCreate(desc);
+
 		rhi::ComputePipelineDesc csDesc{};
 		csDesc.computeShader = shaders.GetBytecode("Passes.MeshPicking", "CsPickingExtract");
 		csDesc.debugName = u8"PickingExtractPipeline";
@@ -59,7 +68,8 @@ namespace zen
 	}
 
 	void PickingPass::AddPasses(RenderGraph& graph, Span<const DrawPacket> packets, RGTextureHandle sceneDepth, RenderView& view,
-		const RGTextureHandle visBuffer, const RGBufferHandle meshletVisibleList, const uint32_t meshletInstancesSrv)
+		const RGTextureHandle visBuffer, const RGBufferHandle meshletVisibleList, const uint32_t meshletInstancesSrv,
+		const bool wireframeLines)
 	{
 		if (!_pending.has_value())
 		{
@@ -82,24 +92,39 @@ namespace zen
 
 		// packet は MeshFeature が Picking リストへ提出済み(graph フレームメモリ上の span を受け取る)。
 
-		// ---- パス 1: ID 描画(シーン深度に EQUAL。可視フラグメントだけ ID が残る)。 ----
+		// ---- パス 1: ID 描画。 ----
+		// 通常: シーン深度に EQUAL(可視フラグメントだけ ID が残る)。
+		// ワイヤ表示: ラインラスタ+自前深度(Clear→Greater/書き込み=最前面の線が勝つ)。
 		struct IdPassData
 		{
 			RGTextureHandle id{};
 			RGTextureHandle depth{};
 			Span<const DrawPacket> packets{};
 		};
+		RGTextureHandle idDepth{ sceneDepth };
+		if (wireframeLines)
+		{
+			rhi::TextureDesc depthDesc{};
+			depthDesc.width = width;
+			depthDesc.height = height;
+			depthDesc.format = rhi::TextureFormat::D32_Float;
+			depthDesc.usage = rhi::TextureUsage::DepthStencil;
+			depthDesc.clearDepth = 0.0f; // reverse-Z: far=0 クリア
+			idDepth = graph.CreateTexture(u8"PickingWireDepth", depthDesc);
+		}
 		const IdPassData& idPass{ graph.AddRasterPass<IdPassData>(
 			u8"PickingId",
 			[&](RasterPassBuilder& builder, IdPassData& passData)
 			{
 				passData.id = builder.UseColorTarget(graph.CreateRTV(idTarget), rhi::RenderTargetAction::Clear_Store);
-				// depth は EQUAL テスト用(PSO 側 depthWrite=false)。readOnly 宣言は未完成機能のため
+				// 通常時の depth は EQUAL テスト用(PSO 側 depthWrite=false)。readOnly 宣言は未完成機能のため
 				// VelocityPass と同じく write 宣言で使う(version-less ハンドルなので下流に影響しない)。
-				passData.depth = builder.UseDepthTarget(graph.CreateDSV(sceneDepth), rhi::DepthStencilTargetAction::Load_Store, 0.0f);
+				passData.depth = builder.UseDepthTarget(graph.CreateDSV(idDepth),
+					wireframeLines ? rhi::DepthStencilTargetAction::Clear_Store
+						: rhi::DepthStencilTargetAction::Load_Store, 0.0f);
 				passData.packets = Span<const DrawPacket>{ packets.data(), packets.size() };
 			},
-			[pipeline = _idPipeline, viewConstantsVa = view.ViewConstants()](
+			[pipeline = wireframeLines ? _idWirePipeline : _idPipeline, viewConstantsVa = view.ViewConstants()](
 				const RenderGraphRegistry& /*registry*/, const IdPassData& passData, rhi::CommandContext& commandContext)
 			{
 				if (passData.packets.empty())
@@ -143,14 +168,16 @@ namespace zen
 				}
 				passData.output = builder.Write(extractBuffer, rhi::PipelineAccess::UavCompute);
 			},
-			[device = &_device, pipeline = _extractPipeline, pickX, pickY, meshletInstancesSrv](
+			[device = &_device, pipeline = _extractPipeline, pickX, pickY, meshletInstancesSrv, wireframeLines](
 				const RenderGraphRegistry& registry, const ExtractPassData& passData, rhi::CommandContext& commandContext)
 			{
+				constexpr uint32_t kWirePickRadiusPx{ 3 }; // 線ピックの許容(±3px の近傍窓から最近傍 ID)
 				shadergen::gPickingExtractCB constants{};
 				constants.idTextureIndex = registry.GetSrvIndex(passData.id);
 				constants.outputUavIndex = registry.GetUavIndex(passData.output);
 				constants.pickX = pickX;
 				constants.pickY = pickY;
+				constants.pickRadiusPx = wireframeLines ? kWirePickRadiusPx : 0;
 				constants.visBufferSrv = passData.visBuffer.IsValid()
 					? registry.GetSrvIndex(passData.visBuffer) : 0xFFFFFFFFu;
 				constants.visibleListSrv = passData.visibleList.IsValid()

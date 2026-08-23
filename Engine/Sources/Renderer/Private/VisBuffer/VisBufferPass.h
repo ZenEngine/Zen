@@ -44,11 +44,13 @@ namespace zen
 		* Masked バケットがあれば同一パス内で opaque の後に**バケット毎の masked dispatch**
 		* (cook 産マスク評価 PS のメッシュ PSO・同一 args)を続けて記録する。
 		* materialBufferSrv = 共有マテリアルパラメータバッファ(masked PS の params 引き先。masked 無しなら未使用)。
+		* timeSeconds = 経過時間 秒(masked PS の SurfaceContext.time。primitive 経由で転写)。
 		*/
 		[[nodiscard]] VisBufferOutput AddPass(
 			RenderGraph& graph, uint32_t width, uint32_t height,
 			const MeshletScene& scene, const MeshletCullOutputs& cull, const Matrix44f& viewProj,
-			bool useHybridClass = false, uint32_t materialBufferSrv = rhi::InvalidBindlessIndex);
+			bool useHybridClass = false, uint32_t materialBufferSrv = rhi::InvalidBindlessIndex,
+			float timeSeconds = 0.0f);
 
 		/**
 		* 二相 render-once の相2: 既存の VisBuffer/深度(相1 の描画結果)へ **追記描画**する(Load_Store)。
@@ -61,7 +63,7 @@ namespace zen
 			RenderGraph& graph, const MeshletScene& scene,
 			RGBufferHandle compactedList, RGBufferHandle meshDispatchArgs, RGBufferHandle counters,
 			uint32_t capacity, const VisBufferOutput& target, const Matrix44f& viewProj,
-			uint32_t materialBufferSrv = rhi::InvalidBindlessIndex);
+			uint32_t materialBufferSrv = rhi::InvalidBindlessIndex, float timeSeconds = 0.0f);
 
 		/**
 		* Masked バケットだけを既存ターゲットへ追記描画する(Load_Store)。全 SW ラスタモード
@@ -70,7 +72,8 @@ namespace zen
 		*/
 		void AddMaskedPass(
 			RenderGraph& graph, const MeshletScene& scene, const MeshletCullOutputs& cull,
-			const VisBufferOutput& target, const Matrix44f& viewProj, uint32_t materialBufferSrv);
+			const VisBufferOutput& target, const Matrix44f& viewProj, uint32_t materialBufferSrv,
+			float timeSeconds = 0.0f);
 
 	private:
 		rhi::Device& _device;

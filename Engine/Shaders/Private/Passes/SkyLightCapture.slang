@@ -47,8 +47,16 @@ ConstantBuffer<SkyCapturePassConstants> gSkyCapture : register(b2);
 // 係数には cosine 畳み込み(Â_l = {π, 2π/3, π/4})まで含めるので、消費側は
 // irradiance/π = Σ sh[i] * Y_i(N) をそのまま diffuse に使える(除算 π 込み)。
 
-static const uint kShThreads = 64;
-static const uint kShGridSize = 16; // 6 面 × 16×16 = 1536 方向を kShThreads で分担
+static const uint kShThreads = 256;
+// 積分に使う面サイズの上限。ソースがこれより大きくミップを持つなら、面サイズがこれ以下になる
+// ミップを選び(= 全テクセルを箱平均で畳んだもの)、その **全テクセル** を積分する。ミップが無い
+//(エンジン内のソースキューブは全て 1 ミップ)場合は、線形フィルタで 2x2 を 1 タップに畳む仮想ミップを
+// 1 段だけ使う(下記)。手続きスカイはこのパスを **毎フレーム** 回すので、6×128² の全テクセル点読みは
+// 単一グループ(1 CU)に載せるには重い — 4 分の 1 に落とす。
+// 以前は 6 面 × 16×16 の点サンプル(128² ソースの 1/64)で、lit プローブの輝点(直射光の
+// パッチ等)を拾うか否かで拡散 SH が振れていた。全テクセル積分にすることで入力全エネルギーを
+// 過不足なく反映する(SH9 は低周波なので箱平均ミップとの差は無視できる)。
+static const uint kShMaxFaceSize = 64;
 
 groupshared float3 gShScratch[kShThreads][9];
 
@@ -59,27 +67,49 @@ void CsSkyIrradianceSh(uint threadIndex : SV_GroupIndex)
     DescriptorHandle<TextureCube<float4>> cubeHandle = (DescriptorHandle<TextureCube<float4>>)gSkyCapture.sourceCubeSrvIndex;
     TextureCube<float4> source = cubeHandle;
 
+    // 積分ミップと面サイズ(kShMaxFaceSize 以下になる最も細かいミップ。無ければ mip0)。
+    uint sourceWidth, sourceHeight, sourceMipCount;
+    source.GetDimensions(0, sourceWidth, sourceHeight, sourceMipCount);
+    uint mip = 0;
+    uint faceSize = max(sourceWidth, 1u);
+    while (faceSize > kShMaxFaceSize && mip + 1 < sourceMipCount)
+    {
+        faceSize = max(faceSize >> 1, 1u);
+        ++mip;
+    }
+    // ミップが尽きてなお上限より大きい(ミップ無しの 128²/256² ソース)ときは、面グリッドをもう 1 段だけ
+    // 半分にする。半分グリッドのセル中心 (i+0.5)/(N/2) = (2i+1)/N は元テクセル 2x2 の境界点なので、
+    // 線形フィルタの 1 タップがその 2x2 の箱平均に一致する(= もう 1 段のミップと同値・生成不要)。
+    // セル中心は面の内側なので 4 テクセルは同一面(隣接面へ跨がない)。
+    if (faceSize > kShMaxFaceSize && (faceSize & 1u) == 0u)
+    {
+        faceSize >>= 1;
+    }
+
     float3 sh[9];
     for (uint i = 0; i < 9; ++i)
     {
         sh[i] = 0.0;
     }
 
-    // 6 面 × kShGridSize² の均一グリッドをスレッドで分担。テクセル立体角で重み付けして球面積分する。
-    const uint totalSamples = 6 * kShGridSize * kShGridSize;
+    // 6 面 × faceSize² の全テクセルをスレッドで分担。テクセル立体角で重み付けして球面積分する。
+    const uint texelsPerFace = faceSize * faceSize;
+    const uint totalSamples = 6 * texelsPerFace;
     for (uint sample = threadIndex; sample < totalSamples; sample += kShThreads)
     {
-        const uint face = sample / (kShGridSize * kShGridSize);
-        const uint local = sample % (kShGridSize * kShGridSize);
-        const float2 uv = (float2(local % kShGridSize, local / kShGridSize) + 0.5) / float(kShGridSize);
+        const uint face = sample / texelsPerFace;
+        const uint local = sample % texelsPerFace;
+        const float2 uv = (float2(local % faceSize, local / faceSize) + 0.5) / float(faceSize);
 
         const float3 dir = CubeDirection(face, uv);
         // キューブ面グリッドの立体角: dω = 4 / (N² (x²+y²+1)^{3/2})、(x,y) は [-1,1] 面座標。
         const float2 st = uv * 2.0 - 1.0;
         const float lenSq = st.x * st.x + st.y * st.y + 1.0;
-        const float solidAngle = 4.0 / (float(kShGridSize * kShGridSize) * lenSq * sqrt(lenSq));
+        const float solidAngle = 4.0 / (float(texelsPerFace) * lenSq * sqrt(lenSq));
 
-        const float3 radiance = source.SampleLevel(gSkyLinearClampSampler, dir, 0).rgb;
+        // セル中心の線形タップ: 面サイズ = ミップの実サイズならテクセル中心(線形フィルタは恒等 = テクセル値)、
+        // 仮想半分グリッドなら 2x2 境界点(= 4 テクセルの箱平均)。
+        const float3 radiance = source.SampleLevel(gSkyLinearClampSampler, dir, float(mip)).rgb;
         float y[9];
         ShBasis(dir, y);
         for (uint c = 0; c < 9; ++c)
@@ -94,7 +124,7 @@ void CsSkyIrradianceSh(uint threadIndex : SV_GroupIndex)
     }
     GroupMemoryBarrierWithGroupSync();
 
-    // ツリーリダクション(64 → 1)。
+    // ツリーリダクション(kShThreads → 1)。
     for (uint stride = kShThreads / 2; stride > 0; stride /= 2)
     {
         if (threadIndex < stride)

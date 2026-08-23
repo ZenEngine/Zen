@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.ComponentModel;
 using ZenEditor.Core.Serialization;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -17,6 +17,21 @@ namespace ZenEditor.Material.Model.Nodes
 
         public override MaterialExpr Lower(IMaterialLowering lowering) =>
             new TexCoordExpr { Source = this };
+    }
+
+    /// <summary>
+    /// 経過時間 秒(Float1)。出力のみ。<c>ctx.time</c> をそのまま出す。値の出所は描画経路
+    /// (ラスタ/シャドウ = push 定数、VisBuffer = パス定数)が SurfaceContext へ充填する。
+    /// </summary>
+    [ZnClass]
+    public sealed class TimeNode : MaterialNode
+    {
+        public TimeNode() => AddOutput("Time", MaterialValueType.Float1);
+
+        public override string Title => "Time";
+
+        public override MaterialExpr Lower(IMaterialLowering lowering) =>
+            new TimeExpr { Source = this };
     }
 
     /// <summary>

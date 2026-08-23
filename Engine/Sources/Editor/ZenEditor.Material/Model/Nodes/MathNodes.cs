@@ -1,4 +1,4 @@
-using ZenEditor.Material.Compiler;
+﻿using ZenEditor.Material.Compiler;
 using ZenEditor.Core.Serialization;
 
 namespace ZenEditor.Material.Model.Nodes
@@ -165,6 +165,36 @@ namespace ZenEditor.Material.Model.Nodes
         }
     }
 
+    /// <summary>
+    /// smoothstep(Min, Max, X)。結果型は 3 入力のブロードキャスト。Slang の smoothstep は 3 引数同型なので、
+    /// スカラ入力は結果型へ明示ブロードキャストしてから渡す(lerp と違い混在オーバーロードが無い)。
+    /// </summary>
+    [ZnClass]
+    public sealed class SmoothstepNode : MaterialNode, IMathNode
+    {
+        private readonly NodePin _min, _max, _x;
+        public SmoothstepNode()
+        {
+            _min = AddInput("Min", MaterialValueType.Float1, defaultValue: 0.0f);
+            _max = AddInput("Max", MaterialValueType.Float1, defaultValue: 1.0f);
+            _x = AddInput("X", MaterialValueType.Float1);
+            AddOutput("Out", MaterialValueType.Float1);
+        }
+        public override string Title => "Smoothstep";
+        public override MaterialExpr Lower(IMaterialLowering l)
+        {
+            MaterialExpr mn = l.LowerInput(_min), mx = l.LowerInput(_max), x = l.LowerInput(_x);
+            if (!MaterialTypeRules.TryCombine(mn.Type, mx.Type, out MaterialValueType t)
+                || !MaterialTypeRules.TryCombine(t, x.Type, out t))
+            {
+                l.Error(this, $"Smoothstep: 型 {mn.Type} / {mx.Type} / {x.Type} は揃えられません。");
+            }
+            return new CallExpr("smoothstep",
+                new[] { MaterialTypeRules.Broadcast(mn, t), MaterialTypeRules.Broadcast(mx, t), MaterialTypeRules.Broadcast(x, t) }, t)
+            { Source = this };
+        }
+    }
+
     /// <summary>クランプ clamp(X, Min, Max)。</summary>
     [ZnClass]
     public sealed class ClampNode : MaterialNode, IMathNode
@@ -182,6 +212,64 @@ namespace ZenEditor.Material.Model.Nodes
         {
             MaterialExpr x = l.LowerInput(_x), mn = l.LowerInput(_min), mx = l.LowerInput(_max);
             return new CallExpr("clamp", new[] { x, mn, mx }, x.Type) { Source = this };
+        }
+    }
+
+    // ===== 条件 =====
+
+    /// <summary>
+    /// 条件選択。スカラ A・B を比較し、A &gt; B / A == B / A &lt; B に接続された値を返す
+    /// (未接続の分岐は既定値)。等号は <see cref="EqualsThreshold"/> 以内を「等しい」とみなす
+    /// (浮動小数の厳密比較を避ける)。しきい値はソースへ焼かれる(定数ノードと同じ扱い)。
+    /// 分岐 3 本の型はブロードキャストで揃える(異なるベクタ幅の混在はエラー)。
+    /// </summary>
+    [ZnClass]
+    public sealed class IfNode : MaterialNode
+    {
+        private readonly NodePin _a, _b, _greater, _equal, _less;
+        private float _equalsThreshold = 0.00001f;
+
+        public IfNode()
+        {
+            _a = AddInput("A", MaterialValueType.Float1);
+            _b = AddInput("B", MaterialValueType.Float1);
+            _greater = AddInput("A > B", MaterialValueType.Float1, defaultValue: 1.0f);
+            _equal = AddInput("A == B", MaterialValueType.Float1, defaultValue: 1.0f);
+            _less = AddInput("A < B", MaterialValueType.Float1, defaultValue: 0.0f);
+            AddOutput("Out", MaterialValueType.Float1);
+        }
+
+        public override string Title => "If";
+
+        [ZnProperty]
+        [System.ComponentModel.DisplayName("Equals Threshold")]
+        public float EqualsThreshold
+        {
+            get => _equalsThreshold;
+            set => SetProperty(ref _equalsThreshold, value);
+        }
+
+        public override MaterialExpr Lower(IMaterialLowering l)
+        {
+            MaterialExpr a = l.LowerInput(_a), b = l.LowerInput(_b);
+            if (a.Type != MaterialValueType.Float1 || b.Type != MaterialValueType.Float1)
+            {
+                l.Error(this, $"If: A / B はスカラ(Float1)のみ比較できます({a.Type} / {b.Type})。");
+            }
+            MaterialExpr gt = l.LowerInput(_greater), eq = l.LowerInput(_equal), lt = l.LowerInput(_less);
+            if (!MaterialTypeRules.TryCombine(gt.Type, eq.Type, out MaterialValueType t)
+                || !MaterialTypeRules.TryCombine(t, lt.Type, out t))
+            {
+                l.Error(this, $"If: 分岐の型 {gt.Type} / {eq.Type} / {lt.Type} は揃えられません。");
+            }
+            gt = MaterialTypeRules.Broadcast(gt, t);
+            eq = MaterialTypeRules.Broadcast(eq, t);
+            lt = MaterialTypeRules.Broadcast(lt, t);
+
+            // |A - B| <= threshold ? eq : (A > B ? gt : lt)
+            var diff = new CallExpr("abs", new[] { (MaterialExpr)new BinaryExpr(BinaryOp.Subtract, a, b, MaterialValueType.Float1) }, MaterialValueType.Float1);
+            var greaterOrLess = new ConditionalExpr(CompareOp.Greater, a, b, gt, lt, t);
+            return new ConditionalExpr(CompareOp.LessEqual, diff, new ConstantExpr(EqualsThreshold), eq, greaterOrLess, t) { Source = this };
         }
     }
 }

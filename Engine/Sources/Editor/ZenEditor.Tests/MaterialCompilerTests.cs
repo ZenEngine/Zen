@@ -1,4 +1,4 @@
-using System.Linq;
+﻿using System.Linq;
 using Xunit;
 using ZenEditor.Material.Compiler;
 using ZenEditor.Material.Model;
@@ -155,6 +155,108 @@ namespace ZenEditor.Tests
 
             Assert.Contains("lerp(", r.Source); // 組み込み関数として出る
             Assert.False(r.HasErrors);
+        }
+
+        [Fact]
+        public void TimeNode_EmitsContextTime_Inline()
+        {
+            var graph = new MaterialGraph();
+            var time = new TimeNode();
+            var frac = new FracNode();
+            graph.Add(time);
+            graph.Add(frac);
+            graph.Connect(time.Outputs[0], frac.Inputs[0]);
+            graph.Connect(frac.Outputs[0], graph.Output.Roughness);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.Contains("frac(ctx.time)", r.Source); // 定数/UV と同じくインライン(let を作らない)
+            Assert.False(r.HasErrors);
+        }
+
+        [Fact]
+        public void SmoothstepNode_BroadcastsScalarEdgesToResultType()
+        {
+            // Min/Max はスカラ既定、X に Float3 を接続 → 3 引数とも float3 に揃う(Slang の smoothstep は同型 3 引数)。
+            var graph = new MaterialGraph();
+            var v = new Vector3Node { X = 0.1f, Y = 0.5f, Z = 0.9f };
+            var ss = new SmoothstepNode();
+            graph.Add(v);
+            graph.Add(ss);
+            graph.Connect(v.Outputs[0], ss.Inputs[2]); // X
+            graph.Connect(ss.Outputs[0], graph.Output.BaseColor);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.False(r.HasErrors);
+            Assert.Contains("float3 n0 = float3(0.0);", r.Source);   // Min のブロードキャスト
+            Assert.Contains("float3 n1 = float3(1.0);", r.Source);   // Max のブロードキャスト
+            Assert.Contains("float3 n3 = smoothstep(n0, n1, n2);", r.Source);
+        }
+
+        [Fact]
+        public void IfNode_EmitsThresholdedEqualityThenGreaterSelect()
+        {
+            var graph = new MaterialGraph();
+            var a = new ConstantNode { Value = 0.75f };
+            var ifNode = new IfNode { EqualsThreshold = 0.001f };
+            graph.Add(a);
+            graph.Add(ifNode);
+            graph.Connect(a.Outputs[0], ifNode.Inputs[0]); // A=0.75, B=0 既定, 分岐は既定値
+            graph.Connect(ifNode.Outputs[0], graph.Output.Metallic);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.False(r.HasErrors);
+            Assert.Contains("= 0.75 - 0.0;", r.Source);
+            Assert.Contains("(0.75 > 0.0) ? 1.0 : 0.0;", r.Source);   // 大小の選択(既定: A>B=1, A<B=0)
+            Assert.Contains("<= 0.001) ? 1.0 : ", r.Source);           // 等号はしきい値比較で最外(A==B 既定 1)
+        }
+
+        [Fact]
+        public void IfNode_VectorCompareOperand_IsError()
+        {
+            var graph = new MaterialGraph();
+            var v = new Vector3Node();
+            var ifNode = new IfNode();
+            graph.Add(v);
+            graph.Add(ifNode);
+            graph.Connect(v.Outputs[0], ifNode.Inputs[0]);
+            graph.Connect(ifNode.Outputs[0], graph.Output.Metallic);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.True(r.HasErrors);
+            Assert.Contains(r.Diagnostics, d => d.Node == ifNode);
+        }
+
+        [Fact]
+        public void Validate_TimeIfSmoothstepGraph_CompilesWithSlangc_NoErrors()
+        {
+            // 新ノード 3 種を含む生成 Slang が実 ZenMaterial.slang(SurfaceContext.time)込みで slangc を通る。
+            var graph = new MaterialGraph();
+            var time = new TimeNode();
+            var sinNode = new SinNode();
+            var ss = new SmoothstepNode();
+            var v = new Vector3Node { X = 1f, Y = 0.5f, Z = 0.25f };
+            var ifNode = new IfNode();
+            graph.Add(time); graph.Add(sinNode); graph.Add(ss); graph.Add(v); graph.Add(ifNode);
+            graph.Connect(time.Outputs[0], sinNode.Inputs[0]);
+            graph.Connect(sinNode.Outputs[0], ss.Inputs[2]);
+            graph.Connect(ss.Outputs[0], ifNode.Inputs[0]);      // A = smoothstep(sin(t))
+            graph.Connect(v.Outputs[0], ifNode.Inputs[2]);       // A > B → float3
+            graph.Connect(ifNode.Outputs[0], graph.Output.BaseColor);
+
+            SlangCompileResult result = new SlangMaterialCompiler().Compile(graph);
+            Assert.False(result.HasErrors);
+            var validator = new SlangValidator();
+            if (!validator.IsAvailable)
+            {
+                return; // slangc.exe 不在はスキップ
+            }
+
+            var diagnostics = validator.Validate(result);
+            Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
         }
 
         [Fact]
@@ -434,6 +536,291 @@ namespace ZenEditor.Tests
 
             var diagnostics = validator.Validate(result);
             Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        }
+
+        [Fact]
+        public void PositionOffset_NotConnected_NoVertexStage()
+        {
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(new MaterialGraph());
+
+            Assert.False(r.UsesVertexStage);
+            Assert.Contains("usesVertexStage = false;", r.Source);
+            Assert.DoesNotContain("evalVertex", r.Source); // 未接続の生成ソースは従来と同形(WPO 痕跡なし)
+        }
+
+        [Fact]
+        public void PositionOffset_Connected_EmitsVertexStage()
+        {
+            var graph = new MaterialGraph();
+            var v = new Vector3Node { X = 0f, Y = 1f, Z = 0f };
+            graph.Add(v);
+            graph.Connect(v.Outputs[0], graph.Output.PositionOffset);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.False(r.HasErrors);
+            Assert.True(r.UsesVertexStage);
+            Assert.Contains("usesVertexStage = true;", r.Source);
+            Assert.Contains("public override VertexResult evalVertex(VertexContext ctx, GeneratedMaterialParams params)", r.Source);
+            Assert.Contains("vertex.positionOffsetOS =", r.Source);
+        }
+
+        [Fact]
+        public void PositionOffset_TextureSample_UsesLevel0InVertexScope()
+        {
+            // 頂点スコープにはスクリーン微分が無い → Texture Sample は SampleLevel(mip 0)固定版で出る。
+            // 同じテクスチャを surface 側でも使えば、そちらは従来どおり勾配版のまま。
+            var graph = new MaterialGraph();
+            var tex = new TextureSampleNode { ParameterName = "Disp" };
+            graph.Add(tex);
+            graph.Connect(tex.Outputs.Single(o => o.Name == "RGB"), graph.Output.PositionOffset);
+            graph.Connect(tex.Outputs.Single(o => o.Name == "R"), graph.Output.Roughness);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.False(r.HasErrors);
+            Assert.Contains("sampleBindless2DLevel0(params.t0, ctx.uv0)", r.Source); // 頂点スコープ
+            Assert.Contains("sampleBindless2D(ctx, params.t0)", r.Source);           // 表面スコープは勾配版
+            Assert.Single(r.Textures); // バインディングは Guid 集約で 1 個のまま
+        }
+
+        [Fact]
+        public void PositionOffset_SourceInvariantUnderParamValueChange()
+        {
+            // WPO に食わせたパラメータも値はソースへ焼かれない(permutation 不変条件は頂点スコープでも同じ)。
+            static SlangCompileResult Build(float value)
+            {
+                var graph = new MaterialGraph();
+                var p = new ScalarParameterNode { ParameterName = "Amp", Value = value };
+                graph.Add(p);
+                graph.Connect(p.Outputs[0], graph.Output.PositionOffset);
+                return new SlangMaterialCompiler().Compile(graph);
+            }
+
+            SlangCompileResult a = Build(0.1f);
+            SlangCompileResult b = Build(2.0f);
+
+            Assert.Equal(a.Source, b.Source);
+        }
+
+        [Fact]
+        public void Validate_PositionOffsetGraph_CompilesWithSlangc_NoErrors()
+        {
+            // WPO(evalVertex + VertexContext + SampleLevel)込みの生成 Slang が実 ZenMaterial.slang で通る。
+            var graph = new MaterialGraph();
+            var time = new TimeNode();
+            var sinNode = new SinNode();
+            var amp = new ScalarParameterNode { ParameterName = "Amp", Value = 0.5f };
+            var mul = new MultiplyNode();
+            graph.Add(time); graph.Add(sinNode); graph.Add(amp); graph.Add(mul);
+            graph.Connect(time.Outputs[0], sinNode.Inputs[0]);
+            graph.Connect(sinNode.Outputs[0], mul.Inputs[0]);
+            graph.Connect(amp.Outputs[0], mul.Inputs[1]);
+            graph.Connect(mul.Outputs[0], graph.Output.PositionOffset);
+
+            SlangCompileResult result = new SlangMaterialCompiler().Compile(graph);
+            Assert.False(result.HasErrors);
+            var validator = new SlangValidator();
+            if (!validator.IsAvailable)
+            {
+                return; // slangc.exe 不在はスキップ
+            }
+
+            var diagnostics = validator.Validate(result);
+            Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        }
+
+        [Fact]
+        public void StaticSwitch_LowersOnlyTakenBranch()
+        {
+            // 不採用側の式・パラメータは生成ソースにもパラメータ表にも現れない(コンパイル時分岐)。
+            // True 側 = パラメータ、False 側 = sin(time)(トポロジが違う)にして両面を検証する。
+            static SlangCompileResult Build(bool value)
+            {
+                var graph = new MaterialGraph();
+                var sw = new StaticSwitchNode { Value = value };
+                var pTrue = new ScalarParameterNode { ParameterName = "TrueParam", Value = 0.1f };
+                var time = new TimeNode();
+                var sinNode = new SinNode();
+                graph.Add(sw); graph.Add(pTrue); graph.Add(time); graph.Add(sinNode);
+                graph.Connect(pTrue.Outputs[0], sw.Inputs[0]);   // True
+                graph.Connect(time.Outputs[0], sinNode.Inputs[0]);
+                graph.Connect(sinNode.Outputs[0], sw.Inputs[1]); // False
+                graph.Connect(sw.Outputs[0], graph.Output.Roughness);
+                return new SlangMaterialCompiler().Compile(graph);
+            }
+
+            SlangCompileResult on = Build(true);
+            SlangCompileResult off = Build(false);
+
+            Assert.False(on.HasErrors);
+            Assert.Equal("TrueParam", Assert.Single(on.Parameters).Name); // 採用側だけがブロックに載る
+            Assert.DoesNotContain("sin(", on.Source);                     // 不採用側は式ごと消える
+            Assert.Empty(off.Parameters);                                 // 逆も同様(パラメータが消える)
+            Assert.Contains("sin(ctx.time)", off.Source);
+            Assert.NotEqual(on.Source, off.Source); // トポロジ差はソース差 = 切替で SourceHash が変わる(意図した permutation)
+        }
+
+        [Fact]
+        public void StaticSwitch_UnusableSideIsGreyedOut()
+        {
+            var sw = new StaticSwitchNode { Value = true };
+            Assert.True(sw.IsInputUsable(sw.Inputs[0]));   // True 側
+            Assert.False(sw.IsInputUsable(sw.Inputs[1]));  // False 側
+            sw.Value = false;
+            Assert.False(sw.IsInputUsable(sw.Inputs[0]));
+            Assert.True(sw.IsInputUsable(sw.Inputs[1]));
+        }
+
+        [Fact]
+        public void CustomNode_EmitsFreeFunctionAndCall()
+        {
+            var graph = new MaterialGraph();
+            var custom = new CustomNode
+            {
+                InputsSpec = "UV:float2, Strength",
+                OutputType = MaterialValueType.Float3,
+                Code = "return float3(UV * Strength, 0.0);",
+            };
+            var uv = new TextureCoordinateNode();
+            graph.Add(custom);
+            graph.Add(uv);
+            graph.Connect(uv.Outputs[0], custom.Inputs[0]);
+            graph.Connect(custom.Outputs[0], graph.Output.BaseColor);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.False(r.HasErrors);
+            Assert.Contains("float3 custom0(float2 UV, float Strength)", r.Source); // 自由関数(header)
+            Assert.Contains("return float3(UV * Strength, 0.0);", r.Source);        // コードはそのまま埋め込み
+            Assert.Contains("custom0(ctx.uv0, 0.0)", r.Source);                     // 呼び出し(未接続入力は既定値)
+        }
+
+        [Fact]
+        public void CustomNode_ExpressionCode_IsWrappedInReturn()
+        {
+            var graph = new MaterialGraph();
+            var custom = new CustomNode { InputsSpec = "A", Code = "A * 2.0" }; // return 無し = 式
+            graph.Add(custom);
+            graph.Connect(custom.Outputs[0], graph.Output.Metallic);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.False(r.HasErrors);
+            Assert.Contains("return (A * 2.0);", r.Source);
+        }
+
+        [Fact]
+        public void CustomNode_InputsSpec_RebuildsPinsInPlace()
+        {
+            var custom = new CustomNode();
+            NodePin first = custom.Inputs[0]; // 既定スペック "A"
+
+            custom.InputsSpec = "Base:float3, 2nd input, Base"; // リネーム+追加+不正名/重複の正規化
+
+            Assert.Equal(3, custom.Inputs.Count);
+            Assert.Same(first, custom.Inputs[0]);                       // 同 index はオブジェクト同一(接続保持)
+            Assert.Equal("Base", custom.Inputs[0].Name);
+            Assert.Equal(MaterialValueType.Float3, custom.Inputs[0].ValueType);
+            Assert.Equal("_2nd_input", custom.Inputs[1].Name);          // 識別子へ正規化
+            Assert.Equal("Base2", custom.Inputs[2].Name);               // 重複は連番で一意化
+
+            custom.InputsSpec = "Base";                                 // 縮小
+            Assert.Single(custom.Inputs);
+            Assert.Same(first, custom.Inputs[0]);
+        }
+
+        [Fact]
+        public void CustomNode_VectorIntoNarrowerInput_IsError()
+        {
+            var graph = new MaterialGraph();
+            var custom = new CustomNode { InputsSpec = "A:float", Code = "return A;" };
+            var v = new Vector3Node();
+            graph.Add(custom);
+            graph.Add(v);
+            graph.Connect(v.Outputs[0], custom.Inputs[0]); // Float3 → float 宣言は不可
+            graph.Connect(custom.Outputs[0], graph.Output.Metallic);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.True(r.HasErrors);
+            Assert.Contains(r.Diagnostics, d => d.Node == custom);
+        }
+
+        [Fact]
+        public void CustomNode_InVertexScope_EmitsSingleFunction()
+        {
+            // 同じ Custom ノードを WPO(頂点)と表面の両方から参照 → 関数は 1 個だけ、呼び出しは各スコープに出る。
+            var graph = new MaterialGraph();
+            var custom = new CustomNode
+            {
+                InputsSpec = "T",
+                OutputType = MaterialValueType.Float3,
+                Code = "return float3(0.0, sin(T), 0.0);",
+            };
+            var time = new TimeNode();
+            graph.Add(custom);
+            graph.Add(time);
+            graph.Connect(time.Outputs[0], custom.Inputs[0]);
+            graph.Connect(custom.Outputs[0], graph.Output.PositionOffset);
+            graph.Connect(custom.Outputs[0], graph.Output.Emissive);
+
+            SlangCompileResult r = new SlangMaterialCompiler().Compile(graph);
+
+            Assert.False(r.HasErrors);
+            Assert.True(r.UsesVertexStage);
+            Assert.Equal(1, r.Source.Split("float3 custom0(").Length - 1); // 定義は 1 つ
+            Assert.Equal(2, r.Source.Split("custom0(ctx.time)").Length - 1); // 頂点/表面の両スコープで呼ばれる
+        }
+
+        [Fact]
+        public void Validate_CustomAndStaticSwitchGraph_CompilesWithSlangc_NoErrors()
+        {
+            var graph = new MaterialGraph();
+            var custom = new CustomNode
+            {
+                InputsSpec = "UV:float2, Amount",
+                OutputType = MaterialValueType.Float3,
+                Code = "float2 p = frac(UV * 4.0);\nreturn float3(p, saturate(Amount));",
+            };
+            var uv = new TextureCoordinateNode();
+            var sw = new StaticSwitchNode { Value = true };
+            graph.Add(custom); graph.Add(uv); graph.Add(sw);
+            graph.Connect(uv.Outputs[0], custom.Inputs[0]);
+            graph.Connect(custom.Outputs[0], sw.Inputs[0]);
+            graph.Connect(sw.Outputs[0], graph.Output.BaseColor);
+
+            SlangCompileResult result = new SlangMaterialCompiler().Compile(graph);
+            Assert.False(result.HasErrors);
+            var validator = new SlangValidator();
+            if (!validator.IsAvailable)
+            {
+                return; // slangc.exe 不在はスキップ
+            }
+
+            var diagnostics = validator.Validate(result);
+            Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        }
+
+        [Fact]
+        public void CustomNode_SlangError_MapsBackToNode()
+        {
+            // わざと型エラーのコードを書き、slangc の診断が Custom ノードへ逆引きされることを検証する。
+            var graph = new MaterialGraph();
+            var custom = new CustomNode { InputsSpec = "A", Code = "return undefined_symbol;" };
+            graph.Add(custom);
+            graph.Connect(custom.Outputs[0], graph.Output.Metallic);
+
+            SlangCompileResult result = new SlangMaterialCompiler().Compile(graph);
+            Assert.False(result.HasErrors); // 自前チェックは通る(検証は slangc)
+            var validator = new SlangValidator();
+            if (!validator.IsAvailable)
+            {
+                return;
+            }
+
+            var diagnostics = validator.Validate(result);
+            Assert.Contains(diagnostics, d => d.Severity == DiagnosticSeverity.Error && d.Node == custom);
         }
 
         [Fact]

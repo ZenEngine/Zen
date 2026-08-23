@@ -225,7 +225,9 @@ DecalPsOut PsDecal(DecalVsOut input)
     if (d.normalSrv != kInvalidIndex)
     {
         Texture2D<float4> normalTex = (DescriptorHandle<Texture2D<float4>>)d.normalSrv;
-        const float3 tangentNormal = normalTex.Sample(gDecalLinearClamp, decalUv).xyz * 2.0 - 1.0;
+        // z は xy から再構成する(UnpackNormalMap)。cook 既定の BC5 は B チャンネルが無く、
+        // xyz*2-1 で直接展開すると z=-1(面の内側向き)に化けてデカール法線が反転する。
+        const float3 tangentNormal = UnpackNormalMap(normalTex.Sample(gDecalLinearClamp, decalUv).xy);
         const float3 decalNormal = normalize(
             tangentNormal.x * d.basisRight - tangentNormal.y * d.basisUp + tangentNormal.z * d.basisForward);
         outNormal = normalize(lerp(sceneNormal, decalNormal, alpha));

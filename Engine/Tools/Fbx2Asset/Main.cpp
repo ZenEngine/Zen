@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <chrono>
 #include <unordered_map>
 #include <unordered_set>
@@ -613,17 +614,27 @@ namespace
 		return file.good();
 	}
 
-	// ノード名 → ファイル名(不正文字を '_' へ。空なら mesh_<idx>)。
+	// ノード名 → ファイル名。出力名は **エディタ採用時の正規化(C# AssetNaming.Sanitize)の不動点**で
+	// あること — ツール出力名と採用後のファイル名が一致しないと、再インポートの突き合わせが崩れて
+	// unmatched +「name 2」増殖になる(例: テイク名 "Unreal Take" の空白)。
+	//   - OS 禁止文字/制御文字は従来どおり '_' へ置換(Sanitize は '_' を残すので不動点。**除去に変えると
+	//     旧ツールで取り込んだ既存アセット(例 "Armature|Walk" → Armature_Walk_clip)が一致しなくなる**)。
+	//   - 空白と '^' は Sanitize が除去する(旧ツールは残していた=採用時に消えていた)ので、ここでも除去する。
+	// 空になったら mesh_<idx>。
 	[[nodiscard]] std::string SanitizeName(const char* name, size_t fallbackIndex)
 	{
-		std::string result{ name != nullptr ? name : "" };
-		for (char& c : result)
+		const std::string_view source{ name != nullptr ? name : "" };
+		std::string result{};
+		result.reserve(source.size());
+		for (const char c : source)
 		{
-			if (c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>'
-				|| c == '|' || static_cast<unsigned char>(c) < 0x20)
+			if (c == '^' || c == ' ')
 			{
-				c = '_';
+				continue; // 除去(C# Sanitize と同じ)
 			}
+			const bool replaced{ c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '"'
+				|| c == '<' || c == '>' || c == '|' || static_cast<unsigned char>(c) < 0x20 };
+			result.push_back(replaced ? '_' : c);
 		}
 		if (result.empty())
 		{

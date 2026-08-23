@@ -35,6 +35,13 @@ namespace zen
 		// cook 産(マスク評価+discard+payload 出力)。ステートは opaque の VisBufferRaster PSO と
 		// 一致(R32_UINT + D32 reverse-Z Greater・Back cull)。既定 PSO は無い。
 		VisBufferMask,
+		// 半透明 forward(Translucent/Additive 用。TranslucencyPass.md §3)。VS は Standard と共用、
+		// PS は MeshMaterialForwardPixelStage<M> の cook 産(HDR color+alpha。premultiplied 契約 =
+		// rgb は opacity 乗算済み・Additive は alpha=0)。ステート: ブレンド color = One/InvSrcAlpha・
+		// alpha = Zero/One(SceneColorHdr の既存 alpha 温存)+ depth write OFF / GreaterEqual
+		// (reverse-Z read-only)+ RTV は SceneColorHdr 1 枚。Additive と PSO 差は無い = path 1 本。
+		// 既定 PSO = マゼンタ 50%(バイトコード欠落でも描画は止めない)。
+		TranslucentForward,
 		Count,
 	};
 
@@ -63,26 +70,42 @@ namespace zen
 		MaterialShaderCache(const MaterialShaderCache&) = delete;
 		MaterialShaderCache& operator=(const MaterialShaderCache&) = delete;
 
-		/** 既定マテリアル(固定 PBR)の PSO。グラフ未割当/palette/バイトコード欠落の slot はこれで描く。 */
+		/**
+		* 既定マテリアル(固定 PBR)の PSO。グラフ未割当/palette/バイトコード欠落の slot はこれで描く。
+		* mirrored = 鏡映(det<0)インスタンス用の winding 反転バリアント(Back cull の経路 =
+		* Standard / TranslucentForward のみ存在。他経路は base を返す)。
+		*/
 		[[nodiscard]] rhi::PipelineHandle DefaultPipeline(
-			MaterialVertexPath path = MaterialVertexPath::Standard) const noexcept
+			MaterialVertexPath path = MaterialVertexPath::Standard, bool mirrored = false) const noexcept
 		{
-			return _defaultPipelines[static_cast<size_t>(path)];
+			const rhi::PipelineHandle variant{ mirrored ? _defaultMirroredPipelines[static_cast<size_t>(path)]
+				: rhi::PipelineHandle{} };
+			return variant.IsValid() ? variant : _defaultPipelines[static_cast<size_t>(path)];
 		}
 
 		/**
-		* (生成ソースハッシュ, 頂点経路)に対応する PSO を返す(未作成なら psBytecode から作成してキャッシュ)。
+		* (生成ソースハッシュ, 頂点経路, 鏡映)に対応する PSO を返す(未作成なら psBytecode から作成してキャッシュ)。
 		* psBytecode が空、または PSO 生成に失敗した場合は DefaultPipeline を返す(描画は止めない)。
+		*
+		* vsBytecode は WPO マテリアルの生成 VS(cook 産)。空 = 経路の共有 VS(従来)。非空なら共有 VS の
+		* 代わりに使う(VS の有無は生成ソースの関数 = sourceHash に織り込み済みなのでキーは増えない)。
+		* **例外**: ShadowDepth は「vsBytecode 非空 + psBytecode 空」を depth-only PSO として許す
+		* (Opaque+WPO のシャドウ = マスク評価は不要だが頂点オフセットは必要)。
+		* mirrored は winding 反転バリアント(呼び出し側は Back cull の経路でのみ要求すること。
+		* **DXIL は PSO 化後に evict されるため、必要なバリアントは binding 構築時に同時作成する**)。
 		*/
 		[[nodiscard]] rhi::PipelineHandle GetOrCreate(std::string_view sourceHash, Span<const std::byte> psBytecode,
-			MaterialVertexPath path = MaterialVertexPath::Standard);
+			MaterialVertexPath path = MaterialVertexPath::Standard,
+			Span<const std::byte> vsBytecode = Span<const std::byte>{},
+			bool mirrored = false);
 
 	private:
-		/** PSO キー(ソースハッシュ × 頂点経路)。 */
+		/** PSO キー(ソースハッシュ × 頂点経路 × 鏡映 winding)。 */
 		struct PipelineKey final
 		{
 			std::string sourceHash{};
 			MaterialVertexPath vertexPath{ MaterialVertexPath::Standard };
+			bool mirrored{ false };
 
 			[[nodiscard]] bool operator==(const PipelineKey&) const = default;
 		};
@@ -91,16 +114,21 @@ namespace zen
 			[[nodiscard]] size_t operator()(const PipelineKey& key) const noexcept
 			{
 				return std::hash<std::string>{}(key.sourceHash)
-					^ (static_cast<size_t>(key.vertexPath) * 0x9E3779B97F4A7C15ull);
+					^ (static_cast<size_t>(key.vertexPath) * 0x9E3779B97F4A7C15ull)
+					^ (key.mirrored ? 0x517CC1B727220A95ull : 0ull);
 			}
 		};
 
 		[[nodiscard]] rhi::PipelineHandle CreateGBufferPipeline(
-			MaterialVertexPath path, Span<const std::byte> psBytecode, const char8_t* debugName) const;
+			MaterialVertexPath path, Span<const std::byte> psBytecode, const char8_t* debugName,
+			Span<const std::byte> vsBytecode = Span<const std::byte>{}, bool mirrored = false) const;
 
 		rhi::Device& _device;
 		ShaderLibrary& _shaders;
 		rhi::PipelineHandle _defaultPipelines[static_cast<size_t>(MaterialVertexPath::Count)]{};
+		// 鏡映(winding 反転)バリアントの既定 PSO。Back cull の経路(Standard/TranslucentForward)
+		// のみ有効、他は無効のまま(DefaultPipeline が base へフォールバック)。
+		rhi::PipelineHandle _defaultMirroredPipelines[static_cast<size_t>(MaterialVertexPath::Count)]{};
 		std::unordered_map<PipelineKey, rhi::PipelineHandle, PipelineKeyHash> _pipelines{};
 	};
 }

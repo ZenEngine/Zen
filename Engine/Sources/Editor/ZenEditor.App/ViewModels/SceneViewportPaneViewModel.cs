@@ -66,7 +66,18 @@ namespace ZenEditor.App.ViewModels
         {
             _viewport = viewport;
             _pane = pane;
-            SelectedViewModeIndex = 0;
+            // ペイン側の既定値(4 分割時=軸ビュー+ワイヤーフレーム)から表示を初期化する。
+            // ここで 0 を入れると setter がペインの既定を上書きしてしまう。
+            int modeIndex = 0;
+            for (int i = 0; i < Modes.Count; i++)
+            {
+                if (Modes[i].ViewMode == pane.ViewModeValue)
+                {
+                    modeIndex = i;
+                    break;
+                }
+            }
+            SelectedViewModeIndex = modeIndex;
             IsGridVisible = pane.ShowGrid;
             IsEditorIconsVisible = pane.ShowEditorIcons;
             SelectedAxisViewIndex = pane.AxisView;

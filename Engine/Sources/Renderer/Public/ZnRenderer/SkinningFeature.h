@@ -33,8 +33,11 @@ namespace zen
 		uint32_t paletteOffset{ 0 };      // _palettes 内の先頭 joint index
 		uint32_t jointCount{ 0 };         // 現 LOD の skin joint 数
 		uint32_t paletteCapacity{ 0 };    // palette 区画の確保数(全 LOD の最大 joint 数)
-		float quantBias[3]{};             // dst ヘッダと同値(再量子化定数。生成時 1 回固定・全 LOD 共通)
-		float quantStep{ 0.0f };
+		// dst 量子化窓(各スロットのヘッダと同値)。Acquire で両スロット=cook の quantBounds。
+		// SetFrameBounds が毎フレーム cur スロットだけ張り替える(prev は自分のヘッダを保持した
+		// ままなので velocity のデコードは壊れない)。
+		float quantBias[2][3]{};
+		float quantStep[2]{ 0.0f, 0.0f };
 		uint8_t curIndex{ 0 };            // ping-pong(BeginFrame で flip)
 		bool firstFrame{ true };          // prev 未確定 = prev として cur を提出する(LOD 切替でも立て直す)
 		bool paletteValid{ false };       // SetPalette 済み(未設定はバインドポーズ=identity で埋め済み)
@@ -74,6 +77,17 @@ namespace zen
 		void SetPalette(SkinningHandle handle, Span<const SkinningPaletteRecord> palette);
 
 		/**
+		* 今フレームのポーズ境界(ローカル球)から cur バッファの dst 量子化窓を張り直す
+		* (BeginFrame 後・AddPasses 前 = binder の UpdateSkinnedFrames が毎フレーム呼ぶ)。
+		* cook の quantBounds は自 FBX のクリップしか sweep できない — 別 FBX のクリップや root 移動で
+		* ポーズが cook AABB の外へ出ると clamp(メッシュが境界面へ張り付く)になるため、窓を追従させる。
+		* 窓が前フレームと同一ならヘッダ再アップロードはしない。ヘッダは GpuUploadManager 経由なので、
+		* **今フレームの描画 submit より前に Flush される位置**から呼ぶこと(遅れると CS の書き込み(新窓)と
+		* ヘッダ(旧窓)が 1 フレーム食い違い、メッシュが 2 フレーム前との境界差ぶんずれる)。
+		*/
+		void SetFrameBounds(SkinningHandle handle, const Vector3f& centerLocal, float radiusLocal);
+
+		/**
 		* 離散 LOD の切替(SkinnedMeshLod.md)。skin joint 集合と dispatch 頂点数が変わる。
 		* 切替フレームは prev が別 LOD の頂点なので firstFrame に戻す(velocity ゼロ=1 フレームだけ)。
 		* palette は呼び出し側(binder)が同フレーム内に新 LOD の組で SetPalette し直す契約。
@@ -99,11 +113,22 @@ namespace zen
 	private:
 		void ReleaseBuffers(SkinnedInstance& instance);
 
+		/** overflow readback リング 1 スロットの管理(提出フレームを記録し、N フレーム後に読む)。 */
+		struct OverflowSlot final
+		{
+			uint64_t frameIndex{ 0 };
+			bool armed{ false };
+		};
+
 		rhi::Device& _device;
 		GpuUploadManager& _uploads;
 		rhi::PipelineHandle _pipeline{};
 		TGpuSceneArray<SkinningPaletteRecord> _palettes;
-		rhi::BufferHandle _overflowCounter{}; // uint 1 個(量子化範囲超過の頂点数。診断用)
+		rhi::BufferHandle _overflowCounter{};  // uint 1 個(量子化範囲超過の頂点数。毎フレーム読み戻してクリア)
+		rhi::BufferHandle _overflowReadback{}; // 4B × MaxFramesInFlight リング(BeginFrame の poll が読む)
+		rhi::BufferHandle _overflowZero{};     // counter クリア用のゼロ定数(コピー元)
+		OverflowSlot _overflowSlots[rhi::MaxFramesInFlight]{};
+		uint32_t _lastOverflowCount{ 0 };      // エッジトリガ警告用(継続中はスパムしない)
 		dod::slot_map<SkinnedInstance> _instances{};
 		uint32_t _paletteHighWater{ 0 }; // 単純 bump(解放は再利用しない。キャラ数規模では十分 @TODO 圧縮)
 		uint64_t _lastBeginFrame{ ~0ull };

@@ -1,5 +1,5 @@
 // トーンマップ + sRGB OETF のフルスクリーンパス。HDR シーンカラー(RGBA16F)を LDR(B8G8R8A8)へ変換する。
-// 演算子は r.Tonemap で選択: 1=GT(Uchimura 2017)、2=ACES 2.0(既定。AcesTonemap.slang)。
+// 演算子は r.Tonemap で選択: 1=GT(Uchimura 2017)、2=ACES 2.0(既定。AcesTonemap.slang = フル出力変換)。
 // 将来は ACES 変換を 3D LUT へベイクして LUT サンプルに置き換える(同モジュールの関数を焼くだけ)。
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gTonemapConstantsCB)を充填し SetPassConstants で供給する。
@@ -9,12 +9,27 @@ struct TonemapPassConstants
     float exposure;            // マニュアル露出(自動露出が無効なときに使う)
     uint exposureBufferIndex;  // 自動露出状態バッファ(AutoExposure.slang)の SRV。0xFFFFFFFF = マニュアル
     uint tonemapOperator;      // 1=GT(Uchimura) 2=ACES 2.0(r.Tonemap の値そのまま)
+    uint acesParamsIndex;      // ACES 2.0 パラメータ raw バッファ(Aces2OutputTransform が生成)の SRV
+    uint pad0;
+    uint pad1;
+    uint pad2;
 };
 ConstantBuffer<TonemapPassConstants> gTonemapConstants : register(b2);
 
 import ZnShaders.Core.Color;
 import ZnShaders.Core.FullscreenTriangle;
 import ZnShaders.PostProcess.AcesTonemap;
+import ZnShaders.PostProcess.ExposureState; // ResolveExposure(自動露出状態バッファの共有読み)
+
+// ACES 2.0 の色相表: raw バッファ([Aces2Params][Aces2HueEntry × 363])上の実行時実装。
+struct Aces2RawHueTable : IAces2HueTable
+{
+    ByteAddressBuffer buffer;
+    Aces2HueEntry Load(uint index)
+    {
+        return buffer.Load<Aces2HueEntry>(kAces2ParamsBytes + index * kAces2HueEntryBytes);
+    }
+};
 
 [shader("vertex")]
 FullscreenVsOut VsTonemap(uint id : SV_VertexID)
@@ -59,24 +74,24 @@ float4 PsTonemap(FullscreenVsOut input) : SV_Target0
     Texture2D<float4> sceneColor = sceneHandle;
     const int2 pixel = int2(input.position.xy); // 出力と同寸 → 1:1 Load
 
-    // 露出: 自動露出バッファ(GPU 常駐。AutoExposure.slang の縮約 CS が書く)があればそれを、無ければマニュアル値。
-    // マーカー(AutoExposure.slang の kAutoExposureMagic と一致)未設定 = 未初期化はマニュアルへフォールバック。
-    float exposure = gTonemapConstants.exposure;
-    if (gTonemapConstants.exposureBufferIndex != 0xFFFFFFFF)
-    {
-        DescriptorHandle<ByteAddressBuffer> exposureHandle =
-            (DescriptorHandle<ByteAddressBuffer>)gTonemapConstants.exposureBufferIndex;
-        ByteAddressBuffer exposureState = exposureHandle;
-        if (exposureState.Load(8) == 0xA1B2C3D4)
-        {
-            exposure = asfloat(exposureState.Load(0));
-        }
-    }
+    // 露出: 自動露出バッファ(GPU 常駐。AutoExposure.slang の縮約 CS が書く)があればそれを、無ければマニュアル値
+    //(ExposureState.slang の共有規則。DebugView の露出付き表示も同じ)。
+    const float exposure = ResolveExposure(gTonemapConstants.exposureBufferIndex, gTonemapConstants.exposure);
 
     const float3 hdr = sceneColor.Load(int3(pixel, 0)).rgb * exposure;
-    const float3 display = gTonemapConstants.tonemapOperator == 2
-        ? TonemapAces2(hdr)            // ACES 2.0(表示リニア [0,1]。saturate 済み)
-        : saturate(TonemapGT(hdr));    // GT(Uchimura)フォールバック
+    float3 display;
+    if (gTonemapConstants.tonemapOperator == 2)
+    {
+        // ACES 2.0 出力変換(AcesTonemap.slang)。表示リニア。ガマット圧縮後の僅かな残差を saturate。
+        DescriptorHandle<ByteAddressBuffer> acesHandle = (DescriptorHandle<ByteAddressBuffer>)gTonemapConstants.acesParamsIndex;
+        Aces2RawHueTable table;
+        table.buffer = acesHandle;
+        display = saturate(TonemapAces2(hdr, table.buffer.Load<Aces2Params>(0), table));
+    }
+    else
+    {
+        display = saturate(TonemapGT(hdr)); // GT(Uchimura)フォールバック
+    }
     // α に知覚空間の luma を書く(後段 FXAA の入力。FXAA 無効時は無害=コンポジットは α を使わない)。
     const float3 srgb = LinearToSrgb(display);
     return float4(srgb, LumaRec601(srgb));

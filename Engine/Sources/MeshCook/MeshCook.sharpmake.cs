@@ -34,6 +34,9 @@ namespace Zen
 
             // meshlet 生成と LOD 簡約(BuildMeshlets.cpp)。プレビルド静的 lib(win64 のみ)。
             conf.AddPrivateDependency<MeshoptimizerProject>(target);
+
+            // MikkTSpace 接線生成(RenderMesh.cpp BuildRenderMesh)。プレビルド静的 lib(win64 のみ)。
+            conf.AddPrivateDependency<MikkTSpaceProject>(target);
         }
     }
 }

@@ -1,6 +1,7 @@
 #include <ZnRenderer/MaterialShaderCache.h>
 #include "../GBuffer/GBufferPass.h" // G-Buffer MRT フォーマットの単一定義(ターゲットとの不一致防止)
 #include "../VisBuffer/VisBufferPass.h" // kVisBufferFormat(マスクラスタのターゲット契約を opaque と共有)
+#include "../Translucency/TranslucentPass.h" // kSceneColorHdrFormat(半透明 forward のターゲット契約を共有)
 #include <ZnCore/Containers/StringView.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRhi/Rhi.h>
@@ -25,6 +26,7 @@ namespace zen
 				return VertexEntry{ "Passes.VisBufferResolve", "VsVisBufferResolve" };
 			case MaterialVertexPath::ShadowDepth:    // VS は Standard と共用(b1=ライト viewProj 差し替え規約)
 			case MaterialVertexPath::ShadowDistance: // 同上(面ごとの 90° 透視 viewProj)
+			case MaterialVertexPath::TranslucentForward: // VS は Standard と共用(頂点変換は不透明と同一)
 			case MaterialVertexPath::Standard:
 			default:
 				return VertexEntry{ "Passes.MeshGBuffer", "VsMeshGBufferMaterial" };
@@ -44,6 +46,22 @@ namespace zen
 			MaterialVertexPath::VisBufferResolve,
 			shaders.GetBytecode("Passes.VisBufferResolve", "PsVisBufferResolveDefault"),
 			u8"VisBufferResolveDefaultPipeline");
+		// 半透明 forward の既定 = マゼンタ 50%(premultiplied)。cook 産 forward PS の欠落/生成失敗でも
+		// 「見えるが明らかに壊れている」で描画は止めない(既定不透明 PBR へ落とすと不透明化して紛れるため専用)。
+		_defaultPipelines[static_cast<size_t>(MaterialVertexPath::TranslucentForward)] = CreateGBufferPipeline(
+			MaterialVertexPath::TranslucentForward,
+			shaders.GetBytecode("Passes.MeshGBuffer", "PsMeshForwardDefault"),
+			u8"MeshForwardDefaultPipeline");
+		// 鏡映(det<0)インスタンス用の winding 反転バリアント(Back cull の経路のみ)。
+		// レガシー raster は per-instance で index を入れ替えられないため PSO 側で反転する。
+		_defaultMirroredPipelines[static_cast<size_t>(MaterialVertexPath::Standard)] = CreateGBufferPipeline(
+			MaterialVertexPath::Standard,
+			shaders.GetBytecode("Passes.MeshGBuffer", "PsMeshGBufferDefault"),
+			u8"MeshGBufferDefaultMirroredPipeline", Span<const std::byte>{}, /*mirrored*/ true);
+		_defaultMirroredPipelines[static_cast<size_t>(MaterialVertexPath::TranslucentForward)] = CreateGBufferPipeline(
+			MaterialVertexPath::TranslucentForward,
+			shaders.GetBytecode("Passes.MeshGBuffer", "PsMeshForwardDefault"),
+			u8"MeshForwardDefaultMirroredPipeline", Span<const std::byte>{}, /*mirrored*/ true);
 	}
 
 	MaterialShaderCache::~MaterialShaderCache()
@@ -56,21 +74,38 @@ namespace zen
 		{
 			if (pipeline.IsValid()) { _device.DestroyPipeline(pipeline); }
 		}
+		for (rhi::PipelineHandle& pipeline : _defaultMirroredPipelines)
+		{
+			if (pipeline.IsValid()) { _device.DestroyPipeline(pipeline); }
+		}
 	}
 
-	rhi::PipelineHandle MaterialShaderCache::GetOrCreate(
-		std::string_view sourceHash, Span<const std::byte> psBytecode, MaterialVertexPath path)
+	rhi::PipelineHandle MaterialShaderCache::GetOrCreate(std::string_view sourceHash,
+		Span<const std::byte> psBytecode, MaterialVertexPath path, Span<const std::byte> vsBytecode,
+		bool mirrored)
 	{
-		if (sourceHash.empty() || psBytecode.empty())
+		if (sourceHash.empty())
 		{
-			return DefaultPipeline(path);
+			return DefaultPipeline(path, mirrored);
 		}
 
-		PipelineKey key{ std::string{ sourceHash }, path };
+		// **キャッシュ照合はバイトコード検査より先**に行う: ResMaterial の DXIL は PSO 化後に
+		// EvictCpuBulk で解放され得る(residency)。既存 PSO のヒットにバイト列は不要なので、
+		// evict 済み(= Span が空)でも同一 sourceHash の再解決はここで正しくヒットする。
+		PipelineKey key{ std::string{ sourceHash }, path, mirrored };
 		const auto it{ _pipelines.find(key) };
 		if (it != _pipelines.end())
 		{
 			return it->second;
+		}
+
+		// PS 空は原則フォールバック。例外 = ShadowDepth の「生成 VS のみ」(Opaque+WPO の depth-only
+		// シャドウ。PS 無しでも頂点オフセットは VS が適用する)。evict 済みでキャッシュも無い
+		// (稀: 消費側が EnsureCpuBulk で復旧するまでの窓)もここに落ちて既定で描画継続する。
+		const bool depthOnlyWithVertex{ path == MaterialVertexPath::ShadowDepth && !vsBytecode.empty() };
+		if (psBytecode.empty() && !depthOnlyWithVertex)
+		{
+			return DefaultPipeline(path, mirrored);
 		}
 
 		// PSO は同一ソース(=同一グラフ構造)のマテリアル間で共有されるため、デバッグ名は特定の
@@ -80,17 +115,19 @@ namespace zen
 		debugName.Append(TStringView<char8_t>{ reinterpret_cast<const char8_t*>(sourceHash.data()),
 			sourceHash.size() < 16 ? sourceHash.size() : 16 });
 
-		const rhi::PipelineHandle pipeline{ CreateGBufferPipeline(path, psBytecode, debugName.c_str()) };
+		const rhi::PipelineHandle pipeline{
+			CreateGBufferPipeline(path, psBytecode, debugName.c_str(), vsBytecode, mirrored) };
 		if (!pipeline.IsValid())
 		{
-			return DefaultPipeline(path); // 生成失敗はフォールバックで描画継続(エディタを止めない)
+			return DefaultPipeline(path, mirrored); // 生成失敗はフォールバックで描画継続(エディタを止めない)
 		}
 		_pipelines.emplace(std::move(key), pipeline);
 		return pipeline;
 	}
 
-	rhi::PipelineHandle MaterialShaderCache::CreateGBufferPipeline(
-		MaterialVertexPath path, Span<const std::byte> psBytecode, const char8_t* debugName) const
+	rhi::PipelineHandle MaterialShaderCache::CreateGBufferPipeline(MaterialVertexPath path,
+		Span<const std::byte> psBytecode, const char8_t* debugName, Span<const std::byte> vsBytecode,
+		bool mirrored) const
 	{
 		if (path == MaterialVertexPath::VisBufferMask)
 		{
@@ -113,9 +150,10 @@ namespace zen
 
 		// G-Buffer パス固定のステート(MRT 3 枚 + reverse-Z 深度)。パス/ステートの次元を足すときは
 		// キーと一緒にここをパラメータ化する。
+		// WPO マテリアルは cook 産の生成 VS(頂点オフセット適用)で共有 VS を差し替える。
 		const VertexEntry vertex{ VertexEntryOf(path) };
 		rhi::GraphicsPipelineDesc desc{};
-		desc.vertexShader = _shaders.GetBytecode(vertex.package, vertex.entry);
+		desc.vertexShader = !vsBytecode.empty() ? vsBytecode : _shaders.GetBytecode(vertex.package, vertex.entry);
 		desc.pixelShader = psBytecode;
 		desc.topology = rhi::PrimitiveTopology::TriangleList;
 		if (path == MaterialVertexPath::ShadowDepth)
@@ -149,6 +187,31 @@ namespace zen
 			desc.debugName = debugName;
 			return _device.CreateGraphicsPipeline(desc);
 		}
+		if (path == MaterialVertexPath::TranslucentForward)
+		{
+			// 半透明 forward: SceneColorHdr 1 枚 + read-only 深度(TranslucencyPass.md §3)。
+			// ブレンドは premultiplied 一本(Additive は PS の alpha=0 で表現 = ステート差なし)。
+			// alpha は Zero/One で SceneColorHdr の既存 alpha を温存(スカイ/雲の合成値を壊さない)。
+			desc.raster.cullMode = rhi::CullMode::Back;
+			// 鏡映(det<0)インスタンスは三角形の巻き順が反転する = front face を逆にして裏面カリングを
+			// 成立させる(mirrored バリアント。VisBuffer 経路の i1↔i2 入替と同じ意図の raster 側対応)。
+			desc.raster.frontCounterClockwise = !mirrored;
+			desc.depthStencil.depthTestEnable = true;
+			desc.depthStencil.depthWriteEnable = false;
+			desc.depthStencil.depthCompareOp = rhi::CompareOp::GreaterEqual; // reverse-Z(自身は書かない)
+			desc.blend[0].blendEnable = true;
+			desc.blend[0].srcColor = rhi::BlendFactor::One;           // PS 出力は opacity 乗算済み
+			desc.blend[0].dstColor = rhi::BlendFactor::InvSrcAlpha;
+			desc.blend[0].colorOp = rhi::BlendOp::Add;
+			desc.blend[0].srcAlpha = rhi::BlendFactor::Zero;
+			desc.blend[0].dstAlpha = rhi::BlendFactor::One;
+			desc.blend[0].alphaOp = rhi::BlendOp::Add;
+			desc.numColorTargets = 1;
+			desc.colorFormats[0] = kSceneColorHdrFormat;
+			desc.depthFormat = kGBufferDepthFormat;
+			desc.debugName = debugName;
+			return _device.CreateGraphicsPipeline(desc);
+		}
 		if (path == MaterialVertexPath::VisBufferResolve)
 		{
 			// フルスクリーンのマテリアルリゾルブ: 可視性は VisBuffer ラスタで確定済み(深度不使用)。
@@ -159,6 +222,7 @@ namespace zen
 		else
 		{
 			desc.raster.cullMode = rhi::CullMode::Back;
+			desc.raster.frontCounterClockwise = !mirrored; // 鏡映は巻き順反転(TranslucentForward と同じ意図)
 			desc.depthStencil.depthTestEnable = true;
 			desc.depthStencil.depthWriteEnable = true;
 			desc.depthStencil.depthCompareOp = rhi::CompareOp::Greater; // reverse-Z

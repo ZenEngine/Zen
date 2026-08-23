@@ -19,7 +19,7 @@ import ZnShaders.Core.Normal;
 // (別頂点経路の VS が b0 衝突なしで同一署名を生成できるように)。
 __exported import ZnShaders.Shading.MaterialInterpolants;
 
-// b0: ルート32bit定数。C++ MeshFeature.cpp の push 定数(生成ミラー gMeshPushConstantsCB)と一致(80B = 20 dword)。
+// b0: ルート32bit定数。C++ MeshFeature.cpp の push 定数(生成ミラー gMeshPushConstantsCB)と一致(96B = 24 dword)。
 cbuffer MeshPushConstants : register(b0)
 {
     float4x4 gModel;
@@ -27,26 +27,61 @@ cbuffer MeshPushConstants : register(b0)
     uint gVertexOffsetBytes;
     uint gMaterialBufferIndex; // 共有マテリアルパラメータバッファ(raw SRV)
     uint gMaterialParamOffset; // この draw のパラメータブロック先頭(bytes)
+    // 経過時間 秒(SurfaceContext.time)。per-view でなく push に載せる理由: 同じ packet を使う
+    // シャドウパスの b1 が GPU フィット時にフィットバッファ直指し(viewProj 以外は読めない)のため。
+    float gTimeSeconds;
+    float3 _pad0;              // 16B 整列(生成ミラーは Matrix44f 整列で sizeof が 16 の倍数に丸まる)
 };
 
-// 頂点ステージ共通処理(bindless 頂点 pull: 32B = pos3 + normal3 + uv2)。
-public MeshVsOut MeshMaterialVertexStage(uint vertexId)
+// 頂点ステージ共通処理(bindless 頂点 pull: 16B パック = pos + tangent frame + normal + uv)。
+// M.usesVertexStage のマテリアル(WPO = Position Offset 接続)は evalVertex のオブジェクト空間
+// オフセットを頂点位置へ足してから変換する(パラメータはピクセルと同じブロックを b0 経由で読む)。
+// 法線は再計算しない(オフセット面の傾き変化は法線に出ない = 既知の近似)。
+// usesVertexStage=false ではブロック読みごと消える(コンパイル時定数分岐)= 既存 VS とコード同一。
+public MeshVsOut MeshMaterialVertexStage<M : IMaterial>(uint vertexId)
 {
     DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)gVertexBufferIndex;
     ByteAddressBuffer vertices = handle;
     const uint base = gVertexOffsetBytes + vertexId * kMeshVertexStrideBytes;
     const MeshVertex v = LoadMeshVertex(vertices, base);
-    const float3 localPosition = v.position;
+    float3 localPosition = v.position;
     const float3 localNormal = v.normal;
     const float2 uv = v.uv;
+
+    if (M.usesVertexStage)
+    {
+        DescriptorHandle<ByteAddressBuffer> paramsHandle = (DescriptorHandle<ByteAddressBuffer>)gMaterialBufferIndex;
+        ByteAddressBuffer paramsBuffer = paramsHandle;
+        M.ParameterType params = paramsBuffer.Load<M.ParameterType>(gMaterialParamOffset);
+
+        VertexContext vctx;
+        vctx.positionOS = localPosition;
+        vctx.normalOS = localNormal;
+        vctx.uv0 = uv;
+        vctx.time = gTimeSeconds;
+
+        M material;
+        localPosition += material.evalVertex(vctx, params).positionOffsetOS;
+    }
 
     const float4 worldPosition = mul(gModel, float4(localPosition, 1.0));
 
     MeshVsOut output;
     output.position = mul(gViewParams.viewProj, worldPosition);
-    output.normalWS = mul((float3x3)gModel, localNormal);
+    // 法線は反変 = 余因子行列(det·M^-T)で変換する(位置と同じ 3x3 だと非一様スケールで歪む。
+    // normalize は PS 側の補間後)。transpose の行 = gModel の列なので、列のクロス積 3 本で
+    // 逆行列なしに作れる(せん断を含む合成変換でも正しい)。
+    const float3x3 modelColumns = transpose((float3x3)gModel); // 行 i = gModel の列 i
+    output.normalWS = cross(modelColumns[1], modelColumns[2]) * localNormal.x
+        + cross(modelColumns[2], modelColumns[0]) * localNormal.y
+        + cross(modelColumns[0], modelColumns[1]) * localNormal.z;
     output.uv0 = uv;
     output.positionWS = worldPosition.xyz;
+    // 接線は共変 = 位置と同じ 3x3。w(handedness)は鏡映(det<0)で bitangent 復元
+    // (w·cross(N,T))の向きが反転するため det 符号を掛ける。w == 0(接線なし)は 0 のまま伝わる。
+    const float determinantSign =
+        (dot(cross(modelColumns[0], modelColumns[1]), modelColumns[2]) < 0.0) ? -1.0 : 1.0;
+    output.tangentWS = float4(mul((float3x3)gModel, v.tangent.xyz), v.tangent.w * determinantSign);
     return output;
 }
 
@@ -71,6 +106,8 @@ public GBufferOut MeshMaterialPixelStage<M : IMaterial>(MeshVsOut input)
     ctx.uv0Ddy = ddy(input.uv0);
     ctx.positionDdxWS = ddx(input.positionWS);
     ctx.positionDdyWS = ddy(input.positionWS);
+    ctx.time = gTimeSeconds;
+    ctx.tangentWS = input.tangentWS;
 
     M material;
     // アルファテストはテンプレート側で discard する(生成マテリアルの evalSurface には焼かれていない)。
@@ -109,6 +146,8 @@ public void MeshMaterialShadowPixelStage<M : IMaterial>(MeshVsOut input)
     ctx.uv0Ddy = ddy(input.uv0);
     ctx.positionDdxWS = ddx(input.positionWS);
     ctx.positionDdyWS = ddy(input.positionWS);
+    ctx.time = gTimeSeconds;
+    ctx.tangentWS = input.tangentWS;
 
     M material;
     if (M.usesAlphaTest && !material.alphaTestPasses(ctx, params))
@@ -145,6 +184,8 @@ public float MeshMaterialShadowDistancePixelStage<M : IMaterial>(MeshVsOut input
     ctx.uv0Ddy = ddy(input.uv0);
     ctx.positionDdxWS = ddx(input.positionWS);
     ctx.positionDdyWS = ddy(input.positionWS);
+    ctx.time = gTimeSeconds;
+    ctx.tangentWS = input.tangentWS;
 
     M material;
     if (M.usesAlphaTest && !material.alphaTestPasses(ctx, params))
@@ -153,4 +194,36 @@ public float MeshMaterialShadowDistancePixelStage<M : IMaterial>(MeshVsOut input
     }
 
     return length(input.positionWS - gMaterialShadowDistance.lightPosition) * gMaterialShadowDistance.invRange;
+}
+
+// 半透明 forward 用ピクセルステージ(Translucent/Additive)。TAA 前の HDR シーンカラーへ
+// premultiplied で合成される(PSO 側ブレンド = color One/InvSrcAlpha・alpha Zero/One 固定)。
+// Phase A は unlit: baseColor + emissive と alpha(=opacity)だけを消費する(roughness/metallic/
+// normal は lit 化 = forward+ の共有純関数切り出しまで未使用)。additive は「alpha を 0 で出す」
+// だけの差で、ブレンドステートは共通 = PSO は 1 本(TranslucencyPass.md §3)。
+// アルファテストは行わない(Opacity Mask は Masked 専用。半透明の抜きは opacity 0 で表現する)。
+public float4 MeshMaterialForwardPixelStage<M : IMaterial>(MeshVsOut input, bool additive)
+{
+    DescriptorHandle<ByteAddressBuffer> paramsHandle = (DescriptorHandle<ByteAddressBuffer>)gMaterialBufferIndex;
+    ByteAddressBuffer paramsBuffer = paramsHandle;
+    M.ParameterType params = paramsBuffer.Load<M.ParameterType>(gMaterialParamOffset);
+
+    SurfaceContext ctx;
+    ctx.positionWS = input.positionWS;
+    ctx.normalWS = normalize(input.normalWS);
+    ctx.uv0 = input.uv0;
+    ctx.viewDirWS = normalize(gViewParams.cameraWorldPos - input.positionWS);
+    ctx.uv0Ddx = ddx(input.uv0);
+    ctx.uv0Ddy = ddy(input.uv0);
+    ctx.positionDdxWS = ddx(input.positionWS);
+    ctx.positionDdyWS = ddy(input.positionWS);
+    ctx.time = gTimeSeconds;
+    ctx.tangentWS = input.tangentWS;
+
+    M material;
+    const MaterialSurface surface = material.evalSurface(ctx, params);
+
+    const float opacity = saturate(surface.alpha);
+    const float3 color = (surface.baseColor + surface.emissive) * opacity; // premultiplied 契約
+    return float4(color, additive ? 0.0 : opacity);
 }

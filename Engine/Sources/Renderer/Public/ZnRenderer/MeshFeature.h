@@ -23,20 +23,27 @@ namespace zen
 	{
 		rhi::PipelineHandle pipeline{};
 		/**
+		* 鏡映(transform の det<0)インスタンス用の G-Buffer PSO(winding 反転バリアント)。
+		* レガシー raster は per-instance で index を入れ替えられないため PSO 側で front face を
+		* 反転する(VisBuffer 経路の i1↔i2 入替と同じ意図)。無効 = pipeline で描く(反転なし)。
+		*/
+		rhi::PipelineHandle mirroredPipeline{};
+		/**
 		* VisBuffer マテリアルリゾルブの PSO(MaterialVertexPath::VisBufferResolve)。
 		* 既定マテリアル=共有の既定リゾルブ / 生成マテリアル=cook 済み resolve PS。
 		* 無効 = このマテリアルは VisBuffer 経路に乗れない(旧 cook 等 → レガシー描画)。
 		*/
 		rhi::PipelineHandle resolvePipeline{};
 		/**
-		* シャドウ depth の PSO(MaterialVertexPath::ShadowDepth)。**Masked マテリアルのみ有効**で、
+		* シャドウ depth の PSO(MaterialVertexPath::ShadowDepth)。**Masked または WPO のみ有効**で、
 		* ShadowDepth リストの packet にこれを載せる(パス側の共通 depth PSO を per-draw で上書き)。
+		* Masked = マスク discard 入り PS、WPO = 生成 VS(Opaque+WPO は PS 無しの depth-only)。
 		* 無効 = 不透明扱い(従来どおり「洗い済み」packet でパス側 set-once の共通 PSO)。
 		*/
 		rhi::PipelineHandle shadowPipeline{};
 		/**
-		* ポイントライト距離マップの PSO(MaterialVertexPath::ShadowDistance)。Masked のみ有効。
-		* 無効かつ masked=true の距離 packet は共通 PSO で不透明縮退(ExecuteShadowPackets の復帰規約)。
+		* ポイントライト距離マップの PSO(MaterialVertexPath::ShadowDistance)。Masked / WPO のみ有効。
+		* 無効な距離 packet は共通 PSO で不透明縮退(ExecuteShadowPackets の復帰規約)。
 		*/
 		rhi::PipelineHandle shadowDistancePipeline{};
 		/**
@@ -51,6 +58,30 @@ namespace zen
 		* (PSO 生成失敗時も Masked はメッシュレット経路に乗せない=マスク無視の穴あき欠落を防ぐ)。
 		*/
 		bool masked{ false };
+		/**
+		* WPO(頂点ステージ = 生成 VS)を持つマテリアルか(product の vertexShaderChunk の有無)。
+		* true のとき pipeline / shadowPipeline / shadowDistancePipeline は生成 VS 入りで作られており、
+		* ShadowDepth/ShadowDistance リストへ per-draw PSO を載せる(Opaque でも共通 PSO では
+		* オフセットが乗らないため)。VisBuffer 経路はリゾルブが頂点位置を offset 無しで復元してしまう
+		* ため、MeshletPathSupported がレガシー経路へ落とす。
+		*/
+		bool usesVertexStage{ false };
+		/**
+		* 半透明(Translucent/Additive)マテリアルか(product の blendMode)。true のサブメッシュは
+		* GBuffer/ShadowDepth へ提出せず、Translucent リストへ forwardPipeline で提出する
+		* (TranslucencyPass.md §5)。Additive との区別は持たない: premultiplied 統一で PSO 差が無く
+		* (PS 出力の alpha 差のみ)、Renderer はモードを知る必要がない。
+		* 半透明マテリアルは pipeline(G-Buffer PSO)が**無効のまま** = MeshletPathSupported が
+		* false へ倒れ、混在インスタンスは v0 では全体 legacy 提出になる(設計どおり)。
+		*/
+		bool translucent{ false };
+		/**
+		* 半透明 forward の PSO(MaterialVertexPath::TranslucentForward。premultiplied +
+		* depth read-only GreaterEqual)。translucent のときのみ有効。
+		*/
+		rhi::PipelineHandle forwardPipeline{};
+		/** 鏡映インスタンス用の半透明 forward PSO(winding 反転。mirroredPipeline と同じ規約)。 */
+		rhi::PipelineHandle forwardMirroredPipeline{};
 		uint32_t paramOffset{ 0 };
 		/**
 		* レイトレースのヒットシェーディング用アルベドテクスチャ(bindless SRV。無効=定数色)。

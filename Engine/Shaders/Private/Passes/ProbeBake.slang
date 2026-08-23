@@ -89,9 +89,10 @@ uint LoadIndex(ByteAddressBuffer indices, uint offsetBytes, uint indexIs16bit, u
     return indices.Load(offsetBytes + i * 4);
 }
 
-// ヒット点の放射輝度(1 バウンス近似)。objectToWorld は法線変換用(等方スケール前提の回転部)。
+// ヒット点の放射輝度(1 バウンス近似)。worldToObject は法線変換用(row-vector 積 = 逆転置。
+// 非一様スケールでも正しい)。
 float3 ShadeHit(RaytracingAccelerationStructure tlas, uint entryIndex, uint primitiveIndex,
-    float2 barycentrics, float3 rayOrigin, float3 rayDir, float hitT, float3x3 objectToWorld)
+    float2 barycentrics, float3 rayOrigin, float3 rayDir, float hitT, float3x3 worldToObject)
 {
     // シェーディングテーブル(32B/エントリ。C++ RayTracingScene::ShadeEntry と一致)。
     DescriptorHandle<ByteAddressBuffer> tableHandle = (DescriptorHandle<ByteAddressBuffer>)gProbeBake.shadeTableIndex;
@@ -123,9 +124,10 @@ float3 ShadeHit(RaytracingAccelerationStructure tlas, uint entryIndex, uint prim
     const float bv = barycentrics.y;
     const float2 uv = uv0 * (1.0 - bu - bv) + uv1 * bu + uv2 * bv;
 
-    // 幾何法線(オブジェクト空間)→ ワールドへ(等方スケール前提の回転変換)。
+    // 幾何法線(オブジェクト空間)→ ワールドへ。法線は反変なので WorldToObject の row-vector 積
+    // (= 逆転置)で変換する(非一様スケールでも歪まない)。
     const float3 normalOS = cross(p1 - p0, p2 - p0);
-    float3 n = mul(objectToWorld, normalOS);
+    float3 n = mul(normalOS, worldToObject);
     const float normalLength = length(n);
     n = (normalLength > 1.0e-12) ? n / normalLength : float3(0.0, 1.0, 0.0);
     // 面をレイ側へ向ける(裏面ヒットは呼び出し側で 0 になるが、保険で両面扱い)。
@@ -321,9 +323,9 @@ void BakeProbe(float3 gridPosition, float probeSpacing, uint threadIndex, uint o
             else
             {
                 const uint entryIndex = query.CommittedInstanceID() + query.CommittedGeometryIndex();
-                const float3x3 objectToWorld = (float3x3)query.CommittedObjectToWorld3x4();
+                const float3x3 worldToObject = (float3x3)query.CommittedWorldToObject3x4();
                 radiance = ShadeHit(tlas, entryIndex, query.CommittedPrimitiveIndex(),
-                    query.CommittedTriangleBarycentrics(), ray.Origin, dir, query.CommittedRayT(), objectToWorld);
+                    query.CommittedTriangleBarycentrics(), ray.Origin, dir, query.CommittedRayT(), worldToObject);
             }
         }
         else if (gProbeBake.skyCubeIndex != 0xFFFFFFFF)

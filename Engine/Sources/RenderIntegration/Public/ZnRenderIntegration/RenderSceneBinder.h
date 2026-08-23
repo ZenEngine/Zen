@@ -103,12 +103,17 @@ namespace zen
 		* アニメ評価(PreRender tick)より後に呼ぶこと。
 		*/
 
-		/** スキンメッシュ離散 LOD 選択の視点(invalid = LOD0 固定。r.SkinnedMesh.ForceLod が最優先)。 */
+		/**
+		* スキンメッシュ離散 LOD 選択の視点(invalid = LOD0 固定)。
+		* 優先順: r.SkinnedMesh.ForceLod(グローバルデバッグ)> forceLod(視点別=プレビュー窓の
+		* preview.lod 等)> 画面被覆率の自動選択。
+		*/
 		struct SkinnedLodView final
 		{
 			Vector3f position{ 0.0f, 0.0f, 0.0f };
 			float tanHalfFovY{ 0.5773503f }; // 60deg 相当
 			bool valid{ false };
+			int32_t forceLod{ -1 };          // -1 = 自動
 		};
 
 		void UpdateSkinnedFrames(uint64_t frameIndex, const ISkinnedPoseSource* animation = nullptr,

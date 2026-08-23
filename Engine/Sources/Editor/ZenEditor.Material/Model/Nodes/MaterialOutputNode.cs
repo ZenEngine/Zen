@@ -22,6 +22,9 @@ namespace ZenEditor.Material.Model.Nodes
             Normal = AddInput("Normal", MaterialValueType.Float3);
             // Masked のときだけ評価される(Opaque では無視)。未接続の既定 1.0 = 何も抜けない。
             OpacityMask = AddInput("Opacity Mask", MaterialValueType.Float1, 1.0f);
+            // WPO(オブジェクト空間の頂点位置オフセット)。**接続時のみ**頂点ステージ(evalVertex)が
+            // 生成される(未接続の生成ソースは従来とバイト同一 = SourceHash/PSO 不変)。
+            PositionOffset = AddInput("Position Offset", MaterialValueType.Float3);
         }
 
         public override string Title => "Material Output";
@@ -33,6 +36,7 @@ namespace ZenEditor.Material.Model.Nodes
         public NodePin Alpha { get; }
         public NodePin Normal { get; }
         public NodePin OpacityMask { get; }
+        public NodePin PositionOffset { get; }
 
         private MaterialBlendMode _blendMode = MaterialBlendMode.Opaque;
         private float _opacityMaskClipValue = 0.3333f;
@@ -63,11 +67,22 @@ namespace ZenEditor.Material.Model.Nodes
         }
 
         /// <summary>
-        /// Opacity Mask は Masked のときだけ消費される(Opaque ではグレーアウト)。
-        /// 他のピンは BlendMode 非依存。
+        /// Opacity Mask は Masked のときだけ消費される(他モードではグレーアウト)。
+        /// Translucent/Additive は現状 unlit(forward PS が Base Color + Emissive + Alpha のみ評価)
+        /// なので Roughness/Metallic/Normal をグレーアウトする(lit 化で解放)。
         /// </summary>
-        public override bool IsInputUsable(NodePin pin) =>
-            pin != OpacityMask || BlendMode == MaterialBlendMode.Masked;
+        public override bool IsInputUsable(NodePin pin)
+        {
+            if (pin == OpacityMask)
+            {
+                return BlendMode == MaterialBlendMode.Masked;
+            }
+            if (BlendMode is MaterialBlendMode.Translucent or MaterialBlendMode.Additive)
+            {
+                return pin != Roughness && pin != Metallic && pin != Normal;
+            }
+            return true;
+        }
 
         public override MaterialExpr Lower(IMaterialLowering lowering) => lowering.LowerInput(BaseColor);
     }

@@ -94,6 +94,15 @@ namespace zen
 			-dotWithTranslation(worldToView.GetColumn(2)) };
 	}
 
+	Vector3f CameraForwardFromWorldToView(const Matrix44f& worldToView)
+	{
+		// R の行 2(= 各列の z 成分)がビュー +Z 軸のワールド表現。右手系の視線は -Z。
+		return Vector3f{
+			-worldToView.GetColumn(0).GetZ(),
+			-worldToView.GetColumn(1).GetZ(),
+			-worldToView.GetColumn(2).GetZ() };
+	}
+
 	MeshletCullPass::MeshletCullPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
 		: _device{ device }
 	{
@@ -225,7 +234,8 @@ namespace zen
 		base.excludeFlagsMask = view.excludeFlagsMask;
 		base.slotsSrv = scene.SlotsSrv();
 		base.maskedBucketMask = scene.MaskedBucketMask();
-		base.orthoLod = view.orthoLod ? 1u : 0u;             // シャドウカスケード = 距離不変 LOD
+		base.orthoLod = view.orthoLod ? 1u : 0u;             // シャドウカスケード/正射影ビュー = 距離不変 LOD
+		base.viewForward = view.viewForward;                  // 平行投影のコーンカリング視線
 		base.coneCullEnabled = view.coneCullEnabled ? 1u : 0u; // シャドウ = コーン無効(片面キャスター)
 		base.occlusionOrtho = view.occlusionOrtho ? 1u : 0u;  // シャドウ = ortho 標準 Z の HZB 判定
 		// 真 SDSM(GPU フィット): 平面/lodScale はフィットバッファから読む。SRV index はパス内で確定
@@ -537,6 +547,7 @@ namespace zen
 		base.occlusionMinHzbTexels = hzb1View.occlusionMinHzbTexels;
 		base.occlusionEnabled = 1u;
 		base.occlusionOrtho = hzb1View.occlusionOrtho ? 1u : 0u; // シャドウ二相の相2 も ortho 判定
+		base.orthoLod = hzb1View.orthoLod ? 1u : 0u;             // 正射影メインビュー = reverse-Z 平行投影プローブ
 		base.cascadeFitSrv = 0xFFFFFFFFu; // 相2 は occlusion 判定のみ(平面/LOD 不使用。0 は有効 index なので明示)
 
 		struct DeferredCullData

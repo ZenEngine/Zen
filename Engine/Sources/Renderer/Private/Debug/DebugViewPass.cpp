@@ -79,6 +79,7 @@ namespace zen
 			RGTextureSRV depth{};
 			RGTextureSRV ssao{};
 			RGTextureSRV sceneColorHdr{};
+			RGBufferReadAccess autoExposure{}; // SceneColorHdr / AmbientSh モード(自動露出時のみ有効)
 			RGTextureSRV hzb{};       // Hzb モードのみ有効(未生成なら無効)
 			RGTextureSRV visBuffer{}; // Meshlet モードのみ有効(VisBuffer 経路に入っていなければ無効)
 			RGBufferReadAccess counters{};    // 同上(S2H オーバーレイの実値)
@@ -107,6 +108,12 @@ namespace zen
 				if (needDepth) { passData.depth = builder.Read(graph.CreateSRV(inputs.depth)); }
 				if (needSsao && inputs.ssao.IsValid()) { passData.ssao = builder.Read(graph.CreateSRV(inputs.ssao)); } // SSAO Off 時は無効
 				if (needScene) { passData.sceneColorHdr = builder.Read(graph.CreateSRV(inputs.sceneColorHdr)); }
+				// 露出を掛けて表示するモードは自動露出バッファも読む(通常描画=Tonemap と同じ明るさになる)。
+				const bool needExposure{ needScene || mode == DebugViewMode::AmbientSh };
+				if (needExposure && inputs.autoExposureState.IsValid())
+				{
+					passData.autoExposure = builder.Read(inputs.autoExposureState, rhi::PipelineAccess::SrvPixel);
+				}
 				// Hi-Z は Hzb モードでのみ生成される。全 mip の SRV を読む(シェーダが hzbMip で Load する)。
 				if (inputs.hzb.IsValid())
 				{
@@ -151,6 +158,7 @@ namespace zen
 				constants.ssaoIndex = passData.ssao.IsValid() ? registry.GetSrvIndex(passData.ssao) : 0xFFFFFFFFu;
 				constants.sceneColorIndex = passData.sceneColorHdr.IsValid() ? registry.GetSrvIndex(passData.sceneColorHdr) : 0xFFFFFFFFu;
 				constants.exposure = exposure;
+				constants.exposureBufferIndex = passData.autoExposure.IsValid() ? registry.GetSrvIndex(passData.autoExposure) : 0xFFFFFFFFu;
 				constants.nearPlane = nearPlane;
 				constants.tlasIndex = tlasSrv;
 				constants.shadeTableIndex = shadeTableSrv;

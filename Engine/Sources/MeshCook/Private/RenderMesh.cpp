@@ -4,6 +4,12 @@
 #include <ZnMesh/MeshElements.h>
 #include <ZnMesh/MeshTypes.h>
 #include <ZnAsset/AssetFile.h>
+#include <ZnCore/Misc/ThirdPartyWarnings.h>
+
+ZEN_THIRD_PARTY_INCLUDES_START
+#include <mikktspace.h>
+ZEN_THIRD_PARTY_INCLUDES_END
+
 #include <cfloat>
 #include <cstring>
 #include <unordered_map>
@@ -14,7 +20,7 @@ namespace zen
 {
 	namespace
 	{
-		// StaticMeshVertex の完全一致(ビット等価)ハッシュ/比較。32B 連続・パディング無しが前提。
+		// StaticMeshVertex の完全一致(ビット等価)ハッシュ/比較。48B 連続・パディング無しが前提。
 		struct StaticMeshVertexHash final
 		{
 			[[nodiscard]] size_t operator()(const StaticMeshVertex& v) const noexcept
@@ -36,6 +42,57 @@ namespace zen
 				return std::memcmp(&a, &b, sizeof(StaticMeshVertex)) == 0;
 			}
 		};
+
+		// MikkTSpace 入力(fan 三角形化済みコーナー列)。接線は **weld 前の face-vertex(コーナー)粒度**で
+		// 計算する(MikkTSpace の契約 =「レンダリングに使う三角形そのもの」を入力にする。溶接後だと
+		// ミラー UV シームの handedness 分割が失われる)。
+		struct TangentGenMesh final
+		{
+			uint32_t triangleCount{ 0 };
+			const float* positions{ nullptr }; // 3 float / corner
+			const float* normals{ nullptr };   // 3 float / corner
+			const float* uvs{ nullptr };       // 2 float / corner
+			float* tangents{ nullptr };        // 4 float / corner(xyz + handedness ±1)
+		};
+
+		int MikkGetNumFaces(const SMikkTSpaceContext* context)
+		{
+			return static_cast<int>(static_cast<const TangentGenMesh*>(context->m_pUserData)->triangleCount);
+		}
+
+		int MikkGetNumVerticesOfFace(const SMikkTSpaceContext*, const int)
+		{
+			return 3;
+		}
+
+		void MikkGetPosition(const SMikkTSpaceContext* context, float out[], const int face, const int vert)
+		{
+			const TangentGenMesh& gen{ *static_cast<const TangentGenMesh*>(context->m_pUserData) };
+			std::memcpy(out, &gen.positions[(static_cast<size_t>(face) * 3 + vert) * 3], 3 * sizeof(float));
+		}
+
+		void MikkGetNormal(const SMikkTSpaceContext* context, float out[], const int face, const int vert)
+		{
+			const TangentGenMesh& gen{ *static_cast<const TangentGenMesh*>(context->m_pUserData) };
+			std::memcpy(out, &gen.normals[(static_cast<size_t>(face) * 3 + vert) * 3], 3 * sizeof(float));
+		}
+
+		void MikkGetTexCoord(const SMikkTSpaceContext* context, float out[], const int face, const int vert)
+		{
+			const TangentGenMesh& gen{ *static_cast<const TangentGenMesh*>(context->m_pUserData) };
+			std::memcpy(out, &gen.uvs[(static_cast<size_t>(face) * 3 + vert) * 2], 2 * sizeof(float));
+		}
+
+		void MikkSetTSpaceBasic(
+			const SMikkTSpaceContext* context, const float tangent[], const float sign, const int face, const int vert)
+		{
+			TangentGenMesh& gen{ *static_cast<TangentGenMesh*>(context->m_pUserData) };
+			float* out{ &gen.tangents[(static_cast<size_t>(face) * 3 + vert) * 4] };
+			out[0] = tangent[0];
+			out[1] = tangent[1];
+			out[2] = tangent[2];
+			out[3] = sign; // bitangent = sign · cross(normal, tangent)
+		}
 	}
 }
 
@@ -45,42 +102,91 @@ namespace zen
 	{
 		RenderMeshData out{};
 
-		const uint32_t faceVertexCount{ static_cast<uint32_t>(mesh.GetFaceVertexCount()) };
+		// 1) polygon を fan 三角形化して**コーナー属性列**を作る(weld 前の face-vertex 粒度)。
+		//    MikkTSpace は「レンダリングに使う三角形そのもの」が入力の契約なので、後段と同じ fan を使う。
+		const uint32_t groupCount{ static_cast<uint32_t>(mesh.GetPolygonGroupCount()) };
+		std::vector<uint32_t> triGroup{};     // 三角形 → polygon group(submesh 集約用)
+		std::vector<float> cornerPositions{}; // 3 float / corner
+		std::vector<float> cornerNormals{};   // 3 float / corner
+		std::vector<float> cornerUvs{};       // 2 float / corner
+		bool anyUv{ false };
+
+		for (const MeshPolygon& polygon : mesh.GetPolygons())
+		{
+			const uint32_t group{ polygon.polygonGroup.IsValid() ? polygon.polygonGroup.GetValue() : groupCount };
+			const uint32_t first{ polygon.firstFaceVertex.GetValue() };
+			for (uint32_t k = 1; k + 1 < polygon.faceVertexCount; ++k)
+			{
+				const uint32_t corners[3]{ first, first + k, first + k + 1 };
+				triGroup.push_back(group);
+				for (const uint32_t fv : corners)
+				{
+					const MeshFaceVertexId faceVertex{ fv };
+					const Vector3f position{ mesh.GetPointPosition(mesh.GetFaceVertexPoint(faceVertex)) };
+					const Vector3f normal{ mesh.HasFaceVertexNormal(faceVertex)
+						? mesh.GetFaceVertexNormal(faceVertex) : Vector3f{ 0.0f, 0.0f, 1.0f } };
+					cornerPositions.insert(cornerPositions.end(),
+						{ position.GetX(), position.GetY(), position.GetZ() });
+					cornerNormals.insert(cornerNormals.end(), { normal.GetX(), normal.GetY(), normal.GetZ() });
+					if (mesh.HasFaceVertexTexCoord(faceVertex, 0))
+					{
+						const MeshTexCoord2f uv{ mesh.GetFaceVertexTexCoord(faceVertex, 0) };
+						cornerUvs.insert(cornerUvs.end(), { uv.u, uv.v });
+						anyUv = true;
+					}
+					else
+					{
+						cornerUvs.insert(cornerUvs.end(), { 0.0f, 0.0f });
+					}
+				}
+			}
+		}
+		const uint32_t triangleCount{ static_cast<uint32_t>(triGroup.size()) };
+		const uint32_t cornerCount{ triangleCount * 3 };
+
+		// 2) MikkTSpace 接線(コーナー粒度)。ノーマルマップのベイカー(Substance 等)と同一の接空間 =
+		//    synced workflow。UV が 1 つも無いメッシュは接線なし(w=0)のまま = シェーダは
+		//    cotangent frame へフォールバックする。
+		std::vector<float> cornerTangents(static_cast<size_t>(cornerCount) * 4, 0.0f);
+		if (anyUv && triangleCount > 0)
+		{
+			TangentGenMesh gen{};
+			gen.triangleCount = triangleCount;
+			gen.positions = cornerPositions.data();
+			gen.normals = cornerNormals.data();
+			gen.uvs = cornerUvs.data();
+			gen.tangents = cornerTangents.data();
+
+			SMikkTSpaceInterface mikkInterface{};
+			mikkInterface.m_getNumFaces = &MikkGetNumFaces;
+			mikkInterface.m_getNumVerticesOfFace = &MikkGetNumVerticesOfFace;
+			mikkInterface.m_getPosition = &MikkGetPosition;
+			mikkInterface.m_getNormal = &MikkGetNormal;
+			mikkInterface.m_getTexCoord = &MikkGetTexCoord;
+			mikkInterface.m_setTSpaceBasic = &MikkSetTSpaceBasic;
+
+			SMikkTSpaceContext context{};
+			context.m_pInterface = &mikkInterface;
+			context.m_pUserData = &gen;
+			genTangSpaceDefault(&context); // 失敗(false)時は 0 のまま = 接線なしへ縮退
+		}
 
 		float minX{ FLT_MAX }, minY{ FLT_MAX }, minZ{ FLT_MAX };
 		float maxX{ -FLT_MAX }, maxY{ -FLT_MAX }, maxZ{ -FLT_MAX };
 
-		// face-vertex を (pos,normal,uv) 完全一致で溶接する。face-vertex index → 溶接後の頂点 index。
-		// 同位置でも normal/uv が違えば別頂点として残る(UVシーム/ハードエッジを保持)。
-		std::vector<uint32_t> remap(faceVertexCount);
+		// 3) コーナーを (pos,normal,uv,tangent) 完全一致で溶接する。corner index → 溶接後の頂点 index。
+		//    同位置でも normal/uv/tangent が違えば別頂点として残る(UVシーム/ハードエッジ/handedness 分割を保持)。
+		std::vector<uint32_t> remap(cornerCount);
 		std::unordered_map<StaticMeshVertex, uint32_t, StaticMeshVertexHash, StaticMeshVertexEqual> uniqueVertices{};
-		uniqueVertices.reserve(faceVertexCount);
+		uniqueVertices.reserve(cornerCount);
 
-		for (uint32_t i = 0; i < faceVertexCount; ++i)
+		for (uint32_t i = 0; i < cornerCount; ++i)
 		{
-			const MeshFaceVertexId faceVertex{ i };
-			const Vector3f position{ mesh.GetPointPosition(mesh.GetFaceVertexPoint(faceVertex)) };
-			const Vector3f normal{ mesh.HasFaceVertexNormal(faceVertex)
-				? mesh.GetFaceVertexNormal(faceVertex) : Vector3f{ 0.0f, 0.0f, 1.0f } };
-
 			StaticMeshVertex vertex{};
-			vertex.position[0] = position.GetX();
-			vertex.position[1] = position.GetY();
-			vertex.position[2] = position.GetZ();
-			vertex.normal[0] = normal.GetX();
-			vertex.normal[1] = normal.GetY();
-			vertex.normal[2] = normal.GetZ();
-			if (mesh.HasFaceVertexTexCoord(faceVertex, 0))
-			{
-				const MeshTexCoord2f uv{ mesh.GetFaceVertexTexCoord(faceVertex, 0) };
-				vertex.uv[0] = uv.u;
-				vertex.uv[1] = uv.v;
-			}
-			else
-			{
-				vertex.uv[0] = 0.0f;
-				vertex.uv[1] = 0.0f;
-			}
+			std::memcpy(vertex.position, &cornerPositions[static_cast<size_t>(i) * 3], sizeof(vertex.position));
+			std::memcpy(vertex.normal, &cornerNormals[static_cast<size_t>(i) * 3], sizeof(vertex.normal));
+			std::memcpy(vertex.uv, &cornerUvs[static_cast<size_t>(i) * 2], sizeof(vertex.uv));
+			std::memcpy(vertex.tangent, &cornerTangents[static_cast<size_t>(i) * 4], sizeof(vertex.tangent));
 
 			const auto [it, inserted]{ uniqueVertices.try_emplace(vertex, static_cast<uint32_t>(out.vertices.size())) };
 			if (inserted)
@@ -89,30 +195,23 @@ namespace zen
 			}
 			remap[i] = it->second;
 
-			minX = position.GetX() < minX ? position.GetX() : minX;
-			minY = position.GetY() < minY ? position.GetY() : minY;
-			minZ = position.GetZ() < minZ ? position.GetZ() : minZ;
-			maxX = position.GetX() > maxX ? position.GetX() : maxX;
-			maxY = position.GetY() > maxY ? position.GetY() : maxY;
-			maxZ = position.GetZ() > maxZ ? position.GetZ() : maxZ;
+			minX = vertex.position[0] < minX ? vertex.position[0] : minX;
+			minY = vertex.position[1] < minY ? vertex.position[1] : minY;
+			minZ = vertex.position[2] < minZ ? vertex.position[2] : minZ;
+			maxX = vertex.position[0] > maxX ? vertex.position[0] : maxX;
+			maxY = vertex.position[1] > maxY ? vertex.position[1] : maxY;
+			maxZ = vertex.position[2] > maxZ ? vertex.position[2] : maxZ;
 		}
 
-		// polygon group ごとに三角形を集約して submesh にする(無効グループは末尾の既定 submesh)。
-		// index は溶接後の頂点を指す(remap)。
-		const uint32_t groupCount{ static_cast<uint32_t>(mesh.GetPolygonGroupCount()) };
+		// 4) polygon group ごとに三角形を集約して submesh にする(無効グループは末尾の既定 submesh)。
+		//    index は溶接後の頂点を指す(remap)。三角形順は 1) の fan と同一。
 		std::vector<std::vector<uint32_t>> indicesByGroup(static_cast<size_t>(groupCount) + 1);
-
-		for (const MeshPolygon& polygon : mesh.GetPolygons())
+		for (uint32_t t = 0; t < triangleCount; ++t)
 		{
-			const uint32_t group{ polygon.polygonGroup.IsValid() ? polygon.polygonGroup.GetValue() : groupCount };
-			const uint32_t first{ polygon.firstFaceVertex.GetValue() };
-			std::vector<uint32_t>& indices{ indicesByGroup[group] };
-			for (uint32_t k = 1; k + 1 < polygon.faceVertexCount; ++k)
-			{
-				indices.push_back(remap[first]);
-				indices.push_back(remap[first + k]);
-				indices.push_back(remap[first + k + 1]);
-			}
+			std::vector<uint32_t>& indices{ indicesByGroup[triGroup[t]] };
+			indices.push_back(remap[static_cast<size_t>(t) * 3 + 0]);
+			indices.push_back(remap[static_cast<size_t>(t) * 3 + 1]);
+			indices.push_back(remap[static_cast<size_t>(t) * 3 + 2]);
 		}
 
 		for (uint32_t group = 0; group < indicesByGroup.size(); ++group)
@@ -130,7 +229,7 @@ namespace zen
 			out.indices.insert(out.indices.end(), groupIndices.begin(), groupIndices.end());
 		}
 
-		if (faceVertexCount > 0)
+		if (cornerCount > 0)
 		{
 			out.boundsMin = Vector3f{ minX, minY, minZ };
 			out.boundsMax = Vector3f{ maxX, maxY, maxZ };

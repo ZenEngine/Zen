@@ -6,11 +6,9 @@
 // 露出は 12B の raw バッファ({ exposure, ev100, magic })に常駐し、Tonemap がフレーム内バリア越しに読む。
 
 import ZnShaders.Core.Color; // Luminance(Rec.709 測光輝度)
+import ZnShaders.PostProcess.ExposureState; // 状態バッファのレイアウト/kAutoExposureMagic(読み手と共有)
 
 static const uint kHistogramBins = 64;
-
-// 適応状態が初期化済みであることを示すマーカー(未初期化 GPU メモリと区別し、初回は目標値へスナップする)。
-static const uint kAutoExposureMagic = 0xA1B2C3D4;
 
 // パス定数(b2)。ヒストグラム/縮約の両エントリで共有する(1 ファイル 1 つの b2 が規約。Ssao.slang と同様)。
 struct AutoExposurePassConstants
@@ -147,9 +145,9 @@ void CsAutoExposureReduce(uint groupIndex : SV_GroupIndex)
     RWByteAddressBuffer exposureState = exposureHandle;
 
     float ev100 = targetEv100;
-    if (exposureState.Load(8) == kAutoExposureMagic)
+    if (exposureState.Load(kAutoExposureStateMagicOffset) == kAutoExposureMagic)
     {
-        const float previous = asfloat(exposureState.Load(4));
+        const float previous = asfloat(exposureState.Load(kAutoExposureStateEv100Offset));
         const float speed = targetEv100 > previous
             ? gAutoExposureConstants.speedUp    // EV 上昇 = 明所への適応(速い)
             : gAutoExposureConstants.speedDown; // EV 下降 = 暗所への適応(遅い)
@@ -158,7 +156,7 @@ void CsAutoExposureReduce(uint groupIndex : SV_GroupIndex)
     }
 
     const float exposure = 1.0 / (1.2 * exp2(ev100));
-    exposureState.Store(0, asuint(exposure));
-    exposureState.Store(4, asuint(ev100));
-    exposureState.Store(8, kAutoExposureMagic);
+    exposureState.Store(kAutoExposureStateExposureOffset, asuint(exposure));
+    exposureState.Store(kAutoExposureStateEv100Offset, asuint(ev100));
+    exposureState.Store(kAutoExposureStateMagicOffset, kAutoExposureMagic);
 }

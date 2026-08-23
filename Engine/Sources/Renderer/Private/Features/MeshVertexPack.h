@@ -8,7 +8,9 @@
 // `ZnShaders.Scene.MeshVertex` のデコードと **1 バイトずつ一致させる契約**(片側だけ変えると壊れる)。
 //   ヘッダ(32B): float3 bias(= (minQ+32768)·step)/ float step / 16B 予約(ゼロ)
 //   頂点(16B):
-//     offset 0 : position 3×int16(6B)+ pad16(0)  ← 世界格子量子化。s = q - 32768(snorm ビットパターン)
+//     offset 0 : position 3×int16(6B)          ← 世界格子量子化。s = q - 32768(snorm ビットパターン)
+//     offset 6 : tangent frame uint16(2B)      ← MikkTSpace 接線 = 量子化法線周りの回転角 15bit(1..32767)
+//                                                 + handedness 1bit(bit15)。0 = 接線なし(cotangent フォールバック)
 //     offset 8 : normal   oct-snorm16×2(4B)
 //     offset 12: uv       half2(4B)
 // 位置は **世界共有格子**(step = 2^-11 既定・格子原点 = 世界原点)への量子化。同一 step のメッシュは
@@ -58,6 +60,89 @@ namespace zen
 		} };
 		out[0] = toSnorm16(ex);
 		out[1] = toSnorm16(ey);
+	}
+
+	// 八面体スナップ 2×snorm16 → 単位法線(シェーダ DecodeOctNormalSnorm16 と同値)。接線角の基準は
+	// **量子化後の法線**でなければならない(CPU エンコードと GPU デコードで同じ基底を作るため)。
+	inline void DecodeOctNormalSnorm16(const int16_t packed[2], float out[3])
+	{
+		const auto toFloat{ [](int16_t s) -> float
+		{
+			const float e{ static_cast<float>(s) / 32767.0f };
+			return e < -1.0f ? -1.0f : (e > 1.0f ? 1.0f : e);
+		} };
+		const float ex{ toFloat(packed[0]) };
+		const float ey{ toFloat(packed[1]) };
+		float n[3]{ ex, ey, 1.0f - std::fabs(ex) - std::fabs(ey) };
+		if (n[2] < 0.0f)
+		{
+			const float ox{ (1.0f - std::fabs(n[1])) * (n[0] >= 0.0f ? 1.0f : -1.0f) };
+			const float oy{ (1.0f - std::fabs(n[0])) * (n[1] >= 0.0f ? 1.0f : -1.0f) };
+			n[0] = ox;
+			n[1] = oy;
+		}
+		const float invLen{ 1.0f / std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) };
+		out[0] = n[0] * invLen;
+		out[1] = n[1] * invLen;
+		out[2] = n[2] * invLen;
+	}
+
+	// 法線から決定的な接平面基底を作る(シェーダ BuildNormalBasis と同値)。
+	// [Duff et al. 2017] "Building an Orthonormal Basis, Revisited" の branchless ONB。
+	inline void BuildNormalBasis(const float n[3], float b1[3], float b2[3])
+	{
+		const float sign{ n[2] >= 0.0f ? 1.0f : -1.0f };
+		const float a{ -1.0f / (sign + n[2]) };
+		const float b{ n[0] * n[1] * a };
+		b1[0] = 1.0f + sign * n[0] * n[0] * a;
+		b1[1] = sign * b;
+		b1[2] = -sign * n[0];
+		b2[0] = b;
+		b2[1] = sign + n[1] * n[1] * a;
+		b2[2] = -n[1];
+	}
+
+	/**
+	* 接線(xyz + handedness w=±1)→ 「量子化済み法線周りの回転角 15bit + handedness 1bit」。
+	* シェーダ DecodeTangentFrame と対称。0 = 接線なし(w==0 / 射影退化)。
+	* 角度 q ∈ [1,32767] が [0,2π) に対応(量子化誤差 ≤ π/32766 ≈ 0.006°)。
+	* 基準基底は **oct 量子化後の法線**から作る(GPU はデコード済み法線しか持たないため)。
+	*/
+	inline uint16_t EncodeTangentFrame(const int16_t packedNormal[2], const float tangent[4])
+	{
+		if (tangent[3] == 0.0f)
+		{
+			return 0; // 接線なし(UV 無し cook / スキンド)
+		}
+		float n[3];
+		DecodeOctNormalSnorm16(packedNormal, n);
+		const float nDotT{ n[0] * tangent[0] + n[1] * tangent[1] + n[2] * tangent[2] };
+		const float t[3]{ tangent[0] - n[0] * nDotT, tangent[1] - n[1] * nDotT, tangent[2] - n[2] * nDotT };
+		const float lenSq{ t[0] * t[0] + t[1] * t[1] + t[2] * t[2] };
+		if (lenSq < 1e-12f)
+		{
+			return 0; // 接線が法線と平行(退化)= 接線なしへ縮退
+		}
+		float b1[3], b2[3];
+		BuildNormalBasis(n, b1, b2);
+		const float x{ t[0] * b1[0] + t[1] * b1[1] + t[2] * b1[2] };
+		const float y{ t[0] * b2[0] + t[1] * b2[1] + t[2] * b2[2] };
+		float angle{ std::atan2(y, x) };
+		if (angle < 0.0f)
+		{
+			angle += 6.28318530717958647692f; // 2π
+		}
+		long q{ std::lround(angle * (32766.0f / 6.28318530717958647692f)) + 1 };
+		if (q > 32767)
+		{
+			q = 1; // 2π 丸め = 0 rad と同一
+		}
+		uint16_t result{ static_cast<uint16_t>(q) };
+		if (tangent[3] < 0.0f)
+		{
+			result |= 0x8000u; // handedness: bitangent = sign · cross(normal, tangent)
+		}
+		return result;
 	}
 
 	/** 位置量子化のメッシュ定数(AABB から確定)。シェーダは bias/step だけを読む(ヘッダ経由)。 */
@@ -113,11 +198,11 @@ namespace zen
 		std::memcpy(out + 12, &quant.step, sizeof(quant.step)); // float step
 	}
 
-	// StaticMeshVertex(32B fp32)→ 16B パック。out は 16 バイト以上。
+	// StaticMeshVertex(48B fp32)→ 16B パック。out は 16 バイト以上。
 	inline void PackMeshVertex(const StaticMeshVertex& v, const MeshVertexQuantization& quant, std::byte* out)
 	{
 		const float scale{ std::exp2(static_cast<float>(quant.exponent)) };
-		int16_t position[4]{ 0, 0, 0, 0 }; // w = パディング(0)
+		int16_t position[4]{ 0, 0, 0, 0 }; // w = tangent frame(下で充填。RT BLAS の位置直読みは w を無視する)
 		for (int axis{ 0 }; axis < 3; ++axis)
 		{
 			const int64_t lattice{ static_cast<int64_t>(std::lround(v.position[axis] * scale)) };
@@ -125,10 +210,13 @@ namespace zen
 			q = q < 0 ? 0 : (q > 65535 ? 65535 : q); // AABB マージン内なら発生しない(保険クランプ)
 			position[axis] = static_cast<int16_t>(static_cast<int32_t>(q) - 32768); // snorm ビットパターン
 		}
-		std::memcpy(out, position, sizeof(position));
 
 		int16_t normal[2];
 		EncodeOctNormalSnorm16(v.normal, normal);
+
+		const uint16_t tangentFrame{ EncodeTangentFrame(normal, v.tangent) };
+		std::memcpy(&position[3], &tangentFrame, sizeof(tangentFrame));
+		std::memcpy(out, position, sizeof(position));
 		std::memcpy(out + 8, normal, sizeof(normal));
 
 		const uint16_t uv[2]{ FloatToHalf(v.uv[0]), FloatToHalf(v.uv[1]) };

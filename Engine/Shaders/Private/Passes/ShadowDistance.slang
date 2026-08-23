@@ -12,6 +12,8 @@ cbuffer MeshPushConstants : register(b0)
     uint gVertexOffsetBytes;
     uint gMaterialBufferIndex; // 未使用(レイアウト一致のため保持)
     uint gMaterialParamOffset; // 未使用(同上)
+    float gTimeSeconds;        // 未使用(同上。Masked 用 cook 産 PS はこれを SurfaceContext.time に読む)
+    float3 _pad0;
 };
 
 // パス定数(b2)。C++ は生成ミラー(gShadowDistanceCB)を充填する。

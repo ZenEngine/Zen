@@ -34,7 +34,7 @@ namespace zen
 		static constexpr uint32_t kEnvBrdfLutWidth{ 128 };
 		static constexpr uint32_t kEnvBrdfLutHeight{ 32 };
 
-		// 環境キューブマップの面サイズと、プリフィルタのミップ段数(128 → 4)。
+		// 環境キューブマップの面サイズと、プリフィルタのミップ段数(6 段: 128 → 4。roughness = mip/5)。
 		static constexpr uint32_t kEnvCubemapSize{ 128 };
 		static constexpr uint32_t kPrefilteredMipCount{ 6 };
 

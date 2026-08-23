@@ -22,7 +22,9 @@ namespace ZenEditor.DetailPanel
                 sp.GetRequiredService<IAssetRegistry>(),
                 sp.GetRequiredService<IAssetTypeRegistry>(),
                 sp.GetRequiredService<IContentBrowserNavigator>(),
-                sp.GetRequiredService<ZenEditor.UI.Services.IThumbnailService>()));
+                sp.GetRequiredService<ZenEditor.UI.Services.IThumbnailService>(),
+                sp.GetRequiredService<ZenEditor.Extensibility.IAssetEditorService>(),
+                sp.GetRequiredService<ILogService>()));
 
             // 詳細パネル共有のプロパティ編集子レジストリ。アセット参照ピッカーを差しておくことで、
             // C++ reflection の ResourceRef(TResourcePtr<T>)/ C# の AssetId<T> フィールドがアセットピッカーになる。

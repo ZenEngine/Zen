@@ -78,47 +78,99 @@ namespace zen
 			_resources.EvictCpuBulk(textureId);
 		}
 
+		// residency: DXIL は PSO 化後に EvictCpuBulk で解放している(下)。再結線(invalidation 後)は
+		// 通常 PSO キャッシュ(sourceHash キー)にヒットしバイト列不要だが、キャッシュに無い permutation が
+		// 要る稀ケース(デバイス再作成等)に備え、evict 済みなら非同期再取得を蹴っておく — 今回の解決は
+		// キャッシュヒット or 既定 PSO で続行し、完了後の再 invalidation で本結線へ戻る(テクスチャの
+		// EnsureCpuBulk と同じ「まれな復旧経路」の割り切り)。
+		const AssetId materialId{ guid };
+		if (!material.HasBulkResident())
+		{
+			(void)_resources.EnsureCpuBulk(Span<const AssetId>{ &materialId, 1 });
+		}
+
 		MeshMaterialBinding binding{};
 		binding.paramOffset = _materials.RegisterBlock(Span<const std::byte>{ block.data(), block.size() });
+		// WPO(生成 VS)を持つマテリアルは G-Buffer/シャドウ系 PSO の VS を cook 産へ差し替える。
+		binding.usesVertexStage = material.UsesVertexStage();
+		const Span<const std::byte> vertexShader{ material.VertexShader() };
+
+		// ---- 半透明(Translucent/Additive): forward PSO だけを結線し、G-Buffer 系は作らない
+		//      (pipeline を無効のままにする = MeshFeature が GBuffer/シャドウ提出をスキップし、
+		//      MeshletPathSupported が false へ倒れる。TranslucencyPass.md §5)。
+		if (material.IsTranslucent())
+		{
+			binding.translucent = true;
+			// 生成失敗/空は DefaultPipeline(TranslucentForward)= マゼンタ 50% で描画継続。
+			// 鏡映バリアントは**ここで同時作成**する(DXIL は下の EvictCpuBulk で解放されるため遅延不可)。
+			binding.forwardPipeline = _shaders.GetOrCreate(material.SourceHash(),
+				material.ForwardPixelShader(), MaterialVertexPath::TranslucentForward, vertexShader);
+			binding.forwardMirroredPipeline = _shaders.GetOrCreate(material.SourceHash(),
+				material.ForwardPixelShader(), MaterialVertexPath::TranslucentForward, vertexShader,
+				/*mirrored*/ true);
+			if (!binding.forwardPipeline.IsValid())
+			{
+				binding.forwardPipeline = _shaders.DefaultPipeline(MaterialVertexPath::TranslucentForward);
+				binding.forwardMirroredPipeline =
+					_shaders.DefaultPipeline(MaterialVertexPath::TranslucentForward, /*mirrored*/ true);
+			}
+			_bindings.emplace(guid, binding);
+			// PSO 化済み = DXIL の CPU コピーは不要(インスタンス数に比例した常駐を消す)。
+			_resources.EvictCpuBulk(materialId);
+			return binding;
+		}
+
 		// 生成シェーダを持つマテリアルは PSO を hash で共有解決。無し(既定/palette/v1)は DefaultPipeline。
-		binding.pipeline = _shaders.GetOrCreate(material.SourceHash(), material.PixelShader());
+		// 鏡映(det<0)インスタンス用の winding 反転バリアントも**同時作成**する(DXIL は下の
+		// EvictCpuBulk で解放されるため、収集時の遅延生成は不可)。
+		binding.pipeline = _shaders.GetOrCreate(
+			material.SourceHash(), material.PixelShader(), MaterialVertexPath::Standard, vertexShader);
+		binding.mirroredPipeline = _shaders.GetOrCreate(
+			material.SourceHash(), material.PixelShader(), MaterialVertexPath::Standard, vertexShader,
+			/*mirrored*/ true);
 		// VisBuffer リゾルブ PSO: 既定マテリアル=共有既定 / 生成マテリアル=cook 済み resolve PS。
 		// resolve PS を持たない旧 cook は**無効のまま**(既定へフォールバックすると誤評価になるため。
-		// MeshletPathSupported がレガシー経路へ落とす)。
-		if (material.PixelShader().empty())
+		// MeshletPathSupported がレガシー経路へ落とす)。WPO はリゾルブが位置を復元できないため
+		// MeshletPathSupported が除外する(ここで PSO を作っても使われない=作らない判断はしない。
+		// フラグ側で一元管理)。
+		// チャンクの**存在**判定は Has*()(ロード時確定フラグ)で行う — バイト列の empty() は
+		// EvictCpuBulk 後に偽陽性になり「既定マテリアル/不透明縮退」へ黙って倒れるため使わない。
+		if (!material.HasPixelShader())
 		{
 			binding.resolvePipeline = _shaders.DefaultPipeline(MaterialVertexPath::VisBufferResolve);
 		}
-		else if (!material.ResolveShader().empty())
+		else if (material.HasResolveShader())
 		{
 			binding.resolvePipeline = _shaders.GetOrCreate(
 				material.SourceHash(), material.ResolveShader(), MaterialVertexPath::VisBufferResolve);
 		}
-		// Masked のシャドウ depth PSO(マスク評価+discard の cook 産 PS)。Opaque / 旧 cook は
-		// shadow PS を持たない = 無効のまま(シャドウはパス側の共通 depth PSO=不透明扱い)。
+		// シャドウ depth の per-material PSO。Masked = マスク評価 PS(+WPO なら生成 VS)、
+		// Opaque+WPO = 生成 VS のみの depth-only(PS 空を GetOrCreate が許す)。どちらでもない場合は
+		// 無効のまま(シャドウはパス側の共通 depth PSO=従来)。
 		binding.masked = material.BlendMode() == MaterialBlendMode::Masked;
-		if (binding.masked && !material.ShadowPixelShader().empty())
+		if ((binding.masked && material.HasShadowPixelShader())
+			|| (binding.usesVertexStage && !binding.masked))
 		{
 			// 生成失敗時は GetOrCreate が DefaultPipeline(ShadowDepth)=無効を返す = 不透明縮退。
-			binding.shadowPipeline = _shaders.GetOrCreate(
-				material.SourceHash(), material.ShadowPixelShader(), MaterialVertexPath::ShadowDepth);
+			binding.shadowPipeline = _shaders.GetOrCreate(material.SourceHash(),
+				material.ShadowPixelShader(), MaterialVertexPath::ShadowDepth, vertexShader);
 		}
-		// Masked のポイントライト距離マップ PSO(マスク discard + 正規化距離出力)。
-		if (binding.masked && !material.ShadowDistancePixelShader().empty())
+		// ポイントライト距離マップ PSO(Masked または WPO。cook が同条件で距離 PS を焼いている)。
+		if ((binding.masked || binding.usesVertexStage) && material.HasShadowDistancePixelShader())
 		{
-			binding.shadowDistancePipeline = _shaders.GetOrCreate(
-				material.SourceHash(), material.ShadowDistancePixelShader(), MaterialVertexPath::ShadowDistance);
+			binding.shadowDistancePipeline = _shaders.GetOrCreate(material.SourceHash(),
+				material.ShadowDistancePixelShader(), MaterialVertexPath::ShadowDistance, vertexShader);
 		}
 		// Masked の VisBuffer マスクラスタ PSO(エンジン MS + cook 産マスク評価 PS のメッシュ PSO)。
 		// 無効(旧 cook)なら MeshletPathSupported が false へ倒れレガシー描画のまま。
-		if (binding.masked && !material.VisBufferMaskPixelShader().empty())
+		if (binding.masked && material.HasVisBufferMaskPixelShader())
 		{
 			binding.visBufferMaskPipeline = _shaders.GetOrCreate(
 				material.SourceHash(), material.VisBufferMaskPixelShader(), MaterialVertexPath::VisBufferMask);
 		}
 		// 既定マテリアル(生成 PS なし)のパラメータブロックは DefaultMaterialParams(=GpuMaterial 32B)
 		// レイアウト。パストレーサのヒットシェーディングがフル PBR を読める(生成シェーダは近似のみ)。
-		binding.rtDefaultMaterialLayout = material.PixelShader().empty();
+		binding.rtDefaultMaterialLayout = !material.HasPixelShader();
 		// レイトレースのヒットシェーディング用アルベド近似: 先頭のテクスチャ参照の解決済み SRV を採用する
 		// (インポートのグラフはアルベドサンプルを最初に接続する慣習。生成マテリアルの完全評価は
 		// レイでは実行できないため近似で持つ。参照なし/未解決は invalid=シェーダが定数色で描く)。
@@ -139,6 +191,9 @@ namespace zen
 		// MaterialSystem::Flush(追記分だけの CopyBuffer パス)が行う。容量拡張でバッファが再生成
 		// されても、描画側(MeshFeature)は SRV を record 時に毎フレーム pull するので安全。
 		_bindings.emplace(guid, binding);
+		// PSO 化済み = DXIL の CPU コピーは不要(インスタンス数に比例した常駐を消す)。
+		// パラメータブロック/表/sourceHash は残る(ResMaterial::EvictBulk はシェーダバイトのみ落とす)。
+		_resources.EvictCpuBulk(materialId);
 		return binding;
 	}
 
@@ -150,6 +205,7 @@ namespace zen
 		// レガシー/メッシュレット両経路から消えて非表示)。名前付き代入で固定する。
 		MeshMaterialBinding binding{};
 		binding.pipeline = _shaders.DefaultPipeline();
+		binding.mirroredPipeline = _shaders.DefaultPipeline(MaterialVertexPath::Standard, /*mirrored*/ true);
 		binding.paramOffset = _materials.GetFallbackParamOffset();
 		// resolvePipeline は無効のまま=フォールバック中はレガシー経路で描く(MeshletPathSupported が弾く)。
 		return binding;

@@ -67,7 +67,7 @@ struct LightingPassConstants
     // (同フレームの CsShadowCascadeFit が書く = CPU 側 shadowMatrices/TexelSizes/Splits は未充填)。
     // 0xFFFFFFFF = 無効(従来の定数)。レイアウトは ShadowCascadeFit.slang(256B/cascade)。
     uint shadowFitSrv;
-    uint _shadowPad0;
+    float shadowRangeNear;       // カスケード 0 の near 分割(CPU フィット時。GPU フィット時は fit +76 が真実)
     uint _shadowPad1;
     uint _shadowPad2;
 
@@ -186,6 +186,20 @@ float ShadowCascadeSplit(uint cascade)
     return gLightingConstants.shadowSplits[cascade];
 }
 
+// カスケードの near 分割距離(スライス下端。+76 / CPU は cascade 0 = shadowRangeNear、他は前段の far)。
+// SDSM ではカスケード 0 の下端がカメラ near ではなく可視レンジ下端(rangeNear)になる。0 を使うと
+// 帯域(スライス末尾 20%)がスライス実長ではなく [0, far] 基準に広がり、カスケード 0 の大部分が
+// ディザ帯になっていた。
+float ShadowCascadeSplitNear(uint cascade)
+{
+    if (UseShadowFit())
+    {
+        ByteAddressBuffer fit = (DescriptorHandle<ByteAddressBuffer>)gLightingConstants.shadowFitSrv;
+        return asfloat(fit.Load(cascade * 256 + 76));
+    }
+    return (cascade == 0) ? gLightingConstants.shadowRangeNear : gLightingConstants.shadowSplits[cascade - 1];
+}
+
 float SampleCascade(uint cascade, float3 worldPos, float3 N, out float coverage)
 {
     float texelWorld = gLightingConstants.shadowTexelSizes[cascade];
@@ -260,9 +274,13 @@ float ComputeSunShadow(float3 worldPos, float3 N, float viewDepth, float2 pixel)
     }
 
     // 分割境界ディザ: スライス末尾 20% の帯で、ブレンド率を閾値に確率昇格。
+    // 昇格先(次カスケード)の球は自スライスを構造的に被覆する保証が無い(隣接スライスの球は大きめだが
+    // フラスタム縁では外れ得る)ので、昇格先が被覆しなければ **選択カスケードへ戻す**(そちらは構造的に
+    // 被覆)。昇格先→さらに次、へ落とすと確実に範囲外 = 光漏れ画素になる。
+    const uint selectedCascade = cascade;
     {
         const float splitFar = ShadowCascadeSplit(cascade);
-        const float splitNear = (cascade == 0) ? 0.0 : ShadowCascadeSplit(cascade - 1);
+        const float splitNear = ShadowCascadeSplitNear(cascade);
         const float blendStart = lerp(splitNear, splitFar, 0.8);
         if (viewDepth > blendStart && cascade + 1 < count)
         {
@@ -278,12 +296,20 @@ float ComputeSunShadow(float3 worldPos, float3 N, float viewDepth, float2 pixel)
     float shadow = SampleCascade(cascade, worldPos, N, coverage);
     if (coverage >= 1.0)
     {
-        // テクセルスナップ等でスライス境界ピクセルが球からわずかに外れた場合の安全フォールバック。
-        if (cascade + 1 >= count)
+        if (cascade != selectedCascade)
         {
-            return 1.0;
+            // 昇格先が被覆しない → 選択カスケード(構造的に被覆)で評価し直す。
+            cascade = selectedCascade;
         }
-        ++cascade;
+        else
+        {
+            // テクセルスナップ等でスライス境界ピクセルが球からわずかに外れた場合の安全フォールバック。
+            if (cascade + 1 >= count)
+            {
+                return 1.0;
+            }
+            ++cascade;
+        }
         shadow = SampleCascade(cascade, worldPos, N, coverage);
         if (coverage >= 1.0)
         {

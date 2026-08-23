@@ -8,6 +8,7 @@
 // このブロックへ直接向ける**。VsShadowDepth は viewProj(offset 0)しか読まない):
 //   +0   float4x4 viewProj(Matrix44f 互換 = 列 4 本連続)
 //   +64  float texelWorldSize / +68 float split(この cascade の far 分割) / +72 float lodScale(=1/texel)
+//   +76  float splitNear(この cascade の near 分割 = 前段の far。cascade 0 は rangeNear。ディザ帯域の基準)
 //   +80  float4 planes[6](ライト空間フラスタム・法線内向き。**near(index4)は常時通過** =
 //        パンケーキング整合。meshlet カリングが読む)
 //   +176 予約
@@ -178,7 +179,7 @@ void CsShadowCascadeFit()
         fit.Store(blockOffset + 64, asuint(texelWorldSize));
         fit.Store(blockOffset + 68, asuint(splits[cascade + 1]));
         fit.Store(blockOffset + 72, asuint(1.0 / texelWorldSize));
-        fit.Store(blockOffset + 76, 0);
+        fit.Store(blockOffset + 76, asuint(splits[cascade]));
 
         // ---- ライト空間フラスタム平面(法線内向き・world 空間)。行列抽出でなく幾何から直構築。 ----
         // 側面 4 枚 = スナップ済み中心 ± radius、far = eye + forward·farZ。**near は常時通過**

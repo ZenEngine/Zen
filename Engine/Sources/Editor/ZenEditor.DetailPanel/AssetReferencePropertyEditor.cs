@@ -46,15 +46,20 @@ namespace ZenEditor.DetailPanel
         private readonly IAssetTypeRegistry? _types;
         private readonly IContentBrowserNavigator? _navigator;
         private readonly IThumbnailService? _thumbnails;
+        private readonly ZenEditor.Extensibility.IAssetEditorService? _assetEditors;
+        private readonly ILogService? _log;
 
         public AssetReferencePropertyEditor(
             IAssetRegistry? registry, IAssetTypeRegistry? types, IContentBrowserNavigator? navigator,
-            IThumbnailService? thumbnails)
+            IThumbnailService? thumbnails, ZenEditor.Extensibility.IAssetEditorService? assetEditors,
+            ILogService? log)
         {
             _registry = registry;
             _types = types;
             _navigator = navigator;
             _thumbnails = thumbnails;
+            _assetEditors = assetEditors;
+            _log = log;
         }
 
         /// <summary>ピッカー候補 1 件。サムネは初回バインド時に遅延ロード(可視分だけデコード)。</summary>
@@ -164,6 +169,38 @@ namespace ZenEditor.DetailPanel
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = previewPanel,
             };
+            // サムネイルのダブルクリック = 参照先アセットのエディタを開く(コンテンツブラウザの
+            // ダブルクリックと同じ IAssetEditorService 経路 = 既存エディタの前面化・型別振り分けも同一挙動)。
+            if (_assetEditors != null && _registry != null)
+            {
+                previewBorder.Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand);
+                ToolTip.SetTip(previewBorder, "ダブルクリックでエディタを開く");
+                previewBorder.DoubleTapped += async (_, _) =>
+                {
+                    if (!AssetId.TryParse(h.GetString(), out AssetId id) || !id.IsValid
+                        || !_registry.TryGetAsset(id, out AssetRecord rec))
+                    {
+                        return; // None(参照なし)や未登録アセットは何もしない
+                    }
+                    Type? assetType = null;
+                    _types?.TryGetTypeByWireId(rec.TypeId, out assetType);
+                    try
+                    {
+                        await _assetEditors.OpenAssetAsync(new ZenEditor.Extensibility.AssetEditorRequest
+                        {
+                            VirtualPath = rec.Path,
+                            AssetId = rec.AssetId,
+                            Extension = Path.GetExtension(rec.Path).ToLowerInvariant(),
+                            AssetType = assetType,
+                        });
+                    }
+                    catch (Exception e)
+                    {
+                        // 「ダブルクリックしたのに何も起きない」を黙らせない(ContentBrowser と同じ方針)。
+                        _log?.Log(LogLevel.Error, $"アセットを開けませんでした: {rec.Path} — {e}", "DetailPanel");
+                    }
+                };
+            }
 
             AssetId displayedId = default; // 表示中の参照(Invalidated の照合先。None は無効 id)
 

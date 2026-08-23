@@ -21,9 +21,11 @@ namespace zen
 	/**
 	* HDR シーンカラー(RGBA16F)を LDR(B8G8R8A8)へ変換するフルスクリーンパス。
 	* 演算子は r.Tonemap で選択(2=ACES 2.0 既定・1=GT フォールバック)+ sRGB OETF。
-	* ACES 変換は AcesTonemap.slang の純関数(将来は 3D LUT へベイクし LUT サンプルへ置換予定)。
+	* ACES 変換は AcesTonemap.slang の純関数(フル ACES 2.0 出力変換。パラメータ/色相表は
+	* Aces2OutputTransform が生成し、生成時に一度だけ raw バッファへ置く。将来は 3D LUT へベイクし
+	* LUT サンプルへ置換予定)。
 	*/
-	class TonemapPass final
+	class ZNRENDERER_API TonemapPass final
 	{
 	public:
 		TonemapPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);
@@ -46,6 +48,7 @@ namespace zen
 	private:
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
+		rhi::BufferHandle _acesParams{}; // ACES 2.0 パラメータ + 色相表(不変。Upload 常駐・raw SRV)
 		TonemapSettings _settings{};
 	};
 }
