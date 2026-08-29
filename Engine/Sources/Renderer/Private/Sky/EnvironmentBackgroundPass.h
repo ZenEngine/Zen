@@ -32,7 +32,8 @@ namespace zen
 		* cubeSrv は SRV 状態で安定な永続キューブ(TextureCube ビュー)の bindless index であること。
 		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColor,
-			RGTextureHandle sceneDepth, uint32_t cubeSrv, RenderView& view);
+			RGTextureHandle sceneDepth, uint32_t cubeSrv, RenderView& view,
+			float rotationYaw = 0.0f, float intensity = 1.0f, float blurMip = 0.0f);
 
 		/**
 		* 落ち着いたグレー2色のチェッカーボード背景を積む。
@@ -45,7 +46,7 @@ namespace zen
 	private:
 		[[nodiscard]] RGTextureHandle AddPassInternal(RenderGraph& graph, RGTextureHandle sceneColor,
 			RGTextureHandle sceneDepth, uint32_t cubeSrv, RenderView& view, rhi::PipelineHandle pipeline,
-			const char8_t* passName);
+			const char8_t* passName, float rotationYaw, float intensity, float blurMip);
 
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};         // TextureCube 版(cooked TextureCubeAsset)

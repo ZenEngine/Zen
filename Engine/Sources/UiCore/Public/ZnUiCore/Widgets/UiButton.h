@@ -29,6 +29,9 @@ namespace zen::ui
 
 		/** クリック(ポインタ/ナビ Accept 共通)のコールバック。 */
 		void SetOnClick(TDelegate<void()>&& callback);
+		/** コマンドに束縛する(クリック=ルーターで実行。CanExecute でなければ無効表示・クリック無効)。 */
+		void SetCommand(const UiCommandId id) noexcept { _command = id; }
+		[[nodiscard]] UiCommandId GetCommand() const noexcept { return _command; }
 
 		void SetNormalColor(const UiColor& color);
 		void SetHoveredColor(const UiColor& color);
@@ -96,6 +99,7 @@ namespace zen::ui
 		float _pressedScale{ 1.0f };
 		UiClickGesture* _click{ nullptr };	// 所有は UiWidget::_gestures
 		TDelegate<void()> _onClick{};
+		UiCommandId _command{};
 		bool _hovered{ false };
 		bool _pressed{ false };
 		bool _focused{ false };

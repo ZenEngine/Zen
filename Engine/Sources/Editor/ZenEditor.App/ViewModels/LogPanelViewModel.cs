@@ -9,7 +9,7 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 using ZenEditor.Ipc;
 
 namespace ZenEditor.App.ViewModels

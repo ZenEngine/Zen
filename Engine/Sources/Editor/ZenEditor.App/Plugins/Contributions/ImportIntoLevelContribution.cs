@@ -10,7 +10,7 @@ using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 using ZenEditor.Material;
 using ZenEditor.Material.Model;
 using ZenEditor.Material.Model.Nodes;
@@ -104,7 +104,7 @@ namespace ZenEditor.App.Plugins.Contributions
             {
                 Title = "Import Into Level",
                 AllowMultiple = false,
-                FileTypeFilter = new[] { new FilePickerFileType("FBX Scene") { Patterns = new[] { "*.fbx" } } },
+                FileTypeFilter = new[] { new FilePickerFileType("Scene") { Patterns = new[] { "*.fbx", "*.gltf", "*.glb" } } },
             });
             string? sourcePath = files.Count > 0 ? files[0].TryGetLocalPath() : null;
             if (string.IsNullOrEmpty(sourcePath))

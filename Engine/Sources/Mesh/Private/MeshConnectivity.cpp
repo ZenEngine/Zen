@@ -62,7 +62,8 @@ namespace zen
 
     void MeshDescriptor::InvalidateConnectivity()
     {
-        _connectivityDirty = true;
+        _edgesDirty = true;
+        _pointConnectivityDirty = true;
 
         if (_edges.empty() && _edgeConnectivity.empty() && _faceVertexRefsByEdge.empty() && _polygonRefsByEdge.empty() && _faceVertexRefsByPoint.empty())
             return;
@@ -79,13 +80,36 @@ namespace zen
     {
         RebuildEdges();
         RebuildPointConnectivity();
-        _connectivityDirty = false;
+        _edgesDirty = false;
+        _pointConnectivityDirty = false;
     }
 
     void MeshDescriptor::EnsureConnectivity() const
     {
-        if (_connectivityDirty)
-            const_cast<MeshDescriptor*>(this)->RebuildConnectivity();
+        EnsureEdges();
+        EnsurePointConnectivity();
+    }
+
+    void MeshDescriptor::EnsureEdges() const
+    {
+        // 遅延再構築(const からのキャッシュ書き換え)は単一スレッド前提。並列 const 読みの前には
+        // RebuildConnectivity() で確定しておくこと(ヘッダのクラスコメント参照)。
+        if (_edgesDirty)
+        {
+            MeshDescriptor* self = const_cast<MeshDescriptor*>(this);
+            self->RebuildEdges();
+            self->_edgesDirty = false;
+        }
+    }
+
+    void MeshDescriptor::EnsurePointConnectivity() const
+    {
+        if (_pointConnectivityDirty)
+        {
+            MeshDescriptor* self = const_cast<MeshDescriptor*>(this);
+            self->RebuildPointConnectivity();
+            self->_pointConnectivityDirty = false;
+        }
     }
 
     void MeshDescriptor::RebuildEdges()
@@ -98,8 +122,14 @@ namespace zen
         std::unordered_map<EdgeKey, uint32_t, EdgeKeyHash> edgeLookup{};
         edgeLookup.reserve(_faceVertexPoints.size());
 
-        std::vector<std::vector<MeshFaceVertexId>> connectedFaceVertices{};
-        std::vector<std::vector<MeshPolygonId>> connectedPolygons{};
+        // 二段階 CSR: エッジごとに std::vector を作ると数百万要素で小規模 heap allocation が
+        // 支配的になるため、1 パス目で参照数だけ数え、prefix sum で範囲を確定してから
+        // 2 パス目で flat 配列へ一括書き込みする。corner→edge の対応は 1 パス目で記録して再利用。
+        std::vector<uint32_t> cornerEdges{};
+        cornerEdges.reserve(_faceVertexPoints.size());
+        std::vector<uint32_t> faceVertexCounts{}; // edge ごとの接続 faceVertex 数 → 2 パス目でカーソルに再利用
+        std::vector<uint32_t> polygonCounts{};    // edge ごとの接続 polygon 数(重複なし) → 同上
+        std::vector<uint32_t> lastPolygonByEdge{}; // 同一 polygon の重複登録防止(polygon は連続に巡回される)
 
         for (uint32_t polygonIndex = 0; polygonIndex < static_cast<uint32_t>(_polygons.size()); ++polygonIndex)
         {
@@ -127,38 +157,69 @@ namespace zen
                     edge.point0 = MeshPointId{ key.point0 };
                     edge.point1 = MeshPointId{ key.point1 };
 
-                    connectedFaceVertices.emplace_back();
-                    connectedPolygons.emplace_back();
+                    faceVertexCounts.push_back(0);
+                    polygonCounts.push_back(0);
+                    lastPolygonByEdge.push_back(kInvalidMeshElementIndex);
                 }
                 else
                 {
                     edgeIndex = found->second;
                 }
 
-                connectedFaceVertices[edgeIndex].push_back(faceVertex);
-
-                // 同じポリゴンが既に登録されていなければ追加
-                std::vector<MeshPolygonId>& polys = connectedPolygons[edgeIndex];
-                MeshPolygonId polygonId{ polygonIndex };
-                if (polys.empty() || polys.back() != polygonId)
-                    polys.push_back(polygonId);
+                cornerEdges.push_back(edgeIndex);
+                ++faceVertexCounts[edgeIndex];
+                if (lastPolygonByEdge[edgeIndex] != polygonIndex)
+                {
+                    ++polygonCounts[edgeIndex];
+                    lastPolygonByEdge[edgeIndex] = polygonIndex;
+                }
             }
         }
 
+        // prefix sum で範囲確定
         _edgeConnectivity.resize(_edges.size());
+        size_t faceVertexRefTotal = 0;
+        size_t polygonRefTotal = 0;
         for (size_t edgeIndex = 0; edgeIndex < _edges.size(); ++edgeIndex)
         {
             MeshEdgeConnectivity& conn = _edgeConnectivity[edgeIndex];
+            conn.firstFaceVertex = ConnectivityToElementIndex(faceVertexRefTotal);
+            conn.faceVertexCount = faceVertexCounts[edgeIndex];
+            faceVertexRefTotal += faceVertexCounts[edgeIndex];
+            conn.firstPolygon = ConnectivityToElementIndex(polygonRefTotal);
+            conn.polygonCount = polygonCounts[edgeIndex];
+            polygonRefTotal += polygonCounts[edgeIndex];
+        }
+        _faceVertexRefsByEdge.resize(faceVertexRefTotal);
+        _polygonRefsByEdge.resize(polygonRefTotal);
 
-            const std::vector<MeshFaceVertexId>& faceVertices = connectedFaceVertices[edgeIndex];
-            conn.firstFaceVertex = ConnectivityToElementIndex(_faceVertexRefsByEdge.size());
-            conn.faceVertexCount = ConnectivityToElementIndex(faceVertices.size());
-            _faceVertexRefsByEdge.insert(_faceVertexRefsByEdge.end(), faceVertices.begin(), faceVertices.end());
+        // 2 パス目: カーソル書き込み(counts はカーソルとして再利用)
+        std::fill(faceVertexCounts.begin(), faceVertexCounts.end(), 0u);
+        std::fill(polygonCounts.begin(), polygonCounts.end(), 0u);
+        std::fill(lastPolygonByEdge.begin(), lastPolygonByEdge.end(), kInvalidMeshElementIndex);
+        size_t cornerCursor = 0;
+        for (uint32_t polygonIndex = 0; polygonIndex < static_cast<uint32_t>(_polygons.size()); ++polygonIndex)
+        {
+            const MeshPolygon& polygon = _polygons[polygonIndex];
+            if (polygon.faceVertexCount < 2)
+                continue;
 
-            const std::vector<MeshPolygonId>& polys = connectedPolygons[edgeIndex];
-            conn.firstPolygon = ConnectivityToElementIndex(_polygonRefsByEdge.size());
-            conn.polygonCount = ConnectivityToElementIndex(polys.size());
-            _polygonRefsByEdge.insert(_polygonRefsByEdge.end(), polys.begin(), polys.end());
+            for (uint32_t localFaceVertexIndex = 0; localFaceVertexIndex < polygon.faceVertexCount; ++localFaceVertexIndex)
+            {
+                MeshFaceVertexId faceVertex{ polygon.firstFaceVertex.GetValue() + localFaceVertexIndex };
+                MeshFaceVertexId nextFaceVertex{ polygon.firstFaceVertex.GetValue() + ((localFaceVertexIndex + 1) % polygon.faceVertexCount) };
+                if (!ConnectivityIsValidIndex(faceVertex.GetValue(), _faceVertexPoints.size()) || !ConnectivityIsValidIndex(nextFaceVertex.GetValue(), _faceVertexPoints.size()))
+                    continue;
+
+                const uint32_t edgeIndex = cornerEdges[cornerCursor++];
+                const MeshEdgeConnectivity& conn = _edgeConnectivity[edgeIndex];
+                _faceVertexRefsByEdge[conn.firstFaceVertex + faceVertexCounts[edgeIndex]++] = faceVertex;
+                if (lastPolygonByEdge[edgeIndex] != polygonIndex)
+                {
+                    _polygonRefsByEdge[conn.firstPolygon + polygonCounts[edgeIndex]++] = MeshPolygonId{ polygonIndex };
+                    lastPolygonByEdge[edgeIndex] = polygonIndex;
+                }
+            }
         }
     }
 
@@ -167,29 +228,40 @@ namespace zen
         _faceVertexRefsByPoint.clear();
         std::fill(_pointConnectivity.begin(), _pointConnectivity.end(), MeshPointConnectivity{});
 
-        std::vector<std::vector<MeshFaceVertexId>> connectedFaceVertices{};
-        connectedFaceVertices.resize(_pointPositions.size());
-
+        // 二段階 CSR(RebuildEdges と同じ理由): count → prefix sum → flat 書き込み。
+        std::vector<uint32_t> counts(_pointPositions.size(), 0u);
         for (size_t faceVertexIndex = 0; faceVertexIndex < _faceVertexPoints.size(); ++faceVertexIndex)
         {
             MeshPointId point = _faceVertexPoints[faceVertexIndex];
             if (ConnectivityIsValidIndex(point.GetValue(), _pointPositions.size()))
-                connectedFaceVertices[point.GetValue()].push_back(MeshFaceVertexId{ ConnectivityToElementIndex(faceVertexIndex) });
+                ++counts[point.GetValue()];
         }
 
-        for (size_t pointIndex = 0; pointIndex < connectedFaceVertices.size(); ++pointIndex)
+        size_t refTotal = 0;
+        for (size_t pointIndex = 0; pointIndex < counts.size(); ++pointIndex)
         {
             MeshPointConnectivity& connectivity = _pointConnectivity[pointIndex];
-            const std::vector<MeshFaceVertexId>& faceVertices = connectedFaceVertices[pointIndex];
-            connectivity.firstConnectedFaceVertex = ConnectivityToElementIndex(_faceVertexRefsByPoint.size());
-            connectivity.connectedFaceVertexCount = ConnectivityToElementIndex(faceVertices.size());
-            _faceVertexRefsByPoint.insert(_faceVertexRefsByPoint.end(), faceVertices.begin(), faceVertices.end());
+            connectivity.firstConnectedFaceVertex = ConnectivityToElementIndex(refTotal);
+            connectivity.connectedFaceVertexCount = counts[pointIndex];
+            refTotal += counts[pointIndex];
+        }
+        _faceVertexRefsByPoint.resize(refTotal);
+
+        std::fill(counts.begin(), counts.end(), 0u);
+        for (size_t faceVertexIndex = 0; faceVertexIndex < _faceVertexPoints.size(); ++faceVertexIndex)
+        {
+            MeshPointId point = _faceVertexPoints[faceVertexIndex];
+            if (!ConnectivityIsValidIndex(point.GetValue(), _pointPositions.size()))
+                continue;
+            const MeshPointConnectivity& connectivity = _pointConnectivity[point.GetValue()];
+            _faceVertexRefsByPoint[connectivity.firstConnectedFaceVertex + counts[point.GetValue()]++] =
+                MeshFaceVertexId{ ConnectivityToElementIndex(faceVertexIndex) };
         }
     }
 
     zen::Span<const MeshFaceVertexId> MeshDescriptor::GetEdgeFaceVertices(MeshEdgeId edgeId) const
     {
-        EnsureConnectivity();
+        EnsureEdges();
         ZEN_EXPECTS(ConnectivityIsValidIndex(edgeId.GetValue(), _edgeConnectivity.size()));
         const MeshEdgeConnectivity& conn = _edgeConnectivity[edgeId.GetValue()];
         if (conn.faceVertexCount == 0)
@@ -200,7 +272,7 @@ namespace zen
 
     zen::Span<const MeshPolygonId> MeshDescriptor::GetEdgePolygons(MeshEdgeId edgeId) const
     {
-        EnsureConnectivity();
+        EnsureEdges();
         ZEN_EXPECTS(ConnectivityIsValidIndex(edgeId.GetValue(), _edgeConnectivity.size()));
         const MeshEdgeConnectivity& conn = _edgeConnectivity[edgeId.GetValue()];
         if (conn.polygonCount == 0)
@@ -211,7 +283,7 @@ namespace zen
 
     zen::Span<const MeshFaceVertexId> MeshDescriptor::GetPointFaceVertices(MeshPointId point) const
     {
-        EnsureConnectivity();
+        EnsurePointConnectivity();
         ZEN_EXPECTS(ConnectivityIsValidIndex(point.GetValue(), _pointConnectivity.size()));
         const MeshPointConnectivity& connectivity = _pointConnectivity[point.GetValue()];
         if (connectivity.connectedFaceVertexCount == 0)

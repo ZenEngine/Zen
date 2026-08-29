@@ -9,9 +9,16 @@ namespace zen::ui
 {
 	class IUiFontProvider;
 
+	/** 1回の paint(UiRoot::PaintIfNeeded)の統計。ui.stats 等の観測用。 */
+	struct UiPaintStats final
+	{
+		uint32_t recordedCacheLayers{ 0 };	// 今回記録し直した境界の数
+		uint32_t replayedCacheLayers{ 0 };	// 記録済みを再生した境界の数
+	};
+
 	/**
 	* paint 走査のコンテキスト。「現在の DrawList」はここが持つ
-	* (UiRoot 固定所有にしない=将来の layer / subtree paint cache が差し替えられる形)。
+	* (UiRoot 固定所有にしない=UiCacheLayer が自前の DrawList で部分木を記録するときに差し替える)。
 	*/
 	class UiPaintContext final
 	{
@@ -24,8 +31,27 @@ namespace zen::ui
 		{
 		}
 
+		/** 部分木記録用: 外側コンテキストの環境(不透明度・フォント世代・統計)を引き継いだ子コンテキスト。 */
+		UiPaintContext(UiDrawList& drawList, const UiPaintContext& outer, TArray<UiViewportSlotItem>* viewportSlots) noexcept
+			: _drawList{ &drawList }
+			, _fontProvider{ outer._fontProvider }
+			, _viewportSlots{ viewportSlots }
+			, _stats{ outer._stats }
+			, _opacity{ outer._opacity }
+			, _fontVersion{ outer._fontVersion }
+		{
+		}
+
 		[[nodiscard]] UiDrawList& DrawList() noexcept { return *_drawList; }
 		[[nodiscard]] IUiFontProvider* FontProvider() const noexcept { return _fontProvider; }
+
+		/** 統計の収集先(UiRoot が設定。null = 収集しない)。 */
+		void SetStats(UiPaintStats* stats) noexcept { _stats = stats; }
+		[[nodiscard]] UiPaintStats* Stats() const noexcept { return _stats; }
+
+		/** paint 開始時点のグリフキャッシュ世代(UiCacheLayer が記録の有効性判定に使う)。 */
+		void SetFontVersion(const uint32_t version) noexcept { _fontVersion = version; }
+		[[nodiscard]] uint32_t GetFontVersion() const noexcept { return _fontVersion; }
 
 		/**
 		* シーン viewport 合成項目を発行する(UiViewportSlot の PaintContent が呼ぶ)。
@@ -61,6 +87,8 @@ namespace zen::ui
 		UiDrawList* _drawList;
 		IUiFontProvider* _fontProvider;
 		TArray<UiViewportSlotItem>* _viewportSlots{ nullptr }; // 収集先(UiRoot 所有・非所有参照。null = 収集しない)
+		UiPaintStats* _stats{ nullptr };
 		float _opacity{ 1.0f };
+		uint32_t _fontVersion{ 0 };
 	};
 }

@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
 using Avalonia.Threading;
 using ZenEditor.Controls;
+using ZenEditor.UI;
 
 namespace ZenEditor.App.Views
 {

@@ -1,23 +1,46 @@
 // このファイルはZenHeaderToolによって自動生成されています。手で編集しないでください。
 // 再生成: ZenHeaderTool <SourcesRoot>
 #include <ZnCore/Reflection/TypeInfo.h>
+#include <ZnUiCore/Commands/UiCommand.h>
 #include <ZnUiCore/Geometry/UiGeometry.h>
 #include <ZnUiCore/Layout/UiLayoutTypes.h>
 #include <ZnUiCore/Paint/UiColor.h>
 #include <ZnUiCore/Style/UiStyles.h>
 #include <ZnUiCore/Text/UiFontProvider.h>
 #include <ZnUiCore/Widgets/UiButton.h>
+#include <ZnUiCore/Widgets/UiCacheLayer.h>
 #include <ZnUiCore/Widgets/UiCheckBox.h>
+#include <ZnUiCore/Widgets/UiComboBox.h>
+#include <ZnUiCore/Widgets/UiDropZone.h>
 #include <ZnUiCore/Widgets/UiImage.h>
+#include <ZnUiCore/Widgets/UiLayoutPanels.h>
+#include <ZnUiCore/Widgets/UiListView.h>
+#include <ZnUiCore/Widgets/UiMenu.h>
 #include <ZnUiCore/Widgets/UiOverlay.h>
 #include <ZnUiCore/Widgets/UiPanel.h>
+#include <ZnUiCore/Widgets/UiPopup.h>
 #include <ZnUiCore/Widgets/UiProgressBar.h>
+#include <ZnUiCore/Widgets/UiScrollBar.h>
 #include <ZnUiCore/Widgets/UiScrollBox.h>
 #include <ZnUiCore/Widgets/UiShow.h>
 #include <ZnUiCore/Widgets/UiSlider.h>
+#include <ZnUiCore/Widgets/UiSplitter.h>
 #include <ZnUiCore/Widgets/UiStackPanel.h>
+#include <ZnUiCore/Widgets/UiTabControl.h>
 #include <ZnUiCore/Widgets/UiTextBlock.h>
+#include <ZnUiCore/Widgets/UiTextBox.h>
+#include <ZnUiCore/Widgets/UiTreeView.h>
 #include <ZnUiCore/Widgets/UiWidget.h>
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiCommandScope)
+	ZEN_REFLECT_SUPER(UiOverlay)
+ZEN_END_REFLECT(UiCommandScope)
+}
+}
 
 namespace zen
 {
@@ -68,6 +91,13 @@ ZEN_BEGIN_REFLECT_ENUM_NAMED(::zen::ui::UiStackDirection, UiStackDirection)
 	ZEN_REFLECT_ENUM_VALUE(Horizontal)
 ZEN_END_REFLECT_ENUM(::zen::ui::UiStackDirection)
 
+ZEN_BEGIN_REFLECT_ENUM_NAMED(::zen::ui::UiDock, UiDock)
+	ZEN_REFLECT_ENUM_VALUE(Left)
+	ZEN_REFLECT_ENUM_VALUE(Top)
+	ZEN_REFLECT_ENUM_VALUE(Right)
+	ZEN_REFLECT_ENUM_VALUE(Bottom)
+ZEN_END_REFLECT_ENUM(::zen::ui::UiDock)
+
 namespace zen
 {
 namespace ui
@@ -78,6 +108,11 @@ ZEN_BEGIN_REFLECT_STRUCT(UiLayoutParams)
 	ZEN_REFLECT_FIELD(anchorOffset)
 	ZEN_REFLECT_FIELD(crossAlignment)
 	ZEN_REFLECT_FIELD(flexGrow)
+	ZEN_REFLECT_FIELD(gridRow)
+	ZEN_REFLECT_FIELD(gridColumn)
+	ZEN_REFLECT_FIELD(gridRowSpan)
+	ZEN_REFLECT_FIELD(gridColumnSpan)
+	ZEN_REFLECT_FIELD(dock)
 ZEN_END_REFLECT(UiLayoutParams)
 }
 }
@@ -112,7 +147,10 @@ namespace zen
 namespace ui
 {
 ZEN_BEGIN_REFLECT_STRUCT(UiFontDesc)
+	ZEN_REFLECT_FIELD(family)
 	ZEN_REFLECT_FIELD(size)
+	ZEN_REFLECT_FIELD(weight)
+	ZEN_REFLECT_FIELD(italic)
 ZEN_END_REFLECT(UiFontDesc)
 }
 }
@@ -140,10 +178,40 @@ namespace zen
 {
 namespace ui
 {
+ZEN_BEGIN_REFLECT_CLASS(UiCacheLayer)
+	ZEN_REFLECT_SUPER(UiOverlay)
+ZEN_END_REFLECT(UiCacheLayer)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
 ZEN_BEGIN_REFLECT_CLASS(UiCheckBox)
 	ZEN_REFLECT_SUPER(UiWidget)
 	ZEN_REFLECT_FIELD(_checked)
 ZEN_END_REFLECT(UiCheckBox)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiComboBox)
+	ZEN_REFLECT_SUPER(UiWidget)
+ZEN_END_REFLECT(UiComboBox)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiDropZone)
+	ZEN_REFLECT_SUPER(UiOverlay)
+ZEN_END_REFLECT(UiDropZone)
 }
 }
 
@@ -161,6 +229,131 @@ ZEN_BEGIN_REFLECT_CLASS(UiImage)
 	ZEN_REFLECT_FIELD(_gradientVertical)
 	ZEN_REFLECT_FIELD(_hasGradient)
 ZEN_END_REFLECT(UiImage)
+}
+}
+
+ZEN_BEGIN_REFLECT_ENUM_NAMED(::zen::ui::UiGridUnit, UiGridUnit)
+	ZEN_REFLECT_ENUM_VALUE(Auto)
+	ZEN_REFLECT_ENUM_VALUE(Pixel)
+	ZEN_REFLECT_ENUM_VALUE(Star)
+ZEN_END_REFLECT_ENUM(::zen::ui::UiGridUnit)
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_STRUCT(UiGridLength)
+	ZEN_REFLECT_FIELD(unit)
+	ZEN_REFLECT_FIELD(value)
+ZEN_END_REFLECT(UiGridLength)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiGrid)
+	ZEN_REFLECT_SUPER(UiPanel)
+	ZEN_REFLECT_FIELD(_rows)
+	ZEN_REFLECT_FIELD(_columns)
+	ZEN_REFLECT_FIELD(_spacing)
+ZEN_END_REFLECT(UiGrid)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiDockPanel)
+	ZEN_REFLECT_SUPER(UiPanel)
+	ZEN_REFLECT_FIELD(_lastChildFill)
+ZEN_END_REFLECT(UiDockPanel)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiWrapPanel)
+	ZEN_REFLECT_SUPER(UiPanel)
+	ZEN_REFLECT_FIELD(_direction)
+	ZEN_REFLECT_FIELD(_spacing)
+ZEN_END_REFLECT(UiWrapPanel)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiListRow)
+	ZEN_REFLECT_SUPER(UiOverlay)
+ZEN_END_REFLECT(UiListRow)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiListView)
+	ZEN_REFLECT_SUPER(UiWidget)
+ZEN_END_REFLECT(UiListView)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiMenuItem)
+	ZEN_REFLECT_SUPER(UiWidget)
+	ZEN_REFLECT_FIELD(_checkable)
+	ZEN_REFLECT_FIELD(_checked)
+ZEN_END_REFLECT(UiMenuItem)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiMenuSeparator)
+	ZEN_REFLECT_SUPER(UiWidget)
+ZEN_END_REFLECT(UiMenuSeparator)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiMenu)
+	ZEN_REFLECT_SUPER(UiStackPanel)
+ZEN_END_REFLECT(UiMenu)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiMenuBar)
+	ZEN_REFLECT_SUPER(UiStackPanel)
+ZEN_END_REFLECT(UiMenuBar)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiMenuBarItem)
+	ZEN_REFLECT_SUPER(UiWidget)
+ZEN_END_REFLECT(UiMenuBarItem)
 }
 }
 
@@ -188,12 +381,54 @@ namespace zen
 {
 namespace ui
 {
+ZEN_BEGIN_REFLECT_CLASS(UiPopupHost)
+	ZEN_REFLECT_SUPER(UiWidget)
+ZEN_END_REFLECT(UiPopupHost)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiPopup)
+	ZEN_REFLECT_SUPER(UiOverlay)
+ZEN_END_REFLECT(UiPopup)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiToolTip)
+	ZEN_REFLECT_SUPER(UiWidget)
+	ZEN_REFLECT_FIELD(_text)
+ZEN_END_REFLECT(UiToolTip)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
 ZEN_BEGIN_REFLECT_CLASS(UiProgressBar)
 	ZEN_REFLECT_SUPER(UiWidget)
 	ZEN_REFLECT_FIELD(_fillColor)
 	ZEN_REFLECT_FIELD(_backgroundColor)
 	ZEN_REFLECT_FIELD(_cornerRadius)
 ZEN_END_REFLECT(UiProgressBar)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiScrollBar)
+	ZEN_REFLECT_SUPER(UiWidget)
+	ZEN_REFLECT_FIELD(_orientation)
+ZEN_END_REFLECT(UiScrollBar)
 }
 }
 
@@ -234,11 +469,56 @@ namespace zen
 {
 namespace ui
 {
+ZEN_BEGIN_REFLECT_CLASS(UiSplitter)
+	ZEN_REFLECT_SUPER(UiPanel)
+	ZEN_REFLECT_FIELD(_orientation)
+	ZEN_REFLECT_FIELD(_firstLength)
+	ZEN_REFLECT_FIELD(_minFirst)
+	ZEN_REFLECT_FIELD(_minSecond)
+ZEN_END_REFLECT(UiSplitter)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
 ZEN_BEGIN_REFLECT_CLASS(UiStackPanel)
 	ZEN_REFLECT_SUPER(UiPanel)
 	ZEN_REFLECT_FIELD(_direction)
 	ZEN_REFLECT_FIELD(_spacing)
 ZEN_END_REFLECT(UiStackPanel)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiTabHeader)
+	ZEN_REFLECT_SUPER(UiWidget)
+	ZEN_REFLECT_FIELD(_closable)
+ZEN_END_REFLECT(UiTabHeader)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiTabStrip)
+	ZEN_REFLECT_SUPER(UiPanel)
+ZEN_END_REFLECT(UiTabStrip)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiTabControl)
+	ZEN_REFLECT_SUPER(UiWidget)
+ZEN_END_REFLECT(UiTabControl)
 }
 }
 
@@ -252,6 +532,40 @@ ZEN_BEGIN_REFLECT_CLASS(UiTextBlock)
 	ZEN_REFLECT_FIELD(_font)
 	ZEN_REFLECT_FIELD(_color)
 ZEN_END_REFLECT(UiTextBlock)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiTextBox)
+	ZEN_REFLECT_SUPER(UiWidget)
+	ZEN_REFLECT_FIELD(_placeholder)
+	ZEN_REFLECT_FIELD(_multiLine)
+	ZEN_REFLECT_FIELD(_readOnly)
+ZEN_END_REFLECT(UiTextBox)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiTreeExpander)
+	ZEN_REFLECT_SUPER(UiWidget)
+ZEN_END_REFLECT(UiTreeExpander)
+}
+}
+
+namespace zen
+{
+namespace ui
+{
+ZEN_BEGIN_REFLECT_CLASS(UiTreeView)
+	ZEN_REFLECT_SUPER(UiListView)
+	ZEN_REFLECT_FIELD(_indent)
+ZEN_END_REFLECT(UiTreeView)
 }
 }
 
@@ -282,6 +596,7 @@ namespace ui
 ZEN_BEGIN_REFLECT_CLASS(UiWidget)
 	ZEN_REFLECT_FIELD(_semanticRole)
 	ZEN_REFLECT_FIELD(_semanticName)
+	ZEN_REFLECT_FIELD(_toolTip)
 	ZEN_REFLECT_FIELD(_layoutParams)
 	ZEN_REFLECT_FIELD(_preferredSize)
 	ZEN_REFLECT_FIELD(_visibility)

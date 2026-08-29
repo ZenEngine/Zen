@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace ZenEditor.Core.Assets
 {
@@ -15,6 +16,9 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>この id のアセットに未保存編集があるか。</summary>
         bool IsDirty(AssetId id);
+
+        /// <summary>現在 dirty な全 id のスナップショット(Save All 用)。</summary>
+        IReadOnlyCollection<AssetId> DirtyAssets { get; }
 
         /// <summary>id を dirty にする(無効 id は無視)。新たに dirty 化したとき <see cref="DirtyChanged"/> 発火。</summary>
         void MarkDirty(AssetId id);

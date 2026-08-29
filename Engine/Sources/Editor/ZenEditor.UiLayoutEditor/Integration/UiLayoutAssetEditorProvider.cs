@@ -4,7 +4,8 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using ZenEditor.Core.Assets;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
+using ZenEditor.AssetTools;
 using ZenEditor.Reflection;
 
 namespace ZenEditor.UiLayoutEditor.Integration

@@ -31,6 +31,10 @@ namespace Zen
             // マークアップ資産(ウィジェットツリー ⇔ JSON)。リフレクション駆動の構造化シリアライズ。
             conf.AddPrivateDependency<FileSystemProject>(target);
             conf.AddPrivateDependency<JsonProject>(target);
+            // テキストスタック(FreeTypeFontProvider): ラスタライズ=FreeType、シェーピング=HarfBuzz(hb-ft)。
+            // どちらもヘッドレス(RHI 非依存)なので UiCore に置き、UiCoreTests で実フォントを使って検証する。
+            conf.AddPrivateDependency<FreetypeProject>(target);
+            conf.AddPrivateDependency<HarfbuzzProject>(target);
 
             // ZenHeaderTool: ZNCLASS/ZNPROPERTY 等のマーカーから <Module>.generated.cpp を再生成する。
             string headerToolExe = Path.Combine(HostToolsTargetPath, "win64", "Zen-HeaderTool.exe");

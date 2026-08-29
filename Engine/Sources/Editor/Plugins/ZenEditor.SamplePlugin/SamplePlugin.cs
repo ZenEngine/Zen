@@ -2,7 +2,7 @@ using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 
 namespace ZenEditor.SamplePlugin
 {

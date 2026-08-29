@@ -7,6 +7,7 @@
 #include <ZnEngine/ViewportId.h> // ViewportId / ViewportContextRegistry(描画対象を id で解決)
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnCore/Containers/Span.h>
+#include <ZnUiCore/Text/UiFontAtlas.h>
 #include <ZnCore/Misc/Paths.h>
 #include <ZnCore/Strings/String.h>
 #include <unordered_map>
@@ -73,6 +74,25 @@ namespace zen
 		* ImGui の間に GameUi パスが入り、毎フレームその内容を発行する(エディタImGuiが常に最前面)。
 		*/
 		void SetGameUiSource(const ui::UiDrawList* drawList) { _gameUiDrawList = drawList; }
+		/**
+		* 追加ウィンドウのゲームUI(UiSystem の窓サーフェス)。窓ごとの DrawList と論理→物理スケール。
+		* null で解除。オーバーレイ窓(最初の窓)は SetGameUiSource/SetGameUiContentScale のまま。
+		*/
+		void SetWindowGameUiSource(UiWindow& window, const ui::UiDrawList* drawList, float contentScale);
+
+		/**
+		* ゲームUIのフォントアトラス供給元(FreeTypeFontProvider。非所有。null 可)。設定すると毎フレーム
+		* グラフ構築時に dirty ページを GPU へ反映し、GameUi パスのテクスチャ解決に使う。
+		*/
+		void SetGameUiFontAtlas(ui::IUiFontAtlasSource* source) { _gameUiFontAtlas = source; }
+
+		/** ゲームUIのカーソル要求(ImGui が矢印のときだけ使う)。null で無効。 */
+		/** ImGui フレーム内(オーバーレイ窓)で呼ぶ追加の描画フック(UiSystem の Inspector 等)。 */
+		using ImGuiOverlayDraw = void (*)();
+		void SetImGuiOverlayDraw(const ImGuiOverlayDraw draw) { _imguiOverlayDraw = draw; }
+
+		using GameUiCursorProvider = CursorShape (*)();
+		void SetGameUiCursorProvider(const GameUiCursorProvider provider) { _gameUiCursorProvider = provider; }
 
 		/**
 		* ゲームUIのコンテンツスケール(論理px→物理px)。UiSystem::GetContentScale と同じ値を
@@ -138,6 +158,16 @@ namespace zen
 		// ゲームUI(ZnUiCore)の発行。DrawList は UiSystem 所有(非所有)、バッチレンダラは遅延生成。
 		std::unique_ptr<UiBatchRenderer> _gameUi{};
 		const ui::UiDrawList* _gameUiDrawList{ nullptr };
+		struct WindowGameUiSource
+		{
+			const ui::UiDrawList* drawList{ nullptr };
+			float contentScale{ 1.0f };
+		};
+		std::unordered_map<UiWindow*, WindowGameUiSource> _windowGameUiSources{};
+		ui::IUiFontAtlasSource* _gameUiFontAtlas{ nullptr };	// FreeType アトラス(非所有)
+		GameUiCursorProvider _gameUiCursorProvider{ nullptr };
+		ImGuiOverlayDraw _imguiOverlayDraw{ nullptr };
+		std::unique_ptr<class UiFontAtlasUploader> _gameUiFontAtlasUploader{};	// 遅延生成
 		float _gameUiContentScale{ 1.0f };	// 論理px→物理px(UiSystem と同値を毎フレーム供給)
 
 		// スクリーンショット(TakeScreenShot): 次フレームの Present 直前に同期コピー→PNG 書き出し。

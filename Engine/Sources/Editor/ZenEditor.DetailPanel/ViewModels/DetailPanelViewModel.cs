@@ -10,7 +10,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
 using ZenEditor.Reflection.Mock;

@@ -1,7 +1,7 @@
 using System;
 using System.Linq;
 using Xunit;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 
 namespace ZenEditor.Tests
 {

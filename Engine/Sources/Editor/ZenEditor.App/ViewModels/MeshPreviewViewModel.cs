@@ -15,9 +15,10 @@ using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel;
 using ZenEditor.DetailPanel.ViewModels;
-using ZenEditor.Extensibility;
 using ZenEditor.Ipc;
 using ZenEditor.Reflection.Config;
+using ZenEditor.Settings;
+using ZenEditor.App.Config;
 
 namespace ZenEditor.App.ViewModels
 {
@@ -32,12 +33,16 @@ namespace ZenEditor.App.ViewModels
     public sealed partial class MeshPreviewViewModel : ObservableObject, IEditorTabDocument
     {
         private readonly RuntimeChannel _channel;
+        private readonly ZenEditor.RuntimePreview.IPreviewCommands _previewCommands;
         private readonly IAssetManager _assets;
         private readonly IAssetRegistry _registry;
         private readonly IContentMount _mount;
         private readonly IUndoService _undo;
         private readonly IClipboardService _clipboard;
         private readonly IPropertyEditorRegistry _propertyEditors; // アセットピッカー(検索付き)等の共有編集子
+        private readonly IConfigService _config;                     // 環境表示設定(PreviewEnvironmentSettings)の永続化
+        private readonly ZenEditor.RuntimePreview.AssetPreviewService _preview; // Open 送信の契機(環境設定を後追い送信)
+        private bool _suppressEnvironmentSave;                       // 設定読み込み中の再帰保存/送信ガード
         private StaticMeshAsset? _asset;
         private SkinnedMeshAsset? _skinnedAsset; // SkinnedMesh 表示中は _asset の代わりにこちら
 
@@ -81,11 +86,18 @@ namespace ZenEditor.App.ViewModels
             ZenEditor.RuntimePreview.PreviewViewModes.Standard;
 
         public MeshPreviewViewModel(RuntimeChannel channel,
+            ZenEditor.RuntimePreview.IPreviewCommands previewCommands,
             IAssetManager assets, IAssetRegistry registry, IContentMount mount,
-            IUndoService undo, IClipboardService clipboard, IPropertyEditorRegistry propertyEditors)
+            IUndoService undo, IClipboardService clipboard, IPropertyEditorRegistry propertyEditors,
+            IConfigService config, ZenEditor.RuntimePreview.AssetPreviewService preview)
         {
             _propertyEditors = propertyEditors;
+            _config = config;
+            _preview = preview;
             _channel = channel;
+            _previewCommands = previewCommands;
+            LoadEnvironmentSettings();
+            _preview.SessionOpenSent += OnSessionOpenSent;
             _assets = assets;
             _registry = registry;
             _mount = mount;
@@ -145,6 +157,7 @@ namespace ZenEditor.App.ViewModels
         public void Detach()
         {
             _assets.DirtyChanged -= OnDirtyChanged;
+            _preview.SessionOpenSent -= OnSessionOpenSent;
             if (EditorUI.Menus is { } menuService)
             {
                 menuService.Changed -= _rebuildMenuBar;
@@ -171,14 +184,124 @@ namespace ZenEditor.App.ViewModels
         {
             if (value != null)
             {
-                _ = ZenEditor.RuntimePreview.PreviewViewModes.SendViewModeAsync(_channel, SessionId, value);
+                _ = _previewCommands.SetViewModeAsync(SessionId, value);
             }
         }
 
         partial void OnEnvironmentEnabledChanged(bool value)
         {
-            _ = ZenEditor.RuntimePreview.PreviewViewModes.SendEnvironmentAsync(_channel, SessionId, value);
+            _ = _previewCommands.SetEnvironmentAsync(SessionId, value);
             BuildMenuBar(); // 表示メニューのチェック状態を反映
+        }
+
+        // ===== HDR 環境の表示設定(UE の Preview Scene Settings 相当。真実 = PreviewEnvironmentSettings) =====
+        // ツールバー「環境 ▾」の変更は即時にこの窓へ送り、ユーザー設定へも保存する(次に開く窓も同条件)。
+        // ランタイムは Open のたびに既定へ戻すため、Open 送信(SessionOpenSent)の直後に全値を送り直す。
+
+        /// <summary>環境の向き(Y 軸回転・度)。IBL と背景の両方に効く。</summary>
+        [ObservableProperty]
+        public partial double EnvironmentRotation { get; set; }
+
+        /// <summary>環境の強度(輝度スケール。1 = 等倍)。</summary>
+        [ObservableProperty]
+        public partial double EnvironmentIntensity { get; set; } = 1.0;
+
+        /// <summary>環境を背景に描くか(OFF = IBL のみ+チェッカー背景)。</summary>
+        [ObservableProperty]
+        public partial bool EnvironmentBackgroundVisible { get; set; } = true;
+
+        /// <summary>背景のぼかし(mip 段。0 = 鮮明)。</summary>
+        [ObservableProperty]
+        public partial double EnvironmentBlur { get; set; }
+
+        /// <summary>環境キューブの仮想パス表示(空 = 既定環境。変更は Preferences → Preview Environment)。</summary>
+        [ObservableProperty]
+        public partial string EnvironmentCubeLabel { get; set; } = "既定環境";
+
+        private void LoadEnvironmentSettings()
+        {
+            PreviewEnvironmentSettings settings = _config.Load<PreviewEnvironmentSettings>();
+            _suppressEnvironmentSave = true;
+            try
+            {
+                EnvironmentRotation = settings.RotationDegrees;
+                EnvironmentIntensity = settings.Intensity;
+                EnvironmentBackgroundVisible = settings.ShowBackground;
+                EnvironmentBlur = settings.BackgroundBlur;
+                EnvironmentCubeLabel = settings.CubeAsset.IsValid && _registry.TryGetAsset(settings.CubeAsset, out AssetRecord cube)
+                    ? cube.Path : "既定環境";
+            }
+            finally
+            {
+                _suppressEnvironmentSave = false;
+            }
+        }
+
+        private void SaveEnvironmentSettings(Action<PreviewEnvironmentSettings> apply)
+        {
+            if (_suppressEnvironmentSave)
+            {
+                return;
+            }
+            PreviewEnvironmentSettings saved = _config.Load<PreviewEnvironmentSettings>();
+            apply(saved);
+            _config.Save(saved);
+        }
+
+        private void OnSessionOpenSent(ulong sessionId)
+        {
+            if (sessionId != SessionId)
+            {
+                return;
+            }
+            SendEnvironmentSettings();
+        }
+
+        /// <summary>この窓の環境表示設定をまとめて送る(Open 後の初期化/再送)。</summary>
+        public void SendEnvironmentSettings()
+        {
+            _ = _previewCommands.SetEnvironmentRotationAsync(SessionId, EnvironmentRotation);
+            _ = _previewCommands.SetEnvironmentIntensityAsync(SessionId, EnvironmentIntensity);
+            _ = _previewCommands.SetEnvironmentBackgroundAsync(SessionId, EnvironmentBackgroundVisible);
+            _ = _previewCommands.SetEnvironmentBlurAsync(SessionId, EnvironmentBlur);
+        }
+
+        /// <summary>環境表示設定を既定(向き 0 / 強度 1 / 背景 ON / ぼかし 0)へ戻す。</summary>
+        [RelayCommand]
+        private void ResetEnvironmentSettings()
+        {
+            EnvironmentRotation = 0.0;
+            EnvironmentIntensity = 1.0;
+            EnvironmentBackgroundVisible = true;
+            EnvironmentBlur = 0.0;
+        }
+
+        partial void OnEnvironmentRotationChanged(double value)
+        {
+            if (_suppressEnvironmentSave) { return; }
+            _ = _previewCommands.SetEnvironmentRotationAsync(SessionId, value);
+            SaveEnvironmentSettings(s => s.RotationDegrees = value);
+        }
+
+        partial void OnEnvironmentIntensityChanged(double value)
+        {
+            if (_suppressEnvironmentSave) { return; }
+            _ = _previewCommands.SetEnvironmentIntensityAsync(SessionId, value);
+            SaveEnvironmentSettings(s => s.Intensity = value);
+        }
+
+        partial void OnEnvironmentBackgroundVisibleChanged(bool value)
+        {
+            if (_suppressEnvironmentSave) { return; }
+            _ = _previewCommands.SetEnvironmentBackgroundAsync(SessionId, value);
+            SaveEnvironmentSettings(s => s.ShowBackground = value);
+        }
+
+        partial void OnEnvironmentBlurChanged(double value)
+        {
+            if (_suppressEnvironmentSave) { return; }
+            _ = _previewCommands.SetEnvironmentBlurAsync(SessionId, value);
+            SaveEnvironmentSettings(s => s.BackgroundBlur = value);
         }
 
         /// <summary>内包コリジョン(凸包/トライメッシュ)のワイヤ表示(表示メニュー/ツールバーのトグル)。</summary>
@@ -268,43 +391,29 @@ namespace ZenEditor.App.ViewModels
         }
 
         /// <summary>
-        /// ImportedMeshGeometry('ZMGI')ヘッダから頂点/三角形数を読む。bulk 全体(LOD ごとに数 MB〜)を
-        /// 統計表示のためだけに常駐させないよう、ここでロードした場合は読み終わりに解放する。
+        /// LOD 統計は要約(<see cref="SkinnedMeshAsset.Summary"/>。import 時に機械生成)から読む=bulk を開かない。
+        /// 要約の無い旧アセットだけ、bulk を一度読んで要約を作る(保存すれば永続化される)。
+        /// bulk 内ヘッダの手書き覗き見は廃止(AssetSystemV2_BulkApi.md §5)。
         /// </summary>
-        private static bool TryReadGeometryCounts(AssetBulkData? bulk, out (int Vertices, int Triangles) counts)
+        private static (int Vertices, int Triangles)[] ReadLodCounts(SkinnedMeshAsset skinned)
         {
-            counts = default;
-            if (bulk == null)
+            if (skinned.Summary.IsEmpty)
             {
-                return false;
-            }
-            bool wasLoaded = bulk.IsLoaded;
-            byte[] bytes;
-            try
-            {
-                bytes = bulk.Load();
-            }
-            catch (Exception e) when (e is IOException or InvalidDataException or NotSupportedException or InvalidOperationException)
-            {
-                // 統計表示のためだけの読み(壊れた/読めない bulk はラベル無しにするだけ。プレビュー自体は開く)。
-                return false;
-            }
-            try
-            {
-                if (bytes.Length < 20 || BitConverter.ToUInt32(bytes, 0) != 0x49474D5Au) // 'ZMGI'
+                try
                 {
-                    return false;
+                    MeshSourceData.Refresh(skinned);
                 }
-                counts = ((int)BitConverter.ToUInt32(bytes, 12), (int)BitConverter.ToUInt32(bytes, 16) / 3);
-                return true;
-            }
-            finally
-            {
-                if (!wasLoaded)
+                catch (Exception e) when (e is IOException or InvalidDataException or NotSupportedException or InvalidOperationException)
                 {
-                    bulk.Unload();
+                    return Array.Empty<(int, int)>(); // 壊れた/読めない bulk はラベル無し(プレビュー自体は開く)
                 }
             }
+            var list = new List<(int, int)>(skinned.Summary.Lods.Count);
+            foreach (MeshLodSummary lod in skinned.Summary.Lods)
+            {
+                list.Add((lod.Vertices, lod.Triangles));
+            }
+            return list.ToArray();
         }
 
         // ===== simple コリジョン(凸包)生成 =====
@@ -486,25 +595,8 @@ namespace ZenEditor.App.ViewModels
             DetailsView = new ZenEditor.DetailPanel.Views.DetailPanel { DataContext = details };
             CollisionStatus = "SkinnedMesh(コリジョン編集対象外)";
 
-            // LOD 統計(bulk ヘッダ読み=ファイル I/O)はバックグラウンドで。
-            AssetBulkData? geometry = skinned.Geometry;
-            List<AssetBulkData> lods = skinned.GeometryLods;
-            (int, int)[] counts = await Task.Run(() =>
-            {
-                var list = new List<(int, int)>();
-                if (TryReadGeometryCounts(geometry, out (int, int) c0))
-                {
-                    list.Add(c0);
-                }
-                foreach (AssetBulkData lod in lods)
-                {
-                    if (TryReadGeometryCounts(lod, out (int, int) c))
-                    {
-                        list.Add(c);
-                    }
-                }
-                return list.ToArray();
-            });
+            // LOD 統計は要約から(旧アセットの初回だけ bulk 読み=ファイル I/O なのでバックグラウンド)。
+            (int, int)[] counts = await Task.Run(() => ReadLodCounts(skinned));
             if (_skinnedAsset == skinned) // 窓の再利用で別アセットへ切り替わっていたら破棄
             {
                 ApplyLodInfo(counts);

@@ -14,6 +14,8 @@ namespace ZenEditor.RuntimePreview
         public void RegisterServices(IServiceCollection services)
         {
             services.AddSingleton<AssetPreviewService>();
+            // 機能エディタ向けの viewport 操作契約。RuntimeChannel はここで包み、外へ出さない。
+            services.AddSingleton<IPreviewCommands>(sp => new RuntimePreviewCommands(sp.GetRequiredService<Ipc.RuntimeChannel>()));
         }
     }
 }

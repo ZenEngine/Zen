@@ -332,9 +332,13 @@ namespace zen
 	* face-vertex の溶接キーに **正規化済み SkinWeight を含める** — (pos,normal,uv) が同値でも
 	* ウェイトが異なる control point 由来の頂点は結合しない(結合すると誤ったスキニングになる)。
 	* SkinBinding(pathHashes/inverseBind/jointBounds/quantBounds)は呼び出し側が別途詰める。
+	* 三角形化は MeshDescriptor::BuildTriangles()(earcut)= BuildRenderMesh と同じ正典三角形化。
+	* 事前に PrepareMeshDescriptorForCook() を呼ぶこと。outIssues(非 null)には
+	* 非単純 polygon(fan フォールバック)の警告を追記する。
 	*/
 	[[nodiscard]] SkinnedRenderMeshData BuildSkinnedRenderMesh(
-		const MeshDescriptor& mesh, Span<const SkinWeight> pointWeights);
+		const MeshDescriptor& mesh, Span<const SkinWeight> pointWeights,
+		std::vector<MeshValidationIssue>* outIssues = nullptr);
 
 	//--- .znasset 入出力(RenderMesh.h の Write/ReadMeshAssetFile と同じ流儀)---
 

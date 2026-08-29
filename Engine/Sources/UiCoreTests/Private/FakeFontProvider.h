@@ -32,6 +32,7 @@ namespace zen::ui
 			{
 				run.glyphs.Add(UiGlyphQuad{ UiRect{ x, 0.0f, advance, font.size }, UiRect{} });
 				out.clusterIndices.Add(static_cast<uint32_t>(i));
+				out.placements.Add(UiGlyphPlacement{ x, advance, 0 });
 				x += advance;
 			}
 			out.lines.Add(UiLineBox{ 0.0f, font.size, font.size * 0.8f, 0, static_cast<uint32_t>(text.Len()) });

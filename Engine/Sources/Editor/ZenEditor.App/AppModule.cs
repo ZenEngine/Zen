@@ -6,7 +6,8 @@ using ZenEditor.App.Viewport;
 using ZenEditor.Core;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Sync;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
+using ZenEditor.AssetTools;
 using ZenEditor.Ipc;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
@@ -28,11 +29,11 @@ namespace ZenEditor.App
             services.AddSingleton<IMenuService, MenuService>();
             services.AddSingleton<IAssetEditorService, AssetEditorService>();
             // アセットのサムネイル(AssetId → JPEG デコード + LRU)。ContentBrowser/マテリアルエディタで共有。
-            services.AddSingleton<UI.Services.IThumbnailService, UI.Services.ThumbnailService>();
+            services.AddSingleton<AssetTools.IThumbnailService, AssetTools.ThumbnailService>();
             // ランタイム描画によるサムネイル生成(StaticMesh/Prefab/Material)。要求口は UI 層の
             // interface、実体は App(Ipc/SceneSync 所有)側。ContentBrowser の自動要求と右クリック
             // コマンドが共有する。
-            services.AddSingleton<UI.Services.IThumbnailGenerationService, Services.ThumbnailGenerationService>();
+            services.AddSingleton<AssetTools.IThumbnailGenerationService, Services.ThumbnailGenerationService>();
 
             // リフレクションのスキーマ(Details パネル等で共有する単一インスタンス)。
             // C++ ランタイムが --run=SchemaDump で出力した reflection.schema.json を読み込む。

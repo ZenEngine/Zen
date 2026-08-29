@@ -7,6 +7,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Xunit;
 using ZenEditor.Controls;
+using ZenEditor.UI;
 
 namespace ZenEditor.UITests
 {

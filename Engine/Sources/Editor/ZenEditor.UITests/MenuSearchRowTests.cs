@@ -8,7 +8,6 @@ using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
 using Xunit;
-using ZenEditor.Extensibility;
 using ZenEditor.UI;
 
 namespace ZenEditor.UITests
@@ -251,6 +250,61 @@ namespace ZenEditor.UITests
             var panel = Assert.IsType<StackPanel>(match.Header); // ラベル + "(Edit)" の 2 段組
             Assert.Equal("Undo", ((TextBlock)panel.Children[0]).Text);
             Assert.Equal("(Edit)", ((TextBlock)panel.Children[1]).Text);
+        }
+
+        /// <summary>
+        /// 検索行はメニュー幅いっぱい(既定テンプレートだと兄弟のショートカット列/サブメニュー矢印列が
+        /// SharedSizeGroup で予約され、検索欄の右に空きが残る)。ショートカット付きの兄弟を並べて、
+        /// 検索 TextBox が兄弟項目の幅から左右余白(11+11)を引いた幅を占めることを見る。
+        /// </summary>
+        [AvaloniaFact]
+        public void SearchRow_TextBox_FillsFullMenuWidth_EvenWithGestureSiblings()
+        {
+            IMenuService? prevMenus = EditorUI.Menus;
+            ICommandRegistry? prevCommands = EditorUI.Commands;
+            try
+            {
+                var commands = new CommandRegistry();
+                var keymap = new Keymap();
+                var menus = new MenuService(commands, keymap);
+                for (int i = 0; i < 3; i++)
+                {
+                    string id = $"test.wide{i}";
+                    commands.Register(new CommandDescriptor { Id = id, Title = $"A fairly long command title {i}", Execute = _ => { } });
+                    menus.AddItem("Test.WideCtx", new MenuItemEntry { Id = id, CommandId = id });
+                }
+                keymap.Add(new ZenEditor.UI.KeyBinding { Chord = new KeyChord(ModKeys.Ctrl | ModKeys.Shift, "K"), CommandId = "test.wide0" });
+                EditorUI.Commands = commands;
+                EditorUI.Menus = menus;
+                var target = new Border { Width = 100, Height = 100 };
+                MenuExtensions.SetSearchThreshold(target, 0);
+                MenuExtensions.SetContextMenuId(target, "Test.WideCtx");
+                var window = new Window { Width = 600, Height = 400, Content = target };
+                window.Show();
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                try
+                {
+                    target.RaiseEvent(new ContextRequestedEventArgs());
+                    Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                    var source = (System.Collections.ObjectModel.ObservableCollection<Control>)target.ContextMenu!.ItemsSource!;
+                    var row = (MenuItem)source[0];
+                    var sibling = (MenuItem)source[1];
+                    row.UpdateLayout();
+                    sibling.UpdateLayout();
+                    TextBox box = SearchBoxOf(source)!;
+                    Assert.True(sibling.Bounds.Width > 0);
+                    Assert.InRange(box.Bounds.Width, sibling.Bounds.Width - 22 - 2, sibling.Bounds.Width - 22 + 2);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            }
+            finally
+            {
+                EditorUI.Menus = prevMenus;
+                EditorUI.Commands = prevCommands;
+            }
         }
     }
 }

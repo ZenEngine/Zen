@@ -185,6 +185,7 @@ namespace zen
 			const float distance{ ComputePreviewFitDistance(
 				client->Camera(), boundsMin, boundsMax, _focusDistanceScale) };
 			client->FocusOn(center, distance);
+			_refocusOnReady = false; // 初回フレーミングは消費済み(以降の Refresh はカメラを動かさない)
 			ZEN_LOG(LogMeshPreviewController, Info,
 				u8"プレビュー: メッシュ Ready → FocusOn(center=({X},{Y},{Z}) distance={Distance})",
 				center.GetX(), center.GetY(), center.GetZ(), distance);
@@ -202,7 +203,10 @@ namespace zen
 		if (_pendingMeshGuid.IsValid())
 		{
 			// 同じメッシュを再要求=未解決参照へ張り替え → Update のポーリングが新世代を掴む(型は現状維持)。
-			ShowInternal(_pendingMeshGuid, _latestRequestId + 1, /*refocus*/ false, _skinned);
+			// カメラは動かさない — ただし初回フレーミングがまだ済んでいない(Open 直後に cooked パス登録
+			// → NotifyAssetReloaded が先着した)場合は保留中の refocus を引き継ぐ。ここで false に潰すと
+			// 原点から離れたメッシュがカメラ初期位置(原点)のまま映らない。
+			ShowInternal(_pendingMeshGuid, _latestRequestId + 1, /*refocus*/ _refocusOnReady, _skinned);
 		}
 	}
 

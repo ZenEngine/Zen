@@ -86,6 +86,8 @@ namespace zen
 			RGBufferReadAccess drawArgs{};
 			RGBufferReadAccess visibleList{};
 			RGBufferReadAccess occludedFlags{}; // debug 赤塗り(無効 = debug off)
+			RGBufferReadAccess slotClass{};     // RasterClass(hybrid 時のみ有効)
+			RGBufferReadAccess overdraw{};      // Overdraw(計上時のみ有効)
 			RGTextureHandle output{};
 		};
 		const DebugViewPassData& pass{ graph.AddRasterPass<DebugViewPassData>(
@@ -95,13 +97,14 @@ namespace zen
 				// 選択モードが実際にサンプルする入力だけを Read 宣言する(対応は DebugView.slang の switch)。
 				// 読まない入力の上流パス(SSAO/ライティング/スカイ/Bloom 等)は RenderGraph の参照カウント
 				// カリングで自動的に消える=デバッグビュー中は表示に寄与しないパスを計算しない。
-				const bool needAlbedo{ mode == DebugViewMode::Albedo };
+				const bool needAlbedo{ mode == DebugViewMode::Albedo || mode == DebugViewMode::Unlit };
 				const bool needNormal{ mode == DebugViewMode::Normal || mode == DebugViewMode::AmbientSh };
 				const bool needRm{ mode == DebugViewMode::Roughness || mode == DebugViewMode::Metallic };
 				const bool needDepth{ mode == DebugViewMode::Depth || mode == DebugViewMode::AmbientSh
-					|| mode == DebugViewMode::PipelineAttribution || mode == DebugViewMode::Ssao };
+					|| mode == DebugViewMode::PipelineAttribution || mode == DebugViewMode::Ssao
+					|| mode == DebugViewMode::Unlit };
 				const bool needSsao{ mode == DebugViewMode::Ssao };
-				const bool needScene{ mode == DebugViewMode::SceneColorHdr };
+				const bool needScene{ mode == DebugViewMode::SceneColorHdr || mode == DebugViewMode::Unlit };
 				if (needAlbedo) { passData.albedo = builder.Read(graph.CreateSRV(inputs.albedo)); }
 				if (needNormal) { passData.normal = builder.Read(graph.CreateSRV(inputs.normal)); }
 				if (needRm) { passData.rm = builder.Read(graph.CreateSRV(inputs.rm)); }
@@ -139,12 +142,31 @@ namespace zen
 				{
 					passData.visBuffer = builder.Read(graph.CreateSRV(inputs.visBuffer));
 				}
+				// MPH ビュー(15-17): payload → 可視リスト → インスタンス(bindless)で復元する。
+				if ((mode == DebugViewMode::TriangleDensity || mode == DebugViewMode::ClusterLod
+					|| mode == DebugViewMode::RasterClass) && inputs.visBuffer.IsValid())
+				{
+					passData.visBuffer = builder.Read(graph.CreateSRV(inputs.visBuffer));
+					if (inputs.meshletVisibleList.IsValid())
+					{
+						passData.visibleList = builder.Read(inputs.meshletVisibleList, rhi::PipelineAccess::SrvPixel);
+					}
+					if (mode == DebugViewMode::RasterClass && inputs.meshletSlotClass.IsValid())
+					{
+						passData.slotClass = builder.Read(inputs.meshletSlotClass, rhi::PipelineAccess::SrvPixel);
+					}
+				}
+				// Overdraw(18): ラスタが計上したカウンタバッファ(読むことでラスタパスがカリングされずに残る)。
+				if (mode == DebugViewMode::Overdraw && inputs.overdraw.IsValid())
+				{
+					passData.overdraw = builder.Read(inputs.overdraw, rhi::PipelineAccess::SrvPixel);
+				}
 				passData.output = builder.UseColorTarget(graph.CreateRTV(debugColor), rhi::RenderTargetAction::Clear_Store);
 			},
 			[device = &_device, pipeline, mode, exposure, nearPlane, invViewProj, viewProj, cameraPos,
 				tlasSrv = inputs.tlasSrv, shadeTableSrv = inputs.shadeTableSrv,
 				shadeTableOffset = inputs.shadeTableOffset, ambientShSrv = inputs.ambientShSrv,
-				hzbMip = inputs.hzbMip, meshletInstancesSrv = inputs.meshletInstancesSrv](
+				hzbMip = inputs.hzbMip, meshletInstancesSrv = inputs.meshletInstancesSrv, width, height](
 				const RenderGraphRegistry& registry, const DebugViewPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。DebugView.slang の DebugViewPassConstants の生成ミラー。
@@ -175,6 +197,10 @@ namespace zen
 				constants.visibleListIndex = passData.visibleList.IsValid() ? registry.GetSrvIndex(passData.visibleList) : 0xFFFFFFFFu;
 				constants.occludedFlagsIndex = passData.occludedFlags.IsValid() ? registry.GetSrvIndex(passData.occludedFlags) : 0xFFFFFFFFu;
 				constants.meshletViewProj = viewProj;
+				constants.slotClassIndex = passData.slotClass.IsValid() ? registry.GetSrvIndex(passData.slotClass) : 0xFFFFFFFFu;
+				constants.overdrawIndex = passData.overdraw.IsValid() ? registry.GetSrvIndex(passData.overdraw) : 0xFFFFFFFFu;
+				constants.screenWidth = width;
+				constants.screenHeight = height;
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形

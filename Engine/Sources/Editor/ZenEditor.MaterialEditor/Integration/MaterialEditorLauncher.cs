@@ -1,9 +1,10 @@
 using Avalonia.Controls;
 using ZenEditor.Controls;
+using ZenEditor.UI;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.Material;
-using ZenEditor.UI.Services;
+using ZenEditor.AssetTools;
 using ZenEditor.Material.Compiler;
 using ZenEditor.Material.Model;
 using ZenEditor.Material.Model.Nodes;
@@ -39,14 +40,16 @@ namespace ZenEditor.MaterialEditor.Integration
         }
 
         public static EditorTab OpenNew(Window? owner, IUndoService? undo,
-            AssetReferencePropertyEditor assetEditor, IThumbnailService? thumbnails = null)
+            IPropertyEditorRegistry editors, ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations,
+            IThumbnailService? thumbnails = null)
         {
             MaterialGraph graph = CreateSampleGraph();
-            return Open("Material Editor", graph, asset: null, undo, assetEditor, thumbnails);
+            return Open("Material Editor", graph, asset: null, undo, editors, customizations, thumbnails);
         }
 
         public static EditorTab OpenAsset(Window? owner, string virtualPath, MaterialAsset asset, IUndoService? undo,
-            AssetReferencePropertyEditor assetEditor, IThumbnailService? thumbnails = null,
+            IPropertyEditorRegistry editors, ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations,
+            IThumbnailService? thumbnails = null,
             AssetId assetId = default,
             ZenEditor.RuntimePreview.AssetPreviewService? preview = null,
             ILogService? log = null,
@@ -55,7 +58,7 @@ namespace ZenEditor.MaterialEditor.Integration
             string title = string.IsNullOrWhiteSpace(virtualPath)
                 ? "Material Editor"
                 : $"Material — {System.IO.Path.GetFileNameWithoutExtension(virtualPath)}";
-            return Open(title, asset.ToGraph(), asset, undo, assetEditor, thumbnails,
+            return Open(title, asset.ToGraph(), asset, undo, editors, customizations, thumbnails,
                 assetId, preview, log, assets);
         }
 
@@ -64,7 +67,8 @@ namespace ZenEditor.MaterialEditor.Integration
             MaterialGraph graph,
             MaterialAsset? asset,
             IUndoService? undo,
-            AssetReferencePropertyEditor assetEditor, // 必須(DI singleton。野良 new 禁止)
+            IPropertyEditorRegistry editors, // 必須(DetailPanelModule の DI singleton。野良 new 禁止)
+            ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations,
             IThumbnailService? thumbnails = null,
             AssetId assetId = default,
             ZenEditor.RuntimePreview.AssetPreviewService? preview = null,
@@ -79,8 +83,9 @@ namespace ZenEditor.MaterialEditor.Integration
                 thumbnails,
                 assets)
             {
-                // ノードのアセット参照ピッカーは VM 側 DetailPanel 構築が使う。
-                AssetEditor = assetEditor,
+                // ノード詳細パネルの編集子/customization は VM 側 DetailPanel 構築が使う。
+                Editors = editors,
+                Customizations = customizations,
                 TabTitle = title,
             };
             var view = new MaterialEditorView { DataContext = vm };

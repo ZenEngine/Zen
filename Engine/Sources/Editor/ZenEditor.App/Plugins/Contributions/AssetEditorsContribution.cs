@@ -3,7 +3,8 @@ using ZenEditor.App.Viewport;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.Core.Modules;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
+using ZenEditor.AssetTools;
 
 namespace ZenEditor.App.Plugins.Contributions
 {
@@ -17,8 +18,10 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly IClipboardService _clipboard;
         private readonly ZenEditor.RuntimePreview.AssetPreviewService _meshPreview;
 
-        public AssetEditorsContribution(IAssetEditorService editors, IAssetManager assets, IUndoService undo, ISceneService scene, IClipboardService clipboard, ZenEditor.RuntimePreview.AssetPreviewService meshPreview)
+        public AssetEditorsContribution(IAssetEditorService editors, IAssetManager assets, IUndoService undo, ISceneService scene, IClipboardService clipboard, ZenEditor.RuntimePreview.AssetPreviewService meshPreview,
+            ZenEditor.DetailPanel.IPropertyEditorRegistry propertyEditors)
         {
+            _propertyEditors = propertyEditors;
             _editors = editors;
             _assets = assets;
             _undo = undo;
@@ -27,17 +30,19 @@ namespace ZenEditor.App.Plugins.Contributions
             _meshPreview = meshPreview;
         }
 
+        private readonly ZenEditor.DetailPanel.IPropertyEditorRegistry _propertyEditors; // 共有編集子(アセットピッカー等)
+
         public void Contribute()
         {
             // 集中重複ガード: 同じアセットのエディタタブが既にあれば新規オープンせず前面化+点滅。
             // provider へ振り分ける前に IAssetEditorService が必ず通す = 全アセット型が既定でこの挙動になる。
-            _editors.ActivateExisting = id => ZenEditor.Controls.EditorTabWindow.TryActivateExisting(id);
+            _editors.ActivateExisting = id => ZenEditor.UI.EditorTabWindow.TryActivateExisting(id);
 
             // 型別エディタが無い型はフォールバック(仮窓)。
             _editors.RegisterFallback(new PlaceholderAssetEditorProvider());
             // "Material" 型のエディタ(provider)は ZenEditor.MaterialEditor が自己登録する。
             // "Texture2D" 型は Texture2DAsset の編集ウィンドウで開く(依存は明示注入)。
-            _editors.RegisterProvider(new TextureAssetEditorProvider(_assets, _undo, _clipboard));
+            _editors.RegisterProvider(new TextureAssetEditorProvider(_assets, _undo, _clipboard, _propertyEditors));
             // "Level" 型はダブルクリックで編集ウィンドウでなくシーンを開く。
             _editors.RegisterProvider(new LevelEditorProvider(_scene));
             // "StaticMesh" 型は 3D ビューアタブ(ランタイムの第 2 窓を埋め込み)。

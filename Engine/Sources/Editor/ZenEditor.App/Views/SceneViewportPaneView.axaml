@@ -1,7 +1,8 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:ui="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             xmlns:zui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
              xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
+             xmlns:views="clr-namespace:ZenEditor.App.Views"
              x:Class="ZenEditor.App.Views.SceneViewportPaneView"
              x:DataType="vm:SceneViewportPaneViewModel">
     <DockPanel>
@@ -16,10 +17,7 @@
                         ToolTip.Tip="このビューを最大化 / 2x2 へ戻す" />
                 <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                     <TextBlock Text="表示" VerticalAlignment="Center" Foreground="#9AA1A7" FontSize="11" />
-                    <ComboBox ItemsSource="{Binding ViewModes}"
-                              SelectedIndex="{Binding SelectedViewModeIndex}"
-                              MinWidth="120" FontSize="11"
-                              VerticalAlignment="Center" VerticalContentAlignment="Center" />
+                    <views:ViewModeDropDown DataContext="{Binding ViewModeMenu}" VerticalAlignment="Center" />
                     <TextBlock Text="視点" VerticalAlignment="Center" Foreground="#9AA1A7" FontSize="11" />
                     <ComboBox ItemsSource="{Binding AxisViews}"
                               SelectedIndex="{Binding SelectedAxisViewIndex}"
@@ -34,7 +32,7 @@
             </DockPanel>
         </Border>
         <Panel Background="#15181A">
-            <ui:ExternalHwndHost x:Name="Host" />
+            <zui:ExternalHwndHost x:Name="Host" />
         </Panel>
     </DockPanel>
 </UserControl>

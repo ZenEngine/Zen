@@ -1,5 +1,6 @@
 #include <ZnUiCore/Input/UiGestures.h>
 #include <ZnUiCore/Paint/UiPaintContext.h>
+#include <ZnUiCore/UiRoot.h>
 #include <ZnUiCore/Widgets/UiButton.h>
 
 #include <memory>
@@ -16,7 +17,14 @@ namespace zen::ui
 		_backgroundColor.SetImmediate(_normalColor);
 
 		std::unique_ptr<UiClickGesture> click{ std::make_unique<UiClickGesture>() };
-		click->onClick = TDelegate<void()>::CreateLambda([this] { _onClick.ExecuteIfBound(); });
+		click->onClick = TDelegate<void()>::CreateLambda([this]
+		{
+			if (_command != UiCommandId{} && GetRoot() != nullptr)
+			{
+				(void)GetRoot()->GetCommandRouter().Dispatch(_command);
+			}
+			_onClick.ExecuteIfBound();
+		});
 		_click = static_cast<UiClickGesture*>(&AddGesture(std::move(click)));
 	}
 
@@ -149,7 +157,9 @@ namespace zen::ui
 	{
 		const UiRect& rect{ GetArrangedRect() };
 		// 実効 disabled は状態アニメを迂回して固定色(祖先の無効化は通知されないため paint 時に判定)。
-		const bool enabled{ IsEnabledInHierarchy() };
+		// コマンド束縛時は CanExecute も無効条件(毎 paint で文脈解決=メニューと同じ見え方)。
+		const bool enabled{ IsEnabledInHierarchy()
+			&& (_command == UiCommandId{} || GetRoot() == nullptr || GetRoot()->GetCommandRouter().CanExecute(_command)) };
 		const UiColor background{ enabled ? _backgroundColor.AsColor() : _disabledColor };
 
 		// 塗り・枠線(フォーカスリング)・ドロップシャドウを1つの SDF ボックスで出す

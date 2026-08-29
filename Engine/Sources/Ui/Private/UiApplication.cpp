@@ -55,6 +55,11 @@ namespace zen
 		return _platformApp->IsExitRequested();
 	}
 
+	PlatformBaseWindow* UiApplication::GetMainPlatformWindow() const noexcept
+	{
+		return _windows.empty() ? nullptr : _windows.front()->GetPlatformWindow();
+	}
+
 	void UiApplication::AddInputListener(IWindowEventListener* listener)
 	{
 		if (_inputRouter && listener)

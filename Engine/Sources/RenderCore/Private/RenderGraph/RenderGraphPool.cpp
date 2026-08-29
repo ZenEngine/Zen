@@ -121,10 +121,20 @@ namespace zen
 			.handle = GetOrCreatePlacedTexture(desc, name, heapIndex, offsetInBytes),
 			.aliasingBefore = aliasingBefore,
 			.allocationId = allocationId,
+			.releaseBatch = { heap.releaseBatch[0], heap.releaseBatch[1] },
 			.heapIndex = heapIndex,
 			.offsetInBytes = offsetInBytes,
 			.sizeInBytes = requirements.sizeInBytes
 		};
+	}
+
+	void RenderGraphResourcePool::ResetReleaseBatches()
+	{
+		for (TransientHeap& heap : _heaps)
+		{
+			heap.releaseBatch[0] = 0xFFFF;
+			heap.releaseBatch[1] = 0xFFFF;
+		}
 	}
 
 	rhi::TextureHandle RenderGraphResourcePool::GetOrCreatePlacedTexture(const rhi::TextureDesc& desc, const char8_t* name, uint16_t heapIndex, uint64_t offsetInBytes)
@@ -156,7 +166,8 @@ namespace zen
 		return handle;
 	}
 
-	void RenderGraphResourcePool::ReleaseTexture(uint32_t allocationId, rhi::PipelineAccess accessUnion)
+	void RenderGraphResourcePool::ReleaseTexture(uint32_t allocationId, rhi::PipelineAccess accessUnion,
+		const rhi::CommandQueueType releaseQueue, const uint16_t releaseBatchIndex)
 	{
 		ZEN_EXPECTS(allocationId < _allocations.size() && _allocations[allocationId].active);
 		TextureAllocation& textureAllocation{ _allocations[allocationId] };
@@ -164,6 +175,12 @@ namespace zen
 		TransientHeap& heap{ _heaps[textureAllocation.heapIndex] };
 		heap.allocator->free(textureAllocation.allocation);
 		heap.frameAccessUnion |= accessUnion;
+		if (releaseBatchIndex != 0xFFFF)
+		{
+			// バッチ index は単調(後の解放ほど大きい)なので最大値を保持 = 「最後に解放したバッチ」。
+			uint16_t& slot{ heap.releaseBatch[releaseQueue == rhi::CommandQueueType::Compute ? 1 : 0] };
+			slot = (slot == 0xFFFF) ? releaseBatchIndex : (std::max)(slot, releaseBatchIndex);
+		}
 
 		textureAllocation.active = false;
 		_freeAllocationIds.push_back(allocationId);

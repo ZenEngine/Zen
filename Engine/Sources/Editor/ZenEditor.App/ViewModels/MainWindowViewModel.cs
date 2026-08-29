@@ -28,6 +28,16 @@ namespace ZenEditor.App.ViewModels
         private readonly IUndoService _undo;
         private readonly ISceneService _scene;
         private readonly IAssetManager _assets;
+        private readonly ZenEditor.Core.ZenProject _project;
+
+        /// <summary>開いているプロジェクト名(.znproj のファイル名)。タイトルバー右端に出す。</summary>
+        public string ProjectName => _project.Name;
+
+        /// <summary>プロジェクト名のツールチップ(.znproj のパス + 対象エンジン版)。</summary>
+        public string ProjectTooltip =>
+            string.IsNullOrEmpty(_project.FilePath)
+                ? "プロジェクト未指定"
+                : $"{_project.FilePath}\nEngineVersion: {(_project.EngineVersion.Length == 0 ? "-" : _project.EngineVersion)}";
 
         [ObservableProperty]
         public partial IDock? Layout { get; set; }
@@ -70,8 +80,10 @@ namespace ZenEditor.App.ViewModels
             StatusBarViewModel statusBarViewModel,
             IUndoService undoService,
             ISceneService sceneService,
-            IAssetManager assetManager)
+            IAssetManager assetManager,
+            ZenEditor.Core.ZenProject project)
         {
+            _project = project;
             _viewport = viewportService;
             _playMode = playModeService;
             Toasts = toastHostViewModel;
@@ -136,6 +148,38 @@ namespace ZenEditor.App.ViewModels
                 return;
             }
             _ = SaveActiveAsync(doc.Asset);
+        }
+
+        /// <summary>Save All: アクティブレベル(dirty なら)+ AssetManager が dirty と知る全アセットを保存する。
+        /// レベルは document が dirty の真実なので別途見る。ロード済みでない dirty id は保存対象外(存在しない)。</summary>
+        [RelayCommand]
+        private void SaveAll()
+        {
+            var targets = new System.Collections.Generic.List<Asset>();
+            var seen = new System.Collections.Generic.HashSet<AssetId>();
+            if (_scene.ActiveDocument is { IsDirty: true } doc && seen.Add(doc.Asset.AssetId))
+            {
+                targets.Add(doc.Asset);
+            }
+            foreach (AssetId id in _assets.DirtyAssets)
+            {
+                if (seen.Add(id) && _assets.TryGetUntyped(new AssetHandle(id), out Asset asset))
+                {
+                    targets.Add(asset);
+                }
+            }
+            if (targets.Count > 0)
+            {
+                _ = SaveManyAsync(targets);
+            }
+        }
+
+        private async System.Threading.Tasks.Task SaveManyAsync(System.Collections.Generic.List<Asset> targets)
+        {
+            foreach (Asset asset in targets)
+            {
+                await SaveActiveAsync(asset); // 1 件の失敗で残りを止めない(各自ログ)
+            }
         }
 
         // 保存は非同期。コマンド実行は同期なので fire-and-forget し、失敗はログのみ(UI はブロックしない)。

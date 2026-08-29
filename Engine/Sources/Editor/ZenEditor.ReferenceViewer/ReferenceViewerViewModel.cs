@@ -11,7 +11,7 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Core.Assets;
-using ZenEditor.UI.Services;
+using ZenEditor.AssetTools;
 
 namespace ZenEditor.ReferenceViewer
 {
@@ -44,31 +44,18 @@ namespace ZenEditor.ReferenceViewer
         public ReferencePinViewModel[] Input { get; } = { new() };
         public ReferencePinViewModel[] Output { get; } = { new() };
 
+        /// <summary>
+        /// 型色(コンテンツブラウザのタイル下バーと同じ <c>AssetTypeDescriptor.AccentColor</c>。解決は
+        /// <see cref="ZenEditor.AssetTools.AssetTypeColors"/> の 1 箇所)。未登録型は null → 中立色。
+        /// </summary>
+        public IBrush? TypeColor { get; init; }
+
+        private static readonly IBrush NeutralHeaderBrush = new SolidColorBrush(Color.FromRgb(0x4A, 0x52, 0x5A));
+
         public IBrush HeaderBrush =>
             IsTarget ? new SolidColorBrush(Color.FromRgb(0xC2, 0x76, 0x14))
             : IsMissing ? new SolidColorBrush(Color.FromRgb(0x8B, 0x2E, 0x2E))
-            : TypeBrush(TypeName);
-
-        // 型名から安定した色を選ぶ(型ごとに一貫した色。アセット型カラーの簡易版)。
-        private static readonly IBrush[] TypePalette =
-        {
-            new SolidColorBrush(Color.FromRgb(0x2E, 0x5E, 0x8B)), // 青
-            new SolidColorBrush(Color.FromRgb(0x2E, 0x7D, 0x4F)), // 緑
-            new SolidColorBrush(Color.FromRgb(0x6A, 0x4E, 0x8B)), // 紫
-            new SolidColorBrush(Color.FromRgb(0x8B, 0x6A, 0x2E)), // 茶
-            new SolidColorBrush(Color.FromRgb(0x2E, 0x7A, 0x7D)), // ティール
-            new SolidColorBrush(Color.FromRgb(0x7D, 0x2E, 0x5E)), // ワイン
-        };
-
-        private static IBrush TypeBrush(string typeName)
-        {
-            uint hash = 2166136261;
-            foreach (char c in typeName)
-            {
-                hash = (hash ^ c) * 16777619;
-            }
-            return TypePalette[hash % (uint)TypePalette.Length];
-        }
+            : TypeColor ?? NeutralHeaderBrush;
     }
 
     /// <summary>参照エッジ(参照する側 → される側)。Anchor は端子から供給される。</summary>
@@ -83,13 +70,40 @@ namespace ZenEditor.ReferenceViewer
     /// 右=依存(何を参照しているか)を Depth 段まで列レイアウトで表示する。
     /// スナップショットは開いたとき/Refresh で作り直す(編集中の増分追従はしない)。
     /// </summary>
-    public sealed partial class ReferenceViewerViewModel : ObservableObject, ZenEditor.Controls.IEditorTabDocument
+    public sealed partial class ReferenceViewerViewModel : ObservableObject, ZenEditor.UI.IEditorTabDocument
     {
         /// <summary>タブ契約: 見出しは Title 連動(閲覧専用なのでメニュー/後始末は既定のまま)。</summary>
-        string ZenEditor.Controls.IEditorTabDocument.TabTitle => Title;
+        string ZenEditor.UI.IEditorTabDocument.TabTitle => Title;
 
         private const double ColumnWidth = 320;
-        private const double RowHeight = 96;
+        // ノードの見積もり高さ(ヘッダ 2 行 + サムネ 64px + 余白)。固定ピッチだとサムネ付きノードが重なるので、
+        // 列内は各ノードの高さを積み上げて配置する(ギャップ RowGap)。テンプレート側の寸法と対応させること。
+        private const double NodeHeightWithThumbnail = 132;
+        private const double NodeHeightWithoutThumbnail = 60;
+        private const double RowGap = 16;
+
+        private static double EstimateHeight(ReferenceNodeViewModel node) =>
+            node.Thumbnail != null ? NodeHeightWithThumbnail : NodeHeightWithoutThumbnail;
+
+        /// <summary>
+        /// 1 列(深さ=depth)を名前順に高さ積み上げで配置し、列全体を Y=0 中心に置く。
+        /// サムネイルは非同期に届いてノードが後から伸びるので、到着のたびにその列だけ組み直す
+        /// (組み直さないと 60px ピッチで置いた上にサムネ付き 132px のノードが伸びて重なる)。
+        /// </summary>
+        private void LayoutColumn(int depth)
+        {
+            ReferenceNodeViewModel[] nodes = Nodes
+                .Where(n => n.Depth == depth)
+                .OrderBy(n => n.Title, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            double total = nodes.Sum(EstimateHeight) + RowGap * Math.Max(0, nodes.Length - 1);
+            double y = -total / 2.0;
+            foreach (ReferenceNodeViewModel node in nodes)
+            {
+                node.Location = new Point(depth * ColumnWidth, y);
+                y += EstimateHeight(node) + RowGap;
+            }
+        }
 
         private readonly AssetReferenceService _references;
         private readonly IAssetTypeRegistry _types; // wire 型 ID → 表示名(DisplayName)の逆引き
@@ -280,14 +294,12 @@ namespace ZenEditor.ReferenceViewer
                     .Select(kv => CreateNode(snapshot, kv.Key, kv.Value))
                     .OrderBy(n => n.Title, StringComparer.OrdinalIgnoreCase)
                     .ToArray();
-                for (int i = 0; i < nodes.Length; i++)
+                foreach (ReferenceNodeViewModel node in nodes)
                 {
-                    nodes[i].Location = new Point(
-                        column.Key * ColumnWidth,
-                        (i - (nodes.Length - 1) / 2.0) * RowHeight);
-                    byId[nodes[i].Id] = nodes[i];
-                    Nodes.Add(nodes[i]);
+                    byId[node.Id] = node;
+                    Nodes.Add(node);
                 }
+                LayoutColumn(column.Key);
             }
 
             // エッジ: 集めたノード集合の中で成立する参照をすべて描く(隣接列に限らない=循環も見える)。
@@ -335,6 +347,7 @@ namespace ZenEditor.ReferenceViewer
                     Depth = depth,
                     Title = Path.GetFileNameWithoutExtension(record.Path),
                     TypeName = TypeNameOf(record.TypeId),
+                    TypeColor = ZenEditor.AssetTools.AssetTypeColors.Resolve(_types, record.TypeId),
                     VirtualPath = record.Path,
                 };
             }
@@ -361,7 +374,15 @@ namespace ZenEditor.ReferenceViewer
             Bitmap? bitmap = await _thumbnails.GetAsync(node.Id);
             if (bitmap != null)
             {
-                await Dispatcher.UIThread.InvokeAsync(() => node.Thumbnail = bitmap);
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    node.Thumbnail = bitmap;
+                    // ノードが伸びたので、まだグラフに居るならその列を組み直す(組み直し後の古いノードは無視)。
+                    if (Nodes.Contains(node))
+                    {
+                        LayoutColumn(node.Depth);
+                    }
+                });
             }
         }
 

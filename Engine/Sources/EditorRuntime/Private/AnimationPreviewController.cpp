@@ -255,7 +255,8 @@ namespace zen
 		if (_skeletonGuid.IsValid())
 		{
 			// 同一 guid の再要求 = 未解決へ戻して新世代を掴む(cook 後は先頭から)。カメラは動かさない。
-			ShowInternal(_skeletonGuid, _clipGuid, _requestId + 1, /*refocus*/ false);
+			// (初回フレーミングが未消費なら引き継ぐ。Open 直後の cooked パス登録で潰さない)
+			ShowInternal(_skeletonGuid, _clipGuid, _requestId + 1, /*refocus*/ _refocusOnReady);
 		}
 	}
 
@@ -416,6 +417,7 @@ namespace zen
 				const float distance{ ComputePreviewFitDistance(
 					client->Camera(), boundsMin, boundsMax, 1.2f) };
 				client->FocusOn(center, distance);
+				_refocusOnReady = false; // 初回フレーミングは消費済み(以降の Refresh はカメラを動かさない)
 			}
 		}
 		if (!_skeleton)

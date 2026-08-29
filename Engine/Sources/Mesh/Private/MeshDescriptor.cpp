@@ -22,15 +22,15 @@ namespace zen
             return value < size;
         }
 
-        [[nodiscard]] MeshTriangle MakeDescriptorTriangle(MeshFaceVertexId faceVertex0, MeshFaceVertexId faceVertex1, MeshFaceVertexId faceVertex2, MeshWindingOrder winding) noexcept
+        [[nodiscard]] MeshTriangle MakeDescriptorTriangle(MeshFaceVertexId faceVertex0, MeshFaceVertexId faceVertex1, MeshFaceVertexId faceVertex2, MeshWindingOrder winding, MeshPolygonId sourcePolygon) noexcept
         {
             if (winding == MeshWindingOrder::CounterClockwise)
-                return MeshTriangle{ faceVertex0, faceVertex1, faceVertex2 };
+                return MeshTriangle{ faceVertex0, faceVertex1, faceVertex2, sourcePolygon };
 
-            return MeshTriangle{ faceVertex0, faceVertex2, faceVertex1 };
+            return MeshTriangle{ faceVertex0, faceVertex2, faceVertex1, sourcePolygon };
         }
 
-        void PushDescriptorTriangle(std::vector<MeshTriangle>& outTriangles, MeshFaceVertexId faceVertex0, MeshFaceVertexId faceVertex1, MeshFaceVertexId faceVertex2, MeshWindingOrder winding)
+        void PushDescriptorTriangle(std::vector<MeshTriangle>& outTriangles, MeshFaceVertexId faceVertex0, MeshFaceVertexId faceVertex1, MeshFaceVertexId faceVertex2, MeshWindingOrder winding, MeshPolygonId sourcePolygon)
         {
             MeshFaceVertexId vertices[3]{ faceVertex0, faceVertex1, faceVertex2 };
             uint32_t first = 0;
@@ -39,17 +39,17 @@ namespace zen
             if (vertices[2].GetValue() < vertices[first].GetValue())
                 first = 2;
 
-            outTriangles.push_back(MakeDescriptorTriangle(vertices[first], vertices[(first + 1) % 3], vertices[(first + 2) % 3], winding));
+            outTriangles.push_back(MakeDescriptorTriangle(vertices[first], vertices[(first + 1) % 3], vertices[(first + 2) % 3], winding, sourcePolygon));
         }
 
-        void AppendFanTriangles(uint32_t firstFaceVertexIndex, uint32_t faceVertexCount, std::vector<MeshTriangle>& outTriangles, MeshWindingOrder winding)
+        void AppendFanTriangles(uint32_t firstFaceVertexIndex, uint32_t faceVertexCount, std::vector<MeshTriangle>& outTriangles, MeshWindingOrder winding, MeshPolygonId sourcePolygon)
         {
             MeshFaceVertexId firstFaceVertex{ firstFaceVertexIndex };
             for (uint32_t localFaceVertexIndex = 1; localFaceVertexIndex + 1 < faceVertexCount; ++localFaceVertexIndex)
             {
                 MeshFaceVertexId faceVertex1{ firstFaceVertexIndex + localFaceVertexIndex };
                 MeshFaceVertexId faceVertex2{ firstFaceVertexIndex + localFaceVertexIndex + 1 };
-                outTriangles.push_back(MakeDescriptorTriangle(firstFaceVertex, faceVertex1, faceVertex2, winding));
+                outTriangles.push_back(MakeDescriptorTriangle(firstFaceVertex, faceVertex1, faceVertex2, winding, sourcePolygon));
             }
         }
 
@@ -107,7 +107,8 @@ namespace zen
             const std::vector<Vector3f>& positions,
             uint32_t firstFaceVertexIndex,
             std::vector<MeshTriangle>& outTriangles,
-            MeshWindingOrder winding)
+            MeshWindingOrder winding,
+            MeshPolygonId sourcePolygon)
         {
             const size_t n = faceVertexPoints.size();
             if (n < 3)
@@ -140,7 +141,7 @@ namespace zen
             // 三角形はそのまま出力
             if (n == 3)
             {
-                PushDescriptorTriangle(outTriangles, verts[0].fvId, verts[1].fvId, verts[2].fvId, winding);
+                PushDescriptorTriangle(outTriangles, verts[0].fvId, verts[1].fvId, verts[2].fvId, winding, sourcePolygon);
                 return;
             }
 
@@ -183,7 +184,7 @@ namespace zen
 
                 if (isEar)
                 {
-                    PushDescriptorTriangle(outTriangles, verts[prev[i]].fvId, verts[i].fvId, verts[next[i]].fvId, winding);
+                    PushDescriptorTriangle(outTriangles, verts[prev[i]].fvId, verts[i].fvId, verts[next[i]].fvId, winding, sourcePolygon);
                     next[prev[i]] = next[i];
                     prev[next[i]] = prev[i];
                     i = next[i];
@@ -203,7 +204,7 @@ namespace zen
                 const size_t a = i;
                 const size_t b = next[a];
                 const size_t c = next[b];
-                PushDescriptorTriangle(outTriangles, verts[a].fvId, verts[b].fvId, verts[c].fvId, winding);
+                PushDescriptorTriangle(outTriangles, verts[a].fvId, verts[b].fvId, verts[c].fvId, winding, sourcePolygon);
             }
         }
     }
@@ -222,7 +223,8 @@ namespace zen
         _faceVertexRefsByPoint.clear();
         _pointAttributes.Clear();
         _faceVertexAttributes.Clear();
-        _connectivityDirty = false;
+        _edgesDirty = false;
+        _pointConnectivityDirty = false;
     }
 
     void MeshDescriptor::Reserve(size_t pointCapacity, size_t polygonCapacity, size_t faceVertexCapacity)
@@ -266,7 +268,7 @@ namespace zen
         return polygonGroup;
     }
 
-    MeshPolygonId MeshDescriptor::AddPolygon(zen::Span<const MeshPointId> points, MeshPolygonGroupId polygonGroup, uint32_t smoothingGroup)
+    MeshPolygonId MeshDescriptor::AddPolygon(zen::Span<const MeshPointId> points, MeshPolygonGroupId polygonGroup, uint32_t smoothingGroup, MeshSmoothingMode smoothingMode)
     {
         if (points.size() < 3)
             return MeshPolygonId::Invalid();
@@ -290,6 +292,7 @@ namespace zen
         polygon.faceVertexCount = DescriptorToElementIndex(points.size());
         polygon.polygonGroup = polygonGroup;
         polygon.smoothingGroup = smoothingGroup;
+        polygon.smoothingMode = smoothingMode;
 
         _faceVertexPoints.insert(_faceVertexPoints.end(), points.begin(), points.end());
         for (size_t faceVertexIndex = 0; faceVertexIndex < points.size(); ++faceVertexIndex)
@@ -301,9 +304,9 @@ namespace zen
         return polygonId;
     }
 
-    MeshPolygonId MeshDescriptor::AddPolygon(std::initializer_list<MeshPointId> points, MeshPolygonGroupId polygonGroup, uint32_t smoothingGroup)
+    MeshPolygonId MeshDescriptor::AddPolygon(std::initializer_list<MeshPointId> points, MeshPolygonGroupId polygonGroup, uint32_t smoothingGroup, MeshSmoothingMode smoothingMode)
     {
-        return AddPolygon(zen::Span<const MeshPointId>{ points.begin(), points.size() }, polygonGroup, smoothingGroup);
+        return AddPolygon(zen::Span<const MeshPointId>{ points.begin(), points.size() }, polygonGroup, smoothingGroup, smoothingMode);
     }
 
     MeshPolygonId MeshDescriptor::AddTriangle(MeshPointId point0, MeshPointId point1, MeshPointId point2, MeshPolygonGroupId polygonGroup, uint32_t smoothingGroup)
@@ -318,31 +321,37 @@ namespace zen
         return AddPolygon(points, polygonGroup, smoothingGroup);
     }
 
-    void MeshDescriptor::AppendTriangles(std::vector<MeshTriangle>& outTriangles, MeshWindingOrder winding) const
+    void MeshDescriptor::AppendTriangles(std::vector<MeshTriangle>& outTriangles, MeshWindingOrder winding, std::vector<MeshPolygonId>* outNonSimplePolygons) const
     {
         outTriangles.reserve(outTriangles.size() + GetTriangleCount());
 
-        for (const MeshPolygon& polygon : _polygons)
+        for (uint32_t polygonIndex = 0; polygonIndex < static_cast<uint32_t>(_polygons.size()); ++polygonIndex)
         {
+            const MeshPolygon& polygon = _polygons[polygonIndex];
             if (polygon.faceVertexCount < 3)
                 continue;
 
+            const MeshPolygonId polygonId{ polygonIndex };
             const uint32_t firstFV = polygon.firstFaceVertex.GetValue();
             const zen::Span<const MeshPointId> fvPoints{ _faceVertexPoints.data() + firstFV, polygon.faceVertexCount };
             const size_t triangleCountBefore = outTriangles.size();
-            EarcutPolygon(fvPoints, _pointPositions, firstFV, outTriangles, winding);
+            EarcutPolygon(fvPoints, _pointPositions, firstFV, outTriangles, winding, polygonId);
             if (outTriangles.size() != triangleCountBefore + polygon.faceVertexCount - 2)
             {
+                // 非単純(自己交差/重複点)ポリゴン: earcut が完走しない。fan で埋めて幾何を保持しつつ、
+                // 静かな成功にはせず outNonSimplePolygons へ報告する(cook 入口が警告として表面化する)。
+                if (outNonSimplePolygons)
+                    outNonSimplePolygons->push_back(polygonId);
                 outTriangles.resize(triangleCountBefore);
-                AppendFanTriangles(firstFV, polygon.faceVertexCount, outTriangles, winding);
+                AppendFanTriangles(firstFV, polygon.faceVertexCount, outTriangles, winding, polygonId);
             }
         }
     }
 
-    std::vector<MeshTriangle> MeshDescriptor::BuildTriangles(MeshWindingOrder winding) const
+    std::vector<MeshTriangle> MeshDescriptor::BuildTriangles(MeshWindingOrder winding, std::vector<MeshPolygonId>* outNonSimplePolygons) const
     {
         std::vector<MeshTriangle> triangles{};
-        AppendTriangles(triangles, winding);
+        AppendTriangles(triangles, winding, outNonSimplePolygons);
         return triangles;
     }
 
@@ -378,19 +387,19 @@ namespace zen
 
     size_t MeshDescriptor::GetEdgeCount() const
     {
-        EnsureConnectivity();
+        EnsureEdges();
         return _edges.size();
     }
 
     zen::Span<const MeshEdge> MeshDescriptor::GetEdges() const
     {
-        EnsureConnectivity();
+        EnsureEdges();
         return zen::Span<const MeshEdge>{ _edges.data(), _edges.size() };
     }
 
     zen::Span<const MeshPointConnectivity> MeshDescriptor::GetPointConnectivity() const
     {
-        EnsureConnectivity();
+        EnsurePointConnectivity();
         return zen::Span<const MeshPointConnectivity>{ _pointConnectivity.data(), _pointConnectivity.size() };
     }
 
@@ -408,7 +417,7 @@ namespace zen
 
     const MeshEdge& MeshDescriptor::GetEdge(MeshEdgeId edge) const
     {
-        EnsureConnectivity();
+        EnsureEdges();
         ZEN_EXPECTS(DescriptorIsValidIndex(edge.GetValue(), _edges.size()));
         return _edges[edge.GetValue()];
     }

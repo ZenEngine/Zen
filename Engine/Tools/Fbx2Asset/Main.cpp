@@ -30,6 +30,19 @@ ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES()
 
 namespace
 {
+	// cook 入口(PrepareMeshDescriptorForCook / Build*)の診断をコンソールへ出す。
+	void PrintMeshIssues(const char* meshName, const std::vector<zen::MeshValidationIssue>& issues)
+	{
+		for (const zen::MeshValidationIssue& issue : issues)
+		{
+			const zen::StringView message{ issue.message.ToView() };
+			std::printf("[%s] mesh '%s': %.*s (element=%u)\n",
+				issue.severity == zen::MeshValidationSeverity::Error ? "error" : "warn",
+				meshName, static_cast<int>(message.Len()),
+				reinterpret_cast<const char*>(message.GetData()), issue.elementIndex);
+		}
+	}
+
 	// メッシュを持つノードを収集する(Unity/UE と同じく「ノード=メッシュアセットの単位」)。
 	// LOD の扱いは呼び出し側(CollectMeshLodEntries)が担う — ここは素朴な平坦化のみ。
 	void CollectMeshNodes(fbxsdk::FbxNode* node, std::vector<fbxsdk::FbxNode*>& outNodes)
@@ -746,8 +759,8 @@ int main(int argc, char** argv)
 		unitScaleOverride > 0.0 ? "override" : "auto from SystemUnit", autoMetersPerFbxUnit);
 
 	// 三角形化は FBX SDK の Triangulate を使わない(Sponza で ~85s と激遅)。多角形は MeshDescriptor へ
-	// そのまま取り込み、BuildRenderMesh 側でファン分割する(凸多角形前提。凹対応が要れば後で自前実装)。
-	std::printf("[4/6] (skip FBX triangulate; fan-triangulate at build time)\n");
+	// そのまま取り込み、build 時に正典三角形化(MeshDescriptor::BuildTriangles = earcut。凹多角形対応)する。
+	std::printf("[4/6] (skip FBX triangulate; earcut at build time)\n");
 
 	std::printf("[5/6] collect mesh nodes\n");
 	std::vector<fbxsdk::FbxNode*> meshNodes{};
@@ -776,7 +789,16 @@ int main(int argc, char** argv)
 			zen::AppendFbxMeshToMeshDescriptor(*node->GetMesh(), mesh, options, &bake);
 		}
 		std::printf("    traverse+build: %.0f ms\n", stageMs());
-		const zen::RenderMeshData renderMesh{ zen::BuildRenderMesh(mesh) };
+		std::vector<zen::MeshValidationIssue> meshIssues{};
+		if (!zen::PrepareMeshDescriptorForCook(mesh, &meshIssues))
+		{
+			PrintMeshIssues("(combined)", meshIssues);
+			std::printf("[error] mesh failed cook validation\n");
+			manager->Destroy();
+			return 5;
+		}
+		const zen::RenderMeshData renderMesh{ zen::BuildRenderMesh(mesh, &meshIssues) };
+		PrintMeshIssues("(combined)", meshIssues);
 		std::printf("[ok] renderVertices=%zu indices=%zu subMeshes=%zu\n",
 			renderMesh.vertices.size(), renderMesh.indices.size(), renderMesh.subMeshes.size());
 		const char8_t* outPath{ reinterpret_cast<const char8_t*>(argv[2]) };
@@ -882,7 +904,8 @@ int main(int argc, char** argv)
 			}
 
 			zen::MeshDescriptor mesh{};
-			// unitScale を最後に適用(頂点を m 化)。法線/接線は線形部+正規化なので一様スケールは無害。
+			// unitScale を最後に適用(頂点を m 化)。法線は inverse-transpose、接線は線形部で変換
+			// (FbxImport.cpp の TransformNormal/TransformDirection)= 非一様スケールでも正しい。
 			const fbxsdk::FbxAMatrix bake{ unitScale * EvaluateGeometricOffset(node) };
 
 			// 診断: 配置(node transform)を持つノードは、ローカル空間資産を原点に置いても元の位置に出ない
@@ -913,6 +936,16 @@ int main(int argc, char** argv)
 				continue;
 			}
 
+			// cook 入口: 検証+不足法線の生成。失敗(壊れた topology/非有限値)は静かに通さずスキップ。
+			std::vector<zen::MeshValidationIssue> meshIssues{};
+			if (!zen::PrepareMeshDescriptorForCook(mesh, &meshIssues))
+			{
+				PrintMeshIssues(node->GetName(), meshIssues);
+				std::printf("[warn] skip node '%s' (failed cook validation)\n", node->GetName());
+				result = 3;
+				continue;
+			}
+
 			// スキンノードはウェイト込み溶接+SkinBinding を焼く(メッシュレットは cook 段で生成=静的と同じ)。
 			zen::FbxNodeSkinData nodeSkin{};
 			const bool nodeSkinned{ hasSkin && zen::ExtractFbxNodeSkin(node, sceneSkeleton, metersPerFbxUnit, nodeSkin) };
@@ -921,7 +954,8 @@ int main(int argc, char** argv)
 			if (nodeSkinned)
 			{
 				skinnedMesh = zen::BuildSkinnedRenderMesh(mesh,
-					zen::Span<const zen::SkinWeight>{ nodeSkin.pointWeights.data(), nodeSkin.pointWeights.size() });
+					zen::Span<const zen::SkinWeight>{ nodeSkin.pointWeights.data(), nodeSkin.pointWeights.size() },
+					&meshIssues);
 				skinnedMesh.skeletonGuid = skeletonGuid;
 				skinnedMesh.skinJointPathHashes = std::move(nodeSkin.skinJointPathHashes);
 				skinnedMesh.inverseBind = std::move(nodeSkin.inverseBind);
@@ -935,8 +969,9 @@ int main(int argc, char** argv)
 			}
 			else
 			{
-				staticMesh = zen::BuildRenderMesh(mesh);
+				staticMesh = zen::BuildRenderMesh(mesh, &meshIssues);
 			}
+			PrintMeshIssues(node->GetName(), meshIssues);
 			const zen::RenderMeshData& geometry{ nodeSkinned ? skinnedMesh.base : staticMesh };
 			if (geometry.vertices.empty() || geometry.indices.empty())
 			{

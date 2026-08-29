@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRenderer/RendererApi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
@@ -29,9 +30,23 @@ namespace zen
 		Hzb,        // 12: 深度ピラミッド(Hi-Z)。GPU オクルージョンカリングの土台の確認用
 		Meshlet,    // 13: VisBuffer のメッシュレット分割(要 r.VisBuffer 1)。ラスタが何を書いたかが直接見える
 		PipelineAttribution, // 14: どのジオメトリ経路が各画素を描いたか(緑=VisBuffer/メッシュレット 赤=レガシー)
+		// ---- マイクロポリゴン(MPH)デバッグビュー(要 r.VisBuffer 1。VisBuffer payload から復元) ----
+		TriangleDensity,     // 15: 三角形のスクリーン面積(緑=1三角形/px・青=粗い・赤=1px未満)
+		ClusterLod,          // 16: クラスタ LOD 段(cullInfo.lodError の log2 バンド)
+		RasterClass,         // 17: SW/HW ラスタ帰属(hybrid の slotClass)
+		Overdraw,            // 18: 画素あたりのラスタ回数(HW 経路の PS カウンタ)
+		Unlit,               // 19: ライティング無し(ジオメトリ=アルベド、背景=空の HDR に露出のみ)
 
 		Count
 	};
+
+	/** VisBuffer 系のモード(payload の復号が要る)。DebugViewPass が VisBuffer を Read 宣言するモードの集合。 */
+	[[nodiscard]] constexpr bool DebugViewModeUsesVisBuffer(const DebugViewMode mode) noexcept
+	{
+		return mode == DebugViewMode::Meshlet || mode == DebugViewMode::PipelineAttribution
+			|| mode == DebugViewMode::TriangleDensity || mode == DebugViewMode::ClusterLod
+			|| mode == DebugViewMode::RasterClass;
+	}
 
 	/** DebugViewPass::AddPass へ渡す可視化対象のハンドル束(RenderPipeline がその場で詰める)。 */
 	struct DebugViewInputs final
@@ -52,6 +67,8 @@ namespace zen
 		RGBufferHandle meshletDispatchArgs{}; // uint3 = D3D12_DISPATCH_MESH_ARGUMENTS(グループ数 = 合計スロット数)
 		RGBufferHandle meshletVisibleList{}; // uint2 {instanceIndex, meshletIndex}
 		RGBufferHandle meshletOccludedFlags{}; // per-slot occluded フラグ(debug 赤塗り。無効 = debug off)
+		RGBufferHandle meshletSlotClass{};     // hybrid の密 slotClass(RasterClass モード。無効 = 非 hybrid = 全 HW)
+		RGBufferHandle overdraw{};             // 画素毎ラスタ回数(uint × w×h。Overdraw モード。無効 = 未計上)
 		uint32_t meshletInstancesSrv{ 0xFFFFFFFFu }; // MeshletInstanceGpu 配列(128B)。グラフ外 = bindless index 直渡し
 		// ---- グラフ外リソース(bindless index 直渡し) ----
 		uint32_t tlasSrv{ 0xFFFFFFFFu };        // RT モード用(無効 = RT シーン未構築)
@@ -67,7 +84,7 @@ namespace zen
 	* 可視化中は最終出力へ寄与しないパス(ライティング/スカイ/トーンマップ等)が RenderGraph の
 	* 参照カウントカリングで自動的に消えるため、専用の分岐は不要。
 	*/
-	class DebugViewPass final
+	class ZNRENDERER_API DebugViewPass final
 	{
 	public:
 		DebugViewPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);

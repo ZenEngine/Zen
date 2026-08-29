@@ -34,7 +34,7 @@ namespace ZenEditor.App.Plugins
             {
                 try
                 {
-                    // Default コンテキストへロードし、Extensibility 等の型同一性を本体と共有する。
+                    // Default コンテキストへロードし、UI/AssetTools 等の型同一性を本体と共有する。
                     Assembly assembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.GetFullPath(dll));
                     if (preloaded.Contains(assembly))
                     {

@@ -10,7 +10,7 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 using ZenEditor.SceneOutliner.Views;
 
 namespace ZenEditor.SceneOutliner.ViewModels

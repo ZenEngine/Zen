@@ -56,6 +56,8 @@ extern "C"
 	// エディタの明示生成で作られた点群をここでは product へ**詰め替えるだけ**。生成はしない)。
 	// hullPoints = float3 × hullPointTotal(ハル順連結)、hullPointCounts = ハルごとの点数 × hullCount。
 	// hullIndices = 三角形リスト(ハル順連結・ハルローカル index。可視化用)、hullIndexCounts = ハルごとの個数。
+	// useImportedTangents: 0(既定)= MikkTSpace 接線を cook がここで再計算(派生データの真実は cook 側。
+	// ツール更新の再 cook だけで全メッシュへ反映)/ 1 = ZMGI に焼かれたオーサリング済み接線を採用。
 	// 戻り値: 0=成功 / 1=引数不正 / 2=入力読込失敗 / 3=空メッシュ / 4=書込失敗 / 6=slotMap 範囲外。
 	// クック = 検証+slot remap+メッシュレット/LOD 生成。本 DLL の再ビルドは
 	// CacheStamp(ツールバイナリ内容ハッシュ)経由で全対象の自動再クックを引き起こす。
@@ -65,7 +67,8 @@ extern "C"
 		const uint32_t* slotMap, int slotMapCount,
 		const float* hullPoints, const uint32_t* hullPointCounts,
 		const uint32_t* hullIndices, const uint32_t* hullIndexCounts, int hullCount,
-		uint32_t collisionFlags)
+		uint32_t collisionFlags,
+		int32_t useImportedTangents)
 	{
 		if (inputPath == nullptr || outputPath == nullptr
 			|| (materialCount > 0 && materialGuids == nullptr)
@@ -90,6 +93,14 @@ extern "C"
 		if (!RemapMaterialSlots(mesh, slotMap, slotMapCount))
 		{
 			return 6;
+		}
+		// タンジェントの真実は cook 側(既定): 派生データなので MikkTSpace で毎回作り直す。
+		// アルゴリズム/フォーマット変更は本 DLL のツールスタンプ経由の再 cook だけで全メッシュへ
+		// 自動反映される(ZMGI 再 import 不要)。useImportedTangents=1 は ZMGI に焼かれた
+		// オーサリング済み値をそのまま採用する明示オプション。
+		if (useImportedTangents == 0)
+		{
+			zen::RecomputeTangentsMikkTSpace(mesh);
 		}
 		mesh.defaultMaterials = DecodeGuids(materialGuids, materialCount);
 		mesh.collisionFlags = collisionFlags;

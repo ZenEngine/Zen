@@ -1,6 +1,6 @@
 using System;
 using ZenEditor.Core.Modules;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 using ZenEditor.PrefabEditor.ViewModels;
 
 namespace ZenEditor.PrefabEditor.Integration

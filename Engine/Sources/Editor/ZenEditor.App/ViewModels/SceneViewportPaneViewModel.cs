@@ -3,6 +3,7 @@ using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.App.Viewport;
 using ZenEditor.Controls;
+using ZenEditor.UI;
 
 namespace ZenEditor.App.ViewModels
 {
@@ -17,26 +18,8 @@ namespace ZenEditor.App.ViewModels
         private readonly ViewportService _viewport;
         private readonly ViewportService.SceneViewportPane _pane;
 
-        /// <summary>表示モード(メインの一覧からグローバル系統のパストレーサを除いた per-view セット)。</summary>
-        private static readonly IReadOnlyList<(string Name, int ViewMode)> Modes = new (string, int)[]
-        {
-            ("Lit", 0),
-            ("Wireframe", 6),
-            ("Albedo", 2),    // ViewMode.BaseColor
-            ("Normal", 3),    // ViewMode.WorldNormal
-            ("Roughness", 4),
-            ("Metallic", 5),
-            ("Depth", 7),
-            ("SSAO", 8),
-            ("SceneColorHDR", 9),
-            ("Pipeline Attribution", 16),
-        };
-
-        /// <summary>ComboBox に出す表示名(index は <see cref="Modes"/> と一致)。</summary>
-        public IReadOnlyList<string> ViewModes { get; } = Modes.Select(m => m.Name).ToArray();
-
-        [ObservableProperty]
-        public partial int SelectedViewModeIndex { get; set; }
+        /// <summary>表示モード(ネスト式。メインのツリーからグローバル系統のパストレーサを除いた per-view セット)。</summary>
+        public ViewModeMenuViewModel ViewModeMenu { get; }
 
         [ObservableProperty]
         public partial bool IsGridVisible { get; set; }
@@ -66,18 +49,10 @@ namespace ZenEditor.App.ViewModels
         {
             _viewport = viewport;
             _pane = pane;
-            // ペイン側の既定値(4 分割時=軸ビュー+ワイヤーフレーム)から表示を初期化する。
-            // ここで 0 を入れると setter がペインの既定を上書きしてしまう。
-            int modeIndex = 0;
-            for (int i = 0; i < Modes.Count; i++)
-            {
-                if (Modes[i].ViewMode == pane.ViewModeValue)
-                {
-                    modeIndex = i;
-                    break;
-                }
-            }
-            SelectedViewModeIndex = modeIndex;
+            // ペイン側の既定値(4 分割時=軸ビュー+ワイヤーフレーム)から表示を初期化する
+            // (initial 引数 = 外部同期。apply は呼ばれないのでペインの既定を上書きしない)。
+            ViewModeMenu = new ViewModeMenuViewModel(
+                ViewModeMenuViewModel.BuildSceneModes(includePathTracer: false), ApplyPaneViewMode, pane.ViewModeValue);
             IsGridVisible = pane.ShowGrid;
             IsEditorIconsVisible = pane.ShowEditorIcons;
             SelectedAxisViewIndex = pane.AxisView;
@@ -95,13 +70,9 @@ namespace ZenEditor.App.ViewModels
         /// <summary>ペイン View の埋め込みホスト登録(サービスへの仲介。View はサービスに触れない)。</summary>
         public void AttachHost(ExternalHwndHost host) => _viewport.AttachPaneHost(_pane, host);
 
-        partial void OnSelectedViewModeIndexChanged(int value)
+        private void ApplyPaneViewMode(int viewMode)
         {
-            if (value < 0 || value >= Modes.Count)
-            {
-                return;
-            }
-            _pane.ViewModeValue = Modes[value].ViewMode;
+            _pane.ViewModeValue = viewMode;
             _viewport.PushPaneSettings(_pane);
         }
 

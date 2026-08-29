@@ -1,13 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Platform.Storage;
 using Avalonia.Layout;
 using Avalonia.Media;
 using ZenEditor.Reflection;
 using ZenEditor.UI;
 using ZenEditor.Controls;
-using LinearColor = ZenEditor.Mathematics.LinearColor;
 
 namespace ZenEditor.DetailPanel
 {
@@ -16,10 +17,21 @@ namespace ZenEditor.DetailPanel
     /// 複数選択で値が割れている場合はプレースホルダ(「複数の値」)や三状態で表す。
     /// 特定型に依存した編集子(アセット参照ピッカー等)は基盤に持たず、<see cref="RegisterEditor"/> で外から差す。
     /// </summary>
-    public sealed class PropertyEditorRegistry : IPropertyEditorRegistry
+    internal sealed class PropertyEditorRegistry : IPropertyEditorRegistry
     {
         // 行を詰めるためのコンパクトな編集子の高さ。
-        private const double EditorHeight = 22;
+        /// <summary>行内編集子に付ける Classes。寸法は Themes/DetailEditors.axaml(単一の真実)。</summary>
+        private const string EditorClass = "detail-editor";
+        /// <summary>
+        /// 行内編集子の共通固定幅(単一の真実)。スカラー数値(SpinBox)・カラーボタンはこの幅、
+        /// VectorBox の各成分はこの 5/8(3 成分で 1.875 倍、4 成分で 2.5 倍)。変えるときはここだけ。
+        /// </summary>
+        private const double EditorWidth = 112;
+        private const double VectorComponentWidth = EditorWidth * 5.0 / 8.0; // 70
+        /// <summary>スカラー数値欄の幅上限(スライダ無しは EditorWidth 固定)。</summary>
+        private const double ScalarMaxWidth = EditorWidth;
+        /// <summary>スライダ範囲付きスカラー数値欄の幅上限(操作面として広め。列幅いっぱいにはしない)。</summary>
+        private const double SliderMaxWidth = 220;
         private const string MultiText = "複数の値";
 
         private readonly Dictionary<TypeId, Func<PropertyHandle, Control>> _structEditors = new();
@@ -27,19 +39,23 @@ namespace ZenEditor.DetailPanel
         // 型に依らないカスタム編集子(先勝ち)。DetailPanel は中身を知らず、ホストが登録する。
         private readonly List<Func<PropertyHandle, Control?>> _custom = new();
 
-        public PropertyEditorRegistry()
+        // 画面スポイト(プラットフォーム実装。ヘッドレス/非 Windows では null = ボタン非表示)。
+        private readonly IScreenColorProvider? _screenColor;
+
+        public PropertyEditorRegistry(IScreenColorProvider? screenColor = null)
         {
+            _screenColor = screenColor;
             // UE の IPropertyTypeCustomization 相当: struct id ごとに専用エディタを登録。
-            RegisterStruct("Vector3", Vector3Editor);
+            RegisterStruct("Vector3", VectorEditor);
             RegisterStruct("Color", ColorEditor);
-            // LinearColor は円形 ColorPicker(短縮名と FullName 両方で対応)。
+            // LinearColor は ColorPickerButton(円形 HSV の ColorView 窓。短縮名と FullName 両方で対応)。
             RegisterStruct("LinearColor", LinearColorEditor);
             RegisterStruct("ZenEditor.Mathematics.LinearColor", LinearColorEditor);
             // C++ reflection スキーマ由来の数学型(フィールドは _x/_y/_z[/_w])。Vector3Editor は
-            // 子フィールド数に依存しないので Quaternion(4 成分)にも流用できる(横並びスピナー)。
-            RegisterStruct("Vector3f", Vector3Editor);
+            // 子フィールド数に依存しないので 2〜4 成分どれにも使える(VectorBox)。
+            RegisterStruct("Vector3f", VectorEditor);
             // 同じ理由で 2 成分(UI ウィジェットの preferredSize / renderPivot 等)にも使える。
-            RegisterStruct("Vector2f", Vector3Editor);
+            RegisterStruct("Vector2f", VectorEditor);
             // Quaternion は内部はクォータニオン(_x/_y/_z/_w)のまま、表示・編集は ZXY オイラー角(度)で行う。
             RegisterStruct("Quaternion", QuaternionEditor);
         }
@@ -85,7 +101,7 @@ namespace ZenEditor.DetailPanel
                     TypeKind.Bool => BoolEditor(handle),
                     TypeKind.Int => NumberEditor(handle, isInt: true),
                     TypeKind.Float or TypeKind.Double => NumberEditor(handle, isInt: false),
-                    TypeKind.String or TypeKind.Name => TextEditor(handle),
+                    TypeKind.String or TypeKind.Name => handle.Desc.GetMeta("FilePath") != null ? FilePathEditor(handle) : TextEditor(handle),
                     TypeKind.Enum => EnumEditor(handle),
                     _ => null,
                 };
@@ -107,9 +123,7 @@ namespace ZenEditor.DetailPanel
             {
                 IsThreeState = multi,
                 IsChecked = multi ? (bool?)null : h.GetBool(), // 割れていれば「-」(indeterminate)
-                MinHeight = 0,
-                Padding = new Avalonia.Thickness(0),
-                VerticalAlignment = VerticalAlignment.Center,
+                Classes = { EditorClass },
             };
             cb.IsCheckedChanged += (_, _) =>
             {
@@ -127,76 +141,149 @@ namespace ZenEditor.DetailPanel
                 cb.IsChecked = m ? null : h.GetBool();
             };
 
-            // Fluent CheckBox はプロパティでは綺麗に縮まないので、レイアウトごと縮小して行高に収める。
-            return new LayoutTransformControl
-            {
-                Child = cb,
-                LayoutTransform = new ScaleTransform(0.72, 0.72),
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Left,
-            };
+            // Fluent CheckBox はプロパティでは綺麗に縮まないので、レイアウトごと縮小して行高に収める
+            // (倍率はテーマ側 DetailCheckBoxScale)。
+            return new LayoutTransformControl { Child = cb, Classes = { EditorClass } };
         }
 
-        private static SpinBox MakeNumber(PropertyHandle h, bool isInt, double width, string multiPlaceholder)
+        /// <summary>
+        /// 数値行 = <see cref="NumericBox"/>(lookless)。PropertyHandle への結線だけをここで行う:
+        /// ValueChanged → Set(int は丸め)、EditStarted/EditEnded → ライブ編集(1 ジェスチャ = Undo 1 件)、
+        /// ExternalChanged → 編集中でなければ再読込(Value 代入はエコーしない)。
+        /// </summary>
+        private static NumericBox MakeNumber(PropertyHandle h, bool isInt, double width, string multiPlaceholder)
         {
             bool multi = h.HasMultipleValues();
-            var sb = new SpinBox
+            var box = new NumericBox
             {
-                MinWidth = width,
-                MinHeight = 0,
-                Height = EditorHeight,
-                Padding = new Avalonia.Thickness(4, 0),
-                FormatString = isInt ? "0" : "0.###",
-                Increment = isInt ? 0.25 : 0.05, // 1px あたりの変化量(スクラブ速度)
+                MinWidth = width, // 幅は呼び出し側の文脈(単独 EditorWidth / ベクトル成分 VectorComponentWidth)。高さはテーマ
+                Classes = { EditorClass },
+                IsInteger = isInt,
+                FormatString = isInt ? "0" : NumericBox.DefaultFormat, // 1.0 / 2.3(末尾 0 省略・小数 1 桁は必ず出す)
+                Increment = isInt ? 0.25 : 0.02, // 1px あたりの基準変化量(NumericBox が √|開始値| で自動スケール)
+                Step = isInt ? 1 : 0.1,          // Up/Down 1 押下
                 Value = h.GetDouble(),
-                Watermark = multi ? multiPlaceholder : null,
-                ValueUnset = multi,
+                PlaceholderText = multiPlaceholder,
+                IsValueUnset = multi,
                 VerticalAlignment = VerticalAlignment.Center,
-                VerticalContentAlignment = VerticalAlignment.Center,
             };
-            if (h.Desc.TryGetMetaFloat("ClampMin", out double cmin) ||
-                h.Desc.TryGetMetaFloat("UIMin", out cmin))
+            // 範囲は 2 段(UE と同じ): ClampMin/Max = hard(入力も超えられない)、UIMin/Max = soft(スクラブが止まる
+            // だけで、入力/ステップでは超えられる)。UI* しか無ければ soft のみ。
+            if (h.Desc.TryGetMetaFloat("ClampMin", out double cmin))
             {
-                sb.Minimum = cmin;
+                box.Minimum = cmin;
             }
-            if (h.Desc.TryGetMetaFloat("ClampMax", out double cmax) ||
-                h.Desc.TryGetMetaFloat("UIMax", out cmax))
+            if (h.Desc.TryGetMetaFloat("ClampMax", out double cmax))
             {
-                sb.Maximum = cmax;
+                box.Maximum = cmax;
             }
-            sb.ValueChanged += v =>
+            if (h.Desc.TryGetMetaFloat("UIMin", out double umin))
+            {
+                box.SoftMinimum = umin;
+            }
+            if (h.Desc.TryGetMetaFloat("UIMax", out double umax))
+            {
+                box.SoftMaximum = umax;
+            }
+            // 幅は UE の詳細パネルと同じく列幅いっぱいにはしない: 左寄せで上限を持つ(桁数に依らず読みやすい幅)。
+            // スライダ範囲(UIMin/UIMax か Clamp 両方)があれば「箱幅 = 範囲全体」の操作面として少し広く取る。
+            box.HorizontalAlignment = HorizontalAlignment.Left;
+            box.MaxWidth = box.HasSliderRange ? SliderMaxWidth : ScalarMaxWidth;
+            box.ValueChanged += (_, e) =>
             {
                 if (isInt)
                 {
-                    h.SetInt((long)Math.Round(v));
+                    h.SetInt((long)Math.Round(e.NewValue));
                 }
                 else
                 {
-                    h.SetDouble(v);
+                    h.SetDouble(e.NewValue);
                 }
             };
-            // 1ジェスチャ(スクラブ/編集)= ライブ編集。ドラッグ中はランタイムへ反映するが履歴は積まず、
+            // 1ジェスチャ(スクラブ/編集/キー)= ライブ編集。ドラッグ中はランタイムへ反映するが履歴は積まず、
             // 確定時(EditEnded)に「開始前→確定値」の Undo を1件だけ積む。
-            sb.EditStarted += () => h.BeginLiveEdit();
-            sb.EditEnded += () => h.EndLiveEdit();
+            box.EditStarted += (_, _) => h.BeginLiveEdit();
+            box.EditEnded += (_, _) => h.EndLiveEdit();
             // 外部変更の再読込。Value 代入は ValueChanged を発火しない(エコーなし)。編集/スクラブ中は触らない。
             h.ExternalChanged += () =>
             {
-                if (!sb.IsUserEditing)
+                if (!box.IsUserEditing)
                 {
                     bool m = h.HasMultipleValues();
-                    sb.ValueUnset = m;
+                    box.IsValueUnset = m;
                     if (!m)
                     {
-                        sb.Value = h.GetDouble();
+                        box.Value = h.GetDouble();
                     }
                 }
             };
-            return sb;
+            return box;
         }
 
         private static Control NumberEditor(PropertyHandle h, bool isInt) =>
-            MakeNumber(h, isInt, width: 90, multiPlaceholder: MultiText);
+            MakeNumber(h, isInt, width: EditorWidth, multiPlaceholder: MultiText);
+
+        /// <summary>
+        /// パス編集子([FilePath] メタ): テキスト欄 + 「…」ボタン。ボタンは OS のファイル/フォルダ選択
+        /// (Avalonia StorageProvider)を開き、選んだローカルパスを値に書く。テキスト欄は通常の文字列編集。
+        /// </summary>
+        private static Control FilePathEditor(PropertyHandle h)
+        {
+            bool folder = string.Equals(h.Desc.GetMeta("FilePath"), "Folder", StringComparison.Ordinal);
+            string? filter = h.Desc.GetMeta("FilePathFilter");
+            string title = h.Desc.GetMeta("FilePathTitle") ?? h.Desc.EffectiveDisplayName;
+
+            var text = (TextBox)TextEditor(h);
+            text.Watermark ??= folder ? "フォルダを選択…" : "ファイルを選択…";
+            var browse = new Button
+            {
+                Content = "…",
+                Classes = { "arraybtn" },
+                MinWidth = 26,
+                Margin = new Thickness(4, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            ToolTip.SetTip(browse, folder ? "フォルダを選ぶ" : "ファイルを選ぶ");
+            browse.Click += async (_, _) =>
+            {
+                if (TopLevel.GetTopLevel(browse)?.StorageProvider is not { } storage)
+                {
+                    return;
+                }
+                string? picked = null;
+                if (folder)
+                {
+                    IReadOnlyList<IStorageFolder> folders = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions
+                    {
+                        Title = title,
+                        AllowMultiple = false,
+                    });
+                    picked = folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
+                }
+                else
+                {
+                    var options = new FilePickerOpenOptions { Title = title, AllowMultiple = false };
+                    if (!string.IsNullOrEmpty(filter))
+                    {
+                        string[] patterns = filter.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                            .Select(ext => "*." + ext.TrimStart('.')).ToArray();
+                        options.FileTypeFilter = new[] { new FilePickerFileType(filter) { Patterns = patterns } };
+                    }
+                    IReadOnlyList<IStorageFile> files = await storage.OpenFilePickerAsync(options);
+                    picked = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+                }
+                if (!string.IsNullOrEmpty(picked))
+                {
+                    h.SetString(picked);
+                    text.Text = picked;
+                }
+            };
+            var root = new DockPanel { LastChildFill = true };
+            DockPanel.SetDock(browse, Dock.Right);
+            root.Children.Add(browse);
+            root.Children.Add(text);
+            return root;
+        }
 
         private static Control TextEditor(PropertyHandle h)
         {
@@ -205,12 +292,7 @@ namespace ZenEditor.DetailPanel
             {
                 Text = multi ? string.Empty : h.GetString(),
                 Watermark = multi ? MultiText : null,
-                MinWidth = 120,
-                MinHeight = 0,
-                Height = EditorHeight,
-                Padding = new Avalonia.Thickness(4, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-                VerticalContentAlignment = VerticalAlignment.Center,
+                Classes = { EditorClass },
             };
             // 未編集なら(複数選択時に)空文字で上書きしないよう、編集有無を見て確定する。
             bool edited = false;
@@ -240,13 +322,8 @@ namespace ZenEditor.DetailPanel
             bool multi = h.HasMultipleValues();
             var combo = new ComboBox
             {
-                MinWidth = 120,
-                MinHeight = 0,
-                Height = EditorHeight,
-                Padding = new Avalonia.Thickness(6, 0),
                 PlaceholderText = multi ? MultiText : null,
-                VerticalAlignment = VerticalAlignment.Center,
-                VerticalContentAlignment = VerticalAlignment.Center,
+                Classes = { EditorClass },
             };
             ZnEnum? def = h.Desc.Type.EnumId is { } id ? h.Registry.FindEnum(id) : null;
             if (def != null)
@@ -278,29 +355,65 @@ namespace ZenEditor.DetailPanel
 
         // ===== struct 専用 =====
 
-        /// <summary>Vector3: X/Y/Z を横並びの数値フィールド(スピナー無し・軸色ラベル)で。</summary>
-        private static Control Vector3Editor(PropertyHandle h)
+        /// <summary>
+        /// 2〜4 成分の数値 struct(Vector2f/Vector3/Vector3f 等)= <see cref="VectorBox"/>。
+        /// 各成分は子ハンドルへ直接書き、ライブ編集も成分単位(その成分の子ハンドル)で括る。
+        /// 子は行として存在しない(インライン葉)ので、親の外部変更通知でここから成分を再読込する。
+        /// </summary>
+        private static Control VectorEditor(PropertyHandle h)
         {
-            var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-            foreach (PropertyHandle child in h.Children())
+            var children = h.Children().ToList();
+            if (children.Count < 2 || children.Count > 4)
             {
-                // 軸ラベルは表示名(C++ reflection の "_x" は "X" に整形)。AxisBrush も整形後で判定する。
-                string axis = child.Desc.EffectiveDisplayName;
-                var field = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
-                field.Children.Add(new TextBlock
+                // 想定外の成分数は素の数値行を横に並べる(壊さない)。
+                var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                foreach (PropertyHandle child in children)
                 {
-                    Text = axis,
-                    Width = 12,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Foreground = AxisBrush(axis),
-                });
-                // 狭いので複数値は「—」表記。
-                field.Children.Add(MakeNumber(child, isInt: false, width: 56, multiPlaceholder: "—"));
-                panel.Children.Add(field);
-                // 子は行として存在しない(インライン葉)ので、親への外部変更通知を子ハンドルへ転送する。
-                h.ExternalChanged += child.NotifyExternalChanged;
+                    panel.Children.Add(MakeNumber(child, isInt: false, width: VectorComponentWidth, multiPlaceholder: "—"));
+                    h.ExternalChanged += child.NotifyExternalChanged;
+                }
+                return panel;
             }
-            return panel;
+
+            var box = new VectorBox
+            {
+                Dimension = children.Count,
+                // 軸ラベルは表示名(C++ reflection の "_x" は "X" に整形)。
+                Labels = children.Select(c => c.Desc.EffectiveDisplayName).ToList(),
+                ComponentWidth = VectorComponentWidth,
+                HorizontalAlignment = HorizontalAlignment.Left, // 詳細パネルでは幅いっぱいに伸ばさず成分幅×次元で固定
+                Increment = 0.05,
+                Step = 0.1,
+                PlaceholderText = "—", // 狭いので複数値は「—」表記
+            };
+            void Reload()
+            {
+                int mask = 0;
+                for (int i = 0; i < children.Count; i++)
+                {
+                    if (children[i].HasMultipleValues())
+                    {
+                        mask |= 1 << i;
+                    }
+                    else
+                    {
+                        box.SetComponent(i, children[i].GetDouble());
+                    }
+                }
+                box.UnsetMask = mask;
+            }
+            Reload();
+            box.ComponentChanged += (_, e) => children[e.Index].SetDouble(e.NewValue);
+            box.EditStarted += (_, e) => children[e.Index].BeginLiveEdit();
+            box.EditEnded += (_, e) => children[e.Index].EndLiveEdit();
+            h.ExternalChanged += () =>
+            {
+                if (!box.IsEditing)
+                {
+                    Reload();
+                }
+            };
+            return box;
         }
 
         /// <summary>
@@ -316,7 +429,7 @@ namespace ZenEditor.DetailPanel
             PropertyHandle? cx = Comp("x"), cy = Comp("y"), cz = Comp("z"), cw = Comp("w");
             if (cx is null || cy is null || cz is null || cw is null)
             {
-                return Vector3Editor(h); // 想定外スキーマ(4成分でない)は生成分表示にフォールバック
+                return VectorEditor(h); // 想定外スキーマ(4成分でない)は生成分表示にフォールバック
             }
 
             const double R2D = 180.0 / Math.PI;
@@ -324,14 +437,25 @@ namespace ZenEditor.DetailPanel
 
             Mathematics.Vector3 euler = new Mathematics.Quaternion(
                 (float)cx.GetDouble(), (float)cy.GetDouble(), (float)cz.GetDouble(), (float)cw.GetDouble()).ToEulerZXYEx();
-            double[] deg = { euler.X * R2D, euler.Y * R2D, euler.Z * R2D };
 
-            var boxes = new SpinBox[3];
+            var box = new VectorBox
+            {
+                Dimension = 3,
+                ComponentWidth = VectorComponentWidth,
+                HorizontalAlignment = HorizontalAlignment.Left, // 詳細パネルでは幅いっぱいに伸ばさず成分幅×次元で固定
+                Increment = 0.5, // 度/px(回転のスクラブ速度)
+                Step = 1,
+                X = euler.X * R2D,
+                Y = euler.Y * R2D,
+                Z = euler.Z * R2D,
+            };
+
+            Mathematics.Quaternion Shown() => Mathematics.Quaternion.FromEulerZXYEx(
+                (float)(box.X * D2R), (float)(box.Y * D2R), (float)(box.Z * D2R));
 
             void WriteBack()
             {
-                Mathematics.Quaternion q = Mathematics.Quaternion.FromEulerZXYEx(
-                    (float)(boxes[0].Value * D2R), (float)(boxes[1].Value * D2R), (float)(boxes[2].Value * D2R));
+                Mathematics.Quaternion q = Shown();
                 // 4成分をまとめて親(struct)ハンドルへ1 Set。内部はクォータニオンのまま。ライブ編集中は
                 // ランタイム反映のみ(履歴は積まない)、確定時に1件だけ積まれる(下の BeginLiveEdit/EndLiveEdit)。
                 var sv = new StructValue();
@@ -342,180 +466,85 @@ namespace ZenEditor.DetailPanel
                 h.Set(sv);
             }
 
-            var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-            string[] axes = { "X", "Y", "Z" };
-            for (int i = 0; i < 3; i++)
-            {
-                var box = new SpinBox
-                {
-                    MinWidth = 56,
-                    MinHeight = 0,
-                    Height = EditorHeight,
-                    Padding = new Avalonia.Thickness(4, 0),
-                    FormatString = "0.###",
-                    Increment = 0.5, // 度/px(回転のスクラブ速度)
-                    Value = deg[i],
-                    VerticalAlignment = VerticalAlignment.Center,
-                    VerticalContentAlignment = VerticalAlignment.Center,
-                };
-                box.ValueChanged += _ => WriteBack();
-                box.EditStarted += () => h.BeginLiveEdit();
-                box.EditEnded += () => h.EndLiveEdit();
-                boxes[i] = box;
-
-                var field = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
-                field.Children.Add(new TextBlock
-                {
-                    Text = axes[i],
-                    Width = 12,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Foreground = AxisBrush(axes[i]),
-                });
-                field.Children.Add(box);
-                panel.Children.Add(field);
-            }
+            box.ComponentChanged += (_, _) => WriteBack();
+            box.EditStarted += (_, _) => h.BeginLiveEdit();
+            box.EditEnded += (_, _) => h.EndLiveEdit();
 
             // 外部変更(ギズモ回転等)の再読込。オイラー表示は同一回転でも別表現があり得るため、
             // 表示中の角が同じ回転を指しているなら触らない(ドラッグで巻き上げた角を勝手に正規化しない)。
             h.ExternalChanged += () =>
             {
-                foreach (SpinBox box in boxes)
+                if (box.IsEditing)
                 {
-                    if (box.IsUserEditing)
-                    {
-                        return;
-                    }
+                    return;
                 }
                 var now = new Mathematics.Quaternion(
                     (float)cx.GetDouble(), (float)cy.GetDouble(), (float)cz.GetDouble(), (float)cw.GetDouble());
-                Mathematics.Quaternion shown = Mathematics.Quaternion.FromEulerZXYEx(
-                    (float)(boxes[0].Value * D2R), (float)(boxes[1].Value * D2R), (float)(boxes[2].Value * D2R));
+                Mathematics.Quaternion shown = Shown();
                 float dot = now.X * shown.X + now.Y * shown.Y + now.Z * shown.Z + now.W * shown.W;
                 if (Math.Abs(dot) > 0.99999)
                 {
                     return; // q と -q は同一回転
                 }
                 Mathematics.Vector3 e = now.ToEulerZXYEx();
-                boxes[0].Value = e.X * R2D;
-                boxes[1].Value = e.Y * R2D;
-                boxes[2].Value = e.Z * R2D;
+                box.X = e.X * R2D;
+                box.Y = e.Y * R2D;
+                box.Z = e.Z * R2D;
             };
-            return panel;
+            return box;
         }
 
-        private static IBrush AxisBrush(string axis) => axis switch
+        /// <summary>色スウォッチの幅(単独 float の数値行と揃える)。</summary>
+        private const double SwatchWidth = EditorWidth; // カラーボタン = SpinBox と同じ幅
+
+        /// <summary>
+        /// Color(sRGB の float 0-1 × R/G/B/A): <see cref="ColorPickerButton"/>。ピッカーは線形 <see cref="RgbaF"/> で
+        /// 動くので、ここで sRGB ⇄ 線形を変換する(LinearColor と同じ結線・変換だけが違う)。
+        /// </summary>
+        private Control ColorEditor(PropertyHandle h) =>
+            ColorStructEditor(h,
+                toLinear: c => new RgbaF(ColorMath.SrgbToLinear(c.R), ColorMath.SrgbToLinear(c.G), ColorMath.SrgbToLinear(c.B), c.A),
+                fromLinear: c => new RgbaF(ColorMath.LinearToSrgb(c.R), ColorMath.LinearToSrgb(c.G), ColorMath.LinearToSrgb(c.B), c.A));
+
+        /// <summary>
+        /// LinearColor: スウォッチのボタン(<see cref="ColorPickerButton"/>)。クリックでモードレスのピッカー窓が開く。
+        /// 開→閉を 1 ジェスチャに: 開いている間はランタイムへライブ反映(履歴は積まない)、閉じたときに
+        /// 「開始前→確定色」の Undo を 1 件だけ積む。キャンセルはボタン側が開始前の色へ戻してから閉じる。
+        /// ウィジェット側の色型は <see cref="RgbaF"/>(Zen 非依存)で、LinearColor との対応はここで取る。
+        /// </summary>
+        private Control LinearColorEditor(PropertyHandle h) =>
+            ColorStructEditor(h, toLinear: c => c, fromLinear: c => c);
+
+        /// <summary>
+        /// R/G/B/A の float struct を <see cref="ColorPickerButton"/> で編集する共通結線。
+        /// <paramref name="toLinear"/>/<paramref name="fromLinear"/> は struct の値空間とピッカー(線形)の間の変換。
+        /// 開→閉を 1 ジェスチャに: 開いている間はランタイムへライブ反映(履歴は積まない)、閉じたときに
+        /// 「開始前→確定色」の Undo を 1 件だけ積む。キャンセルはボタン側が開始前の色へ戻してから閉じる。
+        /// </summary>
+        private Control ColorStructEditor(PropertyHandle h, Func<RgbaF, RgbaF> toLinear, Func<RgbaF, RgbaF> fromLinear)
         {
-            "X" => new SolidColorBrush(Color.FromRgb(0xD8, 0x5A, 0x5A)),
-            "Y" => new SolidColorBrush(Color.FromRgb(0x7D, 0xBE, 0x5A)),
-            "Z" => new SolidColorBrush(Color.FromRgb(0x5A, 0x8C, 0xD8)),
-            _ => Brushes.Gray,
-        };
-
-        /// <summary>Color: スウォッチ。クリックで R/G/B/A スライダのフライアウトを開く。</summary>
-        private static Control ColorEditor(PropertyHandle h)
-        {
-            var swatch = new Border
-            {
-                Width = 44,
-                Height = 16,
-                CornerRadius = new Avalonia.CornerRadius(3),
-                BorderThickness = new Avalonia.Thickness(1),
-                BorderBrush = new SolidColorBrush(Color.FromRgb(0x55, 0x5B, 0x60)),
-                Background = new SolidColorBrush(ReadColor(h)),
-            };
-
-            void Refresh() => ((SolidColorBrush)swatch.Background!).Color = ReadColor(h);
-
-            var sliders = new StackPanel { Width = 180, Spacing = 4, Margin = new Avalonia.Thickness(8) };
-            foreach (PropertyHandle child in h.Children())
-            {
-                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-                row.Children.Add(new TextBlock
-                {
-                    Text = child.Desc.EffectiveDisplayName,
-                    Width = 14,
-                    VerticalAlignment = VerticalAlignment.Center,
-                });
-                var slider = new Slider
-                {
-                    Minimum = 0,
-                    Maximum = 1,
-                    Value = child.GetDouble(),
-                    Width = 140,
-                };
-                slider.ValueChanged += (_, e) =>
-                {
-                    child.SetDouble(e.NewValue);
-                    Refresh();
-                };
-                row.Children.Add(slider);
-                sliders.Children.Add(row);
-            }
-
-            var flyout = new Flyout { Content = sliders };
-            // 外部変更の再読込(スウォッチ + スライダ)。フライアウトで編集中は触らない。
-            h.ExternalChanged += () =>
-            {
-                if (flyout.IsOpen)
-                {
-                    return;
-                }
-                Refresh();
-                int i = 0;
-                foreach (PropertyHandle child in h.Children())
-                {
-                    if (i < sliders.Children.Count
-                        && ((StackPanel)sliders.Children[i]).Children[1] is Slider s)
-                    {
-                        s.Value = child.GetDouble();
-                    }
-                    i++;
-                }
-            };
-
-            var button = new Button
-            {
-                Content = swatch,
-                Padding = new Avalonia.Thickness(2),
-                VerticalAlignment = VerticalAlignment.Center,
-                Flyout = flyout,
-            };
-            return button;
-        }
-
-        /// <summary>LinearColor: スウォッチをクリックすると円形 ColorPicker のフライアウトを開く。</summary>
-        private static Control LinearColorEditor(PropertyHandle h)
-        {
-            // 成分の照合は先頭アンダースコアを除いた大小文字非依存で行う。C++ reflection スキーマ由来の
-            // LinearColor はフィールド名が _r/_g/_b/_a(小文字・下線付き)なので、"R"/"G"/"B"/"A" 直引きだと
-            // 全て null になり、書き込み(→dirty)も初期読み取りも失われていた。
+            // 成分の照合は先頭アンダースコアを除いた大小文字非依存で行う(C++ reflection 由来は _r/_g/_b/_a)。
             var children = h.Children().ToList();
             static string Norm(string n) => n.TrimStart('_');
             PropertyHandle? Ch(string n) =>
                 children.FirstOrDefault(c => string.Equals(Norm(c.Desc.Name), n, StringComparison.OrdinalIgnoreCase));
             float Read(string n, float def) => (float)(Ch(n)?.GetDouble() ?? def);
+            RgbaF ReadRgba() => toLinear(new RgbaF(Read("R", 0), Read("G", 0), Read("B", 0), Read("A", 1)));
 
-            var picker = new ColorPicker
+            // RGB / RGBA の切替: A 成分が無い struct、または meta NoAlpha(例: ライト色など α に意味が無い欄)は RGB のみ。
+            bool hasAlpha = Ch("A") != null && h.Desc.GetMeta("NoAlpha") == null;
+            var button = new ColorPickerButton
             {
-                Width = 440,
-                Margin = new Avalonia.Thickness(8),
-                Color = new LinearColor(Read("R", 0), Read("G", 0), Read("B", 0), Read("A", 1)),
-            };
-            picker.OldColor = picker.Color;
-
-            var swatch = new Border
-            {
-                Width = 44,
-                Height = 16,
-                CornerRadius = new Avalonia.CornerRadius(3),
-                BorderThickness = new Avalonia.Thickness(1),
-                BorderBrush = new SolidColorBrush(Color.FromRgb(0x55, 0x5B, 0x60)),
-                Background = new SolidColorBrush(ToSrgbColor(picker.Color)),
+                Width = SwatchWidth,
+                Classes = { EditorClass },
+                Color = ReadRgba(),
+                IsAlphaEnabled = hasAlpha,
+                ScreenColorProvider = _screenColor,
             };
 
-            void WriteColor(LinearColor c)
+            void WriteColor(RgbaF linear)
             {
-                ((SolidColorBrush)swatch.Background!).Color = ToSrgbColor(c);
+                RgbaF c = fromLinear(linear);
                 // 4成分をまとめて親(struct)ハンドルへ1 Set(ライブ編集中は反映のみ・履歴は積まない)。
                 var sv = new StructValue();
                 void Set(string n, float v)
@@ -528,121 +557,32 @@ namespace ZenEditor.DetailPanel
                 Set("R", c.R);
                 Set("G", c.G);
                 Set("B", c.B);
-                Set("A", c.A);
+                if (hasAlpha)
+                {
+                    Set("A", c.A); // RGB のみのときは A を触らない(既存値を保つ)
+                }
                 h.Set(sv);
             }
 
-            picker.PropertyChanged += (_, e) =>
+            button.PropertyChanged += (_, e) =>
             {
-                if (e.Property == ColorPicker.ColorProperty)
+                if (e.Property == ColorPickerButton.ColorProperty)
                 {
-                    WriteColor(picker.Color);
+                    WriteColor(button.Color);
                 }
             };
+            button.EditStarted += h.BeginLiveEdit;
+            button.EditEnded += _ => h.EndLiveEdit(); // キャンセル時はボタンが Color を戻し済み → WriteColor でランタイムも戻る
 
-            // ピッカーは独立したモードレスウィンドウで開く(開いたままシーンや他プロパティも操作できる)。
-            // 開→閉を1ジェスチャに: 開いている間はランタイムへライブ反映(履歴は積まない)、
-            // 閉じたときに「開始前→確定色」の Undo を1件だけ積む。キャンセルは開始前の色へ戻してから閉じる。
-            Window? window = null;
-
-            void OpenPickerWindow(Control anchor)
-            {
-                if (window != null)
-                {
-                    window.Activate();
-                    return;
-                }
-                // Old/New 比較(とキャンセルの戻し先)の基準は「このウィンドウを開いた時点の色」。
-                picker.OldColor = picker.Color;
-
-                var okButton = new Button { Content = "OK", MinWidth = 72, IsDefault = true };
-                var cancelButton = new Button { Content = "キャンセル", MinWidth = 72, IsCancel = true };
-                var buttons = new StackPanel
-                {
-                    Orientation = Avalonia.Layout.Orientation.Horizontal,
-                    Spacing = 6,
-                    HorizontalAlignment = HorizontalAlignment.Right,
-                    Margin = new Avalonia.Thickness(8, 0, 8, 8),
-                };
-                buttons.Children.Add(okButton);
-                buttons.Children.Add(cancelButton);
-                var root = new StackPanel();
-                root.Children.Add(picker);
-                root.Children.Add(buttons);
-
-                window = new Window
-                {
-                    Title = "カラーピッカー",
-                    Content = root,
-                    SizeToContent = SizeToContent.WidthAndHeight,
-                    CanResize = false,
-                    ShowInTaskbar = false,
-                    WindowStartupLocation = WindowStartupLocation.CenterOwner,
-                };
-                bool cancelled = false;
-                okButton.Click += (_, _) => window!.Close();
-                cancelButton.Click += (_, _) => { cancelled = true; window!.Close(); };
-                window.Closed += (_, _) =>
-                {
-                    // ピッカー本体は使い回すため、次回開くときに備えてツリーから切り離す。
-                    root.Children.Remove(picker);
-                    if (cancelled)
-                    {
-                        picker.Color = picker.OldColor; // → WriteColor 経由でランタイム側も戻る
-                    }
-                    h.EndLiveEdit();
-                    window = null;
-                };
-                h.BeginLiveEdit();
-                if (TopLevel.GetTopLevel(anchor) is Window owner)
-                {
-                    window.Show(owner);
-                }
-                else
-                {
-                    window.Show();
-                }
-            }
-
-            // 外部変更の再読込。ピッカーで編集中は触らない。picker.Color 代入 → WriteColor は
-            // 同値 Set(no-op)+スウォッチ更新に落ちるのでエコーしない。
+            // 外部変更の再読込。ピッカーで編集中は触らない。同値代入は no-op に落ちるのでエコーしない。
             h.ExternalChanged += () =>
             {
-                if (window == null)
+                if (!button.IsEditing)
                 {
-                    picker.Color = new LinearColor(Read("R", 0), Read("G", 0), Read("B", 0), Read("A", 1));
-                    ((SolidColorBrush)swatch.Background!).Color = ToSrgbColor(picker.Color);
+                    button.Color = ReadRgba();
                 }
             };
-
-            var button = new Button
-            {
-                Content = swatch,
-                Padding = new Avalonia.Thickness(2),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            button.Click += (_, _) => OpenPickerWindow(button);
             return button;
-        }
-
-        private static Color ToSrgbColor(LinearColor c) => Color.FromArgb(
-            ColorMath.ToByte(c.A),
-            ColorMath.ToByte(ColorMath.LinearToSrgb(c.R)),
-            ColorMath.ToByte(ColorMath.LinearToSrgb(c.G)),
-            ColorMath.ToByte(ColorMath.LinearToSrgb(c.B)));
-
-        private static Color ReadColor(PropertyHandle h)
-        {
-            if (h.Get() is StructValue sv)
-            {
-                byte ToByte(string name, double fallback)
-                {
-                    double v = (sv.Field(name) as ScalarValue)?.AsDouble() ?? fallback;
-                    return (byte)Math.Clamp(v * 255.0, 0, 255);
-                }
-                return Color.FromArgb(ToByte("A", 1.0), ToByte("R", 0), ToByte("G", 0), ToByte("B", 0));
-            }
-            return Colors.Black;
         }
     }
 }

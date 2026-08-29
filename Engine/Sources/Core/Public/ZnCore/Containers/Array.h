@@ -333,6 +333,27 @@ namespace zen
 			++_size;
 		}
 
+		/** indexの位置にvalueをムーブ挿入する(move-only 型用)。 */
+		void Insert(SizeType index, T&& value)
+		{
+			ZEN_ASSERT(index <= _size);
+			EnsureCapacity(_size + 1);
+			if (index == _size)
+			{
+				::new (static_cast<void*>(_data + _size)) T(std::move(value));
+			}
+			else
+			{
+				::new (static_cast<void*>(_data + _size)) T(std::move(_data[_size - 1]));
+				for (SizeType i{ _size - 1 }; i > index; --i)
+				{
+					_data[i] = std::move(_data[i - 1]);
+				}
+				_data[index] = std::move(value);
+			}
+			++_size;
+		}
+
 		//--- 削除
 
 		/** 順序を保って削除(以降を前へシフト。O(n))。 */

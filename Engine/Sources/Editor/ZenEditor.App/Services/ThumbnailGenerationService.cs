@@ -6,7 +6,7 @@ using ZenEditor.Core.Services;
 using ZenEditor.Core.Sync;
 using ZenEditor.Ipc;
 using ZenEditor.RuntimePreview;
-using ZenEditor.UI.Services;
+using ZenEditor.AssetTools;
 
 namespace ZenEditor.App.Services
 {

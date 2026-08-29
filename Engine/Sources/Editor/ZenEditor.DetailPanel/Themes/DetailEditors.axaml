@@ -1,0 +1,58 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:c="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls">
+    <!--
+      詳細パネルの行内編集子(PropertyEditorRegistry が生成する Text/Enum/Bool/数値/色)の寸法。
+      コード側は Classes="detail-editor" を付けるだけで、行高・余白・最小幅はここが単一の真実
+      (UE の FDetailsViewStyle 相当)。DetailPanel.axaml が StyleInclude するので、この view の
+      配下(各アセットエディタが埋め込む DetailPanel も含む)に一様に効く。
+    -->
+    <Styles.Resources>
+        <x:Double x:Key="DetailEditorHeight">22</x:Double>
+        <x:Double x:Key="DetailEditorMinWidth">120</x:Double>
+        <!-- Fluent CheckBox はプロパティでは行高に収まらないため、レイアウトごと縮小する倍率。 -->
+        <x:Double x:Key="DetailCheckBoxScale">0.72</x:Double>
+    </Styles.Resources>
+
+    <Style Selector="TextBox.detail-editor">
+        <Setter Property="MinWidth" Value="{StaticResource DetailEditorMinWidth}" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="Height" Value="{StaticResource DetailEditorHeight}" />
+        <Setter Property="Padding" Value="4,0" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+
+    <Style Selector="ComboBox.detail-editor">
+        <Setter Property="MinWidth" Value="{StaticResource DetailEditorMinWidth}" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="Height" Value="{StaticResource DetailEditorHeight}" />
+        <Setter Property="Padding" Value="6,0" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+
+    <Style Selector="CheckBox.detail-editor">
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="LayoutTransformControl.detail-editor">
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="HorizontalAlignment" Value="Left" />
+        <Setter Property="LayoutTransform">
+            <Setter.Value>
+                <ScaleTransform ScaleX="{StaticResource DetailCheckBoxScale}" ScaleY="{StaticResource DetailCheckBoxScale}" />
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style Selector="c|NumericBox.detail-editor">
+        <Setter Property="MinHeight" Value="{StaticResource DetailEditorHeight}" />
+    </Style>
+
+    <Style Selector="c|ColorPickerButton.detail-editor">
+        <Setter Property="Height" Value="26" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+</Styles>

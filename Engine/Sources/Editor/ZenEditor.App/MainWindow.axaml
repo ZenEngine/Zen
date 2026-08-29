@@ -4,6 +4,7 @@
         xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
         xmlns:views="clr-namespace:ZenEditor.App.Views"
         xmlns:c="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             xmlns:zui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
         x:Class="ZenEditor.App.MainWindow"
         x:DataType="vm:MainWindowViewModel"
         Width="1280" Height="800"
@@ -37,7 +38,13 @@
     <Grid>
     <DockPanel Margin="{Binding $parent[Window].OffScreenMargin}">
         <!-- タイトルバーに統合したメニュー + 自前キャプションボタン(全エディタ窓と共有の様式)。 -->
-        <c:EditorTitleBar x:Name="TitleBar" DockPanel.Dock="Top" />
+        <zui:EditorTitleBar x:Name="TitleBar" DockPanel.Dock="Top">
+            <!-- 右端: 開いているプロジェクト名(ツールチップに .znproj のパスと EngineVersion)。 -->
+            <zui:EditorTitleBar.RightContent>
+                <TextBlock Text="{Binding ProjectName}" FontSize="12" Opacity="0.75"
+                           ToolTip.Tip="{Binding ProjectTooltip}" VerticalAlignment="Center" />
+            </zui:EditorTitleBar.RightContent>
+        </zui:EditorTitleBar>
         <!-- ステータスバー(下端): 長時間処理(インポート/cook=Slangコンパイル・BC圧縮)の進捗。
              処理が無いときは非表示(IsBusy=false)。 -->
         <Border DockPanel.Dock="Bottom" Height="26" Background="#1A1D1F"
@@ -64,8 +71,8 @@
         <!-- 中央: タブホスト。常設の Level タブ(シェルフ+ドック)+ ドッキングされたアセットエディタタブ。
              アセットエディタのタブ窓とタブを相互にドラッグで行き来できる(EditorTabHostPanel が共通実装)。 -->
         <!-- ShowMenuRow=False: アクティブタブのメニューは行を増やさず、タイトルバーのメニューを差し替えて出す。 -->
-        <c:EditorTabHostPanel x:Name="EditorTabs" PermanentTabTitle="Level" ShowMenuRow="False">
-            <c:EditorTabHostPanel.PermanentContent>
+        <zui:EditorTabHostPanel x:Name="EditorTabs" PermanentTabTitle="Level" ShowMenuRow="False">
+            <zui:EditorTabHostPanel.PermanentContent>
                 <DockPanel>
                 <!-- シェルフ: スクリプトの Play / Stop(PlayModeService)。タイトルバー下に中央配置。 -->
                 <Border DockPanel.Dock="Top" Height="34" Background="#1E2225"
@@ -104,8 +111,8 @@
                 </Border>
                     <idc:DockControl Layout="{Binding Layout}" Factory="{Binding Factory}" />
                 </DockPanel>
-            </c:EditorTabHostPanel.PermanentContent>
-        </c:EditorTabHostPanel>
+            </zui:EditorTabHostPanel.PermanentContent>
+        </zui:EditorTabHostPanel>
     </DockPanel>
 
     <!-- トーストのオーバーレイ(右下)。空のときは内容ゼロサイズなので他 UI の操作を妨げない。 -->

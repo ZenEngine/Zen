@@ -2,7 +2,8 @@ using System;
 using System.IO;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
+using ZenEditor.AssetTools;
 
 namespace ZenEditor.App.AssetEditors
 {
@@ -16,8 +17,12 @@ namespace ZenEditor.App.AssetEditors
         private readonly IUndoService? _undo;
         private readonly IClipboardService? _clipboard;
 
-        public TextureAssetEditorProvider(IAssetManager assets, IUndoService? undo, IClipboardService? clipboard)
+        private readonly ZenEditor.DetailPanel.IPropertyEditorRegistry _editors;
+
+        public TextureAssetEditorProvider(IAssetManager assets, IUndoService? undo, IClipboardService? clipboard,
+            ZenEditor.DetailPanel.IPropertyEditorRegistry editors)
         {
+            _editors = editors;
             _assets = assets;
             _undo = undo;
             _clipboard = clipboard;
@@ -35,7 +40,7 @@ namespace ZenEditor.App.AssetEditors
                 ? loaded
                 : new Texture2DAsset { Name = Path.GetFileNameWithoutExtension(request.VirtualPath) };
 
-            TextureAssetEditor.Open(_undo, request.VirtualPath, texture, _clipboard, _assets);
+            TextureAssetEditor.Open(_undo, request.VirtualPath, texture, _clipboard, _assets, _editors);
         }
     }
 }

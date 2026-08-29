@@ -1,5 +1,12 @@
 #include "ImGuiFontProvider.h"
+#include "UiClipboardBridge.h"
+#include "UiFontAtlasUploader.h"
 #include "UiInputBackend.h"
+#include "UiWidgetInspector.h"
+#include <ZnAppCore/PlatformBase/PlatformBaseWindow.h>
+#include <ZnCore/Reflection/Cast.h>
+#include <ZnUiCore/Input/UiInputDispatcher.h>
+#include <ZnUiCore/Text/FreeTypeFontProvider.h>
 #include <ZnUiCore/Signals/UiState.h>
 #include <ZnUiCore/Style/UiStyles.h>
 #include <ZnUiCore/Widgets/UiProgressBar.h>
@@ -11,6 +18,9 @@
 #include <ZnCore/Misc/Paths.h>
 #include <ZnInput/InputSystem.h>
 #include <ZnUi/UiApplication.h>
+#include <ZnUi/UiRenderer.h>
+#include <ZnUi/Widgets/UiWindow.h>
+#include <ZnAppCore/PlatformBase/PlatformBaseApplication.h>
 #include <ZnUi/UiLayoutHost.h>
 #include <ZnUi/UiSystem.h>
 #include <ZnFileSystem/FileHandle.h>
@@ -159,10 +169,443 @@ namespace
 		).Build();
 	}
 
+	//--- ui.settings: 「設定ウィンドウ 1 枚」の実測用(UiToolkit.md M4)。
+	// メニューバー / テキストボックス(IME) / ドロップダウン(ボタン+メニュー) / ツールチップ / スライダー / チェック。
+
+	struct UiSettingsModel final
+	{
+		zen::ui::UiState<zen::String> playerName{ zen::String{ u8"Player" } };
+		zen::ui::UiState<zen::String> memo{ zen::String{} };
+		zen::ui::UiState<int> resolutionIndex{ 1 };
+		zen::ui::UiState<bool> fullscreen{ false };
+		zen::ui::UiState<bool> vsync{ true };
+		zen::ui::UiState<bool> showFps{ false };
+		zen::ui::UiState<float> uiScale{ 0.5f };
+		zen::ui::UiState<float> master{ 0.8f };
+		zen::ui::UiState<float> music{ 0.6f };
+		zen::ui::UiState<zen::String> status{ zen::String{ u8"" } };
+		zen::ui::UiWidgetHandle menuBar{};	// ui.settings.menu(スクリーンショット検証用)
+		zen::ui::UiWidgetHandle tabs{};		// カテゴリ一覧(左)→タブ選択
+		zen::ui::UiWidgetHandle list{};		// edit.delete の文脈判定
+		zen::ui::UiState<float> sidebarWidth{ 150.0f };
+	};
+
+	std::unique_ptr<UiSettingsModel> g_settingsModel;
+
+	// 設定デモのコマンド(メニュー/ボタン/ショートカットが同じ id を参照する)。
+	const zen::ui::UiCommandId kCmdSave{ u8"settings.save" };
+	const zen::ui::UiCommandId kCmdReset{ u8"settings.reset" };
+	const zen::ui::UiCommandId kCmdOpenFile{ u8"file.open" };
+	const zen::ui::UiCommandId kCmdDelete{ u8"edit.delete" };
+	const zen::ui::UiCommandId kCmdShowFps{ u8"view.showFps" };
+
+	void RegisterSettingsCommands(zen::ui::UiCommandRegistry& registry)
+	{
+		using namespace zen;
+		ui::UiCommandDesc desc{};
+		desc.id = kCmdSave; desc.label = String{ u8"保存" }; desc.description = String{ u8"設定を保存する" };
+		desc.defaultChord = InputChord{ Key::S, KeyModifier::Ctrl };
+		registry.Register(desc);
+		desc = ui::UiCommandDesc{};
+		desc.id = kCmdReset; desc.label = String{ u8"既定値に戻す" }; desc.defaultChord = InputChord{ Key::R, KeyModifier::Ctrl };
+		registry.Register(desc);
+		desc = ui::UiCommandDesc{};
+		desc.id = kCmdOpenFile; desc.label = String{ u8"ファイルを開く…" }; desc.defaultChord = InputChord{ Key::O, KeyModifier::Ctrl };
+		registry.Register(desc);
+		desc = ui::UiCommandDesc{};
+		desc.id = kCmdDelete; desc.label = String{ u8"削除" }; desc.description = String{ u8"選択中の項目を削除(リストにフォーカスがあるとき)" };
+		desc.defaultChord = InputChord{ Key::Delete, KeyModifier::None };
+		registry.Register(desc);
+		desc = ui::UiCommandDesc{};
+		desc.id = kCmdShowFps; desc.label = String{ u8"FPS を表示" }; desc.defaultChord = InputChord{ Key::F, KeyModifier::Ctrl };
+		registry.Register(desc);
+	}
+
+	constexpr const char8_t* kResolutionNames[]{ u8"1280 x 720", u8"1920 x 1080", u8"2560 x 1440", u8"3840 x 2160" };
+
+	std::unique_ptr<zen::ui::UiWidget> BuildSettingsContent(UiSettingsModel& model)
+	{
+		using namespace zen::ui;
+		using zen::Vector2f;
+		using zen::String;
+		using zen::StringView;
+
+		const UiTextStyle label{ 16.0f, UiColor{ 0.85f, 0.87f, 0.92f, 1.0f } };
+
+		// 行: ラベル + コントロール(Grid の 1 行。列 0=Auto, 列 1=Star)。
+		int gridRow{ 0 };
+		const auto row{ [label, &gridRow](UiGridBuilder&& grid, const StringView caption, auto&& control, const StringView tip = {})
+		{
+			const uint16_t r{ static_cast<uint16_t>(gridRow++) };
+			return std::move(grid).Children(
+				Text().Style(label).Content(caption).GridCell(r, 0).Margin(UiMargin{ 0.0f, 6.0f, 16.0f, 6.0f }).ToolTip(tip),
+				std::forward<decltype(control)>(control).GridCell(r, 1).Margin(UiMargin{ 0.0f, 2.0f, 0.0f, 2.0f }));
+		} };
+		const auto newGrid{ [&gridRow]
+		{
+			gridRow = 0;
+			return Grid().Columns({ UiGridLength::Auto(), UiGridLength::Star() }).Rows({ UiGridLength::Auto() }).Spacing(Vector2f{ 0.0f, 2.0f });
+		} };
+
+		// ドロップダウン = コンボボックス(モデル→UI は BindSelected、操作は OnSelectionChanged)。
+		auto dropdown{ ComboBox().PreferredSize(Vector2f{ 220.0f, 30.0f })
+			.Items({ kResolutionNames[0], kResolutionNames[1], kResolutionNames[2], kResolutionNames[3] })
+			.BindSelected([&model] { return model.resolutionIndex.Get(); })
+			.OnSelectionChanged([&model](const std::size_t index) { model.resolutionIndex.Set(static_cast<int>(index)); }) };
+		// 検索付きコンボの例(言語: しきい値 10 以上で検索欄が出る)。
+		auto languageCombo{ ComboBox().PreferredSize(Vector2f{ 220.0f, 30.0f }).Placeholder(u8"言語を選択")
+			.Items({ u8"日本語", u8"English", u8"Deutsch", u8"Français", u8"Español", u8"Italiano", u8"Português", u8"Русский",
+				u8"한국어", u8"中文(简体)", u8"中文(繁體)", u8"Polski", u8"Türkçe" })
+			.OnSelectionChanged([&model](const std::size_t index) { model.status.Set(String{ u8"言語: " } + FormatText("#%d", static_cast<int>(index))); }) };
+
+		const auto percent{ [](const float value)
+		{
+			return FormatText("%d%%", static_cast<int>(value * 100.0f + 0.5f));
+		} };
+		const auto sliderRow{ [label, percent](zen::ui::UiState<float>& state)
+		{
+			return HStack().Spacing(8.0f).Align(UiAlignment::Center).Children(
+				Slider().PreferredSize(Vector2f{ 180.0f, 18.0f })
+					.BindValue([&state] { return state.Get(); })
+					.OnValueChanged([&state](const float value) { state.Set(value); }),
+				Text().Style(label).BindText([&state, percent] { return percent(state.Get()); }));
+		} };
+
+		// メニューバー: 開くたびに工場が呼ばれる(チェック状態は最新)。
+		auto menuBar{ MenuBar().CaptureHandle(model.menuBar)
+			.Menu(u8"ファイル", [&model]
+			{
+				return Menu()
+					.CommandItem(kCmdSave)
+					.CommandItem(kCmdReset)
+					.CommandItem(kCmdOpenFile)
+					.CommandItem(kCmdDelete)
+					.Separator()
+					.SubMenu(u8"最近使った設定", []
+					{
+						return Menu().Item(u8"competitive.cfg", [] {}).Item(u8"cinematic.cfg", [] {});
+					})
+					.Separator()
+					.Item(u8"別ウィンドウで開く…", [&model]
+					{
+						if (g_uiSystem == nullptr)
+						{
+							return;
+						}
+						// 追加 OS 窓: 独自の UiRoot(フォーカス/IME/ポップアップも窓ごと)。閉じるボタン or × で閉じる。
+						// 所有者=設定レイヤーのスコープ(設定を閉じれば窓も閉じ、&model のダングリングを防ぐ)。
+						UiMountScope* const owner{ &g_uiSystem->GetRoot().GetLayerScope(UiRoot::kGameLayer) };
+						static zen::UiWindowSurface* s_surface{ nullptr };
+						const UiTextStyle subStyle{ 15.0f, UiColor{ 0.85f, 0.87f, 0.92f, 1.0f } };
+						s_surface = g_uiSystem->OpenWindow(u8"サブウィンドウ", 480, 320,
+							Overlay().Children(
+								Image().Anchors(UiAnchorPreset::Fill).Gradient(UiColor{ 0.14f, 0.15f, 0.18f, 1.0f }, UiColor{ 0.10f, 0.11f, 0.13f, 1.0f }),
+								VStack().Anchors(UiAnchorPreset::Fill).Margin(16.0f).Spacing(10.0f).Children(
+									Text().Style(UiTextStyle{ 20.0f, UiColor{ 0.55f, 0.85f, 1.0f, 1.0f } }).Content(u8"別ウィンドウ"),
+									Text().Style(subStyle).Content(u8"この窓は独自の UiRoot を持ちます(フォーカス・IME・ポップアップも窓ごと)。"),
+									TextBox().Align(UiAlignment::Stretch).Placeholder(u8"ここにも入力できます")
+										.OnSubmit([&model](const StringView text) { model.status.Set(String{ u8"サブ窓から: " } + String{ text }); }),
+									ComboBox().Items({ u8"低", u8"中", u8"高" }).Selected(1),
+									DropZone().Align(UiAlignment::Stretch).PreferredSize(Vector2f{ 0.0f, 60.0f }).Label(u8"ここにファイルをドロップ")
+										.OnDrop([&model](const zen::Span<const StringView> paths) { model.status.Set(String{ u8"サブ窓にドロップ: " } + String{ paths[0] }); }),
+									Button().PreferredSize(Vector2f{ 120.0f, 32.0f }).CornerRadius(6.0f)
+										.OnClick([] { if (g_uiSystem != nullptr && s_surface != nullptr) { g_uiSystem->CloseWindow(*s_surface); } })
+										.Children(Text().Style(subStyle).Content(u8"閉じる").Anchors(UiAnchorPreset::Center)))).Build(), owner);
+					})
+					.Item(u8"フォルダを選ぶ…", [&model]
+					{
+						if (g_uiSystem == nullptr || g_uiSystem->GetPlatformApplication() == nullptr)
+						{
+							return;
+						}
+						zen::FileDialogOptions options{};
+						options.title = u8"フォルダを選択";
+						options.owner = g_uiSystem->GetMainPlatformWindow();
+						String path;
+						model.status.Set(g_uiSystem->GetPlatformApplication()->ShowFolderDialog(options, path)
+							? String{ u8"フォルダ: " } + path.ToView() : String{ u8"キャンセルされました" });
+					})
+					.Item(u8"確認ダイアログ(UI)", [&model]
+					{
+						if (g_uiSystem == nullptr)
+						{
+							return;
+						}
+						static const StringView kButtons[]{ u8"保存", u8"保存しない", u8"キャンセル" };
+						UiDialogDesc desc{};
+						desc.title = u8"変更を保存しますか?";
+						desc.message = u8"設定に未保存の変更があります。閉じる前に保存しますか?";
+						desc.buttons = zen::Span<const StringView>{ kButtons, 3 };
+						UiOpenDialog(g_uiSystem->GetRoot(), desc, zen::TDelegate<void(std::size_t)>::CreateLambda([&model](const std::size_t index)
+						{
+							model.status.Set(index == kUiDialogCancelled ? String{ u8"ダイアログ: キャンセル(Esc)" } : String{ u8"ダイアログ: " } + kButtons[index]);
+						}), &g_uiSystem->GetRoot().GetLayerScope(UiRoot::kGameLayer));	// 所有=設定レイヤー
+					})
+					.Item(u8"メッセージ(ネイティブ)", [&model]
+					{
+						if (g_uiSystem == nullptr || g_uiSystem->GetPlatformApplication() == nullptr)
+						{
+							return;
+						}
+						const zen::MessageBoxResult result{ g_uiSystem->GetPlatformApplication()->ShowMessageBox(
+							g_uiSystem->GetMainPlatformWindow(), u8"Zen", u8"ネイティブのメッセージボックスです。続けますか?",
+							zen::MessageBoxButtons::YesNo, zen::MessageBoxIcon::Question) };
+						model.status.Set(String{ result == zen::MessageBoxResult::Yes ? u8"MessageBox: はい" : u8"MessageBox: いいえ" });
+					})
+					.Separator()
+					.Item(u8"閉じる", [] { if (g_uiSystem != nullptr) { g_uiSystem->GetRoot().SetLayer(UiRoot::kGameLayer, nullptr); } }, u8"Esc");
+			})
+			.Menu(u8"表示", [&model]
+			{
+				return Menu()
+					.CommandItem(kCmdShowFps)
+					.CheckItem(u8"垂直同期", model.vsync.Peek(), [&model](const bool value) { model.vsync.Set(value); })
+					.Item(u8"無効な項目の例", [] {}, {}, /*enabled*/ false);
+			})
+			.Menu(u8"ヘルプ", [&model]
+			{
+				return Menu().Item(u8"バージョン情報", [&model] { model.status.Set(String{ u8"Zen UI Toolkit M5" }); });
+			}) };
+
+		// ページ(タブの中身): Grid 1 枚ずつ。
+		auto playerPage{ row(row(newGrid(),
+			u8"名前", TextBox().Align(UiAlignment::Stretch).Placeholder(u8"名前を入力")
+				.BindText([&model] { return model.playerName.Get(); })
+				.OnTextChanged([&model](const StringView text) { model.playerName.Set(String{ text }); })
+				.OnSubmit([&model](const StringView text) { model.status.Set(String{ u8"名前を確定: " } + String{ text }); }),
+			u8"IME で日本語も入力できます"),
+			u8"メモ", TextBox().Align(UiAlignment::Stretch).MultiLine().Placeholder(u8"複数行(Ctrl+Enter で確定)")
+				.OnTextChanged([&model](const StringView text) { model.memo.Set(String{ text }); })) };
+		auto displayPage{ row(row(row(newGrid(),
+			u8"解像度", std::move(dropdown), u8"ウィンドウの解像度"),
+			u8"フルスクリーン", CheckBox().BindChecked([&model] { return model.fullscreen.Get(); })
+				.OnChanged([&model](const bool value) { model.fullscreen.Set(value); }), u8"排他フルスクリーン(再起動が必要)"),
+			u8"UI スケール", sliderRow(model.uiScale), u8"UI の拡大率") };
+		displayPage = row(std::move(displayPage), u8"言語", std::move(languageCombo), u8"13 項目 → 検索欄付き");
+
+		// リスト/ツリー(仮想化): 10 万行のリストと、3 段のツリー。
+		auto listPage{ Splitter().Orientation(UiStackDirection::Horizontal).FirstLength(260.0f).MinLengths(120.0f, 120.0f)
+			.Margin(UiMargin{ 8.0f, 8.0f, 8.0f, 8.0f })
+			.Children(
+				VStack().Spacing(4.0f).Margin(UiMargin{ 0.0f, 0.0f, 6.0f, 0.0f }).Children(
+					Text().Style(label).Content(u8"ListView(100,000 行・複数選択)"),
+					ListView().Align(UiAlignment::Stretch).Grow(1.0f).ItemCount(100000).RowHeight(24.0f)
+						.CaptureHandle(model.list)
+						.SelectionMode(UiSelectionMode::Multi)
+						.RowFactory([label](const std::size_t index)
+						{
+							return Text().Style(label).Margin(UiMargin{ 8.0f, 3.0f, 0.0f, 0.0f })
+								.Content(FormatText("Item %d", static_cast<int>(index)).ToView());
+						})
+						.OnActivated([&model](const std::size_t index) { model.status.Set(FormatText("リスト: %d を実行", static_cast<int>(index))); })),
+				VStack().Spacing(4.0f).Margin(UiMargin{ 6.0f, 0.0f, 0.0f, 0.0f }).Children(
+					Text().Style(label).Content(u8"TreeView(id = 親×10+n)"),
+					TreeView().Align(UiAlignment::Stretch).Grow(1.0f).RowHeight(24.0f)
+						.Adapter(
+							[](const UiTreeNodeId node) -> std::size_t { return node == kUiTreeRoot ? 5 : (node < 1000 ? 4 : 0); },
+							[](const UiTreeNodeId node, const std::size_t i) -> UiTreeNodeId { return node * 10 + i + 1; },
+							[label](const UiTreeNodeId node) { return Text().Style(label).Content(FormatText("Node %d", static_cast<int>(node)).ToView()); })
+						.OnActivated([&model](const std::size_t row) { model.status.Set(FormatText("ツリー行 %d を実行", static_cast<int>(row))); }))) };
+		auto audioPage{ row(row(newGrid(),
+			u8"マスター", sliderRow(model.master)),
+			u8"音楽", sliderRow(model.music)) };
+
+		// OS ファイル D&D の受け皿(エクスプローラからファイルを落とす)。
+		auto dropZone{ DropZone().Align(UiAlignment::Stretch).PreferredSize(Vector2f{ 0.0f, 64.0f }).Margin(UiMargin{ 0.0f, 12.0f, 0.0f, 0.0f })
+			.Label(u8"ここにファイルをドロップ(エクスプローラから)")
+			.OnDrop([&model](const zen::Span<const StringView> paths)
+			{
+				model.status.Set(FormatText("%d 件をドロップ: ", static_cast<int>(paths.size())) + paths[0]);
+			}) };
+
+		// タグ(WrapPanel の例)。
+		auto tags{ WrapPanel().Spacing(Vector2f{ 6.0f, 6.0f }).Margin(UiMargin{ 0.0f, 12.0f, 0.0f, 0.0f }) };
+		for (const char8_t* const tag : { u8"FPS", u8"競技", u8"シネマティック", u8"省電力", u8"HDR", u8"レイトレ", u8"実験的" })
+		{
+			tags = std::move(tags).Children(Button().PreferredSize(Vector2f{ 0.0f, 26.0f }).CornerRadius(13.0f)
+				.Children(Text().FontSize(13.0f).Content(tag).Anchors(UiAnchorPreset::Center).Margin(UiMargin{ 12.0f, 0.0f, 12.0f, 0.0f })));
+		}
+
+		auto tabControl{ TabControl().CaptureHandle(model.tabs)
+			.Tab(u8"プレイヤー", ScrollBox().Anchors(UiAnchorPreset::Fill).Children(
+				VStack().Margin(UiMargin{ 16.0f, 12.0f, 16.0f, 12.0f }).Children(std::move(playerPage).Align(UiAlignment::Stretch), std::move(dropZone), std::move(tags))), /*closable*/ false)
+			.Tab(u8"表示", ScrollBox().Anchors(UiAnchorPreset::Fill).Children(std::move(displayPage).Margin(UiMargin{ 16.0f, 12.0f, 16.0f, 12.0f })), false)
+			.Tab(u8"音量", ScrollBox().Anchors(UiAnchorPreset::Fill).Children(std::move(audioPage).Margin(UiMargin{ 16.0f, 12.0f, 16.0f, 12.0f })), false)
+			.Tab(u8"リスト", std::move(listPage), false)
+			.Tab(u8"閉じられるタブ", Text().Style(label).Content(u8"× で閉じる / ドラッグで並べ替え / Ctrl+Tab で巡回").Margin(16.0f)) };
+
+		// 左: カテゴリ一覧(クリックでタブ選択)。右: タブ。仕切り(Splitter)で幅を変えられる。
+		auto categories{ VStack().Spacing(4.0f).Margin(UiMargin{ 12.0f, 12.0f, 8.0f, 12.0f }) };
+		static constexpr const char8_t* kCategoryNames[]{ u8"プレイヤー", u8"表示", u8"音量", u8"リスト" };
+		for (std::size_t i{ 0 }; i < 4; ++i)
+		{
+			categories = std::move(categories).Children(
+				Button().Align(UiAlignment::Stretch).PreferredSize(Vector2f{ 0.0f, 30.0f }).CornerRadius(4.0f)
+					.OnClick([&model, i]
+					{
+						if (UiTabControl* const control{ zen::Cast<UiTabControl>(UiWidget::Resolve(model.tabs)) })
+						{
+							control->SelectTab(i);
+						}
+					})
+					.Children(Text().Style(label).Content(kCategoryNames[i]).Anchors(UiAnchorPreset::CenterLeft).Margin(UiMargin{ 10.0f, 0.0f, 0.0f, 0.0f })));
+		}
+
+		// 設定全体のコマンド文脈(グローバルより優先。Delete はリストにフォーカスがあるときだけ実行可)。
+		auto commands{ CommandScope().Anchors(UiAnchorPreset::Fill)
+			.Handle(kCmdSave, [&model] { model.status.Set(String{ u8"保存しました: " } + model.playerName.Peek()); })
+			.Handle(kCmdReset, [&model]
+			{
+				model.playerName.Set(String{ u8"Player" });
+				model.resolutionIndex.Set(1);
+				model.uiScale.Set(0.5f);
+				model.status.Set(String{ u8"既定値に戻しました" });
+			})
+			.Handle(kCmdOpenFile, [&model]
+			{
+				if (g_uiSystem == nullptr || g_uiSystem->GetPlatformApplication() == nullptr)
+				{
+					return;
+				}
+				const zen::FileDialogFilter filters[]{ { u8"画像", u8"*.png;*.jpg;*.hdr" }, { u8"すべて", u8"*.*" } };
+				zen::FileDialogOptions options{};
+				options.title = u8"画像を選択";
+				options.filters = zen::Span<const zen::FileDialogFilter>{ filters, 2 };
+				options.multiSelect = true;
+				options.owner = g_uiSystem->GetMainPlatformWindow();
+				zen::TArray<String> paths;
+				model.status.Set(g_uiSystem->GetPlatformApplication()->ShowOpenFileDialog(options, paths)
+					? FormatText("%d 件を選択: ", static_cast<int>(paths.Num())) + paths[0].ToView() : String{ u8"キャンセルされました" });
+			})
+			.Handle(kCmdDelete,
+				[&model]
+				{
+					if (UiListView* const list{ zen::Cast<UiListView>(UiWidget::Resolve(model.list)) })
+					{
+						model.status.Set(FormatText("削除: %d 件(デモ=選択解除)", static_cast<int>(list->GetSelection().GetSelectedCount())));
+						list->GetSelection().Clear();
+					}
+				},
+				[&model]
+				{
+					const UiListView* const list{ zen::Cast<UiListView>(UiWidget::Resolve(model.list)) };
+					return list != nullptr && list->IsFocused() && list->GetSelection().GetSelectedCount() > 0;
+				})
+			.HandleToggle(kCmdShowFps, [&model] { model.showFps.Set(!model.showFps.Peek()); }, [&model] { return model.showFps.Peek(); }) };
+
+		return std::move(commands).Children(
+			// 暗幕
+			Image().Anchors(UiAnchorPreset::Fill).Gradient(UiColor{ 0.0f, 0.0f, 0.0f, 0.35f }, UiColor{ 0.0f, 0.0f, 0.05f, 0.6f }),
+			// ウィンドウ本体(paint cache 境界=静止中はドローリスト再生のみ)。DockPanel: 上=メニュー、下=フッター、残り=Splitter。
+			CacheLayer().Anchors(UiAnchorPreset::Center).PreferredSize(Vector2f{ 760.0f, 540.0f }).Children(
+				Image().Anchors(UiAnchorPreset::Fill).Gradient(UiColor{ 0.16f, 0.17f, 0.20f, 1.0f }, UiColor{ 0.12f, 0.13f, 0.16f, 1.0f }).CornerRadius(8.0f),
+				DockPanel().Anchors(UiAnchorPreset::Fill).Children(
+					std::move(menuBar).Dock(UiDock::Top),
+					HStack().Dock(UiDock::Bottom).Spacing(8.0f).Margin(UiMargin{ 20.0f, 8.0f, 20.0f, 16.0f }).Children(
+						Text().Style(label).Grow(1.0f).Margin(UiMargin{ 0.0f, 8.0f, 0.0f, 0.0f })
+							.BindText([&model] { return model.status.Get(); }),
+						Button().PreferredSize(Vector2f{ 100.0f, 32.0f }).CornerRadius(6.0f).ToolTip(u8"変更を保存して閉じる(Ctrl+S)")
+							.Command(kCmdSave)
+							.Children(Text().Style(label).Content(u8"OK").Anchors(UiAnchorPreset::Center)),
+						Button().PreferredSize(Vector2f{ 100.0f, 32.0f }).CornerRadius(6.0f)
+							.OnClick([] { if (g_uiSystem != nullptr) { g_uiSystem->GetRoot().SetLayer(UiRoot::kGameLayer, nullptr); } })
+							.Children(Text().Style(label).Content(u8"キャンセル").Anchors(UiAnchorPreset::Center))),
+					Splitter().Orientation(UiStackDirection::Horizontal).FirstLength(model.sidebarWidth.Peek()).MinLengths(100.0f, 300.0f)
+						.Margin(UiMargin{ 8.0f, 4.0f, 8.0f, 0.0f })
+						.OnResized([&model](const float width) { model.sidebarWidth.Set(width); })
+						.Children(std::move(categories), std::move(tabControl).Margin(UiMargin{ 8.0f, 0.0f, 0.0f, 0.0f }))))
+		).Build();
+	}
+
+	zen::ConsoleCommand g_cmdUiSettings{ u8"ui.settings", u8"設定ウィンドウのデモ(TextBox/Menu/Popup/ToolTip の実測用)を表示/消去",
+		[](zen::Span<const zen::StringView>)
+		{
+			if (g_uiSystem == nullptr)
+			{
+				return;
+			}
+			zen::ui::UiRoot& root{ g_uiSystem->GetRoot() };
+			if (root.GetLayer(zen::ui::UiRoot::kGameLayer) != nullptr)
+			{
+				// 破棄順序: レイヤー(lifetime→binding→widget)→ Model。
+				root.SetLayer(zen::ui::UiRoot::kGameLayer, nullptr);
+				g_settingsModel.reset();
+			}
+			else
+			{
+				g_settingsModel = std::make_unique<UiSettingsModel>();
+				RegisterSettingsCommands(g_uiSystem->GetCommands());
+				root.SetLayer(zen::ui::UiRoot::kGameLayer, BuildSettingsContent(*g_settingsModel));
+			}
+		} };
+
+	zen::ConsoleCommand g_cmdUiSettingsMenu{ u8"ui.settings.menu", u8"設定デモのメニューバー n 番目を開く(既定 0。検証用)",
+		[](const zen::Span<const zen::StringView> args)
+		{
+			if (g_settingsModel == nullptr)
+			{
+				return;
+			}
+			if (zen::ui::UiMenuBar* const bar{ zen::Cast<zen::ui::UiMenuBar>(zen::ui::UiWidget::Resolve(g_settingsModel->menuBar)) })
+			{
+				const std::size_t index{ args.size() > 0 && !args[0].IsEmpty() ? static_cast<std::size_t>(args[0][0] - u8'0') : 0 };
+				bar->OpenAt(index);
+			}
+		} };
+
+	zen::ConsoleCommand g_cmdUiSettingsTab{ u8"ui.settings.tab", u8"設定デモのタブ n を選ぶ(検証用)",
+		[](const zen::Span<const zen::StringView> args)
+		{
+			if (g_settingsModel == nullptr)
+			{
+				return;
+			}
+			const std::size_t index{ args.size() > 0 && !args[0].IsEmpty() ? static_cast<std::size_t>(args[0][0] - u8'0') : 0 };
+			zen::ui::UiTabControl* const control{ zen::Cast<zen::ui::UiTabControl>(zen::ui::UiWidget::Resolve(g_settingsModel->tabs)) };
+			g_settingsModel->status.Set(FormatText(control != nullptr ? "cmd: タブ %d" : "cmd: TabControl 解決失敗 (%d)", static_cast<int>(index)));
+			if (control != nullptr)
+			{
+				control->SelectTab(index);
+			}
+		} };
+
 	// UIスケールの強制(0=モニタDPI自動)。DPI環境が手元に無いときの検証と、
 	// ユーザー設定としてのUI拡大(アクセシビリティ)を兼ねる。
 	zen::CVarFloat g_cvarUiScaleOverride{ u8"ui.scaleOverride", 0.0f,
 		u8"UIコンテンツスケールの強制(0=モニタDPI自動)。例: 1.5" };
+
+	// テキストバックエンド: 1=FreeType+HarfBuzz(既定。自前アトラス・単語/CJK 折返し・キャレット API)、
+	// 0=ImGui 動的アトラス相乗り(旧経路。比較/退避用)。起動時に読む(実行中の切替は不可)。
+	zen::CVarInt g_cvarUiTextBackend{ u8"ui.textBackend", 1,
+		u8"ゲームUIのテキストバックエンド(0=ImGui atlas, 1=FreeType+HarfBuzz)。起動時のみ" };
+
+	// Inspector Lite(ui.inspector)。
+	bool g_uiInspectorOpen{ false };
+	zen::ConsoleCommand g_cmdUiInspector{ u8"ui.inspector", u8"ゲームUIの Inspector(ツリー/矩形/dirty/フォーカス/ポップアップ)の表示/非表示",
+		[](zen::Span<const zen::StringView>) { g_uiInspectorOpen = !g_uiInspectorOpen; } };
+
+	// paint 統計(記録/再生した CacheLayer 数・シェーピングキャッシュ・アトラス)を 1 秒ごとに出力する。
+	zen::CVarBool g_cvarUiStats{ u8"ui.stats", false,
+		u8"ゲームUIの paint/テキスト統計を毎秒ログする" };
+
+	/** FreeType provider を組み立てる(既定書体=Noto Sans CJK JP)。書体が無ければ nullptr(ImGui 経路へ退避)。 */
+	[[nodiscard]] std::unique_ptr<zen::ui::FreeTypeFontProvider> CreateFreeTypeProvider()
+	{
+		using namespace zen;
+		auto provider{ std::make_unique<ui::FreeTypeFontProvider>(UiFontAtlasUploader::kFirstTextureId) };
+		Path fontPath{ PathOps::Combine(Paths::AssetDirectory(), u8"Fonts/NotoSansCJKjp-Regular.otf") };
+		if (!provider->RegisterFont(u8"Noto Sans CJK JP", 400, false, fontPath.ToView()))
+		{
+			fontPath = PathOps::Combine(Paths::ExecutableDirectory(), u8"../../Assets/Fonts/NotoSansCJKjp-Regular.otf");
+			if (!provider->RegisterFont(u8"Noto Sans CJK JP", 400, false, fontPath.ToView()))
+			{
+				std::printf("[UiSystem] FreeType: font not found (%s). Falling back to ImGui atlas.\n",
+					reinterpret_cast<const char*>(fontPath.c_str()));
+				return nullptr;
+			}
+		}
+		return provider;
+	}
 
 	// マークアップ(JSON)からの UI ロードとホットリロード(dev 経路)。
 	zen::ConsoleCommand g_cmdUiLoad{ u8"ui.load",
@@ -386,14 +829,31 @@ namespace zen
 	};
 
 	UiSystem::UiSystem()
-		: _fontProvider{ std::make_unique<ImGuiFontProvider>() }
+		: _commands{ std::make_unique<ui::UiCommandRegistry>() }
 		, _inputBackend{ std::make_unique<UiInputBackend>(*this) }
 		, _gamepadNav{ std::make_unique<GamepadNav>() }
 		, _layoutHost{ std::make_unique<UiLayoutHost>(_root, ui::UiRoot::kGameLayer) }
 	{
 		// signal(UiState::Set 等)はゲームスレッド専用。デバッグ検証の基準スレッドをここで固定する。
 		ui::UiSignalThread::SetOwningThreadToCurrent();
+
+		// テキストバックエンド(ui.textBackend)。FreeType は自前アトラス(IUiFontAtlasSource)を持ち、
+		// UiRenderer が構築時に GPU へ反映する。書体が見つからなければ ImGui 経路へ退避する。
+		if (g_cvarUiTextBackend.Get() != 0)
+		{
+			if (auto freeType{ CreateFreeTypeProvider() })
+			{
+				_fontAtlasSource = freeType.get();
+				_freeTypeProvider = freeType.get();
+				_fontProvider = std::move(freeType);
+			}
+		}
+		if (_fontProvider == nullptr)
+		{
+			_fontProvider = std::make_unique<ImGuiFontProvider>();
+		}
 		_root.SetFontProvider(_fontProvider.get());
+		_root.SetCommandRegistry(_commands.get());
 		g_uiSystem = this;
 
 		// 入力リスナー登録(登録順=配信順: ImGui → ゲームUI → viewport client の並びになるよう、
@@ -401,6 +861,12 @@ namespace zen
 		if (UiApplication* const application{ UiApplication::GetInstance() })
 		{
 			application->AddInputListener(_inputBackend.get());
+			_clipboard = std::make_unique<UiClipboardBridge>(application->GetPlatformApplication());
+			_root.SetClipboard(_clipboard.get());
+			if (UiRenderer* const renderer{ application->GetRenderer() })
+			{
+				renderer->SetImGuiOverlayDraw(&UiSystem::DrawInspectorOverlay);
+			}
 		}
 
 		if (g_demoRequestedBeforeInit)
@@ -446,6 +912,186 @@ namespace zen
 		ui::UiInputDispatcher& dispatcher{ _root.GetInputDispatcher() };
 		_gamepadNav->Poll(dispatcher);
 		dispatcher.Dispatch(deltaSeconds);
+		for (const std::unique_ptr<UiWindowSurface>& surface : _surfaces)
+		{
+			if (surface->open)
+			{
+				surface->root->GetInputDispatcher().Dispatch(deltaSeconds);
+			}
+		}
+	}
+
+	//--- 追加ウィンドウ
+
+	PlatformBaseWindow* UiWindowSurface::GetPlatformWindow() const noexcept
+	{
+		return window != nullptr ? window->GetPlatformWindow() : nullptr;
+	}
+
+	PlatformBaseApplication* UiSystem::GetPlatformApplication() const noexcept
+	{
+		UiApplication* const application{ UiApplication::GetInstance() };
+		return application != nullptr ? application->GetPlatformApplication() : nullptr;
+	}
+
+	PlatformBaseWindow* UiSystem::GetMainPlatformWindow() const noexcept
+	{
+		UiApplication* const application{ UiApplication::GetInstance() };
+		return application != nullptr ? application->GetMainPlatformWindow() : nullptr;
+	}
+
+	bool UiSystem::IsMainWindow(const PlatformBaseWindow& window) const noexcept
+	{
+		return GetMainPlatformWindow() == &window;
+	}
+
+	UiWindowSurface* UiSystem::FindSurface(const PlatformBaseWindow& window) noexcept
+	{
+		for (const std::unique_ptr<UiWindowSurface>& surface : _surfaces)
+		{
+			if (surface->GetPlatformWindow() == &window)
+			{
+				return surface.get();
+			}
+		}
+		return nullptr;
+	}
+
+	ui::UiRoot* UiSystem::FindRoot(const PlatformBaseWindow& window) noexcept
+	{
+		if (IsMainWindow(window))
+		{
+			return &_root;
+		}
+		UiWindowSurface* const surface{ FindSurface(window) };
+		return surface != nullptr && surface->open ? surface->root.get() : nullptr;
+	}
+
+	float UiSystem::GetContentScaleFor(const PlatformBaseWindow& window) const noexcept
+	{
+		for (const std::unique_ptr<UiWindowSurface>& surface : _surfaces)
+		{
+			if (surface->GetPlatformWindow() == &window)
+			{
+				return surface->contentScale;
+			}
+		}
+		return _contentScale;
+	}
+
+	std::size_t UiSystem::GetOpenWindowCount() const noexcept
+	{
+		std::size_t count{ 0 };
+		for (const std::unique_ptr<UiWindowSurface>& surface : _surfaces)
+		{
+			count += surface->open ? 1 : 0;
+		}
+		return count;
+	}
+
+	UiWindowSurface* UiSystem::OpenWindow(const StringView title, const uint32_t width, const uint32_t height,
+		std::unique_ptr<ui::UiWidget> content, ui::UiMountScope* const owner)
+	{
+		UiApplication* const application{ UiApplication::GetInstance() };
+		if (application == nullptr)
+		{
+			return nullptr;
+		}
+		// 閉じた窓(hidden)を再利用=窓/swapchain の生成を抑える(プレビュー窓と同じ流儀)。
+		UiWindowSurface* surface{ nullptr };
+		for (const std::unique_ptr<UiWindowSurface>& candidate : _surfaces)
+		{
+			if (!candidate->open)
+			{
+				surface = candidate.get();
+				break;
+			}
+		}
+		if (surface == nullptr)
+		{
+			_surfaces.push_back(std::make_unique<UiWindowSurface>());
+			surface = _surfaces.back().get();
+			surface->root = std::make_unique<ui::UiRoot>();
+			surface->root->SetFontProvider(_fontProvider.get());
+			surface->root->SetClipboard(_clipboard.get());
+			surface->root->SetCommandRegistry(_commands.get());
+			surface->window = std::make_shared<UiWindow>();
+			surface->window->SetSwapChainWaitable(false);	// ペーシングゲートはメイン窓の 1 本
+			WindowCreateInfo createInfo{};
+			createInfo.width = static_cast<int32_t>(width);
+			createInfo.height = static_cast<int32_t>(height);
+			const String titleStorage{ title };
+			createInfo.title = titleStorage.c_str();
+			application->AddWindow(surface->window, createInfo);
+		}
+		else
+		{
+			if (PlatformBaseWindow* const platformWindow{ surface->GetPlatformWindow() })
+			{
+				platformWindow->SetTitle(title);
+			}
+			surface->window->Show();
+		}
+		surface->open = true;
+		surface->root->BeginFrame();
+		surface->root->SetLayer(ui::UiRoot::kGameLayer, std::move(content));
+		if (owner != nullptr)
+		{
+			// 所有者(開いた側のレイヤー等)が破棄されたら窓も閉じる。窓が先に閉じていれば no-op。
+			UiWindowSurface* const owned{ surface };
+			const std::size_t generation{ ++surface->generation };
+			owner->Lifetime().Defer(TDelegate<void()>::CreateLambda([owned, generation]
+			{
+				if (g_uiSystem != nullptr && owned->open && owned->generation == generation)
+				{
+					g_uiSystem->CloseWindow(*owned);
+				}
+			}));
+		}
+		return surface;
+	}
+
+	void UiSystem::CloseWindow(UiWindowSurface& surface)
+	{
+		if (!surface.open)
+		{
+			return;
+		}
+		surface.open = false;
+		surface.root->CloseAllPopups();
+		surface.root->BeginFrame();
+		surface.root->SetLayer(ui::UiRoot::kGameLayer, nullptr);
+		if (UiApplication* const application{ UiApplication::GetInstance() })
+		{
+			if (UiRenderer* const renderer{ application->GetRenderer() })
+			{
+				renderer->SetWindowGameUiSource(*surface.window, nullptr, 1.0f);
+			}
+		}
+		surface.window->Hide();
+	}
+
+	void UiSystem::DrawInspectorOverlay()
+	{
+		if (g_uiSystem == nullptr || !g_uiInspectorOpen)
+		{
+			return;
+		}
+		if (g_uiSystem->_inspector == nullptr)
+		{
+			g_uiSystem->_inspector = std::make_unique<UiWidgetInspector>();
+		}
+		g_uiSystem->_inspector->Draw(*g_uiSystem, &g_uiInspectorOpen);
+	}
+
+	CursorShape UiSystem::GetDesiredCursor() const noexcept
+	{
+		return _inputBackend != nullptr ? _inputBackend->GetDesiredCursor() : CursorShape::Arrow;
+	}
+
+	CursorShape UiSystem::GetCursorForRenderer() noexcept
+	{
+		return g_uiSystem != nullptr ? g_uiSystem->GetDesiredCursor() : CursorShape::Arrow;
 	}
 
 	void UiSystem::Update(
@@ -477,5 +1123,90 @@ namespace zen
 		_root.TickAnimations(deltaSeconds);
 		_root.UpdateLayout();
 		_root.PaintIfNeeded(_drawList);
+
+		// IME の候補窓位置: テキスト編集中のウィジェットのキャレット矩形(論理px)を物理pxへ。
+		{
+			ui::UiInputDispatcher& dispatcher{ _root.GetInputDispatcher() };
+			if (dispatcher.WantsTextInput())
+			{
+				if (const ui::UiWidget* const focused{ dispatcher.GetFocusManager().GetFocused() })
+				{
+					const ui::UiRect caret{ focused->GetImeCaretRect() };
+					if (UiApplication* const application{ UiApplication::GetInstance() })
+					{
+						if (PlatformBaseWindow* const window{ application->GetMainPlatformWindow() })
+						{
+							window->SetImeCompositionPosition(caret.Left() * scale, caret.Top() * scale, caret.Height() * scale);
+						}
+					}
+				}
+			}
+		}
+
+		// 追加ウィンドウ: それぞれ自分の窓サイズ/DPI でレイアウト・paint し、レンダラへ DrawList を渡す。
+		for (const std::unique_ptr<UiWindowSurface>& surface : _surfaces)
+		{
+			if (!surface->open)
+			{
+				continue;
+			}
+			PlatformBaseWindow* const platformWindow{ surface->GetPlatformWindow() };
+			if (platformWindow == nullptr)
+			{
+				continue;
+			}
+			uint32_t width{ 0 };
+			uint32_t height{ 0 };
+			platformWindow->GetClientSize(width, height);
+			float surfaceScale{ overrideScale > 0.01f ? overrideScale : platformWindow->GetDpiScale() };
+			if (surfaceScale <= 0.1f)
+			{
+				surfaceScale = 1.0f;
+			}
+			surface->contentScale = surfaceScale;
+			ui::UiRoot& root{ *surface->root };
+			root.BeginFrame();
+			root.SetViewportSize(Vector2f{ static_cast<float>(width) / surfaceScale, static_cast<float>(height) / surfaceScale });
+			root.GetScheduler().Flush();
+			root.TickAnimations(deltaSeconds);
+			root.UpdateLayout();
+			root.PaintIfNeeded(surface->drawList);
+			ui::UiInputDispatcher& surfaceDispatcher{ root.GetInputDispatcher() };
+			if (surfaceDispatcher.WantsTextInput())
+			{
+				if (const ui::UiWidget* const focused{ surfaceDispatcher.GetFocusManager().GetFocused() })
+				{
+					const ui::UiRect caret{ focused->GetImeCaretRect() };
+					platformWindow->SetImeCompositionPosition(caret.Left() * surfaceScale, caret.Top() * surfaceScale, caret.Height() * surfaceScale);
+				}
+			}
+			if (UiApplication* const application{ UiApplication::GetInstance() })
+			{
+				if (UiRenderer* const renderer{ application->GetRenderer() })
+				{
+					renderer->SetWindowGameUiSource(*surface->window, &surface->drawList, surfaceScale);
+				}
+			}
+		}
+
+		if (g_cvarUiStats.Get())
+		{
+			_statsLogTimer += deltaSeconds;
+			if (_statsLogTimer >= 1.0f)
+			{
+				_statsLogTimer = 0.0f;
+				const ui::UiPaintStats& paint{ _root.GetLastPaintStats() };
+				std::printf("[ui.stats] paint: cacheLayers recorded=%u replayed=%u, drawList verts=%zu cmds=%zu",
+					paint.recordedCacheLayers, paint.replayedCacheLayers,
+					_drawList.Vertices().size(), _drawList.Commands().size());
+				if (_freeTypeProvider != nullptr)
+				{
+					const ui::FreeTypeFontProvider::Stats text{ _freeTypeProvider->GetStats() };
+					std::printf(" | text: shapeCache hit=%u miss=%u glyphs=%u pages=%u faces=%u",
+						text.shapeCacheHits, text.shapeCacheMisses, text.glyphsRasterized, text.atlasPages, text.facesLoaded);
+				}
+				std::printf("\n");
+			}
+		}
 	}
 }

@@ -177,7 +177,8 @@ namespace zen
 		if (_pendingMaterialGuid.IsValid())
 		{
 			// 同じマテリアルを再要求=未解決参照へ張り替え → Update のポーリングが新世代を掴む。
-			ShowMaterial(_pendingMaterialGuid, _latestRequestId + 1, /*refocus*/ false);
+			// カメラは動かさない(初回フレーミングが未消費なら引き継ぐ)。
+			ShowMaterial(_pendingMaterialGuid, _latestRequestId + 1, /*refocus*/ _refocusOnReady);
 		}
 	}
 
@@ -231,6 +232,7 @@ namespace zen
 		if (client != nullptr && _refocusOnReady)
 		{
 			client->FocusOn(Vector3f{ 0.0f, 0.0f, 0.0f }, _focusDistance); // 半径 0.5 の球のフレーミング(SetFocusDistance)
+			_refocusOnReady = false; // 初回フレーミングは消費済み(以降の Refresh はカメラを動かさない)
 		}
 		ZEN_LOG(LogMaterialPreview, Info, u8"マテリアルプレビュー Ready({GuidLow})",
 			_pendingMaterialGuid.low);

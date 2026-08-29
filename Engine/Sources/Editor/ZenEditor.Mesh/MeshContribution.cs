@@ -52,6 +52,9 @@ namespace ZenEditor.Mesh
 
             // FBX import は Static/Skinned/Skeleton/Anim を per-node に出す(このドメインが所有)。
             _importers.RegisterImporter(new FbxMeshImporter());
+
+            // glTF import は同じシーン契約(scene.json + geometry artifact)を Zen-Gltf2Asset.exe で出す。
+            _importers.RegisterImporter(new GltfMeshImporter());
         }
     }
 }

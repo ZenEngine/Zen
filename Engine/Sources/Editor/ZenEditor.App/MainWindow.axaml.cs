@@ -9,7 +9,6 @@ using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.App.Input;
 using ZenEditor.Controls;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
 using ZenEditor.UI;
 
 namespace ZenEditor.App
@@ -17,7 +16,7 @@ namespace ZenEditor.App
     public partial class MainWindow : Window
     {
         private Menu _mainMenu = null!;
-        private Controls.EditorTabHostPanel _editorTabs = null!;
+        private UI.EditorTabHostPanel _editorTabs = null!;
         private InputManager? _input;
 
         public MainWindow()
@@ -31,7 +30,7 @@ namespace ZenEditor.App
             // **同期で**処理すること: タブのドラッグ分離は detach → 新窓 attach を同一イベント内で行うため、
             // ここを Post にするとタイトルバーが MenuItem 群を握ったまま新窓側が同じインスタンスを
             // 取り込み、二重親付け(visual parent 例外)でクラッシュする。
-            _editorTabs = this.FindControl<Controls.EditorTabHostPanel>("EditorTabs")!;
+            _editorTabs = this.FindControl<UI.EditorTabHostPanel>("EditorTabs")!;
             _editorTabs.ChromeChanged += BuildMenu;
 
             BuildMenu();

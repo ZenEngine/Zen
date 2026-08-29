@@ -6,7 +6,6 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using ZenEditor.Core.Assets;
-using ZenEditor.Extensibility;
 using ZenEditor.UI;
 
 namespace ZenEditor.ReferenceViewer

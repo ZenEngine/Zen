@@ -1,6 +1,6 @@
 using ZenEditor.App.ViewModels;
 using ZenEditor.Core.Modules;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 
 namespace ZenEditor.App.Plugins.Contributions
 {

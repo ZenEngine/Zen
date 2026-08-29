@@ -4,7 +4,7 @@ using System.Collections.ObjectModel;
 using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Core.Assets;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 
 namespace ZenEditor.ContentBrowser.ViewModels
 {

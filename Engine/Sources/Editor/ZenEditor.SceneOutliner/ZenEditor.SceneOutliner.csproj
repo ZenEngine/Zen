@@ -15,7 +15,6 @@
     <!-- TreeDataGrid は NuGet(11.3+ は商用ライセンス必須)でなく、ローカルの MIT 版 11.1.0 ソースを参照。 -->
     <ProjectReference Include="..\Avalonia.Controls.TreeDataGrid\src\Avalonia.Controls.TreeDataGrid\Avalonia.Controls.TreeDataGrid.csproj" />
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
-    <ProjectReference Include="..\ZenEditor.Extensibility\ZenEditor.Extensibility.csproj" />
     <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
     <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
   </ItemGroup>

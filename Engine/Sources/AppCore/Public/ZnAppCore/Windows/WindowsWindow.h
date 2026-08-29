@@ -28,6 +28,8 @@ namespace zen
         void GetClientSize(uint32_t& outWidth, uint32_t& outHeight) const override;
         [[nodiscard]] float GetDpiScale() const override;
         void SetCursorShape(CursorShape shape) override;
+        void SetImeCompositionPosition(float x, float y, float height) override;
+        void SetTitle(StringView title) override;
 
         /** WM_SETCURSOR(HTCLIENT)で現在のカーソルを再適用する。 */
         void ApplyCurrentCursor() const;

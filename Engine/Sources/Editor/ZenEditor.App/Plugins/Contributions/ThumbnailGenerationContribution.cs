@@ -3,8 +3,8 @@ using System.Linq;
 using ZenEditor.ContentBrowser.ViewModels;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
-using ZenEditor.UI.Services;
+using ZenEditor.UI;
+using ZenEditor.AssetTools;
 
 namespace ZenEditor.App.Plugins.Contributions
 {

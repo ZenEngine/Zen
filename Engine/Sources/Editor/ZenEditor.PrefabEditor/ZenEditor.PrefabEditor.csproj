@@ -18,12 +18,10 @@
   <ItemGroup>
     <ProjectReference Include="..\ZenEditor.Prefab\ZenEditor.Prefab.csproj" />
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
-    <ProjectReference Include="..\ZenEditor.Extensibility\ZenEditor.Extensibility.csproj" />
+    <ProjectReference Include="..\ZenEditor.AssetTools\ZenEditor.AssetTools.csproj" />
     <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
     <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
     <ProjectReference Include="..\ZenEditor.RuntimePreview\ZenEditor.RuntimePreview.csproj" />
-    <!-- ビューポートツールバー(ViewMode)の IPC 宛先 RuntimeChannel(optional DI)。 -->
-    <ProjectReference Include="..\ZenEditor.Ipc\ZenEditor.Ipc.csproj" />
     <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
     <ProjectReference Include="..\ZenEditor.DetailPanel\ZenEditor.DetailPanel.csproj" />
     <!-- 右クリック「Place in Level」の選択判定(ContentSelection)に使う。 -->

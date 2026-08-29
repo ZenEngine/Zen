@@ -1,10 +1,21 @@
 #pragma once
 
+#include <ZnUiCore/Commands/UiCommand.h>
 #include <ZnUiCore/Style/UiStyles.h>
 #include <ZnUiCore/Widgets/UiButton.h>
 #include <ZnUiCore/Widgets/UiCheckBox.h>
 #include <ZnUiCore/Widgets/UiForEach.h>
 #include <ZnUiCore/Widgets/UiImage.h>
+#include <ZnUiCore/Widgets/UiCacheLayer.h>
+#include <ZnUiCore/Widgets/UiComboBox.h>
+#include <ZnUiCore/Widgets/UiDropZone.h>
+#include <ZnUiCore/Widgets/UiLayoutPanels.h>
+#include <ZnUiCore/Widgets/UiListView.h>
+#include <ZnUiCore/Widgets/UiMenu.h>
+#include <ZnUiCore/Widgets/UiTreeView.h>
+#include <ZnUiCore/Widgets/UiSplitter.h>
+#include <ZnUiCore/Widgets/UiTabControl.h>
+#include <ZnUiCore/Widgets/UiTextBox.h>
 #include <ZnUiCore/Widgets/UiOverlay.h>
 #include <ZnUiCore/Widgets/UiProgressBar.h>
 #include <ZnUiCore/Widgets/UiScrollBox.h>
@@ -14,6 +25,7 @@
 #include <ZnUiCore/Widgets/UiTextBlock.h>
 
 #include <concepts>
+#include <initializer_list>
 #include <memory>
 #include <utility>
 
@@ -151,6 +163,27 @@ namespace zen::ui
 			return Self();
 		}
 
+		/** UiGrid 親でのセル(行・列・スパン)。 */
+		[[nodiscard]] DerivedBuilder&& GridCell(const uint16_t row, const uint16_t column, const uint16_t rowSpan = 1, const uint16_t columnSpan = 1) &&
+		{
+			_widget->SetGridCell(row, column, rowSpan, columnSpan);
+			return Self();
+		}
+
+		/** UiDockPanel 親での張り付き先。 */
+		[[nodiscard]] DerivedBuilder&& Dock(const UiDock dock) &&
+		{
+			_widget->SetDock(dock);
+			return Self();
+		}
+
+		/** ツールチップ(ホバーが続くと UiRoot が表示する)。 */
+		[[nodiscard]] DerivedBuilder&& ToolTip(const StringView text) &&
+		{
+			_widget->SetToolTip(text);
+			return Self();
+		}
+
 		/**
 		* 弱ハンドルを受け取る(ビルド式を分割せずに参照を確保する)。
 		* ラムダや遅延 callback へウィジェット参照を持ち出すときは生ポインタでなくこれを使い、
@@ -249,6 +282,11 @@ namespace zen::ui
 	//--- 具象ビルダー
 
 	class UiOverlayBuilder final : public TUiPanelBuilder<UiOverlay, UiOverlayBuilder>
+	{
+	};
+
+	/** 部分木 paint cache の境界(配置は Overlay と同じ)。 */
+	class UiCacheLayerBuilder final : public TUiPanelBuilder<UiCacheLayer, UiCacheLayerBuilder>
 	{
 	};
 
@@ -352,6 +390,13 @@ namespace zen::ui
 		[[nodiscard]] UiButtonBuilder&& OnClick(Fn callback) &&
 		{
 			Widget().SetOnClick(TDelegate<void()>::CreateLambda(std::move(callback)));
+			return Self();
+		}
+
+		/** コマンドに束縛(クリック=ルーター実行、CanExecute で無効表示)。 */
+		[[nodiscard]] UiButtonBuilder&& Command(const UiCommandId id) &&
+		{
+			Widget().SetCommand(id);
 			return Self();
 		}
 
@@ -570,6 +615,544 @@ namespace zen::ui
 		}
 	};
 
+	class UiTextBoxBuilder final : public TUiWidgetBuilder<UiTextBox, UiTextBoxBuilder>
+	{
+	public:
+		[[nodiscard]] UiTextBoxBuilder&& Content(const StringView text) &&
+		{
+			Widget().SetText(text);
+			return Self();
+		}
+
+		[[nodiscard]] UiTextBoxBuilder&& Placeholder(const StringView text) &&
+		{
+			Widget().SetPlaceholder(text);
+			return Self();
+		}
+
+		[[nodiscard]] UiTextBoxBuilder&& FontSize(const float size) &&
+		{
+			Widget().SetFontSize(size);
+			return Self();
+		}
+
+		[[nodiscard]] UiTextBoxBuilder&& MultiLine(const bool multiLine = true) &&
+		{
+			Widget().SetMultiLine(multiLine);
+			return Self();
+		}
+
+		[[nodiscard]] UiTextBoxBuilder&& ReadOnly(const bool readOnly = true) &&
+		{
+			Widget().SetReadOnly(readOnly);
+			return Self();
+		}
+
+		[[nodiscard]] UiTextBoxBuilder&& MaxLength(const std::size_t maxLength) &&
+		{
+			Widget().SetMaxLength(maxLength);
+			return Self();
+		}
+
+		[[nodiscard]] UiTextBoxBuilder&& Style(const UiTextBoxStyle& style) &&
+		{
+			Widget().SetStyle(style);
+			return Self();
+		}
+
+		/** 操作起点の変更(SetText / binding では発火しない)。 */
+		template<typename Fn>
+		[[nodiscard]] UiTextBoxBuilder&& OnTextChanged(Fn callback) &&
+		{
+			Widget().SetOnTextChanged(TDelegate<void(StringView)>::CreateLambda(std::move(callback)));
+			return Self();
+		}
+
+		/** Enter(単一行)/ Ctrl+Enter(複数行)。 */
+		template<typename Fn>
+		[[nodiscard]] UiTextBoxBuilder&& OnSubmit(Fn callback) &&
+		{
+			Widget().SetOnSubmit(TDelegate<void(StringView)>::CreateLambda(std::move(callback)));
+			return Self();
+		}
+
+		/** fn() の戻り(String / StringView)をテキストへ束縛する(モデル→UI。操作は OnTextChanged で受ける)。 */
+		template<typename Fn>
+		[[nodiscard]] UiTextBoxBuilder&& BindText(Fn fn) &&
+		{
+			UiTextBox* const widget{ &Widget() };
+			widget->AddBindingDeclaration(UiBindingDeclaration::CreateLambda(
+				[widget, fn = std::move(fn)](UiBindingScope& scope, UiBindingScheduler& scheduler)
+				{
+					scope.AddEffect(scheduler, [widget, fn] { widget->SetText(StringView{ fn() }); });
+				}));
+			return Self();
+		}
+	};
+
+	/**
+	* メニュー(項目列)。開くのは UiMenu::Open / MenuBar / 任意のボタンから:
+	*   UiMenu::Open(root, Menu().Item(u8"開く", [] {...}).Separator().Build(), anchorRect, UiPopupPlacement::Below);
+	*/
+	class UiMenuBuilder final : public TUiWidgetBuilder<UiMenu, UiMenuBuilder>
+	{
+	public:
+		template<typename Fn>
+		[[nodiscard]] UiMenuBuilder&& Item(const StringView label, Fn onActivate, const StringView shortcut = {}, const bool enabled = true) &&
+		{
+			std::unique_ptr<UiMenuItem> item{ std::make_unique<UiMenuItem>() };
+			item->SetLabel(label);
+			item->SetShortcut(shortcut);
+			item->SetEnabled(enabled);
+			item->SetOnActivate(TDelegate<void()>::CreateLambda(std::move(onActivate)));
+			Widget().AddItem(std::move(item));
+			return Self();
+		}
+
+		/** コマンド項目(ラベル/ショートカット/有効/チェックはコマンド層から。label で上書き可)。 */
+		[[nodiscard]] UiMenuBuilder&& CommandItem(const UiCommandId id, const StringView label = {}) &&
+		{
+			std::unique_ptr<UiMenuItem> item{ std::make_unique<UiMenuItem>() };
+			item->SetLabel(label);
+			item->SetCommand(id);
+			Widget().AddItem(std::move(item));
+			return Self();
+		}
+
+		/** チェック項目(実行でトグルし onToggle(bool) を受ける)。 */
+		template<typename Fn>
+		[[nodiscard]] UiMenuBuilder&& CheckItem(const StringView label, const bool checked, Fn onToggle, const StringView shortcut = {}) &&
+		{
+			std::unique_ptr<UiMenuItem> item{ std::make_unique<UiMenuItem>() };
+			item->SetLabel(label);
+			item->SetShortcut(shortcut);
+			item->SetCheckable(true);
+			item->SetChecked(checked);
+			item->SetOnToggle(TDelegate<void(bool)>::CreateLambda(std::move(onToggle)));
+			Widget().AddItem(std::move(item));
+			return Self();
+		}
+
+		/** サブメニュー(factory() は開くたびに呼ばれ、UiMenuBuilder か unique_ptr<UiMenu> を返す)。 */
+		template<typename Fn>
+		[[nodiscard]] UiMenuBuilder&& SubMenu(const StringView label, Fn factory) &&
+		{
+			std::unique_ptr<UiMenuItem> item{ std::make_unique<UiMenuItem>() };
+			item->SetLabel(label);
+			item->SetSubMenu(UiMenuFactory::CreateLambda([factory = std::move(factory)]() -> std::unique_ptr<UiMenu>
+			{
+				return ToMenu(factory());
+			}));
+			Widget().AddItem(std::move(item));
+			return Self();
+		}
+
+		[[nodiscard]] UiMenuBuilder&& Separator() &&
+		{
+			Widget().AddSeparator();
+			return Self();
+		}
+
+		[[nodiscard]] UiMenuBuilder&& Style(const UiMenuStyle& style) &&
+		{
+			Widget().SetStyle(style);
+			return Self();
+		}
+
+		[[nodiscard]] static std::unique_ptr<UiMenu> ToMenu(std::unique_ptr<UiMenu> menu) { return menu; }
+		[[nodiscard]] static std::unique_ptr<UiMenu> ToMenu(UiMenuBuilder&& builder) { return std::move(builder).Build(); }
+	};
+
+	class UiMenuBarBuilder final : public TUiWidgetBuilder<UiMenuBar, UiMenuBarBuilder>
+	{
+	public:
+		/** タイトルとメニュー工場(開くたびに呼ばれる)。 */
+		template<typename Fn>
+		[[nodiscard]] UiMenuBarBuilder&& Menu(const StringView title, Fn factory) &&
+		{
+			Widget().AddMenu(title, UiMenuFactory::CreateLambda([factory = std::move(factory)]() -> std::unique_ptr<UiMenu>
+			{
+				return UiMenuBuilder::ToMenu(factory());
+			}));
+			return Self();
+		}
+
+		[[nodiscard]] UiMenuBarBuilder&& Style(const UiMenuStyle& style) &&
+		{
+			Widget().SetStyle(style);
+			return Self();
+		}
+	};
+
+	class UiGridBuilder final : public TUiPanelBuilder<UiGrid, UiGridBuilder>
+	{
+	public:
+		/** 行定義(例: Rows({ UiGridLength::Auto(), UiGridLength::Star() }))。 */
+		[[nodiscard]] UiGridBuilder&& Rows(std::initializer_list<UiGridLength> rows) &&
+		{
+			for (const UiGridLength& row : rows)
+			{
+				Widget().AddRow(row);
+			}
+			return Self();
+		}
+
+		[[nodiscard]] UiGridBuilder&& Columns(std::initializer_list<UiGridLength> columns) &&
+		{
+			for (const UiGridLength& column : columns)
+			{
+				Widget().AddColumn(column);
+			}
+			return Self();
+		}
+
+		[[nodiscard]] UiGridBuilder&& Spacing(const Vector2f spacing) &&
+		{
+			Widget().SetSpacing(spacing);
+			return Self();
+		}
+	};
+
+	class UiDockPanelBuilder final : public TUiPanelBuilder<UiDockPanel, UiDockPanelBuilder>
+	{
+	public:
+		[[nodiscard]] UiDockPanelBuilder&& LastChildFill(const bool fill) &&
+		{
+			Widget().SetLastChildFill(fill);
+			return Self();
+		}
+	};
+
+	class UiWrapPanelBuilder final : public TUiPanelBuilder<UiWrapPanel, UiWrapPanelBuilder>
+	{
+	public:
+		[[nodiscard]] UiWrapPanelBuilder&& Direction(const UiStackDirection direction) &&
+		{
+			Widget().SetDirection(direction);
+			return Self();
+		}
+
+		[[nodiscard]] UiWrapPanelBuilder&& Spacing(const Vector2f spacing) &&
+		{
+			Widget().SetSpacing(spacing);
+			return Self();
+		}
+	};
+
+	/** 2 分割。Children(first, second) の順。 */
+	class UiSplitterBuilder final : public TUiPanelBuilder<UiSplitter, UiSplitterBuilder>
+	{
+	public:
+		[[nodiscard]] UiSplitterBuilder&& Orientation(const UiStackDirection orientation) &&
+		{
+			Widget().SetOrientation(orientation);
+			return Self();
+		}
+
+		[[nodiscard]] UiSplitterBuilder&& FirstLength(const float length) &&
+		{
+			Widget().SetFirstLength(length);
+			return Self();
+		}
+
+		[[nodiscard]] UiSplitterBuilder&& MinLengths(const float first, const float second) &&
+		{
+			Widget().SetMinLengths(first, second);
+			return Self();
+		}
+
+		template<typename Fn>
+		[[nodiscard]] UiSplitterBuilder&& OnResized(Fn callback) &&
+		{
+			Widget().SetOnResized(TDelegate<void(float)>::CreateLambda(std::move(callback)));
+			return Self();
+		}
+
+		[[nodiscard]] UiSplitterBuilder&& Style(const UiSplitterStyle& style) &&
+		{
+			Widget().SetStyle(style);
+			return Self();
+		}
+	};
+
+	class UiTabControlBuilder final : public TUiWidgetBuilder<UiTabControl, UiTabControlBuilder>
+	{
+	public:
+		/** タブ追加(content はビルダーでも unique_ptr でも)。 */
+		template<typename ChildType>
+		[[nodiscard]] UiTabControlBuilder&& Tab(const StringView title, ChildType&& content, const bool closable = true) &&
+		{
+			Widget().AddTab(title, ToWidget(std::forward<ChildType>(content)), closable);
+			return Self();
+		}
+
+		[[nodiscard]] UiTabControlBuilder&& Selected(const std::size_t index) &&
+		{
+			Widget().SelectTab(index);
+			return Self();
+		}
+
+		template<typename Fn>
+		[[nodiscard]] UiTabControlBuilder&& OnSelectionChanged(Fn callback) &&
+		{
+			Widget().SetOnSelectionChanged(TDelegate<void(std::size_t)>::CreateLambda(std::move(callback)));
+			return Self();
+		}
+
+		template<typename Fn>
+		[[nodiscard]] UiTabControlBuilder&& OnCloseRequested(Fn callback) &&
+		{
+			Widget().SetOnCloseRequested(TDelegate<void(std::size_t)>::CreateLambda(std::move(callback)));
+			return Self();
+		}
+
+		[[nodiscard]] UiTabControlBuilder&& Style(const UiTabStyle& style) &&
+		{
+			Widget().SetStyle(style);
+			return Self();
+		}
+	};
+
+	/**
+	* 仮想化リスト。ItemCount と RowFactory(index → 行ビルダー/ウィジェット)を与える。
+	*   ListView().ItemCount(10000).RowFactory([](size_t i) { return Text().Content(...); })
+	*/
+	class UiListViewBuilder final : public TUiWidgetBuilder<UiListView, UiListViewBuilder>
+	{
+	public:
+		[[nodiscard]] UiListViewBuilder&& ItemCount(const std::size_t count) &&
+		{
+			Widget().SetItemCount(count);
+			return Self();
+		}
+
+		template<typename Fn>
+		[[nodiscard]] UiListViewBuilder&& RowFactory(Fn factory) &&
+		{
+			Widget().SetRowFactory(UiRowFactory::CreateLambda([factory = std::move(factory)](const std::size_t index) -> std::unique_ptr<UiWidget>
+			{
+				return ToWidget(factory(index));
+			}));
+			return Self();
+		}
+
+		[[nodiscard]] UiListViewBuilder&& RowHeight(const float height) &&
+		{
+			Widget().SetRowHeight(height);
+			return Self();
+		}
+
+		[[nodiscard]] UiListViewBuilder&& SelectionMode(const UiSelectionMode mode) &&
+		{
+			Widget().SetSelectionMode(mode);
+			return Self();
+		}
+
+		template<typename Fn>
+		[[nodiscard]] UiListViewBuilder&& OnSelectionChanged(Fn callback) &&
+		{
+			Widget().SetOnSelectionChanged(TDelegate<void()>::CreateLambda(std::move(callback)));
+			return Self();
+		}
+
+		template<typename Fn>
+		[[nodiscard]] UiListViewBuilder&& OnActivated(Fn callback) &&
+		{
+			Widget().SetOnActivated(TDelegate<void(std::size_t)>::CreateLambda(std::move(callback)));
+			return Self();
+		}
+
+		[[nodiscard]] UiListViewBuilder&& Style(const UiListStyle& style) &&
+		{
+			Widget().SetStyle(style);
+			return Self();
+		}
+	};
+
+	/**
+	* ツリー。Adapter(childCount / child / buildRow)を与える。
+	*   TreeView().Adapter([&](id){...count}, [&](id, i){...child}, [&](id){ return Text().Content(name(id)); })
+	*/
+	class UiTreeViewBuilder final : public TUiWidgetBuilder<UiTreeView, UiTreeViewBuilder>
+	{
+	public:
+		template<typename CountFn, typename ChildFn, typename RowFn>
+		[[nodiscard]] UiTreeViewBuilder&& Adapter(CountFn childCount, ChildFn child, RowFn buildRow) &&
+		{
+			UiTreeAdapter adapter{};
+			adapter.childCount = TDelegate<std::size_t(UiTreeNodeId)>::CreateLambda(std::move(childCount));
+			adapter.child = TDelegate<UiTreeNodeId(UiTreeNodeId, std::size_t)>::CreateLambda(std::move(child));
+			adapter.buildRow = TDelegate<std::unique_ptr<UiWidget>(UiTreeNodeId)>::CreateLambda(
+				[buildRow = std::move(buildRow)](const UiTreeNodeId node) -> std::unique_ptr<UiWidget> { return ToWidget(buildRow(node)); });
+			Widget().SetAdapter(std::move(adapter));
+			return Self();
+		}
+
+		[[nodiscard]] UiTreeViewBuilder&& Indent(const float indent) &&
+		{
+			Widget().SetIndent(indent);
+			return Self();
+		}
+
+		[[nodiscard]] UiTreeViewBuilder&& RowHeight(const float height) &&
+		{
+			Widget().SetRowHeight(height);
+			return Self();
+		}
+
+		[[nodiscard]] UiTreeViewBuilder&& SelectionMode(const UiSelectionMode mode) &&
+		{
+			Widget().SetSelectionMode(mode);
+			return Self();
+		}
+
+		[[nodiscard]] UiTreeViewBuilder&& ExpandAll() &&
+		{
+			Widget().ExpandAll();
+			return Self();
+		}
+
+		template<typename Fn>
+		[[nodiscard]] UiTreeViewBuilder&& OnSelectionChanged(Fn callback) &&
+		{
+			Widget().SetOnSelectionChanged(TDelegate<void()>::CreateLambda(std::move(callback)));
+			return Self();
+		}
+
+		template<typename Fn>
+		[[nodiscard]] UiTreeViewBuilder&& OnActivated(Fn callback) &&
+		{
+			Widget().SetOnActivated(TDelegate<void(std::size_t)>::CreateLambda(std::move(callback)));
+			return Self();
+		}
+	};
+
+	class UiComboBoxBuilder final : public TUiWidgetBuilder<UiComboBox, UiComboBoxBuilder>
+	{
+	public:
+		[[nodiscard]] UiComboBoxBuilder&& Items(std::initializer_list<StringView> items) &&
+		{
+			for (const StringView item : items)
+			{
+				Widget().AddItem(item);
+			}
+			return Self();
+		}
+
+		[[nodiscard]] UiComboBoxBuilder&& Items(const Span<const StringView> items) &&
+		{
+			Widget().SetItems(items);
+			return Self();
+		}
+
+		[[nodiscard]] UiComboBoxBuilder&& Selected(const std::size_t index) &&
+		{
+			Widget().SetSelectedIndex(index);
+			return Self();
+		}
+
+		[[nodiscard]] UiComboBoxBuilder&& Placeholder(const StringView text) &&
+		{
+			Widget().SetPlaceholder(text);
+			return Self();
+		}
+
+		template<typename Fn>
+		[[nodiscard]] UiComboBoxBuilder&& OnSelectionChanged(Fn callback) &&
+		{
+			Widget().SetOnSelectionChanged(TDelegate<void(std::size_t)>::CreateLambda(std::move(callback)));
+			return Self();
+		}
+
+		/** fn() の戻り(size_t)を選択へ束縛する(モデル→UI)。 */
+		template<typename Fn>
+		[[nodiscard]] UiComboBoxBuilder&& BindSelected(Fn fn) &&
+		{
+			UiComboBox* const widget{ &Widget() };
+			widget->AddBindingDeclaration(UiBindingDeclaration::CreateLambda(
+				[widget, fn = std::move(fn)](UiBindingScope& scope, UiBindingScheduler& scheduler)
+				{
+					scope.AddEffect(scheduler, [widget, fn] { widget->SetSelectedIndex(static_cast<std::size_t>(fn())); });
+				}));
+			return Self();
+		}
+
+		[[nodiscard]] UiComboBoxBuilder&& Style(const UiComboBoxStyle& style) &&
+		{
+			Widget().SetStyle(style);
+			return Self();
+		}
+	};
+
+	/**
+	* コマンド文脈。配下にフォーカスがあるとき、ここのハンドラが id を扱う。
+	*   CommandScope().Handle(kDelete, [&] { ... }, [&] { return HasSelection(); }).Children(...)
+	*/
+	class UiCommandScopeBuilder final : public TUiPanelBuilder<UiCommandScope, UiCommandScopeBuilder>
+	{
+	public:
+		template<typename ExecFn>
+		[[nodiscard]] UiCommandScopeBuilder&& Handle(const UiCommandId id, ExecFn execute) &&
+		{
+			UiCommandHandler handler{};
+			handler.execute = TDelegate<void()>::CreateLambda(std::move(execute));
+			Widget().SetHandler(id, std::move(handler));
+			return Self();
+		}
+
+		template<typename ExecFn, typename CanFn>
+		[[nodiscard]] UiCommandScopeBuilder&& Handle(const UiCommandId id, ExecFn execute, CanFn canExecute) &&
+		{
+			UiCommandHandler handler{};
+			handler.execute = TDelegate<void()>::CreateLambda(std::move(execute));
+			handler.canExecute = TDelegate<bool()>::CreateLambda(std::move(canExecute));
+			Widget().SetHandler(id, std::move(handler));
+			return Self();
+		}
+
+		/** チェック付き(トグル系コマンド)。 */
+		template<typename ExecFn, typename CheckedFn>
+		[[nodiscard]] UiCommandScopeBuilder&& HandleToggle(const UiCommandId id, ExecFn execute, CheckedFn isChecked) &&
+		{
+			UiCommandHandler handler{};
+			handler.execute = TDelegate<void()>::CreateLambda(std::move(execute));
+			handler.isChecked = TDelegate<bool()>::CreateLambda(std::move(isChecked));
+			Widget().SetHandler(id, std::move(handler));
+			return Self();
+		}
+	};
+
+	/** OS ファイル D&D の受け皿。OnDrop(Span<const StringView> paths)。 */
+	class UiDropZoneBuilder final : public TUiPanelBuilder<UiDropZone, UiDropZoneBuilder>
+	{
+	public:
+		[[nodiscard]] UiDropZoneBuilder&& Label(const StringView label) &&
+		{
+			Widget().SetLabel(label);
+			return Self();
+		}
+
+		template<typename Fn>
+		[[nodiscard]] UiDropZoneBuilder&& OnDrop(Fn callback) &&
+		{
+			Widget().SetOnDrop(TDelegate<void(Span<const StringView>)>::CreateLambda(std::move(callback)));
+			return Self();
+		}
+
+		template<typename Fn>
+		[[nodiscard]] UiDropZoneBuilder&& AcceptFilter(Fn filter) &&
+		{
+			Widget().SetAcceptFilter(UiDropZone::AcceptFilter::CreateLambda(std::move(filter)));
+			return Self();
+		}
+
+		[[nodiscard]] UiDropZoneBuilder&& Style(const UiDropZoneStyle& style) &&
+		{
+			Widget().SetStyle(style);
+			return Self();
+		}
+	};
+
 	class UiForEachBuilder final : public TUiWidgetBuilder<UiForEach, UiForEachBuilder>
 	{
 	public:
@@ -602,6 +1185,11 @@ namespace zen::ui
 	[[nodiscard]] inline UiOverlayBuilder Overlay()
 	{
 		return UiOverlayBuilder{};
+	}
+
+	[[nodiscard]] inline UiCacheLayerBuilder CacheLayer()
+	{
+		return UiCacheLayerBuilder{};
 	}
 
 	[[nodiscard]] inline UiStackBuilder VStack()
@@ -653,6 +1241,71 @@ namespace zen::ui
 	[[nodiscard]] UiShowBuilder Show(Fn condition)
 	{
 		return UiShowBuilder{ std::move(condition) };
+	}
+
+	[[nodiscard]] inline UiTextBoxBuilder TextBox()
+	{
+		return UiTextBoxBuilder{};
+	}
+
+	[[nodiscard]] inline UiGridBuilder Grid()
+	{
+		return UiGridBuilder{};
+	}
+
+	[[nodiscard]] inline UiDockPanelBuilder DockPanel()
+	{
+		return UiDockPanelBuilder{};
+	}
+
+	[[nodiscard]] inline UiWrapPanelBuilder WrapPanel()
+	{
+		return UiWrapPanelBuilder{};
+	}
+
+	[[nodiscard]] inline UiSplitterBuilder Splitter()
+	{
+		return UiSplitterBuilder{};
+	}
+
+	[[nodiscard]] inline UiTabControlBuilder TabControl()
+	{
+		return UiTabControlBuilder{};
+	}
+
+	[[nodiscard]] inline UiListViewBuilder ListView()
+	{
+		return UiListViewBuilder{};
+	}
+
+	[[nodiscard]] inline UiTreeViewBuilder TreeView()
+	{
+		return UiTreeViewBuilder{};
+	}
+
+	[[nodiscard]] inline UiComboBoxBuilder ComboBox()
+	{
+		return UiComboBoxBuilder{};
+	}
+
+	[[nodiscard]] inline UiDropZoneBuilder DropZone()
+	{
+		return UiDropZoneBuilder{};
+	}
+
+	[[nodiscard]] inline UiCommandScopeBuilder CommandScope()
+	{
+		return UiCommandScopeBuilder{};
+	}
+
+	[[nodiscard]] inline UiMenuBuilder Menu()
+	{
+		return UiMenuBuilder{};
+	}
+
+	[[nodiscard]] inline UiMenuBarBuilder MenuBar()
+	{
+		return UiMenuBarBuilder{};
 	}
 
 	template<typename T, typename KeyFn, typename BuildFn>

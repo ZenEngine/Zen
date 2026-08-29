@@ -94,6 +94,15 @@ namespace zen
 		/** HDR 環境マップの ON/OFF(OFF = 手続きスカイ)。マップ未ロード時は no-op。 */
 		void SetEnvironmentEnabled(bool enabled);
 
+		/**
+		* HDR 環境の表示設定(UE の Preview Scene Settings 相当。エディタのユーザー設定が真実で、
+		* 窓ごとに送られる): 向き(度)・強度・背景表示(OFF = IBL のみ+チェッカー背景)・背景ぼかし(mip)。
+		*/
+		void SetEnvironmentRotation(float degrees);
+		void SetEnvironmentIntensity(float intensity);
+		void SetEnvironmentBackgroundVisible(bool visible);
+		void SetEnvironmentBackgroundBlur(float mip);
+
 		/** 内包コリジョン(凸包/トライメッシュ)のワイヤ表示(preview.collision)。 */
 		void SetCollisionVisible(bool visible);
 

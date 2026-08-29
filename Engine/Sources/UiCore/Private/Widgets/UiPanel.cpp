@@ -3,6 +3,20 @@
 
 namespace zen::ui
 {
+	void UiPanel::RemoveChildAt(const std::size_t index)
+	{
+		if (index >= _children.Num())
+		{
+			return;
+		}
+		if (_children[index]->IsMounted())
+		{
+			_children[index]->Unmount();
+		}
+		_children.RemoveAt(index);
+		InvalidateLayout();
+	}
+
 	UiWidget& UiPanel::AddChild(std::unique_ptr<UiWidget> child)
 	{
 		ZEN_ASSERT(child != nullptr);

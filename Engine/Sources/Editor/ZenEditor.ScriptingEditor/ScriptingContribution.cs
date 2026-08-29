@@ -13,7 +13,8 @@ using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
+using ZenEditor.AssetTools;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Schema;
 

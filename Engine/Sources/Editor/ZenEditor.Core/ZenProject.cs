@@ -24,11 +24,20 @@ namespace ZenEditor.Core
         /// <summary>有効なプラグイン id 一覧(TOML <c>EnabledPlugins = ["a","b"]</c>)。project-scoped ロードに使う。</summary>
         public IReadOnlyList<string> EnabledPlugins { get; init; } = Array.Empty<string>();
 
-        /// <summary>.znproj(TOML)を読み、DTO へパースする。失敗時 false(out は空モデル)。</summary>
+        /// <summary>表示名 = .znproj のファイル名(拡張子なし)。ファイルが無い/読めないときは <see cref="UntitledName"/>。</summary>
+        public string Name { get; init; } = UntitledName;
+
+        /// <summary>.znproj のパス(与えられたまま。無ければ空)。About / ツールチップ表示用。</summary>
+        public string FilePath { get; init; } = string.Empty;
+
+        public const string UntitledName = "Untitled";
+
+        /// <summary>.znproj(TOML)を読み、DTO へパースする。失敗時 false(out は名前/パスだけ埋めた既定モデル)。</summary>
         public static bool TryLoad(string projectFilePath, out ZenProject project)
         {
-            project = new ZenProject();
-            if (string.IsNullOrEmpty(projectFilePath) || !File.Exists(projectFilePath))
+            string path = projectFilePath ?? string.Empty;
+            project = new ZenProject { FilePath = path };
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
             {
                 return false;
             }
@@ -36,7 +45,7 @@ namespace ZenEditor.Core
             TomlTable model;
             try
             {
-                model = Toml.ToModel(File.ReadAllText(projectFilePath));
+                model = Toml.ToModel(File.ReadAllText(path));
             }
             catch
             {
@@ -48,8 +57,16 @@ namespace ZenEditor.Core
                 FileVersion = GetInt(model, "FileVersion"),
                 EngineVersion = GetString(model, "EngineVersion") ?? string.Empty,
                 EnabledPlugins = GetStringArray(model, "EnabledPlugins"),
+                Name = NameOf(path),
+                FilePath = path,
             };
             return true;
+        }
+
+        private static string NameOf(string path)
+        {
+            string stem = Path.GetFileNameWithoutExtension(path);
+            return string.IsNullOrEmpty(stem) ? UntitledName : stem;
         }
 
         private static int GetInt(TomlTable model, string key) =>

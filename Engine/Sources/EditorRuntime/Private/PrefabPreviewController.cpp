@@ -62,8 +62,9 @@ namespace zen
 	{
 		if (_pendingPrefabGuid.IsValid())
 		{
-			// 同じ Prefab を再要求 → Update のポーリングが新世代を掴んで張り替える。カメラは動かさない。
-			ShowPrefab(_pendingPrefabGuid, _latestRequestId + 1, /*refocus*/ false);
+			// 同じ Prefab を再要求 → Update のポーリングが新世代を掴んで張り替える。カメラは動かさない
+			// (初回フレーミングが未消費なら引き継ぐ。Open 直後の cooked パス登録で潰さない)。
+			ShowPrefab(_pendingPrefabGuid, _latestRequestId + 1, /*refocus*/ _refocusOnReady);
 		}
 	}
 
@@ -231,6 +232,7 @@ namespace zen
 			const float distance{ ComputePreviewFitDistance(
 				client->Camera(), boundsMin, boundsMax, _focusDistanceScale) };
 			client->FocusOn(center, distance);
+			_refocusOnReady = false; // 初回フレーミングは消費済み(以降の Refresh はカメラを動かさない)
 			ZEN_LOG(LogPrefabPreview, Info,
 				u8"プレビュー: Prefab メッシュ解決({Status}) → FocusOn(distance={Distance})",
 				timedOut ? StringView{ u8"タイムアウト・部分" } : StringView{ u8"全件" }, distance);

@@ -122,6 +122,21 @@ namespace zen
 		_cubeCapturePending = cubeSrv != rhi::InvalidBindlessIndex;
 	}
 
+	void SkyLightFeature::SetCubeSourceTransform(const float yawRadians, const float intensity) noexcept
+	{
+		const float clampedIntensity{ intensity < 0.0f ? 0.0f : intensity };
+		if (yawRadians == _cubeSourceYaw && clampedIntensity == _cubeSourceIntensity)
+		{
+			return;
+		}
+		_cubeSourceYaw = yawRadians;
+		_cubeSourceIntensity = clampedIntensity;
+		if (HasCubeSource())
+		{
+			_cubeCapturePending = true; // 次フレームの UpdateEnvironmentCapture で焼き直す
+		}
+	}
+
 	bool SkyLightFeature::HasCubeSource() const noexcept
 	{
 		return _externalCubeSrv != rhi::InvalidBindlessIndex;
@@ -159,11 +174,14 @@ namespace zen
 				passData.outputSh = builder.Write(shBuffer, rhi::PipelineAccess::UavCompute);
 				builder.SideEffect();
 			},
-			[device = &_device, pipeline = _irradianceShPipeline, cubeSrv](
+			[device = &_device, pipeline = _irradianceShPipeline, cubeSrv,
+				yaw = _cubeSourceYaw, scale = _cubeSourceIntensity](
 				const RenderGraphRegistry& registry, const IrradiancePassData& passData, rhi::CommandContext& commandContext)
 			{
 				generated::targets::windows_dx12::gSkyCaptureCB constants{};
 				constants.sourceCubeSrvIndex = cubeSrv;
+				constants.sourceYaw = yaw;
+				constants.sourceScale = scale;
 				constants.outputUavIndex = registry.GetUavIndex(passData.outputSh);
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
@@ -184,12 +202,15 @@ namespace zen
 						RGTextureSubresourceRange::Mip(static_cast<uint16_t>(mip))));
 					builder.SideEffect();
 				},
-				[device = &_device, pipeline = _prefilterPipeline, mip, cubeSrv](
+				[device = &_device, pipeline = _prefilterPipeline, mip, cubeSrv,
+					yaw = _cubeSourceYaw, scale = _cubeSourceIntensity](
 					const RenderGraphRegistry& registry, const PrefilterPassData& passData, rhi::CommandContext& commandContext)
 				{
 					const uint32_t mipSize{ kEnvCubemapSize >> mip };
 					generated::targets::windows_dx12::gSkyCaptureCB prefilterConstants{};
 					prefilterConstants.sourceCubeSrvIndex = cubeSrv;
+					prefilterConstants.sourceYaw = yaw;
+					prefilterConstants.sourceScale = scale;
 					prefilterConstants.outputUavIndex = registry.GetUavIndex(passData.outputCube);
 					prefilterConstants.mipSize = mipSize;
 					prefilterConstants.roughness = static_cast<float>(mip) / static_cast<float>(kPrefilteredMipCount - 1);
@@ -261,6 +282,7 @@ namespace zen
 			{
 				generated::targets::windows_dx12::gSkyCaptureCB shConstants{};
 				shConstants.sourceCubeSrvIndex = sourceCubeSrv;
+				shConstants.sourceScale = 1.0f; // Procedural: 回転なし・等倍(0 のままだと真っ黒)
 				shConstants.outputUavIndex = registry.GetUavIndex(passData.outputSh);
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, shConstants);
@@ -290,6 +312,7 @@ namespace zen
 					const uint32_t mipSize{ kEnvCubemapSize >> mip };
 					generated::targets::windows_dx12::gSkyCaptureCB prefilterConstants{};
 					prefilterConstants.sourceCubeSrvIndex = sourceCubeSrv;
+					prefilterConstants.sourceScale = 1.0f; // Procedural: 回転なし・等倍
 					prefilterConstants.outputUavIndex = registry.GetUavIndex(passData.outputCube);
 					prefilterConstants.mipSize = mipSize;
 					prefilterConstants.roughness = static_cast<float>(mip) / static_cast<float>(kPrefilteredMipCount - 1);

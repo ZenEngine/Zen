@@ -9,13 +9,12 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Nodify;
 using Xunit;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 using ZenEditor.MaterialEditor.Integration;
 using ZenEditor.Material.Model;
 using ZenEditor.Material.Model.Nodes;
 using ZenEditor.MaterialEditor.ViewModels;
 using ZenEditor.MaterialEditor.Views;
-using ZenEditor.UI;
 
 namespace ZenEditor.UITests
 {
@@ -32,7 +31,7 @@ namespace ZenEditor.UITests
         private static MaterialGraphViewModel NewViewModel(MaterialGraph graph) =>
             new(graph, validator: null)
             {
-                AssetEditor = new ZenEditor.DetailPanel.AssetReferencePropertyEditor(null, null, null, null, null, null),
+                Editors = new ZenEditor.DetailPanel.PropertyEditorRegistry(),
             };
 
         [AvaloniaFact]
@@ -294,8 +293,8 @@ namespace ZenEditor.UITests
                     Content = new MaterialEditorView { DataContext = vm },
                     DataContext = vm,
                 };
-                ZenEditor.Controls.EditorWindowChrome.Attach(window).Bind(
-                    ZenEditor.Controls.EditorTitleBar.MenuItemsSourceProperty,
+                ZenEditor.UI.EditorWindowChrome.Attach(window).Bind(
+                    ZenEditor.UI.EditorTitleBar.MenuItemsSourceProperty,
                     new Avalonia.Data.Binding(nameof(MaterialGraphViewModel.MenuBarItems)));
                 window.Show();
                 Dispatcher.UIThread.RunJobs();

@@ -16,9 +16,10 @@ namespace ZenEditor.Core.Assets
     {
         public StaticMeshCooker(IAssetTypeRegistry types) : base(types) { }
 
-        // cook 実装はネイティブ側なので、DLL の内容ハッシュがそのまま cook キャッシュの無効化キーになる
-        // (MeshCook を再ビルドすると全メッシュが自動再 cook される)。
-        public override string CacheStamp => EngineTools.ToolStamp("Zen-MeshCookHost.dll");
+        // cook 実装はネイティブ側なので、DLL のリンク閉包の**ソース内容ハッシュ**が cook キャッシュの
+        // 無効化キーになる(MeshCook のソースを変えると全メッシュが自動再 cook。単なる Rebuild では
+        // 再 cook されず、マシン横断でも stamp が一致する)。
+        public override string CacheStamp => EngineTools.ToolSourceStamp("Zen-MeshCookHost.dll");
 
         public override AssetCookResult Cook(StaticMeshAsset asset, AssetCookContext context)
         {
@@ -52,7 +53,8 @@ namespace ZenEditor.Core.Assets
                 context.AssetFilePath, context.OutputPath,
                 materials, asset.Materials.Count, slotMap, slotMap.Length,
                 hullPoints, hullCounts, hullIndices, hullIndexCounts, hullCounts.Length,
-                collisionFlags);
+                collisionFlags,
+                asset.UseImportedTangents ? 1 : 0); // 既定 0 = cook が MikkTSpace 再計算(派生の真実は cook 側)
             return code == 0
                 ? AssetCookResult.Ok()
                 : AssetCookResult.Fail(
@@ -118,7 +120,8 @@ namespace ZenEditor.Core.Assets
             uint[]? slotMap, int slotMapCount,
             float[]? hullPoints, uint[]? hullPointCounts,
             uint[]? hullIndices, uint[]? hullIndexCounts, int hullCount,
-            uint collisionFlags);
+            uint collisionFlags,
+            int useImportedTangents);
 
         /// <summary>凸包生成結果(native 所有。ZenFreeConvexHulls で解放)。</summary>
         [StructLayout(LayoutKind.Sequential)]

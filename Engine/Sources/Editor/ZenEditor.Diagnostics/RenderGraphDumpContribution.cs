@@ -5,9 +5,8 @@ using System.Threading.Tasks;
 using ZenEditor.Core;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
-using ZenEditor.Ipc;
 using ZenEditor.UI;
+using ZenEditor.Ipc;
 
 namespace ZenEditor.Diagnostics
 {
@@ -27,13 +26,16 @@ namespace ZenEditor.Diagnostics
         private readonly IMenuService _menus;
         private readonly RuntimeChannel _channel;
         private readonly IToastService _toasts;
+        private readonly IShellService? _shell; // OS シェル連携(未登録なら HTML は自動で開かない)
 
         public RenderGraphDumpContribution(
             ICommandRegistry commands,
             IMenuService menus,
             RuntimeChannel channel,
-            IToastService toasts)
+            IToastService toasts,
+            IShellService? shell = null)
         {
+            _shell = shell;
             _commands = commands;
             _menus = menus;
             _channel = channel;
@@ -134,22 +136,13 @@ namespace ZenEditor.Diagnostics
                 return;
             }
 
-            if (OperatingSystem.IsWindows())
-            {
-                WindowsExplorer.Open(htmlPath); // 既定ブラウザで開く
-            }
+            _shell?.Open(htmlPath); // 既定ブラウザで開く(シェル連携未登録なら通知のみ)
             _toasts.Show(new Toast
             {
                 Message = "RenderGraph dump を HTML 化しました",
                 Severity = ToastSeverity.Success,
                 LinkText = "再度開く",
-                OnLinkClick = () =>
-                {
-                    if (OperatingSystem.IsWindows())
-                    {
-                        WindowsExplorer.Open(htmlPath);
-                    }
-                },
+                OnLinkClick = () => _shell?.Open(htmlPath),
             });
         }
 

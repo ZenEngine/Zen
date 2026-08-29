@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Threading;
@@ -225,6 +226,8 @@ namespace ZenEditor.Core.Assets
         public event Action<AssetId>? Saved;
 
         public bool IsDirty(AssetId id) => _dirty.Contains(id);
+
+        public IReadOnlyCollection<AssetId> DirtyAssets => _dirty.ToArray();
 
         public void MarkDirty(AssetId id)
         {

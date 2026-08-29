@@ -17,6 +17,8 @@ namespace zen::ui
 	public:
 		/** 子を追加する(ビルド時専用。マウント後は assert)。 */
 		UiWidget& AddChild(std::unique_ptr<UiWidget> child);
+		/** 子を外して破棄する(マウント中なら unmount してから)。タブの閉じる等、所有者が構造を変える用途。 */
+		void RemoveChildAt(std::size_t index);
 
 		[[nodiscard]] bool AcceptsChildren() const noexcept override { return true; }
 		void AddChildFromData(std::unique_ptr<UiWidget> child) override { AddChild(std::move(child)); }

@@ -41,6 +41,9 @@ namespace zen
 		*/
 		void SetEnvironmentCube(uint32_t cubeSrv);
 
+		/** 環境キューブの向き(Y 軸回転 rad)と輝度スケール(SkyLight へ転送。変更時に IBL 焼き直し)。 */
+		void SetEnvironmentTransform(float yawRadians, float intensity);
+
 		/** 毎フレーム(描画発行後): 描画添付の retire 前進(メイン World の EndFrame と同じ契約)。 */
 		void EndFrame();
 

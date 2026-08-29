@@ -6,6 +6,7 @@
              xmlns:c="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
              xmlns:assets="clr-namespace:ZenEditor.Core.Assets;assembly=ZenEditor.Core"
              xmlns:ctrl="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls.TileView"
+             xmlns:at="clr-namespace:ZenEditor.AssetTools.Controls;assembly=ZenEditor.AssetTools"
              x:Class="ZenEditor.ContentBrowser.Views.AssetView">
     <UserControl.Styles>
         <!-- 名前編集中、使用不可文字・重複などで無効なときは枠を赤くする。
@@ -78,32 +79,14 @@
                             Background="#22FFFFFF" BorderBrush="#2EFFFFFF" BorderThickness="1"
                             ToolTip.Tip="{Binding Tooltip}" ToolTip.ShowDelay="600">
                         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Top">
-                        <Panel Width="80" Height="80" HorizontalAlignment="Center">
-                            <TextBlock Text="{Binding Glyph}" FontSize="60"
-                                       HorizontalAlignment="Center" VerticalAlignment="Center"
-                                       IsVisible="{Binding !HasThumbnail}" />
-                            <Image Source="{Binding Thumbnail}" Stretch="Uniform"
-                                   IsVisible="{Binding HasThumbnail}" />
-                            <!-- 未保存(dirty)バッジ: サムネ右上に * を出す。truth は AssetManager で、
-                                 item.IsDirty に同期済み(DirtyChanged)。どんなサムネ上でも見えるよう暗い丸地を敷く。 -->
-                            <Border IsVisible="{Binding IsDirty}"
-                                    HorizontalAlignment="Right" VerticalAlignment="Top"
-                                    Width="18" Height="18" Margin="0,-4,-4,0"
-                                    Background="#E6202225" CornerRadius="9"
-                                    BorderBrush="#66000000" BorderThickness="1"
-                                    ToolTip.Tip="未保存の変更があります">
-                                <TextBlock Text="*" Foreground="#FFC53D"
-                                           FontWeight="Bold" FontSize="16"
-                                           HorizontalAlignment="Center" VerticalAlignment="Center"
-                                           Margin="0,5,0,0" />
-                            </Border>
-                        </Panel>
-                        <!-- 型識別バー: アセット型ごとの色(AssetTypeDescriptor.AccentColor)。フォルダは出さない。
-                             幅はサムネイル(80px)に合わせ、サムネイル直下に隙間なく敷く。 -->
-                        <Border Width="80" Height="3" CornerRadius="1.5" Margin="0,0,0,1"
-                                HorizontalAlignment="Center"
-                                Background="{Binding TypeColor}"
-                                IsVisible="{Binding ShowTypeColor}" />
+                        <!-- 画像(VM が遅延ロード・弱参照で管理する Thumbnail を Source で渡す)+ 型識別バー + 未保存バッジ。
+                             合成は AssetThumbnail(詳細パネルの参照欄・ピッカーと同じウィジェット)。フォルダはバー無し。 -->
+                        <at:AssetThumbnail ImageSize="80"
+                                           Source="{Binding Thumbnail}"
+                                           Glyph="{Binding Glyph}"
+                                           TypeColor="{Binding TypeColor}"
+                                           ShowTypeBar="{Binding ShowTypeColor}"
+                                           IsDirty="{Binding IsDirty}" />
                         <Panel>
                             <!-- 通常時は表示のみ。F2 でインライン編集に切り替わる。検索語に一致した文字をハイライトする。 -->
                             <c:HighlightTextBlock Text="{Binding DisplayName}"

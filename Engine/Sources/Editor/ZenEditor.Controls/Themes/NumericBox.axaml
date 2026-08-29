@@ -1,0 +1,86 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:ctrl="clr-namespace:ZenEditor.Controls">
+    <!--
+      NumericBox の既定テーマ(コントロールが自分でロードする)。
+      PART_TextBox: 表示/編集の実体(表示モードでは IsReadOnly)。PART_Axis: 軸色ストライプ(AxisBrush が null なら非表示)。
+      PART_Track / PART_Fill: スライダ表示(:slider)の下地と値の塗り。塗りの幅はコードが SliderFraction から決める
+      (TextBox の背景はコードがローカル値で透明化し、後ろの塗りを見せる)。
+      状態は擬似クラス(:editing/:scrubbing/:invalid/:unset/:slider)で表す。色は ZenControls* リソースのみ参照する。
+    -->
+    <ControlTheme x:Key="{x:Type ctrl:NumericBox}" TargetType="ctrl:NumericBox">
+        <Setter Property="MinHeight" Value="22" />
+        <Setter Property="MinWidth" Value="56" />
+        <Setter Property="CornerRadius" Value="3" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <!-- 与えられた幅を使い切る(桁数で幅が伸縮しない)。固定したい場合は Width を指定する。 -->
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Panel>
+                    <!-- スライダの下地(:slider のときだけ)。TextBox の背景は透明化されるので、欄らしさはここが担う。 -->
+                    <Border Name="PART_Track"
+                            Background="{DynamicResource ZenControlsFieldBackgroundBrush}"
+                            BorderBrush="{DynamicResource ZenControlsBorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="{TemplateBinding CornerRadius}"
+                            IsVisible="{Binding $parent[ctrl:NumericBox].HasSliderRange}"
+                            IsHitTestVisible="False" />
+                    <!-- 値の塗り(左から SliderFraction ぶん)。Canvas の中に置くのは、塗りの幅を測定に参加させない
+                         ため: 塗りが Panel の望むサイズに数えられると「TextBox 実幅 → 塗り幅 → 望むサイズ → 実幅」の
+                         循環になり、DPI 丸めで fraction=1 のとき 1px ずつ肥大化する。Canvas の望むサイズは常に 0。 -->
+                    <Canvas IsHitTestVisible="False" ClipToBounds="True">
+                        <Border Name="PART_Fill"
+                                Canvas.Left="1" Canvas.Top="1"
+                                CornerRadius="{TemplateBinding CornerRadius}"
+                                Background="{DynamicResource ZenControlsSliderFillBrush}"
+                                IsVisible="{Binding $parent[ctrl:NumericBox].HasSliderRange}"
+                                IsHitTestVisible="False" />
+                    </Canvas>
+                    <TextBox Name="PART_TextBox"
+                             Text="{Binding $parent[ctrl:NumericBox].Text, Mode=TwoWay}"
+                             Watermark="{TemplateBinding PlaceholderText}"
+                             MinHeight="0"
+                             Height="{TemplateBinding MinHeight}"
+                             MinWidth="{TemplateBinding MinWidth}"
+                             HorizontalAlignment="Stretch"
+                             Padding="{TemplateBinding Padding}"
+                             CornerRadius="{TemplateBinding CornerRadius}"
+                             VerticalAlignment="Center"
+                             VerticalContentAlignment="Center"
+                             Cursor="{TemplateBinding Cursor}" />
+                    <Border Name="PART_Axis"
+                            Width="3"
+                            Margin="3,4,0,4"
+                            CornerRadius="1.5"
+                            Background="{TemplateBinding AxisBrush}"
+                            IsVisible="{Binding $parent[ctrl:NumericBox].HasAxis}"
+                            HorizontalAlignment="Left"
+                            VerticalAlignment="Stretch"
+                            IsHitTestVisible="False" />
+                </Panel>
+            </ControlTemplate>
+        </Setter>
+        <Setter Property="Padding" Value="4,0" />
+
+        <!-- 軸ストライプがあるときは左を空ける。 -->
+        <Style Selector="^[HasAxis=True] /template/ TextBox#PART_TextBox">
+            <Setter Property="Padding" Value="9,0,4,0" />
+        </Style>
+        <!-- スライダ表示: TextBox 自身の背景は塗らない(下地は PART_Track、値は PART_Fill)。 -->
+        <Style Selector="^:slider /template/ TextBox#PART_TextBox">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <!-- 評価不能な入力は枠色で示す。 -->
+        <Style Selector="^:invalid /template/ TextBox#PART_TextBox">
+            <Setter Property="BorderBrush" Value="{DynamicResource ZenControlsInvalidBrush}" />
+        </Style>
+        <!-- スクラブ中は編集カーソルを出さない(値は流れ続ける)。 -->
+        <Style Selector="^:scrubbing /template/ TextBox#PART_TextBox">
+            <Setter Property="Foreground" Value="{DynamicResource ZenControlsAccentBrush}" />
+        </Style>
+        <Style Selector="^:unset /template/ TextBox#PART_TextBox">
+            <Setter Property="Foreground" Value="{DynamicResource ZenControlsDimForegroundBrush}" />
+        </Style>
+    </ControlTheme>
+</ResourceDictionary>

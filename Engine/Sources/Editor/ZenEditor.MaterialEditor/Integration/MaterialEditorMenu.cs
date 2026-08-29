@@ -1,6 +1,6 @@
 using System;
 using System.Linq;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 using ZenEditor.MaterialEditor.ViewModels;
 
 namespace ZenEditor.MaterialEditor.Integration

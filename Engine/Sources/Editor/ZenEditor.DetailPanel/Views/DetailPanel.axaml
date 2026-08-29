@@ -1,11 +1,14 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:dp="clr-namespace:ZenEditor.DetailPanel"
+             xmlns:dpv="clr-namespace:ZenEditor.DetailPanel.Views"
              xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
              xmlns:c="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
              ui:InputScope.Name="Details"
              x:Class="ZenEditor.DetailPanel.Views.DetailPanel">
     <UserControl.Styles>
+        <!-- 行内編集子(Text/Enum/Bool/数値/色)の寸法は Themes/DetailEditors.axaml が単一の真実。 -->
+        <StyleInclude Source="avares://ZenEditor.DetailPanel/Themes/DetailEditors.axaml" />
         <!-- 展開シェブロン(カテゴリ/struct/array 共用)。 -->
         <Style Selector="ToggleButton.chevron">
             <Setter Property="Background" Value="Transparent" />
@@ -51,6 +54,15 @@
         </Style>
         <Style Selector="Button.arraybtn:pointerover /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="#474F57" />
+        </Style>
+        <!-- 名前/値の列境界線(各行の名前列右端。スプリッタの見た目はこれ、ドラッグは ColumnOverlay の透明帯)。 -->
+        <Style Selector="Border.colsplit">
+            <Setter Property="Width" Value="1" />
+            <Setter Property="HorizontalAlignment" Value="Right" />
+            <Setter Property="VerticalAlignment" Value="Stretch" />
+            <Setter Property="Margin" Value="0,-1,3,-1" />
+            <Setter Property="Background" Value="#3A4046" />
+            <Setter Property="IsHitTestVisible" Value="False" />
         </Style>
         <!-- 配列要素のドラッグつまみ。 -->
         <Style Selector="TextBlock.draghandle">
@@ -147,35 +159,57 @@
                         <!-- プロパティ行: 1列目=名前 / 2列目=値(左揃え) / 3列目=Reset(固定)。
                              名前/値の幅は VM 共有でスプリッタ連動。
                              全行で行高を揃える(CheckBox 等の編集子で高さが変わらないように)。 -->
-                        <Grid IsVisible="{Binding IsProperty}" Margin="4,1" MinHeight="24">
+                        <!-- 列幅は ColumnDefinition への Binding ではなくコードビハインド(OnColumnsGridLoaded)が
+                             DataContext(DetailRow)から直接設定する。ColumnDefinition は論理ツリー外で、コンテナ再利用
+                             (配列の Add/Remove/並べ替え後の RebuildAll)で DataContext が差し替わっても Binding が
+                             古い行に張り付いたまま=その行だけ列幅が更新されずスプリッタとずれる。 -->
+                        <Grid IsVisible="{Binding IsProperty}" Margin="4,1" MinHeight="24"
+                              Loaded="OnColumnsGridLoaded" Unloaded="OnColumnsGridUnloaded"
+                              DataContextChanged="OnColumnsGridDataContextChanged">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="{Binding NameWidth}" />
-                                <ColumnDefinition Width="{Binding ValueWidth}" />
+                                <ColumnDefinition Width="4*" />
+                                <ColumnDefinition Width="6*" />
                                 <ColumnDefinition Width="22" />
                             </Grid.ColumnDefinitions>
-                            <StackPanel Orientation="Horizontal" Grid.Column="0"
-                                        Margin="{Binding IndentMargin}" VerticalAlignment="Center">
-                                <TextBlock Classes="draghandle" Text="&#x2630;"
-                                           IsVisible="{Binding IsArrayElement}"
-                                           PointerPressed="OnDragHandlePressed" />
-                                <ToggleButton Classes="chevron" IsVisible="{Binding IsExpandable}"
-                                              IsChecked="{Binding IsExpanded, Mode=TwoWay}" />
-                                <c:HighlightTextBlock Text="{Binding Header}"
-                                       SearchText="{Binding $parent[ListBox].DataContext.SearchText}"
-                                       Foreground="#C8CDD2" VerticalAlignment="Center" />
-                            </StackPanel>
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="1"
-                                        HorizontalAlignment="Left" Margin="6,0,0,0"
-                                        VerticalAlignment="Center">
-                                <ContentControl Content="{Binding Editor}" VerticalAlignment="Center" />
-                                <Button Classes="arraybtn" Content="+" IsVisible="{Binding CanAdd}"
-                                        Click="OnAddClick" ToolTip.Tip="Add element" Margin="0,0,2,0" />
-                                <Button Classes="arraybtn" Content="&#xE74D;"
-                                        FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets" FontSize="12"
-                                        IsVisible="{Binding CanClear}"
-                                        Click="OnClearClick" ToolTip.Tip="Clear all elements" />
-                                <ContentControl Content="{Binding RowMenu}" VerticalAlignment="Center" />
-                            </StackPanel>
+                            <!-- 名前セル: 列幅に収める(ClipToBounds)+ 名前は省略記号で切る。右余白 8px は
+                                 列境界線(下の Border)との間隔。Horizontal StackPanel だと無限幅で測られて
+                                 列を突き抜けるため Grid にする。 -->
+                            <!-- 名前セルも「列幅を要求しない」(FitToColumn)。Border(ClipToBounds)だけだと desired 幅は
+                                 中身のまま=シェブロン/つまみ/インデントを持つ行(配列行)だけ列が広がりスプリッタがずれる。 -->
+                            <dpv:ColumnFitDecorator Grid.Column="0" FitToColumn="True" Margin="0,0,8,0" VerticalAlignment="Center">
+                                <Grid ColumnDefinitions="Auto,Auto,*" Margin="{Binding IndentMargin}">
+                                    <TextBlock Grid.Column="0" Classes="draghandle" Text="&#x2630;"
+                                               IsVisible="{Binding IsArrayElement}"
+                                               PointerPressed="OnDragHandlePressed" />
+                                    <ToggleButton Grid.Column="1" Classes="chevron" IsVisible="{Binding IsExpandable}"
+                                                  IsChecked="{Binding IsExpanded, Mode=TwoWay}" />
+                                    <c:HighlightTextBlock Grid.Column="2" Text="{Binding Header}"
+                                           SearchText="{Binding $parent[ListBox].DataContext.SearchText}"
+                                           TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Header}"
+                                           Foreground="#C8CDD2" VerticalAlignment="Center" />
+                                </Grid>
+                            </dpv:ColumnFitDecorator>
+                            <!-- 名前/値の列境界線。行内に描く(= 行の列幅と常に一致し、見出し行には出ない)。
+                                 上下 -1 で行間(Margin 1)を埋めて連続線にする。 -->
+                            <Border Grid.Column="0" Classes="colsplit" />
+                            <!-- 値セル: ColumnFitDecorator で「列幅を要求しない」。編集子の MinWidth(アセット参照/
+                                 Vector3 等)が★列を押し広げて行ごとに列境界がずれるのを防ぐ(はみ出しはクリップ)。 -->
+                            <dpv:ColumnFitDecorator Grid.Column="1" VerticalAlignment="Center">
+                                <!-- 編集子は値列いっぱいに広がる(UE の SSpinBox と同じ = スクラブ面積が列幅)。
+                                     行内ボタン群は右に寄せ、残りを編集子が埋める(LastChildFill)。左寄せで留めたい
+                                     編集子(CheckBox 等)は自分の HorizontalAlignment で決める。 -->
+                                <DockPanel Margin="6,0,0,0" VerticalAlignment="Center" LastChildFill="True">
+                                    <ContentControl DockPanel.Dock="Right" Content="{Binding RowMenu}" VerticalAlignment="Center" />
+                                    <Button DockPanel.Dock="Right" Classes="arraybtn" Content="&#xE74D;"
+                                            FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets" FontSize="12"
+                                            IsVisible="{Binding CanClear}"
+                                            Click="OnClearClick" ToolTip.Tip="Clear all elements" />
+                                    <Button DockPanel.Dock="Right" Classes="arraybtn" Content="+" IsVisible="{Binding CanAdd}"
+                                            Click="OnAddClick" ToolTip.Tip="Add element" Margin="1,0,2,0" />
+                                    <ContentControl Content="{Binding Editor}" VerticalAlignment="Center"
+                                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" />
+                                </DockPanel>
+                            </dpv:ColumnFitDecorator>
                             <!-- Reset は常にこの3列目(固定 22px)。表示/非表示でエディタ位置がずれない。 -->
                             <Button Grid.Column="2" Classes="rowbtn" Content="&#x21BA;"
                                     IsVisible="{Binding IsModified}" HorizontalAlignment="Center"
@@ -185,21 +219,28 @@
                         <!-- カスタム行(2列): プロパティ行と同じ列定義(NameWidth/ValueWidth/22px)。
                              同じ幅にしないとスプリッタでカスタム行だけ列がずれる。名前列は
                              NameContent(Control)優先・無ければ Header テキスト。3列目は空(Reset なし)。 -->
-                        <Grid IsVisible="{Binding IsCustomSplit}" Margin="4,1" MinHeight="24">
+                        <Grid IsVisible="{Binding IsCustomSplit}" Margin="4,1" MinHeight="24"
+                              Loaded="OnColumnsGridLoaded" Unloaded="OnColumnsGridUnloaded"
+                              DataContextChanged="OnColumnsGridDataContextChanged">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="{Binding NameWidth}" />
-                                <ColumnDefinition Width="{Binding ValueWidth}" />
+                                <ColumnDefinition Width="4*" />
+                                <ColumnDefinition Width="6*" />
                                 <ColumnDefinition Width="22" />
                             </Grid.ColumnDefinitions>
-                            <Panel Grid.Column="0" Margin="{Binding IndentMargin}" VerticalAlignment="Center">
-                                <TextBlock Text="{Binding Header}" Foreground="#C8CDD2"
-                                           VerticalAlignment="Center"
-                                           IsVisible="{Binding NameContent, Converter={x:Static ObjectConverters.IsNull}}" />
-                                <ContentControl Content="{Binding NameContent}" VerticalAlignment="Center" />
-                            </Panel>
-                            <ContentControl Grid.Column="1" Content="{Binding Editor}"
-                                            Margin="6,0,0,0" HorizontalAlignment="Left"
-                                            VerticalAlignment="Center" />
+                            <dpv:ColumnFitDecorator Grid.Column="0" FitToColumn="True" Margin="0,0,8,0" VerticalAlignment="Center">
+                                <Panel Margin="{Binding IndentMargin}">
+                                    <TextBlock Text="{Binding Header}" Foreground="#C8CDD2"
+                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                               IsVisible="{Binding NameContent, Converter={x:Static ObjectConverters.IsNull}}" />
+                                    <ContentControl Content="{Binding NameContent}" VerticalAlignment="Center" />
+                                </Panel>
+                            </dpv:ColumnFitDecorator>
+                            <Border Grid.Column="0" Classes="colsplit" />
+                            <dpv:ColumnFitDecorator Grid.Column="1" VerticalAlignment="Center">
+                                <ContentControl Content="{Binding Editor}"
+                                                Margin="6,0,0,0" HorizontalAlignment="Left"
+                                                VerticalAlignment="Center" />
+                            </dpv:ColumnFitDecorator>
                         </Grid>
 
                         <!-- カスタム行(行全体占有): インデントだけ揃えて 1 Control をそのまま出す。 -->
@@ -217,9 +258,9 @@
             </ListBox.ItemTemplate>
         </ListBox>
 
-        <!-- 名前/値の境界に重ねる1本のスプリッタ。背景なしで他のクリックは透過し、
-             つまみ帯だけがドラッグを拾って全行の列幅(VM 共有)を変える。 -->
-        <Grid Name="ColumnOverlay">
+        <!-- 名前/値の境界に重ねる透明なドラッグ帯(線は各行の Border.colsplit が描く=行の列幅と一致し、
+             見出し行には出ない)。背景なしで他のクリックは透過する。Margin は行(4,1)と揃える。 -->
+        <Grid Name="ColumnOverlay" Margin="4,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="{Binding NameWidth}" />
                 <ColumnDefinition Width="{Binding ValueWidth}" />
@@ -228,9 +269,7 @@
             <Border Grid.Column="0" Width="7" HorizontalAlignment="Right" Background="Transparent"
                     Cursor="SizeWestEast"
                     PointerPressed="OnSplitterPressed" PointerMoved="OnSplitterMoved"
-                    PointerReleased="OnSplitterReleased">
-                <Border Width="1" Background="#3A4046" HorizontalAlignment="Center" />
-            </Border>
+                    PointerReleased="OnSplitterReleased" />
         </Grid>
       </Grid>
     </DockPanel>

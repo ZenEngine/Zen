@@ -8,6 +8,7 @@
 #include "ConsoleWindow.h"
 #include "RenderGraphDebugWindow.h"
 #include "UiBatchRenderer.h"
+#include "UiFontAtlasUploader.h"
 #include <ZnCore/Windows/WindowsInstant.h>
 #include <ZnEngine/Viewport.h>
 #include <ZnRhi/Rhi.h>
@@ -288,6 +289,16 @@ namespace zen
 		}
 	}
 
+	void UiRenderer::SetWindowGameUiSource(UiWindow& window, const ui::UiDrawList* const drawList, const float contentScale)
+	{
+		if (drawList == nullptr)
+		{
+			_windowGameUiSources.erase(&window);
+			return;
+		}
+		_windowGameUiSources[&window] = WindowGameUiSource{ drawList, contentScale };
+	}
+
 	void UiRenderer::BeginFrame()
 	{
 		// MaxFramesInFlight前のフレームのGPU時間を回収する。
@@ -301,11 +312,17 @@ namespace zen
 			DrawWindow_RenderThread(iter->second.get(), *window);
 
 			// ImGuiが望むカーソル形状をHALウィンドウへ反映する(フレーム構築後に有効)。
+			// ImGui がマウスを捕らえていない(=通常の矢印)ときはゲームUI(UiSystem)の要求を使う。
 			if (window == _overlayWindow)
 			{
 				if (PlatformBaseWindow* platformWindow{ window->GetPlatformWindow() })
 				{
-					platformWindow->SetCursorShape(ToCursorShape(ImGui::GetMouseCursor()));
+					CursorShape shape{ ToCursorShape(ImGui::GetMouseCursor()) };
+					if (shape == CursorShape::Arrow && !ImGui::GetIO().WantCaptureMouse && _gameUiCursorProvider != nullptr)
+					{
+						shape = _gameUiCursorProvider();
+					}
+					platformWindow->SetCursorShape(shape);
 				}
 			}
 		}
@@ -512,6 +529,10 @@ namespace zen
 				}
 				_renderGraphDebug->Draw(&g_renderGraphDebugOpen);
 			}
+			if (_imguiOverlayDraw != nullptr)
+			{
+				_imguiOverlayDraw();
+			}
 		}
 
 		RenderGraph renderGraph{ *_device, *_resourcePool, _profiler.get(), _taskSystem };
@@ -672,22 +693,45 @@ namespace zen
 			_imgui->PrepareRender();
 		}
 
+		// この窓のゲームUI DrawList(オーバーレイ窓=UiSystem のメイン、それ以外=窓サーフェス)。
+		const ui::UiDrawList* windowGameUi{ overlay ? _gameUiDrawList : nullptr };
+		float windowGameUiScale{ _gameUiContentScale };
+		if (!overlay)
+		{
+			if (const auto sourceIt{ _windowGameUiSources.find(&window) }; sourceIt != _windowGameUiSources.end())
+			{
+				windowGameUi = sourceIt->second.drawList;
+				windowGameUiScale = sourceIt->second.contentScale;
+			}
+		}
+
+		// ゲームUIのフォントアトラス(FreeType)の GPU 反映。ImGui と同じく**構築時(単一スレッド)**で行う。
+		if (windowGameUi != nullptr && _gameUiFontAtlas != nullptr)
+		{
+			if (_gameUiFontAtlasUploader == nullptr)
+			{
+				_gameUiFontAtlasUploader = std::make_unique<UiFontAtlasUploader>(*_device);
+			}
+			_gameUiFontAtlasUploader->Sync(*_gameUiFontAtlas);
+		}
+
 		// ゲームUI(ZnUiCore の DrawList)を合成結果へ重ねる(ImGui より先=エディタUIが常に最前面)。
-		if (overlay && _gameUiDrawList != nullptr && !_gameUiDrawList->IsEmpty() && _imgui != nullptr)
+		if (windowGameUi != nullptr && !windowGameUi->IsEmpty() && _imgui != nullptr)
 		{
 			if (_gameUi == nullptr)
 			{
 				_gameUi = std::make_unique<UiBatchRenderer>(*_device, *_imgui);
 			}
+			_gameUi->SetFontAtlas(_gameUiFontAtlasUploader.get());
 			struct GameUiPassData
 			{
 				RGTextureHandle output{};
 			};
 			UiBatchRenderer* const gameUi{ _gameUi.get() };
-			const ui::UiDrawList* const gameUiDrawList{ _gameUiDrawList };
+			const ui::UiDrawList* const gameUiDrawList{ windowGameUi };
 			const uint32_t gameUiWidth{ backBufferDesc.width };
 			const uint32_t gameUiHeight{ backBufferDesc.height };
-			const float gameUiScale{ _gameUiContentScale };
+			const float gameUiScale{ windowGameUiScale };
 			renderGraph.AddRasterPass<GameUiPassData>(
 				u8"GameUi",
 				[&](RasterPassBuilder& builder, GameUiPassData& passData)

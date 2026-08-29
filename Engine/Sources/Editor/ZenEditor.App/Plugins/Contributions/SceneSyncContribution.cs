@@ -3,7 +3,7 @@ using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
 using ZenEditor.Core.Sync;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 using ZenEditor.Ipc;
 
 namespace ZenEditor.App.Plugins.Contributions

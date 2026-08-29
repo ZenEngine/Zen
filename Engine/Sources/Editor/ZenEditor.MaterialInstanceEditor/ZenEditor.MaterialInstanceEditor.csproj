@@ -23,11 +23,10 @@
     <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
     <ProjectReference Include="..\ZenEditor.Texture\ZenEditor.Texture.csproj" />
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
-    <ProjectReference Include="..\ZenEditor.Extensibility\ZenEditor.Extensibility.csproj" />
+    <ProjectReference Include="..\ZenEditor.AssetTools\ZenEditor.AssetTools.csproj" />
     <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
     <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
     <ProjectReference Include="..\ZenEditor.RuntimePreview\ZenEditor.RuntimePreview.csproj" />
-    <ProjectReference Include="..\ZenEditor.Ipc\ZenEditor.Ipc.csproj" />
     <ProjectReference Include="..\ZenEditor.Mathematics\ZenEditor.Mathematics.csproj" />
     <!-- 右クリック「Create Material Instance」の選択判定(ContentSelection)に使う。 -->
     <ProjectReference Include="..\ZenEditor.ContentBrowser\ZenEditor.ContentBrowser.csproj" />
@@ -36,4 +35,9 @@
   <ItemGroup>
     <Using Include="ZenEditor.Primitives" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- customization(internal)をユニットテストから検証するため。 -->
+    <InternalsVisibleTo Include="ZenEditor.Tests" />
+  </ItemGroup>
+
 </Project>

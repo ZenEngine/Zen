@@ -4,7 +4,8 @@ using ZenEditor.Controls;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
+using ZenEditor.AssetTools;
 using ZenEditor.PrefabEditor.ViewModels;
 using ZenEditor.PrefabEditor.Views;
 using ZenEditor.Reflection.Entities;
@@ -42,22 +43,23 @@ namespace ZenEditor.PrefabEditor.Integration
             string virtualPath,
             Prefab.PrefabAsset asset,
             EntityFactory entities,
-            AssetReferencePropertyEditor assetEditor, // 必須(DI singleton。野良 new 禁止)
+            IPropertyEditorRegistry editors, // 必須(DetailPanelModule の DI singleton。野良 new 禁止)
             IAssetManager? assets = null,
             AssetId assetId = default,
             ZenEditor.RuntimePreview.AssetPreviewService? preview = null,
             IClipboardService? clipboard = null,
             ZenEditor.Core.Services.ILogService? log = null,
-            ZenEditor.Ipc.RuntimeChannel? channel = null)
+            ZenEditor.RuntimePreview.IPreviewCommands? previewCommands = null,
+            ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations = null)
         {
             string title = string.IsNullOrWhiteSpace(virtualPath)
                 ? "Prefab"
                 : $"Prefab — {Path.GetFileNameWithoutExtension(virtualPath)}";
 
             // 窓ローカルの Undo(本体シーンの履歴と混ざらない)。詳細パネルの組み立て
-            // (assetEditor/clipboard 含む)は VM の責務(View は Content バインドのみ)。
+            // (editors/clipboard 含む)は VM の責務(View は Content バインドのみ)。
             var vm = new PrefabEditorViewModel(
-                asset, entities, new UndoService(), assetEditor, assets, clipboard, channel)
+                asset, entities, new UndoService(), editors, assets, clipboard, previewCommands, customizations)
             {
                 TabTitle = title,
             };

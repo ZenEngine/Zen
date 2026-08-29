@@ -69,6 +69,15 @@ namespace zen
 		desc.depthFormat = kGBufferDepthFormat;
 		desc.debugName = u8"VisBufferRaster";
 		_pipeline = psoCache.GetOrCreate(desc);
+
+		rhi::ComputePipelineDesc clearDesc{};
+		clearDesc.computeShader = shaders.GetBytecode("Passes.VisBufferRaster", "CsOverdrawClear");
+		clearDesc.debugName = u8"VisBufferOverdrawClear";
+		_overdrawClearPipeline = psoCache.GetOrCreate(clearDesc);
+		rhi::ComputePipelineDesc mergeDesc{};
+		mergeDesc.computeShader = shaders.GetBytecode("Passes.VisBufferRaster", "CsMergePayload");
+		mergeDesc.debugName = u8"VisBufferMergePayload";
+		_mergePayloadPipeline = psoCache.GetOrCreate(mergeDesc);
 	}
 
 	VisBufferPass::~VisBufferPass()
@@ -78,15 +87,46 @@ namespace zen
 	VisBufferOutput VisBufferPass::AddPass(
 		RenderGraph& graph, const uint32_t width, const uint32_t height,
 		const MeshletScene& scene, const MeshletCullOutputs& cull, const Matrix44f& viewProj,
-		const bool useHybridClass, const uint32_t materialBufferSrv, const float timeSeconds)
+		const bool useHybridClass, const uint32_t materialBufferSrv, const float timeSeconds,
+		const bool countOverdraw)
 	{
 		VisBufferOutput output{};
 
+		// Overdraw デバッグビュー: 画素毎カウンタ(uint × w×h)を確保してクリア(そのモードのフレームだけ)。
+		if (countOverdraw)
+		{
+			rhi::BufferDesc overdrawDesc{};
+			overdrawDesc.sizeInBytes = static_cast<uint64_t>(width) * height * 4;
+			overdrawDesc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::UnorderedAccess;
+			overdrawDesc.memory = rhi::MemoryAccess::GpuOnly;
+			output.overdraw = graph.CreateBuffer(u8"VisBufferOverdraw", overdrawDesc);
+			output.overdrawWidth = width;
+			struct OverdrawClearData { RGBufferWriteAccess overdraw{}; };
+			graph.AddComputePass<OverdrawClearData>(u8"VisBufferOverdrawClear",
+				[&](ComputePassBuilder& builder, OverdrawClearData& data)
+				{
+					data.overdraw = builder.Write(output.overdraw, rhi::PipelineAccess::UavCompute);
+				},
+				[device = &_device, pipeline = _overdrawClearPipeline, pixelCount = width * height](
+					const RenderGraphRegistry& registry, const OverdrawClearData& data, rhi::CommandContext& ctx)
+				{
+					VisBufferRasterConstants constants{};
+					constants.overdrawUav = registry.GetUavIndex(data.overdraw);
+					constants.overdrawPixelCount = pixelCount;
+					ctx.SetPipeline(pipeline);
+					UploadPassConstants(*device, ctx, constants);
+					DispatchTiled2D(ctx, (pixelCount + 63) / 64);
+				});
+		}
+
+		output.width = width;
+		output.height = height;
 		rhi::TextureDesc visDesc{};
 		visDesc.width = width;
 		visDesc.height = height;
 		visDesc.format = kVisBufferFormat;
-		visDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
+		visDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource
+			| rhi::TextureUsage::UnorderedAccess; // UAV = 相2 専用 payload の合流先(CsMergePayload)
 		// 無効 payload = 0(既定クリア値。uint RTV の float クリア変換に依存しないためのエンコード規約)。
 		output.visBuffer = graph.CreateTexture(u8"VisBuffer", visDesc);
 
@@ -103,6 +143,7 @@ namespace zen
 			RGBufferReadAccess visibleList{};
 			RGBufferReadAccess slotClass{};
 			RGBufferReadAccess meshDispatchArgs{};
+			RGBufferWriteAccess overdraw{};
 		};
 		const bool hybrid{ useHybridClass && cull.slotClass.IsValid() };
 		const uint32_t maskedBucketMask{ scene.MaskedBucketMask() };
@@ -116,15 +157,19 @@ namespace zen
 				data.visibleList = builder.Read(cull.visibleList, rhi::PipelineAccess::SrvNonPixel);
 				if (hybrid) { data.slotClass = builder.Read(cull.slotClass, rhi::PipelineAccess::SrvNonPixel); }
 				data.meshDispatchArgs = builder.Read(cull.meshDispatchArgs, rhi::PipelineAccess::IndirectArgs);
+				// クリア済みカウンタへの加算 = ReadWrite(Write 宣言だとクリアパスが自動カリングされる)。
+				if (output.overdraw.IsValid()) { data.overdraw = builder.ReadWrite(output.overdraw, rhi::PipelineAccess::UavGraphics); }
 			},
 			[device = &_device, pipeline = _pipeline, instancesSrv = scene.InstancesSrv(), viewProj,
 				capacity = cull.capacity, slotsSrv = scene.SlotsSrv(), maskedBucketMask, maskedBuckets,
-				materialBufferSrv, timeSeconds](
+				materialBufferSrv, timeSeconds, width](
 				const RenderGraphRegistry& registry, const VisBufferPassData& data, rhi::CommandContext& ctx)
 			{
 				VisBufferRasterConstants constants{};
 				constants.viewProj = viewProj;
 				constants.timeSeconds = timeSeconds;
+				constants.overdrawUav = data.overdraw.IsValid() ? registry.GetUavIndex(data.overdraw) : 0xFFFFFFFFu;
+				constants.overdrawWidth = width;
 				constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
 				constants.instancesSrv = instancesSrv;
 				// ハイブリッド分類はカリングが書いた slotClass を読むだけ(SW スロットをスキップ)。
@@ -154,17 +199,29 @@ namespace zen
 		return output;
 	}
 
-	void VisBufferPass::AddAppendPass(
+	RGTextureHandle VisBufferPass::AddAppendPass(
 		RenderGraph& graph, const MeshletScene& scene,
 		const RGBufferHandle compactedList, const RGBufferHandle meshDispatchArgs, const RGBufferHandle counters,
 		const uint32_t capacity, const VisBufferOutput& target, const Matrix44f& viewProj,
-		const uint32_t materialBufferSrv, const float timeSeconds)
+		const uint32_t materialBufferSrv, const float timeSeconds, const bool separatePayload)
 	{
+		// 相2 専用 payload(本体と同寸・同フォーマット・クリア値 0)。追記リゾルブの入力になる。
+		RGTextureHandle phase2Payload{};
+		if (separatePayload)
+		{
+			rhi::TextureDesc desc{};
+			desc.width = target.width;
+			desc.height = target.height;
+			desc.format = kVisBufferFormat;
+			desc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
+			phase2Payload = graph.CreateTexture(u8"VisBufferPhase2Payload", desc);
+		}
 		struct VisBufferAppendData
 		{
 			RGBufferReadAccess visibleList{};
 			RGBufferReadAccess counters{};
 			RGBufferReadAccess meshDispatchArgs{};
+			RGBufferWriteAccess overdraw{};
 		};
 		const uint32_t maskedBucketMask{ scene.MaskedBucketMask() };
 		const Span<const MaskedBucketDispatch> maskedBuckets{
@@ -173,19 +230,32 @@ namespace zen
 			[&](RasterPassBuilder& builder, VisBufferAppendData& data)
 			{
 				// 相1 の VisBuffer/深度を保持して追記(Load_Store)。深度テスト(Greater)で手前が勝つ。
-				builder.UseColorTarget(graph.CreateRTV(target.visBuffer), rhi::RenderTargetAction::Load_Store);
+				// clearPayload はインターリーブ順用: payload だけ 0 へ戻す(クリア値は生成時 desc の 0 =
+				// 空きマーカー)。相2 リゾルブは相2 が実際に勝った画素だけを評価する。
+				if (separatePayload)
+				{
+					builder.UseColorTarget(graph.CreateRTV(phase2Payload), rhi::RenderTargetAction::Clear_Store);
+				}
+				else
+				{
+					builder.UseColorTarget(graph.CreateRTV(target.visBuffer), rhi::RenderTargetAction::Load_Store);
+				}
 				builder.UseDepthTarget(graph.CreateDSV(target.depth), rhi::DepthStencilTargetAction::Load_Store, 0.0f);
 				data.visibleList = builder.Read(compactedList, rhi::PipelineAccess::SrvNonPixel);
 				data.counters = builder.Read(counters, rhi::PipelineAccess::SrvNonPixel); // byte8 = slotBase(n1)
 				data.meshDispatchArgs = builder.Read(meshDispatchArgs, rhi::PipelineAccess::IndirectArgs);
+				if (target.overdraw.IsValid()) { data.overdraw = builder.ReadWrite(target.overdraw, rhi::PipelineAccess::UavGraphics); }
 			},
 			[device = &_device, pipeline = _pipeline, instancesSrv = scene.InstancesSrv(), viewProj, capacity,
-				slotsSrv = scene.SlotsSrv(), maskedBucketMask, maskedBuckets, materialBufferSrv, timeSeconds](
+				slotsSrv = scene.SlotsSrv(), maskedBucketMask, maskedBuckets, materialBufferSrv, timeSeconds,
+				width = target.overdrawWidth](
 				const RenderGraphRegistry& registry, const VisBufferAppendData& data, rhi::CommandContext& ctx)
 			{
 				VisBufferRasterConstants constants{};
 				constants.viewProj = viewProj;
 				constants.timeSeconds = timeSeconds;
+				constants.overdrawUav = data.overdraw.IsValid() ? registry.GetUavIndex(data.overdraw) : 0xFFFFFFFFu;
+				constants.overdrawWidth = width;
 				constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
 				constants.instancesSrv = instancesSrv;
 				constants.countersSrv = registry.GetSrvIndex(data.counters);
@@ -206,6 +276,38 @@ namespace zen
 					ctx.DispatchMeshIndirect(registry.GetBuffer(data.meshDispatchArgs), 0);
 				}
 			});
+
+		if (!separatePayload)
+		{
+			return RGTextureHandle{};
+		}
+		// 相2 専用 payload の非 0 画素を本体へ合流(後段は相1+相2 の最終 payload を読む契約)。
+		struct MergePayloadData
+		{
+			RGTextureSRV src{};
+			RGTextureUAV dst{};
+		};
+		const uint32_t width{ target.width };
+		const uint32_t pixelCount{ target.width * target.height };
+		graph.AddComputePass<MergePayloadData>(u8"VisBufferMergePayload",
+			[&](ComputePassBuilder& builder, MergePayloadData& data)
+			{
+				data.src = builder.Read(graph.CreateSRV(phase2Payload), rhi::PipelineAccess::SrvCompute);
+				data.dst = builder.ReadWrite(graph.CreateUAV(target.visBuffer)); // 相1 分を保持して上書き
+			},
+			[device = &_device, pipeline = _mergePayloadPipeline, width, pixelCount](
+				const RenderGraphRegistry& registry, const MergePayloadData& data, rhi::CommandContext& ctx)
+			{
+				VisBufferRasterConstants constants{};
+				constants.mergeSrcSrv = registry.GetSrvIndex(data.src);
+				constants.mergeDstUav = registry.GetUavIndex(data.dst);
+				constants.mergeWidth = width;
+				constants.mergePixelCount = pixelCount;
+				ctx.SetPipeline(pipeline);
+				UploadPassConstants(*device, ctx, constants);
+				DispatchTiled2D(ctx, (pixelCount + 63) / 64);
+			});
+		return phase2Payload;
 	}
 
 	void VisBufferPass::AddMaskedPass(

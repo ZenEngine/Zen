@@ -29,6 +29,7 @@ $entries = @(
     @{ File = 'Compute.slang';  Entry = 'CsTextureLoad';  Stage = 'compute'; Var = 'g_CsTextureLoad' },
     @{ File = 'Compute.slang';  Entry = 'CsAtomics';      Stage = 'compute'; Var = 'g_CsAtomics' },
     @{ File = 'Compute.slang';  Entry = 'CsAtomicMax64';  Stage = 'compute'; Var = 'g_CsAtomicMax64' },
+    @{ File = 'Compute.slang';  Entry = 'CsRoundProbe';   Stage = 'compute'; Var = 'g_CsRoundProbe' },
     # Sampling / buffer views
     @{ File = 'Sampling.slang'; Entry = 'VsFullscreen';    Stage = 'vertex'; Var = 'g_VsFullscreen' },
     @{ File = 'Sampling.slang'; Entry = 'PsSample2D';      Stage = 'pixel';  Var = 'g_PsSample2D' },

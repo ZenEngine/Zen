@@ -13,8 +13,10 @@ struct EnvironmentBackgroundPassConstants
 {
     uint equirectSrvIndex;  // キューブ SRV(欄名は歴史的。SRV 状態で安定な永続 TextureCube)
     uint depthTextureIndex; // シーン深度(D32_Float, reverse-Z)の SRV
-    float intensity;        // 背景の輝度スケール
-    float pad0;             // 16B 境界合わせ(生成ミラーの sizeof 一致条件)
+    float intensity;        // 背景の輝度スケール(= SkyLight の外部キューブ強度。IBL と一致)
+    float rotationYaw;      // キューブの Y 軸回転(rad。SkyLightCapture の RotateSourceDirection と同じ式)
+    float blurMip;          // 背景のぼかし(サンプルする mip。0 = 鮮明。cooked キューブの mip チェーンを使う)
+    float3 pad1;            // 16B 境界合わせ(生成ミラーの sizeof 一致条件)
 };
 ConstantBuffer<EnvironmentBackgroundPassConstants> gEnvBackground : register(b2);
 
@@ -36,10 +38,13 @@ float4 PsEnvironmentBackgroundCube(FullscreenVsOut input) : SV_Target0
     {
         discard; // ジオメトリあり(reverse-Z: 0 より大きい = 手前に何か描かれている)
     }
-    const float3 dir = CameraRayDirection(gViewParams.invViewProj, input.uv);
+    const float3 view = CameraRayDirection(gViewParams.invViewProj, input.uv);
+    const float s = sin(gEnvBackground.rotationYaw);
+    const float c = cos(gEnvBackground.rotationYaw);
+    const float3 dir = float3(c * view.x + s * view.z, view.y, -s * view.x + c * view.z);
     DescriptorHandle<TextureCube<float4>> cubeHandle = (DescriptorHandle<TextureCube<float4>>)gEnvBackground.equirectSrvIndex;
     TextureCube<float4> cube = cubeHandle;
-    const float3 radiance = cube.SampleLevel(gEnvBackgroundLinearWrap, dir, 0).rgb;
+    const float3 radiance = cube.SampleLevel(gEnvBackgroundLinearWrap, dir, gEnvBackground.blurMip).rgb;
     return float4(radiance * gEnvBackground.intensity, 1.0);
 }
 

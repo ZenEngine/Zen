@@ -1,8 +1,13 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Linq;
+using ZenEditor.Core;
+using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.UI;
 
 namespace ZenEditor.ContentBrowser.ViewModels
 {
@@ -11,6 +16,8 @@ namespace ZenEditor.ContentBrowser.ViewModels
         private const string RootPath = "/";
 
         private readonly NavigationHistory _history = new(RootPath);
+        private readonly ContentSourceRegistry _sources;
+        private readonly IClipboardService? _clipboard;
 
         [ObservableProperty]
         public partial string SearchText { get; set; } = string.Empty;
@@ -27,16 +34,34 @@ namespace ZenEditor.ContentBrowser.ViewModels
         [NotifyCanExecuteChangedFor(nameof(GoForwardCommand))]
         public partial bool CanGoForward { get; set; }
 
-        /// <summary>パンくず(クリック可能な階層リンク)。</summary>
+        /// <summary>パンくず(全セグメント)。幅が足りない分は BreadcrumbPanel が畳み、<see cref="CollapsedBreadcrumbs"/> に映す。</summary>
         public ObservableCollection<BreadcrumbSegment> Breadcrumbs { get; } = new();
+
+        /// <summary>« にまとめられたセグメント(ルート側から)。</summary>
+        public ObservableCollection<BreadcrumbSegment> CollapsedBreadcrumbs { get; } = new();
+
+        /// <summary>アドレスバーがテキスト編集モードか。</summary>
+        [ObservableProperty]
+        public partial bool IsEditingPath { get; set; }
+
+        [ObservableProperty]
+        public partial string EditPathText { get; set; } = string.Empty;
+
+        /// <summary>編集確定に失敗した理由(非 null で赤枠 + ツールチップ)。</summary>
+        [ObservableProperty]
+        public partial string? EditPathError { get; set; }
 
         public DirectoryTreeViewModel DirectoryTree { get; }
         public AssetViewModel AssetViewModel { get; }
 
         public ContentBrowserViewModel(
             DirectoryTreeViewModel directoryTreeViewModel,
-            AssetViewModel assetViewModel)
+            AssetViewModel assetViewModel,
+            ContentSourceRegistry sources,
+            IClipboardService? clipboard = null)
         {
+            _sources = sources;
+            _clipboard = clipboard;
             DirectoryTree = directoryTreeViewModel;
             AssetViewModel = assetViewModel;
 
@@ -103,6 +128,17 @@ namespace ZenEditor.ContentBrowser.ViewModels
             }
         }
 
+        /// <summary>親フォルダへ(Backspace / Alt+Up)。ルートでは何もしない。</summary>
+        public void NavigateUp()
+        {
+            if (CurrentPath == RootPath)
+            {
+                return;
+            }
+            int slash = CurrentPath.LastIndexOf('/');
+            NavigateTo(slash <= 0 ? RootPath : CurrentPath.Substring(0, slash));
+        }
+
         [RelayCommand]
         private void NavigateToPath(string? path)
         {
@@ -125,21 +161,102 @@ namespace ZenEditor.ContentBrowser.ViewModels
 
         private void UpdateBreadcrumbs(string path)
         {
+            IsEditingPath = false;
             Breadcrumbs.Clear();
-            Breadcrumbs.Add(new BreadcrumbSegment("Content", RootPath));
+            CollapsedBreadcrumbs.Clear();
 
-            if (string.IsNullOrEmpty(path) || path == RootPath)
+            string[] parts = string.IsNullOrEmpty(path) || path == RootPath
+                ? Array.Empty<string>()
+                : path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+
+            Breadcrumbs.Add(new BreadcrumbSegment("Content", RootPath,
+                isCurrent: parts.Length == 0, hasChildren: _sources.Roots.Count > 0));
+
+            string current = string.Empty;
+            for (int i = 0; i < parts.Length; i++)
+            {
+                current += "/" + parts[i];
+                Breadcrumbs.Add(new BreadcrumbSegment(parts[i], current,
+                    isCurrent: i == parts.Length - 1, hasChildren: _sources.HasChildren(current)));
+            }
+        }
+
+        // ===== アドレスバー =====
+
+        /// <summary>セグメント直下のフォルダ一覧(› ドロップダウン用。開いた時点で取得)。現在経路上のものは IsOnCurrentPath。</summary>
+        public IReadOnlyList<BreadcrumbSegment> GetChildFolders(BreadcrumbSegment segment)
+        {
+            return ChildFoldersOf(segment.Path)
+                .Select(c => new BreadcrumbSegment(c.DisplayName, c.Path,
+                    isOnCurrentPath: CurrentPath == c.Path || CurrentPath.StartsWith(c.Path + "/", StringComparison.Ordinal)))
+                .ToList();
+        }
+
+        /// <summary>BreadcrumbPanel が畳んだ数を受け取り、« の一覧を更新する。</summary>
+        public void SetCollapsedBreadcrumbCount(int hiddenCount)
+        {
+            hiddenCount = Math.Clamp(hiddenCount, 0, Breadcrumbs.Count);
+            if (CollapsedBreadcrumbs.Count == hiddenCount
+                && CollapsedBreadcrumbs.Zip(Breadcrumbs).All(p => p.First == p.Second))
             {
                 return;
             }
-
-            string current = string.Empty;
-            foreach (string part in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+            CollapsedBreadcrumbs.Clear();
+            for (int i = 0; i < hiddenCount; i++)
             {
-                current += "/" + part;
-                Breadcrumbs.Add(new BreadcrumbSegment(part, current));
+                CollapsedBreadcrumbs.Add(Breadcrumbs[i]);
             }
         }
+
+        [RelayCommand]
+        private void BeginEditPath()
+        {
+            EditPathText = CurrentPath;
+            EditPathError = null;
+            IsEditingPath = true;
+        }
+
+        [RelayCommand]
+        private void CancelEditPath()
+        {
+            IsEditingPath = false;
+            EditPathError = null;
+        }
+
+        /// <summary>入力パスを正規化→解決して移動。見つからなければ編集モードのままエラー表示。</summary>
+        [RelayCommand]
+        private void CommitEditPath()
+        {
+            string normalized = AddressPath.Normalize(EditPathText);
+            AddressResolution? resolved = AddressPath.Resolve(normalized, ChildFoldersOf, _sources.GetItems);
+            if (resolved == null)
+            {
+                EditPathError = "Folder not found: " + normalized;
+                return;
+            }
+            EditPathError = null;
+            IsEditingPath = false;
+            if (resolved.AssetPath != null)
+            {
+                RevealAsset(resolved.AssetPath);
+            }
+            else
+            {
+                NavigateTo(resolved.FolderPath);
+            }
+        }
+
+        [RelayCommand]
+        private async System.Threading.Tasks.Task CopyCurrentPath()
+        {
+            if (_clipboard != null)
+            {
+                await _clipboard.SetTextAsync(CurrentPath);
+            }
+        }
+
+        private IReadOnlyList<ContentItem> ChildFoldersOf(string path) =>
+            path == RootPath ? _sources.Roots : _sources.GetFolders(path);
 
         // ===== イベント受け取り =====
 

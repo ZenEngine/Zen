@@ -12,7 +12,7 @@ namespace zen
 	enum class ViewMode : uint8_t
 	{
 		Lit = 0,
-		Unlit,       // 1: 未実装(ライティングバイパスが必要。実装まで Lit として描く)
+		Unlit,       // 1: ライティング無し(ジオメトリ=アルベド、背景=空。DebugViewPass の Unlit モード)
 		BaseColor,   // 2
 		WorldNormal, // 3
 		Roughness,   // 4
@@ -30,6 +30,11 @@ namespace zen
 		Hzb,                 // 14: 深度ピラミッド(Hi-Z)。GPU オクルージョンカリングの土台の確認用
 		Meshlet,             // 15: VisBuffer のメッシュレット分割(要 r.VisBuffer 1)
 		PipelineAttribution, // 16: 経路色分け(緑=VisBuffer/メッシュレット 赤=レガシー)
+		// ---- マイクロポリゴン(MPH)デバッグビュー(GDC2026 Anvil p91/p94 相当。要 r.VisBuffer 1) ----
+		TriangleDensity,     // 17: 三角形のスクリーン面積(緑=1三角形/px・青=粗い・赤=1px未満=SW ラスタ向き)
+		ClusterLod,          // 18: クラスタ LOD 段(cullInfo.lodError×maxScale の log2 バンドで着色)
+		RasterClass,         // 19: SW/HW ラスタ帰属(hybrid の slotClass。非 hybrid は全 HW 色)
+		Overdraw,            // 20: 画素あたりのラスタ回数(HW 経路の PS カウンタ。SW/masked は非計上)
 
 		Count
 	};
@@ -76,5 +81,13 @@ namespace zen
 		* サムネイル viewport は false にする。
 		*/
 		bool showViewAxes{ true };
+		/**
+		* HDR 環境(外部キューブ)を背景に描くか。false = 環境は IBL にだけ使い、背景は無地チェッカー
+		* (アセットプレビューの「背景表示」トグル。パイプライン desc の environmentBackground=false は
+		* サムネイル用の恒久 OFF で、こちらは view 単位の切替)。
+		*/
+		bool showEnvironmentBackground{ true };
+		/** 環境背景のぼかし(サンプルする mip。0 = 鮮明)。IBL には影響しない(背景の見た目だけ)。 */
+		float environmentBackgroundBlur{ 0.0f };
 	};
 }

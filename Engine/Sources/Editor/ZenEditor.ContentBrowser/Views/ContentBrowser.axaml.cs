@@ -1,7 +1,14 @@
+using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Linq;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
-using Avalonia.Markup.Xaml;
+using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 using ZenEditor.ContentBrowser.ViewModels;
 using ZenEditor.UI;
 
@@ -9,10 +16,241 @@ namespace ZenEditor.ContentBrowser.Views
 {
     public partial class ContentBrowser : UserControl
     {
+        private ContentBrowserViewModel? _vm;
+        private Button? _openChevron;     // 開いている › (ホバーで隣へ切り替えるため)
+        private MenuFlyout? _openFlyout;
+
         public ContentBrowser()
         {
-            InitializeComponent();
+            InitializeComponent(); // 生成版(x:Name フィールドを持つ)。手書きの Load 版は使わない。
+            DataContextChanged += (_, _) => AttachViewModel(DataContext as ContentBrowserViewModel);
+            Crumbs.PropertyChanged += (_, e) =>
+            {
+                if (e.Property == BreadcrumbPanel.HiddenCountProperty)
+                {
+                    _vm?.SetCollapsedBreadcrumbCount(Crumbs.HiddenCount);
+                }
+            };
         }
+
+        private void AttachViewModel(ContentBrowserViewModel? vm)
+        {
+            if (_vm != null)
+            {
+                _vm.Breadcrumbs.CollectionChanged -= OnBreadcrumbsChanged;
+                _vm.PropertyChanged -= OnViewModelPropertyChanged;
+            }
+            _vm = vm;
+            if (_vm != null)
+            {
+                _vm.Breadcrumbs.CollectionChanged += OnBreadcrumbsChanged;
+                _vm.PropertyChanged += OnViewModelPropertyChanged;
+            }
+            RebuildBreadcrumbs();
+        }
+
+        // ===== パンくず =====
+
+        private void OnBreadcrumbsChanged(object? sender, NotifyCollectionChangedEventArgs e) => RebuildBreadcrumbs();
+
+        /// <summary>Breadcrumbs から « ボタン + セグメント(ラベル + ›)を組み直す。畳む判断は BreadcrumbPanel。</summary>
+        private void RebuildBreadcrumbs()
+        {
+            CloseOpenChevron();
+            Crumbs.Children.Clear();
+            if (_vm == null)
+            {
+                return;
+            }
+
+            var overflow = new Button { Content = "«", Classes = { "overflow" } };
+            ToolTip.SetTip(overflow, "Collapsed folders");
+            overflow.Click += OnOverflowClick;
+            Crumbs.Children.Add(overflow);
+
+            foreach (BreadcrumbSegment seg in _vm.Breadcrumbs)
+            {
+                var label = new Button
+                {
+                    Content = new TextBlock { Text = seg.Label, TextTrimming = TextTrimming.CharacterEllipsis },
+                    Classes = { "crumb" },
+                    Tag = seg,
+                };
+                ToolTip.SetTip(label, seg.Path);
+                if (seg.IsCurrent)
+                {
+                    label.Classes.Add("current");
+                }
+                label.Click += (_, _) => _vm?.NavigateToPathCommand.Execute(seg.Path);
+
+                var chevron = new Button
+                {
+                    Content = "›",
+                    Classes = { "chevron" },
+                    Tag = seg,
+                    IsEnabled = seg.HasChildren,
+                };
+                chevron.Click += OnChevronClick;
+                chevron.PointerEntered += OnChevronPointerEntered;
+
+                Crumbs.Children.Add(new StackPanel
+                {
+                    Orientation = Avalonia.Layout.Orientation.Horizontal,
+                    Children = { label, chevron },
+                });
+            }
+        }
+
+        private void OnOverflowClick(object? sender, RoutedEventArgs e)
+        {
+            if (_vm == null || sender is not Button button)
+            {
+                return;
+            }
+            var flyout = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedLeft };
+            foreach (BreadcrumbSegment seg in _vm.CollapsedBreadcrumbs)
+            {
+                flyout.Items.Add(MakeFolderItem(seg));
+            }
+            ShowChevronFlyout(button, flyout);
+        }
+
+        private void OnChevronClick(object? sender, RoutedEventArgs e)
+        {
+            if (sender is Button button && button.Tag is BreadcrumbSegment seg)
+            {
+                OpenChevron(button, seg);
+            }
+        }
+
+        /// <summary>どこかの › が開いている間に別の › へホバーしたら、そちらへ切り替える(メニューバー挙動)。</summary>
+        private void OnChevronPointerEntered(object? sender, PointerEventArgs e)
+        {
+            if (_openChevron != null && sender is Button button && button != _openChevron
+                && button.IsEnabled && button.Tag is BreadcrumbSegment seg)
+            {
+                OpenChevron(button, seg);
+            }
+        }
+
+        private void OpenChevron(Button button, BreadcrumbSegment seg)
+        {
+            if (_vm == null)
+            {
+                return;
+            }
+            var flyout = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedLeft };
+            foreach (BreadcrumbSegment child in _vm.GetChildFolders(seg))
+            {
+                flyout.Items.Add(MakeFolderItem(child));
+            }
+            if (flyout.Items.Count == 0)
+            {
+                flyout.Items.Add(new MenuItem { Header = "(empty)", IsEnabled = false });
+            }
+            ShowChevronFlyout(button, flyout);
+        }
+
+        private MenuItem MakeFolderItem(BreadcrumbSegment seg)
+        {
+            var item = new MenuItem
+            {
+                Header = seg.Label,
+                FontWeight = seg.IsOnCurrentPath ? FontWeight.Bold : FontWeight.Normal,
+            };
+            item.Click += (_, _) => _vm?.NavigateToPathCommand.Execute(seg.Path);
+            return item;
+        }
+
+        private void ShowChevronFlyout(Button button, MenuFlyout flyout)
+        {
+            CloseOpenChevron();
+            _openChevron = button;
+            _openFlyout = flyout;
+            flyout.Closed += (_, _) =>
+            {
+                if (_openFlyout == flyout)
+                {
+                    _openFlyout = null;
+                    _openChevron = null;
+                }
+            };
+            flyout.ShowAt(button);
+        }
+
+        private void CloseOpenChevron()
+        {
+            MenuFlyout? f = _openFlyout;
+            _openFlyout = null;
+            _openChevron = null;
+            f?.Hide();
+        }
+
+        // ===== 編集モード =====
+
+        private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(ContentBrowserViewModel.IsEditingPath) && _vm is { IsEditingPath: true })
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    PathBox.Focus();
+                    PathBox.SelectAll();
+                }, DispatcherPriority.Input);
+            }
+            else if (e.PropertyName == nameof(ContentBrowserViewModel.EditPathError))
+            {
+                PathBox.Classes.Set("error", _vm?.EditPathError != null);
+            }
+        }
+
+        /// <summary>セグメント以外の空き領域を左クリックしたら編集モードへ。</summary>
+        private void OnAddressBarPointerPressed(object? sender, PointerPressedEventArgs e)
+        {
+            if (_vm == null || _vm.IsEditingPath)
+            {
+                return;
+            }
+            if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            {
+                return;
+            }
+            bool onButton = (e.Source as Visual)?.GetSelfAndVisualAncestors().OfType<Button>().Any() ?? false;
+            if (onButton)
+            {
+                return;
+            }
+            _vm.BeginEditPathCommand.Execute(null);
+            e.Handled = true;
+        }
+
+        private void OnPathBoxKeyDown(object? sender, KeyEventArgs e)
+        {
+            if (_vm == null)
+            {
+                return;
+            }
+            if (e.Key == Key.Enter)
+            {
+                _vm.CommitEditPathCommand.Execute(null);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Escape)
+            {
+                _vm.CancelEditPathCommand.Execute(null);
+                e.Handled = true;
+            }
+        }
+
+        private void OnPathBoxLostFocus(object? sender, RoutedEventArgs e)
+        {
+            if (_vm is { IsEditingPath: true })
+            {
+                _vm.CancelEditPathCommand.Execute(null);
+            }
+        }
+
+        // ===== フィルタ =====
 
         /// <summary>
         /// 型フィルタ popup を開く直前に選択肢をレジストリと同期し、内容(チェック可能 SearchPalette)を
@@ -90,11 +328,6 @@ namespace ZenEditor.ContentBrowser.Views
                 }
                 e.Handled = true;
             }
-        }
-
-        private void InitializeComponent()
-        {
-            AvaloniaXamlLoader.Load(this);
         }
     }
 }

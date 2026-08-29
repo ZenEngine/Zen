@@ -105,6 +105,23 @@ namespace zen
 		*/
 		void AddDepthReducePasses(RenderGraph& graph, RGTextureHandle sceneDepth, const RenderView& view);
 
+		/** 受光面再投影 HZB 一式(occlusionReproject 時にカスケードループ前へ 1 回だけ積む)。 */
+		struct ReceiverHzbSet final
+		{
+			RGTextureHandle hzb[ShadowOutput::kCascadeCount]{};
+			uint32_t hzbDim{ 0 };     // HZB mip0 の一辺(= HalfDimension(散布格子))
+			uint16_t hzbLevels{ 0 };
+			bool valid{ false };
+		};
+
+		/**
+		* シーン深度→カスケード空間の受光面 HZB(Max)を積む(クリア→散布→float 変換→カスケード毎 SPD)。
+		* SPD は _cascadeHzbPasses を再利用する(再投影モードでは二相 HZB を作らない = 空いている)。
+		* 公開はテスト用(通常は AddPasses が内部で呼ぶ)。
+		*/
+		[[nodiscard]] ReceiverHzbSet AddReceiverHzbPasses(RenderGraph& graph,
+			const MeshletShadowContext& meshlet, uint32_t cascadeCount, const Matrix44f* cascadeViewProj);
+
 	private:
 		/** SDSM リソース(初回使用時に遅延生成。パイプライン = 1 viewport 専属なので単一)。 */
 		struct SdsmViewState final
@@ -166,14 +183,20 @@ namespace zen
 			bool occlusionActive{ false };
 		};
 
+		/** カスケードのカリングパラメータ構築(fit/受光面再投影の分岐込み。履歴二相は呼び出し側が追加)。 */
+		[[nodiscard]] MeshletCullViewParams BuildCascadeCullView(const MeshletShadowContext& meshlet,
+			uint32_t cascade, const ShadowCascade& cascadeData, RGBufferHandle fitBuffer,
+			const ReceiverHzbSet* receivers) const;
+
 		/**
 		* カスケードのライト空間カリング(ortho LOD = シャドウテクセル基準・コーン無効)を積む。
 		* meshlet->occlusionEnabled なら前フレームの自カスケード HZB(Max・標準 Z)で二相の相1を張る
 		* (SDSM/スナップで行列は毎フレーム動く = 前フレーム行列を対で保存して再投影)。
+		* receivers(受光面再投影 HZB)有効時はそれで単相カリング(履歴/二相なし)。
 		*/
 		[[nodiscard]] CascadeMeshletState AddCascadeMeshletCull(RenderGraph& graph, const RenderView& mainView,
 			const MeshletShadowContext* meshlet, uint32_t cascade, const ShadowCascade& cascadeData,
-			RGBufferHandle fitBuffer);
+			RGBufferHandle fitBuffer, const ReceiverHzbSet* receivers = nullptr);
 
 		/**
 		* 二相オクルージョンの後段: 今フレームのシャドウ深度から HZB(Max)を履歴 cur へ生成し
@@ -188,6 +211,12 @@ namespace zen
 		PrevCascadeState _prevCascadeStates[ShadowOutput::kCascadeCount]{};
 		// カスケード毎の HZB 生成(Max 縮小)。SpdPass が atomic バッファを所有し同一グラフ内で
 		// 二重 import できないため、同時使用ぶんの別実体を持つ(RenderPipeline の _phase1HzbPass と同理由)。
+		// 受光面再投影(occlusionReproject)の SPD もこれを再利用(モード排他 = 同一グラフで重ならない)。
 		std::unique_ptr<HzbPass> _cascadeHzbPasses[ShadowOutput::kCascadeCount]{};
+
+		// ---- 受光面再投影 HZB(r.Shadow.Meshlet.Occlusion 2)のコンピュート(clear/scatter/convert)。 ----
+		rhi::PipelineHandle _receiverClearPipeline{};
+		rhi::PipelineHandle _receiverScatterPipeline{};
+		rhi::PipelineHandle _receiverConvertPipeline{};
 	};
 }

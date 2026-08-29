@@ -5,7 +5,8 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
+using ZenEditor.AssetTools;
 using ZenEditor.Material;
 using ZenEditor.DetailPanel;
 
@@ -15,18 +16,22 @@ namespace ZenEditor.MaterialEditor.Integration
     {
         private readonly IAssetManager _assets;
         private readonly IUndoService? _undo;
-        private readonly AssetReferencePropertyEditor _assetEditor; // 必須(DI singleton。野良 new 禁止)
-        private readonly UI.Services.IThumbnailService? _thumbnails;
+        private readonly IPropertyEditorRegistry _propertyEditors; // 必須(DI singleton。野良 new 禁止)
+        private readonly ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry _customizations;
+        private readonly AssetTools.IThumbnailService? _thumbnails;
         private readonly ZenEditor.RuntimePreview.AssetPreviewService? _preview; // プレビュー基盤(未登録=枠は空)
         private readonly ILogService? _log; // 埋め込みが外れた理由の可視化(無言スキップ防止)
 
         public MaterialAssetEditorProvider(IAssetManager assets, IUndoService? undo,
-            AssetReferencePropertyEditor assetEditor, UI.Services.IThumbnailService? thumbnails = null,
+            IPropertyEditorRegistry propertyEditors,
+            ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry customizations,
+            AssetTools.IThumbnailService? thumbnails = null,
             ZenEditor.RuntimePreview.AssetPreviewService? preview = null, ILogService? log = null)
         {
             _assets = assets;
             _undo = undo;
-            _assetEditor = assetEditor;
+            _propertyEditors = propertyEditors;
+            _customizations = customizations;
             _thumbnails = thumbnails;
             _preview = preview;
             _log = log;
@@ -44,7 +49,7 @@ namespace ZenEditor.MaterialEditor.Integration
 
             Window? owner =
                 (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
-            MaterialEditorLauncher.OpenAsset(owner, request.VirtualPath, material, _undo, _assetEditor, _thumbnails,
+            MaterialEditorLauncher.OpenAsset(owner, request.VirtualPath, material, _undo, _propertyEditors, _customizations, _thumbnails,
                 request.AssetId, _preview, _log, _assets);
         }
     }

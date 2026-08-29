@@ -432,6 +432,57 @@ namespace zen::test
 		EXPECT_EQ(handoff->textures[0].after, u8"SrvCompute");
 	}
 
+	// **エイリアスのクロスキュー同期**: async compute が最後に使ったトランジェント A のメモリを、
+	// 後続の graphics トランジェント B がエイリアスするとき、graphics バッチは compute バッチへの
+	// wait edge を持たなければならない(バリアはキュー内順序のみ。edge なしだと並走 compute が A を
+	// 使用中のメモリへ B が書く)。A/B に**リソース依存は無い**ので、従来はこの edge が出なかった穴。
+	TEST_F(RenderGraphTest, AliasAcrossQueuesAddsWaitEdge)
+	{
+		RenderGraph graph{ Device(), Pool() };
+		const RGBufferHandle sink{ graph.ImportBuffer(u8"Sink", ImportedBufferHandle(50), BufferDesc(),
+			rhi::PipelineAccess::Undefined, rhi::PipelineAccess::UavCompute) };
+
+		// A: compute が生成して読む(寿命は batch1 で終わる)。
+		RGTextureHandle a{ graph.CreateTexture(u8"AliasA", ColorDesc()) };
+		graph.AddAsyncComputePass<int>(u8"ComputeWriteA",
+			[&](ComputePassBuilder& builder, int& data)
+			{
+				data = 1;
+				(void)builder.Write(graph.CreateUAV(a));
+				(void)builder.Write(sink, rhi::PipelineAccess::UavCompute); // 出力を持たせてカリング回避
+			},
+			[](const RenderGraphRegistry&, const int&, rhi::CommandContext&) {});
+
+		// B: graphics が後で生成(A と無関係)。A のメモリにエイリアスされる。
+		RGTextureHandle b{ graph.CreateTexture(u8"AliasB", ColorDesc()) };
+		graph.AddRasterPass<int>(u8"GraphicsWriteB",
+			[&](RasterPassBuilder& builder, int& data)
+			{
+				data = 2;
+				b = builder.UseColorTarget(graph.CreateRTV(b), rhi::RenderTargetAction::Clear_Store);
+				builder.SideEffect();
+			},
+			[](const RenderGraphRegistry&, const int&, rhi::CommandContext&) {});
+
+		graph.Compile();
+		const GraphDump dump{ ParseGraphDump(Export(graph, u8"alias_cross_queue_wait.json")) };
+
+		const PassDump* const computePass{ FindPass(dump, u8"ComputeWriteA") };
+		const PassDump* const graphicsPass{ FindPass(dump, u8"GraphicsWriteB") };
+		ASSERT_NE(computePass, nullptr);
+		ASSERT_NE(graphicsPass, nullptr);
+		EXPECT_FALSE(computePass->culled);
+		EXPECT_FALSE(graphicsPass->culled);
+		EXPECT_NE(computePass->batch, graphicsPass->batch);
+
+		const BatchDump* const graphicsBatch{ FindBatch(dump, graphicsPass->batch.c_str()) };
+		ASSERT_NE(graphicsBatch, nullptr);
+		EXPECT_EQ(graphicsBatch->queue, u8"Graphics");
+		// 本題: B のバッチが A の compute バッチを待つ(エイリアス由来の edge)。
+		EXPECT_EQ(graphicsBatch->waitsOn, std::vector<String>{ computePass->batch })
+			<< "エイリアス先(graphics)がエイリアス元(async compute)のバッチを待っていない";
+	}
+
 	TEST_F(RenderGraphTest, CompileOnlyGraphReturnsTransientBuffersOnDestruction)
 	{
 		EXPECT_EQ(Pool().DebugInUseBufferCount(), 0u);

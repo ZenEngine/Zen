@@ -119,10 +119,28 @@ namespace zen
     };
 
     /**
+     * polygon の平滑化指定がどう与えられたかを表します。
+     *
+     * smoothingGroup の値 0 は「情報なし」と「明示的なハードエッジ」の両方になり得るため、
+     * どちらであるかをこの enum で区別します。インポータは元データに指定が無ければ
+     * Unspecified を、指定が値 0 なら Hard を設定します。
+     */
+    enum class MeshSmoothingMode : uint8_t
+    {
+        /** 元データに平滑化情報が無い。法線生成は面法線の角度しきい値で判定します。 */
+        Unspecified,
+        /** 明示的なハードエッジ指定。隣接 polygon とは平滑化しません。 */
+        Hard,
+        /** smoothingGroup をビットマスクとして解釈します。 */
+        GroupMask
+    };
+
+    /**
      * ジオメトリから faceVertex 法線を作るときの設定です。
      *
-     * smoothingGroup が両方の polygon に設定されている場合は、そのビットが重なる edge だけを平滑化します。
-     * どちらか片方でも 0 の場合は、面法線同士の角度がしきい値以内なら平滑化します。
+     * 両方の polygon が GroupMask の場合は、そのビットが重なる edge だけを平滑化します。
+     * どちらかが Hard の場合は平滑化しません。それ以外(Unspecified を含む)は
+     * 面法線同士の角度がしきい値以内なら平滑化します。
      */
     struct MeshNormalGenerationOptions final
     {
@@ -148,7 +166,13 @@ namespace zen
         DegeneratePolygon,
         InvalidEdge,
         InvalidConnectivity,
-        MissingRequiredAttribute
+        MissingRequiredAttribute,
+        /** point 位置に NaN/Inf が含まれている。 */
+        NonFinitePosition,
+        /** 属性チャンネルの論理サイズが要素数と一致しない。 */
+        AttributeSizeMismatch,
+        /** 自己交差などで earcut が完走しない polygon(三角形化は fan にフォールバックする)。 */
+        NonSimplePolygon
     };
 
     /** MeshDescriptor::Validate() が返す検証結果の 1 件です。 */

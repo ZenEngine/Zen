@@ -2,7 +2,11 @@ using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
+using ZenEditor.AssetTools;
+using ZenEditor.DetailPanel;
+using ZenEditor.DetailPanel.Customization;
+using ZenEditor.MaterialInstanceEditor.ViewModels;
 
 namespace ZenEditor.MaterialInstanceEditor.Integration
 {
@@ -13,6 +17,12 @@ namespace ZenEditor.MaterialInstanceEditor.Integration
         public void RegisterServices(IServiceCollection services)
         {
             services.AddSingleton<IModuleContribution, MaterialInstanceEditorContribution>();
+            // 親/テクスチャのアセットピッカー(述語フィルタ付き)。DetailPanel の共有 registry には入れず、
+            // クラス Id(MaterialInstanceRows.ClassId)限定の customization として宣言する。
+            services.AddSingleton<IDetailCustomizationRegistration>(sp => new MaterialInstanceDetailsRegistration(
+                sp.GetRequiredService<IAssetRegistry>(),
+                sp.GetService<IAssetTypeRegistry>(),
+                sp.GetService<IThumbnailService>()));
         }
     }
 
@@ -30,10 +40,12 @@ namespace ZenEditor.MaterialInstanceEditor.Integration
         private readonly IAssetTools _tools;
         private readonly ICommandRegistry _commands;
         private readonly IMenuService _menus;
-        private readonly Ipc.RuntimeChannel? _channel;                              // IPC(ヘッドレスでは未登録)
+        private readonly ZenEditor.RuntimePreview.IPreviewCommands? _previewCommands; // viewport 操作(ヘッドレスでは未登録)
         private readonly ZenEditor.RuntimePreview.AssetPreviewService? _preview;    // プレビュー基盤(未登録=枠は空)
-        private readonly UI.Services.IThumbnailService? _thumbnails;
+        private readonly IPropertyEditorRegistry _propertyEditors; // DetailPanelModule の DI singleton(必須)
+        private readonly IDetailCustomizationRegistry _customizations;
         private readonly ILogService? _log; // 埋め込みが外れた理由の可視化(無言スキップ防止)
+        private readonly IContentBrowserNavigator? _navigator; // 「親を検索」の飛び先(ヘッドレスでは未登録)
 
         public MaterialInstanceEditorContribution(
             IAssetEditorService editors,
@@ -43,11 +55,16 @@ namespace ZenEditor.MaterialInstanceEditor.Integration
             IAssetTools tools,
             ICommandRegistry commands,
             IMenuService menus,
-            Ipc.RuntimeChannel? channel = null,
+            IPropertyEditorRegistry propertyEditors,
+            IDetailCustomizationRegistry customizations,
+            ZenEditor.RuntimePreview.IPreviewCommands? previewCommands = null,
             ZenEditor.RuntimePreview.AssetPreviewService? preview = null,
-            UI.Services.IThumbnailService? thumbnails = null,
-            ILogService? log = null)
+            ILogService? log = null,
+            IContentBrowserNavigator? navigator = null)
         {
+            _navigator = navigator;
+            _propertyEditors = propertyEditors;
+            _customizations = customizations;
             _editors = editors;
             _assets = assets;
             _registry = registry;
@@ -55,17 +72,21 @@ namespace ZenEditor.MaterialInstanceEditor.Integration
             _tools = tools;
             _commands = commands;
             _menus = menus;
-            _channel = channel;
+            _previewCommands = previewCommands;
             _preview = preview;
-            _thumbnails = thumbnails;
             _log = log;
         }
 
         public void Contribute()
         {
             _editors.RegisterProvider(new MaterialInstanceAssetEditorProvider(
-                _assets, _registry, _mount, _channel, _preview, _thumbnails, _log));
+                _assets, _registry, _mount, _propertyEditors, _previewCommands, _preview, _log, _customizations));
             CreateMaterialInstanceCommand.Register(_commands, _menus, _tools);
+            if (_navigator != null)
+            {
+                var parentResolver = new MaterialInstanceParentResolver(_assets, _registry, _mount);
+                RevealMaterialInstanceParentCommand.Register(_commands, _menus, _registry, _navigator, parentResolver.Resolve);
+            }
         }
     }
 }

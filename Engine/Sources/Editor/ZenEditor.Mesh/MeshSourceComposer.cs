@@ -65,6 +65,7 @@ namespace ZenEditor.Core.Assets
                 };
             }
 
+            MeshSourceData.Refresh(asset); // 要約+ハッシュ(壊れた ZMGI は InvalidDataException = import 失敗)
             AssetId id = AssetId.New(); // GUID 採番は C#(最終アセットの所有者)
             byte[] bytes = _serializer.Write(asset, id, editorMetadata: null);
             return _content.TryWriteAsset(targetFolderVirtual, assetFileName, bytes, out _) ? id : null;
@@ -159,6 +160,7 @@ namespace ZenEditor.Core.Assets
                     break;
                 }
             }
+            MeshSourceData.Refresh(existing); // 要約+ハッシュ
             // 同一 AssetId で焼き直す(identity 維持=参照は壊れない)。
             byte[] bytes = _serializer.Write(existing, identity, editorMetadata: null);
             File.WriteAllBytes(existingRealPath, bytes);

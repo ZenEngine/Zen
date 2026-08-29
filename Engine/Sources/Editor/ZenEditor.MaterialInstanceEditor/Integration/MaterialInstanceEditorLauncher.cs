@@ -1,86 +1,75 @@
 using Avalonia.Controls;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
-using ZenEditor.Ipc;
+using ZenEditor.DetailPanel;
 using ZenEditor.Material;
 using ZenEditor.MaterialInstanceEditor.ViewModels;
 using ZenEditor.MaterialInstanceEditor.Views;
+using ZenEditor.UI;
 
 namespace ZenEditor.MaterialInstanceEditor.Integration
 {
-    /// <summary>Material Instance エディタ窓を開く(ドキュメント型・本体のドックは触らない)。</summary>
+    /// <summary>
+    /// Material Instance エディタをタブ(<see cref="EditorTab"/>)として開く。StaticMesh ビューア/マテリアルエディタと同じ
+    /// EditorTabWindow 契約なので、メイン窓へのドッキング・タブ窓間のドラッグ移動・同一アセットの前面化が同じ流儀で効く。
+    /// </summary>
     public static class MaterialInstanceEditorLauncher
     {
         // wire の fourCC('MATI'・[AssetType] と同一値)。ランタイムのプレビューがこの型を見て
         // 「プレビュー球にマテリアルを乗せる」コントローラへ振り分ける(MATL と同経路)。
         private static readonly uint MaterialInstanceTypeId = AssetTypeKey.Of(typeof(MaterialInstanceAsset));
 
-        /// <summary>エディタ窓を AssetPreviewService へ渡す薄い殻(埋め込み先=ビューポート枠)。</summary>
-        private sealed class WindowShell : ZenEditor.RuntimePreview.IPreviewWindowShell
+        /// <summary>エディタタブを AssetPreviewService へ渡す薄い殻(埋め込み先=ビューポート枠)。</summary>
+        private sealed class TabShell : ZenEditor.RuntimePreview.IPreviewWindowShell
         {
-            private readonly Window _window;
+            private readonly EditorTab _tab;
 
-            public WindowShell(Window window, ZenEditor.Controls.ExternalHwndHost host)
+            public TabShell(EditorTab tab, ExternalHwndHost host)
             {
-                _window = window;
+                _tab = tab;
                 Host = host;
-                _window.Closed += (_, _) => Closed?.Invoke();
+                _tab.Closed += () => Closed?.Invoke();
             }
 
             public ulong SessionId => 0; // サービス側の採番が真実(シェルは識別に使わない)
-            public ZenEditor.Controls.ExternalHwndHost? Host { get; }
+            public ExternalHwndHost? Host { get; }
             public event System.Action? Closed;
-            public void Activate() => _window.Activate();
-            public void Close() => _window.Close();
+            public void Activate() => _tab.Activate();
+            public void Close() => _tab.Close();
         }
 
-        public static Window OpenAsset(
-            Window? owner,
+        public static EditorTab OpenAsset(
             string virtualPath,
             MaterialInstanceAsset asset,
             AssetId assetId,
             IAssetManager assets,
             IAssetRegistry registry,
             IContentMount mount,
-            RuntimeChannel? channel = null,
+            IPropertyEditorRegistry editors,
+            ZenEditor.RuntimePreview.IPreviewCommands? previewCommands = null,
             ZenEditor.RuntimePreview.AssetPreviewService? preview = null,
-            UI.Services.IThumbnailService? thumbnails = null,
-            ILogService? log = null)
+            ILogService? log = null,
+            ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations = null)
         {
-            var vm = new MaterialInstanceEditorViewModel(assets, registry, mount, channel, log)
-            {
-                Thumbnails = thumbnails,
-            };
-
-            var window = new Window
-            {
-                Title = string.IsNullOrWhiteSpace(virtualPath)
-                    ? "Material Instance - Zen"
-                    : $"Material Instance - {System.IO.Path.GetFileNameWithoutExtension(virtualPath)}",
-                Width = 1100,
-                Height = 720,
-                WindowStartupLocation = owner != null
-                    ? WindowStartupLocation.CenterOwner
-                    : WindowStartupLocation.CenterScreen,
-                Content = new MaterialInstanceEditorView { DataContext = vm },
-            };
-            window.Closed += (_, _) => vm.Detach(); // 購読解除(VM は窓ごと=リーク防止)
-
-            // クリップボード(詳細パネルのコピー/ペースト)。Avalonia の実体は TopLevel 依存なので
-            // 窓を作ってから遅延解決のアダプタを注入する(MaterialEditor と同じ流儀)。
-            vm.Clipboard = new UI.AvaloniaClipboard(() => window.Clipboard);
-
+            var vm = new MaterialInstanceEditorViewModel(assets, registry, mount, editors, previewCommands, log, customizations);
+            var view = new MaterialInstanceEditorView { DataContext = vm };
+            // クリップボード(詳細パネルのコピー/ペースト)。Avalonia の実体は TopLevel 依存で、タブはドッキングで
+            // 窓を移動するため、view の現在の TopLevel を毎回引く(MaterialEditor と同じ流儀)。
+            vm.Clipboard = new AvaloniaClipboard(() => TopLevel.GetTopLevel(view)?.Clipboard);
             vm.SetAsset(asset, assetId, virtualPath);
+
+            // タブ化契約(IEditorTabDocument)経由で開く。タイトル追従・Close 結線・クローズ時の Detach は汎用側が配線する。
+            // dedupeKey = アセット id(同一アセットは前面化)。
+            EditorTab tab = EditorTabWindow.Open(view, vm, assetId.IsValid ? (object)assetId : null);
 
             // ビューポート: ランタイムのプレビューセッションを埋め込む(cooked MATI = 親と同じ MATL product を
             // プレビュー球で表示)。サービス未登録(ヘッドレステスト等)や id 無効ならプレースホルダのまま。
             // ただし「開いたのに何も出ない」を無言にしない — 外れた理由を Output Log へ出す(log があれば)。
-            if (preview != null && assetId.IsValid
-                && window.Content is MaterialInstanceEditorView { ViewportHost: { } host })
+            if (preview != null && assetId.IsValid && view.ViewportHost is { } host)
             {
-                // 窓クローズ → shell.Closed → サービスが Close 送信=ランタイムが窓をプールへ返す。
-                // 戻りのセッション ID がこの窓の IPC 宛先(preview.viewmode / preview.env)。
-                vm.SessionId = preview.OpenEmbedded(assetId, MaterialInstanceTypeId, new WindowShell(window, host));
+                // タブクローズ → shell.Closed → サービスが Close 送信=ランタイムが窓をプールへ返す。
+                // 戻りのセッション ID がこのタブの IPC 宛先(preview.viewmode / preview.env)。
+                vm.SessionId = preview.OpenEmbedded(assetId, MaterialInstanceTypeId, new TabShell(tab, host));
             }
             else if (log != null)
             {
@@ -90,16 +79,7 @@ namespace ZenEditor.MaterialInstanceEditor.Integration
                 log.Log(LogLevel.Warning,
                     $"Material Instance エディタのビューポート埋め込みを開始できません: {reason}", "AssetPreview");
             }
-
-            if (owner != null)
-            {
-                window.Show(owner);
-            }
-            else
-            {
-                window.Show();
-            }
-            return window;
+            return tab;
         }
     }
 }

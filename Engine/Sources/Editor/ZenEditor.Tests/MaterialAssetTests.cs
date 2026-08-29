@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using Xunit;
@@ -60,7 +60,7 @@ namespace ZenEditor.Tests
             _ = new MaterialGraphViewModel(graph, validator: null, undo: null, asset: asset)
             {
                 // required(注入漏れをコンパイル時に検出する設計)。テストはサービス無しを明示。
-                AssetEditor = new ZenEditor.DetailPanel.AssetReferencePropertyEditor(null, null, null, null, null, null),
+                Editors = new ZenEditor.DetailPanel.PropertyEditorRegistry(),
             };
 
             Assert.NotEmpty(asset.Graph.Nodes);

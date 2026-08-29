@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using Xunit;
 using ZenEditor.Material;
@@ -213,7 +213,7 @@ namespace ZenEditor.Tests
             var vm = new MaterialGraphViewModel(graph, validator: null, undo: null, asset: null)
             {
                 // required(注入漏れをコンパイル時に検出する設計)。テストはサービス無しを明示。
-                AssetEditor = new ZenEditor.DetailPanel.AssetReferencePropertyEditor(null, null, null, null, null, null),
+                Editors = new ZenEditor.DetailPanel.PropertyEditorRegistry(),
             };
 
             var data = new MaterialClipboardData();

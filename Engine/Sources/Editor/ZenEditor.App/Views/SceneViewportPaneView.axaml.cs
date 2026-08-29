@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using ZenEditor.App.ViewModels;
 using ZenEditor.Controls;
+using ZenEditor.UI;
 
 namespace ZenEditor.App.Views
 {

@@ -1,5 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.Core.Modules;
+using ZenEditor.DetailPanel.Customization;
+using ZenEditor.MaterialEditor.ViewModels;
 
 namespace ZenEditor.MaterialEditor.Integration
 {
@@ -13,6 +15,9 @@ namespace ZenEditor.MaterialEditor.Integration
         public void RegisterServices(IServiceCollection services)
         {
             services.AddSingleton<IModuleContribution, MaterialEditorContribution>();
+            // Custom ノードの Code(Slang)編集子。DetailPanel の共有 registry には入れず、
+            // クラス Id 限定の customization として宣言する(他エディタへ漏れない)。
+            services.AddSingleton<IDetailCustomizationRegistration, CustomNodeDetailsRegistration>();
         }
     }
 }

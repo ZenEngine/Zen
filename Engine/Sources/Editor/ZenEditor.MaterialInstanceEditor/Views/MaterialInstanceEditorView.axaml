@@ -3,7 +3,6 @@
              xmlns:vm="clr-namespace:ZenEditor.MaterialInstanceEditor.ViewModels"
              xmlns:dpvm="clr-namespace:ZenEditor.DetailPanel.ViewModels;assembly=ZenEditor.DetailPanel"
              xmlns:dpv="clr-namespace:ZenEditor.DetailPanel.Views;assembly=ZenEditor.DetailPanel"
-             xmlns:c="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
              xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
              x:Class="ZenEditor.MaterialInstanceEditor.Views.MaterialInstanceEditorView"
              x:DataType="vm:MaterialInstanceEditorViewModel">
@@ -83,7 +82,7 @@
           </StackPanel>
         </Border>
         <Panel Background="#15181A">
-          <c:ExternalHwndHost x:Name="ViewportHost" />
+          <ui:ExternalHwndHost x:Name="ViewportHost" />
           <TextBlock Text="PREVIEW"
                      FontSize="13" Opacity="0.4"
                      HorizontalAlignment="Center" VerticalAlignment="Center"

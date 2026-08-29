@@ -10,12 +10,11 @@ using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.PrefabEditor.Integration;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
-using ZenEditor.UI;
 
 namespace ZenEditor.PrefabEditor.ViewModels
 {
@@ -26,30 +25,33 @@ namespace ZenEditor.PrefabEditor.ViewModels
     /// 変更通知はレベルと**同一の機構**。Prefab のためだけの編集経路は作らない。
     /// 窓は自分の <see cref="IUndoService"/> を持つ(本体シーンの履歴と混ざらない)。
     /// </summary>
-    public sealed partial class PrefabEditorViewModel : ObservableObject, ZenEditor.Controls.IEditorTabDocument
+    public sealed partial class PrefabEditorViewModel : ObservableObject, ZenEditor.UI.IEditorTabDocument
     {
         private readonly Prefab.PrefabAsset _asset;
         private readonly EntityFactory _entities;
         private readonly IAssetManager? _assets;
-        private readonly AssetReferencePropertyEditor _assetEditor; // 必須(composition root が供給。野良 new 禁止)
+        private readonly IPropertyEditorRegistry _editors; // 必須(composition root が供給。野良 new 禁止)
+        private readonly ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? _customizations;
         private readonly IClipboardService? _clipboard;
-        private readonly ZenEditor.Ipc.RuntimeChannel? _channel; // ビューポート操作(ViewMode)の IPC 宛先
+        private readonly ZenEditor.RuntimePreview.IPreviewCommands? _previewCommands; // ビューポート操作(ViewMode)の送信先
 
         public PrefabEditorViewModel(
             Prefab.PrefabAsset asset,
             EntityFactory entities,
             IUndoService undo,
-            AssetReferencePropertyEditor assetEditor,
+            IPropertyEditorRegistry editors,
             IAssetManager? assets = null,
             IClipboardService? clipboard = null,
-            ZenEditor.Ipc.RuntimeChannel? channel = null)
+            ZenEditor.RuntimePreview.IPreviewCommands? previewCommands = null,
+            ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations = null)
         {
             _asset = asset;
             _entities = entities;
             _assets = assets;
-            _assetEditor = assetEditor;
+            _editors = editors;
+            _customizations = customizations;
             _clipboard = clipboard;
-            _channel = channel;
+            _previewCommands = previewCommands;
             SelectedViewMode = ViewModes[0]; // ランタイムが Open ごとに Lit へリセットするため必ず先頭
             Undo = undo;
 
@@ -85,9 +87,9 @@ namespace ZenEditor.PrefabEditor.ViewModels
 
         partial void OnSelectedViewModeChanged(ZenEditor.RuntimePreview.PreviewViewMode value)
         {
-            if (value != null && _channel != null)
+            if (value != null && _previewCommands != null)
             {
-                _ = ZenEditor.RuntimePreview.PreviewViewModes.SendViewModeAsync(_channel, SessionId, value);
+                _ = _previewCommands.SetViewModeAsync(SessionId, value);
             }
         }
 
@@ -97,11 +99,11 @@ namespace ZenEditor.PrefabEditor.ViewModels
         [ObservableProperty]
         public partial string TabTitle { get; set; } = "Prefab";
 
-        System.Collections.IEnumerable? ZenEditor.Controls.IEditorTabDocument.TabMenuItems => MenuBarItems;
+        System.Collections.IEnumerable? ZenEditor.UI.IEditorTabDocument.TabMenuItems => MenuBarItems;
 
-        Action? ZenEditor.Controls.IEditorTabDocument.CloseTab { set => CloseWindow = value; }
+        Action? ZenEditor.UI.IEditorTabDocument.CloseTab { set => CloseWindow = value; }
 
-        void ZenEditor.Controls.IEditorTabDocument.OnTabClosed() => Detach();
+        void ZenEditor.UI.IEditorTabDocument.OnTabClosed() => Detach();
 
         // ===== メニューバー(中央レジストリ駆動。MeshPreview と同型で View/タブは表示するだけ)=====
 
@@ -202,11 +204,9 @@ namespace ZenEditor.PrefabEditor.ViewModels
                 return null;
             }
 
-            // アセット参照ピッカーは DetailPanel の拡張点(RegisterEditor)から差す。基盤は AssetId を知らない。
-            // ピッカーは ctor 必須引数(composition root の DI singleton)— ここでのフォールバック構築は
+            // 編集子(アセット参照ピッカー込み)は DetailPanel 共有の registry を使う — ここで new しない。
+            // registry は ctor 必須引数(composition root の DI singleton)— フォールバック構築は
             // 「注入漏れで Show in Content Browser 等が静かに欠ける」事故になるので存在させない。
-            var editors = new PropertyEditorRegistry();
-            editors.RegisterEditor(_assetEditor.Create);
 
             var details = new DetailPanelViewModel(
                 Undo,
@@ -215,7 +215,8 @@ namespace ZenEditor.PrefabEditor.ViewModels
                 _clipboard,
                 factory: _entities,   // Add Component の候補列挙 + 生成
                 document: Document,   // 追加/削除はこの窓の document 経由(id 採番/undo/dirty 一括)
-                editors: editors);
+                editors: _editors,
+                customizations: _customizations);
             if (node.Component is { } component)
             {
                 entity.ActiveComponent = component; // コンポーネント行選択はそのグループを主役に

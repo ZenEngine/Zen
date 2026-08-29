@@ -7,6 +7,7 @@
 namespace zen
 {
 	class ImGuiRenderer;
+	class UiFontAtlasUploader;
 
 	/**
 	* UiDrawList(ZnUiCore)を bindless vertex pulling で描く(ImGuiRenderer と同形の経路)。
@@ -31,12 +32,16 @@ namespace zen
 			rhi::CommandContext& commandContext, const ui::UiDrawList& drawList,
 			uint32_t framebufferWidth, uint32_t framebufferHeight, float contentScale);
 
+		/** FreeType アトラス(id 0x40000000〜)の解決元(非所有。null なら ImGui atlas / ゲームテクスチャのみ)。 */
+		void SetFontAtlas(const UiFontAtlasUploader* atlas) noexcept { _fontAtlas = atlas; }
+
 	private:
 		void CreatePipeline();
-		[[nodiscard]] static uint32_t ResolveTexture(uint32_t texture);
+		[[nodiscard]] uint32_t ResolveTexture(uint32_t texture) const;
 
 		rhi::Device& _device;
 		ImGuiRenderer& _imgui;	// フォントatlas更新(テクスチャ要求処理)の共有先
+		const UiFontAtlasUploader* _fontAtlas{ nullptr };
 		rhi::PipelineHandle _pipeline{};
 	};
 }

@@ -2,7 +2,8 @@ using System;
 using System.Threading.Tasks;
 using Xunit;
 using ZenEditor.Core.Assets;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
+using ZenEditor.AssetTools;
 
 namespace ZenEditor.Tests
 {

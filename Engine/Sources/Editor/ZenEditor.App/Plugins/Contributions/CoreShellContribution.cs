@@ -8,7 +8,7 @@ using ZenEditor.App.ViewModels;
 using ZenEditor.App.Views;
 using ZenEditor.Core.Services;
 using ZenEditor.Core.Modules;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 using ZenEditor.Reflection.Config;
 using ZenEditor.Settings;
 
@@ -23,7 +23,9 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly IUndoService _undo;
         private readonly MainWindowViewModel _mainWindow;
         private readonly IConfigService _config;
+        private readonly ZenEditor.DetailPanel.IPropertyEditorRegistry _propertyEditors; // 設定画面の DetailPanel にも共有編集子(アセットピッカー)を渡す
         private readonly IClipboardService _clipboard;
+        private readonly ZenEditor.Core.ZenProject _project; // About(バージョン情報)に開いているプロジェクトを出す
 
         public CoreShellContribution(
             ICommandRegistry commands,
@@ -32,8 +34,12 @@ namespace ZenEditor.App.Plugins.Contributions
             IUndoService undo,
             MainWindowViewModel mainWindow,
             IConfigService config,
-            IClipboardService clipboard)
+            IClipboardService clipboard,
+            ZenEditor.DetailPanel.IPropertyEditorRegistry propertyEditors,
+            ZenEditor.Core.ZenProject project)
         {
+            _project = project;
+            _propertyEditors = propertyEditors;
             _commands = commands;
             _keymap = keymap;
             _menus = menus;
@@ -72,6 +78,14 @@ namespace ZenEditor.App.Plugins.Contributions
                 Category = "File",
                 Execute = _ => _mainWindow.SaveCommand.Execute(null),
             });
+            // Save All: レベル + dirty な全アセット(Ctrl+Shift+S)。
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "File.SaveAll",
+                Title = "Save All",
+                Category = "File",
+                Execute = _ => _mainWindow.SaveAllCommand.Execute(null),
+            });
             _commands.Register(new CommandDescriptor
             {
                 Id = "Window.ResetLayout",
@@ -98,7 +112,7 @@ namespace ZenEditor.App.Plugins.Contributions
                     var pages = SettingsCatalog.Discover(typeof(CoreShellContribution).Assembly);
                     if (pages.Count > 0)
                     {
-                        SettingsView.Open(pages, _config, _undo, _clipboard);
+                        SettingsView.Open(pages, _config, _undo, _clipboard, _propertyEditors);
                     }
                 },
             });
@@ -114,13 +128,14 @@ namespace ZenEditor.App.Plugins.Contributions
                 Id = "Help.About",
                 Title = "About Zen Editor",
                 Category = "Help",
-                Execute = _ => Debug.WriteLine("[Zen Editor] Avalonia editor — central command/keymap + plugins"),
+                Execute = _ => AboutView.Open(_project, _clipboard),
             });
 
             _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.Ctrl, "Q"), CommandId = "File.Exit" });
             // Ctrl+S のグローバル既定 = 現在レベルの保存(アウトライナー/詳細パネル/コンテンツブラウザの空き)。
             // コンテンツブラウザでアセット選択中のときは ContentBrowser.Save(高 Priority)が上書きする。
             _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.Ctrl, "S"), CommandId = "File.SaveLevel" });
+            _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.Ctrl | ModKeys.Shift, "S"), CommandId = "File.SaveAll" });
             // Undo/Redo。テキスト編集中は TextBox 自身の undo が先に処理する(Handled)ので、
             // それ以外の文脈でエディタ操作の Undo として効く。Ctrl+Y を後に足してメニュー表示の代表 chord にする。
             _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.Ctrl, "Z"), CommandId = "Undo.Undo" });
@@ -134,8 +149,12 @@ namespace ZenEditor.App.Plugins.Contributions
                 .AddSubMenu("Window", "MainMenu/Window", "Window")
                 .AddSubMenu("Help", "MainMenu/Help", "Help", order: 900);
 
-            _menus.Menu("MainMenu/File").Label("File").Section("Exit")
-                .Add("File.Exit");
+            _menus.Menu("MainMenu/File").Label("File")
+                .Section("Save")
+                    .Add("File.SaveLevel")
+                    .Add("File.SaveAll")
+                .Section("Exit")
+                    .Add("File.Exit");
 
             _menus.Menu("MainMenu/Edit").Label("Edit").Section("History")
                 .Add("Undo.Undo")

@@ -37,6 +37,15 @@ namespace zen
 			rhi::PipelineAccess aliasingBefore{ rhi::PipelineAccess::Undefined };
 			uint32_t allocationId{ 0xFFFFFFFFu };
 
+			/**
+			* このヒープのメモリを**今グラフ内で**解放した最後のバッチ index([0]=Graphics, [1]=Compute。
+			* 0xFFFF = なし)。取得側バッチと**別キュー**の解放バッチがあれば、コンパイルが wait edge を
+			* 張ること(エイリアスは同一キュー内ならサブミット順で安全だが、キューを跨ぐと GPU が並走して
+			* 前リソースの使用中メモリへ書き込みうる)。グラフを跨ぐ分は Execute 末尾のフレームジョイン+
+			* 先頭コンピュートのタイムライン待ちが吸収する。
+			*/
+			uint16_t releaseBatch[2]{ 0xFFFF, 0xFFFF };
+
 			// 配置情報(デバッグ・可視化用)。
 			uint16_t heapIndex{ 0 };
 			uint64_t offsetInBytes{ 0 };
@@ -55,8 +64,15 @@ namespace zen
 		/**
 		* メモリ範囲を解放する(以降のAcquireがこの範囲にエイリアスできるようになる)。
 		* accessUnionにはこのリソースが受けた全アクセスの和集合を渡すこと。
+		* releaseQueue/releaseBatchIndex = 最終使用バッチ(コンパイル中の解放のみ。0xFFFF = 追跡外 =
+		* Execute 後のクリーンアップ等。別キューの後続 Acquire が wait edge を張るための情報)。
 		*/
-		void ReleaseTexture(uint32_t allocationId, rhi::PipelineAccess accessUnion);
+		void ReleaseTexture(uint32_t allocationId, rhi::PipelineAccess accessUnion,
+			rhi::CommandQueueType releaseQueue = rhi::CommandQueueType::Graphics,
+			uint16_t releaseBatchIndex = 0xFFFF);
+
+		/** グラフのコンパイル冒頭で呼ぶ(releaseBatch はグラフローカルな index のためグラフ毎にリセット)。 */
+		void ResetReleaseBatches();
 
 		[[nodiscard]] AcquiredBuffer AcquireBuffer(const rhi::BufferDesc& desc, const char8_t* name);
 		void ReleaseBuffer(rhi::BufferHandle handle, rhi::PipelineAccess lastAccess);
@@ -91,6 +107,8 @@ namespace zen
 			rhi::PipelineAccess frameAccessUnion{ rhi::PipelineAccess::Undefined };
 			/** 前フレーム以前のアクセスの和集合(フレームを跨ぐエイリアスの同期用)。 */
 			rhi::PipelineAccess lastFrameAccessUnion{ rhi::PipelineAccess::Undefined };
+			/** 今グラフ内でこのヒープを解放した最後のバッチ([0]=Graphics, [1]=Compute。0xFFFF = なし)。 */
+			uint16_t releaseBatch[2]{ 0xFFFF, 0xFFFF };
 		};
 
 		struct TextureAllocation final

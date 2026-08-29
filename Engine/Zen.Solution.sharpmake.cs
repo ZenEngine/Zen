@@ -37,6 +37,7 @@ namespace Zen
                 if (target.Optimization == Optimization.Debug)
                 {
                     conf.AddProject<Fbx2AssetProject>(target);
+                    conf.AddProject<Gltf2AssetProject>(target);
                     conf.AddProject<TextureCookerProject>(target);
                     conf.AddProject<MeshCookHostProject>(target);
                     conf.AddProject<PrefabCookHostProject>(target);

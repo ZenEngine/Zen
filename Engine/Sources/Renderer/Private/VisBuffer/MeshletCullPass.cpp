@@ -9,6 +9,7 @@
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRhi/Rhi.h>
 #include <Passes/MeshletCull.CsMeshletCull.g.h>
+#include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Logging/Log.h>
 #include <algorithm>
 #include <cstring>
@@ -262,10 +263,14 @@ namespace zen
 			RGBufferWriteAccess visibleInstances{};
 			RGTextureSRV hzb{};
 			RGBufferReadAccess cascadeFit{};
+			RGBufferReadAccess sceneInstances{};  // 順序フック(シェーダは bindless 直読み。async 時の upload→読み edge)
+			RGBufferReadAccess scenePrev{};
 		};
 		graph.AddComputePass<InstanceCullPassData>(u8"MeshletInstanceCull",
 			[&](ComputePassBuilder& builder, InstanceCullPassData& data)
 			{
+				data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
+				data.scenePrev = builder.Read(scene.PrevTransformsHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.visibleInstances = builder.Write(outputs.visibleInstances, rhi::PipelineAccess::UavCompute);
 				if (occlusion) { data.hzb = builder.Read(graph.CreateSRV(view.hzb)); }
 				if (cascadeFit) { data.cascadeFit = builder.Read(view.cascadeFit, rhi::PipelineAccess::SrvCompute); }
@@ -372,10 +377,16 @@ namespace zen
 			RGBufferWriteAccess occlusionProbe{};
 			RGTextureSRV hzb{};
 			RGBufferReadAccess cascadeFit{};
+			RGBufferReadAccess sceneInstances{}; // 順序フック(bindless 直読み。async 時の upload→読み edge)
+			RGBufferReadAccess scenePrev{};
+			RGBufferReadAccess sceneSlots{};
 		};
 		graph.AddComputePass<MeshletCullPassData>(u8"MeshletCull",
 			[&](ComputePassBuilder& builder, MeshletCullPassData& data)
 			{
+				data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
+				data.scenePrev = builder.Read(scene.PrevTransformsHandle(graph), rhi::PipelineAccess::SrvCompute);
+				data.sceneSlots = builder.Read(scene.SlotsHandle(graph), rhi::PipelineAccess::SrvCompute);
 				if (cascadeFit) { data.cascadeFit = builder.Read(view.cascadeFit, rhi::PipelineAccess::SrvCompute); }
 				data.visibleInstances = builder.Read(outputs.visibleInstances, rhi::PipelineAccess::SrvCompute);
 				data.counters = builder.Read(outputs.counters, rhi::PipelineAccess::SrvCompute);
@@ -516,6 +527,337 @@ namespace zen
 		return outputs;
 	}
 
+	void MeshletCullPass::AddMultiViewPasses(
+		RenderGraph& graph, const MeshletScene& scene,
+		const Span<const MeshletCullViewParams> views, MeshletCullOutputs* outResults)
+	{
+		// マルチコンテキスト一括カリング(ヘッダのコメント参照)。**AddPasses の制約サブセット版**:
+		// 二相/デバッグ/ハイブリッドの分岐を持たない(シャドウビュー前提)ことで、ステージ融合を単純に保つ。
+		// カーネル・定数・スロット決定性・compaction は AddPasses と完全同一(シェーダ無改修)。
+		const uint32_t viewCount{ static_cast<uint32_t>((std::min<size_t>)(views.size(), kMaxMultiViews)) };
+		for (uint32_t v{ 0 }; v < viewCount; ++v)
+		{
+			outResults[v] = MeshletCullOutputs{};
+		}
+		if (viewCount == 0 || scene.InstanceCount() == 0 || scene.VisibleMeshletCapacity() == 0)
+		{
+			return;
+		}
+		const_cast<MeshletScene&>(scene).FlushUploads(graph); // AddPasses と同じ呼び忘れ防止
+		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
+		const uint32_t numBlocks{ (capacity + 63) / 64 };
+
+		// ビュー毎のバッファ(AddPasses と同一契約 = ラスタ側は無改修で outputs[v] を消費できる)。
+		RGBufferHandle candidateList[kMaxMultiViews]{};
+		RGBufferHandle cullDispatchArgs[kMaxMultiViews]{};
+		RGBufferHandle blockSums[kMaxMultiViews]{};
+		RGBufferHandle compactedList[kMaxMultiViews]{};
+		for (uint32_t v{ 0 }; v < viewCount; ++v)
+		{
+			MeshletCullOutputs& outputs{ outResults[v] };
+			outputs.capacity = capacity;
+			outputs.counters = graph.CreateBuffer(u8"MeshletCountersMv",
+				MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
+			outputs.visibleInstances = graph.CreateBuffer(u8"MeshletVisibleInstancesMv",
+				MakeRawBufferDesc(static_cast<uint64_t>(scene.InstanceCount()) * 16, kUavSrv | rhi::BufferUsage::CopySrc));
+			candidateList[v] = graph.CreateBuffer(u8"MeshletCandidateListMv",
+				MakeRawBufferDesc(static_cast<uint64_t>(capacity) * 8, kUavSrv | rhi::BufferUsage::CopySrc));
+			outputs.meshDispatchArgs = graph.CreateBuffer(u8"MeshletDispatchArgsMv",
+				MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
+			cullDispatchArgs[v] = graph.CreateBuffer(u8"MeshletCullDispatchArgsMv",
+				MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect));
+			blockSums[v] = graph.CreateBuffer(u8"MeshletCompactBlockSumsMv",
+				MakeRawBufferDesc(static_cast<uint64_t>(numBlocks) * 4, kUavSrv));
+			compactedList[v] = graph.CreateBuffer(u8"MeshletVisibleListMv",
+				MakeRawBufferDesc(static_cast<uint64_t>(capacity) * 8, kUavSrv | rhi::BufferUsage::CopySrc));
+			outputs.visibleList = compactedList[v]; // 密リスト(消費側は形式不変で透過)
+		}
+
+		// ビュー毎の共通定数(SRV/UAV index は execute 時に確定)。execute ラムダのキャプチャ 2KB 制限が
+		// あるため、graph のフレームメモリへ置いて Span で運ぶ(bucketCopy と同じ定石)。
+		const Span<MeshletCullConstants> bases{ graph.AllocateFrameArray<MeshletCullConstants>(viewCount) };
+		for (uint32_t v{ 0 }; v < viewCount; ++v)
+		{
+			const MeshletCullViewParams& view{ views[v] };
+			// 二相/デバッグ/ハイブリッドは非対応(AddPasses を使うこと)。
+			ZEN_ASSERT(!view.twoPhaseDeferred && !view.occlusionDebug && view.swPixelThreshold <= 0.0f);
+			MeshletCullConstants base{};
+			std::memcpy(base.frustumPlanes, view.frustumPlanes, sizeof(base.frustumPlanes));
+			base.cameraPos = view.cameraPos;
+			base.instanceCount = scene.InstanceCount();
+			base.instancesSrv = scene.InstancesSrv();
+			base.prevInstancesSrv = scene.PrevTransformsSrv();
+			base.visibleMeshletCapacity = capacity;
+			base.lodScale = view.lodScale;
+			base.lodPixelThreshold = view.lodPixelThreshold;
+			base.excludeFlagsMask = view.excludeFlagsMask;
+			base.slotsSrv = scene.SlotsSrv();
+			base.maskedBucketMask = scene.MaskedBucketMask();
+			base.orthoLod = view.orthoLod ? 1u : 0u;
+			base.viewForward = view.viewForward;
+			base.coneCullEnabled = view.coneCullEnabled ? 1u : 0u;
+			base.occlusionOrtho = view.occlusionOrtho ? 1u : 0u;
+			base.cascadeFitSrv = 0xFFFFFFFFu;
+			base.cascadeFitOffsetBytes = view.cascadeFitOffsetBytes;
+			std::memcpy(&base.prevViewProj, &view.prevViewProj, sizeof(base.prevViewProj));
+			base.hzbWidth = view.hzbWidth;
+			base.hzbHeight = view.hzbHeight;
+			base.hzbMipCount = view.hzbMipCount;
+			base.occlusionMinHzbTexels = view.occlusionMinHzbTexels;
+			base.clusterLodEnabled = view.clusterLodEnabled ? 1u : 0u;
+			base.occlusionEnabled = (view.occlusionEnabled && view.hzb.IsValid()) ? 1u : 0u;
+			bases[v] = base;
+		}
+		const Span<const MeshletCullConstants> baseSpan{ bases.data(), bases.size() };
+
+		// ---- ステージ 1: InstanceCull ×N(1 パス = バリア/パイプライン切替は 1 回)。 ----
+		struct MultiInstanceCullData
+		{
+			RGBufferWriteAccess visibleInstances[kMaxMultiViews]{};
+			RGTextureSRV hzb[kMaxMultiViews]{};
+			RGBufferReadAccess cascadeFit[kMaxMultiViews]{};
+			RGBufferReadAccess sceneInstances{}; // 順序フック(bindless 直読み。async 時の upload→読み edge)
+			RGBufferReadAccess scenePrev{};
+		};
+		graph.AddComputePass<MultiInstanceCullData>(u8"MeshletInstanceCullMulti",
+			[&](ComputePassBuilder& builder, MultiInstanceCullData& data)
+			{
+				data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
+				data.scenePrev = builder.Read(scene.PrevTransformsHandle(graph), rhi::PipelineAccess::SrvCompute);
+				for (uint32_t v{ 0 }; v < viewCount; ++v)
+				{
+					data.visibleInstances[v] = builder.Write(outResults[v].visibleInstances, rhi::PipelineAccess::UavCompute);
+					if (bases[v].occlusionEnabled != 0) { data.hzb[v] = builder.Read(graph.CreateSRV(views[v].hzb)); }
+					if (views[v].cascadeFit.IsValid())
+					{
+						data.cascadeFit[v] = builder.Read(views[v].cascadeFit, rhi::PipelineAccess::SrvCompute);
+					}
+				}
+			},
+			[device = &_device, pipeline = _instanceCullPipeline, baseSpan, viewCount](
+				const RenderGraphRegistry& registry, const MultiInstanceCullData& data, rhi::CommandContext& ctx)
+			{
+				ctx.SetPipeline(pipeline);
+				for (uint32_t v{ 0 }; v < viewCount; ++v)
+				{
+					MeshletCullConstants constants{ baseSpan[v] };
+					constants.visibleInstancesUav = registry.GetUavIndex(data.visibleInstances[v]);
+					constants.hzbSrv = data.hzb[v].IsValid() ? registry.GetSrvIndex(data.hzb[v]) : 0xFFFFFFFFu;
+					if (data.cascadeFit[v].IsValid()) { constants.cascadeFitSrv = registry.GetSrvIndex(data.cascadeFit[v]); }
+					UploadPassConstants(*device, ctx, constants);
+					DispatchTiled2D(ctx, (constants.instanceCount + 63) / 64);
+				}
+			});
+
+		// ---- ステージ 2: Scan ×N(直列プレフィックス。決定的スロット確定)。 ----
+		struct MultiScanData
+		{
+			RGBufferWriteAccess visibleInstances[kMaxMultiViews]{};
+			RGBufferWriteAccess counters[kMaxMultiViews]{};
+			RGBufferWriteAccess meshDispatchArgs[kMaxMultiViews]{};
+			RGBufferWriteAccess cullDispatchArgs[kMaxMultiViews]{};
+		};
+		graph.AddComputePass<MultiScanData>(u8"MeshletCullScanMulti",
+			[&](ComputePassBuilder& builder, MultiScanData& data)
+			{
+				for (uint32_t v{ 0 }; v < viewCount; ++v)
+				{
+					data.visibleInstances[v] = builder.ReadWrite(outResults[v].visibleInstances, rhi::PipelineAccess::UavCompute);
+					data.counters[v] = builder.Write(outResults[v].counters, rhi::PipelineAccess::UavCompute);
+					data.meshDispatchArgs[v] = builder.Write(outResults[v].meshDispatchArgs, rhi::PipelineAccess::UavCompute);
+					data.cullDispatchArgs[v] = builder.Write(cullDispatchArgs[v], rhi::PipelineAccess::UavCompute);
+				}
+			},
+			[device = &_device, pipeline = _scanPipeline, baseSpan, viewCount](
+				const RenderGraphRegistry& registry, const MultiScanData& data, rhi::CommandContext& ctx)
+			{
+				ctx.SetPipeline(pipeline);
+				for (uint32_t v{ 0 }; v < viewCount; ++v)
+				{
+					MeshletCullConstants constants{ baseSpan[v] };
+					constants.visibleInstancesUav = registry.GetUavIndex(data.visibleInstances[v]);
+					constants.countersUav = registry.GetUavIndex(data.counters[v]);
+					constants.meshDispatchArgsUav = registry.GetUavIndex(data.meshDispatchArgs[v]);
+					constants.cullDispatchArgsUav = registry.GetUavIndex(data.cullDispatchArgs[v]);
+					UploadPassConstants(*device, ctx, constants);
+					ctx.Dispatch(1, 1, 1);
+				}
+			});
+
+		// ---- ステージ 3: 可視リスト(疎+密)クリア ×N。 ----
+		struct MultiClearData
+		{
+			RGBufferWriteAccess candidates[kMaxMultiViews]{};
+			RGBufferWriteAccess compacted[kMaxMultiViews]{};
+		};
+		graph.AddComputePass<MultiClearData>(u8"MeshletVisibleListClearMulti",
+			[&](ComputePassBuilder& builder, MultiClearData& data)
+			{
+				for (uint32_t v{ 0 }; v < viewCount; ++v)
+				{
+					data.candidates[v] = builder.Write(candidateList[v], rhi::PipelineAccess::UavCompute);
+					data.compacted[v] = builder.Write(compactedList[v], rhi::PipelineAccess::UavCompute);
+				}
+			},
+			[device = &_device, pipeline = _visibleListClearPipeline, baseSpan, viewCount](
+				const RenderGraphRegistry& registry, const MultiClearData& data, rhi::CommandContext& ctx)
+			{
+				ctx.SetPipeline(pipeline);
+				for (uint32_t v{ 0 }; v < viewCount; ++v)
+				{
+					MeshletCullConstants constants{ baseSpan[v] };
+					constants.deferredEnabled = 0u;
+					constants.occlusionDebug = 0u;
+					constants.visibleListUav = registry.GetUavIndex(data.candidates[v]);
+					UploadPassConstants(*device, ctx, constants);
+					DispatchTiled2D(ctx, (constants.visibleMeshletCapacity + 63) / 64);
+					constants.visibleListUav = registry.GetUavIndex(data.compacted[v]);
+					UploadPassConstants(*device, ctx, constants);
+					DispatchTiled2D(ctx, (constants.visibleMeshletCapacity + 63) / 64);
+				}
+			});
+
+		// ---- ステージ 4: MeshletCull ×N(1 スレッド = 1 スロット・DispatchIndirect)。 ----
+		struct MultiMeshletCullData
+		{
+			RGBufferReadAccess visibleInstances[kMaxMultiViews]{};
+			RGBufferReadAccess counters[kMaxMultiViews]{};
+			RGBufferReadAccess cullDispatchArgs[kMaxMultiViews]{};
+			RGBufferWriteAccess visibleList[kMaxMultiViews]{};
+			RGTextureSRV hzb[kMaxMultiViews]{};
+			RGBufferReadAccess cascadeFit[kMaxMultiViews]{};
+			RGBufferReadAccess sceneInstances{}; // 順序フック(bindless 直読み。async 時の upload→読み edge)
+			RGBufferReadAccess scenePrev{};
+			RGBufferReadAccess sceneSlots{};
+		};
+		graph.AddComputePass<MultiMeshletCullData>(u8"MeshletCullMulti",
+			[&](ComputePassBuilder& builder, MultiMeshletCullData& data)
+			{
+				data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
+				data.scenePrev = builder.Read(scene.PrevTransformsHandle(graph), rhi::PipelineAccess::SrvCompute);
+				data.sceneSlots = builder.Read(scene.SlotsHandle(graph), rhi::PipelineAccess::SrvCompute);
+				for (uint32_t v{ 0 }; v < viewCount; ++v)
+				{
+					data.visibleInstances[v] = builder.Read(outResults[v].visibleInstances, rhi::PipelineAccess::SrvCompute);
+					data.counters[v] = builder.Read(outResults[v].counters, rhi::PipelineAccess::SrvCompute);
+					data.cullDispatchArgs[v] = builder.Read(cullDispatchArgs[v], rhi::PipelineAccess::IndirectArgs);
+					data.visibleList[v] = builder.ReadWrite(candidateList[v], rhi::PipelineAccess::UavCompute);
+					if (bases[v].occlusionEnabled != 0) { data.hzb[v] = builder.Read(graph.CreateSRV(views[v].hzb)); }
+					if (views[v].cascadeFit.IsValid())
+					{
+						data.cascadeFit[v] = builder.Read(views[v].cascadeFit, rhi::PipelineAccess::SrvCompute);
+					}
+				}
+			},
+			[device = &_device, pipeline = _meshletCullPipeline, baseSpan, viewCount](
+				const RenderGraphRegistry& registry, const MultiMeshletCullData& data, rhi::CommandContext& ctx)
+			{
+				ctx.SetPipeline(pipeline);
+				for (uint32_t v{ 0 }; v < viewCount; ++v)
+				{
+					MeshletCullConstants constants{ baseSpan[v] };
+					constants.visibleInstancesSrv = registry.GetSrvIndex(data.visibleInstances[v]);
+					constants.countersSrv = registry.GetSrvIndex(data.counters[v]);
+					constants.visibleListUav = registry.GetUavIndex(data.visibleList[v]);
+					constants.hzbSrv = data.hzb[v].IsValid() ? registry.GetSrvIndex(data.hzb[v]) : 0xFFFFFFFFu;
+					if (data.cascadeFit[v].IsValid()) { constants.cascadeFitSrv = registry.GetSrvIndex(data.cascadeFit[v]); }
+					UploadPassConstants(*device, ctx, constants);
+					ctx.DispatchIndirect(registry.GetBuffer(data.cullDispatchArgs[v]), 0);
+				}
+			});
+
+		// ---- ステージ 5〜7: compaction(count → scan → scatter)×N。 ----
+		struct MultiCompactCountData
+		{
+			RGBufferWriteAccess candidates[kMaxMultiViews]{};
+			RGBufferWriteAccess blockSums[kMaxMultiViews]{};
+		};
+		graph.AddComputePass<MultiCompactCountData>(u8"MeshletCompactCountMulti",
+			[&](ComputePassBuilder& builder, MultiCompactCountData& data)
+			{
+				for (uint32_t v{ 0 }; v < viewCount; ++v)
+				{
+					data.candidates[v] = builder.ReadWrite(candidateList[v], rhi::PipelineAccess::UavCompute);
+					data.blockSums[v] = builder.Write(blockSums[v], rhi::PipelineAccess::UavCompute);
+				}
+			},
+			[device = &_device, pipeline = _compactCountPipeline, baseSpan, viewCount, numBlocks](
+				const RenderGraphRegistry& registry, const MultiCompactCountData& data, rhi::CommandContext& ctx)
+			{
+				ctx.SetPipeline(pipeline);
+				for (uint32_t v{ 0 }; v < viewCount; ++v)
+				{
+					MeshletCullConstants constants{ baseSpan[v] };
+					constants.visibleListUav = registry.GetUavIndex(data.candidates[v]);
+					constants.blockSumsUav = registry.GetUavIndex(data.blockSums[v]);
+					UploadPassConstants(*device, ctx, constants);
+					DispatchTiled2D(ctx, numBlocks);
+				}
+			});
+
+		struct MultiCompactScanData
+		{
+			RGBufferWriteAccess blockSums[kMaxMultiViews]{};
+			RGBufferWriteAccess meshDispatchArgs[kMaxMultiViews]{};
+			RGBufferWriteAccess counters[kMaxMultiViews]{};
+		};
+		graph.AddComputePass<MultiCompactScanData>(u8"MeshletCompactScanMulti",
+			[&](ComputePassBuilder& builder, MultiCompactScanData& data)
+			{
+				for (uint32_t v{ 0 }; v < viewCount; ++v)
+				{
+					data.blockSums[v] = builder.ReadWrite(blockSums[v], rhi::PipelineAccess::UavCompute);
+					data.meshDispatchArgs[v] = builder.ReadWrite(outResults[v].meshDispatchArgs, rhi::PipelineAccess::UavCompute);
+					data.counters[v] = builder.ReadWrite(outResults[v].counters, rhi::PipelineAccess::UavCompute);
+				}
+			},
+			[device = &_device, pipeline = _compactScanPipeline, baseSpan, viewCount](
+				const RenderGraphRegistry& registry, const MultiCompactScanData& data, rhi::CommandContext& ctx)
+			{
+				ctx.SetPipeline(pipeline);
+				for (uint32_t v{ 0 }; v < viewCount; ++v)
+				{
+					MeshletCullConstants constants{ baseSpan[v] };
+					constants.blockSumsUav = registry.GetUavIndex(data.blockSums[v]);
+					constants.meshDispatchArgsUav = registry.GetUavIndex(data.meshDispatchArgs[v]);
+					constants.countersUav = registry.GetUavIndex(data.counters[v]);
+					UploadPassConstants(*device, ctx, constants);
+					ctx.Dispatch(1, 1, 1);
+				}
+			});
+
+		struct MultiCompactScatterData
+		{
+			RGBufferWriteAccess candidates[kMaxMultiViews]{};
+			RGBufferWriteAccess blockSums[kMaxMultiViews]{};
+			RGBufferWriteAccess compacted[kMaxMultiViews]{};
+		};
+		graph.AddComputePass<MultiCompactScatterData>(u8"MeshletCompactScatterMulti",
+			[&](ComputePassBuilder& builder, MultiCompactScatterData& data)
+			{
+				for (uint32_t v{ 0 }; v < viewCount; ++v)
+				{
+					data.candidates[v] = builder.ReadWrite(candidateList[v], rhi::PipelineAccess::UavCompute);
+					data.blockSums[v] = builder.ReadWrite(blockSums[v], rhi::PipelineAccess::UavCompute);
+					data.compacted[v] = builder.ReadWrite(compactedList[v], rhi::PipelineAccess::UavCompute);
+				}
+			},
+			[device = &_device, pipeline = _compactScatterPipeline, baseSpan, viewCount, numBlocks](
+				const RenderGraphRegistry& registry, const MultiCompactScatterData& data, rhi::CommandContext& ctx)
+			{
+				ctx.SetPipeline(pipeline);
+				for (uint32_t v{ 0 }; v < viewCount; ++v)
+				{
+					MeshletCullConstants constants{ baseSpan[v] };
+					constants.visibleListUav = registry.GetUavIndex(data.candidates[v]);
+					constants.blockSumsUav = registry.GetUavIndex(data.blockSums[v]);
+					constants.compactedListUav = registry.GetUavIndex(data.compacted[v]);
+					UploadPassConstants(*device, ctx, constants);
+					DispatchTiled2D(ctx, numBlocks);
+				}
+			});
+	}
+
 	MeshletDeferredCullOutputs MeshletCullPass::AddDeferredCullPass(
 		RenderGraph& graph, const MeshletScene& scene, const MeshletCullOutputs& phase1,
 		const MeshletCullViewParams& hzb1View)
@@ -555,10 +897,12 @@ namespace zen
 			RGBufferReadAccess deferred{};
 			RGBufferWriteAccess visible2{};
 			RGTextureSRV hzb{};
+			RGBufferReadAccess sceneInstances{}; // 順序フック(bindless 直読み)
 		};
 		graph.AddComputePass<DeferredCullData>(u8"MeshletDeferredCull",
 			[&](ComputePassBuilder& builder, DeferredCullData& data)
 			{
+				data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.deferred = builder.Read(phase1.deferredList, rhi::PipelineAccess::SrvCompute);
 				data.visible2 = builder.Write(visibleList2, rhi::PipelineAccess::UavCompute);
 				data.hzb = builder.Read(graph.CreateSRV(hzb1View.hzb));

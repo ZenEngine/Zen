@@ -33,7 +33,8 @@ namespace ZenEditor.Tests
         [Fact]
         public void Hex_FormatAndParse()
         {
-            Assert.Equal("#FF8000", ColorMath.ToHex(255, 128, 0, 255));
+            // RRGGBBAA: '#' 無し・アルファ省略なし(UE の Hex 欄と同じ)。
+            Assert.Equal("FF8000FF", ColorMath.ToHex(255, 128, 0, 255));
             Assert.True(ColorMath.TryParseHex("#FF8000", out byte r, out byte g, out byte b, out byte a));
             Assert.Equal(255, r);
             Assert.Equal(128, g);

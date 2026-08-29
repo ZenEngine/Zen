@@ -46,10 +46,13 @@
             <Color x:Key="NodeOutput.ForegroundColor">#FFE6E6E6</Color>
             <Color x:Key="NodeOutput.BorderColor">#FFC8C8C8</Color>
             <Color x:Key="Connection.StrokeColor">#FFB0B7BE</Color>
+            <Color x:Key="CircuitConnection.StrokeColor">#FFB0B7BE</Color>
 
             <!-- 参照エッジ(参照する側 → される側)。読み取り専用なので切断/分割コマンドは付けない。 -->
             <DataTemplate x:Key="ConnectionTemplate" DataType="vm:ReferenceConnectionViewModel">
-                <nodify:Connection Source="{Binding Output.Anchor}" Target="{Binding Input.Anchor}" />
+                <!-- マテリアルエディタと同じ回路型(細い折れ線)の接続線。 -->
+                <nodify:CircuitConnection Source="{Binding Output.Anchor}" Target="{Binding Input.Anchor}"
+                                          StrokeThickness="1.5" />
             </DataTemplate>
             <DataTemplate x:Key="PinTemplate" DataType="vm:ReferencePinViewModel">
                 <nodify:NodeInput IsConnected="{Binding IsConnected}" Anchor="{Binding Anchor, Mode=TwoWay}" />
@@ -115,9 +118,10 @@
                                  OutputConnectorTemplate="{StaticResource OutPinTemplate}"
                                  ToolTip.Tip="{Binding VirtualPath}">
                         <nodify:Node.Header>
-                            <StackPanel Margin="2">
-                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
-                                <TextBlock Text="{Binding TypeName}" FontSize="10" Foreground="#B0BEC5" />
+                            <!-- 幅は列ピッチ(320)に収まる上限を持たせる(長い名前は … で切る=横にも重ならない)。 -->
+                            <StackPanel Margin="2" MaxWidth="240">
+                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding TypeName}" FontSize="10" Foreground="#B0BEC5" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
                         </nodify:Node.Header>
                         <!-- サムネイル(ヘッダ Thumbnail のあるアセットのみ。無い型は出さない=高さを取らない)。 -->

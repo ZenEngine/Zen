@@ -4,8 +4,9 @@ using System.ComponentModel;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Core.Services;
+using ZenEditor.DetailPanel;
 using ZenEditor.DetailPanel.ViewModels;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 using ZenEditor.Reflection.Config;
 using ZenEditor.Settings;
 
@@ -36,14 +37,14 @@ namespace ZenEditor.App.ViewModels
     /// 各ページの <see cref="ConfigEditSession"/> を write-through 編集する。observable なら編集が即
     /// INPC を発火するので、変更を **コアレスして1回**だけ保存する(通知地獄を避ける)。閉じる時に全ページ最終フラッシュ。
     /// </summary>
-    public partial class SettingsWindowViewModel : ObservableObject, ZenEditor.Controls.IEditorTabDocument
+    public partial class SettingsWindowViewModel : ObservableObject, ZenEditor.UI.IEditorTabDocument
     {
         private readonly List<ConfigEditSession> _sessions = new();
         private readonly List<Action> _detach = new();
 
         // ===== タブ契約(IEditorTabDocument)。クローズで最終フラッシュ =====
         public string TabTitle => "Editor Settings";
-        void ZenEditor.Controls.IEditorTabDocument.OnTabClosed() => Close();
+        void ZenEditor.UI.IEditorTabDocument.OnTabClosed() => Close();
 
         public IReadOnlyList<SettingsPageViewModel> Pages { get; }
 
@@ -54,7 +55,7 @@ namespace ZenEditor.App.ViewModels
         [ObservableProperty] public partial string Subtitle { get; set; } = string.Empty;
 
         public SettingsWindowViewModel(IReadOnlyList<Type> pageTypes, IConfigService config,
-            IUndoService? undo, IClipboardService? clipboard)
+            IUndoService? undo, IClipboardService? clipboard, IPropertyEditorRegistry editors)
         {
             var pages = new List<SettingsPageViewModel>();
             foreach (Type type in pageTypes)
@@ -64,7 +65,10 @@ namespace ZenEditor.App.ViewModels
 
                 // 空の選択サービスを渡してデモ表示パスを避け、設定インスタンスを直接編集する。
                 // VM は session 固有の registry と隔離した選択を持つ別インスタンス(共有 singleton ではない)。
-                var vm = new DetailPanelViewModel(undo, session.Schema.Registry, new SelectionService(), clipboard);
+                // 共有の編集子レジストリ(アセットピッカー等)を必ず渡す。省略すると DetailPanelViewModel が
+                // 空のレジストリを黙って使い、AssetId<T> 等が素の編集子へ落ちる(設定画面だけ見た目が違う事故)。
+                var vm = new DetailPanelViewModel(undo, session.Schema.Registry, new SelectionService(), clipboard,
+                    editors: editors);
                 vm.SetObject(session.Schema.Root, session.Target);
 
                 string title = (session.Instance as ISettingsUIProvider)?.SettingsTitle ?? session.Schema.Section;

@@ -5,7 +5,7 @@ using Avalonia.Threading;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.Core.Modules;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 using ZenEditor.SceneOutliner.ViewModels;
 
 namespace ZenEditor.SceneOutliner.Integration

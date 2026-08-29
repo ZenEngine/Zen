@@ -44,7 +44,24 @@ namespace zen
 			const Matrix44f& viewProj, const Vector3f& cameraPos, uint32_t materialBufferSrv,
 			float timeSeconds = 0.0f);
 
+		/**
+		* インターリーブ順(相1リゾルブ→レガシー→相2)の相2リゾルブ: 既存 G-Buffer(target)へ
+		* **Load_Store で追記**する。visBuffer は相2 直前に payload クリア済み(AddAppendPass の
+		* clearPayload)前提 = payload が残る画素は相2 で深度勝ちした画素だけなので、上書きが正しい。
+		*/
+		void AddAppendPass(
+			RenderGraph& graph, uint32_t width, uint32_t height,
+			const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
+			const Matrix44f& viewProj, const Vector3f& cameraPos, uint32_t materialBufferSrv,
+			float timeSeconds, const GBufferOutput& target);
+
 	private:
+		GBufferOutput AddPassInternal(
+			RenderGraph& graph, uint32_t width, uint32_t height,
+			const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
+			const Matrix44f& viewProj, const Vector3f& cameraPos, uint32_t materialBufferSrv,
+			float timeSeconds, const GBufferOutput* appendTarget);
+
 		rhi::Device& _device;
 		rhi::PipelineHandle _classifyPipeline{}; // CsVisBufferClassify(タイル×バケットのビットマスク生成)
 	};

@@ -4,21 +4,38 @@
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnCore/Strings/String.h>
 #include <ZnUiCore/Geometry/UiGeometry.h>
+#include <ZnUiCore/UiCoreApi.h>
 
 #include <cstdint>
 
 namespace zen::ui
 {
-	/** フォント指定。MVPは既定フォント1書体+サイズのみ(family/weight は後続)。 */
+	/**
+	* フォント指定。family 空 = provider の既定ファミリ。weight は CSS 流(400=Regular, 700=Bold)。
+	* 登録済みの書体の中から最も近い weight/italic が選ばれる(provider 側の解決規則)。
+	* operator== は shaping キャッシュのキー比較に使う(全メンバ)。
+	*/
 	ZNSTRUCT()
 	struct UiFontDesc final
 	{
 		ZEN_REFLECT_BODY_VALUE()
 
 		ZNPROPERTY()
+		String family{};
+
+		ZNPROPERTY()
 		float size{ 16.0f };
 
-		[[nodiscard]] constexpr bool operator==(const UiFontDesc& other) const noexcept = default;
+		ZNPROPERTY()
+		uint32_t weight{ 400 };
+
+		ZNPROPERTY()
+		bool italic{ false };
+
+		[[nodiscard]] bool operator==(const UiFontDesc& other) const noexcept
+		{
+			return size == other.size && weight == other.weight && italic == other.italic && family == other.family;
+		}
 	};
 
 	/** 1グリフの配置(rect: 行原点からの相対・論理px)とアトラスUV。 */
@@ -51,6 +68,18 @@ namespace zen::ui
 	};
 
 	/**
+	* グリフの配置(キャレット/選択/ヒットテストの根拠。論理px)。
+	* penX はテキスト原点からのペン位置(インク矩形ではない)、advance は次のペンまでの送り。
+	* 空白など見えないグリフも含めて全グリフ分を埋める(見えないものは UiGlyphQuad の rect が空)。
+	*/
+	struct UiGlyphPlacement final
+	{
+		float penX{ 0.0f };
+		float advance{ 0.0f };
+		uint32_t line{ 0 };
+	};
+
+	/**
 	* 整形済みテキスト(shaping の出力)。UiTextBlock がキャッシュし、paint がそのまま消費する。
 	* clusterIndices(グリフ→元UTF-8バイト位置)は将来のキャレット/選択/IMEの布石で、
 	* MVPでも必ず埋める(後からの構造変更は全テキスト系を壊すため)。
@@ -58,7 +87,8 @@ namespace zen::ui
 	struct UiShapedText final
 	{
 		TArray<UiTextRun> runs;
-		TArray<uint32_t> clusterIndices;
+		TArray<uint32_t> clusterIndices;	// グリフ i の元 UTF-8 バイト位置(全 run 通し・単調非減少=LTR)
+		TArray<UiGlyphPlacement> placements;	// グリフ i の配置(clusterIndices と同数)
 		TArray<UiLineBox> lines;
 		Vector2f size{};
 
@@ -66,8 +96,27 @@ namespace zen::ui
 		{
 			runs.Reset();
 			clusterIndices.Reset();
+			placements.Reset();
 			lines.Reset();
 			size = Vector2f{};
+		}
+
+		/** 全 run 通しのグリフ総数。 */
+		[[nodiscard]] std::size_t GlyphCount() const noexcept { return clusterIndices.Num(); }
+
+		/** 全 run 通しのインデックスでグリフを引く(run 境界を跨いで線形に数える)。 */
+		[[nodiscard]] const UiGlyphQuad& GlyphAt(std::size_t index) const noexcept
+		{
+			for (const UiTextRun& run : runs)
+			{
+				if (index < run.glyphs.Num())
+				{
+					return run.glyphs[index];
+				}
+				index -= run.glyphs.Num();
+			}
+			static const UiGlyphQuad empty{};
+			return empty;
 		}
 	};
 
@@ -75,7 +124,7 @@ namespace zen::ui
 	* テキスト計測・整形の境界。UiCore はフォント実装(ImGuiのatlas / 将来のFreeType+HarfBuzz)を
 	* 知らず、この interface 越しにのみテキストを扱う。実装差し替えでレイアウトは不変。
 	*/
-	class IUiFontProvider
+	class ZNUICORE_API IUiFontProvider
 	{
 	public:
 		virtual ~IUiFontProvider() = default;

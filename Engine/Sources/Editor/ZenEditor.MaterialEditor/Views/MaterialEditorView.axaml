@@ -181,7 +181,7 @@
             <!-- プレビュー: ランタイムのプレビューセッション(第 2 窓)を埋め込む。
                  cooked Material をプレビュー球で表示する(Prefab エディタと同じ経路)。 -->
             <Panel Grid.Row="0" Background="#15181A">
-                <ctrl:ExternalHwndHost x:Name="PreviewHost" />
+                <uish:ExternalHwndHost x:Name="PreviewHost" />
                 <TextBlock Text="PREVIEW"
                            FontSize="13" Opacity="0.4"
                            HorizontalAlignment="Center" VerticalAlignment="Center"

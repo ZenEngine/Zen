@@ -1,4 +1,5 @@
 #include <ZnEditorRuntime/PreviewViewportSession.h>
+#include <ZnCore/Math/MathUtility.h>
 #include <ZnEditorRuntime/EditorViewportClient.h> // CreateEditorViewportClient(具象 orbit)
 
 #include "StaticMeshPreviewController.h"
@@ -139,6 +140,8 @@ namespace zen
 		ViewportId viewportId{ ViewportId::invalid() };
 		InputAdapter adapter{};
 		bool environmentEnabled{ true };
+		float environmentYawDegrees{ 0.0f };  // preview.envrot
+		float environmentIntensity{ 1.0f };   // preview.envintensity
 		bool collisionVisible{ false }; // 内包コリジョンのワイヤ表示(preview.collision)
 		int32_t skinnedLod{ -1 };       // スキンメッシュ LOD 強制(preview.lod。-1=自動)
 		// cooked TextureCube 環境(ファイル直読みより優先)。pending はロード完了までポーリング。
@@ -406,6 +409,50 @@ namespace zen
 		{
 			_state->scene->SetEnvironmentCube(
 				enabled ? _state->environmentCubeSrv : rhi::InvalidBindlessIndex);
+		}
+	}
+
+	void PreviewViewportSession::SetEnvironmentRotation(const float degrees)
+	{
+		if (_state == nullptr)
+		{
+			return;
+		}
+		_state->environmentYawDegrees = degrees;
+		_state->scene->SetEnvironmentTransform(degrees * (Math::Pi / 180.0f), _state->environmentIntensity);
+	}
+
+	void PreviewViewportSession::SetEnvironmentIntensity(const float intensity)
+	{
+		if (_state == nullptr)
+		{
+			return;
+		}
+		_state->environmentIntensity = intensity;
+		_state->scene->SetEnvironmentTransform(_state->environmentYawDegrees * (Math::Pi / 180.0f), intensity);
+	}
+
+	void PreviewViewportSession::SetEnvironmentBackgroundVisible(const bool visible)
+	{
+		if (_state == nullptr || _state->viewportId == ViewportId::invalid())
+		{
+			return;
+		}
+		if (ViewportContext* context{ _viewports.get(_state->viewportId) })
+		{
+			context->Settings().showEnvironmentBackground = visible;
+		}
+	}
+
+	void PreviewViewportSession::SetEnvironmentBackgroundBlur(const float mip)
+	{
+		if (_state == nullptr || _state->viewportId == ViewportId::invalid())
+		{
+			return;
+		}
+		if (ViewportContext* context{ _viewports.get(_state->viewportId) })
+		{
+			context->Settings().environmentBackgroundBlur = mip < 0.0f ? 0.0f : mip;
 		}
 	}
 

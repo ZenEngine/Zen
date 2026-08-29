@@ -37,7 +37,9 @@ struct SkyCapturePassConstants
     uint faceSize;           // CsSkyViewToCube
     uint mipSize;            // CsPrefilterEnvMap
     float roughness;         // CsPrefilterEnvMap
-    uint pad0;               // 16B 境界合わせ
+    float sourceYaw;         // ソースキューブの Y 軸回転(rad。外部 HDRI の向き合わせ。CsSkyViewToCube は未使用)
+    float sourceScale;       // ソース輝度スケール(外部 HDRI の強度。**C++ は必ず 1.0 以上の実値を充填**する)
+    float3 pad1;             // 16B 境界合わせ
 };
 ConstantBuffer<SkyCapturePassConstants> gSkyCapture : register(b2);
 
@@ -59,6 +61,14 @@ static const uint kShThreads = 256;
 static const uint kShMaxFaceSize = 64;
 
 groupshared float3 gShScratch[kShThreads][9];
+
+// ソースキューブのサンプル方向へ回転を掛ける(Y-up の yaw。背景パス EnvironmentBackground と同じ式)。
+float3 RotateSourceDirection(float3 dir)
+{
+    const float s = sin(gSkyCapture.sourceYaw);
+    const float c = cos(gSkyCapture.sourceYaw);
+    return float3(c * dir.x + s * dir.z, dir.y, -s * dir.x + c * dir.z);
+}
 
 [numthreads(kShThreads, 1, 1)]
 [shader("compute")]
@@ -109,7 +119,8 @@ void CsSkyIrradianceSh(uint threadIndex : SV_GroupIndex)
 
         // セル中心の線形タップ: 面サイズ = ミップの実サイズならテクセル中心(線形フィルタは恒等 = テクセル値)、
         // 仮想半分グリッドなら 2x2 境界点(= 4 テクセルの箱平均)。
-        const float3 radiance = source.SampleLevel(gSkyLinearClampSampler, dir, float(mip)).rgb;
+        const float3 radiance = source.SampleLevel(gSkyLinearClampSampler, RotateSourceDirection(dir), float(mip)).rgb
+            * gSkyCapture.sourceScale;
         float y[9];
         ShBasis(dir, y);
         for (uint c = 0; c < 9; ++c)
@@ -200,7 +211,8 @@ void CsPrefilterEnvMap(uint3 threadId : SV_DispatchThreadID)
     if (roughness <= 0.0)
     {
         // mip0 = 鏡面(そのまま)。
-        output[threadId] = float4(source.SampleLevel(gSkyLinearClampSampler, n, 0).rgb, 1.0);
+        output[threadId] = float4(source.SampleLevel(gSkyLinearClampSampler, RotateSourceDirection(n), 0).rgb
+            * gSkyCapture.sourceScale, 1.0);
         return;
     }
 
@@ -215,11 +227,11 @@ void CsPrefilterEnvMap(uint3 threadId : SV_DispatchThreadID)
         const float nDotL = saturate(dot(n, l));
         if (nDotL > 0.0)
         {
-            filtered += source.SampleLevel(gSkyLinearClampSampler, l, 0).rgb * nDotL;
+            filtered += source.SampleLevel(gSkyLinearClampSampler, RotateSourceDirection(l), 0).rgb * nDotL;
             weightSum += nDotL;
         }
     }
-    output[threadId] = float4(filtered / max(weightSum, 1e-4), 1.0);
+    output[threadId] = float4(filtered / max(weightSum, 1e-4) * gSkyCapture.sourceScale, 1.0);
 }
 
 // ===== スカイ(SkyView LUT)→ キューブマップ(Procedural SkyLight)=====

@@ -1,6 +1,7 @@
 #pragma once
 
-#include <ZnUiCore/Signals/UiBindingScope.h>
+#include <ZnCore/AssertionMacros.h>
+#include <ZnUiCore/Signals/UiLifetimeScope.h>
 #include <ZnUiCore/Signals/UiState.h>
 #include <ZnUiCore/UiRoot.h>
 #include <ZnUiCore/Widgets/UiStackPanel.h>
@@ -41,7 +42,7 @@ namespace zen::ui
 
 	protected:
 		// 子のマウントは SyncItems が per-item スコープで行う(既定の再帰は二重マウントになる)。
-		void MountChildren(UiRoot& root, UiBindingScope& scope) override;
+		void MountChildren(UiRoot& root, UiMountScope& scope) override;
 		void UnmountChildren() override;
 
 	private:
@@ -51,30 +52,23 @@ namespace zen::ui
 		void SyncItems(const TArray<T>& items, const KeyFn& keyFn, const BuildFn& buildFn)
 		{
 			TArray<std::unique_ptr<UiWidget>> newChildren;
-			TArray<std::unique_ptr<UiBindingScope>> newScopes;
+			TArray<std::unique_ptr<UiMountScope>> newScopes;
 			TArray<uint64_t> newKeys;
 			newChildren.Reserve(items.Num());
 			newScopes.Reserve(items.Num());
 			newKeys.Reserve(items.Num());
-
+			// 旧 key → スロット。線形 fast path(順序が保たれている典型ケース)+ ハッシュ表フォールバック。
+			std::size_t cursor{ 0 };
 			for (const T& item : items)
 			{
 				const uint64_t key{ static_cast<uint64_t>(keyFn(item)) };
-				std::size_t found{ kNotFound };
-				for (std::size_t i{ 0 }; i < _keys.Num(); ++i)
-				{
-					if (_children[i] != nullptr && _keys[i] == key)
-					{
-						found = i;
-						break;
-					}
-				}
-
+				const std::size_t found{ FindOldSlot(key, cursor) };
+				ZEN_ASSERT_MSG(!ContainsKey(newKeys, key), u8"UiForEach: 同じフレームに重複した key(identity が曖昧になる)");
 				if (found != kNotFound)
 				{
 					// 同一 key: ウィジェットもスコープもそのまま(identity 維持)。
 					std::unique_ptr<UiWidget>& widget{ newChildren.Emplace(std::move(_children[found])) };
-					std::unique_ptr<UiBindingScope>& scope{ newScopes.Emplace(std::move(_itemScopes[found])) };
+					std::unique_ptr<UiMountScope>& scope{ newScopes.Emplace(std::move(_itemScopes[found])) };
 					// 再マウント経路(UiShow の再表示等)では既存子もマウントし直す。
 					if (IsMounted() && !widget->IsMounted())
 					{
@@ -84,7 +78,7 @@ namespace zen::ui
 				else
 				{
 					std::unique_ptr<UiWidget> widget{ buildFn(item) };
-					std::unique_ptr<UiBindingScope> scope{ std::make_unique<UiBindingScope>() };
+					std::unique_ptr<UiMountScope> scope{ std::make_unique<UiMountScope>() };
 					SetParent(*widget, this);
 					if (IsMounted())
 					{
@@ -95,8 +89,7 @@ namespace zen::ui
 				}
 				newKeys.Add(key);
 			}
-
-			// 消えた key: effect を先に殺してから unmount → 破棄。
+			// 消えた key: lifetime → effect を先に殺してから unmount → 破棄。
 			for (std::size_t i{ 0 }; i < _children.Num(); ++i)
 			{
 				if (_children[i] != nullptr)
@@ -105,15 +98,30 @@ namespace zen::ui
 					_children[i]->Unmount();
 				}
 			}
-
 			_children = std::move(newChildren);
 			_itemScopes = std::move(newScopes);
 			_keys = std::move(newKeys);
+			_keyIndex.Reset();
 			InvalidateLayout();
 		}
 
+		/**
+		* 旧 key の探索。cursor 位置の一致(順序維持=O(1))を先に見て、外れたときだけ
+		* 旧 key のハッシュ索引(遅延構築・O(n) 一回)を引く。全体で O(n)。
+		*/
+		[[nodiscard]] std::size_t FindOldSlot(uint64_t key, std::size_t& cursor);
+		[[nodiscard]] static bool ContainsKey(const TArray<uint64_t>& keys, uint64_t key) noexcept;
+
 		// _children(基底)より後に宣言 = 先に破棄される(effect が死んでからウィジェットが死ぬ)。
-		TArray<std::unique_ptr<UiBindingScope>> _itemScopes;
+		TArray<std::unique_ptr<UiMountScope>> _itemScopes;
 		TArray<uint64_t> _keys;
+		// 旧 key → スロットの索引(SyncItems 中だけ有効。順序が崩れたときに一度だけ構築)。
+		struct KeyIndex final
+		{
+			TArray<uint64_t> keys;		// 開番地ハッシュ(空=UINT64_MAX センチネルは使わず slots<0 で空を表す)
+			TArray<int64_t> slots;
+			void Reset() noexcept { keys.Reset(); slots.Reset(); }
+		};
+		KeyIndex _keyIndex;
 	};
 }

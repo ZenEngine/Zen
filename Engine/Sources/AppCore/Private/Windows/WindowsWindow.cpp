@@ -1,6 +1,8 @@
 #include <ZnAppCore/Windows/WindowsWindow.h>
 #include <ZnCore/Strings/StringCast.h>
 
+#include <imm.h>
+
 namespace zen
 {
     std::shared_ptr<WindowsWindow> WindowsWindow::Make()
@@ -135,5 +137,35 @@ namespace zen
     void WindowsWindow::ApplyCurrentCursor() const
     {
         ::SetCursor(_currentCursor);
+    }
+
+    void WindowsWindow::SetTitle(const StringView title)
+    {
+        const TStringCast<wchar_t> wide{ StrCast<wchar_t>(std::basic_string_view<char8_t>{ title.GetData(), title.Len() }) };
+        ::SetWindowTextW(_windowHandle, wide.Get());
+    }
+
+    void WindowsWindow::SetImeCompositionPosition(const float x, const float y, const float height)
+    {
+        const HIMC context{ ::ImmGetContext(_windowHandle) };
+        if (context == nullptr)
+        {
+            return;
+        }
+        const LONG left{ static_cast<LONG>(x) };
+        const LONG top{ static_cast<LONG>(y) };
+        const LONG bottom{ static_cast<LONG>(y + height) };
+        // 合成窓(リスナー所有時は出ない)と候補窓をキャレット直下に置く。候補窓はキャレット行を避ける。
+        COMPOSITIONFORM composition{};
+        composition.dwStyle = CFS_POINT;
+        composition.ptCurrentPos = POINT{ left, top };
+        ::ImmSetCompositionWindow(context, &composition);
+        CANDIDATEFORM candidate{};
+        candidate.dwIndex = 0;
+        candidate.dwStyle = CFS_EXCLUDE;
+        candidate.ptCurrentPos = POINT{ left, bottom };
+        candidate.rcArea = RECT{ left, top, left + 1, bottom };
+        ::ImmSetCandidateWindow(context, &candidate);
+        ::ImmReleaseContext(_windowHandle, context);
     }
 }

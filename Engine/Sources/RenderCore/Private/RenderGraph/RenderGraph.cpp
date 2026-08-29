@@ -730,6 +730,7 @@ namespace zen
 		CullPasses();
 		ComputeLastUses();
 		BuildBatches();
+		_pool.ResetReleaseBatches(); // releaseBatch はグラフローカルなバッチ index(前グラフの値を持ち越さない)
 		CompileBarriers();
 		ResolveSplitBarrierConflicts();
 		CompileEpilogue();
@@ -1035,6 +1036,17 @@ namespace zen
 					// エイリアス元のアクセスを遷移元として、最初の使用時にdiscardで有効化する。
 					std::fill(record.subAccess.begin(), record.subAccess.end(), acquired.aliasingBefore);
 					record.state.pendingDiscard = true;
+					// **エイリアスのクロスキュー同期**: このメモリを今グラフで最後に解放したバッチが別キューなら
+					// GPU 待機を張る。バリアはキュー内順序しか保証しないので、待機なしだと並走する他キューが
+					// 前リソースを使用中のメモリへ書き込む。同一キューはサブミット順で安全(edge 不要)。
+					for (const uint16_t releaseBatch : acquired.releaseBatch)
+					{
+						if (releaseBatch != 0xFFFF && releaseBatch < batchIndex
+							&& _batches[releaseBatch].queue != _batches[batchIndex].queue)
+						{
+							AddWaitEdge(batchIndex, releaseBatch);
+						}
+					}
 				}
 
 				// クロスキュー依存ならGPU待機を挿入する。
@@ -1263,7 +1275,9 @@ namespace zen
 					&& record.poolAllocationId != InvalidPoolAllocationId
 					&& record.state.lastUsePassIndex == passIndex)
 				{
-					_pool.ReleaseTexture(record.poolAllocationId, record.state.accessUnion);
+					// 解放バッチ(キュー付き)を記録 = 別キューの後続 Acquire が wait edge を張る根拠。
+					_pool.ReleaseTexture(record.poolAllocationId, record.state.accessUnion,
+						_batches[batchIndex].queue, batchIndex);
 					record.poolAllocationId = InvalidPoolAllocationId;
 				}
 			}
@@ -1551,6 +1565,13 @@ namespace zen
 			// フレームジョイン: 以降のグラフィックス投入(次フレームを含む)がコンピュート完了後になる。
 			// これによりフレームを跨ぐメモリエイリアスもグラフィックスタイムライン上で安全になる。
 			graphicsQueue.WaitGpu(_batches[lastComputeBatch].syncPoint);
+			// **合成 SyncPoint**: 戻り値はコンピュート完了も含まなければならない(呼び出し側の WaitCpu /
+			// readback / リソース再利用が「グラフ全体の完了」を意味する契約)。WaitGpu だけでは戻り値の
+			// フェンス値が末尾コンピュートより前を指す = 末尾が async のグラフで CPU が早すぎる。
+			// 空コンテキストを Submit して、待機後にシグナルされるフェンス値を返す。
+			rhi::CommandContext* joinContext{ _device.AcquireContext(rhi::CommandQueueType::Graphics) };
+			rhi::CommandContext* contexts[]{ joinContext };
+			lastGraphicsSync = graphicsQueue.Submit(contexts);
 		}
 
 		ReleaseTransients();

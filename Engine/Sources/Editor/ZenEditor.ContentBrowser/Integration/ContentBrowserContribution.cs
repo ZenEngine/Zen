@@ -12,7 +12,6 @@ using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
 using ZenEditor.UI;
 
 namespace ZenEditor.ContentBrowser.Integration
@@ -33,6 +32,8 @@ namespace ZenEditor.ContentBrowser.Integration
         private readonly IContentMount _mount;
         private readonly AssetDeleteGuard _deleteGuard;
         private readonly IContentBrowserNavigator _navigator;
+        private readonly ContentBrowserViewModel _browser;
+        private readonly IShellService? _shell; // OS シェル連携(未登録なら Show in Explorer は無効)
 
         public ContentBrowserContribution(
             ICommandRegistry commands,
@@ -44,9 +45,13 @@ namespace ZenEditor.ContentBrowser.Integration
             IAssetManager assetManager,
             IContentMount mount,
             AssetDeleteGuard deleteGuard,
-            IContentBrowserNavigator navigator)
+            IContentBrowserNavigator navigator,
+            ContentBrowserViewModel browser,
+            IShellService? shell = null)
         {
+            _shell = shell;
             _navigator = navigator;
+            _browser = browser;
             _commands = commands;
             _keymap = keymap;
             _menus = menus;
@@ -189,6 +194,36 @@ namespace ZenEditor.ContentBrowser.Integration
                 },
             });
 
+            // Enter: 選択を開く(フォルダ 1 件なら移動、アセットはダブルクリックと同経路でエディタを開く)。
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "ContentBrowser.Open",
+                Title = "Open",
+                Category = "Content Browser",
+                CanExecute = ctx => ctx.InGrid() && ctx.HasSelection(),
+                Execute = ctx =>
+                {
+                    var items = ctx.Selection.OfType<AssetViewItem>().ToList();
+                    if (items.Count == 1 && items[0].IsFolder)
+                    {
+                        _ = _assets.ActivateItemAsync(items[0]);
+                        return;
+                    }
+                    foreach (AssetViewItem item in items.Where(i => !i.IsFolder))
+                    {
+                        _ = _assets.ActivateItemAsync(item);
+                    }
+                },
+            });
+            // Backspace / Alt+Up: 親フォルダへ(Explorer と同じ)。
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "ContentBrowser.GoUp",
+                Title = "Go Up",
+                Category = "Content Browser",
+                Execute = _ => _browser.NavigateUp(),
+            });
+
             _commands.Register(new CommandDescriptor
             {
                 Id = "ContentBrowser.SelectAll",
@@ -215,6 +250,24 @@ namespace ZenEditor.ContentBrowser.Integration
             {
                 Chord = new KeyChord(ModKeys.Ctrl, "A"),
                 CommandId = "ContentBrowser.SelectAll",
+                When = ctx => ctx.Keys.GetString("focusedPanel") == "ContentBrowser",
+            });
+            _keymap.Add(new KeyBinding
+            {
+                Chord = new KeyChord(ModKeys.None, "Enter"),
+                CommandId = "ContentBrowser.Open",
+                When = ctx => ctx.Keys.GetString("focusedPanel") == "ContentBrowser",
+            });
+            _keymap.Add(new KeyBinding
+            {
+                Chord = new KeyChord(ModKeys.None, "Back"),
+                CommandId = "ContentBrowser.GoUp",
+                When = ctx => ctx.Keys.GetString("focusedPanel") == "ContentBrowser",
+            });
+            _keymap.Add(new KeyBinding
+            {
+                Chord = new KeyChord(ModKeys.Alt, "Up"),
+                CommandId = "ContentBrowser.GoUp",
                 When = ctx => ctx.Keys.GetString("focusedPanel") == "ContentBrowser",
             });
             _keymap.Add(new KeyBinding
@@ -383,13 +436,11 @@ namespace ZenEditor.ContentBrowser.Integration
 
         private void ShowInExplorer(CommandContext ctx)
         {
-            // Windows シェル API 直叩き(WindowsExplorer.Reveal は windows 専用)。エディタは Windows 前提だが
-            // CA1416 を満たすため明示的にガードする。
-            if (!OperatingSystem.IsWindows())
+            // OS シェル連携はプラットフォーム実装(IShellService)。未登録(非 Windows/ヘッドレス)なら何もしない。
+            if (_shell == null)
             {
                 return;
             }
-            // explorer.exe を Process.Start すると所有プロセスが残ることがあるため、Windows シェル API を直接呼ぶ。
             bool revealedAny = false;
             foreach (object selected in ctx.Selection)
             {
@@ -400,14 +451,14 @@ namespace ZenEditor.ContentBrowser.Integration
                 {
                     continue;
                 }
-                WindowsExplorer.Reveal(real);
+                _shell.Reveal(real);
                 revealedAny = true;
             }
 
             // 選択無し(空き領域メニュー)→ 現在表示中フォルダを開く。
             if (!revealedAny && CurrentFolderReal() is { } folderReal)
             {
-                WindowsExplorer.Reveal(folderReal);
+                _shell.Reveal(folderReal);
             }
         }
 

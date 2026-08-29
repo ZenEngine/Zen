@@ -2,9 +2,13 @@
 #include <ZnAppCore/Windows/WindowsApplication.h>
 #include <ZnAppCore/Windows/WindowsWindow.h>
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
+#include "WindowsDropTarget.h"
+#include <ole2.h>
 
 #include <utility>
 #include <windowsx.h> // GET_X_LPARAM / GET_Y_LPARAM
+#include <imm.h>
+#pragma comment(lib, "imm32.lib")
 
 namespace zen
 {
@@ -90,6 +94,29 @@ namespace zen
         : _instanceHandle{ hInstance }
     {
         RegisterWindowClass(hInstance, icon);
+        // OLE(D&D / IFileDialog)。既に STA 初期化済みなら S_FALSE、MTA なら失敗=D&D 無効で続行。
+        _oleInitialized = SUCCEEDED(::OleInitialize(nullptr));
+    }
+
+    WindowsApplication::~WindowsApplication()
+    {
+        for (const auto& [hWnd, target] : _dropTargets)
+        {
+            ::RevokeDragDrop(hWnd);
+            target->Release();
+        }
+        _dropTargets.clear();
+        if (_oleInitialized)
+        {
+            ::OleUninitialize();
+        }
+    }
+
+    bool WindowsApplication::DispatchFileDrag(const HWND hWnd, const FileDragEvent& event)
+    {
+        WindowsWindow* const window{ FindWindow(hWnd) };
+        IWindowEventListener* const listener{ window != nullptr ? window->GetEventListener() : nullptr };
+        return listener != nullptr && listener->OnFileDrag(*window, event);
     }
 
     LRESULT WindowsApplication::ProcessMessage(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
@@ -172,7 +199,7 @@ namespace zen
             {
                 if (WindowsWindow* window{ FindWindow(hWnd) }; window && window->GetEventListener())
                 {
-                    window->GetEventListener()->OnKey(*window, key, pressed);
+                    window->GetEventListener()->OnKeyEvent(*window, key, pressed, QueryKeyModifiers());
                 }
             }
             // Alt(VK_MENU)を既定へ流すと、エディタ埋め込みの子窓では親(エディタ)へ伝播して
@@ -187,6 +214,56 @@ namespace zen
                 break;
             }
             return 0;
+        }
+        //--- IME(未確定文字列)
+        case WM_IME_STARTCOMPOSITION:
+        {
+            WindowsWindow* window{ FindWindow(hWnd) };
+            _listenerOwnsComposition = false;
+            if (window && window->GetEventListener())
+            {
+                const ImeCompositionEvent event{ .kind = ImeCompositionKind::Start };
+                _listenerOwnsComposition = window->GetEventListener()->OnImeComposition(*window, event).IsHandled();
+            }
+            // リスナー所有なら 0 を返して IME 既定の合成窓を出さない(未確定文字列はリスナーが描く)。
+            if (_listenerOwnsComposition)
+            {
+                return 0;
+            }
+            break;
+        }
+        case WM_IME_COMPOSITION:
+        {
+            WindowsWindow* window{ FindWindow(hWnd) };
+            if (!_listenerOwnsComposition || !window || !window->GetEventListener())
+            {
+                break;	// 既定(WM_IME_CHAR → WM_CHAR で確定文字が届く)
+            }
+            if (const HIMC context{ ::ImmGetContext(hWnd) })
+            {
+                if (lParam & GCS_RESULTSTR)
+                {
+                    (void)DispatchImeString(*window, context, GCS_RESULTSTR, ImeCompositionKind::Result);
+                }
+                if (lParam & GCS_COMPSTR)
+                {
+                    (void)DispatchImeString(*window, context, GCS_COMPSTR, ImeCompositionKind::Update);
+                }
+                ::ImmReleaseContext(hWnd, context);
+            }
+            return 0;	// DefWindowProc を呼ばない=WM_IME_CHAR を生成させない(二重入力防止)
+        }
+        case WM_IME_ENDCOMPOSITION:
+        {
+            WindowsWindow* window{ FindWindow(hWnd) };
+            if (_listenerOwnsComposition && window && window->GetEventListener())
+            {
+                const ImeCompositionEvent event{ .kind = ImeCompositionKind::End };
+                window->GetEventListener()->OnImeComposition(*window, event);
+                _listenerOwnsComposition = false;
+                return 0;
+            }
+            break;
         }
         case WM_CHAR:
         {
@@ -297,6 +374,141 @@ namespace zen
         }
     }
 
+    bool WindowsApplication::DispatchImeString(WindowsWindow& window, const HIMC context, const DWORD what, const ImeCompositionKind kind)
+    {
+        const LONG bytes{ ::ImmGetCompositionStringW(context, what, nullptr, 0) };
+        std::wstring wide{};
+        if (bytes > 0)
+        {
+            wide.resize(static_cast<std::size_t>(bytes) / sizeof(wchar_t));
+            ::ImmGetCompositionStringW(context, what, wide.data(), static_cast<DWORD>(bytes));
+        }
+        // キャレット(未確定文字列内・UTF-16 単位)→ UTF-8 バイト位置へ。
+        std::size_t caretUnits{ 0 };
+        if (kind == ImeCompositionKind::Update)
+        {
+            const LONG cursor{ ::ImmGetCompositionStringW(context, GCS_CURSORPOS, nullptr, 0) };
+            caretUnits = cursor > 0 ? static_cast<std::size_t>(cursor) : 0;
+            if (caretUnits > wide.size())
+            {
+                caretUnits = wide.size();
+            }
+        }
+        _imeUtf8.clear();
+        std::size_t caretBytes{ 0 };
+        const auto appendUtf8{ [this](const uint32_t codePoint)
+        {
+            if (codePoint < 0x80u) { _imeUtf8.push_back(static_cast<char8_t>(codePoint)); }
+            else if (codePoint < 0x800u)
+            {
+                _imeUtf8.push_back(static_cast<char8_t>(0xC0u | (codePoint >> 6)));
+                _imeUtf8.push_back(static_cast<char8_t>(0x80u | (codePoint & 0x3Fu)));
+            }
+            else if (codePoint < 0x10000u)
+            {
+                _imeUtf8.push_back(static_cast<char8_t>(0xE0u | (codePoint >> 12)));
+                _imeUtf8.push_back(static_cast<char8_t>(0x80u | ((codePoint >> 6) & 0x3Fu)));
+                _imeUtf8.push_back(static_cast<char8_t>(0x80u | (codePoint & 0x3Fu)));
+            }
+            else
+            {
+                _imeUtf8.push_back(static_cast<char8_t>(0xF0u | (codePoint >> 18)));
+                _imeUtf8.push_back(static_cast<char8_t>(0x80u | ((codePoint >> 12) & 0x3Fu)));
+                _imeUtf8.push_back(static_cast<char8_t>(0x80u | ((codePoint >> 6) & 0x3Fu)));
+                _imeUtf8.push_back(static_cast<char8_t>(0x80u | (codePoint & 0x3Fu)));
+            }
+        } };
+        for (std::size_t i{ 0 }; i < wide.size(); ++i)
+        {
+            if (i == caretUnits)
+            {
+                caretBytes = _imeUtf8.size();
+            }
+            uint32_t codePoint{ wide[i] };
+            if (codePoint >= 0xD800u && codePoint <= 0xDBFFu && i + 1 < wide.size())
+            {
+                const uint32_t low{ wide[i + 1] };
+                if (low >= 0xDC00u && low <= 0xDFFFu)
+                {
+                    codePoint = 0x10000u + ((codePoint - 0xD800u) << 10) + (low - 0xDC00u);
+                    ++i;
+                }
+            }
+            appendUtf8(codePoint);
+        }
+        if (caretUnits >= wide.size())
+        {
+            caretBytes = _imeUtf8.size();
+        }
+        const ImeCompositionEvent event{ .kind = kind, .text = _imeUtf8.data(), .length = _imeUtf8.size(), .caret = caretBytes };
+        return window.GetEventListener()->OnImeComposition(window, event).IsHandled();
+    }
+
+    bool WindowsApplication::GetClipboardText(String& out)
+    {
+        if (!::IsClipboardFormatAvailable(CF_UNICODETEXT) || !::OpenClipboard(nullptr))
+        {
+            return false;
+        }
+        bool result{ false };
+        if (const HANDLE handle{ ::GetClipboardData(CF_UNICODETEXT) })
+        {
+            if (const wchar_t* wide{ static_cast<const wchar_t*>(::GlobalLock(handle)) })
+            {
+                const int needed{ ::WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr) };
+                if (needed > 1)
+                {
+                    std::string utf8(static_cast<std::size_t>(needed), '\0');
+                    ::WideCharToMultiByte(CP_UTF8, 0, wide, -1, utf8.data(), needed, nullptr, nullptr);
+                    out = String{ StringView{ reinterpret_cast<const char8_t*>(utf8.data()), static_cast<std::size_t>(needed - 1) } };
+                    result = true;
+                }
+                else
+                {
+                    out = String{};
+                    result = true;
+                }
+                ::GlobalUnlock(handle);
+            }
+        }
+        ::CloseClipboard();
+        return result;
+    }
+
+    bool WindowsApplication::SetClipboardText(const StringView text)
+    {
+        const int needed{ ::MultiByteToWideChar(CP_UTF8, 0, reinterpret_cast<const char*>(text.GetData()),
+            static_cast<int>(text.Len()), nullptr, 0) };
+        const HGLOBAL memory{ ::GlobalAlloc(GMEM_MOVEABLE, static_cast<SIZE_T>(needed + 1) * sizeof(wchar_t)) };
+        if (memory == nullptr)
+        {
+            return false;
+        }
+        if (wchar_t* wide{ static_cast<wchar_t*>(::GlobalLock(memory)) })
+        {
+            if (needed > 0)
+            {
+                ::MultiByteToWideChar(CP_UTF8, 0, reinterpret_cast<const char*>(text.GetData()),
+                    static_cast<int>(text.Len()), wide, needed);
+            }
+            wide[needed] = L'\0';
+            ::GlobalUnlock(memory);
+        }
+        if (!::OpenClipboard(nullptr))
+        {
+            ::GlobalFree(memory);
+            return false;
+        }
+        ::EmptyClipboard();
+        const bool ok{ ::SetClipboardData(CF_UNICODETEXT, memory) != nullptr };
+        ::CloseClipboard();
+        if (!ok)
+        {
+            ::GlobalFree(memory);
+        }
+        return ok;
+    }
+
     KeyModifier WindowsApplication::QueryKeyModifiers()
     {
         // GetKeyState はメッセージ処理中、そのメッセージ時点の同期キーボード状態を返す。
@@ -328,6 +540,19 @@ namespace zen
     {
         std::shared_ptr<WindowsWindow> window{ WindowsWindow::Make() };
 		window->InitializeWindow(createInfo, _instanceHandle);
+        if (_oleInitialized)
+        {
+            // ファイル D&D の受け口(CF_HDROP)。窓ごとに 1 つ。
+            WindowsDropTarget* const target{ new WindowsDropTarget(*this, window->GetHwnd()) };
+            if (SUCCEEDED(::RegisterDragDrop(window->GetHwnd(), target)))
+            {
+                _dropTargets.emplace_back(window->GetHwnd(), target);
+            }
+            else
+            {
+                target->Release();
+            }
+        }
 		_windows.push_back(window);
         return window;
     }

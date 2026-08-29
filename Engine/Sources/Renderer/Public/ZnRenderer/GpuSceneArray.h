@@ -170,9 +170,7 @@ namespace zen
 
 			// ---- copy パス。永続バッファを import し、CopyDst 宣言で前後の読みと順序づける
 			//      (エピローグが finalAccess = 読み側アクセスへ戻す。HistoryTexture と同じ契約)。 ----
-			const RGBufferHandle dst{ graph.ImportBuffer(_debugName, _buffer, _device.GetBufferDesc(_buffer),
-				_bufferAccess, kSteadyAccess) };
-			_bufferAccess = kSteadyAccess;
+			const RGBufferHandle dst{ TrackedHandle(graph) };
 			struct UploadPassData final
 			{
 				RGBufferWriteAccess dst{};
@@ -194,10 +192,33 @@ namespace zen
 				});
 		}
 
+		/**
+		* このグラフでの永続バッファの追跡ハンドル(**1 グラフ 1 import**)。Flush が積む upload copy と、
+		* 読み側パス(bindless 直読みだが順序は要る)の `builder.Read(handle, SrvCompute)` の両方がこれを使う
+		* = 読み側が **async compute でも** upload → 読みの wait edge が張られる。二重 import は
+		* RenderGraph が検出しない(同一物理バッファに独立な追跡状態が 2 つできて壊れる)ため、
+		* グラフ ID で 1 回に抑える。dirty 無し(copy パスなし)でも import する = 純粋な順序フック。
+		*/
+		[[nodiscard]] RGBufferHandle TrackedHandle(RenderGraph& graph) const
+		{
+			if (_trackedGraphId != graph.Id())
+			{
+				_trackedGraphId = graph.Id();
+				_trackedHandle = graph.ImportBuffer(_debugName, _buffer, _device.GetBufferDesc(_buffer),
+					_bufferAccess, kSteadyAccess);
+				_bufferAccess = kSteadyAccess;
+			}
+			return _trackedHandle;
+		}
+
 	private:
 		// 読み側の全アクセス(カリング CS / ラスタ MS = 非ピクセル / リゾルブ PS)。
 		static constexpr rhi::PipelineAccess kSteadyAccess{
 			rhi::PipelineAccess::SrvCompute | rhi::PipelineAccess::SrvNonPixel | rhi::PipelineAccess::SrvPixel };
+
+		// 追跡登録はグラフ側の帳簿(論理的に非破壊)なので const 経路(読みパスの宣言)から更新できる。
+		mutable uint64_t _trackedGraphId{ 0 };   // 0 = 未追跡(RenderGraph::Id は 1 始まり)
+		mutable RGBufferHandle _trackedHandle{}; // _trackedGraphId のグラフでのみ有効
 
 		struct Staging final
 		{
@@ -211,7 +232,7 @@ namespace zen
 		std::vector<uint32_t> _dirty{};
 		std::vector<bool> _dirtyBits{};
 		rhi::BufferHandle _buffer{};
-		rhi::PipelineAccess _bufferAccess{ rhi::PipelineAccess::Undefined };
+		mutable rhi::PipelineAccess _bufferAccess{ rhi::PipelineAccess::Undefined }; // import 時に更新(TrackedHandle const 経路)
 		uint32_t _bufferCapacity{ 0 };
 		uint32_t _srv{ rhi::InvalidBindlessIndex };
 		Staging _staging[rhi::MaxFramesInFlight]{};

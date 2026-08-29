@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnCore/Misc/EnumBitFlags.h>
 #include <compare>
+#include <cstddef>
 #include <cstdint>
 
 namespace zen
@@ -86,6 +87,43 @@ namespace zen
 		Super = 1 << 3,
 	};
 	ZEN_IMPLEMENT_FLAG_OPERATORS(KeyModifier)
+
+	/** OS のファイル D&D(ドラッグ元は他プロセス/エクスプローラ)。 */
+	enum class FileDragKind : uint8_t
+	{
+		Enter,	// 窓に入った(paths 確定)
+		Over,	// 窓内を移動中
+		Leave,	// 窓から出た(ドロップせず)
+		Drop,	// ドロップ
+	};
+
+	/** ファイル D&D イベント。座標はクライアント物理px。paths は UTF-8(イベント中のみ有効)。 */
+	struct FileDragEvent final
+	{
+		FileDragKind kind{ FileDragKind::Enter };
+		float x{ 0.0f };
+		float y{ 0.0f };
+		const char8_t* const* paths{ nullptr };
+		std::size_t pathCount{ 0 };
+	};
+
+	/** IME 未確定文字列の段階。 */
+	enum class ImeCompositionKind : uint8_t
+	{
+		Start,	// 未確定入力の開始(text 空)。Handled を返したリスナーが以後の合成を所有する
+		Update,	// 未確定文字列の更新(text=未確定全体、caret=文字列内のバイト位置)
+		Result,	// 確定(text=確定文字列)
+		End,	// 未確定入力の終了(text 空)
+	};
+
+	/** IME 通知(text は UTF-8・イベント配送中のみ有効)。 */
+	struct ImeCompositionEvent final
+	{
+		ImeCompositionKind kind{ ImeCompositionKind::Update };
+		const char8_t* text{ nullptr };
+		std::size_t length{ 0 };
+		std::size_t caret{ 0 };
+	};
 
 	/** キー + 修飾の組。キーバインド(ショートカット)の左辺。 */
 	struct InputChord final

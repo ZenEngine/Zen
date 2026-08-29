@@ -10,6 +10,7 @@
 #include <ZnRhi/RhiFwd.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Containers/Span.h>
+#include <atomic>
 #include <cstddef>
 #include <memory_resource>
 #include <type_traits>
@@ -137,8 +138,40 @@ namespace zen
 		template<typename PassData, typename SetupFn, typename ExecuteFn>
 		const PassData& AddComputePass(const char8_t* name, SetupFn&& setup, ExecuteFn&& execute)
 		{
-			return AddPassInternal<ComputePassBuilder, PassData>(name, RGPassType::Compute, false, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
+			// 非同期スコープ内(AsyncComputeScope)では compute キューへ回す(呼び出し側の改修なしで
+			// 既存のコンピュートチェーンを丸ごと async 化できる)。アクセス互換性は setup 時に assert される。
+			return AddPassInternal<ComputePassBuilder, PassData>(name, RGPassType::Compute, _asyncComputeDefault, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
 		}
+
+		/**
+		* スコープ内の AddComputePass / AddCopyPass を**非同期(compute キュー)**として積む RAII。
+		* 用途: シャドウのカリング/受光面 HZB 等、グラフィックスと並走できるコンピュートチェーンを
+		* 呼び出し側ごと async 化する(GDC2026 Anvil p87: シャドウ SW ラスタを async へ移して -1ms)。
+		* 依存(wait edge)はリソース追跡が張る = スコープ内のパスが読む永続リソースは**必ず** builder で
+		* 宣言すること(bindless 直読みの未宣言リソースには edge が出ない = 並走で壊れる)。
+		*/
+		class AsyncComputeScope final
+		{
+		public:
+			explicit AsyncComputeScope(RenderGraph& graph, const bool enable = true) noexcept
+				: _graph{ graph }, _previous{ graph._asyncComputeDefault }
+			{
+				graph._asyncComputeDefault = enable;
+			}
+			~AsyncComputeScope() noexcept { _graph._asyncComputeDefault = _previous; }
+			AsyncComputeScope(const AsyncComputeScope&) = delete;
+			AsyncComputeScope& operator=(const AsyncComputeScope&) = delete;
+		private:
+			RenderGraph& _graph;
+			bool _previous;
+		};
+
+		/**
+		* このグラフ実体の一意 ID(プロセス内単調)。フレーム毎にスタックへ作られる RenderGraph はアドレスが
+		* 再利用されるため、「同じグラフか」の判定はポインタでなくこれで行う(GpuSceneArray の
+		* 「1 グラフ 1 import」ガード等)。
+		*/
+		[[nodiscard]] uint64_t Id() const noexcept { return _id; }
 
 		/** コンピュートキューで非同期実行されるパス。アクセスはIsComputeQueueCompatibleを満たすこと。 */
 		template<typename PassData, typename SetupFn, typename ExecuteFn>
@@ -175,7 +208,7 @@ namespace zen
 		template<typename PassData, typename SetupFn, typename ExecuteFn>
 		const PassData& AddCopyPass(const char8_t* name, SetupFn&& setup, ExecuteFn&& execute)
 		{
-			return AddPassInternal<ComputePassBuilder, PassData>(name, RGPassType::Copy, false, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
+			return AddPassInternal<ComputePassBuilder, PassData>(name, RGPassType::Copy, _asyncComputeDefault, std::forward<SetupFn>(setup), std::forward<ExecuteFn>(execute));
 		}
 
 		/** コンピュートキューで非同期実行されるコピーパス。 */
@@ -427,6 +460,16 @@ namespace zen
 		bool _hasEpilogueGlobalBarrier{ false };
 
 		uint32_t _validationErrors{ 0 };
+
+		// AsyncComputeScope が立てる: true の間は AddComputePass / AddCopyPass が compute キューへ積まれる。
+		bool _asyncComputeDefault{ false };
+
+		[[nodiscard]] static uint64_t NextGraphId() noexcept
+		{
+			static std::atomic<uint64_t> counter{ 0 };
+			return counter.fetch_add(1, std::memory_order_relaxed) + 1; // 0 = 無効(未割り当て)予約
+		}
+		const uint64_t _id{ NextGraphId() };
 		// このグラフインスタンスの世代(構築ごとに採番)。RGBufferAccess トークンに焼き込み、
 		// 別フレーム/別グラフの stale トークンを registry 解決時に検出する。
 		uint32_t _generation{ 0 };

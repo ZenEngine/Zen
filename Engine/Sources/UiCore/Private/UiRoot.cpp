@@ -58,9 +58,21 @@ namespace zen::ui
 		return _layers[layer].get();
 	}
 
+	bool UiRoot::HasAnyLayer() const noexcept
+	{
+		for (uint32_t layer{ 0 }; layer < kLayerCount; ++layer)
+		{
+			if (_layers[layer] != nullptr)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
 	UiWidget* UiRoot::GetTopmostLayer() const noexcept
 	{
-		for (uint32_t layer{ kLayerCount }; layer-- > 0;)
+		for (uint32_t layer{ kPopupLayer }; layer-- > 0;)
 		{
 			if (_layers[layer] != nullptr)
 			{
@@ -81,8 +93,142 @@ namespace zen::ui
 		RequestRepaint();
 	}
 
+	UiPopupHost* UiRoot::GetPopupHost() const noexcept
+	{
+		return static_cast<UiPopupHost*>(_layers[kPopupLayer].get());
+	}
+
+	UiPopupHost& UiRoot::EnsurePopupHost()
+	{
+		if (_layers[kPopupLayer] == nullptr)
+		{
+			SetLayer(kPopupLayer, std::make_unique<UiPopupHost>());
+		}
+		return *GetPopupHost();
+	}
+
+	UiPopupId UiRoot::OpenPopup(std::unique_ptr<UiWidget> content, const UiPopupOptions& options)
+	{
+		const UiPopupId id{ EnsurePopupHost().Open(std::move(content), options) };
+		RequestRepaint();
+		return id;
+	}
+
+	void UiRoot::ClosePopup(const UiPopupId id)
+	{
+		if (UiPopupHost* const host{ GetPopupHost() })
+		{
+			host->Close(id);
+			if (id == _toolTipPopup)
+			{
+				_toolTipPopup = kUiPopupNone;
+			}
+			RequestRepaint();
+		}
+	}
+
+	void UiRoot::ClosePopupGroup(const uint32_t group)
+	{
+		if (UiPopupHost* const host{ GetPopupHost() })
+		{
+			host->CloseGroup(group);
+			if (group == kUiPopupGroupToolTip)
+			{
+				_toolTipPopup = kUiPopupNone;
+			}
+			RequestRepaint();
+		}
+	}
+
+	void UiRoot::CloseAllPopups()
+	{
+		if (UiPopupHost* const host{ GetPopupHost() })
+		{
+			host->CloseAll();
+			_toolTipPopup = kUiPopupNone;
+			RequestRepaint();
+		}
+	}
+
+	bool UiRoot::IsPopupOpen(const UiPopupId id) const noexcept
+	{
+		const UiPopupHost* const host{ GetPopupHost() };
+		return host != nullptr && host->IsOpen(id);
+	}
+
+	UiWidget* UiRoot::GetPopupContent(const UiPopupId id) const noexcept
+	{
+		const UiPopupHost* const host{ GetPopupHost() };
+		return host != nullptr ? host->GetContent(id) : nullptr;
+	}
+
+	UiPopupId UiRoot::FindPopupOf(const UiWidget& widget) const noexcept
+	{
+		const UiPopupHost* const host{ GetPopupHost() };
+		return host != nullptr ? host->FindPopupOf(widget) : kUiPopupNone;
+	}
+
+	std::size_t UiRoot::GetOpenPopupCount() const noexcept
+	{
+		const UiPopupHost* const host{ GetPopupHost() };
+		return host != nullptr ? host->GetOpenCount() : 0;
+	}
+
+	void UiRoot::UpdateToolTip(const float deltaSeconds)
+	{
+		// ホバー元: hover 中のウィジェットから上へ、ツールチップ文字列を持つ最寄りのもの。
+		UiWidget* source{ nullptr };
+		for (UiWidget* widget{ _inputDispatcher.GetHovered() }; widget != nullptr; widget = widget->GetParent())
+		{
+			if (!widget->GetToolTip().IsEmpty())
+			{
+				source = widget;
+				break;
+			}
+		}
+		const uint32_t serial{ _inputDispatcher.GetPointerDownSerial() };
+		const bool pressed{ serial != _toolTipPointerSerial };
+		if (source != UiWidget::Resolve(_toolTipSource) || pressed)
+		{
+			// 元が変わった / 押下された: 表示中なら閉じ、タイマーを戻す。
+			if (_toolTipPopup != kUiPopupNone)
+			{
+				ClosePopup(_toolTipPopup);
+			}
+			_toolTipSource = source != nullptr ? source->GetHandle() : UiWidgetHandle{};
+			_toolTipHoverSeconds = 0.0f;
+			_toolTipPointerSerial = serial;
+		}
+		if (source == nullptr || _toolTipPopup != kUiPopupNone)
+		{
+			return;
+		}
+		_toolTipHoverSeconds += deltaSeconds;
+		if (_toolTipHoverSeconds < _toolTipDelay)
+		{
+			return;
+		}
+		std::unique_ptr<UiToolTip> tip{ std::make_unique<UiToolTip>() };
+		tip->SetText(source->GetToolTip());
+		tip->SetStyle(_toolTipStyle);
+		UiPopupOptions options{};
+		options.anchor = UiRect{ _inputDispatcher.GetLastPointerPosition(), Vector2f{} };
+		options.placement = UiPopupPlacement::AtPoint;
+		options.offset = Vector2f{ 12.0f, 20.0f };	// カーソルの下
+		options.group = kUiPopupGroupToolTip;
+		options.modal = false;
+		options.lightDismiss = false;
+		options.hitTestable = false;
+		_toolTipPopup = OpenPopup(std::move(tip), options);
+	}
+
 	void UiRoot::UpdateLayout()
 	{
+		// 閉じたポップアップの unmount/破棄(配送の外=ここで行うのが安全)。
+		if (UiPopupHost* const host{ GetPopupHost() })
+		{
+			host->FlushClosed();
+		}
 		// レイヤーは互いに独立(各々がビューポート全面に measure/arrange される)。
 		for (uint32_t layer{ 0 }; layer < kLayerCount; ++layer)
 		{
@@ -100,6 +246,11 @@ namespace zen::ui
 	void UiRoot::TickAnimations(const float deltaSeconds)
 	{
 		_animationClock.Tick(deltaSeconds);
+		if (UiWidget* const focused{ _inputDispatcher.GetFocusManager().GetFocused() })
+		{
+			focused->OnFocusedTick(deltaSeconds);
+		}
+		UpdateToolTip(deltaSeconds);
 
 		// 退場フェードが終わった UiShow の遅延 unmount を確定する(後ろから=SwapRemove 安全)。
 		for (std::size_t i{ _pendingHides.Num() }; i-- > 0;)
@@ -132,14 +283,17 @@ namespace zen::ui
 
 	bool UiRoot::PaintIfNeeded(UiDrawList& drawList)
 	{
-		if (GetTopmostLayer() == nullptr || !ConsumeRepaintRequest())
+		if (!HasAnyLayer() || !ConsumeRepaintRequest())
 		{
 			return false;
 		}
 		const uint32_t fontVersionBefore{ _fontProvider != nullptr ? _fontProvider->GetGlyphCacheVersion() : 0u };
 		drawList.Reset(UiRect{ Vector2f{}, _viewportSize });
 		_viewportSlots.Reset(); // 再記録時のみクリア(定常フレームは drawList と同じく前回の内容を再利用)
+		_lastPaintStats = UiPaintStats{};
 		UiPaintContext context{ drawList, _fontProvider, &_viewportSlots };
+		context.SetStats(&_lastPaintStats);
+		context.SetFontVersion(fontVersionBefore);
 		// 奥のレイヤーから順に記録する(scene viewport → ゲームUI → デバッグ)。
 		for (uint32_t layer{ 0 }; layer < kLayerCount; ++layer)
 		{

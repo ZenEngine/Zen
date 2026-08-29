@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using ZenEditor.Reflection.Config;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Settings;
 
@@ -29,12 +30,14 @@ namespace ZenEditor.App.Config
         [DisplayName("Debug runtime exe")]
         [Category("Runtime")]
         [Description("Debug ビルドのエディタが起動するランタイム exe。空なら binaries/win64/debug/Zen-Entry.exe。")]
+        [FilePath(Extensions = "exe", Title = "Debug ランタイム exe を選択")]
         public partial string DebugRuntimeExe { get; set; }
 
         [ObservableProperty]
         [DisplayName("Release runtime exe")]
         [Category("Runtime")]
         [Description("Release ビルドのエディタが起動するランタイム exe。空なら binaries/win64/retail/Zen-Entry.exe。")]
+        [FilePath(Extensions = "exe", Title = "Release ランタイム exe を選択")]
         public partial string ReleaseRuntimeExe { get; set; }
 
         [ObservableProperty]

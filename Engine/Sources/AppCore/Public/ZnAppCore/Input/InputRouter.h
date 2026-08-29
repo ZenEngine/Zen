@@ -30,10 +30,12 @@ namespace zen
 		InputReply OnMouseMove(PlatformBaseWindow& window, float x, float y) override;
 		InputReply OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed, KeyModifier modifiers) override;
 		InputReply OnMouseWheel(PlatformBaseWindow& window, float deltaX, float deltaY) override;
-		InputReply OnKey(PlatformBaseWindow& window, Key key, bool pressed) override;
+		InputReply OnKeyEvent(PlatformBaseWindow& window, Key key, bool pressed, KeyModifier modifiers) override;
 		InputReply OnChar(PlatformBaseWindow& window, uint32_t codepoint) override;
 		void OnFocusChanged(PlatformBaseWindow& window, bool focused) override;
 		void OnDpiChanged(PlatformBaseWindow& window, float dpiScale) override;
+		bool OnCloseRequested(PlatformBaseWindow& window) override;
+		bool OnFileDrag(PlatformBaseWindow& window, const FileDragEvent& event) override;
 
 	private:
 		ShortcutMap _shortcuts{};

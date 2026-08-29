@@ -94,10 +94,24 @@ namespace zen::ui
 			return;
 		}
 
-		const bool forward{ action == UiNavAction::Down || action == UiNavAction::Right };
+		const bool forward{ action == UiNavAction::Down || action == UiNavAction::Right || action == UiNavAction::Next };
 		const std::size_t count{ focusables.Num() };
 		const std::size_t next{ forward ? (current + 1) % count : (current + count - 1) % count };
 		SetFocus(focusables[next]);
+	}
+
+	void UiFocusManager::FocusFirst(UiWidget* contentRoot)
+	{
+		if (contentRoot == nullptr)
+		{
+			return;
+		}
+		TempArray<UiWidget*> focusables;
+		CollectFocusable(*contentRoot, /*parentEnabled*/ true, focusables);
+		if (!focusables.IsEmpty())
+		{
+			SetFocus(focusables[0]);
+		}
 	}
 
 	void UiFocusManager::ClearIfFocused(UiWidget& widget) noexcept

@@ -62,6 +62,8 @@ namespace zen
         uint32_t faceVertexCount{};
         MeshPolygonGroupId polygonGroup{};
         uint32_t smoothingGroup{};
+        /** smoothingGroup の解釈(欠落と明示的ハードエッジの区別)。 */
+        MeshSmoothingMode smoothingMode{ MeshSmoothingMode::Unspecified };
     };
 
     /**
@@ -103,6 +105,14 @@ namespace zen
         MeshFaceVertexId faceVertex0{};
         MeshFaceVertexId faceVertex1{};
         MeshFaceVertexId faceVertex2{};
+
+        /**
+         * この三角形の分割元 polygon です。
+         *
+         * 三角形化結果を消費する側(index buffer/接線生成/collision/meshlet)が
+         * polygon 単位の情報(group/smoothing)へ戻れるようにします。
+         */
+        MeshPolygonId sourcePolygon{};
     };
 
     /** 名前付きの polygon group です。通常はインポート元の material slot に対応します。 */

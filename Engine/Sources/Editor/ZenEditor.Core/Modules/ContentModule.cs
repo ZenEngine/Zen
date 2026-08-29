@@ -65,9 +65,9 @@ namespace ZenEditor.Core.Modules
                 // シーン合成(App が提供。Material グラフ依存)。pipeline がこのサービスを注入するため
                 // 遅延解決(呼び出し時に引く)で循環を断つ。ヘッドレス構成では null。
                 () => sp.GetService<ISceneAssetPipeline>()));
-            // ディレクトリ列挙: Windows は高速 Win32、その他は BCL。
-            services.AddSingleton<IDirectoryEnumerator>(_ =>
-                OperatingSystem.IsWindows() ? new Win32DirectoryEnumerator() : new ManagedDirectoryEnumerator());
+            // ディレクトリ列挙の既定は BCL。プラットフォーム固有の高速版(Win32)は ZenEditor.Platform.Windows の
+            // モジュールが後から上書き登録する(Core はプラットフォームアセンブリに依存しない)。
+            services.AddSingleton<IDirectoryEnumerator>(_ => new ManagedDirectoryEnumerator());
             // 高速・非同期・増分のアセットレジストリ(初回スキャンは Tick→ScanAsync で UI を止めない)。
             services.AddSingleton(sp => new ContentDatabase(
                 sp.GetRequiredService<IContentMount>(),

@@ -22,8 +22,8 @@ namespace ZenEditor.DetailPanel
                 sp.GetRequiredService<IAssetRegistry>(),
                 sp.GetRequiredService<IAssetTypeRegistry>(),
                 sp.GetRequiredService<IContentBrowserNavigator>(),
-                sp.GetRequiredService<ZenEditor.UI.Services.IThumbnailService>(),
-                sp.GetRequiredService<ZenEditor.Extensibility.IAssetEditorService>(),
+                sp.GetRequiredService<ZenEditor.AssetTools.IThumbnailService>(),
+                sp.GetRequiredService<ZenEditor.AssetTools.IAssetEditorService>(),
                 sp.GetRequiredService<ILogService>()));
 
             // 詳細パネル共有のプロパティ編集子レジストリ。アセット参照ピッカーを差しておくことで、
@@ -31,7 +31,8 @@ namespace ZenEditor.DetailPanel
             // DetailPanelViewModel は IPropertyEditorRegistry を DI 注入で受け取る(未登録なら自前生成にフォールバック)。
             services.AddSingleton<IPropertyEditorRegistry>(sp =>
             {
-                var registry = new PropertyEditorRegistry();
+                // 画面スポイトはプラットフォームモジュール(Windows)が登録する。無ければボタンが出ないだけ。
+                var registry = new PropertyEditorRegistry(sp.GetService<ZenEditor.Controls.IScreenColorProvider>());
                 registry.RegisterEditor(sp.GetRequiredService<AssetReferencePropertyEditor>().Create);
                 return registry;
             });

@@ -39,8 +39,21 @@ namespace zen
 		virtual InputReply OnMouseWheel(PlatformBaseWindow& /*window*/, float /*deltaX*/, float /*deltaY*/) { return InputReply::Unhandled(); }
 		/** キーの押下/解放。 */
 		virtual InputReply OnKey(PlatformBaseWindow& /*window*/, Key /*key*/, bool /*pressed*/) { return InputReply::Unhandled(); }
+		/**
+		* キーの押下/解放(修飾キー状態付き。HAL はこちらを呼ぶ)。既定は OnKey へ委譲するので、
+		* 修飾を要らないリスナーは OnKey だけを実装すればよい。
+		*/
+		virtual InputReply OnKeyEvent(PlatformBaseWindow& window, Key key, bool pressed, KeyModifier /*modifiers*/)
+		{
+			return OnKey(window, key, pressed);
+		}
 		/** 文字入力(UTF-32コードポイント)。テキスト入力用。 */
 		virtual InputReply OnChar(PlatformBaseWindow& /*window*/, uint32_t /*codepoint*/) { return InputReply::Unhandled(); }
+		/**
+		* IME 通知。Start に Handled を返したリスナーが合成を所有し、HAL は IME 既定の合成窓を出さない
+		* (リスナーが未確定文字列を自前で描く)。未処理なら OS 既定(合成窓表示・確定は OnChar で届く)。
+		*/
+		virtual InputReply OnImeComposition(PlatformBaseWindow& /*window*/, const ImeCompositionEvent& /*event*/) { return InputReply::Unhandled(); }
 		/** ウィンドウのフォーカス取得/喪失。 */
 		virtual void OnFocusChanged(PlatformBaseWindow& /*window*/, bool /*focused*/) {}
 		/** DPIスケールが変わった(モニタ間移動など)。 */
@@ -53,5 +66,11 @@ namespace zen
 		* HAL が黙って Hide してはならない(隠れた swapchain へ Wait/Present し続ける事故を防ぐ)。
 		*/
 		virtual bool OnCloseRequested(PlatformBaseWindow& /*window*/) { return false; }
+
+		/**
+		* OS のファイル D&D。Enter/Over で true を返すと「受け入れる」(カーソルがコピー表示になる)。
+		* Drop で true = 受け取った。Leave の戻り値は無視。同期(OS のドラッグループから呼ばれる)。
+		*/
+		virtual bool OnFileDrag(PlatformBaseWindow& /*window*/, const FileDragEvent& /*event*/) { return false; }
 	};
 }

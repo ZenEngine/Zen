@@ -230,7 +230,7 @@ namespace zen
 		// 他 viewport(プレビュー窓/サムネイル)には波及しない(エディタのツールバーはこのコマンドを送る)。
 		zen::ConsoleCommand g_cmdViewportViewMode{
 			u8"viewport.viewmode",
-			u8"メインビューポートの表示モード(ViewMode 値: 0=Lit 1=Unlit(未実装) 2=BaseColor "
+			u8"メインビューポートの表示モード(ViewMode 値: 0=Lit 1=Unlit 2=BaseColor "
 			u8"3=WorldNormal 4=Roughness 5=Metallic 6=Wireframe 7=Depth 8=SSAO "
 			u8"9=SceneColorHDR 10=RTAlbedo 11=RTNormal 12=RTInstance(レイトレ検証) "
 			u8"13=AmbientSH(gi.bakevolume 前後比較) 14=Hi-Z 15=Meshlet(要 r.VisBuffer 1) "
@@ -647,6 +647,12 @@ namespace zen
 			renderer->SetTaskSystem(_taskSystem.get()); // RenderGraph の並列コマンド記録用
 			renderer->SetViewportRegistry(&_viewports); // 矩形は毎フレーム draw item で供給(Tick)
 			renderer->SetGameUiSource(&_uiSystem->GetDrawList());
+			renderer->SetGameUiFontAtlas(_uiSystem->GetFontAtlasSource()); // FreeType アトラスの GPU 反映(null=ImGui 経路)
+			renderer->SetGameUiCursorProvider([]() -> CursorShape
+			{
+				// UiSystem はプロセスに 1 つ(g_uiSystem)。ImGui が矢印のときだけ参照される。
+				return UiSystem::GetCursorForRenderer();
+			});
 		}
 
 		// 開発用(--devpreview): 2 個目の World+描画添付+viewport を作り、小窓合成を実証する

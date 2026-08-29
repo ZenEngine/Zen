@@ -1,8 +1,12 @@
 #pragma once
 
 #include <ZnUiCore/Animation/UiAnimationClock.h>
+#include <ZnUiCore/Commands/UiCommand.h>
 #include <ZnUiCore/Input/UiInputDispatcher.h>
+#include <ZnUiCore/Signals/UiLifetimeScope.h>
+#include <ZnUiCore/Widgets/UiPopup.h>
 #include <ZnUiCore/Layout/UiLayoutTypes.h>
+#include <ZnUiCore/Paint/UiPaintContext.h>
 #include <ZnUiCore/Signals/UiBindingScheduler.h>
 #include <ZnUiCore/Signals/UiBindingScope.h>
 #include <ZnUiCore/UiCoreApi.h>
@@ -14,6 +18,7 @@
 
 namespace zen::ui
 {
+	class IUiClipboard;
 	class IUiFontProvider;
 	class UiDrawList;
 	class UiShow;
@@ -41,7 +46,8 @@ namespace zen::ui
 		static constexpr uint32_t kSceneLayer{ 0 };	// シーン viewport スロット(合成ルートが張る)
 		static constexpr uint32_t kGameLayer{ 1 };	// ゲームUI(HUD/メニュー)
 		static constexpr uint32_t kDebugLayer{ 2 };	// デバッグ/開発オーバーレイ
-		static constexpr uint32_t kLayerCount{ 3 };
+		static constexpr uint32_t kPopupLayer{ 3 };	// ポップアップ/メニュー/ツールチップ(UiRoot 自身が UiPopupHost を張る)
+		static constexpr uint32_t kLayerCount{ 4 };
 
 		UiRoot() = default;
 		~UiRoot();
@@ -54,13 +60,42 @@ namespace zen::ui
 		void SetFontProvider(IUiFontProvider* provider) noexcept { _fontProvider = provider; }
 		[[nodiscard]] IUiFontProvider* GetFontProvider() const noexcept { return _fontProvider; }
 
+		/** コマンド登録簿(アプリに 1 つ。非所有。null=コマンド層無効)。 */
+		void SetCommandRegistry(UiCommandRegistry* registry) noexcept { _commandRegistry = registry; }
+		[[nodiscard]] UiCommandRegistry* GetCommandRegistry() const noexcept { return _commandRegistry; }
+		[[nodiscard]] UiCommandRouter& GetCommandRouter() noexcept { return _commandRouter; }
+		[[nodiscard]] const UiCommandRouter& GetCommandRouter() const noexcept { return _commandRouter; }
+
+		/** OS クリップボード(非所有。null=無効。テキスト編集系が使う)。 */
+		void SetClipboard(IUiClipboard* clipboard) noexcept { _clipboard = clipboard; }
+		[[nodiscard]] IUiClipboard* GetClipboard() const noexcept { return _clipboard; }
+
 		//--- コンテンツ(レイヤー単位。他レイヤーには影響しない)
 
 		void SetLayer(uint32_t layer, std::unique_ptr<UiWidget> content);
 		[[nodiscard]] UiWidget* GetLayer(uint32_t layer) const noexcept;
 
-		/** 中身のある最前面レイヤー(フォーカスナビの対象)。無ければ nullptr。 */
+		/** 中身のある最前面レイヤー(フォーカスナビの対象。ポップアップ層は除く=ポップアップはモーダルで扱う)。 */
 		[[nodiscard]] UiWidget* GetTopmostLayer() const noexcept;
+
+		//--- ポップアップ(メニュー / コンボ / ツールチップ / 軽量ダイアログ。UiPopup.h)
+
+		/** ポップアップを開く(content はホストが所有。modal なら dispatcher のモーダルへ積む)。 */
+		UiPopupId OpenPopup(std::unique_ptr<UiWidget> content, const UiPopupOptions& options);
+		/** 閉じる(即座に非表示。unmount/破棄は次の UpdateLayout=配送中に呼んでも安全)。 */
+		void ClosePopup(UiPopupId id);
+		void ClosePopupGroup(uint32_t group);
+		void CloseAllPopups();
+		[[nodiscard]] bool IsPopupOpen(UiPopupId id) const noexcept;
+		[[nodiscard]] UiWidget* GetPopupContent(UiPopupId id) const noexcept;
+		/** widget を含むポップアップ(無ければ kUiPopupNone)。「自分の入っているポップアップを閉じる」に使う。 */
+		[[nodiscard]] UiPopupId FindPopupOf(const UiWidget& widget) const noexcept;
+		[[nodiscard]] std::size_t GetOpenPopupCount() const noexcept;
+
+		/** ツールチップ表示までのホバー時間(秒)。 */
+		void SetToolTipDelay(const float seconds) noexcept { _toolTipDelay = seconds; }
+		void SetToolTipStyle(const UiToolTipStyle& style) { _toolTipStyle = style; }
+		[[nodiscard]] bool IsToolTipShown() const noexcept { return _toolTipPopup != kUiPopupNone; }
 
 		/** 既定レイヤー(kSceneLayer)への設定。単一ツリーで使う場合の従来API。 */
 		void SetContent(std::unique_ptr<UiWidget> content) { SetLayer(kSceneLayer, std::move(content)); }
@@ -80,7 +115,10 @@ namespace zen::ui
 		/** dirty な場合のみ measure + arrange(定常フレームは即 return)。 */
 		void UpdateLayout();
 
-		/** 稼働中の遷移を前進させ、退場フェードが終わった UiShow の遅延 unmount を確定する。 */
+		/**
+		* 稼働中の遷移を前進させ、退場フェードが終わった UiShow の遅延 unmount を確定する。
+		* あわせてフォーカス中ウィジェットの OnFocusedTick とツールチップのホバー監視を行う。
+		*/
 		void TickAnimations(float deltaSeconds);
 
 		//--- UiShow の退場フェード(完了時に遅延 unmount する)
@@ -89,6 +127,8 @@ namespace zen::ui
 		void CancelDeferredHide(UiShow& show) noexcept;
 
 		[[nodiscard]] UiBindingScheduler& GetScheduler() noexcept { return _scheduler; }
+		/** レイヤーのマウントスコープ(ポップアップ/窓の所有・遅延コールバックの guard 用)。 */
+		[[nodiscard]] UiMountScope& GetLayerScope(const uint32_t layer) noexcept { return _layerScopes[layer]; }
 		[[nodiscard]] UiAnimationClock& GetAnimationClock() noexcept { return _animationClock; }
 		[[nodiscard]] UiInputDispatcher& GetInputDispatcher() noexcept { return _inputDispatcher; }
 
@@ -96,10 +136,14 @@ namespace zen::ui
 		void NotifyWidgetUnmounted(UiWidget& widget) noexcept { _inputDispatcher.OnWidgetUnmounted(widget); }
 
 		/**
-		* 再描画要求があるフレームだけ全再記録する(容量は保持=再記録もヒープアロケゼロ)。
+		* 再描画要求があるフレームだけ再記録する(容量は保持=再記録もヒープアロケゼロ)。
 		* false を返したフレームは前回の drawList をそのまま描画側が再利用する。
+		* UiCacheLayer 配下は clean なら記録済みを連結するだけ(再記録されるのは dirty な境界と境界外)。
 		*/
 		bool PaintIfNeeded(UiDrawList& drawList);
+
+		/** 直近の PaintIfNeeded(true を返した回)の統計。 */
+		[[nodiscard]] const UiPaintStats& GetLastPaintStats() const noexcept { return _lastPaintStats; }
 
 		/**
 		* 直近の paint で UiViewportSlot が発行した viewport 合成項目(paint 順)。
@@ -124,19 +168,35 @@ namespace zen::ui
 	private:
 		static constexpr uint64_t kNoFrame{ static_cast<uint64_t>(-1) };
 
+		[[nodiscard]] bool HasAnyLayer() const noexcept;
+		[[nodiscard]] UiPopupHost* GetPopupHost() const noexcept;
+		UiPopupHost& EnsurePopupHost();
+		void UpdateToolTip(float deltaSeconds);
+
 		// レイヤーごとに: コンテンツ + マウント境界スコープ + 誤用検出用の最終 SetLayer フレーム。
 		// スコープは対応コンテンツより後に宣言する(effect が死んでからウィジェットが死ぬ)。
 		std::unique_ptr<UiWidget> _layers[kLayerCount]{};
-		UiBindingScope _layerScopes[kLayerCount]{};
-		uint64_t _lastSetLayerFrame[kLayerCount]{ kNoFrame, kNoFrame, kNoFrame };
+		UiMountScope _layerScopes[kLayerCount]{};
+		uint64_t _lastSetLayerFrame[kLayerCount]{ kNoFrame, kNoFrame, kNoFrame, kNoFrame };
 		// 連続フレームでの SetLayer 回数(誤用=毎フレーム再構築の検出。単発のリロードは 1 のまま)。
 		uint32_t _consecutiveSetLayer[kLayerCount]{};
 		UiBindingScheduler _scheduler;
 		UiAnimationClock _animationClock;
 		UiInputDispatcher _inputDispatcher{ *this };
+		UiCommandRouter _commandRouter{ *this };
+		UiCommandRegistry* _commandRegistry{ nullptr };
 		TArray<UiShow*> _pendingHides;	// 退場フェード中の UiShow(非所有。unmount/再表示で自己解除)
 		TArray<UiViewportSlotItem> _viewportSlots; // 直近 paint の viewport 合成項目(UiViewportSlot が発行)
 		IUiFontProvider* _fontProvider{ nullptr };
+		IUiClipboard* _clipboard{ nullptr };
+		UiPaintStats _lastPaintStats{};
+		// ツールチップ: ホバー元(ツールチップ文字列を持つ最寄りの祖先)が一定時間変わらなければ表示。
+		UiToolTipStyle _toolTipStyle{};
+		UiWidgetHandle _toolTipSource{};
+		UiPopupId _toolTipPopup{ kUiPopupNone };
+		float _toolTipDelay{ 0.5f };
+		float _toolTipHoverSeconds{ 0.0f };
+		uint32_t _toolTipPointerSerial{ 0 };
 		Vector2f _viewportSize{};
 		uint64_t _frameNumber{ 0 };
 		bool _repaintRequested{ true };

@@ -5,7 +5,8 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using ZenEditor.Core.Assets;
 using ZenEditor.DetailPanel;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
+using ZenEditor.AssetTools;
 using ZenEditor.Reflection.Entities;
 
 namespace ZenEditor.PrefabEditor.Integration
@@ -15,26 +16,29 @@ namespace ZenEditor.PrefabEditor.Integration
     {
         private readonly IAssetManager _assets;
         private readonly EntityFactory _entities;
-        private readonly AssetReferencePropertyEditor _assetEditor; // 必須(DI singleton。野良 new 禁止)
+        private readonly IPropertyEditorRegistry _propertyEditors; // 必須(DI singleton。野良 new 禁止)
+        private readonly ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? _customizations;
         private readonly ZenEditor.RuntimePreview.AssetPreviewService? _preview;
-        private readonly ZenEditor.Extensibility.IClipboardService? _clipboard;
+        private readonly ZenEditor.UI.IClipboardService? _clipboard;
         private readonly ZenEditor.Core.Services.ILogService? _log;
-        private readonly ZenEditor.Ipc.RuntimeChannel? _channel; // ビューポートツールバーの IPC 宛先
+        private readonly ZenEditor.RuntimePreview.IPreviewCommands? _previewCommands; // ビューポートツールバーの送信先
 
         public PrefabAssetEditorProvider(
-            IAssetManager assets, EntityFactory entities, AssetReferencePropertyEditor assetEditor,
+            IAssetManager assets, EntityFactory entities, IPropertyEditorRegistry propertyEditors,
             ZenEditor.RuntimePreview.AssetPreviewService? preview = null,
-            ZenEditor.Extensibility.IClipboardService? clipboard = null,
+            ZenEditor.UI.IClipboardService? clipboard = null,
             ZenEditor.Core.Services.ILogService? log = null,
-            ZenEditor.Ipc.RuntimeChannel? channel = null)
+            ZenEditor.RuntimePreview.IPreviewCommands? previewCommands = null,
+            ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations = null)
         {
             _assets = assets;
             _entities = entities;
-            _assetEditor = assetEditor;
+            _propertyEditors = propertyEditors;
+            _customizations = customizations;
             _preview = preview;
             _clipboard = clipboard;
             _log = log;
-            _channel = channel;
+            _previewCommands = previewCommands;
         }
 
         public Type AssetType => typeof(Prefab.PrefabAsset);
@@ -50,8 +54,8 @@ namespace ZenEditor.PrefabEditor.Integration
 
             Window? owner =
                 (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
-            PrefabEditorLauncher.OpenAsset(owner, request.VirtualPath, prefab, _entities, _assetEditor, _assets,
-                request.AssetId, _preview, _clipboard, _log, _channel);
+            PrefabEditorLauncher.OpenAsset(owner, request.VirtualPath, prefab, _entities, _propertyEditors, _assets,
+                request.AssetId, _preview, _clipboard, _log, _previewCommands, _customizations);
         }
     }
 }

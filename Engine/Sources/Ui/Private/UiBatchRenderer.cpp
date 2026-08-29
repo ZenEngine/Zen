@@ -1,6 +1,7 @@
 #include "UiBatchRenderer.h"
 
 #include "ImGuiFontProvider.h"
+#include "UiFontAtlasUploader.h"
 
 #include <ZnCore/AssertionMacros.h>
 #include <ZnUi/ImGuiRenderer.h>
@@ -79,7 +80,7 @@ namespace zen
 		ZEN_ASSERT(_pipeline.IsValid());
 	}
 
-	uint32_t UiBatchRenderer::ResolveTexture(const uint32_t texture)
+	uint32_t UiBatchRenderer::ResolveTexture(const uint32_t texture) const
 	{
 		if (texture == ui::kUiTextureNone)
 		{
@@ -89,6 +90,11 @@ namespace zen
 		{
 			// atlas は成長で SRV index が変わるため、描画のたびに現在値へ解決する。
 			return static_cast<uint32_t>(ImGui::GetIO().Fonts->TexData->GetTexID());
+		}
+		if (UiFontAtlasUploader::Owns(texture))
+		{
+			// FreeType アトラスページ(UiRenderer が構築時に Sync 済み)。
+			return _fontAtlas != nullptr ? _fontAtlas->Resolve(texture, kNoTextureSentinel) : kNoTextureSentinel;
 		}
 		// 予約: 2以降はゲームテクスチャ(M5でブリッジ/レジストリ経由の解決に置き換える)。
 		return texture - 2;

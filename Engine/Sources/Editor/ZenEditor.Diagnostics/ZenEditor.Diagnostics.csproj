@@ -7,7 +7,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
-    <ProjectReference Include="..\ZenEditor.Extensibility\ZenEditor.Extensibility.csproj" />
     <ProjectReference Include="..\ZenEditor.Ipc\ZenEditor.Ipc.csproj" />
     <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
   </ItemGroup>

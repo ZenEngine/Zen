@@ -149,6 +149,19 @@ namespace ZenEditor.Reflection.Config
             {
                 meta["ToolTip"] = tip;
             }
+            // [FilePath]: string をパス編集子(テキスト + 選択ボタン)で出す。
+            if (m.GetCustomAttribute<FilePathAttribute>() is { } filePath)
+            {
+                meta["FilePath"] = filePath.Kind == FilePathKind.Folder ? "Folder" : "File";
+                if (!string.IsNullOrEmpty(filePath.Extensions))
+                {
+                    meta["FilePathFilter"] = filePath.Extensions;
+                }
+                if (!string.IsNullOrEmpty(filePath.Title))
+                {
+                    meta["FilePathTitle"] = filePath.Title;
+                }
+            }
             return meta;
         }
 
@@ -196,9 +209,33 @@ namespace ZenEditor.Reflection.Config
             return new ConfigSchema(new TypeRegistry("config", types), root, section);
         }
 
+        /// <summary>
+        /// 既定値の供給元 = 既定コンストラクタで作ったインスタンスの値(C# 設定クラスはコンストラクタで初期値を
+        /// 入れる規約)。DetailPanel の「元の値へ戻す」判定は Property.Default を使うので、これが無いと
+        /// 型のゼロ値(double なら 0)と比較されて、初期値のままでも Reset が出てしまう。
+        /// 既定コンストラクタが無い/例外を投げる型は null(従来どおりゼロ値)。
+        /// </summary>
+        private static StructValue? DefaultValuesOf(Type type)
+        {
+            try
+            {
+                if (type.IsAbstract || (!type.IsValueType && type.GetConstructor(Type.EmptyTypes) == null))
+                {
+                    return null;
+                }
+                object? instance = Activator.CreateInstance(type);
+                return instance != null ? ReadValues(instance) : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         private static ZnClass BuildClass(Type type, List<ZnType> types, HashSet<string> registered)
         {
             var fields = new List<Property>();
+            StructValue? defaults = DefaultValuesOf(type);
             foreach (Member m in StructMembers(type))
             {
                 fields.Add(new Property
@@ -209,6 +246,7 @@ namespace ZenEditor.Reflection.Config
                     Type = BuildTypeRef(m.Type, types, registered),
                     Flags = ReadOnlyOf(m.Info) ? PropertyFlags.ReadOnly : PropertyFlags.None,
                     Meta = FieldMeta(m),
+                    Default = defaults?.Field(m.Name)?.Clone(),
                 });
             }
             return new ZnClass { Id = TypeIdOf(type), Name = type.Name, Fields = fields };
@@ -259,6 +297,7 @@ namespace ZenEditor.Reflection.Config
         {
             if (!registered.Add(TypeIdOf(t).Value)) return;
             var fields = new List<Property>();
+            StructValue? defaults = DefaultValuesOf(t);
             foreach (Member m in StructMembers(t))
             {
                 fields.Add(new Property
@@ -268,6 +307,7 @@ namespace ZenEditor.Reflection.Config
                     Category = CategoryOf(m.Info),
                     Type = BuildTypeRef(m.Type, types, registered),
                     Meta = FieldMeta(m),
+                    Default = defaults?.Field(m.Name)?.Clone(),
                 });
             }
             types.Add(new ZnStruct { Id = TypeIdOf(t), Name = t.Name, Fields = fields });

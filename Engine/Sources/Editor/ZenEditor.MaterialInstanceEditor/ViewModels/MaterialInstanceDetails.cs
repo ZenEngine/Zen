@@ -64,6 +64,15 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
     {
         private readonly Dictionary<string, IValueSlot> _slots = new(StringComparer.Ordinal);
 
+        /// <summary>編集対象(leaf)の id。親ピッカーの customization が「自分自身/循環」を除外するのに使う。</summary>
+        public AssetId SelfId { get; internal set; }
+
+        /// <summary>
+        /// 親を同期に辿る関数(VM のキャッシュ→ .znasset ヘッダ)。無効 id = 親なし。
+        /// 親ピッカーの循環除外(<see cref="MaterialInstanceRows.WouldCreateCycle"/>)に渡す。
+        /// </summary>
+        public Func<AssetId, AssetId>? ResolveParent { get; internal set; }
+
         internal void Add(string fieldName, IValueSlot slot) => _slots[fieldName] = slot;
 
         public IValueSlot Slot(Property field) =>
@@ -129,6 +138,12 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
     /// </summary>
     public static class MaterialInstanceRows
     {
+        /// <summary>
+        /// 詳細パネルの解決キー(クラス Id)。フィールド集合はアセットごとに動的だが、customization
+        /// (<see cref="MaterialInstanceDetailsCustomization"/>)はこの Id に紐づけて 1 回だけ登録する。
+        /// </summary>
+        public const string ClassId = "MaterialInstance";
+
         /// <summary>アセットピッカー編集子を差すフィールドの目印(値 = <see cref="ParentPicker"/> 等)。</summary>
         public const string AssetPickerMeta = "AssetPicker";
 

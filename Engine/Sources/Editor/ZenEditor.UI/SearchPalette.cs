@@ -45,7 +45,7 @@ namespace ZenEditor.UI
     {
         /// <summary>
         /// 検索欄をこの項目数<b>超過</b>のときだけ表示する(メニュー検索と同じ思想。
-        /// 例: <c>ZenEditor.Extensibility.MenuSearch.DefaultThreshold</c>)。null = 常時表示(既定)。
+        /// 例: <c>ZenEditor.UI.MenuSearch.DefaultThreshold</c>)。null = 常時表示(既定)。
         /// </summary>
         public int? SearchThreshold { get; init; }
 

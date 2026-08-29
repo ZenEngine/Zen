@@ -175,6 +175,19 @@ namespace zen::ui
 		/** 記録をやり直す(容量は保持)。fullRect は初期クリップ(通常はビューポート)。 */
 		void Reset(const UiRect& fullRect);
 
+		/**
+		* 記録をやり直し、初期変換も与える(部分木 paint cache 用。境界の外側で積まれている変換を
+		* 引き継いで記録するので、再生時は頂点をそのまま連結できる)。
+		*/
+		void Reset(const UiRect& fullRect, const UiTransform2D& initialTransform);
+
+		/**
+		* 別の DrawList の記録内容を末尾へ連結する(頂点はそのまま、インデックス/形状/コマンドの
+		* オフセットだけ付け替える)。other は自分と同じ座標系(画面・変換適用済み)で記録済みであること。
+		* 先頭コマンドが末尾コマンドとクリップ/テクスチャ一致なら併合する。
+		*/
+		void Append(const UiDrawList& other);
+
 		//--- クリップ
 
 		/** 現在のクリップと交差した矩形をスタックに積む。 */

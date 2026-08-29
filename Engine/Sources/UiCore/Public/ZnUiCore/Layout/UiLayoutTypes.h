@@ -58,6 +58,16 @@ namespace zen::ui
 		Horizontal,
 	};
 
+	/** UiDockPanel での子の張り付き先。 */
+	ZNENUM()
+	enum class UiDock : uint8_t
+	{
+		Left,
+		Top,
+		Right,
+		Bottom,
+	};
+
 	/**
 	* 親パネルが解釈する子の配置パラメータ(POD)。子ウィジェット自身が保持する
 	* (独立した Slot オブジェクトは作らない)。
@@ -81,5 +91,19 @@ namespace zen::ui
 		UiAlignment crossAlignment{ UiAlignment::Start };
 		ZNPROPERTY()
 		float flexGrow{ 0.0f };
+
+		//--- UiGrid が解釈(セル位置とスパン)
+		ZNPROPERTY()
+		uint16_t gridRow{ 0 };
+		ZNPROPERTY()
+		uint16_t gridColumn{ 0 };
+		ZNPROPERTY()
+		uint16_t gridRowSpan{ 1 };
+		ZNPROPERTY()
+		uint16_t gridColumnSpan{ 1 };
+
+		//--- UiDockPanel が解釈
+		ZNPROPERTY()
+		UiDock dock{ UiDock::Left };
 	};
 }

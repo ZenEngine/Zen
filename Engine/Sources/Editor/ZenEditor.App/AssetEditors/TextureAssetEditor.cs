@@ -6,9 +6,8 @@ using ZenEditor.Controls;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel.ViewModels;
-using ZenEditor.Extensibility;
-using ZenEditor.Reflection.Config;
 using ZenEditor.UI;
+using ZenEditor.Reflection.Config;
 
 namespace ZenEditor.App.AssetEditors
 {
@@ -21,7 +20,7 @@ namespace ZenEditor.App.AssetEditors
     public static class TextureAssetEditor
     {
         public static void Open(IUndoService? undo, string virtualPath, Texture2DAsset texture, IClipboardService? clipboard,
-            IAssetManager assetManager)
+            IAssetManager assetManager, ZenEditor.DetailPanel.IPropertyEditorRegistry editors)
         {
             TextureSourceData? source = texture.SourceData;
             string dimensions = source is { Width: > 0 } ? $" ({source.Width}×{source.Height})" : string.Empty;
@@ -39,7 +38,14 @@ namespace ZenEditor.App.AssetEditors
                 });
             viewer.Bind(TextureViewer.AddressModeProperty,
                 new Avalonia.Data.Binding(nameof(Texture2DAsset.AddressMode)) { Source = texture });
+            // 呼び手所有(AssetSystemV2_BulkApi.md L1): ピクセルはビューアが持ち、bulk 側のキャッシュは
+            // ロード前の状態へ戻す(4K テクスチャがアセットに居座らない)。
+            bool wasLoaded = source?.Pixels?.IsLoaded ?? false;
             byte[]? pixels = source?.Pixels?.Load();
+            if (source?.Pixels != null && !wasLoaded)
+            {
+                source.Pixels.Unload();
+            }
             if (source != null && pixels != null && pixels.Length >= source.Width * source.Height * 4)
             {
                 viewer.Source = new ViewModels.TexturePixelSource(source.Width, source.Height, pixels);
@@ -47,7 +53,8 @@ namespace ZenEditor.App.AssetEditors
 
             // 右: プロパティ詳細。
             ConfigSchema schema = ConfigReflector.BuildSchema(typeof(Texture2DAsset));
-            var vm = new DetailPanelViewModel(undo, schema.Registry, new SelectionService(), clipboard);
+            var vm = new DetailPanelViewModel(undo, schema.Registry, new SelectionService(), clipboard,
+                editors: editors); // 共有編集子(省略 = 空レジストリに落ちる罠)
             vm.SetObject(schema.Root, new NativeTarget(texture));
             var details = new Border
             {
@@ -56,10 +63,23 @@ namespace ZenEditor.App.AssetEditors
                 Child = new ZenEditor.DetailPanel.Views.DetailPanel { DataContext = vm },
             };
 
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,340") };
+            // ビューポート(可変)| ドラッグ可能な仕切り | 詳細パネル(px・可変)。MeshPreviewEditorView と同じ構成。
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star) { MinWidth = 320 });
+            grid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+            grid.ColumnDefinitions.Add(new ColumnDefinition(340, GridUnitType.Pixel) { MinWidth = 240 });
+            var splitter = new GridSplitter
+            {
+                Width = 5,
+                Background = new SolidColorBrush(Color.FromRgb(0x0F, 0x11, 0x13)),
+                ResizeDirection = GridResizeDirection.Columns,
+                ResizeBehavior = GridResizeBehavior.PreviousAndNext,
+            };
             Grid.SetColumn(viewer, 0);
-            Grid.SetColumn(details, 1);
+            Grid.SetColumn(splitter, 1);
+            Grid.SetColumn(details, 2);
             grid.Children.Add(viewer);
+            grid.Children.Add(splitter);
             grid.Children.Add(details);
 
             // シェルフ: アセットエディタ共通(Save+●+Browse)。dirty は AssetManager の追跡に追従。

@@ -19,14 +19,23 @@ namespace ZenEditor.Controls
             AvaloniaProperty.Register<HighlightTextBlock, string?>(nameof(SearchText));
 
         /// <summary>一致箇所の背景ブラシ。</summary>
+        /// <summary>
+        /// 一致部分の背景。既定はテーマキー <c>ZenControlsHighlightBrush</c>(ControlResources)を
+        /// Template 優先度で結ぶので、ローカル指定/スタイルが常に勝つ。コード側で色は持たない。
+        /// </summary>
         public static readonly StyledProperty<IBrush?> HighlightBrushProperty =
-            AvaloniaProperty.Register<HighlightTextBlock, IBrush?>(
-                nameof(HighlightBrush),
-                new SolidColorBrush(Color.FromArgb(0x66, 0xFF, 0xC1, 0x07)));
+            AvaloniaProperty.Register<HighlightTextBlock, IBrush?>(nameof(HighlightBrush));
 
         /// <summary>一致箇所の文字色(未指定なら通常色のまま)。</summary>
         public static readonly StyledProperty<IBrush?> HighlightForegroundProperty =
             AvaloniaProperty.Register<HighlightTextBlock, IBrush?>(nameof(HighlightForeground));
+
+        public HighlightTextBlock()
+        {
+            ControlResources.Ensure();
+            Bind(HighlightBrushProperty, this.GetResourceObservable("ZenControlsHighlightBrush"),
+                Avalonia.Data.BindingPriority.Template);
+        }
 
         public string? SearchText
         {

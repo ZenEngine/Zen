@@ -2,15 +2,39 @@
 
 #include <ZnUi/UiApi.h>
 #include <ZnUiCore/Paint/UiDrawList.h>
+#include <ZnUiCore/Text/FreeTypeFontProvider.h>
+#include <ZnUiCore/Text/UiFontAtlas.h>
+#include <ZnUiCore/Commands/UiCommand.h>
 #include <ZnUiCore/UiRoot.h>
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace zen
 {
+	class PlatformBaseApplication;
+	class PlatformBaseWindow;
 	class ResourceManager;
 	class UiLayoutHost;
+	class UiWindow;
+
+	/**
+	* 追加ウィンドウ 1 枚ぶんのゲームUI(窓 + UiRoot + DrawList)。UiSystem が所有し、閉じた窓は
+	* 非表示のままプールされ次の OpenWindow で再利用される(swapchain を作り直さない)。
+	*/
+	struct ZNUI_API UiWindowSurface final
+	{
+		std::shared_ptr<UiWindow> window;
+		std::unique_ptr<ui::UiRoot> root;
+		ui::UiDrawList drawList;
+		float contentScale{ 1.0f };
+		Vector2f lastMousePosition{};
+		std::size_t generation{ 0 };	// Open のたびに進む(所有者の遅延クローズが別の再利用を閉じない)
+		bool open{ false };
+
+		[[nodiscard]] PlatformBaseWindow* GetPlatformWindow() const noexcept;
+	};
 
 	namespace input
 	{
@@ -37,6 +61,30 @@ namespace zen
 		UiSystem& operator=(const UiSystem&) = delete;
 
 		[[nodiscard]] ui::UiRoot& GetRoot() noexcept { return _root; }
+
+		//--- 追加ウィンドウ(A5)
+
+		/** 新しい OS 窓を開き、content をそのゲームUIレイヤーに載せる(閉じた窓があれば再利用)。 */
+		UiWindowSurface* OpenWindow(StringView title, uint32_t width, uint32_t height, std::unique_ptr<ui::UiWidget> content,
+			ui::UiMountScope* owner = nullptr);	// owner を渡すとそのスコープ破棄で窓も閉じる
+		/** 窓を閉じる(非表示にして内容を外す。窓はプールに残る)。 */
+		void CloseWindow(UiWindowSurface& surface);
+		[[nodiscard]] UiWindowSurface* FindSurface(const PlatformBaseWindow& window) noexcept;
+		/** 窓 → UiRoot(メイン窓なら GetRoot()、追加窓ならそのサーフェス、未知なら nullptr)。 */
+		[[nodiscard]] ui::UiRoot* FindRoot(const PlatformBaseWindow& window) noexcept;
+		[[nodiscard]] float GetContentScaleFor(const PlatformBaseWindow& window) const noexcept;
+		[[nodiscard]] bool IsMainWindow(const PlatformBaseWindow& window) const noexcept;
+		[[nodiscard]] std::size_t GetOpenWindowCount() const noexcept;
+		[[nodiscard]] const std::vector<std::unique_ptr<UiWindowSurface>>& GetSurfaces() const noexcept { return _surfaces; }
+
+		/** アプリのコマンド登録簿(全 UiRoot が共有)。 */
+		[[nodiscard]] ui::UiCommandRegistry& GetCommands() noexcept { return *_commands; }
+
+		/** Inspector Lite(ImGui)の描画(UiRenderer のオーバーレイフックから)。 */
+		static void DrawInspectorOverlay();
+		/** プラットフォーム層(ネイティブダイアログ等)。 */
+		[[nodiscard]] PlatformBaseApplication* GetPlatformApplication() const noexcept;
+		[[nodiscard]] PlatformBaseWindow* GetMainPlatformWindow() const noexcept;
 
 		/** GameUi パスが消費する記録済み DrawList(無変化フレームは前回内容のまま)。 */
 		[[nodiscard]] const ui::UiDrawList& GetDrawList() const noexcept { return _drawList; }
@@ -77,6 +125,18 @@ namespace zen
 		void SetResourceManager(ResourceManager* resources) noexcept;
 
 		/**
+		* フォントアトラスの供給元(FreeType バックエンド時のみ非 null)。UiRenderer へ渡すと
+		* 構築時に GPU へ反映される(`ui.textBackend`)。
+		*/
+		[[nodiscard]] ui::IUiFontAtlasSource* GetFontAtlasSource() const noexcept { return _fontAtlasSource; }
+
+		/** 直近のマウス位置に対する UI のカーソル形状(ImGui が要求しないとき UiRenderer が適用する)。 */
+		[[nodiscard]] CursorShape GetDesiredCursor() const noexcept;
+
+		/** 関数ポインタ経由の橋渡し(UiRenderer のカーソル provider 用。UiSystem 未生成なら矢印)。 */
+		[[nodiscard]] static CursorShape GetCursorForRenderer() noexcept;
+
+		/**
 		* アクション入力ハブ(合成ルートが注入。非所有・UiSystem より長生きする前提)。
 		* パッドナビは nav アクションを読むだけ(ポーリングは EngineLoop の 1 箇所)。UI がフォーカスを
 		* 持つ間だけ UiNav コンテキストを高 priority で積み、consume で下位(エディタカメラ)から奪う。
@@ -87,11 +147,18 @@ namespace zen
 		struct GamepadNav;	// ゲームパッド→navアクション変換(実装は cpp。エッジ検出+スティック閾値)
 
 		std::unique_ptr<ui::IUiFontProvider> _fontProvider;
+		ui::IUiFontAtlasSource* _fontAtlasSource{ nullptr };	// _fontProvider が FreeType のとき同一オブジェクト
+		ui::FreeTypeFontProvider* _freeTypeProvider{ nullptr };	// 統計用(非所有・同上)
 		std::unique_ptr<class UiInputBackend> _inputBackend;
+		std::unique_ptr<class UiClipboardBridge> _clipboard;
+		std::unique_ptr<class UiWidgetInspector> _inspector;
+		std::unique_ptr<ui::UiCommandRegistry> _commands;
+		float _statsLogTimer{ 0.0f };
 		std::unique_ptr<GamepadNav> _gamepadNav;
 		std::unique_ptr<UiLayoutHost> _layoutHost;
 		ui::UiRoot _root;
 		ui::UiDrawList _drawList;
 		float _contentScale{ 1.0f };
+		std::vector<std::unique_ptr<UiWindowSurface>> _surfaces;
 	};
 }

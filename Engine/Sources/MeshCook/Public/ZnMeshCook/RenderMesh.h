@@ -4,6 +4,7 @@
 #include <ZnCore/Math/Vector3.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Reflection/TypeInfo.h> // ZNSTRUCT/ZNPROPERTY マーカー(product 宣言)
+#include <ZnMesh/MeshTypes.h> // MeshValidationIssue(cook 入口の診断)
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -313,10 +314,38 @@ namespace zen
 	inline constexpr uint32_t kCollisionFlagUseComplexAsSimple{ 1u << 0 };
 
 	/**
-	* MeshDescriptor → 描画用メッシュへ変換する。
-	* faceVertex を頂点とし(法線/UV の分割を保持)、polygon を fan 三角形化、polygon group を submesh にする。
+	* cook の必須入口。BuildRenderMesh() / BuildSkinnedRenderMesh() の**前に必ず**呼ぶ。
+	*  - topology / 属性チャンネル整合 / 非有限値の検証(MeshDescriptor::Validate。エラー = false)
+	*  - 不足している faceVertex 法線の生成(欠落を固定値で置き換えない。FBX/glTF は法線なしソースが普通にある)
+	*  - 接続情報の確定(以後 topology を変えない限り const 読みは並列安全)
+	* outIssues(非 null)にはエラーと警告(縮退 polygon 等)を書き込む。false = cook 不可。
 	*/
-	[[nodiscard]] RenderMeshData BuildRenderMesh(const MeshDescriptor& mesh);
+	[[nodiscard]] bool PrepareMeshDescriptorForCook(
+		MeshDescriptor& mesh, std::vector<MeshValidationIssue>* outIssues = nullptr);
+
+	/**
+	* MeshDescriptor → 描画用メッシュへ変換する。
+	* faceVertex を頂点とし(法線/UV の分割を保持)、polygon group を submesh にする。
+	* 三角形化は MeshDescriptor::BuildTriangles()(earcut)= 正典三角形化を消費する。
+	* index buffer と MikkTSpace 入力は同一の三角形列になる。
+	* 事前に PrepareMeshDescriptorForCook() を呼ぶこと。outIssues(非 null)には
+	* 非単純 polygon(fan フォールバック)の警告を**追記**する。
+	*/
+	[[nodiscard]] RenderMeshData BuildRenderMesh(
+		const MeshDescriptor& mesh, std::vector<MeshValidationIssue>* outIssues = nullptr);
+
+	/**
+	* MikkTSpace 接線を**再計算**して <paramref name="mesh"/> の頂点へ焼き直す(cook 時の既定経路)。
+	* タンジェントは派生データ(法線/UV から決定的に再構築可能)なので、真実は cook 側に置く —
+	* アルゴリズム/フォーマット変更はツールスタンプ経由の再 cook だけで全メッシュへ自動反映され、
+	* ソース(ZMGI)の再 import を要求しない。ZMGI 側の tangent はオーサリング済み値の持ち込み用
+	* (cook 設定 useImportedTangents=true のときだけ採用)。
+	* 実装: index 列をコーナー展開 → MikkTSpace(コーナー粒度=ベイカー同期の契約)→ 再溶接。
+	* 三角形順と index 数は不変 = submesh 範囲は保存される。UV が全て (0,0) のメッシュは
+	* 接線なし(w=0)へ揃える(シェーダは cotangent フォールバック)。
+	* **static 専用**: スキンドはウェイトが vertices 並列のため溶接し直せない(呼ばないこと)。
+	*/
+	void RecomputeTangentsMikkTSpace(RenderMeshData& mesh);
 
 	/**
 	* メッシュレットと LOD チェーンを生成して <paramref name="mesh"/> に焼き込む(cook 時に呼ぶ)。

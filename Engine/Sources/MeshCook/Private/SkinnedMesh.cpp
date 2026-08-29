@@ -118,7 +118,8 @@ namespace zen
 		return hash;
 	}
 
-	SkinnedRenderMeshData BuildSkinnedRenderMesh(const MeshDescriptor& mesh, const Span<const SkinWeight> pointWeights)
+	SkinnedRenderMeshData BuildSkinnedRenderMesh(const MeshDescriptor& mesh, const Span<const SkinWeight> pointWeights,
+		std::vector<MeshValidationIssue>* outIssues)
 	{
 		SkinnedRenderMeshData out{};
 		RenderMeshData& base{ out.base };
@@ -187,21 +188,34 @@ namespace zen
 			maxZ = position.GetZ() > maxZ ? position.GetZ() : maxZ;
 		}
 
-		// polygon group → submesh(RenderMesh.cpp の BuildRenderMesh と同一規則)。
+		// polygon group → submesh(RenderMesh.cpp の BuildRenderMesh と同一規則)。三角形化も同じ
+		// 正典三角形化(BuildTriangles = earcut)を消費する = static/skinned で index が食い違わない。
 		const uint32_t groupCount{ static_cast<uint32_t>(mesh.GetPolygonGroupCount()) };
 		std::vector<std::vector<uint32_t>> indicesByGroup(static_cast<size_t>(groupCount) + 1);
 
-		for (const MeshPolygon& polygon : mesh.GetPolygons())
+		std::vector<MeshPolygonId> nonSimplePolygons{};
+		const std::vector<MeshTriangle> triangles{
+			mesh.BuildTriangles(MeshWindingOrder::CounterClockwise, &nonSimplePolygons) };
+		if (outIssues)
 		{
-			const uint32_t group{ polygon.polygonGroup.IsValid() ? polygon.polygonGroup.GetValue() : groupCount };
-			const uint32_t first{ polygon.firstFaceVertex.GetValue() };
-			std::vector<uint32_t>& indices{ indicesByGroup[group] };
-			for (uint32_t k = 1; k + 1 < polygon.faceVertexCount; ++k)
+			for (const MeshPolygonId polygon : nonSimplePolygons)
 			{
-				indices.push_back(remap[first]);
-				indices.push_back(remap[first + k]);
-				indices.push_back(remap[first + k + 1]);
+				MeshValidationIssue issue{};
+				issue.severity = MeshValidationSeverity::Warning;
+				issue.code = MeshValidationCode::NonSimplePolygon;
+				issue.elementIndex = polygon.GetValue();
+				issue.message = u8"Polygon is not simple (earcut failed); fan triangulation fallback was used.";
+				outIssues->push_back(issue);
 			}
+		}
+		for (const MeshTriangle& triangle : triangles)
+		{
+			const MeshPolygon& polygon{ mesh.GetPolygon(triangle.sourcePolygon) };
+			const uint32_t group{ polygon.polygonGroup.IsValid() ? polygon.polygonGroup.GetValue() : groupCount };
+			std::vector<uint32_t>& indices{ indicesByGroup[group] };
+			indices.push_back(remap[triangle.faceVertex0.GetValue()]);
+			indices.push_back(remap[triangle.faceVertex1.GetValue()]);
+			indices.push_back(remap[triangle.faceVertex2.GetValue()]);
 		}
 
 		for (uint32_t group = 0; group < indicesByGroup.size(); ++group)

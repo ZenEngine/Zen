@@ -94,6 +94,17 @@ namespace zen
 		[[nodiscard]] uint32_t SlotsSrv() const noexcept { return _slots.Srv(); }
 
 		/**
+		* 永続バッファの **グラフ追跡ハンドル**(1 グラフ 1 import。GpuSceneArray::TrackedHandle)。
+		* シェーダは bindless index(上の *Srv())で直読みするが、**async compute のカリング**は upload copy
+		* との順序を RenderGraph に張らせる必要がある = 読みパスが `builder.Read(handle, SrvCompute)` で
+		* 宣言する(宣言なし = wait edge なし = 並走する compute が書き込み途中のレコードを読む)。
+		* 論理的に非破壊(追跡状態の登録のみ)なので const。
+		*/
+		[[nodiscard]] RGBufferHandle InstancesHandle(RenderGraph& graph) const { return _instances.TrackedHandle(graph); }
+		[[nodiscard]] RGBufferHandle PrevTransformsHandle(RenderGraph& graph) const { return _prevTransforms.TrackedHandle(graph); }
+		[[nodiscard]] RGBufferHandle SlotsHandle(RenderGraph& graph) const { return _slots.TrackedHandle(graph); }
+
+		/**
 		* リゾルブバケット(ユニークな resolve PSO の集合)。index は永続(スロットテーブルが参照)。
 		* 参照が 0 になったバケットは**無効ハンドル**になり(ホットリロードで PSO が破棄され得るため
 		* dangling を draw しない)、後続の新規マテリアルが index を再利用する。リゾルブパスは

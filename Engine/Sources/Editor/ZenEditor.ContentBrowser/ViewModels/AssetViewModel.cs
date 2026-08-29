@@ -12,9 +12,9 @@ using ZenEditor.ContentBrowser.Services;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
+using ZenEditor.AssetTools;
 using ZenEditor.Mvvm;
-using ZenEditor.UI.Services;
 
 namespace ZenEditor.ContentBrowser.ViewModels
 {
@@ -144,30 +144,12 @@ namespace ZenEditor.ContentBrowser.ViewModels
 
         // ===== 型カラー(タイル下部バー) =====
 
-        // TypeId → バー色。descriptor.AccentColor 由来。未登録型は(後から登録される可能性があるので)
-        // キャッシュせず中立グレーを返す。
-        private readonly Dictionary<uint, Avalonia.Media.IBrush> _typeBrushCache = new();
+        // TypeId → バー色。対応表は AssetTypeColors(詳細パネル/ピッカーと共有)。未登録型・色未指定は中立グレー。
         private static readonly Avalonia.Media.IBrush NeutralTypeBrush =
             new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Avalonia.Media.Color.Parse("#8A8F98"));
 
-        private Avalonia.Media.IBrush GetTypeBrush(uint typeId)
-        {
-            if (_typeBrushCache.TryGetValue(typeId, out Avalonia.Media.IBrush? cached))
-            {
-                return cached;
-            }
-            if (!_assetTypeRegistry.TryGetTypeByWireId(typeId, out Type? type) || type == null
-                || !_assetTypeRegistry.TryGetType(type, out AssetTypeDescriptor descriptor))
-            {
-                return NeutralTypeBrush;
-            }
-            Avalonia.Media.IBrush brush =
-                descriptor.AccentColor != null && Avalonia.Media.Color.TryParse(descriptor.AccentColor, out Avalonia.Media.Color color)
-                    ? new Avalonia.Media.Immutable.ImmutableSolidColorBrush(color)
-                    : NeutralTypeBrush;
-            _typeBrushCache[typeId] = brush;
-            return brush;
-        }
+        private Avalonia.Media.IBrush GetTypeBrush(uint typeId) =>
+            ZenEditor.AssetTools.AssetTypeColors.Resolve(_assetTypeRegistry, typeId) ?? NeutralTypeBrush;
 
         /// <summary>1つでも型が選択されているか(=フィルタ有効)。</summary>
         public bool HasTypeFilter => TypeFilters.Any(f => f.IsSelected);

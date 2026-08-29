@@ -22,6 +22,13 @@ static const uint kDebugViewHzb = 12;
 static const uint kDebugViewMeshlet = 13;
 // パイプライン帰属: 各画素をどのジオメトリ経路が描いたかで色分け(緑=VisBuffer/メッシュレット 赤=レガシー)。
 static const uint kDebugViewPipelineAttribution = 14;
+// ---- マイクロポリゴン(MPH)デバッグビュー(GDC2026 Anvil p91「Triangle Ratio View」/ p94 Overdraw 相当) ----
+static const uint kDebugViewTriangleDensity = 15; // 三角形のスクリーン面積(緑=1三角形/px・青=粗い・赤=1px未満)
+static const uint kDebugViewClusterLod = 16;      // クラスタ LOD 段(cullInfo.lodError×maxScale の log2 バンド)
+static const uint kDebugViewRasterClass = 17;     // SW/HW ラスタ帰属(hybrid の slotClass)
+static const uint kDebugViewOverdraw = 18;        // 画素あたりのラスタ回数(HW 経路の PS カウンタ)
+// Unlit: ライティング無しの見た目確認。ジオメトリ = アルベドそのまま、背景(depth=0)= 空の HDR に露出のみ。
+static const uint kDebugViewUnlit = 19;
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gDebugViewConstantsCB)を充填し SetPassConstants で供給する。
 struct DebugViewPassConstants
@@ -62,11 +69,18 @@ struct DebugViewPassConstants
     uint pad0;            // 16B 境界合わせ(C++ ミラーの sizeof 一致条件)
     uint pad1;
     uint pad2;
+
+    // ---- MPH デバッグビュー(15-18) ----
+    uint slotClassIndex;  // RasterClass: hybrid の密 slotClass(raw SRV。無効 = 非 hybrid = 全 HW)
+    uint overdrawIndex;   // Overdraw: 画素毎ラスタ回数(raw SRV uint × w×h。無効 = 未計上)
+    uint screenWidth;     // TriangleDensity: NDC → px 換算 / Overdraw: 行ストライド
+    uint screenHeight;
 };
 ConstantBuffer<DebugViewPassConstants> gDebugViewConstants : register(b2);
 
 import ZnShaders.Core.Color;
 import ZnShaders.Scene.MeshVertex;
+import ZnShaders.Scene.MeshletGpuScene;  // MPH ビュー: payload → 可視リスト → インスタンス/メッシュレット/三角形の復元
 import ZnShaders.Core.Normal;           // OctDecode(G-Buffer 法線)
 import ZnShaders.Core.View;             // CameraRayDirection(RT モードのカメラレイ)
 import ZnShaders.Core.FullscreenTriangle;
@@ -108,6 +122,52 @@ float3 DebugHashColor(uint v)
     return float3(float(v & 1023) / 1023.0, float((v >> 10) & 1023) / 1023.0, float((v >> 20) & 1023) / 1023.0);
 }
 
+// VisBuffer payload の復号(リゾルブと同じ規約: payload-1 = slot<<7 | triangleIndex)。payload==0 は未被覆。
+struct DebugVisPayload
+{
+    bool covered;
+    uint slot;
+    uint triangleIndex;
+};
+DebugVisPayload DebugDecodeVisBuffer(int2 pixel)
+{
+    DebugVisPayload r;
+    r.covered = false;
+    r.slot = 0;
+    r.triangleIndex = 0;
+    if (gDebugViewConstants.visBufferIndex == 0xFFFFFFFF)
+    {
+        return r;
+    }
+    Texture2D<uint> visBuffer = (DescriptorHandle<Texture2D<uint>>)gDebugViewConstants.visBufferIndex;
+    const uint payload = visBuffer.Load(int3(pixel, 0));
+    if (payload == 0)
+    {
+        return r;
+    }
+    const uint packed = payload - 1;
+    r.covered = true;
+    r.slot = packed >> 7;
+    r.triangleIndex = packed & 0x7F;
+    return r;
+}
+
+// 「VisBuffer 経路に入っていない / 未被覆」の共通色(MPH ビューで共用)。
+float3 DebugMphBackground(bool visBufferAvailable)
+{
+    return visBufferAvailable ? float3(0.02, 0.02, 0.03) : float3(0.25, 0.0, 0.25);
+}
+
+// 符号付き対数量を 3 色ランプへ: t<0 = 赤(細かすぎ)/ t=0 = 緑(基準)/ t>0 = 青(粗い)。span = 飽和幅(log2)。
+float3 DebugLogRamp(float t, float span)
+{
+    const float u = clamp(t / span, -1.0, 1.0);
+    const float3 red = float3(0.90, 0.12, 0.10);
+    const float3 green = float3(0.10, 0.80, 0.18);
+    const float3 blue = float3(0.15, 0.35, 0.95);
+    return u < 0.0 ? lerp(green, red, -u) : lerp(green, blue, u);
+}
+
 [shader("pixel")]
 float4 PsDebugView(FullscreenVsOut input) : SV_Target0
 {
@@ -119,6 +179,21 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
     case kDebugViewAlbedo:
         color = LinearToSrgb(SampleFloatTexture(gDebugViewConstants.albedoIndex, pixel).rgb);
         break;
+    case kDebugViewUnlit:
+    {
+        // G-Buffer に emissive は無い(MeshGBuffer で常に 0)ので Unlit = アルベド。背景は空を残して
+        // 「ライティングだけ抜いた」絵にする(SceneColorHdr と同じ露出・クリップ)。
+        const float unlitDepth = SampleFloatTexture(gDebugViewConstants.depthIndex, pixel).x;
+        if (unlitDepth <= 0.0 && gDebugViewConstants.sceneColorIndex != 0xFFFFFFFF)
+        {
+            color = LinearToSrgb(saturate(SampleFloatTexture(gDebugViewConstants.sceneColorIndex, pixel).rgb * DebugViewExposure()));
+        }
+        else
+        {
+            color = LinearToSrgb(SampleFloatTexture(gDebugViewConstants.albedoIndex, pixel).rgb);
+        }
+        break;
+    }
     case kDebugViewNormal:
         color = OctDecode(SampleFloatTexture(gDebugViewConstants.normalIndex, pixel).xy) * 0.5 + 0.5;
         break;
@@ -285,6 +360,122 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             const float viewDepth = gDebugViewConstants.nearPlane / depth;
             color *= 0.55 + 0.45 * saturate(log2(1.0 + viewDepth) / 16.0);
         }
+        break;
+    }
+    case kDebugViewTriangleDensity:
+    {
+        // GDC2026 Anvil p91「Triangle Ratio View」: 画素を描いた三角形のスクリーン面積を、payload → 可視リスト →
+        // インスタンス → メッシュレット三角形 → 3 頂点をラスタと同じ行列で投影して求める。
+        // 緑 = 1 三角形/px(LOD 閾値 r.VisBuffer.LodPixelError の狙い)/ 青 = 粗い(LOD を上げられる余地)/
+        // 赤 = 1px 未満(HW ラスタの 2x2 quad が空回り = SW ラスタ / r.VisBuffer.SwPixelThreshold の対象)。
+        const bool available = gDebugViewConstants.visBufferIndex != 0xFFFFFFFF
+            && gDebugViewConstants.visibleListIndex != 0xFFFFFFFF
+            && gDebugViewConstants.meshletInstancesIndex != 0xFFFFFFFF;
+        const DebugVisPayload vis = DebugDecodeVisBuffer(pixel);
+        if (!available || !vis.covered)
+        {
+            color = DebugMphBackground(available);
+            break;
+        }
+        const uint2 visible = LoadVisibleListEntry(gDebugViewConstants.visibleListIndex, vis.slot);
+        const MeshletInstanceRecord instance = LoadMeshletInstance(gDebugViewConstants.meshletInstancesIndex, visible.x);
+        ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
+        const uint4 header = LoadMeshletHeader(meshletData, visible.y);
+        const uint3 tri = LoadMeshletTriangle(meshletData, instance.trianglesOffsetBytes, header, vis.triangleIndex, false);
+        ByteAddressBuffer vertices = (DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv;
+        const float2 screenSize = float2(gDebugViewConstants.screenWidth, gDebugViewConstants.screenHeight);
+        float2 screen[3];
+        [unroll] for (uint k = 0; k < 3; ++k)
+        {
+            const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, tri[k]);
+            const float3 positionWorld = TransformPoint(instance,
+                LoadMeshVertexPosition(vertices, globalVertex * kMeshVertexStrideBytes));
+            const float4 clip = mul(gDebugViewConstants.meshletViewProj, float4(positionWorld, 1.0));
+            // near またぎ(w<=0)の頂点は面積が発散するので w を下限クランプ(可視画素は必ず前方にある)。
+            const float w = max(clip.w, 1e-4);
+            screen[k] = (clip.xy / w) * float2(0.5, -0.5) * screenSize;
+        }
+        const float2 e1 = screen[1] - screen[0];
+        const float2 e2 = screen[2] - screen[0];
+        const float areaPx = max(0.5 * abs(e1.x * e2.y - e1.y * e2.x), 1e-6);
+        // log2(面積): 0 = 1px(緑)。±4 段で飽和(赤 = 1/16px 以下、青 = 16px 以上)。
+        color = DebugLogRamp(log2(areaPx), 4.0);
+        break;
+    }
+    case kDebugViewClusterLod:
+    {
+        // クラスタ LOD 段。DAG にレベル番号は無いので、cullInfo.lodError(ローカル)× maxScale = ワールド誤差の
+        // log2 バンドで着色する(DAG は 1 段ごとに誤差が概ね倍になる = バンド ≒ レベル)。同一メッシュ内の
+        // 段差(粗 LOD が混じる境目)と、遠景で粗くなっているかが読める。cullInfo 無し(v2 cook)は灰色。
+        const bool available = gDebugViewConstants.visBufferIndex != 0xFFFFFFFF
+            && gDebugViewConstants.visibleListIndex != 0xFFFFFFFF
+            && gDebugViewConstants.meshletInstancesIndex != 0xFFFFFFFF;
+        const DebugVisPayload vis = DebugDecodeVisBuffer(pixel);
+        if (!available || !vis.covered)
+        {
+            color = DebugMphBackground(available);
+            break;
+        }
+        const uint2 visible = LoadVisibleListEntry(gDebugViewConstants.visibleListIndex, vis.slot);
+        const MeshletInstanceRecord instance = LoadMeshletInstance(gDebugViewConstants.meshletInstancesIndex, visible.x);
+        if (instance.cullInfoOffsetBytes == 0)
+        {
+            color = float3(0.45, 0.45, 0.45); // DAG 無し(離散 LOD の v2 cook)
+            break;
+        }
+        ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
+        // MeshletCullInfo(48B): lodCenter(12) lodRadius(4) **lodError(4 @16)** parentCenter/Radius/Error。
+        const float lodErrorLocal = asfloat(meshletData.Load(instance.cullInfoOffsetBytes + visible.y * kMeshletCullInfoStrideBytes + 16));
+        const float errorWorld = lodErrorLocal * instance.maxScale;
+        if (errorWorld <= 0.0)
+        {
+            color = float3(0.95, 0.95, 0.95); // 誤差 0 = LOD0(最詳細・簡約前)
+            break;
+        }
+        // バンド = floor(log2(誤差[mm]))。色相を 1 段ずつ回す(隣接段が別色 = 境目が見える)。
+        const int band = int(floor(log2(max(errorWorld * 1000.0, 1.0))));
+        color = DebugHashColor(uint(band) * 2654435761u + 7u) * 0.85 + 0.15;
+        break;
+    }
+    case kDebugViewRasterClass:
+    {
+        // SW/HW ラスタ帰属(hybrid r.VisBuffer.SwRaster 2 のとき、カリングが 1 回だけ書いた密 slotClass)。
+        // シアン = HW(メッシュシェーダ)/ オレンジ = SW(コンピュート)。非 hybrid は slotClass 無し = 全 HW 色。
+        const bool available = gDebugViewConstants.visBufferIndex != 0xFFFFFFFF;
+        const DebugVisPayload vis = DebugDecodeVisBuffer(pixel);
+        if (!available || !vis.covered)
+        {
+            color = DebugMphBackground(available);
+            break;
+        }
+        const bool sw = gDebugViewConstants.slotClassIndex != 0xFFFFFFFF
+            && MeshletSlotIsSw(gDebugViewConstants.slotClassIndex, vis.slot);
+        color = sw ? float3(0.95, 0.55, 0.10) : float3(0.10, 0.70, 0.85);
+        color *= 0.7 + 0.3 * (float(vis.triangleIndex) / 127.0); // 三角形境界を薄く見せる
+        break;
+    }
+    case kDebugViewOverdraw:
+    {
+        // 画素あたりのラスタ回数(HW 経路の PS が InterlockedAdd したカウンタ。深度テスト前の全フラグメント =
+        // クラスタ内/クラスタ間の重なりがそのまま出る。GDC2026 Anvil p94 の「Overdraw/Clusters」相当)。
+        // 1 = 暗緑 → 2 黄 → 4 橙 → 8+ 赤。0 = 背景。SW ラスタ / cook 済み masked PS は計上しない(既知制限)。
+        if (gDebugViewConstants.overdrawIndex == 0xFFFFFFFF)
+        {
+            color = float3(0.25, 0.0, 0.25);
+            break;
+        }
+        ByteAddressBuffer overdraw = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.overdrawIndex;
+        const uint count = overdraw.Load((uint(pixel.y) * gDebugViewConstants.screenWidth + uint(pixel.x)) * 4);
+        if (count == 0)
+        {
+            color = float3(0.02, 0.02, 0.03);
+            break;
+        }
+        const float t = saturate(log2(float(count)) / 3.0); // 1→0, 8→1
+        const float3 low = float3(0.05, 0.45, 0.10);
+        const float3 mid = float3(0.95, 0.85, 0.15);
+        const float3 high = float3(0.95, 0.15, 0.10);
+        color = t < 0.5 ? lerp(low, mid, t * 2.0) : lerp(mid, high, (t - 0.5) * 2.0);
         break;
     }
     default:

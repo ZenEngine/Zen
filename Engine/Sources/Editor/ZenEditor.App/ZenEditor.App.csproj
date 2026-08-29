@@ -38,13 +38,17 @@
     <!-- TreeDataGrid は NuGet(11.3+ は商用ライセンス必須)でなく、ローカルの MIT 版 11.1.0 ソースを参照。 -->
     <ProjectReference Include="..\Avalonia.Controls.TreeDataGrid\src\Avalonia.Controls.TreeDataGrid\Avalonia.Controls.TreeDataGrid.csproj" />
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <!-- Windows 固有実装(高速ディレクトリ列挙)。同梱すれば ModuleDiscovery が自己登録を拾う。 -->
+    <ProjectReference Include="..\ZenEditor.Platform.Windows\ZenEditor.Platform.Windows.csproj" />
+    <!-- Windows 固有のエディタ UI 実装(画面スポイト等)。Avalonia 依存なので CLI には同梱しない。 -->
+    <ProjectReference Include="..\ZenEditor.Platform.Windows.Ui\ZenEditor.Platform.Windows.Ui.csproj" />
     <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
     <ProjectReference Include="..\ZenEditor.Settings\ZenEditor.Settings.csproj" />
     <ProjectReference Include="..\ZenEditor.ContentBrowser\ZenEditor.ContentBrowser.csproj" />
     <ProjectReference Include="..\ZenEditor.DetailPanel\ZenEditor.DetailPanel.csproj" />
     <ProjectReference Include="..\ZenEditor.Diagnostics\ZenEditor.Diagnostics.csproj" />
     <ProjectReference Include="..\ZenEditor.SceneOutliner\ZenEditor.SceneOutliner.csproj" />
-    <ProjectReference Include="..\ZenEditor.Extensibility\ZenEditor.Extensibility.csproj" />
+    <ProjectReference Include="..\ZenEditor.AssetTools\ZenEditor.AssetTools.csproj" />
     <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
     <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
     <ProjectReference Include="..\ZenEditor.Ipc\ZenEditor.Ipc.csproj" />
@@ -62,6 +66,25 @@
     <ProjectReference Include="..\ZenEditor.Scripting\ZenEditor.Scripting.csproj" />
     <ProjectReference Include="..\ZenEditor.ScriptingEditor\ZenEditor.ScriptingEditor.csproj" />
   </ItemGroup>
+
+  <!-- About 用: git のコミット/ブランチを AssemblyMetadata(ZenGitCommit / ZenGitBranch)として埋める。
+       git が無い/リポジトリ外でもビルドは失敗しない(空 → 実行時に "-" 表示)。 -->
+  <Target Name="ZenEmbedGitInfo" BeforeTargets="GetAssemblyVersion;GenerateAssemblyInfo;CoreCompile">
+    <Exec Command="git rev-parse --short=12 HEAD" ContinueOnError="true" IgnoreExitCode="true"
+          ConsoleToMSBuild="true" StandardOutputImportance="low" StandardErrorImportance="low"
+          EchoOff="true" WorkingDirectory="$(MSBuildProjectDirectory)">
+      <Output TaskParameter="ConsoleOutput" PropertyName="ZenGitCommit" />
+    </Exec>
+    <Exec Command="git rev-parse --abbrev-ref HEAD" ContinueOnError="true" IgnoreExitCode="true"
+          ConsoleToMSBuild="true" StandardOutputImportance="low" StandardErrorImportance="low"
+          EchoOff="true" WorkingDirectory="$(MSBuildProjectDirectory)">
+      <Output TaskParameter="ConsoleOutput" PropertyName="ZenGitBranch" />
+    </Exec>
+    <ItemGroup>
+      <AssemblyMetadata Include="ZenGitCommit" Value="$(ZenGitCommit)" />
+      <AssemblyMetadata Include="ZenGitBranch" Value="$(ZenGitBranch)" />
+    </ItemGroup>
+  </Target>
 
   <!-- 同梱 CPython(setup-python.ps1 で配置)を実行ファイル隣へコピー -->
   <ItemGroup>

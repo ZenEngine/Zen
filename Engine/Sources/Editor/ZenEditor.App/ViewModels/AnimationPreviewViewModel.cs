@@ -8,7 +8,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Controls;
 using ZenEditor.Core.Assets;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 using ZenEditor.Generated.Cpp;
 using ZenEditor.Ipc;
 using ZenEditor.Mathematics;

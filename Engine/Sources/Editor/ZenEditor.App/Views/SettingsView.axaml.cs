@@ -6,7 +6,7 @@ using Avalonia.Threading;
 using ZenEditor.App.ViewModels;
 using ZenEditor.Controls;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 using ZenEditor.Settings;
 
 namespace ZenEditor.App.Views
@@ -31,7 +31,7 @@ namespace ZenEditor.App.Views
         }
 
         public static void Open(IReadOnlyList<Type> pageTypes, IConfigService config,
-            IUndoService? undo, IClipboardService? clipboard)
+            IUndoService? undo, IClipboardService? clipboard, ZenEditor.DetailPanel.IPropertyEditorRegistry editors)
         {
             // メニュー項目クリック直後はメニューが閉じて元の窓が再アクティブ化されるため、
             // 次サイクルで開かないと背面に回ってしまう。
@@ -42,7 +42,7 @@ namespace ZenEditor.App.Views
                     return;
                 }
                 var view = new SettingsView();
-                var vm = new SettingsWindowViewModel(pageTypes, config, undo, clipboard);
+                var vm = new SettingsWindowViewModel(pageTypes, config, undo, clipboard, editors);
                 view.Attach(vm);
                 EditorTabWindow.Open(view, vm, TabDedupeKey);
             }, DispatcherPriority.Background);

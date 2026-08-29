@@ -18,9 +18,9 @@ namespace ZenEditor.Core.Assets
     {
         public UiLayoutCooker(IAssetTypeRegistry types) : base(types) { }
 
-        // cook 実装はネイティブ側 → DLL の内容ハッシュがそのまま cook キャッシュの無効化キーになる
-        // (ウィジェットにプロパティを足して DLL を再ビルドすると、全レイアウトが自動で再 cook される)。
-        public override string CacheStamp => EngineTools.ToolStamp("Zen-UiLayoutCookHost.dll");
+        // cook 実装はネイティブ側 → DLL のリンク閉包のソース内容ハッシュが cook キャッシュの無効化キーになる
+        // (ウィジェットにプロパティを足すと、全レイアウトが自動で再 cook される)。
+        public override string CacheStamp => EngineTools.ToolSourceStamp("Zen-UiLayoutCookHost.dll");
 
         public override AssetCookResult Cook(UiLayoutAsset asset, AssetCookContext context)
         {

@@ -1,6 +1,5 @@
 using System;
 using Avalonia.Input;
-using ZenEditor.Extensibility;
 
 namespace ZenEditor.UI
 {

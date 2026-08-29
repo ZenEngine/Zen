@@ -1,6 +1,6 @@
 #pragma once
 
-#include <ZnUiCore/Signals/UiBindingScope.h>
+#include <ZnUiCore/Signals/UiLifetimeScope.h>
 #include <ZnUiCore/Widgets/UiWidget.h>
 
 namespace zen::ui
@@ -59,7 +59,7 @@ namespace zen::ui
 
 		// 子のマウントは表示状態と連動して自分で管理する(既定の再帰は使わない)。
 		void OnMounted() override;
-		void MountChildren(UiRoot& root, UiBindingScope& scope) override;
+		void MountChildren(UiRoot& root, UiMountScope& scope) override;
 		void UnmountChildren() override;
 
 	private:
@@ -70,7 +70,7 @@ namespace zen::ui
 		void UnmountChild();
 
 		std::unique_ptr<UiWidget> _child;
-		UiBindingScope _childScope;
+		UiMountScope _childScope;
 		UiAnimatedValue _opacity{ 1 };
 		bool _shown{ false };
 		bool _pendingHide{ false };

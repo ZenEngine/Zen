@@ -1,9 +1,11 @@
 using System.Collections.ObjectModel;
+using Avalonia;
+using Avalonia.Controls.Presenters;
+using Avalonia.Controls.Templates;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.LogicalTree;
-using ZenEditor.Extensibility;
 
 namespace ZenEditor.UI
 {
@@ -17,6 +19,17 @@ namespace ZenEditor.UI
     /// </summary>
     internal static class MenuSearchRow
     {
+        /// <summary>検索行専用テンプレート: ヘッダ(TextBox)をメニュー幅いっぱいに置く。余白は通常項目と揃える。</summary>
+        private static readonly FuncControlTemplate<MenuItem> SearchRowTemplate = new((item, _) =>
+            new ContentPresenter
+            {
+                [!ContentPresenter.ContentProperty] = item[!MenuItem.HeaderProperty],
+                Margin = new Thickness(11, 4, 11, 4),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+
         /// <summary>
         /// 通常項目列の先頭へ検索行を挿入した ItemsSource を作る。
         /// 検索欄が空: 検索行 + 通常の階層メニュー / 入力あり: 検索行 + 全階層 flatten の一致だけ。
@@ -24,11 +37,15 @@ namespace ZenEditor.UI
         internal static ObservableCollection<Control> WrapWithSearch(
             IReadOnlyList<MenuNode> nodes, List<Control> normalItems)
         {
-            var box = new TextBox { Watermark = "Search...", MinWidth = 160 };
+            var box = new TextBox { Watermark = "Search...", MinWidth = 160, HorizontalAlignment = HorizontalAlignment.Stretch };
             var row = new MenuItem
             {
                 Header = box,
                 StaysOpenOnClick = true, // クリックでメニューを閉じない。
+                // 既定の MenuItem テンプレートは「アイコン | ヘッダ | ショートカット | サブメニュー矢印」の列を
+                // SharedSizeGroup で兄弟項目と共有するため、兄弟にショートカット/サブメニューがあると検索欄の
+                // 右側にその列幅ぶんの空きが残る。検索行はヘッダだけを全幅に出す専用テンプレートにする。
+                Template = SearchRowTemplate,
             };
 
             var items = new ObservableCollection<Control> { row };

@@ -60,6 +60,16 @@ namespace zen
 		[[nodiscard]] bool HasCubeSource() const noexcept;
 		[[nodiscard]] uint32_t CubeSourceSrv() const noexcept { return _externalCubeSrv; }
 
+		/**
+		* 外部キューブの向き(Y 軸回転 rad)と輝度スケール。変更時は次の UpdateEnvironmentCapture で
+		* IBL(SH/プリフィルタ)を焼き直す(キャプチャ時にサンプル方向へ回転・輝度へスケールを掛ける=
+		* 消費側のライティング/SSR/プローブは無改造)。背景パスも同じ値で描く(映り込みと背景が一致)。
+		* Procedural(SkyView)キャプチャには影響しない。
+		*/
+		void SetCubeSourceTransform(float yawRadians, float intensity) noexcept;
+		[[nodiscard]] float CubeSourceYaw() const noexcept { return _cubeSourceYaw; }
+		[[nodiscard]] float CubeSourceIntensity() const noexcept { return _cubeSourceIntensity; }
+
 		/** 外部ソースが未キャプチャなら IBL キャプチャパス群を積む(毎フレーム呼んでよい。通常は no-op)。 */
 		void UpdateEnvironmentCapture(RenderGraph& graph);
 
@@ -124,5 +134,7 @@ namespace zen
 		// 外部ソース(設定時は Procedural キャプチャより優先。所有は設定側=feature は index を預かるだけ)。
 		uint32_t _externalCubeSrv{ rhi::InvalidBindlessIndex };
 		bool _cubeCapturePending{ false };
+		float _cubeSourceYaw{ 0.0f };       // 外部キューブの Y 軸回転(rad)
+		float _cubeSourceIntensity{ 1.0f }; // 外部キューブの輝度スケール
 	};
 }

@@ -3,10 +3,12 @@
 #include <ZnCore/Containers/Array.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Delegate/Delegate.h>
+#include <ZnCore/Misc/StringId.h>
 #include <ZnCore/Strings/String.h>
 #include <ZnUiCore/Animation/UiAnimatedValue.h>
 #include <ZnUiCore/Input/UiEvents.h>
 #include <ZnUiCore/Layout/UiLayoutTypes.h>
+#include <ZnUiCore/Signals/UiLifetimeScope.h>
 #include <ZnUiCore/Paint/UiDrawList.h>	// UiTransform2D(レンダートランスフォーム)
 #include <ZnUiCore/UiCoreApi.h>
 
@@ -16,6 +18,9 @@ namespace zen::ui
 {
 	class UiBindingScheduler;
 	class UiBindingScope;
+	class UiMountScope;
+	struct UiCommandHandler;
+	using UiCommandId = StringId;
 	class UiGestureRecognizer;
 	class UiPaintContext;
 	class UiRoot;
@@ -87,8 +92,9 @@ namespace zen::ui
 	* - dirty 状態の分類:
 	*     _layoutDirty      … 自分の measure/arrange が無効(サイズや配置パラメータの変更)
 	*     _childLayoutDirty … 子孫のどこかが layoutDirty(親チェーンへ伝播、既立で打ち切り)
-	*     paint dirty       … ウィジェット単位では持たない。UiRoot の「要再記録」フラグ1個
-	*                         (描画は絵の順序なので全再記録。ツリーを歩かない)
+	*     paint dirty       … ウィジェット単位では持たない。無効化は「自分から上の全キャッシュ境界
+	*                         (UiCacheLayer)」を dirty にし、UiRoot の「要再記録」フラグを立てる。
+	*                         境界の無い部分は全再記録(描画は絵の順序なのでツリーは歩かない)。
 	* - ライフサイクル: Mount / Unmount(境界所有者=UiRoot/UiShow/UiForEach が呼ぶ)。
 	*   Mount で binding 宣言から effect を生成し、OnMounted を呼ぶ。
 	*/
@@ -146,6 +152,10 @@ namespace zen::ui
 		void SetAnchorOffset(Vector2f offset);
 		void SetCrossAlignment(UiAlignment alignment);
 		void SetFlexGrow(float grow);
+		/** UiGrid のセル(行・列・スパン)。 */
+		void SetGridCell(uint16_t row, uint16_t column, uint16_t rowSpan = 1, uint16_t columnSpan = 1);
+		/** UiDockPanel の張り付き先。 */
+		void SetDock(UiDock dock);
 
 		/** 望むサイズの明示指定。0の軸は MeasureContent の結果を使う。 */
 		void SetPreferredSize(Vector2f size);
@@ -221,6 +231,49 @@ namespace zen::ui
 		/** ナビの左右(direction=-1/+1)を自分で消費するか(スライダー等)。false ならフォーカス移動。 */
 		[[nodiscard]] virtual bool OnNavAdjust(int /*direction*/) { return false; }
 
+		//--- キーボード / 文字入力 / IME(フォーカス中のウィジェットへ配送。未消費なら親へバブリング)
+
+		/** キー押下/解放。true=消費(バブリング停止・ナビへ変換しない)。 */
+		[[nodiscard]] virtual bool OnKeyEvent(const UiKeyEvent& /*event*/) { return false; }
+		/** 文字入力(WM_CHAR 相当)。 */
+		[[nodiscard]] virtual bool OnTextInput(const UiTextInputEvent& /*event*/) { return false; }
+		/** IME の未確定/確定。 */
+		[[nodiscard]] virtual bool OnImeComposition(const UiImeCompositionEvent& /*event*/) { return false; }
+		/**
+		* フォーカス中に文字入力/IME を受け取るか(テキスト編集系が true)。true の間は入力バックエンドが
+		* 文字キーを同期で消費し(ゲームのバインドへ流さない)、OS の IME を有効にする。
+		*/
+		[[nodiscard]] virtual bool WantsTextInput() const noexcept { return false; }
+		/**
+		* フォーカス中に(文字入力ではなく)キー全般を受け取るか(リスト/ツリー/コンボ: Home/End/PageUp/
+		* Ctrl+A など)。true の間はゲームのバインドへ流さない。WantsTextInput が true なら暗黙に true。
+		*/
+		[[nodiscard]] virtual bool WantsKeyboard() const noexcept { return WantsTextInput(); }
+		/** IME の候補窓を出す位置(UiRoot ローカル・論理px)。既定は自分の矩形。 */
+		[[nodiscard]] virtual UiRect GetImeCaretRect() const noexcept { return _arrangedRect; }
+		/** ホバー/キャプチャ中に表示するカーソル。 */
+		[[nodiscard]] virtual CursorShape GetCursorShape() const noexcept { return CursorShape::Arrow; }
+		/** 軽量モーダル(ポップアップ)の外側クリック / Escape。閉じるのは所有者の責務。 */
+		virtual void OnLightDismiss(UiDismissReason /*reason*/) {}
+		/**
+		* コマンド文脈: この部分木で id を扱うハンドラ(UiCommandScope が提供)。UiCommandRouter が
+		* フォーカスから親へ辿って解決する。既定は無し。
+		*/
+		[[nodiscard]] virtual const UiCommandHandler* FindCommandHandler(UiCommandId /*id*/) const noexcept { return nullptr; }
+
+		/**
+		* OS からのファイル D&D(ヒット先から親へバブリング)。Enter/Over で true=受け入れる(OS カーソルがコピー表示)、
+		* Drop で true=受け取った。受け入れたウィジェットには Leave/Drop まで Over が届き続ける。
+		*/
+		[[nodiscard]] virtual bool OnFileDrag(const UiFileDragEvent& /*event*/) { return false; }
+		/** フォーカス中に毎フレーム(キャレット点滅・ダブルクリック判定など時間依存の状態用)。 */
+		virtual void OnFocusedTick(float /*deltaSeconds*/) {}
+
+		//--- ツールチップ(ホバーが一定時間続くと UiRoot が UiToolTip ポップアップを出す)
+
+		void SetToolTip(const StringView text) { _toolTip = text; }
+		[[nodiscard]] StringView GetToolTip() const noexcept { return _toolTip.ToView(); }
+
 		//--- アニメーション(時間は保持層=UiAnimationClock が所有する)
 
 		/** property の変更に中断可能遷移を宣言する(SetAnimatedValue 経由の変更がブレンドになる)。 */
@@ -266,8 +319,19 @@ namespace zen::ui
 		/** 自分のレイアウトを無効化し、親チェーンへ childLayoutDirty を伝播する。 */
 		void InvalidateLayout() noexcept;
 
-		/** 見た目のみの変更(色など)。UiRoot へ再記録を要求するだけでツリーは歩かない。 */
+		/**
+		* 見た目のみの変更(色など)。自分を含む祖先チェーン上の paint cache 境界を dirty にし、
+		* UiRoot へ再記録を要求する(境界が無ければ祖先ループは既立で即打ち切られる)。
+		*/
 		void InvalidatePaint() noexcept;
+
+		//--- 部分木 paint cache(UiCacheLayer が境界。詳細は UiCacheLayer.h)
+
+		/** 自分が paint cache の境界か(境界は自分の部分木の記録結果を保持し、clean なら再利用する)。 */
+		[[nodiscard]] virtual bool IsPaintCacheBoundary() const noexcept { return false; }
+
+		/** 境界の記録結果が無効か(境界以外では常に false)。 */
+		[[nodiscard]] bool IsPaintCacheDirty() const noexcept { return _paintCacheDirty; }
 
 		//--- 描画
 
@@ -276,8 +340,16 @@ namespace zen::ui
 
 		//--- ライフサイクル(境界所有者が呼ぶ)
 
-		/** マウント: root を配線し、binding 宣言から effect を生成し、子へ再帰する。 */
-		void Mount(UiRoot& root, UiBindingScope& scope);
+		/** マウント: root を配線し、binding 宣言から effect を生成し、子へ再帰する。scope=最寄りのマウント境界。 */
+		void Mount(UiRoot& root, UiMountScope& scope);
+
+		/** 最寄りのマウント境界のスコープ(未マウントなら nullptr)。ポップアップ/窓の所有や遅延コールバックの guard に使う。 */
+		[[nodiscard]] UiMountScope* GetMountScope() const noexcept { return _mountScope; }
+		/** 最寄りのマウント境界の寿命トークン(未マウントなら常に無効)。 */
+		[[nodiscard]] UiLifetimeToken GetLifetimeToken() const noexcept
+		{
+			return _mountScope != nullptr ? _mountScope->GetToken() : UiLifetimeToken{};
+		}
 
 		/** アンマウント: 子から逆順に外す。effect の破棄は境界所有者のスコープ Reset が行う。 */
 		void Unmount();
@@ -303,6 +375,16 @@ namespace zen::ui
 		/** 子の描画の後に呼ばれる(スクロールバー等、子の上に重ねる自前描画。クリップ外)。 */
 		virtual void PaintPostChildren(UiPaintContext& /*context*/) {}
 
+		/**
+		* 本体の描画(PaintContent → 子 → PaintPostChildren)。Paint が不透明度/変換を積んだ後に呼ぶ。
+		* UiCacheLayer はこれを上書きして、clean なら記録済み DrawList を再生し、dirty なら
+		* 自前の DrawList へ記録してから再生する。
+		*/
+		virtual void PaintBody(UiPaintContext& context);
+
+		/** 境界の記録完了(UiCacheLayer が記録後に呼ぶ)。 */
+		void ClearPaintCacheDirty() noexcept { _paintCacheDirty = false; }
+
 		/** 配送されたポインタイベント(target=自分)。戻り値=消費したか(バブリング停止)。 */
 		[[nodiscard]] virtual bool OnPointerEvent(const UiPointerEvent& /*event*/) { return false; }
 
@@ -317,7 +399,7 @@ namespace zen::ui
 		virtual void OnUnmounted() {}
 
 		/** 子のマウント。既定は GetChildren を同一スコープで再帰。境界ウィジェットは上書きする。 */
-		virtual void MountChildren(UiRoot& root, UiBindingScope& scope);
+		virtual void MountChildren(UiRoot& root, UiMountScope& scope);
 		virtual void UnmountChildren();
 
 		/** 親の配線(パネル/境界ウィジェットが子を受け取るときに呼ぶ)。 */
@@ -326,6 +408,7 @@ namespace zen::ui
 	private:
 		UiWidget* _parent{ nullptr };
 		UiRoot* _root{ nullptr };
+		UiMountScope* _mountScope{ nullptr };
 		UiWidgetHandle _handle{};
 
 		//--- オーサリング対象(マークアップ/エディタが読み書きする。書き換え後は OnPropertiesChanged)
@@ -335,6 +418,9 @@ namespace zen::ui
 
 		ZNPROPERTY()
 		String _semanticName{};
+
+		ZNPROPERTY()
+		String _toolTip{};
 
 		ZNPROPERTY()
 		UiLayoutParams _layoutParams{};
@@ -370,5 +456,6 @@ namespace zen::ui
 		bool _hasMeasured{ false };
 		bool _layoutDirty{ true };
 		bool _childLayoutDirty{ false };
+		bool _paintCacheDirty{ true };	// 境界(IsPaintCacheBoundary)でのみ意味を持つ
 	};
 }

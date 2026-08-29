@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Avalonia.Threading;
-using ZenEditor.Controls;
+using ZenEditor.UI;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.Core.Sync;
@@ -86,6 +86,13 @@ namespace ZenEditor.RuntimePreview
         /// Open 前に送るとランタイム側で宛先セッション未生成のまま破棄される。
         /// </summary>
         public event Action<ulong>? SessionOpenSent;
+
+        /// <summary>
+        /// 環境(HDRI)に使う TextureCube アセットの id を返す(合成ルートがユーザー設定
+        /// PreviewEnvironmentSettings.CubeAsset を結ぶ)。無効 id / 未登録 = 従来どおり
+        /// プロジェクト最初の TextureCube(無ければランタイムの同梱既定環境)。
+        /// </summary>
+        public Func<AssetId>? EnvironmentCubeProvider { get; set; }
 
         public AssetPreviewService(RuntimeChannel channel, IRuntimeHost runtime, SceneSyncService sync,
             IAssetRegistry registry, ILogService log)
@@ -257,17 +264,37 @@ namespace ZenEditor.RuntimePreview
             ulong requestId = ++_requestCounter;
             _ = _channel.SendOpenMeshPreviewAsync(sessionId, requestId, assetId, assetType);
 
-            // プロジェクトに TextureCubeAsset があれば、最初の 1 個を環境(HDRI)として結線する
-            // (パス登録 → cook-on-resolve → preview.envasset。無ければランタイムの既定環境/devsky)。
-            foreach (AssetRecord record in _registry.Enumerate())
+            // 環境(HDRI): ユーザー設定のキューブ(パス指定)があればそれを、無ければプロジェクト最初の
+            // TextureCubeAsset を結線する(パス登録 → cook-on-resolve → preview.envasset。どちらも無ければ
+            // ランタイムの同梱既定環境)。
+            AssetRecord? cube = null;
+            AssetId preferredId = EnvironmentCubeProvider?.Invoke() ?? default;
+            if (preferredId.IsValid
+                && _registry.TryGetAsset(preferredId, out AssetRecord preferred)
+                && preferred.TypeId == TextureCubeTypeId)
             {
-                if (record.TypeId == TextureCubeTypeId)
+                cube = preferred;
+            }
+            else
+            {
+                if (preferredId.IsValid)
                 {
-                    _sync.EnsureAssetPathRegistered(record.AssetId);
-                    _ = _channel.SendConsoleCommandAsync(
-                        $"preview.envasset {sessionId:x} {record.AssetId.Low:x} {record.AssetId.High:x}");
-                    break;
+                    _log.Log(LogLevel.Warning, $"環境キューブ {preferredId} が見つからない/TextureCube でないため既定環境を使います", "AssetPreview");
                 }
+                foreach (AssetRecord record in _registry.Enumerate())
+                {
+                    if (record.TypeId == TextureCubeTypeId)
+                    {
+                        cube = record;
+                        break;
+                    }
+                }
+            }
+            if (cube is { } env)
+            {
+                _sync.EnsureAssetPathRegistered(env.AssetId);
+                _ = _channel.SendConsoleCommandAsync(
+                    $"preview.envasset {sessionId:x} {env.AssetId.Low:x} {env.AssetId.High:x}");
             }
         }
     }

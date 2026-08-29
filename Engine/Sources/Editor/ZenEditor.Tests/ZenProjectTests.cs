@@ -34,6 +34,29 @@ namespace ZenEditor.Tests
             Assert.False(ZenProject.TryLoad("/no/such/file.znproj", out _));
         }
 
+        /// <summary>表示名 = ファイル名(拡張子なし)、FilePath = 与えたパス(タイトルバー右端 / About 用)。</summary>
+        [Fact]
+        public void TryLoad_SetsNameAndFilePath()
+        {
+            string file = WriteTemp("MyGame.znproj", "FileVersion = 1\n");
+
+            Assert.True(ZenProject.TryLoad(file, out ZenProject p));
+            Assert.Equal("MyGame", p.Name);
+            Assert.Equal(file, p.FilePath);
+
+            Directory.Delete(Path.GetDirectoryName(file)!, recursive: true);
+        }
+
+        /// <summary>ファイルが無くても FilePath は保持し、名前は Untitled(失敗でも DTO は使える)。</summary>
+        [Fact]
+        public void TryLoad_MissingFile_KeepsPathAndUntitledName()
+        {
+            const string path = "/no/such/file.znproj";
+            Assert.False(ZenProject.TryLoad(path, out ZenProject p));
+            Assert.Equal(ZenProject.UntitledName, p.Name);
+            Assert.Equal(path, p.FilePath);
+        }
+
         [Fact]
         public void TryLoad_Defaults_WhenKeysMissing()
         {

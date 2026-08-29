@@ -3,7 +3,7 @@ using ZenEditor.ContentBrowser;
 using ZenEditor.ContentBrowser.ViewModels;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 using ZenEditor.Prefab;
 
 namespace ZenEditor.PrefabEditor.Integration

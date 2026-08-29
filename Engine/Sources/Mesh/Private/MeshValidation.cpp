@@ -5,6 +5,7 @@
 #include <ZnMesh/MeshDescriptor.h>
 
 #include <ZnCore/AssertionMacros.h>
+#include <cmath>
 #include <cstdint>
 #include <cstddef>
 #include <vector>
@@ -52,6 +53,42 @@ namespace zen
             outIssues->clear();
 
         bool isValid = true;
+
+        // point 位置の非有限値(NaN/Inf)は後段(法線生成/接線/bounds)を静かに壊すため常に検査する。
+        for (size_t pointIndex = 0; pointIndex < _pointPositions.size(); ++pointIndex)
+        {
+            const Vector3f& position = _pointPositions[pointIndex];
+            if (!std::isfinite(position.GetX()) || !std::isfinite(position.GetY()) || !std::isfinite(position.GetZ()))
+            {
+                isValid = false;
+                AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::NonFinitePosition, ValidationToElementIndex(pointIndex), u8"Point position contains a non-finite value (NaN/Inf).");
+            }
+        }
+
+        // 全属性チャンネルの論理サイズは要素数と常に一致しなければならない(必須指定の有無に関係なく検査)。
+        {
+            const size_t faceVertexCount = _faceVertexPoints.size();
+            const auto checkChannelSize = [&](size_t channelSize, StringView message)
+            {
+                if (channelSize != faceVertexCount)
+                {
+                    isValid = false;
+                    AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::AttributeSizeMismatch, kInvalidMeshElementIndex, message);
+                }
+            };
+            checkChannelSize(_faceVertexAttributes.normals.Size(), u8"FaceVertex normal channel size does not match faceVertex count.");
+            checkChannelSize(_faceVertexAttributes.tangents.Size(), u8"FaceVertex tangent channel size does not match faceVertex count.");
+            checkChannelSize(_faceVertexAttributes.bitangents.Size(), u8"FaceVertex bitangent channel size does not match faceVertex count.");
+            for (const MeshAttributeChannel<MeshTexCoord2f>& channel : _faceVertexAttributes.texCoords)
+                checkChannelSize(channel.Size(), u8"FaceVertex texCoord channel size does not match faceVertex count.");
+            for (const MeshAttributeChannel<LinearColor>& channel : _faceVertexAttributes.colors)
+                checkChannelSize(channel.Size(), u8"FaceVertex color channel size does not match faceVertex count.");
+            if (_pointAttributes.sourceIndices.Size() != _pointPositions.size())
+            {
+                isValid = false;
+                AddIssue(outIssues, MeshValidationSeverity::Error, MeshValidationCode::AttributeSizeMismatch, kInvalidMeshElementIndex, u8"Point source-index channel size does not match point count.");
+            }
+        }
 
         for (size_t polygonIndex = 0; polygonIndex < _polygons.size(); ++polygonIndex)
         {

@@ -361,6 +361,17 @@ void TestDequantizePosition(uint3 tid : SV_DispatchThreadID)
     gIo[7] = asuint(p.x); gIo[8] = asuint(p.y); gIo[9] = asuint(p.z);
 }
 
+// round() / floor(x+0.5) の丸め挙動プローブ: in [0]=v(float)。out [1]=round(v), [2]=floor(v+0.5)。
+// Slang CPU JIT(slang-llvm)の round が GPU DXIL(nearest-even)と同一かを測る。入力はバッファ経由
+// (即値だと定数畳み込みでホスト側の丸めを測ってしまう)。
+[shader("compute")] [numthreads(1,1,1)]
+void TestRoundModes(uint3 tid : SV_DispatchThreadID)
+{
+    float v = asfloat(gIo[0]);
+    gIo[1] = asuint(round(v));
+    gIo[2] = asuint(floor(v + 0.5));
+}
+
 // half2 デコード(頂点 UV と同じ f16tof32): in [0]=packed(2×half)。out [1..2]=uv。
 [shader("compute")] [numthreads(1,1,1)]
 void TestDecodeHalf2(uint3 tid : SV_DispatchThreadID)
@@ -462,7 +473,7 @@ void TestDecodeTangentFrame(uint3 tid : SV_DispatchThreadID)
 			return true;
 		} };
 
-		// 画面中心: ndc=(0,0) → screen=(32,32) → fp = floor(32*256 + 0.5) = 8192。
+		// 画面中心: ndc=(0,0) → screen=(32,32) → fp = snap(32*256) = 8192(整数ちょうど=丸め非依存)。
 		{
 			float clip[4]{ 0.0f, 0.0f, 0.5f, 1.0f };
 			int32_t fpx{ 0 }, fpy{ 0 }; float z{ 0.0f };
@@ -471,7 +482,7 @@ void TestDecodeTangentFrame(uint3 tid : SV_DispatchThreadID)
 			EXPECT_EQ(fpy, 8192);
 			EXPECT_FLOAT_EQ(z, 0.5f); // z_ndc は透視除算後そのまま
 		}
-		// 右下寄り: ndc.x=+0.5 → screen.x=(0.75)*64=48 → fp.x=floor(48*256+0.5)=12288。
+		// 右下寄り: ndc.x=+0.5 → screen.x=(0.75)*64=48 → fp.x=snap(48*256)=12288。
 		//           ndc.y=+0.5 → screen.y=(-0.5*0.5+0.5)*64=(0.25)*64=16 → fp.y=4096(Y 反転)。
 		{
 			float clip[4]{ 0.5f, 0.5f, 0.25f, 1.0f };
@@ -517,6 +528,39 @@ void TestDecodeTangentFrame(uint3 tid : SV_DispatchThreadID)
 		EXPECT_TRUE(topLeft(0, 0, 0, 256)) << "左辺(下向き)は left";
 		EXPECT_FALSE(topLeft(0, 0, 256, 0)) << "下辺(水平・右向き)は bottom = 除外";
 		EXPECT_FALSE(topLeft(0, 256, 0, 0)) << "右辺(上向き)は right = 除外";
+	}
+
+	// **既知の乖離の文書化(カナリア)**: Slang CPU JIT(slang-llvm)の round() は half-away-from-zero
+	// (llvm.round 系)であり、GPU DXIL の round-to-nearest-even(D3D 仕様・RhiTests の
+	// ComputeRoundIsNearestEven で実測確定)と **.5 ちょうどのケースで食い違う**(例: round(32.5) =
+	// CPU 33 / GPU 32)。ProjectClip は出荷経路が GPU のみなので round() を採用(= HW ラスタと同じ
+	// nearest-even)。その代償として **CPU 単体テストは .5 ちょうどのタイ入力をビット厳密で主張できない**
+	// (このテストがその境界の文書)。落ちたら slang-llvm の丸めが変わった合図 = 制約を見直せる。
+	TEST_F(VisBufferRasterMathCpuTest, RoundIsAwayFromZeroOnCpuJitKnownDivergence)
+	{
+		const auto probe{ [](float v, float& outRound, float& outFloorHalf)
+		{
+			std::vector<uint32_t> io(3, 0);
+			io[0] = F2U(v);
+			if (!SlangCpuKernels::Get().Run("TestRoundModes", io)) { return false; }
+			outRound = U2F(io[1]); outFloorHalf = U2F(io[2]);
+			return true;
+		} };
+
+		constexpr float kInputs[]{ 0.5f, 1.5f, 2.5f, 3.5f, 4.5f, 5.5f, -0.5f, -1.5f, -2.5f, 32.5f, 43.5f, 232.5f, 1299.5f, 1300.0f, 0.49999997f, 2.5000005f };
+		// CPU JIT の実測 = half-away-from-zero(GPU の nearest-even なら 0.5→0, 2.5→2, 32.5→32, 232.5→232)。
+		constexpr float kRoundAway[]{ 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, -1.0f, -2.0f, -3.0f, 33.0f, 44.0f, 233.0f, 1300.0f, 1300.0f, 0.0f, 3.0f };
+		// 注: 0.49999997f(=0.5 の 1ulp 下)は v+0.5 の float 加算自体が 1.0 へ丸まるため floor 結果は 1
+		// = 0.5 未満の値まで切り上がる(floor+0.5 の不公平さの実測例。round() は正しく 0 を返す)。
+		constexpr float kFloorHalf[]{ 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 0.0f, -1.0f, -2.0f, 33.0f, 44.0f, 233.0f, 1300.0f, 1300.0f, 1.0f, 3.0f };
+
+		for (size_t i = 0; i < std::size(kInputs); ++i)
+		{
+			float r{ 0.0f }, fh{ 0.0f };
+			ASSERT_TRUE(probe(kInputs[i], r, fh)) << SlangCpuKernels::Get().Error();
+			EXPECT_EQ(r, kRoundAway[i]) << "CPU JIT round(" << kInputs[i] << ") の丸めが変化(GPU との乖離状況を再確認せよ)";
+			EXPECT_EQ(fh, kFloorHalf[i]) << "CPU JIT floor(" << kInputs[i] << "+0.5) が期待と不一致";
+		}
 	}
 
 	// LOD/DAG cut の投影誤差(px)。距離は球面まで・下限クランプ・距離に単調(過剰カリングで溶かした式)。

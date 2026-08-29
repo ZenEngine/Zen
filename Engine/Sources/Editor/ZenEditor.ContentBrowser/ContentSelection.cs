@@ -1,7 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using ZenEditor.ContentBrowser.ViewModels;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 
 namespace ZenEditor.ContentBrowser
 {

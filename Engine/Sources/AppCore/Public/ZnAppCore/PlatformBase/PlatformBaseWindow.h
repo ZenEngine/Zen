@@ -1,4 +1,6 @@
 #pragma once
+
+#include <ZnCore/Strings/String.h>
 #include <ZnAppCore/AppCoreApi.h>
 #include <cstdint>
 #include <memory>
@@ -47,6 +49,14 @@ namespace zen
 
         /** クライアント領域のカーソル形状を設定する(WM_SETCURSOR等で再適用される)。 */
         virtual void SetCursorShape(CursorShape shape) = 0;
+
+        /**
+        * IME の合成/候補窓の位置(クライアント座標・物理px。x,y=キャレット左上、height=行高)。
+        * テキスト編集中のリスナーが毎フレーム(またはキャレット移動時)呼ぶ。既定は no-op。
+        */
+        virtual void SetImeCompositionPosition(float /*x*/, float /*y*/, float /*height*/) {}
+        /** タイトル(UTF-8)。 */
+        virtual void SetTitle(StringView /*title*/) {}
 
         /** イベントリスナーを登録する(所有しない)。解除はnullptrを渡す。 */
         void SetEventListener(IWindowEventListener* listener) noexcept { _eventListener = listener; }

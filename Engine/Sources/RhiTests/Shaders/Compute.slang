@@ -74,6 +74,21 @@ void CsAtomicMax64(uint3 tid : SV_DispatchThreadID)
 	buffer.InterlockedMax64(0, value, original);
 }
 
+// round() / floor(x+0.5) の実機丸め挙動プローブ(SW ラスタの固定小数点スナップが HW ラスタと一致する
+// 丸め規則の検証用)。入力値はバッファから読む(即値だとコンパイラ定数畳み込みでホスト側の丸めを測ってしまう)。
+// レイアウト: [0, width*4) = 入力 float、[width*4, 2*width*4) = round(v)、[2*width*4, 3*width*4) = floor(v+0.5)。
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void CsRoundProbe(uint3 tid : SV_DispatchThreadID)
+{
+	if (tid.x >= width) return;
+	DescriptorHandle<RWByteAddressBuffer> handle = (DescriptorHandle<RWByteAddressBuffer>)uavIndex;
+	RWByteAddressBuffer buffer = handle;
+	const float v = asfloat(buffer.Load(tid.x * 4));
+	buffer.Store((width + tid.x) * 4, asuint(round(v)));
+	buffer.Store((2 * width + tid.x) * 4, asuint(floor(v + 0.5)));
+}
+
 // キューブの6面それぞれへ面番号の色(r = (face+1)/8)を書く(TextureCubeビュー検証用)。Dispatch z=6。
 [shader("compute")]
 [numthreads(8, 8, 1)]

@@ -3,7 +3,7 @@ using System.Linq;
 using Xunit;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 using ZenEditor.ReferenceViewer;
 
 namespace ZenEditor.Tests

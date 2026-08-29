@@ -121,7 +121,7 @@ namespace zen::ui
 		}
 	}
 
-	void UiShow::MountChildren(UiRoot& /*root*/, UiBindingScope& /*scope*/)
+	void UiShow::MountChildren(UiRoot& /*root*/, UiMountScope& /*scope*/)
 	{
 		// 子のマウントは SetShown / OnMounted が _childScope で行う(既定の再帰を使うと二重マウント)。
 	}

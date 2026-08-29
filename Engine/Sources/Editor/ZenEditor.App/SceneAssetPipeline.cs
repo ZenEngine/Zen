@@ -304,8 +304,9 @@ namespace ZenEditor.App
                     graph.Add(normalSample);
                     graph.Connect(normalSample.Outputs.First(p => p.Name == "RGB"), graph.Output.Normal);
                 }
-                // ラフネス/メタリック: スカラ(linear)なので単一チャネル R を対応ピンへ接続する。
-                // (テクスチャは linear データ。ランタイムは Unorm でサンプルするので色空間変換は不要。)
+                // ラフネス/メタリック: スカラ(linear)なので単一チャネルを対応ピンへ接続する。
+                // チャネルは manifest 指定(glTF の metallicRoughness は G=roughness / B=metallic パック。
+                // FBX はキー無し=既定 "r")。テクスチャは linear データなので色空間変換は不要。
                 if (roughnessId.IsValid)
                 {
                     var roughnessSample = new TextureSampleNode
@@ -316,7 +317,9 @@ namespace ZenEditor.App
                         EditorY = 560,
                     };
                     graph.Add(roughnessSample);
-                    graph.Connect(roughnessSample.Outputs.First(p => p.Name == "R"), graph.Output.Roughness);
+                    graph.Connect(
+                        roughnessSample.Outputs.First(p => p.Name == ChannelPinName(material.RoughnessChannel)),
+                        graph.Output.Roughness);
                 }
                 if (metallicId.IsValid)
                 {
@@ -328,7 +331,9 @@ namespace ZenEditor.App
                         EditorY = 760,
                     };
                     graph.Add(metallicSample);
-                    graph.Connect(metallicSample.Outputs.First(p => p.Name == "R"), graph.Output.Metallic);
+                    graph.Connect(
+                        metallicSample.Outputs.First(p => p.Name == ChannelPinName(material.MetallicChannel)),
+                        graph.Output.Metallic);
                 }
 
                 var asset = new MaterialAsset
@@ -345,6 +350,18 @@ namespace ZenEditor.App
             }
             return materialIds;
         }
+
+        /// <summary>
+        /// manifest のチャネル指定("r"/"g"/"b"/"a")→ TextureSampleNode の出力ピン名。
+        /// 不明値は "R"(FBX manifest のキー無し既定と同じ挙動)。
+        /// </summary>
+        private static string ChannelPinName(string? channel) => channel?.ToUpperInvariant() switch
+        {
+            "G" => "G",
+            "B" => "B",
+            "A" => "A",
+            _ => "R",
+        };
 
         /// <summary>
         /// FBX が参照するテクスチャを AssetId へ解決する。既存アセット(ファイル名ステム一致)を優先し、

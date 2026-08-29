@@ -1,4 +1,4 @@
-﻿using System.Linq;
+using System.Linq;
 using Avalonia;
 using Xunit;
 using ZenEditor.Material.Model;
@@ -18,7 +18,7 @@ namespace ZenEditor.Tests
         private static MaterialGraphViewModel NewVm() =>
             new MaterialGraphViewModel(new MaterialGraph(), validator: null)
             {
-                AssetEditor = new ZenEditor.DetailPanel.AssetReferencePropertyEditor(null, null, null, null, null, null),
+                Editors = new ZenEditor.DetailPanel.PropertyEditorRegistry(),
             };
 
         private static NodeCatalogEntry Entry(string name) =>

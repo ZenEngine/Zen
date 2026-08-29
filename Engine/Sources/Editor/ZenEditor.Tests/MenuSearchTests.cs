@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Windows.Input;
 using Xunit;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 
 namespace ZenEditor.Tests
 {

@@ -1,4 +1,3 @@
-using ZenEditor.Extensibility;
 
 namespace ZenEditor.UI
 {

@@ -3,6 +3,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Vector3.h>
 #include <cstdint>
@@ -151,6 +152,24 @@ namespace zen
 
 		[[nodiscard]] MeshletCullOutputs AddPasses(
 			RenderGraph& graph, const MeshletScene& scene, const MeshletCullViewParams& view);
+
+		/** AddMultiViewPasses の最大ビュー数(CSM 4 + 予備。ポイント 6 面を 1 括りにする分も許容)。 */
+		static constexpr uint32_t kMaxMultiViews{ 8 };
+
+		/**
+		* **マルチコンテキスト一括カリング**(GDC2026 Anvil p41 の単一パス多コンテキストの Zen 版):
+		* 複数シャドウビューのカリングチェーンを「ステージ毎に 1 つの RG パス × ビュー数 dispatch」へ融合する。
+		* dispatch 数は同じだが、ステージ間バリア/パイプライン切替がビュー数ぶん → 1 回に減る
+		* (カリングの固定費はディスパッチ間の依存ドレイン = MPH が 6→3 dispatch 削減で攻めたのと同じ項)。
+		* 出力はビュー毎に独立した MeshletCullOutputs(AddPasses と同一契約)= ラスタ側は無改修。
+		*
+		* **制約**(シャドウビュー前提。破ると assert): twoPhaseDeferred なし・occlusionDebug なし・
+		* ハイブリッド分類なし(swPixelThreshold=0)。オクルージョン(単相。受光面再投影 HZB 等)は可。
+		* 決定性は AddPasses と同一(ビュー毎に独立の決定的スロット+順序保存 compaction)。
+		*/
+		void AddMultiViewPasses(
+			RenderGraph& graph, const MeshletScene& scene,
+			Span<const MeshletCullViewParams> views, MeshletCullOutputs* outResults);
 
 		/**
 		* 二相 render-once の相2: 相1 の deferredList(occluded だったクラスタ)を hzb1 で再判定し、

@@ -42,9 +42,9 @@ namespace ZenEditor.Prefab.Cook
             _entities = entities;
         }
 
-        // 変換はネイティブ側 → DLL の内容ハッシュがそのまま cook キャッシュの無効化キーになる
-        // (コンポーネントにプロパティを足して再ビルドすると、全 Prefab が自動で再 cook される)。
-        public override string CacheStamp => EngineTools.ToolStamp("Zen-PrefabCookHost.dll");
+        // 変換はネイティブ側 → DLL のリンク閉包のソース内容ハッシュが cook キャッシュの無効化キーになる
+        // (コンポーネントにプロパティを足すと全 Prefab が自動で再 cook される)。
+        public override string CacheStamp => EngineTools.ToolSourceStamp("Zen-PrefabCookHost.dll");
 
         /// <summary>
         /// ネストしている Prefab(推移的)を SourceDependency として記録する。**中身が cooked へ

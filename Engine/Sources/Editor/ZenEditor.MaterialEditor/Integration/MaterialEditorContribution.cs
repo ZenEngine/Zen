@@ -4,8 +4,8 @@ using Avalonia.Controls.ApplicationLifetimes;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
-using ZenEditor.UI.Services;
+using ZenEditor.UI;
+using ZenEditor.AssetTools;
 using ZenEditor.DetailPanel;
 
 namespace ZenEditor.MaterialEditor.Integration
@@ -17,7 +17,8 @@ namespace ZenEditor.MaterialEditor.Integration
         private readonly IMenuService _menus;
         private readonly IUndoService _undo;
         private readonly IAssetManager _assets;
-        private readonly AssetReferencePropertyEditor _assetEditor;
+        private readonly IPropertyEditorRegistry _propertyEditors;
+        private readonly ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry _customizations;
         private readonly IThumbnailService _thumbnails;
         private readonly ZenEditor.RuntimePreview.AssetPreviewService? _preview; // プレビュー基盤(未登録=枠は空)
         private readonly ILogService? _log; // 埋め込みが外れた理由の可視化(無言スキップ防止)
@@ -28,7 +29,8 @@ namespace ZenEditor.MaterialEditor.Integration
             IMenuService menus,
             IUndoService undo,
             IAssetManager assets,
-            AssetReferencePropertyEditor assetEditor,
+            IPropertyEditorRegistry propertyEditors,
+            ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry customizations,
             IThumbnailService thumbnails,
             ZenEditor.RuntimePreview.AssetPreviewService? preview = null,
             ILogService? log = null)
@@ -41,10 +43,12 @@ namespace ZenEditor.MaterialEditor.Integration
             _thumbnails = thumbnails;
             _preview = preview;
             _log = log;
-            // アセット参照ピッカー。DetailPanelModule 登録の DI singleton を注入で受け取り(必須)、
-            // 開くすべての経路へ渡す — ここで new すると navigator 等のサービス欠け
-            // (Show in Content Browser が静かに消える)の温床になるので構築しない。
-            _assetEditor = assetEditor;
+            // 詳細パネルの編集子レジストリ(アセット参照ピッカー込み)と customization レジストリ。
+            // DetailPanelModule 登録の DI singleton を注入で受け取り(必須)、開くすべての経路へ渡す —
+            // ここで new すると navigator 等のサービス欠け(Show in Content Browser が静かに消える)の
+            // 温床になるので構築しない。
+            _propertyEditors = propertyEditors;
+            _customizations = customizations;
         }
 
         private static Window? Owner =>
@@ -52,7 +56,7 @@ namespace ZenEditor.MaterialEditor.Integration
 
         public void Contribute()
         {
-            _editors.RegisterProvider(new MaterialAssetEditorProvider(_assets, _undo, _assetEditor, _thumbnails,
+            _editors.RegisterProvider(new MaterialAssetEditorProvider(_assets, _undo, _propertyEditors, _customizations, _thumbnails,
                 _preview, _log));
 
             // 開発初期の「Material Editor (sample)」メニューは廃止(マテリアルはコンテンツブラウザの

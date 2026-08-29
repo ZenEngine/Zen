@@ -28,7 +28,7 @@ struct VisBufferRasterConstants
 
     uint countersSrv;         // カリングの counters(byte8 = 相1の生存クラスタ数)。相2 ラスタの slotBase 用
     uint slotBaseFromCounters; // 1 = slot に counters[byte8] を足す(相2 = 密リストの追記領域 [n1,n1+n2) を描く)
-    uint _pad0;
+    uint overdrawUav;         // Overdraw デバッグビュー: 画素毎カウンタ(raw UAV uint × w×h)。0xFFFFFFFF = 計上しない
     uint visibleMeshletCapacity; // タイル化 dispatch の端数グループ判定(slot >= capacity = 空回り)
 
     // ---- Masked(アルファテスト)統合 ----
@@ -37,7 +37,13 @@ struct VisBufferRasterConstants
     uint maskedBucketMask;   // bit b = バケット b は masked(0 = masked 無し。opaque 経路の追加コストもゼロ)
     uint maskedRasterBucket; // MsVisBufferRasterMasked が描く対象バケット(バケット毎 dispatch)
     float timeSeconds;       // 経過時間 秒(masked PS の SurfaceContext.time へ primitive 経由で転写)
-    float3 _pad1;            // 16B 整列
+    uint overdrawWidth;      // Overdraw: カウンタの行ストライド(画素)
+    uint overdrawPixelCount; // Overdraw: CsOverdrawClear のクリア要素数(w×h)
+    uint mergeSrcSrv;        // CsMergePayload: 相2 専用 payload(Texture2D<uint>)。非 0 画素だけ本体へ書く
+    uint mergeDstUav;        // CsMergePayload: 本体 VisBuffer(RWTexture2D<uint>)
+    uint mergeWidth;         // CsMergePayload: 画素インデックス→(x,y) の行幅
+    uint mergePixelCount;    // CsMergePayload: 要素数(w×h)
+    uint _pad1;              // 16B 整列(timeSeconds..mergeSrcSrv / mergeDstUav.._pad1 の 2 行)
 };
 ConstantBuffer<VisBufferRasterConstants> gVisBufferRaster : register(b2);
 
@@ -134,7 +140,53 @@ void MsVisBufferRaster(
 [shader("pixel")]
 uint PsVisBufferRaster(VisBufferVertex vertex, VisBufferPrimitive primitive) : SV_Target0
 {
+    // Overdraw デバッグビュー: 深度テスト前の全フラグメントを画素毎に数える(UAV 書きで early-Z が外れる =
+    // 「ラスタが何回この画素を触ったか」がそのまま出る)。overdrawUav が無効なら分岐ごと消える。
+    if (gVisBufferRaster.overdrawUav != 0xFFFFFFFF)
+    {
+        RWByteAddressBuffer overdraw = (DescriptorHandle<RWByteAddressBuffer>)gVisBufferRaster.overdrawUav;
+        const uint2 p = uint2(vertex.position.xy);
+        uint original;
+        overdraw.InterlockedAdd((p.y * gVisBufferRaster.overdrawWidth + p.x) * 4, 1u, original);
+    }
     return primitive.payload;
+}
+
+// Overdraw カウンタのクリア(uint × w×h を 0 へ)。Overdraw デバッグビューのフレームだけ積まれる。
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsOverdrawClear(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    const uint i = FlatTiledGroupIndex(groupId) * 64 + gtid.x;
+    if (i >= gVisBufferRaster.overdrawPixelCount)
+    {
+        return;
+    }
+    RWByteAddressBuffer overdraw = (DescriptorHandle<RWByteAddressBuffer>)gVisBufferRaster.overdrawUav;
+    overdraw.Store(i * 4, 0u);
+}
+
+// 相2(追記)payload を本体 VisBuffer へ合流: 相2 が実際に描いた(非 0)画素だけ上書きする。
+// 相2 は専用のクリア済み payload に描く(追記リゾルブが「相2 勝ち画素」だけを評価するため)が、
+// 後段(ピッキング / デバッグビュー / velocity)は **相1+相2 の最終 payload** を読む契約なので、
+// ここで本体へ戻す。深度は相2 ラスタが本体へ直接書いているのでそのまま。
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsMergePayload(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    const uint i = FlatTiledGroupIndex(groupId) * 64 + gtid.x;
+    if (i >= gVisBufferRaster.mergePixelCount)
+    {
+        return;
+    }
+    const uint2 p = uint2(i % gVisBufferRaster.mergeWidth, i / gVisBufferRaster.mergeWidth);
+    Texture2D<uint> src = (DescriptorHandle<Texture2D<uint>>)gVisBufferRaster.mergeSrcSrv;
+    const uint payload = src.Load(int3(p, 0));
+    if (payload != 0)
+    {
+        RWTexture2D<uint> dst = (DescriptorHandle<RWTexture2D<uint>>)gVisBufferRaster.mergeDstUav;
+        dst[p] = payload;
+    }
 }
 
 // ---- Masked(アルファテスト)経路 ----

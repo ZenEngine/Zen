@@ -1,6 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:ui="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             xmlns:zui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
              xmlns:views="clr-namespace:ZenEditor.App.Views"
              xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
              x:Class="ZenEditor.App.Views.AnimationPreviewEditorView"
@@ -151,7 +151,7 @@
                 </DockPanel>
             </Border>
             <Panel Background="#15181A">
-                <ui:ExternalHwndHost x:Name="Host" />
+                <zui:ExternalHwndHost x:Name="Host" />
                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="6"
                             IsHitTestVisible="False"
                             IsVisible="{Binding IsPlaceholderVisible}">

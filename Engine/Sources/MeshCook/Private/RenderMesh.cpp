@@ -43,7 +43,7 @@ namespace zen
 			}
 		};
 
-		// MikkTSpace 入力(fan 三角形化済みコーナー列)。接線は **weld 前の face-vertex(コーナー)粒度**で
+		// MikkTSpace 入力(正典三角形化済みコーナー列)。接線は **weld 前の face-vertex(コーナー)粒度**で
 		// 計算する(MikkTSpace の契約 =「レンダリングに使う三角形そのもの」を入力にする。溶接後だと
 		// ミラー UV シームの handedness 分割が失われる)。
 		struct TangentGenMesh final
@@ -98,51 +98,112 @@ namespace zen
 
 namespace zen
 {
-	RenderMeshData BuildRenderMesh(const MeshDescriptor& mesh)
+	bool PrepareMeshDescriptorForCook(MeshDescriptor& mesh, std::vector<MeshValidationIssue>* outIssues)
+	{
+		if (outIssues)
+		{
+			outIssues->clear();
+		}
+
+		// 1) topology / 属性整合 / 非有限値の検証。Validate は接続情報も確定する
+		//    (= これ以降 topology を変えない限り const 読みは並列安全)。
+		std::vector<MeshValidationIssue> issues{};
+		const bool topologyValid{ mesh.Validate(&issues) };
+		if (outIssues)
+		{
+			outIssues->insert(outIssues->end(), issues.begin(), issues.end());
+		}
+		if (!topologyValid)
+		{
+			return false;
+		}
+
+		// 2) 不足している法線は生成する(欠落を固定値 (0,0,1) で置き換えると「インポート成功後に
+		//    壊れたライティング」として発覚するため、ここで生成 or 明示的失敗に一本化する)。
+		const MeshAttributeChannel<Vector3f>& normals{ mesh.FaceVertexAttributes().normals };
+		if (!normals.IsComplete())
+		{
+			mesh.ComputeFaceVertexNormals();
+		}
+		if (!mesh.FaceVertexAttributes().normals.IsComplete())
+		{
+			if (outIssues)
+			{
+				MeshValidationIssue issue{};
+				issue.severity = MeshValidationSeverity::Error;
+				issue.code = MeshValidationCode::MissingRequiredAttribute;
+				issue.message = u8"FaceVertex normals are incomplete after generation.";
+				outIssues->push_back(issue);
+			}
+			return false;
+		}
+		return true;
+	}
+
+	RenderMeshData BuildRenderMesh(const MeshDescriptor& mesh, std::vector<MeshValidationIssue>* outIssues)
 	{
 		RenderMeshData out{};
 
-		// 1) polygon を fan 三角形化して**コーナー属性列**を作る(weld 前の face-vertex 粒度)。
-		//    MikkTSpace は「レンダリングに使う三角形そのもの」が入力の契約なので、後段と同じ fan を使う。
+		// 1) 正典三角形化(MeshDescriptor::BuildTriangles = earcut)から**コーナー属性列**を作る
+		//    (weld 前の face-vertex 粒度)。index buffer / MikkTSpace / meshlet 入力は全て
+		//    この同一の三角形列を消費する(三角形化の二重実装を持たない)。
+		std::vector<MeshPolygonId> nonSimplePolygons{};
+		const std::vector<MeshTriangle> triangles{
+			mesh.BuildTriangles(MeshWindingOrder::CounterClockwise, &nonSimplePolygons) };
+		if (outIssues)
+		{
+			for (const MeshPolygonId polygon : nonSimplePolygons)
+			{
+				MeshValidationIssue issue{};
+				issue.severity = MeshValidationSeverity::Warning;
+				issue.code = MeshValidationCode::NonSimplePolygon;
+				issue.elementIndex = polygon.GetValue();
+				issue.message = u8"Polygon is not simple (earcut failed); fan triangulation fallback was used.";
+				outIssues->push_back(issue);
+			}
+		}
+
 		const uint32_t groupCount{ static_cast<uint32_t>(mesh.GetPolygonGroupCount()) };
+		const uint32_t triangleCount{ static_cast<uint32_t>(triangles.size()) };
+		const uint32_t cornerCount{ triangleCount * 3 };
 		std::vector<uint32_t> triGroup{};     // 三角形 → polygon group(submesh 集約用)
 		std::vector<float> cornerPositions{}; // 3 float / corner
 		std::vector<float> cornerNormals{};   // 3 float / corner
 		std::vector<float> cornerUvs{};       // 2 float / corner
+		triGroup.reserve(triangleCount);
+		cornerPositions.reserve(static_cast<size_t>(cornerCount) * 3);
+		cornerNormals.reserve(static_cast<size_t>(cornerCount) * 3);
+		cornerUvs.reserve(static_cast<size_t>(cornerCount) * 2);
 		bool anyUv{ false };
 
-		for (const MeshPolygon& polygon : mesh.GetPolygons())
+		for (const MeshTriangle& triangle : triangles)
 		{
+			const MeshPolygon& polygon{ mesh.GetPolygon(triangle.sourcePolygon) };
 			const uint32_t group{ polygon.polygonGroup.IsValid() ? polygon.polygonGroup.GetValue() : groupCount };
-			const uint32_t first{ polygon.firstFaceVertex.GetValue() };
-			for (uint32_t k = 1; k + 1 < polygon.faceVertexCount; ++k)
+			triGroup.push_back(group);
+			const MeshFaceVertexId corners[3]{ triangle.faceVertex0, triangle.faceVertex1, triangle.faceVertex2 };
+			for (const MeshFaceVertexId faceVertex : corners)
 			{
-				const uint32_t corners[3]{ first, first + k, first + k + 1 };
-				triGroup.push_back(group);
-				for (const uint32_t fv : corners)
+				const Vector3f position{ mesh.GetPointPosition(mesh.GetFaceVertexPoint(faceVertex)) };
+				// 法線は PrepareMeshDescriptorForCook() が生成済みの前提。欠落時のフォールバックは
+				// API を単体で叩いたときの安全網でしかない(cook 経路では到達しない)。
+				const Vector3f normal{ mesh.HasFaceVertexNormal(faceVertex)
+					? mesh.GetFaceVertexNormal(faceVertex) : Vector3f{ 0.0f, 0.0f, 1.0f } };
+				cornerPositions.insert(cornerPositions.end(),
+					{ position.GetX(), position.GetY(), position.GetZ() });
+				cornerNormals.insert(cornerNormals.end(), { normal.GetX(), normal.GetY(), normal.GetZ() });
+				if (mesh.HasFaceVertexTexCoord(faceVertex, 0))
 				{
-					const MeshFaceVertexId faceVertex{ fv };
-					const Vector3f position{ mesh.GetPointPosition(mesh.GetFaceVertexPoint(faceVertex)) };
-					const Vector3f normal{ mesh.HasFaceVertexNormal(faceVertex)
-						? mesh.GetFaceVertexNormal(faceVertex) : Vector3f{ 0.0f, 0.0f, 1.0f } };
-					cornerPositions.insert(cornerPositions.end(),
-						{ position.GetX(), position.GetY(), position.GetZ() });
-					cornerNormals.insert(cornerNormals.end(), { normal.GetX(), normal.GetY(), normal.GetZ() });
-					if (mesh.HasFaceVertexTexCoord(faceVertex, 0))
-					{
-						const MeshTexCoord2f uv{ mesh.GetFaceVertexTexCoord(faceVertex, 0) };
-						cornerUvs.insert(cornerUvs.end(), { uv.u, uv.v });
-						anyUv = true;
-					}
-					else
-					{
-						cornerUvs.insert(cornerUvs.end(), { 0.0f, 0.0f });
-					}
+					const MeshTexCoord2f uv{ mesh.GetFaceVertexTexCoord(faceVertex, 0) };
+					cornerUvs.insert(cornerUvs.end(), { uv.u, uv.v });
+					anyUv = true;
+				}
+				else
+				{
+					cornerUvs.insert(cornerUvs.end(), { 0.0f, 0.0f });
 				}
 			}
 		}
-		const uint32_t triangleCount{ static_cast<uint32_t>(triGroup.size()) };
-		const uint32_t cornerCount{ triangleCount * 3 };
 
 		// 2) MikkTSpace 接線(コーナー粒度)。ノーマルマップのベイカー(Substance 等)と同一の接空間 =
 		//    synced workflow。UV が 1 つも無いメッシュは接線なし(w=0)のまま = シェーダは
@@ -204,7 +265,7 @@ namespace zen
 		}
 
 		// 4) polygon group ごとに三角形を集約して submesh にする(無効グループは末尾の既定 submesh)。
-		//    index は溶接後の頂点を指す(remap)。三角形順は 1) の fan と同一。
+		//    index は溶接後の頂点を指す(remap)。三角形順は 1) の正典三角形化と同一。
 		std::vector<std::vector<uint32_t>> indicesByGroup(static_cast<size_t>(groupCount) + 1);
 		for (uint32_t t = 0; t < triangleCount; ++t)
 		{
@@ -235,6 +296,92 @@ namespace zen
 			out.boundsMax = Vector3f{ maxX, maxY, maxZ };
 		}
 		return out;
+	}
+
+	void RecomputeTangentsMikkTSpace(RenderMeshData& mesh)
+	{
+		// 接線は派生データ = cook が毎回作り直す(既定)。ZMGI の値は useImportedTangents 用の
+		// 持ち込みでしかない。契約・制約はヘッダのコメント参照(static 専用/submesh 範囲保存)。
+		const uint32_t indexCount{ static_cast<uint32_t>(mesh.indices.size()) };
+		const uint32_t triangleCount{ indexCount / 3 };
+		if (triangleCount == 0 || mesh.vertices.empty())
+		{
+			return;
+		}
+
+		// UV が全て (0,0) なら接線なし(w=0)へ揃えて終了(BuildRenderMesh の anyUv 契約と同じ)。
+		bool anyUv{ false };
+		for (const StaticMeshVertex& vertex : mesh.vertices)
+		{
+			if (vertex.uv[0] != 0.0f || vertex.uv[1] != 0.0f)
+			{
+				anyUv = true;
+				break;
+			}
+		}
+
+		// 1) index 列をコーナー展開する(MikkTSpace は「レンダリングに使う三角形そのもの」が入力の契約。
+		//    溶接済み頂点のままだと UV ミラーシームの handedness 分割が作れない)。
+		std::vector<float> cornerPositions(static_cast<size_t>(indexCount) * 3);
+		std::vector<float> cornerNormals(static_cast<size_t>(indexCount) * 3);
+		std::vector<float> cornerUvs(static_cast<size_t>(indexCount) * 2);
+		std::vector<float> cornerTangents(static_cast<size_t>(indexCount) * 4, 0.0f);
+		for (uint32_t i = 0; i < indexCount; ++i)
+		{
+			const StaticMeshVertex& vertex{ mesh.vertices[mesh.indices[i]] };
+			std::memcpy(&cornerPositions[static_cast<size_t>(i) * 3], vertex.position, sizeof(vertex.position));
+			std::memcpy(&cornerNormals[static_cast<size_t>(i) * 3], vertex.normal, sizeof(vertex.normal));
+			std::memcpy(&cornerUvs[static_cast<size_t>(i) * 2], vertex.uv, sizeof(vertex.uv));
+		}
+
+		if (anyUv)
+		{
+			TangentGenMesh gen{};
+			gen.triangleCount = triangleCount;
+			gen.positions = cornerPositions.data();
+			gen.normals = cornerNormals.data();
+			gen.uvs = cornerUvs.data();
+			gen.tangents = cornerTangents.data();
+
+			SMikkTSpaceInterface mikkInterface{};
+			mikkInterface.m_getNumFaces = &MikkGetNumFaces;
+			mikkInterface.m_getNumVerticesOfFace = &MikkGetNumVerticesOfFace;
+			mikkInterface.m_getPosition = &MikkGetPosition;
+			mikkInterface.m_getNormal = &MikkGetNormal;
+			mikkInterface.m_getTexCoord = &MikkGetTexCoord;
+			mikkInterface.m_setTSpaceBasic = &MikkSetTSpaceBasic;
+
+			SMikkTSpaceContext context{};
+			context.m_pInterface = &mikkInterface;
+			context.m_pUserData = &gen;
+			genTangSpaceDefault(&context); // 失敗(false)時は 0 のまま = 接線なしへ縮退
+		}
+
+		// 2) 新しい接線込みで再溶接する(BuildRenderMesh step 3 と同一条件 = 完全一致のみ併合)。
+		//    index の個数と三角形順は不変なので submesh の firstIndex/indexCount はそのまま成立する。
+		std::vector<StaticMeshVertex> weldedVertices{};
+		weldedVertices.reserve(mesh.vertices.size());
+		std::vector<uint32_t> newIndices(indexCount);
+		std::unordered_map<StaticMeshVertex, uint32_t, StaticMeshVertexHash, StaticMeshVertexEqual> uniqueVertices{};
+		uniqueVertices.reserve(indexCount);
+		for (uint32_t i = 0; i < indexCount; ++i)
+		{
+			StaticMeshVertex vertex{};
+			std::memcpy(vertex.position, &cornerPositions[static_cast<size_t>(i) * 3], sizeof(vertex.position));
+			std::memcpy(vertex.normal, &cornerNormals[static_cast<size_t>(i) * 3], sizeof(vertex.normal));
+			std::memcpy(vertex.uv, &cornerUvs[static_cast<size_t>(i) * 2], sizeof(vertex.uv));
+			std::memcpy(vertex.tangent, &cornerTangents[static_cast<size_t>(i) * 4], sizeof(vertex.tangent));
+			const auto [it, inserted]{
+				uniqueVertices.try_emplace(vertex, static_cast<uint32_t>(weldedVertices.size())) };
+			if (inserted)
+			{
+				weldedVertices.push_back(vertex);
+			}
+			newIndices[i] = it->second;
+		}
+		mesh.vertices = std::move(weldedVertices);
+		mesh.indices = std::move(newIndices);
+		// bounds は位置不変なのでそのまま。meshlet はこの後の BuildMeshlets が作り直す前提。
 	}
 
 	bool WriteMeshAssetFile(const char8_t* path, const Guid& assetGuid, const RenderMeshData& mesh)

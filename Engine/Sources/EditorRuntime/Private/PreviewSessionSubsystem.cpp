@@ -43,6 +43,19 @@ namespace zen
 			return TryParse(text, outValue);
 		}
 
+		[[nodiscard]] bool ParseF32(StringView text, float& outValue)
+		{
+			return TryParse(text, outValue);
+		}
+
+		// `<cmd> <value> | <cmd> <sessionHex> <value>` の float 版共通パース(環境表示設定 4 コマンド)。
+		[[nodiscard]] bool ParseSessionFloat(Span<const StringView> args, uint64_t& sessionId, float& value)
+		{
+			sessionId = 0;
+			return args.size() == 1 ? ParseF32(args[0], value)
+				: (args.size() >= 2 && ParseHexU64(args[0], sessionId) && ParseF32(args[1], value));
+		}
+
 		zen::ConsoleCommand g_cmdPreviewOpen{
 			u8"preview.open",
 			u8"アセットプレビュー窓を開く(スタンドアロンデバッグ用。エディタは型付き要求を使う)",
@@ -160,7 +173,7 @@ namespace zen
 
 		zen::ConsoleCommand g_cmdPreviewViewMode{
 			u8"preview.viewmode",
-			u8"プレビュー viewport の表示モード(ViewMode 値: 0=Lit 1=Unlit(未実装) 2=BaseColor "
+			u8"プレビュー viewport の表示モード(ViewMode 値: 0=Lit 1=Unlit 2=BaseColor "
 			u8"3=WorldNormal 4=Roughness 5=Metallic 6=Wireframe 7=Depth 8=SSAO "
 			u8"9=SceneColorHDR 10=RTAlbedo 11=RTNormal 12=RTInstance 13=AmbientSH 14=Hi-Z "
 			u8"15=Meshlet 16=PipelineAttribution)。"
@@ -249,6 +262,88 @@ namespace zen
 				if (g_activePreviewSubsystem != nullptr)
 				{
 					g_activePreviewSubsystem->RequestSkinnedLod(sessionId, lod);
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdPreviewEnvRot{
+			u8"preview.envrot",
+			u8"プレビュー HDR 環境の向き(Y 軸回転・度)。IBL と背景の両方に効く。"
+			u8" preview.envrot <deg> | preview.envrot <sessionHex> <deg>(エディタ)",
+			[](Span<const StringView> args)
+			{
+				uint64_t sessionId{ 0 };
+				float degrees{ 0.0f };
+				if (!ParseSessionFloat(args, sessionId, degrees))
+				{
+					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.envrot] 引数不正。 preview.envrot [<sessionHex>] <deg>");
+					return;
+				}
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					g_activePreviewSubsystem->RequestEnvironmentRotation(sessionId, degrees);
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdPreviewEnvIntensity{
+			u8"preview.envintensity",
+			u8"プレビュー HDR 環境の強度(輝度スケール。1 = 等倍)。IBL と背景の両方に効く。"
+			u8" preview.envintensity <scale> | preview.envintensity <sessionHex> <scale>(エディタ)",
+			[](Span<const StringView> args)
+			{
+				uint64_t sessionId{ 0 };
+				float intensity{ 1.0f };
+				if (!ParseSessionFloat(args, sessionId, intensity) || intensity < 0.0f)
+				{
+					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.envintensity] 引数不正。 preview.envintensity [<sessionHex>] <scale>=0>");
+					return;
+				}
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					g_activePreviewSubsystem->RequestEnvironmentIntensity(sessionId, intensity);
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdPreviewEnvBackground{
+			u8"preview.envbg",
+			u8"プレビュー HDR 環境を背景に描くか: 0=Off(IBL のみ+チェッカー背景) 1=On。"
+			u8" preview.envbg <0|1> | preview.envbg <sessionHex> <0|1>(エディタ)",
+			[](Span<const StringView> args)
+			{
+				uint64_t sessionId{ 0 };
+				int32_t visible{ 1 };
+				const bool ok{ args.size() == 1 ? ParseI32(args[0], visible)
+					: (args.size() >= 2 && ParseHexU64(args[0], sessionId) && ParseI32(args[1], visible)) };
+				if (!ok)
+				{
+					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.envbg] 引数不正。 preview.envbg [<sessionHex>] <0|1>");
+					return;
+				}
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					g_activePreviewSubsystem->RequestEnvironmentBackground(sessionId, visible != 0);
+				}
+			}
+		};
+
+		zen::ConsoleCommand g_cmdPreviewEnvBlur{
+			u8"preview.envblur",
+			u8"プレビュー HDR 環境背景のぼかし(サンプル mip。0 = 鮮明)。IBL には影響しない。"
+			u8" preview.envblur <mip> | preview.envblur <sessionHex> <mip>(エディタ)",
+			[](Span<const StringView> args)
+			{
+				uint64_t sessionId{ 0 };
+				float mip{ 0.0f };
+				if (!ParseSessionFloat(args, sessionId, mip) || mip < 0.0f)
+				{
+					ZEN_LOG(LogPreviewSession, Warning, u8"[preview.envblur] 引数不正。 preview.envblur [<sessionHex>] <mip>=0>");
+					return;
+				}
+				if (g_activePreviewSubsystem != nullptr)
+				{
+					g_activePreviewSubsystem->RequestEnvironmentBackgroundBlur(sessionId, mip);
 				}
 			}
 		};
@@ -414,6 +509,26 @@ namespace zen
 	void PreviewSessionSubsystem::RequestEnvironmentEnabled(const uint64_t sessionId, const bool enabled)
 	{
 		_ops.push_back(PendingOp{ .kind = OpKind::EnvEnabled, .sessionId = sessionId, .value = enabled ? 1 : 0 });
+	}
+
+	void PreviewSessionSubsystem::RequestEnvironmentRotation(const uint64_t sessionId, const float degrees)
+	{
+		_ops.push_back(PendingOp{ .kind = OpKind::EnvRotation, .sessionId = sessionId, .f0 = degrees });
+	}
+
+	void PreviewSessionSubsystem::RequestEnvironmentIntensity(const uint64_t sessionId, const float intensity)
+	{
+		_ops.push_back(PendingOp{ .kind = OpKind::EnvIntensity, .sessionId = sessionId, .f0 = intensity });
+	}
+
+	void PreviewSessionSubsystem::RequestEnvironmentBackground(const uint64_t sessionId, const bool visible)
+	{
+		_ops.push_back(PendingOp{ .kind = OpKind::EnvBackground, .sessionId = sessionId, .value = visible ? 1 : 0 });
+	}
+
+	void PreviewSessionSubsystem::RequestEnvironmentBackgroundBlur(const uint64_t sessionId, const float mip)
+	{
+		_ops.push_back(PendingOp{ .kind = OpKind::EnvBlur, .sessionId = sessionId, .f0 = mip });
 	}
 
 	void PreviewSessionSubsystem::RequestCollisionVisible(const uint64_t sessionId, const bool visible)
@@ -621,6 +736,11 @@ namespace zen
 				// 再利用窓は前回の表示状態を持つので既定へ戻す(エディタの新規窓の初期 UI と一致させる)。
 				session.SetViewMode(ViewMode::Lit);
 				session.SetEnvironmentEnabled(true);
+				// 環境表示設定も既定へ(エディタは Open 後にユーザー設定を送り直す)。
+				session.SetEnvironmentRotation(0.0f);
+				session.SetEnvironmentIntensity(1.0f);
+				session.SetEnvironmentBackgroundVisible(true);
+				session.SetEnvironmentBackgroundBlur(0.0f);
 				// 新規/再利用の窓に既定環境を適用(project の envasset op が後続なら上書きされる)。
 				if (const AssetId defaultEnv{ EnsureDefaultEnvironment() }; defaultEnv.IsValid())
 				{
@@ -691,6 +811,26 @@ namespace zen
 				{
 					session->ShowEnvironmentCube(op.guid);
 				}
+				break;
+			}
+			case OpKind::EnvRotation:
+			{
+				if (PreviewViewportSession* session{ Find(op.sessionId) }) { session->SetEnvironmentRotation(op.f0); }
+				break;
+			}
+			case OpKind::EnvIntensity:
+			{
+				if (PreviewViewportSession* session{ Find(op.sessionId) }) { session->SetEnvironmentIntensity(op.f0); }
+				break;
+			}
+			case OpKind::EnvBackground:
+			{
+				if (PreviewViewportSession* session{ Find(op.sessionId) }) { session->SetEnvironmentBackgroundVisible(op.value != 0); }
+				break;
+			}
+			case OpKind::EnvBlur:
+			{
+				if (PreviewViewportSession* session{ Find(op.sessionId) }) { session->SetEnvironmentBackgroundBlur(op.f0); }
 				break;
 			}
 			case OpKind::CollisionVisible:

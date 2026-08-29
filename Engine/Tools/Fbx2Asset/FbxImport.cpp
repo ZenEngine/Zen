@@ -36,8 +36,8 @@ namespace zen
 		}
 
 		/**
-		* 方向(法線/接線)を bakeTransform の線形部で変換して正規化(null なら素通し)。
-		* 非一様スケールの法線は厳密には inverse-transpose だが、当面は線形部+正規化の近似で足りる。
+		* 面内方向(接線/従接線)を bakeTransform の線形部で変換して正規化(null なら素通し)。
+		* 接線は面に沿うベクトルなので通常の線形変換が正しい(inverse-transpose が要るのは法線だけ)。
 		*/
 		[[nodiscard]] Vector3f TransformDirection(const FbxAMatrix* m, const FbxVector4& d) noexcept
 		{
@@ -47,6 +47,29 @@ namespace zen
 			}
 			static const FbxVector4 kOrigin{ 0.0, 0.0, 0.0, 1.0 };
 			FbxVector4 v{ m->MultT(d) - m->MultT(kOrigin) };
+			v.Normalize();
+			return ToVector3f(v);
+		}
+
+		/**
+		* 法線を bake 変換の **inverse-transpose** 線形部で変換して正規化(null なら素通し)。
+		* 線形部そのままだと非一様スケールで法線が面に直交しなくなる(ランタイム側の余因子行列化と同じ理由)。
+		* 引数は bake 変換の逆行列(呼び出し側がメッシュごとに 1 回だけ計算する)。
+		* FBX 行列は行ベクトル規約(v' = v·M、線形部 out_j = Σ_i v_i·Get(i,j))なので、
+		* 転置適用は inv.Get(j,i) との縮約になる。
+		*/
+		[[nodiscard]] Vector3f TransformNormal(const FbxAMatrix* inverseBakeTransform, const FbxVector4& d) noexcept
+		{
+			if (inverseBakeTransform == nullptr)
+			{
+				return ToVector3f(d);
+			}
+			const FbxAMatrix& inv{ *inverseBakeTransform };
+			FbxVector4 v{
+				inv.Get(0, 0) * d[0] + inv.Get(0, 1) * d[1] + inv.Get(0, 2) * d[2],
+				inv.Get(1, 0) * d[0] + inv.Get(1, 1) * d[1] + inv.Get(1, 2) * d[2],
+				inv.Get(2, 0) * d[0] + inv.Get(2, 1) * d[1] + inv.Get(2, 2) * d[2],
+				0.0 };
 			v.Normalize();
 			return ToVector3f(v);
 		}
@@ -122,16 +145,28 @@ namespace zen
 			return polygonGroupMap[materialIndex];
 		}
 
-		[[nodiscard]] uint32_t ResolveSmoothingGroup(const FbxMesh& fbxMesh, int32_t polygonIndex) noexcept
+		struct FbxResolvedSmoothing final
+		{
+			uint32_t group{ 0 };
+			MeshSmoothingMode mode{ MeshSmoothingMode::Unspecified };
+		};
+
+		/**
+		* smoothing element の欠落と明示指定を区別して取り込む:
+		* 要素なし = Unspecified(角度しきい値で生成)、値 0 = 明示 Hard、値 != 0 = GroupMask。
+		* 値 0 を Unspecified に潰すと「明示ハードエッジ」が角度判定で平滑化されてしまう。
+		*/
+		[[nodiscard]] FbxResolvedSmoothing ResolveSmoothing(const FbxMesh& fbxMesh, int32_t polygonIndex) noexcept
 		{
 			const FbxGeometryElementSmoothing* smoothing = fbxMesh.GetElementSmoothing();
 			if (!smoothing)
-				return 0;
+				return {};
 			int32_t smoothingIndex = ResolveLayerElementIndex(smoothing, 0, 0, polygonIndex);
 			if (smoothingIndex < 0 || smoothingIndex >= smoothing->GetDirectArray().GetCount())
-				return 0;
+				return {};
 
-			return static_cast<uint32_t>(smoothing->GetDirectArray().GetAt(smoothingIndex));
+			const uint32_t group = static_cast<uint32_t>(smoothing->GetDirectArray().GetAt(smoothingIndex));
+			return FbxResolvedSmoothing{ group, group == 0 ? MeshSmoothingMode::Hard : MeshSmoothingMode::GroupMask };
 		}
 
 		void ImportTangents(const FbxMesh& fbxMesh, MeshDescriptor& outMesh, MeshFaceVertexId faceVertex, int32_t controlPointIndex, int32_t polygonVertexIndex, int32_t polygonIndex, bool importTangents, bool importBitangents, const FbxAMatrix* bakeTransform)
@@ -194,6 +229,10 @@ namespace zen
 			outMesh.GetPolygonCount() + static_cast<size_t>(polygonCount),
 			outMesh.GetFaceVertexCount() + static_cast<size_t>(faceVertexCount));
 
+		// 法線の inverse-transpose 変換用にメッシュごと 1 回だけ逆行列を作る(TransformNormal 参照)。
+		const FbxAMatrix inverseBake{ bakeTransform ? bakeTransform->Inverse() : FbxAMatrix{} };
+		const FbxAMatrix* inverseBakeTransform{ bakeTransform ? &inverseBake : nullptr };
+
 		std::vector<MeshPointId> pointMap{};
 		pointMap.reserve(static_cast<size_t>(controlPointCount));
 		for (int32_t controlPointIndex = 0; controlPointIndex < controlPointCount; ++controlPointIndex)
@@ -251,7 +290,8 @@ namespace zen
 				polygonPoints.push_back(pointMap[controlPointIndex]);
 			}
 
-			MeshPolygonId polygon = outMesh.AddPolygon(polygonPoints, ResolvePolygonGroup(fbxMesh, polygonGroupMap, polygonIndex), ResolveSmoothingGroup(fbxMesh, polygonIndex));
+			const FbxResolvedSmoothing smoothing{ ResolveSmoothing(fbxMesh, polygonIndex) };
+			MeshPolygonId polygon = outMesh.AddPolygon(polygonPoints, ResolvePolygonGroup(fbxMesh, polygonGroupMap, polygonIndex), smoothing.group, smoothing.mode);
 			if (!polygon.IsValid())
 				return FbxMeshImportResult::InvalidPolygon;
 
@@ -264,7 +304,7 @@ namespace zen
 				{
 					FbxVector4 normal{};
 					if (fbxMesh.GetPolygonVertexNormal(polygonIndex, localFaceVertexIndex, normal))
-						outMesh.SetFaceVertexNormal(faceVertex, TransformDirection(bakeTransform, normal));
+						outMesh.SetFaceVertexNormal(faceVertex, TransformNormal(inverseBakeTransform, normal));
 				}
 
 				ImportTangents(fbxMesh, outMesh, faceVertex, controlPointIndex, polygonVertexIndex, polygonIndex, options.importTangents, options.importBitangents, bakeTransform);
@@ -294,7 +334,8 @@ namespace zen
 
 		// connectivity(edge/point隣接)は遅延構築(AddPolygon が InvalidateConnectivity 済み)。
 		// ここで eager に再構築すると、メッシュ追加ごとに蓄積全体を作り直し O(メッシュ数×総数) になる
-		// (Sponza 等の多メッシュFBXでハング)。BuildRenderMesh は connectivity を使わないので呼ばない。
+		// (Sponza 等の多メッシュFBXでハング)。cook 直前の PrepareMeshDescriptorForCook(Validate)が
+		// 最終形に対して 1 回だけ構築する。
 		return FbxMeshImportResult::Succeeded;
 #else
 		(void)fbxMesh;

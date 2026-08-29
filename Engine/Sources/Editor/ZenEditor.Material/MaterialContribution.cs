@@ -9,7 +9,7 @@ namespace ZenEditor.Material
 
     /// <summary>
     /// Material 型(.material)を中央レジストリへ自己登録する貢献。factory 付きなので "New Asset" に出る。
-    /// 純ドメイン層(Core 依存だけ・Extensibility 非依存)で完結する。
+    /// 純ドメイン層(Core 依存だけ・UI/AssetTools 非依存)で完結する。
     /// </summary>
     public sealed class MaterialContribution : IModuleContribution
     {

@@ -10,11 +10,10 @@ using CommunityToolkit.Mvvm.Input;
 using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel;
 using ZenEditor.DetailPanel.ViewModels;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
+using ZenEditor.AssetTools;
 using ZenEditor.MaterialEditor.Integration;
 using ZenEditor.Reflection.Config;
-using ZenEditor.UI;
-using ZenEditor.UI.Services;
 using ZenEditor.Material;
 using ZenEditor.Material.Compiler;
 using ZenEditor.Material.Model;
@@ -26,7 +25,7 @@ namespace ZenEditor.MaterialEditor.ViewModels
     /// マテリアルグラフの VM。モデル(<see cref="MaterialGraph"/>)と Nodify を橋渡しし、
     /// ノード追加/削除/接続/コンパイルと選択通知(DetailPanel 連携)を担う。
     /// </summary>
-    public sealed partial class MaterialGraphViewModel : ObservableObject, ZenEditor.Controls.IEditorTabDocument
+    public sealed partial class MaterialGraphViewModel : ObservableObject, ZenEditor.UI.IEditorTabDocument
     {
         private readonly MaterialGraph _graph;
         private readonly SlangValidator? _validator;
@@ -136,11 +135,11 @@ namespace ZenEditor.MaterialEditor.ViewModels
         [ObservableProperty]
         public partial string TabTitle { get; set; } = "Material Editor";
 
-        System.Collections.IEnumerable? ZenEditor.Controls.IEditorTabDocument.TabMenuItems => MenuBarItems;
+        System.Collections.IEnumerable? ZenEditor.UI.IEditorTabDocument.TabMenuItems => MenuBarItems;
 
-        Action? ZenEditor.Controls.IEditorTabDocument.CloseTab { set => CloseWindow = value; }
+        Action? ZenEditor.UI.IEditorTabDocument.CloseTab { set => CloseWindow = value; }
 
-        void ZenEditor.Controls.IEditorTabDocument.OnTabClosed() => Detach();
+        void ZenEditor.UI.IEditorTabDocument.OnTabClosed() => Detach();
 
         // ===== メニューバー(中央レジストリ駆動。View は ItemsSource バインドのみ)=====
 
@@ -193,12 +192,18 @@ namespace ZenEditor.MaterialEditor.ViewModels
         private int _detailWriteDepth;                // 詳細編集起点の書き込み中(外部変更→再表示と区別)
 
         /// <summary>
-        /// ノードのアセット参照(テクスチャ等)を選ぶピッカー編集子。ランチャ(=composition root の
-        /// DI singleton)が注入する。<c>required</c> なので渡し忘れはコンパイルエラー — 以前の
-        /// 「null なら野良 new」フォールバックは navigator 等のサービス欠け(Show in Content Browser が
-        /// 静かに消える)の温床だったため撤去した。テストは null サービスのインスタンスを明示して渡す。
+        /// ノード詳細パネルのプロパティ編集子レジストリ(DetailPanelModule 登録の共有 1 個。アセット参照
+        /// ピッカー等はここに入っている)。ランチャ(=composition root)が注入する。<c>required</c> なので
+        /// 渡し忘れはコンパイルエラー — 「null なら野良 new」フォールバックはサービス欠け
+        /// (Show in Content Browser が静かに消える)の温床だったため置かない。テストは空の registry を渡す。
         /// </summary>
-        public required AssetReferencePropertyEditor AssetEditor { get; init; }
+        public required IPropertyEditorRegistry Editors { get; init; }
+
+        /// <summary>
+        /// クラス単位の詳細 customization(共有レジストリ)。Custom ノードの Code 編集子
+        /// (<see cref="CustomNodeDetails"/>)はここ経由で効く。null = customization なし(ヘッドレステスト)。
+        /// </summary>
+        public ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? Customizations { get; init; }
 
         /// <summary>
         /// クリップボード(抽象)。Avalonia の実クリップボードは TopLevel 依存で VM からは辿れないため、
@@ -804,20 +809,15 @@ namespace ZenEditor.MaterialEditor.ViewModels
 
             ConfigSchema schema = ConfigReflector.BuildSchema(node.GetType());
 
-            // アセット参照ピッカーは DetailPanel の拡張点(RegisterEditor)から差す。基盤は AssetId を知らない。
-            // ピッカーは required プロパティ(composition root が必ず供給)— フォールバック構築は
-            // 「注入漏れで機能が静かに欠ける」事故になるので存在させない。
-            var editors = new PropertyEditorRegistry();
-            editors.RegisterEditor(AssetEditor.Create);
-            // Custom ノードの Code は複数行の Slang コード → 等幅・複数行の専用エディタで編集する。
-            editors.RegisterEditor(CodePropertyEditor.Create);
-
+            // 編集子は DetailPanel 共有の registry(アセット参照ピッカー込み)を使う — ここで new しない。
+            // Custom ノードの Code(複数行 Slang)はクラス Id 限定の customization(CustomNodeDetails)が差す。
             var detailVm = new DetailPanelViewModel(
                 _undo,
                 schema.Registry,
                 new SelectionService(),
                 Clipboard,
-                editors: editors);
+                editors: Editors,
+                customizations: Customizations);
 
             // 詳細編集はモデルへ直接書き込む。トップレベル書き込みを深度カウンタで括る。
             var target = new NativeTarget(node, active => _detailWriteDepth += active ? 1 : -1);

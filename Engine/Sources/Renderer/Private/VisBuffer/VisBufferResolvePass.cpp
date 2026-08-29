@@ -39,21 +39,49 @@ namespace zen
 		const Matrix44f& viewProj, const Vector3f& cameraPos, const uint32_t materialBufferSrv,
 		const float timeSeconds)
 	{
-		GBufferOutput output{};
-		output.depth = visBuffer.depth; // 深度は VisBuffer ラスタが確定済み(reverse-Z 共有契約)
+		return AddPassInternal(graph, width, height, scene, cull, visBuffer, viewProj, cameraPos,
+			materialBufferSrv, timeSeconds, nullptr);
+	}
 
-		const auto makeTargetDesc = [&](rhi::TextureFormat format)
+	void VisBufferResolvePass::AddAppendPass(
+		RenderGraph& graph, const uint32_t width, const uint32_t height,
+		const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
+		const Matrix44f& viewProj, const Vector3f& cameraPos, const uint32_t materialBufferSrv,
+		const float timeSeconds, const GBufferOutput& target)
+	{
+		(void)AddPassInternal(graph, width, height, scene, cull, visBuffer, viewProj, cameraPos,
+			materialBufferSrv, timeSeconds, &target);
+	}
+
+	GBufferOutput VisBufferResolvePass::AddPassInternal(
+		RenderGraph& graph, const uint32_t width, const uint32_t height,
+		const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
+		const Matrix44f& viewProj, const Vector3f& cameraPos, const uint32_t materialBufferSrv,
+		const float timeSeconds, const GBufferOutput* appendTarget)
+	{
+		GBufferOutput output{};
+		if (appendTarget != nullptr)
 		{
-			rhi::TextureDesc desc{};
-			desc.width = width;
-			desc.height = height;
-			desc.format = format;
-			desc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
-			return desc;
-		};
-		output.baseColor = graph.CreateTexture(u8"VisBufferGBufferBaseColor", makeTargetDesc(kGBufferBaseColorFormat));
-		output.normal = graph.CreateTexture(u8"VisBufferGBufferNormal", makeTargetDesc(kGBufferNormalFormat));
-		output.rm = graph.CreateTexture(u8"VisBufferGBufferRm", makeTargetDesc(kGBufferRoughnessMetallicFormat));
+			// 追記(相2)モード: 既存 MRT へ Load_Store。payload はクリア済み前提(勝ち画素だけ残る)。
+			output = *appendTarget;
+		}
+		else
+		{
+			output.depth = visBuffer.depth; // 深度は VisBuffer ラスタが確定済み(reverse-Z 共有契約)
+
+			const auto makeTargetDesc = [&](rhi::TextureFormat format)
+			{
+				rhi::TextureDesc desc{};
+				desc.width = width;
+				desc.height = height;
+				desc.format = format;
+				desc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
+				return desc;
+			};
+			output.baseColor = graph.CreateTexture(u8"VisBufferGBufferBaseColor", makeTargetDesc(kGBufferBaseColorFormat));
+			output.normal = graph.CreateTexture(u8"VisBufferGBufferNormal", makeTargetDesc(kGBufferNormalFormat));
+			output.rm = graph.CreateTexture(u8"VisBufferGBufferRm", makeTargetDesc(kGBufferRoughnessMetallicFormat));
+		}
 
 		// タイル分類マスク(uint × タイル数。bit b = バケット b がタイル内に存在)。8x8px タイル。
 		constexpr uint32_t kTileSize{ 8 };
@@ -108,12 +136,14 @@ namespace zen
 		const Span<rhi::PipelineHandle> bucketCopy{ graph.AllocateFrameArray<rhi::PipelineHandle>(buckets.size()) };
 		std::memcpy(bucketCopy.data(), buckets.data(), buckets.size() * sizeof(rhi::PipelineHandle));
 
-		graph.AddRasterPass<ResolvePassData>(u8"VisBufferResolve",
+		const rhi::RenderTargetAction targetAction{ appendTarget != nullptr
+			? rhi::RenderTargetAction::Load_Store : rhi::RenderTargetAction::Clear_Store };
+		graph.AddRasterPass<ResolvePassData>(appendTarget != nullptr ? u8"VisBufferResolveAppend" : u8"VisBufferResolve",
 			[&](RasterPassBuilder& builder, ResolvePassData& data)
 			{
-				builder.UseColorTarget(graph.CreateRTV(output.baseColor), rhi::RenderTargetAction::Clear_Store);
-				builder.UseColorTarget(graph.CreateRTV(output.normal), rhi::RenderTargetAction::Clear_Store);
-				builder.UseColorTarget(graph.CreateRTV(output.rm), rhi::RenderTargetAction::Clear_Store);
+				builder.UseColorTarget(graph.CreateRTV(output.baseColor), targetAction);
+				builder.UseColorTarget(graph.CreateRTV(output.normal), targetAction);
+				builder.UseColorTarget(graph.CreateRTV(output.rm), targetAction);
 				data.visBuffer = builder.Read(graph.CreateSRV(visBuffer.visBuffer), rhi::PipelineAccess::SrvPixel);
 				data.visibleList = builder.Read(cull.visibleList, rhi::PipelineAccess::SrvPixel);
 				data.tileMask = builder.Read(tileMask, rhi::PipelineAccess::SrvNonPixel); // VS が読む

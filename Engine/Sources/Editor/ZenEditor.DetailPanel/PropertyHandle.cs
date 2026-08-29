@@ -173,7 +173,7 @@ namespace ZenEditor.DetailPanel
         }
 
         /// <summary>
-        /// ライブ編集(SpinBox スクラブ等)を開始する。以後の <see cref="Set"/> はランタイムへ反映(Notify)するが
+        /// ライブ編集(NumericBox スクラブ等)を開始する。以後の <see cref="Set"/> はランタイムへ反映(Notify)するが
         /// Undo 履歴には積まない。確定は <see cref="EndLiveEdit"/> で行い、そこで「開始前→確定値」を1件だけ積む。
         /// </summary>
         public void BeginLiveEdit()

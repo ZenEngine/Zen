@@ -98,6 +98,10 @@ namespace Zen
             // MSVCビルドはそのまま。clang-tidy はこのコンパイルDBを読んで静的解析する。
             arguments.Builder.EventPostSolutionLink += GenerateCompileCommandsDatabase;
 
+            // ホストツール(cook/import)のソース閉包マニフェスト(<ツール>.stamp.json)を binaries/tools へ
+            // 出力する。エディタの EngineTools.ToolSourceStamp が cook キャッシュキーに使う。
+            arguments.Builder.EventPostSolutionLink += ToolStampManifest.Generate;
+
             arguments.Generate<ZenSolution>();
             arguments.Generate<ZenToolsSolution>();
         }

@@ -1,7 +1,8 @@
 using System;
 using System.Threading.Tasks;
 using ZenEditor.RuntimePreview;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
+using ZenEditor.AssetTools;
 using ZenEditor.Core.Assets;
 
 namespace ZenEditor.App.AssetEditors

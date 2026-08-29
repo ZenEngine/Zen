@@ -5,6 +5,7 @@
 #include <ZnRhi/RhiFwd.h>
 #include "TestImage.h"
 #include <cstring>
+#include <iterator>
 
 namespace zen::test
 {
@@ -192,6 +193,58 @@ namespace zen::test
 		Device().DestroyBuffer(buffer);
 		Device().DestroyBuffer(readback);
 		Device().DestroyBuffer(zero);
+		Device().DestroyPipeline(pso);
+	}
+
+	// HLSL round() が実機 GPU で **round-to-nearest-even** であること(D3D 仕様)と、floor(v+0.5) が
+	// .5 ちょうどで常に切り上げ = HW ラスタライザの固定小数点変換と食い違うことを実測で確定する。
+	// SW ラスタ(VisBufferRasterMath.slang の ProjectClip)の丸め規則選定の根拠テスト。
+	TEST_F(RhiTest, ComputeRoundIsNearestEven)
+	{
+		// .5 ちょうどのケースを正負・偶奇・大きめの値で網羅(全て float で正確に表現可能)。
+		constexpr float kInputs[]{ 0.5f, 1.5f, 2.5f, 3.5f, 4.5f, 5.5f, -0.5f, -1.5f, -2.5f, 32.5f, 43.5f, 232.5f, 1299.5f, 1300.0f, 0.49999997f, 2.5000005f };
+		constexpr uint32_t kCount{ static_cast<uint32_t>(std::size(kInputs)) };
+		// nearest-even の期待値。
+		constexpr float kRoundNe[]{ 0.0f, 2.0f, 2.0f, 4.0f, 4.0f, 6.0f, -0.0f, -2.0f, -2.0f, 32.0f, 44.0f, 232.0f, 1300.0f, 1300.0f, 0.0f, 3.0f };
+		// floor(v+0.5)(.5 は常に切り上げ)の期待値。注: 0.49999997f(=0.5 の 1ulp 下)は v+0.5 の
+		// float 加算自体が 1.0 へ丸まるため floor 結果は 1 = **0.5 未満の値まで切り上がる**(floor+0.5 の
+		// 不公平さの実測例。round() は加算を挟まないので正しく 0 を返す)。
+		constexpr float kFloorHalf[]{ 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 0.0f, -1.0f, -2.0f, 33.0f, 44.0f, 233.0f, 1300.0f, 1300.0f, 1.0f, 3.0f };
+
+		const uint32_t sizeBytes{ kCount * 3 * 4 };
+		const rhi::BufferHandle buffer{ Device().CreateBuffer({ .sizeInBytes = sizeBytes,
+			.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::CopySrc | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::GpuOnly, .debugName = u8"RoundProbe" }) };
+		const rhi::BufferHandle readback{ Device().CreateBuffer({ .sizeInBytes = sizeBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"RoundProbeRb" }) };
+		const rhi::BufferHandle upload{ Device().CreateBuffer({ .sizeInBytes = sizeBytes,
+			.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = u8"RoundProbeUp" }) };
+		std::memset(Device().GetMappedAddress(upload), 0, sizeBytes);
+		std::memcpy(Device().GetMappedAddress(upload), kInputs, sizeof(kInputs));
+
+		const rhi::PipelineHandle pso{ Device().CreateComputePipeline({ .computeShader = AsBytes(shaders::g_CsRoundProbe), .debugName = u8"CsRoundProbePSO" }) };
+		ComputePush push{}; push.uavIndex = Device().GetUavIndex(buffer); push.width = kCount;
+
+		SubmitAndWait(rhi::CommandQueueType::Graphics, [&](rhi::CommandContext& ctx)
+			{
+				ctx.CopyBuffer(buffer, 0, upload, 0, sizeBytes);
+				ctx.Barrier(rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::UavCompute);
+				ctx.SetPipeline(pso);
+				ctx.SetPushConstants(push);
+				ctx.Dispatch(1, 1, 1);
+				ctx.Barrier(rhi::PipelineAccess::UavCompute, rhi::PipelineAccess::CopySrc);
+				ctx.CopyBuffer(readback, 0, buffer, 0, sizeBytes);
+			});
+
+		const float* results{ static_cast<const float*>(Device().GetMappedAddress(readback)) };
+		for (uint32_t i = 0; i < kCount; ++i)
+		{
+			EXPECT_EQ(results[kCount + i], kRoundNe[i]) << "GPU round(" << kInputs[i] << ") が nearest-even でない";
+			EXPECT_EQ(results[2 * kCount + i], kFloorHalf[i]) << "GPU floor(" << kInputs[i] << "+0.5) が期待と不一致";
+		}
+
+		Device().DestroyBuffer(buffer);
+		Device().DestroyBuffer(readback);
+		Device().DestroyBuffer(upload);
 		Device().DestroyPipeline(pso);
 	}
 

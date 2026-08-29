@@ -8,7 +8,6 @@ using Avalonia.LogicalTree;
 using Avalonia.Markup.Xaml;
 using Avalonia.VisualTree;
 using ZenEditor.DetailPanel.ViewModels;
-using ZenEditor.Extensibility;
 using ZenEditor.UI;
 
 namespace ZenEditor.DetailPanel.Views
@@ -108,6 +107,66 @@ namespace ZenEditor.DetailPanel.Views
         // 要素行の Insert/Duplicate/Delete はビルダ生成のメニューボタン(RowMenu)側で処理する。
 
         private void OnResetClick(object? sender, RoutedEventArgs e) => RowOf(sender)?.ResetAction?.Invoke();
+
+        // ===== 名前/値 列幅の適用(行 Grid ⇔ DetailRow.NameWidth/ValueWidth)=====
+        // ColumnDefinition は論理ツリー外で Binding の DataContext 追従が保証されないため、
+        // Grid の DataContext(DetailRow)を見てコードで幅を設定し、行の幅変更(スプリッタ)に購読で追従する。
+        // 購読先の行は Grid.Tag に控え、DataContext 差し替え/Unloaded で必ず外す(リーク/二重購読防止)。
+
+        private void OnColumnsGridLoaded(object? sender, RoutedEventArgs e) => BindColumns(sender as Grid);
+
+        private void OnColumnsGridDataContextChanged(object? sender, System.EventArgs e) => BindColumns(sender as Grid);
+
+        private void OnColumnsGridUnloaded(object? sender, RoutedEventArgs e) => UnbindColumns(sender as Grid);
+
+        private void BindColumns(Grid? grid)
+        {
+            if (grid == null)
+            {
+                return;
+            }
+            UnbindColumns(grid);
+            if (grid.DataContext is not DetailRow row)
+            {
+                return;
+            }
+            grid.Tag = row;
+            row.PropertyChanged += OnRowWidthChanged;
+            ApplyColumns(grid, row);
+            void OnRowWidthChanged(object? _, System.ComponentModel.PropertyChangedEventArgs args)
+            {
+                if (args.PropertyName is nameof(DetailRow.NameWidth) or nameof(DetailRow.ValueWidth))
+                {
+                    ApplyColumns(grid, row);
+                }
+            }
+            _columnSubscriptions[grid] = OnRowWidthChanged;
+        }
+
+        private void UnbindColumns(Grid? grid)
+        {
+            if (grid == null || grid.Tag is not DetailRow previous)
+            {
+                return;
+            }
+            if (_columnSubscriptions.Remove(grid, out System.ComponentModel.PropertyChangedEventHandler? handler))
+            {
+                previous.PropertyChanged -= handler;
+            }
+            grid.Tag = null;
+        }
+
+        private static void ApplyColumns(Grid grid, DetailRow row)
+        {
+            if (grid.ColumnDefinitions.Count < 2)
+            {
+                return;
+            }
+            grid.ColumnDefinitions[0].Width = row.NameWidth;
+            grid.ColumnDefinitions[1].Width = row.ValueWidth;
+        }
+
+        private readonly Dictionary<Grid, System.ComponentModel.PropertyChangedEventHandler> _columnSubscriptions = new();
 
         // 右クリックメニュー(展開/折りたたみ・コピー/ペースト)は XAML から VM の RelayCommand へ直接バインド。
 

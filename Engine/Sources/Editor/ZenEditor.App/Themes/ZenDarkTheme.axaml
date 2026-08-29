@@ -41,6 +41,21 @@
             <SolidColorBrush x:Key="ZenHoverBrush" Color="{StaticResource ZenHoverColor}" />
             <SolidColorBrush x:Key="ZenScrollThumbBrush" Color="{StaticResource ZenScrollThumbColor}" />
 
+            <!-- ===== ZenEditor.Controls のブラシ上書き(既定は Controls/Themes/ControlResources.axaml) ===== -->
+            <SolidColorBrush x:Key="ZenControlsForegroundBrush" Color="{StaticResource ZenTextColor}" />
+            <SolidColorBrush x:Key="ZenControlsDimForegroundBrush" Color="{StaticResource ZenTextDimColor}" />
+            <SolidColorBrush x:Key="ZenControlsFieldBackgroundBrush" Color="{StaticResource ZenBgPanelColor}" />
+            <SolidColorBrush x:Key="ZenControlsBorderBrush" Color="{StaticResource ZenBorderDarkColor}" />
+            <SolidColorBrush x:Key="ZenControlsHoverBrush" Color="{StaticResource ZenHoverColor}" />
+            <SolidColorBrush x:Key="ZenControlsAccentBrush" Color="{StaticResource ZenAccentColor}" />
+            <SolidColorBrush x:Key="ZenControlsInvalidBrush" Color="#D85A5A" />
+            <SolidColorBrush x:Key="ZenControlsAxisXBrush" Color="#D85A5A" />
+            <SolidColorBrush x:Key="ZenControlsAxisYBrush" Color="#7DBE5A" />
+            <SolidColorBrush x:Key="ZenControlsAxisZBrush" Color="#5A8CD8" />
+            <SolidColorBrush x:Key="ZenControlsAxisWBrush" Color="{StaticResource ZenTextDimColor}" />
+            <SolidColorBrush x:Key="ZenControlsHighlightBrush" Color="#66FFC107" />
+            <SolidColorBrush x:Key="ZenControlsSliderFillBrush" Color="{StaticResource ZenAccentColor}" Opacity="0.45" />
+
             <!-- ===== コントロール寸法 (テーマ集約・個別指定しない) =====
                  入力系コントロール(TextBox/NumericUpDown/ComboBox 等)の標準高さ。
                  Fluent 既定の TextControlThemeMinHeight(32) も上書きして全体に波及させる。 -->

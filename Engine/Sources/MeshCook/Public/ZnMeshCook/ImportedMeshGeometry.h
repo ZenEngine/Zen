@@ -35,6 +35,10 @@ namespace zen
 	inline constexpr uint32_t kImportedMeshGeometryMagic{ 0x49474D5Au };  // 'ZMGI'(LE で "ZMGI")
 	// v2: StaticMeshVertex 32B → 48B(MikkTSpace tangent float4 追加)。v1 は stride 検証でも弾かれる
 	// (fail-loud → 元 FBX から再 import。レイアウト変更の規約どおり)。
+	// tangent 欄の意味(2026-08-23 改訂): **オーサリング/import 時の値の持ち込み**(w=0 = なし)。
+	// 描画に使う接線の真実は cook 側(RecomputeTangentsMikkTSpace が既定で再計算)にあり、
+	// ここに焼かれた値が採用されるのはアセット設定 UseImportedTangents=true のときだけ。
+	// 以後のタンジェント関連のアルゴリズム変更は ZMGI 昇版(=全再 import)ではなく再 cook で反映する。
 	inline constexpr uint16_t kImportedMeshGeometryVersion{ 2 };
 
 	enum class ImportedMeshKind : uint16_t

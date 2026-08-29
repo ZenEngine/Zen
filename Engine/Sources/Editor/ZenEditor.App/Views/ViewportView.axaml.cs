@@ -6,7 +6,6 @@ using Avalonia.Markup.Xaml;
 using Avalonia.Media;
 using ZenEditor.App.ViewModels;
 using ZenEditor.Controls;
-using ZenEditor.Extensibility;
 using ZenEditor.UI;
 
 namespace ZenEditor.App.Views

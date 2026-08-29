@@ -1,7 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.App.Plugins.Contributions;
 using ZenEditor.Core.Modules;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 
 namespace ZenEditor.App.Plugins
 {

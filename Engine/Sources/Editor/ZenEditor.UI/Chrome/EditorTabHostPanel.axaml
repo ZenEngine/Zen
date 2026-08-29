@@ -1,0 +1,136 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ctrl="clr-namespace:ZenEditor.UI"
+             x:Class="ZenEditor.UI.EditorTabHostPanel">
+    <UserControl.Styles>
+        <!-- Chrome 流タブ:
+             非アクティブ=フレーム地(塗り無し)+タブ間の細い区切り線 / ホバー=丸角の面 /
+             アクティブ=コンテンツ面と同色で、裾が外側へ広がるフレア(下角の逆 R)で地続きに見せる。
+             幅は EditorTabStripPanel が等分配分(最大 240 / 最小 96)。 -->
+        <Style Selector="Border.tab">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="CornerRadius" Value="8,8,0,0" />
+            <Setter Property="Padding" Value="12,0,6,0" />
+            <Setter Property="Height" Value="34" />
+            <Setter Property="VerticalAlignment" Value="Bottom" />
+        </Style>
+        <Style Selector="Panel.tabItem:pointerover Border.tab">
+            <Setter Property="Background" Value="#22262B" />
+        </Style>
+        <Style Selector="Panel.tabItem Border.tab.active">
+            <Setter Property="Background" Value="#1E2225" />
+        </Style>
+        <!-- 注意喚起の点滅(既存タブへの誘導。EditorTab.RequestAttention が IsAttention を駆動)。
+             active より後に置く = アクティブでも点滅が見える。 -->
+        <Style Selector="Panel.tabItem Border.tab.attention">
+            <Setter Property="Background" Value="#66F0A020" />
+        </Style>
+        <Style Selector="Border.tab.attention TextBlock.tabTitle">
+            <Setter Property="Foreground" Value="#FFFFFF" />
+        </Style>
+        <Style Selector="Border.tab TextBlock.tabTitle">
+            <Setter Property="Foreground" Value="#A8AEB4" />
+        </Style>
+        <Style Selector="Border.tab.active TextBlock.tabTitle">
+            <Setter Property="Foreground" Value="#E8ECEF" />
+        </Style>
+        <!-- アクティブタブの裾フレア(下角の外向き R)。コンテンツ面と同色。 -->
+        <Style Selector="Path.tabFlare">
+            <Setter Property="Fill" Value="#1E2225" />
+            <Setter Property="Width" Value="8" />
+            <Setter Property="Height" Value="8" />
+            <Setter Property="VerticalAlignment" Value="Bottom" />
+        </Style>
+        <!-- タブ間の区切り線(非アクティブ側にだけ出す)。 -->
+        <Style Selector="Rectangle.tabSep">
+            <Setter Property="Fill" Value="#3E444A" />
+            <Setter Property="Width" Value="1" />
+            <Setter Property="Height" Value="18" />
+            <Setter Property="VerticalAlignment" Value="Bottom" />
+            <Setter Property="Margin" Value="0,0,0,8" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+        </Style>
+        <!-- タブ内の閉じるボタン(ホバーで背景・アクティブ/ホバー時のみ表示)。 -->
+        <Style Selector="Border.tab Button.tabClose">
+            <Setter Property="Width" Value="18" />
+            <Setter Property="Height" Value="18" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="FontFamily" Value="Segoe Fluent Icons,Segoe MDL2 Assets" />
+            <Setter Property="FontSize" Value="8" />
+            <Setter Property="Foreground" Value="#9AA1A7" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="Panel.tabItem:pointerover Button.tabClose, Border.tab.active Button.tabClose">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <!-- 常設タブ(レベルエディタ等)は閉じるボタンを出さない。 -->
+        <Style Selector="Border.tab.permanent Button.tabClose">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="Border.tab Button.tabClose:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#3A4046" />
+        </Style>
+        <Style Selector="Border.tab Button.tabClose /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+    </UserControl.Styles>
+
+    <DockPanel>
+        <!-- タブストリップ行(タブ窓ではこの行がタイトルバーを兼ねる。右端は TrailingContent=キャプションボタン等)。 -->
+        <Grid x:Name="StripArea" DockPanel.Dock="Top" Height="40" Background="#121416"
+              ColumnDefinitions="*,Auto">
+            <Panel Grid.Column="0" x:Name="StripLayer">
+                <ItemsControl x:Name="TabStrip" Margin="8,0,8,0" VerticalAlignment="Bottom">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <ctrl:EditorTabStripPanel MaxTabWidth="240" MinTabWidth="96" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="ctrl:EditorTab">
+                            <!-- ClipToBounds=False: アクティブタブの裾フレアはタブ矩形の外(左右 8px)へはみ出す。 -->
+                            <Panel Classes="tabItem" Height="40" ClipToBounds="False" Background="Transparent">
+                                <!-- タブ間の区切り線(左端)。自分がアクティブなら消す(隣接線はフレアが覆う)。 -->
+                                <Rectangle Classes="tabSep" IsVisible="{Binding !IsActive}" />
+                                <Border Classes="tab" Classes.active="{Binding IsActive}"
+                                        Classes.permanent="{Binding IsPermanent}"
+                                        Classes.attention="{Binding IsAttention}">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Grid.Column="0" Classes="tabTitle" Text="{Binding Title}"
+                                                   FontSize="12" VerticalAlignment="Center"
+                                                   TextTrimming="CharacterEllipsis" Margin="0,0,6,0" />
+                                        <Button Grid.Column="1" Classes="tabClose" Content="&#xE8BB;"
+                                                Click="OnTabCloseClick" ToolTip.Tip="閉じる" />
+                                    </Grid>
+                                </Border>
+                                <!-- 裾フレア(アクティブのみ): 下角の外側に逆 R を足して面と地続きに見せる。 -->
+                                <Path Classes="tabFlare" IsVisible="{Binding IsActive}"
+                                      HorizontalAlignment="Left" Margin="-8,0,0,0"
+                                      Data="M 8,0 A 8,8 0 0 1 0,8 L 8,8 Z" />
+                                <Path Classes="tabFlare" IsVisible="{Binding IsActive}"
+                                      HorizontalAlignment="Right" Margin="0,0,-8,0"
+                                      Data="M 0,0 A 8,8 0 0 0 8,8 L 0,8 Z" />
+                            </Panel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <!-- ドラッグ合流時の挿入位置プレビュー(アクセント色の縦棒)。 -->
+                <Canvas x:Name="IndicatorLayer" IsHitTestVisible="False">
+                    <Rectangle x:Name="DropIndicator" Width="3" Height="28" RadiusX="1.5" RadiusY="1.5"
+                               Fill="#F0A020" IsVisible="False" />
+                </Canvas>
+            </Panel>
+            <ContentPresenter Grid.Column="1" x:Name="TrailingHost" VerticalAlignment="Top" />
+        </Grid>
+        <!-- アクティブタブのメニューバー(タブが MenuItems を持つときだけ)。 -->
+        <Menu x:Name="TabMenu" DockPanel.Dock="Top" Background="#1B1E20" IsVisible="False" />
+        <!-- 全タブのコンテンツを保持し IsVisible で切り替える(埋め込み HWND の破棄/再生成を避ける)。 -->
+        <Grid x:Name="ContentHost" Background="#1E2225" />
+    </DockPanel>
+</UserControl>

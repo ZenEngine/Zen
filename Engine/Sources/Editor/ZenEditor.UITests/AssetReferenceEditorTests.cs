@@ -42,16 +42,18 @@ namespace ZenEditor.UITests
             // 参照ウィジェット = 左に大サムネ(Border)、右にドロップダウン+小ボタン列。生テキストでない。
             var root = Assert.IsType<Grid>(textureRow.Editor);
             var preview = Assert.IsType<Border>(root.Children[0]);
-            var previewPanel = Assert.IsType<Panel>(preview.Child);
-            var glyph = Assert.IsType<TextBlock>(previewPanel.Children[0]);
-            var thumb = Assert.IsType<Avalonia.Controls.Image>(previewPanel.Children[1]);
+            var thumb = Assert.IsType<ZenEditor.AssetTools.Controls.AssetThumbnail>(preview.Child); // 共通ウィジェット
             var right = Assert.IsType<StackPanel>(root.Children[1]);
-            var button = Assert.IsType<Button>(right.Children[0]); // ピッカー(ドロップダウン)
-            var value = Assert.IsType<DockPanel>(button.Content);
-            var label = Assert.IsType<TextBlock>(value.Children[1]); // [0]=シェブロン(Dock.Right)
-            Assert.False(thumb.IsVisible);    // 空参照は絵無し
-            Assert.False(glyph.IsVisible);
+            // ピッカー(ドロップダウン)= 共有 AssetPickerButton。Content = DockPanel[シェブロン(Dock.Right), 値 StackPanel]。
+            var button = Assert.IsType<ZenEditor.AssetTools.Controls.AssetPickerButton>(right.Children[0]);
+            var content = Assert.IsType<DockPanel>(button.Content);
+            var value = Assert.IsType<StackPanel>(content.Children[1]);
+            var label = Assert.IsType<TextBlock>(value.Children[1]); // [0]=小サムネ(大サムネがあるので非表示)
+            Assert.False(thumb.HasThumbnail);            // 空参照は絵無し
+            Assert.False(thumb.AssetId.IsValid);
             Assert.Equal("None", label.Text); // 空参照は "None"(生 GUID でない)
+            Assert.Equal("None", button.DisplayText);
+            Assert.False(button.ShowValueThumbnail); // 行左の大サムネと二重にしない
             Assert.Single(right.Children);    // navigator 無し(テスト)では小ボタン列は出ない
         }
 

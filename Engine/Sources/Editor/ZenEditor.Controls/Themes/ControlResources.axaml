@@ -1,0 +1,25 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!--
+      ZenEditor.Controls が参照するブラシの既定値。各コントロールの ControlTheme は
+      {DynamicResource ZenControls*} でこれらを引き、ホスト App は同じキーを自分のリソースで
+      上書きしてパレットに合わせる(Zen は App/Themes/ZenDarkTheme.axaml)。
+      ホストが定義していない場合だけ ControlResources.Ensure() が Application.Resources へ既定を挿す
+      (ヘッドレステスト・他アプリで色が抜けない)。コード側から色を直書きしない。
+    -->
+    <SolidColorBrush x:Key="ZenControlsForegroundBrush" Color="#D0D0D0" />
+    <SolidColorBrush x:Key="ZenControlsDimForegroundBrush" Color="#909090" />
+    <SolidColorBrush x:Key="ZenControlsFieldBackgroundBrush" Color="#2A2A2A" />
+    <SolidColorBrush x:Key="ZenControlsBorderBrush" Color="#4A4A4A" />
+    <SolidColorBrush x:Key="ZenControlsHoverBrush" Color="#363636" />
+    <SolidColorBrush x:Key="ZenControlsAccentBrush" Color="#8FB7E0" />
+    <SolidColorBrush x:Key="ZenControlsInvalidBrush" Color="#D85A5A" />
+    <SolidColorBrush x:Key="ZenControlsAxisXBrush" Color="#D85A5A" />
+    <SolidColorBrush x:Key="ZenControlsAxisYBrush" Color="#7DBE5A" />
+    <SolidColorBrush x:Key="ZenControlsAxisZBrush" Color="#5A8CD8" />
+    <SolidColorBrush x:Key="ZenControlsAxisWBrush" Color="#9A9A9A" />
+    <!-- 検索一致のハイライト(HighlightTextBlock)。半透明でテキスト色を殺さない。 -->
+    <SolidColorBrush x:Key="ZenControlsHighlightBrush" Color="#66FFC107" />
+    <!-- NumericBox のスライダ塗り(範囲があるときの値の割合)。半透明のアクセントで文字を殺さない。 -->
+    <SolidColorBrush x:Key="ZenControlsSliderFillBrush" Color="#805A8CD8" />
+</ResourceDictionary>

@@ -5,7 +5,7 @@ using Xunit;
 using ZenEditor.Core.Assets;
 using ZenEditor.MaterialEditor.ViewModels;
 using ZenEditor.Material.Model.Nodes;
-using ZenEditor.UI.Services;
+using ZenEditor.AssetTools;
 
 namespace ZenEditor.UITests
 {

@@ -10,10 +10,9 @@ using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.DetailPanel;
 using ZenEditor.DetailPanel.ViewModels;
-using ZenEditor.Extensibility;
-using ZenEditor.Ipc;
+using ZenEditor.UI;
+using ZenEditor.AssetTools;
 using ZenEditor.Material;
-using ZenEditor.MaterialInstanceEditor.Controls;
 using ZenEditor.Reflection;
 
 namespace ZenEditor.MaterialInstanceEditor.ViewModels
@@ -30,15 +29,17 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
     ///  - 編集は窓ローカルの Undo(<see cref="Undo"/>)へ記録される(Ctrl+Z / Ctrl+Y)
     ///  - viewport ツールバー: ViewMode / HDR 環境(**この窓の SessionId 付きで** IPC 送信)
     /// </summary>
-    public sealed partial class MaterialInstanceEditorViewModel : ObservableObject
+    public sealed partial class MaterialInstanceEditorViewModel : ObservableObject, ZenEditor.UI.IEditorTabDocument
     {
-        private const uint MaterialTypeId = 0x4D41544Cu;         // 'MATL'
+        private const uint MaterialTypeId = 0x4D41544Cu;         // 'MATL'(親の同期解決で参照)
         private const uint MaterialInstanceTypeId = 0x4D415449u; // 'MATI'
 
         private readonly IAssetManager _assets;
         private readonly IAssetRegistry _registry;
         private readonly IContentMount _mount;
-        private readonly RuntimeChannel? _channel;
+        private readonly IPropertyEditorRegistry _editors; // DetailPanel 共有(必須。野良 new 禁止)
+        private readonly ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? _customizations;
+        private readonly ZenEditor.RuntimePreview.IPreviewCommands? _previewCommands;
         private readonly ILogService? _log;
 
         private MaterialInstanceAsset? _asset;
@@ -59,28 +60,25 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
         /// <summary>窓ローカルの Undo(詳細パネルの編集が記録される。窓を閉じれば履歴ごと消える)。</summary>
         public IUndoService Undo { get; } = new UndoService();
 
-        /// <summary>ピッカー候補のサムネイル(任意。Launcher が設定・無ければグリフ)。</summary>
-        public UI.Services.IThumbnailService? Thumbnails { get; set; }
-
         /// <summary>クリップボード(TopLevel 依存のため Launcher が窓生成後に注入)。詳細パネルのコピペ用。</summary>
         public IClipboardService? Clipboard { get; set; }
 
-        /// <summary>
-        /// 親ピッカーの候補: Material / Material Instance のみ・自分自身は不可・循環になる候補は除外。
-        /// 循環判定はロード済みキャッシュ → .znasset ヘッダの Import(MATL/MATI のみ)の順で親を同期に辿る
-        /// (候補列挙は同期文脈なので、ここで非同期ロードは挟めない)。
-        /// </summary>
-        public Func<AssetRecord, bool> ParentFilter => record =>
-            (record.TypeId == MaterialTypeId || record.TypeId == MaterialInstanceTypeId)
-            && record.AssetId != _assetId
-            && !MaterialInstanceRows.WouldCreateCycle(record.AssetId, _assetId, ResolveParentSync);
-
-        /// <summary>テクスチャピッカー候補の絞り込み(Texture2D のみ)。</summary>
-        public Func<AssetRecord, bool> TextureFilter { get; } =
-            record => record.TypeId == AssetTypeKey.Of(typeof(Texture2DAsset));
 
         [ObservableProperty]
         public partial string AssetTitle { get; set; } = string.Empty;
+
+        // ===== タブ契約(IEditorTabDocument)。EditorTabWindow.Open(view, vm) が結線する =====
+        /// <summary>タブ見出し(アセット名。未設定は "Material Instance")。</summary>
+        public string TabTitle => string.IsNullOrEmpty(AssetTitle) ? "Material Instance" : AssetTitle;
+
+        partial void OnAssetTitleChanged(string value) => OnPropertyChanged(nameof(TabTitle));
+
+        /// <summary>タブ側から注入される「このタブを閉じる」。ヘッダの Close 等が使う。</summary>
+        public Action? CloseWindow { get; private set; }
+
+        Action? ZenEditor.UI.IEditorTabDocument.CloseTab { set => CloseWindow = value; }
+
+        void ZenEditor.UI.IEditorTabDocument.OnTabClosed() => Detach();
 
         [ObservableProperty]
         public partial bool IsDirty { get; set; }
@@ -134,12 +132,16 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
 
         public MaterialInstanceEditorViewModel(
             IAssetManager assets, IAssetRegistry registry, IContentMount mount,
-            RuntimeChannel? channel = null, ILogService? log = null)
+            IPropertyEditorRegistry editors,
+            ZenEditor.RuntimePreview.IPreviewCommands? previewCommands = null, ILogService? log = null,
+            ZenEditor.DetailPanel.Customization.IDetailCustomizationRegistry? customizations = null)
         {
             _assets = assets;
             _registry = registry;
             _mount = mount;
-            _channel = channel;
+            _editors = editors;
+            _customizations = customizations;
+            _previewCommands = previewCommands;
             _log = log;
             SelectedViewMode = ViewModes[0];
             _assets.DirtyChanged += OnDirtyChanged; // 窓クローズで Detach 時に解除(VM は窓ごと=リーク防止)
@@ -184,17 +186,17 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
 
         partial void OnSelectedViewModeChanged(ZenEditor.RuntimePreview.PreviewViewMode value)
         {
-            if (value != null && _channel != null)
+            if (value != null && _previewCommands != null)
             {
-                _ = ZenEditor.RuntimePreview.PreviewViewModes.SendViewModeAsync(_channel, SessionId, value);
+                _ = _previewCommands.SetViewModeAsync(SessionId, value);
             }
         }
 
         partial void OnEnvironmentEnabledChanged(bool value)
         {
-            if (_channel != null)
+            if (_previewCommands != null)
             {
-                _ = ZenEditor.RuntimePreview.PreviewViewModes.SendEnvironmentAsync(_channel, SessionId, value);
+                _ = _previewCommands.SetEnvironmentAsync(SessionId, value);
             }
         }
 
@@ -265,6 +267,9 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
             }
 
             AddParentField(result, leaf);
+            // 親ピッカー customization が「自分自身/循環」を除外するための材料(窓ごとの状態は target が運ぶ)。
+            result.Target.SelfId = _assetId;
+            result.Target.ResolveParent = ResolveParentSync;
             _current = result;
             OrphanRows = result.Orphans;
             InvalidateDetails();
@@ -329,18 +334,20 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
                 return null;
             }
 
-            // アセットピッカーは DetailPanel の拡張点(RegisterEditor)から差す(基盤は AssetId を知らない)。
-            var editors = new PropertyEditorRegistry();
-            editors.RegisterEditor(CreateAssetPicker);
-
+            // 編集子は DetailPanel 共有の registry(ここで new しない)。親/テクスチャのアセットピッカーは
+            // クラス Id(MaterialInstanceRows.ClassId)限定の customization が差す。
             var details = new DetailPanelViewModel(
                 Undo,
                 MaterialInstanceRows.Registry,
                 new SelectionService(), // 窓ローカル(本体の選択と混ざらない)
                 Clipboard,
-                editors: editors);
-            details.Baseline = (_, field) => BaselineOf(field); // SetFields より先に(初回ビルドが参照する)
-            details.SetFields(AssetTitle, _current.Fields, _current.Target);
+                editors: _editors,
+                customizations: _customizations);
+            details.Baseline = (_, field) => BaselineOf(field); // SetObject より先に(初回ビルドが参照する)
+            // フィールド集合はアセットごとに動的なので、その場でクラスを組む(customization の解決キー = Id)。
+            // registry 未登録のクラスでも GetAllFields は cls.Fields をそのまま返す(BaseId 無し)。
+            var cls = new ZnClass { Id = MaterialInstanceRows.ClassId, Name = AssetTitle, Fields = _current.Fields };
+            details.SetObject(cls, _current.Target);
             return details;
         }
 
@@ -358,46 +365,6 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
                 : null;
         }
 
-        /// <summary>
-        /// メタ <see cref="MaterialInstanceRows.AssetPickerMeta"/> の付いたフィールドに検索付きアセットピッカー
-        /// (サムネ付き)を差す。DetailPanel 標準の AssetReferencePropertyEditor は単一型制約前提で
-        /// 「MATL または MATI」「循環除外」の述語フィルタを表現できないため、こちらを使う。
-        /// </summary>
-        private Control? CreateAssetPicker(PropertyHandle handle)
-        {
-            string? kind = handle.Desc.GetMeta(MaterialInstanceRows.AssetPickerMeta);
-            if (kind == null)
-            {
-                return null;
-            }
-
-            var picker = new AssetPickerButton
-            {
-                MinWidth = 220,
-                Registry = _registry,
-                Thumbnails = Thumbnails,
-                Filter = kind == MaterialInstanceRows.ParentPicker ? ParentFilter : TextureFilter,
-            };
-
-            bool syncing = false;
-            void Sync()
-            {
-                syncing = true;
-                picker.SelectedId = AssetId.TryParse(handle.GetString(), out AssetId id) ? id : AssetId.Empty;
-                syncing = false;
-            }
-            Sync();
-
-            picker.PropertyChanged += (_, e) =>
-            {
-                if (e.Property == AssetPickerButton.SelectedIdProperty && !syncing)
-                {
-                    handle.SetString(picker.SelectedId.IsValid ? picker.SelectedId.ToString() : string.Empty);
-                }
-            };
-            handle.Changed += Sync; // 外部変更(Undo / Reset / ペースト)に追従
-            return picker;
-        }
 
         /// <summary>詳細パネル VM を作り直す(フィールド表の差し替え時)。次のバインド読取で再構築される。</summary>
         private void InvalidateDetails()
@@ -464,29 +431,9 @@ namespace ZenEditor.MaterialInstanceEditor.ViewModels
         /// 未ロードは .znasset ヘッダの Import から MATL/MATI の id を親とみなす — MATI の Material 系
         /// import は親参照だけなので同値(テクスチャ override は TEX2 で型が違う)。
         /// </summary>
-        private AssetId ResolveParentSync(AssetId id)
-        {
-            if (_assets.TryGetUntyped(new AssetHandle(id), out Asset loaded))
-            {
-                return loaded is MaterialInstanceAsset instance ? instance.Parent : AssetId.Empty;
-            }
-            if (_registry.TryGetAsset(id, out AssetRecord record)
-                && record.TypeId == MaterialInstanceTypeId
-                && _mount.TryResolve(record.Path, out string realPath)
-                && !string.IsNullOrEmpty(realPath)
-                && AssetFile.TryReadHeader(realPath, out AssetFileHeader header))
-            {
-                foreach (AssetImport import in header.Imports)
-                {
-                    if (_registry.TryGetAsset(import.Id, out AssetRecord target)
-                        && (target.TypeId == MaterialTypeId || target.TypeId == MaterialInstanceTypeId))
-                    {
-                        return import.Id;
-                    }
-                }
-            }
-            return AssetId.Empty;
-        }
+        // 親解決の規則は Integration/MaterialInstanceParentResolver(コンテンツブラウザの「親を検索」と共有)。
+        private AssetId ResolveParentSync(AssetId id) =>
+            new Integration.MaterialInstanceParentResolver(_assets, _registry, _mount).Resolve(id);
 
         // ===== 外部イベント =====
 

@@ -1,6 +1,7 @@
 using System;
 using Avalonia.Controls;
 using ZenEditor.Controls;
+using ZenEditor.UI;
 
 namespace ZenEditor.App.Views
 {
@@ -41,7 +42,7 @@ namespace ZenEditor.App.Views
         public ulong SessionId { get; }
 
         /// <summary>埋め込み先(View の AttachHost で VM が捕捉済み)。</summary>
-        public ZenEditor.Controls.ExternalHwndHost? Host => _vm.Host;
+        public ZenEditor.UI.ExternalHwndHost? Host => _vm.Host;
 
         public event Action? Closed;
         public void Activate() => _tab.Activate();

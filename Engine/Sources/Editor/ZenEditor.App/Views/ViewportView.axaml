@@ -1,6 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:ui="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             xmlns:zui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
              xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
              xmlns:views="clr-namespace:ZenEditor.App.Views"
              x:Class="ZenEditor.App.Views.ViewportView"
@@ -19,10 +19,8 @@
                 BorderThickness="0,0,0,1" Padding="6,3">
             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <TextBlock Text="表示" VerticalAlignment="Center" Foreground="#9AA1A7" FontSize="11" />
-                <ComboBox ItemsSource="{Binding ViewModes}"
-                          SelectedIndex="{Binding SelectedViewModeIndex}"
-                          MinWidth="150" FontSize="11"
-                          VerticalAlignment="Center" VerticalContentAlignment="Center" />
+                <!-- ネスト式(MPH ▸ …)。親メニューは子孫が選択中なら●(UE の View Mode 同型)。 -->
+                <views:ViewModeDropDown DataContext="{Binding ViewModeMenu}" VerticalAlignment="Center" />
                 <!-- 表示トグルのドロップダウン(チェック式・stay-open)。項目は VM が組む。 -->
                 <Button Content="表示 ▾" FontSize="11" Padding="8,2" VerticalAlignment="Center"
                         ToolTip.Tip="表示トグル(グリッド等)。メニュー Viewport → Show Grid と状態を共有">
@@ -78,7 +76,7 @@
             <!-- メインペイン(左上)。AllowDrop: コンテンツブラウザからのアセットドロップ(Prefab 実体化)。 -->
             <Panel x:Name="MainPaneCell" Background="#15181A" DragDrop.AllowDrop="True"
                    Grid.Row="0" Grid.Column="0" Grid.RowSpan="3" Grid.ColumnSpan="3">
-                <ui:NativeAppHost x:Name="Host" />
+                <zui:NativeAppHost x:Name="Host" />
                 <StackPanel HorizontalAlignment="Center"
                             VerticalAlignment="Center"
                             Spacing="6"

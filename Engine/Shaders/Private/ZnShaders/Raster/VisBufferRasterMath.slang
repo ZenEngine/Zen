@@ -42,8 +42,13 @@ public bool IsTopLeftEdge(int2 a, int2 b)
 }
 
 // clip 空間頂点を透視除算 → ガードバンドへクランプ → 24.8 固定小数点へスナップ。
-// near クリップ後は w>=near>0 が保証されるので除算は安全。丸めは floor(x+0.5)(round() は
-// 偶数丸め=banker's rounding なので使わない)。
+// near クリップ後は w>=near>0 が保証されるので除算は安全。丸めは **round() = round-to-nearest-even**
+// (D3D 仕様の HW ラスタ固定小数点変換と同一。GDC2026 Anvil 実測: floor(+0.5)→round() 化で SW/HW
+// ピクセル差 10→2・性能同等。GPU DXIL の round() が nearest-even であることは
+// RhiTest.ComputeRoundIsNearestEven で実機確定済み)。
+// 注意: Slang CPU JIT(slang-llvm)の round() は away-from-zero で GPU と .5 ちょうどのタイだけ挙動が
+// 割れる(RoundIsAwayFromZeroOnCpuJitKnownDivergence 参照)。CPU 単体テストでタイちょうどの入力を
+// ビット厳密で主張しないこと。出荷経路は GPU のみなので実行時は常に nearest-even。
 public ProjectedVertex ProjectClip(float4 clip, float2 screenSize)
 {
     const float3 ndc = clip.xyz / clip.w;
@@ -51,7 +56,7 @@ public ProjectedVertex ProjectClip(float4 clip, float2 screenSize)
     screen = clamp(screen, float2(-kGuardBandPixels, -kGuardBandPixels), screenSize + kGuardBandPixels);
 
     ProjectedVertex pv;
-    pv.fp = int2(floor(screen * 256.0 + 0.5));
+    pv.fp = int2(round(screen * 256.0));
     pv.z = ndc.z; // reverse-Z 深度(screen 空間で線形 = 透視補正不要)
     return pv;
 }

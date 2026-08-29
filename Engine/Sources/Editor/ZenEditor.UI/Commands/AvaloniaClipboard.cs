@@ -1,7 +1,6 @@
 using System;
 using System.Threading.Tasks;
 using Avalonia.Input.Platform;
-using ZenEditor.Extensibility;
 
 namespace ZenEditor.UI
 {

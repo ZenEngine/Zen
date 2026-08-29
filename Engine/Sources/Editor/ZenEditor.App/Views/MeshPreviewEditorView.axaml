@@ -41,6 +41,41 @@
                               ToolTip.Tip="スキンメッシュ離散 LOD(Auto=画面被覆率で自動選択)" />
                     <TextBlock Text="{Binding LodStatus}" VerticalAlignment="Center"
                                Opacity="0.6" FontSize="12" />
+                    <!-- HDR 環境の表示設定(UE の Preview Scene Settings 相当)。値の真実はユーザー設定
+                         (Preferences → Preview Environment)で、ここでの変更は即時反映+保存される。 -->
+                    <DropDownButton Content="環境" VerticalAlignment="Center" Padding="8,3"
+                                    ToolTip.Tip="HDR 環境の向き / 強度 / 背景表示 / ぼかし(ユーザー設定として保存)">
+                        <DropDownButton.Flyout>
+                            <Flyout Placement="BottomEdgeAlignedLeft">
+                                <StackPanel Width="260" Spacing="6">
+                                    <TextBlock Text="{Binding EnvironmentCubeLabel}" Opacity="0.6" FontSize="11"
+                                               TextTrimming="CharacterEllipsis"
+                                               ToolTip.Tip="環境キューブ(変更は Preferences → Preview Environment)" />
+                                    <CheckBox Content="背景に環境を表示" IsChecked="{Binding EnvironmentBackgroundVisible}"
+                                              ToolTip.Tip="OFF = 環境は IBL にだけ使い、背景はチェッカーボード" />
+                                    <Grid ColumnDefinitions="60,*,44" RowDefinitions="Auto,Auto,Auto">
+                                        <TextBlock Grid.Row="0" Grid.Column="0" Text="回転" VerticalAlignment="Center" FontSize="12" />
+                                        <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="360" TickFrequency="15"
+                                                Value="{Binding EnvironmentRotation}" />
+                                        <TextBlock Grid.Row="0" Grid.Column="2" Text="{Binding EnvironmentRotation, StringFormat={}{0:0}°}"
+                                                   VerticalAlignment="Center" FontSize="12" TextAlignment="Right" />
+                                        <TextBlock Grid.Row="1" Grid.Column="0" Text="強度" VerticalAlignment="Center" FontSize="12" />
+                                        <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="4" TickFrequency="0.25"
+                                                Value="{Binding EnvironmentIntensity}" />
+                                        <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding EnvironmentIntensity, StringFormat={}{0:0.00}}"
+                                                   VerticalAlignment="Center" FontSize="12" TextAlignment="Right" />
+                                        <TextBlock Grid.Row="2" Grid.Column="0" Text="ぼかし" VerticalAlignment="Center" FontSize="12" />
+                                        <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="8" TickFrequency="0.5"
+                                                Value="{Binding EnvironmentBlur}" />
+                                        <TextBlock Grid.Row="2" Grid.Column="2" Text="{Binding EnvironmentBlur, StringFormat={}{0:0.0}}"
+                                                   VerticalAlignment="Center" FontSize="12" TextAlignment="Right" />
+                                    </Grid>
+                                    <Button Content="既定に戻す" HorizontalAlignment="Right" Padding="8,2"
+                                            Command="{Binding ResetEnvironmentSettingsCommand}" />
+                                </StackPanel>
+                            </Flyout>
+                        </DropDownButton.Flyout>
+                    </DropDownButton>
                 </StackPanel>
             </Border>
             <views:MeshPreviewView />

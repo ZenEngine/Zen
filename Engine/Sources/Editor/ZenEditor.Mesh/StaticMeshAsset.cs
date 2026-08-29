@@ -66,6 +66,17 @@ namespace ZenEditor.Core.Assets
         [ZnProperty]
         public bool CollisionUseComplexAsSimple { get; set; }
 
+        /// <summary>
+        /// タンジェントを import 値(ZMGI に焼かれたオーサリング済み接線)にする。
+        /// 既定 false = cook が MikkTSpace で再計算(派生データの真実は cook 側 —
+        /// ツール更新の再 cook だけで全メッシュへ自動反映され、再 import を要求しない)。
+        /// DCC 側のカスタム接空間(スタイライズド法線等)を厳密に持ち込みたいメッシュだけ true にする。
+        /// </summary>
+        [DisplayName("Use Imported Tangents")]
+        [Description("タンジェントを import 値にする(既定OFF=cookがMikkTSpaceで再計算)。DCCのカスタム接空間を持ち込む場合のみON")]
+        [ZnProperty]
+        public bool UseImportedTangents { get; set; }
+
         /// <summary>分解の許容凹み(CoACD threshold)。小さいほどハルが増え形状に忠実(生成が遅くなる)。</summary>
         [DisplayName("Collision Threshold")]
         [Description("凸包分解の許容凹み(0.01〜1)。小さいほど忠実・ハル数増")]
@@ -104,10 +115,25 @@ namespace ZenEditor.Core.Assets
         [ZnProperty]
         public List<uint> CollisionHullIndexCounts { get; set; } = new();
 
-        // 宣言的 bulk スロット(ImportedMeshGeometry blob)。C# は不透明に運ぶだけ。
+        // 宣言的 bulk スロット(ImportedMeshGeometry blob)。ストレージ実装(byte[] の箱)。
         // AssetBulkData 型は payload から自動除外され、BulkNames("Geometry")で束縛される。
+        // **利用者はこれを直接読まず <see cref="Source"/>(型付き API)を使う**(AssetSystemV2_BulkApi.md)。
         [Browsable(false)]
         [ZnProperty]
         public AssetBulkData? Geometry { get; set; }
+
+        /// <summary>要約(頂点/三角形/サブメッシュ数・bounds)。import 時に機械生成。bulk を開かずに読める。</summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public MeshSummary Summary { get; set; } = new();
+
+        /// <summary>Geometry bulk の ContentHash(小文字 hex)。空 = 旧アセット。鮮度判定(要約/サムネ/cook)の鍵。</summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public string GeometryHash { get; set; } = string.Empty;
+
+        /// <summary>メッシュソースの型付き正面玄関(読み=ビュー / 書き=ビルダー / 要約・ハッシュ)。</summary>
+        [Browsable(false)]
+        public MeshSourceData Source => new(this);
     }
 }

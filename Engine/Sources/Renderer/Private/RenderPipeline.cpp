@@ -97,7 +97,7 @@ namespace zen
 	// ViewMode(per-view の表示モード=RenderViewSettings)→ バッファ可視化(DebugViewMode=
 	// DebugViewPass のシェーダ選択子)の写像。表示の真実は per-view の ViewMode ただ一つ
 	// (旧グローバル CVar r.DebugView は廃止し、可視化値も ViewMode へ統合済み)。
-	// Lit と未実装モード(Unlit/Wireframe)は 0 = 通常経路(専用パスが載るまで Lit として描く)。
+	// Lit と Wireframe(専用パス)は 0 = 通常経路。Unlit は DebugView の一モード(アルベド + 空背景)として実装。
 	[[nodiscard]] constexpr int32_t DebugViewValueFromViewMode(const ViewMode mode) noexcept
 	{
 		switch (mode)
@@ -116,6 +116,11 @@ namespace zen
 		case ViewMode::Hzb:                 return static_cast<int32_t>(DebugViewMode::Hzb);
 		case ViewMode::Meshlet:             return static_cast<int32_t>(DebugViewMode::Meshlet);
 		case ViewMode::PipelineAttribution: return static_cast<int32_t>(DebugViewMode::PipelineAttribution);
+		case ViewMode::TriangleDensity:     return static_cast<int32_t>(DebugViewMode::TriangleDensity);
+		case ViewMode::ClusterLod:          return static_cast<int32_t>(DebugViewMode::ClusterLod);
+		case ViewMode::RasterClass:         return static_cast<int32_t>(DebugViewMode::RasterClass);
+		case ViewMode::Overdraw:            return static_cast<int32_t>(DebugViewMode::Overdraw);
+		case ViewMode::Unlit:               return static_cast<int32_t>(DebugViewMode::Unlit);
 		default:                            return 0;
 		}
 	}
@@ -152,8 +157,12 @@ namespace zen
 	// テクセル]閾値の cut を有効化。信頼できる誤差メトリクス+実測が揃ったら既定を上げる)。
 	static CVarFloat GCVarShadowMeshletLodError(u8"r.Shadow.Meshlet.LodPixelError", 0.0f,
 		u8"シャドウ meshlet の LOD 誤差閾値(シャドウテクセル)。0 = LOD0 固定(最も安全)");
+	static CVarInt GCVarShadowMeshletAsync(u8"r.Shadow.Meshlet.Async", 1,
+		u8"シャドウ meshlet のカリング/受光面 HZB を async compute で並走: 0=Off 1=On(履歴二相 mode 1 は対象外)");
 	static CVarInt GCVarShadowMeshletOcclusion(u8"r.Shadow.Meshlet.Occlusion", 0,
-		u8"CSM カスケードの二相オクルージョン(前フレームシャドウ HZB。render-once): 0=Off 1=On");
+		u8"CSM カスケードのメッシュレットオクルージョン: 0=Off 1=二相(前フレームシャドウ HZB。SPD 固定費あり) "
+		u8"2=シーン深度再投影(GDC2026 Anvil 型。単相・SPD はシャドウの 1/16 面積。注意: 深度に無い受光面="
+		u8"フォワード半透明への影は落とせない・GPU フィット SDSM 時は無効)");
 
 	// VisBuffer(メッシュレット GPU 駆動)。1 でメッシュレット対応メッシュを
 	// GPU カリング → VisBuffer ラスタ → マテリアルリゾルブ経路で描く(非対応はレガシーのまま合成)。
@@ -573,6 +582,7 @@ namespace zen
 		GBufferOutput gbuffer{};
 		bool gbufferFromVisBuffer{ false };
 		RGTextureHandle visBufferTexture{};  // Meshlet 可視化(ViewMode::Meshlet)用。VisBuffer 経路でだけ有効
+		RGBufferHandle overdrawBuffer{};     // Overdraw 可視化(ViewMode::Overdraw)用。そのモードのときだけ計上
 		MeshletCullOutputs meshletCull{};    // 同上(S2H で counters/args/可視リストの実値を画面へ出す)
 		MeshletVelocityDraw meshletVelocityDraw{}; // メッシュレット経路の velocity(capacity 0 = 無効)
 		RGTextureHandle phase1HzbTexture{};  // 二相化の相1 Hi-Z(hzb1)。Hi-Z 可視化(ViewMode::Hzb)の検証用
@@ -660,7 +670,9 @@ namespace zen
 			meshletShadowContext.scene = meshletScene;
 			meshletShadowContext.lodPixelThreshold = GCVarShadowMeshletLodError.Get();
 			meshletShadowContext.clusterLodEnabled = GCVarVisBufferClusterLod.Get() != 0;
-			meshletShadowContext.occlusionEnabled = GCVarShadowMeshletOcclusion.Get() != 0;
+			meshletShadowContext.occlusionEnabled = GCVarShadowMeshletOcclusion.Get() == 1;
+			meshletShadowContext.occlusionReproject = GCVarShadowMeshletOcclusion.Get() == 2;
+			meshletShadowContext.asyncCompute = GCVarShadowMeshletAsync.Get() != 0;
 			meshletShadowContext.occlusionMinHzbTexels =
 				static_cast<uint32_t>((std::max)(1, GCVarVisBufferOcclusionMinTexels.Get()));
 			meshletShadow = &meshletShadowContext;
@@ -781,6 +793,16 @@ namespace zen
 		RenderView& view{ ctx.view };
 		const Span<const DrawPacket> shadowPackets{ ctx.shadowPackets };
 		const MeshletShadowContext* const meshletShadow{ ctx.meshletShadow };
+
+		// ---- 受光面再投影オクルージョン(r.Shadow.Meshlet.Occlusion 2)の入力: 今フレームのシーン深度
+		//      (AddShadowPasses は G-Buffer の後 = 確定済み)と、深度描画と同じジッタ入り行列の逆。 ----
+		if (ctx.meshletShadow != nullptr && ctx.meshletShadowContext.occlusionReproject)
+		{
+			ctx.meshletShadowContext.sceneDepth = ctx.gbuffer.depth;
+			ctx.meshletShadowContext.sceneWidth = ctx.width;
+			ctx.meshletShadowContext.sceneHeight = ctx.height;
+			ctx.meshletShadowContext.invMainViewProj = view.ViewProj().InverseFast();
+		}
 
 		// ---- CSM: 太陽(先頭 DirectionalLight)のカスケード深度パス群。r.Shadow=0/ライト無しは count=0
 		//      (ライティング側で shadow=1 に落ちる=旧挙動)。packet は ShadowDepth リスト(洗い済み)。 ----
@@ -923,6 +945,8 @@ namespace zen
 				// (HW/SW で式を再計算すると FMA 契約差で閾値ちょうどのクラスタが食い違う=穴/二重描画)。
 				cullView.swPixelThreshold = hybrid ? GCVarVisBufferSwPixelThreshold.Get() : 0.0f;
 				const uint32_t materialBufferSrv{ scene->GetMaterialSystem().BufferSrvIndex() };
+				// Overdraw 可視化のときだけ HW ラスタ PS が画素毎カウンタを計上する(他モードはコストゼロ)。
+				const bool countOverdraw{ view.Settings().viewMode == ViewMode::Overdraw };
 				const auto rasterize = [&](const MeshletCullOutputs& cull, const Matrix44f& rasterViewProj) -> VisBufferOutput
 				{
 					if (swRasterAll)
@@ -937,7 +961,7 @@ namespace zen
 					// HW ラスタ。hybrid 時はカリングが分類した SW スロット(cull.slotClass)を SW に譲る
 					// (masked バケットは AddPass 内で opaque の後にバケット毎 dispatch される)。
 					VisBufferOutput hw{ _visBufferPass->AddPass(graph, width, height, *meshletScene, cull,
-						rasterViewProj, hybrid, materialBufferSrv, view.TimeSeconds()) };
+						rasterViewProj, hybrid, materialBufferSrv, view.TimeSeconds(), countOverdraw) };
 					if (hybrid)
 					{
 						// SW スロットを SW でラスタし、HW ターゲットへ深度テスト Greater でマージ追記(各クラスタ 1 回描き)。
@@ -953,7 +977,17 @@ namespace zen
 
 				MeshletCullOutputs cullOutputs{};
 				VisBufferOutput visBuffer{};
-				bool historyHzbWritten{ false }; // 二相 = 相1 深度の Hi-Z を履歴 cur へ書き済み
+				bool historyHzbWritten{ false };  // 二相 = 履歴 cur へ Hi-Z を書き済み
+				bool legacyComposited{ false };   // インターリーブ順 = リゾルブ+レガシー合成済み
+				// **インターリーブ順(MPH p51 の Main→Std→GenHZB→Fix)**: 相1リゾルブ→レガシー描画→
+				// (相1+レガシー深度)から Hi-Z →相2、の順にする。レガシー(スキンメッシュ/masked 除外分)が
+				// 相2のオクルーダに入る = キャラの後ろの復活クラスタを無駄に描かない。相2は payload を
+				// クリアしてから追記し、専用の追記リゾルブが相2勝ち画素だけ再評価する(= レガシー画素を
+				// 踏まない。MPH の PatchVIS ステンシルの代わりにクリア+2回目リゾルブで実現)。
+				// Meshlet/PipelineAttribution 可視化はフル payload が要る(相2クリアで消える)ので従来順へ落とす。
+				const bool interleaved{ twoPhase
+					&& view.Settings().viewMode != ViewMode::Meshlet
+					&& view.Settings().viewMode != ViewMode::PipelineAttribution };
 				if (twoPhase)
 				{
 					// 相1: 前フレーム Hi-Z カリング + occluded を deferred へ退避 → **最終ターゲットへ描く(保持)**。
@@ -961,10 +995,18 @@ namespace zen
 					phase1View.twoPhaseDeferred = true;
 					cullOutputs = _meshletCullPass->AddPasses(graph, *meshletScene, phase1View);
 					visBuffer = rasterize(cullOutputs, view.ViewProj()); // 相1 raster(Clear_Store・保持)
-					// 相1 深度から今フレーム Hi-Z(hzb1)。
-					// 相1 深度の Hi-Z は**履歴 cur へ直接**書く(SPD は毎フレームこの 1 本に統合)。従来は
-					// フレーム末に最終深度からもう 1 本生成していたが、差分は「相2 の復活クラスタとレガシー残が
-					// 次フレームのオクルーダに入らない」だけ = カリングが僅かに保守的(可視側=絵は不変)。
+					if (interleaved && cullOutputs.capacity > 0)
+					{
+						// 相1リゾルブ(G-Buffer MRT 生成)→ レガシー追記合成(深度テストで手前勝ち)。
+						gbuffer = _visBufferResolvePass->AddPass(graph, width, height,
+							*meshletScene, cullOutputs, visBuffer, view.ViewProj(), cullView.cameraPos,
+							materialBufferSrv, view.TimeSeconds());
+						AddGBufferDrawPass(graph, gbuffer, gbufferPackets);
+						legacyComposited = true;
+					}
+					// 今フレーム Hi-Z(hzb1)を**履歴 cur へ直接**書く(SPD は毎フレームこの 1 本に統合)。
+					// インターリーブ順ではレガシー深度も入っている = 相2のカリングと次フレーム相1の
+					// オクルーダにレガシーが効く。残る保守性は「相2 復活分が次フレーム prev に入らない」のみ。
 					_hzbPass->AddPassInto(graph, visBuffer.depth, width, height, hzbCur, hzbLevels);
 					historyHzbWritten = true;
 					phase1HzbTexture = hzbCur;
@@ -978,14 +1020,27 @@ namespace zen
 					hzb1View.prevViewProj = unjitteredViewProj; // hzb1 は今フレーム = 現在の unjittered 行列
 					const MeshletDeferredCullOutputs deferredOut{
 						_meshletCullPass->AddDeferredCullPass(graph, *meshletScene, cullOutputs, hzb1View) };
-					// 相2 raster: 復活分だけを同ターゲットへ **追記(Load_Store)** = 各クラスタ 1 回描き。
+					// 相2 raster: 復活分だけを同ターゲットへ **追記** = 各クラスタ 1 回描き。
 					// 密リスト(cullOutputs.visibleList)の追記領域を slotBase=counters[byte8] で描く。
 					if (deferredOut.meshDispatchArgs.IsValid())
 					{
-						_visBufferPass->AddAppendPass(graph, *meshletScene,
+						// インターリーブ順では相2 を専用 payload へ描き、本体へは非 0 画素だけ合流する
+						// (本体 VisBuffer = 相1+相2 の最終状態。ピッキング / デバッグビュー / velocity が読む契約)。
+						const RGTextureHandle phase2Payload{ _visBufferPass->AddAppendPass(graph, *meshletScene,
 							cullOutputs.visibleList, deferredOut.meshDispatchArgs, cullOutputs.counters,
-							cullOutputs.capacity, visBuffer, view.ViewProj(), materialBufferSrv, view.TimeSeconds());
+							cullOutputs.capacity, visBuffer, view.ViewProj(), materialBufferSrv, view.TimeSeconds(),
+							/*separatePayload=*/legacyComposited) };
 						meshletVelocityDraw.deferredArgs = deferredOut.meshDispatchArgs; // velocity も復活分を描く
+						if (legacyComposited)
+						{
+							// 相2の追記リゾルブ: 相2 専用 payload(相2 が勝った画素だけ非 0)を読み、その画素だけ
+							// G-Buffer を上書き(Load_Store)。相1 の stale payload でレガシー画素を踏まない。
+							VisBufferOutput phase2Only{ visBuffer };
+							phase2Only.visBuffer = phase2Payload;
+							_visBufferResolvePass->AddAppendPass(graph, width, height,
+								*meshletScene, cullOutputs, phase2Only, view.ViewProj(), cullView.cameraPos,
+								materialBufferSrv, view.TimeSeconds(), gbuffer);
+						}
 					}
 				}
 				else
@@ -997,6 +1052,7 @@ namespace zen
 				if (cullOutputs.capacity > 0)
 				{
 					visBufferTexture = visBuffer.visBuffer;
+					ctx.overdrawBuffer = visBuffer.overdraw;
 					meshletCull = cullOutputs;
 					// velocity(TAA)用: 可視リストを MS 再ラスタして動的インスタンスのモーションを書く。
 					// レガシー velocity は depth EQUAL 前提でメッシュレット深度(DAG cut+MS 変換)と不一致のため
@@ -1007,11 +1063,14 @@ namespace zen
 					meshletVelocityDraw.meshDispatchArgs = cullOutputs.meshDispatchArgs;
 					meshletVelocityDraw.counters = cullOutputs.counters;
 					meshletVelocityDraw.capacity = cullOutputs.capacity;
-					gbuffer = _visBufferResolvePass->AddPass(graph, width, height,
-						*meshletScene, cullOutputs, visBuffer, view.ViewProj(), cullView.cameraPos,
-						scene->GetMaterialSystem().BufferSrvIndex(), view.TimeSeconds());
-					// レガシー(非メッシュレット)残を同じターゲットへ通常 depth test で追記合成。
-					AddGBufferDrawPass(graph, gbuffer, gbufferPackets);
+					if (!legacyComposited)
+					{
+						gbuffer = _visBufferResolvePass->AddPass(graph, width, height,
+							*meshletScene, cullOutputs, visBuffer, view.ViewProj(), cullView.cameraPos,
+							scene->GetMaterialSystem().BufferSrvIndex(), view.TimeSeconds());
+						// レガシー(非メッシュレット)残を同じターゲットへ通常 depth test で追記合成。
+						AddGBufferDrawPass(graph, gbuffer, gbufferPackets);
+					}
 					// 今フレームの最終深度(メッシュレット + レガシー)から Hi-Z を生成し履歴 cur へ書く。
 					// 次フレームの相1 がこれを prev として引く。オクルーダにレガシーも含める。
 					if (hzbCur.IsValid() && !historyHzbWritten)
@@ -1584,7 +1643,7 @@ namespace zen
 
 		// ---- スタジオ背景モード(environmentBackground=false。サムネイル/プレビュー): 環境は IBL に
 		//      だけ使い、背景は無地のチェッカーボード。大気散乱・雲も背景装飾なので積まない。 ----
-		if (!pathTracerActive && !_environmentBackground)
+		if (!pathTracerActive && (!_environmentBackground || !view.Settings().showEnvironmentBackground))
 		{
 			if (scene != nullptr && scene->GetSkyLightFeature().HasCubeSource())
 			{
@@ -1602,7 +1661,8 @@ namespace zen
 			SkyLightFeature& environmentSkyLight{ scene->GetSkyLightFeature() };
 			environmentSkyLight.UpdateEnvironmentCapture(graph); // ソース変更後の初回だけキャプチャが積まれる
 			sceneColor = _environmentBackgroundPass->AddPass(graph, sceneColor, sceneDepth,
-				environmentSkyLight.CubeSourceSrv(), view);
+				environmentSkyLight.CubeSourceSrv(), view, environmentSkyLight.CubeSourceYaw(),
+				environmentSkyLight.CubeSourceIntensity(), view.Settings().environmentBackgroundBlur);
 			graph.Blackboard().Set(kBbSceneColor, sceneColor);
 		}
 		// ---- スカイ大気散乱: LUT 生成(CS ×4)→ HDR シーンカラーへフルスクリーン合成。未設定ならスキップ。
@@ -1871,6 +1931,8 @@ namespace zen
 			inputs.meshletDispatchArgs = meshletCull.meshDispatchArgs;
 			inputs.meshletVisibleList = meshletCull.visibleList;
 			if (GCVarVisBufferOcclusionDebug.Get() != 0) { inputs.meshletOccludedFlags = meshletCull.occludedFlags; }
+			inputs.meshletSlotClass = meshletCull.slotClass; // hybrid のときだけ有効(非 hybrid = 全 HW 色)
+			inputs.overdraw = ctx.overdrawBuffer;           // Overdraw モードのときだけラスタが計上している
 			if (meshletScene != nullptr && meshletScene->InstanceCount() > 0)
 			{
 				inputs.meshletInstancesSrv = meshletScene->InstancesSrv();

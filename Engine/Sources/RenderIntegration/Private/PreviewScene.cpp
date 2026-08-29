@@ -55,6 +55,11 @@ namespace zen
 		_render->Scene().GetSkyLightFeature().SetCubeSource(cubeSrv);
 	}
 
+	void PreviewScene::SetEnvironmentTransform(const float yawRadians, const float intensity)
+	{
+		_render->Scene().GetSkyLightFeature().SetCubeSourceTransform(yawRadians, intensity);
+	}
+
 	void PreviewScene::EndFrame()
 	{
 		_render->EndFrame();

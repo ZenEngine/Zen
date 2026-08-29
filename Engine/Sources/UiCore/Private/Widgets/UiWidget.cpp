@@ -127,6 +127,30 @@ namespace zen::ui
 		InvalidateLayout();
 	}
 
+	void UiWidget::SetGridCell(const uint16_t row, const uint16_t column, const uint16_t rowSpan, const uint16_t columnSpan)
+	{
+		UiLayoutParams& params{ _layoutParams };
+		if (params.gridRow == row && params.gridColumn == column && params.gridRowSpan == rowSpan && params.gridColumnSpan == columnSpan)
+		{
+			return;
+		}
+		params.gridRow = row;
+		params.gridColumn = column;
+		params.gridRowSpan = rowSpan > 0 ? rowSpan : 1;
+		params.gridColumnSpan = columnSpan > 0 ? columnSpan : 1;
+		InvalidateLayout();
+	}
+
+	void UiWidget::SetDock(const UiDock dock)
+	{
+		if (_layoutParams.dock == dock)
+		{
+			return;
+		}
+		_layoutParams.dock = dock;
+		InvalidateLayout();
+	}
+
 	void UiWidget::SetPreferredSize(const Vector2f size)
 	{
 		if (_preferredSize == size)
@@ -194,10 +218,7 @@ namespace zen::ui
 		ArrangeContent(finalRect);
 		_layoutDirty = false;
 		_childLayoutDirty = false;
-		if (_root != nullptr)
-		{
-			_root->RequestRepaint();
-		}
+		InvalidatePaint();	// 配置が動いた=自分を含む境界の記録は古い
 	}
 
 	Vector2f UiWidget::MeasureContent(const UiConstraints& /*constraints*/)
@@ -231,6 +252,19 @@ namespace zen::ui
 		{
 			context.DrawList().PushTransform(GetRenderTransform());
 		}
+		PaintBody(context);
+		if (pushTransform)
+		{
+			context.DrawList().PopTransform();
+		}
+		if (pushOpacity)
+		{
+			context.PopOpacity(opacity);
+		}
+	}
+
+	void UiWidget::PaintBody(UiPaintContext& context)
+	{
 		PaintContent(context);
 		const bool clip{ ClipsChildren() };
 		if (clip)
@@ -246,14 +280,6 @@ namespace zen::ui
 			context.DrawList().PopClipRect();
 		}
 		PaintPostChildren(context);
-		if (pushTransform)
-		{
-			context.DrawList().PopTransform();
-		}
-		if (pushOpacity)
-		{
-			context.PopOpacity(opacity);
-		}
 	}
 
 	void UiWidget::PaintContent(UiPaintContext& /*context*/)
@@ -270,28 +296,40 @@ namespace zen::ui
 		{
 			ancestor->_childLayoutDirty = true;
 		}
-		if (_root != nullptr)
-		{
-			_root->RequestRepaint();
-		}
+		InvalidatePaint();
 	}
 
 	void UiWidget::InvalidatePaint() noexcept
 	{
+		// 自分を含む祖先チェーン上の全境界を dirty にする(入れ子の外側境界は内側の再生結果を
+		// 自分の記録に含むため、内側だけでは足りない)。既に dirty な境界に当たったら、その上は
+		// 同じ経路で既に dirty 化済みなので打ち切る。
+		for (UiWidget* widget{ this }; widget != nullptr; widget = widget->_parent)
+		{
+			if (widget->IsPaintCacheBoundary())
+			{
+				if (widget->_paintCacheDirty)
+				{
+					break;
+				}
+				widget->_paintCacheDirty = true;
+			}
+		}
 		if (_root != nullptr)
 		{
 			_root->RequestRepaint();
 		}
 	}
 
-	void UiWidget::Mount(UiRoot& root, UiBindingScope& scope)
+	void UiWidget::Mount(UiRoot& root, UiMountScope& scope)
 	{
 		ZEN_ASSERT(_root == nullptr);
 		_root = &root;
+		_mountScope = &scope;
 		OnMounted();
 		for (const UiBindingDeclaration& declaration : _bindingDeclarations)
 		{
-			declaration.Execute(scope, root.GetScheduler());
+			declaration.Execute(scope.Bindings(), root.GetScheduler());
 		}
 		MountChildren(root, scope);
 	}
@@ -306,9 +344,10 @@ namespace zen::ui
 		OnUnmounted();
 		_root->NotifyWidgetUnmounted(*this);	// hover / capture / focus のぶら下がり参照を断つ
 		_root = nullptr;
+		_mountScope = nullptr;
 	}
 
-	void UiWidget::MountChildren(UiRoot& root, UiBindingScope& scope)
+	void UiWidget::MountChildren(UiRoot& root, UiMountScope& scope)
 	{
 		for (const std::unique_ptr<UiWidget>& child : GetChildren())
 		{

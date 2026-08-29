@@ -4,7 +4,8 @@ using System.IO;
 using System.Threading.Tasks;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
+using ZenEditor.AssetTools;
 
 namespace ZenEditor.ScriptingEditor
 {

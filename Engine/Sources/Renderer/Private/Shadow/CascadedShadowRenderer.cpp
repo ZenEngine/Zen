@@ -19,6 +19,9 @@
 #include <Passes/DepthReduce.CsDepthReduce.g.h>
 // 真 SDSM(GPU カスケードフィット)のパス定数ミラー。
 #include <Passes/ShadowCascadeFit.CsShadowCascadeFit.g.h>
+// 受光面再投影 HZB(r.Shadow.Meshlet.Occlusion 2)のパス定数ミラー。
+#include <Passes/ShadowReceiverHzb.CsReceiverScatter.g.h>
+#include <bit>
 
 namespace zen
 {
@@ -70,6 +73,20 @@ namespace zen
 		for (std::unique_ptr<HzbPass>& hzb : _cascadeHzbPasses)
 		{
 			hzb = std::make_unique<HzbPass>(device, shaders, psoCache);
+		}
+
+		// 受光面再投影 HZB(r.Shadow.Meshlet.Occlusion 2)の clear/scatter/convert。
+		{
+			const auto makeReceiverPipeline = [&](const char* entryPoint, const char8_t* debugName)
+			{
+				rhi::ComputePipelineDesc csDesc{};
+				csDesc.computeShader = shaders.GetBytecode("Passes.ShadowReceiverHzb", entryPoint);
+				csDesc.debugName = debugName;
+				return psoCache.GetOrCreate(csDesc);
+			};
+			_receiverClearPipeline = makeReceiverPipeline("CsReceiverClear", u8"ShadowReceiverClear");
+			_receiverScatterPipeline = makeReceiverPipeline("CsReceiverScatter", u8"ShadowReceiverScatter");
+			_receiverConvertPipeline = makeReceiverPipeline("CsReceiverConvert", u8"ShadowReceiverConvert");
 		}
 	}
 
@@ -375,10 +392,27 @@ namespace zen
 			output.nearPlane = nearPlane;
 			output.count = ShadowOutput::kCascadeCount; // フィット CS は常に 4 カスケード書く
 
+			// GPU フィットは履歴二相/受光面再投影とも非対応(行列が CPU に無い)= 常にマルチビュー融合可。
+			MeshletCullOutputs gpuFitCullOutputs[ShadowOutput::kCascadeCount]{};
+			if (meshlet != nullptr)
+			{
+				// async: カリングチェーン全体を compute キューへ(フィットバッファ/インスタンスの読みは
+				// 追跡宣言済み = upload/フィット CS との edge は RenderGraph が張る)。
+				const RenderGraph::AsyncComputeScope asyncScope{ graph, meshlet->asyncCompute };
+				MeshletCullViewParams cullViews[ShadowOutput::kCascadeCount]{};
+				for (uint32_t cascade{ 0 }; cascade < output.count; ++cascade)
+				{
+					cullViews[cascade] = BuildCascadeCullView(*meshlet, cascade, output.cascades[cascade],
+						output.fitBuffer, nullptr);
+				}
+				meshlet->cullPass->AddMultiViewPasses(graph, *meshlet->scene,
+					Span<const MeshletCullViewParams>{ cullViews, output.count }, gpuFitCullOutputs);
+			}
+
 			for (uint32_t cascade{ 0 }; cascade < output.count; ++cascade)
 			{
-				CascadeMeshletState meshletState{ AddCascadeMeshletCull(
-					graph, mainView, meshlet, cascade, output.cascades[cascade], output.fitBuffer) };
+				CascadeMeshletState meshletState{};
+				meshletState.cull = gpuFitCullOutputs[cascade];
 
 				rhi::TextureDesc depthDesc{};
 				depthDesc.width = _settings.resolution;
@@ -483,6 +517,36 @@ namespace zen
 			output.splits[i] = fit.splits[i]; // シェーダのカスケード選択(ビュー深度 vs 分割距離)用
 		}
 
+		// ---- 受光面再投影 HZB(r.Shadow.Meshlet.Occlusion 2): 全カスケード行列が確定したここで
+		//      1 回だけ積む(シーン深度→カスケード空間の散布+SPD。単相・履歴なし)。 ----
+		ReceiverHzbSet receivers{};
+		// ---- マルチコンテキスト一括カリング(GDC2026 Anvil p41 型): 履歴二相(mode 1)以外は
+		//      全カスケードのカリングチェーンを 1 セットのパスへ融合(バリア/パイプライン切替 1/4)。
+		//      履歴二相はカスケード毎の HistoryTexture import + 相2 があるため従来経路のまま。 ----
+		const bool multiCull{ meshlet != nullptr && !meshlet->occlusionEnabled };
+		// async(r.Shadow.Meshlet.Async): 受光面 HZB(シーン深度 → 散布 → SPD)とマルチビューカリングを
+		// compute キューへ。シーン深度の読み(SrvCompute)は追跡 = グラフィックス側 handoff + wait edge、
+		// 出力(可視リスト/args)はシャドウラスタ(graphics)が読む = compute→graphics の edge が張られる。
+		const RenderGraph::AsyncComputeScope asyncScope{ graph, meshlet != nullptr && meshlet->asyncCompute && multiCull };
+		if (meshlet != nullptr && meshlet->occlusionReproject)
+		{
+			receivers = AddReceiverHzbPasses(graph, *meshlet, fit.count, fit.viewProj);
+		}
+		MeshletCullOutputs multiCullOutputs[ShadowOutput::kCascadeCount]{};
+		if (multiCull)
+		{
+			MeshletCullViewParams cullViews[ShadowOutput::kCascadeCount]{};
+			for (uint32_t cascade{ 0 }; cascade < fit.count; ++cascade)
+			{
+				output.cascades[cascade].viewProj = fit.viewProj[cascade];
+				output.cascades[cascade].texelWorldSize = fit.texelWorldSize[cascade];
+				cullViews[cascade] = BuildCascadeCullView(*meshlet, cascade, output.cascades[cascade],
+					RGBufferHandle{}, receivers.valid ? &receivers : nullptr);
+			}
+			meshlet->cullPass->AddMultiViewPasses(graph, *meshlet->scene,
+				Span<const MeshletCullViewParams>{ cullViews, fit.count }, multiCullOutputs);
+		}
+
 		for (uint32_t cascade{ 0 }; cascade < fit.count; ++cascade)
 		{
 			output.cascades[cascade].viewProj = fit.viewProj[cascade];
@@ -490,8 +554,16 @@ namespace zen
 
 			// ---- メッシュレット GPU 駆動: カスケードのライト空間カリング(+二相オクルージョンの相1)。
 			//      ラスタは下の深度パス内で追記し、相2 は AddCascadeMeshletPhase2 が張る。 ----
-			CascadeMeshletState meshletState{
-				AddCascadeMeshletCull(graph, mainView, meshlet, cascade, output.cascades[cascade], RGBufferHandle{}) };
+			CascadeMeshletState meshletState{};
+			if (multiCull)
+			{
+				meshletState.cull = multiCullOutputs[cascade];
+			}
+			else
+			{
+				meshletState = AddCascadeMeshletCull(graph, mainView, meshlet, cascade, output.cascades[cascade],
+					RGBufferHandle{}, receivers.valid ? &receivers : nullptr);
+			}
 
 			// ---- 深度パス: b1(カスケード viewProj)を確保し、洗い済み packet をパス側 set-once で実行。 ----
 			const rhi::GpuVirtualAddress cascadeViewConstants{
@@ -547,15 +619,10 @@ namespace zen
 		return output;
 	}
 
-	CascadedShadowRenderer::CascadeMeshletState CascadedShadowRenderer::AddCascadeMeshletCull(
-		RenderGraph& graph, const RenderView& mainView, const MeshletShadowContext* meshlet,
-		const uint32_t cascade, const ShadowCascade& cascadeData, const RGBufferHandle fitBuffer)
+	MeshletCullViewParams CascadedShadowRenderer::BuildCascadeCullView(const MeshletShadowContext& meshlet,
+		const uint32_t cascade, const ShadowCascade& cascadeData, const RGBufferHandle fitBuffer,
+		const ReceiverHzbSet* receivers) const
 	{
-		CascadeMeshletState state{};
-		if (meshlet == nullptr)
-		{
-			return state;
-		}
 		MeshletCullViewParams cullView{};
 		if (fitBuffer.IsValid())
 		{
@@ -578,14 +645,45 @@ namespace zen
 		cullView.coneCullEnabled = false; // CullMode::None(片面キャスターを拾う)と整合
 		// Masked 入りインスタンスの影はレガシー提出が描く(MeshletShadowPathSupported と対)。
 		cullView.excludeFlagsMask = 0x10u; // kMeshletInstanceFlagHasMasked
-		cullView.lodPixelThreshold = meshlet->lodPixelThreshold;
-		cullView.clusterLodEnabled = meshlet->clusterLodEnabled;
+		cullView.lodPixelThreshold = meshlet.lodPixelThreshold;
+		cullView.clusterLodEnabled = meshlet.clusterLodEnabled;
 
+		// ---- 受光面再投影オクルージョン(mode 2・単相): 今フレームのシーン深度から作った受光面 HZB
+		//      (Max・標準 Z)でカリング。今フレームのデータ = 履歴も二相も不要(disocclusion ラグなし)。
+		//      判定は既存の ortho プローブと同一(nearest > farthest = 可視受光面の全部より奥 = 影が見えない)。----
+		if (receivers != nullptr && receivers->valid && cascade < ShadowOutput::kCascadeCount
+			&& receivers->hzb[cascade].IsValid())
+		{
+			cullView.hzb = receivers->hzb[cascade];
+			cullView.hzbWidth = receivers->hzbDim;
+			cullView.hzbHeight = receivers->hzbDim;
+			cullView.hzbMipCount = receivers->hzbLevels;
+			cullView.occlusionEnabled = true;
+			cullView.occlusionOrtho = true;
+			cullView.occlusionMinHzbTexels = meshlet.occlusionMinHzbTexels;
+			cullView.prevViewProj = cascadeData.viewProj; // 受光面 HZB は**今フレーム**のカスケード空間
+		}
+		return cullView;
+	}
+
+	CascadedShadowRenderer::CascadeMeshletState CascadedShadowRenderer::AddCascadeMeshletCull(
+		RenderGraph& graph, const RenderView& mainView, const MeshletShadowContext* meshlet,
+		const uint32_t cascade, const ShadowCascade& cascadeData, const RGBufferHandle fitBuffer,
+		const ReceiverHzbSet* receivers)
+	{
+		CascadeMeshletState state{};
+		if (meshlet == nullptr)
+		{
+			return state;
+		}
+		MeshletCullViewParams cullView{ BuildCascadeCullView(*meshlet, cascade, cascadeData, fitBuffer, receivers) };
 		// ---- 二相オクルージョン(render-once)の相1: 前フレームの自カスケード HZB(Max・標準 Z)で
 		//      カリングし occluded は退避(相2 = AddCascadeMeshletPhase2 が復活させる = 影が欠けない)。
 		//      SDSM/テクセルスナップで行列は毎フレーム動く = 前フレーム行列を対で保存して再投影する。
-		//      GPU フィット時は非対応(前フレーム行列が CPU に無い=再投影を組めない。既定 OFF の機能)。 ----
-		if (meshlet->occlusionEnabled && !fitBuffer.IsValid() && cascade < ShadowOutput::kCascadeCount)
+		//      GPU フィット時は非対応(前フレーム行列が CPU に無い=再投影を組めない。既定 OFF の機能)。
+		//      受光面再投影(mode 2 = BuildCascadeCullView が occlusion を設定済み)とは排他。 ----
+		if (!cullView.occlusionEnabled
+			&& meshlet->occlusionEnabled && !fitBuffer.IsValid() && cascade < ShadowOutput::kCascadeCount)
 		{
 			std::unique_ptr<HistoryTexture>& historySlot{ _shadowHzbHistories[cascade] };
 			if (historySlot == nullptr)
@@ -659,5 +757,155 @@ namespace zen
 			state.prevState->prevViewProj = cascadeData.viewProj;
 			state.prevState->valid = true;
 		}
+	}
+
+	CascadedShadowRenderer::ReceiverHzbSet CascadedShadowRenderer::AddReceiverHzbPasses(
+		RenderGraph& graph, const MeshletShadowContext& meshlet, const uint32_t cascadeCount,
+		const Matrix44f* cascadeViewProj)
+	{
+		ReceiverHzbSet set{};
+		if (cascadeCount == 0 || !meshlet.sceneDepth.IsValid() || meshlet.sceneWidth == 0 || meshlet.sceneHeight == 0)
+		{
+			return set;
+		}
+		const uint32_t count{ (std::min)(cascadeCount, ShadowOutput::kCascadeCount) };
+		// 散布格子 = シャドウ解像度の 1/4(2 冪)。粗くても Max 縮小では保守側(受光面が太る =
+		// カリングが減るだけで欠けない)。HZB mip0 はさらに半分(HzbPass の契約)。
+		const uint32_t receiverDim{ (std::max)(64u, std::bit_ceil((std::max)(1u, _settings.resolution)) / 4u) };
+		set.hzbDim = HzbPass::HalfDimension(receiverDim);
+		set.hzbLevels = HzbPass::ComputeLevelCount(receiverDim, receiverDim);
+
+		// カスケード別: 散布先(uint)+ SPD ソース(float)+ HZB ピラミッド。
+		RGTextureHandle uintTex[ShadowOutput::kCascadeCount]{};
+		RGTextureHandle floatTex[ShadowOutput::kCascadeCount]{};
+		for (uint32_t c{ 0 }; c < count; ++c)
+		{
+			rhi::TextureDesc uintDesc{};
+			uintDesc.width = receiverDim;
+			uintDesc.height = receiverDim;
+			uintDesc.format = rhi::TextureFormat::R32_Uint;
+			uintDesc.usage = rhi::TextureUsage::UnorderedAccess;
+			uintTex[c] = graph.CreateTexture(u8"ShadowReceiverScatter", uintDesc);
+
+			rhi::TextureDesc floatDesc{};
+			floatDesc.width = receiverDim;
+			floatDesc.height = receiverDim;
+			floatDesc.format = rhi::TextureFormat::R32_Float;
+			floatDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
+			floatTex[c] = graph.CreateTexture(u8"ShadowReceiverDepth", floatDesc);
+
+			rhi::TextureDesc hzbDesc{};
+			hzbDesc.width = set.hzbDim;
+			hzbDesc.height = set.hzbDim;
+			hzbDesc.format = rhi::TextureFormat::R32_Float;
+			hzbDesc.numMipLevels = static_cast<uint8_t>(set.hzbLevels);
+			hzbDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
+			set.hzb[c] = graph.CreateTexture(u8"ShadowReceiverHzb", hzbDesc);
+		}
+
+		// 再投影行列(カスケード clip ← メイン NDC+depth)を CPU で合成(シェーダは 1 mul)。
+		Matrix44f reproj[ShadowOutput::kCascadeCount]{};
+		for (uint32_t c{ 0 }; c < count; ++c)
+		{
+			reproj[c] = cascadeViewProj[c] * meshlet.invMainViewProj;
+		}
+
+		struct ReceiverPassData
+		{
+			RGTextureSRV sceneDepth{};
+			RGTextureUAV uintUav[ShadowOutput::kCascadeCount]{};
+			RGTextureUAV floatUav[ShadowOutput::kCascadeCount]{};
+		};
+		// クリア → 散布 → float 変換を 1 パスずつ(UAV 間は RG がバリアを張る)。
+		// 注意: execute ラムダは graph.Execute 時に走る = ローカルへの参照キャプチャ禁止(全部値)。
+		const auto fillCommon = [sceneW = meshlet.sceneWidth, sceneH = meshlet.sceneHeight, receiverDim](
+			shadowgen::gShadowReceiverCB& constants,
+			const RenderGraphRegistry& registry, const ReceiverPassData& data, const uint32_t cascades)
+		{
+			constants.sceneWidth = sceneW;
+			constants.sceneHeight = sceneH;
+			constants.receiverDim = receiverDim;
+			constants.cascadeCount = cascades;
+			for (uint32_t c{ 0 }; c < cascades; ++c)
+			{
+				constants.receiverUavs[c] = registry.GetUavIndex(data.uintUav[c]);
+			}
+		};
+
+		graph.AddComputePass<ReceiverPassData>(u8"ShadowReceiverClear",
+			[&](ComputePassBuilder& builder, ReceiverPassData& data)
+			{
+				for (uint32_t c{ 0 }; c < count; ++c)
+				{
+					data.uintUav[c] = builder.Write(graph.CreateUAV(uintTex[c]));
+				}
+			},
+			[device = &_device, pipeline = _receiverClearPipeline, receiverDim, count, fillCommon](
+				const RenderGraphRegistry& registry, const ReceiverPassData& data, rhi::CommandContext& ctx)
+			{
+				shadowgen::gShadowReceiverCB constants{};
+				fillCommon(constants, registry, data, count);
+				ctx.SetPipeline(pipeline);
+				UploadPassConstants(*device, ctx, constants);
+				ctx.Dispatch((receiverDim + 7) / 8, (receiverDim + 7) / 8, count);
+			});
+
+		graph.AddComputePass<ReceiverPassData>(u8"ShadowReceiverScatter",
+			[&](ComputePassBuilder& builder, ReceiverPassData& data)
+			{
+				data.sceneDepth = builder.Read(graph.CreateSRV(meshlet.sceneDepth), rhi::PipelineAccess::SrvCompute);
+				for (uint32_t c{ 0 }; c < count; ++c)
+				{
+					data.uintUav[c] = builder.ReadWrite(graph.CreateUAV(uintTex[c]));
+				}
+			},
+			[device = &_device, pipeline = _receiverScatterPipeline, count, fillCommon,
+				sceneW = meshlet.sceneWidth, sceneH = meshlet.sceneHeight,
+				m0 = reproj[0], m1 = reproj[1], m2 = reproj[2], m3 = reproj[3]](
+				const RenderGraphRegistry& registry, const ReceiverPassData& data, rhi::CommandContext& ctx)
+			{
+				shadowgen::gShadowReceiverCB constants{};
+				fillCommon(constants, registry, data, count);
+				constants.reprojMatrix[0] = m0;
+				constants.reprojMatrix[1] = m1;
+				constants.reprojMatrix[2] = m2;
+				constants.reprojMatrix[3] = m3;
+				constants.sceneDepthSrv = registry.GetSrvIndex(data.sceneDepth);
+				ctx.SetPipeline(pipeline);
+				UploadPassConstants(*device, ctx, constants);
+				ctx.Dispatch((sceneW + 7) / 8, (sceneH + 7) / 8, 1);
+			});
+
+		graph.AddComputePass<ReceiverPassData>(u8"ShadowReceiverConvert",
+			[&](ComputePassBuilder& builder, ReceiverPassData& data)
+			{
+				for (uint32_t c{ 0 }; c < count; ++c)
+				{
+					data.uintUav[c] = builder.ReadWrite(graph.CreateUAV(uintTex[c]));
+					data.floatUav[c] = builder.Write(graph.CreateUAV(floatTex[c]));
+				}
+			},
+			[device = &_device, pipeline = _receiverConvertPipeline, receiverDim, count, fillCommon](
+				const RenderGraphRegistry& registry, const ReceiverPassData& data, rhi::CommandContext& ctx)
+			{
+				shadowgen::gShadowReceiverCB constants{};
+				fillCommon(constants, registry, data, count);
+				for (uint32_t c{ 0 }; c < count; ++c)
+				{
+					constants.receiverFloatUavs[c] = registry.GetUavIndex(data.floatUav[c]);
+				}
+				ctx.SetPipeline(pipeline);
+				UploadPassConstants(*device, ctx, constants);
+				ctx.Dispatch((receiverDim + 7) / 8, (receiverDim + 7) / 8, count);
+			});
+
+		// カスケード毎 SPD(Max)。二相 HZB を作らないモードなので _cascadeHzbPasses が空いている。
+		for (uint32_t c{ 0 }; c < count; ++c)
+		{
+			_cascadeHzbPasses[c]->AddPassInto(graph, floatTex[c], receiverDim, receiverDim,
+				set.hzb[c], set.hzbLevels, SpdReduction::Max);
+		}
+		set.valid = true;
+		return set;
 	}
 }

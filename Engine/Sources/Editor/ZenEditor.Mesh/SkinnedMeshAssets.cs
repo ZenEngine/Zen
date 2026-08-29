@@ -47,6 +47,16 @@ namespace ZenEditor.Core.Assets
         public List<AssetBulkData> GeometryLods { get; set; } = new();
 
         /// <summary>LOD チェーン(LOD1..)の一括差し替え(null/空 = LOD なし)。</summary>
+        /// <summary>要約(LOD0 + GeometryLods の順)。import 時に機械生成。bulk を開かずに読める。</summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public MeshSummary Summary { get; set; } = new();
+
+        /// <summary>LOD0 bulk の ContentHash(小文字 hex)。空 = 旧アセット。</summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public string GeometryHash { get; set; } = string.Empty;
+
         public void SetGeometryLods(IReadOnlyList<AssetBulkData>? lods)
         {
             GeometryLods = lods != null ? new List<AssetBulkData>(lods) : new List<AssetBulkData>();
@@ -87,7 +97,7 @@ namespace ZenEditor.Core.Assets
     {
         public SkinnedMeshCooker(IAssetTypeRegistry types) : base(types) { }
 
-        public override string CacheStamp => EngineTools.ToolStamp("Zen-MeshCookHost.dll");
+        public override string CacheStamp => EngineTools.ToolSourceStamp("Zen-MeshCookHost.dll");
 
         public override AssetCookResult Cook(SkinnedMeshAsset asset, AssetCookContext context)
         {

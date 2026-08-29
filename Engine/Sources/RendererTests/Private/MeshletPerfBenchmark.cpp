@@ -256,6 +256,11 @@ namespace zen::test
 				{ "visbuffer(全既定)    ", { u8"r.VisBuffer 1", u8"r.Shadow 1", u8"r.Shadow.Meshlet 1",
 					u8"r.Shadow.Meshlet.Occlusion 1", u8"r.VisBuffer.Occlusion 1", nullptr } },
 				{ "vb shadowOcclusion0  ", { u8"r.Shadow.Meshlet.Occlusion 0", nullptr } },
+				// GDC2026 Anvil 4 項目(2026-08-25): 受光面再投影(Occlusion 2)/ async / 両方 / async off。
+				{ "vb shadowReproject   ", { u8"r.Shadow.Meshlet.Occlusion 2", u8"r.Shadow.Meshlet.Async 1", nullptr } },
+				{ "vb reproject async0  ", { u8"r.Shadow.Meshlet.Occlusion 2", u8"r.Shadow.Meshlet.Async 0", nullptr } },
+				{ "vb occl0 async0      ", { u8"r.Shadow.Meshlet.Occlusion 0", u8"r.Shadow.Meshlet.Async 0", nullptr } },
+				{ "vb occl0 async1      ", { u8"r.Shadow.Meshlet.Occlusion 0", u8"r.Shadow.Meshlet.Async 1", nullptr } },
 				{ "vb shadowMeshlet0    ", { u8"r.Shadow.Meshlet.Occlusion 1", u8"r.Shadow.Meshlet 0", nullptr } },
 				{ "vb twoPhase0         ", { u8"r.Shadow.Meshlet 1", u8"r.VisBuffer.Occlusion.TwoPhase 0", nullptr } },
 				{ "vb occlusion0        ", { u8"r.VisBuffer.Occlusion.TwoPhase 1", u8"r.VisBuffer.Occlusion 0", nullptr } },

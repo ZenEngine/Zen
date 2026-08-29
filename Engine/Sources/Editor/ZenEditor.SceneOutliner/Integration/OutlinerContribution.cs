@@ -1,5 +1,5 @@
 using ZenEditor.Core.Modules;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 using ZenEditor.SceneOutliner.ViewModels;
 
 namespace ZenEditor.SceneOutliner.Integration

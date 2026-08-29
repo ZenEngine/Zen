@@ -14,12 +14,18 @@
   <ItemGroup>
     <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
-    <ProjectReference Include="..\ZenEditor.Extensibility\ZenEditor.Extensibility.csproj" />
+    <ProjectReference Include="..\ZenEditor.AssetTools\ZenEditor.AssetTools.csproj" />
     <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
     <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
+  <!-- 編集子の具象(PropertyEditorRegistry / AssetReferencePropertyEditor)は internal。外部は IPropertyEditorRegistry だけを
+       見る(登録はこのモジュールの composition の責務)。テストは直接構築のため可視化する。 -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="ZenEditor.Tests" />
+    <InternalsVisibleTo Include="ZenEditor.UITests" />
   </ItemGroup>
 </Project>

@@ -23,6 +23,12 @@ namespace zen
 	{
 		RGTextureHandle visBuffer{};
 		RGTextureHandle depth{};
+		// Overdraw デバッグビュー用の画素毎ラスタ回数(uint × w×h の raw バッファ)。AddPass(countOverdraw=true)
+		// のときだけ確保・クリア・計上される(HW 経路の PS。相2 追記も同じバッファへ加算)。無効 = 未計上。
+		RGBufferHandle overdraw{};
+		uint32_t width{ 0 };         // VisBuffer の画素寸法(相2 専用 payload / 合流パスが同寸で作る)
+		uint32_t height{ 0 };
+		uint32_t overdrawWidth{ 0 }; // カウンタの行ストライド(画素)。追記パス(相2)が同じ幅で加算する
 	};
 
 	/**
@@ -50,7 +56,7 @@ namespace zen
 			RenderGraph& graph, uint32_t width, uint32_t height,
 			const MeshletScene& scene, const MeshletCullOutputs& cull, const Matrix44f& viewProj,
 			bool useHybridClass = false, uint32_t materialBufferSrv = rhi::InvalidBindlessIndex,
-			float timeSeconds = 0.0f);
+			float timeSeconds = 0.0f, bool countOverdraw = false);
 
 		/**
 		* 二相 render-once の相2: 既存の VisBuffer/深度(相1 の描画結果)へ **追記描画**する(Load_Store)。
@@ -58,12 +64,19 @@ namespace zen
 		* (グループ数 = 復活数)+ slotBase = counters[byte8](= n1)で描く。
 		* 深度テスト(Greater)で相1 の手前/奥が正しく合成される(= 各クラスタ 1 回描き)。
 		* Masked バケットも同構造で追記される。
+		* separatePayload=true(インターリーブ順: 相1リゾルブ→レガシー→相2)は、相2 を **専用のクリア済み
+		* payload テクスチャ**へ描き(深度は本体へ Load_Store)、その後 CsMergePayload で非 0 画素だけ本体
+		* VisBuffer へ合流させる。戻り値 = その相2 専用 payload(追記リゾルブはこれを読む = 相1 の stale
+		* payload を再評価してレガシー画素を踏まない。MPH p51 の PatchVIS 相当)。本体 VisBuffer は
+		* 相1+相2 の最終状態を保つので、ピッキング / デバッグビュー等の後段契約はそのまま。
+		* false なら本体へ Load_Store で直接追記し、無効ハンドルを返す。
 		*/
-		void AddAppendPass(
+		[[nodiscard]] RGTextureHandle AddAppendPass(
 			RenderGraph& graph, const MeshletScene& scene,
 			RGBufferHandle compactedList, RGBufferHandle meshDispatchArgs, RGBufferHandle counters,
 			uint32_t capacity, const VisBufferOutput& target, const Matrix44f& viewProj,
-			uint32_t materialBufferSrv = rhi::InvalidBindlessIndex, float timeSeconds = 0.0f);
+			uint32_t materialBufferSrv = rhi::InvalidBindlessIndex, float timeSeconds = 0.0f,
+			bool separatePayload = false);
 
 		/**
 		* Masked バケットだけを既存ターゲットへ追記描画する(Load_Store)。全 SW ラスタモード
@@ -78,5 +91,7 @@ namespace zen
 	private:
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
+		rhi::PipelineHandle _overdrawClearPipeline{}; // CsOverdrawClear(Overdraw デバッグビュー時のみ使用)
+		rhi::PipelineHandle _mergePayloadPipeline{};  // CsMergePayload(相2 専用 payload → 本体合流)
 	};
 }

@@ -5,7 +5,7 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ZenEditor.Core.Assets;
 using ZenEditor.Material.Model.Nodes;
-using ZenEditor.UI.Services;
+using ZenEditor.AssetTools;
 
 namespace ZenEditor.MaterialEditor.ViewModels
 {

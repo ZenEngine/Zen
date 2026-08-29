@@ -24,8 +24,11 @@ namespace zen::ui
 
 		[[nodiscard]] UiWidget* GetFocused() const noexcept { return _focused; }
 
-		/** contentRoot 配下の focusable を対象にナビゲーションを実行する。 */
+		/** contentRoot 配下の focusable を対象にナビゲーションを実行する(Next/Prev=Tab 順=ツリー順)。 */
 		void Navigate(UiNavAction action, UiWidget* contentRoot);
+
+		/** contentRoot 配下の最初の focusable にフォーカスする(無ければ何もしない)。 */
+		void FocusFirst(UiWidget* contentRoot);
 
 		/** widget(unmount/破棄)がフォーカス中なら外す。 */
 		void ClearIfFocused(UiWidget& widget) noexcept;

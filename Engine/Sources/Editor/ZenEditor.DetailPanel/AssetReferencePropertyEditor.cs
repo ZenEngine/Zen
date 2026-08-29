@@ -1,19 +1,17 @@
 using System;
-using System.Collections.Generic;
-using System.ComponentModel;
 using System.IO;
-using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Templates;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
-using ZenEditor.UI.Services;
+using ZenEditor.AssetTools;
+using ZenEditor.AssetTools.Controls;
 
 namespace ZenEditor.DetailPanel
 {
@@ -24,12 +22,11 @@ namespace ZenEditor.DetailPanel
     ///                          型自身が運ぶため**配列要素でもそのまま効く**。
     ///                          <see cref="IAssetTypeRegistry.TryGetTypeByWireId"/> で CLR 型へ解決)。
     ///   meta["AssetType"]   … CLR FullName(C# <c>[Config]</c> の <c>AssetId&lt;T&gt;</c> 経路)。
-    /// <see cref="PropertyEditorRegistry.RegisterEditor"/> の拡張点から差す(基盤は AssetId を知らない)。候補は
-    /// <see cref="IAssetRegistry"/> の索引から <see cref="AssetRecord"/> を直接引き、参照先型へ代入可能なものへ絞る。
+    /// <see cref="PropertyEditorRegistry.RegisterEditor"/> の拡張点から差す(基盤は AssetId を知らない)。
     ///
-    /// サムネイル: <see cref="IThumbnailService"/>(アプリ共有 LRU)があれば、現在値とピッカー候補の両方に
-    /// .znasset の Thumbnail を表示する。候補リストは ContentBrowser と同じ「バインド時に遅延ロード」
-    /// (<see cref="CandidateItem.Thumbnail"/> の getter が起動)で、仮想化により可視分しかデコードしない。
+    /// ピッカー本体(検索フライアウト・候補サムネ)は共有の <see cref="AssetPickerButton"/>。ここは
+    /// 型制約を <see cref="AssetPickerButton.Filter"/> 述語に落とし、<see cref="PropertyHandle"/>(文字列値)との
+    /// 双方向同期・行左の大サムネ(ダブルクリックでエディタ)・ドロップ受付・Show in Content Browser を足す。
     ///
     /// 構築は composition root(DetailPanelModule の DI singleton)に一元化する。窓系エディタ
     /// (Prefab / Material)もこの 1 個を注入で受け取る — 呼び出し側での <c>new</c>(サービス欠け)は
@@ -37,21 +34,22 @@ namespace ZenEditor.DetailPanel
     /// ctor に既定引数を置かないのも同じ理由(末尾引数の書き忘れ=無言のサービス欠けを許さない)。
     /// null を渡してよいのはテスト(ヘッドレス)だけで、その場合も**全引数を明示**する。
     /// </summary>
-    public sealed class AssetReferencePropertyEditor
+    internal sealed class AssetReferencePropertyEditor
     {
         private const double EditorHeight = 22;
-        private const double PreviewThumbSize = 64; // 行左の大サムネ寸法(詳細パネルの参照ウィジェット)
-        private const double ListThumbSize = 24;    // ピッカー候補のサムネ寸法
+        private const double PreviewThumbSize = 48; // 行左の大サムネ寸法(右列=ドロップダウン 22 + 間隔 4 + 小ボタン列 22 ≒ 48 に揃える)
+        private static readonly IBrush DropHighlightBrush = new SolidColorBrush(Color.Parse("#554FA3FF"));       // D&D 受け入れ可のオーバーレイ塗り(サムネの上にも掛かる)
+        private static readonly IBrush DropHighlightBorderBrush = new SolidColorBrush(Color.Parse("#FF4FA3FF")); // 同・枠
         private readonly IAssetRegistry? _registry;
         private readonly IAssetTypeRegistry? _types;
         private readonly IContentBrowserNavigator? _navigator;
         private readonly IThumbnailService? _thumbnails;
-        private readonly ZenEditor.Extensibility.IAssetEditorService? _assetEditors;
+        private readonly ZenEditor.AssetTools.IAssetEditorService? _assetEditors;
         private readonly ILogService? _log;
 
         public AssetReferencePropertyEditor(
             IAssetRegistry? registry, IAssetTypeRegistry? types, IContentBrowserNavigator? navigator,
-            IThumbnailService? thumbnails, ZenEditor.Extensibility.IAssetEditorService? assetEditors,
+            IThumbnailService? thumbnails, ZenEditor.AssetTools.IAssetEditorService? assetEditors,
             ILogService? log)
         {
             _registry = registry;
@@ -60,62 +58,6 @@ namespace ZenEditor.DetailPanel
             _thumbnails = thumbnails;
             _assetEditors = assetEditors;
             _log = log;
-        }
-
-        /// <summary>ピッカー候補 1 件。サムネは初回バインド時に遅延ロード(可視分だけデコード)。</summary>
-        private sealed class CandidateItem : INotifyPropertyChanged
-        {
-            private readonly IThumbnailService? _thumbnails;
-            private Bitmap? _thumbnail;
-            private bool _loading;
-
-            public CandidateItem(string name, AssetRecord? record, IThumbnailService? thumbnails)
-            {
-                Name = name;
-                Record = record;
-                _thumbnails = thumbnails;
-            }
-
-            public string Name { get; }
-
-            /// <summary>参照先(null = "(None)" 行)。</summary>
-            public AssetRecord? Record { get; }
-
-            /// <summary>
-            /// サムネイル。getter がロードを起動する(バインド評価=コンテナ実体化時なので、
-            /// 仮想化リストでは可視分しか走らない。ContentBrowser の AssetViewItem と同じ流儀)。
-            /// </summary>
-            public Bitmap? Thumbnail
-            {
-                get
-                {
-                    if (_thumbnail == null && !_loading && _thumbnails != null && Record is { } record)
-                    {
-                        _loading = true;
-                        _ = _thumbnails.GetAsync(record.AssetId).ContinueWith(task =>
-                        {
-                            if (task.Status == TaskStatus.RanToCompletion && task.Result is { } bitmap)
-                            {
-                                Dispatcher.UIThread.Post(() =>
-                                {
-                                    _thumbnail = bitmap;
-                                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Thumbnail)));
-                                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasThumbnail)));
-                                });
-                            }
-                        });
-                    }
-                    return _thumbnail;
-                }
-            }
-
-            /// <summary>サムネ有無(無ければ <see cref="Glyph"/> フォールバック。ContentBrowser と同じ)。</summary>
-            public bool HasThumbnail => _thumbnail != null;
-
-            /// <summary>サムネが無いときのフォールバックグリフ("(None)" 行は空=アイコン無し)。</summary>
-            public string Glyph => Record != null ? "📄" : string.Empty;
-
-            public event PropertyChangedEventHandler? PropertyChanged;
         }
 
         /// <summary>アセット参照プロパティなら編集子を返す。それ以外は null(組み込みへ委ねる)。</summary>
@@ -134,40 +76,28 @@ namespace ZenEditor.DetailPanel
             bool isTyped = !string.IsNullOrEmpty(fullName) || resourceTypeId != 0;
             Type? target = ResolveTarget(fullName, resourceTypeId);
 
-            var label = new TextBlock
+            // 行左の大サムネ(詳細パネルの参照ウィジェット)= 共通の AssetThumbnail(画像/グリフ + 型識別バー)。
+            // ロードとサムネ無効化への追従はウィジェットが持つ。None(参照なし)は空枠。
+            var preview = new AssetThumbnail
             {
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            };
-            // 行左の大サムネ(詳細パネルの参照ウィジェット)。ContentBrowser のタイルと同じ
-            // 「サムネがあればサムネ、無ければグリフ 📄」。None(参照なし)は空枠。
-            var previewThumb = new Avalonia.Controls.Image
-            {
+                ImageSize = PreviewThumbSize,
+                TypeBarHeight = 3,
+                Registry = _registry,
+                Types = _types,
+                Thumbnails = _thumbnails,
                 Stretch = Stretch.UniformToFill,
-                IsVisible = false,
+                ShowDirtyBadge = false,
             };
-            var previewGlyph = new TextBlock
-            {
-                Text = "📄",
-                FontSize = 28,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                IsVisible = false,
-            };
-            var previewPanel = new Panel();
-            previewPanel.Children.Add(previewGlyph);
-            previewPanel.Children.Add(previewThumb);
             var previewBorder = new Border
             {
-                Width = PreviewThumbSize,
-                Height = PreviewThumbSize,
+                Width = PreviewThumbSize + 2,
                 Background = new SolidColorBrush(Color.Parse("#262B30")),
                 BorderBrush = new SolidColorBrush(Color.Parse("#4D555C")),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(3),
                 ClipToBounds = true,
                 VerticalAlignment = VerticalAlignment.Center,
-                Child = previewPanel,
+                Child = preview,
             };
             // サムネイルのダブルクリック = 参照先アセットのエディタを開く(コンテンツブラウザの
             // ダブルクリックと同じ IAssetEditorService 経路 = 既存エディタの前面化・型別振り分けも同一挙動)。
@@ -186,7 +116,7 @@ namespace ZenEditor.DetailPanel
                     _types?.TryGetTypeByWireId(rec.TypeId, out assetType);
                     try
                     {
-                        await _assetEditors.OpenAssetAsync(new ZenEditor.Extensibility.AssetEditorRequest
+                        await _assetEditors.OpenAssetAsync(new ZenEditor.AssetTools.AssetEditorRequest
                         {
                             VirtualPath = rec.Path,
                             AssetId = rec.AssetId,
@@ -202,142 +132,77 @@ namespace ZenEditor.DetailPanel
                 };
             }
 
-            AssetId displayedId = default; // 表示中の参照(Invalidated の照合先。None は無効 id)
-
-            void RefreshLabel()
+            // ドロップダウン = 共有ピッカー。型制約は述語に落とす(型指定ありで未解決なら常に false = fail-closed)。
+            // 現在値の小サムネはボタン面に出さない(左の大サムネと二重になる)。
+            var picker = new AssetPickerButton
             {
-                string current = h.GetString();
-                bool resolved = AssetId.TryParse(current, out AssetId id) && id.IsValid;
-                displayedId = resolved ? id : default;
-                label.Text = resolved
-                    ? (_registry != null && _registry.TryGetAsset(id, out AssetRecord rec) ? NameOf(rec.Path) : current)
-                    : "None";
-
-                // まずグリフ。サムネは背景デコード → UI スレッドで差し替え(ContentBrowser と同じ遷移)。
-                // 完了時に値が変わっていたら破棄(古い絵を出さない)。
-                previewThumb.Source = null;
-                previewThumb.IsVisible = false;
-                previewGlyph.IsVisible = resolved;
-                if (resolved && _thumbnails != null)
-                {
-                    Task<Bitmap?> pending = _thumbnails.GetAsync(id);
-                    if (pending.IsCompletedSuccessfully)
-                    {
-                        // キャッシュ済みは同期表示。詳細パネルはランタイム編集ストリーム(ギズモドラッグ等)の
-                        // たびに全再構築されるため、非同期経由だと毎 tick グリフ→サムネのフリッカーになる。
-                        if (pending.Result is { } cached)
-                        {
-                            previewThumb.Source = cached;
-                            previewThumb.IsVisible = true;
-                            previewGlyph.IsVisible = false;
-                        }
-                        return;
-                    }
-                    _ = pending.ContinueWith(task =>
-                    {
-                        if (task.Status == TaskStatus.RanToCompletion && task.Result is { } bitmap)
-                        {
-                            Dispatcher.UIThread.Post(() =>
-                            {
-                                if (AssetId.TryParse(h.GetString(), out AssetId now) && now == id)
-                                {
-                                    previewThumb.Source = bitmap;
-                                    previewThumb.IsVisible = true;
-                                    previewGlyph.IsVisible = false;
-                                }
-                            });
-                        }
-                    });
-                }
-            }
-            RefreshLabel();
-
-            var search = new TextBox
-            {
-                Watermark = "検索…",
-                MinWidth = 220,
-                Margin = new Thickness(0, 0, 0, 4),
-            };
-            var list = new ListBox
-            {
-                MaxHeight = 260,
-                MinWidth = 220,
-                ItemTemplate = BuildCandidateTemplate(),
-            };
-            var flyout = new Flyout();
-
-            var items = new List<AssetRecord>();
-
-            void Populate(string filter)
-            {
-                IEnumerable<AssetRecord> q = items;
-                if (!string.IsNullOrWhiteSpace(filter))
-                {
-                    q = q.Where(r => r.Path.Contains(filter, StringComparison.OrdinalIgnoreCase));
-                }
-                var display = new List<CandidateItem> { new("(None)", null, _thumbnails) }; // 先頭はクリア。
-                display.AddRange(q.Select(r => new CandidateItem(NameOf(r.Path), r, _thumbnails)));
-                list.ItemsSource = display;
-            }
-
-            search.TextChanged += (_, _) => Populate(search.Text ?? string.Empty);
-
-            list.SelectionChanged += (_, _) =>
-            {
-                if (list.SelectedItem is not CandidateItem selected)
-                {
-                    return;
-                }
-                h.SetString(selected.Record?.AssetId.ToString() ?? string.Empty); // Record 無し = None = クリア
-                RefreshLabel();
-                flyout.Hide();
-            };
-
-            var content = new StackPanel { Margin = new Thickness(6) };
-            content.Children.Add(search);
-            content.Children.Add(list);
-            flyout.Content = content;
-
-            // ドロップダウン(名前 + シェブロン)。クリックで検索付き候補フライアウトを開く。
-            var chevron = new TextBlock
-            {
-                // Segoe Fluent: ChevronDown。私用領域文字はエディタ/ツールで不可視のため、
-                // 生文字ではなくエスケープで書く(消失事故防止)。
-                Text = "",
-                FontFamily = new FontFamily("Segoe Fluent Icons,Segoe MDL2 Assets"),
-                FontSize = 10,
-                Margin = new Thickness(6, 0, 0, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            var value = new DockPanel();
-            DockPanel.SetDock(chevron, Dock.Right);
-            value.Children.Add(chevron);
-            value.Children.Add(label); // 残り幅を占める
-
-            var button = new Button
-            {
-                Content = value,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Registry = _registry,
+                Types = _types,
+                Thumbnails = _thumbnails,
+                Filter = record => IsCandidate(record.TypeId, target, isTyped),
+                ShowValueThumbnail = false,
                 MinHeight = EditorHeight,
                 MinWidth = 180,
                 MaxWidth = 320,
-                Padding = new Thickness(6, 0),
-                Flyout = flyout,
+                // AssetPickerButton は既定 Stretch。MaxWidth で頭打ちになると Stretch 要素は余白の中央へ寄る
+                // (パネルを広げるとドロップダウンだけ右へずれて見える)ので、下の小ボタン列と同じく左揃えにする。
+                HorizontalAlignment = HorizontalAlignment.Left,
             };
-            // 開くたびに候補を取り直す(インポート等で増減するため)。
-            button.Click += (_, _) =>
+
+            bool syncing = false;
+
+            // 値(PropertyHandle の文字列)→ ピッカー表示 + 大サムネ。自編集/Undo/外部変更のすべてがここを通る。
+            void Sync()
             {
-                items.Clear();
-                if (!isTyped || target != null) // 型指定ありで未解決なら候補ゼロ(fail-closed)
+                string current = h.GetString();
+                bool resolved = AssetId.TryParse(current, out AssetId id) && id.IsValid;
+                syncing = true;
+                picker.SelectedId = resolved ? id : AssetId.Empty;
+                syncing = false;
+
+                // 大サムネは id を渡すだけ(ロード/無効化追従は AssetThumbnail)。None は空枠。
+                preview.AssetId = resolved ? id : AssetId.Empty;
+                // ホバーでアセットのパス(/Game/Hoge/Foo)。エディタを開けるならその案内も添える。
+                string? tipPath = resolved && _registry != null && _registry.TryGetAsset(id, out AssetRecord rec)
+                    ? AssetPickerButton.DisplayPathOf(rec.Path) : null;
+                bool canOpen = _assetEditors != null && _registry != null;
+                ToolTip.SetTip(previewBorder, tipPath != null
+                    ? (canOpen ? tipPath + "\n(ダブルクリックでエディタを開く)" : tipPath)
+                    : (canOpen ? "ダブルクリックでエディタを開く" : null));
+            }
+            Sync();
+
+            // ピッカーでの選択 → 値へ書き戻す(Sync 中の再入は無視)。書き戻しは h.Changed を発火し Sync が走る。
+            picker.PropertyChanged += (_, e) =>
+            {
+                if (e.Property == AssetPickerButton.SelectedIdProperty && !syncing)
                 {
-                    items.AddRange(ListCandidates(target));
+                    h.SetString(picker.SelectedId.IsValid ? picker.SelectedId.ToString() : string.Empty);
+                    Sync();
                 }
-                search.Text = string.Empty;
-                Populate(string.Empty);
             };
-            h.Changed += RefreshLabel;         // 自編集/Undo に追従
-            h.ExternalChanged += RefreshLabel; // 外部(document 経由)変更に追従。キャッシュ済みなら同期表示
+            h.Changed += Sync;         // 自編集/Undo に追従
+            h.ExternalChanged += Sync; // 外部(document 経由)変更に追従。キャッシュ済みなら同期表示
+
+            // コンテンツブラウザからのドラッグ&ドロップで参照を差し替える(ドロップダウンと同じ型制約。
+            // 型不一致は DragEffects=None で「置けない」カーソル)。複数ドラッグは先頭 1 件のみ採用。
+            // 受け口はウィジェット全体(root = サムネ+名前+操作ボタンの矩形。UE の参照ウィジェット同様)。
+            AssetRecord? ResolveDropCandidate(IDataObject data)
+            {
+                if (_registry == null || !data.Contains(AssetDragPayload.Format))
+                {
+                    return null;
+                }
+                foreach ((AssetId id, uint typeId) in AssetDragPayload.Decode(data.Get(AssetDragPayload.Format) as string))
+                {
+                    if (!IsCandidate(typeId, target, isTyped) || !_registry.TryGetAsset(id, out AssetRecord rec))
+                    {
+                        return null;
+                    }
+                    return rec;
+                }
+                return null;
+            }
 
             // 右側 = ドロップダウン + その下の小ボタン列(Show in Content Browser 等の行内操作)。
             var right = new StackPanel
@@ -346,7 +211,7 @@ namespace ZenEditor.DetailPanel
                 VerticalAlignment = VerticalAlignment.Center,
                 Spacing = 4,
             };
-            right.Children.Add(button);
+            right.Children.Add(picker);
 
             // 全体 = 左に大サムネイル、右に操作列(詳細パネルのアセット参照ウィジェット)。
             var root = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
@@ -354,21 +219,57 @@ namespace ZenEditor.DetailPanel
             Grid.SetColumn(right, 1);
             root.Children.Add(previewBorder);
             root.Children.Add(right);
-
-            // 再インポート等のサムネ無効化に追従(表示中の id だけ取り直す)。アプリ寿命のサービス
-            // イベントに行寿命のハンドラをぶら下げるため、購読はビジュアルツリーへの着脱に合わせる。
-            if (_thumbnails != null)
-            {
-                Action<AssetId> onInvalidated = id => Dispatcher.UIThread.Post(() =>
+            // ドロップ受付 = ウィジェット全体(root の矩形)。判定/適用は IRowDropHandler に集約し
+            // (テスト可能な継ぎ目)、root 自身の DragOver/Drop から呼ぶ。受け入れ可能な間は矩形を青枠で示す。
+            IRowDropHandler dropHandler = RowDropTarget.Create(
+                query: data => !data.Contains(AssetDragPayload.Format) ? DragDropEffects.None
+                    : ResolveDropCandidate(data) != null ? DragDropEffects.Copy : DragDropEffects.None,
+                drop: data =>
                 {
-                    if (displayedId.IsValid && id == displayedId)
+                    if (ResolveDropCandidate(data) is not { } rec)
                     {
-                        RefreshLabel();
+                        return data.Contains(AssetDragPayload.Format); // アセットドラッグは常に消費(型不一致は no-op)
                     }
+                    h.SetString(rec.AssetId.ToString());
+                    Sync();
+                    return true;
                 });
-                root.AttachedToVisualTree += (_, _) => _thumbnails.Invalidated += onInvalidated;
-                root.DetachedFromVisualTree += (_, _) => _thumbnails.Invalidated -= onInvalidated;
-            }
+            RowDropTarget.SetHandler(root, dropHandler);
+            DragDrop.SetAllowDrop(root, true);
+            root.Background = Brushes.Transparent; // 矩形内の隙間(サムネとボタンの間など)もヒットさせる
+            // 受け入れ可の表示はオーバーレイ(最前面・非ヒット)。背景色だとサムネ/ボタンに隠れて矩形が読めない。
+            var dropOverlay = new Border
+            {
+                Background = DropHighlightBrush,
+                BorderBrush = DropHighlightBorderBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(3),
+                IsHitTestVisible = false,
+                IsVisible = false,
+            };
+            Grid.SetColumn(dropOverlay, 0);
+            Grid.SetColumnSpan(dropOverlay, 2);
+            root.Children.Add(dropOverlay); // 最後に追加 = 最前面
+            root.AddHandler(DragDrop.DragOverEvent, (_, e) =>
+            {
+                if (!e.Data.Contains(AssetDragPayload.Format))
+                {
+                    return; // 行の並べ替え等、他人のドラッグには触らない
+                }
+                e.DragEffects = dropHandler.Query(e.Data);
+                dropOverlay.IsVisible = e.DragEffects != DragDropEffects.None;
+                e.Handled = true;
+            });
+            root.AddHandler(DragDrop.DragLeaveEvent, (_, _) => dropOverlay.IsVisible = false);
+            root.AddHandler(DragDrop.DropEvent, (_, e) =>
+            {
+                dropOverlay.IsVisible = false;
+                if (!e.Data.Contains(AssetDragPayload.Format))
+                {
+                    return;
+                }
+                e.Handled = dropHandler.Drop(e.Data);
+            });
 
             // 「コンテンツブラウザで表示」ボタン。production では composition root(DI)が navigator を
             // 必ず供給する — null になるのは null を明示したヘッドレステストだけ(その場合ボタン無し)。
@@ -382,7 +283,7 @@ namespace ZenEditor.DetailPanel
                 {
                     // Segoe Fluent: Search(コンテンツブラウザで探して表示)。
                     // 私用領域文字はエディタ/ツールで不可視のため、生文字ではなくエスケープで書く(消失事故防止)。
-                    Text = "",
+                    Text = "\uE721",
                     FontFamily = new FontFamily("Segoe Fluent Icons,Segoe MDL2 Assets"),
                 },
                 MinHeight = EditorHeight,
@@ -412,74 +313,22 @@ namespace ZenEditor.DetailPanel
         }
 
         /// <summary>
-        /// 候補行 = アイコン + 名前。アイコンは ContentBrowser のタイルと同じ
-        /// 「サムネがあればサムネ、無ければグリフ 📄」。コンテナ再利用でも Thumbnail バインドの
-        /// 再評価がロードを起動する。
+        /// wire 型 id が参照欄の型制約を満たすか。ピッカー候補(<see cref="AssetPickerButton.Filter"/>)と
+        /// ドロップ受付が同じ規則を共有する: 型指定ありで未解決なら不可(fail-closed)、未登録型は保守的に除外。
         /// </summary>
-        private static IDataTemplate BuildCandidateTemplate() =>
-            new FuncDataTemplate<CandidateItem>((_, _) =>
-            {
-                var icon = new Panel
-                {
-                    Width = ListThumbSize,
-                    Height = ListThumbSize,
-                    Margin = new Thickness(0, 0, 6, 0),
-                    VerticalAlignment = VerticalAlignment.Center,
-                };
-                var glyph = new TextBlock
-                {
-                    FontSize = ListThumbSize - 6,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center,
-                };
-                glyph.Bind(TextBlock.TextProperty, new Avalonia.Data.Binding(nameof(CandidateItem.Glyph)));
-                glyph.Bind(Visual.IsVisibleProperty,
-                    new Avalonia.Data.Binding(nameof(CandidateItem.HasThumbnail)) { Converter = Avalonia.Data.Converters.BoolConverters.Not });
-                var thumb = new Avalonia.Controls.Image { Stretch = Stretch.UniformToFill };
-                thumb.Bind(Avalonia.Controls.Image.SourceProperty, new Avalonia.Data.Binding(nameof(CandidateItem.Thumbnail)));
-                thumb.Bind(Visual.IsVisibleProperty, new Avalonia.Data.Binding(nameof(CandidateItem.HasThumbnail)));
-                icon.Children.Add(glyph);
-                icon.Children.Add(thumb);
-
-                var name = new TextBlock
-                {
-                    VerticalAlignment = VerticalAlignment.Center,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                };
-                name.Bind(TextBlock.TextProperty, new Avalonia.Data.Binding(nameof(CandidateItem.Name)));
-
-                var row = new StackPanel { Orientation = Orientation.Horizontal };
-                row.Children.Add(icon);
-                row.Children.Add(name);
-                return row;
-            });
-
-        // 参照先型に代入可能なアセットを索引から列挙し、ファイル名順に並べる(target==null は任意型)。
-        private IReadOnlyList<AssetRecord> ListCandidates(Type? target)
+        private bool IsCandidate(uint typeId, Type? target, bool isTyped)
         {
-            if (_registry == null)
+            if (isTyped && target == null)
             {
-                return Array.Empty<AssetRecord>();
+                return false; // fail-closed
             }
-            var result = new List<AssetRecord>();
-            foreach (AssetRecord r in _registry.Enumerate())
+            if (target == null)
             {
-                if (target != null)
-                {
-                    // 型が解決でき、かつ target に代入可能でなければ除外(未登録型は保守的に除外)。
-                    if (_types == null || !_types.TryGetTypeByWireId(r.TypeId, out Type? clr) || clr == null
-                        || !target.IsAssignableFrom(clr))
-                    {
-                        continue;
-                    }
-                }
-                result.Add(r);
+                return true;
             }
-            result.Sort((a, b) => string.Compare(NameOf(a.Path), NameOf(b.Path), StringComparison.OrdinalIgnoreCase));
-            return result;
+            return _types != null && _types.TryGetTypeByWireId(typeId, out Type? clr) && clr != null
+                && target.IsAssignableFrom(clr);
         }
-
-        private static string NameOf(string virtualPath) => Path.GetFileNameWithoutExtension(virtualPath);
 
         // 参照先型を CLR 型へ。FullName 優先、無ければ wire id で解決。どちらも IAssetTypeRegistry
         // (各モジュールが登録した CLR 型の単一真実)を引く — Assembly.GetType は Core アセンブリしか

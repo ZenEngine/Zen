@@ -6,8 +6,8 @@ using ZenEditor.ContentBrowser.ViewModels;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
-using ZenEditor.UI.Services;
+using ZenEditor.UI;
+using ZenEditor.AssetTools;
 
 namespace ZenEditor.ReferenceViewer
 {
@@ -107,7 +107,7 @@ namespace ZenEditor.ReferenceViewer
         private void Open(AssetId id)
         {
             // 同じ中心アセットのビューアが既に開いていれば、新しいタブは作らず前面化する。
-            if (ZenEditor.Controls.EditorTabWindow.TryActivateExisting(DedupeKeyFor(id)))
+            if (ZenEditor.UI.EditorTabWindow.TryActivateExisting(DedupeKeyFor(id)))
             {
                 return;
             }
@@ -115,7 +115,7 @@ namespace ZenEditor.ReferenceViewer
             var vm = new ReferenceViewerViewModel(_references, _types, _thumbnails);
             var view = new ReferenceViewerView { DataContext = vm };
             // タブ化契約(IEditorTabDocument)経由で開く。タイトル追従は汎用側が配線する。
-            var tab = ZenEditor.Controls.EditorTabWindow.Open(view, vm, DedupeKeyFor(id));
+            var tab = ZenEditor.UI.EditorTabWindow.Open(view, vm, DedupeKeyFor(id));
             // ノードのダブルクリックで中心が変わる(Title 変化と同時)ので、重複判定キーも追従させる。
             vm.PropertyChanged += (_, e) =>
             {

@@ -16,7 +16,7 @@ namespace ZenEditor.Core.Assets
 
         public Type AssetType => typeof(TextureCubeAsset);
 
-        public string CacheStamp => EngineTools.ToolStamp(ToolName);
+        public string CacheStamp => EngineTools.ToolSourceStamp(ToolName);
 
         public object? CreateDefaultOptions() => null;
 

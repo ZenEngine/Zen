@@ -12,17 +12,29 @@ namespace zen::ui
 		SetSemanticRole(UiSemanticRole::ScrollArea);
 		SetTransition(kScrollOffsetProperty, 0.12f, UiEasing::QuadOut);	// スムーススクロール既定
 		_scrollOffset.SetImmediate(0.0f);
+
+		std::unique_ptr<UiScrollBar> bar{ std::make_unique<UiScrollBar>() };
+		bar->SetOrientation(UiStackDirection::Vertical);
+		bar->SetOnScroll(TDelegate<void(float)>::CreateLambda([this](const float value) { ScrollToImmediate(value); }));
+		_scrollBar = bar.get();
+		SetParent(*bar, this);
+		_children.Add(std::move(bar));
 	}
 
 	void UiScrollBox::SetChild(std::unique_ptr<UiWidget> child)
 	{
-		ZEN_ASSERT(_child == nullptr);
+		ZEN_ASSERT(Content() == nullptr);
 		ZEN_ASSERT(!IsMounted());
-		_child = std::move(child);
-		if (_child != nullptr)
+		if (child != nullptr)
 		{
-			SetParent(*_child, this);
+			SetParent(*child, this);
+			_children.Insert(0, std::move(child));
 		}
+	}
+
+	void UiScrollBox::SetScrollBarStyle(const UiScrollBarStyle& style)
+	{
+		_scrollBar->SetStyle(style);
 	}
 
 	float UiScrollBox::GetMaxScrollOffset() const noexcept
@@ -38,9 +50,19 @@ namespace zen::ui
 		SetAnimatedValue(_scrollOffset, Span<const float>{ &clamped, 1 }, kScrollOffsetProperty, /*affectsLayout*/ true);
 	}
 
+	void UiScrollBox::ScrollToImmediate(const float offset)
+	{
+		const float max{ GetMaxScrollOffset() };
+		const float clamped{ offset < 0.0f ? 0.0f : (offset > max ? max : offset) };
+		_scrollOffset.SetImmediate(clamped);
+		InvalidateLayout();
+	}
+
 	Vector2f UiScrollBox::MeasureContent(const UiConstraints& constraints)
 	{
-		if (_child == nullptr)
+		UiWidget* const content{ Content() };
+		(void)_scrollBar->Measure(UiConstraints::Loose(Vector2f{ kUiUnbounded, kUiUnbounded }));
+		if (content == nullptr)
 		{
 			return Vector2f{};
 		}
@@ -49,43 +71,34 @@ namespace zen::ui
 		const Vector2f available{
 			constraints.HasBoundedWidth() ? constraints.max.GetX() : kUiUnbounded,
 			kUiUnbounded };
-		return _child->Measure(UiConstraints::Loose(available));
+		return content->Measure(UiConstraints::Loose(available));
 	}
 
 	void UiScrollBox::ArrangeContent(const UiRect& finalRect)
 	{
-		if (_child == nullptr)
+		UiWidget* const content{ Content() };
+		if (content == nullptr)
 		{
-			return;
+			_contentLength = 0.0f;
 		}
-		const Vector2f childDesired{ _child->GetDesiredSize() };
-		_contentLength = childDesired.GetY();
+		else
+		{
+			_contentLength = content->GetDesiredSize().GetY();
+		}
 		// オフセットは max 変動(リサイズ/内容変化)に備えて毎回クランプ位置で配置する。
 		const float max{ GetMaxScrollOffset() };
 		const float offset{ _scrollOffset.AsFloat() < max ? _scrollOffset.AsFloat() : max };
-		_child->Arrange(UiRect{
-			Vector2f{ finalRect.Left(), finalRect.Top() - (offset > 0.0f ? offset : 0.0f) },
-			Vector2f{ finalRect.Width(), _contentLength } });
-	}
-
-	void UiScrollBox::PaintPostChildren(UiPaintContext& context)
-	{
-		const float max{ GetMaxScrollOffset() };
-		if (max <= 0.0f)
+		if (content != nullptr)
 		{
-			return;	// 全部見えている
+			content->Arrange(UiRect{
+				Vector2f{ finalRect.Left(), finalRect.Top() - (offset > 0.0f ? offset : 0.0f) },
+				Vector2f{ finalRect.Width(), _contentLength } });
 		}
-		const UiRect& rect{ GetArrangedRect() };
-		const float viewHeight{ rect.Height() };
-		const float thumbHeight{ viewHeight * (viewHeight / _contentLength) };
-		const float thumbTravel{ viewHeight - thumbHeight };
-		const float thumbTop{ rect.Top() + thumbTravel * (_scrollOffset.AsFloat() / max) };
-
-		constexpr float kBarWidth{ 4.0f };
-		const UiRect track{ rect.Right() - kBarWidth - 2.0f, rect.Top(), kBarWidth, viewHeight };
-		const UiRect thumb{ track.Left(), thumbTop, kBarWidth, thumbHeight };
-		context.DrawList().AddRoundedRect(track, kBarWidth * 0.5f, context.ApplyOpacity(UiColor{ 1.0f, 1.0f, 1.0f, 0.08f }.ToRgba8()));
-		context.DrawList().AddRoundedRect(thumb, kBarWidth * 0.5f, context.ApplyOpacity(UiColor{ 1.0f, 1.0f, 1.0f, 0.35f }.ToRgba8()));
+		// バー: 右端に重ねる(収まれば自動 Collapsed)。
+		_scrollBar->SetRange(_contentLength, finalRect.Height());
+		_scrollBar->SetValue(offset);
+		const float thickness{ _scrollBar->GetDesiredSize().GetX() };
+		_scrollBar->Arrange(UiRect{ finalRect.Right() - thickness - 2.0f, finalRect.Top(), thickness, finalRect.Height() });
 	}
 
 	bool UiScrollBox::OnPointerEvent(const UiPointerEvent& event)

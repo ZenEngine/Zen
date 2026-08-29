@@ -16,6 +16,8 @@
   <ItemGroup>
     <!-- データ層のみ。ZenEditor.App / Avalonia は参照しない(ヘッドレスの単一の真実 = DataModules)。 -->
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <!-- Windows 固有実装(高速ディレクトリ列挙)。ModuleDiscovery(Runtime)が拾う。 -->
+    <ProjectReference Include="..\ZenEditor.Platform.Windows\ZenEditor.Platform.Windows.csproj" />
     <!-- マテリアル型/cooker(ヘッドレス可・UI は MaterialEditor 側)。resave/cook が MATL を扱うのに必要。 -->
     <ProjectReference Include="..\ZenEditor.Material\ZenEditor.Material.csproj" />
     <!-- コンテンツドメイン(型/cooker/importer)。resave/cook がヘッドレスで各型を扱うのに必要。 -->

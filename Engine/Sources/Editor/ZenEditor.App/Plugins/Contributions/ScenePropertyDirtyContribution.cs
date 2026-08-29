@@ -3,7 +3,7 @@ using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
 using ZenEditor.Core.Sync;
 using ZenEditor.DetailPanel.ViewModels;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 
 namespace ZenEditor.App.Plugins.Contributions
 {

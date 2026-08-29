@@ -73,6 +73,16 @@ namespace ZenEditor.Core.Assets
         [JsonPropertyName("roughnessTextureRelative")] public string RoughnessTextureRelative { get; set; } = string.Empty;
         [JsonPropertyName("metallicTexture")] public string MetallicTexture { get; set; } = string.Empty;
         [JsonPropertyName("metallicTextureRelative")] public string MetallicTextureRelative { get; set; } = string.Empty;
+
+        /// <summary>
+        /// roughness テクスチャのサンプルチャネル("r"/"g"/"b"/"a")。glTF は metallicRoughness を
+        /// 1 枚に G=roughness / B=metallic とパックするため、Gltf2Asset が "g"/"b" を書く。
+        /// キー無し(FBX manifest)は既定 "r" = 従来挙動不変。
+        /// </summary>
+        [JsonPropertyName("roughnessChannel")] public string RoughnessChannel { get; set; } = "r";
+
+        /// <summary>metallic テクスチャのサンプルチャネル(<see cref="RoughnessChannel"/> と同様)。</summary>
+        [JsonPropertyName("metallicChannel")] public string MetallicChannel { get; set; } = "r";
     }
 
     /// <summary>

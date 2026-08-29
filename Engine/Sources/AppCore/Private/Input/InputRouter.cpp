@@ -84,7 +84,7 @@ namespace zen
 		return InputReply::Unhandled();
 	}
 
-	InputReply InputRouter::OnKey(PlatformBaseWindow& window, Key key, bool pressed)
+	InputReply InputRouter::OnKeyEvent(PlatformBaseWindow& window, Key key, bool pressed, const KeyModifier modifiers)
 	{
 		// 修飾キーの集約状態を更新する(チョード判定用)。
 		if (const KeyModifier modifier{ ToKeyModifier(key) }; modifier != KeyModifier::None)
@@ -103,9 +103,10 @@ namespace zen
 			}
 		}
 
+		// 修飾付きで転送する(既定実装が OnKey へ落とすので旧リスナーも動く)。
 		for (IWindowEventListener* listener : _listeners)
 		{
-			if (listener->OnKey(window, key, pressed).IsHandled()) { return InputReply::Handled(); }
+			if (listener->OnKeyEvent(window, key, pressed, modifiers).IsHandled()) { return InputReply::Handled(); }
 		}
 		return InputReply::Unhandled();
 	}
@@ -139,5 +140,24 @@ namespace zen
 		{
 			listener->OnDpiChanged(window, dpiScale);
 		}
+	}
+
+	bool InputRouter::OnCloseRequested(PlatformBaseWindow& window)
+	{
+		// 最初に引き受けたリスナー(その窓の所有者)が閉じる手順を担う。誰も引き受けなければアプリ終了要求。
+		for (IWindowEventListener* listener : _listeners)
+		{
+			if (listener->OnCloseRequested(window)) { return true; }
+		}
+		return false;
+	}
+
+	bool InputRouter::OnFileDrag(PlatformBaseWindow& window, const FileDragEvent& event)
+	{
+		for (IWindowEventListener* listener : _listeners)
+		{
+			if (listener->OnFileDrag(window, event)) { return true; }
+		}
+		return false;
 	}
 }

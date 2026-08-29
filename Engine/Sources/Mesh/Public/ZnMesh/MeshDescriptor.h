@@ -20,6 +20,8 @@ namespace zen
      *
      * エッジや point から faceVertex への参照は派生データです。読み取り時に必要なら
      * 自動で再構築されるため、通常の利用では RebuildConnectivity() を意識する必要はありません。
+     * ただし遅延再構築はスレッド安全ではありません。同じ descriptor を複数スレッドから
+     * 読む場合は、先に RebuildConnectivity()(または Validate())で接続情報を確定してください。
      */
     class MeshDescriptor final
     {
@@ -58,10 +60,10 @@ namespace zen
          * 返される polygon は連続した faceVertex 範囲を持ち、その各要素は
          * GetPolygonFaceVertexId() で参照できます。
          */
-        [[nodiscard]] MeshPolygonId AddPolygon(zen::Span<const MeshPointId> points, MeshPolygonGroupId polygonGroup = MeshPolygonGroupId::Invalid(), uint32_t smoothingGroup = 0);
+        [[nodiscard]] MeshPolygonId AddPolygon(zen::Span<const MeshPointId> points, MeshPolygonGroupId polygonGroup = MeshPolygonGroupId::Invalid(), uint32_t smoothingGroup = 0, MeshSmoothingMode smoothingMode = MeshSmoothingMode::Unspecified);
 
         /** initializer-list で指定できる AddPolygon() のオーバーロードです。 */
-        [[nodiscard]] MeshPolygonId AddPolygon(std::initializer_list<MeshPointId> points, MeshPolygonGroupId polygonGroup = MeshPolygonGroupId::Invalid(), uint32_t smoothingGroup = 0);
+        [[nodiscard]] MeshPolygonId AddPolygon(std::initializer_list<MeshPointId> points, MeshPolygonGroupId polygonGroup = MeshPolygonGroupId::Invalid(), uint32_t smoothingGroup = 0, MeshSmoothingMode smoothingMode = MeshSmoothingMode::Unspecified);
 
         /** 3 点 polygon を追加するための補助関数です。 */
         [[nodiscard]] MeshPolygonId AddTriangle(MeshPointId point0, MeshPointId point1, MeshPointId point2, MeshPolygonGroupId polygonGroup = MeshPolygonGroupId::Invalid(), uint32_t smoothingGroup = 0);
@@ -73,16 +75,27 @@ namespace zen
          * 派生データであるエッジと point 接続情報を即座に再構築します。
          *
          * 接続情報の getter は必要に応じて遅延再構築するため、正しさのために必須ではありません。
-         * 大きなメッシュを読み込んだ直後に接続情報を何度も参照する場合は、明示的に呼ぶと
-         * 再構築タイミングを制御しやすくなります。
+         * ただし遅延再構築は const getter からキャッシュを書き換えるためスレッド安全ではありません。
+         * 同じ descriptor を複数スレッドから読む場合は、並列読み取りの前にこれを呼んで
+         * 接続情報を確定してください(以降 topology を変更しない限り const 読みは並列安全です)。
          */
         void RebuildConnectivity();
 
-        /** 各 polygon を earcut で三角形化し、outTriangles に追加します。縮退ポリゴンは fan にフォールバックします。 */
-        void AppendTriangles(std::vector<MeshTriangle>& outTriangles, MeshWindingOrder winding = MeshWindingOrder::CounterClockwise) const;
+        /** 接続情報が構築済み(= const 読みが並列安全)の場合に true を返します。 */
+        [[nodiscard]] bool IsConnectivityBuilt() const noexcept { return !_edgesDirty && !_pointConnectivityDirty; }
+
+        /**
+         * 各 polygon を earcut で三角形化し、outTriangles に追加します。
+         *
+         * これが唯一の正典三角形化です。index buffer/接線生成/collision/meshlet など、
+         * 三角形を消費する側は必ずこの結果(MeshTriangle::sourcePolygon 付き)を使います。
+         * earcut が完走しない非単純 polygon は fan にフォールバックし、
+         * outNonSimplePolygons(非 null の場合)へ診断用に追加します。
+         */
+        void AppendTriangles(std::vector<MeshTriangle>& outTriangles, MeshWindingOrder winding = MeshWindingOrder::CounterClockwise, std::vector<MeshPolygonId>* outNonSimplePolygons = nullptr) const;
 
         /** faceVertex 空間の三角形リストを earcut で構築します。 */
-        [[nodiscard]] std::vector<MeshTriangle> BuildTriangles(MeshWindingOrder winding = MeshWindingOrder::CounterClockwise) const;
+        [[nodiscard]] std::vector<MeshTriangle> BuildTriangles(MeshWindingOrder winding = MeshWindingOrder::CounterClockwise, std::vector<MeshPolygonId>* outNonSimplePolygons = nullptr) const;
 
         /** earcut で三角形化した faceVertex ID を index buffer として追加します。 */
         void AppendTriangleFaceVertexIndices(std::vector<MeshFaceVertexId>& outIndices, MeshWindingOrder winding = MeshWindingOrder::CounterClockwise) const;
@@ -175,16 +188,15 @@ namespace zen
         [[nodiscard]] const MeshTexCoord2f& GetFaceVertexTexCoord(MeshFaceVertexId faceVertex, uint32_t channel) const noexcept;
         [[nodiscard]] const LinearColor& GetFaceVertexColor(MeshFaceVertexId faceVertex, uint32_t channel) const noexcept;
 
-        /** faceVertex 属性チャンネルへ直接アクセスします。 */
-        [[nodiscard]] MeshFaceVertexAttributes& FaceVertexAttributes() noexcept { return _faceVertexAttributes; }
-
-        /** faceVertex 属性チャンネルを読み取り専用で直接参照します。 */
+        /**
+         * faceVertex 属性チャンネルを読み取り専用で直接参照します。
+         *
+         * 書き込みは Set*() 系のみです。チャンネルのサイズ変更は MeshDescriptor だけが行い、
+         * 「論理サイズ == faceVertex 数」の不変条件を外から壊せないようにしています。
+         */
         [[nodiscard]] const MeshFaceVertexAttributes& FaceVertexAttributes() const noexcept { return _faceVertexAttributes; }
 
-        /** point 属性チャンネルへ直接アクセスします。 */
-        [[nodiscard]] MeshPointAttributes& PointAttributes() noexcept { return _pointAttributes; }
-
-        /** point 属性チャンネルを読み取り専用で直接参照します。 */
+        /** point 属性チャンネルを読み取り専用で直接参照します(書き込みは Set*() 系のみ)。 */
         [[nodiscard]] const MeshPointAttributes& PointAttributes() const noexcept { return _pointAttributes; }
 
         /**
@@ -206,6 +218,8 @@ namespace zen
     private:
         void InvalidateConnectivity();
         void EnsureConnectivity() const;
+        void EnsureEdges() const;
+        void EnsurePointConnectivity() const;
         void RebuildEdges();
         void RebuildPointConnectivity();
 
@@ -221,6 +235,8 @@ namespace zen
         std::vector<MeshFaceVertexId> _faceVertexRefsByPoint{};
         MeshPointAttributes _pointAttributes{};
         MeshFaceVertexAttributes _faceVertexAttributes{};
-        bool _connectivityDirty{};
+        // エッジと point 接続は独立に遅延再構築する(片方だけ要求されたときに両方作らない)。
+        bool _edgesDirty{};
+        bool _pointConnectivityDirty{};
     };
 }

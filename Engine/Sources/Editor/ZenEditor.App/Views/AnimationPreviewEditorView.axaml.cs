@@ -7,6 +7,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
 using ZenEditor.Controls;
+using ZenEditor.UI;
 
 namespace ZenEditor.App.Views
 {

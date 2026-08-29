@@ -19,7 +19,8 @@
   <ItemGroup>
     <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
     <ProjectReference Include="..\ZenEditor.Ipc\ZenEditor.Ipc.csproj" />
-    <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
+    <!-- 埋め込み窓コンテナ(ExternalHwndHost)= エディタ枠組み層。汎用ウィジェット(Controls)は不要。 -->
+    <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
   </ItemGroup>
 
   <ItemGroup>

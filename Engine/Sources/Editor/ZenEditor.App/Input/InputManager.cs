@@ -5,7 +5,6 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
 using ZenEditor.UI;
 
 namespace ZenEditor.App.Input

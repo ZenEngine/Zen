@@ -111,6 +111,7 @@ namespace zen
 		const float lineHeight{ font.size * scale };	// 物理
 		float currentLineTop{ 0.0f };
 		uint32_t lineFirstGlyph{ 0 };
+		uint32_t lineIndex{ 0 };
 		const auto closeLine{ [&](const float physicalTop)
 		{
 			out.lines.Add(ui::UiLineBox{
@@ -129,16 +130,18 @@ namespace zen
 				{
 					closeLine(currentLineTop);
 					currentLineTop = lineTop;
+					++lineIndex;
 				}
-				if (glyph.Visible != 0)
-				{
-					run.glyphs.Add(ui::UiGlyphQuad{
+				// 見えないグリフ(空白)も配置情報のために積む(rect 空=描画側でカリングされる)。
+				run.glyphs.Add(glyph.Visible != 0
+					? ui::UiGlyphQuad{
 						ui::UiRect{
 							(penX + glyph.X0) * inverseScale, (lineTop + glyph.Y0) * inverseScale,
 							(glyph.X1 - glyph.X0) * inverseScale, (glyph.Y1 - glyph.Y0) * inverseScale },
-						ui::UiRect{ glyph.U0, glyph.V0, glyph.U1 - glyph.U0, glyph.V1 - glyph.V0 } });
-					out.clusterIndices.Add(byteOffset);
-				}
+						ui::UiRect{ glyph.U0, glyph.V0, glyph.U1 - glyph.U0, glyph.V1 - glyph.V0 } }
+					: ui::UiGlyphQuad{});
+				out.clusterIndices.Add(byteOffset);
+				out.placements.Add(ui::UiGlyphPlacement{ penX * inverseScale, glyph.AdvanceX * inverseScale, lineIndex });
 			}) };
 		closeLine(lastLineTop);
 		out.size = physicalSize * inverseScale;

@@ -1,6 +1,6 @@
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.Core.Modules;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 
 namespace ZenEditor.DetailPanel.Integration
 {

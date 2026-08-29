@@ -1,9 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    Zen エディタの再利用 UI コントロール群(部品)。Avalonia ベースで、コマンド/メニュー/入力の
-    フレームワーク統合(= ZenEditor.UI)からは独立。依存は Avalonia + Mathematics のみ(Core/Extensibility 非依存)。
-    ColorPicker / HsvWheel / SpinBox / EditableLabel / HighlightTextBlock / InlineEditTextBox / NativeAppHost 等。
+    Zen 非依存の汎用 Avalonia ウィジェット集(依存 = Avalonia のみ)。コマンド/メニュー/入力の
+    フレームワーク統合(= ZenEditor.UI)や Zen の型(Core/Mathematics/AssetTools)には依存しない —
+    そのまま他の Avalonia アプリでも使える単位。
+    ColorPicker/(ColorView / ColorPickerButton / HsvWheel / ColorGradientSlider / ColorSwatch / ColorMath / RgbaF)
+    / SpinBox / EditableLabel / HighlightTextBlock / InlineEditTextBox 等。
   -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -16,11 +18,11 @@
 
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="11.3.0" />
-    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
   </ItemGroup>
 
+  <!-- ColorView の編集用派生値(R/Hex/Hue…)は internal。UI テストが直接叩くため可視化する。 -->
   <ItemGroup>
-    <ProjectReference Include="..\ZenEditor.Mathematics\ZenEditor.Mathematics.csproj" />
+    <InternalsVisibleTo Include="ZenEditor.UITests" />
   </ItemGroup>
 
 </Project>

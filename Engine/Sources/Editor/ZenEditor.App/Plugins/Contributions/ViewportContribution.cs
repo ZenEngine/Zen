@@ -2,7 +2,7 @@ using Avalonia.Threading;
 using ZenEditor.App.Config;
 using ZenEditor.App.Viewport;
 using ZenEditor.Core.Modules;
-using ZenEditor.Extensibility;
+using ZenEditor.UI;
 using ZenEditor.Ipc;
 using ZenEditor.Settings;
 

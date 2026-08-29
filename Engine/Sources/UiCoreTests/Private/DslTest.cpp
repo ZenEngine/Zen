@@ -102,3 +102,30 @@ namespace
 		EXPECT_EQ(stack->GetChildren().size(), 2u);
 	}
 }
+
+namespace
+{
+	using namespace zen;
+	using namespace zen::ui;
+
+	/** ビルダーを変数に持ってループで子を足すパターン(builder = std::move(builder).Children(...))。 */
+	TEST(UiDslTest, ReassigningBuilderInLoopKeepsCallbacks)
+	{
+		UiRoot root;
+		root.SetViewportSize(Vector2f{ 400.0f, 300.0f });
+		int clicked{ -1 };
+		auto column{ VStack().Spacing(4.0f) };
+		for (int i{ 0 }; i < 3; ++i)
+		{
+			column = std::move(column).Children(
+				Button().PreferredSize(Vector2f{ 100.0f, 30.0f }).OnClick([&clicked, i] { clicked = i; }));
+		}
+		root.SetContent(std::move(column).Build());
+		root.UpdateLayout();
+		UiInputDispatcher& d{ root.GetInputDispatcher() };
+		(void)d.QueuePointerEvent(UiPointerEvent{ .type = UiPointerEventType::Down, .position = Vector2f{ 50.0f, 80.0f } });
+		(void)d.QueuePointerEvent(UiPointerEvent{ .type = UiPointerEventType::Up, .position = Vector2f{ 50.0f, 80.0f } });
+		d.Dispatch(1.0f / 60.0f);
+		EXPECT_EQ(clicked, 2);
+	}
+}

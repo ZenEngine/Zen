@@ -71,6 +71,10 @@ namespace zen
 		//    sessionId=0 はコンソール/スタンドアロンの既定窓。エディタは各窓の sessionId を渡す。
 		void RequestViewMode(uint64_t sessionId, int32_t viewMode);
 		void RequestEnvironmentEnabled(uint64_t sessionId, bool enabled);
+		void RequestEnvironmentRotation(uint64_t sessionId, float degrees);      // preview.envrot
+		void RequestEnvironmentIntensity(uint64_t sessionId, float intensity);   // preview.envintensity
+		void RequestEnvironmentBackground(uint64_t sessionId, bool visible);     // preview.envbg
+		void RequestEnvironmentBackgroundBlur(uint64_t sessionId, float mip);    // preview.envblur
 		void RequestCollisionVisible(uint64_t sessionId, bool visible);
 		void RequestSkinnedLod(uint64_t sessionId, int32_t lod); // -1 = 自動(画面被覆率)
 
@@ -103,7 +107,8 @@ namespace zen
 		enum class OpKind : uint8_t
 		{
 			Open, Close, MeshFile, PrefabFile, ViewMode, EnvEnabled, EnvAsset, CollisionVisible, CollisionOverride,
-			AnimContext, AnimState, SkinnedLod
+			AnimContext, AnimState, SkinnedLod,
+			EnvRotation, EnvIntensity, EnvBackground, EnvBlur // 環境表示設定(f0 / value)
 		};
 		struct PendingOp final
 		{

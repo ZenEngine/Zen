@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.IO;
 using Avalonia.Threading;
 using ZenEditor.Controls;
+using ZenEditor.UI;
 using ZenEditor.Core.Services;
 using ZenEditor.Ipc;
 
@@ -182,6 +183,32 @@ namespace ZenEditor.App.Viewport
 
         /// <summary>設定(PerUser)から復元した初期値を、イベントを起こさずに入れる。</summary>
         public void InitializeGridVisible(bool visible) => IsGridVisible = visible;
+
+        /// <summary>
+        /// メッシュレットのオクルージョン判定の可視化(r.VisBuffer.OcclusionDebug。グローバル CVar)。
+        /// ON = カリングせず judgement だけ記録し、MPH ▸ Meshlet ビューで「消される判定のクラスタ」を赤く塗る
+        /// (見えているのに赤 = 過剰カリング)。グリッドと同じ UI 用複製で、常に明示値を送る。
+        /// </summary>
+        public bool IsOcclusionDebug { get; private set; }
+
+        public event System.Action? OcclusionDebugChanged;
+
+        public void SetOcclusionDebug(bool enabled)
+        {
+            if (IsOcclusionDebug == enabled)
+            {
+                return;
+            }
+            IsOcclusionDebug = enabled;
+            PushOcclusionDebug();
+            OcclusionDebugChanged?.Invoke();
+        }
+
+        /// <summary>保持している状態をそのままランタイムへ送る(再接続時の再適用)。</summary>
+        public void PushOcclusionDebug()
+        {
+            _ = Channel?.SendConsoleCommandAsync($"r.VisBuffer.OcclusionDebug {(IsOcclusionDebug ? 1 : 0)}");
+        }
 
         /// <summary>
         /// エディタ開発アイコン(ライト/プローブ等のビルボード)の表示状態。ランタイム側の真実は

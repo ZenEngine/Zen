@@ -42,9 +42,11 @@ namespace zen
 	}
 
 	RGTextureHandle EnvironmentBackgroundPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColor,
-		RGTextureHandle sceneDepth, const uint32_t cubeSrv, RenderView& view)
+		RGTextureHandle sceneDepth, const uint32_t cubeSrv, RenderView& view,
+		const float rotationYaw, const float intensity, const float blurMip)
 	{
-		return AddPassInternal(graph, sceneColor, sceneDepth, cubeSrv, view, _pipeline, u8"EnvironmentBackground");
+		return AddPassInternal(graph, sceneColor, sceneDepth, cubeSrv, view, _pipeline, u8"EnvironmentBackground",
+			rotationYaw, intensity, blurMip);
 	}
 
 	RGTextureHandle EnvironmentBackgroundPass::AddCheckerPass(RenderGraph& graph, RGTextureHandle sceneColor,
@@ -52,12 +54,12 @@ namespace zen
 	{
 		// チェッカー PS はキューブを読まない(equirectSrvIndex は未使用のまま渡る)。
 		return AddPassInternal(graph, sceneColor, sceneDepth, rhi::InvalidBindlessIndex, view,
-			_checkerPipeline, u8"EnvironmentBackgroundChecker");
+			_checkerPipeline, u8"EnvironmentBackgroundChecker", 0.0f, 1.0f, 0.0f);
 	}
 
 	RGTextureHandle EnvironmentBackgroundPass::AddPassInternal(RenderGraph& graph, RGTextureHandle sceneColor,
 		RGTextureHandle sceneDepth, const uint32_t cubeSrv, RenderView& view, const rhi::PipelineHandle pipeline,
-		const char8_t* passName)
+		const char8_t* passName, const float rotationYaw, const float intensity, const float blurMip)
 	{
 		struct EnvBackgroundPassData
 		{
@@ -71,14 +73,16 @@ namespace zen
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
 				passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
 			},
-			[device = &_device, pipeline, viewConstantsVa = view.ViewConstants(), cubeSrv](
+			[device = &_device, pipeline, viewConstantsVa = view.ViewConstants(), cubeSrv, rotationYaw, intensity, blurMip](
 				const RenderGraphRegistry& registry, const EnvBackgroundPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。EnvironmentBackground.slang の EnvironmentBackgroundPassConstants の生成ミラー。
 				shadergen::gEnvBackgroundCB constants{};
 				constants.equirectSrvIndex = cubeSrv; // 欄名は歴史的(キューブ SRV を運ぶ)
 				constants.depthTextureIndex = registry.GetSrvIndex(passData.depth);
-				constants.intensity = 1.0f;
+				constants.intensity = intensity;
+				constants.rotationYaw = rotationYaw;
+				constants.blurMip = blurMip;
 				commandContext.SetPipeline(pipeline);
 				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: PerView(invViewProj/cameraWorldPos)
 				UploadPassConstants(*device, commandContext, constants);

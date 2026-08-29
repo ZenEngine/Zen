@@ -1,4 +1,4 @@
-﻿FindFirstFileExW
+FindFirstFileExW
 FindFirstFileW
 FindNextFileW
 FindClose

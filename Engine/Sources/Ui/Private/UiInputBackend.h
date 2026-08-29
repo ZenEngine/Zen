@@ -6,6 +6,7 @@
 namespace zen
 {
 	class UiSystem;
+	namespace ui { class UiRoot; }
 
 	/**
 	* ゲームUIの入力バックエンド(InputRouter listener)。
@@ -29,10 +30,29 @@ namespace zen
 		InputReply OnMouseMove(PlatformBaseWindow& window, float x, float y) override;
 		InputReply OnMouseButton(PlatformBaseWindow& window, MouseButton button, bool pressed, KeyModifier modifiers) override;
 		InputReply OnMouseWheel(PlatformBaseWindow& window, float deltaX, float deltaY) override;
-		InputReply OnKey(PlatformBaseWindow& window, Key key, bool pressed) override;
+		InputReply OnKeyEvent(PlatformBaseWindow& window, Key key, bool pressed, KeyModifier modifiers) override;
+		InputReply OnChar(PlatformBaseWindow& window, uint32_t codepoint) override;
+		InputReply OnImeComposition(PlatformBaseWindow& window, const ImeCompositionEvent& event) override;
+		void OnFocusChanged(PlatformBaseWindow& window, bool focused) override;
+		bool OnCloseRequested(PlatformBaseWindow& window) override;
+		bool OnFileDrag(PlatformBaseWindow& window, const FileDragEvent& event) override;
+
+		/** 直近のマウス位置に対する UI のカーソル形状(UiRenderer が ImGui と合成して適用する)。 */
+		[[nodiscard]] CursorShape GetDesiredCursor() const noexcept { return _desiredCursor; }
 
 	private:
+		/** 窓 → 配送先(UiRoot / スケール / その窓の直近マウス位置)。未知の窓なら root=nullptr。 */
+		struct Target
+		{
+			ui::UiRoot* root{ nullptr };
+			float scale{ 1.0f };
+			Vector2f* lastMouse{ nullptr };
+			bool main{ false };
+		};
+		[[nodiscard]] Target Resolve(PlatformBaseWindow& window) noexcept;
+
 		UiSystem* _uiSystem;
 		Vector2f _lastMousePosition{};
+		CursorShape _desiredCursor{ CursorShape::Arrow };
 	};
 }

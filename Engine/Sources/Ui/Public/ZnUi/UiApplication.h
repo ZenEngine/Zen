@@ -40,6 +40,12 @@ namespace zen
 		void AddInputListener(IWindowEventListener* listener);
 
 		UiRenderer* GetRenderer() const { return _renderer.get(); }
+
+		/** プラットフォーム層(クリップボード等の OS サービス。所有はこちら)。 */
+		[[nodiscard]] PlatformBaseApplication* GetPlatformApplication() const noexcept { return _platformApp.get(); }
+
+		/** メイン(最初に追加した)ウィンドウのプラットフォーム窓。無ければ nullptr。 */
+		[[nodiscard]] PlatformBaseWindow* GetMainPlatformWindow() const noexcept;
 		UiApplication(std::unique_ptr<PlatformBaseApplication> platformApp);
 		~UiApplication();
 

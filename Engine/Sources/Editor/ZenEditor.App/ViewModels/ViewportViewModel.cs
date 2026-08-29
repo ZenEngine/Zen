@@ -22,36 +22,14 @@ namespace ZenEditor.App.ViewModels
         private readonly ZenEditor.Core.Services.ISelectionService? _selection;
 
         /// <summary>
-        /// 表示モードの一覧。2 系統を運ぶ:
+        /// 表示モード(ネスト式メニュー。ツリーは <see cref="ViewModeMenuViewModel.BuildSceneModes"/>)。2 系統を運ぶ:
         ///  - 表示モード = per-view の ViewMode(viewport.viewmode。C++ RenderViewSettings.viewMode。
         ///    バッファ可視化 Depth/SSAO/… も同じ enum に統合済み。**メインビューポートだけに効く** —
         ///    プレビュー窓/サムネイルは各自の per-view 設定を持つ)
         ///  - Path Traced(ViewMode &lt; 0 の番兵)= 別系統 r.PathTracer(グローバル CVar)
-        /// 選択時は他系統を必ず解除する(混線防止)。**リスト index と ViewMode 値は一致しない**
-        /// (Hi-Z/Meshlet 等の一部デバッグ値は UI に出さない)ため、各エントリが値を明示的に持つ。
+        /// 選択時は他系統を必ず解除する(混線防止)。
         /// </summary>
-        private static readonly IReadOnlyList<(string Name, int ViewMode)> Modes = new (string, int)[]
-        {
-            ("Lit", 0),
-            ("Wireframe", 6),
-            ("Albedo", 2),    // ViewMode.BaseColor
-            ("Normal", 3),    // ViewMode.WorldNormal
-            ("Roughness", 4),
-            ("Metallic", 5),
-            ("Depth", 7),
-            ("SSAO", 8),
-            ("SceneColorHDR", 9),
-            // パイプライン帰属: 緑=VisBuffer/メッシュレット 赤=レガシー(=高速経路から落ちた物)暗=背景。
-            ("Pipeline Attribution", 16),
-            ("Path Traced", -1),
-        };
-
-        /// <summary>ComboBox に出す表示名(index は <see cref="Modes"/> と一致)。</summary>
-        public IReadOnlyList<string> ViewModes { get; } = Modes.Select(m => m.Name).ToArray();
-
-        /// <summary>選択中の表示モード。変更でランタイムへ viewport.viewmode(per-view)を送る。</summary>
-        [ObservableProperty]
-        public partial int SelectedViewModeIndex { get; set; }
+        public ViewModeMenuViewModel ViewModeMenu { get; }
 
         /// <summary>床グリッド(viewport.grid)の表示。状態の真実は <see cref="ViewportService"/>(メニューと共有)。</summary>
         [ObservableProperty]
@@ -107,6 +85,8 @@ namespace ZenEditor.App.ViewModels
             _viewport = viewport;
             _spawners = spawners?.ToArray() ?? System.Array.Empty<ZenEditor.Core.Services.ISceneAssetSpawner>();
             _selection = selection;
+            ViewModeMenu = new ViewModeMenuViewModel(
+                ViewModeMenuViewModel.BuildSceneModes(includePathTracer: true), ApplyViewMode);
             PlaceholderText = viewport.HasRuntimeExe
                 ? "Launching runtime…"
                 : "Runtime exe not found. Build a config (debug/profile/retail).";
@@ -166,6 +146,13 @@ namespace ZenEditor.App.ViewModels
                 GetIsChecked = () => IsEditorIconsVisible,
                 SetIsChecked = v => IsEditorIconsVisible = v,
             },
+            // MPH: オクルージョン判定の赤塗り(r.VisBuffer.OcclusionDebug)。MPH ▸ Meshlet ビューと併用。
+            new SearchPaletteItem
+            {
+                DisplayName = "オクルージョン赤塗り (MPH)",
+                GetIsChecked = () => _viewport.IsOcclusionDebug,
+                SetIsChecked = v => _viewport.SetOcclusionDebug(v),
+            },
         };
 
         /// <summary>PIX の GPU フレームキャプチャ(gpu.capture)。--attachPIX 起動時のみ有効。</summary>
@@ -192,13 +179,8 @@ namespace ZenEditor.App.ViewModels
             OnPropertyChanged(nameof(IsGizmoScale));
         }
 
-        partial void OnSelectedViewModeIndexChanged(int value)
+        private void ApplyViewMode(int viewMode)
         {
-            if (value < 0 || value >= Modes.Count)
-            {
-                return;
-            }
-            (_, int viewMode) = Modes[value];
             if (viewMode < 0)
             {
                 // パストレーサは別系統(r.PathTracer)。per-view 表示モードを Lit へ戻して有効化する。

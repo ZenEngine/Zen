@@ -52,6 +52,11 @@ namespace zen::ui
 
 	void UiDrawList::Reset(const UiRect& fullRect)
 	{
+		Reset(fullRect, UiTransform2D::Identity());
+	}
+
+	void UiDrawList::Reset(const UiRect& fullRect, const UiTransform2D& initialTransform)
+	{
 		_vertices.Reset();
 		_indices.Reset();
 		_commands.Reset();
@@ -59,7 +64,55 @@ namespace zen::ui
 		_clipStack.Reset();
 		_transformStack.Reset();
 		_currentClip = fullRect;
-		_currentTransform = UiTransform2D::Identity();
+		_currentTransform = initialTransform;
+	}
+
+	void UiDrawList::Append(const UiDrawList& other)
+	{
+		if (other._commands.IsEmpty())
+		{
+			return;
+		}
+		const uint32_t vertexBase{ static_cast<uint32_t>(_vertices.Num()) };
+		const uint32_t indexBase{ static_cast<uint32_t>(_indices.Num()) };
+		const uint32_t shapeBase{ static_cast<uint32_t>(_shapes.Num()) };
+
+		_vertices.Reserve(_vertices.Num() + other._vertices.Num());
+		for (const UiVertex& vertex : other._vertices)
+		{
+			UiVertex copy{ vertex };
+			if (copy.shapeIndex != kUiShapeNone)
+			{
+				copy.shapeIndex += shapeBase;
+			}
+			_vertices.Add(copy);
+		}
+		_indices.Reserve(_indices.Num() + other._indices.Num());
+		for (const uint32_t index : other._indices)
+		{
+			_indices.Add(index + vertexBase);
+		}
+		for (const UiShapeParams& shape : other._shapes)
+		{
+			_shapes.Add(shape);
+		}
+		for (std::size_t i{ 0 }; i < other._commands.Num(); ++i)
+		{
+			const UiDrawCommand& source{ other._commands[i] };
+			if (i == 0 && !_commands.IsEmpty())
+			{
+				UiDrawCommand& last{ _commands[_commands.Num() - 1] };
+				if (last.texture == source.texture && last.clipRect == source.clipRect
+					&& last.indexOffset + last.indexCount == indexBase)
+				{
+					last.indexCount += source.indexCount;
+					continue;
+				}
+			}
+			UiDrawCommand copy{ source };
+			copy.indexOffset += indexBase;
+			_commands.Add(copy);
+		}
 	}
 
 	void UiDrawList::PushClipRect(const UiRect& rect)

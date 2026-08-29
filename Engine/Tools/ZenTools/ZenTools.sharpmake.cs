@@ -29,6 +29,9 @@ namespace Zen
             conf.AddPrivateDependency<Fbx2AssetProject>(
                 target,
                 DependencySetting.OnlyBuildOrder);
+            conf.AddPrivateDependency<Gltf2AssetProject>(
+                target,
+                DependencySetting.OnlyBuildOrder);
             conf.AddPrivateDependency<MeshCookHostProject>(
                 target,
                 DependencySetting.OnlyBuildOrder);

@@ -14,9 +14,8 @@ using ZenEditor.Core;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
-using ZenEditor.Extensibility;
-using ZenEditor.Ipc;
 using ZenEditor.UI;
+using ZenEditor.Ipc;
 
 namespace ZenEditor.App
 {
@@ -106,6 +105,7 @@ namespace ZenEditor.App
             // ランタイムの通知(GPUキャプチャ完了など)をエディタ内トーストで出す。リンクがあれば
             // クリックで OS 関連付けアプリ(例: .wpix→PIX)で開く。将来スクショ等もこの経路を再利用。
             IToastService toasts = _services.GetRequiredService<IToastService>();
+            IShellService? shell = _services.GetService<IShellService>(); // 非 Windows では未登録 → リンクは無効
             _channel.On<ZenEditor.Generated.Cpp.NotificationMsgReader>(n =>
             {
                 bool hasLink = !string.IsNullOrEmpty(n.LinkLabel) && !string.IsNullOrEmpty(n.LinkPath);
@@ -114,17 +114,11 @@ namespace ZenEditor.App
                 {
                     Message = n.Message,
                     Severity = Enum.IsDefined((ToastSeverity)n.Severity) ? (ToastSeverity)n.Severity : ToastSeverity.Info,
-                    LinkText = hasLink ? n.LinkLabel : null,
-                    OnLinkClick = hasLink ? OpenLink : null,
+                    LinkText = hasLink && shell != null ? n.LinkLabel : null,
+                    OnLinkClick = hasLink && shell != null ? OpenLink : null,
                 });
 
-                void OpenLink()
-                {
-                    if (OperatingSystem.IsWindows()) // CA1416: WindowsExplorer は Windows 限定(呼び出し側でガード)
-                    {
-                        WindowsExplorer.Open(linkPath);
-                    }
-                }
+                void OpenLink() => shell.Open(linkPath);
             });
             _channel.Start();
 
@@ -183,6 +177,9 @@ namespace ZenEditor.App
                 // 知らない=ここで結ぶ。タブタイトル/メニューは VM の変化に追従させる。
                 {
                     var assetPreview = _services.GetRequiredService<ZenEditor.RuntimePreview.AssetPreviewService>();
+                    // 環境キューブはユーザー設定(Preview Environment)のパスを優先(空 = 既定環境)。
+                    assetPreview.EnvironmentCubeProvider = () =>
+                        _services.GetRequiredService<IConfigService>().Load<Config.PreviewEnvironmentSettings>().CubeAsset;
                     // fourCC(wire の assetType)でシェルを切り替える。Mesh 系(0/'MSKN'等)は
                     // 編集ビューア(MaterialSlots+Save)、'SKEL'/'ANIM' は read-only の
                     // アニメーションプレビュー(joint 階層+ボーン表示)。
@@ -193,7 +190,7 @@ namespace ZenEditor.App
                             var animVm = _services.GetRequiredService<ViewModels.AnimationPreviewViewModel>();
                             animVm.SessionId = sessionId;
                             var animView = new Views.AnimationPreviewEditorView { DataContext = animVm };
-                            ZenEditor.Controls.EditorTab animTab = ZenEditor.Controls.EditorTabWindow.Open(
+                            ZenEditor.UI.EditorTab animTab = ZenEditor.UI.EditorTabWindow.Open(
                                 animView, animVm, assetId.IsValid ? (object)assetId : null);
                             var animShell = new Views.AnimationPreviewWindowShell(sessionId, animTab, animVm);
                             animVm.ShowAsset(assetId, assetTypeId); // 骨格解決(ANIM は ImportGroupIndex)
@@ -205,7 +202,7 @@ namespace ZenEditor.App
                         // タブ化契約(IEditorTabDocument)経由で開く。タイトル/メニュー追従・
                         // クローズ時の Detach は汎用側が配線する。
                         // dedupeKey = アセット id(集中ガード/直接経路の両方で「1 アセット = 1 タブ」)。
-                        ZenEditor.Controls.EditorTab tab = ZenEditor.Controls.EditorTabWindow.Open(
+                        ZenEditor.UI.EditorTab tab = ZenEditor.UI.EditorTabWindow.Open(
                             view, vm, assetId.IsValid ? (object)assetId : null);
                         var shell = new Views.MeshPreviewWindowShell(sessionId, tab, vm);
                         vm.ShowAsset(assetId); // 詳細パネル(MaterialSlots)を読み込む
